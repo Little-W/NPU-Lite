@@ -1,6 +1,8 @@
 VERILATOR ?= verilator
 BUILD_DIR ?= /tmp/npu_rtl_verilator
 GEN_DIR ?= build_npu_rtl_verilator_gen
+LARGE_TRANSFORMER_DIR := ../cmodel/examples/large_transformer
+LARGE_TRANSFORMER_DATA := $(GEN_DIR)/large_transformer_e2e_data
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.
@@ -68,16 +70,17 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDSIGNAL \
 	-Wno-UNUSEDPARAM
 
-.PHONY: all lint control-test memory-test math-reference-test frontend-test \
+.PHONY: all lint control-test scheduler-param-test \
+	memory-test math-reference-test frontend-test \
 	engine-test module-test system-test transformer-e2e \
-	multiwidth-reuse-test test clean
+	large-transformer-e2e multiwidth-reuse-test test clean
 
 all: test
 
 lint:
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
 
-control-test:
+control-test: scheduler-param-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
 		--top-module tb_cmd_frontend_smoke \
@@ -157,6 +160,28 @@ control-test:
 		-f Vtb_inline_scheduler_smoke.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_inline_scheduler/Vtb_inline_scheduler_smoke
+
+scheduler-param-test: scheduler-param-test-1 \
+	scheduler-param-test-3 scheduler-param-test-5
+
+scheduler-param-test-%:
+	mkdir -p $(GEN_DIR)/control_scheduler_wait_scan_$*
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		--top-module tb_scheduler_wait_scan_param \
+		-GTASK_SLOTS=$* \
+		-Mdir $(GEN_DIR)/control_scheduler_wait_scan_$* \
+		-o Vtb_scheduler_wait_scan_param \
+		npu_rtl_pkg.sv \
+		control/npu_inline_desc_decode.sv \
+		control/npu_task_scheduler.sv \
+		control/tb_scheduler_wait_scan_param.sv
+	mkdir -p $(BUILD_DIR)/control_scheduler_wait_scan_$*
+	cp -a $(GEN_DIR)/control_scheduler_wait_scan_$*/. \
+		$(BUILD_DIR)/control_scheduler_wait_scan_$*/
+	$(MAKE) -C $(BUILD_DIR)/control_scheduler_wait_scan_$* \
+		-f Vtb_scheduler_wait_scan_param.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/control_scheduler_wait_scan_$*/Vtb_scheduler_wait_scan_param
 
 memory-test:
 	mkdir -p $(GEN_DIR)/memory_smoke
@@ -275,6 +300,33 @@ transformer-e2e:
 		--model tb/models/transformer_e2e_model.json \
 		--output-dir $(GEN_DIR)/transformer_e2e_data \
 		--run $(BUILD_DIR)/transformer_e2e/Vtb_npu_transformer_e2e
+
+large-transformer-e2e:
+	mkdir -p $(LARGE_TRANSFORMER_DATA)
+	$(MAKE) -C $(LARGE_TRANSFORMER_DIR) rtl-fixture \
+		BUILD_DIR=build \
+		RTL_FIXTURE_DIR=$(abspath $(LARGE_TRANSFORMER_DATA))
+	python3 tb/models/run_large_transformer_e2e.py \
+		--fixture-dir $(LARGE_TRANSFORMER_DATA)
+	mkdir -p $(GEN_DIR)/large_transformer_e2e
+	$(VERILATOR) --cc --exe --main $(VERILATOR_TRANSFORMER) \
+		-DNPU_TRANSFORMER_E2E \
+		-DNPU_LARGE_TRANSFORMER_E2E \
+		--top-module tb_npu_single_core \
+		-Mdir $(GEN_DIR)/large_transformer_e2e \
+		-o Vtb_npu_large_transformer_e2e \
+		$(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv \
+		tb/tb_npu_single_core.sv
+	mkdir -p $(BUILD_DIR)/large_transformer_e2e
+	cp -a $(GEN_DIR)/large_transformer_e2e/. \
+		$(BUILD_DIR)/large_transformer_e2e/
+	$(MAKE) -C $(BUILD_DIR)/large_transformer_e2e \
+		-f Vtb_npu_single_core.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--fixture-dir $(LARGE_TRANSFORMER_DATA) \
+		--run $(BUILD_DIR)/large_transformer_e2e/Vtb_npu_large_transformer_e2e
 
 multiwidth-reuse-test:
 	mkdir -p $(GEN_DIR)/multiwidth

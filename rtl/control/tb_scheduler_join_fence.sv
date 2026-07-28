@@ -5,6 +5,7 @@ module tb_scheduler_join_fence;
 
   logic clk;
   logic reset_n;
+  logic abort;
 
   logic         cfe_cmd_valid;
   logic         cfe_cmd_ready;
@@ -33,6 +34,7 @@ module tb_scheduler_join_fence;
   logic [3:0]  completion_engine;
   logic [7:0]  completion_opcode;
   logic [7:0]  completion_status;
+  logic        scheduler_quiescent;
 
   logic        dma_dispatch_seen_q;
   logic [11:0] dma_dispatch_id_q;
@@ -102,6 +104,7 @@ module tb_scheduler_join_fence;
     begin
       @(negedge clk);
       reset_n               = 1'b0;
+      abort                 = 1'b0;
       cfe_cmd_valid         = 1'b0;
       cfe_cmd               = 128'd0;
       dma_done_valid        = 1'b0;
@@ -405,7 +408,7 @@ module tb_scheduler_join_fence;
     .reset_n(reset_n),
     .enable_i(1'b1),
     .quiesce_i(1'b0),
-    .abort_i(1'b0),
+    .abort_i(abort),
 
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
@@ -516,7 +519,7 @@ module tb_scheduler_join_fence;
     .task_ack_ready_o(task_ack_ready),
 
     .scheduler_idle_o(),
-    .scheduler_quiescent_o(),
+    .scheduler_quiescent_o(scheduler_quiescent),
     .task_occupancy_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -666,6 +669,9 @@ module tb_scheduler_join_fence;
     end
     if (!dut.control_scan_mask_q[2])
       $fatal(1, "later Control task was not in the scan snapshot");
+    if ((dut.task_state_q[2] != NPU_TASK_WAIT_EVENT) &&
+        (dut.task_state_q[2] != NPU_TASK_READY))
+      $fatal(1, "later Control task executed before the earlier task");
     complete_dma(12'h001, NPU_STATUS_SUCCESS);
 
     cycles = 0;
@@ -677,11 +683,11 @@ module tb_scheduler_join_fence;
     end
     if (dut.task_state_q[1] != NPU_TASK_SUCCESS)
       $fatal(1, "earlier GLOBAL_FENCE did not complete successfully");
-    if (dut.task_state_q[2] != NPU_TASK_READY)
-      $fatal(1, "later Control task executed before the earlier task");
     wait_for_completion(
       2, NPU_ENGINE_CONTROL, NPU_OPCODE_GLOBAL_FENCE, NPU_STATUS_SUCCESS
     );
+    if (completion_seen_q[3])
+      $fatal(1, "later Control completion preceded the earlier task");
     wait_for_completion(
       3, NPU_ENGINE_CONTROL, NPU_OPCODE_NOP, NPU_STATUS_SUCCESS
     );
@@ -797,6 +803,246 @@ module tb_scheduler_join_fence;
       $fatal(1, "DMA-masked GLOBAL_FENCE waited for Matrix");
     complete_matrix(12'h002, NPU_STATUS_SUCCESS);
     $display("PASS: GLOBAL_FENCE ignored the unselected Matrix engine");
+
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    submit_command(make_command(
+      6'd12, 10'h002, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'h02
+    ));
+    submit_command(make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'h01, 8'h02, 8'hff
+    ));
+    wait_for_engine_pair();
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_event(1, NPU_EVENT_SUCCESS);
+    repeat (24) @(posedge clk);
+    @(negedge clk);
+    if (dma_done_ready || (dma_dispatch_id_q == 12'h003))
+      $fatal(1, "ordinary task ignored its second Event dependency");
+    complete_matrix(12'h002, NPU_STATUS_SUCCESS);
+    wait_for_event(2, NPU_EVENT_SUCCESS);
+    wait_for_dma_dispatch(12'h003);
+    complete_dma(12'h003, NPU_STATUS_SUCCESS);
+    wait_for_completion(
+      3, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D, NPU_STATUS_SUCCESS
+    );
+    $display("PASS: ordinary task requires both Event dependencies");
+
+    /*
+     * Keep the second producer active while the first producer frees slot 0.
+     * The new slot-0 waiter is then inspected on the edge that publishes the
+     * second producer's Event.  Its registered scan result must already see
+     * the terminal Event state.
+     */
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    submit_command(make_command(
+      6'd12, 10'h002, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'h02
+    ));
+    wait_for_engine_pair();
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_event(1, NPU_EVENT_SUCCESS);
+    wait_for_completion(
+      1, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D, NPU_STATUS_SUCCESS
+    );
+    acknowledge_task(12'h001);
+    submit_command(make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'h02, 8'hff, 8'hff
+    ));
+    if ((dut.task_command_id_q[0] != 12'h003) ||
+        (dut.task_state_q[0] != NPU_TASK_WAIT_EVENT))
+      $fatal(
+        1,
+        "slot-0 waiter id/state=%0h/%0d slots1/2=%0h/%0d %0h/%0d event2=%0d",
+        dut.task_command_id_q[0],
+        dut.task_state_q[0],
+        dut.task_command_id_q[1],
+        dut.task_state_q[1],
+        dut.task_command_id_q[2],
+        dut.task_state_q[2],
+        dut.event_state_q[2]
+      );
+    complete_matrix(12'h002, NPU_STATUS_SUCCESS);
+    cycles = 0;
+    while (!(dut.event_publish_pending_valid_q &&
+             (dut.event_publish_pending_slot_q == 4'd1)) &&
+           (cycles < 256)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.event_publish_pending_valid_q)
+      $fatal(1, "second producer Event was not selected for publication");
+    if (dut.wait_scan_slot_q != 4'd0)
+      $fatal(1, "Event publication did not align with slot-0 scan");
+    @(posedge clk);
+    @(negedge clk);
+    if (!(dut.wait_eval_valid_q &&
+          (dut.wait_eval_slot_q == 4'd0) &&
+          dut.wait_eval_dependency_success_q))
+      $fatal(1, "slot scanner did not forward Event publication");
+    @(posedge clk);
+    @(negedge clk);
+    if (dut.task_state_q[0] != NPU_TASK_READY)
+      $fatal(1, "forwarded Event result did not release slot-0 waiter");
+    $display("PASS: Event publication is forwarded into the slot scanner");
+
+    /*
+     * Slot 15 is the last waiter inspected after slot 0 observes the Event
+     * publication.  The scanner crosses the other fifteen slots before its
+     * registered decision identifies slot 15.
+     */
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h000, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    wait_for_dma_dispatch(12'h000);
+    for (int unsigned command_id = 1;
+         command_id < 16; command_id++) begin
+      submit_command(make_command(
+        6'd5, 10'(command_id), NPU_DTYPE_INT8, dma_payload(),
+        8'h01, 8'hff, 8'hff
+      ));
+    end
+    if ((dut.task_command_id_q[15] != 12'h00f) ||
+        (dut.task_state_q[15] != NPU_TASK_WAIT_EVENT))
+      $fatal(1, "slot-15 Event waiter was not admitted");
+    complete_dma(12'h000, NPU_STATUS_SUCCESS);
+    cycles = 0;
+    while (!(dut.event_publish_pending_valid_q &&
+             (dut.event_publish_pending_slot_q == 4'd0)) &&
+           (cycles < 256)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.event_publish_pending_valid_q)
+      $fatal(1, "producer Event was not selected for publication");
+    if (dut.wait_scan_slot_q != 4'd0)
+      $fatal(1, "producer publication did not start at scan slot 0");
+    @(posedge clk);
+    @(negedge clk);
+    if (dut.event_state_q[1] != NPU_EVENT_SUCCESS)
+      $fatal(1, "producer Event was not published");
+    cycles = 0;
+    while (!(dut.wait_eval_valid_q &&
+             (dut.wait_eval_slot_q == 4'd15) &&
+             dut.wait_eval_dependency_success_q) &&
+           (cycles < 32)) begin
+      @(posedge clk);
+      @(negedge clk);
+      cycles++;
+    end
+    if (cycles != 15)
+      $fatal(1, "slot-15 scan delay=%0d expected=15", cycles);
+    @(posedge clk);
+    @(negedge clk);
+    if (dut.task_state_q[15] != NPU_TASK_READY)
+      $fatal(1, "slot-15 waiter did not become ready");
+    $display("PASS: dependency scanner covers the 15-slot maximum delay");
+
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    submit_command(make_command(
+      6'd12, 10'h002, NPU_DTYPE_INT8, matrix_payload(),
+      8'h01, 8'hff, 8'hff
+    ));
+    wait_for_dma_dispatch(12'h001);
+    if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+        scheduler_quiescent)
+      $fatal(1, "WAIT_EVENT task was reported quiescent");
+    complete_dma(12'h001, NPU_STATUS_BUS_SLVERR);
+    cycles = 0;
+    while (!(dut.event_publish_pending_valid_q &&
+             (dut.event_publish_pending_slot_q == 4'd0)) &&
+           (cycles < 256)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.event_publish_pending_valid_q)
+      $fatal(1, "failed producer Event did not reach publication");
+    if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+        scheduler_quiescent)
+      $fatal(1, "Event publication made a waiting task quiescent");
+    wait_for_event(1, NPU_EVENT_ERROR);
+    cycles = 0;
+    while ((dut.task_state_q[1] == NPU_TASK_WAIT_EVENT) &&
+           (cycles < 32)) begin
+      if (scheduler_quiescent)
+        $fatal(1, "dependency scan was reported quiescent");
+      @(negedge clk);
+      cycles++;
+    end
+    if ((dut.task_state_q[1] != NPU_TASK_ERROR) ||
+        (dut.task_status_q[1] != NPU_STATUS_DEPENDENCY_FAILED))
+      $fatal(1, "ordinary waiter did not classify one ERROR as failure");
+    if (matrix_dispatch_seen_q)
+      $fatal(1, "failed ordinary waiter reached the Matrix engine");
+    wait_for_completion(
+      2, NPU_ENGINE_MATRIX, NPU_OPCODE_GEMM,
+      NPU_STATUS_DEPENDENCY_FAILED
+    );
+    cycles = 0;
+    while (!scheduler_quiescent && (cycles < 128)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!scheduler_quiescent)
+      $fatal(1, "terminal dependency result did not become quiescent");
+    $display(
+      "PASS: ordinary dependency failure and scheduler quiescence"
+    );
+
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    wait_for_dma_dispatch(12'h001);
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_event(1, NPU_EVENT_SUCCESS);
+    wait_for_completion(
+      1, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D, NPU_STATUS_SUCCESS
+    );
+    acknowledge_task(12'h001);
+    submit_command(make_command(
+      6'd5, 10'h002, NPU_DTYPE_INT8, dma_payload(),
+      8'h01, 8'hff, 8'hff
+    ));
+    cycles = 0;
+    while (!(dut.wait_eval_valid_q &&
+             (dut.wait_eval_slot_q == 4'd0) &&
+             dut.wait_eval_dependency_success_q) &&
+           (cycles < 32)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.wait_eval_valid_q)
+      $fatal(1, "wait result was not registered before abort");
+    abort = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    if ((dut.task_state_q[0] != NPU_TASK_ERROR) ||
+        (dut.task_status_q[0] != NPU_STATUS_ABORTED) ||
+        dut.wait_eval_valid_q)
+      $fatal(1, "abort did not override a registered wait result");
+    abort = 1'b0;
+    repeat (2) @(posedge clk);
+    if (dut.task_state_q[0] == NPU_TASK_READY)
+      $fatal(1, "aborted waiter changed to READY");
+    $display("PASS: abort overrides a registered dependency result");
 
     $display("PASS: scheduler EVENT_JOIN and masked GLOBAL_FENCE directed test");
     $finish;

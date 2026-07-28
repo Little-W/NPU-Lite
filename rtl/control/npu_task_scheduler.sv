@@ -265,10 +265,28 @@ module npu_task_scheduler #(
   logic [63:0] control_exec_seq_q;
   logic control_exec_task_valid;
 
-  logic dependency_success [TASK_SLOTS];
-  logic dependency_failed  [TASK_SLOTS];
   logic order_blocked      [TASK_SLOTS];
   logic [TASK_SLOTS-1:0] task_live_mask;
+  logic wait_task_found;
+  logic [TASK_IDX_W-1:0] wait_scan_slot_q;
+  logic [11:0] wait_scan_wait0_ref;
+  logic [11:0] wait_scan_wait1_ref;
+  logic [2:0] wait_scan_wait0_state;
+  logic [2:0] wait_scan_wait1_state;
+  logic [3:0] wait_scan_wait0_generation;
+  logic [3:0] wait_scan_wait1_generation;
+  logic [1:0] wait_scan_wait0_result;
+  logic [1:0] wait_scan_wait1_result;
+  logic wait_scan_forward_valid;
+  logic [11:0] wait_scan_forward_ref;
+  logic [2:0] wait_scan_forward_state;
+  logic wait_scan_dependency_success;
+  logic wait_scan_dependency_failed;
+  logic wait_eval_valid_q;
+  logic [TASK_IDX_W-1:0] wait_eval_slot_q;
+  logic [63:0] wait_eval_seq_q;
+  logic wait_eval_dependency_success_q;
+  logic wait_eval_dependency_failed_q;
   logic [TASK_SLOTS-1:0] cmd_predecessor_mask;
   logic event_resources_valid;
   logic cmd_static_valid;
@@ -476,29 +494,33 @@ module npu_task_scheduler #(
     endcase
   endfunction
 
-  function automatic logic event_is_success(input logic [11:0] event_ref);
+  /*
+   * Return {failed, successful} for one Event reference.  The table lookup
+   * is performed outside this function so the dependency scanner performs
+   * two indexed reads regardless of the number of task slots.
+   */
+  function automatic logic [1:0] classify_wait_event(
+    input logic [11:0] event_ref,
+    input logic [3:0] event_generation,
+    input logic [2:0] event_state
+  );
     if (event_ref == NPU_EVENT_NONE) begin
-      return 1'b1;
+      return 2'b01;
     end
     if (event_ref[7:0] >= 8'(EVENT_COUNT)) begin
-      return 1'b0;
+      return 2'b10;
     end
-    return (event_generation_q[event_ref[7:0]] == event_ref[11:8])
-        && (event_state_q[event_ref[7:0]] == NPU_EVENT_SUCCESS);
-  endfunction
-
-  function automatic logic event_is_failed(input logic [11:0] event_ref);
-    if (event_ref == NPU_EVENT_NONE) begin
-      return 1'b0;
+    if (event_generation != event_ref[11:8]) begin
+      return 2'b10;
     end
-    if (event_ref[7:0] >= 8'(EVENT_COUNT)) begin
-      return 1'b1;
+    if (event_state == NPU_EVENT_SUCCESS) begin
+      return 2'b01;
     end
-    if (event_generation_q[event_ref[7:0]] != event_ref[11:8]) begin
-      return 1'b1;
+    if ((event_state == NPU_EVENT_FREE) ||
+        (event_state == NPU_EVENT_ERROR)) begin
+      return 2'b10;
     end
-    return (event_state_q[event_ref[7:0]] == NPU_EVENT_FREE)
-        || (event_state_q[event_ref[7:0]] == NPU_EVENT_ERROR);
+    return 2'b00;
   endfunction
 
   always_comb begin
@@ -695,31 +717,93 @@ module npu_task_scheduler #(
 
   always_comb begin
     task_live_mask = '0;
+    wait_task_found = 1'b0;
     for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
       task_live_mask[slot] =
         (task_state_q[slot] != NPU_TASK_FREE) &&
         !terminal_state(task_state_q[slot]);
-      if ((task_engine_q[slot] == NPU_ENGINE_CONTROL) &&
-          (task_opcode_q[slot] == NPU_OPCODE_EVENT_JOIN) &&
-          task_cmd_q[slot][75]) begin
-        dependency_success[slot] =
-          event_is_success(task_wait0_q[slot])
-          || event_is_success(task_wait1_q[slot]);
-        dependency_failed[slot] =
-          event_is_failed(task_wait0_q[slot])
-          && event_is_failed(task_wait1_q[slot]);
-      end else begin
-        dependency_success[slot] =
-          event_is_success(task_wait0_q[slot])
-          && event_is_success(task_wait1_q[slot]);
-        dependency_failed[slot] =
-          event_is_failed(task_wait0_q[slot])
-          || event_is_failed(task_wait1_q[slot]);
+      if (task_state_q[slot] == NPU_TASK_WAIT_EVENT) begin
+        wait_task_found = 1'b1;
       end
     end
     for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
       order_blocked[slot] =
         |(task_predecessor_mask_q[slot] & task_live_mask);
+    end
+  end
+
+  /*
+   * Inspect one WAIT_EVENT slot per cycle.  Event publication is forwarded
+   * into the current table reads, avoiding another full scan when an Event
+   * becomes terminal on this edge.  A registered decision separates the
+   * Event-table reads from the task-state write controls.
+   */
+  always_comb begin
+    wait_scan_wait0_ref = task_wait0_q[wait_scan_slot_q];
+    wait_scan_wait1_ref = task_wait1_q[wait_scan_slot_q];
+    wait_scan_wait0_state = NPU_EVENT_FREE;
+    wait_scan_wait1_state = NPU_EVENT_FREE;
+    wait_scan_wait0_generation = 4'd0;
+    wait_scan_wait1_generation = 4'd0;
+
+    if ((wait_scan_wait0_ref != NPU_EVENT_NONE) &&
+        (wait_scan_wait0_ref[7:0] < 8'(EVENT_COUNT))) begin
+      wait_scan_wait0_state =
+        event_state_q[wait_scan_wait0_ref[7:0]];
+      wait_scan_wait0_generation =
+        event_generation_q[wait_scan_wait0_ref[7:0]];
+    end
+    if ((wait_scan_wait1_ref != NPU_EVENT_NONE) &&
+        (wait_scan_wait1_ref[7:0] < 8'(EVENT_COUNT))) begin
+      wait_scan_wait1_state =
+        event_state_q[wait_scan_wait1_ref[7:0]];
+      wait_scan_wait1_generation =
+        event_generation_q[wait_scan_wait1_ref[7:0]];
+    end
+
+    wait_scan_forward_valid = event_publish_pending_valid_q;
+    wait_scan_forward_ref = NPU_EVENT_NONE;
+    wait_scan_forward_state = NPU_EVENT_FREE;
+    if (event_publish_pending_valid_q) begin
+      wait_scan_forward_ref =
+        task_signal_q[event_publish_pending_slot_q];
+      wait_scan_forward_state =
+        (task_status_q[event_publish_pending_slot_q] ==
+         NPU_STATUS_SUCCESS)
+        ? NPU_EVENT_SUCCESS : NPU_EVENT_ERROR;
+    end
+    if (wait_scan_forward_valid &&
+        (wait_scan_forward_ref == wait_scan_wait0_ref)) begin
+      wait_scan_wait0_state = wait_scan_forward_state;
+    end
+    if (wait_scan_forward_valid &&
+        (wait_scan_forward_ref == wait_scan_wait1_ref)) begin
+      wait_scan_wait1_state = wait_scan_forward_state;
+    end
+
+    wait_scan_wait0_result = classify_wait_event(
+      wait_scan_wait0_ref,
+      wait_scan_wait0_generation,
+      wait_scan_wait0_state
+    );
+    wait_scan_wait1_result = classify_wait_event(
+      wait_scan_wait1_ref,
+      wait_scan_wait1_generation,
+      wait_scan_wait1_state
+    );
+
+    if ((task_engine_q[wait_scan_slot_q] == NPU_ENGINE_CONTROL) &&
+        (task_opcode_q[wait_scan_slot_q] == NPU_OPCODE_EVENT_JOIN) &&
+        task_cmd_q[wait_scan_slot_q][75]) begin
+      wait_scan_dependency_success =
+        wait_scan_wait0_result[0] || wait_scan_wait1_result[0];
+      wait_scan_dependency_failed =
+        wait_scan_wait0_result[1] && wait_scan_wait1_result[1];
+    end else begin
+      wait_scan_dependency_success =
+        wait_scan_wait0_result[0] && wait_scan_wait1_result[0];
+      wait_scan_dependency_failed =
+        wait_scan_wait0_result[1] || wait_scan_wait1_result[1];
     end
   end
 
@@ -1184,6 +1268,7 @@ module npu_task_scheduler #(
                           && !complex_active_q;
   assign scheduler_quiescent_o =
       !cmd_admit_valid_q
+      && !wait_task_found
       && !decode_pending_valid_q
       && !decode_scan_active_q
       && !dma_dispatch_valid_q
@@ -1221,6 +1306,12 @@ module npu_task_scheduler #(
       decode_scan_best_valid_q   <= 1'b0;
       decode_scan_best_slot_q    <= '0;
       decode_scan_best_seq_q     <= 64'd0;
+      wait_scan_slot_q           <= '0;
+      wait_eval_valid_q          <= 1'b0;
+      wait_eval_slot_q           <= '0;
+      wait_eval_seq_q            <= 64'd0;
+      wait_eval_dependency_success_q <= 1'b0;
+      wait_eval_dependency_failed_q  <= 1'b0;
       completion_hold_valid_q    <= 1'b0;
       completion_hold_slot_q     <= '0;
       event_publish_pending_valid_q <= 1'b0;
@@ -1282,6 +1373,21 @@ module npu_task_scheduler #(
         event_producer_q[event_idx]   <= 12'd0;
       end
     end else begin
+      if (TASK_SLOTS == 1) begin
+        wait_scan_slot_q <= '0;
+      end else if (wait_scan_slot_q ==
+                   TASK_IDX_W'(TASK_SLOTS - 1)) begin
+        wait_scan_slot_q <= '0;
+      end else begin
+        wait_scan_slot_q <= wait_scan_slot_q + 1'b1;
+      end
+      wait_eval_valid_q <=
+        task_state_q[wait_scan_slot_q] == NPU_TASK_WAIT_EVENT;
+      wait_eval_slot_q <= wait_scan_slot_q;
+      wait_eval_seq_q <= task_submit_seq_q[wait_scan_slot_q];
+      wait_eval_dependency_success_q <= wait_scan_dependency_success;
+      wait_eval_dependency_failed_q <= wait_scan_dependency_failed;
+
       cmd_id_lookup_rsp_valid_o <= cmd_id_lookup_valid_i
                                 && cmd_id_lookup_ready_o;
       if (cmd_id_lookup_valid_i && cmd_id_lookup_ready_o) begin
@@ -1574,20 +1680,25 @@ module npu_task_scheduler #(
         end
       end
 
-      for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-        if (task_state_q[slot] == NPU_TASK_WAIT_EVENT) begin
-          if (dependency_failed[slot]) begin
-            task_state_q[slot]      <= NPU_TASK_ERROR;
-            task_status_q[slot]     <= NPU_STATUS_DEPENDENCY_FAILED;
-            task_fault_addr_q[slot] <= 48'd0;
-            task_progress_q[slot]   <= 64'd0;
-            task_error_info_q[slot] <= make_error_info(
-              4'd6, NPU_STATUS_DEPENDENCY_FAILED, task_opcode_q[slot]);
-            task_done_flags_q[slot] <= 16'd0;
-            task_notify_q[slot]     <= 1'b1;
-          end else if (dependency_success[slot] && !order_blocked[slot]) begin
-            task_state_q[slot] <= NPU_TASK_READY;
-          end
+      if (wait_eval_valid_q &&
+          (task_state_q[wait_eval_slot_q] == NPU_TASK_WAIT_EVENT) &&
+          (task_submit_seq_q[wait_eval_slot_q] == wait_eval_seq_q)) begin
+        if (wait_eval_dependency_failed_q) begin
+          task_state_q[wait_eval_slot_q] <= NPU_TASK_ERROR;
+          task_status_q[wait_eval_slot_q] <=
+            NPU_STATUS_DEPENDENCY_FAILED;
+          task_fault_addr_q[wait_eval_slot_q] <= 48'd0;
+          task_progress_q[wait_eval_slot_q] <= 64'd0;
+          task_error_info_q[wait_eval_slot_q] <= make_error_info(
+            4'd6,
+            NPU_STATUS_DEPENDENCY_FAILED,
+            task_opcode_q[wait_eval_slot_q]
+          );
+          task_done_flags_q[wait_eval_slot_q] <= 16'd0;
+          task_notify_q[wait_eval_slot_q] <= 1'b1;
+        end else if (wait_eval_dependency_success_q &&
+                     !order_blocked[wait_eval_slot_q]) begin
+          task_state_q[wait_eval_slot_q] <= NPU_TASK_READY;
         end
       end
 
@@ -1967,6 +2078,8 @@ module npu_task_scheduler #(
 
       if (abort_i) begin
         released_slots_q          <= '0;
+        wait_scan_slot_q          <= '0;
+        wait_eval_valid_q         <= 1'b0;
         dma_dispatch_valid_q     <= 1'b0;
         matrix_dispatch_valid_q  <= 1'b0;
         vector_dispatch_valid_q  <= 1'b0;

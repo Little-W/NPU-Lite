@@ -11,6 +11,7 @@
 
 #define MODEL_DDR_BYTES (2u * 1024u * 1024u)
 #define MODEL_L1_BYTES NPU_REF_L1_BYTES
+#define RTL_FIXTURE_PATH_BYTES 4096u
 
 #define CHECK(call)                                                        \
     do {                                                                   \
@@ -57,14 +58,20 @@ static int address_span_valid(uint64_t address, size_t bytes)
            bytes <= MODEL_DDR_BYTES - (size_t)address;
 }
 
+static uint64_t fnv1a64_append(uint64_t hash, uint8_t value)
+{
+    hash ^= value;
+    hash *= UINT64_C(1099511628211);
+    return hash;
+}
+
 static uint64_t fnv1a64(const int8_t *values, uint32_t count)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
     uint32_t index;
 
     for (index = 0u; index < count; index++) {
-        hash ^= (uint8_t)values[index];
-        hash *= UINT64_C(1099511628211);
+        hash = fnv1a64_append(hash, (uint8_t)values[index]);
     }
     return hash;
 }
@@ -157,6 +164,329 @@ static int command_for_id(uint16_t command_id, npu_drv_cmd128_t *command)
         }
     }
     return -1;
+}
+
+static int command_image_fnv1a64(uint64_t *hash_out)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint32_t batch;
+    uint32_t written = 0u;
+
+    if (hash_out == (uint64_t *)0) {
+        return -1;
+    }
+    for (batch = 0u;
+         batch < MODEL_MODEL_COMMAND_BATCH_COUNT;
+         batch++) {
+        uint32_t begin =
+            model_model_command_batches[batch].command_id_offset;
+        uint32_t count =
+            model_model_command_batches[batch].command_count;
+        uint32_t index;
+
+        for (index = 0u; index < count; index++) {
+            npu_drv_cmd128_t command;
+            uint16_t command_id =
+                model_model_batch_command_ids[begin + index];
+            uint32_t byte;
+
+            if (command_for_id(command_id, &command) != 0) {
+                return -1;
+            }
+            for (byte = 0u; byte < 8u; byte++) {
+                hash = fnv1a64_append(
+                    hash,
+                    (uint8_t)(command.lo >> (byte * 8u)));
+            }
+            for (byte = 0u; byte < 8u; byte++) {
+                hash = fnv1a64_append(
+                    hash,
+                    (uint8_t)(command.hi >> (byte * 8u)));
+            }
+            written++;
+        }
+    }
+    if (written != MODEL_MODEL_COMMAND_COUNT) {
+        return -1;
+    }
+    *hash_out = hash;
+    return 0;
+}
+
+static int make_fixture_path(char *path,
+                             size_t path_bytes,
+                             const char *directory,
+                             const char *name)
+{
+    int length;
+
+    if (path == (char *)0 ||
+        path_bytes == 0u ||
+        directory == (const char *)0 ||
+        directory[0] == '\0' ||
+        name == (const char *)0 ||
+        name[0] == '\0') {
+        return -1;
+    }
+    length = snprintf(path, path_bytes, "%s/%s", directory, name);
+    if (length < 0 || (size_t)length >= path_bytes) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_byte_hex_file(const char *path,
+                               const uint8_t *values,
+                               size_t bytes)
+{
+    FILE *file;
+    size_t index;
+
+    if (path == (const char *)0 ||
+        values == (const uint8_t *)0 ||
+        bytes == 0u) {
+        return -1;
+    }
+    file = fopen(path, "w");
+    if (file == (FILE *)0) {
+        return -1;
+    }
+    for (index = 0u; index < bytes; index++) {
+        if (fprintf(file, "%02x\n", (unsigned)values[index]) < 0) {
+            (void)fclose(file);
+            return -1;
+        }
+    }
+    if (fclose(file) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_command_hex_file(const char *path)
+{
+    FILE *file;
+    uint32_t batch;
+    uint32_t written = 0u;
+
+    if (path == (const char *)0) {
+        return -1;
+    }
+    file = fopen(path, "w");
+    if (file == (FILE *)0) {
+        return -1;
+    }
+    for (batch = 0u;
+         batch < MODEL_MODEL_COMMAND_BATCH_COUNT;
+         batch++) {
+        uint32_t begin =
+            model_model_command_batches[batch].command_id_offset;
+        uint32_t count =
+            model_model_command_batches[batch].command_count;
+        uint32_t index;
+
+        for (index = 0u; index < count; index++) {
+            npu_drv_cmd128_t command;
+            uint16_t command_id =
+                model_model_batch_command_ids[begin + index];
+
+            if (command_for_id(command_id, &command) != 0 ||
+                fprintf(
+                    file,
+                    "%016llx%016llx\n",
+                    (unsigned long long)command.hi,
+                    (unsigned long long)command.lo) < 0) {
+                (void)fclose(file);
+                return -1;
+            }
+            written++;
+        }
+    }
+    if (written != MODEL_MODEL_COMMAND_COUNT ||
+        fclose(file) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_batch_hex_file(const char *path)
+{
+    FILE *file;
+    uint32_t batch;
+
+    if (path == (const char *)0) {
+        return -1;
+    }
+    file = fopen(path, "w");
+    if (file == (FILE *)0) {
+        return -1;
+    }
+    for (batch = 0u;
+         batch < MODEL_MODEL_COMMAND_BATCH_COUNT;
+         batch++) {
+        uint32_t count =
+            model_model_command_batches[batch].command_count;
+
+        if (count == 0u ||
+            count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS ||
+            fprintf(file, "%02x\n", (unsigned)count) < 0) {
+            (void)fclose(file);
+            return -1;
+        }
+    }
+    if (fclose(file) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_rtl_fixture_manifest(const char *path)
+{
+    const model_model_binding_t *input = &model_model_inputs[0];
+    const model_model_binding_t *probe = &model_model_outputs[0];
+    const model_model_binding_t *logits = &model_model_outputs[1];
+    const int8_t *probe_values =
+        (const int8_t *)&model_ddr[probe->ddr_addr];
+    const int8_t *logit_values =
+        (const int8_t *)&model_ddr[logits->ddr_addr];
+    uint64_t command_hash;
+    FILE *file;
+
+    if (path == (const char *)0 ||
+        command_image_fnv1a64(&command_hash) != 0) {
+        return -1;
+    }
+    file = fopen(path, "w");
+    if (file == (FILE *)0) {
+        return -1;
+    }
+    if (fprintf(
+            file,
+            "{\n"
+            "  \"format_version\": 1,\n"
+            "  \"command_bits\": 128,\n"
+            "  \"command_count\": %u,\n"
+            "  \"commands_fnv1a64\": \"%016llx\",\n"
+            "  \"batch_count\": %u,\n"
+            "  \"weight_bytes\": %u,\n"
+            "  \"weight_ddr\": %llu,\n"
+            "  \"weights_fnv1a64\": \"%016llx\",\n"
+            "  \"l1_bytes\": %u,\n"
+            "  \"system_memory_bytes\": %u,\n"
+            "  \"input_ddr\": %llu,\n"
+            "  \"input_bytes\": %u,\n"
+            "  \"input_fnv1a64\": \"%016llx\",\n"
+            "  \"probe_ddr\": %llu,\n"
+            "  \"probe_bytes\": %u,\n"
+            "  \"probe_fnv1a64\": \"%016llx\",\n"
+            "  \"logits_ddr\": %llu,\n"
+            "  \"logits_bytes\": %u,\n"
+            "  \"logits_fnv1a64\": \"%016llx\",\n"
+            "  \"commands_file\": \"commands.hex\",\n"
+            "  \"batches_file\": \"batches.hex\",\n"
+            "  \"weights_file\": \"weights.hex\",\n"
+            "  \"input_file\": \"input.hex\",\n"
+            "  \"probe_file\": \"expected_encoder.hex\",\n"
+            "  \"logits_file\": \"expected_logits.hex\"\n"
+            "}\n",
+            (unsigned)MODEL_MODEL_COMMAND_COUNT,
+            (unsigned long long)command_hash,
+            (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
+            (unsigned)MODEL_MODEL_WEIGHT_BYTES,
+            (unsigned long long)MODEL_MODEL_WEIGHT_BASE_DDR,
+            (unsigned long long)fnv1a64(
+                (const int8_t *)model_model_weights,
+                MODEL_MODEL_WEIGHT_BYTES),
+            (unsigned)MODEL_L1_BYTES,
+            (unsigned)MODEL_DDR_BYTES,
+            (unsigned long long)input->ddr_addr,
+            (unsigned)input->bytes,
+            (unsigned long long)fnv1a64(
+                lt_input_int8, LT_INPUT_ELEMENTS),
+            (unsigned long long)probe->ddr_addr,
+            (unsigned)probe->bytes,
+            (unsigned long long)fnv1a64(
+                probe_values, probe->bytes),
+            (unsigned long long)logits->ddr_addr,
+            (unsigned)logits->bytes,
+            (unsigned long long)fnv1a64(
+                logit_values, logits->bytes)) < 0) {
+        (void)fclose(file);
+        return -1;
+    }
+    if (fclose(file) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static int write_rtl_fixture(const char *directory)
+{
+    const model_model_binding_t *probe = &model_model_outputs[0];
+    const model_model_binding_t *logits = &model_model_outputs[1];
+    char commands_path[RTL_FIXTURE_PATH_BYTES];
+    char batches_path[RTL_FIXTURE_PATH_BYTES];
+    char weights_path[RTL_FIXTURE_PATH_BYTES];
+    char input_path[RTL_FIXTURE_PATH_BYTES];
+    char probe_path[RTL_FIXTURE_PATH_BYTES];
+    char logits_path[RTL_FIXTURE_PATH_BYTES];
+    char manifest_path[RTL_FIXTURE_PATH_BYTES];
+
+    if (directory == (const char *)0 || directory[0] == '\0') {
+        return 0;
+    }
+    if (make_fixture_path(
+            commands_path, sizeof(commands_path),
+            directory, "commands.hex") != 0 ||
+        make_fixture_path(
+            batches_path, sizeof(batches_path),
+            directory, "batches.hex") != 0 ||
+        make_fixture_path(
+            weights_path, sizeof(weights_path),
+            directory, "weights.hex") != 0 ||
+        make_fixture_path(
+            input_path, sizeof(input_path),
+            directory, "input.hex") != 0 ||
+        make_fixture_path(
+            probe_path, sizeof(probe_path),
+            directory, "expected_encoder.hex") != 0 ||
+        make_fixture_path(
+            logits_path, sizeof(logits_path),
+            directory, "expected_logits.hex") != 0 ||
+        make_fixture_path(
+            manifest_path, sizeof(manifest_path),
+            directory, "manifest.json") != 0 ||
+        write_command_hex_file(commands_path) != 0 ||
+        write_batch_hex_file(batches_path) != 0 ||
+        write_byte_hex_file(
+            weights_path,
+            model_model_weights,
+            MODEL_MODEL_WEIGHT_BYTES) != 0 ||
+        write_byte_hex_file(
+            input_path,
+            (const uint8_t *)lt_input_int8,
+            LT_INPUT_ELEMENTS) != 0 ||
+        write_byte_hex_file(
+            probe_path,
+            &model_ddr[probe->ddr_addr],
+            probe->bytes) != 0 ||
+        write_byte_hex_file(
+            logits_path,
+            &model_ddr[logits->ddr_addr],
+            logits->bytes) != 0 ||
+        write_rtl_fixture_manifest(manifest_path) != 0) {
+        return -1;
+    }
+    (void)printf(
+        "rtl_fixture=%s commands=%u batches=%u weights=%u "
+        "probe=%u logits=%u\n",
+        directory,
+        (unsigned)MODEL_MODEL_COMMAND_COUNT,
+        (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
+        (unsigned)MODEL_MODEL_WEIGHT_BYTES,
+        (unsigned)probe->bytes,
+        (unsigned)logits->bytes);
+    return 0;
 }
 
 static int initialize_images(void)
@@ -604,6 +934,8 @@ int main(void)
 {
     output_metrics_t metrics[LT_OUTPUT_COUNT];
     const char *result_path = getenv("LARGE_TRANSFORMER_RESULT");
+    const char *rtl_fixture_path =
+        getenv("LARGE_TRANSFORMER_RTL_DIR");
     uint32_t output;
     int passed = 1;
 
@@ -673,6 +1005,9 @@ int main(void)
             metrics[output].saturation_count != 0u) {
             passed = 0;
         }
+    }
+    if (passed != 0) {
+        CHECK(write_rtl_fixture(rtl_fixture_path));
     }
     (void)printf(
         "device_activity bursts=%llu beats=%llu responses=%llu "

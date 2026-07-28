@@ -19,6 +19,15 @@ COMPILE_REPORT := $(GENERATED_DIR)/compile_summary.json
 RESULT_JSON := $(BUILD_DIR)/large_transformer_e2e_result.json
 E2E_LOG := $(BUILD_DIR)/large_transformer_e2e.log
 RUNNER := $(BUILD_DIR)/large_transformer_infer
+RTL_FIXTURE_DIR ?= $(BUILD_DIR)/rtl_fixture
+RTL_FIXTURE_FILES := \
+	$(RTL_FIXTURE_DIR)/commands.hex \
+	$(RTL_FIXTURE_DIR)/batches.hex \
+	$(RTL_FIXTURE_DIR)/weights.hex \
+	$(RTL_FIXTURE_DIR)/input.hex \
+	$(RTL_FIXTURE_DIR)/expected_encoder.hex \
+	$(RTL_FIXTURE_DIR)/expected_logits.hex \
+	$(RTL_FIXTURE_DIR)/manifest.json
 
 MODEL_COMPILER := $(COMPILER_DIR)/npu_model_compiler.py
 MODEL_ARTIFACTS := $(COMPILER_DIR)/model_artifacts.py
@@ -26,6 +35,8 @@ ASSEMBLER := $(COMPILER_DIR)/npu_assembler.py
 CONV_LOWERING := $(COMPILER_DIR)/conv_lowering.py
 MATRIX_SCHEDULER := $(COMPILER_DIR)/matrix_outer_product.py
 FRONTEND_SOURCES := $(wildcard $(COMPILER_DIR)/frontends/*.py)
+RTL_FIXTURE_VALIDATOR := \
+	$(NPU_ROOT)/rtl/tb/models/run_large_transformer_e2e.py
 DRIVER_LIB := $(DRIVER_DIR)/build/libnpu_driver.a
 CMODEL_LIB := $(CMODEL_DIR)/build/libnpu_cmodel.a
 DRIVER_SOURCES := $(DRIVER_DIR)/Makefile \
@@ -45,7 +56,7 @@ COMPILER_FLAGS := --model-dtype int8 --fraction-bits 5 \
 	--l1-bytes 1048576 --ddr-bytes 2097152 --task-entries 8 \
 	--mt 8 --kt 16 --nt 8 --emit-raw
 
-.PHONY: all model compile check test report static-check clean
+.PHONY: all model compile check test rtl-fixture report static-check clean
 .DELETE_ON_ERROR:
 
 all: test
@@ -114,6 +125,18 @@ test: check $(RUNNER)
 	test $$status -eq 0
 	test -s $(RESULT_JSON)
 
+rtl-fixture: check $(RUNNER)
+	mkdir -p $(RTL_FIXTURE_DIR)
+	$(RM) $(RESULT_JSON) $(E2E_LOG) $(RTL_FIXTURE_FILES)
+	status=0; \
+	LARGE_TRANSFORMER_RESULT=$(RESULT_JSON) \
+	LARGE_TRANSFORMER_RTL_DIR=$(RTL_FIXTURE_DIR) \
+	$(RUNNER) > $(E2E_LOG) 2>&1 || status=$$?; \
+	cat $(E2E_LOG); \
+	test $$status -eq 0
+	test -s $(RESULT_JSON)
+	for fixture in $(RTL_FIXTURE_FILES); do test -s $$fixture; done
+
 report: $(MODEL_REPORT) $(COMPILE_REPORT)
 	$(PYTHON) -m json.tool $(MODEL_REPORT)
 	$(PYTHON) -m json.tool $(COMPILE_REPORT)
@@ -122,7 +145,8 @@ report: $(MODEL_REPORT) $(COMPILE_REPORT)
 	fi
 
 static-check:
-	python3 -m py_compile build_model.py summarize_compile.py
+	python3 -m py_compile build_model.py summarize_compile.py \
+		$(RTL_FIXTURE_VALIDATOR)
 
 clean:
 	rm -rf $(BUILD_DIR)
