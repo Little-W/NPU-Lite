@@ -26,6 +26,7 @@ class FixtureProfile:
     probe_bytes: int
     logits_bytes: int
     command_id_reuse: bool
+    estimated_macs: int
 
 
 PROFILES = {
@@ -38,6 +39,7 @@ PROFILES = {
         probe_bytes=256,
         logits_bytes=64,
         command_id_reuse=False,
+        estimated_macs=923_648,
     ),
     "million": FixtureProfile(
         name="million",
@@ -48,6 +50,7 @@ PROFILES = {
         probe_bytes=64,
         logits_bytes=16,
         command_id_reuse=True,
+        estimated_macs=1_000_576,
     ),
 }
 
@@ -268,7 +271,9 @@ def safe_ratio(numerator: int, denominator: int) -> float:
     return float(numerator) / float(denominator)
 
 
-def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
+def build_performance_report(
+    lines: Sequence[str], profile: FixtureProfile
+) -> dict[str, Any]:
     prefixes = {
         "window": "TB_LARGE_TRANSFORMER_PERF_WINDOW",
         "engines": "TB_LARGE_TRANSFORMER_PERF_ENGINES",
@@ -278,7 +283,11 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
-        "result": "TB_LARGE_TRANSFORMER_E2E_PASS",
+        "result": (
+            "TB_MILLION_TRANSFORMER_E2E_PASS"
+            if profile.name == "million"
+            else "TB_LARGE_TRANSFORMER_E2E_PASS"
+        ),
     }
     counters: dict[str, dict[str, int]] = {}
     for line in lines:
@@ -411,7 +420,7 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
             "advance",
         )
     )
-    estimated_macs = 923_648
+    estimated_macs = profile.estimated_macs
 
     return {
         "format_version": 1,
@@ -532,6 +541,7 @@ def run_simulator(
     manifest: dict[str, Any],
     paths: dict[str, Path],
     perf_report: Path | None,
+    profile: FixtureProfile,
 ) -> None:
     arguments = [
         str(binary.resolve()),
@@ -580,12 +590,12 @@ def run_simulator(
     if return_code != 0:
         raise subprocess.CalledProcessError(return_code, arguments)
     if perf_report is not None:
-        report = build_performance_report(output_lines)
+        report = build_performance_report(output_lines, profile)
         write_performance_report(perf_report, report)
         ratios = report["ratios"]
         throughput = report["throughput"]
         print(
-            "large_transformer_profile "
+            f"{profile.name}_transformer_profile "
             f"engine_active={ratios['any_engine_active']:.6f} "
             f"matrix_active={ratios['matrix_active']:.6f} "
             "pending_without_engine="
@@ -616,7 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.run is not None:
         run_simulator(
-            args.run, manifest, paths, args.perf_report
+            args.run, manifest, paths, args.perf_report, profile
         )
     elif args.perf_report is not None:
         raise RuntimeError("--perf-report requires --run")

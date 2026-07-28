@@ -367,7 +367,8 @@ million-transformer-e2e: million-transformer-verilate
 	python3 tb/models/run_large_transformer_e2e.py \
 		--profile million \
 		--fixture-dir $(MILLION_TRANSFORMER_DATA) \
-		--run $(BUILD_DIR)/million_transformer_e2e/Vtb_npu_million_transformer_e2e
+		--run $(BUILD_DIR)/million_transformer_e2e/Vtb_npu_million_transformer_e2e \
+		--perf-report $(MILLION_TRANSFORMER_PERF)
 
 multiwidth-reuse-test:
 	mkdir -p $(GEN_DIR)/multiwidth
