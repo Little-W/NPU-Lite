@@ -52,7 +52,11 @@ PKG_SRCS := \
 CONTROL_SRCS := $(filter-out control/tb_%.sv,$(wildcard control/*.sv))
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
 DIP_SRCS     := $(wildcard dip/*.sv)
-ENGINE_SRCS  := $(filter-out engines/npu_engine_pkg.sv,$(wildcard engines/*.sv))
+MV_ENGINE_TOP_SRC := engines/npu_matrix_vector_engine.sv
+ENGINE_SRCS  := \
+	$(filter-out engines/npu_engine_pkg.sv $(MV_ENGINE_TOP_SRC), \
+		$(wildcard engines/*.sv)) \
+	$(MV_ENGINE_TOP_SRC)
 TOP_SRCS     := $(wildcard top/*.sv)
 
 RTL_SRCS := $(PKG_SRCS) \

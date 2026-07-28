@@ -28,11 +28,21 @@
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_complex_math_seq.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_complex_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_dma_engine.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_base_mul4.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_group.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_pe_array.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_scalar_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_outer_engine.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_segmented_adder64.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_multi_dtype_outer_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_vector_packed_mul.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_vector_engine.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_mv_shared_mac.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_mv_l1_arbiter.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_mv_bypass_cache.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_mv_memory_path.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_vector_engine.sv
 
 /home/yusen/opt/axi_tvip_test/npu_rtl/top/npu_axi_slave_frontend.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/top/npu_single_core_top.sv

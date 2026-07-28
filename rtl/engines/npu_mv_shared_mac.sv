@@ -1,4 +1,8 @@
-module npu_mv_shared_mac (
+module npu_mv_shared_mac #(
+  parameter int unsigned ISSUE_INTERVAL = 1,
+  localparam int unsigned ISSUE_INTERVAL_W =
+    (ISSUE_INTERVAL <= 1) ? 1 : $clog2(ISSUE_INTERVAL)
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -82,6 +86,10 @@ module npu_mv_shared_mac (
   logic [255:0] array_rsp_dot_contributions;
   logic [4:0] array_rsp_element_count;
   logic [511:0] array_rsp_elements;
+  logic [ISSUE_INTERVAL_W-1:0] issue_cooldown_q;
+  logic issue_enable;
+
+  assign issue_enable = issue_cooldown_q == 0;
 
   always_comb begin
     grant_valid = 1'b0;
@@ -99,7 +107,7 @@ module npu_mv_shared_mac (
   end
 
   always_comb begin
-    array_req_valid = grant_valid;
+    array_req_valid = grant_valid && issue_enable;
     array_req_tag = 12'd0;
     array_req_elementwise = 1'b0;
     array_req_dtype_a = 2'd0;
@@ -118,7 +126,7 @@ module npu_mv_shared_mac (
       array_req_group_enable = matrix_req_group_enable_i;
       array_req_operand_a = matrix_req_operand_a_i;
       array_req_operand_b = matrix_req_operand_b_i;
-      matrix_req_ready_o = array_req_ready;
+      matrix_req_ready_o = array_req_ready && issue_enable;
     end else if (grant_valid) begin
       array_req_tag = {OWNER_VECTOR, vector_req_tag_i};
       array_req_elementwise = vector_req_elementwise_i;
@@ -127,7 +135,7 @@ module npu_mv_shared_mac (
       array_req_group_enable = vector_req_group_enable_i;
       array_req_operand_a = vector_req_operand_a_i;
       array_req_operand_b = vector_req_operand_b_i;
-      vector_req_ready_o = array_req_ready;
+      vector_req_ready_o = array_req_ready && issue_enable;
     end
   end
 
@@ -191,6 +199,7 @@ module npu_mv_shared_mac (
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       next_owner_q <= OWNER_MATRIX;
+      issue_cooldown_q <= '0;
       matrix_grant_count_o <= 32'd0;
       vector_grant_count_o <= 32'd0;
       matrix_wait_cycle_count_o <= 32'd0;
@@ -198,8 +207,13 @@ module npu_mv_shared_mac (
       request_conflict_cycle_count_o <= 32'd0;
       pe_idle_cycle_count_o <= 32'd0;
     end else begin
+      if (issue_cooldown_q != 0)
+        issue_cooldown_q <= issue_cooldown_q - 1'b1;
       if (request_accept) begin
         next_owner_q <= ~grant_owner;
+        if (ISSUE_INTERVAL > 1)
+          issue_cooldown_q <=
+            ISSUE_INTERVAL_W'(ISSUE_INTERVAL - 1);
         if (grant_owner == OWNER_MATRIX)
           matrix_grant_count_o <= matrix_grant_count_o + 1'b1;
         else

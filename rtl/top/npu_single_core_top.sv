@@ -232,28 +232,6 @@ module npu_single_core_top #(
     logic [63:0] dma_l1_rsp_rdata;
     logic [2:0] dma_l1_rsp_status;
 
-    logic matrix_l1_req_valid;
-    logic matrix_l1_req_ready;
-    logic matrix_l1_req_write;
-    logic [19:0] matrix_l1_req_addr;
-    logic [63:0] matrix_l1_req_wdata;
-    logic [7:0] matrix_l1_req_wstrb;
-    logic matrix_l1_rsp_valid;
-    logic matrix_l1_rsp_ready;
-    logic [63:0] matrix_l1_rsp_rdata;
-    logic [2:0] matrix_l1_rsp_status;
-
-    logic vector_l1_req_valid;
-    logic vector_l1_req_ready;
-    logic vector_l1_req_write;
-    logic [19:0] vector_l1_req_addr;
-    logic [63:0] vector_l1_req_wdata;
-    logic [7:0] vector_l1_req_wstrb;
-    logic vector_l1_rsp_valid;
-    logic vector_l1_rsp_ready;
-    logic [63:0] vector_l1_rsp_rdata;
-    logic [2:0] vector_l1_rsp_status;
-
     logic mv_l1_req_valid;
     logic mv_l1_req_ready;
     logic mv_l1_req_write;
@@ -274,6 +252,12 @@ module npu_single_core_top #(
     logic [7:0] mv_external_write_wstrb_q;
     logic mv_external_write_hazard_valid;
     logic [19:0] mv_external_write_hazard_addr;
+    logic [31:0] mv_matrix_pe_grant_count;
+    logic [31:0] mv_vector_pe_grant_count;
+    logic [31:0] mv_matrix_pe_wait_cycle_count;
+    logic [31:0] mv_vector_pe_wait_cycle_count;
+    logic [31:0] mv_pe_conflict_cycle_count;
+    logic [31:0] mv_pe_idle_cycle_count;
 
     logic complex_l1_req_valid;
     logic complex_l1_req_ready;
@@ -475,7 +459,13 @@ module npu_single_core_top #(
         mv_bypass_hit_count,
         mv_vector_l1_count,
         mv_l1_outstanding,
-        mv_bypass_occupancy
+        mv_bypass_occupancy,
+        mv_matrix_pe_grant_count,
+        mv_vector_pe_grant_count,
+        mv_matrix_pe_wait_cycle_count,
+        mv_vector_pe_wait_cycle_count,
+        mv_pe_conflict_cycle_count,
+        mv_pe_idle_cycle_count
     };
 
     always_ff @(posedge core_clk_i) begin
@@ -905,83 +895,32 @@ module npu_single_core_top #(
         .mif_rsp_status_i(dma_mem_rsp_status)
     );
 
-    npu_matrix_engine u_matrix_engine (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .task_valid_i(matrix_task_valid),
-        .task_ready_o(matrix_task_ready),
-        .opcode_i(matrix_task_opcode),
-        .command_id_i(matrix_task_command_id),
-        .desc_i(matrix_task_desc),
-        .done_valid_o(matrix_done_valid),
-        .done_ready_i(matrix_done_ready),
-        .done_status_o(matrix_done_status),
-        .done_fault_addr_o(matrix_done_fault_addr),
-        .done_progress_o(matrix_done_progress),
-        .l1_req_valid_o(matrix_l1_req_valid),
-        .l1_req_ready_i(matrix_l1_req_ready),
-        .l1_req_write_o(matrix_l1_req_write),
-        .l1_req_addr_o(matrix_l1_req_addr),
-        .l1_req_wdata_o(matrix_l1_req_wdata),
-        .l1_req_wstrb_o(matrix_l1_req_wstrb),
-        .l1_rsp_valid_i(matrix_l1_rsp_valid),
-        .l1_rsp_ready_o(matrix_l1_rsp_ready),
-        .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
-        .l1_rsp_status_i(matrix_l1_rsp_status)
-    );
-
-    npu_vector_engine u_vector_engine (
-        .clk_i(core_clk_i),
-        .reset_n(functional_reset_n),
-        .task_valid_i(vector_task_valid),
-        .task_ready_o(vector_task_ready),
-        .opcode_i(vector_task_opcode),
-        .command_id_i(vector_task_command_id),
-        .desc_i(vector_task_desc),
-        .done_valid_o(vector_done_valid),
-        .done_ready_i(vector_done_ready),
-        .done_status_o(vector_done_status),
-        .done_fault_addr_o(vector_done_fault_addr),
-        .done_progress_o(vector_done_progress),
-        .l1_req_valid_o(vector_l1_req_valid),
-        .l1_req_ready_i(vector_l1_req_ready),
-        .l1_req_write_o(vector_l1_req_write),
-        .l1_req_addr_o(vector_l1_req_addr),
-        .l1_req_wdata_o(vector_l1_req_wdata),
-        .l1_req_wstrb_o(vector_l1_req_wstrb),
-        .l1_rsp_valid_i(vector_l1_rsp_valid),
-        .l1_rsp_ready_o(vector_l1_rsp_ready),
-        .l1_rsp_rdata_i(vector_l1_rsp_rdata),
-        .l1_rsp_status_i(vector_l1_rsp_status)
-    );
-
-    npu_mv_memory_path #(
+    npu_matrix_vector_engine #(
         .RESPONSE_TAG_DEPTH(8),
         .BYPASS_ENTRIES(8)
-    ) u_mv_memory_path (
+    ) u_matrix_vector_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
-        .protocol_error_clear_i(interface_error_clear),
-        .matrix_req_valid_i(matrix_l1_req_valid),
-        .matrix_req_ready_o(matrix_l1_req_ready),
-        .matrix_req_write_i(matrix_l1_req_write),
-        .matrix_req_addr_i(matrix_l1_req_addr),
-        .matrix_req_wdata_i(matrix_l1_req_wdata),
-        .matrix_req_wstrb_i(matrix_l1_req_wstrb),
-        .matrix_rsp_valid_o(matrix_l1_rsp_valid),
-        .matrix_rsp_ready_i(matrix_l1_rsp_ready),
-        .matrix_rsp_rdata_o(matrix_l1_rsp_rdata),
-        .matrix_rsp_status_o(matrix_l1_rsp_status),
-        .vector_req_valid_i(vector_l1_req_valid),
-        .vector_req_ready_o(vector_l1_req_ready),
-        .vector_req_write_i(vector_l1_req_write),
-        .vector_req_addr_i(vector_l1_req_addr),
-        .vector_req_wdata_i(vector_l1_req_wdata),
-        .vector_req_wstrb_i(vector_l1_req_wstrb),
-        .vector_rsp_valid_o(vector_l1_rsp_valid),
-        .vector_rsp_ready_i(vector_l1_rsp_ready),
-        .vector_rsp_rdata_o(vector_l1_rsp_rdata),
-        .vector_rsp_status_o(vector_l1_rsp_status),
+        .matrix_task_valid_i(matrix_task_valid),
+        .matrix_task_ready_o(matrix_task_ready),
+        .matrix_opcode_i(matrix_task_opcode),
+        .matrix_command_id_i(matrix_task_command_id),
+        .matrix_desc_i(matrix_task_desc),
+        .matrix_done_valid_o(matrix_done_valid),
+        .matrix_done_ready_i(matrix_done_ready),
+        .matrix_done_status_o(matrix_done_status),
+        .matrix_done_fault_addr_o(matrix_done_fault_addr),
+        .matrix_done_progress_o(matrix_done_progress),
+        .vector_task_valid_i(vector_task_valid),
+        .vector_task_ready_o(vector_task_ready),
+        .vector_opcode_i(vector_task_opcode),
+        .vector_command_id_i(vector_task_command_id),
+        .vector_desc_i(vector_task_desc),
+        .vector_done_valid_o(vector_done_valid),
+        .vector_done_ready_i(vector_done_ready),
+        .vector_done_status_o(vector_done_status),
+        .vector_done_fault_addr_o(vector_done_fault_addr),
+        .vector_done_progress_o(vector_done_progress),
         .l1_req_valid_o(mv_l1_req_valid),
         .l1_req_ready_i(mv_l1_req_ready),
         .l1_req_write_o(mv_l1_req_write),
@@ -992,6 +931,7 @@ module npu_single_core_top #(
         .l1_rsp_ready_o(mv_l1_rsp_ready),
         .l1_rsp_rdata_i(mv_l1_rsp_rdata),
         .l1_rsp_status_i(mv_l1_rsp_status),
+        .protocol_error_clear_i(interface_error_clear),
         .bypass_clear_i(1'b0),
         .external_write_valid_i(mv_external_write_valid_q),
         .external_write_addr_i(mv_external_write_addr_q),
@@ -1004,9 +944,21 @@ module npu_single_core_top #(
         ),
         .bypass_hit_count_o(mv_bypass_hit_count),
         .vector_l1_count_o(mv_vector_l1_count),
-        .outstanding_o(mv_l1_outstanding),
+        .l1_outstanding_o(mv_l1_outstanding),
         .bypass_occupancy_o(mv_bypass_occupancy),
-        .protocol_error_o(mv_protocol_error)
+        .protocol_error_o(mv_protocol_error),
+        .matrix_pe_grant_count_o(mv_matrix_pe_grant_count),
+        .vector_pe_grant_count_o(mv_vector_pe_grant_count),
+        .matrix_pe_wait_cycle_count_o(
+            mv_matrix_pe_wait_cycle_count
+        ),
+        .vector_pe_wait_cycle_count_o(
+            mv_vector_pe_wait_cycle_count
+        ),
+        .pe_conflict_cycle_count_o(
+            mv_pe_conflict_cycle_count
+        ),
+        .pe_idle_cycle_count_o(mv_pe_idle_cycle_count)
     );
 
     npu_complex_engine u_complex_engine (

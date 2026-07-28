@@ -260,7 +260,7 @@ module tb_npu_single_core;
     logic [63:0] perf_complex_state_cycles_q [0:31];
     logic [63:0] perf_outer_mac_cycles_q;
     logic [63:0] perf_scalar_state_cycles_q [0:31];
-    logic [63:0] perf_outer_state_cycles_q [0:15];
+    logic [63:0] perf_outer_state_cycles_q [0:31];
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
     logic [39:0] finite_m_axi_addr_base_q;
     logic [39:0] finite_m_axi_addr_limit_q;
@@ -379,7 +379,7 @@ module tb_npu_single_core;
                 perf_scalar_state_cycles_q[state_index] <= 64'd0;
             end
             for (int unsigned state_index = 0;
-                 state_index < 16; state_index++) begin
+                 state_index < 32; state_index++) begin
                 perf_outer_state_cycles_q[state_index] <= 64'd0;
             end
         end else begin
@@ -447,16 +447,26 @@ module tb_npu_single_core;
                 if (dut.dma_l1_req_valid && !dut.dma_l1_req_ready)
                     perf_dma_l1_wait_cycles_q <=
                         perf_dma_l1_wait_cycles_q + 1'b1;
-                if (dut.matrix_l1_req_valid)
+                if (
+                    dut.u_matrix_vector_engine.matrix_l1_req_valid
+                )
                     perf_matrix_l1_request_cycles_q <=
                         perf_matrix_l1_request_cycles_q + 1'b1;
-                if (dut.matrix_l1_req_valid && !dut.matrix_l1_req_ready)
+                if (
+                    dut.u_matrix_vector_engine.matrix_l1_req_valid &&
+                    !dut.u_matrix_vector_engine.matrix_l1_req_ready
+                )
                     perf_matrix_l1_wait_cycles_q <=
                         perf_matrix_l1_wait_cycles_q + 1'b1;
-                if (dut.vector_l1_req_valid)
+                if (
+                    dut.u_matrix_vector_engine.vector_l1_req_valid
+                )
                     perf_vector_l1_request_cycles_q <=
                         perf_vector_l1_request_cycles_q + 1'b1;
-                if (dut.vector_l1_req_valid && !dut.vector_l1_req_ready)
+                if (
+                    dut.u_matrix_vector_engine.vector_l1_req_valid &&
+                    !dut.u_matrix_vector_engine.vector_l1_req_ready
+                )
                     perf_vector_l1_wait_cycles_q <=
                         perf_vector_l1_wait_cycles_q + 1'b1;
                 if (dut.complex_l1_req_valid)
@@ -466,7 +476,10 @@ module tb_npu_single_core;
                     perf_complex_l1_wait_cycles_q <=
                         perf_complex_l1_wait_cycles_q + 1'b1;
 
-                if (dut.u_matrix_engine.active_path_q == 2)
+                if (
+                    dut.u_matrix_vector_engine
+                        .u_matrix_controller.active_path_q == 2
+                )
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_task_scheduler.dma_active_q)
@@ -480,26 +493,42 @@ module tb_npu_single_core;
                     ] <= perf_complex_state_cycles_q[
                         dut.u_complex_engine.state_q
                     ] + 1'b1;
-                if (dut.u_matrix_engine.active_path_q == 3)
+                if (
+                    dut.u_matrix_vector_engine
+                        .u_matrix_controller.active_path_q == 3
+                )
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
                 if (
-                    dut.u_matrix_engine.active_path_q == 3 &&
-                    dut.u_matrix_engine.u_outer_engine.mac_valid_q
+                    dut.u_matrix_vector_engine
+                        .u_matrix_controller.active_path_q == 3 &&
+                    dut.u_matrix_vector_engine.matrix_pe_req_valid
                 )
                     perf_outer_mac_cycles_q <=
                         perf_outer_mac_cycles_q + 1'b1;
-                if (dut.u_matrix_engine.active_path_q == 3)
+                if (
+                    dut.u_matrix_vector_engine
+                        .u_matrix_controller.active_path_q == 3
+                )
                     perf_outer_state_cycles_q[
-                        dut.u_matrix_engine.u_outer_engine.state_q
+                        dut.u_matrix_vector_engine
+                            .u_matrix_controller
+                            .u_multi_dtype_outer_engine.state_q
                     ] <= perf_outer_state_cycles_q[
-                        dut.u_matrix_engine.u_outer_engine.state_q
+                        dut.u_matrix_vector_engine
+                            .u_matrix_controller
+                            .u_multi_dtype_outer_engine.state_q
                     ] + 1'b1;
-                if (dut.u_matrix_engine.active_path_q == 2)
+                if (
+                    dut.u_matrix_vector_engine
+                        .u_matrix_controller.active_path_q == 2
+                )
                     perf_scalar_state_cycles_q[
-                        dut.u_matrix_engine.u_scalar_engine.state_q
+                        dut.u_matrix_vector_engine
+                            .u_matrix_controller.u_scalar_engine.state_q
                     ] <= perf_scalar_state_cycles_q[
-                        dut.u_matrix_engine.u_scalar_engine.state_q
+                        dut.u_matrix_vector_engine
+                            .u_matrix_controller.u_scalar_engine.state_q
                     ] + 1'b1;
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
@@ -521,19 +550,37 @@ module tb_npu_single_core;
                     if (dut.dma_l1_req_addr > request_max)
                         request_max = dut.dma_l1_req_addr;
                 end
-                if (dut.matrix_l1_req_valid) begin
-                    if ({1'b0, dut.matrix_l1_req_addr} + 21'd7 >=
+                if (
+                    dut.u_matrix_vector_engine.matrix_l1_req_valid
+                ) begin
+                    if (
+                        {1'b0,
+                         dut.u_matrix_vector_engine.matrix_l1_req_addr} +
+                        21'd7 >=
                         21'(TB_L1_BYTES))
                         $fatal(1, "Matrix L1 request exceeds 32 KiB");
-                    if (dut.matrix_l1_req_addr > request_max)
-                        request_max = dut.matrix_l1_req_addr;
+                    if (
+                        dut.u_matrix_vector_engine.matrix_l1_req_addr >
+                        request_max
+                    )
+                        request_max =
+                            dut.u_matrix_vector_engine.matrix_l1_req_addr;
                 end
-                if (dut.vector_l1_req_valid) begin
-                    if ({1'b0, dut.vector_l1_req_addr} + 21'd7 >=
+                if (
+                    dut.u_matrix_vector_engine.vector_l1_req_valid
+                ) begin
+                    if (
+                        {1'b0,
+                         dut.u_matrix_vector_engine.vector_l1_req_addr} +
+                        21'd7 >=
                         21'(TB_L1_BYTES))
                         $fatal(1, "Vector L1 request exceeds 32 KiB");
-                    if (dut.vector_l1_req_addr > request_max)
-                        request_max = dut.vector_l1_req_addr;
+                    if (
+                        dut.u_matrix_vector_engine.vector_l1_req_addr >
+                        request_max
+                    )
+                        request_max =
+                            dut.u_matrix_vector_engine.vector_l1_req_addr;
                 end
                 if (dut.complex_l1_req_valid) begin
                     if ({1'b0, dut.complex_l1_req_addr} + 21'd7 >=
@@ -615,7 +662,10 @@ module tb_npu_single_core;
             finite_system_max_addr_q <= 40'd0;
 `endif
         end else begin
-            if (dut.matrix_l1_req_valid && dut.matrix_l1_req_ready) begin
+            if (
+                dut.u_matrix_vector_engine.matrix_l1_req_valid &&
+                dut.u_matrix_vector_engine.matrix_l1_req_ready
+            ) begin
                 matrix_l1_handshakes_q <= matrix_l1_handshakes_q + 1'b1;
                 unique case (dut.matrix_active_id_q)
                     12'h106:
@@ -627,7 +677,10 @@ module tb_npu_single_core;
                     default: begin end
                 endcase
             end
-            if (dut.vector_l1_req_valid && dut.vector_l1_req_ready) begin
+            if (
+                dut.u_matrix_vector_engine.vector_l1_req_valid &&
+                dut.u_matrix_vector_engine.vector_l1_req_ready
+            ) begin
                 vector_l1_handshakes_q <= vector_l1_handshakes_q + 1'b1;
             end
             if (dut.matrix_done_valid && dut.matrix_done_ready &&

@@ -19,11 +19,21 @@ rtl_snapshot/dip/dip_data_preprocess.sv
 rtl_snapshot/dip/dip_gemm_core.sv
 
 rtl_snapshot/engines/npu_dma_engine.sv
+rtl_snapshot/engines/npu_matrix_base_mul4.sv
+rtl_snapshot/engines/npu_shared_mac_group.sv
+rtl_snapshot/engines/npu_shared_mac_pe_array.sv
 rtl_snapshot/engines/npu_matrix_scalar_engine.sv
 rtl_snapshot/engines/npu_matrix_outer_engine.sv
+rtl_snapshot/engines/npu_matrix_segmented_adder64.sv
+rtl_snapshot/engines/npu_matrix_multi_dtype_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_engine.sv
 rtl_snapshot/engines/npu_vector_packed_mul.sv
 rtl_snapshot/engines/npu_vector_engine.sv
+rtl_snapshot/engines/npu_mv_shared_mac.sv
+rtl_snapshot/engines/npu_mv_l1_arbiter.sv
+rtl_snapshot/engines/npu_mv_bypass_cache.sv
+rtl_snapshot/engines/npu_mv_memory_path.sv
+rtl_snapshot/engines/npu_matrix_vector_engine.sv
 rtl_snapshot/engines/npu_fp32_alu_seq.sv
 rtl_snapshot/engines/npu_complex_math_seq.sv
 rtl_snapshot/engines/npu_complex_engine.sv
