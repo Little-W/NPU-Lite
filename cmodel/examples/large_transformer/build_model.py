@@ -41,7 +41,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument(
         "--profile",
-        choices=("large", "million"),
+        choices=("large", "million", "large_matrix"),
         default="large",
     )
     return parser.parse_args(argv)
@@ -80,6 +80,16 @@ def configure_profile(profile: str) -> None:
         SEED = 20260729
         MODEL_NAME = "million_parameter_transformer_token_predictor"
         REPORT_PURPOSE = "million_parameter_transformer_stress"
+    elif profile == "large_matrix":
+        TOKENS = 32
+        WIDTH = 64
+        HEADS = 4
+        FFN_WIDTH = 7680
+        ENCODER_BLOCKS = 1
+        OUTPUT_FEATURES = 16
+        SEED = 20260730
+        MODEL_NAME = "large_matrix_transformer_token_predictor"
+        REPORT_PURPOSE = "large_matrix_transformer_stress"
     else:
         raise RuntimeError(f"unsupported stress profile {profile!r}")
     HEAD_WIDTH = WIDTH // HEADS
@@ -231,7 +241,11 @@ def build_network() -> tuple[
         normalized = attention_norm(attention_added)
         expand = keras.layers.Dense(
             FFN_WIDTH,
-            activation="gelu",
+            activation=(
+                "linear"
+                if STRESS_PROFILE == "large_matrix"
+                else "gelu"
+            ),
             use_bias=False,
             name=f"encoder{block + 1}_ffn_expand",
         )
@@ -310,9 +324,12 @@ def assign_q5_weights(
 
     for pair in norm_layers:
         for normalization in pair:
+            gamma_code = (
+                20 if STRESS_PROFILE == "large_matrix" else 24
+            )
             gamma = np.full(
                 normalization.gamma.shape,
-                np.float32(24) * SCALE,
+                np.float32(gamma_code) * SCALE,
                 dtype=np.float32,
             )
             beta = q5_values(
@@ -385,6 +402,7 @@ def fixture_header(
     input_q: np.ndarray,
     outputs_q: Sequence[np.ndarray],
     total_parameters: int,
+    estimated_macs: int,
 ) -> bytes:
     probe_elements = TOKENS * WIDTH
     logit_elements = TOKENS * OUTPUT_FEATURES
@@ -394,9 +412,12 @@ def fixture_header(
     output_elements = [probe_elements] * ENCODER_BLOCKS + [
         logit_elements
     ]
-    output_max_errors = [4] * ENCODER_BLOCKS + [
-        6 if STRESS_PROFILE == "million" else 3
-    ]
+    if STRESS_PROFILE == "large_matrix":
+        output_max_errors = [5] * ENCODER_BLOCKS + [5]
+    else:
+        output_max_errors = [4] * ENCODER_BLOCKS + [
+            6 if STRESS_PROFILE == "million" else 3
+        ]
     output_mae_limits = [1.5] * ENCODER_BLOCKS + [1.5]
     output_names = [
         f"encoder{index + 1}_probe"
@@ -406,6 +427,7 @@ def fixture_header(
         "#ifndef LARGE_TRANSFORMER_FIXTURE_H\n"
         "#define LARGE_TRANSFORMER_FIXTURE_H\n\n"
         "#include <stdint.h>\n\n"
+        f'#define LT_STRESS_PROFILE "{STRESS_PROFILE}"\n'
         f"#define LT_TOKENS {TOKENS}u\n"
         f"#define LT_WIDTH {WIDTH}u\n"
         f"#define LT_HEADS {HEADS}u\n"
@@ -415,6 +437,7 @@ def fixture_header(
         f"#define LT_OUTPUT_FEATURES {OUTPUT_FEATURES}u\n"
         f"#define LT_FRACTION_BITS {FRACTION_BITS}u\n"
         f"#define LT_TOTAL_PARAMETERS {total_parameters}u\n"
+        f"#define LT_ESTIMATED_MACS UINT64_C({estimated_macs})\n"
         f"#define LT_INPUT_ELEMENTS {probe_elements}u\n"
         f"#define LT_PROBE_ELEMENTS {probe_elements}u\n"
         f"#define LT_LOGIT_ELEMENTS {logit_elements}u\n"
@@ -609,9 +632,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         + OUTPUT_FEATURES
     )
     total_parameters = int(model.count_params())
-    minimum_parameters = (
-        1_000_000 if STRESS_PROFILE == "million" else 220_000
-    )
+    minimum_parameters = {
+        "large": 220_000,
+        "million": 1_000_000,
+        "large_matrix": 1_000_000,
+    }[STRESS_PROFILE]
     if (
         total_parameters != expected_parameters
         or total_parameters < minimum_parameters
@@ -622,11 +647,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     save_model(model, args.model)
+    matrices = logical_matrices()
+    estimated_macs = sum(
+        int(item["instances"])
+        * int(item["m"])
+        * int(item["n"])
+        * int(item["k"])
+        for item in matrices
+    )
     atomic_write(
         args.fixture,
-        fixture_header(input_q, outputs_q, total_parameters),
+        fixture_header(
+            input_q, outputs_q, total_parameters, estimated_macs
+        ),
     )
-    matrices = logical_matrices()
     report = {
         "format_version": 1,
         "purpose": REPORT_PURPOSE,
@@ -662,13 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "logical_matrix_multiplication_count": operation_count(
             matrices
         ),
-        "estimated_mac_count": sum(
-            int(item["instances"])
-            * int(item["m"])
-            * int(item["n"])
-            * int(item["k"])
-            for item in matrices
-        ),
+        "estimated_mac_count": estimated_macs,
         "input": array_summary(input_values),
         "keras_outputs": {
             f"output_{index}": array_summary(value)

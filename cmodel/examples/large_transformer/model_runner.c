@@ -338,12 +338,48 @@ static int write_rtl_fixture_manifest(const char *path)
         (const int8_t *)&model_ddr[probe->ddr_addr];
     const int8_t *logit_values =
         (const int8_t *)&model_ddr[logits->ddr_addr];
+    uint32_t dma_operations = 0u;
+    uint32_t matrix_operations = 0u;
+    uint32_t vector_operations = 0u;
+    uint32_t complex_operations = 0u;
+    uint32_t adjacent_matrix_pairs = 0u;
+    uint32_t longest_matrix_run = 0u;
+    uint32_t matrix_run = 0u;
+    uint32_t operation;
     uint64_t command_hash;
     FILE *file;
 
     if (path == (const char *)0 ||
         command_image_fnv1a64(&command_hash) != 0) {
         return -1;
+    }
+    for (operation = 0u;
+         operation < MODEL_MODEL_OPERATION_COUNT;
+         operation++) {
+        const char *engine =
+            model_model_operations[operation].engine;
+
+        if (strcmp(engine, "dma") == 0) {
+            dma_operations++;
+            matrix_run = 0u;
+        } else if (strcmp(engine, "matrix") == 0) {
+            matrix_operations++;
+            if (matrix_run != 0u) {
+                adjacent_matrix_pairs++;
+            }
+            matrix_run++;
+            if (matrix_run > longest_matrix_run) {
+                longest_matrix_run = matrix_run;
+            }
+        } else if (strcmp(engine, "vector") == 0) {
+            vector_operations++;
+            matrix_run = 0u;
+        } else if (strcmp(engine, "complex") == 0) {
+            complex_operations++;
+            matrix_run = 0u;
+        } else {
+            return -1;
+        }
     }
     file = fopen(path, "w");
     if (file == (FILE *)0) {
@@ -353,6 +389,14 @@ static int write_rtl_fixture_manifest(const char *path)
             file,
             "{\n"
             "  \"format_version\": 1,\n"
+            "  \"model_profile\": \"%s\",\n"
+            "  \"parameters\": %u,\n"
+            "  \"tokens\": %u,\n"
+            "  \"width\": %u,\n"
+            "  \"heads\": %u,\n"
+            "  \"head_width\": %u,\n"
+            "  \"ffn_width\": %u,\n"
+            "  \"estimated_macs\": %llu,\n"
             "  \"command_bits\": 128,\n"
             "  \"command_count\": %u,\n"
             "  \"commands_fnv1a64\": \"%016llx\",\n"
@@ -362,8 +406,11 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"input_base\": %llu,\n"
             "  \"weight_base\": %llu,\n"
             "  \"work_base\": %llu,\n"
+            "  \"work_bytes\": %u,\n"
             "  \"output_base\": %llu,\n"
+            "  \"output_region_bytes\": %u,\n"
             "  \"kv_base\": %llu,\n"
+            "  \"kv_bytes\": %u,\n"
             "  \"m_axi_addr_base\": %llu,\n"
             "  \"m_axi_addr_limit\": %llu,\n"
             "  \"weights_fnv1a64\": \"%016llx\",\n"
@@ -378,6 +425,12 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"logits_ddr\": %llu,\n"
             "  \"logits_bytes\": %u,\n"
             "  \"logits_fnv1a64\": \"%016llx\",\n"
+            "  \"dma_operations\": %u,\n"
+            "  \"matrix_operations\": %u,\n"
+            "  \"vector_operations\": %u,\n"
+            "  \"complex_operations\": %u,\n"
+            "  \"adjacent_matrix_pairs\": %u,\n"
+            "  \"longest_matrix_run\": %u,\n"
             "  \"commands_file\": \"commands.hex\",\n"
             "  \"batches_file\": \"batches.hex\",\n"
             "  \"weights_file\": \"weights.hex\",\n"
@@ -385,6 +438,14 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"probe_file\": \"expected_encoder.hex\",\n"
             "  \"logits_file\": \"expected_logits.hex\"\n"
             "}\n",
+            LT_STRESS_PROFILE,
+            (unsigned)LT_TOTAL_PARAMETERS,
+            (unsigned)LT_TOKENS,
+            (unsigned)LT_WIDTH,
+            (unsigned)LT_HEADS,
+            (unsigned)LT_HEAD_WIDTH,
+            (unsigned)LT_FFN_WIDTH,
+            (unsigned long long)LT_ESTIMATED_MACS,
             (unsigned)MODEL_MODEL_COMMAND_COUNT,
             (unsigned long long)command_hash,
             (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
@@ -393,8 +454,11 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned long long)MODEL_MODEL_INPUT_BASE,
             (unsigned long long)MODEL_MODEL_WEIGHT_BASE,
             (unsigned long long)MODEL_MODEL_WORK_BASE,
+            (unsigned)MODEL_MODEL_WORK_REGION_BYTES,
             (unsigned long long)MODEL_MODEL_OUTPUT_BASE,
+            (unsigned)MODEL_MODEL_OUTPUT_REGION_BYTES,
             (unsigned long long)MODEL_MODEL_KV_BASE,
+            (unsigned)MODEL_MODEL_KV_REGION_BYTES,
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_BASE,
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_LIMIT,
             (unsigned long long)fnv1a64(
@@ -413,7 +477,13 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned long long)logits->ddr_addr,
             (unsigned)logits->bytes,
             (unsigned long long)fnv1a64(
-                logit_values, logits->bytes)) < 0) {
+                logit_values, logits->bytes),
+            (unsigned)dma_operations,
+            (unsigned)matrix_operations,
+            (unsigned)vector_operations,
+            (unsigned)complex_operations,
+            (unsigned)adjacent_matrix_pairs,
+            (unsigned)longest_matrix_run) < 0) {
         (void)fclose(file);
         return -1;
     }

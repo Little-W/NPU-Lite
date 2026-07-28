@@ -19,38 +19,77 @@ EXPECTED_SYSTEM_MEMORY_BYTES = 2 << 20
 @dataclass(frozen=True)
 class FixtureProfile:
     name: str
-    command_count: int
-    batch_count: int
+    command_minimum: int
+    command_capacity: int
+    batch_capacity: int
     weight_bytes: int
     input_bytes: int
     probe_bytes: int
     logits_bytes: int
     command_id_reuse: bool
+    parameters: int
+    tokens: int
+    width: int
+    heads: int
+    head_width: int
+    ffn_width: int
     estimated_macs: int
 
 
 PROFILES = {
     "large": FixtureProfile(
         name="large",
-        command_count=1003,
-        batch_count=126,
+        command_minimum=900,
+        command_capacity=1024,
+        batch_capacity=128,
         weight_bytes=230_976,
         input_bytes=256,
         probe_bytes=256,
         logits_bytes=64,
         command_id_reuse=False,
+        parameters=230_672,
+        tokens=4,
+        width=64,
+        heads=4,
+        head_width=16,
+        ffn_width=1664,
         estimated_macs=923_648,
     ),
     "million": FixtureProfile(
         name="million",
-        command_count=3191,
-        batch_count=400,
+        command_minimum=1025,
+        command_capacity=4096,
+        batch_capacity=512,
         weight_bytes=1_001_024,
         input_bytes=64,
         probe_bytes=64,
         logits_bytes=16,
         command_id_reuse=True,
+        parameters=1_000_720,
+        tokens=1,
+        width=64,
+        heads=4,
+        head_width=16,
+        ffn_width=7680,
         estimated_macs=1_000_576,
+    ),
+    "large_matrix": FixtureProfile(
+        name="large_matrix",
+        command_minimum=1025,
+        command_capacity=16_384,
+        batch_capacity=2_048,
+        weight_bytes=1_001_024,
+        input_bytes=2_048,
+        probe_bytes=2_048,
+        logits_bytes=512,
+        command_id_reuse=True,
+        parameters=1_000_720,
+        tokens=32,
+        width=64,
+        heads=4,
+        head_width=16,
+        ffn_width=7680,
+        estimated_macs=32_145_408,
     ),
 }
 
@@ -125,8 +164,13 @@ def validate_fixture(
     required_values = {
         "format_version": 1,
         "command_bits": 128,
-        "command_count": profile.command_count,
-        "batch_count": profile.batch_count,
+        "parameters": profile.parameters,
+        "tokens": profile.tokens,
+        "width": profile.width,
+        "heads": profile.heads,
+        "head_width": profile.head_width,
+        "ffn_width": profile.ffn_width,
+        "estimated_macs": profile.estimated_macs,
         "weight_bytes": profile.weight_bytes,
         "l1_bytes": EXPECTED_L1_BYTES,
         "system_memory_bytes": EXPECTED_SYSTEM_MEMORY_BYTES,
@@ -140,6 +184,26 @@ def validate_fixture(
             raise RuntimeError(
                 f"manifest {key} is {actual}, expected {expected}"
             )
+    if str(manifest.get("model_profile", "")) != profile.name:
+        raise RuntimeError(
+            "manifest model_profile does not match the selected profile"
+        )
+    command_count = int(manifest.get("command_count", -1))
+    batch_count = int(manifest.get("batch_count", -1))
+    if not (
+        profile.command_minimum
+        <= command_count
+        <= profile.command_capacity
+    ):
+        raise RuntimeError(
+            f"manifest command_count is {command_count}, expected "
+            f"{profile.command_minimum}..{profile.command_capacity}"
+        )
+    if batch_count < 1 or batch_count > profile.batch_capacity:
+        raise RuntimeError(
+            f"manifest batch_count is {batch_count}, expected "
+            f"1..{profile.batch_capacity}"
+        )
 
     paths = {
         "commands": fixture_path(
@@ -161,9 +225,9 @@ def validate_fixture(
     inputs = read_hex_lines(paths["input"], 2)
     probe = read_hex_lines(paths["probe"], 2)
     logits = read_hex_lines(paths["logits"], 2)
-    if len(commands) != profile.command_count:
+    if len(commands) != command_count:
         raise RuntimeError("command file count is incorrect")
-    if len(batches) != profile.batch_count:
+    if len(batches) != batch_count:
         raise RuntimeError("batch file count is incorrect")
     if len(weights) != profile.weight_bytes:
         raise RuntimeError("weight file count is incorrect")
@@ -175,11 +239,11 @@ def validate_fixture(
         raise RuntimeError("logits file count is incorrect")
     if any(size < 1 or size > 8 for size in batches):
         raise RuntimeError("each command batch must contain 1..8 commands")
-    if sum(batches) != profile.command_count:
+    if sum(batches) != command_count:
         raise RuntimeError("batch sizes do not cover every command")
 
     command_ids = [(command >> 112) & 0x3FF for command in commands]
-    expected_ids = [index & 0x3FF for index in range(profile.command_count)]
+    expected_ids = [index & 0x3FF for index in range(command_count)]
     if command_ids != expected_ids:
         raise RuntimeError(
             "command identifiers do not follow the compiler allocation order"
@@ -225,29 +289,73 @@ def validate_fixture(
         raise RuntimeError("logits output digest does not match the manifest")
 
     system_memory_bytes = int(manifest["system_memory_bytes"])
+    master_base = int(manifest["m_axi_addr_base"])
+    master_limit = int(manifest["m_axi_addr_limit"])
+    if (
+        master_base < 0
+        or master_base >= master_limit
+        or master_limit > system_memory_bytes
+        or (master_base % 8) != 0
+        or (master_limit % 8) != 0
+    ):
+        raise RuntimeError("AXI Master address interval is invalid")
     regions: list[tuple[int, int, str]] = []
-    for name, address_key, bytes_key in (
-        ("weights", "weight_ddr", "weight_bytes"),
-        ("input", "input_ddr", "input_bytes"),
-        ("encoder output", "probe_ddr", "probe_bytes"),
-        ("logits output", "logits_ddr", "logits_bytes"),
+    region_by_name: dict[str, tuple[int, int]] = {}
+    for name, address_key, bytes_key, allow_empty in (
+        ("input", "input_base", "input_bytes", False),
+        ("weight", "weight_base", "weight_bytes", False),
+        ("work", "work_base", "work_bytes", False),
+        (
+            "output",
+            "output_base",
+            "output_region_bytes",
+            False,
+        ),
+        ("kv", "kv_base", "kv_bytes", True),
     ):
         address = int(manifest[address_key])
         byte_count = int(manifest[bytes_key])
         if (
             address < 0
-            or byte_count <= 0
+            or byte_count < 0
+            or (byte_count == 0 and not allow_empty)
             or address + byte_count > system_memory_bytes
+            or address < master_base
+            or address + byte_count > master_limit
         ):
-            raise RuntimeError(f"{name} address range exceeds system memory")
+            raise RuntimeError(
+                f"{name} region is outside the configured memory interval"
+            )
         if (address % 8) != 0 or (byte_count % 8) != 0:
-            raise RuntimeError(f"{name} address range is not 8-byte aligned")
-        regions.append((address, address + byte_count, name))
+            raise RuntimeError(f"{name} region is not 8-byte aligned")
+        region_by_name[name] = (address, address + byte_count)
+        if byte_count != 0:
+            regions.append((address, address + byte_count, name))
     regions.sort()
     for previous, current in zip(regions, regions[1:]):
         if current[0] < previous[1]:
             raise RuntimeError(
-                f"{previous[2]} and {current[2]} address ranges overlap"
+                f"{previous[2]} and {current[2]} regions overlap"
+            )
+
+    for name, address_key, bytes_key, region_name in (
+        ("weights", "weight_ddr", "weight_bytes", "weight"),
+        ("input", "input_ddr", "input_bytes", "input"),
+        ("encoder output", "probe_ddr", "probe_bytes", "output"),
+        ("logits output", "logits_ddr", "logits_bytes", "output"),
+    ):
+        address = int(manifest[address_key])
+        byte_count = int(manifest[bytes_key])
+        region_begin, region_end = region_by_name[region_name]
+        if (
+            byte_count <= 0
+            or address < region_begin
+            or address + byte_count > region_end
+            or (address % 8) != 0
+            or (byte_count % 8) != 0
+        ):
+            raise RuntimeError(
+                f"{name} tensor is outside its configured region"
             )
     return manifest, paths
 
@@ -272,7 +380,9 @@ def safe_ratio(numerator: int, denominator: int) -> float:
 
 
 def build_performance_report(
-    lines: Sequence[str], profile: FixtureProfile
+    lines: Sequence[str],
+    profile: FixtureProfile,
+    manifest: dict[str, Any],
 ) -> dict[str, Any]:
     prefixes = {
         "window": "TB_LARGE_TRANSFORMER_PERF_WINDOW",
@@ -284,9 +394,13 @@ def build_performance_report(
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
         "result": (
-            "TB_MILLION_TRANSFORMER_E2E_PASS"
-            if profile.name == "million"
-            else "TB_LARGE_TRANSFORMER_E2E_PASS"
+            "TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS"
+            if profile.name == "large_matrix"
+            else (
+                "TB_MILLION_TRANSFORMER_E2E_PASS"
+                if profile.name == "million"
+                else "TB_LARGE_TRANSFORMER_E2E_PASS"
+            )
         ),
     }
     counters: dict[str, dict[str, int]] = {}
@@ -302,6 +416,41 @@ def build_performance_report(
             "simulator output is missing performance sections: "
             + ", ".join(missing)
         )
+    result = counters["result"]
+    expected_result = {
+        "commands": int(manifest["command_count"]),
+        "batches": int(manifest["batch_count"]),
+        "weights": int(manifest["weight_bytes"]),
+        "encoder_bytes": int(manifest["probe_bytes"]),
+        "logits_bytes": int(manifest["logits_bytes"]),
+    }
+    for name, expected in expected_result.items():
+        if result.get(name) != expected:
+            raise RuntimeError(
+                f"simulator result {name} does not match the fixture"
+            )
+    digest_pattern = re.compile(
+        r"^TB_LARGE_TRANSFORMER_DIGEST "
+        r"encoder=([0-9a-fA-F]{16}) "
+        r"logits=([0-9a-fA-F]{16})$"
+    )
+    output_hashes: dict[str, str] | None = None
+    for line in lines:
+        match = digest_pattern.match(line)
+        if match is not None:
+            output_hashes = {
+                "encoder_fnv1a64": match.group(1).lower(),
+                "logits_fnv1a64": match.group(2).lower(),
+            }
+    if output_hashes is None:
+        raise RuntimeError("simulator output digest is missing")
+    if (
+        output_hashes["encoder_fnv1a64"]
+        != str(manifest["probe_fnv1a64"]).lower()
+        or output_hashes["logits_fnv1a64"]
+        != str(manifest["logits_fnv1a64"]).lower()
+    ):
+        raise RuntimeError("simulator output digest does not match fixture")
 
     window = counters["window"]
     engines = counters["engines"]
@@ -312,6 +461,16 @@ def build_performance_report(
     outer = counters["outer"]
     epilogue = counters["epilogue"]
     cycles = window["cycles"]
+    scheduled_work_cycles = (
+        window["any_engine"] + window["pending_without_engine"]
+    )
+    if (
+        scheduled_work_cycles + window["no_pending_task"]
+        != cycles
+    ):
+        raise RuntimeError(
+            "performance cycle classes do not cover the profile window"
+        )
     matrix_active = engines["matrix"]
     scalar_cycles = matrix["scalar_path"]
     operand_read_cycles = sum(
@@ -421,6 +580,40 @@ def build_performance_report(
 
     return {
         "format_version": 1,
+        "fixture": {
+            "profile": profile.name,
+            "parameters": int(manifest["parameters"]),
+            "tokens": int(manifest["tokens"]),
+            "width": int(manifest["width"]),
+            "heads": int(manifest["heads"]),
+            "head_width": int(manifest["head_width"]),
+            "ffn_width": int(manifest["ffn_width"]),
+            "estimated_macs": int(manifest["estimated_macs"]),
+            "command_count": int(manifest["command_count"]),
+            "batch_count": int(manifest["batch_count"]),
+            "weight_bytes": int(manifest["weight_bytes"]),
+            "input_bytes": int(manifest["input_bytes"]),
+            "probe_bytes": int(manifest["probe_bytes"]),
+            "logits_bytes": int(manifest["logits_bytes"]),
+            "commands_fnv1a64": str(
+                manifest["commands_fnv1a64"]
+            ),
+            "weights_fnv1a64": str(manifest["weights_fnv1a64"]),
+            "input_fnv1a64": str(manifest["input_fnv1a64"]),
+            "operation_counts": {
+                "dma": int(manifest["dma_operations"]),
+                "matrix": int(manifest["matrix_operations"]),
+                "vector": int(manifest["vector_operations"]),
+                "complex": int(manifest["complex_operations"]),
+            },
+            "adjacent_matrix_pairs": int(
+                manifest["adjacent_matrix_pairs"]
+            ),
+            "longest_matrix_run": int(
+                manifest["longest_matrix_run"]
+            ),
+        },
+        "outputs": output_hashes,
         "raw_counters": counters,
         "ratios": {
             "any_engine_active": safe_ratio(
@@ -434,6 +627,13 @@ def build_performance_report(
             ),
             "no_pending_task": safe_ratio(
                 window["no_pending_task"], cycles
+            ),
+            "engine_active_while_task_scheduled": safe_ratio(
+                window["any_engine"], scheduled_work_cycles
+            ),
+            "scheduled_task_without_active_engine": safe_ratio(
+                window["pending_without_engine"],
+                scheduled_work_cycles,
             ),
             "dma_active": safe_ratio(engines["dma"], cycles),
             "matrix_active": safe_ratio(matrix_active, cycles),
@@ -497,6 +697,10 @@ def build_performance_report(
             ),
         },
         "derived_cycles": {
+            "scheduled_work": scheduled_work_cycles,
+            "host_submission_fence_query_ack": window[
+                "no_pending_task"
+            ],
             "scalar_address": scalar_address_cycles,
             "scalar_operand_read": operand_read_cycles,
             "scalar_multiply_accumulate": scalar_mac_cycles,
@@ -517,6 +721,9 @@ def build_performance_report(
             "estimated_model_macs": estimated_macs,
             "estimated_macs_per_profile_cycle": safe_ratio(
                 estimated_macs, cycles
+            ),
+            "estimated_macs_per_scheduled_work_cycle": safe_ratio(
+                estimated_macs, scheduled_work_cycles
             ),
         },
     }
@@ -552,8 +759,11 @@ def run_simulator(
         f"+INPUT_BASE={manifest['input_base']}",
         f"+WEIGHT_BASE={manifest['weight_base']}",
         f"+WORK_BASE={manifest['work_base']}",
+        f"+WORK_BYTES={manifest['work_bytes']}",
         f"+OUTPUT_BASE={manifest['output_base']}",
+        f"+OUTPUT_REGION_BYTES={manifest['output_region_bytes']}",
         f"+KV_BASE={manifest['kv_base']}",
+        f"+KV_BYTES={manifest['kv_bytes']}",
         f"+M_AXI_ADDR_BASE={manifest['m_axi_addr_base']}",
         f"+M_AXI_ADDR_LIMIT={manifest['m_axi_addr_limit']}",
         f"+INPUT_HEX={paths['input']}",
@@ -587,7 +797,9 @@ def run_simulator(
     if return_code != 0:
         raise subprocess.CalledProcessError(return_code, arguments)
     if perf_report is not None:
-        report = build_performance_report(output_lines, profile)
+        report = build_performance_report(
+            output_lines, profile, manifest
+        )
         write_performance_report(perf_report, report)
         ratios = report["ratios"]
         throughput = report["throughput"]

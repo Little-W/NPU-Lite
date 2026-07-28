@@ -8,6 +8,12 @@ MILLION_TRANSFORMER_DIR := ../cmodel/examples/million_transformer
 MILLION_TRANSFORMER_DATA := $(GEN_DIR)/million_transformer_e2e_data
 MILLION_TRANSFORMER_PERF := \
 	$(BUILD_DIR)/million_transformer_e2e/performance.json
+LARGE_MATRIX_TRANSFORMER_DIR := \
+	../cmodel/examples/large_matrix_transformer
+LARGE_MATRIX_TRANSFORMER_DATA := \
+	$(GEN_DIR)/large_matrix_transformer_e2e_data
+LARGE_MATRIX_TRANSFORMER_PERF := \
+	$(BUILD_DIR)/large_matrix_transformer_e2e/performance.json
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.
@@ -80,6 +86,9 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	engine-test module-test system-test transformer-e2e \
 	large-transformer-e2e million-transformer-fixture \
 	million-transformer-verilate million-transformer-e2e \
+	large-matrix-transformer-fixture \
+	large-matrix-transformer-verilate \
+	large-matrix-transformer-e2e \
 	multiwidth-reuse-test test clean
 
 all: test
@@ -369,6 +378,40 @@ million-transformer-e2e: million-transformer-verilate
 		--fixture-dir $(MILLION_TRANSFORMER_DATA) \
 		--run $(BUILD_DIR)/million_transformer_e2e/Vtb_npu_million_transformer_e2e \
 		--perf-report $(MILLION_TRANSFORMER_PERF)
+
+large-matrix-transformer-fixture:
+	mkdir -p $(LARGE_MATRIX_TRANSFORMER_DATA)
+	$(MAKE) -C $(LARGE_MATRIX_TRANSFORMER_DIR) rtl-fixture \
+		MATRIX_RTL_FIXTURE_DIR=$(abspath $(LARGE_MATRIX_TRANSFORMER_DATA))
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile large_matrix \
+		--fixture-dir $(LARGE_MATRIX_TRANSFORMER_DATA)
+
+large-matrix-transformer-verilate: large-matrix-transformer-fixture
+	mkdir -p $(GEN_DIR)/large_matrix_transformer_e2e
+	$(VERILATOR) --cc --exe --main $(VERILATOR_TRANSFORMER) \
+		-DNPU_TRANSFORMER_E2E \
+		-DNPU_LARGE_TRANSFORMER_E2E \
+		-DNPU_LARGE_MATRIX_TRANSFORMER_E2E \
+		--top-module tb_npu_single_core \
+		-Mdir $(GEN_DIR)/large_matrix_transformer_e2e \
+		-o Vtb_npu_large_matrix_transformer_e2e \
+		$(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv \
+		tb/tb_npu_single_core.sv
+
+large-matrix-transformer-e2e: large-matrix-transformer-verilate
+	mkdir -p $(BUILD_DIR)/large_matrix_transformer_e2e
+	cp -a $(GEN_DIR)/large_matrix_transformer_e2e/. \
+		$(BUILD_DIR)/large_matrix_transformer_e2e/
+	$(MAKE) -C $(BUILD_DIR)/large_matrix_transformer_e2e \
+		-f Vtb_npu_single_core.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile large_matrix \
+		--fixture-dir $(LARGE_MATRIX_TRANSFORMER_DATA) \
+		--run $(BUILD_DIR)/large_matrix_transformer_e2e/Vtb_npu_large_matrix_transformer_e2e \
+		--perf-report $(LARGE_MATRIX_TRANSFORMER_PERF)
 
 multiwidth-reuse-test:
 	mkdir -p $(GEN_DIR)/multiwidth

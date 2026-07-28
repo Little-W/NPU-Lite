@@ -1,12 +1,13 @@
 MODELS := rnn gru lstm cnn transformer
 LARGE_MODELS := large_transformer
-STRESS_MODELS := million_transformer
+STRESS_MODELS := million_transformer large_matrix_transformer
 
 .PHONY: all test model compile check test-gcc test-clang \
 	test-sanitize regress clean large-test large-model \
 	large-compile large-check large-clean relocation-test \
 	million-test million-model million-compile million-check \
-	million-clean $(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
+	million-clean matrix-test matrix-model matrix-compile \
+	matrix-check matrix-clean $(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
 
 all: test
 
@@ -38,7 +39,8 @@ large-clean:
 relocation-test:
 	$(MAKE) -C relocation test
 
-million-test: $(STRESS_MODELS)
+million-test:
+	$(MAKE) -C million_transformer test
 
 million-model:
 	$(MAKE) -C million_transformer model
@@ -51,6 +53,21 @@ million-check:
 
 million-clean:
 	$(MAKE) -C million_transformer clean
+
+matrix-test:
+	$(MAKE) -C large_matrix_transformer test
+
+matrix-model:
+	$(MAKE) -C large_matrix_transformer model
+
+matrix-compile:
+	$(MAKE) -C large_matrix_transformer compile
+
+matrix-check:
+	$(MAKE) -C large_matrix_transformer check
+
+matrix-clean:
+	$(MAKE) -C large_matrix_transformer clean
 
 model:
 	@for model in $(MODELS); do \
@@ -94,3 +111,4 @@ clean:
 	$(MAKE) -C large_transformer clean
 	$(MAKE) -C relocation clean
 	$(MAKE) -C million_transformer clean
+	$(MAKE) -C large_matrix_transformer clean

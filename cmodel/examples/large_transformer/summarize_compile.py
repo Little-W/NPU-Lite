@@ -43,11 +43,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = load_object(args.manifest)
     parameters = int(model["parameters"]["total"])
     profile = str(model.get("stress_profile", "large"))
-    if profile not in ("large", "million"):
+    if profile not in ("large", "million", "large_matrix"):
         raise RuntimeError(f"unknown stress profile {profile!r}")
-    parameter_floor = 1_000_000 if profile == "million" else 220_000
-    command_floor = 1025 if profile == "million" else 900
-    command_ceiling = 8192 if profile == "million" else 1024
+    parameter_floor = {
+        "large": 220_000,
+        "million": 1_000_000,
+        "large_matrix": 1_000_000,
+    }[profile]
+    command_floor = 900 if profile == "large" else 1025
+    command_ceiling = {
+        "large": 1024,
+        "million": 8192,
+        "large_matrix": 16384,
+    }[profile]
     command_count = int(manifest["command_count"])
     weight_bytes = int(manifest["weight_bytes"])
     batches = manifest["command_batches"]
@@ -110,7 +118,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     elif not identifiers_reused:
         raise RuntimeError(
-            "million profile did not exercise command identifier reuse"
+            f"{profile} profile did not exercise command identifier reuse"
         )
     matrix_rows = model["logical_matrix_multiplications"]
     if not any(
@@ -118,6 +126,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         for item in matrix_rows
     ):
         raise RuntimeError("no matrix exceeds an inline 64-element axis")
+    estimated_macs = int(model["estimated_mac_count"])
+    if profile == "large_matrix":
+        input_shape = model["shape"]["input"]
+        if (
+            input_shape != [1, 32, 64]
+            or int(model["shape"]["ffn_width"]) != 7680
+            or estimated_macs < 32_000_000
+            or not any(
+                int(item["m"]) >= 32
+                for item in matrix_rows
+            )
+        ):
+            raise RuntimeError(
+                "large_matrix profile does not contain the required "
+                "large matrix workload"
+            )
 
     opcode_counts = Counter(
         str(item["opcode"]) for item in lowered
@@ -135,8 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "BMM",
         "SOFTMAX",
         "NORM",
-        "ACT",
     }
+    if profile != "large_matrix":
+        required_opcodes.add("ACT")
     missing_opcodes = sorted(required_opcodes - opcode_counts.keys())
     if missing_opcodes:
         raise RuntimeError(
@@ -150,7 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "name": manifest["model_name"],
             "parameters": parameters,
             "estimated_mac_count": int(
-                model["estimated_mac_count"]
+                estimated_macs
             ),
             "shape": model["shape"],
             "logical_matrix_multiplications": matrix_rows,
@@ -210,6 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "command_ids_distinct_within_each_batch": True,
             "command_id_reuse_matches_manifest": True,
             "matrix_axis_above_64_present": True,
+            "profile_specific_matrix_requirements": True,
             "large_matrix_operations_present": True,
         },
     }

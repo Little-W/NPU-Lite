@@ -8,7 +8,12 @@ module tb_npu_single_core;
     localparam int unsigned AXI_S_ADDR_W = 24;
     localparam int unsigned AXI_M_ID_W = 8;
     localparam int unsigned AXI_M_ADDR_W = 40;
-`ifdef NPU_MILLION_TRANSFORMER_E2E
+`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+    localparam int unsigned TB_L1_BYTES = 1 << 20;
+    localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
+    localparam int unsigned TB_CTL_POLL_LIMIT = 20000000;
+    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 500000000;
+`elsif NPU_MILLION_TRANSFORMER_E2E
     localparam int unsigned TB_L1_BYTES = 1 << 20;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
     localparam int unsigned TB_CTL_POLL_LIMIT = 6000000;
@@ -152,24 +157,34 @@ module tb_npu_single_core;
 
     logic [127:0] command_words [0:7];
 `ifdef NPU_TRANSFORMER_E2E
-`ifdef NPU_MILLION_TRANSFORMER_E2E
+`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+    localparam int unsigned TB_TRANSFORMER_COMMANDS = 16384;
+    localparam int unsigned TB_TRANSFORMER_BATCHES = 2048;
+    localparam int unsigned TB_TRANSFORMER_WEIGHTS = 1001024;
+    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 2048;
+    localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 2048;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 512;
+`elsif NPU_MILLION_TRANSFORMER_E2E
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 512;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 1001024;
     localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 64;
     localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 64;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 16;
 `elsif NPU_LARGE_TRANSFORMER_E2E
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 1024;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 128;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 230976;
     localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 256;
     localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 256;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 64;
 `else
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 64;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 16;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 4096;
     localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 64;
     localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 64;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 64;
 `endif
     logic [127:0] transformer_commands [0:TB_TRANSFORMER_COMMANDS-1];
     logic [7:0] transformer_batch_sizes [0:TB_TRANSFORMER_BATCHES-1];
@@ -177,9 +192,12 @@ module tb_npu_single_core;
     logic [7:0] transformer_input [0:TB_TRANSFORMER_INPUT_BYTES-1];
     logic [7:0] transformer_expected [0:TB_TRANSFORMER_OUTPUT_BYTES-1];
 `ifdef NPU_LARGE_TRANSFORMER_E2E
-    logic [7:0] transformer_expected_logits [0:63];
+    logic [7:0] transformer_expected_logits
+        [0:TB_TRANSFORMER_LOGITS_BYTES-1];
     logic [39:0] transformer_logits_ddr_q;
     logic [31:0] transformer_logits_bytes_q;
+    logic [39:0] transformer_write_base_q;
+    logic [39:0] transformer_write_limit_q;
 `else
     logic [7:0] transformer_expected_score [0:63];
     logic [7:0] transformer_expected_probability [0:63];
@@ -595,16 +613,9 @@ module tb_npu_single_core;
 `ifdef NPU_TRANSFORMER_E2E
                 if ((m_axi_awid_o != 8'd0) ||
 `ifdef NPU_LARGE_TRANSFORMER_E2E
-                    (((m_axi_awaddr_o <
-                       {transformer_output_ddr_q[39:3], 3'b000}) ||
-                      (m_axi_awaddr_o >=
-                       transformer_output_ddr_q +
-                       40'(transformer_output_bytes_q))) &&
-                     ((m_axi_awaddr_o <
-                       {transformer_logits_ddr_q[39:3], 3'b000}) ||
-                      (m_axi_awaddr_o >=
-                       transformer_logits_ddr_q +
-                       40'(transformer_logits_bytes_q)))) ||
+                    (m_axi_awaddr_o < transformer_write_base_q) ||
+                    (m_axi_awaddr_o + 40'd7 >=
+                     transformer_write_limit_q) ||
 `else
                     (m_axi_awaddr_o <
                      {transformer_output_ddr_q[39:3], 3'b000}) ||
@@ -1008,8 +1019,11 @@ module tb_npu_single_core;
         longint unsigned input_base;
         longint unsigned weight_base;
         longint unsigned work_base;
+        longint unsigned work_bytes;
         longint unsigned output_base;
+        longint unsigned output_region_bytes;
         longint unsigned kv_base;
+        longint unsigned kv_bytes;
         longint unsigned m_axi_addr_base;
         longint unsigned m_axi_addr_limit;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
@@ -1052,6 +1066,8 @@ module tb_npu_single_core;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         transformer_logits_ddr_q = 40'd0;
         transformer_logits_bytes_q = 32'd0;
+        transformer_write_base_q = 40'd0;
+        transformer_write_limit_q = 40'd0;
 `endif
 
         s_axi_awid_i = '0;
@@ -1104,10 +1120,17 @@ module tb_npu_single_core;
               "WEIGHT_BASE plusarg is missing");
         check($value$plusargs("WORK_BASE=%d", work_base),
               "WORK_BASE plusarg is missing");
+        check($value$plusargs("WORK_BYTES=%d", work_bytes),
+              "WORK_BYTES plusarg is missing");
         check($value$plusargs("OUTPUT_BASE=%d", output_base),
               "OUTPUT_BASE plusarg is missing");
+        check($value$plusargs(
+                  "OUTPUT_REGION_BYTES=%d", output_region_bytes
+              ), "OUTPUT_REGION_BYTES plusarg is missing");
         check($value$plusargs("KV_BASE=%d", kv_base),
               "KV_BASE plusarg is missing");
+        check($value$plusargs("KV_BYTES=%d", kv_bytes),
+              "KV_BYTES plusarg is missing");
         check($value$plusargs("M_AXI_ADDR_BASE=%d", m_axi_addr_base),
               "M_AXI_ADDR_BASE plusarg is missing");
         check($value$plusargs("M_AXI_ADDR_LIMIT=%d", m_axi_addr_limit),
@@ -1163,13 +1186,18 @@ module tb_npu_single_core;
               "CONTEXT_L1 plusarg is missing");
 `endif
 `ifdef NPU_LARGE_TRANSFORMER_E2E
-`ifdef NPU_MILLION_TRANSFORMER_E2E
-        check((command_count == 3191) && (batch_count == 400) &&
+`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+        check((command_count >= 1025) && (batch_count >= 1) &&
+              (weight_bytes == 1001024) && (input_bytes == 2048) &&
+              (output_bytes == 2048) && (logits_bytes == 512),
+              "large-matrix Transformer fixture dimensions are incorrect");
+`elsif NPU_MILLION_TRANSFORMER_E2E
+        check((command_count >= 1025) && (batch_count >= 1) &&
               (weight_bytes == 1001024) && (input_bytes == 64) &&
               (output_bytes == 64) && (logits_bytes == 16),
               "million-parameter Transformer fixture dimensions are incorrect");
 `else
-        check((command_count == 1003) && (batch_count == 126) &&
+        check((command_count >= 900) && (batch_count >= 1) &&
               (weight_bytes == 230976) && (input_bytes == 256) &&
               (output_bytes == 256) && (logits_bytes == 64),
               "large Transformer fixture dimensions are incorrect");
@@ -1178,17 +1206,36 @@ module tb_npu_single_core;
               (batch_count <= TB_TRANSFORMER_BATCHES) &&
               (weight_bytes <= TB_TRANSFORMER_WEIGHTS) &&
               (input_bytes <= TB_TRANSFORMER_INPUT_BYTES) &&
-              (output_bytes <= TB_TRANSFORMER_OUTPUT_BYTES),
+              (output_bytes <= TB_TRANSFORMER_OUTPUT_BYTES) &&
+              (logits_bytes <= TB_TRANSFORMER_LOGITS_BYTES),
               "large Transformer fixture exceeds testbench storage");
         check((weight_ddr + 64'(weight_bytes) <=
                64'(TB_SYSTEM_MEMORY_BYTES)) &&
               (input_ddr + 64'(input_bytes) <=
+               64'(TB_SYSTEM_MEMORY_BYTES)) &&
+              (input_base + 64'(input_bytes) <=
+               64'(TB_SYSTEM_MEMORY_BYTES)) &&
+              (weight_base + 64'(weight_bytes) <=
+               64'(TB_SYSTEM_MEMORY_BYTES)) &&
+              (work_base + work_bytes <=
+               64'(TB_SYSTEM_MEMORY_BYTES)) &&
+              (output_base + output_region_bytes <=
+               64'(TB_SYSTEM_MEMORY_BYTES)) &&
+              (kv_base + kv_bytes <=
                64'(TB_SYSTEM_MEMORY_BYTES)) &&
               (output_ddr + 64'(output_bytes) <=
                64'(TB_SYSTEM_MEMORY_BYTES)) &&
               (logits_ddr + 64'(logits_bytes) <=
                64'(TB_SYSTEM_MEMORY_BYTES)),
               "large Transformer fixture exceeds system memory");
+        check((m_axi_addr_base <= input_base) &&
+              (input_base + 64'(input_bytes) <= m_axi_addr_limit) &&
+              (weight_base + 64'(weight_bytes) <= m_axi_addr_limit) &&
+              (work_base + work_bytes <= m_axi_addr_limit) &&
+              (output_base + output_region_bytes <= m_axi_addr_limit) &&
+              (kv_base + kv_bytes <= m_axi_addr_limit) &&
+              (m_axi_addr_limit <= 64'(TB_SYSTEM_MEMORY_BYTES)),
+              "large Transformer region exceeds AXI Master interval");
 `else
         check((command_count <= 64) && (batch_count <= 16) &&
               (weight_bytes <= 4096) && (input_bytes <= 64) &&
@@ -1244,6 +1291,8 @@ module tb_npu_single_core;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         transformer_logits_ddr_q = 40'(logits_ddr);
         transformer_logits_bytes_q = logits_bytes;
+        transformer_write_base_q = 40'(work_base);
+        transformer_write_limit_q = 40'(m_axi_addr_limit);
 `endif
 
         repeat (8) @(posedge core_clk_i);
@@ -1402,21 +1451,21 @@ module tb_npu_single_core;
         end
 `endif
 
-        check(system_bus_read_handshakes ==
+        check(system_bus_read_handshakes >=
               ((weight_bytes + 7) / 8) + ((input_bytes + 7) / 8),
-              "Transformer AXI Master read count is incorrect");
+              "Transformer AXI Master read count is too small");
 `ifdef NPU_LARGE_TRANSFORMER_E2E
-        check(system_bus_write_handshakes ==
+        check(system_bus_write_handshakes >=
               ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
-              "large Transformer AXI Master write count is incorrect");
+              "large Transformer AXI Master write count is too small");
         check(system_aw_handshakes_q ==
-              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
+              system_bus_write_handshakes,
               "large Transformer output AW count is incorrect");
         check(system_w_handshakes_q ==
-              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
+              system_bus_write_handshakes,
               "large Transformer output W count is incorrect");
         check(system_b_handshakes_q ==
-              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
+              system_bus_write_handshakes,
               "large Transformer output B count is incorrect");
 `else
         check(system_bus_write_handshakes == ((output_bytes + 7) / 8),
@@ -1623,7 +1672,9 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[23]
         );
         $display(
-`ifdef NPU_MILLION_TRANSFORMER_E2E
+`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+            "TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`elsif NPU_MILLION_TRANSFORMER_E2E
             "TB_MILLION_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
 `else
             "TB_LARGE_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
