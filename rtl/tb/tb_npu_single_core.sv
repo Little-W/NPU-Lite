@@ -27,10 +27,10 @@ module tb_npu_single_core;
     localparam int unsigned TB_L1_BYTES = 1 << 12;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 14;
     localparam int unsigned TB_CTL_POLL_LIMIT = 20000;
-    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 500000;
 `endif
 
     localparam logic [23:0] CSR_CORE_CONTROL = 24'h000040;
+`ifdef NPU_TRANSFORMER_E2E
     localparam logic [23:0] CSR_INPUT_BASE = 24'h000058;
     localparam logic [23:0] CSR_WEIGHT_BASE = 24'h000060;
     localparam logic [23:0] CSR_WORK_BASE = 24'h000068;
@@ -38,6 +38,7 @@ module tb_npu_single_core;
     localparam logic [23:0] CSR_KV_BASE = 24'h000078;
     localparam logic [23:0] CSR_M_AXI_ADDR_BASE = 24'h000080;
     localparam logic [23:0] CSR_M_AXI_ADDR_LIMIT = 24'h000088;
+`endif
     localparam logic [23:0] CSR_L1_HOST_ACCESS_CONTROL = 24'h0000f0;
     localparam logic [23:0] CMD_FIFO_DATA = 24'h020000;
     localparam logic [23:0] CMD_RSP_FIFO = 24'h020008;
