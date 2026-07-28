@@ -22,7 +22,7 @@ MATRIX_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-multi-dtype-outer vector vector-fast complex mv-infra \
-	mv-l1-arbiter mv-bypass-cache mv-infra-lint clean
+	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-infra-lint clean
 
 all: test
 
@@ -103,7 +103,7 @@ complex:
 		$(MEM) tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 
-mv-infra: mv-l1-arbiter mv-bypass-cache
+mv-infra: mv-l1-arbiter mv-bypass-cache mv-memory-path
 
 mv-l1-arbiter:
 	mkdir -p $(OBJ_ROOT)/mv-l1-arbiter
@@ -119,6 +119,14 @@ mv-bypass-cache:
 		npu_mv_bypass_cache.sv tb/tb_npu_mv_bypass_cache.sv
 	vvp $(OBJ_ROOT)/mv-bypass-cache/tb_npu_mv_bypass_cache.vvp
 
+mv-memory-path:
+	mkdir -p $(OBJ_ROOT)/mv-memory-path
+	iverilog -g2012 -s tb_npu_mv_memory_path \
+		-o $(OBJ_ROOT)/mv-memory-path/tb_npu_mv_memory_path.vvp \
+		npu_mv_l1_arbiter.sv npu_mv_bypass_cache.sv \
+		npu_mv_memory_path.sv tb/tb_npu_mv_memory_path.sv
+	vvp $(OBJ_ROOT)/mv-memory-path/tb_npu_mv_memory_path.vvp
+
 mv-infra-lint:
 	$(VERILATOR) --lint-only -Wall --Wno-fatal \
 		--top-module npu_mv_l1_arbiter \
@@ -126,6 +134,10 @@ mv-infra-lint:
 	$(VERILATOR) --lint-only -Wall --Wno-fatal \
 		--top-module npu_mv_bypass_cache \
 		npu_mv_bypass_cache.sv
+	$(VERILATOR) --lint-only -Wall --Wno-fatal \
+		--top-module npu_mv_memory_path \
+		npu_mv_l1_arbiter.sv npu_mv_bypass_cache.sv \
+		npu_mv_memory_path.sv
 
 lint: mv-infra-lint
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
