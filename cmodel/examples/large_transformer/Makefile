@@ -1,5 +1,7 @@
 CC ?= cc
 PYTHON ?= conda run -n tf_2_18 python
+MODEL_PROFILE ?= large
+L1_BASE ?= 0x1000
 
 NPU_ROOT := ../../..
 COMPILER_DIR := $(NPU_ROOT)/compiler
@@ -53,7 +55,8 @@ CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror -Wpedantic \
 LDFLAGS ?= -no-pie
 LDLIBS ?= -lm
 COMPILER_FLAGS := --model-dtype int8 --fraction-bits 5 \
-	--l1-bytes 1048576 --ddr-bytes 2097152 --task-entries 8 \
+	--l1-base $(L1_BASE) --l1-bytes 1048576 \
+	--ddr-bytes 2097152 --task-entries 8 \
 	--mt 8 --kt 16 --nt 8 --emit-raw
 
 .PHONY: all model compile check test rtl-fixture report static-check clean
@@ -71,7 +74,8 @@ $(MODEL) $(FIXTURE) $(MODEL_REPORT) &: build_model.py | $(BUILD_DIR) $(GENERATED
 	$(PYTHON) build_model.py \
 		--model $(MODEL) \
 		--fixture $(FIXTURE) \
-		--report $(MODEL_REPORT)
+		--report $(MODEL_REPORT) \
+		--profile $(MODEL_PROFILE)
 
 $(GENERATED_HEADER) $(GENERATED_SOURCE) $(MANIFEST) &: $(MODEL) Makefile $(MODEL_COMPILER) \
 	$(MODEL_ARTIFACTS) $(ASSEMBLER) $(CONV_LOWERING) \
@@ -86,10 +90,10 @@ $(COMPILE_REPORT): summarize_compile.py $(MODEL_REPORT) $(MANIFEST)
 		--output $@
 
 $(DRIVER_LIB): $(DRIVER_SOURCES)
-	$(MAKE) -C $(DRIVER_DIR) build/libnpu_driver.a
+	$(MAKE) -C $(DRIVER_DIR) BUILD_DIR=build build/libnpu_driver.a
 
 $(CMODEL_LIB): $(CMODEL_SOURCES)
-	$(MAKE) -C $(CMODEL_DIR) build/libnpu_cmodel.a
+	$(MAKE) -C $(CMODEL_DIR) BUILD_DIR=build build/libnpu_cmodel.a
 
 $(RUNNER): model_runner.c \
 	$(BACKEND_DIR)/cmodel_driver_backend.c \

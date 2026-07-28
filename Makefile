@@ -1,4 +1,5 @@
-.PHONY: test compiler-test cmodel-test driver-test rtl-lint rtl-test clean
+.PHONY: test compiler-test cmodel-test driver-test rtl-lint rtl-test \
+	million-transformer-test clean
 
 test: compiler-test cmodel-test driver-test rtl-test
 
@@ -16,6 +17,9 @@ rtl-lint:
 
 rtl-test:
 	$(MAKE) -C rtl test
+
+million-transformer-test:
+	$(MAKE) -C cmodel/examples million-test
 
 clean:
 	$(MAKE) -C cmodel clean

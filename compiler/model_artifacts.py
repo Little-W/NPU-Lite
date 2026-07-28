@@ -464,6 +464,18 @@ def build_model_c_header(
         f"#define {upper}_AXI_ADDR_BITS "
         f"{npu_assembler.AXI_ADDR_BITS}u\n"
         f"#define {upper}_COMMAND_COUNT {command_count}u\n"
+        f"#define {upper}_COMMAND_ID_CAPACITY "
+        f"{int(result.runtime['command_id_capacity'])}u\n"
+        f"#define {upper}_COMMAND_IDS_REUSED_AFTER_HOST_ACK "
+        f"{int(bool(result.runtime['command_ids_reused_after_host_ack']))}u\n"
+        f"#define {upper}_L1_BASE "
+        f"{int(result.runtime['l1_base'])}u\n"
+        f"#define {upper}_L1_BYTES "
+        f"{int(result.runtime['l1_bytes'])}u\n"
+        f"#define {upper}_L1_ALLOCATION_END "
+        f"{int(result.runtime['l1_allocation_end'])}u\n"
+        f"#define {upper}_L1_HEADROOM_BYTES "
+        f"{int(result.runtime['l1_headroom_bytes'])}u\n"
         f"#define {upper}_COMMAND_STORAGE_COUNT "
         f"{_storage_count(command_count)}u\n"
         f"#define {upper}_WEIGHT_BYTES {weight_bytes}u\n"
@@ -665,7 +677,21 @@ def build_model_manifest(
                 "ddr_region_capacity_bytes"
             ],
             "ddr_regions": result.runtime["ddr_regions"],
+            "l1_base": result.runtime["l1_base"],
+            "l1_bytes": result.runtime["l1_bytes"],
+            "l1_allocation_end": result.runtime[
+                "l1_allocation_end"
+            ],
+            "l1_headroom_bytes": result.runtime[
+                "l1_headroom_bytes"
+            ],
             "command_count": len(result.assembled_operations),
+            "command_id_capacity": result.runtime[
+                "command_id_capacity"
+            ],
+            "command_ids_reused_after_host_ack": result.runtime[
+                "command_ids_reused_after_host_ack"
+            ],
             "external_descriptor_bytes": 0,
             "weight_bytes": len(result.constant_image),
             "command_batches": result.runtime["batches"],

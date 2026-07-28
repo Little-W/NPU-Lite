@@ -195,26 +195,16 @@ static const model_model_binding_t *find_output(const char *name)
     return (const model_model_binding_t *)0;
 }
 
-static int command_for_id(uint16_t command_id, npu_drv_cmd128_t *command)
+static int command_at_index(uint32_t command_index,
+                            npu_drv_cmd128_t *command)
 {
-    uint32_t index;
-
-    if (command == (npu_drv_cmd128_t *)0) {
+    if (command == (npu_drv_cmd128_t *)0 ||
+        command_index >= MODEL_MODEL_COMMAND_COUNT) {
         return -1;
     }
-    for (index = 0u; index < MODEL_MODEL_COMMAND_COUNT; index++) {
-        npu_drv_cmd_fields_t fields;
-
-        command->lo = model_model_commands[index].low;
-        command->hi = model_model_commands[index].high;
-        if (npu_drv_cmd128_decode(command, &fields) != NPU_DRV_OK) {
-            return -1;
-        }
-        if (fields.command_id == command_id) {
-            return 0;
-        }
-    }
-    return -1;
+    command->lo = model_model_commands[command_index].low;
+    command->hi = model_model_commands[command_index].high;
+    return 0;
 }
 
 static int initialize_images(const input_payload_t *payloads,
@@ -323,9 +313,8 @@ static int submit_batch(npu_driver_t *driver,
         return -1;
     }
     for (index = 0u; index < count; index++) {
-        uint16_t command_id =
-            model_model_batch_command_ids[begin + (uint32_t)index];
-        if (command_for_id(command_id, &commands[index]) != 0) {
+        if (command_at_index(
+                begin + (uint32_t)index, &commands[index]) != 0) {
             return -1;
         }
     }

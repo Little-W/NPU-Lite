@@ -1389,6 +1389,33 @@ class EndToEndCompilerTests(unittest.TestCase):
             result.runtime["batch_execution"],
         )
 
+    def test_command_identifiers_wrap_for_host_synchronized_programs(
+        self,
+    ) -> None:
+        tasks = [
+            compiler.VirtualTask(
+                name=f"nop_{index}",
+                engine="control",
+                opcode="NOP",
+                reads=(),
+                writes=(),
+                descriptor={"control": {}},
+            )
+            for index in range(npu_assembler.MAX_COMMAND_ID + 2)
+        ]
+        low_ir, scheduled = compiler.build_low_ir(
+            {}, tasks, compiler.TargetConfig()
+        )
+        self.assertEqual(len(scheduled), 1025)
+        self.assertTrue(
+            low_ir["target"]["compiler_managed_command_id_reuse"]
+        )
+        operations, image = npu_assembler.compile_document(low_ir)
+        self.assertEqual(len(image), 1025 * 16)
+        self.assertEqual(operations[0].command_id, 0)
+        self.assertEqual(operations[1023].command_id, 1023)
+        self.assertEqual(operations[1024].command_id, 0)
+
     def test_dependency_events_are_reused_with_host_synchronized_rearm(self) -> None:
         operators = []
         previous = "x"

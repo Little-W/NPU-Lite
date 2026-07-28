@@ -756,6 +756,42 @@ class AssemblerTests(unittest.TestCase):
                     },
                 )
 
+    def test_compiler_managed_command_id_reuse_is_explicit(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {
+                "command_format": npu_assembler.COMMAND_FORMAT,
+            },
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "first",
+                    "command_id": 3,
+                    "engine": "control",
+                    "opcode": "NOP",
+                    "fields": {"control": {}},
+                },
+                {
+                    "name": "second",
+                    "command_id": 3,
+                    "engine": "control",
+                    "opcode": "NOP",
+                    "fields": {"control": {}},
+                },
+            ],
+        }
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "duplicate command ID"
+        ):
+            npu_assembler.compile_document(document)
+
+        document["target"][
+            "compiler_managed_command_id_reuse"
+        ] = True
+        operations, image = npu_assembler.compile_document(document)
+        self.assertEqual([item.command_id for item in operations], [3, 3])
+        self.assertEqual(len(image), 32)
+
     def test_forward_dependency_is_rejected(self) -> None:
         document = {
             "schema_version": 1,

@@ -1407,6 +1407,14 @@ def compile_document(
     target = object_value(document.get("target", {}), "target")
     if target.get("command_format", COMMAND_FORMAT) != COMMAND_FORMAT:
         raise fail("target.command_format", f"must be {COMMAND_FORMAT!r}")
+    compiler_managed_command_id_reuse = target.get(
+        "compiler_managed_command_id_reuse", False
+    )
+    if not isinstance(compiler_managed_command_id_reuse, bool):
+        raise fail(
+            "target.compiler_managed_command_id_reuse",
+            "must be a boolean",
+        )
     target_axi_addr_bits(target)
     gaddr_bases(target)
     relocatable = target.get("relocatable_gaddr", False)
@@ -1447,7 +1455,10 @@ def compile_document(
             0,
             MAX_COMMAND_ID,
         )
-        if command_id in command_ids:
+        if (
+            command_id in command_ids
+            and not compiler_managed_command_id_reuse
+        ):
             raise fail(f"{location}.command_id", "duplicate command ID")
         command_ids.add(command_id)
         common, engine_fields = operation_fields(operation, engine, location)

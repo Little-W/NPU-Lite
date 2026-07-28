@@ -5008,9 +5008,6 @@ def build_low_ir(
         scheduled.append(task)
         scheduled_dependencies[task.name] = dependencies[task.name]
 
-    if len(scheduled) > npu_assembler.MAX_COMMAND_ID + 1:
-        raise fail("scheduler", "program has too many commands")
-
     low_tensors: dict[str, Any] = {}
     for tensor in tensors.values():
         if tensor.l1_addr is None:
@@ -5023,7 +5020,10 @@ def build_low_ir(
         }
 
     operations: list[dict[str, Any]] = []
-    for command_id, task in enumerate(scheduled):
+    command_id_capacity = npu_assembler.MAX_COMMAND_ID + 1
+    command_id_reuse = len(scheduled) > command_id_capacity
+    for command_index, task in enumerate(scheduled):
+        command_id = command_index % command_id_capacity
         waits = [
             event_by_task[name]
             for name in scheduled_dependencies[task.name]
@@ -5064,6 +5064,7 @@ def build_low_ir(
             "mt": target.mt,
             "kt": target.kt,
             "nt": target.nt,
+            "compiler_managed_command_id_reuse": command_id_reuse,
         },
         "tensors": low_tensors,
         "operations": operations,
@@ -5090,6 +5091,14 @@ def runtime_metadata(
     constant_image: bytes,
 ) -> dict[str, Any]:
     l1_base, ddr_base = constant_block_bases(tensors, arena)
+    l1_allocation_end = max(
+        (
+            int(tensor.l1_addr) + int(tensor.allocation_bytes)
+            for tensor in tensors.values()
+            if tensor.l1_addr is not None
+        ),
+        default=target.l1_base,
+    )
     command_by_name = {
         operation.name: operation.command_id for operation in assembled
     }
@@ -5142,32 +5151,48 @@ def runtime_metadata(
         if len(current_batch) == command_batch_limit:
             finish_batch()
     finish_batch()
-    batch_execution = [
-        {
-            "command_ids": batch,
-            "host_sync_before": index != 0,
-            "host_sync_after": True,
-            "contains_event_rearm": any(
-                assembled[command_id].engine == "control"
-                and assembled[command_id].opcode
-                == npu_assembler.OPCODES["control"]["EVENT_REARM"]
-                for command_id in batch
-            ),
-        }
-        for index, batch in enumerate(batches)
-    ]
+    batch_execution: list[dict[str, Any]] = []
+    operation_offset = 0
+    for index, batch in enumerate(batches):
+        batch_operations = assembled[
+            operation_offset : operation_offset + len(batch)
+        ]
+        batch_execution.append(
+            {
+                "command_ids": batch,
+                "host_sync_before": index != 0,
+                "host_sync_after": True,
+                "contains_event_rearm": any(
+                    operation.engine == "control"
+                    and operation.opcode
+                    == npu_assembler.OPCODES["control"]["EVENT_REARM"]
+                    for operation in batch_operations
+                ),
+            }
+        )
+        operation_offset += len(batch)
+    if operation_offset != len(assembled):
+        raise fail("runtime", "command batches do not cover the program")
     return {
         "runtime_version": 2,
         "model_name": model_name,
         "command_format": npu_assembler.COMMAND_FORMAT,
         "command_bits": 128,
         "command_count": len(assembled),
+        "command_id_capacity": npu_assembler.MAX_COMMAND_ID + 1,
+        "command_ids_reused_after_host_ack": (
+            len(assembled) > npu_assembler.MAX_COMMAND_ID + 1
+        ),
         "external_descriptor_bytes": 0,
         "constant_base_select": DDR_REGION_SELECTORS["weight"],
         "constant_region_offset": ddr_base,
         "constant_base_l1": l1_base,
         "constant_bytes": len(constant_image),
         "constant_sha256": sha256_bytes(constant_image),
+        "l1_base": target.l1_base,
+        "l1_bytes": target.l1_bytes,
+        "l1_allocation_end": l1_allocation_end,
+        "l1_headroom_bytes": target.l1_bytes - l1_allocation_end,
         "task_entries": target.task_entries,
         "command_fifo_max_burst_commands": CMD_FIFO_MAX_BURST_COMMANDS,
         "batches": batches,

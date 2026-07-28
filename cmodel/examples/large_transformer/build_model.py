@@ -29,6 +29,9 @@ OUTPUT_FEATURES = 16
 FRACTION_BITS = 5
 SCALE = np.float32(2.0**-FRACTION_BITS)
 SEED = 20260728
+STRESS_PROFILE = "large"
+MODEL_NAME = "large_transformer_token_predictor"
+REPORT_PURPOSE = "large_transformer_token_prediction_stress"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -36,7 +39,51 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument(
+        "--profile",
+        choices=("large", "million"),
+        default="large",
+    )
     return parser.parse_args(argv)
+
+
+def configure_profile(profile: str) -> None:
+    global TOKENS
+    global WIDTH
+    global HEADS
+    global HEAD_WIDTH
+    global FFN_WIDTH
+    global ENCODER_BLOCKS
+    global OUTPUT_FEATURES
+    global SEED
+    global STRESS_PROFILE
+    global MODEL_NAME
+    global REPORT_PURPOSE
+
+    if profile == "large":
+        TOKENS = 4
+        WIDTH = 64
+        HEADS = 4
+        FFN_WIDTH = 1664
+        ENCODER_BLOCKS = 1
+        OUTPUT_FEATURES = 16
+        SEED = 20260728
+        MODEL_NAME = "large_transformer_token_predictor"
+        REPORT_PURPOSE = "large_transformer_token_prediction_stress"
+    elif profile == "million":
+        TOKENS = 1
+        WIDTH = 64
+        HEADS = 4
+        FFN_WIDTH = 7680
+        ENCODER_BLOCKS = 1
+        OUTPUT_FEATURES = 16
+        SEED = 20260729
+        MODEL_NAME = "million_parameter_transformer_token_predictor"
+        REPORT_PURPOSE = "million_parameter_transformer_stress"
+    else:
+        raise RuntimeError(f"unsupported stress profile {profile!r}")
+    HEAD_WIDTH = WIDTH // HEADS
+    STRESS_PROFILE = profile
 
 
 def atomic_write(path: Path, content: bytes) -> None:
@@ -219,7 +266,7 @@ def build_network() -> tuple[
     model = keras.Model(
         source,
         [*probes, logits],
-        name="large_transformer_token_predictor",
+        name=MODEL_NAME,
     )
     return (
         model,
@@ -347,7 +394,9 @@ def fixture_header(
     output_elements = [probe_elements] * ENCODER_BLOCKS + [
         logit_elements
     ]
-    output_max_errors = [4] * ENCODER_BLOCKS + [3]
+    output_max_errors = [4] * ENCODER_BLOCKS + [
+        6 if STRESS_PROFILE == "million" else 3
+    ]
     output_mae_limits = [1.5] * ENCODER_BLOCKS + [1.5]
     output_names = [
         f"encoder{index + 1}_probe"
@@ -522,6 +571,7 @@ def operation_count(matrices: Iterable[dict[str, int | str]]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    configure_profile(args.profile)
     keras.utils.set_random_seed(SEED)
     tf.config.experimental.enable_op_determinism()
     tf.config.threading.set_inter_op_parallelism_threads(1)
@@ -559,7 +609,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         + OUTPUT_FEATURES
     )
     total_parameters = int(model.count_params())
-    if total_parameters != expected_parameters or total_parameters < 220_000:
+    minimum_parameters = (
+        1_000_000 if STRESS_PROFILE == "million" else 220_000
+    )
+    if (
+        total_parameters != expected_parameters
+        or total_parameters < minimum_parameters
+    ):
         raise RuntimeError(
             f"unexpected parameter count {total_parameters}; "
             f"expected {expected_parameters}"
@@ -573,7 +629,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     matrices = logical_matrices()
     report = {
         "format_version": 1,
-        "purpose": "large_transformer_token_prediction_stress",
+        "purpose": REPORT_PURPOSE,
+        "stress_profile": STRESS_PROFILE,
         "seed": SEED,
         "tensorflow_version": tf.__version__,
         "keras_version": keras.__version__,

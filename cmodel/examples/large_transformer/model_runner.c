@@ -78,34 +78,21 @@ static uint64_t fnv1a64(const int8_t *values, uint32_t count)
 
 static int validate_program_layout(void)
 {
-    uint8_t command_seen[MODEL_MODEL_COMMAND_COUNT];
-    uint8_t batch_seen[MODEL_MODEL_COMMAND_COUNT];
+    uint16_t command_id_use_count[NPU_DRV_MAX_COMMAND_ID + 1u];
+    uint8_t batch_command_id_seen[NPU_DRV_MAX_COMMAND_ID + 1u];
     uint32_t expected_offset = 0u;
+    uint32_t reused_command_ids = 0u;
     uint32_t index;
     uint32_t batch;
 
     if (MODEL_MODEL_COMMAND_COUNT == 0u ||
-        MODEL_MODEL_COMMAND_COUNT > 1024u ||
         MODEL_MODEL_COMMAND_BATCH_COUNT == 0u ||
         MODEL_MODEL_BATCH_COMMAND_ID_COUNT !=
             MODEL_MODEL_COMMAND_COUNT) {
         return -1;
     }
-    (void)memset(command_seen, 0, sizeof(command_seen));
-    (void)memset(batch_seen, 0, sizeof(batch_seen));
-    for (index = 0u; index < MODEL_MODEL_COMMAND_COUNT; index++) {
-        npu_drv_cmd128_t command;
-        npu_drv_cmd_fields_t fields;
-
-        command.lo = model_model_commands[index].low;
-        command.hi = model_model_commands[index].high;
-        if (npu_drv_cmd128_decode(&command, &fields) != NPU_DRV_OK ||
-            fields.command_id >= MODEL_MODEL_COMMAND_COUNT ||
-            command_seen[fields.command_id] != 0u) {
-            return -1;
-        }
-        command_seen[fields.command_id] = 1u;
-    }
+    (void)memset(command_id_use_count, 0,
+                 sizeof(command_id_use_count));
     for (batch = 0u;
          batch < MODEL_MODEL_COMMAND_BATCH_COUNT;
          batch++) {
@@ -121,49 +108,54 @@ static int validate_program_layout(void)
             count > MODEL_MODEL_BATCH_COMMAND_ID_COUNT - offset) {
             return -1;
         }
+        (void)memset(batch_command_id_seen, 0,
+                     sizeof(batch_command_id_seen));
         for (index = 0u; index < count; index++) {
+            uint32_t command_index = offset + index;
             uint16_t command_id =
-                model_model_batch_command_ids[offset + index];
+                model_model_batch_command_ids[command_index];
+            npu_drv_cmd128_t command;
+            npu_drv_cmd_fields_t fields;
 
-            if (command_id >= MODEL_MODEL_COMMAND_COUNT ||
-                batch_seen[command_id] != 0u) {
+            command.lo = model_model_commands[command_index].low;
+            command.hi = model_model_commands[command_index].high;
+            if (command_id > NPU_DRV_MAX_COMMAND_ID ||
+                batch_command_id_seen[command_id] != 0u ||
+                npu_drv_cmd128_decode(
+                    &command, &fields) != NPU_DRV_OK ||
+                fields.command_id != command_id) {
                 return -1;
             }
-            batch_seen[command_id] = 1u;
+            batch_command_id_seen[command_id] = 1u;
+            if (command_id_use_count[command_id] != 0u) {
+                reused_command_ids++;
+            }
+            if (command_id_use_count[command_id] != UINT16_MAX) {
+                command_id_use_count[command_id]++;
+            }
         }
         expected_offset += count;
     }
     if (expected_offset != MODEL_MODEL_BATCH_COMMAND_ID_COUNT) {
         return -1;
     }
-    for (index = 0u; index < MODEL_MODEL_COMMAND_COUNT; index++) {
-        if (command_seen[index] == 0u || batch_seen[index] == 0u) {
-            return -1;
-        }
+    if (MODEL_MODEL_COMMAND_COUNT > NPU_DRV_MAX_COMMAND_ID + 1u &&
+        reused_command_ids == 0u) {
+        return -1;
     }
     return 0;
 }
 
-static int command_for_id(uint16_t command_id, npu_drv_cmd128_t *command)
+static int command_at_index(uint32_t command_index,
+                            npu_drv_cmd128_t *command)
 {
-    uint32_t index;
-
-    if (command == (npu_drv_cmd128_t *)0) {
+    if (command == (npu_drv_cmd128_t *)0 ||
+        command_index >= MODEL_MODEL_COMMAND_COUNT) {
         return -1;
     }
-    for (index = 0u; index < MODEL_MODEL_COMMAND_COUNT; index++) {
-        npu_drv_cmd_fields_t fields;
-
-        command->lo = model_model_commands[index].low;
-        command->hi = model_model_commands[index].high;
-        if (npu_drv_cmd128_decode(command, &fields) != NPU_DRV_OK) {
-            return -1;
-        }
-        if (fields.command_id == command_id) {
-            return 0;
-        }
-    }
-    return -1;
+    command->lo = model_model_commands[command_index].low;
+    command->hi = model_model_commands[command_index].high;
+    return 0;
 }
 
 static int command_image_fnv1a64(uint64_t *hash_out)
@@ -186,11 +178,9 @@ static int command_image_fnv1a64(uint64_t *hash_out)
 
         for (index = 0u; index < count; index++) {
             npu_drv_cmd128_t command;
-            uint16_t command_id =
-                model_model_batch_command_ids[begin + index];
             uint32_t byte;
 
-            if (command_for_id(command_id, &command) != 0) {
+            if (command_at_index(begin + index, &command) != 0) {
                 return -1;
             }
             for (byte = 0u; byte < 8u; byte++) {
@@ -287,10 +277,8 @@ static int write_command_hex_file(const char *path)
 
         for (index = 0u; index < count; index++) {
             npu_drv_cmd128_t command;
-            uint16_t command_id =
-                model_model_batch_command_ids[begin + index];
 
-            if (command_for_id(command_id, &command) != 0 ||
+            if (command_at_index(begin + index, &command) != 0 ||
                 fprintf(
                     file,
                     "%016llx%016llx\n",
@@ -344,7 +332,8 @@ static int write_rtl_fixture_manifest(const char *path)
 {
     const model_model_binding_t *input = &model_model_inputs[0];
     const model_model_binding_t *probe = &model_model_outputs[0];
-    const model_model_binding_t *logits = &model_model_outputs[1];
+    const model_model_binding_t *logits =
+        &model_model_outputs[LT_OUTPUT_COUNT - 1u];
     const int8_t *probe_values =
         (const int8_t *)&model_ddr[probe->ddr_addr];
     const int8_t *logit_values =
@@ -437,7 +426,8 @@ static int write_rtl_fixture_manifest(const char *path)
 static int write_rtl_fixture(const char *directory)
 {
     const model_model_binding_t *probe = &model_model_outputs[0];
-    const model_model_binding_t *logits = &model_model_outputs[1];
+    const model_model_binding_t *logits =
+        &model_model_outputs[LT_OUTPUT_COUNT - 1u];
     char commands_path[RTL_FIXTURE_PATH_BYTES];
     char batches_path[RTL_FIXTURE_PATH_BYTES];
     char weights_path[RTL_FIXTURE_PATH_BYTES];
@@ -567,10 +557,9 @@ static int submit_batch(npu_driver_t *driver,
         return -1;
     }
     for (index = 0u; index < count; index++) {
-        uint16_t command_id =
-            model_model_batch_command_ids[
-                begin + (uint32_t)index];
-        if (command_for_id(command_id, &commands[index]) != 0) {
+        uint32_t command_index = begin + (uint32_t)index;
+        if (command_at_index(
+                command_index, &commands[index]) != 0) {
             return -1;
         }
     }
@@ -895,7 +884,11 @@ static int write_result(const char *path,
         "  \"encoder_blocks\": %u,\n"
         "  \"weight_bytes\": %u,\n"
         "  \"command_count\": %u,\n"
+        "  \"command_id_capacity\": %u,\n"
+        "  \"command_ids_reused_after_host_ack\": %s,\n"
         "  \"command_batch_count\": %u,\n"
+        "  \"l1_allocation_end\": %u,\n"
+        "  \"l1_headroom_bytes\": %u,\n"
         "  \"submitted_beats\": %llu,\n"
         "  \"cmodel_cycles\": %llu,\n"
         "  \"outputs\": [\n",
@@ -907,7 +900,12 @@ static int write_result(const char *path,
         (unsigned)LT_ENCODER_BLOCKS,
         (unsigned)MODEL_MODEL_WEIGHT_BYTES,
         (unsigned)MODEL_MODEL_COMMAND_COUNT,
+        (unsigned)MODEL_MODEL_COMMAND_ID_CAPACITY,
+        MODEL_MODEL_COMMAND_IDS_REUSED_AFTER_HOST_ACK != 0u
+            ? "true" : "false",
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
+        (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
+        (unsigned)MODEL_MODEL_L1_HEADROOM_BYTES,
         (unsigned long long)model_backend.submitted_beats,
         (unsigned long long)model_backend.model.cycle);
     for (output = 0u; output < LT_OUTPUT_COUNT; output++) {
@@ -987,10 +985,15 @@ int main(void)
         (unsigned)LT_FFN_WIDTH);
     (void)printf(
         "compiled_program commands=%u batches=%u weight_bytes=%u "
-        "l1_bytes=%u ddr_bytes=%u\n",
+        "command_id_capacity=%u command_id_reuse=%u "
+        "l1_end=%u l1_headroom=%u l1_bytes=%u ddr_bytes=%u\n",
         (unsigned)MODEL_MODEL_COMMAND_COUNT,
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
         (unsigned)MODEL_MODEL_WEIGHT_BYTES,
+        (unsigned)MODEL_MODEL_COMMAND_ID_CAPACITY,
+        (unsigned)MODEL_MODEL_COMMAND_IDS_REUSED_AFTER_HOST_ACK,
+        (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
+        (unsigned)MODEL_MODEL_L1_HEADROOM_BYTES,
         (unsigned)MODEL_L1_BYTES,
         (unsigned)MODEL_DDR_BYTES);
     print_i8_prefix(
