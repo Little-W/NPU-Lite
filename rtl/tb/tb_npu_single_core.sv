@@ -218,8 +218,9 @@ module tb_npu_single_core;
     logic [63:0] perf_complex_l1_request_cycles_q;
     logic [63:0] perf_complex_l1_wait_cycles_q;
     logic [63:0] perf_matrix_scalar_cycles_q;
-    logic [63:0] perf_matrix_dip_cycles_q;
+    logic [63:0] perf_matrix_outer_cycles_q;
     logic [63:0] perf_scalar_state_cycles_q [0:31];
+    logic [63:0] perf_outer_state_cycles_q [0:15];
 `endif
 
     npu_single_core_top #(
@@ -318,10 +319,14 @@ module tb_npu_single_core;
             perf_complex_l1_request_cycles_q <= 64'd0;
             perf_complex_l1_wait_cycles_q <= 64'd0;
             perf_matrix_scalar_cycles_q <= 64'd0;
-            perf_matrix_dip_cycles_q <= 64'd0;
+            perf_matrix_outer_cycles_q <= 64'd0;
             for (int unsigned state_index = 0;
                  state_index < 32; state_index++) begin
                 perf_scalar_state_cycles_q[state_index] <= 64'd0;
+            end
+            for (int unsigned state_index = 0;
+                 state_index < 16; state_index++) begin
+                perf_outer_state_cycles_q[state_index] <= 64'd0;
             end
         end else begin
             transformer_cycle_count_q <= transformer_cycle_count_q + 1'b1;
@@ -411,8 +416,14 @@ module tb_npu_single_core;
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_matrix_engine.active_path_q == 3)
-                    perf_matrix_dip_cycles_q <=
-                        perf_matrix_dip_cycles_q + 1'b1;
+                    perf_matrix_outer_cycles_q <=
+                        perf_matrix_outer_cycles_q + 1'b1;
+                if (dut.u_matrix_engine.active_path_q == 3)
+                    perf_outer_state_cycles_q[
+                        dut.u_matrix_engine.u_outer_engine.state_q
+                    ] <= perf_outer_state_cycles_q[
+                        dut.u_matrix_engine.u_outer_engine.state_q
+                    ] + 1'b1;
                 if (dut.u_matrix_engine.active_path_q == 2)
                     perf_scalar_state_cycles_q[
                         dut.u_matrix_engine.u_scalar_engine.state_q
@@ -1494,8 +1505,8 @@ module tb_npu_single_core;
             perf_complex_l1_wait_cycles_q
         );
         $display(
-            "TB_LARGE_TRANSFORMER_PERF_MATRIX scalar_path=%0d dip_path=%0d start_output=%0d addr_prep=%0d output_check=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac_mul=%0d mac_acc=%0d",
-            perf_matrix_scalar_cycles_q, perf_matrix_dip_cycles_q,
+            "TB_LARGE_TRANSFORMER_PERF_MATRIX scalar_path=%0d outer_path=%0d start_output=%0d addr_prep=%0d output_check=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac_mul=%0d mac_acc=%0d",
+            perf_matrix_scalar_cycles_q, perf_matrix_outer_cycles_q,
             perf_scalar_state_cycles_q[2],
             perf_scalar_state_cycles_q[30],
             perf_scalar_state_cycles_q[31],
@@ -1505,6 +1516,23 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[6],
             perf_scalar_state_cycles_q[7],
             perf_scalar_state_cycles_q[8]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",
+            perf_outer_state_cycles_q[0],
+            perf_outer_state_cycles_q[1],
+            perf_outer_state_cycles_q[2],
+            perf_outer_state_cycles_q[3],
+            perf_outer_state_cycles_q[4],
+            perf_outer_state_cycles_q[5],
+            perf_outer_state_cycles_q[6],
+            perf_outer_state_cycles_q[7],
+            perf_outer_state_cycles_q[8],
+            perf_outer_state_cycles_q[9],
+            perf_outer_state_cycles_q[10],
+            perf_outer_state_cycles_q[11],
+            perf_outer_state_cycles_q[12],
+            perf_outer_state_cycles_q[13]
         );
         $display(
             "TB_LARGE_TRANSFORMER_PERF_EPILOGUE src2_req=%0d src2_rsp=%0d bias_req=%0d bias_rsp=%0d requant_req=%0d requant_rsp=%0d epilogue=%0d ep_mul=%0d ep_shift=%0d ep_clip=%0d rmw_req=%0d rmw_rsp=%0d write_req=%0d write_rsp=%0d done=%0d",

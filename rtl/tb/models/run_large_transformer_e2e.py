@@ -212,6 +212,7 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
         "engines": "TB_LARGE_TRANSFORMER_PERF_ENGINES",
         "l1": "TB_LARGE_TRANSFORMER_PERF_L1",
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
+        "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
         "result": "TB_LARGE_TRANSFORMER_E2E_PASS",
     }
@@ -233,6 +234,7 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
     engines = counters["engines"]
     l1 = counters["l1"]
     matrix = counters["matrix"]
+    outer = counters["outer"]
     epilogue = counters["epilogue"]
     cycles = window["cycles"]
     matrix_active = engines["matrix"]
@@ -258,6 +260,23 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
     )
     matrix_l1_requests = l1["matrix_req"]
     matrix_l1_waits = l1["matrix_wait"]
+    outer_operand_read_cycles = sum(
+        outer[name]
+        for name in ("a_req", "a_rsp", "b_req", "b_rsp")
+    )
+    outer_c_access_cycles = sum(
+        outer[name]
+        for name in (
+            "c_read_req",
+            "c_read_rsp",
+            "c_write_req",
+            "c_write_rsp",
+        )
+    )
+    outer_control_cycles = sum(
+        outer[name]
+        for name in ("start_tile", "next_tile", "done")
+    )
     estimated_macs = 923_648
 
     return {
@@ -285,8 +304,8 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
             "matrix_scalar_path_of_matrix_active": safe_ratio(
                 scalar_cycles, matrix_active
             ),
-            "matrix_dip_path_of_matrix_active": safe_ratio(
-                matrix["dip_path"], matrix_active
+            "matrix_outer_path_of_matrix_active": safe_ratio(
+                matrix["outer_path"], matrix_active
             ),
             "matrix_l1_request_wait": safe_ratio(
                 matrix_l1_waits, matrix_l1_requests
@@ -303,12 +322,32 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
             "scalar_epilogue_of_scalar_path": safe_ratio(
                 scalar_epilogue_cycles, scalar_cycles
             ),
+            "outer_operand_read_of_outer_path": safe_ratio(
+                outer_operand_read_cycles, matrix["outer_path"]
+            ),
+            "outer_mac_of_outer_path": safe_ratio(
+                outer["mac"], matrix["outer_path"]
+            ),
+            "outer_epilogue_of_outer_path": safe_ratio(
+                outer["epilogue"], matrix["outer_path"]
+            ),
+            "outer_c_access_of_outer_path": safe_ratio(
+                outer_c_access_cycles, matrix["outer_path"]
+            ),
+            "outer_control_of_outer_path": safe_ratio(
+                outer_control_cycles, matrix["outer_path"]
+            ),
         },
         "derived_cycles": {
             "scalar_address": scalar_address_cycles,
             "scalar_operand_read": operand_read_cycles,
             "scalar_multiply_accumulate": scalar_mac_cycles,
             "scalar_epilogue": scalar_epilogue_cycles,
+            "outer_operand_read": outer_operand_read_cycles,
+            "outer_multiply_accumulate": outer["mac"],
+            "outer_epilogue": outer["epilogue"],
+            "outer_c_access": outer_c_access_cycles,
+            "outer_control": outer_control_cycles,
         },
         "throughput": {
             "estimated_model_macs": estimated_macs,
