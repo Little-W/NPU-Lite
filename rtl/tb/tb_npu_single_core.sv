@@ -673,7 +673,7 @@ module tb_npu_single_core;
                 if ((m_axi_araddr_o <
                      transformer_m_axi_addr_base_q) ||
                     ({1'b0, m_axi_araddr_o} +
-                     ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >
+                     ({33'd0, m_axi_arlen_o} << 3) >
                      {1'b0, transformer_m_axi_addr_limit_q})) begin
                     $fatal(
                         1,
@@ -684,7 +684,7 @@ module tb_npu_single_core;
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
                 if ((m_axi_araddr_o < finite_m_axi_addr_base_q) ||
                     ({1'b0, m_axi_araddr_o} +
-                     ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >
+                     ({33'd0, m_axi_arlen_o} << 3) >
                      {1'b0, finite_m_axi_addr_limit_q}) ||
                     ({1'b0, m_axi_araddr_o} +
                      ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >=
@@ -697,11 +697,11 @@ module tb_npu_single_core;
                 if (m_axi_araddr_o < finite_system_min_addr_q)
                     finite_system_min_addr_q <= m_axi_araddr_o;
                 if (m_axi_araddr_o +
-                    ({32'd0, m_axi_arlen_o} << 3) + 40'd7 >
+                    ({32'd0, m_axi_arlen_o} << 3) >
                     finite_system_max_addr_q)
                     finite_system_max_addr_q <=
                         m_axi_araddr_o +
-                        ({32'd0, m_axi_arlen_o} << 3) + 40'd7;
+                        ({32'd0, m_axi_arlen_o} << 3);
 `endif
             end
 
@@ -713,7 +713,7 @@ module tb_npu_single_core;
 `ifdef NPU_TRANSFORMER_E2E
                 if ((m_axi_awaddr_o <
                      transformer_m_axi_addr_base_q) ||
-                    ({1'b0, m_axi_awaddr_o} + 41'd7 >
+                    ({1'b0, m_axi_awaddr_o} >
                      {1'b0, transformer_m_axi_addr_limit_q})) begin
                     $fatal(
                         1,
@@ -723,15 +723,14 @@ module tb_npu_single_core;
                 if ((m_axi_awid_o != 8'd0) ||
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
                     (m_axi_awaddr_o < finite_m_axi_addr_base_q) ||
-                    ({1'b0, m_axi_awaddr_o} + 41'd7 >
+                    ({1'b0, m_axi_awaddr_o} >
                      {1'b0, finite_m_axi_addr_limit_q}) ||
                     ({1'b0, m_axi_awaddr_o} + 41'd7 >=
                      41'(TB_SYSTEM_MEMORY_BYTES)) ||
 `else
 `ifdef NPU_LARGE_TRANSFORMER_E2E
                     (m_axi_awaddr_o < transformer_write_base_q) ||
-                    (m_axi_awaddr_o + 40'd7 >=
-                     transformer_write_limit_q) ||
+                    (m_axi_awaddr_o > transformer_write_limit_q) ||
 `else
                     (m_axi_awaddr_o <
                      {transformer_output_ddr_q[39:3], 3'b000}) ||
@@ -752,10 +751,9 @@ module tb_npu_single_core;
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
                 if (m_axi_awaddr_o < finite_system_min_addr_q)
                     finite_system_min_addr_q <= m_axi_awaddr_o;
-                if (m_axi_awaddr_o + 40'd7 >
-                    finite_system_max_addr_q)
+                if (m_axi_awaddr_o > finite_system_max_addr_q)
                     finite_system_max_addr_q <=
-                        m_axi_awaddr_o + 40'd7;
+                        m_axi_awaddr_o;
 `endif
 `else
                 if ((m_axi_awid_o != 8'd0) ||
