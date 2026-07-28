@@ -109,7 +109,7 @@ module npu_single_core_top #(
 
     import npu_rtl_pkg::*;
 
-    localparam int unsigned L1_CLIENTS = 6;
+    localparam int unsigned L1_CLIENTS = 4;
 
     logic crg_core_reset_n;
     logic crg_noc_reset_n;
@@ -254,6 +254,24 @@ module npu_single_core_top #(
     logic [63:0] vector_l1_rsp_rdata;
     logic [2:0] vector_l1_rsp_status;
 
+    logic mv_l1_req_valid;
+    logic mv_l1_req_ready;
+    logic mv_l1_req_write;
+    logic [19:0] mv_l1_req_addr;
+    logic [63:0] mv_l1_req_wdata;
+    logic [7:0] mv_l1_req_wstrb;
+    logic mv_l1_rsp_valid;
+    logic mv_l1_rsp_ready;
+    logic [63:0] mv_l1_rsp_rdata;
+    logic [2:0] mv_l1_rsp_status;
+    logic [31:0] mv_bypass_hit_count;
+    logic [31:0] mv_vector_l1_count;
+    logic [3:0] mv_l1_outstanding;
+    logic [3:0] mv_bypass_occupancy;
+    logic mv_protocol_error;
+    logic mv_external_write_valid_q;
+    logic [19:0] mv_external_write_addr_q;
+
     logic complex_l1_req_valid;
     logic complex_l1_req_ready;
     logic complex_l1_req_write;
@@ -383,7 +401,7 @@ module npu_single_core_top #(
         interface_error_valid = 1'b0;
         interface_error_status = NPU_STATUS_SUCCESS;
         interface_error_addr = 48'd0;
-        if (protocol_error) begin
+        if (protocol_error || mv_protocol_error) begin
             interface_error_valid = 1'b1;
             interface_error_status = NPU_STATUS_BAD_DESC;
         end else if (mif_error_valid) begin
@@ -430,10 +448,10 @@ module npu_single_core_top #(
         task_ack_command_id,
         task_ack_ready,
         completion_progress,
-        l1_req_ready[5],
-        l1_rsp_valid[5],
-        l1_rsp_rdata[5*64 +: 64],
-        l1_rsp_status[5*3 +: 3]
+        mv_bypass_hit_count,
+        mv_vector_l1_count,
+        mv_l1_outstanding,
+        mv_bypass_occupancy
     };
 
     always_ff @(posedge core_clk_i) begin
@@ -443,8 +461,11 @@ module npu_single_core_top #(
             matrix_active_id_q <= 12'd0;
             vector_active_id_q <= 12'd0;
             complex_active_id_q <= 12'd0;
+            mv_external_write_valid_q <= 1'b0;
+            mv_external_write_addr_q <= 20'd0;
         end else begin
             internal_soft_reset_done_q <= internal_soft_reset_pulse;
+            mv_external_write_valid_q <= 1'b0;
             if (dma_task_valid && dma_task_ready) begin
                 dma_active_id_q <= dma_task_command_id;
             end
@@ -456,6 +477,28 @@ module npu_single_core_top #(
             end
             if (complex_task_valid && complex_task_ready) begin
                 complex_active_id_q <= complex_task_command_id;
+            end
+            if (
+                fe_l1_req_valid &&
+                fe_l1_req_ready &&
+                fe_l1_req_write
+            ) begin
+                mv_external_write_valid_q <= 1'b1;
+                mv_external_write_addr_q <= fe_l1_req_addr;
+            end else if (
+                dma_l1_req_valid &&
+                dma_l1_req_ready &&
+                dma_l1_req_write
+            ) begin
+                mv_external_write_valid_q <= 1'b1;
+                mv_external_write_addr_q <= dma_l1_req_addr;
+            end else if (
+                complex_l1_req_valid &&
+                complex_l1_req_ready &&
+                complex_l1_req_write
+            ) begin
+                mv_external_write_valid_q <= 1'b1;
+                mv_external_write_addr_q <= complex_l1_req_addr;
             end
         end
     end
@@ -884,6 +927,52 @@ module npu_single_core_top #(
         .l1_rsp_status_i(vector_l1_rsp_status)
     );
 
+    npu_mv_memory_path #(
+        .RESPONSE_TAG_DEPTH(8),
+        .BYPASS_ENTRIES(8)
+    ) u_mv_memory_path (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .matrix_req_valid_i(matrix_l1_req_valid),
+        .matrix_req_ready_o(matrix_l1_req_ready),
+        .matrix_req_write_i(matrix_l1_req_write),
+        .matrix_req_addr_i(matrix_l1_req_addr),
+        .matrix_req_wdata_i(matrix_l1_req_wdata),
+        .matrix_req_wstrb_i(matrix_l1_req_wstrb),
+        .matrix_rsp_valid_o(matrix_l1_rsp_valid),
+        .matrix_rsp_ready_i(matrix_l1_rsp_ready),
+        .matrix_rsp_rdata_o(matrix_l1_rsp_rdata),
+        .matrix_rsp_status_o(matrix_l1_rsp_status),
+        .vector_req_valid_i(vector_l1_req_valid),
+        .vector_req_ready_o(vector_l1_req_ready),
+        .vector_req_write_i(vector_l1_req_write),
+        .vector_req_addr_i(vector_l1_req_addr),
+        .vector_req_wdata_i(vector_l1_req_wdata),
+        .vector_req_wstrb_i(vector_l1_req_wstrb),
+        .vector_rsp_valid_o(vector_l1_rsp_valid),
+        .vector_rsp_ready_i(vector_l1_rsp_ready),
+        .vector_rsp_rdata_o(vector_l1_rsp_rdata),
+        .vector_rsp_status_o(vector_l1_rsp_status),
+        .l1_req_valid_o(mv_l1_req_valid),
+        .l1_req_ready_i(mv_l1_req_ready),
+        .l1_req_write_o(mv_l1_req_write),
+        .l1_req_addr_o(mv_l1_req_addr),
+        .l1_req_wdata_o(mv_l1_req_wdata),
+        .l1_req_wstrb_o(mv_l1_req_wstrb),
+        .l1_rsp_valid_i(mv_l1_rsp_valid),
+        .l1_rsp_ready_o(mv_l1_rsp_ready),
+        .l1_rsp_rdata_i(mv_l1_rsp_rdata),
+        .l1_rsp_status_i(mv_l1_rsp_status),
+        .bypass_clear_i(1'b0),
+        .external_write_valid_i(mv_external_write_valid_q),
+        .external_write_addr_i(mv_external_write_addr_q),
+        .bypass_hit_count_o(mv_bypass_hit_count),
+        .vector_l1_count_o(mv_vector_l1_count),
+        .outstanding_o(mv_l1_outstanding),
+        .bypass_occupancy_o(mv_bypass_occupancy),
+        .protocol_error_o(mv_protocol_error)
+    );
+
     npu_complex_engine u_complex_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
@@ -910,77 +999,61 @@ module npu_single_core_top #(
     );
 
     assign l1_req_valid = {
-        1'b0,
         complex_l1_req_valid,
-        vector_l1_req_valid,
-        matrix_l1_req_valid,
+        mv_l1_req_valid,
         dma_l1_req_valid,
         fe_l1_req_valid
     };
     assign l1_req_write = {
-        1'b0,
         complex_l1_req_write,
-        vector_l1_req_write,
-        matrix_l1_req_write,
+        mv_l1_req_write,
         dma_l1_req_write,
         fe_l1_req_write
     };
     assign l1_req_addr = {
-        20'd0,
         complex_l1_req_addr,
-        vector_l1_req_addr,
-        matrix_l1_req_addr,
+        mv_l1_req_addr,
         dma_l1_req_addr,
         fe_l1_req_addr
     };
     assign l1_req_wdata = {
-        64'd0,
         complex_l1_req_wdata,
-        vector_l1_req_wdata,
-        matrix_l1_req_wdata,
+        mv_l1_req_wdata,
         dma_l1_req_wdata,
         fe_l1_req_wdata
     };
     assign l1_req_wstrb = {
-        8'd0,
         complex_l1_req_wstrb,
-        vector_l1_req_wstrb,
-        matrix_l1_req_wstrb,
+        mv_l1_req_wstrb,
         dma_l1_req_wstrb,
         fe_l1_req_wstrb
     };
     assign l1_rsp_ready = {
-        1'b0,
         complex_l1_rsp_ready,
-        vector_l1_rsp_ready,
-        matrix_l1_rsp_ready,
+        mv_l1_rsp_ready,
         dma_l1_rsp_ready,
         fe_l1_rsp_ready
     };
 
     assign fe_l1_req_ready = l1_req_ready[0];
     assign dma_l1_req_ready = l1_req_ready[1];
-    assign matrix_l1_req_ready = l1_req_ready[2];
-    assign vector_l1_req_ready = l1_req_ready[3];
-    assign complex_l1_req_ready = l1_req_ready[4];
+    assign mv_l1_req_ready = l1_req_ready[2];
+    assign complex_l1_req_ready = l1_req_ready[3];
 
     assign fe_l1_rsp_valid = l1_rsp_valid[0];
     assign dma_l1_rsp_valid = l1_rsp_valid[1];
-    assign matrix_l1_rsp_valid = l1_rsp_valid[2];
-    assign vector_l1_rsp_valid = l1_rsp_valid[3];
-    assign complex_l1_rsp_valid = l1_rsp_valid[4];
+    assign mv_l1_rsp_valid = l1_rsp_valid[2];
+    assign complex_l1_rsp_valid = l1_rsp_valid[3];
 
     assign fe_l1_rsp_rdata = l1_rsp_rdata[0*64 +: 64];
     assign dma_l1_rsp_rdata = l1_rsp_rdata[1*64 +: 64];
-    assign matrix_l1_rsp_rdata = l1_rsp_rdata[2*64 +: 64];
-    assign vector_l1_rsp_rdata = l1_rsp_rdata[3*64 +: 64];
-    assign complex_l1_rsp_rdata = l1_rsp_rdata[4*64 +: 64];
+    assign mv_l1_rsp_rdata = l1_rsp_rdata[2*64 +: 64];
+    assign complex_l1_rsp_rdata = l1_rsp_rdata[3*64 +: 64];
 
     assign fe_l1_rsp_status = l1_rsp_status[0*3 +: 3];
     assign dma_l1_rsp_status = l1_rsp_status[1*3 +: 3];
-    assign matrix_l1_rsp_status = l1_rsp_status[2*3 +: 3];
-    assign vector_l1_rsp_status = l1_rsp_status[3*3 +: 3];
-    assign complex_l1_rsp_status = l1_rsp_status[4*3 +: 3];
+    assign mv_l1_rsp_status = l1_rsp_status[2*3 +: 3];
+    assign complex_l1_rsp_status = l1_rsp_status[3*3 +: 3];
 
     npu_l1buf #(
         .CLIENTS(L1_CLIENTS),
