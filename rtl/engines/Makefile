@@ -18,6 +18,7 @@ DIP_SRCS := \
 MATRIX_SRCS := \
 	npu_matrix_scalar_engine.sv \
 	npu_matrix_segmented_adder64.sv \
+	npu_matrix_psum_pipeline.sv \
 	npu_matrix_multi_dtype_outer_engine.sv \
 	npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
@@ -26,7 +27,8 @@ SHARED_MAC_SRCS := \
 	npu_shared_mac_pe_array.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	matrix-multi-dtype-outer shared-mac vector vector-fast complex mv-infra \
+	matrix-psum-pipeline matrix-multi-dtype-outer shared-mac \
+	vector vector-fast complex mv-infra \
 	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-shared-mac \
 	mv-infra-lint clean
 
@@ -74,12 +76,22 @@ matrix-multi-precision:
 		tb/tb_npu_matrix_multi_precision_group.sv
 	vvp $(OBJ_ROOT)/matrix-multi-precision/tb_npu_matrix_multi_precision_group.vvp
 
-matrix-multi-dtype-outer:
+matrix-psum-pipeline:
+	mkdir -p $(OBJ_ROOT)/matrix-psum-pipeline
+	iverilog -g2012 -s tb_npu_matrix_psum_pipeline \
+		-o $(OBJ_ROOT)/matrix-psum-pipeline/tb_npu_matrix_psum_pipeline.vvp \
+		$(PKG) npu_matrix_segmented_adder64.sv \
+		npu_matrix_psum_pipeline.sv \
+		tb/tb_npu_matrix_psum_pipeline.sv
+	vvp $(OBJ_ROOT)/matrix-psum-pipeline/tb_npu_matrix_psum_pipeline.vvp
+
+matrix-multi-dtype-outer: matrix-psum-pipeline
 	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
 	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
 		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
 		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
+		npu_matrix_psum_pipeline.sv \
 		npu_matrix_multi_dtype_outer_engine.sv \
 		$(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
@@ -179,6 +191,7 @@ lint: mv-infra-lint
 		--top-module npu_matrix_multi_dtype_outer_engine \
 		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
+		npu_matrix_psum_pipeline.sv \
 		npu_matrix_multi_dtype_outer_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_shared_mac_pe_array \

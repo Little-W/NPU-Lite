@@ -50,7 +50,7 @@ module npu_matrix_multi_dtype_outer_engine (
 
   import npu_engine_pkg::*;
 
-  localparam logic [10:0] OUTER_PE_TAG = 11'h400;
+  localparam logic [2:0] OUTER_PE_TAG_PREFIX = 3'b100;
 
   /*
    * Four arithmetic groups share the same sixteen 4x4 multipliers per group.
@@ -78,8 +78,7 @@ module npu_matrix_multi_dtype_outer_engine (
     ST_B_REQ,
     ST_B_RSP,
     ST_CORE_ISSUE,
-    ST_CORE_WAIT,
-    ST_CORE_ACCUM,
+    ST_CORE_DRAIN,
     ST_C_REQ,
     ST_C_RSP,
     ST_C_WRITE_REQ,
@@ -132,12 +131,16 @@ module npu_matrix_multi_dtype_outer_engine (
   logic signed [15:0] a_local_q [0:3][0:3];
   logic signed [15:0] b_local_q [0:3][0:15];
   logic signed [63:0] output_accum_q [0:3][0:15];
-  logic [63:0] segment_accum_q [0:3];
 
   logic [63:0] core_operand_a [0:3];
   logic [63:0] core_operand_b [0:3];
-  logic [63:0] core_contribution_q [0:3];
-  logic [63:0] segment_sum [0:3];
+  logic [7:0] pe_request_sequence_q;
+  logic psum_request_slot_ready;
+  logic psum_response_update;
+  logic psum_response_error;
+  logic psum_block_done;
+  logic [255:0] psum_block_sum;
+  logic psum_request_outstanding;
 
   logic [63:0] c_write_data_q;
   logic [7:0] c_write_strobe_q;
@@ -167,6 +170,7 @@ module npu_matrix_multi_dtype_outer_engine (
   logic [63:0] operand_load_cycle_count;
   logic [63:0] l1_wait_cycle_count;
   logic [63:0] local_buffer_wait_cycle_count;
+  logic [63:0] response_load_overlap_count_q;
 
   wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
   wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
@@ -432,6 +436,19 @@ module npu_matrix_multi_dtype_outer_engine (
     {1'b0, k_block_length};
   wire last_k_block =
     k_block_base_q + 32'd16 >= matrix_k_q;
+  wire [10:0] current_pe_request_tag = {
+    OUTER_PE_TAG_PREFIX,
+    pe_request_sequence_q
+  };
+  wire pe_request_accept =
+    pe_req_valid_o && pe_req_ready_i;
+  wire next_step_load_active =
+    state_q == ST_START_K_STEP ||
+    state_q == ST_A_REQ ||
+    state_q == ST_A_RSP ||
+    state_q == ST_B_REQ ||
+    state_q == ST_B_RSP ||
+    state_q == ST_CORE_ISSUE;
 
   wire [63:0] loaded_a_value = load_element(
     l1_rsp_rdata_i,
@@ -633,8 +650,10 @@ module npu_matrix_multi_dtype_outer_engine (
   end
 
   always_comb begin : drive_pe_request
-    pe_req_valid_o = state_q == ST_CORE_ISSUE;
-    pe_req_local_tag_o = OUTER_PE_TAG;
+    pe_req_valid_o =
+      state_q == ST_CORE_ISSUE &&
+      psum_request_slot_ready;
+    pe_req_local_tag_o = current_pe_request_tag;
     pe_req_elementwise_o = 1'b0;
     pe_req_dtype_a_o = dtype_q;
     pe_req_dtype_b_o = dtype_q;
@@ -649,17 +668,31 @@ module npu_matrix_multi_dtype_outer_engine (
     end
   end
 
-  genvar group_index;
-  generate
-    for (group_index = 0; group_index < 4; group_index++) begin
-      npu_matrix_segmented_adder64 u_segment_accumulator (
-        .dtype_i(dtype_q),
-        .a_i(segment_accum_q[group_index]),
-        .b_i(core_contribution_q[group_index]),
-        .sum_o(segment_sum[group_index])
-      );
-    end
-  endgenerate
+  npu_matrix_psum_pipeline u_psum_pipeline (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .clear_i(state_q == ST_IDLE || state_q == ST_DONE),
+    .block_start_i(state_q == ST_START_K_BLOCK),
+    .block_dtype_i(dtype_q),
+    .request_slot_ready_o(psum_request_slot_ready),
+    .request_accept_i(pe_request_accept),
+    .request_tag_i(current_pe_request_tag),
+    .request_last_step_i(last_k_step),
+    .response_valid_i(pe_rsp_valid_i),
+    .response_tag_i(pe_rsp_local_tag_i),
+    .response_elementwise_i(pe_rsp_elementwise_i),
+    .response_dtype_a_i(pe_rsp_dtype_a_i),
+    .response_dtype_b_i(pe_rsp_dtype_b_i),
+    .response_group_enable_i(pe_rsp_group_enable_i),
+    .response_pair_valid_i(pe_rsp_pair_valid_i),
+    .response_error_i(pe_rsp_error_i),
+    .response_contributions_i(pe_rsp_dot_contributions_i),
+    .response_update_o(psum_response_update),
+    .response_error_o(psum_response_error),
+    .block_done_o(psum_block_done),
+    .block_sum_o(psum_block_sum),
+    .request_outstanding_o(psum_request_outstanding)
+  );
 
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
@@ -765,6 +798,7 @@ module npu_matrix_multi_dtype_outer_engine (
       b_load_col_q <= 5'd0;
       output_row_q <= 3'd0;
       output_col_q <= 5'd0;
+      pe_request_sequence_q <= 8'd0;
       c_write_data_q <= 64'd0;
       c_write_strobe_q <= 8'd0;
       psum_valid_q <= 1'b0;
@@ -783,6 +817,7 @@ module npu_matrix_multi_dtype_outer_engine (
       operand_load_cycle_count <= 64'd0;
       l1_wait_cycle_count <= 64'd0;
       local_buffer_wait_cycle_count <= 64'd0;
+      response_load_overlap_count_q <= 64'd0;
       for (row_index = 0; row_index < 4; row_index++) begin
         for (col_index = 0; col_index < 4; col_index++)
           a_local_q[row_index][col_index] <= 16'sd0;
@@ -790,8 +825,6 @@ module npu_matrix_multi_dtype_outer_engine (
           b_local_q[row_index][col_index] <= 16'sd0;
           output_accum_q[row_index][col_index] <= 64'sd0;
         end
-        segment_accum_q[row_index] <= 64'd0;
-        core_contribution_q[row_index] <= 64'd0;
       end
     end else begin
       if (
@@ -808,8 +841,23 @@ module npu_matrix_multi_dtype_outer_engine (
          !l1_rsp_valid_i)
       )
         l1_wait_cycle_count <= l1_wait_cycle_count + 1'b1;
+      if (
+        state_q == ST_CORE_ISSUE &&
+        (!psum_request_slot_ready || !pe_req_ready_i)
+      )
+        local_buffer_wait_cycle_count <=
+          local_buffer_wait_cycle_count + 1'b1;
+      if (psum_response_update && next_step_load_active)
+        response_load_overlap_count_q <=
+          response_load_overlap_count_q + 1'b1;
 
-      case (state_q)
+      if (
+        psum_response_error &&
+        state_q != ST_IDLE &&
+        state_q != ST_DONE
+      )
+        fail_task(NPU_STATUS_NUMERIC_EXCEPTION, 48'd0);
+      else case (state_q)
         ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
           fault_addr_q <= 48'd0;
@@ -821,6 +869,8 @@ module npu_matrix_multi_dtype_outer_engine (
             operand_load_cycle_count <= 64'd0;
             l1_wait_cycle_count <= 64'd0;
             local_buffer_wait_cycle_count <= 64'd0;
+            response_load_overlap_count_q <= 64'd0;
+            pe_request_sequence_q <= 8'd0;
             if (!incoming_desc_valid) begin
               status_q <= NPU_STATUS_BAD_DESC;
               state_q <= ST_DONE;
@@ -928,8 +978,6 @@ module npu_matrix_multi_dtype_outer_engine (
 
         ST_START_K_BLOCK: begin
           k_step_q <= 5'd0;
-          for (group = 0; group < 4; group++)
-            segment_accum_q[group] <= 64'd0;
           state_q <= ST_START_K_STEP;
         end
 
@@ -1007,7 +1055,7 @@ module npu_matrix_multi_dtype_outer_engine (
           end
 
         ST_CORE_ISSUE: begin
-          if (pe_req_ready_i) begin
+          if (pe_request_accept) begin
             compute_cycle_count <= compute_cycle_count + 1'b1;
             base_multiplier_slot_count <=
               base_multiplier_slot_count + 64'd64;
@@ -1016,42 +1064,19 @@ module npu_matrix_multi_dtype_outer_engine (
               ({61'd0, valid_rows_q} *
                {59'd0, valid_cols_q} *
                {61'd0, valid_k_q});
-            state_q <= ST_CORE_WAIT;
-          end
-        end
-
-        ST_CORE_WAIT: begin
-          if (pe_rsp_valid_i) begin
-            if (
-              pe_rsp_local_tag_i != OUTER_PE_TAG ||
-              pe_rsp_elementwise_i ||
-              pe_rsp_dtype_a_i != dtype_q ||
-              pe_rsp_dtype_b_i != dtype_q ||
-              pe_rsp_group_enable_i != 4'b1111 ||
-              !pe_rsp_pair_valid_i ||
-              pe_rsp_error_i
-            )
-              fail_task(
-                NPU_STATUS_NUMERIC_EXCEPTION, 48'd0
-              );
+            pe_request_sequence_q <=
+              pe_request_sequence_q + 1'b1;
+            if (last_k_step)
+              state_q <= ST_CORE_DRAIN;
             else begin
-              for (group = 0; group < 4; group++)
-                core_contribution_q[group] <=
-                  pe_rsp_dot_contributions_i[
-                    group * 64 +: 64
-                  ];
-              state_q <= ST_CORE_ACCUM;
+              k_step_q <= k_step_q + {2'd0, u_q};
+              state_q <= ST_START_K_STEP;
             end
           end
         end
 
-        ST_CORE_ACCUM: begin
-          if (!last_k_step) begin
-            for (group = 0; group < 4; group++)
-              segment_accum_q[group] <= segment_sum[group];
-            k_step_q <= k_step_q + {2'd0, u_q};
-            state_q <= ST_START_K_STEP;
-          end else begin
+        ST_CORE_DRAIN: begin
+          if (psum_block_done) begin
             for (group = 0; group < 4; group++) begin
               for (lane = 0; lane < 4; lane++) begin
                 if (
@@ -1083,7 +1108,11 @@ module npu_matrix_multi_dtype_outer_engine (
                         group, col_bundle_count_q, u_q
                       ) + lane
                     ] +
-                    full_segment(dtype_q, segment_sum[group], lane);
+                    full_segment(
+                      dtype_q,
+                      psum_block_sum[group * 64 +: 64],
+                      lane
+                    );
               end
             end
             if (!last_k_block) begin
@@ -1293,7 +1322,9 @@ module npu_matrix_multi_dtype_outer_engine (
     useful_product_count,
     operand_load_cycle_count,
     l1_wait_cycle_count,
-    local_buffer_wait_cycle_count
+    local_buffer_wait_cycle_count,
+    response_load_overlap_count_q,
+    psum_request_outstanding
   };
   wire unused_desc_fields = ^{
     desc_i[2047:1424],

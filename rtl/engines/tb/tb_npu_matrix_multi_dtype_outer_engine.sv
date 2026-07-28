@@ -36,6 +36,8 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   logic task_supported;
   logic pe_req_valid;
   logic pe_req_ready;
+  logic pe_array_req_ready;
+  logic pe_request_enable;
   logic [10:0] pe_req_local_tag;
   logic pe_req_elementwise;
   logic [1:0] pe_req_dtype_a;
@@ -56,6 +58,22 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   logic [511:0] pe_rsp_elements;
   integer pe_request_count;
   integer pe_response_count;
+  logic pe_request_outstanding;
+  logic [10:0] expected_pe_response_tag;
+  logic [531:0] pe_request_payload;
+  logic [531:0] stalled_request_payload;
+
+  assign pe_req_ready =
+    pe_array_req_ready && pe_request_enable;
+  assign pe_request_payload = {
+    pe_req_local_tag,
+    pe_req_elementwise,
+    pe_req_dtype_a,
+    pe_req_dtype_b,
+    pe_req_group_enable,
+    pe_req_operand_a,
+    pe_req_operand_b
+  };
 
   npu_matrix_multi_dtype_outer_engine dut (
     .clk_i(clk),
@@ -108,8 +126,8 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   ) pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(pe_req_valid),
-    .req_ready_o(pe_req_ready),
+    .req_valid_i(pe_req_valid && pe_request_enable),
+    .req_ready_o(pe_array_req_ready),
     .req_client_tag_i(pe_req_local_tag),
     .req_elementwise_i(pe_req_elementwise),
     .req_dtype_a_i(pe_req_dtype_a),
@@ -162,11 +180,31 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     if (!reset_n) begin
       pe_request_count <= 0;
       pe_response_count <= 0;
+      pe_request_outstanding <= 1'b0;
+      expected_pe_response_tag <= 11'd0;
     end else begin
-      if (pe_req_valid && pe_req_ready)
+      if (pe_req_valid && pe_req_ready) begin
+        if (pe_request_outstanding)
+          $fatal(1, "outer path issued more than one PE request");
         pe_request_count <= pe_request_count + 1;
-      if (pe_rsp_valid)
+        pe_request_outstanding <= 1'b1;
+        expected_pe_response_tag <= pe_req_local_tag;
+      end
+      if (pe_rsp_valid) begin
+        if (
+          !pe_request_outstanding ||
+          pe_rsp_local_tag != expected_pe_response_tag
+        )
+          $fatal(
+            1,
+            "PE response tag/order error got=%h expected=%h outstanding=%0b",
+            pe_rsp_local_tag,
+            expected_pe_response_tag,
+            pe_request_outstanding
+          );
         pe_response_count <= pe_response_count + 1;
+        pe_request_outstanding <= 1'b0;
+      end
     end
   end
 
@@ -663,6 +701,18 @@ module tb_npu_matrix_multi_dtype_outer_engine;
       build_desc(dtype, m_size, n_size, k_size);
       submit_task();
 
+      if (
+        k_size >
+          (dtype == NPU_DTYPE_INT16 ? 1 :
+           dtype == NPU_DTYPE_INT8 ? 2 : 4) &&
+        dut.response_load_overlap_count_q == 0
+      )
+        $fatal(
+          1,
+          "%s did not overlap a partial-sum update with the next K-step load",
+          label
+        );
+
       if (done_progress != 64'(m_size * n_size))
         $fatal(
           1, "%s progress=%0d expected=%0d",
@@ -687,11 +737,12 @@ module tb_npu_matrix_multi_dtype_outer_engine;
       end
 
       $display(
-        "%s PASS dtype=%0d M=%0d N=%0d K=%0d cycles=%0d slots=%0d useful=%0d",
+        "%s PASS dtype=%0d M=%0d N=%0d K=%0d cycles=%0d slots=%0d useful=%0d overlap=%0d",
         label, dtype, m_size, n_size, k_size,
         dut.compute_cycle_count,
         dut.base_multiplier_slot_count,
-        dut.useful_product_count
+        dut.useful_product_count,
+        dut.response_load_overlap_count_q
       );
     end
   endtask
@@ -898,10 +949,37 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     done_ready = 1'b1;
     monitor_c_reads = 1'b0;
     c_read_count = 0;
+    pe_request_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
-    run_case(NPU_DTYPE_INT16, 1, 5, 3, "INT16 M1 tails");
+    fork
+      begin
+        wait (pe_req_valid);
+        @(negedge clk);
+        stalled_request_payload = pe_request_payload;
+        repeat (4) begin
+          @(posedge clk);
+          #1;
+          if (
+            !pe_req_valid ||
+            pe_request_payload !== stalled_request_payload
+          )
+            $fatal(
+              1,
+              "PE request changed while request ready was low"
+            );
+        end
+        @(negedge clk);
+        pe_request_enable = 1'b1;
+      end
+      begin
+        run_case(
+          NPU_DTYPE_INT16, 1, 5, 3,
+          "INT16 M1 tails with request stall"
+        );
+      end
+    join
     run_case(NPU_DTYPE_INT16, 5, 7, 17, "INT16 M5 tails");
     run_case(NPU_DTYPE_INT8, 1, 9, 5, "INT8 M1 tails");
     run_case(NPU_DTYPE_INT8, 5, 5, 17, "INT8 M5 tails");
