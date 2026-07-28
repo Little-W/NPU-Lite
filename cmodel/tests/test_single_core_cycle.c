@@ -3847,6 +3847,17 @@ static int single_test_matrix_task(single_test_env_t *env)
     TEST_CHECK(l1_write_requests == 1u);
     TEST_CHECK(l1_write_responses == 1u);
     TEST_CHECK(mac_active_cycles == 1u);
+    TEST_CHECK(
+        env->top.mv_pe.perf.matrix_grant_count == 1u);
+    TEST_CHECK(
+        env->top.mv_pe.perf.vector_grant_count == 0u);
+    TEST_CHECK(
+        env->top.mv_pe.perf.matrix_wait_count == 0u);
+    TEST_CHECK(
+        env->top.mv_pe.perf.conflict_count == 0u);
+    TEST_CHECK(
+        outputs.mv_pe_perf.matrix_grant_count ==
+        env->top.mv_pe.perf.matrix_grant_count);
     TEST_CHECK(env->top.engine[NPU_TS_PORT_MATRIX]
                    .trace.read_count == 3u);
     TEST_CHECK(env->top.engine[NPU_TS_PORT_MATRIX]
@@ -4139,6 +4150,7 @@ static int single_test_vector_task(single_test_env_t *env)
     uint8_t l1_stall_seen = 0u;
     uint8_t engine_clock_disable_seen = 0u;
     uint8_t engine_forced_clock_seen = 0u;
+    uint8_t light_alu_seen = 0u;
     uint32_t read_requests = 0u;
     uint32_t write_requests = 0u;
     uint32_t write_responses = 0u;
@@ -4239,6 +4251,13 @@ static int single_test_vector_task(single_test_env_t *env)
                     .l1_stall != 0u) {
             l1_stall_seen = 1u;
         }
+        if (outputs.engine[NPU_TS_PORT_VECTOR]
+                    .ive_alu_active != 0u) {
+            TEST_CHECK(
+                outputs.engine[NPU_TS_PORT_VECTOR]
+                    .shared_mac_request == 0u);
+            light_alu_seen = 1u;
+        }
         if (write_data_seen == 0u) {
             TEST_CHECK(memcmp(
                            &env->l1[SINGLE_TEST_DST],
@@ -4264,6 +4283,9 @@ static int single_test_vector_task(single_test_env_t *env)
     TEST_CHECK(l1_stall_seen != 0u);
     TEST_CHECK(engine_clock_disable_seen != 0u);
     TEST_CHECK(engine_forced_clock_seen != 0u);
+    TEST_CHECK(light_alu_seen != 0u);
+    TEST_CHECK(
+        env->top.mv_pe.perf.vector_grant_count == 0u);
     TEST_CHECK(read_requests == 2u);
     TEST_CHECK(write_requests == 1u);
     TEST_CHECK(write_responses == 1u);

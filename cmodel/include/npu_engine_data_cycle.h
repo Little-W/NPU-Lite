@@ -51,6 +51,14 @@ typedef struct {
 typedef struct {
     npu_engine_cycle_inputs_t engine;
     /*
+     * The standalone Engine Data wrapper advances its arithmetic schedule
+     * without an external resource model. The single-core composition sets
+     * shared_mac_control_enable and supplies the grant selected by the
+     * Matrix/Vector PE arbiter.
+     */
+    uint8_t shared_mac_control_enable;
+    uint8_t shared_mac_grant;
+    /*
      * LSC parameter-region configuration sampled before any externally
      * visible data request is emitted for the decoded task.
      */
@@ -81,6 +89,7 @@ typedef struct {
     uint8_t me_operand_stall;
     uint8_t me_write_stall;
     uint8_t me_acc_overflow;
+    uint8_t me_psum_active;
     uint8_t ive_alu_active;
     uint8_t ive_l1_stall;
     uint8_t ive_overflow;
@@ -90,6 +99,10 @@ typedef struct {
     uint8_t cme_f2i_active;
     uint8_t cme_l1_stall;
     uint8_t cme_numeric_flag;
+
+    uint8_t shared_mac_request;
+    uint8_t shared_mac_grant;
+    uint8_t shared_mac_wait;
 
     uint8_t trace_overflow;
     size_t captured_read_words;
@@ -111,9 +124,13 @@ typedef enum {
  * interval because the access trace does not yet identify row-local
  * dependencies between passes.
  *
- * ME emits one MAC-active cycle for each valid (Batch, M tile, N tile,
- * K tile) group. GEMM_ZERO emits none. IVE emits one cycle per element group;
- * ive_lane_valid identifies the exact valid lanes, including the final group.
+ * ME requests the shared MAC PE once for each valid (Batch, M tile, N tile,
+ * K tile) group. GEMM_ZERO emits none. A Matrix partial-sum cycle follows
+ * each granted product and may overlap the next PE request. IVE emits one
+ * cycle per element group; only VMUL and VFMA request the shared PE. Other
+ * Vector operations advance through the light ALU even when no PE grant is
+ * supplied. ive_lane_valid identifies the exact valid lanes, including the
+ * final group.
  * Direct CME operations use token pipelines with I2F, function, and F2I
  * latencies. Softmax and normalization use the explicit reference work
  * formulas in npu_engine_data_prepare_compute(); those formulas describe
@@ -142,6 +159,7 @@ typedef struct {
     uint64_t compute_stage_remaining;
     uint64_t compute_groups;
     uint64_t compute_groups_issued;
+    uint64_t me_psum_groups_completed;
     uint32_t compute_lanes;
     uint8_t compute_full_lane_mask;
     uint8_t compute_tail_lane_mask;
@@ -154,6 +172,7 @@ typedef struct {
     uint64_t cme_f2i_start;
     uint64_t cme_f2i_cycles;
     uint8_t stream_compute;
+    uint8_t me_psum_pending;
     uint8_t cme_direct_stream;
     uint8_t cme_direct_fp_latency;
     uint64_t cme_i2f_tokens;

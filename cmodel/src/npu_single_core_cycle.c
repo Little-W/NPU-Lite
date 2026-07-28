@@ -695,6 +695,9 @@ static void single_build_engine_inputs(
         inputs[engine].param_l1_limit =
             lsc->param_l1_limit;
         inputs[engine].param_lock = lsc->param_lock;
+        inputs[engine].shared_mac_control_enable =
+            (uint8_t)(engine == NPU_TS_PORT_MATRIX ||
+                      engine == NPU_TS_PORT_VECTOR);
 
         for (port = 0u;
              port < single_engine_read_count(engine);
@@ -710,6 +713,67 @@ static void single_build_engine_inputs(
                 cdc->owner[NPU_MIF_OWNER_DMA];
         }
     }
+}
+
+static void single_resolve_mv_pe(
+    const npu_single_core_cycle_t *top,
+    uint8_t active_mask,
+    uint8_t reset_n,
+    npu_engine_data_cycle_inputs_t
+        inputs[NPU_TS_ENGINE_COUNT],
+    npu_engine_data_cycle_outputs_t
+        outputs[NPU_TS_ENGINE_COUNT],
+    npu_mv_pe_cycle_outputs_t *mv_pe_outputs)
+{
+    npu_mv_pe_cycle_inputs_t mv_pe_inputs;
+    uint32_t engine;
+
+    (void)memset(&mv_pe_inputs, 0, sizeof(mv_pe_inputs));
+    mv_pe_inputs.reset_n = reset_n;
+    mv_pe_inputs.matrix_request =
+        outputs[NPU_TS_PORT_MATRIX].shared_mac_request;
+    mv_pe_inputs.vector_request =
+        outputs[NPU_TS_PORT_VECTOR].shared_mac_request;
+    npu_mv_pe_cycle_eval(
+        &top->mv_pe, &mv_pe_inputs, mv_pe_outputs);
+
+    inputs[NPU_TS_PORT_MATRIX].shared_mac_grant =
+        mv_pe_outputs->matrix_grant;
+    inputs[NPU_TS_PORT_VECTOR].shared_mac_grant =
+        mv_pe_outputs->vector_grant;
+    for (engine = NPU_TS_PORT_MATRIX;
+         engine <= NPU_TS_PORT_VECTOR; engine++) {
+        npu_engine_data_cycle_eval(
+            &top->engine[engine],
+            &inputs[engine], &outputs[engine]);
+        if (single_clock_active(
+                active_mask,
+                (uint8_t)(NPU_SINGLE_CORE_CLK_DMA +
+                          engine)) == 0u) {
+            single_gate_engine_outputs(
+                &top->engine[engine],
+                &outputs[engine]);
+        }
+    }
+}
+
+static void single_step_mv_pe(
+    npu_single_core_cycle_t *top,
+    uint8_t reset_n,
+    const npu_engine_data_cycle_outputs_t
+        outputs[NPU_TS_ENGINE_COUNT])
+{
+    npu_mv_pe_cycle_inputs_t inputs;
+
+    (void)memset(&inputs, 0, sizeof(inputs));
+    inputs.reset_n = reset_n;
+    inputs.matrix_request =
+        outputs[NPU_TS_PORT_MATRIX].shared_mac_request;
+    inputs.vector_request =
+        outputs[NPU_TS_PORT_VECTOR].shared_mac_request;
+    npu_mv_pe_cycle_step(
+        &top->mv_pe, &inputs,
+        (npu_mv_pe_cycle_outputs_t *)0);
 }
 
 static uint8_t single_dma_param_write_allowed(
@@ -2108,6 +2172,7 @@ npu_status_t npu_single_core_cycle_init(
     npu_lsc_cycle_init(&top->lsc, &resolved_lsc);
     npu_gc_axi_cycle_init(&top->gc_axi);
     npu_mif_cdc_cycle_init(&top->cdc);
+    npu_mv_pe_cycle_reset(&top->mv_pe);
     top->mif_soc_config = resolved_mif;
     top->mif_config_core = top->mif_soc_config;
     top->mif_config_sync0 = top->mif_soc_config;
@@ -2159,6 +2224,7 @@ void npu_single_core_cycle_reset(
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         npu_engine_data_cycle_reset(&top->engine[index]);
     }
+    npu_mv_pe_cycle_reset(&top->mv_pe);
     npu_lsc_cycle_reset(&top->lsc);
     npu_sys_slave_cycle_reset(&top->system_axi);
     npu_l1_diag_bridge_reset(&top->l1_diag);
@@ -2262,6 +2328,7 @@ void npu_single_core_cycle_core_tick(
     npu_sys_slave_outputs_t ignored_system;
     npu_lsc_cycle_outputs_t ignored_lsc;
     npu_gc_axi_cycle_outputs_t ignored_gc_axi;
+    npu_mv_pe_cycle_outputs_t mv_pe_outputs;
     uint8_t reset_n;
     uint8_t module_reset_n;
     uint8_t active_mask;
@@ -2374,6 +2441,8 @@ void npu_single_core_cycle_core_tick(
     (void)memset(&diag_outputs, 0, sizeof(diag_outputs));
     (void)memset(&system_outputs, 0,
                  sizeof(system_outputs));
+    (void)memset(&mv_pe_outputs, 0,
+                 sizeof(mv_pe_outputs));
     (void)memset(&cmd_route, 0, sizeof(cmd_route));
     issue_quiesce =
         (uint8_t)(external->stop_fetch_i != 0u ||
@@ -2464,6 +2533,10 @@ void npu_single_core_cycle_core_tick(
                     &engine_outputs[index]);
             }
         }
+        single_resolve_mv_pe(
+            top, active_mask, module_reset_n,
+            engine_inputs, engine_outputs,
+            &mv_pe_outputs);
     }
 
     single_filter_stale_gc_inputs(
@@ -2571,6 +2644,10 @@ void npu_single_core_cycle_core_tick(
                     &engine_outputs[index]);
             }
         }
+        single_resolve_mv_pe(
+            top, active_mask, module_reset_n,
+            engine_inputs, engine_outputs,
+            &mv_pe_outputs);
         single_build_ts_inputs(
             &issue_outputs, &cfe_outputs,
             engine_outputs, &cdc_outputs, &lsc_outputs,
@@ -2692,6 +2769,8 @@ void npu_single_core_cycle_core_tick(
                 &ignored_engine);
         }
     }
+    single_step_mv_pe(
+        top, module_reset_n, engine_outputs);
     npu_l1_diag_bridge_step(
         &top->l1_diag, &diag_inputs, &ignored_diag);
     npu_sys_slave_cycle_step(
@@ -2795,6 +2874,8 @@ void npu_single_core_cycle_core_tick(
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         outputs->engine[index] = engine_outputs[index];
     }
+    outputs->mv_pe = mv_pe_outputs;
+    outputs->mv_pe_perf = top->mv_pe.perf;
     outputs->l1_diag = diag_outputs;
     outputs->l1 = l1_outputs;
     outputs->lsc = lsc_outputs;

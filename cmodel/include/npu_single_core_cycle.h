@@ -9,6 +9,7 @@
 #include "npu_l1_diag_bridge.h"
 #include "npu_lsc_cycle.h"
 #include "npu_mif_cdc_cycle.h"
+#include "npu_mv_pe_cycle.h"
 #include "npu_sys_slave_cycle.h"
 #include "npu_ts_cycle.h"
 
@@ -102,6 +103,8 @@ typedef struct {
     npu_ts_cycle_outputs_t ts;
     npu_engine_data_cycle_outputs_t
         engine[NPU_TS_ENGINE_COUNT];
+    npu_mv_pe_cycle_outputs_t mv_pe;
+    npu_mv_pe_cycle_perf_t mv_pe_perf;
     npu_l1_diag_bridge_outputs_t l1_diag;
     npu_l1_cycle_outputs_t l1;
     npu_lsc_cycle_outputs_t lsc;
@@ -180,6 +183,7 @@ typedef struct {
     npu_cfe_cycle_t cfe;
     npu_ts_cycle_t ts;
     npu_engine_data_cycle_t engine[NPU_TS_ENGINE_COUNT];
+    npu_mv_pe_cycle_t mv_pe;
     npu_lsc_cycle_t lsc;
     npu_sys_slave_cycle_t system_axi;
     npu_l1_diag_bridge_t l1_diag;

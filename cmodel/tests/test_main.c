@@ -99,6 +99,7 @@ int main(void)
         {"sys_slave_cycle", test_sys_slave_cycle},
         {"engine_cycle", test_engine_cycle},
         {"engine_data_cycle", test_engine_data_cycle},
+        {"mv_pe_cycle", test_mv_pe_cycle},
         {"ts_cycle", test_ts_cycle},
         {"core_top_cycle", test_core_top_cycle},
         {"single_core_cycle", test_single_core_cycle},

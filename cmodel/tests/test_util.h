@@ -60,6 +60,7 @@ int test_mif_cdc_cycle(void);
 int test_sys_slave_cycle(void);
 int test_engine_cycle(void);
 int test_engine_data_cycle(void);
+int test_mv_pe_cycle(void);
 int test_ts_cycle(void);
 int test_core_top_cycle(void);
 int test_single_core_cycle(void);

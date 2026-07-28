@@ -1180,6 +1180,7 @@ static int data_test_vector_replay(void)
     uint8_t lane_group_count = 0u;
     uint8_t eval_group_checked = 0u;
     uint8_t read_compute_overlap_seen = 0u;
+    uint8_t light_alu_without_pe_seen = 0u;
     uint32_t cycle;
     uint32_t index;
     int line;
@@ -1232,6 +1233,8 @@ static int data_test_vector_replay(void)
 
     for (cycle = 0u; cycle < DATA_TEST_MAX_CYCLES; cycle++) {
         data_test_idle_inputs(&inputs);
+        inputs.shared_mac_control_enable = 1u;
+        inputs.shared_mac_grant = 0u;
         for (index = 0u;
              index < NPU_ENGINE_DATA_READ_PORTS;
              index++) {
@@ -1322,6 +1325,11 @@ static int data_test_vector_replay(void)
                 outputs.ive_lane_valid;
             lane_group_count++;
         }
+        if (outputs.ive_alu_active != 0u) {
+            TEST_CHECK(outputs.shared_mac_request == 0u);
+            TEST_CHECK(outputs.shared_mac_wait == 0u);
+            light_alu_without_pe_seen = 1u;
+        }
         line = data_test_update_desc_server(
             &server, &inputs, &outputs);
         if (line != 0) {
@@ -1358,6 +1366,7 @@ static int data_test_vector_replay(void)
     TEST_CHECK(capture_eval_checked != 0u);
     TEST_CHECK(eval_group_checked != 0u);
     TEST_CHECK(read_compute_overlap_seen != 0u);
+    TEST_CHECK(light_alu_without_pe_seen != 0u);
     TEST_CHECK(lane_group_count == 2u);
     TEST_CHECK(lane_mask[0] == 0xffu);
     TEST_CHECK(lane_mask[1] == 0x07u);
@@ -1376,6 +1385,94 @@ static int data_test_vector_replay(void)
             data_test_l1[DATA_TEST_DST + index] ==
             (uint8_t)((index + 1u) * 11u));
     }
+    return 0;
+}
+
+static int data_test_vector_mul_shared_pe(void)
+{
+    uint8_t descriptor[NPU_WIRE_VECTOR_DESC_BYTES];
+    npu_model_t functional;
+    npu_engine_data_cycle_t model;
+    npu_engine_data_cycle_inputs_t inputs;
+    npu_engine_data_cycle_outputs_t outputs;
+    data_test_desc_server_t server;
+    data_test_l1_t l1;
+    uint8_t write_happened;
+    uint8_t allow_grant = 0u;
+    uint8_t wait_seen = 0u;
+    uint8_t grant_seen = 0u;
+    uint32_t cycle;
+    uint32_t index;
+    int line;
+
+    (void)memset(data_test_l1, 0, sizeof(data_test_l1));
+    (void)memset(data_test_ddr, 0, sizeof(data_test_ddr));
+    (void)memset(&server, 0, sizeof(server));
+    (void)memset(&l1, 0, sizeof(l1));
+    data_test_vector_descriptor(descriptor);
+    data_test_put_u32(
+        descriptor, 0x38u,
+        data_test_numeric(
+            NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+            NPU_DTYPE_INT4, NPU_DTYPE_INT32));
+    data_test_put_u32(descriptor, 0x68u, 4u);
+    data_test_put_u32(descriptor, 0x6cu, 16u);
+    for (index = 0u; index < 4u; index++) {
+        data_test_l1[DATA_TEST_SRC0 + index] =
+            (uint8_t)(index + 1u);
+        data_test_l1[DATA_TEST_SRC1 + index] =
+            (uint8_t)(index + 2u);
+    }
+
+    TEST_CHECK(data_test_init_wrapper(
+        &model, &functional, NPU_ENGINE_VECTOR));
+    line = data_test_reach_replay(
+        &model, descriptor,
+        data_test_metadata(0x124u, NPU_VECTOR_MUL),
+        &server, &outputs);
+    if (line != 0) {
+        return line;
+    }
+
+    for (cycle = 0u; cycle < DATA_TEST_MAX_CYCLES; cycle++) {
+        data_test_idle_inputs(&inputs);
+        inputs.shared_mac_control_enable = 1u;
+        inputs.shared_mac_grant = allow_grant;
+        for (index = 0u;
+             index < NPU_ENGINE_DATA_READ_PORTS;
+             index++) {
+            inputs.l1_read[index].req_ready = 1u;
+        }
+        data_test_drive_l1(&l1, &inputs);
+        npu_engine_data_cycle_step(
+            &model, &inputs, &outputs);
+        line = data_test_update_l1(
+            &l1, &inputs, &outputs, &write_happened);
+        if (line != 0) {
+            return line;
+        }
+        if (outputs.shared_mac_wait != 0u) {
+            TEST_CHECK(outputs.shared_mac_request != 0u);
+            TEST_CHECK(outputs.shared_mac_grant == 0u);
+            TEST_CHECK(outputs.ive_alu_active == 0u);
+            TEST_CHECK(model.compute_groups_issued == 0u);
+            wait_seen = 1u;
+            allow_grant = 1u;
+        }
+        if (outputs.shared_mac_grant != 0u) {
+            TEST_CHECK(outputs.shared_mac_request != 0u);
+            TEST_CHECK(outputs.ive_alu_active != 0u);
+            TEST_CHECK(
+                outputs.ive_lane_valid ==
+                model.compute_full_lane_mask);
+            TEST_CHECK(model.compute_groups_issued == 1u);
+            grant_seen = 1u;
+            break;
+        }
+    }
+    TEST_CHECK(cycle < DATA_TEST_MAX_CYCLES);
+    TEST_CHECK(wait_seen != 0u);
+    TEST_CHECK(grant_seen != 0u);
     return 0;
 }
 
@@ -2162,6 +2259,7 @@ static int data_test_matrix_k_tile_activity(void)
     uint8_t write_happened;
     uint8_t write_seen = 0u;
     uint8_t read_compute_overlap_seen = 0u;
+    uint8_t psum_without_mac_seen = 0u;
     uint32_t mac_active_cycles = 0u;
     uint32_t cycle;
     uint32_t index;
@@ -2237,6 +2335,10 @@ static int data_test_matrix_k_tile_activity(void)
             TEST_CHECK(outputs.l1_write.data_valid == 0u);
             mac_active_cycles++;
         }
+        if (outputs.me_psum_active != 0u &&
+            outputs.me_mac_active == 0u) {
+            psum_without_mac_seen = 1u;
+        }
         line = data_test_update_l1(
             &l1, &inputs, &outputs, &write_happened);
         if (line != 0) {
@@ -2264,6 +2366,7 @@ static int data_test_matrix_k_tile_activity(void)
     TEST_CHECK(cycle < DATA_TEST_MAX_CYCLES);
     TEST_CHECK(mac_active_cycles == 2u);
     TEST_CHECK(read_compute_overlap_seen != 0u);
+    TEST_CHECK(psum_without_mac_seen != 0u);
     TEST_CHECK(write_seen != 0u);
     TEST_CHECK(done_beat == 3u);
     TEST_CHECK(((done[0] >> 12u) & 0xffu) ==
@@ -2272,6 +2375,104 @@ static int data_test_matrix_k_tile_activity(void)
     TEST_CHECK(
         (uint32_t)data_test_get_u64(
             data_test_l1, DATA_TEST_MATRIX_DST) == 17u);
+    return 0;
+}
+
+static int data_test_matrix_psum_overlap(void)
+{
+    uint8_t descriptor[NPU_WIRE_MATRIX_DESC_BYTES];
+    npu_model_t functional;
+    npu_engine_data_cycle_t model;
+    npu_engine_data_cycle_inputs_t inputs;
+    npu_engine_data_cycle_outputs_t outputs;
+    data_test_desc_server_t server;
+    uint32_t index;
+    int line;
+
+    (void)memset(data_test_l1, 0, sizeof(data_test_l1));
+    (void)memset(data_test_ddr, 0, sizeof(data_test_ddr));
+    (void)memset(&server, 0, sizeof(server));
+    data_test_matrix_descriptor(descriptor);
+    data_test_put_u64(descriptor, 0x28u, 0u);
+    data_test_put_u32(descriptor, 0x48u, 17u);
+    data_test_put_u32(descriptor, 0x58u, 1u);
+    data_test_put_u32(
+        descriptor, 0x5cu, UINT32_C(1) << 7u);
+    data_test_put_u32(descriptor, 0x60u, 17u);
+    data_test_put_u32(descriptor, 0x6cu, 0u);
+    data_test_put_u32(descriptor, 0xa0u, 0u);
+
+    TEST_CHECK(data_test_init_wrapper(
+        &model, &functional, NPU_ENGINE_MATRIX));
+    line = data_test_reach_replay(
+        &model, descriptor,
+        data_test_metadata(0x145u, NPU_MATRIX_GEMM),
+        &server, &outputs);
+    if (line != 0) {
+        return line;
+    }
+    TEST_CHECK(model.compute_groups == 2u);
+
+    model.replay.accepted_read_words = 0u;
+    (void)memset(
+        model.replay.accepted_read_words_by_port, 0,
+        sizeof(model.replay.accepted_read_words_by_port));
+    for (index = 0u; index < model.trace.read_count;
+         index++) {
+        uint8_t port = model.trace.read[index].port;
+
+        TEST_CHECK(port < NPU_BUS_REPLAY_READ_PORTS);
+        model.replay.accepted_read_words++;
+        model.replay.accepted_read_words_by_port[port]++;
+    }
+    /*
+     * Isolate arithmetic scheduling after all operand credits are present.
+     * The replay state is intentionally advanced to the compute interval so
+     * this test can observe two consecutive PE grants without modeling L1.
+     */
+    model.replay.state = NPU_BUS_REPLAY_COMPUTE_HOLD;
+
+    data_test_idle_inputs(&inputs);
+    inputs.shared_mac_control_enable = 1u;
+    npu_engine_data_cycle_step(
+        &model, &inputs, &outputs);
+    TEST_CHECK(outputs.shared_mac_request != 0u);
+    TEST_CHECK(outputs.shared_mac_wait != 0u);
+    TEST_CHECK(outputs.me_mac_active == 0u);
+    TEST_CHECK(model.compute_groups_issued == 0u);
+
+    data_test_idle_inputs(&inputs);
+    inputs.shared_mac_control_enable = 1u;
+    inputs.shared_mac_grant = 1u;
+    npu_engine_data_cycle_step(
+        &model, &inputs, &outputs);
+    TEST_CHECK(outputs.shared_mac_grant != 0u);
+    TEST_CHECK(outputs.me_mac_active != 0u);
+    TEST_CHECK(outputs.me_psum_active == 0u);
+    TEST_CHECK(model.compute_groups_issued == 1u);
+
+    data_test_idle_inputs(&inputs);
+    inputs.shared_mac_control_enable = 1u;
+    inputs.shared_mac_grant = 1u;
+    npu_engine_data_cycle_step(
+        &model, &inputs, &outputs);
+    TEST_CHECK(outputs.shared_mac_grant != 0u);
+    TEST_CHECK(outputs.me_mac_active != 0u);
+    TEST_CHECK(outputs.me_psum_active != 0u);
+    TEST_CHECK(model.compute_groups_issued == 2u);
+    TEST_CHECK(model.me_psum_groups_completed == 1u);
+
+    data_test_idle_inputs(&inputs);
+    inputs.shared_mac_control_enable = 1u;
+    npu_engine_data_cycle_step(
+        &model, &inputs, &outputs);
+    TEST_CHECK(outputs.shared_mac_request == 0u);
+    TEST_CHECK(outputs.me_mac_active == 0u);
+    TEST_CHECK(outputs.me_psum_active != 0u);
+    TEST_CHECK(
+        model.compute_stage ==
+        NPU_ENGINE_DATA_COMPUTE_DONE);
+    TEST_CHECK(model.me_psum_groups_completed == 2u);
     return 0;
 }
 
@@ -4057,6 +4258,10 @@ int test_engine_data_cycle(void)
     if (line != 0) {
         return line;
     }
+    line = data_test_vector_mul_shared_pe();
+    if (line != 0) {
+        return line;
+    }
     line = data_test_vector_int8_strided_geometry();
     if (line != 0) {
         return line;
@@ -4086,6 +4291,10 @@ int test_engine_data_cycle(void)
         return line;
     }
     line = data_test_matrix_k_tile_activity();
+    if (line != 0) {
+        return line;
+    }
+    line = data_test_matrix_psum_overlap();
     if (line != 0) {
         return line;
     }

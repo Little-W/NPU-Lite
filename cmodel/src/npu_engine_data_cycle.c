@@ -1083,6 +1083,7 @@ static void npu_engine_data_clear_compute(
     model->compute_stage_remaining = 0u;
     model->compute_groups = 0u;
     model->compute_groups_issued = 0u;
+    model->me_psum_groups_completed = 0u;
     model->compute_lanes = 0u;
     model->compute_full_lane_mask = 0u;
     model->compute_tail_lane_mask = 0u;
@@ -1095,6 +1096,7 @@ static void npu_engine_data_clear_compute(
     model->cme_f2i_start = 0u;
     model->cme_f2i_cycles = 0u;
     model->stream_compute = 0u;
+    model->me_psum_pending = 0u;
     model->cme_direct_stream = 0u;
     model->cme_direct_fp_latency = 0u;
     model->cme_i2f_tokens = 0u;
@@ -1331,6 +1333,39 @@ static uint8_t npu_engine_data_group_launch(
                : 0u;
 }
 
+static uint8_t npu_engine_data_uses_shared_mac(
+    const npu_engine_data_cycle_t *model)
+{
+    if (model->compute_stage ==
+            NPU_ENGINE_DATA_COMPUTE_ME) {
+        return 1u;
+    }
+    if (model->compute_stage !=
+            NPU_ENGINE_DATA_COMPUTE_IVE) {
+        return 0u;
+    }
+    return model->engine.opcode == NPU_VECTOR_MUL ||
+                   model->engine.opcode == NPU_VECTOR_FMA
+               ? 1u
+               : 0u;
+}
+
+static uint8_t npu_engine_data_group_issue(
+    const npu_engine_data_cycle_t *model,
+    const npu_engine_data_cycle_inputs_t *inputs,
+    const npu_bus_replay_cycle_outputs_t *replay)
+{
+    uint8_t request =
+        npu_engine_data_group_launch(model, replay);
+
+    if (request == 0u ||
+        npu_engine_data_uses_shared_mac(model) == 0u ||
+        inputs->shared_mac_control_enable == 0u) {
+        return request;
+    }
+    return inputs->shared_mac_grant != 0u ? 1u : 0u;
+}
+
 static uint64_t npu_engine_data_stage_shift(
     uint64_t tokens,
     uint8_t latency,
@@ -1440,6 +1475,33 @@ static void npu_engine_data_advance_compute(
         }
         return;
     }
+    if (model->compute_stage ==
+        NPU_ENGINE_DATA_COMPUTE_ME) {
+        uint8_t next_psum_pending = 0u;
+
+        if (model->me_psum_pending != 0u) {
+            model->me_psum_groups_completed++;
+        }
+        if (group_launch != 0u) {
+            model->compute_groups_issued++;
+            next_psum_pending = 1u;
+        }
+        model->me_psum_pending = next_psum_pending;
+        if (model->compute_groups_issued >=
+                model->compute_groups &&
+            model->me_psum_groups_completed >=
+                model->compute_groups) {
+            model->compute_stage =
+                NPU_ENGINE_DATA_COMPUTE_DONE;
+            model->compute_stage_remaining = 0u;
+            return;
+        }
+        model->compute_stage_remaining =
+            model->compute_groups -
+                model->compute_groups_issued +
+            (uint64_t)model->me_psum_pending;
+        return;
+    }
     if (group_launch == 0u) {
         return;
     }
@@ -1481,9 +1543,22 @@ static void npu_engine_data_activity(
             : 0u;
     uint8_t group_launch =
         schedule_enabled != 0u
-            ? npu_engine_data_group_launch(
-                  model, replay)
+            ? npu_engine_data_group_issue(
+                  model, inputs, replay)
             : 0u;
+    uint8_t group_request =
+        schedule_enabled != 0u &&
+                npu_engine_data_uses_shared_mac(model) != 0u
+            ? npu_engine_data_group_launch(model, replay)
+            : 0u;
+
+    outputs->shared_mac_request = group_request;
+    outputs->shared_mac_grant =
+        (uint8_t)(group_request != 0u &&
+                  group_launch != 0u);
+    outputs->shared_mac_wait =
+        (uint8_t)(group_request != 0u &&
+                  group_launch == 0u);
 
     for (port = 0u; port < NPU_ENGINE_DATA_READ_PORTS;
          port++) {
@@ -1546,6 +1621,11 @@ static void npu_engine_data_activity(
             (outputs->engine.eng_busy_o != 0u ||
              outputs->data_busy != 0u) &&
                     model->me_acc_overflow_latched != 0u
+                ? 1u
+                : 0u;
+        outputs->me_psum_active =
+            schedule_enabled != 0u &&
+                    model->me_psum_pending != 0u
                 ? 1u
                 : 0u;
     } else if (model->engine.engine ==
@@ -1676,7 +1756,8 @@ static void npu_engine_data_gate_outputs(
         model, inputs, cancel_handshake, replay, outputs);
     outputs->engine.eng_stall_o |=
         (uint8_t)(outputs->l1_stall |
-                  outputs->mif_stall);
+                  outputs->mif_stall |
+                  outputs->shared_mac_wait);
 }
 
 npu_status_t npu_engine_data_cycle_init(
@@ -1789,6 +1870,7 @@ void npu_engine_data_cycle_reset(
     model->compute_stage_remaining = 0u;
     model->compute_groups = 0u;
     model->compute_groups_issued = 0u;
+    model->me_psum_groups_completed = 0u;
     model->compute_lanes = 0u;
     model->compute_full_lane_mask = 0u;
     model->compute_tail_lane_mask = 0u;
@@ -1801,6 +1883,7 @@ void npu_engine_data_cycle_reset(
     model->cme_f2i_start = 0u;
     model->cme_f2i_cycles = 0u;
     model->stream_compute = 0u;
+    model->me_psum_pending = 0u;
     model->cme_direct_stream = 0u;
     model->cme_direct_fp_latency = 0u;
     model->cme_i2f_tokens = 0u;
@@ -2045,8 +2128,8 @@ static void npu_engine_data_cycle_run(
         cancel_handshake == 0u) {
         npu_engine_data_advance_compute(
             model,
-            npu_engine_data_group_launch(
-                model, &replay_outputs));
+            npu_engine_data_group_issue(
+                model, inputs, &replay_outputs));
     }
     model->cycle++;
 }
