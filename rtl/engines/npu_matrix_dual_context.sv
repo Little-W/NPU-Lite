@@ -1,0 +1,392 @@
+module npu_matrix_dual_context #(
+  parameter int unsigned PE_OWNER_DEPTH = 8,
+  parameter int unsigned L1_OWNER_DEPTH = 8,
+  localparam int unsigned PE_COUNT_W =
+    (PE_OWNER_DEPTH <= 1) ? 1 : $clog2(PE_OWNER_DEPTH + 1),
+  localparam int unsigned L1_COUNT_W =
+    (L1_OWNER_DEPTH <= 1) ? 1 : $clog2(L1_OWNER_DEPTH + 1)
+) (
+  input  logic                       clk_i,
+  input  logic                       reset_n,
+  input  logic                       protocol_error_clear_i,
+
+  input  logic                       task_valid_i,
+  output logic                       task_ready_o,
+  input  logic [7:0]                 opcode_i,
+  input  logic [11:0]                command_id_i,
+  input  logic [2047:0]              desc_i,
+
+  output logic                       done_valid_o,
+  input  logic                       done_ready_i,
+  output logic [11:0]                done_command_id_o,
+  output logic [7:0]                 done_status_o,
+  output logic [47:0]                done_fault_addr_o,
+  output logic [63:0]                done_progress_o,
+
+  output logic                       pe_req_valid_o,
+  input  logic                       pe_req_ready_i,
+  output logic [10:0]                pe_req_tag_o,
+  output logic                       pe_req_elementwise_o,
+  output logic [1:0]                 pe_req_dtype_a_o,
+  output logic [1:0]                 pe_req_dtype_b_o,
+  output logic [3:0]                 pe_req_group_enable_o,
+  output logic [255:0]               pe_req_operand_a_o,
+  output logic [255:0]               pe_req_operand_b_o,
+  input  logic                       pe_rsp_valid_i,
+  input  logic [10:0]                pe_rsp_tag_i,
+  input  logic                       pe_rsp_elementwise_i,
+  input  logic [1:0]                 pe_rsp_dtype_a_i,
+  input  logic [1:0]                 pe_rsp_dtype_b_i,
+  input  logic [3:0]                 pe_rsp_group_enable_i,
+  input  logic                       pe_rsp_pair_valid_i,
+  input  logic                       pe_rsp_error_i,
+  input  logic [255:0]               pe_rsp_dot_contributions_i,
+  input  logic [4:0]                 pe_rsp_element_count_i,
+  input  logic [511:0]               pe_rsp_elements_i,
+
+  output logic                       l1_req_valid_o,
+  input  logic                       l1_req_ready_i,
+  output logic                       l1_req_write_o,
+  output logic [19:0]                l1_req_addr_o,
+  output logic [63:0]                l1_req_wdata_o,
+  output logic [7:0]                 l1_req_wstrb_o,
+  input  logic                       l1_rsp_valid_i,
+  output logic                       l1_rsp_ready_o,
+  input  logic [63:0]                l1_rsp_rdata_i,
+  input  logic [2:0]                 l1_rsp_status_i,
+
+  output logic                       task_accept_valid_o,
+  output logic                       task_accept_context_o,
+  output logic [1:0]                 context_active_o,
+  output logic [11:0]                context0_command_id_o,
+  output logic [11:0]                context1_command_id_o,
+  output logic [1:0]                 context_pe_req_valid_o,
+  output logic [1:0]                 context_pe_accept_o,
+  output logic [1:0]                 context_l1_read_valid_o,
+  output logic [1:0]                 context_l1_write_valid_o,
+  output logic [1:0]                 context_l1_accept_o,
+  output logic [PE_COUNT_W-1:0]      pe_outstanding_o,
+  output logic [L1_COUNT_W-1:0]      l1_outstanding_o,
+  output logic                       protocol_error_o
+);
+
+  logic context_task_valid [0:1];
+  logic context_task_ready [0:1];
+
+  logic context_done_valid [0:1];
+  logic context_done_ready [0:1];
+  logic [7:0] context_done_status [0:1];
+  logic [47:0] context_done_fault_addr [0:1];
+  logic [63:0] context_done_progress [0:1];
+
+  logic context_pe_req_valid [0:1];
+  logic context_pe_req_ready [0:1];
+  logic [10:0] context_pe_req_tag [0:1];
+  logic context_pe_req_elementwise [0:1];
+  logic [1:0] context_pe_req_dtype_a [0:1];
+  logic [1:0] context_pe_req_dtype_b [0:1];
+  logic [3:0] context_pe_req_group_enable [0:1];
+  logic [255:0] context_pe_req_operand_a [0:1];
+  logic [255:0] context_pe_req_operand_b [0:1];
+
+  logic context_pe_rsp_valid [0:1];
+  logic [10:0] context_pe_rsp_tag [0:1];
+  logic context_pe_rsp_elementwise [0:1];
+  logic [1:0] context_pe_rsp_dtype_a [0:1];
+  logic [1:0] context_pe_rsp_dtype_b [0:1];
+  logic [3:0] context_pe_rsp_group_enable [0:1];
+  logic context_pe_rsp_pair_valid [0:1];
+  logic context_pe_rsp_error [0:1];
+  logic [255:0] context_pe_rsp_dot_contributions [0:1];
+  logic [4:0] context_pe_rsp_element_count [0:1];
+  logic [511:0] context_pe_rsp_elements [0:1];
+
+  logic context_l1_req_valid [0:1];
+  logic context_l1_req_ready [0:1];
+  logic context_l1_req_write [0:1];
+  logic [19:0] context_l1_req_addr [0:1];
+  logic [63:0] context_l1_req_wdata [0:1];
+  logic [7:0] context_l1_req_wstrb [0:1];
+  logic context_l1_rsp_valid [0:1];
+  logic context_l1_rsp_ready [0:1];
+  logic [63:0] context_l1_rsp_rdata [0:1];
+  logic [2:0] context_l1_rsp_status [0:1];
+
+  logic dispatch_protocol_error;
+  logic pe_protocol_error;
+  logic l1_protocol_error;
+
+  npu_matrix_context_dispatch u_dispatch (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
+    .task_valid_i(task_valid_i),
+    .task_ready_o(task_ready_o),
+    .task_opcode_i(opcode_i),
+    .task_command_id_i(command_id_i),
+    .context0_task_valid_o(context_task_valid[0]),
+    .context0_task_ready_i(context_task_ready[0]),
+    .context1_task_valid_o(context_task_valid[1]),
+    .context1_task_ready_i(context_task_ready[1]),
+    .context0_done_valid_i(context_done_valid[0]),
+    .context0_done_ready_o(context_done_ready[0]),
+    .context0_done_status_i(context_done_status[0]),
+    .context0_done_fault_addr_i(
+      context_done_fault_addr[0]
+    ),
+    .context0_done_progress_i(context_done_progress[0]),
+    .context1_done_valid_i(context_done_valid[1]),
+    .context1_done_ready_o(context_done_ready[1]),
+    .context1_done_status_i(context_done_status[1]),
+    .context1_done_fault_addr_i(
+      context_done_fault_addr[1]
+    ),
+    .context1_done_progress_i(context_done_progress[1]),
+    .done_valid_o(done_valid_o),
+    .done_ready_i(done_ready_i),
+    .done_command_id_o(done_command_id_o),
+    .done_status_o(done_status_o),
+    .done_fault_addr_o(done_fault_addr_o),
+    .done_progress_o(done_progress_o),
+    .task_accept_valid_o(task_accept_valid_o),
+    .task_accept_context_o(task_accept_context_o),
+    .context_active_o(context_active_o),
+    .context0_command_id_o(context0_command_id_o),
+    .context1_command_id_o(context1_command_id_o),
+    .protocol_error_o(dispatch_protocol_error)
+  );
+
+  generate
+    for (genvar ctx_index = 0;
+         ctx_index < 2; ctx_index++) begin : g_context
+      npu_matrix_engine u_controller (
+        .clk_i(clk_i),
+        .reset_n(reset_n),
+        .task_valid_i(context_task_valid[ctx_index]),
+        .task_ready_o(context_task_ready[ctx_index]),
+        .opcode_i(opcode_i),
+        .command_id_i(command_id_i),
+        .desc_i(desc_i),
+        .pe_req_valid_o(context_pe_req_valid[ctx_index]),
+        .pe_req_ready_i(context_pe_req_ready[ctx_index]),
+        .pe_req_local_tag_o(context_pe_req_tag[ctx_index]),
+        .pe_req_elementwise_o(
+          context_pe_req_elementwise[ctx_index]
+        ),
+        .pe_req_dtype_a_o(context_pe_req_dtype_a[ctx_index]),
+        .pe_req_dtype_b_o(context_pe_req_dtype_b[ctx_index]),
+        .pe_req_group_enable_o(
+          context_pe_req_group_enable[ctx_index]
+        ),
+        .pe_req_operand_a_o(
+          context_pe_req_operand_a[ctx_index]
+        ),
+        .pe_req_operand_b_o(
+          context_pe_req_operand_b[ctx_index]
+        ),
+        .pe_rsp_valid_i(context_pe_rsp_valid[ctx_index]),
+        .pe_rsp_local_tag_i(context_pe_rsp_tag[ctx_index]),
+        .pe_rsp_elementwise_i(
+          context_pe_rsp_elementwise[ctx_index]
+        ),
+        .pe_rsp_dtype_a_i(context_pe_rsp_dtype_a[ctx_index]),
+        .pe_rsp_dtype_b_i(context_pe_rsp_dtype_b[ctx_index]),
+        .pe_rsp_group_enable_i(
+          context_pe_rsp_group_enable[ctx_index]
+        ),
+        .pe_rsp_pair_valid_i(
+          context_pe_rsp_pair_valid[ctx_index]
+        ),
+        .pe_rsp_error_i(context_pe_rsp_error[ctx_index]),
+        .pe_rsp_dot_contributions_i(
+          context_pe_rsp_dot_contributions[ctx_index]
+        ),
+        .pe_rsp_element_count_i(
+          context_pe_rsp_element_count[ctx_index]
+        ),
+        .pe_rsp_elements_i(context_pe_rsp_elements[ctx_index]),
+        .done_valid_o(context_done_valid[ctx_index]),
+        .done_ready_i(context_done_ready[ctx_index]),
+        .done_status_o(context_done_status[ctx_index]),
+        .done_fault_addr_o(context_done_fault_addr[ctx_index]),
+        .done_progress_o(context_done_progress[ctx_index]),
+        .l1_req_valid_o(context_l1_req_valid[ctx_index]),
+        .l1_req_ready_i(context_l1_req_ready[ctx_index]),
+        .l1_req_write_o(context_l1_req_write[ctx_index]),
+        .l1_req_addr_o(context_l1_req_addr[ctx_index]),
+        .l1_req_wdata_o(context_l1_req_wdata[ctx_index]),
+        .l1_req_wstrb_o(context_l1_req_wstrb[ctx_index]),
+        .l1_rsp_valid_i(context_l1_rsp_valid[ctx_index]),
+        .l1_rsp_ready_o(context_l1_rsp_ready[ctx_index]),
+        .l1_rsp_rdata_i(context_l1_rsp_rdata[ctx_index]),
+        .l1_rsp_status_i(context_l1_rsp_status[ctx_index])
+      );
+    end
+  endgenerate
+
+  npu_matrix_context_pe_router #(
+    .OWNER_DEPTH(PE_OWNER_DEPTH)
+  ) u_pe_router (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
+    .context0_req_valid_i(context_pe_req_valid[0]),
+    .context0_req_ready_o(context_pe_req_ready[0]),
+    .context0_req_tag_i(context_pe_req_tag[0]),
+    .context0_req_elementwise_i(
+      context_pe_req_elementwise[0]
+    ),
+    .context0_req_dtype_a_i(context_pe_req_dtype_a[0]),
+    .context0_req_dtype_b_i(context_pe_req_dtype_b[0]),
+    .context0_req_group_enable_i(
+      context_pe_req_group_enable[0]
+    ),
+    .context0_req_operand_a_i(context_pe_req_operand_a[0]),
+    .context0_req_operand_b_i(context_pe_req_operand_b[0]),
+    .context0_rsp_valid_o(context_pe_rsp_valid[0]),
+    .context0_rsp_tag_o(context_pe_rsp_tag[0]),
+    .context0_rsp_elementwise_o(
+      context_pe_rsp_elementwise[0]
+    ),
+    .context0_rsp_dtype_a_o(context_pe_rsp_dtype_a[0]),
+    .context0_rsp_dtype_b_o(context_pe_rsp_dtype_b[0]),
+    .context0_rsp_group_enable_o(
+      context_pe_rsp_group_enable[0]
+    ),
+    .context0_rsp_pair_valid_o(
+      context_pe_rsp_pair_valid[0]
+    ),
+    .context0_rsp_error_o(context_pe_rsp_error[0]),
+    .context0_rsp_dot_contributions_o(
+      context_pe_rsp_dot_contributions[0]
+    ),
+    .context0_rsp_element_count_o(
+      context_pe_rsp_element_count[0]
+    ),
+    .context0_rsp_elements_o(context_pe_rsp_elements[0]),
+    .context1_req_valid_i(context_pe_req_valid[1]),
+    .context1_req_ready_o(context_pe_req_ready[1]),
+    .context1_req_tag_i(context_pe_req_tag[1]),
+    .context1_req_elementwise_i(
+      context_pe_req_elementwise[1]
+    ),
+    .context1_req_dtype_a_i(context_pe_req_dtype_a[1]),
+    .context1_req_dtype_b_i(context_pe_req_dtype_b[1]),
+    .context1_req_group_enable_i(
+      context_pe_req_group_enable[1]
+    ),
+    .context1_req_operand_a_i(context_pe_req_operand_a[1]),
+    .context1_req_operand_b_i(context_pe_req_operand_b[1]),
+    .context1_rsp_valid_o(context_pe_rsp_valid[1]),
+    .context1_rsp_tag_o(context_pe_rsp_tag[1]),
+    .context1_rsp_elementwise_o(
+      context_pe_rsp_elementwise[1]
+    ),
+    .context1_rsp_dtype_a_o(context_pe_rsp_dtype_a[1]),
+    .context1_rsp_dtype_b_o(context_pe_rsp_dtype_b[1]),
+    .context1_rsp_group_enable_o(
+      context_pe_rsp_group_enable[1]
+    ),
+    .context1_rsp_pair_valid_o(
+      context_pe_rsp_pair_valid[1]
+    ),
+    .context1_rsp_error_o(context_pe_rsp_error[1]),
+    .context1_rsp_dot_contributions_o(
+      context_pe_rsp_dot_contributions[1]
+    ),
+    .context1_rsp_element_count_o(
+      context_pe_rsp_element_count[1]
+    ),
+    .context1_rsp_elements_o(context_pe_rsp_elements[1]),
+    .pe_req_valid_o(pe_req_valid_o),
+    .pe_req_ready_i(pe_req_ready_i),
+    .pe_req_tag_o(pe_req_tag_o),
+    .pe_req_elementwise_o(pe_req_elementwise_o),
+    .pe_req_dtype_a_o(pe_req_dtype_a_o),
+    .pe_req_dtype_b_o(pe_req_dtype_b_o),
+    .pe_req_group_enable_o(pe_req_group_enable_o),
+    .pe_req_operand_a_o(pe_req_operand_a_o),
+    .pe_req_operand_b_o(pe_req_operand_b_o),
+    .pe_rsp_valid_i(pe_rsp_valid_i),
+    .pe_rsp_tag_i(pe_rsp_tag_i),
+    .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
+    .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
+    .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
+    .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
+    .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
+    .pe_rsp_error_i(pe_rsp_error_i),
+    .pe_rsp_dot_contributions_i(
+      pe_rsp_dot_contributions_i
+    ),
+    .pe_rsp_element_count_i(pe_rsp_element_count_i),
+    .pe_rsp_elements_i(pe_rsp_elements_i),
+    .outstanding_o(pe_outstanding_o),
+    .protocol_error_o(pe_protocol_error)
+  );
+
+  npu_matrix_context_l1_router #(
+    .OWNER_DEPTH(L1_OWNER_DEPTH)
+  ) u_l1_router (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
+    .context0_req_valid_i(context_l1_req_valid[0]),
+    .context0_req_ready_o(context_l1_req_ready[0]),
+    .context0_req_write_i(context_l1_req_write[0]),
+    .context0_req_addr_i(context_l1_req_addr[0]),
+    .context0_req_wdata_i(context_l1_req_wdata[0]),
+    .context0_req_wstrb_i(context_l1_req_wstrb[0]),
+    .context0_rsp_valid_o(context_l1_rsp_valid[0]),
+    .context0_rsp_ready_i(context_l1_rsp_ready[0]),
+    .context0_rsp_rdata_o(context_l1_rsp_rdata[0]),
+    .context0_rsp_status_o(context_l1_rsp_status[0]),
+    .context1_req_valid_i(context_l1_req_valid[1]),
+    .context1_req_ready_o(context_l1_req_ready[1]),
+    .context1_req_write_i(context_l1_req_write[1]),
+    .context1_req_addr_i(context_l1_req_addr[1]),
+    .context1_req_wdata_i(context_l1_req_wdata[1]),
+    .context1_req_wstrb_i(context_l1_req_wstrb[1]),
+    .context1_rsp_valid_o(context_l1_rsp_valid[1]),
+    .context1_rsp_ready_i(context_l1_rsp_ready[1]),
+    .context1_rsp_rdata_o(context_l1_rsp_rdata[1]),
+    .context1_rsp_status_o(context_l1_rsp_status[1]),
+    .l1_req_valid_o(l1_req_valid_o),
+    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_write_o(l1_req_write_o),
+    .l1_req_addr_o(l1_req_addr_o),
+    .l1_req_wdata_o(l1_req_wdata_o),
+    .l1_req_wstrb_o(l1_req_wstrb_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i),
+    .l1_rsp_ready_o(l1_rsp_ready_o),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i),
+    .outstanding_o(l1_outstanding_o),
+    .protocol_error_o(l1_protocol_error)
+  );
+
+  assign context_pe_req_valid_o = {
+    context_pe_req_valid[1],
+    context_pe_req_valid[0]
+  };
+  assign context_pe_accept_o = {
+    context_pe_req_valid[1] && context_pe_req_ready[1],
+    context_pe_req_valid[0] && context_pe_req_ready[0]
+  };
+  assign context_l1_read_valid_o = {
+    context_l1_req_valid[1] && !context_l1_req_write[1],
+    context_l1_req_valid[0] && !context_l1_req_write[0]
+  };
+  assign context_l1_write_valid_o = {
+    context_l1_req_valid[1] && context_l1_req_write[1],
+    context_l1_req_valid[0] && context_l1_req_write[0]
+  };
+  assign context_l1_accept_o = {
+    context_l1_req_valid[1] && context_l1_req_ready[1],
+    context_l1_req_valid[0] && context_l1_req_ready[0]
+  };
+  assign protocol_error_o =
+    dispatch_protocol_error ||
+    pe_protocol_error ||
+    l1_protocol_error;
+
+endmodule
