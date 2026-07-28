@@ -543,11 +543,13 @@ module tb_npu_single_core;
                     perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
                             .u_matrix_dual_context.g_context[0]
-                            .u_controller.u_scalar_engine.state_q
+                            .u_controller.g_scalar_engine
+                            .u_scalar_engine.state_q
                     ] <= perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
                             .u_matrix_dual_context.g_context[0]
-                            .u_controller.u_scalar_engine.state_q
+                            .u_controller.g_scalar_engine
+                            .u_scalar_engine.state_q
                     ] + 1'b1;
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E

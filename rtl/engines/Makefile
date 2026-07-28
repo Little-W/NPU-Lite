@@ -51,7 +51,7 @@ MV_ENGINE_SRCS := \
 all: test
 
 test: dma matrix matrix-multi-precision matrix-multi-dtype-outer \
-	shared-mac vector vector-fast complex mv-infra
+	matrix-dual-context shared-mac vector vector-fast complex mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)

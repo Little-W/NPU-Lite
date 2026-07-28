@@ -292,7 +292,14 @@ engine-test:
 		engines/npu_dma_engine.sv \
 		$(DIP_SRCS) \
 		engines/npu_matrix_scalar_engine.sv \
+		engines/npu_matrix_segmented_adder64.sv \
+		engines/npu_matrix_psum_pipeline.sv \
+		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
+		engines/npu_matrix_base_mul4.sv \
+		engines/npu_shared_mac_group.sv \
+		engines/npu_shared_mac_pe_array.sv \
+		engines/npu_mv_shared_mac.sv \
 		engines/npu_matrix_engine.sv \
 		engines/npu_vector_engine.sv \
 		engines/npu_complex_engine.sv \
@@ -318,7 +325,13 @@ matrix-stream-test:
 		control/npu_task_scheduler.sv \
 		memory/npu_l1buf.sv \
 		engines/npu_matrix_scalar_engine.sv \
+		engines/npu_matrix_segmented_adder64.sv \
+		engines/npu_matrix_psum_pipeline.sv \
+		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
+		engines/npu_matrix_base_mul4.sv \
+		engines/npu_shared_mac_group.sv \
+		engines/npu_shared_mac_pe_array.sv \
 		engines/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream
