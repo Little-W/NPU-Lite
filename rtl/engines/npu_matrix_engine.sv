@@ -1,4 +1,6 @@
-module npu_matrix_engine (
+module npu_matrix_engine #(
+  parameter bit LOCAL_PSUM_ENABLE = 1'b1
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -170,7 +172,9 @@ module npu_matrix_engine (
     .l1_rsp_status_i(l1_rsp_status_i)
   );
 
-  npu_matrix_multi_dtype_outer_engine u_multi_dtype_outer_engine (
+  npu_matrix_multi_dtype_outer_engine #(
+    .LOCAL_PSUM_ENABLE(LOCAL_PSUM_ENABLE)
+  ) u_multi_dtype_outer_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(multi_dtype_outer_task_valid),

@@ -1,4 +1,6 @@
-module npu_matrix_multi_dtype_outer_engine (
+module npu_matrix_multi_dtype_outer_engine #(
+  parameter bit LOCAL_PSUM_ENABLE = 1'b1
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -329,7 +331,17 @@ module npu_matrix_multi_dtype_outer_engine (
     desc_i[16'ha0 * 8 +: 32] == 0 &&
     desc_i[16'ha5 * 8 +: 8] == 0;
   wire incoming_desc_valid =
-    incoming_zero_local_valid || incoming_compute_desc_valid;
+    (LOCAL_PSUM_ENABLE && incoming_zero_local_valid) ||
+    (
+      incoming_compute_desc_valid &&
+      (
+        LOCAL_PSUM_ENABLE ||
+        (
+          opcode_i != NPU_MATRIX_GEMM_ACCUM_HOLD &&
+          opcode_i != NPU_MATRIX_GEMM_ACCUM
+        )
+      )
+    );
   assign task_supported_o = incoming_desc_valid;
   wire incoming_psum_match =
     psum_valid_q &&
@@ -754,12 +766,19 @@ module npu_matrix_multi_dtype_outer_engine (
     endcase
   end
 
-  always_ff @(posedge clk_i) begin
-    if (psum_ram_read_en)
-      psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
-    if (psum_ram_write_en)
-      psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
-  end
+  generate
+    if (LOCAL_PSUM_ENABLE) begin : g_local_psum_ram
+      always_ff @(posedge clk_i) begin
+        if (psum_ram_read_en)
+          psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
+        if (psum_ram_write_en)
+          psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
+      end
+    end else begin : g_no_local_psum_ram
+      always_ff @(posedge clk_i)
+        psum_ram_read_data_q <= 32'd0;
+    end
+  endgenerate
 
   integer row_index;
   integer col_index;
