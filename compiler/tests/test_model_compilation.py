@@ -114,6 +114,116 @@ def int16_matmul_model() -> dict:
     }
 
 
+class TaskDependencyReductionTests(unittest.TestCase):
+    @staticmethod
+    def task(
+        name: str,
+        *,
+        reads: tuple[str, ...] = (),
+        writes: tuple[str, ...] = (),
+        extra_after: tuple[str, ...] = (),
+    ) -> compiler.VirtualTask:
+        return compiler.VirtualTask(
+            name=name,
+            engine="control",
+            opcode="WAIT",
+            reads=reads,
+            writes=writes,
+            descriptor={},
+            extra_after=extra_after,
+        )
+
+    def reduce(
+        self,
+        tasks: list[compiler.VirtualTask],
+        tensors: dict[str, compiler.TensorInfo] | None = None,
+    ) -> dict[str, tuple[str, ...]]:
+        values = compiler.task_dependencies(tasks, tensors or {})
+        return compiler.remove_redundant_task_dependencies(tasks, values)
+
+    def test_diamond_dependency_drops_common_predecessor(self) -> None:
+        tasks = [
+            self.task("root"),
+            self.task("left", extra_after=("root",)),
+            self.task("right", extra_after=("root",)),
+            self.task(
+                "join",
+                extra_after=("root", "left", "right"),
+            ),
+        ]
+
+        reduced = self.reduce(tasks)
+
+        self.assertEqual(reduced["left"], ("root",))
+        self.assertEqual(reduced["right"], ("root",))
+        self.assertEqual(reduced["join"], ("left", "right"))
+
+    def test_independent_dependencies_are_retained(self) -> None:
+        tasks = [
+            self.task("first"),
+            self.task("second"),
+            self.task(
+                "consumer",
+                extra_after=("first", "second"),
+            ),
+        ]
+
+        reduced = self.reduce(tasks)
+
+        self.assertEqual(reduced["consumer"], ("first", "second"))
+
+    def test_extra_after_dependency_can_be_removed(self) -> None:
+        tensor = compiler.TensorInfo(
+            name="value",
+            shape=(1,),
+            dtype="int8",
+            kind="activation",
+        )
+        tasks = [
+            self.task("producer", writes=("value",)),
+            self.task(
+                "reader",
+                reads=("value",),
+            ),
+            self.task(
+                "consumer",
+                extra_after=("producer", "reader"),
+            ),
+        ]
+
+        reduced = self.reduce(tasks, {"value": tensor})
+
+        self.assertEqual(reduced["reader"], ("producer",))
+        self.assertEqual(reduced["consumer"], ("reader",))
+
+    def test_retained_order_is_deterministic(self) -> None:
+        tasks = [
+            self.task("root"),
+            self.task("left", extra_after=("root",)),
+            self.task("right", extra_after=("root",)),
+            self.task("independent"),
+            self.task(
+                "consumer",
+                extra_after=(
+                    "right",
+                    "root",
+                    "independent",
+                    "left",
+                ),
+            ),
+        ]
+
+        observed = {
+            self.reduce(tasks)["consumer"]
+            for _ in range(32)
+        }
+
+        self.assertEqual(
+            observed,
+            {("right", "independent", "left")},
+        )
+
+
 class EndToEndCompilerTests(unittest.TestCase):
     def test_int16_cli_frontend_and_artifact_encoding(self) -> None:
         arguments = model_artifacts.parse_args(
@@ -222,13 +332,14 @@ class EndToEndCompilerTests(unittest.TestCase):
                 x_base + 80,
             ],
         )
-        all_operations = result.assembled_operations
-        for current in chunks[1:]:
-            current_index = all_operations.index(current)
-            predecessor = all_operations[current_index - 1]
-            self.assertEqual(predecessor.engine, "control")
-            self.assertTrue(predecessor.name.startswith("__event_join_"))
+        for predecessor, current in zip(chunks, chunks[1:]):
             self.assertIn(predecessor.signal_event, current.wait_events)
+        self.assertFalse(
+            any(
+                item.name.startswith("__event_join_")
+                for item in result.assembled_operations
+            )
+        )
 
     def test_matrix_m_axis_over_64_uses_grouped_stages(self) -> None:
         document = {
@@ -773,7 +884,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertIn("attention_softmax", names)
         self.assertIn("attention_attention_value", names)
         self.assertIn("attention_output_projection", names)
-        self.assertTrue(any(name.startswith("__event_join_") for name in names))
+        self.assertFalse(any(name.startswith("__event_join_") for name in names))
 
     def test_attention_initializes_and_populates_matrix_b_tiles(self) -> None:
         tokens = 10

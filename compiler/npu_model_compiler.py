@@ -4163,6 +4163,40 @@ def task_dependencies(
     return dependencies
 
 
+def remove_redundant_task_dependencies(
+    tasks: Sequence[VirtualTask],
+    dependencies: Mapping[str, tuple[str, ...]],
+) -> dict[str, tuple[str, ...]]:
+    """Remove prerequisites already guaranteed by another prerequisite."""
+
+    ancestors: dict[str, set[str]] = {}
+    result: dict[str, tuple[str, ...]] = {}
+    for task in tasks:
+        direct = dependencies[task.name]
+        redundant = {
+            candidate
+            for candidate in direct
+            if any(
+                candidate != other
+                and candidate in ancestors.get(other, set())
+                for other in direct
+            )
+        }
+        retained = tuple(
+            dependency
+            for dependency in direct
+            if dependency not in redundant
+        )
+        result[task.name] = retained
+
+        task_ancestors: set[str] = set()
+        for dependency in retained:
+            task_ancestors.add(dependency)
+            task_ancestors.update(ancestors.get(dependency, set()))
+        ancestors[task.name] = task_ancestors
+    return result
+
+
 def expand_dependency_joins(
     tasks: Sequence[VirtualTask],
     dependencies: Mapping[str, tuple[str, ...]],
@@ -4875,6 +4909,9 @@ def build_low_ir(
     inline_tasks = expand_inline_tasks(tasks, tensors, target)
     gaddr_bases = global_address_bases(inline_tasks, target)
     base_dependencies = task_dependencies(inline_tasks, tensors)
+    base_dependencies = remove_redundant_task_dependencies(
+        inline_tasks, base_dependencies
+    )
     expanded, dependencies = expand_dependency_joins(
         inline_tasks, base_dependencies
     )
