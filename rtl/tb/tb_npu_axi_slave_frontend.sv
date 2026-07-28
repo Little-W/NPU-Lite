@@ -471,6 +471,23 @@ module tb_npu_axi_slave_frontend;
         @(posedge clk_i);
         check(!protocol_error, "sticky protocol error did not clear");
 
+        /*
+         * A valid burst after the rejected write must overwrite every
+         * speculative word and commit only its own two beats.
+         */
+        axi_write_address(24'h020000, 8'd1, 3'd3, 2'b00, 8'h33);
+        axi_write_data(64'h0123_0000_0000_4000, 8'hff, 1'b0);
+        axi_write_data(64'h89ab_cdef_0123_4567, 8'hff, 1'b1);
+        axi_wait_b(AXI_OKAY, 8'h33);
+        do @(posedge clk_i);
+        while (cfe_command_count_q != command_count_before + 1);
+        check(cfe_low_q == 64'h0123_0000_0000_4000,
+              "valid burst after rejection used stale command data");
+        axi_read_address(24'h020008, 0, 3, 2'b01, 8'h43);
+        axi_read_beat(read_data, AXI_OKAY, 1'b1, 8'h43);
+        check(read_data[11:0] == 12'h123,
+              "post-rejection command response ID mismatch");
+
         // CSR byte strobes and aligned readback are checked numerically.
         axi_write_address(24'h000018, 0, 3, 2'b01, 8'h51);
         axi_write_data(64'h1122_3344_5566_7788, 8'h0f, 1'b1);

@@ -688,6 +688,18 @@ module tb_inline_scheduler_smoke;
 
     submit(make_command(6'd0, 10'h011, NPU_DTYPE_INT8, 80'd0));
 
+    /*
+     * LSC accepts global-base writes only while the full core is idle.
+     * This scheduler-only test therefore updates its direct base inputs
+     * before submitting the engine tasks that consume them.
+     */
+    scheduler_input_base = 48'h0006_0000;
+    scheduler_weight_base = 48'h0007_0000;
+    scheduler_work_base = 48'h0008_0000;
+    scheduler_output_base = 48'h0009_0000;
+    scheduler_kv_base = 48'h000a_0000;
+    scheduler_param_l1_base = 20'h01000;
+
     dma_payload = {
       28'h900_0100, 28'hc00_0200, 20'd4,
       NPU_DTYPE_INT8, 1'b0, 1'b0
@@ -695,12 +707,6 @@ module tb_inline_scheduler_smoke;
     submit(make_command(
       6'd5, 10'h3ff, NPU_DTYPE_INT8, dma_payload
     ));
-    scheduler_input_base = 48'h0006_0000;
-    scheduler_weight_base = 48'h0007_0000;
-    scheduler_work_base = 48'h0008_0000;
-    scheduler_output_base = 48'h0009_0000;
-    scheduler_kv_base = 48'h000a_0000;
-    scheduler_param_l1_base = 20'h01000;
 
     matrix_payload = {
       14'h004, 14'h008, 14'h00c, 12'd0,
@@ -735,8 +741,8 @@ module tb_inline_scheduler_smoke;
     if (dma_task_opcode != NPU_OPCODE_DMA_COPY_1D ||
         dma_task_command_id != 12'h3ff ||
         dma_task_desc[15:8] != {4'd0, NPU_ENGINE_DMA} ||
-        dma_task_desc[64 +: 64] != 64'h1_0100 ||
-        dma_task_desc[256 +: 64] != 64'h4_0200 ||
+        dma_task_desc[64 +: 64] != 64'h6_0100 ||
+        dma_task_desc[256 +: 64] != 64'h9_0200 ||
         dma_task_desc[16'h48 * 8 +: 32] != 32'd4)
       $fatal(1, "DMA command expansion mismatch");
     if (matrix_task_opcode != NPU_OPCODE_GEMM ||

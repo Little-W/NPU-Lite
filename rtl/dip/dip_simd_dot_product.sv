@@ -69,8 +69,8 @@ module dip_simd_dot_product (
     logic [7:0] weight_int8;
     logic [3:0] data_int4;
     logic [3:0] weight_int4;
-    int unsigned lane;
-    int unsigned data_index;
+    logic [3:0] lane;
+    logic [3:0] data_index;
 
     data_int8 = 8'd0;
     weight_int8 = 8'd0;
@@ -90,8 +90,8 @@ module dip_simd_dot_product (
              output_lane < 2; output_lane++) begin
           for (int unsigned k_lane = 0;
                k_lane < 2; k_lane++) begin
-            lane = output_lane * 2 + k_lane;
-            data_index = k_lane + output_lane;
+            lane = 4'(output_lane * 2 + k_lane);
+            data_index = 4'(k_lane + output_lane);
             if (data_index < 2)
               data_int8 = data_i[data_index * 8 +: 8];
             else
@@ -112,8 +112,8 @@ module dip_simd_dot_product (
              output_lane < 4; output_lane++) begin
           for (int unsigned k_lane = 0;
                k_lane < 4; k_lane++) begin
-            lane = output_lane * 4 + k_lane;
-            data_index = k_lane + output_lane;
+            lane = 4'(output_lane * 4 + k_lane);
+            data_index = 4'(k_lane + output_lane);
             if (data_index < 4)
               data_int4 = data_i[data_index * 4 +: 4];
             else

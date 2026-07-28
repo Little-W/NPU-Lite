@@ -139,8 +139,9 @@ module npu_task_scheduler #(
    * Keep the submitted instruction instead of a 2048-bit expanded
    * descriptor per slot.  LSC accepts address-base and parameter-window
    * writes only while the command ingress, CFE, scheduler, engines, L1, and
-   * MIF are idle, so these configuration values remain stable for every
-   * queued or active task and do not need per-task copies.
+   * external AXI memory interface are idle, so these configuration values
+   * remain stable for every queued or active task and do not need per-task
+   * copies.
    */
   logic [127:0]  task_cmd_q           [TASK_SLOTS];
   logic [7:0]    task_status_q       [TASK_SLOTS];
@@ -164,6 +165,30 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] matrix_active_slot_q;
   logic [TASK_IDX_W-1:0] vector_active_slot_q;
   logic [TASK_IDX_W-1:0] complex_active_slot_q;
+  logic dma_dispatch_valid_q;
+  logic matrix_dispatch_valid_q;
+  logic vector_dispatch_valid_q;
+  logic complex_dispatch_valid_q;
+  logic [TASK_IDX_W-1:0] dma_dispatch_slot_q;
+  logic [TASK_IDX_W-1:0] matrix_dispatch_slot_q;
+  logic [TASK_IDX_W-1:0] vector_dispatch_slot_q;
+  logic [TASK_IDX_W-1:0] complex_dispatch_slot_q;
+  logic [7:0] dma_dispatch_opcode_q;
+  logic [7:0] matrix_dispatch_opcode_q;
+  logic [7:0] vector_dispatch_opcode_q;
+  logic [7:0] complex_dispatch_opcode_q;
+  logic [11:0] dma_dispatch_command_id_q;
+  logic [11:0] matrix_dispatch_command_id_q;
+  logic [11:0] vector_dispatch_command_id_q;
+  logic [11:0] complex_dispatch_command_id_q;
+  logic [127:0] dma_dispatch_cmd_q;
+  logic [127:0] matrix_dispatch_cmd_q;
+  logic [127:0] vector_dispatch_cmd_q;
+  logic [127:0] complex_dispatch_cmd_q;
+  logic [2047:0] dma_dispatch_desc_flat;
+  logic [2047:0] matrix_dispatch_desc_flat;
+  logic [2047:0] vector_dispatch_desc_flat;
+  logic [2047:0] complex_dispatch_desc_flat;
   logic ctl_active_q;
   logic [1:0] ctl_op_q;
   logic [11:0] ctl_arg0_q;
@@ -315,7 +340,6 @@ module npu_task_scheduler #(
   logic [7:0] decode_pending_opcode_q;
   logic [11:0] decode_pending_command_id_q;
   logic [127:0] decode_pending_cmd_q;
-  logic [2047:0] decode_pending_desc_flat;
   logic decode_scan_active_q;
   logic [TASK_IDX_W-1:0] decode_scan_slot_q;
   logic decode_scan_best_valid_q;
@@ -358,13 +382,13 @@ module npu_task_scheduler #(
   );
 
   /*
-   * Task selection writes a narrow snapshot first.  One shared decoder then
-   * expands that snapshot and writes the selected engine's dispatch register.
-   * Engine work lasts many cycles, so serializing this expansion removes four
-   * wide decoder cones without constraining concurrent engine execution.
+   * Each engine keeps one compact instruction while it applies backpressure.
+   * The descriptor is rebuilt from that registered instruction and the stable
+   * LSC configuration.  This preserves four independent dispatch queues
+   * without four 2048-bit payload registers.
    */
-  npu_inline_desc_decode u_task_desc_decode (
-    .cmd_i(decode_pending_cmd_q),
+  npu_inline_desc_decode u_dma_dispatch_decode (
+    .cmd_i(dma_dispatch_cmd_q),
     .input_base_i(input_base_i),
     .weight_base_i(weight_base_i),
     .work_base_i(work_base_i),
@@ -374,7 +398,49 @@ module npu_task_scheduler #(
     .valid_o(),
     .engine_o(),
     .opcode_o(),
-    .desc_flat_o(decode_pending_desc_flat)
+    .desc_flat_o(dma_dispatch_desc_flat)
+  );
+
+  npu_inline_desc_decode u_matrix_dispatch_decode (
+    .cmd_i(matrix_dispatch_cmd_q),
+    .input_base_i(input_base_i),
+    .weight_base_i(weight_base_i),
+    .work_base_i(work_base_i),
+    .output_base_i(output_base_i),
+    .kv_base_i(kv_base_i),
+    .param_l1_base_i(param_l1_base_i),
+    .valid_o(),
+    .engine_o(),
+    .opcode_o(),
+    .desc_flat_o(matrix_dispatch_desc_flat)
+  );
+
+  npu_inline_desc_decode u_vector_dispatch_decode (
+    .cmd_i(vector_dispatch_cmd_q),
+    .input_base_i(input_base_i),
+    .weight_base_i(weight_base_i),
+    .work_base_i(work_base_i),
+    .output_base_i(output_base_i),
+    .kv_base_i(kv_base_i),
+    .param_l1_base_i(param_l1_base_i),
+    .valid_o(),
+    .engine_o(),
+    .opcode_o(),
+    .desc_flat_o(vector_dispatch_desc_flat)
+  );
+
+  npu_inline_desc_decode u_complex_dispatch_decode (
+    .cmd_i(complex_dispatch_cmd_q),
+    .input_base_i(input_base_i),
+    .weight_base_i(weight_base_i),
+    .work_base_i(work_base_i),
+    .output_base_i(output_base_i),
+    .kv_base_i(kv_base_i),
+    .param_l1_base_i(param_l1_base_i),
+    .valid_o(),
+    .engine_o(),
+    .opcode_o(),
+    .desc_flat_o(complex_dispatch_desc_flat)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -446,13 +512,13 @@ module npu_task_scheduler #(
   );
     unique case (engine)
       NPU_ENGINE_DMA:
-        return !dma_active_q;
+        return !dma_active_q && !dma_dispatch_valid_q;
       NPU_ENGINE_MATRIX:
-        return !matrix_active_q;
+        return !matrix_active_q && !matrix_dispatch_valid_q;
       NPU_ENGINE_VECTOR:
-        return !vector_active_q;
+        return !vector_active_q && !vector_dispatch_valid_q;
       NPU_ENGINE_COMPLEX:
-        return !complex_active_q;
+        return !complex_active_q && !complex_dispatch_valid_q;
       default:
         return 1'b0;
     endcase
@@ -1142,45 +1208,28 @@ module npu_task_scheduler #(
   assign cmd_id_lookup_ready_o = 1'b1;
   assign cmd_id_busy_o          = lookup_busy_q;
 
-  /*
-   * The registered decode snapshot is also the shared dispatch stage.
-   * Its payload remains stable until the selected engine accepts it, so
-   * four additional 2048-bit holding registers are unnecessary.
-   */
-  assign dma_task_valid_o =
-    decode_pending_valid_q && decode_pending_task_valid &&
-    (decode_pending_engine_q == NPU_ENGINE_DMA) &&
-    !dma_active_q && !abort_i;
-  assign dma_task_opcode_o      = decode_pending_opcode_q;
-  assign dma_task_command_id_o  = decode_pending_command_id_q;
-  assign dma_task_desc_flat_o   = decode_pending_desc_flat;
+  assign dma_task_valid_o       = dma_dispatch_valid_q && !abort_i;
+  assign dma_task_opcode_o      = dma_dispatch_opcode_q;
+  assign dma_task_command_id_o  = dma_dispatch_command_id_q;
+  assign dma_task_desc_flat_o   = dma_dispatch_desc_flat;
   assign dma_done_ready_o       = dma_active_q;
 
-  assign matrix_task_valid_o =
-    decode_pending_valid_q && decode_pending_task_valid &&
-    (decode_pending_engine_q == NPU_ENGINE_MATRIX) &&
-    !matrix_active_q && !abort_i;
-  assign matrix_task_opcode_o     = decode_pending_opcode_q;
-  assign matrix_task_command_id_o = decode_pending_command_id_q;
-  assign matrix_task_desc_flat_o  = decode_pending_desc_flat;
+  assign matrix_task_valid_o      = matrix_dispatch_valid_q && !abort_i;
+  assign matrix_task_opcode_o     = matrix_dispatch_opcode_q;
+  assign matrix_task_command_id_o = matrix_dispatch_command_id_q;
+  assign matrix_task_desc_flat_o  = matrix_dispatch_desc_flat;
   assign matrix_done_ready_o      = matrix_active_q;
 
-  assign vector_task_valid_o =
-    decode_pending_valid_q && decode_pending_task_valid &&
-    (decode_pending_engine_q == NPU_ENGINE_VECTOR) &&
-    !vector_active_q && !abort_i;
-  assign vector_task_opcode_o     = decode_pending_opcode_q;
-  assign vector_task_command_id_o = decode_pending_command_id_q;
-  assign vector_task_desc_flat_o  = decode_pending_desc_flat;
+  assign vector_task_valid_o      = vector_dispatch_valid_q && !abort_i;
+  assign vector_task_opcode_o     = vector_dispatch_opcode_q;
+  assign vector_task_command_id_o = vector_dispatch_command_id_q;
+  assign vector_task_desc_flat_o  = vector_dispatch_desc_flat;
   assign vector_done_ready_o      = vector_active_q;
 
-  assign complex_task_valid_o =
-    decode_pending_valid_q && decode_pending_task_valid &&
-    (decode_pending_engine_q == NPU_ENGINE_COMPLEX) &&
-    !complex_active_q && !abort_i;
-  assign complex_task_opcode_o     = decode_pending_opcode_q;
-  assign complex_task_command_id_o = decode_pending_command_id_q;
-  assign complex_task_desc_flat_o  = decode_pending_desc_flat;
+  assign complex_task_valid_o      = complex_dispatch_valid_q && !abort_i;
+  assign complex_task_opcode_o     = complex_dispatch_opcode_q;
+  assign complex_task_command_id_o = complex_dispatch_command_id_q;
+  assign complex_task_desc_flat_o  = complex_dispatch_desc_flat;
   assign complex_done_ready_o      = complex_active_q;
 
   assign completion_valid_o       = completion_hold_valid_q;
@@ -1246,6 +1295,10 @@ module npu_task_scheduler #(
       && !wait_task_found
       && !decode_pending_valid_q
       && !decode_scan_active_q
+      && !dma_dispatch_valid_q
+      && !matrix_dispatch_valid_q
+      && !vector_dispatch_valid_q
+      && !complex_dispatch_valid_q
       && !dma_active_q
       && !matrix_active_q
       && !vector_active_q
@@ -1267,6 +1320,26 @@ module npu_task_scheduler #(
       matrix_active_slot_q       <= '0;
       vector_active_slot_q       <= '0;
       complex_active_slot_q      <= '0;
+      dma_dispatch_valid_q       <= 1'b0;
+      matrix_dispatch_valid_q    <= 1'b0;
+      vector_dispatch_valid_q    <= 1'b0;
+      complex_dispatch_valid_q   <= 1'b0;
+      dma_dispatch_slot_q        <= '0;
+      matrix_dispatch_slot_q     <= '0;
+      vector_dispatch_slot_q     <= '0;
+      complex_dispatch_slot_q    <= '0;
+      dma_dispatch_opcode_q      <= 8'd0;
+      matrix_dispatch_opcode_q   <= 8'd0;
+      vector_dispatch_opcode_q   <= 8'd0;
+      complex_dispatch_opcode_q  <= 8'd0;
+      dma_dispatch_command_id_q     <= 12'd0;
+      matrix_dispatch_command_id_q  <= 12'd0;
+      vector_dispatch_command_id_q  <= 12'd0;
+      complex_dispatch_command_id_q <= 12'd0;
+      dma_dispatch_cmd_q         <= 128'd0;
+      matrix_dispatch_cmd_q      <= 128'd0;
+      vector_dispatch_cmd_q      <= 128'd0;
+      complex_dispatch_cmd_q     <= 128'd0;
       decode_pending_valid_q     <= 1'b0;
       decode_scan_active_q       <= 1'b0;
       decode_scan_slot_q         <= '0;
@@ -1693,8 +1766,57 @@ module npu_task_scheduler #(
         decode_scan_active_q     <= 1'b0;
         decode_scan_slot_q       <= '0;
         decode_scan_best_valid_q <= 1'b0;
-        if (!decode_pending_task_valid)
+        if (!decode_pending_task_valid) begin
           decode_pending_valid_q <= 1'b0;
+        end else begin
+          unique case (decode_pending_engine_q)
+            NPU_ENGINE_DMA: begin
+              if (!dma_active_q && !dma_dispatch_valid_q) begin
+                dma_dispatch_valid_q      <= 1'b1;
+                dma_dispatch_slot_q       <= decode_pending_slot_q;
+                dma_dispatch_opcode_q     <= decode_pending_opcode_q;
+                dma_dispatch_command_id_q <=
+                  decode_pending_command_id_q;
+                dma_dispatch_cmd_q        <= decode_pending_cmd_q;
+                decode_pending_valid_q    <= 1'b0;
+              end
+            end
+            NPU_ENGINE_MATRIX: begin
+              if (!matrix_active_q && !matrix_dispatch_valid_q) begin
+                matrix_dispatch_valid_q      <= 1'b1;
+                matrix_dispatch_slot_q       <= decode_pending_slot_q;
+                matrix_dispatch_opcode_q     <= decode_pending_opcode_q;
+                matrix_dispatch_command_id_q <=
+                  decode_pending_command_id_q;
+                matrix_dispatch_cmd_q        <= decode_pending_cmd_q;
+                decode_pending_valid_q       <= 1'b0;
+              end
+            end
+            NPU_ENGINE_VECTOR: begin
+              if (!vector_active_q && !vector_dispatch_valid_q) begin
+                vector_dispatch_valid_q      <= 1'b1;
+                vector_dispatch_slot_q       <= decode_pending_slot_q;
+                vector_dispatch_opcode_q     <= decode_pending_opcode_q;
+                vector_dispatch_command_id_q <=
+                  decode_pending_command_id_q;
+                vector_dispatch_cmd_q        <= decode_pending_cmd_q;
+                decode_pending_valid_q       <= 1'b0;
+              end
+            end
+            NPU_ENGINE_COMPLEX: begin
+              if (!complex_active_q && !complex_dispatch_valid_q) begin
+                complex_dispatch_valid_q      <= 1'b1;
+                complex_dispatch_slot_q       <= decode_pending_slot_q;
+                complex_dispatch_opcode_q     <= decode_pending_opcode_q;
+                complex_dispatch_command_id_q <=
+                  decode_pending_command_id_q;
+                complex_dispatch_cmd_q        <= decode_pending_cmd_q;
+                decode_pending_valid_q        <= 1'b0;
+              end
+            end
+            default: decode_pending_valid_q <= 1'b0;
+          endcase
+        end
       end else if (!abort_i) begin
         if (!decode_scan_active_q) begin
           if (TASK_SLOTS == 1) begin
@@ -1758,28 +1880,28 @@ module npu_task_scheduler #(
       end
 
       if (dma_task_valid_o && dma_task_ready_i) begin
-        decode_pending_valid_q    <= 1'b0;
+        dma_dispatch_valid_q      <= 1'b0;
         dma_active_q              <= 1'b1;
-        dma_active_slot_q         <= decode_pending_slot_q;
-        task_state_q[decode_pending_slot_q] <= NPU_TASK_RUNNING;
+        dma_active_slot_q         <= dma_dispatch_slot_q;
+        task_state_q[dma_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
       if (matrix_task_valid_o && matrix_task_ready_i) begin
-        decode_pending_valid_q       <= 1'b0;
+        matrix_dispatch_valid_q      <= 1'b0;
         matrix_active_q             <= 1'b1;
-        matrix_active_slot_q        <= decode_pending_slot_q;
-        task_state_q[decode_pending_slot_q] <= NPU_TASK_RUNNING;
+        matrix_active_slot_q        <= matrix_dispatch_slot_q;
+        task_state_q[matrix_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
       if (vector_task_valid_o && vector_task_ready_i) begin
-        decode_pending_valid_q       <= 1'b0;
+        vector_dispatch_valid_q      <= 1'b0;
         vector_active_q             <= 1'b1;
-        vector_active_slot_q        <= decode_pending_slot_q;
-        task_state_q[decode_pending_slot_q] <= NPU_TASK_RUNNING;
+        vector_active_slot_q        <= vector_dispatch_slot_q;
+        task_state_q[vector_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
       if (complex_task_valid_o && complex_task_ready_i) begin
-        decode_pending_valid_q        <= 1'b0;
+        complex_dispatch_valid_q      <= 1'b0;
         complex_active_q             <= 1'b1;
-        complex_active_slot_q        <= decode_pending_slot_q;
-        task_state_q[decode_pending_slot_q] <= NPU_TASK_RUNNING;
+        complex_active_slot_q        <= complex_dispatch_slot_q;
+        task_state_q[complex_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
 
       if (dma_done_valid_i && dma_done_ready_o) begin
@@ -1956,6 +2078,10 @@ module npu_task_scheduler #(
         released_slots_q          <= '0;
         wait_scan_slot_q          <= '0;
         wait_eval_valid_q         <= 1'b0;
+        dma_dispatch_valid_q     <= 1'b0;
+        matrix_dispatch_valid_q  <= 1'b0;
+        vector_dispatch_valid_q  <= 1'b0;
+        complex_dispatch_valid_q <= 1'b0;
         decode_pending_valid_q   <= 1'b0;
         decode_scan_active_q     <= 1'b0;
         decode_scan_slot_q       <= '0;
