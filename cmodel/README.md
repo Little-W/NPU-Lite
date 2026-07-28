@@ -31,6 +31,9 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | L1 bank 数 | 16 |
 | L1 读延迟 | 2 cycles |
 | Matrix `MT/KT/NT` | 8 / 16 / 8 |
+| 共享 MAC PE group 数 | 4 |
+| 每个 group 的基础乘法器 | 16 个 4×4 |
+| 共享 PE 固定响应延迟 | 3 cycles |
 | IVE lane 数 | 8 |
 | CME FP32 lane 数 | 4 |
 | CME 私有暂存 | 4096 FP32 元素 |
@@ -74,6 +77,7 @@ workspace 都由调用者提供并保持所有权。
 | `include/src/npu_ts_cycle.*` | Task/Event、128-bit 指令展开、发射、完成与 Descriptor 诊断支路 |
 | `include/src/npu_engine_cycle.*` | 四类执行单元周期适配器 |
 | `include/src/npu_engine_data_cycle.*` | 算子访问记录与逐 beat L1/MIF 组合 |
+| `include/src/npu_mv_pe_cycle.*` | Matrix 与 Vector 共享 MAC PE 的公平仲裁、等待和利用率计数 |
 | `include/src/npu_l1_cycle.*` | 13 读端口、5 写端口、16 bank、ECC |
 | `include/src/npu_l1_diag_bridge.*` | AXI Slave 请求到 L1 Debug 端口的桥 |
 | `include/src/npu_mif_cycle.*` | 物理地址检查、4 KiB burst 拆分、未完成事务、64 bit AXI Master |
@@ -119,6 +123,7 @@ workspace 都由调用者提供并保持所有权。
 | `tests/test_cfe_cycle.c` | 两拍 CFE、反压、第二拍 timeout、ID 查询 |
 | `tests/test_ts_cycle.c` | Task/Event、取消、完成消息、查询与 ACK |
 | `tests/test_engine_cycle.c` | 执行单元适配器、Context/诊断 SRAM 读取和 DONE |
+| `tests/test_mv_pe_cycle.c` | Matrix/Vector 同时请求、轮流授权、等待周期、冲突周期和空闲周期 |
 | `tests/test_l1_cycle.c` | bank 仲裁、2-cycle 读、写响应和 ECC |
 | `tests/test_mif_cycle.c` | 物理地址范围、4 KiB burst 拆分、AXI ID、错误及 Descriptor 诊断 owner |
 | `tests/test_mif_cdc_cycle.c` | Core/NoC 异步 FIFO |
@@ -388,6 +393,10 @@ DMA/Matrix/Vector/Complex 绑定功能模型。
 
 `npu_engine_cycle_eval()` 只计算当前组合输出，不提交状态，也不调用功能算子；
 `npu_engine_cycle_step()` 才推进一个周期。
+
+Matrix 与 Vector 的乘法周期由 `npu_mv_pe_cycle` 仲裁。Matrix 的非清零任务会请求共享 MAC PE；Vector 只有 `VMUL_I` 和 `VFMA_I` 请求该资源，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 继续使用轻量整数 ALU。两端同时请求时，仲裁器按上次授权结果轮流选择，避免任一端长期等待。
+
+Matrix 在一个乘积得到授权后安排一个独立的部分和更新周期。下一次 Matrix 乘法请求可以与前一次部分和更新处于同一周期；Vector 也可以在 Matrix 更新部分和时获得 PE。`npu_single_core_cycle_outputs_t` 提供双方授权数、等待周期数、请求冲突周期数和 PE 空闲周期数，测试可据此确认共享资源确实被使用。
 
 ### 6.2 L1、MIF、AXI
 
