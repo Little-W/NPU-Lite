@@ -539,22 +539,26 @@ class EndToEndCompilerTests(unittest.TestCase):
                 [
                     {
                         "row_start": row_start,
-                        "m_lanes": 8,
-                        "n_lanes": 8,
-                        "k_lanes": 1,
-                        "multiplier_slots": 64,
-                        "name": "m8_n8_k1",
+                        "dtype": "int8",
+                        "m_lanes": 4,
+                        "n_lanes": 2,
+                        "k_lanes": 2,
+                        "logical_multiplier_slots": 16,
+                        "base_multiplier_slots": 64,
+                        "name": "int8_m4_n2_k2",
                     }
-                    for row_start in range(0, 64, 8)
+                    for row_start in range(0, 64, 4)
                 ],
                 [
                     {
                         "row_start": 0,
+                        "dtype": "int8",
                         "m_lanes": 1,
                         "n_lanes": 8,
-                        "k_lanes": 8,
-                        "multiplier_slots": 64,
-                        "name": "m1_n8_k8",
+                        "k_lanes": 2,
+                        "logical_multiplier_slots": 16,
+                        "base_multiplier_slots": 64,
+                        "name": "int8_m1_n8_k2",
                     }
                 ],
             ],
@@ -745,6 +749,28 @@ class EndToEndCompilerTests(unittest.TestCase):
         )
 
     def test_matrix_k_blocks_cover_int4_and_int16(self) -> None:
+        expected = {
+            "int4": {
+                "segments": 4,
+                "segment_bits": 16,
+                "drain_lanes": 4,
+                "drain_bits": 8,
+                "m_lanes": 2,
+                "n_lanes": 8,
+                "k_lanes": 4,
+                "logical_slots": 64,
+            },
+            "int16": {
+                "segments": 1,
+                "segment_bits": 64,
+                "drain_lanes": 1,
+                "drain_bits": 32,
+                "m_lanes": 2,
+                "n_lanes": 2,
+                "k_lanes": 1,
+                "logical_slots": 4,
+            },
+        }
         for dtype in ("int4", "int16"):
             with self.subTest(dtype=dtype):
                 document = {
@@ -791,6 +817,61 @@ class EndToEndCompilerTests(unittest.TestCase):
                         for operation in products
                     )
                 )
+                runtime_products = [
+                    operation
+                    for operation in result.runtime["operations"]
+                    if operation["name"].startswith(
+                        "projection_product_"
+                    )
+                ]
+                self.assertEqual(len(runtime_products), 2)
+                for operation in runtime_products:
+                    planning = operation["planning"]
+                    shape = planning["pe_parallel_shapes"]
+                    item = expected[dtype]
+                    self.assertEqual(
+                        planning["element_method"],
+                        "adaptive_outer_product",
+                    )
+                    self.assertEqual(
+                        planning["base_multiplier_count"],
+                        64,
+                    )
+                    self.assertEqual(
+                        planning["local_contribution_segments"],
+                        item["segments"],
+                    )
+                    self.assertEqual(
+                        planning["local_contribution_segment_bits"],
+                        item["segment_bits"],
+                    )
+                    self.assertEqual(
+                        planning["drain_lanes_per_group"],
+                        item["drain_lanes"],
+                    )
+                    self.assertEqual(
+                        planning["drain_lane_bits"],
+                        item["drain_bits"],
+                    )
+                    self.assertEqual(len(shape), 1)
+                    self.assertEqual(shape[0]["dtype"], dtype)
+                    self.assertEqual(
+                        shape[0]["m_lanes"], item["m_lanes"]
+                    )
+                    self.assertEqual(
+                        shape[0]["n_lanes"], item["n_lanes"]
+                    )
+                    self.assertEqual(
+                        shape[0]["k_lanes"], item["k_lanes"]
+                    )
+                    self.assertEqual(
+                        shape[0]["logical_multiplier_slots"],
+                        item["logical_slots"],
+                    )
+                    self.assertEqual(
+                        shape[0]["base_multiplier_slots"],
+                        64,
+                    )
 
     def test_matrix_k_blocks_reject_unavailable_large_output_shift(
         self,
@@ -952,17 +1033,35 @@ class EndToEndCompilerTests(unittest.TestCase):
                 == "balanced_block_reuse"
                 and operation["planning"]["group_rows"] == 2
                 and operation["planning"]["group_columns"] == 2
-                and operation["planning"]["physical_multiplier_count"] == 64
+                and operation["planning"]["base_multiplier_count"] == 64
+                and operation["planning"]["arithmetic_group_count"] == 4
+                and operation["planning"]["local_contribution_segments"] == 2
+                and operation["planning"]["local_contribution_segment_bits"]
+                == 32
+                and operation["planning"]["drain_lanes_per_group"] == 2
+                and operation["planning"]["drain_lane_bits"] == 16
                 and operation["planning"]["pe_parallel_shapes"]
                 == [
                     {
                         "row_start": 0,
-                        "m_lanes": 8,
-                        "n_lanes": 8,
-                        "k_lanes": 1,
-                        "multiplier_slots": 64,
-                        "name": "m8_n8_k1",
-                    }
+                        "dtype": "int8",
+                        "m_lanes": 4,
+                        "n_lanes": 2,
+                        "k_lanes": 2,
+                        "logical_multiplier_slots": 16,
+                        "base_multiplier_slots": 64,
+                        "name": "int8_m4_n2_k2",
+                    },
+                    {
+                        "row_start": 4,
+                        "dtype": "int8",
+                        "m_lanes": 4,
+                        "n_lanes": 2,
+                        "k_lanes": 2,
+                        "logical_multiplier_slots": 16,
+                        "base_multiplier_slots": 64,
+                        "name": "int8_m4_n2_k2",
+                    },
                 ]
                 for operation in product_runtime
             )

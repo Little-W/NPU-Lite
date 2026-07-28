@@ -38,26 +38,44 @@ class AxisBlock:
 
 @dataclass(frozen=True)
 class PEParallelShape:
-    """One 64-multiplier arrangement used inside a Matrix task.
+    """One arrangement of four multi-width arithmetic groups.
 
     ``m_lanes`` selects independent rows, ``n_lanes`` selects output
     columns, and ``k_lanes`` selects reduction terms accumulated in the same
-    compute step.  The normal arrangements keep
-    ``m_lanes * n_lanes * k_lanes == 64``.
+    compute step.  Every arithmetic group contains sixteen 4x4 base
+    multipliers.  The groups form INT16, INT8, or INT4 logical products
+    without changing the number of base multipliers.
     """
 
     row_start: int
+    dtype: str
     m_lanes: int
     n_lanes: int
     k_lanes: int
+    arithmetic_groups: int
 
     @property
-    def multiplier_slots(self) -> int:
+    def logical_multiplier_slots(self) -> int:
         return self.m_lanes * self.n_lanes * self.k_lanes
 
     @property
+    def base_multiplier_slots(self) -> int:
+        base_multipliers_per_logical = {
+            "int16": 16,
+            "int8": 4,
+            "int4": 1,
+        }[self.dtype]
+        return (
+            self.logical_multiplier_slots
+            * base_multipliers_per_logical
+        )
+
+    @property
     def name(self) -> str:
-        return f"m{self.m_lanes}_n{self.n_lanes}_k{self.k_lanes}"
+        return (
+            f"{self.dtype}_m{self.m_lanes}"
+            f"_n{self.n_lanes}_k{self.k_lanes}"
+        )
 
 
 @dataclass(frozen=True)
@@ -154,36 +172,56 @@ def _chunks(
         yield values[start : start + count]
 
 
-def plan_pe_parallel_shapes(rows: int) -> tuple[PEParallelShape, ...]:
-    """Split an M extent into arrangements that keep 64 multipliers useful.
+def plan_pe_parallel_shapes(
+    rows: int,
+    dtype: str,
+    *,
+    arithmetic_groups: int = 4,
+) -> tuple[PEParallelShape, ...]:
+    """Split M while keeping every 4x4 base multiplier assigned.
 
-    Matrix-matrix tiles use eight rows and one K term.  A one-row
-    vector-matrix tile instead computes eight K terms for each of eight
-    output columns.  Two-row and four-row tails use the intermediate
-    arrangements.  The Matrix engine can infer this sequence from M, so no
-    instruction field is needed.
+    One arithmetic group forms one INT16, four INT8, or sixteen INT4
+    logical products.  Within a group those products cover one row,
+    ``width_lanes`` columns, and ``width_lanes`` K terms.  When M is small,
+    complete groups move from the M direction to the N direction.
     """
 
     rows = _positive(rows, "rows")
+    arithmetic_groups = _positive(
+        arithmetic_groups, "arithmetic_groups"
+    )
+    if arithmetic_groups & (arithmetic_groups - 1):
+        raise MatrixScheduleError(
+            "arithmetic_groups must be a power of two"
+        )
+    width_lanes = {
+        "int16": 1,
+        "int8": 2,
+        "int4": 4,
+    }.get(dtype)
+    if width_lanes is None:
+        raise MatrixScheduleError(
+            "dtype must be int4, int8, or int16"
+        )
     result: list[PEParallelShape] = []
     row_start = 0
     remaining = rows
     while remaining:
-        if remaining >= 8:
-            m_lanes = 8
-        elif remaining >= 4:
-            m_lanes = 4
-        elif remaining >= 2:
-            m_lanes = 2
-        else:
-            m_lanes = 1
-        k_lanes = 8 // m_lanes
+        m_lanes = 1
+        while (
+            m_lanes * 2 <= arithmetic_groups
+            and m_lanes * 2 <= remaining
+        ):
+            m_lanes *= 2
+        n_group_count = arithmetic_groups // m_lanes
         result.append(
             PEParallelShape(
                 row_start=row_start,
+                dtype=dtype,
                 m_lanes=m_lanes,
-                n_lanes=8,
-                k_lanes=k_lanes,
+                n_lanes=n_group_count * width_lanes,
+                k_lanes=width_lanes,
+                arithmetic_groups=arithmetic_groups,
             )
         )
         row_start += m_lanes

@@ -13,22 +13,23 @@ import matrix_outer_product as schedule
 
 
 class MatrixOuterProductScheduleTests(unittest.TestCase):
-    def test_pe_parallel_shapes_keep_all_multiplier_slots_assigned(self) -> None:
+    def test_pe_parallel_shapes_keep_all_base_multipliers_assigned(self) -> None:
         expected = {
-            8: [(0, 8, 8, 1)],
-            4: [(0, 4, 8, 2)],
-            2: [(0, 2, 8, 4)],
-            1: [(0, 1, 8, 8)],
-            15: [
-                (0, 8, 8, 1),
-                (8, 4, 8, 2),
-                (12, 2, 8, 4),
-                (14, 1, 8, 8),
+            ("int16", 4): [(0, 4, 1, 1, 4)],
+            ("int16", 1): [(0, 1, 4, 1, 4)],
+            ("int8", 4): [(0, 4, 2, 2, 16)],
+            ("int8", 1): [(0, 1, 8, 2, 16)],
+            ("int4", 4): [(0, 4, 4, 4, 64)],
+            ("int4", 1): [(0, 1, 16, 4, 64)],
+            ("int8", 7): [
+                (0, 4, 2, 2, 16),
+                (4, 2, 4, 2, 16),
+                (6, 1, 8, 2, 16),
             ],
         }
-        for rows, shape_values in expected.items():
-            with self.subTest(rows=rows):
-                shapes = schedule.plan_pe_parallel_shapes(rows)
+        for (dtype, rows), shape_values in expected.items():
+            with self.subTest(dtype=dtype, rows=rows):
+                shapes = schedule.plan_pe_parallel_shapes(rows, dtype)
                 self.assertEqual(
                     [
                         (
@@ -36,13 +37,17 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                             item.m_lanes,
                             item.n_lanes,
                             item.k_lanes,
+                            item.logical_multiplier_slots,
                         )
                         for item in shapes
                     ],
                     shape_values,
                 )
                 self.assertTrue(
-                    all(item.multiplier_slots == 64 for item in shapes)
+                    all(
+                        item.base_multiplier_slots == 64
+                        for item in shapes
+                    )
                 )
                 self.assertEqual(
                     sum(item.m_lanes for item in shapes),

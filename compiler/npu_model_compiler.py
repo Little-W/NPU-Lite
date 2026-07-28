@@ -1473,8 +1473,8 @@ def _matrix_parallel_planning(
     batch_count: int = 1,
 ) -> dict[str, Any]:
     if (
-        source_dtype != "int8"
-        or weight_dtype != "int8"
+        source_dtype not in ("int4", "int8", "int16")
+        or weight_dtype != source_dtype
         or batch_count != 1
     ):
         return {
@@ -1482,17 +1482,41 @@ def _matrix_parallel_planning(
             "source_dtype": source_dtype,
             "weight_dtype": weight_dtype,
         }
-    shapes = matrix_outer_product.plan_pe_parallel_shapes(rows)
+    arithmetic_groups = 4
+    base_multipliers_per_group = 16
+    width_lanes = {
+        "int16": 1,
+        "int8": 2,
+        "int4": 4,
+    }[source_dtype]
+    shapes = matrix_outer_product.plan_pe_parallel_shapes(
+        rows,
+        source_dtype,
+        arithmetic_groups=arithmetic_groups,
+    )
     return {
         "element_method": "adaptive_outer_product",
-        "physical_multiplier_count": 64,
+        "arithmetic_group_count": arithmetic_groups,
+        "base_multiplier_bits": 4,
+        "base_multipliers_per_group": base_multipliers_per_group,
+        "base_multiplier_count": (
+            arithmetic_groups * base_multipliers_per_group
+        ),
+        "local_contribution_segments": width_lanes,
+        "local_contribution_segment_bits": 64 // width_lanes,
+        "drain_lanes_per_group": width_lanes,
+        "drain_lane_bits": 32 // width_lanes,
         "pe_parallel_shapes": [
             {
                 "row_start": shape.row_start,
+                "dtype": shape.dtype,
                 "m_lanes": shape.m_lanes,
                 "n_lanes": shape.n_lanes,
                 "k_lanes": shape.k_lanes,
-                "multiplier_slots": shape.multiplier_slots,
+                "logical_multiplier_slots": (
+                    shape.logical_multiplier_slots
+                ),
+                "base_multiplier_slots": shape.base_multiplier_slots,
                 "name": shape.name,
             }
             for shape in shapes
