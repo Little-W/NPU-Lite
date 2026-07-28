@@ -213,6 +213,7 @@ module tb_memory_smoke;
         if ((axi_arid != 8'd0)
             || !((axi_araddr == 40'h1000)
                  || (axi_araddr == 40'h1010)
+                 || (axi_araddr == 40'h1ff8)
                  || ((axi_araddr == 40'h1040) &&
                      (axi_arlen == 8'd3))
                  || (axi_araddr == 40'hff_ffff_fff8))
@@ -712,13 +713,20 @@ module tb_memory_smoke;
       $fatal(1, "MIF AXI read failed");
     end
     @(posedge clk);
+    mif_addr_limit = 48'h1058;
     mif_read_burst4(48'h1040);
     @(posedge clk);
+    mif_addr_limit = 48'h1ff8;
     mif_access(1'b1, 48'h1008, 64'hdead_beef_0123_4567);
     if ((mif_rsp_status != NPU_MEM_OK)
         || (axi_wdata != 64'hdead_beef_0123_4567)
         || (axi_wstrb != 8'hff)) begin
       $fatal(1, "MIF AXI write failed");
+    end
+    @(posedge clk);
+    mif_access(1'b0, 48'h1ff8, 64'd0);
+    if (mif_rsp_status != NPU_MEM_OK) begin
+      $fatal(1, "MIF rejected the configured final beat");
     end
     @(posedge clk);
     next_read_response = 2'b11;
@@ -752,7 +760,7 @@ module tb_memory_smoke;
 
     @(posedge clk);
     @(negedge clk);
-    if ((read_count != 7) || (write_count != 1)) begin
+    if ((read_count != 8) || (write_count != 1)) begin
       $fatal(1, "AXI target transaction counts do not match");
     end
     if (!mif_error_valid || (mif_error_addr != 48'h1010)

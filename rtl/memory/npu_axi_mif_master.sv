@@ -100,8 +100,8 @@ module npu_axi_mif_master #(
   logic w_handshake;
   logic request_addr_fits;
   logic request_range_valid;
-  logic request_end_overflow;
-  logic [48:0] request_end_addr;
+  logic request_last_beat_overflow;
+  logic [48:0] request_last_beat_addr;
   logic write_channels_done;
 
   function automatic logic [2:0] axi_resp_status(input logic [1:0] response);
@@ -151,15 +151,16 @@ module npu_axi_mif_master #(
   assign w_handshake  = m_axi_wvalid_o && m_axi_wready_i;
   assign write_channels_done = (aw_done_q || aw_handshake)
                             && (w_done_q || w_handshake);
-  assign request_end_addr =
-      {1'b0, req_addr_i} + ({41'd0, req_burst_len_i} << 3) + 49'd7;
-  assign request_end_overflow = request_end_addr[48];
+  assign request_last_beat_addr =
+      {1'b0, req_addr_i} + ({41'd0, req_burst_len_i} << 3);
+  assign request_last_beat_overflow = request_last_beat_addr[48];
   assign request_addr_fits = (req_addr_i >> AXI_ADDR_W) == 0
-                          && (request_end_addr[47:AXI_ADDR_W] == 0);
+                          && (request_last_beat_addr[47:AXI_ADDR_W] == 0);
   assign request_range_valid = (addr_limit_i >= addr_base_i)
                             && (req_addr_i >= addr_base_i)
-                            && !request_end_overflow
-                            && (request_end_addr[47:0] <= addr_limit_i);
+                            && !request_last_beat_overflow
+                            && (request_last_beat_addr[47:0]
+                                <= addr_limit_i);
 
   assign error_valid_o  = error_valid_q;
   assign error_addr_o   = error_addr_q;
