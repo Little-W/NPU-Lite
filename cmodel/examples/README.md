@@ -1,6 +1,6 @@
-# Keras 模型到 NPU CModel 的五个独立示例
+# Keras 模型到 NPU CModel 的五个常规示例与大模型压力测试
 
-本目录提供 RNN、GRU、LSTM、CNN 和 Transformer 五个可单独运行的端到端示例。每个模型目录都有自己的训练或构建脚本、`Makefile` 和结果检查程序。测试从 Keras 模型开始，依次完成模型准备、整数张量准备、NPU 模型编译、C 文件生成、C 驱动提交和 CModel 推理，并打印输入、Keras 参考结果、CModel 结果以及误差或分类正确率。
+本目录提供 RNN、GRU、LSTM、CNN 和 Transformer 五个常规端到端示例，并提供 `large_transformer/` 大模型压力测试。每个模型目录都有自己的训练或构建脚本、`Makefile` 和结果检查程序。测试从 Keras 模型开始，依次完成模型准备、整数张量准备、NPU 模型编译、C 文件生成、C 驱动提交和 CModel 推理，并打印输入、Keras 参考结果、CModel 结果以及误差或分类正确率。常规 `make test` 保持较短的回归时间；大模型使用 `make large-test` 单独启动。
 
 完整流程如下：
 
@@ -34,9 +34,9 @@ NPU C 驱动
 ```
 
 > [!important] 数值类型
-> 五个示例的模型输入、权重、中间张量和输出使用 INT8，矩阵乘法累加使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按 `INT8 → FP32 → INT8` 计算；FP32 只是复杂函数或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。
+> 所有示例的模型输入、权重、中间张量和输出使用 INT8，矩阵乘法累加使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按 `INT8 → FP32 → INT8` 计算；FP32 只是复杂函数或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。
 
-## 1. 五个模型分别解决什么问题
+## 1. 各模型分别解决什么问题
 
 | 目录 | 应用目标 | Keras 模型 | 固定测试数据 | 编译器输入 |
 | --- | --- | --- | ---: | --- |
@@ -45,6 +45,7 @@ NPU C 驱动
 | `lstm/` | 同一设备状态估计任务，用 LSTM 检查输入门、遗忘门、候选值和输出门 | `LSTM(3, return_sequences=True)` | 3 条序列，每条 4 个时刻 | 从 Keras 权重生成的高层 JSON |
 | `cnn/` | 识别 6×6 灰度图中的竖向、横向和斜向划痕 | `Conv2D(4, 3×3, ReLU) → Flatten → Dense(3, Tanh)` | 6 张图，每类 2 张 | `.keras` |
 | `transformer/` | 把词序和长度可变的英文房间设备命令分为开灯、关灯、开风扇和关风扇 | `词特征 + 位置特征 → 2 × Transformer Encoder → Dense(4, Linear)` | 24 条未参与训练的命令，每类 6 条，句长 3～5 个 token | `.keras` |
+| `large_transformer/` | 检查 4-token、64 宽度、1664 FFN Transformer 的大参数和大矩阵分块 | `Transformer Encoder(4 heads) → FFN(1664) → Dense(16)` | 1 个固定 `[1,4,64]` 输入，比较全部 320 个输出元素 | `.keras` |
 
 序列模型的每个输入时刻包含三个数：
 
@@ -72,6 +73,8 @@ CNN 数据不是无含义的随机标签。每张图都含有一条较亮的划�
 - 类别 2：主对角线或副对角线方向的划痕。
 
 Transformer 使用含 `<pad>` 在内的 24 个词项。每个 token 有 32 个特征：前 24 个位置保存词项 one-hot 特征，后 8 个位置预留给正弦和余弦位置特征。构建脚本生成 192 条训练语句，并保留另外 24 条语句作训练后检查；两组语句没有重复。输入固定容纳 8 个 token，较短语句在右侧补 `<pad>`。详细语料、词义和类别定义见 [`transformer/README.md`](transformer/README.md)。
+
+`large_transformer/` 含 230672 个参数，FFN 扩展计算为 `[4,64] × [64,1664]`，FFN 压回计算为 `[4,1664] × [1664,64]`，需要编译器生成多个矩阵块和 INT32 部分和任务。该用例比较 `[1,4,64]` 编码器输出和 `[1,4,16]` 词表分数的全部元素，固定程序包含 1003 条指令，并报告权重字节数、最大误差、平均误差和 CModel 周期数。详细说明见 [`large_transformer/README.md`](large_transformer/README.md)。
 
 ## 2. 整数编码
 
@@ -564,6 +567,16 @@ make clean
 make test
 ```
 
+### 5.6 大规模 Transformer
+
+```bash
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/large_transformer"
+make clean
+make test
+```
+
+该目录不进行长时间训练，而是构造固定 Q5 权重和固定输入，以便每次都对相同的大矩阵程序做逐元素检查。模型生成、编译和 CModel 执行会使用更多内存和时间，因此没有加入常规 `make test`。
+
 `make test` 会自动执行以下工作：
 
 1. 在 `tf_2_18` 中建立并训练 Keras 模型；
@@ -640,6 +653,17 @@ make regress
 `make test-sanitize` 使用 Clang 的 AddressSanitizer 和
 UndefinedBehaviorSanitizer 运行五组推理，`make regress` 还会增加 GCC 与
 Clang 的普通构建。
+
+大模型提供单独入口：
+
+```bash
+make large-model
+make large-compile
+make large-check
+make large-test
+```
+
+`make large-test` 会进入 `large_transformer/` 执行完整流程；`make large-clean` 只删除该用例的 `build/`。
 
 ## 7. 生成文件
 
@@ -796,7 +820,7 @@ true_intent=light_on Keras_prediction=light_on CModel_prediction=light_on
 
 ## 11. 清理
 
-删除五个模型的生成目录：
+删除常规模型和大模型的生成目录：
 
 ```bash
 cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples"

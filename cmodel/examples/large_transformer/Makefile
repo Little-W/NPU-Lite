@@ -1,0 +1,128 @@
+CC ?= cc
+PYTHON ?= conda run -n tf_2_18 python
+
+NPU_ROOT := ../../..
+COMPILER_DIR := $(NPU_ROOT)/compiler
+DRIVER_DIR := $(NPU_ROOT)/driver
+CMODEL_DIR := ../..
+BACKEND_DIR := ../common
+
+BUILD_DIR := build
+GENERATED_DIR := $(BUILD_DIR)/generated
+MODEL := $(BUILD_DIR)/model.keras
+FIXTURE := $(GENERATED_DIR)/large_transformer_fixture.h
+MODEL_REPORT := $(GENERATED_DIR)/model_report.json
+GENERATED_HEADER := $(GENERATED_DIR)/model_model.h
+GENERATED_SOURCE := $(GENERATED_DIR)/model_model.c
+MANIFEST := $(GENERATED_DIR)/model.manifest.json
+COMPILE_REPORT := $(GENERATED_DIR)/compile_summary.json
+RESULT_JSON := $(BUILD_DIR)/large_transformer_e2e_result.json
+E2E_LOG := $(BUILD_DIR)/large_transformer_e2e.log
+RUNNER := $(BUILD_DIR)/large_transformer_infer
+
+MODEL_COMPILER := $(COMPILER_DIR)/npu_model_compiler.py
+MODEL_ARTIFACTS := $(COMPILER_DIR)/model_artifacts.py
+ASSEMBLER := $(COMPILER_DIR)/npu_assembler.py
+CONV_LOWERING := $(COMPILER_DIR)/conv_lowering.py
+MATRIX_SCHEDULER := $(COMPILER_DIR)/matrix_outer_product.py
+FRONTEND_SOURCES := $(wildcard $(COMPILER_DIR)/frontends/*.py)
+DRIVER_LIB := $(DRIVER_DIR)/build/libnpu_driver.a
+CMODEL_LIB := $(CMODEL_DIR)/build/libnpu_cmodel.a
+DRIVER_SOURCES := $(DRIVER_DIR)/Makefile \
+	$(wildcard $(DRIVER_DIR)/include/*.h) \
+	$(wildcard $(DRIVER_DIR)/src/*.c)
+CMODEL_SOURCES := $(CMODEL_DIR)/Makefile \
+	$(wildcard $(CMODEL_DIR)/include/*.h) \
+	$(wildcard $(CMODEL_DIR)/src/*.c)
+
+CPPFLAGS := -I$(DRIVER_DIR)/include -I$(CMODEL_DIR)/include \
+	-I$(BACKEND_DIR) -I$(GENERATED_DIR)
+CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror -Wpedantic \
+	-fno-fast-math -ffp-contract=off -fexcess-precision=standard
+LDFLAGS ?= -no-pie
+LDLIBS ?= -lm
+COMPILER_FLAGS := --model-dtype int8 --fraction-bits 5 \
+	--l1-bytes 1048576 --ddr-bytes 2097152 --task-entries 8 \
+	--mt 8 --kt 16 --nt 8 --emit-raw
+
+.PHONY: all model compile check test report static-check clean
+.DELETE_ON_ERROR:
+
+all: test
+
+$(BUILD_DIR):
+	mkdir -p $@
+
+$(GENERATED_DIR):
+	mkdir -p $@
+
+$(MODEL) $(FIXTURE) $(MODEL_REPORT) &: build_model.py | $(BUILD_DIR) $(GENERATED_DIR)
+	$(PYTHON) build_model.py \
+		--model $(MODEL) \
+		--fixture $(FIXTURE) \
+		--report $(MODEL_REPORT)
+
+$(GENERATED_HEADER) $(GENERATED_SOURCE) $(MANIFEST) &: $(MODEL) Makefile $(MODEL_COMPILER) \
+	$(MODEL_ARTIFACTS) $(ASSEMBLER) $(CONV_LOWERING) \
+	$(MATRIX_SCHEDULER) $(FRONTEND_SOURCES) | $(GENERATED_DIR)
+	$(PYTHON) $(MODEL_COMPILER) $(MODEL) \
+		--output-dir $(GENERATED_DIR) $(COMPILER_FLAGS)
+
+$(COMPILE_REPORT): summarize_compile.py $(MODEL_REPORT) $(MANIFEST)
+	$(PYTHON) summarize_compile.py \
+		--model-report $(MODEL_REPORT) \
+		--manifest $(MANIFEST) \
+		--output $@
+
+$(DRIVER_LIB): $(DRIVER_SOURCES)
+	$(MAKE) -C $(DRIVER_DIR) build/libnpu_driver.a
+
+$(CMODEL_LIB): $(CMODEL_SOURCES)
+	$(MAKE) -C $(CMODEL_DIR) build/libnpu_cmodel.a
+
+$(RUNNER): model_runner.c \
+	$(BACKEND_DIR)/cmodel_driver_backend.c \
+	$(BACKEND_DIR)/cmodel_driver_backend.h \
+	$(FIXTURE) $(GENERATED_HEADER) $(GENERATED_SOURCE) \
+	$(DRIVER_LIB) $(CMODEL_LIB)
+	$(CC) $(CPPFLAGS) $(CFLAGS) \
+		model_runner.c \
+		$(BACKEND_DIR)/cmodel_driver_backend.c \
+		$(GENERATED_SOURCE) \
+		$(DRIVER_LIB) $(CMODEL_LIB) \
+		$(LDFLAGS) $(LDLIBS) -o $@
+
+model: $(MODEL) $(FIXTURE) $(MODEL_REPORT)
+
+compile: $(GENERATED_HEADER) $(GENERATED_SOURCE) $(MANIFEST) \
+	$(COMPILE_REPORT)
+
+check: compile
+	$(PYTHON) $(MODEL_COMPILER) $(MODEL) \
+		--output-dir $(GENERATED_DIR) $(COMPILER_FLAGS) --check
+	test -s $(GENERATED_HEADER)
+	test -s $(GENERATED_SOURCE)
+	test -s $(MANIFEST)
+	test -s $(COMPILE_REPORT)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only $(GENERATED_SOURCE)
+
+test: check $(RUNNER)
+	$(RM) $(RESULT_JSON) $(E2E_LOG)
+	status=0; \
+	LARGE_TRANSFORMER_RESULT=$(RESULT_JSON) $(RUNNER) > $(E2E_LOG) 2>&1 || status=$$?; \
+	cat $(E2E_LOG); \
+	test $$status -eq 0
+	test -s $(RESULT_JSON)
+
+report: $(MODEL_REPORT) $(COMPILE_REPORT)
+	$(PYTHON) -m json.tool $(MODEL_REPORT)
+	$(PYTHON) -m json.tool $(COMPILE_REPORT)
+	if test -f $(RESULT_JSON); then \
+		$(PYTHON) -m json.tool $(RESULT_JSON); \
+	fi
+
+static-check:
+	python3 -m py_compile build_model.py summarize_compile.py
+
+clean:
+	rm -rf $(BUILD_DIR)

@@ -1,7 +1,9 @@
 MODELS := rnn gru lstm cnn transformer
+LARGE_MODELS := large_transformer
 
 .PHONY: all test model compile check test-gcc test-clang \
-	test-sanitize regress clean $(MODELS)
+	test-sanitize regress clean large-test large-model \
+	large-compile large-check large-clean $(MODELS) $(LARGE_MODELS)
 
 all: test
 
@@ -9,6 +11,23 @@ test: $(MODELS)
 
 $(MODELS):
 	$(MAKE) -C $@ test
+
+$(LARGE_MODELS):
+	$(MAKE) -C $@ test
+
+large-test: $(LARGE_MODELS)
+
+large-model:
+	$(MAKE) -C large_transformer model
+
+large-compile:
+	$(MAKE) -C large_transformer compile
+
+large-check:
+	$(MAKE) -C large_transformer check
+
+large-clean:
+	$(MAKE) -C large_transformer clean
 
 model:
 	@for model in $(MODELS); do \
@@ -49,3 +68,4 @@ clean:
 	@for model in $(MODELS); do \
 		$(MAKE) -C $$model clean || exit $$?; \
 	done
+	$(MAKE) -C large_transformer clean
