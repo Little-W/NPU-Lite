@@ -335,10 +335,7 @@ def build_performance_report(
     )
     matrix_l1_requests = l1["matrix_req"]
     matrix_l1_waits = l1["matrix_wait"]
-    outer_operand_read_cycles = sum(
-        outer[name]
-        for name in ("a_req", "a_rsp", "b_req", "b_rsp")
-    )
+    outer_operand_read_cycles = outer["load"]
     outer_c_access_cycles = sum(
         outer[name]
         for name in (
@@ -350,7 +347,7 @@ def build_performance_report(
     )
     outer_control_cycles = sum(
         outer[name]
-        for name in ("start_tile", "next_tile", "done")
+        for name in ("start_tile", "load_drain", "next_tile", "done")
     )
     dma_setup_cycles = sum(
         dma[name]

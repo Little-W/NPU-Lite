@@ -232,6 +232,7 @@ module tb_npu_single_core;
     logic [63:0] perf_matrix_outer_cycles_q;
     logic [63:0] perf_dma_state_cycles_q [0:31];
     logic [63:0] perf_complex_state_cycles_q [0:31];
+    logic [63:0] perf_outer_mac_cycles_q;
     logic [63:0] perf_scalar_state_cycles_q [0:31];
     logic [63:0] perf_outer_state_cycles_q [0:15];
 `endif
@@ -333,6 +334,7 @@ module tb_npu_single_core;
             perf_complex_l1_wait_cycles_q <= 64'd0;
             perf_matrix_scalar_cycles_q <= 64'd0;
             perf_matrix_outer_cycles_q <= 64'd0;
+            perf_outer_mac_cycles_q <= 64'd0;
             for (int unsigned state_index = 0;
                  state_index < 32; state_index++) begin
                 perf_dma_state_cycles_q[state_index] <= 64'd0;
@@ -444,6 +446,12 @@ module tb_npu_single_core;
                 if (dut.u_matrix_engine.active_path_q == 3)
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
+                if (
+                    dut.u_matrix_engine.active_path_q == 3 &&
+                    dut.u_matrix_engine.u_outer_engine.mac_valid_q
+                )
+                    perf_outer_mac_cycles_q <=
+                        perf_outer_mac_cycles_q + 1'b1;
                 if (dut.u_matrix_engine.active_path_q == 3)
                     perf_outer_state_cycles_q[
                         dut.u_matrix_engine.u_outer_engine.state_q
@@ -1605,14 +1613,12 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[8]
         );
         $display(
-            "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",
+            "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d load=%0d load_drain=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",
             perf_outer_state_cycles_q[0],
             perf_outer_state_cycles_q[1],
             perf_outer_state_cycles_q[2],
             perf_outer_state_cycles_q[3],
-            perf_outer_state_cycles_q[4],
-            perf_outer_state_cycles_q[5],
-            perf_outer_state_cycles_q[6],
+            perf_outer_mac_cycles_q,
             perf_outer_state_cycles_q[7],
             perf_outer_state_cycles_q[8],
             perf_outer_state_cycles_q[9],

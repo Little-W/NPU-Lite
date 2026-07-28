@@ -30,25 +30,28 @@ module npu_matrix_outer_engine (
 
   /*
    * The engine computes one row and eight adjacent output columns at a
-   * time.  Each K step reads one signed INT8 A value and one 64-bit row
-   * from the KT16/NT8 tiled B tensor, then updates eight accumulators.
+   * time.  Operand requests alternate A, B, A, B.  A four-entry response
+   * tag queue lets requests continue while earlier reads return.  A B
+   * response enters a registered MAC stage, so memory traffic and the
+   * eight-lane multiply-accumulate operation proceed at the same time.
    */
   typedef enum logic [3:0] {
-    ST_IDLE,
-    ST_START_TILE,
-    ST_A_REQ,
-    ST_A_RSP,
-    ST_B_REQ,
-    ST_B_RSP,
-    ST_MAC,
-    ST_EPILOGUE,
-    ST_C_READ_REQ,
-    ST_C_READ_RSP,
-    ST_C_WRITE_REQ,
-    ST_C_WRITE_RSP,
-    ST_NEXT_TILE,
-    ST_DONE
+    ST_IDLE        = 4'd0,
+    ST_START_TILE  = 4'd1,
+    ST_LOAD        = 4'd2,
+    ST_LOAD_DRAIN  = 4'd3,
+    ST_EPILOGUE    = 4'd7,
+    ST_C_READ_REQ  = 4'd8,
+    ST_C_READ_RSP  = 4'd9,
+    ST_C_WRITE_REQ = 4'd10,
+    ST_C_WRITE_RSP = 4'd11,
+    ST_NEXT_TILE   = 4'd12,
+    ST_DONE        = 4'd13
   } state_t;
+
+  localparam int unsigned RESPONSE_TAGS = 4;
+  localparam int unsigned RESPONSE_TAG_W = $clog2(RESPONSE_TAGS);
+  localparam logic [RESPONSE_TAG_W:0] RESPONSE_TAG_LIMIT = 3'd4;
 
   state_t state_q;
   logic [7:0] opcode_q;
@@ -62,7 +65,8 @@ module npu_matrix_outer_engine (
 
   logic [31:0] row_q;
   logic [31:0] n_tile_q;
-  logic [31:0] k_q;
+  logic [31:0] issue_k_q;
+  logic issue_b_q;
   logic [3:0] valid_lanes_q;
   logic [2:0] epilogue_lane_q;
   logic [2:0] c_beat_q;
@@ -70,15 +74,26 @@ module npu_matrix_outer_engine (
   logic [63:0] b_base_q;
   logic [63:0] a_row_base_q;
   logic [63:0] c_row_base_q;
-  logic [63:0] a_k_addr_q;
+  logic [63:0] issue_a_addr_q;
   logic [63:0] b_n_tile_base_q;
-  logic [63:0] b_k_block_base_q;
+  logic [63:0] issue_b_block_base_q;
 
-  logic signed [7:0] a_value_q;
-  logic [63:0] b_row_q;
+  logic signed [7:0] a_response_value_q;
+  logic mac_valid_q;
+  logic mac_last_q;
+  logic signed [7:0] mac_a_q;
+  logic [63:0] mac_b_q;
   logic signed [63:0] accum_q [0:7];
   logic [63:0] output_data_q;
   logic [63:0] c_write_data_q;
+
+  logic [RESPONSE_TAG_W-1:0] response_head_q;
+  logic [RESPONSE_TAG_W-1:0] response_tail_q;
+  logic [RESPONSE_TAG_W:0] response_count_q;
+  logic response_tag_is_b_q [0:RESPONSE_TAGS-1];
+  logic response_tag_last_q [0:RESPONSE_TAGS-1];
+  logic [2:0] response_tag_a_lane_q [0:RESPONSE_TAGS-1];
+  logic [47:0] response_tag_addr_q [0:RESPONSE_TAGS-1];
 
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
@@ -95,10 +110,49 @@ module npu_matrix_outer_engine (
     desc_i[63:0]
   };
 
-  wire [63:0] a_read_addr =
-    {a_k_addr_q[63:3], 3'b000};
-  wire [63:0] b_row_addr =
-    b_k_block_base_q + {57'd0, k_q[3:0], 3'b000};
+  wire [63:0] load_a_read_addr =
+    {issue_a_addr_q[63:3], 3'b000};
+  wire [63:0] load_b_read_addr =
+    issue_b_block_base_q +
+    {57'd0, issue_k_q[3:0], 3'b000};
+  wire [63:0] load_read_addr =
+    issue_b_q ? load_b_read_addr : load_a_read_addr;
+  wire [47:0] load_fault_addr =
+    issue_b_q
+      ? load_b_read_addr[47:0]
+      : issue_a_addr_q[47:0];
+  wire load_has_request = issue_k_q < matrix_k_q;
+  wire load_addr_valid = load_read_addr[63:20] == 0;
+  wire response_head_is_b =
+    response_tag_is_b_q[response_head_q];
+  wire response_head_last =
+    response_tag_last_q[response_head_q];
+  wire [2:0] response_head_a_lane =
+    response_tag_a_lane_q[response_head_q];
+  wire [47:0] response_head_addr =
+    response_tag_addr_q[response_head_q];
+  wire response_available = response_count_q != 0;
+  wire response_is_error =
+    l1_rsp_valid_i && l1_rsp_status_i != 0;
+  wire load_rsp_can_accept =
+    response_available &&
+    (
+      !response_head_is_b ||
+      !mac_valid_q ||
+      response_is_error
+    );
+  wire load_response_pop =
+    l1_rsp_valid_i &&
+    (
+      (state_q == ST_LOAD && load_rsp_can_accept) ||
+      (state_q == ST_LOAD_DRAIN && response_available)
+    );
+  wire response_has_space =
+    response_count_q < RESPONSE_TAG_LIMIT ||
+    load_response_pop;
+  wire load_request_push =
+    state_q == ST_LOAD &&
+    l1_req_valid_o && l1_req_ready_i;
   wire [63:0] c_tile_addr =
     c_row_base_q +
     (opcode_q == NPU_MATRIX_GEMM
@@ -236,21 +290,18 @@ module npu_matrix_outer_engine (
     l1_rsp_ready_o = 1'b0;
 
     case (state_q)
-      ST_A_REQ: begin
-        l1_req_valid_o = a_read_addr[63:20] == 0;
-        l1_req_addr_o = a_read_addr[19:0];
+      ST_LOAD: begin
+        l1_req_valid_o =
+          load_has_request &&
+          load_addr_valid &&
+          response_has_space &&
+          !response_is_error;
+        l1_req_addr_o = load_read_addr[19:0];
+        l1_rsp_ready_o = load_rsp_can_accept;
       end
 
-      ST_A_RSP:
-        l1_rsp_ready_o = 1'b1;
-
-      ST_B_REQ: begin
-        l1_req_valid_o = b_row_addr[63:20] == 0;
-        l1_req_addr_o = b_row_addr[19:0];
-      end
-
-      ST_B_RSP:
-        l1_rsp_ready_o = 1'b1;
+      ST_LOAD_DRAIN:
+        l1_rsp_ready_o = response_available;
 
       ST_C_READ_REQ: begin
         l1_req_valid_o = c_beat_addr[63:20] == 0;
@@ -299,26 +350,70 @@ module npu_matrix_outer_engine (
       requant_shift_q <= 8'd0;
       row_q <= 32'd0;
       n_tile_q <= 32'd0;
-      k_q <= 32'd0;
+      issue_k_q <= 32'd0;
+      issue_b_q <= 1'b0;
       valid_lanes_q <= 4'd0;
       epilogue_lane_q <= 3'd0;
       c_beat_q <= 3'd0;
       b_base_q <= 64'd0;
       a_row_base_q <= 64'd0;
       c_row_base_q <= 64'd0;
-      a_k_addr_q <= 64'd0;
+      issue_a_addr_q <= 64'd0;
       b_n_tile_base_q <= 64'd0;
-      b_k_block_base_q <= 64'd0;
-      a_value_q <= 8'sd0;
-      b_row_q <= 64'd0;
+      issue_b_block_base_q <= 64'd0;
+      a_response_value_q <= 8'sd0;
+      mac_valid_q <= 1'b0;
+      mac_last_q <= 1'b0;
+      mac_a_q <= 8'sd0;
+      mac_b_q <= 64'd0;
       output_data_q <= 64'd0;
       c_write_data_q <= 64'd0;
+      response_head_q <= '0;
+      response_tail_q <= '0;
+      response_count_q <= '0;
+      for (lane = 0; lane < RESPONSE_TAGS; lane = lane + 1) begin
+        response_tag_is_b_q[lane] <= 1'b0;
+        response_tag_last_q[lane] <= 1'b0;
+        response_tag_a_lane_q[lane] <= 3'd0;
+        response_tag_addr_q[lane] <= 48'd0;
+      end
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
       for (lane = 0; lane < 8; lane = lane + 1)
         accum_q[lane] <= 64'sd0;
     end else begin
+      case ({load_request_push, load_response_pop})
+        2'b10: begin
+          response_tag_is_b_q[response_tail_q] <= issue_b_q;
+          response_tag_last_q[response_tail_q] <=
+            issue_b_q && issue_k_q + 1 >= matrix_k_q;
+          response_tag_a_lane_q[response_tail_q] <=
+            issue_a_addr_q[2:0];
+          response_tag_addr_q[response_tail_q] <= load_fault_addr;
+          response_tail_q <= response_tail_q + 1'b1;
+          response_count_q <= response_count_q + 1'b1;
+        end
+
+        2'b01: begin
+          response_head_q <= response_head_q + 1'b1;
+          response_count_q <= response_count_q - 1'b1;
+        end
+
+        2'b11: begin
+          response_tag_is_b_q[response_tail_q] <= issue_b_q;
+          response_tag_last_q[response_tail_q] <=
+            issue_b_q && issue_k_q + 1 >= matrix_k_q;
+          response_tag_a_lane_q[response_tail_q] <=
+            issue_a_addr_q[2:0];
+          response_tag_addr_q[response_tail_q] <= load_fault_addr;
+          response_head_q <= response_head_q + 1'b1;
+          response_tail_q <= response_tail_q + 1'b1;
+        end
+
+        default: begin end
+      endcase
+
       case (state_q)
         ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
@@ -345,84 +440,95 @@ module npu_matrix_outer_engine (
         end
 
         ST_START_TILE: begin
-          k_q <= 32'd0;
+          issue_k_q <= 32'd0;
+          issue_b_q <= 1'b0;
           valid_lanes_q <= next_valid_lanes;
           epilogue_lane_q <= 3'd0;
           c_beat_q <= 3'd0;
-          a_k_addr_q <= a_row_base_q;
-          b_k_block_base_q <= b_n_tile_base_q;
+          issue_a_addr_q <= a_row_base_q;
+          issue_b_block_base_q <= b_n_tile_base_q;
+          a_response_value_q <= 8'sd0;
+          mac_valid_q <= 1'b0;
+          mac_last_q <= 1'b0;
+          response_head_q <= '0;
+          response_tail_q <= '0;
+          response_count_q <= '0;
           output_data_q <= 64'd0;
           for (lane = 0; lane < 8; lane = lane + 1)
             accum_q[lane] <= 64'sd0;
-          state_q <= ST_A_REQ;
+          state_q <= ST_LOAD;
         end
 
-        ST_A_REQ:
-          if (a_k_addr_q[63:20] != 0)
-            fail_task(NPU_STATUS_ADDR_FAULT, a_k_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_A_RSP;
-
-        ST_A_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(
-                memory_status_to_task(l1_rsp_status_i),
-                a_k_addr_q[47:0]
-              );
-            else begin
-              a_value_q <=
-                $signed(
-                  l1_rsp_rdata_i[
-                    a_k_addr_q[2:0] * 8 +: 8
-                  ]
-                );
-              state_q <= ST_B_REQ;
-            end
-          end
-
-        ST_B_REQ:
-          if (b_row_addr[63:20] != 0)
-            fail_task(NPU_STATUS_ADDR_FAULT, b_row_addr[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_B_RSP;
-
-        ST_B_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(
-                memory_status_to_task(l1_rsp_status_i),
-                b_row_addr[47:0]
-              );
-            else begin
-              b_row_q <= l1_rsp_rdata_i;
-              state_q <= ST_MAC;
-            end
-          end
-
-        ST_MAC: begin
-          for (lane = 0; lane < 8; lane = lane + 1)
-            accum_q[lane] <=
-              accum_q[lane] +
-              ($signed(a_value_q) *
-               $signed(b_row_q[lane * 8 +: 8]));
-          if (k_q + 1 >= matrix_k_q) begin
-            if (opcode_q == NPU_MATRIX_GEMM) begin
-              epilogue_lane_q <= 3'd0;
-              state_q <= ST_EPILOGUE;
-            end else begin
-              c_beat_q <= 3'd0;
-              state_q <= ST_C_READ_REQ;
-            end
+        ST_LOAD: begin
+          if (load_has_request && !load_addr_valid) begin
+            status_q <= NPU_STATUS_ADDR_FAULT;
+            fault_addr_q <= load_fault_addr;
+            mac_valid_q <= 1'b0;
+            state_q <= ST_LOAD_DRAIN;
           end else begin
-            k_q <= k_q + 1'b1;
-            a_k_addr_q <= a_k_addr_q + 1'b1;
-            if (k_q[3:0] == 4'hf)
-              b_k_block_base_q <=
-                b_k_block_base_q +
-                ({32'd0, b_n_tiles_q} << 7);
-            state_q <= ST_A_REQ;
+            if (load_request_push) begin
+              if (!issue_b_q) begin
+                issue_b_q <= 1'b1;
+              end else begin
+                issue_b_q <= 1'b0;
+                issue_k_q <= issue_k_q + 1'b1;
+                issue_a_addr_q <= issue_a_addr_q + 1'b1;
+                if (issue_k_q[3:0] == 4'hf)
+                  issue_b_block_base_q <=
+                    issue_b_block_base_q +
+                    ({32'd0, b_n_tiles_q} << 7);
+              end
+            end
+
+            if (mac_valid_q) begin
+              for (lane = 0; lane < 8; lane = lane + 1)
+                accum_q[lane] <=
+                  accum_q[lane] +
+                  ($signed(mac_a_q) *
+                   $signed(mac_b_q[lane * 8 +: 8]));
+              mac_valid_q <= 1'b0;
+              if (mac_last_q) begin
+                if (opcode_q == NPU_MATRIX_GEMM) begin
+                  epilogue_lane_q <= 3'd0;
+                  state_q <= ST_EPILOGUE;
+                end else begin
+                  c_beat_q <= 3'd0;
+                  state_q <= ST_C_READ_REQ;
+                end
+              end
+            end
+
+            if (load_response_pop) begin
+              if (l1_rsp_status_i != 0) begin
+                status_q <=
+                  memory_status_to_task(l1_rsp_status_i);
+                fault_addr_q <= response_head_addr;
+                mac_valid_q <= 1'b0;
+                state_q <= ST_LOAD_DRAIN;
+              end else if (response_head_is_b) begin
+                mac_a_q <= a_response_value_q;
+                mac_b_q <= l1_rsp_rdata_i;
+                mac_last_q <= response_head_last;
+                mac_valid_q <= 1'b1;
+              end else begin
+                a_response_value_q <=
+                  $signed(
+                    l1_rsp_rdata_i[
+                      response_head_a_lane * 8 +: 8
+                    ]
+                  );
+              end
+            end
           end
+        end
+
+        ST_LOAD_DRAIN: begin
+          mac_valid_q <= 1'b0;
+          if (
+            response_count_q == 0 ||
+            (response_count_q == 1 && load_response_pop)
+          )
+            state_q <= ST_DONE;
         end
 
         ST_EPILOGUE: begin

@@ -47,6 +47,12 @@ matrix-outer:
 		$(PKG) npu_matrix_outer_engine.sv $(MEM) \
 		tb/tb_npu_matrix_outer_engine.sv
 	vvp $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_engine.vvp
+	iverilog -g2012 -s tb_npu_matrix_outer_pipeline \
+		-o $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_pipeline.vvp \
+		$(PKG) npu_matrix_outer_engine.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_matrix_outer_pipeline.sv
+	vvp $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_pipeline.vvp
 
 vector:
 	mkdir -p $(OBJ_ROOT)
