@@ -8,6 +8,27 @@ module npu_matrix_scalar_engine (
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
 
+  output logic          pe_req_valid_o,
+  input  logic          pe_req_ready_i,
+  output logic [10:0]   pe_req_local_tag_o,
+  output logic          pe_req_elementwise_o,
+  output logic [1:0]    pe_req_dtype_a_o,
+  output logic [1:0]    pe_req_dtype_b_o,
+  output logic [3:0]    pe_req_group_enable_o,
+  output logic [255:0]  pe_req_operand_a_o,
+  output logic [255:0]  pe_req_operand_b_o,
+  input  logic          pe_rsp_valid_i,
+  input  logic [10:0]   pe_rsp_local_tag_i,
+  input  logic          pe_rsp_elementwise_i,
+  input  logic [1:0]    pe_rsp_dtype_a_i,
+  input  logic [1:0]    pe_rsp_dtype_b_i,
+  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic          pe_rsp_pair_valid_i,
+  input  logic          pe_rsp_error_i,
+  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [4:0]    pe_rsp_element_count_i,
+  input  logic [511:0]  pe_rsp_elements_i,
+
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -31,6 +52,7 @@ module npu_matrix_scalar_engine (
   localparam logic [31:0] MATRIX_MT = 32'd8;
   localparam logic [31:0] MATRIX_KT = 32'd16;
   localparam logic [31:0] MATRIX_NT = 32'd8;
+  localparam logic [10:0] SCALAR_PE_TAG = 11'h001;
 
   typedef enum logic [4:0] {
     ST_IDLE,
@@ -117,7 +139,6 @@ module npu_matrix_scalar_engine (
   logic a_high_nibble_q;
   logic b_high_nibble_q;
   logic c_high_nibble_q;
-  logic signed [31:0] mac_product_q;
   logic mac_last_q;
   logic mac_use_src2_q;
   logic mac_bias_enable_q;
@@ -169,6 +190,10 @@ module npu_matrix_scalar_engine (
   wire unused_numeric_cfg = ^numeric_cfg[16:12];
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
+  wire unused_pe_rsp_payload = ^{
+    pe_rsp_dot_contributions_i,
+    pe_rsp_elements_i[511:32]
+  };
   wire unused_desc_fields = ^{
     desc_q[2047:1424],
     desc_q[1215:1200],
@@ -328,9 +353,6 @@ module npu_matrix_scalar_engine (
     src2_addr_q[63:48],
     bias_addr_q[63:48]
   };
-  wire signed [31:0] mac_product =
-    a_value_q * b_value_q;
-
   wire a_high_nibble = a_dtype == NPU_DTYPE_INT4 &&
     (transpose_a ? row_q[0] : k_q[0]);
   wire b_high_nibble = b_dtype == NPU_DTYPE_INT4 &&
@@ -345,6 +367,25 @@ module npu_matrix_scalar_engine (
   );
     return (dtype == NPU_DTYPE_INT32 && byte_lane > 3'd4) ||
            (dtype == NPU_DTYPE_INT16 && byte_lane > 3'd6);
+  endfunction
+
+  function automatic logic [4:0] pe_element_count(
+    input logic [1:0] dtype_a,
+    input logic [1:0] dtype_b
+  );
+    case ({dtype_a, dtype_b})
+      {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
+        return 5'd1;
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
+        return 5'd4;
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        return 5'd16;
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
+        return 5'd8;
+      default:
+        return 5'd0;
+    endcase
   endfunction
 
   task automatic fail_task(
@@ -364,6 +405,17 @@ module npu_matrix_scalar_engine (
     done_status_o = status_q;
     done_fault_addr_o = fault_addr_q;
     done_progress_o = progress_q;
+
+    pe_req_valid_o = state_q == ST_MAC_MUL;
+    pe_req_local_tag_o = SCALAR_PE_TAG;
+    pe_req_elementwise_o = 1'b1;
+    pe_req_dtype_a_o = a_dtype;
+    pe_req_dtype_b_o = b_dtype;
+    pe_req_group_enable_o = 4'b0001;
+    pe_req_operand_a_o = 256'd0;
+    pe_req_operand_b_o = 256'd0;
+    pe_req_operand_a_o[15:0] = a_value_q;
+    pe_req_operand_b_o[15:0] = b_value_q;
 
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
@@ -769,30 +821,49 @@ module npu_matrix_scalar_engine (
             end
           end
 
-        ST_MAC_MUL: begin
-          mac_product_q <= mac_product;
-          mac_last_q <= k_q + 1 >= matrix_k;
-          mac_use_src2_q <= accum_from_src2 || residual_enable;
-          mac_bias_enable_q <= bias_enable;
-          mac_requant_enable_q <= requant_enable;
-          state_q <= ST_MAC_ACC;
-        end
+        ST_MAC_MUL:
+          if (pe_req_ready_i) begin
+            mac_last_q <= k_q + 1 >= matrix_k;
+            mac_use_src2_q <= accum_from_src2 || residual_enable;
+            mac_bias_enable_q <= bias_enable;
+            mac_requant_enable_q <= requant_enable;
+            state_q <= ST_MAC_ACC;
+          end
 
         ST_MAC_ACC: begin
-          accum_q <= accum_q +
-            {{32{mac_product_q[31]}}, mac_product_q};
-          if (!mac_last_q) begin
-            k_q <= k_q + 1;
-            operand_addr_phase_q <= 2'd0;
-            state_q <= ST_ADDR_PREP;
-          end else if (mac_use_src2_q)
-            state_q <= ST_SRC2_REQ;
-          else if (mac_bias_enable_q)
-            state_q <= ST_BIAS_REQ;
-          else if (mac_requant_enable_q)
-            state_q <= ST_REQUANT_REQ;
-          else
-            state_q <= ST_EPILOGUE;
+          if (pe_rsp_valid_i) begin
+            if (
+              pe_rsp_local_tag_i != SCALAR_PE_TAG ||
+              !pe_rsp_elementwise_i ||
+              pe_rsp_dtype_a_i != a_dtype ||
+              pe_rsp_dtype_b_i != b_dtype ||
+              pe_rsp_group_enable_i != 4'b0001 ||
+              !pe_rsp_pair_valid_i ||
+              pe_rsp_error_i ||
+              pe_rsp_element_count_i !=
+                pe_element_count(a_dtype, b_dtype)
+            )
+              fail_task(
+                NPU_STATUS_NUMERIC_EXCEPTION, 48'd0
+              );
+            else begin
+              accum_q <= accum_q +
+                {{32{pe_rsp_elements_i[31]}},
+                 pe_rsp_elements_i[31:0]};
+              if (!mac_last_q) begin
+                k_q <= k_q + 1;
+                operand_addr_phase_q <= 2'd0;
+                state_q <= ST_ADDR_PREP;
+              end else if (mac_use_src2_q)
+                state_q <= ST_SRC2_REQ;
+              else if (mac_bias_enable_q)
+                state_q <= ST_BIAS_REQ;
+              else if (mac_requant_enable_q)
+                state_q <= ST_REQUANT_REQ;
+              else
+                state_q <= ST_EPILOGUE;
+            end
+          end
         end
 
         ST_SRC2_REQ:
@@ -875,6 +946,11 @@ module npu_matrix_scalar_engine (
 
         ST_EP_MUL: begin
           if (!requant_mul_phase_q) begin
+            /*
+             * This multiplication applies the output integer scale after
+             * the model dot product.  Model A/B products are issued only
+             * through the shared PE client above.
+             */
             requant_high_product_q <=
               $signed(epilogue_input_q[63:32]) *
               $signed({1'b0, requant_entry_q[31:0]});

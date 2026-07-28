@@ -9,6 +9,27 @@ module npu_matrix_multi_dtype_outer_engine (
   input  logic [2047:0] desc_i,
   output logic          task_supported_o,
 
+  output logic          pe_req_valid_o,
+  input  logic          pe_req_ready_i,
+  output logic [10:0]   pe_req_local_tag_o,
+  output logic          pe_req_elementwise_o,
+  output logic [1:0]    pe_req_dtype_a_o,
+  output logic [1:0]    pe_req_dtype_b_o,
+  output logic [3:0]    pe_req_group_enable_o,
+  output logic [255:0]  pe_req_operand_a_o,
+  output logic [255:0]  pe_req_operand_b_o,
+  input  logic          pe_rsp_valid_i,
+  input  logic [10:0]   pe_rsp_local_tag_i,
+  input  logic          pe_rsp_elementwise_i,
+  input  logic [1:0]    pe_rsp_dtype_a_i,
+  input  logic [1:0]    pe_rsp_dtype_b_i,
+  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic          pe_rsp_pair_valid_i,
+  input  logic          pe_rsp_error_i,
+  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [4:0]    pe_rsp_element_count_i,
+  input  logic [511:0]  pe_rsp_elements_i,
+
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -28,6 +49,8 @@ module npu_matrix_multi_dtype_outer_engine (
 );
 
   import npu_engine_pkg::*;
+
+  localparam logic [10:0] OUTER_PE_TAG = 11'h400;
 
   /*
    * Four arithmetic groups share the same sixteen 4x4 multipliers per group.
@@ -111,15 +134,9 @@ module npu_matrix_multi_dtype_outer_engine (
   logic signed [63:0] output_accum_q [0:3][0:15];
   logic [63:0] segment_accum_q [0:3];
 
-  logic core_req_valid;
   logic [63:0] core_operand_a [0:3];
   logic [63:0] core_operand_b [0:3];
-  logic core_rsp_valid [0:3];
-  logic [1:0] core_rsp_dtype [0:3];
-  logic [4:0] core_rsp_product_count [0:3];
-  logic [2:0] core_rsp_lane_count [0:3];
-  logic [63:0] core_contribution [0:3];
-  logic [31:0] core_packed_result [0:3];
+  logic [63:0] core_contribution_q [0:3];
   logic [63:0] segment_sum [0:3];
 
   logic [63:0] c_write_data_q;
@@ -615,34 +632,30 @@ module npu_matrix_multi_dtype_outer_engine (
     end
   end
 
-  assign core_req_valid = state_q == ST_CORE_ISSUE;
+  always_comb begin : drive_pe_request
+    pe_req_valid_o = state_q == ST_CORE_ISSUE;
+    pe_req_local_tag_o = OUTER_PE_TAG;
+    pe_req_elementwise_o = 1'b0;
+    pe_req_dtype_a_o = dtype_q;
+    pe_req_dtype_b_o = dtype_q;
+    pe_req_group_enable_o = 4'b1111;
+    pe_req_operand_a_o = 256'd0;
+    pe_req_operand_b_o = 256'd0;
+    for (integer pe_group = 0; pe_group < 4; pe_group++) begin
+      pe_req_operand_a_o[pe_group * 64 +: 64] =
+        core_operand_a[pe_group];
+      pe_req_operand_b_o[pe_group * 64 +: 64] =
+        core_operand_b[pe_group];
+    end
+  end
 
   genvar group_index;
   generate
     for (group_index = 0; group_index < 4; group_index++) begin
-      npu_matrix_multi_precision_group u_arithmetic_group (
-        .clk_i(clk_i),
-        .reset_n(reset_n),
-        .req_valid_i(core_req_valid),
-        .dtype_i(dtype_q),
-        .operand_a_i(core_operand_a[group_index]),
-        .operand_b_i(core_operand_b[group_index]),
-        .rsp_valid_o(core_rsp_valid[group_index]),
-        .rsp_dtype_o(core_rsp_dtype[group_index]),
-        .rsp_logical_product_count_o(
-          core_rsp_product_count[group_index]
-        ),
-        .rsp_result_lane_count_o(
-          core_rsp_lane_count[group_index]
-        ),
-        .rsp_contribution_o(core_contribution[group_index]),
-        .rsp_result_o(core_packed_result[group_index])
-      );
-
       npu_matrix_segmented_adder64 u_segment_accumulator (
         .dtype_i(dtype_q),
         .a_i(segment_accum_q[group_index]),
-        .b_i(core_contribution[group_index]),
+        .b_i(core_contribution_q[group_index]),
         .sum_o(segment_sum[group_index])
       );
     end
@@ -778,6 +791,7 @@ module npu_matrix_multi_dtype_outer_engine (
           output_accum_q[row_index][col_index] <= 64'sd0;
         end
         segment_accum_q[row_index] <= 64'd0;
+        core_contribution_q[row_index] <= 64'd0;
       end
     end else begin
       if (
@@ -993,20 +1007,43 @@ module npu_matrix_multi_dtype_outer_engine (
           end
 
         ST_CORE_ISSUE: begin
-          compute_cycle_count <= compute_cycle_count + 1'b1;
-          base_multiplier_slot_count <=
-            base_multiplier_slot_count + 64'd64;
-          useful_product_count <=
-            useful_product_count +
-            ({61'd0, valid_rows_q} *
-             {59'd0, valid_cols_q} *
-             {61'd0, valid_k_q});
-          state_q <= ST_CORE_WAIT;
+          if (pe_req_ready_i) begin
+            compute_cycle_count <= compute_cycle_count + 1'b1;
+            base_multiplier_slot_count <=
+              base_multiplier_slot_count + 64'd64;
+            useful_product_count <=
+              useful_product_count +
+              ({61'd0, valid_rows_q} *
+               {59'd0, valid_cols_q} *
+               {61'd0, valid_k_q});
+            state_q <= ST_CORE_WAIT;
+          end
         end
 
-        ST_CORE_WAIT:
-          if (core_rsp_valid[0])
-            state_q <= ST_CORE_ACCUM;
+        ST_CORE_WAIT: begin
+          if (pe_rsp_valid_i) begin
+            if (
+              pe_rsp_local_tag_i != OUTER_PE_TAG ||
+              pe_rsp_elementwise_i ||
+              pe_rsp_dtype_a_i != dtype_q ||
+              pe_rsp_dtype_b_i != dtype_q ||
+              pe_rsp_group_enable_i != 4'b1111 ||
+              !pe_rsp_pair_valid_i ||
+              pe_rsp_error_i
+            )
+              fail_task(
+                NPU_STATUS_NUMERIC_EXCEPTION, 48'd0
+              );
+            else begin
+              for (group = 0; group < 4; group++)
+                core_contribution_q[group] <=
+                  pe_rsp_dot_contributions_i[
+                    group * 64 +: 64
+                  ];
+              state_q <= ST_CORE_ACCUM;
+            end
+          end
+        end
 
         ST_CORE_ACCUM: begin
           if (!last_k_step) begin
@@ -1246,24 +1283,9 @@ module npu_matrix_multi_dtype_outer_engine (
     loaded_a_value[63:16],
     loaded_b_value[63:16]
   };
-  wire unused_core_rsp = ^{
-    core_rsp_valid[1], core_rsp_valid[2], core_rsp_valid[3],
-    core_rsp_dtype[0],
-    core_rsp_dtype[1],
-    core_rsp_dtype[2],
-    core_rsp_dtype[3],
-    core_rsp_product_count[0],
-    core_rsp_product_count[1],
-    core_rsp_product_count[2],
-    core_rsp_product_count[3],
-    core_rsp_lane_count[0],
-    core_rsp_lane_count[1],
-    core_rsp_lane_count[2],
-    core_rsp_lane_count[3],
-    core_packed_result[0],
-    core_packed_result[1],
-    core_packed_result[2],
-    core_packed_result[3]
+  wire unused_pe_rsp_payload = ^{
+    pe_rsp_element_count_i,
+    pe_rsp_elements_i
   };
   wire unused_statistics = ^{
     compute_cycle_count,

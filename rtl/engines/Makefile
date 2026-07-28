@@ -17,11 +17,13 @@ DIP_SRCS := \
 	../dip/dip_gemm_core.sv
 MATRIX_SRCS := \
 	npu_matrix_scalar_engine.sv \
-	npu_matrix_base_mul4.sv \
 	npu_matrix_segmented_adder64.sv \
-	npu_matrix_multi_precision_group.sv \
 	npu_matrix_multi_dtype_outer_engine.sv \
 	npu_matrix_engine.sv
+SHARED_MAC_SRCS := \
+	npu_matrix_base_mul4.sv \
+	npu_shared_mac_group.sv \
+	npu_shared_mac_pe_array.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-multi-dtype-outer shared-mac vector vector-fast complex mv-infra \
@@ -44,7 +46,8 @@ matrix:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_engine \
 		--Mdir $(OBJ_ROOT)/matrix \
-		$(PKG) $(MATRIX_SRCS) $(MEM) tb/tb_npu_matrix_engine.sv
+		$(PKG) $(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
+		$(MEM) tb/tb_npu_matrix_engine.sv
 	$(OBJ_ROOT)/matrix/Vtb_npu_matrix_engine
 
 matrix-outer:
@@ -75,10 +78,10 @@ matrix-multi-dtype-outer:
 	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
 	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
 		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
-		$(PKG) npu_matrix_base_mul4.sv \
+		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
-		npu_matrix_multi_precision_group.sv \
 		npu_matrix_multi_dtype_outer_engine.sv \
+		$(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
 	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp
 
@@ -86,8 +89,7 @@ shared-mac:
 	mkdir -p $(OBJ_ROOT)/shared-mac
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_shared_mac_pe_array \
 		--Mdir $(OBJ_ROOT)/shared-mac \
-		$(PKG) npu_matrix_base_mul4.sv \
-		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		$(PKG) $(SHARED_MAC_SRCS) \
 		tb/tb_npu_shared_mac_pe_array.sv
 	$(OBJ_ROOT)/shared-mac/Vtb_npu_shared_mac_pe_array
 
@@ -180,14 +182,12 @@ lint: mv-infra-lint
 		npu_matrix_multi_precision_group.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_multi_dtype_outer_engine \
-		$(PKG) npu_matrix_base_mul4.sv \
+		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
-		npu_matrix_multi_precision_group.sv \
 		npu_matrix_multi_dtype_outer_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_shared_mac_pe_array \
-		$(PKG) npu_matrix_base_mul4.sv \
-		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv
+		$(PKG) $(SHARED_MAC_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
 		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \

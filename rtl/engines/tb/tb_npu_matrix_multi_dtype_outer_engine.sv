@@ -34,6 +34,28 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   logic monitor_c_reads;
   integer c_read_count;
   logic task_supported;
+  logic pe_req_valid;
+  logic pe_req_ready;
+  logic [10:0] pe_req_local_tag;
+  logic pe_req_elementwise;
+  logic [1:0] pe_req_dtype_a;
+  logic [1:0] pe_req_dtype_b;
+  logic [3:0] pe_req_group_enable;
+  logic [255:0] pe_req_operand_a;
+  logic [255:0] pe_req_operand_b;
+  logic pe_rsp_valid;
+  logic [10:0] pe_rsp_local_tag;
+  logic pe_rsp_elementwise;
+  logic [1:0] pe_rsp_dtype_a;
+  logic [1:0] pe_rsp_dtype_b;
+  logic [3:0] pe_rsp_group_enable;
+  logic pe_rsp_pair_valid;
+  logic pe_rsp_error;
+  logic [255:0] pe_rsp_dot_contributions;
+  logic [4:0] pe_rsp_element_count;
+  logic [511:0] pe_rsp_elements;
+  integer pe_request_count;
+  integer pe_response_count;
 
   npu_matrix_multi_dtype_outer_engine dut (
     .clk_i(clk),
@@ -44,6 +66,26 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     .command_id_i(command_id),
     .desc_i(desc),
     .task_supported_o(task_supported),
+    .pe_req_valid_o(pe_req_valid),
+    .pe_req_ready_i(pe_req_ready),
+    .pe_req_local_tag_o(pe_req_local_tag),
+    .pe_req_elementwise_o(pe_req_elementwise),
+    .pe_req_dtype_a_o(pe_req_dtype_a),
+    .pe_req_dtype_b_o(pe_req_dtype_b),
+    .pe_req_group_enable_o(pe_req_group_enable),
+    .pe_req_operand_a_o(pe_req_operand_a),
+    .pe_req_operand_b_o(pe_req_operand_b),
+    .pe_rsp_valid_i(pe_rsp_valid),
+    .pe_rsp_local_tag_i(pe_rsp_local_tag),
+    .pe_rsp_elementwise_i(pe_rsp_elementwise),
+    .pe_rsp_dtype_a_i(pe_rsp_dtype_a),
+    .pe_rsp_dtype_b_i(pe_rsp_dtype_b),
+    .pe_rsp_group_enable_i(pe_rsp_group_enable),
+    .pe_rsp_pair_valid_i(pe_rsp_pair_valid),
+    .pe_rsp_error_i(pe_rsp_error),
+    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions),
+    .pe_rsp_element_count_i(pe_rsp_element_count),
+    .pe_rsp_elements_i(pe_rsp_elements),
     .done_valid_o(done_valid),
     .done_ready_i(done_ready),
     .done_status_o(done_status),
@@ -59,6 +101,33 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
     .l1_rsp_status_i(l1_rsp_status)
+  );
+
+  npu_shared_mac_pe_array #(
+    .CLIENT_TAG_W(11)
+  ) pe_array (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(pe_req_valid),
+    .req_ready_o(pe_req_ready),
+    .req_client_tag_i(pe_req_local_tag),
+    .req_elementwise_i(pe_req_elementwise),
+    .req_dtype_a_i(pe_req_dtype_a),
+    .req_dtype_b_i(pe_req_dtype_b),
+    .req_group_enable_i(pe_req_group_enable),
+    .req_operand_a_i(pe_req_operand_a),
+    .req_operand_b_i(pe_req_operand_b),
+    .rsp_valid_o(pe_rsp_valid),
+    .rsp_client_tag_o(pe_rsp_local_tag),
+    .rsp_elementwise_o(pe_rsp_elementwise),
+    .rsp_dtype_a_o(pe_rsp_dtype_a),
+    .rsp_dtype_b_o(pe_rsp_dtype_b),
+    .rsp_group_enable_o(pe_rsp_group_enable),
+    .rsp_pair_valid_o(pe_rsp_pair_valid),
+    .rsp_error_o(pe_rsp_error),
+    .rsp_dot_contributions_o(pe_rsp_dot_contributions),
+    .rsp_element_count_o(pe_rsp_element_count),
+    .rsp_elements_o(pe_rsp_elements)
   );
 
   npu_single_beat_memory_model #(
@@ -88,6 +157,18 @@ module tb_npu_matrix_multi_dtype_outer_engine;
       l1_req_addr >= C_BASE
     )
       c_read_count++;
+
+  always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      pe_request_count <= 0;
+      pe_response_count <= 0;
+    end else begin
+      if (pe_req_valid && pe_req_ready)
+        pe_request_count <= pe_request_count + 1;
+      if (pe_rsp_valid)
+        pe_response_count <= pe_response_count + 1;
+    end
+  end
 
   task automatic put8(
     input integer byte_offset,
@@ -844,6 +925,13 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     run_psum_bypass_case(
       NPU_DTYPE_INT4, "INT4"
     );
+    if (pe_request_count == 0 ||
+        pe_response_count != pe_request_count)
+      $fatal(
+        1,
+        "outer PE traffic mismatch requests=%0d responses=%0d",
+        pe_request_count, pe_response_count
+      );
 
     $display("tb_npu_matrix_multi_dtype_outer_engine PASS");
     $finish;

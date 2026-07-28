@@ -8,6 +8,27 @@ module npu_matrix_engine (
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
 
+  output logic          pe_req_valid_o,
+  input  logic          pe_req_ready_i,
+  output logic [10:0]   pe_req_local_tag_o,
+  output logic          pe_req_elementwise_o,
+  output logic [1:0]    pe_req_dtype_a_o,
+  output logic [1:0]    pe_req_dtype_b_o,
+  output logic [3:0]    pe_req_group_enable_o,
+  output logic [255:0]  pe_req_operand_a_o,
+  output logic [255:0]  pe_req_operand_b_o,
+  input  logic          pe_rsp_valid_i,
+  input  logic [10:0]   pe_rsp_local_tag_i,
+  input  logic          pe_rsp_elementwise_i,
+  input  logic [1:0]    pe_rsp_dtype_a_i,
+  input  logic [1:0]    pe_rsp_dtype_b_i,
+  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic          pe_rsp_pair_valid_i,
+  input  logic          pe_rsp_error_i,
+  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [4:0]    pe_rsp_element_count_i,
+  input  logic [511:0]  pe_rsp_elements_i,
+
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -55,6 +76,14 @@ module npu_matrix_engine (
   logic [63:0] scalar_l1_req_wdata;
   logic [7:0] scalar_l1_req_wstrb;
   logic scalar_l1_rsp_ready;
+  logic scalar_pe_req_valid;
+  logic [10:0] scalar_pe_req_local_tag;
+  logic scalar_pe_req_elementwise;
+  logic [1:0] scalar_pe_req_dtype_a;
+  logic [1:0] scalar_pe_req_dtype_b;
+  logic [3:0] scalar_pe_req_group_enable;
+  logic [255:0] scalar_pe_req_operand_a;
+  logic [255:0] scalar_pe_req_operand_b;
 
   logic multi_dtype_outer_task_valid;
   logic multi_dtype_outer_task_ready;
@@ -69,6 +98,14 @@ module npu_matrix_engine (
   logic [7:0] multi_dtype_outer_l1_req_wstrb;
   logic multi_dtype_outer_l1_rsp_ready;
   logic multi_dtype_outer_task_supported;
+  logic multi_dtype_outer_pe_req_valid;
+  logic [10:0] multi_dtype_outer_pe_req_local_tag;
+  logic multi_dtype_outer_pe_req_elementwise;
+  logic [1:0] multi_dtype_outer_pe_req_dtype_a;
+  logic [1:0] multi_dtype_outer_pe_req_dtype_b;
+  logic [3:0] multi_dtype_outer_pe_req_group_enable;
+  logic [255:0] multi_dtype_outer_pe_req_operand_a;
+  logic [255:0] multi_dtype_outer_pe_req_operand_b;
 
   wire choose_outer =
     multi_dtype_outer_task_supported;
@@ -88,6 +125,30 @@ module npu_matrix_engine (
     .opcode_i(task_opcode_q),
     .command_id_i(task_command_id_q),
     .desc_i(task_desc_q),
+    .pe_req_valid_o(scalar_pe_req_valid),
+    .pe_req_ready_i(
+      pe_req_ready_i && active_path_q == PATH_SCALAR
+    ),
+    .pe_req_local_tag_o(scalar_pe_req_local_tag),
+    .pe_req_elementwise_o(scalar_pe_req_elementwise),
+    .pe_req_dtype_a_o(scalar_pe_req_dtype_a),
+    .pe_req_dtype_b_o(scalar_pe_req_dtype_b),
+    .pe_req_group_enable_o(scalar_pe_req_group_enable),
+    .pe_req_operand_a_o(scalar_pe_req_operand_a),
+    .pe_req_operand_b_o(scalar_pe_req_operand_b),
+    .pe_rsp_valid_i(
+      pe_rsp_valid_i && active_path_q == PATH_SCALAR
+    ),
+    .pe_rsp_local_tag_i(pe_rsp_local_tag_i),
+    .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
+    .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
+    .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
+    .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
+    .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
+    .pe_rsp_error_i(pe_rsp_error_i),
+    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions_i),
+    .pe_rsp_element_count_i(pe_rsp_element_count_i),
+    .pe_rsp_elements_i(pe_rsp_elements_i),
     .done_valid_o(scalar_done_valid),
     .done_ready_i(done_ready_i && active_path_q == PATH_SCALAR),
     .done_status_o(scalar_done_status),
@@ -118,6 +179,34 @@ module npu_matrix_engine (
     .command_id_i(task_command_id_q),
     .desc_i(task_desc_q),
     .task_supported_o(multi_dtype_outer_task_supported),
+    .pe_req_valid_o(multi_dtype_outer_pe_req_valid),
+    .pe_req_ready_i(
+      pe_req_ready_i && active_path_q == PATH_OUTER
+    ),
+    .pe_req_local_tag_o(multi_dtype_outer_pe_req_local_tag),
+    .pe_req_elementwise_o(
+      multi_dtype_outer_pe_req_elementwise
+    ),
+    .pe_req_dtype_a_o(multi_dtype_outer_pe_req_dtype_a),
+    .pe_req_dtype_b_o(multi_dtype_outer_pe_req_dtype_b),
+    .pe_req_group_enable_o(
+      multi_dtype_outer_pe_req_group_enable
+    ),
+    .pe_req_operand_a_o(multi_dtype_outer_pe_req_operand_a),
+    .pe_req_operand_b_o(multi_dtype_outer_pe_req_operand_b),
+    .pe_rsp_valid_i(
+      pe_rsp_valid_i && active_path_q == PATH_OUTER
+    ),
+    .pe_rsp_local_tag_i(pe_rsp_local_tag_i),
+    .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
+    .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
+    .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
+    .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
+    .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
+    .pe_rsp_error_i(pe_rsp_error_i),
+    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions_i),
+    .pe_rsp_element_count_i(pe_rsp_element_count_i),
+    .pe_rsp_elements_i(pe_rsp_elements_i),
     .done_valid_o(multi_dtype_outer_done_valid),
     .done_ready_i(
       done_ready_i && active_path_q == PATH_OUTER
@@ -152,6 +241,14 @@ module npu_matrix_engine (
     l1_req_wdata_o = 64'd0;
     l1_req_wstrb_o = 8'd0;
     l1_rsp_ready_o = 1'b0;
+    pe_req_valid_o = 1'b0;
+    pe_req_local_tag_o = 11'd0;
+    pe_req_elementwise_o = 1'b0;
+    pe_req_dtype_a_o = NPU_DTYPE_INT16;
+    pe_req_dtype_b_o = NPU_DTYPE_INT16;
+    pe_req_group_enable_o = 4'd0;
+    pe_req_operand_a_o = 256'd0;
+    pe_req_operand_b_o = 256'd0;
 
     case (active_path_q)
       PATH_SCALAR: begin
@@ -165,6 +262,14 @@ module npu_matrix_engine (
         l1_req_wdata_o = scalar_l1_req_wdata;
         l1_req_wstrb_o = scalar_l1_req_wstrb;
         l1_rsp_ready_o = scalar_l1_rsp_ready;
+        pe_req_valid_o = scalar_pe_req_valid;
+        pe_req_local_tag_o = scalar_pe_req_local_tag;
+        pe_req_elementwise_o = scalar_pe_req_elementwise;
+        pe_req_dtype_a_o = scalar_pe_req_dtype_a;
+        pe_req_dtype_b_o = scalar_pe_req_dtype_b;
+        pe_req_group_enable_o = scalar_pe_req_group_enable;
+        pe_req_operand_a_o = scalar_pe_req_operand_a;
+        pe_req_operand_b_o = scalar_pe_req_operand_b;
       end
 
       PATH_OUTER: begin
@@ -178,6 +283,19 @@ module npu_matrix_engine (
         l1_req_wdata_o = multi_dtype_outer_l1_req_wdata;
         l1_req_wstrb_o = multi_dtype_outer_l1_req_wstrb;
         l1_rsp_ready_o = multi_dtype_outer_l1_rsp_ready;
+        pe_req_valid_o = multi_dtype_outer_pe_req_valid;
+        pe_req_local_tag_o =
+          multi_dtype_outer_pe_req_local_tag;
+        pe_req_elementwise_o =
+          multi_dtype_outer_pe_req_elementwise;
+        pe_req_dtype_a_o = multi_dtype_outer_pe_req_dtype_a;
+        pe_req_dtype_b_o = multi_dtype_outer_pe_req_dtype_b;
+        pe_req_group_enable_o =
+          multi_dtype_outer_pe_req_group_enable;
+        pe_req_operand_a_o =
+          multi_dtype_outer_pe_req_operand_a;
+        pe_req_operand_b_o =
+          multi_dtype_outer_pe_req_operand_b;
       end
 
       default: begin end
