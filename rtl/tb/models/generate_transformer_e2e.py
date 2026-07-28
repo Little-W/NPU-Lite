@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -37,10 +38,139 @@ REQUIRED_LOWERED_OPERATIONS = {
     "res2": ("vector", "ADD"),
     "norm2": ("complex", "NORM"),
 }
+ADDRESS_CONFIG_MAGIC = 0x4E50554144445231
 
 
 def byte_lines(values: bytes | tuple[int, ...]) -> str:
     return "".join(f"{int(value) & 0xff:02x}\n" for value in values)
+
+
+def build_c_address_config(
+    result: object,
+    output_dir: Path,
+) -> dict[str, object]:
+    package_stem = "rtl_fixture_model"
+    package_symbol = "rtl_fixture_model"
+    package_upper = "RTL_FIXTURE_MODEL"
+    header_path = output_dir / f"{package_stem}.h"
+    source_path = output_dir / f"{package_stem}.c"
+    reader_path = output_dir / "rtl_fixture_address_reader.c"
+    executable_path = output_dir / "rtl_fixture_address_reader"
+    config_header = SCRIPT_DIR / "npu_rtl_memory_config.h"
+
+    if not config_header.is_file():
+        raise RuntimeError(
+            f"C memory configuration is missing: {config_header}"
+        )
+    header_path.write_bytes(
+        compiler.model_artifacts.build_model_c_header(
+            "rtl_fixture", result
+        )
+    )
+    source_path.write_bytes(
+        compiler.model_artifacts.build_model_c_source(
+            "rtl_fixture", result
+        )
+    )
+    reader_path.write_text(
+        (
+            '#include "rtl_fixture_model.h"\n'
+            "#include <inttypes.h>\n"
+            "#include <stdint.h>\n"
+            "#include <stdio.h>\n\n"
+            "int main(void)\n"
+            "{\n"
+            "    const uint64_t words[] = {\n"
+            f"        UINT64_C(0x{ADDRESS_CONFIG_MAGIC:016x}),\n"
+            f"        {package_symbol}_config.gaddr_bases[1],\n"
+            f"        {package_symbol}_config.gaddr_bases[2],\n"
+            f"        {package_symbol}_config.gaddr_bases[3],\n"
+            f"        {package_symbol}_config.gaddr_bases[4],\n"
+            f"        {package_symbol}_config.gaddr_bases[5],\n"
+            f"        {package_symbol}_config.m_axi_addr_base,\n"
+            f"        {package_symbol}_config.m_axi_addr_limit,\n"
+            "    };\n"
+            "    size_t index;\n\n"
+            "    for (index = 0u; "
+            "index < sizeof(words) / sizeof(words[0]); index++) {\n"
+            '        (void)printf("%016" PRIx64 "\\n", words[index]);\n'
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        ),
+        encoding="ascii",
+    )
+    c_compiler = os.environ.get("CC", "cc")
+    subprocess.run(
+        [
+            c_compiler,
+            "-std=c11",
+            "-O2",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-I",
+            str(output_dir),
+            "-include",
+            str(config_header.resolve()),
+            (
+                f"-D{package_upper}_SYSTEM_MEMORY_BASE="
+                "NPU_RTL_SYSTEM_MEMORY_BASE"
+            ),
+            str(source_path),
+            str(reader_path),
+            "-o",
+            str(executable_path),
+        ],
+        check=True,
+    )
+    completed = subprocess.run(
+        [str(executable_path.resolve())],
+        check=True,
+        capture_output=True,
+    )
+    executable_path.unlink()
+    rows = completed.stdout.decode("ascii").splitlines()
+    if len(rows) != 8:
+        raise RuntimeError(
+            f"C address configuration emitted {len(rows)} words"
+        )
+    words = [int(row, 16) for row in rows]
+    if words[0] != ADDRESS_CONFIG_MAGIC:
+        raise RuntimeError("C address configuration magic is invalid")
+    (output_dir / "runtime_address_config.hex").write_bytes(
+        completed.stdout
+    )
+    gaddr_bases = {
+        "zero": 0,
+        "input": words[1],
+        "weight": words[2],
+        "work": words[3],
+        "output": words[4],
+        "kv": words[5],
+    }
+    address_base = words[6]
+    address_limit = words[7]
+    region_bases = words[1:6]
+    if (
+        address_base > address_limit
+        or address_limit >= (1 << 40)
+        or any(value & 7 for value in words[1:])
+        or any(
+            value < address_base or value > address_limit
+            for value in region_bases
+        )
+    ):
+        raise RuntimeError(
+            "C address configuration is outside the RTL address range"
+        )
+    return {
+        "gaddr_bases": gaddr_bases,
+        "m_axi_addr_base": address_base,
+        "m_axi_addr_limit": address_limit,
+        "source": str(config_header.resolve()),
+    }
 
 
 def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
@@ -99,10 +229,13 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         or context_tensor.l1_addr is None
     ):
         raise RuntimeError("attention intermediate tensor has no L1 address")
-    address_config = compiler.model_artifacts.default_region_base_config(
-        result
-    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    address_config = build_c_address_config(result, output_dir)
     gaddr_bases = address_config["gaddr_bases"]
+    region_bytes = {
+        name: int(region["bytes"])
+        for name, region in result.runtime["ddr_regions"].items()
+    }
     weight_address = (
         int(gaddr_bases["weight"]) +
         int(result.runtime["constant_region_offset"])
@@ -116,7 +249,6 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         int(output_binding["region_offset"])
     )
 
-    output_dir.mkdir(parents=True, exist_ok=True)
     command_path = output_dir / "commands.hex"
     weight_path = output_dir / "weights.hex"
     input_path = output_dir / "input.hex"
@@ -158,8 +290,11 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         "weight_sha256": hashlib.sha256(result.constant_image).hexdigest(),
         "weight_ddr_addr": weight_address,
         "gaddr_bases": gaddr_bases,
+        "gaddr_region_bytes": region_bytes,
         "m_axi_addr_base": int(address_config["m_axi_addr_base"]),
         "m_axi_addr_limit": int(address_config["m_axi_addr_limit"]),
+        "physical_base_source": "c_memory_config",
+        "address_config_source": str(address_config["source"]),
         "input": {
             "ddr_addr": input_address,
             "bytes": int(input_binding["bytes"]),
@@ -231,8 +366,14 @@ def run_simulator(binary: Path, artifacts: dict[str, object]) -> None:
         f"+INPUT_BASE={manifest['gaddr_bases']['input']}",
         f"+WEIGHT_BASE={manifest['gaddr_bases']['weight']}",
         f"+WORK_BASE={manifest['gaddr_bases']['work']}",
+        f"+WORK_BYTES={manifest['gaddr_region_bytes']['work']}",
         f"+OUTPUT_BASE={manifest['gaddr_bases']['output']}",
+        (
+            "+OUTPUT_REGION_BYTES="
+            f"{manifest['gaddr_region_bytes']['output']}"
+        ),
         f"+KV_BASE={manifest['gaddr_bases']['kv']}",
+        f"+KV_BYTES={manifest['gaddr_region_bytes']['kv']}",
         f"+M_AXI_ADDR_BASE={manifest['m_axi_addr_base']}",
         f"+M_AXI_ADDR_LIMIT={manifest['m_axi_addr_limit']}",
         f"+INPUT_HEX={Path(artifacts['input_path']).resolve()}",

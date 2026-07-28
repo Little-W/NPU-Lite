@@ -326,25 +326,6 @@ def _region_layout(
     return ordered, offsets, total_bytes
 
 
-def default_region_base_config(
-    result: Any,
-    system_memory_base: int = 0,
-) -> dict[str, Any]:
-    """Return the defaults used by the generated C configuration macros."""
-
-    if system_memory_base < 0 or system_memory_base & 7:
-        raise ValueError("system_memory_base must be nonnegative and aligned")
-    regions, offsets, total_bytes = _region_layout(result)
-    bases = {"zero": 0}
-    for name, _selector, _bytes in regions:
-        bases[name] = system_memory_base + offsets[name]
-    return {
-        "gaddr_bases": bases,
-        "m_axi_addr_base": system_memory_base,
-        "m_axi_addr_limit": system_memory_base + total_bytes - 8,
-    }
-
-
 def build_model_c_header(
     stem: str,
     result: Any,

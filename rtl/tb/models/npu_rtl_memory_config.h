@@ -1,0 +1,8 @@
+#ifndef NPU_RTL_MEMORY_CONFIG_H
+#define NPU_RTL_MEMORY_CONFIG_H
+
+#include <stdint.h>
+
+#define NPU_RTL_SYSTEM_MEMORY_BASE UINT64_C(0x00010000)
+
+#endif
