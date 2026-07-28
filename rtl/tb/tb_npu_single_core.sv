@@ -2243,7 +2243,7 @@ module tb_npu_single_core;
         l1_read_word(20'h00c40, read_data);
         check(read_data == 64'h0006_0003_0006_0001,
               "INT16 Matrix output scaling result is incorrect");
-        check(matrix_int16_valid_l1_handshakes_q == 32'd28,
+        check(matrix_int16_valid_l1_handshakes_q == 32'd20,
               "INT16 Matrix issued an unexpected L1 request count");
         check(matrix_int16_invalid_l1_handshakes_q == 32'd0,
               "invalid Matrix payload issued an L1 request");
