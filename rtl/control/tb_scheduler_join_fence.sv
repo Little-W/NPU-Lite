@@ -526,6 +526,8 @@ module tb_scheduler_join_fence;
 
   initial begin
     logic [79:0] fence_payload;
+    logic [63:0] stale_wait_seq;
+    logic [63:0] reused_slot_seq;
     int unsigned cycles;
 
     clk                    = 1'b0;
@@ -1003,6 +1005,103 @@ module tb_scheduler_join_fence;
       $fatal(1, "terminal dependency result did not become quiescent");
     $display(
       "PASS: ordinary dependency failure and scheduler quiescence"
+    );
+
+    /*
+     * Retain a successful wait-scan record for slot 1, then let that task
+     * dispatch, terminate, and release the slot normally.  A new waiter with
+     * a different submit_seq reuses slot 1 while Event 2 remains pending.
+     * Re-presenting the retained record for one edge directly checks that the
+     * submit_seq comparison prevents an old registered decision from changing
+     * the new occupant.
+     */
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'h01
+    ));
+    wait_for_dma_dispatch(12'h001);
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_event(1, NPU_EVENT_SUCCESS);
+    wait_for_completion(
+      1, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D, NPU_STATUS_SUCCESS
+    );
+    acknowledge_task(12'h001);
+
+    submit_command(make_command(
+      6'd12, 10'h002, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'h02
+    ));
+    wait_for_matrix_dispatch(12'h002);
+    submit_command(make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'h01, 8'hff, 8'hff
+    ));
+    if ((dut.task_command_id_q[1] != 12'h003) ||
+        (dut.task_state_q[1] != NPU_TASK_WAIT_EVENT))
+      $fatal(1, "old waiter was not admitted into slot 1");
+    cycles = 0;
+    while (!(dut.wait_eval_valid_q &&
+             (dut.wait_eval_slot_q == 4'd1) &&
+             dut.wait_eval_dependency_success_q) &&
+           (cycles < 32)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.wait_eval_valid_q)
+      $fatal(1, "old waiter scan result was not registered");
+    stale_wait_seq = dut.wait_eval_seq_q;
+    if (stale_wait_seq != dut.task_submit_seq_q[1])
+      $fatal(1, "registered old waiter sequence did not match slot 1");
+
+    wait_for_dma_dispatch(12'h003);
+    complete_dma(12'h003, NPU_STATUS_SUCCESS);
+    wait_for_completion(
+      3, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D, NPU_STATUS_SUCCESS
+    );
+    acknowledge_task(12'h003);
+    if (dut.task_state_q[1] != NPU_TASK_FREE)
+      $fatal(1, "old waiter slot was not released");
+
+    submit_command(make_command(
+      6'd5, 10'h004, NPU_DTYPE_INT8, dma_payload(),
+      8'h02, 8'hff, 8'hff
+    ));
+    if ((dut.task_command_id_q[1] != 12'h004) ||
+        (dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+        (dut.task_status_q[1] != NPU_STATUS_SUCCESS))
+      $fatal(1, "new waiter did not reuse slot 1 in WAIT_EVENT");
+    reused_slot_seq = dut.task_submit_seq_q[1];
+    if (reused_slot_seq == stale_wait_seq)
+      $fatal(1, "reused slot did not receive a new submit_seq");
+
+    @(negedge clk);
+    force dut.wait_eval_valid_q = 1'b1;
+    force dut.wait_eval_slot_q = 4'd1;
+    force dut.wait_eval_seq_q = stale_wait_seq;
+    force dut.wait_eval_dependency_success_q = 1'b1;
+    force dut.wait_eval_dependency_failed_q = 1'b0;
+    @(posedge clk);
+    @(negedge clk);
+    if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+        (dut.task_status_q[1] != NPU_STATUS_SUCCESS) ||
+        (dut.task_submit_seq_q[1] != reused_slot_seq))
+      $fatal(
+        1,
+        "stale wait result changed reused slot state/status/sequence"
+      );
+    release dut.wait_eval_valid_q;
+    release dut.wait_eval_slot_q;
+    release dut.wait_eval_seq_q;
+    release dut.wait_eval_dependency_success_q;
+    release dut.wait_eval_dependency_failed_q;
+
+    complete_matrix(12'h002, NPU_STATUS_SUCCESS);
+    wait_for_event(2, NPU_EVENT_SUCCESS);
+    wait_for_dma_dispatch(12'h004);
+    complete_dma(12'h004, NPU_STATUS_SUCCESS);
+    $display(
+      "PASS: stale WAIT_EVENT result cannot modify a reused task slot"
     );
 
     apply_reset();
