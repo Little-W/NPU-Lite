@@ -160,7 +160,6 @@ module npu_axi_slave_frontend #(
         CMD_WAIT_RSP
     } cmd_state_t;
 
-    logic [63:0] staging_mem [0:15];
     logic [63:0] ingress_mem [0:INGRESS_DEPTH-1];
     logic [63:0] rsp_mem [0:RSP_DEPTH-1];
 
@@ -226,8 +225,6 @@ module npu_axi_slave_frontend #(
     logic ctl_inflight_q;
     logic [1:0] ctl_op_q;
     logic ctl_cancel_q;
-
-    integer i;
 
     function automatic logic aligned_for_size(
         input logic [2:0] size,
@@ -606,18 +603,21 @@ module npu_axi_slave_frontend #(
 
             if (s_axi_wvalid_i && s_axi_wready_o) begin
                 if (wr_state_q == WR_CMD) begin
-                    staging_mem[wr_index_q[3:0]] <= s_axi_wdata_i;
+                    /*
+                     * Store each accepted beat behind the committed FIFO
+                     * tail.  ingress_count_q changes only after the final
+                     * beat passes every check, so CFE cannot observe a
+                     * partial burst.  A failed burst leaves ingress_wptr_q
+                     * unchanged and the next burst overwrites these words.
+                     */
+                    ingress_mem[
+                        ingress_ptr_add(
+                            ingress_wptr_q, int'(wr_index_q)
+                        )
+                    ] <= s_axi_wdata_i;
                     wr_error_q <= wr_complete_error_w;
                     if (wr_last_expected_w) begin
-                        if (!wr_complete_error_w) begin
-                            for (i = 0; i < 16; i = i + 1) begin
-                                if (i < wr_beats_q) begin
-                                    ingress_mem[ingress_ptr_add(ingress_wptr_q, i)] <=
-                                        (i == int'(wr_index_q)) ?
-                                        s_axi_wdata_i : staging_mem[i];
-                                end
-                            end
-                        end else begin
+                        if (wr_complete_error_w) begin
                             protocol_error_o <= 1'b1;
                         end
                         s_axi_bresp_o <= wr_complete_error_w ?

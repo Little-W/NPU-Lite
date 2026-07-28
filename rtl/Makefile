@@ -3,6 +3,7 @@ BUILD_DIR ?= /tmp/npu_rtl_verilator
 GEN_DIR ?= build_npu_rtl_verilator_gen
 LARGE_TRANSFORMER_DIR := ../cmodel/examples/large_transformer
 LARGE_TRANSFORMER_DATA := $(GEN_DIR)/large_transformer_e2e_data
+LARGE_TRANSFORMER_PERF := $(BUILD_DIR)/large_transformer_e2e/performance.json
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.
@@ -326,7 +327,8 @@ large-transformer-e2e:
 		$(VERILATOR_MAKE_FLAGS)
 	python3 tb/models/run_large_transformer_e2e.py \
 		--fixture-dir $(LARGE_TRANSFORMER_DATA) \
-		--run $(BUILD_DIR)/large_transformer_e2e/Vtb_npu_large_transformer_e2e
+		--run $(BUILD_DIR)/large_transformer_e2e/Vtb_npu_large_transformer_e2e \
+		--perf-report $(LARGE_TRANSFORMER_PERF)
 
 multiwidth-reuse-test:
 	mkdir -p $(GEN_DIR)/multiwidth

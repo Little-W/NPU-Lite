@@ -188,6 +188,31 @@ module tb_npu_single_core;
     logic unused_control_status;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
     logic [63:0] transformer_cycle_count_q;
+    logic perf_profile_enable_q;
+    logic [63:0] perf_cycles_q;
+    logic [63:0] perf_dma_active_cycles_q;
+    logic [63:0] perf_matrix_active_cycles_q;
+    logic [63:0] perf_vector_active_cycles_q;
+    logic [63:0] perf_complex_active_cycles_q;
+    logic [63:0] perf_any_engine_cycles_q;
+    logic [63:0] perf_engine_overlap_cycles_q;
+    logic [63:0] perf_pending_without_engine_cycles_q;
+    logic [63:0] perf_no_pending_task_cycles_q;
+    logic [63:0] perf_dma_dispatches_q;
+    logic [63:0] perf_matrix_dispatches_q;
+    logic [63:0] perf_vector_dispatches_q;
+    logic [63:0] perf_complex_dispatches_q;
+    logic [63:0] perf_dma_l1_request_cycles_q;
+    logic [63:0] perf_dma_l1_wait_cycles_q;
+    logic [63:0] perf_matrix_l1_request_cycles_q;
+    logic [63:0] perf_matrix_l1_wait_cycles_q;
+    logic [63:0] perf_vector_l1_request_cycles_q;
+    logic [63:0] perf_vector_l1_wait_cycles_q;
+    logic [63:0] perf_complex_l1_request_cycles_q;
+    logic [63:0] perf_complex_l1_wait_cycles_q;
+    logic [63:0] perf_matrix_scalar_cycles_q;
+    logic [63:0] perf_matrix_dip_cycles_q;
+    logic [63:0] perf_scalar_state_cycles_q [0:31];
 `endif
 
     npu_single_core_top #(
@@ -264,8 +289,130 @@ module tb_npu_single_core;
     always_ff @(posedge core_clk_i or negedge reset_n) begin
         if (!reset_n) begin
             transformer_cycle_count_q <= 64'd0;
+            perf_cycles_q <= 64'd0;
+            perf_dma_active_cycles_q <= 64'd0;
+            perf_matrix_active_cycles_q <= 64'd0;
+            perf_vector_active_cycles_q <= 64'd0;
+            perf_complex_active_cycles_q <= 64'd0;
+            perf_any_engine_cycles_q <= 64'd0;
+            perf_engine_overlap_cycles_q <= 64'd0;
+            perf_pending_without_engine_cycles_q <= 64'd0;
+            perf_no_pending_task_cycles_q <= 64'd0;
+            perf_dma_dispatches_q <= 64'd0;
+            perf_matrix_dispatches_q <= 64'd0;
+            perf_vector_dispatches_q <= 64'd0;
+            perf_complex_dispatches_q <= 64'd0;
+            perf_dma_l1_request_cycles_q <= 64'd0;
+            perf_dma_l1_wait_cycles_q <= 64'd0;
+            perf_matrix_l1_request_cycles_q <= 64'd0;
+            perf_matrix_l1_wait_cycles_q <= 64'd0;
+            perf_vector_l1_request_cycles_q <= 64'd0;
+            perf_vector_l1_wait_cycles_q <= 64'd0;
+            perf_complex_l1_request_cycles_q <= 64'd0;
+            perf_complex_l1_wait_cycles_q <= 64'd0;
+            perf_matrix_scalar_cycles_q <= 64'd0;
+            perf_matrix_dip_cycles_q <= 64'd0;
+            for (int unsigned state_index = 0;
+                 state_index < 32; state_index++) begin
+                perf_scalar_state_cycles_q[state_index] <= 64'd0;
+            end
         end else begin
             transformer_cycle_count_q <= transformer_cycle_count_q + 1'b1;
+            if (perf_profile_enable_q) begin
+                perf_cycles_q <= perf_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.dma_active_q)
+                    perf_dma_active_cycles_q <=
+                        perf_dma_active_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.matrix_active_q)
+                    perf_matrix_active_cycles_q <=
+                        perf_matrix_active_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.vector_active_q)
+                    perf_vector_active_cycles_q <=
+                        perf_vector_active_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.complex_active_q)
+                    perf_complex_active_cycles_q <=
+                        perf_complex_active_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.dma_active_q ||
+                    dut.u_task_scheduler.matrix_active_q ||
+                    dut.u_task_scheduler.vector_active_q ||
+                    dut.u_task_scheduler.complex_active_q)
+                    perf_any_engine_cycles_q <=
+                        perf_any_engine_cycles_q + 1'b1;
+                if ((dut.u_task_scheduler.dma_active_q &&
+                     dut.u_task_scheduler.matrix_active_q) ||
+                    (dut.u_task_scheduler.dma_active_q &&
+                     dut.u_task_scheduler.vector_active_q) ||
+                    (dut.u_task_scheduler.dma_active_q &&
+                     dut.u_task_scheduler.complex_active_q) ||
+                    (dut.u_task_scheduler.matrix_active_q &&
+                     dut.u_task_scheduler.vector_active_q) ||
+                    (dut.u_task_scheduler.matrix_active_q &&
+                     dut.u_task_scheduler.complex_active_q) ||
+                    (dut.u_task_scheduler.vector_active_q &&
+                     dut.u_task_scheduler.complex_active_q))
+                    perf_engine_overlap_cycles_q <=
+                        perf_engine_overlap_cycles_q + 1'b1;
+                if ((dut.task_occupancy != 0) &&
+                    !dut.u_task_scheduler.dma_active_q &&
+                    !dut.u_task_scheduler.matrix_active_q &&
+                    !dut.u_task_scheduler.vector_active_q &&
+                    !dut.u_task_scheduler.complex_active_q)
+                    perf_pending_without_engine_cycles_q <=
+                        perf_pending_without_engine_cycles_q + 1'b1;
+                if (dut.task_occupancy == 0)
+                    perf_no_pending_task_cycles_q <=
+                        perf_no_pending_task_cycles_q + 1'b1;
+
+                if (dut.dma_task_valid && dut.dma_task_ready)
+                    perf_dma_dispatches_q <= perf_dma_dispatches_q + 1'b1;
+                if (dut.matrix_task_valid && dut.matrix_task_ready)
+                    perf_matrix_dispatches_q <=
+                        perf_matrix_dispatches_q + 1'b1;
+                if (dut.vector_task_valid && dut.vector_task_ready)
+                    perf_vector_dispatches_q <=
+                        perf_vector_dispatches_q + 1'b1;
+                if (dut.complex_task_valid && dut.complex_task_ready)
+                    perf_complex_dispatches_q <=
+                        perf_complex_dispatches_q + 1'b1;
+
+                if (dut.dma_l1_req_valid)
+                    perf_dma_l1_request_cycles_q <=
+                        perf_dma_l1_request_cycles_q + 1'b1;
+                if (dut.dma_l1_req_valid && !dut.dma_l1_req_ready)
+                    perf_dma_l1_wait_cycles_q <=
+                        perf_dma_l1_wait_cycles_q + 1'b1;
+                if (dut.matrix_l1_req_valid)
+                    perf_matrix_l1_request_cycles_q <=
+                        perf_matrix_l1_request_cycles_q + 1'b1;
+                if (dut.matrix_l1_req_valid && !dut.matrix_l1_req_ready)
+                    perf_matrix_l1_wait_cycles_q <=
+                        perf_matrix_l1_wait_cycles_q + 1'b1;
+                if (dut.vector_l1_req_valid)
+                    perf_vector_l1_request_cycles_q <=
+                        perf_vector_l1_request_cycles_q + 1'b1;
+                if (dut.vector_l1_req_valid && !dut.vector_l1_req_ready)
+                    perf_vector_l1_wait_cycles_q <=
+                        perf_vector_l1_wait_cycles_q + 1'b1;
+                if (dut.complex_l1_req_valid)
+                    perf_complex_l1_request_cycles_q <=
+                        perf_complex_l1_request_cycles_q + 1'b1;
+                if (dut.complex_l1_req_valid && !dut.complex_l1_req_ready)
+                    perf_complex_l1_wait_cycles_q <=
+                        perf_complex_l1_wait_cycles_q + 1'b1;
+
+                if (dut.u_matrix_engine.active_path_q == 2)
+                    perf_matrix_scalar_cycles_q <=
+                        perf_matrix_scalar_cycles_q + 1'b1;
+                if (dut.u_matrix_engine.active_path_q == 3)
+                    perf_matrix_dip_cycles_q <=
+                        perf_matrix_dip_cycles_q + 1'b1;
+                if (dut.u_matrix_engine.active_path_q == 2)
+                    perf_scalar_state_cycles_q[
+                        dut.u_matrix_engine.u_scalar_engine.state_q
+                    ] <= perf_scalar_state_cycles_q[
+                        dut.u_matrix_engine.u_scalar_engine.state_q
+                    ] + 1'b1;
+            end
         end
     end
 `endif
@@ -854,6 +1001,9 @@ module tb_npu_single_core;
 
         core_clk_i = 1'b0;
         reset_n = 1'b0;
+`ifdef NPU_LARGE_TRANSFORMER_E2E
+        perf_profile_enable_q = 1'b0;
+`endif
         dvfs_prepare_req_i = 1'b0;
         soft_reset_req_i = 1'b0;
         power_down_req_i = 1'b0;
@@ -1063,6 +1213,10 @@ module tb_npu_single_core;
             );
         end
 
+`ifdef NPU_LARGE_TRANSFORMER_E2E
+        @(negedge core_clk_i);
+        perf_profile_enable_q = 1'b1;
+`endif
         command_offset = 0;
         for (int unsigned batch = 0; batch < batch_count; batch++) begin
 `ifdef NPU_LARGE_TRANSFORMER_E2E
@@ -1091,6 +1245,10 @@ module tb_npu_single_core;
         end
         check(command_offset == command_count,
               "Transformer batches do not cover every command");
+`ifdef NPU_LARGE_TRANSFORMER_E2E
+        @(negedge core_clk_i);
+        perf_profile_enable_q = 1'b0;
+`endif
 
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         actual_probe_hash = 64'hcbf29ce484222325;
@@ -1270,6 +1428,61 @@ module tb_npu_single_core;
         $display(
             "TB_LARGE_TRANSFORMER_DIGEST encoder=%016h logits=%016h",
             actual_probe_hash, actual_logits_hash
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_WINDOW cycles=%0d any_engine=%0d engine_overlap=%0d pending_without_engine=%0d no_pending_task=%0d",
+            perf_cycles_q, perf_any_engine_cycles_q,
+            perf_engine_overlap_cycles_q,
+            perf_pending_without_engine_cycles_q,
+            perf_no_pending_task_cycles_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_ENGINES dma=%0d matrix=%0d vector=%0d complex=%0d dispatch_dma=%0d dispatch_matrix=%0d dispatch_vector=%0d dispatch_complex=%0d",
+            perf_dma_active_cycles_q, perf_matrix_active_cycles_q,
+            perf_vector_active_cycles_q, perf_complex_active_cycles_q,
+            perf_dma_dispatches_q, perf_matrix_dispatches_q,
+            perf_vector_dispatches_q, perf_complex_dispatches_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_L1 dma_req=%0d dma_wait=%0d matrix_req=%0d matrix_wait=%0d vector_req=%0d vector_wait=%0d complex_req=%0d complex_wait=%0d",
+            perf_dma_l1_request_cycles_q, perf_dma_l1_wait_cycles_q,
+            perf_matrix_l1_request_cycles_q,
+            perf_matrix_l1_wait_cycles_q,
+            perf_vector_l1_request_cycles_q,
+            perf_vector_l1_wait_cycles_q,
+            perf_complex_l1_request_cycles_q,
+            perf_complex_l1_wait_cycles_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_MATRIX scalar_path=%0d dip_path=%0d start_output=%0d addr_prep=%0d output_check=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac_mul=%0d mac_acc=%0d",
+            perf_matrix_scalar_cycles_q, perf_matrix_dip_cycles_q,
+            perf_scalar_state_cycles_q[2],
+            perf_scalar_state_cycles_q[30],
+            perf_scalar_state_cycles_q[31],
+            perf_scalar_state_cycles_q[3],
+            perf_scalar_state_cycles_q[4],
+            perf_scalar_state_cycles_q[5],
+            perf_scalar_state_cycles_q[6],
+            perf_scalar_state_cycles_q[7],
+            perf_scalar_state_cycles_q[8]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_EPILOGUE src2_req=%0d src2_rsp=%0d bias_req=%0d bias_rsp=%0d requant_req=%0d requant_rsp=%0d epilogue=%0d ep_mul=%0d ep_shift=%0d ep_clip=%0d rmw_req=%0d rmw_rsp=%0d write_req=%0d write_rsp=%0d done=%0d",
+            perf_scalar_state_cycles_q[9],
+            perf_scalar_state_cycles_q[10],
+            perf_scalar_state_cycles_q[11],
+            perf_scalar_state_cycles_q[12],
+            perf_scalar_state_cycles_q[13],
+            perf_scalar_state_cycles_q[14],
+            perf_scalar_state_cycles_q[15],
+            perf_scalar_state_cycles_q[16],
+            perf_scalar_state_cycles_q[17],
+            perf_scalar_state_cycles_q[18],
+            perf_scalar_state_cycles_q[19],
+            perf_scalar_state_cycles_q[20],
+            perf_scalar_state_cycles_q[21],
+            perf_scalar_state_cycles_q[22],
+            perf_scalar_state_cycles_q[23]
         );
         $display(
             "TB_LARGE_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",

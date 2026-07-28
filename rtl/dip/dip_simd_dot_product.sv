@@ -18,315 +18,222 @@ module dip_simd_dot_product (
   localparam logic [1:0] MODE_INT8  = 2'b01;
   localparam logic [1:0] MODE_INT4  = 2'b10;
 
-  logic [3:0] mul_a [0:15];
-  logic [3:0] mul_b [0:15];
-  logic       mul_a_signed [0:15];
-  logic       mul_b_signed [0:15];
-  logic [7:0] mul_product_comb [0:15];
-
-  // This bank is the hard timing boundary immediately after all sixteen
-  // base multipliers.  No partial-product reduction is performed before it.
-  logic [7:0] product_q [0:15];
+  /*
+   * Sixteen signed 16-bit multiplier lanes cover the largest INT4 case.
+   * Vivado may place each lane in a DSP48.  INT16 uses one lane, INT8 uses
+   * four, and INT4 uses all sixteen.  Direct signed products remove the
+   * radix-digit reconstruction tree while retaining the three registered
+   * stages expected by the surrounding systolic array.
+   */
+  logic signed [15:0] multiplier_a [0:15];
+  logic signed [15:0] multiplier_b [0:15];
+  logic signed [31:0] product_comb [0:15];
+  logic signed [31:0] product_q [0:15];
   logic [1:0] product_mode_q;
 
-  logic signed [39:0] radix_term_comb [0:15];
-  logic signed [39:0] radix_sum2_comb [0:7];
-  logic signed [39:0] radix_sum4_comb [0:3];
-  logic signed [39:0] radix_sum8_comb [0:1];
-  logic signed [39:0] logical_product_comb [0:15];
-  logic signed [31:0] logical_product_q [0:15];
-  logic [1:0] logical_product_mode_q;
   logic signed [39:0] lane_sum_comb [0:3];
-  logic        [63:0] contribution_comb;
+  logic signed [39:0] lane_sum_q [0:3];
+  logic [1:0] lane_sum_mode_q;
+  logic [63:0] contribution_comb;
 
-  // Turn an 8-bit base-product bit pattern into a wide signed addend.
-  // Only unsigned x unsigned needs zero extension.  If either radix-16
-  // digit is signed, the mathematical result fits in signed eight bits.
-  function automatic logic signed [39:0] extend_product (
-    input logic [7:0] product,
-    input logic       product_is_signed
+  function automatic logic [1:0] supported_mode(
+    input logic [1:0] requested_mode
   );
-    if (product_is_signed)
-      extend_product = $signed({{32{product[7]}}, product});
-    else
-      extend_product = $signed({32'b0, product});
+    case (requested_mode)
+      MODE_INT8: return MODE_INT8;
+      MODE_INT4: return MODE_INT4;
+      default:   return MODE_INT16;
+    endcase
   endfunction
 
-  function automatic logic signed [39:0] extend_logical_product (
-    input logic signed [31:0] product
+  function automatic logic signed [15:0] extend_int8(
+    input logic [7:0] value
   );
-    return {{8{product[31]}}, product};
+    return $signed({{8{value[7]}}, value});
   endfunction
 
-  generate
-    for (genvar mul = 0; mul < 16; mul++) begin : gen_base_mul4
-      dip_base_mul4 u_mul4 (
-        .a_i(mul_a[mul]),
-        .b_i(mul_b[mul]),
-        .a_signed_i(mul_a_signed[mul]),
-        .b_signed_i(mul_b_signed[mul]),
-        .product_o(mul_product_comb[mul])
-      );
-    end
-  endgenerate
+  function automatic logic signed [15:0] extend_int4(
+    input logic [3:0] value
+  );
+    return $signed({{12{value[3]}}, value});
+  endfunction
 
-  // Reconfigure the same sixteen 4x4 multipliers as:
-  //   INT16: 1 output x 1 K x (4x4 radix products) = 16
-  //   INT8 : 2 outputs x 2 K x (2x2 radix products) = 16
-  //   INT4 : 4 outputs x 4 K x (1 radix product)    = 16
-  always_comb begin : configure_multipliers
-    logic [3:0] map_idx;
+  function automatic logic signed [39:0] extend_product(
+    input logic signed [31:0] value
+  );
+    return {{8{value[31]}}, value};
+  endfunction
 
-    map_idx = '0;
-    for (integer clear_idx = 0; clear_idx < 16; clear_idx++) begin
-      mul_a[clear_idx] = '0;
-      mul_b[clear_idx] = '0;
-      mul_a_signed[clear_idx] = 1'b0;
-      mul_b_signed[clear_idx] = 1'b0;
+  always_comb begin : configure_multiplier_lanes
+    logic [7:0] data_int8;
+    logic [7:0] weight_int8;
+    logic [3:0] data_int4;
+    logic [3:0] weight_int4;
+    int unsigned lane;
+    int unsigned data_index;
+
+    data_int8 = 8'd0;
+    weight_int8 = 8'd0;
+    data_int4 = 4'd0;
+    weight_int4 = 4'd0;
+    lane = 0;
+    data_index = 0;
+    for (int unsigned clear_lane = 0;
+         clear_lane < 16; clear_lane++) begin
+      multiplier_a[clear_lane] = 16'sd0;
+      multiplier_b[clear_lane] = 16'sd0;
     end
 
     case (mode_i)
       MODE_INT8: begin
-        for (integer out_lane = 0; out_lane < 2; out_lane++) begin
-          for (integer k_lane = 0; k_lane < 2; k_lane++) begin
-            for (integer a_digit = 0; a_digit < 2; a_digit++) begin
-              for (integer b_digit = 0; b_digit < 2; b_digit++) begin
-                map_idx = 4'((((out_lane * 2 + k_lane) * 2 + a_digit)
-                             * 2 + b_digit));
-                if ((k_lane + out_lane) < 2)
-                  mul_a[map_idx] =
-                    data_i[
-                      (k_lane + out_lane) * 8 +
-                      a_digit * 4 +: 4
-                    ];
-                else
-                  mul_a[map_idx] =
-                    data_neighbor_i[
-                      (k_lane + out_lane - 2) * 8 +
-                      a_digit * 4 +: 4
-                    ];
-                mul_b[map_idx] =
-                  weight_bank_i[
-                    k_lane * 16 + out_lane * 8 +
-                    b_digit * 4 +: 4
-                  ];
-                mul_a_signed[map_idx] = (a_digit == 1);
-                mul_b_signed[map_idx] = (b_digit == 1);
-              end
-            end
+        for (int unsigned output_lane = 0;
+             output_lane < 2; output_lane++) begin
+          for (int unsigned k_lane = 0;
+               k_lane < 2; k_lane++) begin
+            lane = output_lane * 2 + k_lane;
+            data_index = k_lane + output_lane;
+            if (data_index < 2)
+              data_int8 = data_i[data_index * 8 +: 8];
+            else
+              data_int8 =
+                data_neighbor_i[(data_index - 2) * 8 +: 8];
+            weight_int8 =
+              weight_bank_i[
+                k_lane * 16 + output_lane * 8 +: 8
+              ];
+            multiplier_a[lane] = extend_int8(data_int8);
+            multiplier_b[lane] = extend_int8(weight_int8);
           end
         end
       end
 
       MODE_INT4: begin
-        for (integer out_lane = 0; out_lane < 4; out_lane++) begin
-          for (integer k_lane = 0; k_lane < 4; k_lane++) begin
-            map_idx = 4'(out_lane * 4 + k_lane);
-            if ((k_lane + out_lane) < 4)
-              mul_a[map_idx] =
-                data_i[(k_lane + out_lane) * 4 +: 4];
+        for (int unsigned output_lane = 0;
+             output_lane < 4; output_lane++) begin
+          for (int unsigned k_lane = 0;
+               k_lane < 4; k_lane++) begin
+            lane = output_lane * 4 + k_lane;
+            data_index = k_lane + output_lane;
+            if (data_index < 4)
+              data_int4 = data_i[data_index * 4 +: 4];
             else
-              mul_a[map_idx] =
-                data_neighbor_i[
-                  (k_lane + out_lane - 4) * 4 +: 4
-                ];
-            mul_b[map_idx] =
-              weight_bank_i[k_lane * 16 + out_lane * 4 +: 4];
-            mul_a_signed[map_idx] = 1'b1;
-            mul_b_signed[map_idx] = 1'b1;
+              data_int4 =
+                data_neighbor_i[(data_index - 4) * 4 +: 4];
+            weight_int4 =
+              weight_bank_i[
+                k_lane * 16 + output_lane * 4 +: 4
+              ];
+            multiplier_a[lane] = extend_int4(data_int4);
+            multiplier_b[lane] = extend_int4(weight_int4);
           end
         end
       end
 
       default: begin
-        // MODE_INT16, and the reserved mode as a fail-safe fallback.
-        for (integer a_digit = 0; a_digit < 4; a_digit++) begin
-          for (integer b_digit = 0; b_digit < 4; b_digit++) begin
-            map_idx = 4'(a_digit * 4 + b_digit);
-            mul_a[map_idx] = data_i[a_digit * 4 +: 4];
-            mul_b[map_idx] =
-              weight_bank_i[b_digit * 4 +: 4];
-            mul_a_signed[map_idx] = (a_digit == 3);
-            mul_b_signed[map_idx] = (b_digit == 3);
-          end
-        end
+        multiplier_a[0] = $signed(data_i);
+        multiplier_b[0] = $signed(weight_bank_i[15:0]);
       end
     endcase
   end
 
-  always_comb begin : reassemble_logical_products
-    logic [3:0] map_idx;
+  generate
+    for (genvar multiplier = 0;
+         multiplier < 16; multiplier++) begin : gen_dsp_multiplier
+      (* use_dsp = "yes" *)
+      logic signed [31:0] dsp_product;
 
-    map_idx = '0;
-    for (integer term = 0; term < 16; term++) begin
-      radix_term_comb[term] = '0;
-      logical_product_comb[term] = '0;
+      assign dsp_product =
+        multiplier_a[multiplier] * multiplier_b[multiplier];
+      assign product_comb[multiplier] = dsp_product;
     end
-    for (integer pair = 0; pair < 8; pair++)
-      radix_sum2_comb[pair] = '0;
-    for (integer group = 0; group < 4; group++)
-      radix_sum4_comb[group] = '0;
-    for (integer half = 0; half < 2; half++)
-      radix_sum8_comb[half] = '0;
+  endgenerate
+
+  always_comb begin : add_local_k_lanes
+    for (int unsigned lane = 0; lane < 4; lane++)
+      lane_sum_comb[lane] = 40'sd0;
 
     case (product_mode_q)
       MODE_INT8: begin
-        for (integer out_lane = 0; out_lane < 2; out_lane++) begin
-          for (integer k_lane = 0; k_lane < 2; k_lane++) begin
-            for (integer a_digit = 0; a_digit < 2; a_digit++) begin
-              for (integer b_digit = 0; b_digit < 2; b_digit++) begin
-                map_idx = 4'((((out_lane * 2 + k_lane) * 2 + a_digit)
-                             * 2 + b_digit));
-                radix_term_comb[map_idx] =
-                  extend_product(
-                    product_q[map_idx],
-                    (a_digit == 1) || (b_digit == 1)
-                  ) <<< (4 * (a_digit + b_digit));
-              end
-            end
-            logical_product_comb[out_lane * 4 + k_lane] =
-              (radix_term_comb[(out_lane * 2 + k_lane) * 4] +
-               radix_term_comb[(out_lane * 2 + k_lane) * 4 + 1]) +
-              (radix_term_comb[(out_lane * 2 + k_lane) * 4 + 2] +
-               radix_term_comb[(out_lane * 2 + k_lane) * 4 + 3]);
-          end
-        end
+        lane_sum_comb[0] =
+          extend_product(product_q[0]) +
+          extend_product(product_q[1]);
+        lane_sum_comb[1] =
+          extend_product(product_q[2]) +
+          extend_product(product_q[3]);
       end
 
       MODE_INT4: begin
-        for (integer out_lane = 0; out_lane < 4; out_lane++) begin
-          for (integer k_lane = 0; k_lane < 4; k_lane++) begin
-            map_idx = 4'(out_lane * 4 + k_lane);
-            logical_product_comb[map_idx] =
-              extend_product(product_q[map_idx], 1'b1);
-          end
+        for (int unsigned output_lane = 0;
+             output_lane < 4; output_lane++) begin
+          lane_sum_comb[output_lane] =
+            (extend_product(product_q[output_lane * 4]) +
+             extend_product(product_q[output_lane * 4 + 1])) +
+            (extend_product(product_q[output_lane * 4 + 2]) +
+             extend_product(product_q[output_lane * 4 + 3]));
         end
       end
 
-      default: begin
-        for (integer a_digit = 0; a_digit < 4; a_digit++) begin
-          for (integer b_digit = 0; b_digit < 4; b_digit++) begin
-            map_idx = 4'(a_digit * 4 + b_digit);
-            radix_term_comb[map_idx] =
-              extend_product(
-                product_q[map_idx],
-                (a_digit == 3) || (b_digit == 3)
-              ) <<< (4 * (a_digit + b_digit));
-          end
-        end
-        for (integer pair = 0; pair < 8; pair++)
-          radix_sum2_comb[pair] =
-            radix_term_comb[pair * 2] +
-            radix_term_comb[pair * 2 + 1];
-        for (integer group = 0; group < 4; group++)
-          radix_sum4_comb[group] =
-            radix_sum2_comb[group * 2] +
-            radix_sum2_comb[group * 2 + 1];
-        for (integer half = 0; half < 2; half++)
-          radix_sum8_comb[half] =
-            radix_sum4_comb[half * 2] +
-            radix_sum4_comb[half * 2 + 1];
-        logical_product_comb[0] =
-          radix_sum8_comb[0] + radix_sum8_comb[1];
-      end
+      default:
+        lane_sum_comb[0] = extend_product(product_q[0]);
     endcase
   end
 
-  always_comb begin : reduce_local_k
-    for (integer lane = 0; lane < 4; lane++)
-      lane_sum_comb[lane] = '0;
-
-    case (logical_product_mode_q)
-      MODE_INT8: begin
-        for (integer out_lane = 0; out_lane < 2; out_lane++)
-          lane_sum_comb[out_lane] =
-            extend_logical_product(
-              logical_product_q[out_lane * 4]
-            ) +
-            extend_logical_product(
-              logical_product_q[out_lane * 4 + 1]
-            );
-      end
-
-      MODE_INT4: begin
-        for (integer out_lane = 0; out_lane < 4; out_lane++)
-          lane_sum_comb[out_lane] =
-            (extend_logical_product(
-               logical_product_q[out_lane * 4]
-             ) +
-             extend_logical_product(
-               logical_product_q[out_lane * 4 + 1]
-             )) +
-            (extend_logical_product(
-               logical_product_q[out_lane * 4 + 2]
-             ) +
-             extend_logical_product(
-               logical_product_q[out_lane * 4 + 3]
-             ));
-      end
-
-      default:
-        lane_sum_comb[0] =
-          extend_logical_product(logical_product_q[0]);
-    endcase
-
-    contribution_comb = '0;
-    case (logical_product_mode_q)
+  always_comb begin : pack_contribution
+    contribution_comb = 64'd0;
+    case (lane_sum_mode_q)
       MODE_INT8: begin
         contribution_comb[0 * 32 +: 32] =
-          lane_sum_comb[0][31:0];
+          lane_sum_q[0][31:0];
         contribution_comb[1 * 32 +: 32] =
-          lane_sum_comb[1][31:0];
+          lane_sum_q[1][31:0];
       end
+
       MODE_INT4: begin
         contribution_comb[0 * 16 +: 16] =
-          lane_sum_comb[0][15:0];
+          lane_sum_q[0][15:0];
         contribution_comb[1 * 16 +: 16] =
-          lane_sum_comb[1][15:0];
+          lane_sum_q[1][15:0];
         contribution_comb[2 * 16 +: 16] =
-          lane_sum_comb[2][15:0];
+          lane_sum_q[2][15:0];
         contribution_comb[3 * 16 +: 16] =
-          lane_sum_comb[3][15:0];
+          lane_sum_q[3][15:0];
       end
+
       default:
         contribution_comb = {
-          {32{lane_sum_comb[0][31]}},
-          lane_sum_comb[0][31:0]
+          {32{lane_sum_q[0][31]}},
+          lane_sum_q[0][31:0]
         };
     endcase
   end
 
-  // Stage 1 captures base products.  Stage 2 rebuilds each logical
-  // product.  Stage 3 adds the local K lanes.
+  /*
+   * Stage 1 captures products, stage 2 adds the K lanes belonging to each
+   * packed result, and stage 3 registers the contribution bus.  Payload
+   * registers do not need reset values because the valid pipeline in the
+   * systolic array prevents stale data from being consumed.
+   */
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       product_mode_q <= MODE_INT16;
-      logical_product_mode_q <= MODE_INT16;
+      lane_sum_mode_q <= MODE_INT16;
       contribution_mode_o <= MODE_INT16;
     end else begin
       if (mul_en_i) begin
-        for (integer product = 0; product < 16; product++)
-          product_q[product] <= mul_product_comb[product];
-
-        case (mode_i)
-          MODE_INT8: product_mode_q <= MODE_INT8;
-          MODE_INT4: product_mode_q <= MODE_INT4;
-          default:   product_mode_q <= MODE_INT16;
-        endcase
+        for (int unsigned product = 0; product < 16; product++)
+          product_q[product] <= product_comb[product];
+        product_mode_q <= supported_mode(mode_i);
       end
 
       if (reassemble_en_i) begin
-        for (integer logical_product = 0;
-             logical_product < 16;
-             logical_product++)
-          logical_product_q[logical_product] <=
-            logical_product_comb[logical_product][31:0];
-        logical_product_mode_q <= product_mode_q;
+        for (int unsigned lane = 0; lane < 4; lane++)
+          lane_sum_q[lane] <= lane_sum_comb[lane];
+        lane_sum_mode_q <= product_mode_q;
       end
 
       if (reduce_en_i) begin
         contribution_o <= contribution_comb;
-        contribution_mode_o <= logical_product_mode_q;
+        contribution_mode_o <= lane_sum_mode_q;
       end
     end
   end
