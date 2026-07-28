@@ -72,6 +72,8 @@ module npu_matrix_dual_context #(
 
   logic context_task_valid [0:1];
   logic context_task_ready [0:1];
+  logic context_outer_supported [0:1];
+  logic context_local_psum_valid [0:1];
 
   logic context_done_valid [0:1];
   logic context_done_ready [0:1];
@@ -128,6 +130,10 @@ module npu_matrix_dual_context #(
     .context0_task_ready_i(context_task_ready[0]),
     .context1_task_valid_o(context_task_valid[1]),
     .context1_task_ready_i(context_task_ready[1]),
+    .context1_eligible_i(context_outer_supported[1]),
+    .context0_local_psum_valid_i(
+      context_local_psum_valid[0]
+    ),
     .context0_done_valid_i(context_done_valid[0]),
     .context0_done_ready_o(context_done_ready[0]),
     .context0_done_status_i(context_done_status[0]),
@@ -160,7 +166,8 @@ module npu_matrix_dual_context #(
     for (genvar ctx_index = 0;
          ctx_index < 2; ctx_index++) begin : g_context
       npu_matrix_engine #(
-        .LOCAL_PSUM_ENABLE(ctx_index == 0)
+        .LOCAL_PSUM_ENABLE(bit'(1 - ctx_index)),
+        .SCALAR_ENABLE(bit'(1 - ctx_index))
       ) u_controller (
         .clk_i(clk_i),
         .reset_n(reset_n),
@@ -169,6 +176,12 @@ module npu_matrix_dual_context #(
         .opcode_i(opcode_i),
         .command_id_i(command_id_i),
         .desc_i(desc_i),
+        .task_outer_supported_o(
+          context_outer_supported[ctx_index]
+        ),
+        .local_psum_valid_o(
+          context_local_psum_valid[ctx_index]
+        ),
         .pe_req_valid_o(context_pe_req_valid[ctx_index]),
         .pe_req_ready_i(context_pe_req_ready[ctx_index]),
         .pe_req_local_tag_o(context_pe_req_tag[ctx_index]),

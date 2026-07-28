@@ -12,6 +12,8 @@ module npu_matrix_context_dispatch (
   input  logic          context0_task_ready_i,
   output logic          context1_task_valid_o,
   input  logic          context1_task_ready_i,
+  input  logic          context1_eligible_i,
+  input  logic          context0_local_psum_valid_i,
 
   input  logic          context0_done_valid_i,
   output logic          context0_done_ready_o,
@@ -79,16 +81,28 @@ module npu_matrix_context_dispatch (
         task_grant_valid = 1'b1;
         task_grant_context = CONTEXT0;
       end
+    end else if (context0_local_psum_valid_i) begin
+      if (
+        !context1_active_q && context1_task_ready_i &&
+        context1_eligible_i
+      ) begin
+        task_grant_valid = 1'b1;
+        task_grant_context = CONTEXT1;
+      end
     end else if (
       !context0_active_q && context0_task_ready_i &&
-      !context1_active_q && context1_task_ready_i
+      !context1_active_q && context1_task_ready_i &&
+      context1_eligible_i
     ) begin
       task_grant_valid = 1'b1;
       task_grant_context = next_task_context_q;
     end else if (!context0_active_q && context0_task_ready_i) begin
       task_grant_valid = 1'b1;
       task_grant_context = CONTEXT0;
-    end else if (!context1_active_q && context1_task_ready_i) begin
+    end else if (
+      !context1_active_q && context1_task_ready_i &&
+      context1_eligible_i
+    ) begin
       task_grant_valid = 1'b1;
       task_grant_context = CONTEXT1;
     end

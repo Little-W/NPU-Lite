@@ -66,6 +66,7 @@ module tb_npu_engines;
 
     logic matrix_task_valid;
     logic matrix_task_ready;
+    logic matrix_outer_supported;
     logic [7:0] matrix_opcode;
     logic [11:0] matrix_command_id;
     logic [2047:0] matrix_desc;
@@ -83,6 +84,26 @@ module tb_npu_engines;
     logic matrix_l1_rsp_ready;
     logic [63:0] matrix_l1_rsp_rdata;
     logic [2:0] matrix_l1_rsp_status;
+    logic matrix_pe_req_valid;
+    logic matrix_pe_req_ready;
+    logic [10:0] matrix_pe_req_tag;
+    logic matrix_pe_req_elementwise;
+    logic [1:0] matrix_pe_req_dtype_a;
+    logic [1:0] matrix_pe_req_dtype_b;
+    logic [3:0] matrix_pe_req_group_enable;
+    logic [255:0] matrix_pe_req_operand_a;
+    logic [255:0] matrix_pe_req_operand_b;
+    logic matrix_pe_rsp_valid;
+    logic [10:0] matrix_pe_rsp_tag;
+    logic matrix_pe_rsp_elementwise;
+    logic [1:0] matrix_pe_rsp_dtype_a;
+    logic [1:0] matrix_pe_rsp_dtype_b;
+    logic [3:0] matrix_pe_rsp_group_enable;
+    logic matrix_pe_rsp_pair_valid;
+    logic matrix_pe_rsp_error;
+    logic [255:0] matrix_pe_rsp_dot_contributions;
+    logic [4:0] matrix_pe_rsp_element_count;
+    logic [511:0] matrix_pe_rsp_elements;
 
     logic vector_task_valid;
     logic vector_task_ready;
@@ -103,6 +124,32 @@ module tb_npu_engines;
     logic vector_l1_rsp_ready;
     logic [63:0] vector_l1_rsp_rdata;
     logic [2:0] vector_l1_rsp_status;
+    logic vector_pe_req_valid;
+    logic vector_pe_req_ready;
+    logic [10:0] vector_pe_req_tag;
+    logic vector_pe_req_elementwise;
+    logic [1:0] vector_pe_req_dtype_a;
+    logic [1:0] vector_pe_req_dtype_b;
+    logic [3:0] vector_pe_req_group_enable;
+    logic [255:0] vector_pe_req_operand_a;
+    logic [255:0] vector_pe_req_operand_b;
+    logic vector_pe_rsp_valid;
+    logic [10:0] vector_pe_rsp_tag;
+    logic vector_pe_rsp_elementwise;
+    logic [1:0] vector_pe_rsp_dtype_a;
+    logic [1:0] vector_pe_rsp_dtype_b;
+    logic [3:0] vector_pe_rsp_group_enable;
+    logic vector_pe_rsp_pair_valid;
+    logic vector_pe_rsp_error;
+    logic [255:0] vector_pe_rsp_dot_contributions;
+    logic [4:0] vector_pe_rsp_element_count;
+    logic [511:0] vector_pe_rsp_elements;
+    logic [31:0] matrix_pe_grant_count;
+    logic [31:0] vector_pe_grant_count;
+    logic [31:0] matrix_pe_wait_count;
+    logic [31:0] vector_pe_wait_count;
+    logic [31:0] pe_conflict_count;
+    logic [31:0] pe_idle_count;
 
     logic complex_task_valid;
     logic complex_task_ready;
@@ -132,6 +179,7 @@ module tb_npu_engines;
     logic [31:0] l1_engine_handshakes_q;
     logic [31:0] mif_handshakes_q;
     logic unused_l1_client5;
+    logic unused_shared_pe_status;
     integer byte_index;
 
     assign l1_req_valid = {
@@ -184,6 +232,15 @@ module tb_npu_engines;
         l1_rsp_valid[5],
         l1_rsp_rdata[5*64 +: 64],
         l1_rsp_status[5*3 +: 3]
+    };
+    assign unused_shared_pe_status = ^{
+        matrix_outer_supported,
+        matrix_pe_grant_count,
+        vector_pe_grant_count,
+        matrix_pe_wait_count,
+        vector_pe_wait_count,
+        pe_conflict_count,
+        pe_idle_count
     };
 
     npu_l1buf #(
@@ -250,6 +307,30 @@ module tb_npu_engines;
         .opcode_i(matrix_opcode),
         .command_id_i(matrix_command_id),
         .desc_i(matrix_desc),
+        .task_outer_supported_o(matrix_outer_supported),
+        .local_psum_valid_o(),
+        .pe_req_valid_o(matrix_pe_req_valid),
+        .pe_req_ready_i(matrix_pe_req_ready),
+        .pe_req_local_tag_o(matrix_pe_req_tag),
+        .pe_req_elementwise_o(matrix_pe_req_elementwise),
+        .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
+        .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
+        .pe_req_group_enable_o(matrix_pe_req_group_enable),
+        .pe_req_operand_a_o(matrix_pe_req_operand_a),
+        .pe_req_operand_b_o(matrix_pe_req_operand_b),
+        .pe_rsp_valid_i(matrix_pe_rsp_valid),
+        .pe_rsp_local_tag_i(matrix_pe_rsp_tag),
+        .pe_rsp_elementwise_i(matrix_pe_rsp_elementwise),
+        .pe_rsp_dtype_a_i(matrix_pe_rsp_dtype_a),
+        .pe_rsp_dtype_b_i(matrix_pe_rsp_dtype_b),
+        .pe_rsp_group_enable_i(matrix_pe_rsp_group_enable),
+        .pe_rsp_pair_valid_i(matrix_pe_rsp_pair_valid),
+        .pe_rsp_error_i(matrix_pe_rsp_error),
+        .pe_rsp_dot_contributions_i(
+            matrix_pe_rsp_dot_contributions
+        ),
+        .pe_rsp_element_count_i(matrix_pe_rsp_element_count),
+        .pe_rsp_elements_i(matrix_pe_rsp_elements),
         .done_valid_o(matrix_done_valid),
         .done_ready_i(1'b1),
         .done_status_o(matrix_done_status),
@@ -289,7 +370,84 @@ module tb_npu_engines;
         .l1_rsp_valid_i(vector_l1_rsp_valid),
         .l1_rsp_ready_o(vector_l1_rsp_ready),
         .l1_rsp_rdata_i(vector_l1_rsp_rdata),
-        .l1_rsp_status_i(vector_l1_rsp_status)
+        .l1_rsp_status_i(vector_l1_rsp_status),
+        .pe_req_valid_o(vector_pe_req_valid),
+        .pe_req_ready_i(vector_pe_req_ready),
+        .pe_req_local_tag_o(vector_pe_req_tag),
+        .pe_req_elementwise_o(vector_pe_req_elementwise),
+        .pe_req_dtype_a_o(vector_pe_req_dtype_a),
+        .pe_req_dtype_b_o(vector_pe_req_dtype_b),
+        .pe_req_group_enable_o(vector_pe_req_group_enable),
+        .pe_req_operand_a_o(vector_pe_req_operand_a),
+        .pe_req_operand_b_o(vector_pe_req_operand_b),
+        .pe_rsp_valid_i(vector_pe_rsp_valid),
+        .pe_rsp_local_tag_i(vector_pe_rsp_tag),
+        .pe_rsp_elementwise_i(vector_pe_rsp_elementwise),
+        .pe_rsp_dtype_a_i(vector_pe_rsp_dtype_a),
+        .pe_rsp_dtype_b_i(vector_pe_rsp_dtype_b),
+        .pe_rsp_group_enable_i(vector_pe_rsp_group_enable),
+        .pe_rsp_pair_valid_i(vector_pe_rsp_pair_valid),
+        .pe_rsp_error_i(vector_pe_rsp_error),
+        .pe_rsp_dot_contributions_i(
+            vector_pe_rsp_dot_contributions
+        ),
+        .pe_rsp_element_count_i(vector_pe_rsp_element_count),
+        .pe_rsp_elements_i(vector_pe_rsp_elements)
+    );
+
+    npu_mv_shared_mac u_shared_mac (
+        .clk_i,
+        .reset_n,
+        .matrix_req_valid_i(matrix_pe_req_valid),
+        .matrix_req_ready_o(matrix_pe_req_ready),
+        .matrix_req_tag_i(matrix_pe_req_tag),
+        .matrix_req_elementwise_i(matrix_pe_req_elementwise),
+        .matrix_req_dtype_a_i(matrix_pe_req_dtype_a),
+        .matrix_req_dtype_b_i(matrix_pe_req_dtype_b),
+        .matrix_req_group_enable_i(matrix_pe_req_group_enable),
+        .matrix_req_operand_a_i(matrix_pe_req_operand_a),
+        .matrix_req_operand_b_i(matrix_pe_req_operand_b),
+        .matrix_rsp_valid_o(matrix_pe_rsp_valid),
+        .matrix_rsp_tag_o(matrix_pe_rsp_tag),
+        .matrix_rsp_elementwise_o(matrix_pe_rsp_elementwise),
+        .matrix_rsp_dtype_a_o(matrix_pe_rsp_dtype_a),
+        .matrix_rsp_dtype_b_o(matrix_pe_rsp_dtype_b),
+        .matrix_rsp_group_enable_o(matrix_pe_rsp_group_enable),
+        .matrix_rsp_pair_valid_o(matrix_pe_rsp_pair_valid),
+        .matrix_rsp_error_o(matrix_pe_rsp_error),
+        .matrix_rsp_dot_contributions_o(
+            matrix_pe_rsp_dot_contributions
+        ),
+        .matrix_rsp_element_count_o(matrix_pe_rsp_element_count),
+        .matrix_rsp_elements_o(matrix_pe_rsp_elements),
+        .vector_req_valid_i(vector_pe_req_valid),
+        .vector_req_ready_o(vector_pe_req_ready),
+        .vector_req_tag_i(vector_pe_req_tag),
+        .vector_req_elementwise_i(vector_pe_req_elementwise),
+        .vector_req_dtype_a_i(vector_pe_req_dtype_a),
+        .vector_req_dtype_b_i(vector_pe_req_dtype_b),
+        .vector_req_group_enable_i(vector_pe_req_group_enable),
+        .vector_req_operand_a_i(vector_pe_req_operand_a),
+        .vector_req_operand_b_i(vector_pe_req_operand_b),
+        .vector_rsp_valid_o(vector_pe_rsp_valid),
+        .vector_rsp_tag_o(vector_pe_rsp_tag),
+        .vector_rsp_elementwise_o(vector_pe_rsp_elementwise),
+        .vector_rsp_dtype_a_o(vector_pe_rsp_dtype_a),
+        .vector_rsp_dtype_b_o(vector_pe_rsp_dtype_b),
+        .vector_rsp_group_enable_o(vector_pe_rsp_group_enable),
+        .vector_rsp_pair_valid_o(vector_pe_rsp_pair_valid),
+        .vector_rsp_error_o(vector_pe_rsp_error),
+        .vector_rsp_dot_contributions_o(
+            vector_pe_rsp_dot_contributions
+        ),
+        .vector_rsp_element_count_o(vector_pe_rsp_element_count),
+        .vector_rsp_elements_o(vector_pe_rsp_elements),
+        .matrix_grant_count_o(matrix_pe_grant_count),
+        .vector_grant_count_o(vector_pe_grant_count),
+        .matrix_wait_cycle_count_o(matrix_pe_wait_count),
+        .vector_wait_cycle_count_o(vector_pe_wait_count),
+        .request_conflict_cycle_count_o(pe_conflict_count),
+        .pe_idle_cycle_count_o(pe_idle_count)
     );
 
     npu_complex_engine u_complex (
@@ -560,11 +718,11 @@ module tb_npu_engines;
             start_matrix();
             do begin
                 @(posedge clk_i);
-                if (u_matrix.u_scalar_engine.state_q ==
+                if (u_matrix.g_scalar_engine.u_scalar_engine.state_q ==
                     MATRIX_ST_EP_MUL) begin
                     saw_mul = 1'b1;
                 end
-                if (u_matrix.u_scalar_engine.state_q ==
+                if (u_matrix.g_scalar_engine.u_scalar_engine.state_q ==
                     MATRIX_ST_EP_SHIFT) begin
                     check(
                         saw_mul,
@@ -575,7 +733,8 @@ module tb_npu_engines;
                     );
                     check(
                         $signed(
-                            u_matrix.u_scalar_engine.requant_product_q
+                            u_matrix.g_scalar_engine.u_scalar_engine
+                              .requant_product_q
                         ) == expected_product,
                         $sformatf(
                             "%s integer scaled product mismatch",
@@ -584,7 +743,7 @@ module tb_npu_engines;
                     );
                     saw_shift = 1'b1;
                 end
-                if (u_matrix.u_scalar_engine.state_q ==
+                if (u_matrix.g_scalar_engine.u_scalar_engine.state_q ==
                     MATRIX_ST_EP_CLIP) begin
                     check(
                         saw_shift,
@@ -595,7 +754,8 @@ module tb_npu_engines;
                     );
                     check(
                         $signed(
-                            u_matrix.u_scalar_engine.epilogue_value_q
+                            u_matrix.g_scalar_engine.u_scalar_engine
+                              .epilogue_value_q
                         ) == expected_shifted,
                         $sformatf(
                             "%s rounded or 64-bit saturated value mismatch",

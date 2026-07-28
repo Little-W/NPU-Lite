@@ -64,6 +64,8 @@ module tb_npu_matrix_engine;
     .opcode_i(opcode),
     .command_id_i(command_id),
     .desc_i(desc),
+    .task_outer_supported_o(),
+    .local_psum_valid_o(),
     .pe_req_valid_o(pe_req_valid),
     .pe_req_ready_i(pe_req_ready),
     .pe_req_local_tag_o(pe_req_local_tag),
@@ -985,22 +987,34 @@ module tb_npu_matrix_engine;
       while (!done_valid && timeout < 20000) begin
         @(negedge clk);
         timeout = timeout + 1;
-        if (dut.u_scalar_engine.state_q == MATRIX_ST_EP_MUL) begin
+        if (
+          dut.g_scalar_engine.u_scalar_engine.state_q ==
+          MATRIX_ST_EP_MUL
+        ) begin
           mul_cycles = mul_cycles + 1;
-          if (dut.u_scalar_engine.requant_mul_phase_q)
+          if (
+            dut.g_scalar_engine.u_scalar_engine
+              .requant_mul_phase_q
+          )
             saw_second_phase = 1'b1;
           else
             saw_first_phase = 1'b1;
         end
-        if (dut.u_scalar_engine.state_q == MATRIX_ST_EP_ABS) begin
+        if (
+          dut.g_scalar_engine.u_scalar_engine.state_q ==
+          MATRIX_ST_EP_ABS
+        ) begin
           saw_product = 1'b1;
-          if ($signed(dut.u_scalar_engine.requant_product_q) !==
+          if (
+            $signed(
+              dut.g_scalar_engine.u_scalar_engine.requant_product_q
+            ) !==
               expected_product)
             $fatal(
               1,
               "%s product got=%032x expected=%032x",
               case_name,
-              dut.u_scalar_engine.requant_product_q,
+              dut.g_scalar_engine.u_scalar_engine.requant_product_q,
               expected_product
             );
         end

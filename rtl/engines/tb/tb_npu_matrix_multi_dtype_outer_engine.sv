@@ -84,6 +84,7 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     .command_id_i(command_id),
     .desc_i(desc),
     .task_supported_o(task_supported),
+    .local_psum_valid_o(),
     .pe_req_valid_o(pe_req_valid),
     .pe_req_ready_i(pe_req_ready),
     .pe_req_local_tag_o(pe_req_local_tag),

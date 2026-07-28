@@ -1,5 +1,6 @@
 module npu_matrix_engine #(
-  parameter bit LOCAL_PSUM_ENABLE = 1'b1
+  parameter bit LOCAL_PSUM_ENABLE = 1'b1,
+  parameter bit SCALAR_ENABLE = 1'b1
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -9,6 +10,8 @@ module npu_matrix_engine #(
   input  logic [7:0]    opcode_i,
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
+  output logic          task_outer_supported_o,
+  output logic          local_psum_valid_o,
 
   output logic          pe_req_valid_o,
   input  logic          pe_req_ready_i,
@@ -51,11 +54,12 @@ module npu_matrix_engine #(
 
   import npu_engine_pkg::*;
 
-  typedef enum logic [1:0] {
+  typedef enum logic [2:0] {
     PATH_IDLE,
     PATH_CLASSIFY,
     PATH_SCALAR,
-    PATH_OUTER
+    PATH_OUTER,
+    PATH_REJECT
   } path_t;
 
   path_t active_path_q;
@@ -100,6 +104,7 @@ module npu_matrix_engine #(
   logic [7:0] multi_dtype_outer_l1_req_wstrb;
   logic multi_dtype_outer_l1_rsp_ready;
   logic multi_dtype_outer_task_supported;
+  logic multi_dtype_outer_local_psum_valid;
   logic multi_dtype_outer_pe_req_valid;
   logic [10:0] multi_dtype_outer_pe_req_local_tag;
   logic multi_dtype_outer_pe_req_elementwise;
@@ -112,6 +117,17 @@ module npu_matrix_engine #(
   wire choose_outer =
     multi_dtype_outer_task_supported;
   wire idle_path = active_path_q == PATH_IDLE;
+  wire [7:0] outer_decode_opcode =
+    idle_path ? opcode_i : task_opcode_q;
+  wire [11:0] outer_decode_command_id =
+    idle_path ? command_id_i : task_command_id_q;
+  wire [2047:0] outer_decode_desc =
+    idle_path ? desc_i : task_desc_q;
+
+  assign task_outer_supported_o =
+    multi_dtype_outer_task_supported;
+  assign local_psum_valid_o =
+    multi_dtype_outer_local_psum_valid;
 
   assign scalar_task_valid =
     active_path_q == PATH_SCALAR && !child_issued_q;
@@ -119,58 +135,88 @@ module npu_matrix_engine #(
     active_path_q == PATH_OUTER && !child_issued_q;
   assign task_ready_o = idle_path;
 
-  npu_matrix_scalar_engine u_scalar_engine (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .task_valid_i(scalar_task_valid),
-    .task_ready_o(scalar_task_ready),
-    .opcode_i(task_opcode_q),
-    .command_id_i(task_command_id_q),
-    .desc_i(task_desc_q),
-    .pe_req_valid_o(scalar_pe_req_valid),
-    .pe_req_ready_i(
-      pe_req_ready_i && active_path_q == PATH_SCALAR
-    ),
-    .pe_req_local_tag_o(scalar_pe_req_local_tag),
-    .pe_req_elementwise_o(scalar_pe_req_elementwise),
-    .pe_req_dtype_a_o(scalar_pe_req_dtype_a),
-    .pe_req_dtype_b_o(scalar_pe_req_dtype_b),
-    .pe_req_group_enable_o(scalar_pe_req_group_enable),
-    .pe_req_operand_a_o(scalar_pe_req_operand_a),
-    .pe_req_operand_b_o(scalar_pe_req_operand_b),
-    .pe_rsp_valid_i(
-      pe_rsp_valid_i && active_path_q == PATH_SCALAR
-    ),
-    .pe_rsp_local_tag_i(pe_rsp_local_tag_i),
-    .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
-    .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
-    .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
-    .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
-    .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
-    .pe_rsp_error_i(pe_rsp_error_i),
-    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions_i),
-    .pe_rsp_element_count_i(pe_rsp_element_count_i),
-    .pe_rsp_elements_i(pe_rsp_elements_i),
-    .done_valid_o(scalar_done_valid),
-    .done_ready_i(done_ready_i && active_path_q == PATH_SCALAR),
-    .done_status_o(scalar_done_status),
-    .done_fault_addr_o(scalar_done_fault_addr),
-    .done_progress_o(scalar_done_progress),
-    .l1_req_valid_o(scalar_l1_req_valid),
-    .l1_req_ready_i(
-      l1_req_ready_i && active_path_q == PATH_SCALAR
-    ),
-    .l1_req_write_o(scalar_l1_req_write),
-    .l1_req_addr_o(scalar_l1_req_addr),
-    .l1_req_wdata_o(scalar_l1_req_wdata),
-    .l1_req_wstrb_o(scalar_l1_req_wstrb),
-    .l1_rsp_valid_i(
-      l1_rsp_valid_i && active_path_q == PATH_SCALAR
-    ),
-    .l1_rsp_ready_o(scalar_l1_rsp_ready),
-    .l1_rsp_rdata_i(l1_rsp_rdata_i),
-    .l1_rsp_status_i(l1_rsp_status_i)
-  );
+  generate
+    if (SCALAR_ENABLE) begin : g_scalar_engine
+      npu_matrix_scalar_engine u_scalar_engine (
+        .clk_i(clk_i),
+        .reset_n(reset_n),
+        .task_valid_i(scalar_task_valid),
+        .task_ready_o(scalar_task_ready),
+        .opcode_i(task_opcode_q),
+        .command_id_i(task_command_id_q),
+        .desc_i(task_desc_q),
+        .pe_req_valid_o(scalar_pe_req_valid),
+        .pe_req_ready_i(
+          pe_req_ready_i && active_path_q == PATH_SCALAR
+        ),
+        .pe_req_local_tag_o(scalar_pe_req_local_tag),
+        .pe_req_elementwise_o(scalar_pe_req_elementwise),
+        .pe_req_dtype_a_o(scalar_pe_req_dtype_a),
+        .pe_req_dtype_b_o(scalar_pe_req_dtype_b),
+        .pe_req_group_enable_o(scalar_pe_req_group_enable),
+        .pe_req_operand_a_o(scalar_pe_req_operand_a),
+        .pe_req_operand_b_o(scalar_pe_req_operand_b),
+        .pe_rsp_valid_i(
+          pe_rsp_valid_i && active_path_q == PATH_SCALAR
+        ),
+        .pe_rsp_local_tag_i(pe_rsp_local_tag_i),
+        .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
+        .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
+        .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
+        .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
+        .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
+        .pe_rsp_error_i(pe_rsp_error_i),
+        .pe_rsp_dot_contributions_i(
+          pe_rsp_dot_contributions_i
+        ),
+        .pe_rsp_element_count_i(pe_rsp_element_count_i),
+        .pe_rsp_elements_i(pe_rsp_elements_i),
+        .done_valid_o(scalar_done_valid),
+        .done_ready_i(
+          done_ready_i && active_path_q == PATH_SCALAR
+        ),
+        .done_status_o(scalar_done_status),
+        .done_fault_addr_o(scalar_done_fault_addr),
+        .done_progress_o(scalar_done_progress),
+        .l1_req_valid_o(scalar_l1_req_valid),
+        .l1_req_ready_i(
+          l1_req_ready_i && active_path_q == PATH_SCALAR
+        ),
+        .l1_req_write_o(scalar_l1_req_write),
+        .l1_req_addr_o(scalar_l1_req_addr),
+        .l1_req_wdata_o(scalar_l1_req_wdata),
+        .l1_req_wstrb_o(scalar_l1_req_wstrb),
+        .l1_rsp_valid_i(
+          l1_rsp_valid_i && active_path_q == PATH_SCALAR
+        ),
+        .l1_rsp_ready_o(scalar_l1_rsp_ready),
+        .l1_rsp_rdata_i(l1_rsp_rdata_i),
+        .l1_rsp_status_i(l1_rsp_status_i)
+      );
+    end else begin : g_no_scalar_engine
+      always_comb begin
+        scalar_task_ready = 1'b0;
+        scalar_done_valid = 1'b0;
+        scalar_done_status = NPU_STATUS_BAD_DESC;
+        scalar_done_fault_addr = 48'd0;
+        scalar_done_progress = 64'd0;
+        scalar_l1_req_valid = 1'b0;
+        scalar_l1_req_write = 1'b0;
+        scalar_l1_req_addr = 20'd0;
+        scalar_l1_req_wdata = 64'd0;
+        scalar_l1_req_wstrb = 8'd0;
+        scalar_l1_rsp_ready = 1'b0;
+        scalar_pe_req_valid = 1'b0;
+        scalar_pe_req_local_tag = 11'd0;
+        scalar_pe_req_elementwise = 1'b0;
+        scalar_pe_req_dtype_a = NPU_DTYPE_INT16;
+        scalar_pe_req_dtype_b = NPU_DTYPE_INT16;
+        scalar_pe_req_group_enable = 4'd0;
+        scalar_pe_req_operand_a = 256'd0;
+        scalar_pe_req_operand_b = 256'd0;
+      end
+    end
+  endgenerate
 
   npu_matrix_multi_dtype_outer_engine #(
     .LOCAL_PSUM_ENABLE(LOCAL_PSUM_ENABLE)
@@ -179,10 +225,11 @@ module npu_matrix_engine #(
     .reset_n(reset_n),
     .task_valid_i(multi_dtype_outer_task_valid),
     .task_ready_o(multi_dtype_outer_task_ready),
-    .opcode_i(task_opcode_q),
-    .command_id_i(task_command_id_q),
-    .desc_i(task_desc_q),
+    .opcode_i(outer_decode_opcode),
+    .command_id_i(outer_decode_command_id),
+    .desc_i(outer_decode_desc),
     .task_supported_o(multi_dtype_outer_task_supported),
+    .local_psum_valid_o(multi_dtype_outer_local_psum_valid),
     .pe_req_valid_o(multi_dtype_outer_pe_req_valid),
     .pe_req_ready_i(
       pe_req_ready_i && active_path_q == PATH_OUTER
@@ -302,6 +349,11 @@ module npu_matrix_engine #(
           multi_dtype_outer_pe_req_operand_b;
       end
 
+      PATH_REJECT: begin
+        done_valid_o = 1'b1;
+        done_status_o = NPU_STATUS_BAD_DESC;
+      end
+
       default: begin end
     endcase
   end
@@ -325,8 +377,10 @@ module npu_matrix_engine #(
           outer_task_count_q <= outer_task_count_q + 1'b1;
           multi_dtype_outer_task_count_q <=
             multi_dtype_outer_task_count_q + 1'b1;
-        end else
+        end else if (SCALAR_ENABLE)
           active_path_q <= PATH_SCALAR;
+        else
+          active_path_q <= PATH_REJECT;
       end else if (
         (active_path_q == PATH_SCALAR &&
          scalar_task_valid && scalar_task_ready) ||
@@ -339,7 +393,8 @@ module npu_matrix_engine #(
         (active_path_q == PATH_SCALAR &&
          scalar_done_valid && done_ready_i) ||
         (active_path_q == PATH_OUTER &&
-         multi_dtype_outer_done_valid && done_ready_i)
+         multi_dtype_outer_done_valid && done_ready_i) ||
+        (active_path_q == PATH_REJECT && done_ready_i)
       ) begin
         active_path_q <= PATH_IDLE;
         child_issued_q <= 1'b0;

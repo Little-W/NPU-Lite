@@ -507,6 +507,10 @@ module tb_npu_matrix_dual_context;
     logic completed_202;
     logic completed_203;
     logic completed_204;
+    logic completed_205;
+    logic second_handshake_seen;
+    integer accepts_before_second;
+    integer second_accept_timeout;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -669,9 +673,63 @@ module tb_npu_matrix_dual_context;
         TASK1_A, TASK1_B, TASK1_C, 4, 16, 64
       )
     );
+
+    /*
+     * Keep both active tasks at the shared PE, then present another outer
+     * GEMM.  The retained local partial sum reserves context0, so this task
+     * must wait for context1 instead of being accepted by context0.
+     */
     @(negedge clk);
+    opcode = NPU_MATRIX_GEMM;
+    command_id = 12'h205;
+    desc = build_gemm_desc(
+      TASK0_A, TASK0_B, TASK0_C, 4, 16, 16
+    );
+    task_valid = 1'b1;
+    accepts_before_second = accept_count;
+    repeat (8) begin
+      @(posedge clk);
+      if (task_ready)
+        $fatal(
+          1,
+          "second GEMM accepted while context1 was occupied"
+        );
+      @(negedge clk);
+      if (accept_count != accepts_before_second)
+        $fatal(1, "blocked GEMM changed the accept count");
+      if (!dut.context_local_psum_valid[0])
+        $fatal(1, "local partial sum was lost while GEMM waited");
+      if (
+        context_active != 2'b11 ||
+        context0_command_id != 12'h202 ||
+        context1_command_id != 12'h204
+      )
+        $fatal(
+          1,
+          "unexpected residents while second GEMM waited"
+        );
+    end
+
     local_overlap_pe_hold = 1'b0;
-    wait_for_done_count(5);
+    second_handshake_seen = 1'b0;
+    second_accept_timeout = 0;
+    while (
+      !second_handshake_seen &&
+      second_accept_timeout < 1000000
+    ) begin
+      @(posedge clk);
+      second_handshake_seen = task_ready;
+      @(negedge clk);
+      second_accept_timeout++;
+    end
+    task_valid = 1'b0;
+    if (
+      !second_handshake_seen ||
+      accept_count != accepts_before_second + 1
+    )
+      $fatal(1, "second GEMM did not enter context1");
+
+    wait_for_done_count(6);
     if (!saw_local_psum_matrix_overlap)
       $fatal(
         1,
@@ -696,28 +754,31 @@ module tb_npu_matrix_dual_context;
       12'h203,
       build_accum_desc(LOCAL_A, LOCAL_B, LOCAL_C)
     );
-    wait_for_done_count(6);
+    wait_for_done_count(7);
 
     if (
       accepted_context[2] != 1'b0 ||
       accepted_context[3] != 1'b0 ||
       accepted_context[4] != 1'b1 ||
-      accepted_context[5] != 1'b0
+      accepted_context[5] != 1'b1 ||
+      accepted_context[6] != 1'b0
     )
       $fatal(
         1,
-        "local/GEMM routing mismatch contexts=%0d/%0d/%0d/%0d",
+        "local/GEMM routing mismatch contexts=%0d/%0d/%0d/%0d/%0d",
         accepted_context[2],
         accepted_context[3],
         accepted_context[4],
-        accepted_context[5]
+        accepted_context[5],
+        accepted_context[6]
       );
 
     completed_201 = 1'b0;
     completed_202 = 1'b0;
     completed_203 = 1'b0;
     completed_204 = 1'b0;
-    for (integer index = 2; index < 6; index++) begin
+    completed_205 = 1'b0;
+    for (integer index = 2; index < 7; index++) begin
       if (
         completed_status[index] != NPU_STATUS_SUCCESS
       )
@@ -732,6 +793,7 @@ module tb_npu_matrix_dual_context;
         12'h202: completed_202 = 1'b1;
         12'h203: completed_203 = 1'b1;
         12'h204: completed_204 = 1'b1;
+        12'h205: completed_205 = 1'b1;
         default:
           $fatal(
             1,
@@ -744,15 +806,17 @@ module tb_npu_matrix_dual_context;
       !completed_201 ||
       !completed_202 ||
       !completed_203 ||
-      !completed_204
+      !completed_204 ||
+      !completed_205
     )
       $fatal(
         1,
-        "missing local/GEMM completion flags=%0b/%0b/%0b/%0b",
+        "missing local/GEMM completion flags=%0b/%0b/%0b/%0b/%0b",
         completed_201,
         completed_202,
         completed_203,
-        completed_204
+        completed_204,
+        completed_205
       );
     if (read_i32(LOCAL_C) != 12)
       $fatal(

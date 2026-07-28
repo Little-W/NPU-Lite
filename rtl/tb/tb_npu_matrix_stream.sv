@@ -28,6 +28,7 @@ module tb_npu_matrix_stream;
 
   logic matrix_task_valid;
   logic matrix_task_ready;
+  logic matrix_outer_supported;
   logic [7:0] matrix_task_opcode;
   logic [11:0] matrix_task_command_id;
   logic [2047:0] matrix_task_desc;
@@ -48,6 +49,26 @@ module tb_npu_matrix_stream;
   logic matrix_l1_rsp_ready;
   logic [63:0] matrix_l1_rsp_rdata;
   logic [2:0] matrix_l1_rsp_status;
+  logic matrix_pe_req_valid;
+  logic matrix_pe_req_ready;
+  logic [10:0] matrix_pe_req_tag;
+  logic matrix_pe_req_elementwise;
+  logic [1:0] matrix_pe_req_dtype_a;
+  logic [1:0] matrix_pe_req_dtype_b;
+  logic [3:0] matrix_pe_req_group_enable;
+  logic [255:0] matrix_pe_req_operand_a;
+  logic [255:0] matrix_pe_req_operand_b;
+  logic matrix_pe_rsp_valid;
+  logic [11:0] matrix_pe_rsp_tag;
+  logic matrix_pe_rsp_elementwise;
+  logic [1:0] matrix_pe_rsp_dtype_a;
+  logic [1:0] matrix_pe_rsp_dtype_b;
+  logic [3:0] matrix_pe_rsp_group_enable;
+  logic matrix_pe_rsp_pair_valid;
+  logic matrix_pe_rsp_error;
+  logic [255:0] matrix_pe_rsp_dot_contributions;
+  logic [4:0] matrix_pe_rsp_element_count;
+  logic [511:0] matrix_pe_rsp_elements;
 
   logic bfm_req_valid;
   logic bfm_req_ready;
@@ -492,6 +513,30 @@ module tb_npu_matrix_stream;
     .opcode_i(matrix_task_opcode),
     .command_id_i(matrix_task_command_id),
     .desc_i(matrix_task_desc),
+    .task_outer_supported_o(matrix_outer_supported),
+    .local_psum_valid_o(),
+    .pe_req_valid_o(matrix_pe_req_valid),
+    .pe_req_ready_i(matrix_pe_req_ready),
+    .pe_req_local_tag_o(matrix_pe_req_tag),
+    .pe_req_elementwise_o(matrix_pe_req_elementwise),
+    .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
+    .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
+    .pe_req_group_enable_o(matrix_pe_req_group_enable),
+    .pe_req_operand_a_o(matrix_pe_req_operand_a),
+    .pe_req_operand_b_o(matrix_pe_req_operand_b),
+    .pe_rsp_valid_i(matrix_pe_rsp_valid),
+    .pe_rsp_local_tag_i(matrix_pe_rsp_tag[10:0]),
+    .pe_rsp_elementwise_i(matrix_pe_rsp_elementwise),
+    .pe_rsp_dtype_a_i(matrix_pe_rsp_dtype_a),
+    .pe_rsp_dtype_b_i(matrix_pe_rsp_dtype_b),
+    .pe_rsp_group_enable_i(matrix_pe_rsp_group_enable),
+    .pe_rsp_pair_valid_i(matrix_pe_rsp_pair_valid),
+    .pe_rsp_error_i(matrix_pe_rsp_error),
+    .pe_rsp_dot_contributions_i(
+      matrix_pe_rsp_dot_contributions
+    ),
+    .pe_rsp_element_count_i(matrix_pe_rsp_element_count),
+    .pe_rsp_elements_i(matrix_pe_rsp_elements),
     .done_valid_o(matrix_done_valid),
     .done_ready_i(matrix_done_ready),
     .done_status_o(matrix_done_status),
@@ -507,6 +552,33 @@ module tb_npu_matrix_stream;
     .l1_rsp_ready_o(matrix_l1_rsp_ready),
     .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
     .l1_rsp_status_i(matrix_l1_rsp_status)
+  );
+
+  npu_shared_mac_pe_array u_matrix_pe (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(matrix_pe_req_valid),
+    .req_ready_o(matrix_pe_req_ready),
+    .req_client_tag_i({1'b0, matrix_pe_req_tag}),
+    .req_elementwise_i(matrix_pe_req_elementwise),
+    .req_dtype_a_i(matrix_pe_req_dtype_a),
+    .req_dtype_b_i(matrix_pe_req_dtype_b),
+    .req_group_enable_i(matrix_pe_req_group_enable),
+    .req_operand_a_i(matrix_pe_req_operand_a),
+    .req_operand_b_i(matrix_pe_req_operand_b),
+    .rsp_valid_o(matrix_pe_rsp_valid),
+    .rsp_client_tag_o(matrix_pe_rsp_tag),
+    .rsp_elementwise_o(matrix_pe_rsp_elementwise),
+    .rsp_dtype_a_o(matrix_pe_rsp_dtype_a),
+    .rsp_dtype_b_o(matrix_pe_rsp_dtype_b),
+    .rsp_group_enable_o(matrix_pe_rsp_group_enable),
+    .rsp_pair_valid_o(matrix_pe_rsp_pair_valid),
+    .rsp_error_o(matrix_pe_rsp_error),
+    .rsp_dot_contributions_o(
+      matrix_pe_rsp_dot_contributions
+    ),
+    .rsp_element_count_o(matrix_pe_rsp_element_count),
+    .rsp_elements_o(matrix_pe_rsp_elements)
   );
 
   /* verilator lint_off PINCONNECTEMPTY */
@@ -791,7 +863,7 @@ module tb_npu_matrix_stream;
       end
 
       if (dispatch_count != 0 && done_count < TOTAL_TASKS) begin
-        if (u_matrix.active_path_q != 2'd0)
+        if (u_matrix.active_path_q != 3'd0)
           matrix_active_cycles <= matrix_active_cycles + 1;
         if (
           matrix_task_ready &&
@@ -813,15 +885,23 @@ module tb_npu_matrix_stream;
       if (matrix_l1_req_valid && !matrix_l1_req_ready)
         l1_wait_cycles <= l1_wait_cycles + 1;
 
-      if (u_matrix.u_outer_engine.mac_valid_q)
+      if (matrix_pe_req_valid && matrix_pe_req_ready)
         mac_cycles <= mac_cycles + 1;
-      if (u_matrix.u_outer_engine.state_q == 4'd2)
+      if (
+        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+          5'd4, 5'd5, 5'd6, 5'd7
+        }
+      )
         outer_load_cycles <= outer_load_cycles + 1;
-      if (u_matrix.u_outer_engine.state_q == 4'd7)
+      if (
+        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+          5'd9, 5'd14, 5'd17, 5'd18
+        }
+      )
         outer_epilogue_cycles <= outer_epilogue_cycles + 1;
       if (
-        u_matrix.u_outer_engine.state_q inside {
-          4'd8, 4'd9, 4'd10, 4'd11
+        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+          5'd10, 5'd11, 5'd12, 5'd13
         }
       )
         outer_c_access_cycles <= outer_c_access_cycles + 1;
@@ -874,11 +954,27 @@ module tb_npu_matrix_stream;
     end
 
     timeout = 0;
-    while (done_count < TOTAL_TASKS && timeout < 200000) begin
+    while (done_count < TOTAL_TASKS && timeout < 1000000) begin
       @(posedge clk);
       timeout++;
     end
-    if (done_count != TOTAL_TASKS)
+    if (done_count != TOTAL_TASKS) begin
+      $display(
+        "Matrix stream state: path=%0d outer=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b psum_outstanding=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b",
+        u_matrix.active_path_q,
+        u_matrix.u_multi_dtype_outer_engine.state_q,
+        matrix_pe_req_valid,
+        matrix_pe_req_ready,
+        matrix_pe_rsp_valid,
+        u_matrix.u_multi_dtype_outer_engine
+          .psum_request_outstanding,
+        matrix_l1_req_valid,
+        matrix_l1_req_ready,
+        matrix_l1_rsp_valid,
+        matrix_l1_rsp_ready,
+        matrix_l1_req_addr,
+        l1_idle
+      );
       $fatal(
         1,
         "Matrix stream timeout: accepted=%0d dispatch=%0d done=%0d",
@@ -886,6 +982,7 @@ module tb_npu_matrix_stream;
         dispatch_count,
         done_count
       );
+    end
 
     timeout = 0;
     while (completion_count < TOTAL_TASKS && timeout < 2000) begin
@@ -922,12 +1019,12 @@ module tb_npu_matrix_stream;
     if (completion_seen_q != {TOTAL_TASKS{1'b1}})
       $fatal(1, "not every command id reached scheduler completion");
     if (mac_cycles !=
-        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K)
+        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K / 2)
       $fatal(
         1,
         "MAC cycle count=%0d expected=%0d",
         mac_cycles,
-        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K
+        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K / 2
       );
     if (matrix_prefetch_hit_count != TOTAL_TASKS - 1)
       $fatal(

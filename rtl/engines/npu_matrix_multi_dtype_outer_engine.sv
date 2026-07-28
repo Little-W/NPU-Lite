@@ -10,6 +10,7 @@ module npu_matrix_multi_dtype_outer_engine #(
   input  logic [11:0]   command_id_i,
   input  logic [2047:0] desc_i,
   output logic          task_supported_o,
+  output logic          local_psum_valid_o,
 
   output logic          pe_req_valid_o,
   input  logic          pe_req_ready_i,
@@ -341,6 +342,8 @@ module npu_matrix_multi_dtype_outer_engine #(
       )
     );
   assign task_supported_o = incoming_desc_valid;
+  assign local_psum_valid_o =
+    LOCAL_PSUM_ENABLE && psum_valid_q;
   wire incoming_psum_match =
     psum_valid_q &&
     psum_m_q == incoming_m &&
@@ -555,11 +558,11 @@ module npu_matrix_multi_dtype_outer_engine #(
           return $signed(packed_value);
         end
         NPU_DTYPE_INT8: begin
-          value32 = $signed(packed_value[lane * 32 +: 32]);
+          value32 = $signed(32'(packed_value >> (lane * 32)));
           return {{32{value32[31]}}, value32};
         end
         default: begin
-          value16 = $signed(packed_value[lane * 16 +: 16]);
+          value16 = $signed(16'(packed_value >> (lane * 16)));
           return {{48{value16[15]}}, value16};
         end
       endcase
