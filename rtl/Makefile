@@ -69,7 +69,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDPARAM
 
 .PHONY: all lint control-test memory-test math-reference-test frontend-test \
-	engine-test module-test system-test transformer-e2e test clean
+	engine-test module-test system-test transformer-e2e \
+	multiwidth-reuse-test test clean
 
 all: test
 
@@ -275,7 +276,18 @@ transformer-e2e:
 		--output-dir $(GEN_DIR)/transformer_e2e_data \
 		--run $(BUILD_DIR)/transformer_e2e/Vtb_npu_transformer_e2e
 
-test: lint module-test system-test transformer-e2e
+multiwidth-reuse-test:
+	mkdir -p $(GEN_DIR)/multiwidth
+	$(MAKE) -C dip -j1 \
+		OBJ_ROOT=$(abspath $(GEN_DIR)/multiwidth/dip) \
+		VECTOR_FILE=$(abspath $(GEN_DIR)/multiwidth/dip_vectors.txt) \
+		TILES_PER_MODE=10 \
+		pe-test preprocess-test gemm-test
+	$(MAKE) -C engines -j1 \
+		OBJ_ROOT=$(abspath $(GEN_DIR)/multiwidth/engines) \
+		vector-fast
+
+test: lint module-test system-test transformer-e2e multiwidth-reuse-test
 
 clean:
 	rm -rf $(BUILD_DIR) $(GEN_DIR) $(LOCAL_DEBUG_DIRS)
