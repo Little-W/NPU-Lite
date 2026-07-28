@@ -1,5 +1,6 @@
 npu_cmd_fifo
 npu_single_core
+npu_finite_l1_dma
 npu_transformer_e2e
 npu_rnn_e2e
 npu_gru_e2e

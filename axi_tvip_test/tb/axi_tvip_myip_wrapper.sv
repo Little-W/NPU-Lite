@@ -5,6 +5,12 @@ module axi_tvip_myip_wrapper(
 );
   import tvip_axi_types_pkg::*;
 
+`ifdef NPU_FINITE_L1_DMA_TEST
+  localparam int unsigned NPU_TEST_L1_BYTES = 256;
+`else
+  localparam int unsigned NPU_TEST_L1_BYTES = 1 << 20;
+`endif
+
   logic full_core_mode = 1'b0;
   logic fifo_reset_n;
   logic core_reset_n;
@@ -162,7 +168,7 @@ module axi_tvip_myip_wrapper(
     .AXI_S_ADDR_W(24),
     .AXI_M_ID_W(8),
     .AXI_M_ADDR_W(40),
-    .L1_BYTES(1 << 20),
+    .L1_BYTES(NPU_TEST_L1_BYTES),
     .L1_BANKS(16),
     .TASK_SLOTS(8),
     .EVENT_COUNT(255)

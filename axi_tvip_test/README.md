@@ -1,10 +1,11 @@
 # NPU AXI TVIP model end-to-end tests
 
-This directory contains five independent UVM/TVIP tests for the single-core
-NPU:
+This directory contains five model tests and one directed memory-exchange test
+for the single-core NPU:
 
 | Make target | Model | Main operations under test |
 |---|---|---|
+| `finite-l1-dma-e2e` | Directed finite-L1 workload | Nonzero global bases, physical-address range, two system-RAM loads, vector intermediate, system-RAM writeback, L1 slot reuse, reload, and AXI backpressure |
 | `transformer-e2e` | Transformer encoder block | Q/K/V projections, attention score/value products, Softmax, residual adds, LayerNorm, GELU, feed-forward projections |
 | `rnn-e2e` | Elman RNN cell | input and recurrent matrix products, elementwise add, Tanh |
 | `gru-e2e` | GRU cell | update/reset gate matrix products and Sigmoid, candidate projections, final hidden-state update |
@@ -38,6 +39,14 @@ Normal model artifacts may use implemented opcodes `0..32`. The generator
 rejects the assigned-but-disabled opcodes `11` (`DMA_GATHER_ND`), `29`
 (`VROPE`), and `31` (`VRECIP`), as well as every value from `33` through `63`.
 Opcode `32` is the implemented `ADD_RESCALE` operation.
+
+## Finite-L1 DMA exchange
+
+The `finite-l1-dma-e2e` target compiles the NPU instance with a 256-byte L1 buffer. The sequence confirms that address `0x0f8` is usable and that the first beat at `0x100` returns `SLVERR`. It programs nonzero input, weight, work, output, and KV base registers, then restricts AXI Master accesses to `0x10000..0x30ff8`.
+
+Two independent 32-byte INT8 arrays are placed in system RAM. DMA loads them into L1 at `0x00` and `0x40`, and the Vector Engine adds them into the reusable slot at `0x80`. DMA writes that intermediate to system RAM, replaces the same L1 slot with the first input, and reloads the saved intermediate. The test checks every byte after each transfer and confirms that both original system-RAM arrays remain unchanged.
+
+The system-RAM slave inserts deterministic AR, AW, and W backpressure. Its protocol checker requires one-beat INCR transactions with 64-bit aligned addresses, eight-byte transfer size, ID zero, `AxCACHE=4'b0011`, `AxPROT=0`, `AxQOS=0`, and `WLAST=1`. It also checks that address, control, data, and strobe signals remain stable while `VALID=1` and `READY=0`. The sequence checks all 128 read addresses and all 32 write addresses, strobes, and data beats.
 
 ## Model fixtures
 
@@ -206,6 +215,12 @@ make lstm-e2e
 make cnn-e2e
 ```
 
+Run the directed finite-L1 DMA exchange:
+
+```bash
+make finite-l1-dma-e2e
+```
+
 Run all five in order:
 
 ```bash
@@ -243,6 +258,8 @@ A model prints `MODEL_E2E_PASS` only after all of the following checks succeed:
 
 Any failed item prints `MODEL_E2E_FAIL`, raises a UVM fatal report, and returns a
 failed simulation result.
+
+The directed memory test prints `FINITE_L1_DMA_PASS` and `FiniteL1DmaEpilog: Passed` only when all byte comparisons, transaction traces, backpressure checks, and final NPU status checks pass.
 
 The simulation log contains the exact input arrays, hardware actual/expected
 arrays, recurrent final states, command and batch counts, AXI Master read/write

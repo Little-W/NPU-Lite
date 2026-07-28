@@ -1,0 +1,3 @@
++COMP+ +define+NPU_FINITE_L1_DMA_TEST
++UVM_TESTNAME=axi_tvip_npu_finite_l1_dma_test
++NPU_SINGLE_CORE

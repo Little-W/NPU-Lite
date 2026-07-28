@@ -8,8 +8,8 @@ BMS ?= bms
 BMS_FLAGS ?= --lxc-run -w root_tvip -c -s 1
 TEST_ROOT := /home/yusen/opt/axi_tvip_test/test_lib/axi
 
-.PHONY: all cmodel-lib artifacts lint transformer-e2e rnn-e2e gru-e2e \
-	lstm-e2e cnn-e2e model-e2e clean
+.PHONY: all cmodel-lib artifacts lint finite-l1-dma-e2e transformer-e2e \
+	rnn-e2e gru-e2e lstm-e2e cnn-e2e model-e2e clean
 
 all: artifacts
 
@@ -37,6 +37,11 @@ artifacts: $(MODEL_NAMES:%=generated_models/%/.stamp)
 
 lint:
 	$(MAKE) -C npu_rtl lint
+
+finite-l1-dma-e2e:
+	BMS_USE_DTL=0 $(BMS) \
+		$(TEST_ROOT)/npu_finite_l1_dma/npu_finite_l1_dma \
+		$(BMS_FLAGS)
 
 transformer-e2e: generated_models/transformer/.stamp
 	BMS_USE_DTL=0 $(BMS) \

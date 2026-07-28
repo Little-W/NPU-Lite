@@ -2,7 +2,8 @@
 `define NPU_SINGLE_CORE_SYSTEM_IF_SV
 
 interface npu_single_core_system_if #(
-    parameter int unsigned MEMORY_BYTES = 1 << 20
+    parameter int unsigned MEMORY_BYTES = 1 << 20,
+    parameter int unsigned MAX_SYSTEM_TRANSACTIONS = 2048
 ) (
     input logic clk,
     input logic reset_n
@@ -20,9 +21,22 @@ interface npu_single_core_system_if #(
     logic [31:0] system_memory_read_handshakes;
     logic [31:0] system_memory_aw_handshakes;
     logic [31:0] system_memory_write_handshakes;
+    logic [31:0] system_memory_ar_stall_cycles;
+    logic [31:0] system_memory_aw_stall_cycles;
+    logic [31:0] system_memory_w_stall_cycles;
+    logic [31:0] system_memory_r_stall_cycles;
+    logic [31:0] system_memory_b_stall_cycles;
     logic system_memory_protocol_error;
 
     logic [7:0] system_memory [0:MEMORY_BYTES-1];
+    logic [63:0] system_memory_read_address_log
+        [0:MAX_SYSTEM_TRANSACTIONS-1];
+    logic [63:0] system_memory_write_address_log
+        [0:MAX_SYSTEM_TRANSACTIONS-1];
+    logic [63:0] system_memory_write_data_log
+        [0:MAX_SYSTEM_TRANSACTIONS-1];
+    logic [7:0] system_memory_write_strobe_log
+        [0:MAX_SYSTEM_TRANSACTIONS-1];
 
     task automatic clear_memory();
         for (int unsigned index = 0; index < MEMORY_BYTES; index++) begin
@@ -93,6 +107,11 @@ interface npu_single_core_system_if #(
         input system_memory_read_handshakes;
         input system_memory_aw_handshakes;
         input system_memory_write_handshakes;
+        input system_memory_ar_stall_cycles;
+        input system_memory_aw_stall_cycles;
+        input system_memory_w_stall_cycles;
+        input system_memory_r_stall_cycles;
+        input system_memory_b_stall_cycles;
         input system_memory_protocol_error;
     endclocking
 endinterface
