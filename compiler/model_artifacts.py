@@ -694,6 +694,9 @@ def build_model_manifest(
             ],
             "external_descriptor_bytes": 0,
             "weight_bytes": len(result.constant_image),
+            "memory_schedule": result.runtime.get(
+                "memory_schedule", {"mode": "resident"}
+            ),
             "command_batches": result.runtime["batches"],
             "batch_execution": result.runtime["batch_execution"],
             "artifacts": {

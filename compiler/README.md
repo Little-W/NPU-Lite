@@ -41,7 +41,7 @@
 - 每个批次的 `host_sync_before`、`host_sync_after` 和
   `contains_event_rearm` 标志。
 
-模型配置还给出 `axi_addr_bits=40`、六个 `gaddr_bases`、DDR 起始地址、DDR 可用末端和本次分配末端。编译器把权重、输入、输出和工作区地址视为 SoC 物理字节地址，并检查每个存储区的最后一个字节没有超出 40-bit AXI 地址范围。生成的 C 配置通过 `axi_addr_bits` 与 `gaddr_bases[6]` 把这些信息交给 Runtime；这些物理地址原样交给硬件，DMA 使用的地址保持不变。
+模型配置还给出 `axi_addr_bits=40`、五个可重定位存储区的编号、各存储区已用字节数和 AXI Master 可访问地址范围。Python 编译器只分配 input、weight、work、output、kv 存储区内的 24-bit 字节偏移，不决定 SoC 物理基地址。生成的 C 配置通过 `*_INPUT_BASE`、`*_WEIGHT_BASE`、`*_WORK_BASE`、`*_OUTPUT_BASE` 和 `*_KV_BASE` 宏取得物理基地址；C 工程可包含自己的内存配置头文件，在构建模型程序时确定这些值。驱动在启动模型前检查 8-byte 对齐、40-bit 地址范围、存储区大小和 AXI Master 可访问范围，再把基地址写入控制寄存器。
 
 ## 2. 指令公共字段
 
@@ -134,7 +134,7 @@ L1 地址要求 `base_select=0`。系统地址的基地址编号为：
 | 4 | output |
 | 5 | kv |
 
-实际地址等于所选基地址加 `byte_offset`。DDR/global 地址均按系统物理字节地址解释，AXI Master 地址宽度固定为 40 bit，因此首地址必须满足 `0 <= addr < 2^40`，存储区末端不得超过 `2^40`。高层编译器会根据模型使用的物理地址选择所需基地址，并把 6 个基地址写入运行信息和生成的 C 配置。
+实际地址等于 C 配置给出的基地址加 `byte_offset`。AXI Master 地址宽度固定为 40 bit，因此 C 配置中的首地址必须满足 `0 <= addr < 2^40`，存储区末端不得超过 `2^40`。高层编译器按张量用途选择基地址编号，只把存储区编号和区内偏移写入指令；更换 SoC 内存位置时不需要重新运行 Python 编译器。
 
 ### 4.2 LREF12、LREF14 与 LREF16
 
@@ -285,6 +285,21 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   K 权重因子的乘积接近 $1/\sqrt{2}$。
 - 前端默认 `fraction_bits=6`。矩阵的 5-bit `requant_shift` 可直接保存
   0～31，因此 Q5、Q6 和 Q8 模型都不需要改成其他小数位数。
+- 编译器先尝试让常量和当前需要的张量保存在 L1。当常量、输入输出和中间
+  张量无法放入 `--l1-bytes` 指定的容量时，会自动启用有限 L1 调度。常量
+  保存在 weight 存储区，模型输入保存在 input 存储区，中间结果和内部暂存
+  数据保存在 work 存储区，最终结果保存在 output 存储区。每个计算任务
+  开始前，编译器为本次用到的数据分配物理 L1 地址，并生成 DMA load 或
+  reload；任务写出的数据随后由 DMA spill 保存到对应系统内存存储区。已有
+  的 COPY、FILL、PACK、SPLIT 和 TRANSPOSE 任务可直接在系统内存存储区之间
+  读写，不需要增加一次 L1 中转。后续计算任务可以重复使用同一组 L1 地址，
+  因此模型不需要让全部中间张量同时占用 L1。有限 L1 调度把这些指令设置为
+  `ordered`，硬件按程序顺序完成数据搬运和计算，避免 L1 地址被后续任务提前
+  改写。
+- 有限 L1 调度生成的所有系统内存引用仍然是“存储区编号 + 24-bit 区内
+  偏移”。Python 端不会填入 SoC 物理基地址。`runtime.json` 中的
+  `memory_schedule` 给出实际峰值 L1 用量、load、reload、spill 数量、
+  可重复使用的 L1 地址数量以及调度前后的任务数，便于检查 DMA 传输安排。
 - 同时处于使用期的依赖事件最多为 255 个。任务数超过 255 时，编译器按
   事件的最后一个使用者释放 Event ID，并在再次使用前插入
   `EVENT_REARM`。

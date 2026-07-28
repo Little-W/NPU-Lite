@@ -32,7 +32,8 @@ $(GENERATED_DIR):
 $(COMPILE_STAMP): $(MODEL_SOURCE) \
 	$(COMPILER_DIR)/npu_model_compiler.py \
 	$(COMPILER_DIR)/model_artifacts.py \
-	$(COMPILER_DIR)/npu_assembler.py | $(GENERATED_DIR)
+	$(COMPILER_DIR)/npu_assembler.py \
+	$(COMPILER_DIR)/l1_memory_scheduler.py | $(GENERATED_DIR)
 	$(PYTHON) $(COMPILER_DIR)/npu_model_compiler.py \
 		$(MODEL_SOURCE) --output-dir $(GENERATED_DIR)
 	touch $@

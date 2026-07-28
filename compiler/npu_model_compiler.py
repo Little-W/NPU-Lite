@@ -26,6 +26,7 @@ if str(_HERE) not in sys.path:
 
 import npu_assembler
 import conv_lowering
+import l1_memory_scheduler
 import matrix_outer_product
 import model_artifacts
 from frontends import (
@@ -58,6 +59,10 @@ DDR_REGION_OFFSET_LIMIT = 1 << 24
 
 class ModelCompileError(ValueError):
     """A stable high-level graph or lowering error."""
+
+
+class L1CapacityError(ModelCompileError):
+    """The requested L1 capacity cannot hold a required working set."""
 
 
 @dataclass
@@ -1071,10 +1076,14 @@ class AddressAllocator:
         address = align_up(self.cursor, alignment)
         end = address + size
         if end < address or end > self.limit:
-            raise fail(
-                self.location,
-                f"need 0x{size:x} bytes at 0x{address:x}, "
-                f"limit is 0x{self.limit:x}",
+            error_type = (
+                L1CapacityError
+                if self.location == "L1 allocation"
+                else ModelCompileError
+            )
+            raise error_type(
+                f"{self.location}: need 0x{size:x} bytes at "
+                f"0x{address:x}, limit is 0x{self.limit:x}"
             )
         self.cursor = end
         return address
@@ -1176,6 +1185,8 @@ def allocate_high_level_l1(
     tensors: dict[str, TensorInfo],
     operators: Sequence[OperatorInfo],
     allocator: AddressAllocator,
+    *,
+    reuse: bool = True,
 ) -> None:
     operator_index = {
         operator.name: index for index, operator in enumerate(operators)
@@ -1212,18 +1223,21 @@ def allocate_high_level_l1(
         key=lambda tensor: (tensor.first_task, tensor.name)
     )
     for tensor in candidates:
-        still_active: list[tuple[int, ReusableBlock]] = []
-        for last, block in active:
-            if last < tensor.first_task:
-                free_blocks.append(block)
-            else:
-                still_active.append((last, block))
-        active = still_active
-        fitting = [
-            block
-            for block in free_blocks
-            if block.capacity >= tensor.storage_bytes
-        ]
+        if reuse:
+            still_active: list[tuple[int, ReusableBlock]] = []
+            for last, block in active:
+                if last < tensor.first_task:
+                    free_blocks.append(block)
+                else:
+                    still_active.append((last, block))
+            active = still_active
+            fitting = [
+                block
+                for block in free_blocks
+                if block.capacity >= tensor.storage_bytes
+            ]
+        else:
+            fitting = []
         if fitting:
             block = min(fitting, key=lambda item: item.capacity)
             free_blocks.remove(block)
@@ -1262,10 +1276,14 @@ def allocate_model_storage(
     outputs: Sequence[str],
     target: TargetConfig,
     arena: ConstantArena,
+    *,
+    streaming: bool = False,
 ) -> tuple[AddressAllocator, dict[str, AddressAllocator], bytes]:
     constant_image = arena.finalize()
+    l1_limit = (1 << 48) if streaming else target.l1_bytes
+    l1_location = "logical L1 layout" if streaming else "L1 allocation"
     l1_allocator = AddressAllocator(
-        align_up(target.l1_base, 256), target.l1_bytes, "L1 allocation"
+        align_up(target.l1_base, 256), l1_limit, l1_location
     )
     ddr_allocators = {
         name: AddressAllocator(
@@ -1300,7 +1318,12 @@ def allocate_model_storage(
         tensor.storage_id = f"constant:{name}"
         tensor.layout = layout
 
-    allocate_high_level_l1(tensors, operators, l1_allocator)
+    allocate_high_level_l1(
+        tensors,
+        operators,
+        l1_allocator,
+        reuse=not streaming,
+    )
     for tensor in list(tensors.values()):
         if tensor.kind == "input":
             tensor.ddr_region = "input"
@@ -1314,6 +1337,14 @@ def allocate_model_storage(
         tensor.ddr_offset = ddr_allocators["output"].allocate(
             tensor.storage_bytes, 64
         )
+    if streaming:
+        for tensor in tensors.values():
+            if tensor.ddr_offset is not None:
+                continue
+            tensor.ddr_region = "work"
+            tensor.ddr_offset = ddr_allocators["work"].allocate(
+                tensor.storage_bytes, 64
+            )
     for tensor in tensors.values():
         if tensor.ddr_offset is None:
             continue
@@ -1330,6 +1361,22 @@ def allocate_model_storage(
                 "its selector's 24-bit offset range",
             )
     return l1_allocator, ddr_allocators, constant_image
+
+
+def allocate_streaming_backings(
+    tensors: Mapping[str, TensorInfo],
+    ddr_allocators: Mapping[str, AddressAllocator],
+) -> None:
+    """Give every lowered tensor a relocatable system-memory location."""
+
+    work_allocator = ddr_allocators["work"]
+    for tensor in tensors.values():
+        if tensor.ddr_offset is not None:
+            continue
+        tensor.ddr_region = "work"
+        tensor.ddr_offset = work_allocator.allocate(
+            tensor.storage_bytes, 64
+        )
 
 
 def element_bytes(dtype: str, count: int = 1) -> int:
@@ -1467,12 +1514,12 @@ def make_matrix_task(
         if (
             bias.l1_addr is None
             or bias.l1_addr == 0
-            or bias.l1_addr >= 256 * 1024
+            or bias.l1_addr & 0x3F
         ):
             raise fail(
                 f"operator {high_level_node}",
-                "matrix bias must use a nonzero, 64-byte-aligned L1 "
-                "address below 256 KiB",
+                "matrix bias must use a nonzero, 64-byte-aligned logical "
+                "L1 address",
             )
         common["aux0"] = bias.name
         matrix.update(
@@ -1767,10 +1814,10 @@ def _choose_matrix_group_shape(
         accumulated=accumulated,
         start=allocator.cursor,
     )
-    raise fail(
-        f"operator {operator.name}",
+    raise L1CapacityError(
+        f"operator {operator.name}: "
         f"block schedule needs about 0x{required:x} bytes of L1 work "
-        f"storage; 0x{max(0, available):x} bytes remain",
+        f"storage; 0x{max(0, available):x} bytes remain"
     )
 
 
@@ -4003,70 +4050,41 @@ def lower_model_tasks(
     arena: ConstantArena,
     constant_image: bytes,
     requant_by_shift: Mapping[int, str],
+    *,
+    include_runtime_transfers: bool = True,
 ) -> list[VirtualTask]:
     constant_l1, constant_ddr = constant_block_bases(tensors, arena)
     constant_names = tuple(arena.entries)
-    tasks: list[VirtualTask] = [
-        VirtualTask(
-            name="__load_constants",
-            engine="dma",
-            opcode="COPY_1D",
-            reads=("__constant_image_ddr",),
-            writes=constant_names,
-            descriptor={
-                "common": {
-                    "src0": {
-                        "addr": constant_ddr,
-                        "space": "ddr",
-                        "base_select": "weight",
-                        "dtype": "int8",
-                        "region_bytes": len(constant_image),
-                    },
-                    "dst": {
-                        "addr": constant_l1,
-                        "space": "l1",
-                        "dtype": "int8",
-                        "region_bytes": len(constant_image),
-                    },
-                },
-                "dma": {
-                    "rank": 1,
-                    "shape": [len(constant_image)],
-                    "src_stride_bytes": [0],
-                    "dst_stride_bytes": [0],
-                    "burst_beats": 16,
-                    "max_outstanding": 8,
-                },
-            },
-            high_level_node="__runtime",
-        )
-    ]
-    for tensor in list(tensors.values()):
-        if tensor.kind != "input":
-            continue
-        if tensor.ddr_offset is None:
-            raise fail("lowering", f"input {tensor.name} has no DDR address")
+    tasks: list[VirtualTask] = []
+    if include_runtime_transfers:
         tasks.append(
             VirtualTask(
-                name=f"__load_input_{tensor.name}",
+                name="__load_constants",
                 engine="dma",
-                opcode="COPY_1D" if len(tensor.shape) == 1 else "COPY_ND",
-                reads=(f"__host_{tensor.name}",),
-                writes=(tensor.name,),
+                opcode="COPY_1D",
+                reads=("__constant_image_ddr",),
+                writes=constant_names,
                 descriptor={
                     "common": {
-                        "src0": tensor_reference(tensor, "ddr"),
-                        "dst": tensor_reference(tensor, "l1"),
+                        "src0": {
+                            "addr": constant_ddr,
+                            "space": "ddr",
+                            "base_select": "weight",
+                            "dtype": "int8",
+                            "region_bytes": len(constant_image),
+                        },
+                        "dst": {
+                            "addr": constant_l1,
+                            "space": "l1",
+                            "dtype": "int8",
+                            "region_bytes": len(constant_image),
+                        },
                     },
                     "dma": {
-                        "rank": len(tensor.shape),
-                        "shape": list(tensor.shape),
-                        "src_stride_bytes": contiguous_tensor_strides(
-                            tensor.shape, tensor.dtype
-                        ),
-                        "dst_stride_bytes": contiguous_tensor_strides(
-                            tensor.shape, tensor.dtype
-                        ),
+                        "rank": 1,
+                        "shape": [len(constant_image)],
+                        "src_stride_bytes": [0],
+                        "dst_stride_bytes": [0],
                         "burst_beats": 16,
                         "max_outstanding": 8,
                     },
@@ -4074,48 +4092,92 @@ def lower_model_tasks(
                 high_level_node="__runtime",
             )
         )
+        for tensor in list(tensors.values()):
+            if tensor.kind != "input":
+                continue
+            if tensor.ddr_offset is None:
+                raise fail(
+                    "lowering", f"input {tensor.name} has no DDR address"
+                )
+            tasks.append(
+                VirtualTask(
+                    name=f"__load_input_{tensor.name}",
+                    engine="dma",
+                    opcode=(
+                        "COPY_1D"
+                        if len(tensor.shape) == 1
+                        else "COPY_ND"
+                    ),
+                    reads=(f"__host_{tensor.name}",),
+                    writes=(tensor.name,),
+                    descriptor={
+                        "common": {
+                            "src0": tensor_reference(tensor, "ddr"),
+                            "dst": tensor_reference(tensor, "l1"),
+                        },
+                        "dma": {
+                            "rank": len(tensor.shape),
+                            "shape": list(tensor.shape),
+                            "src_stride_bytes": contiguous_tensor_strides(
+                                tensor.shape, tensor.dtype
+                            ),
+                            "dst_stride_bytes": contiguous_tensor_strides(
+                                tensor.shape, tensor.dtype
+                            ),
+                            "burst_beats": 16,
+                            "max_outstanding": 8,
+                        },
+                    },
+                    high_level_node="__runtime",
+                )
+            )
     for operator in operators:
         tasks.extend(
             lower_simple_operator(
                 operator, tensors, allocator, target, requant_by_shift
             )
         )
-    for index, name in enumerate(outputs):
-        tensor = tensors[name]
-        if tensor.ddr_offset is None:
-            raise fail("lowering", f"output {name} has no DDR address")
-        tasks.append(
-            VirtualTask(
-                name=f"__store_output_{name}",
-                engine="dma",
-                opcode="COPY_1D" if len(tensor.shape) == 1 else "COPY_ND",
-                reads=(name,),
-                writes=(f"__host_{name}",),
-                descriptor={
-                    "common": {
-                        "src0": tensor_reference(tensor, "l1"),
-                        "dst": tensor_reference(tensor, "ddr"),
+    if include_runtime_transfers:
+        for index, name in enumerate(outputs):
+            tensor = tensors[name]
+            if tensor.ddr_offset is None:
+                raise fail("lowering", f"output {name} has no DDR address")
+            tasks.append(
+                VirtualTask(
+                    name=f"__store_output_{name}",
+                    engine="dma",
+                    opcode=(
+                        "COPY_1D"
+                        if len(tensor.shape) == 1
+                        else "COPY_ND"
+                    ),
+                    reads=(name,),
+                    writes=(f"__host_{name}",),
+                    descriptor={
+                        "common": {
+                            "src0": tensor_reference(tensor, "l1"),
+                            "dst": tensor_reference(tensor, "ddr"),
+                        },
+                        "dma": {
+                            "rank": len(tensor.shape),
+                            "shape": list(tensor.shape),
+                            "src_stride_bytes": contiguous_tensor_strides(
+                                tensor.shape, tensor.dtype
+                            ),
+                            "dst_stride_bytes": contiguous_tensor_strides(
+                                tensor.shape, tensor.dtype
+                            ),
+                            "burst_beats": 16,
+                            "max_outstanding": 8,
+                        },
                     },
-                    "dma": {
-                        "rank": len(tensor.shape),
-                        "shape": list(tensor.shape),
-                        "src_stride_bytes": contiguous_tensor_strides(
-                            tensor.shape, tensor.dtype
-                        ),
-                        "dst_stride_bytes": contiguous_tensor_strides(
-                            tensor.shape, tensor.dtype
-                        ),
-                        "burst_beats": 16,
-                        "max_outstanding": 8,
+                    flags={
+                        "irq_on_success": index == len(outputs) - 1,
+                        "irq_on_error": index == len(outputs) - 1,
                     },
-                },
-                flags={
-                    "irq_on_success": index == len(outputs) - 1,
-                    "irq_on_error": index == len(outputs) - 1,
-                },
-                high_level_node="__runtime",
+                    high_level_node="__runtime",
+                )
             )
-        )
     return tasks
 
 
@@ -4909,13 +4971,29 @@ def build_low_ir(
     tensors: Mapping[str, TensorInfo],
     tasks: Sequence[VirtualTask],
     target: TargetConfig,
+    *,
+    tasks_are_inline: bool = False,
+    include_tensor_table: bool = True,
+    ordered_serial: bool = False,
 ) -> tuple[dict[str, Any], list[VirtualTask]]:
-    inline_tasks = expand_inline_tasks(tasks, tensors, target)
-    validate_relocatable_global_references(inline_tasks)
-    base_dependencies = task_dependencies(inline_tasks, tensors)
-    base_dependencies = remove_redundant_task_dependencies(
-        inline_tasks, base_dependencies
+    inline_tasks = (
+        list(tasks)
+        if tasks_are_inline
+        else expand_inline_tasks(tasks, tensors, target)
     )
+    validate_relocatable_global_references(inline_tasks)
+    if ordered_serial:
+        if not all(task.flags.get("ordered", False) for task in inline_tasks):
+            raise fail(
+                "scheduler",
+                "ordered serial mode requires every task to be ordered",
+            )
+        base_dependencies = {task.name: () for task in inline_tasks}
+    else:
+        base_dependencies = task_dependencies(inline_tasks, tensors)
+        base_dependencies = remove_redundant_task_dependencies(
+            inline_tasks, base_dependencies
+        )
     expanded, dependencies = expand_dependency_joins(
         inline_tasks, base_dependencies
     )
@@ -5009,15 +5087,16 @@ def build_low_ir(
         scheduled_dependencies[task.name] = dependencies[task.name]
 
     low_tensors: dict[str, Any] = {}
-    for tensor in tensors.values():
-        if tensor.l1_addr is None:
-            continue
-        low_tensors[tensor.name] = {
-            "addr": tensor.l1_addr,
-            "space": "l1",
-            "dtype": tensor.dtype,
-            "region_bytes": tensor.storage_bytes,
-        }
+    if include_tensor_table:
+        for tensor in tensors.values():
+            if tensor.l1_addr is None:
+                continue
+            low_tensors[tensor.name] = {
+                "addr": tensor.l1_addr,
+                "space": "l1",
+                "dtype": tensor.dtype,
+                "region_bytes": tensor.storage_bytes,
+            }
 
     operations: list[dict[str, Any]] = []
     command_id_capacity = npu_assembler.MAX_COMMAND_ID + 1
@@ -5089,16 +5168,24 @@ def runtime_metadata(
     target: TargetConfig,
     arena: ConstantArena,
     constant_image: bytes,
+    memory_schedule: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     l1_base, ddr_base = constant_block_bases(tensors, arena)
-    l1_allocation_end = max(
-        (
-            int(tensor.l1_addr) + int(tensor.allocation_bytes)
-            for tensor in tensors.values()
-            if tensor.l1_addr is not None
-        ),
-        default=target.l1_base,
-    )
+    streaming = memory_schedule is not None
+    if streaming:
+        l1_allocation_end = (
+            int(memory_schedule["l1_base"])
+            + int(memory_schedule["peak_l1_bytes"])
+        )
+    else:
+        l1_allocation_end = max(
+            (
+                int(tensor.l1_addr) + int(tensor.allocation_bytes)
+                for tensor in tensors.values()
+                if tensor.l1_addr is not None
+            ),
+            default=target.l1_base,
+        )
     command_by_name = {
         operation.name: operation.command_id for operation in assembled
     }
@@ -5112,7 +5199,7 @@ def runtime_metadata(
             "name": tensor.name,
             "base_select": DDR_REGION_SELECTORS[tensor.ddr_region],
             "region_offset": tensor.ddr_offset,
-            "l1_addr": tensor.l1_addr,
+            "l1_addr": 0 if streaming else tensor.l1_addr,
             "shape": list(tensor.shape),
             "dtype": tensor.dtype,
             "bytes": tensor.storage_bytes,
@@ -5173,7 +5260,7 @@ def runtime_metadata(
         operation_offset += len(batch)
     if operation_offset != len(assembled):
         raise fail("runtime", "command batches do not cover the program")
-    return {
+    result = {
         "runtime_version": 2,
         "model_name": model_name,
         "command_format": npu_assembler.COMMAND_FORMAT,
@@ -5186,7 +5273,9 @@ def runtime_metadata(
         "external_descriptor_bytes": 0,
         "constant_base_select": DDR_REGION_SELECTORS["weight"],
         "constant_region_offset": ddr_base,
-        "constant_base_l1": l1_base,
+        "constant_base_l1": (
+            align_up(target.l1_base, 256) if streaming else l1_base
+        ),
         "constant_bytes": len(constant_image),
         "constant_sha256": sha256_bytes(constant_image),
         "l1_base": target.l1_base,
@@ -5218,7 +5307,7 @@ def runtime_metadata(
                 "layout": tensor.layout,
                 "bytes": tensor.storage_bytes,
                 "allocation_bytes": tensor.allocation_bytes,
-                "l1_addr": tensor.l1_addr,
+                "l1_addr": None if streaming else tensor.l1_addr,
                 "base_select": (
                     None
                     if tensor.ddr_region is None
@@ -5234,21 +5323,29 @@ def runtime_metadata(
             if tensor.l1_addr is not None
         ],
     }
+    if memory_schedule is not None:
+        result["memory_schedule"] = dict(memory_schedule)
+    return result
 
 
-def compile_model_document(
+def _compile_model_document_mode(
     document: Mapping[str, Any],
     target: TargetConfig,
     *,
-    source_name: str = "model.json",
+    source_name: str,
+    streaming: bool,
 ) -> CompilationResult:
-    validate_target(target)
     model_name, tensors, operators, outputs = parse_model_document(document)
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target
     )
     allocator, ddr_allocators, constant_image = allocate_model_storage(
-        tensors, operators, outputs, target, arena
+        tensors,
+        operators,
+        outputs,
+        target,
+        arena,
+        streaming=streaming,
     )
     tasks = lower_model_tasks(
         tensors,
@@ -5259,8 +5356,33 @@ def compile_model_document(
         arena,
         constant_image,
         requant_by_shift,
+        include_runtime_transfers=not streaming,
     )
-    low_ir, expanded_tasks = build_low_ir(tensors, tasks, target)
+    memory_schedule: Mapping[str, Any] | None = None
+    if streaming:
+        allocate_streaming_backings(tensors, ddr_allocators)
+        inline_tasks = expand_inline_tasks(tasks, tensors, target)
+        try:
+            schedule = l1_memory_scheduler.schedule_finite_l1(
+                inline_tasks,
+                tensors,
+                target,
+                outputs,
+            )
+        except l1_memory_scheduler.L1MemoryScheduleError as error:
+            raise L1CapacityError(f"L1 allocation: {error}") from error
+        tasks = list(schedule.tasks)
+        memory_schedule = schedule.metadata
+        low_ir, expanded_tasks = build_low_ir(
+            tensors,
+            tasks,
+            target,
+            tasks_are_inline=True,
+            include_tensor_table=False,
+            ordered_serial=True,
+        )
+    else:
+        low_ir, expanded_tasks = build_low_ir(tensors, tasks, target)
     assembled, command_image = npu_assembler.compile_document(low_ir)
     runtime = runtime_metadata(
         model_name,
@@ -5271,6 +5393,7 @@ def compile_model_document(
         target,
         arena,
         constant_image,
+        memory_schedule,
     )
     runtime["axi_addr_bits"] = target.axi_addr_bits
     runtime["ddr_region_capacity_bytes"] = target.ddr_bytes
@@ -5295,6 +5418,29 @@ def compile_model_document(
         constant_image=constant_image,
         runtime=runtime,
     )
+
+
+def compile_model_document(
+    document: Mapping[str, Any],
+    target: TargetConfig,
+    *,
+    source_name: str = "model.json",
+) -> CompilationResult:
+    validate_target(target)
+    try:
+        return _compile_model_document_mode(
+            document,
+            target,
+            source_name=source_name,
+            streaming=False,
+        )
+    except L1CapacityError:
+        return _compile_model_document_mode(
+            document,
+            target,
+            source_name=source_name,
+            streaming=True,
+        )
 
 
 def c_identifier(value: str) -> str:

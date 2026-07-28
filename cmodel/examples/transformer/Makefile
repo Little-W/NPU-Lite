@@ -6,6 +6,7 @@ MODEL_COMPILER := $(NPU_ROOT)/compiler/npu_model_compiler.py
 MODEL_ARTIFACTS := $(NPU_ROOT)/compiler/model_artifacts.py
 ASSEMBLER := $(NPU_ROOT)/compiler/npu_assembler.py
 CONV_LOWERING := $(NPU_ROOT)/compiler/conv_lowering.py
+L1_MEMORY_SCHEDULER := $(NPU_ROOT)/compiler/l1_memory_scheduler.py
 FRONTEND_SOURCES := $(wildcard $(NPU_ROOT)/compiler/frontends/*.py)
 DRIVER_DIR := $(NPU_ROOT)/driver
 CMODEL_DIR := ../..
@@ -58,7 +59,8 @@ $(MODEL_STAMP): build_model.py | $(GENERATED_DIR)
 $(MODEL) $(TEST_HEADER) $(KERAS_REPORT): $(MODEL_STAMP)
 
 $(COMPILE_STAMP): $(MODEL) Makefile $(MODEL_COMPILER) $(MODEL_ARTIFACTS) \
-	$(ASSEMBLER) $(CONV_LOWERING) $(FRONTEND_SOURCES)
+	$(ASSEMBLER) $(CONV_LOWERING) $(L1_MEMORY_SCHEDULER) \
+	$(FRONTEND_SOURCES)
 	$(PYTHON) $(MODEL_COMPILER) $(MODEL) \
 		--output-dir $(GENERATED_DIR) \
 		--model-dtype int8 --fraction-bits 5 \

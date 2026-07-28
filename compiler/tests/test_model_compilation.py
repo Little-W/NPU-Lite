@@ -114,6 +114,83 @@ def int16_matmul_model() -> dict:
     }
 
 
+def finite_l1_transformer_model(
+    *,
+    tokens: int = 4,
+    width: int = 64,
+    ffn_width: int = 320,
+) -> dict:
+    constants = [
+        {
+            "name": name,
+            "shape": [width, width],
+            "dtype": "int8",
+            "data": identity(width),
+        }
+        for name in ("wq", "wk", "wv", "wo")
+    ]
+    constants.extend(
+        [
+            {
+                "name": "w1",
+                "shape": [width, ffn_width],
+                "dtype": "int8",
+                "data": [
+                    1 if row == column else 0
+                    for row in range(width)
+                    for column in range(ffn_width)
+                ],
+            },
+            {
+                "name": "w2",
+                "shape": [ffn_width, width],
+                "dtype": "int8",
+                "data": [
+                    1 if row == column else 0
+                    for row in range(ffn_width)
+                    for column in range(width)
+                ],
+            },
+        ]
+    )
+    return {
+        "schema_version": 1,
+        "model": {"name": "finite_l1_transformer"},
+        "inputs": [
+            {"name": "x", "shape": [tokens, width], "dtype": "int8"}
+        ],
+        "constants": constants,
+        "operators": [
+            {
+                "name": "attention",
+                "type": "MultiHeadAttention",
+                "inputs": ["x", "wq", "wk", "wv", "wo"],
+                "outputs": ["attention_output"],
+                "attributes": {"num_heads": 4},
+            },
+            {
+                "name": "ffn_up",
+                "type": "MatMul",
+                "inputs": ["attention_output", "w1"],
+                "outputs": ["ffn_hidden"],
+            },
+            {
+                "name": "ffn_activation",
+                "type": "GELU",
+                "inputs": ["ffn_hidden"],
+                "outputs": ["ffn_activated"],
+            },
+            {
+                "name": "ffn_down",
+                "type": "MatMul",
+                "inputs": ["ffn_activated", "w2"],
+                "outputs": ["y"],
+            },
+        ],
+        "outputs": ["y"],
+    }
+
+
 class TaskDependencyReductionTests(unittest.TestCase):
     @staticmethod
     def task(
@@ -1729,8 +1806,92 @@ class EndToEndCompilerTests(unittest.TestCase):
         ):
             compiler.compile_model_document(
                 attention_model(),
-                compiler.TargetConfig(l1_bytes=0x1200),
+                compiler.TargetConfig(l1_bytes=0x1100),
             )
+
+    def test_finite_l1_transformer_inserts_dma_and_reuses_buffers(
+        self,
+    ) -> None:
+        target = compiler.TargetConfig(
+            l1_bytes=0x5000,
+            ddr_bytes=1 << 20,
+            task_entries=8,
+        )
+        result = compiler.compile_model_document(
+            finite_l1_transformer_model(),
+            target,
+        )
+        schedule = result.runtime["memory_schedule"]
+        self.assertEqual(schedule["mode"], "task_streaming")
+        self.assertLessEqual(
+            schedule["l1_base"] + schedule["peak_l1_bytes"],
+            target.l1_bytes,
+        )
+        self.assertGreater(schedule["load_task_count"], 0)
+        self.assertGreater(schedule["reload_task_count"], 0)
+        self.assertGreater(schedule["spill_task_count"], 0)
+        self.assertGreater(schedule["direct_system_dma_task_count"], 0)
+        self.assertGreater(schedule["reused_l1_address_count"], 0)
+        self.assertGreater(len(result.constant_image), target.l1_bytes)
+        self.assertGreater(
+            result.runtime["ddr_regions"]["work"]["bytes"], 0
+        )
+
+        names = [
+            operation["name"] for operation in result.low_ir["operations"]
+        ]
+        self.assertTrue(
+            any(name.startswith("__l1_load_") for name in names)
+        )
+        self.assertTrue(
+            any(name.startswith("__l1_reload_") for name in names)
+        )
+        self.assertTrue(
+            any(name.startswith("__l1_spill_") for name in names)
+        )
+        self.assertFalse(
+            any(name == "__load_constants" for name in names)
+        )
+        self.assertFalse(
+            any(name.startswith("__event_rearm_") for name in names)
+        )
+        self.assertEqual(result.low_ir["tensors"], {})
+
+        for operation in result.low_ir["operations"]:
+            self.assertTrue(operation["flags"]["ordered"])
+            self.assertEqual(operation["wait_events"], [])
+            common = operation["fields"].get("common", {})
+            for key in ("src0", "src1", "src2", "dst", "aux0", "aux1"):
+                reference = common.get(key)
+                if not isinstance(reference, dict):
+                    continue
+                if reference.get("space") == "l1":
+                    self.assertGreaterEqual(
+                        reference["addr"], schedule["l1_base"]
+                    )
+                    self.assertLess(reference["addr"], target.l1_bytes)
+                elif reference.get("space") == "ddr":
+                    self.assertIn(
+                        reference["base_select"],
+                        compiler.DDR_REGION_SELECTORS,
+                    )
+                    self.assertLess(reference["addr"], 1 << 24)
+
+        work_tensors = [
+            tensor
+            for tensor in result.tensors.values()
+            if tensor.kind == "internal"
+        ]
+        self.assertTrue(work_tensors)
+        self.assertTrue(
+            all(tensor.ddr_region == "work" for tensor in work_tensors)
+        )
+        model_source = model_artifacts.build_model_c_source(
+            "finite_l1_transformer", result
+        ).decode("ascii")
+        self.assertIn(
+            "FINITE_L1_TRANSFORMER_MODEL_WORK_BASE", model_source
+        )
 
     def test_relocatable_regions_and_aref_selectors_are_exported(
         self,
