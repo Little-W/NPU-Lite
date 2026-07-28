@@ -84,6 +84,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 .PHONY: all lint control-test scheduler-param-test \
 	memory-test math-reference-test frontend-test \
 	engine-test module-test system-test transformer-e2e \
+	matrix-stream-test \
 	large-transformer-e2e million-transformer-fixture \
 	million-transformer-verilate million-transformer-e2e \
 	large-matrix-transformer-fixture \
@@ -274,6 +275,30 @@ engine-test:
 		-f Vtb_npu_engines.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/module_engines/Vtb_npu_engines
+
+matrix-stream-test:
+	mkdir -p $(GEN_DIR)/matrix_stream
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		-Wno-UNUSEDSIGNAL \
+		-Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_stream \
+		-Mdir $(GEN_DIR)/matrix_stream \
+		-o Vtb_npu_matrix_stream \
+		npu_rtl_pkg.sv \
+		engines/npu_engine_pkg.sv \
+		control/npu_inline_desc_decode.sv \
+		control/npu_task_scheduler.sv \
+		memory/npu_l1buf.sv \
+		engines/npu_matrix_scalar_engine.sv \
+		engines/npu_matrix_outer_engine.sv \
+		engines/npu_matrix_engine.sv \
+		tb/tb_npu_matrix_stream.sv
+	mkdir -p $(BUILD_DIR)/matrix_stream
+	cp -a $(GEN_DIR)/matrix_stream/. $(BUILD_DIR)/matrix_stream/
+	$(MAKE) -C $(BUILD_DIR)/matrix_stream \
+		-f Vtb_npu_matrix_stream.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/matrix_stream/Vtb_npu_matrix_stream
 
 module-test: control-test memory-test math-reference-test frontend-test engine-test
 
