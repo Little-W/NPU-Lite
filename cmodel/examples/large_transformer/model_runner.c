@@ -342,6 +342,7 @@ static int write_rtl_fixture_manifest(const char *path)
     uint32_t matrix_operations = 0u;
     uint32_t vector_operations = 0u;
     uint32_t complex_operations = 0u;
+    uint32_t control_operations = 0u;
     uint32_t adjacent_matrix_pairs = 0u;
     uint32_t longest_matrix_run = 0u;
     uint32_t matrix_run = 0u;
@@ -376,6 +377,9 @@ static int write_rtl_fixture_manifest(const char *path)
             matrix_run = 0u;
         } else if (strcmp(engine, "complex") == 0) {
             complex_operations++;
+            matrix_run = 0u;
+        } else if (strcmp(engine, "control") == 0) {
+            control_operations++;
             matrix_run = 0u;
         } else {
             return -1;
@@ -429,6 +433,7 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"matrix_operations\": %u,\n"
             "  \"vector_operations\": %u,\n"
             "  \"complex_operations\": %u,\n"
+            "  \"control_operations\": %u,\n"
             "  \"adjacent_matrix_pairs\": %u,\n"
             "  \"longest_matrix_run\": %u,\n"
             "  \"commands_file\": \"commands.hex\",\n"
@@ -482,6 +487,7 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)matrix_operations,
             (unsigned)vector_operations,
             (unsigned)complex_operations,
+            (unsigned)control_operations,
             (unsigned)adjacent_matrix_pairs,
             (unsigned)longest_matrix_run) < 0) {
         (void)fclose(file);

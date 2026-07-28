@@ -204,6 +204,17 @@ def validate_fixture(
             f"manifest batch_count is {batch_count}, expected "
             f"1..{profile.batch_capacity}"
         )
+    operation_counts = {
+        name: int(manifest.get(f"{name}_operations", -1))
+        for name in ("dma", "matrix", "vector", "complex", "control")
+    }
+    if (
+        any(count < 0 for count in operation_counts.values())
+        or sum(operation_counts.values()) != command_count
+    ):
+        raise RuntimeError(
+            "manifest operation counts do not cover every command"
+        )
 
     paths = {
         "commands": fixture_path(
@@ -605,6 +616,7 @@ def build_performance_report(
                 "matrix": int(manifest["matrix_operations"]),
                 "vector": int(manifest["vector_operations"]),
                 "complex": int(manifest["complex_operations"]),
+                "control": int(manifest["control_operations"]),
             },
             "adjacent_matrix_pairs": int(
                 manifest["adjacent_matrix_pairs"]
