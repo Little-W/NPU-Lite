@@ -101,6 +101,7 @@ module tb_npu_matrix_stream;
   int unsigned dispatch_count;
   int unsigned done_count;
   int unsigned completion_count;
+  int unsigned matrix_prefetch_hit_count;
   longint unsigned matrix_active_cycles;
   longint unsigned matrix_idle_pending_cycles;
   longint unsigned scheduler_decode_cycles;
@@ -635,6 +636,7 @@ module tb_npu_matrix_stream;
       dispatch_count <= 0;
       done_count <= 0;
       completion_count <= 0;
+      matrix_prefetch_hit_count <= 0;
       dispatch_seen_q <= '0;
       completion_seen_q <= '0;
       gap_tracking_q <= 1'b0;
@@ -733,6 +735,9 @@ module tb_npu_matrix_stream;
             MATRIX_M * MATRIX_N
           );
         if (done_count + 1 < TOTAL_TASKS) begin
+          if (u_scheduler.matrix_dispatch_valid_q)
+            matrix_prefetch_hit_count <=
+              matrix_prefetch_hit_count + 1;
           gap_tracking_q <= 1'b1;
           gap_decode_scan_q <= 0;
           gap_decode_pending_q <= 0;
@@ -923,6 +928,13 @@ module tb_npu_matrix_stream;
         mac_cycles,
         TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K
       );
+    if (matrix_prefetch_hit_count != TOTAL_TASKS - 1)
+      $fatal(
+        1,
+        "Matrix prefetch hits=%0d expected=%0d",
+        matrix_prefetch_hit_count,
+        TOTAL_TASKS - 1
+      );
 
     execution_window =
       done_cycle[TOTAL_TASKS-1] - dispatch_cycle[0] + 1;
@@ -951,6 +963,13 @@ module tb_npu_matrix_stream;
         gap_other[task_index-1]
       );
     end
+    if (total_gap_cycles != 0 || max_gap_cycles != 0)
+      $fatal(
+        1,
+        "Matrix dispatch gap remains: total=%0d max=%0d",
+        total_gap_cycles,
+        max_gap_cycles
+      );
 
     $display(
       "MATRIX_STREAM_SUMMARY tasks=%0d gemm=%0d gemm_accum=%0d m=%0d n=%0d k=%0d",
@@ -970,11 +989,12 @@ module tb_npu_matrix_stream;
       matrix_idle_pending_cycles
     );
     $display(
-      "MATRIX_STREAM_DISPATCH accepted=%0d dispatched=%0d done=%0d scheduler_decode=%0d",
+      "MATRIX_STREAM_DISPATCH accepted=%0d dispatched=%0d done=%0d scheduler_decode=%0d prefetch_hits=%0d",
       accepted_count,
       dispatch_count,
       done_count,
-      scheduler_decode_cycles
+      scheduler_decode_cycles,
+      matrix_prefetch_hit_count
     );
     $display(
       "MATRIX_STREAM_TASK_GAPS total=%0d min=%0d max=%0d average_x1000=%0d",

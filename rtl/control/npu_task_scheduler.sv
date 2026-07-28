@@ -514,7 +514,13 @@ module npu_task_scheduler #(
       NPU_ENGINE_DMA:
         return !dma_active_q && !dma_dispatch_valid_q;
       NPU_ENGINE_MATRIX:
-        return !matrix_active_q && !matrix_dispatch_valid_q;
+        /*
+         * The Matrix dispatch register is also a one-entry prefetch buffer.
+         * It may hold the next READY instruction while the current Matrix
+         * task is still running.  The engine-side ready signal keeps that
+         * instruction in the register until the active task has completed.
+         */
+        return !matrix_dispatch_valid_q;
       NPU_ENGINE_VECTOR:
         return !vector_active_q && !vector_dispatch_valid_q;
       NPU_ENGINE_COMPLEX:
@@ -1782,7 +1788,7 @@ module npu_task_scheduler #(
               end
             end
             NPU_ENGINE_MATRIX: begin
-              if (!matrix_active_q && !matrix_dispatch_valid_q) begin
+              if (!matrix_dispatch_valid_q) begin
                 matrix_dispatch_valid_q      <= 1'b1;
                 matrix_dispatch_slot_q       <= decode_pending_slot_q;
                 matrix_dispatch_opcode_q     <= decode_pending_opcode_q;
