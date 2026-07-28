@@ -105,6 +105,15 @@ module tb_npu_matrix_engine;
     });
   endfunction
 
+  function automatic logic signed [31:0] read_s8(
+    input logic [11:0] address
+  );
+    return $signed({
+      {24{l1.mem[address][7]}},
+      l1.mem[address]
+    });
+  endfunction
+
   function automatic integer fast_a_value(
     input integer batch,
     input integer row,
@@ -289,10 +298,21 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.outer_task_count_q;
+      before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.outer_task_count_q != before_count)
-        $fatal(1, "fixed square case unexpectedly used outer path");
+      if (
+        test_opcode == NPU_MATRIX_GEMM &&
+        dut.multi_dtype_outer_task_count_q != before_count + 1
+      )
+        $fatal(1, "fixed square GEMM did not use multi-dtype outer path");
+      if (
+        test_opcode != NPU_MATRIX_GEMM &&
+        dut.multi_dtype_outer_task_count_q != before_count
+      )
+        $fatal(
+          1,
+          "fixed square BMM unexpectedly used multi-dtype outer path"
+        );
       if (done_progress != 64'(batches * logical_n * logical_n))
         $fatal(1, "fixed square progress %0d expected %0d",
                done_progress, batches * logical_n * logical_n);
@@ -320,14 +340,14 @@ module tb_npu_matrix_engine;
       end
 
       $display(
-        "fixed square fallback PASS: dtype=%0d size=%0d batches=%0d",
+        "fixed square path PASS: dtype=%0d size=%0d batches=%0d",
         dtype, logical_n, batches
       );
     end
   endtask
 
   task automatic run_outer_wrapper_case;
-    integer address;
+    logic [11:0] address;
     integer expected;
     integer before_count;
     begin
@@ -343,9 +363,10 @@ module tb_npu_matrix_engine;
       end
       for (int k = 0; k < 17; k++) begin
         for (int col = 0; col < 10; col++) begin
-          address =
+          address = 12'(
             'h800 +
-            tiled_b_byte_offset(NPU_DTYPE_INT8, k, col, 10);
+            tiled_b_byte_offset(NPU_DTYPE_INT8, k, col, 10)
+          );
           l1.mem[address] = 8'(fast_b_value(0, k, col));
         end
       end
@@ -387,10 +408,15 @@ module tb_npu_matrix_engine;
       put8('hb0, 8'd1);
       put8('hb1, 8'd0);
 
-      before_count = dut.outer_task_count_q;
+      before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.outer_task_count_q != before_count + 1)
-        $fatal(1, "eligible INT8 GEMM did not use outer path");
+      if (
+        dut.multi_dtype_outer_task_count_q != before_count + 1
+      )
+        $fatal(
+          1,
+          "eligible INT8 GEMM did not use multi-dtype outer path"
+        );
       if (done_progress != 20)
         $fatal(1, "outer progress %0d expected 20", done_progress);
       for (int row = 0; row < 2; row++) begin
@@ -400,12 +426,14 @@ module tb_npu_matrix_engine;
             expected +=
               fast_a_value(0, row, k) *
               fast_b_value(0, k, col);
-          if ($signed(l1.mem['hb00 + row * 16 + col]) != expected)
+          if (
+            read_s8(12'('hb00 + row * 16 + col)) != expected
+          )
             $fatal(
               1,
               "outer row=%0d col=%0d got=%0d expected=%0d",
               row, col,
-              $signed(l1.mem['hb00 + row * 16 + col]),
+              read_s8(12'('hb00 + row * 16 + col)),
               expected
             );
         end
@@ -477,8 +505,11 @@ module tb_npu_matrix_engine;
       put8('h95, 8'd0);
 
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.outer_task_count_q != 0)
-        $fatal(1, "scalar tiled-B case unexpectedly used outer path");
+      if (dut.multi_dtype_outer_task_count_q != 0)
+        $fatal(
+          1,
+          "scalar tiled-B case unexpectedly used multi-dtype outer path"
+        );
       if (done_progress != 18)
         $fatal(1, "scalar tiled-B progress %0d expected 18",
                done_progress);
@@ -578,10 +609,15 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.outer_task_count_q;
+      before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.outer_task_count_q != before_count)
-        $fatal(1, "tiled rollover case unexpectedly used outer path");
+      if (
+        dut.multi_dtype_outer_task_count_q != before_count + 1
+      )
+        $fatal(
+          1,
+          "tiled rollover case did not use multi-dtype outer path"
+        );
       if (done_progress != 9)
         $fatal(1, "tiled rollover progress %0d expected 9",
                done_progress);
@@ -647,10 +683,13 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.outer_task_count_q;
+      before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.outer_task_count_q != before_count)
-        $fatal(1, "transpose case unexpectedly used outer path");
+      if (dut.multi_dtype_outer_task_count_q != before_count)
+        $fatal(
+          1,
+          "transpose case unexpectedly used multi-dtype outer path"
+        );
       if (done_progress != 6)
         $fatal(1, "transpose progress %0d expected 6",
                done_progress);
@@ -1140,6 +1179,9 @@ module tb_npu_matrix_engine;
     run_outer_wrapper_case();
     run_fixed_square_fallback_case(
       NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_BMM, 2
+    );
+    run_fixed_square_fallback_case(
+      NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_GEMM, 1
     );
     run_fixed_square_fallback_case(
       NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1

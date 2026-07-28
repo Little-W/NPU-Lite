@@ -17,7 +17,10 @@ DIP_SRCS := \
 	../dip/dip_gemm_core.sv
 MATRIX_SRCS := \
 	npu_matrix_scalar_engine.sv \
-	npu_matrix_outer_engine.sv \
+	npu_matrix_base_mul4.sv \
+	npu_matrix_segmented_adder64.sv \
+	npu_matrix_multi_precision_group.sv \
+	npu_matrix_multi_dtype_outer_engine.sv \
 	npu_matrix_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
