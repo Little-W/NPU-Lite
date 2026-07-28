@@ -8,7 +8,12 @@ module tb_npu_single_core;
     localparam int unsigned AXI_S_ADDR_W = 24;
     localparam int unsigned AXI_M_ID_W = 8;
     localparam int unsigned AXI_M_ADDR_W = 40;
-`ifdef NPU_LARGE_TRANSFORMER_E2E
+`ifdef NPU_MILLION_TRANSFORMER_E2E
+    localparam int unsigned TB_L1_BYTES = 1 << 20;
+    localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
+    localparam int unsigned TB_CTL_POLL_LIMIT = 6000000;
+    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 80000000;
+`elsif NPU_LARGE_TRANSFORMER_E2E
     localparam int unsigned TB_L1_BYTES = 1 << 20;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
     localparam int unsigned TB_CTL_POLL_LIMIT = 1000000;
