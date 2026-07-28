@@ -149,7 +149,7 @@ workspace 都由调用者提供并保持所有权。
 常用命令：
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel"
 make all
 make test
 make sanitize

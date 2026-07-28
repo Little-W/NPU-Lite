@@ -410,7 +410,7 @@ Softmax、LayerNorm 和 GELU 等复杂函数按 `INT8 → FP32 → INT8` 处理�
 TensorFlow 和 Keras 使用 Conda 环境 `tf_2_18`：
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/transformer"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/transformer"
 make clean
 make test
 ```

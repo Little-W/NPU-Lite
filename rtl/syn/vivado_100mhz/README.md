@@ -6,7 +6,7 @@
 运行方式：
 
 ```sh
-cd "/home/etc/FPGA/Transformer_rtl/syn/vivado_100mhz"
+cd "/home/etc/FPGA/Transformer_NPU/rtl/syn/vivado_100mhz"
 make clean
 make syn
 ```
@@ -14,14 +14,16 @@ make syn
 主要结果位于 `build/`：
 
 - `summary.txt`：器件、目标周期、最差 setup slack 和最差 hold slack；
-- `timing_post_synth.rpt`：综合后的时序摘要；
-- `critical_paths_post_synth.rpt`：综合后的详细 setup 路径；
-- `timing_post_route.rpt`：布线后的时序摘要；
-- `critical_paths_post_route.rpt`：布线后的详细 setup 路径；
+- `summary_post_synth.txt`：综合后的主要时序和资源数字；
+- `summary_post_route.txt`：布线后的主要时序和资源数字；
+- `timing_summary_post_synth.rpt`：综合后的时序摘要；
+- `timing_paths_setup_post_synth.rpt`：综合后的详细 setup 路径；
+- `timing_summary_post_route.rpt`：布线后的时序摘要；
+- `timing_paths_setup_post_route.rpt`：布线后的详细 setup 路径；
+- `clock_utilization_post_synth.rpt`：综合后的时钟资源报告；
+- `clock_utilization_post_route.rpt`：布线后的时钟资源报告；
 - `utilization_post_route.rpt`：层次化资源使用报告。
 
-输入、输出延迟均设为 1.0 ns，时钟不确定度设为 0.2 ns。`core_clk_i` 与
-`noc_clk_i` 被声明为异步时钟组；跨时钟数据必须通过设计中的异步 FIFO。
+输入、输出延迟均设为 1.0 ns，时钟不确定度设为 0.2 ns。`core_clk_i` 与 `noc_clk_i` 被声明为异步时钟组；跨时钟数据必须通过设计中的异步 FIFO。
 
-运行前先执行 `make clean`，不要复用旧的 `build/` 报告。若源文件发生变化，
-必须重新执行综合，最终结论以最新的 `summary.txt` 和详细时序报告为准。
+运行前先执行 `make clean`，不要复用旧的 `build/` 报告。脚本每次都会重新读取 RTL 和 XDC 并执行综合，不提供从旧综合检查点继续验收的入口。若源文件发生变化，必须重新执行完整流程，最终结论以最新的 `summary.txt` 和详细时序报告为准。

@@ -22,7 +22,7 @@
 
 | 用途 | 目录 |
 | --- | --- |
-| 受版本管理的源目录 | `/home/etc/FPGA/Transformer_axi_tvip_test` |
+| 受版本管理的源目录 | `/home/etc/FPGA/Transformer_NPU/axi_tvip_test` |
 | 无空格的 BMS/VCS 运行副本 | `/home/yusen/opt/axi_tvip_test` |
 
 源目录保存需要提交和审查的 RTL、testbench、sequence、case 配置与说明文档。

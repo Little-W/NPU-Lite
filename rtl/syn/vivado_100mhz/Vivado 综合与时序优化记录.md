@@ -24,7 +24,7 @@
 ### 2.1 综合快速检查
 
 ```sh
-cd "/home/etc/FPGA/Transformer_rtl/syn/vivado_100mhz"
+cd "/home/etc/FPGA/Transformer_NPU/rtl/syn/vivado_100mhz"
 make synth-only \
   BUILD_DIR=build_pipeline_round3_synth \
   JOBS=1 \
@@ -46,7 +46,7 @@ round2 与 round3 已保存相同类型的报告。round3 的主要文件如下�
 ### 2.2 完整布局和布线
 
 ```sh
-cd "/home/etc/FPGA/Transformer_rtl/syn/vivado_100mhz"
+cd "/home/etc/FPGA/Transformer_NPU/rtl/syn/vivado_100mhz"
 make syn \
   BUILD_DIR=<FINAL_BUILD_DIR> \
   JOBS=1 \

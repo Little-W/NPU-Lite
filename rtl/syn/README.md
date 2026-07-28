@@ -10,7 +10,7 @@
 运行方式：
 
 ```sh
-cd "/home/etc/FPGA/Transformer_rtl/syn/vivado_100mhz"
+cd "/home/etc/FPGA/Transformer_NPU/rtl/syn/vivado_100mhz"
 make clean
 make syn
 ```
@@ -29,7 +29,7 @@ FreePDK45，并把 L1 SRAM 作为外部存储宏处理，因此不能代替当�
 如需复查 DC 数据，可先把文件复制到独立综合目录，再运行 DC：
 
 ```sh
-cd "/home/etc/FPGA/Transformer_rtl/syn"
+cd "/home/etc/FPGA/Transformer_NPU/rtl/syn"
 make sync
 cd /home/yusen/opt/xinyuan/syn_env/npu
 make syn

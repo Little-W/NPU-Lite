@@ -11,8 +11,7 @@ set jobs [lindex $argv 3]
 set start_mode full
 if {$argc == 5} {
   set start_mode [lindex $argv 4]
-  if {($start_mode ne "resume_post_synth") &&
-      ($start_mode ne "post_synth_only")} {
+  if {$start_mode ne "post_synth_only"} {
     puts stderr "ERROR: unsupported start mode: $start_mode"
     exit 2
   }
@@ -221,6 +220,8 @@ proc timing_violation_metrics {check_type} {
 proc write_stage_reports {
   build_dir stage_name timing_path_count part_name period_ns
 } {
+  report_clock_utilization \
+    -file [file join $build_dir clock_utilization_${stage_name}.rpt]
   report_utilization \
     -file [file join $build_dir utilization_${stage_name}.rpt]
   report_utilization -hierarchical \
@@ -305,49 +306,39 @@ proc write_stage_reports {
   return [dict create setup $setup_metrics hold $hold_metrics]
 }
 
-if {$start_mode ne "resume_post_synth"} {
-  set rtl_candidates [list \
-    [file join $rtl_root npu_rtl_pkg.sv] \
-    [file join $rtl_root engines npu_engine_pkg.sv]]
+set rtl_candidates [list \
+  [file join $rtl_root npu_rtl_pkg.sv] \
+  [file join $rtl_root engines npu_engine_pkg.sv]]
+foreach rtl_file [lsort [glob -nocomplain \
+    [file join $rtl_root dip dip_*.sv]]] {
+  lappend rtl_candidates $rtl_file
+}
+foreach subdir {control memory engines top} {
   foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root dip dip_*.sv]]] {
-    lappend rtl_candidates $rtl_file
-  }
-  foreach subdir {control memory engines top} {
-    foreach rtl_file [lsort [glob -nocomplain \
-        [file join $rtl_root $subdir npu_*.sv]]] {
-      if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
-        lappend rtl_candidates $rtl_file
-      }
+      [file join $rtl_root $subdir npu_*.sv]]] {
+    if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
+      lappend rtl_candidates $rtl_file
     }
   }
-  set rtl_files [unique_normalized_files $rtl_candidates]
-
-  puts "INFO: part=$part_name period_ns=$period_ns jobs=$jobs"
-  puts \
-    "INFO: rtl_input_count=[llength $rtl_candidates] unique_rtl_file_count=[llength $rtl_files]"
-  read_verilog -sv $rtl_files
-
-  set xdc_file [file join $script_dir npu_single_core_100mhz.xdc]
-  read_xdc [list $xdc_file]
-
-  synth_design \
-    -top $top_name \
-    -part $part_name \
-    -flatten_hierarchy rebuilt \
-    -mode out_of_context
-
-  opt_design
-  write_checkpoint -force [file join $build_dir post_synth.dcp]
-} else {
-  set resume_checkpoint [file join $build_dir post_synth.dcp]
-  if {![file exists $resume_checkpoint]} {
-    puts stderr "ERROR: resume checkpoint not found: $resume_checkpoint"
-    exit 2
-  }
-  puts "INFO: resuming implementation from $resume_checkpoint"
-  open_checkpoint $resume_checkpoint
 }
+set rtl_files [unique_normalized_files $rtl_candidates]
+
+puts "INFO: part=$part_name period_ns=$period_ns jobs=$jobs"
+puts \
+  "INFO: rtl_input_count=[llength $rtl_candidates] unique_rtl_file_count=[llength $rtl_files]"
+read_verilog -sv $rtl_files
+
+set xdc_file [file join $script_dir npu_single_core_100mhz.xdc]
+read_xdc [list $xdc_file]
+
+synth_design \
+  -top $top_name \
+  -part $part_name \
+  -flatten_hierarchy rebuilt \
+  -mode out_of_context
+
+opt_design
+write_checkpoint -force [file join $build_dir post_synth.dcp]
 assert_clock_source_constraints
 set post_synth_metrics \
   [write_stage_reports \

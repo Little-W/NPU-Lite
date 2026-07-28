@@ -527,7 +527,7 @@ conda run -n tf_2_18 python ...
 ### 5.1 RNN
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/rnn"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/rnn"
 make clean
 make test
 ```
@@ -535,7 +535,7 @@ make test
 ### 5.2 GRU
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/gru"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/gru"
 make clean
 make test
 ```
@@ -543,7 +543,7 @@ make test
 ### 5.3 LSTM
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/lstm"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/lstm"
 make clean
 make test
 ```
@@ -551,7 +551,7 @@ make test
 ### 5.4 CNN
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/cnn"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/cnn"
 make clean
 make test
 ```
@@ -559,7 +559,7 @@ make test
 ### 5.5 Transformer
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples/transformer"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples/transformer"
 make clean
 make test
 ```
@@ -578,7 +578,7 @@ make test
 ## 6. 一次运行五个模型
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples"
 make clean
 make test
 ```
@@ -799,7 +799,7 @@ true_intent=light_on Keras_prediction=light_on CModel_prediction=light_on
 删除五个模型的生成目录：
 
 ```bash
-cd "/home/etc/FPGA/Transformer_cmodel/examples"
+cd "/home/etc/FPGA/Transformer_NPU/cmodel/examples"
 make clean
 ```
 
