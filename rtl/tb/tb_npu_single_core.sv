@@ -575,10 +575,13 @@ module tb_npu_single_core;
             end
 
             if (m_axi_arvalid_o && m_axi_arready_i) begin
-                if ((m_axi_arlen_o != 8'd0) ||
+                if ((m_axi_arlen_o > 8'd15) ||
                     (m_axi_arsize_o != 3'd3) ||
                     (m_axi_arburst_o != 2'b01) ||
-                    (m_axi_araddr_o[2:0] != 3'd0)) begin
+                    (m_axi_araddr_o[2:0] != 3'd0) ||
+                    ({1'b0, m_axi_araddr_o[11:0]} +
+                     ({5'd0, m_axi_arlen_o} << 3) + 13'd7 >
+                     13'd4095)) begin
                     $fatal(1, "NPU AXI Master emitted an invalid read");
                 end
             end
@@ -638,43 +641,16 @@ module tb_npu_single_core;
                     $fatal(1, "L1-to-system DMA W handshake is incorrect");
                 end
 `ifdef NPU_TRANSFORMER_E2E
-                if (!$onehot(m_axi_wstrb_o)) begin
-                    $fatal(1, "Transformer output WSTRB is not one-hot");
+                if (!$onehot(m_axi_wstrb_o) &&
+                    (m_axi_wstrb_o != 8'hff)) begin
+                    $fatal(1, "Transformer output WSTRB is invalid");
                 end
 `else
                 unique case (system_w_handshakes_q)
                     32'd0:
-                        if ((m_axi_wdata_o != 64'h0000_0000_0000_0011) ||
-                            (m_axi_wstrb_o != 8'h01))
-                            $fatal(1, "DMA W beat zero is incorrect");
-                    32'd1:
-                        if ((m_axi_wdata_o != 64'h0000_0000_0000_2200) ||
-                            (m_axi_wstrb_o != 8'h02))
-                            $fatal(1, "DMA W beat one is incorrect");
-                    32'd2:
-                        if ((m_axi_wdata_o != 64'h0000_0000_0033_0000) ||
-                            (m_axi_wstrb_o != 8'h04))
-                            $fatal(1, "DMA W beat two is incorrect");
-                    32'd3:
-                        if ((m_axi_wdata_o != 64'h0000_0000_4400_0000) ||
-                            (m_axi_wstrb_o != 8'h08))
-                            $fatal(1, "DMA W beat three is incorrect");
-                    32'd4:
-                        if ((m_axi_wdata_o != 64'h0000_0055_0000_0000) ||
-                            (m_axi_wstrb_o != 8'h10))
-                            $fatal(1, "DMA W beat four is incorrect");
-                    32'd5:
-                        if ((m_axi_wdata_o != 64'h0000_6600_0000_0000) ||
-                            (m_axi_wstrb_o != 8'h20))
-                            $fatal(1, "DMA W beat five is incorrect");
-                    32'd6:
-                        if ((m_axi_wdata_o != 64'h0077_0000_0000_0000) ||
-                            (m_axi_wstrb_o != 8'h40))
-                            $fatal(1, "DMA W beat six is incorrect");
-                    32'd7:
-                        if ((m_axi_wdata_o != 64'h8800_0000_0000_0000) ||
-                            (m_axi_wstrb_o != 8'h80))
-                            $fatal(1, "DMA W beat seven is incorrect");
+                        if ((m_axi_wdata_o != 64'h8877_6655_4433_2211) ||
+                            (m_axi_wstrb_o != 8'hff))
+                            $fatal(1, "DMA full-width W beat is incorrect");
                     default:
                         $fatal(1, "L1-to-system DMA emitted extra W beats");
                 endcase
@@ -1426,29 +1402,29 @@ module tb_npu_single_core;
 `endif
 
         check(system_bus_read_handshakes ==
-              weight_bytes + input_bytes,
+              ((weight_bytes + 7) / 8) + ((input_bytes + 7) / 8),
               "Transformer AXI Master read count is incorrect");
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         check(system_bus_write_handshakes ==
-              output_bytes + logits_bytes,
+              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
               "large Transformer AXI Master write count is incorrect");
         check(system_aw_handshakes_q ==
-              output_bytes + logits_bytes,
+              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
               "large Transformer output AW count is incorrect");
         check(system_w_handshakes_q ==
-              output_bytes + logits_bytes,
+              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
               "large Transformer output W count is incorrect");
         check(system_b_handshakes_q ==
-              output_bytes + logits_bytes,
+              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
               "large Transformer output B count is incorrect");
 `else
-        check(system_bus_write_handshakes == output_bytes,
+        check(system_bus_write_handshakes == ((output_bytes + 7) / 8),
               "Transformer AXI Master write count is incorrect");
-        check(system_aw_handshakes_q == output_bytes,
+        check(system_aw_handshakes_q == ((output_bytes + 7) / 8),
               "Transformer output AW count is incorrect");
-        check(system_w_handshakes_q == output_bytes,
+        check(system_w_handshakes_q == ((output_bytes + 7) / 8),
               "Transformer output W count is incorrect");
-        check(system_b_handshakes_q == output_bytes,
+        check(system_b_handshakes_q == ((output_bytes + 7) / 8),
               "Transformer output B count is incorrect");
 `endif
         check(cfe_low_word_count_q == command_count,
@@ -1847,8 +1823,7 @@ module tb_npu_single_core;
               "DMA system-memory-to-L1 result is incorrect");
         acknowledge_task(12'h103);
 
-        // DMA moves eight INT8 values from L1 to system memory.  Each element
-        // uses one narrow-strobe AXI write to the same aligned 64-bit word.
+        // DMA moves eight aligned INT8 values with one full-width AXI write.
         l1_write_word(20'h00d00, 64'h8877_6655_4433_2211, 8'hff);
         check((system_bus_write_handshakes == 32'd0) &&
               (system_aw_handshakes_q == 32'd0) &&
@@ -1879,11 +1854,11 @@ module tb_npu_single_core;
         query_task(12'h109, 3'd3, ctl_data);
         check(ctl_data == 64'd8,
               "L1-to-system DMA progress is not eight bytes");
-        check((system_aw_handshakes_q == 32'd8) &&
-              (system_w_handshakes_q == 32'd8) &&
-              (system_b_handshakes_q == 32'd8) &&
-              (system_bus_write_handshakes == 32'd8),
-              "L1-to-system DMA did not complete eight AW/W/B transfers");
+        check((system_aw_handshakes_q == 32'd1) &&
+              (system_w_handshakes_q == 32'd1) &&
+              (system_b_handshakes_q == 32'd1) &&
+              (system_bus_write_handshakes == 32'd1),
+              "L1-to-system DMA did not complete one AW/W/B transfer");
         check(u_system_memory.read_u64(64'h3100) ==
               64'h8877_6655_4433_2211,
               "L1-to-system DMA memory result is incorrect");
@@ -2036,10 +2011,10 @@ module tb_npu_single_core;
             system_bus_read_handshakes,
             system_bus_write_handshakes
         );
-        check(system_bus_read_handshakes == 32'd8,
-              "system-bus read count does not include eight DMA reads");
-        check(system_bus_write_handshakes == 32'd8,
-              "system-bus write count does not include eight DMA writes");
+        check(system_bus_read_handshakes == 32'd1,
+              "system-bus read count does not include the DMA read beat");
+        check(system_bus_write_handshakes == 32'd1,
+              "system-bus write count does not include the DMA write beat");
         check(!system_bus_protocol_error,
               "system-bus AXI model detected a protocol error");
         check(cfe_low_word_count_q == 32'd8,

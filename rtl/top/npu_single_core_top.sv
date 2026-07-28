@@ -283,6 +283,7 @@ module npu_single_core_top #(
     logic [47:0] dma_mem_req_addr;
     logic [63:0] dma_mem_req_wdata;
     logic [7:0] dma_mem_req_wstrb;
+    logic [7:0] dma_mem_req_burst_len;
     logic dma_mem_rsp_valid;
     logic dma_mem_rsp_ready;
     logic [63:0] dma_mem_rsp_rdata;
@@ -826,6 +827,7 @@ module npu_single_core_top #(
         .mif_req_addr_o(dma_mem_req_addr),
         .mif_req_wdata_o(dma_mem_req_wdata),
         .mif_req_wstrb_o(dma_mem_req_wstrb),
+        .mif_req_burst_len_o(dma_mem_req_burst_len),
         .mif_rsp_valid_i(dma_mem_rsp_valid),
         .mif_rsp_ready_o(dma_mem_rsp_ready),
         .mif_rsp_rdata_i(dma_mem_rsp_rdata),
@@ -1012,6 +1014,7 @@ module npu_single_core_top #(
         .req_addr_i(dma_mem_req_addr),
         .req_wdata_i(dma_mem_req_wdata),
         .req_wstrb_i(dma_mem_req_wstrb),
+        .req_burst_len_i(dma_mem_req_burst_len),
         .rsp_valid_o(dma_mem_rsp_valid),
         .rsp_ready_i(dma_mem_rsp_ready),
         .rsp_rdata_o(dma_mem_rsp_rdata),

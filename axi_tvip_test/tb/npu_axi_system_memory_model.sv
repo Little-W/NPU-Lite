@@ -72,6 +72,8 @@ module npu_axi_system_memory_model #(
     logic [AXI_ID_WIDTH-1:0] read_id_q;
     logic [MEMORY_ADDR_WIDTH-1:0] read_addr_q;
     logic read_error_q;
+    logic [8:0] read_beats_remaining_q;
+    logic [AXI_ADDR_WIDTH:0] read_end_addr;
 
     logic aw_gate;
     logic w_gate;
@@ -139,7 +141,7 @@ module npu_axi_system_memory_model #(
     assign w_format_error = !s_axi_wlast;
     assign ar_format_error =
         (s_axi_arid != '0) ||
-        (s_axi_arlen != 8'd0) ||
+        (s_axi_arlen > 8'd15) ||
         (s_axi_arsize != 3'd3) ||
         (s_axi_arburst != AXI_BURST_INCR) ||
         s_axi_arlock ||
@@ -147,7 +149,14 @@ module npu_axi_system_memory_model #(
         (s_axi_arprot != 3'b000) ||
         (s_axi_arqos != 4'd0) ||
         (s_axi_araddr[2:0] != 3'd0) ||
-        (s_axi_araddr > AXI_ADDR_WIDTH'(MEMORY_BYTES - 8));
+        (read_end_addr >
+         (AXI_ADDR_WIDTH + 1)'(MEMORY_BYTES - 1)) ||
+        ({1'b0, s_axi_araddr[11:0]} +
+         ({5'd0, s_axi_arlen} << 3) + 13'd7 > 13'd4095);
+    assign read_end_addr =
+        {1'b0, s_axi_araddr} +
+        ((AXI_ADDR_WIDTH + 1)'(s_axi_arlen) << 3) +
+        (AXI_ADDR_WIDTH + 1)'(7);
 
     assign s_axi_awready =
         reset_n && !aw_hold_valid_q && !s_axi_bvalid && aw_gate;
@@ -173,6 +182,7 @@ module npu_axi_system_memory_model #(
             read_id_q <= '0;
             read_addr_q <= '0;
             read_error_q <= 1'b0;
+            read_beats_remaining_q <= 9'd0;
 
             aw_stall_active_q <= 1'b0;
             aw_stall_id_q <= '0;
@@ -356,6 +366,30 @@ module npu_axi_system_memory_model #(
             end
             if (s_axi_rvalid && s_axi_rready) begin
                 s_axi_rvalid <= 1'b0;
+                if (!read_error_q) begin
+                    if (system_if.system_memory_read_handshakes <
+                        MAX_SYSTEM_TRANSACTIONS) begin
+                        system_if.system_memory_read_address_log[
+                            system_if.system_memory_read_handshakes
+                        ] <= 64'(read_addr_q);
+                    end
+                    else begin
+                        system_if.system_memory_protocol_error <= 1'b1;
+                    end
+                    system_if.system_memory_read_handshakes <=
+                        system_if.system_memory_read_handshakes + 1'b1;
+                end
+                if (read_beats_remaining_q > 9'd1) begin
+                    read_beats_remaining_q <=
+                        read_beats_remaining_q - 1'b1;
+                    read_addr_q <=
+                        read_addr_q + MEMORY_ADDR_WIDTH'(8);
+                    read_delay_q <= 2'd0;
+                    read_pending_q <= 1'b1;
+                end
+                else begin
+                    read_beats_remaining_q <= 9'd0;
+                end
             end
 
             if (s_axi_awvalid && s_axi_awready) begin
@@ -424,17 +458,8 @@ module npu_axi_system_memory_model #(
                 read_addr_q <=
                     s_axi_araddr[MEMORY_ADDR_WIDTH-1:0];
                 read_error_q <= ar_format_error;
-                system_if.system_memory_read_handshakes <=
-                    system_if.system_memory_read_handshakes + 1'b1;
-                if (system_if.system_memory_read_handshakes <
-                    MAX_SYSTEM_TRANSACTIONS) begin
-                    system_if.system_memory_read_address_log[
-                        system_if.system_memory_read_handshakes
-                    ] <= 64'(s_axi_araddr);
-                end
-                else begin
-                    system_if.system_memory_protocol_error <= 1'b1;
-                end
+                read_beats_remaining_q <=
+                    {1'b0, s_axi_arlen} + 9'd1;
             end
 
             if (read_pending_q && !s_axi_rvalid) begin
@@ -447,7 +472,8 @@ module npu_axi_system_memory_model #(
                         64'd0 : system_if.read_u64(64'(read_addr_q));
                     s_axi_rresp <= read_error_q ?
                         AXI_RESP_SLVERR : AXI_RESP_OKAY;
-                    s_axi_rlast <= 1'b1;
+                    s_axi_rlast <=
+                        read_beats_remaining_q == 9'd1;
                     s_axi_rvalid <= 1'b1;
                     read_pending_q <= 1'b0;
                     if (read_error_q) begin

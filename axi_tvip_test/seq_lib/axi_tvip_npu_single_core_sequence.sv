@@ -1028,8 +1028,8 @@ class axi_tvip_npu_single_core_sequence
       system_vif.monitor_cb.system_memory_protocol_error === 1'b0
     );
     check_true(
-      "DMA writeback did not issue eight system-memory writes",
-      system_vif.monitor_cb.system_memory_write_handshakes == 32'd8
+      "DMA writeback did not issue one system-memory write",
+      system_vif.monitor_cb.system_memory_write_handshakes == 32'd1
     );
     check_true(
       "NPU issued no system-memory reads",

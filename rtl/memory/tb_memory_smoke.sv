@@ -24,6 +24,7 @@ module tb_memory_smoke;
   logic [47:0] mif_req_addr;
   logic [63:0] mif_req_wdata;
   logic [7:0] mif_req_wstrb;
+  logic [7:0] mif_req_burst_len;
   logic mif_rsp_valid;
   logic [63:0] mif_rsp_rdata;
   logic [2:0] mif_rsp_status;
@@ -73,6 +74,8 @@ module tb_memory_smoke;
   logic aw_seen_q;
   logic w_seen_q;
   logic [1:0] next_read_response;
+  logic [8:0] axi_read_beats_remaining_q;
+  logic [39:0] axi_read_addr_q;
   int unsigned read_count;
   int unsigned write_count;
 
@@ -107,6 +110,7 @@ module tb_memory_smoke;
     .req_addr_i(mif_req_addr),
     .req_wdata_i(mif_req_wdata),
     .req_wstrb_i(mif_req_wstrb),
+    .req_burst_len_i(mif_req_burst_len),
     .rsp_valid_o(mif_rsp_valid),
     .rsp_ready_i(1'b1),
     .rsp_rdata_o(mif_rsp_rdata),
@@ -174,6 +178,8 @@ module tb_memory_smoke;
       w_seen_q    <= 1'b0;
       read_count  <= 0;
       write_count <= 0;
+      axi_read_beats_remaining_q <= 9'd0;
+      axi_read_addr_q <= 40'd0;
     end else begin
       if (axi_awvalid && axi_awready) begin
         if ((axi_awid != 8'd0) || (axi_awaddr != 40'h1008)
@@ -207,8 +213,13 @@ module tb_memory_smoke;
         if ((axi_arid != 8'd0)
             || !((axi_araddr == 40'h1000)
                  || (axi_araddr == 40'h1010)
+                 || ((axi_araddr == 40'h1040) &&
+                     (axi_arlen == 8'd3))
                  || (axi_araddr == 40'hff_ffff_fff8))
-            || (axi_arlen != 8'd0) || (axi_arsize != 3'd3)
+            || (((axi_araddr != 40'h1040) ||
+                 (axi_arlen != 8'd3)) &&
+                (axi_arlen != 8'd0))
+            || (axi_arsize != 3'd3)
             || (axi_arburst != 2'b01) || axi_arlock
             || (axi_arcache != 4'b0011) || (axi_arprot != 3'b000)
             || (axi_arqos != 4'd0)) begin
@@ -218,10 +229,24 @@ module tb_memory_smoke;
         axi_rid    <= axi_arid;
         axi_rdata  <= 64'hcafe_f00d_1234_5678 ^ {24'd0, axi_araddr};
         axi_rresp  <= next_read_response;
-        axi_rlast  <= 1'b1;
+        axi_rlast  <= axi_arlen == 8'd0;
+        axi_read_beats_remaining_q <=
+            {1'b0, axi_arlen} + 9'd1;
+        axi_read_addr_q <= axi_araddr;
       end else if (axi_rvalid && axi_rready) begin
-        axi_rvalid <= 1'b0;
         read_count <= read_count + 1;
+        if (axi_read_beats_remaining_q > 9'd1) begin
+          axi_read_beats_remaining_q <=
+              axi_read_beats_remaining_q - 1'b1;
+          axi_read_addr_q <= axi_read_addr_q + 40'd8;
+          axi_rdata <=
+              64'hcafe_f00d_1234_5678 ^
+              {24'd0, axi_read_addr_q + 40'd8};
+          axi_rlast <= axi_read_beats_remaining_q == 9'd2;
+        end else begin
+          axi_rvalid <= 1'b0;
+          axi_read_beats_remaining_q <= 9'd0;
+        end
       end
     end
   end
@@ -461,12 +486,41 @@ module tb_memory_smoke;
       mif_req_addr  = address;
       mif_req_wdata = data;
       mif_req_wstrb = 8'hff;
+      mif_req_burst_len = 8'd0;
       mif_req_valid = 1'b1;
       while (!mif_req_ready) @(negedge clk);
       @(posedge clk);
       @(negedge clk);
       mif_req_valid = 1'b0;
       wait (mif_rsp_valid);
+    end
+  endtask
+
+  task automatic mif_read_burst4(input logic [47:0] address);
+    begin
+      @(negedge clk);
+      mif_req_write = 1'b0;
+      mif_req_addr = address;
+      mif_req_wdata = 64'd0;
+      mif_req_wstrb = 8'd0;
+      mif_req_burst_len = 8'd3;
+      mif_req_valid = 1'b1;
+      while (!mif_req_ready) @(negedge clk);
+      @(posedge clk);
+      @(negedge clk);
+      mif_req_valid = 1'b0;
+      for (int unsigned beat = 0; beat < 4; beat++) begin
+        wait (mif_rsp_valid);
+        if ((mif_rsp_status != NPU_MEM_OK) ||
+            (mif_rsp_rdata !=
+             (64'hcafe_f00d_1234_5678 ^
+              (64'(address) + 64'(beat * 8))))) begin
+          $fatal(1, "MIF burst read beat %0d mismatch", beat);
+        end
+        @(posedge clk);
+        @(negedge clk);
+      end
+      mif_req_burst_len = 8'd0;
     end
   endtask
 
@@ -484,6 +538,7 @@ module tb_memory_smoke;
     mif_req_addr     = 48'd0;
     mif_req_wdata    = 64'd0;
     mif_req_wstrb    = 8'd0;
+    mif_req_burst_len = 8'd0;
     mif_addr_base    = 48'h1000;
     mif_addr_limit   = 48'h1ff8;
     next_read_response = 2'b00;
@@ -575,6 +630,8 @@ module tb_memory_smoke;
       $fatal(1, "MIF AXI read failed");
     end
     @(posedge clk);
+    mif_read_burst4(48'h1040);
+    @(posedge clk);
     mif_access(1'b1, 48'h1008, 64'hdead_beef_0123_4567);
     if ((mif_rsp_status != NPU_MEM_OK)
         || (axi_wdata != 64'hdead_beef_0123_4567)
@@ -613,7 +670,7 @@ module tb_memory_smoke;
 
     @(posedge clk);
     @(negedge clk);
-    if ((read_count != 3) || (write_count != 1)) begin
+    if ((read_count != 7) || (write_count != 1)) begin
       $fatal(1, "AXI target transaction counts do not match");
     end
     if (!mif_error_valid || (mif_error_addr != 48'h1010)

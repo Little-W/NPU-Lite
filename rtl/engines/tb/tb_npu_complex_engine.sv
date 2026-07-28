@@ -64,6 +64,7 @@ module tb_npu_complex_engine;
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
     .req_wstrb_i(l1_req_wstrb),
+    .req_burst_len_i(8'd0),
     .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),

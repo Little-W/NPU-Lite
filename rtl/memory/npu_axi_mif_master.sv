@@ -11,6 +11,7 @@ module npu_axi_mif_master #(
   input  logic [47:0]           req_addr_i,
   input  logic [63:0]           req_wdata_i,
   input  logic [7:0]            req_wstrb_i,
+  input  logic [7:0]            req_burst_len_i,
 
   output logic                  rsp_valid_o,
   input  logic                  rsp_ready_i,
@@ -84,6 +85,9 @@ module npu_axi_mif_master #(
   logic [63:0] req_wdata_q;
   logic [7:0] req_wstrb_q;
   logic [AXI_ADDR_W-1:0] axi_addr_q;
+  logic [7:0] axi_len_q;
+  logic [8:0] read_beats_remaining_q;
+  logic read_response_q;
   logic aw_done_q;
   logic w_done_q;
   logic [63:0] rsp_rdata_q;
@@ -96,6 +100,8 @@ module npu_axi_mif_master #(
   logic w_handshake;
   logic request_addr_fits;
   logic request_range_valid;
+  logic request_end_overflow;
+  logic [48:0] request_end_addr;
   logic write_channels_done;
 
   function automatic logic [2:0] axi_resp_status(input logic [1:0] response);
@@ -131,7 +137,7 @@ module npu_axi_mif_master #(
 
   assign m_axi_arid_o    = '0;
   assign m_axi_araddr_o  = axi_addr_q;
-  assign m_axi_arlen_o   = 8'd0;
+  assign m_axi_arlen_o   = axi_len_q;
   assign m_axi_arsize_o  = 3'd3;
   assign m_axi_arburst_o = 2'b01;
   assign m_axi_arlock_o  = 1'b0;
@@ -145,10 +151,15 @@ module npu_axi_mif_master #(
   assign w_handshake  = m_axi_wvalid_o && m_axi_wready_i;
   assign write_channels_done = (aw_done_q || aw_handshake)
                             && (w_done_q || w_handshake);
-  assign request_addr_fits = (req_addr_i >> AXI_ADDR_W) == 0;
+  assign request_end_addr =
+      {1'b0, req_addr_i} + ({41'd0, req_burst_len_i} << 3) + 49'd7;
+  assign request_end_overflow = request_end_addr[48];
+  assign request_addr_fits = (req_addr_i >> AXI_ADDR_W) == 0
+                          && (request_end_addr[47:AXI_ADDR_W] == 0);
   assign request_range_valid = (addr_limit_i >= addr_base_i)
                             && (req_addr_i >= addr_base_i)
-                            && (req_addr_i <= addr_limit_i);
+                            && !request_end_overflow
+                            && (request_end_addr[47:0] <= addr_limit_i);
 
   assign error_valid_o  = error_valid_q;
   assign error_addr_o   = error_addr_q;
@@ -162,6 +173,9 @@ module npu_axi_mif_master #(
       req_wdata_q         <= 64'd0;
       req_wstrb_q         <= 8'd0;
       axi_addr_q          <= '0;
+      axi_len_q           <= 8'd0;
+      read_beats_remaining_q <= 9'd0;
+      read_response_q     <= 1'b0;
       aw_done_q           <= 1'b0;
       w_done_q            <= 1'b0;
       rsp_rdata_q         <= 64'd0;
@@ -183,16 +197,28 @@ module npu_axi_mif_master #(
             rsp_rdata_q <= 64'd0;
             if ((req_addr_i[2:0] != 3'd0)
                 || !request_addr_fits
-                || !request_range_valid) begin
+                || !request_range_valid
+                || (req_write_i && (req_burst_len_i != 8'd0))
+                || (!req_write_i &&
+                    ({1'b0, req_addr_i[11:0]} +
+                     ({5'd0, req_burst_len_i} << 3) + 13'd7 >
+                     13'd4095))) begin
               rsp_status_q <= NPU_MEM_ADDR;
+              read_response_q <= 1'b0;
               state_q      <= MIF_INTERNAL_RESP;
             end else if (req_write_i) begin
               axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
+              axi_len_q   <= 8'd0;
               aw_done_q  <= 1'b0;
               w_done_q   <= 1'b0;
+              read_response_q <= 1'b0;
               state_q    <= MIF_WRITE_ISSUE;
             end else begin
               axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
+              axi_len_q <= req_burst_len_i;
+              read_beats_remaining_q <=
+                  {1'b0, req_burst_len_i} + 9'd1;
+              read_response_q <= 1'b1;
               state_q <= MIF_READ_ADDR;
             end
           end
@@ -207,11 +233,14 @@ module npu_axi_mif_master #(
         MIF_READ_DATA: begin
           if (m_axi_rvalid_i && m_axi_rready_o) begin
             rsp_rdata_q <= m_axi_rdata_i;
-            if ((m_axi_rid_i != '0) || !m_axi_rlast_i) begin
+            if ((m_axi_rid_i != '0) ||
+                (m_axi_rlast_i !=
+                 (read_beats_remaining_q == 9'd1))) begin
               rsp_status_q <= NPU_MEM_PROTOCOL;
             end else begin
               rsp_status_q <= axi_resp_status(m_axi_rresp_i);
             end
+            read_beats_remaining_q <= read_beats_remaining_q - 1'b1;
             state_q <= MIF_INTERNAL_RESP;
           end
         end
@@ -242,7 +271,13 @@ module npu_axi_mif_master #(
 
         MIF_INTERNAL_RESP: begin
           if (rsp_valid_o && rsp_ready_i) begin
-            state_q <= MIF_IDLE;
+            if (read_response_q &&
+                (read_beats_remaining_q != 9'd0)) begin
+              req_addr_q <= req_addr_q + 48'd8;
+              state_q <= MIF_READ_DATA;
+            end else begin
+              state_q <= MIF_IDLE;
+            end
           end
         end
 

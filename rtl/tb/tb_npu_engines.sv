@@ -58,6 +58,7 @@ module tb_npu_engines;
     logic [47:0] dma_mif_req_addr;
     logic [63:0] dma_mif_req_wdata;
     logic [7:0] dma_mif_req_wstrb;
+    logic [7:0] dma_mif_req_burst_len;
     logic dma_mif_rsp_valid;
     logic dma_mif_rsp_ready;
     logic [63:0] dma_mif_rsp_rdata;
@@ -234,6 +235,7 @@ module tb_npu_engines;
         .mif_req_addr_o(dma_mif_req_addr),
         .mif_req_wdata_o(dma_mif_req_wdata),
         .mif_req_wstrb_o(dma_mif_req_wstrb),
+        .mif_req_burst_len_o(dma_mif_req_burst_len),
         .mif_rsp_valid_i(dma_mif_rsp_valid),
         .mif_rsp_ready_o(dma_mif_rsp_ready),
         .mif_rsp_rdata_i(dma_mif_rsp_rdata),
@@ -337,7 +339,8 @@ module tb_npu_engines;
             end
             if (dma_mif_req_valid && dma_mif_req_ready) begin
                 if ((dma_mif_req_addr[47:16] != 32'd0) ||
-                    (dma_mif_req_addr[2:0] != 3'd0)) begin
+                    (dma_mif_req_addr[2:0] != 3'd0) ||
+                    (dma_mif_req_burst_len != 8'd0)) begin
                     $fatal(1, "DMA MIF model received an invalid address");
                 end
                 system_mem_pending_q <= 1'b1;
@@ -804,8 +807,8 @@ module tb_npu_engines;
         l1_read_word(20'h00300, read_word);
         check(read_word == 64'h0a07_0301_00ff_fcf8,
               "DMA_COPY_1D numeric result mismatch");
-        check(mif_handshakes_q == 8,
-              "DMA did not issue one acknowledged read per element");
+        check(mif_handshakes_q == 1,
+              "DMA did not issue one full-width read");
 
         // GEMM 2x3 by 3x2 produces four exact INT32 outputs.
         l1_write_word(20'h00100, 64'h0000_0204_ff03_0201, 8'h3f);

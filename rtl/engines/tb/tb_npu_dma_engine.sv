@@ -31,10 +31,13 @@ module tb_npu_dma_engine;
   logic [47:0] mif_req_addr;
   logic [63:0] mif_req_wdata;
   logic [7:0] mif_req_wstrb;
+  logic [7:0] mif_req_burst_len;
   logic mif_rsp_valid;
   logic mif_rsp_ready;
   logic [63:0] mif_rsp_rdata;
   logic [2:0] mif_rsp_status;
+  longint unsigned cycle_count;
+  longint unsigned transfer_start_cycle;
 
   npu_dma_engine dut (
     .clk_i(clk),
@@ -65,6 +68,7 @@ module tb_npu_dma_engine;
     .mif_req_addr_o(mif_req_addr),
     .mif_req_wdata_o(mif_req_wdata),
     .mif_req_wstrb_o(mif_req_wstrb),
+    .mif_req_burst_len_o(mif_req_burst_len),
     .mif_rsp_valid_i(mif_rsp_valid),
     .mif_rsp_ready_o(mif_rsp_ready),
     .mif_rsp_rdata_i(mif_rsp_rdata),
@@ -83,6 +87,7 @@ module tb_npu_dma_engine;
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
     .req_wstrb_i(l1_req_wstrb),
+    .req_burst_len_i(8'd0),
     .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
@@ -101,6 +106,7 @@ module tb_npu_dma_engine;
     .req_addr_i(mif_req_addr),
     .req_wdata_i(mif_req_wdata),
     .req_wstrb_i(mif_req_wstrb),
+    .req_burst_len_i(mif_req_burst_len),
     .rsp_valid_o(mif_rsp_valid),
     .rsp_ready_i(mif_rsp_ready),
     .rsp_rdata_o(mif_rsp_rdata),
@@ -108,6 +114,13 @@ module tb_npu_dma_engine;
   );
 
   always #5 clk = ~clk;
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+      cycle_count <= 0;
+    else
+      cycle_count <= cycle_count + 1;
+  end
 
   task automatic put8(input integer offset, input logic [7:0] value);
     desc[offset * 8 +: 8] = value;
@@ -140,7 +153,7 @@ module tb_npu_dma_engine;
       @(negedge clk);
       task_valid = 1'b0;
       timeout = 0;
-      while (!done_valid && timeout < 10000) begin
+      while (!done_valid && timeout < 50000) begin
         @(posedge clk);
         timeout = timeout + 1;
       end
@@ -262,6 +275,42 @@ module tb_npu_dma_engine;
         l1.mem['h522] != 8'hfe || l1.mem['h523] != 8'hff ||
         l1.mem['h524] != 8'h30 || l1.mem['h525] != 8'h75)
       $fatal(1, "DMA INT16 COPY_1D mismatch");
+
+    for (int unsigned byte_index = 0;
+         byte_index < 1024; byte_index++) begin
+      mif.mem['h800 + byte_index] = 8'((byte_index * 37 + 11) & 'hff);
+    end
+    desc = '0;
+    opcode = NPU_DMA_COPY_1D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h800);
+    put64('h20, 64'h800);
+    put32('h38, 32'h0000_0041);
+    put8('h40, 8'd1);
+    put8('h41, 8'd1);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd15);
+    put8('h45, 8'd8);
+    put32('h48, 32'd1024);
+    put64('h98, 64'd1024);
+    put64('ha0, 64'd1024);
+    transfer_start_cycle = cycle_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    $display(
+      "TB_DMA_ALIGNED_1K cycles=%0d cycles_per_beat=%0f",
+      cycle_count - transfer_start_cycle,
+      real'(cycle_count - transfer_start_cycle) / 128.0
+    );
+    for (int unsigned byte_index = 0;
+         byte_index < 1024; byte_index++) begin
+      if (l1.mem['h800 + byte_index] !==
+          8'((byte_index * 37 + 11) & 'hff)) begin
+        $fatal(1, "DMA aligned transfer mismatch byte=%0d", byte_index);
+      end
+    end
 
     $display("tb_npu_dma_engine PASS");
     $finish;

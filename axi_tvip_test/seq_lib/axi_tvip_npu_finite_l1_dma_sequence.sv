@@ -52,8 +52,8 @@ class axi_tvip_npu_finite_l1_dma_sequence
   localparam bit [19:0] L1_REGION_B = 20'h00040;
   localparam bit [19:0] L1_INTERMEDIATE = 20'h00080;
   localparam int unsigned REGION_BYTES = 32;
-  localparam int unsigned EXPECTED_SYSTEM_READS = 128;
-  localparam int unsigned EXPECTED_SYSTEM_WRITES = 32;
+  localparam int unsigned EXPECTED_SYSTEM_READS = 16;
+  localparam int unsigned EXPECTED_SYSTEM_WRITES = 4;
 
   typedef bit [7:0] byte_array_t [0:REGION_BYTES-1];
 
@@ -458,30 +458,32 @@ class axi_tvip_npu_finite_l1_dma_sequence
   function automatic bit [63:0] expected_read_address(
       input int unsigned transaction_index
   );
-    int unsigned element_index;
+    int unsigned beat_index;
 
-    element_index = transaction_index % REGION_BYTES;
-    if (transaction_index < 32) begin
-      return REGION_A_ADDRESS + 64'(element_index & ~7);
+    beat_index = transaction_index % 4;
+    if (transaction_index < 4) begin
+      return REGION_A_ADDRESS + 64'(beat_index * 8);
     end
-    if (transaction_index < 64) begin
-      return REGION_B_ADDRESS + 64'(element_index & ~7);
+    if (transaction_index < 8) begin
+      return REGION_B_ADDRESS + 64'(beat_index * 8);
     end
-    if (transaction_index < 96) begin
-      return REGION_A_ADDRESS + 64'(element_index & ~7);
+    if (transaction_index < 12) begin
+      return REGION_A_ADDRESS + 64'(beat_index * 8);
     end
-    return INTERMEDIATE_ADDRESS + 64'(element_index & ~7);
+    return INTERMEDIATE_ADDRESS + 64'(beat_index * 8);
   endfunction
 
   function automatic bit [63:0] expected_write_data(
       input int unsigned transaction_index
   );
     bit [63:0] value;
-    int unsigned lane;
+    int unsigned byte_index;
 
     value = 64'd0;
-    lane = transaction_index % 8;
-    value[lane*8 +: 8] = intermediate[transaction_index];
+    for (int unsigned lane = 0; lane < 8; lane++) begin
+      byte_index = transaction_index * 8 + lane;
+      value[lane*8 +: 8] = intermediate[byte_index];
+    end
     return value;
   endfunction
 
@@ -529,8 +531,8 @@ class axi_tvip_npu_finite_l1_dma_sequence
          index < EXPECTED_SYSTEM_WRITES;
          index++) begin
       expected_address =
-          INTERMEDIATE_ADDRESS + 64'(index & ~7);
-      expected_strobe = 8'b0000_0001 << (index % 8);
+          INTERMEDIATE_ADDRESS + 64'(index * 8);
+      expected_strobe = 8'hff;
       expected_data = expected_write_data(index);
       if (system_vif.system_memory_write_address_log[index] !==
           expected_address) begin

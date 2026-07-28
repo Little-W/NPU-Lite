@@ -80,6 +80,8 @@ module tb_axi_memory_model #(
     logic [AXI_ID_W-1:0] read_id_q;
     logic [AXI_ADDR_W-1:0] read_addr_q;
     logic read_error_q;
+    logic [8:0] read_beats_remaining_q;
+    logic [AXI_ADDR_W:0] read_end_addr;
 
     logic aw_gate;
     logic w_gate;
@@ -153,12 +155,18 @@ module tb_axi_memory_model #(
         (s_axi_awaddr_i > AXI_ADDR_W'(MEM_BYTES - 8));
     assign w_format_error = !s_axi_wlast_i;
     assign ar_format_error =
-        (s_axi_arlen_i != 8'd0) ||
         (s_axi_arsize_i != 3'd3) ||
         (s_axi_arburst_i != AXI_BURST_INCR) ||
         s_axi_arlock_i ||
         (s_axi_araddr_i[2:0] != 3'd0) ||
-        (s_axi_araddr_i > AXI_ADDR_W'(MEM_BYTES - 8));
+        (s_axi_arlen_i > 8'd15) ||
+        (read_end_addr > (AXI_ADDR_W + 1)'(MEM_BYTES - 1)) ||
+        ({1'b0, s_axi_araddr_i[11:0]} +
+         ({5'd0, s_axi_arlen_i} << 3) + 13'd7 > 13'd4095);
+    assign read_end_addr =
+        {1'b0, s_axi_araddr_i} +
+        ((AXI_ADDR_W + 1)'(s_axi_arlen_i) << 3) +
+        (AXI_ADDR_W + 1)'(7);
 
     assign s_axi_awready_o =
         reset_n && !aw_hold_valid_q && !s_axi_bvalid_o && aw_gate;
@@ -183,6 +191,7 @@ module tb_axi_memory_model #(
             read_id_q <= '0;
             read_addr_q <= '0;
             read_error_q <= 1'b0;
+            read_beats_remaining_q <= 9'd0;
             s_axi_bid_o <= '0;
             s_axi_bresp_o <= AXI_RESP_OKAY;
             s_axi_bvalid_o <= 1'b0;
@@ -202,6 +211,17 @@ module tb_axi_memory_model #(
             end
             if (s_axi_rvalid_o && s_axi_rready_i) begin
                 s_axi_rvalid_o <= 1'b0;
+                read_handshake_count_o <=
+                    read_handshake_count_o + 1'b1;
+                if (read_beats_remaining_q > 9'd1) begin
+                    read_beats_remaining_q <=
+                        read_beats_remaining_q - 1'b1;
+                    read_addr_q <= read_addr_q + AXI_ADDR_W'(8);
+                    read_delay_q <= 2'd0;
+                    read_pending_q <= 1'b1;
+                end else begin
+                    read_beats_remaining_q <= 9'd0;
+                end
             end
 
             if (s_axi_awvalid_i && s_axi_awready_o) begin
@@ -247,7 +267,8 @@ module tb_axi_memory_model #(
                 read_id_q <= s_axi_arid_i;
                 read_addr_q <= s_axi_araddr_i;
                 read_error_q <= ar_format_error;
-                read_handshake_count_o <= read_handshake_count_o + 1'b1;
+                read_beats_remaining_q <=
+                    {1'b0, s_axi_arlen_i} + 9'd1;
             end
 
             if (read_pending_q && !s_axi_rvalid_o) begin
@@ -259,7 +280,8 @@ module tb_axi_memory_model #(
                         64'd0 : read_u64(64'(read_addr_q));
                     s_axi_rresp_o <= read_error_q ?
                         AXI_RESP_SLVERR : AXI_RESP_OKAY;
-                    s_axi_rlast_o <= 1'b1;
+                    s_axi_rlast_o <=
+                        read_beats_remaining_q == 9'd1;
                     s_axi_rvalid_o <= 1'b1;
                     read_pending_q <= 1'b0;
                     if (read_error_q) begin

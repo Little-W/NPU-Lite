@@ -31,6 +31,7 @@ module npu_dma_engine (
   output logic [47:0]   mif_req_addr_o,
   output logic [63:0]   mif_req_wdata_o,
   output logic [7:0]    mif_req_wstrb_o,
+  output logic [7:0]    mif_req_burst_len_o,
   input  logic          mif_rsp_valid_i,
   output logic          mif_rsp_ready_o,
   input  logic [63:0]   mif_rsp_rdata_i,
@@ -54,6 +55,7 @@ module npu_dma_engine (
     ST_RMW_RSP,
     ST_WRITE_REQ,
     ST_WRITE_RSP,
+    ST_BURST_DRAIN,
     ST_ADVANCE,
     ST_DONE
   } state_t;
@@ -65,6 +67,8 @@ module npu_dma_engine (
   logic signed [63:0] source_value_q;
   logic signed [63:0] result_q;
   logic [63:0] rmw_beat_q;
+  logic fast_beat_q;
+  logic [4:0] fast_beats_remaining_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
@@ -289,6 +293,7 @@ module npu_dma_engine (
     mif_req_addr_o = 48'd0;
     mif_req_wdata_o = 64'd0;
     mif_req_wstrb_o = 8'd0;
+    mif_req_burst_len_o = 8'd0;
     mif_rsp_ready_o = 1'b0;
 
     if (state_q == ST_READ_REQ) begin
@@ -298,6 +303,9 @@ module npu_dma_engine (
       end else begin
         mif_req_valid_o = 1'b1;
         mif_req_addr_o = {current_src_addr[47:3], 3'b000};
+        if (fast_beat_q)
+          mif_req_burst_len_o =
+              {3'd0, fast_beats_remaining_q} - 8'd1;
       end
     end
 
@@ -316,30 +324,64 @@ module npu_dma_engine (
         l1_req_valid_o = 1'b1;
         l1_req_write_o = 1'b1;
         l1_req_addr_o = {current_dst_addr[19:3], 3'b000};
-        l1_req_wdata_o = store_element_data(
-          rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
-          destination_high_nibble, transfer_dst_dtype
-        );
-        l1_req_wstrb_o =
-          store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
+        if (fast_beat_q) begin
+          l1_req_wdata_o = rmw_beat_q;
+          l1_req_wstrb_o = 8'hff;
+        end else begin
+          l1_req_wdata_o = store_element_data(
+            rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
+            destination_high_nibble, transfer_dst_dtype
+          );
+          l1_req_wstrb_o =
+            store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
+        end
       end else begin
         mif_req_valid_o = 1'b1;
         mif_req_write_o = 1'b1;
         mif_req_addr_o = {current_dst_addr[47:3], 3'b000};
-        mif_req_wdata_o = store_element_data(
-          rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
-          destination_high_nibble, transfer_dst_dtype
-        );
-        mif_req_wstrb_o =
-          store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
+        if (fast_beat_q) begin
+          mif_req_wdata_o = rmw_beat_q;
+          mif_req_wstrb_o = 8'hff;
+        end else begin
+          mif_req_wdata_o = store_element_data(
+            rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
+            destination_high_nibble, transfer_dst_dtype
+          );
+          mif_req_wstrb_o =
+            store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
+        end
       end
     end
 
     if (state_q == ST_READ_RSP) begin
-      if (src_space == 0)
+      if (fast_beat_q && (src_space == 1) && (dst_space == 0)) begin
+        if (read_rsp_status == 3'd0) begin
+          l1_req_valid_o = read_rsp_valid;
+          l1_req_write_o = 1'b1;
+          l1_req_addr_o = {current_dst_addr[19:3], 3'b000};
+          l1_req_wdata_o = read_rsp_data;
+          l1_req_wstrb_o = 8'hff;
+          mif_rsp_ready_o = l1_req_ready_i;
+        end else begin
+          mif_rsp_ready_o = 1'b1;
+        end
+      end else if (fast_beat_q &&
+                   (src_space == 0) && (dst_space == 1)) begin
+        if (read_rsp_status == 3'd0) begin
+          mif_req_valid_o = read_rsp_valid;
+          mif_req_write_o = 1'b1;
+          mif_req_addr_o = {current_dst_addr[47:3], 3'b000};
+          mif_req_wdata_o = read_rsp_data;
+          mif_req_wstrb_o = 8'hff;
+          l1_rsp_ready_o = mif_req_ready_i;
+        end else begin
+          l1_rsp_ready_o = 1'b1;
+        end
+      end else if (src_space == 0) begin
         l1_rsp_ready_o = 1'b1;
-      else
+      end else begin
         mif_rsp_ready_o = 1'b1;
+      end
     end
 
     if (state_q == ST_RMW_RSP || state_q == ST_WRITE_RSP) begin
@@ -348,6 +390,9 @@ module npu_dma_engine (
       else
         mif_rsp_ready_o = 1'b1;
     end
+
+    if (state_q == ST_BURST_DRAIN)
+      mif_rsp_ready_o = 1'b1;
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -359,6 +404,13 @@ module npu_dma_engine (
     logic source_in_range;
     logic destination_in_range;
     logic [2:0] inner_dimension;
+    logic [31:0] fast_elements;
+    logic [31:0] fast_remaining_elements;
+    logic [31:0] fast_row_beats;
+    logic [31:0] fast_region_beats;
+    logic [31:0] fast_page_beats;
+    logic [31:0] fast_selected_beats;
+    logic fast_candidate;
     integer dimension;
     if (!reset_n) begin
       /*
@@ -381,6 +433,60 @@ module npu_dma_engine (
         current_dst_addr >= dst_base &&
         destination_end_addr <= dst_base + dst_region_bytes &&
         destination_end_addr >= current_dst_addr;
+      inner_dimension = rank[2:0] - 3'd1;
+      case (transfer_src_dtype)
+        NPU_DTYPE_INT4: fast_elements = 32'd16;
+        NPU_DTYPE_INT8: fast_elements = 32'd8;
+        NPU_DTYPE_INT16: fast_elements = 32'd4;
+        default: fast_elements = 32'd2;
+      endcase
+      fast_remaining_elements =
+          shape_at(inner_dimension) - index_q[inner_dimension];
+      case (transfer_src_dtype)
+        NPU_DTYPE_INT4:
+          fast_row_beats = fast_remaining_elements >> 4;
+        NPU_DTYPE_INT8:
+          fast_row_beats = fast_remaining_elements >> 3;
+        NPU_DTYPE_INT16:
+          fast_row_beats = fast_remaining_elements >> 2;
+        default:
+          fast_row_beats = fast_remaining_elements >> 1;
+      endcase
+      fast_region_beats =
+          32'((src_base + src_region_bytes - current_src_addr) >> 3);
+      if (32'((dst_base + dst_region_bytes - current_dst_addr) >> 3) <
+          fast_region_beats) begin
+        fast_region_beats =
+            32'((dst_base + dst_region_bytes - current_dst_addr) >> 3);
+      end
+      fast_page_beats =
+          32'((64'd4096 -
+               {52'd0, current_src_addr[11:0]}) >> 3);
+      fast_selected_beats = fast_row_beats;
+      if (fast_region_beats < fast_selected_beats)
+        fast_selected_beats = fast_region_beats;
+      if ({24'd0, burst_beats_minus1} + 32'd1 <
+          fast_selected_beats) begin
+        fast_selected_beats =
+            {24'd0, burst_beats_minus1} + 32'd1;
+      end
+      if ((src_space == 1) && (dst_space == 0)) begin
+        if (fast_page_beats < fast_selected_beats)
+          fast_selected_beats = fast_page_beats;
+      end else begin
+        fast_selected_beats = 32'd1;
+      end
+      fast_candidate =
+          (opcode_q == NPU_DMA_COPY_1D ||
+           opcode_q == NPU_DMA_COPY_ND) &&
+          (convert_mode == 8'd0) &&
+          (transfer_src_dtype == transfer_dst_dtype) &&
+          (current_src_addr[2:0] == 3'd0) &&
+          (current_dst_addr[2:0] == 3'd0) &&
+          (!source_high_nibble && !destination_high_nibble) &&
+          (fast_remaining_elements >= fast_elements) &&
+          (fast_region_beats != 32'd0) &&
+          (fast_selected_beats != 32'd0);
 
       case (state_q)
         ST_IDLE: begin
@@ -390,6 +496,8 @@ module npu_dma_engine (
           if (task_valid_i) begin
             desc_q <= desc_i;
             opcode_q <= opcode_i;
+            fast_beat_q <= 1'b0;
+            fast_beats_remaining_q <= 5'd0;
             state_q <= ST_CHECK;
           end
         end
@@ -572,6 +680,7 @@ module npu_dma_engine (
 
         ST_PREP: begin
           rmw_beat_q <= 64'd0;
+          fast_beat_q <= 1'b0;
           if (!destination_in_range)
             fail_task(NPU_STATUS_ADDR_FAULT, current_dst_addr[47:0]);
           else if (opcode_q == NPU_DMA_FILL) begin
@@ -588,7 +697,12 @@ module npu_dma_engine (
                    (transfer_src_dtype == NPU_DTYPE_INT16 &&
                     current_src_addr[2:0] > 3'd6))
             fail_task(NPU_STATUS_ADDR_FAULT, current_src_addr[47:0]);
-          else
+          else if (fast_candidate) begin
+            fast_beat_q <= 1'b1;
+            fast_beats_remaining_q <=
+                5'(fast_selected_beats);
+            state_q <= ST_READ_REQ;
+          end else
             state_q <= ST_READ_REQ;
         end
 
@@ -597,10 +711,30 @@ module npu_dma_engine (
             state_q <= ST_READ_RSP;
 
         ST_READ_RSP:
-          if (read_rsp_valid) begin
+          if (read_rsp_valid &&
+              (src_space == 0 ? l1_rsp_ready_o :
+                                mif_rsp_ready_o)) begin
             if (read_rsp_status != 0)
-              fail_task(memory_status_to_task(read_rsp_status),
-                        current_src_addr[47:0]);
+              if (fast_beat_q &&
+                  (src_space == 1) &&
+                  (fast_beats_remaining_q > 5'd1)) begin
+                status_q <= memory_status_to_task(read_rsp_status);
+                fault_addr_q <= current_src_addr[47:0];
+                fast_beats_remaining_q <=
+                    fast_beats_remaining_q - 1'b1;
+                state_q <= ST_BURST_DRAIN;
+              end else begin
+                fail_task(memory_status_to_task(read_rsp_status),
+                          current_src_addr[47:0]);
+              end
+            else if (fast_beat_q) begin
+              if (src_space == dst_space) begin
+                rmw_beat_q <= read_rsp_data;
+                state_q <= ST_WRITE_REQ;
+              end else begin
+                state_q <= ST_WRITE_RSP;
+              end
+            end
             else begin
               source_value_q <= load_element(
                 read_rsp_data, current_src_addr[2:0],
@@ -661,8 +795,56 @@ module npu_dma_engine (
         ST_WRITE_RSP:
           if (write_rsp_valid) begin
             if (write_rsp_status != 0)
-              fail_task(memory_status_to_task(write_rsp_status),
-                        current_dst_addr[47:0]);
+              if (fast_beat_q &&
+                  (src_space == 1) &&
+                  (fast_beats_remaining_q > 5'd1)) begin
+                status_q <= memory_status_to_task(write_rsp_status);
+                fault_addr_q <= current_dst_addr[47:0];
+                fast_beats_remaining_q <=
+                    fast_beats_remaining_q - 1'b1;
+                state_q <= ST_BURST_DRAIN;
+              end else begin
+                fail_task(memory_status_to_task(write_rsp_status),
+                          current_dst_addr[47:0]);
+              end
+            else if (fast_beat_q) begin
+              progress_q <= progress_q + 64'd8;
+              if (fast_beats_remaining_q > 5'd1) begin
+                fast_beats_remaining_q <=
+                    fast_beats_remaining_q - 1'b1;
+                index_q[inner_dimension] <=
+                    index_q[inner_dimension] + fast_elements;
+                current_src_addr_q <= current_src_addr_q + 64'd8;
+                current_dst_addr_q <= current_dst_addr_q + 64'd8;
+                state_q <= ST_READ_RSP;
+              end else if (index_q[inner_dimension] + fast_elements <
+                           shape_at(inner_dimension)) begin
+                fast_beats_remaining_q <= 5'd0;
+                index_q[inner_dimension] <=
+                    index_q[inner_dimension] + fast_elements;
+                current_src_addr_q <= current_src_addr_q + 64'd8;
+                current_dst_addr_q <= current_dst_addr_q + 64'd8;
+                state_q <= ST_PREP;
+              end else begin
+                fast_beats_remaining_q <= 5'd0;
+                index_q[inner_dimension] <=
+                    index_q[inner_dimension] + fast_elements - 1'b1;
+                current_src_addr_q <=
+                    current_src_addr_q +
+                    64'd8 -
+                    {61'd0, dtype_storage_bytes(transfer_src_dtype)};
+                current_dst_addr_q <=
+                    current_dst_addr_q +
+                    64'd8 -
+                    {61'd0, dtype_storage_bytes(transfer_dst_dtype)};
+                source_high_nibble_q <=
+                    transfer_src_dtype == NPU_DTYPE_INT4;
+                destination_high_nibble_q <=
+                    transfer_dst_dtype == NPU_DTYPE_INT4;
+                advance_dim_q <= 3'd7;
+                state_q <= ST_ADVANCE;
+              end
+            end
             else begin
               if (transfer_dst_dtype == NPU_DTYPE_INT4) begin
                 if (!destination_high_nibble)
@@ -673,6 +855,17 @@ module npu_dma_engine (
                   {61'd0, dtype_bytes(transfer_dst_dtype)};
               advance_dim_q <= 3'd7;
               state_q <= ST_ADVANCE;
+            end
+          end
+
+        ST_BURST_DRAIN:
+          if (mif_rsp_valid_i) begin
+            if (fast_beats_remaining_q == 5'd1) begin
+              fast_beats_remaining_q <= 5'd0;
+              state_q <= ST_DONE;
+            end else begin
+              fast_beats_remaining_q <=
+                  fast_beats_remaining_q - 1'b1;
             end
           end
 
@@ -778,7 +971,6 @@ module npu_dma_engine (
             end
 
             default: begin
-              inner_dimension = rank[2:0] - 3'd1;
               if (advance_dim_q == 3'd7) begin
                 if (index_q[inner_dimension] + 32'd1 <
                     shape_at(inner_dimension)) begin
