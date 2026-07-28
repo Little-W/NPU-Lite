@@ -572,10 +572,10 @@ module tb_inline_scheduler_smoke;
 
     /*
      * Build a terminal Event and enqueue EVENT_REARM.  Hold a new waiter at
-     * the CFE input while the Control snapshot executes.  Admission pauses
-     * for that cycle, EVENT_REARM advances the Event generation, and the
-     * waiter is checked against the updated Event state after admission
-     * resumes.
+     * the CFE input while the Control snapshot and synchronous Event read
+     * execute.  Admission remains paused until EVENT_REARM advances the Event
+     * generation, and the waiter is checked against the updated Event state
+     * after admission resumes.
      */
     event_command = make_command(
       6'd5, 10'h00b, NPU_DTYPE_INT8, dma_payload
@@ -637,8 +637,16 @@ module tb_inline_scheduler_smoke;
       );
     end
     @(negedge clk);
+    scan_wait_cycles = 0;
+    while (!cfe_cmd_ready && (scan_wait_cycles < 16)) begin
+      if (dut.cmd_capture)
+        $fatal(1, "CFE accepted a waiter before EVENT_REARM completed");
+      @(posedge clk);
+      @(negedge clk);
+      scan_wait_cycles++;
+    end
     if (!cfe_cmd_ready)
-      $fatal(1, "CFE admission did not resume after Control execution");
+      $fatal(1, "CFE admission did not resume after EVENT_REARM completed");
     if ((dut.event_state_q[8] != NPU_EVENT_FREE) ||
         (dut.event_generation_q[8] != 4'd1)) begin
       $fatal(1, "EVENT_REARM did not advance Event 8 to generation 1");
@@ -646,8 +654,8 @@ module tb_inline_scheduler_smoke;
     @(posedge clk);
     @(negedge clk);
     if (!dut.cmd_admit_valid_q ||
-        dut.cmd_admit_static_valid_q ||
-        (dut.cmd_admit_wait0_q != 12'h108)) begin
+        dut.cmd_accept_static_valid ||
+        (dut.cmd_admit_wait0_resolved != 12'h108)) begin
       $fatal(
         1,
         "resumed waiter was not checked against Event generation 1"

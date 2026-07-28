@@ -269,7 +269,7 @@ module tb_scheduler_wait_scan_param #(
     reset_n = 1'b1;
     repeat (3) @(posedge clk);
 
-    submit_command(make_dma_command(10'h001, 8'hff, 8'h01));
+    submit_command(make_dma_command(10'h001, 8'hff, 8'hfe));
     cycles = 0;
     while (!(dma_task_valid && (dma_task_command_id == 12'h001)) &&
            (cycles < 256)) begin
@@ -281,18 +281,18 @@ module tb_scheduler_wait_scan_param #(
     complete_dma(12'h001, NPU_STATUS_SUCCESS);
 
     cycles = 0;
-    while (((dut.event_state_q[1] != NPU_EVENT_SUCCESS) ||
+    while (((dut.event_state_q[254] != NPU_EVENT_SUCCESS) ||
             !producer_completion_seen_q) &&
            (cycles < 512)) begin
       @(negedge clk);
       cycles++;
     end
-    if ((dut.event_state_q[1] != NPU_EVENT_SUCCESS) ||
+    if ((dut.event_state_q[254] != NPU_EVENT_SUCCESS) ||
         !producer_completion_seen_q)
       $fatal(1, "TASK_SLOTS=%0d producer did not retire", TASK_SLOTS);
     acknowledge_producer();
 
-    submit_command(make_dma_command(10'h002, 8'h01, 8'hff));
+    submit_command(make_dma_command(10'h002, 8'hfe, 8'hff));
     if (scheduler_quiescent)
       $fatal(1, "TASK_SLOTS=%0d waiter was reported quiescent", TASK_SLOTS);
     cycles = 0;
