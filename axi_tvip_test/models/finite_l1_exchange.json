@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "model": {
+    "name": "finite_l1_exchange"
+  },
+  "inputs": [
+    {
+      "name": "a",
+      "shape": [1, 32],
+      "dtype": "int8"
+    },
+    {
+      "name": "b",
+      "shape": [1, 32],
+      "dtype": "int8"
+    },
+    {
+      "name": "c",
+      "shape": [1, 32],
+      "dtype": "int8"
+    },
+    {
+      "name": "d",
+      "shape": [1, 32],
+      "dtype": "int8"
+    }
+  ],
+  "constants": [],
+  "operators": [
+    {
+      "name": "sum_ab",
+      "type": "Add",
+      "inputs": ["a", "b"],
+      "outputs": ["ab"]
+    },
+    {
+      "name": "sum_cd",
+      "type": "Add",
+      "inputs": ["c", "d"],
+      "outputs": ["cd"]
+    },
+    {
+      "name": "sum_ac",
+      "type": "Add",
+      "inputs": ["a", "c"],
+      "outputs": ["ac"]
+    },
+    {
+      "name": "sum_bd",
+      "type": "Add",
+      "inputs": ["b", "d"],
+      "outputs": ["bd"]
+    },
+    {
+      "name": "sum_left",
+      "type": "Add",
+      "inputs": ["ab", "cd"],
+      "outputs": ["left"]
+    },
+    {
+      "name": "sum_right",
+      "type": "Add",
+      "inputs": ["ac", "bd"],
+      "outputs": ["right"]
+    },
+    {
+      "name": "result",
+      "type": "Add",
+      "inputs": ["left", "right"],
+      "outputs": ["y"]
+    }
+  ],
+  "outputs": ["y"],
+  "fixture_inputs": {
+    "a": [
+      [-8, -7, -6, -5, -4, -3, -2, -1,
+       0, 1, 2, 3, 4, 5, 6, 7,
+       -8, -7, -6, -5, -4, -3, -2, -1,
+       0, 1, 2, 3, 4, 5, 6, 7]
+    ],
+    "b": [
+      [-8, -5, -2, 1, 4, 7, -7, -4,
+       -1, 2, 5, 8, -6, -3, 0, 3,
+       6, -8, -5, -2, 1, 4, 7, -7,
+       -4, -1, 2, 5, 8, -6, -3, 0]
+    ],
+    "c": [
+      [-9, -4, 1, 6, -8, -3, 2, 7,
+       -7, -2, 3, 8, -6, -1, 4, 9,
+       -5, 0, 5, -9, -4, 1, 6, -8,
+       -3, 2, 7, -7, -2, 3, 8, -6]
+    ],
+    "d": [
+      [-10, -3, 4, -10, -3, 4, -10, -3,
+       4, -10, -3, 4, -10, -3, 4, -10,
+       -3, 4, -10, -3, 4, -10, -3, 4,
+       -10, -3, 4, -10, -3, 4, -10, -3]
+    ]
+  }
+}

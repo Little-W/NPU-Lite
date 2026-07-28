@@ -7,7 +7,9 @@ class axi_tvip_npu_model_e2e_sequence
   localparam int unsigned MAX_TRACE_EXPECTED_BYTES = 65536;
   localparam int unsigned METADATA_WORDS = 128;
   localparam bit [63:0] METADATA_MAGIC = 64'h4e50_554d_4f44_4c31;
-  localparam bit [63:0] METADATA_VERSION = 64'd3;
+  localparam bit [63:0] METADATA_VERSION = 64'd4;
+  localparam bit [63:0] RUNTIME_CONFIG_MAGIC =
+      64'h4e50_5543_4647_3100;
 
   string model_kind;
   string artifact_dir;
@@ -19,6 +21,7 @@ class axi_tvip_npu_model_e2e_sequence
   bit [7:0] l1_trace_expected_bytes
       [0:MAX_TRACE_EXPECTED_BYTES-1];
   bit [63:0] metadata [0:METADATA_WORDS-1];
+  bit [63:0] runtime_address_config [0:7];
   bit model_failed;
   int unsigned warning_count_at_start;
   int unsigned error_count_at_start;
@@ -98,6 +101,9 @@ class axi_tvip_npu_model_e2e_sequence
     foreach (metadata[index]) begin
       metadata[index] = 64'd0;
     end
+    foreach (runtime_address_config[index]) begin
+      runtime_address_config[index] = 64'd0;
+    end
 
     load_artifacts();
     log_input_data();
@@ -112,6 +118,10 @@ class axi_tvip_npu_model_e2e_sequence
     int unsigned expected_count;
 
     $readmemh(artifact_path("metadata.hex"), metadata);
+    $readmemh(
+      artifact_path("runtime_address_config.hex"),
+      runtime_address_config
+    );
     if (metadata[0] !== METADATA_MAGIC ||
         metadata[13] !== METADATA_VERSION) begin
       `uvm_fatal(
@@ -156,6 +166,35 @@ class axi_tvip_npu_model_e2e_sequence
         (metadata[19] > metadata[22]) ||
         (metadata[20] > metadata[22])) begin
       `uvm_fatal("NPU_MODEL", "artifact metadata exceeds UVM limits")
+    end
+    if ((metadata[23] < 8) || (metadata[23] > (1 << 20)) ||
+        (|metadata[23][2:0]) || (metadata[28] > metadata[23])) begin
+      `uvm_fatal("NPU_MODEL", "artifact L1 configuration is invalid")
+    end
+    if ((runtime_address_config[0] !== RUNTIME_CONFIG_MAGIC) ||
+        (runtime_address_config[1] !== metadata[16]) ||
+        (runtime_address_config[2] !== metadata[17]) ||
+        (runtime_address_config[3] !== metadata[18]) ||
+        (runtime_address_config[4] !== metadata[19]) ||
+        (runtime_address_config[5] !== metadata[20]) ||
+        (runtime_address_config[6] !== metadata[21]) ||
+        (runtime_address_config[7] !== metadata[22])) begin
+      `uvm_fatal(
+        "NPU_MODEL",
+        "metadata addresses differ from the generated C configuration"
+      )
+    end
+    if ((model_kind == "finite_l1_exchange") &&
+        ((metadata[23] != 256) ||
+         (metadata[24] < 4) ||
+         (metadata[25] < 2) ||
+         (metadata[26] < 2) ||
+         (metadata[27] < 2) ||
+         (metadata[28] > metadata[23]))) begin
+      `uvm_fatal(
+        "NPU_MODEL",
+        "finite-L1 compiler schedule lacks repeated data exchanges"
+      )
     end
 
     $readmemh(
@@ -208,11 +247,20 @@ class axi_tvip_npu_model_e2e_sequence
       "NPU_MODEL",
       $sformatf(
         {"artifact model=%s commands=%0d batches=%0d weights=%0d ",
-         "opcode=[127:122] command_id=[121:112]"},
+         "L1=%0d load/reload/spill=%0d/%0d/%0d reuse=%0d ",
+         "system=0x%0h..0x%0h opcode=[127:122] ",
+         "command_id=[121:112]"},
         model_kind,
         command_count,
         metadata[2],
-        metadata[6]
+        metadata[6],
+        metadata[23],
+        metadata[24],
+        metadata[25],
+        metadata[26],
+        metadata[27],
+        metadata[21],
+        metadata[22]
       ),
       UVM_LOW
     )
@@ -270,6 +318,7 @@ class axi_tvip_npu_model_e2e_sequence
     int unsigned trace_point_index;
     int unsigned trace_expected_offset;
     bit [63:0] fence_result;
+    bit [63:0] csr_value;
 
     command_count = int'(metadata[1]);
     batch_count = int'(metadata[2]);
@@ -285,6 +334,20 @@ class axi_tvip_npu_model_e2e_sequence
     write_word(64'h0000_0070, metadata[19]);
     write_word(64'h0000_0078, metadata[20]);
     write_word(64'h0000_0080, metadata[21]);
+    do_read(64'h0000_0058, csr_value);
+    check_equal64("C-config input base", csr_value, metadata[16]);
+    do_read(64'h0000_0060, csr_value);
+    check_equal64("C-config weight base", csr_value, metadata[17]);
+    do_read(64'h0000_0068, csr_value);
+    check_equal64("C-config work base", csr_value, metadata[18]);
+    do_read(64'h0000_0070, csr_value);
+    check_equal64("C-config output base", csr_value, metadata[19]);
+    do_read(64'h0000_0078, csr_value);
+    check_equal64("C-config KV base", csr_value, metadata[20]);
+    do_read(64'h0000_0080, csr_value);
+    check_equal64("C-config AXI base", csr_value, metadata[21]);
+    do_read(64'h0000_0088, csr_value);
+    check_equal64("C-config AXI limit", csr_value, metadata[22]);
     write_word(64'h0000_0040, 64'h1);
     write_word(64'h0000_00f0, 64'h1);
     repeat (4) @(system_vif.monitor_cb);
@@ -869,6 +932,54 @@ class axi_tvip_npu_model_e2e_sequence
         )
       )
     end
+    for (int unsigned index = 0; index < reads; index++) begin
+      if ((system_vif.system_memory_read_address_log[index] <
+           metadata[21]) ||
+          (system_vif.system_memory_read_address_log[index] >
+           metadata[22])) begin
+        model_failed = 1'b1;
+        `uvm_error(
+          "NPU_MODEL",
+          $sformatf(
+            "AXI read beat %0d address 0x%0h is outside 0x%0h..0x%0h",
+            index,
+            system_vif.system_memory_read_address_log[index],
+            metadata[21],
+            metadata[22]
+          )
+        )
+      end
+    end
+    for (int unsigned index = 0; index < writes; index++) begin
+      if ((system_vif.system_memory_write_address_log[index] <
+           metadata[21]) ||
+          (system_vif.system_memory_write_address_log[index] >
+           metadata[22])) begin
+        model_failed = 1'b1;
+        `uvm_error(
+          "NPU_MODEL",
+          $sformatf(
+            "AXI write beat %0d address 0x%0h is outside 0x%0h..0x%0h",
+            index,
+            system_vif.system_memory_write_address_log[index],
+            metadata[21],
+            metadata[22]
+          )
+        )
+      end
+    end
+    if ((model_kind == "finite_l1_exchange") &&
+        ((reads < (metadata[24] + metadata[25])) ||
+         (writes < metadata[26]) ||
+         (system_vif.monitor_cb.system_memory_ar_stall_cycles == 0) ||
+         (system_vif.monitor_cb.system_memory_aw_stall_cycles == 0) ||
+         (system_vif.monitor_cb.system_memory_w_stall_cycles == 0))) begin
+      model_failed = 1'b1;
+      `uvm_error(
+        "NPU_MODEL",
+        "finite-L1 traffic or AXI backpressure coverage is incomplete"
+      )
+    end
     if (uvm_report_server::get_server().get_severity_count(UVM_WARNING) !=
         warning_count_at_start)
       model_failed = 1'b1;
@@ -902,14 +1013,22 @@ class axi_tvip_npu_model_e2e_sequence
       $sformatf(
         {"MODEL_E2E_PASS model=%s commands=%0d batches=%0d ",
          "axi_master_reads=%0d axi_master_writes=%0d ",
-         "hardware_output_bytes=%0d software_output_bytes=%0d"},
+         "hardware_output_bytes=%0d software_output_bytes=%0d ",
+         "load/reload/spill=%0d/%0d/%0d reused_l1=%0d ",
+         "system=0x%0h..0x%0h"},
         model_kind,
         metadata[1],
         metadata[2],
         reads,
         writes,
         metadata[3],
-        metadata[11]
+        metadata[11],
+        metadata[24],
+        metadata[25],
+        metadata[26],
+        metadata[27],
+        metadata[21],
+        metadata[22]
       ),
       UVM_NONE
     )

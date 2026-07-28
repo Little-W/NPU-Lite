@@ -7,6 +7,8 @@ module axi_tvip_myip_wrapper(
 
 `ifdef NPU_FINITE_L1_DMA_TEST
   localparam int unsigned NPU_TEST_L1_BYTES = 256;
+`elsif NPU_FINITE_L1_MODEL_TEST
+  localparam int unsigned NPU_TEST_L1_BYTES = 256;
 `else
   localparam int unsigned NPU_TEST_L1_BYTES = 1 << 20;
 `endif

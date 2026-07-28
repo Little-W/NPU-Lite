@@ -8,7 +8,8 @@
 #include <string.h>
 
 #define DDR_BYTES (2u * 1024u * 1024u)
-#define L1_BYTES (256u * 1024u)
+#define DEFAULT_L1_BYTES (256u * 1024u)
+#define MAX_L1_BYTES (1u * 1024u * 1024u)
 #define MAX_INPUTS 8u
 #define MAX_OUTPUTS 8u
 #define MAX_COMMANDS 1024u
@@ -34,7 +35,8 @@ static void usage(const char *program)
 {
     (void)fprintf(
         stderr,
-        "usage: %s --commands FILE --batches FILE --weights FILE "
+        "usage: %s --l1-bytes BYTES --commands FILE --batches FILE "
+        "--weights FILE "
         "--weight-address ADDR --input-base ADDR --weight-base ADDR "
         "--work-base ADDR --output-base ADDR --kv-base ADDR "
         "--address-base ADDR --address-limit ADDR "
@@ -166,6 +168,8 @@ int main(int argc, char **argv)
     uint64_t gaddr_bases[6] = {0u};
     uint64_t address_base = 0u;
     uint64_t address_limit = 0u;
+    uint64_t l1_bytes_u64 = DEFAULT_L1_BYTES;
+    size_t l1_bytes;
     input_spec_t inputs[MAX_INPUTS];
     output_spec_t outputs[MAX_OUTPUTS];
     size_t input_count = 0u;
@@ -186,7 +190,18 @@ int main(int argc, char **argv)
     int result = 1;
 
     for (int index = 1; index < argc; index++) {
-        if (strcmp(argv[index], "--commands") == 0 && index + 1 < argc) {
+        if (strcmp(argv[index], "--l1-bytes") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &l1_bytes_u64) != 0 ||
+                l1_bytes_u64 < 8u ||
+                l1_bytes_u64 > MAX_L1_BYTES ||
+                (l1_bytes_u64 & UINT64_C(7)) != 0u) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--commands") == 0 &&
+            index + 1 < argc) {
             command_path = argv[++index];
         } else if (
             strcmp(argv[index], "--batches") == 0 && index + 1 < argc) {
@@ -286,6 +301,7 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
+    l1_bytes = (size_t)l1_bytes_u64;
 
     if (read_file(
             command_path, &command_bytes, &command_byte_count) != 0 ||
@@ -302,7 +318,7 @@ int main(int argc, char **argv)
         goto cleanup_files;
     }
 
-    l1 = (uint8_t *)calloc(L1_BYTES, 1u);
+    l1 = (uint8_t *)calloc(l1_bytes, 1u);
     ddr = (uint8_t *)calloc(DDR_BYTES, 1u);
     model = (npu_model_t *)calloc(1u, sizeof(*model));
     if (l1 == (uint8_t *)0 || ddr == (uint8_t *)0 ||
@@ -328,10 +344,10 @@ int main(int argc, char **argv)
     }
 
     npu_config_reference(&config);
-    config.l1_bytes = L1_BYTES;
+    config.l1_bytes = l1_bytes;
     config.task_entries = 8u;
     if (npu_model_init(
-            model, &config, l1, L1_BYTES, ddr, DDR_BYTES) !=
+            model, &config, l1, l1_bytes, ddr, DDR_BYTES) !=
             NPU_STATUS_SUCCESS ||
         npu_model_set_global_address_config(
             model,
@@ -407,7 +423,7 @@ int main(int argc, char **argv)
                 goto cleanup_model;
             }
         }
-        if (fwrite(l1, 1u, L1_BYTES, l1_trace_stream) != L1_BYTES) {
+        if (fwrite(l1, 1u, l1_bytes, l1_trace_stream) != l1_bytes) {
             (void)fprintf(stderr, "cannot write L1 trace batch %zu\n", batch);
             goto cleanup_model;
         }

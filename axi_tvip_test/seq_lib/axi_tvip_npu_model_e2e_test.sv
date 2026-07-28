@@ -105,6 +105,20 @@ class axi_tvip_npu_model_e2e_test_base extends uvm_test;
   endfunction
 endclass
 
+class axi_tvip_npu_finite_l1_model_e2e_test
+    extends axi_tvip_npu_model_e2e_test_base;
+  function new(
+      string name = "axi_tvip_npu_finite_l1_model_e2e_test",
+      uvm_component parent = null
+  );
+    super.new(name, parent);
+  endfunction
+  virtual function string selected_model();
+    return "finite_l1_exchange";
+  endfunction
+  `uvm_component_utils(axi_tvip_npu_finite_l1_model_e2e_test)
+endclass
+
 class axi_tvip_npu_transformer_e2e_test
     extends axi_tvip_npu_model_e2e_test_base;
   function new(

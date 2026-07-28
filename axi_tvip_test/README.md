@@ -1,11 +1,12 @@
 # NPU AXI TVIP model end-to-end tests
 
-This directory contains five model tests and one directed memory-exchange test
+This directory contains six model tests and one directed memory-exchange test
 for the single-core NPU:
 
 | Make target | Model | Main operations under test |
 |---|---|---|
 | `finite-l1-dma-e2e` | Directed finite-L1 workload | Nonzero global bases, physical-address range, two system-RAM loads, vector intermediate, system-RAM writeback, L1 slot reuse, reload, and AXI backpressure |
+| `finite-l1-model-e2e` | Compiler-scheduled 256-byte L1 workload | Generated C runtime addresses, ten loads, four reloads, seven spills, repeated L1 address reuse, intermediate checks, and final output comparison |
 | `transformer-e2e` | Transformer encoder block | Q/K/V projections, attention score/value products, Softmax, residual adds, LayerNorm, GELU, feed-forward projections |
 | `rnn-e2e` | Elman RNN cell | input and recurrent matrix products, elementwise add, Tanh |
 | `gru-e2e` | GRU cell | update/reset gate matrix products and Sigmoid, candidate projections, final hidden-state update |
@@ -48,6 +49,14 @@ Two independent 32-byte INT8 arrays are placed in system RAM. DMA loads them int
 
 The system-RAM slave inserts deterministic AR, AW, and W backpressure. Its protocol checker requires one-beat INCR transactions with 64-bit aligned addresses, eight-byte transfer size, ID zero, `AxCACHE=4'b0011`, `AxPROT=0`, `AxQOS=0`, and `WLAST=1`. It also checks that address, control, data, and strobe signals remain stable while `VALID=1` and `READY=0`. The four 32-byte loads produce 16 read transactions, and the 32-byte writeback produces four write transactions. The sequence checks every read address and every write address, strobe, and 64-bit data beat.
 
+## Compiler-scheduled finite-L1 model
+
+The `finite-l1-model-e2e` target compiles a seven-operation INT8 graph for a 256-byte L1 buffer. Four 32-byte inputs feed two levels of branched additions. The final result is `2 * (a + b + c + d)`. The compiler emits 28 ordered instructions: ten loads, four reloads, seven vector additions, and seven spills. Three L1 addresses are reused, and the largest live allocation occupies 160 of the available 256 bytes.
+
+The physical system-memory base comes from `models/npu_uvm_memory_config.h`. The artifact generator emits the normal C model package, compiles it with that header, and runs a small C reader that writes `runtime_address_config.hex`. The UVM sequence loads this C-produced file, compares it with the fixture metadata, programs the five base registers and the allowed AXI address range, then reads every register back before task submission. Python selects region numbers and offsets but does not select the SoC physical base.
+
+The UVM system-RAM model applies AXI backpressure while DMA moves data between system memory and L1. The test compares 21 L1 snapshots, verifies every one of the 56 read beats and 28 write beats lies in `0x10000..0x10500`, and compares all 32 final output bytes with both the CModel result and a fixed expected array. A pass also requires nonzero AR, AW, and W stall counts and zero UVM warnings, errors, and fatal reports.
+
 ## Model fixtures
 
 ### Transformer
@@ -70,7 +79,7 @@ y = [[ 7, -8, 13, -14],
 The non-identical rows make token mixing errors, row-selection errors, and
 incorrect normalization behavior visible.
 
-The Transformer UVM case submits the compiler-generated batches directly. The current fixture contains 41 instructions in batches of `[8,8,8,8,8,1]`, which checks simultaneous task admission, event waits, slot reuse, and completion ordering.
+The Transformer UVM case submits the compiler-generated batches directly. The current fixture contains 30 instructions in batches of `[8,8,8,6]`, which checks simultaneous task admission, event waits, slot reuse, and completion ordering.
 
 ### RNN
 
@@ -208,6 +217,7 @@ make artifacts
 Run one model:
 
 ```bash
+make finite-l1-model-e2e
 make transformer-e2e
 make rnn-e2e
 make gru-e2e
@@ -221,7 +231,7 @@ Run the directed finite-L1 DMA exchange:
 make finite-l1-dma-e2e
 ```
 
-Run all five in order:
+Run all six in order:
 
 ```bash
 make model-e2e
