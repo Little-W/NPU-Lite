@@ -33,6 +33,7 @@ module tb_npu_matrix_dual_context;
   logic pe_array_req_valid;
   logic pe_array_req_ready;
   logic pe_gate_open;
+  logic local_overlap_pe_hold;
   logic [10:0] pe_req_tag;
   logic pe_req_elementwise;
   logic [1:0] pe_req_dtype_a;
@@ -86,9 +87,13 @@ module tb_npu_matrix_dual_context;
   logic [63:0] completed_progress [0:7];
   integer context_pe_accept_count [0:1];
   integer context_l1_accept_count [0:1];
+  integer local_overlap_progress_count;
+  integer gemm_overlap_progress_count;
   logic saw_two_resident;
   logic saw_task0_write_task1_work;
   logic saw_local_psum_matrix_overlap;
+  logic saw_local_psum_progress_during_overlap;
+  logic saw_gemm_progress_during_overlap;
   logic saw_l1_conflict;
   logic saw_pe_conflict;
 
@@ -184,8 +189,10 @@ module tb_npu_matrix_dual_context;
     .rsp_elements_o(pe_rsp_elements)
   );
 
-  assign pe_array_req_valid = pe_req_valid && pe_gate_open;
-  assign pe_req_ready = pe_array_req_ready && pe_gate_open;
+  assign pe_array_req_valid =
+    pe_req_valid && pe_gate_open && !local_overlap_pe_hold;
+  assign pe_req_ready =
+    pe_array_req_ready && pe_gate_open && !local_overlap_pe_hold;
 
   npu_pipelined_memory_model #(
     .ADDR_W(20),
@@ -421,9 +428,13 @@ module tb_npu_matrix_dual_context;
       context_pe_accept_count[1] <= 0;
       context_l1_accept_count[0] <= 0;
       context_l1_accept_count[1] <= 0;
+      local_overlap_progress_count <= 0;
+      gemm_overlap_progress_count <= 0;
       saw_two_resident <= 1'b0;
       saw_task0_write_task1_work <= 1'b0;
       saw_local_psum_matrix_overlap <= 1'b0;
+      saw_local_psum_progress_during_overlap <= 1'b0;
+      saw_gemm_progress_during_overlap <= 1'b0;
       saw_l1_conflict <= 1'b0;
       saw_pe_conflict <= 1'b0;
     end else begin
@@ -461,8 +472,19 @@ module tb_npu_matrix_dual_context;
         context_active == 2'b11 &&
         context0_command_id == 12'h202 &&
         context1_command_id == 12'h204
-      )
+      ) begin
         saw_local_psum_matrix_overlap <= 1'b1;
+        if (context_pe_accept[0] || context_l1_accept[0]) begin
+          saw_local_psum_progress_during_overlap <= 1'b1;
+          local_overlap_progress_count <=
+            local_overlap_progress_count + 1;
+        end
+        if (context_pe_accept[1] || context_l1_accept[1]) begin
+          saw_gemm_progress_during_overlap <= 1'b1;
+          gemm_overlap_progress_count <=
+            gemm_overlap_progress_count + 1;
+        end
+      end
       if (&context_l1_read_valid)
         saw_l1_conflict <= 1'b1;
       if (&context_pe_req_valid)
@@ -493,6 +515,7 @@ module tb_npu_matrix_dual_context;
     command_id = 12'd0;
     desc = '0;
     done_ready = 1'b1;
+    local_overlap_pe_hold = 1'b0;
 
     repeat (5) @(posedge clk);
     reset_n = 1'b1;
@@ -633,6 +656,7 @@ module tb_npu_matrix_dual_context;
       build_zero_local_desc(LOCAL_C)
     );
     wait_for_done_count(3);
+    local_overlap_pe_hold = 1'b1;
     submit_task(
       NPU_MATRIX_GEMM_ACCUM_HOLD,
       12'h202,
@@ -645,11 +669,27 @@ module tb_npu_matrix_dual_context;
         TASK1_A, TASK1_B, TASK1_C, 4, 16, 64
       )
     );
+    @(negedge clk);
+    local_overlap_pe_hold = 1'b0;
     wait_for_done_count(5);
     if (!saw_local_psum_matrix_overlap)
       $fatal(
         1,
         "local partial-sum task did not overlap an independent GEMM"
+      );
+    if (
+      !saw_local_psum_progress_during_overlap ||
+      !saw_gemm_progress_during_overlap ||
+      local_overlap_progress_count == 0 ||
+      gemm_overlap_progress_count == 0
+    )
+      $fatal(
+        1,
+        "overlap made no progress local=%0d GEMM=%0d flags=%0b/%0b",
+        local_overlap_progress_count,
+        gemm_overlap_progress_count,
+        saw_local_psum_progress_during_overlap,
+        saw_gemm_progress_during_overlap
       );
     submit_task(
       NPU_MATRIX_GEMM_ACCUM,
@@ -735,13 +775,15 @@ module tb_npu_matrix_dual_context;
       $fatal(1, "Matrix contexts remain active");
 
     $display(
-      "DUAL_MATRIX_PASS PE=%0d/%0d L1=%0d/%0d overlap=%0b psum=%0b",
+      "DUAL_MATRIX_PASS PE=%0d/%0d L1=%0d/%0d overlap=%0b psum=%0b progress=%0d/%0d",
       context_pe_accept_count[0],
       context_pe_accept_count[1],
       context_l1_accept_count[0],
       context_l1_accept_count[1],
       saw_task0_write_task1_work,
-      saw_local_psum_matrix_overlap
+      saw_local_psum_matrix_overlap,
+      local_overlap_progress_count,
+      gemm_overlap_progress_count
     );
     $finish;
   end
