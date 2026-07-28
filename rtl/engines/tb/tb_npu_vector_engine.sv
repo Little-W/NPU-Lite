@@ -23,14 +23,52 @@ module tb_npu_vector_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic pe_req_valid;
+  logic pe_req_ready;
+  logic [10:0] pe_req_local_tag;
+  logic pe_req_elementwise;
+  logic [1:0] pe_req_dtype_a;
+  logic [1:0] pe_req_dtype_b;
+  logic [3:0] pe_req_group_enable;
+  logic [255:0] pe_req_operand_a;
+  logic [255:0] pe_req_operand_b;
+  logic pe_rsp_valid;
+  logic [10:0] pe_rsp_local_tag;
+  logic pe_rsp_elementwise;
+  logic [1:0] pe_rsp_dtype_a;
+  logic [1:0] pe_rsp_dtype_b;
+  logic [3:0] pe_rsp_group_enable;
+  logic pe_rsp_pair_valid;
+  logic pe_rsp_error;
+  logic [255:0] pe_rsp_dot_contributions;
+  logic [4:0] pe_rsp_element_count;
+  logic [511:0] pe_rsp_elements;
+  logic pe_array_req_valid;
+  logic pe_array_req_ready;
+  logic pe_accept_enable;
+  logic pe_hold_active;
+  logic [10:0] pe_hold_local_tag;
+  logic pe_hold_elementwise;
+  logic [1:0] pe_hold_dtype_a;
+  logic [1:0] pe_hold_dtype_b;
+  logic [3:0] pe_hold_group_enable;
+  logic [255:0] pe_hold_operand_a;
+  logic [255:0] pe_hold_operand_b;
   integer address_prep_count;
   integer address_prep_before;
   integer l1_request_count;
   integer l1_request_before;
+  integer pe_request_count;
+  integer pe_response_count;
+  integer pe_request_before;
+  integer pe_backpressure_cycles;
+  integer pe_backpressure_before;
 
   localparam logic [5:0] VECTOR_ST_ADDR_PREP = 6'd29;
   localparam logic [5:0] VECTOR_ST_ADDR_FINAL = 6'd30;
   localparam logic [5:0] VECTOR_ST_ADDR_CHECK = 6'd31;
+  localparam logic [5:0] VECTOR_ST_MUL_POST = 6'd14;
+  localparam logic [5:0] VECTOR_ST_FAST_MUL_WAIT = 6'd20;
 
   npu_vector_engine dut (
     .clk_i(clk),
@@ -54,7 +92,57 @@ module tb_npu_vector_engine;
     .l1_rsp_valid_i(l1_rsp_valid),
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
-    .l1_rsp_status_i(l1_rsp_status)
+    .l1_rsp_status_i(l1_rsp_status),
+    .pe_req_valid_o(pe_req_valid),
+    .pe_req_ready_i(pe_req_ready),
+    .pe_req_local_tag_o(pe_req_local_tag),
+    .pe_req_elementwise_o(pe_req_elementwise),
+    .pe_req_dtype_a_o(pe_req_dtype_a),
+    .pe_req_dtype_b_o(pe_req_dtype_b),
+    .pe_req_group_enable_o(pe_req_group_enable),
+    .pe_req_operand_a_o(pe_req_operand_a),
+    .pe_req_operand_b_o(pe_req_operand_b),
+    .pe_rsp_valid_i(pe_rsp_valid),
+    .pe_rsp_local_tag_i(pe_rsp_local_tag),
+    .pe_rsp_elementwise_i(pe_rsp_elementwise),
+    .pe_rsp_dtype_a_i(pe_rsp_dtype_a),
+    .pe_rsp_dtype_b_i(pe_rsp_dtype_b),
+    .pe_rsp_group_enable_i(pe_rsp_group_enable),
+    .pe_rsp_pair_valid_i(pe_rsp_pair_valid),
+    .pe_rsp_error_i(pe_rsp_error),
+    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions),
+    .pe_rsp_element_count_i(pe_rsp_element_count),
+    .pe_rsp_elements_i(pe_rsp_elements)
+  );
+
+  assign pe_array_req_valid = pe_req_valid && pe_accept_enable;
+  assign pe_req_ready = pe_array_req_ready && pe_accept_enable;
+
+  npu_shared_mac_pe_array #(
+    .CLIENT_TAG_W(11)
+  ) pe_array (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(pe_array_req_valid),
+    .req_ready_o(pe_array_req_ready),
+    .req_client_tag_i(pe_req_local_tag),
+    .req_elementwise_i(pe_req_elementwise),
+    .req_dtype_a_i(pe_req_dtype_a),
+    .req_dtype_b_i(pe_req_dtype_b),
+    .req_group_enable_i(pe_req_group_enable),
+    .req_operand_a_i(pe_req_operand_a),
+    .req_operand_b_i(pe_req_operand_b),
+    .rsp_valid_o(pe_rsp_valid),
+    .rsp_client_tag_o(pe_rsp_local_tag),
+    .rsp_elementwise_o(pe_rsp_elementwise),
+    .rsp_dtype_a_o(pe_rsp_dtype_a),
+    .rsp_dtype_b_o(pe_rsp_dtype_b),
+    .rsp_group_enable_o(pe_rsp_group_enable),
+    .rsp_pair_valid_o(pe_rsp_pair_valid),
+    .rsp_error_o(pe_rsp_error),
+    .rsp_dot_contributions_o(pe_rsp_dot_contributions),
+    .rsp_element_count_o(pe_rsp_element_count),
+    .rsp_elements_o(pe_rsp_elements)
   );
 
   npu_single_beat_memory_model #(
@@ -83,6 +171,49 @@ module tb_npu_vector_engine;
       l1_request_count <= 0;
     else if (l1_req_valid && l1_req_ready)
       l1_request_count <= l1_request_count + 1;
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      pe_request_count <= 0;
+      pe_response_count <= 0;
+      pe_backpressure_cycles <= 0;
+      pe_hold_active <= 1'b0;
+    end else begin
+      if (pe_req_valid && !pe_req_ready) begin
+        pe_backpressure_cycles <= pe_backpressure_cycles + 1;
+        if (!pe_hold_active) begin
+          pe_hold_active <= 1'b1;
+          pe_hold_local_tag <= pe_req_local_tag;
+          pe_hold_elementwise <= pe_req_elementwise;
+          pe_hold_dtype_a <= pe_req_dtype_a;
+          pe_hold_dtype_b <= pe_req_dtype_b;
+          pe_hold_group_enable <= pe_req_group_enable;
+          pe_hold_operand_a <= pe_req_operand_a;
+          pe_hold_operand_b <= pe_req_operand_b;
+        end else if (pe_req_local_tag != pe_hold_local_tag ||
+                     pe_req_elementwise != pe_hold_elementwise ||
+                     pe_req_dtype_a != pe_hold_dtype_a ||
+                     pe_req_dtype_b != pe_hold_dtype_b ||
+                     pe_req_group_enable != pe_hold_group_enable ||
+                     pe_req_operand_a != pe_hold_operand_a ||
+                     pe_req_operand_b != pe_hold_operand_b) begin
+          $fatal(1, "Vector PE request changed while backpressured");
+        end
+      end else begin
+        pe_hold_active <= 1'b0;
+      end
+
+      if (pe_req_valid && pe_req_ready)
+        pe_request_count <= pe_request_count + 1;
+
+      if (pe_rsp_valid) begin
+        pe_response_count <= pe_response_count + 1;
+        if (dut.state_q != VECTOR_ST_MUL_POST &&
+            dut.state_q != VECTOR_ST_FAST_MUL_WAIT)
+          $fatal(1, "Vector PE response arrived outside wait state");
+      end
+    end
   end
 
   task automatic put8(input integer offset, input logic [7:0] value);
@@ -119,6 +250,16 @@ module tb_npu_vector_engine;
       l1.mem[address + 1] = value[15:8];
       l1.mem[address + 2] = value[23:16];
       l1.mem[address + 3] = value[31:24];
+    end
+  endtask
+
+  task automatic put_s16(
+    input integer address,
+    input logic signed [15:0] value
+  );
+    begin
+      l1.mem[address] = value[7:0];
+      l1.mem[address + 1] = value[15:8];
     end
   endtask
 
@@ -181,6 +322,82 @@ module tb_npu_vector_engine;
     end
   endtask
 
+  function automatic logic [31:0] dtype_elem_stride(
+    input logic [1:0] dtype
+  );
+    case (dtype)
+      NPU_DTYPE_INT4:  return 32'd0;
+      NPU_DTYPE_INT8:  return 32'd1;
+      NPU_DTYPE_INT16: return 32'd2;
+      default:         return 32'd4;
+    endcase
+  endfunction
+
+  function automatic logic [31:0] packed_bytes(
+    input logic [31:0] element_count,
+    input logic [1:0] dtype
+  );
+    case (dtype)
+      NPU_DTYPE_INT4:  return (element_count + 32'd1) >> 1;
+      NPU_DTYPE_INT8:  return element_count;
+      NPU_DTYPE_INT16: return element_count << 1;
+      default:         return element_count << 2;
+    endcase
+  endfunction
+
+  task automatic setup_pe_mul_task(
+    input logic [7:0] task_opcode,
+    input logic [63:0] src0_address,
+    input logic [63:0] src1_address,
+    input logic [63:0] src2_address,
+    input logic [63:0] dst_address,
+    input logic [1:0] task_src0_dtype,
+    input logic [1:0] task_src1_dtype,
+    input logic [31:0] task_length,
+    input logic [31:0] task_flags,
+    input logic signed [31:0] task_scalar0,
+    input logic signed [31:0] task_scalar1
+  );
+    logic [31:0] task_numeric_cfg;
+    begin
+      task_numeric_cfg = {
+        24'd0,
+        NPU_DTYPE_INT32,
+        NPU_DTYPE_INT32,
+        task_src1_dtype,
+        task_src0_dtype
+      };
+      opcode = task_opcode;
+      desc = '0;
+      put8('h00, 8'h01);
+      put8('h01, 8'h03);
+      put16('h02, 16'd192);
+      put64('h08, src0_address);
+      put64('h10, src1_address);
+      put64('h18, src2_address);
+      put64('h20, dst_address);
+      put32('h38, task_numeric_cfg);
+      put32('h40, 32'd1);
+      put32('h44, task_length);
+      put32('h48, task_length);
+      put32('h4c, task_flags);
+      put32('h50, dtype_elem_stride(task_src0_dtype));
+      put32('h54, packed_bytes(task_length, task_src0_dtype));
+      put32('h58, dtype_elem_stride(task_src1_dtype));
+      put32('h5c, packed_bytes(task_length, task_src1_dtype));
+      put32('h60, 32'd4);
+      put32('h64, task_length << 2);
+      put32('h68, 32'd4);
+      put32('h6c, task_length << 2);
+      put32('h70, task_scalar0);
+      put32('h74, task_scalar1);
+      put8('h78, 8'd0);
+      put8('h79, 8'd0);
+      put8('h7a, 8'd0);
+      put8('h7b, 8'd0);
+    end
+  endtask
+
   task automatic submit_and_expect_result(
     input logic [7:0] expected_status,
     input logic [47:0] expected_fault_addr
@@ -236,6 +453,11 @@ module tb_npu_vector_engine;
     desc = '0;
     address_prep_count = 0;
     l1_request_count = 0;
+    pe_request_count = 0;
+    pe_response_count = 0;
+    pe_backpressure_cycles = 0;
+    pe_accept_enable = 1'b1;
+    pe_hold_active = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -411,6 +633,8 @@ module tb_npu_vector_engine;
         $signed(l1.mem['h2e2]) != 0 ||
         $signed(l1.mem['h2e3]) != 4)
       $fatal(1, "vector RELU mismatch");
+    if (pe_request_count != 0)
+      $fatal(1, "lightweight Vector operations issued a PE request");
 
     setup_int8_vector_task(
       NPU_VECTOR_MUL, 64'h300, 32'h0000_0085, 32'd0,
@@ -438,7 +662,10 @@ module tb_npu_vector_engine;
       NPU_VECTOR_MUL, 64'h400, 32'h0000_0085, 32'd4,
       64'd0, 64'd0, 32'sd70000, 32'sd0, 8'd0, 8'd0
     );
+    pe_request_before = pe_request_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 12)
+      $fatal(1, "scalar broadcast MUL PE request count mismatch");
     if (read_s32('h400) != 70000 ||
         read_s32('h404) != 140000 ||
         read_s32('h408) != -210000 ||
@@ -535,6 +762,279 @@ module tb_npu_vector_engine;
         read_s32('h594) != 85)
       $fatal(1, "vector registered-address FMA mismatch");
 
+    put_s16('h800, -16'sd32768);
+    put_s16('h802, -16'sd123);
+    put_s16('h804, 16'sd234);
+    put_s16('h806, 16'sd32767);
+    put_s16('h820, -16'sd1);
+    put_s16('h822, 16'sd200);
+    put_s16('h824, -16'sd300);
+    put_s16('h826, 16'sd2);
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h800, 64'h820, 64'd0, 64'h840,
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16,
+      32'd4, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    pe_backpressure_before = pe_backpressure_cycles;
+    pe_accept_enable = 1'b0;
+    fork
+      begin
+        wait (pe_req_valid);
+        repeat (4) @(posedge clk);
+        pe_accept_enable = 1'b1;
+      end
+      begin
+        submit_and_expect(NPU_STATUS_SUCCESS);
+      end
+    join
+    if (pe_request_count - pe_request_before != 1)
+      $fatal(1, "INT16 fast MUL did not use one shared PE request");
+    if (pe_backpressure_cycles - pe_backpressure_before < 3)
+      $fatal(1, "Vector PE request backpressure was not exercised");
+    if (read_s32('h840) != 32'sd32768 ||
+        read_s32('h844) != -32'sd24600 ||
+        read_s32('h848) != -32'sd70200 ||
+        read_s32('h84c) != 32'sd65534)
+      $fatal(1, "INT16 fast shared-PE MUL mismatch");
+
+    for (integer lane = 0; lane < 8; lane++) begin
+      l1.mem['h880 + lane] = 8'(lane + 1);
+      l1.mem['h8a0 + lane] =
+        8'((lane[0] ? lane + 1 : -(lane + 1)));
+    end
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h880, 64'h8a0, 64'd0, 64'h8c0,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+      32'd8, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 1)
+      $fatal(1, "INT8 fast MUL did not use one shared PE request");
+    for (integer lane = 0; lane < 8; lane++) begin
+      if (read_s32('h8c0 + lane * 4) !=
+          (lane + 1) * (lane[0] ? lane + 1 : -(lane + 1)))
+        $fatal(1, "INT8 fast shared-PE MUL lane %0d mismatch", lane);
+    end
+
+    for (integer byte_index = 0; byte_index < 8; byte_index++) begin
+      l1.mem['h900 + byte_index] = 8'h21;
+      l1.mem['h920 + byte_index] = 8'hf3;
+    end
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h900, 64'h920, 64'd0, 64'h940,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+      32'd16, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 1)
+      $fatal(1, "INT4 fast MUL did not use one shared PE request");
+    for (integer lane = 0; lane < 16; lane++) begin
+      if (read_s32('h940 + lane * 4) !=
+          (lane[0] ? -32'sd2 : 32'sd3))
+        $fatal(1, "INT4 fast shared-PE MUL lane %0d mismatch", lane);
+    end
+
+    l1.mem['h990] = 8'h80;
+    l1.mem['h991] = 8'hf9;
+    l1.mem['h992] = 8'h00;
+    l1.mem['h993] = 8'h03;
+    l1.mem['h994] = 8'h0c;
+    l1.mem['h995] = 8'h7f;
+    l1.mem['h996] = 8'hd3;
+    l1.mem['h997] = 8'h05;
+    l1.mem['h9a0] = 8'h78;
+    l1.mem['h9a1] = 8'h1f;
+    l1.mem['h9a2] = 8'hd2;
+    l1.mem['h9a3] = 8'hb4;
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h990, 64'h9a0, 64'd0, 64'h9c0,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+      32'd8, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 8)
+      $fatal(1, "INT8xINT4 MUL request count mismatch");
+    if (read_s32('h9c0) != 32'sd1024 ||
+        read_s32('h9c4) != -32'sd49 ||
+        read_s32('h9c8) != 32'sd0 ||
+        read_s32('h9cc) != 32'sd3 ||
+        read_s32('h9d0) != 32'sd24 ||
+        read_s32('h9d4) != -32'sd381 ||
+        read_s32('h9d8) != -32'sd180 ||
+        read_s32('h9dc) != -32'sd25)
+      $fatal(1, "INT8xINT4 shared-PE MUL mismatch");
+
+    l1.mem['ha00] = 8'h78;
+    l1.mem['ha01] = 8'h1f;
+    l1.mem['ha02] = 8'hd2;
+    l1.mem['ha03] = 8'hb4;
+    l1.mem['ha20] = 8'h80;
+    l1.mem['ha21] = 8'hf9;
+    l1.mem['ha22] = 8'h00;
+    l1.mem['ha23] = 8'h03;
+    l1.mem['ha24] = 8'h0c;
+    l1.mem['ha25] = 8'h7f;
+    l1.mem['ha26] = 8'hd3;
+    l1.mem['ha27] = 8'h05;
+    for (integer lane = 0; lane < 8; lane++)
+      put_s32('ha40 + lane * 4, lane + 1);
+    setup_pe_mul_task(
+      NPU_VECTOR_FMA,
+      64'ha00, 64'ha20, 64'ha40, 64'ha80,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+      32'd8, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 8)
+      $fatal(1, "INT4xINT8 FMA request count mismatch");
+    if (read_s32('ha80) != 32'sd1025 ||
+        read_s32('ha84) != -32'sd47 ||
+        read_s32('ha88) != 32'sd3 ||
+        read_s32('ha8c) != 32'sd7 ||
+        read_s32('ha90) != 32'sd29 ||
+        read_s32('ha94) != -32'sd375 ||
+        read_s32('ha98) != -32'sd173 ||
+        read_s32('ha9c) != -32'sd17)
+      $fatal(1, "INT4xINT8 shared-PE FMA mismatch");
+
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'ha00, 64'ha20, 64'd0, 64'hc00,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+      32'd8, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 8)
+      $fatal(1, "INT4xINT8 MUL request count mismatch");
+    if (read_s32('hc00) != 32'sd1024 ||
+        read_s32('hc04) != -32'sd49 ||
+        read_s32('hc08) != 32'sd0 ||
+        read_s32('hc0c) != 32'sd3 ||
+        read_s32('hc10) != 32'sd24 ||
+        read_s32('hc14) != -32'sd381 ||
+        read_s32('hc18) != -32'sd180 ||
+        read_s32('hc1c) != -32'sd25)
+      $fatal(1, "INT4xINT8 shared-PE MUL mismatch");
+
+    for (integer lane = 0; lane < 8; lane++)
+      put_s32('hc40 + lane * 4, 32'sd1);
+    setup_pe_mul_task(
+      NPU_VECTOR_FMA,
+      64'h990, 64'h9a0, 64'hc40, 64'hc80,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+      32'd8, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 8)
+      $fatal(1, "INT8xINT4 FMA request count mismatch");
+    if (read_s32('hc80) != 32'sd1025 ||
+        read_s32('hc84) != -32'sd48 ||
+        read_s32('hc88) != 32'sd1 ||
+        read_s32('hc8c) != 32'sd4 ||
+        read_s32('hc90) != 32'sd25 ||
+        read_s32('hc94) != -32'sd380 ||
+        read_s32('hc98) != -32'sd179 ||
+        read_s32('hc9c) != -32'sd24)
+      $fatal(1, "INT8xINT4 shared-PE FMA mismatch");
+
+    put_s16('hb00, 16'sd300);
+    put_s16('hb02, -16'sd400);
+    put_s16('hb04, 16'sd32767);
+    put_s16('hb06, -16'sd32768);
+    put_s16('hb20, 16'sd2);
+    put_s16('hb22, -16'sd3);
+    put_s16('hb24, 16'sd1);
+    put_s16('hb26, -16'sd1);
+    put_s32('hb40, 32'sd5);
+    put_s32('hb44, 32'sd6);
+    put_s32('hb48, 32'sd7);
+    put_s32('hb4c, 32'sd8);
+    setup_pe_mul_task(
+      NPU_VECTOR_FMA,
+      64'hb00, 64'hb20, 64'hb40, 64'hb80,
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16,
+      32'd4, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 4)
+      $fatal(1, "INT16 FMA request count mismatch");
+    if (read_s32('hb80) != 32'sd605 ||
+        read_s32('hb84) != 32'sd1206 ||
+        read_s32('hb88) != 32'sd32774 ||
+        read_s32('hb8c) != 32'sd32776)
+      $fatal(1, "INT16 shared-PE FMA mismatch");
+
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'hb00, 64'ha20, 64'd0, 64'hd00,
+      NPU_DTYPE_INT16, NPU_DTYPE_INT8,
+      32'd1, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
+    if (pe_request_count != pe_request_before)
+      $fatal(1, "unsupported PE dtype pair issued a request");
+
+    l1.mem['he00] = 8'd2;
+    l1.mem['he01] = 8'hfd;
+    l1.mem['he02] = 8'd4;
+    l1.mem['he03] = 8'hfb;
+    l1.mem['he20] = 8'd6;
+    l1.mem['he21] = 8'd7;
+    l1.mem['he22] = 8'hf8;
+    l1.mem['he23] = 8'hf7;
+    put_s32('he40, 32'sd10);
+    put_s32('he44, 32'sd20);
+    put_s32('he48, 32'sd30);
+    put_s32('he4c, 32'sd40);
+    l1.mem['he60] = 8'd1;
+    l1.mem['he61] = 8'd0;
+    l1.mem['he62] = 8'd1;
+    l1.mem['he63] = 8'd0;
+    setup_int8_vector_task(
+      NPU_VECTOR_FMA, 64'he80, 32'h0000_00a5, 32'd1,
+      64'he40, 64'he60, 32'sd0, 32'sd0, 8'd0, 8'd1
+    );
+    put64('h08, 64'he00);
+    put64('h10, 64'he20);
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 2)
+      $fatal(1, "masked FMA issued an unexpected PE request count");
+    if (read_s32('he80) != 32'sd22 ||
+        read_s32('he84) != 32'sd0 ||
+        read_s32('he88) != -32'sd2 ||
+        read_s32('he8c) != 32'sd0)
+      $fatal(1, "masked shared-PE FMA mismatch");
+
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'he00, 64'he20, 64'd0, 64'hf00,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+      32'd4, 32'd4, -32'sd70000, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 12)
+      $fatal(1, "negative scalar broadcast request count mismatch");
+    if (read_s32('hf00) != -32'sd140000 ||
+        read_s32('hf04) != 32'sd210000 ||
+        read_s32('hf08) != -32'sd280000 ||
+        read_s32('hf0c) != 32'sd350000)
+      $fatal(1, "negative scalar shared-PE MUL mismatch");
+
     setup_int8_vector_task(
       NPU_VECTOR_RELU, 64'h680, 32'h0000_0045, 32'd0,
       64'd0, 64'd0, 32'sd0, 32'sd0, 8'd0, 8'd0
@@ -571,8 +1071,16 @@ module tb_npu_vector_engine;
     submit_and_expect_result(NPU_STATUS_ADDR_FAULT, 48'h0010_0000);
     if (l1_request_count - l1_request_before != 3)
       $fatal(1, "out-of-range fast write issued an L1 request");
+    if (pe_response_count != pe_request_count)
+      $fatal(
+        1, "Vector PE request/response count differs: %0d/%0d",
+        pe_request_count, pe_response_count
+      );
 
-    $display("tb_npu_vector_engine PASS");
+    $display(
+      "tb_npu_vector_engine PASS pe_requests=%0d",
+      pe_request_count
+    );
     $finish;
   end
 

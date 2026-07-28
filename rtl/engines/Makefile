@@ -97,17 +97,12 @@ vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		--Mdir $(OBJ_ROOT)/vector \
-		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \
-		npu_vector_engine.sv $(MEM) tb/tb_npu_vector_engine.sv
+		$(PKG) npu_matrix_base_mul4.sv npu_shared_mac_group.sv \
+		npu_shared_mac_pe_array.sv npu_vector_engine.sv \
+		$(MEM) tb/tb_npu_vector_engine.sv
 	$(OBJ_ROOT)/vector/Vtb_npu_vector_engine
 
-vector-fast:
-	mkdir -p $(OBJ_ROOT)
-	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_fast_mul \
-		--Mdir $(OBJ_ROOT)/vector-fast \
-		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \
-		npu_vector_engine.sv $(MEM) tb/tb_npu_vector_fast_mul.sv
-	$(OBJ_ROOT)/vector-fast/Vtb_npu_vector_fast_mul
+vector-fast: vector
 
 complex:
 	mkdir -p $(OBJ_ROOT)
@@ -190,8 +185,7 @@ lint: mv-infra-lint
 		$(PKG) $(SHARED_MAC_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
-		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \
-		npu_vector_engine.sv
+		$(PKG) npu_vector_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_complex_engine \
 		$(PKG) npu_fp32_alu_seq.sv npu_complex_math_seq.sv \

@@ -23,7 +23,29 @@ module npu_vector_engine (
   input  logic          l1_rsp_valid_i,
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          pe_req_valid_o,
+  input  logic          pe_req_ready_i,
+  output logic [10:0]   pe_req_local_tag_o,
+  output logic          pe_req_elementwise_o,
+  output logic [1:0]    pe_req_dtype_a_o,
+  output logic [1:0]    pe_req_dtype_b_o,
+  output logic [3:0]    pe_req_group_enable_o,
+  output logic [255:0]  pe_req_operand_a_o,
+  output logic [255:0]  pe_req_operand_b_o,
+
+  input  logic          pe_rsp_valid_i,
+  input  logic [10:0]   pe_rsp_local_tag_i,
+  input  logic          pe_rsp_elementwise_i,
+  input  logic [1:0]    pe_rsp_dtype_a_i,
+  input  logic [1:0]    pe_rsp_dtype_b_i,
+  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic          pe_rsp_pair_valid_i,
+  input  logic          pe_rsp_error_i,
+  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [4:0]    pe_rsp_element_count_i,
+  input  logic [511:0]  pe_rsp_elements_i
 );
 
   import npu_engine_pkg::*;
@@ -63,7 +85,8 @@ module npu_vector_engine (
     ST_ADDR_FINAL,
     ST_ADDR_CHECK,
     ST_FAST_ADDR_CHECK,
-    ST_FAST_WRITE_CHECK
+    ST_FAST_WRITE_CHECK,
+    ST_MUL_PREP
   } state_t;
 
   state_t state_q;
@@ -74,9 +97,11 @@ module npu_vector_engine (
   logic signed [63:0] src0_value_q;
   logic signed [63:0] src1_value_q;
   logic signed [31:0] src2_value_q;
-  logic signed [47:0] mul_product_q;
+  logic signed [63:0] mul_accum_q;
   logic signed [31:0] mul_addend_q;
   logic mul_is_fma_q;
+  logic mul_scalar_mode_q;
+  logic [1:0] mul_scalar_step_q;
   logic [1:0] mul_dst_dtype_q;
   logic [7:0] mul_overflow_mode_q;
   logic [47:0] mul_dst_addr_q;
@@ -118,7 +143,6 @@ module npu_vector_engine (
   logic [47:0] fast_dst_addr_q;
   logic fast_src0_addr_valid_q;
   logic fast_src1_addr_valid_q;
-  logic [1:0] fast_group_q;
   logic [3:0] fast_write_index_q;
   logic [31:0] fast_row_element_count_q;
   logic fast_current_row_last_q;
@@ -130,17 +154,17 @@ module npu_vector_engine (
   logic [7:0] fast_write_strb_q;
   logic signed [31:0] fast_products_q [0:15];
 
+  logic [10:0] pe_next_tag_q;
+  logic [10:0] pe_inflight_tag_q;
+  logic [1:0] pe_inflight_dtype_a_q;
+  logic [1:0] pe_inflight_dtype_b_q;
+  logic [3:0] pe_inflight_group_enable_q;
+  logic [4:0] pe_inflight_element_count_q;
+
   localparam logic [1:0] FAST_WRITE_NEXT_PAIR = 2'd0;
   localparam logic [1:0] FAST_WRITE_NEXT_BEAT = 2'd1;
   localparam logic [1:0] FAST_WRITE_NEXT_ROW = 2'd2;
   localparam logic [1:0] FAST_WRITE_DONE = 2'd3;
-
-  logic packed_mul_req_valid;
-  logic packed_mul_rsp_valid;
-  logic [1:0] packed_mul_rsp_dtype;
-  logic [1:0] packed_mul_rsp_group;
-  logic [4:0] packed_mul_rsp_count;
-  logic [511:0] packed_mul_rsp_products;
 
   wire [7:0] desc_version = desc_q[7:0];
   wire [7:0] desc_type = desc_q[15:8];
@@ -158,6 +182,7 @@ module npu_vector_engine (
   wire unused_numeric_cfg = ^numeric_cfg[16:10];
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
+  wire unused_pe_dot_contributions = ^pe_rsp_dot_contributions_i;
   wire unused_desc_fields = ^{
     desc_q[2047:1216],
     desc_q[1151:1024],
@@ -204,6 +229,113 @@ module npu_vector_engine (
       NPU_DTYPE_INT8:  return 5'd8;
       NPU_DTYPE_INT16: return 5'd4;
       default:         return 5'd0;
+    endcase
+  endfunction
+
+  function automatic logic mul_dtype_pair_supported(
+    input logic [1:0] dtype_a,
+    input logic [1:0] dtype_b
+  );
+    return
+      (dtype_a == NPU_DTYPE_INT16 &&
+       dtype_b == NPU_DTYPE_INT16) ||
+      (dtype_a == NPU_DTYPE_INT8 &&
+       dtype_b == NPU_DTYPE_INT8) ||
+      (dtype_a == NPU_DTYPE_INT4 &&
+       dtype_b == NPU_DTYPE_INT4) ||
+      (dtype_a == NPU_DTYPE_INT8 &&
+       dtype_b == NPU_DTYPE_INT4) ||
+      (dtype_a == NPU_DTYPE_INT4 &&
+       dtype_b == NPU_DTYPE_INT8);
+  endfunction
+
+  function automatic logic [4:0] pe_element_count(
+    input logic [1:0] dtype_a,
+    input logic [1:0] dtype_b,
+    input logic [3:0] group_enable
+  );
+    case ({dtype_a, dtype_b})
+      {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
+        return
+          {4'd0, group_enable[0]} +
+          {4'd0, group_enable[1]} +
+          {4'd0, group_enable[2]} +
+          {4'd0, group_enable[3]};
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
+        return
+          ({4'd0, group_enable[0]} +
+           {4'd0, group_enable[1]}) << 2;
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        return group_enable[0] ? 5'd16 : 5'd0;
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
+        return group_enable[0] ? 5'd8 : 5'd0;
+      default:
+        return 5'd0;
+    endcase
+  endfunction
+
+  function automatic logic [3:0] fast_pe_group_enable(
+    input logic [1:0] dtype
+  );
+    case (dtype)
+      NPU_DTYPE_INT16: return 4'b1111;
+      NPU_DTYPE_INT8:  return 4'b0011;
+      default:         return 4'b0001;
+    endcase
+  endfunction
+
+  function automatic logic [255:0] pack_single_pe_operand(
+    input logic [15:0] value,
+    input logic [1:0] dtype
+  );
+    logic [255:0] packed_operand;
+    begin
+      packed_operand = 256'd0;
+      case (dtype)
+        NPU_DTYPE_INT16:
+          packed_operand[15:0] = value[15:0];
+        NPU_DTYPE_INT8:
+          packed_operand[7:0] = value[7:0];
+        default:
+          packed_operand[3:0] = value[3:0];
+      endcase
+      return packed_operand;
+    end
+  endfunction
+
+  function automatic logic [255:0] pack_fast_pe_operand(
+    input logic [63:0] beat,
+    input logic [1:0] dtype
+  );
+    logic [255:0] packed_operand;
+    begin
+      packed_operand = 256'd0;
+      case (dtype)
+        NPU_DTYPE_INT16: begin
+          for (integer group = 0; group < 4; group++)
+            packed_operand[group * 64 +: 16] =
+              beat[group * 16 +: 16];
+        end
+        NPU_DTYPE_INT8: begin
+          packed_operand[31:0] = beat[31:0];
+          packed_operand[64 +: 32] = beat[63:32];
+        end
+        default:
+          packed_operand[63:0] = beat;
+      endcase
+      return packed_operand;
+    end
+  endfunction
+
+  function automatic logic signed [15:0] scalar_digit15(
+    input logic signed [31:0] value,
+    input logic [1:0] digit
+  );
+    case (digit)
+      2'd0: return $signed({1'b0, value[14:0]});
+      2'd1: return $signed({1'b0, value[29:15]});
+      default: return $signed({{14{value[31]}}, value[31:30]});
     endcase
   endfunction
 
@@ -265,9 +397,6 @@ module npu_vector_engine (
   wire [4:0] fast_beat_element_count =
     (fast_remaining_elements < {27'd0, fast_elements_per_beat}) ?
     fast_remaining_elements[4:0] : fast_elements_per_beat;
-  wire [2:0] fast_group_count =
-    (src0_dtype == NPU_DTYPE_INT16) ? 3'd4 :
-    (src0_dtype == NPU_DTYPE_INT8) ? 3'd2 : 3'd1;
   wire [47:0] fast_next_src0_row_addr =
     fast_src0_row_base_q + {16'd0, src0_row_stride};
   wire [47:0] fast_next_src1_row_addr =
@@ -282,24 +411,6 @@ module npu_vector_engine (
     fast_dst_addr_q + ({43'd0, fast_elements_per_beat} << 2);
   wire [47:0] fast_dst_write_addr =
     fast_dst_addr_q + ({44'd0, fast_write_index_q} << 2);
-
-  assign packed_mul_req_valid =
-    (state_q == ST_FAST_MUL_REQ) && fast_path_active_q;
-
-  npu_vector_packed_mul u_packed_mul (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .req_valid_i(packed_mul_req_valid),
-    .dtype_i(src0_dtype),
-    .group_i(fast_group_q),
-    .src0_beat_i(fast_src0_beat_q),
-    .src1_beat_i(fast_src1_beat_q),
-    .rsp_valid_o(packed_mul_rsp_valid),
-    .rsp_dtype_o(packed_mul_rsp_dtype),
-    .rsp_group_o(packed_mul_rsp_group),
-    .rsp_count_o(packed_mul_rsp_count),
-    .rsp_products_o(packed_mul_rsp_products)
-  );
 
   function automatic logic [63:0] tensor_row_offset(
     input logic [31:0] row,
@@ -381,10 +492,8 @@ module npu_vector_engine (
 
   wire vector_mul_opcode =
     opcode_q == NPU_VECTOR_MUL || opcode_q == NPU_VECTOR_FMA;
-  wire signed [15:0] mul_src0_operand = $signed(src0_value_q[15:0]);
-  wire signed [31:0] mul_src1_operand = $signed(src1_value_q[31:0]);
-  wire signed [47:0] mul_product =
-    mul_src0_operand * mul_src1_operand;
+  wire signed [15:0] mul_scalar_digit =
+    scalar_digit15(scalar0, mul_scalar_step_q);
 
   wire src0_high_nibble = tensor_nibble(
     col_q[0], broadcast_mode[1:0], src0_dtype, src0_nibble
@@ -454,6 +563,15 @@ module npu_vector_engine (
     l1_req_wstrb_o = 8'd0;
     l1_rsp_ready_o = 1'b0;
 
+    pe_req_valid_o = 1'b0;
+    pe_req_local_tag_o = pe_next_tag_q;
+    pe_req_elementwise_o = 1'b1;
+    pe_req_dtype_a_o = NPU_DTYPE_INT16;
+    pe_req_dtype_b_o = NPU_DTYPE_INT16;
+    pe_req_group_enable_o = 4'b0001;
+    pe_req_operand_a_o = 256'd0;
+    pe_req_operand_b_o = 256'd0;
+
     case (state_q)
       ST_MASK_REQ: begin
         l1_req_valid_o = element_mask_addr_valid_q;
@@ -517,10 +635,53 @@ module npu_vector_engine (
       ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
       default: begin end
     endcase
+
+    case (state_q)
+      ST_MUL: begin
+        pe_req_valid_o = 1'b1;
+        if (mul_scalar_mode_q) begin
+          pe_req_dtype_a_o = NPU_DTYPE_INT16;
+          pe_req_dtype_b_o = NPU_DTYPE_INT16;
+          pe_req_operand_a_o = pack_single_pe_operand(
+            src0_value_q[15:0], NPU_DTYPE_INT16
+          );
+          pe_req_operand_b_o = pack_single_pe_operand(
+            mul_scalar_digit,
+            NPU_DTYPE_INT16
+          );
+        end else begin
+          pe_req_dtype_a_o = src0_dtype;
+          pe_req_dtype_b_o = src1_dtype;
+          pe_req_operand_a_o = pack_single_pe_operand(
+            src0_value_q[15:0], src0_dtype
+          );
+          pe_req_operand_b_o = pack_single_pe_operand(
+            src1_value_q[15:0], src1_dtype
+          );
+        end
+      end
+
+      ST_FAST_MUL_REQ: begin
+        pe_req_valid_o = fast_path_active_q;
+        pe_req_dtype_a_o = src0_dtype;
+        pe_req_dtype_b_o = src1_dtype;
+        pe_req_group_enable_o = fast_pe_group_enable(src0_dtype);
+        pe_req_operand_a_o = pack_fast_pe_operand(
+          fast_src0_beat_q, src0_dtype
+        );
+        pe_req_operand_b_o = pack_fast_pe_operand(
+          fast_src1_beat_q, src1_dtype
+        );
+      end
+
+      default: begin end
+    endcase
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     logic signed [63:0] arithmetic_result;
+    logic signed [63:0] pe_product;
+    logic signed [63:0] pe_term;
     logic compare_result;
     logic overflow;
     if (!reset_n) begin
@@ -534,6 +695,15 @@ module npu_vector_engine (
       element_src2_offset_q <= 64'd0;
       element_dst_offset_q <= 64'd0;
       element_mask_offset_q <= 64'd0;
+      mul_accum_q <= 64'sd0;
+      mul_scalar_step_q <= 2'd0;
+      mul_scalar_mode_q <= 1'b0;
+      pe_next_tag_q <= 11'd0;
+      pe_inflight_tag_q <= 11'd0;
+      pe_inflight_dtype_a_q <= NPU_DTYPE_INT16;
+      pe_inflight_dtype_b_q <= NPU_DTYPE_INT16;
+      pe_inflight_group_enable_q <= 4'd0;
+      pe_inflight_element_count_q <= 5'd0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -604,6 +774,10 @@ module npu_vector_engine (
                     opcode_q == NPU_VECTOR_FMA) &&
                    ((src0_dtype == NPU_DTYPE_INT32) ||
                     (src1_dtype == NPU_DTYPE_INT32) ||
+                    (!src1_from_scalar0 &&
+                     !mul_dtype_pair_supported(
+                       src0_dtype, src1_dtype
+                     )) ||
                     dst_dtype != NPU_DTYPE_INT32 ||
                     (opcode_q == NPU_VECTOR_FMA &&
                      src2_dtype != NPU_DTYPE_INT32)))
@@ -630,7 +804,6 @@ module npu_vector_engine (
             fast_dst_addr_q <= dst_base[47:0];
             fast_src0_addr_valid_q <= 1'b0;
             fast_src1_addr_valid_q <= 1'b0;
-            fast_group_q <= 2'd0;
             fast_write_index_q <= 4'd0;
             fast_row_element_count_q <=
               (rows == 32'd1) ? valid_length : length;
@@ -777,15 +950,18 @@ module npu_vector_engine (
                   if (opcode_uses_src2(opcode_q)) begin
                     if (src2_from_scalar1) begin
                       src2_value_q <= scalar1;
-                      state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+                      state_q <=
+                        vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
                     end else
                       state_q <= ST_SRC2_REQ;
                   end else
-                    state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+                    state_q <=
+                      vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
                 end else
                   state_q <= ST_SRC1_REQ;
               end else
-                state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+                state_q <=
+                  vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
             end
           end
 
@@ -810,11 +986,13 @@ module npu_vector_engine (
               if (opcode_uses_src2(opcode_q)) begin
                 if (src2_from_scalar1) begin
                   src2_value_q <= scalar1;
-                  state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+                  state_q <=
+                    vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
                 end else
                   state_q <= ST_SRC2_REQ;
               end else
-                state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+                state_q <=
+                  vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
             end
           end
 
@@ -848,50 +1026,44 @@ module npu_vector_engine (
                         fast_src1_addr_q);
             else begin
               fast_src1_beat_q <= l1_rsp_rdata_i;
-              fast_group_q <= 2'd0;
               state_q <= ST_FAST_MUL_REQ;
             end
           end
 
         ST_FAST_MUL_REQ:
-          state_q <= ST_FAST_MUL_WAIT;
+          if (pe_req_ready_i) begin
+            pe_inflight_tag_q <= pe_next_tag_q;
+            pe_inflight_dtype_a_q <= pe_req_dtype_a_o;
+            pe_inflight_dtype_b_q <= pe_req_dtype_b_o;
+            pe_inflight_group_enable_q <= pe_req_group_enable_o;
+            pe_inflight_element_count_q <= pe_element_count(
+              pe_req_dtype_a_o,
+              pe_req_dtype_b_o,
+              pe_req_group_enable_o
+            );
+            pe_next_tag_q <= pe_next_tag_q + 11'd1;
+            state_q <= ST_FAST_MUL_WAIT;
+          end
 
         ST_FAST_MUL_WAIT:
-          if (packed_mul_rsp_valid) begin
-            if ((packed_mul_rsp_dtype != src0_dtype) ||
-                (packed_mul_rsp_group != fast_group_q) ||
-                ((src0_dtype == NPU_DTYPE_INT16) &&
-                 (packed_mul_rsp_count != 5'd1)) ||
-                ((src0_dtype == NPU_DTYPE_INT8) &&
-                 (packed_mul_rsp_count != 5'd4)) ||
-                ((src0_dtype == NPU_DTYPE_INT4) &&
-                 (packed_mul_rsp_count != 5'd16))) begin
+          if (pe_rsp_valid_i) begin
+            if (pe_rsp_local_tag_i != pe_inflight_tag_q ||
+                !pe_rsp_elementwise_i ||
+                pe_rsp_dtype_a_i != pe_inflight_dtype_a_q ||
+                pe_rsp_dtype_b_i != pe_inflight_dtype_b_q ||
+                pe_rsp_group_enable_i !=
+                  pe_inflight_group_enable_q ||
+                !pe_rsp_pair_valid_i ||
+                pe_rsp_error_i ||
+                pe_rsp_element_count_i !=
+                  pe_inflight_element_count_q) begin
               fail_task(NPU_STATUS_BAD_DESC, 48'd0);
             end else begin
-              case (src0_dtype)
-                NPU_DTYPE_INT4:
-                  for (integer lane = 0; lane < 16; lane++)
-                    fast_products_q[lane] <=
-                      packed_mul_rsp_products[lane * 32 +: 32];
-
-                NPU_DTYPE_INT8:
-                  for (integer lane = 0; lane < 4; lane++)
-                    fast_products_q[
-                      int'(fast_group_q) * 4 + lane
-                    ] <= packed_mul_rsp_products[lane * 32 +: 32];
-
-                default:
-                  fast_products_q[{2'd0, fast_group_q}] <=
-                    packed_mul_rsp_products[31:0];
-              endcase
-
-              if ({1'b0, fast_group_q} + 3'd1 < fast_group_count) begin
-                fast_group_q <= fast_group_q + 1'b1;
-                state_q <= ST_FAST_MUL_REQ;
-              end else begin
-                fast_write_index_q <= 4'd0;
-                state_q <= ST_FAST_WRITE_PREP;
-              end
+              for (integer lane = 0; lane < 16; lane++)
+                fast_products_q[lane] <=
+                  pe_rsp_elements_i[lane * 32 +: 32];
+              fast_write_index_q <= 4'd0;
+              state_q <= ST_FAST_WRITE_PREP;
             end
           end
 
@@ -964,7 +1136,6 @@ module npu_vector_engine (
                   fast_src0_addr_q <= fast_next_src0_row_addr;
                   fast_src1_addr_q <= fast_next_src1_row_addr;
                   fast_dst_addr_q <= fast_next_dst_row_addr;
-                  fast_group_q <= 2'd0;
                   fast_write_index_q <= 4'd0;
                   fast_row_element_count_q <=
                     (row_q + 32'd2 >= rows) ?
@@ -979,7 +1150,6 @@ module npu_vector_engine (
                   fast_src0_addr_q <= fast_next_src0_beat_addr;
                   fast_src1_addr_q <= fast_next_src1_beat_addr;
                   fast_dst_addr_q <= fast_next_dst_beat_addr;
-                  fast_group_q <= 2'd0;
                   fast_write_index_q <= 4'd0;
                   state_q <= ST_FAST_ADDR_CHECK;
                 end
@@ -1010,7 +1180,8 @@ module npu_vector_engine (
                 l1_rsp_rdata_i, element_src2_addr_q[2:0],
                 element_src2_high_nibble_q, src2_dtype
               ));
-              state_q <= vector_mul_opcode ? ST_MUL : ST_EXEC;
+              state_q <=
+                vector_mul_opcode ? ST_MUL_PREP : ST_EXEC;
             end
           end
 
@@ -1105,45 +1276,106 @@ module npu_vector_engine (
           end
         end
 
-        ST_MUL: begin
-          mul_product_q <= mul_product;
+        ST_MUL_PREP: begin
+          mul_accum_q <= 64'sd0;
           mul_addend_q <= src2_value_q;
           mul_is_fma_q <= opcode_q == NPU_VECTOR_FMA;
+          mul_scalar_mode_q <= src1_from_scalar0;
+          mul_scalar_step_q <= 2'd0;
           mul_dst_dtype_q <= dst_dtype;
           mul_overflow_mode_q <= overflow_mode;
           mul_dst_addr_q <= element_dst_addr_q[47:0];
-          state_q <= ST_MUL_POST;
+          state_q <= ST_MUL;
         end
 
+        ST_MUL:
+          if (pe_req_ready_i) begin
+            pe_inflight_tag_q <= pe_next_tag_q;
+            pe_inflight_dtype_a_q <= pe_req_dtype_a_o;
+            pe_inflight_dtype_b_q <= pe_req_dtype_b_o;
+            pe_inflight_group_enable_q <= pe_req_group_enable_o;
+            pe_inflight_element_count_q <= pe_element_count(
+              pe_req_dtype_a_o,
+              pe_req_dtype_b_o,
+              pe_req_group_enable_o
+            );
+            pe_next_tag_q <= pe_next_tag_q + 11'd1;
+            state_q <= ST_MUL_POST;
+          end
+
         ST_MUL_POST: begin
-          arithmetic_result =
-            $signed({{16{mul_product_q[47]}}, mul_product_q});
-          if (mul_is_fma_q)
-            arithmetic_result = arithmetic_result +
-              $signed({{32{mul_addend_q[31]}}, mul_addend_q});
-          overflow =
-            arithmetic_result < dtype_min(mul_dst_dtype_q) ||
-            arithmetic_result > dtype_max(mul_dst_dtype_q);
-          if (overflow && mul_overflow_mode_q == 8'd1)
-            fail_task(NPU_STATUS_NUMERIC_EXCEPTION, mul_dst_addr_q);
-          else begin
-            if (mul_overflow_mode_q == 8'd2)
-              result_q <= wrap_to_dtype(
-                arithmetic_result[31:0], mul_dst_dtype_q
-              );
-            else
-              result_q <= clip_to_dtype(
-                arithmetic_result, mul_dst_dtype_q
-              );
-            rmw_beat_q <= 64'd0;
-            if (!element_dst_addr_valid_q)
-              fail_task(
-                NPU_STATUS_ADDR_FAULT, mul_dst_addr_q
-              );
-            else
-              state_q <=
-                (mul_dst_dtype_q == NPU_DTYPE_INT4) ?
-                ST_RMW_REQ : ST_WRITE_REQ;
+          if (pe_rsp_valid_i) begin
+            if (pe_rsp_local_tag_i != pe_inflight_tag_q ||
+                !pe_rsp_elementwise_i ||
+                pe_rsp_dtype_a_i != pe_inflight_dtype_a_q ||
+                pe_rsp_dtype_b_i != pe_inflight_dtype_b_q ||
+                pe_rsp_group_enable_i !=
+                  pe_inflight_group_enable_q ||
+                !pe_rsp_pair_valid_i ||
+                pe_rsp_error_i ||
+                pe_rsp_element_count_i !=
+                  pe_inflight_element_count_q) begin
+              fail_task(NPU_STATUS_BAD_DESC, mul_dst_addr_q);
+            end else begin
+              pe_product =
+                $signed({
+                  {32{pe_rsp_elements_i[31]}},
+                  pe_rsp_elements_i[31:0]
+                });
+              pe_term = pe_product;
+              if (mul_scalar_mode_q) begin
+                case (mul_scalar_step_q)
+                  2'd1: pe_term = pe_product <<< 15;
+                  2'd2: pe_term = pe_product <<< 30;
+                  default: begin end
+                endcase
+              end
+
+              if (mul_scalar_mode_q &&
+                  mul_scalar_step_q != 2'd2) begin
+                mul_accum_q <= mul_accum_q + pe_term;
+                mul_scalar_step_q <= mul_scalar_step_q + 2'd1;
+                state_q <= ST_MUL;
+              end else begin
+                arithmetic_result =
+                  mul_scalar_mode_q
+                    ? mul_accum_q + pe_term
+                    : pe_product;
+                if (mul_is_fma_q)
+                  arithmetic_result = arithmetic_result +
+                    $signed({
+                      {32{mul_addend_q[31]}},
+                      mul_addend_q
+                    });
+                overflow =
+                  arithmetic_result < dtype_min(mul_dst_dtype_q) ||
+                  arithmetic_result > dtype_max(mul_dst_dtype_q);
+                if (overflow && mul_overflow_mode_q == 8'd1)
+                  fail_task(
+                    NPU_STATUS_NUMERIC_EXCEPTION,
+                    mul_dst_addr_q
+                  );
+                else begin
+                  if (mul_overflow_mode_q == 8'd2)
+                    result_q <= wrap_to_dtype(
+                      arithmetic_result[31:0], mul_dst_dtype_q
+                    );
+                  else
+                    result_q <= clip_to_dtype(
+                      arithmetic_result, mul_dst_dtype_q
+                    );
+                  rmw_beat_q <= 64'd0;
+                  if (!element_dst_addr_valid_q)
+                    fail_task(
+                      NPU_STATUS_ADDR_FAULT, mul_dst_addr_q
+                    );
+                  else
+                    state_q <=
+                      (mul_dst_dtype_q == NPU_DTYPE_INT4) ?
+                      ST_RMW_REQ : ST_WRITE_REQ;
+                end
+              end
+            end
           end
         end
 
