@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-int npu_matrix_context1_supported(
+int npu_matrix_outer_supported(
     uint8_t opcode,
     const npu_matrix_desc_t *desc);
 

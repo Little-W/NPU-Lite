@@ -292,6 +292,21 @@ static void tc_make_mixed_matrix_desc(
     desc[0x91u] = 3u;
 }
 
+static void tc_make_matrix_accum_desc(
+    uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
+{
+    uint32_t numeric =
+        (uint32_t)NPU_DTYPE_INT8 |
+        ((uint32_t)NPU_DTYPE_INT8 << 2) |
+        ((uint32_t)NPU_DTYPE_INT32 << 4) |
+        ((uint32_t)NPU_DTYPE_INT32 << 6);
+
+    tc_make_matrix_desc(desc);
+    tc_put_u64(desc, 0x18u, 0x300u);
+    tc_put_u32(desc, 0x38u, numeric);
+    tc_put_u32(desc, 0x5cu, 1u << 6);
+}
+
 static void tc_make_matrix_zero_desc(
     uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
 {
@@ -2721,18 +2736,15 @@ static int tc_start_matrix_task(
     return 0;
 }
 
-static int tc_matrix_context1_blocked_case(
-    const uint8_t blocked_desc[NPU_WIRE_MATRIX_DESC_BYTES],
-    uint8_t blocked_opcode)
+static int tc_matrix_scalar_context_case(
+    const uint8_t scalar_desc[NPU_WIRE_MATRIX_DESC_BYTES],
+    uint8_t scalar_opcode)
 {
     npu_ts_cycle_t model;
-    npu_ts_cycle_inputs_t inputs;
-    npu_ts_cycle_outputs_t outputs;
     uint8_t active_desc[NPU_WIRE_MATRIX_DESC_BYTES];
     uint64_t low;
     uint64_t high;
     uint64_t metadata;
-    uint32_t cycle;
 
     npu_ts_cycle_init(&model);
     tc_make_matrix_desc(active_desc);
@@ -2747,63 +2759,65 @@ static int tc_matrix_context1_blocked_case(
 
     tc_make_cmd(
         TC_DESC_ADDR + 0x100u, 0x362u,
-        NPU_ENGINE_MATRIX, blocked_opcode, 0u,
+        NPU_ENGINE_MATRIX, scalar_opcode, 0u,
         TC_NONE, TC_NONE, TC_NONE, &low, &high);
     TC_CALL(tc_submit(&model, low, high));
     TC_CALL(tc_fetch(
-        &model, blocked_desc,
+        &model, scalar_desc,
         NPU_WIRE_MATRIX_DESC_BYTES,
         TC_DESC_ADDR + 0x100u, 0x362u));
-    for (cycle = 0u; cycle < 4u; cycle++) {
-        tc_idle_inputs(&inputs);
-        tc_step(&model, &inputs, &outputs);
-        TEST_CHECK(
-            outputs.engine[NPU_TS_PORT_MATRIX]
-                .req_valid == 0u);
-    }
-    TEST_CHECK(
-        npu_ts_cycle_find_task(&model, 0x362u)->state ==
-        NPU_TS_TASK_READY);
-    TEST_CHECK(
-        model.matrix_active_task[1] ==
-        NPU_TS_INVALID_INDEX);
-
-    TC_CALL(tc_send_done(
-        &model, NPU_TS_PORT_MATRIX, 0x361u,
-        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
-        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 1u));
     TC_CALL(tc_wait_engine_request(
         &model, NPU_TS_PORT_MATRIX, &metadata));
     TC_CALL(tc_handshake_engine_request(
         &model, NPU_TS_PORT_MATRIX, metadata));
     TEST_CHECK(tc_matrix_context_has_id(
-        &model, 0u, 0x362u));
+        &model, 1u, 0x362u));
+    TEST_CHECK(tc_matrix_context_has_id(
+        &model, 0u, 0x361u));
+
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x362u,
+        NPU_ENGINE_MATRIX, scalar_opcode,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 2u));
     TEST_CHECK(
         model.matrix_active_task[1] ==
+        NPU_TS_INVALID_INDEX);
+    TEST_CHECK(tc_matrix_context_has_id(
+        &model, 0u, 0x361u));
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x361u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 1u));
+    TEST_CHECK(
+        model.matrix_active_task[0] ==
         NPU_TS_INVALID_INDEX);
     return 0;
 }
 
-static int tc_test_matrix_context1_eligibility(void)
+static int tc_test_matrix_physical_context_routing(void)
 {
     uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES];
 
     tc_make_matrix_desc(desc);
-    TC_CALL(tc_matrix_context1_blocked_case(
+    TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_BMM));
 
     tc_make_matrix_zero_desc(desc);
-    TC_CALL(tc_matrix_context1_blocked_case(
+    TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_GEMM_ZERO));
 
     tc_make_mixed_matrix_desc(desc);
-    TC_CALL(tc_matrix_context1_blocked_case(
+    TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_GEMM));
 
     tc_make_matrix_desc(desc);
     tc_put_u32(desc, 0x64u, 0u);
-    TC_CALL(tc_matrix_context1_blocked_case(
+    TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_GEMM));
+
+    tc_make_matrix_accum_desc(desc);
+    TC_CALL(tc_matrix_scalar_context_case(
+        desc, NPU_MATRIX_GEMM_ACCUM));
     return 0;
 }
 
@@ -2812,10 +2826,12 @@ static int tc_test_matrix_psum_reserves_context0(void)
     npu_ts_cycle_t model;
     uint8_t zero_desc[NPU_WIRE_MATRIX_DESC_BYTES];
     uint8_t gemm_desc[NPU_WIRE_MATRIX_DESC_BYTES];
+    uint8_t accum_desc[NPU_WIRE_MATRIX_DESC_BYTES];
 
     npu_ts_cycle_init(&model);
     tc_make_matrix_zero_desc(zero_desc);
     tc_make_matrix_desc(gemm_desc);
+    tc_make_matrix_accum_desc(accum_desc);
     TC_CALL(tc_start_matrix_task(
         &model, zero_desc, TC_DESC_ADDR,
         0x371u, NPU_MATRIX_GEMM_ZERO_LOCAL));
@@ -2851,6 +2867,26 @@ static int tc_test_matrix_psum_reserves_context0(void)
         model.matrix_active_task[0] ==
         NPU_TS_INVALID_INDEX);
     TEST_CHECK(model.matrix_psum_valid != 0u);
+
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x373u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 3u));
+    TEST_CHECK(model.matrix_psum_valid != 0u);
+
+    TC_CALL(tc_start_matrix_task(
+        &model, accum_desc, TC_DESC_ADDR + 0x300u,
+        0x374u, NPU_MATRIX_GEMM_ACCUM));
+    TEST_CHECK(tc_matrix_context_has_id(
+        &model, 0u, 0x374u));
+    TEST_CHECK(
+        model.matrix_active_task[1] ==
+        NPU_TS_INVALID_INDEX);
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x374u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM_ACCUM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 4u));
+    TEST_CHECK(model.matrix_psum_valid == 0u);
     return 0;
 }
 
@@ -2907,7 +2943,7 @@ int test_ts_cycle(void)
     TC_CALL(tc_test_timeout_ctl_abort_reset());
     TC_CALL(tc_test_mif_reset_abort());
     TC_CALL(tc_test_dual_matrix_completion_order());
-    TC_CALL(tc_test_matrix_context1_eligibility());
+    TC_CALL(tc_test_matrix_physical_context_routing());
     TC_CALL(tc_test_matrix_psum_reserves_context0());
     TC_CALL(tc_test_complete_idle_query());
     return 0;

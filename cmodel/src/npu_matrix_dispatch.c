@@ -58,7 +58,7 @@ static int npu_matrix_c_alignment_supported(
             (tensor->row_stride_bytes & 3u) == 0u);
 }
 
-int npu_matrix_context1_supported(
+int npu_matrix_outer_supported(
     uint8_t opcode,
     const npu_matrix_desc_t *desc)
 {
@@ -133,11 +133,14 @@ int npu_matrix_context1_supported(
                desc->bias_stride_bytes == 0u;
     }
 
+    /*
+     * Inline decode stores the multiplier and shift directly instead of
+     * retaining the synthetic one-entry requant table created by RTL.
+     */
     return desc->requant_enable != 0u &&
-           desc->requant_count == 1u &&
-           desc->requant_region_bytes >= 8u &&
-           (desc->requant_addr & 7u) == 0u &&
-           desc->requant_addr < NPU_MATRIX_LOCAL_ADDR_LIMIT &&
+           desc->requant_addr == 0u &&
+           desc->requant_count == 0u &&
+           desc->requant_region_bytes == 0u &&
            desc->inline_requant_enable != 0u &&
            desc->inline_requant_multiplier == 1u &&
            desc->inline_requant_shift >= 0 &&

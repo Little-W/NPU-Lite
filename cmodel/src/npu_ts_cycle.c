@@ -122,47 +122,49 @@ static void ts_matrix_refresh_active_alias(
     }
 }
 
-static int ts_matrix_local_psum_task(uint8_t opcode)
+static int ts_matrix_outer_required(
+    const npu_ts_cycle_t *model,
+    uint8_t opcode)
 {
-    return opcode == NPU_MATRIX_GEMM_ACCUM ||
-           opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
-           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
+    return opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+           (opcode == NPU_MATRIX_GEMM_ACCUM &&
+            model->matrix_psum_valid != 0u);
 }
 
 static uint8_t ts_matrix_dispatch_context(
     const npu_ts_cycle_t *model,
     const npu_ts_task_entry_t *task)
 {
-    uint32_t offset;
-    uint32_t context;
+    uint8_t opcode = task->cmd.opcode;
+    int outer_required =
+        ts_matrix_outer_required(model, opcode);
+    int outer_eligible =
+        outer_required ||
+        (opcode == NPU_MATRIX_GEMM &&
+         model->matrix_psum_valid == 0u &&
+         npu_matrix_outer_supported(
+             opcode, &task->request.desc.matrix));
+    int scalar_eligible = !outer_required;
+    int outer_ready =
+        model->matrix_active_task[0] ==
+        NPU_TS_INVALID_INDEX;
+    int scalar_ready =
+        model->matrix_active_task[1] ==
+        NPU_TS_INVALID_INDEX;
 
-    if (ts_matrix_local_psum_task(task->cmd.opcode)) {
-        return model->matrix_active_task[0] ==
-                       NPU_TS_INVALID_INDEX
-                   ? 0u
-                   : NPU_TS_INVALID_INDEX;
+    if (outer_required) {
+        return outer_ready ? 0u : NPU_TS_INVALID_INDEX;
     }
-    for (offset = 0u;
-         offset < NPU_TS_MATRIX_ACTIVE_COUNT;
-         offset++) {
-        context =
-            (model->matrix_next_context + offset) %
-            NPU_TS_MATRIX_ACTIVE_COUNT;
-        if (model->matrix_active_task[context] !=
-            NPU_TS_INVALID_INDEX) {
-            continue;
-        }
-        if (context == 0u &&
-            model->matrix_psum_valid != 0u) {
-            continue;
-        }
-        if (context == 1u &&
-            !npu_matrix_context1_supported(
-                task->cmd.opcode,
-                &task->request.desc.matrix)) {
-            continue;
-        }
-        return (uint8_t)context;
+    if (outer_eligible && scalar_eligible &&
+        outer_ready && scalar_ready) {
+        return model->matrix_next_context;
+    }
+    if (outer_eligible && outer_ready) {
+        return 0u;
+    }
+    if (scalar_eligible && scalar_ready) {
+        return 1u;
     }
     return NPU_TS_INVALID_INDEX;
 }

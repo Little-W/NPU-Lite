@@ -2132,46 +2132,45 @@ static void npu_step_running(npu_model_t *model)
     }
 }
 
-static int npu_matrix_local_psum_task(uint8_t opcode)
+static int npu_matrix_outer_required(
+    const npu_model_t *model,
+    uint8_t opcode)
 {
-    return opcode == NPU_MATRIX_GEMM_ACCUM ||
-           opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
-           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
+    return opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+           (opcode == NPU_MATRIX_GEMM_ACCUM &&
+            model->matrix_psum_valid != 0u);
 }
 
 static int npu_matrix_dispatch_context(
     const npu_model_t *model,
     const npu_task_slot_t *slot)
 {
-    uint32_t offset;
-    uint32_t context;
+    uint8_t opcode = slot->request.cmd.opcode;
+    int outer_required =
+        npu_matrix_outer_required(model, opcode);
+    int outer_eligible =
+        outer_required ||
+        (opcode == NPU_MATRIX_GEMM &&
+         model->matrix_psum_valid == 0u &&
+         npu_matrix_outer_supported(
+             opcode, &slot->request.desc.matrix));
+    int scalar_eligible = !outer_required;
+    int outer_ready = model->matrix_active_slot[0] < 0;
+    int scalar_ready = model->matrix_active_slot[1] < 0;
 
-    if (npu_matrix_local_psum_task(
-            slot->request.cmd.opcode)) {
-        return model->matrix_active_slot[0] < 0
-                   ? 0
-                   : -1;
+    if (outer_required) {
+        return outer_ready ? 0 : -1;
     }
-    for (offset = 0u;
-         offset < NPU_MATRIX_CONTEXT_COUNT;
-         offset++) {
-        context =
-            (model->matrix_next_context + offset) %
-            NPU_MATRIX_CONTEXT_COUNT;
-        if (model->matrix_active_slot[context] >= 0) {
-            continue;
-        }
-        if (context == 0u &&
-            model->matrix_psum_valid != 0u) {
-            continue;
-        }
-        if (context == 1u &&
-            !npu_matrix_context1_supported(
-                slot->request.cmd.opcode,
-                &slot->request.desc.matrix)) {
-            continue;
-        }
-        return (int)context;
+    if (outer_eligible && scalar_eligible &&
+        outer_ready && scalar_ready) {
+        return model->matrix_next_context;
+    }
+    if (outer_eligible && outer_ready) {
+        return 0;
+    }
+    if (scalar_eligible && scalar_ready) {
+        return 1;
     }
     return -1;
 }
