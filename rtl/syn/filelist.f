@@ -20,7 +20,7 @@ rtl_snapshot/dip/dip_gemm_core.sv
 
 rtl_snapshot/engines/npu_dma_engine.sv
 rtl_snapshot/engines/npu_matrix_scalar_engine.sv
-rtl_snapshot/engines/npu_matrix_dip_engine.sv
+rtl_snapshot/engines/npu_matrix_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_engine.sv
 rtl_snapshot/engines/npu_vector_packed_mul.sv
 rtl_snapshot/engines/npu_vector_engine.sv

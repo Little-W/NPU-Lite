@@ -248,7 +248,7 @@ engine-test:
 		engines/npu_dma_engine.sv \
 		$(DIP_SRCS) \
 		engines/npu_matrix_scalar_engine.sv \
-		engines/npu_matrix_dip_engine.sv \
+		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_engine.sv \
 		engines/npu_vector_engine.sv \
 		engines/npu_complex_engine.sv \

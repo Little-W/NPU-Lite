@@ -182,7 +182,7 @@ module tb_npu_matrix_engine;
     end
   endtask
 
-  task automatic run_fast_dip_case(
+  task automatic run_fixed_square_fallback_case(
     input logic [1:0] dtype,
     input logic [7:0] b_pack,
     input logic [7:0] test_opcode,
@@ -219,7 +219,7 @@ module tb_npu_matrix_engine;
 
       a_base_addr = 'h800;
       b_base_addr = 'ha00;
-      c_base_addr = 'hc00;
+      c_base_addr = 'h200;
       a_batch_bytes = 'h100;
       b_batch_bytes = 'h100;
       c_batch_bytes = logical_n * logical_n * 4;
@@ -288,12 +288,12 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.dip_task_count_q;
+      before_count = dut.outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.dip_task_count_q != before_count + 1)
-        $fatal(1, "DiP task counter did not advance");
+      if (dut.outer_task_count_q != before_count)
+        $fatal(1, "fixed square case unexpectedly used outer path");
       if (done_progress != 64'(batches * logical_n * logical_n))
-        $fatal(1, "DiP progress %0d expected %0d",
+        $fatal(1, "fixed square progress %0d expected %0d",
                done_progress, batches * logical_n * logical_n);
 
       for (int batch = 0; batch < batches; batch++) begin
@@ -310,7 +310,7 @@ module tb_npu_matrix_engine;
             if (read_s32(address) != expected)
               $fatal(
                 1,
-                "DiP dtype=%0d batch=%0d row=%0d col=%0d got=%0d expected=%0d",
+                "fixed square dtype=%0d batch=%0d row=%0d col=%0d got=%0d expected=%0d",
                 dtype, batch, row, col,
                 read_s32(address), expected
               );
@@ -319,9 +319,97 @@ module tb_npu_matrix_engine;
       end
 
       $display(
-        "DiP fast path PASS: dtype=%0d size=%0d batches=%0d",
+        "fixed square fallback PASS: dtype=%0d size=%0d batches=%0d",
         dtype, logical_n, batches
       );
+    end
+  endtask
+
+  task automatic run_outer_wrapper_case;
+    integer address;
+    integer expected;
+    integer before_count;
+    begin
+      for (int byte_index = 'h700;
+           byte_index < 'hc00;
+           byte_index++)
+        l1.mem[byte_index] = 8'd0;
+
+      for (int row = 0; row < 2; row++) begin
+        for (int k = 0; k < 17; k++)
+          l1.mem['h700 + row * 17 + k] =
+            8'(fast_a_value(0, row, k));
+      end
+      for (int k = 0; k < 17; k++) begin
+        for (int col = 0; col < 10; col++) begin
+          address =
+            'h800 +
+            tiled_b_byte_offset(NPU_DTYPE_INT8, k, col, 10);
+          l1.mem[address] = 8'(fast_b_value(0, k, col));
+        end
+      end
+
+      desc = '0;
+      opcode = NPU_MATRIX_GEMM;
+      put8('h00, 8'h01);
+      put8('h01, 8'h02);
+      put16('h02, 16'd256);
+      put64('h08, 64'h700);
+      put64('h10, 64'h800);
+      put64('h20, 64'hb00);
+      put32('h38, 32'h0000_1065);
+      put32('h40, 32'd2);
+      put32('h44, 32'd10);
+      put32('h48, 32'd17);
+      put32('h4c, 32'd1);
+      put32('h50, 32'd2);
+      put32('h54, 32'd2);
+      put32('h58, 32'd1);
+      put32('h5c, 32'h0000_00a0);
+      put32('h60, 32'd17);
+      put32('h64, 32'd10);
+      put32('h68, 32'd16);
+      put32('h6c, 32'd4);
+      put64('h70, 64'd34);
+      put64('h78, 64'd512);
+      put64('h80, 64'd32);
+      put8('h90, 8'd0);
+      put8('h91, 8'd2);
+      put8('h92, 8'd0);
+      put8('h93, 8'd0);
+      put8('h94, 8'd0);
+      put8('h95, 8'd0);
+      put32('h9c, 32'd1);
+      put8('ha4, 8'd1);
+      put8('ha6, 8'd8);
+      put32('ha8, 32'd8);
+      put8('hb0, 8'd1);
+      put8('hb1, 8'd0);
+
+      before_count = dut.outer_task_count_q;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (dut.outer_task_count_q != before_count + 1)
+        $fatal(1, "eligible INT8 GEMM did not use outer path");
+      if (done_progress != 20)
+        $fatal(1, "outer progress %0d expected 20", done_progress);
+      for (int row = 0; row < 2; row++) begin
+        for (int col = 0; col < 10; col++) begin
+          expected = 0;
+          for (int k = 0; k < 17; k++)
+            expected +=
+              fast_a_value(0, row, k) *
+              fast_b_value(0, k, col);
+          if ($signed(l1.mem['hb00 + row * 16 + col]) != expected)
+            $fatal(
+              1,
+              "outer row=%0d col=%0d got=%0d expected=%0d",
+              row, col,
+              $signed(l1.mem['hb00 + row * 16 + col]),
+              expected
+            );
+        end
+      end
+      $display("outer wrapper selection PASS");
     end
   endtask
 
@@ -388,8 +476,8 @@ module tb_npu_matrix_engine;
       put8('h95, 8'd0);
 
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.dip_task_count_q != 0)
-        $fatal(1, "scalar tiled-B case unexpectedly used DiP");
+      if (dut.outer_task_count_q != 0)
+        $fatal(1, "scalar tiled-B case unexpectedly used outer path");
       if (done_progress != 18)
         $fatal(1, "scalar tiled-B progress %0d expected 18",
                done_progress);
@@ -489,10 +577,10 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.dip_task_count_q;
+      before_count = dut.outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.dip_task_count_q != before_count)
-        $fatal(1, "tiled rollover case unexpectedly used DiP");
+      if (dut.outer_task_count_q != before_count)
+        $fatal(1, "tiled rollover case unexpectedly used outer path");
       if (done_progress != 9)
         $fatal(1, "tiled rollover progress %0d expected 9",
                done_progress);
@@ -558,10 +646,10 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.dip_task_count_q;
+      before_count = dut.outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.dip_task_count_q != before_count)
-        $fatal(1, "transpose case unexpectedly used DiP");
+      if (dut.outer_task_count_q != before_count)
+        $fatal(1, "transpose case unexpectedly used outer path");
       if (done_progress != 6)
         $fatal(1, "transpose progress %0d expected 6",
                done_progress);
@@ -820,7 +908,7 @@ module tb_npu_matrix_engine;
       @(negedge clk);
       task_valid = 1'b0;
       timeout = 0;
-      while (!done_valid && timeout < 20000) begin
+      while (!done_valid && timeout < 250000) begin
         @(posedge clk);
         timeout = timeout + 1;
       end
@@ -1048,13 +1136,14 @@ module tb_npu_matrix_engine;
              $signed({l1.mem['h661], l1.mem['h660]}),
              $signed({l1.mem['h663], l1.mem['h662]}));
 
-    run_fast_dip_case(
+    run_outer_wrapper_case();
+    run_fixed_square_fallback_case(
       NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_BMM, 2
     );
-    run_fast_dip_case(
+    run_fixed_square_fallback_case(
       NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1
     );
-    run_fast_dip_case(
+    run_fixed_square_fallback_case(
       NPU_DTYPE_INT4, 8'd3, NPU_MATRIX_GEMM, 1
     );
 

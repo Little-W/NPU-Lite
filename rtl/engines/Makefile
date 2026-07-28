@@ -16,12 +16,11 @@ DIP_SRCS := \
 	../dip/dip_data_preprocess.sv \
 	../dip/dip_gemm_core.sv
 MATRIX_SRCS := \
-	$(DIP_SRCS) \
 	npu_matrix_scalar_engine.sv \
-	npu_matrix_dip_engine.sv \
+	npu_matrix_outer_engine.sv \
 	npu_matrix_engine.sv
 
-.PHONY: all test lint dma matrix vector vector-fast complex clean
+.PHONY: all test lint dma matrix matrix-outer vector vector-fast complex clean
 
 all: test
 
@@ -40,6 +39,14 @@ matrix:
 		--Mdir $(OBJ_ROOT)/matrix \
 		$(PKG) $(MATRIX_SRCS) $(MEM) tb/tb_npu_matrix_engine.sv
 	$(OBJ_ROOT)/matrix/Vtb_npu_matrix_engine
+
+matrix-outer:
+	mkdir -p $(OBJ_ROOT)/matrix-outer
+	iverilog -g2012 -s tb_npu_matrix_outer_engine \
+		-o $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_engine.vvp \
+		$(PKG) npu_matrix_outer_engine.sv $(MEM) \
+		tb/tb_npu_matrix_outer_engine.sv
+	vvp $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_engine.vvp
 
 vector:
 	mkdir -p $(OBJ_ROOT)

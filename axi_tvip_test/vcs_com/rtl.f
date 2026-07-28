@@ -29,7 +29,7 @@
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_complex_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_dma_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_scalar_engine.sv
-/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_dip_engine.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_outer_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_vector_packed_mul.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_vector_engine.sv
