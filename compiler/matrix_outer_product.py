@@ -37,6 +37,30 @@ class AxisBlock:
 
 
 @dataclass(frozen=True)
+class PEParallelShape:
+    """One 64-multiplier arrangement used inside a Matrix task.
+
+    ``m_lanes`` selects independent rows, ``n_lanes`` selects output
+    columns, and ``k_lanes`` selects reduction terms accumulated in the same
+    compute step.  The normal arrangements keep
+    ``m_lanes * n_lanes * k_lanes == 64``.
+    """
+
+    row_start: int
+    m_lanes: int
+    n_lanes: int
+    k_lanes: int
+
+    @property
+    def multiplier_slots(self) -> int:
+        return self.m_lanes * self.n_lanes * self.k_lanes
+
+    @property
+    def name(self) -> str:
+        return f"m{self.m_lanes}_n{self.n_lanes}_k{self.k_lanes}"
+
+
+@dataclass(frozen=True)
 class ProductStep:
     """One A block times one B block, added to one output block."""
 
@@ -128,6 +152,43 @@ def _chunks(
 ) -> Iterable[tuple[AxisBlock, ...]]:
     for start in range(0, len(values), count):
         yield values[start : start + count]
+
+
+def plan_pe_parallel_shapes(rows: int) -> tuple[PEParallelShape, ...]:
+    """Split an M extent into arrangements that keep 64 multipliers useful.
+
+    Matrix-matrix tiles use eight rows and one K term.  A one-row
+    vector-matrix tile instead computes eight K terms for each of eight
+    output columns.  Two-row and four-row tails use the intermediate
+    arrangements.  The Matrix engine can infer this sequence from M, so no
+    instruction field is needed.
+    """
+
+    rows = _positive(rows, "rows")
+    result: list[PEParallelShape] = []
+    row_start = 0
+    remaining = rows
+    while remaining:
+        if remaining >= 8:
+            m_lanes = 8
+        elif remaining >= 4:
+            m_lanes = 4
+        elif remaining >= 2:
+            m_lanes = 2
+        else:
+            m_lanes = 1
+        k_lanes = 8 // m_lanes
+        result.append(
+            PEParallelShape(
+                row_start=row_start,
+                m_lanes=m_lanes,
+                n_lanes=8,
+                k_lanes=k_lanes,
+            )
+        )
+        row_start += m_lanes
+        remaining -= m_lanes
+    return tuple(result)
 
 
 def build_matrix_schedule(

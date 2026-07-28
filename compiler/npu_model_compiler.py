@@ -118,6 +118,7 @@ class VirtualTask:
     writes: tuple[str, ...]
     descriptor: dict[str, Any]
     flags: dict[str, Any] = field(default_factory=dict)
+    planning: dict[str, Any] = field(default_factory=dict)
     extra_after: tuple[str, ...] = ()
     high_level_node: str = ""
 
@@ -1464,6 +1465,41 @@ def contiguous_tensor_strides(
     return strides
 
 
+def _matrix_parallel_planning(
+    rows: int,
+    source_dtype: str,
+    weight_dtype: str,
+    *,
+    batch_count: int = 1,
+) -> dict[str, Any]:
+    if (
+        source_dtype != "int8"
+        or weight_dtype != "int8"
+        or batch_count != 1
+    ):
+        return {
+            "element_method": "packed_scalar",
+            "source_dtype": source_dtype,
+            "weight_dtype": weight_dtype,
+        }
+    shapes = matrix_outer_product.plan_pe_parallel_shapes(rows)
+    return {
+        "element_method": "adaptive_outer_product",
+        "physical_multiplier_count": 64,
+        "pe_parallel_shapes": [
+            {
+                "row_start": shape.row_start,
+                "m_lanes": shape.m_lanes,
+                "n_lanes": shape.n_lanes,
+                "k_lanes": shape.k_lanes,
+                "multiplier_slots": shape.multiplier_slots,
+                "name": shape.name,
+            }
+            for shape in shapes
+        ],
+    }
+
+
 def make_matrix_task(
     name: str,
     source: TensorInfo,
@@ -1480,6 +1516,7 @@ def make_matrix_task(
     c_batch_stride: int = 0,
     bias: TensorInfo | None = None,
     high_level_node: str,
+    planning: Mapping[str, Any] | None = None,
 ) -> VirtualTask:
     common: dict[str, Any] = {
         "src0": source.name,
@@ -1565,6 +1602,16 @@ def make_matrix_task(
         reads=tuple(reads),
         writes=(destination.name,),
         descriptor={"common": common, "matrix": matrix},
+        planning=(
+            _matrix_parallel_planning(
+                m,
+                source.dtype,
+                weight.dtype,
+                batch_count=batch_count,
+            )
+            if planning is None
+            else dict(planning)
+        ),
         high_level_node=high_level_node,
     )
 
@@ -1741,6 +1788,83 @@ def _matrix_stage_bytes(
     return cursor - start
 
 
+def _matrix_group_transfer_bytes(
+    plan: matrix_outer_product.MatrixSchedulePlan,
+    source_dtype: str,
+    weight_dtype: str,
+    target: TargetConfig,
+    *,
+    row_slots: int,
+    column_slots: int,
+) -> tuple[int, int]:
+    """Estimate A and B staging traffic for an output-block grouping."""
+
+    row_group_count = (
+        len(plan.row_blocks) + row_slots - 1
+    ) // row_slots
+    column_group_count = (
+        len(plan.column_blocks) + column_slots - 1
+    ) // column_slots
+    a_bytes_once = sum(
+        logical_tensor_bytes(
+            (row.size, reduction.size),
+            source_dtype,
+        )
+        for row in plan.row_blocks
+        for reduction in plan.reduction_blocks
+    )
+    b_bytes_once = sum(
+        tiled_matrix_bytes(
+            reduction.size,
+            column.size,
+            weight_dtype,
+            target,
+        )
+        for column in plan.column_blocks
+        for reduction in plan.reduction_blocks
+    )
+    return (
+        a_bytes_once * column_group_count,
+        b_bytes_once * row_group_count,
+    )
+
+
+def _matrix_group_policy(
+    plan: matrix_outer_product.MatrixSchedulePlan,
+    source_dtype: str,
+    weight_dtype: str,
+    target: TargetConfig,
+    *,
+    row_slots: int,
+    column_slots: int,
+) -> str:
+    baseline_a, baseline_b = _matrix_group_transfer_bytes(
+        plan,
+        source_dtype,
+        weight_dtype,
+        target,
+        row_slots=1,
+        column_slots=1,
+    )
+    selected_a, selected_b = _matrix_group_transfer_bytes(
+        plan,
+        source_dtype,
+        weight_dtype,
+        target,
+        row_slots=row_slots,
+        column_slots=column_slots,
+    )
+    saved_a = baseline_a - selected_a
+    saved_b = baseline_b - selected_b
+    if saved_a == 0 and saved_b == 0:
+        return "independent_output_blocks"
+    if saved_b > saved_a:
+        return "weight_stationary_blocks"
+    if saved_a > saved_b:
+        return "input_stationary_blocks"
+    return "balanced_block_reuse"
+
+
 def _choose_matrix_group_shape(
     operator: OperatorInfo,
     preliminary: matrix_outer_product.MatrixSchedulePlan,
@@ -1774,21 +1898,14 @@ def _choose_matrix_group_shape(
         column_slots = min(column_slots, column_count)
         candidates = [(row_slots, column_slots)]
     else:
-        candidates = sorted(
-            {
-                (rows, columns)
-                for rows in range(1, min(2, row_count) + 1)
-                for columns in range(1, min(2, column_count) + 1)
-            },
-            key=lambda item: (
-                item[0] * item[1],
-                min(item),
-                item[0] + item[1],
-            ),
-            reverse=True,
-        )
+        candidates = [
+            (rows, columns)
+            for rows in range(1, min(32, row_count) + 1)
+            for columns in range(1, min(32, column_count) + 1)
+        ]
 
     available = allocator.limit - allocator.cursor
+    feasible: list[tuple[tuple[int, int, int, int], int, int]] = []
     for row_slots, column_slots in candidates:
         required = _matrix_stage_bytes(
             preliminary,
@@ -1802,15 +1919,40 @@ def _choose_matrix_group_shape(
             start=allocator.cursor,
         )
         if required <= available:
-            return row_slots, column_slots
+            if explicit:
+                return row_slots, column_slots
+            a_transfer, b_transfer = _matrix_group_transfer_bytes(
+                preliminary,
+                source_dtype,
+                weight_dtype,
+                target,
+                row_slots=row_slots,
+                column_slots=column_slots,
+            )
+            group_count = (
+                (row_count + row_slots - 1) // row_slots
+            ) * (
+                (column_count + column_slots - 1) // column_slots
+            )
+            score = (
+                a_transfer + b_transfer,
+                group_count,
+                -row_slots * column_slots,
+                required,
+            )
+            feasible.append((score, row_slots, column_slots))
+    if feasible:
+        _score, row_slots, column_slots = min(feasible)
+        return row_slots, column_slots
+    smallest = candidates[0] if explicit else (1, 1)
     required = _matrix_stage_bytes(
         preliminary,
         source_dtype,
         weight_dtype,
         destination_dtype,
         target,
-        row_slots=candidates[-1][0],
-        column_slots=candidates[-1][1],
+        row_slots=smallest[0],
+        column_slots=smallest[1],
         accumulated=accumulated,
         start=allocator.cursor,
     )
@@ -2076,6 +2218,7 @@ def _make_matrix_accum_task(
     k: int,
     high_level_node: str,
     hold: bool = False,
+    planning: Mapping[str, Any] | None = None,
 ) -> VirtualTask:
     if destination.dtype != "int32":
         raise fail("lowering", f"{name} accumulator must use int32")
@@ -2107,6 +2250,11 @@ def _make_matrix_accum_task(
                 ),
             },
         },
+        planning=(
+            _matrix_parallel_planning(m, source.dtype, weight.dtype)
+            if planning is None
+            else dict(planning)
+        ),
         high_level_node=high_level_node,
     )
 
@@ -2196,6 +2344,38 @@ def _store_matrix_output_tasks(
         pack=False,
         high_level_node=operator.name,
     )
+
+
+def _matrix_product_planning(
+    plan: matrix_outer_product.MatrixSchedulePlan,
+    product_step: matrix_outer_product.ProductStep,
+    source_dtype: str,
+    weight_dtype: str,
+    target: TargetConfig,
+) -> dict[str, Any]:
+    result = _matrix_parallel_planning(
+        product_step.row.size,
+        source_dtype,
+        weight_dtype,
+    )
+    result.update(
+        {
+            "block_method": "block_outer_product",
+            "group_policy": _matrix_group_policy(
+                plan,
+                source_dtype,
+                weight_dtype,
+                target,
+                row_slots=plan.row_group_blocks,
+                column_slots=plan.column_group_blocks,
+            ),
+            "group_rows": plan.row_group_blocks,
+            "group_columns": plan.column_group_blocks,
+            "a_block_use_count": product_step.a_use_count,
+            "b_block_use_count": product_step.b_use_count,
+        }
+    )
+    return result
 
 
 def lower_blocked_matmul(
@@ -2436,6 +2616,13 @@ def lower_blocked_matmul(
             for product_step in reduction_step.products:
                 row_slot = product_step.row_slot
                 column_slot = product_step.column_slot
+                product_planning = _matrix_product_planning(
+                    plan,
+                    product_step,
+                    source.dtype,
+                    weight.dtype,
+                    target,
+                )
                 product_name = (
                     f"{operator.name}_product_g{group.index}"
                     f"_r{product_step.row.index}"
@@ -2457,6 +2644,7 @@ def lower_blocked_matmul(
                                 use_psum_bypass
                                 and not product_step.last_reduction
                             ),
+                            planning=product_planning,
                         )
                     )
                 else:
@@ -2471,6 +2659,7 @@ def lower_blocked_matmul(
                             n=product_step.column.size,
                             k=reduction.size,
                             high_level_node=operator.name,
+                            planning=product_planning,
                         )
                     )
 
@@ -5313,6 +5502,11 @@ def runtime_metadata(
                 "high_level_node": task.high_level_node,
                 "engine": task.engine,
                 "opcode": task.opcode,
+                **(
+                    {"planning": task.planning}
+                    if task.planning
+                    else {}
+                ),
             }
             for task in tasks
         ],

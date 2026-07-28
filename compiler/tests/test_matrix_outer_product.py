@@ -13,6 +13,42 @@ import matrix_outer_product as schedule
 
 
 class MatrixOuterProductScheduleTests(unittest.TestCase):
+    def test_pe_parallel_shapes_keep_all_multiplier_slots_assigned(self) -> None:
+        expected = {
+            8: [(0, 8, 8, 1)],
+            4: [(0, 4, 8, 2)],
+            2: [(0, 2, 8, 4)],
+            1: [(0, 1, 8, 8)],
+            15: [
+                (0, 8, 8, 1),
+                (8, 4, 8, 2),
+                (12, 2, 8, 4),
+                (14, 1, 8, 8),
+            ],
+        }
+        for rows, shape_values in expected.items():
+            with self.subTest(rows=rows):
+                shapes = schedule.plan_pe_parallel_shapes(rows)
+                self.assertEqual(
+                    [
+                        (
+                            item.row_start,
+                            item.m_lanes,
+                            item.n_lanes,
+                            item.k_lanes,
+                        )
+                        for item in shapes
+                    ],
+                    shape_values,
+                )
+                self.assertTrue(
+                    all(item.multiplier_slots == 64 for item in shapes)
+                )
+                self.assertEqual(
+                    sum(item.m_lanes for item in shapes),
+                    rows,
+                )
+
     def test_grouped_order_reuses_a_and_b_blocks(self) -> None:
         plan = schedule.build_matrix_schedule(
             96,

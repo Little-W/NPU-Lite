@@ -302,6 +302,66 @@ class TaskDependencyReductionTests(unittest.TestCase):
 
 
 class EndToEndCompilerTests(unittest.TestCase):
+    def test_matrix_group_choice_follows_operand_reuse(self) -> None:
+        target = compiler.TargetConfig()
+        operator = compiler.OperatorInfo(
+            name="projection",
+            op_type="MatMul",
+            inputs=(),
+            outputs=(),
+            attributes={},
+            source_index=0,
+        )
+
+        def choose(m: int, n: int) -> tuple[tuple[int, int], str]:
+            plan = compiler.matrix_outer_product.build_matrix_schedule(
+                m,
+                n,
+                64,
+                block_m=64,
+                block_n=64,
+                block_k=64,
+                mt=8,
+                nt=8,
+                kt=16,
+            )
+            allocator = compiler.AddressAllocator(
+                0,
+                256 * 1024,
+                "matrix grouping test",
+            )
+            shape = compiler._choose_matrix_group_shape(
+                operator,
+                plan,
+                "int8",
+                "int8",
+                "int8",
+                target,
+                allocator,
+            )
+            policy = compiler._matrix_group_policy(
+                plan,
+                "int8",
+                "int8",
+                target,
+                row_slots=shape[0],
+                column_slots=shape[1],
+            )
+            return shape, policy
+
+        self.assertEqual(
+            choose(512, 64),
+            ((8, 1), "weight_stationary_blocks"),
+        )
+        self.assertEqual(
+            choose(64, 512),
+            ((1, 8), "input_stationary_blocks"),
+        )
+        self.assertEqual(
+            choose(256, 256),
+            ((4, 4), "balanced_block_reuse"),
+        )
+
     def test_int16_cli_frontend_and_artifact_encoding(self) -> None:
         arguments = model_artifacts.parse_args(
             [
@@ -464,6 +524,40 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(
             [((item.payload >> 8) & 0x3F) + 1 for item in chunks],
             [16, 16],
+        )
+        runtime_products = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["name"].startswith("projection_product_")
+        ]
+        self.assertEqual(
+            [
+                operation["planning"]["pe_parallel_shapes"]
+                for operation in runtime_products
+            ],
+            [
+                [
+                    {
+                        "row_start": row_start,
+                        "m_lanes": 8,
+                        "n_lanes": 8,
+                        "k_lanes": 1,
+                        "multiplier_slots": 64,
+                        "name": "m8_n8_k1",
+                    }
+                    for row_start in range(0, 64, 8)
+                ],
+                [
+                    {
+                        "row_start": 0,
+                        "m_lanes": 1,
+                        "n_lanes": 8,
+                        "k_lanes": 8,
+                        "multiplier_slots": 64,
+                        "name": "m1_n8_k8",
+                    }
+                ],
+            ],
         )
         x_base = result.tensors["x"].l1_addr
         y_base = result.tensors["y"].l1_addr
@@ -844,6 +938,35 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertEqual(len(a_loads), 4)
         self.assertEqual(len(b_loads), 4)
+        product_runtime = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["name"].startswith("projection_product_")
+        ]
+        self.assertEqual(len(product_runtime), 8)
+        self.assertTrue(
+            all(
+                operation["planning"]["block_method"]
+                == "block_outer_product"
+                and operation["planning"]["group_policy"]
+                == "balanced_block_reuse"
+                and operation["planning"]["group_rows"] == 2
+                and operation["planning"]["group_columns"] == 2
+                and operation["planning"]["physical_multiplier_count"] == 64
+                and operation["planning"]["pe_parallel_shapes"]
+                == [
+                    {
+                        "row_start": 0,
+                        "m_lanes": 8,
+                        "n_lanes": 8,
+                        "k_lanes": 1,
+                        "multiplier_slots": 64,
+                        "name": "m8_n8_k1",
+                    }
+                ]
+                for operation in product_runtime
+            )
+        )
 
     def test_complex_rows_and_elementwise_features_are_split(self) -> None:
         softmax_document = {
