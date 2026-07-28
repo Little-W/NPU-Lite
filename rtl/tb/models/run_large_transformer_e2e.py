@@ -7,23 +7,59 @@ import argparse
 import json
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
 
-EXPECTED_COMMANDS = 1003
-EXPECTED_BATCHES = 126
-EXPECTED_WEIGHT_BYTES = 230_976
-EXPECTED_INPUT_BYTES = 256
-EXPECTED_PROBE_BYTES = 256
-EXPECTED_LOGITS_BYTES = 64
 EXPECTED_L1_BYTES = 1 << 20
 EXPECTED_SYSTEM_MEMORY_BYTES = 2 << 20
+
+
+@dataclass(frozen=True)
+class FixtureProfile:
+    name: str
+    command_count: int
+    batch_count: int
+    weight_bytes: int
+    input_bytes: int
+    probe_bytes: int
+    logits_bytes: int
+    command_id_reuse: bool
+
+
+PROFILES = {
+    "large": FixtureProfile(
+        name="large",
+        command_count=1003,
+        batch_count=126,
+        weight_bytes=230_976,
+        input_bytes=256,
+        probe_bytes=256,
+        logits_bytes=64,
+        command_id_reuse=False,
+    ),
+    "million": FixtureProfile(
+        name="million",
+        command_count=3191,
+        batch_count=400,
+        weight_bytes=1_001_024,
+        input_bytes=64,
+        probe_bytes=64,
+        logits_bytes=16,
+        command_id_reuse=True,
+    ),
+}
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture-dir", required=True, type=Path)
+    parser.add_argument(
+        "--profile",
+        choices=tuple(PROFILES),
+        default="large",
+    )
     parser.add_argument("--run", type=Path)
     parser.add_argument("--perf-report", type=Path)
     return parser.parse_args(argv)
@@ -79,20 +115,21 @@ def fixture_path(
 
 def validate_fixture(
     fixture_dir: Path,
+    profile: FixtureProfile,
 ) -> tuple[dict[str, Any], dict[str, Path]]:
     manifest_path = fixture_dir / "manifest.json"
     manifest = load_manifest(manifest_path)
     required_values = {
         "format_version": 1,
         "command_bits": 128,
-        "command_count": EXPECTED_COMMANDS,
-        "batch_count": EXPECTED_BATCHES,
-        "weight_bytes": EXPECTED_WEIGHT_BYTES,
+        "command_count": profile.command_count,
+        "batch_count": profile.batch_count,
+        "weight_bytes": profile.weight_bytes,
         "l1_bytes": EXPECTED_L1_BYTES,
         "system_memory_bytes": EXPECTED_SYSTEM_MEMORY_BYTES,
-        "input_bytes": EXPECTED_INPUT_BYTES,
-        "probe_bytes": EXPECTED_PROBE_BYTES,
-        "logits_bytes": EXPECTED_LOGITS_BYTES,
+        "input_bytes": profile.input_bytes,
+        "probe_bytes": profile.probe_bytes,
+        "logits_bytes": profile.logits_bytes,
     }
     for key, expected in required_values.items():
         actual = int(manifest.get(key, -1))
@@ -121,26 +158,51 @@ def validate_fixture(
     inputs = read_hex_lines(paths["input"], 2)
     probe = read_hex_lines(paths["probe"], 2)
     logits = read_hex_lines(paths["logits"], 2)
-    if len(commands) != EXPECTED_COMMANDS:
+    if len(commands) != profile.command_count:
         raise RuntimeError("command file count is incorrect")
-    if len(batches) != EXPECTED_BATCHES:
+    if len(batches) != profile.batch_count:
         raise RuntimeError("batch file count is incorrect")
-    if len(weights) != EXPECTED_WEIGHT_BYTES:
+    if len(weights) != profile.weight_bytes:
         raise RuntimeError("weight file count is incorrect")
-    if len(inputs) != EXPECTED_INPUT_BYTES:
+    if len(inputs) != profile.input_bytes:
         raise RuntimeError("input file count is incorrect")
-    if len(probe) != EXPECTED_PROBE_BYTES:
+    if len(probe) != profile.probe_bytes:
         raise RuntimeError("encoder output file count is incorrect")
-    if len(logits) != EXPECTED_LOGITS_BYTES:
+    if len(logits) != profile.logits_bytes:
         raise RuntimeError("logits file count is incorrect")
     if any(size < 1 or size > 8 for size in batches):
         raise RuntimeError("each command batch must contain 1..8 commands")
-    if sum(batches) != EXPECTED_COMMANDS:
+    if sum(batches) != profile.command_count:
         raise RuntimeError("batch sizes do not cover every command")
 
     command_ids = [(command >> 112) & 0x3FF for command in commands]
-    if sorted(command_ids) != list(range(EXPECTED_COMMANDS)):
-        raise RuntimeError("command identifiers do not cover 0..1002")
+    expected_ids = [index & 0x3FF for index in range(profile.command_count)]
+    if command_ids != expected_ids:
+        raise RuntimeError(
+            "command identifiers do not follow the compiler allocation order"
+        )
+    command_offset = 0
+    for batch_index, batch_size in enumerate(batches):
+        batch_ids = command_ids[command_offset : command_offset + batch_size]
+        if len(set(batch_ids)) != batch_size:
+            raise RuntimeError(
+                f"batch {batch_index} repeats a live command identifier"
+            )
+        command_offset += batch_size
+    distinct_ids = set(command_ids)
+    if profile.command_id_reuse:
+        if distinct_ids != set(range(1024)):
+            raise RuntimeError(
+                "million fixture does not exercise all 10-bit command identifiers"
+            )
+        if len(command_ids) == len(distinct_ids):
+            raise RuntimeError(
+                "million fixture does not exercise command identifier reuse"
+            )
+    elif len(command_ids) != len(distinct_ids):
+        raise RuntimeError(
+            "large fixture unexpectedly repeats a command identifier"
+        )
     if any(((command >> 122) & 0x3F) == 0 for command in commands):
         raise RuntimeError("command file contains opcode zero")
     command_bytes = [
@@ -540,9 +602,10 @@ def run_simulator(
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     fixture_dir = args.fixture_dir.resolve()
-    manifest, paths = validate_fixture(fixture_dir)
+    profile = PROFILES[args.profile]
+    manifest, paths = validate_fixture(fixture_dir, profile)
     print(
-        "large_rtl_fixture "
+        f"{profile.name}_rtl_fixture "
         f"commands={manifest['command_count']} "
         f"batches={manifest['batch_count']} "
         f"weights={manifest['weight_bytes']} "

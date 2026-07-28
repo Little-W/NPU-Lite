@@ -63,4 +63,19 @@ make report
 make rtl-fixture
 ```
 
-该命令只准备输入文件，不会启动 Verilator。当前通用 RTL 大模型测试台为 230672 参数配置预留了固定数组；运行本配置前，还需要增加测试台的指令、批次和权重数组容量，并改为读取清单中的实际数值。
+该命令只准备输入文件，不会启动 Verilator。RTL 测试台已为本配置预留 4096 条指令、512 个批次、1001024 字节权重和 64 字节 Encoder 输出空间，并在启动时检查清单中的实际数值。
+
+只检查 RTL 测试台和全部 RTL 源文件能否通过 Verilator 前端处理，不编译生成的 C++，也不运行仿真：
+
+```bash
+cd /home/etc/FPGA/Transformer_NPU/rtl
+make million-transformer-verilate
+```
+
+运行百万参数 RTL 端到端仿真：
+
+```bash
+make million-transformer-e2e
+```
+
+完整 RTL 仿真需要读取约 1 MB 权重并执行 3191 条指令，运行时间和内存占用明显高于常规模型测试。

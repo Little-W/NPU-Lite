@@ -146,7 +146,13 @@ module tb_npu_single_core;
 
     logic [127:0] command_words [0:7];
 `ifdef NPU_TRANSFORMER_E2E
-`ifdef NPU_LARGE_TRANSFORMER_E2E
+`ifdef NPU_MILLION_TRANSFORMER_E2E
+    localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
+    localparam int unsigned TB_TRANSFORMER_BATCHES = 512;
+    localparam int unsigned TB_TRANSFORMER_WEIGHTS = 1001024;
+    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 64;
+    localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 64;
+`elsif NPU_LARGE_TRANSFORMER_E2E
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 1024;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 128;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 230976;
@@ -1167,10 +1173,17 @@ module tb_npu_single_core;
               "CONTEXT_L1 plusarg is missing");
 `endif
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+`ifdef NPU_MILLION_TRANSFORMER_E2E
+        check((command_count == 3191) && (batch_count == 400) &&
+              (weight_bytes == 1001024) && (input_bytes == 64) &&
+              (output_bytes == 64) && (logits_bytes == 16),
+              "million-parameter Transformer fixture dimensions are incorrect");
+`else
         check((command_count == 1003) && (batch_count == 126) &&
               (weight_bytes == 230976) && (input_bytes == 256) &&
               (output_bytes == 256) && (logits_bytes == 64),
               "large Transformer fixture dimensions are incorrect");
+`endif
         check((command_count <= TB_TRANSFORMER_COMMANDS) &&
               (batch_count <= TB_TRANSFORMER_BATCHES) &&
               (weight_bytes <= TB_TRANSFORMER_WEIGHTS) &&
@@ -1622,7 +1635,11 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[23]
         );
         $display(
+`ifdef NPU_MILLION_TRANSFORMER_E2E
+            "TB_MILLION_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`else
             "TB_LARGE_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`endif
             command_count, batch_count, weight_bytes, output_bytes,
             logits_bytes, transformer_cycle_count_q,
             system_bus_read_handshakes,
