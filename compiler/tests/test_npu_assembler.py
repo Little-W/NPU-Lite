@@ -65,9 +65,9 @@ class CommandTests(unittest.TestCase):
             npu_assembler.encode_command128(
                 0, 1024, 0, 1, 0, 0, "none", "none", "none"
             )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..32"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..34"):
             npu_assembler.encode_command128(
-                0, 1, 33, 1, 0, 0, "none", "none", "none"
+                0, 1, 35, 1, 0, 0, "none", "none", "none"
             )
 
 
@@ -370,6 +370,64 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((bmm >> 11) & 0x3, 1)
         self.assertEqual((bmm >> 6) & 0x1F, 5)
         self.assertEqual(bmm & 0x3F, 0)
+
+    def test_matrix_local_partial_sum_opcodes(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "a": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
+                "b": {"addr": 0x2000, "space": "l1", "dtype": "int8"},
+                "c": {"addr": 0x3000, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "local_zero",
+                    "engine": "matrix",
+                    "opcode": "GEMM_ZERO_LOCAL",
+                    "fields": {
+                        "common": {"dst": "c"},
+                        "matrix": {
+                            "m": 4,
+                            "n": 16,
+                            "k": 1,
+                            "b_int4": False,
+                        },
+                    },
+                },
+                {
+                    "name": "hold",
+                    "engine": "matrix",
+                    "opcode": "GEMM_ACCUM_HOLD",
+                    "fields": {
+                        "common": {
+                            "src0": "a",
+                            "src1": "b",
+                            "dst": "c",
+                        },
+                        "matrix": {
+                            "m": 4,
+                            "n": 16,
+                            "k": 64,
+                            "b_int4": False,
+                        },
+                    },
+                },
+            ],
+        }
+        operations, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(image), 32)
+        self.assertEqual(
+            [operation.opcode for operation in operations],
+            [33, 34],
+        )
+        self.assertEqual(
+            [operation.engine_opcode for operation in operations],
+            [
+                npu_assembler.OPCODES["matrix"]["GEMM_ZERO_LOCAL"],
+                npu_assembler.OPCODES["matrix"]["GEMM_ACCUM_HOLD"],
+            ],
+        )
 
     def test_vector_and_complex_payloads(self) -> None:
         document = {

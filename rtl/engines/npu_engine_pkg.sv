@@ -22,6 +22,8 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_MATRIX_BMM        = 8'h41;
   localparam logic [7:0] NPU_MATRIX_GEMM_ACCUM = 8'h42;
   localparam logic [7:0] NPU_MATRIX_GEMM_ZERO  = 8'h43;
+  localparam logic [7:0] NPU_MATRIX_GEMM_ZERO_LOCAL = 8'h44;
+  localparam logic [7:0] NPU_MATRIX_GEMM_ACCUM_HOLD = 8'h45;
 
   localparam logic [7:0] NPU_VECTOR_ADD    = 8'h60;
   localparam logic [7:0] NPU_VECTOR_SUB    = 8'h61;

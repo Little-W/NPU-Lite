@@ -40,18 +40,23 @@ module npu_matrix_outer_engine (
     ST_START_TILE  = 4'd1,
     ST_LOAD        = 4'd2,
     ST_LOAD_DRAIN  = 4'd3,
+    ST_PSUM_READ_REQ = 4'd4,
+    ST_PSUM_READ_CAPTURE = 4'd5,
+    ST_PSUM_WRITE  = 4'd6,
     ST_EPILOGUE    = 4'd7,
     ST_C_READ_REQ  = 4'd8,
     ST_C_READ_RSP  = 4'd9,
     ST_C_WRITE_REQ = 4'd10,
     ST_C_WRITE_RSP = 4'd11,
     ST_NEXT_TILE   = 4'd12,
-    ST_DONE        = 4'd13
+    ST_DONE        = 4'd13,
+    ST_C_PACK      = 4'd14
   } state_t;
 
   localparam int unsigned RESPONSE_TAGS = 4;
   localparam int unsigned RESPONSE_TAG_W = $clog2(RESPONSE_TAGS);
   localparam logic [RESPONSE_TAG_W:0] RESPONSE_TAG_LIMIT = 3'd4;
+  localparam int unsigned PSUM_WORDS = 2048;
 
   state_t state_q;
   logic [7:0] opcode_q;
@@ -86,6 +91,25 @@ module npu_matrix_outer_engine (
   logic signed [63:0] accum_q [0:7];
   logic [63:0] output_data_q;
   logic [63:0] c_write_data_q;
+
+  /*
+   * One 64x64 INT32 output block. The memory has a registered read port and
+   * no reset so FPGA synthesis can infer a 16 KiB block RAM.
+   */
+  (* ram_style = "block" *)
+  logic [63:0] psum_ram_q [0:PSUM_WORDS-1];
+  logic psum_ram_read_en;
+  logic psum_ram_write_en;
+  logic [10:0] psum_ram_addr;
+  logic [63:0] psum_ram_write_data;
+  logic [63:0] psum_ram_read_data_q;
+  logic psum_valid_q;
+  logic psum_has_data_q;
+  logic [31:0] psum_m_q;
+  logic [31:0] psum_n_q;
+  logic [31:0] psum_ldc_bytes_q;
+  logic [63:0] psum_c_base_q;
+  logic bypass_active_q;
 
   logic [RESPONSE_TAG_W-1:0] response_head_q;
   logic [RESPONSE_TAG_W-1:0] response_tail_q;
@@ -166,6 +190,72 @@ module npu_matrix_outer_engine (
   wire [3:0] next_valid_lanes =
     n_remaining >= 33'd8 ? 4'd8 : n_remaining[3:0];
   wire [3:0] valid_c_beats = (valid_lanes_q + 1'b1) >> 1;
+  wire [10:0] psum_tile_word_addr =
+    {row_q[5:0], 5'd0} +
+    {6'd0, n_tile_q[2:0], 2'd0} +
+    {8'd0, c_beat_q};
+  wire [2:0] psum_lane0 = {c_beat_q[1:0], 1'b0};
+  wire [2:0] psum_lane1 = psum_lane0 + 1'b1;
+
+  wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
+  wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
+  wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
+  wire [31:0] incoming_ldc = desc_i[16'h68 * 8 +: 32];
+  wire [63:0] incoming_c_base = desc_i[256 +: 64];
+  wire incoming_psum_match =
+    psum_valid_q &&
+    psum_m_q == incoming_m &&
+    psum_n_q == incoming_n &&
+    psum_ldc_bytes_q == incoming_ldc &&
+    psum_c_base_q == incoming_c_base;
+  wire incoming_local_desc_valid =
+    desc_i[7:0] == 8'h01 &&
+    desc_i[15:8] == 8'h02 &&
+    desc_i[31:16] == 16'd256 &&
+    incoming_m != 0 && incoming_m <= 32'd64 &&
+    incoming_n != 0 && incoming_n <= 32'd64 &&
+    incoming_k == 0 &&
+    desc_i[16'h4c * 8 +: 32] == 32'd1 &&
+    desc_i[16'h5c * 8 +: 32] == 32'd0 &&
+    desc_i[64 +: 192] == 0 &&
+    desc_i[320 +: 128] == 0 &&
+    incoming_ldc >= (incoming_n << 2) &&
+    incoming_ldc[2:0] == 3'd0 &&
+    incoming_c_base[63:20] == 0 &&
+    incoming_c_base[2:0] == 0 &&
+    desc_i[448 + 6 +: 2] == NPU_DTYPE_INT32 &&
+    desc_i[16'h92 * 8 +: 8] == 8'd4 &&
+    desc_i[16'h9c * 8 +: 32] == 0 &&
+    desc_i[16'ha0 * 8 +: 32] == 0 &&
+    desc_i[16'hb0 * 8 +: 16] == 0;
+  wire incoming_accum_desc_valid =
+    desc_i[7:0] == 8'h01 &&
+    desc_i[15:8] == 8'h02 &&
+    desc_i[31:16] == 16'd256 &&
+    incoming_m != 0 && incoming_m <= 32'd64 &&
+    incoming_n != 0 && incoming_n <= 32'd64 &&
+    incoming_k != 0 && incoming_k <= 32'd64 &&
+    desc_i[16'h4c * 8 +: 32] == 32'd1 &&
+    desc_i[16'h5c * 8 +: 32] == 32'h0000_0040 &&
+    desc_i[16'h60 * 8 +: 32] >= incoming_k &&
+    desc_i[16'h64 * 8 +: 32] >= incoming_n &&
+    incoming_ldc >= (incoming_n << 2) &&
+    incoming_ldc[2:0] == 3'd0 &&
+    desc_i[64 + 20 +: 44] == 0 &&
+    desc_i[128 + 20 +: 44] == 0 &&
+    desc_i[128 +: 3] == 0 &&
+    incoming_c_base[63:20] == 0 &&
+    incoming_c_base[2:0] == 0 &&
+    desc_i[192 +: 64] == incoming_c_base &&
+    desc_i[448 +: 2] == NPU_DTYPE_INT8 &&
+    desc_i[448 + 2 +: 2] == NPU_DTYPE_INT8 &&
+    desc_i[448 + 6 +: 2] == NPU_DTYPE_INT32 &&
+    desc_i[16'h90 * 8 +: 8] == 8'd0 &&
+    desc_i[16'h91 * 8 +: 8] == 8'd2 &&
+    desc_i[16'h92 * 8 +: 8] == 8'd4 &&
+    desc_i[16'h9c * 8 +: 32] == 0 &&
+    desc_i[16'ha0 * 8 +: 32] == 0 &&
+    desc_i[16'hb0 * 8 +: 16] == 0;
 
   function automatic logic [7:0] lane_strobe(
     input logic [3:0] lane_count
@@ -264,6 +354,11 @@ module npu_matrix_outer_engine (
     end
   endfunction
 
+  wire [63:0] psum_packed_accum = {
+    add_int32_saturate(accum_q[psum_lane1], 32'd0),
+    add_int32_saturate(accum_q[psum_lane0], 32'd0)
+  };
+
   task automatic fail_task(
     input logic [7:0] fail_status,
     input logic [47:0] fail_addr
@@ -271,6 +366,8 @@ module npu_matrix_outer_engine (
     begin
       status_q <= fail_status;
       fault_addr_q <= fail_addr;
+      psum_valid_q <= 1'b0;
+      psum_has_data_q <= 1'b0;
       state_q <= ST_DONE;
     end
   endtask
@@ -288,6 +385,10 @@ module npu_matrix_outer_engine (
     l1_req_wdata_o = 64'd0;
     l1_req_wstrb_o = 8'd0;
     l1_rsp_ready_o = 1'b0;
+    psum_ram_read_en = 1'b0;
+    psum_ram_write_en = 1'b0;
+    psum_ram_addr = psum_tile_word_addr;
+    psum_ram_write_data = psum_packed_accum;
 
     case (state_q)
       ST_LOAD: begin
@@ -302,6 +403,12 @@ module npu_matrix_outer_engine (
 
       ST_LOAD_DRAIN:
         l1_rsp_ready_o = response_available;
+
+      ST_PSUM_READ_REQ:
+        psum_ram_read_en = 1'b1;
+
+      ST_PSUM_WRITE:
+        psum_ram_write_en = 1'b1;
 
       ST_C_READ_REQ: begin
         l1_req_valid_o = c_beat_addr[63:20] == 0;
@@ -336,6 +443,13 @@ module npu_matrix_outer_engine (
     endcase
   end
 
+  always_ff @(posedge clk_i) begin
+    if (psum_ram_write_en)
+      psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
+    if (psum_ram_read_en)
+      psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
+  end
+
   integer lane;
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -368,6 +482,13 @@ module npu_matrix_outer_engine (
       mac_b_q <= 64'd0;
       output_data_q <= 64'd0;
       c_write_data_q <= 64'd0;
+      psum_valid_q <= 1'b0;
+      psum_has_data_q <= 1'b0;
+      psum_m_q <= 32'd0;
+      psum_n_q <= 32'd0;
+      psum_ldc_bytes_q <= 32'd0;
+      psum_c_base_q <= 64'd0;
+      bypass_active_q <= 1'b0;
       response_head_q <= '0;
       response_tail_q <= '0;
       response_count_q <= '0;
@@ -435,7 +556,46 @@ module npu_matrix_outer_engine (
             b_n_tile_base_q <= desc_i[128 +: 64];
             row_q <= 32'd0;
             n_tile_q <= 32'd0;
-            state_q <= ST_START_TILE;
+            bypass_active_q <= 1'b0;
+            if (opcode_i == NPU_MATRIX_GEMM_ZERO_LOCAL) begin
+              if (incoming_local_desc_valid) begin
+                psum_valid_q <= 1'b1;
+                psum_has_data_q <= 1'b0;
+                psum_m_q <= incoming_m;
+                psum_n_q <= incoming_n;
+                psum_ldc_bytes_q <= incoming_ldc;
+                psum_c_base_q <= incoming_c_base;
+                progress_q <=
+                  {32'd0, incoming_m} * {32'd0, incoming_n};
+                state_q <= ST_DONE;
+              end else begin
+                psum_valid_q <= 1'b0;
+                psum_has_data_q <= 1'b0;
+                status_q <= NPU_STATUS_BAD_DESC;
+                state_q <= ST_DONE;
+              end
+            end else if (
+              opcode_i == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+              (opcode_i == NPU_MATRIX_GEMM_ACCUM &&
+               psum_valid_q)
+            ) begin
+              if (!incoming_accum_desc_valid ||
+                  !incoming_psum_match) begin
+                psum_valid_q <= 1'b0;
+                psum_has_data_q <= 1'b0;
+                status_q <= NPU_STATUS_BAD_DESC;
+                state_q <= ST_DONE;
+              end else begin
+                bypass_active_q <= 1'b1;
+                state_q <= ST_START_TILE;
+              end
+            end else begin
+              if (psum_valid_q) begin
+                psum_valid_q <= 1'b0;
+                psum_has_data_q <= 1'b0;
+              end
+              state_q <= ST_START_TILE;
+            end
           end
         end
 
@@ -456,7 +616,29 @@ module npu_matrix_outer_engine (
           output_data_q <= 64'd0;
           for (lane = 0; lane < 8; lane = lane + 1)
             accum_q[lane] <= 64'sd0;
-          state_q <= ST_LOAD;
+          if (bypass_active_q && psum_has_data_q)
+            state_q <= ST_PSUM_READ_REQ;
+          else
+            state_q <= ST_LOAD;
+        end
+
+        ST_PSUM_READ_REQ:
+          state_q <= ST_PSUM_READ_CAPTURE;
+
+        ST_PSUM_READ_CAPTURE: begin
+          accum_q[psum_lane0] <=
+            {{32{psum_ram_read_data_q[31]}},
+             psum_ram_read_data_q[31:0]};
+          accum_q[psum_lane1] <=
+            {{32{psum_ram_read_data_q[63]}},
+             psum_ram_read_data_q[63:32]};
+          if (c_beat_q + 1 >= valid_c_beats) begin
+            c_beat_q <= 3'd0;
+            state_q <= ST_LOAD;
+          end else begin
+            c_beat_q <= c_beat_q + 1'b1;
+            state_q <= ST_PSUM_READ_REQ;
+          end
         end
 
         ST_LOAD: begin
@@ -464,6 +646,8 @@ module npu_matrix_outer_engine (
             status_q <= NPU_STATUS_ADDR_FAULT;
             fault_addr_q <= load_fault_addr;
             mac_valid_q <= 1'b0;
+            psum_valid_q <= 1'b0;
+            psum_has_data_q <= 1'b0;
             state_q <= ST_LOAD_DRAIN;
           end else begin
             if (load_request_push) begin
@@ -491,6 +675,14 @@ module npu_matrix_outer_engine (
                 if (opcode_q == NPU_MATRIX_GEMM) begin
                   epilogue_lane_q <= 3'd0;
                   state_q <= ST_EPILOGUE;
+                end else if (
+                  opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+                ) begin
+                  c_beat_q <= 3'd0;
+                  state_q <= ST_PSUM_WRITE;
+                end else if (bypass_active_q) begin
+                  c_beat_q <= 3'd0;
+                  state_q <= ST_C_PACK;
                 end else begin
                   c_beat_q <= 3'd0;
                   state_q <= ST_C_READ_REQ;
@@ -504,6 +696,8 @@ module npu_matrix_outer_engine (
                   memory_status_to_task(l1_rsp_status_i);
                 fault_addr_q <= response_head_addr;
                 mac_valid_q <= 1'b0;
+                psum_valid_q <= 1'b0;
+                psum_has_data_q <= 1'b0;
                 state_q <= ST_LOAD_DRAIN;
               end else if (response_head_is_b) begin
                 mac_a_q <= a_response_value_q;
@@ -531,6 +725,16 @@ module npu_matrix_outer_engine (
             state_q <= ST_DONE;
         end
 
+        ST_PSUM_WRITE: begin
+          if (c_beat_q + 1 >= valid_c_beats) begin
+            progress_q <=
+              progress_q + {60'd0, valid_lanes_q};
+            state_q <= ST_NEXT_TILE;
+          end else begin
+            c_beat_q <= c_beat_q + 1'b1;
+          end
+        end
+
         ST_EPILOGUE: begin
           output_data_q[epilogue_lane_q * 8 +: 8] <=
             requant_int8_nearest_even(
@@ -541,6 +745,11 @@ module npu_matrix_outer_engine (
             state_q <= ST_C_WRITE_REQ;
           else
             epilogue_lane_q <= epilogue_lane_q + 1'b1;
+        end
+
+        ST_C_PACK: begin
+          c_write_data_q <= psum_packed_accum;
+          state_q <= ST_C_WRITE_REQ;
         end
 
         ST_C_READ_REQ:
@@ -608,7 +817,10 @@ module npu_matrix_outer_engine (
               state_q <= ST_NEXT_TILE;
             end else begin
               c_beat_q <= c_beat_q + 1'b1;
-              state_q <= ST_C_READ_REQ;
+              if (bypass_active_q)
+                state_q <= ST_C_PACK;
+              else
+                state_q <= ST_C_READ_REQ;
             end
           end
 
@@ -628,6 +840,16 @@ module npu_matrix_outer_engine (
             state_q <= ST_START_TILE;
           end else begin
             status_q <= NPU_STATUS_SUCCESS;
+            if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD) begin
+              psum_has_data_q <= 1'b1;
+            end else if (
+              opcode_q == NPU_MATRIX_GEMM_ACCUM &&
+              bypass_active_q
+            ) begin
+              psum_valid_q <= 1'b0;
+              psum_has_data_q <= 1'b0;
+              bypass_active_q <= 1'b0;
+            end
             state_q <= ST_DONE;
           end
 
@@ -635,8 +857,11 @@ module npu_matrix_outer_engine (
           if (done_ready_i)
             state_q <= ST_IDLE;
 
-        default:
+        default: begin
+          psum_valid_q <= 1'b0;
+          psum_has_data_q <= 1'b0;
           state_q <= ST_IDLE;
+        end
       endcase
     end
   end

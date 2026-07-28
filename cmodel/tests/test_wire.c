@@ -109,7 +109,7 @@ static int wire_descriptor_opcode_valid(npu_engine_t engine,
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return opcode >= NPU_MATRIX_GEMM &&
-               opcode <= NPU_MATRIX_GEMM_ZERO;
+               opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&

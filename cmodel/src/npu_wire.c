@@ -235,7 +235,9 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
         return opcode == NPU_MATRIX_GEMM ||
                opcode == NPU_MATRIX_BMM ||
                opcode == NPU_MATRIX_GEMM_ACCUM ||
-               opcode == NPU_MATRIX_GEMM_ZERO;
+               opcode == NPU_MATRIX_GEMM_ZERO ||
+               opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+               opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD && opcode <= NPU_VECTOR_RELU;
@@ -1574,7 +1576,8 @@ static npu_status_t npu_wire_decode_matrix(
         return NPU_STATUS_BAD_DESC;
     }
 
-    if (cmd->opcode == NPU_MATRIX_GEMM_ZERO) {
+    if (cmd->opcode == NPU_MATRIX_GEMM_ZERO ||
+        cmd->opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
         if (desc->k != 0u ||
             common->src0_addr != 0u ||
             common->src1_addr != 0u ||
@@ -1594,7 +1597,8 @@ static npu_status_t npu_wire_decode_matrix(
                                          common->dst_dtype)) {
             return NPU_STATUS_DTYPE_UNSUPPORTED;
         }
-        if (cmd->opcode == NPU_MATRIX_GEMM_ACCUM) {
+        if (cmd->opcode == NPU_MATRIX_GEMM_ACCUM ||
+            cmd->opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) {
             if (desc->accum_from_src2 == 0u ||
                 desc->final_output != 0u ||
                 common->src2_dtype != NPU_DTYPE_INT32 ||
@@ -1745,7 +1749,8 @@ static npu_status_t npu_wire_decode_matrix(
                                       (uint32_t)columns,
                                       limits, meta, &span);
     if (status != NPU_STATUS_SUCCESS &&
-        cmd->opcode != NPU_MATRIX_GEMM_ZERO) {
+        cmd->opcode != NPU_MATRIX_GEMM_ZERO &&
+        cmd->opcode != NPU_MATRIX_GEMM_ZERO_LOCAL) {
         return status;
     }
     status = npu_wire_matrix_b_span(desc, limits, &span);
@@ -1758,7 +1763,8 @@ static npu_status_t npu_wire_decode_matrix(
             NPU_SPACE_L1, desc->b.addr, span, limits, meta);
     }
     if (status != NPU_STATUS_SUCCESS &&
-        cmd->opcode != NPU_MATRIX_GEMM_ZERO) {
+        cmd->opcode != NPU_MATRIX_GEMM_ZERO &&
+        cmd->opcode != NPU_MATRIX_GEMM_ZERO_LOCAL) {
         return status;
     }
     status = npu_wire_validate_tensor(&desc->c, desc->batch_count,

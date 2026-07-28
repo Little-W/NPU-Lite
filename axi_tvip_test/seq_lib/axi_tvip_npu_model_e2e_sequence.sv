@@ -37,7 +37,7 @@ class axi_tvip_npu_model_e2e_sequence
   endfunction
 
   function automatic bit opcode_legal(input bit [5:0] opcode);
-    return (opcode <= 6'd32) &&
+    return (opcode <= 6'd34) &&
            (opcode != 6'd11) &&
            (opcode != 6'd29) &&
            (opcode != 6'd31);

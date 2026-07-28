@@ -151,7 +151,8 @@ module npu_matrix_engine (
         inline_requant_shift <= 8'd31;
 
       accum_ok =
-        opcode == NPU_MATRIX_GEMM_ACCUM &&
+        (opcode == NPU_MATRIX_GEMM_ACCUM ||
+         opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) &&
         c_dtype == NPU_DTYPE_INT32 &&
         c_pack == 8'd4 &&
         matrix_flags == 32'h0000_0040 &&
@@ -203,12 +204,15 @@ module npu_matrix_engine (
         desc[128 +: 3] == 3'd0 &&
         desc[256 +: 3] == 3'd0 &&
         ldc_bytes[2:0] == 3'd0 &&
-        (opcode != NPU_MATRIX_GEMM_ACCUM ||
+        ((opcode != NPU_MATRIX_GEMM_ACCUM &&
+          opcode != NPU_MATRIX_GEMM_ACCUM_HOLD) ||
          desc[192 + 20 +: 44] == 44'd0);
     end
   endfunction
 
   wire choose_outer =
+    task_opcode_q == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+    task_opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD ||
     outer_task_eligible(task_opcode_q, task_desc_q);
   wire idle_path = active_path_q == PATH_IDLE;
 

@@ -53,6 +53,8 @@ OPCODES = {
         "BMM": 0x41,
         "GEMM_ACCUM": 0x42,
         "GEMM_ZERO": 0x43,
+        "GEMM_ZERO_LOCAL": 0x44,
+        "GEMM_ACCUM_HOLD": 0x45,
     },
     "vector": {
         "ADD": 0x60,
@@ -111,6 +113,8 @@ _OPCODE_NAMES = (
     ("complex", "STAT"),
     ("complex", "RECIP"),
     ("complex", "ADD_RESCALE"),
+    ("matrix", "GEMM_ZERO_LOCAL"),
+    ("matrix", "GEMM_ACCUM_HOLD"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -317,7 +321,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x20)
+    opcode = parse_int(opcode, "opcode", 0, 0x22)
     dtype = parse_int(dtype, "dtype", 0, 3)
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
@@ -933,16 +937,25 @@ def encode_matrix_payload(
     b = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
     c = resolve_tensor(common.get("dst"), tensors, f"{location}.dst")
     bias = resolve_tensor(common.get("aux0"), tensors, f"{location}.aux0")
-    zero_accumulator = opcode_name == "GEMM_ZERO"
+    zero_accumulator = opcode_name in ("GEMM_ZERO", "GEMM_ZERO_LOCAL")
     if not c:
         raise fail(f"{location}.dst", "tensor reference is required")
     if zero_accumulator:
         if a:
-            raise fail(f"{location}.src0", "GEMM_ZERO requires A reference 0")
+            raise fail(
+                f"{location}.src0",
+                f"{opcode_name} requires A reference 0",
+            )
         if b:
-            raise fail(f"{location}.src1", "GEMM_ZERO requires B reference 0")
+            raise fail(
+                f"{location}.src1",
+                f"{opcode_name} requires B reference 0",
+            )
         if bias:
-            raise fail(f"{location}.aux0", "GEMM_ZERO requires bias reference 0")
+            raise fail(
+                f"{location}.aux0",
+                f"{opcode_name} requires bias reference 0",
+            )
     elif not a or not b:
         raise fail(f"{location}", "matrix A and B tensor references are required")
     a_dtype = tensor_dtype(
@@ -1015,7 +1028,7 @@ def encode_matrix_payload(
     else:
         m = parse_int(fields.get("m"), f"{location}.m", 1, 64)
         n = parse_int(fields.get("n"), f"{location}.n", 1, 64)
-        k_default = 1 if opcode_name == "GEMM_ZERO" else None
+        k_default = 1 if zero_accumulator else None
         k = parse_int(fields.get("k", k_default), f"{location}.k", 1, 64)
         bias_ref = encode_lref(bias, 6, 12, f"{location}.aux0")
         if bias and bias_ref == 0:
@@ -1028,13 +1041,19 @@ def encode_matrix_payload(
             raise fail(f"{location}.requant_shift", "INT32 output requires shift 0")
         if zero_accumulator:
             if k != 1:
-                raise fail(f"{location}.k", "GEMM_ZERO requires encoded K field 0")
+                raise fail(
+                    f"{location}.k",
+                    f"{opcode_name} requires encoded K field 0",
+                )
             if b_int4 != 0:
-                raise fail(f"{location}.b_int4", "GEMM_ZERO requires b_int4 0")
+                raise fail(
+                    f"{location}.b_int4",
+                    f"{opcode_name} requires b_int4 0",
+                )
             if shift != 0:
                 raise fail(
                     f"{location}.requant_shift",
-                    "GEMM_ZERO requires requant_shift 0",
+                    f"{opcode_name} requires requant_shift 0",
                 )
         payload = pack_field(payload, bias_ref, 26, 12, f"{location}.aux0")
         for value, lsb, name in (

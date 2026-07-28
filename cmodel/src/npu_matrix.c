@@ -408,7 +408,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
          desc->c.dtype != NPU_DTYPE_INT32)) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (opcode == NPU_MATRIX_GEMM_ACCUM &&
+    if ((opcode == NPU_MATRIX_GEMM_ACCUM ||
+         opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) &&
         (desc->accum_from_src2 == 0u ||
          desc->final_output != 0u ||
          desc->c.dtype != NPU_DTYPE_INT32)) {
@@ -481,6 +482,177 @@ static npu_status_t npu_matrix_zero(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static void npu_matrix_psum_invalidate(npu_model_t *model)
+{
+    model->matrix_psum_valid = 0u;
+    model->matrix_psum_has_data = 0u;
+}
+
+static int npu_matrix_psum_metadata_match(
+    const npu_model_t *model,
+    const npu_matrix_desc_t *desc)
+{
+    return model->matrix_psum_valid != 0u &&
+           model->matrix_psum_c_addr == desc->c.addr &&
+           model->matrix_psum_m == desc->m &&
+           model->matrix_psum_n == desc->n &&
+           model->matrix_psum_ldc_bytes ==
+               desc->c.row_stride_bytes;
+}
+
+static npu_status_t npu_matrix_zero_local(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint64_t *progress)
+{
+    uint64_t last_row;
+    uint64_t span;
+
+    npu_matrix_psum_invalidate(model);
+    if (desc->c.dtype != NPU_DTYPE_INT32) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
+    if (desc->batch_count != 1u ||
+        desc->m == 0u || desc->m > 64u ||
+        desc->n == 0u || desc->n > 64u ||
+        desc->k != 0u ||
+        desc->c.space != NPU_SPACE_L1 ||
+        desc->c.row_stride_bytes < desc->n * 4u ||
+        (desc->c.row_stride_bytes & 7u) != 0u ||
+        desc->bias_enable != 0u ||
+        desc->residual_enable != 0u ||
+        desc->accum_from_src2 != 0u ||
+        desc->final_output != 0u ||
+        desc->relu_enable != 0u ||
+        desc->requant_enable != 0u ||
+        desc->bias_addr != 0u ||
+        desc->bias_count != 0u ||
+        desc->requant_addr != 0u ||
+        desc->requant_count != 0u ||
+        desc->requant_region_bytes != 0u ||
+        desc->inline_requant_enable != 0u ||
+        desc->inline_requant_multiplier != 0u ||
+        desc->inline_requant_shift != 0 ||
+        desc->output_zero_point != 0) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    last_row = (uint64_t)(desc->m - 1u) *
+               desc->c.row_stride_bytes;
+    if (UINT64_MAX - last_row < (uint64_t)desc->n * 4u) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    span = last_row + (uint64_t)desc->n * 4u;
+    if ((desc->c.region_bytes != 0u &&
+         desc->c.region_bytes < span) ||
+        !npu_memory_range_valid(
+            model, NPU_SPACE_L1, desc->c.addr, span)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+
+    model->matrix_psum_valid = 1u;
+    model->matrix_psum_has_data = 0u;
+    model->matrix_psum_c_addr = desc->c.addr;
+    model->matrix_psum_m = desc->m;
+    model->matrix_psum_n = desc->n;
+    model->matrix_psum_ldc_bytes = desc->c.row_stride_bytes;
+    *progress = (uint64_t)desc->m * desc->n;
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_psum_product(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint32_t m,
+    uint32_t n,
+    int count_saturation,
+    int32_t *value)
+{
+    npu_matrix_desc_t product = *desc;
+
+    product.residual_enable = 0u;
+    product.accum_from_src2 = 0u;
+    return npu_matrix_accumulator(
+        model, &product, 0u, m, n, value, count_saturation);
+}
+
+static npu_status_t npu_matrix_psum_execute(
+    npu_model_t *model,
+    uint8_t opcode,
+    const npu_matrix_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t m;
+    uint32_t n;
+    uint32_t index;
+    int32_t product;
+    int32_t combined;
+    int64_t sum;
+    npu_status_t status;
+
+    if (!npu_matrix_psum_metadata_match(model, desc)) {
+        npu_matrix_psum_invalidate(model);
+        return NPU_STATUS_BAD_DESC;
+    }
+    status = npu_matrix_validate(model, opcode, desc);
+    if (status != NPU_STATUS_SUCCESS ||
+        desc->m > 64u || desc->n > 64u) {
+        npu_matrix_psum_invalidate(model);
+        return status == NPU_STATUS_SUCCESS
+                   ? NPU_STATUS_BAD_DESC
+                   : status;
+    }
+
+    for (m = 0u; m < desc->m; m++) {
+        for (n = 0u; n < desc->n; n++) {
+            status = npu_matrix_psum_product(
+                model, desc, m, n, 0, &product);
+            if (status != NPU_STATUS_SUCCESS) {
+                npu_matrix_psum_invalidate(model);
+                return status;
+            }
+        }
+    }
+    for (m = 0u; m < desc->m; m++) {
+        for (n = 0u; n < desc->n; n++) {
+            index = m * 64u + n;
+            status = npu_matrix_psum_product(
+                model, desc, m, n, 1, &product);
+            if (status != NPU_STATUS_SUCCESS) {
+                npu_matrix_psum_invalidate(model);
+                return status;
+            }
+            sum = product;
+            if (model->matrix_psum_has_data != 0u) {
+                sum += model->matrix_psum_cache[index];
+            }
+            status = npu_cast_integer(
+                model, sum, NPU_DTYPE_INT32,
+                NPU_OVERFLOW_SATURATE, &combined);
+            if (status != NPU_STATUS_SUCCESS) {
+                npu_matrix_psum_invalidate(model);
+                return status;
+            }
+            if (opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) {
+                model->matrix_psum_cache[index] = combined;
+            } else {
+                status = npu_matrix_write_result(
+                    model, desc, 0u, m, n, combined);
+                if (status != NPU_STATUS_SUCCESS) {
+                    npu_matrix_psum_invalidate(model);
+                    return status;
+                }
+            }
+            (*progress)++;
+        }
+    }
+    if (opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) {
+        model->matrix_psum_has_data = 1u;
+    } else {
+        npu_matrix_psum_invalidate(model);
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_preflight(
     npu_model_t *model,
     const npu_matrix_desc_t *desc)
@@ -539,8 +711,25 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
     if (opcode != NPU_MATRIX_GEMM &&
         opcode != NPU_MATRIX_BMM &&
         opcode != NPU_MATRIX_GEMM_ACCUM &&
-        opcode != NPU_MATRIX_GEMM_ZERO) {
+        opcode != NPU_MATRIX_GEMM_ZERO &&
+        opcode != NPU_MATRIX_GEMM_ZERO_LOCAL &&
+        opcode != NPU_MATRIX_GEMM_ACCUM_HOLD) {
         return NPU_STATUS_ILLEGAL_OPCODE;
+    }
+    if (opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
+        return npu_matrix_zero_local(model, desc, progress);
+    }
+    if (opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) {
+        return npu_matrix_psum_execute(
+            model, opcode, desc, progress);
+    }
+    if (opcode == NPU_MATRIX_GEMM_ACCUM &&
+        model->matrix_psum_valid != 0u) {
+        return npu_matrix_psum_execute(
+            model, opcode, desc, progress);
+    }
+    if (model->matrix_psum_valid != 0u) {
+        npu_matrix_psum_invalidate(model);
     }
     if (opcode == NPU_MATRIX_GEMM_ZERO) {
         return npu_matrix_zero(model, desc, progress);

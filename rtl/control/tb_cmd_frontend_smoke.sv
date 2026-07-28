@@ -489,14 +489,14 @@ module tb_cmd_frontend_smoke;
     end
     @(posedge clk);
 
-    command[127:122] = 6'd33;
+    command[127:122] = 6'd35;
     command[121:112] = 10'h03e;
     send_cmd_beat(command[63:0], 1'b1, 1'b0);
     send_cmd_beat(command[127:64], 1'b0, 1'b1);
     wait (cmd_rsp_valid);
     check_cmd_response(12'h03e, NPU_STATUS_ILLEGAL_OPCODE);
     if (ts_cmd_valid) begin
-      $fatal(1, "opcode 33 reached the scheduler output");
+      $fatal(1, "opcode 35 reached the scheduler output");
     end
     @(posedge clk);
 

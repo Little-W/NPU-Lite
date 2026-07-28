@@ -187,6 +187,12 @@ void npu_model_reset(npu_model_t *model)
         model->active_slot[index] = -1;
     }
     model->matrix_accum_slot = -1;
+    model->matrix_psum_valid = 0u;
+    model->matrix_psum_has_data = 0u;
+    model->matrix_psum_c_addr = 0u;
+    model->matrix_psum_m = 0u;
+    model->matrix_psum_n = 0u;
+    model->matrix_psum_ldc_bytes = 0u;
     for (index = 0u; index < NPU_MAX_TASKS; index++) {
         model->tasks[index].state = NPU_TASK_FREE;
         model->tasks[index].submit_seq = 0u;
@@ -297,7 +303,7 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return opcode >= NPU_MATRIX_GEMM &&
-               opcode <= NPU_MATRIX_GEMM_ZERO;
+               opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&
@@ -972,7 +978,8 @@ static uint64_t npu_matrix_accum_timing(
         npu_timing_mul_limit(
             output_elements, npu_dtype_bits(desc->c.dtype)),
         NPU_REF_BUS_DATA_BITS);
-    if (opcode == NPU_MATRIX_GEMM_ZERO) {
+    if (opcode == NPU_MATRIX_GEMM_ZERO ||
+        opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
         return npu_timing_add_limit(output_beats, 3u);
     }
     cycles = npu_timing_add_limit(output_beats, 2u);
@@ -1002,7 +1009,8 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
         desc->batch_count, desc->m);
     output_elements = npu_timing_mul_limit(
         output_elements, desc->n);
-    if (opcode == NPU_MATRIX_GEMM_ZERO) {
+    if (opcode == NPU_MATRIX_GEMM_ZERO ||
+        opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
         return npu_matrix_accum_timing(model, opcode, desc);
     }
     m_tiles = npu_ceil_div_u64(desc->m, model->config.mt);
@@ -1693,7 +1701,8 @@ static int npu_matrix_collect_regions(
 
     regions->read_count = 0u;
     regions->write_count = 0u;
-    if (slot->request.cmd.opcode != NPU_MATRIX_GEMM_ZERO) {
+    if (slot->request.cmd.opcode != NPU_MATRIX_GEMM_ZERO &&
+        slot->request.cmd.opcode != NPU_MATRIX_GEMM_ZERO_LOCAL) {
         region = &regions->reads[regions->read_count++];
         if (!npu_matrix_tensor_region(
                 &desc->a, desc->batch_count,

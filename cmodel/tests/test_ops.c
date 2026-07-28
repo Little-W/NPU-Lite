@@ -531,6 +531,55 @@ int test_matrix(void)
         }
     }
 
+    desc = (npu_matrix_desc_t){0};
+    desc.m = 2u;
+    desc.n = 2u;
+    desc.k = 0u;
+    desc.batch_count = 1u;
+    desc.c = test_tensor(NPU_DTYPE_INT32, 0x1750u, 16u, 8u);
+    TEST_CHECK(test_write_tensor(&desc.c, 0u, 0u, 101));
+    TEST_CHECK(test_write_tensor(&desc.c, 0u, 1u, 102));
+    TEST_CHECK(test_write_tensor(&desc.c, 1u, 0u, 103));
+    TEST_CHECK(test_write_tensor(&desc.c, 1u, 1u, 104));
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(&test_model,
+                           NPU_MATRIX_GEMM_ZERO_LOCAL,
+                           &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 4u);
+    TEST_CHECK(test_read_tensor(&desc.c, 0u, 0u, 101));
+    TEST_CHECK(test_read_tensor(&desc.c, 1u, 1u, 104));
+
+    desc = test_matrix_base();
+    desc.c = test_tensor(NPU_DTYPE_INT32, 0x1750u, 16u, 8u);
+    desc.src2 = desc.c;
+    desc.bias_enable = 0u;
+    desc.bias_count = 0u;
+    desc.accum_from_src2 = 1u;
+    desc.final_output = 0u;
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(&test_model,
+                           NPU_MATRIX_GEMM_ACCUM_HOLD,
+                           &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 4u);
+    TEST_CHECK(test_read_tensor(&desc.c, 0u, 0u, 101));
+    TEST_CHECK(test_read_tensor(&desc.c, 1u, 1u, 104));
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(&test_model,
+                           NPU_MATRIX_GEMM_ACCUM,
+                           &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(test_read_tensor(&desc.c, 0u, 0u, 44));
+    TEST_CHECK(test_read_tensor(&desc.c, 0u, 1u, 56));
+    TEST_CHECK(test_read_tensor(&desc.c, 1u, 0u, 98));
+    TEST_CHECK(test_read_tensor(&desc.c, 1u, 1u, 128));
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(&test_model,
+                           NPU_MATRIX_GEMM_ACCUM_HOLD,
+                           &desc, &progress),
+        NPU_STATUS_BAD_DESC);
+
     desc = test_matrix_base();
     desc.a = test_tensor(NPU_DTYPE_INT4, 0x1800u, 1u, 1u);
     desc.b = test_tensor(NPU_DTYPE_INT4, 0x1900u, 64u, 0u);

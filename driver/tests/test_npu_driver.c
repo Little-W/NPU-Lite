@@ -385,7 +385,19 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_DMA_GATHER_ND);
 
-    fields.opcode = (npu_drv_opcode_t)33;
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 33u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL);
+
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 34u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD);
+
+    fields.opcode = (npu_drv_opcode_t)35;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

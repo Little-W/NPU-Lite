@@ -606,7 +606,10 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(len(products), 2)
         self.assertEqual(
             [item.engine_opcode for item in products],
-            [npu_assembler.OPCODES["matrix"]["GEMM_ACCUM"]] * 2,
+            [
+                npu_assembler.OPCODES["matrix"]["GEMM_ACCUM_HOLD"],
+                npu_assembler.OPCODES["matrix"]["GEMM_ACCUM"],
+            ],
         )
         self.assertEqual(
             [((item.payload >> 8) & 0x3F) + 1 for item in products],
@@ -621,7 +624,20 @@ class EndToEndCompilerTests(unittest.TestCase):
                     == npu_assembler.OPCODES["matrix"]["GEMM_ZERO"]
                 ]
             ),
-            2,
+            1,
+        )
+        self.assertEqual(
+            len(
+                [
+                    operation
+                    for operation in result.assembled_operations
+                    if operation.engine_opcode
+                    == npu_assembler.OPCODES["matrix"][
+                        "GEMM_ZERO_LOCAL"
+                    ]
+                ]
+            ),
+            1,
         )
         accumulator_refs = {
             (item.payload >> 38) & 0x3FFF for item in products
@@ -760,7 +776,9 @@ class EndToEndCompilerTests(unittest.TestCase):
                     operation
                     for operation in result.assembled_operations
                     if operation.engine_opcode
-                    == npu_assembler.OPCODES["matrix"]["GEMM_ZERO"]
+                    == npu_assembler.OPCODES["matrix"][
+                        "GEMM_ZERO_LOCAL"
+                    ]
                 ]
             ),
             1,

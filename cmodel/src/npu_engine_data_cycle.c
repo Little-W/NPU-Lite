@@ -1117,8 +1117,8 @@ static void npu_engine_data_prepare_compute(
         uint64_t groups_n;
         uint64_t groups_k;
 
-        if (model->engine.opcode ==
-            NPU_MATRIX_GEMM_ZERO) {
+        if (model->engine.opcode == NPU_MATRIX_GEMM_ZERO ||
+            model->engine.opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
             return;
         }
         groups_m = npu_engine_data_ceil_div(

@@ -140,7 +140,9 @@ typedef enum {
     NPU_MATRIX_GEMM = 0x40,
     NPU_MATRIX_BMM = 0x41,
     NPU_MATRIX_GEMM_ACCUM = 0x42,
-    NPU_MATRIX_GEMM_ZERO = 0x43
+    NPU_MATRIX_GEMM_ZERO = 0x43,
+    NPU_MATRIX_GEMM_ZERO_LOCAL = 0x44,
+    NPU_MATRIX_GEMM_ACCUM_HOLD = 0x45
 } npu_matrix_opcode_t;
 
 typedef enum {
@@ -549,6 +551,19 @@ typedef struct {
     npu_perf_t perf;
     npu_cfe_model_t cfe;
     uint8_t descriptor_diagnostic_mode;
+
+    /*
+     * Private Matrix Engine state for one M<=64, N<=64 INT32 partial-sum
+     * block. The cache is not part of L1 and is valid only between
+     * GEMM_ZERO_LOCAL, GEMM_ACCUM_HOLD, and the consuming GEMM_ACCUM.
+     */
+    int32_t matrix_psum_cache[64u * 64u];
+    uint64_t matrix_psum_c_addr;
+    uint32_t matrix_psum_m;
+    uint32_t matrix_psum_n;
+    uint32_t matrix_psum_ldc_bytes;
+    uint8_t matrix_psum_valid;
+    uint8_t matrix_psum_has_data;
 
     /*
      * Private, temporary fault recorder used by the cycle adapters. Public

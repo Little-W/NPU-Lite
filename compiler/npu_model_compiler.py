@@ -2044,11 +2044,12 @@ def _make_matrix_zero_task(
     m: int,
     n: int,
     high_level_node: str,
+    local: bool = False,
 ) -> VirtualTask:
     return VirtualTask(
         name=name,
         engine="matrix",
-        opcode="GEMM_ZERO",
+        opcode="GEMM_ZERO_LOCAL" if local else "GEMM_ZERO",
         reads=(),
         writes=(destination.name,),
         descriptor={
@@ -2074,6 +2075,7 @@ def _make_matrix_accum_task(
     n: int,
     k: int,
     high_level_node: str,
+    hold: bool = False,
 ) -> VirtualTask:
     if destination.dtype != "int32":
         raise fail("lowering", f"{name} accumulator must use int32")
@@ -2087,7 +2089,7 @@ def _make_matrix_accum_task(
     return VirtualTask(
         name=name,
         engine="matrix",
-        opcode="GEMM_ACCUM",
+        opcode="GEMM_ACCUM_HOLD" if hold else "GEMM_ACCUM",
         reads=(source.name, weight.name, destination.name),
         writes=(destination.name,),
         descriptor={
@@ -2208,6 +2210,12 @@ def lower_blocked_matmul(
 ) -> list[VirtualTask]:
     m, k = source.shape
     n = weight.shape[1]
+    use_psum_bypass = (
+        k > matrix_outer_product.INSTRUCTION_DIMENSION_LIMIT
+        and source.dtype == "int8"
+        and weight.dtype == "int8"
+        and n % 2 == 0
+    )
     source_address_grain = 64 // DTYPE_BITS[source.dtype]
     destination_address_grain = 64 // DTYPE_BITS[destination.dtype]
     block_m = _matrix_axis_block_size(
@@ -2252,6 +2260,11 @@ def lower_blocked_matmul(
         target,
         allocator,
     )
+    if use_psum_bypass:
+        # The first hardware cache holds one output block.  Keep all K
+        # blocks for that output adjacent before moving to another block.
+        row_slots = 1
+        column_slots = 1
     try:
         plan = matrix_outer_product.build_matrix_schedule(
             m,
@@ -2383,6 +2396,7 @@ def lower_blocked_matmul(
                             m=row.size,
                             n=column.size,
                             high_level_node=operator.name,
+                            local=use_psum_bypass,
                         )
                     )
 
@@ -2439,6 +2453,10 @@ def lower_blocked_matmul(
                             n=product_step.column.size,
                             k=reduction.size,
                             high_level_node=operator.name,
+                            hold=(
+                                use_psum_bypass
+                                and not product_step.last_reduction
+                            ),
                         )
                     )
                 else:
