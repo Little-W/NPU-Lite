@@ -7,7 +7,8 @@ STRESS_MODELS := million_transformer large_matrix_transformer
 	large-compile large-check large-clean relocation-test \
 	million-test million-model million-compile million-check \
 	million-clean matrix-test matrix-model matrix-compile \
-	matrix-check matrix-clean $(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
+	matrix-check matrix-clean stress-test \
+	$(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
 
 all: test
 
@@ -68,6 +69,8 @@ matrix-check:
 
 matrix-clean:
 	$(MAKE) -C large_matrix_transformer clean
+
+stress-test: $(STRESS_MODELS)
 
 model:
 	@for model in $(MODELS); do \

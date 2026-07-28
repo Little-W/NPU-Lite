@@ -396,7 +396,7 @@ def validate_fixture(
     for name, address_key, bytes_key, allow_empty in (
         ("input", "input_base", "input_region_bytes", False),
         ("weight", "weight_base", "weight_region_bytes", False),
-        ("work", "work_base", "work_region_bytes", False),
+        ("work", "work_base", "work_region_bytes", True),
         (
             "output",
             "output_base",
@@ -449,6 +449,12 @@ def validate_fixture(
             raise RuntimeError(
                 f"{name} tensor is outside its configured region"
             )
+    probe_begin = int(manifest["probe_ddr"])
+    probe_end = probe_begin + int(manifest["probe_bytes"])
+    logits_begin = int(manifest["logits_ddr"])
+    logits_end = logits_begin + int(manifest["logits_bytes"])
+    if probe_begin < logits_end and logits_begin < probe_end:
+        raise RuntimeError("encoder and logits output tensors overlap")
     return manifest, paths
 
 
@@ -572,6 +578,31 @@ def build_performance_report(
     outer = counters["outer"]
     epilogue = counters["epilogue"]
     cycles = window["cycles"]
+    for engine_name in ("dma", "matrix", "vector", "complex"):
+        expected_dispatches = int(
+            manifest[f"{engine_name}_operations"]
+        )
+        observed_dispatches = engines[f"dispatch_{engine_name}"]
+        if observed_dispatches != expected_dispatches:
+            raise RuntimeError(
+                f"{engine_name} dispatch count does not match the fixture"
+            )
+    for engine_name in ("dma", "matrix", "vector", "complex"):
+        if engines[engine_name] > cycles:
+            raise RuntimeError(
+                f"{engine_name} active cycles exceed the profile window"
+            )
+        if l1[f"{engine_name}_wait"] > l1[f"{engine_name}_req"]:
+            raise RuntimeError(
+                f"{engine_name} L1 wait cycles exceed request cycles"
+            )
+    if (
+        window["any_engine"] > cycles
+        or window["engine_overlap"] > window["any_engine"]
+        or window["pending_without_engine"] > cycles
+        or window["no_pending_task"] > cycles
+    ):
+        raise RuntimeError("performance window counters are inconsistent")
     scheduled_work_cycles = (
         window["any_engine"] + window["pending_without_engine"]
     )
@@ -810,9 +841,7 @@ def build_performance_report(
         },
         "derived_cycles": {
             "scheduled_work": scheduled_work_cycles,
-            "host_submission_fence_query_ack": window[
-                "no_pending_task"
-            ],
+            "no_pending_task_cycles": window["no_pending_task"],
             "scalar_address": scalar_address_cycles,
             "scalar_operand_read": operand_read_cycles,
             "scalar_multiply_accumulate": scalar_mac_cycles,

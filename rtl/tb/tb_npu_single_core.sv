@@ -210,6 +210,8 @@ module tb_npu_single_core;
 `endif
     logic [39:0] transformer_output_ddr_q;
     logic [31:0] transformer_output_bytes_q;
+    logic [39:0] transformer_m_axi_addr_base_q;
+    logic [39:0] transformer_m_axi_addr_limit_q;
 `endif
     logic [63:0] read_data;
     logic [63:0] ctl_data;
@@ -667,6 +669,18 @@ module tb_npu_single_core;
                      13'd4095)) begin
                     $fatal(1, "NPU AXI Master emitted an invalid read");
                 end
+`ifdef NPU_TRANSFORMER_E2E
+                if ((m_axi_araddr_o <
+                     transformer_m_axi_addr_base_q) ||
+                    ({1'b0, m_axi_araddr_o} +
+                     ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >
+                     {1'b0, transformer_m_axi_addr_limit_q})) begin
+                    $fatal(
+                        1,
+                        "Transformer AXI read exceeds configured memory"
+                    );
+                end
+`endif
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
                 if ((m_axi_araddr_o < finite_m_axi_addr_base_q) ||
                     ({1'b0, m_axi_araddr_o} +
@@ -697,6 +711,15 @@ module tb_npu_single_core;
                     $fatal(1, "unexpected NPU AXI write-address handshake");
                 end
 `ifdef NPU_TRANSFORMER_E2E
+                if ((m_axi_awaddr_o <
+                     transformer_m_axi_addr_base_q) ||
+                    ({1'b0, m_axi_awaddr_o} + 41'd7 >
+                     {1'b0, transformer_m_axi_addr_limit_q})) begin
+                    $fatal(
+                        1,
+                        "Transformer AXI write exceeds configured memory"
+                    );
+                end
                 if ((m_axi_awid_o != 8'd0) ||
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
                     (m_axi_awaddr_o < finite_m_axi_addr_base_q) ||
@@ -1167,6 +1190,8 @@ module tb_npu_single_core;
         system_dma_write_check_q = 1'b1;
         transformer_output_ddr_q = 40'd0;
         transformer_output_bytes_q = 32'd0;
+        transformer_m_axi_addr_base_q = 40'd0;
+        transformer_m_axi_addr_limit_q = 40'd0;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         transformer_logits_ddr_q = 40'd0;
         transformer_logits_bytes_q = 32'd0;
@@ -1413,6 +1438,8 @@ module tb_npu_single_core;
 `endif
         transformer_output_ddr_q = 40'(output_ddr);
         transformer_output_bytes_q = output_bytes;
+        transformer_m_axi_addr_base_q = 40'(m_axi_addr_base);
+        transformer_m_axi_addr_limit_q = 40'(m_axi_addr_limit);
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         transformer_logits_ddr_q = 40'(logits_ddr);
         transformer_logits_bytes_q = logits_bytes;

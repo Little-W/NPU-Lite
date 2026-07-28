@@ -526,6 +526,32 @@ def weight_summary(model: keras.Model) -> dict[str, float | int]:
     }
 
 
+def validate_reference_outputs(outputs_q: Sequence[np.ndarray]) -> None:
+    for index, values in enumerate(outputs_q):
+        flattened = np.asarray(values, dtype=np.int8).reshape(-1)
+        nonzero = int(np.count_nonzero(flattened))
+        unique = int(np.unique(flattened).size)
+        energy = int(
+            np.sum(
+                flattened.astype(np.int64)
+                * flattened.astype(np.int64),
+                dtype=np.int64,
+            )
+        )
+        minimum_nonzero = max(1, (flattened.size * 3) // 4)
+        minimum_unique = min(8, flattened.size)
+        if (
+            nonzero < minimum_nonzero
+            or unique < minimum_unique
+            or energy < flattened.size
+        ):
+            raise RuntimeError(
+                f"output_{index} reference data lacks numerical variety: "
+                f"nonzero={nonzero}/{flattened.size}, unique={unique}, "
+                f"energy={energy}"
+            )
+
+
 def logical_matrices() -> list[dict[str, int | str]]:
     result: list[dict[str, int | str]] = []
     for block in range(ENCODER_BLOCKS):
@@ -620,6 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         encode_q5(value, f"output_{index}")
         for index, value in enumerate(outputs)
     ]
+    validate_reference_outputs(outputs_q)
 
     expected_parameters = (
         ENCODER_BLOCKS
