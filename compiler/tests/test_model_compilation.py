@@ -255,7 +255,8 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(result.tensors["y"].storage_bytes, 2)
         weight = result.tensors["weight"]
         weight_offset = (
-            weight.ddr_addr - result.runtime["constant_base_ddr"]
+            weight.ddr_offset -
+            result.runtime["constant_region_offset"]
         )
         self.assertEqual(
             result.constant_image[weight_offset : weight_offset + 2],
@@ -1152,7 +1153,8 @@ class EndToEndCompilerTests(unittest.TestCase):
         )
         query = result.tensors["wq"]
         query_offset = (
-            query.ddr_addr - result.runtime["constant_base_ddr"]
+            query.ddr_offset -
+            result.runtime["constant_region_offset"]
         )
         self.assertEqual(
             result.constant_image[
@@ -1168,7 +1170,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             compiler.TargetConfig(),
         )
         key = result.tensors["wk"]
-        key_offset = key.ddr_addr - result.runtime["constant_base_ddr"]
+        key_offset = (
+            key.ddr_offset -
+            result.runtime["constant_region_offset"]
+        )
         self.assertEqual(
             result.constant_image[
                 key_offset : key_offset + len(packed_key)
@@ -1261,8 +1266,10 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(bias.storage_bytes, 6)
         self.assertEqual(
             result.constant_image[
-                bias.ddr_addr - result.runtime["constant_base_ddr"] :
-                bias.ddr_addr - result.runtime["constant_base_ddr"] + 6
+                bias.ddr_offset -
+                result.runtime["constant_region_offset"] :
+                bias.ddr_offset -
+                result.runtime["constant_region_offset"] + 6
             ],
             bytes([0x11, 0x11, 0x01, 0x11, 0x11, 0x01]),
         )
@@ -1531,8 +1538,9 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
             )
             self.assertEqual(
-                manifest["deployment_format"], "c-model-package-v1"
+                manifest["deployment_format"], "c-model-package-v2"
             )
+            self.assertEqual(manifest["artifact_version"], 3)
             self.assertEqual(
                 set(manifest["artifacts"]),
                 {"model_model.c", "model_model.h"},
@@ -1697,73 +1705,81 @@ class EndToEndCompilerTests(unittest.TestCase):
                 compiler.TargetConfig(l1_bytes=0x1200),
             )
 
-    def test_40_bit_ddr_top_range_compiles_and_is_exported(self) -> None:
-        address_limit = 1 << 40
-        target = compiler.TargetConfig(
-            ddr_base=address_limit - 256,
-            ddr_bytes=address_limit,
+    def test_relocatable_regions_and_aref_selectors_are_exported(
+        self,
+    ) -> None:
+        result = compiler.compile_model_document(
+            add_model(), compiler.TargetConfig()
         )
-        result = compiler.compile_model_document(add_model(), target)
         self.assertEqual(result.runtime["axi_addr_bits"], 40)
-        self.assertEqual(result.runtime["ddr_base"], address_limit - 256)
-        self.assertEqual(result.runtime["ddr_bytes"], address_limit)
-        self.assertLessEqual(
-            result.runtime["ddr_allocation_end"], address_limit
-        )
-        self.assertTrue(result.low_ir["target"]["gaddr_bases"])
+        self.assertTrue(result.low_ir["target"]["relocatable_gaddr"])
+        self.assertNotIn("gaddr_bases", result.low_ir["target"])
         for tensor in result.tensors.values():
-            if tensor.ddr_addr is None:
+            if tensor.ddr_offset is None:
                 continue
-            self.assertLess(tensor.ddr_addr, address_limit)
+            self.assertIn(
+                tensor.ddr_region,
+                compiler.DDR_REGION_SELECTORS,
+            )
+            self.assertLess(tensor.ddr_offset, 1 << 24)
             self.assertLessEqual(
-                tensor.ddr_addr + tensor.storage_bytes,
-                address_limit,
+                tensor.ddr_offset + tensor.storage_bytes,
+                1 << 24,
             )
 
         header = model_artifacts.build_model_c_header(
-            "top_range", result
+            "relocatable", result
         ).decode("ascii")
         source = model_artifacts.build_model_c_source(
-            "top_range", result
+            "relocatable", result
         ).decode("ascii")
-        self.assertIn("#define TOP_RANGE_MODEL_AXI_ADDR_BITS 40u", header)
-        selected_base = next(
-            value
-            for name, value in result.runtime["gaddr_bases"].items()
-            if name != "zero" and value != 0
+        self.assertIn(
+            "#define RELOCATABLE_MODEL_AXI_ADDR_BITS 40u", header
         )
-        self.assertIn(f"UINT64_C(0x{selected_base:x})", source)
+        self.assertIn(
+            "#define RELOCATABLE_MODEL_INPUT_BASE_SELECT 1u", header
+        )
+        self.assertIn(
+            "#define RELOCATABLE_MODEL_WEIGHT_BASE_SELECT 2u", header
+        )
+        self.assertIn(
+            "#define RELOCATABLE_MODEL_OUTPUT_BASE_SELECT 4u", header
+        )
+        self.assertIn("RELOCATABLE_MODEL_INPUT_BASE", source)
+        commands = {
+            item.name: item for item in result.assembled_operations
+        }
+        constant_aref = (
+            commands["__load_constants"].payload >> 52
+        ) & 0x0FFFFFFF
+        input_aref = (
+            commands["__load_input_x__row_0"].payload >> 52
+        ) & 0x0FFFFFFF
+        output_aref = (
+            commands["__store_output_y__row_0"].payload >> 24
+        ) & 0x0FFFFFFF
+        self.assertEqual((constant_aref >> 24) & 0x7, 2)
+        self.assertEqual((input_aref >> 24) & 0x7, 1)
+        self.assertEqual((output_aref >> 24) & 0x7, 4)
+        self.assertNotEqual((constant_aref >> 24) & 0x7, 0)
+        self.assertNotEqual((input_aref >> 24) & 0x7, 0)
+        self.assertNotEqual((output_aref >> 24) & 0x7, 0)
 
-    def test_40_bit_target_and_allocation_overruns_are_rejected(self) -> None:
-        address_limit = 1 << 40
+    def test_relocatable_region_capacity_errors_are_rejected(self) -> None:
         with self.assertRaisesRegex(
-            compiler.ModelCompileError, r"ddr_base.*below 2\^40"
+            compiler.ModelCompileError, r"at most 2\^24"
         ):
             compiler.compile_model_document(
                 add_model(),
-                compiler.TargetConfig(
-                    ddr_base=address_limit,
-                    ddr_bytes=address_limit,
-                ),
+                compiler.TargetConfig(ddr_bytes=(1 << 24) + 1),
             )
         with self.assertRaisesRegex(
-            compiler.ModelCompileError, r"ddr_bytes.*at most 2\^40"
+            compiler.ModelCompileError,
+            "DDR region allocation",
         ):
             compiler.compile_model_document(
                 add_model(),
-                compiler.TargetConfig(
-                    ddr_bytes=address_limit + 1,
-                ),
-            )
-        with self.assertRaisesRegex(
-            compiler.ModelCompileError, "DDR allocation"
-        ):
-            compiler.compile_model_document(
-                add_model(),
-                compiler.TargetConfig(
-                    ddr_base=address_limit - 128,
-                    ddr_bytes=address_limit,
-                ),
+                compiler.TargetConfig(ddr_bytes=4),
             )
         with self.assertRaisesRegex(
             compiler.ModelCompileError, "axi_addr_bits.*equal 40"
@@ -1773,27 +1789,28 @@ class EndToEndCompilerTests(unittest.TestCase):
                 compiler.TargetConfig(axi_addr_bits=48),
             )
 
-    def test_model_artifact_rejects_bit40_binding(self) -> None:
+    def test_model_artifact_rejects_24_bit_region_overrun(self) -> None:
         result = compiler.compile_model_document(
             add_model(), compiler.TargetConfig()
         )
         runtime = dict(result.runtime)
         runtime["inputs"] = [
-            dict(result.runtime["inputs"][0], ddr_addr=1 << 40)
+            dict(result.runtime["inputs"][0], region_offset=1 << 24)
         ]
         invalid = replace(result, runtime=runtime)
-        with self.assertRaisesRegex(ValueError, r"below 2\^40"):
+        with self.assertRaisesRegex(ValueError, r"fit 24 bits"):
             model_artifacts.build_model_c_header("invalid", invalid)
 
-    def test_model_artifact_rejects_unaligned_global_base(self) -> None:
+    def test_model_artifact_rejects_selector_zero(self) -> None:
         result = compiler.compile_model_document(
             add_model(), compiler.TargetConfig()
         )
         runtime = dict(result.runtime)
-        runtime["gaddr_bases"] = dict(result.runtime["gaddr_bases"])
-        runtime["gaddr_bases"]["input"] = 1
+        runtime["inputs"] = [
+            dict(result.runtime["inputs"][0], base_select=0)
+        ]
         invalid = replace(result, runtime=runtime)
-        with self.assertRaisesRegex(ValueError, r"aligned to 8 bytes"):
+        with self.assertRaisesRegex(ValueError, r"must be in 1..5"):
             model_artifacts.build_model_c_header("invalid", invalid)
 
 

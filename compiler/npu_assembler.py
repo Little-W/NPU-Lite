@@ -359,6 +359,30 @@ def validate_tensor_address(
     space = str(tensor.get("space", "l1")).lower()
     if space != "ddr":
         return
+    relocatable = target.get("relocatable_gaddr", False)
+    if not isinstance(relocatable, bool):
+        raise fail(
+            "target.relocatable_gaddr",
+            "must be true or false",
+        )
+    if relocatable:
+        if address > 0xFFFFFF:
+            raise fail(
+                f"{location}.addr",
+                "relocatable DDR AREF uses a 24-bit region offset",
+            )
+        region_bytes = parse_int(
+            tensor.get("region_bytes", 0),
+            f"{location}.region_bytes",
+            0,
+            1 << 24,
+        )
+        if region_bytes > (1 << 24) - address:
+            raise fail(
+                f"{location}.region_bytes",
+                "reference exceeds the selector's 24-bit offset range",
+            )
+        return
     address_limit = 1 << target_axi_addr_bits(target)
     if address >= address_limit:
         raise fail(
@@ -499,8 +523,32 @@ def encode_aref(
     if space != "ddr":
         raise fail(f"{location}.space", "use l1 or ddr")
     validate_tensor_address(tensor, target, location)
-    bases = gaddr_bases(target)
     selector_value = tensor.get("base_select")
+    relocatable = target.get("relocatable_gaddr", False)
+    if relocatable:
+        if selector_value is None:
+            raise fail(
+                f"{location}.base_select",
+                "relocatable DDR AREF requires a region selector",
+            )
+        if isinstance(selector_value, str):
+            selector = enum_value(
+                GADDR_BASE_CODES,
+                selector_value,
+                f"{location}.base_select",
+            )
+        else:
+            selector = parse_int(
+                selector_value, f"{location}.base_select", 0, 5
+            )
+        if selector == 0:
+            raise fail(
+                f"{location}.base_select",
+                "selector zero is forbidden for relocatable DDR AREF",
+            )
+        return (1 << 27) | (selector << 24) | address
+
+    bases = gaddr_bases(target)
     if selector_value is None:
         candidates = [
             selector
@@ -1361,6 +1409,12 @@ def compile_document(
         raise fail("target.command_format", f"must be {COMMAND_FORMAT!r}")
     target_axi_addr_bits(target)
     gaddr_bases(target)
+    relocatable = target.get("relocatable_gaddr", False)
+    if not isinstance(relocatable, bool):
+        raise fail(
+            "target.relocatable_gaddr",
+            "must be true or false",
+        )
     tensors = normalize_tensors(document, target)
     raw_operations = list_value(document.get("operations"), "operations")
     operations = [

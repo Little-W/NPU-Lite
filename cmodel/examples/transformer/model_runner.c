@@ -1077,6 +1077,12 @@ int main(void)
             sizeof(model_system_memory)));
         operations = npu_example_cmodel_backend_operations(&model_backend);
         CHECK(npu_drv_init(&driver, &operations));
+        CHECK(npu_example_cmodel_configure_global_addresses(
+            &driver,
+            keras_transformer_model_config.gaddr_bases,
+            keras_transformer_model_config.gaddr_region_bytes,
+            keras_transformer_model_config.m_axi_addr_base,
+            keras_transformer_model_config.m_axi_addr_limit));
         CHECK(sync_device_images(&driver));
         CHECK(run_batches(&driver, verbose));
         CHECK(npu_drv_fence(&driver, 1000000u, &fence_result));

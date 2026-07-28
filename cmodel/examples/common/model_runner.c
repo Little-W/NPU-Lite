@@ -94,6 +94,83 @@ static int address_span_valid(uint64_t address, size_t bytes)
            bytes <= MODEL_DDR_BYTES - (size_t)address;
 }
 
+static int resolve_global_reference(uint8_t base_select,
+                                    uint32_t region_offset,
+                                    size_t bytes,
+                                    uint64_t *address)
+{
+    uint64_t base;
+    uint64_t resolved;
+
+    if (address == (uint64_t *)0 ||
+        base_select == 0u ||
+        base_select >= NPU_DRV_GADDR_BASE_COUNT ||
+        region_offset > model_model_config.gaddr_region_bytes[base_select] ||
+        bytes > (size_t)(
+            model_model_config.gaddr_region_bytes[base_select] -
+            region_offset)) {
+        return -1;
+    }
+    base = model_model_config.gaddr_bases[base_select];
+    if (base > UINT64_MAX - region_offset) {
+        return -1;
+    }
+    resolved = base + region_offset;
+    if (!address_span_valid(resolved, bytes) ||
+        resolved < model_model_config.m_axi_addr_base ||
+        (bytes != 0u &&
+         resolved + bytes - 1u >
+             model_model_config.m_axi_addr_limit + UINT64_C(7))) {
+        return -1;
+    }
+    *address = resolved;
+    return 0;
+}
+
+static int binding_address(const model_model_binding_t *binding,
+                           uint64_t *address)
+{
+    if (binding == (const model_model_binding_t *)0) {
+        return -1;
+    }
+    return resolve_global_reference(
+        binding->base_select,
+        binding->region_offset,
+        binding->bytes,
+        address);
+}
+
+static int weight_address(uint64_t *address)
+{
+    return resolve_global_reference(
+        model_model_config.weight_base_select,
+        model_model_config.weight_region_offset,
+        model_model_config.weight_bytes,
+        address);
+}
+
+static int configure_global_addresses(npu_driver_t *driver)
+{
+    npu_drv_global_address_config_t config;
+    uint32_t selector;
+
+    (void)memset(&config, 0, sizeof(config));
+    for (selector = 0u;
+         selector < NPU_DRV_GADDR_BASE_COUNT;
+         selector++) {
+        config.gaddr_bases[selector] =
+            model_model_config.gaddr_bases[selector];
+        config.region_bytes[selector] =
+            model_model_config.gaddr_region_bytes[selector];
+    }
+    config.m_axi_addr_base = model_model_config.m_axi_addr_base;
+    config.m_axi_addr_limit = model_model_config.m_axi_addr_limit;
+    return npu_drv_configure_global_addresses(driver, &config) ==
+                   NPU_DRV_OK
+               ? 0
+               : -1;
+}
+
 static const model_model_binding_t *find_input(const char *name)
 {
     uint32_t index;
@@ -144,6 +221,7 @@ static int initialize_images(const input_payload_t *payloads,
                              size_t payload_count)
 {
     size_t payload_index;
+    uint64_t weights_address;
 
     if (payloads == (const input_payload_t *)0 ||
         payload_count != MODEL_MODEL_INPUT_COUNT ||
@@ -155,15 +233,13 @@ static int initialize_images(const input_payload_t *payloads,
         model_model_config.command_count != MODEL_MODEL_COMMAND_COUNT ||
         model_model_config.weights != model_model_weights ||
         model_model_config.weight_bytes != MODEL_MODEL_WEIGHT_BYTES ||
-        !address_span_valid(
-            MODEL_MODEL_WEIGHT_BASE_DDR,
-            (size_t)MODEL_MODEL_WEIGHT_BYTES)) {
+        weight_address(&weights_address) != 0) {
         return -1;
     }
     (void)memset(model_l1, 0, sizeof(model_l1));
     (void)memset(model_ddr, 0, sizeof(model_ddr));
     (void)memcpy(
-        &model_ddr[MODEL_MODEL_WEIGHT_BASE_DDR],
+        &model_ddr[weights_address],
         model_model_weights,
         (size_t)MODEL_MODEL_WEIGHT_BYTES);
 
@@ -173,16 +249,17 @@ static int initialize_images(const input_payload_t *payloads,
         const input_payload_t *payload = &payloads[payload_index];
         const model_model_binding_t *binding =
             find_input(payload->name);
+        uint64_t address;
 
         if (binding == (const model_model_binding_t *)0 ||
             binding->dtype != NPU_DRV_DTYPE_INT8 ||
             binding->bytes != payload->elements ||
             payload->values == (const int8_t *)0 ||
-            !address_span_valid(binding->ddr_addr, binding->bytes)) {
+            binding_address(binding, &address) != 0) {
             return -1;
         }
         (void)memcpy(
-            &model_ddr[binding->ddr_addr],
+            &model_ddr[address],
             payload->values,
             payload->elements);
     }
@@ -194,10 +271,12 @@ static int sync_for_device(npu_driver_t *driver,
                            size_t payload_count)
 {
     size_t payload_index;
+    uint64_t weights_address;
 
-    if (npu_drv_sync_for_device(
+    if (weight_address(&weights_address) != 0 ||
+        npu_drv_sync_for_device(
             driver,
-            &model_ddr[MODEL_MODEL_WEIGHT_BASE_DDR],
+            &model_ddr[weights_address],
             (size_t)MODEL_MODEL_WEIGHT_BYTES) != NPU_DRV_OK) {
         return -1;
     }
@@ -206,11 +285,13 @@ static int sync_for_device(npu_driver_t *driver,
          payload_index++) {
         const model_model_binding_t *binding =
             find_input(payloads[payload_index].name);
+        uint64_t address;
 
         if (binding == (const model_model_binding_t *)0 ||
+            binding_address(binding, &address) != 0 ||
             npu_drv_sync_for_device(
                 driver,
-                &model_ddr[binding->ddr_addr],
+                &model_ddr[address],
                 binding->bytes) != NPU_DRV_OK) {
             return -1;
         }
@@ -380,6 +461,7 @@ static int execute_device(const input_payload_t *payloads,
     }
     operations = npu_example_cmodel_backend_operations(&model_backend);
     if (npu_drv_init(&driver, &operations) != NPU_DRV_OK ||
+        configure_global_addresses(&driver) != 0 ||
         sync_for_device(&driver, payloads, payload_count) != 0 ||
         run_batches(&driver, verbose) != 0 ||
         npu_drv_fence(&driver, 1000000u, &fence_result) != NPU_DRV_OK) {
@@ -390,12 +472,13 @@ static int execute_device(const input_payload_t *payloads,
          output_index++) {
         const model_model_binding_t *binding =
             &model_model_outputs[output_index];
+        uint64_t address;
 
         if (binding->dtype != NPU_DRV_DTYPE_INT8 ||
-            !address_span_valid(binding->ddr_addr, binding->bytes) ||
+            binding_address(binding, &address) != 0 ||
             npu_drv_sync_for_cpu(
                 &driver,
-                &model_ddr[binding->ddr_addr],
+                &model_ddr[address],
                 binding->bytes) != NPU_DRV_OK) {
             return -1;
         }
@@ -424,16 +507,17 @@ static int read_output(const char *name,
                        size_t elements)
 {
     const model_model_binding_t *binding = find_output(name);
+    uint64_t address;
 
     if (binding == (const model_model_binding_t *)0 ||
         values == (int8_t *)0 ||
         binding->dtype != NPU_DRV_DTYPE_INT8 ||
         binding->bytes != elements ||
         elements > MAX_VECTOR_ELEMENTS ||
-        !address_span_valid(binding->ddr_addr, binding->bytes)) {
+        binding_address(binding, &address) != 0) {
         return -1;
     }
-    (void)memcpy(values, &model_ddr[binding->ddr_addr], elements);
+    (void)memcpy(values, &model_ddr[address], elements);
     return 0;
 }
 
@@ -809,6 +893,9 @@ static int run_cnn(void)
     double absolute_error = 0.0;
     double max_abs_error = 0.0;
     uint64_t count = 0u;
+    uint64_t weights_address;
+    uint64_t input_address;
+    uint64_t output_address;
     float scale = model_scale();
 
     if (MODEL_MODEL_INPUT_COUNT != 1u ||
@@ -818,7 +905,10 @@ static int run_cnn(void)
         input_binding->bytes !=
             EXAMPLE_INPUT_FEATURES * sizeof(int8_t) ||
         output_binding->bytes !=
-            EXAMPLE_OUTPUT_FEATURES * sizeof(int8_t)) {
+            EXAMPLE_OUTPUT_FEATURES * sizeof(int8_t) ||
+        weight_address(&weights_address) != 0 ||
+        binding_address(input_binding, &input_address) != 0 ||
+        binding_address(output_binding, &output_address) != 0) {
         return -1;
     }
     (void)printf(
@@ -826,11 +916,11 @@ static int run_cnn(void)
         "weight_addr=0x%llx weight_bytes=%u "
         "input_addr=0x%llx input_bytes=%u "
         "output_addr=0x%llx output_bytes=%u\n",
-        (unsigned long long)MODEL_MODEL_WEIGHT_BASE_DDR,
+        (unsigned long long)weights_address,
         (unsigned)MODEL_MODEL_WEIGHT_BYTES,
-        (unsigned long long)input_binding->ddr_addr,
+        (unsigned long long)input_address,
         (unsigned)input_binding->bytes,
-        (unsigned long long)output_binding->ddr_addr,
+        (unsigned long long)output_address,
         (unsigned)output_binding->bytes);
     for (sample = 0u; sample < EXAMPLE_SAMPLE_COUNT; sample++) {
         size_t input_offset =

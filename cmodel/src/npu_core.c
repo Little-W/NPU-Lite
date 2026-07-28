@@ -122,9 +122,48 @@ npu_status_t npu_model_init(npu_model_t *model,
     model->l1_size = l1_size;
     model->ddr = ddr;
     model->ddr_size = ddr_size;
+    for (uint32_t index = 0u; index < 6u; index++) {
+        model->gaddr_base[index] = 0u;
+    }
+    model->gaddr_addr_base = 0u;
+    model->gaddr_addr_limit =
+        ddr_size >= 8u ? ((uint64_t)ddr_size - 8u) & ~UINT64_C(7) : 0u;
     model->internal_fault_capture = (void *)0;
     model->internal_bus_trace = (void *)0;
     npu_model_reset(model);
+    return NPU_STATUS_SUCCESS;
+}
+
+npu_status_t npu_model_set_global_address_config(
+    npu_model_t *model,
+    const uint64_t gaddr_base[6],
+    uint64_t address_base,
+    uint64_t address_limit)
+{
+    uint32_t index;
+
+    if (model == (npu_model_t *)0 ||
+        gaddr_base == (const uint64_t *)0 ||
+        model->ddr_size < 8u ||
+        gaddr_base[0] != 0u ||
+        (address_base & 7u) != 0u ||
+        (address_limit & 7u) != 0u ||
+        address_base > address_limit ||
+        address_limit > (uint64_t)model->ddr_size - 8u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 1u; index < 6u; index++) {
+        if ((gaddr_base[index] & 7u) != 0u ||
+            gaddr_base[index] < address_base ||
+            gaddr_base[index] > address_limit) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    }
+    for (index = 0u; index < 6u; index++) {
+        model->gaddr_base[index] = gaddr_base[index];
+    }
+    model->gaddr_addr_base = address_base;
+    model->gaddr_addr_limit = address_limit;
     return NPU_STATUS_SUCCESS;
 }
 

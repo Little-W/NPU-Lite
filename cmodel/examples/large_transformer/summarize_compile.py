@@ -131,11 +131,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 len(batch) for batch in batches
             ),
             "weight_bytes": weight_bytes,
-            "ddr_base": int(manifest["ddr_base"]),
-            "ddr_bytes": int(manifest["ddr_bytes"]),
-            "ddr_allocation_end": int(
-                manifest["ddr_allocation_end"]
+            "ddr_region_capacity_bytes": int(
+                manifest["ddr_region_capacity_bytes"]
             ),
+            "ddr_regions": manifest["ddr_regions"],
             "engine_operation_counts": dict(
                 sorted(engine_counts.items())
             ),
@@ -169,7 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"compile_summary={args.output} parameters={parameters} "
         f"weight_bytes={weight_bytes} commands={command_count} "
         f"batches={len(batches)} "
-        f"ddr_end=0x{int(manifest['ddr_allocation_end']):x}"
+        f"regions={manifest['ddr_regions']}"
     )
     return 0
 

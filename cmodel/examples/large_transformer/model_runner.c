@@ -370,6 +370,13 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"batch_count\": %u,\n"
             "  \"weight_bytes\": %u,\n"
             "  \"weight_ddr\": %llu,\n"
+            "  \"input_base\": %llu,\n"
+            "  \"weight_base\": %llu,\n"
+            "  \"work_base\": %llu,\n"
+            "  \"output_base\": %llu,\n"
+            "  \"kv_base\": %llu,\n"
+            "  \"m_axi_addr_base\": %llu,\n"
+            "  \"m_axi_addr_limit\": %llu,\n"
             "  \"weights_fnv1a64\": \"%016llx\",\n"
             "  \"l1_bytes\": %u,\n"
             "  \"system_memory_bytes\": %u,\n"
@@ -394,6 +401,13 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
             (unsigned)MODEL_MODEL_WEIGHT_BYTES,
             (unsigned long long)MODEL_MODEL_WEIGHT_BASE_DDR,
+            (unsigned long long)MODEL_MODEL_INPUT_BASE,
+            (unsigned long long)MODEL_MODEL_WEIGHT_BASE,
+            (unsigned long long)MODEL_MODEL_WORK_BASE,
+            (unsigned long long)MODEL_MODEL_OUTPUT_BASE,
+            (unsigned long long)MODEL_MODEL_KV_BASE,
+            (unsigned long long)MODEL_MODEL_M_AXI_ADDR_BASE,
+            (unsigned long long)MODEL_MODEL_M_AXI_ADDR_LIMIT,
             (unsigned long long)fnv1a64(
                 (const int8_t *)model_model_weights,
                 MODEL_MODEL_WEIGHT_BYTES),
@@ -668,6 +682,12 @@ static int execute_model(void)
     }
     operations = npu_example_cmodel_backend_operations(&model_backend);
     if (npu_drv_init(&driver, &operations) != NPU_DRV_OK ||
+        npu_example_cmodel_configure_global_addresses(
+            &driver,
+            model_model_config.gaddr_bases,
+            model_model_config.gaddr_region_bytes,
+            model_model_config.m_axi_addr_base,
+            model_model_config.m_axi_addr_limit) != 0 ||
         npu_drv_sync_for_device(
             &driver,
             &model_ddr[MODEL_MODEL_WEIGHT_BASE_DDR],

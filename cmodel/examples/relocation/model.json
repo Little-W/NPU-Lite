@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "model": {
+    "name": "relocation_add"
+  },
+  "inputs": [
+    {
+      "name": "x",
+      "shape": [
+        1,
+        8
+      ],
+      "dtype": "int8"
+    }
+  ],
+  "constants": [
+    {
+      "name": "bias",
+      "shape": [
+        1,
+        8
+      ],
+      "dtype": "int8",
+      "data": [
+        10,
+        20,
+        -30,
+        40,
+        50,
+        -60,
+        70,
+        -80
+      ]
+    }
+  ],
+  "operators": [
+    {
+      "name": "add_bias",
+      "type": "Add",
+      "inputs": [
+        "x",
+        "bias"
+      ],
+      "outputs": [
+        "y"
+      ]
+    }
+  ],
+  "outputs": [
+    "y"
+  ]
+}

@@ -143,6 +143,57 @@ class AssemblerTests(unittest.TestCase):
                 "tensor",
             )
 
+    def test_relocatable_ddr_aref_requires_nonzero_selector(self) -> None:
+        target = {
+            "axi_addr_bits": 40,
+            "relocatable_gaddr": True,
+        }
+        encoded = npu_assembler.encode_aref(
+            {
+                "addr": 0x345678,
+                "space": "ddr",
+                "base_select": "output",
+                "dtype": "int8",
+                "region_bytes": 16,
+            },
+            target,
+            "tensor",
+        )
+        self.assertEqual(encoded, 0x0C345678)
+        for reference in (
+            {
+                "addr": 0,
+                "space": "ddr",
+                "dtype": "int8",
+            },
+            {
+                "addr": 0,
+                "space": "ddr",
+                "base_select": 0,
+                "dtype": "int8",
+            },
+        ):
+            with self.assertRaisesRegex(
+                npu_assembler.CompileError,
+                "selector",
+            ):
+                npu_assembler.encode_aref(
+                    reference, target, "tensor"
+                )
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "24-bit"
+        ):
+            npu_assembler.encode_aref(
+                {
+                    "addr": 1 << 24,
+                    "space": "ddr",
+                    "base_select": "input",
+                    "dtype": "int8",
+                },
+                target,
+                "tensor",
+            )
+
     def test_dma_destination_high_nibble_is_rejected(self) -> None:
         tensors = {
             "src": {"addr": 0x100, "space": "l1", "dtype": "int4"},

@@ -537,6 +537,9 @@ typedef struct {
     size_t l1_size;
     uint8_t *ddr;
     size_t ddr_size;
+    uint64_t gaddr_base[6];
+    uint64_t gaddr_addr_base;
+    uint64_t gaddr_addr_limit;
     uint64_t cycle;
     uint64_t next_submit_seq;
     int16_t active_slot[NPU_ENGINE_COUNT];
@@ -567,6 +570,15 @@ npu_status_t npu_model_init(npu_model_t *model,
                             size_t l1_size,
                             uint8_t *ddr,
                             size_t ddr_size);
+/*
+ * Configure the five relocatable global-address selectors and the inclusive
+ * 64-bit-beat address range visible to the functional model.
+ */
+npu_status_t npu_model_set_global_address_config(
+    npu_model_t *model,
+    const uint64_t gaddr_base[6],
+    uint64_t address_base,
+    uint64_t address_limit);
 void npu_model_reset(npu_model_t *model);
 
 npu_event_ref_t npu_event_none(void);

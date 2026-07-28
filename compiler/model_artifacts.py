@@ -35,26 +35,34 @@ def _artifact_integer(value: Any, location: str) -> int:
     return value
 
 
-def _check_global_region(
-    address: Any,
+def _check_relocatable_region(
+    selector: Any,
+    offset: Any,
     size: Any,
     location: str,
-    address_limit: int,
 ) -> None:
-    parsed_address = _artifact_integer(address, f"{location}.address")
+    parsed_selector = _artifact_integer(
+        selector, f"{location}.base_select"
+    )
+    parsed_offset = _artifact_integer(
+        offset, f"{location}.region_offset"
+    )
     parsed_size = _artifact_integer(size, f"{location}.bytes")
-    if parsed_address < 0 or parsed_address >= address_limit:
+    if parsed_selector < 1 or parsed_selector > 5:
         raise ValueError(
-            f"{location}.address must be below "
-            f"2^{npu_assembler.AXI_ADDR_BITS}"
+            f"{location}.base_select must be in 1..5 for a relocatable "
+            "model object"
+        )
+    if parsed_offset < 0 or parsed_offset >= 1 << 24:
+        raise ValueError(
+            f"{location}.region_offset must fit 24 bits"
         )
     if parsed_size < 0:
         raise ValueError(f"{location}.bytes must be nonnegative")
-    if parsed_size > address_limit - parsed_address:
+    if parsed_size > (1 << 24) - parsed_offset:
         raise ValueError(
-            f"{location} ends at 0x{parsed_address + parsed_size:x}, "
-            f"outside the {npu_assembler.AXI_ADDR_BITS}-bit AXI "
-            "address range"
+            f"{location} exceeds the selected region's 24-bit offset "
+            "range"
         )
 
 
@@ -68,73 +76,72 @@ def validate_model_global_addresses(result: Any) -> None:
             "runtime.axi_addr_bits must equal "
             f"{npu_assembler.AXI_ADDR_BITS}"
         )
-    address_limit = 1 << bits
-    ddr_base = _artifact_integer(runtime.get("ddr_base"), "runtime.ddr_base")
-    ddr_bytes = _artifact_integer(
-        runtime.get("ddr_bytes"), "runtime.ddr_bytes"
+    capacity = _artifact_integer(
+        runtime.get("ddr_region_capacity_bytes"),
+        "runtime.ddr_region_capacity_bytes",
     )
-    allocation_end = _artifact_integer(
-        runtime.get("ddr_allocation_end"),
-        "runtime.ddr_allocation_end",
-    )
-    if ddr_base < 0 or ddr_base >= address_limit:
+    if capacity <= 0 or capacity > 1 << 24:
         raise ValueError(
-            f"runtime.ddr_base must be below 2^{bits}"
+            "runtime.ddr_region_capacity_bytes must be in 1..2^24"
         )
-    if ddr_bytes <= ddr_base or ddr_bytes > address_limit:
+    regions = runtime.get("ddr_regions")
+    if not isinstance(regions, dict):
+        raise ValueError("runtime.ddr_regions must be an object")
+    expected_regions = {
+        name: selector
+        for name, selector in npu_assembler.GADDR_BASE_CODES.items()
+        if selector != 0
+    }
+    if set(regions) != set(expected_regions):
         raise ValueError(
-            f"runtime.ddr_bytes must be above ddr_base and at most 2^{bits}"
+            "runtime.ddr_regions must contain input, weight, work, "
+            "output, and kv"
         )
-    if allocation_end < ddr_base or allocation_end > ddr_bytes:
-        raise ValueError(
-            "runtime.ddr_allocation_end must be within the configured "
-            "DDR range"
+    for name, selector in expected_regions.items():
+        region = regions[name]
+        if not isinstance(region, dict):
+            raise ValueError(f"runtime.ddr_regions.{name} must be an object")
+        observed_selector = _artifact_integer(
+            region.get("selector"),
+            f"runtime.ddr_regions.{name}.selector",
         )
+        observed_bytes = _artifact_integer(
+            region.get("bytes"),
+            f"runtime.ddr_regions.{name}.bytes",
+        )
+        if observed_selector != selector:
+            raise ValueError(
+                f"runtime.ddr_regions.{name}.selector must be {selector}"
+            )
+        if observed_bytes < 0 or observed_bytes > capacity:
+            raise ValueError(
+                f"runtime.ddr_regions.{name}.bytes exceeds the configured "
+                "region capacity"
+            )
 
-    _check_global_region(
-        runtime["constant_base_ddr"],
+    _check_relocatable_region(
+        runtime["constant_base_select"],
+        runtime["constant_region_offset"],
         runtime["constant_bytes"],
         "runtime.constants",
-        address_limit,
     )
     for group_name in ("inputs", "outputs"):
         for index, binding in enumerate(runtime[group_name]):
-            _check_global_region(
-                binding["ddr_addr"],
+            _check_relocatable_region(
+                binding["base_select"],
+                binding["region_offset"],
                 binding["bytes"],
                 f"runtime.{group_name}[{index}]",
-                address_limit,
             )
     for index, entry in enumerate(runtime.get("memory_plan", [])):
-        if entry.get("ddr_addr") is None:
+        if entry.get("region_offset") is None:
             continue
-        _check_global_region(
-            entry["ddr_addr"],
+        _check_relocatable_region(
+            entry["base_select"],
+            entry["region_offset"],
             entry["bytes"],
             f"runtime.memory_plan[{index}]",
-            address_limit,
         )
-
-    bases = runtime.get("gaddr_bases")
-    if not isinstance(bases, dict):
-        raise ValueError("runtime.gaddr_bases must be an object")
-    expected_names = set(npu_assembler.GADDR_BASE_CODES)
-    if set(bases) != expected_names:
-        raise ValueError(
-            "runtime.gaddr_bases must contain zero, input, weight, work, "
-            "output, and kv"
-        )
-    for name in npu_assembler.GADDR_BASE_CODES:
-        _check_global_region(
-            bases[name],
-            0,
-            f"runtime.gaddr_bases.{name}",
-            address_limit,
-        )
-        if int(bases[name]) & 0x7:
-            raise ValueError(
-                f"runtime.gaddr_bases.{name} must be aligned to 8 bytes"
-            )
 
 
 def sha256_bytes(content: bytes) -> str:
@@ -217,6 +224,7 @@ def _binding_rows(
     values: Sequence[Mapping[str, Any]],
     *,
     max_rank: int,
+    upper: str,
 ) -> str:
     if not values:
         return "    {0},"
@@ -229,10 +237,20 @@ def _binding_rows(
                 f"exceeds generated C rank limit {max_rank}"
             )
         shape = value_shape + [0] * (max_rank - len(value_shape))
+        selector = int(value["base_select"])
+        selector_name = next(
+            name
+            for name, code in npu_assembler.GADDR_BASE_CODES.items()
+            if code == selector
+        )
+        offset = int(value["region_offset"])
         rows.append(
             "    {"
             + f"{c_string(str(value['name']))}, "
-            + f"UINT64_C(0x{int(value['ddr_addr']):x}), "
+            + f"{selector}u, "
+            + f"UINT32_C(0x{offset:x}), "
+            + f"{upper}_{selector_name.upper()}_BASE + "
+            + f"UINT64_C(0x{offset:x}), "
             + f"UINT64_C(0x{int(value['l1_addr']):x}), "
             + f"{int(value['bytes'])}u, "
             + f"{npu_assembler.DTYPE_CODES[str(value['dtype'])]}u, "
@@ -283,6 +301,50 @@ def _batch_metadata(
     return rows, command_ids
 
 
+def _region_layout(
+    result: Any,
+) -> tuple[list[tuple[str, int, int]], dict[str, int], int]:
+    regions = result.runtime["ddr_regions"]
+    ordered = [
+        (name, selector, int(regions[name]["bytes"]))
+        for name, selector in sorted(
+            (
+                (name, selector)
+                for name, selector in npu_assembler.GADDR_BASE_CODES.items()
+                if selector != 0
+            ),
+            key=lambda item: item[1],
+        )
+    ]
+    offsets: dict[str, int] = {}
+    cursor = 0
+    for name, _selector, size in ordered:
+        cursor = (cursor + 255) & ~255
+        offsets[name] = cursor
+        cursor += max(8, (size + 7) & ~7)
+    total_bytes = max(8, (cursor + 7) & ~7)
+    return ordered, offsets, total_bytes
+
+
+def default_region_base_config(
+    result: Any,
+    system_memory_base: int = 0,
+) -> dict[str, Any]:
+    """Return the defaults used by the generated C configuration macros."""
+
+    if system_memory_base < 0 or system_memory_base & 7:
+        raise ValueError("system_memory_base must be nonnegative and aligned")
+    regions, offsets, total_bytes = _region_layout(result)
+    bases = {"zero": 0}
+    for name, _selector, _bytes in regions:
+        bases[name] = system_memory_base + offsets[name]
+    return {
+        "gaddr_bases": bases,
+        "m_axi_addr_base": system_memory_base,
+        "m_axi_addr_limit": system_memory_base + total_bytes - 8,
+    }
+
+
 def build_model_c_header(
     stem: str,
     result: Any,
@@ -301,10 +363,45 @@ def build_model_c_header(
     batch_execution = result.runtime["batch_execution"]
     command_count = len(result.command_image) // 16
     weight_bytes = len(result.constant_image)
+    regions, default_region_offsets, default_total_bytes = _region_layout(
+        result
+    )
     _batch_rows, batch_ids = _batch_metadata(batches, batch_execution)
+    memory_macros = (
+        f"#ifdef {upper}_MEMORY_CONFIG_HEADER\n"
+        f"#include {upper}_MEMORY_CONFIG_HEADER\n"
+        "#endif\n\n"
+        f"#ifndef {upper}_SYSTEM_MEMORY_BASE\n"
+        f"#define {upper}_SYSTEM_MEMORY_BASE UINT64_C(0)\n"
+        "#endif\n"
+    )
+    for name, selector, region_bytes in regions:
+        name_upper = name.upper()
+        memory_macros += (
+            f"#define {upper}_{name_upper}_BASE_SELECT {selector}u\n"
+            f"#define {upper}_{name_upper}_REGION_BYTES "
+            f"{region_bytes}u\n"
+            f"#ifndef {upper}_{name_upper}_BASE\n"
+            f"#define {upper}_{name_upper}_BASE "
+            f"({upper}_SYSTEM_MEMORY_BASE + "
+            f"UINT64_C(0x{default_region_offsets[name]:x}))\n"
+            "#endif\n"
+        )
+    memory_macros += (
+        f"#ifndef {upper}_M_AXI_ADDR_BASE\n"
+        f"#define {upper}_M_AXI_ADDR_BASE {upper}_SYSTEM_MEMORY_BASE\n"
+        "#endif\n"
+        f"#ifndef {upper}_M_AXI_ADDR_LIMIT\n"
+        f"#define {upper}_M_AXI_ADDR_LIMIT "
+        f"({upper}_SYSTEM_MEMORY_BASE + "
+        f"UINT64_C(0x{default_total_bytes - 8:x}))\n"
+        "#endif\n\n"
+    )
     content = (
         f"#ifndef {guard}\n#define {guard}\n\n"
         "#include <stdint.h>\n\n"
+        + memory_macros
+        +
         "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
         "typedef struct {\n"
         "    uint64_t low;\n"
@@ -312,6 +409,8 @@ def build_model_c_header(
         f"}} {symbol}_cmd128_t;\n\n"
         "typedef struct {\n"
         "    const char *name;\n"
+        "    uint8_t base_select;\n"
+        "    uint32_t region_offset;\n"
         "    uint64_t ddr_addr;\n"
         "    uint64_t l1_addr;\n"
         "    uint32_t bytes;\n"
@@ -342,9 +441,13 @@ def build_model_c_header(
         "    uint32_t command_count;\n"
         "    const uint8_t *weights;\n"
         "    uint32_t weight_bytes;\n"
-        "    uint64_t weight_base_ddr;\n"
+        "    uint8_t weight_base_select;\n"
+        "    uint32_t weight_region_offset;\n"
         "    uint64_t weight_base_l1;\n"
         "    uint64_t gaddr_bases[6];\n"
+        "    uint32_t gaddr_region_bytes[6];\n"
+        "    uint64_t m_axi_addr_base;\n"
+        "    uint64_t m_axi_addr_limit;\n"
         "    uint8_t axi_addr_bits;\n"
         f"    const {symbol}_binding_t *inputs;\n"
         "    uint32_t input_count;\n"
@@ -366,8 +469,10 @@ def build_model_c_header(
         f"#define {upper}_WEIGHT_BYTES {weight_bytes}u\n"
         f"#define {upper}_WEIGHT_STORAGE_BYTES "
         f"{_storage_count(weight_bytes)}u\n"
+        f"#define {upper}_WEIGHT_REGION_OFFSET "
+        f"UINT32_C(0x{int(result.runtime['constant_region_offset']):x})\n"
         f"#define {upper}_WEIGHT_BASE_DDR "
-        f"UINT64_C(0x{int(result.runtime['constant_base_ddr']):x})\n"
+        f"({upper}_WEIGHT_BASE + {upper}_WEIGHT_REGION_OFFSET)\n"
         f"#define {upper}_WEIGHT_BASE_L1 "
         f"UINT64_C(0x{int(result.runtime['constant_base_l1']):x})\n"
         f"#define {upper}_INPUT_COUNT {len(inputs)}u\n"
@@ -422,18 +527,23 @@ def build_model_c_source(
     batches = result.runtime["batches"]
     batch_execution = result.runtime["batch_execution"]
     batch_rows, batch_ids = _batch_metadata(batches, batch_execution)
-    gaddr_bases = [
-        int(result.runtime["gaddr_bases"][name])
-        for name, _selector in sorted(
-            npu_assembler.GADDR_BASE_CODES.items(),
-            key=lambda item: item[1],
-        )
+    regions, _default_offsets, _default_total_bytes = _region_layout(result)
+    gaddr_bases = ["UINT64_C(0)"] + [
+        f"{upper}_{name.upper()}_BASE"
+        for name, _selector, _bytes in regions
+    ]
+    gaddr_region_bytes = ["0u"] + [
+        f"{upper}_{name.upper()}_REGION_BYTES"
+        for name, _selector, _bytes in regions
     ]
     gaddr_base_row = (
         "    {"
-        + ", ".join(
-            f"UINT64_C(0x{address:x})" for address in gaddr_bases
-        )
+        + ", ".join(gaddr_bases)
+        + "},\n"
+    )
+    gaddr_region_bytes_row = (
+        "    {"
+        + ", ".join(gaddr_region_bytes)
         + "},\n"
     )
     command_batches = (
@@ -479,11 +589,11 @@ def build_model_c_source(
         + "\n};\n\n"
         f"const {symbol}_binding_t {symbol}_inputs"
         f"[{upper}_INPUT_STORAGE_COUNT] = {{\n"
-        + _binding_rows(inputs, max_rank=max_rank)
+        + _binding_rows(inputs, max_rank=max_rank, upper=upper)
         + "\n};\n\n"
         f"const {symbol}_binding_t {symbol}_outputs"
         f"[{upper}_OUTPUT_STORAGE_COUNT] = {{\n"
-        + _binding_rows(outputs, max_rank=max_rank)
+        + _binding_rows(outputs, max_rank=max_rank, upper=upper)
         + "\n};\n\n"
         f"const {symbol}_operation_t {symbol}_operations"
         f"[{upper}_OPERATION_STORAGE_COUNT] = {{\n"
@@ -504,10 +614,15 @@ def build_model_c_source(
         f"    {upper}_COMMAND_COUNT,\n"
         f"    {symbol}_weights,\n"
         f"    {upper}_WEIGHT_BYTES,\n"
-        f"    {upper}_WEIGHT_BASE_DDR,\n"
+        f"    {upper}_WEIGHT_BASE_SELECT,\n"
+        f"    {upper}_WEIGHT_REGION_OFFSET,\n"
         f"    {upper}_WEIGHT_BASE_L1,\n"
         + gaddr_base_row
+        + gaddr_region_bytes_row
+        + f"    {upper}_M_AXI_ADDR_BASE,\n"
+        + f"    {upper}_M_AXI_ADDR_LIMIT,\n"
         + f"    {upper}_AXI_ADDR_BITS,\n"
+        +
         f"    {symbol}_inputs,\n"
         f"    {upper}_INPUT_COUNT,\n"
         f"    {symbol}_outputs,\n"
@@ -531,11 +646,11 @@ def build_model_manifest(
     validate_model_global_addresses(result)
     return canonical_json(
         {
-            "artifact_version": 2,
+            "artifact_version": 3,
             "model_name": result.model_name,
             "source": source_path.name,
             "source_sha256": sha256_bytes(source_path.read_bytes()),
-            "deployment_format": "c-model-package-v1",
+            "deployment_format": "c-model-package-v2",
             "pipeline": [
                 "high-level-model",
                 "low-level-json-ir",
@@ -545,12 +660,11 @@ def build_model_manifest(
             ],
             "command_format": npu_assembler.COMMAND_FORMAT,
             "axi_addr_bits": result.runtime["axi_addr_bits"],
-            "gaddr_bases": result.runtime["gaddr_bases"],
-            "ddr_base": result.runtime["ddr_base"],
-            "ddr_bytes": result.runtime["ddr_bytes"],
-            "ddr_allocation_end": result.runtime[
-                "ddr_allocation_end"
+            "relocatable_global_addresses": True,
+            "ddr_region_capacity_bytes": result.runtime[
+                "ddr_region_capacity_bytes"
             ],
+            "ddr_regions": result.runtime["ddr_regions"],
             "command_count": len(result.assembled_operations),
             "external_descriptor_bytes": 0,
             "weight_bytes": len(result.constant_image),
@@ -736,9 +850,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--l1-bytes", type=parse_cli_int, default=256 * 1024
     )
-    parser.add_argument("--ddr-base", type=parse_cli_int, default=0x20000)
     parser.add_argument(
-        "--ddr-bytes", type=parse_cli_int, default=2 * 1024 * 1024
+        "--ddr-bytes",
+        type=parse_cli_int,
+        default=2 * 1024 * 1024,
+        help=(
+            "maximum bytes allocated inside each relocatable DDR region; "
+            "must not exceed 2^24"
+        ),
     )
     parser.add_argument("--mt", type=parse_cli_int, default=8)
     parser.add_argument("--kt", type=parse_cli_int, default=16)
@@ -767,7 +886,6 @@ def run_cli(
     target = target_type(
         l1_base=args.l1_base,
         l1_bytes=args.l1_bytes,
-        ddr_base=args.ddr_base,
         ddr_bytes=args.ddr_bytes,
         axi_addr_bits=npu_assembler.AXI_ADDR_BITS,
         mt=args.mt,

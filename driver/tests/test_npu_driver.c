@@ -451,6 +451,7 @@ static int test_driver(void)
     npu_drv_task_status_t task;
     npu_drv_event_result_t event_result;
     npu_drv_event_t event;
+    npu_drv_global_address_config_t address_config;
     uint64_t raw;
 
     fake_platform_reset(&fake);
@@ -481,6 +482,48 @@ static int test_driver(void)
               &driver,
               NPU_DRV_REG_PARAM_L1_LIMIT,
               UINT64_C(0x0000000000100000)) == NPU_DRV_ERANGE);
+    (void)memset(&address_config, 0, sizeof(address_config));
+    address_config.gaddr_bases[1] = UINT64_C(0x00100000);
+    address_config.gaddr_bases[2] = UINT64_C(0x00110000);
+    address_config.gaddr_bases[3] = UINT64_C(0x00120000);
+    address_config.gaddr_bases[4] = UINT64_C(0x00130000);
+    address_config.gaddr_bases[5] = UINT64_C(0x00140000);
+    address_config.region_bytes[1] = 0x1000u;
+    address_config.region_bytes[2] = 0x2000u;
+    address_config.region_bytes[3] = 0u;
+    address_config.region_bytes[4] = 0x800u;
+    address_config.region_bytes[5] = 0u;
+    address_config.m_axi_addr_base = UINT64_C(0x00100000);
+    address_config.m_axi_addr_limit = UINT64_C(0x00140ff8);
+    CHECK(npu_drv_validate_global_address_config(&address_config) ==
+          NPU_DRV_OK);
+    CHECK(npu_drv_configure_global_addresses(
+              &driver, &address_config) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_INPUT_BASE / 8u] ==
+          address_config.gaddr_bases[1]);
+    CHECK(fake.registers[NPU_DRV_REG_WEIGHT_BASE / 8u] ==
+          address_config.gaddr_bases[2]);
+    CHECK(fake.registers[NPU_DRV_REG_WORK_BASE / 8u] ==
+          address_config.gaddr_bases[3]);
+    CHECK(fake.registers[NPU_DRV_REG_OUTPUT_BASE / 8u] ==
+          address_config.gaddr_bases[4]);
+    CHECK(fake.registers[NPU_DRV_REG_KV_BASE / 8u] ==
+          address_config.gaddr_bases[5]);
+    CHECK(fake.registers[NPU_DRV_REG_M_AXI_ADDR_BASE / 8u] ==
+          address_config.m_axi_addr_base);
+    CHECK(fake.registers[NPU_DRV_REG_M_AXI_ADDR_LIMIT / 8u] ==
+          address_config.m_axi_addr_limit);
+    address_config.gaddr_bases[1] |= 1u;
+    CHECK(npu_drv_validate_global_address_config(&address_config) ==
+          NPU_DRV_EINVAL);
+    address_config.gaddr_bases[1] &= ~UINT64_C(7);
+    address_config.region_bytes[2] = (1u << 24) + 1u;
+    CHECK(npu_drv_validate_global_address_config(&address_config) ==
+          NPU_DRV_ERANGE);
+    address_config.region_bytes[2] = 0x2000u;
+    address_config.m_axi_addr_limit = UINT64_C(0x00110000);
+    CHECK(npu_drv_validate_global_address_config(&address_config) ==
+          NPU_DRV_ERANGE);
     CHECK(npu_drv_irq_enable(
               &driver, NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR) ==
           NPU_DRV_OK);

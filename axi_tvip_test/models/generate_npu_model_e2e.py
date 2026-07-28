@@ -354,6 +354,30 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
     )
     if result.runtime["command_format"] != "cmd128":
         raise RuntimeError("compiler did not emit cmd128")
+    address_config = compiler.model_artifacts.default_region_base_config(
+        result
+    )
+    gaddr_bases = address_config["gaddr_bases"]
+    selector_names = {
+        selector: name
+        for name, selector in compiler.DDR_REGION_SELECTORS.items()
+    }
+
+    def global_address(binding: dict[str, Any]) -> int:
+        selector = int(binding["base_select"])
+        if selector not in selector_names:
+            raise RuntimeError(
+                f"invalid relocatable selector {selector}"
+            )
+        return (
+            int(gaddr_bases[selector_names[selector]]) +
+            int(binding["region_offset"])
+        )
+
+    weight_address = (
+        int(gaddr_bases["weight"]) +
+        int(result.runtime["constant_region_offset"])
+    )
 
     operations = result.assembled_operations
     if not operations:
@@ -439,7 +463,7 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
     input_records: list[dict[str, Any]] = []
     preload_regions: list[tuple[int, bytes]] = [
         (
-            int(result.runtime["constant_base_ddr"]),
+            weight_address,
             result.constant_image,
         )
     ]
@@ -459,7 +483,7 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
             )
         record = {
             "name": name,
-            "address": int(binding["ddr_addr"]),
+            "address": global_address(binding),
             "bytes": len(content),
             "dtype": tensor.dtype,
             "values": values,
@@ -486,7 +510,7 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
         tensor = result.tensors[name]
         record = {
             "name": name,
-            "address": int(binding["ddr_addr"]),
+            "address": global_address(binding),
             "bytes": int(binding["bytes"]),
             "dtype": tensor.dtype,
             "shape": list(binding["shape"]),
@@ -534,7 +558,21 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
         "--weights",
         str(weights_bin.resolve()),
         "--weight-address",
-        hex(int(result.runtime["constant_base_ddr"])),
+        hex(weight_address),
+        "--input-base",
+        hex(int(gaddr_bases["input"])),
+        "--weight-base",
+        hex(int(gaddr_bases["weight"])),
+        "--work-base",
+        hex(int(gaddr_bases["work"])),
+        "--output-base",
+        hex(int(gaddr_bases["output"])),
+        "--kv-base",
+        hex(int(gaddr_bases["kv"])),
+        "--address-base",
+        hex(int(address_config["m_axi_addr_base"])),
+        "--address-limit",
+        hex(int(address_config["m_axi_addr_limit"])),
     ]
     for record, path in zip(input_records, input_paths):
         runner_command.extend(
@@ -713,7 +751,7 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
     # output bindings, then starts the DPI result image at metadata[12].
     metadata[3] = len(hardware_expected)
     metadata[4] = len(output_records)
-    metadata[5] = int(result.runtime["constant_base_ddr"])
+    metadata[5] = weight_address
     metadata[6] = len(result.constant_image)
     metadata[7] = len(input_records)
     metadata[8] = sum(
@@ -728,6 +766,13 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
     metadata[13] = METADATA_VERSION
     metadata[14] = len(trace_records)
     metadata[15] = len(trace_expected)
+    metadata[16] = int(gaddr_bases["input"])
+    metadata[17] = int(gaddr_bases["weight"])
+    metadata[18] = int(gaddr_bases["work"])
+    metadata[19] = int(gaddr_bases["output"])
+    metadata[20] = int(gaddr_bases["kv"])
+    metadata[21] = int(address_config["m_axi_addr_base"])
+    metadata[22] = int(address_config["m_axi_addr_limit"])
     for index, record in enumerate(output_records):
         base = 64 + index * 3
         metadata[base] = record["address"]
@@ -776,7 +821,10 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
         "command_ids": command_ids,
         "opcodes": opcode_values,
         "batch_sizes": batch_sizes,
-        "weight_address": int(result.runtime["constant_base_ddr"]),
+        "weight_address": weight_address,
+        "gaddr_bases": gaddr_bases,
+        "m_axi_addr_base": int(address_config["m_axi_addr_base"]),
+        "m_axi_addr_limit": int(address_config["m_axi_addr_limit"]),
         "weight_bytes": len(result.constant_image),
         "weight_sha256": sha256(result.constant_image),
         "inputs": [

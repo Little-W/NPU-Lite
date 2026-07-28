@@ -46,6 +46,14 @@ DTYPE_LIMITS = {
 }
 MAX_RANK = 5
 CMD_FIFO_MAX_BURST_COMMANDS = 8
+DDR_REGION_SELECTORS = {
+    "input": 1,
+    "weight": 2,
+    "work": 3,
+    "output": 4,
+    "kv": 5,
+}
+DDR_REGION_OFFSET_LIMIT = 1 << 24
 
 
 class ModelCompileError(ValueError):
@@ -64,7 +72,8 @@ class TensorInfo:
     layout: str = "linear"
     storage_bytes: int = 0
     l1_addr: int | None = None
-    ddr_addr: int | None = None
+    ddr_region: str | None = None
+    ddr_offset: int | None = None
     alias_of: str | None = None
     storage_id: str | None = None
     allocation_bytes: int = 0
@@ -87,7 +96,6 @@ class OperatorInfo:
 class TargetConfig:
     l1_base: int = 0x1000
     l1_bytes: int = 256 * 1024
-    ddr_base: int = 0x20000
     ddr_bytes: int = 2 * 1024 * 1024
     axi_addr_bits: int = npu_assembler.AXI_ADDR_BITS
     mt: int = 8
@@ -1082,25 +1090,19 @@ def validate_target(target: TargetConfig) -> None:
     for name, value in (
         ("l1_base", target.l1_base),
         ("l1_bytes", target.l1_bytes),
-        ("ddr_base", target.ddr_base),
         ("ddr_bytes", target.ddr_bytes),
     ):
         if value < 0:
             raise fail(f"target.{name}", "must be nonnegative")
     if target.l1_base >= target.l1_bytes:
         raise fail("target.l1_base", "must be below the L1 capacity")
-    if target.ddr_base >= axi_addr_limit:
-        raise fail(
-            "target.ddr_base",
-            f"must be below 2^{target.axi_addr_bits}",
-        )
-    if target.ddr_bytes > axi_addr_limit:
+    if target.ddr_bytes > DDR_REGION_OFFSET_LIMIT:
         raise fail(
             "target.ddr_bytes",
-            f"must be at most 2^{target.axi_addr_bits}",
+            "must be at most 2^24 bytes for a relocatable region",
         )
-    if target.ddr_base >= target.ddr_bytes:
-        raise fail("target.ddr_base", "must be below the DDR capacity")
+    if target.ddr_bytes <= 0:
+        raise fail("target.ddr_bytes", "must be positive")
     for name, value in (
         ("mt", target.mt),
         ("kt", target.kt),
@@ -1260,16 +1262,23 @@ def allocate_model_storage(
     outputs: Sequence[str],
     target: TargetConfig,
     arena: ConstantArena,
-) -> tuple[AddressAllocator, AddressAllocator, bytes]:
+) -> tuple[AddressAllocator, dict[str, AddressAllocator], bytes]:
     constant_image = arena.finalize()
     l1_allocator = AddressAllocator(
         align_up(target.l1_base, 256), target.l1_bytes, "L1 allocation"
     )
-    ddr_allocator = AddressAllocator(
-        align_up(target.ddr_base, 256), target.ddr_bytes, "DDR allocation"
-    )
+    ddr_allocators = {
+        name: AddressAllocator(
+            0,
+            target.ddr_bytes,
+            f"{name} DDR region allocation",
+        )
+        for name in DDR_REGION_SELECTORS
+    }
     constant_l1_base = l1_allocator.allocate(len(constant_image), 256)
-    constant_ddr_base = ddr_allocator.allocate(len(constant_image), 256)
+    constant_ddr_offset = ddr_allocators["weight"].allocate(
+        len(constant_image), 256
+    )
 
     for name, (offset, size, _dtype, layout) in arena.entries.items():
         if name in tensors:
@@ -1284,7 +1293,8 @@ def allocate_model_storage(
             )
             tensors[name] = tensor
         tensor.l1_addr = constant_l1_base + offset
-        tensor.ddr_addr = constant_ddr_base + offset
+        tensor.ddr_region = "weight"
+        tensor.ddr_offset = constant_ddr_offset + offset
         tensor.storage_bytes = size
         tensor.allocation_bytes = size
         tensor.storage_id = f"constant:{name}"
@@ -1293,32 +1303,33 @@ def allocate_model_storage(
     allocate_high_level_l1(tensors, operators, l1_allocator)
     for tensor in list(tensors.values()):
         if tensor.kind == "input":
-            tensor.ddr_addr = ddr_allocator.allocate(
+            tensor.ddr_region = "input"
+            tensor.ddr_offset = ddr_allocators["input"].allocate(
                 tensor.storage_bytes, 64
             )
 
     for name in outputs:
         tensor = tensors[name]
-        tensor.ddr_addr = ddr_allocator.allocate(tensor.storage_bytes, 64)
-    axi_addr_limit = 1 << target.axi_addr_bits
-    if ddr_allocator.cursor > axi_addr_limit:
-        raise fail(
-            "DDR allocation",
-            f"end address 0x{ddr_allocator.cursor:x} exceeds the "
-            f"{target.axi_addr_bits}-bit AXI address range",
+        tensor.ddr_region = "output"
+        tensor.ddr_offset = ddr_allocators["output"].allocate(
+            tensor.storage_bytes, 64
         )
     for tensor in tensors.values():
-        if tensor.ddr_addr is None:
+        if tensor.ddr_offset is None:
             continue
-        end = tensor.ddr_addr + tensor.storage_bytes
-        if tensor.ddr_addr >= axi_addr_limit or end > axi_addr_limit:
+        end = tensor.ddr_offset + tensor.storage_bytes
+        if (
+            tensor.ddr_region not in DDR_REGION_SELECTORS
+            or tensor.ddr_offset < 0
+            or end > DDR_REGION_OFFSET_LIMIT
+        ):
             raise fail(
-                "DDR allocation",
+                "DDR region allocation",
                 f"tensor {tensor.name!r} occupies "
-                f"0x{tensor.ddr_addr:x}..0x{end:x}, outside the "
-                f"{target.axi_addr_bits}-bit AXI address range",
+                f"offsets 0x{tensor.ddr_offset:x}..0x{end:x}, outside "
+                "its selector's 24-bit offset range",
             )
-    return l1_allocator, ddr_allocator, constant_image
+    return l1_allocator, ddr_allocators, constant_image
 
 
 def element_bytes(dtype: str, count: int = 1) -> int:
@@ -1369,15 +1380,23 @@ def add_internal_tensor(
 
 
 def tensor_reference(tensor: TensorInfo, space: str = "l1") -> dict[str, Any]:
-    address = tensor.l1_addr if space == "l1" else tensor.ddr_addr
+    address = tensor.l1_addr if space == "l1" else tensor.ddr_offset
     if address is None:
         raise fail("lowering", f"tensor {tensor.name!r} has no {space} address")
-    return {
+    reference = {
         "addr": address,
         "space": space,
         "dtype": tensor.dtype,
         "region_bytes": tensor.storage_bytes,
     }
+    if space == "ddr":
+        if tensor.ddr_region not in DDR_REGION_SELECTORS:
+            raise fail(
+                "lowering",
+                f"tensor {tensor.name!r} has no relocatable DDR selector",
+            )
+        reference["base_select"] = tensor.ddr_region
+    return reference
 
 
 def vector_dimensions(shape: tuple[int, ...]) -> tuple[int, int]:
@@ -3970,8 +3989,8 @@ def constant_block_bases(
 ) -> tuple[int, int]:
     for name, (offset, _size, _dtype, _layout) in arena.entries.items():
         tensor = tensors[name]
-        assert tensor.l1_addr is not None and tensor.ddr_addr is not None
-        return tensor.l1_addr - offset, tensor.ddr_addr - offset
+        assert tensor.l1_addr is not None and tensor.ddr_offset is not None
+        return tensor.l1_addr - offset, tensor.ddr_offset - offset
     raise fail("constants", "constant arena has no entries")
 
 
@@ -3999,6 +4018,7 @@ def lower_model_tasks(
                     "src0": {
                         "addr": constant_ddr,
                         "space": "ddr",
+                        "base_select": "weight",
                         "dtype": "int8",
                         "region_bytes": len(constant_image),
                     },
@@ -4024,7 +4044,7 @@ def lower_model_tasks(
     for tensor in list(tensors.values()):
         if tensor.kind != "input":
             continue
-        if tensor.ddr_addr is None:
+        if tensor.ddr_offset is None:
             raise fail("lowering", f"input {tensor.name} has no DDR address")
         tasks.append(
             VirtualTask(
@@ -4062,7 +4082,7 @@ def lower_model_tasks(
         )
     for index, name in enumerate(outputs):
         tensor = tensors[name]
-        if tensor.ddr_addr is None:
+        if tensor.ddr_offset is None:
             raise fail("lowering", f"output {name} has no DDR address")
         tasks.append(
             VirtualTask(
@@ -4843,42 +4863,38 @@ def expand_inline_tasks(
     return result
 
 
-def global_address_bases(
+def validate_relocatable_global_references(
     tasks: Sequence[VirtualTask],
-    target: TargetConfig,
-) -> dict[str, int]:
-    """Choose register bases for the physical byte addresses used by tasks."""
-
-    address_limit = 1 << target.axi_addr_bits
-    window_bytes = 1 << 24
-    windows: set[int] = set()
+) -> None:
+    """Require each DDR reference to carry a named selector and 24-bit offset."""
 
     def visit(value: Any, location: str) -> None:
         if isinstance(value, Mapping):
             if str(value.get("space", "")).lower() == "ddr":
-                address = parse_int(
+                selector = value.get("base_select")
+                if selector not in DDR_REGION_SELECTORS:
+                    raise fail(
+                        f"{location}.base_select",
+                        "must be input, weight, work, output, or kv",
+                    )
+                offset = parse_int(
                     value.get("addr"),
                     f"{location}.addr",
                     0,
-                    address_limit - 1,
+                    DDR_REGION_OFFSET_LIMIT - 1,
                 )
-                if "region_bytes" in value:
-                    region_bytes = parse_int(
-                        value["region_bytes"],
+                region_bytes = parse_int(
+                    value.get("region_bytes", 0),
+                    f"{location}.region_bytes",
+                    0,
+                    DDR_REGION_OFFSET_LIMIT,
+                )
+                if region_bytes > DDR_REGION_OFFSET_LIMIT - offset:
+                    raise fail(
                         f"{location}.region_bytes",
-                        0,
-                        address_limit,
+                        "reference exceeds the selector's 24-bit offset "
+                        "range",
                     )
-                    if region_bytes > address_limit - address:
-                        raise fail(
-                            f"{location}.region_bytes",
-                            f"region ending at "
-                            f"0x{address + region_bytes:x} exceeds the "
-                            f"{target.axi_addr_bits}-bit AXI address range",
-                        )
-                window = address & ~(window_bytes - 1)
-                if window != 0:
-                    windows.add(window)
             for name, nested in value.items():
                 visit(nested, f"{location}.{name}")
         elif isinstance(value, (list, tuple)):
@@ -4888,18 +4904,6 @@ def global_address_bases(
     for task in tasks:
         visit(task.descriptor, f"task {task.name}")
 
-    selector_names = ("input", "weight", "work", "output", "kv")
-    if len(windows) > len(selector_names):
-        raise fail(
-            "lowering",
-            "global tensor starts occupy more than five 24-bit address "
-            "windows",
-        )
-    return {
-        selector_names[index]: base
-        for index, base in enumerate(sorted(windows))
-    }
-
 
 def build_low_ir(
     tensors: Mapping[str, TensorInfo],
@@ -4907,7 +4911,7 @@ def build_low_ir(
     target: TargetConfig,
 ) -> tuple[dict[str, Any], list[VirtualTask]]:
     inline_tasks = expand_inline_tasks(tasks, tensors, target)
-    gaddr_bases = global_address_bases(inline_tasks, target)
+    validate_relocatable_global_references(inline_tasks)
     base_dependencies = task_dependencies(inline_tasks, tensors)
     base_dependencies = remove_redundant_task_dependencies(
         inline_tasks, base_dependencies
@@ -5056,7 +5060,7 @@ def build_low_ir(
             "name": "single-core",
             "command_format": npu_assembler.COMMAND_FORMAT,
             "axi_addr_bits": target.axi_addr_bits,
-            "gaddr_bases": gaddr_bases,
+            "relocatable_gaddr": True,
             "mt": target.mt,
             "kt": target.kt,
             "nt": target.nt,
@@ -5097,7 +5101,8 @@ def runtime_metadata(
     bindings = lambda values: [
         {
             "name": tensor.name,
-            "ddr_addr": tensor.ddr_addr,
+            "base_select": DDR_REGION_SELECTORS[tensor.ddr_region],
+            "region_offset": tensor.ddr_offset,
             "l1_addr": tensor.l1_addr,
             "shape": list(tensor.shape),
             "dtype": tensor.dtype,
@@ -5152,13 +5157,14 @@ def runtime_metadata(
         for index, batch in enumerate(batches)
     ]
     return {
-        "runtime_version": 1,
+        "runtime_version": 2,
         "model_name": model_name,
         "command_format": npu_assembler.COMMAND_FORMAT,
         "command_bits": 128,
         "command_count": len(assembled),
         "external_descriptor_bytes": 0,
-        "constant_base_ddr": ddr_base,
+        "constant_base_select": DDR_REGION_SELECTORS["weight"],
+        "constant_region_offset": ddr_base,
         "constant_base_l1": l1_base,
         "constant_bytes": len(constant_image),
         "constant_sha256": sha256_bytes(constant_image),
@@ -5188,7 +5194,13 @@ def runtime_metadata(
                 "bytes": tensor.storage_bytes,
                 "allocation_bytes": tensor.allocation_bytes,
                 "l1_addr": tensor.l1_addr,
-                "ddr_addr": tensor.ddr_addr,
+                "base_select": (
+                    None
+                    if tensor.ddr_region is None
+                    else DDR_REGION_SELECTORS[tensor.ddr_region]
+                ),
+                "ddr_region": tensor.ddr_region,
+                "region_offset": tensor.ddr_offset,
                 "alias_of": tensor.alias_of,
                 "storage_id": tensor.storage_id,
                 "reused_from": tensor.reused_from,
@@ -5210,7 +5222,7 @@ def compile_model_document(
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target
     )
-    allocator, ddr_allocator, constant_image = allocate_model_storage(
+    allocator, ddr_allocators, constant_image = allocate_model_storage(
         tensors, operators, outputs, target, arena
     )
     tasks = lower_model_tasks(
@@ -5236,17 +5248,13 @@ def compile_model_document(
         constant_image,
     )
     runtime["axi_addr_bits"] = target.axi_addr_bits
-    runtime["ddr_base"] = target.ddr_base
-    runtime["ddr_bytes"] = target.ddr_bytes
-    runtime["ddr_allocation_end"] = ddr_allocator.cursor
-    configured_bases = low_ir["target"]["gaddr_bases"]
-    runtime["gaddr_bases"] = {
-        name: (
-            0
-            if name == "zero"
-            else int(configured_bases.get(name, 0))
-        )
-        for name in npu_assembler.GADDR_BASE_CODES
+    runtime["ddr_region_capacity_bytes"] = target.ddr_bytes
+    runtime["ddr_regions"] = {
+        name: {
+            "selector": selector,
+            "bytes": ddr_allocators[name].cursor,
+        }
+        for name, selector in DDR_REGION_SELECTORS.items()
     }
     runtime["command_bytes"] = len(command_image)
     runtime["command_sha256"] = sha256_bytes(command_image)

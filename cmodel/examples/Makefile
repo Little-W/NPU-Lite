@@ -3,7 +3,8 @@ LARGE_MODELS := large_transformer
 
 .PHONY: all test model compile check test-gcc test-clang \
 	test-sanitize regress clean large-test large-model \
-	large-compile large-check large-clean $(MODELS) $(LARGE_MODELS)
+	large-compile large-check large-clean relocation-test \
+	$(MODELS) $(LARGE_MODELS)
 
 all: test
 
@@ -28,6 +29,9 @@ large-check:
 
 large-clean:
 	$(MAKE) -C large_transformer clean
+
+relocation-test:
+	$(MAKE) -C relocation test
 
 model:
 	@for model in $(MODELS); do \
@@ -69,3 +73,4 @@ clean:
 		$(MAKE) -C $$model clean || exit $$?; \
 	done
 	$(MAKE) -C large_transformer clean
+	$(MAKE) -C relocation clean

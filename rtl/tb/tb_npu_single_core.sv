@@ -26,6 +26,13 @@ module tb_npu_single_core;
 `endif
 
     localparam logic [23:0] CSR_CORE_CONTROL = 24'h000040;
+    localparam logic [23:0] CSR_INPUT_BASE = 24'h000058;
+    localparam logic [23:0] CSR_WEIGHT_BASE = 24'h000060;
+    localparam logic [23:0] CSR_WORK_BASE = 24'h000068;
+    localparam logic [23:0] CSR_OUTPUT_BASE = 24'h000070;
+    localparam logic [23:0] CSR_KV_BASE = 24'h000078;
+    localparam logic [23:0] CSR_M_AXI_ADDR_BASE = 24'h000080;
+    localparam logic [23:0] CSR_M_AXI_ADDR_LIMIT = 24'h000088;
     localparam logic [23:0] CSR_L1_HOST_ACCESS_CONTROL = 24'h0000f0;
     localparam logic [23:0] CMD_FIFO_DATA = 24'h020000;
     localparam logic [23:0] CMD_RSP_FIFO = 24'h020008;
@@ -976,6 +983,13 @@ module tb_npu_single_core;
         longint unsigned weight_ddr;
         longint unsigned input_ddr;
         longint unsigned output_ddr;
+        longint unsigned input_base;
+        longint unsigned weight_base;
+        longint unsigned work_base;
+        longint unsigned output_base;
+        longint unsigned kv_base;
+        longint unsigned m_axi_addr_base;
+        longint unsigned m_axi_addr_limit;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         longint unsigned logits_ddr;
         longint unsigned expected_probe_hash;
@@ -1062,6 +1076,20 @@ module tb_npu_single_core;
               "WEIGHT_BYTES plusarg is missing");
         check($value$plusargs("WEIGHT_DDR=%d", weight_ddr),
               "WEIGHT_DDR plusarg is missing");
+        check($value$plusargs("INPUT_BASE=%d", input_base),
+              "INPUT_BASE plusarg is missing");
+        check($value$plusargs("WEIGHT_BASE=%d", weight_base),
+              "WEIGHT_BASE plusarg is missing");
+        check($value$plusargs("WORK_BASE=%d", work_base),
+              "WORK_BASE plusarg is missing");
+        check($value$plusargs("OUTPUT_BASE=%d", output_base),
+              "OUTPUT_BASE plusarg is missing");
+        check($value$plusargs("KV_BASE=%d", kv_base),
+              "KV_BASE plusarg is missing");
+        check($value$plusargs("M_AXI_ADDR_BASE=%d", m_axi_addr_base),
+              "M_AXI_ADDR_BASE plusarg is missing");
+        check($value$plusargs("M_AXI_ADDR_LIMIT=%d", m_axi_addr_limit),
+              "M_AXI_ADDR_LIMIT plusarg is missing");
         check($value$plusargs("INPUT_HEX=%s", input_hex),
               "INPUT_HEX plusarg is missing");
         check($value$plusargs("INPUT_BYTES=%d", input_bytes),
@@ -1196,6 +1224,18 @@ module tb_npu_single_core;
         protocol_checks_enable = 1'b1;
         check(!accept_new_cmd_o,
               "NPU accepted Transformer commands before START");
+        axi_write_single(CSR_M_AXI_ADDR_BASE, 64'd0, 8'hff);
+        axi_write_single(
+            CSR_M_AXI_ADDR_LIMIT, m_axi_addr_limit, 8'hff
+        );
+        axi_write_single(CSR_INPUT_BASE, input_base, 8'hff);
+        axi_write_single(CSR_WEIGHT_BASE, weight_base, 8'hff);
+        axi_write_single(CSR_WORK_BASE, work_base, 8'hff);
+        axi_write_single(CSR_OUTPUT_BASE, output_base, 8'hff);
+        axi_write_single(CSR_KV_BASE, kv_base, 8'hff);
+        axi_write_single(
+            CSR_M_AXI_ADDR_BASE, m_axi_addr_base, 8'hff
+        );
         axi_write_single(CSR_CORE_CONTROL, 64'h1, 8'hff);
         axi_write_single(CSR_L1_HOST_ACCESS_CONTROL, 64'h1, 8'hff);
         repeat (2) @(posedge core_clk_i);

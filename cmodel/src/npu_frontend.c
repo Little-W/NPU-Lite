@@ -97,7 +97,10 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
     npu_frontend_store_u64(cmd_wire, 8u, high_beat);
     npu_wire_limits_reference(&limits);
     limits.l1_bytes = model->config.l1_bytes;
-    limits.gaddr_limit = model->ddr_size;
+    limits.gaddr_limit = model->gaddr_addr_limit + UINT64_C(8);
+    for (uint32_t base = 0u; base < 6u; base++) {
+        limits.gaddr_base[base] = model->gaddr_base[base];
+    }
     limits.dma_max_burst_beats =
         model->config.dma_max_burst_beats;
     limits.dma_max_outstanding =

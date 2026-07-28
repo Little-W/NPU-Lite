@@ -4,6 +4,124 @@
 
 #define BACKEND_HANDSHAKE_LIMIT 100000u
 
+static int backend_apply_global_addresses(
+    npu_example_cmodel_backend_t *backend)
+{
+    return npu_model_set_global_address_config(
+               &backend->model,
+               backend->gaddr_bases,
+               backend->m_axi_addr_base,
+               backend->m_axi_addr_limit) == NPU_STATUS_SUCCESS
+               ? 0
+               : -1;
+}
+
+static int backend_mmio_read64(
+    void *context,
+    uint32_t offset,
+    uint64_t *value)
+{
+    npu_example_cmodel_backend_t *backend =
+        (npu_example_cmodel_backend_t *)context;
+
+    if (backend == (npu_example_cmodel_backend_t *)0 ||
+        value == (uint64_t *)0) {
+        return -1;
+    }
+    switch (offset) {
+    case NPU_DRV_REG_INPUT_BASE:
+        *value = backend->gaddr_bases[1];
+        return 0;
+    case NPU_DRV_REG_WEIGHT_BASE:
+        *value = backend->gaddr_bases[2];
+        return 0;
+    case NPU_DRV_REG_WORK_BASE:
+        *value = backend->gaddr_bases[3];
+        return 0;
+    case NPU_DRV_REG_OUTPUT_BASE:
+        *value = backend->gaddr_bases[4];
+        return 0;
+    case NPU_DRV_REG_KV_BASE:
+        *value = backend->gaddr_bases[5];
+        return 0;
+    case NPU_DRV_REG_M_AXI_ADDR_BASE:
+        *value = backend->m_axi_addr_base;
+        return 0;
+    case NPU_DRV_REG_M_AXI_ADDR_LIMIT:
+        *value = backend->m_axi_addr_limit;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+static int backend_mmio_write64(
+    void *context,
+    uint32_t offset,
+    uint64_t value,
+    uint8_t strobe)
+{
+    npu_example_cmodel_backend_t *backend =
+        (npu_example_cmodel_backend_t *)context;
+    uint64_t previous;
+    uint32_t selector = 0u;
+
+    if (backend == (npu_example_cmodel_backend_t *)0 ||
+        strobe != NPU_DRV_FULL_WSTRB ||
+        (value & 7u) != 0u ||
+        (value & ~NPU_DRV_PHYS_ADDR_MASK) != 0u) {
+        return -1;
+    }
+    switch (offset) {
+    case NPU_DRV_REG_INPUT_BASE:
+        selector = 1u;
+        break;
+    case NPU_DRV_REG_WEIGHT_BASE:
+        selector = 2u;
+        break;
+    case NPU_DRV_REG_WORK_BASE:
+        selector = 3u;
+        break;
+    case NPU_DRV_REG_OUTPUT_BASE:
+        selector = 4u;
+        break;
+    case NPU_DRV_REG_KV_BASE:
+        selector = 5u;
+        break;
+    case NPU_DRV_REG_M_AXI_ADDR_BASE:
+        if (value > backend->m_axi_addr_limit) {
+            return -1;
+        }
+        previous = backend->m_axi_addr_base;
+        backend->m_axi_addr_base = value;
+        if (backend_apply_global_addresses(backend) != 0) {
+            backend->m_axi_addr_base = previous;
+            return -1;
+        }
+        return 0;
+    case NPU_DRV_REG_M_AXI_ADDR_LIMIT:
+        if (value < backend->m_axi_addr_base) {
+            return -1;
+        }
+        previous = backend->m_axi_addr_limit;
+        backend->m_axi_addr_limit = value;
+        if (backend_apply_global_addresses(backend) != 0) {
+            backend->m_axi_addr_limit = previous;
+            return -1;
+        }
+        return 0;
+    default:
+        return -1;
+    }
+    previous = backend->gaddr_bases[selector];
+    backend->gaddr_bases[selector] = value;
+    if (backend_apply_global_addresses(backend) != 0) {
+        backend->gaddr_bases[selector] = previous;
+        return -1;
+    }
+    return 0;
+}
+
 static void backend_idle_inputs(npu_host_inputs_t *inputs)
 {
     (void)memset(inputs, 0, sizeof(*inputs));
@@ -310,12 +428,17 @@ int npu_example_cmodel_backend_init(
     if (l1_bytes < config.l1_bytes) {
         return -1;
     }
-    return npu_model_init(&backend->model, &config,
-                          l1, l1_bytes,
-                          system_memory, system_memory_bytes) ==
-                   NPU_STATUS_SUCCESS
-               ? 0
-               : -1;
+    if (npu_model_init(
+            &backend->model, &config,
+            l1, l1_bytes,
+            system_memory, system_memory_bytes) != NPU_STATUS_SUCCESS ||
+        system_memory_bytes < 8u) {
+        return -1;
+    }
+    backend->m_axi_addr_base = 0u;
+    backend->m_axi_addr_limit =
+        ((uint64_t)system_memory_bytes - 8u) & ~UINT64_C(7);
+    return backend_apply_global_addresses(backend);
 }
 
 npu_drv_platform_ops_t
@@ -326,6 +449,8 @@ npu_example_cmodel_backend_operations(
 
     (void)memset(&operations, 0, sizeof(operations));
     operations.context = backend;
+    operations.mmio_read64 = backend_mmio_read64;
+    operations.mmio_write64 = backend_mmio_write64;
     operations.submit_fixed_burst = backend_submit_fixed_burst;
     operations.submit_response = backend_submit_response;
     operations.control_request = backend_control_request;
@@ -333,4 +458,33 @@ npu_example_cmodel_backend_operations(
     operations.cache_invalidate = backend_cache_invalidate;
     operations.relax = backend_relax;
     return operations;
+}
+
+int npu_example_cmodel_configure_global_addresses(
+    npu_driver_t *driver,
+    const uint64_t gaddr_bases[NPU_DRV_GADDR_BASE_COUNT],
+    const uint32_t region_bytes[NPU_DRV_GADDR_BASE_COUNT],
+    uint64_t m_axi_addr_base,
+    uint64_t m_axi_addr_limit)
+{
+    npu_drv_global_address_config_t config;
+    uint32_t selector;
+
+    if (gaddr_bases == (const uint64_t *)0 ||
+        region_bytes == (const uint32_t *)0) {
+        return -1;
+    }
+    (void)memset(&config, 0, sizeof(config));
+    for (selector = 0u;
+         selector < NPU_DRV_GADDR_BASE_COUNT;
+         selector++) {
+        config.gaddr_bases[selector] = gaddr_bases[selector];
+        config.region_bytes[selector] = region_bytes[selector];
+    }
+    config.m_axi_addr_base = m_axi_addr_base;
+    config.m_axi_addr_limit = m_axi_addr_limit;
+    return npu_drv_configure_global_addresses(driver, &config) ==
+                   NPU_DRV_OK
+               ? 0
+               : -1;
 }

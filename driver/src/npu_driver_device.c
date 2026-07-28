@@ -99,6 +99,110 @@ int npu_drv_set_base(npu_driver_t *driver,
     return npu_drv_reg_write(driver, register_offset, address);
 }
 
+int npu_drv_validate_global_address_config(
+    const npu_drv_global_address_config_t *config)
+{
+    uint32_t selector;
+
+    if (config == (const npu_drv_global_address_config_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    if (config->gaddr_bases[0] != 0u ||
+        config->region_bytes[0] != 0u ||
+        (config->m_axi_addr_base & 7u) != 0u ||
+        (config->m_axi_addr_limit & 7u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    if ((config->m_axi_addr_base & ~NPU_DRV_PHYS_ADDR_MASK) != 0u ||
+        (config->m_axi_addr_limit & ~NPU_DRV_PHYS_ADDR_MASK) != 0u ||
+        config->m_axi_addr_base > config->m_axi_addr_limit) {
+        return NPU_DRV_ERANGE;
+    }
+    for (selector = 1u;
+         selector < NPU_DRV_GADDR_BASE_COUNT;
+         selector++) {
+        uint64_t base = config->gaddr_bases[selector];
+        uint64_t bytes = config->region_bytes[selector];
+
+        if ((base & 7u) != 0u) {
+            return NPU_DRV_EINVAL;
+        }
+        if ((base & ~NPU_DRV_PHYS_ADDR_MASK) != 0u ||
+            bytes > NPU_DRV_GADDR_REGION_OFFSET_BYTES ||
+            base < config->m_axi_addr_base ||
+            base > config->m_axi_addr_limit ||
+            bytes > config->m_axi_addr_limit - base + UINT64_C(8)) {
+            return NPU_DRV_ERANGE;
+        }
+    }
+    return NPU_DRV_OK;
+}
+
+int npu_drv_configure_global_addresses(
+    npu_driver_t *driver,
+    const npu_drv_global_address_config_t *config)
+{
+    static const uint32_t base_registers[
+        NPU_DRV_GADDR_BASE_COUNT] = {
+        0u,
+        NPU_DRV_REG_INPUT_BASE,
+        NPU_DRV_REG_WEIGHT_BASE,
+        NPU_DRV_REG_WORK_BASE,
+        NPU_DRV_REG_OUTPUT_BASE,
+        NPU_DRV_REG_KV_BASE
+    };
+    uint32_t selector;
+    int result = npu_drv_validate_global_address_config(config);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    if (driver == (npu_driver_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+
+    /*
+     * Lower the current range start before reducing the range end.  This
+     * ordering also permits replacing a previously programmed range.
+     */
+    result = npu_drv_set_base(
+        driver, NPU_DRV_REG_M_AXI_ADDR_BASE, 0u);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    for (selector = 1u;
+         selector < NPU_DRV_GADDR_BASE_COUNT;
+         selector++) {
+        result = npu_drv_set_base(
+            driver, base_registers[selector], 0u);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    result = npu_drv_set_base(
+        driver,
+        NPU_DRV_REG_M_AXI_ADDR_LIMIT,
+        config->m_axi_addr_limit);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    for (selector = 1u;
+         selector < NPU_DRV_GADDR_BASE_COUNT;
+         selector++) {
+        result = npu_drv_set_base(
+            driver,
+            base_registers[selector],
+            config->gaddr_bases[selector]);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    return npu_drv_set_base(
+        driver,
+        NPU_DRV_REG_M_AXI_ADDR_BASE,
+        config->m_axi_addr_base);
+}
+
 int npu_drv_start(npu_driver_t *driver)
 {
     return npu_drv_reg_write(

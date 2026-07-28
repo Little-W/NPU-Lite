@@ -37,6 +37,8 @@ extern "C" {
 #define NPU_DRV_CMD_FIFO_MAX_BURST_BEATS 16u
 #define NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS 8u
 #define NPU_DRV_NO_FAILED_COMMAND SIZE_MAX
+#define NPU_DRV_GADDR_BASE_COUNT 6u
+#define NPU_DRV_GADDR_REGION_OFFSET_BYTES (UINT64_C(1) << 24)
 
 /* Local System Controller register offsets on the 64-bit system bus. */
 #define NPU_DRV_REG_NPU_VERSION UINT32_C(0x0000)
@@ -239,6 +241,13 @@ typedef struct {
     npu_drv_platform_ops_t ops;
 } npu_driver_t;
 
+typedef struct {
+    uint64_t gaddr_bases[NPU_DRV_GADDR_BASE_COUNT];
+    uint32_t region_bytes[NPU_DRV_GADDR_BASE_COUNT];
+    uint64_t m_axi_addr_base;
+    uint64_t m_axi_addr_limit;
+} npu_drv_global_address_config_t;
+
 int npu_drv_event_encode(npu_drv_event_t event, uint8_t *encoded);
 int npu_drv_event_decode(uint8_t encoded, npu_drv_event_t *event);
 int npu_drv_payload_field_set(npu_drv_payload80_t *payload,
@@ -305,6 +314,11 @@ int npu_drv_set_timeout(npu_driver_t *driver,
 int npu_drv_set_base(npu_driver_t *driver,
                      uint32_t register_offset,
                      uint64_t address);
+int npu_drv_validate_global_address_config(
+    const npu_drv_global_address_config_t *config);
+int npu_drv_configure_global_addresses(
+    npu_driver_t *driver,
+    const npu_drv_global_address_config_t *config);
 int npu_drv_start(npu_driver_t *driver);
 int npu_drv_stop(npu_driver_t *driver);
 int npu_drv_soft_reset(npu_driver_t *driver);

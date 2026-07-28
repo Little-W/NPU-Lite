@@ -35,7 +35,10 @@ static void usage(const char *program)
     (void)fprintf(
         stderr,
         "usage: %s --commands FILE --batches FILE --weights FILE "
-        "--weight-address ADDR [--input ADDR:FILE]... "
+        "--weight-address ADDR --input-base ADDR --weight-base ADDR "
+        "--work-base ADDR --output-base ADDR --kv-base ADDR "
+        "--address-base ADDR --address-limit ADDR "
+        "[--input ADDR:FILE]... "
         "[--output ADDR:BYTES]... --expected FILE --l1-trace FILE\n",
         program);
 }
@@ -160,6 +163,9 @@ int main(int argc, char **argv)
     const char *expected_path = (const char *)0;
     const char *l1_trace_path = (const char *)0;
     uint64_t weight_address = 0u;
+    uint64_t gaddr_bases[6] = {0u};
+    uint64_t address_base = 0u;
+    uint64_t address_limit = 0u;
     input_spec_t inputs[MAX_INPUTS];
     output_spec_t outputs[MAX_OUTPUTS];
     size_t input_count = 0u;
@@ -192,6 +198,55 @@ int main(int argc, char **argv)
             strcmp(argv[index], "--weight-address") == 0 &&
             index + 1 < argc) {
             if (parse_u64(argv[++index], &weight_address) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--input-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &gaddr_bases[1]) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--weight-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &gaddr_bases[2]) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--work-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &gaddr_bases[3]) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--output-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &gaddr_bases[4]) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--kv-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &gaddr_bases[5]) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--address-base") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &address_base) != 0) {
+                usage(argv[0]);
+                return 2;
+            }
+        } else if (
+            strcmp(argv[index], "--address-limit") == 0 &&
+            index + 1 < argc) {
+            if (parse_u64(argv[++index], &address_limit) != 0) {
                 usage(argv[0]);
                 return 2;
             }
@@ -277,7 +332,12 @@ int main(int argc, char **argv)
     config.task_entries = 8u;
     if (npu_model_init(
             model, &config, l1, L1_BYTES, ddr, DDR_BYTES) !=
-        NPU_STATUS_SUCCESS) {
+            NPU_STATUS_SUCCESS ||
+        npu_model_set_global_address_config(
+            model,
+            gaddr_bases,
+            address_base,
+            address_limit) != NPU_STATUS_SUCCESS) {
         (void)fprintf(stderr, "npu_model_init failed\n");
         goto cleanup_model;
     }

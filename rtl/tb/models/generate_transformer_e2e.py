@@ -99,6 +99,22 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         or context_tensor.l1_addr is None
     ):
         raise RuntimeError("attention intermediate tensor has no L1 address")
+    address_config = compiler.model_artifacts.default_region_base_config(
+        result
+    )
+    gaddr_bases = address_config["gaddr_bases"]
+    weight_address = (
+        int(gaddr_bases["weight"]) +
+        int(result.runtime["constant_region_offset"])
+    )
+    input_address = (
+        int(gaddr_bases["input"]) +
+        int(input_binding["region_offset"])
+    )
+    output_address = (
+        int(gaddr_bases["output"]) +
+        int(output_binding["region_offset"])
+    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     command_path = output_dir / "commands.hex"
@@ -140,14 +156,17 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         "batch_sizes": [len(batch["command_ids"]) for batch in batches],
         "weight_bytes": len(result.constant_image),
         "weight_sha256": hashlib.sha256(result.constant_image).hexdigest(),
-        "weight_ddr_addr": int(result.runtime["constant_base_ddr"]),
+        "weight_ddr_addr": weight_address,
+        "gaddr_bases": gaddr_bases,
+        "m_axi_addr_base": int(address_config["m_axi_addr_base"]),
+        "m_axi_addr_limit": int(address_config["m_axi_addr_limit"]),
         "input": {
-            "ddr_addr": int(input_binding["ddr_addr"]),
+            "ddr_addr": input_address,
             "bytes": int(input_binding["bytes"]),
             "values": list(MODEL_INPUT),
         },
         "output": {
-            "ddr_addr": int(output_binding["ddr_addr"]),
+            "ddr_addr": output_address,
             "bytes": int(output_binding["bytes"]),
             "expected": list(EXPECTED_OUTPUT),
         },
@@ -209,6 +228,13 @@ def run_simulator(binary: Path, artifacts: dict[str, object]) -> None:
         f"+WEIGHT_HEX={Path(artifacts['weight_path']).resolve()}",
         f"+WEIGHT_BYTES={manifest['weight_bytes']}",
         f"+WEIGHT_DDR={manifest['weight_ddr_addr']}",
+        f"+INPUT_BASE={manifest['gaddr_bases']['input']}",
+        f"+WEIGHT_BASE={manifest['gaddr_bases']['weight']}",
+        f"+WORK_BASE={manifest['gaddr_bases']['work']}",
+        f"+OUTPUT_BASE={manifest['gaddr_bases']['output']}",
+        f"+KV_BASE={manifest['gaddr_bases']['kv']}",
+        f"+M_AXI_ADDR_BASE={manifest['m_axi_addr_base']}",
+        f"+M_AXI_ADDR_LIMIT={manifest['m_axi_addr_limit']}",
         f"+INPUT_HEX={Path(artifacts['input_path']).resolve()}",
         f"+INPUT_BYTES={input_info['bytes']}",
         f"+INPUT_DDR={input_info['ddr_addr']}",

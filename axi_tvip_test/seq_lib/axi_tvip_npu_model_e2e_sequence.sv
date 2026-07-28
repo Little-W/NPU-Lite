@@ -139,7 +139,22 @@ class axi_tvip_npu_model_e2e_sequence
         (metadata[14] == 0) ||
         (metadata[14] > MAX_TRACE_POINTS) ||
         (metadata[15] == 0) ||
-        (metadata[15] > MAX_TRACE_EXPECTED_BYTES)) begin
+        (metadata[15] > MAX_TRACE_EXPECTED_BYTES) ||
+        (metadata[21] > metadata[22]) ||
+        (|metadata[16][2:0]) || (|metadata[17][2:0]) ||
+        (|metadata[18][2:0]) || (|metadata[19][2:0]) ||
+        (|metadata[20][2:0]) || (|metadata[21][2:0]) ||
+        (|metadata[22][2:0]) ||
+        (metadata[16] < metadata[21]) ||
+        (metadata[17] < metadata[21]) ||
+        (metadata[18] < metadata[21]) ||
+        (metadata[19] < metadata[21]) ||
+        (metadata[20] < metadata[21]) ||
+        (metadata[16] > metadata[22]) ||
+        (metadata[17] > metadata[22]) ||
+        (metadata[18] > metadata[22]) ||
+        (metadata[19] > metadata[22]) ||
+        (metadata[20] > metadata[22])) begin
       `uvm_fatal("NPU_MODEL", "artifact metadata exceeds UVM limits")
     end
 
@@ -262,6 +277,14 @@ class axi_tvip_npu_model_e2e_sequence
     trace_point_index = 0;
     trace_expected_offset = 0;
 
+    write_word(64'h0000_0080, 64'd0);
+    write_word(64'h0000_0088, metadata[22]);
+    write_word(64'h0000_0058, metadata[16]);
+    write_word(64'h0000_0060, metadata[17]);
+    write_word(64'h0000_0068, metadata[18]);
+    write_word(64'h0000_0070, metadata[19]);
+    write_word(64'h0000_0078, metadata[20]);
+    write_word(64'h0000_0080, metadata[21]);
     write_word(64'h0000_0040, 64'h1);
     write_word(64'h0000_00f0, 64'h1);
     repeat (4) @(system_vif.monitor_cb);
