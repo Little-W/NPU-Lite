@@ -161,6 +161,27 @@ static uint8_t tc_desc_count(const npu_ts_cycle_t *model)
     return count;
 }
 
+static int tc_matrix_active_has_id(
+    const npu_ts_cycle_t *model,
+    uint16_t command_id)
+{
+    uint32_t entry;
+
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        uint8_t task_slot =
+            model->matrix_active_task[entry];
+
+        if (task_slot < NPU_TS_TASK_COUNT &&
+            model->task[task_slot].cmd.command_id ==
+                command_id) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void tc_make_common(uint8_t *desc,
                            size_t bytes,
                            npu_engine_t engine,
@@ -2497,6 +2518,126 @@ static int tc_test_mif_reset_abort(void)
     return 0;
 }
 
+static int tc_test_dual_matrix_completion_order(void)
+{
+    npu_ts_cycle_t model;
+    npu_ts_cycle_inputs_t inputs;
+    npu_ts_cycle_outputs_t outputs;
+    uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES];
+    uint64_t low;
+    uint64_t high;
+    uint64_t metadata;
+    uint32_t cycle;
+
+    npu_ts_cycle_init(&model);
+    tc_make_matrix_desc(desc);
+
+    tc_make_cmd(
+        TC_DESC_ADDR, 0x351u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM, 0u,
+        TC_NONE, TC_NONE, TC_NONE, &low, &high);
+    TC_CALL(tc_submit(&model, low, high));
+    TC_CALL(tc_fetch(
+        &model, desc, sizeof(desc),
+        TC_DESC_ADDR, 0x351u));
+    TC_CALL(tc_wait_engine_request(
+        &model, NPU_TS_PORT_MATRIX, &metadata));
+    TC_CALL(tc_handshake_engine_request(
+        &model, NPU_TS_PORT_MATRIX, metadata));
+
+    tc_make_cmd(
+        TC_DESC_ADDR + 0x100u, 0x352u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM, 0u,
+        TC_NONE, TC_NONE, TC_NONE, &low, &high);
+    TC_CALL(tc_submit(&model, low, high));
+    TC_CALL(tc_fetch(
+        &model, desc, sizeof(desc),
+        TC_DESC_ADDR + 0x100u, 0x352u));
+    TC_CALL(tc_wait_engine_request(
+        &model, NPU_TS_PORT_MATRIX, &metadata));
+    TC_CALL(tc_handshake_engine_request(
+        &model, NPU_TS_PORT_MATRIX, metadata));
+
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x351u));
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x352u));
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x351u)->state == NPU_TS_TASK_RUNNING);
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x352u)->state == NPU_TS_TASK_RUNNING);
+
+    tc_make_cmd(
+        TC_DESC_ADDR + 0x200u, 0x353u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM, 0u,
+        TC_NONE, TC_NONE, TC_NONE, &low, &high);
+    TC_CALL(tc_submit(&model, low, high));
+    TC_CALL(tc_fetch(
+        &model, desc, sizeof(desc),
+        TC_DESC_ADDR + 0x200u, 0x353u));
+    for (cycle = 0u; cycle < 4u; cycle++) {
+        tc_idle_inputs(&inputs);
+        tc_step(&model, &inputs, &outputs);
+        TEST_CHECK(
+            outputs.engine[NPU_TS_PORT_MATRIX]
+                .req_valid == 0u);
+    }
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x353u)->state == NPU_TS_TASK_READY);
+
+    /*
+     * Finish the second accepted task first. Beat 0 selects its active
+     * entry by command ID; the first task must remain active.
+     */
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x352u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 22u));
+    TEST_CHECK(!tc_matrix_active_has_id(
+        &model, 0x352u));
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x351u));
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x352u)->state == NPU_TS_TASK_COMMIT);
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x351u)->state == NPU_TS_TASK_RUNNING);
+
+    TC_CALL(tc_wait_engine_request(
+        &model, NPU_TS_PORT_MATRIX, &metadata));
+    TC_CALL(tc_handshake_engine_request(
+        &model, NPU_TS_PORT_MATRIX, metadata));
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x351u));
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x353u));
+
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x351u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 11u));
+    TEST_CHECK(!tc_matrix_active_has_id(
+        &model, 0x351u));
+    TEST_CHECK(tc_matrix_active_has_id(
+        &model, 0x353u));
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x351u)->progress == 11u);
+    TEST_CHECK(npu_ts_cycle_find_task(
+        &model, 0x352u)->progress == 22u);
+
+    TC_CALL(tc_send_done(
+        &model, NPU_TS_PORT_MATRIX, 0x353u,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM,
+        NPU_STATUS_SUCCESS, 0u, 0u, 0u, 33u));
+    TEST_CHECK(!tc_matrix_active_has_id(
+        &model, 0x353u));
+    TEST_CHECK(
+        model.engine_active_task[NPU_TS_PORT_MATRIX] ==
+        NPU_TS_INVALID_INDEX);
+    TEST_CHECK(model.done_protocol_error_count[
+                   NPU_TS_PORT_MATRIX] == 0u);
+    return 0;
+}
+
 static int tc_test_complete_idle_query(void)
 {
     npu_ts_cycle_t model;
@@ -2549,6 +2690,7 @@ int test_ts_cycle(void)
     TC_CALL(tc_test_global_fence_timeout());
     TC_CALL(tc_test_timeout_ctl_abort_reset());
     TC_CALL(tc_test_mif_reset_abort());
+    TC_CALL(tc_test_dual_matrix_completion_order());
     TC_CALL(tc_test_complete_idle_query());
     return 0;
 }

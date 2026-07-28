@@ -728,7 +728,8 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
         return npu_matrix_psum_execute(
             model, opcode, desc, progress);
     }
-    if (model->matrix_psum_valid != 0u) {
+    if (model->matrix_psum_valid != 0u &&
+        model->matrix_execution_context == 0u) {
         npu_matrix_psum_invalidate(model);
     }
     if (opcode == NPU_MATRIX_GEMM_ZERO) {

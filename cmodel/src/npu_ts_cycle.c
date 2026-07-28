@@ -84,6 +84,103 @@ static uint8_t ts_engine_code(uint8_t port)
     return (uint8_t)(port + (uint8_t)NPU_ENGINE_DMA);
 }
 
+static uint8_t ts_matrix_active_count(
+    const npu_ts_cycle_t *model)
+{
+    uint32_t entry;
+    uint8_t count = 0u;
+
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        if (model->matrix_active_task[entry] <
+            NPU_TS_TASK_COUNT) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void ts_matrix_refresh_active_alias(
+    npu_ts_cycle_t *model)
+{
+    uint32_t entry;
+
+    model->engine_active_task[NPU_TS_PORT_MATRIX] =
+        NPU_TS_INVALID_INDEX;
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        if (model->matrix_active_task[entry] <
+            NPU_TS_TASK_COUNT) {
+            model->engine_active_task[
+                NPU_TS_PORT_MATRIX] =
+                model->matrix_active_task[entry];
+            return;
+        }
+    }
+}
+
+static uint8_t ts_matrix_find_free_active_entry(
+    const npu_ts_cycle_t *model)
+{
+    uint32_t entry;
+
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        if (model->matrix_active_task[entry] ==
+            NPU_TS_INVALID_INDEX) {
+            return (uint8_t)entry;
+        }
+    }
+    return NPU_TS_INVALID_INDEX;
+}
+
+static uint8_t ts_matrix_find_active_task(
+    const npu_ts_cycle_t *model,
+    uint16_t command_id)
+{
+    uint32_t entry;
+    uint8_t match = NPU_TS_INVALID_INDEX;
+
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        uint8_t task_slot =
+            model->matrix_active_task[entry];
+
+        if (task_slot >= NPU_TS_TASK_COUNT ||
+            model->task[task_slot].cmd.command_id !=
+                command_id) {
+            continue;
+        }
+        if (match != NPU_TS_INVALID_INDEX) {
+            return NPU_TS_INVALID_INDEX;
+        }
+        match = task_slot;
+    }
+    return match;
+}
+
+static void ts_matrix_release_active_task(
+    npu_ts_cycle_t *model,
+    uint8_t task_slot)
+{
+    uint32_t entry;
+
+    for (entry = 0u;
+         entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+         entry++) {
+        if (model->matrix_active_task[entry] ==
+            task_slot) {
+            model->matrix_active_task[entry] =
+                NPU_TS_INVALID_INDEX;
+        }
+    }
+    ts_matrix_refresh_active_alias(model);
+}
+
 static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
@@ -533,6 +630,12 @@ void npu_ts_cycle_reset(npu_ts_cycle_t *model)
         model->engine_active_task[index] = NPU_TS_INVALID_INDEX;
         model->req_hold[index].task_slot = NPU_TS_INVALID_INDEX;
         model->done_rx[index].task_slot = NPU_TS_INVALID_INDEX;
+    }
+    for (index = 0u;
+         index < NPU_TS_MATRIX_ACTIVE_COUNT;
+         index++) {
+        model->matrix_active_task[index] =
+            NPU_TS_INVALID_INDEX;
     }
 }
 
@@ -1380,9 +1483,15 @@ static void ts_select_engine_requests(npu_ts_cycle_t *model)
         uint8_t selected = NPU_TS_INVALID_INDEX;
         uint64_t best_seq = UINT64_MAX;
 
-        if (model->req_hold[port].valid != 0u ||
-            model->engine_active_task[port] !=
-                NPU_TS_INVALID_INDEX) {
+        if (model->req_hold[port].valid != 0u) {
+            continue;
+        }
+        if ((port == NPU_TS_PORT_MATRIX &&
+             ts_matrix_active_count(model) >=
+                 NPU_TS_MATRIX_ACTIVE_COUNT) ||
+            (port != NPU_TS_PORT_MATRIX &&
+             model->engine_active_task[port] !=
+                 NPU_TS_INVALID_INDEX)) {
             continue;
         }
         for (index = 0u; index < NPU_TS_TASK_COUNT; index++) {
@@ -1412,6 +1521,7 @@ static void ts_accept_engine_request(npu_ts_cycle_t *model,
 {
     npu_ts_engine_req_hold_t *hold = &model->req_hold[port];
     uint8_t task_slot = hold->task_slot;
+    uint8_t matrix_entry = NPU_TS_INVALID_INDEX;
 
     if (task_slot >= NPU_TS_TASK_COUNT ||
         model->task[task_slot].state != NPU_TS_TASK_READY) {
@@ -1419,13 +1529,31 @@ static void ts_accept_engine_request(npu_ts_cycle_t *model,
         hold->task_slot = NPU_TS_INVALID_INDEX;
         return;
     }
+    if (port == NPU_TS_PORT_MATRIX) {
+        matrix_entry =
+            ts_matrix_find_free_active_entry(model);
+        if (matrix_entry >= NPU_TS_MATRIX_ACTIVE_COUNT) {
+            return;
+        }
+    }
     model->task[task_slot].state = NPU_TS_TASK_RUNNING;
     model->task[task_slot].start_cycle = model->cycle;
-    model->engine_active_task[port] = task_slot;
-    model->cancel[port].phase = NPU_TS_CANCEL_IDLE;
-    model->cancel[port].status = 0u;
-    model->done_rx[port].beat = 0u;
-    model->done_rx[port].task_slot = task_slot;
+    if (port == NPU_TS_PORT_MATRIX) {
+        model->matrix_active_task[matrix_entry] =
+            task_slot;
+        ts_matrix_refresh_active_alias(model);
+    } else {
+        model->engine_active_task[port] = task_slot;
+    }
+    if (port != NPU_TS_PORT_MATRIX ||
+        ts_matrix_active_count(model) == 1u) {
+        model->cancel[port].phase = NPU_TS_CANCEL_IDLE;
+        model->cancel[port].status = 0u;
+    }
+    if (port != NPU_TS_PORT_MATRIX) {
+        model->done_rx[port].beat = 0u;
+        model->done_rx[port].task_slot = task_slot;
+    }
     hold->valid = 0u;
     hold->task_slot = NPU_TS_INVALID_INDEX;
 }
@@ -1453,15 +1581,10 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
                                 const npu_ts_engine_inputs_t *input)
 {
     npu_ts_done_receiver_t *receiver = &model->done_rx[port];
-    uint8_t task_slot = model->engine_active_task[port];
-    npu_ts_task_entry_t *task;
+    uint8_t task_slot = receiver->task_slot;
+    npu_ts_task_entry_t *task =
+        (npu_ts_task_entry_t *)0;
 
-    if (task_slot >= NPU_TS_TASK_COUNT ||
-        receiver->task_slot != task_slot) {
-        ts_record_done_protocol_error(model, port);
-        return;
-    }
-    task = &model->task[task_slot];
     if (receiver->beat == 0u) {
         uint16_t incoming_task =
             (uint16_t)(input->done_data & 0x0fffu);
@@ -1474,7 +1597,34 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
             (uint32_t)((input->done_data >> 20) &
                        UINT64_C(0xffffffff));
         int status_valid = ts_done_status_valid(status);
-        int format_error =
+        int format_error;
+
+        if (port == NPU_TS_PORT_MATRIX) {
+            task_slot = ts_matrix_find_active_task(
+                model, incoming_task);
+            receiver->task_slot = task_slot;
+        } else {
+            task_slot = model->engine_active_task[port];
+        }
+        if (task_slot < NPU_TS_TASK_COUNT) {
+            task = &model->task[task_slot];
+        }
+        if (task == (npu_ts_task_entry_t *)0) {
+            ts_record_done_protocol_error(model, port);
+            receiver->status = NPU_STATUS_BAD_DESC;
+            receiver->error_info = ts_error_info(
+                NPU_TS_ERROR_STAGE_TASK_SCHEDULER,
+                NPU_STATUS_BAD_DESC, 0u);
+            receiver->done_flags = 0u;
+            receiver->beat = 1u;
+            return;
+        }
+        if (port != NPU_TS_PORT_MATRIX &&
+            receiver->task_slot != task_slot) {
+            ts_record_done_protocol_error(model, port);
+            return;
+        }
+        format_error =
             input->done_first == 0u ||
             input->done_last != 0u ||
             incoming_task != task->cmd.command_id ||
@@ -1532,6 +1682,10 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
         receiver->beat = 1u;
         return;
     }
+
+    if (task_slot < NPU_TS_TASK_COUNT) {
+        task = &model->task[task_slot];
+    }
     if (receiver->beat == 1u) {
         uint8_t engine =
             (uint8_t)((input->done_data >> 48) & 0x0fu);
@@ -1542,8 +1696,11 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
 
         if (input->done_first != 0u ||
             input->done_last != 0u ||
-            engine != (uint8_t)task->cmd.engine ||
-            opcode != task->cmd.opcode ||
+            engine != (task != (npu_ts_task_entry_t *)0
+                           ? (uint8_t)task->cmd.engine
+                           : (uint8_t)NPU_ENGINE_MATRIX) ||
+            (task != (npu_ts_task_entry_t *)0 &&
+             opcode != task->cmd.opcode) ||
             reserved != 0u) {
             ts_record_done_protocol_error(model, port);
         }
@@ -1562,16 +1719,65 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
         input->done_last == 0u) {
         ts_record_done_protocol_error(model, port);
     }
-    ts_mark_commit(model, task_slot, receiver->status,
-                   receiver->error_info,
-                   receiver->done_flags,
-                   receiver->fault_addr,
-                   input->done_data);
-    model->engine_active_task[port] = NPU_TS_INVALID_INDEX;
+    if (task != (npu_ts_task_entry_t *)0) {
+        ts_mark_commit(model, task_slot, receiver->status,
+                       receiver->error_info,
+                       receiver->done_flags,
+                       receiver->fault_addr,
+                       input->done_data);
+        if (port == NPU_TS_PORT_MATRIX) {
+            ts_matrix_release_active_task(
+                model, task_slot);
+        } else {
+            model->engine_active_task[port] =
+                NPU_TS_INVALID_INDEX;
+        }
+    }
     model->cancel[port].phase = NPU_TS_CANCEL_IDLE;
     model->cancel[port].status = 0u;
     memset(receiver, 0, sizeof(*receiver));
     receiver->task_slot = NPU_TS_INVALID_INDEX;
+}
+
+static void ts_check_one_engine_timeout(
+    npu_ts_cycle_t *model,
+    const npu_ts_cycle_inputs_t *inputs,
+    uint8_t port,
+    uint8_t task_slot)
+{
+    npu_ts_task_entry_t *task;
+    uint32_t limit;
+    uint64_t elapsed;
+
+    if (task_slot >= NPU_TS_TASK_COUNT) {
+        return;
+    }
+    task = &model->task[task_slot];
+    if (task->state != NPU_TS_TASK_RUNNING) {
+        return;
+    }
+    /*
+     * Beat 0 carries the final execution status. Once it is accepted,
+     * Beats 1 and 2 only complete the fixed response record, so the
+     * execution timeout no longer advances for the selected task.
+     */
+    if (model->done_rx[port].beat != 0u &&
+        model->done_rx[port].task_slot == task_slot) {
+        return;
+    }
+    if (model->cancel[port].phase !=
+        NPU_TS_CANCEL_IDLE) {
+        return;
+    }
+    limit =
+        inputs->timeout_cycles[task->cmd.timeout_class];
+    elapsed = model->cycle - task->start_cycle;
+    if (limit != 0u && elapsed > limit) {
+        model->cancel[port].phase =
+            NPU_TS_CANCEL_REQUEST;
+        model->cancel[port].status =
+            NPU_STATUS_TIMEOUT;
+    }
 }
 
 static void ts_check_engine_timeouts(
@@ -1581,38 +1787,20 @@ static void ts_check_engine_timeouts(
     uint32_t port;
 
     for (port = 0u; port < NPU_TS_ENGINE_COUNT; port++) {
-        uint8_t task_slot = model->engine_active_task[port];
-        npu_ts_task_entry_t *task;
-        uint32_t limit;
-        uint64_t elapsed;
+        if (port == NPU_TS_PORT_MATRIX) {
+            uint32_t entry;
 
-        if (task_slot >= NPU_TS_TASK_COUNT) {
-            continue;
-        }
-        task = &model->task[task_slot];
-        if (task->state != NPU_TS_TASK_RUNNING) {
-            continue;
-        }
-        /*
-         * Beat 0 carries the final execution status. Once it is accepted,
-         * Beats 1 and 2 only complete the fixed response record, so the
-         * execution timeout no longer advances.
-         */
-        if (model->done_rx[port].beat != 0u) {
-            continue;
-        }
-        if (model->cancel[port].phase !=
-            NPU_TS_CANCEL_IDLE) {
-            continue;
-        }
-        limit =
-            inputs->timeout_cycles[task->cmd.timeout_class];
-        elapsed = model->cycle - task->start_cycle;
-        if (limit != 0u && elapsed > limit) {
-            model->cancel[port].phase =
-                NPU_TS_CANCEL_REQUEST;
-            model->cancel[port].status =
-                NPU_STATUS_TIMEOUT;
+            for (entry = 0u;
+                 entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+                 entry++) {
+                ts_check_one_engine_timeout(
+                    model, inputs, (uint8_t)port,
+                    model->matrix_active_task[entry]);
+            }
+        } else {
+            ts_check_one_engine_timeout(
+                model, inputs, (uint8_t)port,
+                model->engine_active_task[port]);
         }
     }
 }
@@ -1987,6 +2175,43 @@ static void ts_apply_abort(npu_ts_cycle_t *model,
                            0u, 0u);
             hold->valid = 0u;
             hold->task_slot = NPU_TS_INVALID_INDEX;
+        }
+        if (index == NPU_TS_PORT_MATRIX &&
+            inputs->engine[index].quiescent != 0u) {
+            uint32_t entry;
+
+            for (entry = 0u;
+                 entry < NPU_TS_MATRIX_ACTIVE_COUNT;
+                 entry++) {
+                uint8_t matrix_task =
+                    model->matrix_active_task[entry];
+
+                if (matrix_task < NPU_TS_TASK_COUNT) {
+                    const npu_ts_task_entry_t *task =
+                        &model->task[matrix_task];
+
+                    ts_mark_commit(
+                        model, matrix_task,
+                        NPU_STATUS_ABORTED,
+                        ts_error_info(
+                            NPU_TS_ERROR_STAGE_ABORT,
+                            NPU_STATUS_ABORTED,
+                            task->cmd.opcode),
+                        NPU_DONE_ABORT_DRAINED,
+                        0u, 0u);
+                    model->matrix_active_task[entry] =
+                        NPU_TS_INVALID_INDEX;
+                }
+            }
+            ts_matrix_refresh_active_alias(model);
+            model->cancel[index].phase =
+                NPU_TS_CANCEL_IDLE;
+            model->cancel[index].status = 0u;
+            memset(&model->done_rx[index], 0,
+                   sizeof(model->done_rx[index]));
+            model->done_rx[index].task_slot =
+                NPU_TS_INVALID_INDEX;
+            continue;
         }
         if (active < NPU_TS_TASK_COUNT &&
             inputs->engine[index].quiescent != 0u) {

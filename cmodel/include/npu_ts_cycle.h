@@ -16,6 +16,7 @@ extern "C" {
 #define NPU_TS_DESC_WORDS 32u
 #define NPU_TS_EVENT_COUNT 255u
 #define NPU_TS_ENGINE_COUNT 4u
+#define NPU_TS_MATRIX_ACTIVE_COUNT 2u
 #define NPU_TS_DESC_TAG_COUNT 16u
 #define NPU_TS_INVALID_INDEX 0xffu
 #define NPU_TS_EVENT_NONE 0x0fffu
@@ -393,6 +394,8 @@ typedef struct {
     npu_ts_done_receiver_t done_rx[NPU_TS_ENGINE_COUNT];
     npu_ts_cancel_state_t cancel[NPU_TS_ENGINE_COUNT];
     uint8_t engine_active_task[NPU_TS_ENGINE_COUNT];
+    uint8_t
+        matrix_active_task[NPU_TS_MATRIX_ACTIVE_COUNT];
     npu_ts_desc_port_state_t desc_port[NPU_TS_ENGINE_COUNT];
     npu_ts_ctl_state_t ctl;
 

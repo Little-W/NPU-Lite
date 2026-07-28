@@ -530,8 +530,12 @@ typedef struct {
     uint64_t fence_error_seq;
     npu_status_t fence_error_status;
     uint8_t matrix_in_accum;
+    uint8_t matrix_context;
     uint8_t waiters_released;
 } npu_task_slot_t;
+
+#define NPU_MATRIX_CONTEXT_COUNT 2u
+#define NPU_MATRIX_CONTEXT_INVALID UINT8_MAX
 
 typedef struct {
     npu_config_t config;
@@ -545,7 +549,10 @@ typedef struct {
     uint64_t cycle;
     uint64_t next_submit_seq;
     int16_t active_slot[NPU_ENGINE_COUNT];
+    int16_t matrix_active_slot[NPU_MATRIX_CONTEXT_COUNT];
     int16_t matrix_accum_slot;
+    uint8_t matrix_next_context;
+    uint8_t matrix_next_pe_context;
     npu_task_slot_t tasks[NPU_MAX_TASKS];
     npu_event_entry_t events[NPU_EVENT_NUM];
     npu_perf_t perf;
@@ -564,6 +571,7 @@ typedef struct {
     uint32_t matrix_psum_ldc_bytes;
     uint8_t matrix_psum_valid;
     uint8_t matrix_psum_has_data;
+    uint8_t matrix_execution_context;
 
     /*
      * Private, temporary fault recorder used by the cycle adapters. Public

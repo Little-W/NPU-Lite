@@ -130,6 +130,27 @@ static int pipeline_check_i32_matrix(
     return 1;
 }
 
+static npu_task_slot_t *pipeline_matrix_phase_slot(
+    uint8_t in_accum)
+{
+    uint32_t context;
+
+    for (context = 0u;
+         context < NPU_MATRIX_CONTEXT_COUNT;
+         context++) {
+        int16_t slot_index =
+            pipeline_model.matrix_active_slot[context];
+
+        if (slot_index >= 0 &&
+            pipeline_model.tasks[(uint32_t)slot_index]
+                    .matrix_in_accum == in_accum) {
+            return &pipeline_model.tasks[
+                (uint32_t)slot_index];
+        }
+    }
+    return (npu_task_slot_t *)0;
+}
+
 static int pipeline_test_safe_overlap(void)
 {
     static const int8_t a0[4] = {1, 2, 3, 4};
@@ -345,10 +366,9 @@ static int pipeline_test_waw_hazard(void)
             pipeline_model.active_slot[NPU_ENGINE_MATRIX] >= 0) {
             accum_slot = &pipeline_model.tasks[
                 (uint32_t)pipeline_model.matrix_accum_slot];
-            mac_slot = &pipeline_model.tasks[
-                (uint32_t)pipeline_model
-                    .active_slot[NPU_ENGINE_MATRIX]];
-            if (accum_slot->request.cmd.command_id == 0x221u &&
+            mac_slot = pipeline_matrix_phase_slot(0u);
+            if (mac_slot != (npu_task_slot_t *)0 &&
+                accum_slot->request.cmd.command_id == 0x221u &&
                 mac_slot->request.cmd.command_id == 0x222u &&
                 mac_slot->remaining_cycles == 0u) {
                 mac_before =
@@ -478,6 +498,128 @@ static int pipeline_test_event_and_ordered(void)
     return 0;
 }
 
+static int pipeline_test_local_psum_with_gemm(void)
+{
+    static const int8_t local_a[4] = {1, 2, 3, 4};
+    static const int8_t local_b[4] = {5, 6, 7, 8};
+    static const int8_t other_a[4] = {2, 0, 1, 3};
+    static const int8_t other_b[4] = {4, 1, 2, 5};
+    static const int32_t local_expected[4] = {
+        38, 44, 86, 100
+    };
+    static const int32_t other_expected[4] = {
+        8, 2, 10, 16
+    };
+    npu_task_request_t zero;
+    npu_task_request_t hold;
+    npu_task_request_t other;
+    npu_task_request_t final;
+    npu_task_result_t hold_result;
+    npu_task_result_t other_result;
+    uint32_t context;
+    uint32_t step;
+    int saw_hold = 0;
+    int saw_other = 0;
+    int saw_two_active = 0;
+
+    TEST_CHECK(pipeline_init());
+    pipeline_write_matrix_i8(0x000u, local_a);
+    pipeline_write_b_tile_i8(0x100u, local_b);
+    pipeline_write_matrix_i8(0x400u, other_a);
+    pipeline_write_b_tile_i8(0x500u, other_b);
+
+    zero = pipeline_matrix_request(
+        0x251u, 0x000u, 0x100u, 0x1000u);
+    zero.cmd.opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+    zero.desc.matrix.k = 0u;
+    zero.desc.matrix.final_output = 0u;
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &zero),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 1000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(pipeline_model.matrix_psum_valid != 0u);
+
+    hold = pipeline_matrix_request(
+        0x252u, 0x000u, 0x100u, 0x1000u);
+    hold.cmd.opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+    hold.desc.matrix.src2 = hold.desc.matrix.c;
+    hold.desc.matrix.accum_from_src2 = 1u;
+    hold.desc.matrix.final_output = 0u;
+    other = pipeline_matrix_request(
+        0x253u, 0x400u, 0x500u, 0x1400u);
+
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &hold),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &other),
+        NPU_STATUS_SUCCESS);
+    for (step = 0u; step < 100u; step++) {
+        saw_hold = 0;
+        saw_other = 0;
+        for (context = 0u;
+             context < NPU_MATRIX_CONTEXT_COUNT;
+             context++) {
+            int16_t slot_index =
+                pipeline_model.matrix_active_slot[context];
+
+            if (slot_index < 0) {
+                continue;
+            }
+            if (pipeline_model.tasks[(uint32_t)slot_index]
+                    .request.cmd.command_id == 0x252u) {
+                saw_hold = 1;
+                TEST_CHECK(context == 0u);
+            }
+            if (pipeline_model.tasks[(uint32_t)slot_index]
+                    .request.cmd.command_id == 0x253u) {
+                saw_other = 1;
+                TEST_CHECK(context == 1u);
+            }
+        }
+        if (saw_hold != 0 && saw_other != 0) {
+            saw_two_active = 1;
+            break;
+        }
+        npu_model_step(&pipeline_model, 1u);
+    }
+    TEST_CHECK(saw_two_active != 0);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 2000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_query(
+            &pipeline_model, 0x252u, 0, &hold_result),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_query(
+            &pipeline_model, 0x253u, 0, &other_result),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(other_result.start_cycle <
+               hold_result.end_cycle);
+    TEST_CHECK(pipeline_model.matrix_psum_valid != 0u);
+    TEST_CHECK(pipeline_model.matrix_psum_has_data != 0u);
+    TEST_CHECK(pipeline_check_i32_matrix(
+        0x1400u, other_expected));
+
+    final = hold;
+    final.cmd.command_id = 0x254u;
+    final.cmd.user_tag = 0x254u;
+    final.cmd.opcode = NPU_MATRIX_GEMM_ACCUM;
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &final),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 1000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(pipeline_model.matrix_psum_valid == 0u);
+    TEST_CHECK(pipeline_check_i32_matrix(
+        0x1000u, local_expected));
+    return 0;
+}
+
 static int pipeline_test_accum_timeout(void)
 {
     static const int8_t a[4] = {1, 2, 3, 4};
@@ -554,6 +696,10 @@ int test_matrix_pipeline(void)
         return line;
     }
     line = pipeline_test_event_and_ordered();
+    if (line != 0) {
+        return line;
+    }
+    line = pipeline_test_local_psum_with_gemm();
     if (line != 0) {
         return line;
     }
