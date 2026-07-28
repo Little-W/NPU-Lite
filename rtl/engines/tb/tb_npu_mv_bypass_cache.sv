@@ -10,6 +10,9 @@ module tb_npu_mv_bypass_cache;
   logic [19:0] matrix_write_addr_i;
   logic [63:0] matrix_write_data_i;
   logic [7:0] matrix_write_strb_i;
+  logic matrix_request_write_valid_i;
+  logic [19:0] matrix_request_write_addr_i;
+  logic [7:0] matrix_request_write_byte_mask_i;
   logic lookup_valid_i;
   logic [19:0] lookup_addr_i;
   logic [7:0] lookup_byte_mask_i;
@@ -32,6 +35,11 @@ module tb_npu_mv_bypass_cache;
     .matrix_write_addr_i(matrix_write_addr_i),
     .matrix_write_data_i(matrix_write_data_i),
     .matrix_write_strb_i(matrix_write_strb_i),
+    .matrix_request_write_valid_i(matrix_request_write_valid_i),
+    .matrix_request_write_addr_i(matrix_request_write_addr_i),
+    .matrix_request_write_byte_mask_i(
+      matrix_request_write_byte_mask_i
+    ),
     .lookup_valid_i(lookup_valid_i),
     .lookup_addr_i(lookup_addr_i),
     .lookup_byte_mask_i(lookup_byte_mask_i),
@@ -62,6 +70,9 @@ module tb_npu_mv_bypass_cache;
       matrix_write_addr_i = 20'd0;
       matrix_write_data_i = 64'd0;
       matrix_write_strb_i = 8'd0;
+      matrix_request_write_valid_i = 1'b0;
+      matrix_request_write_addr_i = 20'd0;
+      matrix_request_write_byte_mask_i = 8'd0;
       lookup_valid_i = 1'b0;
       lookup_addr_i = 20'd0;
       lookup_byte_mask_i = 8'd0;
@@ -284,6 +295,106 @@ module tb_npu_mv_bypass_cache;
     lookup_valid_i = 1'b0;
     check_lookup(
       20'h00240, 8'hff, 1'b0, 64'd0, 8'd0, 1'b0
+    );
+
+    /*
+     * Accepting a Matrix request invalidates old bytes immediately.  Its
+     * later successful response is still allowed to populate the cache.
+     */
+    @(negedge clk_i);
+    matrix_request_write_valid_i = 1'b1;
+    matrix_request_write_addr_i = 20'h002c0;
+    matrix_request_write_byte_mask_i = 8'hff;
+    @(posedge clk_i);
+    #1;
+    matrix_request_write_valid_i = 1'b0;
+    matrix_request_write_byte_mask_i = 8'd0;
+    write_beat(
+      20'h002c0, 64'h1234_5678_9abc_def0, 8'hff
+    );
+    check_lookup(
+      20'h002c0, 8'hff, 1'b1,
+      64'h1234_5678_9abc_def0, 8'hff, 1'b0
+    );
+
+    /*
+     * A newer Matrix request can be accepted in the same cycle that an
+     * older response fills the same beat.  The new request removes only
+     * the byte lanes it will replace.
+     */
+    @(negedge clk_i);
+    matrix_write_valid_i = 1'b1;
+    matrix_write_addr_i = 20'h002d0;
+    matrix_write_data_i = 64'h8877_6655_4433_2211;
+    matrix_write_strb_i = 8'hff;
+    matrix_request_write_valid_i = 1'b1;
+    matrix_request_write_addr_i = 20'h002d0;
+    matrix_request_write_byte_mask_i = 8'h0f;
+    lookup_valid_i = 1'b1;
+    lookup_addr_i = 20'h002d0;
+    lookup_byte_mask_i = 8'hf0;
+    #1;
+    if (
+      !lookup_hit_o ||
+      lookup_data_o != 64'h8877_6655_4433_2211 ||
+      lookup_valid_bytes_o != 8'hff
+    )
+      fail("response fill was not visible before request update");
+    @(posedge clk_i);
+    #1;
+    matrix_write_valid_i = 1'b0;
+    matrix_write_strb_i = 8'd0;
+    matrix_request_write_valid_i = 1'b0;
+    matrix_request_write_byte_mask_i = 8'd0;
+    lookup_valid_i = 1'b0;
+
+    check_lookup(
+      20'h002d0, 8'hf0, 1'b1,
+      64'h8877_6655_4433_2211, 8'hf0, 1'b0
+    );
+    check_lookup(
+      20'h002d0, 8'h0f, 1'b0,
+      64'h8877_6655_4433_2211, 8'hf0, 1'b0
+    );
+
+    write_beat(
+      20'h002d0, 64'h0000_0000_ddcc_bbaa, 8'h0f
+    );
+    check_lookup(
+      20'h002d0, 8'hff, 1'b1,
+      64'h8877_6655_ddcc_bbaa, 8'hff, 1'b0
+    );
+
+    /*
+     * A full-beat newer request removes an older same-cycle response fill.
+     */
+    @(negedge clk_i);
+    matrix_write_valid_i = 1'b1;
+    matrix_write_addr_i = 20'h002e0;
+    matrix_write_data_i = 64'hffff_eeee_dddd_cccc;
+    matrix_write_strb_i = 8'hff;
+    matrix_request_write_valid_i = 1'b1;
+    matrix_request_write_addr_i = 20'h002e0;
+    matrix_request_write_byte_mask_i = 8'hff;
+    lookup_valid_i = 1'b1;
+    lookup_addr_i = 20'h002e0;
+    lookup_byte_mask_i = 8'hff;
+    #1;
+    if (
+      !lookup_hit_o ||
+      lookup_data_o != 64'hffff_eeee_dddd_cccc ||
+      lookup_valid_bytes_o != 8'hff
+    )
+      fail("response fill was not formed before request update");
+    @(posedge clk_i);
+    #1;
+    matrix_write_valid_i = 1'b0;
+    matrix_write_strb_i = 8'd0;
+    matrix_request_write_valid_i = 1'b0;
+    matrix_request_write_byte_mask_i = 8'd0;
+    lookup_valid_i = 1'b0;
+    check_lookup(
+      20'h002e0, 8'hff, 1'b0, 64'd0, 8'd0, 1'b0
     );
 
     /*

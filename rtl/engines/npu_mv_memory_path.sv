@@ -93,9 +93,6 @@ module npu_mv_memory_path #(
   logic vector_forward_response_accept;
   logic [TAG_COUNT_W-1:0] vector_forward_count_q;
   logic bypass_read_allowed;
-  logic matrix_write_invalidate_q;
-  logic [19:0] matrix_write_invalidate_addr_q;
-  logic [7:0] matrix_write_invalidate_mask_q;
   logic vector_write_invalidate_q;
   logic [19:0] vector_write_invalidate_addr_q;
   logic [7:0] vector_write_invalidate_mask_q;
@@ -146,6 +143,11 @@ module npu_mv_memory_path #(
     .matrix_write_addr_i(matrix_meta_addr_q[matrix_meta_head_q]),
     .matrix_write_data_i(matrix_meta_data_q[matrix_meta_head_q]),
     .matrix_write_strb_i(matrix_meta_strb_q[matrix_meta_head_q]),
+    .matrix_request_write_valid_i(
+      matrix_request_accept && matrix_req_write_i
+    ),
+    .matrix_request_write_addr_i(matrix_req_addr_i),
+    .matrix_request_write_byte_mask_i(matrix_req_wstrb_i),
     .lookup_valid_i(vector_req_valid_i && !vector_req_write_i),
     .lookup_addr_i(vector_req_addr_i),
     .lookup_byte_mask_i(8'hff),
@@ -253,19 +255,14 @@ module npu_mv_memory_path #(
 
   assign cache_external_write_valid =
     external_write_valid_i ||
-    matrix_write_invalidate_q ||
     vector_write_invalidate_q;
   assign cache_external_write_addr =
     vector_write_invalidate_q ?
       vector_write_invalidate_addr_q :
-    matrix_write_invalidate_q ?
-      matrix_write_invalidate_addr_q :
       external_write_addr_i;
   assign cache_external_write_mask =
     vector_write_invalidate_q ?
       vector_write_invalidate_mask_q :
-    matrix_write_invalidate_q ?
-      matrix_write_invalidate_mask_q :
       external_write_byte_mask_i;
 
   assign protocol_error_o =
@@ -279,9 +276,6 @@ module npu_mv_memory_path #(
       matrix_meta_tail_q <= '0;
       matrix_meta_count_q <= '0;
       vector_forward_count_q <= '0;
-      matrix_write_invalidate_q <= 1'b0;
-      matrix_write_invalidate_addr_q <= 20'd0;
-      matrix_write_invalidate_mask_q <= 8'd0;
       vector_write_invalidate_q <= 1'b0;
       vector_write_invalidate_addr_q <= 20'd0;
       vector_write_invalidate_mask_q <= 8'd0;
@@ -300,12 +294,6 @@ module npu_mv_memory_path #(
         matrix_meta_strb_q[meta_index] <= 8'd0;
       end
     end else begin
-      matrix_write_invalidate_q <=
-        matrix_request_accept && matrix_req_write_i;
-      if (matrix_request_accept && matrix_req_write_i)
-        matrix_write_invalidate_addr_q <= matrix_req_addr_i;
-      if (matrix_request_accept && matrix_req_write_i)
-        matrix_write_invalidate_mask_q <= matrix_req_wstrb_i;
       vector_write_invalidate_q <= vector_write_accept;
       if (vector_write_accept)
         vector_write_invalidate_addr_q <= vector_req_addr_i;
