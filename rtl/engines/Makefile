@@ -39,13 +39,15 @@ MV_ENGINE_SRCS := \
 	npu_mv_l1_arbiter.sv \
 	npu_mv_bypass_cache.sv \
 	npu_mv_memory_path.sv \
+	npu_mv_l1_request_fifo.sv \
 	npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-psum-pipeline matrix-multi-dtype-outer matrix-dual-context \
 	shared-mac \
 	vector vector-fast complex mv-infra \
-	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-shared-mac \
+	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-l1-request-fifo \
+	mv-shared-mac \
 	mv-engine mv-infra-lint clean
 
 all: test
@@ -150,8 +152,8 @@ complex:
 		$(MEM) tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 
-mv-infra: mv-l1-arbiter mv-bypass-cache mv-memory-path mv-shared-mac \
-	mv-engine
+mv-infra: mv-l1-arbiter mv-bypass-cache mv-memory-path \
+	mv-l1-request-fifo mv-shared-mac mv-engine
 
 mv-l1-arbiter:
 	mkdir -p $(OBJ_ROOT)/mv-l1-arbiter
@@ -174,6 +176,13 @@ mv-memory-path:
 		npu_mv_l1_arbiter.sv npu_mv_bypass_cache.sv \
 		npu_mv_memory_path.sv tb/tb_npu_mv_memory_path.sv
 	vvp $(OBJ_ROOT)/mv-memory-path/tb_npu_mv_memory_path.vvp
+
+mv-l1-request-fifo:
+	mkdir -p $(OBJ_ROOT)/mv-l1-request-fifo
+	iverilog -g2012 -s tb_npu_mv_l1_request_fifo \
+		-o $(OBJ_ROOT)/mv-l1-request-fifo/tb_npu_mv_l1_request_fifo.vvp \
+		npu_mv_l1_request_fifo.sv tb/tb_npu_mv_l1_request_fifo.sv
+	vvp $(OBJ_ROOT)/mv-l1-request-fifo/tb_npu_mv_l1_request_fifo.vvp
 
 mv-shared-mac:
 	mkdir -p $(OBJ_ROOT)/mv-shared-mac
@@ -203,6 +212,9 @@ mv-infra-lint:
 		--top-module npu_mv_memory_path \
 		npu_mv_l1_arbiter.sv npu_mv_bypass_cache.sv \
 		npu_mv_memory_path.sv
+	$(VERILATOR) --lint-only -Wall --Wno-fatal \
+		--top-module npu_mv_l1_request_fifo \
+		npu_mv_l1_request_fifo.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_mv_shared_mac \
 		$(PKG) npu_matrix_base_mul4.sv \

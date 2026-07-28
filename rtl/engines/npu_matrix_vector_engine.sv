@@ -160,6 +160,13 @@ module npu_matrix_vector_engine #(
   logic [4:0] vector_pe_rsp_element_count;
   logic [511:0] vector_pe_rsp_elements;
 
+  logic mv_l1_req_valid;
+  logic mv_l1_req_ready;
+  logic mv_l1_req_write;
+  logic [19:0] mv_l1_req_addr;
+  logic [63:0] mv_l1_req_wdata;
+  logic [7:0] mv_l1_req_wstrb;
+
   npu_matrix_dual_context u_matrix_dual_context (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -359,12 +366,12 @@ module npu_matrix_vector_engine #(
     .vector_rsp_ready_i(vector_l1_rsp_ready),
     .vector_rsp_rdata_o(vector_l1_rsp_rdata),
     .vector_rsp_status_o(vector_l1_rsp_status),
-    .l1_req_valid_o(l1_req_valid_o),
-    .l1_req_ready_i(l1_req_ready_i),
-    .l1_req_write_o(l1_req_write_o),
-    .l1_req_addr_o(l1_req_addr_o),
-    .l1_req_wdata_o(l1_req_wdata_o),
-    .l1_req_wstrb_o(l1_req_wstrb_o),
+    .l1_req_valid_o(mv_l1_req_valid),
+    .l1_req_ready_i(mv_l1_req_ready),
+    .l1_req_write_o(mv_l1_req_write),
+    .l1_req_addr_o(mv_l1_req_addr),
+    .l1_req_wdata_o(mv_l1_req_wdata),
+    .l1_req_wstrb_o(mv_l1_req_wstrb),
     .l1_rsp_valid_i(l1_rsp_valid_i),
     .l1_rsp_ready_o(l1_rsp_ready_o),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
@@ -384,6 +391,25 @@ module npu_matrix_vector_engine #(
     .outstanding_o(l1_outstanding_o),
     .bypass_occupancy_o(bypass_occupancy_o),
     .protocol_error_o(matrix_memory_protocol_error)
+  );
+
+  npu_mv_l1_request_fifo #(
+    .DEPTH(2)
+  ) u_l1_request_fifo (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .s_valid_i(mv_l1_req_valid),
+    .s_ready_o(mv_l1_req_ready),
+    .s_write_i(mv_l1_req_write),
+    .s_addr_i(mv_l1_req_addr),
+    .s_wdata_i(mv_l1_req_wdata),
+    .s_wstrb_i(mv_l1_req_wstrb),
+    .m_valid_o(l1_req_valid_o),
+    .m_ready_i(l1_req_ready_i),
+    .m_write_o(l1_req_write_o),
+    .m_addr_o(l1_req_addr_o),
+    .m_wdata_o(l1_req_wdata_o),
+    .m_wstrb_o(l1_req_wstrb_o)
   );
 
   assign protocol_error_o =

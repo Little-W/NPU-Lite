@@ -38,6 +38,7 @@ rtl_snapshot/engines/npu_mv_shared_mac.sv
 rtl_snapshot/engines/npu_mv_l1_arbiter.sv
 rtl_snapshot/engines/npu_mv_bypass_cache.sv
 rtl_snapshot/engines/npu_mv_memory_path.sv
+rtl_snapshot/engines/npu_mv_l1_request_fifo.sv
 rtl_snapshot/engines/npu_matrix_vector_engine.sv
 rtl_snapshot/engines/npu_fp32_alu_seq.sv
 rtl_snapshot/engines/npu_complex_math_seq.sv

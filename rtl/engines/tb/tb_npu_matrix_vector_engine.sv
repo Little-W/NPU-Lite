@@ -37,6 +37,8 @@ module tb_npu_matrix_vector_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic memory_req_ready;
+  logic request_stall;
 
   logic [31:0] bypass_hit_count;
   logic [31:0] vector_l1_count;
@@ -125,8 +127,8 @@ module tb_npu_matrix_vector_engine;
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
+    .req_valid_i(l1_req_valid && !request_stall),
+    .req_ready_o(memory_req_ready),
     .req_write_i(l1_req_write),
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
@@ -137,6 +139,8 @@ module tb_npu_matrix_vector_engine;
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );
+
+  assign l1_req_ready = memory_req_ready && !request_stall;
 
   always #5 clk = ~clk;
 
@@ -287,6 +291,7 @@ module tb_npu_matrix_vector_engine;
     vector_command_id = 12'h201;
     matrix_desc = build_matrix_desc();
     vector_desc = build_vector_mul_desc();
+    request_stall = 1'b0;
 
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
@@ -322,6 +327,37 @@ module tb_npu_matrix_vector_engine;
     @(negedge clk);
     matrix_task_valid = 1'b0;
     vector_task_valid = 1'b0;
+
+    /*
+     * Stop the first Matrix output write after it has entered the new request
+     * FIFO but before the real L1 accepts it.  A queued write must not create
+     * a bypass entry or a hit before its successful response is returned.
+     */
+    timeout = 0;
+    while (
+      !(
+        l1_req_valid &&
+        l1_req_write &&
+        l1_req_addr[19:3] == 17'(20'h00300 >> 3)
+      ) &&
+      timeout < 20000
+    ) begin
+      @(negedge clk);
+      timeout++;
+    end
+    if (timeout == 20000)
+      $fatal(1, "Matrix output write did not reach the request FIFO");
+    request_stall = 1'b1;
+    bypass_hits_before = bypass_hit_count;
+    repeat (4) begin
+      @(posedge clk);
+      if (bypass_occupancy != 0)
+        $fatal(1, "queued Matrix write created an early bypass entry");
+      if (bypass_hit_count != bypass_hits_before)
+        $fatal(1, "queued Matrix write created an early bypass hit");
+    end
+    @(negedge clk);
+    request_stall = 1'b0;
 
     timeout = 0;
     while (
