@@ -46,7 +46,7 @@ The `finite-l1-dma-e2e` target compiles the NPU instance with a 256-byte L1 buff
 
 Two independent 32-byte INT8 arrays are placed in system RAM. DMA loads them into L1 at `0x00` and `0x40`, and the Vector Engine adds them into the reusable slot at `0x80`. DMA writes that intermediate to system RAM, replaces the same L1 slot with the first input, and reloads the saved intermediate. The test checks every byte after each transfer and confirms that both original system-RAM arrays remain unchanged.
 
-The system-RAM slave inserts deterministic AR, AW, and W backpressure. Its protocol checker requires one-beat INCR transactions with 64-bit aligned addresses, eight-byte transfer size, ID zero, `AxCACHE=4'b0011`, `AxPROT=0`, `AxQOS=0`, and `WLAST=1`. It also checks that address, control, data, and strobe signals remain stable while `VALID=1` and `READY=0`. The sequence checks all 128 read addresses and all 32 write addresses, strobes, and data beats.
+The system-RAM slave inserts deterministic AR, AW, and W backpressure. Its protocol checker requires one-beat INCR transactions with 64-bit aligned addresses, eight-byte transfer size, ID zero, `AxCACHE=4'b0011`, `AxPROT=0`, `AxQOS=0`, and `WLAST=1`. It also checks that address, control, data, and strobe signals remain stable while `VALID=1` and `READY=0`. The four 32-byte loads produce 16 read transactions, and the 32-byte writeback produces four write transactions. The sequence checks every read address and every write address, strobe, and 64-bit data beat.
 
 ## Model fixtures
 
