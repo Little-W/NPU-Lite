@@ -91,43 +91,42 @@ module npu_l1buf #(
   logic [16:0] request_word;
   logic [BANK_W-1:0] request_bank;
   logic [ROW_W-1:0] request_row;
-  logic [CLIENTS-1:0] request_complete_oh;
-  logic [CLIENTS-1:0] read_return_oh;
+  logic request_stage_ready;
+  logic request_execute;
 
   logic [BANKS-1:0] bank_enable;
   logic [BANKS*64-1:0] bank_rdata;
-  logic read_pending_q;
-  logic [CLIENT_W-1:0] read_client_q;
-  logic [BANK_W-1:0] read_bank_q;
-  logic [63:0] read_bank_data;
+  logic completion_valid_q;
+  logic [CLIENT_W-1:0] completion_client_q;
+  logic completion_read_q;
+  logic [BANK_W-1:0] completion_bank_q;
+  logic [2:0] completion_status_q;
+  logic completion_accept;
+  logic [63:0] completion_data;
 
   always_comb begin
     grant_found  = 1'b0;
     grant_client = rr_client_q;
     for (int unsigned client_idx = 0;
          client_idx < CLIENTS; client_idx++) begin
-      if (!grant_found
+      if (request_stage_ready
+          && !grant_found
           && (client_idx >= int'(rr_client_q))
           && req_valid_i[client_idx]
-          && (!rsp_valid_q[client_idx] || rsp_ready_i[client_idx])
-          && !(request_valid_q
-               && (request_client_q == CLIENT_W'(client_idx)))
-          && !(read_pending_q
-               && (read_client_q == CLIENT_W'(client_idx)))) begin
+          && (!rsp_valid_q[client_idx]
+              || rsp_ready_i[client_idx])) begin
         grant_found  = 1'b1;
         grant_client = CLIENT_W'(client_idx);
       end
     end
     for (int unsigned client_idx = 0;
          client_idx < CLIENTS; client_idx++) begin
-      if (!grant_found
+      if (request_stage_ready
+          && !grant_found
           && (client_idx < int'(rr_client_q))
           && req_valid_i[client_idx]
-          && (!rsp_valid_q[client_idx] || rsp_ready_i[client_idx])
-          && !(request_valid_q
-               && (request_client_q == CLIENT_W'(client_idx)))
-          && !(read_pending_q
-               && (read_client_q == CLIENT_W'(client_idx)))) begin
+          && (!rsp_valid_q[client_idx]
+              || rsp_ready_i[client_idx])) begin
         grant_found  = 1'b1;
         grant_client = CLIENT_W'(client_idx);
       end
@@ -146,12 +145,22 @@ module npu_l1buf #(
   assign request_row     = ROW_W'(request_word / BANKS);
   assign request_bad_align = request_addr_q[2:0] != 3'd0;
   assign request_bad_range = request_addr_q > 20'(L1_BYTES - 8);
-  assign read_bank_data  =
-      bank_rdata[read_bank_q*64 +: 64];
+  assign completion_accept =
+      completion_valid_q
+      && (!rsp_valid_q[completion_client_q]
+          || rsp_ready_i[completion_client_q]);
+  assign request_execute =
+      request_valid_q
+      && (!completion_valid_q || completion_accept);
+  assign request_stage_ready = !request_valid_q || request_execute;
+  assign completion_data =
+      completion_read_q
+      ? bank_rdata[completion_bank_q*64 +: 64]
+      : 64'd0;
 
   always_comb begin
     bank_enable = '0;
-    if (request_valid_q
+    if (request_execute
         && !request_bad_range
         && !request_bad_align) begin
       bank_enable[request_bank] = 1'b1;
@@ -179,12 +188,9 @@ module npu_l1buf #(
     genvar client;
     for (client = 0; client < CLIENTS; client++) begin : g_client_rsp
       assign req_ready_o[client] =
-          grant_found && (grant_client == CLIENT_W'(client));
-      assign request_complete_oh[client] =
-          request_valid_q
-          && (request_client_q == CLIENT_W'(client));
-      assign read_return_oh[client] =
-          read_pending_q && (read_client_q == CLIENT_W'(client));
+          request_stage_ready
+          && grant_found
+          && (grant_client == CLIENT_W'(client));
 
       assign rsp_rdata_o[client*64 +: 64] = rsp_data_q[client];
       assign rsp_status_o[client*3 +: 3]  = rsp_status_q[client];
@@ -199,26 +205,11 @@ module npu_l1buf #(
             rsp_valid_q[client] <= 1'b0;
           end
 
-          if (read_return_oh[client]) begin
+          if (completion_accept
+              && (completion_client_q == CLIENT_W'(client))) begin
             rsp_valid_q[client]  <= 1'b1;
-            rsp_data_q[client]   <= read_bank_data;
-            rsp_status_q[client] <= NPU_L1_OK;
-          end
-
-          if (request_complete_oh[client]) begin
-            if (request_bad_align) begin
-              rsp_valid_q[client]  <= 1'b1;
-              rsp_data_q[client]   <= 64'd0;
-              rsp_status_q[client] <= NPU_L1_PROTOCOL_ERROR;
-            end else if (request_bad_range) begin
-              rsp_valid_q[client]  <= 1'b1;
-              rsp_data_q[client]   <= 64'd0;
-              rsp_status_q[client] <= NPU_L1_ADDR_FAULT;
-            end else if (request_write_q) begin
-              rsp_valid_q[client]  <= 1'b1;
-              rsp_data_q[client]   <= 64'd0;
-              rsp_status_q[client] <= NPU_L1_OK;
-            end
+            rsp_data_q[client]   <= completion_data;
+            rsp_status_q[client] <= completion_status_q;
           end
         end
       end
@@ -227,7 +218,7 @@ module npu_l1buf #(
   assign rsp_valid_o = rsp_valid_q;
   assign l1_idle_o   = (rsp_valid_q == '0)
                      && !request_valid_q
-                     && !read_pending_q;
+                     && !completion_valid_q;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -238,19 +229,24 @@ module npu_l1buf #(
       request_addr_q      <= 20'd0;
       request_wdata_q     <= 64'd0;
       request_wstrb_q     <= 8'd0;
-      read_pending_q      <= 1'b0;
-      read_client_q       <= '0;
-      read_bank_q         <= '0;
+      completion_valid_q  <= 1'b0;
+      completion_client_q <= '0;
+      completion_read_q   <= 1'b0;
+      completion_bank_q   <= '0;
+      completion_status_q <= NPU_L1_OK;
     end else begin
-      request_valid_q <= grant_handshake;
-      read_pending_q <= 1'b0;
+      if (request_stage_ready) begin
+        request_valid_q <= grant_handshake;
+        if (grant_handshake) begin
+          request_client_q <= grant_client;
+          request_write_q  <= grant_write;
+          request_addr_q   <= grant_addr;
+          request_wdata_q  <= grant_wdata;
+          request_wstrb_q  <= grant_wstrb;
+        end
+      end
 
       if (grant_handshake) begin
-        request_client_q    <= grant_client;
-        request_write_q     <= grant_write;
-        request_addr_q      <= grant_addr;
-        request_wdata_q     <= grant_wdata;
-        request_wstrb_q     <= grant_wstrb;
         if (grant_client == CLIENT_W'(CLIENTS-1)) begin
           rr_client_q <= '0;
         end else begin
@@ -258,13 +254,23 @@ module npu_l1buf #(
         end
       end
 
-      if (request_valid_q
-          && !request_bad_align
-          && !request_bad_range
-          && !request_write_q) begin
-        read_pending_q <= 1'b1;
-        read_client_q  <= request_client_q;
-        read_bank_q    <= request_bank;
+      if (!completion_valid_q || completion_accept) begin
+        completion_valid_q <= request_execute;
+        if (request_execute) begin
+          completion_client_q <= request_client_q;
+          completion_read_q <=
+              !request_write_q
+              && !request_bad_align
+              && !request_bad_range;
+          completion_bank_q <= request_bank;
+          if (request_bad_align) begin
+            completion_status_q <= NPU_L1_PROTOCOL_ERROR;
+          end else if (request_bad_range) begin
+            completion_status_q <= NPU_L1_ADDR_FAULT;
+          end else begin
+            completion_status_q <= NPU_L1_OK;
+          end
+        end
       end
     end
   end

@@ -373,7 +373,7 @@ module tb_memory_smoke;
   );
     logic [L1_CLIENTS*64-1:0] response_data_before;
     logic [L1_CLIENTS*3-1:0] response_status_before;
-    logic [L1_CLIENTS-1:0] expected_valid;
+    logic [L1_CLIENTS-1:0] seen_responses;
     begin
       response_data_before = l1_rsp_rdata;
       response_status_before = l1_rsp_status;
@@ -394,23 +394,37 @@ module tb_memory_smoke;
       @(negedge clk);
       l1_req_valid[request_client] = 1'b0;
 
-      @(posedge clk);
-      @(negedge clk);
-      expected_valid = '0;
-      expected_valid[read_client] = 1'b1;
-      expected_valid[request_client] = 1'b1;
-      if (l1_rsp_valid !== expected_valid) begin
-        $fatal(1,
-               "L1 concurrent response mismatch expected=%b got=%b",
-               expected_valid, l1_rsp_valid);
+      seen_responses = '0;
+      for (int unsigned cycle = 0;
+           (cycle < 6)
+           && !(seen_responses[read_client]
+                && seen_responses[request_client]);
+           cycle++) begin
+        if (l1_rsp_valid[read_client]) begin
+          if ((l1_rsp_status[read_client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[read_client*64 +: 64]
+                  !== read_data)) begin
+            $fatal(1, "L1 concurrent read response is incorrect");
+          end
+          seen_responses[read_client] = 1'b1;
+        end
+        if (l1_rsp_valid[request_client]) begin
+          if ((l1_rsp_status[request_client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[request_client*64 +: 64]
+                  !== 64'd0)) begin
+            $fatal(1, "L1 concurrent write response is incorrect");
+          end
+          seen_responses[request_client] = 1'b1;
+        end
+        if (!(seen_responses[read_client]
+              && seen_responses[request_client])) begin
+          @(posedge clk);
+          @(negedge clk);
+        end
       end
-      if ((l1_rsp_status[read_client*3 +: 3] !== NPU_L1_OK)
-          || (l1_rsp_rdata[read_client*64 +: 64] !== read_data)) begin
-        $fatal(1, "L1 concurrent read response is incorrect");
-      end
-      if ((l1_rsp_status[request_client*3 +: 3] !== NPU_L1_OK)
-          || (l1_rsp_rdata[request_client*64 +: 64] !== 64'd0)) begin
-        $fatal(1, "L1 concurrent write response is incorrect");
+      if (!(seen_responses[read_client]
+            && seen_responses[request_client])) begin
+        $fatal(1, "L1 did not return both pipelined responses");
       end
       for (int unsigned other = 0; other < L1_CLIENTS; other++) begin
         if ((other != read_client) && (other != request_client)) begin
@@ -432,45 +446,115 @@ module tb_memory_smoke;
     end
   endtask
 
-  task automatic l1_same_client_busy_check(
+  task automatic l1_same_client_pipeline_check(
     input int unsigned client,
-    input logic [19:0] address,
-    input logic [63:0] expected_data
+    input logic [19:0] base_address
   );
+    localparam int unsigned PIPELINE_BEATS = 4;
+    int unsigned response_count;
     begin
       @(negedge clk);
-      l1_rsp_ready[client] = 1'b0;
-      l1_req_write[client] = 1'b0;
-      l1_req_addr[client*20 +: 20] = address;
-      l1_req_wdata[client*64 +: 64] = 64'd0;
-      l1_req_wstrb[client*8 +: 8] = 8'd0;
-      l1_req_valid[client] = 1'b1;
-
-      @(posedge clk);
-      if (!l1_req_ready[client]) begin
-        $fatal(1, "L1 did not accept the initial read request");
-      end
-
-      @(negedge clk);
-      if (l1_req_ready[client] || l1_idle) begin
-        $fatal(1, "L1 request register did not block the same client");
-      end
-
-      @(posedge clk);
-      @(negedge clk);
-      if (l1_req_ready[client] || l1_idle) begin
-        $fatal(1, "L1 read wait state did not block the same client");
-      end
-
-      @(posedge clk);
-      @(negedge clk);
-      if (l1_req_ready[client] || l1_idle) begin
-        $fatal(1, "L1 pending response did not block the same client");
-      end
-      expect_l1_response(client, NPU_L1_OK, expected_data);
-
-      l1_req_valid[client] = 1'b0;
       l1_rsp_ready[client] = 1'b1;
+      response_count = 0;
+      for (int unsigned beat = 0;
+           beat < PIPELINE_BEATS; beat++) begin
+        l1_req_write[client] = 1'b1;
+        l1_req_addr[client*20 +: 20] =
+            base_address + 20'(beat * 8);
+        l1_req_wdata[client*64 +: 64] =
+            64'h4400_0000_0000_0000 + 64'(beat);
+        l1_req_wstrb[client*8 +: 8] = 8'hff;
+        l1_req_valid[client] = 1'b1;
+        @(posedge clk);
+        if (!l1_req_ready[client]) begin
+          $fatal(
+            1,
+            "L1 did not accept pipelined write beat %0d",
+            beat
+          );
+        end
+        @(negedge clk);
+        if (l1_rsp_valid[client]) begin
+          if ((l1_rsp_status[client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[client*64 +: 64] !== 64'd0)) begin
+            $fatal(
+              1,
+              "L1 pipelined write response %0d is incorrect",
+              response_count
+            );
+          end
+          response_count++;
+        end
+      end
+      l1_req_valid[client] = 1'b0;
+      while (response_count < PIPELINE_BEATS) begin
+        @(posedge clk);
+        @(negedge clk);
+        if (l1_rsp_valid[client]) begin
+          if ((l1_rsp_status[client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[client*64 +: 64] !== 64'd0)) begin
+            $fatal(
+              1,
+              "L1 pipelined write response %0d is incorrect",
+              response_count
+            );
+          end
+          response_count++;
+        end
+      end
+      consume_l1_responses();
+
+      @(negedge clk);
+      response_count = 0;
+      for (int unsigned beat = 0;
+           beat < PIPELINE_BEATS; beat++) begin
+        l1_req_write[client] = 1'b0;
+        l1_req_addr[client*20 +: 20] =
+            base_address + 20'(beat * 8);
+        l1_req_wdata[client*64 +: 64] = 64'd0;
+        l1_req_wstrb[client*8 +: 8] = 8'd0;
+        l1_req_valid[client] = 1'b1;
+        @(posedge clk);
+        if (!l1_req_ready[client]) begin
+          $fatal(
+            1,
+            "L1 did not accept pipelined read beat %0d",
+            beat
+          );
+        end
+        @(negedge clk);
+        if (l1_rsp_valid[client]) begin
+          if ((l1_rsp_status[client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[client*64 +: 64] !==
+                  (64'h4400_0000_0000_0000
+                   + 64'(response_count)))) begin
+            $fatal(
+              1,
+              "L1 pipelined read response %0d is incorrect",
+              response_count
+            );
+          end
+          response_count++;
+        end
+      end
+      l1_req_valid[client] = 1'b0;
+      while (response_count < PIPELINE_BEATS) begin
+        @(posedge clk);
+        @(negedge clk);
+        if (l1_rsp_valid[client]) begin
+          if ((l1_rsp_status[client*3 +: 3] !== NPU_L1_OK)
+              || (l1_rsp_rdata[client*64 +: 64] !==
+                  (64'h4400_0000_0000_0000
+                   + 64'(response_count)))) begin
+            $fatal(
+              1,
+              "L1 pipelined read response %0d is incorrect",
+              response_count
+            );
+          end
+          response_count++;
+        end
+      end
       consume_l1_responses();
     end
   endtask
@@ -567,9 +651,7 @@ module tb_memory_smoke;
       consume_l1_responses();
     end
 
-    l1_same_client_busy_check(
-      0, 20'h00000, 64'h1100_0000_0000_0000
-    );
+    l1_same_client_pipeline_check(0, 20'h00060);
 
     l1_access(
       0, 1'b1, 20'h00038, 64'h1122_3344_5566_7788, 8'hff
