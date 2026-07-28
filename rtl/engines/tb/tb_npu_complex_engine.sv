@@ -1,0 +1,447 @@
+module tb_npu_complex_engine;
+  import npu_engine_pkg::*;
+
+  logic clk;
+  logic reset_n;
+  logic task_valid;
+  logic task_ready;
+  logic [7:0] opcode;
+  logic [11:0] command_id;
+  logic [2047:0] desc;
+  logic done_valid;
+  logic done_ready;
+  logic [7:0] done_status;
+  logic [47:0] done_fault_addr;
+  logic [63:0] done_progress;
+  logic l1_req_valid;
+  logic l1_req_ready;
+  logic l1_req_write;
+  logic [19:0] l1_req_addr;
+  logic [63:0] l1_req_wdata;
+  logic [7:0] l1_req_wstrb;
+  logic l1_rsp_valid;
+  logic l1_rsp_ready;
+  logic [63:0] l1_rsp_rdata;
+  logic [2:0] l1_rsp_status;
+  logic signed [7:0] expected_byte;
+  integer round_index;
+  integer hold_index;
+
+  npu_complex_engine dut (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid),
+    .task_ready_o(task_ready),
+    .opcode_i(opcode),
+    .command_id_i(command_id),
+    .desc_i(desc),
+    .done_valid_o(done_valid),
+    .done_ready_i(done_ready),
+    .done_status_o(done_status),
+    .done_fault_addr_o(done_fault_addr),
+    .done_progress_o(done_progress),
+    .l1_req_valid_o(l1_req_valid),
+    .l1_req_ready_i(l1_req_ready),
+    .l1_req_write_o(l1_req_write),
+    .l1_req_addr_o(l1_req_addr),
+    .l1_req_wdata_o(l1_req_wdata),
+    .l1_req_wstrb_o(l1_req_wstrb),
+    .l1_rsp_valid_i(l1_rsp_valid),
+    .l1_rsp_ready_o(l1_rsp_ready),
+    .l1_rsp_rdata_i(l1_rsp_rdata),
+    .l1_rsp_status_i(l1_rsp_status)
+  );
+
+  npu_single_beat_memory_model #(
+    .ADDR_W(20),
+    .MEM_BYTES(4096)
+  ) l1 (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(l1_req_valid),
+    .req_ready_o(l1_req_ready),
+    .req_write_i(l1_req_write),
+    .req_addr_i(l1_req_addr),
+    .req_wdata_i(l1_req_wdata),
+    .req_wstrb_i(l1_req_wstrb),
+    .rsp_valid_o(l1_rsp_valid),
+    .rsp_ready_i(l1_rsp_ready),
+    .rsp_rdata_o(l1_rsp_rdata),
+    .rsp_status_o(l1_rsp_status)
+  );
+
+  always #5 clk = ~clk;
+
+  task automatic put8(input integer offset, input logic [7:0] value);
+    desc[offset * 8 +: 8] = value;
+  endtask
+
+  task automatic put16(input integer offset, input logic [15:0] value);
+    desc[offset * 8 +: 16] = value;
+  endtask
+
+  task automatic put32(input integer offset, input logic [31:0] value);
+    desc[offset * 8 +: 32] = value;
+  endtask
+
+  task automatic put64(input integer offset, input logic [63:0] value);
+    desc[offset * 8 +: 64] = value;
+  endtask
+
+  task automatic submit_and_expect(input logic [7:0] expected_status);
+    integer timeout;
+    begin
+      timeout = 0;
+      while (!task_ready && timeout < 1000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!task_ready)
+        $fatal(1, "complex task_ready timeout");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 20000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!done_valid)
+        $fatal(1, "complex done timeout");
+      if (done_status !== expected_status)
+        $fatal(1, "complex status %02x expected %02x",
+               done_status, expected_status);
+      if (done_fault_addr !== 48'd0)
+        $fatal(1, "complex unexpected fault address %012x",
+               done_fault_addr);
+    end
+  endtask
+
+  task automatic setup_fp_task(
+    input logic [7:0] task_opcode,
+    input logic [31:0] task_function,
+    input logic [63:0] src0_address,
+    input logic [63:0] src1_address,
+    input logic [63:0] src2_address,
+    input logic [63:0] dst_address,
+    input logic [31:0] element_count,
+    input logic [31:0] src0_scale,
+    input logic [31:0] src1_scale,
+    input logic [31:0] src2_scale,
+    input logic [31:0] dst_scale,
+    input logic [31:0] epsilon
+  );
+    begin
+      opcode = task_opcode;
+      desc = '0;
+      put8('h00, 8'h01);
+      put8('h01, 8'h04);
+      put16('h02, 16'd256);
+      put64('h08, src0_address);
+      put64('h10, src1_address);
+      put64('h18, src2_address);
+      put64('h20, dst_address);
+      put32('h38, 32'h0001_3055);
+      put32('h40, 32'd1);
+      put32('h44, element_count);
+      put32('h48, element_count);
+      put32('h4c, task_function);
+      put32('h50, element_count);
+      put32('h54, 32'd0);
+      put32('h58, 32'd0);
+      put32('h5c, element_count);
+      put32('h6c, 32'd0);
+      put32('h70, src0_scale);
+      put32('h74, src1_scale);
+      put32('h78, src2_scale);
+      put32('h7c, dst_scale);
+      put32('h90, epsilon);
+      if (task_opcode == NPU_COMPLEX_ACT ||
+          task_opcode == NPU_COMPLEX_SOFTMAX) begin
+        put32('h94, 32'hc180_0000);
+        put32('h98, 32'h4180_0000);
+      end
+      put8('h9c, 8'd0);
+      put8('h9d, 8'd0);
+      put8('h9e, 8'd0);
+      put8('h9f, 8'd0);
+    end
+  endtask
+
+  initial begin
+    clk = 1'b0;
+    reset_n = 1'b0;
+    task_valid = 1'b0;
+    done_ready = 1'b1;
+    opcode = NPU_COMPLEX_ACT;
+    command_id = 12'h401;
+    desc = '0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+
+    l1.mem['h100] = 8'hfe;
+    l1.mem['h101] = 8'h00;
+    l1.mem['h102] = 8'h02;
+
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h100, 64'd0, 64'd0, 64'h180, 32'd3,
+      32'h3f80_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3)
+      $fatal(1, "complex progress %0d expected 3", done_progress);
+    if ($signed(l1.mem['h180]) != 0 ||
+        $signed(l1.mem['h181]) != 2 ||
+        $signed(l1.mem['h182]) != 4)
+      $fatal(1, "complex sigmoid mismatch: %0d %0d %0d",
+             $signed(l1.mem['h180]),
+             $signed(l1.mem['h181]),
+             $signed(l1.mem['h182]));
+
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd1,
+      64'h100, 64'd0, 64'd0, 64'h190, 32'd3,
+      32'h3f80_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h190]) != -4 ||
+        $signed(l1.mem['h191]) != 0 ||
+        $signed(l1.mem['h192]) != 4)
+      $fatal(1, "complex tanh mismatch: %0d %0d %0d",
+             $signed(l1.mem['h190]),
+             $signed(l1.mem['h191]),
+             $signed(l1.mem['h192]));
+
+    l1.mem['h110] = 8'd0;
+    l1.mem['h111] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_SOFTMAX, 32'd4,
+      64'h110, 64'd0, 64'd0, 64'h1a0, 32'd2,
+      32'h3f80_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h1a0]) != 2 ||
+        $signed(l1.mem['h1a1]) != 2)
+      $fatal(1, "complex softmax mismatch: %0d %0d",
+             $signed(l1.mem['h1a0]),
+             $signed(l1.mem['h1a1]));
+
+    l1.mem['h360] = 8'd0;
+    l1.mem['h361] = 8'd0;
+    l1.mem['h362] = 8'd0;
+    l1.mem['h368] = 8'd0;
+    l1.mem['h369] = 8'd0;
+    l1.mem['h36a] = 8'd0;
+    setup_fp_task(
+      NPU_COMPLEX_SOFTMAX, 32'd4,
+      64'h360, 64'd0, 64'd0, 64'h3a0, 32'd3,
+      32'h3f80_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+    put32('h40, 32'd2);
+    put32('h50, 32'd8);
+    put32('h5c, 32'd8);
+    put32('h6c, 32'd2);
+    put32('hb4, 32'd0);
+    put32('hb8, 32'd0);
+    put32('hbc, 32'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 6)
+      $fatal(1, "complex causal softmax progress %0d expected 6",
+             done_progress);
+    if ($signed(l1.mem['h3a0]) != 4 ||
+        $signed(l1.mem['h3a1]) != 0 ||
+        $signed(l1.mem['h3a2]) != 0 ||
+        $signed(l1.mem['h3a8]) != 2 ||
+        $signed(l1.mem['h3a9]) != 2 ||
+        $signed(l1.mem['h3aa]) != 0)
+      $fatal(1, "complex causal softmax row result mismatch");
+
+    l1.mem['h120] = 8'hff;
+    l1.mem['h121] = 8'h01;
+    l1.mem['h130] = 8'h01;
+    l1.mem['h131] = 8'h01;
+    l1.mem['h140] = 8'h00;
+    l1.mem['h141] = 8'h00;
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd5,
+      64'h120, 64'h130, 64'h140, 64'h1b0, 32'd2,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'h3f80_0000, 32'h3f80_0000, 32'h38d1_b717
+    );
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h1b0]) != -1 ||
+        $signed(l1.mem['h1b1]) != 1)
+      $fatal(1, "complex layernorm mismatch: %0d %0d",
+             $signed(l1.mem['h1b0]),
+             $signed(l1.mem['h1b1]));
+
+    l1.mem['h300] = 8'd1;
+    l1.mem['h301] = 8'd2;
+    l1.mem['h302] = 8'd3;
+    l1.mem['h308] = 8'hff;
+    l1.mem['h309] = 8'hfe;
+    l1.mem['h30a] = 8'd4;
+    setup_fp_task(
+      NPU_COMPLEX_STAT, 32'd7,
+      64'h300, 64'd0, 64'd0, 64'h340, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1095);
+    put32('h40, 32'd2);
+    put32('h50, 32'd8);
+    put32('h5c, 32'd8);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2)
+      $fatal(1, "complex stat progress %0d expected 2",
+             done_progress);
+    if ($signed({
+          l1.mem['h343], l1.mem['h342],
+          l1.mem['h341], l1.mem['h340]
+        }) != 32'sd6 ||
+        $signed({
+          l1.mem['h34b], l1.mem['h34a],
+          l1.mem['h349], l1.mem['h348]
+        }) != 32'sd1)
+      $fatal(1, "complex stat row address mismatch");
+
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h100, 64'd0, 64'd0, 64'h1c0, 32'd3,
+      32'h7fc0_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+    submit_and_expect(NPU_STATUS_BAD_DESC);
+    if (done_progress != 0)
+      $fatal(1, "invalid FP32 scale changed progress");
+
+    put32('h70, 32'h3f80_0000);
+    desc['h38 * 8 + 8 +: 2] = 2'd1;
+    submit_and_expect(NPU_STATUS_BAD_DESC);
+
+    l1.mem['h200] = 8'hfe;
+    l1.mem['h201] = 8'hff;
+    l1.mem['h202] = 8'h02;
+    l1.mem['h203] = 8'h00;
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h200, 64'd0, 64'd0, 64'h220, 32'd2,
+      32'h3f80_0000, 32'd0, 32'd0, 32'h3e80_0000, 32'd0
+    );
+    put32('h38, 32'h0001_30c3);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed({l1.mem['h221], l1.mem['h220]}) != 16'sd0 ||
+        $signed({l1.mem['h223], l1.mem['h222]}) != 16'sd4)
+      $fatal(1, "complex INT16 sigmoid mismatch: %0d %0d",
+             $signed({l1.mem['h221], l1.mem['h220]}),
+             $signed({l1.mem['h223], l1.mem['h222]}));
+
+    l1.mem['h230] = 8'h01;
+    l1.mem['h240] = 8'h00;
+    for (round_index = 0; round_index < 4;
+         round_index = round_index + 1) begin
+      setup_fp_task(
+        NPU_COMPLEX_ADD_RESCALE, 32'd12,
+        64'h230, 64'h240, 64'd0,
+        64'h250 + 64'(round_index), 32'd1,
+        32'h3f80_0000, 32'h3f80_0000,
+        32'd0, 32'h4000_0000, 32'd0
+      );
+      put32(
+        'h38,
+        32'h0001_3055 | (32'(round_index) << 10)
+      );
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      expected_byte = round_index == 2 ? 8'sd1 : 8'sd0;
+      if ($signed(l1.mem['h250 + round_index]) !=
+          expected_byte)
+        $fatal(
+          1,
+          "positive half round mode %0d got %0d expected %0d",
+          round_index,
+          $signed(l1.mem['h250 + round_index]),
+          expected_byte
+        );
+    end
+
+    l1.mem['h230] = 8'hff;
+    for (round_index = 0; round_index < 4;
+         round_index = round_index + 1) begin
+      setup_fp_task(
+        NPU_COMPLEX_ADD_RESCALE, 32'd12,
+        64'h230, 64'h240, 64'd0,
+        64'h260 + 64'(round_index), 32'd1,
+        32'h3f80_0000, 32'h3f80_0000,
+        32'd0, 32'h4000_0000, 32'd0
+      );
+      put32(
+        'h38,
+        32'h0001_3055 | (32'(round_index) << 10)
+      );
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      expected_byte = round_index == 3 ? -8'sd1 : 8'sd0;
+      if ($signed(l1.mem['h260 + round_index]) !=
+          expected_byte)
+        $fatal(
+          1,
+          "negative half round mode %0d got %0d expected %0d",
+          round_index,
+          $signed(l1.mem['h260 + round_index]),
+          expected_byte
+        );
+    end
+
+    l1.mem['h270] = 8'h7f;
+    l1.mem['h271] = 8'h80;
+    l1.mem['h280] = 8'h7f;
+    l1.mem['h281] = 8'h80;
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h270, 64'h280, 64'd0, 64'h290, 32'd2,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f00_0000, 32'd0
+    );
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h290]) != 127 ||
+        $signed(l1.mem['h291]) != -128)
+      $fatal(
+        1,
+        "complex F2I clipping mismatch: %0d %0d",
+        $signed(l1.mem['h290]),
+        $signed(l1.mem['h291])
+      );
+
+    l1.mem['h230] = 8'h01;
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h230, 64'h240, 64'd0, 64'h2a0, 32'd1,
+      32'h3f80_0000, 32'h3f80_0000,
+      32'd0, 32'h3f80_0000, 32'd0
+    );
+    do @(posedge clk); while (!task_ready);
+    @(negedge clk);
+    done_ready = 1'b0;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    for (hold_index = 0; hold_index < 4;
+         hold_index = hold_index + 1) begin
+      @(posedge clk);
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS ||
+          done_progress != 1 || task_ready)
+        $fatal(1, "complex completion backpressure changed outputs");
+    end
+    if ($signed(l1.mem['h2a0]) != 1)
+      $fatal(1, "complex backpressure result mismatch");
+    @(negedge clk);
+    done_ready = 1'b1;
+    do @(posedge clk); while (!task_ready);
+
+    $display("tb_npu_complex_engine PASS");
+    $finish;
+  end
+
+  initial begin
+    #2ms;
+    $fatal(1, "tb_npu_complex_engine global timeout");
+  end
+endmodule

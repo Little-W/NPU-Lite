@@ -1,0 +1,40 @@
+[VLOGAN]
+-full64
+-sverilog
+-timescale=1ns/1ps
+-ntb_opts uvm-1.2
++define+UVM_NO_DEPRECATED
++define+UVM_PACKER_MAX_BYTES=1500000
++define+UVM_DISABLE_AUTO_ITEM_RECORDING
++define+VCS
+-kdb
++vcs+lic+wait
+-notice
+-debug_acc+all+dmptf+pp
+-debug_region+cell+encrypt
+-l vlogan.log
+
++incdir+/home/yusen/synopsys_2024/vcs/W-2024.09-SP1/etc/uvm-1.2/src
++incdir+/home/yusen/opt/axi_tvip_test/vendor/tvip-axi/tue/src
++incdir+/home/yusen/opt/axi_tvip_test/vendor/tvip-axi/tvip-common/src
++incdir+/home/yusen/opt/axi_tvip_test/vendor/tvip-axi/src
++incdir+/home/yusen/opt/axi_tvip_test/tb
++incdir+/home/yusen/opt/axi_tvip_test/seq_lib
+
+[VCS_RTL_ELAB]
+-full64
+-lca
+-debug_access+all
+-top npu_axi_cmd_fifo_slave
+-top npu_single_core_top
+-l vcs_rtl_elb.log
+-CFLAGS -DVCS +plusarg_save
+
+[VCS_TEST_ELAB]
+-full64
+-lca
+-debug_access+all
+-top axi_tvip_tb
+/home/yusen/synopsys_2024/vcs/W-2024.09-SP1/etc/uvm-1.2/dpi/uvm_dpi.cc
+-l vcs_test_elb.log
+-CFLAGS -DVCS +plusarg_save
