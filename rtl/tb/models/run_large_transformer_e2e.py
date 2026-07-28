@@ -211,6 +211,8 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
         "window": "TB_LARGE_TRANSFORMER_PERF_WINDOW",
         "engines": "TB_LARGE_TRANSFORMER_PERF_ENGINES",
         "l1": "TB_LARGE_TRANSFORMER_PERF_L1",
+        "dma": "TB_LARGE_TRANSFORMER_PERF_DMA",
+        "complex": "TB_LARGE_TRANSFORMER_PERF_COMPLEX",
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
@@ -233,6 +235,8 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
     window = counters["window"]
     engines = counters["engines"]
     l1 = counters["l1"]
+    dma = counters["dma"]
+    complex_states = counters["complex"]
     matrix = counters["matrix"]
     outer = counters["outer"]
     epilogue = counters["epilogue"]
@@ -277,6 +281,74 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
         outer[name]
         for name in ("start_tile", "next_tile", "done")
     )
+    dma_setup_cycles = sum(
+        dma[name]
+        for name in (
+            "check",
+            "shape_load",
+            "shape_mul",
+            "region_check",
+            "cursor_init",
+        )
+    )
+    dma_data_cycles = sum(
+        dma[name]
+        for name in (
+            "prep",
+            "read_req",
+            "read_rsp",
+            "convert",
+            "rmw_req",
+            "rmw_rsp",
+            "write_req",
+            "write_rsp",
+            "advance",
+        )
+    )
+    complex_address_cycles = sum(
+        complex_states[name]
+        for name in ("element_begin", "addr_prep", "vlen_check")
+    )
+    complex_operand_cycles = sum(
+        complex_states[name]
+        for name in (
+            "vlen_req",
+            "vlen_rsp",
+            "mask_req",
+            "mask_rsp",
+            "src0_req",
+            "src0_rsp",
+            "src1_req",
+            "src1_rsp",
+            "src2_req",
+            "src2_rsp",
+        )
+    )
+    complex_math_cycles = sum(
+        complex_states[name]
+        for name in (
+            "compute",
+            "stat_square",
+            "stat_accum",
+            "math_req",
+            "math_rsp",
+            "f2i_round",
+            "f2i_mag",
+            "f2i_sign",
+            "f2i_offset",
+            "f2i_finish",
+        )
+    )
+    complex_output_cycles = sum(
+        complex_states[name]
+        for name in (
+            "rmw_req",
+            "rmw_rsp",
+            "write_req",
+            "write_rsp",
+            "advance",
+        )
+    )
     estimated_macs = 923_648
 
     return {
@@ -309,6 +381,24 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
             ),
             "matrix_l1_request_wait": safe_ratio(
                 matrix_l1_waits, matrix_l1_requests
+            ),
+            "dma_setup_of_dma_active": safe_ratio(
+                dma_setup_cycles, engines["dma"]
+            ),
+            "dma_data_loop_of_dma_active": safe_ratio(
+                dma_data_cycles, engines["dma"]
+            ),
+            "complex_address_of_complex_active": safe_ratio(
+                complex_address_cycles, engines["complex"]
+            ),
+            "complex_operand_read_of_complex_active": safe_ratio(
+                complex_operand_cycles, engines["complex"]
+            ),
+            "complex_math_of_complex_active": safe_ratio(
+                complex_math_cycles, engines["complex"]
+            ),
+            "complex_output_of_complex_active": safe_ratio(
+                complex_output_cycles, engines["complex"]
             ),
             "scalar_address_of_scalar_path": safe_ratio(
                 scalar_address_cycles, scalar_cycles
@@ -348,6 +438,12 @@ def build_performance_report(lines: Sequence[str]) -> dict[str, Any]:
             "outer_epilogue": outer["epilogue"],
             "outer_c_access": outer_c_access_cycles,
             "outer_control": outer_control_cycles,
+            "dma_setup": dma_setup_cycles,
+            "dma_data_loop": dma_data_cycles,
+            "complex_address": complex_address_cycles,
+            "complex_operand_read": complex_operand_cycles,
+            "complex_math": complex_math_cycles,
+            "complex_output": complex_output_cycles,
         },
         "throughput": {
             "estimated_model_macs": estimated_macs,

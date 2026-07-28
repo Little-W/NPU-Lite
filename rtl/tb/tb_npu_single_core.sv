@@ -219,6 +219,8 @@ module tb_npu_single_core;
     logic [63:0] perf_complex_l1_wait_cycles_q;
     logic [63:0] perf_matrix_scalar_cycles_q;
     logic [63:0] perf_matrix_outer_cycles_q;
+    logic [63:0] perf_dma_state_cycles_q [0:31];
+    logic [63:0] perf_complex_state_cycles_q [0:31];
     logic [63:0] perf_scalar_state_cycles_q [0:31];
     logic [63:0] perf_outer_state_cycles_q [0:15];
 `endif
@@ -322,6 +324,8 @@ module tb_npu_single_core;
             perf_matrix_outer_cycles_q <= 64'd0;
             for (int unsigned state_index = 0;
                  state_index < 32; state_index++) begin
+                perf_dma_state_cycles_q[state_index] <= 64'd0;
+                perf_complex_state_cycles_q[state_index] <= 64'd0;
                 perf_scalar_state_cycles_q[state_index] <= 64'd0;
             end
             for (int unsigned state_index = 0;
@@ -415,6 +419,17 @@ module tb_npu_single_core;
                 if (dut.u_matrix_engine.active_path_q == 2)
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
+                if (dut.u_task_scheduler.dma_active_q)
+                    perf_dma_state_cycles_q[dut.u_dma_engine.state_q] <=
+                        perf_dma_state_cycles_q[
+                            dut.u_dma_engine.state_q
+                        ] + 1'b1;
+                if (dut.u_task_scheduler.complex_active_q)
+                    perf_complex_state_cycles_q[
+                        dut.u_complex_engine.state_q
+                    ] <= perf_complex_state_cycles_q[
+                        dut.u_complex_engine.state_q
+                    ] + 1'b1;
                 if (dut.u_matrix_engine.active_path_q == 3)
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
@@ -1503,6 +1518,60 @@ module tb_npu_single_core;
             perf_vector_l1_wait_cycles_q,
             perf_complex_l1_request_cycles_q,
             perf_complex_l1_wait_cycles_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_DMA idle=%0d check=%0d shape_load=%0d shape_mul=%0d region_check=%0d cursor_init=%0d prep=%0d read_req=%0d read_rsp=%0d convert=%0d rmw_req=%0d rmw_rsp=%0d write_req=%0d write_rsp=%0d advance=%0d done=%0d",
+            perf_dma_state_cycles_q[0],
+            perf_dma_state_cycles_q[1],
+            perf_dma_state_cycles_q[2],
+            perf_dma_state_cycles_q[3],
+            perf_dma_state_cycles_q[4],
+            perf_dma_state_cycles_q[5],
+            perf_dma_state_cycles_q[6],
+            perf_dma_state_cycles_q[7],
+            perf_dma_state_cycles_q[8],
+            perf_dma_state_cycles_q[9],
+            perf_dma_state_cycles_q[10],
+            perf_dma_state_cycles_q[11],
+            perf_dma_state_cycles_q[12],
+            perf_dma_state_cycles_q[13],
+            perf_dma_state_cycles_q[14],
+            perf_dma_state_cycles_q[15]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_COMPLEX idle=%0d check=%0d row_init=%0d vlen_check=%0d vlen_req=%0d vlen_rsp=%0d element_begin=%0d addr_prep=%0d mask_req=%0d mask_rsp=%0d src0_req=%0d src0_rsp=%0d src1_req=%0d src1_rsp=%0d src2_req=%0d src2_rsp=%0d compute=%0d stat_square=%0d stat_accum=%0d math_req=%0d math_rsp=%0d f2i_round=%0d f2i_mag=%0d f2i_sign=%0d f2i_offset=%0d f2i_finish=%0d advance=%0d rmw_req=%0d rmw_rsp=%0d write_req=%0d write_rsp=%0d done=%0d",
+            perf_complex_state_cycles_q[0],
+            perf_complex_state_cycles_q[1],
+            perf_complex_state_cycles_q[2],
+            perf_complex_state_cycles_q[3],
+            perf_complex_state_cycles_q[4],
+            perf_complex_state_cycles_q[5],
+            perf_complex_state_cycles_q[6],
+            perf_complex_state_cycles_q[7],
+            perf_complex_state_cycles_q[8],
+            perf_complex_state_cycles_q[9],
+            perf_complex_state_cycles_q[10],
+            perf_complex_state_cycles_q[11],
+            perf_complex_state_cycles_q[12],
+            perf_complex_state_cycles_q[13],
+            perf_complex_state_cycles_q[14],
+            perf_complex_state_cycles_q[15],
+            perf_complex_state_cycles_q[16],
+            perf_complex_state_cycles_q[17],
+            perf_complex_state_cycles_q[18],
+            perf_complex_state_cycles_q[19],
+            perf_complex_state_cycles_q[20],
+            perf_complex_state_cycles_q[21],
+            perf_complex_state_cycles_q[22],
+            perf_complex_state_cycles_q[23],
+            perf_complex_state_cycles_q[24],
+            perf_complex_state_cycles_q[25],
+            perf_complex_state_cycles_q[26],
+            perf_complex_state_cycles_q[27],
+            perf_complex_state_cycles_q[28],
+            perf_complex_state_cycles_q[29],
+            perf_complex_state_cycles_q[30],
+            perf_complex_state_cycles_q[31]
         );
         $display(
             "TB_LARGE_TRANSFORMER_PERF_MATRIX scalar_path=%0d outer_path=%0d start_output=%0d addr_prep=%0d output_check=%0d a_req=%0d a_rsp=%0d b_req=%0d b_rsp=%0d mac_mul=%0d mac_acc=%0d",
