@@ -21,13 +21,13 @@ MATRIX_SRCS := \
 	npu_matrix_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	matrix-multi-dtype-outer vector vector-fast complex mv-infra \
+	matrix-multi-dtype-outer shared-mac vector vector-fast complex mv-infra \
 	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-multi-precision matrix-multi-dtype-outer \
-	vector vector-fast complex mv-infra
+	shared-mac vector vector-fast complex mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -77,6 +77,15 @@ matrix-multi-dtype-outer:
 		npu_matrix_multi_dtype_outer_engine.sv \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
 	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp
+
+shared-mac:
+	mkdir -p $(OBJ_ROOT)/shared-mac
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_shared_mac_pe_array \
+		--Mdir $(OBJ_ROOT)/shared-mac \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		tb/tb_npu_shared_mac_pe_array.sv
+	$(OBJ_ROOT)/shared-mac/Vtb_npu_shared_mac_pe_array
 
 vector:
 	mkdir -p $(OBJ_ROOT)
@@ -157,6 +166,10 @@ lint: mv-infra-lint
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_multi_precision_group.sv \
 		npu_matrix_multi_dtype_outer_engine.sv
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module npu_shared_mac_pe_array \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
 		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \
