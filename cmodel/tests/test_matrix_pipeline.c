@@ -781,6 +781,7 @@ static int pipeline_test_physical_context_routing(void)
     scalar.desc.matrix.src2 = scalar.desc.matrix.c;
     scalar.desc.matrix.accum_from_src2 = 1u;
     scalar.desc.matrix.final_output = 0u;
+    scalar.desc.matrix.b.dtype = NPU_DTYPE_INT4;
     TEST_CHECK(
         pipeline_scalar_context_case(scalar) == 0);
 
@@ -794,6 +795,45 @@ static int pipeline_test_physical_context_routing(void)
     outer.desc.matrix.inline_requant_shift = 5;
     TEST_CHECK(
         pipeline_outer_context_case(outer) == 0);
+    return 0;
+}
+
+static int pipeline_test_early_local_accum_waits_for_outer(void)
+{
+    npu_task_request_t zero;
+    npu_task_request_t accum;
+    npu_task_slot_t *accum_slot;
+
+    TEST_CHECK(pipeline_init());
+    zero = pipeline_matrix_request(
+        0x289u, 0x000u, 0x100u, 0x1000u);
+    zero.cmd.opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+    zero.desc.matrix.k = 0u;
+    zero.desc.matrix.final_output = 0u;
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &zero),
+        NPU_STATUS_SUCCESS);
+    npu_model_step(&pipeline_model, 1u);
+    TEST_CHECK(
+        pipeline_model.matrix_active_slot[0] >= 0);
+    TEST_CHECK(pipeline_model.matrix_psum_valid == 0u);
+
+    accum = pipeline_matrix_request(
+        0x28au, 0x400u, 0x500u, 0x1400u);
+    accum.cmd.opcode = NPU_MATRIX_GEMM_ACCUM;
+    accum.desc.matrix.src2 = accum.desc.matrix.c;
+    accum.desc.matrix.accum_from_src2 = 1u;
+    accum.desc.matrix.final_output = 0u;
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &accum),
+        NPU_STATUS_SUCCESS);
+    npu_model_step(&pipeline_model, 1u);
+    accum_slot = pipeline_find_task(0x28au);
+    TEST_CHECK(accum_slot != (npu_task_slot_t *)0);
+    TEST_CHECK(accum_slot->state == NPU_TASK_WAITING);
+    TEST_CHECK(
+        pipeline_model.matrix_active_slot[1] < 0);
+    TEST_CHECK(pipeline_model.matrix_psum_valid == 0u);
     return 0;
 }
 
@@ -1008,6 +1048,10 @@ int test_matrix_pipeline(void)
         return line;
     }
     line = pipeline_test_physical_context_routing();
+    if (line != 0) {
+        return line;
+    }
+    line = pipeline_test_early_local_accum_waits_for_outer();
     if (line != 0) {
         return line;
     }

@@ -124,12 +124,14 @@ static void ts_matrix_refresh_active_alias(
 
 static int ts_matrix_outer_required(
     const npu_ts_cycle_t *model,
-    uint8_t opcode)
+    uint8_t opcode,
+    int outer_supported)
 {
     return opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
            opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
            (opcode == NPU_MATRIX_GEMM_ACCUM &&
-            model->matrix_psum_valid != 0u);
+            (outer_supported ||
+             model->matrix_psum_valid != 0u));
 }
 
 static uint8_t ts_matrix_dispatch_context(
@@ -137,14 +139,17 @@ static uint8_t ts_matrix_dispatch_context(
     const npu_ts_task_entry_t *task)
 {
     uint8_t opcode = task->cmd.opcode;
+    int outer_supported =
+        npu_matrix_outer_supported(
+            opcode, &task->request.desc.matrix);
     int outer_required =
-        ts_matrix_outer_required(model, opcode);
+        ts_matrix_outer_required(
+            model, opcode, outer_supported);
     int outer_eligible =
         outer_required ||
         (opcode == NPU_MATRIX_GEMM &&
          model->matrix_psum_valid == 0u &&
-         npu_matrix_outer_supported(
-             opcode, &task->request.desc.matrix));
+         outer_supported);
     int scalar_eligible = !outer_required;
     int outer_ready =
         model->matrix_active_task[0] ==

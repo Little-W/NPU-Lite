@@ -2134,12 +2134,14 @@ static void npu_step_running(npu_model_t *model)
 
 static int npu_matrix_outer_required(
     const npu_model_t *model,
-    uint8_t opcode)
+    uint8_t opcode,
+    int outer_supported)
 {
     return opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
            opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
            (opcode == NPU_MATRIX_GEMM_ACCUM &&
-            model->matrix_psum_valid != 0u);
+            (outer_supported ||
+             model->matrix_psum_valid != 0u));
 }
 
 static int npu_matrix_dispatch_context(
@@ -2147,14 +2149,17 @@ static int npu_matrix_dispatch_context(
     const npu_task_slot_t *slot)
 {
     uint8_t opcode = slot->request.cmd.opcode;
+    int outer_supported =
+        npu_matrix_outer_supported(
+            opcode, &slot->request.desc.matrix);
     int outer_required =
-        npu_matrix_outer_required(model, opcode);
+        npu_matrix_outer_required(
+            model, opcode, outer_supported);
     int outer_eligible =
         outer_required ||
         (opcode == NPU_MATRIX_GEMM &&
          model->matrix_psum_valid == 0u &&
-         npu_matrix_outer_supported(
-             opcode, &slot->request.desc.matrix));
+         outer_supported);
     int scalar_eligible = !outer_required;
     int outer_ready = model->matrix_active_slot[0] < 0;
     int scalar_ready = model->matrix_active_slot[1] < 0;
