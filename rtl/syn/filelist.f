@@ -28,6 +28,10 @@ rtl_snapshot/engines/npu_matrix_segmented_adder64.sv
 rtl_snapshot/engines/npu_matrix_psum_pipeline.sv
 rtl_snapshot/engines/npu_matrix_multi_dtype_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_engine.sv
+rtl_snapshot/engines/npu_matrix_context_dispatch.sv
+rtl_snapshot/engines/npu_matrix_context_pe_router.sv
+rtl_snapshot/engines/npu_matrix_context_l1_router.sv
+rtl_snapshot/engines/npu_matrix_dual_context.sv
 rtl_snapshot/engines/npu_vector_packed_mul.sv
 rtl_snapshot/engines/npu_vector_engine.sv
 rtl_snapshot/engines/npu_mv_shared_mac.sv

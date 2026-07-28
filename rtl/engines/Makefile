@@ -32,6 +32,7 @@ DUAL_MATRIX_SRCS := \
 	npu_matrix_dual_context.sv
 MV_ENGINE_SRCS := \
 	$(MATRIX_SRCS) \
+	$(DUAL_MATRIX_SRCS) \
 	npu_vector_engine.sv \
 	$(SHARED_MAC_SRCS) \
 	npu_mv_shared_mac.sv \

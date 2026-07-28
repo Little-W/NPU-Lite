@@ -159,7 +159,9 @@ module npu_matrix_dual_context #(
   generate
     for (genvar ctx_index = 0;
          ctx_index < 2; ctx_index++) begin : g_context
-      npu_matrix_engine u_controller (
+      npu_matrix_engine #(
+        .LOCAL_PSUM_ENABLE(ctx_index == 0)
+      ) u_controller (
         .clk_i(clk_i),
         .reset_n(reset_n),
         .task_valid_i(context_task_valid[ctx_index]),

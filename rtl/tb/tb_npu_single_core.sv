@@ -478,7 +478,11 @@ module tb_npu_single_core;
 
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_controller.active_path_q == 2
+                        .u_matrix_dual_context.g_context[0]
+                        .u_controller.active_path_q == 2 ||
+                    dut.u_matrix_vector_engine
+                        .u_matrix_dual_context.g_context[1]
+                        .u_controller.active_path_q == 2
                 )
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
@@ -495,40 +499,55 @@ module tb_npu_single_core;
                     ] + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_controller.active_path_q == 3
+                        .u_matrix_dual_context.g_context[0]
+                        .u_controller.active_path_q == 3 ||
+                    dut.u_matrix_vector_engine
+                        .u_matrix_dual_context.g_context[1]
+                        .u_controller.active_path_q == 3
                 )
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_controller.active_path_q == 3 &&
+                        .u_matrix_dual_context.g_context[0]
+                        .u_controller.active_path_q == 3 &&
+                    dut.u_matrix_vector_engine.matrix_pe_req_valid ||
+                    dut.u_matrix_vector_engine
+                        .u_matrix_dual_context.g_context[1]
+                        .u_controller.active_path_q == 3 &&
                     dut.u_matrix_vector_engine.matrix_pe_req_valid
                 )
                     perf_outer_mac_cycles_q <=
                         perf_outer_mac_cycles_q + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_controller.active_path_q == 3
+                        .u_matrix_dual_context.g_context[0]
+                        .u_controller.active_path_q == 3
                 )
                     perf_outer_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_controller
+                            .u_matrix_dual_context.g_context[0]
+                            .u_controller
                             .u_multi_dtype_outer_engine.state_q
                     ] <= perf_outer_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_controller
+                            .u_matrix_dual_context.g_context[0]
+                            .u_controller
                             .u_multi_dtype_outer_engine.state_q
                     ] + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_controller.active_path_q == 2
+                        .u_matrix_dual_context.g_context[0]
+                        .u_controller.active_path_q == 2
                 )
                     perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_controller.u_scalar_engine.state_q
+                            .u_matrix_dual_context.g_context[0]
+                            .u_controller.u_scalar_engine.state_q
                     ] <= perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_controller.u_scalar_engine.state_q
+                            .u_matrix_dual_context.g_context[0]
+                            .u_controller.u_scalar_engine.state_q
                     ] + 1'b1;
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
@@ -667,15 +686,30 @@ module tb_npu_single_core;
                 dut.u_matrix_vector_engine.matrix_l1_req_ready
             ) begin
                 matrix_l1_handshakes_q <= matrix_l1_handshakes_q + 1'b1;
-                unique case (dut.matrix_active_id_q)
-                    12'h106:
-                        matrix_int16_valid_l1_handshakes_q <=
-                            matrix_int16_valid_l1_handshakes_q + 1'b1;
-                    12'h107:
-                        matrix_int16_invalid_l1_handshakes_q <=
-                            matrix_int16_invalid_l1_handshakes_q + 1'b1;
-                    default: begin end
-                endcase
+                if (
+                    (dut.u_matrix_vector_engine
+                         .matrix_context_l1_accept[0] &&
+                     dut.u_matrix_vector_engine
+                         .matrix_context0_command_id == 12'h106) ||
+                    (dut.u_matrix_vector_engine
+                         .matrix_context_l1_accept[1] &&
+                     dut.u_matrix_vector_engine
+                         .matrix_context1_command_id == 12'h106)
+                )
+                    matrix_int16_valid_l1_handshakes_q <=
+                        matrix_int16_valid_l1_handshakes_q + 1'b1;
+                if (
+                    (dut.u_matrix_vector_engine
+                         .matrix_context_l1_accept[0] &&
+                     dut.u_matrix_vector_engine
+                         .matrix_context0_command_id == 12'h107) ||
+                    (dut.u_matrix_vector_engine
+                         .matrix_context_l1_accept[1] &&
+                     dut.u_matrix_vector_engine
+                         .matrix_context1_command_id == 12'h107)
+                )
+                    matrix_int16_invalid_l1_handshakes_q <=
+                        matrix_int16_invalid_l1_handshakes_q + 1'b1;
             end
             if (
                 dut.u_matrix_vector_engine.vector_l1_req_valid &&
@@ -684,7 +718,7 @@ module tb_npu_single_core;
                 vector_l1_handshakes_q <= vector_l1_handshakes_q + 1'b1;
             end
             if (dut.matrix_done_valid && dut.matrix_done_ready &&
-                (dut.matrix_active_id_q == 12'h101)) begin
+                (dut.matrix_done_command_id == 12'h101)) begin
                 matrix_dependency_done_q <= 1'b1;
             end
             if (dependency_check_enable_q &&

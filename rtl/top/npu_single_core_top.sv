@@ -190,10 +190,10 @@ module npu_single_core_top #(
     logic [2047:0] matrix_task_desc;
     logic matrix_done_valid;
     logic matrix_done_ready;
+    logic [11:0] matrix_done_command_id;
     logic [7:0] matrix_done_status;
     logic [47:0] matrix_done_fault_addr;
     logic [63:0] matrix_done_progress;
-    logic [11:0] matrix_active_id_q;
 
     logic vector_task_valid;
     logic vector_task_ready;
@@ -476,7 +476,6 @@ module npu_single_core_top #(
         if (!crg_core_reset_n) begin
             internal_soft_reset_done_q <= 1'b0;
             dma_active_id_q <= 12'd0;
-            matrix_active_id_q <= 12'd0;
             vector_active_id_q <= 12'd0;
             complex_active_id_q <= 12'd0;
             mv_external_write_valid_q <= 1'b0;
@@ -487,9 +486,6 @@ module npu_single_core_top #(
             mv_external_write_valid_q <= 1'b0;
             if (dma_task_valid && dma_task_ready) begin
                 dma_active_id_q <= dma_task_command_id;
-            end
-            if (matrix_task_valid && matrix_task_ready) begin
-                matrix_active_id_q <= matrix_task_command_id;
             end
             if (vector_task_valid && vector_task_ready) begin
                 vector_active_id_q <= vector_task_command_id;
@@ -704,7 +700,7 @@ module npu_single_core_top #(
         .matrix_task_desc_flat_o(matrix_task_desc),
         .matrix_done_valid_i(matrix_done_valid),
         .matrix_done_ready_o(matrix_done_ready),
-        .matrix_done_command_id_i(matrix_active_id_q),
+        .matrix_done_command_id_i(matrix_done_command_id),
         .matrix_done_status_i(matrix_done_status),
         .matrix_done_fault_addr_i(matrix_done_fault_addr),
         .matrix_done_progress_i(matrix_done_progress),
@@ -915,6 +911,7 @@ module npu_single_core_top #(
         .matrix_desc_i(matrix_task_desc),
         .matrix_done_valid_o(matrix_done_valid),
         .matrix_done_ready_i(matrix_done_ready),
+        .matrix_done_command_id_o(matrix_done_command_id),
         .matrix_done_status_o(matrix_done_status),
         .matrix_done_fault_addr_o(matrix_done_fault_addr),
         .matrix_done_progress_o(matrix_done_progress),

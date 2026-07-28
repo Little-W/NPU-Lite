@@ -59,7 +59,7 @@ module npu_pipelined_memory_model #(
   always_comb begin
     requested_due =
       cycle_q +
-      RESPONSE_LATENCY +
+      64'(RESPONSE_LATENCY) +
       (
         stall_mode_i
           ? {62'd0, accepted_q[1:0]}

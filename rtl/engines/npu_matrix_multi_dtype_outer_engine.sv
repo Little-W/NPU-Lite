@@ -147,8 +147,6 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [63:0] c_write_data_q;
   logic [7:0] c_write_strobe_q;
 
-  (* ram_style = "block" *)
-  logic [31:0] psum_ram_q [0:PSUM_WORDS-1];
   logic psum_ram_read_en;
   logic psum_ram_write_en;
   logic [11:0] psum_ram_addr;
@@ -768,6 +766,9 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   generate
     if (LOCAL_PSUM_ENABLE) begin : g_local_psum_ram
+      (* ram_style = "block" *)
+      logic [31:0] psum_ram_q [0:PSUM_WORDS-1];
+
       always_ff @(posedge clk_i) begin
         if (psum_ram_read_en)
           psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
@@ -775,6 +776,13 @@ module npu_matrix_multi_dtype_outer_engine #(
           psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
       end
     end else begin : g_no_local_psum_ram
+      wire unused_psum_ram_controls = ^{
+        psum_ram_read_en,
+        psum_ram_write_en,
+        psum_ram_addr,
+        psum_ram_write_data
+      };
+
       always_ff @(posedge clk_i)
         psum_ram_read_data_q <= 32'd0;
     end

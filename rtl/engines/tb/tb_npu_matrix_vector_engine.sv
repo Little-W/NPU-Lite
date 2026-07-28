@@ -11,6 +11,7 @@ module tb_npu_matrix_vector_engine;
   logic [2047:0] matrix_desc;
   logic matrix_done_valid;
   logic matrix_done_ready;
+  logic [11:0] matrix_done_command_id;
   logic [7:0] matrix_done_status;
   logic [47:0] matrix_done_fault_addr;
   logic [63:0] matrix_done_progress;
@@ -70,6 +71,7 @@ module tb_npu_matrix_vector_engine;
     .matrix_desc_i(matrix_desc),
     .matrix_done_valid_o(matrix_done_valid),
     .matrix_done_ready_i(matrix_done_ready),
+    .matrix_done_command_id_o(matrix_done_command_id),
     .matrix_done_status_o(matrix_done_status),
     .matrix_done_fault_addr_o(matrix_done_fault_addr),
     .matrix_done_progress_o(matrix_done_progress),
@@ -251,6 +253,12 @@ module tb_npu_matrix_vector_engine;
       vector_last_progress <= 64'd0;
     end else begin
       if (matrix_done_valid && matrix_done_ready) begin
+        if (matrix_done_command_id != 12'h101)
+          $fatal(
+            1,
+            "unexpected Matrix completion command_id=%03h",
+            matrix_done_command_id
+          );
         matrix_done_count <= matrix_done_count + 1;
         matrix_last_status <= matrix_done_status;
         matrix_last_progress <= matrix_done_progress;

@@ -18,6 +18,7 @@ module npu_matrix_vector_engine #(
   input  logic [2047:0]              matrix_desc_i,
   output logic                       matrix_done_valid_o,
   input  logic                       matrix_done_ready_i,
+  output logic [11:0]                matrix_done_command_id_o,
   output logic [7:0]                 matrix_done_status_o,
   output logic [47:0]                matrix_done_fault_addr_o,
   output logic [63:0]                matrix_done_progress_o,
@@ -109,6 +110,35 @@ module npu_matrix_vector_engine #(
   logic [4:0] matrix_pe_rsp_element_count;
   logic [511:0] matrix_pe_rsp_elements;
 
+  logic matrix_context_protocol_error;
+  logic matrix_memory_protocol_error;
+  logic matrix_task_accept_valid;
+  logic matrix_task_accept_context;
+  logic [1:0] matrix_context_active;
+  logic [11:0] matrix_context0_command_id;
+  logic [11:0] matrix_context1_command_id;
+  logic [1:0] matrix_context_pe_req_valid;
+  logic [1:0] matrix_context_pe_accept;
+  logic [1:0] matrix_context_l1_read_valid;
+  logic [1:0] matrix_context_l1_write_valid;
+  logic [1:0] matrix_context_l1_accept;
+  logic [3:0] matrix_context_pe_outstanding;
+  logic [3:0] matrix_context_l1_outstanding;
+  wire unused_matrix_context_observability = ^{
+    matrix_task_accept_valid,
+    matrix_task_accept_context,
+    matrix_context_active,
+    matrix_context0_command_id,
+    matrix_context1_command_id,
+    matrix_context_pe_req_valid,
+    matrix_context_pe_accept,
+    matrix_context_l1_read_valid,
+    matrix_context_l1_write_valid,
+    matrix_context_l1_accept,
+    matrix_context_pe_outstanding,
+    matrix_context_l1_outstanding
+  };
+
   logic vector_pe_req_valid;
   logic vector_pe_req_ready;
   logic [10:0] vector_pe_req_tag;
@@ -130,9 +160,10 @@ module npu_matrix_vector_engine #(
   logic [4:0] vector_pe_rsp_element_count;
   logic [511:0] vector_pe_rsp_elements;
 
-  npu_matrix_engine u_matrix_controller (
+  npu_matrix_dual_context u_matrix_dual_context (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
     .task_valid_i(matrix_task_valid_i),
     .task_ready_o(matrix_task_ready_o),
     .opcode_i(matrix_opcode_i),
@@ -140,7 +171,7 @@ module npu_matrix_vector_engine #(
     .desc_i(matrix_desc_i),
     .pe_req_valid_o(matrix_pe_req_valid),
     .pe_req_ready_i(matrix_pe_req_ready),
-    .pe_req_local_tag_o(matrix_pe_req_tag),
+    .pe_req_tag_o(matrix_pe_req_tag),
     .pe_req_elementwise_o(matrix_pe_req_elementwise),
     .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
     .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
@@ -148,7 +179,7 @@ module npu_matrix_vector_engine #(
     .pe_req_operand_a_o(matrix_pe_req_operand_a),
     .pe_req_operand_b_o(matrix_pe_req_operand_b),
     .pe_rsp_valid_i(matrix_pe_rsp_valid),
-    .pe_rsp_local_tag_i(matrix_pe_rsp_tag),
+    .pe_rsp_tag_i(matrix_pe_rsp_tag),
     .pe_rsp_elementwise_i(matrix_pe_rsp_elementwise),
     .pe_rsp_dtype_a_i(matrix_pe_rsp_dtype_a),
     .pe_rsp_dtype_b_i(matrix_pe_rsp_dtype_b),
@@ -162,6 +193,7 @@ module npu_matrix_vector_engine #(
     .pe_rsp_elements_i(matrix_pe_rsp_elements),
     .done_valid_o(matrix_done_valid_o),
     .done_ready_i(matrix_done_ready_i),
+    .done_command_id_o(matrix_done_command_id_o),
     .done_status_o(matrix_done_status_o),
     .done_fault_addr_o(matrix_done_fault_addr_o),
     .done_progress_o(matrix_done_progress_o),
@@ -174,7 +206,20 @@ module npu_matrix_vector_engine #(
     .l1_rsp_valid_i(matrix_l1_rsp_valid),
     .l1_rsp_ready_o(matrix_l1_rsp_ready),
     .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
-    .l1_rsp_status_i(matrix_l1_rsp_status)
+    .l1_rsp_status_i(matrix_l1_rsp_status),
+    .task_accept_valid_o(matrix_task_accept_valid),
+    .task_accept_context_o(matrix_task_accept_context),
+    .context_active_o(matrix_context_active),
+    .context0_command_id_o(matrix_context0_command_id),
+    .context1_command_id_o(matrix_context1_command_id),
+    .context_pe_req_valid_o(matrix_context_pe_req_valid),
+    .context_pe_accept_o(matrix_context_pe_accept),
+    .context_l1_read_valid_o(matrix_context_l1_read_valid),
+    .context_l1_write_valid_o(matrix_context_l1_write_valid),
+    .context_l1_accept_o(matrix_context_l1_accept),
+    .pe_outstanding_o(matrix_context_pe_outstanding),
+    .l1_outstanding_o(matrix_context_l1_outstanding),
+    .protocol_error_o(matrix_context_protocol_error)
   );
 
   npu_vector_engine u_vector_controller (
@@ -338,7 +383,10 @@ module npu_matrix_vector_engine #(
     .vector_l1_count_o(vector_l1_count_o),
     .outstanding_o(l1_outstanding_o),
     .bypass_occupancy_o(bypass_occupancy_o),
-    .protocol_error_o(protocol_error_o)
+    .protocol_error_o(matrix_memory_protocol_error)
   );
+
+  assign protocol_error_o =
+    matrix_context_protocol_error || matrix_memory_protocol_error;
 
 endmodule

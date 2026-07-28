@@ -88,6 +88,7 @@ module tb_npu_matrix_dual_context;
   integer context_l1_accept_count [0:1];
   logic saw_two_resident;
   logic saw_task0_write_task1_work;
+  logic saw_local_psum_matrix_overlap;
   logic saw_l1_conflict;
   logic saw_pe_conflict;
 
@@ -368,26 +369,25 @@ module tb_npu_matrix_dual_context;
   );
     integer timeout;
     integer accepts_before;
+    logic handshake_seen;
     begin
-      timeout = 0;
-      while (!task_ready && timeout < 2000) begin
-        @(posedge clk);
-        timeout++;
-      end
-      if (!task_ready)
-        $fatal(1, "task ready timeout id=%h", task_id);
-
       accepts_before = accept_count;
       @(negedge clk);
       opcode = task_opcode;
       command_id = task_id;
       desc = task_desc;
       task_valid = 1'b1;
-      @(posedge clk);
-      @(negedge clk);
+      timeout = 0;
+      handshake_seen = 1'b0;
+      while (!handshake_seen && timeout < 2000) begin
+        @(posedge clk);
+        handshake_seen = task_ready;
+        @(negedge clk);
+        timeout++;
+      end
       task_valid = 1'b0;
-      if (accept_count != accepts_before + 1)
-        $fatal(1, "task was not accepted id=%h", task_id);
+      if (!handshake_seen || accept_count != accepts_before + 1)
+        $fatal(1, "task accept timeout id=%h", task_id);
     end
   endtask
 
@@ -423,6 +423,7 @@ module tb_npu_matrix_dual_context;
       context_l1_accept_count[1] <= 0;
       saw_two_resident <= 1'b0;
       saw_task0_write_task1_work <= 1'b0;
+      saw_local_psum_matrix_overlap <= 1'b0;
       saw_l1_conflict <= 1'b0;
       saw_pe_conflict <= 1'b0;
     end else begin
@@ -456,6 +457,12 @@ module tb_npu_matrix_dual_context;
         )
       )
         saw_task0_write_task1_work <= 1'b1;
+      if (
+        context_active == 2'b11 &&
+        context0_command_id == 12'h202 &&
+        context1_command_id == 12'h204
+      )
+        saw_local_psum_matrix_overlap <= 1'b1;
       if (&context_l1_read_valid)
         saw_l1_conflict <= 1'b1;
       if (&context_pe_req_valid)
@@ -474,6 +481,10 @@ module tb_npu_matrix_dual_context;
 
   initial begin : run_test
     integer address;
+    logic completed_201;
+    logic completed_202;
+    logic completed_203;
+    logic completed_204;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -627,38 +638,81 @@ module tb_npu_matrix_dual_context;
       12'h202,
       build_accum_desc(LOCAL_A, LOCAL_B, LOCAL_C)
     );
-    wait_for_done_count(4);
+    submit_task(
+      NPU_MATRIX_GEMM,
+      12'h204,
+      build_gemm_desc(
+        TASK1_A, TASK1_B, TASK1_C, 4, 16, 64
+      )
+    );
+    wait_for_done_count(5);
+    if (!saw_local_psum_matrix_overlap)
+      $fatal(
+        1,
+        "local partial-sum task did not overlap an independent GEMM"
+      );
     submit_task(
       NPU_MATRIX_GEMM_ACCUM,
       12'h203,
       build_accum_desc(LOCAL_A, LOCAL_B, LOCAL_C)
     );
-    wait_for_done_count(5);
+    wait_for_done_count(6);
 
-    for (integer index = 2; index < 5; index++) begin
+    if (
+      accepted_context[2] != 1'b0 ||
+      accepted_context[3] != 1'b0 ||
+      accepted_context[4] != 1'b1 ||
+      accepted_context[5] != 1'b0
+    )
+      $fatal(
+        1,
+        "local/GEMM routing mismatch contexts=%0d/%0d/%0d/%0d",
+        accepted_context[2],
+        accepted_context[3],
+        accepted_context[4],
+        accepted_context[5]
+      );
+
+    completed_201 = 1'b0;
+    completed_202 = 1'b0;
+    completed_203 = 1'b0;
+    completed_204 = 1'b0;
+    for (integer index = 2; index < 6; index++) begin
       if (
-        accepted_context[index] != 1'b0 ||
         completed_status[index] != NPU_STATUS_SUCCESS
       )
         $fatal(
           1,
-          "local psum task escaped context0 index=%0d context=%0d status=%h",
+          "local/GEMM completion failed index=%0d status=%h",
           index,
-          accepted_context[index],
           completed_status[index]
         );
+      case (completed_id[index])
+        12'h201: completed_201 = 1'b1;
+        12'h202: completed_202 = 1'b1;
+        12'h203: completed_203 = 1'b1;
+        12'h204: completed_204 = 1'b1;
+        default:
+          $fatal(
+            1,
+            "unexpected local/GEMM completion id=%h",
+            completed_id[index]
+          );
+      endcase
     end
     if (
-      completed_id[2] != 12'h201 ||
-      completed_id[3] != 12'h202 ||
-      completed_id[4] != 12'h203
+      !completed_201 ||
+      !completed_202 ||
+      !completed_203 ||
+      !completed_204
     )
       $fatal(
         1,
-        "local psum completion ids=%h/%h/%h",
-        completed_id[2],
-        completed_id[3],
-        completed_id[4]
+        "missing local/GEMM completion flags=%0b/%0b/%0b/%0b",
+        completed_201,
+        completed_202,
+        completed_203,
+        completed_204
       );
     if (read_i32(LOCAL_C) != 12)
       $fatal(
@@ -681,12 +735,13 @@ module tb_npu_matrix_dual_context;
       $fatal(1, "Matrix contexts remain active");
 
     $display(
-      "DUAL_MATRIX_PASS PE=%0d/%0d L1=%0d/%0d overlap=%0b",
+      "DUAL_MATRIX_PASS PE=%0d/%0d L1=%0d/%0d overlap=%0b psum=%0b",
       context_pe_accept_count[0],
       context_pe_accept_count[1],
       context_l1_accept_count[0],
       context_l1_accept_count[1],
-      saw_task0_write_task1_work
+      saw_task0_write_task1_work,
+      saw_local_psum_matrix_overlap
     );
     $finish;
   end
