@@ -187,7 +187,98 @@ module tb_npu_single_core;
     logic [31:0] system_b_handshakes_q;
     logic unused_control_status;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+    localparam int unsigned TB_PERF_TASK_SLOTS = 8;
+    localparam int unsigned TB_PERF_ENGINE_DMA = 0;
+    localparam int unsigned TB_PERF_ENGINE_MATRIX = 1;
+    localparam int unsigned TB_PERF_ENGINE_VECTOR = 2;
+    localparam int unsigned TB_PERF_ENGINE_COMPLEX = 3;
+    localparam int unsigned TB_PERF_ENGINE_COUNT = 4;
+    localparam int unsigned TB_PERF_AXI_AW = 0;
+    localparam int unsigned TB_PERF_AXI_W = 1;
+    localparam int unsigned TB_PERF_AXI_B = 2;
+    localparam int unsigned TB_PERF_AXI_AR = 3;
+    localparam int unsigned TB_PERF_AXI_R = 4;
+    localparam int unsigned TB_PERF_AXI_CHANNELS = 5;
+    localparam int unsigned TB_PERF_CLASS_MIF_AXI_WAIT = 0;
+    localparam int unsigned TB_PERF_CLASS_L1_WAIT = 1;
+    localparam int unsigned TB_PERF_CLASS_ENGINE_PORT_WAIT = 2;
+    localparam int unsigned TB_PERF_CLASS_ENGINE_ACTIVE = 3;
+    localparam int unsigned TB_PERF_CLASS_EVENT_WAIT = 4;
+    localparam int unsigned TB_PERF_CLASS_SCHEDULER = 5;
+    localparam int unsigned TB_PERF_CLASS_FRONT_CONTROL = 6;
+    localparam int unsigned TB_PERF_CLASS_HOST_ACK = 7;
+    localparam int unsigned TB_PERF_CLASS_IDLE = 8;
+    localparam int unsigned TB_PERF_CLASS_COUNT = 9;
+
     logic [63:0] transformer_cycle_count_q;
+    logic transformer_perf_enable;
+    logic [63:0] transformer_perf_start_cycle;
+    logic [63:0] transformer_perf_end_cycle;
+    logic [63:0] transformer_perf_cycles_q;
+    logic [63:0] transformer_engine_issue_q [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_done_q [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_busy_q [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_l1_req_fire_q
+        [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_l1_req_wait_q
+        [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_l1_rsp_fire_q
+        [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_l1_rsp_wait_q
+        [0:TB_PERF_ENGINE_COUNT-1];
+    logic [63:0] transformer_engine_overlap_cycles_q;
+    logic [63:0] transformer_mif_active_cycles_q;
+    logic [63:0] transformer_mif_req_fire_q;
+    logic [63:0] transformer_mif_req_wait_q;
+    logic [63:0] transformer_mif_rsp_fire_q;
+    logic [63:0] transformer_mif_rsp_wait_q;
+    logic [63:0] transformer_axi_handshake_q
+        [0:TB_PERF_AXI_CHANNELS-1];
+    logic [63:0] transformer_axi_wait_q
+        [0:TB_PERF_AXI_CHANNELS-1];
+    logic [63:0] transformer_axi_b_backpressure_q;
+    logic [63:0] transformer_axi_r_backpressure_q;
+    logic [63:0] transformer_scheduler_admit_q;
+    logic [63:0] transformer_scheduler_completion_q;
+    logic [63:0] transformer_scheduler_active_cycles_q;
+    logic [63:0] transformer_scheduler_wait_eval_cycles_q;
+    logic [63:0] transformer_scheduler_decode_scan_cycles_q;
+    logic [63:0] transformer_scheduler_decode_pending_cycles_q;
+    logic [15:0] transformer_task_occupancy_max_q;
+
+    logic [63:0] transformer_dma_copy_1d_issue_q;
+    logic [63:0] transformer_dma_fill_issue_q;
+    logic [63:0] transformer_dma_transpose_issue_q;
+    logic [63:0] transformer_dma_pack_issue_q;
+    logic [63:0] transformer_dma_split_issue_q;
+    logic [63:0] transformer_dma_other_issue_q;
+    logic [63:0] transformer_matrix_gemm_issue_q;
+    logic [63:0] transformer_matrix_bmm_issue_q;
+    logic [63:0] transformer_matrix_gemm_accum_issue_q;
+    logic [63:0] transformer_matrix_gemm_zero_issue_q;
+    logic [63:0] transformer_matrix_other_issue_q;
+    logic [63:0] transformer_vector_add_issue_q;
+    logic [63:0] transformer_vector_other_issue_q;
+    logic [63:0] transformer_complex_act_issue_q;
+    logic [63:0] transformer_complex_softmax_issue_q;
+    logic [63:0] transformer_complex_norm_issue_q;
+    logic [63:0] transformer_complex_add_rescale_issue_q;
+    logic [63:0] transformer_complex_other_issue_q;
+    logic [63:0] transformer_control_join_issue_q;
+    logic [63:0] transformer_control_rearm_issue_q;
+    logic [63:0] transformer_control_other_issue_q;
+
+    logic [63:0] transformer_cycle_class_q
+        [0:TB_PERF_CLASS_COUNT-1];
+    logic transformer_perf_mif_axi_wait;
+    logic transformer_perf_l1_wait;
+    logic transformer_perf_engine_port_wait;
+    logic transformer_perf_engine_active;
+    logic transformer_perf_wait_task_present;
+    logic transformer_perf_ready_task_present;
+    logic transformer_perf_terminal_task_present;
+    logic transformer_perf_scheduler_work;
+    logic transformer_perf_front_control_work;
 `endif
 
     npu_single_core_top #(
@@ -261,11 +352,602 @@ module tb_npu_single_core;
         module_clk_active_o
     };
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+    always_comb begin
+        transformer_perf_mif_axi_wait =
+            (dut.dma_mem_req_valid && !dut.dma_mem_req_ready) ||
+            (dut.dma_mem_rsp_ready && !dut.dma_mem_rsp_valid) ||
+            (m_axi_awvalid_o && !m_axi_awready_i) ||
+            (m_axi_wvalid_o && !m_axi_wready_i) ||
+            (m_axi_bready_o && !m_axi_bvalid_i) ||
+            (m_axi_bvalid_i && !m_axi_bready_o) ||
+            (m_axi_arvalid_o && !m_axi_arready_i) ||
+            (m_axi_rready_o && !m_axi_rvalid_i) ||
+            (m_axi_rvalid_i && !m_axi_rready_o);
+        transformer_perf_l1_wait =
+            (dut.dma_l1_req_valid && !dut.dma_l1_req_ready) ||
+            (dut.dma_l1_rsp_ready && !dut.dma_l1_rsp_valid) ||
+            (dut.matrix_l1_req_valid && !dut.matrix_l1_req_ready) ||
+            (dut.matrix_l1_rsp_ready && !dut.matrix_l1_rsp_valid) ||
+            (dut.vector_l1_req_valid && !dut.vector_l1_req_ready) ||
+            (dut.vector_l1_rsp_ready && !dut.vector_l1_rsp_valid) ||
+            (dut.complex_l1_req_valid && !dut.complex_l1_req_ready) ||
+            (dut.complex_l1_rsp_ready && !dut.complex_l1_rsp_valid);
+        transformer_perf_engine_port_wait =
+            (dut.dma_task_valid && !dut.dma_task_ready) ||
+            (dut.dma_done_valid && !dut.dma_done_ready) ||
+            (dut.matrix_task_valid && !dut.matrix_task_ready) ||
+            (dut.matrix_done_valid && !dut.matrix_done_ready) ||
+            (dut.vector_task_valid && !dut.vector_task_ready) ||
+            (dut.vector_done_valid && !dut.vector_done_ready) ||
+            (dut.complex_task_valid && !dut.complex_task_ready) ||
+            (dut.complex_done_valid && !dut.complex_done_ready);
+        transformer_perf_engine_active =
+            !dut.dma_task_ready ||
+            !dut.matrix_task_ready ||
+            !dut.vector_task_ready ||
+            !dut.complex_task_ready;
+        transformer_perf_wait_task_present = 1'b0;
+        transformer_perf_ready_task_present = 1'b0;
+        transformer_perf_terminal_task_present = 1'b0;
+        for (int unsigned slot = 0; slot < TB_PERF_TASK_SLOTS; slot++) begin
+            if (dut.u_task_scheduler.task_state_q[slot] ==
+                NPU_TASK_WAIT_EVENT) begin
+                transformer_perf_wait_task_present = 1'b1;
+            end
+            if (dut.u_task_scheduler.task_state_q[slot] ==
+                NPU_TASK_READY) begin
+                transformer_perf_ready_task_present = 1'b1;
+            end
+            if ((dut.u_task_scheduler.task_state_q[slot] ==
+                 NPU_TASK_SUCCESS) ||
+                (dut.u_task_scheduler.task_state_q[slot] ==
+                 NPU_TASK_ERROR)) begin
+                transformer_perf_terminal_task_present = 1'b1;
+            end
+        end
+        transformer_perf_scheduler_work =
+            transformer_perf_ready_task_present ||
+            dut.u_task_scheduler.decode_scan_active_q ||
+            dut.u_task_scheduler.decode_pending_valid_q ||
+            dut.u_task_scheduler.control_exec_valid_q ||
+            dut.completion_valid;
+        transformer_perf_front_control_work =
+            dut.cmd_valid ||
+            dut.cmd_rsp_valid ||
+            dut.cfe_ts_cmd_valid ||
+            dut.ctl_req_valid ||
+            dut.ctl_rsp_valid ||
+            s_axi_awvalid_i ||
+            s_axi_wvalid_i ||
+            s_axi_bvalid_o ||
+            s_axi_arvalid_i ||
+            s_axi_rvalid_o;
+    end
+
     always_ff @(posedge core_clk_i or negedge reset_n) begin
         if (!reset_n) begin
             transformer_cycle_count_q <= 64'd0;
+            transformer_perf_cycles_q <= 64'd0;
+            transformer_engine_overlap_cycles_q <= 64'd0;
+            transformer_mif_active_cycles_q <= 64'd0;
+            transformer_mif_req_fire_q <= 64'd0;
+            transformer_mif_req_wait_q <= 64'd0;
+            transformer_mif_rsp_fire_q <= 64'd0;
+            transformer_mif_rsp_wait_q <= 64'd0;
+            transformer_axi_b_backpressure_q <= 64'd0;
+            transformer_axi_r_backpressure_q <= 64'd0;
+            transformer_scheduler_admit_q <= 64'd0;
+            transformer_scheduler_completion_q <= 64'd0;
+            transformer_scheduler_active_cycles_q <= 64'd0;
+            transformer_scheduler_wait_eval_cycles_q <= 64'd0;
+            transformer_scheduler_decode_scan_cycles_q <= 64'd0;
+            transformer_scheduler_decode_pending_cycles_q <= 64'd0;
+            transformer_task_occupancy_max_q <= 16'd0;
+            transformer_dma_copy_1d_issue_q <= 64'd0;
+            transformer_dma_fill_issue_q <= 64'd0;
+            transformer_dma_transpose_issue_q <= 64'd0;
+            transformer_dma_pack_issue_q <= 64'd0;
+            transformer_dma_split_issue_q <= 64'd0;
+            transformer_dma_other_issue_q <= 64'd0;
+            transformer_matrix_gemm_issue_q <= 64'd0;
+            transformer_matrix_bmm_issue_q <= 64'd0;
+            transformer_matrix_gemm_accum_issue_q <= 64'd0;
+            transformer_matrix_gemm_zero_issue_q <= 64'd0;
+            transformer_matrix_other_issue_q <= 64'd0;
+            transformer_vector_add_issue_q <= 64'd0;
+            transformer_vector_other_issue_q <= 64'd0;
+            transformer_complex_act_issue_q <= 64'd0;
+            transformer_complex_softmax_issue_q <= 64'd0;
+            transformer_complex_norm_issue_q <= 64'd0;
+            transformer_complex_add_rescale_issue_q <= 64'd0;
+            transformer_complex_other_issue_q <= 64'd0;
+            transformer_control_join_issue_q <= 64'd0;
+            transformer_control_rearm_issue_q <= 64'd0;
+            transformer_control_other_issue_q <= 64'd0;
+            for (int unsigned engine = 0;
+                 engine < TB_PERF_ENGINE_COUNT; engine++) begin
+                transformer_engine_issue_q[engine] <= 64'd0;
+                transformer_engine_done_q[engine] <= 64'd0;
+                transformer_engine_busy_q[engine] <= 64'd0;
+                transformer_engine_l1_req_fire_q[engine] <= 64'd0;
+                transformer_engine_l1_req_wait_q[engine] <= 64'd0;
+                transformer_engine_l1_rsp_fire_q[engine] <= 64'd0;
+                transformer_engine_l1_rsp_wait_q[engine] <= 64'd0;
+            end
+            for (int unsigned channel = 0;
+                 channel < TB_PERF_AXI_CHANNELS; channel++) begin
+                transformer_axi_handshake_q[channel] <= 64'd0;
+                transformer_axi_wait_q[channel] <= 64'd0;
+            end
+            for (int unsigned category = 0;
+                 category < TB_PERF_CLASS_COUNT; category++) begin
+                transformer_cycle_class_q[category] <= 64'd0;
+            end
         end else begin
             transformer_cycle_count_q <= transformer_cycle_count_q + 1'b1;
+            if (transformer_perf_enable) begin
+                transformer_perf_cycles_q <=
+                    transformer_perf_cycles_q + 1'b1;
+
+                if (dut.dma_task_valid && dut.dma_task_ready) begin
+                    transformer_engine_issue_q[TB_PERF_ENGINE_DMA] <=
+                        transformer_engine_issue_q[TB_PERF_ENGINE_DMA] +
+                        1'b1;
+                    unique case (dut.dma_task_opcode)
+                        NPU_OPCODE_DMA_COPY_1D:
+                            transformer_dma_copy_1d_issue_q <=
+                                transformer_dma_copy_1d_issue_q + 1'b1;
+                        NPU_OPCODE_DMA_FILL:
+                            transformer_dma_fill_issue_q <=
+                                transformer_dma_fill_issue_q + 1'b1;
+                        NPU_OPCODE_DMA_TRANSPOSE_2D:
+                            transformer_dma_transpose_issue_q <=
+                                transformer_dma_transpose_issue_q + 1'b1;
+                        NPU_OPCODE_DMA_PACK:
+                            transformer_dma_pack_issue_q <=
+                                transformer_dma_pack_issue_q + 1'b1;
+                        NPU_OPCODE_DMA_SPLIT:
+                            transformer_dma_split_issue_q <=
+                                transformer_dma_split_issue_q + 1'b1;
+                        default:
+                            transformer_dma_other_issue_q <=
+                                transformer_dma_other_issue_q + 1'b1;
+                    endcase
+                end
+                if (dut.dma_done_valid && dut.dma_done_ready) begin
+                    transformer_engine_done_q[TB_PERF_ENGINE_DMA] <=
+                        transformer_engine_done_q[TB_PERF_ENGINE_DMA] +
+                        1'b1;
+                end
+                if (!dut.dma_task_ready) begin
+                    transformer_engine_busy_q[TB_PERF_ENGINE_DMA] <=
+                        transformer_engine_busy_q[TB_PERF_ENGINE_DMA] +
+                        1'b1;
+                end
+                if (dut.dma_l1_req_valid && dut.dma_l1_req_ready) begin
+                    transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_DMA
+                    ] <= transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_DMA
+                    ] + 1'b1;
+                end
+                if (dut.dma_l1_req_valid && !dut.dma_l1_req_ready) begin
+                    transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_DMA
+                    ] <= transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_DMA
+                    ] + 1'b1;
+                end
+                if (dut.dma_l1_rsp_valid && dut.dma_l1_rsp_ready) begin
+                    transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_DMA
+                    ] <= transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_DMA
+                    ] + 1'b1;
+                end
+                if (dut.dma_l1_rsp_ready && !dut.dma_l1_rsp_valid) begin
+                    transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_DMA
+                    ] <= transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_DMA
+                    ] + 1'b1;
+                end
+
+                if (dut.matrix_task_valid && dut.matrix_task_ready) begin
+                    transformer_engine_issue_q[TB_PERF_ENGINE_MATRIX] <=
+                        transformer_engine_issue_q[
+                            TB_PERF_ENGINE_MATRIX
+                        ] + 1'b1;
+                    unique case (dut.matrix_task_opcode)
+                        NPU_OPCODE_GEMM:
+                            transformer_matrix_gemm_issue_q <=
+                                transformer_matrix_gemm_issue_q + 1'b1;
+                        NPU_OPCODE_BMM:
+                            transformer_matrix_bmm_issue_q <=
+                                transformer_matrix_bmm_issue_q + 1'b1;
+                        NPU_OPCODE_GEMM_ACCUM:
+                            transformer_matrix_gemm_accum_issue_q <=
+                                transformer_matrix_gemm_accum_issue_q +
+                                1'b1;
+                        NPU_OPCODE_GEMM_ZERO:
+                            transformer_matrix_gemm_zero_issue_q <=
+                                transformer_matrix_gemm_zero_issue_q +
+                                1'b1;
+                        default:
+                            transformer_matrix_other_issue_q <=
+                                transformer_matrix_other_issue_q + 1'b1;
+                    endcase
+                end
+                if (dut.matrix_done_valid && dut.matrix_done_ready) begin
+                    transformer_engine_done_q[TB_PERF_ENGINE_MATRIX] <=
+                        transformer_engine_done_q[
+                            TB_PERF_ENGINE_MATRIX
+                        ] + 1'b1;
+                end
+                if (!dut.matrix_task_ready) begin
+                    transformer_engine_busy_q[TB_PERF_ENGINE_MATRIX] <=
+                        transformer_engine_busy_q[
+                            TB_PERF_ENGINE_MATRIX
+                        ] + 1'b1;
+                end
+                if (dut.matrix_l1_req_valid &&
+                    dut.matrix_l1_req_ready) begin
+                    transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] <= transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] + 1'b1;
+                end
+                if (dut.matrix_l1_req_valid &&
+                    !dut.matrix_l1_req_ready) begin
+                    transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] <= transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] + 1'b1;
+                end
+                if (dut.matrix_l1_rsp_valid &&
+                    dut.matrix_l1_rsp_ready) begin
+                    transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] <= transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] + 1'b1;
+                end
+                if (dut.matrix_l1_rsp_ready &&
+                    !dut.matrix_l1_rsp_valid) begin
+                    transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] <= transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_MATRIX
+                    ] + 1'b1;
+                end
+
+                if (dut.vector_task_valid && dut.vector_task_ready) begin
+                    transformer_engine_issue_q[TB_PERF_ENGINE_VECTOR] <=
+                        transformer_engine_issue_q[
+                            TB_PERF_ENGINE_VECTOR
+                        ] + 1'b1;
+                    unique case (dut.vector_task_opcode)
+                        NPU_OPCODE_VADD_I:
+                            transformer_vector_add_issue_q <=
+                                transformer_vector_add_issue_q + 1'b1;
+                        default:
+                            transformer_vector_other_issue_q <=
+                                transformer_vector_other_issue_q + 1'b1;
+                    endcase
+                end
+                if (dut.vector_done_valid && dut.vector_done_ready) begin
+                    transformer_engine_done_q[TB_PERF_ENGINE_VECTOR] <=
+                        transformer_engine_done_q[
+                            TB_PERF_ENGINE_VECTOR
+                        ] + 1'b1;
+                end
+                if (!dut.vector_task_ready) begin
+                    transformer_engine_busy_q[TB_PERF_ENGINE_VECTOR] <=
+                        transformer_engine_busy_q[
+                            TB_PERF_ENGINE_VECTOR
+                        ] + 1'b1;
+                end
+                if (dut.vector_l1_req_valid &&
+                    dut.vector_l1_req_ready) begin
+                    transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] <= transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] + 1'b1;
+                end
+                if (dut.vector_l1_req_valid &&
+                    !dut.vector_l1_req_ready) begin
+                    transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] <= transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] + 1'b1;
+                end
+                if (dut.vector_l1_rsp_valid &&
+                    dut.vector_l1_rsp_ready) begin
+                    transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] <= transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] + 1'b1;
+                end
+                if (dut.vector_l1_rsp_ready &&
+                    !dut.vector_l1_rsp_valid) begin
+                    transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] <= transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_VECTOR
+                    ] + 1'b1;
+                end
+
+                if (dut.complex_task_valid && dut.complex_task_ready) begin
+                    transformer_engine_issue_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_issue_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                    unique case (dut.complex_task_opcode)
+                        NPU_OPCODE_VACT_I:
+                            transformer_complex_act_issue_q <=
+                                transformer_complex_act_issue_q + 1'b1;
+                        NPU_OPCODE_VSOFTMAX_I:
+                            transformer_complex_softmax_issue_q <=
+                                transformer_complex_softmax_issue_q +
+                                1'b1;
+                        NPU_OPCODE_VNORM_I:
+                            transformer_complex_norm_issue_q <=
+                                transformer_complex_norm_issue_q + 1'b1;
+                        NPU_OPCODE_VADD_RESCALE_I:
+                            transformer_complex_add_rescale_issue_q <=
+                                transformer_complex_add_rescale_issue_q +
+                                1'b1;
+                        default:
+                            transformer_complex_other_issue_q <=
+                                transformer_complex_other_issue_q + 1'b1;
+                    endcase
+                end
+                if (dut.complex_done_valid && dut.complex_done_ready) begin
+                    transformer_engine_done_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_done_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+                if (!dut.complex_task_ready) begin
+                    transformer_engine_busy_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_busy_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+                if (dut.complex_l1_req_valid &&
+                    dut.complex_l1_req_ready) begin
+                    transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_l1_req_fire_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+                if (dut.complex_l1_req_valid &&
+                    !dut.complex_l1_req_ready) begin
+                    transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_l1_req_wait_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+                if (dut.complex_l1_rsp_valid &&
+                    dut.complex_l1_rsp_ready) begin
+                    transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_l1_rsp_fire_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+                if (dut.complex_l1_rsp_ready &&
+                    !dut.complex_l1_rsp_valid) begin
+                    transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] <= transformer_engine_l1_rsp_wait_q[
+                        TB_PERF_ENGINE_COMPLEX
+                    ] + 1'b1;
+                end
+
+                if ($countones({
+                    !dut.complex_task_ready,
+                    !dut.vector_task_ready,
+                    !dut.matrix_task_ready,
+                    !dut.dma_task_ready
+                }) >= 2) begin
+                    transformer_engine_overlap_cycles_q <=
+                        transformer_engine_overlap_cycles_q + 1'b1;
+                end
+
+                if (!dut.mif_idle) begin
+                    transformer_mif_active_cycles_q <=
+                        transformer_mif_active_cycles_q + 1'b1;
+                end
+                if (dut.dma_mem_req_valid && dut.dma_mem_req_ready) begin
+                    transformer_mif_req_fire_q <=
+                        transformer_mif_req_fire_q + 1'b1;
+                end
+                if (dut.dma_mem_req_valid && !dut.dma_mem_req_ready) begin
+                    transformer_mif_req_wait_q <=
+                        transformer_mif_req_wait_q + 1'b1;
+                end
+                if (dut.dma_mem_rsp_valid && dut.dma_mem_rsp_ready) begin
+                    transformer_mif_rsp_fire_q <=
+                        transformer_mif_rsp_fire_q + 1'b1;
+                end
+                if (dut.dma_mem_rsp_ready && !dut.dma_mem_rsp_valid) begin
+                    transformer_mif_rsp_wait_q <=
+                        transformer_mif_rsp_wait_q + 1'b1;
+                end
+
+                if (m_axi_awvalid_o && m_axi_awready_i) begin
+                    transformer_axi_handshake_q[TB_PERF_AXI_AW] <=
+                        transformer_axi_handshake_q[TB_PERF_AXI_AW] +
+                        1'b1;
+                end
+                if (m_axi_awvalid_o && !m_axi_awready_i) begin
+                    transformer_axi_wait_q[TB_PERF_AXI_AW] <=
+                        transformer_axi_wait_q[TB_PERF_AXI_AW] + 1'b1;
+                end
+                if (m_axi_wvalid_o && m_axi_wready_i) begin
+                    transformer_axi_handshake_q[TB_PERF_AXI_W] <=
+                        transformer_axi_handshake_q[TB_PERF_AXI_W] +
+                        1'b1;
+                end
+                if (m_axi_wvalid_o && !m_axi_wready_i) begin
+                    transformer_axi_wait_q[TB_PERF_AXI_W] <=
+                        transformer_axi_wait_q[TB_PERF_AXI_W] + 1'b1;
+                end
+                if (m_axi_bvalid_i && m_axi_bready_o) begin
+                    transformer_axi_handshake_q[TB_PERF_AXI_B] <=
+                        transformer_axi_handshake_q[TB_PERF_AXI_B] +
+                        1'b1;
+                end
+                if (m_axi_bready_o && !m_axi_bvalid_i) begin
+                    transformer_axi_wait_q[TB_PERF_AXI_B] <=
+                        transformer_axi_wait_q[TB_PERF_AXI_B] + 1'b1;
+                end
+                if (m_axi_bvalid_i && !m_axi_bready_o) begin
+                    transformer_axi_b_backpressure_q <=
+                        transformer_axi_b_backpressure_q + 1'b1;
+                end
+                if (m_axi_arvalid_o && m_axi_arready_i) begin
+                    transformer_axi_handshake_q[TB_PERF_AXI_AR] <=
+                        transformer_axi_handshake_q[TB_PERF_AXI_AR] +
+                        1'b1;
+                end
+                if (m_axi_arvalid_o && !m_axi_arready_i) begin
+                    transformer_axi_wait_q[TB_PERF_AXI_AR] <=
+                        transformer_axi_wait_q[TB_PERF_AXI_AR] + 1'b1;
+                end
+                if (m_axi_rvalid_i && m_axi_rready_o) begin
+                    transformer_axi_handshake_q[TB_PERF_AXI_R] <=
+                        transformer_axi_handshake_q[TB_PERF_AXI_R] +
+                        1'b1;
+                end
+                if (m_axi_rready_o && !m_axi_rvalid_i) begin
+                    transformer_axi_wait_q[TB_PERF_AXI_R] <=
+                        transformer_axi_wait_q[TB_PERF_AXI_R] + 1'b1;
+                end
+                if (m_axi_rvalid_i && !m_axi_rready_o) begin
+                    transformer_axi_r_backpressure_q <=
+                        transformer_axi_r_backpressure_q + 1'b1;
+                end
+
+                if (dut.cfe_ts_cmd_valid && dut.cfe_ts_cmd_ready) begin
+                    transformer_scheduler_admit_q <=
+                        transformer_scheduler_admit_q + 1'b1;
+                end
+                if (dut.completion_valid && dut.completion_ready) begin
+                    transformer_scheduler_completion_q <=
+                        transformer_scheduler_completion_q + 1'b1;
+                end
+                if (!dut.scheduler_idle) begin
+                    transformer_scheduler_active_cycles_q <=
+                        transformer_scheduler_active_cycles_q + 1'b1;
+                end
+                if (dut.u_task_scheduler.wait_eval_valid_q) begin
+                    transformer_scheduler_wait_eval_cycles_q <=
+                        transformer_scheduler_wait_eval_cycles_q + 1'b1;
+                end
+                if (dut.u_task_scheduler.decode_scan_active_q) begin
+                    transformer_scheduler_decode_scan_cycles_q <=
+                        transformer_scheduler_decode_scan_cycles_q + 1'b1;
+                end
+                if (dut.u_task_scheduler.decode_pending_valid_q) begin
+                    transformer_scheduler_decode_pending_cycles_q <=
+                        transformer_scheduler_decode_pending_cycles_q +
+                        1'b1;
+                end
+                if (dut.task_occupancy >
+                    transformer_task_occupancy_max_q) begin
+                    transformer_task_occupancy_max_q <=
+                        dut.task_occupancy;
+                end
+                if (dut.u_task_scheduler.control_exec_task_valid) begin
+                    unique case (
+                        dut.u_task_scheduler.task_opcode_q[
+                            dut.u_task_scheduler.control_exec_slot_q
+                        ]
+                    )
+                        NPU_OPCODE_EVENT_JOIN:
+                            transformer_control_join_issue_q <=
+                                transformer_control_join_issue_q + 1'b1;
+                        NPU_OPCODE_EVENT_REARM:
+                            transformer_control_rearm_issue_q <=
+                                transformer_control_rearm_issue_q + 1'b1;
+                        default:
+                            transformer_control_other_issue_q <=
+                                transformer_control_other_issue_q + 1'b1;
+                    endcase
+                end
+
+                /*
+                 * The resource counters above may overlap.  The following
+                 * priority selects exactly one cycle class per window cycle.
+                 */
+                if (transformer_perf_mif_axi_wait) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_MIF_AXI_WAIT
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_MIF_AXI_WAIT
+                    ] + 1'b1;
+                end else if (transformer_perf_l1_wait) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_L1_WAIT
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_L1_WAIT
+                    ] + 1'b1;
+                end else if (transformer_perf_engine_port_wait) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_ENGINE_PORT_WAIT
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_ENGINE_PORT_WAIT
+                    ] + 1'b1;
+                end else if (transformer_perf_engine_active) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_ENGINE_ACTIVE
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_ENGINE_ACTIVE
+                    ] + 1'b1;
+                end else if (transformer_perf_wait_task_present) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_EVENT_WAIT
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_EVENT_WAIT
+                    ] + 1'b1;
+                end else if (transformer_perf_scheduler_work) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_SCHEDULER
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_SCHEDULER
+                    ] + 1'b1;
+                end else if (transformer_perf_front_control_work) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_FRONT_CONTROL
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_FRONT_CONTROL
+                    ] + 1'b1;
+                end else if (transformer_perf_terminal_task_present) begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_HOST_ACK
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_HOST_ACK
+                    ] + 1'b1;
+                end else begin
+                    transformer_cycle_class_q[
+                        TB_PERF_CLASS_IDLE
+                    ] <= transformer_cycle_class_q[
+                        TB_PERF_CLASS_IDLE
+                    ] + 1'b1;
+                end
+            end
         end
     end
 `endif
@@ -866,6 +1548,9 @@ module tb_npu_single_core;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         transformer_logits_ddr_q = 40'd0;
         transformer_logits_bytes_q = 32'd0;
+        transformer_perf_enable = 1'b0;
+        transformer_perf_start_cycle = 64'd0;
+        transformer_perf_end_cycle = 64'd0;
 `endif
 
         s_axi_awid_i = '0;
@@ -1063,6 +1748,17 @@ module tb_npu_single_core;
             );
         end
 
+`ifdef NPU_LARGE_TRANSFORMER_E2E
+        /*
+         * Start after reset, configuration, and zero-time fixture preload.
+         * Stop after the final batch FENCE, status reads, and acknowledgments.
+         */
+        if (core_clk_i !== 1'b0) begin
+            @(negedge core_clk_i);
+        end
+        transformer_perf_start_cycle = transformer_cycle_count_q;
+        transformer_perf_enable = 1'b1;
+`endif
         command_offset = 0;
         for (int unsigned batch = 0; batch < batch_count; batch++) begin
 `ifdef NPU_LARGE_TRANSFORMER_E2E
@@ -1091,6 +1787,13 @@ module tb_npu_single_core;
         end
         check(command_offset == command_count,
               "Transformer batches do not cover every command");
+`ifdef NPU_LARGE_TRANSFORMER_E2E
+        if (core_clk_i !== 1'b0) begin
+            @(negedge core_clk_i);
+        end
+        transformer_perf_end_cycle = transformer_cycle_count_q;
+        transformer_perf_enable = 1'b0;
+`endif
 
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         actual_probe_hash = 64'hcbf29ce484222325;
@@ -1213,6 +1916,148 @@ module tb_npu_single_core;
               "watchdog requested reset during Transformer inference");
 
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+        check(transformer_perf_end_cycle >=
+              transformer_perf_start_cycle,
+              "large Transformer performance window is invalid");
+        check(transformer_perf_cycles_q ==
+              transformer_perf_end_cycle -
+              transformer_perf_start_cycle,
+              "large Transformer performance window count is incorrect");
+        check(
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_MIF_AXI_WAIT
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_L1_WAIT
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_ENGINE_PORT_WAIT
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_ENGINE_ACTIVE
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_EVENT_WAIT
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_SCHEDULER
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_FRONT_CONTROL
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_HOST_ACK
+            ] +
+            transformer_cycle_class_q[
+                TB_PERF_CLASS_IDLE
+            ] == transformer_perf_cycles_q,
+            "large Transformer cycle classes do not cover the window"
+        );
+
+        check(
+            (transformer_engine_issue_q[TB_PERF_ENGINE_DMA] == 64'd495) &&
+            (transformer_engine_done_q[TB_PERF_ENGINE_DMA] == 64'd495),
+            "large Transformer DMA task counts are incorrect"
+        );
+        check(
+            (transformer_engine_issue_q[TB_PERF_ENGINE_MATRIX] == 64'd61) &&
+            (transformer_engine_done_q[TB_PERF_ENGINE_MATRIX] == 64'd61),
+            "large Transformer Matrix task counts are incorrect"
+        );
+        check(
+            (transformer_engine_issue_q[TB_PERF_ENGINE_VECTOR] == 64'd17) &&
+            (transformer_engine_done_q[TB_PERF_ENGINE_VECTOR] == 64'd17),
+            "large Transformer Vector task counts are incorrect"
+        );
+        check(
+            (transformer_engine_issue_q[TB_PERF_ENGINE_COMPLEX] == 64'd32) &&
+            (transformer_engine_done_q[TB_PERF_ENGINE_COMPLEX] == 64'd32),
+            "large Transformer Complex task counts are incorrect"
+        );
+        check(
+            (transformer_engine_busy_q[TB_PERF_ENGINE_DMA] != 64'd0) &&
+            (transformer_engine_busy_q[TB_PERF_ENGINE_MATRIX] != 64'd0) &&
+            (transformer_engine_busy_q[TB_PERF_ENGINE_VECTOR] != 64'd0) &&
+            (transformer_engine_busy_q[TB_PERF_ENGINE_COMPLEX] != 64'd0),
+            "large Transformer did not activate every execution unit"
+        );
+        check(
+            (transformer_scheduler_admit_q == 64'd1003) &&
+            (transformer_scheduler_completion_q == 64'd1003) &&
+            (transformer_scheduler_active_cycles_q != 64'd0),
+            "large Transformer Scheduler counts are incorrect"
+        );
+        check(transformer_task_occupancy_max_q > 16'd1,
+              "large Transformer did not occupy multiple task slots");
+
+        check(
+            (transformer_dma_copy_1d_issue_q == 64'd435) &&
+            (transformer_dma_fill_issue_q == 64'd2) &&
+            (transformer_dma_transpose_issue_q == 64'd4) &&
+            (transformer_dma_pack_issue_q == 64'd37) &&
+            (transformer_dma_split_issue_q == 64'd17) &&
+            (transformer_dma_other_issue_q == 64'd0),
+            "large Transformer DMA opcode counts are incorrect"
+        );
+        check(
+            (transformer_matrix_gemm_issue_q == 64'd31) &&
+            (transformer_matrix_bmm_issue_q == 64'd2) &&
+            (transformer_matrix_gemm_accum_issue_q == 64'd26) &&
+            (transformer_matrix_gemm_zero_issue_q == 64'd2) &&
+            (transformer_matrix_other_issue_q == 64'd0),
+            "large Transformer Matrix opcode counts are incorrect"
+        );
+        check(
+            (transformer_vector_add_issue_q == 64'd17) &&
+            (transformer_vector_other_issue_q == 64'd0),
+            "large Transformer Vector opcode counts are incorrect"
+        );
+        check(
+            (transformer_complex_act_issue_q == 64'd28) &&
+            (transformer_complex_softmax_issue_q == 64'd1) &&
+            (transformer_complex_norm_issue_q == 64'd2) &&
+            (transformer_complex_add_rescale_issue_q == 64'd1) &&
+            (transformer_complex_other_issue_q == 64'd0),
+            "large Transformer Complex opcode counts are incorrect"
+        );
+        check(
+            (transformer_control_join_issue_q == 64'd25) &&
+            (transformer_control_rearm_issue_q == 64'd373) &&
+            (transformer_control_other_issue_q == 64'd0),
+            "large Transformer Control opcode counts are incorrect"
+        );
+        check(
+            transformer_engine_issue_q[TB_PERF_ENGINE_DMA] +
+            transformer_engine_issue_q[TB_PERF_ENGINE_MATRIX] +
+            transformer_engine_issue_q[TB_PERF_ENGINE_VECTOR] +
+            transformer_engine_issue_q[TB_PERF_ENGINE_COMPLEX] +
+            transformer_control_join_issue_q +
+            transformer_control_rearm_issue_q == 64'd1003,
+            "large Transformer execution counts do not cover all commands"
+        );
+
+        check(
+            (transformer_mif_req_fire_q ==
+             64'(weight_bytes) + 64'(input_bytes) +
+             64'(output_bytes) + 64'(logits_bytes)) &&
+            (transformer_mif_rsp_fire_q ==
+             transformer_mif_req_fire_q),
+            "large Transformer MIF transaction counts are incorrect"
+        );
+        check(
+            (transformer_axi_handshake_q[TB_PERF_AXI_AR] ==
+             64'(weight_bytes) + 64'(input_bytes)) &&
+            (transformer_axi_handshake_q[TB_PERF_AXI_R] ==
+             64'(weight_bytes) + 64'(input_bytes)) &&
+            (transformer_axi_handshake_q[TB_PERF_AXI_AW] ==
+             64'(output_bytes) + 64'(logits_bytes)) &&
+            (transformer_axi_handshake_q[TB_PERF_AXI_W] ==
+             64'(output_bytes) + 64'(logits_bytes)) &&
+            (transformer_axi_handshake_q[TB_PERF_AXI_B] ==
+             64'(output_bytes) + 64'(logits_bytes)),
+            "large Transformer AXI channel counts are incorrect"
+        );
+
         actual_output_word = u_system_memory.read_u64(output_ddr);
         actual_logits_word = u_system_memory.read_u64(logits_ddr);
         $display(
@@ -1270,6 +2115,151 @@ module tb_npu_single_core;
         $display(
             "TB_LARGE_TRANSFORMER_DIGEST encoder=%016h logits=%016h",
             actual_probe_hash, actual_logits_hash
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_WINDOW start=%0d end=%0d cycles=%0d reset_to_report=%0d",
+            transformer_perf_start_cycle,
+            transformer_perf_end_cycle,
+            transformer_perf_cycles_q,
+            transformer_cycle_count_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_DMA issue=%0d done=%0d busy=%0d l1_req_fire=%0d l1_req_wait=%0d l1_rsp_fire=%0d l1_rsp_wait=%0d",
+            transformer_engine_issue_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_done_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_busy_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_l1_req_fire_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_l1_req_wait_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_l1_rsp_fire_q[TB_PERF_ENGINE_DMA],
+            transformer_engine_l1_rsp_wait_q[TB_PERF_ENGINE_DMA]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_MATRIX issue=%0d done=%0d busy=%0d l1_req_fire=%0d l1_req_wait=%0d l1_rsp_fire=%0d l1_rsp_wait=%0d",
+            transformer_engine_issue_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_done_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_busy_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_l1_req_fire_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_l1_req_wait_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_l1_rsp_fire_q[TB_PERF_ENGINE_MATRIX],
+            transformer_engine_l1_rsp_wait_q[TB_PERF_ENGINE_MATRIX]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_VECTOR issue=%0d done=%0d busy=%0d l1_req_fire=%0d l1_req_wait=%0d l1_rsp_fire=%0d l1_rsp_wait=%0d",
+            transformer_engine_issue_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_done_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_busy_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_l1_req_fire_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_l1_req_wait_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_l1_rsp_fire_q[TB_PERF_ENGINE_VECTOR],
+            transformer_engine_l1_rsp_wait_q[TB_PERF_ENGINE_VECTOR]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_COMPLEX issue=%0d done=%0d busy=%0d l1_req_fire=%0d l1_req_wait=%0d l1_rsp_fire=%0d l1_rsp_wait=%0d",
+            transformer_engine_issue_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_done_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_busy_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_l1_req_fire_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_l1_req_wait_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_l1_rsp_fire_q[TB_PERF_ENGINE_COMPLEX],
+            transformer_engine_l1_rsp_wait_q[TB_PERF_ENGINE_COMPLEX]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_SHARED overlap=%0d task_occupancy_max=%0d",
+            transformer_engine_overlap_cycles_q,
+            transformer_task_occupancy_max_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_MIF active=%0d req_fire=%0d req_wait=%0d rsp_fire=%0d rsp_wait=%0d",
+            transformer_mif_active_cycles_q,
+            transformer_mif_req_fire_q,
+            transformer_mif_req_wait_q,
+            transformer_mif_rsp_fire_q,
+            transformer_mif_rsp_wait_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_AXI_AW handshake=%0d wait=%0d",
+            transformer_axi_handshake_q[TB_PERF_AXI_AW],
+            transformer_axi_wait_q[TB_PERF_AXI_AW]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_AXI_W handshake=%0d wait=%0d",
+            transformer_axi_handshake_q[TB_PERF_AXI_W],
+            transformer_axi_wait_q[TB_PERF_AXI_W]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_AXI_B handshake=%0d response_wait=%0d backpressure=%0d",
+            transformer_axi_handshake_q[TB_PERF_AXI_B],
+            transformer_axi_wait_q[TB_PERF_AXI_B],
+            transformer_axi_b_backpressure_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_AXI_AR handshake=%0d wait=%0d",
+            transformer_axi_handshake_q[TB_PERF_AXI_AR],
+            transformer_axi_wait_q[TB_PERF_AXI_AR]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_AXI_R handshake=%0d response_wait=%0d backpressure=%0d",
+            transformer_axi_handshake_q[TB_PERF_AXI_R],
+            transformer_axi_wait_q[TB_PERF_AXI_R],
+            transformer_axi_r_backpressure_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_SCHEDULER admitted=%0d completed=%0d active=%0d wait_eval=%0d decode_scan=%0d decode_pending=%0d",
+            transformer_scheduler_admit_q,
+            transformer_scheduler_completion_q,
+            transformer_scheduler_active_cycles_q,
+            transformer_scheduler_wait_eval_cycles_q,
+            transformer_scheduler_decode_scan_cycles_q,
+            transformer_scheduler_decode_pending_cycles_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OPCODE_DMA copy_1d=%0d fill=%0d transpose=%0d pack=%0d split=%0d other=%0d",
+            transformer_dma_copy_1d_issue_q,
+            transformer_dma_fill_issue_q,
+            transformer_dma_transpose_issue_q,
+            transformer_dma_pack_issue_q,
+            transformer_dma_split_issue_q,
+            transformer_dma_other_issue_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OPCODE_MATRIX gemm=%0d bmm=%0d gemm_accum=%0d gemm_zero=%0d other=%0d",
+            transformer_matrix_gemm_issue_q,
+            transformer_matrix_bmm_issue_q,
+            transformer_matrix_gemm_accum_issue_q,
+            transformer_matrix_gemm_zero_issue_q,
+            transformer_matrix_other_issue_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OPCODE_VECTOR add=%0d other=%0d",
+            transformer_vector_add_issue_q,
+            transformer_vector_other_issue_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OPCODE_COMPLEX act=%0d softmax=%0d norm=%0d add_rescale=%0d other=%0d",
+            transformer_complex_act_issue_q,
+            transformer_complex_softmax_issue_q,
+            transformer_complex_norm_issue_q,
+            transformer_complex_add_rescale_issue_q,
+            transformer_complex_other_issue_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_OPCODE_CONTROL event_join=%0d event_rearm=%0d other=%0d",
+            transformer_control_join_issue_q,
+            transformer_control_rearm_issue_q,
+            transformer_control_other_issue_q
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_CLASSES mif_axi_wait=%0d l1_wait=%0d engine_port_wait=%0d engine_active=%0d event_wait=%0d scheduler=%0d front_control=%0d host_ack=%0d idle=%0d total=%0d",
+            transformer_cycle_class_q[TB_PERF_CLASS_MIF_AXI_WAIT],
+            transformer_cycle_class_q[TB_PERF_CLASS_L1_WAIT],
+            transformer_cycle_class_q[TB_PERF_CLASS_ENGINE_PORT_WAIT],
+            transformer_cycle_class_q[TB_PERF_CLASS_ENGINE_ACTIVE],
+            transformer_cycle_class_q[TB_PERF_CLASS_EVENT_WAIT],
+            transformer_cycle_class_q[TB_PERF_CLASS_SCHEDULER],
+            transformer_cycle_class_q[TB_PERF_CLASS_FRONT_CONTROL],
+            transformer_cycle_class_q[TB_PERF_CLASS_HOST_ACK],
+            transformer_cycle_class_q[TB_PERF_CLASS_IDLE],
+            transformer_perf_cycles_q
         );
         $display(
             "TB_LARGE_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
