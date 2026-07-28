@@ -25,7 +25,8 @@ MATRIX_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-multi-dtype-outer shared-mac vector vector-fast complex mv-infra \
-	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-infra-lint clean
+	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-shared-mac \
+	mv-infra-lint clean
 
 all: test
 
@@ -115,7 +116,7 @@ complex:
 		$(MEM) tb/tb_npu_complex_engine.sv
 	$(OBJ_ROOT)/complex/Vtb_npu_complex_engine
 
-mv-infra: mv-l1-arbiter mv-bypass-cache mv-memory-path
+mv-infra: mv-l1-arbiter mv-bypass-cache mv-memory-path mv-shared-mac
 
 mv-l1-arbiter:
 	mkdir -p $(OBJ_ROOT)/mv-l1-arbiter
@@ -139,6 +140,15 @@ mv-memory-path:
 		npu_mv_memory_path.sv tb/tb_npu_mv_memory_path.sv
 	vvp $(OBJ_ROOT)/mv-memory-path/tb_npu_mv_memory_path.vvp
 
+mv-shared-mac:
+	mkdir -p $(OBJ_ROOT)/mv-shared-mac
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_mv_shared_mac \
+		--Mdir $(OBJ_ROOT)/mv-shared-mac \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		npu_mv_shared_mac.sv tb/tb_npu_mv_shared_mac.sv
+	$(OBJ_ROOT)/mv-shared-mac/Vtb_npu_mv_shared_mac
+
 mv-infra-lint:
 	$(VERILATOR) --lint-only -Wall --Wno-fatal \
 		--top-module npu_mv_l1_arbiter \
@@ -150,6 +160,11 @@ mv-infra-lint:
 		--top-module npu_mv_memory_path \
 		npu_mv_l1_arbiter.sv npu_mv_bypass_cache.sv \
 		npu_mv_memory_path.sv
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module npu_mv_shared_mac \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		npu_mv_shared_mac.sv
 
 lint: mv-infra-lint
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \

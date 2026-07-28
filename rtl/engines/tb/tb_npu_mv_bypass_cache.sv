@@ -20,6 +20,7 @@ module tb_npu_mv_bypass_cache;
   logic clear_i;
   logic external_write_valid_i;
   logic [19:0] external_write_addr_i;
+  logic [7:0] external_write_byte_mask_i;
   logic [$clog2(ENTRIES + 1)-1:0] occupancy_o;
 
   npu_mv_bypass_cache #(
@@ -41,6 +42,7 @@ module tb_npu_mv_bypass_cache;
     .clear_i(clear_i),
     .external_write_valid_i(external_write_valid_i),
     .external_write_addr_i(external_write_addr_i),
+    .external_write_byte_mask_i(external_write_byte_mask_i),
     .occupancy_o(occupancy_o)
   );
 
@@ -67,6 +69,7 @@ module tb_npu_mv_bypass_cache;
       clear_i = 1'b0;
       external_write_valid_i = 1'b0;
       external_write_addr_i = 20'd0;
+      external_write_byte_mask_i = 8'hff;
       reset_n = 1'b0;
       repeat (3) @(posedge clk_i);
       @(negedge clk_i);

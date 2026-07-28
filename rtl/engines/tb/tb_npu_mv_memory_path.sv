@@ -4,6 +4,7 @@ module tb_npu_mv_memory_path;
 
   logic clk_i;
   logic reset_n;
+  logic protocol_error_clear_i;
 
   logic matrix_req_valid_i;
   logic matrix_req_ready_o;
@@ -41,6 +42,9 @@ module tb_npu_mv_memory_path;
   logic bypass_clear_i;
   logic external_write_valid_i;
   logic [19:0] external_write_addr_i;
+  logic [7:0] external_write_byte_mask_i;
+  logic external_write_hazard_valid_i;
+  logic [19:0] external_write_hazard_addr_i;
   logic [31:0] bypass_hit_count_o;
   logic [31:0] vector_l1_count_o;
   logic [2:0] outstanding_o;
@@ -55,6 +59,7 @@ module tb_npu_mv_memory_path;
   ) dut (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
     .matrix_req_valid_i(matrix_req_valid_i),
     .matrix_req_ready_o(matrix_req_ready_o),
     .matrix_req_write_i(matrix_req_write_i),
@@ -88,6 +93,13 @@ module tb_npu_mv_memory_path;
     .bypass_clear_i(bypass_clear_i),
     .external_write_valid_i(external_write_valid_i),
     .external_write_addr_i(external_write_addr_i),
+    .external_write_byte_mask_i(external_write_byte_mask_i),
+    .external_write_hazard_valid_i(
+      external_write_hazard_valid_i
+    ),
+    .external_write_hazard_addr_i(
+      external_write_hazard_addr_i
+    ),
     .bypass_hit_count_o(bypass_hit_count_o),
     .vector_l1_count_o(vector_l1_count_o),
     .outstanding_o(outstanding_o),
@@ -196,6 +208,7 @@ module tb_npu_mv_memory_path;
 
   initial begin
     reset_n = 1'b0;
+    protocol_error_clear_i = 1'b0;
     matrix_req_valid_i = 1'b0;
     matrix_req_write_i = 1'b0;
     matrix_req_addr_i = 20'd0;
@@ -215,6 +228,9 @@ module tb_npu_mv_memory_path;
     bypass_clear_i = 1'b0;
     external_write_valid_i = 1'b0;
     external_write_addr_i = 20'd0;
+    external_write_byte_mask_i = 8'hff;
+    external_write_hazard_valid_i = 1'b0;
+    external_write_hazard_addr_i = 20'd0;
 
     repeat (4) @(posedge clk_i);
     @(negedge clk_i);
@@ -292,13 +308,89 @@ module tb_npu_mv_memory_path;
     issue_vector_request(1'b0, 20'h00300, 64'd0, 8'd0);
     complete_vector_l1(64'h9999_8888_7777_6666, 3'd0);
 
-    if (bypass_hit_count_o != 32'd1)
+    /*
+     * A newer external write makes an older pending Matrix write ineligible
+     * for a later cache fill.
+     */
+    issue_matrix_request(
+      1'b1, 20'h00400, 64'h1111_1111_1111_1111, 8'hff
+    );
+    @(negedge clk_i);
+    external_write_valid_i = 1'b1;
+    external_write_addr_i = 20'h00400;
+    @(posedge clk_i);
+    @(negedge clk_i);
+    external_write_valid_i = 1'b0;
+    send_l1_response(64'd0, 3'd0);
+    issue_vector_request(1'b0, 20'h00400, 64'd0, 8'd0);
+    complete_vector_l1(64'h2222_2222_2222_2222, 3'd0);
+
+    /*
+     * Two outstanding Matrix writes to the same beat leave only the newer
+     * write eligible.  The first response must not reinsert old data.
+     */
+    issue_matrix_request(
+      1'b1, 20'h00500, 64'h3333_3333_3333_3333, 8'hff
+    );
+    issue_matrix_request(
+      1'b1, 20'h00500, 64'h4444_4444_4444_4444, 8'hff
+    );
+    send_l1_response(64'd0, 3'd0);
+    send_l1_response(64'd0, 3'd0);
+    vector_rsp_ready_i = 1'b0;
+    issue_vector_request(1'b0, 20'h00500, 64'd0, 8'd0);
+    repeat (2) @(posedge clk_i);
+    if (
+      !vector_rsp_valid_o ||
+      vector_rsp_rdata_o !== 64'h4444_4444_4444_4444
+    )
+      $fatal(1, "Newer pending Matrix write did not win");
+    vector_rsp_ready_i = 1'b1;
+    @(posedge clk_i);
+
+    /*
+     * A cache hit following an earlier L1 miss is forwarded to L1.  This
+     * keeps Vector responses in request order when more than one request is
+     * outstanding.
+     */
+    issue_matrix_request(
+      1'b1, 20'h00600, 64'h5555_5555_5555_5555, 8'hff
+    );
+    send_l1_response(64'd0, 3'd0);
+    issue_vector_request(1'b0, 20'h00608, 64'd0, 8'd0);
+    issue_vector_request(1'b0, 20'h00600, 64'd0, 8'd0);
+    complete_vector_l1(64'h6666_6666_6666_6666, 3'd0);
+    complete_vector_l1(64'h7777_7777_7777_7777, 3'd0);
+
+    vector_rsp_ready_i = 1'b0;
+    issue_vector_request(1'b0, 20'h00600, 64'd0, 8'd0);
+    repeat (2) @(posedge clk_i);
+    if (
+      !vector_rsp_valid_o ||
+      vector_rsp_rdata_o !== 64'h5555_5555_5555_5555
+    )
+      $fatal(1, "Cache did not serve read after ordered responses");
+    vector_rsp_ready_i = 1'b1;
+    @(posedge clk_i);
+
+    /*
+     * A live external write request to the same beat disables a local hit
+     * without depending on the L1 ready signal.
+     */
+    @(negedge clk_i);
+    external_write_hazard_valid_i = 1'b1;
+    external_write_hazard_addr_i = 20'h00600;
+    issue_vector_request(1'b0, 20'h00600, 64'd0, 8'd0);
+    external_write_hazard_valid_i = 1'b0;
+    complete_vector_l1(64'h8888_8888_8888_8888, 3'd0);
+
+    if (bypass_hit_count_o != 32'd3)
       $fatal(
         1,
         "Bypass hit count mismatch: %0d",
         bypass_hit_count_o
       );
-    if (vector_l1_count_o != 32'd4)
+    if (vector_l1_count_o != 32'd8)
       $fatal(
         1,
         "Forwarded Vector request count mismatch: %0d",
@@ -306,8 +398,17 @@ module tb_npu_mv_memory_path;
       );
     if (outstanding_o != 0)
       $fatal(1, "Outstanding L1 response tags remain");
+
+    send_l1_response(64'd0, 3'd0);
+    if (!protocol_error_o)
+      $fatal(1, "Unsolicited response did not set protocol error");
+    @(negedge clk_i);
+    protocol_error_clear_i = 1'b1;
+    @(posedge clk_i);
+    @(negedge clk_i);
+    protocol_error_clear_i = 1'b0;
     if (protocol_error_o)
-      $fatal(1, "Protocol error asserted during legal traffic");
+      $fatal(1, "Protocol error clear did not take effect");
 
     $display(
       "MV memory path PASS bypass_hits=%0d vector_l1=%0d",

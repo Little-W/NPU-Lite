@@ -7,6 +7,7 @@ module npu_mv_l1_arbiter #(
 ) (
   input  logic                    clk_i,
   input  logic                    reset_n,
+  input  logic                    protocol_error_clear_i,
 
   input  logic                    matrix_req_valid_i,
   output logic                    matrix_req_ready_o,
@@ -181,6 +182,8 @@ module npu_mv_l1_arbiter #(
         default: begin end
       endcase
 
+      if (protocol_error_clear_i)
+        protocol_error_o <= 1'b0;
       if (l1_rsp_valid_i && !response_tag_valid)
         protocol_error_o <= 1'b1;
     end

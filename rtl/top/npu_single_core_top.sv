@@ -271,6 +271,9 @@ module npu_single_core_top #(
     logic mv_protocol_error;
     logic mv_external_write_valid_q;
     logic [19:0] mv_external_write_addr_q;
+    logic [7:0] mv_external_write_wstrb_q;
+    logic mv_external_write_hazard_valid;
+    logic [19:0] mv_external_write_hazard_addr;
 
     logic complex_l1_req_valid;
     logic complex_l1_req_ready;
@@ -398,12 +401,33 @@ module npu_single_core_top #(
         (|(l1_req_valid & l1_req_ready));
 
     always_comb begin
+        mv_external_write_hazard_valid = 1'b0;
+        mv_external_write_hazard_addr = 20'd0;
+        if (fe_l1_req_valid && fe_l1_req_write) begin
+            mv_external_write_hazard_valid = 1'b1;
+            mv_external_write_hazard_addr = fe_l1_req_addr;
+        end else if (dma_l1_req_valid && dma_l1_req_write) begin
+            mv_external_write_hazard_valid = 1'b1;
+            mv_external_write_hazard_addr = dma_l1_req_addr;
+        end else if (
+            complex_l1_req_valid &&
+            complex_l1_req_write
+        ) begin
+            mv_external_write_hazard_valid = 1'b1;
+            mv_external_write_hazard_addr = complex_l1_req_addr;
+        end
+    end
+
+    always_comb begin
         interface_error_valid = 1'b0;
         interface_error_status = NPU_STATUS_SUCCESS;
         interface_error_addr = 48'd0;
-        if (protocol_error || mv_protocol_error) begin
+        if (protocol_error) begin
             interface_error_valid = 1'b1;
             interface_error_status = NPU_STATUS_BAD_DESC;
+        end else if (mv_protocol_error) begin
+            interface_error_valid = 1'b1;
+            interface_error_status = NPU_STATUS_BUS_SLVERR;
         end else if (mif_error_valid) begin
             interface_error_valid = 1'b1;
             interface_error_status = npu_mem_to_task_status(
@@ -463,6 +487,7 @@ module npu_single_core_top #(
             complex_active_id_q <= 12'd0;
             mv_external_write_valid_q <= 1'b0;
             mv_external_write_addr_q <= 20'd0;
+            mv_external_write_wstrb_q <= 8'd0;
         end else begin
             internal_soft_reset_done_q <= internal_soft_reset_pulse;
             mv_external_write_valid_q <= 1'b0;
@@ -485,6 +510,7 @@ module npu_single_core_top #(
             ) begin
                 mv_external_write_valid_q <= 1'b1;
                 mv_external_write_addr_q <= fe_l1_req_addr;
+                mv_external_write_wstrb_q <= fe_l1_req_wstrb;
             end else if (
                 dma_l1_req_valid &&
                 dma_l1_req_ready &&
@@ -492,6 +518,7 @@ module npu_single_core_top #(
             ) begin
                 mv_external_write_valid_q <= 1'b1;
                 mv_external_write_addr_q <= dma_l1_req_addr;
+                mv_external_write_wstrb_q <= dma_l1_req_wstrb;
             end else if (
                 complex_l1_req_valid &&
                 complex_l1_req_ready &&
@@ -499,6 +526,7 @@ module npu_single_core_top #(
             ) begin
                 mv_external_write_valid_q <= 1'b1;
                 mv_external_write_addr_q <= complex_l1_req_addr;
+                mv_external_write_wstrb_q <= complex_l1_req_wstrb;
             end
         end
     end
@@ -933,6 +961,7 @@ module npu_single_core_top #(
     ) u_mv_memory_path (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
+        .protocol_error_clear_i(interface_error_clear),
         .matrix_req_valid_i(matrix_l1_req_valid),
         .matrix_req_ready_o(matrix_l1_req_ready),
         .matrix_req_write_i(matrix_l1_req_write),
@@ -966,6 +995,13 @@ module npu_single_core_top #(
         .bypass_clear_i(1'b0),
         .external_write_valid_i(mv_external_write_valid_q),
         .external_write_addr_i(mv_external_write_addr_q),
+        .external_write_byte_mask_i(mv_external_write_wstrb_q),
+        .external_write_hazard_valid_i(
+            mv_external_write_hazard_valid
+        ),
+        .external_write_hazard_addr_i(
+            mv_external_write_hazard_addr
+        ),
         .bypass_hit_count_o(mv_bypass_hit_count),
         .vector_l1_count_o(mv_vector_l1_count),
         .outstanding_o(mv_l1_outstanding),

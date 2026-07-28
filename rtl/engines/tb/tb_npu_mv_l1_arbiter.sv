@@ -6,6 +6,7 @@ module tb_npu_mv_l1_arbiter;
 
   logic clk_i;
   logic reset_n;
+  logic protocol_error_clear_i;
 
   logic matrix_req_valid_i;
   logic matrix_req_ready_o;
@@ -48,6 +49,7 @@ module tb_npu_mv_l1_arbiter;
   ) dut (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .protocol_error_clear_i(protocol_error_clear_i),
     .matrix_req_valid_i(matrix_req_valid_i),
     .matrix_req_ready_o(matrix_req_ready_o),
     .matrix_req_write_i(matrix_req_write_i),
@@ -110,7 +112,8 @@ module tb_npu_mv_l1_arbiter;
       l1_rsp_valid_i = 1'b0;
       l1_rsp_rdata_i = 64'd0;
       l1_rsp_status_i = 3'd0;
-      reset_n = 1'b0;
+    reset_n = 1'b0;
+    protocol_error_clear_i = 1'b0;
       repeat (3) @(posedge clk_i);
       @(negedge clk_i);
       reset_n = 1'b1;

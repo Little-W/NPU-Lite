@@ -29,6 +29,7 @@ module npu_mv_bypass_cache #(
   input  logic                       clear_i,
   input  logic                       external_write_valid_i,
   input  logic [19:0]                external_write_addr_i,
+  input  logic [7:0]                 external_write_byte_mask_i,
 
   output logic [OCCUPANCY_W-1:0]     occupancy_o
 );
@@ -53,9 +54,11 @@ module npu_mv_bypass_cache #(
     lookup_addr_i[2:0],
     external_write_addr_i[2:0]
   };
-  wire external_blocks_matrix_write =
+  wire [7:0] matrix_write_effective_strb =
     external_write_valid_i &&
-    external_write_tag == matrix_write_tag;
+    external_write_tag == matrix_write_tag ?
+      matrix_write_strb_i & ~external_write_byte_mask_i :
+      matrix_write_strb_i;
 
   function automatic logic [ENTRY_IDX_W-1:0] next_entry(
     input logic [ENTRY_IDX_W-1:0] current
@@ -120,8 +123,11 @@ module npu_mv_bypass_cache #(
             entry_valid_d[entry] &&
             entry_tag_d[entry] == external_write_tag
           ) begin
-            entry_valid_d[entry] = 1'b0;
-            entry_bytes_d[entry] = 8'd0;
+            entry_bytes_d[entry] =
+              entry_bytes_d[entry] &
+              ~external_write_byte_mask_i;
+            if (entry_bytes_d[entry] == 0)
+              entry_valid_d[entry] = 1'b0;
           end
         end
       end
@@ -147,8 +153,7 @@ module npu_mv_bypass_cache #(
 
       if (
         matrix_write_valid_i &&
-        matrix_write_strb_i != 0 &&
-        !external_blocks_matrix_write
+        matrix_write_effective_strb != 0
       ) begin
         if (!fill_match_found) begin
           entry_valid_d[fill_index] = 1'b1;
@@ -158,12 +163,13 @@ module npu_mv_bypass_cache #(
           replace_d = next_entry(fill_index);
         end
         for (integer byte_lane = 0; byte_lane < 8; byte_lane++) begin
-          if (matrix_write_strb_i[byte_lane])
+          if (matrix_write_effective_strb[byte_lane])
             entry_data_d[fill_index][byte_lane * 8 +: 8] =
               matrix_write_data_i[byte_lane * 8 +: 8];
         end
         entry_bytes_d[fill_index] =
-          entry_bytes_d[fill_index] | matrix_write_strb_i;
+          entry_bytes_d[fill_index] |
+          matrix_write_effective_strb;
       end
 
       for (integer entry = 0; entry < ENTRIES; entry++) begin
