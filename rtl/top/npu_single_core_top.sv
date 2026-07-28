@@ -245,7 +245,7 @@ module npu_single_core_top #(
     logic [31:0] mv_bypass_hit_count;
     logic [31:0] mv_vector_l1_count;
     logic [3:0] mv_l1_outstanding;
-    logic [3:0] mv_bypass_occupancy;
+    logic [1:0] mv_bypass_occupancy;
     logic mv_protocol_error;
     logic mv_external_write_valid_q;
     logic [19:0] mv_external_write_addr_q;
@@ -900,7 +900,7 @@ module npu_single_core_top #(
 
     npu_matrix_vector_engine #(
         .RESPONSE_TAG_DEPTH(8),
-        .BYPASS_ENTRIES(8)
+        .BYPASS_ENTRIES(2)
     ) u_matrix_vector_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),

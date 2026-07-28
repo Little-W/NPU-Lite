@@ -7,23 +7,31 @@ module npu_matrix_segmented_adder64 (
 
   import npu_engine_pkg::*;
 
+  /*
+   * Mask each lane's sign bit before the shared 64-bit addition.  The
+   * remaining bits cannot carry into the next lane.  XOR then restores the
+   * modulo contribution of the two removed sign bits.  This implements one
+   * 64-bit, two 32-bit, or four 16-bit additions with one configurable
+   * adder.
+   */
   always_comb begin
+    logic [63:0] lane_high_mask;
+    logic [63:0] low_lane_sum;
+
     case (dtype_i)
-      NPU_DTYPE_INT8: begin
-        sum_o[31:0] = a_i[31:0] + b_i[31:0];
-        sum_o[63:32] = a_i[63:32] + b_i[63:32];
-      end
-
-      NPU_DTYPE_INT4: begin
-        sum_o[15:0] = a_i[15:0] + b_i[15:0];
-        sum_o[31:16] = a_i[31:16] + b_i[31:16];
-        sum_o[47:32] = a_i[47:32] + b_i[47:32];
-        sum_o[63:48] = a_i[63:48] + b_i[63:48];
-      end
-
+      NPU_DTYPE_INT8:
+        lane_high_mask = 64'h8000_0000_8000_0000;
+      NPU_DTYPE_INT4:
+        lane_high_mask = 64'h8000_8000_8000_8000;
       default:
-        sum_o = a_i + b_i;
+        lane_high_mask = 64'h8000_0000_0000_0000;
     endcase
+
+    low_lane_sum =
+      (a_i & ~lane_high_mask) +
+      (b_i & ~lane_high_mask);
+    sum_o =
+      low_lane_sum ^ ((a_i ^ b_i) & lane_high_mask);
   end
 
 endmodule
