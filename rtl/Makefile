@@ -90,6 +90,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDPARAM
 
 .PHONY: all lint control-test scheduler-param-test \
+	scheduler-dual-matrix-test \
 	memory-test math-reference-test frontend-test \
 	engine-test module-test system-test transformer-e2e \
 	matrix-stream-test \
@@ -106,7 +107,7 @@ all: test
 lint:
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
 
-control-test: scheduler-param-test
+control-test: scheduler-param-test scheduler-dual-matrix-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
 		--top-module tb_cmd_frontend_smoke \
@@ -208,6 +209,24 @@ scheduler-param-test-%:
 		-f Vtb_scheduler_wait_scan_param.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_scheduler_wait_scan_$*/Vtb_scheduler_wait_scan_param
+
+scheduler-dual-matrix-test:
+	mkdir -p $(GEN_DIR)/control_scheduler_dual_matrix
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		--top-module tb_scheduler_dual_matrix \
+		-Mdir $(GEN_DIR)/control_scheduler_dual_matrix \
+		-o Vtb_scheduler_dual_matrix \
+		npu_rtl_pkg.sv \
+		control/npu_inline_desc_decode.sv \
+		control/npu_task_scheduler.sv \
+		control/tb_scheduler_dual_matrix.sv
+	mkdir -p $(BUILD_DIR)/control_scheduler_dual_matrix
+	cp -a $(GEN_DIR)/control_scheduler_dual_matrix/. \
+		$(BUILD_DIR)/control_scheduler_dual_matrix/
+	$(MAKE) -C $(BUILD_DIR)/control_scheduler_dual_matrix \
+		-f Vtb_scheduler_dual_matrix.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/control_scheduler_dual_matrix/Vtb_scheduler_dual_matrix
 
 memory-test:
 	mkdir -p $(GEN_DIR)/memory_smoke

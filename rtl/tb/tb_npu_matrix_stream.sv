@@ -615,6 +615,7 @@ module tb_npu_matrix_stream;
     .task_ack_valid_i(1'b0),
     .task_ack_command_id_i(12'd0),
     .task_ack_ready_o(),
+    .matrix_done_protocol_error_o(),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(),
     .task_occupancy_o()

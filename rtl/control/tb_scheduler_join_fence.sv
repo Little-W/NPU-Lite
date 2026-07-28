@@ -518,6 +518,7 @@ module tb_scheduler_join_fence;
     .task_ack_command_id_i(task_ack_command_id),
     .task_ack_ready_o(task_ack_ready),
 
+    .matrix_done_protocol_error_o(),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(scheduler_quiescent),
     .task_occupancy_o()

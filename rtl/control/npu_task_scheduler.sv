@@ -325,11 +325,14 @@ module npu_task_scheduler #(
   input  logic [11:0]   task_ack_command_id_i,
   output logic          task_ack_ready_o,
 
+  output logic          matrix_done_protocol_error_o,
   output logic          scheduler_idle_o,
   output logic          scheduler_quiescent_o,
   output logic [15:0]   task_occupancy_o
 );
   import npu_rtl_pkg::*;
+
+  localparam int unsigned MATRIX_ACTIVE_ENTRIES = 2;
 
   logic [3:0]    task_state_q        [TASK_SLOTS];
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
@@ -412,13 +415,22 @@ module npu_task_scheduler #(
 
   logic [63:0] submit_seq_q;
   logic        dma_active_q;
+  logic [MATRIX_ACTIVE_ENTRIES-1:0] matrix_active_valid_q;
   logic        matrix_active_q;
   logic        vector_active_q;
   logic        complex_active_q;
   logic [TASK_IDX_W-1:0] dma_active_slot_q;
-  logic [TASK_IDX_W-1:0] matrix_active_slot_q;
+  logic [TASK_IDX_W-1:0] matrix_active_slot_q [MATRIX_ACTIVE_ENTRIES];
   logic [TASK_IDX_W-1:0] vector_active_slot_q;
   logic [TASK_IDX_W-1:0] complex_active_slot_q;
+  logic [MATRIX_ACTIVE_ENTRIES-1:0] matrix_done_match;
+  logic matrix_done_unique_match;
+  logic matrix_done_match_index;
+  logic matrix_active_has_free;
+  logic matrix_active_alloc_index;
+  logic matrix_active_accept_capacity;
+  logic matrix_done_fire;
+  logic matrix_task_fire;
   logic dma_dispatch_valid_q;
   logic matrix_dispatch_valid_q;
   logic vector_dispatch_valid_q;
@@ -821,12 +833,11 @@ module npu_task_scheduler #(
         return !dma_active_q && !dma_dispatch_valid_q;
       NPU_ENGINE_MATRIX:
         /*
-         * The Matrix dispatch register is also a one-entry prefetch buffer.
-         * It may hold the next READY instruction while the current Matrix
-         * task is still running.  The engine-side ready signal keeps that
-         * instruction in the register until the active task has completed.
+         * Continue scanning while either active entry is free.  A valid
+         * completion may release and replace an entry in the same cycle.
          */
-        return !matrix_dispatch_valid_q;
+        return !matrix_dispatch_valid_q &&
+               matrix_active_accept_capacity;
       NPU_ENGINE_VECTOR:
         return !vector_active_q && !vector_dispatch_valid_q;
       NPU_ENGINE_COMPLEX:
@@ -1668,13 +1679,54 @@ module npu_task_scheduler #(
   assign cmd_id_lookup_ready_o = 1'b1;
   assign cmd_id_busy_o          = lookup_busy_q;
 
+  /*
+   * Matrix work may have two accepted instructions in flight.  Completion
+   * routing is therefore based on the command ID returned by the engine,
+   * rather than on dispatch order.  An unknown or duplicated completion ID
+   * is consumed to avoid blocking the engine, but it does not release either
+   * active entry or alter an unrelated task.
+   */
+  always_comb begin
+    for (int unsigned entry = 0;
+         entry < MATRIX_ACTIVE_ENTRIES; entry++) begin
+      matrix_done_match[entry] =
+        matrix_active_valid_q[entry] &&
+        (task_command_id_q[matrix_active_slot_q[entry]] ==
+         matrix_done_command_id_i);
+    end
+
+    matrix_done_unique_match =
+      (matrix_done_match == 2'b01) ||
+      (matrix_done_match == 2'b10);
+    matrix_done_match_index = matrix_done_match[1];
+
+    matrix_active_has_free = !matrix_active_valid_q[0] ||
+                             !matrix_active_valid_q[1];
+    matrix_active_alloc_index = matrix_active_valid_q[0];
+    if (!matrix_active_has_free) begin
+      matrix_active_alloc_index = matrix_done_match_index;
+    end
+  end
+
+  assign matrix_active_q = |matrix_active_valid_q;
+  assign matrix_done_fire = matrix_done_valid_i &&
+                            matrix_done_ready_o;
+  assign matrix_active_accept_capacity =
+    matrix_active_has_free ||
+    (matrix_done_fire && matrix_done_unique_match);
+  assign matrix_task_fire = matrix_task_valid_o &&
+                            matrix_task_ready_i;
+  assign matrix_done_protocol_error_o =
+    matrix_done_fire && !matrix_done_unique_match;
+
   assign dma_task_valid_o       = dma_dispatch_valid_q && !abort_i;
   assign dma_task_opcode_o      = dma_dispatch_opcode_q;
   assign dma_task_command_id_o  = dma_dispatch_command_id_q;
   assign dma_task_desc_flat_o   = dma_dispatch_desc_flat;
   assign dma_done_ready_o       = dma_active_q;
 
-  assign matrix_task_valid_o      = matrix_dispatch_valid_q && !abort_i;
+  assign matrix_task_valid_o      = matrix_dispatch_valid_q && !abort_i
+                                  && matrix_active_accept_capacity;
   assign matrix_task_opcode_o     = matrix_dispatch_opcode_q;
   assign matrix_task_command_id_o = matrix_dispatch_command_id_q;
   assign matrix_task_desc_flat_o  = matrix_dispatch_desc_flat;
@@ -1774,13 +1826,16 @@ module npu_task_scheduler #(
     if (!reset_n) begin
       submit_seq_q               <= 64'd0;
       dma_active_q               <= 1'b0;
-      matrix_active_q            <= 1'b0;
+      matrix_active_valid_q      <= '0;
       vector_active_q            <= 1'b0;
       complex_active_q           <= 1'b0;
       dma_active_slot_q          <= '0;
-      matrix_active_slot_q       <= '0;
       vector_active_slot_q       <= '0;
       complex_active_slot_q      <= '0;
+      for (int unsigned entry = 0;
+           entry < MATRIX_ACTIVE_ENTRIES; entry++) begin
+        matrix_active_slot_q[entry] <= '0;
+      end
       dma_dispatch_valid_q       <= 1'b0;
       matrix_dispatch_valid_q    <= 1'b0;
       vector_dispatch_valid_q    <= 1'b0;
@@ -2346,12 +2401,6 @@ module npu_task_scheduler #(
         dma_active_slot_q         <= dma_dispatch_slot_q;
         task_state_q[dma_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
-      if (matrix_task_valid_o && matrix_task_ready_i) begin
-        matrix_dispatch_valid_q      <= 1'b0;
-        matrix_active_q             <= 1'b1;
-        matrix_active_slot_q        <= matrix_dispatch_slot_q;
-        task_state_q[matrix_dispatch_slot_q] <= NPU_TASK_RUNNING;
-      end
       if (vector_task_valid_o && vector_task_ready_i) begin
         vector_dispatch_valid_q      <= 1'b0;
         vector_active_q             <= 1'b1;
@@ -2395,37 +2444,59 @@ module npu_task_scheduler #(
         task_notify_q[dma_active_slot_q] <= 1'b1;
         end
       end
-      if (matrix_done_valid_i && matrix_done_ready_o) begin
-        matrix_active_q <= 1'b0;
-        if (!terminal_state(task_state_q[matrix_active_slot_q])) begin
-        task_status_q[matrix_active_slot_q] <=
-          ((matrix_done_command_id_i ==
-            task_command_id_q[matrix_active_slot_q])
-           && task_status_valid(matrix_done_status_i))
-          ? matrix_done_status_i : NPU_STATUS_BAD_DESC;
-        task_fault_addr_q[matrix_active_slot_q] <= matrix_done_fault_addr_i;
-        task_progress_q[matrix_active_slot_q] <= matrix_done_progress_i;
-        task_error_info_q[matrix_active_slot_q] <=
-          ((matrix_done_command_id_i ==
-            task_command_id_q[matrix_active_slot_q])
-           && task_status_valid(matrix_done_status_i)
-           && (matrix_done_status_i == NPU_STATUS_SUCCESS))
-          ? 32'd0
-          : make_error_info(
-              4'd4,
-              ((matrix_done_command_id_i ==
-                task_command_id_q[matrix_active_slot_q])
-               && task_status_valid(matrix_done_status_i))
-              ? matrix_done_status_i : NPU_STATUS_BAD_DESC,
-              task_opcode_q[matrix_active_slot_q]);
-        task_done_flags_q[matrix_active_slot_q] <= 16'd0;
-        task_state_q[matrix_active_slot_q] <=
-          ((matrix_done_command_id_i == task_command_id_q[matrix_active_slot_q])
-           && task_status_valid(matrix_done_status_i)
-           && (matrix_done_status_i == NPU_STATUS_SUCCESS))
-          ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
-        task_notify_q[matrix_active_slot_q] <= 1'b1;
+      if (matrix_done_fire && matrix_done_unique_match) begin
+        matrix_active_valid_q[matrix_done_match_index] <= 1'b0;
+        if (!terminal_state(
+              task_state_q[
+                matrix_active_slot_q[matrix_done_match_index]
+              ])) begin
+          task_status_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <= task_status_valid(matrix_done_status_i)
+               ? matrix_done_status_i : NPU_STATUS_BAD_DESC;
+          task_fault_addr_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <= matrix_done_fault_addr_i;
+          task_progress_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <= matrix_done_progress_i;
+          task_error_info_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <=
+            task_status_valid(matrix_done_status_i) &&
+            (matrix_done_status_i == NPU_STATUS_SUCCESS)
+            ? 32'd0
+            : make_error_info(
+                4'd4,
+                task_status_valid(matrix_done_status_i)
+                ? matrix_done_status_i : NPU_STATUS_BAD_DESC,
+                task_opcode_q[
+                  matrix_active_slot_q[matrix_done_match_index]
+                ]);
+          task_done_flags_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <= 16'd0;
+          task_state_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <=
+            task_status_valid(matrix_done_status_i) &&
+            (matrix_done_status_i == NPU_STATUS_SUCCESS)
+            ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
+          task_notify_q[
+            matrix_active_slot_q[matrix_done_match_index]
+          ] <= 1'b1;
         end
+      end
+      /*
+       * Acceptance is applied after completion so a full table may replace
+       * the just-completed entry in the same clock cycle.
+       */
+      if (matrix_task_fire) begin
+        matrix_dispatch_valid_q <= 1'b0;
+        matrix_active_valid_q[matrix_active_alloc_index] <= 1'b1;
+        matrix_active_slot_q[matrix_active_alloc_index] <=
+          matrix_dispatch_slot_q;
+        task_state_q[matrix_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
       if (vector_done_valid_i && vector_done_ready_o) begin
         vector_active_q <= 1'b0;
@@ -2531,6 +2602,7 @@ module npu_task_scheduler #(
         released_slots_q          <= '0;
         wait_scan_slot_q          <= '0;
         wait_eval_valid_q         <= 1'b0;
+        matrix_active_valid_q     <= '0;
         dma_dispatch_valid_q     <= 1'b0;
         matrix_dispatch_valid_q  <= 1'b0;
         vector_dispatch_valid_q  <= 1'b0;
