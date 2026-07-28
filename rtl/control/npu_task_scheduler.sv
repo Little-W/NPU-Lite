@@ -53,12 +53,55 @@ module npu_event_table_sync #(
    * declarations keep inference predictable and give each client a
    * synchronous read port while retaining one common write.
    */
-  (* ram_style = "block" *) logic [18:0] event_mem0_q [EVENT_COUNT];
-  (* ram_style = "block" *) logic [18:0] event_mem1_q [EVENT_COUNT];
-  (* ram_style = "block" *) logic [18:0] event_mem2_q [EVENT_COUNT];
-  (* ram_style = "block" *) logic [18:0] event_mem3_q [EVENT_COUNT];
-  (* ram_style = "block" *) logic [18:0] event_mem4_q [EVENT_COUNT];
+  (* ram_style = "block" *) logic [18:0] event_mem0_q [0:EVENT_COUNT-1];
+  (* ram_style = "block" *) logic [18:0] event_mem1_q [0:EVENT_COUNT-1];
+  (* ram_style = "block" *) logic [18:0] event_mem2_q [0:EVENT_COUNT-1];
+  (* ram_style = "block" *) logic [18:0] event_mem3_q [0:EVENT_COUNT-1];
+  (* ram_style = "block" *) logic [18:0] event_mem4_q [0:EVENT_COUNT-1];
   logic [EVENT_COUNT-1:0] event_row_valid_q;
+  logic [18:0] event_mem0_read_q;
+  logic [18:0] event_mem1_read_q;
+  logic [18:0] event_mem2_read_q;
+  logic [18:0] event_mem3_read_q;
+  logic [18:0] event_mem4_read_q;
+  logic        read0_row_valid_q;
+  logic        read1_row_valid_q;
+  logic        read2_row_valid_q;
+  logic        read3_row_valid_q;
+  logic        read4_row_valid_q;
+  logic        read0_bypass_valid_q;
+  logic        read1_bypass_valid_q;
+  logic        read2_bypass_valid_q;
+  logic        read3_bypass_valid_q;
+  logic        read4_bypass_valid_q;
+  logic [18:0] read0_bypass_data_q;
+  logic [18:0] read1_bypass_data_q;
+  logic [18:0] read2_bypass_data_q;
+  logic [18:0] read3_bypass_data_q;
+  logic [18:0] read4_bypass_data_q;
+
+  always_comb begin
+    read0_data_o = EVENT_RESET_ENTRY;
+    read1_data_o = EVENT_RESET_ENTRY;
+    read2_data_o = EVENT_RESET_ENTRY;
+    read3_data_o = EVENT_RESET_ENTRY;
+    read4_data_o = EVENT_RESET_ENTRY;
+    if (read0_row_valid_q)
+      read0_data_o = read0_bypass_valid_q
+                   ? read0_bypass_data_q : event_mem0_read_q;
+    if (read1_row_valid_q)
+      read1_data_o = read1_bypass_valid_q
+                   ? read1_bypass_data_q : event_mem1_read_q;
+    if (read2_row_valid_q)
+      read2_data_o = read2_bypass_valid_q
+                   ? read2_bypass_data_q : event_mem2_read_q;
+    if (read3_row_valid_q)
+      read3_data_o = read3_bypass_valid_q
+                   ? read3_bypass_data_q : event_mem3_read_q;
+    if (read4_row_valid_q)
+      read4_data_o = read4_bypass_valid_q
+                   ? read4_bypass_data_q : event_mem4_read_q;
+  end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -68,12 +111,67 @@ module npu_event_table_sync #(
       read2_valid_o <= 1'b0;
       read3_valid_o <= 1'b0;
       read4_valid_o <= 1'b0;
+      read0_row_valid_q <= 1'b0;
+      read1_row_valid_q <= 1'b0;
+      read2_row_valid_q <= 1'b0;
+      read3_row_valid_q <= 1'b0;
+      read4_row_valid_q <= 1'b0;
+      read0_bypass_valid_q <= 1'b0;
+      read1_bypass_valid_q <= 1'b0;
+      read2_bypass_valid_q <= 1'b0;
+      read3_bypass_valid_q <= 1'b0;
+      read4_bypass_valid_q <= 1'b0;
+      read0_bypass_data_q <= '0;
+      read1_bypass_data_q <= '0;
+      read2_bypass_data_q <= '0;
+      read3_bypass_data_q <= '0;
+      read4_bypass_data_q <= '0;
     end else begin
       read0_valid_o <= read0_valid_i;
       read1_valid_o <= read1_valid_i;
       read2_valid_o <= read2_valid_i;
       read3_valid_o <= read3_valid_i;
       read4_valid_o <= read4_valid_i;
+      if (read0_valid_i) begin
+        read0_row_valid_q <= event_row_valid_q[read0_addr_i]
+                          || (write_valid_i
+                              && (write_addr_i == read0_addr_i));
+        read0_bypass_valid_q <= write_valid_i
+                              && (write_addr_i == read0_addr_i);
+        read0_bypass_data_q <= write_data_i;
+      end
+      if (read1_valid_i) begin
+        read1_row_valid_q <= event_row_valid_q[read1_addr_i]
+                          || (write_valid_i
+                              && (write_addr_i == read1_addr_i));
+        read1_bypass_valid_q <= write_valid_i
+                              && (write_addr_i == read1_addr_i);
+        read1_bypass_data_q <= write_data_i;
+      end
+      if (read2_valid_i) begin
+        read2_row_valid_q <= event_row_valid_q[read2_addr_i]
+                          || (write_valid_i
+                              && (write_addr_i == read2_addr_i));
+        read2_bypass_valid_q <= write_valid_i
+                              && (write_addr_i == read2_addr_i);
+        read2_bypass_data_q <= write_data_i;
+      end
+      if (read3_valid_i) begin
+        read3_row_valid_q <= event_row_valid_q[read3_addr_i]
+                          || (write_valid_i
+                              && (write_addr_i == read3_addr_i));
+        read3_bypass_valid_q <= write_valid_i
+                              && (write_addr_i == read3_addr_i);
+        read3_bypass_data_q <= write_data_i;
+      end
+      if (read4_valid_i) begin
+        read4_row_valid_q <= event_row_valid_q[read4_addr_i]
+                          || (write_valid_i
+                              && (write_addr_i == read4_addr_i));
+        read4_bypass_valid_q <= write_valid_i
+                              && (write_addr_i == read4_addr_i);
+        read4_bypass_data_q <= write_data_i;
+      end
       if (write_valid_i)
         event_row_valid_q[write_addr_i] <= 1'b1;
     end
@@ -85,36 +183,16 @@ module npu_event_table_sync #(
    * logical reset value after reset_n rises.
    */
   always_ff @(posedge clk_i) begin
-    if (read0_valid_i) begin
-      read0_data_o <= event_row_valid_q[read0_addr_i]
-                   ? event_mem0_q[read0_addr_i] : EVENT_RESET_ENTRY;
-      if (write_valid_i && (write_addr_i == read0_addr_i))
-        read0_data_o <= write_data_i;
-    end
-    if (read1_valid_i) begin
-      read1_data_o <= event_row_valid_q[read1_addr_i]
-                   ? event_mem1_q[read1_addr_i] : EVENT_RESET_ENTRY;
-      if (write_valid_i && (write_addr_i == read1_addr_i))
-        read1_data_o <= write_data_i;
-    end
-    if (read2_valid_i) begin
-      read2_data_o <= event_row_valid_q[read2_addr_i]
-                   ? event_mem2_q[read2_addr_i] : EVENT_RESET_ENTRY;
-      if (write_valid_i && (write_addr_i == read2_addr_i))
-        read2_data_o <= write_data_i;
-    end
-    if (read3_valid_i) begin
-      read3_data_o <= event_row_valid_q[read3_addr_i]
-                   ? event_mem3_q[read3_addr_i] : EVENT_RESET_ENTRY;
-      if (write_valid_i && (write_addr_i == read3_addr_i))
-        read3_data_o <= write_data_i;
-    end
-    if (read4_valid_i) begin
-      read4_data_o <= event_row_valid_q[read4_addr_i]
-                   ? event_mem4_q[read4_addr_i] : EVENT_RESET_ENTRY;
-      if (write_valid_i && (write_addr_i == read4_addr_i))
-        read4_data_o <= write_data_i;
-    end
+    if (read0_valid_i)
+      event_mem0_read_q <= event_mem0_q[read0_addr_i];
+    if (read1_valid_i)
+      event_mem1_read_q <= event_mem1_q[read1_addr_i];
+    if (read2_valid_i)
+      event_mem2_read_q <= event_mem2_q[read2_addr_i];
+    if (read3_valid_i)
+      event_mem3_read_q <= event_mem3_q[read3_addr_i];
+    if (read4_valid_i)
+      event_mem4_read_q <= event_mem4_q[read4_addr_i];
 
     if (write_valid_i) begin
       event_mem0_q[write_addr_i] <= write_data_i;
