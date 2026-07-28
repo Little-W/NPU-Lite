@@ -42,6 +42,7 @@ module tb_inline_scheduler_smoke;
   logic lookup_busy;
   logic dma_done_ready;
   logic matrix_done_ready;
+  logic matrix_done_protocol_error;
   logic vector_done_ready;
   logic complex_done_ready;
   logic ctl_ready;
@@ -336,7 +337,7 @@ module tb_inline_scheduler_smoke;
     .task_ack_valid_i(1'b0),
     .task_ack_command_id_i(12'd0),
     .task_ack_ready_o(task_ack_ready),
-    .matrix_done_protocol_error_o(),
+    .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(scheduler_idle),
     .scheduler_quiescent_o(scheduler_quiescent),
     .task_occupancy_o(task_occupancy)
@@ -790,7 +791,8 @@ module tb_inline_scheduler_smoke;
         task_query_found, task_query_state, task_query_status,
         task_query_fault, task_query_progress, task_query_tag,
         task_query_signal, task_query_error, task_query_flags,
-        task_ack_ready, scheduler_idle, scheduler_quiescent, task_occupancy,
+        task_ack_ready, matrix_done_protocol_error,
+        scheduler_idle, scheduler_quiescent, task_occupancy,
         decode_cmd, decode_valid, decode_engine, decode_opcode, decode_desc
       }
     );

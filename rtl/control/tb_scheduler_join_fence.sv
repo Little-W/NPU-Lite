@@ -24,6 +24,7 @@ module tb_scheduler_join_fence;
   logic        matrix_done_ready;
   logic [11:0] matrix_done_command_id;
   logic [7:0]  matrix_done_status;
+  logic        matrix_done_protocol_error;
 
   logic        task_ack_valid;
   logic [11:0] task_ack_command_id;
@@ -518,7 +519,7 @@ module tb_scheduler_join_fence;
     .task_ack_command_id_i(task_ack_command_id),
     .task_ack_ready_o(task_ack_ready),
 
-    .matrix_done_protocol_error_o(),
+    .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(scheduler_quiescent),
     .task_occupancy_o()
@@ -1144,7 +1145,10 @@ module tb_scheduler_join_fence;
       $fatal(1, "aborted waiter changed to READY");
     $display("PASS: abort overrides a registered dependency result");
 
-    $display("PASS: scheduler EVENT_JOIN and masked GLOBAL_FENCE directed test");
+    $display(
+      "PASS: scheduler EVENT_JOIN and masked GLOBAL_FENCE directed test %0b",
+      matrix_done_protocol_error
+    );
     $finish;
   end
 

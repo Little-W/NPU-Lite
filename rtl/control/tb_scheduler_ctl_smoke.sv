@@ -38,6 +38,7 @@ module tb_scheduler_ctl_smoke;
   logic [7:0] matrix_done_status;
   logic [47:0] matrix_done_fault_addr;
   logic [63:0] matrix_done_progress;
+  logic matrix_done_protocol_error;
   logic matrix_seen_q;
   logic [7:0] matrix_accepted_opcode_q;
   logic [11:0] matrix_accepted_command_id_q;
@@ -235,7 +236,7 @@ module tb_scheduler_ctl_smoke;
     .task_ack_command_id_i(task_ack_command_id),
     .task_ack_ready_o(task_ack_ready),
 
-    .matrix_done_protocol_error_o(),
+    .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(scheduler_idle),
     .scheduler_quiescent_o(scheduler_quiescent),
     .task_occupancy_o(task_occupancy)
@@ -802,6 +803,7 @@ module tb_scheduler_ctl_smoke;
         task_query_fault_addr, task_query_progress, task_query_user_tag,
         task_query_signal_event, task_query_error_info,
         task_query_done_flags, task_ack_ready,
+        matrix_done_protocol_error,
         scheduler_idle, scheduler_quiescent, task_occupancy
       }
     );

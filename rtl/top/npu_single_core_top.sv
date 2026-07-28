@@ -361,6 +361,7 @@ module npu_single_core_top #(
     logic interface_error_valid;
     logic [7:0] interface_error_status;
     logic [47:0] interface_error_addr;
+    logic scheduler_matrix_done_protocol_error;
     logic unused_config;
 
     assign functional_reset_n = crg_core_reset_n &&
@@ -407,6 +408,9 @@ module npu_single_core_top #(
         interface_error_status = NPU_STATUS_SUCCESS;
         interface_error_addr = 48'd0;
         if (protocol_error) begin
+            interface_error_valid = 1'b1;
+            interface_error_status = NPU_STATUS_BAD_DESC;
+        end else if (scheduler_matrix_done_protocol_error) begin
             interface_error_valid = 1'b1;
             interface_error_status = NPU_STATUS_BAD_DESC;
         end else if (mv_protocol_error) begin
@@ -764,7 +768,9 @@ module npu_single_core_top #(
         .task_ack_valid_i(task_ack_valid),
         .task_ack_command_id_i(task_ack_command_id),
         .task_ack_ready_o(task_ack_ready),
-        .matrix_done_protocol_error_o(),
+        .matrix_done_protocol_error_o(
+            scheduler_matrix_done_protocol_error
+        ),
         .scheduler_idle_o(scheduler_idle),
         .scheduler_quiescent_o(scheduler_quiescent),
         .task_occupancy_o(task_occupancy)
