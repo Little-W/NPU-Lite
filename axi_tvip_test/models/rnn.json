@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "model": {"name": "uvm_rnn_cell"},
+  "inputs": [
+    {"name": "x", "shape": [1, 3], "dtype": "int8"},
+    {"name": "h_prev", "shape": [1, 3], "dtype": "int8"}
+  ],
+  "constants": [
+    {
+      "name": "input_kernel",
+      "shape": [3, 3],
+      "dtype": "int8",
+      "data": [2, 0, -1, 1, 2, 0, 0, -1, 2]
+    },
+    {
+      "name": "recurrent_kernel",
+      "shape": [3, 3],
+      "dtype": "int8",
+      "data": [1, 0, 1, 0, 1, 0, -1, 0, 1]
+    }
+  ],
+  "operators": [
+    {
+      "name": "input_projection",
+      "type": "MatMul",
+      "inputs": ["x", "input_kernel"],
+      "outputs": ["x_projected"],
+      "attributes": {"output_shift": 1}
+    },
+    {
+      "name": "recurrent_projection",
+      "type": "MatMul",
+      "inputs": ["h_prev", "recurrent_kernel"],
+      "outputs": ["h_projected"],
+      "attributes": {"output_shift": 1}
+    },
+    {
+      "name": "state_sum",
+      "type": "Add",
+      "inputs": ["x_projected", "h_projected"],
+      "outputs": ["preactivation"],
+      "attributes": {"scale": 0.25}
+    },
+    {
+      "name": "state_tanh",
+      "type": "Tanh",
+      "inputs": ["preactivation"],
+      "outputs": ["h"],
+      "attributes": {"input_scale": 0.25, "output_scale": 0.25}
+    }
+  ],
+  "outputs": ["h"],
+  "fixture_inputs": {
+    "x": [5, -3, 2],
+    "h_prev": [-2, 4, 1]
+  }
+}

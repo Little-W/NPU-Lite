@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "model": {"name": "uvm_gru_accelerator_block"},
+  "inputs": [
+    {"name": "x", "shape": [1, 3], "dtype": "int8"},
+    {"name": "h_prev", "shape": [1, 3], "dtype": "int8"}
+  ],
+  "constants": [
+    {"name": "wz", "shape": [3, 3], "dtype": "int8", "data": [2, 0, 1, -1, 2, 0, 0, 1, 2]},
+    {"name": "uz", "shape": [3, 3], "dtype": "int8", "data": [1, 0, -1, 0, 1, 1, 1, 0, 1]},
+    {"name": "wr", "shape": [3, 3], "dtype": "int8", "data": [1, 1, 0, 0, 2, -1, 1, 0, 1]},
+    {"name": "ur", "shape": [3, 3], "dtype": "int8", "data": [1, -1, 0, 1, 1, 0, 0, 1, 1]},
+    {"name": "wh", "shape": [3, 3], "dtype": "int8", "data": [2, 0, 0, 0, 2, 1, -1, 0, 2]},
+    {"name": "uh", "shape": [3, 3], "dtype": "int8", "data": [1, 0, 1, 0, 1, -1, 1, 1, 0]}
+  ],
+  "operators": [
+    {"name": "z_input", "type": "MatMul", "inputs": ["x", "wz"], "outputs": ["z_x"], "attributes": {"output_shift": 1}},
+    {"name": "z_recurrent", "type": "MatMul", "inputs": ["h_prev", "uz"], "outputs": ["z_h"], "attributes": {"output_shift": 1}},
+    {"name": "z_sum", "type": "Add", "inputs": ["z_x", "z_h"], "outputs": ["z_pre"], "attributes": {"scale": 0.25}},
+    {"name": "update_gate", "type": "Sigmoid", "inputs": ["z_pre"], "outputs": ["z"], "attributes": {"input_scale": 0.25, "output_scale": 0.0078125}},
+    {"name": "r_input", "type": "MatMul", "inputs": ["x", "wr"], "outputs": ["r_x"], "attributes": {"output_shift": 1}},
+    {"name": "r_recurrent", "type": "MatMul", "inputs": ["h_prev", "ur"], "outputs": ["r_h"], "attributes": {"output_shift": 1}},
+    {"name": "r_sum", "type": "Add", "inputs": ["r_x", "r_h"], "outputs": ["r_pre"], "attributes": {"scale": 0.25}},
+    {"name": "reset_gate", "type": "Sigmoid", "inputs": ["r_pre"], "outputs": ["r"], "attributes": {"input_scale": 0.25, "output_scale": 0.0078125}},
+    {"name": "candidate_input", "type": "MatMul", "inputs": ["x", "wh"], "outputs": ["candidate_x"], "attributes": {"output_shift": 1}},
+    {"name": "candidate_recurrent", "type": "MatMul", "inputs": ["h_prev", "uh"], "outputs": ["candidate_h"], "attributes": {"output_shift": 1}}
+  ],
+  "outputs": ["z", "r", "candidate_x", "candidate_h"],
+  "software_assist": {
+    "operation": "reset-gate product and final hidden-state update",
+    "state_dtype": "int8"
+  },
+  "fixture_inputs": {
+    "x": [4, -2, 3],
+    "h_prev": [-1, 5, -3]
+  }
+}

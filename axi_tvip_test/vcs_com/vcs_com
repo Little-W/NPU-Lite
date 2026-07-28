@@ -36,5 +36,6 @@
 -debug_access+all
 -top axi_tvip_tb
 /home/yusen/synopsys_2024/vcs/W-2024.09-SP1/etc/uvm-1.2/dpi/uvm_dpi.cc
+/home/yusen/opt/axi_tvip_test/dpi/npu_recurrent_assist.c
 -l vcs_test_elb.log
--CFLAGS -DVCS +plusarg_save
+-CFLAGS "-DVCS -ffp-contract=off -fno-fast-math" +plusarg_save

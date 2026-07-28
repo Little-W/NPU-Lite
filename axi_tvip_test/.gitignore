@@ -1,0 +1,39 @@
+# Generated model deployment artifacts
+/build/
+/generated_models/
+/models/__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Runtime RTL mirror copied from NPU/rtl for the shared simulation tree
+/npu_rtl/
+
+# BMS and simulator work directories
+/test_lib/debug/
+/**/simv
+/**/simv.*
+/**/simv.daidir/
+/**/csrc/
+/**/.bms/
+/**/work/
+/**/INCA_libs/
+/**/DVEfiles/
+/**/verdiLog/
+
+# Compile, simulation, coverage, waveform, and temporary output
+*.log
+*.key
+*.vpd
+*.vcd
+*.fsdb
+*.fst
+*.wlf
+*.shm
+*.ucdb
+*.vdb
+*.cov
+*.jou
+*.str
+*.tmp
+*.swp
+*~

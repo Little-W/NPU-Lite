@@ -31,6 +31,8 @@ module axi_tvip_tb;
   `include "axi_tvip_npu_cmd_fifo_test.sv"
   `include "axi_tvip_npu_single_core_sequence.sv"
   `include "axi_tvip_npu_single_core_test.sv"
+  `include "axi_tvip_npu_model_e2e_sequence.sv"
+  `include "axi_tvip_npu_model_e2e_test.sv"
 
   initial begin
     clk = 1'b0;

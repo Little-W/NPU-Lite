@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "model": {"name": "uvm_transformer_encoder"},
+  "inputs": [
+    {"name": "x", "shape": [2, 4], "dtype": "int8"}
+  ],
+  "constants": [
+    {
+      "name": "wq",
+      "shape": [4, 4],
+      "dtype": "int8",
+      "data": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    },
+    {
+      "name": "wk",
+      "shape": [4, 4],
+      "dtype": "int8",
+      "data": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    },
+    {
+      "name": "wv",
+      "shape": [4, 4],
+      "dtype": "int8",
+      "data": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    },
+    {
+      "name": "wo",
+      "shape": [4, 4],
+      "dtype": "int8",
+      "data": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    },
+    {"name": "gamma1", "shape": [4], "dtype": "int8", "data": [1, 1, 1, 1]},
+    {"name": "beta1", "shape": [4], "dtype": "int8", "data": [0, 0, 0, 0]},
+    {
+      "name": "w1",
+      "shape": [4, 8],
+      "dtype": "int8",
+      "data": [
+        1, 0, 0, 0, 1, 0, 0, 0,
+        0, 1, 0, 0, 0, 1, 0, 0,
+        0, 0, 1, 0, 0, 0, 1, 0,
+        0, 0, 0, 1, 0, 0, 0, 1
+      ]
+    },
+    {
+      "name": "w2",
+      "shape": [8, 4],
+      "dtype": "int8",
+      "data": [
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
+      ]
+    },
+    {"name": "gamma2", "shape": [4], "dtype": "int8", "data": [4, 6, 8, 10]},
+    {"name": "beta2", "shape": [4], "dtype": "int8", "data": [3, -2, 5, -4]}
+  ],
+  "operators": [
+    {
+      "name": "attention",
+      "type": "MultiHeadAttention",
+      "inputs": ["x", "wq", "wk", "wv", "wo"],
+      "outputs": ["attention_output"],
+      "attributes": {
+        "num_heads": 1,
+        "projection_shift": 0,
+        "score_shift": 0,
+        "value_shift": 2,
+        "output_shift": 0
+      }
+    },
+    {
+      "name": "attention_residual",
+      "type": "Add",
+      "inputs": ["x", "attention_output"],
+      "outputs": ["residual1"]
+    },
+    {
+      "name": "attention_norm",
+      "type": "LayerNorm",
+      "inputs": ["residual1", "gamma1", "beta1"],
+      "outputs": ["normalized1"],
+      "attributes": {"epsilon": 0.001}
+    },
+    {
+      "name": "feed_forward_expand",
+      "type": "MatMul",
+      "inputs": ["normalized1", "w1"],
+      "outputs": ["expanded"],
+      "attributes": {"output_shift": 0}
+    },
+    {
+      "name": "feed_forward_gelu",
+      "type": "GELU",
+      "inputs": ["expanded"],
+      "outputs": ["activated"]
+    },
+    {
+      "name": "feed_forward_project",
+      "type": "MatMul",
+      "inputs": ["activated", "w2"],
+      "outputs": ["projected"],
+      "attributes": {"output_shift": 0}
+    },
+    {
+      "name": "feed_forward_residual",
+      "type": "Add",
+      "inputs": ["normalized1", "projected"],
+      "outputs": ["residual2"]
+    },
+    {
+      "name": "output_norm",
+      "type": "LayerNorm",
+      "inputs": ["residual2", "gamma2", "beta2"],
+      "outputs": ["y"],
+      "attributes": {"epsilon": 0.001}
+    }
+  ],
+  "outputs": ["y"],
+  "fixture_inputs": {
+    "x": [2, -1, 3, 0, -2, 4, 1, 3]
+  }
+}
