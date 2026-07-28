@@ -13,8 +13,11 @@ set groups {
   axi_slave u_axi_slave_frontend/*
   command_frontend u_cmd_frontend/*
   dma u_dma_engine/*
-  matrix u_matrix_engine/*
-  vector u_vector_engine/*
+  matrix_vector u_matrix_vector_engine/*
+  matrix_contexts u_matrix_vector_engine/u_matrix_dual_context/*
+  shared_mac u_matrix_vector_engine/u_shared_mac/*
+  vector_controller u_matrix_vector_engine/u_vector_controller/*
+  matrix_vector_memory u_matrix_vector_engine/u_memory_path/*
   complex u_complex_engine/*
   l1 u_l1buf/*
 }
