@@ -163,10 +163,46 @@ def _allocate_task_segments(
     *,
     l1_base: int,
     l1_limit: int,
+    stable_matrix_accumulator: bool = True,
 ) -> tuple[int, dict[LogicalSegment, SegmentUse]]:
     cursor = _align_up(l1_base, 256)
     by_segment: dict[LogicalSegment, SegmentUse] = {}
-    pending = list(uses.values())
+    pending = [
+        SegmentUse(
+            segment=use.segment,
+            read=use.read,
+            write=use.write,
+        )
+        for use in uses.values()
+    ]
+    if (
+        stable_matrix_accumulator
+        and task.engine == "matrix"
+        and task.opcode
+        in ("GEMM_ZERO_LOCAL", "GEMM_ACCUM_HOLD", "GEMM_ACCUM")
+        and "dst" in key_segments
+    ):
+        accumulator = key_segments["dst"]
+        accumulator_use = next(
+            use for use in pending if use.segment == accumulator
+        )
+        alignment = (
+            256 if accumulator.layout == "matrix_b" else 64
+        )
+        accumulator_use.l1_addr = _align_up(cursor, alignment)
+        cursor = (
+            accumulator_use.l1_addr + accumulator.byte_count
+        )
+        if cursor > l1_limit:
+            required = cursor - _align_up(l1_base, 256)
+            available = l1_limit - _align_up(l1_base, 256)
+            raise L1MemoryScheduleError(
+                f"L1 task allocation for {task.name!r} needs at least "
+                f"0x{required:x} bytes; 0x{max(0, available):x} bytes "
+                "are available"
+            )
+        by_segment[accumulator] = accumulator_use
+        pending.remove(accumulator_use)
     if (
         task.engine == "complex"
         and task.opcode == "NORM"
@@ -350,6 +386,96 @@ def _rewrite_task(
     )
 
 
+def _matrix_destination_name(task: Any) -> str | None:
+    if task.engine != "matrix" or not task.writes:
+        return None
+    return str(task.writes[0])
+
+
+def _matrix_accumulator_signature(task: Any) -> tuple[Any, ...] | None:
+    common = task.descriptor.get("common", {})
+    matrix = task.descriptor.get("matrix", {})
+    destination = common.get("dst") if isinstance(common, Mapping) else None
+    if not isinstance(destination, Mapping) or not isinstance(matrix, Mapping):
+        return None
+    return (
+        str(destination.get("space", "l1")).lower(),
+        int(destination.get("addr", -1)),
+        str(destination.get("dtype", "")),
+        int(destination.get("region_bytes", 0)),
+        int(matrix.get("m", 0)),
+        int(matrix.get("n", 0)),
+    )
+
+
+def _ordinary_accumulator_task(task: Any) -> Any:
+    if task.opcode == "GEMM_ZERO_LOCAL":
+        return replace(task, opcode="GEMM_ZERO")
+    if task.opcode == "GEMM_ACCUM_HOLD":
+        return replace(task, opcode="GEMM_ACCUM")
+    return task
+
+
+def _validate_local_psum_sequences(
+    tasks: Sequence[Any],
+) -> tuple[list[Any], int, int]:
+    """Keep local partial sums only when every C reference stays identical."""
+
+    result = list(tasks)
+    active: dict[str, list[int]] = {}
+    stable_count = 0
+    fallback_count = 0
+
+    def finish(indices: Sequence[int], complete: bool) -> None:
+        nonlocal stable_count, fallback_count
+
+        sequence_signatures = [
+            _matrix_accumulator_signature(result[index])
+            for index in indices
+        ]
+        signatures = set(sequence_signatures)
+        has_hold = any(
+            result[index].opcode == "GEMM_ACCUM_HOLD"
+            for index in indices
+        )
+        if (
+            complete
+            and has_hold
+            and None not in signatures
+            and len(signatures) == 1
+        ):
+            stable_count += 1
+            return
+        for index in indices:
+            result[index] = _ordinary_accumulator_task(result[index])
+        fallback_count += 1
+
+    for index, task in enumerate(result):
+        destination_name = _matrix_destination_name(task)
+        if destination_name is None:
+            continue
+        if task.opcode == "GEMM_ZERO_LOCAL":
+            previous = active.pop(destination_name, None)
+            if previous is not None:
+                finish(previous, False)
+            active[destination_name] = [index]
+        elif task.opcode == "GEMM_ACCUM_HOLD":
+            sequence = active.get(destination_name)
+            if sequence is None:
+                finish([index], False)
+            else:
+                sequence.append(index)
+        elif task.opcode == "GEMM_ACCUM":
+            sequence = active.pop(destination_name, None)
+            if sequence is not None:
+                sequence.append(index)
+                finish(sequence, True)
+
+    for sequence in active.values():
+        finish(sequence, False)
+    return result, stable_count, fallback_count
+
+
 def _rewrite_dma_to_system(
     task: Any,
     tensors: Mapping[str, Any],
@@ -426,13 +552,33 @@ def schedule_finite_l1(
                 last_output_store = len(scheduled) - 1
             continue
         raw_uses, key_segments = _task_segment_uses(task, tensors)
-        task_end, uses = _allocate_task_segments(
-            task,
-            raw_uses,
-            key_segments,
-            l1_base=int(target.l1_base),
-            l1_limit=int(target.l1_bytes),
-        )
+        try:
+            task_end, uses = _allocate_task_segments(
+                task,
+                raw_uses,
+                key_segments,
+                l1_base=int(target.l1_base),
+                l1_limit=int(target.l1_bytes),
+            )
+        except L1MemoryScheduleError:
+            if (
+                task.engine != "matrix"
+                or task.opcode
+                not in (
+                    "GEMM_ZERO_LOCAL",
+                    "GEMM_ACCUM_HOLD",
+                    "GEMM_ACCUM",
+                )
+            ):
+                raise
+            task_end, uses = _allocate_task_segments(
+                task,
+                raw_uses,
+                key_segments,
+                l1_base=int(target.l1_base),
+                l1_limit=int(target.l1_bytes),
+                stable_matrix_accumulator=False,
+            )
         peak_end = max(peak_end, task_end)
         for segment, use in uses.items():
             owner = (
@@ -513,6 +659,10 @@ def schedule_finite_l1(
             if segment.tensor_name in output_names:
                 last_output_store = len(scheduled) - 1
 
+    scheduled, stable_psum_count, fallback_psum_count = (
+        _validate_local_psum_sequences(scheduled)
+    )
+
     if last_output_store is not None:
         scheduled[last_output_store] = replace(
             scheduled[last_output_store],
@@ -538,6 +688,8 @@ def schedule_finite_l1(
         "spill_task_count": spill_count,
         "direct_system_dma_task_count": direct_dma_count,
         "reused_l1_address_count": reused_addresses,
+        "local_psum_stable_sequence_count": stable_psum_count,
+        "local_psum_fallback_sequence_count": fallback_psum_count,
         "source_task_count": len(tasks),
         "scheduled_task_count": len(scheduled),
         "system_backed_tensor_count": sum(

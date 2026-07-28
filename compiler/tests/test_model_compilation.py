@@ -2072,6 +2072,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertGreater(schedule["spill_task_count"], 0)
         self.assertGreater(schedule["direct_system_dma_task_count"], 0)
         self.assertGreater(schedule["reused_l1_address_count"], 0)
+        self.assertEqual(
+            schedule["local_psum_stable_sequence_count"], 1
+        )
+        self.assertEqual(
+            schedule["local_psum_fallback_sequence_count"], 0
+        )
         self.assertGreater(len(result.constant_image), target.l1_bytes)
         self.assertGreater(
             result.runtime["ddr_regions"]["work"]["bytes"], 0
@@ -2096,6 +2102,26 @@ class EndToEndCompilerTests(unittest.TestCase):
             any(name.startswith("__event_rearm_") for name in names)
         )
         self.assertEqual(result.low_ir["tensors"], {})
+
+        local_psum_operations = [
+            operation
+            for operation in result.low_ir["operations"]
+            if operation["name"].startswith("ffn_down_")
+            and operation["opcode"]
+            in (
+                "GEMM_ZERO_LOCAL",
+                "GEMM_ACCUM_HOLD",
+                "GEMM_ACCUM",
+            )
+        ]
+        self.assertGreater(len(local_psum_operations), 2)
+        self.assertEqual(
+            {
+                operation["fields"]["common"]["dst"]["addr"]
+                for operation in local_psum_operations
+            },
+            {target.l1_base},
+        )
 
         for operation in result.low_ir["operations"]:
             self.assertTrue(operation["flags"]["ordered"])
@@ -2131,6 +2157,51 @@ class EndToEndCompilerTests(unittest.TestCase):
         ).decode("ascii")
         self.assertIn(
             "FINITE_L1_TRANSFORMER_MODEL_WORK_BASE", model_source
+        )
+
+    def test_finite_l1_falls_back_when_local_psum_c_moves(self) -> None:
+        def matrix_task(
+            name: str, opcode: str, destination: int
+        ) -> compiler.VirtualTask:
+            return compiler.VirtualTask(
+                name=name,
+                engine="matrix",
+                opcode=opcode,
+                reads=("acc",) if opcode != "GEMM_ZERO_LOCAL" else (),
+                writes=("acc",),
+                descriptor={
+                    "common": {
+                        "dst": {
+                            "addr": destination,
+                            "space": "l1",
+                            "dtype": "int32",
+                            "region_bytes": 128,
+                        }
+                    },
+                    "matrix": {"m": 2, "n": 16, "k": 64},
+                },
+            )
+
+        scheduled, stable_count, fallback_count = (
+            compiler.l1_memory_scheduler._validate_local_psum_sequences(
+                [
+                    matrix_task(
+                        "zero", "GEMM_ZERO_LOCAL", 0x1000
+                    ),
+                    matrix_task(
+                        "hold", "GEMM_ACCUM_HOLD", 0x1200
+                    ),
+                    matrix_task(
+                        "commit", "GEMM_ACCUM", 0x1200
+                    ),
+                ]
+            )
+        )
+        self.assertEqual(stable_count, 0)
+        self.assertEqual(fallback_count, 1)
+        self.assertEqual(
+            [task.opcode for task in scheduled],
+            ["GEMM_ZERO", "GEMM_ACCUM", "GEMM_ACCUM"],
         )
 
     def test_relocatable_regions_and_aref_selectors_are_exported(
