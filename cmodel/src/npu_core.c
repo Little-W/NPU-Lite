@@ -1,5 +1,6 @@
 #include "npu_internal.h"
 #include "npu_inline.h"
+#include "npu_matrix_dispatch.h"
 
 #include <limits.h>
 #include <string.h>
@@ -2003,16 +2004,14 @@ static void npu_matrix_begin_oldest_ready_accum(
         }
         slot = &model->tasks[(uint32_t)slot_index];
         if (slot->matrix_in_accum == 0u &&
+            slot->remaining_cycles == 0u &&
             slot->result.start_cycle != model->cycle &&
             slot->submit_seq < sequence) {
             selected = context;
             sequence = slot->submit_seq;
         }
     }
-    if (selected < NPU_MATRIX_CONTEXT_COUNT &&
-        model->tasks[
-            (uint32_t)model->matrix_active_slot[selected]]
-                .remaining_cycles == 0u) {
+    if (selected < NPU_MATRIX_CONTEXT_COUNT) {
         npu_matrix_begin_accum(model, selected);
     }
 }
@@ -2159,9 +2158,20 @@ static int npu_matrix_dispatch_context(
         context =
             (model->matrix_next_context + offset) %
             NPU_MATRIX_CONTEXT_COUNT;
-        if (model->matrix_active_slot[context] < 0) {
-            return (int)context;
+        if (model->matrix_active_slot[context] >= 0) {
+            continue;
         }
+        if (context == 0u &&
+            model->matrix_psum_valid != 0u) {
+            continue;
+        }
+        if (context == 1u &&
+            !npu_matrix_context1_supported(
+                slot->request.cmd.opcode,
+                &slot->request.desc.matrix)) {
+            continue;
+        }
+        return (int)context;
     }
     return -1;
 }

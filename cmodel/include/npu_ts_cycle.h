@@ -306,6 +306,7 @@ typedef struct {
 typedef struct {
     uint8_t valid;
     uint8_t task_slot;
+    uint8_t matrix_context;
     uint64_t data;
 } npu_ts_engine_req_hold_t;
 
@@ -396,6 +397,8 @@ typedef struct {
     uint8_t engine_active_task[NPU_TS_ENGINE_COUNT];
     uint8_t
         matrix_active_task[NPU_TS_MATRIX_ACTIVE_COUNT];
+    uint8_t matrix_next_context;
+    uint8_t matrix_psum_valid;
     npu_ts_desc_port_state_t desc_port[NPU_TS_ENGINE_COUNT];
     npu_ts_ctl_state_t ctl;
 

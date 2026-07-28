@@ -114,6 +114,60 @@ static npu_task_request_t pipeline_matrix_request(
     return request;
 }
 
+static npu_task_request_t pipeline_sized_matrix_request(
+    uint16_t command_id,
+    uint64_t a_address,
+    uint64_t b_address,
+    uint64_t c_address,
+    uint32_t m,
+    uint32_t n,
+    uint32_t k)
+{
+    npu_task_request_t request =
+        pipeline_matrix_request(
+            command_id, a_address, b_address, c_address);
+    uint64_t b_bytes =
+        (uint64_t)((k + NPU_REF_KT - 1u) /
+                   NPU_REF_KT) *
+        (uint64_t)((n + NPU_REF_NT - 1u) /
+                   NPU_REF_NT) *
+        NPU_REF_KT * NPU_REF_NT;
+
+    request.desc.matrix.m = m;
+    request.desc.matrix.n = n;
+    request.desc.matrix.k = k;
+    request.desc.matrix.a = test_tensor(
+        NPU_DTYPE_INT8, a_address,
+        (uint64_t)m * k, k);
+    request.desc.matrix.b = test_tensor(
+        NPU_DTYPE_INT8, b_address, b_bytes, 0u);
+    request.desc.matrix.b.batch_stride_bytes =
+        (uint32_t)b_bytes;
+    request.desc.matrix.c = test_tensor(
+        NPU_DTYPE_INT32, c_address,
+        (uint64_t)m * n * 4u, n * 4u);
+    return request;
+}
+
+static npu_task_slot_t *pipeline_find_task(
+    uint16_t command_id)
+{
+    uint32_t index;
+
+    for (index = 0u;
+         index < pipeline_model.config.task_entries;
+         index++) {
+        if (pipeline_model.tasks[index].state !=
+                NPU_TASK_FREE &&
+            pipeline_model.tasks[index]
+                    .request.cmd.command_id ==
+                command_id) {
+            return &pipeline_model.tasks[index];
+        }
+    }
+    return (npu_task_slot_t *)0;
+}
+
 static int pipeline_check_i32_matrix(
     uint64_t address,
     const int32_t expected[4])
@@ -620,6 +674,189 @@ static int pipeline_test_local_psum_with_gemm(void)
     return 0;
 }
 
+static int pipeline_ineligible_context1_case(
+    npu_task_request_t blocked)
+{
+    npu_task_request_t active =
+        pipeline_matrix_request(
+            0x281u, 0x000u, 0x100u, 0x300u);
+    npu_task_slot_t *blocked_slot;
+
+    TEST_CHECK(pipeline_init());
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &active),
+        NPU_STATUS_SUCCESS);
+    npu_model_step(&pipeline_model, 1u);
+    TEST_CHECK(
+        pipeline_model.matrix_active_slot[0] >= 0);
+    TEST_CHECK(
+        pipeline_model.matrix_active_slot[1] < 0);
+
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &blocked),
+        NPU_STATUS_SUCCESS);
+    npu_model_step(&pipeline_model, 1u);
+    blocked_slot =
+        pipeline_find_task(blocked.cmd.command_id);
+    TEST_CHECK(blocked_slot != (npu_task_slot_t *)0);
+    TEST_CHECK(blocked_slot->state == NPU_TASK_WAITING);
+    TEST_CHECK(
+        pipeline_model.matrix_active_slot[1] < 0);
+    return 0;
+}
+
+static int pipeline_test_context1_eligibility(void)
+{
+    npu_task_request_t blocked;
+
+    blocked = pipeline_matrix_request(
+        0x282u, 0x400u, 0x500u, 0x700u);
+    blocked.cmd.opcode = NPU_MATRIX_BMM;
+    TEST_CHECK(
+        pipeline_ineligible_context1_case(blocked) == 0);
+
+    blocked = pipeline_matrix_request(
+        0x283u, 0x400u, 0x500u, 0x700u);
+    blocked.cmd.opcode = NPU_MATRIX_GEMM_ZERO;
+    blocked.desc.matrix.k = 0u;
+    blocked.desc.matrix.final_output = 0u;
+    TEST_CHECK(
+        pipeline_ineligible_context1_case(blocked) == 0);
+
+    blocked = pipeline_matrix_request(
+        0x284u, 0x400u, 0x500u, 0x700u);
+    blocked.desc.matrix.b.dtype = NPU_DTYPE_INT4;
+    TEST_CHECK(
+        pipeline_ineligible_context1_case(blocked) == 0);
+    return 0;
+}
+
+static int pipeline_test_psum_reserves_context0(void)
+{
+    npu_task_request_t zero;
+    npu_task_request_t first;
+    npu_task_request_t second;
+    npu_task_slot_t *slot;
+    uint32_t step;
+
+    TEST_CHECK(pipeline_init());
+    zero = pipeline_matrix_request(
+        0x291u, 0x000u, 0x100u, 0x1000u);
+    zero.cmd.opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+    zero.desc.matrix.k = 0u;
+    zero.desc.matrix.final_output = 0u;
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &zero),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 1000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(pipeline_model.matrix_psum_valid != 0u);
+
+    first = pipeline_matrix_request(
+        0x292u, 0x2000u, 0x2100u, 0x2200u);
+    second = pipeline_matrix_request(
+        0x293u, 0x2400u, 0x2500u, 0x2600u);
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &first),
+        NPU_STATUS_SUCCESS);
+    for (step = 0u; step < 20u; step++) {
+        npu_model_step(&pipeline_model, 1u);
+        slot = pipeline_find_task(0x292u);
+        if (slot != (npu_task_slot_t *)0 &&
+            slot->state == NPU_TASK_RUNNING) {
+            TEST_CHECK(slot->matrix_context == 1u);
+            break;
+        }
+    }
+    TEST_CHECK(step < 20u);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 1000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(pipeline_model.matrix_psum_valid != 0u);
+
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &second),
+        NPU_STATUS_SUCCESS);
+    for (step = 0u; step < 20u; step++) {
+        npu_model_step(&pipeline_model, 1u);
+        slot = pipeline_find_task(0x293u);
+        if (slot != (npu_task_slot_t *)0 &&
+            slot->state == NPU_TASK_RUNNING) {
+            TEST_CHECK(slot->matrix_context == 1u);
+            break;
+        }
+    }
+    TEST_CHECK(step < 20u);
+    TEST_CHECK(pipeline_model.matrix_psum_valid != 0u);
+    return 0;
+}
+
+static int pipeline_test_short_mac_accumulates_first(void)
+{
+    npu_task_request_t long_task;
+    npu_task_request_t short_task;
+    npu_task_result_t long_result;
+    npu_task_result_t short_result;
+    npu_task_slot_t *long_slot;
+    npu_task_slot_t *accum_slot;
+    uint32_t step;
+    int saw_short_accum = 0;
+    int saw_short_finish_first = 0;
+
+    TEST_CHECK(pipeline_init());
+    long_task = pipeline_sized_matrix_request(
+        0x2a1u, 0x0000u, 0x2000u, 0x4000u,
+        16u, 16u, 16u);
+    short_task = pipeline_matrix_request(
+        0x2a2u, 0x1000u, 0x3000u, 0x5000u);
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &long_task),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_submit(&pipeline_model, &short_task),
+        NPU_STATUS_SUCCESS);
+
+    for (step = 0u; step < 1000u; step++) {
+        npu_model_step(&pipeline_model, 1u);
+        long_slot = pipeline_find_task(0x2a1u);
+        if (pipeline_model.matrix_accum_slot >= 0) {
+            accum_slot = &pipeline_model.tasks[
+                (uint32_t)pipeline_model.matrix_accum_slot];
+            if (accum_slot->request.cmd.command_id ==
+                    0x2a2u &&
+                long_slot != (npu_task_slot_t *)0 &&
+                long_slot->state == NPU_TASK_RUNNING &&
+                long_slot->matrix_in_accum == 0u &&
+                long_slot->remaining_cycles != 0u) {
+                saw_short_accum = 1;
+            }
+        }
+        if (npu_model_query(
+                &pipeline_model, 0x2a2u, 0,
+                &short_result) == NPU_STATUS_SUCCESS) {
+            TEST_CHECK(
+                npu_model_query(
+                    &pipeline_model, 0x2a1u, 0,
+                    &long_result) == NPU_STATUS_BUSY);
+            saw_short_finish_first = 1;
+            break;
+        }
+    }
+    TEST_CHECK(saw_short_accum != 0);
+    TEST_CHECK(saw_short_finish_first != 0);
+    TEST_CHECK_STATUS(
+        npu_model_run(&pipeline_model, 2000u),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK_STATUS(
+        npu_model_query(
+            &pipeline_model, 0x2a1u, 0, &long_result),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(short_result.end_cycle <
+               long_result.end_cycle);
+    return 0;
+}
+
 static int pipeline_test_accum_timeout(void)
 {
     static const int8_t a[4] = {1, 2, 3, 4};
@@ -700,6 +937,18 @@ int test_matrix_pipeline(void)
         return line;
     }
     line = pipeline_test_local_psum_with_gemm();
+    if (line != 0) {
+        return line;
+    }
+    line = pipeline_test_context1_eligibility();
+    if (line != 0) {
+        return line;
+    }
+    line = pipeline_test_psum_reserves_context0();
+    if (line != 0) {
+        return line;
+    }
+    line = pipeline_test_short_mac_accumulates_first();
     if (line != 0) {
         return line;
     }

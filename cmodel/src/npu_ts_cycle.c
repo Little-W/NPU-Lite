@@ -1,5 +1,6 @@
 #include "npu_ts_cycle.h"
 #include "npu_inline.h"
+#include "npu_matrix_dispatch.h"
 
 #include <limits.h>
 #include <string.h>
@@ -121,8 +122,54 @@ static void ts_matrix_refresh_active_alias(
     }
 }
 
-static uint8_t ts_matrix_find_free_active_entry(
-    const npu_ts_cycle_t *model)
+static int ts_matrix_local_psum_task(uint8_t opcode)
+{
+    return opcode == NPU_MATRIX_GEMM_ACCUM ||
+           opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
+}
+
+static uint8_t ts_matrix_dispatch_context(
+    const npu_ts_cycle_t *model,
+    const npu_ts_task_entry_t *task)
+{
+    uint32_t offset;
+    uint32_t context;
+
+    if (ts_matrix_local_psum_task(task->cmd.opcode)) {
+        return model->matrix_active_task[0] ==
+                       NPU_TS_INVALID_INDEX
+                   ? 0u
+                   : NPU_TS_INVALID_INDEX;
+    }
+    for (offset = 0u;
+         offset < NPU_TS_MATRIX_ACTIVE_COUNT;
+         offset++) {
+        context =
+            (model->matrix_next_context + offset) %
+            NPU_TS_MATRIX_ACTIVE_COUNT;
+        if (model->matrix_active_task[context] !=
+            NPU_TS_INVALID_INDEX) {
+            continue;
+        }
+        if (context == 0u &&
+            model->matrix_psum_valid != 0u) {
+            continue;
+        }
+        if (context == 1u &&
+            !npu_matrix_context1_supported(
+                task->cmd.opcode,
+                &task->request.desc.matrix)) {
+            continue;
+        }
+        return (uint8_t)context;
+    }
+    return NPU_TS_INVALID_INDEX;
+}
+
+static uint8_t ts_matrix_find_active_entry(
+    const npu_ts_cycle_t *model,
+    uint8_t task_slot)
 {
     uint32_t entry;
 
@@ -130,7 +177,7 @@ static uint8_t ts_matrix_find_free_active_entry(
          entry < NPU_TS_MATRIX_ACTIVE_COUNT;
          entry++) {
         if (model->matrix_active_task[entry] ==
-            NPU_TS_INVALID_INDEX) {
+            task_slot) {
             return (uint8_t)entry;
         }
     }
@@ -179,6 +226,37 @@ static void ts_matrix_release_active_task(
         }
     }
     ts_matrix_refresh_active_alias(model);
+}
+
+static void ts_matrix_update_psum_state(
+    npu_ts_cycle_t *model,
+    uint8_t task_slot,
+    uint8_t status)
+{
+    const npu_ts_task_entry_t *task;
+    uint8_t context;
+
+    if (task_slot >= NPU_TS_TASK_COUNT) {
+        return;
+    }
+    context =
+        ts_matrix_find_active_entry(model, task_slot);
+    if (context != 0u) {
+        return;
+    }
+    task = &model->task[task_slot];
+    if (task->cmd.opcode ==
+            NPU_MATRIX_GEMM_ZERO_LOCAL &&
+        status == NPU_STATUS_SUCCESS) {
+        model->matrix_psum_valid = 1u;
+    } else if (task->cmd.opcode ==
+               NPU_MATRIX_GEMM_ACCUM_HOLD) {
+        model->matrix_psum_valid =
+            (uint8_t)(status == NPU_STATUS_SUCCESS);
+    } else if (task->cmd.opcode ==
+               NPU_MATRIX_GEMM_ACCUM) {
+        model->matrix_psum_valid = 0u;
+    }
 }
 
 static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
@@ -629,6 +707,8 @@ void npu_ts_cycle_reset(npu_ts_cycle_t *model)
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         model->engine_active_task[index] = NPU_TS_INVALID_INDEX;
         model->req_hold[index].task_slot = NPU_TS_INVALID_INDEX;
+        model->req_hold[index].matrix_context =
+            NPU_TS_INVALID_INDEX;
         model->done_rx[index].task_slot = NPU_TS_INVALID_INDEX;
     }
     for (index = 0u;
@@ -1481,6 +1561,8 @@ static void ts_select_engine_requests(npu_ts_cycle_t *model)
     for (port = 0u; port < NPU_TS_ENGINE_COUNT; port++) {
         uint32_t index;
         uint8_t selected = NPU_TS_INVALID_INDEX;
+        uint8_t selected_matrix_context =
+            NPU_TS_INVALID_INDEX;
         uint64_t best_seq = UINT64_MAX;
 
         if (model->req_hold[port].valid != 0u) {
@@ -1496,6 +1578,8 @@ static void ts_select_engine_requests(npu_ts_cycle_t *model)
         }
         for (index = 0u; index < NPU_TS_TASK_COUNT; index++) {
             npu_ts_task_entry_t *task = &model->task[index];
+            uint8_t matrix_context =
+                NPU_TS_INVALID_INDEX;
 
             if (task->valid != 0u &&
                 task->state == NPU_TS_TASK_READY &&
@@ -1503,13 +1587,26 @@ static void ts_select_engine_requests(npu_ts_cycle_t *model)
                     ts_engine_code((uint8_t)port) &&
                 task->submit_seq < best_seq &&
                 ts_order_allows(model, task)) {
+                if (port == NPU_TS_PORT_MATRIX) {
+                    matrix_context =
+                        ts_matrix_dispatch_context(
+                            model, task);
+                    if (matrix_context ==
+                        NPU_TS_INVALID_INDEX) {
+                        continue;
+                    }
+                }
                 selected = (uint8_t)index;
+                selected_matrix_context =
+                    matrix_context;
                 best_seq = task->submit_seq;
             }
         }
         if (selected != NPU_TS_INVALID_INDEX) {
             model->req_hold[port].valid = 1u;
             model->req_hold[port].task_slot = selected;
+            model->req_hold[port].matrix_context =
+                selected_matrix_context;
             model->req_hold[port].data =
                 ts_task_metadata(&model->task[selected]);
         }
@@ -1527,12 +1624,20 @@ static void ts_accept_engine_request(npu_ts_cycle_t *model,
         model->task[task_slot].state != NPU_TS_TASK_READY) {
         hold->valid = 0u;
         hold->task_slot = NPU_TS_INVALID_INDEX;
+        hold->matrix_context = NPU_TS_INVALID_INDEX;
         return;
     }
     if (port == NPU_TS_PORT_MATRIX) {
-        matrix_entry =
-            ts_matrix_find_free_active_entry(model);
-        if (matrix_entry >= NPU_TS_MATRIX_ACTIVE_COUNT) {
+        matrix_entry = hold->matrix_context;
+        if (matrix_entry >= NPU_TS_MATRIX_ACTIVE_COUNT ||
+            model->matrix_active_task[matrix_entry] !=
+                NPU_TS_INVALID_INDEX ||
+            ts_matrix_dispatch_context(
+                model, &model->task[task_slot]) !=
+                matrix_entry) {
+            hold->valid = 0u;
+            hold->task_slot = NPU_TS_INVALID_INDEX;
+            hold->matrix_context = NPU_TS_INVALID_INDEX;
             return;
         }
     }
@@ -1541,6 +1646,9 @@ static void ts_accept_engine_request(npu_ts_cycle_t *model,
     if (port == NPU_TS_PORT_MATRIX) {
         model->matrix_active_task[matrix_entry] =
             task_slot;
+        model->matrix_next_context =
+            (uint8_t)((matrix_entry + 1u) %
+                      NPU_TS_MATRIX_ACTIVE_COUNT);
         ts_matrix_refresh_active_alias(model);
     } else {
         model->engine_active_task[port] = task_slot;
@@ -1556,6 +1664,7 @@ static void ts_accept_engine_request(npu_ts_cycle_t *model,
     }
     hold->valid = 0u;
     hold->task_slot = NPU_TS_INVALID_INDEX;
+    hold->matrix_context = NPU_TS_INVALID_INDEX;
 }
 
 static int ts_done_status_valid(uint8_t status)
@@ -1726,6 +1835,8 @@ static void ts_accept_done_beat(npu_ts_cycle_t *model,
                        receiver->fault_addr,
                        input->done_data);
         if (port == NPU_TS_PORT_MATRIX) {
+            ts_matrix_update_psum_state(
+                model, task_slot, receiver->status);
             ts_matrix_release_active_task(
                 model, task_slot);
         } else {
@@ -2175,6 +2286,7 @@ static void ts_apply_abort(npu_ts_cycle_t *model,
                            0u, 0u);
             hold->valid = 0u;
             hold->task_slot = NPU_TS_INVALID_INDEX;
+            hold->matrix_context = NPU_TS_INVALID_INDEX;
         }
         if (index == NPU_TS_PORT_MATRIX &&
             inputs->engine[index].quiescent != 0u) {
