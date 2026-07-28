@@ -12,8 +12,8 @@ module npu_matrix_context_dispatch (
   input  logic          context0_task_ready_i,
   output logic          context1_task_valid_o,
   input  logic          context1_task_ready_i,
-  input  logic          context1_eligible_i,
-  input  logic          context0_local_psum_valid_i,
+  input  logic          outer_task_supported_i,
+  input  logic          outer_local_psum_valid_i,
 
   input  logic          context0_done_valid_i,
   output logic          context0_done_ready_o,
@@ -63,45 +63,50 @@ module npu_matrix_context_dispatch (
   logic context0_done_accept;
   logic context1_done_accept;
 
-  function automatic logic local_psum_task(
-    input logic [7:0] opcode
-  );
-    return
-      opcode == NPU_MATRIX_GEMM_ACCUM ||
-      opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
-      opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
-  endfunction
+  wire outer_required =
+    task_opcode_i == NPU_MATRIX_GEMM_ZERO_LOCAL ||
+    task_opcode_i == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+    (
+      task_opcode_i == NPU_MATRIX_GEMM_ACCUM &&
+      (
+        outer_task_supported_i ||
+        outer_local_psum_valid_i
+      )
+    );
+  wire outer_eligible =
+    outer_required ||
+    (
+      task_opcode_i == NPU_MATRIX_GEMM &&
+      outer_task_supported_i &&
+      !outer_local_psum_valid_i
+    );
+  wire scalar_eligible = !outer_required;
 
   always_comb begin
     task_grant_valid = 1'b0;
     task_grant_context = next_task_context_q;
 
-    if (local_psum_task(task_opcode_i)) begin
+    if (outer_required) begin
       if (!context0_active_q && context0_task_ready_i) begin
         task_grant_valid = 1'b1;
         task_grant_context = CONTEXT0;
       end
-    end else if (context0_local_psum_valid_i) begin
-      if (
-        !context1_active_q && context1_task_ready_i &&
-        context1_eligible_i
-      ) begin
-        task_grant_valid = 1'b1;
-        task_grant_context = CONTEXT1;
-      end
     end else if (
+      outer_eligible && scalar_eligible &&
       !context0_active_q && context0_task_ready_i &&
-      !context1_active_q && context1_task_ready_i &&
-      context1_eligible_i
+      !context1_active_q && context1_task_ready_i
     ) begin
       task_grant_valid = 1'b1;
       task_grant_context = next_task_context_q;
-    end else if (!context0_active_q && context0_task_ready_i) begin
+    end else if (
+      outer_eligible &&
+      !context0_active_q && context0_task_ready_i
+    ) begin
       task_grant_valid = 1'b1;
       task_grant_context = CONTEXT0;
     end else if (
-      !context1_active_q && context1_task_ready_i &&
-      context1_eligible_i
+      scalar_eligible &&
+      !context1_active_q && context1_task_ready_i
     ) begin
       task_grant_valid = 1'b1;
       task_grant_context = CONTEXT1;

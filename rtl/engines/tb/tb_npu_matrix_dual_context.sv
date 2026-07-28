@@ -11,6 +11,9 @@ module tb_npu_matrix_dual_context;
   localparam integer LOCAL_A = 'h19000;
   localparam integer LOCAL_B = 'h1a000;
   localparam integer LOCAL_C = 'h1b000;
+  localparam integer DTYPE_A = 'h1c000;
+  localparam integer DTYPE_B = 'h1c100;
+  localparam integer DTYPE_C = 'h1c200;
 
   logic clk;
   logic reset_n;
@@ -80,11 +83,11 @@ module tb_npu_matrix_dual_context;
 
   integer accept_count;
   integer done_count;
-  logic accepted_context [0:7];
-  logic [11:0] accepted_id [0:7];
-  logic [11:0] completed_id [0:7];
-  logic [7:0] completed_status [0:7];
-  logic [63:0] completed_progress [0:7];
+  logic accepted_context [0:15];
+  logic [11:0] accepted_id [0:15];
+  logic [11:0] completed_id [0:15];
+  logic [7:0] completed_status [0:15];
+  logic [63:0] completed_progress [0:15];
   integer context_pe_accept_count [0:1];
   integer context_l1_accept_count [0:1];
   integer local_overlap_progress_count;
@@ -96,6 +99,9 @@ module tb_npu_matrix_dual_context;
   logic saw_gemm_progress_during_overlap;
   logic saw_l1_conflict;
   logic saw_pe_conflict;
+  logic saw_scalar_int4;
+  logic saw_scalar_int8;
+  logic saw_scalar_int16;
 
   always #5 clk = ~clk;
 
@@ -261,6 +267,47 @@ module tb_npu_matrix_dual_context;
     end
   endfunction
 
+  function automatic logic [2047:0] build_scalar_gemm_desc(
+    input logic [1:0] operand_dtype,
+    input logic [7:0] a_pack,
+    input logic [7:0] b_pack,
+    input integer operand_bytes
+  );
+    logic [2047:0] value;
+    begin
+      value = '0;
+      value['h00 * 8 +: 8] = 8'h01;
+      value['h01 * 8 +: 8] = 8'h02;
+      value['h02 * 8 +: 16] = 16'd256;
+      value['h08 * 8 +: 64] = 64'(DTYPE_A);
+      value['h10 * 8 +: 64] = 64'(DTYPE_B);
+      value['h20 * 8 +: 64] = 64'(DTYPE_C);
+      value['h38 * 8 +: 32] = {
+        24'd0,
+        NPU_DTYPE_INT32,
+        NPU_DTYPE_INT32,
+        operand_dtype,
+        operand_dtype
+      };
+      value['h40 * 8 +: 32] = 32'd1;
+      value['h44 * 8 +: 32] = 32'd1;
+      value['h48 * 8 +: 32] = 32'd1;
+      value['h4c * 8 +: 32] = 32'd1;
+      value['h50 * 8 +: 32] = 32'd1;
+      value['h54 * 8 +: 32] = 32'd1;
+      value['h58 * 8 +: 32] = 32'd1;
+      value['h5c * 8 +: 32] = 32'h0000_0080;
+      value['h60 * 8 +: 32] = 32'(operand_bytes);
+      value['h64 * 8 +: 32] = 32'(operand_bytes);
+      value['h68 * 8 +: 32] = 32'd4;
+      value['h80 * 8 +: 64] = 64'd4;
+      value['h90 * 8 +: 8] = a_pack;
+      value['h91 * 8 +: 8] = b_pack;
+      value['h92 * 8 +: 8] = 8'd4;
+      build_scalar_gemm_desc = value;
+    end
+  endfunction
+
   function automatic logic [2047:0] build_zero_local_desc(
     input integer c_base
   );
@@ -409,13 +456,28 @@ module tb_npu_matrix_dual_context;
         timeout++;
       end
       @(negedge clk);
-      if (done_count != expected_count)
+      if (done_count != expected_count) begin
+        $display(
+          "dual timeout active=%b ids=%h/%h outer_state=%0d scalar_state=%0d PE=%b/%b L1=%b/%b outstanding=%0d/%0d",
+          context_active,
+          context0_command_id,
+          context1_command_id,
+          dut.u_outer_context.state_q,
+          dut.u_scalar_context.state_q,
+          context_pe_req_valid,
+          context_pe_accept,
+          {context_l1_write_valid[0], context_l1_read_valid[0]},
+          {context_l1_write_valid[1], context_l1_read_valid[1]},
+          pe_outstanding,
+          l1_outstanding
+        );
         $fatal(
           1,
           "completion timeout got=%0d expected=%0d",
           done_count,
           expected_count
         );
+      end
     end
   endtask
 
@@ -437,12 +499,15 @@ module tb_npu_matrix_dual_context;
       saw_gemm_progress_during_overlap <= 1'b0;
       saw_l1_conflict <= 1'b0;
       saw_pe_conflict <= 1'b0;
+      saw_scalar_int4 <= 1'b0;
+      saw_scalar_int8 <= 1'b0;
+      saw_scalar_int16 <= 1'b0;
     end else begin
       if (&context_pe_req_valid)
         pe_gate_open <= 1'b1;
 
       if (task_accept_valid) begin
-        if (accept_count >= 8)
+        if (accept_count >= 16)
           $fatal(1, "too many accepted tasks");
         accepted_context[accept_count] <= task_accept_context;
         accepted_id[accept_count] <= command_id;
@@ -450,7 +515,7 @@ module tb_npu_matrix_dual_context;
       end
 
       if (done_valid && done_ready) begin
-        if (done_count >= 8)
+        if (done_count >= 16)
           $fatal(1, "too many task completions");
         completed_id[done_count] <= done_command_id;
         completed_status[done_count] <= done_status;
@@ -490,6 +555,36 @@ module tb_npu_matrix_dual_context;
       if (&context_pe_req_valid)
         saw_pe_conflict <= 1'b1;
 
+      if (context_pe_accept[1]) begin
+        case (context1_command_id)
+          12'h210:
+            if (
+              dut.context_pe_req_dtype_a[1] ==
+                NPU_DTYPE_INT4 &&
+              dut.context_pe_req_dtype_b[1] ==
+                NPU_DTYPE_INT4
+            )
+              saw_scalar_int4 <= 1'b1;
+          12'h211:
+            if (
+              dut.context_pe_req_dtype_a[1] ==
+                NPU_DTYPE_INT8 &&
+              dut.context_pe_req_dtype_b[1] ==
+                NPU_DTYPE_INT8
+            )
+              saw_scalar_int8 <= 1'b1;
+          12'h212:
+            if (
+              dut.context_pe_req_dtype_a[1] ==
+                NPU_DTYPE_INT16 &&
+              dut.context_pe_req_dtype_b[1] ==
+                NPU_DTYPE_INT16
+            )
+              saw_scalar_int16 <= 1'b1;
+          default: begin end
+        endcase
+      end
+
       for (integer ctx = 0; ctx < 2; ctx++) begin
         if (context_pe_accept[ctx])
           context_pe_accept_count[ctx] <=
@@ -509,8 +604,11 @@ module tb_npu_matrix_dual_context;
     logic completed_204;
     logic completed_205;
     logic second_handshake_seen;
+    logic [2047:0] invalid_zero_desc;
     integer accepts_before_second;
+    integer accepts_before_accum_block;
     integer second_accept_timeout;
+    integer invalid_zero_timeout;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -660,6 +758,75 @@ module tb_npu_matrix_dual_context;
       build_zero_local_desc(LOCAL_C)
     );
     wait_for_done_count(3);
+
+    u_l1.mem[DTYPE_A] = 8'h02;
+    u_l1.mem[DTYPE_B] = 8'h03;
+    write_i32(DTYPE_C, 32'sd0);
+    submit_task(
+      NPU_MATRIX_GEMM,
+      12'h210,
+      build_scalar_gemm_desc(
+        NPU_DTYPE_INT4, 8'd1, 8'd3, 1
+      )
+    );
+    wait_for_done_count(4);
+    if (read_i32(DTYPE_C) != 6)
+      $fatal(
+        1,
+        "scalar INT4 GEMM result mismatch got=%0d expected=6",
+        read_i32(DTYPE_C)
+      );
+
+    u_l1.mem[DTYPE_A] = 8'h04;
+    u_l1.mem[DTYPE_B] = 8'h05;
+    write_i32(DTYPE_C, 32'sd0);
+    submit_task(
+      NPU_MATRIX_GEMM,
+      12'h211,
+      build_scalar_gemm_desc(
+        NPU_DTYPE_INT8, 8'd0, 8'd2, 1
+      )
+    );
+    wait_for_done_count(5);
+    if (read_i32(DTYPE_C) != 20)
+      $fatal(
+        1,
+        "scalar INT8 GEMM result mismatch got=%0d expected=20",
+        read_i32(DTYPE_C)
+      );
+
+    u_l1.mem[DTYPE_A] = 8'h06;
+    u_l1.mem[DTYPE_A + 1] = 8'h00;
+    u_l1.mem[DTYPE_B] = 8'h07;
+    u_l1.mem[DTYPE_B + 1] = 8'h00;
+    write_i32(DTYPE_C, 32'sd0);
+    submit_task(
+      NPU_MATRIX_GEMM,
+      12'h212,
+      build_scalar_gemm_desc(
+        NPU_DTYPE_INT16, 8'd5, 8'd6, 2
+      )
+    );
+    wait_for_done_count(6);
+    if (read_i32(DTYPE_C) != 42)
+      $fatal(
+        1,
+        "scalar INT16 GEMM result mismatch got=%0d expected=42",
+        read_i32(DTYPE_C)
+      );
+    if (
+      !saw_scalar_int4 ||
+      !saw_scalar_int8 ||
+      !saw_scalar_int16
+    )
+      $fatal(
+        1,
+        "scalar dtype coverage missing INT4/INT8/INT16=%0b/%0b/%0b",
+        saw_scalar_int4,
+        saw_scalar_int8,
+        saw_scalar_int16
+      );
+
     local_overlap_pe_hold = 1'b1;
     submit_task(
       NPU_MATRIX_GEMM_ACCUM_HOLD,
@@ -729,7 +896,7 @@ module tb_npu_matrix_dual_context;
     )
       $fatal(1, "second GEMM did not enter context1");
 
-    wait_for_done_count(6);
+    wait_for_done_count(9);
     if (!saw_local_psum_matrix_overlap)
       $fatal(
         1,
@@ -754,31 +921,39 @@ module tb_npu_matrix_dual_context;
       12'h203,
       build_accum_desc(LOCAL_A, LOCAL_B, LOCAL_C)
     );
-    wait_for_done_count(7);
+    wait_for_done_count(10);
 
     if (
       accepted_context[2] != 1'b0 ||
-      accepted_context[3] != 1'b0 ||
+      accepted_context[3] != 1'b1 ||
       accepted_context[4] != 1'b1 ||
       accepted_context[5] != 1'b1 ||
-      accepted_context[6] != 1'b0
+      accepted_context[6] != 1'b0 ||
+      accepted_context[7] != 1'b1 ||
+      accepted_context[8] != 1'b1 ||
+      accepted_context[9] != 1'b0
     )
       $fatal(
         1,
-        "local/GEMM routing mismatch contexts=%0d/%0d/%0d/%0d/%0d",
+        "local/GEMM routing mismatch contexts=%0d/%0d/%0d/%0d/%0d/%0d/%0d/%0d",
         accepted_context[2],
         accepted_context[3],
         accepted_context[4],
         accepted_context[5],
-        accepted_context[6]
+        accepted_context[6],
+        accepted_context[7],
+        accepted_context[8],
+        accepted_context[9]
       );
 
-    completed_201 = 1'b0;
+    completed_201 =
+      completed_id[2] == 12'h201 &&
+      completed_status[2] == NPU_STATUS_SUCCESS;
     completed_202 = 1'b0;
     completed_203 = 1'b0;
     completed_204 = 1'b0;
     completed_205 = 1'b0;
-    for (integer index = 2; index < 7; index++) begin
+    for (integer index = 6; index < 10; index++) begin
       if (
         completed_status[index] != NPU_STATUS_SUCCESS
       )
@@ -823,6 +998,75 @@ module tb_npu_matrix_dual_context;
         1,
         "local psum final result mismatch got=%0d expected=12",
         read_i32(LOCAL_C)
+      );
+
+    /*
+     * Keep an invalid ZERO_LOCAL resident at its completion interface.  Its
+     * local storage flag remains clear.  An outer-format ACCUM must still
+     * wait for the Outer context instead of entering the Scalar context.
+     */
+    done_ready = 1'b0;
+    invalid_zero_desc = build_zero_local_desc(LOCAL_C);
+    invalid_zero_desc[7:0] = 8'h00;
+    submit_task(
+      NPU_MATRIX_GEMM_ZERO_LOCAL,
+      12'h220,
+      invalid_zero_desc
+    );
+    invalid_zero_timeout = 0;
+    while (
+      !done_valid &&
+      invalid_zero_timeout < 2000
+    ) begin
+      @(posedge clk);
+      invalid_zero_timeout++;
+    end
+    @(negedge clk);
+    if (
+      !done_valid ||
+      done_command_id != 12'h220 ||
+      done_status != NPU_STATUS_BAD_DESC ||
+      dut.context_local_psum_valid[0]
+    )
+      $fatal(
+        1,
+        "invalid ZERO_LOCAL did not remain without local psum"
+      );
+
+    opcode = NPU_MATRIX_GEMM_ACCUM;
+    command_id = 12'h221;
+    desc = build_accum_desc(LOCAL_A, LOCAL_B, LOCAL_C);
+    task_valid = 1'b1;
+    accepts_before_accum_block = accept_count;
+    repeat (4) begin
+      @(posedge clk);
+      if (task_ready)
+        $fatal(
+          1,
+          "outer-format ACCUM entered Scalar while Outer was active"
+        );
+      @(negedge clk);
+      if (
+        accept_count != accepts_before_accum_block ||
+        context_active != 2'b01
+      )
+        $fatal(
+          1,
+          "blocked ACCUM changed the active contexts"
+        );
+    end
+    task_valid = 1'b0;
+    done_ready = 1'b1;
+    wait_for_done_count(11);
+    if (
+      completed_id[10] != 12'h220 ||
+      completed_status[10] != NPU_STATUS_BAD_DESC
+    )
+      $fatal(
+        1,
+        "invalid ZERO_LOCAL completion mismatch id=%h status=%h",
+        completed_id[10],
+        completed_status[10]
       );
 
     repeat (10) @(posedge clk);

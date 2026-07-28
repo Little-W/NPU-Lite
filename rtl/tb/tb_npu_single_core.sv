@@ -478,11 +478,7 @@ module tb_npu_single_core;
 
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[0]
-                        .u_controller.active_path_q == 2 ||
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[1]
-                        .u_controller.active_path_q == 2
+                        .u_matrix_dual_context.context_active_o[1]
                 )
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
@@ -499,57 +495,42 @@ module tb_npu_single_core;
                     ] + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[0]
-                        .u_controller.active_path_q == 3 ||
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[1]
-                        .u_controller.active_path_q == 3
+                        .u_matrix_dual_context.context_active_o[0]
                 )
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[0]
-                        .u_controller.active_path_q == 3 &&
-                    dut.u_matrix_vector_engine.matrix_pe_req_valid ||
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[1]
-                        .u_controller.active_path_q == 3 &&
-                    dut.u_matrix_vector_engine.matrix_pe_req_valid
+                        .u_matrix_dual_context
+                        .context_pe_req_valid_o[0]
                 )
                     perf_outer_mac_cycles_q <=
                         perf_outer_mac_cycles_q + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[0]
-                        .u_controller.active_path_q == 3
+                        .u_matrix_dual_context.context_active_o[0]
                 )
                     perf_outer_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_dual_context.g_context[0]
-                            .u_controller
-                            .u_multi_dtype_outer_engine.state_q
+                            .u_matrix_dual_context
+                            .u_outer_context.state_q
                     ] <= perf_outer_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_dual_context.g_context[0]
-                            .u_controller
-                            .u_multi_dtype_outer_engine.state_q
+                            .u_matrix_dual_context
+                            .u_outer_context.state_q
                     ] + 1'b1;
                 if (
                     dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.g_context[0]
-                        .u_controller.active_path_q == 2
+                        .u_matrix_dual_context.context_active_o[1]
                 )
                     perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_dual_context.g_context[0]
-                            .u_controller.g_scalar_engine
-                            .u_scalar_engine.state_q
+                            .u_matrix_dual_context
+                            .u_scalar_context.state_q
                     ] <= perf_scalar_state_cycles_q[
                         dut.u_matrix_vector_engine
-                            .u_matrix_dual_context.g_context[0]
-                            .u_controller.g_scalar_engine
-                            .u_scalar_engine.state_q
+                            .u_matrix_dual_context
+                            .u_scalar_context.state_q
                     ] + 1'b1;
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
@@ -2332,7 +2313,13 @@ module tb_npu_single_core;
         l1_read_word(20'h00c40, read_data);
         check(read_data == 64'h0006_0003_0006_0001,
               "INT16 Matrix output scaling result is incorrect");
-        check(matrix_int16_valid_l1_handshakes_q == 32'd20,
+        $display(
+            "TB_INT16_MATRIX_L1 valid=%0d invalid=%0d",
+            matrix_int16_valid_l1_handshakes_q,
+            matrix_int16_invalid_l1_handshakes_q
+        );
+        // Scalar context adds one read and one write for each packed output.
+        check(matrix_int16_valid_l1_handshakes_q == 32'd28,
               "INT16 Matrix issued an unexpected L1 request count");
         check(matrix_int16_invalid_l1_handshakes_q == 32'd0,
               "invalid Matrix payload issued an L1 request");
