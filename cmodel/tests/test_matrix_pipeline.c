@@ -102,7 +102,7 @@ static npu_task_request_t pipeline_matrix_request(
         NPU_DTYPE_INT8, a_address, 4u, 2u);
     desc->b = test_tensor(
         NPU_DTYPE_INT8, b_address,
-        PIPELINE_B_TILE_BYTES, 0u);
+        PIPELINE_B_TILE_BYTES, 2u);
     desc->b.batch_stride_bytes =
         PIPELINE_B_TILE_BYTES;
     desc->c = test_tensor(
@@ -140,7 +140,7 @@ static npu_task_request_t pipeline_sized_matrix_request(
         NPU_DTYPE_INT8, a_address,
         (uint64_t)m * k, k);
     request.desc.matrix.b = test_tensor(
-        NPU_DTYPE_INT8, b_address, b_bytes, 0u);
+        NPU_DTYPE_INT8, b_address, b_bytes, n);
     request.desc.matrix.b.batch_stride_bytes =
         (uint32_t)b_bytes;
     request.desc.matrix.c = test_tensor(
@@ -726,6 +726,12 @@ static int pipeline_test_context1_eligibility(void)
     blocked = pipeline_matrix_request(
         0x284u, 0x400u, 0x500u, 0x700u);
     blocked.desc.matrix.b.dtype = NPU_DTYPE_INT4;
+    TEST_CHECK(
+        pipeline_ineligible_context1_case(blocked) == 0);
+
+    blocked = pipeline_matrix_request(
+        0x285u, 0x400u, 0x500u, 0x700u);
+    blocked.desc.matrix.b.row_stride_bytes = 1u;
     TEST_CHECK(
         pipeline_ineligible_context1_case(blocked) == 0);
     return 0;

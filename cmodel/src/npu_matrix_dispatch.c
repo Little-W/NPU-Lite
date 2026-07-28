@@ -30,18 +30,32 @@ static int npu_matrix_tensor_base_supported(
            tensor->addr < NPU_MATRIX_LOCAL_ADDR_LIMIT;
 }
 
-static int npu_matrix_tensor_alignment_supported(
+static int npu_matrix_a_alignment_supported(
     const npu_tensor_t *tensor)
 {
-    if (tensor->dtype == NPU_DTYPE_INT16) {
-        return (tensor->addr & 1u) == 0u &&
-               (tensor->row_stride_bytes & 1u) == 0u;
-    }
-    if (tensor->dtype == NPU_DTYPE_INT32) {
-        return (tensor->addr & 3u) == 0u &&
-               (tensor->row_stride_bytes & 3u) == 0u;
-    }
-    return 1;
+    return tensor->dtype != NPU_DTYPE_INT16 ||
+           ((tensor->addr & 1u) == 0u &&
+            (tensor->row_stride_bytes & 1u) == 0u);
+}
+
+static int npu_matrix_b_alignment_supported(
+    const npu_tensor_t *tensor)
+{
+    return tensor->dtype != NPU_DTYPE_INT16 ||
+           (tensor->addr & 1u) == 0u;
+}
+
+static int npu_matrix_c_alignment_supported(
+    const npu_tensor_t *tensor)
+{
+    return tensor->dtype == NPU_DTYPE_INT4 ||
+           tensor->dtype == NPU_DTYPE_INT8 ||
+           (tensor->dtype == NPU_DTYPE_INT16 &&
+            (tensor->addr & 1u) == 0u &&
+            (tensor->row_stride_bytes & 1u) == 0u) ||
+           (tensor->dtype == NPU_DTYPE_INT32 &&
+            (tensor->addr & 3u) == 0u &&
+            (tensor->row_stride_bytes & 3u) == 0u);
 }
 
 int npu_matrix_context1_supported(
@@ -49,9 +63,17 @@ int npu_matrix_context1_supported(
     const npu_matrix_desc_t *desc)
 {
     uint64_t a_row_bytes;
+    uint64_t b_row_bytes;
     uint64_t c_row_bytes;
     int int32_output;
 
+    /*
+     * Header fields, exact pack codes, pack version, mode bytes, and
+     * reserved bytes are not retained in npu_matrix_desc_t. Wire decode
+     * validates them before a TS task becomes READY; inline decode builds
+     * their canonical equivalents. The checks below cover every retained
+     * field used by multi_dtype_outer_task_supported.
+     */
     if (desc == (const npu_matrix_desc_t *)0 ||
         opcode != NPU_MATRIX_GEMM ||
         desc->m == 0u || desc->m > 64u ||
@@ -78,17 +100,21 @@ int npu_matrix_context1_supported(
         !npu_matrix_tensor_base_supported(&desc->a) ||
         !npu_matrix_tensor_base_supported(&desc->b) ||
         !npu_matrix_tensor_base_supported(&desc->c) ||
-        !npu_matrix_tensor_alignment_supported(&desc->a) ||
-        !npu_matrix_tensor_alignment_supported(&desc->b) ||
-        !npu_matrix_tensor_alignment_supported(&desc->c)) {
+        !npu_matrix_tensor_base_supported(&desc->src2) ||
+        !npu_matrix_a_alignment_supported(&desc->a) ||
+        !npu_matrix_b_alignment_supported(&desc->b) ||
+        !npu_matrix_c_alignment_supported(&desc->c)) {
         return 0;
     }
 
     a_row_bytes =
         npu_matrix_row_bytes(desc->k, desc->a.dtype);
+    b_row_bytes =
+        npu_matrix_row_bytes(desc->n, desc->b.dtype);
     c_row_bytes =
         npu_matrix_row_bytes(desc->n, desc->c.dtype);
     if ((uint64_t)desc->a.row_stride_bytes < a_row_bytes ||
+        (uint64_t)desc->b.row_stride_bytes < b_row_bytes ||
         (uint64_t)desc->c.row_stride_bytes < c_row_bytes) {
         return 0;
     }
@@ -112,9 +138,10 @@ int npu_matrix_context1_supported(
            desc->requant_region_bytes >= 8u &&
            (desc->requant_addr & 7u) == 0u &&
            desc->requant_addr < NPU_MATRIX_LOCAL_ADDR_LIMIT &&
-           desc->inline_requant_enable == 0u &&
-           desc->inline_requant_multiplier == 0u &&
-           desc->inline_requant_shift == 0 &&
+           desc->inline_requant_enable != 0u &&
+           desc->inline_requant_multiplier == 1u &&
+           desc->inline_requant_shift >= 0 &&
+           desc->inline_requant_shift <= 31 &&
            desc->bias_addr == 0u &&
            desc->bias_count == 0u &&
            desc->bias_stride_bytes == 0u;

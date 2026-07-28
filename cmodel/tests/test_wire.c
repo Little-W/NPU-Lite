@@ -555,7 +555,7 @@ static int wire_test_matrix(const npu_wire_limits_t *limits)
     wire_put_u32(desc_wire, 0x58u, 4u);
     wire_put_u32(desc_wire, 0x5cu, flags);
     wire_put_u32(desc_wire, 0x60u, 4u);
-    wire_put_u32(desc_wire, 0x64u, 0u);
+    wire_put_u32(desc_wire, 0x64u, 3u);
     wire_put_u32(desc_wire, 0x68u, 12u);
     wire_put_u32(desc_wire, 0x6cu, 4u);
     desc_wire[0x90u] = 0u;
@@ -582,6 +582,7 @@ static int wire_test_matrix(const npu_wire_limits_t *limits)
     TEST_CHECK(request.desc.matrix.bias_enable == 1u);
     TEST_CHECK(request.desc.matrix.bias_count == 3u);
     TEST_CHECK(request.desc.matrix.a.row_stride_bytes == 4u);
+    TEST_CHECK(request.desc.matrix.b.row_stride_bytes == 3u);
     TEST_CHECK(meta.matrix_last_tile_valid_n == 3u);
     TEST_CHECK(meta.matrix_b_pack_format == 2u);
 

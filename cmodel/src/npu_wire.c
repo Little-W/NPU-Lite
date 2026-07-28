@@ -1572,7 +1572,7 @@ static npu_status_t npu_wire_decode_matrix(
         (a_batch == 0u || b_batch == 0u || c_batch == 0u)) {
         return NPU_STATUS_BAD_SHAPE;
     }
-    if (ldb != 0u || requant_entry_bytes != 8u) {
+    if (requant_entry_bytes != 8u) {
         return NPU_STATUS_BAD_DESC;
     }
 

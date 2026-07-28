@@ -269,6 +269,7 @@ static void tc_make_matrix_desc(
     tc_put_u32(desc, 0x58u, 2u);
     tc_put_u32(desc, 0x5cu, 1u << 7);
     tc_put_u32(desc, 0x60u, 2u);
+    tc_put_u32(desc, 0x64u, 1u);
     tc_put_u32(desc, 0x68u, 4u);
     desc[0x90u] = 0u;
     desc[0x91u] = 2u;
@@ -2796,6 +2797,11 @@ static int tc_test_matrix_context1_eligibility(void)
         desc, NPU_MATRIX_GEMM_ZERO));
 
     tc_make_mixed_matrix_desc(desc);
+    TC_CALL(tc_matrix_context1_blocked_case(
+        desc, NPU_MATRIX_GEMM));
+
+    tc_make_matrix_desc(desc);
+    tc_put_u32(desc, 0x64u, 0u);
     TC_CALL(tc_matrix_context1_blocked_case(
         desc, NPU_MATRIX_GEMM));
     return 0;
