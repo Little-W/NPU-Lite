@@ -1,6 +1,6 @@
 # Transformer NPU
 
-本仓库保存 Transformer NPU 的可执行设计代码、验证代码与构建脚本。体系结构说明和教程文档保存在 `/home/etc/FPGA/Transformer_NPU`。
+本仓库保存 Transformer NPU 的可执行设计代码、验证代码与构建脚本。体系结构说明和教程文档保存在 `/home/yusen/Obsidian Vault/NPU`。
 
 ## 目录
 
