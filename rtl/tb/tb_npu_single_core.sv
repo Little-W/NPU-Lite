@@ -13,6 +13,11 @@ module tb_npu_single_core;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
     localparam int unsigned TB_CTL_POLL_LIMIT = 20000000;
     localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 500000000;
+`elsif NPU_FINITE_L1_TRANSFORMER_E2E
+    localparam int unsigned TB_L1_BYTES = 1 << 15;
+    localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 20;
+    localparam int unsigned TB_CTL_POLL_LIMIT = 2000000;
+    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 30000000;
 `elsif NPU_MILLION_TRANSFORMER_E2E
     localparam int unsigned TB_L1_BYTES = 1 << 20;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
@@ -254,6 +259,14 @@ module tb_npu_single_core;
     logic [63:0] perf_outer_mac_cycles_q;
     logic [63:0] perf_scalar_state_cycles_q [0:31];
     logic [63:0] perf_outer_state_cycles_q [0:15];
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+    logic [39:0] finite_m_axi_addr_base_q;
+    logic [39:0] finite_m_axi_addr_limit_q;
+    logic [31:0] finite_dma_read_bursts_q;
+    logic [19:0] finite_l1_max_addr_q;
+    logic [39:0] finite_system_min_addr_q;
+    logic [39:0] finite_system_max_addr_q;
+`endif
 `endif
 
     npu_single_core_top #(
@@ -354,6 +367,9 @@ module tb_npu_single_core;
             perf_matrix_scalar_cycles_q <= 64'd0;
             perf_matrix_outer_cycles_q <= 64'd0;
             perf_outer_mac_cycles_q <= 64'd0;
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+            finite_l1_max_addr_q <= 20'd0;
+`endif
             for (int unsigned state_index = 0;
                  state_index < 32; state_index++) begin
                 perf_dma_state_cycles_q[state_index] <= 64'd0;
@@ -484,6 +500,49 @@ module tb_npu_single_core;
                         dut.u_matrix_engine.u_scalar_engine.state_q
                     ] + 1'b1;
             end
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+            if (protocol_checks_enable) begin : track_finite_l1_requests
+                logic [19:0] request_max;
+
+                request_max = finite_l1_max_addr_q;
+                if (dut.fe_l1_req_valid) begin
+                    if ({1'b0, dut.fe_l1_req_addr} + 21'd7 >=
+                        21'(TB_L1_BYTES))
+                        $fatal(1, "frontend L1 request exceeds 32 KiB");
+                    if (dut.fe_l1_req_addr > request_max)
+                        request_max = dut.fe_l1_req_addr;
+                end
+                if (dut.dma_l1_req_valid) begin
+                    if ({1'b0, dut.dma_l1_req_addr} + 21'd7 >=
+                        21'(TB_L1_BYTES))
+                        $fatal(1, "DMA L1 request exceeds 32 KiB");
+                    if (dut.dma_l1_req_addr > request_max)
+                        request_max = dut.dma_l1_req_addr;
+                end
+                if (dut.matrix_l1_req_valid) begin
+                    if ({1'b0, dut.matrix_l1_req_addr} + 21'd7 >=
+                        21'(TB_L1_BYTES))
+                        $fatal(1, "Matrix L1 request exceeds 32 KiB");
+                    if (dut.matrix_l1_req_addr > request_max)
+                        request_max = dut.matrix_l1_req_addr;
+                end
+                if (dut.vector_l1_req_valid) begin
+                    if ({1'b0, dut.vector_l1_req_addr} + 21'd7 >=
+                        21'(TB_L1_BYTES))
+                        $fatal(1, "Vector L1 request exceeds 32 KiB");
+                    if (dut.vector_l1_req_addr > request_max)
+                        request_max = dut.vector_l1_req_addr;
+                end
+                if (dut.complex_l1_req_valid) begin
+                    if ({1'b0, dut.complex_l1_req_addr} + 21'd7 >=
+                        21'(TB_L1_BYTES))
+                        $fatal(1, "Complex L1 request exceeds 32 KiB");
+                    if (dut.complex_l1_req_addr > request_max)
+                        request_max = dut.complex_l1_req_addr;
+                end
+                finite_l1_max_addr_q <= request_max;
+            end
+`endif
         end
     end
 `endif
@@ -548,6 +607,11 @@ module tb_npu_single_core;
             system_aw_handshakes_q <= 32'd0;
             system_w_handshakes_q <= 32'd0;
             system_b_handshakes_q <= 32'd0;
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+            finite_dma_read_bursts_q <= 32'd0;
+            finite_system_min_addr_q <= {40{1'b1}};
+            finite_system_max_addr_q <= 40'd0;
+`endif
         end else begin
             if (dut.matrix_l1_req_valid && dut.matrix_l1_req_ready) begin
                 matrix_l1_handshakes_q <= matrix_l1_handshakes_q + 1'b1;
@@ -603,6 +667,28 @@ module tb_npu_single_core;
                      13'd4095)) begin
                     $fatal(1, "NPU AXI Master emitted an invalid read");
                 end
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+                if ((m_axi_araddr_o < finite_m_axi_addr_base_q) ||
+                    ({1'b0, m_axi_araddr_o} +
+                     ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >
+                     {1'b0, finite_m_axi_addr_limit_q}) ||
+                    ({1'b0, m_axi_araddr_o} +
+                     ({33'd0, m_axi_arlen_o} << 3) + 41'd7 >=
+                     41'(TB_SYSTEM_MEMORY_BYTES))) begin
+                    $fatal(1, "finite-L1 DMA read exceeds system RAM");
+                end
+                if (m_axi_arlen_o != 8'd0)
+                    finite_dma_read_bursts_q <=
+                        finite_dma_read_bursts_q + 1'b1;
+                if (m_axi_araddr_o < finite_system_min_addr_q)
+                    finite_system_min_addr_q <= m_axi_araddr_o;
+                if (m_axi_araddr_o +
+                    ({32'd0, m_axi_arlen_o} << 3) + 40'd7 >
+                    finite_system_max_addr_q)
+                    finite_system_max_addr_q <=
+                        m_axi_araddr_o +
+                        ({32'd0, m_axi_arlen_o} << 3) + 40'd7;
+`endif
             end
 
             if (m_axi_awvalid_o && m_axi_awready_i) begin
@@ -612,6 +698,13 @@ module tb_npu_single_core;
                 end
 `ifdef NPU_TRANSFORMER_E2E
                 if ((m_axi_awid_o != 8'd0) ||
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+                    (m_axi_awaddr_o < finite_m_axi_addr_base_q) ||
+                    ({1'b0, m_axi_awaddr_o} + 41'd7 >
+                     {1'b0, finite_m_axi_addr_limit_q}) ||
+                    ({1'b0, m_axi_awaddr_o} + 41'd7 >=
+                     41'(TB_SYSTEM_MEMORY_BYTES)) ||
+`else
 `ifdef NPU_LARGE_TRANSFORMER_E2E
                     (m_axi_awaddr_o < transformer_write_base_q) ||
                     (m_axi_awaddr_o + 40'd7 >=
@@ -623,6 +716,7 @@ module tb_npu_single_core;
                      transformer_output_ddr_q +
                      40'(transformer_output_bytes_q)) ||
 `endif
+`endif
                     (m_axi_awlen_o != 8'd0) ||
                     (m_axi_awsize_o != 3'd3) ||
                     (m_axi_awburst_o != 2'b01) ||
@@ -632,6 +726,14 @@ module tb_npu_single_core;
                     (m_axi_awqos_o != 4'd0)) begin
                     $fatal(1, "Transformer output AW fields are incorrect");
                 end
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+                if (m_axi_awaddr_o < finite_system_min_addr_q)
+                    finite_system_min_addr_q <= m_axi_awaddr_o;
+                if (m_axi_awaddr_o + 40'd7 >
+                    finite_system_max_addr_q)
+                    finite_system_max_addr_q <=
+                        m_axi_awaddr_o + 40'd7;
+`endif
 `else
                 if ((m_axi_awid_o != 8'd0) ||
                     (m_axi_awaddr_o != 40'h0000_003100) ||
@@ -1008,6 +1110,8 @@ module tb_npu_single_core;
         int unsigned output_bytes;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         int unsigned logits_bytes;
+        int unsigned dma_command_count;
+        int unsigned l1_allocation_end;
 `else
         int unsigned score_bytes;
         int unsigned probability_bytes;
@@ -1068,6 +1172,10 @@ module tb_npu_single_core;
         transformer_logits_bytes_q = 32'd0;
         transformer_write_base_q = 40'd0;
         transformer_write_limit_q = 40'd0;
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+        finite_m_axi_addr_base_q = 40'd0;
+        finite_m_axi_addr_limit_q = 40'd0;
+`endif
 `endif
 
         s_axi_awid_i = '0;
@@ -1158,6 +1266,12 @@ module tb_npu_single_core;
               "LOGITS_DDR plusarg is missing");
         check($value$plusargs("LOGITS_FNV=%h", expected_logits_hash),
               "LOGITS_FNV plusarg is missing");
+        check($value$plusargs(
+                  "DMA_COMMAND_COUNT=%d", dma_command_count
+              ), "DMA_COMMAND_COUNT plusarg is missing");
+        check($value$plusargs(
+                  "L1_ALLOCATION_END=%d", l1_allocation_end
+              ), "L1_ALLOCATION_END plusarg is missing");
 `else
         check($value$plusargs("EXPECTED_HEX=%s", expected_hex),
               "EXPECTED_HEX plusarg is missing");
@@ -1196,6 +1310,13 @@ module tb_npu_single_core;
               (weight_bytes == 1001024) && (input_bytes == 64) &&
               (output_bytes == 64) && (logits_bytes == 16),
               "million-parameter Transformer fixture dimensions are incorrect");
+`elsif NPU_FINITE_L1_TRANSFORMER_E2E
+        check((command_count == 950) && (batch_count == 119) &&
+              (dma_command_count == 840) &&
+              (weight_bytes == 230976) && (input_bytes == 256) &&
+              (output_bytes == 256) && (logits_bytes == 64) &&
+              (l1_allocation_end <= TB_L1_BYTES),
+              "finite-L1 Transformer fixture dimensions are incorrect");
 `else
         check((command_count >= 900) && (batch_count >= 1) &&
               (weight_bytes == 230976) && (input_bytes == 256) &&
@@ -1229,12 +1350,16 @@ module tb_npu_single_core;
                64'(TB_SYSTEM_MEMORY_BYTES)),
               "large Transformer fixture exceeds system memory");
         check((m_axi_addr_base <= input_base) &&
-              (input_base + 64'(input_bytes) <= m_axi_addr_limit) &&
-              (weight_base + 64'(weight_bytes) <= m_axi_addr_limit) &&
-              (work_base + work_bytes <= m_axi_addr_limit) &&
-              (output_base + output_region_bytes <= m_axi_addr_limit) &&
-              (kv_base + kv_bytes <= m_axi_addr_limit) &&
-              (m_axi_addr_limit <= 64'(TB_SYSTEM_MEMORY_BYTES)),
+              (input_base + 64'(input_bytes) <=
+               m_axi_addr_limit + 64'd8) &&
+              (weight_base + 64'(weight_bytes) <=
+               m_axi_addr_limit + 64'd8) &&
+              (work_base + work_bytes <= m_axi_addr_limit + 64'd8) &&
+              (output_base + output_region_bytes <=
+               m_axi_addr_limit + 64'd8) &&
+              (kv_base + kv_bytes <= m_axi_addr_limit + 64'd8) &&
+              (m_axi_addr_limit + 64'd8 <=
+               64'(TB_SYSTEM_MEMORY_BYTES)),
               "large Transformer region exceeds AXI Master interval");
 `else
         check((command_count <= 64) && (batch_count <= 16) &&
@@ -1293,6 +1418,10 @@ module tb_npu_single_core;
         transformer_logits_bytes_q = logits_bytes;
         transformer_write_base_q = 40'(work_base);
         transformer_write_limit_q = 40'(m_axi_addr_limit);
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+        finite_m_axi_addr_base_q = 40'(m_axi_addr_base);
+        finite_m_axi_addr_limit_q = 40'(m_axi_addr_limit);
+`endif
 `endif
 
         repeat (8) @(posedge core_clk_i);
@@ -1451,6 +1580,31 @@ module tb_npu_single_core;
         end
 `endif
 
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+        check(system_bus_read_handshakes >
+              ((weight_bytes + 7) / 8) + ((input_bytes + 7) / 8),
+              "finite-L1 schedule did not reload system-memory data");
+        check(system_bus_write_handshakes >
+              ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
+              "finite-L1 schedule did not write intermediate data");
+        check(system_aw_handshakes_q == system_bus_write_handshakes &&
+              system_w_handshakes_q == system_bus_write_handshakes &&
+              system_b_handshakes_q == system_bus_write_handshakes,
+              "finite-L1 AXI write channel counts disagree");
+        check(finite_dma_read_bursts_q != 0,
+              "finite-L1 DMA did not issue a multi-beat read burst");
+        check(perf_dma_dispatches_q == 64'(dma_command_count),
+              "finite-L1 DMA dispatch count is incorrect");
+        check(({1'b0, finite_l1_max_addr_q} + 21'd7 <
+               21'(l1_allocation_end)) &&
+              (l1_allocation_end <= TB_L1_BYTES),
+              "finite-L1 request exceeded the compiled allocation");
+        check((finite_system_min_addr_q >= finite_m_axi_addr_base_q) &&
+              (finite_system_max_addr_q <= finite_m_axi_addr_limit_q) &&
+              (finite_system_max_addr_q <
+               40'(TB_SYSTEM_MEMORY_BYTES)),
+              "finite-L1 DMA address range exceeds system RAM");
+`else
         check(system_bus_read_handshakes >=
               ((weight_bytes + 7) / 8) + ((input_bytes + 7) / 8),
               "Transformer AXI Master read count is too small");
@@ -1477,6 +1631,7 @@ module tb_npu_single_core;
         check(system_b_handshakes_q == ((output_bytes + 7) / 8),
               "Transformer output B count is incorrect");
 `endif
+`endif
         check(cfe_low_word_count_q == command_count,
               "Transformer CFE low-word count is incorrect");
         check(cfe_high_word_count_q == command_count,
@@ -1489,6 +1644,15 @@ module tb_npu_single_core;
               "watchdog requested reset during Transformer inference");
 
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+`ifdef NPU_FINITE_L1_TRANSFORMER_E2E
+        $display(
+            "TB_FINITE_L1_ADDRESS_CHECK l1_bytes=%0d allocation_end=%0d max_l1_word=%0d system_base=%0d system_limit=%0d observed_min=%0d observed_max=%0d dma_commands=%0d dma_read_bursts=%0d",
+            TB_L1_BYTES, l1_allocation_end, finite_l1_max_addr_q,
+            finite_m_axi_addr_base_q, finite_m_axi_addr_limit_q,
+            finite_system_min_addr_q, finite_system_max_addr_q,
+            dma_command_count, finite_dma_read_bursts_q
+        );
+`endif
         actual_output_word = u_system_memory.read_u64(output_ddr);
         actual_logits_word = u_system_memory.read_u64(logits_ddr);
         $display(
@@ -1676,6 +1840,8 @@ module tb_npu_single_core;
             "TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
 `elsif NPU_MILLION_TRANSFORMER_E2E
             "TB_MILLION_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`elsif NPU_FINITE_L1_TRANSFORMER_E2E
+            "TB_LARGE_TRANSFORMER_FINITE_L1_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
 `else
             "TB_LARGE_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
 `endif

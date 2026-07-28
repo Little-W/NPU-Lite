@@ -12,10 +12,6 @@ from pathlib import Path
 from typing import Any, Sequence
 
 
-EXPECTED_L1_BYTES = 1 << 20
-EXPECTED_SYSTEM_MEMORY_BYTES = 2 << 20
-
-
 @dataclass(frozen=True)
 class FixtureProfile:
     name: str
@@ -34,6 +30,14 @@ class FixtureProfile:
     head_width: int
     ffn_width: int
     estimated_macs: int
+    l1_bytes: int
+    system_memory_bytes: int
+    result_prefix: str
+    dma_command_count: int | None = None
+    l1_load_task_count: int | None = None
+    l1_reload_task_count: int | None = None
+    l1_spill_task_count: int | None = None
+    require_nonzero_system_base: bool = False
 
 
 PROFILES = {
@@ -54,6 +58,9 @@ PROFILES = {
         head_width=16,
         ffn_width=1664,
         estimated_macs=923_648,
+        l1_bytes=1 << 20,
+        system_memory_bytes=2 << 20,
+        result_prefix="TB_LARGE_TRANSFORMER_E2E_PASS",
     ),
     "million": FixtureProfile(
         name="million",
@@ -72,6 +79,35 @@ PROFILES = {
         head_width=16,
         ffn_width=7680,
         estimated_macs=1_000_576,
+        l1_bytes=1 << 20,
+        system_memory_bytes=2 << 20,
+        result_prefix="TB_MILLION_TRANSFORMER_E2E_PASS",
+    ),
+    "finite-l1": FixtureProfile(
+        name="finite_l1",
+        command_minimum=950,
+        command_capacity=950,
+        batch_capacity=119,
+        weight_bytes=230_976,
+        input_bytes=256,
+        probe_bytes=256,
+        logits_bytes=64,
+        command_id_reuse=False,
+        parameters=230_672,
+        tokens=4,
+        width=64,
+        heads=4,
+        head_width=16,
+        ffn_width=1664,
+        estimated_macs=923_648,
+        l1_bytes=32 << 10,
+        system_memory_bytes=1 << 20,
+        result_prefix="TB_LARGE_TRANSFORMER_FINITE_L1_E2E_PASS",
+        dma_command_count=840,
+        l1_load_task_count=33,
+        l1_reload_task_count=215,
+        l1_spill_task_count=110,
+        require_nonzero_system_base=True,
     ),
     "large_matrix": FixtureProfile(
         name="large_matrix",
@@ -90,6 +126,9 @@ PROFILES = {
         head_width=16,
         ffn_width=7680,
         estimated_macs=32_145_408,
+        l1_bytes=1 << 20,
+        system_memory_bytes=2 << 20,
+        result_prefix="TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS",
     ),
 }
 
@@ -172,8 +211,8 @@ def validate_fixture(
         "ffn_width": profile.ffn_width,
         "estimated_macs": profile.estimated_macs,
         "weight_bytes": profile.weight_bytes,
-        "l1_bytes": EXPECTED_L1_BYTES,
-        "system_memory_bytes": EXPECTED_SYSTEM_MEMORY_BYTES,
+        "l1_bytes": profile.l1_bytes,
+        "system_memory_bytes": profile.system_memory_bytes,
         "input_bytes": profile.input_bytes,
         "probe_bytes": profile.probe_bytes,
         "logits_bytes": profile.logits_bytes,
@@ -184,7 +223,10 @@ def validate_fixture(
             raise RuntimeError(
                 f"manifest {key} is {actual}, expected {expected}"
             )
-    if str(manifest.get("model_profile", "")) != profile.name:
+    expected_model_profile = (
+        "large" if profile.name == "finite_l1" else profile.name
+    )
+    if str(manifest.get("model_profile", "")) != expected_model_profile:
         raise RuntimeError(
             "manifest model_profile does not match the selected profile"
         )
@@ -215,6 +257,16 @@ def validate_fixture(
         raise RuntimeError(
             "manifest operation counts do not cover every command"
         )
+    for key, expected in (
+        ("dma_command_count", profile.dma_command_count),
+        ("l1_load_task_count", profile.l1_load_task_count),
+        ("l1_reload_task_count", profile.l1_reload_task_count),
+        ("l1_spill_task_count", profile.l1_spill_task_count),
+    ):
+        if expected is not None and int(manifest.get(key, -1)) != expected:
+            raise RuntimeError(
+                f"manifest {key} is {manifest.get(key)}, expected {expected}"
+            )
 
     paths = {
         "commands": fixture_path(
@@ -283,6 +335,16 @@ def validate_fixture(
         )
     if any(((command >> 122) & 0x3F) == 0 for command in commands):
         raise RuntimeError("command file contains opcode zero")
+    dma_command_count = sum(
+        5 <= ((command >> 122) & 0x3F) <= 11
+        for command in commands
+    )
+    if "dma_command_count" in manifest and (
+        int(manifest["dma_command_count"]) != dma_command_count
+    ):
+        raise RuntimeError(
+            "DMA command count does not match the command image"
+        )
     command_bytes = [
         byte
         for command in commands
@@ -305,24 +367,43 @@ def validate_fixture(
     if (
         master_base < 0
         or master_base >= master_limit
-        or master_limit > system_memory_bytes
+        or master_limit + 8 > system_memory_bytes
         or (master_base % 8) != 0
         or (master_limit % 8) != 0
     ):
         raise RuntimeError("AXI Master address interval is invalid")
+    if (
+        profile.require_nonzero_system_base
+        and master_base == 0
+    ):
+        raise RuntimeError(
+            "finite-L1 fixture did not use its generated C base config"
+        )
+    if manifest.get("physical_base_source") != "generated_c_config":
+        raise RuntimeError("fixture physical address source is missing")
+
+    l1_allocation_end = int(manifest.get("l1_allocation_end", -1))
+    l1_headroom_bytes = int(manifest.get("l1_headroom_bytes", -1))
+    if (
+        l1_allocation_end < 0
+        or l1_allocation_end > profile.l1_bytes
+        or l1_headroom_bytes
+        != profile.l1_bytes - l1_allocation_end
+    ):
+        raise RuntimeError("finite L1 allocation metadata is invalid")
     regions: list[tuple[int, int, str]] = []
     region_by_name: dict[str, tuple[int, int]] = {}
     for name, address_key, bytes_key, allow_empty in (
-        ("input", "input_base", "input_bytes", False),
-        ("weight", "weight_base", "weight_bytes", False),
-        ("work", "work_base", "work_bytes", False),
+        ("input", "input_base", "input_region_bytes", False),
+        ("weight", "weight_base", "weight_region_bytes", False),
+        ("work", "work_base", "work_region_bytes", False),
         (
             "output",
             "output_base",
             "output_region_bytes",
             False,
         ),
-        ("kv", "kv_base", "kv_bytes", True),
+        ("kv", "kv_base", "kv_region_bytes", True),
     ):
         address = int(manifest[address_key])
         byte_count = int(manifest[bytes_key])
@@ -332,7 +413,7 @@ def validate_fixture(
             or (byte_count == 0 and not allow_empty)
             or address + byte_count > system_memory_bytes
             or address < master_base
-            or address + byte_count > master_limit
+            or address + byte_count > master_limit + 8
         ):
             raise RuntimeError(
                 f"{name} region is outside the configured memory interval"
@@ -404,16 +485,12 @@ def build_performance_report(
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
-        "result": (
-            "TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS"
-            if profile.name == "large_matrix"
-            else (
-                "TB_MILLION_TRANSFORMER_E2E_PASS"
-                if profile.name == "million"
-                else "TB_LARGE_TRANSFORMER_E2E_PASS"
-            )
-        ),
+        "result": profile.result_prefix,
     }
+    if profile.name == "finite_l1":
+        prefixes["finite_l1_addresses"] = (
+            "TB_FINITE_L1_ADDRESS_CHECK"
+        )
     counters: dict[str, dict[str, int]] = {}
     for line in lines:
         for section, prefix in prefixes.items():
@@ -462,6 +539,29 @@ def build_performance_report(
         != str(manifest["logits_fnv1a64"]).lower()
     ):
         raise RuntimeError("simulator output digest does not match fixture")
+    if result.get("cycles", 0) <= 0:
+        raise RuntimeError("simulator did not report a positive cycle count")
+    if profile.name == "finite_l1":
+        addresses = counters["finite_l1_addresses"]
+        if (
+            addresses.get("l1_bytes") != profile.l1_bytes
+            or addresses.get("allocation_end", profile.l1_bytes + 1)
+            > profile.l1_bytes
+            or addresses.get("max_l1_word", profile.l1_bytes) + 8
+            > addresses.get("allocation_end", 0)
+            or addresses.get("system_base", -1)
+            > addresses.get("observed_min", -2)
+            or addresses.get("observed_max", profile.system_memory_bytes)
+            > addresses.get("system_limit", -1)
+            or addresses.get("observed_max", profile.system_memory_bytes)
+            >= profile.system_memory_bytes
+            or addresses.get("dma_commands")
+            != profile.dma_command_count
+            or addresses.get("dma_read_bursts", 0) <= 0
+        ):
+            raise RuntimeError(
+                "finite-L1 simulator address or DMA checks are invalid"
+            )
 
     window = counters["window"]
     engines = counters["engines"]
@@ -771,11 +871,11 @@ def run_simulator(
         f"+INPUT_BASE={manifest['input_base']}",
         f"+WEIGHT_BASE={manifest['weight_base']}",
         f"+WORK_BASE={manifest['work_base']}",
-        f"+WORK_BYTES={manifest['work_bytes']}",
+        f"+WORK_BYTES={manifest['work_region_bytes']}",
         f"+OUTPUT_BASE={manifest['output_base']}",
         f"+OUTPUT_REGION_BYTES={manifest['output_region_bytes']}",
         f"+KV_BASE={manifest['kv_base']}",
-        f"+KV_BYTES={manifest['kv_bytes']}",
+        f"+KV_BYTES={manifest['kv_region_bytes']}",
         f"+M_AXI_ADDR_BASE={manifest['m_axi_addr_base']}",
         f"+M_AXI_ADDR_LIMIT={manifest['m_axi_addr_limit']}",
         f"+INPUT_HEX={paths['input']}",
@@ -789,6 +889,8 @@ def run_simulator(
         f"+LOGITS_BYTES={manifest['logits_bytes']}",
         f"+LOGITS_DDR={manifest['logits_ddr']}",
         f"+LOGITS_FNV={manifest['logits_fnv1a64']}",
+        f"+DMA_COMMAND_COUNT={manifest['dma_command_count']}",
+        f"+L1_ALLOCATION_END={manifest['l1_allocation_end']}",
     ]
     process = subprocess.Popen(
         arguments,

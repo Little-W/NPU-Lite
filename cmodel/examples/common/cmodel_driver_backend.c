@@ -1,5 +1,6 @@
 #include "cmodel_driver_backend.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #define BACKEND_HANDSHAKE_LIMIT 100000u
@@ -425,9 +426,10 @@ int npu_example_cmodel_backend_init(
     }
     (void)memset(backend, 0, sizeof(*backend));
     npu_config_reference(&config);
-    if (l1_bytes < config.l1_bytes) {
+    if (l1_bytes == 0u || l1_bytes > UINT32_MAX) {
         return -1;
     }
+    config.l1_bytes = (uint32_t)l1_bytes;
     if (npu_model_init(
             &backend->model, &config,
             l1, l1_bytes,

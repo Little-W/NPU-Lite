@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef MODEL_DDR_BYTES
 #define MODEL_DDR_BYTES (2u * 1024u * 1024u)
-#define MODEL_L1_BYTES NPU_REF_L1_BYTES
+#endif
+#define MODEL_L1_BYTES MODEL_MODEL_L1_BYTES
 #define RTL_FIXTURE_PATH_BYTES 4096u
 
 #define CHECK(call)                                                        \
@@ -74,6 +76,47 @@ static uint64_t fnv1a64(const int8_t *values, uint32_t count)
         hash = fnv1a64_append(hash, (uint8_t)values[index]);
     }
     return hash;
+}
+
+static uint32_t operation_engine_count(const char *engine)
+{
+    uint32_t count = 0u;
+    uint32_t index;
+
+    if (engine == (const char *)0) {
+        return 0u;
+    }
+    for (index = 0u; index < MODEL_MODEL_OPERATION_COUNT; index++) {
+        const char *operation_engine =
+            model_model_operations[index].engine;
+
+        if (operation_engine != (const char *)0 &&
+            strcmp(operation_engine, engine) == 0) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static uint32_t operation_name_prefix_count(const char *prefix)
+{
+    size_t prefix_bytes;
+    uint32_t count = 0u;
+    uint32_t index;
+
+    if (prefix == (const char *)0) {
+        return 0u;
+    }
+    prefix_bytes = strlen(prefix);
+    for (index = 0u; index < MODEL_MODEL_OPERATION_COUNT; index++) {
+        const char *name = model_model_operations[index].name;
+
+        if (name != (const char *)0 &&
+            strncmp(name, prefix, prefix_bytes) == 0) {
+            count++;
+        }
+    }
+    return count;
 }
 
 static int validate_program_layout(void)
@@ -405,6 +448,10 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"command_count\": %u,\n"
             "  \"commands_fnv1a64\": \"%016llx\",\n"
             "  \"batch_count\": %u,\n"
+            "  \"dma_command_count\": %u,\n"
+            "  \"l1_load_task_count\": %u,\n"
+            "  \"l1_reload_task_count\": %u,\n"
+            "  \"l1_spill_task_count\": %u,\n"
             "  \"weight_bytes\": %u,\n"
             "  \"weight_ddr\": %llu,\n"
             "  \"input_base\": %llu,\n"
@@ -415,10 +462,17 @@ static int write_rtl_fixture_manifest(const char *path)
             "  \"output_region_bytes\": %u,\n"
             "  \"kv_base\": %llu,\n"
             "  \"kv_bytes\": %u,\n"
+            "  \"input_region_bytes\": %u,\n"
+            "  \"weight_region_bytes\": %u,\n"
+            "  \"work_region_bytes\": %u,\n"
+            "  \"kv_region_bytes\": %u,\n"
             "  \"m_axi_addr_base\": %llu,\n"
             "  \"m_axi_addr_limit\": %llu,\n"
+            "  \"physical_base_source\": \"generated_c_config\",\n"
             "  \"weights_fnv1a64\": \"%016llx\",\n"
             "  \"l1_bytes\": %u,\n"
+            "  \"l1_allocation_end\": %u,\n"
+            "  \"l1_headroom_bytes\": %u,\n"
             "  \"system_memory_bytes\": %u,\n"
             "  \"input_ddr\": %llu,\n"
             "  \"input_bytes\": %u,\n"
@@ -454,6 +508,10 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)MODEL_MODEL_COMMAND_COUNT,
             (unsigned long long)command_hash,
             (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
+            (unsigned)operation_engine_count("dma"),
+            (unsigned)operation_name_prefix_count("__l1_load_"),
+            (unsigned)operation_name_prefix_count("__l1_reload_"),
+            (unsigned)operation_name_prefix_count("__l1_spill_"),
             (unsigned)MODEL_MODEL_WEIGHT_BYTES,
             (unsigned long long)MODEL_MODEL_WEIGHT_BASE_DDR,
             (unsigned long long)MODEL_MODEL_INPUT_BASE,
@@ -464,12 +522,18 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)MODEL_MODEL_OUTPUT_REGION_BYTES,
             (unsigned long long)MODEL_MODEL_KV_BASE,
             (unsigned)MODEL_MODEL_KV_REGION_BYTES,
+            (unsigned)model_model_config.gaddr_region_bytes[1],
+            (unsigned)model_model_config.gaddr_region_bytes[2],
+            (unsigned)model_model_config.gaddr_region_bytes[3],
+            (unsigned)model_model_config.gaddr_region_bytes[5],
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_BASE,
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_LIMIT,
             (unsigned long long)fnv1a64(
                 (const int8_t *)model_model_weights,
                 MODEL_MODEL_WEIGHT_BYTES),
             (unsigned)MODEL_L1_BYTES,
+            (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
+            (unsigned)MODEL_MODEL_L1_HEADROOM_BYTES,
             (unsigned)MODEL_DDR_BYTES,
             (unsigned long long)input->ddr_addr,
             (unsigned)input->bytes,
@@ -963,8 +1027,15 @@ static int write_result(const char *path,
         "  \"command_id_capacity\": %u,\n"
         "  \"command_ids_reused_after_host_ack\": %s,\n"
         "  \"command_batch_count\": %u,\n"
+        "  \"dma_command_count\": %u,\n"
+        "  \"l1_load_task_count\": %u,\n"
+        "  \"l1_reload_task_count\": %u,\n"
+        "  \"l1_spill_task_count\": %u,\n"
+        "  \"l1_bytes\": %u,\n"
         "  \"l1_allocation_end\": %u,\n"
         "  \"l1_headroom_bytes\": %u,\n"
+        "  \"m_axi_addr_base\": %llu,\n"
+        "  \"m_axi_addr_limit\": %llu,\n"
         "  \"submitted_beats\": %llu,\n"
         "  \"cmodel_cycles\": %llu,\n"
         "  \"outputs\": [\n",
@@ -980,8 +1051,15 @@ static int write_result(const char *path,
         MODEL_MODEL_COMMAND_IDS_REUSED_AFTER_HOST_ACK != 0u
             ? "true" : "false",
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
+        (unsigned)operation_engine_count("dma"),
+        (unsigned)operation_name_prefix_count("__l1_load_"),
+        (unsigned)operation_name_prefix_count("__l1_reload_"),
+        (unsigned)operation_name_prefix_count("__l1_spill_"),
+        (unsigned)MODEL_L1_BYTES,
         (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
         (unsigned)MODEL_MODEL_L1_HEADROOM_BYTES,
+        (unsigned long long)MODEL_MODEL_M_AXI_ADDR_BASE,
+        (unsigned long long)MODEL_MODEL_M_AXI_ADDR_LIMIT,
         (unsigned long long)model_backend.submitted_beats,
         (unsigned long long)model_backend.model.cycle);
     for (output = 0u; output < LT_OUTPUT_COUNT; output++) {
@@ -1062,7 +1140,8 @@ int main(void)
     (void)printf(
         "compiled_program commands=%u batches=%u weight_bytes=%u "
         "command_id_capacity=%u command_id_reuse=%u "
-        "l1_end=%u l1_headroom=%u l1_bytes=%u ddr_bytes=%u\n",
+        "l1_end=%u l1_headroom=%u l1_bytes=%u ddr_bytes=%u "
+        "dma=%u loads=%u reloads=%u spills=%u\n",
         (unsigned)MODEL_MODEL_COMMAND_COUNT,
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,
         (unsigned)MODEL_MODEL_WEIGHT_BYTES,
@@ -1071,7 +1150,11 @@ int main(void)
         (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
         (unsigned)MODEL_MODEL_L1_HEADROOM_BYTES,
         (unsigned)MODEL_L1_BYTES,
-        (unsigned)MODEL_DDR_BYTES);
+        (unsigned)MODEL_DDR_BYTES,
+        (unsigned)operation_engine_count("dma"),
+        (unsigned)operation_name_prefix_count("__l1_load_"),
+        (unsigned)operation_name_prefix_count("__l1_reload_"),
+        (unsigned)operation_name_prefix_count("__l1_spill_"));
     print_i8_prefix(
         "input_INT8", lt_input_int8, LT_INPUT_ELEMENTS);
     (void)printf(
@@ -1118,6 +1201,15 @@ int main(void)
         (unsigned long long)model_backend.cache_clean_calls,
         (unsigned long long)model_backend.cache_invalidate_calls);
     CHECK(write_result(result_path, metrics, passed));
+    if (MODEL_L1_BYTES == 32768u) {
+        (void)printf(
+            "LARGE_TRANSFORMER_FINITE_L1_CMODEL_E2E_%s "
+            "commands=%u dma=%u cycles=%llu\n",
+            passed != 0 ? "PASS" : "FAIL",
+            (unsigned)MODEL_MODEL_COMMAND_COUNT,
+            (unsigned)operation_engine_count("dma"),
+            (unsigned long long)model_backend.model.cycle);
+    }
     (void)printf(
         "LARGE_TRANSFORMER_E2E_%s result=%s\n",
         passed != 0 ? "PASS" : "FAIL",

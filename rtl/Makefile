@@ -4,6 +4,10 @@ GEN_DIR ?= build_npu_rtl_verilator_gen
 LARGE_TRANSFORMER_DIR := ../cmodel/examples/large_transformer
 LARGE_TRANSFORMER_DATA := $(GEN_DIR)/large_transformer_e2e_data
 LARGE_TRANSFORMER_PERF := $(BUILD_DIR)/large_transformer_e2e/performance.json
+LARGE_TRANSFORMER_FINITE_L1_DATA := \
+	$(GEN_DIR)/large_transformer_finite_l1_e2e_data
+LARGE_TRANSFORMER_FINITE_L1_PERF := \
+	$(BUILD_DIR)/large_transformer_finite_l1_e2e/performance.json
 MILLION_TRANSFORMER_DIR := ../cmodel/examples/million_transformer
 MILLION_TRANSFORMER_DATA := $(GEN_DIR)/million_transformer_e2e_data
 MILLION_TRANSFORMER_PERF := \
@@ -85,7 +89,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	memory-test math-reference-test frontend-test \
 	engine-test module-test system-test transformer-e2e \
 	matrix-stream-test \
-	large-transformer-e2e million-transformer-fixture \
+	large-transformer-e2e large-transformer-finite-l1-e2e \
+	million-transformer-fixture \
 	million-transformer-verilate million-transformer-e2e \
 	large-matrix-transformer-fixture \
 	large-matrix-transformer-verilate \
@@ -369,6 +374,41 @@ large-transformer-e2e:
 		--fixture-dir $(LARGE_TRANSFORMER_DATA) \
 		--run $(BUILD_DIR)/large_transformer_e2e/Vtb_npu_large_transformer_e2e \
 		--perf-report $(LARGE_TRANSFORMER_PERF)
+
+large-transformer-finite-l1-e2e:
+	mkdir -p $(LARGE_TRANSFORMER_FINITE_L1_DATA)
+	$(MAKE) -C $(LARGE_TRANSFORMER_DIR) rtl-fixture \
+		BUILD_DIR=build-finite-l1 \
+		L1_BYTES=32768 \
+		DDR_BYTES=1048576 \
+		MODEL_DDR_STORAGE_BYTES=1048576 \
+		MODEL_MEMORY_CONFIG_HEADER=finite_l1_address_config.h \
+		RTL_FIXTURE_DIR=$(abspath $(LARGE_TRANSFORMER_FINITE_L1_DATA))
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile finite-l1 \
+		--fixture-dir $(LARGE_TRANSFORMER_FINITE_L1_DATA)
+	mkdir -p $(GEN_DIR)/large_transformer_finite_l1_e2e
+	$(VERILATOR) --cc --exe --main $(VERILATOR_TRANSFORMER) \
+		-DNPU_TRANSFORMER_E2E \
+		-DNPU_LARGE_TRANSFORMER_E2E \
+		-DNPU_FINITE_L1_TRANSFORMER_E2E \
+		--top-module tb_npu_single_core \
+		-Mdir $(GEN_DIR)/large_transformer_finite_l1_e2e \
+		-o Vtb_npu_large_transformer_finite_l1_e2e \
+		$(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv \
+		tb/tb_npu_single_core.sv
+	mkdir -p $(BUILD_DIR)/large_transformer_finite_l1_e2e
+	cp -a $(GEN_DIR)/large_transformer_finite_l1_e2e/. \
+		$(BUILD_DIR)/large_transformer_finite_l1_e2e/
+	$(MAKE) -C $(BUILD_DIR)/large_transformer_finite_l1_e2e \
+		-f Vtb_npu_single_core.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile finite-l1 \
+		--fixture-dir $(LARGE_TRANSFORMER_FINITE_L1_DATA) \
+		--run $(BUILD_DIR)/large_transformer_finite_l1_e2e/Vtb_npu_large_transformer_finite_l1_e2e \
+		--perf-report $(LARGE_TRANSFORMER_FINITE_L1_PERF)
 
 million-transformer-fixture:
 	mkdir -p $(MILLION_TRANSFORMER_DATA)

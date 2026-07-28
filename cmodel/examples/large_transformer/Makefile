@@ -2,6 +2,12 @@ CC ?= cc
 PYTHON ?= conda run -n tf_2_18 python
 MODEL_PROFILE ?= large
 L1_BASE ?= 0x1000
+L1_BYTES ?= 1048576
+DDR_BYTES ?= 2097152
+MODEL_DDR_STORAGE_BYTES ?= 2097152
+MODEL_MEMORY_CONFIG_HEADER ?=
+MODEL_MEMORY_CONFIG_DEP := $(if $(strip $(MODEL_MEMORY_CONFIG_HEADER)),\
+	$(MODEL_MEMORY_CONFIG_HEADER))
 
 NPU_ROOT := ../../..
 COMPILER_DIR := $(NPU_ROOT)/compiler
@@ -49,15 +55,20 @@ CMODEL_SOURCES := $(CMODEL_DIR)/Makefile \
 	$(wildcard $(CMODEL_DIR)/include/*.h) \
 	$(wildcard $(CMODEL_DIR)/src/*.c)
 
-CPPFLAGS := -I$(DRIVER_DIR)/include -I$(CMODEL_DIR)/include \
-	-I$(BACKEND_DIR) -I$(GENERATED_DIR)
+CPPFLAGS := -I. -I$(DRIVER_DIR)/include -I$(CMODEL_DIR)/include \
+	-I$(BACKEND_DIR) -I$(GENERATED_DIR) \
+	-DMODEL_DDR_BYTES=$(MODEL_DDR_STORAGE_BYTES)u
+ifneq ($(strip $(MODEL_MEMORY_CONFIG_HEADER)),)
+CPPFLAGS += \
+	-DMODEL_MODEL_MEMORY_CONFIG_HEADER=\"$(MODEL_MEMORY_CONFIG_HEADER)\"
+endif
 CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror -Wpedantic \
 	-fno-fast-math -ffp-contract=off -fexcess-precision=standard
 LDFLAGS ?= -no-pie
 LDLIBS ?= -lm
 COMPILER_FLAGS := --model-dtype int8 --fraction-bits 5 \
-	--l1-base $(L1_BASE) --l1-bytes 1048576 \
-	--ddr-bytes 2097152 --task-entries 8 \
+	--l1-base $(L1_BASE) --l1-bytes $(L1_BYTES) \
+	--ddr-bytes $(DDR_BYTES) --task-entries 8 \
 	--mt 8 --kt 16 --nt 8 --emit-raw
 
 .PHONY: all model compile check test rtl-fixture report static-check clean
@@ -99,6 +110,7 @@ $(CMODEL_LIB): $(CMODEL_SOURCES)
 $(RUNNER): model_runner.c \
 	$(BACKEND_DIR)/cmodel_driver_backend.c \
 	$(BACKEND_DIR)/cmodel_driver_backend.h \
+	$(MODEL_MEMORY_CONFIG_DEP) \
 	$(FIXTURE) $(GENERATED_HEADER) $(GENERATED_SOURCE) \
 	$(DRIVER_LIB) $(CMODEL_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) \
