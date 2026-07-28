@@ -10,11 +10,13 @@
 #endif
 
 #define SINGLE_TEST_DDR_BYTES (1024u * 1024u)
-#define SINGLE_TEST_TRACE_ENTRIES 64u
-#define SINGLE_TEST_TRACE_HASH 128u
+#define SINGLE_TEST_TRACE_ENTRIES 2048u
+#define SINGLE_TEST_TRACE_HASH 4096u
 #define SINGLE_TEST_MAX_CYCLES 30000u
 
 #define SINGLE_TEST_DESC_ADDR UINT64_C(0x00002000)
+#define SINGLE_TEST_MV_MATRIX_DESC_ADDR UINT64_C(0x00002400)
+#define SINGLE_TEST_MV_VECTOR_DESC_ADDR UINT64_C(0x00002600)
 #define SINGLE_TEST_SRC0 0x00000100u
 #define SINGLE_TEST_SRC1 0x00000180u
 #define SINGLE_TEST_DST 0x00000200u
@@ -27,6 +29,16 @@
 #define SINGLE_TEST_MATRIX_COMMAND UINT16_C(0x480)
 #define SINGLE_TEST_COMPLEX_COMMAND UINT16_C(0x481)
 #define SINGLE_TEST_NUMERIC_COMMAND UINT16_C(0x482)
+#define SINGLE_TEST_MV_MATRIX_COMMAND UINT16_C(0x490)
+#define SINGLE_TEST_MV_VECTOR_COMMAND UINT16_C(0x491)
+
+#define SINGLE_TEST_MV_MATRIX_A 0x00001000u
+#define SINGLE_TEST_MV_MATRIX_B 0x00002000u
+#define SINGLE_TEST_MV_MATRIX_C 0x00004800u
+#define SINGLE_TEST_MV_VECTOR_SRC0 0x00005000u
+#define SINGLE_TEST_MV_VECTOR_SRC1 0x00005400u
+#define SINGLE_TEST_MV_VECTOR_SRC2 0x00005800u
+#define SINGLE_TEST_MV_VECTOR_DST 0x00006800u
 
 #define SINGLE_TEST_CALL(expression)          \
     do {                                      \
@@ -394,6 +406,270 @@ static void single_test_make_vector_descriptor(uint8_t *descriptor)
     single_test_put_u32(descriptor, 0x8cu, 0x3f800000u);
 }
 
+static uint32_t single_test_dtype_storage_bytes(
+    npu_dtype_t dtype,
+    uint32_t elements)
+{
+    if (dtype == NPU_DTYPE_INT4) {
+        return (elements + 1u) / 2u;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return elements * 2u;
+    }
+    if (dtype == NPU_DTYPE_INT32) {
+        return elements * 4u;
+    }
+    return elements;
+}
+
+static void single_test_store_integer(
+    uint8_t *memory,
+    uint32_t address,
+    npu_dtype_t dtype,
+    uint32_t element,
+    int32_t value)
+{
+    if (dtype == NPU_DTYPE_INT4) {
+        uint32_t byte_address = address + element / 2u;
+        uint8_t nibble = (uint8_t)value & 0x0fu;
+
+        if ((element & 1u) == 0u) {
+            memory[byte_address] =
+                (uint8_t)((memory[byte_address] & 0xf0u) |
+                          nibble);
+        } else {
+            memory[byte_address] =
+                (uint8_t)((memory[byte_address] & 0x0fu) |
+                          (uint8_t)(nibble << 4u));
+        }
+        return;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        single_test_put_u16(
+            memory, address + (size_t)element * 2u,
+            (uint16_t)value);
+        return;
+    }
+    if (dtype == NPU_DTYPE_INT32) {
+        single_test_put_u32(
+            memory, address + (size_t)element * 4u,
+            (uint32_t)value);
+        return;
+    }
+    memory[address + element] = (uint8_t)value;
+}
+
+static uint8_t single_test_matrix_linear_pack(
+    npu_dtype_t dtype)
+{
+    if (dtype == NPU_DTYPE_INT4) {
+        return 1u;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 5u;
+    }
+    return 0u;
+}
+
+static uint8_t single_test_matrix_tiled_pack(
+    npu_dtype_t dtype)
+{
+    if (dtype == NPU_DTYPE_INT4) {
+        return 3u;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 6u;
+    }
+    return 2u;
+}
+
+static void single_test_make_mv_matrix_descriptor(
+    uint8_t *descriptor,
+    npu_dtype_t dtype,
+    uint32_t k)
+{
+    uint32_t numeric = single_test_numeric_config(
+        dtype, dtype, NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
+        0u, 0u);
+    uint32_t last_k =
+        ((k - 1u) % NPU_REF_KT) + 1u;
+
+    single_test_make_common_descriptor(
+        descriptor, NPU_WIRE_MATRIX_DESC_BYTES,
+        NPU_ENGINE_MATRIX, 0u,
+        SINGLE_TEST_MV_MATRIX_A,
+        SINGLE_TEST_MV_MATRIX_B, 0u,
+        SINGLE_TEST_MV_MATRIX_C, 0u, 0u,
+        numeric, UINT32_C(0x4d56504d));
+    single_test_put_u32(descriptor, 0x40u, 1u);
+    single_test_put_u32(descriptor, 0x44u, 1u);
+    single_test_put_u32(descriptor, 0x48u, k);
+    single_test_put_u32(descriptor, 0x4cu, 1u);
+    single_test_put_u32(descriptor, 0x50u, 1u);
+    single_test_put_u32(descriptor, 0x54u, 1u);
+    single_test_put_u32(descriptor, 0x58u, last_k);
+    single_test_put_u32(
+        descriptor, 0x5cu, UINT32_C(1) << 7u);
+    single_test_put_u32(
+        descriptor, 0x60u,
+        single_test_dtype_storage_bytes(dtype, k));
+    single_test_put_u32(descriptor, 0x68u, 4u);
+    descriptor[0x90u] =
+        single_test_matrix_linear_pack(dtype);
+    descriptor[0x91u] =
+        single_test_matrix_tiled_pack(dtype);
+    descriptor[0x92u] = 4u;
+    descriptor[0x93u] = 0u;
+    descriptor[0x94u] = NPU_OVERFLOW_SATURATE;
+    descriptor[0x95u] = 0u;
+    descriptor[0xa4u] = 0u;
+    descriptor[0xa5u] = 0u;
+    descriptor[0xa6u] = 8u;
+}
+
+static void single_test_make_mv_vector_descriptor(
+    uint8_t *descriptor,
+    npu_dtype_t dtype,
+    uint8_t opcode,
+    uint32_t length)
+{
+    uint8_t fma = opcode == NPU_VECTOR_FMA ? 1u : 0u;
+    uint32_t source_bytes =
+        single_test_dtype_storage_bytes(dtype, length);
+    uint32_t numeric = single_test_numeric_config(
+        dtype, dtype,
+        fma != 0u ? NPU_DTYPE_INT32 : NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
+        1u, NPU_SCALE_PER_TENSOR, 0u, 0u);
+
+    single_test_make_common_descriptor(
+        descriptor, NPU_WIRE_VECTOR_DESC_BYTES,
+        NPU_ENGINE_VECTOR, 0u,
+        SINGLE_TEST_MV_VECTOR_SRC0,
+        SINGLE_TEST_MV_VECTOR_SRC1,
+        fma != 0u ? SINGLE_TEST_MV_VECTOR_SRC2 : 0u,
+        SINGLE_TEST_MV_VECTOR_DST, 0u, 0u,
+        numeric, UINT32_C(0x4d565056));
+    single_test_put_u32(descriptor, 0x40u, 1u);
+    single_test_put_u32(descriptor, 0x44u, length);
+    single_test_put_u32(descriptor, 0x48u, length);
+    single_test_put_u32(
+        descriptor, 0x50u,
+        dtype == NPU_DTYPE_INT4
+            ? 0u
+            : single_test_dtype_storage_bytes(dtype, 1u));
+    single_test_put_u32(
+        descriptor, 0x54u, source_bytes);
+    single_test_put_u32(
+        descriptor, 0x58u,
+        dtype == NPU_DTYPE_INT4
+            ? 0u
+            : single_test_dtype_storage_bytes(dtype, 1u));
+    single_test_put_u32(
+        descriptor, 0x5cu, source_bytes);
+    if (fma != 0u) {
+        single_test_put_u32(descriptor, 0x60u, 4u);
+        single_test_put_u32(
+            descriptor, 0x64u, length * 4u);
+    }
+    single_test_put_u32(descriptor, 0x68u, 4u);
+    single_test_put_u32(
+        descriptor, 0x6cu, length * 4u);
+    descriptor[0x78u] = 0u;
+    descriptor[0x79u] = NPU_COMPARE_EQ;
+    descriptor[0x7au] = NPU_OVERFLOW_SATURATE;
+    descriptor[0x7bu] = 0u;
+    single_test_put_u32(
+        descriptor, 0x80u, UINT32_C(0x3f800000));
+    single_test_put_u32(
+        descriptor, 0x84u, UINT32_C(0x3f800000));
+    single_test_put_u32(
+        descriptor, 0x88u,
+        fma != 0u ? UINT32_C(0x3f800000) : 0u);
+    single_test_put_u32(
+        descriptor, 0x8cu, UINT32_C(0x3f800000));
+}
+
+static int32_t single_test_mv_source0(uint32_t element)
+{
+    return (int32_t)(element % 5u) - 2;
+}
+
+static int32_t single_test_mv_source1(uint32_t element)
+{
+    return (int32_t)(element % 7u) - 3;
+}
+
+static int32_t single_test_mv_source2(uint32_t element)
+{
+    return (int32_t)(element % 11u) - 5;
+}
+
+static void single_test_prepare_mv_data(
+    single_test_env_t *env,
+    npu_dtype_t dtype,
+    uint8_t vector_opcode,
+    uint32_t matrix_k,
+    uint32_t vector_length)
+{
+    uint32_t b_elements =
+        ((matrix_k + NPU_REF_KT - 1u) / NPU_REF_KT) *
+        NPU_REF_KT * NPU_REF_NT;
+    uint32_t element;
+
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_MATRIX_A], 0,
+        single_test_dtype_storage_bytes(dtype, matrix_k));
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_MATRIX_B], 0,
+        single_test_dtype_storage_bytes(dtype, b_elements));
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_MATRIX_C], 0xa5, 4u);
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_VECTOR_SRC0], 0,
+        single_test_dtype_storage_bytes(dtype, vector_length));
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_VECTOR_SRC1], 0,
+        single_test_dtype_storage_bytes(dtype, vector_length));
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_VECTOR_SRC2], 0,
+        vector_length * 4u);
+    (void)memset(
+        &env->l1[SINGLE_TEST_MV_VECTOR_DST], 0xa5,
+        vector_length * 4u);
+
+    for (element = 0u; element < matrix_k; element++) {
+        uint32_t b_linear =
+            (element / NPU_REF_KT) *
+                NPU_REF_KT * NPU_REF_NT +
+            (element % NPU_REF_KT) * NPU_REF_NT;
+
+        single_test_store_integer(
+            env->l1, SINGLE_TEST_MV_MATRIX_A,
+            dtype, element, 1);
+        single_test_store_integer(
+            env->l1, SINGLE_TEST_MV_MATRIX_B,
+            dtype, b_linear, 2);
+    }
+    for (element = 0u; element < vector_length; element++) {
+        single_test_store_integer(
+            env->l1, SINGLE_TEST_MV_VECTOR_SRC0,
+            dtype, element,
+            single_test_mv_source0(element));
+        single_test_store_integer(
+            env->l1, SINGLE_TEST_MV_VECTOR_SRC1,
+            dtype, element,
+            single_test_mv_source1(element));
+        if (vector_opcode == NPU_VECTOR_FMA) {
+            single_test_store_integer(
+                env->l1, SINGLE_TEST_MV_VECTOR_SRC2,
+                NPU_DTYPE_INT32, element,
+                single_test_mv_source2(element));
+        }
+    }
+}
+
 static void single_test_make_command(uint16_t command_id,
                                      uint64_t *low_beat,
                                      uint64_t *high_beat)
@@ -414,8 +690,9 @@ static void single_test_make_command(uint16_t command_id,
     npu_cmd_encode(&command, low_beat, high_beat);
 }
 
-static void single_test_make_engine_command(
+static void single_test_make_engine_command_at(
     uint16_t command_id,
+    uint64_t desc_addr,
     npu_engine_t engine,
     uint8_t opcode,
     uint64_t *low_beat,
@@ -424,7 +701,7 @@ static void single_test_make_engine_command(
     npu_cmd_t command;
 
     (void)memset(&command, 0, sizeof(command));
-    command.desc_addr = SINGLE_TEST_DESC_ADDR;
+    command.desc_addr = desc_addr;
     command.command_id = command_id;
     command.engine = engine;
     command.opcode = opcode;
@@ -3656,9 +3933,10 @@ static int single_test_issue_submit(
     return __LINE__;
 }
 
-static int single_test_issue_engine(
+static int single_test_issue_engine_at(
     single_test_env_t *env,
     uint16_t command_id,
+    uint64_t desc_addr,
     npu_engine_t engine,
     uint8_t opcode)
 {
@@ -3671,9 +3949,9 @@ static int single_test_issue_engine(
     uint8_t accepted = 0u;
     uint8_t response_seen = 0u;
 
-    single_test_make_engine_command(
-        command_id, engine, opcode, &low_beat,
-        &high_beat);
+    single_test_make_engine_command_at(
+        command_id, desc_addr, engine, opcode,
+        &low_beat, &high_beat);
     for (cycle = 0u; cycle < 64u; cycle++) {
         single_test_core_inputs(env, &inputs);
         inputs.issue_valid_i = 1u;
@@ -3718,6 +3996,17 @@ static int single_test_issue_engine(
     return __LINE__;
 }
 
+static int single_test_issue_engine(
+    single_test_env_t *env,
+    uint16_t command_id,
+    npu_engine_t engine,
+    uint8_t opcode)
+{
+    return single_test_issue_engine_at(
+        env, command_id, SINGLE_TEST_DESC_ADDR,
+        engine, opcode);
+}
+
 static int single_test_start_engine_task(
     single_test_env_t *env,
     uint16_t command_id,
@@ -3733,6 +4022,232 @@ static int single_test_start_engine_task(
         NPU_LSC_CORE_CONTROL_START, 0x66u));
     SINGLE_TEST_CALL(single_test_issue_engine(
         env, command_id, engine, opcode));
+    return 0;
+}
+
+static int single_test_start_core_for_tasks(
+    single_test_env_t *env)
+{
+    SINGLE_TEST_CALL(single_test_wait_idle(env));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_M_AXI_ADDR_LIMIT,
+        UINT64_C(0x00000000000ffff8), 0x64u));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_CORE_CONTROL,
+        NPU_LSC_CORE_CONTROL_START, 0x66u));
+    return 0;
+}
+
+static int single_test_wait_task_terminal(
+    single_test_env_t *env,
+    uint16_t command_id,
+    npu_engine_t engine,
+    uint8_t opcode)
+{
+    npu_single_core_cycle_core_inputs_t inputs;
+    npu_single_core_cycle_core_outputs_t outputs;
+    npu_single_core_cycle_noc_outputs_t noc_outputs;
+    uint32_t cycle;
+
+    for (cycle = 0u; cycle < SINGLE_TEST_MAX_CYCLES; cycle++) {
+        SINGLE_TEST_CALL(single_test_noc_tick(
+            env, &noc_outputs));
+        single_test_core_inputs(env, &inputs);
+        inputs.issue_rsp_ready_i = 1u;
+        single_test_core_tick(env, &inputs, &outputs);
+        if (outputs.ts.terminal_valid == 0u) {
+            continue;
+        }
+        TEST_CHECK(outputs.ts.terminal_task_id == command_id);
+        TEST_CHECK(
+            outputs.ts.terminal_status == NPU_STATUS_SUCCESS);
+        TEST_CHECK(outputs.ts.terminal_engine == engine);
+        TEST_CHECK(outputs.ts.terminal_opcode == opcode);
+        return 0;
+    }
+    return __LINE__;
+}
+
+static int single_test_mv_check_results(
+    const single_test_env_t *env,
+    uint8_t vector_opcode,
+    uint32_t matrix_k,
+    uint32_t vector_length)
+{
+    uint32_t element;
+
+    TEST_CHECK(
+        single_test_get_u32(
+            env->l1, SINGLE_TEST_MV_MATRIX_C) ==
+        matrix_k * 2u);
+    for (element = 0u; element < vector_length; element++) {
+        int32_t expected =
+            single_test_mv_source0(element) *
+            single_test_mv_source1(element);
+
+        if (vector_opcode == NPU_VECTOR_FMA) {
+            expected += single_test_mv_source2(element);
+        }
+        TEST_CHECK(
+            single_test_get_u32(
+                env->l1,
+                SINGLE_TEST_MV_VECTOR_DST +
+                    (size_t)element * 4u) ==
+            (uint32_t)expected);
+    }
+    return 0;
+}
+
+static int single_test_mv_shared_concurrent(
+    single_test_env_t *env,
+    uint8_t vector_opcode)
+{
+    const uint32_t matrix_k = 1024u;
+    const uint32_t vector_length = 512u;
+    uint8_t *matrix_descriptor =
+        &env->ddr[
+            (size_t)SINGLE_TEST_MV_MATRIX_DESC_ADDR];
+    uint8_t *vector_descriptor =
+        &env->ddr[
+            (size_t)SINGLE_TEST_MV_VECTOR_DESC_ADDR];
+    npu_single_core_cycle_core_inputs_t inputs;
+    npu_single_core_cycle_core_outputs_t outputs;
+    npu_single_core_cycle_noc_outputs_t noc_outputs;
+    const npu_mv_pe_cycle_perf_t *perf;
+    uint32_t cycle;
+    uint32_t matrix_terminal_count = 0u;
+    uint32_t vector_terminal_count = 0u;
+
+    single_test_make_mv_matrix_descriptor(
+        matrix_descriptor, NPU_DTYPE_INT8, matrix_k);
+    single_test_make_mv_vector_descriptor(
+        vector_descriptor, NPU_DTYPE_INT8,
+        vector_opcode, vector_length);
+    single_test_prepare_mv_data(
+        env, NPU_DTYPE_INT8, vector_opcode,
+        matrix_k, vector_length);
+    SINGLE_TEST_CALL(single_test_start_core_for_tasks(env));
+    SINGLE_TEST_CALL(single_test_issue_engine_at(
+        env, SINGLE_TEST_MV_MATRIX_COMMAND,
+        SINGLE_TEST_MV_MATRIX_DESC_ADDR,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM));
+    SINGLE_TEST_CALL(single_test_issue_engine_at(
+        env, SINGLE_TEST_MV_VECTOR_COMMAND,
+        SINGLE_TEST_MV_VECTOR_DESC_ADDR,
+        NPU_ENGINE_VECTOR, vector_opcode));
+
+    for (cycle = 0u;
+         cycle < SINGLE_TEST_MAX_CYCLES &&
+         (matrix_terminal_count == 0u ||
+          vector_terminal_count == 0u);
+         cycle++) {
+        SINGLE_TEST_CALL(single_test_noc_tick(
+            env, &noc_outputs));
+        single_test_core_inputs(env, &inputs);
+        inputs.issue_rsp_ready_i = 1u;
+        single_test_core_tick(env, &inputs, &outputs);
+        if (outputs.ts.terminal_valid == 0u) {
+            continue;
+        }
+        TEST_CHECK(
+            outputs.ts.terminal_status == NPU_STATUS_SUCCESS);
+        if (outputs.ts.terminal_task_id ==
+            SINGLE_TEST_MV_MATRIX_COMMAND) {
+            TEST_CHECK(
+                outputs.ts.terminal_engine ==
+                NPU_ENGINE_MATRIX);
+            TEST_CHECK(
+                outputs.ts.terminal_opcode ==
+                NPU_MATRIX_GEMM);
+            matrix_terminal_count++;
+        } else {
+            TEST_CHECK(
+                outputs.ts.terminal_task_id ==
+                SINGLE_TEST_MV_VECTOR_COMMAND);
+            TEST_CHECK(
+                outputs.ts.terminal_engine ==
+                NPU_ENGINE_VECTOR);
+            TEST_CHECK(
+                outputs.ts.terminal_opcode ==
+                vector_opcode);
+            vector_terminal_count++;
+        }
+    }
+
+    TEST_CHECK(matrix_terminal_count == 1u);
+    TEST_CHECK(vector_terminal_count == 1u);
+    perf = &env->top.mv_pe.perf;
+    TEST_CHECK(perf->matrix_grant_count == 64u);
+    TEST_CHECK(perf->vector_grant_count == 256u);
+    TEST_CHECK(perf->conflict_count > 1u);
+    TEST_CHECK(perf->matrix_wait_count == 0u);
+    TEST_CHECK(perf->vector_wait_count != 0u);
+    TEST_CHECK(
+        perf->matrix_wait_count +
+            perf->vector_wait_count ==
+        perf->conflict_count);
+    TEST_CHECK(
+        perf->vector_wait_count <
+        perf->vector_grant_count);
+    SINGLE_TEST_CALL(single_test_mv_check_results(
+        env, vector_opcode, matrix_k, vector_length));
+    return 0;
+}
+
+static int single_test_mv_shared_dtype(
+    single_test_env_t *env,
+    npu_dtype_t dtype)
+{
+    const uint32_t matrix_k = 2u;
+    const uint32_t vector_length = 4u;
+    uint8_t *matrix_descriptor =
+        &env->ddr[
+            (size_t)SINGLE_TEST_MV_MATRIX_DESC_ADDR];
+    uint8_t *vector_descriptor =
+        &env->ddr[
+            (size_t)SINGLE_TEST_MV_VECTOR_DESC_ADDR];
+    uint64_t matrix_grants_before;
+    uint64_t vector_grants_before;
+
+    single_test_make_mv_matrix_descriptor(
+        matrix_descriptor, dtype, matrix_k);
+    single_test_make_mv_vector_descriptor(
+        vector_descriptor, dtype,
+        NPU_VECTOR_MUL, vector_length);
+    single_test_prepare_mv_data(
+        env, dtype, NPU_VECTOR_MUL,
+        matrix_k, vector_length);
+    SINGLE_TEST_CALL(single_test_start_core_for_tasks(env));
+
+    matrix_grants_before =
+        env->top.mv_pe.perf.matrix_grant_count;
+    SINGLE_TEST_CALL(single_test_issue_engine_at(
+        env, SINGLE_TEST_MV_MATRIX_COMMAND,
+        SINGLE_TEST_MV_MATRIX_DESC_ADDR,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM));
+    SINGLE_TEST_CALL(single_test_wait_task_terminal(
+        env, SINGLE_TEST_MV_MATRIX_COMMAND,
+        NPU_ENGINE_MATRIX, NPU_MATRIX_GEMM));
+    TEST_CHECK(
+        env->top.mv_pe.perf.matrix_grant_count -
+            matrix_grants_before ==
+        1u);
+
+    vector_grants_before =
+        env->top.mv_pe.perf.vector_grant_count;
+    SINGLE_TEST_CALL(single_test_issue_engine_at(
+        env, SINGLE_TEST_MV_VECTOR_COMMAND,
+        SINGLE_TEST_MV_VECTOR_DESC_ADDR,
+        NPU_ENGINE_VECTOR, NPU_VECTOR_MUL));
+    SINGLE_TEST_CALL(single_test_wait_task_terminal(
+        env, SINGLE_TEST_MV_VECTOR_COMMAND,
+        NPU_ENGINE_VECTOR, NPU_VECTOR_MUL));
+    TEST_CHECK(
+        env->top.mv_pe.perf.vector_grant_count -
+            vector_grants_before ==
+        2u);
+    SINGLE_TEST_CALL(single_test_mv_check_results(
+        env, NPU_VECTOR_MUL, matrix_k, vector_length));
     return 0;
 }
 
@@ -4583,6 +5098,26 @@ int test_single_core_cycle(void)
     SINGLE_TEST_CALL(single_test_env_init(env));
     SINGLE_TEST_CALL(single_test_reset_release(env));
     SINGLE_TEST_CALL(single_test_matrix_task(env));
+
+    SINGLE_TEST_CALL(single_test_env_init(env));
+    SINGLE_TEST_CALL(single_test_reset_release(env));
+    SINGLE_TEST_CALL(single_test_mv_shared_concurrent(
+        env, NPU_VECTOR_MUL));
+
+    SINGLE_TEST_CALL(single_test_env_init(env));
+    SINGLE_TEST_CALL(single_test_reset_release(env));
+    SINGLE_TEST_CALL(single_test_mv_shared_concurrent(
+        env, NPU_VECTOR_FMA));
+
+    SINGLE_TEST_CALL(single_test_env_init(env));
+    SINGLE_TEST_CALL(single_test_reset_release(env));
+    SINGLE_TEST_CALL(single_test_mv_shared_dtype(
+        env, NPU_DTYPE_INT4));
+
+    SINGLE_TEST_CALL(single_test_env_init(env));
+    SINGLE_TEST_CALL(single_test_reset_release(env));
+    SINGLE_TEST_CALL(single_test_mv_shared_dtype(
+        env, NPU_DTYPE_INT16));
 
     SINGLE_TEST_CALL(single_test_env_init(env));
     SINGLE_TEST_CALL(single_test_reset_release(env));
