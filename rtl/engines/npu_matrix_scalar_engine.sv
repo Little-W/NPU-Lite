@@ -126,6 +126,9 @@ module npu_matrix_scalar_engine (
   logic signed [63:0] result_q;
   logic signed [63:0] epilogue_input_q;
   logic signed [63:0] epilogue_value_q;
+  logic signed [64:0] requant_high_product_q;
+  logic [63:0] requant_low_product_q;
+  logic requant_mul_phase_q;
   logic signed [127:0] requant_product_q;
   logic requant_negative_q;
   logic signed [7:0] requant_shift_q;
@@ -143,6 +146,10 @@ module npu_matrix_scalar_engine (
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
+
+  wire signed [64:0] requant_product_high =
+    requant_high_product_q +
+    $signed({33'd0, requant_low_product_q[63:32]});
 
   wire [7:0] desc_version = desc_q[7:0];
   wire [7:0] desc_type = desc_q[15:8];
@@ -449,6 +456,9 @@ module npu_matrix_scalar_engine (
       src2_addr_valid_q <= 1'b0;
       bias_addr_valid_q <= 1'b0;
       requant_addr_valid_q <= 1'b0;
+      requant_high_product_q <= 65'sd0;
+      requant_low_product_q <= 64'd0;
+      requant_mul_phase_q <= 1'b0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -854,19 +864,33 @@ module npu_matrix_scalar_engine (
           if (relu_enable && epilogue_value < 0)
             epilogue_value = 64'sd0;
           epilogue_input_q <= epilogue_value;
-          if (requant_enable)
+          if (requant_enable) begin
+            requant_mul_phase_q <= 1'b0;
             state_q <= ST_EP_MUL;
-          else begin
+          end else begin
             epilogue_value_q <= epilogue_value;
             state_q <= ST_EP_CLIP;
           end
         end
 
         ST_EP_MUL: begin
-          requant_product_q <=
-            epilogue_input_q *
-            $signed({1'b0, requant_entry_q[31:0]});
-          state_q <= ST_EP_ABS;
+          if (!requant_mul_phase_q) begin
+            requant_high_product_q <=
+              $signed(epilogue_input_q[63:32]) *
+              $signed({1'b0, requant_entry_q[31:0]});
+            requant_low_product_q <=
+              $unsigned(epilogue_input_q[31:0]) *
+              $unsigned(requant_entry_q[31:0]);
+            requant_mul_phase_q <= 1'b1;
+          end else begin
+            requant_product_q <= {
+              {31{requant_product_high[64]}},
+              requant_product_high,
+              requant_low_product_q[31:0]
+            };
+            requant_mul_phase_q <= 1'b0;
+            state_q <= ST_EP_ABS;
+          end
         end
 
         ST_EP_ABS: begin

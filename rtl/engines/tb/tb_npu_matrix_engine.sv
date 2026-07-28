@@ -1,6 +1,9 @@
 module tb_npu_matrix_engine;
   import npu_engine_pkg::*;
 
+  localparam logic [4:0] MATRIX_ST_EP_MUL = 5'd16;
+  localparam logic [4:0] MATRIX_ST_EP_ABS = 5'd24;
+
   logic clk;
   logic reset_n;
   logic task_valid;
@@ -89,6 +92,13 @@ module tb_npu_matrix_engine;
     return $signed({
       l1.mem[address + 3],
       l1.mem[address + 2],
+      l1.mem[address + 1],
+      l1.mem[address]
+    });
+  endfunction
+
+  function automatic logic signed [15:0] read_s16(input integer address);
+    return $signed({
       l1.mem[address + 1],
       l1.mem[address]
     });
@@ -571,6 +581,230 @@ module tb_npu_matrix_engine;
     end
   endtask
 
+  task automatic run_requant_int16_case(
+    input integer k_count,
+    input logic signed [15:0] fixed_a,
+    input logic signed [15:0] fixed_b,
+    input logic use_random_data,
+    input logic [31:0] seed,
+    input logic signed [7:0] shift_value,
+    input logic require_large_accumulator,
+    input string case_name
+  );
+    logic [31:0] numeric;
+    logic [31:0] random_state;
+    logic signed [15:0] a_sample;
+    logic signed [15:0] b_sample;
+    logic signed [31:0] product_term;
+    logic signed [63:0] accumulator;
+    logic signed [127:0] expected_product;
+    logic [127:0] expected_magnitude;
+    logic signed [127:0] expected_scaled;
+    logic signed [15:0] expected_output;
+    integer timeout;
+    integer mul_cycles;
+    logic saw_first_phase;
+    logic saw_second_phase;
+    logic saw_product;
+    begin
+      for (int byte_index = 'h100;
+           byte_index < 'h508;
+           byte_index++)
+        l1.mem[byte_index] = 8'd0;
+
+      random_state = seed;
+      accumulator = 64'sd0;
+      for (int k_index = 0; k_index < k_count; k_index++) begin
+        if (use_random_data) begin
+          random_state =
+            random_state * 32'd1664525 + 32'd1013904223;
+          a_sample = $signed(random_state[15:0]);
+          random_state =
+            random_state * 32'd1664525 + 32'd1013904223;
+          b_sample = $signed(random_state[15:0]);
+        end else begin
+          a_sample = fixed_a;
+          b_sample = fixed_b;
+        end
+        write_packed_value(
+          'h100 + 2 * k_index,
+          NPU_DTYPE_INT16,
+          1'b0,
+          a_sample
+        );
+        write_packed_value(
+          'h200 + 2 * k_index,
+          NPU_DTYPE_INT16,
+          1'b0,
+          b_sample
+        );
+        product_term = a_sample * b_sample;
+        accumulator =
+          accumulator +
+          $signed({{32{product_term[31]}}, product_term});
+      end
+
+      if (require_large_accumulator &&
+          !(accumulator >= 64'sd4294967296 ||
+            accumulator <= -64'sd4294967296))
+        $fatal(
+          1,
+          "%s accumulator %0d does not exercise high word",
+          case_name,
+          accumulator
+        );
+
+      l1.mem['h500] = 8'hff;
+      l1.mem['h501] = 8'hff;
+      l1.mem['h502] = 8'hff;
+      l1.mem['h503] = 8'hff;
+      l1.mem['h504] = shift_value;
+
+      desc = '0;
+      opcode = NPU_MATRIX_GEMM;
+      put8('h00, 8'h01);
+      put8('h01, 8'h02);
+      put16('h02, 16'd256);
+      put64('h08, 64'h100);
+      put64('h10, 64'h200);
+      put64('h20, 64'h400);
+      put64('h30, 64'h500);
+      numeric = 32'd0;
+      numeric[1:0] = NPU_DTYPE_INT16;
+      numeric[3:2] = NPU_DTYPE_INT16;
+      numeric[5:4] = NPU_DTYPE_INT32;
+      numeric[7:6] = NPU_DTYPE_INT16;
+      numeric[11:10] = 2'd1;
+      put32('h38, numeric);
+      put32('h40, 32'd1);
+      put32('h44, 32'd1);
+      put32('h48, k_count);
+      put32('h4c, 32'd1);
+      put32('h50, 32'd1);
+      put32('h54, 32'd1);
+      put32(
+        'h58,
+        (k_count % 16) == 0 ? 32'd16 : 32'(k_count % 16)
+      );
+      put32('h5c, 32'h0000_00a0);
+      put32('h60, 32'(2 * k_count));
+      put32('h64, 32'd2);
+      put32('h68, 32'd2);
+      put8('h90, 8'd5);
+      put8('h91, 8'd5);
+      put8('h92, 8'd5);
+      put8('h93, 8'd0);
+      put8('h94, 8'd0);
+      put8('h95, 8'd0);
+      put32('h9c, 32'd1);
+      put32('ha0, 32'd0);
+      put8('ha4, 8'd1);
+      put8('ha5, 8'd0);
+      put8('ha6, 8'd8);
+      put32('ha8, 32'd8);
+
+      expected_product =
+        $signed({{64{accumulator[63]}}, accumulator}) *
+        $signed({95'd0, 1'b0, 32'hffff_ffff});
+      expected_magnitude =
+        expected_product < 0 ?
+        $unsigned(-expected_product) :
+        $unsigned(expected_product);
+      expected_scaled =
+        expected_product < 0 ?
+        -$signed(expected_magnitude >> shift_value) :
+        $signed(expected_magnitude >> shift_value);
+      if (expected_scaled > 128'sd32767)
+        expected_output = 16'sd32767;
+      else if (expected_scaled < -128'sd32768)
+        expected_output = -16'sd32768;
+      else
+        expected_output = expected_scaled[15:0];
+
+      timeout = 0;
+      while (!task_ready && timeout < 1000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!task_ready)
+        $fatal(1, "%s task_ready timeout", case_name);
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+
+      timeout = 0;
+      mul_cycles = 0;
+      saw_first_phase = 1'b0;
+      saw_second_phase = 1'b0;
+      saw_product = 1'b0;
+      while (!done_valid && timeout < 20000) begin
+        @(negedge clk);
+        timeout = timeout + 1;
+        if (dut.u_scalar_engine.state_q == MATRIX_ST_EP_MUL) begin
+          mul_cycles = mul_cycles + 1;
+          if (dut.u_scalar_engine.requant_mul_phase_q)
+            saw_second_phase = 1'b1;
+          else
+            saw_first_phase = 1'b1;
+        end
+        if (dut.u_scalar_engine.state_q == MATRIX_ST_EP_ABS) begin
+          saw_product = 1'b1;
+          if ($signed(dut.u_scalar_engine.requant_product_q) !==
+              expected_product)
+            $fatal(
+              1,
+              "%s product got=%032x expected=%032x",
+              case_name,
+              dut.u_scalar_engine.requant_product_q,
+              expected_product
+            );
+        end
+      end
+      if (!done_valid)
+        $fatal(1, "%s completion timeout", case_name);
+      if (done_status !== NPU_STATUS_SUCCESS)
+        $fatal(
+          1,
+          "%s status %02x expected success",
+          case_name,
+          done_status
+        );
+      if (done_progress !== 64'd1)
+        $fatal(
+          1,
+          "%s progress %0d expected 1",
+          case_name,
+          done_progress
+        );
+      if (!(saw_first_phase && saw_second_phase &&
+            saw_product && mul_cycles == 2))
+        $fatal(
+          1,
+          "%s multiply phases first=%0d second=%0d product=%0d cycles=%0d",
+          case_name,
+          saw_first_phase,
+          saw_second_phase,
+          saw_product,
+          mul_cycles
+        );
+      if (read_s16('h400) !== expected_output)
+        $fatal(
+          1,
+          "%s output got=%0d expected=%0d accumulator=%0d",
+          case_name,
+          read_s16('h400),
+          expected_output,
+          accumulator
+        );
+      if (use_random_data &&
+          (accumulator >= 64'sd4294967296 ||
+           accumulator <= -64'sd4294967296))
+        requant_random_high_count =
+          requant_random_high_count + 1;
+    end
+  endtask
+
   task automatic submit_and_expect(input logic [7:0] expected_status);
     integer timeout;
     begin
@@ -600,6 +834,8 @@ module tb_npu_matrix_engine;
                done_fault_addr);
     end
   endtask
+
+  integer requant_random_high_count;
 
   initial begin
     clk = 1'b0;
@@ -821,6 +1057,41 @@ module tb_npu_matrix_engine;
     run_fast_dip_case(
       NPU_DTYPE_INT4, 8'd3, NPU_MATRIX_GEMM, 1
     );
+
+    requant_random_high_count = 0;
+    run_requant_int16_case(
+      1, 16'sd0, 16'sd1, 1'b0, 32'd0,
+      8'sd0, 1'b0, "requant zero input"
+    );
+    run_requant_int16_case(
+      1, 16'sd1, 16'sd1, 1'b0, 32'd0,
+      8'sd31, 1'b0, "requant one input"
+    );
+    run_requant_int16_case(
+      1, -16'sd1, 16'sd1, 1'b0, 32'd0,
+      8'sd31, 1'b0, "requant negative input"
+    );
+    run_requant_int16_case(
+      5, 16'sd32767, 16'sd32767, 1'b0, 32'd0,
+      8'sd50, 1'b1, "requant positive high-word accumulator"
+    );
+    run_requant_int16_case(
+      5, -16'sd32768, 16'sd32767, 1'b0, 32'd0,
+      8'sd50, 1'b1, "requant negative high-word accumulator"
+    );
+    for (int random_case = 0; random_case < 32; random_case++)
+      run_requant_int16_case(
+        64, 16'sd0, 16'sd0, 1'b1,
+        32'h3141_5926 ^ (32'(random_case) * 32'h9e37_79b9),
+        8'sd50, 1'b0,
+        $sformatf("requant random reference %0d", random_case)
+      );
+    if (requant_random_high_count < 4)
+      $fatal(
+        1,
+        "random references exercised only %0d large accumulators",
+        requant_random_high_count
+      );
 
     $display("tb_npu_matrix_engine PASS");
     $finish;
