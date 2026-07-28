@@ -1,0 +1,428 @@
+`timescale 1ns/1ps
+
+module tb_npu_matrix_multi_dtype_outer_engine;
+
+  import npu_engine_pkg::*;
+
+  localparam integer MEM_BYTES = 65536;
+  localparam integer A_BASE = 'h1000;
+  localparam integer B_BASE = 'h4000;
+  localparam integer C_BASE = 'hc000;
+
+  logic clk;
+  logic reset_n;
+  logic task_valid;
+  logic task_ready;
+  logic [7:0] opcode;
+  logic [11:0] command_id;
+  logic [2047:0] desc;
+  logic done_valid;
+  logic done_ready;
+  logic [7:0] done_status;
+  logic [47:0] done_fault_addr;
+  logic [63:0] done_progress;
+  logic l1_req_valid;
+  logic l1_req_ready;
+  logic l1_req_write;
+  logic [19:0] l1_req_addr;
+  logic [63:0] l1_req_wdata;
+  logic [7:0] l1_req_wstrb;
+  logic l1_rsp_valid;
+  logic l1_rsp_ready;
+  logic [63:0] l1_rsp_rdata;
+  logic [2:0] l1_rsp_status;
+
+  npu_matrix_multi_dtype_outer_engine dut (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid),
+    .task_ready_o(task_ready),
+    .opcode_i(opcode),
+    .command_id_i(command_id),
+    .desc_i(desc),
+    .done_valid_o(done_valid),
+    .done_ready_i(done_ready),
+    .done_status_o(done_status),
+    .done_fault_addr_o(done_fault_addr),
+    .done_progress_o(done_progress),
+    .l1_req_valid_o(l1_req_valid),
+    .l1_req_ready_i(l1_req_ready),
+    .l1_req_write_o(l1_req_write),
+    .l1_req_addr_o(l1_req_addr),
+    .l1_req_wdata_o(l1_req_wdata),
+    .l1_req_wstrb_o(l1_req_wstrb),
+    .l1_rsp_valid_i(l1_rsp_valid),
+    .l1_rsp_ready_o(l1_rsp_ready),
+    .l1_rsp_rdata_i(l1_rsp_rdata),
+    .l1_rsp_status_i(l1_rsp_status)
+  );
+
+  npu_single_beat_memory_model #(
+    .MEM_BYTES(MEM_BYTES)
+  ) l1 (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .req_valid_i(l1_req_valid),
+    .req_ready_o(l1_req_ready),
+    .req_write_i(l1_req_write),
+    .req_addr_i(l1_req_addr),
+    .req_wdata_i(l1_req_wdata),
+    .req_wstrb_i(l1_req_wstrb),
+    .req_burst_len_i(8'd0),
+    .rsp_valid_o(l1_rsp_valid),
+    .rsp_ready_i(l1_rsp_ready),
+    .rsp_rdata_o(l1_rsp_rdata),
+    .rsp_status_o(l1_rsp_status)
+  );
+
+  always #5 clk = ~clk;
+
+  task automatic put8(
+    input integer byte_offset,
+    input logic [7:0] value
+  );
+    desc[byte_offset * 8 +: 8] = value;
+  endtask
+
+  task automatic put16(
+    input integer byte_offset,
+    input logic [15:0] value
+  );
+    desc[byte_offset * 8 +: 16] = value;
+  endtask
+
+  task automatic put32(
+    input integer byte_offset,
+    input logic [31:0] value
+  );
+    desc[byte_offset * 8 +: 32] = value;
+  endtask
+
+  task automatic put64(
+    input integer byte_offset,
+    input logic [63:0] value
+  );
+    desc[byte_offset * 8 +: 64] = value;
+  endtask
+
+  function automatic integer packed_byte_offset(
+    input logic [1:0] dtype,
+    input integer element
+  );
+    case (dtype)
+      NPU_DTYPE_INT16: return element * 2;
+      NPU_DTYPE_INT8:  return element;
+      default:         return element / 2;
+    endcase
+  endfunction
+
+  function automatic integer tiled_b_byte_offset(
+    input logic [1:0] dtype,
+    input integer row,
+    input integer col,
+    input integer n_size
+  );
+    integer element_index;
+    integer n_tiles;
+    begin
+      n_tiles = (n_size + 7) / 8;
+      element_index =
+        ((((row / 16) * n_tiles + (col / 8)) * 16 +
+          (row % 16)) * 8) + (col % 8);
+      if (dtype == NPU_DTYPE_INT4)
+        return element_index / 2;
+      if (dtype == NPU_DTYPE_INT8)
+        return element_index;
+      return element_index * 2;
+    end
+  endfunction
+
+  function automatic integer a_value(
+    input logic [1:0] dtype,
+    input integer row,
+    input integer k
+  );
+    integer raw;
+    begin
+      raw = ((row * 7 + k * 5 + 3) % 9) - 4;
+      if (dtype == NPU_DTYPE_INT4)
+        return raw;
+      return raw * 3;
+    end
+  endfunction
+
+  function automatic integer b_value(
+    input logic [1:0] dtype,
+    input integer k,
+    input integer col
+  );
+    integer raw;
+    begin
+      raw = ((k * 3 + col * 5 + 1) % 7) - 3;
+      if (dtype == NPU_DTYPE_INT16)
+        return raw * 5;
+      return raw;
+    end
+  endfunction
+
+  function automatic integer old_c_value(
+    input integer row,
+    input integer col
+  );
+    return row * 11 - col * 3 + 7;
+  endfunction
+
+  task automatic write_packed_value(
+    input integer address,
+    input logic [1:0] dtype,
+    input logic element_odd,
+    input integer value
+  );
+    begin
+      case (dtype)
+        NPU_DTYPE_INT16: begin
+          l1.mem[address] = value[7:0];
+          l1.mem[address + 1] = value[15:8];
+        end
+        NPU_DTYPE_INT8:
+          l1.mem[address] = value[7:0];
+        default:
+          if (element_odd)
+            l1.mem[address][7:4] = value[3:0];
+          else
+            l1.mem[address][3:0] = value[3:0];
+      endcase
+    end
+  endtask
+
+  task automatic write_s32(
+    input integer address,
+    input integer value
+  );
+    begin
+      l1.mem[address] = value[7:0];
+      l1.mem[address + 1] = value[15:8];
+      l1.mem[address + 2] = value[23:16];
+      l1.mem[address + 3] = value[31:24];
+    end
+  endtask
+
+  function automatic integer read_s32(input integer address);
+    logic [31:0] value;
+    begin
+      value = {
+        l1.mem[address + 3],
+        l1.mem[address + 2],
+        l1.mem[address + 1],
+        l1.mem[address]
+      };
+      return $signed(value);
+    end
+  endfunction
+
+  task automatic build_desc(
+    input logic [1:0] dtype,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size
+  );
+    integer a_stride;
+    integer b_stride;
+    integer numeric;
+    begin
+      case (dtype)
+        NPU_DTYPE_INT16: begin
+          a_stride = k_size * 2;
+          b_stride = n_size * 2;
+        end
+        NPU_DTYPE_INT8: begin
+          a_stride = k_size;
+          b_stride = n_size;
+        end
+        default: begin
+          a_stride = (k_size + 1) / 2;
+          b_stride = (n_size + 1) / 2;
+        end
+      endcase
+
+      desc = '0;
+      opcode = NPU_MATRIX_GEMM_ACCUM;
+      put8('h00, 8'h01);
+      put8('h01, 8'h02);
+      put16('h02, 16'd256);
+      put64('h08, 64'(A_BASE));
+      put64('h10, 64'(B_BASE));
+      put64('h18, 64'(C_BASE));
+      put64('h20, 64'(C_BASE));
+      numeric = {
+        24'd0,
+        NPU_DTYPE_INT32,
+        NPU_DTYPE_INT32,
+        dtype,
+        dtype
+      };
+      put32('h38, numeric);
+      put32('h40, m_size);
+      put32('h44, n_size);
+      put32('h48, k_size);
+      put32('h4c, 32'd1);
+      put32('h50, m_size % 8 == 0 ? 8 : m_size % 8);
+      put32('h54, n_size % 8 == 0 ? 8 : n_size % 8);
+      put32('h58, k_size % 16 == 0 ? 16 : k_size % 16);
+      put32('h5c, 32'h0000_0040);
+      put32('h60, a_stride);
+      put32('h64, b_stride);
+      put32('h68, n_size * 4);
+      put64('h80, 64'(m_size * n_size * 4));
+      put64('h88, 64'(m_size * n_size * 4));
+      case (dtype)
+        NPU_DTYPE_INT16: begin
+          put8('h90, 8'd5);
+          put8('h91, 8'd6);
+        end
+        NPU_DTYPE_INT8: begin
+          put8('h90, 8'd0);
+          put8('h91, 8'd2);
+        end
+        default: begin
+          put8('h90, 8'd1);
+          put8('h91, 8'd3);
+        end
+      endcase
+      put8('h92, 8'd4);
+    end
+  endtask
+
+  task automatic submit_task;
+    integer timeout;
+    begin
+      timeout = 0;
+      while (!task_ready && timeout < 100) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!task_ready)
+        $fatal(1, "task ready timeout");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 400000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid)
+        $fatal(1, "task completion timeout");
+      if (done_status != NPU_STATUS_SUCCESS)
+        $fatal(
+          1, "task status=%0d fault=%h",
+          done_status, done_fault_addr
+        );
+      @(posedge clk);
+    end
+  endtask
+
+  task automatic run_case(
+    input logic [1:0] dtype,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size,
+    input string label
+  );
+    integer address;
+    integer expected;
+    begin
+      for (integer byte_index = A_BASE;
+           byte_index < MEM_BYTES; byte_index++)
+        l1.mem[byte_index] = 8'd0;
+
+      for (integer row = 0; row < m_size; row++)
+        for (integer k = 0; k < k_size; k++) begin
+          address =
+            A_BASE + row *
+            (dtype == NPU_DTYPE_INT16 ? k_size * 2 :
+             dtype == NPU_DTYPE_INT8 ? k_size :
+             (k_size + 1) / 2) +
+            packed_byte_offset(dtype, k);
+          write_packed_value(
+            address, dtype, k[0], a_value(dtype, row, k)
+          );
+        end
+
+      for (integer k = 0; k < k_size; k++)
+        for (integer col = 0; col < n_size; col++) begin
+          address =
+            B_BASE +
+            tiled_b_byte_offset(dtype, k, col, n_size);
+          write_packed_value(
+            address, dtype, col[0], b_value(dtype, k, col)
+          );
+        end
+
+      for (integer row = 0; row < m_size; row++)
+        for (integer col = 0; col < n_size; col++)
+          write_s32(
+            C_BASE + (row * n_size + col) * 4,
+            old_c_value(row, col)
+          );
+
+      build_desc(dtype, m_size, n_size, k_size);
+      submit_task();
+
+      if (done_progress != 64'(m_size * n_size))
+        $fatal(
+          1, "%s progress=%0d expected=%0d",
+          label, done_progress, m_size * n_size
+        );
+
+      for (integer row = 0; row < m_size; row++) begin
+        for (integer col = 0; col < n_size; col++) begin
+          expected = old_c_value(row, col);
+          for (integer k = 0; k < k_size; k++)
+            expected +=
+              a_value(dtype, row, k) *
+              b_value(dtype, k, col);
+          address = C_BASE + (row * n_size + col) * 4;
+          if (read_s32(address) != expected)
+            $fatal(
+              1,
+              "%s row=%0d col=%0d got=%0d expected=%0d",
+              label, row, col, read_s32(address), expected
+            );
+        end
+      end
+
+      $display(
+        "%s PASS dtype=%0d M=%0d N=%0d K=%0d cycles=%0d slots=%0d useful=%0d",
+        label, dtype, m_size, n_size, k_size,
+        dut.compute_cycle_count,
+        dut.base_multiplier_slot_count,
+        dut.useful_product_count
+      );
+    end
+  endtask
+
+  initial begin
+    clk = 1'b0;
+    reset_n = 1'b0;
+    task_valid = 1'b0;
+    opcode = NPU_MATRIX_GEMM_ACCUM;
+    command_id = 12'd0;
+    desc = '0;
+    done_ready = 1'b1;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+
+    run_case(NPU_DTYPE_INT16, 1, 5, 3, "INT16 M1 tails");
+    run_case(NPU_DTYPE_INT16, 5, 7, 17, "INT16 M5 tails");
+    run_case(NPU_DTYPE_INT8, 1, 9, 5, "INT8 M1 tails");
+    run_case(NPU_DTYPE_INT8, 5, 5, 17, "INT8 M5 tails");
+    run_case(NPU_DTYPE_INT4, 1, 17, 9, "INT4 M1 cross N blocks");
+    run_case(NPU_DTYPE_INT4, 5, 7, 17, "INT4 M5 tails");
+
+    $display("tb_npu_matrix_multi_dtype_outer_engine PASS");
+    $finish;
+  end
+
+endmodule

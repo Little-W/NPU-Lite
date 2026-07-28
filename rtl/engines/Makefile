@@ -21,11 +21,12 @@ MATRIX_SRCS := \
 	npu_matrix_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	vector vector-fast complex clean
+	matrix-multi-dtype-outer vector vector-fast complex clean
 
 all: test
 
-test: dma matrix matrix-multi-precision vector vector-fast complex
+test: dma matrix matrix-multi-precision matrix-multi-dtype-outer \
+	vector vector-fast complex
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -65,6 +66,17 @@ matrix-multi-precision:
 		tb/tb_npu_matrix_multi_precision_group.sv
 	vvp $(OBJ_ROOT)/matrix-multi-precision/tb_npu_matrix_multi_precision_group.vvp
 
+matrix-multi-dtype-outer:
+	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
+	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
+		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_matrix_segmented_adder64.sv \
+		npu_matrix_multi_precision_group.sv \
+		npu_matrix_multi_dtype_outer_engine.sv \
+		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
+	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp
+
 vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
@@ -102,6 +114,12 @@ lint:
 		$(PKG) npu_matrix_base_mul4.sv \
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_multi_precision_group.sv
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module npu_matrix_multi_dtype_outer_engine \
+		$(PKG) npu_matrix_base_mul4.sv \
+		npu_matrix_segmented_adder64.sv \
+		npu_matrix_multi_precision_group.sv \
+		npu_matrix_multi_dtype_outer_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
 		$(PKG) ../dip/dip_base_mul4.sv npu_vector_packed_mul.sv \
