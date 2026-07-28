@@ -1,530 +1,323 @@
-# Matrix 与 Vector 共享多精度 MAC PE 的设计分析
+# Matrix 与 Vector 合并执行单元及共享多精度 MAC PE
 
-## 1. 分析对象与结论
+## 1. 设计结论
 
-本文检查当前 Matrix、Vector、任务调度器、顶层连接和 L1 Buffer，并给出 Matrix 与 Vector 物理合并、共享多精度 MAC PE 的建议结构。检查对象以当前 RTL 中的下列文件为主：
+当前 RTL 已将 Matrix 与 Integer Vector 合并到 `npu_matrix_vector_engine`。TaskScheduler 仍分别提交 Matrix 任务和 Vector 任务，因此指令编码、软件调用方法、Event 依赖和两类完成消息保持不变；执行侧则共用一套可配置多精度 MAC PE、一组 64-bit L1 客户端端口和一条 Matrix 到 Vector 的内部旁路。
 
-- `rtl/engines/npu_matrix_engine.sv`
-- `rtl/engines/npu_matrix_scalar_engine.sv`
-- `rtl/engines/npu_matrix_outer_engine.sv`
-- `rtl/engines/npu_matrix_multi_dtype_outer_engine.sv`
-- `rtl/engines/npu_matrix_multi_precision_group.sv`
-- `rtl/engines/npu_vector_engine.sv`
-- `rtl/engines/npu_vector_packed_mul.sv`
-- `rtl/control/npu_task_scheduler.sv`
-- `rtl/top/npu_single_core_top.sv`
-- `rtl/memory/npu_l1buf.sv`
+合并设计遵循以下规则：
 
-建议保留 Matrix 和 Vector 的两组任务握手及两组完成握手，在其下方加入 `npu_matrix_vector_engine`。对任务调度器而言，Matrix 和 Vector 仍是两个可独立调度的执行类别；在物理结构中，两者共享乘法阵列、乘积重组流水和乘加流水，非乘法类 Vector 指令继续由轻量整数 ALU 执行。
+1. `GEMM`、`BMM`、`GEMM_ACCUM` 和 `GEMM_ACCUM_HOLD` 的乘法都由共享 PE 完成。
+2. `VMUL_I` 和 `VFMA_I` 的乘法也由共享 PE 完成。
+3. Vector 的 ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 保留在 Vector 控制器内的轻量整数 ALU，不占用共享 PE。
+4. Matrix 有两个任务 context。普通 GEMM 类任务可以进入 context0 或 context1；需要本地部分和状态的 `GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` 和 `GEMM_ACCUM` 固定进入 context0。
+5. 两个 Matrix context 共用 PE 请求端口和 L1 请求端口。两个请求路由器使用轮转仲裁，并用 owner FIFO 把返回数据送回原 context。
+6. 本地部分和 RAM 只存在于 context0。context1 的 `LOCAL_PSUM_ENABLE=0`，综合时不会为 context1 生成第二份本地部分和 RAM。
+7. `npu_matrix_psum_pipeline` 把 PE 请求发出与上一个 PE 结果的部分和更新分开。同一 Matrix 任务内，下一次 PE 请求可以与上一次部分和更新在相邻流水阶段同时推进。
+8. TaskScheduler 保存两项 Matrix active 记录。Matrix 完成消息携带 `command_id`，Scheduler 按编号找到对应任务，而不是依赖完成先后次序。
+9. Matrix 成功写回的完整 64-bit beat 可进入内部旁路缓存。后续 Vector 读命中时由合并单元直接产生响应，不再向 L1BUF 发请求。
 
-建议的主要结果如下：
+## 2. RTL 层次
 
-1. Matrix 与 Vector 的外部指令编号、描述符格式、完成状态和软件调用方式保持不变。
-2. `VMUL_I` 和 `VFMA_I` 使用共享 PE；其余 Vector 指令不占用 PE。
-3. Matrix 的 `GEMM`、`BMM`、`GEMM_ACCUM` 和 `GEMM_ACCUM_HOLD` 使用共享 PE；两个清零指令不占用 PE。
-4. Matrix 累加寄存器、局部部分和 RAM、Vector 结果后处理和轻量整数 ALU 分开保留，避免共享 PE 被比较、选择或写回操作长期占住。
-5. 乘法流水、部分和更新、输出重标度和 L1 写回采用解耦队列。PE 计算下一个 K 分块时，累加流水可以处理前一个 PE 结果，写回流水可以提交更早完成的输出分块。
-6. Matrix 和 Vector 的 L1 请求先在合并模块内部仲裁，再连接到一个 L1 客户端端口。响应按请求顺序携带内部来源标签，分别送回 Matrix 或 Vector 前端。
-7. Matrix 到 Vector 的数据旁路采用带 L1 beat 地址标签的写穿缓存。命中时 Vector 直接读取缓存；未命中时照常读取 L1，因此不改变软件可见结果。
+```mermaid
+%%{init: {"flowchart": {"useMaxWidth": true, "nodeSpacing": 18, "rankSpacing": 22}, "themeVariables": {"fontSize": "13px"}}}%%
+flowchart TB
+    TS["TaskScheduler<br/>两项 Matrix active<br/>一项 Vector active"]
 
-## 2. 当前外部接口
+    subgraph MVE["npu_matrix_vector_engine"]
+        direction TB
 
-### 2.1 Matrix 与 Vector 任务接口
+        subgraph MDC["npu_matrix_dual_context"]
+            direction LR
+            DISP["npu_matrix_context_dispatch<br/>任务分配 / 完成选择"]
+            M0["Matrix context0<br/>LOCAL_PSUM_ENABLE=1"]
+            M1["Matrix context1<br/>LOCAL_PSUM_ENABLE=0"]
+            MPR["npu_matrix_context_pe_router<br/>PE owner FIFO"]
+            MLR["npu_matrix_context_l1_router<br/>L1 owner FIFO"]
+            DISP --> M0
+            DISP --> M1
+            M0 --> MPR
+            M1 --> MPR
+            M0 --> MLR
+            M1 --> MLR
+        end
 
-当前任务调度器分别给 Matrix 和 Vector 提供下列信号：
+        VEC["npu_vector_engine<br/>轻量整数 ALU<br/>MUL/FMA 请求生成"]
+        ARB["npu_mv_shared_mac<br/>Matrix / Vector 轮转"]
+        PE["npu_shared_mac_pe_array<br/>4 组 × 16 个 4×4 乘法器"]
+        MEM["npu_mv_memory_path<br/>L1 仲裁 / owner FIFO<br/>内部旁路缓存"]
 
-| 信号 | 位宽 | 方向 | 作用 |
-|---|---:|---|---|
-| `task_valid` | 1 | Scheduler → Engine | 当前任务有效 |
-| `task_ready` | 1 | Engine → Scheduler | Engine 可以接收任务 |
-| `opcode` | 8 | Scheduler → Engine | 展开后的操作码 |
-| `command_id` | 12 | Scheduler → Engine | 完成信息使用的命令编号 |
-| `desc` | 2048 | Scheduler → Engine | 内联描述符 |
-| `done_valid` | 1 | Engine → Scheduler | 完成信息有效 |
-| `done_ready` | 1 | Scheduler → Engine | Scheduler 可以接收完成信息 |
-| `done_status` | 8 | Engine → Scheduler | 成功或错误状态 |
-| `done_fault_addr` | 48 | Engine → Scheduler | 出错访问地址 |
-| `done_progress` | 64 | Engine → Scheduler | 已处理元素数 |
+        MPR -->|"Matrix PE 请求"| ARB
+        VEC -->|"Vector MUL/FMA 请求"| ARB
+        ARB --> PE
+        PE --> ARB
+        ARB -->|"Matrix PE 返回"| MPR
+        ARB -->|"Vector PE 返回"| VEC
+        MLR -->|"Matrix L1 请求"| MEM
+        VEC -->|"Vector L1 请求"| MEM
+        MEM -->|"Matrix L1 返回"| MLR
+        MEM -->|"Vector L1 返回或旁路命中"| VEC
+    end
 
-任务调度器内部为 Matrix 和 Vector 分别保留 active 状态。Matrix 还有一项已解码任务寄存，可在当前 Matrix 任务执行期间预取下一条 Matrix 任务；Vector 只在 Vector 当前空闲时装入新的 Vector 任务。
-
-合并模块不应把上述接口改成一组任务端口。保留两组端口有三个直接好处：
-
-- 软件与指令格式不变；
-- Scheduler 的 Event、等待关系和完成记录不需要重新定义；
-- Vector 轻量整数 ALU 可以在 Matrix 占用 PE 时继续工作。
-
-### 2.2 L1 请求接口
-
-Matrix 和 Vector 当前各有一组 L1 客户端信号：
-
-| 信号 | 位宽 | 方向 | 作用 |
-|---|---:|---|---|
-| `l1_req_valid` | 1 | Engine → L1 | 请求有效 |
-| `l1_req_ready` | 1 | L1 → Engine | 请求被接收 |
-| `l1_req_write` | 1 | Engine → L1 | 1 表示写，0 表示读 |
-| `l1_req_addr` | 20 | Engine → L1 | 1 MiB L1 内的字节地址 |
-| `l1_req_wdata` | 64 | Engine → L1 | 写数据 |
-| `l1_req_wstrb` | 8 | Engine → L1 | 每个字节的写使能 |
-| `l1_rsp_valid` | 1 | L1 → Engine | 响应有效 |
-| `l1_rsp_ready` | 1 | Engine → L1 | Engine 接收响应 |
-| `l1_rsp_rdata` | 64 | L1 → Engine | 读数据 |
-| `l1_rsp_status` | 3 | L1 → Engine | 正常、地址错误或协议错误 |
-
-虽然 L1 由 16 个 64 位 Bank 组成，当前 `npu_l1buf` 的请求入口每周期从全部客户端中选择一个请求，然后送入寄存请求级和完成级。因此，Matrix 与 Vector 保留两个顶层 L1 客户端并不会让两者在同一周期各提交一次 L1 请求。
-
-物理合并后可在 `npu_matrix_vector_engine` 内加入两个虚拟请求端口和一个真实 L1 端口。内部仲裁器记录每个已接收请求的来源、请求类别和上下文编号。L1 响应保持请求顺序，响应标签 FIFO 也按相同顺序弹出。
-
-推荐的内部请求标签至少包含：
-
-| 字段 | 建议位宽 | 说明 |
-|---|---:|---|
-| `owner` | 1 | Matrix 或 Vector |
-| `context` | 2 | 当前前端使用的操作数、输出或写回上下文 |
-| `kind` | 3 | A、B、C、mask、bias、参数或 RMW |
-| `lane` | 5 | beat 内元素编号或输出 lane |
-| `last` | 1 | 当前小段的最后一次请求 |
-
-若合并初期希望减少改动，也可以先保留两个 L1 客户端，只共享 PE。待共享 PE 功能回归完成后，再把 L1 入口合并。这样可以把算术改动与存储请求改动分开验证。
-
-## 3. 指令与数据类型盘点
-
-### 3.1 Matrix 指令
-
-| 操作码 | 指令 | 主要工作 | 是否需要 PE |
-|---:|---|---|---|
-| `0x40` | `GEMM` | 一组矩阵乘法，可包含 bias、残差、ReLU 和输出整数缩放 | 是 |
-| `0x41` | `BMM` | 多组矩阵乘法，每组使用描述符给出的批次步长 | 是 |
-| `0x42` | `GEMM_ACCUM` | 计算乘积并与已有 INT32 部分和相加；局部部分和有效时也负责最终提交 | 是 |
-| `0x43` | `GEMM_ZERO` | 将 L1 中的 INT32 输出区域写零 | 否 |
-| `0x44` | `GEMM_ZERO_LOCAL` | 建立局部部分和元数据并把局部状态设为空 | 否 |
-| `0x45` | `GEMM_ACCUM_HOLD` | 计算乘积并保存在片内部分和 RAM，暂不写回 L1 | 是 |
-
-Matrix 的软件可见乘法组合为：
-
-- INT4 × INT4；
-- INT8 × INT4；
-- INT8 × INT8；
-- INT16 × INT16。
-
-累加结果使用 INT32 定义。当前多个 RTL 路径在内部使用 64 位寄存器保存累加值，写 INT32 时执行饱和处理。最终输出还可以写成 INT4、INT8 或 INT16，但这属于输出整数缩放、舍入、限幅和写回，不需要占用乘法阵列，只有乘数重标度需要乘法资源。
-
-当前活动结构中，`npu_matrix_engine` 先判断任务是否满足外积快速路径条件。严格匹配的 INT8 任务、局部部分和指令进入 `npu_matrix_outer_engine`，其余功能由 `npu_matrix_scalar_engine` 完成。标量路径覆盖 BMM、转置、bias、残差、不同舍入方式以及较广的描述符组合，但每次只计算一个输出元素的一项乘积。
-
-新加入的多精度外积单元采用四个 arithmetic group。每组包含 16 个 4×4 基础乘法器，四组共 64 个基础乘法器。每组可以在一次请求中完成：
-
-- 1 个 INT16 × INT16 逻辑乘积；
-- 4 个 INT8 × INT8 逻辑乘积；
-- 16 个 INT4 × INT4 逻辑乘积。
-
-该结构目前对等宽操作数最直接。为了完全替代标量乘法器，还必须覆盖 INT8 × INT4。建议让 PE 请求分别携带 `dtype_a` 和 `dtype_b`，并增加 INT8 × INT4 的数字分解方式。每个 INT8 × INT4 逻辑乘积需要两个 4×4 基础乘法，16 个基础乘法器可并行得到 8 个逻辑乘积。
-
-### 3.2 Vector 指令
-
-| 操作码 | 指令 | 计算 | 推荐执行单元 |
-|---:|---|---|---|
-| `0x60` | `VADD_I` | `dst = src0 + src1` | 轻量加法器 |
-| `0x61` | `VSUB_I` | `dst = src0 - src1` | 轻量加法器 |
-| `0x62` | `VMUL_I` | `dst = src0 × src1` | 共享 PE |
-| `0x63` | `VFMA_I` | `dst = src0 × src1 + src2` | 共享 PE + Vector 后加法器 |
-| `0x64` | `VMAX_I` | 取两个输入中的较大值 | 比较器与选择器 |
-| `0x65` | `VMIN_I` | 取两个输入中的较小值 | 比较器与选择器 |
-| `0x66` | `VCMP_I` | 按 EQ、NE、LT、LE、GT、GE 比较，输出 0 或 1 | 比较器 |
-| `0x67` | `VSEL_I` | mask 为真时选 src1，否则选 src0 | 选择器 |
-| `0x68` | `VCLAMP_I` | 将 src0 限制在 scalar0 到 scalar1 之间 | 两级比较与选择 |
-| `0x69` | `VRELU_I` | 负数写零，非负数保持 | 符号检查与选择 |
-
-因此，真正需要共享 PE 的 Vector 指令只有 `VMUL_I` 和 `VFMA_I`。把 ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 也送入 PE，会增加请求等待时间，还会让 Matrix 的乘法吞吐受简单整数操作影响。
-
-Vector 的非乘法指令支持 INT4、INT8、INT16 和 INT32，具体限制如下：
-
-- ADD、SUB、MAX、MIN、SELECT：两个输入和输出的数据类型相同；
-- CMP：两个输入类型相同，输出为 INT8 的 0 或 1；
-- CLAMP、ReLU：输入和输出类型相同；
-- 所有指令都支持逐元素 mask；mask 为 INT8，每个元素用 0 或非 0 表示假或真；
-- 广播支持普通访问、标量、每行一个值和每个特征一个值；
-- INT4 输出从低半字节开始，写回需要先读原 64 位 beat，再更新目标半字节。
-
-Vector 乘法的外部支持组合为：
-
-- INT4 × INT4；
-- INT4 × INT8；
-- INT8 × INT4；
-- INT8 × INT8；
-- INT16 × INT16。
-
-乘法和乘加的输出为 INT32，`VFMA_I` 的第三个输入也是 INT32。当前 Vector 快速路径只处理等宽、连续、无 mask、无广播的 `VMUL_I`。其他乘法组合走逐元素路径。共享 PE 必须保留混合 INT4/INT8 组合，不能只接受等宽输入。
-
-### 3.3 当前重复的乘法硬件
-
-当前源码中存在以下算术资源：
-
-1. 多精度 Matrix group：每组 16 个 4×4 基础乘法器；
-2. 多精度 Matrix 外积单元：四个 group，共 64 个 4×4 基础乘法器；
-3. Vector packed multiply：另外 16 个 4×4 基础乘法器；
-4. 旧 INT8 外积路径：8 个 INT8 乘法；
-5. Matrix 标量路径：一个 INT16 级乘法；
-6. Vector 逐元素路径：一个 16×32 级乘法表达式。
-
-若这些路径同时进入顶层综合网表，面积会明显增加。建议使共享 PE 成为 Matrix 与 Vector 的乘法执行点，标量兼容路径也通过 PE 微操作完成。兼容路径可以降低并行 lane 数，但不应再例化另一套宽乘法器。
-
-## 4. 推荐模块结构
-
-```text
-Matrix task ──> Matrix Frontend ──┐
-                                  │
-Vector task ──> Vector Frontend ──┼──> PE Request Arbiter
-                                  │           │
-                                  │           v
-                                  │   Shared Multi-Precision MAC PE
-                                  │      P0: operand pack
-                                  │      P1: 4x4 products
-                                  │      P2: product rebuild
-                                  │      P3: contribution add
-                                  │           │
-                                  │      tagged response
-                                  │           │
-                 ┌────────────────┴───────────┴──────────────┐
-                 v                                           v
-        Matrix Accumulator                         Vector Post ALU
-        local psum RAM                             FMA add/clip
-        output scale/write                         light integer ALU
-                 │                                           │
-                 └──────────────> L1 Request Arbiter <────────┘
-                                      │
-                                      v
-                               64-bit L1 client
+    L1["L1BUF Controller<br/>64-bit 客户端端口"]
+    TS -->|"Matrix Task"| DISP
+    TS -->|"Vector Task"| VEC
+    DISP -->|"Matrix done + command_id"| TS
+    VEC -->|"Vector done"| TS
+    MEM <--> L1
 ```
 
-### 4.1 `npu_matrix_vector_engine`
+### 2.1 子模块职责
+
+| RTL 模块 | 主要职责 |
+| --- | --- |
+| `npu_matrix_vector_engine` | 合并执行单元顶层；连接双 Matrix context、Vector 控制器、共享 PE 和内部存储通道；向 L1BUF 暴露一组 64-bit 客户端端口 |
+| `npu_matrix_dual_context` | 例化两个 `npu_matrix_engine`；组合任务分配、完成选择、PE 请求路由和 L1 请求路由 |
+| `npu_matrix_context_dispatch` | 选择空闲 Matrix context；保存每个 context 的 `command_id`；在两个完成同时有效时轮转选择；输出完成编号 |
+| `npu_matrix_context_pe_router` | 在两个 Matrix context 之间轮转选择 PE 请求；owner FIFO 保存每个已接收请求的来源；按 FIFO 头部把 PE 返回送回 context0 或 context1 |
+| `npu_matrix_context_l1_router` | 在两个 Matrix context 之间轮转选择 L1 请求；owner FIFO 保存请求来源；L1 返回只交给 FIFO 头部指定的 context |
+| `npu_mv_shared_mac` | 在 Matrix 与 Vector 请求之间轮转；给请求标签加入 owner 位；控制 PE 发出间隔；统计授予、等待、冲突和空闲周期 |
+| `npu_shared_mac_pe_array` | 例化四个 `npu_shared_mac_group`；执行多精度乘法、乘积重组和分段贡献值生成；保持请求标签、数据类型和 group 使能与返回结果对齐 |
+| `npu_mv_memory_path` | 在 Matrix 与 Vector L1 请求之间仲裁；记录返回 owner；管理 Matrix 写回元数据；处理 Matrix 到 Vector 的内部旁路和外部写失效 |
+| `npu_matrix_psum_pipeline` | 保存一次未完成 PE 请求的 tag 与末步标志；按数据类型更新四个 64-bit 分段累加值；最后一步产生当前输出块的部分和 |
+
+## 3. 外部接口保持方式
 
-该模块保留两组任务输入、两组完成输出，并包含以下子模块：
+### 3.1 TaskScheduler 到合并执行单元
+
+Matrix 和 Vector 仍使用两组任务握手。TaskScheduler 可以让普通 Matrix 任务与 Vector 任务同时处于运行状态，也可以保存两个 Matrix active 记录。
+
+| 信号组 | 位宽 | 说明 |
+| --- | ---: | --- |
+| `*_task_valid` / `*_task_ready` | 1 | 任务提交握手 |
+| `*_opcode` | 8 | Matrix 或 Vector 操作码 |
+| `*_command_id` | 12 | 任务编号 |
+| `*_desc` | 2048 | 片上展开的 Task Context |
+| `*_done_valid` / `*_done_ready` | 1 | 完成握手 |
+| `*_done_status` | 8 | 完成状态 |
+| `*_done_fault_addr` | 48 | 出错访问地址 |
+| `*_done_progress` | 64 | 已成功处理的元素数 |
 
-- `npu_matrix_frontend`
-- `npu_vector_frontend`
-- `npu_shared_mp_mac`
-- `npu_matrix_accumulator`
-- `npu_vector_light_alu`
-- `npu_vector_post_alu`
-- `npu_mv_l1_arbiter`
-- `npu_mv_bypass_cache`
+Matrix 还向 Scheduler 返回 `matrix_done_command_id_o[11:0]`。该字段来自 `npu_matrix_context_dispatch` 保存的 context 编号记录。Scheduler 中的两项 `matrix_active_valid_q` 和 `matrix_active_slot_q` 按该编号查找完成任务。如果收到的编号没有匹配项或同时匹配两项，Scheduler 接收该完成消息并置起 `matrix_done_protocol_error_o`，但不会释放无关任务。
 
-Matrix 和 Vector 前端分别保存描述符、循环计数器、地址生成状态和错误信息。共享模块只接收已经打包的 PE 请求，不直接读取 2048 位描述符，可减少大扇出。
+### 3.2 合并单元到 L1BUF
 
-### 4.2 `npu_shared_mp_mac`
+Matrix 与 Vector 在合并单元外只占用一组 L1 客户端端口：
 
-建议使用四个 PE group，每组含 16 个 4×4 基础乘法器。PE 请求建议包含：
+| 信号 | 位宽 | 说明 |
+| --- | ---: | --- |
+| `l1_req_valid_o` / `l1_req_ready_i` | 1 | 请求握手 |
+| `l1_req_write_o` | 1 | 1 为写，0 为读 |
+| `l1_req_addr_o` | 20 | L1 字节地址 |
+| `l1_req_wdata_o` | 64 | 写数据 |
+| `l1_req_wstrb_o` | 8 | 逐字节写使能 |
+| `l1_rsp_valid_i` / `l1_rsp_ready_o` | 1 | 返回握手 |
+| `l1_rsp_rdata_i` | 64 | 读数据 |
+| `l1_rsp_status_i` | 3 | L1 访问状态 |
 
-| 字段 | 作用 |
-|---|---|
-| `owner` | Matrix 或 Vector |
-| `tag` | 返回结果对应的任务内编号 |
-| `group_mask` | 本次使用的 group |
-| `dtype_a`、`dtype_b` | 两个输入各自的数据类型 |
-| `operand_a[3:0]` | 四组 64 位打包输入 |
-| `operand_b[3:0]` | 四组 64 位打包输入 |
-| `lane_mask[3:0]` | 各组内有效逻辑 lane |
-| `mode` | 普通乘积、Matrix 贡献值或 Vector FMA 乘积 |
+`npu_matrix_context_l1_router` 先把两个 Matrix context 合成一组 Matrix 请求，随后 `npu_mv_memory_path` 再把 Matrix 与 Vector 请求合成一组外部请求。两级路由都保存 owner FIFO，因此多个请求在途时仍可按接收次序交回正确控制器。
 
-返回值包含 `owner`、`tag`、有效 lane 和每个 lane 的有符号乘积或贡献值。`valid/ready` 必须贯穿全部流水级，以便部分和 RAM 或 Vector 后处理发生停顿时让 PE 安全暂停。
+## 4. 指令执行资源分配
 
-建议的流水为：
+### 4.1 Matrix 指令
 
-1. P0：锁存请求并生成 4×4 数字片；
-2. P1：基础乘法；
-3. P2：按 INT4、INT8、INT16 或 INT8×INT4 方式重组；
-4. P3：对同一输出元素的 K 子项执行分级求和；
-5. P4：形成带标签的结果，送入 Matrix contribution FIFO 或 Vector product FIFO。
+| 操作码 | 指令 | 共享 PE | 本地部分和 RAM | 可用 context |
+| ---: | --- | --- | --- | --- |
+| `0x40` | `GEMM` | 使用 | 不要求 | context0 或 context1 |
+| `0x41` | `BMM` | 使用 | 不要求 | context0 或 context1 |
+| `0x42` | `GEMM_ACCUM` | 使用 | 可读取并最终提交 | context0 |
+| `0x43` | `GEMM_ZERO` | 不使用 | 不要求 | context0 或 context1 |
+| `0x44` | `GEMM_ZERO_LOCAL` | 不使用 | 初始化元数据与有效状态 | context0 |
+| `0x45` | `GEMM_ACCUM_HOLD` | 使用 | 读取或写入，不提交最终 C | context0 |
 
-P3 不直接访问 L1，也不直接写最终 C。这样，PE 不会因为 L1 响应等待而停止较长时间。
+本地部分和相关任务固定进入 context0，是因为 context0 的 `npu_matrix_engine` 以 `LOCAL_PSUM_ENABLE=1` 例化，context1 以 `LOCAL_PSUM_ENABLE=0` 例化。普通任务采用空闲 context 优先和轮转选择，可以与 context0 中的本地部分和任务同时推进。
 
-### 4.3 PE 仲裁
+### 4.2 Vector 指令
 
-推荐先采用整组请求仲裁：
+| 指令 | 计算资源 | 是否申请共享 PE |
+| --- | --- | --- |
+| `VADD_I`、`VSUB_I` | 轻量整数加减器 | 否 |
+| `VMUL_I` | 共享 PE，返回 INT32 乘积 | 是 |
+| `VFMA_I` | 共享 PE 产生乘积，Vector 后处理再加 INT32 `src2` | 是 |
+| `VMAX_I`、`VMIN_I` | 比较器和选择器 | 否 |
+| `VCMP_I` | 比较器，按比较类型产生 INT8 0 或 1 | 否 |
+| `VSEL_I` | mask 控制的选择器 | 否 |
+| `VCLAMP_I` | 两级比较与选择 | 否 |
+| `VRELU_I` | 符号检查与选择 | 否 |
 
-- Matrix 请求可使用四个 group；
-- Vector 乘法按一个或多个 group 打包；
-- 同一周期选择 Matrix 或 Vector 的一个请求；
-- 使用轮转状态避免独立 Vector 任务长期等待；
-- Matrix contribution FIFO 接近满时停止接收 Matrix 请求；
-- Vector product FIFO 接近满时停止接收 Vector 请求。
+因此 Matrix 占用共享 PE 时，Vector 的轻量操作仍可执行，只会与 Matrix 竞争内部 L1 端口。Vector 的 MUL/FMA 与 Matrix 同时申请 PE 时，由 `npu_mv_shared_mac` 轮转选择。
 
-整组仲裁功能清晰，适合作为第一版。功能稳定后，可以按 `group_mask` 分配空闲 group：
+## 5. 共享 PE 结构
 
-- Matrix 尾部行、尾部列未使用的 group 可接收 Vector 乘法；
-- 两个来源在同一周期共同发出时，P0 生成组合后的四组输入；
-- P4 按每个 group 的 owner 和 tag 分开发送结果。
+### 5.1 基础乘法器组合
 
-按 group 分配可以提高尾部计算时的利用率，但验证状态数明显增加，不建议与首次物理合并同时完成。
+`npu_shared_mac_pe_array` 包含四个 `npu_shared_mac_group`，每组包含 16 个 4×4 基础乘法器。每组根据 `dtype_a` 和 `dtype_b` 配置数字片、符号位和乘积重组方式：
 
-### 4.4 Matrix 累加与提交
+| A 类型 | B 类型 | 每组逻辑乘积数 | 每组 64-bit 局部贡献格式 |
+| --- | --- | ---: | --- |
+| INT16 | INT16 | 1 | 1×64 bit |
+| INT8 | INT8 | 4 | 2×32 bit |
+| INT4 | INT4 | 16 | 4×16 bit |
+| INT8 | INT4 | 8 | 4×16 bit |
+| INT4 | INT8 | 8 | 2×32 bit |
 
-共享 PE 后，Matrix 仍需要自己的累加存储。建议把 Matrix 处理拆成三个并行部分：
+INT16×INT16 使用 16 个 4×4 基础乘法结果重组一个 signed32 逻辑乘积，并以 signed64 形式输出贡献值。INT8×INT8 每四个基础乘法结果重组一个 signed32 逻辑乘积，每两个逻辑乘积相加形成一个 32-bit 局部贡献。INT4×INT4 直接形成 16 个 signed8 乘积，每四个相加形成一个 16-bit 局部贡献。两种 INT4/INT8 混合次序都产生 8 个 signed32 逻辑乘积，但分组方式根据输入次序不同。
 
-1. Operand Loader：从 L1 读取 A、B 分块，写入 A/B 小缓存；
-2. PE Issue：从 A/B 小缓存打包请求，持续送入共享 PE；
-3. Accumulate/Commit：接收 PE contribution，更新输出累加项，并处理局部部分和、输出整数缩放和写回。
+PE 请求的主要字段如下：
 
-PE 返回结果先进入 4～8 项 contribution FIFO。累加级每周期处理一个带输出索引的 contribution。若连续两个 contribution 更新同一累加项，使用写后读前递转发，避免等待寄存器文件或 RAM 的读延迟。
+| 字段 | 位宽 | 作用 |
+| --- | ---: | --- |
+| `req_client_tag` | 12 | 最高位标识 Matrix 或 Vector，其余位由请求方定义 |
+| `req_elementwise` | 1 | 1 表示返回逐元素乘积，0 表示返回分段贡献值 |
+| `req_dtype_a` / `req_dtype_b` | 各 2 | 两个操作数的数据类型 |
+| `req_group_enable` | 4 | 指定四个 group 中本次有效的部分 |
+| `req_operand_a` / `req_operand_b` | 各 256 | 四组 64-bit 打包操作数 |
 
-输出分块使用 ping-pong 上下文：
+`npu_shared_mac_group` 依次寄存基础乘积、重组后的逻辑乘积和输出结果。`npu_shared_mac_pe_array` 使用三段标签寄存器，使 owner、任务内 tag、数据类型、逐元素标志和 group 使能与 PE 结果保持同步。`req_ready_o` 当前固定为 1；`npu_mv_shared_mac` 的 `ISSUE_INTERVAL` 参数决定连续请求之间是否插入等待周期，基准值为 1。
 
-- 上下文 A 接收当前分块的 PE 结果；
-- 上下文 B 对上一个分块执行 bias、残差、ReLU、输出整数缩放和 L1 写回；
-- B 完成后，两者交换用途。
+### 5.2 Matrix 与 Vector 仲裁
 
-这样，GEMM 的乘法计算可与早先分块的部分和更新和写回同时进行。
+当 Matrix 和 Vector 请求同时有效时，`npu_mv_shared_mac` 使用 `next_owner_q` 选择本次来源；请求被 PE 接收后翻转下一优先来源。只有一方请求时直接选择该方。请求标签的最高位保存来源，返回阶段按该位分别产生 `matrix_rsp_valid_o` 或 `vector_rsp_valid_o`。
 
-局部部分和 RAM 建议继续保持 64×64×32 bit 的有效容量。`GEMM_ZERO_LOCAL` 只更新形状、C 地址、行步长和 generation，不逐项写零。第一次 `GEMM_ACCUM_HOLD` 通过 `has_data=0` 把旧 RAM 内容视为零，随后写入新的 INT32 部分和。后续 HOLD 从 RAM 读取、与 PE 结果相加并写回。最终 `GEMM_ACCUM` 读取 RAM、加入最后一段 PE 结果并提交到 C。
+该模块还输出以下 32-bit 计数：
 
-为了让计算与部分和更新重叠，部分和 RAM 应使用以下任一种结构：
+- `matrix_grant_count_o`：Matrix 请求被 PE 接收的次数；
+- `vector_grant_count_o`：Vector 请求被 PE 接收的次数；
+- `matrix_wait_cycle_count_o`：Matrix 请求有效但未获接收的周期数；
+- `vector_wait_cycle_count_o`：Vector 请求有效但未获接收的周期数；
+- `request_conflict_cycle_count_o`：两方同时请求的周期数；
+- `pe_idle_cycle_count_o`：该周期没有新请求被 PE 接收。
 
-- 真双端口 BRAM：一个端口供累加流水读写，另一个端口供提交流水读取；
-- 两个交错 Bank：按输出索引低位选择 Bank，每个 Bank 使用简单双端口 BRAM；
-- contribution FIFO 加写后读前递转发：当同一地址尚未写回时直接使用流水中的新值。
+## 6. 双 Matrix context
 
-### 4.5 Vector 前端和后处理
+### 6.1 任务分配和完成
 
-Vector 前端分为两条内部路径：
+`npu_matrix_context_dispatch` 分别保存 `context0_active_q`、`context1_active_q` 以及两个 context 的 12-bit `command_id`。普通任务按空闲状态选择 context；两个 context 同时空闲时使用 `next_task_context_q` 轮转。本地部分和相关任务只在 context0 空闲且可接收时拉高 `task_ready_o`。
 
-- Light 路径：ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP、ReLU；
-- PE 路径：MUL、FMA。
+两个 context 同时报告完成时，`next_done_context_q` 决定本周期提交哪一个完成消息，成功握手后切换下一优先 context。输出的 status、fault address、progress 和 command ID 都来自同一个 context。完成握手清除对应 active 位。
 
-Light 路径至少保留一个 64 位加减器、两个 64 位比较器、选择器和数据类型限幅逻辑。它与 Matrix PE 可并行工作，只与 Matrix 竞争 L1 请求。
+### 6.2 PE 请求路由
 
-PE 路径负责把连续元素打包成共享 PE 请求。对普通连续数据，每个 64 位输入 beat 含：
+`npu_matrix_context_pe_router` 对两个 context 的 PE 请求使用轮转选择。每个外部 PE 请求握手时，把来源写入深度为 8 的 owner FIFO；PE 返回时读取 FIFO 头部，把同一组返回字段送给对应 context，并弹出一项。收到没有 owner 记录的 PE 返回时置起保持型协议错误。
 
-- 16 个 INT4；
-- 8 个 INT8；
-- 4 个 INT16。
+这一级只在两个 Matrix context 之间选择。随后，选出的 Matrix 请求还要进入 `npu_mv_shared_mac`，与 Vector MUL/FMA 请求进行第二级选择。
 
-对于广播、mask、非连续步长或混合 INT4/INT8，前端可以先使用元素收集寄存器形成一组 PE 输入。这样仍使用共享 PE，只是装载周期较多。`VFMA_I` 的 INT32 src2 不进入基础乘法器，PE 返回乘积后由 Vector Post ALU 加上 src2，再执行溢出处理。
+### 6.3 L1 请求路由
 
-### 4.6 L1 仲裁与响应分发
+`npu_matrix_context_l1_router` 的工作方法与 PE 路由相同，但它还对返回握手进行反压：FIFO 头部属于 context0 时，`l1_rsp_ready_o` 只读取 context0 的 ready；属于 context1 时只读取 context1 的 ready。请求 owner FIFO 默认深度为 8。
 
-内部 L1 仲裁器至少面对以下来源：
+两个 Matrix context 因此可以处于不同阶段。例如，context0 在等待 C 写响应或更新本地部分和时，context1 可以准备 A/B 地址并提交新的 L1 请求；若两者同周期申请 L1，路由器轮转选择。
 
-- Matrix A/B 装载；
-- Matrix C 或局部参数读取；
-- Matrix C 写回；
-- Vector mask、src0、src1、src2 读取；
-- Vector RMW 读取；
-- Vector 写回。
+### 6.4 两类并行
 
-推荐规则如下：
+设计中存在两种不同层次的同时推进：
 
-1. 已发出但未完成的 RMW 写回具有较高优先级，缩短读与写之间的间隔；
-2. Matrix 和 Vector 主来源使用轮转；
-3. Matrix A/B Loader 的小缓存接近空时提高其权重；
-4. Matrix Commit FIFO 接近满时提高 C 写回权重；
-5. 每个被接收的请求都写入响应标签 FIFO；
-6. 响应只送到 FIFO 头部指定的来源，该来源未准备好时对 L1 拉低 `rsp_ready`。
+1. 同一任务内：`npu_matrix_psum_pipeline` 在收到上一次 PE 返回时更新四个分段累加值，并清除未完成标志；Matrix 控制器随后可发出下一次 PE 请求。PE 乘法阶段与较早贡献值的部分和更新属于不同寄存阶段。
+2. 两个任务之间：一个 context 可以执行普通 GEMM 的 A/B 读取或 PE 请求，另一个 context 可以进行 C 读取、部分和更新、C 写回或等待 L1 返回。两者共用 PE 和 L1，因此同一周期对同一资源的请求仍需仲裁。
 
-由于当前 L1 每周期接收一个客户端请求，内部合并不会减少理论请求吞吐。它可以减少一组顶层客户端选择数据和响应寄存，同时让旁路命中在进入 L1 仲裁前被处理。
+保持矩阵乘法与部分和累加指令同时推进，并不表示两条指令在同一周期各占一套乘法器。共享 PE 每次接收一个 Matrix 或 Vector 请求；利用率提升来自控制、地址准备、L1 访问、PE 计算和部分和更新之间的交叠。
 
-## 5. 内部数据旁路
+## 7. 内部 L1 通道与 Matrix 到 Vector 旁路
 
-### 5.1 局部部分和
+### 7.1 L1 仲裁
 
-`GEMM_ZERO_LOCAL`、一个或多个 `GEMM_ACCUM_HOLD`、最后一个 `GEMM_ACCUM` 已经构成最有价值的 Matrix 内部数据旁路。中间 INT32 部分和停留在片内 RAM，不在每个 K 分块后写 L1，也不需要下一条指令再从 L1 读回。
+`npu_mv_l1_arbiter` 使用轮转选择 Matrix 或 Vector 请求，并为每个已接收请求把 owner 写入深度为 8 的 tag FIFO。返回有效时，FIFO 头部决定向 Matrix 还是 Vector 拉高响应 valid。所选接收方未准备好时，外部 `l1_rsp_ready_o` 保持为 0；没有 owner 记录却收到 L1 返回时，模块接收并丢弃该返回，同时置起保持型协议错误。
 
-合并设计必须继续检查以下信息完全一致：
+### 7.2 内部旁路
 
-- C 的 L1 地址；
-- M、N；
-- C 行步长；
-- C 数据类型和存储格式；
-- generation 与 `has_data` 状态。
+`npu_mv_memory_path` 为已接收的 Matrix 请求保存写标志、地址、数据和 strobe。只有 Matrix 写请求收到成功响应后，对应数据才允许填入 `npu_mv_bypass_cache`。缓存按对齐后的 64-bit beat 保存地址标签、数据和逐字节有效位。
 
-任一项不一致时应返回描述符错误并清除局部部分和有效状态，不能把旧任务的数据加入新任务。
+Vector 读只有在下列条件全部满足时才使用内部旁路：
 
-### 5.2 Matrix 到 Vector 的写穿缓存
+- 请求为读；
+- 缓存中该 beat 的 8 个字节都有效；
+- 没有早先转发到 L1、尚未收到返回的 Vector 请求；
+- 当前没有 Matrix 对同一 beat 的待接收写请求；
+- 顶层没有报告其他 L1 客户端对同一 beat 的写风险。
 
-建议在 Matrix 写回与 L1 仲裁之间加入 8～32 项的全相联写穿缓存。每项保存：
+命中后，合并单元保存本地响应并向 Vector 返回 status 0，不产生外部 L1 请求。Vector 写、DMA 写、L1 外部窗口写或 Complex 写会按字节使缓存中对应数据失效。较新的 Matrix 写请求也会先使同一 beat 中较早数据失效，避免较早写响应在较晚时刻重新发布旧值。
 
-- 20 位 beat 地址；
-- 64 位数据；
-- 8 位有效字节；
-- 任务 generation；
-- 有效位和替换年龄。
+这一旁路位于 `npu_matrix_vector_engine` 内部，不增加软件可见端口，也不改变 Event 依赖。Scheduler 仍负责保证使用者在生产者完成后才开始；旁路只减少满足条件的 L1 读取。
 
-Matrix 每次成功生成 C 写数据时同时更新缓存并提交 L1。Vector 发起 src0、src1 或 src2 读取时先查缓存：
+## 8. 功能时序
 
-- 所需字节全部有效：直接返回缓存数据，不访问 L1；
-- 只命中部分字节：与 L1 读出的 beat 合并；
-- 未命中：正常访问 L1。
+### 8.1 普通 Matrix 与 Vector MUL 同时申请 PE
 
-写穿方式确保缓存失效或容量不足时仍能得到正确结果。若编译器把大矩阵拆成较小输出块，并让后续 Vector 指令按块消费，缓存命中率会明显高于整层完成后再处理。
+```text
+T0  Matrix context 发出 PE valid；Vector MUL 也发出 PE valid
+T1  npu_mv_shared_mac 按轮转状态接收其中一项，并更新下一优先来源
+T2  未获选择的一方保持请求；若 ISSUE_INTERVAL=1，PE 可接收该请求
+T3+ PE 标签与乘积逐级寄存
+Tn  返回标签的 owner 位选择 Matrix 或 Vector 返回端口
+```
 
-旁路命中不能绕过 Event 等待关系。Scheduler 仍决定任务何时可以开始；旁路只改变已就绪任务的数据来源。
+若第一项来自 Matrix，则下一次两方冲突时优先 Vector。连续只有 Matrix 请求时不会为不存在的 Vector 请求保留空周期。
 
-## 6. 冒险处理
+### 8.2 本地部分和任务与普通 GEMM
 
-### 6.1 PE 所有权
+```text
+T0  Scheduler 向 context0 提交 GEMM_ACCUM_HOLD
+T1  Scheduler 向空闲的 context1 提交普通 GEMM
+T2  context0 与 context1 分别准备 L1 请求
+T3  Matrix L1 路由接收其中一项并写入 owner FIFO
+T4+ 两个 context 按返回 owner 各自推进
+Ta  context0 提交 PE 请求，用于本地部分和任务
+Tb  context1 提交 PE 请求，用于普通 GEMM
+Tc  Matrix PE 路由和 Matrix/Vector PE 仲裁依次选择请求
+Td  context0 更新本地部分和时，context1 可继续地址准备、L1 访问或处理已返回贡献值
+```
 
-PE 请求和响应都带 owner 与 tag。任一任务完成或出错前，必须满足：
+context1 不含本地部分和 RAM，因此不能接收 `GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` 或依赖本地状态的 `GEMM_ACCUM`。这三条指令的先后关系由 context0 中保存的元数据和有效状态维持。
 
-- 该任务的 PE 请求已全部停止；
-- 流水中的该任务响应已全部接收或丢弃；
-- contribution/product FIFO 中不再有该任务条目；
-- 该任务的写回响应已处理。
+### 8.3 完成返回
 
-软复位或 abort 时增加 generation。旧 generation 的 PE 响应、L1 响应和旁路缓存项到达后直接丢弃，避免污染新任务。
+```text
+T0  context1 先于 context0 完成，提交 done + context1 command_id
+T1  Scheduler 在两项 Matrix active 记录中查找该 command_id
+T2  只结束匹配任务，并保留 context0 对应的 active 记录
+T3  context0 随后提交自己的 done + command_id
+T4  Scheduler 结束另一项任务
+```
 
-### 6.2 累加读写冲突
+完成次序可以与提交次序不同。若返回编号未知或重复，Scheduler 置起 Matrix 完成协议错误，避免错误释放其他任务。
 
-Matrix contribution 可能连续更新同一输出项。推荐维护两级转发比较：
+## 9. 验证要求与当前结果
 
-- 当前写回地址与下一项读地址相同：使用当前写回数据；
-- 前一级流水地址与下一项读地址相同：使用前一级新数据；
-- 其他情况读取累加 RAM。
+### 9.1 模块级检查
 
-若 BRAM 读延迟为一周期，地址、lane mask、dtype、last_k 和 task tag 必须与读数据同周期对齐。
+| 测试 | 主要检查内容 |
+| --- | --- |
+| shared MAC | INT4、INT8、INT16 和两种 INT4/INT8 混合次序；Matrix/Vector 冲突轮转；标签返回 |
+| dual Matrix context | 两个任务接收；本地部分和任务固定 context0；两个 context 的 PE/L1 owner FIFO；完成编号 |
+| merged engine | Matrix 与 Vector 同时工作；共享 PE 计数；内部 L1 仲裁；Matrix 到 Vector 旁路；外部写失效 |
+| scheduler dual Matrix | 两项 active；完成次序改变；同周期完成与新任务接收；未知或重复编号错误 |
+| psum pipeline | 连续 K 步；tag、数据类型和 group 检查；下一次 PE 发出与较早部分和更新交叠 |
 
-### 6.3 L1 地址别名
+当前模块测试、全部 engine 测试、Matrix 多数据类型测试、Scheduler 双 Matrix 测试、RTL lint 和单核系统测试已经通过。单核 CModel 测试还覆盖 Matrix GEMM 与 Vector VMUL/VFMA 的共享 PE 周期，以及 INT4、INT16 的最小请求组合。
 
-Matrix 与 Vector 可以被 Scheduler 同时标记为运行。软件应使用 Event 和顺序标志描述真正的数据依赖；硬件旁路不能假设不同命令的地址一定不重叠。
+### 9.2 继续保留的回归项目
 
-内部 L1 仲裁器保持请求顺序，但对两个任务的任意地址重叠不做自动排序。若需要硬件检测，可在任务接收时比较描述符给出的主要区域，检测到不受 Event 保护的明显写读重叠时返回地址重叠状态。该功能应作为可选检查，避免把合法的原地 Vector 操作拒绝。
+- Matrix 的 INT4×INT4、INT8×INT4、INT8×INT8 和 INT16×INT16；
+- Vector 的 INT4×INT4、INT4×INT8、INT8×INT4、INT8×INT8 和 INT16×INT16；
+- `GEMM_ZERO_LOCAL → GEMM_ACCUM_HOLD → GEMM_ACCUM_HOLD → GEMM_ACCUM`；
+- 普通 GEMM 与本地部分和任务同时处于活动状态；
+- Matrix GEMM 与 Vector ADD 同时运行，Vector 不申请 PE；
+- Matrix GEMM 与 Vector MUL/FMA 同时申请 PE；
+- 两个 Matrix context 的 L1 返回发生不同延迟；
+- 两个 Matrix 完成消息改变次序；
+- Matrix 写回后 Vector 完整 beat 旁路命中；
+- 部分字节写、同 beat 新写、DMA 写和外部窗口写引起的缓存失效；
+- 复位、停止和协议错误清除；
+- Transformer、RNN、GRU、LSTM、CNN 端到端输出对比。
 
-## 7. 推荐实施次序
+## 10. 综合检查
 
-### 第一步：建立共享 PE 独立接口
+综合后的层次与存储资源应满足以下要求：
 
-- 把多精度基础乘法、乘积重组和分级求和提取为 `npu_shared_mp_mac`；
-- 支持 INT4×INT4、INT4×INT8、INT8×INT4、INT8×INT8、INT16×INT16；
-- 加入 owner、tag、group mask 和反压；
-- Matrix 与 Vector 原有控制状态机暂时不合并，只把乘法请求接到共享 PE。
+1. `npu_matrix_vector_engine` 下只出现一套 `npu_shared_mac_pe_array`。
+2. Vector MUL/FMA 和两个 Matrix context 都连接到该 PE，不再例化各自的活动乘法阵列。
+3. context0 生成本地部分和 RAM，context1 的 `g_no_local_psum_ram` 分支不生成第二份 RAM。
+4. 大容量 L1BUF 和本地部分和存储使用 BRAM，不用大量 LUT 或触发器保存数组。
+5. 时序报告分别检查共享 PE 数字片重组、两级请求选择、owner FIFO、部分和分段加法和内部旁路查找。
+6. 资源报告分别记录合并执行单元、共享 PE、两个 Matrix 控制器、Vector 控制器和内部存储通道的 LUT、FF、BRAM 与 DSP 使用量。
 
-### 第二步：合并物理外壳
-
-- 新建 `npu_matrix_vector_engine`；
-- 保留两组 Scheduler 任务与完成接口；
-- 保留 Matrix、Vector 两个活动上下文；
-- 删除旧 INT8 乘法阵列、Vector packed multiply 乘法阵列以及标量宽乘法的活动例化。
-
-### 第三步：累加和提交解耦
-
-- 加入 Matrix contribution FIFO；
-- 加入 ping-pong 输出上下文；
-- 让 PE、部分和更新、输出处理和写回可以同时处于工作状态；
-- 对相同累加地址加入递转发。
-
-### 第四步：合并 L1 入口
-
-- 加入虚拟请求仲裁和响应标签 FIFO；
-- 顶层将 Matrix、Vector 的两个 L1 客户端槽改成一个；
-- 检查所有 L1 响应错误都返回到正确任务。
-
-### 第五步：加入写穿缓存
-
-- 先支持完整 64 位 beat 命中；
-- 再支持部分字节合并和 INT4 RMW；
-- 编译器按输出块安排 Matrix 与 Vector，提升命中次数。
-
-## 8. 验证矩阵
-
-### 8.1 PE 单元测试
-
-| 类别 | 检查内容 |
-|---|---|
-| INT4 | `-8、-1、0、1、7` 的组合及随机向量 |
-| INT8 | `-128、-1、0、1、127` 的组合及随机向量 |
-| INT16 | `-32768、-1、0、1、32767` 的组合及随机向量 |
-| 混合宽度 | INT4×INT8、INT8×INT4，检查符号扩展 |
-| 多 lane | 每个 lane 使用不同符号和幅值，检查 lane 间进位互不影响 |
-| 流水 | 连续请求、间断请求、输出反压、复位时有在途请求 |
-| 标签 | Matrix 与 Vector 请求交错，返回 owner 和 tag 正确 |
-
-### 8.2 Matrix 指令测试
-
-每条乘法指令至少覆盖：
-
-- M、N、K 分别为 1、小于分块、等于分块、比分块多 1；
-- K 不是 16 的整数倍；
-- M 或 N 为 64 的局部部分和最大形状；
-- INT4×INT4、INT8×INT4、INT8×INT8、INT16×INT16；
-- B 的 tiled 存储格式；
-- BMM 的多个 batch；
-- bias、残差、ReLU、输出整数缩放、不同舍入方式；
-- L1 请求停顿、响应停顿和错误响应；
-- `ZERO_LOCAL → HOLD → HOLD → ACCUM`；
-- C 地址、M、N 或行步长不一致时局部部分和失效；
-- contribution FIFO 满时 PE 正确停顿；
-- 一个分块写回时下一个分块继续进入 PE。
-
-### 8.3 Vector 指令测试
-
-| 指令组 | 数据类型与功能 |
-|---|---|
-| ADD、SUB | INT4、INT8、INT16、INT32；饱和、报错、回绕 |
-| MUL、FMA | 五种允许的乘法组合；FMA 的 INT32 src2 |
-| MAX、MIN | 正数、负数、相等值 |
-| CMP | EQ、NE、LT、LE、GT、GE，输出 INT8 0/1 |
-| SELECT | mask 为 0 和非 0，两个输入均检查 |
-| CLAMP | 小于下限、区间内、大于上限 |
-| ReLU | 最小负数、-1、0、正数 |
-| 通用访问 | 四种广播、mask、尾部 `valid_length`、非连续步长 |
-| INT4 写回 | 低半字节和高半字节相邻元素，确认另一个半字节保持 |
-
-### 8.4 并发与仲裁测试
-
-1. Matrix GEMM 与 Vector ADD 同时运行，Vector 不等待 PE；
-2. Matrix GEMM 与 Vector MUL 同时申请 PE，检查轮转与任务编号；
-3. Vector MUL 输出反压时 Matrix 仍可使用可用 PE 时段；
-4. Matrix contribution FIFO 接近满时 Vector PE 请求仍可前进；
-5. Matrix 和 Vector 同时请求 L1，长期运行后两者都有请求被接收；
-6. 两个任务分别发生 L1 错误，错误地址和状态回到正确完成端口；
-7. abort、软复位发生在 PE、L1 读取、RMW 或写回阶段；
-8. Matrix 完成与 Vector 完成同周期出现时，Scheduler 两组完成信息均正确记录。
-
-### 8.5 旁路测试
-
-- Matrix 写回后 Vector src0 完整 beat 命中；
-- src1、src2 命中；
-- 部分字节写使能后与 L1 原数据合并；
-- 缓存容量不足和替换后从 L1 读取；
-- 相同地址由新 generation 重写；
-- Matrix 任务失败时不发布错误数据；
-- Vector 原地写回时缓存内容更新；
-- 开启和关闭旁路时最终 L1 数据逐字节一致。
-
-### 8.6 端到端回归
-
-建议至少运行：
-
-- Transformer；
-- RNN；
-- GRU；
-- LSTM；
-- CNN 的 img2col 路径；
-- 大参数量、大矩阵 Transformer；
-- 有限 L1 的多次 DMA 装载与分块执行。
-
-每个用例比较编译器输出、C model、RTL 的指令数、完成状态、输出摘要和逐元素结果。大矩阵用例还应记录 PE 有效请求周期、PE 空闲周期、Matrix contribution FIFO 停顿周期、L1 等待周期、旁路命中次数和总周期数。
-
-## 9. 验收条件
-
-功能方面：
-
-- 外部 Matrix、Vector 指令和描述符保持兼容；
-- 所有原有功能测试通过；
-- 新增混合 INT4/INT8、INT16 和并发测试通过；
-- C model 与 RTL 的整数结果符合相同的饱和、舍入和回绕规则；
-- abort、软复位和错误返回不会留下可被后续任务使用的旧状态。
-
-性能方面：
-
-- Matrix 乘法、部分和更新和更早分块写回存在可观测的并行周期；
-- Vector 轻量整数指令不因 Matrix 占用 PE而停止计算；
-- Matrix 与 Vector 竞争 PE 和 L1 时不会长期得不到服务；
-- 大矩阵测试的 PE 有效周期比例高于合并前结构；
-- 局部部分和序列不产生中间 L1 C 读写。
-
-资源方面：
-
-- 顶层综合网表中只保留一套共享多精度基础乘法阵列；
-- 旧 INT8 外积乘法、Vector packed multiply 的独立乘法阵列和标量宽乘法不再成为活动实例；
-- 局部部分和 RAM 使用 BRAM；
-- 合并后分别记录 Matrix/Vector 合并模块、共享 PE、调度器和 L1 Buffer 的 LUT、FF、BRAM、DSP 结果。
-
+合并后的单元规模较大，因此保持当前子模块分层。若后续时序报告显示两级仲裁或大数据选择成为关键路径，应在 `npu_matrix_context_pe_router → npu_mv_shared_mac`、`npu_matrix_context_l1_router → npu_mv_memory_path` 或 PE 操作数入口增加寄存级，同时保持 owner 与 tag 同步前移。
