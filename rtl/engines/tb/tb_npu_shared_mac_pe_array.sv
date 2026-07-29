@@ -407,6 +407,39 @@ module tb_npu_shared_mac_pe_array;
     end
   endtask
 
+  task automatic issue_request_with_operands(
+    input logic [CLIENT_TAG_W-1:0] client_tag,
+    input logic elementwise,
+    input logic [1:0] dtype_a,
+    input logic [1:0] dtype_b,
+    input logic [3:0] group_enable,
+    input logic [255:0] operand_a,
+    input logic [255:0] operand_b
+  );
+    begin
+      @(negedge clk);
+      if (!req_ready)
+        $fatal(1, "shared array was not ready");
+      req_valid = 1'b1;
+      req_client_tag = client_tag;
+      req_elementwise = elementwise;
+      req_dtype_a = dtype_a;
+      req_dtype_b = dtype_b;
+      req_group_enable = group_enable;
+      req_operand_a = operand_a;
+      req_operand_b = operand_b;
+      record_expected(
+        client_tag,
+        elementwise,
+        dtype_a,
+        dtype_b,
+        group_enable,
+        operand_a,
+        operand_b
+      );
+    end
+  endtask
+
   task automatic insert_bubbles(input integer bubble_count);
     begin
       @(negedge clk);
@@ -500,6 +533,8 @@ module tb_npu_shared_mac_pe_array;
     logic [1:0] random_dtype_a;
     logic [1:0] random_dtype_b;
     logic [3:0] random_group_enable;
+    logic [255:0] directed_operand_a;
+    logic [255:0] directed_operand_b;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -520,6 +555,57 @@ module tb_npu_shared_mac_pe_array;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
     scoreboard_enable = 1'b1;
+
+    /*
+     * Exercise the signed INT16 reconstruction extrema and every retained
+     * Vector group in consecutive Matrix/Vector requests.
+     */
+    directed_operand_a = 256'd0;
+    directed_operand_b = 256'd0;
+    directed_operand_a[0 * 64 +: 16] = 16'h8000;
+    directed_operand_b[0 * 64 +: 16] = 16'h8000;
+    directed_operand_a[1 * 64 +: 16] = 16'h8000;
+    directed_operand_b[1 * 64 +: 16] = 16'h7fff;
+    directed_operand_a[2 * 64 +: 16] = 16'h7fff;
+    directed_operand_b[2 * 64 +: 16] = 16'h7fff;
+    directed_operand_a[3 * 64 +: 16] = 16'h7fff;
+    directed_operand_b[3 * 64 +: 16] = 16'h8000;
+    issue_request_with_operands(
+      12'h010, 1'b0,
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16, 4'b1111,
+      directed_operand_a, directed_operand_b
+    );
+    issue_request_with_operands(
+      12'h810, 1'b1,
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16, 4'b1111,
+      directed_operand_a, directed_operand_b
+    );
+
+    directed_operand_a = 256'd0;
+    directed_operand_b = 256'd0;
+    directed_operand_a[0 * 64 +: 64] =
+      {8'h80, 8'h7f, 8'hff, 8'h01, 8'hc0, 8'h40, 8'h81, 8'h7e};
+    directed_operand_b[0 * 64 +: 64] =
+      {8'h7f, 8'h80, 8'h01, 8'hff, 8'h40, 8'hc0, 8'h7e, 8'h81};
+    directed_operand_a[1 * 64 +: 64] =
+      {8'hff, 8'h01, 8'h80, 8'h7f, 8'h81, 8'h7e, 8'hc0, 8'h40};
+    directed_operand_b[1 * 64 +: 64] =
+      {8'h01, 8'hff, 8'h7f, 8'h80, 8'h7e, 8'h81, 8'h40, 8'hc0};
+    issue_request_with_operands(
+      12'h811, 1'b1,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8, 4'b0011,
+      directed_operand_a, directed_operand_b
+    );
+
+    directed_operand_a = 256'd0;
+    directed_operand_b = 256'd0;
+    directed_operand_a[63:0] = 64'h87f1_e2d3_c4b5_a690;
+    directed_operand_b[63:0] = 64'h78f1_2e3d_4c5b_6a09;
+    issue_request_with_operands(
+      12'h812, 1'b1,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4, 4'b0001,
+      directed_operand_a, directed_operand_b
+    );
 
     /*
      * These requests stay valid on adjacent rising edges.  Tags with bit 11

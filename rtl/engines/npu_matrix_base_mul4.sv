@@ -8,16 +8,17 @@ module npu_matrix_base_mul4 (
 
   logic signed [4:0] a_ext;
   logic signed [4:0] b_ext;
+  (* use_dsp = "yes" *) logic signed [9:0] product_full;
 
-  always_comb begin
-    a_ext = a_signed_i
-      ? $signed({a_i[3], a_i})
-      : $signed({1'b0, a_i});
-    b_ext = b_signed_i
-      ? $signed({b_i[3], b_i})
-      : $signed({1'b0, b_i});
-  end
+  assign a_ext = a_signed_i
+    ? $signed({a_i[3], a_i})
+    : $signed({1'b0, a_i});
+  assign b_ext = b_signed_i
+    ? $signed({b_i[3], b_i})
+    : $signed({1'b0, b_i});
 
-  assign product_o = 8'(a_ext * b_ext);
+  assign product_full = a_ext * b_ext;
+  assign product_o = product_full[7:0];
+  wire unused_product_upper = ^product_full[9:8];
 
 endmodule

@@ -1,12 +1,17 @@
-module npu_shared_mac_vector_product_pack (
+module npu_shared_mac_vector_product_pack #(
+  parameter int unsigned VECTOR_PRODUCT_LIMIT = 16,
+  localparam int unsigned ACTIVE_PRODUCT_W =
+    (VECTOR_PRODUCT_LIMIT == 0) ? 32 :
+    (VECTOR_PRODUCT_LIMIT > 16) ? 512 :
+    VECTOR_PRODUCT_LIMIT * 32
+) (
   input  logic         clk_i,
   input  logic         reset_n,
 
   input  logic         result_valid_i,
   input  logic [1:0]   dtype_a_i,
   input  logic [1:0]   dtype_b_i,
-  input  logic [639:0] logical_products_i,
-  input  logic [31:0]  int16_product_i,
+  input  logic [ACTIVE_PRODUCT_W-1:0] vector_products_i,
 
   output logic         pair_valid_o,
   output logic [4:0]   product_count_o,
@@ -17,56 +22,31 @@ module npu_shared_mac_vector_product_pack (
 
   logic         pair_valid_comb;
   logic [4:0]   product_count_comb;
-  logic [511:0] products_comb;
-
-  function automatic logic pair_supported(
-    input logic [1:0] dtype_a,
-    input logic [1:0] dtype_b
-  );
-    return
-      (dtype_a == NPU_DTYPE_INT16 &&
-       dtype_b == NPU_DTYPE_INT16) ||
-      (dtype_a == NPU_DTYPE_INT8 &&
-       dtype_b == NPU_DTYPE_INT8) ||
-      (dtype_a == NPU_DTYPE_INT4 &&
-       dtype_b == NPU_DTYPE_INT4) ||
-      (dtype_a == NPU_DTYPE_INT8 &&
-       dtype_b == NPU_DTYPE_INT4) ||
-      (dtype_a == NPU_DTYPE_INT4 &&
-       dtype_b == NPU_DTYPE_INT8);
-  endfunction
 
   always_comb begin : pack_products
-    pair_valid_comb = pair_supported(dtype_a_i, dtype_b_i);
+    pair_valid_comb = 1'b0;
     product_count_comb = 5'd0;
-    products_comb = 512'd0;
 
     case ({dtype_a_i, dtype_b_i})
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
+        pair_valid_comb = 1'b1;
         product_count_comb = 5'd1;
-        products_comb[31:0] = int16_product_i;
       end
 
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}: begin
+        pair_valid_comb = 1'b1;
         product_count_comb = 5'd4;
-        for (integer product = 0; product < 4; product++)
-          products_comb[product * 32 +: 32] =
-            logical_products_i[product * 40 +: 32];
       end
 
       {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
+        pair_valid_comb = 1'b1;
         product_count_comb = 5'd16;
-        for (integer product = 0; product < 16; product++)
-          products_comb[product * 32 +: 32] =
-            logical_products_i[product * 40 +: 32];
       end
 
       {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
       {NPU_DTYPE_INT4, NPU_DTYPE_INT8}: begin
+        pair_valid_comb = 1'b1;
         product_count_comb = 5'd8;
-        for (integer product = 0; product < 8; product++)
-          products_comb[product * 32 +: 32] =
-            logical_products_i[product * 40 +: 32];
       end
 
       default: begin end
@@ -77,12 +57,40 @@ module npu_shared_mac_vector_product_pack (
     if (!reset_n) begin
       pair_valid_o <= 1'b0;
       product_count_o <= 5'd0;
-      products_o <= 512'd0;
     end else if (result_valid_i) begin
       pair_valid_o <= pair_valid_comb;
       product_count_o <= product_count_comb;
-      products_o <= products_comb;
     end
+  end
+
+  generate
+    if (VECTOR_PRODUCT_LIMIT == 0) begin : g_no_vector_products
+      wire unused_vector_products = ^vector_products_i;
+      assign products_o = 512'd0;
+    end else begin : g_vector_products
+      logic [ACTIVE_PRODUCT_W-1:0] active_products_q;
+
+      if (ACTIVE_PRODUCT_W == 512) begin : g_full_product_bus
+        assign products_o = active_products_q;
+      end else begin : g_partial_product_bus
+        assign products_o = {
+          {(512 - ACTIVE_PRODUCT_W){1'b0}},
+          active_products_q
+        };
+      end
+
+      always_ff @(posedge clk_i or negedge reset_n) begin
+        if (!reset_n)
+          active_products_q <= '0;
+        else if (result_valid_i)
+          active_products_q <= vector_products_i;
+      end
+    end
+  endgenerate
+
+  initial begin : check_vector_product_limit
+    if (VECTOR_PRODUCT_LIMIT > 16)
+      $fatal(1, "VECTOR_PRODUCT_LIMIT must not exceed 16");
   end
 
 endmodule

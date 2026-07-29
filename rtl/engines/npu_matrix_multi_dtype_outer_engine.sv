@@ -414,8 +414,31 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [6:0] shape_m_remaining;
   logic [6:0] shape_matrix_n;
   logic [1:0] shape_dtype;
+  logic [6:0] shape_col_bundle_need;
+  logic [2:0] selected_u;
+  logic [ROW_COUNT_W-1:0] shape_floor_rows;
+  logic [ROW_COUNT_W-1:0] shape_floor_bundles;
+  logic [ROW_COUNT_W-1:0] shape_next_rows;
+  logic [ROW_COUNT_W-1:0] shape_next_bundles;
+  logic [ROW_COUNT_W-1:0] shape_plateau_rows;
+  logic [ROW_COUNT_W-1:0] shape_plateau_bundles;
+  logic [ROW_COUNT_W-1:0] shape_floor_score;
+  logic [ROW_COUNT_W-1:0] shape_next_score;
+  logic [ROW_COUNT_W-1:0] selected_row_parallel;
+  logic [ROW_COUNT_W-1:0] selected_col_bundle_count;
 
-  always_comb begin
+  /*
+   * For candidate row counts r=1,2,4,...,GROUP_COUNT, the score
+   *
+   *   min(M, r) * min(N_bundles, GROUP_COUNT/r)
+   *
+   * rises, may remain equal for several candidates, then falls.  The best
+   * candidate is therefore found from the power-of-two limits of M and N.
+   * Only the one possible transition between adjacent candidates needs a
+   * score comparison.  Both products in that comparison have a constant
+   * power-of-two operand and are written as fixed shifts below.
+   */
+  always_comb begin : select_tile_shape
     shape_m_remaining = m_remaining;
     shape_matrix_n = matrix_n_q[6:0];
     shape_dtype = dtype_q;
@@ -442,62 +465,203 @@ module npu_matrix_multi_dtype_outer_engine #(
           7'(row_parallel_q)
         );
     end
-  end
 
-  wire [2:0] selected_u =
-    shape_dtype == NPU_DTYPE_INT16 ? 3'd1 :
-    shape_dtype == NPU_DTYPE_INT8 ? 3'd2 : 3'd4;
-  wire [6:0] matrix_col_bundle_need =
-    shape_dtype == NPU_DTYPE_INT16
-      ? shape_matrix_n :
-    shape_dtype == NPU_DTYPE_INT8
-      ? (shape_matrix_n + 1'b1) >> 1 :
-      (shape_matrix_n + 7'd3) >> 2;
+    case (shape_dtype)
+      NPU_DTYPE_INT16: begin
+        selected_u = 3'd1;
+        shape_col_bundle_need = shape_matrix_n;
+      end
+      NPU_DTYPE_INT8: begin
+        selected_u = 3'd2;
+        shape_col_bundle_need =
+          (shape_matrix_n + 7'd1) >> 1;
+      end
+      default: begin
+        selected_u = 3'd4;
+        shape_col_bundle_need =
+          (shape_matrix_n + 7'd3) >> 2;
+      end
+    endcase
 
-  logic [ROW_COUNT_W-1:0] selected_row_parallel;
-  logic [ROW_COUNT_W-1:0] selected_col_bundle_count;
+    shape_floor_rows = ROW_COUNT_W'(1);
+    shape_floor_bundles = ROW_COUNT_W'(GROUP_COUNT);
+    shape_next_rows = ROW_COUNT_W'(2);
+    shape_next_bundles = ROW_COUNT_W'(GROUP_COUNT / 2);
+    shape_plateau_rows = '0;
+    shape_plateau_bundles = ROW_COUNT_W'(GROUP_COUNT);
+    shape_floor_score = ROW_COUNT_W'(shape_col_bundle_need);
+    shape_next_score = ROW_COUNT_W'(shape_m_remaining);
 
-  always_comb begin : select_tile_shape
-    integer shape_index;
-    logic [ROW_COUNT_W-1:0] candidate_rows;
-    logic [ROW_COUNT_W-1:0] candidate_bundles;
-    logic [ROW_COUNT_W-1:0] used_rows;
-    logic [ROW_COUNT_W-1:0] used_bundles;
-    logic [(2*ROW_COUNT_W)-1:0] candidate_score;
-    logic [(2*ROW_COUNT_W)-1:0] best_score;
+    case (GROUP_COUNT)
+      4: begin
+        if (shape_m_remaining >= 7'd4) begin
+          shape_floor_rows = ROW_COUNT_W'(4);
+          shape_floor_bundles = ROW_COUNT_W'(1);
+          shape_next_rows = ROW_COUNT_W'(4);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score = ROW_COUNT_W'(4);
+          shape_next_score = ROW_COUNT_W'(4);
+        end else if (shape_m_remaining >= 7'd2) begin
+          shape_floor_rows = ROW_COUNT_W'(2);
+          shape_floor_bundles = ROW_COUNT_W'(2);
+          shape_next_rows = ROW_COUNT_W'(4);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 1;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining);
+        end else begin
+          shape_floor_rows = ROW_COUNT_W'(1);
+          shape_floor_bundles = ROW_COUNT_W'(4);
+          shape_next_rows = ROW_COUNT_W'(2);
+          shape_next_bundles = ROW_COUNT_W'(2);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need);
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 1;
+        end
 
-    selected_row_parallel = ROW_COUNT_W'(1);
-    selected_col_bundle_count = ROW_COUNT_W'(GROUP_COUNT);
-    best_score = '0;
+        if (shape_col_bundle_need <= 7'd1) begin
+          shape_plateau_rows = ROW_COUNT_W'(4);
+          shape_plateau_bundles = ROW_COUNT_W'(1);
+        end else if (shape_col_bundle_need <= 7'd2) begin
+          shape_plateau_rows = ROW_COUNT_W'(2);
+          shape_plateau_bundles = ROW_COUNT_W'(2);
+        end else if (shape_col_bundle_need <= 7'd4) begin
+          shape_plateau_rows = ROW_COUNT_W'(1);
+          shape_plateau_bundles = ROW_COUNT_W'(4);
+        end
+      end
 
-    for (shape_index = 0;
-         shape_index <= $clog2(GROUP_COUNT);
-         shape_index = shape_index + 1) begin
-      candidate_rows = ROW_COUNT_W'(1 << shape_index);
-      candidate_bundles =
-        ROW_COUNT_W'(GROUP_COUNT >> shape_index);
-      if (
-        shape_m_remaining <
-        7'(candidate_rows)
-      )
-        used_rows = ROW_COUNT_W'(shape_m_remaining);
-      else
-        used_rows = candidate_rows;
-      if (
-        matrix_col_bundle_need <
-        7'(candidate_bundles)
-      )
-        used_bundles = ROW_COUNT_W'(matrix_col_bundle_need);
-      else
-        used_bundles = candidate_bundles;
-      candidate_score = used_rows * used_bundles;
+      8: begin
+        if (shape_m_remaining >= 7'd8) begin
+          shape_floor_rows = ROW_COUNT_W'(8);
+          shape_floor_bundles = ROW_COUNT_W'(1);
+          shape_next_rows = ROW_COUNT_W'(8);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score = ROW_COUNT_W'(8);
+          shape_next_score = ROW_COUNT_W'(8);
+        end else if (shape_m_remaining >= 7'd4) begin
+          shape_floor_rows = ROW_COUNT_W'(4);
+          shape_floor_bundles = ROW_COUNT_W'(2);
+          shape_next_rows = ROW_COUNT_W'(8);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 2;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining);
+        end else if (shape_m_remaining >= 7'd2) begin
+          shape_floor_rows = ROW_COUNT_W'(2);
+          shape_floor_bundles = ROW_COUNT_W'(4);
+          shape_next_rows = ROW_COUNT_W'(4);
+          shape_next_bundles = ROW_COUNT_W'(2);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 1;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 1;
+        end else begin
+          shape_floor_rows = ROW_COUNT_W'(1);
+          shape_floor_bundles = ROW_COUNT_W'(8);
+          shape_next_rows = ROW_COUNT_W'(2);
+          shape_next_bundles = ROW_COUNT_W'(4);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need);
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 2;
+        end
 
-      if (candidate_score >= best_score) begin
-        best_score = candidate_score;
-        selected_row_parallel =
-          ROW_COUNT_W'(candidate_rows);
-        selected_col_bundle_count =
-          ROW_COUNT_W'(candidate_bundles);
+        if (shape_col_bundle_need <= 7'd1) begin
+          shape_plateau_rows = ROW_COUNT_W'(8);
+          shape_plateau_bundles = ROW_COUNT_W'(1);
+        end else if (shape_col_bundle_need <= 7'd2) begin
+          shape_plateau_rows = ROW_COUNT_W'(4);
+          shape_plateau_bundles = ROW_COUNT_W'(2);
+        end else if (shape_col_bundle_need <= 7'd4) begin
+          shape_plateau_rows = ROW_COUNT_W'(2);
+          shape_plateau_bundles = ROW_COUNT_W'(4);
+        end else if (shape_col_bundle_need <= 7'd8) begin
+          shape_plateau_rows = ROW_COUNT_W'(1);
+          shape_plateau_bundles = ROW_COUNT_W'(8);
+        end
+      end
+
+      default: begin
+        if (shape_m_remaining >= 7'd16) begin
+          shape_floor_rows = ROW_COUNT_W'(16);
+          shape_floor_bundles = ROW_COUNT_W'(1);
+          shape_next_rows = ROW_COUNT_W'(16);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score = ROW_COUNT_W'(16);
+          shape_next_score = ROW_COUNT_W'(16);
+        end else if (shape_m_remaining >= 7'd8) begin
+          shape_floor_rows = ROW_COUNT_W'(8);
+          shape_floor_bundles = ROW_COUNT_W'(2);
+          shape_next_rows = ROW_COUNT_W'(16);
+          shape_next_bundles = ROW_COUNT_W'(1);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 3;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining);
+        end else if (shape_m_remaining >= 7'd4) begin
+          shape_floor_rows = ROW_COUNT_W'(4);
+          shape_floor_bundles = ROW_COUNT_W'(4);
+          shape_next_rows = ROW_COUNT_W'(8);
+          shape_next_bundles = ROW_COUNT_W'(2);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 2;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 1;
+        end else if (shape_m_remaining >= 7'd2) begin
+          shape_floor_rows = ROW_COUNT_W'(2);
+          shape_floor_bundles = ROW_COUNT_W'(8);
+          shape_next_rows = ROW_COUNT_W'(4);
+          shape_next_bundles = ROW_COUNT_W'(4);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need) << 1;
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 2;
+        end else begin
+          shape_floor_rows = ROW_COUNT_W'(1);
+          shape_floor_bundles = ROW_COUNT_W'(16);
+          shape_next_rows = ROW_COUNT_W'(2);
+          shape_next_bundles = ROW_COUNT_W'(8);
+          shape_floor_score =
+            ROW_COUNT_W'(shape_col_bundle_need);
+          shape_next_score =
+            ROW_COUNT_W'(shape_m_remaining) << 3;
+        end
+
+        if (shape_col_bundle_need <= 7'd1) begin
+          shape_plateau_rows = ROW_COUNT_W'(16);
+          shape_plateau_bundles = ROW_COUNT_W'(1);
+        end else if (shape_col_bundle_need <= 7'd2) begin
+          shape_plateau_rows = ROW_COUNT_W'(8);
+          shape_plateau_bundles = ROW_COUNT_W'(2);
+        end else if (shape_col_bundle_need <= 7'd4) begin
+          shape_plateau_rows = ROW_COUNT_W'(4);
+          shape_plateau_bundles = ROW_COUNT_W'(4);
+        end else if (shape_col_bundle_need <= 7'd8) begin
+          shape_plateau_rows = ROW_COUNT_W'(2);
+          shape_plateau_bundles = ROW_COUNT_W'(8);
+        end else if (shape_col_bundle_need <= 7'd16) begin
+          shape_plateau_rows = ROW_COUNT_W'(1);
+          shape_plateau_bundles = ROW_COUNT_W'(16);
+        end
+      end
+    endcase
+
+    selected_row_parallel = shape_floor_rows;
+    selected_col_bundle_count = shape_floor_bundles;
+    if (
+      7'(shape_floor_bundles) >
+      shape_col_bundle_need
+    ) begin
+      if (shape_plateau_rows > shape_floor_rows) begin
+        selected_row_parallel = shape_plateau_rows;
+        selected_col_bundle_count = shape_plateau_bundles;
+      end else if (shape_next_score >= shape_floor_score) begin
+        selected_row_parallel = shape_next_rows;
+        selected_col_bundle_count = shape_next_bundles;
       end
     end
   end
@@ -1438,9 +1602,6 @@ module npu_matrix_multi_dtype_outer_engine #(
             col_base_q <=
               col_base_q +
               {{(32-COL_COUNT_W){1'b0}}, col_span_q};
-            u_q <= selected_u;
-            row_parallel_q <= selected_row_parallel;
-            col_bundle_count_q <= selected_col_bundle_count;
             state_q <= ST_START_TILE;
           end else if (
             row_base_q +
@@ -1451,9 +1612,9 @@ module npu_matrix_multi_dtype_outer_engine #(
               row_base_q +
               {{(32-ROW_COUNT_W){1'b0}}, row_parallel_q};
             col_base_q <= 32'd0;
-            u_q <= selected_u;
             row_parallel_q <= selected_row_parallel;
-            col_bundle_count_q <= selected_col_bundle_count;
+            col_bundle_count_q <=
+              selected_col_bundle_count;
             state_q <= ST_START_TILE;
           end else begin
             status_q <= NPU_STATUS_SUCCESS;

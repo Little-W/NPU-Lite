@@ -146,8 +146,14 @@ module npu_shared_mac_pe_array #(
            group_col++) begin : g_group_col
         localparam int unsigned GROUP_INDEX =
           group_row * (BASE_MUL_COLS / 4) + group_col;
+        localparam int unsigned VECTOR_PRODUCT_LIMIT =
+          (GROUP_INDEX == 0) ? 16 :
+          (GROUP_INDEX == 1) ? 4 :
+          (GROUP_INDEX < 4) ? 1 : 0;
 
-        npu_shared_mac_group u_group (
+        npu_shared_mac_group #(
+          .VECTOR_PRODUCT_LIMIT(VECTOR_PRODUCT_LIMIT)
+        ) u_group (
           .clk_i(clk_i),
           .reset_n(reset_n),
           .req_valid_i(
@@ -184,7 +190,7 @@ module npu_shared_mac_pe_array #(
     end
   endgenerate
 
-  always_comb begin : assemble_outputs
+  always @* begin : assemble_outputs
     logic group_metadata_error;
     logic group_pair_valid;
     logic request_shape_valid;

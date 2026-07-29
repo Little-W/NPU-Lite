@@ -80,9 +80,6 @@ module npu_vector_engine (
     ST_WRITE_REQ,
     ST_WRITE_RSP,
     ST_DONE,
-    ST_ADDR_PREP,
-    ST_ADDR_ROW_ADD,
-    ST_ADDR_FINAL,
     ST_ADDR_CHECK,
     ST_FAST_ADDR_CHECK,
     ST_FAST_WRITE_CHECK,
@@ -113,11 +110,11 @@ module npu_vector_engine (
   logic [63:0] element_src2_addr_q;
   logic [63:0] element_dst_addr_q;
   logic [63:0] element_mask_addr_q;
-  logic [63:0] element_src0_offset_q;
-  logic [63:0] element_src1_offset_q;
-  logic [63:0] element_src2_offset_q;
-  logic [63:0] element_dst_offset_q;
-  logic [63:0] element_mask_offset_q;
+  logic [63:0] element_src0_row_base_q;
+  logic [63:0] element_src1_row_base_q;
+  logic [63:0] element_src2_row_base_q;
+  logic [63:0] element_dst_row_base_q;
+  logic [63:0] element_mask_row_base_q;
   logic element_src0_addr_valid_q;
   logic element_src1_addr_valid_q;
   logic element_src2_addr_valid_q;
@@ -153,6 +150,7 @@ module npu_vector_engine (
   logic [63:0] fast_write_data_q;
   logic [7:0] fast_write_strb_q;
   logic signed [31:0] fast_products_q [0:15];
+  logic [63:0] fast_product_pair;
 
   logic [10:0] pe_next_tag_q;
   logic [10:0] pe_inflight_tag_q;
@@ -221,17 +219,6 @@ module npu_vector_engine (
   wire src1_from_scalar0 = vector_flags[2];
   wire src2_from_scalar1 = vector_flags[3];
 
-  function automatic logic [4:0] elements_per_input_beat(
-    input logic [1:0] dtype
-  );
-    case (dtype)
-      NPU_DTYPE_INT4:  return 5'd16;
-      NPU_DTYPE_INT8:  return 5'd8;
-      NPU_DTYPE_INT16: return 5'd4;
-      default:         return 5'd0;
-    endcase
-  endfunction
-
   function automatic logic mul_dtype_pair_supported(
     input logic [1:0] dtype_a,
     input logic [1:0] dtype_b
@@ -247,42 +234,6 @@ module npu_vector_engine (
        dtype_b == NPU_DTYPE_INT4) ||
       (dtype_a == NPU_DTYPE_INT4 &&
        dtype_b == NPU_DTYPE_INT8);
-  endfunction
-
-  function automatic logic [4:0] pe_element_count(
-    input logic [1:0] dtype_a,
-    input logic [1:0] dtype_b,
-    input logic [3:0] group_enable
-  );
-    case ({dtype_a, dtype_b})
-      {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
-        return
-          {4'd0, group_enable[0]} +
-          {4'd0, group_enable[1]} +
-          {4'd0, group_enable[2]} +
-          {4'd0, group_enable[3]};
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
-        return
-          ({4'd0, group_enable[0]} +
-           {4'd0, group_enable[1]}) << 2;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
-        return group_enable[0] ? 5'd16 : 5'd0;
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
-        return group_enable[0] ? 5'd8 : 5'd0;
-      default:
-        return 5'd0;
-    endcase
-  endfunction
-
-  function automatic logic [3:0] fast_pe_group_enable(
-    input logic [1:0] dtype
-  );
-    case (dtype)
-      NPU_DTYPE_INT16: return 4'b1111;
-      NPU_DTYPE_INT8:  return 4'b0011;
-      default:         return 4'b0001;
-    endcase
   endfunction
 
   function automatic logic [255:0] pack_single_pe_operand(
@@ -339,25 +290,44 @@ module npu_vector_engine (
     endcase
   endfunction
 
-  function automatic logic [63:0] packed_row_bytes(
-    input logic [31:0] element_count,
-    input logic [1:0] dtype
-  );
-    case (dtype)
-      NPU_DTYPE_INT4:
-        return ({32'd0, element_count} + 64'd1) >> 1;
-      NPU_DTYPE_INT8:
-        return {32'd0, element_count};
-      NPU_DTYPE_INT16:
-        return {32'd0, element_count} << 1;
-      default:
-        return {32'd0, element_count} << 2;
-    endcase
-  endfunction
+  wire [31:0] int4_row_bytes =
+    {1'b0, length[31:1]} + {31'd0, length[0]};
+  logic [4:0] fast_elements_per_beat;
+  logic [3:0] fast_group_enable_by_dtype;
+  logic [31:0] fast_expected_elem_stride;
+  logic [63:0] fast_src_row_bytes;
 
-  wire [63:0] fast_src_row_bytes =
-    packed_row_bytes(length, src0_dtype);
-  wire [63:0] fast_dst_row_bytes = {32'd0, length} << 2;
+  always_comb begin
+    case (src0_dtype)
+      NPU_DTYPE_INT4: begin
+        fast_elements_per_beat = 5'd16;
+        fast_group_enable_by_dtype = 4'b0001;
+        fast_expected_elem_stride = 32'd0;
+        fast_src_row_bytes = {32'd0, int4_row_bytes};
+      end
+      NPU_DTYPE_INT8: begin
+        fast_elements_per_beat = 5'd8;
+        fast_group_enable_by_dtype = 4'b0011;
+        fast_expected_elem_stride = 32'd1;
+        fast_src_row_bytes = {32'd0, length};
+      end
+      NPU_DTYPE_INT16: begin
+        fast_elements_per_beat = 5'd4;
+        fast_group_enable_by_dtype = 4'b1111;
+        fast_expected_elem_stride = 32'd2;
+        fast_src_row_bytes = {31'd0, length, 1'b0};
+      end
+      default: begin
+        fast_elements_per_beat = 5'd0;
+        fast_group_enable_by_dtype = 4'b0001;
+        fast_expected_elem_stride = 32'd0;
+        fast_src_row_bytes = {30'd0, length, 2'b00};
+      end
+    endcase
+  end
+
+  wire [63:0] fast_dst_row_bytes =
+    {30'd0, length, 2'b00};
   wire fast_multirow_layout_ok =
     (rows <= 1) ||
     (({32'd0, src0_row_stride} == fast_src_row_bytes) &&
@@ -376,9 +346,7 @@ module npu_vector_engine (
      (src0_dtype == NPU_DTYPE_INT8) ||
      (src0_dtype == NPU_DTYPE_INT16)) &&
     (dst_dtype == NPU_DTYPE_INT32) &&
-    (src0_elem_stride ==
-      ((src0_dtype == NPU_DTYPE_INT16) ? 32'd2 :
-       (src0_dtype == NPU_DTYPE_INT8) ? 32'd1 : 32'd0)) &&
+    (src0_elem_stride == fast_expected_elem_stride) &&
     (src1_elem_stride == src0_elem_stride) &&
     (dst_elem_stride == 32'd4) &&
     (src0_base[2:0] == 3'd0) &&
@@ -392,8 +360,6 @@ module npu_vector_engine (
   wire [31:0] fast_remaining_elements =
     (col_q < fast_row_element_count_q) ?
     (fast_row_element_count_q - col_q) : 32'd0;
-  wire [4:0] fast_elements_per_beat =
-    elements_per_input_beat(src0_dtype);
   wire [4:0] fast_beat_element_count =
     (fast_remaining_elements < {27'd0, fast_elements_per_beat}) ?
     fast_remaining_elements[4:0] : fast_elements_per_beat;
@@ -408,105 +374,153 @@ module npu_vector_engine (
   wire [47:0] fast_next_src1_beat_addr =
     fast_src1_addr_q + 48'd8;
   wire [47:0] fast_next_dst_beat_addr =
-    fast_dst_addr_q + ({43'd0, fast_elements_per_beat} << 2);
+    fast_dst_addr_q +
+    {41'd0, fast_elements_per_beat, 2'b00};
   wire [47:0] fast_dst_write_addr =
-    fast_dst_addr_q + ({44'd0, fast_write_index_q} << 2);
+    fast_dst_addr_q + {42'd0, fast_write_index_q, 2'b00};
+  wire [4:0] fast_write_index_plus_one =
+    {1'b0, fast_write_index_q} + 5'd1;
+  wire [4:0] fast_write_index_plus_two =
+    {1'b0, fast_write_index_q} + 5'd2;
+  wire fast_write_has_second =
+    fast_write_index_plus_one < fast_beat_element_count;
+  wire fast_write_has_next_pair =
+    fast_write_index_plus_two < fast_beat_element_count;
 
-  function automatic logic [63:0] tensor_row_offset(
-    input logic [31:0] row,
-    input logic [31:0] row_stride,
-    input logic [1:0] bcast
-  );
-    begin
-      if (bcast == 2'd0 || bcast == 2'd2)
-        return {32'd0, row} * {32'd0, row_stride};
-      return 64'd0;
-    end
-  endfunction
+  wire src0_row_advance = !broadcast_mode[0];
+  wire src1_row_advance = !broadcast_mode[2];
+  wire src2_row_advance = !broadcast_mode[4];
+  wire src0_col_advance =
+    !(broadcast_mode[1] ^ broadcast_mode[0]);
+  wire src1_col_advance =
+    !(broadcast_mode[3] ^ broadcast_mode[2]);
+  wire src2_col_advance =
+    !(broadcast_mode[5] ^ broadcast_mode[4]);
 
-  function automatic logic [63:0] tensor_col_offset(
-    input logic [31:0] col,
-    input logic [31:0] elem_stride,
-    input logic [1:0] bcast,
-    input logic [1:0] dtype,
-    input logic start_nibble
-  );
-    begin
-      if (bcast == 2'd1 || bcast == 2'd2)
-        return 64'd0;
-      if (dtype == NPU_DTYPE_INT4)
-        return ({32'd0, col} + {63'd0, start_nibble}) >> 1;
-      return {32'd0, col} * {32'd0, elem_stride};
-    end
-  endfunction
+  wire src0_is_int4 = src0_dtype == NPU_DTYPE_INT4;
+  wire src1_is_int4 = src1_dtype == NPU_DTYPE_INT4;
+  wire src2_is_int4 = src2_dtype == NPU_DTYPE_INT4;
+  wire dst_is_int4 = dst_dtype == NPU_DTYPE_INT4;
 
-  function automatic logic tensor_nibble(
-    input logic col_odd,
-    input logic [1:0] bcast,
-    input logic [1:0] dtype,
-    input logic start_nibble
-  );
-    begin
-      if (dtype != NPU_DTYPE_INT4)
-        return 1'b0;
-      case (bcast)
-        2'd0,
-        2'd3: return col_odd ^ start_nibble;
-        default: return start_nibble;
-      endcase
-    end
-  endfunction
+  wire [31:0] src0_row_delta =
+    src0_row_advance ? src0_row_stride : 32'd0;
+  wire [31:0] src1_row_delta =
+    src1_row_advance ? src1_row_stride : 32'd0;
+  wire [31:0] src2_row_delta =
+    src2_row_advance ? src2_row_stride : 32'd0;
 
-  wire [63:0] src0_row_offset = tensor_row_offset(
-    row_q, src0_row_stride, broadcast_mode[1:0]
-  );
-  wire [63:0] src1_row_offset = tensor_row_offset(
-    row_q, src1_row_stride, broadcast_mode[3:2]
-  );
-  wire [63:0] src2_row_offset = tensor_row_offset(
-    row_q, src2_row_stride, broadcast_mode[5:4]
-  );
-  wire [63:0] dst_row_offset = tensor_row_offset(
-    row_q, dst_row_stride, 2'd0
-  );
-  wire [63:0] mask_row_offset =
-    {32'd0, row_q} * {32'd0, mask_row_stride};
+  logic [32:0] src0_col_delta;
+  logic [32:0] src1_col_delta;
+  logic [32:0] src2_col_delta;
+  logic [32:0] dst_col_delta;
 
-  wire [63:0] src0_col_offset = tensor_col_offset(
-    col_q, src0_elem_stride, broadcast_mode[1:0],
-    src0_dtype, src0_nibble
-  );
-  wire [63:0] src1_col_offset = tensor_col_offset(
-    col_q, src1_elem_stride, broadcast_mode[3:2],
-    src1_dtype, src1_nibble
-  );
-  wire [63:0] src2_col_offset = tensor_col_offset(
-    col_q, src2_elem_stride, broadcast_mode[5:4],
-    src2_dtype, src2_nibble
-  );
-  wire [63:0] dst_col_offset = tensor_col_offset(
-    col_q, dst_elem_stride, 2'd0, dst_dtype, dst_nibble
-  );
-  wire [63:0] mask_col_offset =
-    {32'd0, col_q} * {32'd0, mask_elem_stride};
+  always_comb begin
+    src0_col_delta = 33'd0;
+    src1_col_delta = 33'd0;
+    src2_col_delta = 33'd0;
+    dst_col_delta = {1'b0, dst_elem_stride};
+
+    case ({src0_col_advance, src0_is_int4})
+      2'b10: src0_col_delta = {1'b0, src0_elem_stride};
+      2'b11: src0_col_delta = {
+        32'd0, element_src0_high_nibble_q
+      };
+      default: begin end
+    endcase
+
+    case ({src1_col_advance, src1_is_int4})
+      2'b10: src1_col_delta = {1'b0, src1_elem_stride};
+      2'b11: src1_col_delta = {
+        32'd0, element_src1_high_nibble_q
+      };
+      default: begin end
+    endcase
+
+    case ({src2_col_advance, src2_is_int4})
+      2'b10: src2_col_delta = {1'b0, src2_elem_stride};
+      2'b11: src2_col_delta = {
+        32'd0, element_src2_high_nibble_q
+      };
+      default: begin end
+    endcase
+
+    if (dst_is_int4)
+      dst_col_delta = {
+        32'd0, element_dst_high_nibble_q
+      };
+  end
+
+  wire next_src0_col_high_nibble =
+    element_src0_high_nibble_q ^
+    (src0_col_advance && src0_is_int4);
+  wire next_src1_col_high_nibble =
+    element_src1_high_nibble_q ^
+    (src1_col_advance && src1_is_int4);
+  wire next_src2_col_high_nibble =
+    element_src2_high_nibble_q ^
+    (src2_col_advance && src2_is_int4);
+  wire next_dst_col_high_nibble =
+    element_dst_high_nibble_q ^ dst_is_int4;
+
+  wire [63:0] next_src0_row_base =
+    element_src0_row_base_q + {32'd0, src0_row_delta};
+  wire [63:0] next_src1_row_base =
+    element_src1_row_base_q + {32'd0, src1_row_delta};
+  wire [63:0] next_src2_row_base =
+    element_src2_row_base_q + {32'd0, src2_row_delta};
+  wire [63:0] next_dst_row_base =
+    element_dst_row_base_q + {32'd0, dst_row_stride};
+  wire [63:0] next_mask_row_base =
+    element_mask_row_base_q + {32'd0, mask_row_stride};
+
+  wire [63:0] next_src0_col_addr =
+    element_src0_addr_q + {31'd0, src0_col_delta};
+  wire [63:0] next_src1_col_addr =
+    element_src1_addr_q + {31'd0, src1_col_delta};
+  wire [63:0] next_src2_col_addr =
+    element_src2_addr_q + {31'd0, src2_col_delta};
+  wire [63:0] next_dst_col_addr =
+    element_dst_addr_q + {31'd0, dst_col_delta};
+  wire [63:0] next_mask_col_addr =
+    element_mask_addr_q + {32'd0, mask_elem_stride};
 
   wire vector_mul_opcode =
     opcode_q == NPU_VECTOR_MUL || opcode_q == NPU_VECTOR_FMA;
   wire signed [15:0] mul_scalar_digit =
     scalar_digit15(scalar0, mul_scalar_step_q);
 
-  wire src0_high_nibble = tensor_nibble(
-    col_q[0], broadcast_mode[1:0], src0_dtype, src0_nibble
-  );
-  wire src1_high_nibble = tensor_nibble(
-    col_q[0], broadcast_mode[3:2], src1_dtype, src1_nibble
-  );
-  wire src2_high_nibble = tensor_nibble(
-    col_q[0], broadcast_mode[5:4], src2_dtype, src2_nibble
-  );
-  wire dst_high_nibble = tensor_nibble(
-    col_q[0], 2'd0, dst_dtype, dst_nibble
-  );
+  wire [1:0] pe_enabled_group_count_lo =
+    {1'b0, pe_req_group_enable_o[0]} +
+    {1'b0, pe_req_group_enable_o[1]};
+  wire [1:0] pe_enabled_group_count_hi =
+    {1'b0, pe_req_group_enable_o[2]} +
+    {1'b0, pe_req_group_enable_o[3]};
+  wire [2:0] pe_enabled_group_count =
+    {1'b0, pe_enabled_group_count_lo} +
+    {1'b0, pe_enabled_group_count_hi};
+  logic [4:0] pe_request_element_count;
+
+  always_comb begin
+    case ({pe_req_dtype_a_o, pe_req_dtype_b_o})
+      {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
+        pe_request_element_count = {
+          2'd0, pe_enabled_group_count
+        };
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
+        pe_request_element_count = {
+          1'b0, pe_enabled_group_count_lo, 2'b00
+        };
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        pe_request_element_count =
+          pe_req_group_enable_o[0] ? 5'd16 : 5'd0;
+      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
+        pe_request_element_count =
+          pe_req_group_enable_o[0] ? 5'd8 : 5'd0;
+      default:
+        pe_request_element_count = 5'd0;
+    endcase
+  end
 
   function automatic logic opcode_uses_src1(input logic [7:0] opcode);
     case (opcode)
@@ -537,6 +551,50 @@ module npu_vector_engine (
     return ((dtype == NPU_DTYPE_INT32) && (byte_lane > 3'd4)) ||
            ((dtype == NPU_DTYPE_INT16) && (byte_lane > 3'd6));
   endfunction
+
+  logic [7:0] mask_rsp_byte;
+
+  always_comb begin
+    case (element_mask_addr_q[2:0])
+      3'd0: mask_rsp_byte = l1_rsp_rdata_i[7:0];
+      3'd1: mask_rsp_byte = l1_rsp_rdata_i[15:8];
+      3'd2: mask_rsp_byte = l1_rsp_rdata_i[23:16];
+      3'd3: mask_rsp_byte = l1_rsp_rdata_i[31:24];
+      3'd4: mask_rsp_byte = l1_rsp_rdata_i[39:32];
+      3'd5: mask_rsp_byte = l1_rsp_rdata_i[47:40];
+      3'd6: mask_rsp_byte = l1_rsp_rdata_i[55:48];
+      default: mask_rsp_byte = l1_rsp_rdata_i[63:56];
+    endcase
+  end
+
+  always_comb begin
+    case (fast_write_index_q[3:1])
+      3'd0: fast_product_pair = {
+        fast_products_q[1], fast_products_q[0]
+      };
+      3'd1: fast_product_pair = {
+        fast_products_q[3], fast_products_q[2]
+      };
+      3'd2: fast_product_pair = {
+        fast_products_q[5], fast_products_q[4]
+      };
+      3'd3: fast_product_pair = {
+        fast_products_q[7], fast_products_q[6]
+      };
+      3'd4: fast_product_pair = {
+        fast_products_q[9], fast_products_q[8]
+      };
+      3'd5: fast_product_pair = {
+        fast_products_q[11], fast_products_q[10]
+      };
+      3'd6: fast_product_pair = {
+        fast_products_q[13], fast_products_q[12]
+      };
+      default: fast_product_pair = {
+        fast_products_q[15], fast_products_q[14]
+      };
+    endcase
+  end
 
   task automatic fail_task(
     input logic [7:0] fail_status,
@@ -665,7 +723,7 @@ module npu_vector_engine (
         pe_req_valid_o = fast_path_active_q;
         pe_req_dtype_a_o = src0_dtype;
         pe_req_dtype_b_o = src1_dtype;
-        pe_req_group_enable_o = fast_pe_group_enable(src0_dtype);
+        pe_req_group_enable_o = fast_group_enable_by_dtype;
         pe_req_operand_a_o = pack_fast_pe_operand(
           fast_src0_beat_q, src0_dtype
         );
@@ -690,11 +748,25 @@ module npu_vector_engine (
       fault_addr_q <= '0;
       progress_q <= 64'd0;
       fast_path_active_q <= 1'b0;
-      element_src0_offset_q <= 64'd0;
-      element_src1_offset_q <= 64'd0;
-      element_src2_offset_q <= 64'd0;
-      element_dst_offset_q <= 64'd0;
-      element_mask_offset_q <= 64'd0;
+      element_src0_row_base_q <= 64'd0;
+      element_src1_row_base_q <= 64'd0;
+      element_src2_row_base_q <= 64'd0;
+      element_dst_row_base_q <= 64'd0;
+      element_mask_row_base_q <= 64'd0;
+      element_src0_addr_q <= 64'd0;
+      element_src1_addr_q <= 64'd0;
+      element_src2_addr_q <= 64'd0;
+      element_dst_addr_q <= 64'd0;
+      element_mask_addr_q <= 64'd0;
+      element_src0_addr_valid_q <= 1'b0;
+      element_src1_addr_valid_q <= 1'b0;
+      element_src2_addr_valid_q <= 1'b0;
+      element_dst_addr_valid_q <= 1'b0;
+      element_mask_addr_valid_q <= 1'b0;
+      element_src0_high_nibble_q <= 1'b0;
+      element_src1_high_nibble_q <= 1'b0;
+      element_src2_high_nibble_q <= 1'b0;
+      element_dst_high_nibble_q <= 1'b0;
       mul_accum_q <= 64'sd0;
       mul_scalar_step_q <= 2'd0;
       mul_scalar_mode_q <= 1'b0;
@@ -795,6 +867,24 @@ module npu_vector_engine (
             row_q <= 32'd0;
             col_q <= 32'd0;
             mask_value_q <= 1'b1;
+            element_src0_row_base_q <= src0_base;
+            element_src1_row_base_q <= src1_base;
+            element_src2_row_base_q <= src2_base;
+            element_dst_row_base_q <= dst_base;
+            element_mask_row_base_q <= mask_base;
+            element_src0_addr_q <= src0_base;
+            element_src1_addr_q <= src1_base;
+            element_src2_addr_q <= src2_base;
+            element_dst_addr_q <= dst_base;
+            element_mask_addr_q <= mask_base;
+            element_src0_high_nibble_q <=
+              (src0_dtype == NPU_DTYPE_INT4) && src0_nibble;
+            element_src1_high_nibble_q <=
+              (src1_dtype == NPU_DTYPE_INT4) && src1_nibble;
+            element_src2_high_nibble_q <=
+              (src2_dtype == NPU_DTYPE_INT4) && src2_nibble;
+            element_dst_high_nibble_q <=
+              (dst_dtype == NPU_DTYPE_INT4) && dst_nibble;
             fast_path_active_q <= fast_path_eligible;
             fast_src0_row_base_q <= src0_base[47:0];
             fast_src1_row_base_q <= src1_base[47:0];
@@ -809,49 +899,8 @@ module npu_vector_engine (
               (rows == 32'd1) ? valid_length : length;
             fast_current_row_last_q <= rows == 32'd1;
             state_q <= fast_path_eligible ? ST_FAST_ADDR_CHECK :
-              ST_ADDR_PREP;
+              ST_ADDR_CHECK;
           end
-        end
-
-        ST_ADDR_PREP: begin
-          element_src0_offset_q <= src0_row_offset;
-          element_src1_offset_q <= src1_row_offset;
-          element_src2_offset_q <= src2_row_offset;
-          element_dst_offset_q <= dst_row_offset;
-          element_mask_offset_q <= mask_row_offset;
-          element_src0_high_nibble_q <= src0_high_nibble;
-          element_src1_high_nibble_q <= src1_high_nibble;
-          element_src2_high_nibble_q <= src2_high_nibble;
-          element_dst_high_nibble_q <= dst_high_nibble;
-          state_q <= ST_ADDR_ROW_ADD;
-        end
-
-        ST_ADDR_ROW_ADD: begin
-          element_src0_addr_q <= src0_base + element_src0_offset_q;
-          element_src1_addr_q <= src1_base + element_src1_offset_q;
-          element_src2_addr_q <= src2_base + element_src2_offset_q;
-          element_dst_addr_q <= dst_base + element_dst_offset_q;
-          element_mask_addr_q <= mask_base + element_mask_offset_q;
-          element_src0_offset_q <= src0_col_offset;
-          element_src1_offset_q <= src1_col_offset;
-          element_src2_offset_q <= src2_col_offset;
-          element_dst_offset_q <= dst_col_offset;
-          element_mask_offset_q <= mask_col_offset;
-          state_q <= ST_ADDR_FINAL;
-        end
-
-        ST_ADDR_FINAL: begin
-          element_src0_addr_q <=
-            element_src0_addr_q + element_src0_offset_q;
-          element_src1_addr_q <=
-            element_src1_addr_q + element_src1_offset_q;
-          element_src2_addr_q <=
-            element_src2_addr_q + element_src2_offset_q;
-          element_dst_addr_q <=
-            element_dst_addr_q + element_dst_offset_q;
-          element_mask_addr_q <=
-            element_mask_addr_q + element_mask_offset_q;
-          state_q <= ST_ADDR_CHECK;
         end
 
         ST_ADDR_CHECK: begin
@@ -904,15 +953,10 @@ module npu_vector_engine (
               fail_task(memory_status_to_task(l1_rsp_status_i),
                         element_mask_addr_q[47:0]);
             else begin
-              mask_value_q <=
-                l1_rsp_rdata_i[
-                  element_mask_addr_q[2:0] * 8 +: 8
-                ] != 8'd0;
+              mask_value_q <= mask_rsp_byte != 8'd0;
               if (opcode_q == NPU_VECTOR_SELECT)
                 state_q <= ST_SRC0_REQ;
-              else if (l1_rsp_rdata_i[
-                         element_mask_addr_q[2:0] * 8 +: 8
-                       ] == 8'd0) begin
+              else if (mask_rsp_byte == 8'd0) begin
                 if (mask_false_keep_dst)
                   state_q <= ST_KEEP_REQ;
                 else begin
@@ -1036,11 +1080,8 @@ module npu_vector_engine (
             pe_inflight_dtype_a_q <= pe_req_dtype_a_o;
             pe_inflight_dtype_b_q <= pe_req_dtype_b_o;
             pe_inflight_group_enable_q <= pe_req_group_enable_o;
-            pe_inflight_element_count_q <= pe_element_count(
-              pe_req_dtype_a_o,
-              pe_req_dtype_b_o,
-              pe_req_group_enable_o
-            );
+            pe_inflight_element_count_q <=
+              pe_request_element_count;
             pe_next_tag_q <= pe_next_tag_q + 11'd1;
             state_q <= ST_FAST_MUL_WAIT;
           end
@@ -1069,15 +1110,14 @@ module npu_vector_engine (
 
         ST_FAST_WRITE_PREP: begin
           fast_write_addr_q <= fast_dst_write_addr;
-          fast_write_data_q[31:0] <=
-            fast_products_q[fast_write_index_q];
-          if (fast_write_index_q + 1 < fast_beat_element_count)
-            fast_write_data_q[63:32] <=
-              fast_products_q[fast_write_index_q + 1];
+          if (fast_write_has_second)
+            fast_write_data_q <= fast_product_pair;
           else
-            fast_write_data_q[63:32] <= 32'd0;
+            fast_write_data_q <= {
+              32'd0, fast_product_pair[31:0]
+            };
           fast_write_strb_q <=
-            (fast_write_index_q + 1 < fast_beat_element_count) ?
+            fast_write_has_second ?
             8'hff : 8'h0f;
           state_q <= ST_FAST_WRITE_CHECK;
         end
@@ -1094,10 +1134,8 @@ module npu_vector_engine (
             fail_task(NPU_STATUS_ADDR_FAULT, fast_write_addr_q);
           else if (l1_req_ready_i) begin
             fast_write_progress_q <=
-              (fast_write_index_q + 1 <
-               fast_beat_element_count) ? 2'd2 : 2'd1;
-            if (fast_write_index_q + 2 <
-                fast_beat_element_count)
+              fast_write_has_second ? 2'd2 : 2'd1;
+            if (fast_write_has_next_pair)
               fast_write_action_q <= FAST_WRITE_NEXT_PAIR;
             else if (col_q +
                      {27'd0, fast_beat_element_count} <
@@ -1294,11 +1332,8 @@ module npu_vector_engine (
             pe_inflight_dtype_a_q <= pe_req_dtype_a_o;
             pe_inflight_dtype_b_q <= pe_req_dtype_b_o;
             pe_inflight_group_enable_q <= pe_req_group_enable_o;
-            pe_inflight_element_count_q <= pe_element_count(
-              pe_req_dtype_a_o,
-              pe_req_dtype_b_o,
-              pe_req_group_enable_o
-            );
+            pe_inflight_element_count_q <=
+              pe_request_element_count;
             pe_next_tag_q <= pe_next_tag_q + 11'd1;
             state_q <= ST_MUL_POST;
           end
@@ -1421,12 +1456,43 @@ module npu_vector_engine (
               if (!write_last_col_q) begin
                 col_q <= col_q + 1;
                 mask_value_q <= 1'b1;
-                state_q <= ST_ADDR_PREP;
+                element_src0_addr_q <= next_src0_col_addr;
+                element_src1_addr_q <= next_src1_col_addr;
+                element_src2_addr_q <= next_src2_col_addr;
+                element_dst_addr_q <= next_dst_col_addr;
+                element_mask_addr_q <= next_mask_col_addr;
+                element_src0_high_nibble_q <=
+                  next_src0_col_high_nibble;
+                element_src1_high_nibble_q <=
+                  next_src1_col_high_nibble;
+                element_src2_high_nibble_q <=
+                  next_src2_col_high_nibble;
+                element_dst_high_nibble_q <=
+                  next_dst_col_high_nibble;
+                state_q <= ST_ADDR_CHECK;
               end else if (!write_last_row_q) begin
                 row_q <= row_q + 1;
                 col_q <= 32'd0;
                 mask_value_q <= 1'b1;
-                state_q <= ST_ADDR_PREP;
+                element_src0_row_base_q <= next_src0_row_base;
+                element_src1_row_base_q <= next_src1_row_base;
+                element_src2_row_base_q <= next_src2_row_base;
+                element_dst_row_base_q <= next_dst_row_base;
+                element_mask_row_base_q <= next_mask_row_base;
+                element_src0_addr_q <= next_src0_row_base;
+                element_src1_addr_q <= next_src1_row_base;
+                element_src2_addr_q <= next_src2_row_base;
+                element_dst_addr_q <= next_dst_row_base;
+                element_mask_addr_q <= next_mask_row_base;
+                element_src0_high_nibble_q <=
+                  (src0_dtype == NPU_DTYPE_INT4) && src0_nibble;
+                element_src1_high_nibble_q <=
+                  (src1_dtype == NPU_DTYPE_INT4) && src1_nibble;
+                element_src2_high_nibble_q <=
+                  (src2_dtype == NPU_DTYPE_INT4) && src2_nibble;
+                element_dst_high_nibble_q <=
+                  (dst_dtype == NPU_DTYPE_INT4) && dst_nibble;
+                state_q <= ST_ADDR_CHECK;
               end else begin
                 status_q <= NPU_STATUS_SUCCESS;
                 state_q <= ST_DONE;

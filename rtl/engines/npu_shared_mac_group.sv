@@ -1,4 +1,10 @@
-module npu_shared_mac_group (
+module npu_shared_mac_group #(
+  parameter int unsigned VECTOR_PRODUCT_LIMIT = 16,
+  localparam int unsigned ACTIVE_PRODUCT_W =
+    (VECTOR_PRODUCT_LIMIT == 0) ? 32 :
+    (VECTOR_PRODUCT_LIMIT > 16) ? 512 :
+    VECTOR_PRODUCT_LIMIT * 32
+) (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -26,13 +32,13 @@ module npu_shared_mac_group (
   logic         logical_valid;
   logic [1:0]   logical_dtype_a;
   logic [1:0]   logical_dtype_b;
-  logic [639:0] logical_products;
+  logic [127:0] composed_products;
 
   logic         pair_valid;
   logic [4:0]   product_count;
   logic [2:0]   dot_lane_count;
   logic [63:0]  dot_contribution;
-  logic [31:0]  int16_product;
+  logic [ACTIVE_PRODUCT_W-1:0] vector_products;
   logic [511:0] products;
 
   npu_shared_mac_base_mul_stage u_base_mul_stage (
@@ -59,29 +65,32 @@ module npu_shared_mac_group (
     .logical_valid_o(logical_valid),
     .logical_dtype_a_o(logical_dtype_a),
     .logical_dtype_b_o(logical_dtype_b),
-    .logical_products_o(logical_products)
+    .base_products_o(composed_products)
   );
 
-  npu_shared_mac_matrix_sum_tree u_matrix_sum_tree (
+  npu_shared_mac_matrix_sum_tree #(
+    .VECTOR_PRODUCT_LIMIT(VECTOR_PRODUCT_LIMIT)
+  ) u_matrix_sum_tree (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .result_valid_i(logical_valid),
     .dtype_a_i(logical_dtype_a),
     .dtype_b_i(logical_dtype_b),
-    .logical_products_i(logical_products),
+    .base_products_i(composed_products),
     .dot_lane_count_o(dot_lane_count),
     .dot_contribution_o(dot_contribution),
-    .int16_product_comb_o(int16_product)
+    .vector_products_comb_o(vector_products)
   );
 
-  npu_shared_mac_vector_product_pack u_vector_product_pack (
+  npu_shared_mac_vector_product_pack #(
+    .VECTOR_PRODUCT_LIMIT(VECTOR_PRODUCT_LIMIT)
+  ) u_vector_product_pack (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .result_valid_i(logical_valid),
     .dtype_a_i(logical_dtype_a),
     .dtype_b_i(logical_dtype_b),
-    .logical_products_i(logical_products),
-    .int16_product_i(int16_product),
+    .vector_products_i(vector_products),
     .pair_valid_o(pair_valid),
     .product_count_o(product_count),
     .products_o(products)

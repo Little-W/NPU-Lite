@@ -29,22 +29,29 @@ module npu_matrix_outer_operand_buffer #(
 );
 
   /*
-   * Each slot keeps only the bits that can be used by a supported data type.
+   * The engine presents A in row-major order with K changing fastest and B
+   * in K-major order with the column changing fastest.  Every generated
+   * register bank below therefore has a constant destination.  The row and
+   * column counters only enable one fixed bank; they are never used as an
+   * array index on the left-hand side of an assignment.
    *
-   * A[k=0] may contain INT16, A[k=1] may contain INT8, and A[k=2:3]
-   * contain INT4.  The same rule applies to B, with the active column count
-   * increasing with the configured group count as the element width narrows.
-   *
-   * The padded outputs retain a regular sixteen-bit slot layout.  Constant
-   * upper bits do not require storage.
+   * The banks keep only the bits used by each K position.  K0 can carry an
+   * INT16 element, K1 can carry an INT8 element, and K2/K3 carry INT4
+   * elements.  B uses the same widths while its active column count grows
+   * from GROUP_COUNT to two or four times GROUP_COUNT.
    */
-  logic [3:0] a_low4_q [0:GROUP_COUNT-1][0:3];
-  logic [3:0] a_mid4_q [0:GROUP_COUNT-1][0:1];
-  logic [7:0] a_high8_q [0:GROUP_COUNT-1];
+  logic [15:0] a_k0_q [0:GROUP_COUNT-1];
+  logic [7:0]  a_k1_q [0:GROUP_COUNT-1];
+  logic [3:0]  a_k2_q [0:GROUP_COUNT-1];
+  logic [3:0]  a_k3_q [0:GROUP_COUNT-1];
 
-  logic [3:0] b_low4_q [0:3][0:B_COL_COUNT-1];
-  logic [3:0] b_mid4_q [0:1][0:GROUP_COUNT*2-1];
-  logic [7:0] b_high8_q [0:GROUP_COUNT-1];
+  logic [15:0] b_k0_w16_q [0:GROUP_COUNT-1];
+  logic [7:0]  b_k0_w8_q [0:GROUP_COUNT-1];
+  logic [3:0]  b_k0_w4_q [0:GROUP_COUNT*2-1];
+  logic [7:0]  b_k1_w8_q [0:GROUP_COUNT*2-1];
+  logic [3:0]  b_k1_w4_q [0:GROUP_COUNT*2-1];
+  logic [3:0]  b_k2_q [0:B_COL_COUNT-1];
+  logic [3:0]  b_k3_q [0:B_COL_COUNT-1];
 
   initial begin : check_operand_buffer_parameters
     if (BASE_MUL_ROWS == 0 || BASE_MUL_COLS == 0)
@@ -58,84 +65,120 @@ module npu_matrix_outer_operand_buffer #(
       $fatal(1, "Outer operand buffer group count must be a power of 2");
   end
 
-  integer row_index;
-  integer k_index;
-  integer col_index;
-  always_ff @(posedge clk_i) begin
-    if (clear_i) begin
-      for (row_index = 0; row_index < GROUP_COUNT; row_index++) begin
-        for (k_index = 0; k_index < 4; k_index++)
-          a_low4_q[row_index][k_index] <= 4'd0;
-        for (k_index = 0; k_index < 2; k_index++)
-          a_mid4_q[row_index][k_index] <= 4'd0;
-        a_high8_q[row_index] <= 8'd0;
+  for (genvar a_row = 0;
+       a_row < GROUP_COUNT;
+       a_row++) begin : g_a_storage
+    always_ff @(posedge clk_i) begin
+      if (clear_i) begin
+        a_k0_q[a_row] <= 16'd0;
+        a_k1_q[a_row] <= 8'd0;
+        a_k2_q[a_row] <= 4'd0;
+        a_k3_q[a_row] <= 4'd0;
+      end else if (
+        a_write_valid_i &&
+        a_write_row_i == ROW_INDEX_W'(a_row)
+      ) begin
+        case (a_write_k_i)
+          2'd0: a_k0_q[a_row] <= a_write_data_i;
+          2'd1: a_k1_q[a_row] <= a_write_data_i[7:0];
+          2'd2: a_k2_q[a_row] <= a_write_data_i[3:0];
+          default: a_k3_q[a_row] <= a_write_data_i[3:0];
+        endcase
       end
+    end
+  end
 
-      for (k_index = 0; k_index < 4; k_index++)
-        for (col_index = 0; col_index < B_COL_COUNT; col_index++)
-          b_low4_q[k_index][col_index] <= 4'd0;
-      for (k_index = 0; k_index < 2; k_index++)
-        for (col_index = 0; col_index < GROUP_COUNT * 2; col_index++)
-          b_mid4_q[k_index][col_index] <= 4'd0;
-      for (col_index = 0; col_index < GROUP_COUNT; col_index++)
-        b_high8_q[col_index] <= 8'd0;
-    end else begin
-      if (a_write_valid_i) begin
-        a_low4_q[a_write_row_i][a_write_k_i] <=
-          a_write_data_i[3:0];
-        if (a_write_k_i < 2)
-          a_mid4_q[a_write_row_i][a_write_k_i[0]] <=
-            a_write_data_i[7:4];
-        if (a_write_k_i == 0)
-          a_high8_q[a_write_row_i] <= a_write_data_i[15:8];
+  /*
+   * Columns below GROUP_COUNT hold all sixteen K0 bits.  The next
+   * GROUP_COUNT columns need eight K0 bits, and the remaining columns need
+   * four.  K1 has an eight-bit first half and a four-bit second half.
+   */
+  for (genvar b_col = 0;
+       b_col < GROUP_COUNT;
+       b_col++) begin : g_b_storage_w16
+    always_ff @(posedge clk_i) begin
+      if (clear_i) begin
+        b_k0_w16_q[b_col] <= 16'd0;
+        b_k1_w8_q[b_col] <= 8'd0;
+        b_k2_q[b_col] <= 4'd0;
+        b_k3_q[b_col] <= 4'd0;
+      end else if (
+        b_write_valid_i &&
+        b_write_col_i == B_COL_INDEX_W'(b_col)
+      ) begin
+        case (b_write_k_i)
+          2'd0: b_k0_w16_q[b_col] <= b_write_data_i;
+          2'd1: b_k1_w8_q[b_col] <= b_write_data_i[7:0];
+          2'd2: b_k2_q[b_col] <= b_write_data_i[3:0];
+          default: b_k3_q[b_col] <= b_write_data_i[3:0];
+        endcase
       end
+    end
+  end
 
-      if (b_write_valid_i) begin
-        b_low4_q[b_write_k_i][b_write_col_i] <=
-          b_write_data_i[3:0];
-        if (b_write_k_i < 2 &&
-            b_write_col_i <
-              B_COL_INDEX_W'(GROUP_COUNT * 2))
-          b_mid4_q[b_write_k_i[0]][
-            b_write_col_i[B_COL_INDEX_W-2:0]
-          ] <=
-            b_write_data_i[7:4];
-        if (b_write_k_i == 0 &&
-            b_write_col_i < B_COL_INDEX_W'(GROUP_COUNT))
-          b_high8_q[
-            b_write_col_i[ROW_INDEX_W-1:0]
-          ] <=
-            b_write_data_i[15:8];
+  for (genvar b_col = GROUP_COUNT;
+       b_col < GROUP_COUNT * 2;
+       b_col++) begin : g_b_storage_w8
+    localparam int unsigned B_LOCAL_COL = b_col - GROUP_COUNT;
+    always_ff @(posedge clk_i) begin
+      if (clear_i) begin
+        b_k0_w8_q[B_LOCAL_COL] <= 8'd0;
+        b_k1_w8_q[b_col] <= 8'd0;
+        b_k2_q[b_col] <= 4'd0;
+        b_k3_q[b_col] <= 4'd0;
+      end else if (
+        b_write_valid_i &&
+        b_write_col_i == B_COL_INDEX_W'(b_col)
+      ) begin
+        case (b_write_k_i)
+          2'd0: b_k0_w8_q[B_LOCAL_COL] <= b_write_data_i[7:0];
+          2'd1: b_k1_w8_q[b_col] <= b_write_data_i[7:0];
+          2'd2: b_k2_q[b_col] <= b_write_data_i[3:0];
+          default: b_k3_q[b_col] <= b_write_data_i[3:0];
+        endcase
+      end
+    end
+  end
+
+  for (genvar b_col = GROUP_COUNT * 2;
+       b_col < B_COL_COUNT;
+       b_col++) begin : g_b_storage_w4
+    localparam int unsigned B_LOCAL_COL = b_col - GROUP_COUNT * 2;
+    always_ff @(posedge clk_i) begin
+      if (clear_i) begin
+        b_k0_w4_q[B_LOCAL_COL] <= 4'd0;
+        b_k1_w4_q[B_LOCAL_COL] <= 4'd0;
+        b_k2_q[b_col] <= 4'd0;
+        b_k3_q[b_col] <= 4'd0;
+      end else if (
+        b_write_valid_i &&
+        b_write_col_i == B_COL_INDEX_W'(b_col)
+      ) begin
+        case (b_write_k_i)
+          2'd0: b_k0_w4_q[B_LOCAL_COL] <= b_write_data_i[3:0];
+          2'd1: b_k1_w4_q[B_LOCAL_COL] <= b_write_data_i[3:0];
+          2'd2: b_k2_q[b_col] <= b_write_data_i[3:0];
+          default: b_k3_q[b_col] <= b_write_data_i[3:0];
+        endcase
       end
     end
   end
 
   for (genvar a_row = 0;
        a_row < GROUP_COUNT;
-       a_row++) begin : g_a_row
-    for (genvar a_k = 0; a_k < 4; a_k++) begin : g_a_k
-      localparam integer A_SLOT = (a_row * 4 + a_k) * 16;
-      if (a_k == 0) begin : g_a_k0
-        always_comb
-          a_local_o[A_SLOT +: 16] = {
-            a_high8_q[a_row],
-            a_mid4_q[a_row][0],
-            a_low4_q[a_row][0]
-          };
-      end else if (a_k == 1) begin : g_a_k1
-        always_comb
-          a_local_o[A_SLOT +: 16] = {
-            8'd0,
-            a_mid4_q[a_row][1],
-            a_low4_q[a_row][1]
-          };
-      end else begin : g_a_kn
-        always_comb
-          a_local_o[A_SLOT +: 16] = {
-            12'd0,
-            a_low4_q[a_row][a_k]
-          };
-      end
+       a_row++) begin : g_a_output
+    localparam integer A_BASE = a_row * 4 * 16;
+    always_comb begin
+      a_local_o[A_BASE + 0 * 16 +: 16] = a_k0_q[a_row];
+      a_local_o[A_BASE + 1 * 16 +: 16] = {
+        8'd0, a_k1_q[a_row]
+      };
+      a_local_o[A_BASE + 2 * 16 +: 16] = {
+        12'd0, a_k2_q[a_row]
+      };
+      a_local_o[A_BASE + 3 * 16 +: 16] = {
+        12'd0, a_k3_q[a_row]
+      };
     end
   end
 
@@ -147,26 +190,40 @@ module npu_matrix_outer_operand_buffer #(
         (b_k * B_COL_COUNT + b_col) * 16;
       if (b_k == 0 && b_col < GROUP_COUNT) begin : g_b_k0_w16
         always_comb
-          b_local_o[B_SLOT +: 16] = {
-            b_high8_q[b_col],
-            b_mid4_q[0][b_col],
-            b_low4_q[0][b_col]
-          };
+          b_local_o[B_SLOT +: 16] = b_k0_w16_q[b_col];
       end else if (
-        b_k < 2 && b_col < GROUP_COUNT * 2
-      ) begin : g_b_w8
+        b_k == 0 && b_col < GROUP_COUNT * 2
+      ) begin : g_b_k0_w8
         always_comb
           b_local_o[B_SLOT +: 16] = {
             8'd0,
-            b_mid4_q[b_k][b_col],
-            b_low4_q[b_k][b_col]
+            b_k0_w8_q[b_col - GROUP_COUNT]
           };
-      end else begin : g_b_w4
+      end else if (b_k == 0) begin : g_b_k0_w4
         always_comb
           b_local_o[B_SLOT +: 16] = {
             12'd0,
-            b_low4_q[b_k][b_col]
+            b_k0_w4_q[b_col - GROUP_COUNT * 2]
           };
+      end else if (
+        b_k == 1 && b_col < GROUP_COUNT * 2
+      ) begin : g_b_k1_w8
+        always_comb
+          b_local_o[B_SLOT +: 16] = {
+            8'd0,
+            b_k1_w8_q[b_col]
+          };
+      end else if (b_k == 1) begin : g_b_k1_w4
+        always_comb
+          b_local_o[B_SLOT +: 16] = {
+            12'd0, b_k1_w4_q[b_col - GROUP_COUNT * 2]
+          };
+      end else if (b_k == 2) begin : g_b_k2
+        always_comb
+          b_local_o[B_SLOT +: 16] = {12'd0, b_k2_q[b_col]};
+      end else begin : g_b_k3
+        always_comb
+          b_local_o[B_SLOT +: 16] = {12'd0, b_k3_q[b_col]};
       end
     end
   end

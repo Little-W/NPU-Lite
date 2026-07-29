@@ -15,14 +15,20 @@ module tb_npu_vector_engine;
   logic [63:0] done_progress;
   logic l1_req_valid;
   logic l1_req_ready;
+  logic l1_mem_req_valid;
+  logic l1_mem_req_ready;
   logic l1_req_write;
   logic [19:0] l1_req_addr;
   logic [63:0] l1_req_wdata;
   logic [7:0] l1_req_wstrb;
   logic l1_rsp_valid;
   logic l1_rsp_ready;
+  logic l1_mem_rsp_valid;
+  logic l1_mem_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic l1_pause_enable;
+  logic [15:0] l1_pause_lfsr_q;
   logic pe_req_valid;
   logic pe_req_ready;
   logic [10:0] pe_req_local_tag;
@@ -54,8 +60,8 @@ module tb_npu_vector_engine;
   logic [3:0] pe_hold_group_enable;
   logic [255:0] pe_hold_operand_a;
   logic [255:0] pe_hold_operand_b;
-  integer address_prep_count;
-  integer address_prep_before;
+  integer address_check_count;
+  integer address_check_before;
   integer l1_request_count;
   integer l1_request_before;
   integer pe_request_count;
@@ -63,10 +69,10 @@ module tb_npu_vector_engine;
   integer pe_request_before;
   integer pe_backpressure_cycles;
   integer pe_backpressure_before;
+  integer l1_pause_cycle_count;
+  integer l1_pause_cycle_before;
 
-  localparam logic [5:0] VECTOR_ST_ADDR_PREP = 6'd29;
-  localparam logic [5:0] VECTOR_ST_ADDR_FINAL = 6'd30;
-  localparam logic [5:0] VECTOR_ST_ADDR_CHECK = 6'd31;
+  localparam logic [5:0] VECTOR_ST_ADDR_CHECK = 6'd29;
   localparam logic [5:0] VECTOR_ST_MUL_POST = 6'd14;
   localparam logic [5:0] VECTOR_ST_FAST_MUL_WAIT = 6'd20;
 
@@ -117,9 +123,23 @@ module tb_npu_vector_engine;
 
   assign pe_array_req_valid = pe_req_valid && pe_accept_enable;
   assign pe_req_ready = pe_array_req_ready && pe_accept_enable;
+  assign l1_mem_req_valid =
+    l1_req_valid &&
+    (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
+  assign l1_req_ready =
+    l1_mem_req_ready &&
+    (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
+  assign l1_rsp_valid =
+    l1_mem_rsp_valid &&
+    (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
+  assign l1_mem_rsp_ready =
+    l1_rsp_ready &&
+    (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11)
+    .CLIENT_TAG_W(11),
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
   ) pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -151,15 +171,15 @@ module tb_npu_vector_engine;
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
+    .req_valid_i(l1_mem_req_valid),
+    .req_ready_o(l1_mem_req_ready),
     .req_write_i(l1_req_write),
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
     .req_wstrb_i(l1_req_wstrb),
     .req_burst_len_i(8'd0),
-    .rsp_valid_o(l1_rsp_valid),
-    .rsp_ready_i(l1_rsp_ready),
+    .rsp_valid_o(l1_mem_rsp_valid),
+    .rsp_ready_i(l1_mem_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );
@@ -168,9 +188,28 @@ module tb_npu_vector_engine;
 
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n)
+      l1_pause_lfsr_q <= 16'h1ace;
+    else
+      l1_pause_lfsr_q <= {
+        l1_pause_lfsr_q[14:0],
+        l1_pause_lfsr_q[15] ^ l1_pause_lfsr_q[13] ^
+        l1_pause_lfsr_q[12] ^ l1_pause_lfsr_q[10]
+      };
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
       l1_request_count <= 0;
     else if (l1_req_valid && l1_req_ready)
       l1_request_count <= l1_request_count + 1;
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+      l1_pause_cycle_count <= 0;
+    else if (l1_pause_enable &&
+             l1_pause_lfsr_q[1:0] == 2'd0)
+      l1_pause_cycle_count <= l1_pause_cycle_count + 1;
   end
 
   always_ff @(posedge clk or negedge reset_n) begin
@@ -418,11 +457,9 @@ module tb_npu_vector_engine;
       timeout = 0;
       while (!done_valid && timeout < 10000) begin
         @(posedge clk);
-        if (dut.state_q == VECTOR_ST_ADDR_PREP)
-          address_prep_count = address_prep_count + 1;
-        if (dut.state_q == VECTOR_ST_ADDR_PREP ||
-            dut.state_q == VECTOR_ST_ADDR_FINAL ||
-            dut.state_q == VECTOR_ST_ADDR_CHECK) begin
+        if (dut.state_q == VECTOR_ST_ADDR_CHECK)
+          address_check_count = address_check_count + 1;
+        if (dut.state_q == VECTOR_ST_ADDR_CHECK) begin
           if (l1_req_valid)
             $fatal(1, "address preparation issued an L1 request");
         end
@@ -451,13 +488,15 @@ module tb_npu_vector_engine;
     opcode = NPU_VECTOR_ADD;
     command_id = 12'h101;
     desc = '0;
-    address_prep_count = 0;
+    address_check_count = 0;
     l1_request_count = 0;
     pe_request_count = 0;
     pe_response_count = 0;
     pe_backpressure_cycles = 0;
+    l1_pause_cycle_count = 0;
     pe_accept_enable = 1'b1;
     pe_hold_active = 1'b0;
+    l1_pause_enable = 1'b0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -718,8 +757,10 @@ module tb_npu_vector_engine;
     l1.mem['h5c0] = 8'd1;
     l1.mem['h5c1] = 8'd1;
     l1.mem['h5c2] = 8'd1;
+    l1.mem['h5c3] = 8'd0;
     l1.mem['h5c4] = 8'd1;
     l1.mem['h5c5] = 8'd1;
+    l1.mem['h5c6] = 8'd0;
 
     desc = '0;
     opcode = NPU_VECTOR_FMA;
@@ -749,18 +790,82 @@ module tb_npu_vector_engine;
     put8('h7c, 8'd1);
     put32('h90, 32'd1);
     put32('h94, 32'd4);
-    address_prep_before = address_prep_count;
+    l1_pause_enable = 1'b1;
+    l1_pause_cycle_before = l1_pause_cycle_count;
+    address_check_before = address_check_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 5)
-      $fatal(1, "vector address-prep progress %0d expected 5",
+      $fatal(1, "vector address-check progress %0d expected 5",
              done_progress);
-    if (address_prep_count - address_prep_before != 5)
-      $fatal(1, "address preparation count %0d expected 5",
-             address_prep_count - address_prep_before);
+    if (address_check_count - address_check_before != 5)
+      $fatal(1, "address check count %0d expected 5",
+             address_check_count - address_check_before);
     if (read_s32('h580) != 12 || read_s32('h584) != 26 ||
         read_s32('h588) != 42 || read_s32('h590) != 64 ||
         read_s32('h594) != 85)
       $fatal(1, "vector registered-address FMA mismatch");
+
+    l1.mem['h1100] = 8'd10;
+    l1.mem['h1105] = 8'd20;
+    l1.mem['h1120] = 8'd1;
+    l1.mem['h1123] = 8'd2;
+    l1.mem['h1126] = 8'd3;
+    l1.mem['h1160] = 8'ha5;
+    l1.mem['h1162] = 8'ha5;
+    l1.mem['h1164] = 8'ha5;
+    l1.mem['h1169] = 8'ha5;
+    l1.mem['h116b] = 8'ha5;
+    l1.mem['h116d] = 8'ha5;
+    desc = '0;
+    opcode = NPU_VECTOR_ADD;
+    put8('h00, 8'h01);
+    put8('h01, 8'h03);
+    put16('h02, 16'd192);
+    put64('h08, 64'h1100);
+    put64('h10, 64'h1120);
+    put64('h20, 64'h1160);
+    put32('h38, 32'h0000_0055);
+    put32('h40, 32'd2);
+    put32('h44, 32'd3);
+    put32('h48, 32'd2);
+    put32('h50, 32'd13);
+    put32('h54, 32'd5);
+    put32('h58, 32'd3);
+    put32('h5c, 32'd11);
+    put32('h68, 32'd2);
+    put32('h6c, 32'd9);
+    put8('h78, 8'h0e);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h1160]) != 11 ||
+        $signed(l1.mem['h1162]) != 12 ||
+        $signed(l1.mem['h1164]) != 13 ||
+        $signed(l1.mem['h1169]) != 21 ||
+        $signed(l1.mem['h116b]) != 22 ||
+        l1.mem['h116d] != 8'ha5)
+      $fatal(1, "vector cursor broadcast/stride mismatch");
+
+    l1.mem['h1190] = 8'd1;
+    l1.mem['h1192] = 8'd2;
+    l1.mem['h1194] = 8'd3;
+    l1.mem['h119a] = 8'd4;
+    l1.mem['h119c] = 8'd5;
+    put64('h10, 64'h1190);
+    put64('h20, 64'h11c0);
+    put32('h58, 32'd2);
+    put32('h5c, 32'd10);
+    put32('h68, 32'd1);
+    put32('h6c, 32'd5);
+    put8('h78, 8'h01);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h11c0]) != 11 ||
+        $signed(l1.mem['h11c1]) != 12 ||
+        $signed(l1.mem['h11c2]) != 13 ||
+        $signed(l1.mem['h11c5]) != 14 ||
+        $signed(l1.mem['h11c6]) != 15)
+      $fatal(1, "vector cursor scalar broadcast mismatch");
+    if (l1_pause_cycle_count == l1_pause_cycle_before)
+      $fatal(1, "vector cursor test did not inject an L1 pause");
+    l1_pause_enable = 1'b0;
 
     put_s16('h800, -16'sd32768);
     put_s16('h802, -16'sd123);
@@ -819,6 +924,33 @@ module tb_npu_vector_engine;
           (lane + 1) * (lane[0] ? lane + 1 : -(lane + 1)))
         $fatal(1, "INT8 fast shared-PE MUL lane %0d mismatch", lane);
     end
+
+    for (integer lane = 0; lane < 7; lane++) begin
+      l1.mem['h1200 + lane] = 8'(lane + 2);
+      l1.mem['h1220 + lane] = 8'(lane + 3);
+    end
+    for (integer byte_index = 0; byte_index < 32; byte_index++)
+      l1.mem['h1240 + byte_index] = 8'ha5;
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h1200, 64'h1220, 64'd0, 64'h1240,
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+      32'd7, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before != 1)
+      $fatal(1, "odd INT8 fast MUL did not use one shared PE request");
+    for (integer lane = 0; lane < 7; lane++) begin
+      if (read_s32('h1240 + lane * 4) !=
+          (lane + 2) * (lane + 3))
+        $fatal(1, "odd INT8 fast shared-PE MUL lane %0d mismatch", lane);
+    end
+    if (l1.mem['h125c] != 8'ha5 ||
+        l1.mem['h125d] != 8'ha5 ||
+        l1.mem['h125e] != 8'ha5 ||
+        l1.mem['h125f] != 8'ha5)
+      $fatal(1, "odd INT8 fast MUL changed disabled write bytes");
 
     for (integer byte_index = 0; byte_index < 8; byte_index++) begin
       l1.mem['h900 + byte_index] = 8'h21;
