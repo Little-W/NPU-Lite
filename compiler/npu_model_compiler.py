@@ -100,7 +100,8 @@ class OperatorInfo:
 @dataclass(frozen=True)
 class TargetConfig:
     l1_base: int = 0x1000
-    l1_bytes: int = 256 * 1024
+    l1_bytes: int = 1 << 20
+    l1_banks: int = 16
     ddr_bytes: int = 2 * 1024 * 1024
     axi_addr_bits: int = npu_assembler.AXI_ADDR_BITS
     mt: int = 8
@@ -1119,10 +1120,38 @@ def validate_target(target: TargetConfig) -> None:
         ("l1_bytes", target.l1_bytes),
         ("ddr_bytes", target.ddr_bytes),
     ):
-        if value < 0:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+        ):
             raise fail(f"target.{name}", "must be nonnegative")
+    if (
+        target.l1_bytes < 8
+        or target.l1_bytes > (1 << 20)
+        or target.l1_bytes % 8
+    ):
+        raise fail(
+            "target.l1_bytes",
+            "must be a multiple of 8 in 8..1048576",
+        )
     if target.l1_base >= target.l1_bytes:
         raise fail("target.l1_base", "must be below the L1 capacity")
+    if (
+        isinstance(target.l1_banks, bool)
+        or not isinstance(target.l1_banks, int)
+        or target.l1_banks <= 0
+        or target.l1_banks & (target.l1_banks - 1)
+    ):
+        raise fail(
+            "target.l1_banks",
+            "must be a positive power of two",
+        )
+    if (target.l1_bytes // 8) % target.l1_banks:
+        raise fail(
+            "target.l1_banks",
+            "must divide the L1 64-bit word count",
+        )
     if target.ddr_bytes > DDR_REGION_OFFSET_LIMIT:
         raise fail(
             "target.ddr_bytes",
@@ -1135,7 +1164,12 @@ def validate_target(target: TargetConfig) -> None:
         ("kt", target.kt),
         ("nt", target.nt),
     ):
-        if value <= 0 or value > 255:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value <= 0
+            or value > 255
+        ):
             raise fail(f"target.{name}", "must be in 1..255")
     for name, value in (
         ("base_mul_rows", target.base_mul_rows),
@@ -1159,7 +1193,17 @@ def validate_target(target: TargetConfig) -> None:
             "target.arithmetic_group_count",
             "must be a power of two",
         )
-    if target.task_entries <= 0 or target.task_entries > 4096:
+    if not 4 <= target.arithmetic_group_count <= 16:
+        raise fail(
+            "target.arithmetic_group_count",
+            "must be in 4..16",
+        )
+    if (
+        isinstance(target.task_entries, bool)
+        or not isinstance(target.task_entries, int)
+        or target.task_entries <= 0
+        or target.task_entries > 4096
+    ):
         raise fail("target.task_entries", "must be in 1..4096")
 
 
@@ -5436,6 +5480,10 @@ def build_low_ir(
             "command_format": npu_assembler.COMMAND_FORMAT,
             "axi_addr_bits": target.axi_addr_bits,
             "relocatable_gaddr": True,
+            "l1_base": target.l1_base,
+            "l1_bytes": target.l1_bytes,
+            "l1_banks": target.l1_banks,
+            "ddr_bytes": target.ddr_bytes,
             "mt": target.mt,
             "kt": target.kt,
             "nt": target.nt,
@@ -5446,6 +5494,7 @@ def build_low_ir(
                 target.arithmetic_group_columns
             ),
             "arithmetic_group_count": target.arithmetic_group_count,
+            "task_entries": target.task_entries,
             "compiler_managed_command_id_reuse": command_id_reuse,
         },
         "tensors": low_tensors,
@@ -5583,9 +5632,13 @@ def runtime_metadata(
         "constant_sha256": sha256_bytes(constant_image),
         "l1_base": target.l1_base,
         "l1_bytes": target.l1_bytes,
+        "l1_banks": target.l1_banks,
         "l1_allocation_end": l1_allocation_end,
         "l1_headroom_bytes": target.l1_bytes - l1_allocation_end,
         "task_entries": target.task_entries,
+        "mt": target.mt,
+        "kt": target.kt,
+        "nt": target.nt,
         "base_mul_rows": target.base_mul_rows,
         "base_mul_cols": target.base_mul_cols,
         "arithmetic_group_rows": target.arithmetic_group_rows,

@@ -10,6 +10,7 @@ the public entry point.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import struct
@@ -430,6 +431,18 @@ def build_model_c_header(
         "    uint64_t m_axi_addr_base;\n"
         "    uint64_t m_axi_addr_limit;\n"
         "    uint8_t axi_addr_bits;\n"
+        "    uint64_t l1_base;\n"
+        "    uint32_t l1_bytes;\n"
+        "    uint32_t l1_banks;\n"
+        "    uint16_t task_entries;\n"
+        "    uint8_t mt;\n"
+        "    uint8_t kt;\n"
+        "    uint8_t nt;\n"
+        "    uint8_t base_mul_rows;\n"
+        "    uint8_t base_mul_cols;\n"
+        "    uint8_t arithmetic_group_rows;\n"
+        "    uint8_t arithmetic_group_columns;\n"
+        "    uint8_t arithmetic_group_count;\n"
         f"    const {symbol}_binding_t *inputs;\n"
         "    uint32_t input_count;\n"
         f"    const {symbol}_binding_t *outputs;\n"
@@ -453,10 +466,27 @@ def build_model_c_header(
         f"{int(result.runtime['l1_base'])}u\n"
         f"#define {upper}_L1_BYTES "
         f"{int(result.runtime['l1_bytes'])}u\n"
+        f"#define {upper}_L1_BANKS "
+        f"{int(result.runtime['l1_banks'])}u\n"
         f"#define {upper}_L1_ALLOCATION_END "
         f"{int(result.runtime['l1_allocation_end'])}u\n"
         f"#define {upper}_L1_HEADROOM_BYTES "
         f"{int(result.runtime['l1_headroom_bytes'])}u\n"
+        f"#define {upper}_TASK_ENTRIES "
+        f"{int(result.runtime['task_entries'])}u\n"
+        f"#define {upper}_MT {int(result.runtime['mt'])}u\n"
+        f"#define {upper}_KT {int(result.runtime['kt'])}u\n"
+        f"#define {upper}_NT {int(result.runtime['nt'])}u\n"
+        f"#define {upper}_BASE_MUL_ROWS "
+        f"{int(result.runtime['base_mul_rows'])}u\n"
+        f"#define {upper}_BASE_MUL_COLS "
+        f"{int(result.runtime['base_mul_cols'])}u\n"
+        f"#define {upper}_ARITHMETIC_GROUP_ROWS "
+        f"{int(result.runtime['arithmetic_group_rows'])}u\n"
+        f"#define {upper}_ARITHMETIC_GROUP_COLUMNS "
+        f"{int(result.runtime['arithmetic_group_columns'])}u\n"
+        f"#define {upper}_ARITHMETIC_GROUP_COUNT "
+        f"{int(result.runtime['arithmetic_group_count'])}u\n"
         f"#define {upper}_COMMAND_STORAGE_COUNT "
         f"{_storage_count(command_count)}u\n"
         f"#define {upper}_WEIGHT_BYTES {weight_bytes}u\n"
@@ -615,6 +645,18 @@ def build_model_c_source(
         + f"    {upper}_M_AXI_ADDR_BASE,\n"
         + f"    {upper}_M_AXI_ADDR_LIMIT,\n"
         + f"    {upper}_AXI_ADDR_BITS,\n"
+        + f"    {upper}_L1_BASE,\n"
+        + f"    {upper}_L1_BYTES,\n"
+        + f"    {upper}_L1_BANKS,\n"
+        + f"    {upper}_TASK_ENTRIES,\n"
+        + f"    {upper}_MT,\n"
+        + f"    {upper}_KT,\n"
+        + f"    {upper}_NT,\n"
+        + f"    {upper}_BASE_MUL_ROWS,\n"
+        + f"    {upper}_BASE_MUL_COLS,\n"
+        + f"    {upper}_ARITHMETIC_GROUP_ROWS,\n"
+        + f"    {upper}_ARITHMETIC_GROUP_COLUMNS,\n"
+        + f"    {upper}_ARITHMETIC_GROUP_COUNT,\n"
         +
         f"    {symbol}_inputs,\n"
         f"    {upper}_INPUT_COUNT,\n"
@@ -660,12 +702,30 @@ def build_model_manifest(
             "ddr_regions": result.runtime["ddr_regions"],
             "l1_base": result.runtime["l1_base"],
             "l1_bytes": result.runtime["l1_bytes"],
+            "l1_banks": result.runtime["l1_banks"],
             "l1_allocation_end": result.runtime[
                 "l1_allocation_end"
             ],
             "l1_headroom_bytes": result.runtime[
                 "l1_headroom_bytes"
             ],
+            "target_config": {
+                "mt": result.runtime["mt"],
+                "kt": result.runtime["kt"],
+                "nt": result.runtime["nt"],
+                "base_mul_rows": result.runtime["base_mul_rows"],
+                "base_mul_cols": result.runtime["base_mul_cols"],
+                "arithmetic_group_rows": result.runtime[
+                    "arithmetic_group_rows"
+                ],
+                "arithmetic_group_columns": result.runtime[
+                    "arithmetic_group_columns"
+                ],
+                "arithmetic_group_count": result.runtime[
+                    "arithmetic_group_count"
+                ],
+                "task_entries": result.runtime["task_entries"],
+            },
             "command_count": len(result.assembled_operations),
             "command_id_capacity": result.runtime[
                 "command_id_capacity"
@@ -856,30 +916,98 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="recompile and compare every requested artifact without writing",
     )
-    parser.add_argument("--l1-base", type=parse_cli_int, default=0x1000)
     parser.add_argument(
-        "--l1-bytes", type=parse_cli_int, default=256 * 1024
+        "--target-config",
+        type=Path,
+        help=(
+            "JSON file containing TargetConfig field values; explicitly "
+            "provided command-line target options take precedence"
+        ),
+    )
+    parser.add_argument("--l1-base", type=parse_cli_int)
+    parser.add_argument(
+        "--l1-bytes", type=parse_cli_int
+    )
+    parser.add_argument(
+        "--l1-banks", type=parse_cli_int
     )
     parser.add_argument(
         "--ddr-bytes",
         type=parse_cli_int,
-        default=2 * 1024 * 1024,
         help=(
             "maximum bytes allocated inside each relocatable DDR region; "
             "must not exceed 2^24"
         ),
     )
-    parser.add_argument("--mt", type=parse_cli_int, default=8)
-    parser.add_argument("--kt", type=parse_cli_int, default=16)
-    parser.add_argument("--nt", type=parse_cli_int, default=8)
+    parser.add_argument("--mt", type=parse_cli_int)
+    parser.add_argument("--kt", type=parse_cli_int)
+    parser.add_argument("--nt", type=parse_cli_int)
     parser.add_argument(
-        "--base-mul-rows", type=parse_cli_int, default=16
+        "--base-mul-rows", type=parse_cli_int
     )
     parser.add_argument(
-        "--base-mul-cols", type=parse_cli_int, default=16
+        "--base-mul-cols", type=parse_cli_int
     )
-    parser.add_argument("--task-entries", type=parse_cli_int, default=32)
+    parser.add_argument("--task-entries", type=parse_cli_int)
     return parser.parse_args(argv)
+
+
+_TARGET_CLI_FIELDS = (
+    "l1_base",
+    "l1_bytes",
+    "l1_banks",
+    "ddr_bytes",
+    "mt",
+    "kt",
+    "nt",
+    "base_mul_rows",
+    "base_mul_cols",
+    "task_entries",
+)
+
+
+def target_from_namespace(
+    args: argparse.Namespace,
+    *,
+    target_type: Callable[..., Any],
+    error_type: type[Exception],
+) -> Any:
+    default_target = target_type()
+    if dataclasses.is_dataclass(default_target):
+        field_names = tuple(
+            field.name
+            for field in dataclasses.fields(default_target)
+            if field.init
+        )
+    else:
+        field_names = tuple(vars(default_target))
+    values = {
+        name: getattr(default_target, name)
+        for name in field_names
+    }
+
+    target_config_path = args.target_config
+    if target_config_path is not None:
+        if not target_config_path.is_file():
+            raise error_type(
+                f"target config is not a file: {target_config_path}"
+            )
+        configured = load_json_document(
+            target_config_path, error_type=error_type
+        )
+        unknown = sorted(set(configured) - set(field_names))
+        if unknown:
+            raise error_type(
+                "target config contains unknown field(s): "
+                + ", ".join(unknown)
+            )
+        values.update(configured)
+
+    for name in _TARGET_CLI_FIELDS:
+        value = getattr(args, name)
+        if value is not None:
+            values[name] = value
+    return target_type(**values)
 
 
 def run_cli(
@@ -899,17 +1027,10 @@ def run_cli(
         raise error_type(
             f"output path is not a directory: {args.output_dir}"
         )
-    target = target_type(
-        l1_base=args.l1_base,
-        l1_bytes=args.l1_bytes,
-        ddr_bytes=args.ddr_bytes,
-        axi_addr_bits=npu_assembler.AXI_ADDR_BITS,
-        mt=args.mt,
-        kt=args.kt,
-        nt=args.nt,
-        base_mul_rows=args.base_mul_rows,
-        base_mul_cols=args.base_mul_cols,
-        task_entries=args.task_entries,
+    target = target_from_namespace(
+        args,
+        target_type=target_type,
+        error_type=error_type,
     )
     files, result = output_artifacts_fn(
         args.input, target, args.emit_raw, args

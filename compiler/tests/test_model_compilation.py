@@ -302,12 +302,30 @@ class TaskDependencyReductionTests(unittest.TestCase):
 
 
 class EndToEndCompilerTests(unittest.TestCase):
+    def test_default_target_matches_l1_and_array_hardware_defaults(
+        self,
+    ) -> None:
+        target = compiler.TargetConfig()
+        self.assertEqual(target.l1_bytes, 1 << 20)
+        self.assertEqual(target.l1_banks, 16)
+        self.assertEqual(target.base_mul_rows, 16)
+        self.assertEqual(target.base_mul_cols, 16)
+
     def test_target_base_array_sizes_drive_matrix_planning(self) -> None:
-        for array_size, group_count in ((4, 1), (8, 4), (16, 16)):
-            with self.subTest(array_size=array_size):
+        configurations = (
+            (8, 8, 4),
+            (8, 16, 8),
+            (16, 8, 8),
+            (16, 16, 16),
+        )
+        for base_rows, base_cols, group_count in configurations:
+            with self.subTest(
+                base_rows=base_rows,
+                base_cols=base_cols,
+            ):
                 target = compiler.TargetConfig(
-                    base_mul_rows=array_size,
-                    base_mul_cols=array_size,
+                    base_mul_rows=base_rows,
+                    base_mul_cols=base_cols,
                 )
                 result = compiler.compile_model_document(
                     int16_matmul_model(), target
@@ -318,15 +336,15 @@ class EndToEndCompilerTests(unittest.TestCase):
                     if operation["name"] == "projection"
                 )
                 planning = runtime_operation["planning"]
-                self.assertEqual(planning["base_mul_rows"], array_size)
-                self.assertEqual(planning["base_mul_cols"], array_size)
+                self.assertEqual(planning["base_mul_rows"], base_rows)
+                self.assertEqual(planning["base_mul_cols"], base_cols)
                 self.assertEqual(
                     planning["arithmetic_group_rows"],
-                    array_size // 4,
+                    base_rows // 4,
                 )
                 self.assertEqual(
                     planning["arithmetic_group_columns"],
-                    array_size // 4,
+                    base_cols // 4,
                 )
                 self.assertEqual(
                     planning["arithmetic_group_count"],
@@ -334,7 +352,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     planning["base_multiplier_count"],
-                    array_size * array_size,
+                    base_rows * base_cols,
                 )
                 self.assertEqual(
                     planning["pe_parallel_shapes"][0]["n_lanes"],
@@ -357,9 +375,36 @@ class EndToEndCompilerTests(unittest.TestCase):
             ({"base_mul_rows": 0}, "base_mul_rows"),
             ({"base_mul_cols": 6}, "base_mul_cols"),
             (
+                {"base_mul_rows": 4, "base_mul_cols": 4},
+                "arithmetic_group_count",
+            ),
+            (
                 {"base_mul_rows": 12, "base_mul_cols": 12},
                 "arithmetic_group_count",
             ),
+            (
+                {"base_mul_rows": 16, "base_mul_cols": 32},
+                "arithmetic_group_count",
+            ),
+        ):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(
+                    compiler.ModelCompileError, message
+                ):
+                    compiler.compile_model_document(
+                        int16_matmul_model(),
+                        compiler.TargetConfig(**fields),
+                    )
+
+    def test_target_l1_bank_validation(self) -> None:
+        for fields, message in (
+            ({"l1_banks": 0}, "l1_banks"),
+            ({"l1_banks": 3}, "l1_banks"),
+            (
+                {"l1_bytes": 0x1018, "l1_banks": 2},
+                "l1_banks",
+            ),
+            ({"l1_bytes": (1 << 20) + 8}, "l1_bytes"),
         ):
             with self.subTest(fields=fields):
                 with self.assertRaisesRegex(
@@ -1955,6 +2000,151 @@ class EndToEndCompilerTests(unittest.TestCase):
                 compiler.ModelCompileError, "artifact differs"
             ):
                 compiler.main(arguments + ["--check"])
+
+    def test_cli_target_config_and_explicit_overrides_reach_artifacts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "model.json"
+            target_config = base / "target.json"
+            output = base / "out"
+            source.write_text(
+                json.dumps(int16_matmul_model(), indent=2),
+                encoding="utf-8",
+            )
+            target_config.write_text(
+                json.dumps(
+                    {
+                        "l1_base": 0x800,
+                        "l1_bytes": 0x20000,
+                        "l1_banks": 8,
+                        "ddr_bytes": 0x300000,
+                        "mt": 4,
+                        "kt": 8,
+                        "nt": 16,
+                        "base_mul_rows": 8,
+                        "base_mul_cols": 16,
+                        "task_entries": 12,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            arguments = [
+                str(source),
+                "--output-dir",
+                str(output),
+                "--target-config",
+                str(target_config),
+                "--emit-raw",
+                "--l1-bytes",
+                "0x40000",
+                "--l1-banks",
+                "16",
+                "--mt",
+                "7",
+                "--kt",
+                "12",
+                "--nt",
+                "4",
+                "--base-mul-rows",
+                "16",
+                "--base-mul-cols",
+                "8",
+                "--task-entries",
+                "10",
+            ]
+            self.assertEqual(compiler.main(arguments), 0)
+
+            low_ir = json.loads(
+                (output / "model.npuasm.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            runtime = json.loads(
+                (output / "model.runtime.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            expected = {
+                "l1_base": 0x800,
+                "l1_bytes": 0x40000,
+                "l1_banks": 16,
+                "ddr_bytes": 0x300000,
+                "mt": 7,
+                "kt": 12,
+                "nt": 4,
+                "base_mul_rows": 16,
+                "base_mul_cols": 8,
+                "arithmetic_group_rows": 4,
+                "arithmetic_group_columns": 2,
+                "arithmetic_group_count": 8,
+                "task_entries": 10,
+            }
+            for name, value in expected.items():
+                self.assertEqual(low_ir["target"][name], value)
+                if name != "ddr_bytes":
+                    self.assertEqual(runtime[name], value)
+            self.assertEqual(
+                runtime["ddr_region_capacity_bytes"],
+                expected["ddr_bytes"],
+            )
+
+            header = (output / "model_model.h").read_text(
+                encoding="ascii"
+            )
+            for text in (
+                "#define MODEL_MODEL_L1_BYTES 262144u",
+                "#define MODEL_MODEL_L1_BANKS 16u",
+                "#define MODEL_MODEL_MT 7u",
+                "#define MODEL_MODEL_KT 12u",
+                "#define MODEL_MODEL_NT 4u",
+                "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
+                "#define MODEL_MODEL_BASE_MUL_COLS 8u",
+                "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
+                "#define MODEL_MODEL_TASK_ENTRIES 10u",
+            ):
+                self.assertIn(text, header)
+
+            manifest = json.loads(
+                (output / "model.manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(manifest["l1_banks"], 16)
+            self.assertEqual(
+                manifest["target_config"]["base_mul_rows"], 16
+            )
+            self.assertEqual(
+                manifest["target_config"]["arithmetic_group_count"], 8
+            )
+
+    def test_cli_target_config_rejects_unknown_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "model.json"
+            target_config = base / "target.json"
+            source.write_text(
+                json.dumps(add_model(), indent=2), encoding="utf-8"
+            )
+            target_config.write_text(
+                json.dumps({"unknown_hardware_field": 1}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                compiler.ModelCompileError,
+                "unknown_hardware_field",
+            ):
+                compiler.main(
+                    [
+                        str(source),
+                        "--output-dir",
+                        str(base / "out"),
+                        "--target-config",
+                        str(target_config),
+                    ]
+                )
 
     def test_emit_raw_adds_debug_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
