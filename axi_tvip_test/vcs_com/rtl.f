@@ -29,6 +29,11 @@
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_complex_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_dma_engine.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_base_mul4.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_base_mul_stage.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_precision_compose.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_matrix_sum_tree.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_vector_product_pack.sv
+/home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_result_register.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_group.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_shared_mac_pe_array.sv
 /home/yusen/opt/axi_tvip_test/npu_rtl/engines/npu_matrix_scalar_engine.sv

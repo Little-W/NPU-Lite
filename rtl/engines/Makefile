@@ -29,6 +29,11 @@ MATRIX_SRCS := \
 	npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
 	npu_matrix_base_mul4.sv \
+	npu_shared_mac_base_mul_stage.sv \
+	npu_shared_mac_precision_compose.sv \
+	npu_shared_mac_matrix_sum_tree.sv \
+	npu_shared_mac_vector_product_pack.sv \
+	npu_shared_mac_result_register.sv \
 	npu_shared_mac_group.sv \
 	npu_shared_mac_pe_array.sv
 DUAL_MATRIX_SRCS := \
@@ -214,8 +219,7 @@ vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		--Mdir $(OBJ_ROOT)/vector \
-		$(PKG) npu_matrix_base_mul4.sv npu_shared_mac_group.sv \
-		npu_shared_mac_pe_array.sv npu_vector_engine.sv \
+		$(PKG) $(SHARED_MAC_SRCS) npu_vector_engine.sv \
 		$(MEM) tb/tb_npu_vector_engine.sv
 	$(OBJ_ROOT)/vector/Vtb_npu_vector_engine
 
@@ -266,8 +270,7 @@ mv-shared-mac:
 	mkdir -p $(OBJ_ROOT)/mv-shared-mac
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_mv_shared_mac \
 		--Mdir $(OBJ_ROOT)/mv-shared-mac \
-		$(PKG) npu_matrix_base_mul4.sv \
-		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		$(PKG) $(SHARED_MAC_SRCS) \
 		npu_mv_shared_mac.sv tb/tb_npu_mv_shared_mac.sv
 	$(OBJ_ROOT)/mv-shared-mac/Vtb_npu_mv_shared_mac
 
@@ -295,8 +298,7 @@ mv-infra-lint:
 		npu_mv_l1_request_fifo.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_mv_shared_mac \
-		$(PKG) npu_matrix_base_mul4.sv \
-		npu_shared_mac_group.sv npu_shared_mac_pe_array.sv \
+		$(PKG) $(SHARED_MAC_SRCS) \
 		npu_mv_shared_mac.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_vector_engine \

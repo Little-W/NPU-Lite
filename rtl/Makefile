@@ -306,6 +306,11 @@ engine-test:
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \
+		engines/npu_shared_mac_base_mul_stage.sv \
+		engines/npu_shared_mac_precision_compose.sv \
+		engines/npu_shared_mac_matrix_sum_tree.sv \
+		engines/npu_shared_mac_vector_product_pack.sv \
+		engines/npu_shared_mac_result_register.sv \
 		engines/npu_shared_mac_group.sv \
 		engines/npu_shared_mac_pe_array.sv \
 		engines/npu_mv_shared_mac.sv \
@@ -345,6 +350,11 @@ matrix-stream-test:
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \
+		engines/npu_shared_mac_base_mul_stage.sv \
+		engines/npu_shared_mac_precision_compose.sv \
+		engines/npu_shared_mac_matrix_sum_tree.sv \
+		engines/npu_shared_mac_vector_product_pack.sv \
+		engines/npu_shared_mac_result_register.sv \
 		engines/npu_shared_mac_group.sv \
 		engines/npu_shared_mac_pe_array.sv \
 		engines/npu_matrix_engine.sv \

@@ -20,6 +20,11 @@ rtl_snapshot/dip/dip_gemm_core.sv
 
 rtl_snapshot/engines/npu_dma_engine.sv
 rtl_snapshot/engines/npu_matrix_base_mul4.sv
+rtl_snapshot/engines/npu_shared_mac_base_mul_stage.sv
+rtl_snapshot/engines/npu_shared_mac_precision_compose.sv
+rtl_snapshot/engines/npu_shared_mac_matrix_sum_tree.sv
+rtl_snapshot/engines/npu_shared_mac_vector_product_pack.sv
+rtl_snapshot/engines/npu_shared_mac_result_register.sv
 rtl_snapshot/engines/npu_shared_mac_group.sv
 rtl_snapshot/engines/npu_shared_mac_pe_array.sv
 rtl_snapshot/engines/npu_matrix_scalar_engine.sv
