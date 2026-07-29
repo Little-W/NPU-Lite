@@ -191,6 +191,38 @@ module npu_event_table_sync #(
   end
 endmodule
 
+/*
+ * The task table uses the task state as its validity bit, so instruction
+ * payload storage does not need reset initialization.  Keep the payload in a
+ * synchronous one-read/one-write memory and register its read data.  This
+ * avoids coupling 128 payload bits per slot to the scheduler's asynchronous
+ * reset and removes the many asynchronous read ports that would otherwise
+ * force the array into flip-flops.
+ */
+module npu_task_cmd_sync_mem #(
+  parameter int unsigned TASK_SLOTS = 16,
+  localparam int unsigned TASK_IDX_W =
+    (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS)
+) (
+  input  logic                  clk_i,
+  input  logic                  write_valid_i,
+  input  logic [TASK_IDX_W-1:0] write_addr_i,
+  input  logic [127:0]          write_data_i,
+  input  logic                  read_valid_i,
+  input  logic [TASK_IDX_W-1:0] read_addr_i,
+  output logic [127:0]          read_data_o
+);
+  (* ram_style = "block" *)
+  logic [127:0] memory_q [0:TASK_SLOTS-1];
+
+  always_ff @(posedge clk_i) begin
+    if (write_valid_i)
+      memory_q[write_addr_i] <= write_data_i;
+    if (read_valid_i)
+      read_data_o <= memory_q[read_addr_i];
+  end
+endmodule
+
 module npu_task_scheduler #(
   parameter int unsigned TASK_SLOTS = 16,
   parameter int unsigned EVENT_COUNT = 255,
@@ -341,7 +373,6 @@ module npu_task_scheduler #(
    * remain stable for every queued or active task and do not need per-task
    * copies.
    */
-  logic [127:0]  task_cmd_q           [TASK_SLOTS];
   logic [7:0]    task_status_q       [TASK_SLOTS];
   logic [47:0]   task_fault_addr_q   [TASK_SLOTS];
   logic [63:0]   task_progress_q     [TASK_SLOTS];
@@ -607,6 +638,8 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] decode_scan_winner_slot;
   logic [3:0] decode_scan_winner_engine;
   logic decode_pending_task_valid;
+  logic task_cmd_read_valid;
+  logic [TASK_IDX_W-1:0] task_cmd_read_addr;
   logic [11:0] control_rearm_current_ref;
   logic control_rearm_eval_valid_q;
   logic [TASK_IDX_W-1:0] control_rearm_eval_slot_q;
@@ -749,6 +782,18 @@ module npu_task_scheduler #(
     .read4_addr_i(event_read4_addr),
     .read4_valid_o(event_read4_rsp_valid),
     .read4_data_o(event_read4_data)
+  );
+
+  npu_task_cmd_sync_mem #(
+    .TASK_SLOTS(TASK_SLOTS)
+  ) u_task_cmd_mem (
+    .clk_i(clk_i),
+    .write_valid_i(cmd_accept),
+    .write_addr_i(cmd_admit_slot_q),
+    .write_data_i(cmd_admit_cmd_q),
+    .read_valid_i(task_cmd_read_valid),
+    .read_addr_i(task_cmd_read_addr),
+    .read_data_o(decode_pending_cmd_q)
   );
 
   function automatic logic terminal_state(input logic [3:0] state);
@@ -1354,6 +1399,14 @@ module npu_task_scheduler #(
       (task_engine_q[decode_pending_slot_q] ==
        decode_pending_engine_q) &&
       !order_blocked[decode_pending_slot_q];
+
+    task_cmd_read_valid =
+      !abort_i && !decode_pending_valid_q &&
+      decode_scan_winner_valid &&
+      (((TASK_SLOTS == 1) && !decode_scan_active_q) ||
+       (decode_scan_active_q &&
+        (decode_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1))));
+    task_cmd_read_addr = decode_scan_winner_slot;
   end
 
   always_comb begin
@@ -1763,7 +1816,7 @@ module npu_task_scheduler #(
   assign task_query_fault_addr_o = task_fault_addr_q[query_select];
   assign task_query_progress_o   = task_progress_q[query_select];
   assign task_query_user_tag_o   = {
-    22'd0, task_cmd_q[query_select][121:112]
+    22'd0, task_command_id_q[query_select][9:0]
   };
   assign task_query_signal_event_o = task_signal_q[query_select];
   assign task_query_error_info_o = task_error_info_q[query_select];
@@ -1923,7 +1976,7 @@ module npu_task_scheduler #(
         wait_eval_join_any_q <=
           (task_engine_q[wait_scan_slot_q] == NPU_ENGINE_CONTROL) &&
           (task_opcode_q[wait_scan_slot_q] == NPU_OPCODE_EVENT_JOIN) &&
-          task_cmd_q[wait_scan_slot_q][75];
+          task_header_flags_q[wait_scan_slot_q][3];
       end
 
       cmd_id_lookup_rsp_valid_o <= cmd_id_lookup_valid_i
@@ -1987,7 +2040,7 @@ module npu_task_scheduler #(
                   ctl_rsp_data_q <= ctl_query_found
                     ? {20'd0, task_signal_q[ctl_query_select],
                        22'd0,
-                       task_cmd_q[ctl_query_select][121:112]}
+                       task_command_id_q[ctl_query_select][9:0]}
                     : 64'd0;
                 end
                 3'd2: begin
@@ -2179,7 +2232,8 @@ module npu_task_scheduler #(
         task_engine_q[cmd_admit_slot_q] <= cmd_admit_engine_q;
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
         task_header_flags_q[cmd_admit_slot_q] <=
-          cmd_admit_header_flags_q;
+          cmd_admit_header_flags_q |
+          {8'd0, cmd_admit_cmd_q[75], 3'd0};
         task_wait0_q[cmd_admit_slot_q] <= cmd_admit_wait0_resolved;
         task_wait1_q[cmd_admit_slot_q] <= cmd_admit_wait1_resolved;
         task_signal_q[cmd_admit_slot_q] <= cmd_admit_signal_resolved;
@@ -2187,7 +2241,6 @@ module npu_task_scheduler #(
         task_predecessor_mask_q[cmd_admit_slot_q] <=
           cmd_admit_predecessor_mask_q
           & ~(released_slots_q | released_slots_d);
-        task_cmd_q[cmd_admit_slot_q] <= cmd_admit_cmd_q;
         task_status_q[cmd_admit_slot_q] <= cmd_accept_static_valid
                                         ? NPU_STATUS_SUCCESS
                                         : NPU_STATUS_BAD_DESC;
@@ -2335,8 +2388,6 @@ module npu_task_scheduler #(
                 task_opcode_q[decode_scan_winner_slot];
               decode_pending_command_id_q <=
                 task_command_id_q[decode_scan_winner_slot];
-              decode_pending_cmd_q        <=
-                task_cmd_q[decode_scan_winner_slot];
             end
             decode_scan_slot_q       <= '0;
             decode_scan_best_valid_q <= 1'b0;
@@ -2360,8 +2411,6 @@ module npu_task_scheduler #(
               task_opcode_q[decode_scan_winner_slot];
             decode_pending_command_id_q <=
               task_command_id_q[decode_scan_winner_slot];
-            decode_pending_cmd_q        <=
-              task_cmd_q[decode_scan_winner_slot];
           end
           decode_scan_active_q     <= 1'b0;
           decode_scan_slot_q       <= '0;
