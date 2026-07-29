@@ -130,10 +130,10 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [4:0] output_col_q;
 
   logic a_read_cache_valid_q;
-  logic [60:0] a_read_cache_tag_q;
+  logic [16:0] a_read_cache_tag_q;
   logic [63:0] a_read_cache_data_q;
   logic b_read_cache_valid_q;
-  logic [60:0] b_read_cache_tag_q;
+  logic [16:0] b_read_cache_tag_q;
   logic [63:0] b_read_cache_data_q;
 
   logic signed [63:0] output_accum_value;
@@ -386,14 +386,14 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic a_high_nibble;
   wire a_read_cache_hit =
     a_read_cache_valid_q &&
-    a_read_cache_tag_q == a_beat_addr[63:3];
+    a_read_cache_tag_q == a_beat_addr[19:3];
 
   logic [63:0] b_beat_addr;
   logic [2:0] b_byte_lane;
   logic b_high_nibble;
   wire b_read_cache_hit =
     b_read_cache_valid_q &&
-    b_read_cache_tag_q == b_beat_addr[63:3];
+    b_read_cache_tag_q == b_beat_addr[19:3];
 
   logic [63:0] c_beat_addr;
   logic [2:0] c_byte_lane;
@@ -704,10 +704,10 @@ module npu_matrix_multi_dtype_outer_engine #(
       output_row_q <= 3'd0;
       output_col_q <= 5'd0;
       a_read_cache_valid_q <= 1'b0;
-      a_read_cache_tag_q <= 61'd0;
+      a_read_cache_tag_q <= 17'd0;
       a_read_cache_data_q <= 64'd0;
       b_read_cache_valid_q <= 1'b0;
-      b_read_cache_tag_q <= 61'd0;
+      b_read_cache_tag_q <= 17'd0;
       b_read_cache_data_q <= 64'd0;
       pe_request_sequence_q <= 8'd0;
       c_write_data_q <= 64'd0;
@@ -913,7 +913,7 @@ module npu_matrix_multi_dtype_outer_engine #(
               );
             else begin
               a_read_cache_valid_q <= 1'b1;
-              a_read_cache_tag_q <= a_beat_addr[63:3];
+              a_read_cache_tag_q <= a_beat_addr[19:3];
               a_read_cache_data_q <= l1_rsp_rdata_i;
               if (a_load_k_q + 1 < valid_k_q) begin
                 a_load_k_q <= a_load_k_q + 1'b1;
@@ -954,7 +954,7 @@ module npu_matrix_multi_dtype_outer_engine #(
               );
             else begin
               b_read_cache_valid_q <= 1'b1;
-              b_read_cache_tag_q <= b_beat_addr[63:3];
+              b_read_cache_tag_q <= b_beat_addr[19:3];
               b_read_cache_data_q <= l1_rsp_rdata_i;
               if (b_load_col_q + 1 < valid_cols_q) begin
                 b_load_col_q <= b_load_col_q + 1'b1;

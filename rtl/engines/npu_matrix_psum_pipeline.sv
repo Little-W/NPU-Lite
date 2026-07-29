@@ -36,7 +36,6 @@ module npu_matrix_psum_pipeline (
   logic [63:0] segment_accum_q [0:3];
   logic [63:0] segment_sum [0:3];
   logic block_done_q;
-  logic [255:0] block_sum_q;
 
   wire response_metadata_valid =
     response_tag_i == request_tag_q &&
@@ -63,7 +62,9 @@ module npu_matrix_psum_pipeline (
       !response_metadata_valid
     );
   assign block_done_o = block_done_q;
-  assign block_sum_o = block_sum_q;
+  for (genvar group = 0; group < 4; group++) begin : g_block_sum
+    assign block_sum_o[group * 64 +: 64] = segment_accum_q[group];
+  end
 
   generate
     for (genvar group = 0; group < 4; group++) begin : g_segment_adder
@@ -85,7 +86,6 @@ module npu_matrix_psum_pipeline (
       request_tag_q <= 11'd0;
       request_last_step_q <= 1'b0;
       block_done_q <= 1'b0;
-      block_sum_q <= 256'd0;
       for (integer group = 0; group < 4; group++)
         segment_accum_q[group] <= 64'd0;
     end else if (clear_i) begin
@@ -93,7 +93,6 @@ module npu_matrix_psum_pipeline (
       request_outstanding_q <= 1'b0;
       request_last_step_q <= 1'b0;
       block_done_q <= 1'b0;
-      block_sum_q <= 256'd0;
       for (integer group = 0; group < 4; group++)
         segment_accum_q[group] <= 64'd0;
     end else begin
@@ -121,8 +120,6 @@ module npu_matrix_psum_pipeline (
         if (request_last_step_q) begin
           block_active_q <= 1'b0;
           block_done_q <= 1'b1;
-          for (integer group = 0; group < 4; group++)
-            block_sum_q[group * 64 +: 64] <= segment_sum[group];
         end
       end else if (response_error_o) begin
         block_active_q <= 1'b0;
