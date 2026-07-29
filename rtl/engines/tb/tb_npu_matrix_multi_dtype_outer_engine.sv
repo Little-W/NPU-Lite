@@ -1,6 +1,9 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_multi_dtype_outer_engine;
+module tb_npu_matrix_multi_dtype_outer_engine #(
+  parameter integer BASE_MUL_ROWS = 16,
+  parameter integer BASE_MUL_COLS = 16
+);
 
   import npu_engine_pkg::*;
 
@@ -8,8 +11,6 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   localparam integer A_BASE = 'h1000;
   localparam integer B_BASE = 'h4000;
   localparam integer C_BASE = 'hc000;
-  localparam integer BASE_MUL_ROWS = 16;
-  localparam integer BASE_MUL_COLS = 16;
   localparam integer GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
   localparam integer GROUP_OPERAND_W = GROUP_COUNT * 64;
@@ -38,6 +39,55 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic mem_l1_req_valid;
+  logic mem_l1_req_ready;
+  logic mem_l1_rsp_valid;
+  logic mem_l1_rsp_ready;
+  logic [63:0] mem_l1_rsp_rdata;
+  logic [2:0] mem_l1_rsp_status;
+  logic memory_stall_enable;
+  logic force_memory_request_pause;
+  logic force_memory_response_pause;
+  logic memory_response_presented_q;
+  logic [31:0] memory_stall_lfsr_q;
+  wire memory_request_allow =
+    !memory_stall_enable ||
+    (
+      !force_memory_request_pause &&
+      (
+        memory_stall_lfsr_q[0] ||
+        memory_stall_lfsr_q[3]
+      )
+    );
+  wire memory_response_allow =
+    !memory_stall_enable ||
+    (
+      !force_memory_response_pause &&
+      (memory_stall_lfsr_q[1] ^ memory_stall_lfsr_q[5])
+    );
+  integer memory_request_stall_count;
+  integer memory_response_stall_count;
+  logic response_stalled_q;
+  logic [66:0] stalled_response_payload_q;
+  logic output_monitor_enable;
+  logic output_monitor_int32;
+  logic [1:0] output_monitor_dtype;
+  integer output_monitor_m;
+  integer output_monitor_n;
+  integer output_pipe_input_count;
+  integer output_pipe_output_count;
+  integer output_write_count;
+  logic [19:0] expected_output_addr [0:4095];
+  logic [7:0] expected_output_strobe [0:4095];
+  logic psum_addr_monitor_enable;
+  integer psum_addr_monitor_m;
+  integer psum_addr_monitor_n;
+  integer psum_addr_write_count;
+  logic [4095:0] psum_addr_seen;
+  logic request_stalled_q;
+  logic [92:0] stalled_l1_request_q;
+  logic output_pipe_stalled_q;
+  logic [118:0] stalled_output_payload_q;
   logic monitor_c_reads;
   integer c_read_count;
   logic task_supported;
@@ -166,20 +216,160 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(l1_req_valid),
-    .req_ready_o(l1_req_ready),
+    .req_valid_i(mem_l1_req_valid),
+    .req_ready_o(mem_l1_req_ready),
     .req_write_i(l1_req_write),
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
     .req_wstrb_i(l1_req_wstrb),
     .req_burst_len_i(8'd0),
-    .rsp_valid_o(l1_rsp_valid),
-    .rsp_ready_i(l1_rsp_ready),
-    .rsp_rdata_o(l1_rsp_rdata),
-    .rsp_status_o(l1_rsp_status)
+    .rsp_valid_o(mem_l1_rsp_valid),
+    .rsp_ready_i(mem_l1_rsp_ready),
+    .rsp_rdata_o(mem_l1_rsp_rdata),
+    .rsp_status_o(mem_l1_rsp_status)
   );
 
+  assign mem_l1_req_valid =
+    l1_req_valid && memory_request_allow;
+  assign l1_req_ready =
+    mem_l1_req_ready && memory_request_allow;
+  /*
+   * Delay presentation of a response until the pause generator permits it.
+   * Once valid has been shown to the DUT, keep it asserted until the
+   * handshake so the adapter obeys ready/valid hold requirements.
+   */
+  wire memory_response_present =
+    memory_response_presented_q || memory_response_allow;
+  assign l1_rsp_valid =
+    mem_l1_rsp_valid && memory_response_present;
+  assign mem_l1_rsp_ready =
+    l1_rsp_ready && memory_response_present;
+  assign l1_rsp_rdata = mem_l1_rsp_rdata;
+  assign l1_rsp_status = mem_l1_rsp_status;
+
   always #5 clk = ~clk;
+
+  always @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      memory_stall_lfsr_q <= 32'h1ace_b00c;
+      force_memory_request_pause <= 1'b0;
+      force_memory_response_pause <= 1'b0;
+      memory_response_presented_q <= 1'b0;
+      memory_request_stall_count <= 0;
+      memory_response_stall_count <= 0;
+      response_stalled_q <= 1'b0;
+      stalled_response_payload_q <= '0;
+      request_stalled_q <= 1'b0;
+      stalled_l1_request_q <= '0;
+      output_pipe_stalled_q <= 1'b0;
+      stalled_output_payload_q <= '0;
+    end else begin
+      memory_stall_lfsr_q <= {
+        memory_stall_lfsr_q[30:0],
+        memory_stall_lfsr_q[31] ^
+        memory_stall_lfsr_q[21] ^
+        memory_stall_lfsr_q[1] ^
+        memory_stall_lfsr_q[0]
+      };
+
+      if (!mem_l1_rsp_valid)
+        memory_response_presented_q <= 1'b0;
+      else if (l1_rsp_valid && l1_rsp_ready)
+        memory_response_presented_q <= 1'b0;
+      else if (memory_response_allow)
+        memory_response_presented_q <= 1'b1;
+
+      if (
+        memory_stall_enable &&
+        l1_req_valid && mem_l1_req_ready &&
+        !memory_request_allow
+      ) begin
+        memory_request_stall_count <=
+          memory_request_stall_count + 1;
+        force_memory_request_pause <= 1'b0;
+      end
+      if (
+        memory_stall_enable &&
+        mem_l1_rsp_valid && l1_rsp_ready &&
+        !memory_response_presented_q &&
+        !memory_response_allow
+      ) begin
+        memory_response_stall_count <=
+          memory_response_stall_count + 1;
+        force_memory_response_pause <= 1'b0;
+      end
+
+      if (
+        response_stalled_q &&
+        (
+          !l1_rsp_valid ||
+          {
+            l1_rsp_rdata,
+            l1_rsp_status
+          } !== stalled_response_payload_q
+        )
+      )
+        $fatal(1, "L1 response changed while response ready was low");
+      response_stalled_q <= l1_rsp_valid && !l1_rsp_ready;
+      if (l1_rsp_valid && !l1_rsp_ready)
+        stalled_response_payload_q <= {
+          l1_rsp_rdata,
+          l1_rsp_status
+        };
+
+      if (
+        request_stalled_q &&
+        (
+          !l1_req_valid ||
+          {
+            l1_req_write,
+            l1_req_addr,
+            l1_req_wdata,
+            l1_req_wstrb
+          } !== stalled_l1_request_q
+        )
+      )
+        $fatal(1, "L1 request changed while request ready was low");
+      request_stalled_q <=
+        l1_req_valid && !l1_req_ready;
+      if (l1_req_valid && !l1_req_ready)
+        stalled_l1_request_q <= {
+          l1_req_write,
+          l1_req_addr,
+          l1_req_wdata,
+          l1_req_wstrb
+        };
+
+      if (
+        output_pipe_stalled_q &&
+        (
+          !dut.output_pipe_output_valid ||
+          {
+            dut.output_pipe_tag,
+            dut.u_output_stage.stage2_accumulator_q,
+            dut.u_output_stage.stage2_requantized_q,
+            dut.u_output_stage.stage2_opcode_q,
+            dut.u_output_stage.stage2_dtype_q
+          } !== stalled_output_payload_q
+        )
+      )
+        $fatal(1, "output pipeline payload changed while paused");
+      output_pipe_stalled_q <=
+        dut.output_pipe_output_valid &&
+        !dut.output_pipe_output_ready;
+      if (
+        dut.output_pipe_output_valid &&
+        !dut.output_pipe_output_ready
+      )
+        stalled_output_payload_q <= {
+          dut.output_pipe_tag,
+          dut.u_output_stage.stage2_accumulator_q,
+          dut.u_output_stage.stage2_requantized_q,
+          dut.u_output_stage.stage2_opcode_q,
+          dut.u_output_stage.stage2_dtype_q
+        };
+    end
+  end
 
   always @(posedge clk)
     if (
@@ -259,6 +449,193 @@ module tb_npu_matrix_multi_dtype_outer_engine;
       default:         return element / 2;
     endcase
   endfunction
+
+  function automatic integer output_byte_address(
+    input logic [1:0] dtype,
+    input logic int32_output,
+    input integer row,
+    input integer col,
+    input integer n_size
+  );
+    integer stride;
+    integer element_offset;
+    begin
+      if (int32_output) begin
+        stride = n_size * 4;
+        element_offset = col * 4;
+      end else begin
+        case (dtype)
+          NPU_DTYPE_INT16: begin
+            stride = n_size * 2;
+            element_offset = col * 2;
+          end
+          NPU_DTYPE_INT8: begin
+            stride = n_size;
+            element_offset = col;
+          end
+          default: begin
+            stride = (n_size + 1) / 2;
+            element_offset = col / 2;
+          end
+        endcase
+      end
+      return C_BASE + row * stride + element_offset;
+    end
+  endfunction
+
+  function automatic logic [7:0] output_write_strobe(
+    input logic [1:0] dtype,
+    input logic int32_output,
+    input integer byte_address
+  );
+    integer byte_lane;
+    begin
+      byte_lane = byte_address & 7;
+      if (int32_output)
+        return 8'h0f << byte_lane;
+      if (dtype == NPU_DTYPE_INT16)
+        return 8'h03 << byte_lane;
+      return 8'h01 << byte_lane;
+    end
+  endfunction
+
+  always @(posedge clk) begin
+    integer observed_index;
+    integer expected_address;
+    integer psum_row;
+    integer psum_col;
+    integer psum_linear_index;
+    integer output_row;
+    integer output_col;
+    logic [7:0] expected_strobe;
+
+    if (reset_n && output_monitor_enable) begin
+      if (
+        dut.output_pipe_input_valid &&
+        dut.output_pipe_input_ready
+      )
+        output_pipe_input_count++;
+      if (
+        dut.output_pipe_output_valid &&
+        dut.output_pipe_output_ready
+      ) begin
+        if (
+          output_pipe_output_count >=
+          output_monitor_m * output_monitor_n
+        )
+          $fatal(
+            1,
+            "unexpected output pipeline item index=%0d expected_count=%0d",
+            output_pipe_output_count,
+            output_monitor_m * output_monitor_n
+          );
+        output_row = dut.output_pipe_tag[11:6];
+        output_col = dut.output_pipe_tag[5:0];
+        if (
+          output_row >= output_monitor_m ||
+          output_col >= output_monitor_n
+        )
+          $fatal(
+            1,
+            "output pipeline tag row=%0d col=%0d outside %0dx%0d",
+            output_row,
+            output_col,
+            output_monitor_m,
+            output_monitor_n
+          );
+        expected_address = output_byte_address(
+          output_monitor_dtype,
+          output_monitor_int32,
+          output_row,
+          output_col,
+          output_monitor_n
+        );
+        expected_output_addr[output_pipe_output_count] =
+          expected_address & 20'hffff8;
+        expected_output_strobe[output_pipe_output_count] =
+          output_write_strobe(
+            output_monitor_dtype,
+            output_monitor_int32,
+            expected_address
+          );
+        output_pipe_output_count++;
+      end
+
+      if (
+        mem_l1_req_valid && mem_l1_req_ready &&
+        l1_req_write
+      ) begin
+        observed_index = output_write_count;
+        if (
+          observed_index >=
+          output_monitor_m * output_monitor_n
+        )
+          $fatal(
+            1,
+            "unexpected output write index=%0d expected_count=%0d",
+            observed_index,
+            output_monitor_m * output_monitor_n
+          );
+        expected_address = expected_output_addr[observed_index];
+        expected_strobe = expected_output_strobe[observed_index];
+        if (
+          l1_req_addr != expected_address ||
+          l1_req_wstrb != expected_strobe
+        )
+          $fatal(
+            1,
+            "output write index=%0d addr=%h/%h strobe=%h/%h",
+            observed_index,
+            l1_req_addr,
+            expected_address,
+            l1_req_wstrb,
+            expected_strobe
+          );
+        output_write_count++;
+      end
+    end
+
+    if (
+      reset_n &&
+      psum_addr_monitor_enable &&
+      dut.psum_ram_write_en
+    ) begin
+      if (
+        psum_addr_write_count >=
+        psum_addr_monitor_m * psum_addr_monitor_n
+      )
+        $fatal(
+          1,
+          "unexpected local partial-sum write index=%0d",
+          psum_addr_write_count
+        );
+      psum_row = dut.psum_ram_addr[11:6];
+      psum_col = dut.psum_ram_addr[5:0];
+      if (
+        psum_row >= psum_addr_monitor_m ||
+        psum_col >= psum_addr_monitor_n
+      )
+        $fatal(
+          1,
+          "local partial-sum write index=%0d addr=%h outside %0dx%0d",
+          psum_addr_write_count,
+          dut.psum_ram_addr,
+          psum_addr_monitor_m,
+          psum_addr_monitor_n
+        );
+      psum_linear_index =
+        psum_row * psum_addr_monitor_n + psum_col;
+      if (psum_addr_seen[psum_linear_index])
+        $fatal(
+          1,
+          "duplicate local partial-sum address index=%0d addr=%h",
+          psum_addr_write_count,
+          dut.psum_ram_addr
+        );
+      psum_addr_seen[psum_linear_index] = 1'b1;
+      psum_addr_write_count++;
+    end
+  end
 
   function automatic integer tiled_b_byte_offset(
     input logic [1:0] dtype,
@@ -667,6 +1044,123 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     end
   endtask
 
+  task automatic start_output_monitor(
+    input logic [1:0] dtype,
+    input logic int32_output,
+    input integer m_size,
+    input integer n_size
+  );
+    begin
+      @(negedge clk);
+      output_monitor_dtype = dtype;
+      output_monitor_int32 = int32_output;
+      output_monitor_m = m_size;
+      output_monitor_n = n_size;
+      output_pipe_input_count = 0;
+      output_pipe_output_count = 0;
+      output_write_count = 0;
+      output_monitor_enable = 1'b1;
+    end
+  endtask
+
+  task automatic check_output_monitor(
+    input integer expected_count,
+    input string label
+  );
+    begin
+      @(negedge clk);
+      output_monitor_enable = 1'b0;
+      if (
+        output_pipe_input_count != expected_count ||
+        output_pipe_output_count != expected_count ||
+        output_write_count != expected_count
+      )
+        $fatal(
+          1,
+          "%s output counts input=%0d output=%0d writes=%0d expected=%0d",
+          label,
+          output_pipe_input_count,
+          output_pipe_output_count,
+          output_write_count,
+          expected_count
+        );
+    end
+  endtask
+
+  task automatic start_psum_address_monitor(
+    input integer m_size,
+    input integer n_size
+  );
+    begin
+      @(negedge clk);
+      psum_addr_monitor_m = m_size;
+      psum_addr_monitor_n = n_size;
+      psum_addr_write_count = 0;
+      psum_addr_seen = '0;
+      psum_addr_monitor_enable = 1'b1;
+    end
+  endtask
+
+  task automatic check_psum_address_monitor(
+    input integer expected_count,
+    input string label
+  );
+    begin
+      @(negedge clk);
+      psum_addr_monitor_enable = 1'b0;
+      if (psum_addr_write_count != expected_count)
+        $fatal(
+          1,
+          "%s local partial-sum writes=%0d expected=%0d",
+          label,
+          psum_addr_write_count,
+          expected_count
+        );
+      $display(
+        "%s local partial-sum address coverage PASS writes=%0d",
+        label,
+        psum_addr_write_count
+      );
+    end
+  endtask
+
+  task automatic start_memory_stalls;
+    begin
+      @(negedge clk);
+      memory_request_stall_count = 0;
+      memory_response_stall_count = 0;
+      force_memory_request_pause = 1'b1;
+      force_memory_response_pause = 1'b1;
+      memory_stall_enable = 1'b1;
+    end
+  endtask
+
+  task automatic check_memory_stalls(input string label);
+    begin
+      @(negedge clk);
+      memory_stall_enable = 1'b0;
+      force_memory_request_pause = 1'b0;
+      force_memory_response_pause = 1'b0;
+      if (
+        memory_request_stall_count == 0 ||
+        memory_response_stall_count == 0
+      )
+        $fatal(
+          1,
+          "%s did not pause both L1 directions request=%0d response=%0d",
+          label,
+          memory_request_stall_count,
+          memory_response_stall_count
+        );
+      $display(
+        "%s random L1 pauses PASS request_cycles=%0d response_cycles=%0d",
+        label,
+        memory_request_stall_count,
+        memory_response_stall_count
+      );
+    end
+  endtask
+
   task automatic run_case(
     input logic [1:0] dtype,
     input integer m_size,
@@ -849,6 +1343,27 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     end
   endtask
 
+  task automatic run_random_stall_gemm_case(
+    input logic [1:0] dtype,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size,
+    input integer shift,
+    input string label
+  );
+    begin
+      start_memory_stalls();
+      start_output_monitor(
+        dtype, 1'b0, m_size, n_size
+      );
+      run_gemm_case(
+        dtype, m_size, n_size, k_size, shift, label
+      );
+      check_output_monitor(m_size * n_size, label);
+      check_memory_stalls(label);
+    end
+  endtask
+
   task automatic run_psum_bypass_case(
     input logic [1:0] dtype,
     input string label
@@ -903,9 +1418,19 @@ module tb_npu_matrix_multi_dtype_outer_engine;
       c_read_count = 0;
       monitor_c_reads = 1'b1;
       opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      start_psum_address_monitor(M_SIZE, N_SIZE);
       submit_task();
+      check_psum_address_monitor(
+        M_SIZE * N_SIZE,
+        $sformatf("%s first HOLD", label)
+      );
       opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      start_psum_address_monitor(M_SIZE, N_SIZE);
       submit_task();
+      check_psum_address_monitor(
+        M_SIZE * N_SIZE,
+        $sformatf("%s second HOLD", label)
+      );
 
       for (integer row = 0; row < M_SIZE; row++)
         for (integer col = 0; col < N_SIZE; col++) begin
@@ -920,7 +1445,14 @@ module tb_npu_matrix_multi_dtype_outer_engine;
         end
 
       opcode = NPU_MATRIX_GEMM_ACCUM;
+      start_output_monitor(
+        dtype, 1'b1, M_SIZE, N_SIZE
+      );
       submit_task();
+      check_output_monitor(
+        M_SIZE * N_SIZE,
+        $sformatf("%s final ACCUM", label)
+      );
       monitor_c_reads = 1'b0;
       if (c_read_count != 0)
         $fatal(
@@ -960,6 +1492,19 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     command_id = 12'd0;
     desc = '0;
     done_ready = 1'b1;
+    memory_stall_enable = 1'b0;
+    output_monitor_enable = 1'b0;
+    output_monitor_int32 = 1'b0;
+    output_monitor_dtype = NPU_DTYPE_INT8;
+    output_monitor_m = 0;
+    output_monitor_n = 0;
+    output_pipe_input_count = 0;
+    output_pipe_output_count = 0;
+    output_write_count = 0;
+    psum_addr_monitor_enable = 1'b0;
+    psum_addr_monitor_m = 0;
+    psum_addr_monitor_n = 0;
+    psum_addr_write_count = 0;
     monitor_c_reads = 1'b0;
     c_read_count = 0;
     pe_request_enable = 1'b0;
@@ -1023,14 +1568,30 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     run_gemm_case(
       NPU_DTYPE_INT4, 1, 17, 9, 2, "INT4 GEMM narrow"
     );
+    run_random_stall_gemm_case(
+      NPU_DTYPE_INT16, 1, 1, 3, 2,
+      "INT16 one-output pipeline pause"
+    );
+    run_random_stall_gemm_case(
+      NPU_DTYPE_INT8, 1, 3, 5, 2,
+      "INT8 three-output pipeline pause"
+    );
+    run_random_stall_gemm_case(
+      NPU_DTYPE_INT4, 2, 5, 9, 2,
+      "INT4 multi-row odd-N pipeline pause"
+    );
     run_psum_bypass_case(
       NPU_DTYPE_INT16, "INT16"
     );
     run_psum_bypass_case(
       NPU_DTYPE_INT8, "INT8"
     );
+    start_memory_stalls();
     run_psum_bypass_case(
       NPU_DTYPE_INT4, "INT4"
+    );
+    check_memory_stalls(
+      "INT4 internal partial-sum sequence"
     );
     if (pe_request_count == 0 ||
         pe_response_count != pe_request_count)

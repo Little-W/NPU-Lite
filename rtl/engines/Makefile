@@ -57,7 +57,8 @@ MV_ENGINE_SRCS := \
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-psum-pipeline matrix-outer-accum matrix-outer-address \
 	matrix-outer-packer \
-	matrix-multi-dtype-outer matrix-dual-context \
+	matrix-multi-dtype-outer matrix-multi-dtype-outer-8x8 \
+	matrix-multi-dtype-outer-8x16 matrix-dual-context \
 	matrix-context-l1-stage \
 	shared-mac \
 	vector vector-fast complex mv-infra \
@@ -189,7 +190,8 @@ matrix-outer-packer:
 		tb/tb_npu_matrix_outer_operand_packer.sv
 
 matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum \
-	matrix-outer-packer
+	matrix-outer-packer matrix-multi-dtype-outer-8x8 \
+	matrix-multi-dtype-outer-8x16
 	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
 	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
 		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
@@ -206,6 +208,46 @@ matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum \
 		$(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
 	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp
+
+matrix-multi-dtype-outer-8x8:
+	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer-8x8
+	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
+		-Ptb_npu_matrix_multi_dtype_outer_engine.BASE_MUL_ROWS=8 \
+		-Ptb_npu_matrix_multi_dtype_outer_engine.BASE_MUL_COLS=8 \
+		-o $(OBJ_ROOT)/matrix-multi-dtype-outer-8x8/tb_npu_matrix_multi_dtype_outer_engine.vvp \
+		$(PKG) \
+		npu_matrix_segmented_adder64.sv \
+		npu_matrix_psum_pipeline.sv \
+		npu_matrix_outer_accum_bank.sv \
+		npu_matrix_outer_address_gen.sv \
+		npu_matrix_outer_local_psum_ram.sv \
+		npu_matrix_outer_operand_buffer.sv \
+		npu_matrix_outer_operand_packer.sv \
+		npu_matrix_outer_output_stage.sv \
+		npu_matrix_multi_dtype_outer_engine.sv \
+		$(SHARED_MAC_SRCS) \
+		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
+	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer-8x8/tb_npu_matrix_multi_dtype_outer_engine.vvp
+
+matrix-multi-dtype-outer-8x16:
+	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer-8x16
+	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
+		-Ptb_npu_matrix_multi_dtype_outer_engine.BASE_MUL_ROWS=8 \
+		-Ptb_npu_matrix_multi_dtype_outer_engine.BASE_MUL_COLS=16 \
+		-o $(OBJ_ROOT)/matrix-multi-dtype-outer-8x16/tb_npu_matrix_multi_dtype_outer_engine.vvp \
+		$(PKG) \
+		npu_matrix_segmented_adder64.sv \
+		npu_matrix_psum_pipeline.sv \
+		npu_matrix_outer_accum_bank.sv \
+		npu_matrix_outer_address_gen.sv \
+		npu_matrix_outer_local_psum_ram.sv \
+		npu_matrix_outer_operand_buffer.sv \
+		npu_matrix_outer_operand_packer.sv \
+		npu_matrix_outer_output_stage.sv \
+		npu_matrix_multi_dtype_outer_engine.sv \
+		$(SHARED_MAC_SRCS) \
+		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
+	vvp $(OBJ_ROOT)/matrix-multi-dtype-outer-8x16/tb_npu_matrix_multi_dtype_outer_engine.vvp
 
 shared-mac:
 	mkdir -p $(OBJ_ROOT)/shared-mac
