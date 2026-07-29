@@ -505,7 +505,10 @@ module tb_npu_matrix_stream;
     .l1_idle_o(l1_idle)
   );
 
-  npu_matrix_engine u_matrix (
+  npu_matrix_engine #(
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
+  ) u_matrix (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(matrix_task_valid),

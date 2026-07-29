@@ -1,6 +1,11 @@
 module npu_matrix_engine #(
   parameter bit LOCAL_PSUM_ENABLE = 1'b1,
-  parameter bit SCALAR_ENABLE = 1'b1
+  parameter bit SCALAR_ENABLE = 1'b1,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -19,18 +24,19 @@ module npu_matrix_engine #(
   output logic          pe_req_elementwise_o,
   output logic [1:0]    pe_req_dtype_a_o,
   output logic [1:0]    pe_req_dtype_b_o,
-  output logic [3:0]    pe_req_group_enable_o,
-  output logic [255:0]  pe_req_operand_a_o,
-  output logic [255:0]  pe_req_operand_b_o,
+  output logic [GROUP_COUNT-1:0] pe_req_group_enable_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_a_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_b_o,
   input  logic          pe_rsp_valid_i,
   input  logic [10:0]   pe_rsp_local_tag_i,
   input  logic          pe_rsp_elementwise_i,
   input  logic [1:0]    pe_rsp_dtype_a_i,
   input  logic [1:0]    pe_rsp_dtype_b_i,
-  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic [GROUP_COUNT-1:0] pe_rsp_group_enable_i,
   input  logic          pe_rsp_pair_valid_i,
   input  logic          pe_rsp_error_i,
-  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       pe_rsp_dot_contributions_i,
   input  logic [4:0]    pe_rsp_element_count_i,
   input  logic [511:0]  pe_rsp_elements_i,
 
@@ -53,6 +59,11 @@ module npu_matrix_engine #(
 );
 
   import npu_engine_pkg::*;
+
+  initial begin : check_matrix_engine_parameters
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Matrix engine supports 4 to 16 groups");
+  end
 
   typedef enum logic [2:0] {
     PATH_IDLE,
@@ -110,9 +121,12 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_pe_req_elementwise;
   logic [1:0] multi_dtype_outer_pe_req_dtype_a;
   logic [1:0] multi_dtype_outer_pe_req_dtype_b;
-  logic [3:0] multi_dtype_outer_pe_req_group_enable;
-  logic [255:0] multi_dtype_outer_pe_req_operand_a;
-  logic [255:0] multi_dtype_outer_pe_req_operand_b;
+  logic [GROUP_COUNT-1:0]
+    multi_dtype_outer_pe_req_group_enable;
+  logic [GROUP_OPERAND_W-1:0]
+    multi_dtype_outer_pe_req_operand_a;
+  logic [GROUP_OPERAND_W-1:0]
+    multi_dtype_outer_pe_req_operand_b;
 
   wire choose_outer =
     multi_dtype_outer_task_supported;
@@ -163,11 +177,11 @@ module npu_matrix_engine #(
         .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
         .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
         .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
-        .pe_rsp_group_enable_i(pe_rsp_group_enable_i),
+        .pe_rsp_group_enable_i(pe_rsp_group_enable_i[3:0]),
         .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
         .pe_rsp_error_i(pe_rsp_error_i),
         .pe_rsp_dot_contributions_i(
-          pe_rsp_dot_contributions_i
+          pe_rsp_dot_contributions_i[255:0]
         ),
         .pe_rsp_element_count_i(pe_rsp_element_count_i),
         .pe_rsp_elements_i(pe_rsp_elements_i),
@@ -219,7 +233,9 @@ module npu_matrix_engine #(
   endgenerate
 
   npu_matrix_multi_dtype_outer_engine #(
-    .LOCAL_PSUM_ENABLE(LOCAL_PSUM_ENABLE)
+    .LOCAL_PSUM_ENABLE(LOCAL_PSUM_ENABLE),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_multi_dtype_outer_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -297,9 +313,9 @@ module npu_matrix_engine #(
     pe_req_elementwise_o = 1'b0;
     pe_req_dtype_a_o = NPU_DTYPE_INT16;
     pe_req_dtype_b_o = NPU_DTYPE_INT16;
-    pe_req_group_enable_o = 4'd0;
-    pe_req_operand_a_o = 256'd0;
-    pe_req_operand_b_o = 256'd0;
+    pe_req_group_enable_o = '0;
+    pe_req_operand_a_o = '0;
+    pe_req_operand_b_o = '0;
 
     case (active_path_q)
       PATH_SCALAR: begin
@@ -318,9 +334,10 @@ module npu_matrix_engine #(
         pe_req_elementwise_o = scalar_pe_req_elementwise;
         pe_req_dtype_a_o = scalar_pe_req_dtype_a;
         pe_req_dtype_b_o = scalar_pe_req_dtype_b;
-        pe_req_group_enable_o = scalar_pe_req_group_enable;
-        pe_req_operand_a_o = scalar_pe_req_operand_a;
-        pe_req_operand_b_o = scalar_pe_req_operand_b;
+        pe_req_group_enable_o[3:0] =
+          scalar_pe_req_group_enable;
+        pe_req_operand_a_o[255:0] = scalar_pe_req_operand_a;
+        pe_req_operand_b_o[255:0] = scalar_pe_req_operand_b;
       end
 
       PATH_OUTER: begin

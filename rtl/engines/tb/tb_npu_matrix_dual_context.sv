@@ -108,7 +108,9 @@ module tb_npu_matrix_dual_context;
 
   npu_matrix_dual_context #(
     .PE_OWNER_DEPTH(8),
-    .L1_OWNER_DEPTH(8)
+    .L1_OWNER_DEPTH(8),
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
   ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -175,7 +177,9 @@ module tb_npu_matrix_dual_context;
   wire unused_pending_write_hazard = pending_write_hazard;
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11)
+    .CLIENT_TAG_W(11),
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
   ) u_pe (
     .clk_i(clk),
     .reset_n(reset_n),

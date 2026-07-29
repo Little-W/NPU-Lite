@@ -1,5 +1,21 @@
 module npu_matrix_multi_dtype_outer_engine #(
-  parameter bit LOCAL_PSUM_ENABLE = 1'b1
+  parameter bit LOCAL_PSUM_ENABLE = 1'b1,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
+  localparam int unsigned A_LOCAL_W = GROUP_COUNT * 64,
+  localparam int unsigned B_LOCAL_W = GROUP_COUNT * 256,
+  localparam int unsigned GROUP_INDEX_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT),
+  localparam int unsigned ROW_COUNT_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT + 1),
+  localparam int unsigned COL_COUNT = GROUP_COUNT * 4,
+  localparam int unsigned COL_INDEX_W =
+    (COL_COUNT <= 1) ? 1 : $clog2(COL_COUNT),
+  localparam int unsigned COL_COUNT_W =
+    (COL_COUNT <= 1) ? 1 : $clog2(COL_COUNT + 1)
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -18,18 +34,19 @@ module npu_matrix_multi_dtype_outer_engine #(
   output logic          pe_req_elementwise_o,
   output logic [1:0]    pe_req_dtype_a_o,
   output logic [1:0]    pe_req_dtype_b_o,
-  output logic [3:0]    pe_req_group_enable_o,
-  output logic [255:0]  pe_req_operand_a_o,
-  output logic [255:0]  pe_req_operand_b_o,
+  output logic [GROUP_COUNT-1:0] pe_req_group_enable_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_a_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_b_o,
   input  logic          pe_rsp_valid_i,
   input  logic [10:0]   pe_rsp_local_tag_i,
   input  logic          pe_rsp_elementwise_i,
   input  logic [1:0]    pe_rsp_dtype_a_i,
   input  logic [1:0]    pe_rsp_dtype_b_i,
-  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic [GROUP_COUNT-1:0] pe_rsp_group_enable_i,
   input  logic          pe_rsp_pair_valid_i,
   input  logic          pe_rsp_error_i,
-  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       pe_rsp_dot_contributions_i,
   input  logic [4:0]    pe_rsp_element_count_i,
   input  logic [511:0]  pe_rsp_elements_i,
 
@@ -54,17 +71,27 @@ module npu_matrix_multi_dtype_outer_engine #(
   import npu_engine_pkg::*;
 
   localparam logic [2:0] OUTER_PE_TAG_PREFIX = 3'b100;
+  localparam int unsigned BASE_MULTIPLIER_COUNT =
+    BASE_MUL_ROWS * BASE_MUL_COLS;
+
+  initial begin : check_outer_engine_parameters
+    if (BASE_MUL_ROWS == 0 || BASE_MUL_COLS == 0)
+      $fatal(1, "Base multiplier dimensions must be positive");
+    if ((BASE_MUL_ROWS % 4) != 0 ||
+        (BASE_MUL_COLS % 4) != 0)
+      $fatal(1, "Base multiplier dimensions must be multiples of 4");
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Outer engine supports 4 to 16 groups");
+    if ((GROUP_COUNT & (GROUP_COUNT - 1)) != 0)
+      $fatal(1, "Outer engine group count must be a power of 2");
+  end
 
   /*
-   * Four arithmetic groups share the same sixteen 4x4 multipliers per group.
-   * Let u be 1, 2, or 4 for INT16, INT8, or INT4.  A group computes u output
-   * columns and u K terms for every column.  Four groups are divided between
-   * rows and columns according to the remaining M extent:
-   *
-   *   row_parallel  column bundles per row
-   *       4                    1
-   *       2                    2
-   *       1                    4
+   * Each arithmetic group contains sixteen 4x4 multipliers.  Let u be 1, 2,
+   * or 4 for INT16, INT8, or INT4.  A group computes u output columns and u
+   * K terms for every column.  The configured groups are divided between
+   * rows and column bundles.  The selected row count and bundle count are
+   * powers of two whose product equals GROUP_COUNT.
    *
    * The segmented contribution remains at 1x64, 2x32, or 4x16 precision
    * across all K steps in one sixteen-element K block.  It is narrowed only
@@ -117,19 +144,19 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [31:0] k_block_base_q;
   logic [4:0] k_step_q;
   logic [2:0] u_q;
-  logic [2:0] row_parallel_q;
-  logic [2:0] col_bundle_count_q;
-  logic [4:0] col_span_q;
-  logic [2:0] valid_rows_q;
-  logic [4:0] valid_cols_q;
+  logic [ROW_COUNT_W-1:0] row_parallel_q;
+  logic [ROW_COUNT_W-1:0] col_bundle_count_q;
+  logic [COL_COUNT_W-1:0] col_span_q;
+  logic [ROW_COUNT_W-1:0] valid_rows_q;
+  logic [COL_COUNT_W-1:0] valid_cols_q;
   logic [2:0] valid_k_q;
 
-  logic [2:0] a_load_row_q;
+  logic [GROUP_INDEX_W-1:0] a_load_row_q;
   logic [2:0] a_load_k_q;
   logic [2:0] b_load_k_q;
-  logic [4:0] b_load_col_q;
-  logic [2:0] output_row_q;
-  logic [4:0] output_col_q;
+  logic [COL_INDEX_W-1:0] b_load_col_q;
+  logic [GROUP_INDEX_W-1:0] output_row_q;
+  logic [COL_INDEX_W-1:0] output_col_q;
 
   logic a_read_cache_valid_q;
   logic [16:0] a_read_cache_tag_q;
@@ -140,18 +167,18 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   logic signed [63:0] output_accum_value;
 
-  logic [255:0] a_local_flat;
-  logic [1023:0] b_local_flat;
+  logic [A_LOCAL_W-1:0] a_local_flat;
+  logic [B_LOCAL_W-1:0] b_local_flat;
   logic a_buffer_write_valid;
   logic b_buffer_write_valid;
-  logic [255:0] packed_operand_a;
-  logic [255:0] packed_operand_b;
+  logic [GROUP_OPERAND_W-1:0] packed_operand_a;
+  logic [GROUP_OPERAND_W-1:0] packed_operand_b;
   logic [7:0] pe_request_sequence_q;
   logic psum_request_slot_ready;
   logic psum_response_update;
   logic psum_response_error;
   logic psum_block_done;
-  logic [255:0] psum_block_sum;
+  logic [GROUP_OPERAND_W-1:0] psum_block_sum;
   logic psum_request_outstanding;
   logic output_accum_add_ready;
   logic output_accum_add_busy;
@@ -370,21 +397,71 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   wire [31:0] m_remaining = matrix_m_q - row_base_q;
   wire [31:0] n_remaining = matrix_n_q - col_base_q;
-  wire [2:0] selected_row_parallel =
-    m_remaining >= 32'd4 ? 3'd4 :
-    m_remaining >= 32'd2 ? 3'd2 : 3'd1;
-  wire [2:0] selected_col_bundle_count =
-    m_remaining >= 32'd4 ? 3'd1 :
-    m_remaining >= 32'd2 ? 3'd2 : 3'd4;
   wire [2:0] selected_u =
     dtype_q == NPU_DTYPE_INT16 ? 3'd1 :
     dtype_q == NPU_DTYPE_INT8 ? 3'd2 : 3'd4;
-  wire [4:0] selected_col_span =
-    {2'd0, selected_col_bundle_count} *
-    {2'd0, selected_u};
-  wire [4:0] selected_valid_cols =
-    n_remaining >= {27'd0, selected_col_span}
-      ? selected_col_span : n_remaining[4:0];
+  wire [31:0] matrix_col_bundle_need =
+    dtype_q == NPU_DTYPE_INT16
+      ? matrix_n_q :
+    dtype_q == NPU_DTYPE_INT8
+      ? (matrix_n_q + 1'b1) >> 1 :
+      (matrix_n_q + 32'd3) >> 2;
+
+  logic [ROW_COUNT_W-1:0] selected_row_parallel;
+  logic [ROW_COUNT_W-1:0] selected_col_bundle_count;
+  logic [COL_COUNT_W-1:0] selected_col_span;
+  logic [ROW_COUNT_W-1:0] selected_valid_rows;
+  logic [COL_COUNT_W-1:0] selected_valid_cols;
+
+  always_comb begin : select_tile_shape
+    integer shape_index;
+    integer candidate_rows;
+    integer candidate_bundles;
+    integer used_rows;
+    integer used_bundles;
+    integer candidate_score;
+    integer best_score;
+
+    selected_row_parallel = ROW_COUNT_W'(1);
+    selected_col_bundle_count = ROW_COUNT_W'(GROUP_COUNT);
+    best_score = -1;
+
+    for (shape_index = 0;
+         shape_index <= $clog2(GROUP_COUNT);
+         shape_index = shape_index + 1) begin
+      candidate_rows = 1 << shape_index;
+      candidate_bundles = GROUP_COUNT >> shape_index;
+      if (m_remaining < candidate_rows)
+        used_rows = m_remaining;
+      else
+        used_rows = candidate_rows;
+      if (matrix_col_bundle_need < candidate_bundles)
+        used_bundles = matrix_col_bundle_need;
+      else
+        used_bundles = candidate_bundles;
+      candidate_score = used_rows * used_bundles;
+
+      if (candidate_score >= best_score) begin
+        best_score = candidate_score;
+        selected_row_parallel =
+          ROW_COUNT_W'(candidate_rows);
+        selected_col_bundle_count =
+          ROW_COUNT_W'(candidate_bundles);
+      end
+    end
+
+    selected_col_span =
+      COL_COUNT_W'(selected_col_bundle_count) *
+      COL_COUNT_W'(selected_u);
+    if (m_remaining < selected_row_parallel)
+      selected_valid_rows = ROW_COUNT_W'(m_remaining);
+    else
+      selected_valid_rows = selected_row_parallel;
+    if (n_remaining < selected_col_span)
+      selected_valid_cols = COL_COUNT_W'(n_remaining);
+    else
+      selected_valid_cols = selected_col_span;
+  end
 
   logic [63:0] a_beat_addr;
   logic [2:0] a_byte_lane;
@@ -419,11 +496,15 @@ module npu_matrix_multi_dtype_outer_engine #(
     row_base_q == 0 && col_base_q == 0;
   wire address_tile_col_advance =
     state_q == ST_NEXT_TILE &&
-    col_base_q + {27'd0, col_span_q} < matrix_n_q;
+    col_base_q +
+      {{(32-COL_COUNT_W){1'b0}}, col_span_q} <
+      matrix_n_q;
   wire address_tile_row_advance =
     state_q == ST_NEXT_TILE &&
     !address_tile_col_advance &&
-    row_base_q + {29'd0, row_parallel_q} < matrix_m_q;
+    row_base_q +
+      {{(32-ROW_COUNT_W){1'b0}}, row_parallel_q} <
+      matrix_m_q;
   wire address_next_k_block =
     output_accum_add_accept &&
     k_block_base_q + 32'd16 < matrix_k_q;
@@ -470,7 +551,10 @@ module npu_matrix_multi_dtype_outer_engine #(
     !address_c_next_col &&
     output_row_q + 1 < valid_rows_q;
 
-  npu_matrix_outer_address_gen u_address_gen (
+  npu_matrix_outer_address_gen #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_address_gen (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .dtype_i(dtype_q),
@@ -568,8 +652,8 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   task automatic begin_output_phase;
     begin
-      output_row_q <= 3'd0;
-      output_col_q <= 5'd0;
+      output_row_q <= '0;
+      output_col_q <= '0;
       if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
         state_q <= ST_PSUM_STORE;
       else if (bypass_active_q)
@@ -594,22 +678,28 @@ module npu_matrix_multi_dtype_outer_engine #(
       l1_rsp_status_i == 0
     );
 
-  npu_matrix_outer_operand_buffer u_operand_buffer (
+  npu_matrix_outer_operand_buffer #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_operand_buffer (
     .clk_i(clk_i),
     .clear_i(state_q == ST_START_K_STEP),
     .a_write_valid_i(a_buffer_write_valid),
-    .a_write_row_i(a_load_row_q[1:0]),
+    .a_write_row_i(a_load_row_q),
     .a_write_k_i(a_load_k_q[1:0]),
     .a_write_data_i(loaded_a_value[15:0]),
     .b_write_valid_i(b_buffer_write_valid),
     .b_write_k_i(b_load_k_q[1:0]),
-    .b_write_col_i(b_load_col_q[3:0]),
+    .b_write_col_i(b_load_col_q),
     .b_write_data_i(loaded_b_value[15:0]),
     .a_local_o(a_local_flat),
     .b_local_o(b_local_flat)
   );
 
-  npu_matrix_outer_operand_packer u_operand_packer (
+  npu_matrix_outer_operand_packer #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_operand_packer (
     .dtype_i(dtype_q),
     .col_bundle_count_i(col_bundle_count_q),
     .a_local_i(a_local_flat),
@@ -626,12 +716,15 @@ module npu_matrix_multi_dtype_outer_engine #(
     pe_req_elementwise_o = 1'b0;
     pe_req_dtype_a_o = dtype_q;
     pe_req_dtype_b_o = dtype_q;
-    pe_req_group_enable_o = 4'b1111;
+    pe_req_group_enable_o = {GROUP_COUNT{1'b1}};
     pe_req_operand_a_o = packed_operand_a;
     pe_req_operand_b_o = packed_operand_b;
   end
 
-  npu_matrix_psum_pipeline u_psum_pipeline (
+  npu_matrix_psum_pipeline #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_psum_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .clear_i(state_q == ST_IDLE || state_q == ST_DONE),
@@ -657,12 +750,15 @@ module npu_matrix_multi_dtype_outer_engine #(
     .request_outstanding_o(psum_request_outstanding)
   );
 
-  npu_matrix_outer_accum_bank u_output_accum_bank (
+  npu_matrix_outer_accum_bank #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_output_accum_bank (
     .clk_i(clk_i),
     .clear_i(state_q == ST_START_TILE),
     .load_valid_i(state_q == ST_PSUM_LOAD_CAPTURE),
-    .load_row_i(output_row_q[1:0]),
-    .load_col_i(output_col_q[3:0]),
+    .load_row_i(output_row_q),
+    .load_col_i(output_col_q),
     .load_data_i({
       {32{psum_ram_read_data_q[31]}},
       psum_ram_read_data_q
@@ -675,8 +771,8 @@ module npu_matrix_multi_dtype_outer_engine #(
     .add_ready_o(output_accum_add_ready),
     .add_busy_o(output_accum_add_busy),
     .add_last_cycle_o(output_accum_add_last_cycle),
-    .read_row_i(output_row_q[1:0]),
-    .read_col_i(output_col_q[3:0]),
+    .read_row_i(output_row_q),
+    .read_col_i(output_col_q),
     .read_data_o(output_accum_value)
   );
 
@@ -784,18 +880,18 @@ module npu_matrix_multi_dtype_outer_engine #(
       k_block_base_q <= 32'd0;
       k_step_q <= 5'd0;
       u_q <= 3'd1;
-      row_parallel_q <= 3'd1;
-      col_bundle_count_q <= 3'd4;
-      col_span_q <= 5'd4;
-      valid_rows_q <= 3'd1;
-      valid_cols_q <= 5'd0;
+      row_parallel_q <= ROW_COUNT_W'(1);
+      col_bundle_count_q <= ROW_COUNT_W'(GROUP_COUNT);
+      col_span_q <= COL_COUNT_W'(GROUP_COUNT);
+      valid_rows_q <= ROW_COUNT_W'(1);
+      valid_cols_q <= '0;
       valid_k_q <= 3'd0;
-      a_load_row_q <= 3'd0;
+      a_load_row_q <= '0;
       a_load_k_q <= 3'd0;
       b_load_k_q <= 3'd0;
-      b_load_col_q <= 5'd0;
-      output_row_q <= 3'd0;
-      output_col_q <= 5'd0;
+      b_load_col_q <= '0;
+      output_row_q <= '0;
+      output_col_q <= '0;
       a_read_cache_valid_q <= 1'b0;
       a_read_cache_tag_q <= 17'd0;
       a_read_cache_data_q <= 64'd0;
@@ -939,11 +1035,11 @@ module npu_matrix_multi_dtype_outer_engine #(
           row_parallel_q <= selected_row_parallel;
           col_bundle_count_q <= selected_col_bundle_count;
           col_span_q <= selected_col_span;
-          valid_rows_q <= selected_row_parallel;
+          valid_rows_q <= selected_valid_rows;
           valid_cols_q <= selected_valid_cols;
           k_block_base_q <= 32'd0;
-          output_row_q <= 3'd0;
-          output_col_q <= 5'd0;
+          output_row_q <= '0;
+          output_col_q <= '0;
           if (bypass_active_q && psum_has_data_q)
             state_q <= ST_PSUM_LOAD_REQ;
           else
@@ -959,11 +1055,11 @@ module npu_matrix_multi_dtype_outer_engine #(
             state_q <= ST_PSUM_LOAD_REQ;
           end else if (output_row_q + 1 < valid_rows_q) begin
             output_row_q <= output_row_q + 1'b1;
-            output_col_q <= 5'd0;
+            output_col_q <= '0;
             state_q <= ST_PSUM_LOAD_REQ;
           end else begin
-            output_row_q <= 3'd0;
-            output_col_q <= 5'd0;
+            output_row_q <= '0;
+            output_col_q <= '0;
             state_q <= ST_START_K_BLOCK;
           end
         end
@@ -975,7 +1071,7 @@ module npu_matrix_multi_dtype_outer_engine #(
 
         ST_START_K_STEP: begin
           valid_k_q <= selected_valid_k;
-          a_load_row_q <= 3'd0;
+          a_load_row_q <= '0;
           a_load_k_q <= 3'd0;
           state_q <= ST_A_REQ;
         end
@@ -991,7 +1087,7 @@ module npu_matrix_multi_dtype_outer_engine #(
               a_load_k_q <= 3'd0;
             end else begin
               b_load_k_q <= 3'd0;
-              b_load_col_q <= 5'd0;
+              b_load_col_q <= '0;
               state_q <= ST_B_REQ;
             end
           end else if (l1_req_ready_i)
@@ -1017,7 +1113,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                 state_q <= ST_A_REQ;
               end else begin
                 b_load_k_q <= 3'd0;
-                b_load_col_q <= 5'd0;
+                b_load_col_q <= '0;
                 state_q <= ST_B_REQ;
               end
             end
@@ -1031,7 +1127,7 @@ module npu_matrix_multi_dtype_outer_engine #(
               b_load_col_q <= b_load_col_q + 1'b1;
             end else if (b_load_k_q + 1 < valid_k_q) begin
               b_load_k_q <= b_load_k_q + 1'b1;
-              b_load_col_q <= 5'd0;
+              b_load_col_q <= '0;
             end else begin
               state_q <= ST_CORE_ISSUE;
             end
@@ -1054,7 +1150,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                 state_q <= ST_B_REQ;
               end else if (b_load_k_q + 1 < valid_k_q) begin
                 b_load_k_q <= b_load_k_q + 1'b1;
-                b_load_col_q <= 5'd0;
+                b_load_col_q <= '0;
                 state_q <= ST_B_REQ;
               end else begin
                 state_q <= ST_CORE_ISSUE;
@@ -1066,12 +1162,15 @@ module npu_matrix_multi_dtype_outer_engine #(
           if (pe_request_accept) begin
             compute_cycle_count <= compute_cycle_count + 1'b1;
             base_multiplier_slot_count <=
-              base_multiplier_slot_count + 64'd64;
+              base_multiplier_slot_count +
+              64'(BASE_MULTIPLIER_COUNT);
             useful_product_count <=
               useful_product_count +
-              ({61'd0, valid_rows_q} *
-               {59'd0, valid_cols_q} *
-               {61'd0, valid_k_q});
+              (
+                {{(64-ROW_COUNT_W){1'b0}}, valid_rows_q} *
+                {{(64-COL_COUNT_W){1'b0}}, valid_cols_q} *
+                {61'd0, valid_k_q}
+              );
             pe_request_sequence_q <=
               pe_request_sequence_q + 1'b1;
             if (last_k_step)
@@ -1168,7 +1267,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                   state_q <= ST_C_REQ;
               end else if (output_row_q + 1 < valid_rows_q) begin
                 output_row_q <= output_row_q + 1'b1;
-                output_col_q <= 5'd0;
+                output_col_q <= '0;
                 if (bypass_active_q)
                   state_q <= ST_C_PACK;
                 else
@@ -1185,25 +1284,32 @@ module npu_matrix_multi_dtype_outer_engine #(
             output_col_q <= output_col_q + 1'b1;
           end else if (output_row_q + 1 < valid_rows_q) begin
             output_row_q <= output_row_q + 1'b1;
-            output_col_q <= 5'd0;
+            output_col_q <= '0;
           end else begin
-            output_row_q <= 3'd0;
-            output_col_q <= 5'd0;
+            output_row_q <= '0;
+            output_col_q <= '0;
             state_q <= ST_NEXT_TILE;
           end
         end
 
         ST_NEXT_TILE:
           if (
-            col_base_q + {27'd0, col_span_q} < matrix_n_q
+            col_base_q +
+              {{(32-COL_COUNT_W){1'b0}}, col_span_q} <
+              matrix_n_q
           ) begin
-            col_base_q <= col_base_q + {27'd0, col_span_q};
+            col_base_q <=
+              col_base_q +
+              {{(32-COL_COUNT_W){1'b0}}, col_span_q};
             state_q <= ST_START_TILE;
           end else if (
-            row_base_q + {29'd0, row_parallel_q} < matrix_m_q
+            row_base_q +
+              {{(32-ROW_COUNT_W){1'b0}}, row_parallel_q} <
+              matrix_m_q
           ) begin
             row_base_q <=
-              row_base_q + {29'd0, row_parallel_q};
+              row_base_q +
+              {{(32-ROW_COUNT_W){1'b0}}, row_parallel_q};
             col_base_q <= 32'd0;
             state_q <= ST_START_TILE;
           end else begin

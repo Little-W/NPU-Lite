@@ -22,7 +22,10 @@ module tb_npu_matrix_outer_accum_bank;
   logic [3:0] read_col;
   logic signed [63:0] read_data;
 
-  npu_matrix_outer_accum_bank dut (
+  npu_matrix_outer_accum_bank #(
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
+  ) dut (
     .clk_i(clk),
     .clear_i(clear),
     .load_valid_i(load_valid),

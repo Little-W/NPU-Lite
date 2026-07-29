@@ -1,5 +1,10 @@
 module npu_mv_shared_mac #(
   parameter int unsigned ISSUE_INTERVAL = 1,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned ISSUE_INTERVAL_W =
     (ISSUE_INTERVAL <= 1) ? 1 : $clog2(ISSUE_INTERVAL)
 ) (
@@ -12,19 +17,24 @@ module npu_mv_shared_mac #(
   input  logic          matrix_req_elementwise_i,
   input  logic [1:0]    matrix_req_dtype_a_i,
   input  logic [1:0]    matrix_req_dtype_b_i,
-  input  logic [3:0]    matrix_req_group_enable_i,
-  input  logic [255:0]  matrix_req_operand_a_i,
-  input  logic [255:0]  matrix_req_operand_b_i,
+  input  logic [GROUP_COUNT-1:0]
+                       matrix_req_group_enable_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       matrix_req_operand_a_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       matrix_req_operand_b_i,
 
   output logic          matrix_rsp_valid_o,
   output logic [10:0]   matrix_rsp_tag_o,
   output logic          matrix_rsp_elementwise_o,
   output logic [1:0]    matrix_rsp_dtype_a_o,
   output logic [1:0]    matrix_rsp_dtype_b_o,
-  output logic [3:0]    matrix_rsp_group_enable_o,
+  output logic [GROUP_COUNT-1:0]
+                       matrix_rsp_group_enable_o,
   output logic          matrix_rsp_pair_valid_o,
   output logic          matrix_rsp_error_o,
-  output logic [255:0]  matrix_rsp_dot_contributions_o,
+  output logic [GROUP_OPERAND_W-1:0]
+                       matrix_rsp_dot_contributions_o,
   output logic [4:0]    matrix_rsp_element_count_o,
   output logic [511:0]  matrix_rsp_elements_o,
 
@@ -34,16 +44,20 @@ module npu_mv_shared_mac #(
   input  logic          vector_req_elementwise_i,
   input  logic [1:0]    vector_req_dtype_a_i,
   input  logic [1:0]    vector_req_dtype_b_i,
-  input  logic [3:0]    vector_req_group_enable_i,
-  input  logic [255:0]  vector_req_operand_a_i,
-  input  logic [255:0]  vector_req_operand_b_i,
+  input  logic [GROUP_COUNT-1:0]
+                       vector_req_group_enable_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       vector_req_operand_a_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       vector_req_operand_b_i,
 
   output logic          vector_rsp_valid_o,
   output logic [10:0]   vector_rsp_tag_o,
   output logic          vector_rsp_elementwise_o,
   output logic [1:0]    vector_rsp_dtype_a_o,
   output logic [1:0]    vector_rsp_dtype_b_o,
-  output logic [3:0]    vector_rsp_group_enable_o,
+  output logic [GROUP_COUNT-1:0]
+                       vector_rsp_group_enable_o,
   output logic          vector_rsp_pair_valid_o,
   output logic          vector_rsp_error_o,
   output logic [255:0]  vector_rsp_dot_contributions_o,
@@ -70,9 +84,9 @@ module npu_mv_shared_mac #(
   logic array_req_elementwise;
   logic [1:0] array_req_dtype_a;
   logic [1:0] array_req_dtype_b;
-  logic [3:0] array_req_group_enable;
-  logic [255:0] array_req_operand_a;
-  logic [255:0] array_req_operand_b;
+  logic [GROUP_COUNT-1:0] array_req_group_enable;
+  logic [GROUP_OPERAND_W-1:0] array_req_operand_a;
+  logic [GROUP_OPERAND_W-1:0] array_req_operand_b;
   logic request_accept;
 
   logic array_rsp_valid;
@@ -80,13 +94,25 @@ module npu_mv_shared_mac #(
   logic array_rsp_elementwise;
   logic [1:0] array_rsp_dtype_a;
   logic [1:0] array_rsp_dtype_b;
-  logic [3:0] array_rsp_group_enable;
+  logic [GROUP_COUNT-1:0] array_rsp_group_enable;
   logic array_rsp_pair_valid;
   logic array_rsp_error;
-  logic [255:0] array_rsp_dot_contributions;
+  logic [GROUP_OPERAND_W-1:0] array_rsp_dot_contributions;
   logic [4:0] array_rsp_element_count;
   logic [511:0] array_rsp_elements;
   logic [ISSUE_INTERVAL_W-1:0] issue_cooldown_q;
+
+  initial begin : check_shared_mac_parameters
+    if (BASE_MUL_ROWS == 0 || BASE_MUL_COLS == 0)
+      $fatal(1, "Base multiplier dimensions must be positive");
+    if ((BASE_MUL_ROWS % 4) != 0 ||
+        (BASE_MUL_COLS % 4) != 0)
+      $fatal(1, "Base multiplier dimensions must be multiples of 4");
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Shared MAC supports 4 to 16 groups");
+    if ((GROUP_COUNT & (GROUP_COUNT - 1)) != 0)
+      $fatal(1, "Shared MAC group count must be a power of 2");
+  end
   logic issue_enable;
 
   assign issue_enable = issue_cooldown_q == 0;
@@ -112,9 +138,9 @@ module npu_mv_shared_mac #(
     array_req_elementwise = 1'b0;
     array_req_dtype_a = 2'd0;
     array_req_dtype_b = 2'd0;
-    array_req_group_enable = 4'd0;
-    array_req_operand_a = 256'd0;
-    array_req_operand_b = 256'd0;
+    array_req_group_enable = '0;
+    array_req_operand_a = '0;
+    array_req_operand_b = '0;
     matrix_req_ready_o = 1'b0;
     vector_req_ready_o = 1'b0;
 
@@ -142,7 +168,9 @@ module npu_mv_shared_mac #(
   assign request_accept = array_req_valid && array_req_ready;
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(12)
+    .CLIENT_TAG_W(12),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_shared_pe_array (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -190,7 +218,7 @@ module npu_mv_shared_mac #(
   assign matrix_rsp_dot_contributions_o =
     array_rsp_dot_contributions;
   assign vector_rsp_dot_contributions_o =
-    array_rsp_dot_contributions;
+    array_rsp_dot_contributions[255:0];
   assign matrix_rsp_element_count_o = array_rsp_element_count;
   assign vector_rsp_element_count_o = array_rsp_element_count;
   assign matrix_rsp_elements_o = array_rsp_elements;

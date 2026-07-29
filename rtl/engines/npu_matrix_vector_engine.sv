@@ -2,6 +2,11 @@ module npu_matrix_vector_engine #(
   parameter int unsigned RESPONSE_TAG_DEPTH = 8,
   parameter int unsigned BYPASS_ENTRIES = 8,
   parameter int unsigned PE_ISSUE_INTERVAL = 1,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned TAG_COUNT_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
     $clog2(RESPONSE_TAG_DEPTH + 1),
@@ -95,18 +100,18 @@ module npu_matrix_vector_engine #(
   logic matrix_pe_req_elementwise;
   logic [1:0] matrix_pe_req_dtype_a;
   logic [1:0] matrix_pe_req_dtype_b;
-  logic [3:0] matrix_pe_req_group_enable;
-  logic [255:0] matrix_pe_req_operand_a;
-  logic [255:0] matrix_pe_req_operand_b;
+  logic [GROUP_COUNT-1:0] matrix_pe_req_group_enable;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_a;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_b;
   logic matrix_pe_rsp_valid;
   logic [10:0] matrix_pe_rsp_tag;
   logic matrix_pe_rsp_elementwise;
   logic [1:0] matrix_pe_rsp_dtype_a;
   logic [1:0] matrix_pe_rsp_dtype_b;
-  logic [3:0] matrix_pe_rsp_group_enable;
+  logic [GROUP_COUNT-1:0] matrix_pe_rsp_group_enable;
   logic matrix_pe_rsp_pair_valid;
   logic matrix_pe_rsp_error;
-  logic [255:0] matrix_pe_rsp_dot_contributions;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_rsp_dot_contributions;
   logic [4:0] matrix_pe_rsp_element_count;
   logic [511:0] matrix_pe_rsp_elements;
 
@@ -149,12 +154,16 @@ module npu_matrix_vector_engine #(
   logic [3:0] vector_pe_req_group_enable;
   logic [255:0] vector_pe_req_operand_a;
   logic [255:0] vector_pe_req_operand_b;
+  logic [GROUP_COUNT-1:0] vector_pe_req_group_enable_wide;
+  logic [GROUP_OPERAND_W-1:0] vector_pe_req_operand_a_wide;
+  logic [GROUP_OPERAND_W-1:0] vector_pe_req_operand_b_wide;
   logic vector_pe_rsp_valid;
   logic [10:0] vector_pe_rsp_tag;
   logic vector_pe_rsp_elementwise;
   logic [1:0] vector_pe_rsp_dtype_a;
   logic [1:0] vector_pe_rsp_dtype_b;
   logic [3:0] vector_pe_rsp_group_enable;
+  logic [GROUP_COUNT-1:0] vector_pe_rsp_group_enable_wide;
   logic vector_pe_rsp_pair_valid;
   logic vector_pe_rsp_error;
   logic [255:0] vector_pe_rsp_dot_contributions;
@@ -169,7 +178,44 @@ module npu_matrix_vector_engine #(
   logic [7:0] mv_l1_req_wstrb;
   logic output_fifo_pending_write_hazard;
 
-  npu_matrix_dual_context u_matrix_dual_context (
+  initial begin : check_shared_mac_parameters
+    if (BASE_MUL_ROWS == 0)
+      $fatal(1, "BASE_MUL_ROWS must be positive");
+    if (BASE_MUL_COLS == 0)
+      $fatal(1, "BASE_MUL_COLS must be positive");
+    if ((BASE_MUL_ROWS % 4) != 0)
+      $fatal(1, "BASE_MUL_ROWS must be a multiple of 4");
+    if ((BASE_MUL_COLS % 4) != 0)
+      $fatal(1, "BASE_MUL_COLS must be a multiple of 4");
+    if (GROUP_COUNT < 4)
+      $fatal(1, "Vector adapter requires at least 4 groups");
+  end
+
+  /*
+   * The Vector controller issues four groups.  It uses groups 0 through 3
+   * of a larger array; all remaining request groups stay disabled.  Vector
+   * responses return the same low four groups to the controller.
+   */
+  always_comb begin
+    vector_pe_req_group_enable_wide = '0;
+    vector_pe_req_operand_a_wide = '0;
+    vector_pe_req_operand_b_wide = '0;
+
+    vector_pe_req_group_enable_wide[3:0] =
+      vector_pe_req_group_enable;
+    vector_pe_req_operand_a_wide[255:0] =
+      vector_pe_req_operand_a;
+    vector_pe_req_operand_b_wide[255:0] =
+      vector_pe_req_operand_b;
+  end
+
+  assign vector_pe_rsp_group_enable =
+    vector_pe_rsp_group_enable_wide[3:0];
+
+  npu_matrix_dual_context #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_matrix_dual_context (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .protocol_error_clear_i(protocol_error_clear_i),
@@ -284,7 +330,9 @@ module npu_matrix_vector_engine #(
   );
 
   npu_mv_shared_mac #(
-    .ISSUE_INTERVAL(PE_ISSUE_INTERVAL)
+    .ISSUE_INTERVAL(PE_ISSUE_INTERVAL),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_shared_mac (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -316,15 +364,19 @@ module npu_matrix_vector_engine #(
     .vector_req_elementwise_i(vector_pe_req_elementwise),
     .vector_req_dtype_a_i(vector_pe_req_dtype_a),
     .vector_req_dtype_b_i(vector_pe_req_dtype_b),
-    .vector_req_group_enable_i(vector_pe_req_group_enable),
-    .vector_req_operand_a_i(vector_pe_req_operand_a),
-    .vector_req_operand_b_i(vector_pe_req_operand_b),
+    .vector_req_group_enable_i(
+      vector_pe_req_group_enable_wide
+    ),
+    .vector_req_operand_a_i(vector_pe_req_operand_a_wide),
+    .vector_req_operand_b_i(vector_pe_req_operand_b_wide),
     .vector_rsp_valid_o(vector_pe_rsp_valid),
     .vector_rsp_tag_o(vector_pe_rsp_tag),
     .vector_rsp_elementwise_o(vector_pe_rsp_elementwise),
     .vector_rsp_dtype_a_o(vector_pe_rsp_dtype_a),
     .vector_rsp_dtype_b_o(vector_pe_rsp_dtype_b),
-    .vector_rsp_group_enable_o(vector_pe_rsp_group_enable),
+    .vector_rsp_group_enable_o(
+      vector_pe_rsp_group_enable_wide
+    ),
     .vector_rsp_pair_valid_o(vector_pe_rsp_pair_valid),
     .vector_rsp_error_o(vector_pe_rsp_error),
     .vector_rsp_dot_contributions_o(
@@ -430,5 +482,13 @@ module npu_matrix_vector_engine #(
 
   wire unused_output_fifo_pending_write_hazard =
     output_fifo_pending_write_hazard;
+
+  generate
+    if (GROUP_COUNT > 4) begin : g_unused_upper_shared_mac_response
+      wire unused_upper_shared_mac_response = ^{
+        vector_pe_rsp_group_enable_wide[GROUP_COUNT-1:4]
+      };
+    end
+  endgenerate
 
 endmodule

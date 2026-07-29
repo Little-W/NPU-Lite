@@ -1,11 +1,25 @@
-module npu_matrix_outer_address_gen (
+module npu_matrix_outer_address_gen #(
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_INDEX_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT),
+  localparam int unsigned ROW_COUNT_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT + 1),
+  localparam int unsigned COL_COUNT = GROUP_COUNT * 4,
+  localparam int unsigned COL_INDEX_W =
+    (COL_COUNT <= 1) ? 1 : $clog2(COL_COUNT),
+  localparam int unsigned COL_COUNT_W =
+    (COL_COUNT <= 1) ? 1 : $clog2(COL_COUNT + 1)
+) (
   input  logic         clk_i,
   input  logic         reset_n,
 
   input  logic [1:0]   dtype_i,
   input  logic [1:0]   c_dtype_i,
-  input  logic [2:0]   row_parallel_i,
-  input  logic [4:0]   col_span_i,
+  input  logic [ROW_COUNT_W-1:0] row_parallel_i,
+  input  logic [COL_COUNT_W-1:0] col_span_i,
 
   input  logic         first_tile_i,
   input  logic         tile_start_i,
@@ -23,8 +37,8 @@ module npu_matrix_outer_address_gen (
 
   input  logic [5:0]   row_base_i,
   input  logic [5:0]   col_base_i,
-  input  logic [2:0]   output_row_i,
-  input  logic [4:0]   output_col_i,
+  input  logic [GROUP_INDEX_W-1:0] output_row_i,
+  input  logic [COL_INDEX_W-1:0] output_col_i,
 
   input  logic [31:0]  lda_bytes_i,
   input  logic [31:0]  ldc_bytes_i,
@@ -48,6 +62,13 @@ module npu_matrix_outer_address_gen (
 );
 
   import npu_engine_pkg::*;
+
+  initial begin : check_address_parameters
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Outer address generator supports 4 to 16 groups");
+    if ((GROUP_COUNT & (GROUP_COUNT - 1)) != 0)
+      $fatal(1, "Outer address group count must be a power of 2");
+  end
 
   /*
    * L1 has a 20-bit byte address.  Address cursors use half-byte units
@@ -119,12 +140,21 @@ module npu_matrix_outer_address_gen (
   logic [40:0] b_col_tile_step;
   logic [40:0] c_col_tile_step;
 
-  wire [4:0] b_col_phase_sum =
-    {2'd0, b_tile_col_phase_q} + col_span_i;
-  logic [8:0] b_col_tile_elements;
+  logic [7:0] b_col_phase_sum;
+  logic [4:0] b_col_tile_crossings;
+  logic [10:0] b_col_tile_elements;
   logic [40:0] b_tile_count_minus_one;
 
   always_comb begin
+    b_col_phase_sum =
+      {5'd0, b_tile_col_phase_q} +
+      {{(8-COL_COUNT_W){1'b0}}, col_span_i};
+    b_col_tile_crossings = b_col_phase_sum[7:3];
+    b_col_tile_elements =
+      {{(11-COL_COUNT_W){1'b0}}, col_span_i} +
+      ({6'd0, b_col_tile_crossings} << 7) -
+      ({6'd0, b_col_tile_crossings} << 3);
+
     case (dtype_i)
       NPU_DTYPE_INT4: begin
         a_element_step = 41'd1;
@@ -157,52 +187,53 @@ module npu_matrix_outer_address_gen (
         c_element_step = 41'd8;
     endcase
 
-    case (row_parallel_i)
-      3'd1: begin
+    case (int'(row_parallel_i))
+      1: begin
         a_row_tile_step = lda_half;
         c_row_tile_step = ldc_half;
       end
-      3'd2: begin
+      2: begin
         a_row_tile_step = lda_half << 1;
         c_row_tile_step = ldc_half << 1;
       end
-      default: begin
+      4: begin
         a_row_tile_step = lda_half << 2;
         c_row_tile_step = ldc_half << 2;
       end
-    endcase
-
-    case (b_col_phase_sum[4:3])
-      2'd0:
-        b_col_tile_elements = {4'd0, col_span_i};
-      2'd1:
-        b_col_tile_elements =
-          {4'd0, col_span_i} + 9'd120;
-      default:
-        b_col_tile_elements =
-          {4'd0, col_span_i} + 9'd240;
+      8: begin
+        a_row_tile_step = lda_half << 3;
+        c_row_tile_step = ldc_half << 3;
+      end
+      default: begin
+        a_row_tile_step = lda_half << 4;
+        c_row_tile_step = ldc_half << 4;
+      end
     endcase
 
     case (dtype_i)
       NPU_DTYPE_INT4:
-        b_col_tile_step = {32'd0, b_col_tile_elements};
+        b_col_tile_step = {30'd0, b_col_tile_elements};
       NPU_DTYPE_INT8:
         b_col_tile_step =
-          {32'd0, b_col_tile_elements} << 1;
+          {30'd0, b_col_tile_elements} << 1;
       default:
         b_col_tile_step =
-          {32'd0, b_col_tile_elements} << 2;
+          {30'd0, b_col_tile_elements} << 2;
     endcase
 
     case (c_dtype_i)
       NPU_DTYPE_INT4:
-        c_col_tile_step = {36'd0, col_span_i};
+        c_col_tile_step =
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i};
       NPU_DTYPE_INT8:
-        c_col_tile_step = {36'd0, col_span_i} << 1;
+        c_col_tile_step =
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 1;
       NPU_DTYPE_INT16:
-        c_col_tile_step = {36'd0, col_span_i} << 2;
+        c_col_tile_step =
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 2;
       default:
-        c_col_tile_step = {36'd0, col_span_i} << 3;
+        c_col_tile_step =
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 3;
     endcase
 
     if (b_n_tiles_i == 0)
@@ -357,8 +388,10 @@ module npu_matrix_outer_address_gen (
     c_dtype_i == NPU_DTYPE_INT4 && c_cursor_q[0];
 
   assign psum_addr_o = {
-    row_base_i + {3'd0, output_row_i},
-    col_base_i + {1'b0, output_col_i}
+    row_base_i +
+      {{(6-GROUP_INDEX_W){1'b0}}, output_row_i},
+    col_base_i +
+      {{(6-COL_INDEX_W){1'b0}}, output_col_i}
   };
 
 endmodule

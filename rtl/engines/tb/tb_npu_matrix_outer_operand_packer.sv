@@ -5,20 +5,31 @@ module tb_npu_matrix_outer_operand_packer;
   import npu_engine_pkg::*;
 
   localparam integer RANDOM_CASES_PER_LAYOUT = 128;
+  localparam integer BASE_MUL_ROWS = 16;
+  localparam integer BASE_MUL_COLS = 16;
+  localparam integer GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
+  localparam integer GROUP_OPERAND_W = GROUP_COUNT * 64;
+  localparam integer B_LOCAL_W = GROUP_COUNT * 256;
+  localparam integer B_COL_COUNT = GROUP_COUNT * 4;
+  localparam integer BUNDLE_COUNT_W = $clog2(GROUP_COUNT + 1);
 
   logic [1:0] dtype;
-  logic [2:0] col_bundle_count;
-  logic [255:0] a_local;
-  logic [1023:0] b_local;
-  logic [255:0] operand_a;
-  logic [255:0] operand_b;
+  logic [BUNDLE_COUNT_W-1:0] col_bundle_count;
+  logic [GROUP_OPERAND_W-1:0] a_local;
+  logic [B_LOCAL_W-1:0] b_local;
+  logic [GROUP_OPERAND_W-1:0] operand_a;
+  logic [GROUP_OPERAND_W-1:0] operand_b;
   logic [31:0] rng_state;
   integer checked_cases;
   integer checked_fields;
   integer tail_cases;
   integer vector_matrix_cases;
 
-  npu_matrix_outer_operand_packer dut (
+  npu_matrix_outer_operand_packer #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) dut (
     .dtype_i(dtype),
     .col_bundle_count_i(col_bundle_count),
     .a_local_i(a_local),
@@ -56,11 +67,15 @@ module tb_npu_matrix_outer_operand_packer;
   task automatic randomize_inputs;
     integer word_index;
     begin
-      for (word_index = 0; word_index < 8; word_index++) begin
+      for (word_index = 0;
+           word_index < GROUP_OPERAND_W / 32;
+           word_index++) begin
         rng_state = next_random(rng_state);
         a_local[word_index * 32 +: 32] = rng_state;
       end
-      for (word_index = 0; word_index < 32; word_index++) begin
+      for (word_index = 0;
+           word_index < B_LOCAL_W / 32;
+           word_index++) begin
         rng_state = next_random(rng_state);
         b_local[word_index * 32 +: 32] = rng_state;
       end
@@ -79,7 +94,7 @@ module tb_npu_matrix_outer_operand_packer;
     integer k_index;
     integer col;
     begin
-      active_rows = 4 / bundles;
+      active_rows = GROUP_COUNT / bundles;
       active_cols = bundles * lanes;
 
       for (row = 0; row < active_rows; row++)
@@ -93,7 +108,7 @@ module tb_npu_matrix_outer_operand_packer;
         for (col = 0; col < active_cols; col++)
           if (k_index >= valid_k || col >= valid_cols)
             b_local[
-              (k_index * 16 + col) * 16 +: 16
+              (k_index * B_COL_COUNT + col) * 16 +: 16
             ] = 16'd0;
     end
   endtask
@@ -101,8 +116,8 @@ module tb_npu_matrix_outer_operand_packer;
   task automatic build_reference(
     input logic [1:0] dtype_value,
     input integer bundles,
-    output logic [255:0] expected_a,
-    output logic [255:0] expected_b
+    output logic [GROUP_OPERAND_W-1:0] expected_a,
+    output logic [GROUP_OPERAND_W-1:0] expected_b
   );
     integer lanes;
     integer group;
@@ -114,20 +129,12 @@ module tb_npu_matrix_outer_operand_packer;
     integer local_col;
     begin
       lanes = lanes_for_dtype(dtype_value);
-      expected_a = 256'd0;
-      expected_b = 256'd0;
+      expected_a = '0;
+      expected_b = '0;
 
-      for (group = 0; group < 4; group++) begin
-        if (bundles == 1) begin
-          row = group;
-          bundle = 0;
-        end else if (bundles == 2) begin
-          row = group / 2;
-          bundle = group % 2;
-        end else begin
-          row = 0;
-          bundle = group;
-        end
+      for (group = 0; group < GROUP_COUNT; group++) begin
+        row = group / bundles;
+        bundle = group % bundles;
 
         for (col = 0; col < lanes; col++)
           for (k_index = 0; k_index < lanes; k_index++) begin
@@ -143,7 +150,8 @@ module tb_npu_matrix_outer_operand_packer;
                 expected_b[
                   group * 64 + field_index * 16 +: 16
                 ] = b_local[
-                  (k_index * 16 + local_col) * 16 +: 16
+                  (k_index * B_COL_COUNT + local_col) *
+                  16 +: 16
                 ];
               end
               NPU_DTYPE_INT8: begin
@@ -155,7 +163,8 @@ module tb_npu_matrix_outer_operand_packer;
                 expected_b[
                   group * 64 + field_index * 8 +: 8
                 ] = b_local[
-                  (k_index * 16 + local_col) * 16 +: 8
+                  (k_index * B_COL_COUNT + local_col) *
+                  16 +: 8
                 ];
               end
               default: begin
@@ -167,7 +176,8 @@ module tb_npu_matrix_outer_operand_packer;
                 expected_b[
                   group * 64 + field_index * 4 +: 4
                 ] = b_local[
-                  (k_index * 16 + local_col) * 16 +: 4
+                  (k_index * B_COL_COUNT + local_col) *
+                  16 +: 4
                 ];
               end
             endcase
@@ -180,8 +190,8 @@ module tb_npu_matrix_outer_operand_packer;
     input logic [1:0] dtype_value,
     input integer bundles,
     input integer iteration,
-    input logic [255:0] expected_a,
-    input logic [255:0] expected_b
+    input logic [GROUP_OPERAND_W-1:0] expected_a,
+    input logic [GROUP_OPERAND_W-1:0] expected_b
   );
     integer lanes;
     integer field_count;
@@ -191,7 +201,7 @@ module tb_npu_matrix_outer_operand_packer;
       lanes = lanes_for_dtype(dtype_value);
       field_count = lanes * lanes;
 
-      for (group = 0; group < 4; group++) begin
+      for (group = 0; group < GROUP_COUNT; group++) begin
         for (field_index = 0;
              field_index < field_count;
              field_index++) begin
@@ -361,8 +371,8 @@ module tb_npu_matrix_outer_operand_packer;
   endtask
 
   initial begin
-    logic [255:0] expected_a;
-    logic [255:0] expected_b;
+    logic [GROUP_OPERAND_W-1:0] expected_a;
+    logic [GROUP_OPERAND_W-1:0] expected_b;
     integer dtype_index;
     integer bundle_index;
     integer iteration;
@@ -373,9 +383,9 @@ module tb_npu_matrix_outer_operand_packer;
     integer valid_cols;
 
     dtype = NPU_DTYPE_INT16;
-    col_bundle_count = 3'd1;
-    a_local = 256'd0;
-    b_local = 1024'd0;
+    col_bundle_count = BUNDLE_COUNT_W'(1);
+    a_local = '0;
+    b_local = '0;
     rng_state = 32'h83d1_6f29;
     checked_cases = 0;
     checked_fields = 0;
@@ -386,12 +396,12 @@ module tb_npu_matrix_outer_operand_packer;
          dtype_index < 3;
          dtype_index++)
       for (bundle_index = 0;
-           bundle_index < 3;
+           bundle_index <= $clog2(GROUP_COUNT);
            bundle_index++) begin
         dtype = dtype_for_index(dtype_index);
         lanes = lanes_for_dtype(dtype);
         bundles = 1 << bundle_index;
-        col_bundle_count = bundles[2:0];
+        col_bundle_count = BUNDLE_COUNT_W'(bundles);
         active_cols = bundles * lanes;
 
         for (iteration = 0;
@@ -442,13 +452,15 @@ module tb_npu_matrix_outer_operand_packer;
             expected_b
           );
           checked_cases = checked_cases + 1;
-          if (bundles == 4)
+          if (bundles == GROUP_COUNT)
             vector_matrix_cases = vector_matrix_cases + 1;
         end
       end
 
     if (
-      checked_cases != 9 * RANDOM_CASES_PER_LAYOUT ||
+      checked_cases !=
+        3 * ($clog2(GROUP_COUNT) + 1) *
+        RANDOM_CASES_PER_LAYOUT ||
       tail_cases == 0 ||
       vector_matrix_cases !=
         3 * RANDOM_CASES_PER_LAYOUT

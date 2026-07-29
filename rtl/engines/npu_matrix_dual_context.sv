@@ -1,6 +1,11 @@
 module npu_matrix_dual_context #(
   parameter int unsigned PE_OWNER_DEPTH = 8,
   parameter int unsigned L1_OWNER_DEPTH = 8,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned PE_COUNT_W =
     (PE_OWNER_DEPTH <= 1) ? 1 : $clog2(PE_OWNER_DEPTH + 1),
   localparam int unsigned L1_COUNT_W =
@@ -29,18 +34,19 @@ module npu_matrix_dual_context #(
   output logic                       pe_req_elementwise_o,
   output logic [1:0]                 pe_req_dtype_a_o,
   output logic [1:0]                 pe_req_dtype_b_o,
-  output logic [3:0]                 pe_req_group_enable_o,
-  output logic [255:0]               pe_req_operand_a_o,
-  output logic [255:0]               pe_req_operand_b_o,
+  output logic [GROUP_COUNT-1:0]     pe_req_group_enable_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_a_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_b_o,
   input  logic                       pe_rsp_valid_i,
   input  logic [10:0]                pe_rsp_tag_i,
   input  logic                       pe_rsp_elementwise_i,
   input  logic [1:0]                 pe_rsp_dtype_a_i,
   input  logic [1:0]                 pe_rsp_dtype_b_i,
-  input  logic [3:0]                 pe_rsp_group_enable_i,
+  input  logic [GROUP_COUNT-1:0]     pe_rsp_group_enable_i,
   input  logic                       pe_rsp_pair_valid_i,
   input  logic                       pe_rsp_error_i,
-  input  logic [255:0]               pe_rsp_dot_contributions_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                                        pe_rsp_dot_contributions_i,
   input  logic [4:0]                 pe_rsp_element_count_i,
   input  logic [511:0]               pe_rsp_elements_i,
 
@@ -91,19 +97,24 @@ module npu_matrix_dual_context #(
   logic context_pe_req_elementwise [0:1];
   logic [1:0] context_pe_req_dtype_a [0:1];
   logic [1:0] context_pe_req_dtype_b [0:1];
-  logic [3:0] context_pe_req_group_enable [0:1];
-  logic [255:0] context_pe_req_operand_a [0:1];
-  logic [255:0] context_pe_req_operand_b [0:1];
+  logic [GROUP_COUNT-1:0]
+    context_pe_req_group_enable [0:1];
+  logic [GROUP_OPERAND_W-1:0]
+    context_pe_req_operand_a [0:1];
+  logic [GROUP_OPERAND_W-1:0]
+    context_pe_req_operand_b [0:1];
 
   logic context_pe_rsp_valid [0:1];
   logic [10:0] context_pe_rsp_tag [0:1];
   logic context_pe_rsp_elementwise [0:1];
   logic [1:0] context_pe_rsp_dtype_a [0:1];
   logic [1:0] context_pe_rsp_dtype_b [0:1];
-  logic [3:0] context_pe_rsp_group_enable [0:1];
+  logic [GROUP_COUNT-1:0]
+    context_pe_rsp_group_enable [0:1];
   logic context_pe_rsp_pair_valid [0:1];
   logic context_pe_rsp_error [0:1];
-  logic [255:0] context_pe_rsp_dot_contributions [0:1];
+  logic [GROUP_OPERAND_W-1:0]
+    context_pe_rsp_dot_contributions [0:1];
   logic [4:0] context_pe_rsp_element_count [0:1];
   logic [511:0] context_pe_rsp_elements [0:1];
 
@@ -124,6 +135,11 @@ module npu_matrix_dual_context #(
   logic dispatch_protocol_error;
   logic pe_protocol_error;
   logic l1_protocol_error;
+
+  initial begin : check_dual_context_parameters
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Matrix dual context supports 4 to 16 groups");
+  end
 
   npu_matrix_context_dispatch u_dispatch (
     .clk_i(clk_i),
@@ -172,7 +188,9 @@ module npu_matrix_dual_context #(
   assign context_local_psum_valid[1] = 1'b0;
 
   npu_matrix_multi_dtype_outer_engine #(
-    .LOCAL_PSUM_ENABLE(1'b1)
+    .LOCAL_PSUM_ENABLE(1'b1),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_outer_context (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -236,19 +254,23 @@ module npu_matrix_dual_context #(
     .pe_req_elementwise_o(context_pe_req_elementwise[1]),
     .pe_req_dtype_a_o(context_pe_req_dtype_a[1]),
     .pe_req_dtype_b_o(context_pe_req_dtype_b[1]),
-    .pe_req_group_enable_o(context_pe_req_group_enable[1]),
-    .pe_req_operand_a_o(context_pe_req_operand_a[1]),
-    .pe_req_operand_b_o(context_pe_req_operand_b[1]),
+    .pe_req_group_enable_o(
+      context_pe_req_group_enable[1][3:0]
+    ),
+    .pe_req_operand_a_o(context_pe_req_operand_a[1][255:0]),
+    .pe_req_operand_b_o(context_pe_req_operand_b[1][255:0]),
     .pe_rsp_valid_i(context_pe_rsp_valid[1]),
     .pe_rsp_local_tag_i(context_pe_rsp_tag[1]),
     .pe_rsp_elementwise_i(context_pe_rsp_elementwise[1]),
     .pe_rsp_dtype_a_i(context_pe_rsp_dtype_a[1]),
     .pe_rsp_dtype_b_i(context_pe_rsp_dtype_b[1]),
-    .pe_rsp_group_enable_i(context_pe_rsp_group_enable[1]),
+    .pe_rsp_group_enable_i(
+      context_pe_rsp_group_enable[1][3:0]
+    ),
     .pe_rsp_pair_valid_i(context_pe_rsp_pair_valid[1]),
     .pe_rsp_error_i(context_pe_rsp_error[1]),
     .pe_rsp_dot_contributions_i(
-      context_pe_rsp_dot_contributions[1]
+      context_pe_rsp_dot_contributions[1][255:0]
     ),
     .pe_rsp_element_count_i(context_pe_rsp_element_count[1]),
     .pe_rsp_elements_i(context_pe_rsp_elements[1]),
@@ -269,8 +291,20 @@ module npu_matrix_dual_context #(
     .l1_rsp_status_i(context_l1_rsp_status[1])
   );
 
+  generate
+    if (GROUP_COUNT > 4) begin : g_scalar_request_upper_zero
+      always_comb begin
+        context_pe_req_group_enable[1][GROUP_COUNT-1:4] = '0;
+        context_pe_req_operand_a[1][GROUP_OPERAND_W-1:256] = '0;
+        context_pe_req_operand_b[1][GROUP_OPERAND_W-1:256] = '0;
+      end
+    end
+  endgenerate
+
   npu_matrix_context_pe_router #(
-    .OWNER_DEPTH(PE_OWNER_DEPTH)
+    .OWNER_DEPTH(PE_OWNER_DEPTH),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_pe_router (
     .clk_i(clk_i),
     .reset_n(reset_n),

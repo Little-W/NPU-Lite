@@ -1,13 +1,26 @@
 `timescale 1ns/1ps
 
-module tb_npu_shared_mac_pe_array_16x16;
+module tb_npu_shared_mac_pe_array_16x16 #(
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16
+);
 
   import npu_engine_pkg::*;
 
   localparam int unsigned CLIENT_TAG_W = 12;
-  localparam int unsigned GROUP_COUNT = 16;
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64;
   localparam int unsigned MAX_REQUESTS = 16;
+  localparam logic [GROUP_COUNT-1:0] ALL_GROUPS = '1;
+  localparam logic [GROUP_COUNT-1:0] LOW_FOUR_GROUPS =
+    GROUP_COUNT'(4'hf);
+  localparam logic [GROUP_COUNT-1:0] LOW_TWO_GROUPS =
+    GROUP_COUNT'(2'h3);
+  localparam logic [GROUP_COUNT-1:0] LOW_ONE_GROUP =
+    GROUP_COUNT'(1'h1);
+  localparam logic [GROUP_COUNT-1:0] GROUP_FOUR =
+    GROUP_COUNT'(1 << 4);
 
   logic clk;
   logic reset_n;
@@ -53,7 +66,10 @@ module tb_npu_shared_mac_pe_array_16x16;
   integer cycle_count;
   logic scoreboard_enable;
 
-  npu_shared_mac_pe_array dut (
+  npu_shared_mac_pe_array #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .req_valid_i(req_valid),
@@ -462,10 +478,10 @@ module tb_npu_shared_mac_pe_array_16x16;
     cycle_count = 0;
     scoreboard_enable = 1'b0;
 
-    if ($bits(req_group_enable) != 16 ||
-        $bits(req_operand_a) != 1024 ||
-        $bits(rsp_dot_contributions) != 1024)
-      $fatal(1, "default array dimensions differ");
+    if ($bits(req_group_enable) != GROUP_COUNT ||
+        $bits(req_operand_a) != GROUP_OPERAND_W ||
+        $bits(rsp_dot_contributions) != GROUP_OPERAND_W)
+      $fatal(1, "configured array dimensions differ");
 
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
@@ -473,35 +489,35 @@ module tb_npu_shared_mac_pe_array_16x16;
 
     issue_request(
       12'h101, 1'b0,
-      NPU_DTYPE_INT16, NPU_DTYPE_INT16, 16'hffff, 3
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16, ALL_GROUPS, 3
     );
     issue_request(
       12'h102, 1'b0,
-      NPU_DTYPE_INT8, NPU_DTYPE_INT8, 16'hffff, 17
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8, ALL_GROUPS, 17
     );
     issue_request(
       12'h103, 1'b0,
-      NPU_DTYPE_INT4, NPU_DTYPE_INT4, 16'hffff, 31
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4, ALL_GROUPS, 31
     );
     issue_request(
       12'h104, 1'b0,
-      NPU_DTYPE_INT8, NPU_DTYPE_INT4, 16'hffff, 47
+      NPU_DTYPE_INT8, NPU_DTYPE_INT4, ALL_GROUPS, 47
     );
     issue_request(
       12'h201, 1'b1,
-      NPU_DTYPE_INT16, NPU_DTYPE_INT16, 16'h000f, 59
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16, LOW_FOUR_GROUPS, 59
     );
     issue_request(
       12'h202, 1'b1,
-      NPU_DTYPE_INT8, NPU_DTYPE_INT8, 16'h0003, 71
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8, LOW_TWO_GROUPS, 71
     );
     issue_request(
       12'h203, 1'b1,
-      NPU_DTYPE_INT4, NPU_DTYPE_INT4, 16'h0001, 83
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4, LOW_ONE_GROUP, 83
     );
     issue_request(
       12'h204, 1'b1,
-      NPU_DTYPE_INT16, NPU_DTYPE_INT16, 16'h0010, 97
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16, GROUP_FOUR, 97
     );
 
     @(negedge clk);
@@ -519,10 +535,10 @@ module tb_npu_shared_mac_pe_array_16x16;
       );
 
     $display(
-      "tb_npu_shared_mac_pe_array_16x16 PASS requests=%0d groups=%0d base_mul=%0d",
+      "tb_npu_shared_mac_pe_array_param PASS requests=%0d groups=%0d base_mul=%0d",
       request_count,
       GROUP_COUNT,
-      16 * 16
+      BASE_MUL_ROWS * BASE_MUL_COLS
     );
     $finish;
   end

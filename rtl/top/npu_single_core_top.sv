@@ -8,7 +8,9 @@ module npu_single_core_top #(
     parameter int unsigned L1_BYTES     = 1 << 20,
     parameter int unsigned L1_BANKS     = 16,
     parameter int unsigned TASK_SLOTS   = 16,
-    parameter int unsigned EVENT_COUNT  = 255
+    parameter int unsigned EVENT_COUNT  = 255,
+    parameter int unsigned BASE_MUL_ROWS = 16,
+    parameter int unsigned BASE_MUL_COLS = 16
 ) (
     input  logic                       core_clk_i,
     input  logic                       noc_clk_i,
@@ -900,7 +902,9 @@ module npu_single_core_top #(
 
     npu_matrix_vector_engine #(
         .RESPONSE_TAG_DEPTH(8),
-        .BYPASS_ENTRIES(2)
+        .BYPASS_ENTRIES(2),
+        .BASE_MUL_ROWS(BASE_MUL_ROWS),
+        .BASE_MUL_COLS(BASE_MUL_COLS)
     ) u_matrix_vector_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),

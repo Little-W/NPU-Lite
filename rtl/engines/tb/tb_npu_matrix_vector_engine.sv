@@ -144,6 +144,15 @@ module tb_npu_matrix_vector_engine;
 
   always #5 clk = ~clk;
 
+  initial begin : check_default_array_parameter_forwarding
+    if (dut.GROUP_COUNT != 16 || dut.GROUP_OPERAND_W != 1024)
+      $fatal(1, "Default Matrix/Vector array dimensions are incorrect");
+    if (dut.u_shared_mac.GROUP_COUNT != dut.GROUP_COUNT)
+      $fatal(1, "Array dimensions did not reach the shared MAC");
+    if (dut.u_matrix_dual_context.GROUP_COUNT != dut.GROUP_COUNT)
+      $fatal(1, "Array dimensions did not reach Matrix control");
+  end
+
   function automatic logic [2047:0] build_matrix_desc;
     logic [2047:0] value;
     begin

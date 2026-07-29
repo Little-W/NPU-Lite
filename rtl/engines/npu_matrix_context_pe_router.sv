@@ -1,5 +1,10 @@
 module npu_matrix_context_pe_router #(
   parameter int unsigned OWNER_DEPTH = 8,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned OWNER_PTR_W =
     (OWNER_DEPTH <= 1) ? 1 : $clog2(OWNER_DEPTH),
   localparam int unsigned OWNER_COUNT_W =
@@ -15,18 +20,21 @@ module npu_matrix_context_pe_router #(
   input  logic          context0_req_elementwise_i,
   input  logic [1:0]    context0_req_dtype_a_i,
   input  logic [1:0]    context0_req_dtype_b_i,
-  input  logic [3:0]    context0_req_group_enable_i,
-  input  logic [255:0]  context0_req_operand_a_i,
-  input  logic [255:0]  context0_req_operand_b_i,
+  input  logic [GROUP_COUNT-1:0]
+                       context0_req_group_enable_i,
+  input  logic [GROUP_OPERAND_W-1:0] context0_req_operand_a_i,
+  input  logic [GROUP_OPERAND_W-1:0] context0_req_operand_b_i,
   output logic          context0_rsp_valid_o,
   output logic [10:0]   context0_rsp_tag_o,
   output logic          context0_rsp_elementwise_o,
   output logic [1:0]    context0_rsp_dtype_a_o,
   output logic [1:0]    context0_rsp_dtype_b_o,
-  output logic [3:0]    context0_rsp_group_enable_o,
+  output logic [GROUP_COUNT-1:0]
+                       context0_rsp_group_enable_o,
   output logic          context0_rsp_pair_valid_o,
   output logic          context0_rsp_error_o,
-  output logic [255:0]  context0_rsp_dot_contributions_o,
+  output logic [GROUP_OPERAND_W-1:0]
+                       context0_rsp_dot_contributions_o,
   output logic [4:0]    context0_rsp_element_count_o,
   output logic [511:0]  context0_rsp_elements_o,
 
@@ -36,18 +44,21 @@ module npu_matrix_context_pe_router #(
   input  logic          context1_req_elementwise_i,
   input  logic [1:0]    context1_req_dtype_a_i,
   input  logic [1:0]    context1_req_dtype_b_i,
-  input  logic [3:0]    context1_req_group_enable_i,
-  input  logic [255:0]  context1_req_operand_a_i,
-  input  logic [255:0]  context1_req_operand_b_i,
+  input  logic [GROUP_COUNT-1:0]
+                       context1_req_group_enable_i,
+  input  logic [GROUP_OPERAND_W-1:0] context1_req_operand_a_i,
+  input  logic [GROUP_OPERAND_W-1:0] context1_req_operand_b_i,
   output logic          context1_rsp_valid_o,
   output logic [10:0]   context1_rsp_tag_o,
   output logic          context1_rsp_elementwise_o,
   output logic [1:0]    context1_rsp_dtype_a_o,
   output logic [1:0]    context1_rsp_dtype_b_o,
-  output logic [3:0]    context1_rsp_group_enable_o,
+  output logic [GROUP_COUNT-1:0]
+                       context1_rsp_group_enable_o,
   output logic          context1_rsp_pair_valid_o,
   output logic          context1_rsp_error_o,
-  output logic [255:0]  context1_rsp_dot_contributions_o,
+  output logic [GROUP_OPERAND_W-1:0]
+                       context1_rsp_dot_contributions_o,
   output logic [4:0]    context1_rsp_element_count_o,
   output logic [511:0]  context1_rsp_elements_o,
 
@@ -57,18 +68,19 @@ module npu_matrix_context_pe_router #(
   output logic          pe_req_elementwise_o,
   output logic [1:0]    pe_req_dtype_a_o,
   output logic [1:0]    pe_req_dtype_b_o,
-  output logic [3:0]    pe_req_group_enable_o,
-  output logic [255:0]  pe_req_operand_a_o,
-  output logic [255:0]  pe_req_operand_b_o,
+  output logic [GROUP_COUNT-1:0] pe_req_group_enable_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_a_o,
+  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_b_o,
   input  logic          pe_rsp_valid_i,
   input  logic [10:0]   pe_rsp_tag_i,
   input  logic          pe_rsp_elementwise_i,
   input  logic [1:0]    pe_rsp_dtype_a_i,
   input  logic [1:0]    pe_rsp_dtype_b_i,
-  input  logic [3:0]    pe_rsp_group_enable_i,
+  input  logic [GROUP_COUNT-1:0] pe_rsp_group_enable_i,
   input  logic          pe_rsp_pair_valid_i,
   input  logic          pe_rsp_error_i,
-  input  logic [255:0]  pe_rsp_dot_contributions_i,
+  input  logic [GROUP_OPERAND_W-1:0]
+                       pe_rsp_dot_contributions_i,
   input  logic [4:0]    pe_rsp_element_count_i,
   input  logic [511:0]  pe_rsp_elements_i,
 
@@ -130,9 +142,9 @@ module npu_matrix_context_pe_router #(
     pe_req_elementwise_o = 1'b0;
     pe_req_dtype_a_o = 2'd0;
     pe_req_dtype_b_o = 2'd0;
-    pe_req_group_enable_o = 4'd0;
-    pe_req_operand_a_o = 256'd0;
-    pe_req_operand_b_o = 256'd0;
+    pe_req_group_enable_o = '0;
+    pe_req_operand_a_o = '0;
+    pe_req_operand_b_o = '0;
     context0_req_ready_o = 1'b0;
     context1_req_ready_o = 1'b0;
 
@@ -221,6 +233,8 @@ module npu_matrix_context_pe_router #(
   initial begin
     if (OWNER_DEPTH < 2)
       $error("OWNER_DEPTH must be at least two");
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $error("Matrix PE router supports 4 to 16 groups");
   end
 
 endmodule

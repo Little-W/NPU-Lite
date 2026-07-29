@@ -1,6 +1,8 @@
 module tb_npu_matrix_engine;
   import npu_engine_pkg::*;
 
+  localparam int unsigned BASE_MUL_ROWS = 8;
+  localparam int unsigned BASE_MUL_COLS = 8;
   localparam logic [4:0] MATRIX_ST_EP_MUL = 5'd16;
   localparam logic [4:0] MATRIX_ST_EP_ABS = 5'd24;
 
@@ -46,6 +48,8 @@ module tb_npu_matrix_engine;
   logic [255:0] pe_rsp_dot_contributions;
   logic [4:0] pe_rsp_element_count;
   logic [511:0] pe_rsp_elements;
+  logic task_outer_supported;
+  logic local_psum_valid;
   integer pe_request_count;
   integer pe_response_count;
   logic saw_scalar_int16;
@@ -56,7 +60,10 @@ module tb_npu_matrix_engine;
   logic saw_outer_int8;
   logic saw_outer_int4;
 
-  npu_matrix_engine dut (
+  npu_matrix_engine #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -64,8 +71,8 @@ module tb_npu_matrix_engine;
     .opcode_i(opcode),
     .command_id_i(command_id),
     .desc_i(desc),
-    .task_outer_supported_o(),
-    .local_psum_valid_o(),
+    .task_outer_supported_o(task_outer_supported),
+    .local_psum_valid_o(local_psum_valid),
     .pe_req_valid_o(pe_req_valid),
     .pe_req_ready_i(pe_req_ready),
     .pe_req_local_tag_o(pe_req_local_tag),
@@ -104,7 +111,9 @@ module tb_npu_matrix_engine;
   );
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11)
+    .CLIENT_TAG_W(11),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -129,6 +138,11 @@ module tb_npu_matrix_engine;
     .rsp_element_count_o(pe_rsp_element_count),
     .rsp_elements_o(pe_rsp_elements)
   );
+
+  wire unused_matrix_status = ^{
+    task_outer_supported,
+    local_psum_valid
+  };
 
   npu_single_beat_memory_model #(
     .ADDR_W(20),

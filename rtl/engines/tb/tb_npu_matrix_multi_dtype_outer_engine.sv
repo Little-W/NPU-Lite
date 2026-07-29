@@ -8,6 +8,13 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   localparam integer A_BASE = 'h1000;
   localparam integer B_BASE = 'h4000;
   localparam integer C_BASE = 'hc000;
+  localparam integer BASE_MUL_ROWS = 16;
+  localparam integer BASE_MUL_COLS = 16;
+  localparam integer GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
+  localparam integer GROUP_OPERAND_W = GROUP_COUNT * 64;
+  localparam integer PE_REQUEST_PAYLOAD_W =
+    11 + 1 + 2 + 2 + GROUP_COUNT + 2 * GROUP_OPERAND_W;
 
   logic clk;
   logic reset_n;
@@ -42,26 +49,26 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   logic pe_req_elementwise;
   logic [1:0] pe_req_dtype_a;
   logic [1:0] pe_req_dtype_b;
-  logic [3:0] pe_req_group_enable;
-  logic [255:0] pe_req_operand_a;
-  logic [255:0] pe_req_operand_b;
+  logic [GROUP_COUNT-1:0] pe_req_group_enable;
+  logic [GROUP_OPERAND_W-1:0] pe_req_operand_a;
+  logic [GROUP_OPERAND_W-1:0] pe_req_operand_b;
   logic pe_rsp_valid;
   logic [10:0] pe_rsp_local_tag;
   logic pe_rsp_elementwise;
   logic [1:0] pe_rsp_dtype_a;
   logic [1:0] pe_rsp_dtype_b;
-  logic [3:0] pe_rsp_group_enable;
+  logic [GROUP_COUNT-1:0] pe_rsp_group_enable;
   logic pe_rsp_pair_valid;
   logic pe_rsp_error;
-  logic [255:0] pe_rsp_dot_contributions;
+  logic [GROUP_OPERAND_W-1:0] pe_rsp_dot_contributions;
   logic [4:0] pe_rsp_element_count;
   logic [511:0] pe_rsp_elements;
   integer pe_request_count;
   integer pe_response_count;
   logic pe_request_outstanding;
   logic [10:0] expected_pe_response_tag;
-  logic [531:0] pe_request_payload;
-  logic [531:0] stalled_request_payload;
+  logic [PE_REQUEST_PAYLOAD_W-1:0] pe_request_payload;
+  logic [PE_REQUEST_PAYLOAD_W-1:0] stalled_request_payload;
 
   assign pe_req_ready =
     pe_array_req_ready && pe_request_enable;
@@ -75,7 +82,10 @@ module tb_npu_matrix_multi_dtype_outer_engine;
     pe_req_operand_b
   };
 
-  npu_matrix_multi_dtype_outer_engine dut (
+  npu_matrix_multi_dtype_outer_engine #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -123,7 +133,9 @@ module tb_npu_matrix_multi_dtype_outer_engine;
   );
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11)
+    .CLIENT_TAG_W(11),
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -981,9 +993,25 @@ module tb_npu_matrix_multi_dtype_outer_engine;
         );
       end
     join
+    run_case(
+      NPU_DTYPE_INT16, 1, 16, 3,
+      "INT16 M1 full group row"
+    );
+    run_case(
+      NPU_DTYPE_INT16, 16, 1, 3,
+      "INT16 N1 full group column"
+    );
     run_case(NPU_DTYPE_INT16, 5, 7, 17, "INT16 M5 tails");
+    run_case(
+      NPU_DTYPE_INT8, 1, 32, 5,
+      "INT8 M1 full group row"
+    );
     run_case(NPU_DTYPE_INT8, 1, 9, 5, "INT8 M1 tails");
     run_case(NPU_DTYPE_INT8, 5, 5, 17, "INT8 M5 tails");
+    run_case(
+      NPU_DTYPE_INT4, 1, 64, 9,
+      "INT4 M1 full group row"
+    );
     run_case(NPU_DTYPE_INT4, 1, 17, 9, "INT4 M1 cross N blocks");
     run_case(NPU_DTYPE_INT4, 5, 7, 17, "INT4 M5 tails");
     run_gemm_case(

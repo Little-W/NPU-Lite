@@ -1,84 +1,101 @@
-module npu_matrix_outer_accum_bank (
+module npu_matrix_outer_accum_bank #(
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
+  localparam int unsigned GROUP_INDEX_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT),
+  localparam int unsigned ROW_INDEX_W = GROUP_INDEX_W,
+  localparam int unsigned COL_INDEX_W =
+    (GROUP_COUNT * 4 <= 1) ? 1 : $clog2(GROUP_COUNT * 4),
+  localparam int unsigned BUNDLE_COUNT_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT + 1)
+) (
   input  logic          clk_i,
 
   input  logic          clear_i,
 
   input  logic          load_valid_i,
-  input  logic [1:0]    load_row_i,
-  input  logic [3:0]    load_col_i,
+  input  logic [ROW_INDEX_W-1:0] load_row_i,
+  input  logic [COL_INDEX_W-1:0] load_col_i,
   input  logic [63:0]   load_data_i,
 
   input  logic          add_valid_i,
   input  logic [1:0]    dtype_i,
   input  logic [2:0]    lanes_per_group_i,
-  input  logic [2:0]    col_bundle_count_i,
-  input  logic [255:0]  add_segments_i,
+  input  logic [BUNDLE_COUNT_W-1:0] col_bundle_count_i,
+  input  logic [GROUP_OPERAND_W-1:0] add_segments_i,
   output logic          add_ready_o,
   output logic          add_busy_o,
   output logic          add_last_cycle_o,
 
-  input  logic [1:0]    read_row_i,
-  input  logic [3:0]    read_col_i,
+  input  logic [ROW_INDEX_W-1:0] read_row_i,
+  input  logic [COL_INDEX_W-1:0] read_col_i,
   output logic signed [63:0] read_data_o
 );
 
   import npu_engine_pkg::*;
 
   /*
-   * Every supported tile contains no more than sixteen live outputs:
-   *
-   *   four rows x one column bundle
-   *   two rows  x two column bundles
-   *   one row   x four column bundles
+   * Every group owns up to four output lanes.  The configured groups are
+   * divided between rows and column bundles.
    *
    * A physical entry is therefore identified by arithmetic group and lane.
    * The logical row/column coordinates are converted only at the load and
-   * read ports.  The block update path writes all active entries directly,
-   * without a variable-indexed 4 x 16 register array.
+   * read ports.  The block update path writes all active entries directly.
    */
-  logic signed [63:0] accum_q [0:3][0:3];
-  logic [47:0] add_tail_q [0:3];
+  logic signed [63:0] accum_q [0:GROUP_COUNT-1][0:3];
+  logic [47:0] add_tail_q [0:GROUP_COUNT-1];
   logic add_busy_q;
   logic [1:0] add_lane_q;
   logic [1:0] add_dtype_q;
   logic [2:0] add_lanes_q;
 
-  function automatic logic [1:0] position_group(
-    input logic [1:0] row_value,
-    input logic [3:0] col_value,
-    input logic [2:0] bundle_count,
+  initial begin : check_accumulator_parameters
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Outer accumulator supports 4 to 16 groups");
+    if ((GROUP_COUNT & (GROUP_COUNT - 1)) != 0)
+      $fatal(1, "Outer accumulator group count must be a power of 2");
+  end
+
+  function automatic logic [GROUP_INDEX_W-1:0] position_group(
+    input logic [ROW_INDEX_W-1:0] row_value,
+    input logic [COL_INDEX_W-1:0] col_value,
+    input logic [BUNDLE_COUNT_W-1:0] bundle_count,
     input logic [2:0] lanes_per_group
   );
+    logic [GROUP_INDEX_W-1:0] bundle_index;
     begin
-      case (bundle_count)
+      case (lanes_per_group)
         3'd1:
-          return row_value[1:0];
-        3'd2: begin
-          case (lanes_per_group)
-            3'd1:
-              return {row_value[0], col_value[0]};
-            3'd2:
-              return {row_value[0], col_value[1]};
-            default:
-              return {row_value[0], col_value[2]};
-          endcase
-        end
-        default: begin
-          case (lanes_per_group)
-            3'd1:
-              return col_value[1:0];
-            3'd2:
-              return col_value[2:1];
-            default:
-              return col_value[3:2];
-          endcase
-        end
+          bundle_index = GROUP_INDEX_W'(col_value);
+        3'd2:
+          bundle_index = GROUP_INDEX_W'(col_value >> 1);
+        default:
+          bundle_index = GROUP_INDEX_W'(col_value >> 2);
+      endcase
+
+      case (int'(bundle_count))
+        1:
+          return row_value;
+        2:
+          return (row_value << 1) + bundle_index;
+        4:
+          return (row_value << 2) + bundle_index;
+        8:
+          return (row_value << 3) + bundle_index;
+        16:
+          return (row_value << 4) + bundle_index;
+        default:
+          return '0;
       endcase
     end
   endfunction
 
+/* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [1:0] position_lane(
-    input logic [1:0] col_value,
+    input logic [COL_INDEX_W-1:0] col_value,
     input logic [2:0] lanes_per_group
   );
     begin
@@ -92,49 +109,30 @@ module npu_matrix_outer_accum_bank (
       endcase
     end
   endfunction
+/* verilator lint_on UNUSEDSIGNAL */
 
-  wire [1:0] load_group = position_group(
+  wire [GROUP_INDEX_W-1:0] load_group = position_group(
     load_row_i,
     load_col_i,
     col_bundle_count_i,
     lanes_per_group_i
   );
   wire [1:0] load_lane = position_lane(
-    load_col_i[1:0],
+    load_col_i,
     lanes_per_group_i
   );
-  wire [1:0] read_group = position_group(
+  wire [GROUP_INDEX_W-1:0] read_group = position_group(
     read_row_i,
     read_col_i,
     col_bundle_count_i,
     lanes_per_group_i
   );
   wire [1:0] read_lane = position_lane(
-    read_col_i[1:0],
+    read_col_i,
     lanes_per_group_i
   );
-  wire [3:0] read_index = {read_group, read_lane};
-
-  always_comb begin
-    case (read_index)
-      4'h0: read_data_o = accum_q[0][0];
-      4'h1: read_data_o = accum_q[0][1];
-      4'h2: read_data_o = accum_q[0][2];
-      4'h3: read_data_o = accum_q[0][3];
-      4'h4: read_data_o = accum_q[1][0];
-      4'h5: read_data_o = accum_q[1][1];
-      4'h6: read_data_o = accum_q[1][2];
-      4'h7: read_data_o = accum_q[1][3];
-      4'h8: read_data_o = accum_q[2][0];
-      4'h9: read_data_o = accum_q[2][1];
-      4'ha: read_data_o = accum_q[2][2];
-      4'hb: read_data_o = accum_q[2][3];
-      4'hc: read_data_o = accum_q[3][0];
-      4'hd: read_data_o = accum_q[3][1];
-      4'he: read_data_o = accum_q[3][2];
-      default: read_data_o = accum_q[3][3];
-    endcase
-  end
+  always_comb
+    read_data_o = accum_q[read_group][read_lane];
 
   wire lanes_supported =
     lanes_per_group_i == 3'd1 ||
@@ -176,12 +174,12 @@ module npu_matrix_outer_accum_bank (
       add_lane_q <= 2'd0;
       add_dtype_q <= NPU_DTYPE_INT4;
       add_lanes_q <= 3'd1;
-      for (integer group = 0; group < 4; group++)
+      for (integer group = 0; group < GROUP_COUNT; group++)
         add_tail_q[group] <= 48'd0;
     end else if (add_start) begin
       add_dtype_q <= dtype_i;
       add_lanes_q <= lanes_per_group_i;
-      for (integer group = 0; group < 4; group++)
+      for (integer group = 0; group < GROUP_COUNT; group++)
         add_tail_q[group] <=
           add_segments_i[group * 64 + 16 +: 48];
       if (active_add_last) begin
@@ -202,10 +200,12 @@ module npu_matrix_outer_accum_bank (
   end
 
   /*
-   * Four arithmetic groups advance together.  A group owns one 64-bit adder;
+   * The arithmetic groups advance together.  A group owns one 64-bit adder;
    * INT8 and INT4 reuse that adder across two or four lane cycles.
    */
-  for (genvar group = 0; group < 4; group++) begin : g_group
+  for (genvar group = 0;
+       group < GROUP_COUNT;
+       group++) begin : g_group
     logic signed [63:0] active_accum;
     logic signed [63:0] active_add_value;
     logic signed [63:0] active_sum;

@@ -221,6 +221,14 @@ shared-mac:
 		$(PKG) $(SHARED_MAC_SRCS) \
 		tb/tb_npu_shared_mac_pe_array_16x16.sv
 	$(OBJ_ROOT)/shared-mac-16x16/Vtb_npu_shared_mac_pe_array_16x16
+	mkdir -p $(OBJ_ROOT)/shared-mac-8x16
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_npu_shared_mac_pe_array_16x16 \
+		-GBASE_MUL_ROWS=8 -GBASE_MUL_COLS=16 \
+		--Mdir $(OBJ_ROOT)/shared-mac-8x16 \
+		$(PKG) $(SHARED_MAC_SRCS) \
+		tb/tb_npu_shared_mac_pe_array_16x16.sv
+	$(OBJ_ROOT)/shared-mac-8x16/Vtb_npu_shared_mac_pe_array_16x16
 
 vector:
 	mkdir -p $(OBJ_ROOT)

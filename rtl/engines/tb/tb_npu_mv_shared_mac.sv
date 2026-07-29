@@ -5,6 +5,8 @@ module tb_npu_mv_shared_mac;
   import npu_engine_pkg::*;
 
   localparam int unsigned EXPECTED_DEPTH = 64;
+  localparam int unsigned BASE_MUL_ROWS = 8;
+  localparam int unsigned BASE_MUL_COLS = 8;
 
   logic clk_i;
   logic reset_n;
@@ -65,7 +67,10 @@ module tb_npu_mv_shared_mac;
   integer response_count;
   logic scoreboard_enable;
 
-  npu_mv_shared_mac dut (
+  npu_mv_shared_mac #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) dut (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .matrix_req_valid_i(matrix_req_valid_i),
@@ -124,6 +129,16 @@ module tb_npu_mv_shared_mac;
 
   initial clk_i = 1'b0;
   always #5 clk_i = ~clk_i;
+
+  initial begin : check_array_parameter_forwarding
+    if (dut.GROUP_COUNT != 4 || dut.GROUP_OPERAND_W != 256)
+      $fatal(1, "8x8 shared MAC integration dimensions are incorrect");
+    if (dut.u_shared_pe_array.GROUP_COUNT != dut.GROUP_COUNT)
+      $fatal(1, "Group count did not reach the PE array");
+    if (dut.u_shared_pe_array.GROUP_OPERAND_W !=
+        dut.GROUP_OPERAND_W)
+      $fatal(1, "Operand width did not reach the PE array");
+  end
 
   task automatic record_accept(
     input logic owner,

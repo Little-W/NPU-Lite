@@ -38,8 +38,8 @@ module tb_npu_matrix_outer_address_gen;
   logic c_next_row;
   logic [5:0] row_base;
   logic [5:0] col_base;
-  logic [2:0] output_row;
-  logic [4:0] output_col;
+  logic [1:0] output_row;
+  logic [3:0] output_col;
   logic [31:0] lda_bytes;
   logic [31:0] ldc_bytes;
   logic [31:0] b_n_tiles;
@@ -68,7 +68,10 @@ module tb_npu_matrix_outer_address_gen;
   longint unsigned ref_c_row;
   longint unsigned ref_c_col;
 
-  npu_matrix_outer_address_gen dut (
+  npu_matrix_outer_address_gen #(
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .dtype_i(dtype),
@@ -306,8 +309,8 @@ module tb_npu_matrix_outer_address_gen;
       ref_c_col = 0;
       row_base = 6'd0;
       col_base = 6'd0;
-      output_row = 3'd0;
-      output_col = 5'd0;
+      output_row = '0;
+      output_col = '0;
     end
   endtask
 
@@ -334,8 +337,8 @@ module tb_npu_matrix_outer_address_gen;
       ref_b_col = 0;
       ref_c_row = 0;
       ref_c_col = 0;
-      output_row = 3'd0;
-      output_col = 5'd0;
+      output_row = '0;
+      output_col = '0;
       expect_all("tile start");
       first_tile = 1'b0;
     end
@@ -406,8 +409,8 @@ module tb_npu_matrix_outer_address_gen;
     c_next_row = 1'b0;
     row_base = 6'd0;
     col_base = 6'd0;
-    output_row = 3'd0;
-    output_col = 5'd0;
+    output_row = '0;
+    output_col = '0;
     lda_bytes = 32'd40;
     ldc_bytes = 32'd76;
     b_n_tiles = 32'd3;
@@ -442,13 +445,13 @@ module tb_npu_matrix_outer_address_gen;
 
     drive_event(EV_C_NEXT_COL);
     ref_c_col++;
-    output_col = ref_c_col[4:0];
+    output_col = ref_c_col[3:0];
     expect_all("INT4 C next column");
     drive_event(EV_C_NEXT_ROW);
     ref_c_row++;
     ref_c_col = 0;
-    output_row = ref_c_row[2:0];
-    output_col = 5'd0;
+    output_row = ref_c_row[1:0];
+    output_col = '0;
     expect_all("INT4 C padded next row");
 
     for (index = 0; index < 4; index++)
@@ -488,13 +491,13 @@ module tb_npu_matrix_outer_address_gen;
     expect_all("INT8 K16 start");
     drive_event(EV_C_NEXT_COL);
     ref_c_col++;
-    output_col = ref_c_col[4:0];
+    output_col = ref_c_col[3:0];
     expect_all("INT16 C next column");
     drive_event(EV_C_NEXT_ROW);
     ref_c_row++;
     ref_c_col = 0;
-    output_row = ref_c_row[2:0];
-    output_col = 5'd0;
+    output_row = ref_c_row[1:0];
+    output_col = '0;
     expect_all("INT16 C padded next row");
     next_col_tile();
     next_row_tile();
@@ -520,13 +523,13 @@ module tb_npu_matrix_outer_address_gen;
     expect_all("INT16 K16 start");
     drive_event(EV_C_NEXT_COL);
     ref_c_col++;
-    output_col = ref_c_col[4:0];
+    output_col = ref_c_col[3:0];
     expect_all("INT32 C next column");
     drive_event(EV_C_NEXT_ROW);
     ref_c_row++;
     ref_c_col = 0;
-    output_row = ref_c_row[2:0];
-    output_col = 5'd0;
+    output_row = ref_c_row[1:0];
+    output_col = '0;
     expect_all("INT32 C padded next row");
 
     repeat (3) begin
@@ -549,7 +552,7 @@ module tb_npu_matrix_outer_address_gen;
     start_tile();
     drive_event(EV_C_NEXT_COL);
     ref_c_col++;
-    output_col = ref_c_col[4:0];
+    output_col = ref_c_col[3:0];
     expect_all("C cursor reaches L1 limit");
 
     $display("tb_npu_matrix_outer_address_gen PASS");

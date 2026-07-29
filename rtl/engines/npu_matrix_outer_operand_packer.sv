@@ -3,13 +3,23 @@
  * INT8 and INT4 layouts intentionally read only the low bits of many slots.
  */
 /* verilator lint_off UNUSEDSIGNAL */
-module npu_matrix_outer_operand_packer (
+module npu_matrix_outer_operand_packer #(
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
+  localparam int unsigned B_COL_COUNT = GROUP_COUNT * 4,
+  localparam int unsigned B_LOCAL_W = GROUP_COUNT * 256,
+  localparam int unsigned BUNDLE_COUNT_W =
+    (GROUP_COUNT <= 1) ? 1 : $clog2(GROUP_COUNT + 1)
+) (
   input  logic [1:0]    dtype_i,
-  input  logic [2:0]    col_bundle_count_i,
-  input  logic [255:0]  a_local_i,
-  input  logic [1023:0] b_local_i,
-  output logic [255:0]  operand_a_o,
-  output logic [255:0]  operand_b_o
+  input  logic [BUNDLE_COUNT_W-1:0] col_bundle_count_i,
+  input  logic [GROUP_OPERAND_W-1:0] a_local_i,
+  input  logic [B_LOCAL_W-1:0] b_local_i,
+  output logic [GROUP_OPERAND_W-1:0] operand_a_o,
+  output logic [GROUP_OPERAND_W-1:0] operand_b_o
 );
 /* verilator lint_on UNUSEDSIGNAL */
 
@@ -20,19 +30,28 @@ module npu_matrix_outer_operand_packer (
    * flattened as B[k][column].  Each entry occupies sixteen bits; narrower
    * data types use the low eight or four bits.
    *
-   * Only nine packing layouts exist: three data types multiplied by three
-   * group allocations.  All product positions below are constant, so this
-   * module uses fixed slices and concatenations instead of variable array
-   * indices, variable part-selects, or run-time multiplication.
+   * Each supported group allocation is a power of two.  Group g uses row
+   * floor(g / bundle_count) and bundle (g modulo bundle_count).
    */
-  wire [63:0] a_int16 [0:3];
-  wire [63:0] a_int8 [0:3];
-  wire [63:0] a_int4 [0:3];
-  wire [63:0] b_int16 [0:3];
-  wire [63:0] b_int8 [0:3];
-  wire [63:0] b_int4 [0:3];
+  wire [63:0] a_int16 [0:GROUP_COUNT-1];
+  wire [63:0] a_int8 [0:GROUP_COUNT-1];
+  wire [63:0] a_int4 [0:GROUP_COUNT-1];
+  wire [63:0] b_int16 [0:GROUP_COUNT-1];
+  wire [63:0] b_int8 [0:GROUP_COUNT-1];
+  wire [63:0] b_int4 [0:GROUP_COUNT-1];
+  logic [63:0] a_selected [0:GROUP_COUNT-1];
+  logic [63:0] b_selected [0:GROUP_COUNT-1];
 
-  for (genvar row = 0; row < 4; row++) begin : g_a_row
+  initial begin : check_operand_packer_parameters
+    if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
+      $fatal(1, "Outer operand packer supports 4 to 16 groups");
+    if ((GROUP_COUNT & (GROUP_COUNT - 1)) != 0)
+      $fatal(1, "Outer operand packer group count must be a power of 2");
+  end
+
+  for (genvar row = 0;
+       row < GROUP_COUNT;
+       row++) begin : g_a_row
     localparam integer A_BASE = row * 4 * 16;
     wire [15:0] a0 = a_local_i[A_BASE + 0 * 16 +: 16];
     wire [7:0] a1 = a_local_i[A_BASE + 1 * 16 +: 8];
@@ -50,55 +69,57 @@ module npu_matrix_outer_operand_packer (
     };
   end
 
-  for (genvar bundle = 0; bundle < 4; bundle++) begin : g_b_bundle
+  for (genvar bundle = 0;
+       bundle < GROUP_COUNT;
+       bundle++) begin : g_b_bundle
     localparam integer C16 = bundle;
     localparam integer C8 = bundle * 2;
     localparam integer C4 = bundle * 4;
 
     wire [15:0] b16_k0 =
-      b_local_i[(0 * 16 + C16) * 16 +: 16];
+      b_local_i[(0 * B_COL_COUNT + C16) * 16 +: 16];
 
     wire [7:0] b8_k0_c0 =
-      b_local_i[(0 * 16 + C8 + 0) * 16 +: 8];
+      b_local_i[(0 * B_COL_COUNT + C8 + 0) * 16 +: 8];
     wire [7:0] b8_k1_c0 =
-      b_local_i[(1 * 16 + C8 + 0) * 16 +: 8];
+      b_local_i[(1 * B_COL_COUNT + C8 + 0) * 16 +: 8];
     wire [7:0] b8_k0_c1 =
-      b_local_i[(0 * 16 + C8 + 1) * 16 +: 8];
+      b_local_i[(0 * B_COL_COUNT + C8 + 1) * 16 +: 8];
     wire [7:0] b8_k1_c1 =
-      b_local_i[(1 * 16 + C8 + 1) * 16 +: 8];
+      b_local_i[(1 * B_COL_COUNT + C8 + 1) * 16 +: 8];
 
     wire [3:0] b4_k0_c0 =
-      b_local_i[(0 * 16 + C4 + 0) * 16 +: 4];
+      b_local_i[(0 * B_COL_COUNT + C4 + 0) * 16 +: 4];
     wire [3:0] b4_k1_c0 =
-      b_local_i[(1 * 16 + C4 + 0) * 16 +: 4];
+      b_local_i[(1 * B_COL_COUNT + C4 + 0) * 16 +: 4];
     wire [3:0] b4_k2_c0 =
-      b_local_i[(2 * 16 + C4 + 0) * 16 +: 4];
+      b_local_i[(2 * B_COL_COUNT + C4 + 0) * 16 +: 4];
     wire [3:0] b4_k3_c0 =
-      b_local_i[(3 * 16 + C4 + 0) * 16 +: 4];
+      b_local_i[(3 * B_COL_COUNT + C4 + 0) * 16 +: 4];
     wire [3:0] b4_k0_c1 =
-      b_local_i[(0 * 16 + C4 + 1) * 16 +: 4];
+      b_local_i[(0 * B_COL_COUNT + C4 + 1) * 16 +: 4];
     wire [3:0] b4_k1_c1 =
-      b_local_i[(1 * 16 + C4 + 1) * 16 +: 4];
+      b_local_i[(1 * B_COL_COUNT + C4 + 1) * 16 +: 4];
     wire [3:0] b4_k2_c1 =
-      b_local_i[(2 * 16 + C4 + 1) * 16 +: 4];
+      b_local_i[(2 * B_COL_COUNT + C4 + 1) * 16 +: 4];
     wire [3:0] b4_k3_c1 =
-      b_local_i[(3 * 16 + C4 + 1) * 16 +: 4];
+      b_local_i[(3 * B_COL_COUNT + C4 + 1) * 16 +: 4];
     wire [3:0] b4_k0_c2 =
-      b_local_i[(0 * 16 + C4 + 2) * 16 +: 4];
+      b_local_i[(0 * B_COL_COUNT + C4 + 2) * 16 +: 4];
     wire [3:0] b4_k1_c2 =
-      b_local_i[(1 * 16 + C4 + 2) * 16 +: 4];
+      b_local_i[(1 * B_COL_COUNT + C4 + 2) * 16 +: 4];
     wire [3:0] b4_k2_c2 =
-      b_local_i[(2 * 16 + C4 + 2) * 16 +: 4];
+      b_local_i[(2 * B_COL_COUNT + C4 + 2) * 16 +: 4];
     wire [3:0] b4_k3_c2 =
-      b_local_i[(3 * 16 + C4 + 2) * 16 +: 4];
+      b_local_i[(3 * B_COL_COUNT + C4 + 2) * 16 +: 4];
     wire [3:0] b4_k0_c3 =
-      b_local_i[(0 * 16 + C4 + 3) * 16 +: 4];
+      b_local_i[(0 * B_COL_COUNT + C4 + 3) * 16 +: 4];
     wire [3:0] b4_k1_c3 =
-      b_local_i[(1 * 16 + C4 + 3) * 16 +: 4];
+      b_local_i[(1 * B_COL_COUNT + C4 + 3) * 16 +: 4];
     wire [3:0] b4_k2_c3 =
-      b_local_i[(2 * 16 + C4 + 3) * 16 +: 4];
+      b_local_i[(2 * B_COL_COUNT + C4 + 3) * 16 +: 4];
     wire [3:0] b4_k3_c3 =
-      b_local_i[(3 * 16 + C4 + 3) * 16 +: 4];
+      b_local_i[(3 * B_COL_COUNT + C4 + 3) * 16 +: 4];
 
     assign b_int16[bundle] = {48'd0, b16_k0};
     assign b_int8[bundle] = {
@@ -118,64 +139,65 @@ module npu_matrix_outer_operand_packer (
     };
   end
 
-  logic [255:0] a_rows;
-  logic [255:0] b_bundles;
-  always_comb begin
-    case (dtype_i)
-      NPU_DTYPE_INT16: begin
-        a_rows = {
-          a_int16[3], a_int16[2],
-          a_int16[1], a_int16[0]
-        };
-        b_bundles = {
-          b_int16[3], b_int16[2],
-          b_int16[1], b_int16[0]
-        };
-      end
-      NPU_DTYPE_INT8: begin
-        a_rows = {
-          a_int8[3], a_int8[2],
-          a_int8[1], a_int8[0]
-        };
-        b_bundles = {
-          b_int8[3], b_int8[2],
-          b_int8[1], b_int8[0]
-        };
-      end
-      default: begin
-        a_rows = {
-          a_int4[3], a_int4[2],
-          a_int4[1], a_int4[0]
-        };
-        b_bundles = {
-          b_int4[3], b_int4[2],
-          b_int4[1], b_int4[0]
-        };
-      end
-    endcase
+  for (genvar index = 0;
+       index < GROUP_COUNT;
+       index++) begin : g_dtype_select
+    always_comb begin
+      case (dtype_i)
+        NPU_DTYPE_INT16: begin
+          a_selected[index] = a_int16[index];
+          b_selected[index] = b_int16[index];
+        end
+        NPU_DTYPE_INT8: begin
+          a_selected[index] = a_int8[index];
+          b_selected[index] = b_int8[index];
+        end
+        default: begin
+          a_selected[index] = a_int4[index];
+          b_selected[index] = b_int4[index];
+        end
+      endcase
+    end
   end
 
-  always_comb begin
-    case (col_bundle_count_i)
-      3'd1: begin
-        operand_a_o = a_rows;
-        operand_b_o = {4{b_bundles[63:0]}};
-      end
-      3'd2: begin
-        operand_a_o = {
-          a_rows[127:64], a_rows[127:64],
-          a_rows[63:0], a_rows[63:0]
-        };
-        operand_b_o = {
-          b_bundles[127:64], b_bundles[63:0],
-          b_bundles[127:64], b_bundles[63:0]
-        };
-      end
-      default: begin
-        operand_a_o = {4{a_rows[63:0]}};
-        operand_b_o = b_bundles;
-      end
-    endcase
+  for (genvar group = 0;
+       group < GROUP_COUNT;
+       group++) begin : g_group_select
+    always_comb begin
+      operand_a_o[group * 64 +: 64] = 64'd0;
+      operand_b_o[group * 64 +: 64] = 64'd0;
+      case (int'(col_bundle_count_i))
+        1: begin
+          operand_a_o[group * 64 +: 64] = a_selected[group];
+          operand_b_o[group * 64 +: 64] = b_selected[0];
+        end
+        2: begin
+          operand_a_o[group * 64 +: 64] =
+            a_selected[group / 2];
+          operand_b_o[group * 64 +: 64] =
+            b_selected[group % 2];
+        end
+        4: begin
+          operand_a_o[group * 64 +: 64] =
+            a_selected[group / 4];
+          operand_b_o[group * 64 +: 64] =
+            b_selected[group % 4];
+        end
+        8: begin
+          operand_a_o[group * 64 +: 64] =
+            a_selected[group / 8];
+          operand_b_o[group * 64 +: 64] =
+            b_selected[group % 8];
+        end
+        16: begin
+          operand_a_o[group * 64 +: 64] =
+            a_selected[group / 16];
+          operand_b_o[group * 64 +: 64] =
+            b_selected[group % 16];
+        end
+        default: begin end
+      endcase
+    end
   end
 
 endmodule

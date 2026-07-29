@@ -28,7 +28,10 @@ module tb_npu_matrix_psum_pipeline;
   logic [255:0] block_sum;
   logic request_outstanding;
 
-  npu_matrix_psum_pipeline dut (
+  npu_matrix_psum_pipeline #(
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .clear_i(clear),

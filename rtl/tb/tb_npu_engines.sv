@@ -3,6 +3,8 @@
 module tb_npu_engines;
 
     localparam int CLIENTS = 6;
+    localparam int unsigned BASE_MUL_ROWS = 8;
+    localparam int unsigned BASE_MUL_COLS = 8;
     localparam logic [4:0] MATRIX_ST_EP_MUL   = 5'd16;
     localparam logic [4:0] MATRIX_ST_EP_SHIFT = 5'd17;
     localparam logic [4:0] MATRIX_ST_EP_CLIP  = 5'd18;
@@ -67,6 +69,7 @@ module tb_npu_engines;
     logic matrix_task_valid;
     logic matrix_task_ready;
     logic matrix_outer_supported;
+    logic matrix_local_psum_valid;
     logic [7:0] matrix_opcode;
     logic [11:0] matrix_command_id;
     logic [2047:0] matrix_desc;
@@ -235,6 +238,7 @@ module tb_npu_engines;
     };
     assign unused_shared_pe_status = ^{
         matrix_outer_supported,
+        matrix_local_psum_valid,
         matrix_pe_grant_count,
         vector_pe_grant_count,
         matrix_pe_wait_count,
@@ -299,7 +303,10 @@ module tb_npu_engines;
         .mif_rsp_status_i(dma_mif_rsp_status)
     );
 
-    npu_matrix_engine u_matrix (
+    npu_matrix_engine #(
+        .BASE_MUL_ROWS(BASE_MUL_ROWS),
+        .BASE_MUL_COLS(BASE_MUL_COLS)
+    ) u_matrix (
         .clk_i,
         .reset_n,
         .task_valid_i(matrix_task_valid),
@@ -308,7 +315,7 @@ module tb_npu_engines;
         .command_id_i(matrix_command_id),
         .desc_i(matrix_desc),
         .task_outer_supported_o(matrix_outer_supported),
-        .local_psum_valid_o(),
+        .local_psum_valid_o(matrix_local_psum_valid),
         .pe_req_valid_o(matrix_pe_req_valid),
         .pe_req_ready_i(matrix_pe_req_ready),
         .pe_req_local_tag_o(matrix_pe_req_tag),
@@ -395,7 +402,10 @@ module tb_npu_engines;
         .pe_rsp_elements_i(vector_pe_rsp_elements)
     );
 
-    npu_mv_shared_mac u_shared_mac (
+    npu_mv_shared_mac #(
+        .BASE_MUL_ROWS(BASE_MUL_ROWS),
+        .BASE_MUL_COLS(BASE_MUL_COLS)
+    ) u_shared_mac (
         .clk_i,
         .reset_n,
         .matrix_req_valid_i(matrix_pe_req_valid),
