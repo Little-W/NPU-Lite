@@ -194,6 +194,7 @@ module tb_cmd_frontend_smoke;
     logic [127:0] queued_commands [0:7];
     logic [127:0] simultaneous_commands [0:2];
     logic [127:0] replace_commands [0:1];
+    logic [127:0] full_replace_command;
     logic [127:0] stalled_command;
     logic [63:0] held_response;
 
@@ -342,16 +343,58 @@ module tb_cmd_frontend_smoke;
       $fatal(1, "CFE full FIFO changed the pending output command");
     end
 
+    /*
+     * Admit one command while a full ring is being drained.  The first two
+     * old commands leave on consecutive cycles; the new command reuses the
+     * first freed address and must appear after the six remaining commands.
+     */
+    full_replace_command = make_command(
+      6'd5, 10'h109, NPU_DTYPE_INT8, command_payload
+    );
+    fork
+      begin
+        submit_command(
+          full_replace_command, NPU_STATUS_SUCCESS, 8'd1
+        );
+      end
+      begin
+        wait ((u_cfe.state_q == 3'd3) && lookup_rsp_valid);
+        @(negedge clk);
+        if (!ts_cmd_valid || (ts_cmd != queued_commands[0])) begin
+          $fatal(1, "CFE full-ring replacement lost the first command");
+        end
+        ts_cmd_ready = 1'b1;
+        @(posedge clk);
+        @(negedge clk);
+        if (!ts_cmd_valid || (ts_cmd != queued_commands[1])) begin
+          $fatal(1, "CFE full-ring replacement lost the second command");
+        end
+        @(posedge clk);
+        @(negedge clk);
+        ts_cmd_ready = 1'b0;
+      end
+    join
+
+    if (!ts_cmd_valid || (ts_cmd != queued_commands[2])) begin
+      $fatal(1, "CFE full-ring replacement prefetched the wrong command");
+    end
+
     @(negedge clk);
     ts_cmd_ready = 1'b1;
-    for (int unsigned command_index = 0;
-         command_index < 8;
+    for (int unsigned command_index = 2;
+         command_index < 9;
          command_index++) begin
+      logic [127:0] expected_command;
+      if (command_index < 8) begin
+        expected_command = queued_commands[command_index];
+      end else begin
+        expected_command = full_replace_command;
+      end
       if (!ts_cmd_valid
-          || (ts_cmd != queued_commands[command_index])) begin
+          || (ts_cmd != expected_command)) begin
         $fatal(
           1,
-          "CFE continuous dequeue mismatch at command %0d",
+          "CFE full-ring order mismatch at command %0d",
           command_index
         );
       end
@@ -525,7 +568,7 @@ module tb_cmd_frontend_smoke;
 
     @(negedge clk);
 
-    if (!cfe_idle || (cmd_accepted_count != 16)
+    if (!cfe_idle || (cmd_accepted_count != 17)
         || (cfe_error_count != 8)) begin
       $fatal(
         1,
@@ -534,7 +577,9 @@ module tb_cmd_frontend_smoke;
       );
     end
 
-    $display("PASS: CFE atomic, opcode, and timeout checks");
+    $display(
+      "PASS: CFE BRAM prefetch, full-ring, atomic, opcode, and timeout checks"
+    );
     $finish;
   end
 

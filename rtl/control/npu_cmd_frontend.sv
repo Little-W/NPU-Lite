@@ -1,3 +1,41 @@
+module npu_cmd_fifo_payload_ram #(
+  parameter int unsigned DATA_W = 128,
+  parameter int unsigned RAM_DEPTH = 8,
+  localparam int unsigned BANK_W = DATA_W / 2,
+  localparam int unsigned ADDR_W =
+    (RAM_DEPTH <= 1) ? 1 : $clog2(RAM_DEPTH)
+) (
+  input  logic              clk_i,
+  input  logic              wr_en_i,
+  input  logic [ADDR_W-1:0] wr_addr_i,
+  input  logic [DATA_W-1:0] wr_data_i,
+  input  logic [ADDR_W-1:0] rd_addr_i,
+  output logic [DATA_W-1:0] rd_data_o
+);
+  (* ram_style = "block" *)
+  logic [BANK_W-1:0] ram_low_q [0:RAM_DEPTH-1];
+  (* ram_style = "block" *)
+  logic [BANK_W-1:0] ram_high_q [0:RAM_DEPTH-1];
+
+  always_ff @(posedge clk_i) begin
+    if (wr_en_i) begin
+      ram_low_q[wr_addr_i] <= wr_data_i[BANK_W-1:0];
+      ram_high_q[wr_addr_i] <= wr_data_i[DATA_W-1:BANK_W];
+    end
+    rd_data_o[BANK_W-1:0] <= ram_low_q[rd_addr_i];
+    rd_data_o[DATA_W-1:BANK_W] <= ram_high_q[rd_addr_i];
+  end
+
+  initial begin
+    if ((DATA_W == 0) || ((DATA_W % 2) != 0)) begin
+      $error("DATA_W must be a positive even number");
+    end
+    if (RAM_DEPTH == 0) begin
+      $error("RAM_DEPTH must be greater than zero");
+    end
+  end
+endmodule
+
 module npu_cmd_frontend #(
   parameter int unsigned FIFO_DEPTH = 8,
   parameter int unsigned WAIT_HIGH_TIMEOUT = 32,
@@ -53,7 +91,17 @@ module npu_cmd_frontend #(
   logic        lookup_sent_q;
   logic [TIMEOUT_W-1:0] wait_high_count_q;
 
-  logic [127:0] fifo_q [FIFO_DEPTH];
+  /*
+   * The command payload uses two 64-bit RAM banks with one synchronous read
+   * port and one write port.  Command IDs stay in a small register array
+   * because duplicate detection reads every valid ID in parallel.
+   */
+  logic [11:0]  fifo_command_id_q [0:FIFO_DEPTH-1];
+  logic [127:0] fifo_ram_raw_read_data;
+  logic [127:0] fifo_ram_bypass_data_q;
+  logic         fifo_ram_bypass_valid_q;
+  logic [127:0] fifo_ram_read_data;
+  logic [PTR_W-1:0] fifo_ram_read_ptr;
   logic [FIFO_DEPTH-1:0] fifo_valid_q;
   logic [PTR_W-1:0] fifo_wr_ptr_q;
   logic [PTR_W-1:0] fifo_rd_ptr_q;
@@ -84,16 +132,68 @@ module npu_cmd_frontend #(
   assign candidate_cmd    = {high_word_q, low_word_q};
   assign candidate_command_id = npu_cmd_command_id(candidate_cmd);
 
+  /*
+   * Normally prefetch the entry after output_cmd_q.  During a dequeue, issue
+   * the following read one position farther ahead.  The synchronous RAM then
+   * returns one new command per cycle while ts_cmd_ready_i remains asserted.
+   */
+  always_comb begin
+    fifo_ram_read_ptr = increment_ptr(fifo_rd_ptr_q);
+    if (output_handshake && (fifo_count_q > COUNT_W'(1))) begin
+      fifo_ram_read_ptr =
+        increment_ptr(increment_ptr(fifo_rd_ptr_q));
+    end
+  end
+
   always_comb begin
     local_duplicate = 1'b0;
     for (int unsigned entry = 0; entry < FIFO_DEPTH; entry++) begin
       if (fifo_valid_q[entry]
-          && (npu_cmd_command_id(fifo_q[entry]) ==
-              candidate_command_id)) begin
+          && (fifo_command_id_q[entry] == candidate_command_id)) begin
         local_duplicate = 1'b1;
       end
     end
   end
+
+  npu_cmd_fifo_payload_ram #(
+    .DATA_W(128),
+    .RAM_DEPTH(FIFO_DEPTH)
+  ) u_fifo_payload_ram (
+    .clk_i(clk_i),
+    .wr_en_i(enqueue_now),
+    .wr_addr_i(fifo_wr_ptr_q),
+    .wr_data_i(candidate_cmd),
+    .rd_addr_i(fifo_ram_read_ptr),
+    .rd_data_o(fifo_ram_raw_read_data)
+  );
+
+  always_ff @(posedge clk_i) begin
+    if (enqueue_now) begin
+      fifo_command_id_q[fifo_wr_ptr_q] <= candidate_command_id;
+    end
+  end
+
+  /*
+   * A write-address/read-address match is forwarded explicitly.  This keeps
+   * the RAM result deterministic when a newly appended command is also the
+   * next prefetched command.
+   */
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      fifo_ram_bypass_valid_q <= 1'b0;
+      fifo_ram_bypass_data_q  <= '0;
+    end else begin
+      fifo_ram_bypass_valid_q <=
+        enqueue_now && (fifo_wr_ptr_q == fifo_ram_read_ptr);
+      if (enqueue_now && (fifo_wr_ptr_q == fifo_ram_read_ptr)) begin
+        fifo_ram_bypass_data_q <= candidate_cmd;
+      end
+    end
+  end
+  assign fifo_ram_read_data =
+    fifo_ram_bypass_valid_q
+      ? fifo_ram_bypass_data_q
+      : fifo_ram_raw_read_data;
 
   assign fifo_free_entries = 8'(FIFO_DEPTH) - 8'(fifo_count_q);
 
@@ -159,7 +259,6 @@ module npu_cmd_frontend #(
 
       unique case ({enqueue_now, output_handshake})
         2'b10: begin
-          fifo_q[fifo_wr_ptr_q] <= {high_word_q, low_word_q};
           fifo_valid_q[fifo_wr_ptr_q] <= 1'b1;
           fifo_wr_ptr_q         <= increment_ptr(fifo_wr_ptr_q);
           fifo_count_q          <= fifo_count_q + 1'b1;
@@ -172,11 +271,10 @@ module npu_cmd_frontend #(
           fifo_rd_ptr_q  <= increment_ptr(fifo_rd_ptr_q);
           fifo_count_q   <= fifo_count_q - 1'b1;
           if (fifo_count_q > 1) begin
-            output_cmd_q <= fifo_q[increment_ptr(fifo_rd_ptr_q)];
+            output_cmd_q <= fifo_ram_read_data;
           end
         end
         2'b11: begin
-          fifo_q[fifo_wr_ptr_q] <= {high_word_q, low_word_q};
           fifo_valid_q[fifo_rd_ptr_q] <= 1'b0;
           fifo_valid_q[fifo_wr_ptr_q] <= 1'b1;
           fifo_wr_ptr_q         <= increment_ptr(fifo_wr_ptr_q);
@@ -184,7 +282,7 @@ module npu_cmd_frontend #(
           if (fifo_count_q == 1) begin
             output_cmd_q <= {high_word_q, low_word_q};
           end else begin
-            output_cmd_q <= fifo_q[increment_ptr(fifo_rd_ptr_q)];
+            output_cmd_q <= fifo_ram_read_data;
           end
         end
         default: begin
