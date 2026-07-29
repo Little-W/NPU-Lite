@@ -131,6 +131,13 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [2:0] output_row_q;
   logic [4:0] output_col_q;
 
+  logic a_read_cache_valid_q;
+  logic [60:0] a_read_cache_tag_q;
+  logic [63:0] a_read_cache_data_q;
+  logic b_read_cache_valid_q;
+  logic [60:0] b_read_cache_tag_q;
+  logic [63:0] b_read_cache_data_q;
+
   logic signed [15:0] a_local_q [0:3][0:3];
   logic signed [15:0] b_local_q [0:3][0:15];
   logic signed [63:0] output_accum_q [0:3][0:15];
@@ -385,6 +392,9 @@ module npu_matrix_multi_dtype_outer_engine #(
   wire [63:0] a_element_addr =
     a_base_q + a_row_offset + a_element_offset;
   wire [63:0] a_beat_addr = {a_element_addr[63:3], 3'b000};
+  wire a_read_cache_hit =
+    a_read_cache_valid_q &&
+    a_read_cache_tag_q == a_beat_addr[63:3];
 
   wire [31:0] global_b_k =
     k_block_base_q + {27'd0, k_step_q} +
@@ -411,6 +421,9 @@ module npu_matrix_multi_dtype_outer_engine #(
       b_element_index << 1;
   wire [63:0] b_element_addr = b_base_q + b_element_offset;
   wire [63:0] b_beat_addr = {b_element_addr[63:3], 3'b000};
+  wire b_read_cache_hit =
+    b_read_cache_valid_q &&
+    b_read_cache_tag_q == b_beat_addr[63:3];
 
   wire [31:0] global_c_row =
     row_base_q + {29'd0, output_row_q};
@@ -464,13 +477,13 @@ module npu_matrix_multi_dtype_outer_engine #(
     state_q == ST_CORE_ISSUE;
 
   wire [63:0] loaded_a_value = load_element(
-    l1_rsp_rdata_i,
+    a_read_cache_hit ? a_read_cache_data_q : l1_rsp_rdata_i,
     a_element_addr[2:0],
     dtype_q == NPU_DTYPE_INT4 && global_a_k[0],
     dtype_q
   );
   wire [63:0] loaded_b_value = load_element(
-    l1_rsp_rdata_i,
+    b_read_cache_hit ? b_read_cache_data_q : l1_rsp_rdata_i,
     b_element_addr[2:0],
     dtype_q == NPU_DTYPE_INT4 && b_element_index[0],
     dtype_q
@@ -733,13 +746,15 @@ module npu_matrix_multi_dtype_outer_engine #(
 
     case (state_q)
       ST_A_REQ: begin
-        l1_req_valid_o = a_beat_addr[63:20] == 0;
+        l1_req_valid_o =
+          !a_read_cache_hit && a_beat_addr[63:20] == 0;
         l1_req_addr_o = a_beat_addr[19:0];
       end
       ST_A_RSP:
         l1_rsp_ready_o = 1'b1;
       ST_B_REQ: begin
-        l1_req_valid_o = b_beat_addr[63:20] == 0;
+        l1_req_valid_o =
+          !b_read_cache_hit && b_beat_addr[63:20] == 0;
         l1_req_addr_o = b_beat_addr[19:0];
       end
       ST_B_RSP:
@@ -828,6 +843,12 @@ module npu_matrix_multi_dtype_outer_engine #(
       b_load_col_q <= 5'd0;
       output_row_q <= 3'd0;
       output_col_q <= 5'd0;
+      a_read_cache_valid_q <= 1'b0;
+      a_read_cache_tag_q <= 61'd0;
+      a_read_cache_data_q <= 64'd0;
+      b_read_cache_valid_q <= 1'b0;
+      b_read_cache_tag_q <= 61'd0;
+      b_read_cache_data_q <= 64'd0;
       pe_request_sequence_q <= 8'd0;
       c_write_data_q <= 64'd0;
       c_write_strobe_q <= 8'd0;
@@ -863,9 +884,11 @@ module npu_matrix_multi_dtype_outer_engine #(
       )
         operand_load_cycle_count <= operand_load_cycle_count + 1'b1;
       if (
-        (state_q == ST_A_REQ && a_beat_addr[63:20] == 0 &&
+        (state_q == ST_A_REQ && !a_read_cache_hit &&
+         a_beat_addr[63:20] == 0 &&
          !l1_req_ready_i) ||
-        (state_q == ST_B_REQ && b_beat_addr[63:20] == 0 &&
+        (state_q == ST_B_REQ && !b_read_cache_hit &&
+         b_beat_addr[63:20] == 0 &&
          !l1_req_ready_i) ||
         ((state_q == ST_A_RSP || state_q == ST_B_RSP) &&
          !l1_rsp_valid_i)
@@ -893,6 +916,8 @@ module npu_matrix_multi_dtype_outer_engine #(
           fault_addr_q <= 48'd0;
           progress_q <= 64'd0;
           if (task_valid_i) begin
+            a_read_cache_valid_q <= 1'b0;
+            b_read_cache_valid_q <= 1'b0;
             compute_cycle_count <= 64'd0;
             base_multiplier_slot_count <= 64'd0;
             useful_product_count <= 64'd0;
@@ -1027,7 +1052,20 @@ module npu_matrix_multi_dtype_outer_engine #(
         ST_A_REQ:
           if (a_beat_addr[63:20] != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, a_beat_addr[47:0]);
-          else if (l1_req_ready_i)
+          else if (a_read_cache_hit) begin
+            a_local_q[a_load_row_q[1:0]][a_load_k_q[1:0]] <=
+              loaded_a_value[15:0];
+            if (a_load_k_q + 1 < valid_k_q) begin
+              a_load_k_q <= a_load_k_q + 1'b1;
+            end else if (a_load_row_q + 1 < valid_rows_q) begin
+              a_load_row_q <= a_load_row_q + 1'b1;
+              a_load_k_q <= 3'd0;
+            end else begin
+              b_load_k_q <= 3'd0;
+              b_load_col_q <= 5'd0;
+              state_q <= ST_B_REQ;
+            end
+          end else if (l1_req_ready_i)
             state_q <= ST_A_RSP;
 
         ST_A_RSP:
@@ -1038,6 +1076,9 @@ module npu_matrix_multi_dtype_outer_engine #(
                 a_beat_addr[47:0]
               );
             else begin
+              a_read_cache_valid_q <= 1'b1;
+              a_read_cache_tag_q <= a_beat_addr[63:3];
+              a_read_cache_data_q <= l1_rsp_rdata_i;
               a_local_q[a_load_row_q[1:0]][a_load_k_q[1:0]] <=
                 loaded_a_value[15:0];
               if (a_load_k_q + 1 < valid_k_q) begin
@@ -1058,7 +1099,18 @@ module npu_matrix_multi_dtype_outer_engine #(
         ST_B_REQ:
           if (b_beat_addr[63:20] != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, b_beat_addr[47:0]);
-          else if (l1_req_ready_i)
+          else if (b_read_cache_hit) begin
+            b_local_q[b_load_k_q[1:0]][b_load_col_q[3:0]] <=
+              loaded_b_value[15:0];
+            if (b_load_col_q + 1 < valid_cols_q) begin
+              b_load_col_q <= b_load_col_q + 1'b1;
+            end else if (b_load_k_q + 1 < valid_k_q) begin
+              b_load_k_q <= b_load_k_q + 1'b1;
+              b_load_col_q <= 5'd0;
+            end else begin
+              state_q <= ST_CORE_ISSUE;
+            end
+          end else if (l1_req_ready_i)
             state_q <= ST_B_RSP;
 
         ST_B_RSP:
@@ -1069,6 +1121,9 @@ module npu_matrix_multi_dtype_outer_engine #(
                 b_beat_addr[47:0]
               );
             else begin
+              b_read_cache_valid_q <= 1'b1;
+              b_read_cache_tag_q <= b_beat_addr[63:3];
+              b_read_cache_data_q <= l1_rsp_rdata_i;
               b_local_q[b_load_k_q[1:0]][b_load_col_q[3:0]] <=
                 loaded_b_value[15:0];
               if (b_load_col_q + 1 < valid_cols_q) begin

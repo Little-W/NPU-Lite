@@ -1068,6 +1068,24 @@ module tb_npu_matrix_stream;
         total_gap_cycles,
         max_gap_cycles
       );
+    if (l1_read_requests > 64'd38400)
+      $fatal(
+        1,
+        "Matrix input beat reuse regressed: reads=%0d limit=38400",
+        l1_read_requests
+      );
+    if (outer_load_cycles > 64'd184320)
+      $fatal(
+        1,
+        "Matrix input load cycles regressed: cycles=%0d limit=184320",
+        outer_load_cycles
+      );
+    if (execution_window > 64'd213168)
+      $fatal(
+        1,
+        "Matrix execution window regressed: cycles=%0d limit=213168",
+        execution_window
+      );
 
     $display(
       "MATRIX_STREAM_SUMMARY tasks=%0d gemm=%0d gemm_accum=%0d m=%0d n=%0d k=%0d",
