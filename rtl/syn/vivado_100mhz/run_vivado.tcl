@@ -1,6 +1,6 @@
 if {($argc != 4) && ($argc != 5)} {
   puts stderr \
-    "usage: run_vivado.tcl BUILD_DIR PART PERIOD_NS JOBS ?start_mode?"
+    "usage: run_vivado.tcl BUILD_DIR PART PERIOD_NS JOBS ?run_mode?"
   exit 2
 }
 
@@ -8,11 +8,14 @@ set build_dir [file normalize [lindex $argv 0]]
 set part_name [lindex $argv 1]
 set period_ns [lindex $argv 2]
 set jobs [lindex $argv 3]
-set start_mode full
+set run_mode full
 if {$argc == 5} {
-  set start_mode [lindex $argv 4]
-  if {$start_mode ne "post_synth_only"} {
-    puts stderr "ERROR: unsupported start mode: $start_mode"
+  set run_mode [lindex $argv 4]
+  if {
+    ($run_mode ne "post_synth_only") &&
+    ($run_mode ne "post_synth_resume")
+  } {
+    puts stderr "ERROR: unsupported run mode: $run_mode"
     exit 2
   }
 }
@@ -306,47 +309,68 @@ proc write_stage_reports {
   return [dict create setup $setup_metrics hold $hold_metrics]
 }
 
-set rtl_candidates [list \
-  [file join $rtl_root npu_rtl_pkg.sv] \
-  [file join $rtl_root engines npu_engine_pkg.sv]]
-foreach rtl_file [lsort [glob -nocomplain \
-    [file join $rtl_root dip dip_*.sv]]] {
-  lappend rtl_candidates $rtl_file
-}
-foreach subdir {control memory engines top} {
+if {$run_mode eq "post_synth_resume"} {
+  set post_synth_checkpoint [file join $build_dir post_synth.dcp]
+  if {![file exists $post_synth_checkpoint]} {
+    puts stderr \
+      "ERROR: post-synthesis checkpoint does not exist: $post_synth_checkpoint"
+    exit 2
+  }
+
+  puts "INFO: resuming implementation from $post_synth_checkpoint"
+  open_checkpoint $post_synth_checkpoint
+  if {[get_property PART [current_design]] ne $part_name} {
+    puts stderr \
+      "ERROR: checkpoint part [get_property PART [current_design]] does not match $part_name"
+    exit 2
+  }
+  assert_clock_source_constraints
+  set post_synth_metrics [dict create \
+    setup [timing_violation_metrics setup] \
+    hold [timing_violation_metrics hold]]
+} else {
+  set rtl_candidates [list \
+    [file join $rtl_root npu_rtl_pkg.sv] \
+    [file join $rtl_root engines npu_engine_pkg.sv]]
   foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root $subdir npu_*.sv]]] {
-    if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
-      lappend rtl_candidates $rtl_file
+      [file join $rtl_root dip dip_*.sv]]] {
+    lappend rtl_candidates $rtl_file
+  }
+  foreach subdir {control memory engines top} {
+    foreach rtl_file [lsort [glob -nocomplain \
+        [file join $rtl_root $subdir npu_*.sv]]] {
+      if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
+        lappend rtl_candidates $rtl_file
+      }
     }
   }
-}
-set rtl_files [unique_normalized_files $rtl_candidates]
+  set rtl_files [unique_normalized_files $rtl_candidates]
 
-puts "INFO: part=$part_name period_ns=$period_ns jobs=$jobs"
-puts \
-  "INFO: rtl_input_count=[llength $rtl_candidates] unique_rtl_file_count=[llength $rtl_files]"
-read_verilog -sv $rtl_files
+  puts "INFO: part=$part_name period_ns=$period_ns jobs=$jobs"
+  puts \
+    "INFO: rtl_input_count=[llength $rtl_candidates] unique_rtl_file_count=[llength $rtl_files]"
+  read_verilog -sv $rtl_files
 
-set xdc_file [file join $script_dir npu_single_core_100mhz.xdc]
-read_xdc [list $xdc_file]
+  set xdc_file [file join $script_dir npu_single_core_100mhz.xdc]
+  read_xdc [list $xdc_file]
 
-synth_design \
-  -top $top_name \
-  -part $part_name \
-  -flatten_hierarchy rebuilt \
-  -mode out_of_context
+  synth_design \
+    -top $top_name \
+    -part $part_name \
+    -flatten_hierarchy rebuilt \
+    -mode out_of_context
 
-opt_design
-write_checkpoint -force [file join $build_dir post_synth.dcp]
-assert_clock_source_constraints
-set post_synth_metrics \
-  [write_stage_reports \
-    $build_dir post_synth $timing_path_count $part_name $period_ns]
+  opt_design
+  write_checkpoint -force [file join $build_dir post_synth.dcp]
+  assert_clock_source_constraints
+  set post_synth_metrics \
+    [write_stage_reports \
+      $build_dir post_synth $timing_path_count $part_name $period_ns]
 
-if {$start_mode eq "post_synth_only"} {
-  puts "INFO: post-synthesis reports=$build_dir"
-  exit
+  if {$run_mode eq "post_synth_only"} {
+    puts "INFO: post-synthesis reports=$build_dir"
+    exit
+  }
 }
 
 place_design
