@@ -1199,6 +1199,7 @@ module tb_npu_single_core;
         int unsigned weight_bytes;
         int unsigned input_bytes;
         int unsigned output_bytes;
+        int unsigned expected_master_writes;
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         int unsigned logits_bytes;
         int unsigned dma_command_count;
@@ -1372,6 +1373,9 @@ module tb_npu_single_core;
               "OUTPUT_BYTES plusarg is missing");
         check($value$plusargs("OUTPUT_DDR=%d", output_ddr),
               "OUTPUT_DDR plusarg is missing");
+        check($value$plusargs(
+                  "EXPECTED_MASTER_WRITES=%d", expected_master_writes),
+              "EXPECTED_MASTER_WRITES plusarg is missing");
         check($value$plusargs("SCORE_HEX=%s", score_hex),
               "SCORE_HEX plusarg is missing");
         check($value$plusargs("SCORE_BYTES=%d", score_bytes),
@@ -1717,13 +1721,13 @@ module tb_npu_single_core;
               system_bus_write_handshakes,
               "large Transformer output B count is incorrect");
 `else
-        check(system_bus_write_handshakes == ((output_bytes + 7) / 8),
+        check(system_bus_write_handshakes == expected_master_writes,
               "Transformer AXI Master write count is incorrect");
-        check(system_aw_handshakes_q == ((output_bytes + 7) / 8),
+        check(system_aw_handshakes_q == expected_master_writes,
               "Transformer output AW count is incorrect");
-        check(system_w_handshakes_q == ((output_bytes + 7) / 8),
+        check(system_w_handshakes_q == expected_master_writes,
               "Transformer output W count is incorrect");
-        check(system_b_handshakes_q == ((output_bytes + 7) / 8),
+        check(system_b_handshakes_q == expected_master_writes,
               "Transformer output B count is incorrect");
 `endif
 `endif

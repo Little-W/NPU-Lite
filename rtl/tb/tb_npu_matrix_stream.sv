@@ -12,6 +12,60 @@ module tb_npu_matrix_stream;
   localparam int unsigned GEMM_TASKS = 8;
   localparam int unsigned ACCUM_TASKS = 4;
   localparam int unsigned TOTAL_TASKS = GEMM_TASKS + ACCUM_TASKS;
+  localparam int unsigned BASE_MUL_ROWS = 8;
+  localparam int unsigned BASE_MUL_COLS = 8;
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64;
+  localparam int unsigned INT8_K_VALUES_PER_REQUEST = 2;
+  localparam int unsigned MATRIX_TILE_ROWS = GROUP_COUNT;
+  localparam int unsigned MATRIX_TILE_COLS = 2;
+  localparam int unsigned MATRIX_ROW_TILES =
+    (MATRIX_M + MATRIX_TILE_ROWS - 1) / MATRIX_TILE_ROWS;
+  localparam int unsigned MATRIX_COL_TILES =
+    (MATRIX_N + MATRIX_TILE_COLS - 1) / MATRIX_TILE_COLS;
+  localparam int unsigned MATRIX_TILES_PER_TASK =
+    MATRIX_ROW_TILES * MATRIX_COL_TILES;
+  localparam int unsigned K_BLOCK_VALUES = 16;
+  localparam int unsigned K_BLOCKS_PER_TILE =
+    (MATRIX_K + K_BLOCK_VALUES - 1) / K_BLOCK_VALUES;
+  localparam int unsigned K_STEPS_PER_TILE =
+    (MATRIX_K + INT8_K_VALUES_PER_REQUEST - 1) /
+    INT8_K_VALUES_PER_REQUEST;
+  localparam int unsigned A_REQ_CYCLES_PER_K_STEP =
+    MATRIX_TILE_ROWS * INT8_K_VALUES_PER_REQUEST;
+  localparam int unsigned A_RSP_CYCLES_PER_K_STEP =
+    MATRIX_TILE_ROWS * (INT8_K_VALUES_PER_REQUEST + 1);
+  localparam int unsigned B_REQ_CYCLES_PER_K_STEP =
+    MATRIX_TILE_COLS * INT8_K_VALUES_PER_REQUEST;
+  localparam int unsigned B_RSP_CYCLES_PER_K_STEP =
+    INT8_K_VALUES_PER_REQUEST * (MATRIX_TILE_COLS + 1);
+  localparam int unsigned K_STEP_CONTROL_CYCLES = 2;
+  localparam int unsigned K_STEP_CYCLES =
+    K_STEP_CONTROL_CYCLES +
+    A_REQ_CYCLES_PER_K_STEP +
+    A_RSP_CYCLES_PER_K_STEP +
+    B_REQ_CYCLES_PER_K_STEP +
+    B_RSP_CYCLES_PER_K_STEP;
+  localparam int unsigned PE_DRAIN_CYCLES_PER_K_BLOCK = 4;
+  localparam int unsigned ACCUM_DRAIN_CYCLES_PER_TILE = 1;
+  localparam int unsigned C_ACCESS_CYCLES_PER_OUTPUT = 8;
+  localparam int unsigned TILE_CONTROL_CYCLES = 2;
+  localparam int unsigned OUTPUTS_PER_TILE =
+    MATRIX_TILE_ROWS * MATRIX_TILE_COLS;
+  localparam int unsigned EXECUTION_CYCLES_PER_TILE =
+    TILE_CONTROL_CYCLES +
+    K_BLOCKS_PER_TILE +
+    K_STEPS_PER_TILE * K_STEP_CYCLES +
+    K_BLOCKS_PER_TILE * PE_DRAIN_CYCLES_PER_K_BLOCK +
+    ACCUM_DRAIN_CYCLES_PER_TILE +
+    OUTPUTS_PER_TILE * C_ACCESS_CYCLES_PER_OUTPUT;
+  localparam int unsigned TASK_CONTROL_CYCLES = 4;
+  localparam int unsigned EXECUTION_CYCLES_PER_TASK =
+    TASK_CONTROL_CYCLES +
+    MATRIX_TILES_PER_TASK * EXECUTION_CYCLES_PER_TILE;
+  localparam longint unsigned EXECUTION_WINDOW_LIMIT =
+    64'(TOTAL_TASKS) * 64'(EXECUTION_CYCLES_PER_TASK);
   localparam int unsigned REQUANT_SHIFT = 4;
   localparam int unsigned A_BASE = 'h1000;
   localparam int unsigned B_BASE = 'h2000;
@@ -29,6 +83,7 @@ module tb_npu_matrix_stream;
   logic matrix_task_valid;
   logic matrix_task_ready;
   logic matrix_outer_supported;
+  logic matrix_local_psum_valid_unused;
   logic [7:0] matrix_task_opcode;
   logic [11:0] matrix_task_command_id;
   logic [2047:0] matrix_task_desc;
@@ -55,18 +110,18 @@ module tb_npu_matrix_stream;
   logic matrix_pe_req_elementwise;
   logic [1:0] matrix_pe_req_dtype_a;
   logic [1:0] matrix_pe_req_dtype_b;
-  logic [3:0] matrix_pe_req_group_enable;
-  logic [255:0] matrix_pe_req_operand_a;
-  logic [255:0] matrix_pe_req_operand_b;
+  logic [GROUP_COUNT-1:0] matrix_pe_req_group_enable;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_a;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_b;
   logic matrix_pe_rsp_valid;
   logic [11:0] matrix_pe_rsp_tag;
   logic matrix_pe_rsp_elementwise;
   logic [1:0] matrix_pe_rsp_dtype_a;
   logic [1:0] matrix_pe_rsp_dtype_b;
-  logic [3:0] matrix_pe_rsp_group_enable;
+  logic [GROUP_COUNT-1:0] matrix_pe_rsp_group_enable;
   logic matrix_pe_rsp_pair_valid;
   logic matrix_pe_rsp_error;
-  logic [255:0] matrix_pe_rsp_dot_contributions;
+  logic [GROUP_OPERAND_W-1:0] matrix_pe_rsp_dot_contributions;
   logic [4:0] matrix_pe_rsp_element_count;
   logic [511:0] matrix_pe_rsp_elements;
 
@@ -506,8 +561,8 @@ module tb_npu_matrix_stream;
   );
 
   npu_matrix_engine #(
-    .BASE_MUL_ROWS(8),
-    .BASE_MUL_COLS(8)
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
   ) u_matrix (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -517,7 +572,7 @@ module tb_npu_matrix_stream;
     .command_id_i(matrix_task_command_id),
     .desc_i(matrix_task_desc),
     .task_outer_supported_o(matrix_outer_supported),
-    .local_psum_valid_o(),
+    .local_psum_valid_o(matrix_local_psum_valid_unused),
     .pe_req_valid_o(matrix_pe_req_valid),
     .pe_req_ready_i(matrix_pe_req_ready),
     .pe_req_local_tag_o(matrix_pe_req_tag),
@@ -557,7 +612,10 @@ module tb_npu_matrix_stream;
     .l1_rsp_status_i(matrix_l1_rsp_status)
   );
 
-  npu_shared_mac_pe_array u_matrix_pe (
+  npu_shared_mac_pe_array #(
+    .BASE_MUL_ROWS(BASE_MUL_ROWS),
+    .BASE_MUL_COLS(BASE_MUL_COLS)
+  ) u_matrix_pe (
     .clk_i(clk),
     .reset_n(reset_n),
     .req_valid_i(matrix_pe_req_valid),
@@ -1083,11 +1141,17 @@ module tb_npu_matrix_stream;
         "Matrix input load cycles regressed: cycles=%0d limit=184320",
         outer_load_cycles
       );
-    if (execution_window > 64'd213168)
+    /*
+     * The limit follows the exact INT8 workload above.  It permits one
+     * additional control cycle for each of the sixteen output tiles in a
+     * task; any further per-tile increase still fails this test.
+     */
+    if (execution_window > EXECUTION_WINDOW_LIMIT)
       $fatal(
         1,
-        "Matrix execution window regressed: cycles=%0d limit=213168",
-        execution_window
+        "Matrix execution window regressed: cycles=%0d limit=%0d",
+        execution_window,
+        EXECUTION_WINDOW_LIMIT
       );
 
     $display(

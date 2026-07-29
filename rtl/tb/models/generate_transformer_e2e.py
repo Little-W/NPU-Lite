@@ -45,6 +45,86 @@ def byte_lines(values: bytes | tuple[int, ...]) -> str:
     return "".join(f"{int(value) & 0xff:02x}\n" for value in values)
 
 
+def output_store_write_requests(result: object) -> int:
+    """Count AXI write requests made by the generated output-store tasks."""
+
+    elements_per_beat = {
+        "int4": 16,
+        "int8": 8,
+        "int16": 4,
+        "int32": 2,
+    }
+    bytes_per_element = {
+        "int4": 0,
+        "int8": 1,
+        "int16": 2,
+        "int32": 4,
+    }
+    writes = 0
+    store_count = 0
+    for task in result.tasks:
+        if not task.name.startswith("__store_output_"):
+            continue
+        store_count += 1
+        if task.engine != "dma" or task.opcode != "COPY_1D":
+            raise RuntimeError(
+                f"unsupported output store {task.name}: "
+                f"{task.engine}/{task.opcode}"
+            )
+        common = task.descriptor["common"]
+        dma = task.descriptor["dma"]
+        source = common["src0"]
+        destination = common["dst"]
+        dtype = str(source["dtype"])
+        if (
+            source["space"] != "l1"
+            or destination["space"] != "ddr"
+            or str(destination["dtype"]) != dtype
+            or int(dma["rank"]) != 1
+            or len(dma["shape"]) != 1
+            or dtype not in elements_per_beat
+        ):
+            raise RuntimeError(
+                f"unsupported output store descriptor in {task.name}"
+            )
+
+        remaining = int(dma["shape"][0])
+        source_addr = int(source["addr"])
+        destination_addr = int(destination["addr"])
+        source_nibble = int(dma.get("src_nibble", 0))
+        destination_nibble = int(dma.get("dst_nibble", 0))
+        per_beat = elements_per_beat[dtype]
+        element_bytes = bytes_per_element[dtype]
+        while remaining:
+            can_use_full_beat = (
+                source_addr % 8 == 0
+                and destination_addr % 8 == 0
+                and source_nibble == 0
+                and destination_nibble == 0
+                and remaining >= per_beat
+            )
+            if can_use_full_beat:
+                remaining -= per_beat
+                source_addr += 8
+                destination_addr += 8
+            else:
+                remaining -= 1
+                if dtype == "int4":
+                    source_nibble ^= 1
+                    destination_nibble ^= 1
+                    if source_nibble == 0:
+                        source_addr += 1
+                    if destination_nibble == 0:
+                        destination_addr += 1
+                else:
+                    source_addr += element_bytes
+                    destination_addr += element_bytes
+            writes += 1
+    if store_count == 0:
+        raise RuntimeError("fixture has no output-store task")
+    return writes
+
+
 def build_c_address_config(
     result: object,
     output_dir: Path,
@@ -248,6 +328,7 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
         int(gaddr_bases["output"]) +
         int(output_binding["region_offset"])
     )
+    expected_master_writes = output_store_write_requests(result)
 
     command_path = output_dir / "commands.hex"
     weight_path = output_dir / "weights.hex"
@@ -305,6 +386,7 @@ def compile_fixture(model_path: Path, output_dir: Path) -> dict[str, object]:
             "bytes": int(output_binding["bytes"]),
             "expected": list(EXPECTED_OUTPUT),
         },
+        "expected_master_writes": expected_master_writes,
         "attention_score": {
             "l1_addr": int(score_tensor.l1_addr),
             "bytes": len(EXPECTED_SCORE),
@@ -382,6 +464,7 @@ def run_simulator(binary: Path, artifacts: dict[str, object]) -> None:
         f"+EXPECTED_HEX={Path(artifacts['expected_path']).resolve()}",
         f"+OUTPUT_BYTES={output_info['bytes']}",
         f"+OUTPUT_DDR={output_info['ddr_addr']}",
+        f"+EXPECTED_MASTER_WRITES={manifest['expected_master_writes']}",
         f"+SCORE_HEX={Path(artifacts['score_path']).resolve()}",
         f"+SCORE_BYTES={score_info['bytes']}",
         f"+SCORE_L1={score_info['l1_addr']}",
