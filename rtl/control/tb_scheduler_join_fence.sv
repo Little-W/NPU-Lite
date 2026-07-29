@@ -621,6 +621,7 @@ module tb_scheduler_join_fence;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(scheduler_quiescent),
+    .engine_quiescent_o(),
     .task_occupancy_o(task_occupancy)
   );
   /* verilator lint_on PINCONNECTEMPTY */

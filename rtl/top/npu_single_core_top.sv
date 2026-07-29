@@ -370,21 +370,6 @@ module npu_single_core_top #(
     assign functional_reset_n = crg_core_reset_n &&
                                 !internal_soft_reset_pulse;
 
-    /*
-     * Global idle control must not depend on decoded descriptor data.
-     * The scheduler already retains an active bit until completion and a
-     * dispatch-valid bit until the engine accepts the next task.  Those
-     * registered states therefore describe engine quiescence without
-     * pulling descriptor decode or engine task-ready logic into the clock,
-     * reset, DVFS, and power-control paths.
-     */
-    assign engine_quiescent = {
-        !complex_done_ready && !complex_task_valid,
-        !vector_done_ready && !vector_task_valid,
-        !matrix_done_ready && !matrix_task_valid,
-        !dma_done_ready && !dma_task_valid
-    };
-
     assign module_idle = {
         mif_idle,
         l1_idle,
@@ -784,6 +769,7 @@ module npu_single_core_top #(
         ),
         .scheduler_idle_o(scheduler_idle),
         .scheduler_quiescent_o(scheduler_quiescent),
+        .engine_quiescent_o(engine_quiescent),
         .task_occupancy_o(task_occupancy)
     );
 

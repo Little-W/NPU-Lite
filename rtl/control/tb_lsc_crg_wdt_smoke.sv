@@ -69,6 +69,7 @@ module tb_lsc_crg_wdt_smoke;
   logic [7:0] module_clk_en;
   logic [7:0] module_idle;
   logic [7:0] module_clk_active;
+  logic [3:0] engine_quiescent;
   logic core_reset_n;
   logic noc_reset_n;
   logic core_clk_gated;
@@ -95,7 +96,7 @@ module tb_lsc_crg_wdt_smoke;
     .cfe_idle_i(cfe_idle),
     .ts_idle_i(1'b1),
     .ts_quiescent_i(1'b1),
-    .eng_quiescent_i(4'hf),
+    .eng_quiescent_i(engine_quiescent),
     .l1_idle_i(1'b1),
     .l1_write_idle_i(1'b1),
     .mif_idle_i(1'b1),
@@ -231,6 +232,7 @@ module tb_lsc_crg_wdt_smoke;
     dvfs_req                 = 1'b0;
     module_clk_en            = 8'd0;
     module_idle              = 8'hff;
+    engine_quiescent         = 4'hf;
     s_axi_idle               = 1'b1;
     cmd_ingress_idle         = 1'b1;
     cfe_idle                 = 1'b1;
@@ -359,7 +361,20 @@ module tb_lsc_crg_wdt_smoke;
 
     cmd_ingress_idle = 1'b0;
     cfe_idle = 1'b0;
+    engine_quiescent = 4'b1110;
     soft_reset_req = 1'b1;
+    repeat (4) @(posedge clk);
+    #1;
+    if (internal_soft_reset_pulse || (eng_abort != 4'hf)) begin
+      $fatal(1, "soft reset did not wait for active engine work");
+    end
+    engine_quiescent = 4'b0111;
+    repeat (4) @(posedge clk);
+    #1;
+    if (internal_soft_reset_pulse || (eng_abort != 4'hf)) begin
+      $fatal(1, "soft reset did not wait for staged engine work");
+    end
+    engine_quiescent = 4'hf;
     wait (internal_soft_reset_pulse);
     cmd_ingress_idle = 1'b1;
     cfe_idle = 1'b1;

@@ -398,6 +398,7 @@ module npu_task_scheduler #(
   output logic          matrix_done_protocol_error_o,
   output logic          scheduler_idle_o,
   output logic          scheduler_quiescent_o,
+  output logic [3:0]    engine_quiescent_o,
   output logic [15:0]   task_occupancy_o
 );
   import npu_rtl_pkg::*;
@@ -1984,6 +1985,18 @@ module npu_task_scheduler #(
       && !event_publish_pending_valid_q
       && !ctl_active_q
       && !ctl_rsp_valid_q;
+  /*
+   * This status is intentionally formed only from scheduler registers.
+   * A staged dispatch keeps its engine awake before acceptance, and an
+   * active entry keeps it awake through the completion handshake.
+   * Bit order is {Complex, Vector, Matrix, DMA}.
+   */
+  assign engine_quiescent_o = {
+      !(complex_active_q || complex_dispatch_valid_q),
+      !(vector_active_q || vector_dispatch_valid_q),
+      !(matrix_active_q || matrix_dispatch_valid_q),
+      !(dma_active_q || dma_dispatch_valid_q)
+  };
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

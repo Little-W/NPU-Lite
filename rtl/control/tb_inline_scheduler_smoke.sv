@@ -340,6 +340,7 @@ module tb_inline_scheduler_smoke;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(scheduler_idle),
     .scheduler_quiescent_o(scheduler_quiescent),
+    .engine_quiescent_o(),
     .task_occupancy_o(task_occupancy)
   );
 

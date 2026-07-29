@@ -751,6 +751,7 @@ module tb_npu_matrix_stream;
     .matrix_done_protocol_error_o(),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(),
+    .engine_quiescent_o(),
     .task_occupancy_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */

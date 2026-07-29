@@ -26,6 +26,7 @@ module tb_scheduler_dual_matrix;
   logic [7:0] task_query_status;
   logic [63:0] task_query_progress;
   logic same_cycle_done_accept_seen_q;
+  logic [3:0] engine_quiescent;
   int unsigned accepted_count_q;
 
   always #5 clk = ~clk;
@@ -167,6 +168,8 @@ module tb_scheduler_dual_matrix;
                $fatal(1, "fourth Matrix ID mismatch");
           4: if (matrix_task_command_id != 12'h023)
                $fatal(1, "fifth Matrix ID mismatch");
+          5: if (matrix_task_command_id != 12'h031)
+               $fatal(1, "sixth Matrix ID mismatch");
           default: $fatal(1, "unexpected Matrix acceptance");
         endcase
         accepted_count_q <= accepted_count_q + 1;
@@ -286,6 +289,7 @@ module tb_scheduler_dual_matrix;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(),
+    .engine_quiescent_o(engine_quiescent),
     .task_occupancy_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -311,22 +315,31 @@ module tb_scheduler_dual_matrix;
     repeat (4) @(posedge clk);
     @(negedge clk);
     reset_n = 1'b1;
+    @(negedge clk);
+    if (engine_quiescent != 4'hf)
+      $fatal(1, "engine quiescent reset value is incorrect");
 
     submit_matrix(10'h011);
     submit_matrix(10'h012);
     wait_for_accept_count(2);
     if (dut.matrix_active_valid_q != 2'b11)
       $fatal(1, "two Matrix instructions were not retained");
+    if (engine_quiescent[1])
+      $fatal(1, "Matrix reported quiescent with two active instructions");
     if (!matrix_done_ready)
       $fatal(1, "completion ready was low with active Matrix work");
 
     complete_matrix(12'h012, 64'd22);
+    if (engine_quiescent[1])
+      $fatal(1, "Matrix reported quiescent with one active instruction");
     check_task(12'h012, 4'd3, NPU_STATUS_SUCCESS, 64'd22);
     check_task(12'h011, 4'd2, NPU_STATUS_SUCCESS, 64'd0);
     complete_matrix(12'h011, 64'd11);
     check_task(12'h011, 4'd3, NPU_STATUS_SUCCESS, 64'd11);
     if (dut.matrix_active_valid_q != 2'b00)
       $fatal(1, "reverse-order completions did not empty the table");
+    if (!engine_quiescent[1])
+      $fatal(1, "Matrix did not become quiescent after both completions");
 
     submit_matrix(10'h021);
     wait_for_accept_count(3);
@@ -349,6 +362,8 @@ module tb_scheduler_dual_matrix;
     #1;
     if (!(matrix_done_ready && matrix_task_valid && matrix_task_ready))
       $fatal(1, "completion did not create same-cycle acceptance capacity");
+    if (engine_quiescent[1])
+      $fatal(1, "Matrix quiescent pulsed during completion/replacement");
     @(posedge clk);
     @(negedge clk);
     matrix_done_valid = 1'b0;
@@ -357,6 +372,8 @@ module tb_scheduler_dual_matrix;
     wait_for_accept_count(4);
     if (!same_cycle_done_accept_seen_q)
       $fatal(1, "same-cycle Matrix completion/acceptance was not observed");
+    if (engine_quiescent[1])
+      $fatal(1, "Matrix reported quiescent after same-cycle replacement");
     check_task(12'h021, 4'd3, NPU_STATUS_SUCCESS, 64'd21);
     check_task(12'h022, 4'd2, NPU_STATUS_SUCCESS, 64'd0);
 
@@ -389,6 +406,30 @@ module tb_scheduler_dual_matrix;
     complete_matrix(12'h022, 64'd22);
     if (dut.matrix_active_valid_q != 2'b00)
       $fatal(1, "final completions did not empty the active table");
+    if (!engine_quiescent[1])
+      $fatal(1, "Matrix did not return to quiescent state");
+
+    submit_matrix(10'h031);
+    wait_for_accept_count(6);
+    @(negedge clk);
+    matrix_task_ready = 1'b0;
+    submit_matrix(10'h032);
+    cycles = 0;
+    while (!dut.matrix_dispatch_valid_q && (cycles < 1024)) begin
+      @(negedge clk);
+      cycles++;
+    end
+    if (!dut.matrix_dispatch_valid_q || engine_quiescent[1])
+      $fatal(1, "Matrix active/staged reset fixture is incorrect");
+    @(negedge clk);
+    abort = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    if ((dut.matrix_active_valid_q != 2'b00) ||
+        dut.matrix_dispatch_valid_q ||
+        !engine_quiescent[1])
+      $fatal(1, "Matrix abort did not release active/staged state");
+    abort = 1'b0;
 
     $display(
       "PASS: scheduler retained two Matrix instructions and routed completions by command ID"

@@ -5,6 +5,7 @@ module tb_scheduler_dispatch_prefetch;
 
   logic clk;
   logic reset_n;
+  logic abort;
   logic cfe_cmd_valid;
   logic cfe_cmd_ready;
   logic [127:0] cfe_cmd;
@@ -33,6 +34,7 @@ module tb_scheduler_dispatch_prefetch;
   logic complex_done_ready;
   logic [11:0] complex_done_command_id;
   logic complex_busy_q;
+  logic [3:0] engine_quiescent;
 
   int unsigned cycle_q;
   int unsigned dma_first_fire_count_q;
@@ -55,6 +57,17 @@ module tb_scheduler_dispatch_prefetch;
     (dma_same_cycle_ready && dma_done_valid && dma_done_ready);
   assign vector_task_ready = !vector_busy_q;
   assign complex_task_ready = !complex_busy_q;
+
+  always @(negedge clk) begin
+    if (engine_quiescent !== {
+      !(dut.complex_active_q || dut.complex_dispatch_valid_q),
+      !(dut.vector_active_q || dut.vector_dispatch_valid_q),
+      !(dut.matrix_active_q || dut.matrix_dispatch_valid_q),
+      !(dut.dma_active_q || dut.dma_dispatch_valid_q)
+    }) begin
+      $fatal(1, "engine quiescent status did not match scheduler state");
+    end
+  end
 
   function automatic logic [127:0] make_command(
     input logic [5:0] command_opcode,
@@ -99,6 +112,7 @@ module tb_scheduler_dispatch_prefetch;
   task automatic apply_reset;
     begin
       reset_n = 1'b0;
+      abort = 1'b0;
       cfe_cmd_valid = 1'b0;
       cfe_cmd = 128'd0;
       dma_done_valid = 1'b0;
@@ -252,7 +266,7 @@ module tb_scheduler_dispatch_prefetch;
     .reset_n(reset_n),
     .enable_i(1'b1),
     .quiesce_i(1'b0),
-    .abort_i(1'b0),
+    .abort_i(abort),
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
     .cfe_cmd_i(cfe_cmd),
@@ -352,6 +366,7 @@ module tb_scheduler_dispatch_prefetch;
     .matrix_done_protocol_error_o(),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(),
+    .engine_quiescent_o(engine_quiescent),
     .task_occupancy_o()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -361,6 +376,7 @@ module tb_scheduler_dispatch_prefetch;
 
     clk = 1'b0;
     reset_n = 1'b0;
+    abort = 1'b0;
     cfe_cmd_valid = 1'b0;
     cfe_cmd = 128'd0;
     dma_done_valid = 1'b0;
@@ -378,6 +394,8 @@ module tb_scheduler_dispatch_prefetch;
     wait (dma_first_fire_count_q == 1);
     wait (dma_task_valid && !dma_task_ready &&
           (dma_task_command_id == 12'h002));
+    if (engine_quiescent[0])
+      $fatal(1, "DMA reported quiescent with active and staged work");
     repeat (3) @(posedge clk);
     @(negedge clk);
     if (!dma_task_valid || dma_task_ready ||
@@ -387,6 +405,7 @@ module tb_scheduler_dispatch_prefetch;
     pulse_dma_done(12'h001);
     if ((dma_done_cycle_q != dma_second_fire_cycle_q) ||
         (dma_second_fire_count_q != 1) ||
+        engine_quiescent[0] ||
         !dma_done_ready ||
         (dut.task_state_q[0] != NPU_TASK_SUCCESS) ||
         (dut.task_state_q[1] != NPU_TASK_RUNNING) ||
@@ -401,6 +420,8 @@ module tb_scheduler_dispatch_prefetch;
     pulse_dma_done(12'h002);
     if (dma_second_fire_count_q != 1)
       $fatal(1, "DMA staged task fired more than once");
+    if (!engine_quiescent[0])
+      $fatal(1, "DMA did not become quiescent after its final completion");
 
     apply_reset();
     submit_command(make_command(6'd16, 10'h011, vector_payload()));
@@ -408,6 +429,8 @@ module tb_scheduler_dispatch_prefetch;
     wait (vector_first_fire_count_q == 1);
     wait (vector_task_valid && !vector_task_ready &&
           (vector_task_command_id == 12'h012));
+    if (engine_quiescent[2])
+      $fatal(1, "Vector reported quiescent with active and staged work");
     repeat (3) @(posedge clk);
     @(negedge clk);
     if (!vector_task_valid || vector_task_ready ||
@@ -418,6 +441,7 @@ module tb_scheduler_dispatch_prefetch;
     wait (vector_second_fire_count_q == 1);
     @(negedge clk);
     if ((vector_second_fire_cycle_q - vector_done_cycle_q) != 1 ||
+        engine_quiescent[2] ||
         (dut.task_state_q[0] != NPU_TASK_SUCCESS) ||
         (dut.task_state_q[1] != NPU_TASK_RUNNING) ||
         (dut.task_command_id_q[dut.vector_active_slot_q] != 12'h012))
@@ -430,6 +454,8 @@ module tb_scheduler_dispatch_prefetch;
     pulse_vector_done(12'h012);
     if (vector_second_fire_count_q != 1)
       $fatal(1, "Vector staged task fired more than once");
+    if (!engine_quiescent[2])
+      $fatal(1, "Vector did not become quiescent after its final completion");
 
     apply_reset();
     submit_command(make_command(6'd26, 10'h021, complex_payload()));
@@ -437,6 +463,8 @@ module tb_scheduler_dispatch_prefetch;
     wait (complex_first_fire_count_q == 1);
     wait (complex_task_valid && !complex_task_ready &&
           (complex_task_command_id == 12'h022));
+    if (engine_quiescent[3])
+      $fatal(1, "Complex reported quiescent with active and staged work");
     repeat (3) @(posedge clk);
     @(negedge clk);
     if (!complex_task_valid || complex_task_ready ||
@@ -447,6 +475,7 @@ module tb_scheduler_dispatch_prefetch;
     wait (complex_second_fire_count_q == 1);
     @(negedge clk);
     if ((complex_second_fire_cycle_q - complex_done_cycle_q) != 1 ||
+        engine_quiescent[3] ||
         (dut.task_state_q[0] != NPU_TASK_SUCCESS) ||
         (dut.task_state_q[1] != NPU_TASK_RUNNING) ||
         (dut.task_command_id_q[dut.complex_active_slot_q] != 12'h022))
@@ -459,6 +488,24 @@ module tb_scheduler_dispatch_prefetch;
     pulse_complex_done(12'h022);
     if (complex_second_fire_count_q != 1)
       $fatal(1, "Complex staged task fired more than once");
+    if (!engine_quiescent[3])
+      $fatal(1, "Complex did not become quiescent after its final completion");
+
+    apply_reset();
+    submit_command(make_command(6'd5, 10'h031, dma_payload()));
+    submit_command(make_command(6'd5, 10'h032, dma_payload()));
+    wait (dma_task_valid && !dma_task_ready &&
+          (dma_task_command_id == 12'h032));
+    @(negedge clk);
+    abort = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    if (dut.dma_dispatch_valid_q || engine_quiescent[0])
+      $fatal(1, "DMA abort released active work before completion");
+    abort = 1'b0;
+    pulse_dma_done(12'h031);
+    if (!engine_quiescent[0])
+      $fatal(1, "DMA abort did not become quiescent after active drain");
 
     $display("TB_SCHEDULER_DISPATCH_PREFETCH_PASS");
     $finish;
