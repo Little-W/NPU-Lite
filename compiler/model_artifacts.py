@@ -370,6 +370,9 @@ def build_model_c_header(
             "#endif\n"
         )
     memory_macros += (
+        f"#ifndef {upper}_SYSTEM_MEMORY_BYTES\n"
+        f"#define {upper}_SYSTEM_MEMORY_BYTES {default_total_bytes}u\n"
+        "#endif\n"
         f"#ifndef {upper}_M_AXI_ADDR_BASE\n"
         f"#define {upper}_M_AXI_ADDR_BASE {upper}_SYSTEM_MEMORY_BASE\n"
         "#endif\n"
@@ -469,6 +472,12 @@ def build_model_c_header(
         f"{int(result.runtime['l1_bytes'])}u\n"
         f"#define {upper}_L1_BANKS "
         f"{int(result.runtime['l1_banks'])}u\n"
+        f"#define {upper}_L1_WORD_BYTES "
+        f"{int(result.runtime['l1_bank_statistics']['word_bytes'])}u\n"
+        f"#define {upper}_L1_WORDS_PER_BANK "
+        f"{int(result.runtime['l1_bank_statistics']['words_per_bank'])}u\n"
+        f"#define {upper}_L1_COMPILER_SELECTS_BANK "
+        f"{int(bool(result.runtime['l1_bank_statistics']['compiler_selects_bank']))}u\n"
         f"#define {upper}_DDR_BYTES "
         f"{int(result.runtime['ddr_bytes'])}u\n"
         f"#define {upper}_L1_ALLOCATION_END "
@@ -707,6 +716,9 @@ def build_model_manifest(
             "l1_base": result.runtime["l1_base"],
             "l1_bytes": result.runtime["l1_bytes"],
             "l1_banks": result.runtime["l1_banks"],
+            "l1_bank_statistics": result.runtime[
+                "l1_bank_statistics"
+            ],
             "l1_allocation_end": result.runtime[
                 "l1_allocation_end"
             ],
@@ -933,12 +945,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "provided command-line target options take precedence"
         ),
     )
-    parser.add_argument("--l1-base", type=parse_cli_int)
     parser.add_argument(
-        "--l1-bytes", type=parse_cli_int
+        "--l1-base",
+        type=parse_cli_int,
+        help="first byte address available to compiler-managed L1 storage",
     )
     parser.add_argument(
-        "--l1-banks", type=parse_cli_int
+        "--l1-bytes",
+        type=parse_cli_int,
+        help="total L1 capacity in bytes",
+    )
+    parser.add_argument(
+        "--l1-banks",
+        type=parse_cli_int,
+        help=(
+            "hardware L1 bank count used for compatibility checks and "
+            "statistics; RTL selects a bank from the word address"
+        ),
     )
     parser.add_argument(
         "--ddr-bytes",
@@ -948,16 +971,52 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "must not exceed 2^24"
         ),
     )
-    parser.add_argument("--mt", type=parse_cli_int)
-    parser.add_argument("--kt", type=parse_cli_int)
-    parser.add_argument("--nt", type=parse_cli_int)
     parser.add_argument(
-        "--base-mul-rows", type=parse_cli_int
+        "--mt",
+        type=parse_cli_int,
+        help=(
+            "M dimension of a data tile; this is not the 4-bit base "
+            "multiplier grid row count"
+        ),
     )
     parser.add_argument(
-        "--base-mul-cols", type=parse_cli_int
+        "--kt",
+        type=parse_cli_int,
+        help=(
+            "K dimension of a data tile; the current Matrix-B format "
+            "requires 16"
+        ),
     )
-    parser.add_argument("--task-entries", type=parse_cli_int)
+    parser.add_argument(
+        "--nt",
+        type=parse_cli_int,
+        help=(
+            "N dimension of a data tile; this is not the 4-bit base "
+            "multiplier grid column count, and the current Matrix-B "
+            "format requires 8"
+        ),
+    )
+    parser.add_argument(
+        "--base-mul-rows",
+        type=parse_cli_int,
+        help=(
+            "physical row count of the 4-bit base multiplier grid; "
+            "separate from the mt data-tile dimension"
+        ),
+    )
+    parser.add_argument(
+        "--base-mul-cols",
+        type=parse_cli_int,
+        help=(
+            "physical column count of the 4-bit base multiplier grid; "
+            "separate from the nt data-tile dimension"
+        ),
+    )
+    parser.add_argument(
+        "--task-entries",
+        type=parse_cli_int,
+        help="hardware Task Table capacity used to split host submissions",
+    )
     return parser.parse_args(argv)
 
 

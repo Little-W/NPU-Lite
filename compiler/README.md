@@ -316,17 +316,17 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 
 ### 7.1 配置编译目标硬件
 
-编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。模型拆分、矩阵 tile 规划、L1 地址分配和任务批次生成都会读取这些参数，因此编译时使用的配置必须与实际硬件一致。默认配置如下：
+编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，4-bit 基础乘法器网格尺寸参与矩阵分组代价计算，`mt`、`kt`、`nt` 描述数据 tile。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与实际硬件一致。默认配置如下：
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
 | `l1_base` | 4096 (`0x1000`) | 编译器可分配的首个 L1 地址，低地址可留给软件或硬件暂存数据 |
 | `l1_bytes` | 1048576 (1 MiB) | L1 Buffer（L1BUF）总容量 |
-| `l1_banks` | 16 | L1 Buffer 的 bank 数 |
+| `l1_banks` | 16 | L1 Buffer 的硬件 bank 数；用于检查和生成统计，不控制编译器选址 |
 | `ddr_bytes` | 2097152 (2 MiB) | 每个可重定位 DDR 存储区可使用的容量 |
 | `axi_addr_bits` | 40 | AXI Master 地址位数，当前固定为 40 |
-| `mt` / `kt` / `nt` | 8 / 16 / 8 | 矩阵 A、B、C 的 tile 尺寸参数；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
-| `base_mul_rows` / `base_mul_cols` | 16 / 16 | 4-bit 基础乘法器阵列的行数和列数 |
+| `mt` / `kt` / `nt` | 8 / 16 / 8 | 数据 tile 在 M、K、N 三个方向的尺寸；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
+| `base_mul_rows` / `base_mul_cols` | 16 / 16 | 4-bit 基础乘法器物理网格的行数和列数，与数据 tile 尺寸是两组不同参数 |
 | `task_entries` | 16 | 硬件 Task Table 可同时保存的任务项数 |
 
 可以把目标硬件参数写入 JSON 文件，并通过 `--target-config` 传给编译器。仓库中的 `compiler/examples/target_config.json` 可以直接复制后修改。JSON 数字采用十进制；完整格式如下：
@@ -367,13 +367,13 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
 |---|---|
 | `--l1-base` | 设置编译器开始分配数据的 L1 地址 |
 | `--l1-bytes` | 设置 L1 Buffer 总字节数，范围为 8 B～1 MiB，并且必须是 8 B 的整数倍 |
-| `--l1-banks` | 设置 L1 Buffer 的 bank 数，必须是正的 2 的整数次幂，并且能够整除 L1 中的 64-bit 字数 |
+| `--l1-banks` | 设置硬件 L1 bank 数，必须是正的 2 的整数次幂，并且能够整除 L1 中的 64-bit 字数；该值用于检查和统计，不改变连续地址分配方法 |
 | `--ddr-bytes` | 设置每个 DDR 存储区的容量，不得超过 $2^{24}$ B |
-| `--mt` | 设置输出矩阵在 M 方向的 tile 尺寸 |
+| `--mt` | 设置数据 tile 在 M 方向的尺寸，不表示 4-bit 基础乘法器网格的行数 |
 | `--kt` | 设置参与乘加的 K 方向 tile 尺寸；当前必须为 16 |
-| `--nt` | 设置输出矩阵在 N 方向的 tile 尺寸；当前必须为 8 |
-| `--base-mul-rows` | 设置 4-bit 基础乘法器阵列行数 |
-| `--base-mul-cols` | 设置 4-bit 基础乘法器阵列列数 |
+| `--nt` | 设置数据 tile 在 N 方向的尺寸；不表示 4-bit 基础乘法器网格的列数，当前必须为 8 |
+| `--base-mul-rows` | 设置 4-bit 基础乘法器物理网格的行数，与 `mt` 分开配置 |
+| `--base-mul-cols` | 设置 4-bit 基础乘法器物理网格的列数，与 `nt` 分开配置 |
 | `--task-entries` | 设置 Task Table 项数，允许值为 1～32 |
 
 `kt` 和 `nt` 同时决定编译器生成的 Matrix-B 数据排列方式，也决定 RTL 读取 B 数据时的地址步长。当前硬件按 `16×8` 的小块读取，因此编译器会拒绝其他 `kt` 或 `nt` 值，避免生成能够通过编译但会被硬件按错误地址读取的模型。`mt` 只影响模型在 M 方向的任务拆分，可以按目标实例配置。
@@ -389,7 +389,13 @@ $$
 
 `base_mul_rows` 和 `base_mul_cols` 都必须是正整数且能被 4 整除；算术组总数 $G$ 必须是 2 的整数次幂，并且位于 4～16。因而 `8×8` 阵列包含 4 个算术组，`8×16` 阵列包含 8 个算术组，默认 `16×16` 阵列包含 16 个算术组。
 
-这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。
+当矩阵需要分块且模型没有指定 `block_group_rows`、`block_group_columns` 时，编译器把 $G$ 作为一个分组内暂存输出块数量的目标上限。候选方案首先避免暂存块数量超过 $G$，随后比较 A、B 数据传输量、分组数量和 L1 占用。因而在 L1 容量充足的 `4×4` 输出块网格上，`8×8`、`8×16`、`16×16` 基础乘法器网格通常分别选择 `2×2`、`2×4`、`4×4` 的工作分组。这个选择改变暂存区规模和任务排列，不改变矩阵尺寸及计算结果。模型显式指定分组尺寸时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+
+RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
+
+`task_entries` 直接限制运行时批次长度。编译器同时受固定 burst 最多 8 条指令的限制，因此每批任务数不超过 `min(task_entries, 8)`。测试会使用较小的 Task Table 容量在 CModel 中逐批提交、执行和确认任务，检查生成批次确实能够在配置容量内运行。
+
+这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。`SYSTEM_MEMORY_BYTES` 的默认值给出输入、权重、工作区、输出和 KV 存储区合计需要的最少系统内存字节数，CModel runner 可以按编译结果分配系统内存；C 工程也可以在 memory config header 中把它改为更大的物理内存窗口容量。
 
 ### 7.2 编译框架模型
 

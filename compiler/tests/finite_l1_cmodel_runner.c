@@ -10,31 +10,76 @@
 #define TEST_ELEMENTS (TEST_ROWS * TEST_COLUMNS)
 
 static uint8_t test_l1[SEGMENT_MODEL_L1_BYTES];
-static uint8_t test_ddr[SEGMENT_MODEL_DDR_BYTES];
+static uint8_t test_ddr[SEGMENT_MODEL_SYSTEM_MEMORY_BYTES];
 static npu_model_t test_model;
 
-static int check_command_results(void)
+static int run_command_batches(void)
 {
-    uint32_t index;
+    uint32_t batch_index;
+    uint32_t program_offset = 0u;
 
-    for (index = 0u; index < SEGMENT_MODEL_COMMAND_COUNT; index++) {
-        npu_cmd_t command;
-        npu_task_result_t result;
+    for (batch_index = 0u;
+         batch_index < SEGMENT_MODEL_COMMAND_BATCH_COUNT;
+         batch_index++) {
+        const segment_model_command_batch_t *batch =
+            &segment_model_command_batches[batch_index];
+        uint32_t command_index;
 
-        if (npu_cmd_decode(
-                segment_model_commands[index].low,
-                segment_model_commands[index].high,
-                &command) != NPU_STATUS_SUCCESS ||
-            npu_model_query(
-                &test_model,
-                command.command_id,
-                1,
-                &result) != NPU_STATUS_SUCCESS ||
-            result.status != NPU_STATUS_SUCCESS) {
+        if (batch->command_count == 0u ||
+            batch->command_count > SEGMENT_MODEL_TASK_ENTRIES ||
+            batch->command_id_offset != program_offset ||
+            program_offset > SEGMENT_MODEL_COMMAND_COUNT ||
+            batch->command_count >
+                SEGMENT_MODEL_COMMAND_COUNT - program_offset ||
+            program_offset > SEGMENT_MODEL_BATCH_COMMAND_ID_COUNT ||
+            batch->command_count >
+                SEGMENT_MODEL_BATCH_COMMAND_ID_COUNT - program_offset) {
             return -1;
         }
+        for (command_index = 0u;
+             command_index < batch->command_count;
+             command_index++) {
+            const segment_model_cmd128_t *command;
+            npu_cmd_t decoded;
+            uint32_t command_offset = program_offset + command_index;
+            uint16_t command_id = segment_model_batch_command_ids[
+                command_offset];
+
+            command = &segment_model_commands[command_offset];
+            if (npu_cmd_decode(
+                    command->low, command->high, &decoded) !=
+                    NPU_STATUS_SUCCESS ||
+                decoded.command_id != command_id ||
+                npu_model_submit_wire(
+                    &test_model, command->low, command->high) !=
+                    NPU_STATUS_SUCCESS) {
+                return -1;
+            }
+        }
+        if (npu_model_run(&test_model, UINT64_C(10000000)) !=
+                NPU_STATUS_SUCCESS) {
+            return -1;
+        }
+        for (command_index = 0u;
+             command_index < batch->command_count;
+             command_index++) {
+            npu_task_result_t result;
+            uint16_t command_id = segment_model_batch_command_ids[
+                batch->command_id_offset + command_index];
+
+            if (npu_model_query(
+                    &test_model, command_id, 1, &result) !=
+                    NPU_STATUS_SUCCESS ||
+                result.status != NPU_STATUS_SUCCESS) {
+                return -1;
+            }
+        }
+        program_offset += batch->command_count;
     }
-    return 0;
+    return program_offset == SEGMENT_MODEL_COMMAND_COUNT &&
+           program_offset == SEGMENT_MODEL_BATCH_COMMAND_ID_COUNT
+               ? 0
+               : -1;
 }
 
 int main(void)
@@ -89,18 +134,7 @@ int main(void)
         return 1;
     }
 
-    for (index = 0u; index < SEGMENT_MODEL_COMMAND_COUNT; index++) {
-        if (npu_model_submit_wire(
-                &test_model,
-                segment_model_commands[index].low,
-                segment_model_commands[index].high) !=
-            NPU_STATUS_SUCCESS) {
-            return 1;
-        }
-    }
-    if (npu_model_run(&test_model, UINT64_C(10000000)) !=
-            NPU_STATUS_SUCCESS ||
-        check_command_results() != 0) {
+    if (run_command_batches() != 0) {
         return 1;
     }
 

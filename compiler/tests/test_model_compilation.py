@@ -114,6 +114,100 @@ def int16_matmul_model() -> dict:
     }
 
 
+def blocked_matmul_model() -> dict:
+    rows = 256
+    reduction = 64
+    columns = 256
+    return {
+        "schema_version": 1,
+        "model": {"name": "blocked_matmul"},
+        "inputs": [
+            {
+                "name": "x",
+                "shape": [rows, reduction],
+                "dtype": "int8",
+            }
+        ],
+        "constants": [
+            {
+                "name": "weight",
+                "shape": [reduction, columns],
+                "dtype": "int8",
+                "data": [
+                    1 if column % reduction == row else 0
+                    for row in range(reduction)
+                    for column in range(columns)
+                ],
+            }
+        ],
+        "operators": [
+            {
+                "name": "projection",
+                "type": "MatMul",
+                "inputs": ["x", "weight"],
+                "outputs": ["y"],
+                "attributes": {
+                    "block_m": 64,
+                    "block_n": 64,
+                    "block_k": 64,
+                },
+            }
+        ],
+        "outputs": ["y"],
+    }
+
+
+def cmodel_blocked_matmul_model() -> dict:
+    rows = 64
+    reduction = 16
+    columns = 64
+    return {
+        "schema_version": 1,
+        "model": {"name": "array_target_matmul"},
+        "inputs": [
+            {
+                "name": "x",
+                "shape": [rows, reduction],
+                "dtype": "int8",
+            }
+        ],
+        "constants": [
+            {
+                "name": "weight",
+                "shape": [reduction, columns],
+                "dtype": "int8",
+                "data": [
+                    (
+                        2
+                        if row == column % reduction
+                        else (
+                            -1
+                            if row == (column + 5) % reduction
+                            else 0
+                        )
+                    )
+                    for row in range(reduction)
+                    for column in range(columns)
+                ],
+            }
+        ],
+        "operators": [
+            {
+                "name": "projection",
+                "type": "MatMul",
+                "inputs": ["x", "weight"],
+                "outputs": ["y"],
+                "attributes": {
+                    "block_m": 16,
+                    "block_n": 16,
+                    "block_k": 16,
+                },
+            }
+        ],
+        "outputs": ["y"],
+    }
+
+
 def finite_l1_transformer_model(
     *,
     tokens: int = 4,
@@ -390,6 +484,177 @@ class EndToEndCompilerTests(unittest.TestCase):
                     result.low_ir["target"]["arithmetic_group_count"],
                     group_count,
                 )
+
+    def test_array_group_count_changes_large_matrix_working_group(
+        self,
+    ) -> None:
+        expected_shapes = {
+            (8, 8): (2, 2, 4),
+            (8, 16): (2, 4, 8),
+            (16, 16): (4, 4, 16),
+        }
+        observed_task_counts: set[int] = set()
+        for array_shape, expected in expected_shapes.items():
+            with self.subTest(array_shape=array_shape):
+                result = compiler.compile_model_document(
+                    blocked_matmul_model(),
+                    compiler.TargetConfig(
+                        base_mul_rows=array_shape[0],
+                        base_mul_cols=array_shape[1],
+                    ),
+                )
+                products = [
+                    task
+                    for task in result.tasks
+                    if task.name.startswith("projection_product_")
+                ]
+                self.assertEqual(len(products), 16)
+                planning = products[0].planning
+                self.assertEqual(
+                    (
+                        planning["group_rows"],
+                        planning["group_columns"],
+                        planning["staged_output_block_count"],
+                    ),
+                    expected,
+                )
+                self.assertEqual(
+                    planning["implicit_group_output_limit"],
+                    (array_shape[0] // 4) * (array_shape[1] // 4),
+                )
+                for row in range(4):
+                    for column in range(4):
+                        self.assertEqual(
+                            sum(
+                                f"_r{row}_w{column}_" in task.name
+                                for task in products
+                            ),
+                            1,
+                        )
+                observed_task_counts.add(len(result.tasks))
+        self.assertEqual(len(observed_task_counts), 3)
+
+    def test_array_shapes_run_same_blocked_matmul_in_cmodel(
+        self,
+    ) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        cmodel_library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [
+                make,
+                "-C",
+                str(cmodel),
+                "build/libnpu_cmodel.a",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        expected_group_shapes = {
+            (8, 8): (2, 2),
+            (8, 16): (2, 4),
+            (16, 16): (4, 4),
+        }
+        observed_task_counts: set[int] = set()
+        observed_group_shapes: set[tuple[int, int]] = set()
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            for array_shape, expected_group_shape in (
+                expected_group_shapes.items()
+            ):
+                with self.subTest(array_shape=array_shape):
+                    result = compiler.compile_model_document(
+                        cmodel_blocked_matmul_model(),
+                        compiler.TargetConfig(
+                            base_mul_rows=array_shape[0],
+                            base_mul_cols=array_shape[1],
+                        ),
+                    )
+                    products = [
+                        task
+                        for task in result.tasks
+                        if task.name.startswith(
+                            "projection_product_"
+                        )
+                    ]
+                    self.assertEqual(len(products), 16)
+                    group_shape = (
+                        products[0].planning["group_rows"],
+                        products[0].planning["group_columns"],
+                    )
+                    self.assertEqual(
+                        group_shape,
+                        expected_group_shape,
+                    )
+                    observed_group_shapes.add(group_shape)
+                    observed_task_counts.add(len(result.tasks))
+
+                    shape_directory = base / (
+                        f"{array_shape[0]}x{array_shape[1]}"
+                    )
+                    shape_directory.mkdir()
+                    (shape_directory / "array_model.h").write_bytes(
+                        model_artifacts.build_model_c_header(
+                            "array", result
+                        )
+                    )
+                    (shape_directory / "array_model.c").write_bytes(
+                        model_artifacts.build_model_c_source(
+                            "array", result
+                        )
+                    )
+                    runner = (
+                        shape_directory
+                        / "array_target_cmodel_runner"
+                    )
+                    subprocess.run(
+                        [
+                            c_compiler,
+                            "-std=c11",
+                            "-O2",
+                            "-Wall",
+                            "-Wextra",
+                            "-Werror",
+                            "-Wpedantic",
+                            "-fno-fast-math",
+                            "-ffp-contract=off",
+                            "-fexcess-precision=standard",
+                            f"-DEXPECT_BASE_ROWS={array_shape[0]}u",
+                            f"-DEXPECT_BASE_COLS={array_shape[1]}u",
+                            "-I",
+                            str(cmodel / "include"),
+                            "-I",
+                            str(shape_directory),
+                            str(
+                                ROOT
+                                / "tests"
+                                / "array_target_cmodel_runner.c"
+                            ),
+                            str(shape_directory / "array_model.c"),
+                            str(cmodel_library),
+                            "-lm",
+                            "-o",
+                            str(runner),
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    subprocess.run(
+                        [str(runner)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+        self.assertEqual(len(observed_group_shapes), 3)
+        self.assertEqual(len(observed_task_counts), 3)
 
     def test_target_base_array_size_validation(self) -> None:
         for fields, message in (
@@ -2129,6 +2394,21 @@ class EndToEndCompilerTests(unittest.TestCase):
             for name, value in expected.items():
                 self.assertEqual(low_ir["target"][name], value)
                 self.assertEqual(runtime[name], value)
+            expected_bank_statistics = {
+                "bank_count": 16,
+                "word_bytes": 8,
+                "words_per_bank": 2048,
+                "bank_select_source": "hardware_word_address",
+                "compiler_selects_bank": False,
+            }
+            self.assertEqual(
+                low_ir["target"]["l1_bank_statistics"],
+                expected_bank_statistics,
+            )
+            self.assertEqual(
+                runtime["l1_bank_statistics"],
+                expected_bank_statistics,
+            )
             self.assertEqual(
                 runtime["ddr_region_capacity_bytes"],
                 expected["ddr_bytes"],
@@ -2140,6 +2420,9 @@ class EndToEndCompilerTests(unittest.TestCase):
             for text in (
                 "#define MODEL_MODEL_L1_BYTES 262144u",
                 "#define MODEL_MODEL_L1_BANKS 16u",
+                "#define MODEL_MODEL_L1_WORD_BYTES 8u",
+                "#define MODEL_MODEL_L1_WORDS_PER_BANK 2048u",
+                "#define MODEL_MODEL_L1_COMPILER_SELECTS_BANK 0u",
                 "#define MODEL_MODEL_DDR_BYTES 3145728u",
                 "#define MODEL_MODEL_MT 7u",
                 "#define MODEL_MODEL_KT 16u",
@@ -2165,6 +2448,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             )
             self.assertEqual(
                 manifest["target_config"]["ddr_bytes"], 0x300000
+            )
+            self.assertEqual(
+                manifest["l1_bank_statistics"],
+                expected_bank_statistics,
             )
 
     def test_cli_target_config_rejects_unknown_fields(self) -> None:
@@ -2458,6 +2745,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         target = compiler.TargetConfig(
             l1_bytes=0x6000,
             ddr_bytes=1 << 20,
+            task_entries=3,
         )
         result = compiler.compile_model_document(
             finite_l1_chunked_activation_model(),
@@ -2469,6 +2757,13 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(schedule["load_task_count"], 2)
         self.assertEqual(schedule["reload_task_count"], 0)
         self.assertEqual(schedule["spill_task_count"], 2)
+        self.assertGreater(len(result.runtime["batches"]), 1)
+        self.assertTrue(
+            all(
+                1 <= len(batch) <= target.task_entries
+                for batch in result.runtime["batches"]
+            )
+        )
 
         operations = result.low_ir["operations"]
         activations = [
@@ -2764,6 +3059,18 @@ class EndToEndCompilerTests(unittest.TestCase):
         source = model_artifacts.build_model_c_source(
             "relocatable", result
         ).decode("ascii")
+        _regions, _offsets, system_memory_bytes = (
+            model_artifacts._region_layout(result)
+        )
+        self.assertIn(
+            "#ifndef RELOCATABLE_MODEL_SYSTEM_MEMORY_BYTES",
+            header,
+        )
+        self.assertIn(
+            "#define RELOCATABLE_MODEL_SYSTEM_MEMORY_BYTES "
+            f"{system_memory_bytes}u",
+            header,
+        )
         self.assertIn(
             "#define RELOCATABLE_MODEL_AXI_ADDR_BITS 40u", header
         )

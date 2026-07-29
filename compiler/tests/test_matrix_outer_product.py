@@ -150,7 +150,7 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
     def test_products_cover_the_same_sum_as_a_direct_matrix_product(
         self,
     ) -> None:
-        m, n, k = 9, 10, 17
+        m, n, k = 17, 18, 17
         left = [
             [((row * 5 + column * 3) % 11) - 5 for column in range(k)]
             for row in range(m)
@@ -172,33 +172,52 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
             ]
             for row in range(m)
         ]
-        actual = [[0 for _column in range(n)] for _row in range(m)]
-        plan = schedule.build_matrix_schedule(
-            m,
-            n,
-            k,
-            block_m=8,
-            block_n=8,
-            block_k=16,
-            row_group_blocks=2,
-            column_group_blocks=2,
-            mt=8,
-            nt=8,
-            kt=16,
-        )
-        for product in plan.products():
-            for row in range(product.row.start, product.row.stop):
-                for column in range(
-                    product.column.start, product.column.stop
-                ):
-                    actual[row][column] += sum(
-                        left[row][reduction] * right[reduction][column]
-                        for reduction in range(
-                            product.reduction.start,
-                            product.reduction.stop,
-                        )
-                    )
-        self.assertEqual(actual, expected)
+        for row_group_blocks, column_group_blocks in (
+            (2, 2),
+            (2, 4),
+            (4, 4),
+        ):
+            with self.subTest(
+                row_group_blocks=row_group_blocks,
+                column_group_blocks=column_group_blocks,
+            ):
+                actual = [
+                    [0 for _column in range(n)] for _row in range(m)
+                ]
+                plan = schedule.build_matrix_schedule(
+                    m,
+                    n,
+                    k,
+                    block_m=8,
+                    block_n=8,
+                    block_k=16,
+                    row_group_blocks=row_group_blocks,
+                    column_group_blocks=column_group_blocks,
+                    mt=8,
+                    nt=8,
+                    kt=16,
+                )
+                for product in plan.products():
+                    for row in range(
+                        product.row.start, product.row.stop
+                    ):
+                        for column in range(
+                            product.column.start,
+                            product.column.stop,
+                        ):
+                            actual[row][column] += sum(
+                                left[row][reduction]
+                                * right[reduction][column]
+                                for reduction in range(
+                                    product.reduction.start,
+                                    product.reduction.stop,
+                                )
+                            )
+                self.assertEqual(
+                    actual,
+                    expected,
+                    (row_group_blocks, column_group_blocks),
+                )
 
     def test_invalid_block_size_is_rejected(self) -> None:
         with self.assertRaisesRegex(

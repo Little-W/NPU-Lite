@@ -126,6 +126,27 @@ class TargetConfig:
             * self.arithmetic_group_columns
         )
 
+    @property
+    def l1_words_per_bank(self) -> int:
+        return (self.l1_bytes // 8) // self.l1_banks
+
+
+def l1_bank_statistics(target: TargetConfig) -> dict[str, Any]:
+    """Describe the hardware-selected L1 bank organization.
+
+    L1 addresses are allocated as contiguous byte ranges.  The RTL derives
+    the bank from the 64-bit word address, so the compiler cannot select a
+    bank independently of the address.
+    """
+
+    return {
+        "bank_count": target.l1_banks,
+        "word_bytes": 8,
+        "words_per_bank": target.l1_words_per_bank,
+        "bank_select_source": "hardware_word_address",
+        "compiler_selects_bank": False,
+    }
+
 
 @dataclass
 class VirtualTask:
@@ -2033,7 +2054,9 @@ def _choose_matrix_group_shape(
         ]
 
     available = allocator.limit - allocator.cursor
-    feasible: list[tuple[tuple[int, int, int, int], int, int]] = []
+    feasible: list[
+        tuple[tuple[int, int, int, int, int, int], int, int]
+    ] = []
     for row_slots, column_slots in candidates:
         required = _matrix_stage_bytes(
             preliminary,
@@ -2062,10 +2085,18 @@ def _choose_matrix_group_shape(
             ) * (
                 (column_count + column_slots - 1) // column_slots
             )
+            output_blocks = row_slots * column_slots
+            output_limit = target.arithmetic_group_count
+            # An implicit working group should not stage more output blocks
+            # than the configured arithmetic-group count unless no smaller
+            # choice is possible.  Explicit model attributes bypass this
+            # preference and remain subject only to the L1 capacity check.
             score = (
+                max(0, output_blocks - output_limit),
                 a_transfer + b_transfer,
+                max(0, output_limit - output_blocks),
                 group_count,
-                -row_slots * column_slots,
+                -output_blocks,
                 required,
             )
             feasible.append((score, row_slots, column_slots))
@@ -2503,6 +2534,12 @@ def _matrix_product_planning(
             ),
             "group_rows": plan.row_group_blocks,
             "group_columns": plan.column_group_blocks,
+            "staged_output_block_count": (
+                plan.row_group_blocks * plan.column_group_blocks
+            ),
+            "implicit_group_output_limit": (
+                target.arithmetic_group_count
+            ),
             "a_block_use_count": product_step.a_use_count,
             "b_block_use_count": product_step.b_use_count,
         }
@@ -5493,6 +5530,7 @@ def build_low_ir(
             "l1_base": target.l1_base,
             "l1_bytes": target.l1_bytes,
             "l1_banks": target.l1_banks,
+            "l1_bank_statistics": l1_bank_statistics(target),
             "ddr_bytes": target.ddr_bytes,
             "mt": target.mt,
             "kt": target.kt,
@@ -5643,6 +5681,7 @@ def runtime_metadata(
         "l1_base": target.l1_base,
         "l1_bytes": target.l1_bytes,
         "l1_banks": target.l1_banks,
+        "l1_bank_statistics": l1_bank_statistics(target),
         "ddr_bytes": target.ddr_bytes,
         "l1_allocation_end": l1_allocation_end,
         "l1_headroom_bytes": target.l1_bytes - l1_allocation_end,
