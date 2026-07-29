@@ -191,6 +191,26 @@ def finite_l1_transformer_model(
     }
 
 
+def finite_l1_chunked_activation_model() -> dict:
+    return {
+        "schema_version": 1,
+        "model": {"name": "segment_activation"},
+        "inputs": [
+            {"name": "x", "shape": [64, 256], "dtype": "int8"}
+        ],
+        "constants": [],
+        "operators": [
+            {
+                "name": "gelu",
+                "type": "GELU",
+                "inputs": ["x"],
+                "outputs": ["y"],
+            }
+        ],
+        "outputs": ["y"],
+    }
+
+
 class TaskDependencyReductionTests(unittest.TestCase):
     @staticmethod
     def task(
@@ -2433,6 +2453,243 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertIn(
             "FINITE_L1_TRANSFORMER_MODEL_WORK_BASE", model_source
         )
+
+    def test_finite_l1_chunked_activation_runs_in_cmodel(self) -> None:
+        target = compiler.TargetConfig(
+            l1_bytes=0x6000,
+            ddr_bytes=1 << 20,
+        )
+        result = compiler.compile_model_document(
+            finite_l1_chunked_activation_model(),
+            target,
+        )
+        schedule = result.runtime["memory_schedule"]
+        self.assertEqual(schedule["mode"], "task_streaming")
+        self.assertEqual(schedule["peak_l1_bytes"], 16 * 1024)
+        self.assertEqual(schedule["load_task_count"], 2)
+        self.assertEqual(schedule["reload_task_count"], 0)
+        self.assertEqual(schedule["spill_task_count"], 2)
+
+        operations = result.low_ir["operations"]
+        activations = [
+            operation
+            for operation in operations
+            if operation["engine"] == "complex"
+            and operation["opcode"] == "ACT"
+        ]
+        self.assertEqual(len(activations), 2)
+        self.assertEqual(
+            [
+                (
+                    operation["fields"]["complex"]["rows"],
+                    operation["fields"]["complex"]["length"],
+                )
+                for operation in activations
+            ],
+            [(32, 256), (32, 256)],
+        )
+        for operation in activations:
+            common = operation["fields"]["common"]
+            self.assertEqual(common["src0"]["region_bytes"], 8 * 1024)
+            self.assertEqual(common["dst"]["region_bytes"], 8 * 1024)
+
+        loads = [
+            operation
+            for operation in operations
+            if operation["name"].startswith("__l1_load_")
+        ]
+        spills = [
+            operation
+            for operation in operations
+            if operation["name"].startswith("__l1_spill_")
+        ]
+        self.assertEqual(
+            [operation["fields"]["dma"]["shape"] for operation in loads],
+            [[8 * 1024], [8 * 1024]],
+        )
+        self.assertEqual(
+            [operation["fields"]["dma"]["shape"] for operation in spills],
+            [[8 * 1024], [8 * 1024]],
+        )
+        self.assertEqual(
+            [
+                operation["fields"]["common"]["src0"]["addr"]
+                for operation in loads
+            ],
+            [0, 8 * 1024],
+        )
+        self.assertEqual(
+            [
+                operation["fields"]["common"]["dst"]["addr"]
+                for operation in spills
+            ],
+            [0, 8 * 1024],
+        )
+
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        cmodel_library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [
+                make,
+                "-C",
+                str(cmodel),
+                "build/libnpu_cmodel.a",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            (base / "segment_model.h").write_bytes(
+                model_artifacts.build_model_c_header("segment", result)
+            )
+            (base / "segment_model.c").write_bytes(
+                model_artifacts.build_model_c_source("segment", result)
+            )
+            runner = base / "finite_l1_cmodel_runner"
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-fno-fast-math",
+                    "-ffp-contract=off",
+                    "-fexcess-precision=standard",
+                    "-I",
+                    str(cmodel / "include"),
+                    "-I",
+                    str(base),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "finite_l1_cmodel_runner.c"
+                    ),
+                    str(base / "segment_model.c"),
+                    str(cmodel_library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [str(runner)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_finite_l1_vector_and_copy_use_contiguous_spans(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "vector_segments"},
+            "inputs": [
+                {"name": "x", "shape": [64, 32], "dtype": "int8"}
+            ],
+            "constants": [],
+            "operators": [
+                {
+                    "name": "relu",
+                    "type": "ReLU",
+                    "inputs": ["x"],
+                    "outputs": ["y"],
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document,
+            compiler.TargetConfig(
+                l1_bytes=0x1800,
+                ddr_bytes=1 << 20,
+            ),
+        )
+        schedule = result.runtime["memory_schedule"]
+        self.assertEqual(schedule["peak_l1_bytes"], 2 * 1024)
+        vector_chunks = [
+            operation
+            for operation in result.low_ir["operations"]
+            if operation["engine"] == "vector"
+        ]
+        self.assertEqual(len(vector_chunks), 2)
+        for operation in vector_chunks:
+            common = operation["fields"]["common"]
+            self.assertEqual(common["src0"]["region_bytes"], 1024)
+            self.assertEqual(common["dst"]["region_bytes"], 1024)
+
+        tensors = {
+            "source": compiler.TensorInfo(
+                name="source",
+                shape=(1024,),
+                dtype="int8",
+                kind="input",
+                storage_bytes=1024,
+                l1_addr=0x4000,
+                ddr_region="input",
+                ddr_offset=0x100,
+            ),
+            "destination": compiler.TensorInfo(
+                name="destination",
+                shape=(1024,),
+                dtype="int8",
+                kind="internal",
+                storage_bytes=1024,
+                l1_addr=0x5000,
+                ddr_region="work",
+                ddr_offset=0x200,
+            ),
+        }
+        copy_task = compiler.VirtualTask(
+            name="partial_copy",
+            engine="dma",
+            opcode="COPY_1D",
+            reads=("source",),
+            writes=("destination",),
+            descriptor={
+                "common": {
+                    "src0": {
+                        "addr": 0x4100,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": 0x5200,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                },
+                "dma": {
+                    "rank": 1,
+                    "shape": [64],
+                    "src_stride_bytes": [0],
+                    "dst_stride_bytes": [0],
+                },
+            },
+        )
+        rewritten = (
+            compiler.l1_memory_scheduler._rewrite_dma_to_system(
+                copy_task,
+                tensors,
+                previous=None,
+            )
+        )
+        common = rewritten.descriptor["common"]
+        self.assertEqual(common["src0"]["addr"], 0x200)
+        self.assertEqual(common["dst"]["addr"], 0x400)
+        self.assertEqual(common["src0"]["region_bytes"], 64)
+        self.assertEqual(common["dst"]["region_bytes"], 64)
 
     def test_finite_l1_falls_back_when_local_psum_c_moves(self) -> None:
         def matrix_task(

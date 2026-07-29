@@ -65,6 +65,115 @@ def _element_count_for_bytes(byte_count: int, dtype: str) -> int:
     return numerator // bits
 
 
+def _positive_descriptor_integer(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _task_reference_element_count(task: Any, key: str) -> int | None:
+    """Return the inline instruction's contiguous element count when known."""
+
+    descriptor = task.descriptor
+    if task.engine == "dma" and task.opcode == "COPY_1D":
+        if key not in ("src0", "dst"):
+            return None
+        fields = descriptor.get("dma", {})
+        if not isinstance(fields, Mapping):
+            return None
+        rank = _positive_descriptor_integer(fields.get("rank", 1))
+        shape = fields.get("shape")
+        if (
+            rank != 1
+            or not isinstance(shape, Sequence)
+            or isinstance(shape, (str, bytes))
+            or len(shape) != 1
+        ):
+            return None
+        return _positive_descriptor_integer(shape[0])
+
+    if task.engine == "vector":
+        fields = descriptor.get("vector", {})
+        if not isinstance(fields, Mapping):
+            return None
+        rows = _positive_descriptor_integer(fields.get("rows"))
+        length = _positive_descriptor_integer(fields.get("length"))
+        if rows is None or length is None:
+            return None
+        if key == "dst":
+            broadcast = "none"
+        elif key == "aux0" and task.opcode == "SELECT":
+            broadcast = "none"
+        elif key in ("src0", "src1", "src2"):
+            broadcast = str(
+                fields.get(f"broadcast{key[-1]}", "none")
+            ).lower()
+        else:
+            return None
+        if broadcast == "none":
+            return rows * length
+        if broadcast == "scalar":
+            return 1
+        if broadcast == "row":
+            return rows
+        if broadcast == "feature":
+            return length
+        return None
+
+    if task.engine == "complex":
+        fields = descriptor.get("complex", {})
+        if not isinstance(fields, Mapping):
+            return None
+        rows = _positive_descriptor_integer(fields.get("rows"))
+        length = _positive_descriptor_integer(fields.get("length"))
+        if rows is None or length is None:
+            return None
+        if task.opcode == "ACT" and key in ("src0", "dst"):
+            return rows * length
+        if (
+            task.opcode == "ADD_RESCALE"
+            and key in ("src0", "src1", "dst")
+        ):
+            return rows * length
+    return None
+
+
+def _task_reference_byte_count(
+    task: Any,
+    key: str,
+    dtype: str,
+) -> int | None:
+    elements = _task_reference_element_count(task, key)
+    if elements is None:
+        return None
+    bits = DTYPE_BITS.get(dtype)
+    if bits is None:
+        return None
+    total_bits = elements * bits
+    if total_bits % 8:
+        # A task-local transfer cannot preserve an unrelated half-byte.
+        return None
+    if (
+        task.engine == "dma"
+        and task.opcode == "COPY_1D"
+        and dtype == "int4"
+    ):
+        fields = task.descriptor.get("dma", {})
+        nibble_key = "src_nibble" if key == "src0" else "dst_nibble"
+        nibble = (
+            fields.get(nibble_key, 0)
+            if isinstance(fields, Mapping)
+            else None
+        )
+        if (
+            isinstance(nibble, bool)
+            or not isinstance(nibble, int)
+            or nibble != 0
+        ):
+            return None
+    return total_bits // 8
+
+
 def _reference_tensor(
     value: Any,
     tensors: Mapping[str, Any],
@@ -123,8 +232,14 @@ def _task_segment_uses(
             tensors,
             location=f"task {task.name}.{key}",
         )
-        byte_offset = 0
-        byte_count = int(tensor.storage_bytes)
+        byte_count = _task_reference_byte_count(
+            task, key, tensor.dtype
+        )
+        if byte_count is None:
+            byte_offset = 0
+            byte_count = int(tensor.storage_bytes)
+        else:
+            byte_offset = reference_offset
         if byte_offset < 0 or byte_count <= 0:
             raise L1MemoryScheduleError(
                 f"task {task.name}.{key}: invalid tensor segment"
@@ -500,12 +615,26 @@ def _rewrite_dma_to_system(
             raise L1MemoryScheduleError(
                 f"tensor {tensor.name!r} has no system-memory backing"
             )
+        byte_count = _task_reference_byte_count(
+            task, key, tensor.dtype
+        )
+        if byte_count is None:
+            byte_count = int(tensor.storage_bytes) - byte_offset
+        if (
+            byte_count <= 0
+            or byte_offset + byte_count > int(tensor.storage_bytes)
+        ):
+            raise L1MemoryScheduleError(
+                f"task {task.name}.{key}: bytes 0x{byte_offset:x}.."
+                f"0x{byte_offset + byte_count:x} exceed tensor "
+                f"{tensor.name!r} size 0x{int(tensor.storage_bytes):x}"
+            )
         common[key] = {
             "addr": int(tensor.ddr_offset) + byte_offset,
             "space": "ddr",
             "base_select": tensor.ddr_region,
             "dtype": tensor.dtype,
-            "region_bytes": int(tensor.storage_bytes) - byte_offset,
+            "region_bytes": byte_count,
         }
     descriptor["common"] = common
     return replace(
