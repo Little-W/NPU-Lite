@@ -222,6 +222,7 @@ module npu_single_core_top #(
     logic [11:0] complex_active_id_q;
 
     logic [3:0] eng_abort;
+    logic [3:0] engine_quiescent;
 
     logic dma_l1_req_valid;
     logic dma_l1_req_ready;
@@ -369,13 +370,25 @@ module npu_single_core_top #(
     assign functional_reset_n = crg_core_reset_n &&
                                 !internal_soft_reset_pulse;
 
+    /*
+     * Global idle control must not depend on decoded descriptor data.
+     * The scheduler already retains an active bit until completion and a
+     * dispatch-valid bit until the engine accepts the next task.  Those
+     * registered states therefore describe engine quiescence without
+     * pulling descriptor decode or engine task-ready logic into the clock,
+     * reset, DVFS, and power-control paths.
+     */
+    assign engine_quiescent = {
+        !complex_done_ready && !complex_task_valid,
+        !vector_done_ready && !vector_task_valid,
+        !matrix_done_ready && !matrix_task_valid,
+        !dma_done_ready && !dma_task_valid
+    };
+
     assign module_idle = {
         mif_idle,
         l1_idle,
-        complex_task_ready,
-        vector_task_ready,
-        matrix_task_ready,
-        dma_task_ready,
+        engine_quiescent,
         scheduler_idle,
         cfe_idle
     };
@@ -797,12 +810,7 @@ module npu_single_core_top #(
         .cfe_idle_i(cfe_idle),
         .ts_idle_i(scheduler_idle),
         .ts_quiescent_i(scheduler_quiescent),
-        .eng_quiescent_i({
-            complex_task_ready,
-            vector_task_ready,
-            matrix_task_ready,
-            dma_task_ready
-        }),
+        .eng_quiescent_i(engine_quiescent),
         .l1_idle_i(l1_idle),
         .l1_write_idle_i(l1_idle),
         .mif_idle_i(mif_idle),

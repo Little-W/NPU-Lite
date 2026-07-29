@@ -92,7 +92,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDSIGNAL \
 	-Wno-UNUSEDPARAM
 
-.PHONY: all lint control-test scheduler-param-test \
+.PHONY: all lint control-test scheduler-dispatch-prefetch-test \
+	scheduler-param-test \
 	scheduler-dual-matrix-test \
 	memory-test math-reference-test frontend-test \
 	engine-test module-test system-test transformer-e2e \
@@ -110,7 +111,8 @@ all: test
 lint:
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
 
-control-test: scheduler-param-test scheduler-dual-matrix-test
+control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
+	scheduler-dual-matrix-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
 		--top-module tb_cmd_frontend_smoke \
@@ -190,6 +192,24 @@ control-test: scheduler-param-test scheduler-dual-matrix-test
 		-f Vtb_inline_scheduler_smoke.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_inline_scheduler/Vtb_inline_scheduler_smoke
+
+scheduler-dispatch-prefetch-test:
+	mkdir -p $(GEN_DIR)/control_scheduler_dispatch_prefetch
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		--top-module tb_scheduler_dispatch_prefetch \
+		-Mdir $(GEN_DIR)/control_scheduler_dispatch_prefetch \
+		-o Vtb_scheduler_dispatch_prefetch \
+		npu_rtl_pkg.sv \
+		control/npu_inline_desc_decode.sv \
+		control/npu_task_scheduler.sv \
+		control/tb_scheduler_dispatch_prefetch.sv
+	mkdir -p $(BUILD_DIR)/control_scheduler_dispatch_prefetch
+	cp -a $(GEN_DIR)/control_scheduler_dispatch_prefetch/. \
+		$(BUILD_DIR)/control_scheduler_dispatch_prefetch/
+	$(MAKE) -C $(BUILD_DIR)/control_scheduler_dispatch_prefetch \
+		-f Vtb_scheduler_dispatch_prefetch.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/control_scheduler_dispatch_prefetch/Vtb_scheduler_dispatch_prefetch
 
 scheduler-param-test: scheduler-param-test-1 \
 	scheduler-param-test-3 scheduler-param-test-5

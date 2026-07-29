@@ -506,6 +506,12 @@ module npu_task_scheduler #(
   logic matrix_active_accept_capacity;
   logic matrix_done_fire;
   logic matrix_task_fire;
+  logic dma_done_fire;
+  logic dma_task_fire;
+  logic vector_done_fire;
+  logic vector_task_fire;
+  logic complex_done_fire;
+  logic complex_task_fire;
   logic dma_dispatch_valid_q;
   logic matrix_dispatch_valid_q;
   logic vector_dispatch_valid_q;
@@ -920,7 +926,7 @@ module npu_task_scheduler #(
   );
     unique case (engine)
       NPU_ENGINE_DMA:
-        return !dma_active_q && !dma_dispatch_valid_q;
+        return !dma_dispatch_valid_q;
       NPU_ENGINE_MATRIX:
         /*
          * Continue scanning while either active entry is free.  A valid
@@ -929,9 +935,9 @@ module npu_task_scheduler #(
         return !matrix_dispatch_valid_q &&
                matrix_active_accept_capacity;
       NPU_ENGINE_VECTOR:
-        return !vector_active_q && !vector_dispatch_valid_q;
+        return !vector_dispatch_valid_q;
       NPU_ENGINE_COMPLEX:
-        return !complex_active_q && !complex_dispatch_valid_q;
+        return !complex_dispatch_valid_q;
       default:
         return 1'b0;
     endcase
@@ -1800,6 +1806,18 @@ module npu_task_scheduler #(
     (matrix_done_fire && matrix_done_unique_match);
   assign matrix_task_fire = matrix_task_valid_o &&
                             matrix_task_ready_i;
+  assign dma_task_fire = dma_task_valid_o &&
+                         dma_task_ready_i;
+  assign dma_done_fire = dma_done_valid_i &&
+                         dma_done_ready_o;
+  assign vector_task_fire = vector_task_valid_o &&
+                            vector_task_ready_i;
+  assign vector_done_fire = vector_done_valid_i &&
+                            vector_done_ready_o;
+  assign complex_task_fire = complex_task_valid_o &&
+                             complex_task_ready_i;
+  assign complex_done_fire = complex_done_valid_i &&
+                             complex_done_ready_o;
   assign matrix_done_protocol_error_o =
     matrix_done_fire && !matrix_done_unique_match;
 
@@ -2433,7 +2451,7 @@ module npu_task_scheduler #(
         end else begin
           unique case (decode_pending_engine_q)
             NPU_ENGINE_DMA: begin
-              if (!dma_active_q && !dma_dispatch_valid_q) begin
+              if (!dma_dispatch_valid_q) begin
                 dma_dispatch_valid_q      <= 1'b1;
                 dma_dispatch_slot_q       <= decode_pending_slot_q;
                 dma_dispatch_opcode_q     <= decode_pending_opcode_q;
@@ -2455,7 +2473,7 @@ module npu_task_scheduler #(
               end
             end
             NPU_ENGINE_VECTOR: begin
-              if (!vector_active_q && !vector_dispatch_valid_q) begin
+              if (!vector_dispatch_valid_q) begin
                 vector_dispatch_valid_q      <= 1'b1;
                 vector_dispatch_slot_q       <= decode_pending_slot_q;
                 vector_dispatch_opcode_q     <= decode_pending_opcode_q;
@@ -2466,7 +2484,7 @@ module npu_task_scheduler #(
               end
             end
             NPU_ENGINE_COMPLEX: begin
-              if (!complex_active_q && !complex_dispatch_valid_q) begin
+              if (!complex_dispatch_valid_q) begin
                 complex_dispatch_valid_q      <= 1'b1;
                 complex_dispatch_slot_q       <= decode_pending_slot_q;
                 complex_dispatch_opcode_q     <= decode_pending_opcode_q;
@@ -2535,27 +2553,33 @@ module npu_task_scheduler #(
         end
       end
 
-      if (dma_task_valid_o && dma_task_ready_i) begin
+      if (dma_task_fire) begin
         dma_dispatch_valid_q      <= 1'b0;
         dma_active_q              <= 1'b1;
         dma_active_slot_q         <= dma_dispatch_slot_q;
         task_state_q[dma_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
-      if (vector_task_valid_o && vector_task_ready_i) begin
+      if (vector_task_fire) begin
         vector_dispatch_valid_q      <= 1'b0;
         vector_active_q             <= 1'b1;
         vector_active_slot_q        <= vector_dispatch_slot_q;
         task_state_q[vector_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
-      if (complex_task_valid_o && complex_task_ready_i) begin
+      if (complex_task_fire) begin
         complex_dispatch_valid_q      <= 1'b0;
         complex_active_q             <= 1'b1;
         complex_active_slot_q        <= complex_dispatch_slot_q;
         task_state_q[complex_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
 
-      if (dma_done_valid_i && dma_done_ready_o) begin
-        dma_active_q <= 1'b0;
+      if (dma_done_fire) begin
+        /*
+         * A future engine may retire one task and accept the staged task on
+         * the same edge.  In that case the task handshake above installs the
+         * new active slot, while this block completes the old active slot.
+         */
+        if (!dma_task_fire)
+          dma_active_q <= 1'b0;
         if (!terminal_state(task_state_q[dma_active_slot_q])) begin
         task_status_q[dma_active_slot_q] <=
           ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q])
@@ -2638,8 +2662,9 @@ module npu_task_scheduler #(
           matrix_dispatch_slot_q;
         task_state_q[matrix_dispatch_slot_q] <= NPU_TASK_RUNNING;
       end
-      if (vector_done_valid_i && vector_done_ready_o) begin
-        vector_active_q <= 1'b0;
+      if (vector_done_fire) begin
+        if (!vector_task_fire)
+          vector_active_q <= 1'b0;
         if (!terminal_state(task_state_q[vector_active_slot_q])) begin
         task_status_q[vector_active_slot_q] <=
           ((vector_done_command_id_i ==
@@ -2670,8 +2695,9 @@ module npu_task_scheduler #(
         task_notify_q[vector_active_slot_q] <= 1'b1;
         end
       end
-      if (complex_done_valid_i && complex_done_ready_o) begin
-        complex_active_q <= 1'b0;
+      if (complex_done_fire) begin
+        if (!complex_task_fire)
+          complex_active_q <= 1'b0;
         if (!terminal_state(task_state_q[complex_active_slot_q])) begin
         task_status_q[complex_active_slot_q] <=
           ((complex_done_command_id_i ==

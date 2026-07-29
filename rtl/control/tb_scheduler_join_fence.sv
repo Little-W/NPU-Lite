@@ -12,6 +12,7 @@ module tb_scheduler_join_fence;
   logic [127:0] cfe_cmd;
 
   logic        dma_task_valid;
+  logic        dma_task_ready;
   logic [11:0] dma_task_command_id;
   logic        dma_done_valid;
   logic        dma_done_ready;
@@ -47,8 +48,12 @@ module tb_scheduler_join_fence;
   logic [3:0] completion_engine_q [0:15];
   logic [7:0] completion_opcode_q [0:15];
   logic [7:0] completion_status_q [0:15];
+  int unsigned cycle_q;
+  int unsigned dma_fire_cycle_q [0:15];
+  int unsigned dma_done_cycle_q [0:15];
 
   always #5 clk = ~clk;
+  assign dma_task_ready = !dma_done_ready;
 
   function automatic logic [79:0] dma_payload();
     return {
@@ -152,6 +157,52 @@ module tb_scheduler_join_fence;
           dut.task_state_q[3],
           dut.dma_active_q
         );
+    end
+  endtask
+
+  task automatic wait_for_dma_stage(
+    input logic [11:0] expected_command_id
+  );
+    int unsigned cycles;
+    begin
+      cycles = 0;
+      while (!(dut.dma_dispatch_valid_q &&
+               (dut.dma_dispatch_command_id_q == expected_command_id)) &&
+             (cycles < 256)) begin
+        @(negedge clk);
+        cycles++;
+      end
+      if (!dut.dma_dispatch_valid_q ||
+          (dut.dma_dispatch_command_id_q != expected_command_id))
+        $fatal(1, "DMA command %0d was not prefetched",
+               expected_command_id);
+    end
+  endtask
+
+  task automatic check_dma_prefetch_gap(
+    input logic [3:0] done_command_id,
+    input logic [3:0] next_command_id
+  );
+    int unsigned edge_distance;
+    begin
+      wait_for_dma_dispatch({8'd0, next_command_id});
+      edge_distance =
+        dma_fire_cycle_q[next_command_id] -
+        dma_done_cycle_q[done_command_id];
+      if (edge_distance != 1)
+        $fatal(
+          1,
+          "DMA %0d done to DMA %0d fire distance=%0d expected=1",
+          done_command_id, next_command_id, edge_distance
+        );
+      $display(
+        "PREFETCH_GAP engine=DMA done_id=%0d next_id=%0d done_cycle=%0d next_fire_cycle=%0d edge_distance=%0d empty_cycles=0",
+        done_command_id,
+        next_command_id,
+        dma_done_cycle_q[done_command_id],
+        dma_fire_cycle_q[next_command_id],
+        edge_distance
+      );
     end
   endtask
 
@@ -363,21 +414,29 @@ module tb_scheduler_join_fence;
 
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
+      cycle_q <= 0;
       dma_dispatch_seen_q    <= 1'b0;
       dma_dispatch_id_q      <= 12'd0;
       matrix_dispatch_seen_q <= 1'b0;
       matrix_dispatch_id_q   <= 12'd0;
       for (int unsigned command_id = 0;
            command_id < 16; command_id++) begin
+        dma_fire_cycle_q[command_id]       <= 0;
+        dma_done_cycle_q[command_id]       <= 0;
         completion_seen_q[command_id]   <= 1'b0;
         completion_engine_q[command_id] <= 4'd0;
         completion_opcode_q[command_id] <= 8'd0;
         completion_status_q[command_id] <= 8'd0;
       end
     end else begin
-      if (dma_task_valid) begin
+      cycle_q <= cycle_q + 1;
+      if (dma_task_valid && dma_task_ready) begin
         dma_dispatch_seen_q <= 1'b1;
         dma_dispatch_id_q   <= dma_task_command_id;
+        dma_fire_cycle_q[dma_task_command_id[3:0]] <= cycle_q;
+      end
+      if (dma_done_valid && dma_done_ready) begin
+        dma_done_cycle_q[dma_done_command_id[3:0]] <= cycle_q;
       end
       if (matrix_task_valid) begin
         if ((matrix_task_command_id == 12'h003) &&
@@ -469,7 +528,7 @@ module tb_scheduler_join_fence;
     .cmd_id_busy_o(),
 
     .dma_task_valid_o(dma_task_valid),
-    .dma_task_ready_i(1'b1),
+    .dma_task_ready_i(dma_task_ready),
     .dma_task_opcode_o(),
     .dma_task_command_id_o(dma_task_command_id),
     .dma_task_desc_flat_o(),
@@ -1181,12 +1240,17 @@ module tb_scheduler_join_fence;
         (dut.submit_seq_q != 64'd1))
       $fatal(1, "resident age changed across submit counter wrap");
 
+    wait_for_dma_stage(12'h002);
+    if (!dma_done_ready || (dma_dispatch_id_q != 12'h001))
+      $fatal(1, "DMA command 2 was not staged while command 1 was active");
     complete_dma(12'h001, NPU_STATUS_SUCCESS);
-    wait_for_dma_dispatch(12'h002);
+    check_dma_prefetch_gap(4'h1, 4'h2);
+    wait_for_dma_stage(12'h003);
     complete_dma(12'h002, NPU_STATUS_SUCCESS);
-    wait_for_dma_dispatch(12'h003);
+    check_dma_prefetch_gap(4'h2, 4'h3);
+    wait_for_dma_stage(12'h004);
     complete_dma(12'h003, NPU_STATUS_SUCCESS);
-    wait_for_dma_dispatch(12'h004);
+    check_dma_prefetch_gap(4'h3, 4'h4);
     complete_dma(12'h004, NPU_STATUS_SUCCESS);
     for (int unsigned command_id = 1;
          command_id <= 4; command_id++) begin
