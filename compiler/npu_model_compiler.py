@@ -106,7 +106,24 @@ class TargetConfig:
     mt: int = 8
     kt: int = 16
     nt: int = 8
+    base_mul_rows: int = 16
+    base_mul_cols: int = 16
     task_entries: int = 32
+
+    @property
+    def arithmetic_group_rows(self) -> int:
+        return self.base_mul_rows // 4
+
+    @property
+    def arithmetic_group_columns(self) -> int:
+        return self.base_mul_cols // 4
+
+    @property
+    def arithmetic_group_count(self) -> int:
+        return (
+            self.arithmetic_group_rows
+            * self.arithmetic_group_columns
+        )
 
 
 @dataclass
@@ -1120,6 +1137,28 @@ def validate_target(target: TargetConfig) -> None:
     ):
         if value <= 0 or value > 255:
             raise fail(f"target.{name}", "must be in 1..255")
+    for name, value in (
+        ("base_mul_rows", target.base_mul_rows),
+        ("base_mul_cols", target.base_mul_cols),
+    ):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value <= 0
+            or value % 4
+        ):
+            raise fail(
+                f"target.{name}",
+                "must be a positive integer divisible by 4",
+            )
+    if (
+        target.arithmetic_group_count
+        & (target.arithmetic_group_count - 1)
+    ):
+        raise fail(
+            "target.arithmetic_group_count",
+            "must be a power of two",
+        )
     if target.task_entries <= 0 or target.task_entries > 4096:
         raise fail("target.task_entries", "must be in 1..4096")
 
@@ -1469,9 +1508,17 @@ def _matrix_parallel_planning(
     rows: int,
     source_dtype: str,
     weight_dtype: str,
+    target: TargetConfig,
     *,
     batch_count: int = 1,
 ) -> dict[str, Any]:
+    array_planning = {
+        "base_mul_rows": target.base_mul_rows,
+        "base_mul_cols": target.base_mul_cols,
+        "arithmetic_group_rows": target.arithmetic_group_rows,
+        "arithmetic_group_columns": target.arithmetic_group_columns,
+        "arithmetic_group_count": target.arithmetic_group_count,
+    }
     if (
         source_dtype not in ("int4", "int8", "int16")
         or weight_dtype != source_dtype
@@ -1481,8 +1528,9 @@ def _matrix_parallel_planning(
             "element_method": "packed_scalar",
             "source_dtype": source_dtype,
             "weight_dtype": weight_dtype,
+            **array_planning,
         }
-    arithmetic_groups = 4
+    arithmetic_groups = target.arithmetic_group_count
     base_multipliers_per_group = 16
     width_lanes = {
         "int16": 1,
@@ -1496,11 +1544,11 @@ def _matrix_parallel_planning(
     )
     return {
         "element_method": "adaptive_outer_product",
-        "arithmetic_group_count": arithmetic_groups,
+        **array_planning,
         "base_multiplier_bits": 4,
         "base_multipliers_per_group": base_multipliers_per_group,
         "base_multiplier_count": (
-            arithmetic_groups * base_multipliers_per_group
+            target.base_mul_rows * target.base_mul_cols
         ),
         "local_contribution_segments": width_lanes,
         "local_contribution_segment_bits": 64 // width_lanes,
@@ -1531,6 +1579,7 @@ def make_matrix_task(
     destination: TensorInfo,
     requant: TensorInfo | None,
     *,
+    target: TargetConfig,
     m: int,
     n: int,
     k: int,
@@ -1631,6 +1680,7 @@ def make_matrix_task(
                 m,
                 source.dtype,
                 weight.dtype,
+                target,
                 batch_count=batch_count,
             )
             if planning is None
@@ -2237,6 +2287,7 @@ def _make_matrix_accum_task(
     weight: TensorInfo,
     destination: TensorInfo,
     *,
+    target: TargetConfig,
     m: int,
     n: int,
     k: int,
@@ -2275,7 +2326,9 @@ def _make_matrix_accum_task(
             },
         },
         planning=(
-            _matrix_parallel_planning(m, source.dtype, weight.dtype)
+            _matrix_parallel_planning(
+                m, source.dtype, weight.dtype, target
+            )
             if planning is None
             else dict(planning)
         ),
@@ -2381,6 +2434,7 @@ def _matrix_product_planning(
         product_step.row.size,
         source_dtype,
         weight_dtype,
+        target,
     )
     result.update(
         {
@@ -2660,6 +2714,7 @@ def lower_blocked_matmul(
                             a_stages[row_slot],
                             b_stages[column_slot],
                             accumulator_stages[row_slot][column_slot],
+                            target=target,
                             m=product_step.row.size,
                             n=product_step.column.size,
                             k=reduction.size,
@@ -2679,6 +2734,7 @@ def lower_blocked_matmul(
                             b_stages[column_slot],
                             output_stages[row_slot][column_slot],
                             requant,
+                            target=target,
                             m=product_step.row.size,
                             n=product_step.column.size,
                             k=reduction.size,
@@ -3042,6 +3098,7 @@ def lower_multi_head_attention(
             weight_q,
             q,
             projection_requant,
+            target=target,
             m=tokens,
             n=width,
             k=width,
@@ -3053,6 +3110,7 @@ def lower_multi_head_attention(
             weight_k,
             k,
             projection_requant,
+            target=target,
             m=tokens,
             n=width,
             k=width,
@@ -3064,6 +3122,7 @@ def lower_multi_head_attention(
             weight_v,
             v,
             projection_requant,
+            target=target,
             m=tokens,
             n=width,
             k=width,
@@ -3543,6 +3602,7 @@ def lower_multi_head_attention(
         k_tiles,
         scores,
         score_requant,
+        target=target,
         m=tokens,
         n=tokens,
         k=head_width,
@@ -3618,6 +3678,7 @@ def lower_multi_head_attention(
         v_tiles,
         attention_heads,
         value_requant,
+        target=target,
         m=tokens,
         n=head_width,
         k=tokens,
@@ -3687,6 +3748,7 @@ def lower_multi_head_attention(
         weight_o,
         output,
         output_requant,
+        target=target,
         m=tokens,
         n=width,
         k=width,
@@ -3869,6 +3931,7 @@ def lower_simple_operator(
                     if destination.dtype == "int32"
                     else tensors[requant_by_shift[shift]]
                 ),
+                target=target,
                 m=left.shape[0],
                 n=right.shape[1],
                 k=left.shape[1],
@@ -5362,6 +5425,8 @@ def build_low_ir(
         }
         if task.flags:
             operation["flags"] = task.flags
+        if task.planning:
+            operation["planning"] = dict(task.planning)
         operations.append(operation)
 
     low_ir = {
@@ -5374,6 +5439,13 @@ def build_low_ir(
             "mt": target.mt,
             "kt": target.kt,
             "nt": target.nt,
+            "base_mul_rows": target.base_mul_rows,
+            "base_mul_cols": target.base_mul_cols,
+            "arithmetic_group_rows": target.arithmetic_group_rows,
+            "arithmetic_group_columns": (
+                target.arithmetic_group_columns
+            ),
+            "arithmetic_group_count": target.arithmetic_group_count,
             "compiler_managed_command_id_reuse": command_id_reuse,
         },
         "tensors": low_tensors,
@@ -5514,6 +5586,11 @@ def runtime_metadata(
         "l1_allocation_end": l1_allocation_end,
         "l1_headroom_bytes": target.l1_bytes - l1_allocation_end,
         "task_entries": target.task_entries,
+        "base_mul_rows": target.base_mul_rows,
+        "base_mul_cols": target.base_mul_cols,
+        "arithmetic_group_rows": target.arithmetic_group_rows,
+        "arithmetic_group_columns": target.arithmetic_group_columns,
+        "arithmetic_group_count": target.arithmetic_group_count,
         "command_fifo_max_burst_commands": CMD_FIFO_MAX_BURST_COMMANDS,
         "batches": batches,
         "batch_execution": batch_execution,

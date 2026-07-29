@@ -15,16 +15,16 @@ import matrix_outer_product as schedule
 class MatrixOuterProductScheduleTests(unittest.TestCase):
     def test_pe_parallel_shapes_keep_all_base_multipliers_assigned(self) -> None:
         expected = {
-            ("int16", 4): [(0, 4, 1, 1, 4)],
-            ("int16", 1): [(0, 1, 4, 1, 4)],
-            ("int8", 4): [(0, 4, 2, 2, 16)],
-            ("int8", 1): [(0, 1, 8, 2, 16)],
-            ("int4", 4): [(0, 4, 4, 4, 64)],
-            ("int4", 1): [(0, 1, 16, 4, 64)],
+            ("int16", 4): [(0, 4, 4, 1, 16)],
+            ("int16", 1): [(0, 1, 16, 1, 16)],
+            ("int8", 4): [(0, 4, 8, 2, 64)],
+            ("int8", 1): [(0, 1, 32, 2, 64)],
+            ("int4", 4): [(0, 4, 16, 4, 256)],
+            ("int4", 1): [(0, 1, 64, 4, 256)],
             ("int8", 7): [
-                (0, 4, 2, 2, 16),
-                (4, 2, 4, 2, 16),
-                (6, 1, 8, 2, 16),
+                (0, 4, 8, 2, 64),
+                (4, 2, 16, 2, 64),
+                (6, 1, 32, 2, 64),
             ],
         }
         for (dtype, rows), shape_values in expected.items():
@@ -45,7 +45,7 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                 )
                 self.assertTrue(
                     all(
-                        item.base_multiplier_slots == 64
+                        item.base_multiplier_slots == 256
                         for item in shapes
                     )
                 )
@@ -53,6 +53,29 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                     sum(item.m_lanes for item in shapes),
                     rows,
                 )
+
+    def test_base_array_sizes_derive_group_count(self) -> None:
+        for base_rows, base_cols in ((4, 4), (8, 8), (16, 16)):
+            with self.subTest(
+                base_rows=base_rows,
+                base_cols=base_cols,
+            ):
+                group_count = (base_rows // 4) * (base_cols // 4)
+                shape = schedule.plan_pe_parallel_shapes(
+                    1,
+                    "int16",
+                    arithmetic_groups=group_count,
+                )
+                self.assertEqual(len(shape), 1)
+                self.assertEqual(shape[0].m_lanes, 1)
+                self.assertEqual(shape[0].n_lanes, group_count)
+                self.assertEqual(
+                    shape[0].base_multiplier_slots,
+                    base_rows * base_cols,
+                )
+
+        vector_matrix = schedule.plan_pe_parallel_shapes(1, "int16")
+        self.assertEqual(vector_matrix[0].n_lanes, 16)
 
     def test_grouped_order_reuses_a_and_b_blocks(self) -> None:
         plan = schedule.build_matrix_schedule(

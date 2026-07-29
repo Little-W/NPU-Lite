@@ -38,7 +38,7 @@ class AxisBlock:
 
 @dataclass(frozen=True)
 class PEParallelShape:
-    """One arrangement of four multi-width arithmetic groups.
+    """One arrangement of configurable multi-width arithmetic groups.
 
     ``m_lanes`` selects independent rows, ``n_lanes`` selects output
     columns, and ``k_lanes`` selects reduction terms accumulated in the same
@@ -176,7 +176,7 @@ def plan_pe_parallel_shapes(
     rows: int,
     dtype: str,
     *,
-    arithmetic_groups: int = 4,
+    arithmetic_groups: int = 16,
 ) -> tuple[PEParallelShape, ...]:
     """Split M while keeping every 4x4 base multiplier assigned.
 
@@ -207,12 +207,11 @@ def plan_pe_parallel_shapes(
     row_start = 0
     remaining = rows
     while remaining:
-        m_lanes = 1
-        while (
-            m_lanes * 2 <= arithmetic_groups
-            and m_lanes * 2 <= remaining
-        ):
-            m_lanes *= 2
+        m_lanes = max(
+            candidate
+            for candidate in range(1, remaining + 1)
+            if arithmetic_groups % candidate == 0
+        )
         n_group_count = arithmetic_groups // m_lanes
         result.append(
             PEParallelShape(

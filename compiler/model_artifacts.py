@@ -872,6 +872,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mt", type=parse_cli_int, default=8)
     parser.add_argument("--kt", type=parse_cli_int, default=16)
     parser.add_argument("--nt", type=parse_cli_int, default=8)
+    parser.add_argument(
+        "--base-mul-rows", type=parse_cli_int, default=16
+    )
+    parser.add_argument(
+        "--base-mul-cols", type=parse_cli_int, default=16
+    )
     parser.add_argument("--task-entries", type=parse_cli_int, default=32)
     return parser.parse_args(argv)
 
@@ -901,6 +907,8 @@ def run_cli(
         mt=args.mt,
         kt=args.kt,
         nt=args.nt,
+        base_mul_rows=args.base_mul_rows,
+        base_mul_cols=args.base_mul_cols,
         task_entries=args.task_entries,
     )
     files, result = output_artifacts_fn(

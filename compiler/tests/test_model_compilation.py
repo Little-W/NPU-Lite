@@ -302,6 +302,74 @@ class TaskDependencyReductionTests(unittest.TestCase):
 
 
 class EndToEndCompilerTests(unittest.TestCase):
+    def test_target_base_array_sizes_drive_matrix_planning(self) -> None:
+        for array_size, group_count in ((4, 1), (8, 4), (16, 16)):
+            with self.subTest(array_size=array_size):
+                target = compiler.TargetConfig(
+                    base_mul_rows=array_size,
+                    base_mul_cols=array_size,
+                )
+                result = compiler.compile_model_document(
+                    int16_matmul_model(), target
+                )
+                runtime_operation = next(
+                    operation
+                    for operation in result.runtime["operations"]
+                    if operation["name"] == "projection"
+                )
+                planning = runtime_operation["planning"]
+                self.assertEqual(planning["base_mul_rows"], array_size)
+                self.assertEqual(planning["base_mul_cols"], array_size)
+                self.assertEqual(
+                    planning["arithmetic_group_rows"],
+                    array_size // 4,
+                )
+                self.assertEqual(
+                    planning["arithmetic_group_columns"],
+                    array_size // 4,
+                )
+                self.assertEqual(
+                    planning["arithmetic_group_count"],
+                    group_count,
+                )
+                self.assertEqual(
+                    planning["base_multiplier_count"],
+                    array_size * array_size,
+                )
+                self.assertEqual(
+                    planning["pe_parallel_shapes"][0]["n_lanes"],
+                    group_count,
+                )
+
+                low_operation = next(
+                    operation
+                    for operation in result.low_ir["operations"]
+                    if operation["name"] == "projection"
+                )
+                self.assertEqual(low_operation["planning"], planning)
+                self.assertEqual(
+                    result.low_ir["target"]["arithmetic_group_count"],
+                    group_count,
+                )
+
+    def test_target_base_array_size_validation(self) -> None:
+        for fields, message in (
+            ({"base_mul_rows": 0}, "base_mul_rows"),
+            ({"base_mul_cols": 6}, "base_mul_cols"),
+            (
+                {"base_mul_rows": 12, "base_mul_cols": 12},
+                "arithmetic_group_count",
+            ),
+        ):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(
+                    compiler.ModelCompileError, message
+                ):
+                    compiler.compile_model_document(
+                        int16_matmul_model(),
+                        compiler.TargetConfig(**fields),
+                    )
+
     def test_matrix_group_choice_follows_operand_reuse(self) -> None:
         target = compiler.TargetConfig()
         operator = compiler.OperatorInfo(
@@ -540,25 +608,25 @@ class EndToEndCompilerTests(unittest.TestCase):
                     {
                         "row_start": row_start,
                         "dtype": "int8",
-                        "m_lanes": 4,
+                        "m_lanes": 16,
                         "n_lanes": 2,
                         "k_lanes": 2,
-                        "logical_multiplier_slots": 16,
-                        "base_multiplier_slots": 64,
-                        "name": "int8_m4_n2_k2",
+                        "logical_multiplier_slots": 64,
+                        "base_multiplier_slots": 256,
+                        "name": "int8_m16_n2_k2",
                     }
-                    for row_start in range(0, 64, 4)
+                    for row_start in range(0, 64, 16)
                 ],
                 [
                     {
                         "row_start": 0,
                         "dtype": "int8",
                         "m_lanes": 1,
-                        "n_lanes": 8,
+                        "n_lanes": 32,
                         "k_lanes": 2,
-                        "logical_multiplier_slots": 16,
-                        "base_multiplier_slots": 64,
-                        "name": "int8_m1_n8_k2",
+                        "logical_multiplier_slots": 64,
+                        "base_multiplier_slots": 256,
+                        "name": "int8_m1_n32_k2",
                     }
                 ],
             ],
@@ -756,9 +824,9 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "drain_lanes": 4,
                 "drain_bits": 8,
                 "m_lanes": 2,
-                "n_lanes": 8,
+                "n_lanes": 32,
                 "k_lanes": 4,
-                "logical_slots": 64,
+                "logical_slots": 256,
             },
             "int16": {
                 "segments": 1,
@@ -766,9 +834,9 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "drain_lanes": 1,
                 "drain_bits": 32,
                 "m_lanes": 2,
-                "n_lanes": 2,
+                "n_lanes": 8,
                 "k_lanes": 1,
-                "logical_slots": 4,
+                "logical_slots": 16,
             },
         }
         for dtype in ("int4", "int16"):
@@ -835,7 +903,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         planning["base_multiplier_count"],
-                        64,
+                        256,
                     )
                     self.assertEqual(
                         planning["local_contribution_segments"],
@@ -870,7 +938,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                     )
                     self.assertEqual(
                         shape[0]["base_multiplier_slots"],
-                        64,
+                        256,
                     )
 
     def test_matrix_k_blocks_reject_unavailable_large_output_shift(
@@ -1033,8 +1101,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 == "balanced_block_reuse"
                 and operation["planning"]["group_rows"] == 2
                 and operation["planning"]["group_columns"] == 2
-                and operation["planning"]["base_multiplier_count"] == 64
-                and operation["planning"]["arithmetic_group_count"] == 4
+                and operation["planning"]["base_multiplier_count"] == 256
+                and operation["planning"]["arithmetic_group_count"] == 16
                 and operation["planning"]["local_contribution_segments"] == 2
                 and operation["planning"]["local_contribution_segment_bits"]
                 == 32
@@ -1045,22 +1113,12 @@ class EndToEndCompilerTests(unittest.TestCase):
                     {
                         "row_start": 0,
                         "dtype": "int8",
-                        "m_lanes": 4,
-                        "n_lanes": 2,
+                        "m_lanes": 8,
+                        "n_lanes": 4,
                         "k_lanes": 2,
-                        "logical_multiplier_slots": 16,
-                        "base_multiplier_slots": 64,
-                        "name": "int8_m4_n2_k2",
-                    },
-                    {
-                        "row_start": 4,
-                        "dtype": "int8",
-                        "m_lanes": 4,
-                        "n_lanes": 2,
-                        "k_lanes": 2,
-                        "logical_multiplier_slots": 16,
-                        "base_multiplier_slots": 64,
-                        "name": "int8_m4_n2_k2",
+                        "logical_multiplier_slots": 64,
+                        "base_multiplier_slots": 256,
+                        "name": "int8_m8_n4_k2",
                     },
                 ]
                 for operation in product_runtime
