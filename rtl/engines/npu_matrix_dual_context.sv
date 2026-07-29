@@ -55,6 +55,10 @@ module npu_matrix_dual_context #(
   input  logic [63:0]                l1_rsp_rdata_i,
   input  logic [2:0]                 l1_rsp_status_i,
 
+  input  logic                       pending_write_query_valid_i,
+  input  logic [19:0]                pending_write_query_addr_i,
+  output logic                       pending_write_hazard_o,
+
   output logic                       task_accept_valid_o,
   output logic                       task_accept_context_o,
   output logic [1:0]                 context_active_o,
@@ -113,6 +117,9 @@ module npu_matrix_dual_context #(
   logic context_l1_rsp_ready [0:1];
   logic [63:0] context_l1_rsp_rdata [0:1];
   logic [2:0] context_l1_rsp_status [0:1];
+  logic context_l1_issue_valid [0:1];
+  logic context_l1_issue_write [0:1];
+  logic context_l1_issue_accept [0:1];
 
   logic dispatch_protocol_error;
   logic pe_protocol_error;
@@ -362,9 +369,10 @@ module npu_matrix_dual_context #(
     .protocol_error_o(pe_protocol_error)
   );
 
-  npu_matrix_context_l1_router #(
+  npu_matrix_context_l1_request_stage #(
+    .REQUEST_DEPTH(2),
     .OWNER_DEPTH(L1_OWNER_DEPTH)
-  ) u_l1_router (
+  ) u_l1_request_stage (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .protocol_error_clear_i(protocol_error_clear_i),
@@ -388,6 +396,15 @@ module npu_matrix_dual_context #(
     .context1_rsp_ready_i(context_l1_rsp_ready[1]),
     .context1_rsp_rdata_o(context_l1_rsp_rdata[1]),
     .context1_rsp_status_o(context_l1_rsp_status[1]),
+    .context0_issue_valid_o(context_l1_issue_valid[0]),
+    .context0_issue_write_o(context_l1_issue_write[0]),
+    .context0_issue_accept_o(context_l1_issue_accept[0]),
+    .context1_issue_valid_o(context_l1_issue_valid[1]),
+    .context1_issue_write_o(context_l1_issue_write[1]),
+    .context1_issue_accept_o(context_l1_issue_accept[1]),
+    .pending_write_query_valid_i(pending_write_query_valid_i),
+    .pending_write_query_addr_i(pending_write_query_addr_i),
+    .pending_write_hazard_o(pending_write_hazard_o),
     .l1_req_valid_o(l1_req_valid_o),
     .l1_req_ready_i(l1_req_ready_i),
     .l1_req_write_o(l1_req_write_o),
@@ -411,16 +428,16 @@ module npu_matrix_dual_context #(
     context_pe_req_valid[0] && context_pe_req_ready[0]
   };
   assign context_l1_read_valid_o = {
-    context_l1_req_valid[1] && !context_l1_req_write[1],
-    context_l1_req_valid[0] && !context_l1_req_write[0]
+    context_l1_issue_valid[1] && !context_l1_issue_write[1],
+    context_l1_issue_valid[0] && !context_l1_issue_write[0]
   };
   assign context_l1_write_valid_o = {
-    context_l1_req_valid[1] && context_l1_req_write[1],
-    context_l1_req_valid[0] && context_l1_req_write[0]
+    context_l1_issue_valid[1] && context_l1_issue_write[1],
+    context_l1_issue_valid[0] && context_l1_issue_write[0]
   };
   assign context_l1_accept_o = {
-    context_l1_req_valid[1] && context_l1_req_ready[1],
-    context_l1_req_valid[0] && context_l1_req_ready[0]
+    context_l1_issue_accept[1],
+    context_l1_issue_accept[0]
   };
   assign protocol_error_o =
     dispatch_protocol_error ||

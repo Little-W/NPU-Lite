@@ -80,6 +80,7 @@ module tb_npu_matrix_dual_context;
   logic [3:0] pe_outstanding;
   logic [3:0] l1_outstanding;
   logic protocol_error;
+  logic pending_write_hazard;
 
   integer accept_count;
   integer done_count;
@@ -153,6 +154,9 @@ module tb_npu_matrix_dual_context;
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
     .l1_rsp_status_i(l1_rsp_status),
+    .pending_write_query_valid_i(1'b0),
+    .pending_write_query_addr_i(20'd0),
+    .pending_write_hazard_o(pending_write_hazard),
     .task_accept_valid_o(task_accept_valid),
     .task_accept_context_o(task_accept_context),
     .context_active_o(context_active),
@@ -167,6 +171,8 @@ module tb_npu_matrix_dual_context;
     .l1_outstanding_o(l1_outstanding),
     .protocol_error_o(protocol_error)
   );
+
+  wire unused_pending_write_hazard = pending_write_hazard;
 
   npu_shared_mac_pe_array #(
     .CLIENT_TAG_W(11)

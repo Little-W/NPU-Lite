@@ -29,6 +29,8 @@ DUAL_MATRIX_SRCS := \
 	npu_matrix_context_dispatch.sv \
 	npu_matrix_context_pe_router.sv \
 	npu_matrix_context_l1_router.sv \
+	npu_mv_l1_request_fifo.sv \
+	npu_matrix_context_l1_request_stage.sv \
 	npu_matrix_dual_context.sv
 MV_ENGINE_SRCS := \
 	$(MATRIX_SRCS) \
@@ -39,11 +41,11 @@ MV_ENGINE_SRCS := \
 	npu_mv_l1_arbiter.sv \
 	npu_mv_bypass_cache.sv \
 	npu_mv_memory_path.sv \
-	npu_mv_l1_request_fifo.sv \
 	npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
 	matrix-psum-pipeline matrix-multi-dtype-outer matrix-dual-context \
+	matrix-context-l1-stage \
 	shared-mac \
 	vector vector-fast complex mv-infra \
 	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-l1-request-fifo \
@@ -53,7 +55,8 @@ MV_ENGINE_SRCS := \
 all: test
 
 test: dma matrix matrix-multi-precision matrix-multi-dtype-outer \
-	matrix-dual-context shared-mac vector vector-fast complex mv-infra
+	matrix-context-l1-stage matrix-dual-context shared-mac vector \
+	vector-fast complex mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -78,6 +81,26 @@ matrix-dual-context:
 		$(DUAL_MATRIX_SRCS) tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_dual_context.sv
 	$(OBJ_ROOT)/matrix-dual-context/Vtb_npu_matrix_dual_context
+
+matrix-context-l1-stage:
+	mkdir -p $(OBJ_ROOT)/matrix-context-l1-stage
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_npu_matrix_context_l1_request_stage \
+		--Mdir $(OBJ_ROOT)/matrix-context-l1-stage \
+		npu_mv_l1_request_fifo.sv \
+		npu_matrix_context_l1_router.sv \
+		npu_matrix_context_l1_request_stage.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_matrix_context_l1_request_stage.sv
+	$(OBJ_ROOT)/matrix-context-l1-stage/Vtb_npu_matrix_context_l1_request_stage
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_npu_matrix_context_l1_request_stage_random \
+		--Mdir $(OBJ_ROOT)/matrix-context-l1-stage-random \
+		npu_mv_l1_request_fifo.sv \
+		npu_matrix_context_l1_router.sv \
+		npu_matrix_context_l1_request_stage.sv \
+		tb/tb_npu_matrix_context_l1_request_stage_random.sv
+	$(OBJ_ROOT)/matrix-context-l1-stage-random/Vtb_npu_matrix_context_l1_request_stage_random
 
 matrix-outer:
 	mkdir -p $(OBJ_ROOT)/matrix-outer

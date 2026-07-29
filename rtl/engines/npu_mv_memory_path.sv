@@ -20,6 +20,7 @@ module npu_mv_memory_path #(
   input  logic [19:0]                matrix_req_addr_i,
   input  logic [63:0]                matrix_req_wdata_i,
   input  logic [7:0]                 matrix_req_wstrb_i,
+  input  logic                       matrix_pending_write_hazard_i,
   output logic                       matrix_rsp_valid_o,
   input  logic                       matrix_rsp_ready_i,
   output logic [63:0]                matrix_rsp_rdata_o,
@@ -100,6 +101,7 @@ module npu_mv_memory_path #(
   logic [19:0] cache_external_write_addr;
   logic [7:0] cache_external_write_mask;
   logic local_protocol_error_q;
+  logic matrix_write_order_hazard;
 
   function automatic logic [MATRIX_META_PTR_W-1:0]
     next_matrix_meta_ptr(
@@ -120,14 +122,18 @@ module npu_mv_memory_path #(
    * carries an aligned beat address and does not expose the element byte
    * lanes, so accepting a partially valid beat here would be unsafe.
    */
-  assign bypass_read_allowed =
-    bypass_lookup_hit &&
-    vector_forward_count_q == 0 &&
-    !(
+  assign matrix_write_order_hazard =
+    matrix_pending_write_hazard_i ||
+    (
       matrix_req_valid_i &&
       matrix_req_write_i &&
       matrix_req_addr_i[19:3] == vector_req_addr_i[19:3]
-    ) &&
+    );
+
+  assign bypass_read_allowed =
+    bypass_lookup_hit &&
+    vector_forward_count_q == 0 &&
+    !matrix_write_order_hazard &&
     !(
       external_write_hazard_valid_i &&
       external_write_hazard_addr_i[19:3] ==
@@ -164,9 +170,11 @@ module npu_mv_memory_path #(
 
   assign arb_vector_req_valid =
     vector_req_valid_i &&
+    !matrix_write_order_hazard &&
     (vector_req_write_i || !bypass_read_allowed);
 
   assign vector_req_ready_o =
+    matrix_write_order_hazard ? 1'b0 :
     (!vector_req_write_i && bypass_read_allowed) ?
       local_rsp_available : arb_vector_req_ready;
 

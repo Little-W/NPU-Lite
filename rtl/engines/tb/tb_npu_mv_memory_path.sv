@@ -12,6 +12,7 @@ module tb_npu_mv_memory_path;
   logic [19:0] matrix_req_addr_i;
   logic [63:0] matrix_req_wdata_i;
   logic [7:0] matrix_req_wstrb_i;
+  logic matrix_pending_write_hazard_i;
   logic matrix_rsp_valid_o;
   logic matrix_rsp_ready_i;
   logic [63:0] matrix_rsp_rdata_o;
@@ -66,6 +67,9 @@ module tb_npu_mv_memory_path;
     .matrix_req_addr_i(matrix_req_addr_i),
     .matrix_req_wdata_i(matrix_req_wdata_i),
     .matrix_req_wstrb_i(matrix_req_wstrb_i),
+    .matrix_pending_write_hazard_i(
+      matrix_pending_write_hazard_i
+    ),
     .matrix_rsp_valid_o(matrix_rsp_valid_o),
     .matrix_rsp_ready_i(matrix_rsp_ready_i),
     .matrix_rsp_rdata_o(matrix_rsp_rdata_o),
@@ -214,6 +218,7 @@ module tb_npu_mv_memory_path;
     matrix_req_addr_i = 20'd0;
     matrix_req_wdata_i = 64'd0;
     matrix_req_wstrb_i = 8'd0;
+    matrix_pending_write_hazard_i = 1'b0;
     matrix_rsp_ready_i = 1'b1;
     vector_req_valid_i = 1'b0;
     vector_req_write_i = 1'b0;
@@ -374,6 +379,82 @@ module tb_npu_mv_memory_path;
     @(posedge clk_i);
 
     /*
+     * A Matrix write waiting in an upstream context FIFO also blocks a
+     * local response.  The read must reach L1 until that write has entered
+     * the shared memory path.
+     */
+    begin
+      int request_count_before;
+      request_count_before = l1_request_count;
+      @(negedge clk_i);
+      matrix_pending_write_hazard_i = 1'b1;
+      vector_req_valid_i = 1'b1;
+      vector_req_write_i = 1'b0;
+      vector_req_addr_i = 20'h00600;
+      repeat (3) begin
+        @(posedge clk_i);
+        if (vector_req_ready_o)
+          $fatal(1, "pending Matrix write did not pause Vector");
+        if (l1_request_count != request_count_before)
+          $fatal(1, "paused Vector request reached L1");
+      end
+      @(negedge clk_i);
+      matrix_pending_write_hazard_i = 1'b0;
+      matrix_req_valid_i = 1'b1;
+      matrix_req_write_i = 1'b1;
+      matrix_req_addr_i = 20'h00600;
+      matrix_req_wdata_i = 64'haaaa_aaaa_aaaa_aaaa;
+      matrix_req_wstrb_i = 8'hff;
+      @(posedge clk_i);
+      if (!matrix_req_ready_o || vector_req_ready_o)
+        $fatal(1, "released Matrix write did not precede Vector");
+      @(negedge clk_i);
+      matrix_req_valid_i = 1'b0;
+      do @(posedge clk_i); while (!vector_req_ready_o);
+      @(negedge clk_i);
+      vector_req_valid_i = 1'b0;
+    end
+    send_l1_response(64'd0, 3'd0);
+    complete_vector_l1(64'haaaa_aaaa_aaaa_aaaa, 3'd0);
+
+    /*
+     * A Matrix write already presented to this module also wins over a
+     * same-beat Vector read.  This keeps request order after the upstream
+     * FIFO releases its head entry.
+     */
+    @(negedge clk_i);
+    matrix_req_valid_i = 1'b1;
+    matrix_req_write_i = 1'b1;
+    matrix_req_addr_i = 20'h00700;
+    matrix_req_wdata_i = 64'hbbbb_bbbb_bbbb_bbbb;
+    matrix_req_wstrb_i = 8'hff;
+    vector_req_valid_i = 1'b1;
+    vector_req_write_i = 1'b0;
+    vector_req_addr_i = 20'h00700;
+    @(posedge clk_i);
+    if (!matrix_req_ready_o || vector_req_ready_o)
+      $fatal(1, "same-beat Matrix write did not precede Vector read");
+    if (
+      !l1_req_valid_o ||
+      !l1_req_write_o ||
+      l1_req_addr_o != 20'h00700
+    )
+      $fatal(1, "Matrix write was not issued first");
+    @(negedge clk_i);
+    matrix_req_valid_i = 1'b0;
+    do @(posedge clk_i); while (!vector_req_ready_o);
+    if (
+      !l1_req_valid_o ||
+      l1_req_write_o ||
+      l1_req_addr_o != 20'h00700
+    )
+      $fatal(1, "Vector read was not issued after Matrix write");
+    @(negedge clk_i);
+    vector_req_valid_i = 1'b0;
+    send_l1_response(64'd0, 3'd0);
+    complete_vector_l1(64'hbbbb_bbbb_bbbb_bbbb, 3'd0);
+
+    /*
      * A live external write request to the same beat disables a local hit
      * without depending on the L1 ready signal.
      */
@@ -390,7 +471,7 @@ module tb_npu_mv_memory_path;
         "Bypass hit count mismatch: %0d",
         bypass_hit_count_o
       );
-    if (vector_l1_count_o != 32'd8)
+    if (vector_l1_count_o != 32'd10)
       $fatal(
         1,
         "Forwarded Vector request count mismatch: %0d",

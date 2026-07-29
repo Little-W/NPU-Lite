@@ -61,6 +61,8 @@ module npu_matrix_context_l1_router #(
   logic response_pop;
   logic response_owner;
   logic response_owner_valid;
+  logic grant_hold_valid_q;
+  logic grant_hold_owner_q;
 
   function automatic logic [OWNER_PTR_W-1:0] next_ptr(
     input logic [OWNER_PTR_W-1:0] current
@@ -81,7 +83,10 @@ module npu_matrix_context_l1_router #(
   always_comb begin
     grant_valid = 1'b0;
     grant_owner = next_owner_q;
-    if (owner_available) begin
+    if (grant_hold_valid_q) begin
+      grant_valid = 1'b1;
+      grant_owner = grant_hold_owner_q;
+    end else if (owner_available) begin
       if (context0_req_valid_i && context1_req_valid_i) begin
         grant_valid = 1'b1;
         grant_owner = next_owner_q;
@@ -148,8 +153,17 @@ module npu_matrix_context_l1_router #(
       owner_tail_q <= '0;
       owner_count_q <= '0;
       next_owner_q <= CONTEXT0;
+      grant_hold_valid_q <= 1'b0;
+      grant_hold_owner_q <= CONTEXT0;
       protocol_error_o <= 1'b0;
     end else begin
+      if (request_push) begin
+        grant_hold_valid_q <= 1'b0;
+      end else if (grant_valid && !l1_req_ready_i) begin
+        grant_hold_valid_q <= 1'b1;
+        grant_hold_owner_q <= grant_owner;
+      end
+
       if (request_push) begin
         owner_q[owner_tail_q] <= grant_owner;
         owner_tail_q <= next_ptr(owner_tail_q);

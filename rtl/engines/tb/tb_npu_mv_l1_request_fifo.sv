@@ -18,6 +18,9 @@ module tb_npu_mv_l1_request_fifo;
   logic [19:0] m_addr;
   logic [63:0] m_wdata;
   logic [7:0] m_wstrb;
+  logic pending_write_query_valid;
+  logic [19:0] pending_write_query_addr;
+  logic pending_write_hazard;
 
   logic expected_write [0:REQUEST_COUNT-1];
   logic [19:0] expected_addr [0:REQUEST_COUNT-1];
@@ -50,7 +53,10 @@ module tb_npu_mv_l1_request_fifo;
     .m_write_o(m_write),
     .m_addr_o(m_addr),
     .m_wdata_o(m_wdata),
-    .m_wstrb_o(m_wstrb)
+    .m_wstrb_o(m_wstrb),
+    .pending_write_query_valid_i(pending_write_query_valid),
+    .pending_write_query_addr_i(pending_write_query_addr),
+    .pending_write_hazard_o(pending_write_hazard)
   );
 
   initial clk = 1'b0;
@@ -157,6 +163,8 @@ module tb_npu_mv_l1_request_fifo;
     s_addr = 20'd0;
     s_wdata = 64'd0;
     s_wstrb = 8'd0;
+    pending_write_query_valid = 1'b0;
+    pending_write_query_addr = 20'd0;
 
     repeat (4) @(posedge clk);
     @(negedge clk);

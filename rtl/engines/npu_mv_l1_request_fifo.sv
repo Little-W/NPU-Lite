@@ -20,9 +20,14 @@ module npu_mv_l1_request_fifo #(
   output logic          m_write_o,
   output logic [19:0]   m_addr_o,
   output logic [63:0]   m_wdata_o,
-  output logic [7:0]    m_wstrb_o
+  output logic [7:0]    m_wstrb_o,
+
+  input  logic          pending_write_query_valid_i,
+  input  logic [19:0]   pending_write_query_addr_i,
+  output logic          pending_write_hazard_o
 );
 
+  logic entry_valid_q [0:DEPTH-1];
   logic write_q [0:DEPTH-1];
   logic [19:0] addr_q [0:DEPTH-1];
   logic [63:0] wdata_q [0:DEPTH-1];
@@ -55,12 +60,32 @@ module npu_mv_l1_request_fifo #(
   assign push = s_valid_i && s_ready_o;
   assign pop = m_valid_o && m_ready_i;
 
+  /*
+   * The hazard query scans registered entries only.  Keeping source inputs
+   * out of this expression prevents an upstream address calculation from
+   * reaching Vector request ready through the cache lookup logic.
+   */
+  always_comb begin
+    pending_write_hazard_o = 1'b0;
+    for (integer entry = 0; entry < DEPTH; entry++) begin
+      if (
+        pending_write_query_valid_i &&
+        entry_valid_q[entry] &&
+        write_q[entry] &&
+        addr_q[entry][19:3] ==
+          pending_write_query_addr_i[19:3]
+      )
+        pending_write_hazard_o = 1'b1;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       head_q <= '0;
       tail_q <= '0;
       count_q <= '0;
       for (integer entry = 0; entry < DEPTH; entry++) begin
+        entry_valid_q[entry] <= 1'b0;
         write_q[entry] <= 1'b0;
         addr_q[entry] <= 20'd0;
         wdata_q[entry] <= 64'd0;
@@ -68,6 +93,7 @@ module npu_mv_l1_request_fifo #(
       end
     end else begin
       if (push) begin
+        entry_valid_q[tail_q] <= 1'b1;
         write_q[tail_q] <= s_write_i;
         addr_q[tail_q] <= s_addr_i;
         wdata_q[tail_q] <= s_wdata_i;
@@ -75,8 +101,10 @@ module npu_mv_l1_request_fifo #(
         tail_q <= next_ptr(tail_q);
       end
 
-      if (pop)
+      if (pop) begin
+        entry_valid_q[head_q] <= 1'b0;
         head_q <= next_ptr(head_q);
+      end
 
       case ({push, pop})
         2'b10: count_q <= count_q + 1'b1;
@@ -85,6 +113,9 @@ module npu_mv_l1_request_fifo #(
       endcase
     end
   end
+
+  wire unused_pending_write_query_addr_low =
+    ^pending_write_query_addr_i[2:0];
 
   initial begin
     if (DEPTH < 2)

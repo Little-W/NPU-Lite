@@ -124,6 +124,7 @@ module npu_matrix_vector_engine #(
   logic [1:0] matrix_context_l1_accept;
   logic [3:0] matrix_context_pe_outstanding;
   logic [3:0] matrix_context_l1_outstanding;
+  logic matrix_pending_write_hazard;
   wire unused_matrix_context_observability = ^{
     matrix_task_accept_valid,
     matrix_task_accept_context,
@@ -166,6 +167,7 @@ module npu_matrix_vector_engine #(
   logic [19:0] mv_l1_req_addr;
   logic [63:0] mv_l1_req_wdata;
   logic [7:0] mv_l1_req_wstrb;
+  logic output_fifo_pending_write_hazard;
 
   npu_matrix_dual_context u_matrix_dual_context (
     .clk_i(clk_i),
@@ -214,6 +216,11 @@ module npu_matrix_vector_engine #(
     .l1_rsp_ready_o(matrix_l1_rsp_ready),
     .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
     .l1_rsp_status_i(matrix_l1_rsp_status),
+    .pending_write_query_valid_i(
+      vector_l1_req_valid
+    ),
+    .pending_write_query_addr_i(vector_l1_req_addr),
+    .pending_write_hazard_o(matrix_pending_write_hazard),
     .task_accept_valid_o(matrix_task_accept_valid),
     .task_accept_context_o(matrix_task_accept_context),
     .context_active_o(matrix_context_active),
@@ -352,6 +359,9 @@ module npu_matrix_vector_engine #(
     .matrix_req_addr_i(matrix_l1_req_addr),
     .matrix_req_wdata_i(matrix_l1_req_wdata),
     .matrix_req_wstrb_i(matrix_l1_req_wstrb),
+    .matrix_pending_write_hazard_i(
+      matrix_pending_write_hazard
+    ),
     .matrix_rsp_valid_o(matrix_l1_rsp_valid),
     .matrix_rsp_ready_i(matrix_l1_rsp_ready),
     .matrix_rsp_rdata_o(matrix_l1_rsp_rdata),
@@ -409,10 +419,16 @@ module npu_matrix_vector_engine #(
     .m_write_o(l1_req_write_o),
     .m_addr_o(l1_req_addr_o),
     .m_wdata_o(l1_req_wdata_o),
-    .m_wstrb_o(l1_req_wstrb_o)
+    .m_wstrb_o(l1_req_wstrb_o),
+    .pending_write_query_valid_i(1'b0),
+    .pending_write_query_addr_i(20'd0),
+    .pending_write_hazard_o(output_fifo_pending_write_hazard)
   );
 
   assign protocol_error_o =
     matrix_context_protocol_error || matrix_memory_protocol_error;
+
+  wire unused_output_fifo_pending_write_hazard =
+    output_fifo_pending_write_hazard;
 
 endmodule
