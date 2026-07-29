@@ -155,19 +155,26 @@ module npu_axi_slave_frontend #(
     } target_t;
 
     typedef enum logic [1:0] {
+        CMD_FETCH_LOW,
         CMD_SEND_LOW,
         CMD_SEND_HIGH,
         CMD_WAIT_RSP
     } cmd_state_t;
 
+    (* ram_style = "block" *)
     logic [63:0] ingress_mem [0:INGRESS_DEPTH-1];
+    (* ram_style = "block" *)
     logic [63:0] rsp_mem [0:RSP_DEPTH-1];
 
     logic [INGRESS_PTR_W-1:0] ingress_wptr_q;
     logic [INGRESS_PTR_W-1:0] ingress_rptr_q;
+    logic [INGRESS_PTR_W-1:0] ingress_rd_addr_w;
+    logic ingress_rd_en_w;
+    logic [63:0] ingress_rd_data_q;
     logic [INGRESS_CNT_W-1:0] ingress_count_q;
     logic [RSP_PTR_W-1:0] rsp_wptr_q;
     logic [RSP_PTR_W-1:0] rsp_rptr_q;
+    logic [63:0] rsp_rd_data_q;
     logic [RSP_CNT_W-1:0] rsp_count_q;
 
     wr_state_t wr_state_q;
@@ -190,6 +197,7 @@ module npu_axi_slave_frontend #(
     logic [2:0] rd_size_q;
     logic rd_req_sent_q;
     logic rd_pop_rsp_q;
+    logic rd_cmd_prefetched_q;
 
     logic [63:0] wr_req_data_q;
     logic [7:0] wr_req_strb_q;
@@ -429,10 +437,7 @@ module npu_axi_slave_frontend #(
         (ingress_count_q >= INGRESS_CNT_W'(2)) &&
         ((cmd_state_q == CMD_SEND_LOW) ||
          (cmd_state_q == CMD_SEND_HIGH));
-    assign cmd_data_o =
-        (cmd_state_q == CMD_SEND_HIGH) ?
-        ingress_mem[ingress_ptr_add(ingress_rptr_q, 1)] :
-        ingress_mem[ingress_rptr_q];
+    assign cmd_data_o = ingress_rd_data_q;
     assign cmd_first_o = cmd_valid_o && (cmd_state_q == CMD_SEND_LOW);
     assign cmd_last_o  = cmd_valid_o && (cmd_state_q == CMD_SEND_HIGH);
 
@@ -449,7 +454,7 @@ module npu_axi_slave_frontend #(
     assign cmd_ingress_idle_o =
         (wr_state_q != WR_CMD) &&
         (ingress_count_q == '0) &&
-        (cmd_state_q == CMD_SEND_LOW);
+        (cmd_state_q == CMD_FETCH_LOW);
     assign s_axi_idle_o =
         (wr_state_q == WR_IDLE) &&
         !s_axi_bvalid_o &&
@@ -501,6 +506,57 @@ module npu_axi_slave_frontend #(
         ((wr_state_q == WR_RSP) && (wr_target_q == TARGET_L1)) ||
         ((rd_state_q == RD_RSP) && (rd_target_q == TARGET_L1));
 
+    always_comb begin
+        ingress_rd_addr_w = ingress_rptr_q;
+        ingress_rd_en_w = 1'b0;
+        unique case (cmd_state_q)
+            CMD_FETCH_LOW: begin
+                ingress_rd_en_w =
+                    (ingress_count_q >= INGRESS_CNT_W'(2)) ||
+                    cmd_commit_w;
+            end
+            CMD_SEND_LOW: begin
+                ingress_rd_addr_w =
+                    ingress_ptr_add(ingress_rptr_q, 1);
+                ingress_rd_en_w = cmd_valid_o && cmd_ready_i;
+            end
+            CMD_WAIT_RSP: begin
+                ingress_rd_addr_w =
+                    ingress_ptr_add(ingress_rptr_q, 2);
+                ingress_rd_en_w =
+                    rsp_push_w &&
+                    ((ingress_count_q >= INGRESS_CNT_W'(4)) ||
+                     cmd_commit_w);
+            end
+            default: ;
+        endcase
+    end
+
+    /*
+     * Both FIFOs use one synchronous read port and one write port.  The
+     * arrays intentionally have no reset so that Vivado can implement their
+     * data words with block RAM.  Pointer, count, and prefetch state remain
+     * in ordinary registers.
+     */
+    always_ff @(posedge clk_i) begin
+        if ((wr_state_q == WR_CMD) &&
+            s_axi_wvalid_i && s_axi_wready_o) begin
+            ingress_mem[
+                ingress_ptr_add(ingress_wptr_q, int'(wr_index_q))
+            ] <= s_axi_wdata_i;
+        end
+        if (ingress_rd_en_w) begin
+            ingress_rd_data_q <= ingress_mem[ingress_rd_addr_w];
+        end
+    end
+
+    always_ff @(posedge clk_i) begin
+        if (rsp_push_w) begin
+            rsp_mem[rsp_wptr_q] <= cmd_rsp_data_i;
+        end
+        rsp_rd_data_q <= rsp_mem[rsp_rptr_q];
+    end
+
     always_ff @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin
             ingress_wptr_q <= '0;
@@ -509,7 +565,7 @@ module npu_axi_slave_frontend #(
             rsp_wptr_q <= '0;
             rsp_rptr_q <= '0;
             rsp_count_q <= '0;
-            cmd_state_q <= CMD_SEND_LOW;
+            cmd_state_q <= CMD_FETCH_LOW;
             wr_state_q <= WR_IDLE;
             rd_state_q <= RD_IDLE;
             wr_target_q <= TARGET_NONE;
@@ -530,6 +586,7 @@ module npu_axi_slave_frontend #(
             rd_size_q <= '0;
             rd_req_sent_q <= 1'b0;
             rd_pop_rsp_q <= 1'b0;
+            rd_cmd_prefetched_q <= 1'b0;
             s_axi_bvalid_o <= 1'b0;
             s_axi_bresp_o <= AXI_RESP_OKAY;
             s_axi_rid_o <= '0;
@@ -560,6 +617,7 @@ module npu_axi_slave_frontend #(
             if (s_axi_rvalid_o && s_axi_rready_i) begin
                 s_axi_rvalid_o <= 1'b0;
                 rd_pop_rsp_q <= 1'b0;
+                rd_cmd_prefetched_q <= 1'b0;
                 if (rd_state_q == RD_SEND) begin
                     if ((rd_index_q + 9'd1) == rd_beats_q) begin
                         rd_state_q <= RD_IDLE;
@@ -610,11 +668,6 @@ module npu_axi_slave_frontend #(
                      * partial burst.  A failed burst leaves ingress_wptr_q
                      * unchanged and the next burst overwrites these words.
                      */
-                    ingress_mem[
-                        ingress_ptr_add(
-                            ingress_wptr_q, int'(wr_index_q)
-                        )
-                    ] <= s_axi_wdata_i;
                     wr_error_q <= wr_complete_error_w;
                     if (wr_last_expected_w) begin
                         if (wr_complete_error_w) begin
@@ -746,6 +799,7 @@ module npu_axi_slave_frontend #(
                 if (ar_cmd_rsp_format_w) begin
                     rd_target_q <= TARGET_NONE;
                     rd_state_q <= RD_CMD_WAIT;
+                    rd_cmd_prefetched_q <= (rsp_count_q != '0);
                 end else if (ar_cmd_stat_format_w) begin
                     rd_target_q <= TARGET_NONE;
                     s_axi_rdata_o <= fifo_status_w;
@@ -789,12 +843,16 @@ module npu_axi_slave_frontend #(
 
             if ((rd_state_q == RD_CMD_WAIT) && !s_axi_rvalid_o &&
                 (rsp_count_q != '0)) begin
-                s_axi_rid_o <= rd_id_q;
-                s_axi_rdata_o <= rsp_mem[rsp_rptr_q];
-                s_axi_rresp_o <= AXI_RESP_OKAY;
-                s_axi_rlast_o <= 1'b1;
-                s_axi_rvalid_o <= 1'b1;
-                rd_pop_rsp_q <= 1'b1;
+                if (rd_cmd_prefetched_q) begin
+                    s_axi_rid_o <= rd_id_q;
+                    s_axi_rdata_o <= rsp_rd_data_q;
+                    s_axi_rresp_o <= AXI_RESP_OKAY;
+                    s_axi_rlast_o <= 1'b1;
+                    s_axi_rvalid_o <= 1'b1;
+                    rd_pop_rsp_q <= 1'b1;
+                end else begin
+                    rd_cmd_prefetched_q <= 1'b1;
+                end
             end
 
             if (rd_state_q == RD_REQ) begin
@@ -841,6 +899,12 @@ module npu_axi_slave_frontend #(
             end
 
             case (cmd_state_q)
+                CMD_FETCH_LOW: begin
+                    if ((ingress_count_q >= INGRESS_CNT_W'(2)) ||
+                        cmd_commit_w) begin
+                        cmd_state_q <= CMD_SEND_LOW;
+                    end
+                end
                 CMD_SEND_LOW: begin
                     if (cmd_valid_o && cmd_ready_i) begin
                         cmd_state_q <= CMD_SEND_HIGH;
@@ -853,10 +917,15 @@ module npu_axi_slave_frontend #(
                 end
                 CMD_WAIT_RSP: begin
                     if (rsp_push_w) begin
-                        cmd_state_q <= CMD_SEND_LOW;
+                        if ((ingress_count_q >= INGRESS_CNT_W'(4)) ||
+                            cmd_commit_w) begin
+                            cmd_state_q <= CMD_SEND_LOW;
+                        end else begin
+                            cmd_state_q <= CMD_FETCH_LOW;
+                        end
                     end
                 end
-                default: cmd_state_q <= CMD_SEND_LOW;
+                default: cmd_state_q <= CMD_FETCH_LOW;
             endcase
 
             if (cmd_commit_w) begin
@@ -877,7 +946,6 @@ module npu_axi_slave_frontend #(
             endcase
 
             if (rsp_push_w) begin
-                rsp_mem[rsp_wptr_q] <= cmd_rsp_data_i;
                 rsp_wptr_q <= rsp_ptr_add(rsp_wptr_q, 1);
             end
             if (rsp_pop_w) begin

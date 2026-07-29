@@ -102,6 +102,8 @@ module tb_npu_axi_slave_frontend;
     logic ctl_cancel;
     logic ctl_rsp_ready;
     logic unused_ctl;
+    logic [31:0] cycle_count_q;
+    logic [31:0] cmd_low_cycle_q;
     integer byte_index;
 
     npu_axi_slave_frontend dut (
@@ -210,6 +212,8 @@ module tb_npu_axi_slave_frontend;
 
     always_ff @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin
+            cycle_count_q <= '0;
+            cmd_low_cycle_q <= '0;
             cfe_have_low_q <= 1'b0;
             cfe_low_q <= '0;
             cfe_command_count_q <= '0;
@@ -222,6 +226,7 @@ module tb_npu_axi_slave_frontend;
             reg_rsp_status_q <= '0;
             l1_rsp_status_q <= '0;
         end else begin
+            cycle_count_q <= cycle_count_q + 1;
             if (cmd_valid && cmd_ready) begin
                 if (cmd_first && !cmd_last) begin
                     if (cfe_have_low_q) begin
@@ -229,7 +234,11 @@ module tb_npu_axi_slave_frontend;
                     end
                     cfe_have_low_q <= 1'b1;
                     cfe_low_q <= cmd_data;
+                    cmd_low_cycle_q <= cycle_count_q;
                 end else if (!cmd_first && cmd_last && cfe_have_low_q) begin
+                    if (cycle_count_q != (cmd_low_cycle_q + 1)) begin
+                        $fatal(1, "command low/high words lost consecutive throughput");
+                    end
                     cfe_have_low_q <= 1'b0;
                     cfe_command_count_q <= cfe_command_count_q + 1;
                     cmd_rsp_valid <= 1'b1;
@@ -390,7 +399,13 @@ module tb_npu_axi_slave_frontend;
     endtask
 
     logic [63:0] read_data;
+    logic [63:0] held_read_data;
     logic [31:0] command_count_before;
+    logic [3:0] ingress_wptr_before;
+    logic [3:0] ingress_rptr_before;
+    logic [2:0] rsp_wptr_before;
+    logic [2:0] rsp_rptr_before;
+    integer command_index;
 
     initial begin
         clk_i = 1'b0;
@@ -511,6 +526,178 @@ module tb_npu_axi_slave_frontend;
         check(read_data == 64'hfedc_ba98_7654_3210, "L1 beat 1 mismatch");
         axi_read_beat(read_data, AXI_OKAY, 1'b1, 8'h62);
         check(read_data == 64'h0f1e_2d3c_4b5a_6978, "L1 beat 2 mismatch");
+
+        /*
+         * Fill all 16 ingress words while the command consumer is stopped.
+         * The output word must remain stable under backpressure, and another
+         * command address must not be accepted until space is available.
+         */
+        cfe_enable = 1'b0;
+        command_count_before = cfe_command_count_q;
+        ingress_wptr_before = dut.ingress_wptr_q;
+        ingress_rptr_before = dut.ingress_rptr_q;
+        axi_write_address(24'h020000, 8'd15, 3'd3, 2'b00, 8'h70);
+        for (command_index = 0; command_index < 8; command_index++) begin
+            axi_write_data(
+                64'(command_index + 1) << 48,
+                8'hff,
+                1'b0
+            );
+            axi_write_data(
+                64'h8000_0000_0000_0000 | 64'(command_index),
+                8'hff,
+                command_index == 7
+            );
+        end
+        axi_wait_b(AXI_OKAY, 8'h70);
+        check(dut.ingress_count_q == 16,
+              "16-word command burst did not fill the ingress FIFO");
+        do @(posedge clk_i); while (!cmd_valid);
+        held_read_data = cmd_data;
+        check(cmd_first, "full ingress FIFO did not present a low word");
+        repeat (3) begin
+            @(posedge clk_i);
+            check(cmd_valid && cmd_first && (cmd_data == held_read_data),
+                  "ingress data changed while the command consumer stalled");
+        end
+
+        @(negedge clk_i);
+        s_axi_awaddr = 24'h020000;
+        s_axi_awlen = 8'd1;
+        s_axi_awsize = 3'd3;
+        s_axi_awburst = 2'b00;
+        s_axi_awid = 8'h71;
+        s_axi_awvalid = 1'b1;
+        repeat (3) begin
+            @(posedge clk_i);
+            check(!s_axi_awready,
+                  "full ingress FIFO accepted another command burst");
+        end
+        @(negedge clk_i);
+        s_axi_awvalid = 1'b0;
+
+        /*
+         * Releasing the consumer drains eight commands into the response
+         * FIFO.  Both ingress pointers return to their starting values after
+         * this pass.
+         */
+        cfe_enable = 1'b1;
+        do @(posedge clk_i);
+        while (cfe_command_count_q != command_count_before + 8);
+        do @(posedge clk_i); while (dut.rsp_count_q != 8);
+        check(dut.ingress_count_q == 0,
+              "ingress FIFO did not drain after eight commands");
+        check((dut.ingress_wptr_q == ingress_wptr_before) &&
+              (dut.ingress_rptr_q == ingress_rptr_before),
+              "ingress pointers did not wrap after 16 words");
+
+        /*
+         * A ninth response waits while the response FIFO is full.  Hold the
+         * AXI read channel stopped after its data appears, then accept the
+         * head response.  The same clock also stores the waiting response,
+         * leaving the count full while both response pointers advance.
+         */
+        axi_write_address(24'h020000, 8'd1, 3'd3, 2'b00, 8'h72);
+        axi_write_data(64'd9 << 48, 8'hff, 1'b0);
+        axi_write_data(64'h9000_0000_0000_0000, 8'hff, 1'b1);
+        axi_wait_b(AXI_OKAY, 8'h72);
+        do @(posedge clk_i);
+        while (cfe_command_count_q != command_count_before + 9);
+        do @(posedge clk_i); while (!cmd_rsp_valid);
+        check(!cmd_rsp_ready,
+              "full response FIFO did not stop a new response");
+
+        rsp_wptr_before = dut.rsp_wptr_q;
+        rsp_rptr_before = dut.rsp_rptr_q;
+        axi_read_address(24'h020008, 0, 3, 2'b01, 8'h73);
+        s_axi_rready = 1'b0;
+        do @(posedge clk_i); while (!s_axi_rvalid);
+        held_read_data = s_axi_rdata;
+        repeat (3) begin
+            @(posedge clk_i);
+            check(s_axi_rvalid && (s_axi_rdata == held_read_data),
+                  "response data changed while AXI RREADY was low");
+        end
+        check(held_read_data[11:0] == 12'd1,
+              "response FIFO returned the wrong oldest entry");
+        @(negedge clk_i);
+        s_axi_rready = 1'b1;
+        @(posedge clk_i);
+        @(negedge clk_i);
+        s_axi_rready = 1'b0;
+        check(dut.rsp_count_q == 8,
+              "same-cycle response push/pop changed the full count");
+        check(dut.rsp_wptr_q == (rsp_wptr_before + 1'b1),
+              "response write pointer did not advance on push");
+        check(dut.rsp_rptr_q == (rsp_rptr_before + 1'b1),
+              "response read pointer did not advance on pop");
+
+        for (command_index = 2; command_index <= 9; command_index++) begin
+            axi_read_address(24'h020008, 0, 3, 2'b01, 8'(8'h73 + command_index));
+            axi_read_beat(
+                read_data,
+                AXI_OKAY,
+                1'b1,
+                8'(8'h73 + command_index)
+            );
+            check(read_data[11:0] == 12'(command_index),
+                  "response FIFO order changed across pointer wrap");
+        end
+        check(dut.rsp_count_q == 0,
+              "response FIFO did not drain after wrap test");
+
+        /*
+         * Finish a second command burst on the same clock that the previous
+         * command response removes two ingress words.  The count must remain
+         * at two and the next command must execute normally.
+         */
+        cfe_enable = 1'b0;
+        command_count_before = cfe_command_count_q;
+        axi_write_address(24'h020000, 8'd1, 3'd3, 2'b00, 8'h90);
+        axi_write_data(64'd10 << 48, 8'hff, 1'b0);
+        axi_write_data(64'ha000_0000_0000_0000, 8'hff, 1'b1);
+        axi_wait_b(AXI_OKAY, 8'h90);
+
+        axi_write_address(24'h020000, 8'd1, 3'd3, 2'b00, 8'h91);
+        axi_write_data(64'd11 << 48, 8'hff, 1'b0);
+        ingress_wptr_before = dut.ingress_wptr_q;
+        ingress_rptr_before = dut.ingress_rptr_q;
+        cfe_enable = 1'b1;
+        do @(negedge clk_i); while (!(cmd_rsp_valid && cmd_rsp_ready));
+        s_axi_wdata = 64'hb000_0000_0000_0000;
+        s_axi_wstrb = 8'hff;
+        s_axi_wlast = 1'b1;
+        s_axi_wvalid = 1'b1;
+        @(posedge clk_i);
+        check(s_axi_wready,
+              "second command tail was not accepted with the first response");
+        @(negedge clk_i);
+        s_axi_wvalid = 1'b0;
+        check(s_axi_bvalid && (s_axi_bresp == AXI_OKAY) &&
+              (s_axi_bid == 8'h91),
+              "same-cycle ingress push/pop write response was incorrect");
+        s_axi_bready = 1'b1;
+        @(posedge clk_i);
+        @(negedge clk_i);
+        s_axi_bready = 1'b0;
+        check(dut.ingress_count_q == 2,
+              "same-cycle ingress push/pop did not preserve two words");
+        check(dut.ingress_wptr_q == (ingress_wptr_before + 4'd2),
+              "ingress write pointer did not advance by two words");
+        check(dut.ingress_rptr_q == (ingress_rptr_before + 4'd2),
+              "ingress read pointer did not advance by two words");
+
+        do @(posedge clk_i);
+        while (cfe_command_count_q != command_count_before + 2);
+        do @(posedge clk_i); while (dut.ingress_count_q != 0);
+        axi_read_address(24'h020008, 0, 3, 2'b01, 8'h92);
+        axi_read_beat(read_data, AXI_OKAY, 1'b1, 8'h92);
+        check(read_data[11:0] == 12'd10,
+              "first simultaneous ingress response was incorrect");
+        axi_read_address(24'h020008, 0, 3, 2'b01, 8'h93);
+        axi_read_beat(read_data, AXI_OKAY, 1'b1, 8'h93);
+        check(read_data[11:0] == 12'd11,
+              "second simultaneous ingress response was incorrect");
 
         $display("TB_MODULE_FRONTEND_PASS commands=%0d", cfe_command_count_q);
         $finish;
