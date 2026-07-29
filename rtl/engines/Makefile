@@ -45,7 +45,8 @@ MV_ENGINE_SRCS := \
 	npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	matrix-psum-pipeline matrix-multi-dtype-outer matrix-dual-context \
+	matrix-psum-pipeline matrix-outer-accum matrix-multi-dtype-outer \
+	matrix-dual-context \
 	matrix-context-l1-stage \
 	shared-mac \
 	vector vector-fast complex mv-infra \
@@ -136,7 +137,20 @@ matrix-psum-pipeline:
 		tb/tb_npu_matrix_psum_pipeline.sv
 	vvp $(OBJ_ROOT)/matrix-psum-pipeline/tb_npu_matrix_psum_pipeline.vvp
 
-matrix-multi-dtype-outer: matrix-psum-pipeline
+matrix-outer-accum:
+	mkdir -p $(OBJ_ROOT)/matrix-outer-accum
+	iverilog -g2012 -s tb_npu_matrix_outer_accum_bank \
+		-o $(OBJ_ROOT)/matrix-outer-accum/tb_npu_matrix_outer_accum_bank.vvp \
+		$(PKG) npu_matrix_outer_accum_bank.sv \
+		tb/tb_npu_matrix_outer_accum_bank.sv
+	vvp $(OBJ_ROOT)/matrix-outer-accum/tb_npu_matrix_outer_accum_bank.vvp
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_outer_accum_bank \
+		--timing --timescale 1ns/1ps \
+		$(PKG) npu_matrix_outer_accum_bank.sv \
+		tb/tb_npu_matrix_outer_accum_bank.sv
+
+matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum
 	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
 	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
 		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
