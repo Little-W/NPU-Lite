@@ -36,6 +36,7 @@ module tb_scheduler_join_fence;
   logic [7:0]  completion_opcode;
   logic [7:0]  completion_status;
   logic        scheduler_quiescent;
+  logic [15:0] task_occupancy;
 
   logic        dma_dispatch_seen_q;
   logic [11:0] dma_dispatch_id_q;
@@ -400,6 +401,45 @@ module tb_scheduler_join_fence;
     end
   end
 
+  always @(negedge clk) begin : check_resident_age_invariant
+    integer resident_count;
+
+    resident_count = 0;
+    if (reset_n) begin
+      for (int unsigned slot = 0; slot < 16; slot++) begin
+        if (dut.task_state_q[slot] != NPU_TASK_FREE)
+          resident_count++;
+      end
+      if (dut.task_table_count_q !== 5'(resident_count))
+        $fatal(
+          1, "resident count=%0d tracked=%0d",
+          resident_count, dut.task_table_count_q
+        );
+      if (task_occupancy !==
+          (16'(resident_count) +
+           {15'd0, dut.cmd_admit_valid_q}))
+        $fatal(1, "reported task occupancy differs from resident table");
+      if (dut.free_found &&
+          dut.ctl_fence_target_q[dut.free_slot])
+        $fatal(1, "FENCE-protected free slot was selected for admission");
+
+      for (int unsigned lhs = 0; lhs < 16; lhs++) begin
+        if (dut.task_state_q[lhs] != NPU_TASK_FREE) begin
+          if ({1'b0, dut.task_age_rank_q[lhs]} >=
+              5'(resident_count))
+            $fatal(1, "slot %0d age rank is outside resident count", lhs);
+          for (int unsigned rhs = lhs + 1; rhs < 16; rhs++) begin
+            if ((dut.task_state_q[rhs] != NPU_TASK_FREE) &&
+                (dut.task_age_rank_q[lhs] ==
+                 dut.task_age_rank_q[rhs]))
+              $fatal(1, "resident slots %0d/%0d share an age rank",
+                     lhs, rhs);
+          end
+        end
+      end
+    end
+  end
+
   /* verilator lint_off PINCONNECTEMPTY */
   npu_task_scheduler #(
     .TASK_SLOTS(16),
@@ -522,7 +562,7 @@ module tb_scheduler_join_fence;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(),
     .scheduler_quiescent_o(scheduler_quiescent),
-    .task_occupancy_o()
+    .task_occupancy_o(task_occupancy)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -530,6 +570,7 @@ module tb_scheduler_join_fence;
     logic [79:0] fence_payload;
     logic [63:0] stale_wait_seq;
     logic [63:0] reused_slot_seq;
+    logic [11:0] temporary_command_id;
     int unsigned cycles;
 
     clk                    = 1'b0;
@@ -1106,6 +1147,179 @@ module tb_scheduler_join_fence;
       "PASS: stale WAIT_EVENT result cannot modify a reused task slot"
     );
 
+    /*
+     * Queue four DMA tasks across the 64-bit submission-counter wrap while
+     * the first task keeps the engine occupied.  Dispatch must follow
+     * resident age, not the wrapped numeric counter value.
+     */
+    apply_reset();
+    @(negedge clk);
+    force dut.submit_seq_q = 64'hffff_ffff_ffff_fffd;
+    #1;
+    release dut.submit_seq_q;
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    wait_for_dma_dispatch(12'h001);
+    submit_command(make_command(
+      6'd5, 10'h002, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    submit_command(make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    submit_command(make_command(
+      6'd5, 10'h004, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    if ((dut.task_age_rank_q[0] != 4'd0) ||
+        (dut.task_age_rank_q[1] != 4'd1) ||
+        (dut.task_age_rank_q[2] != 4'd2) ||
+        (dut.task_age_rank_q[3] != 4'd3) ||
+        (dut.submit_seq_q != 64'd1))
+      $fatal(1, "resident age changed across submit counter wrap");
+
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_dma_dispatch(12'h002);
+    complete_dma(12'h002, NPU_STATUS_SUCCESS);
+    wait_for_dma_dispatch(12'h003);
+    complete_dma(12'h003, NPU_STATUS_SUCCESS);
+    wait_for_dma_dispatch(12'h004);
+    complete_dma(12'h004, NPU_STATUS_SUCCESS);
+    for (int unsigned command_id = 1;
+         command_id <= 4; command_id++) begin
+      wait_for_completion(
+        command_id, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D,
+        NPU_STATUS_SUCCESS
+      );
+      acknowledge_task(12'(command_id));
+    end
+    if (dut.task_table_count_q != 5'd0)
+      $fatal(1, "task count did not return to zero after wrapped queue");
+    $display("PASS: wrapped submit counter preserves oldest dispatch");
+
+    /*
+     * Release two different terminal slots through the direct ACK and
+     * Control-ACK paths on the same edge that admission commits a new task.
+     * The survivor must be the new rank-zero occupant and the resident count
+     * must change by minus one overall.
+     */
+    apply_reset();
+    submit_command(make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    submit_command(make_command(
+      6'd12, 10'h002, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    wait_for_engine_pair();
+    complete_dma(12'h001, NPU_STATUS_SUCCESS);
+    complete_matrix(12'h002, NPU_STATUS_SUCCESS);
+    wait_for_completion(
+      1, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D,
+      NPU_STATUS_SUCCESS
+    );
+    wait_for_completion(
+      2, NPU_ENGINE_MATRIX, NPU_OPCODE_GEMM,
+      NPU_STATUS_SUCCESS
+    );
+    wait (!dut.task_notify_q[0] && !dut.task_notify_q[1]);
+
+    @(negedge clk);
+    cfe_cmd = make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    );
+    cfe_cmd_valid = 1'b1;
+    while (!cfe_cmd_ready) @(negedge clk);
+    @(posedge clk);
+    @(negedge clk);
+    cfe_cmd_valid = 1'b0;
+    cfe_cmd = 128'd0;
+    if (!dut.cmd_admit_valid_q ||
+        (dut.cmd_admit_slot_q != 4'd2))
+      $fatal(1, "replacement task was not staged in free slot 2");
+
+    task_ack_command_id = 12'h001;
+    task_ack_valid = 1'b1;
+    force dut.ctl_rsp_valid_q = 1'b1;
+    force dut.ctl_ack_release_q = 1'b1;
+    force dut.ctl_ack_slot_q = 4'd1;
+    #1;
+    if (!task_ack_ready || !dut.cmd_accept ||
+        (dut.task_release_count != 2'd2))
+      $fatal(1, "dual release and admission were not aligned");
+    @(posedge clk);
+    @(negedge clk);
+    release dut.ctl_rsp_valid_q;
+    release dut.ctl_ack_release_q;
+    release dut.ctl_ack_slot_q;
+    task_ack_valid = 1'b0;
+    task_ack_command_id = 12'd0;
+    if ((dut.task_state_q[0] != NPU_TASK_FREE) ||
+        (dut.task_state_q[1] != NPU_TASK_FREE) ||
+        (dut.task_command_id_q[2] != 12'h003) ||
+        (dut.task_age_rank_q[2] != 4'd0) ||
+        (dut.task_table_count_q != 5'd1) ||
+        (task_occupancy != 16'd1))
+      $fatal(1, "dual release plus admission corrupted rank/count");
+    $display("PASS: two releases and one admission share one edge");
+
+    /*
+     * Keep one Matrix producer and one DMA waiter resident while slot 2 is
+     * submitted, completed, and acknowledged repeatedly.  Starting close
+     * to the counter maximum makes the repetition cross wrap, while the
+     * waiter must retain rank 1 and remain attached to Event 2.
+     */
+    apply_reset();
+    @(negedge clk);
+    force dut.submit_seq_q = 64'hffff_ffff_ffff_fff0;
+    #1;
+    release dut.submit_seq_q;
+    submit_command(make_command(
+      6'd12, 10'h001, NPU_DTYPE_INT8, matrix_payload(),
+      8'hff, 8'hff, 8'h02
+    ));
+    wait_for_matrix_dispatch(12'h001);
+    submit_command(make_command(
+      6'd5, 10'h002, NPU_DTYPE_INT8, dma_payload(),
+      8'h02, 8'hff, 8'hff
+    ));
+    if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+        (dut.task_age_rank_q[1] != 4'd1))
+      $fatal(1, "long-lived waiter was not admitted at rank 1");
+
+    for (int unsigned reuse = 0; reuse < 32; reuse++) begin
+      temporary_command_id = reuse[0] ? 12'h004 : 12'h003;
+      submit_command(make_command(
+        6'd5, temporary_command_id[9:0],
+        NPU_DTYPE_INT8, dma_payload(),
+        8'hff, 8'hff, 8'hff
+      ));
+      wait_for_dma_dispatch(temporary_command_id);
+      complete_dma(temporary_command_id, NPU_STATUS_SUCCESS);
+      acknowledge_task(temporary_command_id);
+      if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
+          (dut.task_command_id_q[1] != 12'h002) ||
+          (dut.task_age_rank_q[1] != 4'd1) ||
+          (dut.task_state_q[2] != NPU_TASK_FREE) ||
+          (dut.task_table_count_q != 5'd2))
+        $fatal(1, "slot reuse changed resident waiter age/state");
+    end
+    if (dut.submit_seq_q != 64'h0000_0000_0000_0012)
+      $fatal(1, "long reuse test did not cross submit counter wrap");
+
+    complete_matrix(12'h001, NPU_STATUS_SUCCESS);
+    wait_for_event(2, NPU_EVENT_SUCCESS);
+    wait_for_dma_dispatch(12'h002);
+    complete_dma(12'h002, NPU_STATUS_SUCCESS);
+    $display(
+      "PASS: WAIT_EVENT survives long slot reuse across counter wrap"
+    );
+
     apply_reset();
     submit_command(make_command(
       6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
@@ -1137,13 +1351,34 @@ module tb_scheduler_join_fence;
     @(negedge clk);
     if ((dut.task_state_q[0] != NPU_TASK_ERROR) ||
         (dut.task_status_q[0] != NPU_STATUS_ABORTED) ||
-        dut.wait_eval_valid_q)
+        dut.wait_eval_valid_q ||
+        (dut.task_table_count_q != 5'd1) ||
+        (task_occupancy != 16'd1))
       $fatal(1, "abort did not override a registered wait result");
     abort = 1'b0;
     repeat (2) @(posedge clk);
     if (dut.task_state_q[0] == NPU_TASK_READY)
       $fatal(1, "aborted waiter changed to READY");
-    $display("PASS: abort overrides a registered dependency result");
+    wait_for_completion(
+      2, NPU_ENGINE_DMA, NPU_OPCODE_DMA_COPY_1D,
+      NPU_STATUS_ABORTED
+    );
+    acknowledge_task(12'h002);
+    if ((dut.task_table_count_q != 5'd0) ||
+        (task_occupancy != 16'd0))
+      $fatal(1, "ACK did not release the aborted terminal record");
+    submit_command(make_command(
+      6'd5, 10'h003, NPU_DTYPE_INT8, dma_payload(),
+      8'hff, 8'hff, 8'hff
+    ));
+    wait_for_dma_dispatch(12'h003);
+    if ((dut.task_table_count_q != 5'd1) ||
+        (dut.task_age_rank_q[0] != 4'd0))
+      $fatal(1, "new task did not reuse rank zero after abort ACK");
+    complete_dma(12'h003, NPU_STATUS_SUCCESS);
+    $display(
+      "PASS: abort preserves occupancy until ACK and permits clean reuse"
+    );
 
     $display(
       "PASS: scheduler EVENT_JOIN and masked GLOBAL_FENCE directed test %0b",

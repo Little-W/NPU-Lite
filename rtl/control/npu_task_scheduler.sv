@@ -11,6 +11,11 @@
  */
 module npu_event_table_sync #(
   parameter int unsigned EVENT_COUNT = 255,
+  parameter bit READ0_RESPONSE_FORWARD = 1'b1,
+  parameter bit READ1_RESPONSE_FORWARD = 1'b1,
+  parameter bit READ2_RESPONSE_FORWARD = 1'b1,
+  parameter bit READ3_RESPONSE_FORWARD = 1'b1,
+  parameter bit READ4_RESPONSE_FORWARD = 1'b1,
   localparam int unsigned EVENT_ADDR_W =
     (EVENT_COUNT <= 1) ? 1 : $clog2(EVENT_COUNT)
 ) (
@@ -68,6 +73,11 @@ module npu_event_table_sync #(
   logic [18:0] event_mem2_read_q;
   logic [18:0] event_mem3_read_q;
   logic [18:0] event_mem4_read_q;
+  logic [EVENT_ADDR_W-1:0] read0_addr_q;
+  logic [EVENT_ADDR_W-1:0] read1_addr_q;
+  logic [EVENT_ADDR_W-1:0] read2_addr_q;
+  logic [EVENT_ADDR_W-1:0] read3_addr_q;
+  logic [EVENT_ADDR_W-1:0] read4_addr_q;
   logic        read0_bypass_valid_q;
   logic        read1_bypass_valid_q;
   logic        read2_bypass_valid_q;
@@ -91,16 +101,45 @@ module npu_event_table_sync #(
   end
 
   always_comb begin
-    read0_data_o = read0_bypass_valid_q
-                 ? read0_bypass_data_q : event_mem0_read_q;
-    read1_data_o = read1_bypass_valid_q
-                 ? read1_bypass_data_q : event_mem1_read_q;
-    read2_data_o = read2_bypass_valid_q
-                 ? read2_bypass_data_q : event_mem2_read_q;
-    read3_data_o = read3_bypass_valid_q
-                 ? read3_bypass_data_q : event_mem3_read_q;
-    read4_data_o = read4_bypass_valid_q
-                 ? read4_bypass_data_q : event_mem4_read_q;
+    read0_data_o = event_mem0_read_q;
+    read1_data_o = event_mem1_read_q;
+    read2_data_o = event_mem2_read_q;
+    read3_data_o = event_mem3_read_q;
+    read4_data_o = event_mem4_read_q;
+
+    if (read0_bypass_valid_q)
+      read0_data_o = read0_bypass_data_q;
+    if (read1_bypass_valid_q)
+      read1_data_o = read1_bypass_data_q;
+    if (read2_bypass_valid_q)
+      read2_data_o = read2_bypass_data_q;
+    if (read3_bypass_valid_q)
+      read3_data_o = read3_bypass_data_q;
+    if (read4_bypass_valid_q)
+      read4_data_o = read4_bypass_data_q;
+
+    /*
+     * A write may arrive one cycle after a read request, while that request's
+     * registered response is being consumed.  Forward that write before the
+     * request-cycle forwarding register and the block-RAM output.  The
+     * configuration is disabled for command-admission ports because that
+     * command's own reservation write is computed from the same response.
+     */
+    if (READ0_RESPONSE_FORWARD && read0_valid_o && write_valid_i &&
+        (read0_addr_q == write_addr_i))
+      read0_data_o = write_data_i;
+    if (READ1_RESPONSE_FORWARD && read1_valid_o && write_valid_i &&
+        (read1_addr_q == write_addr_i))
+      read1_data_o = write_data_i;
+    if (READ2_RESPONSE_FORWARD && read2_valid_o && write_valid_i &&
+        (read2_addr_q == write_addr_i))
+      read2_data_o = write_data_i;
+    if (READ3_RESPONSE_FORWARD && read3_valid_o && write_valid_i &&
+        (read3_addr_q == write_addr_i))
+      read3_data_o = write_data_i;
+    if (READ4_RESPONSE_FORWARD && read4_valid_o && write_valid_i &&
+        (read4_addr_q == write_addr_i))
+      read4_data_o = write_data_i;
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -112,6 +151,11 @@ module npu_event_table_sync #(
       read2_valid_o <= 1'b0;
       read3_valid_o <= 1'b0;
       read4_valid_o <= 1'b0;
+      read0_addr_q <= '0;
+      read1_addr_q <= '0;
+      read2_addr_q <= '0;
+      read3_addr_q <= '0;
+      read4_addr_q <= '0;
       read0_bypass_valid_q <= 1'b0;
       read1_bypass_valid_q <= 1'b0;
       read2_bypass_valid_q <= 1'b0;
@@ -137,26 +181,31 @@ module npu_event_table_sync #(
       read3_valid_o <= init_done_o && read3_valid_i;
       read4_valid_o <= init_done_o && read4_valid_i;
       if (read0_valid_i) begin
+        read0_addr_q <= read0_addr_i;
         read0_bypass_valid_q <= write_valid_i
                               && (write_addr_i == read0_addr_i);
         read0_bypass_data_q <= write_data_i;
       end
       if (read1_valid_i) begin
+        read1_addr_q <= read1_addr_i;
         read1_bypass_valid_q <= write_valid_i
                               && (write_addr_i == read1_addr_i);
         read1_bypass_data_q <= write_data_i;
       end
       if (read2_valid_i) begin
+        read2_addr_q <= read2_addr_i;
         read2_bypass_valid_q <= write_valid_i
                               && (write_addr_i == read2_addr_i);
         read2_bypass_data_q <= write_data_i;
       end
       if (read3_valid_i) begin
+        read3_addr_q <= read3_addr_i;
         read3_bypass_valid_q <= write_valid_i
                               && (write_addr_i == read3_addr_i);
         read3_bypass_data_q <= write_data_i;
       end
       if (read4_valid_i) begin
+        read4_addr_q <= read4_addr_i;
         read4_bypass_valid_q <= write_valid_i
                               && (write_addr_i == read4_addr_i);
         read4_bypass_data_q <= write_data_i;
@@ -227,6 +276,8 @@ module npu_task_scheduler #(
   parameter int unsigned TASK_SLOTS = 16,
   parameter int unsigned EVENT_COUNT = 255,
   localparam int unsigned TASK_IDX_W = (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS),
+  localparam int unsigned TASK_COUNT_W =
+    (TASK_SLOTS <= 1) ? 1 : $clog2(TASK_SLOTS + 1),
   localparam int unsigned EVENT_ADDR_W =
     (EVENT_COUNT <= 1) ? 1 : $clog2(EVENT_COUNT)
 ) (
@@ -362,9 +413,14 @@ module npu_task_scheduler #(
   logic [11:0]   task_wait1_q        [TASK_SLOTS];
   logic [11:0]   task_signal_q       [TASK_SLOTS];
   logic [63:0]   task_submit_seq_q   [TASK_SLOTS];
+  logic [TASK_IDX_W-1:0] task_age_rank_q [TASK_SLOTS];
+  logic [TASK_COUNT_W-1:0] task_table_count_q;
   logic [TASK_SLOTS-1:0] task_predecessor_mask_q [TASK_SLOTS];
   logic [TASK_SLOTS-1:0] released_slots_q;
   logic [TASK_SLOTS-1:0] released_slots_d;
+  logic task_ack_release_fire;
+  logic ctl_ack_release_fire;
+  logic [1:0] task_release_count;
   /*
    * Keep the submitted instruction instead of a 2048-bit expanded
    * descriptor per slot.  LSC accepts address-base and parameter-window
@@ -485,12 +541,12 @@ module npu_task_scheduler #(
   logic ctl_ack_release_q;
   logic [TASK_IDX_W-1:0] ctl_ack_slot_q;
   logic [TASK_SLOTS-1:0] ctl_fence_target_q;
-  logic [63:0] ctl_fence_target_seq_q [TASK_SLOTS];
+  logic [TASK_IDX_W-1:0] ctl_fence_target_rank_q [TASK_SLOTS];
   logic [TASK_SLOTS-1:0] ctl_fence_snapshot_terminal_q;
   logic [7:0] ctl_fence_snapshot_status_q [TASK_SLOTS];
   logic [TASK_IDX_W-1:0] ctl_fence_scan_slot_q;
   logic [7:0] ctl_fence_status_q;
-  logic [63:0] ctl_fence_failure_seq_q;
+  logic [TASK_COUNT_W-1:0] ctl_fence_failure_rank_q;
 
   logic free_found;
   logic [TASK_IDX_W-1:0] free_slot;
@@ -529,9 +585,6 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] completion_scan_best_slot_q;
   logic [TASK_IDX_W-1:0] event_publish_scan_best_slot_q;
   logic [TASK_IDX_W-1:0] control_scan_best_slot_q;
-  logic [63:0] completion_scan_best_seq_q;
-  logic [63:0] event_publish_scan_best_seq_q;
-  logic [63:0] control_scan_best_seq_q;
   logic completion_scan_current_valid;
   logic event_publish_scan_current_valid;
   logic control_scan_current_valid;
@@ -541,15 +594,11 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] completion_scan_winner_slot;
   logic [TASK_IDX_W-1:0] event_publish_scan_winner_slot;
   logic [TASK_IDX_W-1:0] control_scan_winner_slot;
-  logic [63:0] completion_scan_winner_seq;
-  logic [63:0] event_publish_scan_winner_seq;
-  logic [63:0] control_scan_winner_seq;
   logic completion_scan_round_dirty;
   logic event_publish_scan_round_dirty;
   logic control_scan_round_dirty;
   logic control_exec_valid_q;
   logic [TASK_IDX_W-1:0] control_exec_slot_q;
-  logic [63:0] control_exec_seq_q;
   logic control_exec_task_valid;
 
   logic order_blocked      [TASK_SLOTS];
@@ -591,10 +640,10 @@ module npu_task_scheduler #(
   logic [TASK_SLOTS-1:0] ctl_fence_accept_target;
   logic [TASK_SLOTS-1:0] ctl_fence_scan_next_target;
   logic [7:0] ctl_fence_scan_next_status;
-  logic [63:0] ctl_fence_scan_next_failure_seq;
+  logic [TASK_COUNT_W-1:0] ctl_fence_scan_next_failure_rank;
   logic ctl_fence_scan_current_done;
   logic [7:0] ctl_fence_scan_current_status;
-  logic [63:0] ctl_fence_scan_current_seq;
+  logic [TASK_COUNT_W-1:0] ctl_fence_scan_current_rank;
   logic ctl_fence_scan_last;
   logic [11:0] cmd_command_id;
   logic [3:0] cmd_engine;
@@ -628,13 +677,15 @@ module npu_task_scheduler #(
   logic [127:0] decode_pending_cmd_q;
   logic decode_scan_active_q;
   logic [TASK_IDX_W-1:0] decode_scan_slot_q;
+  logic [TASK_SLOTS-1:0] decode_scan_mask_q;
   logic decode_scan_best_valid_q;
   logic [TASK_IDX_W-1:0] decode_scan_best_slot_q;
-  logic [63:0] decode_scan_best_seq_q;
+  logic [TASK_SLOTS-1:0] decode_eligible_mask;
   logic [3:0] decode_scan_current_engine;
   logic decode_scan_current_eligible;
   logic decode_scan_best_eligible;
   logic decode_scan_winner_valid;
+  logic decode_scan_winner_live_valid;
   logic [TASK_IDX_W-1:0] decode_scan_winner_slot;
   logic [3:0] decode_scan_winner_engine;
   logic decode_pending_task_valid;
@@ -754,7 +805,12 @@ module npu_task_scheduler #(
   /* verilator lint_on PINCONNECTEMPTY */
 
   npu_event_table_sync #(
-    .EVENT_COUNT(EVENT_COUNT)
+    .EVENT_COUNT(EVENT_COUNT),
+    .READ0_RESPONSE_FORWARD(1'b0),
+    .READ1_RESPONSE_FORWARD(1'b0),
+    .READ2_RESPONSE_FORWARD(1'b0),
+    .READ3_RESPONSE_FORWARD(1'b1),
+    .READ4_RESPONSE_FORWARD(1'b1)
   ) u_event_table (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -914,7 +970,9 @@ module npu_task_scheduler #(
     free_found = 1'b0;
     free_slot  = '0;
     for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-      if (!free_found && (task_state_q[slot] == NPU_TASK_FREE)) begin
+      if (!free_found &&
+          (task_state_q[slot] == NPU_TASK_FREE) &&
+          !ctl_fence_target_q[slot]) begin
         free_found = 1'b1;
         free_slot  = TASK_IDX_W'(slot);
       end
@@ -950,8 +1008,6 @@ module npu_task_scheduler #(
       if (ctl_fence_target_q[slot]
           && !ctl_fence_snapshot_terminal_q[slot]
           && (task_state_q[slot] != NPU_TASK_FREE)
-          && (task_submit_seq_q[slot] ==
-              ctl_fence_target_seq_q[slot])
           && !terminal_state(task_state_q[slot])) begin
         ctl_fence_pending = 1'b1;
       end
@@ -961,17 +1017,19 @@ module npu_task_scheduler #(
   /*
    * AXI FENCE examines one captured task slot per cycle.  The terminal
    * snapshot retains a task result if software acknowledges that task on
-   * the same edge that accepts the FENCE request.  A later slot reuse is
-   * rejected by the captured submission sequence.
+   * the same edge that accepts the FENCE request.  A captured slot remains
+   * unavailable for admission until the scan clears its target bit, so its
+   * compact captured age remains attached to the same task.
    */
   always_comb begin
     ctl_fence_scan_next_target = ctl_fence_target_q;
     ctl_fence_scan_next_status = ctl_fence_status_q;
-    ctl_fence_scan_next_failure_seq = ctl_fence_failure_seq_q;
+    ctl_fence_scan_next_failure_rank = ctl_fence_failure_rank_q;
     ctl_fence_scan_current_done = 1'b0;
     ctl_fence_scan_current_status = NPU_STATUS_SUCCESS;
-    ctl_fence_scan_current_seq =
-      ctl_fence_target_seq_q[ctl_fence_scan_slot_q];
+    ctl_fence_scan_current_rank = TASK_COUNT_W'(
+      ctl_fence_target_rank_q[ctl_fence_scan_slot_q]
+    );
     ctl_fence_scan_last =
       ctl_fence_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1);
 
@@ -980,9 +1038,8 @@ module npu_task_scheduler #(
         ctl_fence_scan_current_done = 1'b1;
         ctl_fence_scan_current_status =
           ctl_fence_snapshot_status_q[ctl_fence_scan_slot_q];
-      end else if ((task_state_q[ctl_fence_scan_slot_q] == NPU_TASK_FREE)
-                   || (task_submit_seq_q[ctl_fence_scan_slot_q] !=
-                       ctl_fence_target_seq_q[ctl_fence_scan_slot_q])) begin
+      end else if (task_state_q[ctl_fence_scan_slot_q] ==
+                   NPU_TASK_FREE) begin
         ctl_fence_scan_current_done = 1'b1;
       end else if (terminal_state(
                      task_state_q[ctl_fence_scan_slot_q])) begin
@@ -994,10 +1051,11 @@ module npu_task_scheduler #(
       if (ctl_fence_scan_current_done) begin
         ctl_fence_scan_next_target[ctl_fence_scan_slot_q] = 1'b0;
         if ((ctl_fence_scan_current_status != NPU_STATUS_SUCCESS)
-            && (ctl_fence_scan_current_seq <
-                ctl_fence_scan_next_failure_seq)) begin
+            && (ctl_fence_scan_current_rank <
+                ctl_fence_scan_next_failure_rank)) begin
           ctl_fence_scan_next_status = ctl_fence_scan_current_status;
-          ctl_fence_scan_next_failure_seq = ctl_fence_scan_current_seq;
+          ctl_fence_scan_next_failure_rank =
+            ctl_fence_scan_current_rank;
         end
       end
     end
@@ -1172,7 +1230,8 @@ module npu_task_scheduler #(
         event_read3_ref_q <= event_read3_ref_d;
       if (event_read3_kind_d == EVENT_READ3_REARM) begin
         event_read3_rearm_slot_q <= control_exec_slot_q;
-        event_read3_rearm_seq_q <= control_exec_seq_q;
+        event_read3_rearm_seq_q <=
+          task_submit_seq_q[control_exec_slot_q];
       end
       if (event_read4_valid)
         event_query_generation_q <= event_query_ref_i[11:8];
@@ -1363,23 +1422,29 @@ module npu_task_scheduler #(
 
   /*
    * Non-control tasks use a registered slot scan.  One slot is inspected per
-   * cycle, and only the smallest submit sequence seen during the scan is
-   * retained.  The final cycle compares the last slot with the saved
-   * candidate and snapshots the winning task for the shared decoder.
+   * cycle, and only the oldest eligible task seen during the scan is
+   * retained.  Age ranks are compacted whenever slots are released and are
+   * independent of the lifetime submission counter.  Eligibility is sampled
+   * once at the start of a round.  This prevents an engine becoming idle in
+   * the middle of a round from exposing only the later slots in that round.
+   * The selected task is checked against the live state before it is passed
+   * to the decoder.
    */
   always_comb begin
+    for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
+      decode_eligible_mask[slot] =
+        (task_state_q[slot] == NPU_TASK_READY) &&
+        !order_blocked[slot] &&
+        dispatch_engine_available(task_engine_q[slot]);
+    end
+
     decode_scan_current_engine =
       task_engine_q[decode_scan_slot_q];
-    decode_scan_current_eligible =
-      (task_state_q[decode_scan_slot_q] == NPU_TASK_READY) &&
-      !order_blocked[decode_scan_slot_q] &&
-      dispatch_engine_available(decode_scan_current_engine);
+    decode_scan_current_eligible = decode_scan_active_q
+                                 ? decode_scan_mask_q[decode_scan_slot_q]
+                                 : decode_eligible_mask[decode_scan_slot_q];
 
-    decode_scan_best_eligible =
-      decode_scan_best_valid_q &&
-      (task_state_q[decode_scan_best_slot_q] == NPU_TASK_READY) &&
-      !order_blocked[decode_scan_best_slot_q] &&
-      dispatch_engine_available(task_engine_q[decode_scan_best_slot_q]);
+    decode_scan_best_eligible = decode_scan_best_valid_q;
 
     decode_scan_winner_valid  = decode_scan_best_eligible;
     decode_scan_winner_slot   = decode_scan_best_slot_q;
@@ -1387,22 +1452,28 @@ module npu_task_scheduler #(
       task_engine_q[decode_scan_best_slot_q];
     if (decode_scan_current_eligible &&
         (!decode_scan_winner_valid ||
-         (task_submit_seq_q[decode_scan_slot_q] <
-          decode_scan_best_seq_q))) begin
+         (task_age_rank_q[decode_scan_slot_q] <
+          task_age_rank_q[decode_scan_best_slot_q]))) begin
       decode_scan_winner_valid  = 1'b1;
       decode_scan_winner_slot   = decode_scan_slot_q;
       decode_scan_winner_engine = decode_scan_current_engine;
     end
 
+    decode_scan_winner_live_valid =
+      decode_scan_winner_valid &&
+      decode_eligible_mask[decode_scan_winner_slot];
+
     decode_pending_task_valid =
       (task_state_q[decode_pending_slot_q] == NPU_TASK_READY) &&
       (task_engine_q[decode_pending_slot_q] ==
        decode_pending_engine_q) &&
+      (task_command_id_q[decode_pending_slot_q] ==
+       decode_pending_command_id_q) &&
       !order_blocked[decode_pending_slot_q];
 
     task_cmd_read_valid =
       !abort_i && !decode_pending_valid_q &&
-      decode_scan_winner_valid &&
+      decode_scan_winner_live_valid &&
       (((TASK_SLOTS == 1) && !decode_scan_active_q) ||
        (decode_scan_active_q &&
         (decode_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1))));
@@ -1434,9 +1505,9 @@ module npu_task_scheduler #(
 
   /*
    * Completion, Event publication, and Control execution share one slot
-   * counter.  Each client keeps its own oldest candidate, so one cycle has
-   * at most three parallel 64-bit comparisons instead of three 16-slot
-   * serial comparison cones.
+   * counter.  Each client keeps its own oldest candidate.  Compact live-task
+   * ranks reduce these comparisons to TASK_IDX_W bits and cannot wrap while
+   * an old task remains resident.
    */
   always_comb begin
     completion_scan_current_valid =
@@ -1448,13 +1519,10 @@ module npu_task_scheduler #(
 
     completion_scan_winner_valid = completion_scan_best_valid_q;
     completion_scan_winner_slot  = completion_scan_best_slot_q;
-    completion_scan_winner_seq   = completion_scan_best_seq_q;
     event_publish_scan_winner_valid = event_publish_scan_best_valid_q;
     event_publish_scan_winner_slot  = event_publish_scan_best_slot_q;
-    event_publish_scan_winner_seq   = event_publish_scan_best_seq_q;
     control_scan_winner_valid = control_scan_best_valid_q;
     control_scan_winner_slot  = control_scan_best_slot_q;
-    control_scan_winner_seq   = control_scan_best_seq_q;
 
     if (TASK_SLOTS == 1) begin
       completion_scan_current_valid = completion_eligible_mask[0];
@@ -1462,40 +1530,31 @@ module npu_task_scheduler #(
       control_scan_current_valid = control_eligible_mask[0];
       completion_scan_winner_valid = completion_scan_current_valid;
       completion_scan_winner_slot  = '0;
-      completion_scan_winner_seq   = task_submit_seq_q[0];
       event_publish_scan_winner_valid = event_publish_scan_current_valid;
       event_publish_scan_winner_slot  = '0;
-      event_publish_scan_winner_seq   = task_submit_seq_q[0];
       control_scan_winner_valid = control_scan_current_valid;
       control_scan_winner_slot  = '0;
-      control_scan_winner_seq   = task_submit_seq_q[0];
     end else begin
       if (completion_scan_current_valid &&
           (!completion_scan_winner_valid ||
-           (task_submit_seq_q[select_scan_slot_q] <
-            completion_scan_winner_seq))) begin
+           (task_age_rank_q[select_scan_slot_q] <
+            task_age_rank_q[completion_scan_winner_slot]))) begin
         completion_scan_winner_valid = 1'b1;
         completion_scan_winner_slot  = select_scan_slot_q;
-        completion_scan_winner_seq =
-          task_submit_seq_q[select_scan_slot_q];
       end
       if (event_publish_scan_current_valid &&
           (!event_publish_scan_winner_valid ||
-           (task_submit_seq_q[select_scan_slot_q] <
-            event_publish_scan_winner_seq))) begin
+           (task_age_rank_q[select_scan_slot_q] <
+            task_age_rank_q[event_publish_scan_winner_slot]))) begin
         event_publish_scan_winner_valid = 1'b1;
         event_publish_scan_winner_slot  = select_scan_slot_q;
-        event_publish_scan_winner_seq =
-          task_submit_seq_q[select_scan_slot_q];
       end
       if (control_scan_current_valid &&
           (!control_scan_winner_valid ||
-           (task_submit_seq_q[select_scan_slot_q] <
-            control_scan_winner_seq))) begin
+           (task_age_rank_q[select_scan_slot_q] <
+            task_age_rank_q[control_scan_winner_slot]))) begin
         control_scan_winner_valid = 1'b1;
         control_scan_winner_slot  = select_scan_slot_q;
-        control_scan_winner_seq =
-          task_submit_seq_q[select_scan_slot_q];
       end
     end
 
@@ -1519,21 +1578,15 @@ module npu_task_scheduler #(
       completion_found =
         completion_scan_winner_valid &&
         !completion_scan_round_dirty &&
-        completion_eligible_mask[completion_scan_winner_slot] &&
-        (task_submit_seq_q[completion_scan_winner_slot] ==
-         completion_scan_winner_seq);
+        completion_eligible_mask[completion_scan_winner_slot];
       event_publish_found =
         event_publish_scan_winner_valid &&
         !event_publish_scan_round_dirty &&
-        event_publish_eligible_mask[event_publish_scan_winner_slot] &&
-        (task_submit_seq_q[event_publish_scan_winner_slot] ==
-         event_publish_scan_winner_seq);
+        event_publish_eligible_mask[event_publish_scan_winner_slot];
       control_select_found =
         control_scan_winner_valid &&
         !control_scan_round_dirty &&
-        control_eligible_mask[control_scan_winner_slot] &&
-        (task_submit_seq_q[control_scan_winner_slot] ==
-         control_scan_winner_seq);
+        control_eligible_mask[control_scan_winner_slot];
     end
   end
 
@@ -1552,9 +1605,6 @@ module npu_task_scheduler #(
       completion_scan_best_slot_q <= '0;
       event_publish_scan_best_slot_q <= '0;
       control_scan_best_slot_q <= '0;
-      completion_scan_best_seq_q <= 64'd0;
-      event_publish_scan_best_seq_q <= 64'd0;
-      control_scan_best_seq_q <= 64'd0;
     end else if (select_scan_slot_q == '0) begin
       completion_scan_mask_q <= completion_eligible_mask;
       event_publish_scan_mask_q <= event_publish_eligible_mask;
@@ -1575,15 +1625,12 @@ module npu_task_scheduler #(
         control_scan_best_valid_q <= control_eligible_mask[0];
         if (completion_eligible_mask[0]) begin
           completion_scan_best_slot_q <= '0;
-          completion_scan_best_seq_q <= task_submit_seq_q[0];
         end
         if (event_publish_eligible_mask[0]) begin
           event_publish_scan_best_slot_q <= '0;
-          event_publish_scan_best_seq_q <= task_submit_seq_q[0];
         end
         if (control_eligible_mask[0]) begin
           control_scan_best_slot_q <= '0;
-          control_scan_best_seq_q <= task_submit_seq_q[0];
         end
       end
     end else if (select_scan_slot_q ==
@@ -1602,13 +1649,10 @@ module npu_task_scheduler #(
       control_scan_dirty_q <= control_scan_round_dirty;
       completion_scan_best_valid_q <= completion_scan_winner_valid;
       completion_scan_best_slot_q <= completion_scan_winner_slot;
-      completion_scan_best_seq_q <= completion_scan_winner_seq;
       event_publish_scan_best_valid_q <= event_publish_scan_winner_valid;
       event_publish_scan_best_slot_q <= event_publish_scan_winner_slot;
-      event_publish_scan_best_seq_q <= event_publish_scan_winner_seq;
       control_scan_best_valid_q <= control_scan_winner_valid;
       control_scan_best_slot_q <= control_scan_winner_slot;
-      control_scan_best_seq_q <= control_scan_winner_seq;
     end
   end
 
@@ -1622,7 +1666,6 @@ module npu_task_scheduler #(
       control_exec_valid_q &&
       (task_state_q[control_exec_slot_q] == NPU_TASK_READY) &&
       (task_engine_q[control_exec_slot_q] == NPU_ENGINE_CONTROL) &&
-      (task_submit_seq_q[control_exec_slot_q] == control_exec_seq_q) &&
       !order_blocked[control_exec_slot_q] &&
       !((task_opcode_q[control_exec_slot_q] ==
          NPU_OPCODE_EVENT_REARM) && control_rearm_busy);
@@ -1632,7 +1675,6 @@ module npu_task_scheduler #(
     if (!reset_n || abort_i) begin
       control_exec_valid_q <= 1'b0;
       control_exec_slot_q  <= '0;
-      control_exec_seq_q   <= 64'd0;
     end else begin
       if (control_exec_valid_q) begin
         control_exec_valid_q <= 1'b0;
@@ -1645,7 +1687,6 @@ module npu_task_scheduler #(
        */
       if (select_scan_slot_q == TASK_IDX_W'(TASK_SLOTS - 1)) begin
         control_exec_slot_q <= control_scan_winner_slot;
-        control_exec_seq_q <= control_scan_winner_seq;
       end
       if (control_select_found) begin
         control_exec_valid_q <= 1'b1;
@@ -1823,23 +1864,83 @@ module npu_task_scheduler #(
   assign task_query_done_flags_o = task_done_flags_q[query_select];
   assign task_ack_ready_o        = ack_found;
 
+  assign task_ack_release_fire =
+    task_ack_valid_i && task_ack_ready_o;
+  assign ctl_ack_release_fire =
+    ctl_rsp_valid_q && axi_ctl_rsp_ready_i && ctl_ack_release_q;
+
   always_comb begin
     released_slots_d = '0;
-    if (task_ack_valid_i && task_ack_ready_o) begin
+    if (task_ack_release_fire) begin
       released_slots_d[ack_select] = 1'b1;
     end
-    if (ctl_rsp_valid_q && axi_ctl_rsp_ready_i && ctl_ack_release_q) begin
+    if (ctl_ack_release_fire) begin
       released_slots_d[ctl_ack_slot_q] = 1'b1;
+    end
+
+    task_release_count = {1'b0, task_ack_release_fire};
+    if (ctl_ack_release_fire &&
+        !(task_ack_release_fire &&
+          (ctl_ack_slot_q == ack_select))) begin
+      task_release_count = task_release_count + 1'b1;
+    end
+  end
+
+  /*
+   * Rank zero is the oldest resident task.  Releasing a slot subtracts one
+   * from every younger rank; a newly admitted task receives the remaining
+   * resident count.  Ranks therefore stay unique and compact for arbitrary
+   * run time, including when one WAIT_EVENT task survives repeated reuse of
+   * every other slot.
+   */
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      task_table_count_q <= '0;
+      for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
+        task_age_rank_q[slot] <= '0;
+      end
+    end else begin
+      task_table_count_q <=
+        task_table_count_q +
+        TASK_COUNT_W'(cmd_accept) -
+        TASK_COUNT_W'(task_release_count);
+
+      if (task_ack_release_fire || ctl_ack_release_fire) begin
+        for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
+          if (released_slots_d[slot]) begin
+            task_age_rank_q[slot] <= '0;
+          end else begin
+            task_age_rank_q[slot] <=
+              task_age_rank_q[slot] -
+              TASK_IDX_W'(
+                {1'b0,
+                 (task_ack_release_fire &&
+                  (task_age_rank_q[ack_select] <
+                   task_age_rank_q[slot]))} +
+                {1'b0,
+                 (ctl_ack_release_fire &&
+                  !(task_ack_release_fire &&
+                    (ctl_ack_slot_q == ack_select)) &&
+                  (task_age_rank_q[ctl_ack_slot_q] <
+                   task_age_rank_q[slot]))}
+              );
+          end
+        end
+      end
+
+      if (cmd_accept) begin
+        task_age_rank_q[cmd_admit_slot_q] <= TASK_IDX_W'(
+          task_table_count_q -
+          TASK_COUNT_W'(task_release_count)
+        );
+      end
     end
   end
 
   always_comb begin
-    task_occupancy_o = cmd_admit_valid_q ? 16'd1 : 16'd0;
-    for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-      if (task_state_q[slot] != NPU_TASK_FREE) begin
-        task_occupancy_o = task_occupancy_o + 1'b1;
-      end
-    end
+    task_occupancy_o = 16'(task_table_count_q);
+    if (cmd_admit_valid_q)
+      task_occupancy_o = task_occupancy_o + 1'b1;
   end
   assign scheduler_idle_o = (task_occupancy_o == 0)
                           && !dma_active_q
@@ -1903,9 +2004,9 @@ module npu_task_scheduler #(
       decode_pending_valid_q     <= 1'b0;
       decode_scan_active_q       <= 1'b0;
       decode_scan_slot_q         <= '0;
+      decode_scan_mask_q         <= '0;
       decode_scan_best_valid_q   <= 1'b0;
       decode_scan_best_slot_q    <= '0;
-      decode_scan_best_seq_q     <= 64'd0;
       wait_scan_slot_q           <= '0;
       wait_eval_valid_q          <= 1'b0;
       wait_eval_slot_q           <= '0;
@@ -1934,7 +2035,7 @@ module npu_task_scheduler #(
       ctl_fence_snapshot_terminal_q <= '0;
       ctl_fence_scan_slot_q      <= '0;
       ctl_fence_status_q         <= NPU_STATUS_SUCCESS;
-      ctl_fence_failure_seq_q    <= 64'hffff_ffff_ffff_ffff;
+      ctl_fence_failure_rank_q   <= TASK_COUNT_W'(TASK_SLOTS);
       for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
         task_state_q[slot]        <= NPU_TASK_FREE;
         task_command_id_q[slot]   <= 12'd0;
@@ -1953,7 +2054,7 @@ module npu_task_scheduler #(
         task_done_flags_q[slot]   <= 16'd0;
         task_notify_q[slot]       <= 1'b0;
         task_event_published_q[slot] <= 1'b0;
-        ctl_fence_target_seq_q[slot] <= 64'd0;
+        ctl_fence_target_rank_q[slot] <= '0;
         ctl_fence_snapshot_status_q[slot] <= NPU_STATUS_SUCCESS;
       end
     end else begin
@@ -2016,7 +2117,7 @@ module npu_task_scheduler #(
         ctl_fence_snapshot_terminal_q <= '0;
         ctl_fence_scan_slot_q   <= '0;
         ctl_fence_status_q      <= NPU_STATUS_SUCCESS;
-        ctl_fence_failure_seq_q <= 64'hffff_ffff_ffff_ffff;
+        ctl_fence_failure_rank_q <= TASK_COUNT_W'(TASK_SLOTS);
 
         unique case (axi_ctl_op_i)
           NPU_CTL_QUERY: begin
@@ -2102,7 +2203,8 @@ module npu_task_scheduler #(
               ctl_fence_target_q      <= ctl_fence_accept_target;
               for (int unsigned slot = 0;
                    slot < TASK_SLOTS; slot++) begin
-                ctl_fence_target_seq_q[slot] <= task_submit_seq_q[slot];
+                ctl_fence_target_rank_q[slot] <=
+                  task_age_rank_q[slot];
                 ctl_fence_snapshot_terminal_q[slot] <=
                   ctl_fence_accept_target[slot]
                   && terminal_state(task_state_q[slot]);
@@ -2188,8 +2290,8 @@ module npu_task_scheduler #(
           end else begin
             ctl_fence_target_q <= ctl_fence_scan_next_target;
             ctl_fence_status_q <= ctl_fence_scan_next_status;
-            ctl_fence_failure_seq_q <=
-              ctl_fence_scan_next_failure_seq;
+            ctl_fence_failure_rank_q <=
+              ctl_fence_scan_next_failure_rank;
             if (ctl_fence_scan_next_target == '0) begin
               ctl_rsp_data_q <= {
                 56'd0, ctl_fence_scan_next_status
@@ -2380,7 +2482,7 @@ module npu_task_scheduler #(
       end else if (!abort_i) begin
         if (!decode_scan_active_q) begin
           if (TASK_SLOTS == 1) begin
-            if (decode_scan_winner_valid) begin
+            if (decode_scan_winner_live_valid) begin
               decode_pending_valid_q      <= 1'b1;
               decode_pending_engine_q     <= decode_scan_winner_engine;
               decode_pending_slot_q       <= decode_scan_winner_slot;
@@ -2389,21 +2491,21 @@ module npu_task_scheduler #(
               decode_pending_command_id_q <=
                 task_command_id_q[decode_scan_winner_slot];
             end
+            decode_scan_mask_q       <= decode_eligible_mask;
             decode_scan_slot_q       <= '0;
             decode_scan_best_valid_q <= 1'b0;
           end else begin
             decode_scan_active_q     <= 1'b1;
             decode_scan_slot_q       <= TASK_IDX_W'(1);
-            decode_scan_best_valid_q <= decode_scan_current_eligible;
-            if (decode_scan_current_eligible) begin
-              decode_scan_best_slot_q <= decode_scan_slot_q;
-              decode_scan_best_seq_q  <=
-                task_submit_seq_q[decode_scan_slot_q];
+            decode_scan_mask_q       <= decode_eligible_mask;
+            decode_scan_best_valid_q <= decode_eligible_mask[0];
+            if (decode_eligible_mask[0]) begin
+              decode_scan_best_slot_q <= '0;
             end
           end
         end else if (decode_scan_slot_q ==
                      TASK_IDX_W'(TASK_SLOTS - 1)) begin
-          if (decode_scan_winner_valid) begin
+          if (decode_scan_winner_live_valid) begin
             decode_pending_valid_q      <= 1'b1;
             decode_pending_engine_q     <= decode_scan_winner_engine;
             decode_pending_slot_q       <= decode_scan_winner_slot;
@@ -2421,16 +2523,14 @@ module npu_task_scheduler #(
             decode_scan_best_valid_q <= decode_scan_current_eligible;
             if (decode_scan_current_eligible) begin
               decode_scan_best_slot_q <= decode_scan_slot_q;
-              decode_scan_best_seq_q  <=
-                task_submit_seq_q[decode_scan_slot_q];
             end
           end else if (decode_scan_current_eligible &&
-                       (task_submit_seq_q[decode_scan_slot_q] <
-                        decode_scan_best_seq_q)) begin
+                       (task_age_rank_q[decode_scan_slot_q] <
+                        task_age_rank_q[
+                          decode_scan_best_slot_q
+                        ])) begin
             decode_scan_best_valid_q <= 1'b1;
             decode_scan_best_slot_q  <= decode_scan_slot_q;
-            decode_scan_best_seq_q   <=
-              task_submit_seq_q[decode_scan_slot_q];
           end
         end
       end

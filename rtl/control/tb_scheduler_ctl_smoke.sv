@@ -96,6 +96,19 @@ module tb_scheduler_ctl_smoke;
   logic scheduler_quiescent;
   logic [15:0] task_occupancy;
 
+  logic event_table_test_init_done;
+  logic event_table_test_write_valid;
+  logic [3:0] event_table_test_write_addr;
+  logic [18:0] event_table_test_write_data;
+  logic event_table_test_read0_valid;
+  logic [3:0] event_table_test_read0_addr;
+  logic event_table_test_read0_rsp_valid;
+  logic [18:0] event_table_test_read0_data;
+  logic event_table_test_read3_valid;
+  logic [3:0] event_table_test_read3_addr;
+  logic event_table_test_read3_rsp_valid;
+  logic [18:0] event_table_test_read3_data;
+
   always #5 clk = ~clk;
 
   function automatic logic [127:0] make_command(
@@ -118,6 +131,39 @@ module tb_scheduler_ctl_smoke;
       return command;
     end
   endfunction
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  npu_event_table_sync #(
+    .EVENT_COUNT(16)
+  ) u_event_table_test (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .init_done_o(event_table_test_init_done),
+    .write_valid_i(event_table_test_write_valid),
+    .write_addr_i(event_table_test_write_addr),
+    .write_data_i(event_table_test_write_data),
+    .read0_valid_i(event_table_test_read0_valid),
+    .read0_addr_i(event_table_test_read0_addr),
+    .read0_valid_o(event_table_test_read0_rsp_valid),
+    .read0_data_o(event_table_test_read0_data),
+    .read1_valid_i(1'b0),
+    .read1_addr_i(4'd0),
+    .read1_valid_o(),
+    .read1_data_o(),
+    .read2_valid_i(1'b0),
+    .read2_addr_i(4'd0),
+    .read2_valid_o(),
+    .read2_data_o(),
+    .read3_valid_i(event_table_test_read3_valid),
+    .read3_addr_i(event_table_test_read3_addr),
+    .read3_valid_o(event_table_test_read3_rsp_valid),
+    .read3_data_o(event_table_test_read3_data),
+    .read4_valid_i(1'b0),
+    .read4_addr_i(4'd0),
+    .read4_valid_o(),
+    .read4_data_o()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   npu_task_scheduler #(
     .TASK_SLOTS(16),
@@ -450,6 +496,7 @@ module tb_scheduler_ctl_smoke;
     logic [63:0] response;
     logic [63:0] held_response;
     logic [79:0] payload;
+    logic [3:0] fence_ack_slot;
 
     clk                    = 1'b0;
     reset_n                = 1'b0;
@@ -476,6 +523,13 @@ module tb_scheduler_ctl_smoke;
     event_query_ref        = 12'd0;
     task_ack_valid         = 1'b0;
     task_ack_command_id    = 12'd0;
+    event_table_test_write_valid = 1'b0;
+    event_table_test_write_addr = 4'd0;
+    event_table_test_write_data = 19'd0;
+    event_table_test_read0_valid = 1'b0;
+    event_table_test_read0_addr = 4'd0;
+    event_table_test_read3_valid = 1'b0;
+    event_table_test_read3_addr = 4'd0;
 
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
@@ -514,6 +568,109 @@ module tb_scheduler_ctl_smoke;
     @(negedge clk);
     if (!cfe_cmd_ready || !ctl_ready) begin
       $fatal(1, "request interfaces did not open after Event initialization");
+    end
+
+    if (!event_table_test_init_done)
+      $fatal(1, "standalone Event table did not finish initialization");
+
+    /*
+     * A write accepted with a read request must replace the old block-RAM
+     * value in that request's registered response.
+     */
+    event_table_test_write_valid = 1'b1;
+    event_table_test_write_addr = 4'h3;
+    event_table_test_write_data = {
+      12'h155, 4'ha, NPU_EVENT_SUCCESS
+    };
+    event_table_test_read0_valid = 1'b1;
+    event_table_test_read0_addr = 4'h3;
+    @(posedge clk);
+    @(negedge clk);
+    event_table_test_write_valid = 1'b0;
+    event_table_test_read0_valid = 1'b0;
+    #1;
+    if (!event_table_test_read0_rsp_valid ||
+        (event_table_test_read0_data !=
+         {12'h155, 4'ha, NPU_EVENT_SUCCESS})) begin
+      $fatal(1, "request-cycle Event write was not forwarded");
+    end
+
+    /*
+     * A write may also arrive after the read request, during the registered
+     * response cycle.  The response-cycle forwarding path has higher
+     * priority than the request-cycle register and block-RAM output.
+     */
+    @(negedge clk);
+    event_table_test_read3_valid = 1'b1;
+    event_table_test_read3_addr = 4'h4;
+    @(posedge clk);
+    @(negedge clk);
+    event_table_test_read3_valid = 1'b0;
+    event_table_test_write_valid = 1'b1;
+    event_table_test_write_addr = 4'h4;
+    event_table_test_write_data = {
+      12'h2aa, 4'h5, NPU_EVENT_PENDING
+    };
+    #1;
+    if (!event_table_test_read3_rsp_valid ||
+        (event_table_test_read3_data !=
+         {12'h2aa, 4'h5, NPU_EVENT_PENDING})) begin
+      $fatal(1, "response-cycle Event write was not forwarded");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    event_table_test_write_valid = 1'b0;
+    event_table_test_write_addr = 4'd0;
+    event_table_test_write_data = 19'd0;
+
+    /*
+     * Present command admission and a WAIT for that command's Event on the
+     * same cycle.  Both requests are accepted; the Event-memory response must
+     * see the reservation written on its response cycle.
+     */
+    payload = {
+      28'h000_0100, 28'h000_0200, 20'd4,
+      NPU_DTYPE_INT8, 1'b0, 1'b0
+    };
+    cfe_cmd = make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, payload, 8'h7d);
+    cfe_cmd_valid = 1'b1;
+    ctl_op = NPU_CTL_WAIT;
+    ctl_arg0 = 64'h07d;
+    ctl_arg1 = 64'd100;
+    ctl_valid = 1'b1;
+    #1;
+    if (!cfe_cmd_ready || !ctl_ready) begin
+      $fatal(1, "simultaneous command and control requests were not ready");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    cfe_cmd_valid = 1'b0;
+    cfe_cmd = 128'd0;
+    ctl_valid = 1'b0;
+    ctl_op = 2'd0;
+    ctl_arg0 = 64'd0;
+    ctl_arg1 = 64'd0;
+
+    wait (dma_seen_q && dma_done_ready);
+    complete_dma(NPU_STATUS_SUCCESS, 64'h123);
+    receive_ctl(response);
+    if ((response[2:0] != NPU_EVENT_SUCCESS)
+        || (response[19:8] != 12'h001)) begin
+      $fatal(1, "simultaneous command and WAIT lost Event reservation");
+    end
+
+    /*
+     * Restore the original test's initial conditions.  Reset also repeats
+     * the Event-memory initialization sequence after the arbitration check.
+     */
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+    wait (u_scheduler.event_table_init_done);
+    @(negedge clk);
+    if (!cfe_cmd_ready || !ctl_ready) begin
+      $fatal(1, "interfaces did not reopen after arbitration test reset");
     end
 
     payload = {
@@ -705,8 +862,18 @@ module tb_scheduler_ctl_smoke;
     if (!ctl_ready || !task_ack_ready) begin
       $fatal(1, "FENCE and ACK were not ready before the shared edge");
     end
+    fence_ack_slot = u_scheduler.ack_select;
     @(posedge clk);
     @(negedge clk);
+    if ((u_scheduler.task_state_q[fence_ack_slot] != NPU_TASK_FREE) ||
+        !u_scheduler.ctl_fence_target_q[fence_ack_slot] ||
+        !u_scheduler.free_found ||
+        (u_scheduler.free_slot == fence_ack_slot)) begin
+      $fatal(
+        1,
+        "FENCE did not protect the released slot while other slots remained free"
+      );
+    end
     ctl_valid           = 1'b0;
     ctl_op              = 2'd0;
     ctl_arg0            = 64'd0;
@@ -717,6 +884,8 @@ module tb_scheduler_ctl_smoke;
     if (response[7:0] != NPU_STATUS_ADDR_FAULT) begin
       $fatal(1, "FENCE lost a terminal task released at acceptance");
     end
+    if (u_scheduler.ctl_fence_target_q != '0)
+      $fatal(1, "completed FENCE kept its released slot protected");
 
     /*
      * A pending QUERY response owns the control response registers until
