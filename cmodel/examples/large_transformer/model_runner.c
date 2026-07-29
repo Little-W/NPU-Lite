@@ -10,7 +10,7 @@
 #include <string.h>
 
 #ifndef MODEL_DDR_BYTES
-#define MODEL_DDR_BYTES (2u * 1024u * 1024u)
+#define MODEL_DDR_BYTES MODEL_MODEL_SYSTEM_MEMORY_BYTES
 #endif
 #define MODEL_L1_BYTES MODEL_MODEL_L1_BYTES
 #define RTL_FIXTURE_PATH_BYTES 4096u
@@ -1277,7 +1277,7 @@ int main(void)
     (void)printf(
         "compiled_program commands=%u batches=%u weight_bytes=%u "
         "command_id_capacity=%u command_id_reuse=%u "
-        "l1_end=%u l1_headroom=%u l1_bytes=%u ddr_bytes=%u "
+        "l1_end=%u l1_headroom=%u l1_bytes=%u system_memory_bytes=%u "
         "dma=%u loads=%u reloads=%u spills=%u\n",
         (unsigned)MODEL_MODEL_COMMAND_COUNT,
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT,

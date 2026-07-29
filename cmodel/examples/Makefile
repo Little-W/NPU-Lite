@@ -9,7 +9,7 @@ MODEL_DTYPES := int4 int8 int16
 	million-test million-model million-compile million-check \
 	million-clean matrix-test matrix-model matrix-compile \
 	matrix-check matrix-clean stress-test \
-	dtype-test large-dtype-test \
+	dtype-test large-dtype-test stress-dtype-test \
 	$(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
 
 all: test
@@ -82,6 +82,11 @@ dtype-test:
 large-dtype-test:
 	@for dtype in $(MODEL_DTYPES); do \
 		$(MAKE) large-test MODEL_DTYPE=$$dtype || exit $$?; \
+	done
+
+stress-dtype-test:
+	@for dtype in $(MODEL_DTYPES); do \
+		$(MAKE) stress-test MODEL_DTYPE=$$dtype || exit $$?; \
 	done
 
 model:

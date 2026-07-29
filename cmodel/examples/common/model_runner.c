@@ -9,8 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define MODEL_DDR_BYTES (2u * 1024u * 1024u)
-#define MODEL_L1_BYTES NPU_REF_L1_BYTES
+#define MODEL_DDR_BYTES MODEL_MODEL_SYSTEM_MEMORY_BYTES
+#define MODEL_L1_BYTES MODEL_MODEL_L1_BYTES
 #define MAX_BINDINGS 8u
 #define MAX_VECTOR_ELEMENTS 256u
 

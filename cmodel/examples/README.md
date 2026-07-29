@@ -46,12 +46,17 @@ make -C transformer test MODEL_DTYPE=int4
 make -C large_transformer test MODEL_DTYPE=int16
 ```
 
-也可以一次检查全部常规模型的三种数值类型，或检查 23 万参数 Transformer 的三种数值类型：
+也可以一次检查全部常规模型、23 万参数 Transformer，或两个百万参数压力模型的三种数值类型：
 
 ```bash
 make dtype-test
 make large-dtype-test
+make stress-dtype-test
 ```
+
+`stress-dtype-test` 依次运行 `million_transformer/` 和 `large_matrix_transformer/`，每个模型分别使用 INT4、INT8、INT16。其中百万参数模型检查长权重矩阵和指令编号重复使用，大矩阵模型检查 32 个 token 连续参与矩阵计算时的分块、DMA 搬运和输出一致性。
+
+普通 CModel 测试根据编译器生成的 `MODEL_MODEL_SYSTEM_MEMORY_BYTES` 创建系统内存数组，因此 INT16 权重和工作区增大时不再受固定 2 MiB 数组限制。RTL 固定容量测试仍会在对应 Make 目标中显式传入 RAM 模型容量，使生成数据与 Testbench 的容量保持一致。
 
 默认配置及输出目录如下：
 
@@ -71,7 +76,7 @@ make large-dtype-test
 | `cnn/` | 识别 6×6 灰度图中的竖向、横向和斜向划痕 | `Conv2D(4, 3×3, ReLU) → Flatten → Dense(3, Tanh)` | 6 张图，每类 2 张 | `.keras` |
 | `transformer/` | 把词序和长度可变的英文房间设备命令分为开灯、关灯、开风扇和关风扇 | `词特征 + 位置特征 → 2 × Transformer Encoder → Dense(4, Linear)` | 24 条未参与训练的命令，每类 6 条，句长 3～5 个 token | `.keras` |
 | `large_transformer/` | 检查 4-token、64 宽度、1664 FFN Transformer 的大参数和大矩阵分块 | `Transformer Encoder(4 heads) → FFN(1664) → Dense(16)` | 1 个固定 `[1,4,64]` 输入，比较全部 320 个输出元素 | `.keras` |
-| `million_transformer/` | 检查百万参数、长矩阵轴和 10-bit 指令编号重复使用 | `Transformer Encoder(4 heads) → FFN(7680) → Dense(16)` | 1 个固定 `[1,1,64]` 输入，比较全部 80 个输出元素 | `.keras` |
+| `million_transformer/` | 检查百万参数、长矩阵轴和 10-bit 指令编号重复使用 | `Transformer Encoder(4 heads) → FFN(7680) → Dense(16)` | 1 个固定 `[1,2,64]` 输入，比较全部 160 个输出元素 | `.keras` |
 | `large_matrix_transformer/` | 检查百万参数模型在 32 个 token 上的大矩阵分块与连续 DMA 访问 | `Transformer Encoder(4 heads) → FFN(7680, Linear) → Dense(16)` | 1 个固定 `[1,32,64]` 输入，比较全部 2560 个输出元素 | `.keras` |
 
 序列模型的每个输入时刻包含三个数：

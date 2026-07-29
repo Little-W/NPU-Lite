@@ -412,6 +412,7 @@ large-transformer-e2e:
 	mkdir -p $(LARGE_TRANSFORMER_DATA)
 	$(MAKE) -C $(LARGE_TRANSFORMER_DIR) rtl-fixture \
 		BUILD_DIR=build \
+		MODEL_DDR_STORAGE_BYTES=2097152 \
 		RTL_FIXTURE_DIR=$(abspath $(LARGE_TRANSFORMER_DATA))
 	python3 tb/models/run_large_transformer_e2e.py \
 		--fixture-dir $(LARGE_TRANSFORMER_DATA)
@@ -474,6 +475,7 @@ large-transformer-finite-l1-e2e:
 million-transformer-fixture:
 	mkdir -p $(MILLION_TRANSFORMER_DATA)
 	$(MAKE) -C $(MILLION_TRANSFORMER_DIR) rtl-fixture \
+		MODEL_DDR_STORAGE_BYTES=2097152 \
 		MILLION_RTL_FIXTURE_DIR=$(abspath $(MILLION_TRANSFORMER_DATA))
 	python3 tb/models/run_large_transformer_e2e.py \
 		--profile million \
@@ -508,6 +510,7 @@ million-transformer-e2e: million-transformer-verilate
 large-matrix-transformer-fixture:
 	mkdir -p $(LARGE_MATRIX_TRANSFORMER_DATA)
 	$(MAKE) -C $(LARGE_MATRIX_TRANSFORMER_DIR) rtl-fixture \
+		MODEL_DDR_STORAGE_BYTES=2097152 \
 		MATRIX_RTL_FIXTURE_DIR=$(abspath $(LARGE_MATRIX_TRANSFORMER_DATA))
 	python3 tb/models/run_large_transformer_e2e.py \
 		--profile large_matrix \
