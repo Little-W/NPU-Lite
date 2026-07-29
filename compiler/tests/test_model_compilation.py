@@ -1232,12 +1232,24 @@ class EndToEndCompilerTests(unittest.TestCase):
                     if operation.name.startswith("projection_product_")
                 ]
                 self.assertEqual(len(products), 2)
-                self.assertTrue(
-                    all(
+                self.assertEqual(
+                    [operation.engine_opcode for operation in products],
+                    [
+                        npu_assembler.OPCODES["matrix"][
+                            "GEMM_ACCUM_HOLD"
+                        ],
+                        npu_assembler.OPCODES["matrix"]["GEMM_ACCUM"],
+                    ],
+                )
+                self.assertEqual(
+                    sum(
                         operation.engine_opcode
-                        == npu_assembler.OPCODES["matrix"]["GEMM_ACCUM"]
-                        for operation in products
-                    )
+                        == npu_assembler.OPCODES["matrix"][
+                            "GEMM_ZERO_LOCAL"
+                        ]
+                        for operation in result.assembled_operations
+                    ),
+                    1,
                 )
                 runtime_products = [
                     operation
@@ -1294,6 +1306,72 @@ class EndToEndCompilerTests(unittest.TestCase):
                         shape[0]["base_multiplier_slots"],
                         256,
                     )
+
+    def test_local_psum_accepts_odd_n_for_all_matrix_dtypes(
+        self,
+    ) -> None:
+        for dtype in ("int4", "int8", "int16"):
+            with self.subTest(dtype=dtype):
+                document = {
+                    "schema_version": 1,
+                    "model": {"name": f"odd_n_{dtype}"},
+                    "inputs": [
+                        {
+                            "name": "x",
+                            "shape": [2, 65],
+                            "dtype": dtype,
+                        }
+                    ],
+                    "constants": [
+                        {
+                            "name": "weight",
+                            "shape": [65, 5],
+                            "dtype": dtype,
+                            "data": [1] * (65 * 5),
+                        }
+                    ],
+                    "operators": [
+                        {
+                            "name": "projection",
+                            "type": "MatMul",
+                            "inputs": ["x", "weight"],
+                            "outputs": ["y"],
+                        }
+                    ],
+                    "outputs": ["y"],
+                }
+                result = compiler.compile_model_document(
+                    document, compiler.TargetConfig()
+                )
+                matrix_tasks = [
+                    task for task in result.tasks
+                    if task.engine == "matrix"
+                ]
+                products = [
+                    task for task in matrix_tasks
+                    if task.name.startswith("projection_product_")
+                ]
+                self.assertEqual(
+                    [task.opcode for task in products],
+                    ["GEMM_ACCUM_HOLD", "GEMM_ACCUM"],
+                )
+                local_zero = [
+                    task for task in matrix_tasks
+                    if task.opcode == "GEMM_ZERO_LOCAL"
+                ]
+                self.assertEqual(len(local_zero), 1)
+                self.assertEqual(
+                    local_zero[0].descriptor["matrix"]["n"], 5
+                )
+                self.assertEqual(
+                    {
+                        task.descriptor["common"]["dst"]
+                        for task in local_zero + products
+                    },
+                    {
+                        local_zero[0].descriptor["common"]["dst"]
+                    },
+                )
 
     def test_matrix_k_blocks_reject_unavailable_large_output_shift(
         self,
@@ -2660,6 +2738,11 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(
             schedule["local_psum_fallback_sequence_count"], 0
         )
+        self.assertEqual(schedule["load_task_count"], 31)
+        self.assertEqual(schedule["reload_task_count"], 23)
+        self.assertEqual(schedule["spill_task_count"], 23)
+        self.assertEqual(schedule["direct_system_dma_task_count"], 128)
+        self.assertEqual(schedule["scheduled_task_count"], 233)
         self.assertGreater(len(result.constant_image), target.l1_bytes)
         self.assertGreater(
             result.runtime["ddr_regions"]["work"]["bytes"], 0
@@ -2703,6 +2786,37 @@ class EndToEndCompilerTests(unittest.TestCase):
                 for operation in local_psum_operations
             },
             {target.l1_base},
+        )
+        accumulator_transfers = [
+            operation
+            for operation in result.low_ir["operations"]
+            if operation["engine"] == "dma"
+            and "__ffn_down_blocks_acc_0_0" in operation["name"]
+        ]
+        self.assertEqual(
+            [
+                (
+                    (
+                        "spill"
+                        if operation["name"].startswith("__l1_spill_")
+                        else "load"
+                    ),
+                    operation["fields"]["common"]["src0"][
+                        "region_bytes"
+                    ],
+                )
+                for operation in accumulator_transfers
+            ],
+            [("spill", 2048), ("load", 1024)],
+        )
+        self.assertEqual(
+            sum(
+                operation["fields"]["common"]["src0"][
+                    "region_bytes"
+                ]
+                for operation in accumulator_transfers
+            ),
+            3072,
         )
 
         for operation in result.low_ir["operations"]:

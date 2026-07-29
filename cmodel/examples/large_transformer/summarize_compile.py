@@ -58,7 +58,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     }.get(tensor_type)
     if dtype_bits is None:
         raise RuntimeError(f"unsupported tensor type {tensor_type!r}")
-    command_floor = 900 if profile == "large" else 1025
+    memory_schedule = manifest.get("memory_schedule")
+    finite_l1_schedule = (
+        isinstance(memory_schedule, dict)
+        and memory_schedule.get("mode") == "task_streaming"
+    )
+    command_floor = (
+        850
+        if profile == "large" and finite_l1_schedule
+        else (900 if profile == "large" else 1025)
+    )
     command_ceiling = {
         "large": 1024,
         "million": 8192,

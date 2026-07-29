@@ -2561,9 +2561,8 @@ def lower_blocked_matmul(
     n = weight.shape[1]
     use_psum_bypass = (
         k > matrix_outer_product.INSTRUCTION_DIMENSION_LIMIT
-        and source.dtype == "int8"
-        and weight.dtype == "int8"
-        and n % 2 == 0
+        and source.dtype == weight.dtype
+        and source.dtype in ("int4", "int8", "int16")
     )
     source_address_grain = 64 // DTYPE_BITS[source.dtype]
     destination_address_grain = 64 // DTYPE_BITS[destination.dtype]

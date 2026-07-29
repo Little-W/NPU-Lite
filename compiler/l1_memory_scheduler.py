@@ -511,7 +511,16 @@ def _matrix_accumulator_signature(task: Any) -> tuple[Any, ...] | None:
     common = task.descriptor.get("common", {})
     matrix = task.descriptor.get("matrix", {})
     destination = common.get("dst") if isinstance(common, Mapping) else None
-    if not isinstance(destination, Mapping) or not isinstance(matrix, Mapping):
+    if not isinstance(matrix, Mapping):
+        return None
+    if isinstance(destination, str):
+        return (
+            "tensor",
+            destination,
+            int(matrix.get("m", 0)),
+            int(matrix.get("n", 0)),
+        )
+    if not isinstance(destination, Mapping):
         return None
     return (
         str(destination.get("space", "l1")).lower(),
@@ -531,13 +540,15 @@ def _ordinary_accumulator_task(task: Any) -> Any:
     return task
 
 
-def _validate_local_psum_sequences(
+def _analyze_local_psum_sequences(
     tasks: Sequence[Any],
-) -> tuple[list[Any], int, int]:
+) -> tuple[list[Any], list[tuple[int, ...]], int, int]:
     """Keep local partial sums only when every C reference stays identical."""
 
     result = list(tasks)
-    active: dict[str, list[int]] = {}
+    active_destination: str | None = None
+    active_indices: list[int] = []
+    stable_sequences: list[tuple[int, ...]] = []
     stable_count = 0
     fallback_count = 0
 
@@ -560,6 +571,7 @@ def _validate_local_psum_sequences(
             and len(signatures) == 1
         ):
             stable_count += 1
+            stable_sequences.append(tuple(indices))
             return
         for index in indices:
             result[index] = _ordinary_accumulator_task(result[index])
@@ -567,28 +579,138 @@ def _validate_local_psum_sequences(
 
     for index, task in enumerate(result):
         destination_name = _matrix_destination_name(task)
-        if destination_name is None:
+        if (
+            destination_name is not None
+            and task.opcode == "GEMM_ZERO_LOCAL"
+        ):
+            if active_indices:
+                finish(active_indices, False)
+            active_destination = destination_name
+            active_indices = [index]
             continue
-        if task.opcode == "GEMM_ZERO_LOCAL":
-            previous = active.pop(destination_name, None)
-            if previous is not None:
-                finish(previous, False)
-            active[destination_name] = [index]
-        elif task.opcode == "GEMM_ACCUM_HOLD":
-            sequence = active.get(destination_name)
-            if sequence is None:
-                finish([index], False)
+        if (
+            destination_name is not None
+            and task.opcode == "GEMM_ACCUM_HOLD"
+        ):
+            if (
+                active_indices
+                and destination_name == active_destination
+            ):
+                active_indices.append(index)
             else:
-                sequence.append(index)
-        elif task.opcode == "GEMM_ACCUM":
-            sequence = active.pop(destination_name, None)
-            if sequence is not None:
-                sequence.append(index)
-                finish(sequence, True)
+                if active_indices:
+                    finish(active_indices, False)
+                    active_destination = None
+                    active_indices = []
+                finish([index], False)
+            continue
+        if (
+            destination_name is not None
+            and task.opcode == "GEMM_ACCUM"
+            and active_indices
+        ):
+            if destination_name == active_destination:
+                active_indices.append(index)
+                finish(active_indices, True)
+            else:
+                finish(active_indices, False)
+            active_destination = None
+            active_indices = []
+            continue
 
-    for sequence in active.values():
-        finish(sequence, False)
+        if (
+            active_indices
+            and active_destination is not None
+            and (
+                active_destination in task.reads
+                or active_destination in task.writes
+            )
+        ):
+            finish(active_indices, False)
+            active_destination = None
+            active_indices = []
+
+    if active_indices:
+        finish(active_indices, False)
+    return result, stable_sequences, stable_count, fallback_count
+
+
+def _validate_local_psum_sequences(
+    tasks: Sequence[Any],
+) -> tuple[list[Any], int, int]:
+    result, _sequences, stable_count, fallback_count = (
+        _analyze_local_psum_sequences(tasks)
+    )
     return result, stable_count, fallback_count
+
+
+def _prepare_local_psum_sequences(
+    tasks: Sequence[Any],
+    tensors: Mapping[str, Any],
+    target: Any,
+) -> tuple[list[Any], dict[int, tuple[str, int]], int, int]:
+    """Validate local groups before any transfer task is generated."""
+
+    result, sequences, stable_count, fallback_count = (
+        _analyze_local_psum_sequences(tasks)
+    )
+    stable_sequences: list[tuple[tuple[int, ...], int]] = []
+    for sequence in sequences:
+        accumulator_addr: int | None = None
+        try:
+            for index in sequence:
+                task = result[index]
+                raw_uses, key_segments = _task_segment_uses(
+                    task, tensors
+                )
+                _task_end, allocated = _allocate_task_segments(
+                    task,
+                    raw_uses,
+                    key_segments,
+                    l1_base=int(target.l1_base),
+                    l1_limit=int(target.l1_bytes),
+                )
+                accumulator = key_segments.get("dst")
+                if accumulator is None or accumulator not in allocated:
+                    raise L1MemoryScheduleError(
+                        f"task {task.name!r} has no local accumulator"
+                    )
+                task_accumulator_addr = allocated[
+                    accumulator
+                ].l1_addr
+                if accumulator_addr is None:
+                    accumulator_addr = task_accumulator_addr
+                elif task_accumulator_addr != accumulator_addr:
+                    raise L1MemoryScheduleError(
+                        "a local partial-sum group uses different "
+                        "accumulator addresses"
+                    )
+        except L1MemoryScheduleError:
+            for index in sequence:
+                result[index] = _ordinary_accumulator_task(
+                    result[index]
+                )
+            stable_count -= 1
+            fallback_count += 1
+        else:
+            if accumulator_addr is None:
+                raise L1MemoryScheduleError(
+                    "a local partial-sum group has no accumulator address"
+                )
+            stable_sequences.append((sequence, accumulator_addr))
+
+    roles: dict[int, tuple[str, int]] = {}
+    for sequence, accumulator_addr in stable_sequences:
+        for index in sequence:
+            opcode = result[index].opcode
+            if opcode == "GEMM_ZERO_LOCAL":
+                role = "zero"
+            elif opcode == "GEMM_ACCUM_HOLD":
+                role = "hold"
+            else:
+                role = "final"
+            roles[index] = (role, accumulator_addr)
+    return result, roles, stable_count, fallback_count
 
 
 def _rewrite_dma_to_system(
@@ -656,6 +778,12 @@ def schedule_finite_l1(
     if not tasks:
         raise L1MemoryScheduleError("cannot schedule an empty task list")
     task_type = type(tasks[0])
+    (
+        prepared_tasks,
+        local_psum_roles,
+        stable_psum_count,
+        fallback_psum_count,
+    ) = _prepare_local_psum_sequences(tasks, tensors, target)
     scheduled: list[Any] = []
     previous: str | None = None
     seen_loads: set[tuple[str, int, int]] = set()
@@ -667,7 +795,7 @@ def schedule_finite_l1(
     last_output_store: int | None = None
     direct_dma_count = 0
 
-    for task_index, task in enumerate(tasks):
+    for task_index, task in enumerate(prepared_tasks):
         if task.engine == "dma":
             rewritten_dma = _rewrite_dma_to_system(
                 task,
@@ -709,6 +837,24 @@ def schedule_finite_l1(
                 stable_matrix_accumulator=False,
             )
         peak_end = max(peak_end, task_end)
+        local_psum_plan = local_psum_roles.get(task_index)
+        if local_psum_plan is not None:
+            local_psum_role, expected_accumulator_addr = (
+                local_psum_plan
+            )
+            accumulator = key_segments.get("dst")
+            if accumulator is None or accumulator not in uses:
+                raise L1MemoryScheduleError(
+                    f"task {task.name!r} has no local accumulator"
+                )
+            accumulator_use = uses[accumulator]
+            if accumulator_use.l1_addr != expected_accumulator_addr:
+                raise L1MemoryScheduleError(
+                    f"task {task.name!r} moved its local accumulator"
+                )
+            accumulator_use.read = False
+            if local_psum_role != "final":
+                accumulator_use.write = False
         for segment, use in uses.items():
             owner = (
                 segment.tensor_name,
@@ -787,10 +933,6 @@ def schedule_finite_l1(
             spill_count += 1
             if segment.tensor_name in output_names:
                 last_output_store = len(scheduled) - 1
-
-    scheduled, stable_psum_count, fallback_psum_count = (
-        _validate_local_psum_sequences(scheduled)
-    )
 
     if last_output_store is not None:
         scheduled[last_output_store] = replace(

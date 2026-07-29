@@ -422,10 +422,17 @@ static int test_pack_b(const npu_matrix_desc_t *desc,
 
     if (desc->b.dtype == NPU_DTYPE_INT8) {
         test_l1[addr + linear] = (uint8_t)value;
-    } else {
+    } else if (desc->b.dtype == NPU_DTYPE_INT4) {
         uint8_t old = test_l1[addr + linear / 2u];
         test_l1[addr + linear / 2u] =
             npu_int4_insert(old, (uint8_t)(linear & 1u), value);
+    } else if (desc->b.dtype == NPU_DTYPE_INT16) {
+        return npu_tensor_write(
+                   &test_model, &desc->b, batch, 0u,
+                   (uint32_t)linear, value) ==
+               NPU_STATUS_SUCCESS;
+    } else {
+        return 0;
     }
     return 1;
 }
@@ -452,6 +459,121 @@ static npu_matrix_desc_t test_matrix_base(void)
     desc.overflow_mode = NPU_OVERFLOW_SATURATE;
     desc.output_zero_point = 0;
     return desc;
+}
+
+static int test_local_psum_odd_n_dtype(npu_dtype_t dtype)
+{
+    static const int32_t a_values[4] = {1, 2, -1, 3};
+    static const int32_t b_values[6] = {1, -2, 3, 4, 5, -1};
+    static const int32_t expected[6] = {18, 16, 2, 22, 34, -12};
+    npu_matrix_desc_t desc = {0};
+    npu_matrix_desc_t zero;
+    uint32_t a_row_bytes;
+    uint32_t b_bytes;
+    uint32_t row;
+    uint32_t column;
+    uint64_t progress = 0u;
+
+    if (dtype == NPU_DTYPE_INT4) {
+        a_row_bytes = 1u;
+        b_bytes = 64u;
+    } else if (dtype == NPU_DTYPE_INT8) {
+        a_row_bytes = 2u;
+        b_bytes = 128u;
+    } else if (dtype == NPU_DTYPE_INT16) {
+        a_row_bytes = 4u;
+        b_bytes = 256u;
+    } else {
+        return __LINE__;
+    }
+
+    desc.m = 2u;
+    desc.n = 3u;
+    desc.k = 2u;
+    desc.batch_count = 1u;
+    desc.a = test_tensor(
+        dtype, 0x7000u, (uint64_t)a_row_bytes * 2u,
+        a_row_bytes);
+    desc.b = test_tensor(dtype, 0x7100u, b_bytes, 0u);
+    desc.b.batch_stride_bytes = b_bytes;
+    desc.c = test_tensor(
+        NPU_DTYPE_INT32, 0x7300u, 24u, 12u);
+    desc.src2 = desc.c;
+    desc.b_tiled = 1u;
+    desc.accum_from_src2 = 1u;
+    desc.final_output = 0u;
+    desc.round_mode = NPU_ROUND_NEAREST_EVEN;
+    desc.overflow_mode = NPU_OVERFLOW_SATURATE;
+
+    for (row = 0u; row < 2u; row++) {
+        uint32_t inner;
+
+        for (inner = 0u; inner < 2u; inner++) {
+            TEST_CHECK(test_write_tensor(
+                &desc.a, row, inner,
+                a_values[row * 2u + inner]));
+        }
+    }
+    for (row = 0u; row < 2u; row++) {
+        for (column = 0u; column < 3u; column++) {
+            TEST_CHECK(test_pack_b(
+                &desc, 0u, row, column,
+                b_values[row * 3u + column]));
+        }
+    }
+    for (row = 0u; row < 2u; row++) {
+        for (column = 0u; column < 3u; column++) {
+            TEST_CHECK(test_write_tensor(
+                &desc.c, row, column, 100 + (int32_t)column));
+        }
+    }
+
+    zero = desc;
+    zero.k = 0u;
+    zero.src2 = (npu_tensor_t){0};
+    zero.accum_from_src2 = 0u;
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            &test_model, NPU_MATRIX_GEMM_ZERO_LOCAL,
+            &zero, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 6u);
+    for (row = 0u; row < 2u; row++) {
+        for (column = 0u; column < 3u; column++) {
+            TEST_CHECK(test_read_tensor(
+                &desc.c, row, column, 100 + (int32_t)column));
+        }
+    }
+
+    progress = 0u;
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            &test_model, NPU_MATRIX_GEMM_ACCUM_HOLD,
+            &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 6u);
+    for (row = 0u; row < 2u; row++) {
+        for (column = 0u; column < 3u; column++) {
+            TEST_CHECK(test_read_tensor(
+                &desc.c, row, column, 100 + (int32_t)column));
+        }
+    }
+
+    progress = 0u;
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            &test_model, NPU_MATRIX_GEMM_ACCUM,
+            &desc, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 6u);
+    for (row = 0u; row < 2u; row++) {
+        for (column = 0u; column < 3u; column++) {
+            TEST_CHECK(test_read_tensor(
+                &desc.c, row, column,
+                expected[row * 3u + column]));
+        }
+    }
+    return 0;
 }
 
 int test_matrix(void)
@@ -579,6 +701,12 @@ int test_matrix(void)
                            NPU_MATRIX_GEMM_ACCUM_HOLD,
                            &desc, &progress),
         NPU_STATUS_BAD_DESC);
+    TEST_CHECK(
+        test_local_psum_odd_n_dtype(NPU_DTYPE_INT4) == 0);
+    TEST_CHECK(
+        test_local_psum_odd_n_dtype(NPU_DTYPE_INT8) == 0);
+    TEST_CHECK(
+        test_local_psum_odd_n_dtype(NPU_DTYPE_INT16) == 0);
 
     desc = test_matrix_base();
     desc.a = test_tensor(NPU_DTYPE_INT4, 0x1800u, 1u, 1u);

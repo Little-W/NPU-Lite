@@ -518,7 +518,7 @@ static npu_status_t npu_matrix_zero_local(
         desc->k != 0u ||
         desc->c.space != NPU_SPACE_L1 ||
         desc->c.row_stride_bytes < desc->n * 4u ||
-        (desc->c.row_stride_bytes & 7u) != 0u ||
+        (desc->c.row_stride_bytes & 3u) != 0u ||
         desc->bias_enable != 0u ||
         desc->residual_enable != 0u ||
         desc->accum_from_src2 != 0u ||
