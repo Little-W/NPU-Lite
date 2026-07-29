@@ -15,6 +15,9 @@ module tb_npu_matrix_outer_accum_bank;
   logic [2:0] lanes_per_group;
   logic [2:0] col_bundle_count;
   logic [255:0] add_segments;
+  logic add_ready;
+  logic add_busy;
+  logic add_last_cycle;
   logic [1:0] read_row;
   logic [3:0] read_col;
   logic signed [63:0] read_data;
@@ -31,6 +34,9 @@ module tb_npu_matrix_outer_accum_bank;
     .lanes_per_group_i(lanes_per_group),
     .col_bundle_count_i(col_bundle_count),
     .add_segments_i(add_segments),
+    .add_ready_o(add_ready),
+    .add_busy_o(add_busy),
+    .add_last_cycle_o(add_last_cycle),
     .read_row_i(read_row),
     .read_col_i(read_col),
     .read_data_o(read_data)
@@ -78,14 +84,72 @@ module tb_npu_matrix_outer_accum_bank;
   task automatic add_block(
     input logic [255:0] segment_value
   );
+    integer lane_cycle;
+    integer accepted_lanes;
+    logic [1:0] accepted_dtype;
     begin
       @(negedge clk);
+      if (!add_ready)
+        $fatal(1, "accumulator not ready before block add");
+      accepted_lanes = {29'd0, lanes_per_group};
+      accepted_dtype = dtype;
       add_segments = segment_value;
       add_valid = 1'b1;
+      #1;
+      if (
+        add_last_cycle !==
+        (accepted_lanes == 1)
+      )
+        $fatal(
+          1,
+          "first lane last=%0b lanes=%0d",
+          add_last_cycle,
+          lanes_per_group
+        );
       @(posedge clk);
       #1;
-      @(negedge clk);
       add_valid = 1'b0;
+      add_segments = ~segment_value;
+      dtype =
+        accepted_dtype == NPU_DTYPE_INT4
+          ? NPU_DTYPE_INT16 : NPU_DTYPE_INT4;
+      lanes_per_group = 3'd3;
+      for (lane_cycle = 1;
+           lane_cycle < accepted_lanes;
+           lane_cycle++) begin
+        @(negedge clk);
+        if (!add_busy || add_ready)
+          $fatal(
+            1,
+            "busy/ready mismatch lane=%0d busy=%0b ready=%0b",
+            lane_cycle,
+            add_busy,
+            add_ready
+          );
+        if (
+          add_last_cycle !==
+          (lane_cycle == accepted_lanes - 1)
+        )
+          $fatal(
+            1,
+            "last_cycle lane=%0d lanes=%0d value=%0b",
+            lane_cycle,
+            accepted_lanes,
+            add_last_cycle
+          );
+        @(posedge clk);
+        #1;
+      end
+      if (add_busy)
+        $fatal(
+          1,
+          "accumulator remained busy after lane updates"
+        );
+      dtype = accepted_dtype;
+      lanes_per_group = accepted_lanes[2:0];
+      #1;
+      if (!add_ready)
+        $fatal(1, "accumulator did not return ready");
     end
   endtask
 
@@ -214,6 +278,20 @@ module tb_npu_matrix_outer_accum_bank;
     add_segments = 256'd0;
     read_row = 2'd0;
     read_col = 4'd0;
+
+    for (lane = 0; lane < 8; lane++) begin
+      if (lane != 1 && lane != 2 && lane != 4) begin
+        lanes_per_group = lane[2:0];
+        #1;
+        if (add_ready)
+          $fatal(
+            1,
+            "unsupported lane count accepted lanes=%0d",
+            lane
+          );
+      end
+    end
+    lanes_per_group = 3'd1;
 
     /*
      * INT16 with one matrix row uses four groups as four output columns.

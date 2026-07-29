@@ -82,6 +82,8 @@ module npu_matrix_multi_dtype_outer_engine #(
     ST_B_RSP,
     ST_CORE_ISSUE,
     ST_CORE_DRAIN,
+    ST_ACCUM_SUBMIT,
+    ST_ACCUM_DRAIN,
     ST_C_REQ,
     ST_C_RSP,
     ST_C_WRITE_REQ,
@@ -151,6 +153,9 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic psum_block_done;
   logic [255:0] psum_block_sum;
   logic psum_request_outstanding;
+  logic output_accum_add_ready;
+  logic output_accum_add_busy;
+  logic output_accum_add_last_cycle;
 
   logic [63:0] c_write_data_q;
   logic [7:0] c_write_strobe_q;
@@ -487,6 +492,19 @@ module npu_matrix_multi_dtype_outer_engine #(
     end
   endtask
 
+  task automatic begin_output_phase;
+    begin
+      output_row_q <= 3'd0;
+      output_col_q <= 5'd0;
+      if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
+        state_q <= ST_PSUM_STORE;
+      else if (bypass_active_q)
+        state_q <= ST_C_PACK;
+      else
+        state_q <= ST_C_REQ;
+    end
+  endtask
+
   assign a_buffer_write_valid =
     (state_q == ST_A_REQ && a_read_cache_hit) ||
     (
@@ -576,12 +594,16 @@ module npu_matrix_multi_dtype_outer_engine #(
       psum_ram_read_data_q
     }),
     .add_valid_i(
-      state_q == ST_CORE_DRAIN && psum_block_done
+      (state_q == ST_CORE_DRAIN && psum_block_done) ||
+      state_q == ST_ACCUM_SUBMIT
     ),
     .dtype_i(dtype_q),
     .lanes_per_group_i(u_q),
     .col_bundle_count_i(col_bundle_count_q),
     .add_segments_i(psum_block_sum),
+    .add_ready_o(output_accum_add_ready),
+    .add_busy_o(output_accum_add_busy),
+    .add_last_cycle_o(output_accum_add_last_cycle),
     .read_row_i(output_row_q[1:0]),
     .read_col_i(output_col_q[3:0]),
     .read_data_o(output_accum_value)
@@ -992,21 +1014,39 @@ module npu_matrix_multi_dtype_outer_engine #(
 
         ST_CORE_DRAIN: begin
           if (psum_block_done) begin
+            if (
+              !output_accum_add_ready ||
+              output_accum_add_busy
+            )
+              state_q <= ST_ACCUM_SUBMIT;
+            else if (!last_k_block) begin
+              k_block_base_q <= k_block_base_q + 32'd16;
+              state_q <= ST_START_K_BLOCK;
+            end else if (output_accum_add_last_cycle)
+              begin_output_phase();
+            else
+              state_q <= ST_ACCUM_DRAIN;
+          end
+        end
+
+        ST_ACCUM_SUBMIT: begin
+          if (
+            output_accum_add_ready &&
+            !output_accum_add_busy
+          ) begin
             if (!last_k_block) begin
               k_block_base_q <= k_block_base_q + 32'd16;
               state_q <= ST_START_K_BLOCK;
-            end else begin
-              output_row_q <= 3'd0;
-              output_col_q <= 5'd0;
-              if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
-                state_q <= ST_PSUM_STORE;
-              else if (bypass_active_q)
-                state_q <= ST_C_PACK;
-              else
-                state_q <= ST_C_REQ;
-            end
+            end else if (output_accum_add_last_cycle)
+              begin_output_phase();
+            else
+              state_q <= ST_ACCUM_DRAIN;
           end
         end
+
+        ST_ACCUM_DRAIN:
+          if (output_accum_add_last_cycle)
+            begin_output_phase();
 
         ST_C_PACK: begin
           c_write_data_q <= output_direct_write_data;

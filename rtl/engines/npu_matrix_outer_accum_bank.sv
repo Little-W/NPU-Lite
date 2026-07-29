@@ -13,6 +13,9 @@ module npu_matrix_outer_accum_bank (
   input  logic [2:0]    lanes_per_group_i,
   input  logic [2:0]    col_bundle_count_i,
   input  logic [255:0]  add_segments_i,
+  output logic          add_ready_o,
+  output logic          add_busy_o,
+  output logic          add_last_cycle_o,
 
   input  logic [1:0]    read_row_i,
   input  logic [3:0]    read_col_i,
@@ -34,6 +37,11 @@ module npu_matrix_outer_accum_bank (
    * without a variable-indexed 4 x 16 register array.
    */
   logic signed [63:0] accum_q [0:3][0:3];
+  logic [47:0] add_tail_q [0:3];
+  logic add_busy_q;
+  logic [1:0] add_lane_q;
+  logic [1:0] add_dtype_q;
+  logic [2:0] add_lanes_q;
 
   function automatic logic [1:0] position_group(
     input logic [1:0] row_value,
@@ -128,69 +136,154 @@ module npu_matrix_outer_accum_bank (
     endcase
   end
 
-  for (genvar group = 0; group < 4; group++) begin : g_group
-    for (genvar lane = 0; lane < 4; lane++) begin : g_lane
-      logic signed [63:0] add_value;
-      always_comb begin
-        case (dtype_i)
-          NPU_DTYPE_INT16:
-            add_value = $signed(
-              add_segments_i[group * 64 +: 64]
-            );
-          NPU_DTYPE_INT8: begin
-            if (lane == 0)
-              add_value = {
-                {32{add_segments_i[group * 64 + 31]}},
-                add_segments_i[group * 64 +: 32]
-              };
-            else
-              add_value = {
-                {32{add_segments_i[group * 64 + 63]}},
-                add_segments_i[group * 64 + 32 +: 32]
-              };
-          end
-          default: begin
-            case (lane)
-              0:
-                add_value = {
-                  {48{add_segments_i[group * 64 + 15]}},
-                  add_segments_i[group * 64 +: 16]
-                };
-              1:
-                add_value = {
-                  {48{add_segments_i[group * 64 + 31]}},
-                  add_segments_i[group * 64 + 16 +: 16]
-                };
-              2:
-                add_value = {
-                  {48{add_segments_i[group * 64 + 47]}},
-                  add_segments_i[group * 64 + 32 +: 16]
-                };
-              default:
-                add_value = {
-                  {48{add_segments_i[group * 64 + 63]}},
-                  add_segments_i[group * 64 + 48 +: 16]
-                };
-            endcase
-          end
-        endcase
-      end
+  wire lanes_supported =
+    lanes_per_group_i == 3'd1 ||
+    lanes_per_group_i == 3'd2 ||
+    lanes_per_group_i == 3'd4;
 
-      always_ff @(posedge clk_i) begin
-        if (clear_i)
-          accum_q[group][lane] <= 64'sd0;
-        else if (
-          load_valid_i &&
-          load_group == group &&
-          load_lane == lane
-        )
-          accum_q[group][lane] <= $signed(load_data_i);
-        else if (
-          add_valid_i &&
-          lane < lanes_per_group_i
-        )
-          accum_q[group][lane] <=
-            accum_q[group][lane] + add_value;
+  assign add_ready_o =
+    !add_busy_q &&
+    !clear_i &&
+    !load_valid_i &&
+    lanes_supported;
+  assign add_busy_o = add_busy_q;
+
+  wire add_start = add_valid_i && add_ready_o;
+  wire busy_step =
+    add_busy_q &&
+    !clear_i &&
+    !load_valid_i;
+  wire add_step = add_start || busy_step;
+  wire [1:0] active_add_lane =
+    add_busy_q ? add_lane_q : 2'd0;
+  wire [1:0] active_add_dtype =
+    add_busy_q ? add_dtype_q : dtype_i;
+  wire [2:0] active_add_lanes =
+    add_busy_q ? add_lanes_q : lanes_per_group_i;
+  wire active_add_last =
+    {1'b0, active_add_lane} + 1'b1 >= active_add_lanes;
+
+  /*
+   * add_last_cycle_o is asserted before the edge that writes the final lane.
+   * A caller may change add_segments_i after the accepting edge because all
+   * later lanes use add_tail_q.
+   */
+  assign add_last_cycle_o = add_step && active_add_last;
+
+  always_ff @(posedge clk_i) begin
+    if (clear_i) begin
+      add_busy_q <= 1'b0;
+      add_lane_q <= 2'd0;
+      add_dtype_q <= NPU_DTYPE_INT4;
+      add_lanes_q <= 3'd1;
+      for (integer group = 0; group < 4; group++)
+        add_tail_q[group] <= 48'd0;
+    end else if (add_start) begin
+      add_dtype_q <= dtype_i;
+      add_lanes_q <= lanes_per_group_i;
+      for (integer group = 0; group < 4; group++)
+        add_tail_q[group] <=
+          add_segments_i[group * 64 + 16 +: 48];
+      if (active_add_last) begin
+        add_busy_q <= 1'b0;
+        add_lane_q <= 2'd0;
+      end else begin
+        add_busy_q <= 1'b1;
+        add_lane_q <= 2'd1;
+      end
+    end else if (busy_step) begin
+      if (active_add_last) begin
+        add_busy_q <= 1'b0;
+        add_lane_q <= 2'd0;
+      end else begin
+        add_lane_q <= add_lane_q + 1'b1;
+      end
+    end
+  end
+
+  /*
+   * Four arithmetic groups advance together.  A group owns one 64-bit adder;
+   * INT8 and INT4 reuse that adder across two or four lane cycles.
+   */
+  for (genvar group = 0; group < 4; group++) begin : g_group
+    logic signed [63:0] active_accum;
+    logic signed [63:0] active_add_value;
+    logic signed [63:0] active_sum;
+
+    always_comb begin
+      case (active_add_lane)
+        2'd0: active_accum = accum_q[group][0];
+        2'd1: active_accum = accum_q[group][1];
+        2'd2: active_accum = accum_q[group][2];
+        default: active_accum = accum_q[group][3];
+      endcase
+
+      case (active_add_dtype)
+        NPU_DTYPE_INT16:
+          active_add_value = $signed(
+            add_segments_i[group * 64 +: 64]
+          );
+        NPU_DTYPE_INT8: begin
+          if (active_add_lane == 0)
+            active_add_value = {
+              {32{add_segments_i[group * 64 + 31]}},
+              add_segments_i[group * 64 +: 32]
+            };
+          else
+            active_add_value = {
+              {32{add_tail_q[group][47]}},
+              add_tail_q[group][47:16]
+            };
+        end
+        default: begin
+          case (active_add_lane)
+            2'd0:
+              active_add_value = {
+                {48{add_segments_i[group * 64 + 15]}},
+                add_segments_i[group * 64 +: 16]
+              };
+            2'd1:
+              active_add_value = {
+                {48{add_tail_q[group][15]}},
+                add_tail_q[group][15:0]
+              };
+            2'd2:
+              active_add_value = {
+                {48{add_tail_q[group][31]}},
+                add_tail_q[group][31:16]
+              };
+            default:
+              active_add_value = {
+                {48{add_tail_q[group][47]}},
+                add_tail_q[group][47:32]
+              };
+          endcase
+        end
+      endcase
+
+      active_sum = active_accum + active_add_value;
+    end
+
+    always_ff @(posedge clk_i) begin
+      if (clear_i) begin
+        accum_q[group][0] <= 64'sd0;
+        accum_q[group][1] <= 64'sd0;
+        accum_q[group][2] <= 64'sd0;
+        accum_q[group][3] <= 64'sd0;
+      end else if (load_valid_i && load_group == group) begin
+        case (load_lane)
+          2'd0: accum_q[group][0] <= $signed(load_data_i);
+          2'd1: accum_q[group][1] <= $signed(load_data_i);
+          2'd2: accum_q[group][2] <= $signed(load_data_i);
+          default: accum_q[group][3] <= $signed(load_data_i);
+        endcase
+      end else if (add_step) begin
+        case (active_add_lane)
+          2'd0: accum_q[group][0] <= active_sum;
+          2'd1: accum_q[group][1] <= active_sum;
+          2'd2: accum_q[group][2] <= active_sum;
+          default: accum_q[group][3] <= active_sum;
+        endcase
       end
     end
   end
