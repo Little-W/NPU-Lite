@@ -75,6 +75,8 @@ module tb_scheduler_ctl_smoke;
   logic ctl_rsp_ready;
   logic [63:0] ctl_rsp_data;
   logic ctl_cancel;
+  logic event_query_valid;
+  logic [11:0] event_query_ref;
   logic event_query_found;
   logic [2:0] event_query_state;
   logic [11:0] event_query_producer_command_id;
@@ -212,8 +214,8 @@ module tb_scheduler_ctl_smoke;
     .axi_ctl_rsp_ready_i(ctl_rsp_ready),
     .axi_ctl_rsp_data_o(ctl_rsp_data),
 
-    .event_query_valid_i(1'b0),
-    .event_query_ref_i(12'd0),
+    .event_query_valid_i(event_query_valid),
+    .event_query_ref_i(event_query_ref),
     .event_query_found_o(event_query_found),
     .event_query_state_o(event_query_state),
     .event_query_producer_command_id_o(
@@ -470,12 +472,49 @@ module tb_scheduler_ctl_smoke;
     ctl_arg1               = 64'd0;
     ctl_cancel             = 1'b0;
     ctl_rsp_ready          = 1'b1;
+    event_query_valid      = 1'b0;
+    event_query_ref        = 12'd0;
     task_ack_valid         = 1'b0;
     task_ack_command_id    = 12'd0;
 
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
-    repeat (2) @(posedge clk);
+
+    /*
+     * Hold requests at the scheduler inputs while the Event memories are
+     * being cleared.  Neither request interface may accept work early.
+     */
+    @(negedge clk);
+    cfe_cmd = make_command(
+      6'd1, 10'h3f0, NPU_DTYPE_INT8, 80'd0, 8'h7e);
+    cfe_cmd_valid = 1'b1;
+    ctl_op = NPU_CTL_WAIT;
+    ctl_arg0 = 64'h07e;
+    ctl_arg1 = 64'd1;
+    ctl_valid = 1'b1;
+    event_query_ref = 12'h07e;
+    event_query_valid = 1'b1;
+    while (!u_scheduler.event_table_init_done) begin
+      @(negedge clk);
+      if (!u_scheduler.event_table_init_done
+          && (cfe_cmd_ready || ctl_ready || event_query_found
+              || u_scheduler.cmd_admit_valid_q
+              || u_scheduler.ctl_active_q)) begin
+        $fatal(1, "request was accepted during Event initialization");
+      end
+    end
+    cfe_cmd_valid = 1'b0;
+    cfe_cmd = 128'd0;
+    ctl_valid = 1'b0;
+    ctl_op = 2'd0;
+    ctl_arg0 = 64'd0;
+    ctl_arg1 = 64'd0;
+    event_query_valid = 1'b0;
+    event_query_ref = 12'd0;
+    @(negedge clk);
+    if (!cfe_cmd_ready || !ctl_ready) begin
+      $fatal(1, "request interfaces did not open after Event initialization");
+    end
 
     payload = {
       28'h000_0100, 28'h000_0200, 20'd4,
@@ -575,6 +614,20 @@ module tb_scheduler_ctl_smoke;
     wait ((completion_count == 4)
           && (u_scheduler.event_state_q[0] == NPU_EVENT_SUCCESS)
           && (u_scheduler.event_generation_q[0] == 4'd1));
+
+    @(negedge clk);
+    event_query_ref = 12'h100;
+    event_query_valid = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    event_query_valid = 1'b0;
+    #1;
+    if (!event_query_found
+        || (event_query_state != NPU_EVENT_SUCCESS)
+        || (event_query_producer_command_id != 12'h004)) begin
+      $fatal(1, "Event query did not return the signaled entry");
+    end
+    event_query_ref = 12'd0;
 
     ctl_request(NPU_CTL_WAIT, 64'h000, 64'd10, response);
     if ((response[2:0] != NPU_EVENT_SUCCESS)
@@ -718,7 +771,18 @@ module tb_scheduler_ctl_smoke;
     repeat (2) @(posedge clk);
     @(negedge clk);
     reset_n = 1'b1;
-    repeat (2) @(posedge clk);
+    wait (u_scheduler.event_table_init_done);
+    @(negedge clk);
+    event_query_ref = 12'h000;
+    event_query_valid = 1'b1;
+    @(posedge clk);
+    @(negedge clk);
+    event_query_valid = 1'b0;
+    #1;
+    if (event_query_found || (event_query_state != NPU_EVENT_FREE)) begin
+      $fatal(1, "reset initialization did not clear an old Event entry");
+    end
+    event_query_ref = 12'd0;
 
     @(negedge clk);
     cfe_cmd = make_command(

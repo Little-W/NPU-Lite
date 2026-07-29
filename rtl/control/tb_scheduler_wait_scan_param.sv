@@ -60,7 +60,7 @@ module tb_scheduler_wait_scan_param #(
       cfe_cmd = command;
       cfe_cmd_valid = 1'b1;
       cycles = 0;
-      while (!cfe_cmd_ready && (cycles < 128)) begin
+      while (!cfe_cmd_ready && (cycles < 512)) begin
         @(negedge clk);
         cycles++;
       end
