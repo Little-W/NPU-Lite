@@ -405,17 +405,93 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic c_high_nibble;
   logic [11:0] current_psum_addr;
 
+  wire pe_request_accept =
+    pe_req_valid_o && pe_req_ready_i;
+  wire output_accum_add_valid =
+    (state_q == ST_CORE_DRAIN && psum_block_done) ||
+    state_q == ST_ACCUM_SUBMIT;
+  wire output_accum_add_accept =
+    output_accum_add_valid &&
+    output_accum_add_ready &&
+    !output_accum_add_busy;
+
+  wire address_first_tile =
+    row_base_q == 0 && col_base_q == 0;
+  wire address_tile_col_advance =
+    state_q == ST_NEXT_TILE &&
+    col_base_q + {27'd0, col_span_q} < matrix_n_q;
+  wire address_tile_row_advance =
+    state_q == ST_NEXT_TILE &&
+    !address_tile_col_advance &&
+    row_base_q + {29'd0, row_parallel_q} < matrix_m_q;
+  wire address_next_k_block =
+    output_accum_add_accept &&
+    k_block_base_q + 32'd16 < matrix_k_q;
+
+  wire a_load_success =
+    (state_q == ST_A_REQ && a_read_cache_hit) ||
+    (
+      state_q == ST_A_RSP &&
+      l1_rsp_valid_i &&
+      l1_rsp_status_i == 0
+    );
+  wire address_a_next_k =
+    a_load_success &&
+    a_load_k_q + 1 < valid_k_q;
+  wire address_a_next_row =
+    a_load_success &&
+    !address_a_next_k &&
+    a_load_row_q + 1 < valid_rows_q;
+
+  wire b_load_success =
+    (state_q == ST_B_REQ && b_read_cache_hit) ||
+    (
+      state_q == ST_B_RSP &&
+      l1_rsp_valid_i &&
+      l1_rsp_status_i == 0
+    );
+  wire address_b_next_col =
+    b_load_success &&
+    b_load_col_q + 1 < valid_cols_q;
+  wire address_b_next_k =
+    b_load_success &&
+    !address_b_next_col &&
+    b_load_k_q + 1 < valid_k_q;
+
+  wire c_write_success =
+    state_q == ST_C_WRITE_RSP &&
+    l1_rsp_valid_i &&
+    l1_rsp_status_i == 0;
+  wire address_c_next_col =
+    c_write_success &&
+    output_col_q + 1 < valid_cols_q;
+  wire address_c_next_row =
+    c_write_success &&
+    !address_c_next_col &&
+    output_row_q + 1 < valid_rows_q;
+
   npu_matrix_outer_address_gen u_address_gen (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
     .dtype_i(dtype_q),
     .c_dtype_i(c_dtype_q),
-    .row_base_i(row_base_q),
-    .col_base_i(col_base_q),
-    .k_block_base_i(k_block_base_q),
-    .k_step_i(k_step_q),
-    .a_load_row_i(a_load_row_q),
-    .a_load_k_i(a_load_k_q),
-    .b_load_k_i(b_load_k_q),
-    .b_load_col_i(b_load_col_q),
+    .row_parallel_i(row_parallel_q),
+    .col_span_i(col_span_q),
+    .first_tile_i(address_first_tile),
+    .tile_start_i(state_q == ST_START_TILE),
+    .tile_col_advance_i(address_tile_col_advance),
+    .tile_row_advance_i(address_tile_row_advance),
+    .step_start_i(state_q == ST_START_K_STEP),
+    .pe_step_accept_i(pe_request_accept),
+    .next_k_block_i(address_next_k_block),
+    .a_next_k_i(address_a_next_k),
+    .a_next_row_i(address_a_next_row),
+    .b_next_col_i(address_b_next_col),
+    .b_next_k_i(address_b_next_k),
+    .c_next_col_i(address_c_next_col),
+    .c_next_row_i(address_c_next_row),
+    .row_base_i(row_base_q[5:0]),
+    .col_base_i(col_base_q[5:0]),
     .output_row_i(output_row_q),
     .output_col_i(output_col_q),
     .lda_bytes_i(lda_bytes_q),
@@ -455,8 +531,6 @@ module npu_matrix_multi_dtype_outer_engine #(
     OUTER_PE_TAG_PREFIX,
     pe_request_sequence_q
   };
-  wire pe_request_accept =
-    pe_req_valid_o && pe_req_ready_i;
   wire next_step_load_active =
     state_q == ST_START_K_STEP ||
     state_q == ST_A_REQ ||
@@ -593,10 +667,7 @@ module npu_matrix_multi_dtype_outer_engine #(
       {32{psum_ram_read_data_q[31]}},
       psum_ram_read_data_q
     }),
-    .add_valid_i(
-      (state_q == ST_CORE_DRAIN && psum_block_done) ||
-      state_q == ST_ACCUM_SUBMIT
-    ),
+    .add_valid_i(output_accum_add_valid),
     .dtype_i(dtype_q),
     .lanes_per_group_i(u_q),
     .col_bundle_count_i(col_bundle_count_q),

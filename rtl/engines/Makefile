@@ -50,7 +50,8 @@ MV_ENGINE_SRCS := \
 	npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	matrix-psum-pipeline matrix-outer-accum matrix-outer-packer \
+	matrix-psum-pipeline matrix-outer-accum matrix-outer-address \
+	matrix-outer-packer \
 	matrix-multi-dtype-outer matrix-dual-context \
 	matrix-context-l1-stage \
 	shared-mac \
@@ -61,7 +62,8 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-multi-precision matrix-multi-dtype-outer \
+test: dma matrix matrix-multi-precision matrix-outer-address \
+	matrix-multi-dtype-outer \
 	matrix-context-l1-stage matrix-dual-context shared-mac vector \
 	vector-fast complex mv-infra
 
@@ -154,6 +156,19 @@ matrix-outer-accum:
 		--timing --timescale 1ns/1ps \
 		$(PKG) npu_matrix_outer_accum_bank.sv \
 		tb/tb_npu_matrix_outer_accum_bank.sv
+
+matrix-outer-address:
+	mkdir -p $(OBJ_ROOT)/matrix-outer-address
+	iverilog -g2012 -s tb_npu_matrix_outer_address_gen \
+		-o $(OBJ_ROOT)/matrix-outer-address/tb_npu_matrix_outer_address_gen.vvp \
+		$(PKG) npu_matrix_outer_address_gen.sv \
+		tb/tb_npu_matrix_outer_address_gen.sv
+	vvp $(OBJ_ROOT)/matrix-outer-address/tb_npu_matrix_outer_address_gen.vvp
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_outer_address_gen \
+		--timing --timescale 1ns/1ps \
+		$(PKG) npu_matrix_outer_address_gen.sv \
+		tb/tb_npu_matrix_outer_address_gen.sv
 
 matrix-outer-packer:
 	mkdir -p $(OBJ_ROOT)/matrix-outer-packer
