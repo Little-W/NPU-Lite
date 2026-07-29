@@ -1,5 +1,10 @@
 module npu_shared_mac_pe_array #(
-  parameter int unsigned CLIENT_TAG_W = 12
+  parameter int unsigned CLIENT_TAG_W = 12,
+  parameter int unsigned BASE_MUL_ROWS = 16,
+  parameter int unsigned BASE_MUL_COLS = 16,
+  localparam int unsigned GROUP_COUNT =
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
+  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64
 ) (
   input  logic                    clk_i,
   input  logic                    reset_n,
@@ -10,40 +15,52 @@ module npu_shared_mac_pe_array #(
   input  logic                    req_elementwise_i,
   input  logic [1:0]              req_dtype_a_i,
   input  logic [1:0]              req_dtype_b_i,
-  input  logic [3:0]              req_group_enable_i,
-  input  logic [255:0]            req_operand_a_i,
-  input  logic [255:0]            req_operand_b_i,
+  input  logic [GROUP_COUNT-1:0]  req_group_enable_i,
+  input  logic [GROUP_OPERAND_W-1:0] req_operand_a_i,
+  input  logic [GROUP_OPERAND_W-1:0] req_operand_b_i,
 
   output logic                    rsp_valid_o,
   output logic [CLIENT_TAG_W-1:0] rsp_client_tag_o,
   output logic                    rsp_elementwise_o,
   output logic [1:0]              rsp_dtype_a_o,
   output logic [1:0]              rsp_dtype_b_o,
-  output logic [3:0]              rsp_group_enable_o,
+  output logic [GROUP_COUNT-1:0]  rsp_group_enable_o,
   output logic                    rsp_pair_valid_o,
   output logic                    rsp_error_o,
-  output logic [255:0]            rsp_dot_contributions_o,
+  output logic [GROUP_OPERAND_W-1:0]
+                                   rsp_dot_contributions_o,
   output logic [4:0]              rsp_element_count_o,
   output logic [511:0]            rsp_elements_o
 );
 
   import npu_engine_pkg::*;
 
-  logic group_rsp_valid [0:3];
-  logic [1:0] group_rsp_dtype_a [0:3];
-  logic [1:0] group_rsp_dtype_b [0:3];
-  logic group_rsp_pair_valid [0:3];
-  logic [4:0] group_rsp_product_count [0:3];
-  logic [2:0] group_rsp_dot_lane_count [0:3];
-  logic [63:0] group_rsp_dot_contribution [0:3];
-  logic [511:0] group_rsp_products [0:3];
+  logic group_rsp_valid [0:GROUP_COUNT-1];
+  logic [1:0] group_rsp_dtype_a [0:GROUP_COUNT-1];
+  logic [1:0] group_rsp_dtype_b [0:GROUP_COUNT-1];
+  logic group_rsp_pair_valid [0:GROUP_COUNT-1];
+  logic [4:0] group_rsp_product_count [0:GROUP_COUNT-1];
+  logic [2:0] group_rsp_dot_lane_count [0:GROUP_COUNT-1];
+  logic [63:0] group_rsp_dot_contribution [0:GROUP_COUNT-1];
+  logic [511:0] group_rsp_products [0:GROUP_COUNT-1];
 
   logic [CLIENT_TAG_W-1:0] client_tag_q [0:2];
   logic elementwise_q [0:2];
   logic [1:0] dtype_a_q [0:2];
   logic [1:0] dtype_b_q [0:2];
-  logic [3:0] group_enable_q [0:2];
+  logic [GROUP_COUNT-1:0] group_enable_q [0:2];
   logic       valid_q [0:2];
+
+  initial begin : check_array_parameters
+    if (BASE_MUL_ROWS == 0)
+      $fatal(1, "BASE_MUL_ROWS must be positive");
+    if (BASE_MUL_COLS == 0)
+      $fatal(1, "BASE_MUL_COLS must be positive");
+    if ((BASE_MUL_ROWS % 4) != 0)
+      $fatal(1, "BASE_MUL_ROWS must be a multiple of 4");
+    if ((BASE_MUL_COLS % 4) != 0)
+      $fatal(1, "BASE_MUL_COLS must be a multiple of 4");
+  end
 
   assign req_ready_o = 1'b1;
   assign rsp_valid_o = valid_q[2];
@@ -94,49 +111,76 @@ module npu_shared_mac_pe_array #(
   function automatic logic elementwise_group_enable_valid(
     input logic [1:0] dtype_a,
     input logic [1:0] dtype_b,
-    input logic [3:0] group_enable
+    input logic [GROUP_COUNT-1:0] group_enable
   );
-    case ({dtype_a, dtype_b})
-      {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
-        return |group_enable;
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
-        return (|group_enable[1:0]) && !(|group_enable[3:2]);
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
-        return group_enable == 4'b0001;
-      default:
-        return 1'b0;
-    endcase
+    integer group;
+    integer low_group_limit;
+    begin
+      case ({dtype_a, dtype_b})
+        {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
+          low_group_limit = 4;
+        {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
+          low_group_limit = 2;
+        {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
+        {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
+        {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
+          low_group_limit = 1;
+        default:
+          return 1'b0;
+      endcase
+
+      elementwise_group_enable_valid = |group_enable;
+      for (group = 0; group < GROUP_COUNT; group++) begin
+        if (group >= low_group_limit && group_enable[group])
+          elementwise_group_enable_valid = 1'b0;
+      end
+    end
   endfunction
 
   generate
-    for (genvar group = 0; group < 4; group++) begin : g_shared_group
-      npu_shared_mac_group u_group (
-        .clk_i(clk_i),
-        .reset_n(reset_n),
-        .req_valid_i(req_valid_i && req_group_enable_i[group]),
-        .dtype_a_i(req_dtype_a_i),
-        .dtype_b_i(req_dtype_b_i),
-        .operand_a_i(
-          req_group_enable_i[group]
-            ? req_operand_a_i[group * 64 +: 64] : 64'd0
-        ),
-        .operand_b_i(
-          req_group_enable_i[group]
-            ? req_operand_b_i[group * 64 +: 64] : 64'd0
-        ),
-        .rsp_valid_o(group_rsp_valid[group]),
-        .rsp_dtype_a_o(group_rsp_dtype_a[group]),
-        .rsp_dtype_b_o(group_rsp_dtype_b[group]),
-        .rsp_pair_valid_o(group_rsp_pair_valid[group]),
-        .rsp_product_count_o(group_rsp_product_count[group]),
-        .rsp_dot_lane_count_o(group_rsp_dot_lane_count[group]),
-        .rsp_dot_contribution_o(
-          group_rsp_dot_contribution[group]
-        ),
-        .rsp_products_o(group_rsp_products[group])
-      );
+    for (genvar group_row = 0;
+         group_row < BASE_MUL_ROWS / 4;
+         group_row++) begin : g_group_row
+      for (genvar group_col = 0;
+           group_col < BASE_MUL_COLS / 4;
+           group_col++) begin : g_group_col
+        localparam int unsigned GROUP_INDEX =
+          group_row * (BASE_MUL_COLS / 4) + group_col;
+
+        npu_shared_mac_group u_group (
+          .clk_i(clk_i),
+          .reset_n(reset_n),
+          .req_valid_i(
+            req_valid_i && req_group_enable_i[GROUP_INDEX]
+          ),
+          .dtype_a_i(req_dtype_a_i),
+          .dtype_b_i(req_dtype_b_i),
+          .operand_a_i(
+            req_group_enable_i[GROUP_INDEX]
+              ? req_operand_a_i[GROUP_INDEX * 64 +: 64]
+              : 64'd0
+          ),
+          .operand_b_i(
+            req_group_enable_i[GROUP_INDEX]
+              ? req_operand_b_i[GROUP_INDEX * 64 +: 64]
+              : 64'd0
+          ),
+          .rsp_valid_o(group_rsp_valid[GROUP_INDEX]),
+          .rsp_dtype_a_o(group_rsp_dtype_a[GROUP_INDEX]),
+          .rsp_dtype_b_o(group_rsp_dtype_b[GROUP_INDEX]),
+          .rsp_pair_valid_o(group_rsp_pair_valid[GROUP_INDEX]),
+          .rsp_product_count_o(
+            group_rsp_product_count[GROUP_INDEX]
+          ),
+          .rsp_dot_lane_count_o(
+            group_rsp_dot_lane_count[GROUP_INDEX]
+          ),
+          .rsp_dot_contribution_o(
+            group_rsp_dot_contribution[GROUP_INDEX]
+          ),
+          .rsp_products_o(group_rsp_products[GROUP_INDEX])
+        );
+      end
     end
   endgenerate
 
@@ -150,11 +194,11 @@ module npu_shared_mac_pe_array #(
     request_shape_valid = |group_enable_q[2];
     rsp_pair_valid_o = 1'b0;
     rsp_error_o = 1'b0;
-    rsp_dot_contributions_o = 256'd0;
+    rsp_dot_contributions_o = '0;
     rsp_element_count_o = 5'd0;
     rsp_elements_o = 512'd0;
 
-    for (integer group = 0; group < 4; group++) begin
+    for (integer group = 0; group < GROUP_COUNT; group++) begin
       if (group_enable_q[2][group]) begin
         if (!group_rsp_valid[group] ||
             group_rsp_dtype_a[group] != dtype_a_q[2] ||
@@ -190,8 +234,10 @@ module npu_shared_mac_pe_array #(
         !rsp_error_o) begin
       case ({dtype_a_q[2], dtype_b_q[2]})
         {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
-          for (integer group = 0; group < 4; group++) begin
-            if (group_enable_q[2][group]) begin
+          for (integer group = 0;
+               group < GROUP_COUNT;
+               group++) begin
+            if (group < 4 && group_enable_q[2][group]) begin
               rsp_elements_o[group * 32 +: 32] =
                 group_rsp_products[group][31:0];
               rsp_element_count_o = rsp_element_count_o + 5'd1;
@@ -200,9 +246,11 @@ module npu_shared_mac_pe_array #(
         end
 
         {NPU_DTYPE_INT8, NPU_DTYPE_INT8}: begin
-          for (integer group = 0; group < 2; group++) begin
+          for (integer group = 0;
+               group < GROUP_COUNT;
+               group++) begin
             for (integer lane = 0; lane < 4; lane++) begin
-              if (group_enable_q[2][group]) begin
+              if (group < 2 && group_enable_q[2][group]) begin
                 rsp_elements_o[
                   (group * 4 + lane) * 32 +: 32
                 ] = group_rsp_products[group][lane * 32 +: 32];
@@ -242,7 +290,7 @@ module npu_shared_mac_pe_array #(
         elementwise_q[stage] <= 1'b0;
         dtype_a_q[stage] <= NPU_DTYPE_INT16;
         dtype_b_q[stage] <= NPU_DTYPE_INT16;
-        group_enable_q[stage] <= 4'd0;
+        group_enable_q[stage] <= '0;
         valid_q[stage] <= 1'b0;
       end
     end else begin

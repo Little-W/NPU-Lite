@@ -50,7 +50,9 @@ module tb_npu_shared_mac_pe_array;
   logic scoreboard_enable;
 
   npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(CLIENT_TAG_W)
+    .CLIENT_TAG_W(CLIENT_TAG_W),
+    .BASE_MUL_ROWS(8),
+    .BASE_MUL_COLS(8)
   ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
