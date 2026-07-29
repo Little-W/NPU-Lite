@@ -297,6 +297,7 @@ engine-test:
 		engines/npu_matrix_scalar_engine.sv \
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
+		engines/npu_matrix_outer_accum_bank.sv \
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \
@@ -330,6 +331,7 @@ matrix-stream-test:
 		engines/npu_matrix_scalar_engine.sv \
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
+		engines/npu_matrix_outer_accum_bank.sv \
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \

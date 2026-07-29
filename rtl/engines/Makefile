@@ -19,6 +19,7 @@ MATRIX_SRCS := \
 	npu_matrix_scalar_engine.sv \
 	npu_matrix_segmented_adder64.sv \
 	npu_matrix_psum_pipeline.sv \
+	npu_matrix_outer_accum_bank.sv \
 	npu_matrix_multi_dtype_outer_engine.sv \
 	npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
@@ -142,6 +143,7 @@ matrix-multi-dtype-outer: matrix-psum-pipeline
 		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_psum_pipeline.sv \
+		npu_matrix_outer_accum_bank.sv \
 		npu_matrix_multi_dtype_outer_engine.sv \
 		$(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
@@ -267,6 +269,7 @@ lint: mv-infra-lint
 		$(PKG) \
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_psum_pipeline.sv \
+		npu_matrix_outer_accum_bank.sv \
 		npu_matrix_multi_dtype_outer_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_shared_mac_pe_array \

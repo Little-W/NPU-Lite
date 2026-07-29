@@ -140,7 +140,7 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   logic signed [15:0] a_local_q [0:3][0:3];
   logic signed [15:0] b_local_q [0:3][0:15];
-  logic signed [63:0] output_accum_q [0:3][0:15];
+  logic signed [63:0] output_accum_value;
 
   logic [63:0] core_operand_a [0:3];
   logic [63:0] core_operand_b [0:3];
@@ -556,32 +556,6 @@ module npu_matrix_multi_dtype_outer_engine #(
     end
   endfunction
 
-  function automatic logic signed [63:0] full_segment(
-    input logic [1:0] dtype,
-    input logic [63:0] packed_value,
-    input integer lane
-  );
-    logic signed [31:0] value32;
-    logic signed [15:0] value16;
-    begin
-      value32 = 32'sd0;
-      value16 = 16'sd0;
-      case (dtype)
-        NPU_DTYPE_INT16: begin
-          return $signed(packed_value);
-        end
-        NPU_DTYPE_INT8: begin
-          value32 = $signed(32'(packed_value >> (lane * 32)));
-          return {{32{value32[31]}}, value32};
-        end
-        default: begin
-          value16 = $signed(16'(packed_value >> (lane * 16)));
-          return {{48{value16[15]}}, value16};
-        end
-      endcase
-    end
-  endfunction
-
   function automatic integer group_row_index(
     input integer group_value,
     input logic [2:0] bundle_count
@@ -720,6 +694,28 @@ module npu_matrix_multi_dtype_outer_engine #(
     .request_outstanding_o(psum_request_outstanding)
   );
 
+  npu_matrix_outer_accum_bank u_output_accum_bank (
+    .clk_i(clk_i),
+    .clear_i(state_q == ST_START_TILE),
+    .load_valid_i(state_q == ST_PSUM_LOAD_CAPTURE),
+    .load_row_i(output_row_q[1:0]),
+    .load_col_i(output_col_q[3:0]),
+    .load_data_i({
+      {32{psum_ram_read_data_q[31]}},
+      psum_ram_read_data_q
+    }),
+    .add_valid_i(
+      state_q == ST_CORE_DRAIN && psum_block_done
+    ),
+    .dtype_i(dtype_q),
+    .lanes_per_group_i(u_q),
+    .col_bundle_count_i(col_bundle_count_q),
+    .add_segments_i(psum_block_sum),
+    .read_row_i(output_row_q[1:0]),
+    .read_col_i(output_col_q[3:0]),
+    .read_data_o(output_accum_value)
+  );
+
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
@@ -738,9 +734,7 @@ module npu_matrix_multi_dtype_outer_engine #(
     psum_ram_addr = current_psum_addr;
     psum_ram_write_data =
       add_int32_saturate(
-        output_accum_q[
-          output_row_q[1:0]
-        ][output_col_q[3:0]],
+        output_accum_value,
         32'd0
       );
 
@@ -808,8 +802,6 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   integer row_index;
   integer col_index;
-  integer group;
-  integer lane;
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
@@ -874,7 +866,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           a_local_q[row_index][col_index] <= 16'sd0;
         for (col_index = 0; col_index < 16; col_index++) begin
           b_local_q[row_index][col_index] <= 16'sd0;
-          output_accum_q[row_index][col_index] <= 64'sd0;
         end
       end
     end else begin
@@ -999,9 +990,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           k_block_base_q <= 32'd0;
           output_row_q <= 3'd0;
           output_col_q <= 5'd0;
-          for (row_index = 0; row_index < 4; row_index++)
-            for (col_index = 0; col_index < 16; col_index++)
-              output_accum_q[row_index][col_index] <= 64'sd0;
           if (bypass_active_q && psum_has_data_q)
             state_q <= ST_PSUM_LOAD_REQ;
           else
@@ -1012,11 +1000,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           state_q <= ST_PSUM_LOAD_CAPTURE;
 
         ST_PSUM_LOAD_CAPTURE: begin
-          output_accum_q[
-            output_row_q[1:0]
-          ][output_col_q[3:0]] <=
-            {{32{psum_ram_read_data_q[31]}},
-             psum_ram_read_data_q};
           if (output_col_q + 1 < valid_cols_q) begin
             output_col_q <= output_col_q + 1'b1;
             state_q <= ST_PSUM_LOAD_REQ;
@@ -1162,44 +1145,6 @@ module npu_matrix_multi_dtype_outer_engine #(
 
         ST_CORE_DRAIN: begin
           if (psum_block_done) begin
-            for (group = 0; group < 4; group++) begin
-              for (lane = 0; lane < 4; lane++) begin
-                if (
-                  lane < u_q &&
-                  group_row_index(
-                    group, col_bundle_count_q
-                  ) < valid_rows_q &&
-                  (
-                    group_col_base(
-                      group, col_bundle_count_q, u_q
-                    ) + lane
-                  ) < valid_cols_q
-                )
-                  output_accum_q[
-                    group_row_index(
-                      group, col_bundle_count_q
-                    )
-                  ][
-                    group_col_base(
-                      group, col_bundle_count_q, u_q
-                    ) + lane
-                  ] <=
-                    output_accum_q[
-                      group_row_index(
-                        group, col_bundle_count_q
-                      )
-                    ][
-                      group_col_base(
-                        group, col_bundle_count_q, u_q
-                      ) + lane
-                    ] +
-                    full_segment(
-                      dtype_q,
-                      psum_block_sum[group * 64 +: 64],
-                      lane
-                    );
-              end
-            end
             if (!last_k_block) begin
               k_block_base_q <= k_block_base_q + 32'd16;
               state_q <= ST_START_K_BLOCK;
@@ -1221,18 +1166,14 @@ module npu_matrix_multi_dtype_outer_engine #(
           if (c_element_addr[2]) begin
             c_write_data_q[63:32] <=
               add_int32_saturate(
-                output_accum_q[
-                  output_row_q[1:0]
-                ][output_col_q[3:0]],
+                output_accum_value,
                 32'd0
               );
             c_write_strobe_q <= 8'hf0;
           end else begin
             c_write_data_q[31:0] <=
               add_int32_saturate(
-                output_accum_q[
-                  output_row_q[1:0]
-                ][output_col_q[3:0]],
+                output_accum_value,
                 32'd0
               );
             c_write_strobe_q <= 8'h0f;
@@ -1262,9 +1203,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                 if (c_element_addr[2]) begin
                   c_write_data_q[63:32] <=
                     add_int32_saturate(
-                      output_accum_q[
-                        output_row_q[1:0]
-                      ][output_col_q[3:0]],
+                      output_accum_value,
                       opcode_q == NPU_MATRIX_GEMM_ACCUM
                         ? l1_rsp_rdata_i[63:32] : 32'd0
                     );
@@ -1272,9 +1211,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                 end else begin
                   c_write_data_q[31:0] <=
                     add_int32_saturate(
-                      output_accum_q[
-                        output_row_q[1:0]
-                      ][output_col_q[3:0]],
+                      output_accum_value,
                       opcode_q == NPU_MATRIX_GEMM_ACCUM
                         ? l1_rsp_rdata_i[31:0] : 32'd0
                     );
@@ -1285,9 +1222,7 @@ module npu_matrix_multi_dtype_outer_engine #(
                   store_element_data(
                     l1_rsp_rdata_i,
                     requant_output32(
-                      output_accum_q[
-                        output_row_q[1:0]
-                      ][output_col_q[3:0]],
+                      output_accum_value,
                       requant_shift_q,
                       c_dtype_q
                     ),
