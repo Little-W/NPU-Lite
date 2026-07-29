@@ -1,7 +1,7 @@
-.PHONY: test compiler-test cmodel-test driver-test rtl-lint rtl-test \
-	million-transformer-test clean
+.PHONY: test compiler-test cmodel-test driver-test relocation-test \
+	rtl-lint rtl-test million-transformer-test clean
 
-test: compiler-test cmodel-test driver-test rtl-test
+test: compiler-test cmodel-test driver-test relocation-test rtl-test
 
 compiler-test:
 	python3 -m unittest discover -s compiler/tests -v
@@ -11,6 +11,9 @@ cmodel-test:
 
 driver-test:
 	$(MAKE) -C driver test
+
+relocation-test:
+	$(MAKE) -C cmodel/examples relocation-test
 
 rtl-lint:
 	$(MAKE) -C rtl lint
