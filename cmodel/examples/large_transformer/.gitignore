@@ -1,4 +1,5 @@
 /build/
+/build-*/
 /build-finite-l1/
 /__pycache__/
 *.py[cod]

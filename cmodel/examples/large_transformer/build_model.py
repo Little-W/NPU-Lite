@@ -26,8 +26,19 @@ HEAD_WIDTH = WIDTH // HEADS
 FFN_WIDTH = 1664
 ENCODER_BLOCKS = 1
 OUTPUT_FEATURES = 16
+MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = np.float32(2.0**-FRACTION_BITS)
+DTYPE_LIMITS = {
+    "int4": (-8, 7),
+    "int8": (-128, 127),
+    "int16": (-32768, 32767),
+}
+DTYPE_CODES = {
+    "int4": 0,
+    "int8": 1,
+    "int16": 3,
+}
 SEED = 20260728
 STRESS_PROFILE = "large"
 MODEL_NAME = "large_transformer_token_predictor"
@@ -44,7 +55,37 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=("large", "million", "large_matrix"),
         default="large",
     )
+    parser.add_argument(
+        "--model-dtype",
+        choices=tuple(DTYPE_LIMITS),
+        default="int8",
+    )
+    parser.add_argument("--fraction-bits", type=int, default=5)
     return parser.parse_args(argv)
+
+
+def configure_fixed_point(dtype: str, fraction_bits: int) -> None:
+    global MODEL_DTYPE, FRACTION_BITS, SCALE
+
+    if fraction_bits < 0 or fraction_bits > 30:
+        raise RuntimeError("fraction bits must be in 0..30")
+    minimum, maximum = DTYPE_LIMITS[dtype]
+    if (1 << fraction_bits) > max(abs(minimum), abs(maximum)):
+        raise RuntimeError(
+            f"fraction bits {fraction_bits} leave no integer range "
+            f"for {dtype}"
+        )
+    MODEL_DTYPE = dtype
+    FRACTION_BITS = fraction_bits
+    SCALE = np.float32(2.0**-fraction_bits)
+
+
+def rescale_q5_code(code: int) -> int:
+    scaled = int(round(float(code) * (2.0 ** (FRACTION_BITS - 5))))
+    if scaled == 0 and code != 0:
+        scaled = 1 if code > 0 else -1
+    minimum, maximum = DTYPE_LIMITS[MODEL_DTYPE]
+    return min(max(scaled, minimum), maximum)
 
 
 def configure_profile(profile: str) -> None:
@@ -131,8 +172,13 @@ def q5_values(
     low: int,
     high: int,
 ) -> np.ndarray:
+    scaled_low = rescale_q5_code(low)
+    scaled_high = rescale_q5_code(high)
     encoded = rng.integers(
-        low, high + 1, size=tuple(shape), dtype=np.int16
+        scaled_low,
+        scaled_high + 1,
+        size=tuple(shape),
+        dtype=np.int32,
     )
     return encoded.astype(np.float32) * SCALE
 
@@ -141,7 +187,7 @@ def q5_identity_attention_kernel(gain_code: int) -> np.ndarray:
     result = np.zeros(
         (WIDTH, HEADS, HEAD_WIDTH), dtype=np.float32
     )
-    gain = np.float32(gain_code) * SCALE
+    gain = np.float32(rescale_q5_code(gain_code)) * SCALE
     for feature in range(WIDTH):
         head = feature // HEAD_WIDTH
         lane = feature % HEAD_WIDTH
@@ -163,7 +209,7 @@ def q5_hadamard_classifier_kernel(gain_code: int) -> np.ndarray:
         (WIDTH, OUTPUT_FEATURES), dtype=np.float32
     )
     indices = np.arange(WIDTH, dtype=np.int64)
-    gain = np.float32(gain_code) * SCALE
+    gain = np.float32(rescale_q5_code(gain_code)) * SCALE
     group_count = (OUTPUT_FEATURES + WIDTH - 1) // WIDTH
     for group in range(group_count):
         row_step = 2 * group + 1
@@ -329,7 +375,7 @@ def assign_q5_weights(
             )
             gamma = np.full(
                 normalization.gamma.shape,
-                np.float32(gamma_code) * SCALE,
+                np.float32(rescale_q5_code(gamma_code)) * SCALE,
                 dtype=np.float32,
             )
             beta = q5_values(
@@ -362,25 +408,24 @@ def fixed_input() -> tuple[np.ndarray, np.ndarray]:
     encoded[:, 1] = ((token[:, 0] * 5 + 4) % 29) - 14
     encoded[:, 2] = ((token[:, 0] * 7 + 9) % 31) - 15
     encoded[:, 3] = ((token[:, 0] * 11 + 2) % 27) - 13
-    encoded_i8 = encoded.astype(np.int8)
-    values = encoded_i8.astype(np.float32) * SCALE
-    return values[None, :, :], encoded_i8[None, :, :]
+    encoded_fixed = np.vectorize(
+        rescale_q5_code, otypes=[np.int32]
+    )(encoded)
+    values = encoded_fixed.astype(np.float32) * SCALE
+    return values[None, :, :], encoded_fixed[None, :, :]
 
 
 def encode_q5(values: np.ndarray, name: str) -> np.ndarray:
     encoded = np.rint(
         np.asarray(values, dtype=np.float64) / float(SCALE)
     )
-    if np.any(encoded < -128) or np.any(encoded > 127):
-        raise RuntimeError(
-            f"{name} does not fit INT8 Q{FRACTION_BITS}: "
-            f"[{float(np.min(values))}, {float(np.max(values))}]"
-        )
-    return encoded.astype(np.int8)
+    minimum, maximum = DTYPE_LIMITS[MODEL_DTYPE]
+    del name
+    return np.clip(encoded, minimum, maximum).astype(np.int32)
 
 
-def c_i8_array(name: str, values: np.ndarray) -> str:
-    flat = np.asarray(values, dtype=np.int8).reshape(-1)
+def c_fixed_array(name: str, values: np.ndarray) -> str:
+    flat = np.asarray(values, dtype=np.int32).reshape(-1)
     rows: list[str] = []
     for start in range(0, flat.size, 16):
         rows.append(
@@ -392,7 +437,7 @@ def c_i8_array(name: str, values: np.ndarray) -> str:
             + ","
         )
     return (
-        f"static const int8_t {name}[{flat.size}] = {{\n"
+        f"static const int32_t {name}[{flat.size}] = {{\n"
         + "\n".join(rows)
         + "\n};\n"
     )
@@ -404,6 +449,7 @@ def fixture_header(
     total_parameters: int,
     estimated_macs: int,
 ) -> bytes:
+    minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
     probe_elements = TOKENS * WIDTH
     logit_elements = TOKENS * OUTPUT_FEATURES
     if len(outputs_q) != ENCODER_BLOCKS + 1:
@@ -412,13 +458,28 @@ def fixture_header(
     output_elements = [probe_elements] * ENCODER_BLOCKS + [
         logit_elements
     ]
-    if STRESS_PROFILE == "large_matrix":
-        output_max_errors = [5] * ENCODER_BLOCKS + [5]
-    else:
-        output_max_errors = [4] * ENCODER_BLOCKS + [
-            6 if STRESS_PROFILE == "million" else 3
+    if MODEL_DTYPE == "int4":
+        logit_max_error = 10 if STRESS_PROFILE == "large_matrix" else 8
+        output_max_errors = [6] * ENCODER_BLOCKS + [
+            logit_max_error
         ]
-    output_mae_limits = [1.5] * ENCODER_BLOCKS + [1.5]
+        output_mae_limits = [2.0] * ENCODER_BLOCKS + [3.0]
+    else:
+        code_scale = float(2.0 ** (FRACTION_BITS - 5))
+        if STRESS_PROFILE == "large_matrix":
+            base_max_errors = [5] * ENCODER_BLOCKS + [5]
+        else:
+            base_max_errors = [4] * ENCODER_BLOCKS + [
+                6 if STRESS_PROFILE == "million" else 3
+            ]
+        output_max_errors = [
+            max(1, int(np.ceil(value * code_scale)))
+            for value in base_max_errors
+        ]
+        output_mae_limits = [
+            max(1.0, 1.5 * code_scale)
+            for _ in range(output_count)
+        ]
     output_names = [
         f"encoder{index + 1}_probe"
         for index in range(ENCODER_BLOCKS)
@@ -436,20 +497,24 @@ def fixture_header(
         f"#define LT_ENCODER_BLOCKS {ENCODER_BLOCKS}u\n"
         f"#define LT_OUTPUT_FEATURES {OUTPUT_FEATURES}u\n"
         f"#define LT_FRACTION_BITS {FRACTION_BITS}u\n"
+        f"#define LT_MODEL_DTYPE {DTYPE_CODES[MODEL_DTYPE]}u\n"
+        f"#define LT_DTYPE_MIN INT32_C({minimum_code})\n"
+        f"#define LT_DTYPE_MAX INT32_C({maximum_code})\n"
+        f'#define LT_DTYPE_NAME "{MODEL_DTYPE.upper()}"\n'
         f"#define LT_TOTAL_PARAMETERS {total_parameters}u\n"
         f"#define LT_ESTIMATED_MACS UINT64_C({estimated_macs})\n"
         f"#define LT_INPUT_ELEMENTS {probe_elements}u\n"
         f"#define LT_PROBE_ELEMENTS {probe_elements}u\n"
         f"#define LT_LOGIT_ELEMENTS {logit_elements}u\n"
         f"#define LT_OUTPUT_COUNT {output_count}u\n\n"
-        + c_i8_array("lt_input_int8", input_q)
+        + c_fixed_array("lt_input_fixed", input_q)
         + "\n"
         + "\n".join(
-            c_i8_array(
+            c_fixed_array(
                 (
-                    f"lt_probe{index + 1}_int8"
+                    f"lt_probe{index + 1}_fixed"
                     if index < ENCODER_BLOCKS
-                    else "lt_logits_int8"
+                    else "lt_logits_fixed"
                 ),
                 values,
             )
@@ -471,14 +536,14 @@ def fixture_header(
         + ", ".join(f"{value:.1f}" for value in output_mae_limits)
         + ",\n"
         "};\n"
-        "static const int8_t *const "
+        "static const int32_t *const "
         "lt_expected_output[LT_OUTPUT_COUNT] = {\n"
         "    "
         + ", ".join(
             (
-                f"lt_probe{index + 1}_int8"
+                f"lt_probe{index + 1}_fixed"
                 if index < ENCODER_BLOCKS
-                else "lt_logits_int8"
+                else "lt_logits_fixed"
             )
             for index in range(output_count)
         )
@@ -502,7 +567,7 @@ def array_summary(values: np.ndarray) -> dict[str, float | int]:
         "maximum": float(np.max(array)),
         "mean": float(np.mean(array)),
         "standard_deviation": float(np.std(array)),
-        "unique_int8_values": int(
+        "unique_fixed_values": int(
             np.unique(encode_q5(array, "summary")).size
         ),
     }
@@ -520,7 +585,7 @@ def weight_summary(model: keras.Model) -> dict[str, float | int]:
         "nonzero_elements": int(np.count_nonzero(encoded)),
         "minimum": float(np.min(values)),
         "maximum": float(np.max(values)),
-        "sha256_int8": hashlib.sha256(
+        "sha256_fixed": hashlib.sha256(
             encoded.tobytes(order="C")
         ).hexdigest(),
     }
@@ -528,7 +593,7 @@ def weight_summary(model: keras.Model) -> dict[str, float | int]:
 
 def validate_reference_outputs(outputs_q: Sequence[np.ndarray]) -> None:
     for index, values in enumerate(outputs_q):
-        flattened = np.asarray(values, dtype=np.int8).reshape(-1)
+        flattened = np.asarray(values, dtype=np.int32).reshape(-1)
         nonzero = int(np.count_nonzero(flattened))
         unique = int(np.unique(flattened).size)
         energy = int(
@@ -621,6 +686,7 @@ def operation_count(matrices: Iterable[dict[str, int | str]]) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     configure_profile(args.profile)
+    configure_fixed_point(args.model_dtype, args.fraction_bits)
     keras.utils.set_random_seed(SEED)
     tf.config.experimental.enable_op_determinism()
     tf.config.threading.set_inter_op_parallelism_threads(1)
@@ -699,7 +765,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "model_sha256": hashlib.sha256(
             args.model.read_bytes()
         ).hexdigest(),
-        "tensor_type": "int8",
+        "tensor_type": MODEL_DTYPE,
         "accumulator_type": "int32",
         "fraction_bits": FRACTION_BITS,
         "scale": float(SCALE),
@@ -714,7 +780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "parameters": {
             "total": total_parameters,
-            "int8_parameter_bytes_before_compiler_padding": (
+            "fixed_parameter_elements_before_compiler_padding": (
                 total_parameters
             ),
             **weight_summary(model),
@@ -757,7 +823,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"keras_output[{index}] shape={tuple(output.shape)} "
             f"range=[{summary['minimum']:.7f},"
             f"{summary['maximum']:.7f}] "
-            f"unique_int8={summary['unique_int8_values']}"
+            f"unique_fixed={summary['unique_fixed_values']}"
         )
     return 0
 

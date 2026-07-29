@@ -29,6 +29,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--graph", required=True, type=Path)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument(
+        "--model-dtype",
+        choices=tuple(support.DTYPE_LIMITS),
+        default="int8",
+    )
+    parser.add_argument("--fraction-bits", type=int, default=5)
     return parser.parse_args(argv)
 
 
@@ -115,6 +121,9 @@ def train_model() -> tuple[
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    support.configure_fixed_point(
+        args.model_dtype, args.fraction_bits
+    )
     support.configure_determinism()
     model, metrics, inputs, targets, reference = train_model()
     support.save_model(model, args.model)
@@ -145,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "keras_version": keras.__version__,
         "model": args.model.name,
         "compiler_input": args.graph.name,
-        "tensor_dtype": "int8",
+        "tensor_dtype": support.MODEL_DTYPE,
         "accumulator_dtype": "int32",
         "fraction_bits": support.FRACTION_BITS,
         "scale": float(support.SCALE),
@@ -153,7 +162,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "input_shape": list(inputs.shape),
         "output_shape": list(reference.shape),
         "software_assist": (
-            "fp32_gate_products_and_state_update_then_int8_reencode"
+            "fp32_gate_products_and_state_update_then_"
+            f"{support.MODEL_DTYPE}_reencode"
         ),
     }
     support.atomic_write(

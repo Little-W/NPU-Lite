@@ -29,8 +29,19 @@ import tensorflow as tf
 
 
 SEED = 20260726
+MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = np.float32(2.0**-FRACTION_BITS)
+DTYPE_LIMITS = {
+    "int4": (-8, 7),
+    "int8": (-128, 127),
+    "int16": (-32768, 32767),
+}
+DTYPE_CODES = {
+    "int4": 0,
+    "int8": 1,
+    "int16": 3,
+}
 STEPS = 4
 FEATURES = 3
 UNITS = 3
@@ -70,6 +81,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--graph", type=Path)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument(
+        "--model-dtype",
+        choices=tuple(DTYPE_LIMITS),
+        default="int8",
+    )
+    parser.add_argument("--fraction-bits", type=int, default=5)
     return parser.parse_args(argv)
 
 
@@ -114,17 +131,61 @@ def float_array_bits(values: np.ndarray) -> np.ndarray:
     ).view(np.uint32)
 
 
-def encode_int8(values: np.ndarray) -> np.ndarray:
+def configure_fixed_point(dtype: str, fraction_bits: int) -> None:
+    global MODEL_DTYPE, FRACTION_BITS, SCALE
+
+    if fraction_bits < 0 or fraction_bits > 30:
+        raise RuntimeError("fraction bits must be in 0..30")
+    minimum, maximum = DTYPE_LIMITS[dtype]
+    if (1 << fraction_bits) > max(abs(minimum), abs(maximum)):
+        raise RuntimeError(
+            f"fraction bits {fraction_bits} leave no integer range "
+            f"for {dtype}"
+        )
+    MODEL_DTYPE = dtype
+    FRACTION_BITS = fraction_bits
+    SCALE = np.float32(2.0**-fraction_bits)
+
+
+def encode_fixed(values: np.ndarray) -> np.ndarray:
     encoded = np.rint(
         np.asarray(values, dtype=np.float64) / float(SCALE)
     )
-    if np.any(encoded < -128) or np.any(encoded > 127):
-        minimum = float(np.min(values))
-        maximum = float(np.max(values))
-        raise RuntimeError(
-            f"INT8 fixed-point range exceeded by [{minimum}, {maximum}]"
-        )
-    return encoded.astype(np.int8)
+    minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
+    return np.clip(
+        encoded, minimum_code, maximum_code
+    ).astype(np.int32)
+
+
+def device_feature_count(count: int) -> int:
+    if MODEL_DTYPE == "int4" and (count & 1):
+        return count + 1
+    return count
+
+
+def pad_projection(
+    kernel: np.ndarray,
+    bias: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    source_rows, output_columns = kernel.shape
+    padded_rows = device_feature_count(source_rows)
+    padded_columns = device_feature_count(output_columns)
+    if (
+        padded_rows == source_rows
+        and padded_columns == output_columns
+    ):
+        return kernel, bias
+    padded_kernel = np.zeros(
+        (padded_rows, padded_columns), dtype=np.float32
+    )
+    padded_kernel[:source_rows, :output_columns] = kernel
+    if bias is None:
+        return padded_kernel, None
+    padded_bias = np.zeros((padded_columns,), dtype=np.float32)
+    padded_bias[:output_columns] = np.asarray(
+        bias, dtype=np.float32
+    ).reshape(-1)
+    return padded_kernel, padded_bias
 
 
 def c_array(
@@ -298,12 +359,12 @@ def add_constant(
     name: str,
     values: np.ndarray,
 ) -> str:
-    encoded = encode_int8(np.asarray(values, dtype=np.float32))
+    encoded = encode_fixed(np.asarray(values, dtype=np.float32))
     constants.append(
         {
             "name": name,
             "shape": list(encoded.shape),
-            "dtype": "int8",
+            "dtype": MODEL_DTYPE,
             "data": [int(value) for value in encoded.reshape(-1)],
         }
     )
@@ -338,6 +399,7 @@ def add_projection(
     kernel: np.ndarray,
     bias: np.ndarray | None = None,
 ) -> str:
+    kernel, bias = pad_projection(kernel, bias)
     weight = add_constant(constants, f"{prefix}_weight", kernel)
     current = add_operator(
         operators,
@@ -345,7 +407,10 @@ def add_projection(
         "MatMul",
         [source, weight],
         f"{prefix}_matmul_output",
-        {"output_dtype": "int8", "output_shift": FRACTION_BITS},
+        {
+            "output_dtype": MODEL_DTYPE,
+            "output_shift": FRACTION_BITS,
+        },
     )
     if bias is not None:
         bias_name = add_constant(
@@ -502,11 +567,15 @@ def recurrent_graph(kind: str, model: keras.Model) -> dict[str, Any]:
         "schema_version": 1,
         "model": {"name": f"{kind}_keras_cell_accelerator"},
         "inputs": [
-            {"name": "x", "shape": [1, FEATURES], "dtype": "int8"},
+            {
+                "name": "x",
+                "shape": [1, device_feature_count(FEATURES)],
+                "dtype": MODEL_DTYPE,
+            },
             {
                 "name": "h_prev",
-                "shape": [1, UNITS],
-                "dtype": "int8",
+                "shape": [1, device_feature_count(UNITS)],
+                "dtype": MODEL_DTYPE,
             },
         ],
         "constants": constants,
@@ -519,7 +588,9 @@ def recurrent_graph(kind: str, model: keras.Model) -> dict[str, Any]:
                 if kind == "rnn"
                 else "fp32_gate_products_and_state_update"
             ),
-            "state_is_reencoded_as": "int8_q5",
+            "state_is_reencoded_as": (
+                f"{MODEL_DTYPE}_q{FRACTION_BITS}"
+            ),
         },
     }
 
@@ -682,11 +753,11 @@ def fixture_header(
     if kind == "cnn":
         sample_count = CNN_FIXED_SAMPLES
         steps = 1
-        input_features = CNN_HEIGHT * CNN_WIDTH * CNN_CHANNELS
+        height = int(inputs.shape[1])
+        width = int(inputs.shape[2])
+        channels = int(inputs.shape[3])
+        input_features = height * width * channels
         output_features = CNN_CLASSES
-        height = CNN_HEIGHT
-        width = CNN_WIDTH
-        channels = CNN_CHANNELS
         target_values = np.zeros(
             (sample_count, output_features), dtype=np.float32
         )
@@ -701,7 +772,24 @@ def fixture_header(
         target_values = targets
         classification_min_correct = 0
         c_mse_limit = KIND_MSE_LIMITS[kind]
-    input_q = encode_int8(inputs)
+    device_input_features = (
+        input_features
+        if kind == "cnn"
+        else device_feature_count(input_features)
+    )
+    device_output_features = (
+        int(reference.shape[-1])
+        if kind == "cnn"
+        else device_feature_count(output_features)
+    )
+    input_values = np.asarray(inputs, dtype=np.float32)
+    if device_input_features != input_features:
+        padded_shape = list(input_values.shape)
+        padded_shape[-1] = device_input_features
+        padded_inputs = np.zeros(padded_shape, dtype=np.float32)
+        padded_inputs[..., :input_features] = input_values
+        input_values = padded_inputs
+    input_q = encode_fixed(input_values)
     label_values = (
         np.asarray(labels, dtype=np.uint8)
         if labels is not None
@@ -723,10 +811,28 @@ def fixture_header(
         f"#define EXAMPLE_STEPS {steps}u",
         f"#define EXAMPLE_INPUT_FEATURES {input_features}u",
         f"#define EXAMPLE_OUTPUT_FEATURES {output_features}u",
+        (
+            "#define EXAMPLE_DEVICE_INPUT_FEATURES "
+            f"{device_input_features}u"
+        ),
+        (
+            "#define EXAMPLE_DEVICE_OUTPUT_FEATURES "
+            f"{device_output_features}u"
+        ),
         f"#define EXAMPLE_IMAGE_HEIGHT {height}u",
         f"#define EXAMPLE_IMAGE_WIDTH {width}u",
         f"#define EXAMPLE_IMAGE_CHANNELS {channels}u",
         f"#define EXAMPLE_FRACTION_BITS {FRACTION_BITS}u",
+        f"#define EXAMPLE_MODEL_DTYPE {DTYPE_CODES[MODEL_DTYPE]}u",
+        (
+            "#define EXAMPLE_DTYPE_MIN "
+            f"INT32_C({DTYPE_LIMITS[MODEL_DTYPE][0]})"
+        ),
+        (
+            "#define EXAMPLE_DTYPE_MAX "
+            f"INT32_C({DTYPE_LIMITS[MODEL_DTYPE][1]})"
+        ),
+        f'#define EXAMPLE_DTYPE_NAME "{MODEL_DTYPE.upper()}"',
         (
             "#define EXAMPLE_SCALE_F32_BITS "
             f"UINT32_C({float_bits(float(SCALE))})"
@@ -753,8 +859,8 @@ def fixture_header(
         ),
         "",
         c_array(
-            "example_input_int8",
-            "int8_t",
+            "example_input_q",
+            "int32_t",
             input_q.reshape(-1),
             18,
         ),
@@ -776,7 +882,13 @@ def fixture_header(
         c_array(
             "example_keras_output_f32_bits",
             "uint32_t",
-            float_array_bits(reference).reshape(-1),
+            float_array_bits(
+                (
+                    reference[..., :output_features]
+                    if kind == "cnn"
+                    else reference
+                )
+            ).reshape(-1),
             8,
         ),
         "",
@@ -795,6 +907,7 @@ def fixture_header(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    configure_fixed_point(args.model_dtype, args.fraction_bits)
     configure_determinism()
     rng = np.random.default_rng(SEED)
     if args.kind == "cnn":
@@ -852,7 +965,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.kind == "cnn"
             else str(args.graph.name)
         ),
-        "tensor_dtype": "int8",
+        "tensor_dtype": MODEL_DTYPE,
         "accumulator_dtype": "int32",
         "fraction_bits": FRACTION_BITS,
         "scale": float(SCALE),
@@ -862,7 +975,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "software_assist": (
             "none"
             if args.kind in ("rnn", "cnn")
-            else "fp32_gate_products_and_state_update_then_int8_reencode"
+            else (
+                "fp32_gate_products_and_state_update_then_"
+                f"{MODEL_DTYPE}_reencode"
+            )
         ),
     }
     atomic_write(

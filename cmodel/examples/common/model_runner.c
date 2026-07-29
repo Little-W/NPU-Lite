@@ -31,7 +31,7 @@
 
 typedef struct {
     const char *name;
-    const int8_t *values;
+    const int32_t *values;
     size_t elements;
 } input_payload_t;
 
@@ -74,17 +74,116 @@ static float model_scale(void)
     return float_from_bits(EXAMPLE_SCALE_F32_BITS);
 }
 
+static size_t dtype_storage_bytes(uint8_t dtype, size_t elements)
+{
+    if (dtype == NPU_DRV_DTYPE_INT4) {
+        return (elements + 1u) / 2u;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT8) {
+        return elements;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT16) {
+        return elements * 2u;
+    }
+    return 0u;
+}
+
+static int store_fixed_values(uint8_t *destination,
+                              size_t destination_bytes,
+                              uint8_t dtype,
+                              const int32_t *values,
+                              size_t elements)
+{
+    size_t index;
+    size_t required = dtype_storage_bytes(dtype, elements);
+
+    if (destination == (uint8_t *)0 ||
+        values == (const int32_t *)0 ||
+        required == 0u ||
+        required != destination_bytes) {
+        return -1;
+    }
+    (void)memset(destination, 0, destination_bytes);
+    for (index = 0u; index < elements; index++) {
+        int32_t value = values[index];
+
+        if (value < EXAMPLE_DTYPE_MIN || value > EXAMPLE_DTYPE_MAX) {
+            return -1;
+        }
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (uint8_t)value & UINT8_C(0x0f);
+
+            if ((index & 1u) == 0u) {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0xf0)) |
+                    nibble;
+            } else {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0x0f)) |
+                    (uint8_t)(nibble << 4u);
+            }
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            destination[index] = (uint8_t)value;
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits = (uint16_t)value;
+
+            destination[index * 2u] = (uint8_t)bits;
+            destination[index * 2u + 1u] = (uint8_t)(bits >> 8u);
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int load_fixed_values(const uint8_t *source,
+                             size_t source_bytes,
+                             uint8_t dtype,
+                             int32_t *values,
+                             size_t elements)
+{
+    size_t index;
+
+    if (source == (const uint8_t *)0 ||
+        values == (int32_t *)0 ||
+        dtype_storage_bytes(dtype, elements) != source_bytes) {
+        return -1;
+    }
+    for (index = 0u; index < elements; index++) {
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (index & 1u) == 0u
+                                  ? source[index / 2u] & UINT8_C(0x0f)
+                                  : source[index / 2u] >> 4u;
+
+            values[index] = (nibble & UINT8_C(0x08)) != 0u
+                                ? (int32_t)nibble - 16
+                                : (int32_t)nibble;
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            values[index] = (int32_t)(int8_t)source[index];
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits =
+                (uint16_t)source[index * 2u] |
+                (uint16_t)((uint16_t)source[index * 2u + 1u] << 8u);
+
+            values[index] = (int32_t)(int16_t)bits;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 #if EXAMPLE_MODEL_KIND != EXAMPLE_KIND_CNN
-static int8_t encode_state(float value)
+static int32_t encode_state(float value)
 {
     double encoded = nearbyint((double)value / (double)model_scale());
 
-    if (encoded < -128.0) {
-        encoded = -128.0;
-    } else if (encoded > 127.0) {
-        encoded = 127.0;
+    if (encoded < (double)EXAMPLE_DTYPE_MIN) {
+        encoded = (double)EXAMPLE_DTYPE_MIN;
+    } else if (encoded > (double)EXAMPLE_DTYPE_MAX) {
+        encoded = (double)EXAMPLE_DTYPE_MAX;
     }
-    return (int8_t)encoded;
+    return (int32_t)encoded;
 }
 #endif
 
@@ -242,16 +341,22 @@ static int initialize_images(const input_payload_t *payloads,
         uint64_t address;
 
         if (binding == (const model_model_binding_t *)0 ||
-            binding->dtype != NPU_DRV_DTYPE_INT8 ||
-            binding->bytes != payload->elements ||
-            payload->values == (const int8_t *)0 ||
+            binding->dtype != EXAMPLE_MODEL_DTYPE ||
+            binding->bytes != dtype_storage_bytes(
+                                  binding->dtype,
+                                  payload->elements) ||
+            payload->values == (const int32_t *)0 ||
             binding_address(binding, &address) != 0) {
             return -1;
         }
-        (void)memcpy(
+        if (store_fixed_values(
             &model_ddr[address],
+            binding->bytes,
+            binding->dtype,
             payload->values,
-            payload->elements);
+            payload->elements) != 0) {
+            return -1;
+        }
     }
     return 0;
 }
@@ -463,7 +568,7 @@ static int execute_device(const input_payload_t *payloads,
             &model_model_outputs[output_index];
         uint64_t address;
 
-        if (binding->dtype != NPU_DRV_DTYPE_INT8 ||
+        if (binding->dtype != EXAMPLE_MODEL_DTYPE ||
             binding_address(binding, &address) != 0 ||
             npu_drv_sync_for_cpu(
                 &driver,
@@ -492,22 +597,27 @@ static int execute_device(const input_payload_t *payloads,
 }
 
 static int read_output(const char *name,
-                       int8_t *values,
+                       int32_t *values,
                        size_t elements)
 {
     const model_model_binding_t *binding = find_output(name);
     uint64_t address;
 
     if (binding == (const model_model_binding_t *)0 ||
-        values == (int8_t *)0 ||
-        binding->dtype != NPU_DRV_DTYPE_INT8 ||
-        binding->bytes != elements ||
+        values == (int32_t *)0 ||
+        binding->dtype != EXAMPLE_MODEL_DTYPE ||
+        binding->bytes != dtype_storage_bytes(
+                              binding->dtype, elements) ||
         elements > MAX_VECTOR_ELEMENTS ||
         binding_address(binding, &address) != 0) {
         return -1;
     }
-    (void)memcpy(values, &model_ddr[address], elements);
-    return 0;
+    return load_fixed_values(
+        &model_ddr[address],
+        binding->bytes,
+        binding->dtype,
+        values,
+        elements);
 }
 
 static void print_float_vector(const char *label,
@@ -524,9 +634,9 @@ static void print_float_vector(const char *label,
     (void)printf("]\n");
 }
 
-static void print_int8_vector(const char *label,
-                              const int8_t *values,
-                              uint32_t count)
+static void print_fixed_vector(const char *label,
+                               const int32_t *values,
+                               uint32_t count)
 {
     uint32_t index;
 
@@ -603,10 +713,13 @@ static int run_recurrent(void)
             size_t input_offset =
                 ((size_t)sample * EXAMPLE_STEPS + step) *
                 EXAMPLE_INPUT_FEATURES;
+            size_t device_input_offset =
+                ((size_t)sample * EXAMPLE_STEPS + step) *
+                EXAMPLE_DEVICE_INPUT_FEATURES;
             size_t output_offset =
                 ((size_t)sample * EXAMPLE_STEPS + step) *
                 EXAMPLE_OUTPUT_FEATURES;
-            int8_t hidden_q[EXAMPLE_OUTPUT_FEATURES];
+            int32_t hidden_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
             input_payload_t payloads[2];
             float input_f[EXAMPLE_INPUT_FEATURES];
             float target[EXAMPLE_OUTPUT_FEATURES];
@@ -614,17 +727,19 @@ static int run_recurrent(void)
             float actual[EXAMPLE_OUTPUT_FEATURES];
             uint32_t feature;
 
+            (void)memset(hidden_q, 0, sizeof(hidden_q));
             for (feature = 0u;
                  feature < EXAMPLE_OUTPUT_FEATURES;
                  feature++) {
                 hidden_q[feature] = encode_state(hidden[feature]);
             }
             payloads[0].name = "x";
-            payloads[0].values = &example_input_int8[input_offset];
-            payloads[0].elements = EXAMPLE_INPUT_FEATURES;
+            payloads[0].values =
+                &example_input_q[device_input_offset];
+            payloads[0].elements = EXAMPLE_DEVICE_INPUT_FEATURES;
             payloads[1].name = "h_prev";
             payloads[1].values = hidden_q;
-            payloads[1].elements = EXAMPLE_OUTPUT_FEATURES;
+            payloads[1].elements = EXAMPLE_DEVICE_OUTPUT_FEATURES;
             (void)printf(
                 "  time_step[%u] device execution\n",
                 (unsigned)step);
@@ -637,12 +752,12 @@ static int run_recurrent(void)
 
 #if EXAMPLE_MODEL_KIND == EXAMPLE_KIND_RNN
             {
-                int8_t h_q[EXAMPLE_OUTPUT_FEATURES];
+                int32_t h_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
 
                 if (read_output(
                         "h",
                         h_q,
-                        EXAMPLE_OUTPUT_FEATURES) != 0) {
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0) {
                     return -1;
                 }
                 for (feature = 0u;
@@ -651,38 +766,40 @@ static int run_recurrent(void)
                     hidden[feature] = (float)h_q[feature] * scale;
                     actual[feature] = hidden[feature];
                 }
-                print_int8_vector(
-                    "    CModel_hidden_INT8:    ",
+                print_fixed_vector(
+                    "    CModel_hidden:         ",
                     h_q,
                     EXAMPLE_OUTPUT_FEATURES);
             }
 #elif EXAMPLE_MODEL_KIND == EXAMPLE_KIND_GRU
             {
-                int8_t z_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t r_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t xh_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t rh_q[EXAMPLE_OUTPUT_FEATURES];
+                int32_t z_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t r_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t xh_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t rh_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
 
                 if (read_output(
-                        "z", z_q, EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        "z", z_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
-                        "r", r_q, EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        "r", r_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
                         "x_h_biased",
                         xh_q,
-                        EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
                         "recurrent_h_biased",
                         rh_q,
-                        EXAMPLE_OUTPUT_FEATURES) != 0) {
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0) {
                     return -1;
                 }
-                print_int8_vector(
-                    "    CModel_update_gate_INT8: ",
+                print_fixed_vector(
+                    "    CModel_update_gate: ",
                     z_q,
                     EXAMPLE_OUTPUT_FEATURES);
-                print_int8_vector(
-                    "    CModel_reset_gate_INT8:  ",
+                print_fixed_vector(
+                    "    CModel_reset_gate:  ",
                     r_q,
                     EXAMPLE_OUTPUT_FEATURES);
                 for (feature = 0u;
@@ -700,31 +817,35 @@ static int run_recurrent(void)
             }
 #elif EXAMPLE_MODEL_KIND == EXAMPLE_KIND_LSTM
             {
-                int8_t i_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t f_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t g_q[EXAMPLE_OUTPUT_FEATURES];
-                int8_t o_q[EXAMPLE_OUTPUT_FEATURES];
+                int32_t i_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t f_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t g_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
+                int32_t o_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
 
                 if (read_output(
-                        "i", i_q, EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        "i", i_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
-                        "f", f_q, EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        "f", f_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
-                        "g", g_q, EXAMPLE_OUTPUT_FEATURES) != 0 ||
+                        "g", g_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0 ||
                     read_output(
-                        "o", o_q, EXAMPLE_OUTPUT_FEATURES) != 0) {
+                        "o", o_q,
+                        EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0) {
                     return -1;
                 }
-                print_int8_vector(
-                    "    CModel_input_gate_INT8:  ",
+                print_fixed_vector(
+                    "    CModel_input_gate:  ",
                     i_q,
                     EXAMPLE_OUTPUT_FEATURES);
-                print_int8_vector(
-                    "    CModel_forget_gate_INT8: ",
+                print_fixed_vector(
+                    "    CModel_forget_gate: ",
                     f_q,
                     EXAMPLE_OUTPUT_FEATURES);
-                print_int8_vector(
-                    "    CModel_output_gate_INT8: ",
+                print_fixed_vector(
+                    "    CModel_output_gate: ",
                     o_q,
                     EXAMPLE_OUTPUT_FEATURES);
                 for (feature = 0u;
@@ -889,12 +1010,15 @@ static int run_cnn(void)
 
     if (MODEL_MODEL_INPUT_COUNT != 1u ||
         MODEL_MODEL_OUTPUT_COUNT != 1u ||
-        input_binding->dtype != NPU_DRV_DTYPE_INT8 ||
-        output_binding->dtype != NPU_DRV_DTYPE_INT8 ||
+        input_binding->dtype != EXAMPLE_MODEL_DTYPE ||
+        output_binding->dtype != EXAMPLE_MODEL_DTYPE ||
         input_binding->bytes !=
-            EXAMPLE_INPUT_FEATURES * sizeof(int8_t) ||
+            dtype_storage_bytes(
+                input_binding->dtype, EXAMPLE_INPUT_FEATURES) ||
         output_binding->bytes !=
-            EXAMPLE_OUTPUT_FEATURES * sizeof(int8_t) ||
+            dtype_storage_bytes(
+                output_binding->dtype,
+                EXAMPLE_DEVICE_OUTPUT_FEATURES) ||
         weight_address(&weights_address) != 0 ||
         binding_address(input_binding, &input_address) != 0 ||
         binding_address(output_binding, &output_address) != 0) {
@@ -917,7 +1041,7 @@ static int run_cnn(void)
         size_t output_offset =
             (size_t)sample * EXAMPLE_OUTPUT_FEATURES;
         input_payload_t payload;
-        int8_t output_q[EXAMPLE_OUTPUT_FEATURES];
+        int32_t output_q[EXAMPLE_DEVICE_OUTPUT_FEATURES];
         float output[EXAMPLE_OUTPUT_FEATURES];
         float framework[EXAMPLE_OUTPUT_FEATURES];
         uint32_t row;
@@ -927,7 +1051,7 @@ static int run_cnn(void)
         uint32_t label = example_label[sample];
 
         payload.name = input_binding->name;
-        payload.values = &example_input_int8[input_offset];
+        payload.values = &example_input_q[input_offset];
         payload.elements = EXAMPLE_INPUT_FEATURES;
         (void)printf(
             "sample[%u] reference_class=%u (%s) device execution\n",
@@ -939,7 +1063,7 @@ static int run_cnn(void)
             read_output(
                 output_binding->name,
                 output_q,
-                EXAMPLE_OUTPUT_FEATURES) != 0) {
+                EXAMPLE_DEVICE_OUTPUT_FEATURES) != 0) {
             return -1;
         }
         (void)printf("  input_image_float:\n");
@@ -952,8 +1076,9 @@ static int run_cnn(void)
                  column++) {
                 size_t pixel =
                     input_offset +
-                    (size_t)row * EXAMPLE_IMAGE_WIDTH +
-                    column;
+                    ((size_t)row * EXAMPLE_IMAGE_WIDTH +
+                     column) *
+                        EXAMPLE_IMAGE_CHANNELS;
                 pixels[column] =
                     float_from_bits(example_input_f32_bits[pixel]);
             }
@@ -995,8 +1120,8 @@ static int run_cnn(void)
         if (cmodel_class == keras_class) {
             agreement++;
         }
-        print_int8_vector(
-            "  CModel_logits_INT8: ",
+        print_fixed_vector(
+            "  CModel_logits:      ",
             output_q,
             EXAMPLE_OUTPUT_FEATURES);
         print_float_vector(
@@ -1065,9 +1190,12 @@ int main(void)
         "=== Keras %s -> model compiler -> C driver -> CModel ===\n",
         EXAMPLE_MODEL_NAME);
     (void)printf(
-        "tensor_format=INT8 Q%u accumulator=INT32 "
-        "complex_math=INT8->FP32->INT8 commands=%u batches=%u\n",
+        "tensor_format=%s Q%u accumulator=INT32 "
+        "complex_math=%s->FP32->%s commands=%u batches=%u\n",
+        EXAMPLE_DTYPE_NAME,
         (unsigned)EXAMPLE_FRACTION_BITS,
+        EXAMPLE_DTYPE_NAME,
+        EXAMPLE_DTYPE_NAME,
         (unsigned)MODEL_MODEL_COMMAND_COUNT,
         (unsigned)MODEL_MODEL_COMMAND_BATCH_COUNT);
 #if EXAMPLE_MODEL_KIND == EXAMPLE_KIND_CNN

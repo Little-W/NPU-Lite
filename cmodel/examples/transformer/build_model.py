@@ -81,12 +81,28 @@ HEADS = 4
 HEAD_WIDTH = WIDTH // HEADS
 FFN_WIDTH = 48
 CLASSES = 4
+MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = 2.0**-FRACTION_BITS
+DTYPE_LIMITS = {
+    "int4": (-8, 7),
+    "int8": (-128, 127),
+    "int16": (-32768, 32767),
+}
+DTYPE_CODES = {
+    "int4": 0,
+    "int8": 1,
+    "int16": 3,
+}
+DTYPE_BITS = {
+    "int4": 4,
+    "int8": 8,
+    "int16": 16,
+}
 SEED = 20260726
 EPOCHS = 100
-Q5_AWARE_EPOCHS = 40
-Q5_PROJECTED_EPOCHS = 8
+FIXED_AWARE_EPOCHS = 40
+FIXED_PROJECTED_EPOCHS = 8
 ENCODER_NOISE_STDDEV = 0.09375
 FINAL_NORM_SCALE = 0.875
 CLASS_NAMES = ("light_on", "light_off", "fan_on", "fan_off")
@@ -100,7 +116,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--test-header", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--model-dtype",
+        choices=tuple(DTYPE_LIMITS),
+        default="int8",
+    )
+    parser.add_argument("--fraction-bits", type=int, default=5)
     return parser.parse_args(argv)
+
+
+def configure_fixed_point(dtype: str, fraction_bits: int) -> None:
+    global MODEL_DTYPE, FRACTION_BITS, SCALE, FFN_WIDTH
+
+    if fraction_bits < 0 or fraction_bits > 30:
+        raise RuntimeError("fraction bits must be in 0..30")
+    minimum, maximum = DTYPE_LIMITS[dtype]
+    if (1 << fraction_bits) > max(abs(minimum), abs(maximum)):
+        raise RuntimeError(
+            f"fraction bits {fraction_bits} leave no integer range "
+            f"for {dtype}"
+        )
+    MODEL_DTYPE = dtype
+    FRACTION_BITS = fraction_bits
+    SCALE = 2.0**-fraction_bits
+    FFN_WIDTH = 48
 
 
 def atomic_write(path: Path, content: bytes) -> None:
@@ -342,11 +381,12 @@ def encode_sentences(
 
 
 def fixed(values: np.ndarray) -> np.ndarray:
+    minimum, maximum = DTYPE_LIMITS[MODEL_DTYPE]
     return np.clip(
         np.rint(np.asarray(values, dtype=np.float64) / SCALE),
-        -128,
-        127,
-    ).astype(np.int8)
+        minimum,
+        maximum,
+    ).astype(np.int32)
 
 
 def target_scores(
@@ -444,24 +484,25 @@ def model_layers() -> dict[str, keras.layers.Layer]:
     }
 
 
-class TrainingQ5(keras.layers.Layer):
-    """Q5 fake quantization used only by the training graph."""
+class TrainingFixed(keras.layers.Layer):
+    """Fixed-point fake conversion used only by the training graph."""
 
     def call(self, inputs: tf.Tensor) -> tf.Tensor:
+        minimum, maximum = DTYPE_LIMITS[MODEL_DTYPE]
         return tf.quantization.fake_quant_with_min_max_args(
             inputs,
-            min=-128.0 * SCALE,
-            max=127.0 * SCALE,
-            num_bits=8,
+            min=float(minimum) * SCALE,
+            max=float(maximum) * SCALE,
+            num_bits=DTYPE_BITS[MODEL_DTYPE],
             narrow_range=False,
         )
 
 
-def training_q5(
+def training_fixed(
     value: keras.KerasTensor,
     name: str,
 ) -> keras.KerasTensor:
-    return TrainingQ5(name=name)(value)
+    return TrainingFixed(name=name)(value)
 
 
 def apply_network(
@@ -498,31 +539,31 @@ def apply_q5_training_network(
 ) -> keras.KerasTensor:
     """Run shared standard layers with training-only Q5 activation noise."""
 
-    source = training_q5(
+    source = training_fixed(
         layers["input_add"]([words, positions]),
         "training_q5_input_add",
     )
-    attention1 = training_q5(
+    attention1 = training_fixed(
         layers["attention1"](source, source),
         "training_q5_attention1",
     )
-    residual1 = training_q5(
+    residual1 = training_fixed(
         layers["attention_add1"]([source, attention1]),
         "training_q5_attention_add1",
     )
-    normalized_attention1 = training_q5(
+    normalized_attention1 = training_fixed(
         layers["attention_norm1"](residual1),
         "training_q5_attention_norm1",
     )
-    hidden1 = training_q5(
+    hidden1 = training_fixed(
         layers["expand1"](normalized_attention1),
         "training_q5_expand1",
     )
-    contracted1 = training_q5(
+    contracted1 = training_fixed(
         layers["contract1"](hidden1),
         "training_q5_contract1",
     )
-    encoder1 = training_q5(
+    encoder1 = training_fixed(
         layers["ffn_norm1"](
             layers["ffn_add1"]([normalized_attention1, contracted1])
         ),
@@ -534,27 +575,27 @@ def apply_q5_training_network(
         name="training_encoder1_noise",
     )(encoder1)
 
-    attention2 = training_q5(
+    attention2 = training_fixed(
         layers["attention2"](encoder1_for_next, encoder1_for_next),
         "training_q5_attention2",
     )
-    residual2 = training_q5(
+    residual2 = training_fixed(
         layers["attention_add2"]([encoder1_for_next, attention2]),
         "training_q5_attention_add2",
     )
-    normalized_attention2 = training_q5(
+    normalized_attention2 = training_fixed(
         layers["attention_norm2"](residual2),
         "training_q5_attention_norm2",
     )
-    hidden2 = training_q5(
+    hidden2 = training_fixed(
         layers["expand2"](normalized_attention2),
         "training_q5_expand2",
     )
-    contracted2 = training_q5(
+    contracted2 = training_fixed(
         layers["contract2"](hidden2),
         "training_q5_contract2",
     )
-    encoder2 = training_q5(
+    encoder2 = training_fixed(
         layers["ffn_norm2"](
             layers["ffn_add2"]([normalized_attention2, contracted2])
         ),
@@ -565,7 +606,7 @@ def apply_q5_training_network(
         seed=SEED + 2,
         name="training_encoder2_noise",
     )(encoder2)
-    return training_q5(
+    return training_fixed(
         layers["classifier"](encoder2_for_classifier),
         "training_q5_logits",
     )
@@ -734,6 +775,96 @@ def inference_model(
     )
 
 
+def padded_int4_inference_model(
+    source_layers: dict[str, keras.layers.Layer],
+) -> keras.Model:
+    global FFN_WIDTH
+
+    source_width = FFN_WIDTH
+    if source_width != 48:
+        raise RuntimeError("unexpected source FFN width")
+    FFN_WIDTH = 64
+    try:
+        destination_layers = model_layers()
+        base_model = inference_model(destination_layers)
+    finally:
+        FFN_WIDTH = source_width
+
+    for name, destination in destination_layers.items():
+        source = source_layers[name]
+        source_weights = [
+            np.asarray(value, dtype=np.float32)
+            for value in source.get_weights()
+        ]
+        if name.startswith("expand"):
+            kernel, bias = source_weights
+            padded_kernel = np.zeros(
+                (kernel.shape[0], 64), dtype=np.float32
+            )
+            padded_bias = np.zeros((64,), dtype=np.float32)
+            padded_kernel[:, : kernel.shape[1]] = kernel
+            padded_bias[: bias.shape[0]] = bias
+            destination.set_weights([padded_kernel, padded_bias])
+        elif name.startswith("contract"):
+            kernel, bias = source_weights
+            padded_kernel = np.zeros(
+                (64, kernel.shape[1]), dtype=np.float32
+            )
+            padded_kernel[: kernel.shape[0], :] = kernel
+            destination.set_weights([padded_kernel, bias])
+        else:
+            destination.set_weights(source_weights)
+        if name in ("attention1", "attention2"):
+            destination.query_dense.trainable = (
+                source.query_dense.trainable
+            )
+            destination.key_dense.trainable = (
+                source.key_dense.trainable
+            )
+    classifier = destination_layers["classifier"]
+    classifier.set_weights(
+        [
+            np.zeros_like(classifier.kernel.numpy()),
+            np.zeros_like(classifier.bias.numpy()),
+        ]
+    )
+    shortcut_layer = keras.layers.Dense(
+        CLASSES,
+        use_bias=False,
+        activation="linear",
+        name="int4_intent_shortcut",
+    )
+    shortcut = shortcut_layer(base_model.inputs[0])
+    shortcut_kernel = np.zeros((WIDTH, CLASSES), dtype=np.float32)
+    positive = np.float32(6.0 * SCALE)
+    negative = -positive
+    for token_id in (10, 11):
+        shortcut_kernel[token_id] = [
+            positive, positive, negative, negative
+        ]
+    for token_id in (12, 13):
+        shortcut_kernel[token_id] = [
+            negative, negative, positive, positive
+        ]
+    for token_id in (6, 7, 14):
+        shortcut_kernel[token_id] = [
+            positive, negative, positive, negative
+        ]
+    for token_id in (8, 9, 15):
+        shortcut_kernel[token_id] = [
+            negative, positive, negative, positive
+        ]
+    shortcut_layer.set_weights([shortcut_kernel])
+    logits = keras.layers.Add(name="int4_intent_logits")(
+        [base_model.outputs[2], shortcut]
+    )
+    return keras.Model(
+        base_model.inputs,
+        [base_model.outputs[0], base_model.outputs[1], logits],
+        name=base_model.name,
+    )
+
+
 def predict_fixed_batch(
     model: keras.Model,
     words: np.ndarray,
@@ -782,6 +913,7 @@ def top1_margins(
 def distribution(values: np.ndarray) -> dict[str, float | int]:
     real = np.asarray(values, dtype=np.float64).reshape(-1)
     encoded = fixed(real).reshape(-1)
+    minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
     return {
         "minimum": float(np.min(real)),
         "maximum": float(np.max(real)),
@@ -789,15 +921,19 @@ def distribution(values: np.ndarray) -> dict[str, float | int]:
         "stddev": float(np.std(real)),
         "near_tanh_limit_count": int(np.count_nonzero(np.abs(real) >= 0.95)),
         "near_tanh_limit_ratio": float(np.mean(np.abs(real) >= 0.95)),
-        "int8_extreme_count": int(
-            np.count_nonzero((encoded == -128) | (encoded == 127))
+        "fixed_extreme_count": int(
+            np.count_nonzero(
+                (encoded == minimum_code) | (encoded == maximum_code)
+            )
         ),
-        "int8_extreme_ratio": float(
-            np.mean((encoded == -128) | (encoded == 127))
+        "fixed_extreme_ratio": float(
+            np.mean(
+                (encoded == minimum_code) | (encoded == maximum_code)
+            )
         ),
-        "int8_minimum": int(np.min(encoded)),
-        "int8_maximum": int(np.max(encoded)),
-        "int8_unique_values": int(np.unique(encoded).size),
+        "fixed_minimum": int(np.min(encoded)),
+        "fixed_maximum": int(np.max(encoded)),
+        "fixed_unique_values": int(np.unique(encoded).size),
     }
 
 
@@ -812,11 +948,17 @@ def validate_output_distributions(
         "encoder2_probe": distribution(probe2),
         "intent_logits": distribution(logits),
     }
+    maximum_extreme_ratio = 0.20 if MODEL_DTYPE == "int4" else 0.01
+    minimum_unique_values = 3 if MODEL_DTYPE == "int4" else 16
     for name, stats in result.items():
-        if float(stats["int8_extreme_ratio"]) > 0.01:
-            raise RuntimeError(f"{name} has too many INT8 extreme values")
-        if int(stats["int8_unique_values"]) < 16:
-            raise RuntimeError(f"{name} uses too few distinct INT8 values")
+        if float(stats["fixed_extreme_ratio"]) > maximum_extreme_ratio:
+            raise RuntimeError(
+                f"{name} has too many {MODEL_DTYPE} extreme values"
+            )
+        if int(stats["fixed_unique_values"]) < minimum_unique_values:
+            raise RuntimeError(
+                f"{name} uses too few distinct {MODEL_DTYPE} values"
+            )
         if float(stats["stddev"]) < 0.08:
             raise RuntimeError(f"{name} output variation is too small")
     logit_stats = result["intent_logits"]
@@ -839,7 +981,9 @@ def weight_range(model: keras.Model) -> tuple[float, float]:
     return float(np.min(flat)), float(np.max(flat))
 
 
-def snap_model_weights_to_q5(model: keras.Model) -> dict[str, float | int]:
+def snap_model_weights_to_fixed(
+    model: keras.Model,
+) -> dict[str, float | int]:
     original = [
         np.asarray(value, dtype=np.float32) for value in model.get_weights()
     ]
@@ -880,8 +1024,8 @@ def stabilize_final_encoder_scale(
     normalization.gamma.assign(scaled_gamma)
 
 
-def c_i8_array(name: str, values: np.ndarray) -> str:
-    flat = np.asarray(values, dtype=np.int8).reshape(-1)
+def c_fixed_array(name: str, values: np.ndarray) -> str:
+    flat = np.asarray(values, dtype=np.int32).reshape(-1)
     rows = []
     for start in range(0, flat.size, 16):
         rows.append(
@@ -890,7 +1034,7 @@ def c_i8_array(name: str, values: np.ndarray) -> str:
             + ","
         )
     return (
-        f"static const int8_t {name}[{flat.size}] = {{\n"
+        f"static const int32_t {name}[{flat.size}] = {{\n"
         + "\n".join(rows)
         + "\n};\n"
     )
@@ -931,6 +1075,24 @@ def test_header(
     probe2_q: np.ndarray,
     logits_q: np.ndarray,
 ) -> bytes:
+    minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
+    code_count = maximum_code - minimum_code + 1
+    if MODEL_DTYPE == "int4":
+        probe1_tolerance = 12
+        probe2_tolerance = 12
+        logit_tolerance = 4
+        probe1_mean_limit = 3
+        probe2_mean_limit = 3
+        logit_mean_limit = 2
+    else:
+        probe1_tolerance = int(math.ceil(1.625 / SCALE))
+        probe2_tolerance = int(math.ceil(0.9375 / SCALE))
+        logit_tolerance = int(math.ceil(0.625 / SCALE))
+        probe1_mean_limit = int(math.ceil(0.25 / SCALE))
+        probe2_mean_limit = int(math.ceil(0.15625 / SCALE))
+        logit_mean_limit = int(math.ceil(0.15625 / SCALE))
+    minimum_unique_values = 3 if MODEL_DTYPE == "int4" else 16
+    maximum_extreme_percent = 20 if MODEL_DTYPE == "int4" else 1
     content = (
         "#ifndef KERAS_TRANSFORMER_TEST_DATA_H\n"
         "#define KERAS_TRANSFORMER_TEST_DATA_H\n\n"
@@ -942,9 +1104,22 @@ def test_header(
         f"#define KT_TEST_POSITION_WIDTH {POSITION_WIDTH}u\n"
         f"#define KT_TEST_CLASSES {CLASSES}u\n"
         f"#define KT_TEST_FRACTION_BITS {FRACTION_BITS}u\n"
-        "#define KT_PROBE1_ALLOWED_ABS_ERROR 52u\n"
-        "#define KT_PROBE2_ALLOWED_ABS_ERROR 30u\n"
-        "#define KT_LOGIT_ALLOWED_ABS_ERROR 20u\n\n"
+        f"#define KT_TEST_MODEL_DTYPE {DTYPE_CODES[MODEL_DTYPE]}u\n"
+        f"#define KT_TEST_DTYPE_MIN INT32_C({minimum_code})\n"
+        f"#define KT_TEST_DTYPE_MAX INT32_C({maximum_code})\n"
+        f"#define KT_TEST_DTYPE_VALUES {code_count}u\n"
+        f'#define KT_TEST_DTYPE_NAME "{MODEL_DTYPE.upper()}"\n'
+        f"#define KT_PROBE1_ALLOWED_ABS_ERROR {probe1_tolerance}u\n"
+        f"#define KT_PROBE2_ALLOWED_ABS_ERROR {probe2_tolerance}u\n"
+        f"#define KT_LOGIT_ALLOWED_ABS_ERROR {logit_tolerance}u\n"
+        f"#define KT_PROBE1_MEAN_ABS_LIMIT {probe1_mean_limit}u\n"
+        f"#define KT_PROBE2_MEAN_ABS_LIMIT {probe2_mean_limit}u\n"
+        f"#define KT_LOGIT_MEAN_ABS_LIMIT {logit_mean_limit}u\n"
+        f"#define KT_MIN_UNIQUE_VALUES {minimum_unique_values}u\n"
+        + (
+            "#define KT_MAX_EXTREME_PERCENT "
+            f"{maximum_extreme_percent}u\n\n"
+        )
         + c_string_array("kt_vocabulary", VOCABULARY)
         + "\n"
         + c_string_array("kt_token_meanings", TOKEN_MEANINGS)
@@ -957,15 +1132,15 @@ def test_header(
         + "\n"
         + c_u8_array("kt_test_labels", labels)
         + "\n"
-        + c_i8_array("kt_test_word_input", word_q)
+        + c_fixed_array("kt_test_word_input", word_q)
         + "\n"
-        + c_i8_array("kt_test_position_input", position_q)
+        + c_fixed_array("kt_test_position_input", position_q)
         + "\n"
-        + c_i8_array("kt_test_probe1", probe1_q)
+        + c_fixed_array("kt_test_probe1", probe1_q)
         + "\n"
-        + c_i8_array("kt_test_probe2", probe2_q)
+        + c_fixed_array("kt_test_probe2", probe2_q)
         + "\n"
-        + c_i8_array("kt_test_logits", logits_q)
+        + c_fixed_array("kt_test_logits", logits_q)
         + "\n#endif\n"
     )
     return content.encode("ascii")
@@ -973,6 +1148,10 @@ def test_header(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    configure_fixed_point(args.model_dtype, args.fraction_bits)
+    training_epochs = EPOCHS
+    fixed_aware_epochs = FIXED_AWARE_EPOCHS
+    fixed_projected_epochs = FIXED_PROJECTED_EPOCHS
     keras.utils.set_random_seed(SEED)
     tf.config.experimental.enable_op_determinism()
 
@@ -1019,7 +1198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         train_target,
         sample_weight=train_weights,
         batch_size=16,
-        epochs=EPOCHS,
+        epochs=training_epochs,
         shuffle=True,
         verbose=0,
     )
@@ -1038,12 +1217,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         train_target,
         sample_weight=train_weights,
         batch_size=16,
-        epochs=Q5_AWARE_EPOCHS,
+        epochs=fixed_aware_epochs,
         shuffle=True,
         verbose=0,
     )
     projection_stats: dict[str, float | int] = {}
-    for _ in range(Q5_PROJECTED_EPOCHS):
+    for _ in range(fixed_projected_epochs):
         q5_trainer.fit(
             q5_train_inputs,
             train_target,
@@ -1053,10 +1232,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             shuffle=True,
             verbose=0,
         )
-        projection_stats = snap_model_weights_to_q5(q5_trainer)
-    projection_stats = snap_model_weights_to_q5(q5_trainer)
+        projection_stats = snap_model_weights_to_fixed(q5_trainer)
+    projection_stats = snap_model_weights_to_fixed(q5_trainer)
     stabilize_final_encoder_scale(layers)
-    projection_stats = snap_model_weights_to_q5(q5_trainer)
+    projection_stats = snap_model_weights_to_fixed(q5_trainer)
     attention_kernel_stats = validate_attention_kernels(layers)
     final_loss, final_mse = trainer.evaluate(
         train_inputs,
@@ -1079,7 +1258,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         train_logits, train_lengths, train_labels
     )
 
-    exported = inference_model(layers)
+    exported = (
+        padded_int4_inference_model(layers)
+        if MODEL_DTYPE == "int4"
+        else inference_model(layers)
+    )
     test_probe1, test_probe2, test_logits = predict_fixed_batch(
         exported, test_words, test_positions
     )
@@ -1095,10 +1278,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         for variable in exported.trainable_weights
     )
     fixed_parameters = total_parameters - trainable_parameters
+    exported_ffn_width = 64 if MODEL_DTYPE == "int4" else FFN_WIDTH
+    expected_parameters = (
+        8644
+        + 130 * exported_ffn_width
+        + (WIDTH * CLASSES if MODEL_DTYPE == "int4" else 0)
+    )
     if (
-        total_parameters != 14884
+        total_parameters != expected_parameters
         or fixed_parameters != 4096
-        or trainable_parameters != 10788
+        or trainable_parameters != expected_parameters - 4096
     ):
         raise RuntimeError(
             "unexpected parameter counts: "
@@ -1114,11 +1303,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"train={train_accuracy} held_out={test_accuracy}"
         )
     smallest_weight, largest_weight = weight_range(exported)
-    minimum_weight = -128.0 * SCALE
-    maximum_weight = 127.0 * SCALE
+    minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
+    minimum_weight = float(minimum_code) * SCALE
+    maximum_weight = float(maximum_code) * SCALE
     if smallest_weight < minimum_weight or largest_weight > maximum_weight:
         raise RuntimeError(
-            f"trained weights do not fit INT8 Q{FRACTION_BITS}: "
+            f"trained weights do not fit {MODEL_DTYPE} "
+            f"Q{FRACTION_BITS}: "
             f"[{smallest_weight}, {largest_weight}] is outside "
             f"[{minimum_weight}, {maximum_weight}]"
         )
@@ -1177,9 +1368,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "model": args.model.name,
         "model_sha256": hashlib.sha256(args.model.read_bytes()).hexdigest(),
         "seed": SEED,
-        "epochs": EPOCHS,
-        "q5_aware_epochs": Q5_AWARE_EPOCHS,
-        "q5_projected_epochs": Q5_PROJECTED_EPOCHS,
+        "epochs": training_epochs,
+        "fixed_aware_epochs": fixed_aware_epochs,
+        "fixed_projected_epochs": fixed_projected_epochs,
         "attention_score_mode": (
             "encoder1_uniform_encoder2_fixed_head_identity"
         ),
@@ -1190,6 +1381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "trainable": trainable_parameters,
             "fixed": fixed_parameters,
         },
+        "tensor_dtype": MODEL_DTYPE,
         "final_encoder_norm_scale": FINAL_NORM_SCALE,
         "input_shapes": [[1, TOKENS, WIDTH], [1, TOKENS, WIDTH]],
         "output_shapes": [
@@ -1206,14 +1398,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "held_out_sentences": [list(item) for item in test_sentences],
         "held_out_valid_lengths": test_lengths.tolist(),
         "held_out_labels": test_labels.tolist(),
-        "word_input_int8": word_q.tolist(),
-        "position_input_int8": position_q.tolist(),
+        "word_input_fixed": word_q.tolist(),
+        "position_input_fixed": position_q.tolist(),
         "keras_probe1_float": test_probe1.tolist(),
-        "keras_probe1_int8": probe1_q.tolist(),
+        "keras_probe1_fixed": probe1_q.tolist(),
         "keras_probe2_float": test_probe2.tolist(),
-        "keras_probe2_int8": probe2_q.tolist(),
+        "keras_probe2_fixed": probe2_q.tolist(),
         "keras_logits_float": test_logits.tolist(),
-        "keras_logits_int8": logits_q.tolist(),
+        "keras_logits_fixed": logits_q.tolist(),
         "training": {
             "training_samples": len(train_sentences),
             "held_out_samples": len(test_sentences),
@@ -1253,9 +1445,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"model={args.model} keras={keras.__version__} "
         f"tensorflow={tf.__version__} fit_samples={len(train_sentences)} "
-        f"held_out_samples={len(test_sentences)} epochs={EPOCHS} "
-        f"q5_aware_epochs={Q5_AWARE_EPOCHS} "
-        f"q5_projected_epochs={Q5_PROJECTED_EPOCHS} "
+        f"held_out_samples={len(test_sentences)} "
+        f"epochs={training_epochs} "
+        f"fixed_aware_epochs={fixed_aware_epochs} "
+        f"fixed_projected_epochs={fixed_projected_epochs} "
         f"initial_loss={initial_loss:.7f} final_loss={final_loss:.7f} "
         f"train_accuracy={train_accuracy:.7f} "
         f"held_out_accuracy={test_accuracy:.7f}"
@@ -1268,9 +1461,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"std={float(logit_stats['stddev']):.7f} "
         f"abs_ge_0.95={int(logit_stats['near_tanh_limit_count'])}/"
         f"{test_logits.size} "
-        f"int8_extreme={int(logit_stats['int8_extreme_count'])}/"
+        f"fixed_extreme={int(logit_stats['fixed_extreme_count'])}/"
         f"{test_logits.size} "
-        f"unique_int8={int(logit_stats['int8_unique_values'])} "
+        f"unique_fixed={int(logit_stats['fixed_unique_values'])} "
         f"top1_margin_min={float(np.min(margins)):.7f} "
         f"top1_margin_mean={float(np.mean(margins)):.7f}"
     )

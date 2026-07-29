@@ -1,6 +1,7 @@
 MODELS := rnn gru lstm cnn transformer
 LARGE_MODELS := large_transformer
 STRESS_MODELS := million_transformer large_matrix_transformer
+MODEL_DTYPES := int4 int8 int16
 
 .PHONY: all test model compile check test-gcc test-clang \
 	test-sanitize regress clean large-test large-model \
@@ -8,6 +9,7 @@ STRESS_MODELS := million_transformer large_matrix_transformer
 	million-test million-model million-compile million-check \
 	million-clean matrix-test matrix-model matrix-compile \
 	matrix-check matrix-clean stress-test \
+	dtype-test large-dtype-test \
 	$(MODELS) $(LARGE_MODELS) $(STRESS_MODELS)
 
 all: test
@@ -71,6 +73,16 @@ matrix-clean:
 	$(MAKE) -C large_matrix_transformer clean
 
 stress-test: $(STRESS_MODELS)
+
+dtype-test:
+	@for dtype in $(MODEL_DTYPES); do \
+		$(MAKE) test MODEL_DTYPE=$$dtype || exit $$?; \
+	done
+
+large-dtype-test:
+	@for dtype in $(MODEL_DTYPES); do \
+		$(MAKE) large-test MODEL_DTYPE=$$dtype || exit $$?; \
+	done
 
 model:
 	@for model in $(MODELS); do \

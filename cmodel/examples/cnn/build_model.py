@@ -28,15 +28,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--fixture", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument(
+        "--model-dtype",
+        choices=tuple(support.DTYPE_LIMITS),
+        default="int8",
+    )
+    parser.add_argument("--fraction-bits", type=int, default=5)
     return parser.parse_args(argv)
 
 
 def build_model() -> keras.Model:
+    input_channels = support.device_feature_count(
+        support.CNN_CHANNELS
+    )
     source = keras.Input(
         shape=(
             support.CNN_HEIGHT,
             support.CNN_WIDTH,
-            support.CNN_CHANNELS,
+            input_channels,
         ),
         dtype="float32",
         name="inspection_image",
@@ -53,7 +62,7 @@ def build_model() -> keras.Model:
     )(source)
     flattened = keras.layers.Flatten(name="flatten_features")(features)
     output = keras.layers.Dense(
-        support.CNN_CLASSES,
+        support.device_feature_count(support.CNN_CLASSES),
         activation="tanh",
         kernel_constraint=keras.constraints.MaxNorm(max_value=2.5),
         bias_constraint=keras.constraints.MaxNorm(max_value=1.5),
@@ -62,6 +71,19 @@ def build_model() -> keras.Model:
     return keras.Model(
         source, output, name="visual_scratch_classifier"
     )
+
+
+def pad_input_channels(values: np.ndarray) -> np.ndarray:
+    input_channels = support.device_feature_count(
+        support.CNN_CHANNELS
+    )
+    if values.shape[-1] == input_channels:
+        return values
+    padded = np.zeros(
+        (*values.shape[:-1], input_channels), dtype=np.float32
+    )
+    padded[..., : values.shape[-1]] = values
+    return padded
 
 
 def train_model() -> tuple[
@@ -79,6 +101,9 @@ def train_model() -> tuple[
         support.CNN_TEST_SAMPLES, rng, noise=0.12
     )
     fixed_x, fixed_y = support.fixed_cnn_inputs()
+    train_x = pad_input_channels(train_x)
+    test_x = pad_input_channels(test_x)
+    fixed_x = pad_input_channels(fixed_x)
     model = build_model()
     model.compile(
         optimizer=keras.optimizers.Adam(learning_rate=0.012),
@@ -107,7 +132,9 @@ def train_model() -> tuple[
     reference = np.asarray(
         model(fixed_x, training=False).numpy(), dtype=np.float32
     )
-    fixed_prediction = np.argmax(reference, axis=1)
+    fixed_prediction = np.argmax(
+        reference[:, : support.CNN_CLASSES], axis=1
+    )
     fixed_accuracy = float(np.mean(fixed_prediction == fixed_y))
     metrics: dict[str, float | int] = {
         "training_samples": support.CNN_TRAIN_SAMPLES,
@@ -126,6 +153,9 @@ def train_model() -> tuple[
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    support.configure_fixed_point(
+        args.model_dtype, args.fraction_bits
+    )
     support.configure_determinism()
     model, metrics, inputs, labels, reference = train_model()
     support.save_model(model, args.model)
@@ -149,7 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "keras_version": keras.__version__,
         "model": args.model.name,
         "compiler_input": args.model.name,
-        "tensor_dtype": "int8",
+        "tensor_dtype": support.MODEL_DTYPE,
         "accumulator_dtype": "int32",
         "fraction_bits": support.FRACTION_BITS,
         "scale": float(support.SCALE),

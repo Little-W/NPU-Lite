@@ -1,6 +1,23 @@
 CC ?= cc
 PYTHON ?= conda run -n tf_2_18 python
 MODEL_PROFILE ?= large
+MODEL_DTYPE ?= int8
+INT4_FRACTION_BITS ?= 2
+INT8_FRACTION_BITS ?= 5
+INT16_FRACTION_BITS ?= 8
+
+ifeq ($(filter $(MODEL_DTYPE),int4 int8 int16),)
+$(error MODEL_DTYPE must be int4, int8, or int16)
+endif
+
+ifeq ($(MODEL_DTYPE),int4)
+DEFAULT_FRACTION_BITS := $(INT4_FRACTION_BITS)
+else ifeq ($(MODEL_DTYPE),int16)
+DEFAULT_FRACTION_BITS := $(INT16_FRACTION_BITS)
+else
+DEFAULT_FRACTION_BITS := $(INT8_FRACTION_BITS)
+endif
+FRACTION_BITS ?= $(DEFAULT_FRACTION_BITS)
 L1_BASE ?= 0x1000
 L1_BYTES ?= 1048576
 DDR_BYTES ?= 2097152
@@ -15,7 +32,7 @@ DRIVER_DIR := $(NPU_ROOT)/driver
 CMODEL_DIR := ../..
 BACKEND_DIR := ../common
 
-BUILD_DIR := build
+BUILD_DIR ?= $(if $(filter int8,$(MODEL_DTYPE)),build,build-$(MODEL_DTYPE)-q$(FRACTION_BITS))
 GENERATED_DIR := $(BUILD_DIR)/generated
 MODEL := $(BUILD_DIR)/model.keras
 FIXTURE := $(GENERATED_DIR)/large_transformer_fixture.h
@@ -66,7 +83,8 @@ CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror -Wpedantic \
 	-fno-fast-math -ffp-contract=off -fexcess-precision=standard
 LDFLAGS ?= -no-pie
 LDLIBS ?= -lm
-COMPILER_FLAGS := --model-dtype int8 --fraction-bits 5 \
+COMPILER_FLAGS := --model-dtype $(MODEL_DTYPE) \
+	--fraction-bits $(FRACTION_BITS) \
 	--l1-base $(L1_BASE) --l1-bytes $(L1_BYTES) \
 	--ddr-bytes $(DDR_BYTES) --task-entries 8 \
 	--mt 8 --kt 16 --nt 8 --emit-raw
@@ -87,7 +105,9 @@ $(MODEL) $(FIXTURE) $(MODEL_REPORT) &: build_model.py | $(BUILD_DIR) $(GENERATED
 		--model $(MODEL) \
 		--fixture $(FIXTURE) \
 		--report $(MODEL_REPORT) \
-		--profile $(MODEL_PROFILE)
+		--profile $(MODEL_PROFILE) \
+		--model-dtype $(MODEL_DTYPE) \
+		--fraction-bits $(FRACTION_BITS)
 
 $(GENERATED_HEADER) $(GENERATED_SOURCE) $(MANIFEST) &: $(MODEL) Makefile $(MODEL_COMPILER) \
 	$(MODEL_ARTIFACTS) $(ASSEMBLER) $(CONV_LOWERING) \

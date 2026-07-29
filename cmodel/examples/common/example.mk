@@ -1,5 +1,22 @@
 CC ?= cc
 PYTHON ?= conda run -n tf_2_18 python
+MODEL_DTYPE ?= int8
+INT4_FRACTION_BITS ?= 2
+INT8_FRACTION_BITS ?= 5
+INT16_FRACTION_BITS ?= 8
+
+ifeq ($(filter $(MODEL_DTYPE),int4 int8 int16),)
+$(error MODEL_DTYPE must be int4, int8, or int16)
+endif
+
+ifeq ($(MODEL_DTYPE),int4)
+DEFAULT_FRACTION_BITS := $(INT4_FRACTION_BITS)
+else ifeq ($(MODEL_DTYPE),int16)
+DEFAULT_FRACTION_BITS := $(INT16_FRACTION_BITS)
+else
+DEFAULT_FRACTION_BITS := $(INT8_FRACTION_BITS)
+endif
+FRACTION_BITS ?= $(DEFAULT_FRACTION_BITS)
 
 ifndef EXAMPLE_KIND
 $(error EXAMPLE_KIND must be set before including common/example.mk)
@@ -12,7 +29,7 @@ COMPILER_DIR := $(NPU_DIR)/compiler
 DRIVER_DIR := $(NPU_DIR)/driver
 BACKEND_DIR := $(COMMON_DIR)
 
-BUILD_DIR ?= build
+BUILD_DIR ?= $(if $(filter int8,$(MODEL_DTYPE)),build,build-$(MODEL_DTYPE)-q$(FRACTION_BITS))
 GENERATED_DIR := $(BUILD_DIR)/generated
 MODEL := $(BUILD_DIR)/model.keras
 GRAPH := $(BUILD_DIR)/model.json
@@ -75,8 +92,11 @@ $(MODEL_STAMP): $(MODEL_BUILDER) $(MODEL_SUPPORT) | \
 	$(PYTHON) $(MODEL_BUILDER) \
 		--model $(MODEL) $(GRAPH_ARGUMENT) \
 		--fixture $(FIXTURE) \
-		--report $(REPORT)
+		--report $(REPORT) \
+		--model-dtype $(MODEL_DTYPE) \
+		--fraction-bits $(FRACTION_BITS)
 	touch $@
+	touch $(MODEL) $(COMPILER_INPUT) $(FIXTURE) $(REPORT)
 
 $(MODEL) $(FIXTURE) $(REPORT): $(MODEL_STAMP)
 
@@ -90,7 +110,8 @@ $(COMPILE_STAMP): $(COMPILER_INPUT) $(COMMON_DIR)/example.mk \
 	$(FRONTEND_SOURCES) | $(GENERATED_DIR)
 	$(PYTHON) $(MODEL_COMPILER) $(COMPILER_INPUT) \
 		--output-dir $(GENERATED_DIR) \
-		--model-dtype int8 --fraction-bits 5 \
+		--model-dtype $(MODEL_DTYPE) \
+		--fraction-bits $(FRACTION_BITS) \
 		--task-entries 8
 	touch $@
 
@@ -119,7 +140,8 @@ compile: $(GENERATED_HEADER) $(GENERATED_SOURCE) $(MANIFEST)
 check: compile
 	$(PYTHON) $(MODEL_COMPILER) $(COMPILER_INPUT) \
 		--output-dir $(GENERATED_DIR) \
-		--model-dtype int8 --fraction-bits 5 \
+		--model-dtype $(MODEL_DTYPE) \
+		--fraction-bits $(FRACTION_BITS) \
 		--task-entries 8 --check
 	test -s $(GENERATED_HEADER)
 	test -s $(GENERATED_SOURCE)

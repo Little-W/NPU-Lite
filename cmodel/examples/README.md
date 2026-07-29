@@ -34,7 +34,32 @@ NPU C 驱动
 ```
 
 > [!important] 数值类型
-> 所有示例的模型输入、权重、中间张量和输出使用 INT8，矩阵乘法累加使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按 `INT8 → FP32 → INT8` 计算；FP32 只是复杂函数或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。
+> 常规模型和 `large_transformer/` 支持 INT4、INT8、INT16 三种张量类型，默认使用 INT8。三种默认小数位数分别为 Q2、Q5、Q8，矩阵乘法累加均使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按“整数 → FP32 → 整数”计算；FP32 只是函数计算或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。本文后续给出的固定数值、地址和测试输出均以默认 INT8 Q5 构建为例。
+
+可用以下命令分别运行一种数值类型，三种构建结果保存在不同目录中：
+
+```bash
+make -C rnn test MODEL_DTYPE=int4
+make -C gru test MODEL_DTYPE=int8
+make -C lstm test MODEL_DTYPE=int16
+make -C transformer test MODEL_DTYPE=int4
+make -C large_transformer test MODEL_DTYPE=int16
+```
+
+也可以一次检查全部常规模型的三种数值类型，或检查 23 万参数 Transformer 的三种数值类型：
+
+```bash
+make dtype-test
+make large-dtype-test
+```
+
+默认配置及输出目录如下：
+
+| `MODEL_DTYPE` | 小数位数 | 默认输出目录 |
+| --- | ---: | --- |
+| `int4` | 2 | `build-int4-q2/` |
+| `int8` | 5 | `build/` |
+| `int16` | 8 | `build-int16-q8/` |
 
 ## 1. 各模型分别解决什么问题
 
@@ -82,7 +107,7 @@ Transformer 使用含 `<pad>` 在内的 24 个词项。每个 token 有 32 个�
 
 ## 2. 整数编码
 
-示例统一使用 Q5 格式。一个 INT8 数值含 5 个小数位，对应比例为：
+下面以默认的 INT8 Q5 格式说明整数编码。一个 INT8 数值含 5 个小数位，对应比例为：
 
 $$
 \Delta=2^{-5}=\frac{1}{32}=0.03125.

@@ -50,12 +50,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         "million": 1_000_000,
         "large_matrix": 1_000_000,
     }[profile]
+    tensor_type = str(model.get("tensor_type", "int8"))
+    dtype_bits = {
+        "int4": 4,
+        "int8": 8,
+        "int16": 16,
+    }.get(tensor_type)
+    if dtype_bits is None:
+        raise RuntimeError(f"unsupported tensor type {tensor_type!r}")
     command_floor = 900 if profile == "large" else 1025
     command_ceiling = {
         "large": 1024,
         "million": 8192,
         "large_matrix": 16384,
     }[profile]
+    if profile == "large_matrix" and tensor_type == "int4":
+        command_ceiling = 20_000
     command_count = int(manifest["command_count"])
     weight_bytes = int(manifest["weight_bytes"])
     batches = manifest["command_batches"]
@@ -66,7 +76,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise RuntimeError(
             f"parameter count {parameters} is below the stress-test floor"
         )
-    if weight_bytes < parameter_floor:
+    weight_byte_floor = (
+        parameter_floor * dtype_bits + 7
+    ) // 8
+    if weight_bytes < weight_byte_floor:
         raise RuntimeError(
             f"weight image {weight_bytes} bytes is below the test floor"
         )
@@ -225,7 +238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "checks": {
             f"parameters_at_least_{parameter_floor}": True,
-            f"weight_bytes_at_least_{parameter_floor}": True,
+            f"weight_bytes_at_least_{weight_byte_floor}": True,
             "model_sha256_matches_manifest": True,
             f"command_count_at_least_{command_floor}": True,
             f"command_count_at_most_{command_ceiling}": True,

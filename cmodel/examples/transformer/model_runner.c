@@ -11,7 +11,7 @@
 #define MODEL_L1_BYTES NPU_REF_L1_BYTES
 #define MODEL_FEATURE_ELEMENTS (KT_TEST_TOKENS * KT_TEST_WIDTH)
 #define MODEL_LOGIT_ELEMENTS (KT_TEST_TOKENS * KT_TEST_CLASSES)
-#define MODEL_NEAR_LIMIT_INT8 \
+#define MODEL_NEAR_LIMIT \
     ((INT32_C(95) * (INT32_C(1) << KT_TEST_FRACTION_BITS) + \
       INT32_C(99)) / INT32_C(100))
 #define MODEL_SCALE \
@@ -40,9 +40,9 @@ typedef struct {
     int32_t maximum;
     int64_t value_sum;
     uint64_t value_square_sum;
-    uint32_t int8_extreme_count;
+    uint32_t fixed_extreme_count;
     uint32_t near_limit_count;
-    uint8_t seen[256];
+    uint8_t seen[KT_TEST_DTYPE_VALUES];
 } tensor_metrics_t;
 
 typedef struct {
@@ -66,19 +66,103 @@ static uint8_t model_l1[MODEL_L1_BYTES];
 static uint8_t model_system_memory[MODEL_SYSTEM_MEMORY_BYTES];
 static npu_example_cmodel_backend_t model_backend;
 
-static void put_i8(uint8_t *memory, size_t address, int8_t value)
+static size_t dtype_storage_bytes(uint8_t dtype, size_t elements)
 {
-    memory[address] = (uint8_t)value;
+    if (dtype == NPU_DRV_DTYPE_INT4) {
+        return (elements + 1u) / 2u;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT8) {
+        return elements;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT16) {
+        return elements * 2u;
+    }
+    return 0u;
 }
 
-static int8_t get_i8(const uint8_t *memory, size_t address)
+static int store_fixed_values(uint8_t *destination,
+                              size_t destination_bytes,
+                              uint8_t dtype,
+                              const int32_t *values,
+                              size_t elements)
 {
-    uint8_t bits = memory[address];
+    size_t index;
+    size_t required = dtype_storage_bytes(dtype, elements);
 
-    if ((bits & 0x80u) != 0u) {
-        return (int8_t)(-1 - (int32_t)(0xffu - bits));
+    if (destination == (uint8_t *)0 ||
+        values == (const int32_t *)0 ||
+        required == 0u ||
+        required != destination_bytes) {
+        return -1;
     }
-    return (int8_t)bits;
+    (void)memset(destination, 0, destination_bytes);
+    for (index = 0u; index < elements; index++) {
+        int32_t value = values[index];
+
+        if (value < KT_TEST_DTYPE_MIN || value > KT_TEST_DTYPE_MAX) {
+            return -1;
+        }
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (uint8_t)value & UINT8_C(0x0f);
+
+            if ((index & 1u) == 0u) {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0xf0)) |
+                    nibble;
+            } else {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0x0f)) |
+                    (uint8_t)(nibble << 4u);
+            }
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            destination[index] = (uint8_t)value;
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits = (uint16_t)value;
+
+            destination[index * 2u] = (uint8_t)bits;
+            destination[index * 2u + 1u] = (uint8_t)(bits >> 8u);
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int load_fixed_values(const uint8_t *source,
+                             size_t source_bytes,
+                             uint8_t dtype,
+                             int32_t *values,
+                             size_t elements)
+{
+    size_t index;
+
+    if (source == (const uint8_t *)0 ||
+        values == (int32_t *)0 ||
+        dtype_storage_bytes(dtype, elements) != source_bytes) {
+        return -1;
+    }
+    for (index = 0u; index < elements; index++) {
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (index & 1u) == 0u
+                                  ? source[index / 2u] & UINT8_C(0x0f)
+                                  : source[index / 2u] >> 4u;
+
+            values[index] = (nibble & UINT8_C(0x08)) != 0u
+                                ? (int32_t)nibble - 16
+                                : (int32_t)nibble;
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            values[index] = (int32_t)(int8_t)source[index];
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits =
+                (uint16_t)source[index * 2u] |
+                (uint16_t)((uint16_t)source[index * 2u + 1u] << 8u);
+
+            values[index] = (int32_t)(int16_t)bits;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 static int address_span_valid(uint64_t address, size_t bytes)
@@ -144,7 +228,6 @@ static int initialize_device_images(uint32_t sample)
     const keras_transformer_model_binding_t *word_input;
     const keras_transformer_model_binding_t *position_input;
     size_t fixture_offset;
-    uint32_t index;
 
     if (sample >= KT_TEST_SAMPLES ||
         KERAS_TRANSFORMER_MODEL_INPUT_COUNT != 2u ||
@@ -170,16 +253,20 @@ static int initialize_device_images(uint32_t sample)
     }
     word_input = &keras_transformer_model_inputs[0];
     position_input = &keras_transformer_model_inputs[1];
-    if (word_input->dtype != NPU_DRV_DTYPE_INT8 ||
-        position_input->dtype != NPU_DRV_DTYPE_INT8 ||
+    if (word_input->dtype != KT_TEST_MODEL_DTYPE ||
+        position_input->dtype != KT_TEST_MODEL_DTYPE ||
         word_input->rank != 3u || position_input->rank != 3u ||
         word_input->shape[0] != 1u || position_input->shape[0] != 1u ||
         word_input->shape[1] != KT_TEST_TOKENS ||
         position_input->shape[1] != KT_TEST_TOKENS ||
         word_input->shape[2] != KT_TEST_WIDTH ||
         position_input->shape[2] != KT_TEST_WIDTH ||
-        word_input->bytes != MODEL_FEATURE_ELEMENTS * sizeof(int8_t) ||
-        position_input->bytes != MODEL_FEATURE_ELEMENTS * sizeof(int8_t) ||
+        word_input->bytes != dtype_storage_bytes(
+                                 word_input->dtype,
+                                 MODEL_FEATURE_ELEMENTS) ||
+        position_input->bytes != dtype_storage_bytes(
+                                     position_input->dtype,
+                                     MODEL_FEATURE_ELEMENTS) ||
         !address_span_valid(word_input->ddr_addr, word_input->bytes) ||
         !address_span_valid(
             position_input->ddr_addr, position_input->bytes)) {
@@ -193,15 +280,19 @@ static int initialize_device_images(uint32_t sample)
         keras_transformer_model_weights,
         (size_t)KERAS_TRANSFORMER_MODEL_WEIGHT_BYTES);
     fixture_offset = (size_t)sample * MODEL_FEATURE_ELEMENTS;
-    for (index = 0u; index < MODEL_FEATURE_ELEMENTS; index++) {
-        put_i8(model_system_memory,
-               (size_t)word_input->ddr_addr +
-                   (size_t)index * sizeof(int8_t),
-               kt_test_word_input[fixture_offset + index]);
-        put_i8(model_system_memory,
-               (size_t)position_input->ddr_addr +
-                   (size_t)index * sizeof(int8_t),
-               kt_test_position_input[fixture_offset + index]);
+    if (store_fixed_values(
+            &model_system_memory[word_input->ddr_addr],
+            word_input->bytes,
+            word_input->dtype,
+            &kt_test_word_input[fixture_offset],
+            MODEL_FEATURE_ELEMENTS) != 0 ||
+        store_fixed_values(
+            &model_system_memory[position_input->ddr_addr],
+            position_input->bytes,
+            position_input->dtype,
+            &kt_test_position_input[fixture_offset],
+            MODEL_FEATURE_ELEMENTS) != 0) {
+        return -1;
     }
     return 0;
 }
@@ -467,17 +558,18 @@ static void tensor_metrics_init(tensor_metrics_t *metrics,
     (void)memset(metrics, 0, sizeof(*metrics));
     metrics->name = name;
     metrics->tolerance = tolerance;
-    metrics->minimum = 128;
-    metrics->maximum = -129;
+    metrics->minimum = KT_TEST_DTYPE_MAX + 1;
+    metrics->maximum = KT_TEST_DTYPE_MIN - 1;
 }
 
-static sample_stats_t sample_stats(const int8_t *values, uint32_t count)
+static sample_stats_t sample_stats(
+    const int32_t *values, uint32_t count)
 {
     sample_stats_t result;
     uint32_t index;
 
-    result.minimum = 128;
-    result.maximum = -129;
+    result.minimum = KT_TEST_DTYPE_MAX + 1;
+    result.maximum = KT_TEST_DTYPE_MIN - 1;
     result.sum = 0;
     result.square_sum = 0u;
     result.extreme_count = 0u;
@@ -494,10 +586,11 @@ static sample_stats_t sample_stats(const int8_t *values, uint32_t count)
         }
         result.sum += value;
         result.square_sum += (uint64_t)(value * value);
-        if (value == -128 || value == 127) {
+        if (value == KT_TEST_DTYPE_MIN ||
+            value == KT_TEST_DTYPE_MAX) {
             result.extreme_count++;
         }
-        if (magnitude >= MODEL_NEAR_LIMIT_INT8) {
+        if (magnitude >= MODEL_NEAR_LIMIT) {
             result.near_limit_count++;
         }
     }
@@ -514,13 +607,13 @@ static double stats_stddev(const sample_stats_t *stats, uint32_t count)
 }
 
 static void print_sample_stats(const char *label,
-                               const int8_t *values,
+                               const int32_t *values,
                                uint32_t count)
 {
     sample_stats_t stats = sample_stats(values, count);
 
     printf("%s min=%d max=%d mean=%.7f std=%.7f "
-           "int8_extreme=%u/%u abs_ge_0.95=%u/%u\n",
+           "fixed_extreme=%u/%u abs_ge_0.95=%u/%u\n",
            label,
            (int)stats.minimum,
            (int)stats.maximum,
@@ -533,8 +626,8 @@ static void print_sample_stats(const char *label,
 }
 
 static void update_tensor_metrics(tensor_metrics_t *metrics,
-                                  const int8_t *actual,
-                                  const int8_t *expected,
+                                  const int32_t *actual,
+                                  const int32_t *expected,
                                   uint32_t count)
 {
     uint32_t index;
@@ -566,13 +659,15 @@ static void update_tensor_metrics(tensor_metrics_t *metrics,
         }
         metrics->value_sum += value;
         metrics->value_square_sum += (uint64_t)(value * value);
-        if (value == -128 || value == 127) {
-            metrics->int8_extreme_count++;
+        if (value == KT_TEST_DTYPE_MIN ||
+            value == KT_TEST_DTYPE_MAX) {
+            metrics->fixed_extreme_count++;
         }
-        if (value_magnitude >= MODEL_NEAR_LIMIT_INT8) {
+        if (value_magnitude >= MODEL_NEAR_LIMIT) {
             metrics->near_limit_count++;
         }
-        metrics->seen[(uint8_t)((uint32_t)value + 128u)] = 1u;
+        metrics->seen[
+            (uint32_t)(value - KT_TEST_DTYPE_MIN)] = 1u;
     }
 }
 
@@ -581,7 +676,7 @@ static uint32_t unique_value_count(const tensor_metrics_t *metrics)
     uint32_t count = 0u;
     uint32_t index;
 
-    for (index = 0u; index < 256u; index++) {
+    for (index = 0u; index < KT_TEST_DTYPE_VALUES; index++) {
         count += metrics->seen[index] != 0u ? 1u : 0u;
     }
     return count;
@@ -599,9 +694,9 @@ static double tensor_stddev_real(const tensor_metrics_t *metrics)
     return sqrt(variance > 0.0 ? variance : 0.0) * MODEL_SCALE;
 }
 
-static void print_i8_vector(const char *label,
-                            const int8_t *values,
-                            uint32_t count)
+static void print_fixed_vector(const char *label,
+                               const int32_t *values,
+                               uint32_t count)
 {
     uint32_t index;
 
@@ -613,7 +708,7 @@ static void print_i8_vector(const char *label,
 }
 
 static void print_real_vector(const char *label,
-                              const int8_t *values,
+                              const int32_t *values,
                               uint32_t count)
 {
     uint32_t index;
@@ -628,8 +723,8 @@ static void print_real_vector(const char *label,
 }
 
 static void print_error_vector(const char *label,
-                               const int8_t *actual,
-                               const int8_t *expected,
+                               const int32_t *actual,
+                               const int32_t *expected,
                                uint32_t count,
                                int absolute)
 {
@@ -651,22 +746,22 @@ static void print_error_vector(const char *label,
 static int read_output(npu_driver_t *driver,
                        uint32_t output_index,
                        uint32_t last_dimension,
-                       int8_t *values,
+                       int32_t *values,
                        uint32_t element_count)
 {
     const keras_transformer_model_binding_t *binding;
-    uint32_t index;
 
     if (output_index >= KERAS_TRANSFORMER_MODEL_OUTPUT_COUNT) {
         return -1;
     }
     binding = &keras_transformer_model_outputs[output_index];
-    if (binding->dtype != NPU_DRV_DTYPE_INT8 ||
+    if (binding->dtype != KT_TEST_MODEL_DTYPE ||
         binding->rank != 3u ||
         binding->shape[0] != 1u ||
         binding->shape[1] != KT_TEST_TOKENS ||
         binding->shape[2] != last_dimension ||
-        binding->bytes != element_count * sizeof(int8_t) ||
+        binding->bytes != dtype_storage_bytes(
+                              binding->dtype, element_count) ||
         !address_span_valid(binding->ddr_addr, binding->bytes) ||
         npu_drv_sync_for_cpu(
             driver,
@@ -674,17 +769,17 @@ static int read_output(npu_driver_t *driver,
             binding->bytes) != NPU_DRV_OK) {
         return -1;
     }
-    for (index = 0u; index < element_count; index++) {
-        values[index] = get_i8(
-            model_system_memory,
-            (size_t)binding->ddr_addr + (size_t)index);
-    }
-    return 0;
+    return load_fixed_values(
+        &model_system_memory[binding->ddr_addr],
+        binding->bytes,
+        binding->dtype,
+        values,
+        element_count);
 }
 
 static void print_probe_result(const char *name,
-                               const int8_t *actual,
-                               const int8_t *expected,
+                               const int32_t *actual,
+                               const int32_t *expected,
                                uint32_t count,
                                uint32_t tolerance)
 {
@@ -753,9 +848,9 @@ static int check_outputs(npu_driver_t *driver,
                          uint32_t sample,
                          transformer_metrics_t *metrics)
 {
-    int8_t actual_probe1[MODEL_FEATURE_ELEMENTS];
-    int8_t actual_probe2[MODEL_FEATURE_ELEMENTS];
-    int8_t actual_logits[MODEL_LOGIT_ELEMENTS];
+    int32_t actual_probe1[MODEL_FEATURE_ELEMENTS];
+    int32_t actual_probe2[MODEL_FEATURE_ELEMENTS];
+    int32_t actual_logits[MODEL_LOGIT_ELEMENTS];
     int32_t keras_scores[KT_TEST_CLASSES] = {0};
     int32_t cmodel_scores[KT_TEST_CLASSES] = {0};
     size_t feature_offset = (size_t)sample * MODEL_FEATURE_ELEMENTS;
@@ -817,10 +912,10 @@ static int check_outputs(npu_driver_t *driver,
 
     for (token = 0u; token < KT_TEST_TOKENS; token++) {
         uint32_t token_id = kt_test_token_ids[token_offset + token];
-        const int8_t *word =
+        const int32_t *word =
             &kt_test_word_input[
                 feature_offset + (size_t)token * KT_TEST_WIDTH];
-        const int8_t *position =
+        const int32_t *position =
             &kt_test_position_input[
                 feature_offset + (size_t)token * KT_TEST_WIDTH +
                 KT_TEST_VOCAB_SIZE];
@@ -836,8 +931,8 @@ static int check_outputs(npu_driver_t *driver,
                kt_token_meanings[token_id],
                (unsigned)token_id,
                (int)word[token_id]);
-        print_i8_vector(
-            "  position_features_INT8",
+        print_fixed_vector(
+            "  position_features_fixed",
             position,
             KT_TEST_POSITION_WIDTH);
         print_real_vector(
@@ -869,19 +964,21 @@ static int check_outputs(npu_driver_t *driver,
     }
     printf("]\n");
     for (token = 0u; token < KT_TEST_TOKENS; token++) {
-        const int8_t *expected =
+        const int32_t *expected =
             &kt_test_logits[
                 logit_offset + (size_t)token * KT_TEST_CLASSES];
-        const int8_t *actual =
+        const int32_t *actual =
             &actual_logits[(size_t)token * KT_TEST_CLASSES];
 
         printf("logit_token position=%u role=%s word=%s\n",
                (unsigned)token,
                token < valid_length ? "valid" : "padding",
                kt_vocabulary[kt_test_token_ids[token_offset + token]]);
-        print_i8_vector("  Keras_INT8", expected, KT_TEST_CLASSES);
+        print_fixed_vector(
+            "  Keras_fixed", expected, KT_TEST_CLASSES);
         print_real_vector("  Keras_real", expected, KT_TEST_CLASSES);
-        print_i8_vector("  CModel_INT8", actual, KT_TEST_CLASSES);
+        print_fixed_vector(
+            "  CModel_fixed", actual, KT_TEST_CLASSES);
         print_real_vector("  CModel_real", actual, KT_TEST_CLASSES);
         print_error_vector(
             "  signed_error_lsb",
@@ -1129,8 +1226,8 @@ int main(void)
                    "within_%u_lsb=%u/%u max_abs_error_lsb=%u "
                    "mae_lsb=%.7f mse_lsb2=%.7f "
                    "distribution_min=%.7f max=%.7f mean=%.7f "
-                   "std=%.7f int8_extreme=%u/%u "
-                   "abs_ge_0.95=%u/%u unique_int8=%u\n",
+                   "std=%.7f fixed_extreme=%u/%u "
+                   "abs_ge_0.95=%u/%u unique_fixed=%u\n",
                    set->name,
                    (unsigned)set->exact_count,
                    (unsigned)set->element_count,
@@ -1147,7 +1244,7 @@ int main(void)
                    (double)set->value_sum * MODEL_SCALE /
                        (double)set->element_count,
                    tensor_stddev_real(set),
-                   (unsigned)set->int8_extreme_count,
+                   (unsigned)set->fixed_extreme_count,
                    (unsigned)set->element_count,
                    (unsigned)set->near_limit_count,
                    (unsigned)set->element_count,
@@ -1164,22 +1261,31 @@ int main(void)
                   metrics.logits.within_tolerance_count ==
                       metrics.logits.element_count &&
                   metrics.probe1.absolute_error_sum <=
-                      (uint64_t)metrics.probe1.element_count * 8u &&
+                      (uint64_t)metrics.probe1.element_count *
+                          KT_PROBE1_MEAN_ABS_LIMIT &&
                   metrics.probe2.absolute_error_sum <=
-                      (uint64_t)metrics.probe2.element_count * 5u &&
+                      (uint64_t)metrics.probe2.element_count *
+                          KT_PROBE2_MEAN_ABS_LIMIT &&
                   metrics.logits.absolute_error_sum <=
-                      (uint64_t)metrics.logits.element_count * 5u &&
-                  metrics.probe1.int8_extreme_count * 100u <=
-                      metrics.probe1.element_count &&
-                  metrics.probe2.int8_extreme_count * 100u <=
-                      metrics.probe2.element_count &&
-                  metrics.logits.int8_extreme_count * 100u <=
-                      metrics.logits.element_count &&
+                      (uint64_t)metrics.logits.element_count *
+                          KT_LOGIT_MEAN_ABS_LIMIT &&
+                  metrics.probe1.fixed_extreme_count * 100u <=
+                      metrics.probe1.element_count *
+                          KT_MAX_EXTREME_PERCENT &&
+                  metrics.probe2.fixed_extreme_count * 100u <=
+                      metrics.probe2.element_count *
+                          KT_MAX_EXTREME_PERCENT &&
+                  metrics.logits.fixed_extreme_count * 100u <=
+                      metrics.logits.element_count *
+                          KT_MAX_EXTREME_PERCENT &&
                   metrics.logits.near_limit_count * 100u <=
                       metrics.logits.element_count * 35u &&
-                  unique_value_count(&metrics.probe1) >= 16u &&
-                  unique_value_count(&metrics.probe2) >= 16u &&
-                  unique_value_count(&metrics.logits) >= 16u &&
+                  unique_value_count(&metrics.probe1) >=
+                      KT_MIN_UNIQUE_VALUES &&
+                  unique_value_count(&metrics.probe2) >=
+                      KT_MIN_UNIQUE_VALUES &&
+                  unique_value_count(&metrics.logits) >=
+                      KT_MIN_UNIQUE_VALUES &&
                   tensor_stddev_real(&metrics.probe1) >= 0.08 &&
                   tensor_stddev_real(&metrics.probe2) >= 0.08 &&
                   tensor_stddev_real(&metrics.logits) >= 0.08 &&

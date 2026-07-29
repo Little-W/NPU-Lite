@@ -67,13 +67,129 @@ static uint64_t fnv1a64_append(uint64_t hash, uint8_t value)
     return hash;
 }
 
-static uint64_t fnv1a64(const int8_t *values, uint32_t count)
+static uint64_t fnv1a64_bytes(
+    const uint8_t *values, uint32_t count)
 {
     uint64_t hash = UINT64_C(14695981039346656037);
     uint32_t index;
 
     for (index = 0u; index < count; index++) {
-        hash = fnv1a64_append(hash, (uint8_t)values[index]);
+        hash = fnv1a64_append(hash, values[index]);
+    }
+    return hash;
+}
+
+static size_t dtype_storage_bytes(uint8_t dtype, size_t elements)
+{
+    if (dtype == NPU_DRV_DTYPE_INT4) {
+        return (elements + 1u) / 2u;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT8) {
+        return elements;
+    }
+    if (dtype == NPU_DRV_DTYPE_INT16) {
+        return elements * 2u;
+    }
+    return 0u;
+}
+
+static int store_fixed_values(uint8_t *destination,
+                              size_t destination_bytes,
+                              uint8_t dtype,
+                              const int32_t *values,
+                              size_t elements)
+{
+    size_t index;
+
+    if (destination == (uint8_t *)0 ||
+        values == (const int32_t *)0 ||
+        dtype_storage_bytes(dtype, elements) != destination_bytes) {
+        return -1;
+    }
+    (void)memset(destination, 0, destination_bytes);
+    for (index = 0u; index < elements; index++) {
+        int32_t value = values[index];
+
+        if (value < LT_DTYPE_MIN || value > LT_DTYPE_MAX) {
+            return -1;
+        }
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (uint8_t)value & UINT8_C(0x0f);
+
+            if ((index & 1u) == 0u) {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0xf0)) |
+                    nibble;
+            } else {
+                destination[index / 2u] =
+                    (destination[index / 2u] & UINT8_C(0x0f)) |
+                    (uint8_t)(nibble << 4u);
+            }
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            destination[index] = (uint8_t)value;
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits = (uint16_t)value;
+
+            destination[index * 2u] = (uint8_t)bits;
+            destination[index * 2u + 1u] = (uint8_t)(bits >> 8u);
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int load_fixed_values(const uint8_t *source,
+                             size_t source_bytes,
+                             uint8_t dtype,
+                             int32_t *values,
+                             size_t elements)
+{
+    size_t index;
+
+    if (source == (const uint8_t *)0 ||
+        values == (int32_t *)0 ||
+        dtype_storage_bytes(dtype, elements) != source_bytes) {
+        return -1;
+    }
+    for (index = 0u; index < elements; index++) {
+        if (dtype == NPU_DRV_DTYPE_INT4) {
+            uint8_t nibble = (index & 1u) == 0u
+                                  ? source[index / 2u] & UINT8_C(0x0f)
+                                  : source[index / 2u] >> 4u;
+
+            values[index] = (nibble & UINT8_C(0x08)) != 0u
+                                ? (int32_t)nibble - 16
+                                : (int32_t)nibble;
+        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+            values[index] = (int32_t)(int8_t)source[index];
+        } else if (dtype == NPU_DRV_DTYPE_INT16) {
+            uint16_t bits =
+                (uint16_t)source[index * 2u] |
+                (uint16_t)((uint16_t)source[index * 2u + 1u] << 8u);
+
+            values[index] = (int32_t)(int16_t)bits;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static uint64_t fnv1a64_fixed(
+    const int32_t *values, uint32_t count)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint32_t index;
+
+    for (index = 0u; index < count; index++) {
+        uint32_t bits = (uint32_t)values[index];
+        uint32_t byte;
+
+        for (byte = 0u; byte < 4u; byte++) {
+            hash = fnv1a64_append(
+                hash, (uint8_t)(bits >> (byte * 8u)));
+        }
     }
     return hash;
 }
@@ -377,10 +493,8 @@ static int write_rtl_fixture_manifest(const char *path)
     const model_model_binding_t *probe = &model_model_outputs[0];
     const model_model_binding_t *logits =
         &model_model_outputs[LT_OUTPUT_COUNT - 1u];
-    const int8_t *probe_values =
-        (const int8_t *)&model_ddr[probe->ddr_addr];
-    const int8_t *logit_values =
-        (const int8_t *)&model_ddr[logits->ddr_addr];
+    const uint8_t *probe_values = &model_ddr[probe->ddr_addr];
+    const uint8_t *logit_values = &model_ddr[logits->ddr_addr];
     uint32_t dma_operations = 0u;
     uint32_t matrix_operations = 0u;
     uint32_t vector_operations = 0u;
@@ -528,8 +642,8 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)model_model_config.gaddr_region_bytes[5],
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_BASE,
             (unsigned long long)MODEL_MODEL_M_AXI_ADDR_LIMIT,
-            (unsigned long long)fnv1a64(
-                (const int8_t *)model_model_weights,
+            (unsigned long long)fnv1a64_bytes(
+                model_model_weights,
                 MODEL_MODEL_WEIGHT_BYTES),
             (unsigned)MODEL_L1_BYTES,
             (unsigned)MODEL_MODEL_L1_ALLOCATION_END,
@@ -537,15 +651,15 @@ static int write_rtl_fixture_manifest(const char *path)
             (unsigned)MODEL_DDR_BYTES,
             (unsigned long long)input->ddr_addr,
             (unsigned)input->bytes,
-            (unsigned long long)fnv1a64(
-                lt_input_int8, LT_INPUT_ELEMENTS),
+            (unsigned long long)fnv1a64_bytes(
+                &model_ddr[input->ddr_addr], input->bytes),
             (unsigned long long)probe->ddr_addr,
             (unsigned)probe->bytes,
-            (unsigned long long)fnv1a64(
+            (unsigned long long)fnv1a64_bytes(
                 probe_values, probe->bytes),
             (unsigned long long)logits->ddr_addr,
             (unsigned)logits->bytes,
-            (unsigned long long)fnv1a64(
+            (unsigned long long)fnv1a64_bytes(
                 logit_values, logits->bytes),
             (unsigned)dma_operations,
             (unsigned)matrix_operations,
@@ -608,8 +722,8 @@ static int write_rtl_fixture(const char *directory)
             MODEL_MODEL_WEIGHT_BYTES) != 0 ||
         write_byte_hex_file(
             input_path,
-            (const uint8_t *)lt_input_int8,
-            LT_INPUT_ELEMENTS) != 0 ||
+            &model_ddr[model_model_inputs[0].ddr_addr],
+            model_model_inputs[0].bytes) != 0 ||
         write_byte_hex_file(
             probe_path,
             &model_ddr[probe->ddr_addr],
@@ -651,12 +765,13 @@ static int initialize_images(void)
         return -1;
     }
     input = &model_model_inputs[0];
-    if (input->dtype != NPU_DRV_DTYPE_INT8 ||
+    if (input->dtype != LT_MODEL_DTYPE ||
         input->rank != 3u ||
         input->shape[0] != 1u ||
         input->shape[1] != LT_TOKENS ||
         input->shape[2] != LT_WIDTH ||
-        input->bytes != LT_INPUT_ELEMENTS ||
+        input->bytes != dtype_storage_bytes(
+                            input->dtype, LT_INPUT_ELEMENTS) ||
         !address_span_valid(input->ddr_addr, input->bytes)) {
         return -1;
     }
@@ -666,10 +781,14 @@ static int initialize_images(void)
         &model_ddr[MODEL_MODEL_WEIGHT_BASE_DDR],
         model_model_weights,
         (size_t)MODEL_MODEL_WEIGHT_BYTES);
-    (void)memcpy(
+    if (store_fixed_values(
         &model_ddr[input->ddr_addr],
-        lt_input_int8,
-        LT_INPUT_ELEMENTS);
+        input->bytes,
+        input->dtype,
+        lt_input_fixed,
+        LT_INPUT_ELEMENTS) != 0) {
+        return -1;
+    }
     return 0;
 }
 
@@ -837,7 +956,7 @@ static int execute_model(void)
         const model_model_binding_t *binding =
             &model_model_outputs[output];
 
-        if (binding->dtype != NPU_DRV_DTYPE_INT8 ||
+        if (binding->dtype != LT_MODEL_DTYPE ||
             !address_span_valid(binding->ddr_addr, binding->bytes) ||
             npu_drv_sync_for_cpu(
                 &driver,
@@ -860,9 +979,9 @@ static int execute_model(void)
     return 0;
 }
 
-static void print_i8_prefix(const char *name,
-                            const int8_t *values,
-                            uint32_t count)
+static void print_fixed_prefix(const char *name,
+                               const int32_t *values,
+                               uint32_t count)
 {
     uint32_t shown = count < 32u ? count : 32u;
     uint32_t index;
@@ -886,12 +1005,14 @@ static int validate_binding(uint32_t index)
     binding = &model_model_outputs[index];
     expected_last_dimension =
         index < LT_ENCODER_BLOCKS ? LT_WIDTH : LT_OUTPUT_FEATURES;
-    if (binding->dtype != NPU_DRV_DTYPE_INT8 ||
+    if (binding->dtype != LT_MODEL_DTYPE ||
         binding->rank != 3u ||
         binding->shape[0] != 1u ||
         binding->shape[1] != LT_TOKENS ||
         binding->shape[2] != expected_last_dimension ||
-        binding->bytes != lt_output_elements[index] ||
+        binding->bytes != dtype_storage_bytes(
+                              binding->dtype,
+                              lt_output_elements[index]) ||
         !address_span_valid(binding->ddr_addr, binding->bytes)) {
         return -1;
     }
@@ -902,10 +1023,12 @@ static int compare_output(uint32_t output,
                           output_metrics_t *metrics)
 {
     const model_model_binding_t *binding;
-    const int8_t *actual;
-    const int8_t *expected;
-    uint8_t expected_seen[256];
-    uint8_t actual_seen[256];
+    int32_t actual[LT_PROBE_ELEMENTS];
+    const int32_t *expected;
+    uint8_t expected_seen[
+        (uint32_t)(LT_DTYPE_MAX - LT_DTYPE_MIN + 1)];
+    uint8_t actual_seen[
+        (uint32_t)(LT_DTYPE_MAX - LT_DTYPE_MIN + 1)];
     uint32_t elements;
     uint32_t index;
 
@@ -914,9 +1037,17 @@ static int compare_output(uint32_t output,
         return -1;
     }
     binding = &model_model_outputs[output];
-    actual = (const int8_t *)&model_ddr[binding->ddr_addr];
     expected = lt_expected_output[output];
     elements = lt_output_elements[output];
+    if (elements > LT_PROBE_ELEMENTS ||
+        load_fixed_values(
+            &model_ddr[binding->ddr_addr],
+            binding->bytes,
+            binding->dtype,
+            actual,
+            elements) != 0) {
+        return -1;
+    }
     (void)memset(metrics, 0, sizeof(*metrics));
     (void)memset(expected_seen, 0, sizeof(expected_seen));
     (void)memset(actual_seen, 0, sizeof(actual_seen));
@@ -941,15 +1072,19 @@ static int compare_output(uint32_t output,
         metrics->expected_nonzero += expected[index] != 0 ? 1u : 0u;
         metrics->actual_nonzero += value != 0 ? 1u : 0u;
         expected_seen[
-            (uint32_t)((int32_t)expected[index] + 128)] = 1u;
-        actual_seen[(uint32_t)(value + 128)] = 1u;
+            (uint32_t)(expected[index] - LT_DTYPE_MIN)] = 1u;
+        actual_seen[
+            (uint32_t)(value - LT_DTYPE_MIN)] = 1u;
         metrics->expected_energy +=
             (uint64_t)((int32_t)expected[index] *
                        (int32_t)expected[index]);
         metrics->actual_energy +=
             (uint64_t)(value * value);
         metrics->saturation_count +=
-            value == -128 || value == 127 ? 1u : 0u;
+            value == LT_DTYPE_MIN ||
+                    value == LT_DTYPE_MAX
+                ? 1u
+                : 0u;
         if (value < metrics->minimum) {
             metrics->minimum = value;
         }
@@ -957,14 +1092,16 @@ static int compare_output(uint32_t output,
             metrics->maximum = value;
         }
     }
-    for (index = 0u; index < 256u; index++) {
+    for (index = 0u;
+         index < (uint32_t)(LT_DTYPE_MAX - LT_DTYPE_MIN + 1);
+         index++) {
         metrics->expected_unique += expected_seen[index] != 0u ? 1u : 0u;
         metrics->actual_unique += actual_seen[index] != 0u ? 1u : 0u;
     }
-    metrics->expected_hash = fnv1a64(expected, elements);
-    metrics->actual_hash = fnv1a64(actual, elements);
-    print_i8_prefix("  Keras_INT8", expected, elements);
-    print_i8_prefix("  CModel_INT8", actual, elements);
+    metrics->expected_hash = fnv1a64_fixed(expected, elements);
+    metrics->actual_hash = fnv1a64_fixed(actual, elements);
+    print_fixed_prefix("  Keras_fixed", expected, elements);
+    print_fixed_prefix("  CModel_fixed", actual, elements);
     (void)printf(
         "%s elements=%u exact=%u/%u within_%u_lsb=%u/%u "
         "max_abs_error_lsb=%u mae_lsb=%.7f rmse_lsb=%.7f "
@@ -1155,21 +1292,28 @@ int main(void)
         (unsigned)operation_name_prefix_count("__l1_load_"),
         (unsigned)operation_name_prefix_count("__l1_reload_"),
         (unsigned)operation_name_prefix_count("__l1_spill_"));
-    print_i8_prefix(
-        "input_INT8", lt_input_int8, LT_INPUT_ELEMENTS);
+    print_fixed_prefix(
+        "input_fixed", lt_input_fixed, LT_INPUT_ELEMENTS);
     (void)printf(
-        "input elements=%u hash=%016llx Q%u_scale=%.9f\n",
+        "input dtype=%s elements=%u hash=%016llx "
+        "Q%u_scale=%.9f\n",
+        LT_DTYPE_NAME,
         (unsigned)LT_INPUT_ELEMENTS,
-        (unsigned long long)fnv1a64(
-            lt_input_int8, LT_INPUT_ELEMENTS),
+        (unsigned long long)fnv1a64_fixed(
+            lt_input_fixed, LT_INPUT_ELEMENTS),
         (unsigned)LT_FRACTION_BITS,
         1.0 / (double)(UINT32_C(1) << LT_FRACTION_BITS));
 
     CHECK(execute_model());
     for (output = 0u; output < LT_OUTPUT_COUNT; output++) {
         double mae;
+        uint32_t maximum_saturation;
 
         CHECK(compare_output(output, &metrics[output]));
+        maximum_saturation =
+            LT_MODEL_DTYPE == NPU_DRV_DTYPE_INT4
+                ? metrics[output].elements / 4u
+                : 0u;
         mae =
             (double)metrics[output].absolute_error_sum /
             (double)metrics[output].elements;
@@ -1184,7 +1328,8 @@ int main(void)
                 metrics[output].expected_energy ||
             metrics[output].actual_energy >
                 metrics[output].expected_energy * UINT64_C(4) ||
-            metrics[output].saturation_count != 0u) {
+            metrics[output].saturation_count >
+                maximum_saturation) {
             passed = 0;
         }
     }
