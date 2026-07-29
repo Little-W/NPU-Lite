@@ -27,6 +27,7 @@ rtl_snapshot/engines/npu_matrix_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_segmented_adder64.sv
 rtl_snapshot/engines/npu_matrix_psum_pipeline.sv
 rtl_snapshot/engines/npu_matrix_outer_accum_bank.sv
+rtl_snapshot/engines/npu_matrix_outer_operand_packer.sv
 rtl_snapshot/engines/npu_matrix_multi_dtype_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_engine.sv
 rtl_snapshot/engines/npu_matrix_context_dispatch.sv

@@ -20,6 +20,7 @@ MATRIX_SRCS := \
 	npu_matrix_segmented_adder64.sv \
 	npu_matrix_psum_pipeline.sv \
 	npu_matrix_outer_accum_bank.sv \
+	npu_matrix_outer_operand_packer.sv \
 	npu_matrix_multi_dtype_outer_engine.sv \
 	npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
@@ -45,8 +46,8 @@ MV_ENGINE_SRCS := \
 	npu_matrix_vector_engine.sv
 
 .PHONY: all test lint dma matrix matrix-outer matrix-multi-precision \
-	matrix-psum-pipeline matrix-outer-accum matrix-multi-dtype-outer \
-	matrix-dual-context \
+	matrix-psum-pipeline matrix-outer-accum matrix-outer-packer \
+	matrix-multi-dtype-outer matrix-dual-context \
 	matrix-context-l1-stage \
 	shared-mac \
 	vector vector-fast complex mv-infra \
@@ -150,7 +151,21 @@ matrix-outer-accum:
 		$(PKG) npu_matrix_outer_accum_bank.sv \
 		tb/tb_npu_matrix_outer_accum_bank.sv
 
-matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum
+matrix-outer-packer:
+	mkdir -p $(OBJ_ROOT)/matrix-outer-packer
+	iverilog -g2012 -s tb_npu_matrix_outer_operand_packer \
+		-o $(OBJ_ROOT)/matrix-outer-packer/tb_npu_matrix_outer_operand_packer.vvp \
+		$(PKG) npu_matrix_outer_operand_packer.sv \
+		tb/tb_npu_matrix_outer_operand_packer.sv
+	vvp $(OBJ_ROOT)/matrix-outer-packer/tb_npu_matrix_outer_operand_packer.vvp
+	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_outer_operand_packer \
+		--timing --timescale 1ns/1ps \
+		$(PKG) npu_matrix_outer_operand_packer.sv \
+		tb/tb_npu_matrix_outer_operand_packer.sv
+
+matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum \
+	matrix-outer-packer
 	mkdir -p $(OBJ_ROOT)/matrix-multi-dtype-outer
 	iverilog -g2012 -s tb_npu_matrix_multi_dtype_outer_engine \
 		-o $(OBJ_ROOT)/matrix-multi-dtype-outer/tb_npu_matrix_multi_dtype_outer_engine.vvp \
@@ -158,6 +173,7 @@ matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_psum_pipeline.sv \
 		npu_matrix_outer_accum_bank.sv \
+		npu_matrix_outer_operand_packer.sv \
 		npu_matrix_multi_dtype_outer_engine.sv \
 		$(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_multi_dtype_outer_engine.sv
@@ -284,6 +300,7 @@ lint: mv-infra-lint
 		npu_matrix_segmented_adder64.sv \
 		npu_matrix_psum_pipeline.sv \
 		npu_matrix_outer_accum_bank.sv \
+		npu_matrix_outer_operand_packer.sv \
 		npu_matrix_multi_dtype_outer_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_shared_mac_pe_array \

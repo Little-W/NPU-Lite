@@ -142,8 +142,10 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic signed [15:0] b_local_q [0:3][0:15];
   logic signed [63:0] output_accum_value;
 
-  logic [63:0] core_operand_a [0:3];
-  logic [63:0] core_operand_b [0:3];
+  wire [255:0] a_local_flat;
+  wire [1023:0] b_local_flat;
+  logic [255:0] packed_operand_a;
+  logic [255:0] packed_operand_b;
   logic [7:0] pe_request_sequence_q;
   logic psum_request_slot_ready;
   logic psum_response_update;
@@ -556,29 +558,6 @@ module npu_matrix_multi_dtype_outer_engine #(
     end
   endfunction
 
-  function automatic integer group_row_index(
-    input integer group_value,
-    input logic [2:0] bundle_count
-  );
-    case (bundle_count)
-      3'd1: return group_value;
-      3'd2: return group_value >> 1;
-      default: return 0;
-    endcase
-  endfunction
-
-  function automatic integer group_col_base(
-    input integer group_value,
-    input logic [2:0] bundle_count,
-    input logic [2:0] lanes_per_group
-  );
-    case (bundle_count)
-      3'd1: return 0;
-      3'd2: return (group_value & 1) * lanes_per_group;
-      default: return group_value * lanes_per_group;
-    endcase
-  endfunction
-
   task automatic fail_task(
     input logic [7:0] fail_status,
     input logic [47:0] fail_addr
@@ -593,61 +572,34 @@ module npu_matrix_multi_dtype_outer_engine #(
     end
   endtask
 
-  integer pack_group;
-  integer pack_col;
-  integer pack_k;
-  always_comb begin : pack_core_operands
-    integer local_row;
-    integer local_col;
-    integer logical_index;
-
-    for (pack_group = 0; pack_group < 4; pack_group++) begin
-      core_operand_a[pack_group] = 64'd0;
-      core_operand_b[pack_group] = 64'd0;
-      local_row =
-        group_row_index(pack_group, col_bundle_count_q);
-      for (pack_col = 0; pack_col < 4; pack_col++) begin
-        local_col =
-          group_col_base(
-            pack_group, col_bundle_count_q, u_q
-          ) + pack_col;
-        for (pack_k = 0; pack_k < 4; pack_k++) begin
-          logical_index = pack_col * u_q + pack_k;
-          if (
-            pack_col < u_q &&
-            pack_k < valid_k_q &&
-            local_row < valid_rows_q &&
-            local_col < valid_cols_q
-          ) begin
-            case (dtype_q)
-              NPU_DTYPE_INT16: begin
-                core_operand_a[pack_group][15:0] =
-                  a_local_q[local_row][pack_k];
-                core_operand_b[pack_group][15:0] =
-                  b_local_q[pack_k][local_col];
-              end
-              NPU_DTYPE_INT8: begin
-                core_operand_a[pack_group][
-                  logical_index * 8 +: 8
-                ] = a_local_q[local_row][pack_k][7:0];
-                core_operand_b[pack_group][
-                  logical_index * 8 +: 8
-                ] = b_local_q[pack_k][local_col][7:0];
-              end
-              default: begin
-                core_operand_a[pack_group][
-                  logical_index * 4 +: 4
-                ] = a_local_q[local_row][pack_k][3:0];
-                core_operand_b[pack_group][
-                  logical_index * 4 +: 4
-                ] = b_local_q[pack_k][local_col][3:0];
-              end
-            endcase
-          end
-        end
-      end
+  for (genvar flat_a_row = 0; flat_a_row < 4;
+       flat_a_row++) begin : g_flat_a_row
+    for (genvar flat_a_k = 0; flat_a_k < 4;
+         flat_a_k++) begin : g_flat_a_k
+      assign a_local_flat[
+        (flat_a_row * 4 + flat_a_k) * 16 +: 16
+      ] = a_local_q[flat_a_row][flat_a_k];
     end
   end
+
+  for (genvar flat_b_k = 0; flat_b_k < 4;
+       flat_b_k++) begin : g_flat_b_k
+    for (genvar flat_b_col = 0; flat_b_col < 16;
+         flat_b_col++) begin : g_flat_b_col
+      assign b_local_flat[
+        (flat_b_k * 16 + flat_b_col) * 16 +: 16
+      ] = b_local_q[flat_b_k][flat_b_col];
+    end
+  end
+
+  npu_matrix_outer_operand_packer u_operand_packer (
+    .dtype_i(dtype_q),
+    .col_bundle_count_i(col_bundle_count_q),
+    .a_local_i(a_local_flat),
+    .b_local_i(b_local_flat),
+    .operand_a_o(packed_operand_a),
+    .operand_b_o(packed_operand_b)
+  );
 
   always_comb begin : drive_pe_request
     pe_req_valid_o =
@@ -658,14 +610,8 @@ module npu_matrix_multi_dtype_outer_engine #(
     pe_req_dtype_a_o = dtype_q;
     pe_req_dtype_b_o = dtype_q;
     pe_req_group_enable_o = 4'b1111;
-    pe_req_operand_a_o = 256'd0;
-    pe_req_operand_b_o = 256'd0;
-    for (integer pe_group = 0; pe_group < 4; pe_group++) begin
-      pe_req_operand_a_o[pe_group * 64 +: 64] =
-        core_operand_a[pe_group];
-      pe_req_operand_b_o[pe_group * 64 +: 64] =
-        core_operand_b[pe_group];
-    end
+    pe_req_operand_a_o = packed_operand_a;
+    pe_req_operand_b_o = packed_operand_b;
   end
 
   npu_matrix_psum_pipeline u_psum_pipeline (
