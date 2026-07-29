@@ -94,8 +94,6 @@ module npu_matrix_multi_dtype_outer_engine #(
     ST_DONE
   } state_t;
 
-  localparam integer PSUM_WORDS = 4096;
-
   state_t state_q;
 
   logic [7:0] opcode_q;
@@ -138,12 +136,12 @@ module npu_matrix_multi_dtype_outer_engine #(
   logic [60:0] b_read_cache_tag_q;
   logic [63:0] b_read_cache_data_q;
 
-  logic signed [15:0] a_local_q [0:3][0:3];
-  logic signed [15:0] b_local_q [0:3][0:15];
   logic signed [63:0] output_accum_value;
 
-  wire [255:0] a_local_flat;
-  wire [1023:0] b_local_flat;
+  logic [255:0] a_local_flat;
+  logic [1023:0] b_local_flat;
+  logic a_buffer_write_valid;
+  logic b_buffer_write_valid;
   logic [255:0] packed_operand_a;
   logic [255:0] packed_operand_b;
   logic [7:0] pe_request_sequence_q;
@@ -156,6 +154,11 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   logic [63:0] c_write_data_q;
   logic [7:0] c_write_strobe_q;
+  logic [31:0] output_local_psum_data;
+  logic [63:0] output_direct_write_data;
+  logic [7:0] output_direct_write_strobe;
+  logic [63:0] output_merged_write_data;
+  logic [7:0] output_merged_write_strobe;
 
   logic psum_ram_read_en;
   logic psum_ram_write_en;
@@ -378,76 +381,55 @@ module npu_matrix_multi_dtype_outer_engine #(
     n_remaining >= {27'd0, selected_col_span}
       ? selected_col_span : n_remaining[4:0];
 
-  wire [31:0] global_a_row =
-    row_base_q + {29'd0, a_load_row_q};
-  wire [31:0] global_a_k =
-    k_block_base_q + {27'd0, k_step_q} +
-    {29'd0, a_load_k_q};
-  wire [63:0] a_row_offset =
-    {32'd0, global_a_row} * {32'd0, lda_bytes_q};
-  wire [63:0] a_element_offset =
-    dtype_q == NPU_DTYPE_INT4
-      ? {33'd0, global_a_k[31:1]} :
-    dtype_q == NPU_DTYPE_INT8
-      ? {32'd0, global_a_k} :
-      {31'd0, global_a_k, 1'b0};
-  wire [63:0] a_element_addr =
-    a_base_q + a_row_offset + a_element_offset;
-  wire [63:0] a_beat_addr = {a_element_addr[63:3], 3'b000};
+  logic [63:0] a_beat_addr;
+  logic [2:0] a_byte_lane;
+  logic a_high_nibble;
   wire a_read_cache_hit =
     a_read_cache_valid_q &&
     a_read_cache_tag_q == a_beat_addr[63:3];
 
-  wire [31:0] global_b_k =
-    k_block_base_q + {27'd0, k_step_q} +
-    {29'd0, b_load_k_q};
-  wire [31:0] global_b_col =
-    col_base_q + {27'd0, b_load_col_q};
-  wire [63:0] b_element_index =
-    (
-      (
-        (
-          {32'd0, global_b_k[31:4]} *
-          {32'd0, b_n_tiles_q}
-        ) +
-        {35'd0, global_b_col[31:3]}
-      ) << 7
-    ) +
-    {57'd0, global_b_k[3:0], 3'b000} +
-    {61'd0, global_b_col[2:0]};
-  wire [63:0] b_element_offset =
-    dtype_q == NPU_DTYPE_INT4
-      ? b_element_index >> 1 :
-    dtype_q == NPU_DTYPE_INT8
-      ? b_element_index :
-      b_element_index << 1;
-  wire [63:0] b_element_addr = b_base_q + b_element_offset;
-  wire [63:0] b_beat_addr = {b_element_addr[63:3], 3'b000};
+  logic [63:0] b_beat_addr;
+  logic [2:0] b_byte_lane;
+  logic b_high_nibble;
   wire b_read_cache_hit =
     b_read_cache_valid_q &&
     b_read_cache_tag_q == b_beat_addr[63:3];
 
-  wire [31:0] global_c_row =
-    row_base_q + {29'd0, output_row_q};
-  wire [31:0] global_c_col =
-    col_base_q + {27'd0, output_col_q};
-  wire [63:0] c_element_offset =
-    c_dtype_q == NPU_DTYPE_INT4
-      ? {33'd0, global_c_col[31:1]} :
-    c_dtype_q == NPU_DTYPE_INT8
-      ? {32'd0, global_c_col} :
-    c_dtype_q == NPU_DTYPE_INT16
-      ? {31'd0, global_c_col, 1'b0} :
-      {30'd0, global_c_col, 2'b00};
-  wire [63:0] c_element_addr =
-    c_base_q +
-    ({32'd0, global_c_row} * {32'd0, ldc_bytes_q}) +
-    c_element_offset;
-  wire [63:0] c_beat_addr = {c_element_addr[63:3], 3'b000};
-  wire [11:0] current_psum_addr = {
-    global_c_row[5:0],
-    global_c_col[5:0]
-  };
+  logic [63:0] c_beat_addr;
+  logic [2:0] c_byte_lane;
+  logic c_high_nibble;
+  logic [11:0] current_psum_addr;
+
+  npu_matrix_outer_address_gen u_address_gen (
+    .dtype_i(dtype_q),
+    .c_dtype_i(c_dtype_q),
+    .row_base_i(row_base_q),
+    .col_base_i(col_base_q),
+    .k_block_base_i(k_block_base_q),
+    .k_step_i(k_step_q),
+    .a_load_row_i(a_load_row_q),
+    .a_load_k_i(a_load_k_q),
+    .b_load_k_i(b_load_k_q),
+    .b_load_col_i(b_load_col_q),
+    .output_row_i(output_row_q),
+    .output_col_i(output_col_q),
+    .lda_bytes_i(lda_bytes_q),
+    .ldc_bytes_i(ldc_bytes_q),
+    .b_n_tiles_i(b_n_tiles_q),
+    .a_base_i(a_base_q),
+    .b_base_i(b_base_q),
+    .c_base_i(c_base_q),
+    .a_beat_addr_o(a_beat_addr),
+    .a_byte_lane_o(a_byte_lane),
+    .a_high_nibble_o(a_high_nibble),
+    .b_beat_addr_o(b_beat_addr),
+    .b_byte_lane_o(b_byte_lane),
+    .b_high_nibble_o(b_high_nibble),
+    .c_beat_addr_o(c_beat_addr),
+    .c_byte_lane_o(c_byte_lane),
+    .c_high_nibble_o(c_high_nibble),
+    .psum_addr_o(current_psum_addr)
+  );
 
   wire [31:0] k_block_remaining =
     matrix_k_q - k_block_base_q;
@@ -480,83 +462,16 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   wire [63:0] loaded_a_value = load_element(
     a_read_cache_hit ? a_read_cache_data_q : l1_rsp_rdata_i,
-    a_element_addr[2:0],
-    dtype_q == NPU_DTYPE_INT4 && global_a_k[0],
+    a_byte_lane,
+    a_high_nibble,
     dtype_q
   );
   wire [63:0] loaded_b_value = load_element(
     b_read_cache_hit ? b_read_cache_data_q : l1_rsp_rdata_i,
-    b_element_addr[2:0],
-    dtype_q == NPU_DTYPE_INT4 && b_element_index[0],
+    b_byte_lane,
+    b_high_nibble,
     dtype_q
   );
-
-  function automatic logic [31:0] add_int32_saturate(
-    input logic signed [63:0] accumulator,
-    input logic [31:0] old_value
-  );
-    logic signed [64:0] sum;
-    begin
-      sum =
-        {accumulator[63], accumulator} +
-        {{33{old_value[31]}}, old_value};
-      if (sum < -65'sd2147483648)
-        return 32'h8000_0000;
-      if (sum > 65'sd2147483647)
-        return 32'h7fff_ffff;
-      return sum[31:0];
-    end
-  endfunction
-
-  function automatic logic signed [63:0] round_shift_nearest_even(
-    input logic signed [63:0] value,
-    input logic [7:0] shift
-  );
-    logic negative;
-    logic [63:0] magnitude;
-    logic [63:0] quotient;
-    logic [63:0] remainder;
-    logic [63:0] halfway;
-    logic increment;
-    logic [63:0] rounded_magnitude;
-    begin
-      negative = value < 0;
-      magnitude =
-        negative ? $unsigned(-value) : $unsigned(value);
-      if (shift == 0) begin
-        quotient = magnitude;
-        remainder = 64'd0;
-        halfway = 64'd0;
-        increment = 1'b0;
-      end else begin
-        quotient = magnitude >> shift;
-        remainder = magnitude & ((64'd1 << shift) - 1'b1);
-        halfway = 64'd1 << (shift - 1'b1);
-        increment =
-          remainder > halfway ||
-          (remainder == halfway && quotient[0]);
-      end
-      rounded_magnitude =
-        quotient + {{63{1'b0}}, increment};
-      if (negative)
-        return -$signed(rounded_magnitude);
-      return $signed(rounded_magnitude);
-    end
-  endfunction
-
-  function automatic logic signed [31:0] requant_output32(
-    input logic signed [63:0] value,
-    input logic [7:0] shift,
-    input logic [1:0] dtype
-  );
-    begin
-      return 32'(
-        clip_to_dtype(
-          round_shift_nearest_even(value, shift), dtype
-        )
-      );
-    end
-  endfunction
 
   task automatic fail_task(
     input logic [7:0] fail_status,
@@ -572,25 +487,35 @@ module npu_matrix_multi_dtype_outer_engine #(
     end
   endtask
 
-  for (genvar flat_a_row = 0; flat_a_row < 4;
-       flat_a_row++) begin : g_flat_a_row
-    for (genvar flat_a_k = 0; flat_a_k < 4;
-         flat_a_k++) begin : g_flat_a_k
-      assign a_local_flat[
-        (flat_a_row * 4 + flat_a_k) * 16 +: 16
-      ] = a_local_q[flat_a_row][flat_a_k];
-    end
-  end
+  assign a_buffer_write_valid =
+    (state_q == ST_A_REQ && a_read_cache_hit) ||
+    (
+      state_q == ST_A_RSP &&
+      l1_rsp_valid_i &&
+      l1_rsp_status_i == 0
+    );
+  assign b_buffer_write_valid =
+    (state_q == ST_B_REQ && b_read_cache_hit) ||
+    (
+      state_q == ST_B_RSP &&
+      l1_rsp_valid_i &&
+      l1_rsp_status_i == 0
+    );
 
-  for (genvar flat_b_k = 0; flat_b_k < 4;
-       flat_b_k++) begin : g_flat_b_k
-    for (genvar flat_b_col = 0; flat_b_col < 16;
-         flat_b_col++) begin : g_flat_b_col
-      assign b_local_flat[
-        (flat_b_k * 16 + flat_b_col) * 16 +: 16
-      ] = b_local_q[flat_b_k][flat_b_col];
-    end
-  end
+  npu_matrix_outer_operand_buffer u_operand_buffer (
+    .clk_i(clk_i),
+    .clear_i(state_q == ST_START_K_STEP),
+    .a_write_valid_i(a_buffer_write_valid),
+    .a_write_row_i(a_load_row_q[1:0]),
+    .a_write_k_i(a_load_k_q[1:0]),
+    .a_write_data_i(loaded_a_value[15:0]),
+    .b_write_valid_i(b_buffer_write_valid),
+    .b_write_k_i(b_load_k_q[1:0]),
+    .b_write_col_i(b_load_col_q[3:0]),
+    .b_write_data_i(loaded_b_value[15:0]),
+    .a_local_o(a_local_flat),
+    .b_local_o(b_local_flat)
+  );
 
   npu_matrix_outer_operand_packer u_operand_packer (
     .dtype_i(dtype_q),
@@ -662,6 +587,21 @@ module npu_matrix_multi_dtype_outer_engine #(
     .read_data_o(output_accum_value)
   );
 
+  npu_matrix_outer_output_stage u_output_stage (
+    .accumulator_i(output_accum_value),
+    .old_beat_i(l1_rsp_rdata_i),
+    .opcode_i(opcode_q),
+    .dtype_i(c_dtype_q),
+    .shift_i(requant_shift_q),
+    .byte_lane_i(c_byte_lane),
+    .high_nibble_i(c_high_nibble),
+    .local_psum_data_o(output_local_psum_data),
+    .direct_write_data_o(output_direct_write_data),
+    .direct_write_strobe_o(output_direct_write_strobe),
+    .merged_write_data_o(output_merged_write_data),
+    .merged_write_strobe_o(output_merged_write_strobe)
+  );
+
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;
@@ -678,11 +618,7 @@ module npu_matrix_multi_dtype_outer_engine #(
     psum_ram_read_en = 1'b0;
     psum_ram_write_en = 1'b0;
     psum_ram_addr = current_psum_addr;
-    psum_ram_write_data =
-      add_int32_saturate(
-        output_accum_value,
-        32'd0
-      );
+    psum_ram_write_data = output_local_psum_data;
 
     case (state_q)
       ST_A_REQ: begin
@@ -722,32 +658,18 @@ module npu_matrix_multi_dtype_outer_engine #(
     endcase
   end
 
-  generate
-    if (LOCAL_PSUM_ENABLE) begin : g_local_psum_ram
-      (* ram_style = "block" *)
-      logic [31:0] psum_ram_q [0:PSUM_WORDS-1];
+  npu_matrix_outer_local_psum_ram #(
+    .ENABLE(LOCAL_PSUM_ENABLE),
+    .ADDR_W(12)
+  ) u_local_psum_ram (
+    .clk_i(clk_i),
+    .read_en_i(psum_ram_read_en),
+    .write_en_i(psum_ram_write_en),
+    .addr_i(psum_ram_addr),
+    .write_data_i(psum_ram_write_data),
+    .read_data_o(psum_ram_read_data_q)
+  );
 
-      always_ff @(posedge clk_i) begin
-        if (psum_ram_read_en)
-          psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
-        if (psum_ram_write_en)
-          psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
-      end
-    end else begin : g_no_local_psum_ram
-      wire unused_psum_ram_controls = ^{
-        psum_ram_read_en,
-        psum_ram_write_en,
-        psum_ram_addr,
-        psum_ram_write_data
-      };
-
-      always_ff @(posedge clk_i)
-        psum_ram_read_data_q <= 32'd0;
-    end
-  endgenerate
-
-  integer row_index;
-  integer col_index;
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
@@ -807,13 +729,6 @@ module npu_matrix_multi_dtype_outer_engine #(
       l1_wait_cycle_count <= 64'd0;
       local_buffer_wait_cycle_count <= 64'd0;
       response_load_overlap_count_q <= 64'd0;
-      for (row_index = 0; row_index < 4; row_index++) begin
-        for (col_index = 0; col_index < 4; col_index++)
-          a_local_q[row_index][col_index] <= 16'sd0;
-        for (col_index = 0; col_index < 16; col_index++) begin
-          b_local_q[row_index][col_index] <= 16'sd0;
-        end
-      end
     end else begin
       if (
         state_q == ST_A_REQ || state_q == ST_A_RSP ||
@@ -969,12 +884,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           valid_k_q <= selected_valid_k;
           a_load_row_q <= 3'd0;
           a_load_k_q <= 3'd0;
-          for (row_index = 0; row_index < 4; row_index++)
-            for (col_index = 0; col_index < 4; col_index++)
-              a_local_q[row_index][col_index] <= 16'sd0;
-          for (row_index = 0; row_index < 4; row_index++)
-            for (col_index = 0; col_index < 16; col_index++)
-              b_local_q[row_index][col_index] <= 16'sd0;
           state_q <= ST_A_REQ;
         end
 
@@ -982,8 +891,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           if (a_beat_addr[63:20] != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, a_beat_addr[47:0]);
           else if (a_read_cache_hit) begin
-            a_local_q[a_load_row_q[1:0]][a_load_k_q[1:0]] <=
-              loaded_a_value[15:0];
             if (a_load_k_q + 1 < valid_k_q) begin
               a_load_k_q <= a_load_k_q + 1'b1;
             end else if (a_load_row_q + 1 < valid_rows_q) begin
@@ -1008,8 +915,6 @@ module npu_matrix_multi_dtype_outer_engine #(
               a_read_cache_valid_q <= 1'b1;
               a_read_cache_tag_q <= a_beat_addr[63:3];
               a_read_cache_data_q <= l1_rsp_rdata_i;
-              a_local_q[a_load_row_q[1:0]][a_load_k_q[1:0]] <=
-                loaded_a_value[15:0];
               if (a_load_k_q + 1 < valid_k_q) begin
                 a_load_k_q <= a_load_k_q + 1'b1;
                 state_q <= ST_A_REQ;
@@ -1029,8 +934,6 @@ module npu_matrix_multi_dtype_outer_engine #(
           if (b_beat_addr[63:20] != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, b_beat_addr[47:0]);
           else if (b_read_cache_hit) begin
-            b_local_q[b_load_k_q[1:0]][b_load_col_q[3:0]] <=
-              loaded_b_value[15:0];
             if (b_load_col_q + 1 < valid_cols_q) begin
               b_load_col_q <= b_load_col_q + 1'b1;
             end else if (b_load_k_q + 1 < valid_k_q) begin
@@ -1053,8 +956,6 @@ module npu_matrix_multi_dtype_outer_engine #(
               b_read_cache_valid_q <= 1'b1;
               b_read_cache_tag_q <= b_beat_addr[63:3];
               b_read_cache_data_q <= l1_rsp_rdata_i;
-              b_local_q[b_load_k_q[1:0]][b_load_col_q[3:0]] <=
-                loaded_b_value[15:0];
               if (b_load_col_q + 1 < valid_cols_q) begin
                 b_load_col_q <= b_load_col_q + 1'b1;
                 state_q <= ST_B_REQ;
@@ -1108,22 +1009,8 @@ module npu_matrix_multi_dtype_outer_engine #(
         end
 
         ST_C_PACK: begin
-          c_write_data_q <= 64'd0;
-          if (c_element_addr[2]) begin
-            c_write_data_q[63:32] <=
-              add_int32_saturate(
-                output_accum_value,
-                32'd0
-              );
-            c_write_strobe_q <= 8'hf0;
-          end else begin
-            c_write_data_q[31:0] <=
-              add_int32_saturate(
-                output_accum_value,
-                32'd0
-              );
-            c_write_strobe_q <= 8'h0f;
-          end
+          c_write_data_q <= output_direct_write_data;
+          c_write_strobe_q <= output_direct_write_strobe;
           state_q <= ST_C_WRITE_REQ;
         end
 
@@ -1141,47 +1028,8 @@ module npu_matrix_multi_dtype_outer_engine #(
                 c_beat_addr[47:0]
               );
             else begin
-              if (
-                opcode_q == NPU_MATRIX_GEMM_ACCUM ||
-                c_dtype_q == NPU_DTYPE_INT32
-              ) begin
-                c_write_data_q <= l1_rsp_rdata_i;
-                if (c_element_addr[2]) begin
-                  c_write_data_q[63:32] <=
-                    add_int32_saturate(
-                      output_accum_value,
-                      opcode_q == NPU_MATRIX_GEMM_ACCUM
-                        ? l1_rsp_rdata_i[63:32] : 32'd0
-                    );
-                  c_write_strobe_q <= 8'hf0;
-                end else begin
-                  c_write_data_q[31:0] <=
-                    add_int32_saturate(
-                      output_accum_value,
-                      opcode_q == NPU_MATRIX_GEMM_ACCUM
-                        ? l1_rsp_rdata_i[31:0] : 32'd0
-                    );
-                  c_write_strobe_q <= 8'h0f;
-                end
-              end else begin
-                c_write_data_q <=
-                  store_element_data(
-                    l1_rsp_rdata_i,
-                    requant_output32(
-                      output_accum_value,
-                      requant_shift_q,
-                      c_dtype_q
-                    ),
-                    c_element_addr[2:0],
-                    c_dtype_q == NPU_DTYPE_INT4 &&
-                      global_c_col[0],
-                    c_dtype_q
-                  );
-                c_write_strobe_q <=
-                  store_element_strb(
-                    c_element_addr[2:0], c_dtype_q
-                  );
-              end
+              c_write_data_q <= output_merged_write_data;
+              c_write_strobe_q <= output_merged_write_strobe;
               state_q <= ST_C_WRITE_REQ;
             end
           end
@@ -1274,7 +1122,6 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   wire unused_command_id = ^command_id_i;
   wire unused_address_bits = ^{
-    c_element_addr[1:0],
     loaded_a_value[63:16],
     loaded_b_value[63:16]
   };

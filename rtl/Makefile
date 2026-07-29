@@ -298,7 +298,11 @@ engine-test:
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
 		engines/npu_matrix_outer_accum_bank.sv \
+		engines/npu_matrix_outer_address_gen.sv \
+		engines/npu_matrix_outer_local_psum_ram.sv \
+		engines/npu_matrix_outer_operand_buffer.sv \
 		engines/npu_matrix_outer_operand_packer.sv \
+		engines/npu_matrix_outer_output_stage.sv \
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \
@@ -333,7 +337,11 @@ matrix-stream-test:
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
 		engines/npu_matrix_outer_accum_bank.sv \
+		engines/npu_matrix_outer_address_gen.sv \
+		engines/npu_matrix_outer_local_psum_ram.sv \
+		engines/npu_matrix_outer_operand_buffer.sv \
 		engines/npu_matrix_outer_operand_packer.sv \
+		engines/npu_matrix_outer_output_stage.sv \
 		engines/npu_matrix_multi_dtype_outer_engine.sv \
 		engines/npu_matrix_outer_engine.sv \
 		engines/npu_matrix_base_mul4.sv \
