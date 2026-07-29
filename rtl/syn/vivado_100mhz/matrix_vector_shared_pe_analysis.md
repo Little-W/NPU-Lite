@@ -462,24 +462,65 @@ T4  Scheduler 结束另一项任务
 
 ### 11.2 当前结构综合结果
 
+本节数据来自提交 `4931d13` 对应 RTL。文档提交不改变 RTL。执行命令为：
+
+```bash
+make syn BUILD_DIR=build_shared_mv_outer_scalar_fifo_final JOBS=1
+```
+
+综合报告位于 `rtl/syn/vivado_100mhz/build_shared_mv_outer_scalar_fifo_final/`。
+
 | 项目 | 当前记录 |
 | --- | --- |
-| 综合命令与器件 | 【待当前结构完整综合】 |
-| 时钟要求 | 【待当前结构完整综合】 |
-| WNS / TNS | 【待当前结构完整综合】 |
-| LUT | 【待当前结构完整综合】 |
-| FF | 【待当前结构完整综合】 |
-| BRAM | 【待当前结构完整综合】 |
-| DSP | 【待当前结构完整综合】 |
-| 主要时序路径 | 【待当前结构完整综合】 |
+| 顶层 | `npu_single_core_top` |
+| 器件 | `xc7a200tfbg484-3` |
+| Vivado | 2024.2 |
+| 时钟要求 | 100MHz，周期 10.000ns，时钟不确定度 0.200ns |
+| Slice LUT | 92,344 / 134,600，68.61% |
+| Slice Register | 36,594 / 269,200，13.59% |
+| RAMB36 / RAMB18 | 260 / 4 |
+| DSP | 180 |
+| 综合后 WNS / TNS | -10.177ns / -22,634.737ns |
+| 综合后 setup 失败端点数 | 5,168 |
+| 综合后 WHS / THS | -0.010ns / -1.052ns |
+| 综合后 hold 失败端点数 | 118 |
+| 最差 setup 数据路径延迟 | 19.693ns |
+| 最差 setup 逻辑级数 | 35 |
+| 最差 setup 起点 | Outer context 的 `b_load_k_q_reg[0]/C` |
+| 最差 setup 终点 | Scalar context 的状态寄存器 `CE` |
 
-不能使用预估数字替代该表。完成综合后，应记录命令、提交号、器件、时钟要求、报告路径和各项结果，确保数据可以复查。
+综合后的主要模块面积如下：
 
-### 11.3 旧方案对照
+| 模块 | LUT | FF | RAMB36 | DSP |
+| --- | ---: | ---: | ---: | ---: |
+| `npu_matrix_vector_engine` | 54,120 | 16,079 | 4 | 114 |
+| `npu_matrix_dual_context` | 42,760 | 10,048 | 4 | 72 |
+| Outer context | 37,877 | 6,672 | 4 | 16 |
+| Scalar context | 4,694 | 3,311 | 0 | 56 |
+| 共享 MAC PE | 5,633 | 2,304 | 0 | 0 |
+| 内部存储通道 | 1,240 | 1,035 | 0 | 0 |
+| L1 请求 FIFO | 99 | 190 | 0 | 0 |
 
-此前考虑过再放置一套 Outer 控制器的结构。旧记录中出现过 `99.05%`，但现有记录没有说明该数字对应哪一项指标，因此不能把它解释为 LUT、FF、BRAM、DSP 或时序结果。该结构未被当前 RTL采用，`99.05%` 也不属于本节的当前结构综合数据。
+L1BUF 使用 256 个 RAMB36，本地部分和 RAM 使用 4 个 RAMB36。报告没有发现 LUTRAM，L1 存储数组也没有改用触发器阵列。大容量 RAM 因而均由 BRAM 实现。
 
-当前结构删除了第二套 Outer 控制器，改为 Outer context 加 Scalar context。这样保留本地部分和任务与普通 GEMM同时推进的能力，同时避免复制另一套 Outer 控制与本地部分和存储。
+在加入 L1 请求 FIFO 前，`build_shared_mv_outer_scalar_final` 的综合结果为 92,242 LUT、36,410 FF、WNS -11.855ns、TNS -31,558.292ns、5,699 个 setup 失败端点、39 级逻辑和 21.371ns 最差数据路径。加入 FIFO 后增加 102 LUT 和 184 FF，WNS 改善 1.678ns，TNS 减少 8,923.555ns，setup 失败端点减少 531 个，最差路径减少 4 级逻辑和 1.678ns。该 FIFO 对较长 ready 组合路径形成了有效的寄存隔离。
+
+100MHz 与 40,000 LUT 目标尚未满足。当前顶层比面积目标多 52,344 LUT，约为目标的 2.31 倍；仅 `npu_matrix_vector_engine` 就使用 54,120 LUT。后续面积工作必须优先缩减 Outer context 的地址计算、控制选择和部分和处理逻辑，不能只调整实现工具选项。
+
+### 11.3 当前实现进展
+
+`place_design` 与 `phys_opt_design` 已完成。物理优化给出的估计 WNS 为 -8.628ns、估计 TNS 为 -63,648.709ns。`route_design` 在 Phase 5.2 报告拥堵，节点重叠数先为 105,299，随后降为 33,735；该轮没有生成 post-route DCP、时序摘要或资源报告。因此：
+
+1. 不能把中间 WNS -8.285ns 当作布局布线后的结果；
+2. 当前没有证据说明 100MHz 已经满足；
+3. 下一轮应先降低 Outer context 的组合扇出和跨模块 ready 依赖，再重新执行完整实现；
+4. 实现报告中没有出现 `core_clk_i` 缺少 `HD.CLK_SRC` 的警告；OOC 顶层端口仍报告 `HD.PARTPIN_LOCS` 提示，该提示不等同于时钟来源约束缺失。
+
+### 11.4 旧方案对照
+
+此前考虑过放置两套完整 Outer 控制器。`build_shared_mv_dual_final3` 的综合报告显示 Slice LUT 为 133,321 / 134,600，即 99.05%；WNS 为 -12.239ns，最差数据路径为 21.501ns。该结构的布局没有完成，当前 RTL也没有采用它。
+
+当前 Outer 加 Scalar 结构相对上述方案减少 40,977 LUT，Slice LUT 使用率从 99.05% 降到 68.61%，同时保留本地部分和任务与普通 GEMM同时推进的能力。
 
 ## 12. 结论
 
