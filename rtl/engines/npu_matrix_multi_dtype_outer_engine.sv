@@ -415,28 +415,35 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   always_comb begin : select_tile_shape
     integer shape_index;
-    integer candidate_rows;
-    integer candidate_bundles;
-    integer used_rows;
-    integer used_bundles;
-    integer candidate_score;
-    integer best_score;
+    logic [ROW_COUNT_W-1:0] candidate_rows;
+    logic [ROW_COUNT_W-1:0] candidate_bundles;
+    logic [ROW_COUNT_W-1:0] used_rows;
+    logic [ROW_COUNT_W-1:0] used_bundles;
+    logic [(2*ROW_COUNT_W)-1:0] candidate_score;
+    logic [(2*ROW_COUNT_W)-1:0] best_score;
 
     selected_row_parallel = ROW_COUNT_W'(1);
     selected_col_bundle_count = ROW_COUNT_W'(GROUP_COUNT);
-    best_score = -1;
+    best_score = '0;
 
     for (shape_index = 0;
          shape_index <= $clog2(GROUP_COUNT);
          shape_index = shape_index + 1) begin
-      candidate_rows = 1 << shape_index;
-      candidate_bundles = GROUP_COUNT >> shape_index;
-      if (m_remaining < candidate_rows)
-        used_rows = m_remaining;
+      candidate_rows = ROW_COUNT_W'(1 << shape_index);
+      candidate_bundles =
+        ROW_COUNT_W'(GROUP_COUNT >> shape_index);
+      if (
+        m_remaining <
+        {{(32-ROW_COUNT_W){1'b0}}, candidate_rows}
+      )
+        used_rows = ROW_COUNT_W'(m_remaining);
       else
         used_rows = candidate_rows;
-      if (matrix_col_bundle_need < candidate_bundles)
-        used_bundles = matrix_col_bundle_need;
+      if (
+        matrix_col_bundle_need <
+        {{(32-ROW_COUNT_W){1'b0}}, candidate_bundles}
+      )
+        used_bundles = ROW_COUNT_W'(matrix_col_bundle_need);
       else
         used_bundles = candidate_bundles;
       candidate_score = used_rows * used_bundles;

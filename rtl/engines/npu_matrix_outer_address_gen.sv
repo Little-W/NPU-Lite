@@ -389,9 +389,9 @@ module npu_matrix_outer_address_gen #(
 
   assign psum_addr_o = {
     row_base_i +
-      {{(6-GROUP_INDEX_W){1'b0}}, output_row_i},
+      6'(output_row_i),
     col_base_i +
-      {{(6-COL_INDEX_W){1'b0}}, output_col_i}
+      6'(output_col_i)
   };
 
 endmodule
