@@ -1,0 +1,13 @@
+{
+  "l1_base": 4096,
+  "l1_bytes": 1048576,
+  "l1_banks": 16,
+  "ddr_bytes": 2097152,
+  "axi_addr_bits": 40,
+  "mt": 8,
+  "kt": 16,
+  "nt": 8,
+  "base_mul_rows": 16,
+  "base_mul_cols": 16,
+  "task_entries": 16
+}

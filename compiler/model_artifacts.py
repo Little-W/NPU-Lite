@@ -434,6 +434,7 @@ def build_model_c_header(
         "    uint64_t l1_base;\n"
         "    uint32_t l1_bytes;\n"
         "    uint32_t l1_banks;\n"
+        "    uint32_t ddr_bytes;\n"
         "    uint16_t task_entries;\n"
         "    uint8_t mt;\n"
         "    uint8_t kt;\n"
@@ -468,6 +469,8 @@ def build_model_c_header(
         f"{int(result.runtime['l1_bytes'])}u\n"
         f"#define {upper}_L1_BANKS "
         f"{int(result.runtime['l1_banks'])}u\n"
+        f"#define {upper}_DDR_BYTES "
+        f"{int(result.runtime['ddr_bytes'])}u\n"
         f"#define {upper}_L1_ALLOCATION_END "
         f"{int(result.runtime['l1_allocation_end'])}u\n"
         f"#define {upper}_L1_HEADROOM_BYTES "
@@ -648,6 +651,7 @@ def build_model_c_source(
         + f"    {upper}_L1_BASE,\n"
         + f"    {upper}_L1_BYTES,\n"
         + f"    {upper}_L1_BANKS,\n"
+        + f"    {upper}_DDR_BYTES,\n"
         + f"    {upper}_TASK_ENTRIES,\n"
         + f"    {upper}_MT,\n"
         + f"    {upper}_KT,\n"
@@ -681,7 +685,7 @@ def build_model_manifest(
     validate_model_global_addresses(result)
     return canonical_json(
         {
-            "artifact_version": 3,
+            "artifact_version": 4,
             "model_name": result.model_name,
             "source": source_path.name,
             "source_sha256": sha256_bytes(source_path.read_bytes()),
@@ -710,6 +714,11 @@ def build_model_manifest(
                 "l1_headroom_bytes"
             ],
             "target_config": {
+                "l1_base": result.runtime["l1_base"],
+                "l1_bytes": result.runtime["l1_bytes"],
+                "l1_banks": result.runtime["l1_banks"],
+                "ddr_bytes": result.runtime["ddr_bytes"],
+                "axi_addr_bits": result.runtime["axi_addr_bits"],
                 "mt": result.runtime["mt"],
                 "kt": result.runtime["kt"],
                 "nt": result.runtime["nt"],

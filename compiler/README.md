@@ -314,7 +314,84 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 
 ## 7. 使用方法
 
-### 7.1 编译框架模型
+### 7.1 配置编译目标硬件
+
+编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。模型拆分、矩阵 tile 规划、L1 地址分配和任务批次生成都会读取这些参数，因此编译时使用的配置必须与实际硬件一致。默认配置如下：
+
+| 参数 | 默认值 | 作用 |
+|---|---:|---|
+| `l1_base` | 4096 (`0x1000`) | 编译器可分配的首个 L1 地址，低地址可留给软件或硬件暂存数据 |
+| `l1_bytes` | 1048576 (1 MiB) | L1 Buffer（L1BUF）总容量 |
+| `l1_banks` | 16 | L1 Buffer 的 bank 数 |
+| `ddr_bytes` | 2097152 (2 MiB) | 每个可重定位 DDR 存储区可使用的容量 |
+| `axi_addr_bits` | 40 | AXI Master 地址位数，当前固定为 40 |
+| `mt` / `kt` / `nt` | 8 / 16 / 8 | 矩阵 A、B、C 的 tile 尺寸参数；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
+| `base_mul_rows` / `base_mul_cols` | 16 / 16 | 4-bit 基础乘法器阵列的行数和列数 |
+| `task_entries` | 16 | 硬件 Task Table 可同时保存的任务项数 |
+
+可以把目标硬件参数写入 JSON 文件，并通过 `--target-config` 传给编译器。仓库中的 `compiler/examples/target_config.json` 可以直接复制后修改。JSON 数字采用十进制；完整格式如下：
+
+```json
+{
+  "l1_base": 4096,
+  "l1_bytes": 1048576,
+  "l1_banks": 16,
+  "ddr_bytes": 2097152,
+  "axi_addr_bits": 40,
+  "mt": 8,
+  "kt": 16,
+  "nt": 8,
+  "base_mul_rows": 16,
+  "base_mul_cols": 16,
+  "task_entries": 16
+}
+```
+
+例如，下面的命令读取 `target.json`，再把 L1 容量改为 512 KiB、bank 数改为 8、基础乘法器阵列改为 `8×16`，并把 Task Table 容量改为 16：
+
+```bash
+conda run -n tf_2_18 python compiler/npu_model_compiler.py \
+  model.keras \
+  --output-dir build/model \
+  --target-config target.json \
+  --l1-bytes 524288 \
+  --l1-banks 8 \
+  --base-mul-rows 8 \
+  --base-mul-cols 16 \
+  --task-entries 16
+```
+
+参数采用“默认值、JSON 文件、命令行选项”的覆盖顺序，右侧来源优先级更高。可在命令行中覆盖的硬件参数如下：
+
+| 选项 | 说明 |
+|---|---|
+| `--l1-base` | 设置编译器开始分配数据的 L1 地址 |
+| `--l1-bytes` | 设置 L1 Buffer 总字节数，范围为 8 B～1 MiB，并且必须是 8 B 的整数倍 |
+| `--l1-banks` | 设置 L1 Buffer 的 bank 数，必须是正的 2 的整数次幂，并且能够整除 L1 中的 64-bit 字数 |
+| `--ddr-bytes` | 设置每个 DDR 存储区的容量，不得超过 $2^{24}$ B |
+| `--mt` | 设置输出矩阵在 M 方向的 tile 尺寸 |
+| `--kt` | 设置参与乘加的 K 方向 tile 尺寸；当前必须为 16 |
+| `--nt` | 设置输出矩阵在 N 方向的 tile 尺寸；当前必须为 8 |
+| `--base-mul-rows` | 设置 4-bit 基础乘法器阵列行数 |
+| `--base-mul-cols` | 设置 4-bit 基础乘法器阵列列数 |
+| `--task-entries` | 设置 Task Table 项数，允许值为 1～32 |
+
+`kt` 和 `nt` 同时决定编译器生成的 Matrix-B 数据排列方式，也决定 RTL 读取 B 数据时的地址步长。当前硬件按 `16×8` 的小块读取，因此编译器会拒绝其他 `kt` 或 `nt` 值，避免生成能够通过编译但会被硬件按错误地址读取的模型。`mt` 只影响模型在 M 方向的任务拆分，可以按目标实例配置。
+
+一个算术组由 `4×4` 个 4-bit 基础乘法器组成。设基础乘法器阵列尺寸为 $R_\mathrm{base}\times C_\mathrm{base}$，则算术组行数、列数和总数分别为：
+
+$$
+R_\mathrm{group}=\frac{R_\mathrm{base}}{4},\qquad
+C_\mathrm{group}=\frac{C_\mathrm{base}}{4},\qquad
+G=R_\mathrm{group}C_\mathrm{group}
+=\frac{R_\mathrm{base}C_\mathrm{base}}{16}.
+$$
+
+`base_mul_rows` 和 `base_mul_cols` 都必须是正整数且能被 4 整除；算术组总数 $G$ 必须是 2 的整数次幂，并且位于 4～16。因而 `8×8` 阵列包含 4 个算术组，`8×16` 阵列包含 8 个算术组，默认 `16×16` 阵列包含 16 个算术组。
+
+这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。
+
+### 7.2 编译框架模型
 
 ```bash
 conda run -n tf_2_18 python compiler/npu_model_compiler.py \
@@ -337,7 +414,7 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
 
 支持的输入格式选项为 `json`、`keras`、`pytorch`、`tflite` 和 `onnx`。`auto` 根据文件后缀选择。
 
-### 7.2 汇编低层 JSON IR
+### 7.3 汇编低层 JSON IR
 
 ```bash
 python3 compiler/npu_assembler.py \
@@ -346,7 +423,7 @@ python3 compiler/npu_assembler.py \
   --emit-c-header
 ```
 
-### 7.3 检查已有结果
+### 7.4 检查已有结果
 
 ```bash
 python3 compiler/npu_model_compiler.py \

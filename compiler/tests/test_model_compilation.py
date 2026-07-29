@@ -310,6 +310,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(target.l1_banks, 16)
         self.assertEqual(target.base_mul_rows, 16)
         self.assertEqual(target.base_mul_cols, 16)
+        self.assertEqual(target.task_entries, 16)
 
     def test_target_base_array_sizes_drive_matrix_planning(self) -> None:
         configurations = (
@@ -414,6 +415,29 @@ class EndToEndCompilerTests(unittest.TestCase):
                         int16_matmul_model(),
                         compiler.TargetConfig(**fields),
                     )
+
+    def test_matrix_b_tile_size_must_match_hardware(self) -> None:
+        for fields, message in (
+            ({"kt": 8}, "target.kt"),
+            ({"nt": 16}, "target.nt"),
+        ):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(
+                    compiler.ModelCompileError, message
+                ):
+                    compiler.compile_model_document(
+                        int16_matmul_model(),
+                        compiler.TargetConfig(**fields),
+                    )
+
+    def test_task_table_size_must_match_runtime_limit(self) -> None:
+        with self.assertRaisesRegex(
+            compiler.ModelCompileError, "target.task_entries"
+        ):
+            compiler.compile_model_document(
+                int16_matmul_model(),
+                compiler.TargetConfig(task_entries=33),
+            )
 
     def test_matrix_group_choice_follows_operand_reuse(self) -> None:
         target = compiler.TargetConfig()
@@ -1987,7 +2011,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             self.assertEqual(
                 manifest["deployment_format"], "c-model-package-v2"
             )
-            self.assertEqual(manifest["artifact_version"], 3)
+            self.assertEqual(manifest["artifact_version"], 4)
             self.assertEqual(
                 set(manifest["artifacts"]),
                 {"model_model.c", "model_model.h"},
@@ -2021,8 +2045,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                         "l1_banks": 8,
                         "ddr_bytes": 0x300000,
                         "mt": 4,
-                        "kt": 8,
-                        "nt": 16,
+                        "kt": 16,
+                        "nt": 8,
                         "base_mul_rows": 8,
                         "base_mul_cols": 16,
                         "task_entries": 12,
@@ -2045,9 +2069,9 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "--mt",
                 "7",
                 "--kt",
-                "12",
+                "16",
                 "--nt",
-                "4",
+                "8",
                 "--base-mul-rows",
                 "16",
                 "--base-mul-cols",
@@ -2073,8 +2097,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "l1_banks": 16,
                 "ddr_bytes": 0x300000,
                 "mt": 7,
-                "kt": 12,
-                "nt": 4,
+                "kt": 16,
+                "nt": 8,
                 "base_mul_rows": 16,
                 "base_mul_cols": 8,
                 "arithmetic_group_rows": 4,
@@ -2084,8 +2108,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             }
             for name, value in expected.items():
                 self.assertEqual(low_ir["target"][name], value)
-                if name != "ddr_bytes":
-                    self.assertEqual(runtime[name], value)
+                self.assertEqual(runtime[name], value)
             self.assertEqual(
                 runtime["ddr_region_capacity_bytes"],
                 expected["ddr_bytes"],
@@ -2097,9 +2120,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             for text in (
                 "#define MODEL_MODEL_L1_BYTES 262144u",
                 "#define MODEL_MODEL_L1_BANKS 16u",
+                "#define MODEL_MODEL_DDR_BYTES 3145728u",
                 "#define MODEL_MODEL_MT 7u",
-                "#define MODEL_MODEL_KT 12u",
-                "#define MODEL_MODEL_NT 4u",
+                "#define MODEL_MODEL_KT 16u",
+                "#define MODEL_MODEL_NT 8u",
                 "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
                 "#define MODEL_MODEL_BASE_MUL_COLS 8u",
                 "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
@@ -2118,6 +2142,9 @@ class EndToEndCompilerTests(unittest.TestCase):
             )
             self.assertEqual(
                 manifest["target_config"]["arithmetic_group_count"], 8
+            )
+            self.assertEqual(
+                manifest["target_config"]["ddr_bytes"], 0x300000
             )
 
     def test_cli_target_config_rejects_unknown_fields(self) -> None:

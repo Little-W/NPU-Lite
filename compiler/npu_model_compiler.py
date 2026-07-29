@@ -109,7 +109,7 @@ class TargetConfig:
     nt: int = 8
     base_mul_rows: int = 16
     base_mul_cols: int = 16
-    task_entries: int = 32
+    task_entries: int = 16
 
     @property
     def arithmetic_group_rows(self) -> int:
@@ -1171,6 +1171,16 @@ def validate_target(target: TargetConfig) -> None:
             or value > 255
         ):
             raise fail(f"target.{name}", "must be in 1..255")
+    if target.kt != 16:
+        raise fail(
+            "target.kt",
+            "must equal 16 for the current Matrix-B storage format",
+        )
+    if target.nt != 8:
+        raise fail(
+            "target.nt",
+            "must equal 8 for the current Matrix-B storage format",
+        )
     for name, value in (
         ("base_mul_rows", target.base_mul_rows),
         ("base_mul_cols", target.base_mul_cols),
@@ -1202,9 +1212,9 @@ def validate_target(target: TargetConfig) -> None:
         isinstance(target.task_entries, bool)
         or not isinstance(target.task_entries, int)
         or target.task_entries <= 0
-        or target.task_entries > 4096
+        or target.task_entries > 32
     ):
-        raise fail("target.task_entries", "must be in 1..4096")
+        raise fail("target.task_entries", "must be in 1..32")
 
 
 def prepare_constant_arena(
@@ -5633,6 +5643,7 @@ def runtime_metadata(
         "l1_base": target.l1_base,
         "l1_bytes": target.l1_bytes,
         "l1_banks": target.l1_banks,
+        "ddr_bytes": target.ddr_bytes,
         "l1_allocation_end": l1_allocation_end,
         "l1_headroom_bytes": target.l1_bytes - l1_allocation_end,
         "task_entries": target.task_entries,
