@@ -31,8 +31,9 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | L1 bank 数 | 16 |
 | L1 读延迟 | 2 cycles |
 | Matrix `MT/KT/NT` | 8 / 16 / 8 |
-| 共享 MAC PE group 数 | 4 |
-| 每个 group 的基础乘法器 | 16 个 4×4 |
+| 共享 MAC 基础乘法器阵列 | `BASE_MUL_ROWS=16`，`BASE_MUL_COLS=16` |
+| 共享 MAC PE group 数 | 16 |
+| 每个 group 的基础乘法器 | 4 行×4 列，共 16 个 4-bit×4-bit 乘法器 |
 | 共享 PE 固定响应延迟 | 3 cycles |
 | IVE lane 数 | 8 |
 | CME FP32 lane 数 | 4 |
@@ -46,6 +47,8 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | CMD 宽度 | 128 bit |
 | CMD 物理传输 | 低 64 bit 后高 64 bit |
 | CFE 第二拍等待上限 | 32 cycles |
+
+`BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 都可在硬件构建时配置。每 4 行×4 列的基础乘法器组成一个 group，因此 `GROUP_COUNT=(BASE_MUL_ROWS/4)×(BASE_MUL_COLS/4)`。默认 16×16 基础乘法器阵列包含 16 个 group。Matrix 的 group 使能位宽为 `GROUP_COUNT`，两个打包操作数的位宽各为 `GROUP_COUNT×64` bit；默认配置下分别为 16 bit 和 1024 bit。Vector 控制器使用低 4 个 group，两个 Vector 打包操作数各为 256 bit，其余 group 保持禁用；Vector 逐元素乘积结果接口保持 512 bit。
 
 `npu_config_reference()` 和 `npu_wire_limits_reference()` 填入参考值。调用者可在
 头文件静态上限内调整功能模型参数。组合周期模型还会检查

@@ -1,6 +1,6 @@
 # Matrix 与 Vector 合并执行单元及共享多精度 MAC PE
 
-> 本文以 RTL 提交 `4931d13` 为依据。文中的模块层次、任务分配规则和 L1 请求时序均按该提交中的生产结构说明。
+> 本文的结构说明按当前 RTL 中的可配置阵列实现编写。第 11 节保留 RTL 提交 `4931d13` 的综合记录，对应当时的 4-group 配置，不代表默认 16×16 基础乘法器阵列的面积及时序。
 
 ## 1. 设计结论
 
@@ -48,7 +48,7 @@ flowchart TB
 
         VEC["npu_vector_engine<br/>轻量整数 ALU<br/>MUL/FMA 请求生成"]
         MACARB["npu_mv_shared_mac<br/>Matrix / Vector 轮转"]
-        PE["npu_shared_mac_pe_array<br/>4 组 × 16 个 4×4 乘法器"]
+        PE["npu_shared_mac_pe_array<br/>BASE_MUL_ROWS × BASE_MUL_COLS<br/>默认 16×16 个 4-bit 基础乘法器<br/>每 4×4 个组成 1 group，共 16 groups"]
         MEM["npu_mv_memory_path<br/>Matrix / Vector L1 选择<br/>owner FIFO + 2 项旁路缓存"]
         REQFIFO["npu_mv_l1_request_fifo<br/>DEPTH=2，非直通<br/>93-bit 请求"]
 
@@ -92,8 +92,8 @@ flowchart TB
 | `npu_matrix_context_pe_router` | 在 Outer 与 Scalar context 之间轮转选择 PE 请求；owner FIFO 保存每个已接收请求的来源，并据此分发 PE 返回 |
 | `npu_matrix_context_l1_router` | 在 Outer 与 Scalar context 之间轮转选择 L1 请求；owner FIFO 保存请求来源，并据此分发 L1 返回 |
 | `npu_mv_shared_mac` | 在 Matrix 与 Vector 乘法请求之间轮转；给请求标签加入来源位；统计授予、等待、冲突和空闲周期 |
-| `npu_shared_mac_pe_array` | 例化四个 `npu_shared_mac_group`；执行多精度乘法、乘积重组和分段贡献值生成；保持标签、数据类型和 group 使能与返回对齐 |
-| `npu_shared_mac_group` | 使用 16 个 4×4 基础乘法器组成可配置乘法资源，并按输入数据格式重组逻辑乘积 |
+| `npu_shared_mac_pe_array` | 按 `BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 例化基础乘法器阵列；每 4 行×4 列组成一个 `npu_shared_mac_group`；执行多精度乘法、乘积重组和分段贡献值生成；保持标签、数据类型和 group 使能与返回对齐 |
+| `npu_shared_mac_group` | 使用 4 行×4 列、共 16 个 4-bit×4-bit 基础乘法器组成多精度乘法资源，并按输入数据格式重组逻辑乘积 |
 | `npu_vector_engine` | 执行 Vector 任务；轻量整数操作使用内部 ALU，MUL/FMA 生成共享 PE 请求 |
 | `npu_mv_memory_path` | 选择 Matrix 或 Vector L1 请求；在 FIFO 输入握手时记录 owner；管理 Matrix 写回元数据；连接旁路缓存并处理外部写失效 |
 | `npu_mv_l1_arbiter` | 选择 Matrix 或 Vector L1 请求；owner FIFO 记录已被下游接收请求的来源，并依据 FIFO 头部分发 L1 返回 |
@@ -239,7 +239,17 @@ Matrix 占用共享 PE 时，Vector 的轻量整数操作仍可执行，但可�
 
 ### 6.1 多精度乘法资源
 
-`npu_shared_mac_pe_array` 包含四个 `npu_shared_mac_group`，每组包含 16 个 4×4 基础乘法器。每组根据 `dtype_a` 和 `dtype_b` 配置数字片、符号位和乘积重组方式：
+`npu_shared_mac_pe_array` 的基础乘法器行数和列数分别由 `BASE_MUL_ROWS`、`BASE_MUL_COLS` 配置。两个参数都必须是 4 的正整数倍，每 4 行×4 列、共 16 个 4-bit×4-bit 基础乘法器组成一个 `npu_shared_mac_group`。group 数按下式计算：
+
+$$
+\text{GROUP\_COUNT}
+=
+\frac{\text{BASE\_MUL\_ROWS}}{4}
+\times
+\frac{\text{BASE\_MUL\_COLS}}{4}
+$$
+
+默认 `BASE_MUL_ROWS=16`、`BASE_MUL_COLS=16`，所以阵列包含 $4\times4=16$ 个 group，也就是 256 个 4-bit×4-bit 基础乘法器。合并执行单元当前接受 4、8 或 16 个 group 的配置。每组根据 `dtype_a` 和 `dtype_b` 配置数字片、符号位和乘积重组方式：
 
 | A 类型 | B 类型 | 每组逻辑乘积数 | 每组 64-bit 局部贡献格式 |
 | --- | --- | ---: | --- |
@@ -258,8 +268,10 @@ PE 请求的主要字段如下：
 | `req_client_tag` | 12 | 最高位标识 Matrix 或 Vector，其余位由请求方定义 |
 | `req_elementwise` | 1 | 1 表示返回逐元素乘积，0 表示返回分段贡献值 |
 | `req_dtype_a` / `req_dtype_b` | 各 2 | 两个操作数的数据类型 |
-| `req_group_enable` | 4 | 指定四个 group 中本次有效的部分 |
-| `req_operand_a` / `req_operand_b` | 各 256 | 四组 64-bit 打包操作数 |
+| `req_group_enable` | `GROUP_COUNT` | 指定本次有效的 group；Matrix 可使用全部 group |
+| `req_operand_a` / `req_operand_b` | 各 `GROUP_COUNT×64` | 每个 group 对应一个 64-bit 打包操作数 |
+
+因此，Matrix 请求端口随 group 数变化。默认 16-group 配置的 group 使能为 16 bit，A、B 打包操作数各为 1024 bit，分段贡献值返回端口也是 1024 bit。Vector 控制器保留 4-bit group 使能和每个操作数 256-bit 的接口，并通过适配逻辑使用共享阵列的低 4 个 group；其余 group 在 Vector 请求中保持禁用。Vector 的逐元素乘积结果接口保持 512 bit。
 
 ### 6.2 两级 PE 选择
 
