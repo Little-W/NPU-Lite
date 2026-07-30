@@ -186,6 +186,10 @@ module npu_dma_engine (
   wire [31:0] dst_stride_2 = dst_stride_packed[95:64];
   wire [31:0] dst_stride_3 = dst_stride_packed[127:96];
   wire [31:0] dst_stride_4 = dst_stride_packed[159:128];
+  wire [1:0] transfer_src_dtype =
+    byte_mode_q ? NPU_DTYPE_INT8 : src_dtype;
+  wire [1:0] transfer_dst_dtype =
+    byte_mode_q ? NPU_DTYPE_INT8 : dst_dtype;
 
   logic [31:0] shape_for_shape_dim;
   logic [31:0] shape_for_inner_dim;
@@ -294,10 +298,6 @@ module npu_dma_engine (
 
   wire [63:0] current_src_addr = current_src_addr_q;
   wire [63:0] current_dst_addr = current_dst_addr_q;
-  wire [1:0] transfer_src_dtype =
-    byte_mode_q ? NPU_DTYPE_INT8 : src_dtype;
-  wire [1:0] transfer_dst_dtype =
-    byte_mode_q ? NPU_DTYPE_INT8 : dst_dtype;
   wire [63:0] source_end_addr =
     current_src_addr +
     {61'd0, dtype_storage_bytes(transfer_src_dtype)};

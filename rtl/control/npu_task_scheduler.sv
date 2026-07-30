@@ -632,6 +632,7 @@ module npu_task_scheduler #(
   logic cmd_static_valid;
   logic cmd_capture;
   logic cmd_accept;
+  logic ctl_conflicts_with_cmd_capture;
   logic cmd_accept_static_valid;
   logic cmd_admit_event_resources_valid;
   logic [11:0] cmd_admit_wait0_resolved;
@@ -1737,6 +1738,26 @@ module npu_task_scheduler #(
   assign cmd_accept      = cmd_admit_valid_q && !abort_i;
 
   /*
+   * A command capture and a software control request can arrive together.
+   * The captured command is written into the task table on the following
+   * cycle.  Hold a FENCE that selects its engine, or a QUERY for its command
+   * ID, until that write has completed.  Other control requests can proceed,
+   * including the simultaneous command/Event-WAIT case.
+   */
+  always_comb begin
+    ctl_conflicts_with_cmd_capture = 1'b0;
+    if (cmd_capture) begin
+      if (axi_ctl_op_i == NPU_CTL_FENCE) begin
+        ctl_conflicts_with_cmd_capture =
+          engine_mask_selected(cmd_engine, axi_ctl_arg0_i[3:0]);
+      end else if (axi_ctl_op_i == NPU_CTL_QUERY) begin
+        ctl_conflicts_with_cmd_capture =
+          axi_ctl_arg0_i[11:0] == cmd_command_id;
+      end
+    end
+  end
+
+  /*
    * Command admission is a one-entry registered stage.  Validation and Event
    * references are sampled with the CFE handshake, while the task-table write
    * uses only registered values on the following cycle.
@@ -1866,7 +1887,8 @@ module npu_task_scheduler #(
 
   assign axi_ctl_ready_o    = event_table_init_done
                             && !ctl_active_q && !ctl_rsp_valid_q
-                            && !cmd_admit_valid_q;
+                            && !cmd_admit_valid_q
+                            && !ctl_conflicts_with_cmd_capture;
   assign axi_ctl_rsp_valid_o = ctl_rsp_valid_q;
   assign axi_ctl_rsp_data_o  = ctl_rsp_data_q;
 
