@@ -279,19 +279,6 @@ static void tc_make_matrix_desc(
     desc[0xa6u] = 8u;
 }
 
-static void tc_make_mixed_matrix_desc(
-    uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
-{
-    uint32_t numeric =
-        (uint32_t)NPU_DTYPE_INT8 |
-        ((uint32_t)NPU_DTYPE_INT4 << 2) |
-        ((uint32_t)NPU_DTYPE_INT32 << 6);
-
-    tc_make_matrix_desc(desc);
-    tc_put_u32(desc, 0x38u, numeric);
-    desc[0x91u] = 3u;
-}
-
 static void tc_make_matrix_accum_desc(
     uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
 {
@@ -307,27 +294,13 @@ static void tc_make_matrix_accum_desc(
     tc_put_u32(desc, 0x5cu, 1u << 6);
 }
 
-static void tc_make_mixed_matrix_accum_desc(
-    uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
-{
-    uint32_t numeric =
-        (uint32_t)NPU_DTYPE_INT8 |
-        ((uint32_t)NPU_DTYPE_INT4 << 2) |
-        ((uint32_t)NPU_DTYPE_INT32 << 4) |
-        ((uint32_t)NPU_DTYPE_INT32 << 6);
-
-    tc_make_matrix_accum_desc(desc);
-    tc_put_u32(desc, 0x38u, numeric);
-    desc[0x91u] = 3u;
-}
-
 static void tc_make_matrix_zero_desc(
     uint8_t desc[NPU_WIRE_MATRIX_DESC_BYTES])
 {
     uint32_t numeric =
-        (uint32_t)NPU_DTYPE_INT4 |
-        ((uint32_t)NPU_DTYPE_INT4 << 2) |
-        ((uint32_t)NPU_DTYPE_INT4 << 4) |
+        (uint32_t)NPU_DTYPE_RESERVED |
+        ((uint32_t)NPU_DTYPE_RESERVED << 2) |
+        ((uint32_t)NPU_DTYPE_RESERVED << 4) |
         ((uint32_t)NPU_DTYPE_INT32 << 6);
 
     tc_make_common(desc, NPU_WIRE_MATRIX_DESC_BYTES,
@@ -342,8 +315,8 @@ static void tc_make_matrix_zero_desc(
     tc_put_u32(desc, 0x54u, 1u);
     tc_put_u32(desc, 0x58u, 0u);
     tc_put_u32(desc, 0x68u, 4u);
-    desc[0x90u] = 1u;
-    desc[0x91u] = 3u;
+    desc[0x90u] = 0u;
+    desc[0x91u] = 2u;
     desc[0x92u] = 4u;
     desc[0xa6u] = 8u;
 }
@@ -2820,18 +2793,10 @@ static int tc_test_matrix_physical_context_routing(void)
     TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_GEMM_ZERO));
 
-    tc_make_mixed_matrix_desc(desc);
-    TC_CALL(tc_matrix_scalar_context_case(
-        desc, NPU_MATRIX_GEMM));
-
     tc_make_matrix_desc(desc);
     tc_put_u32(desc, 0x64u, 0u);
     TC_CALL(tc_matrix_scalar_context_case(
         desc, NPU_MATRIX_GEMM));
-
-    tc_make_mixed_matrix_accum_desc(desc);
-    TC_CALL(tc_matrix_scalar_context_case(
-        desc, NPU_MATRIX_GEMM_ACCUM));
     return 0;
 }
 

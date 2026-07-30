@@ -74,8 +74,6 @@ module npu_matrix_scalar_engine (
     ST_EP_MUL,
     ST_EP_SHIFT,
     ST_EP_CLIP,
-    ST_RMW_REQ,
-    ST_RMW_RSP,
     ST_WRITE_REQ,
     ST_WRITE_RSP,
     ST_DONE,
@@ -136,9 +134,6 @@ module npu_matrix_scalar_engine (
   logic src2_addr_valid_q;
   logic bias_addr_valid_q;
   logic requant_addr_valid_q;
-  logic a_high_nibble_q;
-  logic b_high_nibble_q;
-  logic c_high_nibble_q;
   logic mac_last_q;
   logic mac_use_src2_q;
   logic mac_bias_enable_q;
@@ -267,23 +262,9 @@ module npu_matrix_scalar_engine (
   );
     logic [63:0] element_offset;
     begin
-      if (dtype == NPU_DTYPE_INT4)
-        element_offset = {32'd0, col} >> 1;
-      else
-        element_offset = col * dtype_bytes(dtype);
+      element_offset = col * dtype_bytes(dtype);
       return row * row_stride + element_offset;
     end
-  endfunction
-
-  function automatic logic tiled_b_high_nibble(
-    input logic n_index_odd
-  );
-    /*
-     * MATRIX_NT is eight, so every preceding tiled-address term is
-     * multiplied by an even value.  The packed INT4 nibble therefore
-     * depends only on the low bit of the N index.
-     */
-    return n_index_odd;
   endfunction
 
   wire [31:0] a_row_index = transpose_a ? k_q : row_q;
@@ -291,23 +272,18 @@ module npu_matrix_scalar_engine (
   wire [63:0] a_row_offset =
     a_row_index * lda_bytes;
   wire [63:0] a_col_offset =
-    a_dtype == NPU_DTYPE_INT4 ?
-    ({32'd0, a_col_index} >> 1) :
-    ({32'd0, a_col_index} * dtype_bytes(a_dtype));
+    {32'd0, a_col_index} * dtype_bytes(a_dtype);
   wire [63:0] a_batch_offset =
     batch_q * a_batch_stride;
 
   wire b_is_tiled =
-    b_pack_format == 8'd2 || b_pack_format == 8'd3 ||
-    b_pack_format == 8'd6;
+    b_pack_format == 8'd2 || b_pack_format == 8'd6;
   wire [31:0] b_linear_row_index = transpose_b ? col_q : k_q;
   wire [31:0] b_linear_col_index = transpose_b ? k_q : col_q;
   wire [63:0] b_linear_row_offset =
     b_linear_row_index * ldb_bytes;
   wire [63:0] b_linear_col_offset =
-    b_dtype == NPU_DTYPE_INT4 ?
-    ({32'd0, b_linear_col_index} >> 1) :
-    ({32'd0, b_linear_col_index} * dtype_bytes(b_dtype));
+    {32'd0, b_linear_col_index} * dtype_bytes(b_dtype);
   wire [63:0] b_tile_group =
     ({36'd0, k_q[31:4]} * {32'd0, b_n_tiles_q}) +
     {35'd0, col_q[31:3]};
@@ -316,9 +292,7 @@ module npu_matrix_scalar_engine (
     ({60'd0, b_tile_k_inner_q} << 3) +
     {61'd0, b_tile_n_inner_q};
   wire [63:0] b_tiled_element_offset =
-    b_dtype == NPU_DTYPE_INT4 ?
-    (b_tiled_element_index >> 1) :
-    (b_tiled_element_index * dtype_bytes(b_dtype));
+    b_tiled_element_index * dtype_bytes(b_dtype);
   wire [63:0] b_batch_offset =
     batch_q * b_batch_stride;
 
@@ -353,14 +327,6 @@ module npu_matrix_scalar_engine (
     src2_addr_q[63:48],
     bias_addr_q[63:48]
   };
-  wire a_high_nibble = a_dtype == NPU_DTYPE_INT4 &&
-    (transpose_a ? row_q[0] : k_q[0]);
-  wire b_high_nibble = b_dtype == NPU_DTYPE_INT4 &&
-    (b_is_tiled ?
-     tiled_b_high_nibble(col_q[0]) :
-     (transpose_b ? k_q[0] : col_q[0]));
-  wire c_high_nibble = c_dtype == NPU_DTYPE_INT4 && col_q[0];
-
   function automatic logic crosses_beat(
     input logic [2:0] byte_lane,
     input logic [1:0] dtype
@@ -378,11 +344,6 @@ module npu_matrix_scalar_engine (
         return 5'd1;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
         return 5'd4;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
-        return 5'd16;
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
-        return 5'd8;
       default:
         return 5'd0;
     endcase
@@ -455,12 +416,6 @@ module npu_matrix_scalar_engine (
           l1_req_addr_o = {requant_addr_q[19:3], 3'b000};
         end
       end
-      ST_RMW_REQ: begin
-        if (c_addr_valid_q) begin
-          l1_req_valid_o = 1'b1;
-          l1_req_addr_o = {c_addr_q[19:3], 3'b000};
-        end
-      end
       ST_WRITE_REQ: begin
         if (c_addr_valid_q) begin
           l1_req_valid_o = 1'b1;
@@ -468,7 +423,7 @@ module npu_matrix_scalar_engine (
           l1_req_addr_o = {c_addr_q[19:3], 3'b000};
           l1_req_wdata_o = store_element_data(
             rmw_beat_q, result_q[31:0], c_addr_q[2:0],
-            c_high_nibble_q, c_dtype
+            c_dtype
           );
           l1_req_wstrb_o = store_element_strb(c_addr_q[2:0], c_dtype);
         end
@@ -478,7 +433,6 @@ module npu_matrix_scalar_engine (
       ST_SRC2_RSP,
       ST_BIAS_RSP,
       ST_REQUANT_RSP,
-      ST_RMW_RSP,
       ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
       default: begin end
     endcase
@@ -531,7 +485,9 @@ module npu_matrix_scalar_engine (
                    desc_bytes != 16'd256)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (!dtype_valid(a_dtype) || !dtype_valid(b_dtype) ||
-                   !dtype_valid(src2_dtype) || !dtype_valid(c_dtype) ||
+                   !dtype_valid(c_dtype) ||
+                   ((accum_from_src2 || residual_enable) &&
+                    !dtype_valid(src2_dtype)) ||
                    numeric_cfg[9:8] != 2'd0 ||
                    numeric_cfg[31:17] != 15'd0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
@@ -565,36 +521,26 @@ module npu_matrix_scalar_engine (
                    last_valid_k != expected_tail(matrix_k, MATRIX_KT))
             fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
           else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !(((a_dtype == NPU_DTYPE_INT4) &&
-                      (b_dtype == NPU_DTYPE_INT4)) ||
-                     ((a_dtype == NPU_DTYPE_INT8) &&
-                      (b_dtype == NPU_DTYPE_INT8 ||
-                       b_dtype == NPU_DTYPE_INT4)) ||
+                   !(((a_dtype == NPU_DTYPE_INT8) &&
+                      (b_dtype == NPU_DTYPE_INT8)) ||
                      ((a_dtype == NPU_DTYPE_INT16) &&
                       (b_dtype == NPU_DTYPE_INT16))))
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
           else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !((a_dtype == NPU_DTYPE_INT4 &&
-                      a_pack_format == 8'd1) ||
-                     (a_dtype == NPU_DTYPE_INT8 &&
+                   !((a_dtype == NPU_DTYPE_INT8 &&
                       a_pack_format == 8'd0) ||
                      (a_dtype == NPU_DTYPE_INT16 &&
                       a_pack_format == 8'd5)))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !((b_dtype == NPU_DTYPE_INT4 &&
-                      (b_pack_format == 8'd1 ||
-                       b_pack_format == 8'd3)) ||
-                     (b_dtype == NPU_DTYPE_INT8 &&
+                   !((b_dtype == NPU_DTYPE_INT8 &&
                       (b_pack_format == 8'd0 ||
                        b_pack_format == 8'd2)) ||
                      (b_dtype == NPU_DTYPE_INT16 &&
                       (b_pack_format == 8'd5 ||
                        b_pack_format == 8'd6))))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (!((c_dtype == NPU_DTYPE_INT4 &&
-                      c_pack_format == 8'd1) ||
-                     (c_dtype == NPU_DTYPE_INT8 &&
+          else if (!((c_dtype == NPU_DTYPE_INT8 &&
                       c_pack_format == 8'd0) ||
                      (c_dtype == NPU_DTYPE_INT32 &&
                       c_pack_format == 8'd4) ||
@@ -669,7 +615,6 @@ module npu_matrix_scalar_engine (
               requant_element_offset_q <= requant_element_offset;
               c_batch_offset_q <= c_batch_offset;
               src2_batch_offset_q <= src2_batch_offset;
-              c_high_nibble_q <= c_high_nibble;
               output_addr_phase_q <= 2'd1;
             end
             2'd1: begin
@@ -744,8 +689,6 @@ module npu_matrix_scalar_engine (
               end
               a_batch_offset_q <= a_batch_offset;
               b_batch_offset_q <= b_batch_offset;
-              a_high_nibble_q <= a_high_nibble;
-              b_high_nibble_q <= b_high_nibble;
               operand_addr_phase_q <= 2'd1;
             end
             2'd1: begin
@@ -795,7 +738,7 @@ module npu_matrix_scalar_engine (
             else begin
               a_value_q <= 16'(load_element(
                 l1_rsp_rdata_i, a_addr_q[2:0],
-                a_high_nibble_q, a_dtype
+                a_dtype
               ));
               state_q <= ST_B_REQ;
             end
@@ -815,7 +758,7 @@ module npu_matrix_scalar_engine (
             else begin
               b_value_q <= 16'(load_element(
                 l1_rsp_rdata_i, b_addr_q[2:0],
-                b_high_nibble_q, b_dtype
+                b_dtype
               ));
               state_q <= ST_MAC_MUL;
             end
@@ -880,7 +823,7 @@ module npu_matrix_scalar_engine (
             else begin
               accum_q <= accum_q + load_element(
                 l1_rsp_rdata_i, src2_addr_q[2:0],
-                1'b0, NPU_DTYPE_INT32
+                NPU_DTYPE_INT32
               );
               state_q <= bias_enable ? ST_BIAS_REQ :
                          (requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE);
@@ -901,7 +844,7 @@ module npu_matrix_scalar_engine (
             else begin
               accum_q <= accum_q + load_element(
                 l1_rsp_rdata_i, bias_addr_q[2:0],
-                1'b0, NPU_DTYPE_INT32
+                NPU_DTYPE_INT32
               );
               state_q <= requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE;
             end
@@ -1064,27 +1007,9 @@ module npu_matrix_scalar_engine (
             else
               result_q <= clip_to_dtype(epilogue_value_q, c_dtype);
             rmw_beat_q <= 64'd0;
-            state_q <= c_dtype == NPU_DTYPE_INT4 &&
-                       c_high_nibble_q ? ST_RMW_REQ : ST_WRITE_REQ;
+            state_q <= ST_WRITE_REQ;
           end
         end
-
-        ST_RMW_REQ:
-          if (!c_addr_valid_q)
-            fail_task(NPU_STATUS_ADDR_FAULT, c_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_RMW_RSP;
-
-        ST_RMW_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        c_addr_q[47:0]);
-            else begin
-              rmw_beat_q <= l1_rsp_rdata_i;
-              state_q <= ST_WRITE_REQ;
-            end
-          end
 
         ST_WRITE_REQ:
           if (!c_addr_valid_q)

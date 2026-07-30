@@ -25,11 +25,11 @@ static void vector_accept_clear(uint8_t *memory, size_t bytes)
 static uint32_t vector_accept_storage_bytes(npu_dtype_t dtype,
                                             uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (length + 1u) / 2u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return length;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return length * 2u;
     }
     return length * 4u;
 }
@@ -49,7 +49,6 @@ static npu_tensor_t vector_accept_tensor(npu_dtype_t dtype,
     tensor.row_stride_bytes = bytes;
     tensor.elem_stride_bytes = 0u;
     tensor.batch_stride_bytes = 0u;
-    tensor.start_nibble = 0u;
     return tensor;
 }
 
@@ -167,8 +166,8 @@ static int vector_accept_same_dtype(void)
     npu_dtype_t dtype;
     uint32_t opcode_index;
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         for (opcode_index = 0u;
              opcode_index <
                  sizeof(opcodes) / sizeof(opcodes[0]);
@@ -220,12 +219,6 @@ static int vector_accept_same_dtype(void)
             if (line != 0) {
                 return line;
             }
-            if (dtype == NPU_DTYPE_INT4) {
-                TEST_CHECK(
-                    (vector_accept_l1[
-                         (size_t)desc.dst.addr + 1u] &
-                     0xf0u) == 0u);
-            }
         }
     }
     return 0;
@@ -240,10 +233,14 @@ static int vector_accept_cmp_mul_fma(void)
     static const int32_t mul_expected[3] = {-2, -12, 10};
     static const int32_t fma_expected[3] = {8, 8, 40};
     npu_dtype_t dtype0;
-    npu_dtype_t dtype1;
+    uint32_t dtype0_index;
+    static const npu_dtype_t multiply_dtypes[] = {
+        NPU_DTYPE_INT8,
+        NPU_DTYPE_INT16
+    };
 
-    for (dtype0 = NPU_DTYPE_INT4;
-         dtype0 <= NPU_DTYPE_INT32; dtype0++) {
+    for (dtype0 = NPU_DTYPE_INT8;
+         dtype0 <= NPU_DTYPE_INT16; dtype0++) {
         npu_vector_desc_t desc;
         uint64_t progress = UINT64_MAX;
         int line;
@@ -273,13 +270,18 @@ static int vector_accept_cmp_mul_fma(void)
         }
     }
 
-    for (dtype0 = NPU_DTYPE_INT4;
-         dtype0 <= NPU_DTYPE_INT8; dtype0++) {
-        for (dtype1 = NPU_DTYPE_INT4;
-             dtype1 <= NPU_DTYPE_INT8; dtype1++) {
+    for (dtype0_index = 0u;
+         dtype0_index < sizeof(multiply_dtypes) /
+                            sizeof(multiply_dtypes[0]);
+         dtype0_index++) {
+        {
             npu_vector_desc_t desc;
             uint64_t progress = UINT64_MAX;
             int line;
+            npu_dtype_t dtype1;
+
+            dtype0 = multiply_dtypes[dtype0_index];
+            dtype1 = dtype0;
 
             TEST_CHECK(vector_accept_init());
             desc = vector_accept_desc(
@@ -343,22 +345,22 @@ static int vector_accept_cmp_mul_fma(void)
 
 static int32_t vector_accept_max(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 7;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return 127;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 32767;
     }
     return INT32_MAX;
 }
 
 static int32_t vector_accept_wrapped(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return -7;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return -127;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return -32767;
     }
     return INT32_MIN + 1;
 }
@@ -368,8 +370,8 @@ static int vector_accept_overflow(void)
     npu_dtype_t dtype;
     npu_overflow_mode_t mode;
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         for (mode = NPU_OVERFLOW_SATURATE;
              mode <= NPU_OVERFLOW_WRAP; mode++) {
             npu_vector_desc_t desc;

@@ -68,12 +68,10 @@ module npu_vector_packed_mul (
   /*
    * One physical bank of sixteen 4x4 multipliers is reused as:
    *   INT16: one 16x16 product per request;
-   *   INT8 : four 8x8 products per request;
-   *   INT4 : sixteen 4x4 products per request.
+   *   INT8 : four 8x8 products per request.
    *
    * group_i selects one of four INT16 groups or one of two INT8 groups
-   * inside the captured 64-bit input beats.  INT4 consumes the full beats
-   * in one request.
+   * inside the captured 64-bit input beats.
    */
   always_comb begin : configure_base_multipliers
     integer element_index;
@@ -89,15 +87,6 @@ module npu_vector_packed_mul (
     end
 
     case (dtype_i)
-      NPU_DTYPE_INT4: begin
-        for (integer lane = 0; lane < 16; lane++) begin
-          mul_a[lane] = src0_beat_i[lane * 4 +: 4];
-          mul_b[lane] = src1_beat_i[lane * 4 +: 4];
-          mul_a_signed[lane] = 1'b1;
-          mul_b_signed[lane] = 1'b1;
-        end
-      end
-
       NPU_DTYPE_INT8: begin
         for (integer lane = 0; lane < 4; lane++) begin
           element_index = integer'(group_i) * 4 + lane;
@@ -115,7 +104,7 @@ module npu_vector_packed_mul (
         end
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         element_index = integer'(group_i);
         for (integer a_digit = 0; a_digit < 4; a_digit++) begin
           for (integer b_digit = 0; b_digit < 4; b_digit++) begin
@@ -129,12 +118,13 @@ module npu_vector_packed_mul (
           end
         end
       end
+      default: begin end
     endcase
   end
 
   /*
-   * The first reduction register holds four INT16 partial sums, one completed
-   * sum for each INT8 lane, or sixteen sign-extended INT4 products.  Every
+   * The first reduction register holds four INT16 partial sums or one
+   * completed sum for each INT8 lane.  Every
    * four-term sum is written as a balanced pair-of-pairs tree.
    */
   always_comb begin : build_partial_sums
@@ -144,12 +134,6 @@ module npu_vector_packed_mul (
       partial_comb[lane] = 40'sd0;
 
     case (product_dtype_q)
-      NPU_DTYPE_INT4: begin
-        for (integer lane = 0; lane < 16; lane++)
-          partial_comb[lane] =
-            extend_product(product_q[lane], 1'b1);
-      end
-
       NPU_DTYPE_INT8: begin
         for (integer lane = 0; lane < 4; lane++) begin
           base_index = lane * 4;
@@ -161,7 +145,7 @@ module npu_vector_packed_mul (
         end
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         for (integer a_digit = 0; a_digit < 4; a_digit++) begin
           base_index = a_digit * 4;
           partial_comb[a_digit] =
@@ -187,13 +171,14 @@ module npu_vector_packed_mul (
              ));
         end
       end
+      default: begin end
     endcase
   end
 
   /*
    * The second reduction stage joins the four registered INT16 partial sums
-   * through another balanced pair-of-pairs tree.  INT8 and INT4 only pack
-   * their already completed lane results here.
+   * through another balanced pair-of-pairs tree.  INT8 only packs its
+   * already completed lane results here.
    */
   always_comb begin : finish_products
     logic signed [31:0] int16_product;
@@ -206,21 +191,18 @@ module npu_vector_packed_mul (
     );
 
     case (partial_dtype_q)
-      NPU_DTYPE_INT4: begin
-        product_count_comb = 5'd16;
-        for (integer lane = 0; lane < 16; lane++)
-          products_comb[lane * 32 +: 32] = partial_q[lane][31:0];
-      end
-
       NPU_DTYPE_INT8: begin
         product_count_comb = 5'd4;
         for (integer lane = 0; lane < 4; lane++)
           products_comb[lane * 32 +: 32] = partial_q[lane][31:0];
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         product_count_comb = 5'd1;
         products_comb[31:0] = int16_product;
+      end
+      default: begin
+        product_count_comb = 5'd0;
       end
     endcase
   end
@@ -231,7 +213,12 @@ module npu_vector_packed_mul (
       partial_valid_q <= 1'b0;
       rsp_valid_o <= 1'b0;
     end else begin
-      product_valid_q <= req_valid_i;
+      product_valid_q <=
+        req_valid_i &&
+        (
+          (dtype_i == NPU_DTYPE_INT8 && group_i < 2) ||
+          dtype_i == NPU_DTYPE_INT16
+        );
       partial_valid_q <= product_valid_q;
       rsp_valid_o <= partial_valid_q;
 

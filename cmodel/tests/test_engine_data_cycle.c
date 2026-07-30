@@ -290,7 +290,7 @@ static void data_test_vector_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric(
         NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT8);
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT8);
 
     (void)memset(
         descriptor, 0, NPU_WIRE_VECTOR_DESC_BYTES);
@@ -323,8 +323,8 @@ static void data_test_dma_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric =
         (uint32_t)NPU_DTYPE_INT8 |
-        ((uint32_t)NPU_DTYPE_INT4 << 2u) |
-        ((uint32_t)NPU_DTYPE_INT4 << 4u) |
+        ((uint32_t)NPU_DTYPE_RESERVED << 2u) |
+        ((uint32_t)NPU_DTYPE_RESERVED << 4u) |
         ((uint32_t)NPU_DTYPE_INT8 << 6u);
 
     (void)memset(
@@ -356,7 +356,7 @@ static void data_test_matrix_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
         NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
         0u);
 
@@ -403,7 +403,7 @@ static void data_test_matrix_int8_span_descriptor(
 {
     uint32_t numeric = data_test_numeric_full(
         NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
         0u);
 
@@ -445,7 +445,7 @@ static void data_test_matrix_int16_descriptor(
 {
     uint32_t numeric = data_test_numeric_full(
         NPU_DTYPE_INT16, NPU_DTYPE_INT16,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
         0u);
 
@@ -486,8 +486,8 @@ static void data_test_matrix_zero_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
-        NPU_DTYPE_INT4, NPU_DTYPE_INT4,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
         0u);
 
@@ -509,8 +509,8 @@ static void data_test_matrix_zero_descriptor(
     data_test_put_u32(descriptor, 0x54u, 2u);
     data_test_put_u32(descriptor, 0x58u, 0u);
     data_test_put_u32(descriptor, 0x68u, 8u);
-    descriptor[0x90u] = 1u;
-    descriptor[0x91u] = 3u;
+    descriptor[0x90u] = 0u;
+    descriptor[0x91u] = 2u;
     descriptor[0x92u] = 4u;
     descriptor[0x93u] = 0u;
     descriptor[0x94u] = NPU_OVERFLOW_SATURATE;
@@ -562,8 +562,8 @@ static void data_test_complex_descriptor(uint8_t *descriptor)
 static void data_test_stat_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 1u, NPU_SCALE_NONE,
         0u);
 
@@ -593,8 +593,8 @@ static void data_test_activation_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT8,
         NPU_ROUND_NEAREST_EVEN, 1u,
         NPU_SCALE_PER_TENSOR, 1u);
 
@@ -628,7 +628,7 @@ static void data_test_rmsnorm_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
         NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT8,
         NPU_ROUND_NEAREST_EVEN, 1u,
         NPU_SCALE_PER_TENSOR, 1u);
 
@@ -643,8 +643,8 @@ static void data_test_rmsnorm_descriptor(uint8_t *descriptor)
 static void data_test_softmax_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = data_test_numeric_full(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-        NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_INT8,
         NPU_ROUND_NEAREST_EVEN, 1u,
         NPU_SCALE_PER_TENSOR, 1u);
 
@@ -1414,7 +1414,7 @@ static int data_test_vector_mul_shared_pe(void)
         descriptor, 0x38u,
         data_test_numeric(
             NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-            NPU_DTYPE_INT4, NPU_DTYPE_INT32));
+            NPU_DTYPE_RESERVED, NPU_DTYPE_INT32));
     data_test_put_u32(descriptor, 0x68u, 4u);
     data_test_put_u32(descriptor, 0x6cu, 16u);
     for (index = 0u; index < 4u; index++) {
@@ -1500,7 +1500,7 @@ static int data_test_vector_int8_strided_geometry(void)
         descriptor, 0x38u,
         data_test_numeric(
             NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-            NPU_DTYPE_INT4, NPU_DTYPE_INT8));
+            NPU_DTYPE_RESERVED, NPU_DTYPE_INT8));
     data_test_put_u32(descriptor, 0x44u, 5u);
     data_test_put_u32(descriptor, 0x48u, 5u);
     data_test_put_u32(descriptor, 0x50u, 2u);
@@ -1586,7 +1586,7 @@ static int data_test_vector_int16_geometry(void)
         descriptor, 0x38u,
         data_test_numeric(
             NPU_DTYPE_INT16, NPU_DTYPE_INT16,
-            NPU_DTYPE_INT4, NPU_DTYPE_INT16));
+            NPU_DTYPE_RESERVED, NPU_DTYPE_INT16));
     data_test_put_u32(descriptor, 0x44u, 5u);
     data_test_put_u32(descriptor, 0x48u, 5u);
     data_test_put_u32(descriptor, 0x50u, 2u);
@@ -2905,7 +2905,7 @@ static int data_test_ive_overflow_modes(void)
         data_test_vector_descriptor(descriptor);
         numeric = data_test_numeric_full(
             NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-            NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+            NPU_DTYPE_RESERVED, NPU_DTYPE_INT8,
             NPU_ROUND_NEAREST_EVEN,
             mode == NPU_OVERFLOW_SATURATE ? 1u : 0u,
             NPU_SCALE_PER_TENSOR, 0u);

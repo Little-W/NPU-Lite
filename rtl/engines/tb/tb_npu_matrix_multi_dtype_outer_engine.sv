@@ -446,7 +446,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     case (dtype)
       NPU_DTYPE_INT16: return element * 2;
       NPU_DTYPE_INT8:  return element;
-      default:         return element / 2;
+      default:         return 0;
     endcase
   endfunction
 
@@ -474,8 +474,8 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
             element_offset = col;
           end
           default: begin
-            stride = (n_size + 1) / 2;
-            element_offset = col / 2;
+            stride = 0;
+            element_offset = 0;
           end
         endcase
       end
@@ -650,11 +650,11 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
       element_index =
         ((((row / 16) * n_tiles + (col / 8)) * 16 +
           (row % 16)) * 8) + (col % 8);
-      if (dtype == NPU_DTYPE_INT4)
-        return element_index / 2;
       if (dtype == NPU_DTYPE_INT8)
         return element_index;
-      return element_index * 2;
+      if (dtype == NPU_DTYPE_INT16)
+        return element_index * 2;
+      return 0;
     end
   endfunction
 
@@ -666,9 +666,10 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     integer raw;
     begin
       raw = ((row * 7 + k * 5 + 3) % 9) - 4;
-      if (dtype == NPU_DTYPE_INT4)
-        return raw;
-      return raw * 3;
+      if (dtype == NPU_DTYPE_INT8 ||
+          dtype == NPU_DTYPE_INT16)
+        return raw * 3;
+      return 0;
     end
   endfunction
 
@@ -707,11 +708,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
         end
         NPU_DTYPE_INT8:
           l1.mem[address] = value[7:0];
-        default:
-          if (element_odd)
-            l1.mem[address][7:4] = value[3:0];
-          else
-            l1.mem[address][3:0] = value[3:0];
+        default: begin end
       endcase
     end
   endtask
@@ -748,7 +745,6 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
   );
     logic signed [15:0] value16;
     logic signed [7:0] value8;
-    logic signed [3:0] value4;
     begin
       case (dtype)
         NPU_DTYPE_INT16: begin
@@ -759,13 +755,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           value8 = l1.mem[address];
           return value8;
         end
-        default: begin
-          value4 =
-            element_odd
-              ? l1.mem[address][7:4]
-              : l1.mem[address][3:0];
-          return value4;
-        end
+        default: return 0;
       endcase
     end
   endfunction
@@ -800,10 +790,6 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
       end
       rounded = value < 0 ? -quotient : quotient;
       case (dtype)
-        NPU_DTYPE_INT4: begin
-          minimum = -8;
-          maximum = 7;
-        end
         NPU_DTYPE_INT8: begin
           minimum = -128;
           maximum = 127;
@@ -841,8 +827,8 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           b_stride = n_size;
         end
         default: begin
-          a_stride = (k_size + 1) / 2;
-          b_stride = (n_size + 1) / 2;
+          a_stride = 0;
+          b_stride = 0;
         end
       endcase
 
@@ -885,10 +871,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           put8('h90, 8'd0);
           put8('h91, 8'd2);
         end
-        default: begin
-          put8('h90, 8'd1);
-          put8('h91, 8'd3);
-        end
+        default: begin end
       endcase
       put8('h92, 8'd4);
     end
@@ -918,9 +901,9 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           c_stride = n_size;
         end
         default: begin
-          a_stride = (k_size + 1) / 2;
-          b_stride = (n_size + 1) / 2;
-          c_stride = (n_size + 1) / 2;
+          a_stride = 0;
+          b_stride = 0;
+          c_stride = 0;
         end
       endcase
 
@@ -1553,20 +1536,11 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     );
     run_case(NPU_DTYPE_INT8, 1, 9, 5, "INT8 M1 tails");
     run_case(NPU_DTYPE_INT8, 5, 5, 17, "INT8 M5 tails");
-    run_case(
-      NPU_DTYPE_INT4, 1, 64, 9,
-      "INT4 M1 full group row"
-    );
-    run_case(NPU_DTYPE_INT4, 1, 17, 9, "INT4 M1 cross N blocks");
-    run_case(NPU_DTYPE_INT4, 5, 7, 17, "INT4 M5 tails");
     run_gemm_case(
       NPU_DTYPE_INT16, 1, 5, 3, 2, "INT16 GEMM narrow"
     );
     run_gemm_case(
       NPU_DTYPE_INT8, 5, 5, 17, 3, "INT8 GEMM narrow"
-    );
-    run_gemm_case(
-      NPU_DTYPE_INT4, 1, 17, 9, 2, "INT4 GEMM narrow"
     );
     run_random_stall_gemm_case(
       NPU_DTYPE_INT16, 1, 1, 3, 2,
@@ -1576,23 +1550,20 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
       NPU_DTYPE_INT8, 1, 3, 5, 2,
       "INT8 three-output pipeline pause"
     );
-    run_random_stall_gemm_case(
-      NPU_DTYPE_INT4, 2, 5, 9, 2,
-      "INT4 multi-row odd-N pipeline pause"
-    );
     run_psum_bypass_case(
       NPU_DTYPE_INT16, "INT16"
     );
+    start_memory_stalls();
     run_psum_bypass_case(
       NPU_DTYPE_INT8, "INT8"
     );
-    start_memory_stalls();
-    run_psum_bypass_case(
-      NPU_DTYPE_INT4, "INT4"
-    );
     check_memory_stalls(
-      "INT4 internal partial-sum sequence"
+      "INT8 internal partial-sum sequence"
     );
+    build_desc(NPU_DTYPE_RESERVED, 1, 1, 1);
+    #1;
+    if (task_supported)
+      $fatal(1, "reserved dtype descriptor was accepted");
     if (pe_request_count == 0 ||
         pe_response_count != pe_request_count)
       $fatal(

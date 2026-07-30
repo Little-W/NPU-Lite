@@ -74,9 +74,6 @@ static uint64_t npu_inline_bits(const npu_cmd_t *cmd,
 
 static uint32_t npu_inline_dtype_bits(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 4u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return 8u;
     }
@@ -105,8 +102,7 @@ static uint32_t npu_inline_dtype_bytes(npu_dtype_t dtype)
 
 static int npu_inline_dtype_valid(npu_dtype_t dtype)
 {
-    return dtype == NPU_DTYPE_INT4 ||
-           dtype == NPU_DTYPE_INT8 ||
+    return dtype == NPU_DTYPE_INT8 ||
            dtype == NPU_DTYPE_INT16 ||
            dtype == NPU_DTYPE_INT32;
 }
@@ -268,8 +264,7 @@ static void npu_inline_tensor_init(npu_tensor_t *tensor,
                                    uint64_t region_bytes,
                                    uint32_t row_stride,
                                    uint32_t element_stride,
-                                   uint32_t batch_stride,
-                                   uint8_t start_nibble)
+                                   uint32_t batch_stride)
 {
     memset(tensor, 0, sizeof(*tensor));
     tensor->space = space;
@@ -279,14 +274,10 @@ static void npu_inline_tensor_init(npu_tensor_t *tensor,
     tensor->row_stride_bytes = row_stride;
     tensor->elem_stride_bytes = element_stride;
     tensor->batch_stride_bytes = batch_stride;
-    tensor->start_nibble = start_nibble;
 }
 
 static uint8_t npu_inline_pack_format(npu_dtype_t dtype, int tiled)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (uint8_t)(tiled != 0 ? 3u : 1u);
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return (uint8_t)(tiled != 0 ? 2u : 0u);
     }
@@ -373,10 +364,6 @@ static npu_dma_convert_t npu_inline_convert_mode(npu_dtype_t source,
     if (source_bits < destination_bits) {
         return NPU_DMA_SIGN_EXTEND;
     }
-    if (destination == NPU_DTYPE_INT4 &&
-        source != NPU_DTYPE_INT4) {
-        return NPU_DMA_PACK_INT4;
-    }
     return NPU_DMA_SATURATE_NARROW;
 }
 
@@ -401,6 +388,9 @@ static npu_status_t npu_inline_decode_dma(
     npu_status_t status;
 
     memset(desc, 0, sizeof(*desc));
+    if (!npu_inline_dtype_valid(source_dtype)) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
     desc->rank = 1u;
     desc->src_dtype = source_dtype;
     desc->dst_dtype = destination_dtype;
@@ -468,9 +458,7 @@ static npu_status_t npu_inline_decode_dma(
         desc->dst_dtype = destination_dtype;
         desc->convert_mode =
             npu_inline_convert_mode(source_dtype, destination_dtype);
-        desc->src_nibble = (uint8_t)npu_inline_bits(cmd, 1u, 1u);
-        desc->dst_nibble = (uint8_t)npu_inline_bits(cmd, 0u, 1u);
-        if (desc->dst_nibble != 0u ||
+        if (npu_inline_bits(cmd, 0u, 2u) != 0u ||
             !npu_inline_storage_bytes(source_dtype, count,
                                       &source_bytes) ||
             !npu_inline_storage_bytes(destination_dtype, count,
@@ -485,14 +473,11 @@ static npu_status_t npu_inline_decode_dma(
         columns = (uint32_t)npu_inline_bits(cmd, 8u, 8u);
         destination_dtype =
             (npu_dtype_t)npu_inline_bits(cmd, 6u, 2u);
-        desc->src_nibble = (uint8_t)npu_inline_bits(cmd, 5u, 1u);
-        desc->dst_nibble = (uint8_t)npu_inline_bits(cmd, 4u, 1u);
         if (rows == 0u || columns == 0u) {
             return NPU_STATUS_BAD_SHAPE;
         }
         if (destination_dtype != source_dtype ||
-            desc->dst_nibble != 0u ||
-            npu_inline_bits(cmd, 0u, 4u) != 0u ||
+            npu_inline_bits(cmd, 0u, 6u) != 0u ||
             !npu_inline_row_bytes(source_dtype, columns, &row_bytes)) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -580,7 +565,7 @@ static npu_status_t npu_inline_matrix_tensor(
     }
     npu_inline_tensor_init(
         tensor, NPU_SPACE_L1, dtype, address, region_bytes,
-        row_stride, npu_inline_dtype_bytes(dtype), batch_stride, 0u);
+        row_stride, npu_inline_dtype_bytes(dtype), batch_stride);
     return NPU_STATUS_SUCCESS;
 }
 
@@ -595,7 +580,7 @@ static npu_status_t npu_inline_decode_matrix(
     uint32_t b_ref = (uint32_t)npu_inline_bits(cmd, 52u, 14u);
     uint32_t c_ref = (uint32_t)npu_inline_bits(cmd, 38u, 14u);
     uint32_t bias_ref = 0u;
-    uint32_t b_int4;
+    uint32_t reserved_bit;
     uint32_t requant_shift;
     uint32_t row_bytes_a;
     uint32_t row_bytes_b;
@@ -621,7 +606,7 @@ static npu_status_t npu_inline_decode_matrix(
         desc->m = (uint32_t)npu_inline_bits(cmd, 26u, 6u) + 1u;
         desc->n = (uint32_t)npu_inline_bits(cmd, 20u, 6u) + 1u;
         desc->k = (uint32_t)npu_inline_bits(cmd, 14u, 6u) + 1u;
-        b_int4 = (uint32_t)npu_inline_bits(cmd, 13u, 1u);
+        reserved_bit = (uint32_t)npu_inline_bits(cmd, 13u, 1u);
         c_dtype = (npu_dtype_t)npu_inline_bits(cmd, 11u, 2u);
         requant_shift = (uint32_t)npu_inline_bits(cmd, 6u, 5u);
         if (npu_inline_bits(cmd, 0u, 6u) != 0u) {
@@ -633,19 +618,14 @@ static npu_status_t npu_inline_decode_matrix(
         desc->m = (uint32_t)npu_inline_bits(cmd, 20u, 6u) + 1u;
         desc->n = (uint32_t)npu_inline_bits(cmd, 14u, 6u) + 1u;
         desc->k = (uint32_t)npu_inline_bits(cmd, 8u, 6u) + 1u;
-        b_int4 = (uint32_t)npu_inline_bits(cmd, 7u, 1u);
+        reserved_bit = (uint32_t)npu_inline_bits(cmd, 7u, 1u);
         c_dtype = (npu_dtype_t)npu_inline_bits(cmd, 5u, 2u);
         requant_shift = (uint32_t)npu_inline_bits(cmd, 0u, 5u);
     }
-    if (a_dtype == NPU_DTYPE_INT8) {
-        b_dtype =
-            b_int4 != 0u ? NPU_DTYPE_INT4 : NPU_DTYPE_INT8;
-    } else {
-        if (b_int4 != 0u) {
-            return NPU_STATUS_DTYPE_UNSUPPORTED;
-        }
-        b_dtype = a_dtype;
+    if (reserved_bit != 0u) {
+        return NPU_STATUS_BAD_DESC;
     }
+    b_dtype = a_dtype;
     if (cmd->opcode == NPU_MATRIX_GEMM_ZERO ||
         cmd->opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
         uint64_t zero_region;
@@ -655,7 +635,6 @@ static npu_status_t npu_inline_decode_matrix(
             a_ref != 0u ||
             b_ref != 0u ||
             bias_ref != 0u ||
-            b_int4 != 0u ||
             requant_shift != 0u ||
             desc->k != 1u ||
             !npu_inline_row_bytes(
@@ -687,11 +666,8 @@ static npu_status_t npu_inline_decode_matrix(
     if (!npu_inline_dtype_valid(a_dtype) ||
         !npu_inline_dtype_valid(b_dtype) ||
         !npu_inline_dtype_valid(c_dtype) ||
-        !((a_dtype == NPU_DTYPE_INT4 &&
-           b_dtype == NPU_DTYPE_INT4) ||
-          (a_dtype == NPU_DTYPE_INT8 &&
-           (b_dtype == NPU_DTYPE_INT8 ||
-            b_dtype == NPU_DTYPE_INT4)) ||
+        !((a_dtype == NPU_DTYPE_INT8 &&
+           b_dtype == NPU_DTYPE_INT8) ||
           (a_dtype == NPU_DTYPE_INT16 &&
            b_dtype == NPU_DTYPE_INT16)) ||
         !npu_inline_row_bytes(a_dtype, desc->k, &row_bytes_a) ||
@@ -859,7 +835,7 @@ static void npu_inline_vector_tensor(npu_tensor_t *tensor,
     }
     npu_inline_tensor_init(
         tensor, NPU_SPACE_L1, dtype, address, region_bytes,
-        row_stride, npu_inline_dtype_bytes(dtype), 0u, 0u);
+        row_stride, npu_inline_dtype_bytes(dtype), 0u);
 }
 
 static npu_status_t npu_inline_decode_vector(
@@ -879,6 +855,9 @@ static npu_status_t npu_inline_decode_vector(
 
     (void)meta;
     memset(desc, 0, sizeof(*desc));
+    if (!npu_inline_dtype_valid(source_dtype)) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
     desc->rows = (uint32_t)npu_inline_bits(cmd, 11u, 5u) + 1u;
     desc->length = (uint32_t)npu_inline_bits(cmd, 6u, 5u) + 1u;
     desc->valid_length = desc->length;
@@ -1023,7 +1002,7 @@ static npu_status_t npu_inline_complex_tensor(
     }
     npu_inline_tensor_init(
         tensor, NPU_SPACE_L1, dtype, address, region_bytes,
-        row_bytes, npu_inline_dtype_bytes(dtype), 0u, 0u);
+        row_bytes, npu_inline_dtype_bytes(dtype), 0u);
     return NPU_STATUS_SUCCESS;
 }
 
@@ -1046,6 +1025,9 @@ static npu_status_t npu_inline_decode_complex(
     npu_status_t status;
 
     memset(desc, 0, sizeof(*desc));
+    if (!npu_inline_dtype_valid(source_dtype)) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
     desc->rows = (uint32_t)npu_inline_bits(cmd, 27u, 5u) + 1u;
     desc->length = (uint32_t)npu_inline_bits(cmd, 19u, 8u) + 1u;
     desc->valid_length = desc->length;
@@ -1165,7 +1147,7 @@ static npu_status_t npu_inline_decode_complex(
             npu_inline_tensor_init(
                 &desc->src2, NPU_SPACE_L1, source_dtype,
                 beta_address, parameter_row_bytes, 0u,
-                npu_inline_dtype_bytes(source_dtype), 0u, 0u);
+                npu_inline_dtype_bytes(source_dtype), 0u);
             desc->beta_enable = 1u;
         }
     } else if (cmd->opcode == NPU_COMPLEX_STAT) {
@@ -1372,8 +1354,7 @@ npu_status_t npu_inline_decode_task(
         limits == (const npu_wire_limits_t *)0 ||
         request == (npu_task_request_t *)0 ||
         meta == (npu_wire_meta_t *)0 ||
-        cmd->inline_format == 0u ||
-        !npu_inline_dtype_valid(cmd->inline_dtype)) {
+        cmd->inline_format == 0u) {
         return NPU_STATUS_BAD_DESC;
     }
     memset(request, 0, sizeof(*request));

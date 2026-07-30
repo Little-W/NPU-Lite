@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import math
 import os
@@ -800,6 +802,17 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(options.dtype, "int16")
         self.assertEqual(options.fraction_bits, 8)
         self.assertEqual(options.scale, 1.0 / 256.0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                model_artifacts.parse_args(
+                    [
+                        "model.onnx",
+                        "--output-dir",
+                        "out",
+                        "--model-dtype",
+                        "int4",
+                    ]
+                )
 
         result = compiler.compile_model_document(
             int16_matmul_model(), compiler.TargetConfig()
@@ -1170,17 +1183,17 @@ class EndToEndCompilerTests(unittest.TestCase):
             )
         )
 
-    def test_matrix_k_blocks_cover_int4_and_int16(self) -> None:
+    def test_matrix_k_blocks_cover_int8_and_int16(self) -> None:
         expected = {
-            "int4": {
-                "segments": 4,
-                "segment_bits": 16,
-                "drain_lanes": 4,
-                "drain_bits": 8,
+            "int8": {
+                "segments": 2,
+                "segment_bits": 32,
+                "drain_lanes": 2,
+                "drain_bits": 16,
                 "m_lanes": 2,
-                "n_lanes": 32,
-                "k_lanes": 4,
-                "logical_slots": 256,
+                "n_lanes": 16,
+                "k_lanes": 2,
+                "logical_slots": 64,
             },
             "int16": {
                 "segments": 1,
@@ -1193,7 +1206,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "logical_slots": 16,
             },
         }
-        for dtype in ("int4", "int16"):
+        for dtype in ("int8", "int16"):
             with self.subTest(dtype=dtype):
                 document = {
                     "schema_version": 1,
@@ -1272,6 +1285,14 @@ class EndToEndCompilerTests(unittest.TestCase):
                         256,
                     )
                     self.assertEqual(
+                        planning["base_multiplier_bits"],
+                        4,
+                    )
+                    self.assertEqual(
+                        planning["base_multipliers_per_group"],
+                        16,
+                    )
+                    self.assertEqual(
                         planning["local_contribution_segments"],
                         item["segments"],
                     )
@@ -1310,7 +1331,7 @@ class EndToEndCompilerTests(unittest.TestCase):
     def test_local_psum_accepts_odd_n_for_all_matrix_dtypes(
         self,
     ) -> None:
-        for dtype in ("int4", "int8", "int16"):
+        for dtype in ("int8", "int16"):
             with self.subTest(dtype=dtype):
                 document = {
                     "schema_version": 1,
@@ -2065,28 +2086,14 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(vector["src1_scale_bits"], 0)
         self.assertEqual(vector["src2_scale_bits"], 0)
 
-    def test_int4_odd_rows_keep_per_row_padding(self) -> None:
-        result = compiler.compile_model_document(
-            add_model("int4", 5), compiler.TargetConfig()
-        )
-        bias = result.tensors["bias"]
-        self.assertEqual(bias.storage_bytes, 6)
-        self.assertEqual(
-            result.constant_image[
-                bias.ddr_offset -
-                result.runtime["constant_region_offset"] :
-                bias.ddr_offset -
-                result.runtime["constant_region_offset"] + 6
-            ],
-            bytes([0x11, 0x11, 0x01, 0x11, 0x11, 0x01]),
-        )
-        load = next(
-            item
-            for item in result.low_ir["operations"]
-            if item["name"] == "__load_input_x__row_0"
-        )
-        self.assertEqual(load["opcode"], "COPY_1D")
-        self.assertEqual(load["fields"]["dma"]["shape"], [5])
+    def test_int4_model_dtype_is_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            compiler.ModelCompileError,
+            "supported dtypes are int8",
+        ):
+            compiler.compile_model_document(
+                add_model("int4", 5), compiler.TargetConfig()
+            )
 
     def test_command_batches_fit_fixed_fifo_bursts(self) -> None:
         operators = []

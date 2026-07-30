@@ -35,10 +35,28 @@ module npu_inline_desc_decode (
   logic [1:0]  src1_dtype;
   logic [1:0]  src2_dtype;
   logic [1:0]  dst_dtype;
-  logic [31:0] matrix_m;
-  logic [31:0] matrix_n;
-  logic [31:0] matrix_k;
-  logic [31:0] batch_count;
+  logic [6:0]  matrix_m;
+  logic [6:0]  matrix_n;
+  logic [6:0]  matrix_k;
+  logic [6:0]  batch_count;
+  logic [1:0]  matrix_src_dtype;
+  logic [1:0]  matrix_src1_dtype;
+  logic [1:0]  matrix_dst_dtype;
+  logic [6:0]  matrix_m_tail;
+  logic [6:0]  matrix_n_tail;
+  logic [6:0]  matrix_k_tail;
+  logic [8:0]  matrix_a_row_bytes;
+  logic [8:0]  matrix_b_row_bytes;
+  logic [8:0]  matrix_c_row_bytes;
+  logic [15:0] matrix_a_total_bytes;
+  logic [15:0] matrix_c_total_bytes;
+  logic [2:0]  matrix_k_tile_count;
+  logic [3:0]  matrix_n_tile_count;
+  logic [5:0]  matrix_b_tile_count;
+  logic [14:0] matrix_b_total_bytes;
+  logic [12:0] matrix_mk_elements;
+  logic [12:0] matrix_mn_elements;
+  logic [14:0] matrix_acc_total_bytes;
   logic [31:0] matrix_flags;
   logic [31:0] vector_flags;
   logic [7:0]  broadcast_mode;
@@ -62,51 +80,39 @@ module npu_inline_desc_decode (
     input logic [1:0] dtype
   );
     unique case (dtype)
-      NPU_DTYPE_INT4:  return 3'd0;
       NPU_DTYPE_INT8:  return 3'd1;
       NPU_DTYPE_INT16: return 3'd2;
-      default:         return 3'd3;
+      NPU_DTYPE_INT32: return 3'd3;
+      default:         return 3'd0;
     endcase
+  endfunction
+
+  function automatic logic mul_input_dtype_valid(
+    input logic [1:0] dtype
+  );
+    return dtype == NPU_DTYPE_INT8 || dtype == NPU_DTYPE_INT16;
   endfunction
 
   function automatic logic [31:0] storage_bytes(
     input logic [31:0] elements,
     input logic [1:0] dtype
   );
-    if (dtype == NPU_DTYPE_INT4)
-      return (elements + 1'b1) >> 1;
-    return elements * dtype_bytes_value(dtype);
-  endfunction
-
-  function automatic logic [31:0] storage_bytes_nibble(
-    input logic [31:0] elements,
-    input logic [1:0] dtype,
-    input logic start_nibble
-  );
-    if (dtype == NPU_DTYPE_INT4)
-      return (elements + {31'd0, start_nibble} + 1'b1) >> 1;
-    return elements * dtype_bytes_value(dtype);
-  endfunction
-
-  function automatic logic [31:0] matrix_tail(
-    input logic [31:0] size,
-    input logic [31:0] tile
-  );
-    if (size == 0)
-      return 32'd0;
-    if ((size % tile) == 0)
-      return tile;
-    return size % tile;
+    unique case (dtype)
+      NPU_DTYPE_INT8:  return elements;
+      NPU_DTYPE_INT16: return elements << 1;
+      NPU_DTYPE_INT32: return elements << 2;
+      default:         return elements;
+    endcase
   endfunction
 
   function automatic logic [7:0] matrix_pack_a(
     input logic [1:0] dtype
   );
     unique case (dtype)
-      NPU_DTYPE_INT4:  return 8'd1;
       NPU_DTYPE_INT8:  return 8'd0;
       NPU_DTYPE_INT16: return 8'd5;
-      default:         return 8'd4;
+      NPU_DTYPE_INT32: return 8'd4;
+      default:         return 8'd0;
     endcase
   endfunction
 
@@ -114,10 +120,10 @@ module npu_inline_desc_decode (
     input logic [1:0] dtype
   );
     unique case (dtype)
-      NPU_DTYPE_INT4:  return 8'd3;
       NPU_DTYPE_INT8:  return 8'd2;
       NPU_DTYPE_INT16: return 8'd6;
-      default:         return 8'd4;
+      NPU_DTYPE_INT32: return 8'd4;
+      default:         return 8'd0;
     endcase
   endfunction
 
@@ -125,10 +131,10 @@ module npu_inline_desc_decode (
     input logic [1:0] dtype
   );
     unique case (dtype)
-      NPU_DTYPE_INT4:  return 8'd1;
       NPU_DTYPE_INT8:  return 8'd0;
       NPU_DTYPE_INT16: return 8'd5;
-      default:         return 8'd4;
+      NPU_DTYPE_INT32: return 8'd4;
+      default:         return 8'd0;
     endcase
   endfunction
 
@@ -139,8 +145,7 @@ module npu_inline_desc_decode (
   );
     unique case (mode)
       2'd0: return storage_bytes(columns, dtype);
-      2'd2: return dtype == NPU_DTYPE_INT4
-                   ? 32'd1 : {29'd0, dtype_bytes_value(dtype)};
+      2'd2: return {29'd0, dtype_bytes_value(dtype)};
       default: return 32'd0;
     endcase
   endfunction
@@ -239,6 +244,109 @@ module npu_inline_desc_decode (
   endfunction
 
   always_comb begin
+    matrix_src_dtype = cmd_i[81:80];
+    if (cmd_i[127:122] == 6'd13) begin
+      batch_count = {1'b0, cmd_i[37:32]} + 7'd1;
+      matrix_m = {1'b0, cmd_i[31:26]} + 7'd1;
+      matrix_n = {1'b0, cmd_i[25:20]} + 7'd1;
+      matrix_k = {1'b0, cmd_i[19:14]} + 7'd1;
+      matrix_src1_dtype = cmd_i[81:80];
+      matrix_dst_dtype = cmd_i[12:11];
+    end else begin
+      batch_count = 7'd1;
+      matrix_m = {1'b0, cmd_i[25:20]} + 7'd1;
+      matrix_n = {1'b0, cmd_i[19:14]} + 7'd1;
+      matrix_k = {1'b0, cmd_i[13:8]} + 7'd1;
+      matrix_src1_dtype = cmd_i[81:80];
+      matrix_dst_dtype = cmd_i[6:5];
+    end
+
+    matrix_m_tail =
+      matrix_m[2:0] == 3'd0
+        ? 7'd8 : {4'd0, matrix_m[2:0]};
+    matrix_n_tail =
+      matrix_n[2:0] == 3'd0
+        ? 7'd8 : {4'd0, matrix_n[2:0]};
+    matrix_k_tail =
+      matrix_k[3:0] == 4'd0
+        ? 7'd16 : {3'd0, matrix_k[3:0]};
+
+    unique case (matrix_src_dtype)
+      NPU_DTYPE_INT8:
+        matrix_a_row_bytes = {2'd0, matrix_k};
+      NPU_DTYPE_INT16:
+        matrix_a_row_bytes = {1'd0, matrix_k, 1'b0};
+      default:
+        matrix_a_row_bytes = {matrix_k, 2'b0};
+    endcase
+
+    unique case (matrix_src1_dtype)
+      NPU_DTYPE_INT8:
+        matrix_b_row_bytes = {2'd0, matrix_n};
+      NPU_DTYPE_INT16:
+        matrix_b_row_bytes = {1'd0, matrix_n, 1'b0};
+      default:
+        matrix_b_row_bytes = {matrix_n, 2'b0};
+    endcase
+
+    unique case (matrix_dst_dtype)
+      NPU_DTYPE_INT8:
+        matrix_c_row_bytes = {2'd0, matrix_n};
+      NPU_DTYPE_INT16:
+        matrix_c_row_bytes = {1'd0, matrix_n, 1'b0};
+      default:
+        matrix_c_row_bytes = {matrix_n, 2'b0};
+    endcase
+
+    matrix_mk_elements = matrix_m * matrix_k;
+    matrix_mn_elements = matrix_m * matrix_n;
+    unique case (matrix_src_dtype)
+      NPU_DTYPE_INT8:
+        matrix_a_total_bytes = {3'd0, matrix_mk_elements};
+      NPU_DTYPE_INT16:
+        matrix_a_total_bytes = {2'd0, matrix_mk_elements, 1'b0};
+      default:
+        matrix_a_total_bytes = {1'd0, matrix_mk_elements, 2'b0};
+    endcase
+    unique case (matrix_dst_dtype)
+      NPU_DTYPE_INT8:
+        matrix_c_total_bytes = {3'd0, matrix_mn_elements};
+      NPU_DTYPE_INT16:
+        matrix_c_total_bytes = {2'd0, matrix_mn_elements, 1'b0};
+      default:
+        matrix_c_total_bytes = {1'd0, matrix_mn_elements, 2'b0};
+    endcase
+    matrix_k_tile_count =
+      matrix_k[6:4] + {2'd0, |matrix_k[3:0]};
+    matrix_n_tile_count =
+      matrix_n[6:3] + {3'd0, |matrix_n[2:0]};
+    unique case (matrix_k_tile_count)
+      3'd1:
+        matrix_b_tile_count = {2'd0, matrix_n_tile_count};
+      3'd2:
+        matrix_b_tile_count = {1'd0, matrix_n_tile_count, 1'b0};
+      3'd3:
+        matrix_b_tile_count =
+          {2'd0, matrix_n_tile_count} +
+          {1'd0, matrix_n_tile_count, 1'b0};
+      default:
+        matrix_b_tile_count = {matrix_n_tile_count, 2'b0};
+    endcase
+    unique case (matrix_src1_dtype)
+      NPU_DTYPE_INT8:
+        matrix_b_total_bytes =
+          {2'd0, matrix_b_tile_count, 7'd0};
+      NPU_DTYPE_INT16:
+        matrix_b_total_bytes =
+          {1'd0, matrix_b_tile_count, 8'd0};
+      default:
+        matrix_b_total_bytes =
+          {matrix_b_tile_count, 9'd0};
+    endcase
+    matrix_acc_total_bytes = {matrix_mn_elements, 2'b0};
+  end
+
+  always_comb begin
     command_opcode_full = cmd_i[127:122];
     command_opcode = command_opcode_full;
     payload = cmd_i[79:0];
@@ -262,10 +370,6 @@ module npu_inline_desc_decode (
     src1_dtype = header_dtype;
     src2_dtype = header_dtype;
     dst_dtype = header_dtype;
-    matrix_m = 32'd0;
-    matrix_n = 32'd0;
-    matrix_k = 32'd0;
-    batch_count = 32'd1;
     matrix_flags = 32'd0;
     vector_flags = 32'd0;
     broadcast_mode = 8'd0;
@@ -323,7 +427,10 @@ module npu_inline_desc_decode (
         numeric_cfg[5:4] = src_dtype;
         numeric_cfg[7:6] = dst_dtype;
         valid_o = valid_o && aref_valid(src_aref) &&
-                  aref_valid(dst_aref) && (count != 0) && !payload[0];
+                  aref_valid(dst_aref) && (count != 0) &&
+                  (payload[1:0] == 2'd0) &&
+                  npu_dtype_valid(src_dtype) &&
+                  npu_dtype_valid(dst_dtype);
         desc_flat_o[39:32] = {
           4'd0, dst_aref[27], 2'd0, src_aref[27]
         };
@@ -337,20 +444,17 @@ module npu_inline_desc_decode (
           desc_flat_o[16'h43 * 8 +: 8] = 8'd0;
         else if (dtype_rank(src_dtype) < dtype_rank(dst_dtype))
           desc_flat_o[16'h43 * 8 +: 8] = 8'd1;
-        else if ((dst_dtype == NPU_DTYPE_INT4) &&
-                 (src_dtype != NPU_DTYPE_INT4))
-          desc_flat_o[16'h43 * 8 +: 8] = 8'd3;
         else
           desc_flat_o[16'h43 * 8 +: 8] = 8'd2;
         desc_flat_o[16'h44 * 8 +: 8] = 8'd7;
         desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
-        desc_flat_o[16'h46 * 8] = payload[1];
-        desc_flat_o[16'h47 * 8] = payload[0];
+        desc_flat_o[16'h46 * 8] = 1'b0;
+        desc_flat_o[16'h47 * 8] = 1'b0;
         desc_flat_o[16'h48 * 8 +: 32] = count;
         desc_flat_o[16'h98 * 8 +: 64] =
-          {32'd0, storage_bytes_nibble(count, src_dtype, payload[1])};
+          {32'd0, storage_bytes(count, src_dtype)};
         desc_flat_o[16'ha0 * 8 +: 64] =
-          {32'd0, storage_bytes_nibble(count, dst_dtype, payload[0])};
+          {32'd0, storage_bytes(count, dst_dtype)};
       end
 
       6'd7: begin
@@ -361,7 +465,8 @@ module npu_inline_desc_decode (
         numeric_cfg[3:2] = header_dtype;
         numeric_cfg[5:4] = header_dtype;
         numeric_cfg[7:6] = header_dtype;
-        valid_o = valid_o && aref_valid(dst_aref) && (count != 0);
+        valid_o = valid_o && aref_valid(dst_aref) && (count != 0) &&
+                  npu_dtype_valid(header_dtype);
         desc_flat_o[39:32] = {4'd0, dst_aref[27], 3'd0};
         desc_flat_o[256 +: 64] = dst_addr;
         desc_flat_o[448 +: 32] = numeric_cfg;
@@ -381,17 +486,17 @@ module npu_inline_desc_decode (
         dst_dtype = payload[7:6];
         rows = {24'd0, payload[23:16]};
         length = {24'd0, payload[15:8]};
-        row_bytes_src =
-          storage_bytes_nibble(length, src_dtype, payload[5]);
-        row_bytes_dst =
-          storage_bytes_nibble(rows, dst_dtype, payload[4]);
+        row_bytes_src = storage_bytes(length, src_dtype);
+        row_bytes_dst = storage_bytes(rows, dst_dtype);
         numeric_cfg[1:0] = src_dtype;
         numeric_cfg[3:2] = src_dtype;
         numeric_cfg[5:4] = src_dtype;
         numeric_cfg[7:6] = dst_dtype;
         valid_o = valid_o && aref_valid(src_aref) &&
                   aref_valid(dst_aref) && (src_dtype == dst_dtype) &&
-                  (rows != 0) && (length != 0) && !payload[4] &&
+                  npu_dtype_valid(src_dtype) &&
+                  (rows != 0) && (length != 0) &&
+                  (payload[5:4] == 2'd0) &&
                   (payload[3:0] == 4'd0);
         desc_flat_o[39:32] = {
           4'd0, dst_aref[27], 2'd0, src_aref[27]
@@ -404,8 +509,8 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h42 * 8 +: 8] = {7'd0, dst_aref[27]};
         desc_flat_o[16'h44 * 8 +: 8] = 8'd7;
         desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
-        desc_flat_o[16'h46 * 8] = payload[5];
-        desc_flat_o[16'h47 * 8] = payload[4];
+        desc_flat_o[16'h46 * 8] = 1'b0;
+        desc_flat_o[16'h47 * 8] = 1'b0;
         desc_flat_o[16'h48 * 8 +: 32] = rows;
         desc_flat_o[16'h4c * 8 +: 32] = length;
         desc_flat_o[16'h60 * 8 +: 32] = row_bytes_src;
@@ -426,7 +531,8 @@ module npu_inline_desc_decode (
         numeric_cfg[7:6] = header_dtype;
         valid_o = valid_o && aref_valid(src_aref) &&
                   aref_valid(dst_aref) && (count != 0) &&
-                  (rows != 0) && (length >= rows);
+                  (rows != 0) && (length >= rows) &&
+                  npu_dtype_valid(header_dtype);
         desc_flat_o[39:32] = {
           4'd0, dst_aref[27], 2'd0, src_aref[27]
         };
@@ -453,15 +559,10 @@ module npu_inline_desc_decode (
       end
 
       6'd12, 6'd14, 6'd15, 6'd33, 6'd34: begin
-        matrix_m = {26'd0, payload[25:20]} + 1'b1;
-        matrix_n = {26'd0, payload[19:14]} + 1'b1;
-        matrix_k = {26'd0, payload[13:8]} + 1'b1;
-        src_dtype = header_dtype;
-        src1_dtype =
-          (header_dtype == NPU_DTYPE_INT8) && payload[7]
-            ? NPU_DTYPE_INT4 : header_dtype;
+        src_dtype = matrix_src_dtype;
+        src1_dtype = matrix_src1_dtype;
         src2_dtype = NPU_DTYPE_INT32;
-        dst_dtype = payload[6:5];
+        dst_dtype = matrix_dst_dtype;
         numeric_cfg[1:0] = src_dtype;
         numeric_cfg[3:2] = src1_dtype;
         numeric_cfg[5:4] = src2_dtype;
@@ -472,13 +573,16 @@ module npu_inline_desc_decode (
         desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
         desc_flat_o[320 +: 64] = lref12_addr(payload[37:26]);
         desc_flat_o[448 +: 32] = numeric_cfg;
-        desc_flat_o[16'h40 * 8 +: 32] = matrix_m;
-        desc_flat_o[16'h44 * 8 +: 32] = matrix_n;
-        desc_flat_o[16'h48 * 8 +: 32] = matrix_k;
+        desc_flat_o[16'h40 * 8 +: 32] = {25'd0, matrix_m};
+        desc_flat_o[16'h44 * 8 +: 32] = {25'd0, matrix_n};
+        desc_flat_o[16'h48 * 8 +: 32] = {25'd0, matrix_k};
         desc_flat_o[16'h4c * 8 +: 32] = 32'd1;
-        desc_flat_o[16'h50 * 8 +: 32] = matrix_tail(matrix_m, 32'd8);
-        desc_flat_o[16'h54 * 8 +: 32] = matrix_tail(matrix_n, 32'd8);
-        desc_flat_o[16'h58 * 8 +: 32] = matrix_tail(matrix_k, 32'd16);
+        desc_flat_o[16'h50 * 8 +: 32] =
+          {25'd0, matrix_m_tail};
+        desc_flat_o[16'h54 * 8 +: 32] =
+          {25'd0, matrix_n_tail};
+        desc_flat_o[16'h58 * 8 +: 32] =
+          {25'd0, matrix_k_tail};
         matrix_flags[2] =
           (command_opcode == 6'd12) && (payload[37:26] != 12'd0);
         matrix_flags[5] =
@@ -488,29 +592,27 @@ module npu_inline_desc_decode (
         matrix_flags[7] = command_opcode == 6'd12;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         desc_flat_o[16'h60 * 8 +: 32] =
-          storage_bytes(matrix_k, src_dtype);
+          {23'd0, matrix_a_row_bytes};
         desc_flat_o[16'h64 * 8 +: 32] =
-          storage_bytes(matrix_n, src1_dtype);
+          {23'd0, matrix_b_row_bytes};
         desc_flat_o[16'h68 * 8 +: 32] =
-          storage_bytes(matrix_n, dst_dtype);
+          {23'd0, matrix_c_row_bytes};
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
         desc_flat_o[16'h70 * 8 +: 64] =
-          {32'd0, matrix_m * storage_bytes(matrix_k, src_dtype)};
+          {48'd0, matrix_a_total_bytes};
         desc_flat_o[16'h78 * 8 +: 64] =
-          {32'd0,
-           ((matrix_k + 15) >> 4) * ((matrix_n + 7) >> 3) *
-           storage_bytes(32'd128, src1_dtype)};
+          {49'd0, matrix_b_total_bytes};
         desc_flat_o[16'h80 * 8 +: 64] =
-          {32'd0, matrix_m * storage_bytes(matrix_n, dst_dtype)};
+          {48'd0, matrix_c_total_bytes};
         desc_flat_o[16'h88 * 8 +: 64] =
-          {32'd0, matrix_m * matrix_n * 4};
+          {49'd0, matrix_acc_total_bytes};
         desc_flat_o[16'h90 * 8 +: 8] = matrix_pack_a(src_dtype);
         desc_flat_o[16'h91 * 8 +: 8] =
           matrix_pack_b_tiled(src1_dtype);
         desc_flat_o[16'h92 * 8 +: 8] = matrix_pack_c(dst_dtype);
         desc_flat_o[16'h94 * 8 +: 8] = 8'd0;
         if (matrix_flags[2])
-          desc_flat_o[16'ha0 * 8 +: 32] = matrix_n;
+          desc_flat_o[16'ha0 * 8 +: 32] = {25'd0, matrix_n};
         if (matrix_flags[5]) begin
           desc_flat_o[16'h9c * 8 +: 32] = 32'd1;
           desc_flat_o[16'ha4 * 8 +: 8] = 8'd1;
@@ -526,11 +628,8 @@ module npu_inline_desc_decode (
           valid_o = valid_o && (dst_dtype == NPU_DTYPE_INT32) &&
                     (payload[37:26] == 12'd0) &&
                     (payload[4:0] == 5'd0) &&
-                    (!payload[7] ||
-                     (src_dtype == NPU_DTYPE_INT8)) &&
-                    ((src_dtype == NPU_DTYPE_INT4) ||
-                     (src_dtype == NPU_DTYPE_INT8) ||
-                     (src_dtype == NPU_DTYPE_INT16));
+                    !payload[7] &&
+                    mul_input_dtype_valid(src_dtype);
         end else if (command_opcode == 6'd15 ||
                      command_opcode == 6'd33) begin
           valid_o = valid_o && (dst_dtype == NPU_DTYPE_INT32) &&
@@ -541,6 +640,9 @@ module npu_inline_desc_decode (
                     !payload[7] &&
                     (payload[4:0] == 5'd0);
           numeric_cfg = 32'd0;
+          numeric_cfg[1:0] = NPU_DTYPE_INT8;
+          numeric_cfg[3:2] = NPU_DTYPE_INT8;
+          numeric_cfg[5:4] = NPU_DTYPE_INT8;
           numeric_cfg[7:6] = NPU_DTYPE_INT32;
           desc_flat_o[64 +: 192] = 192'd0;
           desc_flat_o[320 +: 128] = 128'd0;
@@ -553,34 +655,26 @@ module npu_inline_desc_decode (
           desc_flat_o[16'h70 * 8 +: 128] = 128'd0;
           desc_flat_o[16'h88 * 8 +: 64] = 64'd0;
           desc_flat_o[16'h90 * 8 +: 8] =
-            matrix_pack_a(NPU_DTYPE_INT4);
+            8'd0;
           desc_flat_o[16'h91 * 8 +: 8] =
-            matrix_pack_b_tiled(NPU_DTYPE_INT4);
+            8'd0;
           desc_flat_o[16'h92 * 8 +: 8] =
             matrix_pack_c(NPU_DTYPE_INT32);
         end else begin
           valid_o = valid_o &&
             ((dst_dtype != NPU_DTYPE_INT32) ||
              (payload[4:0] == 5'd0)) &&
-            (!payload[7] ||
-             (src_dtype == NPU_DTYPE_INT8)) &&
-            ((src_dtype == NPU_DTYPE_INT4) ||
-             (src_dtype == NPU_DTYPE_INT8) ||
-             (src_dtype == NPU_DTYPE_INT16));
+            !payload[7] &&
+            mul_input_dtype_valid(src_dtype) &&
+            npu_dtype_valid(dst_dtype);
         end
       end
 
       6'd13: begin
-        batch_count = {26'd0, payload[37:32]} + 1'b1;
-        matrix_m = {26'd0, payload[31:26]} + 1'b1;
-        matrix_n = {26'd0, payload[25:20]} + 1'b1;
-        matrix_k = {26'd0, payload[19:14]} + 1'b1;
-        src_dtype = header_dtype;
-        src1_dtype =
-          (header_dtype == NPU_DTYPE_INT8) && payload[13]
-            ? NPU_DTYPE_INT4 : header_dtype;
+        src_dtype = matrix_src_dtype;
+        src1_dtype = matrix_src1_dtype;
         src2_dtype = NPU_DTYPE_INT32;
-        dst_dtype = payload[12:11];
+        dst_dtype = matrix_dst_dtype;
         numeric_cfg[1:0] = src_dtype;
         numeric_cfg[3:2] = src1_dtype;
         numeric_cfg[5:4] = src2_dtype;
@@ -589,42 +683,41 @@ module npu_inline_desc_decode (
         valid_o = valid_o && (payload[5:0] == 6'd0) &&
           ((dst_dtype != NPU_DTYPE_INT32) ||
            (payload[10:6] == 5'd0)) &&
-          (!payload[13] ||
-           (src_dtype == NPU_DTYPE_INT8)) &&
-          ((src_dtype == NPU_DTYPE_INT4) ||
-           (src_dtype == NPU_DTYPE_INT8) ||
-           (src_dtype == NPU_DTYPE_INT16));
+          !payload[13] &&
+          mul_input_dtype_valid(src_dtype) &&
+          npu_dtype_valid(dst_dtype);
         desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);
         desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
         desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
         desc_flat_o[448 +: 32] = numeric_cfg;
-        desc_flat_o[16'h40 * 8 +: 32] = matrix_m;
-        desc_flat_o[16'h44 * 8 +: 32] = matrix_n;
-        desc_flat_o[16'h48 * 8 +: 32] = matrix_k;
-        desc_flat_o[16'h4c * 8 +: 32] = batch_count;
-        desc_flat_o[16'h50 * 8 +: 32] = matrix_tail(matrix_m, 32'd8);
-        desc_flat_o[16'h54 * 8 +: 32] = matrix_tail(matrix_n, 32'd8);
-        desc_flat_o[16'h58 * 8 +: 32] = matrix_tail(matrix_k, 32'd16);
+        desc_flat_o[16'h40 * 8 +: 32] = {25'd0, matrix_m};
+        desc_flat_o[16'h44 * 8 +: 32] = {25'd0, matrix_n};
+        desc_flat_o[16'h48 * 8 +: 32] = {25'd0, matrix_k};
+        desc_flat_o[16'h4c * 8 +: 32] = {25'd0, batch_count};
+        desc_flat_o[16'h50 * 8 +: 32] =
+          {25'd0, matrix_m_tail};
+        desc_flat_o[16'h54 * 8 +: 32] =
+          {25'd0, matrix_n_tail};
+        desc_flat_o[16'h58 * 8 +: 32] =
+          {25'd0, matrix_k_tail};
         matrix_flags[5] = dst_dtype != NPU_DTYPE_INT32;
         matrix_flags[7] = 1'b1;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         desc_flat_o[16'h60 * 8 +: 32] =
-          storage_bytes(matrix_k, src_dtype);
+          {23'd0, matrix_a_row_bytes};
         desc_flat_o[16'h64 * 8 +: 32] =
-          storage_bytes(matrix_n, src1_dtype);
+          {23'd0, matrix_b_row_bytes};
         desc_flat_o[16'h68 * 8 +: 32] =
-          storage_bytes(matrix_n, dst_dtype);
+          {23'd0, matrix_c_row_bytes};
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
         desc_flat_o[16'h70 * 8 +: 64] =
-          {32'd0, matrix_m * storage_bytes(matrix_k, src_dtype)};
+          {48'd0, matrix_a_total_bytes};
         desc_flat_o[16'h78 * 8 +: 64] =
-          {32'd0,
-           ((matrix_k + 15) >> 4) * ((matrix_n + 7) >> 3) *
-           storage_bytes(32'd128, src1_dtype)};
+          {49'd0, matrix_b_total_bytes};
         desc_flat_o[16'h80 * 8 +: 64] =
-          {32'd0, matrix_m * storage_bytes(matrix_n, dst_dtype)};
+          {48'd0, matrix_c_total_bytes};
         desc_flat_o[16'h88 * 8 +: 64] =
-          {32'd0, matrix_m * matrix_n * 4};
+          {49'd0, matrix_acc_total_bytes};
         desc_flat_o[16'h90 * 8 +: 8] = matrix_pack_a(src_dtype);
         desc_flat_o[16'h91 * 8 +: 8] =
           matrix_pack_b_tiled(src1_dtype);
@@ -691,11 +784,15 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h78 * 8 +: 8] = broadcast_mode;
         desc_flat_o[16'h7a * 8 +: 8] = 8'd0;
         valid_o = valid_o &&
+          npu_dtype_valid(src_dtype) &&
+          npu_dtype_valid(dst_dtype) &&
           (((command_opcode == 6'd19) ||
             (command_opcode == 6'd22) ||
             (command_opcode == 6'd23) ||
             (command_opcode == 6'd24)) ||
            (payload[47:32] == 16'd0));
+        if (command_opcode == 6'd18 || command_opcode == 6'd19)
+          valid_o = valid_o && mul_input_dtype_valid(src_dtype);
         if (command_opcode == 6'd22) begin
           desc_flat_o[192 +: 64] = 64'd0;
           desc_flat_o[16'h79 * 8 +: 8] =
@@ -786,7 +883,9 @@ module npu_inline_desc_decode (
               end
             endcase
             valid_o = valid_o && (payload[4:0] == 5'd0) &&
-                      (payload[63:48] == 16'd0);
+                      (payload[63:48] == 16'd0) &&
+                      npu_dtype_valid(src_dtype) &&
+                      npu_dtype_valid(dst_dtype);
           end
 
           6'd27: begin
@@ -820,6 +919,8 @@ module npu_inline_desc_decode (
                 (payload[63:48] == 16'd0)) ||
                (mask_mode == 32'd1 || mask_mode == 32'd3)) &&
               (mask_mode != 32'd2);
+            valid_o = valid_o && npu_dtype_valid(src_dtype) &&
+                      npu_dtype_valid(dst_dtype);
           end
 
           6'd28: begin
@@ -852,7 +953,9 @@ module npu_inline_desc_decode (
               epsilon_bits(payload[17:16]);
             desc_flat_o[16'hb0 * 8 +: 32] = length;
             valid_o = valid_o && (payload[1:0] == 2'd0) &&
-                      (beta_addr[63:20] == 44'd0);
+                      (beta_addr[63:20] == 44'd0) &&
+                      npu_dtype_valid(src_dtype) &&
+                      npu_dtype_valid(dst_dtype);
           end
 
           6'd30: begin
@@ -866,7 +969,8 @@ module npu_inline_desc_decode (
             desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
             valid_o = valid_o && (payload[18:17] <= 2'd2) &&
                       (payload[16:0] == 17'd0) &&
-                      (payload[63:48] == 16'd0);
+                      (payload[63:48] == 16'd0) &&
+                      npu_dtype_valid(src_dtype);
           end
 
           default: begin
@@ -889,6 +993,8 @@ module npu_inline_desc_decode (
             desc_flat_o[16'h7c * 8 +: 32] =
               fp32_pow2(payload[10:7]);
             valid_o = valid_o && (payload[4:0] == 5'd0);
+            valid_o = valid_o && npu_dtype_valid(src_dtype) &&
+                      npu_dtype_valid(dst_dtype);
           end
         endcase
         desc_flat_o[448 +: 32] = numeric_cfg;

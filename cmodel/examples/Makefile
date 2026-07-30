@@ -1,7 +1,7 @@
 MODELS := rnn gru lstm cnn transformer
 LARGE_MODELS := large_transformer
 STRESS_MODELS := million_transformer large_matrix_transformer
-MODEL_DTYPES := int4 int8 int16
+MODEL_DTYPES := int8 int16
 
 .PHONY: all test model compile check test-gcc test-clang \
 	test-sanitize regress clean large-test large-model \

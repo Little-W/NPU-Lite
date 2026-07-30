@@ -120,8 +120,9 @@ OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
 }
 
-DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
-DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
+RESERVED_DTYPE_CODE = 0
+DTYPE_CODES = {"int8": 1, "int32": 2, "int16": 3}
+DTYPE_BITS = {"int8": 8, "int32": 32, "int16": 16}
 BROADCAST_CODES = {"none": 0, "scalar": 1, "row": 2, "feature": 3}
 COMPARE_CODES = {"eq": 0, "ne": 1, "lt": 2, "le": 3, "gt": 4, "ge": 5}
 MASK_CODES = {"none": 0, "boolean": 1, "causal": 2, "valid_length": 3}
@@ -240,7 +241,7 @@ def enum_value(table: Mapping[str, int], value: Any, location: str) -> int:
 
 def dtype_name(value: Any, location: str) -> str:
     if not isinstance(value, str) or value.lower() not in DTYPE_CODES:
-        raise fail(location, "use int4, int8, int16, or int32")
+        raise fail(location, "use int8, int16, or int32")
     return value.lower()
 
 
@@ -323,6 +324,8 @@ def encode_command128(
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
     opcode = parse_int(opcode, "opcode", 0, 0x22)
     dtype = parse_int(dtype, "dtype", 0, 3)
+    if dtype == RESERVED_DTYPE_CODE:
+        raise fail("dtype", "code 0 is reserved")
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
     wait0 = parse_event(wait0, "wait0")
@@ -815,31 +818,14 @@ def encode_dma_payload(
         payload = pack_field(
             payload, DTYPE_CODES[destination_dtype], 2, 2, f"{location}.dst_dtype"
         )
-        payload = pack_field(
-            payload,
-            parse_int(fields.get("src_nibble", 0), f"{location}.src_nibble", 0, 1),
-            1,
-            1,
-            f"{location}.src_nibble",
-        )
-        destination_nibble = parse_int(
-            fields.get("dst_nibble", 0),
-            f"{location}.dst_nibble",
-            0,
-            1,
-        )
-        if destination_nibble:
-            raise fail(
-                f"{location}.dst_nibble",
-                "must be zero for COPY instructions",
-            )
-        payload = pack_field(
-            payload,
-            destination_nibble,
-            0,
-            1,
-            f"{location}.dst_nibble",
-        )
+        for removed_field in ("src_nibble", "dst_nibble"):
+            if removed_field in fields:
+                raise fail(
+                    f"{location}.{removed_field}",
+                    "is not supported",
+                )
+        payload = pack_field(payload, 0, 1, 1, f"{location}.reserved_bit_1")
+        payload = pack_field(payload, 0, 0, 1, f"{location}.reserved_bit_0")
     elif opcode_name == "TRANSPOSE_2D":
         shape = list_value(fields.get("shape"), f"{location}.shape")
         if len(shape) != 2:
@@ -853,31 +839,14 @@ def encode_dma_payload(
         payload = pack_field(
             payload, DTYPE_CODES[destination_dtype], 6, 2, f"{location}.dst_dtype"
         )
-        payload = pack_field(
-            payload,
-            parse_int(fields.get("src_nibble", 0), f"{location}.src_nibble", 0, 1),
-            5,
-            1,
-            f"{location}.src_nibble",
-        )
-        destination_nibble = parse_int(
-            fields.get("dst_nibble", 0),
-            f"{location}.dst_nibble",
-            0,
-            1,
-        )
-        if destination_nibble:
-            raise fail(
-                f"{location}.dst_nibble",
-                "must be zero for TRANSPOSE_2D",
-            )
-        payload = pack_field(
-            payload,
-            destination_nibble,
-            4,
-            1,
-            f"{location}.dst_nibble",
-        )
+        for removed_field in ("src_nibble", "dst_nibble"):
+            if removed_field in fields:
+                raise fail(
+                    f"{location}.{removed_field}",
+                    "is not supported",
+                )
+        payload = pack_field(payload, 0, 5, 1, f"{location}.reserved_bit_5")
+        payload = pack_field(payload, 0, 4, 1, f"{location}.reserved_bit_4")
     elif opcode_name in ("PACK", "SPLIT"):
         segment_values: dict[str, int] = {}
         for name, lsb in (
@@ -963,23 +932,22 @@ def encode_matrix_payload(
     )
     b_dtype = tensor_dtype(b, common.get("src1_dtype", a_dtype), f"{location}.src1")
     c_dtype = tensor_dtype(c, common.get("dst_dtype", a_dtype), f"{location}.dst")
-    inferred_b_int4 = a_dtype == "int8" and b_dtype == "int4"
-    if not inferred_b_int4 and b_dtype != a_dtype:
+    if a_dtype not in ("int8", "int16"):
+        raise fail(
+            f"{location}.src0.dtype",
+            "matrix input A must use int8 or int16",
+        )
+    if b_dtype != a_dtype:
         raise fail(
             f"{location}.src1.dtype",
-            "B must match A, except INT8 A may use INT4 B",
+            "matrix inputs A and B must use the same dtype",
         )
-    requested_b_int4 = fields.get("b_int4", inferred_b_int4)
-    if not isinstance(requested_b_int4, bool):
-        raise fail(f"{location}.b_int4", "must be true or false")
-    if requested_b_int4 != inferred_b_int4:
+    if "b_int4" in fields:
         raise fail(
             f"{location}.b_int4",
-            "must agree with the A and B tensor dtypes",
+            "is not supported",
         )
-    b_int4 = 1 if requested_b_int4 else 0
-    if a_dtype != "int8" and b_int4 != 0:
-        raise fail(f"{location}.b_int4", "requires INT8 A")
+    reserved_dtype_bit = 0
     if bias and tensor_dtype(bias, "int32", f"{location}.aux0") != "int32":
         raise fail(f"{location}.aux0.dtype", "matrix bias must be INT32")
     if "bias_enable" in fields:
@@ -1020,7 +988,13 @@ def encode_matrix_payload(
             (k - 1, 14, "k"),
         ):
             payload = pack_field(payload, value, lsb, 6, f"{location}.{name}")
-        payload = pack_field(payload, b_int4, 13, 1, f"{location}.b_int4")
+        payload = pack_field(
+            payload,
+            reserved_dtype_bit,
+            13,
+            1,
+            f"{location}.reserved_dtype_bit",
+        )
         payload = pack_field(
             payload, DTYPE_CODES[c_dtype], 11, 2, f"{location}.c_dtype"
         )
@@ -1045,11 +1019,6 @@ def encode_matrix_payload(
                     f"{location}.k",
                     f"{opcode_name} requires encoded K field 0",
                 )
-            if b_int4 != 0:
-                raise fail(
-                    f"{location}.b_int4",
-                    f"{opcode_name} requires b_int4 0",
-                )
             if shift != 0:
                 raise fail(
                     f"{location}.requant_shift",
@@ -1062,7 +1031,13 @@ def encode_matrix_payload(
             (k - 1, 8, "k"),
         ):
             payload = pack_field(payload, value, lsb, 6, f"{location}.{name}")
-        payload = pack_field(payload, b_int4, 7, 1, f"{location}.b_int4")
+        payload = pack_field(
+            payload,
+            reserved_dtype_bit,
+            7,
+            1,
+            f"{location}.reserved_dtype_bit",
+        )
         payload = pack_field(
             payload, DTYPE_CODES[c_dtype], 5, 2, f"{location}.c_dtype"
         )

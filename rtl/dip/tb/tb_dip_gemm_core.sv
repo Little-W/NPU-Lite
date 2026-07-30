@@ -3,11 +3,10 @@
 module tb_dip_gemm_core;
 
   localparam int unsigned ARRAY_N = 2;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 4;
+  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
   localparam int unsigned TIMEOUT_CYCLES = 1000;
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
 
   logic clk;
   logic reset_n;
@@ -72,7 +71,6 @@ module tb_dip_gemm_core;
     case (precision)
       16: return MODE_INT16;
       8: return MODE_INT8;
-      4: return MODE_INT4;
       default: return 2'd3;
     endcase
   endfunction
@@ -96,11 +94,6 @@ module tb_dip_gemm_core;
               a_row[
                 physical_col * 16 + lane * 8 +: 8
               ] = 8'(a_matrix[row][physical_col * lanes + lane]);
-            end
-            MODE_INT4: begin
-              a_row[
-                physical_col * 16 + lane * 4 +: 4
-              ] = 4'(a_matrix[row][physical_col * lanes + lane]);
             end
             default: begin
             end
@@ -129,11 +122,6 @@ module tb_dip_gemm_core;
               b_raw_row[
                 physical_col * 16 + lane * 8 +: 8
               ] = 8'(b_matrix[row][physical_col * lanes + lane]);
-            end
-            MODE_INT4: begin
-              b_raw_row[
-                physical_col * 16 + lane * 4 +: 4
-              ] = 4'(b_matrix[row][physical_col * lanes + lane]);
             end
             default: begin
             end
@@ -245,16 +233,6 @@ module tb_dip_gemm_core;
               ]}},
               c_row[
                 physical_col * 32 + lane * 16 +: 16
-              ]
-            });
-          end
-          MODE_INT4: begin
-            got = $signed({
-              {24{c_row[
-                physical_col * 32 + lane * 8 + 7
-              ]}},
-              c_row[
-                physical_col * 32 + lane * 8 +: 8
               ]
             });
           end

@@ -286,7 +286,7 @@ static void e2e_make_dma_descriptor(void)
 {
     uint8_t *descriptor = &e2e_ddr[E2E_DMA_DESC_ADDR];
     uint32_t numeric = e2e_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
 
@@ -309,7 +309,7 @@ static void e2e_make_matrix_descriptor(void)
 {
     uint8_t *descriptor = &e2e_ddr[E2E_MATRIX_DESC_ADDR];
     uint32_t numeric = e2e_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
 
@@ -343,7 +343,7 @@ static void e2e_make_vector_descriptor(void)
 {
     uint8_t *descriptor = &e2e_ddr[E2E_VECTOR_DESC_ADDR];
     uint32_t numeric = e2e_numeric(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 0u);
 
@@ -376,7 +376,7 @@ static void e2e_make_complex_descriptor(void)
 {
     uint8_t *descriptor = &e2e_ddr[E2E_COMPLEX_DESC_ADDR];
     uint32_t numeric = e2e_numeric(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 3u, 0u, 1u);
 

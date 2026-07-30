@@ -41,6 +41,9 @@ COMMAND_ID_LSB = 112
 MAX_LEGAL_OPCODE = 34
 MAX_COMMAND_ID = 1023
 DISABLED_OPCODES = frozenset((11, 29, 31))
+SUPPORTED_DTYPE_CODES = frozenset((1, 2, 3))
+DMA_COPY_OPCODES = frozenset((5, 6))
+MATRIX_OPCODES = frozenset((12, 13, 14, 15, 33, 34))
 SOFTWARE_ASSIST_NONE = 0
 SOFTWARE_ASSIST_GRU = 1
 SOFTWARE_ASSIST_LSTM = 2
@@ -184,13 +187,39 @@ def dtype_signed_values(content: bytes, dtype: str) -> list[int]:
         if len(content) % 4:
             raise RuntimeError("INT32 output byte count is not divisible by 4")
         return list(struct.unpack(f"<{len(content) // 4}i", content))
-    if dtype == "int4":
-        values: list[int] = []
-        for byte in content:
-            for nibble in (byte & 0xF, byte >> 4):
-                values.append(nibble if nibble < 8 else nibble - 16)
-        return values
     raise RuntimeError(f"unsupported dtype {dtype}")
+
+
+def validate_command_encoding(command: int, index: int) -> None:
+    opcode = (
+        command >> OPCODE_LSB
+    ) & ((1 << (OPCODE_MSB - OPCODE_LSB + 1)) - 1)
+    dtype_code = (command >> 80) & 0x3
+
+    if dtype_code not in SUPPORTED_DTYPE_CODES:
+        raise RuntimeError(
+            f"command {index} uses reserved dtype code {dtype_code}"
+        )
+    if opcode in DMA_COPY_OPCODES and (command & 0x3):
+        raise RuntimeError(
+            f"command {index} sets DMA payload reserved bits [1:0]"
+        )
+    if opcode == 8 and ((command >> 4) & 0x3):
+        raise RuntimeError(
+            f"command {index} sets transpose payload reserved bits [5:4]"
+        )
+    if (
+        opcode in MATRIX_OPCODES
+        and opcode != 13
+        and ((command >> 7) & 0x1)
+    ):
+        raise RuntimeError(
+            f"command {index} sets Matrix payload reserved bit [7]"
+        )
+    if opcode == 13 and ((command >> 13) & 0x1):
+        raise RuntimeError(
+            f"command {index} sets BMM payload reserved bit [13]"
+        )
 
 
 def f32(value: float) -> float:
@@ -227,7 +256,7 @@ def engine_for_opcode(opcode: int) -> str:
         return "control"
     if opcode <= 10:
         return "dma"
-    if opcode <= 15:
+    if opcode <= 15 or opcode in (33, 34):
         return "matrix"
     if opcode <= 25:
         return "vector"
@@ -563,6 +592,7 @@ def compile_model(args: argparse.Namespace) -> dict[str, Any]:
     command_ids: list[int] = []
     opcode_values: list[int] = []
     for index, command in enumerate(command_values):
+        validate_command_encoding(command, index)
         opcode = (
             command >> OPCODE_LSB
         ) & ((1 << (OPCODE_MSB - OPCODE_LSB + 1)) - 1)

@@ -32,11 +32,11 @@ static void complex_accept_clear(uint8_t *memory, size_t bytes)
 static uint32_t complex_accept_row_bytes(npu_dtype_t dtype,
                                          uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (length + 1u) / 2u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return length;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return length * 2u;
     }
     return length * 4u;
 }
@@ -57,7 +57,6 @@ static npu_tensor_t complex_accept_tensor(npu_dtype_t dtype,
     tensor.row_stride_bytes = row_bytes;
     tensor.elem_stride_bytes = 0u;
     tensor.batch_stride_bytes = 0u;
-    tensor.start_nibble = 0u;
     return tensor;
 }
 
@@ -162,10 +161,10 @@ static int complex_accept_activations(void)
     npu_dtype_t dst_dtype;
     uint32_t function_index;
 
-    for (src_dtype = NPU_DTYPE_INT4;
-         src_dtype <= NPU_DTYPE_INT32; src_dtype++) {
-        for (dst_dtype = NPU_DTYPE_INT4;
-             dst_dtype <= NPU_DTYPE_INT32; dst_dtype++) {
+    for (src_dtype = NPU_DTYPE_INT8;
+         src_dtype <= NPU_DTYPE_INT16; src_dtype++) {
+        for (dst_dtype = NPU_DTYPE_INT8;
+             dst_dtype <= NPU_DTYPE_INT16; dst_dtype++) {
             for (function_index = 0u;
                  function_index <
                      sizeof(functions) / sizeof(functions[0]);
@@ -259,8 +258,8 @@ static int complex_accept_shapes_and_tail(void)
 
         TEST_CHECK(complex_accept_init());
         desc = complex_accept_desc(
-            NPU_DTYPE_INT4, NPU_DTYPE_INT8,
-            NPU_DTYPE_INT8, NPU_DTYPE_INT4, 1u, length);
+            NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+            NPU_DTYPE_INT8, NPU_DTYPE_INT8, 1u, length);
         desc.function = NPU_FUNC_TANH;
         for (element = 0u; element < length; element++) {
             int line = complex_accept_write(
@@ -269,11 +268,6 @@ static int complex_accept_shapes_and_tail(void)
             if (line != 0) {
                 return line;
             }
-        }
-        if (length != 0u) {
-            complex_accept_l1[
-                (size_t)desc.dst.addr +
-                (size_t)(length - 1u) / 2u] = 0xffu;
         }
         TEST_CHECK_STATUS(
             npu_complex_execute(
@@ -288,12 +282,6 @@ static int complex_accept_shapes_and_tail(void)
             if (line != 0) {
                 return line;
             }
-        }
-        if ((length & 1u) != 0u) {
-            TEST_CHECK(
-                (complex_accept_l1[
-                     (size_t)desc.dst.addr + length / 2u] &
-                 0xf0u) == 0u);
         }
     }
 
@@ -324,10 +312,10 @@ static int complex_accept_softmax_dtypes(void)
     npu_dtype_t src_dtype;
     npu_dtype_t dst_dtype;
 
-    for (src_dtype = NPU_DTYPE_INT4;
-         src_dtype <= NPU_DTYPE_INT32; src_dtype++) {
-        for (dst_dtype = NPU_DTYPE_INT4;
-             dst_dtype <= NPU_DTYPE_INT32; dst_dtype++) {
+    for (src_dtype = NPU_DTYPE_INT8;
+         src_dtype <= NPU_DTYPE_INT16; src_dtype++) {
+        for (dst_dtype = NPU_DTYPE_INT8;
+             dst_dtype <= NPU_DTYPE_INT16; dst_dtype++) {
             npu_complex_desc_t desc;
             uint64_t progress = UINT64_MAX;
             int line;
@@ -368,14 +356,14 @@ static int complex_accept_layernorm_dtypes(void)
     npu_dtype_t beta_dtype;
     npu_dtype_t dst_dtype;
 
-    for (src_dtype = NPU_DTYPE_INT4;
-         src_dtype <= NPU_DTYPE_INT32; src_dtype++) {
-        for (gamma_dtype = NPU_DTYPE_INT4;
-             gamma_dtype <= NPU_DTYPE_INT32; gamma_dtype++) {
-            for (beta_dtype = NPU_DTYPE_INT4;
-                 beta_dtype <= NPU_DTYPE_INT32; beta_dtype++) {
-                for (dst_dtype = NPU_DTYPE_INT4;
-                     dst_dtype <= NPU_DTYPE_INT32; dst_dtype++) {
+    for (src_dtype = NPU_DTYPE_INT8;
+         src_dtype <= NPU_DTYPE_INT16; src_dtype++) {
+        for (gamma_dtype = NPU_DTYPE_INT8;
+             gamma_dtype <= NPU_DTYPE_INT16; gamma_dtype++) {
+            for (beta_dtype = NPU_DTYPE_INT8;
+                 beta_dtype <= NPU_DTYPE_INT16; beta_dtype++) {
+                for (dst_dtype = NPU_DTYPE_INT8;
+                     dst_dtype <= NPU_DTYPE_INT16; dst_dtype++) {
                     npu_complex_desc_t desc;
                     uint64_t progress = UINT64_MAX;
                     int line;
@@ -429,19 +417,19 @@ static int complex_accept_rmsnorm_dtypes(void)
     npu_dtype_t gamma_dtype;
     npu_dtype_t dst_dtype;
 
-    for (src_dtype = NPU_DTYPE_INT4;
-         src_dtype <= NPU_DTYPE_INT32; src_dtype++) {
-        for (gamma_dtype = NPU_DTYPE_INT4;
-             gamma_dtype <= NPU_DTYPE_INT32; gamma_dtype++) {
-            for (dst_dtype = NPU_DTYPE_INT4;
-                 dst_dtype <= NPU_DTYPE_INT32; dst_dtype++) {
+    for (src_dtype = NPU_DTYPE_INT8;
+         src_dtype <= NPU_DTYPE_INT16; src_dtype++) {
+        for (gamma_dtype = NPU_DTYPE_INT8;
+             gamma_dtype <= NPU_DTYPE_INT16; gamma_dtype++) {
+            for (dst_dtype = NPU_DTYPE_INT8;
+                 dst_dtype <= NPU_DTYPE_INT16; dst_dtype++) {
                 npu_complex_desc_t desc;
                 uint64_t progress = UINT64_MAX;
                 int line;
 
                 TEST_CHECK(complex_accept_init());
                 desc = complex_accept_desc(
-                    src_dtype, gamma_dtype, NPU_DTYPE_INT4,
+                    src_dtype, gamma_dtype, NPU_DTYPE_RESERVED,
                     dst_dtype, 1u, 1u);
                 desc.function = NPU_FUNC_RMSNORM;
                 desc.epsilon = 0.00001f;
@@ -485,12 +473,12 @@ static int complex_accept_add_rescale_dtypes(void)
     npu_dtype_t src1_dtype;
     npu_dtype_t dst_dtype;
 
-    for (src0_dtype = NPU_DTYPE_INT4;
-         src0_dtype <= NPU_DTYPE_INT32; src0_dtype++) {
-        for (src1_dtype = NPU_DTYPE_INT4;
-             src1_dtype <= NPU_DTYPE_INT32; src1_dtype++) {
-            for (dst_dtype = NPU_DTYPE_INT4;
-                 dst_dtype <= NPU_DTYPE_INT32; dst_dtype++) {
+    for (src0_dtype = NPU_DTYPE_INT8;
+         src0_dtype <= NPU_DTYPE_INT16; src0_dtype++) {
+        for (src1_dtype = NPU_DTYPE_INT8;
+             src1_dtype <= NPU_DTYPE_INT16; src1_dtype++) {
+            for (dst_dtype = NPU_DTYPE_INT8;
+                 dst_dtype <= NPU_DTYPE_INT16; dst_dtype++) {
                 npu_complex_desc_t desc;
                 uint64_t progress = UINT64_MAX;
                 int line;
@@ -561,8 +549,8 @@ static int complex_accept_statistics(void)
     npu_dtype_t src_dtype;
     uint32_t function_index;
 
-    for (src_dtype = NPU_DTYPE_INT4;
-         src_dtype <= NPU_DTYPE_INT32; src_dtype++) {
+    for (src_dtype = NPU_DTYPE_INT8;
+         src_dtype <= NPU_DTYPE_INT16; src_dtype++) {
         for (function_index = 0u;
              function_index <
                  sizeof(functions) / sizeof(functions[0]);

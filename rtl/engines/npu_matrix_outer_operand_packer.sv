@@ -1,6 +1,6 @@
 /*
  * The flattened panel ports retain a regular sixteen-bit slot per entry.
- * INT8 and INT4 layouts intentionally read only the low bits of many slots.
+ * INT8 layouts intentionally read only the low byte of each slot.
  */
 /* verilator lint_off UNUSEDSIGNAL */
 module npu_matrix_outer_operand_packer #(
@@ -28,17 +28,15 @@ module npu_matrix_outer_operand_packer #(
   /*
    * The local A buffer is flattened as A[row][k].  The local B buffer is
    * flattened as B[k][column].  Each entry occupies sixteen bits; narrower
-   * data types use the low eight or four bits.
+   * INT8 data uses the low eight bits.
    *
    * Each supported group allocation is a power of two.  Group g uses row
    * floor(g / bundle_count) and bundle (g modulo bundle_count).
    */
   wire [63:0] a_int16 [0:GROUP_COUNT-1];
   wire [63:0] a_int8 [0:GROUP_COUNT-1];
-  wire [63:0] a_int4 [0:GROUP_COUNT-1];
   wire [63:0] b_int16 [0:GROUP_COUNT-1];
   wire [63:0] b_int8 [0:GROUP_COUNT-1];
-  wire [63:0] b_int4 [0:GROUP_COUNT-1];
   logic [63:0] a_selected [0:GROUP_COUNT-1];
   logic [63:0] b_selected [0:GROUP_COUNT-1];
 
@@ -55,17 +53,12 @@ module npu_matrix_outer_operand_packer #(
     localparam integer A_BASE = row * 4 * 16;
     wire [15:0] a0 = a_local_i[A_BASE + 0 * 16 +: 16];
     wire [7:0] a1 = a_local_i[A_BASE + 1 * 16 +: 8];
-    wire [3:0] a2 = a_local_i[A_BASE + 2 * 16 +: 4];
-    wire [3:0] a3 = a_local_i[A_BASE + 3 * 16 +: 4];
 
     assign a_int16[row] = {48'd0, a0};
     assign a_int8[row] = {
       32'd0,
       a1, a0[7:0],
       a1, a0[7:0]
-    };
-    assign a_int4[row] = {
-      4{a3, a2, a1[3:0], a0[3:0]}
     };
   end
 
@@ -74,7 +67,6 @@ module npu_matrix_outer_operand_packer #(
        bundle++) begin : g_b_bundle
     localparam integer C16 = bundle;
     localparam integer C8 = bundle * 2;
-    localparam integer C4 = bundle * 4;
 
     wire [15:0] b16_k0 =
       b_local_i[(0 * B_COL_COUNT + C16) * 16 +: 16];
@@ -88,54 +80,12 @@ module npu_matrix_outer_operand_packer #(
     wire [7:0] b8_k1_c1 =
       b_local_i[(1 * B_COL_COUNT + C8 + 1) * 16 +: 8];
 
-    wire [3:0] b4_k0_c0 =
-      b_local_i[(0 * B_COL_COUNT + C4 + 0) * 16 +: 4];
-    wire [3:0] b4_k1_c0 =
-      b_local_i[(1 * B_COL_COUNT + C4 + 0) * 16 +: 4];
-    wire [3:0] b4_k2_c0 =
-      b_local_i[(2 * B_COL_COUNT + C4 + 0) * 16 +: 4];
-    wire [3:0] b4_k3_c0 =
-      b_local_i[(3 * B_COL_COUNT + C4 + 0) * 16 +: 4];
-    wire [3:0] b4_k0_c1 =
-      b_local_i[(0 * B_COL_COUNT + C4 + 1) * 16 +: 4];
-    wire [3:0] b4_k1_c1 =
-      b_local_i[(1 * B_COL_COUNT + C4 + 1) * 16 +: 4];
-    wire [3:0] b4_k2_c1 =
-      b_local_i[(2 * B_COL_COUNT + C4 + 1) * 16 +: 4];
-    wire [3:0] b4_k3_c1 =
-      b_local_i[(3 * B_COL_COUNT + C4 + 1) * 16 +: 4];
-    wire [3:0] b4_k0_c2 =
-      b_local_i[(0 * B_COL_COUNT + C4 + 2) * 16 +: 4];
-    wire [3:0] b4_k1_c2 =
-      b_local_i[(1 * B_COL_COUNT + C4 + 2) * 16 +: 4];
-    wire [3:0] b4_k2_c2 =
-      b_local_i[(2 * B_COL_COUNT + C4 + 2) * 16 +: 4];
-    wire [3:0] b4_k3_c2 =
-      b_local_i[(3 * B_COL_COUNT + C4 + 2) * 16 +: 4];
-    wire [3:0] b4_k0_c3 =
-      b_local_i[(0 * B_COL_COUNT + C4 + 3) * 16 +: 4];
-    wire [3:0] b4_k1_c3 =
-      b_local_i[(1 * B_COL_COUNT + C4 + 3) * 16 +: 4];
-    wire [3:0] b4_k2_c3 =
-      b_local_i[(2 * B_COL_COUNT + C4 + 3) * 16 +: 4];
-    wire [3:0] b4_k3_c3 =
-      b_local_i[(3 * B_COL_COUNT + C4 + 3) * 16 +: 4];
 
     assign b_int16[bundle] = {48'd0, b16_k0};
     assign b_int8[bundle] = {
       32'd0,
       b8_k1_c1, b8_k0_c1,
       b8_k1_c0, b8_k0_c0
-    };
-    assign b_int4[bundle] = {
-      b4_k3_c3, b4_k2_c3,
-      b4_k1_c3, b4_k0_c3,
-      b4_k3_c2, b4_k2_c2,
-      b4_k1_c2, b4_k0_c2,
-      b4_k3_c1, b4_k2_c1,
-      b4_k1_c1, b4_k0_c1,
-      b4_k3_c0, b4_k2_c0,
-      b4_k1_c0, b4_k0_c0
     };
   end
 
@@ -153,8 +103,8 @@ module npu_matrix_outer_operand_packer #(
           b_selected[index] = b_int8[index];
         end
         default: begin
-          a_selected[index] = a_int4[index];
-          b_selected[index] = b_int4[index];
+          a_selected[index] = 64'd0;
+          b_selected[index] = 64'd0;
         end
       endcase
     end

@@ -95,26 +95,7 @@ static npu_status_t npu_matrix_read_b(const npu_model_t *model,
         }
         return NPU_STATUS_SUCCESS;
     }
-    if (desc->b.dtype != NPU_DTYPE_INT4) {
-        return NPU_STATUS_DTYPE_UNSUPPORTED;
-    }
-    element_offset = linear / 2u;
-    if (UINT64_MAX - batch_offset < element_offset) {
-        return NPU_STATUS_ADDR_FAULT;
-    }
-    element_offset += batch_offset;
-    if ((desc->b.region_bytes != 0u &&
-         element_offset >= desc->b.region_bytes) ||
-        UINT64_MAX - desc->b.addr < element_offset) {
-        return NPU_STATUS_ADDR_FAULT;
-    }
-    addr = desc->b.addr + element_offset;
-    status = npu_memory_read_u8(model, desc->b.space, addr, &byte_value);
-    if (status != NPU_STATUS_SUCCESS) {
-        return status;
-    }
-    *value = npu_int4_unpack(byte_value, (uint8_t)(linear & 1u));
-    return NPU_STATUS_SUCCESS;
+    return NPU_STATUS_DTYPE_UNSUPPORTED;
 }
 
 static npu_status_t npu_matrix_read_a(const npu_model_t *model,
@@ -334,12 +315,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         desc->overflow_mode > NPU_OVERFLOW_WRAP) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (!((desc->a.dtype == NPU_DTYPE_INT4 &&
-           desc->b.dtype == NPU_DTYPE_INT4) ||
-          (desc->a.dtype == NPU_DTYPE_INT8 &&
+    if (!((desc->a.dtype == NPU_DTYPE_INT8 &&
            desc->b.dtype == NPU_DTYPE_INT8) ||
-          (desc->a.dtype == NPU_DTYPE_INT8 &&
-           desc->b.dtype == NPU_DTYPE_INT4) ||
           (desc->a.dtype == NPU_DTYPE_INT16 &&
            desc->b.dtype == NPU_DTYPE_INT16))) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
@@ -763,7 +740,6 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
                 }
                 (*progress)++;
             }
-            npu_clear_int4_tail(model, &desc->c, batch, m, desc->n);
         }
     }
     return NPU_STATUS_SUCCESS;

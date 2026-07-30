@@ -382,12 +382,12 @@ class FailureTests(unittest.TestCase):
                 [1, 3, 3, 4], [3, 3, 4, 8], {"groups": 2}
             )
 
-    def test_int4_odd_channels_are_rejected(self) -> None:
+    def test_int4_storage_type_is_rejected(self) -> None:
         plan = conv.infer_conv2d(
             [1, 3, 3, 3], [2, 2, 3, 4], {"padding": "VALID"}
         )
         with self.assertRaisesRegex(
-            conv.ConvLoweringError, "even input channel"
+            conv.ConvLoweringError, "dtype is not supported"
         ):
             conv.emit_im2col_dma_operations(
                 "int4_conv",

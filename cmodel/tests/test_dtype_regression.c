@@ -9,7 +9,7 @@
 #define DTYPE_TEST_L1_BYTES NPU_REF_L1_BYTES
 #define DTYPE_TEST_DDR_BYTES (256u * 1024u)
 #define DTYPE_TEST_LENGTH 5u
-#define DTYPE_TEST_TYPE_COUNT 4u
+#define DTYPE_TEST_TYPE_COUNT 3u
 
 static uint8_t dtype_test_l1[DTYPE_TEST_L1_BYTES];
 static uint8_t dtype_test_ddr[DTYPE_TEST_DDR_BYTES];
@@ -17,7 +17,6 @@ static npu_model_t dtype_test_model;
 static npu_config_t dtype_test_config;
 
 static const npu_dtype_t dtype_test_types[] = {
-    NPU_DTYPE_INT4,
     NPU_DTYPE_INT8,
     NPU_DTYPE_INT16,
     NPU_DTYPE_INT32
@@ -25,9 +24,6 @@ static const npu_dtype_t dtype_test_types[] = {
 
 static uint32_t dtype_test_bits(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 4u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return 8u;
     }
@@ -40,17 +36,11 @@ static uint32_t dtype_test_bits(npu_dtype_t dtype)
 static uint32_t dtype_test_storage_bytes(npu_dtype_t dtype,
                                          uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (length + 1u) / 2u;
-    }
     return length * (dtype_test_bits(dtype) / 8u);
 }
 
 static int32_t dtype_test_min(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return -8;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return INT8_MIN;
     }
@@ -62,9 +52,6 @@ static int32_t dtype_test_min(npu_dtype_t dtype)
 
 static int32_t dtype_test_max(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 7;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return INT8_MAX;
     }
@@ -155,13 +142,7 @@ static int dtype_test_check_values(const npu_tensor_t *tensor,
 static void dtype_test_source_values(npu_dtype_t dtype,
                                      int32_t values[DTYPE_TEST_LENGTH])
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        values[0] = -8;
-        values[1] = -1;
-        values[2] = 0;
-        values[3] = 1;
-        values[4] = 7;
-    } else if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT8) {
         values[0] = -128;
         values[1] = -9;
         values[2] = 0;
@@ -211,14 +192,6 @@ static int dtype_test_tensor_storage(void)
             &tensor, values, DTYPE_TEST_LENGTH);
         if (line != 0) {
             return line;
-        }
-        if (dtype == NPU_DTYPE_INT4) {
-            size_t tail =
-                (size_t)tensor.addr +
-                dtype_test_storage_bytes(
-                    dtype, DTYPE_TEST_LENGTH) -
-                1u;
-            TEST_CHECK((dtype_test_l1[tail] & 0xf0u) == 0u);
         }
     }
     return 0;
@@ -309,12 +282,8 @@ static int dtype_test_dma_all_pairs(void)
 static int dtype_test_matrix_pair_valid(npu_dtype_t a,
                                         npu_dtype_t b)
 {
-    return (a == NPU_DTYPE_INT4 &&
-            b == NPU_DTYPE_INT4) ||
-           (a == NPU_DTYPE_INT8 &&
+    return (a == NPU_DTYPE_INT8 &&
             b == NPU_DTYPE_INT8) ||
-           (a == NPU_DTYPE_INT8 &&
-            b == NPU_DTYPE_INT4) ||
            (a == NPU_DTYPE_INT16 &&
             b == NPU_DTYPE_INT16);
 }
@@ -565,10 +534,8 @@ static int dtype_test_vector_supported_combinations(void)
             npu_dtype_t b_dtype =
                 dtype_test_types[b_index];
             int pair_valid =
-                ((a_dtype == NPU_DTYPE_INT4 ||
-                  a_dtype == NPU_DTYPE_INT8) &&
-                 (b_dtype == NPU_DTYPE_INT4 ||
-                  b_dtype == NPU_DTYPE_INT8)) ||
+                (a_dtype == NPU_DTYPE_INT8 &&
+                 b_dtype == NPU_DTYPE_INT8) ||
                 (a_dtype == NPU_DTYPE_INT16 &&
                  b_dtype == NPU_DTYPE_INT16);
 
@@ -662,7 +629,7 @@ int test_dtype_regression(void)
 {
     int line;
 
-    TEST_CHECK(NPU_DTYPE_INT4 == 0);
+    TEST_CHECK(NPU_DTYPE_RESERVED == 0);
     TEST_CHECK(NPU_DTYPE_INT8 == 1);
     TEST_CHECK(NPU_DTYPE_INT32 == 2);
     TEST_CHECK(NPU_DTYPE_INT16 == 3);
@@ -690,7 +657,7 @@ int test_dtype_regression(void)
     }
 
     (void)printf(
-        "[INFO] dtype cases: tensor=4, dma=16, "
-        "matrix=64, vector=42, complex=16\n");
+        "[INFO] dtype cases: tensor=3, dma=9, "
+        "matrix=27, vector and complex integer cases covered\n");
     return 0;
 }

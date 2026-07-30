@@ -92,7 +92,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDSIGNAL \
 	-Wno-UNUSEDPARAM
 
-.PHONY: all lint control-test scheduler-dispatch-prefetch-test \
+.PHONY: all lint fixture-generator-test control-test \
+	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-dual-matrix-test \
 	memory-test math-reference-test frontend-test \
@@ -110,6 +111,9 @@ all: test
 
 lint:
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
+
+fixture-generator-test:
+	python3 -m unittest discover -s tb/models -p 'test_*.py'
 
 control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 	scheduler-dual-matrix-test
@@ -573,7 +577,8 @@ multiwidth-reuse-test:
 		OBJ_ROOT=$(abspath $(GEN_DIR)/multiwidth/engines) \
 		vector-fast
 
-test: lint module-test system-test transformer-e2e multiwidth-reuse-test
+test: lint fixture-generator-test module-test system-test transformer-e2e \
+	multiwidth-reuse-test
 
 clean:
 	rm -rf $(BUILD_DIR) $(GEN_DIR) $(LOCAL_DEBUG_DIRS)

@@ -429,10 +429,39 @@ module tb_inline_scheduler_smoke;
     if (decode_valid)
       $fatal(1, "VCLAMP accepted a nonzero reserved broadcast field");
 
+    decode_cmd = make_command(
+      6'd18, 10'h001, NPU_DTYPE_RESERVED,
+      payload_for_opcode(6'd18)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "VMUL_I accepted reserved input dtype");
+    decode_cmd = make_command(
+      6'd18, 10'h001, NPU_DTYPE_INT32,
+      payload_for_opcode(6'd18)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "VMUL_I accepted INT32 input dtype");
+    decode_cmd = make_command(
+      6'd19, 10'h001, NPU_DTYPE_RESERVED,
+      payload_for_opcode(6'd19)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "VFMA_I accepted reserved input dtype");
+    decode_cmd = make_command(
+      6'd19, 10'h001, NPU_DTYPE_INT32,
+      payload_for_opcode(6'd19)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "VFMA_I accepted INT32 input dtype");
+
     requant_payload = {
       14'h004, 14'h008, 14'h00c, 12'h010,
       6'd0, 6'd0, 6'd0,
-      1'b1, NPU_DTYPE_INT8, 5'd19
+      1'b0, NPU_DTYPE_INT8, 5'd19
     };
     decode_cmd = make_command(
       6'd12, 10'h001, NPU_DTYPE_INT8, requant_payload
@@ -442,11 +471,26 @@ module tb_inline_scheduler_smoke;
         !decode_desc[16'hb0 * 8] ||
         decode_desc[16'hb1 * 8 +: 8] != 8'd19 ||
         decode_desc[320 +: 64] != 64'h400 ||
-        decode_desc[448 + 3 -: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[448 + 3 -: 2] != NPU_DTYPE_INT8 ||
         !decode_desc[16'h5c * 8 + 2] ||
         decode_desc[16'h9c * 8 +: 32] != 32'd1) begin
       $fatal(1, "inline Matrix output scaling fields are incorrect");
     end
+    decode_cmd = make_command(
+      6'd12, 10'h001, NPU_DTYPE_RESERVED,
+      payload_for_opcode(6'd12)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "inline Matrix accepted reserved input dtype");
+    decode_cmd = make_command(
+      6'd12, 10'h001, NPU_DTYPE_INT32,
+      payload_for_opcode(6'd12)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "inline Matrix accepted INT32 input dtype");
+    requant_payload[7] = 1'b1;
     requant_payload[37:26] = 12'd0;
     requant_payload[6:5] = NPU_DTYPE_INT32;
     requant_payload[4:0] = 5'd0;
@@ -455,7 +499,7 @@ module tb_inline_scheduler_smoke;
     );
     #1;
     if (decode_valid)
-      $fatal(1, "inline Matrix accepted INT16 A with b_int4 set");
+      $fatal(1, "inline Matrix accepted a nonzero reserved operand field");
     requant_payload[79:66] = 14'd0;
     requant_payload[65:52] = 14'd0;
     requant_payload[13:8] = 6'd0;
@@ -466,7 +510,11 @@ module tb_inline_scheduler_smoke;
     #1;
     if (!decode_valid ||
         decode_desc[64 +: 192] != 192'd0 ||
-        decode_desc[16'h48 * 8 +: 32] != 32'd0)
+        decode_desc[16'h48 * 8 +: 32] != 32'd0 ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[452 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[454 +: 2] != NPU_DTYPE_INT32)
       $fatal(1, "inline Matrix ZERO fields are incorrect");
     requant_payload[79:66] = 14'h004;
     decode_cmd = make_command(
@@ -478,20 +526,42 @@ module tb_inline_scheduler_smoke;
     matrix_payload = {
       14'h004, 14'h008, 14'h00c,
       6'd0, 6'd0, 6'd0, 6'd0,
-      1'b1, NPU_DTYPE_INT8, 5'd13, 6'd0
+      1'b0, NPU_DTYPE_INT8, 5'd13, 6'd0
     };
     decode_cmd = make_command(
       6'd13, 10'h005, NPU_DTYPE_INT8, matrix_payload
     );
     #1;
     if (!decode_valid ||
-        decode_desc[448 + 3 -: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[448 + 3 -: 2] != NPU_DTYPE_INT8 ||
         decode_desc[16'hb1 * 8 +: 8] != 8'd13 ||
         decode_desc[16'h4c * 8 +: 32] != 32'd1)
       $fatal(1, "inline Matrix BMM fields are incorrect");
-    matrix_payload[0] = 1'b1;
+    decode_cmd = make_command(
+      6'd13, 10'h005, NPU_DTYPE_RESERVED,
+      payload_for_opcode(6'd13)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "inline Matrix BMM accepted reserved input dtype");
+    decode_cmd = make_command(
+      6'd13, 10'h005, NPU_DTYPE_INT32,
+      payload_for_opcode(6'd13)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "inline Matrix BMM accepted INT32 input dtype");
+    matrix_payload[13] = 1'b1;
     decode_cmd = make_command(
       6'd13, 10'h006, NPU_DTYPE_INT8, matrix_payload
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "inline Matrix BMM accepted a nonzero reserved operand field");
+    matrix_payload[13] = 1'b0;
+    matrix_payload[0] = 1'b1;
+    decode_cmd = make_command(
+      6'd13, 10'h007, NPU_DTYPE_INT8, matrix_payload
     );
     #1;
     if (decode_valid)

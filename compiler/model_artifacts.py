@@ -551,6 +551,7 @@ def build_model_c_source(
     result: Any,
     *,
     max_rank: int = MAX_MODEL_RANK,
+    include_header: bool = True,
 ) -> bytes:
     validate_model_global_addresses(result)
     package_stem = c_package_stem(stem)
@@ -604,9 +605,14 @@ def build_model_c_source(
         else "    0u,"
     )
     header_name = f"{package_stem}.h"
-    content = (
+    header_include = (
         f"#include {c_string(header_name)}\n\n"
-        "#if defined(_MSC_VER)\n"
+        if include_header
+        else ""
+    )
+    content = (
+        header_include
+        + "#if defined(_MSC_VER)\n"
         "#define NPU_MODEL_ALIGN(bytes) __declspec(align(bytes))\n"
         "#elif defined(__GNUC__) || defined(__clang__)\n"
         "#define NPU_MODEL_ALIGN(bytes) "
@@ -686,8 +692,33 @@ def build_model_c_source(
     return content.encode("ascii")
 
 
-def build_model_manifest(
-    source_path: Path,
+def build_model_c_translation_unit(
+    stem: str,
+    result: Any,
+    *,
+    max_rank: int = MAX_MODEL_RANK,
+) -> bytes:
+    """Return the generated header and definitions as one C source file.
+
+    External source-module compilers, including TVM's C source module, receive
+    source text without an accompanying generated-header search path.  The
+    normal two-file package remains the default deployment format; this helper
+    emits the same declarations and definitions without a local ``#include``.
+    """
+
+    header = build_model_c_header(stem, result, max_rank=max_rank)
+    source = build_model_c_source(
+        stem,
+        result,
+        max_rank=max_rank,
+        include_header=False,
+    )
+    return header + b"\n" + source
+
+
+def build_model_manifest_from_source(
+    source_name: str,
+    source_content: bytes,
     result: Any,
     file_contents: Mapping[str, bytes],
 ) -> bytes:
@@ -696,8 +727,8 @@ def build_model_manifest(
         {
             "artifact_version": 4,
             "model_name": result.model_name,
-            "source": source_path.name,
-            "source_sha256": sha256_bytes(source_path.read_bytes()),
+            "source": source_name,
+            "source_sha256": sha256_bytes(source_content),
             "deployment_format": "c-model-package-v2",
             "pipeline": [
                 "high-level-model",
@@ -779,6 +810,19 @@ def build_model_manifest(
             ],
             "lowered_operations": result.runtime["operations"],
         }
+    )
+
+
+def build_model_manifest(
+    source_path: Path,
+    result: Any,
+    file_contents: Mapping[str, bytes],
+) -> bytes:
+    return build_model_manifest_from_source(
+        source_path.name,
+        source_path.read_bytes(),
+        result,
+        file_contents,
     )
 
 
@@ -895,7 +939,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--model-dtype",
-        choices=("int4", "int8", "int16"),
+        choices=("int8", "int16"),
         default="int8",
         help="integer tensor type used for imported framework models",
     )

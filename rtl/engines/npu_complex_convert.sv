@@ -1,6 +1,6 @@
 /*
  * Integer tensor element to private IEEE-754 binary32 conversion.
- * integer_i is already sign extended from INT4, INT8, or INT32.
+ * integer_i is already sign extended from INT8, INT16, or INT32.
  */
 module npu_complex_i2f (
   input  logic signed [63:0] integer_i,

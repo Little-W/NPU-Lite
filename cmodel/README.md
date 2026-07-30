@@ -7,11 +7,11 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 
 模型分为三层：
 
-1. INT4/INT8/INT16/INT32、舍入、饱和和 FP32 近似函数；
+1. INT8/INT16/INT32、舍入、饱和和 FP32 近似函数；
 2. DMA、Matrix、Vector、Complex 功能算子；
 3. 指令两拍接收、Task/Event、执行单元、L1BUF、MIF、AXI 与单核周期模型。
 
-软件可见张量只使用 INT4、INT8、INT16、INT32。FP32 仅存在于 Complex
+软件可见张量只使用 INT8、INT16、INT32。FP32 仅存在于 Complex
 算子的内部计算和私有暂存。
 
 > [!important]
@@ -70,7 +70,7 @@ workspace 都由调用者提供并保持所有权。
 | `src/npu_wire.c` | CMD 公共头、little-endian 与严格字段检查 |
 | `src/npu_frontend.c` | 功能模型的 CMD 低/高两拍接收 |
 | `src/npu_core.c` | Task、Event、发射、timeout、查询与 ACK |
-| `src/npu_integer.c` | INT4、整数读写、舍入和饱和 |
+| `src/npu_integer.c` | 整数读写、舍入和饱和 |
 | `src/npu_dma.c` | COPY、FILL、TRANSPOSE、PACK、SPLIT |
 | `src/npu_matrix.c` | GEMM、BMM、ACCUM、ZERO、bias、整数重缩放 |
 | `src/npu_vector.c` | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU |
@@ -208,8 +208,10 @@ Makefile 当前可用的主要变量：
 | 85 | strict_numeric |
 | 84 | ordered |
 | 83:82 | timeout_class |
-| 81:80 | dtype：0 INT4、1 INT8、2 INT32、3 INT16 |
+| 81:80 | dtype：0 保留、1 INT8、2 INT32、3 INT16 |
 | 79:0 | payload |
+
+dtype 编码 0 只允许出现在未使用且保持为零的操作数字段中。只要该字段对应实际输入或输出，解码器就会拒绝编码 0。
 
 Event ID 0xff 表示 none。Event 字段只携带 ID；TS 在接收命令时从 Event
 Table 取得 generation 并写入内部 Task Context。
@@ -351,8 +353,6 @@ npu_vector_execute
 npu_complex_execute
 npu_tensor_read
 npu_tensor_write
-npu_int4_unpack
-npu_int4_insert
 npu_round_shift
 npu_cast_integer
 npu_exp_approx

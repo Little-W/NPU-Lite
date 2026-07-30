@@ -4,7 +4,6 @@ module tb_dip_pe;
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
 
   logic clk;
   logic reset_n;
@@ -107,7 +106,6 @@ module tb_dip_pe;
   initial begin
     logic [15:0] int8_weight_u0;
     logic [15:0] int8_weight_u1;
-    logic [15:0] int4_weight_u [0:3];
     logic [63:0] expected;
 
     clk = 1'b0;
@@ -145,19 +143,19 @@ module tb_dip_pe;
     if (segmented_sum !== {32'h0000_000c, 32'h0000_0000})
       $fatal(1, "INT8 segmented add got %h", segmented_sum);
 
-    segmented_mode = MODE_INT4;
-    segmented_a = {16'h7fff, 16'hffff, 16'h1234, 16'hffff};
-    segmented_b = {16'h0001, 16'h0002, 16'h0001, 16'h0001};
+    segmented_mode = 2'd2;
+    segmented_a = 64'hffff_ffff_ffff_ffff;
+    segmented_b = 64'h0001_0001_0001_0001;
     #1;
-    if (segmented_sum !== {16'h8000, 16'h0001, 16'h1235, 16'h0000})
-      $fatal(1, "INT4 segmented add got %h", segmented_sum);
+    if (segmented_sum !== 64'd0)
+      $fatal(1, "reserved mode produced a segmented sum");
 
     segmented_mode = 2'b11;
     segmented_a = 64'h0000_0000_ffff_ffff;
     segmented_b = 64'h0000_0000_0000_0001;
     #1;
-    if (segmented_sum !== 64'h0000_0001_0000_0000)
-      $fatal(1, "default segmented add got %h", segmented_sum);
+    if (segmented_sum !== 64'd0)
+      $fatal(1, "invalid mode produced a segmented sum");
 
     // INT16: one signed product, one signed 64-bit temporary accumulator.
     mode = MODE_INT16;
@@ -194,38 +192,12 @@ module tb_dip_pe;
     if (psum_out !== expected)
       $fatal(1, "INT8 PE got %h expected %h", psum_out, expected);
 
-    /*
-     * INT4 own=[1,-2,3,-4], right=[5,6,7,-8].
-     * The four local dot products are [21,-4,17,-56].
-     */
-    mode = MODE_INT4;
-    int4_weight_u[0] = {4'd4, 4'd3, 4'd2, 4'd1};
-    int4_weight_u[1] = {-4'sd4, -4'sd3, -4'sd2, -4'sd1};
-    int4_weight_u[2] = {-4'sd1, -4'sd2, 4'd1, 4'd2};
-    int4_weight_u[3] = {-4'sd2, 4'd1, 4'd2, -4'sd3};
-    for (int u = 3; u >= 0; u--)
-      shift_weight(int4_weight_u[u]);
-    if (weight_out !== int4_weight_u[3])
-      $fatal(1, "INT4 weight-chain tail mismatch");
-
-    load_data(
-      {-4'sd4, 4'd3, -4'sd2, 4'd1},
-      {-4'sd8, 4'd7, 4'd6, 4'd5}
-    );
-    execute_mac({
-      -16'sd400,
-      16'd300,
-      -16'sd200,
-      16'd100
-    });
-    expected = {
-      -16'sd456,
-      16'd317,
-      -16'sd204,
-      16'd121
-    };
-    if (psum_out !== expected)
-      $fatal(1, "INT4 PE got %h expected %h", psum_out, expected);
+    mode = 2'd2;
+    shift_weight(16'h55aa);
+    load_data(16'h1234, 16'h5678);
+    if (weight_out !== 16'sd0 ||
+        data_out !== {-8'sd4, 8'd3})
+      $fatal(1, "reserved mode changed PE operand state");
 
     // Disabled datapath registers must hold.  The PE payload registers are
     // intentionally not reset; the array controller only consumes them after
@@ -238,7 +210,7 @@ module tb_dip_pe;
     #1;
     if (psum_out !== expected)
       $fatal(1, "PE enable-low hold behavior failed");
-    if (data_out !== {-4'sd4, 4'd3, -4'sd2, 4'd1})
+    if (data_out !== {-8'sd4, 8'd3})
       $fatal(1, "PE data enable-low hold behavior failed");
 
     @(negedge clk);

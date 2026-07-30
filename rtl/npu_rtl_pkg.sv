@@ -10,7 +10,7 @@ package npu_rtl_pkg;
   /* verilator lint_on UNUSEDPARAM */
 
   typedef enum logic [1:0] {
-    NPU_DTYPE_INT4  = 2'd0,
+    NPU_DTYPE_RESERVED = 2'd0,
     NPU_DTYPE_INT8  = 2'd1,
     NPU_DTYPE_INT32 = 2'd2,
     NPU_DTYPE_INT16 = 2'd3
@@ -241,7 +241,6 @@ package npu_rtl_pkg;
 
   function automatic logic npu_dtype_valid(input logic [1:0] dtype);
     return dtype inside {
-      NPU_DTYPE_INT4,
       NPU_DTYPE_INT8,
       NPU_DTYPE_INT32,
       NPU_DTYPE_INT16

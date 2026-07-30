@@ -43,8 +43,8 @@ class PEParallelShape:
     ``m_lanes`` selects independent rows, ``n_lanes`` selects output
     columns, and ``k_lanes`` selects reduction terms accumulated in the same
     compute step.  Every arithmetic group contains sixteen 4x4 base
-    multipliers.  The groups form INT16, INT8, or INT4 logical products
-    without changing the number of base multipliers.
+    multipliers.  The groups form INT16 or INT8 logical products without
+    changing the number of base multipliers.
     """
 
     row_start: int
@@ -63,7 +63,6 @@ class PEParallelShape:
         base_multipliers_per_logical = {
             "int16": 16,
             "int8": 4,
-            "int4": 1,
         }[self.dtype]
         return (
             self.logical_multiplier_slots
@@ -180,10 +179,10 @@ def plan_pe_parallel_shapes(
 ) -> tuple[PEParallelShape, ...]:
     """Split M while keeping every 4x4 base multiplier assigned.
 
-    One arithmetic group forms one INT16, four INT8, or sixteen INT4
-    logical products.  Within a group those products cover one row,
-    ``width_lanes`` columns, and ``width_lanes`` K terms.  When M is small,
-    complete groups move from the M direction to the N direction.
+    One arithmetic group forms one INT16 or four INT8 logical products.
+    Within a group those products cover one row, ``width_lanes`` columns,
+    and ``width_lanes`` K terms.  When M is small, complete groups move from
+    the M direction to the N direction.
     """
 
     rows = _positive(rows, "rows")
@@ -197,11 +196,10 @@ def plan_pe_parallel_shapes(
     width_lanes = {
         "int16": 1,
         "int8": 2,
-        "int4": 4,
     }.get(dtype)
     if width_lanes is None:
         raise MatrixScheduleError(
-            "dtype must be int4, int8, or int16"
+            "dtype must be int8 or int16"
         )
     result: list[PEParallelShape] = []
     row_start = 0

@@ -43,8 +43,7 @@ module tb_npu_matrix_outer_operand_packer;
   );
     case (index)
       0: return NPU_DTYPE_INT16;
-      1: return NPU_DTYPE_INT8;
-      default: return NPU_DTYPE_INT4;
+      default: return NPU_DTYPE_INT8;
     endcase
   endfunction
 
@@ -54,7 +53,7 @@ module tb_npu_matrix_outer_operand_packer;
     case (dtype_value)
       NPU_DTYPE_INT16: return 1;
       NPU_DTYPE_INT8: return 2;
-      default: return 4;
+      default: return 0;
     endcase
   endfunction
 
@@ -167,19 +166,7 @@ module tb_npu_matrix_outer_operand_packer;
                   16 +: 8
                 ];
               end
-              default: begin
-                expected_a[
-                  group * 64 + field_index * 4 +: 4
-                ] = a_local[
-                  (row * 4 + k_index) * 16 +: 4
-                ];
-                expected_b[
-                  group * 64 + field_index * 4 +: 4
-                ] = b_local[
-                  (k_index * B_COL_COUNT + local_col) *
-                  16 +: 4
-                ];
-              end
+              default: begin end
             endcase
           end
       end
@@ -298,52 +285,7 @@ module tb_npu_matrix_outer_operand_packer;
                   ]
                 );
             end
-            default: begin
-              if (
-                operand_a[
-                  group * 64 + field_index * 4 +: 4
-                ] !== expected_a[
-                  group * 64 + field_index * 4 +: 4
-                ]
-              )
-                $fatal(
-                  1,
-                  "A mismatch dtype=%0d bundles=%0d iter=%0d group=%0d field=%0d got=%h expected=%h",
-                  dtype_value,
-                  bundles,
-                  iteration,
-                  group,
-                  field_index,
-                  operand_a[
-                    group * 64 + field_index * 4 +: 4
-                  ],
-                  expected_a[
-                    group * 64 + field_index * 4 +: 4
-                  ]
-                );
-              if (
-                operand_b[
-                  group * 64 + field_index * 4 +: 4
-                ] !== expected_b[
-                  group * 64 + field_index * 4 +: 4
-                ]
-              )
-                $fatal(
-                  1,
-                  "B mismatch dtype=%0d bundles=%0d iter=%0d group=%0d field=%0d got=%h expected=%h",
-                  dtype_value,
-                  bundles,
-                  iteration,
-                  group,
-                  field_index,
-                  operand_b[
-                    group * 64 + field_index * 4 +: 4
-                  ],
-                  expected_b[
-                    group * 64 + field_index * 4 +: 4
-                  ]
-                );
-            end
+            default: begin end
           endcase
           checked_fields = checked_fields + 2;
         end
@@ -393,7 +335,7 @@ module tb_npu_matrix_outer_operand_packer;
     vector_matrix_cases = 0;
 
     for (dtype_index = 0;
-         dtype_index < 3;
+         dtype_index < 2;
          dtype_index++)
       for (bundle_index = 0;
            bundle_index <= $clog2(GROUP_COUNT);
@@ -459,11 +401,11 @@ module tb_npu_matrix_outer_operand_packer;
 
     if (
       checked_cases !=
-        3 * ($clog2(GROUP_COUNT) + 1) *
+        2 * ($clog2(GROUP_COUNT) + 1) *
         RANDOM_CASES_PER_LAYOUT ||
       tail_cases == 0 ||
       vector_matrix_cases !=
-        3 * RANDOM_CASES_PER_LAYOUT
+        2 * RANDOM_CASES_PER_LAYOUT
     )
       $fatal(
         1,
@@ -472,6 +414,13 @@ module tb_npu_matrix_outer_operand_packer;
         tail_cases,
         vector_matrix_cases
       );
+
+    dtype = NPU_DTYPE_RESERVED;
+    a_local = '1;
+    b_local = '1;
+    #1;
+    if (operand_a !== '0 || operand_b !== '0)
+      $fatal(1, "reserved dtype produced packed operands");
 
     $display(
       "tb_npu_matrix_outer_operand_packer PASS cases=%0d fields=%0d tails=%0d vector_matrix=%0d",

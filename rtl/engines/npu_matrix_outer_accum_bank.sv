@@ -73,7 +73,7 @@ module npu_matrix_outer_accum_bank #(
         3'd2:
           bundle_index = GROUP_INDEX_W'(col_value >> 1);
         default:
-          bundle_index = GROUP_INDEX_W'(col_value >> 2);
+          bundle_index = '0;
       endcase
 
       case (int'(bundle_count))
@@ -105,7 +105,7 @@ module npu_matrix_outer_accum_bank #(
         3'd2:
           return {1'b0, col_value[0]};
         default:
-          return col_value[1:0];
+          return 2'd0;
       endcase
     end
   endfunction
@@ -135,9 +135,8 @@ module npu_matrix_outer_accum_bank #(
     read_data_o = accum_q[read_group][read_lane];
 
   wire lanes_supported =
-    lanes_per_group_i == 3'd1 ||
-    lanes_per_group_i == 3'd2 ||
-    lanes_per_group_i == 3'd4;
+    (dtype_i == NPU_DTYPE_INT16 && lanes_per_group_i == 3'd1) ||
+    (dtype_i == NPU_DTYPE_INT8 && lanes_per_group_i == 3'd2);
 
   assign add_ready_o =
     !add_busy_q &&
@@ -172,7 +171,7 @@ module npu_matrix_outer_accum_bank #(
     if (clear_i) begin
       add_busy_q <= 1'b0;
       add_lane_q <= 2'd0;
-      add_dtype_q <= NPU_DTYPE_INT4;
+      add_dtype_q <= NPU_DTYPE_RESERVED;
       add_lanes_q <= 3'd1;
       for (integer group = 0; group < GROUP_COUNT; group++)
         add_tail_q[group] <= 48'd0;
@@ -200,8 +199,8 @@ module npu_matrix_outer_accum_bank #(
   end
 
   /*
-   * The arithmetic groups advance together.  A group owns one 64-bit adder;
-   * INT8 and INT4 reuse that adder across two or four lane cycles.
+   * The arithmetic groups advance together. A group owns one 64-bit adder;
+   * INT8 reuses that adder across two lane cycles.
    */
   for (genvar group = 0;
        group < GROUP_COUNT;

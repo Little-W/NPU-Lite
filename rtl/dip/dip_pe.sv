@@ -22,7 +22,6 @@ module dip_pe (
 
   localparam logic [1:0] MODE_INT16 = 2'b00;
   localparam logic [1:0] MODE_INT8  = 2'b01;
-  localparam logic [1:0] MODE_INT4  = 2'b10;
 
   logic signed [15:0] data_q;
   logic        [1:0]  data_mode_q;
@@ -34,12 +33,17 @@ module dip_pe (
   logic [1:0]  contribution_mode_from_dot;
   logic [63:0] psum_comb;
   logic [1:0]  sanitized_mode;
+  logic        requested_mode_valid;
 
   always_comb begin
+    requested_mode_valid = 1'b1;
     case (mode_i)
       MODE_INT8: sanitized_mode = MODE_INT8;
-      MODE_INT4: sanitized_mode = MODE_INT4;
-      default:   sanitized_mode = MODE_INT16;
+      MODE_INT16: sanitized_mode = MODE_INT16;
+      default: begin
+        sanitized_mode = MODE_INT16;
+        requested_mode_valid = 1'b0;
+      end
     endcase
   end
 
@@ -75,30 +79,28 @@ module dip_pe (
   assign psum_o = psum_q;
 
   always_comb begin
-    case (sanitized_mode)
-      MODE_INT8: weight_o = weight_q[1];
-      MODE_INT4: weight_o = weight_q[3];
-      default:   weight_o = weight_q[0];
-    endcase
+    if (!requested_mode_valid)
+      weight_o = 16'sd0;
+    else
+      case (sanitized_mode)
+        MODE_INT8: weight_o = weight_q[1];
+        MODE_INT16: weight_o = weight_q[0];
+        default: weight_o = 16'sd0;
+      endcase
   end
 
   always_ff @(posedge clk_i) begin
-    if (wshift_i) begin
+    if (wshift_i && requested_mode_valid) begin
       weight_q[0] <= weight_i;
       case (sanitized_mode)
         MODE_INT8:
           weight_q[1] <= weight_q[0];
-        MODE_INT4: begin
-          weight_q[1] <= weight_q[0];
-          weight_q[2] <= weight_q[1];
-          weight_q[3] <= weight_q[2];
-        end
         default: begin
         end
       endcase
     end
 
-    if (pe_en_i) begin
+    if (pe_en_i && requested_mode_valid) begin
       data_q <= data_i;
       data_mode_q <= sanitized_mode;
     end

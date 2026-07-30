@@ -141,29 +141,29 @@ int npu_drv_dma_gather_nd_payload_encode(
     return NPU_DRV_OK;
 }
 
+static int npu_drv_dtype_is_active(npu_drv_dtype_t dtype)
+{
+    return dtype == NPU_DRV_DTYPE_INT8 ||
+           dtype == NPU_DRV_DTYPE_INT16 ||
+           dtype == NPU_DRV_DTYPE_INT32;
+}
+
 static int npu_drv_matrix_type_fields(npu_drv_dtype_t a_dtype,
                                       npu_drv_dtype_t b_dtype,
                                       npu_drv_dtype_t c_dtype,
                                       uint8_t requant_shift,
-                                      uint8_t *b_int4)
+                                      uint8_t *reserved_bit)
 {
-    if (b_int4 == (uint8_t *)0 ||
-        a_dtype > NPU_DRV_DTYPE_INT16 ||
-        b_dtype > NPU_DRV_DTYPE_INT16 ||
-        c_dtype > NPU_DRV_DTYPE_INT16 ||
+    if (reserved_bit == (uint8_t *)0 ||
+        (a_dtype != NPU_DRV_DTYPE_INT8 &&
+         a_dtype != NPU_DRV_DTYPE_INT16) ||
+        b_dtype != a_dtype ||
+        !npu_drv_dtype_is_active(c_dtype) ||
         requant_shift > 31u ||
         (c_dtype == NPU_DRV_DTYPE_INT32 && requant_shift != 0u)) {
         return NPU_DRV_EINVAL;
     }
-    if (a_dtype == NPU_DRV_DTYPE_INT8 &&
-        b_dtype == NPU_DRV_DTYPE_INT4) {
-        *b_int4 = 1u;
-        return NPU_DRV_OK;
-    }
-    if (a_dtype != b_dtype) {
-        return NPU_DRV_EINVAL;
-    }
-    *b_int4 = 0u;
+    *reserved_bit = 0u;
     return NPU_DRV_OK;
 }
 
@@ -181,7 +181,7 @@ int npu_drv_matrix_gemm_payload_encode(
     uint8_t requant_shift,
     npu_drv_payload80_t *payload)
 {
-    uint8_t b_int4;
+    uint8_t reserved_bit;
 
     if (payload == (npu_drv_payload80_t *)0 ||
         a_ref >= (UINT16_C(1) << 14u) ||
@@ -192,7 +192,7 @@ int npu_drv_matrix_gemm_payload_encode(
         n == 0u || n > 64u ||
         k == 0u || k > 64u ||
         npu_drv_matrix_type_fields(
-            a_dtype, b_dtype, c_dtype, requant_shift, &b_int4) !=
+            a_dtype, b_dtype, c_dtype, requant_shift, &reserved_bit) !=
             NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
@@ -211,7 +211,7 @@ int npu_drv_matrix_gemm_payload_encode(
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 8u, 6u, k - 1u) !=
             NPU_DRV_OK ||
-        npu_drv_payload_field_set(payload, 7u, 1u, b_int4) !=
+        npu_drv_payload_field_set(payload, 7u, 1u, reserved_bit) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 5u, 2u, c_dtype) !=
             NPU_DRV_OK ||
@@ -237,7 +237,7 @@ int npu_drv_matrix_bmm_payload_encode(
     uint8_t requant_shift,
     npu_drv_payload80_t *payload)
 {
-    uint8_t b_int4;
+    uint8_t reserved_bit;
 
     if (payload == (npu_drv_payload80_t *)0 ||
         a_ref >= (UINT16_C(1) << 14u) ||
@@ -248,7 +248,7 @@ int npu_drv_matrix_bmm_payload_encode(
         n == 0u || n > 64u ||
         k == 0u || k > 64u ||
         npu_drv_matrix_type_fields(
-            a_dtype, b_dtype, c_dtype, requant_shift, &b_int4) !=
+            a_dtype, b_dtype, c_dtype, requant_shift, &reserved_bit) !=
             NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
@@ -267,7 +267,7 @@ int npu_drv_matrix_bmm_payload_encode(
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 14u, 6u, k - 1u) !=
             NPU_DRV_OK ||
-        npu_drv_payload_field_set(payload, 13u, 1u, b_int4) !=
+        npu_drv_payload_field_set(payload, 13u, 1u, reserved_bit) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 11u, 2u, c_dtype) !=
             NPU_DRV_OK ||
@@ -290,7 +290,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
         fields->opcode > NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD ||
-        fields->dtype > NPU_DRV_DTYPE_INT16 ||
+        !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
         npu_drv_event_encode(fields->wait_event[0], &wait0) != NPU_DRV_OK ||
@@ -343,6 +343,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
     if (fields->opcode > NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD ||
+        !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||
         npu_drv_event_decode(signal, &fields->signal_event) != NPU_DRV_OK ||

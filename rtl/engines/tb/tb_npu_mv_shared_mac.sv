@@ -167,9 +167,9 @@ module tb_npu_mv_shared_mac;
     input logic [4:0] element_count
   );
     begin
-      if (element_count != 5'd16)
+      if (element_count != 5'd4)
         $fatal(1, "Element count mismatch: %0d", element_count);
-      for (integer lane = 0; lane < 16; lane++)
+      for (integer lane = 0; lane < 4; lane++)
         if ($signed(elements[lane * 32 +: 32]) != 32'sd2)
           $fatal(
             1,
@@ -210,8 +210,8 @@ module tb_npu_mv_shared_mac;
       if (vector_rsp_valid_o) begin
         if (
           !vector_rsp_elementwise_o ||
-          vector_rsp_dtype_a_o != NPU_DTYPE_INT4 ||
-          vector_rsp_dtype_b_o != NPU_DTYPE_INT4 ||
+          vector_rsp_dtype_a_o != NPU_DTYPE_INT8 ||
+          vector_rsp_dtype_b_o != NPU_DTYPE_INT8 ||
           vector_rsp_group_enable_o != 4'b0001 ||
           !vector_rsp_pair_valid_o ||
           vector_rsp_error_o
@@ -224,8 +224,8 @@ module tb_npu_mv_shared_mac;
       end else begin
         if (
           !matrix_rsp_elementwise_o ||
-          matrix_rsp_dtype_a_o != NPU_DTYPE_INT4 ||
-          matrix_rsp_dtype_b_o != NPU_DTYPE_INT4 ||
+          matrix_rsp_dtype_a_o != NPU_DTYPE_INT8 ||
+          matrix_rsp_dtype_b_o != NPU_DTYPE_INT8 ||
           matrix_rsp_group_enable_o != 4'b0001 ||
           !matrix_rsp_pair_valid_o ||
           matrix_rsp_error_o
@@ -294,19 +294,19 @@ module tb_npu_mv_shared_mac;
     matrix_req_valid_i = 1'b0;
     matrix_req_tag_i = 11'd0;
     matrix_req_elementwise_i = 1'b1;
-    matrix_req_dtype_a_i = NPU_DTYPE_INT4;
-    matrix_req_dtype_b_i = NPU_DTYPE_INT4;
+    matrix_req_dtype_a_i = NPU_DTYPE_INT8;
+    matrix_req_dtype_b_i = NPU_DTYPE_INT8;
     matrix_req_group_enable_i = 4'b0001;
-    matrix_req_operand_a_i = {64{4'h1}};
-    matrix_req_operand_b_i = {64{4'h2}};
+    matrix_req_operand_a_i = {32{8'h01}};
+    matrix_req_operand_b_i = {32{8'h02}};
     vector_req_valid_i = 1'b0;
     vector_req_tag_i = 11'd100;
     vector_req_elementwise_i = 1'b1;
-    vector_req_dtype_a_i = NPU_DTYPE_INT4;
-    vector_req_dtype_b_i = NPU_DTYPE_INT4;
+    vector_req_dtype_a_i = NPU_DTYPE_INT8;
+    vector_req_dtype_b_i = NPU_DTYPE_INT8;
     vector_req_group_enable_i = 4'b0001;
-    vector_req_operand_a_i = {64{4'h1}};
-    vector_req_operand_b_i = {64{4'h2}};
+    vector_req_operand_a_i = {32{8'h01}};
+    vector_req_operand_b_i = {32{8'h02}};
     expected_head = 0;
     expected_tail = 0;
     response_count = 0;

@@ -8,7 +8,7 @@ BMS ?= bms
 BMS_FLAGS ?= --lxc-run -w root_tvip -c -s 1
 TEST_ROOT := /home/yusen/opt/axi_tvip_test/test_lib/axi
 
-.PHONY: all cmodel-lib artifacts lint finite-l1-dma-e2e \
+.PHONY: all cmodel-lib artifacts generator-test lint finite-l1-dma-e2e \
 	finite-l1-model-e2e transformer-e2e rnn-e2e gru-e2e lstm-e2e \
 	cnn-e2e model-e2e clean
 
@@ -36,6 +36,10 @@ generated_models/%/.stamp: models/%.json \
 	touch $@
 
 artifacts: $(MODEL_NAMES:%=generated_models/%/.stamp)
+
+generator-test:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+		-s models -p 'test_*.py' -v
 
 lint:
 	$(MAKE) -C npu_rtl lint

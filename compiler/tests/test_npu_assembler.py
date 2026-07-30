@@ -20,6 +20,13 @@ SPEC.loader.exec_module(npu_assembler)
 
 
 class CommandTests(unittest.TestCase):
+    def test_dtype_codes_keep_reserved_zero(self) -> None:
+        self.assertEqual(npu_assembler.RESERVED_DTYPE_CODE, 0)
+        self.assertEqual(
+            npu_assembler.DTYPE_CODES,
+            {"int8": 1, "int32": 2, "int16": 3},
+        )
+
     def test_exact_cmd128_encoding(self) -> None:
         payload = 0xABCD_0123456789ABCDEF
         encoded = npu_assembler.encode_command128(
@@ -68,6 +75,10 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "0..34"):
             npu_assembler.encode_command128(
                 0, 1, 35, 1, 0, 0, "none", "none", "none"
+            )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "reserved"):
+            npu_assembler.encode_command128(
+                0, 1, 0, 0, 0, 0, "none", "none", "none"
             )
 
 
@@ -194,35 +205,35 @@ class AssemblerTests(unittest.TestCase):
                 "tensor",
             )
 
-    def test_dma_destination_high_nibble_is_rejected(self) -> None:
+    def test_removed_dma_bit_fields_are_rejected(self) -> None:
         tensors = {
-            "src": {"addr": 0x100, "space": "l1", "dtype": "int4"},
-            "dst": {"addr": 0x200, "space": "l1", "dtype": "int4"},
+            "src": {"addr": 0x100, "space": "l1", "dtype": "int8"},
+            "dst": {"addr": 0x200, "space": "l1", "dtype": "int8"},
         }
         common = {"src0": "src", "dst": "dst"}
         target = {"axi_addr_bits": 40}
-        with self.assertRaisesRegex(
-            npu_assembler.CompileError, "must be zero for COPY"
+        for opcode, base_fields in (
+            ("COPY_1D", {"shape": [4], "count": 4}),
+            ("TRANSPOSE_2D", {"shape": [2, 2]}),
         ):
-            npu_assembler.encode_dma_payload(
-                "COPY_1D",
-                common,
-                {"shape": [4], "count": 4, "dst_nibble": 1},
-                tensors,
-                target,
-                "copy",
-            )
-        with self.assertRaisesRegex(
-            npu_assembler.CompileError, "must be zero for TRANSPOSE_2D"
-        ):
-            npu_assembler.encode_dma_payload(
-                "TRANSPOSE_2D",
-                common,
-                {"shape": [2, 2], "dst_nibble": 1},
-                tensors,
-                target,
-                "transpose",
-            )
+            for field in ("src_nibble", "dst_nibble"):
+                for value in (0, 1):
+                    with self.subTest(
+                        opcode=opcode, field=field, value=value
+                    ):
+                        fields = dict(base_fields)
+                        fields[field] = value
+                        with self.assertRaisesRegex(
+                            npu_assembler.CompileError, "not supported"
+                        ):
+                            npu_assembler.encode_dma_payload(
+                                opcode,
+                                common,
+                                fields,
+                                tensors,
+                                target,
+                                opcode.lower(),
+                            )
 
     def test_control_event_rearm_uses_signal_field(self) -> None:
         document = {
@@ -294,13 +305,13 @@ class AssemblerTests(unittest.TestCase):
         ):
             npu_assembler.compile_document(document)
 
-    def test_matrix_direct_shift_bias_and_int4_b_fields(self) -> None:
+    def test_matrix_direct_shift_bias_and_reserved_fields(self) -> None:
         document = {
             "schema_version": 1,
             "target": {"command_format": npu_assembler.COMMAND_FORMAT},
             "tensors": {
                 "a": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
-                "b": {"addr": 0x2000, "space": "l1", "dtype": "int4"},
+                "b": {"addr": 0x2000, "space": "l1", "dtype": "int8"},
                 "c": {"addr": 0x3000, "space": "l1", "dtype": "int8"},
                 "bias": {
                     "addr": 0x4000,
@@ -324,7 +335,6 @@ class AssemblerTests(unittest.TestCase):
                             "m": 2,
                             "n": 3,
                             "k": 4,
-                            "b_int4": True,
                             "bias_enable": True,
                             "requant_shift": 31,
                         },
@@ -345,7 +355,6 @@ class AssemblerTests(unittest.TestCase):
                             "m": 6,
                             "n": 7,
                             "k": 8,
-                            "b_int4": True,
                             "requant_shift": 5,
                         },
                     },
@@ -358,7 +367,7 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((gemm >> 20) & 0x3F, 1)
         self.assertEqual((gemm >> 14) & 0x3F, 2)
         self.assertEqual((gemm >> 8) & 0x3F, 3)
-        self.assertEqual((gemm >> 7) & 0x1, 1)
+        self.assertEqual((gemm >> 7) & 0x1, 0)
         self.assertEqual((gemm >> 5) & 0x3, 1)
         self.assertEqual(gemm & 0x1F, 31)
         bmm = operations[1].payload
@@ -366,10 +375,23 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((bmm >> 26) & 0x3F, 5)
         self.assertEqual((bmm >> 20) & 0x3F, 6)
         self.assertEqual((bmm >> 14) & 0x3F, 7)
-        self.assertEqual((bmm >> 13) & 0x1, 1)
+        self.assertEqual((bmm >> 13) & 0x1, 0)
         self.assertEqual((bmm >> 11) & 0x3, 1)
         self.assertEqual((bmm >> 6) & 0x1F, 5)
         self.assertEqual(bmm & 0x3F, 0)
+
+        document["operations"][0]["fields"]["matrix"]["b_int4"] = True
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "not supported"
+        ):
+            npu_assembler.compile_document(document)
+
+        del document["operations"][0]["fields"]["matrix"]["b_int4"]
+        document["tensors"]["b"]["dtype"] = "int4"
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "use int8"
+        ):
+            npu_assembler.compile_document(document)
 
     def test_matrix_local_partial_sum_opcodes(self) -> None:
         document = {
@@ -391,7 +413,6 @@ class AssemblerTests(unittest.TestCase):
                             "m": 4,
                             "n": 16,
                             "k": 1,
-                            "b_int4": False,
                         },
                     },
                 },
@@ -409,7 +430,6 @@ class AssemblerTests(unittest.TestCase):
                             "m": 4,
                             "n": 16,
                             "k": 64,
-                            "b_int4": False,
                         },
                     },
                 },

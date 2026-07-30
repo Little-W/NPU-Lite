@@ -38,14 +38,14 @@
 #define NPU_WIRE_MATRIX_FINAL (1u << 7)
 
 /*
- * Matrix pack-format codes are layout codes, not dtype enum values.  Codes
- * Codes 0..4 cover the original integer layouts. INT16 uses two unused codes:
- * linear tensors use 5 and KT-by-NT tiled weights use 6.
+ * Matrix pack-format codes are layout codes, not dtype enum values.
+ * Codes 1 and 3 are reserved. INT16 linear tensors use code 5 and
+ * KT-by-NT tiled weights use code 6.
  */
 #define NPU_WIRE_MATRIX_PACK_LINEAR_INT8 0u
-#define NPU_WIRE_MATRIX_PACK_LINEAR_INT4 1u
+#define NPU_WIRE_MATRIX_PACK_LINEAR_RESERVED 1u
 #define NPU_WIRE_MATRIX_PACK_TILED_INT8 2u
-#define NPU_WIRE_MATRIX_PACK_TILED_INT4 3u
+#define NPU_WIRE_MATRIX_PACK_TILED_RESERVED 3u
 #define NPU_WIRE_MATRIX_PACK_LINEAR_INT32 4u
 #define NPU_WIRE_MATRIX_PACK_LINEAR_INT16 5u
 #define NPU_WIRE_MATRIX_PACK_TILED_INT16 6u
@@ -441,17 +441,13 @@ static void npu_wire_record_region_fault(
 
 static int npu_wire_dtype_valid(npu_dtype_t dtype)
 {
-    return dtype == NPU_DTYPE_INT4 ||
-           dtype == NPU_DTYPE_INT8 ||
+    return dtype == NPU_DTYPE_INT8 ||
            dtype == NPU_DTYPE_INT16 ||
            dtype == NPU_DTYPE_INT32;
 }
 
 static uint32_t npu_wire_dtype_bits(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 4u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return 8u;
     }
@@ -484,9 +480,6 @@ static int npu_wire_dtype_code(uint32_t numeric_cfg,
 {
     uint32_t code = (numeric_cfg >> shift) & 0x03u;
 
-    if (!npu_wire_dtype_valid((npu_dtype_t)code)) {
-        return 0;
-    }
     *dtype = (npu_dtype_t)code;
     return 1;
 }
@@ -569,9 +562,6 @@ npu_status_t npu_wire_decode_cmd_with_meta(
         (uint8_t)((high >> 40u) & UINT64_C(0xff)));
     cmd->command_id =
         (uint16_t)((high >> 48u) & UINT64_C(0x03ff));
-    if (!npu_wire_dtype_valid(cmd->inline_dtype)) {
-        return NPU_STATUS_DTYPE_UNSUPPORTED;
-    }
     if (!npu_inline_opcode_decode(
             opcode_field, &cmd->engine, &cmd->opcode)) {
         return NPU_STATUS_ILLEGAL_OPCODE;
@@ -784,10 +774,6 @@ static int npu_wire_dma_dtype_pair(npu_dtype_t src,
     if (mode == NPU_DMA_SATURATE_NARROW) {
         return src_bits > dst_bits;
     }
-    if (mode == NPU_DMA_PACK_INT4) {
-        return src_bits > 4u &&
-               dst == NPU_DTYPE_INT4;
-    }
     return 0;
 }
 
@@ -798,7 +784,6 @@ static npu_status_t npu_wire_dma_span(const npu_dma_desc_t *desc,
     const uint32_t *stride = source != 0 ? desc->src_stride_bytes
                                          : desc->dst_stride_bytes;
     npu_dtype_t dtype = source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t nibble = source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t value = 0u;
     uint64_t part;
     uint32_t dimension;
@@ -818,11 +803,7 @@ static npu_status_t npu_wire_dma_span(const npu_dma_desc_t *desc,
         }
     }
     last = desc->shape[desc->rank - 1u];
-    if (dtype == NPU_DTYPE_INT4) {
-        part = ((uint64_t)nibble + last + 1u) / 2u;
-    } else {
-        part = (uint64_t)last * npu_wire_dtype_bytes(dtype);
-    }
+    part = (uint64_t)last * npu_wire_dtype_bytes(dtype);
     if (!npu_wire_add_u64(value, part, &value)) {
         return NPU_STATUS_ADDR_FAULT;
     }
@@ -853,8 +834,10 @@ static npu_status_t npu_wire_decode_dma(
         !npu_wire_zero_range(wire, 0x8cu, 0x90u) ||
         !npu_wire_zero_range(wire, 0xb0u, NPU_WIRE_DMA_DESC_BYTES) ||
         (common->numeric_cfg & 0xffffff00u) != 0u ||
-        common->src1_dtype != NPU_DTYPE_INT4 ||
-        common->src2_dtype != NPU_DTYPE_INT4 ||
+        common->src1_dtype != NPU_DTYPE_RESERVED ||
+        common->src2_dtype != NPU_DTYPE_RESERVED ||
+        wire[0x46u] != 0u ||
+        wire[0x47u] != 0u ||
         common->src1_addr != 0u ||
         common->src2_addr != 0u ||
         common->aux0_addr != 0u ||
@@ -868,8 +851,6 @@ static npu_status_t npu_wire_decode_dma(
     desc->convert_mode = (npu_dma_convert_t)wire[0x43u];
     burst_beats = (uint16_t)wire[0x44u] + 1u;
     desc->max_outstanding = wire[0x45u];
-    desc->src_nibble = wire[0x46u];
-    desc->dst_nibble = wire[0x47u];
     desc->src_dtype = common->src0_dtype;
     desc->dst_dtype = common->dst_dtype;
     desc->src_addr = common->src0_addr;
@@ -893,8 +874,7 @@ static npu_status_t npu_wire_decode_dma(
     if (desc->rank == 0u || desc->rank > NPU_MAX_DMA_RANK ||
         desc->src_space > NPU_SPACE_DDR ||
         desc->dst_space > NPU_SPACE_DDR ||
-        desc->convert_mode > NPU_DMA_PACK_INT4 ||
-        desc->src_nibble > 1u || desc->dst_nibble > 1u ||
+        desc->convert_mode >= NPU_DMA_CONVERT_RESERVED ||
         burst_beats > limits->dma_max_burst_beats ||
         burst_beats > UINT8_MAX ||
         desc->max_outstanding == 0u ||
@@ -920,16 +900,6 @@ static npu_status_t npu_wire_decode_dma(
           NPU_WIRE_OP_AUX0_GADDR | NPU_WIRE_OP_AUX1_GADDR)) != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (desc->dst_dtype == NPU_DTYPE_INT4 && desc->dst_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-    if (desc->src_dtype != NPU_DTYPE_INT4 && desc->src_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-    if (desc->dst_dtype != NPU_DTYPE_INT4 && desc->dst_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-
     for (dimension = desc->rank; dimension < NPU_MAX_DMA_RANK; dimension++) {
         if (desc->shape[dimension] != 0u ||
             desc->src_stride_bytes[dimension] != 0u ||
@@ -987,10 +957,12 @@ static npu_status_t npu_wire_decode_dma(
         if (common->src0_addr != 0u ||
             desc->src_space != NPU_SPACE_L1 ||
             desc->src_region_bytes != 0u ||
-            desc->src_nibble != 0u ||
-            common->src0_dtype != NPU_DTYPE_INT4 ||
+            common->src0_dtype != NPU_DTYPE_RESERVED ||
             desc->convert_mode != NPU_DMA_CONVERT_NONE) {
             return NPU_STATUS_BAD_DESC;
+        }
+        if (!npu_wire_dtype_valid(desc->dst_dtype)) {
+            return NPU_STATUS_DTYPE_UNSUPPORTED;
         }
         for (dimension = 0u; dimension < NPU_MAX_DMA_RANK; dimension++) {
             if (desc->src_stride_bytes[dimension] != 0u) {
@@ -1057,12 +1029,8 @@ static npu_status_t npu_wire_decode_dma(
                     desc->src_region_bytes, limits);
                 return NPU_STATUS_ADDR_FAULT;
             }
-            tail_part = desc->src_dtype == NPU_DTYPE_INT4
-                            ? ((uint64_t)desc->src_nibble +
-                               desc->shape[1] + 1u) /
-                                  2u
-                            : (uint64_t)desc->shape[1] *
-                                  npu_wire_dtype_bytes(desc->src_dtype);
+            tail_part = (uint64_t)desc->shape[1] *
+                        npu_wire_dtype_bytes(desc->src_dtype);
             if (!npu_wire_add_u64(
                     row_part, tail_part, &src_span)) {
                 npu_wire_record_region_fault(
@@ -1079,12 +1047,8 @@ static npu_status_t npu_wire_decode_dma(
                     desc->dst_region_bytes, limits);
                 return NPU_STATUS_ADDR_FAULT;
             }
-            tail_part = desc->dst_dtype == NPU_DTYPE_INT4
-                            ? ((uint64_t)desc->dst_nibble +
-                               desc->shape[0] + 1u) /
-                                  2u
-                            : (uint64_t)desc->shape[0] *
-                                  npu_wire_dtype_bytes(desc->dst_dtype);
+            tail_part = (uint64_t)desc->shape[0] *
+                        npu_wire_dtype_bytes(desc->dst_dtype);
             if (!npu_wire_add_u64(row_part, tail_part, &dst_span)) {
                 npu_wire_record_region_fault(
                     meta, desc->dst_space, desc->dst_addr,
@@ -1157,8 +1121,7 @@ static void npu_wire_tensor_init(npu_tensor_t *tensor,
                                  uint64_t region_bytes,
                                  uint32_t row_stride,
                                  uint32_t elem_stride,
-                                 uint32_t batch_stride,
-                                 uint8_t start_nibble)
+                                 uint32_t batch_stride)
 {
     tensor->space = space;
     tensor->dtype = dtype;
@@ -1167,7 +1130,6 @@ static void npu_wire_tensor_init(npu_tensor_t *tensor,
     tensor->row_stride_bytes = row_stride;
     tensor->elem_stride_bytes = elem_stride;
     tensor->batch_stride_bytes = batch_stride;
-    tensor->start_nibble = start_nibble;
 }
 
 static npu_status_t npu_wire_tensor_span(const npu_tensor_t *tensor,
@@ -1202,50 +1164,36 @@ static npu_status_t npu_wire_tensor_span(const npu_tensor_t *tensor,
         return NPU_STATUS_ADDR_FAULT;
     }
 
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        if (tensor->elem_stride_bytes == 0u) {
-            element_part =
-                ((uint64_t)tensor->start_nibble + length + 1u) / 2u;
-        } else {
-            if (!npu_wire_mul_u64(length - 1u,
-                                  tensor->elem_stride_bytes,
-                                  &element_part) ||
-                !npu_wire_add_u64(element_part, 1u, &element_part)) {
-                return NPU_STATUS_ADDR_FAULT;
-            }
+    element_bytes = npu_wire_dtype_bytes(tensor->dtype);
+    if (element_bytes == 0u) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
+    if ((tensor->addr % element_bytes) != 0u ||
+        (tensor->elem_stride_bytes != 0u &&
+         (tensor->elem_stride_bytes % element_bytes) != 0u) ||
+        (rows > 1u &&
+         (tensor->row_stride_bytes % element_bytes) != 0u) ||
+        (batches > 1u &&
+         (tensor->batch_stride_bytes % element_bytes) != 0u)) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    if (tensor->elem_stride_bytes == 0u) {
+        if (!npu_wire_mul_u64(length, element_bytes,
+                              &element_part)) {
+            return NPU_STATUS_ADDR_FAULT;
         }
     } else {
-        element_bytes = npu_wire_dtype_bytes(tensor->dtype);
-        if (element_bytes == 0u) {
-            return NPU_STATUS_DTYPE_UNSUPPORTED;
-        }
-        if ((tensor->addr % element_bytes) != 0u ||
-            (tensor->elem_stride_bytes != 0u &&
-             (tensor->elem_stride_bytes % element_bytes) != 0u) ||
-            (rows > 1u &&
-             (tensor->row_stride_bytes % element_bytes) != 0u) ||
-            (batches > 1u &&
-             (tensor->batch_stride_bytes % element_bytes) != 0u)) {
+        if (length > 1u &&
+            tensor->elem_stride_bytes < element_bytes) {
             return NPU_STATUS_BAD_SHAPE;
         }
-        if (tensor->elem_stride_bytes == 0u) {
-            if (!npu_wire_mul_u64(length, element_bytes,
-                                  &element_part)) {
-                return NPU_STATUS_ADDR_FAULT;
-            }
-        } else {
-            if (length > 1u &&
-                tensor->elem_stride_bytes < element_bytes) {
-                return NPU_STATUS_BAD_SHAPE;
-            }
-            if (!npu_wire_mul_u64(length - 1u,
-                                  tensor->elem_stride_bytes,
-                                  &element_part) ||
-                !npu_wire_add_u64(element_part,
-                                  element_bytes,
-                                  &element_part)) {
-                return NPU_STATUS_ADDR_FAULT;
-            }
+        if (!npu_wire_mul_u64(length - 1u,
+                              tensor->elem_stride_bytes,
+                              &element_part) ||
+            !npu_wire_add_u64(element_part,
+                              element_bytes,
+                              &element_part)) {
+            return NPU_STATUS_ADDR_FAULT;
         }
     }
     if (rows > 1u &&
@@ -1327,12 +1275,9 @@ static npu_status_t npu_wire_matrix_b_span(
         !npu_wire_mul_u64(elements, limits->nt, &elements)) {
         return NPU_STATUS_ADDR_FAULT;
     }
-    if (desc->b.dtype == NPU_DTYPE_INT4) {
-        bytes = (elements + 1u) / 2u;
-    } else if (!npu_wire_mul_u64(
-                   elements,
-                   npu_wire_dtype_bytes(desc->b.dtype),
-                   &bytes)) {
+    if (!npu_wire_mul_u64(elements,
+                          npu_wire_dtype_bytes(desc->b.dtype),
+                          &bytes)) {
         return NPU_STATUS_ADDR_FAULT;
     }
     if (desc->batch_count > 1u) {
@@ -1352,23 +1297,17 @@ static int npu_wire_matrix_dtype_valid(npu_dtype_t a,
                                        npu_dtype_t b,
                                        npu_dtype_t c)
 {
-    int inputs = (a == NPU_DTYPE_INT4 && b == NPU_DTYPE_INT4) ||
-                 (a == NPU_DTYPE_INT8 && b == NPU_DTYPE_INT8) ||
-                 (a == NPU_DTYPE_INT8 && b == NPU_DTYPE_INT4) ||
+    int inputs = (a == NPU_DTYPE_INT8 && b == NPU_DTYPE_INT8) ||
                  (a == NPU_DTYPE_INT16 && b == NPU_DTYPE_INT16);
 
     return inputs &&
-           (c == NPU_DTYPE_INT4 ||
-            c == NPU_DTYPE_INT8 ||
+           (c == NPU_DTYPE_INT8 ||
             c == NPU_DTYPE_INT16 ||
             c == NPU_DTYPE_INT32);
 }
 
 static uint8_t npu_wire_matrix_a_pack(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return NPU_WIRE_MATRIX_PACK_LINEAR_INT4;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         return NPU_WIRE_MATRIX_PACK_LINEAR_INT16;
     }
@@ -1377,9 +1316,6 @@ static uint8_t npu_wire_matrix_a_pack(npu_dtype_t dtype)
 
 static uint8_t npu_wire_matrix_b_pack(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return NPU_WIRE_MATRIX_PACK_TILED_INT4;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         return NPU_WIRE_MATRIX_PACK_TILED_INT16;
     }
@@ -1388,9 +1324,6 @@ static uint8_t npu_wire_matrix_b_pack(npu_dtype_t dtype)
 
 static uint8_t npu_wire_matrix_c_pack(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return NPU_WIRE_MATRIX_PACK_LINEAR_INT4;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return NPU_WIRE_MATRIX_PACK_LINEAR_INT8;
     }
@@ -1585,9 +1518,9 @@ static npu_status_t npu_wire_decode_matrix(
             common->aux0_addr != 0u ||
             common->aux1_addr != 0u ||
             flags != 0u ||
-            common->src0_dtype != NPU_DTYPE_INT4 ||
-            common->src1_dtype != NPU_DTYPE_INT4 ||
-            common->src2_dtype != NPU_DTYPE_INT4 ||
+            common->src0_dtype != NPU_DTYPE_RESERVED ||
+            common->src1_dtype != NPU_DTYPE_RESERVED ||
+            common->src2_dtype != NPU_DTYPE_RESERVED ||
             common->dst_dtype != NPU_DTYPE_INT32) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -1705,7 +1638,10 @@ static npu_status_t npu_wire_decode_matrix(
         return NPU_STATUS_BAD_DESC;
     }
 
-    if (pack_version != 0u ||
+    if (a_pack == NPU_WIRE_MATRIX_PACK_LINEAR_RESERVED ||
+        b_pack == NPU_WIRE_MATRIX_PACK_TILED_RESERVED ||
+        c_pack == NPU_WIRE_MATRIX_PACK_LINEAR_RESERVED ||
+        pack_version != 0u ||
         a_pack != npu_wire_matrix_a_pack(common->src0_dtype) ||
         b_pack != npu_wire_matrix_b_pack(common->src1_dtype) ||
         c_pack != npu_wire_matrix_c_pack(common->dst_dtype)) {
@@ -1719,19 +1655,19 @@ static npu_status_t npu_wire_decode_matrix(
     npu_wire_tensor_init(&desc->a, NPU_SPACE_L1, common->src0_dtype,
                          common->src0_addr,
                          limits->l1_bytes - common->src0_addr,
-                         lda, 0u, (uint32_t)a_batch, 0u);
+                         lda, 0u, (uint32_t)a_batch);
     npu_wire_tensor_init(&desc->b, NPU_SPACE_L1, common->src1_dtype,
                          common->src1_addr,
                          limits->l1_bytes - common->src1_addr,
-                         ldb, 0u, (uint32_t)b_batch, 0u);
+                         ldb, 0u, (uint32_t)b_batch);
     npu_wire_tensor_init(&desc->c, NPU_SPACE_L1, common->dst_dtype,
                          common->dst_addr,
                          limits->l1_bytes - common->dst_addr,
-                         ldc, 0u, (uint32_t)c_batch, 0u);
+                         ldc, 0u, (uint32_t)c_batch);
     npu_wire_tensor_init(&desc->src2, NPU_SPACE_L1,
                          NPU_DTYPE_INT32, common->src2_addr,
                          limits->l1_bytes - common->src2_addr,
-                         ldc, 0u, (uint32_t)src2_batch, 0u);
+                         ldc, 0u, (uint32_t)src2_batch);
 
     if ((common->src0_addr & 7u) != 0u ||
         (common->src1_addr & 7u) != 0u ||
@@ -1870,10 +1806,6 @@ static npu_status_t npu_wire_decode_vector(
     uint8_t compare_mode = wire[0x79u];
     uint8_t overflow_mode = wire[0x7au];
     uint8_t mask_mode = wire[0x7bu];
-    uint8_t src0_nibble = wire[0x7cu];
-    uint8_t src1_nibble = wire[0x7du];
-    uint8_t dst_nibble = wire[0x7eu];
-    uint8_t src2_nibble = wire[0x7fu];
     uint32_t src0_elem = npu_wire_u32(wire, 0x50u);
     uint32_t src1_elem = npu_wire_u32(wire, 0x58u);
     uint32_t src2_elem = npu_wire_u32(wire, 0x60u);
@@ -1900,8 +1832,8 @@ static npu_status_t npu_wire_decode_vector(
         compare_mode > NPU_COMPARE_GE ||
         overflow_mode > NPU_OVERFLOW_WRAP ||
         mask_mode > 1u ||
-        src0_nibble > 1u || src1_nibble > 1u ||
-        src2_nibble > 1u || dst_nibble > 1u ||
+        wire[0x7cu] != 0u || wire[0x7du] != 0u ||
+        wire[0x7eu] != 0u || wire[0x7fu] != 0u ||
         common->aux1_addr != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -1952,26 +1884,23 @@ static npu_status_t npu_wire_decode_vector(
     if ((broadcast & 0xc0u) != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (common->src0_dtype == NPU_DTYPE_INT4) {
-        if (src0_elem != 0u) {
-            return NPU_STATUS_BAD_DESC;
-        }
-    } else if (desc->length > 1u &&
-               src0_elem <
-                   npu_wire_dtype_bytes(common->src0_dtype)) {
+    if (!npu_wire_dtype_valid(common->src0_dtype) ||
+        !npu_wire_dtype_valid(common->dst_dtype) ||
+        (src1_used != 0 && desc->src1_from_scalar0 == 0u &&
+         !npu_wire_dtype_valid(common->src1_dtype)) ||
+        (src2_used != 0 && desc->src2_from_scalar1 == 0u &&
+         !npu_wire_dtype_valid(common->src2_dtype))) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
+    if (desc->length > 1u &&
+        src0_elem < npu_wire_dtype_bytes(common->src0_dtype)) {
         return NPU_STATUS_BAD_SHAPE;
     }
-    if (common->dst_dtype == NPU_DTYPE_INT4) {
-        if (dst_elem != 0u || dst_nibble != 0u) {
-            return NPU_STATUS_BAD_DESC;
-        }
-    } else if (desc->length > 1u &&
-               dst_elem <
-                   npu_wire_dtype_bytes(common->dst_dtype)) {
+    if (desc->length > 1u &&
+        dst_elem < npu_wire_dtype_bytes(common->dst_dtype)) {
         return NPU_STATUS_BAD_SHAPE;
     }
-    if (common->dst_dtype != NPU_DTYPE_INT4 &&
-        npu_wire_dtype_bytes(common->dst_dtype) > 1u &&
+    if (npu_wire_dtype_bytes(common->dst_dtype) > 1u &&
         ((dst_elem %
           npu_wire_dtype_bytes(common->dst_dtype)) != 0u ||
          (desc->rows > 1u &&
@@ -1979,93 +1908,64 @@ static npu_status_t npu_wire_decode_vector(
            npu_wire_dtype_bytes(common->dst_dtype)) != 0u))) {
         return NPU_STATUS_BAD_SHAPE;
     }
-    if (common->src0_dtype != NPU_DTYPE_INT4 && src0_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-    if (common->dst_dtype != NPU_DTYPE_INT4 && dst_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-
     if (src1_used != 0 && desc->src1_from_scalar0 == 0u) {
-        if (common->src1_dtype == NPU_DTYPE_INT4) {
-            if (src1_elem != 0u) {
-                return NPU_STATUS_BAD_DESC;
-            }
-        } else if (desc->length > 1u &&
-                   src1_elem <
-                       npu_wire_dtype_bytes(common->src1_dtype)) {
+        if (desc->length > 1u &&
+            src1_elem < npu_wire_dtype_bytes(common->src1_dtype)) {
             return NPU_STATUS_BAD_SHAPE;
-        }
-        if (common->src1_dtype != NPU_DTYPE_INT4 && src1_nibble != 0u) {
-            return NPU_STATUS_BAD_DESC;
         }
     } else if (desc->src1_from_scalar0 != 0u) {
         if (src1_used == 0) {
             return NPU_STATUS_BAD_DESC;
         }
-        if (common->src1_dtype != NPU_DTYPE_INT4 ||
+        if (common->src1_dtype != NPU_DTYPE_RESERVED ||
             common->src1_addr != 0u ||
             src1_elem != 0u || src1_row != 0u ||
-            src1_nibble != 0u ||
             desc->broadcast1 != NPU_BROADCAST_NONE) {
             return NPU_STATUS_BAD_DESC;
         }
-    } else if (common->src1_addr != 0u ||
+    } else if (common->src1_dtype != NPU_DTYPE_RESERVED ||
+               common->src1_addr != 0u ||
                src1_elem != 0u || src1_row != 0u ||
-               src1_nibble != 0u ||
                desc->broadcast1 != NPU_BROADCAST_NONE ||
                desc->src1_scale_bits != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
 
     if (src2_used != 0 && desc->src2_from_scalar1 == 0u) {
-        if (common->src2_dtype == NPU_DTYPE_INT4) {
-            if (src2_elem != 0u) {
-                return NPU_STATUS_BAD_DESC;
-            }
-        } else if (desc->length > 1u &&
-                   src2_elem <
-                       npu_wire_dtype_bytes(common->src2_dtype)) {
+        if (desc->length > 1u &&
+            src2_elem < npu_wire_dtype_bytes(common->src2_dtype)) {
             return NPU_STATUS_BAD_SHAPE;
-        }
-        if (common->src2_dtype != NPU_DTYPE_INT4 && src2_nibble != 0u) {
-            return NPU_STATUS_BAD_DESC;
         }
     } else if (desc->src2_from_scalar1 != 0u) {
         if (src2_used == 0) {
             return NPU_STATUS_BAD_DESC;
         }
-        if (common->src2_dtype != NPU_DTYPE_INT4 ||
+        if (common->src2_dtype != NPU_DTYPE_RESERVED ||
             common->src2_addr != 0u ||
             src2_elem != 0u || src2_row != 0u ||
-            src2_nibble != 0u ||
             desc->broadcast2 != NPU_BROADCAST_NONE) {
             return NPU_STATUS_BAD_DESC;
         }
-    } else if (common->src2_addr != 0u ||
+    } else if (common->src2_dtype != NPU_DTYPE_RESERVED ||
+               common->src2_addr != 0u ||
                src2_elem != 0u || src2_row != 0u ||
-               src2_nibble != 0u ||
                desc->broadcast2 != NPU_BROADCAST_NONE ||
                desc->src2_scale_bits != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
 
     if (cmd->opcode == NPU_VECTOR_MUL) {
-        if ((common->src0_dtype != NPU_DTYPE_INT4 &&
-             common->src0_dtype != NPU_DTYPE_INT8 &&
+        if ((common->src0_dtype != NPU_DTYPE_INT8 &&
              common->src0_dtype != NPU_DTYPE_INT16) ||
-            (common->src1_dtype != NPU_DTYPE_INT4 &&
-             common->src1_dtype != NPU_DTYPE_INT8 &&
+            (common->src1_dtype != NPU_DTYPE_INT8 &&
              common->src1_dtype != NPU_DTYPE_INT16) ||
             common->dst_dtype != NPU_DTYPE_INT32) {
             return NPU_STATUS_DTYPE_UNSUPPORTED;
         }
     } else if (cmd->opcode == NPU_VECTOR_FMA) {
-        if ((common->src0_dtype != NPU_DTYPE_INT4 &&
-             common->src0_dtype != NPU_DTYPE_INT8 &&
+        if ((common->src0_dtype != NPU_DTYPE_INT8 &&
              common->src0_dtype != NPU_DTYPE_INT16) ||
-            (common->src1_dtype != NPU_DTYPE_INT4 &&
-             common->src1_dtype != NPU_DTYPE_INT8 &&
+            (common->src1_dtype != NPU_DTYPE_INT8 &&
              common->src1_dtype != NPU_DTYPE_INT16) ||
             common->src2_dtype != NPU_DTYPE_INT32 ||
             common->dst_dtype != NPU_DTYPE_INT32) {
@@ -2195,23 +2095,23 @@ static npu_status_t npu_wire_decode_vector(
     npu_wire_tensor_init(&desc->src0, NPU_SPACE_L1,
                          common->src0_dtype, common->src0_addr,
                          limit - common->src0_addr,
-                         src0_row, src0_elem, 0u, src0_nibble);
+                         src0_row, src0_elem, 0u);
     npu_wire_tensor_init(&desc->src1, NPU_SPACE_L1,
                          common->src1_dtype, common->src1_addr,
                          limit - common->src1_addr,
-                         src1_row, src1_elem, 0u, src1_nibble);
+                         src1_row, src1_elem, 0u);
     npu_wire_tensor_init(&desc->src2, NPU_SPACE_L1,
                          common->src2_dtype, common->src2_addr,
                          limit - common->src2_addr,
-                         src2_row, src2_elem, 0u, src2_nibble);
+                         src2_row, src2_elem, 0u);
     npu_wire_tensor_init(&desc->dst, NPU_SPACE_L1,
                          common->dst_dtype, common->dst_addr,
                          limit - common->dst_addr,
-                         dst_row, dst_elem, 0u, dst_nibble);
+                         dst_row, dst_elem, 0u);
     npu_wire_tensor_init(&desc->mask, NPU_SPACE_L1,
                          NPU_DTYPE_INT8, common->aux0_addr,
                          limit - common->aux0_addr,
-                         mask_row, mask_elem, 0u, 0u);
+                         mask_row, mask_elem, 0u);
 
     status = npu_wire_vector_tensor_check(&desc->src0,
                                           desc->broadcast0,
@@ -2489,6 +2389,14 @@ static npu_status_t npu_wire_decode_complex(
     src1_rows = cmd->opcode == NPU_COMPLEX_ADD_RESCALE
                     ? desc->rows
                     : 1u;
+    if (!npu_wire_dtype_valid(common->src0_dtype) ||
+        !npu_wire_dtype_valid(common->dst_dtype) ||
+        (src1_used != 0 &&
+         !npu_wire_dtype_valid(common->src1_dtype)) ||
+        (src2_used != 0 &&
+         !npu_wire_dtype_valid(common->src2_dtype))) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
     if (cmd->opcode == NPU_COMPLEX_STAT) {
         if (common->src1_addr != 0u ||
             common->src2_addr != 0u ||
@@ -2507,8 +2415,8 @@ static npu_status_t npu_wire_decode_complex(
             clip_min_bits != 0u ||
             clip_max_bits != 0u ||
             common->dst_dtype != NPU_DTYPE_INT32 ||
-            common->src1_dtype != NPU_DTYPE_INT4 ||
-            common->src2_dtype != NPU_DTYPE_INT4 ||
+            common->src1_dtype != NPU_DTYPE_RESERVED ||
+            common->src2_dtype != NPU_DTYPE_RESERVED ||
             stats_mode != 0u) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -2528,14 +2436,14 @@ static npu_status_t npu_wire_decode_complex(
             (common->src1_addr != 0u ||
              src1_row != 0u ||
              src1_scale_bits != 0u ||
-             common->src1_dtype != NPU_DTYPE_INT4)) {
+             common->src1_dtype != NPU_DTYPE_RESERVED)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (src2_used == 0 &&
             (common->src2_addr != 0u ||
              src2_row != 0u ||
              src2_scale_bits != 0u ||
-             common->src2_dtype != NPU_DTYPE_INT4)) {
+             common->src2_dtype != NPU_DTYPE_RESERVED)) {
             return NPU_STATUS_BAD_DESC;
         }
     }
@@ -2664,27 +2572,27 @@ static npu_status_t npu_wire_decode_complex(
     npu_wire_tensor_init(&desc->src0, NPU_SPACE_L1,
                          common->src0_dtype, common->src0_addr,
                          limit - common->src0_addr,
-                         src0_row, 0u, 0u, 0u);
+                         src0_row, 0u, 0u);
     npu_wire_tensor_init(&desc->src1, NPU_SPACE_L1,
                          common->src1_dtype, common->src1_addr,
                          limit - common->src1_addr,
-                         src1_row, 0u, 0u, 0u);
+                         src1_row, 0u, 0u);
     npu_wire_tensor_init(&desc->src2, NPU_SPACE_L1,
                          common->src2_dtype, common->src2_addr,
                          limit - common->src2_addr,
-                         src2_row, 0u, 0u, 0u);
+                         src2_row, 0u, 0u);
     npu_wire_tensor_init(&desc->dst, NPU_SPACE_L1,
                          common->dst_dtype, common->dst_addr,
                          limit - common->dst_addr,
-                         dst_row, 0u, 0u, 0u);
+                         dst_row, 0u, 0u);
     npu_wire_tensor_init(&desc->mask, NPU_SPACE_L1,
                          NPU_DTYPE_INT8, mask_addr,
                          limit - mask_addr,
-                         mask_row, 1u, 0u, 0u);
+                         mask_row, 1u, 0u);
     npu_wire_tensor_init(&desc->valid_lengths, NPU_SPACE_L1,
                          NPU_DTYPE_INT32, valid_length_addr,
                          limit - valid_length_addr,
-                         valid_length_stride, 4u, 0u, 0u);
+                         valid_length_stride, 4u, 0u);
 
     status = npu_wire_validate_tensor(&desc->src0, 1u,
                                       desc->rows, desc->length,

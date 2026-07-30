@@ -60,7 +60,7 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 
 | Instruction bits | Field | Meaning |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | Six-bit operation selector; values 0 through 32 are assigned |
+| `[127:122]` | `opcode` | Six-bit operation selector; values 0 through 34 are assigned |
 | `[121:112]` | `command_id` | Ten-bit in-flight task ID, 0 through 1023 |
 | `[111:104]` | `wait_event0` | First Event ID; `8'hff` means unused |
 | `[103:96]` | `wait_event1` | Second Event ID; `8'hff` means unused |
@@ -70,10 +70,10 @@ internal interface; bits 11 and 10 are always zero for an inline instruction.
 | `[85]` | `strict_numeric` | Report enabled complex-function numeric errors |
 | `[84]` | `ordered` | Apply ordered issue rules |
 | `[83:82]` | `timeout_class` | Select one of four timeout configurations |
-| `[81:80]` | `dtype` | `0=INT4`, `1=INT8`, `2=INT32`, `3=INT16` |
+| `[81:80]` | `dtype` | `0=reserved`, `1=INT8`, `2=INT32`, `3=INT16` |
 | `[79:0]` | `payload` | Operation-specific inline parameters |
 
-The six-bit opcode has the following decode. Values 33 through 63 are illegal.
+The six-bit opcode has the following decode. Values 35 through 63 are illegal.
 
 | Values | Engine | Operations |
 | --- | --- | --- |
@@ -82,6 +82,7 @@ The six-bit opcode has the following decode. Values 33 through 63 are illegal.
 | 12–15 | Matrix | GEMM, BMM, GEMM_ACCUM, GEMM_ZERO |
 | 16–25 | Vector | ADD, SUB, MUL, FMA, MAX, MIN, CMP, SELECT, CLAMP, RELU |
 | 26–32 | Complex | ACT, SOFTMAX, NORM, ROPE, STAT, RECIP, ADD_RESCALE |
+| 33–34 | Matrix | GEMM_ZERO_LOCAL, GEMM_ACCUM_HOLD |
 
 GATHER_ND, ROPE, and RECIP have assigned values, while their capability bits
 are disabled in this configuration. Opcodes 11, 29, and 31 therefore return
@@ -119,19 +120,19 @@ GEMM, GEMM_ACCUM, and GEMM_ZERO use:
 [25:20] M-1
 [19:14] N-1
 [13:8]  K-1
-[7]     B is INT4 when A is INT8
+[7]     reserved, must be zero
 [6:5]   C dtype
 [4:0]   direct requant right shift, 0 through 31
 ```
 
 BMM replaces the bias field with `batch-1`, then stores `M-1`, `N-1`, `K-1`,
-the B-INT4 bit, C dtype, and the direct five-bit shift. Its lowest six payload
-bits must be zero.
+a reserved zero bit, C dtype, and the direct five-bit shift. Its lowest six
+payload bits must also be zero.
 
-The accepted multiplier pairs are INT4×INT4, INT8×INT8, INT8×INT4, and
-INT16×INT16. An INT32 destination requires a zero right shift. Bias entries are
-INT32 and have shape `[N]`; bias entry `b[j]` is added to column `j` in every
-one of the `M` output rows.
+The accepted multiplier pairs are INT8×INT8 and INT16×INT16. An INT32
+destination requires a zero right shift. Bias entries are INT32 and have shape
+`[N]`; bias entry `b[j]` is added to column `j` in every one of the `M` output
+rows.
 
 ### Vector fields
 
@@ -282,12 +283,12 @@ The regression includes:
 
 - atomic command-pair assembly and partial-command timeout;
 - command ID `10'h3ff`, disabled opcode values 11, 29, and 31, and illegal
-  opcode values 33 through 63;
+  opcode values 35 through 63;
 - 128-bit instruction decode for all engine classes;
 - zero Descriptor Fetch Unit requests during inline task submission;
 - positive and negative payload checks;
 - Event generation resolution and EVENT_REARM;
-- INT4, INT8, INT16, and INT32 engine cases;
+- reserved dtype rejection and INT8, INT16, and INT32 engine cases;
 - Matrix direct five-bit requant shift;
 - WAIT, QUERY, FENCE, and ACK;
 - L1, MIF, AXI, CRG, LSC, WDT, and complete single-core tests.

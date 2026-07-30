@@ -71,8 +71,7 @@ module npu_matrix_multi_precision_group (
   /*
    * The same sixteen 4x4 multipliers implement:
    *   INT16: one 16x16 logical product;
-   *   INT8 : four 8x8 logical products;
-   *   INT4 : sixteen 4x4 logical products.
+   *   INT8 : four 8x8 logical products.
    */
   integer configure_index;
   always_comb begin : configure_multipliers
@@ -93,17 +92,6 @@ module npu_matrix_multi_precision_group (
     end
 
     case (dtype_i)
-      NPU_DTYPE_INT4: begin
-        for (logical_lane = 0; logical_lane < 16; logical_lane++) begin
-          base_a[logical_lane] =
-            operand_a_i[logical_lane * 4 +: 4];
-          base_b[logical_lane] =
-            operand_b_i[logical_lane * 4 +: 4];
-          base_a_signed[logical_lane] = 1'b1;
-          base_b_signed[logical_lane] = 1'b1;
-        end
-      end
-
       NPU_DTYPE_INT8: begin
         for (logical_lane = 0; logical_lane < 4; logical_lane++) begin
           for (a_digit = 0; a_digit < 2; a_digit++) begin
@@ -127,7 +115,7 @@ module npu_matrix_multi_precision_group (
         end
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         for (a_digit = 0; a_digit < 4; a_digit++) begin
           for (b_digit = 0; b_digit < 4; b_digit++) begin
             physical_index = 4'(a_digit * 4 + b_digit);
@@ -139,6 +127,9 @@ module npu_matrix_multi_precision_group (
             base_b_signed[physical_index] = b_digit == 3;
           end
         end
+      end
+
+      default: begin
       end
     endcase
   end
@@ -156,14 +147,6 @@ module npu_matrix_multi_precision_group (
       logical_product_comb[reassemble_lane] = 40'sd0;
 
     case (product_dtype_q)
-      NPU_DTYPE_INT4: begin
-        for (reassemble_lane = 0;
-             reassemble_lane < 16;
-             reassemble_lane++)
-          logical_product_comb[reassemble_lane] =
-            extend_base_product(product_q[reassemble_lane], 1'b1);
-      end
-
       NPU_DTYPE_INT8: begin
         for (reassemble_lane = 0;
              reassemble_lane < 4;
@@ -189,7 +172,7 @@ module npu_matrix_multi_precision_group (
         end
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         for (
           reassemble_a_digit = 0;
           reassemble_a_digit < 4;
@@ -223,6 +206,9 @@ module npu_matrix_multi_precision_group (
             );
         end
       end
+
+      default: begin
+      end
     endcase
   end
 
@@ -230,7 +216,6 @@ module npu_matrix_multi_precision_group (
     logic signed [63:0] int16_product;
     logic signed [31:0] int8_lane0;
     logic signed [31:0] int8_lane1;
-    logic signed [15:0] int4_lane [0:3];
 
     contribution_comb = 64'd0;
     result_comb = 32'd0;
@@ -247,23 +232,7 @@ module npu_matrix_multi_precision_group (
     int8_lane1 =
       $signed(logical_product_q[2][31:0]) +
       $signed(logical_product_q[3][31:0]);
-    for (integer lane = 0; lane < 4; lane++)
-      int4_lane[lane] =
-        $signed(logical_product_q[lane * 4][15:0]) +
-        $signed(logical_product_q[lane * 4 + 1][15:0]) +
-        $signed(logical_product_q[lane * 4 + 2][15:0]) +
-        $signed(logical_product_q[lane * 4 + 3][15:0]);
-
     case (logical_dtype_q)
-      NPU_DTYPE_INT4: begin
-        logical_count_comb = 5'd16;
-        result_lane_count_comb = 3'd4;
-        for (integer lane = 0; lane < 4; lane++) begin
-          contribution_comb[lane * 16 +: 16] = int4_lane[lane];
-          result_comb[lane * 8 +: 8] = int4_lane[lane][7:0];
-        end
-      end
-
       NPU_DTYPE_INT8: begin
         logical_count_comb = 5'd4;
         result_lane_count_comb = 3'd2;
@@ -274,11 +243,14 @@ module npu_matrix_multi_precision_group (
         };
       end
 
-      default: begin
+      NPU_DTYPE_INT16: begin
         logical_count_comb = 5'd1;
         result_lane_count_comb = 3'd1;
         contribution_comb = int16_product;
         result_comb = int16_product[31:0];
+      end
+
+      default: begin
       end
     endcase
   end
@@ -289,7 +261,9 @@ module npu_matrix_multi_precision_group (
       logical_valid_q <= 1'b0;
       rsp_valid_o <= 1'b0;
     end else begin
-      product_valid_q <= req_valid_i;
+      product_valid_q <=
+        req_valid_i &&
+        (dtype_i == NPU_DTYPE_INT8 || dtype_i == NPU_DTYPE_INT16);
       logical_valid_q <= product_valid_q;
       rsp_valid_o <= logical_valid_q;
 

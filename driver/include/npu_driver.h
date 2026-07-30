@@ -108,7 +108,7 @@ typedef enum {
 } npu_drv_rc_t;
 
 typedef enum {
-    NPU_DRV_DTYPE_INT4 = 0,
+    NPU_DRV_DTYPE_RESERVED = 0,
     NPU_DRV_DTYPE_INT8 = 1,
     NPU_DRV_DTYPE_INT32 = 2,
     NPU_DRV_DTYPE_INT16 = 3

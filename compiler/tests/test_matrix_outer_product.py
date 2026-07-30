@@ -19,8 +19,6 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
             ("int16", 1): [(0, 1, 16, 1, 16)],
             ("int8", 4): [(0, 4, 8, 2, 64)],
             ("int8", 1): [(0, 1, 32, 2, 64)],
-            ("int4", 4): [(0, 4, 16, 4, 256)],
-            ("int4", 1): [(0, 1, 64, 4, 256)],
             ("int8", 7): [
                 (0, 4, 8, 2, 64),
                 (4, 2, 16, 2, 64),
@@ -53,6 +51,11 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                     sum(item.m_lanes for item in shapes),
                     rows,
                 )
+        with self.assertRaisesRegex(
+            schedule.MatrixScheduleError,
+            "dtype must be int8 or int16",
+        ):
+            schedule.plan_pe_parallel_shapes(1, "int4")
 
     def test_base_array_sizes_derive_group_count(self) -> None:
         for base_rows, base_cols in ((4, 4), (8, 8), (16, 16)):

@@ -86,17 +86,6 @@ module tb_npu_vector_fast_mul;
     desc[offset * 8 +: 64] = value;
   endtask
 
-  task automatic put_i4(
-    input integer base,
-    input integer index,
-    input logic signed [3:0] value
-  );
-    if ((index & 1) == 0)
-      l1.mem[base + index / 2][3:0] = value;
-    else
-      l1.mem[base + index / 2][7:4] = value;
-  endtask
-
   task automatic put_i8(
     input integer base,
     input integer index,
@@ -125,32 +114,6 @@ module tb_npu_vector_fast_mul;
       l1.mem[address + 1],
       l1.mem[address]
     });
-  endfunction
-
-  function automatic logic signed [3:0] sample_i4_a(input integer index);
-    case (index % 8)
-      0: return 4'sh8;
-      1: return 4'sh7;
-      2: return -4'sd1;
-      3: return 4'sd0;
-      4: return -4'sd6;
-      5: return 4'sd5;
-      6: return -4'sd3;
-      default: return 4'sd2;
-    endcase
-  endfunction
-
-  function automatic logic signed [3:0] sample_i4_b(input integer index);
-    case (index % 8)
-      0: return 4'sh8;
-      1: return -4'sd1;
-      2: return 4'sh7;
-      3: return -4'sd4;
-      4: return 4'sd3;
-      5: return -4'sd2;
-      6: return 4'sd0;
-      default: return 4'sd6;
-    endcase
   endfunction
 
   function automatic logic signed [7:0] sample_i8_a(input integer index);
@@ -219,7 +182,7 @@ module tb_npu_vector_fast_mul;
       input_row_stride =
         (dtype == NPU_DTYPE_INT16) ? task_length * 2 :
         (dtype == NPU_DTYPE_INT8) ? task_length :
-        (task_length + 1) / 2;
+        0;
 
       opcode = NPU_VECTOR_MUL;
       desc = '0;
@@ -327,21 +290,6 @@ module tb_npu_vector_fast_mul;
     desc = '0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
-
-    for (integer index = 0; index < 32; index++) begin
-      put_i4('h100, index, sample_i4_a(index));
-      put_i4('h200, index, sample_i4_b(index));
-    end
-    setup_mul_task(
-      NPU_DTYPE_INT4, 2, 16, 16, 'h100, 'h200, 'h300
-    );
-    submit_and_check_path(1'b1, 32, 4, 16);
-    for (integer index = 0; index < 32; index++) begin
-      expected = sample_i4_a(index) * sample_i4_b(index);
-      if (read_i32('h300 + index * 4) != expected)
-        $fatal(1, "INT4 index %0d got %0d expected %0d",
-               index, read_i32('h300 + index * 4), expected);
-    end
 
     for (integer index = 0; index < 32; index++) begin
       put_i8('h400, index, sample_i8_a(index));

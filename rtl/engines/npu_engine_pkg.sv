@@ -42,14 +42,13 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_STAT        = 8'h84;
   localparam logic [7:0] NPU_COMPLEX_ADD_RESCALE = 8'h86;
 
-  localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
+  localparam logic [1:0] NPU_DTYPE_RESERVED = 2'd0;
   localparam logic [1:0] NPU_DTYPE_INT8  = 2'd1;
   localparam logic [1:0] NPU_DTYPE_INT32 = 2'd2;
   localparam logic [1:0] NPU_DTYPE_INT16 = 2'd3;
 
   function automatic logic dtype_valid(input logic [1:0] dtype);
     case (dtype)
-      NPU_DTYPE_INT4,
       NPU_DTYPE_INT8,
       NPU_DTYPE_INT32,
       NPU_DTYPE_INT16: return 1'b1;
@@ -59,7 +58,6 @@ package npu_engine_pkg;
 
   function automatic logic [5:0] dtype_width(input logic [1:0] dtype);
     case (dtype)
-      NPU_DTYPE_INT4:  return 6'd4;
       NPU_DTYPE_INT8:  return 6'd8;
       NPU_DTYPE_INT32: return 6'd32;
       NPU_DTYPE_INT16: return 6'd16;
@@ -79,14 +77,11 @@ package npu_engine_pkg;
   function automatic logic [2:0] dtype_storage_bytes(
     input logic [1:0] dtype
   );
-    if (dtype == NPU_DTYPE_INT4)
-      return 3'd1;
     return dtype_bytes(dtype);
   endfunction
 
   function automatic logic signed [63:0] dtype_min(input logic [1:0] dtype);
     case (dtype)
-      NPU_DTYPE_INT4:  return -64'sd8;
       NPU_DTYPE_INT8:  return -64'sd128;
       NPU_DTYPE_INT32: return -64'sd2147483648;
       NPU_DTYPE_INT16: return -64'sd32768;
@@ -96,7 +91,6 @@ package npu_engine_pkg;
 
   function automatic logic signed [63:0] dtype_max(input logic [1:0] dtype);
     case (dtype)
-      NPU_DTYPE_INT4:  return 64'sd7;
       NPU_DTYPE_INT8:  return 64'sd127;
       NPU_DTYPE_INT32: return 64'sd2147483647;
       NPU_DTYPE_INT16: return 64'sd32767;
@@ -107,21 +101,16 @@ package npu_engine_pkg;
   function automatic logic signed [63:0] load_element(
     input logic [63:0] beat,
     input logic [2:0]  byte_lane,
-    input logic        high_nibble,
     input logic [1:0]  dtype
   );
     logic [7:0]  byte_value;
-    logic [3:0]  nibble_value;
     logic [15:0] half_value;
     logic [31:0] word_value;
     begin
       byte_value = beat[byte_lane * 8 +: 8];
-      nibble_value = high_nibble ? byte_value[7:4] : byte_value[3:0];
       half_value = beat[byte_lane * 8 +: 16];
       word_value = beat[byte_lane * 8 +: 32];
       case (dtype)
-        NPU_DTYPE_INT4:
-          load_element = {{60{nibble_value[3]}}, nibble_value};
         NPU_DTYPE_INT8:
           load_element = {{56{byte_value[7]}}, byte_value};
         NPU_DTYPE_INT32:
@@ -138,22 +127,12 @@ package npu_engine_pkg;
     input logic [63:0] old_beat,
     input logic signed [31:0] value,
     input logic [2:0]  byte_lane,
-    input logic        high_nibble,
     input logic [1:0]  dtype
   );
     logic [63:0] result;
-    logic [7:0] byte_value;
     begin
       result = old_beat;
       case (dtype)
-        NPU_DTYPE_INT4: begin
-          byte_value = old_beat[byte_lane * 8 +: 8];
-          if (high_nibble)
-            byte_value[7:4] = value[3:0];
-          else
-            byte_value[3:0] = value[3:0];
-          result[byte_lane * 8 +: 8] = byte_value;
-        end
         NPU_DTYPE_INT8:
           result[byte_lane * 8 +: 8] = value[7:0];
         NPU_DTYPE_INT32:
@@ -174,7 +153,6 @@ package npu_engine_pkg;
     begin
       result = 8'd0;
       case (dtype)
-        NPU_DTYPE_INT4,
         NPU_DTYPE_INT8: result[byte_lane] = 1'b1;
         NPU_DTYPE_INT32: result = 8'h0f << byte_lane;
         NPU_DTYPE_INT16: result = 8'h03 << byte_lane;
@@ -206,7 +184,6 @@ package npu_engine_pkg;
     input logic [1:0] dtype
   );
     case (dtype)
-      NPU_DTYPE_INT4:  return {{60{value[3]}}, value[3:0]};
       NPU_DTYPE_INT8:  return {{56{value[7]}}, value[7:0]};
       NPU_DTYPE_INT32: return {{32{value[31]}}, value[31:0]};
       NPU_DTYPE_INT16: return {{48{value[15]}}, value[15:0]};

@@ -43,11 +43,66 @@
 
 模型配置还给出 `axi_addr_bits=40`、五个可重定位存储区的编号、各存储区已用字节数和 AXI Master 可访问地址范围。Python 编译器只分配 input、weight、work、output、kv 存储区内的 24-bit 字节偏移，不决定 SoC 物理基地址。生成的 C 配置通过 `*_INPUT_BASE`、`*_WEIGHT_BASE`、`*_WORK_BASE`、`*_OUTPUT_BASE` 和 `*_KV_BASE` 宏取得物理基地址；C 工程可包含自己的内存配置头文件，在构建模型程序时确定这些值。驱动在启动模型前检查 8-byte 对齐、40-bit 地址范围、存储区大小和 AXI Master 可访问范围，再把基地址写入控制寄存器。
 
+### 1.1 TVM Relax BYOC 与 CPU 离线编译输出
+
+TVM 接入后的模型专属文件由两部分组成：
+
+- TVM 为未交给 NPU 的算子生成 CPU C 函数，静态调度器按模型次序调用这些函数；
+- NPU 后端按硬件子图生成配置、128-bit 指令数组、权重数组、输入输出信息和 C 调用入口。
+
+最终工程把这两部分与 NPU 驱动、`npu_tvm_runtime` 及平台代码共同编译，不需要把模型再制作为独立二进制文件。模型构建只在开发主机执行一次。目标设备不运行 Python、TVM 编译器或 NPU 编译器，不读取 Relax、ONNX、Keras、PyTorch 模型文件，也不在程序启动后生成 NPU 指令。
+
+固定形状模型默认使用普通 C 静态入口。它不需要 Relax VM、`libtvm_runtime`、`tvm-ffi` 或 C++ 运行库。详细的文件说明、模型入口及联合编译命令见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
+
+先用 `tvm.ir.save_json(relax_module)` 保存 Relax IRModule，再运行：
+
+```bash
+python3 compiler/tvm_aot_compiler.py model.relax.json \
+  --output-dir build/tvm_npu \
+  --array-rows 16 \
+  --array-cols 16 \
+  --l1-bytes 0x100000 \
+  --l1-banks 16
+```
+
+默认输出目录包含：
+
+| 文件 | 内容 |
+|---|---|
+| `tvm_static_model.cpu_kernels.c` | TVM 生成的 CPU C 函数 |
+| `tvm_static_model_static_aot.h` | 模型入口、输入输出数量和工作区要求 |
+| `tvm_static_model_static_aot.c` | CPU 与 NPU 步骤的顺序调度代码 |
+| `tvm_static_model.static_plan.json` | 张量、工作区偏移和执行步骤 |
+| `tvm_static_model.static_manifest.json` | 文件摘要和运行组件要求 |
+| `tvm_npu_static_build.json` | 整个导出结果的摘要 |
+| `npu/` | 每个 NPU 子图的 C/H 文件和清单 |
+
+`--emit-raw` 仅用于调试，会额外保存标准化模型、低层 JSON IR、指令字节和权重字节；固件构建不依赖这些文件。
+
+每个 NPU 子图会写出：
+
+| 文件 | 内容 |
+|---|---|
+| `<key>_model.h` | 模型类型、数组声明和尺寸宏 |
+| `<key>_model.c` | 指令、权重、配置和批次数组 |
+| `<key>.tvm_entry.c` | TVM 外部函数调用入口及运行信息 |
+| `<key>.manifest.json` | 源描述摘要、目标参数和文件摘要 |
+
+静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
+
+当前自动选取的 Relax 子图包括：
+
+- INT8、INT16 常量权重 MatMul，结果为 INT32；
+- INT8、INT16 输入先转成 INT32 后的逐元素乘法；
+- INT8、INT16 ReLU。
+
+MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。运行时 B 矩阵、整数 Add、Softmax、LayerNorm 和注意力主体暂时留在 CPU。整数 Add 保留在 CPU，是因为 Relax 使用回绕结果，而当前 NPU 向量指令使用饱和结果。软件接口接收 INT8、INT16 张量和 INT32 结果，不接收 INT4 张量。
+
 ## 2. 指令公共字段
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；当前定义 0～32 |
+| 127:122 | `opcode` | 6-bit 操作码字段；当前定义 0～34 |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -57,7 +112,7 @@
 | 85 | `strict_numeric` | 复杂数学单元使用严格数值检查 |
 | 84 | `ordered` | 要求按程序顺序处理 |
 | 83:82 | `timeout_class` | 选择 4 组超时寄存器之一 |
-| 81:80 | `dtype` | `0=int4`、`1=int8`、`2=int32`、`3=int16` |
+| 81:80 | `dtype` | `0` 保留且不得用于指令，`1=int8`、`2=int32`、`3=int16` |
 | 79:0 | `payload` | 当前操作的全部执行参数 |
 
 事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中，两个等待字段均为 `0xFF`；Event Table 在硬件内部更新 generation。
@@ -68,7 +123,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。当前定义数值 0～32；33～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。当前定义数值 0～34；35～63 尚未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -106,6 +161,8 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 30 | VSTAT | P0 |
 | 31 | VRECIP | P1，功能位关闭 |
 | 32 | VADD_RESCALE | P0 |
+| 33 | GEMM_ZERO_LOCAL | P0 |
+| 34 | GEMM_ACCUM_HOLD | P0 |
 
 P1 功能位关闭时，DMA_GATHER_ND、VROPE 和 VRECIP 可以被编码和提交，但设备
 返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、
@@ -154,15 +211,15 @@ COPY 指令：
 [51:24] dst_aref
 [23:4]  element_count
 [3:2]   dst_dtype
-[1]     src_nibble
-[0]     dst_nibble
+[1]     保留为 0
+[0]     保留为 0
 ```
 
 `DMA_COPY_ND` 表示连续张量的扁平复制。高层编译器遇到带行间隔的数据时，会按行生成多条 `DMA_COPY_1D`；汇编器若直接收到不连续的 COPY_ND，会给出错误。
 
 FILL 指令使用 `[79:52]` 保存目标地址、`[51:32]` 保存元素数、`[31:0]` 保存填充值。
 
-TRANSPOSE 指令使用两个 AREF28，并在低 24 bit 保存 8-bit 行数、8-bit 列数、目标数据类型和 INT4 nibble 信息。行数和列数均为 1～255。
+TRANSPOSE 指令使用两个 AREF28，并在低 24 bit 保存 8-bit 行数、8-bit 列数和目标数据类型。最低两个 bit 必须写成 0。行数和列数均为 1～255。
 
 PACK/SPLIT 使用两个 AREF28，并保存 8-bit `segment_count`、`segment_bytes` 和 `segment_stride`。
 
@@ -178,7 +235,7 @@ GEMM、GEMM_ACCUM 和 GEMM_ZERO：
 [25:20] M-1
 [19:14] N-1
 [13:8]  K-1
-[7]     b_int4
+[7]     保留为 0
 [6:5]   C dtype
 [4:0]   requant_shift
 ```
@@ -193,7 +250,7 @@ BMM：
 [31:26] M-1
 [25:20] N-1
 [19:14] K-1
-[13]    b_int4
+[13]    保留为 0
 [12:11] C dtype
 [10:6] requant_shift
 [5:0]  保留为 0
@@ -220,8 +277,8 @@ PACK/SPLIT 写入 tile。这样，每个有效元素和尾部填充位置都有�
 不会依赖 L1 SRAM 的上电内容。CModel 新建内存时恰好为零，不代表硬件 L1
 在复位后自动清零。
 
-`b_int4=1` 只表示“A 为 INT8、B 为 INT4”。其他组合要求 A、B 数据类型
-相同，并把该位写成 0。GEMM_ZERO 的 A、B、bias、K、`b_int4` 和
+A、B 必须使用相同的数据类型，并且只能为 INT8 或 INT16。GEMM 和 BMM
+中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
 
 ### 5.3 向量
@@ -274,7 +331,6 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   逐元素计算，每行元素数超过 256 时还可逐行拆分。SOFTMAX、NORM 和
   STAT 会使用一整行的数据计算统计值，不能沿每行元素方向拆开；这类操作
   的每行元素数超过 256 时，编译器会停止并说明原因。
-- INT4 的行首和输出 nibble 必须满足硬件字段要求。
 - 复杂数学单元的比例字段保存 `2^e`，其中 `e` 为 -8～7。注意力分数若
   需要 $1/\sqrt{d}$ 这类非 2 的整数次幂，编译器选择一个可精确编码的
   SOFTMAX 比例，再把剩余因子的平方根分别折入 Q、K 投影权重。编译器以
@@ -316,7 +372,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 
 ### 7.1 配置编译目标硬件
 
-编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，4-bit 基础乘法器网格尺寸参与矩阵分组代价计算，`mt`、`kt`、`nt` 描述数据 tile。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与实际硬件一致。默认配置如下：
+编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，4-bit 基础乘法器网格尺寸参与矩阵分组代价计算，`mt`、`kt`、`nt` 描述数据 tile。这里的 4-bit 表示乘法器内部的数字分片，不是软件可选择的张量数据类型。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与实际硬件一致。默认配置如下：
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
@@ -418,7 +474,7 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
   --input-shape 0=1,16
 ```
 
-支持的输入格式选项为 `json`、`keras`、`pytorch`、`tflite` 和 `onnx`。`auto` 根据文件后缀选择。
+支持的输入格式选项为 `json`、`keras`、`pytorch`、`tflite` 和 `onnx`。`auto` 根据文件后缀选择。`--model-dtype` 接收 `int8` 或 `int16`。
 
 ### 7.3 汇编低层 JSON IR
 
@@ -455,4 +511,4 @@ conda run -n tf_2_18 python -m unittest discover \
   -s compiler/tests -v
 ```
 
-测试包含 INT4、INT8、INT16、INT32 张量检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
+测试包含 INT8、INT16、INT32 张量检查、保留数据类型编码和保留位检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。

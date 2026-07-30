@@ -2,17 +2,14 @@ CC ?= cc
 PYTHON ?= conda run -n tf_2_18 python
 MODEL_PROFILE ?= large
 MODEL_DTYPE ?= int8
-INT4_FRACTION_BITS ?= 2
 INT8_FRACTION_BITS ?= 5
 INT16_FRACTION_BITS ?= 8
 
-ifeq ($(filter $(MODEL_DTYPE),int4 int8 int16),)
-$(error MODEL_DTYPE must be int4, int8, or int16)
+ifeq ($(filter $(MODEL_DTYPE),int8 int16),)
+$(error MODEL_DTYPE must be int8 or int16)
 endif
 
-ifeq ($(MODEL_DTYPE),int4)
-DEFAULT_FRACTION_BITS := $(INT4_FRACTION_BITS)
-else ifeq ($(MODEL_DTYPE),int16)
+ifeq ($(MODEL_DTYPE),int16)
 DEFAULT_FRACTION_BITS := $(INT16_FRACTION_BITS)
 else
 DEFAULT_FRACTION_BITS := $(INT8_FRACTION_BITS)

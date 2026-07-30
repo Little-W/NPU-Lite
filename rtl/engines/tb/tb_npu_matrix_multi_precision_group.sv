@@ -177,49 +177,20 @@ module tb_npu_matrix_multi_precision_group;
     end
   endtask
 
-  task automatic check_int4;
-    logic [63:0] packed_a;
-    logic [63:0] packed_b;
-    logic [63:0] expected_contribution;
-    logic [31:0] expected_result;
-    integer a_value;
-    integer b_value;
-    integer lane_sum [0:3];
+  task automatic check_reserved_dtype_rejected;
     begin
-      for (integer test = 0; test < 24; test++) begin
-        packed_a = 64'd0;
-        packed_b = 64'd0;
-        expected_contribution = 64'd0;
-        expected_result = 32'd0;
-        for (integer lane = 0; lane < 4; lane++)
-          lane_sum[lane] = 0;
-        for (integer element = 0; element < 16; element++) begin
-          a_value =
-            ((test * 5 + element * 3 + 1) % 16) - 8;
-          b_value =
-            ((test * 7 + element * 5 + 2) % 16) - 8;
-          packed_a[element * 4 +: 4] = a_value[3:0];
-          packed_b[element * 4 +: 4] = b_value[3:0];
-          lane_sum[element / 4] += a_value * b_value;
-        end
-        for (integer lane = 0; lane < 4; lane++) begin
-          expected_contribution[lane * 16 +: 16] =
-            lane_sum[lane][15:0];
-          expected_result[lane * 8 +: 8] =
-            lane_sum[lane][7:0];
-        end
-        issue_and_check(
-          NPU_DTYPE_INT4,
-          packed_a,
-          packed_b,
-          expected_contribution,
-          expected_result,
-          5'd16,
-          3'd4,
-          "INT4 element reference"
-        );
+      @(negedge clk);
+      dtype = NPU_DTYPE_RESERVED;
+      operand_a = 64'h0123_4567_89ab_cdef;
+      operand_b = 64'hfedc_ba98_7654_3210;
+      req_valid = 1'b1;
+      @(negedge clk);
+      req_valid = 1'b0;
+      repeat (4) begin
+        @(posedge clk);
+        if (rsp_valid)
+          $fatal(1, "reserved dtype produced a response");
       end
-      $display("MULTI_PRECISION INT4 reference and lane order PASS");
     end
   endtask
 
@@ -239,12 +210,12 @@ module tb_npu_matrix_multi_precision_group;
       if (adder_sum !== {32'h8000_0000, 32'h0000_0000})
         $fatal(1, "INT8 segmented carry crossed a 32-bit lane");
 
-      adder_dtype = NPU_DTYPE_INT4;
-      adder_a = {16'h7fff, 16'hffff, 16'h1234, 16'hffff};
-      adder_b = {16'h0001, 16'h0002, 16'h0001, 16'h0001};
+      adder_dtype = NPU_DTYPE_RESERVED;
+      adder_a = 64'hffff_ffff_ffff_ffff;
+      adder_b = 64'h0001_0001_0001_0001;
       #1;
-      if (adder_sum !== {16'h8000, 16'h0001, 16'h1235, 16'h0000})
-        $fatal(1, "INT4 segmented carry crossed a 16-bit lane");
+      if (adder_sum !== 64'd0)
+        $fatal(1, "reserved dtype produced a segmented sum");
 
       $display("MULTI_PRECISION segmented carry isolation PASS");
     end
@@ -265,7 +236,7 @@ module tb_npu_matrix_multi_precision_group;
 
     check_int16();
     check_int8();
-    check_int4();
+    check_reserved_dtype_rejected();
     check_segmented_carry_isolation();
 
     $display("tb_npu_matrix_multi_precision_group PASS");

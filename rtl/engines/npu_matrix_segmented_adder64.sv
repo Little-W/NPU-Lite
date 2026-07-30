@@ -21,17 +21,21 @@ module npu_matrix_segmented_adder64 (
     case (dtype_i)
       NPU_DTYPE_INT8:
         lane_high_mask = 64'h8000_0000_8000_0000;
-      NPU_DTYPE_INT4:
-        lane_high_mask = 64'h8000_8000_8000_8000;
-      default:
+      NPU_DTYPE_INT16:
         lane_high_mask = 64'h8000_0000_0000_0000;
+      default:
+        lane_high_mask = 64'd0;
     endcase
 
     low_lane_sum =
       (a_i & ~lane_high_mask) +
       (b_i & ~lane_high_mask);
-    sum_o =
-      low_lane_sum ^ ((a_i ^ b_i) & lane_high_mask);
+    if (dtype_i == NPU_DTYPE_INT8 ||
+        dtype_i == NPU_DTYPE_INT16)
+      sum_o =
+        low_lane_sum ^ ((a_i ^ b_i) & lane_high_mask);
+    else
+      sum_o = 64'd0;
   end
 
 endmodule

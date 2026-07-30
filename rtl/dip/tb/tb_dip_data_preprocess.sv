@@ -3,10 +3,9 @@
 module tb_dip_data_preprocess;
 
   localparam int unsigned ARRAY_N = 2;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 4;
+  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
 
   logic clk;
   logic reset_n;
@@ -59,9 +58,9 @@ module tb_dip_data_preprocess;
           element_bits = 8;
         end
         default: begin
-          mode = MODE_INT4;
-          lanes = 4;
-          element_bits = 4;
+          mode = 2'd2;
+          lanes = 0;
+          element_bits = 0;
         end
       endcase
       logical_n = ARRAY_N * lanes;
@@ -95,11 +94,6 @@ module tb_dip_data_preprocess;
               raw_row[
                 physical_col * 16 + lane * 8 +: 8
               ] = 8'(raw_matrix[row][physical_col * lanes + lane]);
-            end
-            MODE_INT4: begin
-              raw_row[
-                physical_col * 16 + lane * 4 +: 4
-              ] = 4'(raw_matrix[row][physical_col * lanes + lane]);
             end
             default: begin
             end
@@ -163,16 +157,6 @@ module tb_dip_data_preprocess;
               ]
             });
           end
-          MODE_INT4: begin
-            got = $signed({
-              {28{permuted_row[
-                physical_col * 16 + lane * 4 + 3
-              ]}},
-              permuted_row[
-                physical_col * 16 + lane * 4 +: 4
-              ]
-            });
-          end
           default: got = 0;
         endcase
 
@@ -211,7 +195,7 @@ module tb_dip_data_preprocess;
     @(negedge clk);
     reset_n = 1'b1;
 
-    for (int mode_index = 0; mode_index < 3; mode_index++) begin
+    for (int mode_index = 0; mode_index < 2; mode_index++) begin
       configure_mode(mode_index);
       send_raw_tile();
 
@@ -238,7 +222,7 @@ module tb_dip_data_preprocess;
       @(negedge clk);
     end
 
-    mode = 2'd3;
+    mode = 2'd2;
     #1;
     if (raw_ready)
       $fatal(1, "invalid mode was accepted");

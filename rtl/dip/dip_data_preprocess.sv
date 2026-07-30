@@ -20,8 +20,7 @@ module dip_data_preprocess #(
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 4;
+  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
   localparam int unsigned ROW_INDEX_W =
     (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N);
 
@@ -35,7 +34,6 @@ module dip_data_preprocess #(
     case (mode)
       MODE_INT16: return 1;
       MODE_INT8: return 2;
-      MODE_INT4: return 4;
       default: return 0;
     endcase
   endfunction
@@ -114,27 +112,6 @@ module dip_data_preprocess #(
         end
       end
 
-      MODE_INT4: begin
-        for (int physical_col = 0;
-             physical_col < ARRAY_N;
-             physical_col++) begin
-          for (int lane = 0; lane < 4; lane++) begin
-            logical_col = physical_col * 4 + lane;
-            source_row = wrap_logical_index(
-              permuted_logical_row + logical_col,
-              logical_n
-            );
-            if (source_row >= MAX_LOGICAL_N)
-              source_row = 0;
-            permuted_row_o[
-              physical_col * 16 + lane * 4 +: 4
-            ] = weight_mem[source_row][physical_col][
-              lane * 4 +: 4
-            ];
-          end
-        end
-      end
-
       default: begin
       end
     endcase
@@ -176,10 +153,10 @@ module dip_data_preprocess #(
     end
   end
 
-  /*
-   * The complete logical B row is always ARRAY_N*16 bits:
-   * N x INT16, 2N x INT8, or 4N x INT4.  One 16-bit word is written into
-   * each physical column bank every accepted row.
+   /*
+    * The complete logical B row is always ARRAY_N*16 bits:
+   * N x INT16 or 2N x INT8.  One 16-bit word is written into each physical
+   * column bank every accepted row.
    */
   always_ff @(posedge clk_i) begin
     if (raw_valid_i && raw_ready_o) begin

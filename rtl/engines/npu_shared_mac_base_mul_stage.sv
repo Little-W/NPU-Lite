@@ -38,7 +38,7 @@ module npu_shared_mac_base_mul_stage (
 
   /*
    * The input digits select how the same sixteen 4x4 multipliers are
-   * assigned to INT16, INT8, INT4, or mixed INT8/INT4 requests.
+   * assigned to INT16 or INT8 requests.
    */
   always_comb begin : configure_multipliers
     integer lane;
@@ -57,15 +57,6 @@ module npu_shared_mac_base_mul_stage (
     physical_index = 4'd0;
 
     case ({dtype_a_i, dtype_b_i})
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
-        for (lane = 0; lane < 16; lane++) begin
-          base_a[lane] = operand_a_i[lane * 4 +: 4];
-          base_b[lane] = operand_b_i[lane * 4 +: 4];
-          base_a_signed[lane] = 1'b1;
-          base_b_signed[lane] = 1'b1;
-        end
-      end
-
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}: begin
         for (lane = 0; lane < 4; lane++) begin
           for (a_digit = 0; a_digit < 2; a_digit++) begin
@@ -97,34 +88,6 @@ module npu_shared_mac_base_mul_stage (
         end
       end
 
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4}: begin
-        for (lane = 0; lane < 8; lane++) begin
-          for (a_digit = 0; a_digit < 2; a_digit++) begin
-            physical_index = 4'(lane * 2 + a_digit);
-            base_a[physical_index] =
-              operand_a_i[lane * 8 + a_digit * 4 +: 4];
-            base_b[physical_index] =
-              operand_b_i[lane * 4 +: 4];
-            base_a_signed[physical_index] = a_digit == 1;
-            base_b_signed[physical_index] = 1'b1;
-          end
-        end
-      end
-
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}: begin
-        for (lane = 0; lane < 8; lane++) begin
-          for (b_digit = 0; b_digit < 2; b_digit++) begin
-            physical_index = 4'(lane * 2 + b_digit);
-            base_a[physical_index] =
-              operand_a_i[lane * 4 +: 4];
-            base_b[physical_index] =
-              operand_b_i[lane * 8 + b_digit * 4 +: 4];
-            base_a_signed[physical_index] = 1'b1;
-            base_b_signed[physical_index] = b_digit == 1;
-          end
-        end
-      end
-
       default: begin end
     endcase
   end
@@ -133,7 +96,14 @@ module npu_shared_mac_base_mul_stage (
     if (!reset_n)
       product_valid_o <= 1'b0;
     else
-      product_valid_o <= req_valid_i;
+      product_valid_o <=
+        req_valid_i &&
+        (
+          (dtype_a_i == NPU_DTYPE_INT8 &&
+           dtype_b_i == NPU_DTYPE_INT8) ||
+          (dtype_a_i == NPU_DTYPE_INT16 &&
+           dtype_b_i == NPU_DTYPE_INT16)
+        );
   end
 
   always_ff @(posedge clk_i) begin

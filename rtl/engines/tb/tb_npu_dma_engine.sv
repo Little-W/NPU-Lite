@@ -213,10 +213,6 @@ module tb_npu_dma_engine;
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
     l1.mem['h300] = 8'hf8;
-    l1.mem['h301] = 8'hff;
-    l1.mem['h302] = 8'h00;
-    l1.mem['h303] = 8'h07;
-    l1.mem['h304] = 8'h03;
     desc = '0;
     opcode = NPU_DMA_COPY_1D;
     put8('h00, 8'h01);
@@ -228,21 +224,17 @@ module tb_npu_dma_engine;
     put8('h40, 8'd1);
     put8('h41, 8'd0);
     put8('h42, 8'd0);
-    put8('h43, 8'd3);
+    put8('h43, 8'd0);
     put8('h44, 8'd0);
     put8('h45, 8'd1);
-    put32('h48, 32'd5);
-    put64('h98, 64'd5);
-    put64('ha0, 64'd3);
-    submit_and_expect(NPU_STATUS_SUCCESS);
-    if (done_progress != 3)
-      $fatal(1, "DMA INT4 pack progress %0d expected 3",
-             done_progress);
-    if (l1.mem['h340] != 8'hf8 ||
-        l1.mem['h341] != 8'h70 ||
-        l1.mem['h342] != 8'h03)
-      $fatal(1, "DMA INT4 pack mismatch: %02x %02x %02x",
-             l1.mem['h340], l1.mem['h341], l1.mem['h342]);
+    put32('h48, 32'd1);
+    put64('h98, 64'd1);
+    put64('ha0, 64'd1);
+    submit_and_expect(NPU_STATUS_BAD_DESC);
+
+    put32('h38, 32'h0000_0041);
+    put8('h46, 8'd1);
+    submit_and_expect(NPU_STATUS_BAD_DESC);
 
     l1.mem['h500] = 8'h34;
     l1.mem['h501] = 8'h12;

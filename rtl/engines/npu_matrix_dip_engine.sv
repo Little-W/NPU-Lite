@@ -34,7 +34,6 @@ module npu_matrix_dip_engine (
 
   localparam logic [1:0] DIP_MODE_INT16 = 2'd0;
   localparam logic [1:0] DIP_MODE_INT8 = 2'd1;
-  localparam logic [1:0] DIP_MODE_INT4 = 2'd2;
 
   typedef enum logic [4:0] {
     ST_IDLE,
@@ -97,7 +96,10 @@ module npu_matrix_dip_engine (
   wire [31:0] numeric_cfg = desc_q[448 +: 32];
   wire [1:0] a_dtype = numeric_cfg[1:0];
   wire [1:0] b_dtype = numeric_cfg[3:2];
+  wire [1:0] c_dtype = numeric_cfg[7:6];
+  wire [7:0] a_pack_format = desc_q[16'h90 * 8 +: 8];
   wire [7:0] b_pack_format = desc_q[16'h91 * 8 +: 8];
+  wire [7:0] c_pack_format = desc_q[16'h92 * 8 +: 8];
   wire [7:0] overflow_mode = desc_q[16'h94 * 8 +: 8];
   wire [31:0] lda_bytes = desc_q[16'h60 * 8 +: 32];
   wire [31:0] ldb_bytes = desc_q[16'h64 * 8 +: 32];
@@ -107,8 +109,7 @@ module npu_matrix_dip_engine (
   wire [63:0] c_batch_stride = desc_q[16'h80 * 8 +: 64];
   wire [31:0] batch_count = desc_q[16'h4c * 8 +: 32];
   wire b_is_tiled =
-    b_pack_format == 8'd2 || b_pack_format == 8'd3 ||
-    b_pack_format == 8'd6;
+    b_pack_format == 8'd2 || b_pack_format == 8'd6;
 
   logic dip_b_valid;
   logic dip_b_ready;
@@ -127,7 +128,6 @@ module npu_matrix_dip_engine (
     case (dtype)
       NPU_DTYPE_INT16: return 5'd4;
       NPU_DTYPE_INT8:  return 5'd8;
-      NPU_DTYPE_INT4:  return 5'd16;
       default:         return 5'd0;
     endcase
   endfunction
@@ -137,7 +137,6 @@ module npu_matrix_dip_engine (
   );
     case (dtype)
       NPU_DTYPE_INT8: return DIP_MODE_INT8;
-      NPU_DTYPE_INT4: return DIP_MODE_INT4;
       default:        return DIP_MODE_INT16;
     endcase
   endfunction
@@ -147,11 +146,11 @@ module npu_matrix_dip_engine (
     input logic [1:0] dtype
   );
     begin
-      if (dtype == NPU_DTYPE_INT4)
-        return {59'd0, element_index} >> 1;
       if (dtype == NPU_DTYPE_INT8)
         return {59'd0, element_index};
-      return {59'd0, element_index} << 1;
+      if (dtype == NPU_DTYPE_INT16)
+        return {59'd0, element_index} << 1;
+      return 64'd0;
     end
   endfunction
 
@@ -176,8 +175,6 @@ module npu_matrix_dip_engine (
             {logical_col[2:1], 2'b00} +
             {3'd0, logical_col[0]}
           );
-        DIP_MODE_INT4:
-          flat_lane = logical_col[3:0];
         default:
           flat_lane = {logical_col[1:0], 2'b00};
       endcase
@@ -216,11 +213,7 @@ module npu_matrix_dip_engine (
           ({59'd0, b_row_index_q} << 3) +
           {59'd0, b_element_index_q};
       default:
-        tiled_b_element_addr =
-          b_batch_base_q +
-          (b_element_index_q[3] ? 64'd64 : 64'd0) +
-          ({59'd0, b_row_index_q} << 2) +
-          {61'd0, b_element_index_q[2:1]};
+        tiled_b_element_addr = b_batch_base_q;
     endcase
   end
 
@@ -236,13 +229,6 @@ module npu_matrix_dip_engine (
     b_read_state ? b_load_addr : a_load_addr;
   wire [1:0] active_read_dtype =
     b_read_state ? b_dtype : a_dtype;
-  wire active_element_lsb =
-    (state_q == ST_B_LOAD || state_q == ST_B_REQ ||
-     state_q == ST_B_RSP) ?
-    b_element_index_q[0] : a_element_index_q[0];
-  wire active_high_nibble =
-    active_read_dtype == NPU_DTYPE_INT4 &&
-    active_element_lsb;
   wire read_cache_hit =
     read_cache_valid_q &&
     read_cache_tag_q == current_load_addr[63:3];
@@ -374,19 +360,36 @@ module npu_matrix_dip_engine (
         end
 
         ST_CHECK: begin
-          dip_mode_q <= dip_mode_from_dtype(a_dtype);
-          logical_n_q <= logical_size_from_dtype(a_dtype);
-          batch_q <= 32'd0;
-          a_batch_base_q <= a_base;
-          b_batch_base_q <= b_base;
-          c_batch_base_q <= c_base;
-          a_row_base_q <= a_base;
-          b_row_base_q <= b_base;
-          c_row_base_q <= c_base;
-          b_row_index_q <= 5'd0;
-          b_element_index_q <= 5'd0;
-          captured_rows_q <= 5'd0;
-          state_q <= ST_B_ROW_INIT;
+          if (!dtype_valid(a_dtype) || !dtype_valid(b_dtype) ||
+              a_dtype == NPU_DTYPE_INT32 ||
+              b_dtype != a_dtype ||
+              c_dtype != NPU_DTYPE_INT32)
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+          else if (!(
+                     (a_dtype == NPU_DTYPE_INT8 &&
+                      a_pack_format == 8'd0 &&
+                      b_pack_format == 8'd2) ||
+                     (a_dtype == NPU_DTYPE_INT16 &&
+                      a_pack_format == 8'd5 &&
+                      b_pack_format == 8'd6)
+                   ) ||
+                   c_pack_format != 8'd4)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else begin
+            dip_mode_q <= dip_mode_from_dtype(a_dtype);
+            logical_n_q <= logical_size_from_dtype(a_dtype);
+            batch_q <= 32'd0;
+            a_batch_base_q <= a_base;
+            b_batch_base_q <= b_base;
+            c_batch_base_q <= c_base;
+            a_row_base_q <= a_base;
+            b_row_base_q <= b_base;
+            c_row_base_q <= c_base;
+            b_row_index_q <= 5'd0;
+            b_element_index_q <= 5'd0;
+            captured_rows_q <= 5'd0;
+            state_q <= ST_B_ROW_INIT;
+          end
         end
 
         ST_B_ROW_INIT: begin
@@ -407,7 +410,7 @@ module npu_matrix_dip_engine (
           else if (read_cache_hit) begin
             loaded_value = 16'(load_element(
               read_cache_data_q, current_load_addr[2:0],
-              active_high_nibble, active_read_dtype
+              active_read_dtype
             ));
             case (b_dtype)
               NPU_DTYPE_INT16:
@@ -416,9 +419,7 @@ module npu_matrix_dip_engine (
               NPU_DTYPE_INT8:
                 b_row_q[b_element_index_q * 8 +: 8] <=
                   loaded_value[7:0];
-              default:
-                b_row_q[b_element_index_q * 4 +: 4] <=
-                  loaded_value[3:0];
+              default: begin end
             endcase
             b_element_index_q <= b_element_index_q + 1'b1;
           end else begin
@@ -441,7 +442,7 @@ module npu_matrix_dip_engine (
             else begin
               loaded_value = 16'(load_element(
                 l1_rsp_rdata_i, read_addr_q[2:0],
-                active_high_nibble, active_read_dtype
+                active_read_dtype
               ));
               read_cache_valid_q <= 1'b1;
               read_cache_tag_q <= read_addr_q[63:3];
@@ -453,9 +454,7 @@ module npu_matrix_dip_engine (
                 NPU_DTYPE_INT8:
                   b_row_q[b_element_index_q * 8 +: 8] <=
                     loaded_value[7:0];
-                default:
-                  b_row_q[b_element_index_q * 4 +: 4] <=
-                    loaded_value[3:0];
+                default: begin end
               endcase
               b_element_index_q <= b_element_index_q + 1'b1;
               state_q <= ST_B_LOAD;
@@ -492,7 +491,7 @@ module npu_matrix_dip_engine (
           else if (read_cache_hit) begin
             loaded_value = 16'(load_element(
               read_cache_data_q, current_load_addr[2:0],
-              active_high_nibble, active_read_dtype
+              active_read_dtype
             ));
             case (a_dtype)
               NPU_DTYPE_INT16:
@@ -501,9 +500,7 @@ module npu_matrix_dip_engine (
               NPU_DTYPE_INT8:
                 a_row_q[a_element_index_q * 8 +: 8] <=
                   loaded_value[7:0];
-              default:
-                a_row_q[a_element_index_q * 4 +: 4] <=
-                  loaded_value[3:0];
+              default: begin end
             endcase
             a_element_index_q <= a_element_index_q + 1'b1;
           end else begin
@@ -526,7 +523,7 @@ module npu_matrix_dip_engine (
             else begin
               loaded_value = 16'(load_element(
                 l1_rsp_rdata_i, read_addr_q[2:0],
-                active_high_nibble, active_read_dtype
+                active_read_dtype
               ));
               read_cache_valid_q <= 1'b1;
               read_cache_tag_q <= read_addr_q[63:3];
@@ -538,9 +535,7 @@ module npu_matrix_dip_engine (
                 NPU_DTYPE_INT8:
                   a_row_q[a_element_index_q * 8 +: 8] <=
                     loaded_value[7:0];
-                default:
-                  a_row_q[a_element_index_q * 4 +: 4] <=
-                    loaded_value[3:0];
+                default: begin end
               endcase
               a_element_index_q <= a_element_index_q + 1'b1;
               state_q <= ST_A_LOAD;

@@ -33,12 +33,10 @@ MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = np.float32(2.0**-FRACTION_BITS)
 DTYPE_LIMITS = {
-    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
 }
 DTYPE_CODES = {
-    "int4": 0,
     "int8": 1,
     "int16": 3,
 }
@@ -158,8 +156,6 @@ def encode_fixed(values: np.ndarray) -> np.ndarray:
 
 
 def device_feature_count(count: int) -> int:
-    if MODEL_DTYPE == "int4" and (count & 1):
-        return count + 1
     return count
 
 

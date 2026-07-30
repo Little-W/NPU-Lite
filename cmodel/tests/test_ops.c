@@ -48,7 +48,6 @@ static int test_write_tensor(const npu_tensor_t *tensor,
 
 int test_bits(void)
 {
-    uint8_t packed;
     int32_t value;
     npu_tensor_t tensor;
     npu_cmd_t command = {0};
@@ -60,14 +59,6 @@ int test_bits(void)
     uint32_t index;
 
     TEST_CHECK(test_init_model());
-
-    packed = 0u;
-    packed = npu_int4_insert(packed, 0u, -8);
-    packed = npu_int4_insert(packed, 1u, 7);
-    TEST_CHECK(packed == 0x78u);
-    TEST_CHECK(npu_int4_unpack(packed, 0u) == -8);
-    TEST_CHECK(npu_int4_unpack(packed, 1u) == 7);
-    TEST_CHECK(npu_int4_unpack(0x0fu, 0u) == -1);
 
     TEST_CHECK(npu_round_shift(5, 1, NPU_ROUND_NEAREST_EVEN) == 2);
     TEST_CHECK(npu_round_shift(7, 1, NPU_ROUND_NEAREST_EVEN) == 4);
@@ -98,18 +89,18 @@ int test_bits(void)
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(value == -126);
     TEST_CHECK_STATUS(npu_cast_integer(&test_model, 8,
-                                       NPU_DTYPE_INT4,
+                                       NPU_DTYPE_RESERVED,
                                        NPU_OVERFLOW_ERROR,
                                        &value),
-                      NPU_STATUS_NUMERIC_EXCEPTION);
+                      NPU_STATUS_BAD_DESC);
 
-    tensor = test_tensor(NPU_DTYPE_INT4, 0x100u, 2u, 2u);
-    tensor.start_nibble = 1u;
-    TEST_CHECK(test_write_tensor(&tensor, 0u, 0u, -3));
-    TEST_CHECK(test_write_tensor(&tensor, 0u, 1u, 5));
-    TEST_CHECK(test_read_tensor(&tensor, 0u, 0u, -3));
-    TEST_CHECK(test_read_tensor(&tensor, 0u, 1u, 5));
-
+    tensor = test_tensor(NPU_DTYPE_RESERVED, 0x100u, 2u, 2u);
+    TEST_CHECK_STATUS(
+        npu_tensor_write(&test_model, &tensor, 0u, 0u, 0u, -3),
+        NPU_STATUS_BAD_DESC);
+    TEST_CHECK_STATUS(
+        npu_tensor_read(&test_model, &tensor, 0u, 0u, 0u, &value),
+        NPU_STATUS_BAD_DESC);
     command.desc_addr = 0x400u;
     command.command_id = 0x345u;
     command.engine = NPU_ENGINE_MATRIX;
@@ -273,20 +264,19 @@ int test_dma(void)
     desc = test_dma_base();
     desc.src_space = NPU_SPACE_L1;
     desc.dst_space = NPU_SPACE_L1;
-    desc.src_dtype = NPU_DTYPE_INT4;
-    desc.dst_dtype = NPU_DTYPE_INT4;
+    desc.src_dtype = NPU_DTYPE_RESERVED;
+    desc.dst_dtype = NPU_DTYPE_INT8;
     desc.dst_addr = 0x200u;
-    desc.dst_region_bytes = 3u;
+    desc.dst_region_bytes = 5u;
     desc.shape[0] = 5u;
     desc.fill_value = 0x0du;
     TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_FILL,
                                       &desc, &progress),
                       NPU_STATUS_SUCCESS);
-    tensor = test_tensor(NPU_DTYPE_INT4, 0x200u, 3u, 3u);
+    tensor = test_tensor(NPU_DTYPE_INT8, 0x200u, 5u, 5u);
     for (index = 0u; index < 5u; index++) {
-        TEST_CHECK(test_read_tensor(&tensor, 0u, index, -3));
+        TEST_CHECK(test_read_tensor(&tensor, 0u, index, 13));
     }
-    TEST_CHECK((test_l1[0x202u] & 0xf0u) == 0u);
 
     for (index = 0u; index < 6u; index++) {
         test_ddr[0x100u + index] = (uint8_t)(index + 1u);
@@ -368,36 +358,19 @@ int test_dma(void)
     TEST_CHECK(test_l1[0x700u] == 1u);
     TEST_CHECK(test_l1[0x702u] == 3u);
 
-    test_ddr[0x710u] = 0x7fu;
-    test_ddr[0x711u] = 0x80u;
     desc = test_dma_base();
-    desc.src_addr = 0x710u;
-    desc.dst_addr = 0x710u;
-    desc.src_region_bytes = 2u;
-    desc.dst_region_bytes = 1u;
-    desc.shape[0] = 2u;
-    desc.src_dtype = NPU_DTYPE_INT8;
-    desc.dst_dtype = NPU_DTYPE_INT4;
-    desc.convert_mode = NPU_DMA_SATURATE_NARROW;
-    TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
-                                      &desc, &progress),
-                      NPU_STATUS_SUCCESS);
-    tensor = test_tensor(NPU_DTYPE_INT4, 0x710u, 1u, 1u);
-    TEST_CHECK(test_read_tensor(&tensor, 0u, 0u, 7));
-    TEST_CHECK(test_read_tensor(&tensor, 0u, 1u, -8));
-
     test_ddr[0x720u] = 8u;
     desc.src_addr = 0x720u;
     desc.dst_addr = 0x720u;
     desc.src_region_bytes = 1u;
     desc.dst_region_bytes = 1u;
     desc.shape[0] = 1u;
-    desc.convert_mode = NPU_DMA_PACK_INT4;
+    desc.convert_mode = NPU_DMA_CONVERT_RESERVED;
     read_before = test_model.perf.dma_read_bytes;
     TEST_CHECK_STATUS(npu_dma_execute(&test_model, NPU_DMA_COPY_1D,
                                       &desc, &progress),
-                      NPU_STATUS_NUMERIC_EXCEPTION);
-    TEST_CHECK(test_model.perf.dma_read_bytes == read_before + 1u);
+                      NPU_STATUS_DTYPE_UNSUPPORTED);
+    TEST_CHECK(test_model.perf.dma_read_bytes == read_before);
     TEST_CHECK(progress == 0u);
     return 0;
 }
@@ -422,10 +395,6 @@ static int test_pack_b(const npu_matrix_desc_t *desc,
 
     if (desc->b.dtype == NPU_DTYPE_INT8) {
         test_l1[addr + linear] = (uint8_t)value;
-    } else if (desc->b.dtype == NPU_DTYPE_INT4) {
-        uint8_t old = test_l1[addr + linear / 2u];
-        test_l1[addr + linear / 2u] =
-            npu_int4_insert(old, (uint8_t)(linear & 1u), value);
     } else if (desc->b.dtype == NPU_DTYPE_INT16) {
         return npu_tensor_write(
                    &test_model, &desc->b, batch, 0u,
@@ -474,10 +443,7 @@ static int test_local_psum_odd_n_dtype(npu_dtype_t dtype)
     uint32_t column;
     uint64_t progress = 0u;
 
-    if (dtype == NPU_DTYPE_INT4) {
-        a_row_bytes = 1u;
-        b_bytes = 64u;
-    } else if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT8) {
         a_row_bytes = 2u;
         b_bytes = 128u;
     } else if (dtype == NPU_DTYPE_INT16) {
@@ -702,30 +668,9 @@ int test_matrix(void)
                            &desc, &progress),
         NPU_STATUS_BAD_DESC);
     TEST_CHECK(
-        test_local_psum_odd_n_dtype(NPU_DTYPE_INT4) == 0);
-    TEST_CHECK(
         test_local_psum_odd_n_dtype(NPU_DTYPE_INT8) == 0);
     TEST_CHECK(
         test_local_psum_odd_n_dtype(NPU_DTYPE_INT16) == 0);
-
-    desc = test_matrix_base();
-    desc.a = test_tensor(NPU_DTYPE_INT4, 0x1800u, 1u, 1u);
-    desc.b = test_tensor(NPU_DTYPE_INT4, 0x1900u, 64u, 0u);
-    desc.b.batch_stride_bytes = 64u;
-    desc.c = test_tensor(NPU_DTYPE_INT32, 0x1a00u, 4u, 4u);
-    desc.m = 1u;
-    desc.n = 1u;
-    desc.k = 2u;
-    desc.bias_enable = 0u;
-    desc.bias_count = 0u;
-    TEST_CHECK(test_write_tensor(&desc.a, 0u, 0u, -2));
-    TEST_CHECK(test_write_tensor(&desc.a, 0u, 1u, 3));
-    TEST_CHECK(test_pack_b(&desc, 0u, 0u, 0u, 4));
-    TEST_CHECK(test_pack_b(&desc, 0u, 1u, 0u, -1));
-    TEST_CHECK_STATUS(npu_matrix_execute(&test_model, NPU_MATRIX_GEMM,
-                                         &desc, &progress),
-                      NPU_STATUS_SUCCESS);
-    TEST_CHECK(test_read_tensor(&desc.c, 0u, 0u, -11));
 
     desc = test_matrix_base();
     desc.m = 1u;

@@ -6,7 +6,7 @@ module dip_base_mul4 (
   output logic [7:0] product_o
 );
 
-  // A non-sign nibble in a wider two's-complement operand is an unsigned
+  // A non-sign 4-bit digit in a wider two's-complement operand is unsigned
   // radix-16 digit.  The sign controls let the same physical 4x4 multiplier
   // handle both those digits and the signed most-significant digit.
   logic signed [4:0] a_ext;

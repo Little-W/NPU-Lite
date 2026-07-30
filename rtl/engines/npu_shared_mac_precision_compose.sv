@@ -15,8 +15,6 @@ module npu_shared_mac_precision_compose (
 
   import npu_engine_pkg::*;
 
-  logic signed [7:0] int4_product_comb [0:15];
-
   logic signed [15:0] int8_term_uu_comb [0:3];
   logic signed [15:0] int8_term_us_comb [0:3];
   logic signed [15:0] int8_term_su_comb [0:3];
@@ -30,10 +28,6 @@ module npu_shared_mac_precision_compose (
   logic signed [31:0] int16_pair_hi_comb [0:3];
   logic signed [31:0] int16_row_product_comb [0:3];
 
-  logic signed [11:0] mixed_term_lo_comb [0:7];
-  logic signed [11:0] mixed_term_hi_comb [0:7];
-  logic signed [11:0] mixed_product_comb [0:7];
-
   logic [127:0] composed_products_comb;
 
   /*
@@ -42,18 +36,11 @@ module npu_shared_mac_precision_compose (
    *
    *   INT16 x INT16 : four 32-bit digit-row contributions
    *   INT8  x INT8  : four 16-bit products
-   *   INT4  x INT4  : sixteen 8-bit products
-   *   mixed         : eight 12-bit products
    *
    * The following stage only adds these already composed values.  All
    * shifts are elaboration-time constants and every part-select is fixed.
-   */
+  */
   generate
-    for (genvar lane = 0; lane < 16; lane++) begin : g_int4_product
-      assign int4_product_comb[lane] =
-        base_products_i[lane * 8 +: 8];
-    end
-
     for (genvar lane = 0; lane < 4; lane++) begin : g_int8_product
       localparam int unsigned BASE_INDEX = lane * 4;
       wire [7:0] product_uu =
@@ -114,21 +101,6 @@ module npu_shared_mac_precision_compose (
         int16_pair_lo_comb[a_digit] +
         int16_pair_hi_comb[a_digit];
     end
-
-    for (genvar lane = 0; lane < 8; lane++) begin : g_mixed_product
-      localparam int unsigned BASE_INDEX = lane * 2;
-      wire [7:0] product_lo =
-        base_products_i[(BASE_INDEX + 0) * 8 +: 8];
-      wire [7:0] product_hi =
-        base_products_i[(BASE_INDEX + 1) * 8 +: 8];
-
-      assign mixed_term_lo_comb[lane] =
-        {{4{product_lo[7]}}, product_lo};
-      assign mixed_term_hi_comb[lane] =
-        {product_hi, 4'd0};
-      assign mixed_product_comb[lane] =
-        mixed_term_lo_comb[lane] + mixed_term_hi_comb[lane];
-    end
   endgenerate
 
   always @* begin : pack_composed_products
@@ -147,19 +119,6 @@ module npu_shared_mac_precision_compose (
             int8_product_comb[lane];
       end
 
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
-        for (integer lane = 0; lane < 16; lane++)
-          composed_products_comb[lane * 8 +: 8] =
-            int4_product_comb[lane];
-      end
-
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}: begin
-        for (integer lane = 0; lane < 8; lane++)
-          composed_products_comb[lane * 12 +: 12] =
-            mixed_product_comb[lane];
-      end
-
       default: begin end
     endcase
   end
@@ -168,7 +127,14 @@ module npu_shared_mac_precision_compose (
     if (!reset_n)
       logical_valid_o <= 1'b0;
     else
-      logical_valid_o <= product_valid_i;
+      logical_valid_o <=
+        product_valid_i &&
+        (
+          (product_dtype_a_i == NPU_DTYPE_INT8 &&
+           product_dtype_b_i == NPU_DTYPE_INT8) ||
+          (product_dtype_a_i == NPU_DTYPE_INT16 &&
+           product_dtype_b_i == NPU_DTYPE_INT16)
+        );
   end
 
   always_ff @(posedge clk_i) begin

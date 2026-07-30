@@ -88,18 +88,17 @@ static uint32_t prop_dtype_bytes(npu_dtype_t dtype)
     if (dtype == NPU_DTYPE_INT32) {
         return 4u;
     }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 2u;
+    }
     return 1u;
 }
 
 static uint32_t prop_row_storage_bytes(npu_dtype_t dtype,
-                                       uint8_t start_nibble,
                                        uint32_t elements)
 {
     if (elements == 0u) {
         return 0u;
-    }
-    if (dtype == NPU_DTYPE_INT4) {
-        return ((uint32_t)start_nibble + elements + 1u) / 2u;
     }
     return elements * prop_dtype_bytes(dtype);
 }
@@ -124,34 +123,18 @@ static npu_tensor_t prop_tensor(npu_dtype_t dtype,
 static uint64_t prop_tensor_offset(const npu_tensor_t *tensor,
                                    uint32_t batch,
                                    uint32_t row,
-                                   uint32_t element,
-                                   uint8_t *high_nibble)
+                                   uint32_t element)
 {
     uint64_t offset =
         (uint64_t)batch * tensor->batch_stride_bytes +
         (uint64_t)row * tensor->row_stride_bytes;
 
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        uint64_t half_index =
-            (uint64_t)tensor->start_nibble + element;
+    uint32_t stride =
+        tensor->elem_stride_bytes != 0u
+            ? tensor->elem_stride_bytes
+            : prop_dtype_bytes(tensor->dtype);
 
-        if (tensor->elem_stride_bytes != 0u) {
-            offset += (uint64_t)element *
-                      tensor->elem_stride_bytes;
-            half_index = tensor->start_nibble;
-        } else {
-            offset += half_index / 2u;
-        }
-        *high_nibble = (uint8_t)(half_index & 1u);
-    } else {
-        uint32_t stride =
-            tensor->elem_stride_bytes != 0u
-                ? tensor->elem_stride_bytes
-                : prop_dtype_bytes(tensor->dtype);
-
-        offset += (uint64_t)element * stride;
-        *high_nibble = 0u;
-    }
+    offset += (uint64_t)element * stride;
     return offset;
 }
 
@@ -174,25 +157,18 @@ static void prop_tensor_store(const npu_tensor_t *tensor,
                               uint32_t element,
                               int32_t value)
 {
-    uint8_t high_nibble;
     uint64_t offset =
-        prop_tensor_offset(tensor, batch, row, element, &high_nibble);
+        prop_tensor_offset(tensor, batch, row, element);
     uint8_t *memory = prop_space_memory(tensor->space);
     size_t addr = (size_t)(tensor->addr + offset);
 
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        uint8_t nibble = (uint8_t)value & 0x0fu;
-
-        if (high_nibble != 0u) {
-            memory[addr] =
-                (uint8_t)((memory[addr] & 0x0fu) |
-                          (uint8_t)(nibble << 4));
-        } else {
-            memory[addr] =
-                (uint8_t)((memory[addr] & 0xf0u) | nibble);
-        }
-    } else if (tensor->dtype == NPU_DTYPE_INT8) {
+    if (tensor->dtype == NPU_DTYPE_INT8) {
         memory[addr] = (uint8_t)value;
+    } else if (tensor->dtype == NPU_DTYPE_INT16) {
+        uint16_t bits = (uint16_t)value;
+
+        memory[addr] = (uint8_t)(bits & 0xffu);
+        memory[addr + 1u] = (uint8_t)(bits >> 8);
     } else {
         uint32_t bits = prop_i32_bits(value);
 
@@ -208,23 +184,11 @@ static int32_t prop_tensor_load(const npu_tensor_t *tensor,
                                 uint32_t row,
                                 uint32_t element)
 {
-    uint8_t high_nibble;
     uint64_t offset =
-        prop_tensor_offset(tensor, batch, row, element, &high_nibble);
+        prop_tensor_offset(tensor, batch, row, element);
     const uint8_t *memory = prop_space_memory(tensor->space);
     size_t addr = (size_t)(tensor->addr + offset);
 
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        uint8_t nibble =
-            high_nibble != 0u
-                ? (uint8_t)(memory[addr] >> 4)
-                : (uint8_t)(memory[addr] & 0x0fu);
-
-        if ((nibble & 0x08u) != 0u) {
-            return -1 - (int32_t)(0x0fu - nibble);
-        }
-        return (int32_t)nibble;
-    }
     if (tensor->dtype == NPU_DTYPE_INT8) {
         uint8_t bits = memory[addr];
 
@@ -232,6 +196,15 @@ static int32_t prop_tensor_load(const npu_tensor_t *tensor,
             return -1 - (int32_t)(0xffu - bits);
         }
         return (int32_t)bits;
+    }
+    if (tensor->dtype == NPU_DTYPE_INT16) {
+        uint16_t bits =
+            (uint16_t)memory[addr] |
+            (uint16_t)((uint16_t)memory[addr + 1u] << 8);
+
+        return (bits & UINT16_C(0x8000)) != 0u
+                   ? -1 - (int32_t)(UINT16_MAX - bits)
+                   : (int32_t)bits;
     }
     return prop_i32_from_bits(
         (uint32_t)memory[addr] |
@@ -245,12 +218,12 @@ static int32_t prop_saturate(int64_t value, npu_dtype_t dtype)
     int64_t minimum;
     int64_t maximum;
 
-    if (dtype == NPU_DTYPE_INT4) {
-        minimum = -8;
-        maximum = 7;
-    } else if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT8) {
         minimum = -128;
         maximum = 127;
+    } else if (dtype == NPU_DTYPE_INT16) {
+        minimum = INT16_MIN;
+        maximum = INT16_MAX;
     } else {
         minimum = INT32_MIN;
         maximum = INT32_MAX;
@@ -283,25 +256,14 @@ static void prop_matrix_store_tiled_b(
         (uint64_t)n % prop_model.config.nt;
     uint64_t offset =
         (uint64_t)batch * desc->b.batch_stride_bytes;
-    uint8_t *memory = prop_space_memory(desc->b.space);
+    npu_tensor_t scalar = prop_tensor(
+        desc->b.dtype,
+        desc->b.addr + offset +
+            linear * prop_dtype_bytes(desc->b.dtype),
+        prop_dtype_bytes(desc->b.dtype), 0u, 0u);
 
-    if (desc->b.dtype == NPU_DTYPE_INT4) {
-        size_t addr =
-            (size_t)(desc->b.addr + offset + linear / 2u);
-        uint8_t nibble = (uint8_t)value & 0x0fu;
-
-        if ((linear & 1u) != 0u) {
-            memory[addr] =
-                (uint8_t)((memory[addr] & 0x0fu) |
-                          (uint8_t)(nibble << 4));
-        } else {
-            memory[addr] =
-                (uint8_t)((memory[addr] & 0xf0u) | nibble);
-        }
-    } else {
-        memory[(size_t)(desc->b.addr + offset + linear)] =
-            (uint8_t)value;
-    }
+    scalar.space = desc->b.space;
+    prop_tensor_store(&scalar, 0u, 0u, 0u, value);
 }
 
 static int prop_test_matrix_properties(void)
@@ -311,7 +273,7 @@ static int prop_test_matrix_properties(void)
     uint8_t seen_n[4] = {0u, 0u, 0u, 0u};
     uint8_t seen_k[8] = {0u, 0u, 0u, 0u,
                          0u, 0u, 0u, 0u};
-    uint8_t seen_combination[3] = {0u, 0u, 0u};
+    uint8_t seen_combination[2] = {0u, 0u};
     uint8_t seen_opcode[2] = {0u, 0u};
     uint8_t seen_bias[2] = {0u, 0u};
     uint32_t case_index;
@@ -325,7 +287,7 @@ static int prop_test_matrix_properties(void)
         int32_t b_values[3][7][4] = {{{0}}};
         int32_t bias_values[4] = {0, 0, 0, 0};
         uint8_t written[PROP_MAX_C_REGION];
-        uint32_t combination = case_index % 3u;
+        uint32_t combination = case_index % 2u;
         uint32_t batch_count = 1u + case_index % 3u;
         uint32_t m = 1u + prop_lcg_next() % 4u;
         uint32_t n = 1u + prop_lcg_next() % 4u;
@@ -355,16 +317,13 @@ static int prop_test_matrix_properties(void)
         if (combination == 0u) {
             desc.a.dtype = NPU_DTYPE_INT8;
             desc.b.dtype = NPU_DTYPE_INT8;
-        } else if (combination == 1u) {
-            desc.a.dtype = NPU_DTYPE_INT4;
-            desc.b.dtype = NPU_DTYPE_INT4;
         } else {
-            desc.a.dtype = NPU_DTYPE_INT8;
-            desc.b.dtype = NPU_DTYPE_INT4;
+            desc.a.dtype = NPU_DTYPE_INT16;
+            desc.b.dtype = NPU_DTYPE_INT16;
         }
 
         a_row_bytes =
-            prop_row_storage_bytes(desc.a.dtype, 0u, k);
+            prop_row_storage_bytes(desc.a.dtype, k);
         a_row_stride = a_row_bytes + 4u;
         a_batch_stride = m * a_row_stride + 8u;
         desc.a = prop_tensor(desc.a.dtype, 0x1000u,
@@ -381,9 +340,8 @@ static int prop_test_matrix_properties(void)
             (uint64_t)prop_model.config.kt *
             prop_model.config.nt;
         b_tile_bytes =
-            desc.b.dtype == NPU_DTYPE_INT4
-                ? (uint32_t)((b_tile_elements + 1u) / 2u)
-                : (uint32_t)b_tile_elements;
+            (uint32_t)b_tile_elements *
+            prop_dtype_bytes(desc.b.dtype);
         b_batch_stride = b_tile_bytes + 16u;
         desc.b = prop_tensor(desc.b.dtype, 0x4000u,
                              (uint64_t)batch_count * b_batch_stride,
@@ -419,10 +377,7 @@ static int prop_test_matrix_properties(void)
         for (batch = 0u; batch < batch_count; batch++) {
             for (row = 0u; row < m; row++) {
                 for (inner = 0u; inner < k; inner++) {
-                    int32_t value =
-                        desc.a.dtype == NPU_DTYPE_INT4
-                            ? prop_lcg_value(-8, 7)
-                            : prop_lcg_value(-16, 15);
+                    int32_t value = prop_lcg_value(-16, 15);
 
                     a_values[batch][row][inner] = value;
                     prop_tensor_store(&desc.a, batch, row,
@@ -431,10 +386,7 @@ static int prop_test_matrix_properties(void)
             }
             for (inner = 0u; inner < k; inner++) {
                 for (col = 0u; col < n; col++) {
-                    int32_t value =
-                        desc.b.dtype == NPU_DTYPE_INT4
-                            ? prop_lcg_value(-8, 7)
-                            : prop_lcg_value(-16, 15);
+                    int32_t value = prop_lcg_value(-16, 15);
 
                     b_values[batch][inner][col] = value;
                     prop_matrix_store_tiled_b(
@@ -509,6 +461,8 @@ static int prop_test_matrix_properties(void)
     }
     for (case_index = 0u; case_index < 3u; case_index++) {
         PROP_CHECK(seen_batch[case_index] != 0u);
+    }
+    for (case_index = 0u; case_index < 2u; case_index++) {
         PROP_CHECK(seen_combination[case_index] != 0u);
     }
     for (case_index = 0u; case_index < 4u; case_index++) {
@@ -538,8 +492,7 @@ static int prop_vector_uses_src1(uint8_t opcode)
 static npu_tensor_t prop_vector_operand_tensor(
     npu_dtype_t dtype,
     uint64_t addr,
-    npu_broadcast_t broadcast,
-    uint8_t start_nibble)
+    npu_broadcast_t broadcast)
 {
     npu_tensor_t tensor = {0};
     uint32_t logical_length =
@@ -548,15 +501,13 @@ static npu_tensor_t prop_vector_operand_tensor(
             ? 1u
             : PROP_VECTOR_LENGTH;
     uint32_t row_bytes =
-        prop_row_storage_bytes(dtype, start_nibble,
-                               logical_length);
+        prop_row_storage_bytes(dtype, logical_length);
     uint32_t row_stride =
         row_bytes + (dtype == NPU_DTYPE_INT32 ? 4u : 2u);
 
     tensor.space = NPU_SPACE_L1;
     tensor.dtype = dtype;
     tensor.addr = addr;
-    tensor.start_nibble = start_nibble;
     if (broadcast == NPU_BROADCAST_NONE ||
         broadcast == NPU_BROADCAST_ROW) {
         tensor.row_stride_bytes = row_stride;
@@ -757,7 +708,6 @@ static int prop_test_vector_properties(void)
     uint8_t seen_broadcast1[4] = {0u, 0u, 0u, 0u};
     uint8_t seen_broadcast2[4] = {0u, 0u, 0u, 0u};
     uint8_t seen_mask[2] = {0u, 0u};
-    uint8_t seen_int4_tail = 0u;
     uint32_t opcode_index;
 
     PROP_CHECK(prop_init_model());
@@ -772,34 +722,27 @@ static int prop_test_vector_properties(void)
 
         for (variant = 0u; variant < variants; variant++) {
             npu_vector_desc_t desc = {0};
-            npu_dtype_t src0_dtype = NPU_DTYPE_INT4;
-            npu_dtype_t src1_dtype = NPU_DTYPE_INT4;
-            npu_dtype_t dst_dtype = NPU_DTYPE_INT4;
+            npu_dtype_t src0_dtype =
+                (variant & 1u) != 0u
+                    ? NPU_DTYPE_INT16
+                    : NPU_DTYPE_INT8;
+            npu_dtype_t src1_dtype = src0_dtype;
+            npu_dtype_t dst_dtype = src0_dtype;
             npu_broadcast_t broadcast0 =
                 (npu_broadcast_t)(variant % 4u);
             npu_broadcast_t broadcast1 =
                 (npu_broadcast_t)((variant + 1u) % 4u);
             npu_broadcast_t broadcast2 =
                 (npu_broadcast_t)((variant + 2u) % 4u);
-            uint8_t src0_nibble =
-                (uint8_t)((variant + opcode_index) & 1u);
-            uint8_t src1_nibble =
-                (uint8_t)((variant + opcode_index + 1u) & 1u);
             uint32_t row;
             uint32_t element;
             uint64_t progress = UINT64_MAX;
             npu_status_t status;
 
             if (opcode == NPU_VECTOR_MUL) {
-                src0_dtype = NPU_DTYPE_INT8;
-                src1_dtype = NPU_DTYPE_INT4;
                 dst_dtype = NPU_DTYPE_INT32;
-                src0_nibble = 0u;
             } else if (opcode == NPU_VECTOR_FMA) {
-                src0_dtype = NPU_DTYPE_INT4;
-                src1_dtype = NPU_DTYPE_INT8;
                 dst_dtype = NPU_DTYPE_INT32;
-                src1_nibble = 0u;
             } else if (opcode == NPU_VECTOR_CMP) {
                 dst_dtype = NPU_DTYPE_INT8;
             }
@@ -818,23 +761,23 @@ static int prop_test_vector_properties(void)
                     : NPU_BROADCAST_NONE;
             desc.src0 = prop_vector_operand_tensor(
                 src0_dtype, 0x10000u,
-                desc.broadcast0, src0_nibble);
+                desc.broadcast0);
             if (prop_vector_uses_src1(opcode)) {
                 desc.src1 = prop_vector_operand_tensor(
                     src1_dtype, 0x11000u,
-                    desc.broadcast1, src1_nibble);
+                    desc.broadcast1);
             }
             if (opcode == NPU_VECTOR_FMA) {
                 desc.src2 = prop_vector_operand_tensor(
                     NPU_DTYPE_INT32, 0x12000u,
-                    desc.broadcast2, 0u);
+                    desc.broadcast2);
             }
             desc.dst = prop_vector_operand_tensor(
                 dst_dtype, 0x14000u,
-                NPU_BROADCAST_NONE, 0u);
+                NPU_BROADCAST_NONE);
             desc.mask = prop_vector_operand_tensor(
                 NPU_DTYPE_INT8, 0x15000u,
-                NPU_BROADCAST_NONE, 0u);
+                NPU_BROADCAST_NONE);
             desc.compare_mode =
                 (npu_compare_t)(variant % 6u);
             desc.overflow_mode = NPU_OVERFLOW_SATURATE;
@@ -868,9 +811,6 @@ static int prop_test_vector_properties(void)
                 seen_broadcast2[(uint32_t)desc.broadcast2] = 1u;
             }
             seen_mask[desc.mask_enable != 0u ? 1u : 0u] = 1u;
-            if (dst_dtype == NPU_DTYPE_INT4) {
-                seen_int4_tail = 1u;
-            }
 
             prop_fill_bytes(
                 prop_l1 + (size_t)desc.src0.addr,
@@ -987,19 +927,6 @@ static int prop_test_vector_properties(void)
                         prop_saturate(expected, dst_dtype));
                 }
 
-                if (dst_dtype == NPU_DTYPE_INT4) {
-                    uint8_t high;
-                    uint64_t offset =
-                        prop_tensor_offset(
-                            &desc.dst, 0u, row,
-                            row_length - 1u, &high);
-
-                    PROP_CHECK(high == 0u);
-                    PROP_CHECK(
-                        (prop_l1[(size_t)desc.dst.addr +
-                                 (size_t)offset] &
-                         0xf0u) == 0u);
-                }
             }
 
             for (element = PROP_VECTOR_VALID_LENGTH;
@@ -1011,10 +938,6 @@ static int prop_test_vector_properties(void)
                         PROP_VECTOR_ROWS - 1u,
                         element, dst_dtype);
 
-                if (dst_dtype == NPU_DTYPE_INT4 &&
-                    element == PROP_VECTOR_VALID_LENGTH) {
-                    expected = 0;
-                }
                 PROP_CHECK(
                     prop_tensor_load(
                         &desc.dst, 0u,
@@ -1022,32 +945,6 @@ static int prop_test_vector_properties(void)
                         element) == expected);
             }
 
-            if (dst_dtype == NPU_DTYPE_INT4) {
-                uint32_t row_bytes =
-                    prop_row_storage_bytes(
-                        dst_dtype, 0u,
-                        PROP_VECTOR_LENGTH);
-
-                for (row = 0u;
-                     row < PROP_VECTOR_ROWS;
-                     row++) {
-                    uint64_t padding =
-                        desc.dst.addr +
-                        (uint64_t)row *
-                            desc.dst.row_stride_bytes +
-                        row_bytes;
-                    uint32_t pad;
-
-                    for (pad = row_bytes;
-                         pad < desc.dst.row_stride_bytes;
-                         pad++) {
-                        PROP_CHECK(
-                            prop_l1[(size_t)padding +
-                                    (pad - row_bytes)] ==
-                            0xccu);
-                    }
-                }
-            }
         }
     }
     for (opcode_index = 0u; opcode_index < 4u; opcode_index++) {
@@ -1056,7 +953,6 @@ static int prop_test_vector_properties(void)
         PROP_CHECK(seen_broadcast2[opcode_index] != 0u);
     }
     PROP_CHECK(seen_mask[0] != 0u && seen_mask[1] != 0u);
-    PROP_CHECK(seen_int4_tail != 0u);
     return 0;
 }
 
@@ -1078,8 +974,7 @@ static npu_dma_desc_t prop_dma_base(void)
 static uint64_t prop_dma_element_offset(
     const npu_dma_desc_t *desc,
     int source,
-    const uint32_t index[NPU_MAX_DMA_RANK],
-    uint8_t *high_nibble)
+    const uint32_t index[NPU_MAX_DMA_RANK])
 {
     const uint32_t *stride =
         source != 0
@@ -1087,8 +982,6 @@ static uint64_t prop_dma_element_offset(
             : desc->dst_stride_bytes;
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t start =
-        source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t offset = 0u;
     uint32_t dimension;
 
@@ -1098,18 +991,9 @@ static uint64_t prop_dma_element_offset(
         offset +=
             (uint64_t)index[dimension] * stride[dimension];
     }
-    if (dtype == NPU_DTYPE_INT4) {
-        uint64_t half =
-            (uint64_t)start + index[desc->rank - 1u];
-
-        offset += half / 2u;
-        *high_nibble = (uint8_t)(half & 1u);
-    } else {
-        offset +=
-            (uint64_t)index[desc->rank - 1u] *
-            prop_dtype_bytes(dtype);
-        *high_nibble = 0u;
-    }
+    offset +=
+        (uint64_t)index[desc->rank - 1u] *
+        prop_dtype_bytes(dtype);
     return offset;
 }
 
@@ -1125,15 +1009,13 @@ static void prop_dma_store_element(
         source != 0 ? desc->src_dtype : desc->dst_dtype;
     uint64_t base =
         source != 0 ? desc->src_addr : desc->dst_addr;
-    uint8_t high;
     uint64_t offset =
-        prop_dma_element_offset(desc, source, index, &high);
+        prop_dma_element_offset(desc, source, index);
     npu_tensor_t scalar =
         prop_tensor(dtype, base + offset,
                     prop_dtype_bytes(dtype), 0u, 0u);
 
     scalar.space = space;
-    scalar.start_nibble = high;
     prop_tensor_store(&scalar, 0u, 0u, 0u, value);
 }
 
@@ -1148,15 +1030,13 @@ static int32_t prop_dma_load_element(
         source != 0 ? desc->src_dtype : desc->dst_dtype;
     uint64_t base =
         source != 0 ? desc->src_addr : desc->dst_addr;
-    uint8_t high;
     uint64_t offset =
-        prop_dma_element_offset(desc, source, index, &high);
+        prop_dma_element_offset(desc, source, index);
     npu_tensor_t scalar =
         prop_tensor(dtype, base + offset,
                     prop_dtype_bytes(dtype), 0u, 0u);
 
     scalar.space = space;
-    scalar.start_nibble = high;
     return prop_tensor_load(&scalar, 0u, 0u, 0u);
 }
 
@@ -1228,11 +1108,11 @@ static int prop_test_dma_copy_1d(void)
         desc.src_addr = 0x21000u;
         desc.dst_addr = 0x3000u;
         desc.src_region_bytes = 5u;
-        desc.dst_region_bytes = 3u;
+        desc.dst_region_bytes = 5u;
         desc.shape[0] = 5u;
         desc.src_dtype = NPU_DTYPE_INT8;
-        desc.dst_dtype = NPU_DTYPE_INT4;
-        desc.convert_mode = NPU_DMA_PACK_INT4;
+        desc.dst_dtype = NPU_DTYPE_INT8;
+        desc.convert_mode = NPU_DMA_CONVERT_RESERVED;
         prop_fill_bytes(prop_ddr + (size_t)desc.dst_addr,
                         5u, 0xeeu);
         for (index = 0u; index < 5u; index++) {
@@ -1243,21 +1123,10 @@ static int prop_test_dma_copy_1d(void)
             npu_dma_execute(&prop_model,
                             NPU_DMA_COPY_1D,
                             &desc, &progress),
-            NPU_STATUS_SUCCESS);
-        PROP_CHECK(progress == 3u);
-        for (index = 0u; index < 5u; index++) {
-            uint32_t logical[NPU_MAX_DMA_RANK] =
-                {index, 0u, 0u, 0u, 0u};
-
-            PROP_CHECK(
-                prop_dma_load_element(
-                    &desc, 0, logical) == values[index]);
-        }
-        PROP_CHECK(
-            (prop_ddr[(size_t)desc.dst_addr + 2u] &
-             0xf0u) == 0u);
-        PROP_CHECK(
-            prop_ddr[(size_t)desc.dst_addr + 3u] == 0xeeu);
+            NPU_STATUS_DTYPE_UNSUPPORTED);
+        PROP_CHECK(progress == 0u);
+        PROP_CHECK(prop_bytes_are(
+            prop_ddr + (size_t)desc.dst_addr, 5u, 0xeeu));
     }
 
     {
@@ -1270,15 +1139,14 @@ static int prop_test_dma_copy_1d(void)
         desc.dst_space = NPU_SPACE_L1;
         desc.src_addr = 0x3100u;
         desc.dst_addr = 0x22000u;
-        desc.src_region_bytes = 3u;
-        desc.dst_region_bytes = 5u;
+        desc.src_region_bytes = 10u;
+        desc.dst_region_bytes = 20u;
         desc.shape[0] = 5u;
-        desc.src_dtype = NPU_DTYPE_INT4;
-        desc.dst_dtype = NPU_DTYPE_INT8;
-        desc.src_nibble = 1u;
+        desc.src_dtype = NPU_DTYPE_INT16;
+        desc.dst_dtype = NPU_DTYPE_INT32;
         desc.convert_mode = NPU_DMA_SIGN_EXTEND;
-        prop_fill_bytes(prop_ddr + (size_t)desc.src_addr, 3u, 0u);
-        prop_fill_bytes(prop_l1 + (size_t)desc.dst_addr, 7u, 0xacu);
+        prop_fill_bytes(prop_ddr + (size_t)desc.src_addr, 10u, 0u);
+        prop_fill_bytes(prop_l1 + (size_t)desc.dst_addr, 21u, 0xacu);
         for (index = 0u; index < 5u; index++) {
             uint32_t logical[NPU_MAX_DMA_RANK] =
                 {index, 0u, 0u, 0u, 0u};
@@ -1291,7 +1159,7 @@ static int prop_test_dma_copy_1d(void)
                             NPU_DMA_COPY_1D,
                             &desc, &progress),
             NPU_STATUS_SUCCESS);
-        PROP_CHECK(progress == 5u);
+        PROP_CHECK(progress == 20u);
         for (index = 0u; index < 5u; index++) {
             uint32_t logical[NPU_MAX_DMA_RANK] =
                 {index, 0u, 0u, 0u, 0u};
@@ -1301,7 +1169,7 @@ static int prop_test_dma_copy_1d(void)
                     &desc, 0, logical) == values[index]);
         }
         PROP_CHECK(
-            prop_l1[(size_t)desc.dst_addr + 5u] == 0xacu);
+            prop_l1[(size_t)desc.dst_addr + 20u] == 0xacu);
     }
     return 0;
 }
@@ -1322,8 +1190,8 @@ static int prop_test_dma_copy_nd(void)
     desc.rank = 3u;
     desc.src_space = NPU_SPACE_L1;
     desc.dst_space = NPU_SPACE_DDR;
-    desc.src_dtype = NPU_DTYPE_INT4;
-    desc.dst_dtype = NPU_DTYPE_INT4;
+    desc.src_dtype = NPU_DTYPE_INT8;
+    desc.dst_dtype = NPU_DTYPE_INT8;
     desc.src_addr = 0x23000u;
     desc.dst_addr = 0x4000u;
     desc.shape[0] = 2u;
@@ -1331,11 +1199,10 @@ static int prop_test_dma_copy_nd(void)
     desc.shape[2] = 5u;
     desc.src_stride_bytes[0] = 13u;
     desc.src_stride_bytes[1] = 5u;
-    desc.dst_stride_bytes[0] = 11u;
-    desc.dst_stride_bytes[1] = 4u;
-    desc.src_nibble = 1u;
-    desc.src_region_bytes = 21u;
-    desc.dst_region_bytes = 18u;
+    desc.dst_stride_bytes[0] = 17u;
+    desc.dst_stride_bytes[1] = 7u;
+    desc.src_region_bytes = 23u;
+    desc.dst_region_bytes = 29u;
     dst_span = desc.dst_region_bytes;
     prop_fill_bytes(prop_l1 + (size_t)desc.src_addr,
                     (size_t)desc.src_region_bytes, 0u);
@@ -1352,7 +1219,6 @@ static int prop_test_dma_copy_nd(void)
                                element * 3u) %
                               16u) -
                     8;
-                uint8_t high;
                 uint64_t offset;
 
                 index[0] = outer0;
@@ -1361,7 +1227,7 @@ static int prop_test_dma_copy_nd(void)
                 prop_dma_store_element(
                     &desc, 1, index, value);
                 offset = prop_dma_element_offset(
-                    &desc, 0, index, &high);
+                    &desc, 0, index);
                 written[(size_t)offset] = 1u;
             }
         }
@@ -1372,7 +1238,7 @@ static int prop_test_dma_copy_nd(void)
                         NPU_DMA_COPY_ND,
                         &desc, &progress),
         NPU_STATUS_SUCCESS);
-    PROP_CHECK(progress == 12u);
+    PROP_CHECK(progress == 20u);
     for (outer0 = 0u; outer0 < 2u; outer0++) {
         for (outer1 = 0u; outer1 < 2u; outer1++) {
             for (element = 0u; element < 5u; element++) {
@@ -1413,53 +1279,53 @@ static int prop_test_dma_fill(void)
     desc.rank = 2u;
     desc.src_space = NPU_SPACE_L1;
     desc.dst_space = NPU_SPACE_DDR;
-    desc.src_dtype = NPU_DTYPE_INT4;
-    desc.dst_dtype = NPU_DTYPE_INT4;
+    desc.src_dtype = NPU_DTYPE_RESERVED;
+    desc.dst_dtype = NPU_DTYPE_INT8;
     desc.src_addr = 0u;
     desc.dst_addr = 0x5000u;
     desc.src_region_bytes = 0u;
-    desc.dst_region_bytes = 11u;
+    desc.dst_region_bytes = 19u;
     desc.shape[0] = 3u;
     desc.shape[1] = 5u;
-    desc.dst_stride_bytes[0] = 4u;
+    desc.dst_stride_bytes[0] = 7u;
     desc.fill_value = 0x0du;
     prop_fill_bytes(prop_ddr + (size_t)desc.dst_addr,
-                    12u, 0x9eu);
+                    20u, 0x9eu);
 
     PROP_CHECK_STATUS(
         npu_dma_execute(&prop_model,
                         NPU_DMA_FILL,
                         &desc, &progress),
         NPU_STATUS_SUCCESS);
-    PROP_CHECK(progress == 9u);
+    PROP_CHECK(progress == 15u);
     for (row = 0u; row < 3u; row++) {
         for (element = 0u; element < 5u; element++) {
             index[0] = row;
             index[1] = element;
             PROP_CHECK(
                 prop_dma_load_element(
-                    &desc, 0, index) == -3);
+                    &desc, 0, index) == 13);
         }
-        PROP_CHECK(
-            (prop_ddr[(size_t)desc.dst_addr +
-                      (size_t)row * 4u + 2u] &
-             0xf0u) == 0u);
         if (row != 2u) {
             PROP_CHECK(
                 prop_ddr[(size_t)desc.dst_addr +
-                         (size_t)row * 4u + 3u] ==
+                         (size_t)row * 7u + 5u] ==
+                0x9eu);
+            PROP_CHECK(
+                prop_ddr[(size_t)desc.dst_addr +
+                         (size_t)row * 7u + 6u] ==
                 0x9eu);
         }
     }
     PROP_CHECK(
-        prop_ddr[(size_t)desc.dst_addr + 11u] == 0x9eu);
+        prop_ddr[(size_t)desc.dst_addr + 19u] == 0x9eu);
     return 0;
 }
 
-static int prop_test_dma_transpose_int4(void)
+static int prop_test_dma_transpose_int16(void)
 {
     npu_dma_desc_t desc = prop_dma_base();
-    uint8_t written[16];
+    uint8_t written[40];
     uint32_t index[NPU_MAX_DMA_RANK] =
         {0u, 0u, 0u, 0u, 0u};
     uint32_t row;
@@ -1471,21 +1337,20 @@ static int prop_test_dma_transpose_int4(void)
     desc.rank = 2u;
     desc.src_space = NPU_SPACE_DDR;
     desc.dst_space = NPU_SPACE_L1;
-    desc.src_dtype = NPU_DTYPE_INT4;
-    desc.dst_dtype = NPU_DTYPE_INT4;
+    desc.src_dtype = NPU_DTYPE_INT16;
+    desc.dst_dtype = NPU_DTYPE_INT16;
     desc.src_addr = 0x6000u;
     desc.dst_addr = 0x24000u;
-    desc.src_region_bytes = 11u;
-    desc.dst_region_bytes = 14u;
+    desc.src_region_bytes = 34u;
+    desc.dst_region_bytes = 38u;
     desc.shape[0] = 3u;
     desc.shape[1] = 5u;
-    desc.src_stride_bytes[0] = 4u;
-    desc.dst_stride_bytes[0] = 3u;
-    desc.src_nibble = 1u;
+    desc.src_stride_bytes[0] = 12u;
+    desc.dst_stride_bytes[0] = 8u;
     prop_fill_bytes(prop_ddr + (size_t)desc.src_addr,
-                    11u, 0u);
+                    34u, 0u);
     prop_fill_bytes(prop_l1 + (size_t)desc.dst_addr,
-                    14u, 0xadu);
+                    40u, 0xadu);
     prop_fill_bytes(written, sizeof(written), 0u);
 
     for (row = 0u; row < 3u; row++) {
@@ -1498,7 +1363,8 @@ static int prop_test_dma_transpose_int4(void)
             index[1] = col;
             prop_dma_store_element(
                 &desc, 1, index, value);
-            written[col * 3u + row / 2u] = 1u;
+            written[col * 8u + row * 2u] = 1u;
+            written[col * 8u + row * 2u + 1u] = 1u;
         }
     }
 
@@ -1507,9 +1373,9 @@ static int prop_test_dma_transpose_int4(void)
                         NPU_DMA_TRANSPOSE_2D,
                         &desc, &progress),
         NPU_STATUS_SUCCESS);
-    PROP_CHECK(progress == 10u);
+    PROP_CHECK(progress == 30u);
     destination =
-        prop_tensor(NPU_DTYPE_INT4, desc.dst_addr,
+        prop_tensor(NPU_DTYPE_INT16, desc.dst_addr,
                     desc.dst_region_bytes,
                     desc.dst_stride_bytes[0], 0u);
     for (col = 0u; col < 5u; col++) {
@@ -1523,12 +1389,8 @@ static int prop_test_dma_transpose_int4(void)
                     &destination, 0u,
                     col, row) == expected);
         }
-        PROP_CHECK(
-            (prop_l1[(size_t)desc.dst_addr +
-                     (size_t)col * 3u + 1u] &
-             0xf0u) == 0u);
     }
-    for (byte = 0u; byte < 14u; byte++) {
+    for (byte = 0u; byte < 38u; byte++) {
         if (written[byte] == 0u) {
             PROP_CHECK(
                 prop_l1[(size_t)desc.dst_addr + byte] == 0xadu);
@@ -1696,7 +1558,7 @@ static int prop_test_dma_properties(void)
     if (line != 0) {
         return line;
     }
-    line = prop_test_dma_transpose_int4();
+    line = prop_test_dma_transpose_int16();
     if (line != 0) {
         return line;
     }
@@ -1884,10 +1746,10 @@ static int prop_test_dma_no_write_errors(void)
         desc.dst_addr = 0x33200u;
         desc.shape[0] = 3u;
         desc.src_region_bytes = 3u;
-        desc.dst_region_bytes = 2u;
+        desc.dst_region_bytes = 3u;
         desc.src_dtype = NPU_DTYPE_INT8;
-        desc.dst_dtype = NPU_DTYPE_INT4;
-        desc.convert_mode = NPU_DMA_PACK_INT4;
+        desc.dst_dtype = NPU_DTYPE_INT8;
+        desc.convert_mode = NPU_DMA_CONVERT_RESERVED;
         prop_ddr[(size_t)desc.src_addr] = 1u;
         prop_ddr[(size_t)desc.src_addr + 1u] = 2u;
         prop_ddr[(size_t)desc.src_addr + 2u] = 8u;
@@ -1898,7 +1760,7 @@ static int prop_test_dma_no_write_errors(void)
             npu_dma_execute(&prop_model,
                             NPU_DMA_COPY_1D,
                             &desc, &progress),
-            NPU_STATUS_NUMERIC_EXCEPTION);
+            NPU_STATUS_DTYPE_UNSUPPORTED);
         PROP_CHECK(progress == 0u);
         PROP_CHECK(prop_bytes_are(
             prop_l1 + (size_t)desc.dst_addr, 5u, 0x63u));

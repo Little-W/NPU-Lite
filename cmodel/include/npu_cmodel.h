@@ -44,14 +44,13 @@ extern "C" {
 #define NPU_DONE_ABORT_DRAINED (1u << 2)
 
 typedef enum {
-    NPU_DTYPE_INT4 = 0,
+    /*
+     * Code 0 is retained for zero-filled, unused descriptor fields.  It is
+     * not a tensor data type and must be rejected for every used operand.
+     */
+    NPU_DTYPE_RESERVED = 0,
     NPU_DTYPE_INT8 = 1,
     NPU_DTYPE_INT32 = 2,
-    /*
-     * Descriptor dtype fields are two bits wide.  Code 3 was reserved in
-     * The value 3 was previously unused, so INT16 uses it without changing INT32
-     * encoding.
-     */
     NPU_DTYPE_INT16 = 3
 } npu_dtype_t;
 
@@ -172,7 +171,7 @@ typedef enum {
     NPU_DMA_CONVERT_NONE = 0,
     NPU_DMA_SIGN_EXTEND = 1,
     NPU_DMA_SATURATE_NARROW = 2,
-    NPU_DMA_PACK_INT4 = 3
+    NPU_DMA_CONVERT_RESERVED = 3
 } npu_dma_convert_t;
 
 typedef enum {
@@ -255,7 +254,6 @@ typedef struct {
     uint32_t row_stride_bytes;
     uint32_t elem_stride_bytes;
     uint32_t batch_stride_bytes;
-    uint8_t start_nibble;
 } npu_tensor_t;
 
 typedef struct {
@@ -306,8 +304,6 @@ typedef struct {
     uint32_t segment_count;
     uint32_t segment_bytes;
     uint32_t segment_stride;
-    uint8_t src_nibble;
-    uint8_t dst_nibble;
     uint8_t burst_beats;
     uint8_t max_outstanding;
 } npu_dma_desc_t;
@@ -691,8 +687,6 @@ npu_status_t npu_tensor_write(npu_model_t *model,
                               uint32_t element,
                               int32_t value);
 
-int8_t npu_int4_unpack(uint8_t packed, uint8_t high_nibble);
-uint8_t npu_int4_insert(uint8_t packed, uint8_t high_nibble, int32_t value);
 int64_t npu_round_shift(int64_t value,
                         int32_t shift,
                         npu_round_mode_t mode);

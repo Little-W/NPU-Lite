@@ -100,7 +100,6 @@ module tb_npu_matrix_dual_context;
   logic saw_gemm_progress_during_overlap;
   logic saw_l1_conflict;
   logic saw_pe_conflict;
-  logic saw_scalar_int4;
   logic saw_scalar_int8;
   logic saw_scalar_int16;
 
@@ -509,7 +508,6 @@ module tb_npu_matrix_dual_context;
       saw_gemm_progress_during_overlap <= 1'b0;
       saw_l1_conflict <= 1'b0;
       saw_pe_conflict <= 1'b0;
-      saw_scalar_int4 <= 1'b0;
       saw_scalar_int8 <= 1'b0;
       saw_scalar_int16 <= 1'b0;
     end else begin
@@ -567,14 +565,6 @@ module tb_npu_matrix_dual_context;
 
       if (context_pe_accept[1]) begin
         case (context1_command_id)
-          12'h210:
-            if (
-              dut.context_pe_req_dtype_a[1] ==
-                NPU_DTYPE_INT4 &&
-              dut.context_pe_req_dtype_b[1] ==
-                NPU_DTYPE_INT4
-            )
-              saw_scalar_int4 <= 1'b1;
           12'h211:
             if (
               dut.context_pe_req_dtype_a[1] ==
@@ -769,22 +759,23 @@ module tb_npu_matrix_dual_context;
     );
     wait_for_done_count(3);
 
-    u_l1.mem[DTYPE_A] = 8'h02;
-    u_l1.mem[DTYPE_B] = 8'h03;
-    write_i32(DTYPE_C, 32'sd0);
     submit_task(
       NPU_MATRIX_GEMM,
       12'h210,
       build_scalar_gemm_desc(
-        NPU_DTYPE_INT4, 8'd1, 8'd3, 1
+        NPU_DTYPE_RESERVED, 8'd0, 8'd0, 1
       )
     );
     wait_for_done_count(4);
-    if (read_i32(DTYPE_C) != 6)
+    if (
+      completed_id[3] != 12'h210 ||
+      completed_status[3] != NPU_STATUS_BAD_DESC
+    )
       $fatal(
         1,
-        "scalar INT4 GEMM result mismatch got=%0d expected=6",
-        read_i32(DTYPE_C)
+        "reserved dtype completion mismatch id=%h status=%h",
+        completed_id[3],
+        completed_status[3]
       );
 
     u_l1.mem[DTYPE_A] = 8'h04;
@@ -825,14 +816,12 @@ module tb_npu_matrix_dual_context;
         read_i32(DTYPE_C)
       );
     if (
-      !saw_scalar_int4 ||
       !saw_scalar_int8 ||
       !saw_scalar_int16
     )
       $fatal(
         1,
-        "scalar dtype coverage missing INT4/INT8/INT16=%0b/%0b/%0b",
-        saw_scalar_int4,
+        "scalar dtype coverage missing INT8/INT16=%0b/%0b",
         saw_scalar_int8,
         saw_scalar_int16
       );

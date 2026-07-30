@@ -151,7 +151,7 @@ static void engine_test_common(uint8_t *descriptor,
 static void engine_test_dma_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = engine_test_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, NPU_SCALE_NONE, 0u, 0u);
 
@@ -174,7 +174,7 @@ static void engine_test_dma_descriptor(uint8_t *descriptor)
 static void engine_test_matrix_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = engine_test_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         0u, NPU_SCALE_NONE, 0u, 0u);
 
@@ -208,7 +208,7 @@ static void engine_test_matrix_descriptor(uint8_t *descriptor)
 static void engine_test_vector_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = engine_test_numeric(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         1u, NPU_SCALE_PER_TENSOR, 0u, 0u);
 
@@ -242,7 +242,7 @@ static void engine_test_vector_partial_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = engine_test_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, NPU_SCALE_PER_TENSOR, 0u, 0u);
 
@@ -273,7 +273,7 @@ static void engine_test_vector_partial_descriptor(
 static void engine_test_complex_descriptor(uint8_t *descriptor)
 {
     uint32_t numeric = engine_test_numeric(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, NPU_SCALE_PER_TENSOR, 0u, 1u);
 

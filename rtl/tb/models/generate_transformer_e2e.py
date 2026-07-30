@@ -49,13 +49,11 @@ def output_store_write_requests(result: object) -> int:
     """Count AXI write requests made by the generated output-store tasks."""
 
     elements_per_beat = {
-        "int4": 16,
         "int8": 8,
         "int16": 4,
         "int32": 2,
     }
     bytes_per_element = {
-        "int4": 0,
         "int8": 1,
         "int16": 2,
         "int32": 4,
@@ -91,16 +89,16 @@ def output_store_write_requests(result: object) -> int:
         remaining = int(dma["shape"][0])
         source_addr = int(source["addr"])
         destination_addr = int(destination["addr"])
-        source_nibble = int(dma.get("src_nibble", 0))
-        destination_nibble = int(dma.get("dst_nibble", 0))
+        if "src_nibble" in dma or "dst_nibble" in dma:
+            raise RuntimeError(
+                f"reserved output-store fields are present in {task.name}"
+            )
         per_beat = elements_per_beat[dtype]
         element_bytes = bytes_per_element[dtype]
         while remaining:
             can_use_full_beat = (
                 source_addr % 8 == 0
                 and destination_addr % 8 == 0
-                and source_nibble == 0
-                and destination_nibble == 0
                 and remaining >= per_beat
             )
             if can_use_full_beat:
@@ -109,16 +107,8 @@ def output_store_write_requests(result: object) -> int:
                 destination_addr += 8
             else:
                 remaining -= 1
-                if dtype == "int4":
-                    source_nibble ^= 1
-                    destination_nibble ^= 1
-                    if source_nibble == 0:
-                        source_addr += 1
-                    if destination_nibble == 0:
-                        destination_addr += 1
-                else:
-                    source_addr += element_bytes
-                    destination_addr += element_bytes
+                source_addr += element_bytes
+                destination_addr += element_bytes
             writes += 1
     if store_count == 0:
         raise RuntimeError("fixture has no output-store task")

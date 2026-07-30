@@ -16,14 +16,12 @@ module dip_simd_dot_product (
 
   localparam logic [1:0] MODE_INT16 = 2'b00;
   localparam logic [1:0] MODE_INT8  = 2'b01;
-  localparam logic [1:0] MODE_INT4  = 2'b10;
 
   /*
-   * Sixteen signed 16-bit multiplier lanes cover the largest INT4 case.
-   * Vivado may place each lane in a DSP48.  INT16 uses one lane, INT8 uses
-   * four, and INT4 uses all sixteen.  Direct signed products remove the
-   * radix-digit reconstruction tree while retaining the three registered
-   * stages expected by the surrounding systolic array.
+   * Sixteen signed 16-bit multiplier lanes are retained by this legacy
+   * module. INT16 uses one lane and INT8 uses four lanes. Direct signed
+   * products retain the three registered stages expected by the surrounding
+   * systolic array.
    */
   logic signed [15:0] multiplier_a [0:15];
   logic signed [15:0] multiplier_b [0:15];
@@ -41,8 +39,8 @@ module dip_simd_dot_product (
   );
     case (requested_mode)
       MODE_INT8: return MODE_INT8;
-      MODE_INT4: return MODE_INT4;
-      default:   return MODE_INT16;
+      MODE_INT16: return MODE_INT16;
+      default: return 2'b11;
     endcase
   endfunction
 
@@ -50,12 +48,6 @@ module dip_simd_dot_product (
     input logic [7:0] value
   );
     return $signed({{8{value[7]}}, value});
-  endfunction
-
-  function automatic logic signed [15:0] extend_int4(
-    input logic [3:0] value
-  );
-    return $signed({{12{value[3]}}, value});
   endfunction
 
   function automatic logic signed [39:0] extend_product(
@@ -67,15 +59,11 @@ module dip_simd_dot_product (
   always_comb begin : configure_multiplier_lanes
     logic [7:0] data_int8;
     logic [7:0] weight_int8;
-    logic [3:0] data_int4;
-    logic [3:0] weight_int4;
     logic [3:0] lane;
     logic [3:0] data_index;
 
     data_int8 = 8'd0;
     weight_int8 = 8'd0;
-    data_int4 = 4'd0;
-    weight_int4 = 4'd0;
     lane = 0;
     data_index = 0;
     for (int unsigned clear_lane = 0;
@@ -107,32 +95,11 @@ module dip_simd_dot_product (
         end
       end
 
-      MODE_INT4: begin
-        for (int unsigned output_lane = 0;
-             output_lane < 4; output_lane++) begin
-          for (int unsigned k_lane = 0;
-               k_lane < 4; k_lane++) begin
-            lane = 4'(output_lane * 4 + k_lane);
-            data_index = 4'(k_lane + output_lane);
-            if (data_index < 4)
-              data_int4 = data_i[data_index * 4 +: 4];
-            else
-              data_int4 =
-                data_neighbor_i[(data_index - 4) * 4 +: 4];
-            weight_int4 =
-              weight_bank_i[
-                k_lane * 16 + output_lane * 4 +: 4
-              ];
-            multiplier_a[lane] = extend_int4(data_int4);
-            multiplier_b[lane] = extend_int4(weight_int4);
-          end
-        end
-      end
-
-      default: begin
+      MODE_INT16: begin
         multiplier_a[0] = $signed(data_i);
         multiplier_b[0] = $signed(weight_bank_i[15:0]);
       end
+      default: begin end
     endcase
   end
 
@@ -162,19 +129,9 @@ module dip_simd_dot_product (
           extend_product(product_q[3]);
       end
 
-      MODE_INT4: begin
-        for (int unsigned output_lane = 0;
-             output_lane < 4; output_lane++) begin
-          lane_sum_comb[output_lane] =
-            (extend_product(product_q[output_lane * 4]) +
-             extend_product(product_q[output_lane * 4 + 1])) +
-            (extend_product(product_q[output_lane * 4 + 2]) +
-             extend_product(product_q[output_lane * 4 + 3]));
-        end
-      end
-
-      default:
+      MODE_INT16:
         lane_sum_comb[0] = extend_product(product_q[0]);
+      default: begin end
     endcase
   end
 
@@ -188,22 +145,12 @@ module dip_simd_dot_product (
           lane_sum_q[1][31:0];
       end
 
-      MODE_INT4: begin
-        contribution_comb[0 * 16 +: 16] =
-          lane_sum_q[0][15:0];
-        contribution_comb[1 * 16 +: 16] =
-          lane_sum_q[1][15:0];
-        contribution_comb[2 * 16 +: 16] =
-          lane_sum_q[2][15:0];
-        contribution_comb[3 * 16 +: 16] =
-          lane_sum_q[3][15:0];
-      end
-
-      default:
+      MODE_INT16:
         contribution_comb = {
           {32{lane_sum_q[0][31]}},
           lane_sum_q[0][31:0]
         };
+      default: begin end
     endcase
   end
 

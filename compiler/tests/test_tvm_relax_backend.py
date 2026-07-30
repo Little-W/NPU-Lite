@@ -1,0 +1,741 @@
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import npu_model_compiler
+import tvm_relax_backend
+
+
+def tensor(
+    name: str,
+    shape: list[int],
+    dtype: str,
+    *,
+    scale: float | None = None,
+) -> dict:
+    result = {"name": name, "shape": shape, "dtype": dtype}
+    if scale is not None:
+        result["scale"] = scale
+    return result
+
+
+def external_function(
+    *,
+    inputs: list[dict],
+    constants: list[dict],
+    nodes: list[dict],
+    outputs: list[str | dict],
+    tensors: list[dict] | None = None,
+    symbol: str = "fused_transformer_block",
+) -> dict:
+    result = {
+        "schema_version": 1,
+        "attrs": {
+            "Codegen": "transformer_npu",
+            "global_symbol": symbol,
+        },
+        "inputs": inputs,
+        "constants": constants,
+        "nodes": nodes,
+        "outputs": outputs,
+    }
+    if tensors is not None:
+        result["tensors"] = tensors
+    return result
+
+
+def matmul_add_relu_description(dtype: str = "int8") -> dict:
+    return external_function(
+        symbol=f"fused_projection_{dtype}",
+        inputs=[tensor("x", [2, 4], dtype, scale=0.015625)],
+        constants=[
+            {
+                **tensor("weight", [4, 3], dtype, scale=0.015625),
+                "data": [
+                    1,
+                    0,
+                    -1,
+                    0,
+                    1,
+                    0,
+                    -1,
+                    0,
+                    1,
+                    1,
+                    -1,
+                    0,
+                ],
+            },
+            {
+                **tensor("bias", [3], dtype, scale=0.015625),
+                "data": [1, -2, 3],
+            },
+        ],
+        nodes=[
+            {
+                "name": "projection",
+                "composite": "transformer_npu.matmul",
+                "op": "relax.matmul",
+                "inputs": ["x", "weight"],
+                "outputs": [
+                    tensor(
+                        "projected",
+                        [2, 3],
+                        dtype,
+                        scale=0.015625,
+                    )
+                ],
+                "attrs": {"out_dtype": dtype, "output_shift": 0},
+            },
+            {
+                "name": "bias_add",
+                "composite": "transformer_npu.add",
+                "op": "relax.add",
+                "inputs": ["projected", "bias"],
+                "outputs": [
+                    tensor(
+                        "biased",
+                        [2, 3],
+                        dtype,
+                        scale=0.015625,
+                    )
+                ],
+                "attrs": {"scale": 0.015625},
+            },
+            {
+                "name": "activation",
+                "composite": "transformer_npu.relu",
+                "op": "relax.nn.relu",
+                "inputs": ["biased"],
+                "outputs": [
+                    tensor(
+                        "output",
+                        [2, 3],
+                        dtype,
+                        scale=0.015625,
+                    )
+                ],
+            },
+        ],
+        outputs=["output"],
+    )
+
+
+class TvmRelaxBackendTests(unittest.TestCase):
+    def test_matmul_add_relu_becomes_existing_model_document(self) -> None:
+        description = matmul_add_relu_description()
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description,
+            source_name="partition.json",
+        )
+
+        self.assertEqual(document["schema_version"], 1)
+        self.assertEqual(document["model"]["name"], "fused_projection_int8")
+        self.assertEqual(
+            document["frontend"]["codegen"],
+            "transformer_npu",
+        )
+        self.assertEqual(
+            document["frontend"]["composites"],
+            [
+                "transformer_npu.matmul",
+                "transformer_npu.add",
+                "transformer_npu.relu",
+            ],
+        )
+        self.assertEqual(
+            [item["type"] for item in document["operators"]],
+            ["MatMul", "Add", "ReLU"],
+        )
+        self.assertNotIn("nodes", document)
+        self.assertNotIn("composite", document["operators"][0])
+
+        result = npu_model_compiler.compile_model_document(
+            document,
+            npu_model_compiler.TargetConfig(),
+        )
+        self.assertEqual(result.tensors["output"].shape, (2, 3))
+        self.assertEqual(result.tensors["output"].dtype, "int8")
+        opcodes = {task.opcode for task in result.tasks}
+        self.assertIn("GEMM", opcodes)
+        self.assertIn("ADD", opcodes)
+        self.assertIn("RELU", opcodes)
+
+    def test_int16_matmul_add_relu_compiles(self) -> None:
+        result = tvm_relax_backend.compile_relax_function(
+            matmul_add_relu_description("int16")
+        )
+        self.assertEqual(result.tensors["x"].dtype, "int16")
+        self.assertEqual(result.tensors["weight"].dtype, "int16")
+        self.assertEqual(result.tensors["output"].dtype, "int16")
+        self.assertTrue(result.command_image)
+        self.assertTrue(result.constant_image)
+
+    def test_int4_external_tensor_is_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "supports int8, int16",
+        ):
+            tvm_relax_backend.compile_relax_function(
+                matmul_add_relu_description("int4")
+            )
+
+    def test_rank3_matmul_is_flattened_for_existing_compiler(self) -> None:
+        description = external_function(
+            symbol="fused_rank3_projection",
+            inputs=[tensor("x", [2, 2, 3], "int8")],
+            constants=[
+                {
+                    **tensor("weight", [3, 4], "int8"),
+                    "data": [
+                        1,
+                        2,
+                        -1,
+                        0,
+                        0,
+                        -1,
+                        1,
+                        2,
+                        2,
+                        0,
+                        1,
+                        -1,
+                    ],
+                }
+            ],
+            nodes=[
+                {
+                    "name": "projection",
+                    "composite": "transformer_npu.matmul",
+                    "op": "relax.matmul",
+                    "inputs": ["x", "weight"],
+                    "outputs": [tensor("output", [2, 2, 4], "int32")],
+                    "attrs": {"out_dtype": "int32"},
+                }
+            ],
+            outputs=[tensor("output", [2, 2, 4], "int32")],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        self.assertEqual(document["inputs"][0]["shape"], [4, 3])
+        output = next(
+            item for item in document["tensors"] if item["name"] == "output"
+        )
+        self.assertEqual(output["shape"], [4, 4])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        self.assertEqual(result.tensors["x"].shape, (4, 3))
+        self.assertEqual(result.tensors["output"].shape, (4, 4))
+        self.assertEqual(result.tensors["output"].dtype, "int32")
+
+    def test_int16_tanh_and_sigmoid_scales_are_preserved(self) -> None:
+        description = external_function(
+            symbol="fused_recurrent_activation",
+            inputs=[tensor("x", [2, 8], "int16", scale=0.015625)],
+            constants=[],
+            nodes=[
+                {
+                    "name": "gate_tanh",
+                    "composite": "transformer_npu.tanh",
+                    "op": "relax.tanh",
+                    "inputs": ["x"],
+                    "outputs": [
+                        tensor(
+                            "tanh_out",
+                            [2, 8],
+                            "int16",
+                            scale=0.015625,
+                        )
+                    ],
+                },
+                {
+                    "name": "gate_sigmoid",
+                    "composite": "transformer_npu.sigmoid",
+                    "op": "relax.sigmoid",
+                    "inputs": ["tanh_out"],
+                    "outputs": [
+                        tensor(
+                            "output",
+                            [2, 8],
+                            "int16",
+                            scale=0.015625,
+                        )
+                    ],
+                    "attrs": {
+                        "clip_min": -8.0,
+                        "clip_max": 8.0,
+                    },
+                },
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        first, second = document["operators"]
+        self.assertEqual(first["attributes"]["input_scale"], 0.015625)
+        self.assertEqual(first["attributes"]["output_scale"], 0.015625)
+        self.assertEqual(second["attributes"]["input_scale"], 0.015625)
+        self.assertEqual(second["attributes"]["output_scale"], 0.015625)
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        activations = [
+            task
+            for task in result.tasks
+            if task.opcode == "ACT"
+        ]
+        self.assertEqual(
+            [task.descriptor["complex"]["function"] for task in activations],
+            ["tanh", "sigmoid"],
+        )
+        self.assertTrue(
+            all(
+                task.descriptor["complex"]["src0_scale"] == 0.015625
+                for task in activations
+            )
+        )
+
+    def test_widening_mul_emits_vector_mul_with_int32_output(self) -> None:
+        for dtype, source_stride in (("int8", 1), ("int16", 2)):
+            with self.subTest(dtype=dtype):
+                description = external_function(
+                    symbol=f"fused_mul_{dtype}",
+                    inputs=[
+                        tensor("left", [2, 8], dtype),
+                        tensor("right", [2, 8], dtype),
+                    ],
+                    constants=[],
+                    nodes=[
+                        {
+                            "name": "product",
+                            "composite": "transformer_npu.mul",
+                            "op": "relax.multiply",
+                            "inputs": ["left", "right"],
+                            "outputs": [
+                                tensor("output", [2, 8], "int32")
+                            ],
+                            "attrs": {"out_dtype": "int32"},
+                        }
+                    ],
+                    outputs=["output"],
+                )
+                result = tvm_relax_backend.compile_relax_function(description)
+                task = next(
+                    item for item in result.tasks if item.name == "product"
+                )
+                self.assertEqual(task.engine, "vector")
+                self.assertEqual(task.opcode, "MUL")
+                self.assertEqual(result.tensors["output"].dtype, "int32")
+                self.assertEqual(
+                    task.descriptor["vector"][
+                        "src0_elem_stride_bytes"
+                    ],
+                    source_stride,
+                )
+                self.assertEqual(
+                    task.descriptor["vector"]["dst_elem_stride_bytes"],
+                    4,
+                )
+                assembled = next(
+                    item
+                    for item in result.assembled_operations
+                    if item.name == "product"
+                )
+                self.assertEqual(assembled.engine, "vector")
+                self.assertEqual(assembled.opcode, 18)
+                self.assertEqual(assembled.engine_opcode, 0x62)
+
+    def test_mul_rejects_non_int32_output(self) -> None:
+        description = external_function(
+            inputs=[
+                tensor("left", [1, 8], "int8"),
+                tensor("right", [1, 8], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "bad_product",
+                    "composite": "transformer_npu.mul",
+                    "inputs": ["left", "right"],
+                    "outputs": [tensor("output", [1, 8], "int8")],
+                }
+            ],
+            outputs=["output"],
+        )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "Mul output must use int32",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+    def test_named_tensor_declarations_can_describe_node_outputs(self) -> None:
+        description = external_function(
+            inputs=[tensor("x", [1, 8], "int8")],
+            constants=[],
+            tensors=[tensor("output", [1, 8], "int8")],
+            nodes=[
+                {
+                    "name": "activation",
+                    "composite": "transformer_npu.relu",
+                    "inputs": ["x"],
+                    "outputs": ["output"],
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        self.assertEqual(document["operators"][0]["outputs"], ["output"])
+        result = npu_model_compiler.compile_model_document(
+            document,
+            npu_model_compiler.TargetConfig(),
+        )
+        self.assertIn("output", result.tensors)
+
+    def test_artifact_writer_reuses_c_model_package(self) -> None:
+        description = matmul_add_relu_description()
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = Path(directory) / "relax_graph.json"
+            input_path.write_text(
+                json.dumps(description),
+                encoding="utf-8",
+            )
+            files, result = tvm_relax_backend.output_artifacts(
+                input_path,
+                npu_model_compiler.TargetConfig(),
+                True,
+            )
+
+        self.assertIn("relax_graph_model.h", files)
+        self.assertIn("relax_graph_model.c", files)
+        self.assertIn("relax_graph.model.json", files)
+        self.assertIn("relax_graph.npuasm.json", files)
+        self.assertIn("relax_graph.cmd.bin", files)
+        self.assertIn("relax_graph.const.bin", files)
+        source = files["relax_graph_model.c"].decode("ascii")
+        self.assertIn("relax_graph_model_commands", source)
+        self.assertIn("relax_graph_model_weights", source)
+        self.assertIn("relax_graph_model_config", source)
+        normalized = json.loads(
+            files["relax_graph.model.json"].decode("utf-8")
+        )
+        self.assertEqual(
+            [item["type"] for item in normalized["operators"]],
+            ["MatMul", "Add", "ReLU"],
+        )
+        self.assertEqual(
+            result.runtime["frontend"]["codegen"],
+            "transformer_npu",
+        )
+
+    def test_codegen_target_options_support_array_aliases(self) -> None:
+        target = tvm_relax_backend.target_from_codegen_options(
+            {
+                "array_rows": 16,
+                "array_cols": 16,
+                "l1_bytes": 1 << 19,
+            }
+        )
+        self.assertEqual(target.base_mul_rows, 16)
+        self.assertEqual(target.base_mul_cols, 16)
+        self.assertEqual(target.l1_bytes, 1 << 19)
+
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "conflicts with options.array_rows",
+        ):
+            tvm_relax_backend.target_from_codegen_options(
+                {"array_rows": 16, "base_mul_rows": 8}
+            )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "unsupported option\\(s\\): unknown_target_field",
+        ):
+            tvm_relax_backend.target_from_codegen_options(
+                {"unknown_target_field": 1}
+            )
+
+    def test_artifact_callback_is_stable_and_writes_joint_c_sources(
+        self,
+    ) -> None:
+        description = matmul_add_relu_description()
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            callback = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=output_dir,
+                emit_raw=True,
+                embed_artifacts=False,
+            )
+            first = callback(
+                description,
+                {"array_rows": 16, "array_cols": 16},
+            )
+            second = callback(
+                description,
+                {"array_rows": 16, "array_cols": 16},
+            )
+
+            self.assertEqual(first, second)
+            self.assertEqual(first["c_source"], "")
+            key = first["artifact_key"]
+            package = f"{key}_model"
+            expected = {
+                f"{key}.relax.json",
+                f"{package}.h",
+                f"{package}.c",
+                f"{key}.tvm_entry.c",
+                f"{key}.model.json",
+                f"{key}.npuasm.json",
+                f"{key}.cmd.bin",
+                f"{key}.const.bin",
+                f"{key}.runtime.json",
+                f"{key}.manifest.json",
+            }
+            self.assertEqual(
+                {path.name for path in output_dir.iterdir()},
+                expected,
+            )
+            entry_source = (
+                output_dir / f"{key}.tvm_entry.c"
+            ).read_text(encoding="ascii")
+            model_source = (
+                output_dir / f"{package}.c"
+            ).read_text(encoding="ascii")
+            self.assertIn(f'#include "{package}.h"', entry_source)
+            self.assertIn(
+                "#include <npu_tvm_runtime.h>",
+                entry_source,
+            )
+            self.assertIn("npu_tvm_runtime_invoke", entry_source)
+            self.assertNotIn(
+                f"const {package}_cmd128_t {package}_commands",
+                entry_source,
+            )
+            self.assertIn(
+                f"const {package}_cmd128_t {package}_commands",
+                model_source,
+            )
+            manifest = json.loads(
+                (
+                    output_dir / f"{key}.manifest.json"
+                ).read_text(encoding="utf-8")
+            )
+            self.assertEqual(manifest["command_count"], first["command_count"])
+            self.assertEqual(manifest["weight_bytes"], first["weight_bytes"])
+
+            compiler = shutil.which("cc")
+            if compiler is not None:
+                for source_name in (
+                    f"{package}.c",
+                    f"{key}.tvm_entry.c",
+                ):
+                    subprocess.run(
+                        [
+                            compiler,
+                            "-std=c11",
+                            "-Wall",
+                            "-Wextra",
+                            "-Werror",
+                            f"-I{output_dir}",
+                            f"-I{ROOT.parent / 'driver' / 'include'}",
+                            "-c",
+                            str(output_dir / source_name),
+                            "-o",
+                            str(output_dir / f"{source_name}.o"),
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+
+    def test_callback_translation_unit_compiles_as_cpp(self) -> None:
+        compiler = shutil.which("g++")
+        if compiler is None:
+            self.skipTest("g++ is not available")
+        runtime_source = r"""
+NPU_TVM_EXTERN_C int32_t npu_tvm_runtime_invoke(
+    const npu_tvm_runtime_model_t *model,
+    DLTensor *const *inputs,
+    int32_t num_inputs,
+    DLTensor *const *outputs,
+    int32_t num_outputs)
+{
+    (void)model;
+    (void)inputs;
+    (void)num_inputs;
+    (void)outputs;
+    (void)num_outputs;
+    return 0;
+}
+"""
+        artifact = tvm_relax_backend.make_artifact_callback(
+            runtime_c_source=runtime_source
+        )(
+            matmul_add_relu_description(),
+            {"array_rows": 16, "array_cols": 16},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            include = root / "include" / "dlpack"
+            include.mkdir(parents=True)
+            (include / "dlpack.h").write_text(
+                """
+#ifndef TEST_DLPACK_H
+#define TEST_DLPACK_H
+#include <stdint.h>
+typedef struct {
+    void *data;
+    uint64_t byte_offset;
+} DLTensor;
+#endif
+""",
+                encoding="ascii",
+            )
+            source = root / "generated.cc"
+            source.write_text(artifact["c_source"], encoding="ascii")
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{root / 'include'}",
+                    "-c",
+                    str(source),
+                    "-o",
+                    str(root / "generated.o"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_runtime_scalar_uses_scalar_broadcast(self) -> None:
+        description = external_function(
+            inputs=[
+                tensor("matrix", [2, 4], "int8"),
+                tensor("runtime_scalar", [1], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "add_scalar",
+                    "composite": "transformer_npu.add",
+                    "inputs": ["matrix", "runtime_scalar"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                }
+            ],
+            outputs=["output"],
+        )
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "add_scalar")
+        self.assertEqual(task.descriptor["vector"]["broadcast1"], "scalar")
+        self.assertEqual(
+            task.descriptor["vector"]["src1_row_stride_bytes"],
+            0,
+        )
+
+    def test_wraparound_add_request_is_rejected(self) -> None:
+        description = matmul_add_relu_description()
+        description["nodes"][1]["attrs"] = {"saturate_enable": False}
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "wraparound addition is not encoded",
+        ):
+            tvm_relax_backend.compile_relax_function(description)
+
+    def test_wrong_codegen_is_rejected(self) -> None:
+        description = matmul_add_relu_description()
+        description["attrs"]["Codegen"] = "llvm"
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "must be 'transformer_npu'",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+    def test_composite_namespace_is_checked(self) -> None:
+        description = matmul_add_relu_description()
+        description["nodes"][0]["composite"] = "other.matmul"
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "transformer_npu\\.\\* namespace",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+    def test_unsupported_call_reports_node_and_supported_calls(self) -> None:
+        description = external_function(
+            inputs=[tensor("x", [1, 8], "int8")],
+            constants=[],
+            nodes=[
+                {
+                    "name": "unsupported_softmax",
+                    "op": "relax.nn.softmax",
+                    "inputs": ["x"],
+                    "outputs": [tensor("output", [1, 8], "int8")],
+                }
+            ],
+            outputs=["output"],
+        )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "nodes\\[0\\]\\.op: unsupported call 'relax.nn.softmax'",
+        ) as context:
+            tvm_relax_backend.relax_function_to_model_document(description)
+        self.assertIn("transformer_npu.matmul", str(context.exception))
+        self.assertIn("transformer_npu.sigmoid", str(context.exception))
+
+    def test_dynamic_shape_is_rejected_before_model_compile(self) -> None:
+        description = matmul_add_relu_description()
+        description["inputs"][0]["shape"] = [2, -1]
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "inputs\\[0\\]\\.shape\\[1\\]: must be at least 1",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+    def test_unknown_node_attribute_is_not_silently_ignored(self) -> None:
+        description = matmul_add_relu_description()
+        description["nodes"][2]["attrs"] = {"axis": 1}
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "unsupported attribute\\(s\\): axis",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+    def test_activation_scale_must_fit_instruction_field(self) -> None:
+        description = external_function(
+            inputs=[tensor("x", [1, 8], "int8")],
+            constants=[],
+            nodes=[
+                {
+                    "name": "activation",
+                    "composite": "transformer_npu.tanh",
+                    "inputs": ["x"],
+                    "outputs": [tensor("output", [1, 8], "int8")],
+                    "attrs": {"input_scale": 0.1},
+                }
+            ],
+            outputs=["output"],
+        )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "input_scale: must equal 2\\^e with e in -8\\.\\.7",
+        ):
+            tvm_relax_backend.relax_function_to_model_document(description)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,8 +24,7 @@ module dip_gemm_core #(
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 4;
+  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
   localparam int unsigned ROW_COUNT_W =
     (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N + 1);
   localparam int unsigned ROW_INDEX_W =
@@ -64,7 +63,6 @@ module dip_gemm_core #(
     case (mode)
       MODE_INT16: return 1;
       MODE_INT8: return 2;
-      MODE_INT4: return 4;
       default: return 0;
     endcase
   endfunction

@@ -38,9 +38,8 @@ from frontends import (
 
 
 MODEL_SCHEMA_VERSION = 1
-DTYPE_BITS = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}
+DTYPE_BITS = {"int8": 8, "int16": 16, "int32": 32}
 DTYPE_LIMITS = {
-    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
     "int32": (-(1 << 31), (1 << 31) - 1),
@@ -258,8 +257,6 @@ def dtype_storage_bytes(dtype: str, elements: int) -> int:
 
 
 def logical_tensor_bytes(shape: tuple[int, ...], dtype: str) -> int:
-    if dtype == "int4":
-        return product(shape[:-1]) * ((shape[-1] + 1) // 2)
     return dtype_storage_bytes(dtype, product(shape))
 
 
@@ -270,7 +267,7 @@ def normalize_dtype(value: Any, location: str) -> str:
     if result not in DTYPE_BITS:
         raise fail(
             location,
-            "supported dtypes are int4, int8, int16 and int32",
+            "supported dtypes are int8, int16 and int32",
         )
     return result
 
@@ -601,11 +598,22 @@ def infer_graph(
                 f"{location}.output_dtype",
             )
             output_shapes = [(left.shape[0], right.shape[1])]
-        elif kind == "add":
+        elif kind in ("add", "mul"):
             require_count(operator, 2)
             left, right = inputs
             if left.dtype != right.dtype:
-                raise fail(location, "Add inputs must use the same dtype")
+                raise fail(
+                    location,
+                    f"{operator.op_type} inputs must use the same dtype",
+                )
+            if kind == "mul" and left.dtype not in (
+                "int8",
+                "int16",
+            ):
+                raise fail(
+                    location,
+                    "Mul inputs must use INT8 or INT16",
+                )
 
             def is_feature_shape(
                 candidate: tuple[int, ...],
@@ -631,10 +639,21 @@ def infer_graph(
             else:
                 raise fail(
                     location,
-                    "Add supports equal shapes, one scalar, or a feature "
-                    "vector matching the last dimension",
+                    f"{operator.op_type} supports equal shapes, one scalar, "
+                    "or a feature vector matching the last dimension",
                 )
-            output_dtype = left.dtype
+            if kind == "mul":
+                output_dtype = normalize_dtype(
+                    operator.attributes.get("output_dtype", "int32"),
+                    f"{location}.output_dtype",
+                )
+                if output_dtype != "int32":
+                    raise fail(
+                        location,
+                        "Mul output dtype must be INT32",
+                    )
+            else:
+                output_dtype = left.dtype
             output_shapes = [shape]
         elif kind in ("relu", "sigmoid", "tanh", "silu"):
             require_count(operator, 1)
@@ -772,8 +791,6 @@ def infer_graph(
             shape, _ = conv_output_shape(
                 source.shape, kernel.shape, operator.attributes, location
             )
-            if source.dtype == "int4" and source.shape[-1] % 2:
-                raise fail(location, "INT4 Conv2D requires an even Cin")
             if len(inputs) == 3:
                 bias = inputs[2]
                 if bias.shape != (shape[-1],) or bias.dtype != "int32":
@@ -831,15 +848,6 @@ def parse_model_document(
 def pack_integer_values(values: Sequence[int], dtype: str) -> bytes:
     """Pack signed integer values in the device's little-endian order."""
 
-    if dtype == "int4":
-        result = bytearray((len(values) + 1) // 2)
-        for index, value in enumerate(values):
-            nibble = value & 0xF
-            if index & 1:
-                result[index // 2] |= nibble << 4
-            else:
-                result[index // 2] = nibble
-        return bytes(result)
     if dtype == "int8":
         return bytes(value & 0xFF for value in values)
     if dtype == "int16":
@@ -856,21 +864,7 @@ def pack_linear_tensor_values(
 ) -> bytes:
     if len(values) != product(shape):
         raise ValueError("linear tensor value count does not match shape")
-    if dtype != "int4":
-        return pack_integer_values(values, dtype)
-    columns = shape[-1]
-    rows = product(shape[:-1])
-    row_bytes = (columns + 1) // 2
-    result = bytearray(rows * row_bytes)
-    for row in range(rows):
-        for column in range(columns):
-            value = values[row * columns + column] & 0xF
-            offset = row * row_bytes + column // 2
-            if column & 1:
-                result[offset] |= value << 4
-            else:
-                result[offset] |= value
-    return bytes(result)
+    return pack_integer_values(values, dtype)
 
 
 def pack_matrix_b_values(
@@ -1595,7 +1589,7 @@ def _matrix_parallel_planning(
         "arithmetic_group_count": target.arithmetic_group_count,
     }
     if (
-        source_dtype not in ("int4", "int8", "int16")
+        source_dtype not in ("int8", "int16")
         or weight_dtype != source_dtype
         or batch_count != 1
     ):
@@ -1610,7 +1604,6 @@ def _matrix_parallel_planning(
     width_lanes = {
         "int16": 1,
         "int8": 2,
-        "int4": 4,
     }[source_dtype]
     shapes = matrix_outer_product.plan_pe_parallel_shapes(
         rows,
@@ -1685,14 +1678,11 @@ def make_matrix_task(
         "c_batch_stride_bytes": c_batch_stride,
         "final_output": True,
         "overflow_mode": "saturate",
-        "b_int4": source.dtype == "int8" and weight.dtype == "int4",
     }
-    if weight.dtype != source.dtype and not (
-        source.dtype == "int8" and weight.dtype == "int4"
-    ):
+    if weight.dtype != source.dtype:
         raise fail(
             f"operator {high_level_node}",
-            "matrix B must match A, except INT8 A may use INT4 B",
+            "matrix inputs A and B must use the same dtype",
         )
     reads = [source.name, weight.name]
     if bias is not None:
@@ -2359,7 +2349,6 @@ def _make_matrix_zero_task(
                 "m": m,
                 "n": n,
                 "k": 1,
-                "b_int4": False,
             },
         },
         high_level_node=high_level_node,
@@ -2382,12 +2371,10 @@ def _make_matrix_accum_task(
 ) -> VirtualTask:
     if destination.dtype != "int32":
         raise fail("lowering", f"{name} accumulator must use int32")
-    if weight.dtype != source.dtype and not (
-        source.dtype == "int8" and weight.dtype == "int4"
-    ):
+    if weight.dtype != source.dtype:
         raise fail(
             f"operator {high_level_node}",
-            "matrix B must match A, except INT8 A may use INT4 B",
+            "matrix inputs A and B must use the same dtype",
         )
     return VirtualTask(
         name=name,
@@ -2405,9 +2392,6 @@ def _make_matrix_accum_task(
                 "m": m,
                 "n": n,
                 "k": k,
-                "b_int4": (
-                    source.dtype == "int8" and weight.dtype == "int4"
-                ),
             },
         },
         planning=(
@@ -2562,7 +2546,7 @@ def lower_blocked_matmul(
     use_psum_bypass = (
         k > matrix_outer_product.INSTRUCTION_DIMENSION_LIMIT
         and source.dtype == weight.dtype
-        and source.dtype in ("int4", "int8", "int16")
+        and source.dtype in ("int8", "int16")
     )
     source_address_grain = 64 // DTYPE_BITS[source.dtype]
     destination_address_grain = 64 // DTYPE_BITS[destination.dtype]
@@ -2905,10 +2889,10 @@ def attention_score_scale_plan(
             abs_tol=candidate * 1.0e-7,
         ):
             return candidate, None, None
-    if dtype not in ("int4", "int8", "int16"):
+    if dtype not in ("int8", "int16"):
         raise fail(
             location,
-            "non-power-of-two attention scale requires INT4, INT8, or INT16",
+            "non-power-of-two attention scale requires INT8 or INT16",
         )
     exponent = max(-8, min(7, math.ceil(math.log2(score_scale))))
     softmax_scale = math.ldexp(1.0, exponent)
@@ -3040,13 +3024,6 @@ def lower_multi_head_attention(
     )
     head_width = width // heads
     dtype = source.dtype
-    if dtype == "int4" and (
-        width % 2 or head_width % 2 or tokens % 2
-    ):
-        raise fail(
-            f"operator {operator.name}",
-            "INT4 attention requires even width, head width and token count",
-        )
     prefix = f"__{operator.name}"
     q = add_internal_tensor(
         tensors, allocator, f"{prefix}_q", source.shape, dtype
@@ -4029,15 +4006,15 @@ def lower_simple_operator(
             )
         ]
 
-    if kind == "add":
+    if kind in ("add", "mul"):
         left, right = sources
-        scalar: int | None = None
+        scalar_broadcast = False
         feature = False
-        if product(left.shape) == 1 and left.data is not None:
-            scalar = left.data[0]
+        if product(left.shape) == 1:
             left, right = right, left
-        elif product(right.shape) == 1 and right.data is not None:
-            scalar = right.data[0]
+            scalar_broadcast = True
+        elif product(right.shape) == 1:
+            scalar_broadcast = True
         elif (
             left.shape != destination.shape
             and left.shape[-1] == destination.shape[-1]
@@ -4052,40 +4029,57 @@ def lower_simple_operator(
         ):
             feature = True
         rows, length = vector_dimensions(destination.shape)
-        element_stride = 0 if destination.dtype == "int4" else element_bytes(
-            destination.dtype
+        source_element_stride = element_bytes(left.dtype)
+        destination_element_stride = element_bytes(destination.dtype)
+        source_row_stride = logical_tensor_bytes(
+            (destination.shape[-1],), left.dtype
         )
-        row_stride = logical_tensor_bytes(
+        destination_row_stride = logical_tensor_bytes(
             (destination.shape[-1],), destination.dtype
         )
+        saturate_enable = operator.attributes.get(
+            "saturate_enable",
+            True,
+        )
+        if not isinstance(saturate_enable, bool):
+            raise fail(
+                f"operator {operator.name}.saturate_enable",
+                "must be a boolean",
+            )
+        if not saturate_enable:
+            raise fail(
+                f"operator {operator.name}.saturate_enable",
+                "wraparound vector arithmetic is not encoded by the "
+                "current instruction format",
+            )
         common: dict[str, Any] = {
             "src0": left.name,
             "dst": destination.name,
-            "saturate_enable": True,
+            "saturate_enable": saturate_enable,
             "scale_mode": "per_tensor",
         }
         vector: dict[str, Any] = {
             "rows": rows,
             "length": length,
             "valid_length": length,
-            "src0_elem_stride_bytes": element_stride,
-            "src0_row_stride_bytes": row_stride,
-            "dst_elem_stride_bytes": element_stride,
-            "dst_row_stride_bytes": row_stride,
+            "src0_elem_stride_bytes": source_element_stride,
+            "src0_row_stride_bytes": source_row_stride,
+            "dst_elem_stride_bytes": destination_element_stride,
+            "dst_row_stride_bytes": destination_row_stride,
             "src2_scale_bits": 0,
         }
         reads = [left.name]
-        if scalar is None:
+        if not scalar_broadcast:
             common["src1"] = right.name
             vector.update(
                 {
-                    "src1_elem_stride_bytes": element_stride,
+                    "src1_elem_stride_bytes": source_element_stride,
                     "src1_row_stride_bytes": (
                         logical_tensor_bytes(
-                            (destination.shape[-1],), destination.dtype
+                            (destination.shape[-1],), right.dtype
                         )
                         if feature
-                        else row_stride
+                        else source_row_stride
                     ),
                 }
             )
@@ -4095,10 +4089,10 @@ def lower_simple_operator(
         else:
             common["src1"] = right.name
             vector["broadcast1"] = "scalar"
-            vector["src1_elem_stride_bytes"] = element_stride
+            vector["src1_elem_stride_bytes"] = element_bytes(right.dtype)
             vector["src1_row_stride_bytes"] = 0
             reads.append(right.name)
-        if "scale" in operator.attributes:
+        if kind == "add" and "scale" in operator.attributes:
             scale = parse_float(
                 operator.attributes["scale"],
                 f"operator {operator.name}.scale",
@@ -4116,7 +4110,7 @@ def lower_simple_operator(
             VirtualTask(
                 name=operator.name,
                 engine="vector",
-                opcode="ADD",
+                opcode="ADD" if kind == "add" else "MUL",
                 reads=tuple(reads),
                 writes=(destination.name,),
                 descriptor={"common": common, "vector": vector},
@@ -4127,9 +4121,7 @@ def lower_simple_operator(
     if kind == "relu":
         source = sources[0]
         rows, length = vector_dimensions(source.shape)
-        element_stride = 0 if source.dtype == "int4" else element_bytes(
-            source.dtype
-        )
+        element_stride = element_bytes(source.dtype)
         row_stride = logical_tensor_bytes((length,), source.dtype)
         vector: dict[str, Any] = {
             "rows": rows,
@@ -4287,13 +4279,6 @@ def lower_simple_operator(
 
     if kind == "reshape":
         source = sources[0]
-        if source.dtype == "int4" and (
-            source.shape[-1] % 2 or destination.shape[-1] % 2
-        ):
-            raise fail(
-                f"operator {operator.name}",
-                "INT4 Reshape requires byte-aligned source and destination rows",
-            )
         return [
             make_dma_copy_task(
                 operator.name,
@@ -4794,8 +4779,6 @@ def expand_inline_dma_copy_nd(
             "shape": [shape[-1]],
             "src_stride_bytes": [0],
             "dst_stride_bytes": [0],
-            "src_nibble": dma.get("src_nibble", 0),
-            "dst_nibble": dma.get("dst_nibble", 0),
         }
         dependencies = task.extra_after if previous is None else (previous,)
         result.append(

@@ -102,17 +102,13 @@ module tb_npu_shared_mac_pe_array_16x16 #(
   );
     return
       (dtype_a == NPU_DTYPE_INT16 && dtype_b == NPU_DTYPE_INT16) ||
-      (dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT8) ||
-      (dtype_a == NPU_DTYPE_INT4 && dtype_b == NPU_DTYPE_INT4) ||
-      (dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT4) ||
-      (dtype_a == NPU_DTYPE_INT4 && dtype_b == NPU_DTYPE_INT8);
+      (dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT8);
   endfunction
 
   function automatic integer lane_count(input logic [1:0] dtype);
     case (dtype)
       NPU_DTYPE_INT16: return 1;
       NPU_DTYPE_INT8:  return 2;
-      NPU_DTYPE_INT4:  return 4;
       default:         return 0;
     endcase
   endfunction
@@ -124,9 +120,6 @@ module tb_npu_shared_mac_pe_array_16x16 #(
     case ({dtype_a, dtype_b})
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: return 4;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:   return 2;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:   return 1;
       default:                            return 0;
     endcase
   endfunction
@@ -173,11 +166,7 @@ module tb_npu_shared_mac_pe_array_16x16 #(
             packed_word[lane * 8 +: 8] =
               8'(seed + lane * 5 - 19);
         end
-        default: begin
-          for (integer lane = 0; lane < 16; lane++)
-            packed_word[lane * 4 +: 4] =
-              4'(seed + lane * 3 - 7);
-        end
+        default: packed_word = 64'd0;
       endcase
       return packed_word;
     end
@@ -199,11 +188,7 @@ module tb_npu_shared_mac_pe_array_16x16 #(
           {24{packed_word[lane * 8 + 7]}},
           packed_word[lane * 8 +: 8]
         });
-      default:
-        return $signed({
-          {28{packed_word[lane * 4 + 3]}},
-          packed_word[lane * 4 +: 4]
-        });
+      default: return 0;
     endcase
   endfunction
 
@@ -298,10 +283,7 @@ module tb_npu_shared_mac_pe_array_16x16 #(
                   expected_dot[request_count][
                     group * 64 + column * 32 +: 32
                   ] = dot_sum[31:0];
-                default:
-                  expected_dot[request_count][
-                    group * 64 + column * 16 +: 16
-                  ] = dot_sum[15:0];
+                default: begin end
               endcase
             end
           end
@@ -345,20 +327,6 @@ module tb_npu_shared_mac_pe_array_16x16 #(
                     expected_element_count[request_count] + 5'd1;
                 end
               end
-            end
-          end
-
-          {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
-            word_a = operand_a[63:0];
-            word_b = operand_b[63:0];
-            expected_element_count[request_count] = 5'd16;
-            for (integer lane = 0; lane < 16; lane++) begin
-              dot_sum =
-                packed_element(word_a, dtype_a, lane) *
-                packed_element(word_b, dtype_b, lane);
-              expected_elements[request_count][
-                lane * 32 +: 32
-              ] = dot_sum[31:0];
             end
           end
 
@@ -497,11 +465,11 @@ module tb_npu_shared_mac_pe_array_16x16 #(
     );
     issue_request(
       12'h103, 1'b0,
-      NPU_DTYPE_INT4, NPU_DTYPE_INT4, ALL_GROUPS, 31
+      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, ALL_GROUPS, 31
     );
     issue_request(
       12'h104, 1'b0,
-      NPU_DTYPE_INT8, NPU_DTYPE_INT4, ALL_GROUPS, 47
+      NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, ALL_GROUPS, 47
     );
     issue_request(
       12'h201, 1'b1,
@@ -513,7 +481,7 @@ module tb_npu_shared_mac_pe_array_16x16 #(
     );
     issue_request(
       12'h203, 1'b1,
-      NPU_DTYPE_INT4, NPU_DTYPE_INT4, LOW_ONE_GROUP, 83
+      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, LOW_ONE_GROUP, 83
     );
     issue_request(
       12'h204, 1'b1,

@@ -76,9 +76,6 @@ static float model_scale(void)
 
 static size_t dtype_storage_bytes(uint8_t dtype, size_t elements)
 {
-    if (dtype == NPU_DRV_DTYPE_INT4) {
-        return (elements + 1u) / 2u;
-    }
     if (dtype == NPU_DRV_DTYPE_INT8) {
         return elements;
     }
@@ -110,19 +107,7 @@ static int store_fixed_values(uint8_t *destination,
         if (value < EXAMPLE_DTYPE_MIN || value > EXAMPLE_DTYPE_MAX) {
             return -1;
         }
-        if (dtype == NPU_DRV_DTYPE_INT4) {
-            uint8_t nibble = (uint8_t)value & UINT8_C(0x0f);
-
-            if ((index & 1u) == 0u) {
-                destination[index / 2u] =
-                    (destination[index / 2u] & UINT8_C(0xf0)) |
-                    nibble;
-            } else {
-                destination[index / 2u] =
-                    (destination[index / 2u] & UINT8_C(0x0f)) |
-                    (uint8_t)(nibble << 4u);
-            }
-        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+        if (dtype == NPU_DRV_DTYPE_INT8) {
             destination[index] = (uint8_t)value;
         } else if (dtype == NPU_DRV_DTYPE_INT16) {
             uint16_t bits = (uint16_t)value;
@@ -150,15 +135,7 @@ static int load_fixed_values(const uint8_t *source,
         return -1;
     }
     for (index = 0u; index < elements; index++) {
-        if (dtype == NPU_DRV_DTYPE_INT4) {
-            uint8_t nibble = (index & 1u) == 0u
-                                  ? source[index / 2u] & UINT8_C(0x0f)
-                                  : source[index / 2u] >> 4u;
-
-            values[index] = (nibble & UINT8_C(0x08)) != 0u
-                                ? (int32_t)nibble - 16
-                                : (int32_t)nibble;
-        } else if (dtype == NPU_DRV_DTYPE_INT8) {
+        if (dtype == NPU_DRV_DTYPE_INT8) {
             values[index] = (int32_t)(int8_t)source[index];
         } else if (dtype == NPU_DRV_DTYPE_INT16) {
             uint16_t bits =

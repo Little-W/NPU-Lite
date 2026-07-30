@@ -452,6 +452,17 @@ static int inline_test_dma(npu_model_t *model,
     TEST_CHECK(inline_l1[0x302u] == 0x33u);
     TEST_CHECK(inline_l1[0x303u] == 0x44u);
 
+    inline_payload_set(payload, 0u, 1u, 1u);
+    cmd = inline_command(
+        payload, 10u, NPU_ENGINE_DMA,
+        NPU_DMA_COPY_1D, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_BAD_DESC);
+
     (void)memset(payload, 0, sizeof(payload));
     cmd = inline_command(
         payload, 11u, NPU_ENGINE_DMA,
@@ -519,16 +530,19 @@ static int inline_test_matrix(npu_model_t *model,
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_SUCCESS);
-    TEST_CHECK(request.desc.matrix.b.dtype == NPU_DTYPE_INT4);
+        NPU_STATUS_BAD_DESC);
 
-    cmd.inline_dtype = NPU_DTYPE_INT16;
+    inline_payload_set(payload, 7u, 1u, 0u);
+    cmd = inline_command(
+        payload, 31u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_GEMM, NPU_DTYPE_INT16);
     inline_wire(&cmd, wire, &low, &high);
     TEST_CHECK_STATUS(
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_DTYPE_UNSUPPORTED);
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.b.dtype == NPU_DTYPE_INT16);
     return 0;
 }
 

@@ -66,8 +66,6 @@ module npu_complex_engine (
     ST_F2I_OFFSET,
     ST_F2I_FINISH,
     ST_ADVANCE,
-    ST_RMW_REQ,
-    ST_RMW_RSP,
     ST_WRITE_REQ,
     ST_WRITE_RSP,
     ST_DONE
@@ -121,10 +119,6 @@ module npu_complex_engine (
   logic [63:0] current_dst_addr_q;
   logic [47:0] mask_addr_q;
   logic [63:0] current_valid_length_addr_q;
-  logic src0_high_nibble_q;
-  logic src1_high_nibble_q;
-  logic src2_high_nibble_q;
-  logic dst_high_nibble_q;
   logic derived_mask_valid_q;
   logic [31:0] causal_query_position_q;
   logic mask_value_q;
@@ -266,10 +260,7 @@ module npu_complex_engine (
     logic [63:0] col_offset;
     begin
       row_offset = feature_only ? 64'd0 : row * row_stride;
-      if (dtype == NPU_DTYPE_INT4)
-        col_offset = {32'd0, col} >> 1;
-      else
-        col_offset = col * dtype_bytes(dtype);
+      col_offset = col * dtype_bytes(dtype);
       return base + row_offset + col_offset;
     end
   endfunction
@@ -314,13 +305,6 @@ module npu_complex_engine (
     current_dst_addr_q[63:48],
     current_valid_length_addr_q[63:48]
   };
-
-  wire src0_high_nibble = src0_dtype == NPU_DTYPE_INT4 && col_q[0];
-  wire src1_high_nibble = src1_dtype == NPU_DTYPE_INT4 && col_q[0];
-  wire src2_high_nibble = src2_dtype == NPU_DTYPE_INT4 && col_q[0];
-  wire dst_high_nibble =
-    dst_dtype == NPU_DTYPE_INT4 && col_q[0] &&
-    phase_q != PH_STAT_OUT;
 
   wire causal_valid =
     key_position_base + col_q <=
@@ -378,7 +362,6 @@ module npu_complex_engine (
   logic f2i_sign_q;
   logic f2i_force_limit_q;
   logic f2i_exceptional_q;
-  logic f2i_dst_high_nibble_q;
   logic f2i_increment_q;
 
   wire signed [63:0] src0_centered_integer =
@@ -502,17 +485,13 @@ module npu_complex_engine (
         l1_req_valid_o = 1'b1;
         l1_req_addr_o = {src2_addr_q[19:3], 3'b000};
       end
-      ST_RMW_REQ: begin
-        l1_req_valid_o = 1'b1;
-        l1_req_addr_o = {current_dst_addr_q[19:3], 3'b000};
-      end
       ST_WRITE_REQ: begin
         l1_req_valid_o = 1'b1;
         l1_req_write_o = 1'b1;
         l1_req_addr_o = {current_dst_addr_q[19:3], 3'b000};
         l1_req_wdata_o = store_element_data(
           rmw_beat_q, result_q[31:0], current_dst_addr_q[2:0],
-          dst_high_nibble_q, dst_dtype
+          dst_dtype
         );
         l1_req_wstrb_o =
           store_element_strb(current_dst_addr_q[2:0], dst_dtype);
@@ -522,7 +501,6 @@ module npu_complex_engine (
       ST_SRC0_RSP,
       ST_SRC1_RSP,
       ST_SRC2_RSP,
-      ST_RMW_RSP,
       ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
       default: begin end
     endcase
@@ -558,10 +536,6 @@ module npu_complex_engine (
       current_dst_addr_q <= 64'd0;
       mask_addr_q <= 48'd0;
       current_valid_length_addr_q <= 64'd0;
-      src0_high_nibble_q <= 1'b0;
-      src1_high_nibble_q <= 1'b0;
-      src2_high_nibble_q <= 1'b0;
-      dst_high_nibble_q <= 1'b0;
       derived_mask_valid_q <= 1'b0;
     end else begin
       case (state_q)
@@ -582,8 +556,14 @@ module npu_complex_engine (
           else if (desc_version != 8'h01 || desc_type != 8'h04 ||
                    desc_bytes != 16'd256)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (!dtype_valid(src0_dtype) || !dtype_valid(src1_dtype) ||
-                   !dtype_valid(src2_dtype) || !dtype_valid(dst_dtype) ||
+          else if (!dtype_valid(src0_dtype) ||
+                   ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
+                     opcode_q == NPU_COMPLEX_NORM) &&
+                    !dtype_valid(src1_dtype)) ||
+                   (opcode_q == NPU_COMPLEX_NORM &&
+                    function_mode == 5 &&
+                    !dtype_valid(src2_dtype)) ||
+                   !dtype_valid(dst_dtype) ||
                    numeric_cfg[9:8] != 0 ||
                    numeric_cfg[31:17] != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
@@ -756,7 +736,7 @@ module npu_complex_engine (
             else begin
               valid_length_value = load_element(
                 l1_rsp_rdata_i, current_valid_length_addr_q[2:0],
-                1'b0, NPU_DTYPE_INT32
+                NPU_DTYPE_INT32
               );
               row_key_length_q <= valid_length_value[31:0];
               if (valid_length_value < 0 ||
@@ -776,10 +756,6 @@ module npu_complex_engine (
           src2_addr_q <= src2_addr;
           current_dst_addr_q <= current_dst_addr;
           mask_addr_q <= mask_addr;
-          src0_high_nibble_q <= src0_high_nibble;
-          src1_high_nibble_q <= src1_high_nibble;
-          src2_high_nibble_q <= src2_high_nibble;
-          dst_high_nibble_q <= dst_high_nibble;
           derived_mask_valid_q <= derived_mask_valid;
           state_q <= ST_ADDR_PREP;
         end
@@ -792,9 +768,7 @@ module npu_complex_engine (
             if (!current_valid) begin
               if (phase_q == PH_SOFT_OUT) begin
                 result_q <= 64'sd0;
-                state_q <= dst_dtype == NPU_DTYPE_INT4 &&
-                           dst_high_nibble_q ?
-                           ST_RMW_REQ : ST_WRITE_REQ;
+                state_q <= ST_WRITE_REQ;
               end else
                 state_q <= ST_ADVANCE;
             end else if (crosses_beat(src0_addr_q[2:0], src0_dtype))
@@ -821,9 +795,7 @@ module npu_complex_engine (
                   ] == 0) begin
                 if (phase_q == PH_SOFT_OUT) begin
                   result_q <= 64'sd0;
-                  state_q <= dst_dtype == NPU_DTYPE_INT4 &&
-                             dst_high_nibble_q ?
-                             ST_RMW_REQ : ST_WRITE_REQ;
+                  state_q <= ST_WRITE_REQ;
                 end else
                   state_q <= ST_ADVANCE;
               end else if (crosses_beat(src0_addr_q[2:0], src0_dtype))
@@ -845,7 +817,7 @@ module npu_complex_engine (
             else begin
               src0_value_q <= load_element(
                 l1_rsp_rdata_i, src0_addr_q[2:0],
-                src0_high_nibble_q, src0_dtype
+                src0_dtype
               );
               if (opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                   phase_q == PH_NORM_OUT) begin
@@ -873,7 +845,7 @@ module npu_complex_engine (
             else begin
               src1_value_q <= load_element(
                 l1_rsp_rdata_i, src1_addr_q[2:0],
-                src1_high_nibble_q, src1_dtype
+                src1_dtype
               );
               if (phase_q == PH_NORM_OUT && function_mode == 5) begin
                 if (crosses_beat(src2_addr_q[2:0], src2_dtype))
@@ -897,7 +869,7 @@ module npu_complex_engine (
             else begin
               src2_value_q <= load_element(
                 l1_rsp_rdata_i, src2_addr_q[2:0],
-                src2_high_nibble_q, src2_dtype
+                src2_dtype
               );
               state_q <= ST_COMPUTE;
             end
@@ -936,7 +908,6 @@ module npu_complex_engine (
                     clip_to_dtype(next_stat, NPU_DTYPE_INT32);
                   phase_q <= PH_STAT_OUT;
                   current_dst_addr_q <= {16'd0, stat_dst_addr_q};
-                  dst_high_nibble_q <= 1'b0;
                   if (crosses_beat(
                         stat_dst_addr_q[2:0], NPU_DTYPE_INT32
                       ))
@@ -993,7 +964,6 @@ module npu_complex_engine (
                 );
               phase_q <= PH_STAT_OUT;
               current_dst_addr_q <= {16'd0, stat_dst_addr_q};
-              dst_high_nibble_q <= 1'b0;
               if (crosses_beat(
                     stat_dst_addr_q[2:0],
                     NPU_DTYPE_INT32
@@ -1480,7 +1450,6 @@ module npu_complex_engine (
                 f2i_overflow_mode_q <= overflow_mode;
                 f2i_phase_q <= phase_q;
                 f2i_dst_addr_q <= current_dst_addr_q[47:0];
-                f2i_dst_high_nibble_q <= dst_high_nibble_q;
                 state_q <= ST_F2I_ROUND;
               end
 
@@ -1569,10 +1538,7 @@ module npu_complex_engine (
               f2i_dst_addr_q
             );
           else
-            state_q <=
-              f2i_dst_dtype_q == NPU_DTYPE_INT4 &&
-              f2i_dst_high_nibble_q ?
-              ST_RMW_REQ : ST_WRITE_REQ;
+            state_q <= ST_WRITE_REQ;
         end
 
         ST_ADVANCE: begin
@@ -1634,21 +1600,6 @@ module npu_complex_engine (
             endcase
           end
         end
-
-        ST_RMW_REQ:
-          if (l1_req_ready_i)
-            state_q <= ST_RMW_RSP;
-
-        ST_RMW_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        current_dst_addr_q[47:0]);
-            else begin
-              rmw_beat_q <= l1_rsp_rdata_i;
-              state_q <= ST_WRITE_REQ;
-            end
-          end
 
         ST_WRITE_REQ:
           if (l1_req_ready_i)

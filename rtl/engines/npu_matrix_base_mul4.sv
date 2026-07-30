@@ -8,7 +8,7 @@ module npu_matrix_base_mul4 (
 
   logic signed [4:0] a_ext;
   logic signed [4:0] b_ext;
-  (* use_dsp = "yes" *) logic signed [9:0] product_full;
+  logic signed [9:0] product_full;
 
   assign a_ext = a_signed_i
     ? $signed({a_i[3], a_i})

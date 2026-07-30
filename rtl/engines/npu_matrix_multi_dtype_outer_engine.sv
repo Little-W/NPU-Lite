@@ -87,13 +87,13 @@ module npu_matrix_multi_dtype_outer_engine #(
   end
 
   /*
-   * Each arithmetic group contains sixteen 4x4 multipliers.  Let u be 1, 2,
-   * or 4 for INT16, INT8, or INT4.  A group computes u output columns and u
+   * Each arithmetic group contains sixteen 4x4 multipliers. Let u be 1 or 2
+   * for INT16 or INT8. A group computes u output columns and u
    * K terms for every column.  The configured groups are divided between
    * rows and column bundles.  The selected row count and bundle count are
    * powers of two whose product equals GROUP_COUNT.
    *
-   * The segmented contribution remains at 1x64, 2x32, or 4x16 precision
+   * The segmented contribution remains at 1x64 or 2x32 precision
    * across all K steps in one sixteen-element K block.  It is narrowed only
    * when that K block is complete, then sign-extended into the wide output
    * accumulator.
@@ -240,36 +240,29 @@ module npu_matrix_multi_dtype_outer_engine #(
   wire [7:0] incoming_c_pack = desc_i[16'h92 * 8 +: 8];
 
   wire incoming_pack_valid =
-    (incoming_a_dtype == NPU_DTYPE_INT4 &&
-     incoming_a_pack == 8'd1 && incoming_b_pack == 8'd3) ||
     (incoming_a_dtype == NPU_DTYPE_INT8 &&
      incoming_a_pack == 8'd0 && incoming_b_pack == 8'd2) ||
     (incoming_a_dtype == NPU_DTYPE_INT16 &&
      incoming_a_pack == 8'd5 && incoming_b_pack == 8'd6);
 
   wire [31:0] incoming_a_row_bytes =
-    incoming_a_dtype == NPU_DTYPE_INT4
-      ? (incoming_k + 1'b1) >> 1 :
     incoming_a_dtype == NPU_DTYPE_INT8
       ? incoming_k :
-      incoming_k << 1;
+    incoming_a_dtype == NPU_DTYPE_INT16
+      ? incoming_k << 1 : 32'd0;
   wire [31:0] incoming_b_row_bytes =
-    incoming_a_dtype == NPU_DTYPE_INT4
-      ? (incoming_n + 1'b1) >> 1 :
     incoming_a_dtype == NPU_DTYPE_INT8
       ? incoming_n :
-      incoming_n << 1;
+    incoming_a_dtype == NPU_DTYPE_INT16
+      ? incoming_n << 1 : 32'd0;
   wire [31:0] incoming_c_row_bytes =
-    incoming_c_dtype == NPU_DTYPE_INT4
-      ? (incoming_n + 1'b1) >> 1 :
     incoming_c_dtype == NPU_DTYPE_INT8
       ? incoming_n :
     incoming_c_dtype == NPU_DTYPE_INT16
       ? incoming_n << 1 :
-      incoming_n << 2;
+    incoming_c_dtype == NPU_DTYPE_INT32
+      ? incoming_n << 2 : 32'd0;
   wire incoming_c_pack_valid =
-    (incoming_c_dtype == NPU_DTYPE_INT4 &&
-     incoming_c_pack == 8'd1) ||
     (incoming_c_dtype == NPU_DTYPE_INT8 &&
      incoming_c_pack == 8'd0) ||
     (incoming_c_dtype == NPU_DTYPE_INT16 &&
@@ -286,10 +279,7 @@ module npu_matrix_multi_dtype_outer_engine #(
     incoming_b_dtype != NPU_DTYPE_INT16 ||
     desc_i[128] == 1'b0;
   wire incoming_c_alignment_valid =
-    (
-      incoming_c_dtype == NPU_DTYPE_INT4 ||
-      incoming_c_dtype == NPU_DTYPE_INT8
-    ) ||
+    incoming_c_dtype == NPU_DTYPE_INT8 ||
     (
       incoming_c_dtype == NPU_DTYPE_INT16 &&
       desc_i[256] == 1'b0 &&
@@ -360,6 +350,9 @@ module npu_matrix_multi_dtype_outer_engine #(
     incoming_n != 0 && incoming_n <= 32'd64 &&
     incoming_k != 0 &&
     desc_i[16'h4c * 8 +: 32] == 32'd1 &&
+    dtype_valid(incoming_a_dtype) &&
+    dtype_valid(incoming_b_dtype) &&
+    dtype_valid(incoming_c_dtype) &&
     incoming_a_dtype == incoming_b_dtype &&
     incoming_a_dtype != NPU_DTYPE_INT32 &&
     incoming_pack_valid &&
@@ -477,9 +470,8 @@ module npu_matrix_multi_dtype_outer_engine #(
           (shape_matrix_n + 7'd1) >> 1;
       end
       default: begin
-        selected_u = 3'd4;
-        shape_col_bundle_need =
-          (shape_matrix_n + 7'd3) >> 2;
+        selected_u = 3'd0;
+        shape_col_bundle_need = 7'd0;
       end
     endcase
 
@@ -705,21 +697,18 @@ module npu_matrix_multi_dtype_outer_engine #(
 
   logic [63:0] a_beat_addr;
   logic [2:0] a_byte_lane;
-  logic a_high_nibble;
   wire a_read_cache_hit =
     a_read_cache_valid_q &&
     a_read_cache_tag_q == a_beat_addr[19:3];
 
   logic [63:0] b_beat_addr;
   logic [2:0] b_byte_lane;
-  logic b_high_nibble;
   wire b_read_cache_hit =
     b_read_cache_valid_q &&
     b_read_cache_tag_q == b_beat_addr[19:3];
 
   logic [63:0] c_beat_addr;
   logic [2:0] c_byte_lane;
-  logic c_high_nibble;
   logic [11:0] current_psum_addr;
 
   wire pe_request_accept =
@@ -851,13 +840,10 @@ module npu_matrix_multi_dtype_outer_engine #(
     .c_base_i(c_base_q),
     .a_beat_addr_o(a_beat_addr),
     .a_byte_lane_o(a_byte_lane),
-    .a_high_nibble_o(a_high_nibble),
     .b_beat_addr_o(b_beat_addr),
     .b_byte_lane_o(b_byte_lane),
-    .b_high_nibble_o(b_high_nibble),
     .c_beat_addr_o(c_beat_addr),
     .c_byte_lane_o(c_byte_lane),
-    .c_high_nibble_o(c_high_nibble),
     .psum_addr_o(current_psum_addr)
   );
 
@@ -891,13 +877,11 @@ module npu_matrix_multi_dtype_outer_engine #(
   wire [63:0] loaded_a_value = load_element(
     a_read_cache_hit ? a_read_cache_data_q : l1_rsp_rdata_i,
     a_byte_lane,
-    a_high_nibble,
     dtype_q
   );
   wire [63:0] loaded_b_value = load_element(
     b_read_cache_hit ? b_read_cache_data_q : l1_rsp_rdata_i,
     b_byte_lane,
-    b_high_nibble,
     dtype_q
   );
 
@@ -1063,7 +1047,6 @@ module npu_matrix_multi_dtype_outer_engine #(
     .tag_o(output_pipe_tag),
     .old_beat_i(l1_rsp_rdata_i),
     .byte_lane_i(c_byte_lane),
-    .high_nibble_i(c_high_nibble),
     .local_psum_data_o(output_local_psum_data),
     .direct_write_data_o(output_direct_write_data),
     .direct_write_strobe_o(output_direct_write_strobe),

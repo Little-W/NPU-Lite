@@ -66,6 +66,9 @@ static uint32_t dma_accept_dtype_bytes(npu_dtype_t dtype)
     if (dtype == NPU_DTYPE_INT8) {
         return 1u;
     }
+    if (dtype == NPU_DTYPE_INT16) {
+        return 2u;
+    }
     if (dtype == NPU_DTYPE_INT32) {
         return 4u;
     }
@@ -73,12 +76,8 @@ static uint32_t dma_accept_dtype_bytes(npu_dtype_t dtype)
 }
 
 static uint64_t dma_accept_row_bytes(npu_dtype_t dtype,
-                                     uint8_t start_nibble,
                                      uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return ((uint64_t)start_nibble + length + 1u) / 2u;
-    }
     return (uint64_t)length * dma_accept_dtype_bytes(dtype);
 }
 
@@ -90,8 +89,6 @@ static uint64_t dma_accept_span(const npu_dma_desc_t *desc,
                     : desc->dst_stride_bytes;
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t nibble =
-        source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t span;
     uint32_t d;
 
@@ -101,7 +98,7 @@ static uint64_t dma_accept_span(const npu_dma_desc_t *desc,
         }
     }
     span = dma_accept_row_bytes(
-        dtype, nibble, desc->shape[desc->rank - 1u]);
+        dtype, desc->shape[desc->rank - 1u]);
     for (d = 0u; d + 1u < desc->rank; d++) {
         span +=
             (uint64_t)(desc->shape[d] - 1u) * stride[d];
@@ -114,8 +111,6 @@ static uint64_t dma_accept_payload(const npu_dma_desc_t *desc,
 {
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t nibble =
-        source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t rows = 1u;
     uint32_t d;
 
@@ -129,8 +124,7 @@ static uint64_t dma_accept_payload(const npu_dma_desc_t *desc,
     }
     return rows *
            dma_accept_row_bytes(
-               dtype, nibble,
-               desc->shape[desc->rank - 1u]);
+               dtype, desc->shape[desc->rank - 1u]);
 }
 
 static uint64_t dma_accept_element_count(
@@ -165,16 +159,13 @@ static int dma_accept_location(
     const npu_dma_desc_t *desc,
     int source,
     const uint32_t index[NPU_MAX_DMA_RANK],
-    uint64_t *addr,
-    uint8_t *high)
+    uint64_t *addr)
 {
     const uint32_t *stride =
         source != 0 ? desc->src_stride_bytes
                     : desc->dst_stride_bytes;
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t nibble =
-        source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t value =
         source != 0 ? desc->src_addr : desc->dst_addr;
     uint32_t d;
@@ -182,17 +173,9 @@ static int dma_accept_location(
     for (d = 0u; d + 1u < desc->rank; d++) {
         value += (uint64_t)index[d] * stride[d];
     }
-    if (dtype == NPU_DTYPE_INT4) {
-        uint64_t half =
-            (uint64_t)nibble + index[desc->rank - 1u];
-        value += half / 2u;
-        *high = (uint8_t)(half & 1u);
-    } else {
-        value +=
-            (uint64_t)index[desc->rank - 1u] *
-            dma_accept_dtype_bytes(dtype);
-        *high = 0u;
-    }
+    value +=
+        (uint64_t)index[desc->rank - 1u] *
+        dma_accept_dtype_bytes(dtype);
     *addr = value;
     return 1;
 }
@@ -200,7 +183,6 @@ static int dma_accept_location(
 static int dma_accept_store(npu_space_t space,
                             npu_dtype_t dtype,
                             uint64_t addr,
-                            uint8_t high,
                             int32_t value)
 {
     uint8_t *memory = dma_accept_space(space);
@@ -209,16 +191,22 @@ static int dma_accept_store(npu_space_t space,
     if (memory == (uint8_t *)0 || addr >= (uint64_t)size) {
         return 0;
     }
-    if (dtype == NPU_DTYPE_INT4) {
-        memory[(size_t)addr] =
-            npu_int4_insert(memory[(size_t)addr], high, value);
-        return 1;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         memory[(size_t)addr] = (uint8_t)value;
         return 1;
     }
-    if (addr > (uint64_t)size - 4u) {
+    if (dtype == NPU_DTYPE_INT16) {
+        uint16_t raw = (uint16_t)value;
+
+        if (addr > (uint64_t)size - 2u) {
+            return 0;
+        }
+        memory[(size_t)addr] = (uint8_t)raw;
+        memory[(size_t)addr + 1u] = (uint8_t)(raw >> 8);
+        return 1;
+    }
+    if (dtype != NPU_DTYPE_INT32 ||
+        addr > (uint64_t)size - 4u) {
         return 0;
     }
     {
@@ -234,7 +222,6 @@ static int dma_accept_store(npu_space_t space,
 static int dma_accept_load(npu_space_t space,
                            npu_dtype_t dtype,
                            uint64_t addr,
-                           uint8_t high,
                            int32_t *value)
 {
     const uint8_t *memory = dma_accept_space(space);
@@ -243,10 +230,6 @@ static int dma_accept_load(npu_space_t space,
     if (memory == (const uint8_t *)0 ||
         addr >= (uint64_t)size) {
         return 0;
-    }
-    if (dtype == NPU_DTYPE_INT4) {
-        *value = npu_int4_unpack(memory[(size_t)addr], high);
-        return 1;
     }
     if (dtype == NPU_DTYPE_INT8) {
         uint8_t raw = memory[(size_t)addr];
@@ -257,7 +240,21 @@ static int dma_accept_load(npu_space_t space,
         }
         return 1;
     }
-    if (addr > (uint64_t)size - 4u) {
+    if (dtype == NPU_DTYPE_INT16) {
+        uint16_t raw;
+
+        if (addr > (uint64_t)size - 2u) {
+            return 0;
+        }
+        raw = (uint16_t)memory[(size_t)addr] |
+              (uint16_t)((uint16_t)memory[(size_t)addr + 1u] << 8);
+        *value = (raw & UINT16_C(0x8000)) != 0u
+                     ? -1 - (int32_t)(UINT16_MAX - raw)
+                     : (int32_t)raw;
+        return 1;
+    }
+    if (dtype != NPU_DTYPE_INT32 ||
+        addr > (uint64_t)size - 4u) {
         return 0;
     }
     {
@@ -286,13 +283,12 @@ static int dma_accept_write_element(
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
     uint64_t addr;
-    uint8_t high;
 
     if (!dma_accept_location(
-            desc, source, index, &addr, &high)) {
+            desc, source, index, &addr)) {
         return 0;
     }
-    return dma_accept_store(space, dtype, addr, high, value);
+    return dma_accept_store(space, dtype, addr, value);
 }
 
 static int dma_accept_read_element(
@@ -306,31 +302,30 @@ static int dma_accept_read_element(
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
     uint64_t addr;
-    uint8_t high;
 
     if (!dma_accept_location(
-            desc, source, index, &addr, &high)) {
+            desc, source, index, &addr)) {
         return 0;
     }
-    return dma_accept_load(space, dtype, addr, high, value);
+    return dma_accept_load(space, dtype, addr, value);
 }
 
 static int32_t dma_accept_clamp(int32_t value,
                                 npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        if (value < -8) {
-            return -8;
-        }
-        if (value > 7) {
-            return 7;
-        }
-    } else if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT8) {
         if (value < -128) {
             return -128;
         }
         if (value > 127) {
             return 127;
+        }
+    } else if (dtype == NPU_DTYPE_INT16) {
+        if (value < INT16_MIN) {
+            return INT16_MIN;
+        }
+        if (value > INT16_MAX) {
+            return INT16_MAX;
         }
     }
     return value;
@@ -340,9 +335,6 @@ static int32_t dma_accept_source_value(
     const npu_dma_desc_t *desc,
     uint64_t linear)
 {
-    static const int32_t int4_values[] = {
-        -8, -7, -1, 0, 1, 6, 7
-    };
     static const int32_t int8_values[] = {
         -128, -127, -9, -8, -1, 0, 1, 7, 8, 126, 127
     };
@@ -350,21 +342,20 @@ static int32_t dma_accept_source_value(
         INT32_MIN, -1000, -129, -128, -9, -8, -1, 0,
         1, 7, 8, 127, 128, 1000, INT32_MAX
     };
+    static const int32_t int16_values[] = {
+        INT16_MIN, INT16_MIN + 1, -129, -128, -1, 0, 1,
+        127, 128, INT16_MAX - 1, INT16_MAX
+    };
 
-    if (desc->convert_mode == NPU_DMA_PACK_INT4) {
-        return int4_values[
-            linear %
-            (sizeof(int4_values) / sizeof(int4_values[0]))];
-    }
-    if (desc->src_dtype == NPU_DTYPE_INT4) {
-        return int4_values[
-            linear %
-            (sizeof(int4_values) / sizeof(int4_values[0]))];
-    }
     if (desc->src_dtype == NPU_DTYPE_INT8) {
         return int8_values[
             linear %
             (sizeof(int8_values) / sizeof(int8_values[0]))];
+    }
+    if (desc->src_dtype == NPU_DTYPE_INT16) {
+        return int16_values[
+            linear %
+            (sizeof(int16_values) / sizeof(int16_values[0]))];
     }
     return int32_values[
         linear %
@@ -409,12 +400,9 @@ static uint64_t dma_accept_build_strides(
                     : desc->dst_stride_bytes;
     npu_dtype_t dtype =
         source != 0 ? desc->src_dtype : desc->dst_dtype;
-    uint8_t nibble =
-        source != 0 ? desc->src_nibble : desc->dst_nibble;
     uint64_t inner =
         dma_accept_row_bytes(
-            dtype, nibble,
-            desc->shape[desc->rank - 1u]);
+            dtype, desc->shape[desc->rank - 1u]);
     uint32_t d;
 
     for (d = 0u; d < NPU_MAX_DMA_RANK; d++) {
@@ -446,9 +434,6 @@ static npu_dma_desc_t dma_accept_copy_desc(
     desc.convert_mode = mode;
     desc.src_addr = DMA_ACCEPT_SRC_ADDR;
     desc.dst_addr = DMA_ACCEPT_DST_ADDR;
-    desc.src_nibble =
-        src_dtype == NPU_DTYPE_INT4 ? 1u : 0u;
-    desc.dst_nibble = 0u;
     desc.burst_beats = NPU_REF_DMA_MAX_BURST_BEATS;
     desc.max_outstanding = NPU_REF_DMA_OUTSTANDING;
     dma_accept_shapes(&desc, rank);
@@ -502,28 +487,18 @@ static int dma_accept_check_storage(
     for (linear = 0u; linear < count; linear++) {
         uint32_t index[NPU_MAX_DMA_RANK];
         uint64_t addr;
-        uint8_t high;
         uint32_t bytes;
         uint32_t byte;
 
         dma_accept_index(desc, linear, index);
         TEST_CHECK(dma_accept_location(
-            desc, 0, index, &addr, &high));
+            desc, 0, index, &addr));
         TEST_CHECK(addr >= desc->dst_addr);
         offset = addr - desc->dst_addr;
-        bytes =
-            desc->dst_dtype == NPU_DTYPE_INT32 ? 4u : 1u;
+        bytes = dma_accept_dtype_bytes(desc->dst_dtype);
         TEST_CHECK(offset + bytes <= sizeof(touched));
         for (byte = 0u; byte < bytes; byte++) {
             touched[(size_t)offset + byte] = 1u;
-        }
-        if (desc->dst_dtype == NPU_DTYPE_INT4 &&
-            index[desc->rank - 1u] + 1u ==
-                desc->shape[desc->rank - 1u] &&
-            (desc->shape[desc->rank - 1u] & 1u) != 0u) {
-            TEST_CHECK(high == 0u);
-            TEST_CHECK(
-                (dst[(size_t)addr] & 0xf0u) == 0u);
         }
     }
     for (offset = 0u; offset < span; offset++) {
@@ -587,53 +562,39 @@ static int dma_accept_pair_valid(npu_dtype_t src_dtype,
         return src_dtype == dst_dtype;
     }
     if (mode == NPU_DMA_SIGN_EXTEND) {
-        return
-            (src_dtype == NPU_DTYPE_INT4 &&
-             (dst_dtype == NPU_DTYPE_INT8 ||
-              dst_dtype == NPU_DTYPE_INT32)) ||
-            (src_dtype == NPU_DTYPE_INT8 &&
-             dst_dtype == NPU_DTYPE_INT32);
+        return dma_accept_dtype_bytes(src_dtype) != 0u &&
+               dma_accept_dtype_bytes(src_dtype) <
+                   dma_accept_dtype_bytes(dst_dtype);
     }
     if (mode == NPU_DMA_SATURATE_NARROW) {
-        return
-            (src_dtype == NPU_DTYPE_INT32 &&
-             (dst_dtype == NPU_DTYPE_INT8 ||
-              dst_dtype == NPU_DTYPE_INT4)) ||
-            (src_dtype == NPU_DTYPE_INT8 &&
-             dst_dtype == NPU_DTYPE_INT4);
+        return dma_accept_dtype_bytes(dst_dtype) != 0u &&
+               dma_accept_dtype_bytes(src_dtype) >
+                   dma_accept_dtype_bytes(dst_dtype);
     }
-    return
-        mode == NPU_DMA_PACK_INT4 &&
-        (src_dtype == NPU_DTYPE_INT8 ||
-         src_dtype == NPU_DTYPE_INT32) &&
-        dst_dtype == NPU_DTYPE_INT4;
+    return 0;
 }
 
 static int dma_accept_copy_modes(void)
 {
     static const dma_accept_pair_t pairs[] = {
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT4,
-         NPU_DMA_CONVERT_NONE},
         {NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+         NPU_DMA_CONVERT_NONE},
+        {NPU_DTYPE_INT16, NPU_DTYPE_INT16,
          NPU_DMA_CONVERT_NONE},
         {NPU_DTYPE_INT32, NPU_DTYPE_INT32,
          NPU_DMA_CONVERT_NONE},
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT8,
-         NPU_DMA_SIGN_EXTEND},
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        {NPU_DTYPE_INT8, NPU_DTYPE_INT16,
          NPU_DMA_SIGN_EXTEND},
         {NPU_DTYPE_INT8, NPU_DTYPE_INT32,
          NPU_DMA_SIGN_EXTEND},
+        {NPU_DTYPE_INT16, NPU_DTYPE_INT32,
+         NPU_DMA_SIGN_EXTEND},
         {NPU_DTYPE_INT32, NPU_DTYPE_INT8,
          NPU_DMA_SATURATE_NARROW},
-        {NPU_DTYPE_INT32, NPU_DTYPE_INT4,
+        {NPU_DTYPE_INT32, NPU_DTYPE_INT16,
          NPU_DMA_SATURATE_NARROW},
-        {NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-         NPU_DMA_SATURATE_NARROW},
-        {NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-         NPU_DMA_PACK_INT4},
-        {NPU_DTYPE_INT32, NPU_DTYPE_INT4,
-         NPU_DMA_PACK_INT4}
+        {NPU_DTYPE_INT16, NPU_DTYPE_INT8,
+         NPU_DMA_SATURATE_NARROW}
     };
     size_t pair;
     uint8_t rank;
@@ -665,17 +626,16 @@ static int dma_accept_invalid_pairs(void)
     int mode;
 
     for (mode = NPU_DMA_CONVERT_NONE;
-         mode <= NPU_DMA_PACK_INT4; mode++) {
-        for (src = NPU_DTYPE_INT4;
-             src <= NPU_DTYPE_INT32; src++) {
-            for (dst = NPU_DTYPE_INT4;
-                 dst <= NPU_DTYPE_INT32; dst++) {
+         mode <= NPU_DMA_CONVERT_RESERVED; mode++) {
+        for (src = NPU_DTYPE_RESERVED;
+             src <= NPU_DTYPE_INT16; src++) {
+            for (dst = NPU_DTYPE_RESERVED;
+                 dst <= NPU_DTYPE_INT16; dst++) {
                 npu_dma_desc_t desc;
                 uint8_t before[64];
                 uint8_t *target;
                 uint64_t progress = UINT64_MAX;
                 uint64_t span;
-                int line;
 
                 if (dma_accept_pair_valid(
                         (npu_dtype_t)src,
@@ -686,15 +646,13 @@ static int dma_accept_invalid_pairs(void)
                 desc = dma_accept_copy_desc(
                     (npu_dtype_t)src, (npu_dtype_t)dst,
                     (npu_dma_convert_t)mode, 1u);
-                span = dma_accept_span(&desc, 0);
+                span = sizeof(before);
                 TEST_CHECK(span <= sizeof(before));
-                line = dma_accept_prepare_copy(&desc);
-                if (line != 0) {
-                    return line;
-                }
                 target =
                     dma_accept_space(desc.dst_space) +
                     (size_t)desc.dst_addr;
+                (void)memset(target, DMA_ACCEPT_SENTINEL,
+                             sizeof(before));
                 (void)memcpy(before, target, (size_t)span);
                 TEST_CHECK_STATUS(
                     npu_dma_execute(
@@ -713,22 +671,22 @@ static int dma_accept_invalid_pairs(void)
 
 static int32_t dma_accept_fill_expected(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return -3;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return -126;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return -1000;
     }
     return -1000;
 }
 
 static uint64_t dma_accept_fill_bits(npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return UINT64_C(0xd);
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return UINT64_C(0x82);
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return UINT64_C(0xfc18);
     }
     return UINT64_C(0xfffffc18);
 }
@@ -738,8 +696,8 @@ static int dma_accept_fill(void)
     int dtype;
     uint8_t rank;
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         for (rank = 1u; rank <= NPU_MAX_DMA_RANK; rank++) {
             npu_dma_desc_t desc = {0};
             uint64_t count;
@@ -748,7 +706,7 @@ static int dma_accept_fill(void)
 
             desc.src_space = NPU_SPACE_L1;
             desc.dst_space = NPU_SPACE_L1;
-            desc.src_dtype = NPU_DTYPE_INT4;
+            desc.src_dtype = NPU_DTYPE_RESERVED;
             desc.dst_dtype = (npu_dtype_t)dtype;
             desc.convert_mode = NPU_DMA_CONVERT_NONE;
             desc.dst_addr = DMA_ACCEPT_DST_ADDR;
@@ -845,7 +803,7 @@ static int dma_accept_zero_sizes(void)
 
         fill = copy;
         fill.src_space = NPU_SPACE_L1;
-        fill.src_dtype = NPU_DTYPE_INT4;
+        fill.src_dtype = NPU_DTYPE_RESERVED;
         fill.src_addr = 0u;
         fill.fill_value = UINT64_C(0x55);
         progress = UINT64_MAX;
@@ -862,8 +820,8 @@ static int dma_accept_zero_sizes(void)
                 sizeof(before)) == 0);
     }
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         uint32_t which;
 
         for (which = 0u; which < 2u; which++) {
@@ -883,8 +841,6 @@ static int dma_accept_zero_sizes(void)
             desc.shape[1] = which == 0u ? 3u : 0u;
             desc.src_stride_bytes[0] = 8u;
             desc.dst_stride_bytes[0] = 8u;
-            desc.src_nibble =
-                dtype == NPU_DTYPE_INT4 ? 1u : 0u;
             desc.burst_beats =
                 NPU_REF_DMA_MAX_BURST_BEATS;
             desc.max_outstanding =
@@ -917,8 +873,8 @@ static int dma_accept_transpose(void)
 {
     int dtype;
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         npu_dma_desc_t desc = {0};
         uint8_t touched[DMA_ACCEPT_MAX_SPAN];
         uint64_t src_row;
@@ -939,13 +895,10 @@ static int dma_accept_transpose(void)
         desc.dst_addr = DMA_ACCEPT_DST_ADDR;
         desc.shape[0] = 3u;
         desc.shape[1] = 5u;
-        desc.src_nibble =
-            dtype == NPU_DTYPE_INT4 ? 1u : 0u;
-        desc.dst_nibble = 0u;
         src_row = dma_accept_row_bytes(
-            desc.src_dtype, desc.src_nibble, desc.shape[1]);
+            desc.src_dtype, desc.shape[1]);
         dst_row = dma_accept_row_bytes(
-            desc.dst_dtype, desc.dst_nibble, desc.shape[0]);
+            desc.dst_dtype, desc.shape[0]);
         desc.src_stride_bytes[0] = (uint32_t)(src_row + 3u);
         desc.dst_stride_bytes[0] = (uint32_t)(dst_row + 5u);
         desc.src_region_bytes =
@@ -996,9 +949,8 @@ static int dma_accept_transpose(void)
                     desc.dst_addr +
                     (uint64_t)col *
                         desc.dst_stride_bytes[0];
-                uint8_t high = 0u;
                 uint32_t bytes =
-                    dtype == NPU_DTYPE_INT32 ? 4u : 1u;
+                    dma_accept_dtype_bytes((npu_dtype_t)dtype);
                 uint32_t byte;
                 int32_t actual;
                 int32_t expected =
@@ -1008,33 +960,18 @@ static int dma_accept_transpose(void)
                             desc.shape[1] +
                         col);
 
-                if (dtype == NPU_DTYPE_INT4) {
-                    addr += row / 2u;
-                    high = (uint8_t)(row & 1u);
-                } else {
-                    addr +=
-                        (uint64_t)row *
-                        dma_accept_dtype_bytes(
-                            (npu_dtype_t)dtype);
-                }
+                addr +=
+                    (uint64_t)row *
+                    dma_accept_dtype_bytes(
+                        (npu_dtype_t)dtype);
                 TEST_CHECK(dma_accept_load(
                     NPU_SPACE_L1, (npu_dtype_t)dtype,
-                    addr, high, &actual));
+                    addr, &actual));
                 TEST_CHECK(actual == expected);
                 offset = addr - desc.dst_addr;
                 for (byte = 0u; byte < bytes; byte++) {
                     touched[(size_t)offset + byte] = 1u;
                 }
-            }
-            if (dtype == NPU_DTYPE_INT4) {
-                uint64_t tail =
-                    desc.dst_addr +
-                    (uint64_t)col *
-                        desc.dst_stride_bytes[0] +
-                    (desc.shape[0] - 1u) / 2u;
-                TEST_CHECK(
-                    (dma_accept_l1[(size_t)tail] &
-                     0xf0u) == 0u);
             }
         }
         for (offset = 0u; offset < span; offset++) {
@@ -1092,8 +1029,8 @@ static int dma_accept_segments(void)
     int dtype;
     uint8_t opcode;
 
-    for (dtype = NPU_DTYPE_INT4;
-         dtype <= NPU_DTYPE_INT32; dtype++) {
+    for (dtype = NPU_DTYPE_INT8;
+         dtype <= NPU_DTYPE_INT16; dtype++) {
         for (opcode = NPU_DMA_PACK;
              opcode <= NPU_DMA_SPLIT; opcode++) {
             npu_dma_desc_t desc =
@@ -1383,7 +1320,7 @@ static int dma_accept_static_errors(void)
     desc.rank = 1u;
     desc.src_space = NPU_SPACE_L1;
     desc.dst_space = NPU_SPACE_L1;
-    desc.src_dtype = NPU_DTYPE_INT4;
+    desc.src_dtype = NPU_DTYPE_RESERVED;
     desc.dst_dtype = NPU_DTYPE_INT8;
     desc.convert_mode = NPU_DMA_CONVERT_NONE;
     desc.src_addr = UINT64_C(1);
@@ -1401,21 +1338,19 @@ static int dma_accept_static_errors(void)
     return 0;
 }
 
-static int dma_accept_pack_int4_error(void)
+static int dma_accept_reserved_convert_error(void)
 {
     npu_dma_desc_t desc =
         dma_accept_copy_desc(
-            NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-            NPU_DMA_PACK_INT4, 1u);
-    static const int32_t values[5] = {1, -8, 7, 8, -1};
+            NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+            NPU_DMA_CONVERT_RESERVED, 1u);
     uint8_t before[32];
     uint64_t progress = UINT64_MAX;
     uint64_t read_before;
-    uint32_t index;
 
     desc.shape[0] = 5u;
     desc.src_region_bytes = 5u;
-    desc.dst_region_bytes = 3u;
+    desc.dst_region_bytes = 5u;
     (void)memset(
         dma_accept_l1 + (size_t)desc.dst_addr,
         DMA_ACCEPT_SENTINEL, sizeof(before));
@@ -1423,20 +1358,16 @@ static int dma_accept_pack_int4_error(void)
         before,
         dma_accept_l1 + (size_t)desc.dst_addr,
         sizeof(before));
-    for (index = 0u; index < 5u; index++) {
-        dma_accept_ddr[(size_t)desc.src_addr + index] =
-            (uint8_t)values[index];
-    }
     read_before = dma_accept_model.perf.dma_read_bytes;
     TEST_CHECK_STATUS(
         npu_dma_execute(
             &dma_accept_model, NPU_DMA_COPY_1D,
             &desc, &progress),
-        NPU_STATUS_NUMERIC_EXCEPTION);
+        NPU_STATUS_DTYPE_UNSUPPORTED);
     TEST_CHECK(progress == 0u);
     TEST_CHECK(
         dma_accept_model.perf.dma_read_bytes ==
-        read_before + 4u);
+        read_before);
     TEST_CHECK(
         memcmp(
             before,
@@ -1483,7 +1414,7 @@ int test_dma_acceptance(void)
     if (line != 0) {
         return line;
     }
-    line = dma_accept_pack_int4_error();
+    line = dma_accept_reserved_convert_error();
     if (line != 0) {
         return line;
     }

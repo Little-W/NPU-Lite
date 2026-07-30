@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="690" viewBox="0 0 1500 690" role="img" aria-labelledby="title desc">
   <title id="title">多精度 DiP RTL 总体结构</title>
-  <desc id="desc">展示 GEMM 顶层、权重预处理、物理脉动阵列、固定宽度输入输出总线和三种精度下的逻辑尺寸。</desc>
+  <desc id="desc">展示 GEMM 顶层、权重预处理、物理脉动阵列、固定宽度输入输出总线和两种精度下的逻辑尺寸。</desc>
   <defs>
     <style>
       .title { font: 700 28px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; fill: #0f172a; }
@@ -31,7 +31,7 @@
 
   <rect width="1500" height="690" fill="#ffffff"/>
   <text x="40" y="48" class="title">多精度 DiP RTL 总体结构</text>
-  <text x="40" y="78" class="small left">物理阵列尺寸始终为 N×N；lanes=1/2/4 时逻辑矩阵边长分别为 L=N、2N、4N。</text>
+  <text x="40" y="78" class="small left">物理阵列尺寸始终为 N×N；lanes=1/2 时逻辑矩阵边长分别为 L=N、2N。</text>
 
   <rect class="module" x="35" y="110" width="1430" height="455"/>
   <text x="750" y="143" class="h2">dip_gemm_core</text>
@@ -90,12 +90,10 @@
   <g transform="translate(1190 185)">
     <rect x="0" y="0" width="230" height="270" rx="12" fill="#faf5ff" stroke="#c4b5fd" stroke-width="1.5"/>
     <text class="h2" x="115" y="38">固定物理带宽</text>
-    <text class="label" x="115" y="82">INT16：N×N</text>
-    <text class="small" x="115" y="106">1 lane / PE</text>
-    <text class="label" x="115" y="145">INT8：2N×2N</text>
-    <text class="small" x="115" y="169">2 lanes / PE</text>
-    <text class="label" x="115" y="208">INT4：4N×4N</text>
-    <text class="small" x="115" y="232">4 lanes / PE</text>
+    <text class="label" x="115" y="105">INT16：N×N</text>
+    <text class="small" x="115" y="134">1 lane / PE</text>
+    <text class="label" x="115" y="185">INT8：2N×2N</text>
+    <text class="small" x="115" y="214">2 lanes / PE</text>
   </g>
 
   <text x="80" y="595" class="h2 left">单 tile 状态次序</text>

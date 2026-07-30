@@ -8,9 +8,6 @@ static uint64_t npu_matrix_row_bytes(
     uint32_t elements,
     npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return ((uint64_t)elements + 1u) / 2u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return elements;
     }
@@ -48,8 +45,7 @@ static int npu_matrix_b_alignment_supported(
 static int npu_matrix_c_alignment_supported(
     const npu_tensor_t *tensor)
 {
-    return tensor->dtype == NPU_DTYPE_INT4 ||
-           tensor->dtype == NPU_DTYPE_INT8 ||
+    return tensor->dtype == NPU_DTYPE_INT8 ||
            (tensor->dtype == NPU_DTYPE_INT16 &&
             (tensor->addr & 1u) == 0u &&
             (tensor->row_stride_bytes & 1u) == 0u) ||
@@ -83,11 +79,9 @@ int npu_matrix_outer_supported(
         desc->n == 0u || desc->n > 64u ||
         desc->k == 0u || desc->batch_count != 1u ||
         desc->a.dtype != desc->b.dtype ||
-        (desc->a.dtype != NPU_DTYPE_INT4 &&
-         desc->a.dtype != NPU_DTYPE_INT8 &&
+        (desc->a.dtype != NPU_DTYPE_INT8 &&
          desc->a.dtype != NPU_DTYPE_INT16) ||
-        (desc->c.dtype != NPU_DTYPE_INT4 &&
-         desc->c.dtype != NPU_DTYPE_INT8 &&
+        (desc->c.dtype != NPU_DTYPE_INT8 &&
          desc->c.dtype != NPU_DTYPE_INT16 &&
          desc->c.dtype != NPU_DTYPE_INT32) ||
         desc->b_tiled == 0u ||

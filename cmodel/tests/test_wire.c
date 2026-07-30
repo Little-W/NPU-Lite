@@ -370,7 +370,7 @@ static int wire_test_dma(const npu_wire_limits_t *limits)
     npu_task_request_t request;
     npu_wire_meta_t meta;
     uint32_t numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
 
@@ -407,6 +407,21 @@ static int wire_test_dma(const npu_wire_limits_t *limits)
     TEST_CHECK(request.desc.dma.burst_beats == 16u);
     TEST_CHECK(meta.dma_burst_beats == 16u);
 
+    desc_wire[0x46u] = 1u;
+    TEST_CHECK_STATUS(wire_decode_descriptor_task(
+                          cmd_wire, sizeof(cmd_wire),
+                          desc_wire, sizeof(desc_wire),
+                          limits, &request, &meta),
+                      NPU_STATUS_BAD_DESC);
+    desc_wire[0x46u] = 0u;
+    desc_wire[0x47u] = 1u;
+    TEST_CHECK_STATUS(wire_decode_descriptor_task(
+                          cmd_wire, sizeof(cmd_wire),
+                          desc_wire, sizeof(desc_wire),
+                          limits, &request, &meta),
+                      NPU_STATUS_BAD_DESC);
+    desc_wire[0x47u] = 0u;
+
     TEST_CHECK_STATUS(wire_decode_descriptor_task(
                           cmd_wire, sizeof(cmd_wire),
                           desc_wire, sizeof(desc_wire) - 1u,
@@ -441,8 +456,8 @@ static int wire_test_dma(const npu_wire_limits_t *limits)
                   NPU_ENGINE_DMA, NPU_DMA_FILL,
                   0u, WIRE_NONE, WIRE_NONE, WIRE_NONE);
     numeric = wire_numeric(
-        NPU_DTYPE_INT4, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
-        NPU_DTYPE_INT4, NPU_ROUND_NEAREST_EVEN,
+        NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
     wire_make_common(desc_wire, sizeof(desc_wire),
                      NPU_ENGINE_DMA, 0u,
@@ -457,7 +472,7 @@ static int wire_test_dma(const npu_wire_limits_t *limits)
     wire_put_u32(desc_wire, 0x48u, 5u);
     wire_put_u64(desc_wire, 0x90u, 0x0du);
     wire_put_u64(desc_wire, 0x98u, 0u);
-    wire_put_u64(desc_wire, 0xa0u, 3u);
+    wire_put_u64(desc_wire, 0xa0u, 5u);
     TEST_CHECK_STATUS(wire_decode_descriptor_task(
                           cmd_wire, sizeof(cmd_wire),
                           desc_wire, sizeof(desc_wire),
@@ -470,7 +485,7 @@ static int wire_test_dma(const npu_wire_limits_t *limits)
                   NPU_ENGINE_DMA, NPU_DMA_PACK,
                   0u, WIRE_NONE, WIRE_NONE, WIRE_NONE);
     numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
     wire_make_common(desc_wire, sizeof(desc_wire),
@@ -535,7 +550,7 @@ static int wire_test_matrix(const npu_wire_limits_t *limits)
     npu_wire_meta_t meta;
     uint32_t flags = (1u << 2) | (1u << 7);
     uint32_t numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
 
@@ -639,7 +654,7 @@ static int wire_test_vector(const npu_wire_limits_t *limits)
     npu_task_request_t request;
     npu_wire_meta_t meta;
     uint32_t numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 0u);
 
@@ -686,16 +701,24 @@ static int wire_test_vector(const npu_wire_limits_t *limits)
                           limits, &request, &meta),
                       NPU_STATUS_BAD_DESC);
     wire_put_u32(desc_wire, 0x84u, 0x3f800000u);
-    desc_wire[0x7eu] = 1u;
-    TEST_CHECK_STATUS(wire_decode_descriptor_task(
-                          cmd_wire, sizeof(cmd_wire),
-                          desc_wire, sizeof(desc_wire),
-                          limits, &request, &meta),
-                      NPU_STATUS_BAD_DESC);
-    desc_wire[0x7eu] = 0u;
+    {
+        size_t reserved_offset;
+
+        for (reserved_offset = 0x7cu;
+             reserved_offset <= 0x7fu;
+             reserved_offset++) {
+            desc_wire[reserved_offset] = 1u;
+            TEST_CHECK_STATUS(wire_decode_descriptor_task(
+                                  cmd_wire, sizeof(cmd_wire),
+                                  desc_wire, sizeof(desc_wire),
+                                  limits, &request, &meta),
+                              NPU_STATUS_BAD_DESC);
+            desc_wire[reserved_offset] = 0u;
+        }
+    }
 
     numeric = wire_numeric(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_INT32, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 0u);
     wire_put_u32(desc_wire, 0x38u, numeric);
@@ -721,7 +744,7 @@ static int wire_test_complex(const npu_wire_limits_t *limits)
     npu_task_request_t request;
     npu_wire_meta_t meta;
     uint32_t numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 1u);
 
@@ -788,7 +811,7 @@ static int wire_test_complex(const npu_wire_limits_t *limits)
                       NPU_STATUS_BAD_DESC);
 
     numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 3u, 0u, 1u);
     wire_make_common(desc_wire, sizeof(desc_wire),
@@ -850,7 +873,7 @@ static int wire_test_complex(const npu_wire_limits_t *limits)
                       NPU_STATUS_BAD_DESC);
 
     numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 1u);
     wire_put_u32(desc_wire, 0x04u, (1u << 6) | (1u << 7));
@@ -920,7 +943,7 @@ static int wire_test_fault_metadata(void)
                   NPU_ENGINE_VECTOR, NPU_VECTOR_ADD,
                   0u, WIRE_NONE, WIRE_NONE, WIRE_NONE);
     numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, 1u, 0u, 0u);
     wire_make_common(vector_wire, sizeof(vector_wire),
@@ -955,7 +978,7 @@ static int wire_test_fault_metadata(void)
                   NPU_ENGINE_DMA, NPU_DMA_COPY_ND,
                   0u, WIRE_NONE, WIRE_NONE, WIRE_NONE);
     numeric = wire_numeric(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         0u, 0u, 0u, 0u);
     wire_make_common(dma_wire, sizeof(dma_wire),

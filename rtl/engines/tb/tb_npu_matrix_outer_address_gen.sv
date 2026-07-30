@@ -48,13 +48,10 @@ module tb_npu_matrix_outer_address_gen;
   logic [63:0] c_base;
   logic [63:0] a_beat_addr;
   logic [2:0] a_byte_lane;
-  logic a_high_nibble;
   logic [63:0] b_beat_addr;
   logic [2:0] b_byte_lane;
-  logic b_high_nibble;
   logic [63:0] c_beat_addr;
   logic [2:0] c_byte_lane;
-  logic c_high_nibble;
   logic [11:0] psum_addr;
 
   longint unsigned ref_row_base;
@@ -103,26 +100,22 @@ module tb_npu_matrix_outer_address_gen;
     .c_base_i(c_base),
     .a_beat_addr_o(a_beat_addr),
     .a_byte_lane_o(a_byte_lane),
-    .a_high_nibble_o(a_high_nibble),
     .b_beat_addr_o(b_beat_addr),
     .b_byte_lane_o(b_byte_lane),
-    .b_high_nibble_o(b_high_nibble),
     .c_beat_addr_o(c_beat_addr),
     .c_byte_lane_o(c_byte_lane),
-    .c_high_nibble_o(c_high_nibble),
     .psum_addr_o(psum_addr)
   );
 
   always #5 clk = ~clk;
 
-  function automatic integer element_half_count(
+  function automatic integer element_byte_count(
     input logic [1:0] value_dtype
   );
     case (value_dtype)
-      NPU_DTYPE_INT4: return 1;
-      NPU_DTYPE_INT8: return 2;
-      NPU_DTYPE_INT16: return 4;
-      default: return 8;
+      NPU_DTYPE_INT8: return 1;
+      NPU_DTYPE_INT16: return 2;
+      default: return 4;
     endcase
   endfunction
 
@@ -130,24 +123,23 @@ module tb_npu_matrix_outer_address_gen;
     input logic [1:0] value_dtype
   );
     case (value_dtype)
-      NPU_DTYPE_INT4: return 64'd4;
       NPU_DTYPE_INT8: return 64'd2;
       default: return 64'd1;
     endcase
   endfunction
 
-  function automatic logic [64:0] reference_a_half;
+  function automatic logic [64:0] reference_a_address;
     longint unsigned value;
     begin
       value =
-        a_base * 2 +
-        (ref_row_base + ref_a_row) * lda_bytes * 2 +
-        (ref_load_k + ref_a_k) * element_half_count(dtype);
+        a_base +
+        (ref_row_base + ref_a_row) * lda_bytes +
+        (ref_load_k + ref_a_k) * element_byte_count(dtype);
       return {1'b0, value};
     end
   endfunction
 
-  function automatic logic [64:0] reference_b_half;
+  function automatic logic [64:0] reference_b_address;
     longint unsigned global_k;
     longint unsigned global_col;
     longint unsigned element_index;
@@ -161,20 +153,20 @@ module tb_npu_matrix_outer_address_gen;
         ((global_k & 15) << 3) +
         (global_col & 7);
       value =
-        b_base * 2 +
-        element_index * element_half_count(dtype);
+        b_base +
+        element_index * element_byte_count(dtype);
       return {1'b0, value};
     end
   endfunction
 
-  function automatic logic [64:0] reference_c_half;
+  function automatic logic [64:0] reference_c_address;
     longint unsigned value;
     begin
       value =
-        c_base * 2 +
-        (ref_row_base + ref_c_row) * ldc_bytes * 2 +
+        c_base +
+        (ref_row_base + ref_c_row) * ldc_bytes +
         (ref_col_base + ref_c_col) *
-          element_half_count(c_dtype);
+          element_byte_count(c_dtype);
       return {1'b0, value};
     end
   endfunction
@@ -216,34 +208,27 @@ module tb_npu_matrix_outer_address_gen;
   task automatic expect_one(
     input logic [63:0] got_beat,
     input logic [2:0] got_lane,
-    input logic got_high,
-    input logic [64:0] expected_half,
-    input logic nibble_enabled,
+    input logic [64:0] expected_address,
     input string test_name
   );
     logic [63:0] expected_beat;
     logic [2:0] expected_lane;
-    logic expected_high;
     begin
-      expected_beat = {expected_half[64:4], 3'b000};
-      expected_lane = expected_half[3:1];
-      expected_high = nibble_enabled && expected_half[0];
+      expected_beat = {expected_address[63:3], 3'b000};
+      expected_lane = expected_address[2:0];
       if (
         got_beat !== expected_beat ||
-        got_lane !== expected_lane ||
-        got_high !== expected_high
+        got_lane !== expected_lane
       )
         $fatal(
           1,
-          "%s got=%h/%0d/%0b expected=%h/%0d/%0b half=%h",
+          "%s got=%h/%0d expected=%h/%0d address_units=%h",
           test_name,
           got_beat,
           got_lane,
-          got_high,
           expected_beat,
           expected_lane,
-          expected_high,
-          expected_half
+          expected_address
         );
     end
   endtask
@@ -256,25 +241,19 @@ module tb_npu_matrix_outer_address_gen;
       expect_one(
         a_beat_addr,
         a_byte_lane,
-        a_high_nibble,
-        reference_a_half(),
-        dtype == NPU_DTYPE_INT4,
+        reference_a_address(),
         {test_name, " A"}
       );
       expect_one(
         b_beat_addr,
         b_byte_lane,
-        b_high_nibble,
-        reference_b_half(),
-        dtype == NPU_DTYPE_INT4,
+        reference_b_address(),
         {test_name, " B"}
       );
       expect_one(
         c_beat_addr,
         c_byte_lane,
-        c_high_nibble,
-        reference_c_half(),
-        c_dtype == NPU_DTYPE_INT4,
+        reference_c_address(),
         {test_name, " C"}
       );
       expected_psum_row =
@@ -390,8 +369,8 @@ module tb_npu_matrix_outer_address_gen;
 
     clk = 1'b0;
     reset_n = 1'b0;
-    dtype = NPU_DTYPE_INT4;
-    c_dtype = NPU_DTYPE_INT4;
+    dtype = NPU_DTYPE_INT8;
+    c_dtype = NPU_DTYPE_INT16;
     row_parallel = 3'd1;
     col_span = 5'd16;
     first_tile = 1'b1;
@@ -418,57 +397,6 @@ module tb_npu_matrix_outer_address_gen;
     b_base = 64'h4000;
     c_base = 64'h8000;
 
-    reset_dut();
-    start_tile();
-    start_step();
-
-    drive_event(EV_A_NEXT_K);
-    ref_a_k++;
-    expect_all("INT4 A next K");
-    drive_event(EV_A_NEXT_ROW);
-    ref_a_row++;
-    ref_a_k = 0;
-    expect_all("INT4 A padded next row");
-
-    for (index = 0; index < 7; index++) begin
-      drive_event(EV_B_NEXT_COL);
-      ref_b_col++;
-      expect_all("INT4 B column 0 through 7");
-    end
-    drive_event(EV_B_NEXT_COL);
-    ref_b_col++;
-    expect_all("INT4 B column 7 to 8");
-    drive_event(EV_B_NEXT_K);
-    ref_b_k++;
-    ref_b_col = 0;
-    expect_all("INT4 B next K row");
-
-    drive_event(EV_C_NEXT_COL);
-    ref_c_col++;
-    output_col = ref_c_col[3:0];
-    expect_all("INT4 C next column");
-    drive_event(EV_C_NEXT_ROW);
-    ref_c_row++;
-    ref_c_col = 0;
-    output_row = ref_c_row[1:0];
-    output_col = '0;
-    expect_all("INT4 C padded next row");
-
-    for (index = 0; index < 4; index++)
-      accept_step();
-    drive_event(EV_NEXT_K_BLOCK);
-    expect_all("INT4 K block gap");
-    start_step();
-    expect_all("INT4 K16 start");
-
-    next_col_tile();
-    expect_all("INT4 column tile 16");
-    row_parallel = 3'd4;
-    next_row_tile();
-    expect_all("INT4 row tile 4");
-
-    dtype = NPU_DTYPE_INT8;
-    c_dtype = NPU_DTYPE_INT16;
     row_parallel = 3'd2;
     col_span = 5'd8;
     b_n_tiles = 32'd2;

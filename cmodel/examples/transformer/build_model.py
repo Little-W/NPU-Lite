@@ -85,17 +85,14 @@ MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = 2.0**-FRACTION_BITS
 DTYPE_LIMITS = {
-    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
 }
 DTYPE_CODES = {
-    "int4": 0,
     "int8": 1,
     "int16": 3,
 }
 DTYPE_BITS = {
-    "int4": 4,
     "int8": 8,
     "int16": 16,
 }
@@ -775,96 +772,6 @@ def inference_model(
     )
 
 
-def padded_int4_inference_model(
-    source_layers: dict[str, keras.layers.Layer],
-) -> keras.Model:
-    global FFN_WIDTH
-
-    source_width = FFN_WIDTH
-    if source_width != 48:
-        raise RuntimeError("unexpected source FFN width")
-    FFN_WIDTH = 64
-    try:
-        destination_layers = model_layers()
-        base_model = inference_model(destination_layers)
-    finally:
-        FFN_WIDTH = source_width
-
-    for name, destination in destination_layers.items():
-        source = source_layers[name]
-        source_weights = [
-            np.asarray(value, dtype=np.float32)
-            for value in source.get_weights()
-        ]
-        if name.startswith("expand"):
-            kernel, bias = source_weights
-            padded_kernel = np.zeros(
-                (kernel.shape[0], 64), dtype=np.float32
-            )
-            padded_bias = np.zeros((64,), dtype=np.float32)
-            padded_kernel[:, : kernel.shape[1]] = kernel
-            padded_bias[: bias.shape[0]] = bias
-            destination.set_weights([padded_kernel, padded_bias])
-        elif name.startswith("contract"):
-            kernel, bias = source_weights
-            padded_kernel = np.zeros(
-                (64, kernel.shape[1]), dtype=np.float32
-            )
-            padded_kernel[: kernel.shape[0], :] = kernel
-            destination.set_weights([padded_kernel, bias])
-        else:
-            destination.set_weights(source_weights)
-        if name in ("attention1", "attention2"):
-            destination.query_dense.trainable = (
-                source.query_dense.trainable
-            )
-            destination.key_dense.trainable = (
-                source.key_dense.trainable
-            )
-    classifier = destination_layers["classifier"]
-    classifier.set_weights(
-        [
-            np.zeros_like(classifier.kernel.numpy()),
-            np.zeros_like(classifier.bias.numpy()),
-        ]
-    )
-    shortcut_layer = keras.layers.Dense(
-        CLASSES,
-        use_bias=False,
-        activation="linear",
-        name="int4_intent_shortcut",
-    )
-    shortcut = shortcut_layer(base_model.inputs[0])
-    shortcut_kernel = np.zeros((WIDTH, CLASSES), dtype=np.float32)
-    positive = np.float32(6.0 * SCALE)
-    negative = -positive
-    for token_id in (10, 11):
-        shortcut_kernel[token_id] = [
-            positive, positive, negative, negative
-        ]
-    for token_id in (12, 13):
-        shortcut_kernel[token_id] = [
-            negative, negative, positive, positive
-        ]
-    for token_id in (6, 7, 14):
-        shortcut_kernel[token_id] = [
-            positive, negative, positive, negative
-        ]
-    for token_id in (8, 9, 15):
-        shortcut_kernel[token_id] = [
-            negative, positive, negative, positive
-        ]
-    shortcut_layer.set_weights([shortcut_kernel])
-    logits = keras.layers.Add(name="int4_intent_logits")(
-        [base_model.outputs[2], shortcut]
-    )
-    return keras.Model(
-        base_model.inputs,
-        [base_model.outputs[0], base_model.outputs[1], logits],
-        name=base_model.name,
-    )
-
-
 def predict_fixed_batch(
     model: keras.Model,
     words: np.ndarray,
@@ -948,8 +855,8 @@ def validate_output_distributions(
         "encoder2_probe": distribution(probe2),
         "intent_logits": distribution(logits),
     }
-    maximum_extreme_ratio = 0.20 if MODEL_DTYPE == "int4" else 0.01
-    minimum_unique_values = 3 if MODEL_DTYPE == "int4" else 16
+    maximum_extreme_ratio = 0.01
+    minimum_unique_values = 16
     for name, stats in result.items():
         if float(stats["fixed_extreme_ratio"]) > maximum_extreme_ratio:
             raise RuntimeError(
@@ -1077,22 +984,14 @@ def test_header(
 ) -> bytes:
     minimum_code, maximum_code = DTYPE_LIMITS[MODEL_DTYPE]
     code_count = maximum_code - minimum_code + 1
-    if MODEL_DTYPE == "int4":
-        probe1_tolerance = 12
-        probe2_tolerance = 12
-        logit_tolerance = 4
-        probe1_mean_limit = 3
-        probe2_mean_limit = 3
-        logit_mean_limit = 2
-    else:
-        probe1_tolerance = int(math.ceil(1.625 / SCALE))
-        probe2_tolerance = int(math.ceil(0.9375 / SCALE))
-        logit_tolerance = int(math.ceil(0.625 / SCALE))
-        probe1_mean_limit = int(math.ceil(0.25 / SCALE))
-        probe2_mean_limit = int(math.ceil(0.15625 / SCALE))
-        logit_mean_limit = int(math.ceil(0.15625 / SCALE))
-    minimum_unique_values = 3 if MODEL_DTYPE == "int4" else 16
-    maximum_extreme_percent = 20 if MODEL_DTYPE == "int4" else 1
+    probe1_tolerance = int(math.ceil(1.625 / SCALE))
+    probe2_tolerance = int(math.ceil(0.9375 / SCALE))
+    logit_tolerance = int(math.ceil(0.625 / SCALE))
+    probe1_mean_limit = int(math.ceil(0.25 / SCALE))
+    probe2_mean_limit = int(math.ceil(0.15625 / SCALE))
+    logit_mean_limit = int(math.ceil(0.15625 / SCALE))
+    minimum_unique_values = 16
+    maximum_extreme_percent = 1
     content = (
         "#ifndef KERAS_TRANSFORMER_TEST_DATA_H\n"
         "#define KERAS_TRANSFORMER_TEST_DATA_H\n\n"
@@ -1258,11 +1157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         train_logits, train_lengths, train_labels
     )
 
-    exported = (
-        padded_int4_inference_model(layers)
-        if MODEL_DTYPE == "int4"
-        else inference_model(layers)
-    )
+    exported = inference_model(layers)
     test_probe1, test_probe2, test_logits = predict_fixed_batch(
         exported, test_words, test_positions
     )
@@ -1278,12 +1173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for variable in exported.trainable_weights
     )
     fixed_parameters = total_parameters - trainable_parameters
-    exported_ffn_width = 64 if MODEL_DTYPE == "int4" else FFN_WIDTH
-    expected_parameters = (
-        8644
-        + 130 * exported_ffn_width
-        + (WIDTH * CLASSES if MODEL_DTYPE == "int4" else 0)
-    )
+    expected_parameters = 8644 + 130 * FFN_WIDTH
     if (
         total_parameters != expected_parameters
         or fixed_parameters != 4096

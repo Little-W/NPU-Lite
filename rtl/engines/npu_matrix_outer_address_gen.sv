@@ -49,15 +49,12 @@ module npu_matrix_outer_address_gen #(
 
   output logic [63:0]  a_beat_addr_o,
   output logic [2:0]   a_byte_lane_o,
-  output logic         a_high_nibble_o,
 
   output logic [63:0]  b_beat_addr_o,
   output logic [2:0]   b_byte_lane_o,
-  output logic         b_high_nibble_o,
 
   output logic [63:0]  c_beat_addr_o,
   output logic [2:0]   c_byte_lane_o,
-  output logic         c_high_nibble_o,
   output logic [11:0]  psum_addr_o
 );
 
@@ -71,64 +68,62 @@ module npu_matrix_outer_address_gen #(
   end
 
   /*
-   * L1 has a 20-bit byte address.  Address cursors use half-byte units
-   * and retain one sticky invalid bit:
+   * L1 has a 20-bit byte address.  Each cursor keeps the byte address and
+   * one sticky invalid bit:
    *
-   *   cursor[0]    : low/high nibble
-   *   cursor[3:1]  : byte position in one 64-bit L1 beat
-   *   cursor[20:4] : aligned L1 beat address
-   *   cursor[21]   : address exceeded the L1 address range
+   *   cursor[2:0]  : byte position in one 64-bit L1 beat
+   *   cursor[19:3] : aligned L1 beat address
+   *   cursor[20]   : address exceeded the L1 address range
    *
-   * INT4, INT8, and INT16 input elements advance by 1, 2, and 4
-   * half-bytes.  INT32 output elements advance by 8 half-bytes.
+   * INT8, INT16, and INT32 elements advance by 1, 2, and 4 bytes.
    */
-  typedef logic [21:0] l1_half_cursor_t;
+  typedef logic [20:0] l1_byte_cursor_t;
 
-  function automatic l1_half_cursor_t cursor_from_byte_addr(
+  function automatic l1_byte_cursor_t cursor_from_byte_addr(
     input logic [63:0] byte_addr
   );
-    l1_half_cursor_t result;
+    l1_byte_cursor_t result;
     begin
-      result[20:0] = {byte_addr[19:0], 1'b0};
-      result[21] = |byte_addr[63:20];
+      result[19:0] = byte_addr[19:0];
+      result[20] = |byte_addr[63:20];
       return result;
     end
   endfunction
 
-  function automatic l1_half_cursor_t cursor_add(
-    input l1_half_cursor_t base,
+  function automatic l1_byte_cursor_t cursor_add(
+    input l1_byte_cursor_t base,
     input logic [40:0] delta
   );
-    logic [21:0] low_sum;
-    l1_half_cursor_t result;
+    logic [20:0] low_sum;
+    l1_byte_cursor_t result;
     begin
-      low_sum = {1'b0, base[20:0]} + {1'b0, delta[20:0]};
-      result[20:0] = low_sum[20:0];
-      result[21] =
-        base[21] || (|delta[40:21]) || low_sum[21];
+      low_sum = {1'b0, base[19:0]} + {1'b0, delta[19:0]};
+      result[19:0] = low_sum[19:0];
+      result[20] =
+        base[20] || (|delta[40:20]) || low_sum[20];
       return result;
     end
   endfunction
 
-  l1_half_cursor_t a_matrix_row0_q;
-  l1_half_cursor_t a_step_row0_q;
-  l1_half_cursor_t a_load_row_start_q;
-  l1_half_cursor_t a_cursor_q;
+  l1_byte_cursor_t a_matrix_row0_q;
+  l1_byte_cursor_t a_step_row0_q;
+  l1_byte_cursor_t a_load_row_start_q;
+  l1_byte_cursor_t a_cursor_q;
 
-  l1_half_cursor_t b_tile_origin_q;
-  l1_half_cursor_t b_step_row0_q;
-  l1_half_cursor_t b_load_row_start_q;
-  l1_half_cursor_t b_cursor_q;
+  l1_byte_cursor_t b_tile_origin_q;
+  l1_byte_cursor_t b_step_row0_q;
+  l1_byte_cursor_t b_load_row_start_q;
+  l1_byte_cursor_t b_cursor_q;
   logic [2:0]  b_tile_col_phase_q;
   logic [2:0]  b_load_col_phase_q;
 
-  l1_half_cursor_t c_matrix_row0_q;
-  l1_half_cursor_t c_tile_origin_q;
-  l1_half_cursor_t c_output_row_start_q;
-  l1_half_cursor_t c_cursor_q;
+  l1_byte_cursor_t c_matrix_row0_q;
+  l1_byte_cursor_t c_tile_origin_q;
+  l1_byte_cursor_t c_output_row_start_q;
+  l1_byte_cursor_t c_cursor_q;
 
-  wire [40:0] lda_half = {8'd0, lda_bytes_i, 1'b0};
-  wire [40:0] ldc_half = {8'd0, ldc_bytes_i, 1'b0};
+  wire [40:0] lda_delta = {9'd0, lda_bytes_i};
+  wire [40:0] ldc_delta = {9'd0, ldc_bytes_i};
 
   logic [40:0] a_element_step;
   logic [40:0] c_element_step;
@@ -156,84 +151,81 @@ module npu_matrix_outer_address_gen #(
       ({6'd0, b_col_tile_crossings} << 3);
 
     case (dtype_i)
-      NPU_DTYPE_INT4: begin
+      NPU_DTYPE_INT8: begin
         a_element_step = 41'd1;
         b_k_row_step = 41'd8;
         b_col_step =
           b_load_col_phase_q == 3'd7 ? 41'd121 : 41'd1;
       end
-      NPU_DTYPE_INT8: begin
+      NPU_DTYPE_INT16: begin
         a_element_step = 41'd2;
         b_k_row_step = 41'd16;
         b_col_step =
           b_load_col_phase_q == 3'd7 ? 41'd242 : 41'd2;
       end
       default: begin
-        a_element_step = 41'd4;
-        b_k_row_step = 41'd32;
-        b_col_step =
-          b_load_col_phase_q == 3'd7 ? 41'd484 : 41'd4;
+        a_element_step = 41'd0;
+        b_k_row_step = 41'd0;
+        b_col_step = 41'd0;
       end
     endcase
 
     case (c_dtype_i)
-      NPU_DTYPE_INT4:
-        c_element_step = 41'd1;
       NPU_DTYPE_INT8:
-        c_element_step = 41'd2;
+        c_element_step = 41'd1;
       NPU_DTYPE_INT16:
+        c_element_step = 41'd2;
+      NPU_DTYPE_INT32:
         c_element_step = 41'd4;
       default:
-        c_element_step = 41'd8;
+        c_element_step = 41'd0;
     endcase
 
     case (int'(row_parallel_i))
       1: begin
-        a_row_tile_step = lda_half;
-        c_row_tile_step = ldc_half;
+        a_row_tile_step = lda_delta;
+        c_row_tile_step = ldc_delta;
       end
       2: begin
-        a_row_tile_step = lda_half << 1;
-        c_row_tile_step = ldc_half << 1;
+        a_row_tile_step = lda_delta << 1;
+        c_row_tile_step = ldc_delta << 1;
       end
       4: begin
-        a_row_tile_step = lda_half << 2;
-        c_row_tile_step = ldc_half << 2;
+        a_row_tile_step = lda_delta << 2;
+        c_row_tile_step = ldc_delta << 2;
       end
       8: begin
-        a_row_tile_step = lda_half << 3;
-        c_row_tile_step = ldc_half << 3;
+        a_row_tile_step = lda_delta << 3;
+        c_row_tile_step = ldc_delta << 3;
       end
       default: begin
-        a_row_tile_step = lda_half << 4;
-        c_row_tile_step = ldc_half << 4;
+        a_row_tile_step = lda_delta << 4;
+        c_row_tile_step = ldc_delta << 4;
       end
     endcase
 
     case (dtype_i)
-      NPU_DTYPE_INT4:
-        b_col_tile_step = {30'd0, b_col_tile_elements};
       NPU_DTYPE_INT8:
+        b_col_tile_step = {30'd0, b_col_tile_elements};
+      NPU_DTYPE_INT16:
         b_col_tile_step =
           {30'd0, b_col_tile_elements} << 1;
       default:
-        b_col_tile_step =
-          {30'd0, b_col_tile_elements} << 2;
+        b_col_tile_step = 41'd0;
     endcase
 
     case (c_dtype_i)
-      NPU_DTYPE_INT4:
-        c_col_tile_step =
-          {{(41-COL_COUNT_W){1'b0}}, col_span_i};
       NPU_DTYPE_INT8:
         c_col_tile_step =
-          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 1;
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i};
       NPU_DTYPE_INT16:
+        c_col_tile_step =
+          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 1;
+      NPU_DTYPE_INT32:
         c_col_tile_step =
           {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 2;
       default:
-        c_col_tile_step =
-          {{(41-COL_COUNT_W){1'b0}}, col_span_i} << 3;
+        c_col_tile_step = 41'd0;
     endcase
 
     if (b_n_tiles_i == 0)
@@ -245,31 +237,31 @@ module npu_matrix_outer_address_gen #(
       };
 
     case (dtype_i)
-      NPU_DTYPE_INT4:
-        b_k_block_skip = b_tile_count_minus_one << 7;
       NPU_DTYPE_INT8:
+        b_k_block_skip = b_tile_count_minus_one << 7;
+      NPU_DTYPE_INT16:
         b_k_block_skip = b_tile_count_minus_one << 8;
       default:
-        b_k_block_skip = b_tile_count_minus_one << 9;
+        b_k_block_skip = 41'd0;
     endcase
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      a_matrix_row0_q <= 22'd0;
-      a_step_row0_q <= 22'd0;
-      a_load_row_start_q <= 22'd0;
-      a_cursor_q <= 22'd0;
-      b_tile_origin_q <= 22'd0;
-      b_step_row0_q <= 22'd0;
-      b_load_row_start_q <= 22'd0;
-      b_cursor_q <= 22'd0;
+      a_matrix_row0_q <= 21'd0;
+      a_step_row0_q <= 21'd0;
+      a_load_row_start_q <= 21'd0;
+      a_cursor_q <= 21'd0;
+      b_tile_origin_q <= 21'd0;
+      b_step_row0_q <= 21'd0;
+      b_load_row_start_q <= 21'd0;
+      b_cursor_q <= 21'd0;
       b_tile_col_phase_q <= 3'd0;
       b_load_col_phase_q <= 3'd0;
-      c_matrix_row0_q <= 22'd0;
-      c_tile_origin_q <= 22'd0;
-      c_output_row_start_q <= 22'd0;
-      c_cursor_q <= 22'd0;
+      c_matrix_row0_q <= 21'd0;
+      c_tile_origin_q <= 21'd0;
+      c_output_row_start_q <= 21'd0;
+      c_cursor_q <= 21'd0;
     end else begin
       if (tile_col_advance_i) begin
         b_tile_origin_q <=
@@ -328,8 +320,8 @@ module npu_matrix_outer_address_gen #(
       end
 
       if (pe_step_accept_i) begin
-        a_step_row0_q <= cursor_add(a_step_row0_q, 41'd4);
-        b_step_row0_q <= cursor_add(b_step_row0_q, 41'd32);
+        a_step_row0_q <= cursor_add(a_step_row0_q, 41'd2);
+        b_step_row0_q <= cursor_add(b_step_row0_q, 41'd16);
       end
 
       if (next_k_block_i)
@@ -340,8 +332,8 @@ module npu_matrix_outer_address_gen #(
         a_cursor_q <= cursor_add(a_cursor_q, a_element_step);
       else if (a_next_row_i) begin
         a_load_row_start_q <=
-          cursor_add(a_load_row_start_q, lda_half);
-        a_cursor_q <= cursor_add(a_load_row_start_q, lda_half);
+          cursor_add(a_load_row_start_q, lda_delta);
+        a_cursor_q <= cursor_add(a_load_row_start_q, lda_delta);
       end
 
       if (b_next_col_i) begin
@@ -360,32 +352,26 @@ module npu_matrix_outer_address_gen #(
         c_cursor_q <= cursor_add(c_cursor_q, c_element_step);
       else if (c_next_row_i) begin
         c_output_row_start_q <=
-          cursor_add(c_output_row_start_q, ldc_half);
-        c_cursor_q <= cursor_add(c_output_row_start_q, ldc_half);
+          cursor_add(c_output_row_start_q, ldc_delta);
+        c_cursor_q <= cursor_add(c_output_row_start_q, ldc_delta);
       end
     end
   end
 
   assign a_beat_addr_o = {
-    43'd0, a_cursor_q[21], a_cursor_q[20:4], 3'b000
+    43'd0, a_cursor_q[20], a_cursor_q[19:3], 3'b000
   };
-  assign a_byte_lane_o = a_cursor_q[3:1];
-  assign a_high_nibble_o =
-    dtype_i == NPU_DTYPE_INT4 && a_cursor_q[0];
+  assign a_byte_lane_o = a_cursor_q[2:0];
 
   assign b_beat_addr_o = {
-    43'd0, b_cursor_q[21], b_cursor_q[20:4], 3'b000
+    43'd0, b_cursor_q[20], b_cursor_q[19:3], 3'b000
   };
-  assign b_byte_lane_o = b_cursor_q[3:1];
-  assign b_high_nibble_o =
-    dtype_i == NPU_DTYPE_INT4 && b_cursor_q[0];
+  assign b_byte_lane_o = b_cursor_q[2:0];
 
   assign c_beat_addr_o = {
-    43'd0, c_cursor_q[21], c_cursor_q[20:4], 3'b000
+    43'd0, c_cursor_q[20], c_cursor_q[19:3], 3'b000
   };
-  assign c_byte_lane_o = c_cursor_q[3:1];
-  assign c_high_nibble_o =
-    c_dtype_i == NPU_DTYPE_INT4 && c_cursor_q[0];
+  assign c_byte_lane_o = c_cursor_q[2:0];
 
   assign psum_addr_o = {
     row_base_i +

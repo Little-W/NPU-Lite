@@ -28,7 +28,6 @@ The modes use the following fixed mapping:
 
     int16: lanes=1, input=16, accumulator=64, output=32
     int8 : lanes=2, input= 8, accumulator=32, output=16
-    int4 : lanes=4, input= 4, accumulator=16, output= 8
 
 The logical square-matrix dimension is ``physical_n * lanes``.  During golden
 GEMM evaluation, every addition is wrapped to the signed accumulator width.
@@ -37,11 +36,11 @@ models two's-complement RTL behavior without relying on host integer overflow.
 
 Examples::
 
-    # Write six tiles (two of every mode) for a physical 16x16 array.
+    # Write four tiles (two of every mode) for a physical 16x16 array.
     python3 gen_random_vectors.py -n 16 -t 2 -s 20250727 -o vectors.txt
 
-    # Generate only INT8 and INT4 vectors on stdout.
-    python3 gen_random_vectors.py -n 4 --modes int8 int4
+    # Generate only INT8 vectors on stdout.
+    python3 gen_random_vectors.py -n 4 --modes int8
 """
 
 from __future__ import annotations
@@ -72,7 +71,6 @@ class Mode:
 MODES = {
     "int16": Mode("int16", 16, 1, 64, 32),
     "int8": Mode("int8", 8, 2, 32, 16),
-    "int4": Mode("int4", 4, 4, 16, 8),
 }
 
 
@@ -202,7 +200,7 @@ def write_vectors(
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Generate deterministic INT16/INT8/INT4 GEMM vectors for a "
+            "Generate deterministic INT16/INT8 GEMM vectors for a "
             "multi-precision DiP array."
         )
     )

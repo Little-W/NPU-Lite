@@ -13,6 +13,8 @@
 | `src/npu_driver_device.c` | 初始化、寄存器、启动、停止、中断和故障处理 |
 | `src/npu_driver_memory.c` | 权重、输入和输出的 cache 同步 |
 | `src/npu_driver_runtime.c` | 查询、等待、确认任务和 engine fence |
+| `include/npu_tvm_runtime.h` | TVM 外部函数入口使用的模型记录、DMA arena 和平台注册接口 |
+| `src/npu_tvm_runtime.c` | 输入与权重搬运、寄存器配置、指令提交、等待、输出复制和错误清理 |
 
 ## 2. 指令提交接口
 
@@ -112,7 +114,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～32；33～63 会返回 `NPU_DRV_EINVAL`。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0 保留，1、2、3 分别表示 INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。编码或解码遇到 dtype 0 时返回 `NPU_DRV_EINVAL`。当前定义的操作码数值为 0～32；33～63 会返回 `NPU_DRV_EINVAL`。
 
 ## 4. 事件
 
@@ -194,16 +196,16 @@ GEMM 的低 42 bit 为：
 [25:20] M-1
 [19:14] N-1
 [13:8]  K-1
-[7]     b_int4
+[7]     保留为 0
 [6:5]   C dtype
 [4:0]   requant_shift
 ```
 
 `npu_drv_matrix_bmm_payload_encode()` 使用 BMM 的 batch 和尺寸位段。两个
 函数都会检查 1～64 的尺寸、0～31 的 shift、INT32 输出必须使用 shift 0，
-以及 B 的数据类型。A 为 INT8 时可以配合 INT4 B，此时函数自动写入
-`b_int4=1`；其余情况要求 A 与 B 的数据类型相同。偏置引用使用 LREF12，
-数值 0 表示没有偏置。
+以及 A、B、C 的数据类型。A、B 必须使用相同的 INT8 或 INT16 类型，C
+可以使用 INT8、INT16 或 INT32。数据类型编码必须为 1、2 或 3，矩阵
+保留位必须为 0；编码 0 会被拒绝。偏置引用使用 LREF12，数值 0 表示没有偏置。
 
 INT8 示例使用 `requant_shift=5`，可以直接处理 Q5 数据；INT16 示例使用
 `requant_shift=8`。
@@ -278,6 +280,55 @@ int submit_model(npu_driver_t *driver)
 `host_sync_before=1`。`contains_event_rearm=1` 的批次只包含
 `EVENT_REARM`，前后两次主机同步用于保证旧事件已经结束、等待者数量为 0，
 并保证后续生产者看到已经重置的 Event ID。
+
+### 7.1 TVM 后端生成入口的使用
+
+TVM 后端为每个 NPU 子图生成 `<key>_model.c`、`<key>_model.h` 和 `<key>.tvm_entry.c`。模型源文件保存配置、指令数组和权重数组；入口源文件构造 `npu_tvm_runtime_model_t`，随后调用 `npu_tvm_runtime_invoke()`。这些文件与 TVM 的 CPU 文件、驱动源文件及板级代码一起参加固件编译，目标板不需要运行模型编译器或汇编器。
+
+板级初始化阶段先建立 `npu_driver_t`，再注册 DMA arena 和可选的设备锁：
+
+```c
+#include "npu_driver.h"
+#include "npu_tvm_runtime.h"
+
+static npu_driver_t npu_driver;
+
+static int dma_arena_alloc(
+    void *context,
+    size_t minimum_bytes,
+    size_t alignment,
+    npu_tvm_dma_arena_t *arena);
+
+static void dma_arena_free(
+    void *context,
+    npu_tvm_dma_arena_t *arena);
+
+int register_tvm_npu(void *platform_context)
+{
+    npu_tvm_runtime_platform_t platform = {
+        .driver = &npu_driver,
+        .context = platform_context,
+        .arena_alloc = dma_arena_alloc,
+        .arena_free = dma_arena_free,
+        .lock = 0,
+        .unlock = 0,
+        .task_poll_limit = 1000000u,
+        .fence_max_cycles = 1000000u,
+    };
+
+    return npu_tvm_runtime_register_platform(&platform);
+}
+```
+
+`arena_alloc` 返回 CPU 可访问且物理连续的内存，CPU 地址和物理地址必须指向同一首字节，并满足 256 byte 对齐。运行函数会在 arena 内依次放置 input、weight、work、output 和 kv 区域，把各区域的物理基地址写入 NPU 寄存器，然后提交编译期已经生成的指令。驱动平台的 `cache_clean` 和 `cache_invalidate` 回调用于非一致性 cache；若 CPU 与 NPU 使用硬件一致性访问，这两个回调可以由平台实现为空操作。
+
+程序退出或设备不再使用时调用：
+
+```c
+npu_tvm_runtime_unregister_platform();
+```
+
+注册函数复制平台记录，但不接管 `npu_driver_t`、`context` 或 DMA 内存的所有权。应用必须保证这些对象在 NPU 调用期间持续有效。
 
 ## 8. P1 操作码
 

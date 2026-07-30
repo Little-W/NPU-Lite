@@ -18,7 +18,6 @@ module dip_systolic_array #(
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam logic [1:0] MODE_INT4 = 2'd2;
 
   logic signed [15:0] data_to_pe [0:ARRAY_N-1][0:ARRAY_N-1];
   logic signed [15:0] data_from_pe [0:ARRAY_N-1][0:ARRAY_N-1];
@@ -39,7 +38,9 @@ module dip_systolic_array #(
   logic [ARRAY_N-1:0] adder_en;
   logic unused_bottom_forwarding;
 
-  assign pe_en[0] = data_valid_i;
+  wire mode_supported = mode_i == MODE_INT16 || mode_i == MODE_INT8;
+
+  assign pe_en[0] = data_valid_i && mode_supported;
   assign mul_en = data_valid_q;
   assign reassemble_en = product_valid_q;
   assign reduce_en = logical_product_valid_q;
@@ -61,7 +62,7 @@ module dip_systolic_array #(
       contribution_valid_q <= '0;
       psum_valid_q <= '0;
     end else begin
-      data_valid_q[0] <= data_valid_i;
+      data_valid_q[0] <= data_valid_i && mode_supported;
       product_valid_q <= data_valid_q;
       logical_product_valid_q <= product_valid_q;
       contribution_valid_q <= logical_product_valid_q;
@@ -103,7 +104,7 @@ module dip_systolic_array #(
           .clk_i(clk_i),
           .reset_n(reset_n),
           .mode_i(mode_i),
-          .wshift_i(weight_valid_i),
+          .wshift_i(weight_valid_i && mode_supported),
           .pe_en_i(pe_en[row]),
           .mul_en_i(mul_en[row]),
           .reassemble_en_i(reassemble_en[row]),
@@ -145,29 +146,6 @@ module dip_systolic_array #(
             result_accum_row_o[col * 4 * 64 + 64 +: 64] =
               {{32{psum_from_pe[ARRAY_N-1][col][63]}},
                psum_from_pe[ARRAY_N-1][col][63:32]};
-          end
-
-          MODE_INT4: begin
-            result_row_o[col * 32 +: 8] =
-              psum_from_pe[ARRAY_N-1][col][7:0];
-            result_row_o[col * 32 + 8 +: 8] =
-              psum_from_pe[ARRAY_N-1][col][16 +: 8];
-            result_row_o[col * 32 + 16 +: 8] =
-              psum_from_pe[ARRAY_N-1][col][32 +: 8];
-            result_row_o[col * 32 + 24 +: 8] =
-              psum_from_pe[ARRAY_N-1][col][48 +: 8];
-            result_accum_row_o[col * 4 * 64 +: 64] =
-              {{48{psum_from_pe[ARRAY_N-1][col][15]}},
-               psum_from_pe[ARRAY_N-1][col][15:0]};
-            result_accum_row_o[col * 4 * 64 + 64 +: 64] =
-              {{48{psum_from_pe[ARRAY_N-1][col][31]}},
-               psum_from_pe[ARRAY_N-1][col][31:16]};
-            result_accum_row_o[col * 4 * 64 + 128 +: 64] =
-              {{48{psum_from_pe[ARRAY_N-1][col][47]}},
-               psum_from_pe[ARRAY_N-1][col][47:32]};
-            result_accum_row_o[col * 4 * 64 + 192 +: 64] =
-              {{48{psum_from_pe[ARRAY_N-1][col][63]}},
-               psum_from_pe[ARRAY_N-1][col][63:48]};
           end
 
           default: begin

@@ -23,16 +23,13 @@ class ConvLoweringError(ValueError):
 
 
 _DTYPE_BITS = {
-    "int4": 4,
     "int8": 8,
     "int16": 16,
     "int32": 32,
 }
 
 _MATRIX_INPUT_PAIRS = {
-    ("int4", "int4"),
     ("int8", "int8"),
-    ("int8", "int4"),
     ("int16", "int16"),
 }
 
@@ -534,10 +531,12 @@ def storage_bytes(elements: int, dtype: str) -> int:
 
 def _element_address(
     placement: TensorPlacement, element_offset: int
-) -> tuple[int, int]:
+) -> int:
     bits = _DTYPE_BITS[placement.dtype.lower()]
     bit_offset = element_offset * bits
-    return placement.addr + bit_offset // 8, (bit_offset % 8) // 4
+    if bit_offset % 8:
+        raise ConvLoweringError("element address is not byte aligned")
+    return placement.addr + bit_offset // 8
 
 
 def _remaining_region(
@@ -602,10 +601,6 @@ def emit_im2col_dma_operations(
         raise ConvLoweringError(
             "input_tensor and im2col_tensor must use the same dtype"
         )
-    if input_dtype == "int4" and plan.geometry.input_shape[3] % 2:
-        raise ConvLoweringError(
-            "INT4 Conv2D requires an even input channel count"
-        )
     expected_input = storage_bytes(
         _product(plan.geometry.input_shape), input_dtype
     )
@@ -660,16 +655,12 @@ def emit_im2col_dma_operations(
         previous = fill_name
 
     for transfer in plan.transfers:
-        src_addr, src_nibble = _element_address(
+        src_addr = _element_address(
             input_tensor, transfer.src_element_offset
         )
-        dst_addr, dst_nibble = _element_address(
+        dst_addr = _element_address(
             im2col_tensor, transfer.dst_element_offset
         )
-        if dst_nibble != 0:
-            raise ConvLoweringError(
-                "DMA COPY_ND cannot start an INT4 destination at the high nibble"
-            )
         copy_name = (
             f"{name}_tap_{transfer.kernel_y}_{transfer.kernel_x}"
         )
@@ -703,8 +694,6 @@ def emit_im2col_dma_operations(
                         input_dtype,
                         f"{copy_name}.dst_stride_elements",
                     ),
-                    "src_nibble": src_nibble,
-                    "dst_nibble": dst_nibble,
                     "burst_beats": burst_beats,
                     "max_outstanding": max_outstanding,
                 },

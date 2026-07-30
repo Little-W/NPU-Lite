@@ -46,13 +46,16 @@ class axi_tvip_npu_single_core_sequence
       64'h0010_0000;
 
   localparam bit [5:0] OPCODE_FIELD_DMA_COPY_1D = 6'd5;
+  localparam bit [5:0] OPCODE_FIELD_DMA_TRANSPOSE_2D = 6'd8;
   localparam bit [5:0] OPCODE_FIELD_GEMM        = 6'd12;
+  localparam bit [5:0] OPCODE_FIELD_BMM         = 6'd13;
   localparam bit [5:0] OPCODE_FIELD_VADD_I      = 6'd16;
   localparam bit [5:0] OPCODE_FIELD_VACT_I      = 6'd26;
 
-  localparam bit [1:0] DTYPE_INT8  = 2'd1;
-  localparam bit [1:0] DTYPE_INT32 = 2'd2;
-  localparam bit [1:0] DTYPE_INT16 = 2'd3;
+  localparam bit [1:0] DTYPE_RESERVED = 2'd0;
+  localparam bit [1:0] DTYPE_INT8     = 2'd1;
+  localparam bit [1:0] DTYPE_INT32    = 2'd2;
+  localparam bit [1:0] DTYPE_INT16    = 2'd3;
 
   localparam bit [1:0] CTL_WAIT  = 2'd1;
   localparam bit [1:0] CTL_QUERY = 2'd2;
@@ -464,6 +467,7 @@ class axi_tvip_npu_single_core_sequence
     check_complex();
     check_int16_vector();
     check_int16_matrix_pack();
+    check_rejected_data_type_and_reserved_bits();
     check_final_status();
 
     `uvm_info(
@@ -1018,6 +1022,132 @@ class axi_tvip_npu_single_core_sequence
       result,
       64'h0006_0003_0006_0001
     );
+  endtask
+
+  task automatic check_rejected_data_type_and_reserved_bits();
+    bit [79:0] command_payload;
+    bit [63:0] result;
+
+    `uvm_info(
+      "NPU_CORE",
+      "case: reserved dtype code and removed payload controls",
+      UVM_LOW
+    )
+
+    command_payload = {
+      16'h00a0, 16'h00a1, 16'h0000, 16'h00a2,
+      5'd0, 5'd3, 2'd0, 2'd0, 2'd0
+    };
+    command_words[0] = make_command(
+      OPCODE_FIELD_VADD_I,
+      10'h10c,
+      DTYPE_RESERVED,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    command_payload = {
+      28'h000_0d00, 28'h000_0d40, 20'd8,
+      DTYPE_INT8, 2'b01
+    };
+    command_words[1] = make_command(
+      OPCODE_FIELD_DMA_COPY_1D,
+      10'h10d,
+      DTYPE_INT8,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    command_payload = {
+      28'h000_0d00, 28'h000_0d40, 20'd8,
+      DTYPE_INT8, 2'b10
+    };
+    command_words[2] = make_command(
+      OPCODE_FIELD_DMA_COPY_1D,
+      10'h10e,
+      DTYPE_INT8,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    command_payload = {
+      14'h02c, 14'h02d, 14'h031, 12'd0,
+      6'd1, 6'd1, 6'd2,
+      1'b1, DTYPE_INT16, 5'd1
+    };
+    command_words[3] = make_command(
+      OPCODE_FIELD_GEMM,
+      10'h10f,
+      DTYPE_INT16,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    command_payload = {
+      28'h000_0d00, 28'h000_0d40, 8'd2, 8'd2,
+      DTYPE_INT8, 2'b01, 4'd0
+    };
+    command_words[4] = make_command(
+      OPCODE_FIELD_DMA_TRANSPOSE_2D,
+      10'h110,
+      DTYPE_INT8,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    command_payload = {
+      14'h02c, 14'h02d, 14'h031,
+      6'd0, 6'd1, 6'd1, 6'd2,
+      1'b1, DTYPE_INT16, 5'd1, 6'd0
+    };
+    command_words[5] = make_command(
+      OPCODE_FIELD_BMM,
+      10'h111,
+      DTYPE_INT16,
+      command_payload,
+      EVENT_NONE,
+      EVENT_NONE,
+      EVENT_NONE
+    );
+
+    submit_commands(6);
+    for (int unsigned index = 0; index < 6; index++) begin
+      read_command_response(12'(12'h10c + index));
+    end
+
+    ctl_request(CTL_FENCE, 64'hf, 64'd50000, result);
+    check_true(
+      "FENCE did not report a rejected instruction",
+      result[7:0] == STATUS_BAD_DESC
+    );
+
+    for (int unsigned index = 0; index < 6; index++) begin
+      check_task_status(
+        12'(12'h10c + index),
+        STATUS_BAD_DESC
+      );
+      query_task(12'(12'h10c + index), 3'd3, result);
+      check_equal64(
+        $sformatf(
+          "rejected instruction 0x%03h progress",
+          12'h10c + index
+        ),
+        result,
+        64'd0
+      );
+      acknowledge_task(12'(12'h10c + index));
+    end
+    write_word(CSR_FAULT_CLEAR, 64'd1);
   endtask
 
   task automatic check_final_status();

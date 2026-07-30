@@ -36,10 +36,26 @@ The 128-bit instruction header checked by the artifact generator and UVM is:
 | `[81:80]` | data type |
 | `[79:0]` | inline operation payload |
 
-Normal model artifacts may use implemented opcodes `0..32`. The generator
+The data-type field uses fixed codes:
+
+| Code | Meaning |
+|---:|---|
+| `0` | reserved; the instruction is rejected |
+| `1` | INT8 |
+| `2` | INT32 |
+| `3` | INT16 |
+
+The artifact generator accepts only these three integer types. DMA `COPY_1D`
+and `COPY_ND` payload bits `[1:0]`, `TRANSPOSE_2D` payload bits `[5:4]`,
+Matrix payload bit `[7]`, and BMM payload bit `[13]` are reserved and must
+remain zero. Generated model commands are checked before any binary or hex
+artifact is written.
+
+Normal model artifacts may use implemented opcodes `0..34`. The generator
 rejects the assigned-but-disabled opcodes `11` (`DMA_GATHER_ND`), `29`
-(`VROPE`), and `31` (`VRECIP`), as well as every value from `33` through `63`.
-Opcode `32` is the implemented `ADD_RESCALE` operation.
+(`VROPE`), and `31` (`VRECIP`), as well as every value from `35` through `63`.
+Opcodes `33` and `34` are the implemented `GEMM_ZERO_LOCAL` and
+`GEMM_ACCUM_HOLD` operations.
 
 ## Finite-L1 DMA exchange
 
@@ -212,6 +228,12 @@ Generate all compiler and CModel artifacts:
 ```bash
 cd /home/yusen/opt/axi_tvip_test
 make artifacts
+```
+
+Run the generator instruction checks:
+
+```bash
+make generator-test
 ```
 
 Run one model:

@@ -1,0 +1,76 @@
+#include "tvm_static_model_static_aot.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+int tvm_npu_test_platform_init(void);
+void tvm_npu_test_platform_shutdown(void);
+uint64_t tvm_npu_test_submitted_bursts(void);
+
+static const int8_t test_input[6] = {
+    7, -3, 2,
+    -5, 4, 9,
+};
+
+static const int32_t expected_output[8] = {
+    139, -220, 315, -402,
+    533, -563, 669, -764,
+};
+
+_Alignas(TVM_STATIC_MODEL_WORKSPACE_ALIGNMENT)
+static uint8_t
+    test_workspace[TVM_STATIC_MODEL_WORKSPACE_BYTES];
+static int32_t test_output[8];
+
+int main(void)
+{
+    npu_static_aot_tensor_t
+        inputs[TVM_STATIC_MODEL_INPUT_COUNT];
+    npu_static_aot_tensor_t
+        outputs[TVM_STATIC_MODEL_OUTPUT_COUNT];
+    uint32_t index;
+    int32_t status;
+
+    inputs[0].data = (void *)(uintptr_t)(const void *)test_input;
+    inputs[0].bytes = sizeof(test_input);
+    outputs[0].data = test_output;
+    outputs[0].bytes = sizeof(test_output);
+    if (tvm_npu_test_platform_init() != 0) {
+        (void)fprintf(stderr, "platform initialization failed\n");
+        return 1;
+    }
+    status = tvm_static_model_run(
+        inputs,
+        TVM_STATIC_MODEL_INPUT_COUNT,
+        outputs,
+        TVM_STATIC_MODEL_OUTPUT_COUNT,
+        test_workspace,
+        sizeof(test_workspace));
+    if (status != 0) {
+        (void)fprintf(stderr, "model returned %d\n", status);
+        tvm_npu_test_platform_shutdown();
+        return 1;
+    }
+    for (index = 0u; index < 8u; ++index) {
+        if (test_output[index] != expected_output[index]) {
+            (void)fprintf(
+                stderr,
+                "output[%u]=%d expected %d\n",
+                index,
+                test_output[index],
+                expected_output[index]);
+            tvm_npu_test_platform_shutdown();
+            return 1;
+        }
+    }
+    if (tvm_npu_test_submitted_bursts() == 0u) {
+        (void)fprintf(stderr, "no NPU instruction burst was submitted\n");
+        tvm_npu_test_platform_shutdown();
+        return 1;
+    }
+    tvm_npu_test_platform_shutdown();
+    (void)printf(
+        "Real TVM static AOT: 8/8 mixed outputs correct\n");
+    return 0;
+}

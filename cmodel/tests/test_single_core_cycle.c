@@ -274,7 +274,7 @@ static void single_test_make_matrix_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = single_test_numeric_config(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_INT8, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         0u, NPU_SCALE_NONE, 0u, 0u);
 
@@ -310,7 +310,7 @@ static void single_test_make_complex_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = single_test_numeric_config(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT32, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, NPU_SCALE_PER_FEATURE, 0u, 1u);
 
@@ -340,7 +340,7 @@ static void single_test_make_softmax_error_descriptor(
     uint8_t *descriptor)
 {
     uint32_t numeric = single_test_numeric_config(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+        NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT8, NPU_ROUND_NEAREST_EVEN,
         1u, NPU_SCALE_PER_TENSOR, 0u, 1u);
 
@@ -410,9 +410,6 @@ static uint32_t single_test_dtype_storage_bytes(
     npu_dtype_t dtype,
     uint32_t elements)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (elements + 1u) / 2u;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         return elements * 2u;
     }
@@ -429,21 +426,6 @@ static void single_test_store_integer(
     uint32_t element,
     int32_t value)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        uint32_t byte_address = address + element / 2u;
-        uint8_t nibble = (uint8_t)value & 0x0fu;
-
-        if ((element & 1u) == 0u) {
-            memory[byte_address] =
-                (uint8_t)((memory[byte_address] & 0xf0u) |
-                          nibble);
-        } else {
-            memory[byte_address] =
-                (uint8_t)((memory[byte_address] & 0x0fu) |
-                          (uint8_t)(nibble << 4u));
-        }
-        return;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         single_test_put_u16(
             memory, address + (size_t)element * 2u,
@@ -462,9 +444,6 @@ static void single_test_store_integer(
 static uint8_t single_test_matrix_linear_pack(
     npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 1u;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         return 5u;
     }
@@ -474,9 +453,6 @@ static uint8_t single_test_matrix_linear_pack(
 static uint8_t single_test_matrix_tiled_pack(
     npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 3u;
-    }
     if (dtype == NPU_DTYPE_INT16) {
         return 6u;
     }
@@ -489,7 +465,7 @@ static void single_test_make_mv_matrix_descriptor(
     uint32_t k)
 {
     uint32_t numeric = single_test_numeric_config(
-        dtype, dtype, NPU_DTYPE_INT4, NPU_DTYPE_INT32,
+        dtype, dtype, NPU_DTYPE_RESERVED, NPU_DTYPE_INT32,
         NPU_ROUND_NEAREST_EVEN, 0u, NPU_SCALE_NONE,
         0u, 0u);
     uint32_t last_k =
@@ -539,7 +515,7 @@ static void single_test_make_mv_vector_descriptor(
         single_test_dtype_storage_bytes(dtype, length);
     uint32_t numeric = single_test_numeric_config(
         dtype, dtype,
-        fma != 0u ? NPU_DTYPE_INT32 : NPU_DTYPE_INT4,
+        fma != 0u ? NPU_DTYPE_INT32 : NPU_DTYPE_RESERVED,
         NPU_DTYPE_INT32, NPU_ROUND_NEAREST_EVEN,
         1u, NPU_SCALE_PER_TENSOR, 0u, 0u);
 
@@ -556,16 +532,12 @@ static void single_test_make_mv_vector_descriptor(
     single_test_put_u32(descriptor, 0x48u, length);
     single_test_put_u32(
         descriptor, 0x50u,
-        dtype == NPU_DTYPE_INT4
-            ? 0u
-            : single_test_dtype_storage_bytes(dtype, 1u));
+        single_test_dtype_storage_bytes(dtype, 1u));
     single_test_put_u32(
         descriptor, 0x54u, source_bytes);
     single_test_put_u32(
         descriptor, 0x58u,
-        dtype == NPU_DTYPE_INT4
-            ? 0u
-            : single_test_dtype_storage_bytes(dtype, 1u));
+        single_test_dtype_storage_bytes(dtype, 1u));
     single_test_put_u32(
         descriptor, 0x5cu, source_bytes);
     if (fma != 0u) {
@@ -5108,11 +5080,6 @@ int test_single_core_cycle(void)
     SINGLE_TEST_CALL(single_test_reset_release(env));
     SINGLE_TEST_CALL(single_test_mv_shared_concurrent(
         env, NPU_VECTOR_FMA));
-
-    SINGLE_TEST_CALL(single_test_env_init(env));
-    SINGLE_TEST_CALL(single_test_reset_release(env));
-    SINGLE_TEST_CALL(single_test_mv_shared_dtype(
-        env, NPU_DTYPE_INT4));
 
     SINGLE_TEST_CALL(single_test_env_init(env));
     SINGLE_TEST_CALL(single_test_reset_release(env));

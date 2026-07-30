@@ -30,12 +30,10 @@ MODEL_DTYPE = "int8"
 FRACTION_BITS = 5
 SCALE = np.float32(2.0**-FRACTION_BITS)
 DTYPE_LIMITS = {
-    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
 }
 DTYPE_CODES = {
-    "int4": 0,
     "int8": 1,
     "int16": 3,
 }
@@ -458,36 +456,29 @@ def fixture_header(
     output_elements = [probe_elements] * ENCODER_BLOCKS + [
         logit_elements
     ]
-    if MODEL_DTYPE == "int4":
-        logit_max_error = 10 if STRESS_PROFILE == "large_matrix" else 8
-        output_max_errors = [6] * ENCODER_BLOCKS + [
-            logit_max_error
-        ]
-        output_mae_limits = [2.0] * ENCODER_BLOCKS + [3.0]
-    else:
-        code_scale = float(2.0 ** (FRACTION_BITS - 5))
-        if STRESS_PROFILE == "large_matrix":
-            if MODEL_DTYPE == "int8":
-                # The 32-token profile repeats approximate softmax and
-                # normalization over substantially more rows than the
-                # smaller profiles. Keep the average-error check below
-                # active while allowing the observed isolated INT8
-                # outliers from those approximations.
-                base_max_errors = [12] * ENCODER_BLOCKS + [7]
-            else:
-                base_max_errors = [5] * ENCODER_BLOCKS + [5]
+    code_scale = float(2.0 ** (FRACTION_BITS - 5))
+    if STRESS_PROFILE == "large_matrix":
+        if MODEL_DTYPE == "int8":
+            # The 32-token profile repeats approximate softmax and
+            # normalization over substantially more rows than the
+            # smaller profiles. Keep the average-error check below
+            # active while allowing the observed isolated INT8
+            # outliers from those approximations.
+            base_max_errors = [12] * ENCODER_BLOCKS + [7]
         else:
-            base_max_errors = [4] * ENCODER_BLOCKS + [
-                6 if STRESS_PROFILE == "million" else 3
-            ]
-        output_max_errors = [
-            max(1, int(np.ceil(value * code_scale)))
-            for value in base_max_errors
+            base_max_errors = [5] * ENCODER_BLOCKS + [5]
+    else:
+        base_max_errors = [4] * ENCODER_BLOCKS + [
+            6 if STRESS_PROFILE == "million" else 3
         ]
-        output_mae_limits = [
-            max(1.0, 1.5 * code_scale)
-            for _ in range(output_count)
-        ]
+    output_max_errors = [
+        max(1, int(np.ceil(value * code_scale)))
+        for value in base_max_errors
+    ]
+    output_mae_limits = [
+        max(1.0, 1.5 * code_scale)
+        for _ in range(output_count)
+    ]
     output_names = [
         f"encoder{index + 1}_probe"
         for index in range(ENCODER_BLOCKS)

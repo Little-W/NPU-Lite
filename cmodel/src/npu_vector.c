@@ -147,11 +147,9 @@ static npu_status_t npu_vector_validate(uint8_t opcode,
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_VECTOR_MUL &&
-        !((desc->src0.dtype == NPU_DTYPE_INT4 ||
-           desc->src0.dtype == NPU_DTYPE_INT8 ||
+        !((desc->src0.dtype == NPU_DTYPE_INT8 ||
            desc->src0.dtype == NPU_DTYPE_INT16) &&
-          (desc->src1.dtype == NPU_DTYPE_INT4 ||
-           desc->src1.dtype == NPU_DTYPE_INT8 ||
+          (desc->src1.dtype == NPU_DTYPE_INT8 ||
            desc->src1.dtype == NPU_DTYPE_INT16) &&
           ((desc->src0.dtype == NPU_DTYPE_INT16) ==
            (desc->src1.dtype == NPU_DTYPE_INT16)) &&
@@ -159,11 +157,9 @@ static npu_status_t npu_vector_validate(uint8_t opcode,
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (opcode == NPU_VECTOR_FMA &&
-        !((desc->src0.dtype == NPU_DTYPE_INT4 ||
-           desc->src0.dtype == NPU_DTYPE_INT8 ||
+        !((desc->src0.dtype == NPU_DTYPE_INT8 ||
            desc->src0.dtype == NPU_DTYPE_INT16) &&
-          (desc->src1.dtype == NPU_DTYPE_INT4 ||
-           desc->src1.dtype == NPU_DTYPE_INT8 ||
+          (desc->src1.dtype == NPU_DTYPE_INT8 ||
            desc->src1.dtype == NPU_DTYPE_INT16) &&
           ((desc->src0.dtype == NPU_DTYPE_INT16) ==
            (desc->src1.dtype == NPU_DTYPE_INT16)) &&
@@ -205,41 +201,30 @@ static npu_status_t npu_vector_validate(uint8_t opcode,
         desc->src0_scale_bits != desc->dst_scale_bits) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (desc->dst.dtype == NPU_DTYPE_INT4 &&
-        desc->dst.start_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
+    dst_bytes = npu_dtype_bytes(desc->dst.dtype);
+    stride = desc->dst.elem_stride_bytes != 0u
+                 ? desc->dst.elem_stride_bytes
+                 : dst_bytes;
+    if (stride < dst_bytes) {
+        return NPU_STATUS_BAD_SHAPE;
     }
-    if (desc->dst.dtype == NPU_DTYPE_INT4) {
-        if (desc->dst.elem_stride_bytes != 0u) {
-            return NPU_STATUS_BAD_DESC;
-        }
-        row_span = ((uint64_t)desc->length + 1u) / 2u;
+    if (desc->length == 0u) {
+        row_span = 0u;
     } else {
-        dst_bytes = npu_dtype_bytes(desc->dst.dtype);
-        stride = desc->dst.elem_stride_bytes != 0u
-                     ? desc->dst.elem_stride_bytes
-                     : dst_bytes;
-        if (stride < dst_bytes) {
-            return NPU_STATUS_BAD_SHAPE;
-        }
-        if (desc->length == 0u) {
-            row_span = 0u;
-        } else {
-            row_span = (uint64_t)(desc->length - 1u) * stride +
-                       dst_bytes;
-        }
-        dst_alignment =
-            desc->dst.dtype == NPU_DTYPE_INT32
-                ? 4u
-                : (desc->dst.dtype == NPU_DTYPE_INT16 ? 2u : 1u);
-        if (dst_alignment > 1u &&
-            ((desc->dst.addr & (dst_alignment - 1u)) != 0u ||
-             (stride & (dst_alignment - 1u)) != 0u ||
-             (desc->rows > 1u &&
-              (desc->dst.row_stride_bytes &
-               (dst_alignment - 1u)) != 0u))) {
-            return NPU_STATUS_BAD_SHAPE;
-        }
+        row_span = (uint64_t)(desc->length - 1u) * stride +
+                   dst_bytes;
+    }
+    dst_alignment =
+        desc->dst.dtype == NPU_DTYPE_INT32
+            ? 4u
+            : (desc->dst.dtype == NPU_DTYPE_INT16 ? 2u : 1u);
+    if (dst_alignment > 1u &&
+        ((desc->dst.addr & (dst_alignment - 1u)) != 0u ||
+         (stride & (dst_alignment - 1u)) != 0u ||
+         (desc->rows > 1u &&
+          (desc->dst.row_stride_bytes &
+           (dst_alignment - 1u)) != 0u))) {
+        return NPU_STATUS_BAD_SHAPE;
     }
     if (desc->rows > 1u &&
         desc->dst.row_stride_bytes < row_span) {
@@ -444,7 +429,6 @@ npu_status_t npu_vector_execute(npu_model_t *model,
     uint64_t address;
     uint64_t beat_address;
     uint64_t candidate_beat;
-    uint8_t high_nibble;
     npu_status_t status;
 
     if (model == (npu_model_t *)0 ||
@@ -471,8 +455,7 @@ npu_status_t npu_vector_execute(npu_model_t *model,
         while (row < desc->rows &&
                staged_count < NPU_VECTOR_MAX_BEAT_ELEMENTS) {
             status = npu_tensor_location(model, &desc->dst, 0u,
-                                         row, element, &address,
-                                         &high_nibble);
+                                         row, element, &address);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -500,8 +483,7 @@ npu_status_t npu_vector_execute(npu_model_t *model,
         if (staged_count == NPU_VECTOR_MAX_BEAT_ELEMENTS &&
             row < desc->rows) {
             status = npu_tensor_location(model, &desc->dst, 0u,
-                                         row, element, &address,
-                                         &high_nibble);
+                                         row, element, &address);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -533,13 +515,6 @@ npu_status_t npu_vector_execute(npu_model_t *model,
                 return status;
             }
             (*progress)++;
-            row_length = staged_row[index] + 1u == desc->rows
-                             ? desc->valid_length
-                             : desc->length;
-            if (staged_element[index] + 1u == row_length) {
-                npu_clear_int4_tail(model, &desc->dst, 0u,
-                                    staged_row[index], row_length);
-            }
         }
     }
     return NPU_STATUS_SUCCESS;

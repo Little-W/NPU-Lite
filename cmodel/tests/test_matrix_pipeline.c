@@ -765,7 +765,7 @@ static int pipeline_test_physical_context_routing(void)
 
     scalar = pipeline_matrix_request(
         0x284u, 0x400u, 0x500u, 0x700u);
-    scalar.desc.matrix.b.dtype = NPU_DTYPE_INT4;
+    scalar.desc.matrix.b.dtype = NPU_DTYPE_RESERVED;
     TEST_CHECK(
         pipeline_scalar_context_case(scalar) == 0);
 
@@ -781,7 +781,7 @@ static int pipeline_test_physical_context_routing(void)
     scalar.desc.matrix.src2 = scalar.desc.matrix.c;
     scalar.desc.matrix.accum_from_src2 = 1u;
     scalar.desc.matrix.final_output = 0u;
-    scalar.desc.matrix.b.dtype = NPU_DTYPE_INT4;
+    scalar.desc.matrix.b.dtype = NPU_DTYPE_RESERVED;
     TEST_CHECK(
         pipeline_scalar_context_case(scalar) == 0);
 

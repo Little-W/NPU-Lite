@@ -34,19 +34,19 @@ NPU C 驱动
 ```
 
 > [!important] 数值类型
-> 常规模型和 `large_transformer/` 支持 INT4、INT8、INT16 三种张量类型，默认使用 INT8。三种默认小数位数分别为 Q2、Q5、Q8，矩阵乘法累加均使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按“整数 → FP32 → 整数”计算；FP32 只是函数计算或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。本文后续给出的固定数值、地址和测试输出均以默认 INT8 Q5 构建为例。
+> 常规模型和 `large_transformer/` 支持 INT8、INT16 两种张量类型，默认使用 INT8。两种默认小数位数分别为 Q5、Q8，矩阵乘法累加均使用 INT32。Sigmoid、Tanh、Softmax、GELU 和 LayerNorm 等复杂函数按“整数 → FP32 → 整数”计算；FP32 只是函数计算或软件状态更新期间的临时数值，不作为 NPU 模型张量保存。本文后续给出的固定数值、地址和测试输出均以默认 INT8 Q5 构建为例。
 
-可用以下命令分别运行一种数值类型，三种构建结果保存在不同目录中：
+可用以下命令分别运行一种数值类型，两种构建结果保存在不同目录中：
 
 ```bash
-make -C rnn test MODEL_DTYPE=int4
-make -C gru test MODEL_DTYPE=int8
+make -C rnn test MODEL_DTYPE=int8
+make -C gru test MODEL_DTYPE=int16
 make -C lstm test MODEL_DTYPE=int16
-make -C transformer test MODEL_DTYPE=int4
+make -C transformer test MODEL_DTYPE=int8
 make -C large_transformer test MODEL_DTYPE=int16
 ```
 
-也可以一次检查全部常规模型、23 万参数 Transformer，或两个百万参数压力模型的三种数值类型：
+也可以一次检查全部常规模型、23 万参数 Transformer，或两个百万参数压力模型的两种数值类型：
 
 ```bash
 make dtype-test
@@ -54,7 +54,7 @@ make large-dtype-test
 make stress-dtype-test
 ```
 
-`stress-dtype-test` 依次运行 `million_transformer/` 和 `large_matrix_transformer/`，每个模型分别使用 INT4、INT8、INT16。其中百万参数模型检查长权重矩阵和指令编号重复使用，大矩阵模型检查 32 个 token 连续参与矩阵计算时的分块、DMA 搬运和输出一致性。
+`stress-dtype-test` 依次运行 `million_transformer/` 和 `large_matrix_transformer/`，每个模型分别使用 INT8、INT16。其中百万参数模型检查长权重矩阵和指令编号重复使用，大矩阵模型检查 32 个 token 连续参与矩阵计算时的分块、DMA 搬运和输出一致性。
 
 普通 CModel 测试根据编译器生成的 `MODEL_MODEL_SYSTEM_MEMORY_BYTES` 创建系统内存数组，因此 INT16 权重和工作区增大时不再受固定 2 MiB 数组限制。RTL 固定容量测试仍会在对应 Make 目标中显式传入 RAM 模型容量，使生成数据与 Testbench 的容量保持一致。
 
@@ -62,7 +62,6 @@ make stress-dtype-test
 
 | `MODEL_DTYPE` | 小数位数 | 默认输出目录 |
 | --- | ---: | --- |
-| `int4` | 2 | `build-int4-q2/` |
 | `int8` | 5 | `build/` |
 | `int16` | 8 | `build-int16-q8/` |
 

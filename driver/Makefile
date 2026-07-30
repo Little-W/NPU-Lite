@@ -13,11 +13,13 @@ SOURCES := \
 	src/npu_driver_command.c \
 	src/npu_driver_device.c \
 	src/npu_driver_memory.c \
-	src/npu_driver_runtime.c
+	src/npu_driver_runtime.c \
+	src/npu_tvm_runtime.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
-PUBLIC_HEADERS := include/npu_driver.h
+PUBLIC_HEADERS := include/npu_driver.h include/npu_tvm_runtime.h
 PRIVATE_HEADERS := src/npu_driver_internal.h
 TEST := $(BUILD_DIR)/test_npu_driver
+TVM_RUNTIME_TEST := $(BUILD_DIR)/test_npu_tvm_runtime
 EXAMPLE := $(BUILD_DIR)/build_int16_gemm
 SANITIZER_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
@@ -38,11 +40,15 @@ $(LIB): $(OBJECTS)
 $(TEST): tests/test_npu_driver.c $(LIB) $(PUBLIC_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
 
+$(TVM_RUNTIME_TEST): tests/test_npu_tvm_runtime.c $(LIB) $(PUBLIC_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
+
 $(EXAMPLE): examples/build_int16_gemm.c $(LIB) $(PUBLIC_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
 
-test: $(TEST)
+test: $(TEST) $(TVM_RUNTIME_TEST)
 	$(TEST_ENV) $(TEST)
+	$(TEST_ENV) $(TVM_RUNTIME_TEST)
 
 example: $(EXAMPLE)
 	$(EXAMPLE)

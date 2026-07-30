@@ -1,0 +1,134 @@
+# TVM 固定形状静态 AOT 与 NPU 联合构建
+
+## 1. 最终程序由哪些文件组成
+
+对于裸机 CPU 与自定义 NPU，模型编译在开发主机完成。目标设备上的程序由以下两组代码共同构建：
+
+- TVM 从未交给 NPU 的算子生成 CPU C 函数，静态调度器按模型中的先后次序调用这些函数；
+- NPU 后端为每个硬件子图生成模型配置、指令数组、权重数组、输入输出描述和 C 调用入口。
+
+平台工程还需要加入 NPU 驱动、`npu_tvm_runtime`、寄存器访问、DMA 内存分配及 Cache 同步函数。原始模型、Python、TVM 编译器和 NPU 编译器不进入目标程序。目标设备启动后也不会再次分析模型或生成指令。
+
+`compiler/tvm_aot_compiler.py` 调用 `compiler/tvm_static_aot_compiler.py`，为固定形状模型生成顺序 C 调度。生成的普通 C 入口不需要 Relax VM、`libtvm_runtime` 或 `tvm-ffi`。
+
+## 2. 生成文件
+
+执行：
+
+```bash
+python3 compiler/tvm_aot_compiler.py model.relax.json \
+  --output-dir build/model \
+  --array-rows 16 \
+  --array-cols 16 \
+  --l1-bytes 0x100000 \
+  --l1-banks 16
+```
+
+`build/model` 中用于目标程序编译的模型专属文件如下：
+
+| 文件 | 用途 |
+|---|---|
+| `tvm_static_model.cpu_kernels.c` | TVM 为 CPU 算子生成的直接 C 函数 |
+| `tvm_static_model_static_aot.h` | 模型入口、输入输出数量及工作区尺寸 |
+| `tvm_static_model_static_aot.c` | 按固定次序调用 CPU 函数和 NPU 入口 |
+| `npu/<key>_model.h` | NPU 模型类型和数组声明 |
+| `npu/<key>_model.c` | NPU 指令、权重、配置及批次数组 |
+| `npu/<key>.tvm_entry.c` | 对应 NPU 子图的 C 调用入口 |
+
+重复使用同一个输出目录时，编译器会删除上一次生成的上述根目录文件和 `npu` 子目录，再写入本次结果。根目录中名称不同的用户文件会保留。这样从含 NPU 子图的模型切换到纯 CPU 模型时，不会误用上一次遗留的指令、权重或 C 文件。
+
+以下 JSON 文件供检查和构建系统使用，不需要编入固件：
+
+- `tvm_static_model.static_plan.json`：张量、工作区偏移和执行步骤；
+- `tvm_static_model.static_manifest.json`：文件摘要及运行组件要求；
+- `tvm_npu_static_build.json`：整个导出结果的摘要；
+- `partitioned_relax.json`：CPU 与 NPU 分工后的 Relax 模块；
+- `npu/<key>.manifest.json`：一个 NPU 子图的文件摘要。
+
+## 3. 静态调度器如何工作
+
+导出的模型入口形式如下：
+
+```c
+int32_t tvm_static_model_run(
+    const npu_static_aot_tensor_t *inputs,
+    uint32_t input_count,
+    npu_static_aot_tensor_t *outputs,
+    uint32_t output_count,
+    void *workspace,
+    size_t workspace_bytes);
+```
+
+调用方为每个输入和输出提供地址及可用字节数，并提供按 64 字节对齐的工作区。调度器先检查数量、空指针、张量字节数、工作区尺寸和地址对齐，然后依照模型次序执行：
+
+1. NPU 步骤把固定形状、数据类型和地址组成 `DLTensor`，再调用该子图的 C 入口；
+2. CPU 步骤直接调用 TVM 生成的 C 函数，输入参数在前，输出参数在后；
+3. 若模型直接返回输入或常量，调度器使用 `memcpy` 写入调用方提供的输出区；
+4. 任一 NPU 步骤返回错误时，模型入口立即返回错误码。
+
+工作区中的每个中间张量从 64 字节对齐地址开始。Softmax、RMSNorm 等 CPU 函数所需的内部临时数组也会成为工作区中的独立区域，并作为额外指针传给 TVM 生成的 C 函数。这样，大尺寸临时数组不会依赖 TVM 的目标端内存申请函数，也不会大量占用 CPU 栈。当前实现为各中间张量和临时数组分配独立区域，便于检查生成结果。后续可根据张量最后一次使用的位置复用已经空闲的区域。
+
+模型不需要工作区时，头文件中的工作区字节数为零。调用方可以传入空指针和零字节，生成的 C 代码不会产生无符号数与零比较所引起的编译警告。
+
+## 4. CPU C 函数的生成方式
+
+编译器先使用 TVM `LegalizeOps` 将 CPU 算子变成 `call_tir`，再只选取 `main` 中实际调用的 TIR 函数。NPU 外部函数内部可能也产生 TIR 函数，但它们不会被放入 CPU 文件。
+
+每个选中的 TIR 函数具有固定形状，并且参数均为张量缓冲区。导出时把 TIR 的缓冲区参数改成带元素类型的直接指针，并把函数内部静态尺寸的临时缓冲区改成额外指针参数，随后使用 TVM C 后端生成函数，例如：
+
+```c
+void add(int32_t *left, int32_t *right, int32_t *output);
+```
+
+生成结果只含普通 C 循环和数学函数。编译器会检查输出中是否仍然调用 TVM 运行函数；若发现此类调用，会停止导出并给出错误。
+
+当前导出器按 TVM 0.24.x 的 TIR 接口实现。编译开始时会检查版本，其他主版本或次版本会被拒绝，防止因编译接口变化而产生不完整的 C 文件。
+
+## 5. 与平台代码一起编译
+
+下面的命令展示文件组成，实际工程可将相同文件加入 Makefile：
+
+```bash
+cc -std=c11 -O2 \
+  -Ibuild/model \
+  -Ibuild/model/npu \
+  -Idriver/include \
+  build/model/tvm_static_model.cpu_kernels.c \
+  build/model/tvm_static_model_static_aot.c \
+  build/model/npu/*_model.c \
+  build/model/npu/*.tvm_entry.c \
+  driver/src/*.c \
+  platform_npu.c \
+  application.c \
+  -lm -o application.elf
+```
+
+`platform_npu.c` 负责注册 `npu_tvm_runtime_platform_t`，其中包括驱动对象、DMA 内存申请和释放函数、互斥函数及等待次数。模型 C 文件不保存 SoC 寄存器地址，也不直接决定 DMA 物理地址。
+
+## 6. 当前接受的 Relax 模型范围
+
+静态模式会明确拒绝无法用顺序 C 调度表示的模型。目前要求：
+
+- 所有输入、输出和中间张量均有正整数形状；
+- `main` 中没有数据相关的条件分支、递归或动态循环；
+- CPU 算子可由 `LegalizeOps` 转成 `call_tir`；
+- 一个 CPU `call_tir` 使用若干输入缓冲区和一个输出缓冲区，不带动态整数参数；
+- 一个 NPU 外部调用当前产生一个输出张量；
+- NPU 张量使用 INT8、INT16 或 INT32；
+- CPU 张量可使用有符号或无符号的 8、16、32、64 bit 整数，以及 FP32、FP64；
+- CPU 常量在计划 JSON 中采用小端字节次序，生成 C 时会解码成有明确元素类型的只读数组；
+- 有符号整数的最小值使用标准整数宏组合生成，避免 C 整数字面值超出可表示范围；
+- FP32、FP64 常量必须为有限值，当前会拒绝无穷值和 NaN，以免改变原始位模式；
+- CPU 函数与 NPU 入口不能使用相同的 C 符号，模型入口也不能与任何执行步骤重名。
+
+FP16、BF16 和布尔张量暂不进入静态 C 输出，因为当前独立 C 文件没有为这些类型提供可移植声明。不满足上述条件时，编译器返回错误，不会生成一个行为不完整的目标程序。动态形状和控制流模型需要先在模型导入阶段固定形状并去除控制流。
+
+## 7. 已验证的联合用例
+
+`compiler/tests/test_tvm_static_aot.py` 包含以下检查：
+
+- 在不安装 TVM Python 包的环境中，验证静态计划、C 文件生成及 NPU 子图执行；
+- 在可导入 TVM v0.24 的环境中，构建“INT8 常量权重 MatMul 交给 NPU，INT32 Add 留给 CPU”的 Relax 模型，生成真实 TVM CPU C 文件和 NPU 文件，再与驱动及 CModel 编成一个可执行程序。
+- 构建尺寸为 `32 × 128` 的 Softmax 与 RMSNorm 纯 CPU 模型，验证内部临时数组进入模型工作区，并逐项检查 4096 个输出。
+
+第二个用例逐项检查 8 个 INT32 输出，并使用符号表确认最终程序没有未解析的 TVM 运行函数。

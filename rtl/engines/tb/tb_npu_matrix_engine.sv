@@ -4,7 +4,7 @@ module tb_npu_matrix_engine;
   localparam int unsigned BASE_MUL_ROWS = 8;
   localparam int unsigned BASE_MUL_COLS = 8;
   localparam logic [4:0] MATRIX_ST_EP_MUL = 5'd16;
-  localparam logic [4:0] MATRIX_ST_EP_ABS = 5'd24;
+  localparam logic [4:0] MATRIX_ST_EP_ABS = 5'd22;
 
   logic clk;
   logic reset_n;
@@ -54,11 +54,27 @@ module tb_npu_matrix_engine;
   integer pe_response_count;
   logic saw_scalar_int16;
   logic saw_scalar_int8;
-  logic saw_scalar_int4;
-  logic saw_scalar_int8_int4;
   logic saw_outer_int16;
   logic saw_outer_int8;
-  logic saw_outer_int4;
+  logic [127:0] inline_cmd;
+  logic inline_decode_valid;
+  logic [3:0] inline_decode_engine;
+  logic [7:0] inline_decode_opcode;
+  logic [2047:0] inline_decode_desc;
+
+  npu_inline_desc_decode inline_decoder (
+    .cmd_i(inline_cmd),
+    .input_base_i(48'd0),
+    .weight_base_i(48'd0),
+    .work_base_i(48'd0),
+    .output_base_i(48'd0),
+    .kv_base_i(48'd0),
+    .param_l1_base_i(20'd0),
+    .valid_o(inline_decode_valid),
+    .engine_o(inline_decode_engine),
+    .opcode_o(inline_decode_opcode),
+    .desc_flat_o(inline_decode_desc)
+  );
 
   npu_matrix_engine #(
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
@@ -171,11 +187,8 @@ module tb_npu_matrix_engine;
       pe_response_count <= 0;
       saw_scalar_int16 <= 1'b0;
       saw_scalar_int8 <= 1'b0;
-      saw_scalar_int4 <= 1'b0;
-      saw_scalar_int8_int4 <= 1'b0;
       saw_outer_int16 <= 1'b0;
       saw_outer_int8 <= 1'b0;
-      saw_outer_int4 <= 1'b0;
     end else begin
       if (pe_req_valid && pe_req_ready) begin
         pe_request_count <= pe_request_count + 1;
@@ -185,17 +198,12 @@ module tb_npu_matrix_engine;
               saw_scalar_int16 <= 1'b1;
             {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
               saw_scalar_int8 <= 1'b1;
-            {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
-              saw_scalar_int4 <= 1'b1;
-            {NPU_DTYPE_INT8, NPU_DTYPE_INT4}:
-              saw_scalar_int8_int4 <= 1'b1;
             default: begin end
           endcase
         end else begin
           case (pe_req_dtype_a)
             NPU_DTYPE_INT16: saw_outer_int16 <= 1'b1;
             NPU_DTYPE_INT8:  saw_outer_int8 <= 1'b1;
-            NPU_DTYPE_INT4:  saw_outer_int4 <= 1'b1;
             default: begin end
           endcase
         end
@@ -269,7 +277,7 @@ module tb_npu_matrix_engine;
     case (dtype)
       NPU_DTYPE_INT16: return element * 2;
       NPU_DTYPE_INT8:  return element;
-      default:         return element / 2;
+      default:         return 0;
     endcase
   endfunction
 
@@ -286,27 +294,24 @@ module tb_npu_matrix_engine;
       element_index =
         ((((row / 16) * n_tiles + (col / 8)) * 16 +
           (row % 16)) * 8) + (col % 8);
-      if (dtype == NPU_DTYPE_INT4)
-        return element_index / 2;
       if (dtype == NPU_DTYPE_INT8)
         return element_index;
-      return element_index * 2;
+      if (dtype == NPU_DTYPE_INT16)
+        return element_index * 2;
+      return 0;
     end
   endfunction
 
   task automatic write_packed_value(
     input integer address,
     input logic [1:0] dtype,
-    input logic element_odd,
     input logic signed [15:0] value
   );
     logic [15:0] value16;
     logic [7:0] value8;
-    logic [3:0] value4;
     begin
       value16 = 16'(value);
       value8 = 8'(value);
-      value4 = 4'(value);
       case (dtype)
         NPU_DTYPE_INT16: begin
           l1.mem[address] = value16[7:0];
@@ -314,12 +319,7 @@ module tb_npu_matrix_engine;
         end
         NPU_DTYPE_INT8:
           l1.mem[address] = value8;
-        default: begin
-          if (element_odd)
-            l1.mem[address][7:4] = value4;
-          else
-            l1.mem[address][3:0] = value4;
-        end
+        default: begin end
       endcase
     end
   endtask
@@ -379,14 +379,14 @@ module tb_npu_matrix_engine;
               a_base_addr + batch * a_batch_bytes + row * 8 +
               packed_byte_offset(dtype, col);
             write_packed_value(
-              address, dtype, col[0],
+              address, dtype,
               16'(fast_a_value(batch, row, col))
             );
             address =
               b_base_addr + batch * b_batch_bytes +
               tiled_b_byte_offset(dtype, row, col, logical_n);
             write_packed_value(
-              address, dtype, col[0],
+              address, dtype,
               16'(fast_b_value(batch, row, col))
             );
           end
@@ -593,14 +593,14 @@ module tb_npu_matrix_engine;
             'h520 + batch * 'h100 +
             tiled_b_byte_offset(NPU_DTYPE_INT8, 0, col, 9);
           write_packed_value(
-            address, NPU_DTYPE_INT8, 1'b0,
+            address, NPU_DTYPE_INT8,
             16'(col + 1 + batch)
           );
           address =
             'h520 + batch * 'h100 +
             tiled_b_byte_offset(NPU_DTYPE_INT8, 1, col, 9);
           write_packed_value(
-            address, NPU_DTYPE_INT8, 1'b0,
+            address, NPU_DTYPE_INT8,
             16'(2 * col - 4 - batch)
           );
         end
@@ -695,13 +695,13 @@ module tb_npu_matrix_engine;
       for (int k = 0; k < 17; k++) begin
         address = 'h700 + packed_byte_offset(dtype, k);
         write_packed_value(
-          address, dtype, k[0], 16'((k % 7) - 3)
+          address, dtype, 16'((k % 7) - 3)
         );
         for (int col = 0; col < 9; col++) begin
           address =
             'h800 + tiled_b_byte_offset(dtype, k, col, 9);
           write_packed_value(
-            address, dtype, col[0],
+            address, dtype,
             16'(((3 * k + 2 * col) % 5) - 2)
           );
         end
@@ -770,74 +770,32 @@ module tb_npu_matrix_engine;
     end
   endtask
 
-  task automatic run_scalar_transpose_int4_case;
-    integer before_count;
+  task automatic run_scalar_reserved_dtype_case;
     begin
-      for (int byte_index = 'h500;
-           byte_index < 'h600;
-           byte_index++)
-        l1.mem[byte_index] = 8'd0;
-
-      l1.mem['h500] = 8'hf1;
-      l1.mem['h501] = 8'h02;
-      l1.mem['h502] = 8'h23;
-      l1.mem['h520] = 8'h01;
-      l1.mem['h521] = 8'h02;
-      l1.mem['h522] = 8'hf2;
-      l1.mem['h523] = 8'h01;
-      l1.mem['h524] = 8'h30;
-      l1.mem['h525] = 8'h01;
-
       desc = '0;
       opcode = NPU_MATRIX_GEMM;
       put8('h00, 8'h01);
       put8('h01, 8'h02);
       put16('h02, 16'd256);
-      put64('h08, 64'h500);
-      put64('h10, 64'h520);
-      put64('h20, 64'h580);
+      put64('h08, 64'h300);
+      put64('h10, 64'h320);
+      put64('h20, 64'h380);
       put32('h38, 32'h0000_0080);
-      put32('h40, 32'd2);
-      put32('h44, 32'd3);
-      put32('h48, 32'd3);
+      put32('h40, 32'd1);
+      put32('h44, 32'd1);
+      put32('h48, 32'd1);
       put32('h4c, 32'd1);
-      put32('h50, 32'd2);
-      put32('h54, 32'd3);
-      put32('h58, 32'd3);
-      put32('h5c, 32'h0000_0083);
+      put32('h50, 32'd1);
+      put32('h54, 32'd1);
+      put32('h58, 32'd1);
+      put32('h5c, 32'h0000_0080);
       put32('h60, 32'd1);
-      put32('h64, 32'd2);
-      put32('h68, 32'd12);
-      put8('h90, 8'd1);
-      put8('h91, 8'd1);
+      put32('h64, 32'd1);
+      put32('h68, 32'd4);
+      put8('h90, 8'd0);
+      put8('h91, 8'd0);
       put8('h92, 8'd4);
-      put8('h93, 8'd0);
-      put8('h94, 8'd0);
-      put8('h95, 8'd0);
-
-      before_count = dut.multi_dtype_outer_task_count_q;
-      submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.multi_dtype_outer_task_count_q != before_count)
-        $fatal(
-          1,
-          "transpose case unexpectedly used multi-dtype outer path"
-        );
-      if (done_progress != 6)
-        $fatal(1, "transpose progress %0d expected 6",
-               done_progress);
-      if (read_s32('h580) != 7 ||
-          read_s32('h584) != 3 ||
-          read_s32('h588) != 9 ||
-          read_s32('h58c) != 3 ||
-          read_s32('h590) != 0 ||
-          read_s32('h594) != 2)
-        $fatal(
-          1,
-          "transpose INT4 mismatch: %0d %0d %0d %0d %0d %0d",
-          read_s32('h580), read_s32('h584),
-          read_s32('h588), read_s32('h58c),
-          read_s32('h590), read_s32('h594)
-        );
+      submit_and_expect(NPU_STATUS_BAD_DESC);
     end
   endtask
 
@@ -889,13 +847,11 @@ module tb_npu_matrix_engine;
         write_packed_value(
           'h100 + 2 * k_index,
           NPU_DTYPE_INT16,
-          1'b0,
           a_sample
         );
         write_packed_value(
           'h200 + 2 * k_index,
           NPU_DTYPE_INT16,
-          1'b0,
           b_sample
         );
         product_term = a_sample * b_sample;
@@ -1107,6 +1063,67 @@ module tb_npu_matrix_engine;
     end
   endtask
 
+  task automatic run_inline_zero_case;
+    integer pe_request_before;
+    logic [2047:0] saved_desc;
+    logic [7:0] saved_opcode;
+    logic [11:0] saved_command_id;
+    begin
+      saved_desc = desc;
+      saved_opcode = opcode;
+      saved_command_id = command_id;
+      inline_cmd = 128'd0;
+      inline_cmd[127:122] = 6'd15;
+      inline_cmd[121:112] = 10'h330;
+      inline_cmd[111:104] = 8'hff;
+      inline_cmd[103:96] = 8'hff;
+      inline_cmd[95:88] = 8'hff;
+      inline_cmd[81:80] = NPU_DTYPE_INT8;
+      inline_cmd[79:66] = 14'd0;
+      inline_cmd[65:52] = 14'd0;
+      inline_cmd[51:38] = 14'h00c;
+      inline_cmd[37:26] = 12'd0;
+      inline_cmd[25:20] = 6'd1;
+      inline_cmd[19:14] = 6'd2;
+      inline_cmd[13:8] = 6'd0;
+      inline_cmd[7] = 1'b0;
+      inline_cmd[6:5] = NPU_DTYPE_INT32;
+      inline_cmd[4:0] = 5'd0;
+      #1;
+      if (!inline_decode_valid ||
+          inline_decode_engine != 4'd2 ||
+          inline_decode_opcode != NPU_MATRIX_GEMM_ZERO)
+        $fatal(1, "inline zero instruction decode failed");
+      if (inline_decode_desc[448 +: 2] != NPU_DTYPE_INT8 ||
+          inline_decode_desc[450 +: 2] != NPU_DTYPE_INT8 ||
+          inline_decode_desc[452 +: 2] != NPU_DTYPE_INT8 ||
+          inline_decode_desc[454 +: 2] != NPU_DTYPE_INT32)
+        $fatal(1, "inline zero instruction dtype fields are invalid");
+
+      for (integer byte_index = 'h300;
+           byte_index < 'h318; byte_index++)
+        l1.mem[byte_index] = 8'ha5;
+
+      desc = inline_decode_desc;
+      opcode = inline_decode_opcode;
+      command_id = 12'h330;
+      pe_request_before = pe_request_count;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (done_progress != 64'd6)
+        $fatal(1, "inline zero progress %0d expected 6", done_progress);
+      if (pe_request_count != pe_request_before)
+        $fatal(1, "inline zero unexpectedly issued a PE request");
+      for (integer byte_index = 'h300;
+           byte_index < 'h318; byte_index++) begin
+        if (l1.mem[byte_index] != 8'd0)
+          $fatal(1, "inline zero output byte %0d is nonzero", byte_index);
+      end
+      desc = saved_desc;
+      opcode = saved_opcode;
+      command_id = saved_command_id;
+    end
+  endtask
+
   integer requant_random_high_count;
 
   initial begin
@@ -1117,8 +1134,11 @@ module tb_npu_matrix_engine;
     opcode = NPU_MATRIX_GEMM;
     command_id = 12'h301;
     desc = '0;
+    inline_cmd = 128'd0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+    run_inline_zero_case();
 
     l1.mem['h100] = 8'd1;
     l1.mem['h101] = 8'd2;
@@ -1172,93 +1192,14 @@ module tb_npu_matrix_engine;
     put8('h90, 8'd7);
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
-    l1.mem['h300] = 8'hf8;
-    l1.mem['h301] = 8'h02;
-    l1.mem['h320] = 8'he1;
-    l1.mem['h321] = 8'h4d;
-    l1.mem['h322] = 8'hf5;
-    desc = '0;
-    opcode = NPU_MATRIX_GEMM;
-    put8('h00, 8'h01);
-    put8('h01, 8'h02);
-    put16('h02, 16'd256);
-    put64('h08, 64'h300);
-    put64('h10, 64'h320);
-    put64('h20, 64'h380);
-    put32('h38, 32'h0000_0080);
-    put32('h40, 32'd1);
-    put32('h44, 32'd2);
-    put32('h48, 32'd3);
-    put32('h4c, 32'd1);
-    put32('h50, 32'd1);
-    put32('h54, 32'd2);
-    put32('h58, 32'd3);
-    put32('h5c, 32'h0000_0080);
-    put32('h60, 32'd2);
-    put32('h64, 32'd1);
-    put32('h68, 32'd8);
-    put8('h90, 8'd1);
-    put8('h91, 8'd1);
-    put8('h92, 8'd4);
-    put8('h93, 8'd0);
-    put8('h94, 8'd0);
-    put8('h95, 8'd0);
-    submit_and_expect(NPU_STATUS_SUCCESS);
-    if (done_progress != 2)
-      $fatal(1, "matrix INT4 progress %0d expected 2",
-             done_progress);
-    if (read_s32('h380) != 5 || read_s32('h384) != 10)
-      $fatal(1, "matrix INT4 GEMM mismatch: %0d %0d",
-             read_s32('h380), read_s32('h384));
-
-    l1.mem['h400] = 8'hfe;
-    l1.mem['h401] = 8'h03;
-    l1.mem['h420] = 8'hf4;
-    l1.mem['h421] = 8'h00;
-    l1.mem['h422] = 8'h00;
-    l1.mem['h423] = 8'h00;
-    l1.mem['h424] = 8'h2d;
-    desc = '0;
-    put8('h00, 8'h01);
-    put8('h01, 8'h02);
-    put16('h02, 16'd256);
-    put64('h08, 64'h400);
-    put64('h10, 64'h420);
-    put64('h20, 64'h480);
-    put32('h38, 32'h0000_0081);
-    put32('h40, 32'd1);
-    put32('h44, 32'd2);
-    put32('h48, 32'd2);
-    put32('h4c, 32'd1);
-    put32('h50, 32'd1);
-    put32('h54, 32'd2);
-    put32('h58, 32'd2);
-    put32('h5c, 32'h0000_0080);
-    put32('h60, 32'd2);
-    put32('h64, 32'd0);
-    put32('h68, 32'd8);
-    put8('h90, 8'd0);
-    put8('h91, 8'd3);
-    put8('h92, 8'd4);
-    put8('h93, 8'd0);
-    put8('h94, 8'd0);
-    put8('h95, 8'd0);
-    submit_and_expect(NPU_STATUS_SUCCESS);
-    if (read_s32('h480) != -17 || read_s32('h484) != 8)
-      $fatal(1, "matrix INT8xINT4 GEMM mismatch: %0d %0d",
-             read_s32('h480), read_s32('h484));
-
+    run_scalar_reserved_dtype_case();
     run_scalar_tiled_b_case();
-    run_scalar_tiled_rollover_case(
-      NPU_DTYPE_INT4, 8'd1, 8'd3
-    );
     run_scalar_tiled_rollover_case(
       NPU_DTYPE_INT8, 8'd0, 8'd2
     );
     run_scalar_tiled_rollover_case(
       NPU_DTYPE_INT16, 8'd5, 8'd6
     );
-    run_scalar_transpose_int4_case();
 
     l1.mem['h600] = 8'h02;
     l1.mem['h601] = 8'h00;
@@ -1330,10 +1271,6 @@ module tb_npu_matrix_engine;
     run_fixed_square_fallback_case(
       NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1
     );
-    run_fixed_square_fallback_case(
-      NPU_DTYPE_INT4, 8'd3, NPU_MATRIX_GEMM, 1
-    );
-
     requant_random_high_count = 0;
     run_requant_int16_case(
       1, 16'sd0, 16'sd1, 1'b0, 32'd0,
@@ -1376,15 +1313,12 @@ module tb_npu_matrix_engine;
         pe_request_count, pe_response_count
       );
     if (!(saw_scalar_int16 && saw_scalar_int8 &&
-          saw_scalar_int4 && saw_scalar_int8_int4 &&
-          saw_outer_int16 && saw_outer_int8 &&
-          saw_outer_int4))
+          saw_outer_int16 && saw_outer_int8))
       $fatal(
         1,
-        "matrix PE coverage scalar=%b%b%b%b outer=%b%b%b",
+        "matrix PE coverage scalar=%b%b outer=%b%b",
         saw_scalar_int16, saw_scalar_int8,
-        saw_scalar_int4, saw_scalar_int8_int4,
-        saw_outer_int16, saw_outer_int8, saw_outer_int4
+        saw_outer_int16, saw_outer_int8
       );
 
     $display("tb_npu_matrix_engine PASS");

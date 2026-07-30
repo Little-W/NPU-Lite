@@ -114,8 +114,8 @@ module tb_npu_matrix_outer_accum_bank;
       add_valid = 1'b0;
       add_segments = ~segment_value;
       dtype =
-        accepted_dtype == NPU_DTYPE_INT4
-          ? NPU_DTYPE_INT16 : NPU_DTYPE_INT4;
+        accepted_dtype == NPU_DTYPE_INT8
+          ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8;
       lanes_per_group = 3'd3;
       for (lane_cycle = 1;
            lane_cycle < accepted_lanes;
@@ -226,10 +226,7 @@ module tb_npu_matrix_outer_accum_bank;
               segments[
                 group * 64 + lane * 32 +: 32
               ] = delta[31:0];
-            default:
-              segments[
-                group * 64 + lane * 16 +: 16
-              ] = delta[15:0];
+            default: begin end
           endcase
         end
       add_block(segments);
@@ -294,6 +291,22 @@ module tb_npu_matrix_outer_accum_bank;
           );
       end
     end
+    lanes_per_group = 3'd1;
+    dtype = NPU_DTYPE_RESERVED;
+    #1;
+    if (add_ready)
+      $fatal(1, "reserved dtype was accepted");
+    dtype = NPU_DTYPE_INT16;
+    lanes_per_group = 3'd2;
+    #1;
+    if (add_ready)
+      $fatal(1, "INT16 accepted an unsupported lane count");
+    dtype = NPU_DTYPE_INT8;
+    lanes_per_group = 3'd1;
+    #1;
+    if (add_ready)
+      $fatal(1, "INT8 accepted an unsupported lane count");
+    dtype = NPU_DTYPE_INT16;
     lanes_per_group = 3'd1;
 
     /*
@@ -373,49 +386,6 @@ module tb_npu_matrix_outer_accum_bank;
         );
       end
 
-    /*
-     * INT4 with four matrix rows assigns one group to each row and four
-     * lanes to adjacent columns.  Three columns model a short final N tile.
-     */
-    dtype = NPU_DTYPE_INT4;
-    lanes_per_group = 3'd4;
-    col_bundle_count = 3'd1;
-    clear_bank();
-    for (row = 0; row < 4; row++)
-      for (col = 0; col < 3; col++) begin
-        initial_value = 1000 + row * 32 + col;
-        load_output(
-          row[1:0],
-          col[3:0],
-          integer_to_s64(initial_value)
-        );
-      end
-
-    segments = 256'd0;
-    for (group = 0; group < 4; group++)
-      for (lane = 0; lane < 4; lane++) begin
-        delta = group * 4 + lane + 1;
-        if (lane[0])
-          delta = -delta;
-        segments[group * 64 + lane * 16 +: 16] =
-          delta[15:0];
-      end
-    add_block(segments);
-    add_block(segments);
-    for (row = 0; row < 4; row++)
-      for (col = 0; col < 3; col++) begin
-        delta = row * 4 + col + 1;
-        if (col[0])
-          delta = -delta;
-        initial_value = 1000 + row * 32 + col;
-        expect_output(
-          row[1:0],
-          col[3:0],
-          integer_to_s64(initial_value + 2 * delta),
-          "INT4 two adds"
-        );
-      end
-
     clear_bank();
     for (row = 0; row < 4; row++)
       for (col = 0; col < 4; col++)
@@ -454,19 +424,6 @@ module tb_npu_matrix_outer_accum_bank;
       NPU_DTYPE_INT8, 2, 4, 1, 7,
       "INT8 one-row tail"
     );
-    run_layout_case(
-      NPU_DTYPE_INT4, 4, 1, 4, 3,
-      "INT4 four-row tail"
-    );
-    run_layout_case(
-      NPU_DTYPE_INT4, 4, 2, 2, 7,
-      "INT4 two-row tail"
-    );
-    run_layout_case(
-      NPU_DTYPE_INT4, 4, 4, 1, 15,
-      "INT4 one-row tail"
-    );
-
     $display("tb_npu_matrix_outer_accum_bank PASS");
     $finish;
   end

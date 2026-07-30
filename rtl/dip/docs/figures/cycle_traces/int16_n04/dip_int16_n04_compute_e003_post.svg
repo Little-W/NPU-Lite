@@ -339,7 +339,7 @@
   <text class="side-subtitle" x="1830" y="1385">数值例子</text>
   <text class="side-mono" x="1830" y="1423">A[m,k]=((3m+k) mod 7)-3</text>
   <text class="side-mono" x="1830" y="1453">B[k,j]=((2k+j) mod 5)-2</text>
-  <text class="side-text" x="1830" y="1490">A、B 元素均在 INT4 可表示范围内。</text>
+  <text class="side-text" x="1830" y="1490">A、B 元素均在 INT8 可表示范围内。</text>
   <text class="side-text" x="1830" y="1525">LP、Q、S 和 C 为脚本按 RTL 公式计算的值。</text>
 
 

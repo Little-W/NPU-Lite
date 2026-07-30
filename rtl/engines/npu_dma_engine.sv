@@ -65,7 +65,6 @@ module npu_dma_engine (
   state_t state_q;
   logic [2047:0] desc_q;
   logic [7:0] opcode_q;
-  logic verify_pass_q;
   logic signed [63:0] source_value_q;
   logic signed [63:0] result_q;
   logic [63:0] rmw_beat_q;
@@ -95,8 +94,6 @@ module npu_dma_engine (
   logic [63:0] dst_inner_base_q;
   logic [63:0] current_src_addr_q;
   logic [63:0] current_dst_addr_q;
-  logic source_high_nibble_q;
-  logic destination_high_nibble_q;
   logic [2:0] advance_dim_q;
 
   logic [15:0] segment_index_q;
@@ -130,10 +127,8 @@ module npu_dma_engine (
   wire [63:0] dst_base = desc_q[256 +: 64];
   wire [31:0] numeric_cfg = desc_q[448 +: 32];
   wire [1:0] src_dtype = numeric_cfg[1:0];
-  wire [1:0] src1_dtype = numeric_cfg[3:2];
-  wire [1:0] src2_dtype = numeric_cfg[5:4];
   wire [1:0] dst_dtype = numeric_cfg[7:6];
-  wire unused_numeric_cfg = ^numeric_cfg[16:10];
+  wire unused_numeric_cfg = ^{numeric_cfg[5:2], numeric_cfg[16:10]};
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
@@ -154,8 +149,8 @@ module npu_dma_engine (
   wire [7:0] convert_mode = desc_q[16'h43 * 8 +: 8];
   wire [7:0] burst_beats_minus1 = desc_q[16'h44 * 8 +: 8];
   wire [7:0] max_outstanding = desc_q[16'h45 * 8 +: 8];
-  wire src_nibble = desc_q[16'h46 * 8];
-  wire dst_nibble = desc_q[16'h47 * 8];
+  wire src_reserved_bit = desc_q[16'h46 * 8];
+  wire dst_reserved_bit = desc_q[16'h47 * 8];
   wire [159:0] shape_packed = desc_q[16'h48 * 8 +: 160];
   wire [159:0] src_stride_packed = desc_q[16'h60 * 8 +: 160];
   wire [159:0] dst_stride_packed = desc_q[16'h78 * 8 +: 160];
@@ -258,8 +253,6 @@ module npu_dma_engine (
     endcase
 
     case (dst_dtype)
-      NPU_DTYPE_INT4: fill_integer = {{60{fill_value[3]}},
-                                      fill_value[3:0]};
       NPU_DTYPE_INT8: fill_integer = {{56{fill_value[7]}},
                                       fill_value[7:0]};
       NPU_DTYPE_INT16: fill_integer = {{48{fill_value[15]}},
@@ -268,11 +261,6 @@ module npu_dma_engine (
     endcase
 
     case (transfer_src_dtype)
-      NPU_DTYPE_INT4: begin
-        fast_elements = 32'd16;
-        fast_row_beats =
-          (shape_for_inner_dim - inner_index_q) >> 4;
-      end
       NPU_DTYPE_INT8: begin
         fast_elements = 32'd8;
         fast_row_beats =
@@ -306,8 +294,6 @@ module npu_dma_engine (
 
   wire [63:0] current_src_addr = current_src_addr_q;
   wire [63:0] current_dst_addr = current_dst_addr_q;
-  wire source_high_nibble = source_high_nibble_q;
-  wire destination_high_nibble = destination_high_nibble_q;
   wire [1:0] transfer_src_dtype =
     byte_mode_q ? NPU_DTYPE_INT8 : src_dtype;
   wire [1:0] transfer_dst_dtype =
@@ -333,8 +319,6 @@ module npu_dma_engine (
     transfer_src_dtype == transfer_dst_dtype &&
     current_src_addr[2:0] == 3'd0 &&
     current_dst_addr[2:0] == 3'd0 &&
-    !source_high_nibble &&
-    !destination_high_nibble &&
     fast_remaining_elements >= fast_elements;
 
   wire read_rsp_valid =
@@ -361,13 +345,8 @@ module npu_dma_engine (
 
   task automatic finish_pass_or_task;
     begin
-      if (verify_pass_q) begin
-        verify_pass_q <= 1'b0;
-        state_q <= ST_CURSOR_INIT;
-      end else begin
-        status_q <= NPU_STATUS_SUCCESS;
-        state_q <= ST_DONE;
-      end
+      status_q <= NPU_STATUS_SUCCESS;
+      state_q <= ST_DONE;
     end
   endtask
 
@@ -427,7 +406,7 @@ module npu_dma_engine (
         end else begin
           l1_req_wdata_o = store_element_data(
             rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
-            destination_high_nibble, transfer_dst_dtype
+            transfer_dst_dtype
           );
           l1_req_wstrb_o =
             store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
@@ -442,7 +421,7 @@ module npu_dma_engine (
         end else begin
           mif_req_wdata_o = store_element_data(
             rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
-            destination_high_nibble, transfer_dst_dtype
+            transfer_dst_dtype
           );
           mif_req_wstrb_o =
             store_element_strb(current_dst_addr[2:0], transfer_dst_dtype);
@@ -543,21 +522,23 @@ module npu_dma_engine (
           else if (desc_version != 8'h01 || desc_type != 8'h01 ||
                    desc_bytes != 16'd256)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (!dtype_valid(src_dtype) || !dtype_valid(src1_dtype) ||
-                   !dtype_valid(src2_dtype) || !dtype_valid(dst_dtype) ||
+          else if ((opcode_q != NPU_DMA_FILL &&
+                    !dtype_valid(src_dtype)) ||
+                   !dtype_valid(dst_dtype) ||
                    numeric_cfg[9:8] != 2'd0 ||
                    numeric_cfg[31:17] != 15'd0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (rank == 0 || rank > 5 ||
                    src_space > 1 || dst_space > 1 ||
-                   convert_mode > 3 ||
+                   convert_mode > 2 ||
                    burst_beats_minus1 > 15 ||
                    max_outstanding == 0 || max_outstanding > 16 ||
                    desc_q[16'h46 * 8 + 7 -: 7] != 0 ||
                    desc_q[16'h47 * 8 + 7 -: 7] != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (dst_nibble != 1'b0)
-            fail_task(NPU_STATUS_BAD_DESC, dst_base[47:0]);
+          else if (src_reserved_bit != 1'b0 ||
+                   dst_reserved_bit != 1'b0)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if ((src_space == 0 && src_base[63:20] != 0 &&
                     opcode_q != NPU_DMA_FILL) ||
                    (src_space == 1 && src_base[63:48] != 0 &&
@@ -584,11 +565,7 @@ module npu_dma_engine (
           else if (opcode_q != NPU_DMA_FILL &&
                    ((convert_mode == 0 && src_dtype != dst_dtype) ||
                     (convert_mode == 1 &&
-                     !((src_dtype == NPU_DTYPE_INT4 &&
-                        (dst_dtype == NPU_DTYPE_INT8 ||
-                         dst_dtype == NPU_DTYPE_INT16 ||
-                         dst_dtype == NPU_DTYPE_INT32)) ||
-                       (src_dtype == NPU_DTYPE_INT8 &&
+                     !((src_dtype == NPU_DTYPE_INT8 &&
                         (dst_dtype == NPU_DTYPE_INT16 ||
                          dst_dtype == NPU_DTYPE_INT32)) ||
                        (src_dtype == NPU_DTYPE_INT16 &&
@@ -596,22 +573,11 @@ module npu_dma_engine (
                     (convert_mode == 2 &&
                      !((src_dtype == NPU_DTYPE_INT32 &&
                         (dst_dtype == NPU_DTYPE_INT16 ||
-                         dst_dtype == NPU_DTYPE_INT8 ||
-                         dst_dtype == NPU_DTYPE_INT4)) ||
+                         dst_dtype == NPU_DTYPE_INT8)) ||
                        (src_dtype == NPU_DTYPE_INT16 &&
-                        (dst_dtype == NPU_DTYPE_INT8 ||
-                         dst_dtype == NPU_DTYPE_INT4)) ||
-                       (src_dtype == NPU_DTYPE_INT8 &&
-                        dst_dtype == NPU_DTYPE_INT4))) ||
-                    (convert_mode == 3 &&
-                     !((src_dtype == NPU_DTYPE_INT8 ||
-                        src_dtype == NPU_DTYPE_INT16 ||
-                        src_dtype == NPU_DTYPE_INT32) &&
-                       dst_dtype == NPU_DTYPE_INT4))))
+                        dst_dtype == NPU_DTYPE_INT8)))))
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
           else begin
-            verify_pass_q <=
-              opcode_q != NPU_DMA_FILL && convert_mode == 8'd3;
             if (byte_mode_q) begin
               state_q <= ST_REGION_CHECK;
             end else begin
@@ -693,12 +659,6 @@ module npu_dma_engine (
           dst_inner_base_q <= dst_base;
           current_src_addr_q <= src_base;
           current_dst_addr_q <= dst_base;
-          source_high_nibble_q <=
-            !byte_mode_q && src_dtype == NPU_DTYPE_INT4 ?
-              src_nibble : 1'b0;
-          destination_high_nibble_q <=
-            !byte_mode_q && dst_dtype == NPU_DTYPE_INT4 ?
-              dst_nibble : 1'b0;
           inner_index_q <= 32'd0;
           advance_dim_q <= 3'd7;
 
@@ -721,11 +681,7 @@ module npu_dma_engine (
             fail_task(NPU_STATUS_ADDR_FAULT, current_dst_addr[47:0]);
           else if (opcode_q == NPU_DMA_FILL) begin
             result_q <= fill_integer;
-            if (transfer_dst_dtype == NPU_DTYPE_INT4 &&
-                destination_high_nibble)
-              state_q <= ST_RMW_REQ;
-            else
-              state_q <= ST_WRITE_REQ;
+            state_q <= ST_WRITE_REQ;
           end else if (!source_in_range)
             fail_task(NPU_STATUS_ADDR_FAULT, current_src_addr[47:0]);
           else if ((transfer_src_dtype == NPU_DTYPE_INT32 &&
@@ -813,7 +769,7 @@ module npu_dma_engine (
             else begin
               source_value_q <= load_element(
                 read_rsp_data, current_src_addr[2:0],
-                source_high_nibble, transfer_src_dtype
+                transfer_src_dtype
               );
               state_q <= ST_CONVERT;
             end
@@ -821,30 +777,17 @@ module npu_dma_engine (
 
         ST_CONVERT: begin
           converted_value = source_value_q;
-          if (verify_pass_q) begin
-            if (source_value_q < -64'sd8 || source_value_q > 64'sd7)
-              fail_task(NPU_STATUS_NUMERIC_EXCEPTION,
-                        current_src_addr[47:0]);
-            else begin
-              advance_dim_q <= 3'd7;
-              state_q <= ST_ADVANCE;
-            end
-          end else begin
-            if (convert_mode == 8'd2)
-              converted_value = clip_to_dtype(source_value_q, dst_dtype);
-            result_q <= converted_value;
-            rmw_beat_q <= 64'd0;
-            if ((transfer_dst_dtype == NPU_DTYPE_INT32 &&
-                 current_dst_addr[2:0] > 3'd4) ||
-                (transfer_dst_dtype == NPU_DTYPE_INT16 &&
-                 current_dst_addr[2:0] > 3'd6))
-              fail_task(NPU_STATUS_ADDR_FAULT, current_dst_addr[47:0]);
-            else if (transfer_dst_dtype == NPU_DTYPE_INT4 &&
-                     destination_high_nibble)
-              state_q <= ST_RMW_REQ;
-            else
-              state_q <= ST_WRITE_REQ;
-          end
+          if (convert_mode == 8'd2)
+            converted_value = clip_to_dtype(source_value_q, dst_dtype);
+          result_q <= converted_value;
+          rmw_beat_q <= 64'd0;
+          if ((transfer_dst_dtype == NPU_DTYPE_INT32 &&
+               current_dst_addr[2:0] > 3'd4) ||
+              (transfer_dst_dtype == NPU_DTYPE_INT16 &&
+               current_dst_addr[2:0] > 3'd6))
+            fail_task(NPU_STATUS_ADDR_FAULT, current_dst_addr[47:0]);
+          else
+            state_q <= ST_WRITE_REQ;
         end
 
         ST_RMW_REQ:
@@ -910,22 +853,14 @@ module npu_dma_engine (
                     current_dst_addr_q +
                     64'd8 -
                     {61'd0, dtype_storage_bytes(transfer_dst_dtype)};
-                source_high_nibble_q <=
-                    transfer_src_dtype == NPU_DTYPE_INT4;
-                destination_high_nibble_q <=
-                    transfer_dst_dtype == NPU_DTYPE_INT4;
                 advance_dim_q <= 3'd7;
                 state_q <= ST_ADVANCE;
               end
             end
             else begin
-              if (transfer_dst_dtype == NPU_DTYPE_INT4) begin
-                if (!destination_high_nibble)
-                  progress_q <= progress_q + 64'd1;
-              end else
-                progress_q <=
-                  progress_q +
-                  {61'd0, dtype_bytes(transfer_dst_dtype)};
+              progress_q <=
+                progress_q +
+                {61'd0, dtype_bytes(transfer_dst_dtype)};
               advance_dim_q <= 3'd7;
               state_q <= ST_ADVANCE;
             end
@@ -991,15 +926,9 @@ module npu_dma_engine (
             NPU_DMA_TRANSPOSE_2D: begin
               if (transpose_col_q + 32'd1 < shape_1) begin
                 transpose_col_q <= transpose_col_q + 32'd1;
-                if (src_dtype == NPU_DTYPE_INT4) begin
-                  source_high_nibble_q <= ~source_high_nibble_q;
-                  if (source_high_nibble_q)
-                    current_src_addr_q <= current_src_addr_q + 64'd1;
-                end else begin
-                  current_src_addr_q <=
-                    current_src_addr_q +
-                    {61'd0, dtype_bytes(src_dtype)};
-                end
+                current_src_addr_q <=
+                  current_src_addr_q +
+                  {61'd0, dtype_bytes(src_dtype)};
                 current_dst_addr_q <=
                   current_dst_addr_q +
                   {32'd0, dst_stride_0};
@@ -1014,29 +943,12 @@ module npu_dma_engine (
                 current_src_addr_q <=
                   transpose_src_row_base_q +
                   {32'd0, src_stride_0};
-                source_high_nibble_q <=
-                  src_dtype == NPU_DTYPE_INT4 ? src_nibble : 1'b0;
-                if (dst_dtype == NPU_DTYPE_INT4) begin
-                  destination_high_nibble_q <=
-                    ~destination_high_nibble_q;
-                  if (destination_high_nibble_q) begin
-                    transpose_dst_inner_base_q <=
-                      transpose_dst_inner_base_q + 64'd1;
-                    current_dst_addr_q <=
-                      transpose_dst_inner_base_q + 64'd1;
-                  end else begin
-                    current_dst_addr_q <=
-                      transpose_dst_inner_base_q;
-                  end
-                end else begin
-                  transpose_dst_inner_base_q <=
-                    transpose_dst_inner_base_q +
-                    {61'd0, dtype_bytes(dst_dtype)};
-                  current_dst_addr_q <=
-                    transpose_dst_inner_base_q +
-                    {61'd0, dtype_bytes(dst_dtype)};
-                  destination_high_nibble_q <= 1'b0;
-                end
+                transpose_dst_inner_base_q <=
+                  transpose_dst_inner_base_q +
+                  {61'd0, dtype_bytes(dst_dtype)};
+                current_dst_addr_q <=
+                  transpose_dst_inner_base_q +
+                  {61'd0, dtype_bytes(dst_dtype)};
                 state_q <= ST_PREP;
               end else begin
                 finish_pass_or_task();
@@ -1048,32 +960,15 @@ module npu_dma_engine (
                 if (inner_index_q + 32'd1 <
                     shape_for_inner_dim) begin
                   inner_index_q <= inner_index_q + 32'd1;
-                  if (src_dtype == NPU_DTYPE_INT4) begin
-                    source_high_nibble_q <= ~source_high_nibble_q;
-                    if (source_high_nibble_q)
-                      current_src_addr_q <= current_src_addr_q + 64'd1;
-                  end else begin
-                    current_src_addr_q <=
-                      current_src_addr_q +
-                      {61'd0, dtype_bytes(src_dtype)};
-                  end
-                  if (dst_dtype == NPU_DTYPE_INT4) begin
-                    destination_high_nibble_q <=
-                      ~destination_high_nibble_q;
-                    if (destination_high_nibble_q)
-                      current_dst_addr_q <= current_dst_addr_q + 64'd1;
-                  end else begin
-                    current_dst_addr_q <=
-                      current_dst_addr_q +
-                      {61'd0, dtype_bytes(dst_dtype)};
-                  end
+                  current_src_addr_q <=
+                    current_src_addr_q +
+                    {61'd0, dtype_bytes(src_dtype)};
+                  current_dst_addr_q <=
+                    current_dst_addr_q +
+                    {61'd0, dtype_bytes(dst_dtype)};
                   state_q <= ST_PREP;
                 end else begin
                   inner_index_q <= 32'd0;
-                  source_high_nibble_q <=
-                    src_dtype == NPU_DTYPE_INT4 ? src_nibble : 1'b0;
-                  destination_high_nibble_q <=
-                    dst_dtype == NPU_DTYPE_INT4 ? dst_nibble : 1'b0;
                   if (rank == 8'd1)
                     finish_pass_or_task();
                   else
@@ -1101,10 +996,6 @@ module npu_dma_engine (
                 current_dst_addr_q <=
                   dst_inner_base_q +
                   {32'd0, dst_stride_for_advance_dim};
-                source_high_nibble_q <=
-                  src_dtype == NPU_DTYPE_INT4 ? src_nibble : 1'b0;
-                destination_high_nibble_q <=
-                  dst_dtype == NPU_DTYPE_INT4 ? dst_nibble : 1'b0;
                 advance_dim_q <= 3'd7;
                 state_q <= ST_PREP;
               end else begin

@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 
-DTYPE_BITS = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}
+DTYPE_BITS = {"int8": 8, "int16": 16, "int32": 32}
 REFERENCE_KEYS = ("src0", "src1", "src2", "dst", "aux0", "aux1")
 
 
@@ -150,27 +150,6 @@ def _task_reference_byte_count(
     if bits is None:
         return None
     total_bits = elements * bits
-    if total_bits % 8:
-        # A task-local transfer cannot preserve an unrelated half-byte.
-        return None
-    if (
-        task.engine == "dma"
-        and task.opcode == "COPY_1D"
-        and dtype == "int4"
-    ):
-        fields = task.descriptor.get("dma", {})
-        nibble_key = "src_nibble" if key == "src0" else "dst_nibble"
-        nibble = (
-            fields.get(nibble_key, 0)
-            if isinstance(fields, Mapping)
-            else None
-        )
-        if (
-            isinstance(nibble, bool)
-            or not isinstance(nibble, int)
-            or nibble != 0
-        ):
-            return None
     return total_bits // 8
 
 

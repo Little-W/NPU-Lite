@@ -503,7 +503,7 @@ npu_status_t npu_cmd_decode(uint64_t low_beat,
     cmd->inline_payload_lo = 0u;
     cmd->inline_payload_hi = 0u;
     cmd->inline_format = 0u;
-    cmd->inline_dtype = NPU_DTYPE_INT4;
+    cmd->inline_dtype = NPU_DTYPE_RESERVED;
 
     opcode_field =
         (uint8_t)((high_beat >> 58u) & UINT64_C(0x3f));
@@ -1646,39 +1646,23 @@ static int npu_matrix_tensor_region(
             &row_part)) {
         return 0;
     }
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        if (tensor->elem_stride_bytes == 0u) {
-            element_part =
-                ((uint64_t)tensor->start_nibble +
-                 (uint64_t)length + 1u) /
-                2u;
-        } else if (!npu_checked_mul_u64(
-                       length - 1u,
-                       tensor->elem_stride_bytes,
-                       &element_part) ||
-                   !npu_checked_add_u64(
-                       element_part, 1u, &element_part)) {
+    element_bytes = npu_dtype_bytes(tensor->dtype);
+    if (element_bytes == 0u) {
+        return 0;
+    }
+    if (tensor->elem_stride_bytes == 0u) {
+        if (!npu_checked_mul_u64(
+                length, element_bytes, &element_part)) {
             return 0;
         }
-    } else {
-        element_bytes = npu_dtype_bytes(tensor->dtype);
-        if (element_bytes == 0u) {
-            return 0;
-        }
-        if (tensor->elem_stride_bytes == 0u) {
-            if (!npu_checked_mul_u64(
-                    length, element_bytes, &element_part)) {
-                return 0;
-            }
-        } else if (!npu_checked_mul_u64(
-                       length - 1u,
-                       tensor->elem_stride_bytes,
-                       &element_part) ||
-                   !npu_checked_add_u64(
-                       element_part, element_bytes,
-                       &element_part)) {
-            return 0;
-        }
+    } else if (!npu_checked_mul_u64(
+                   length - 1u,
+                   tensor->elem_stride_bytes,
+                   &element_part) ||
+               !npu_checked_add_u64(
+                   element_part, element_bytes,
+                   &element_part)) {
+        return 0;
     }
     if (!npu_checked_add_u64(
             batch_part, row_part, &span) ||
@@ -1728,12 +1712,10 @@ static int npu_matrix_b_region(
             &tile_elements)) {
         return 0;
     }
-    if (desc->b.dtype == NPU_DTYPE_INT4) {
-        batch_bytes = npu_ceil_div_u64(tile_elements, 2u);
-    } else if (!npu_checked_mul_u64(
-                   tile_elements,
-                   npu_dtype_bytes(desc->b.dtype),
-                   &batch_bytes)) {
+    if (!npu_checked_mul_u64(
+            tile_elements,
+            npu_dtype_bytes(desc->b.dtype),
+            &batch_bytes)) {
         return 0;
     }
     if (!npu_checked_mul_u64(

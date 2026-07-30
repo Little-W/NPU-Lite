@@ -373,17 +373,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         !npu_dtype_valid(desc->dst.dtype)) {
         return NPU_STATUS_BAD_DESC;
     }
-    if (desc->dst.dtype == NPU_DTYPE_INT4 &&
-        desc->dst.start_nibble != 0u) {
-        return NPU_STATUS_BAD_DESC;
-    }
-    if ((desc->src0.dtype == NPU_DTYPE_INT4 &&
-         desc->src0.start_nibble != 0u) ||
-        (desc->src1.dtype == NPU_DTYPE_INT4 &&
-         desc->src1.start_nibble != 0u) ||
-        (desc->src2.dtype == NPU_DTYPE_INT4 &&
-         desc->src2.start_nibble != 0u) ||
-        desc->src0_zero_point != 0 ||
+    if (desc->src0_zero_point != 0 ||
         desc->src1_zero_point != 0 ||
         desc->src2_zero_point != 0 ||
         desc->dst_zero_point != 0) {
@@ -622,7 +612,6 @@ static npu_status_t npu_complex_activation_rows(
             }
             (*progress)++;
         }
-        npu_clear_int4_tail(model, &desc->dst, 0u, row, row_length);
     }
     return NPU_STATUS_SUCCESS;
 }
@@ -691,7 +680,6 @@ static npu_status_t npu_complex_write_masked_zero(
         }
         (*progress)++;
     }
-    npu_clear_int4_tail(model, &desc->dst, 0u, row, length);
     return NPU_STATUS_SUCCESS;
 }
 
@@ -862,7 +850,6 @@ static npu_status_t npu_complex_softmax(npu_model_t *model,
             }
             (*progress)++;
         }
-        npu_clear_int4_tail(model, &desc->dst, 0u, row, row_length);
     }
     return NPU_STATUS_SUCCESS;
 }
@@ -1103,7 +1090,6 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
             }
             (*progress)++;
         }
-        npu_clear_int4_tail(model, &desc->dst, 0u, row, row_length);
     }
     return NPU_STATUS_SUCCESS;
 }
@@ -1159,7 +1145,6 @@ static npu_status_t npu_complex_add_rescale(npu_model_t *model,
             }
             (*progress)++;
         }
-        npu_clear_int4_tail(model, &desc->dst, 0u, row, row_length);
     }
     return NPU_STATUS_SUCCESS;
 }

@@ -35,10 +35,10 @@ module npu_matrix_outer_operand_buffer #(
    * column counters only enable one fixed bank; they are never used as an
    * array index on the left-hand side of an assignment.
    *
-   * The banks keep only the bits used by each K position.  K0 can carry an
-   * INT16 element, K1 can carry an INT8 element, and K2/K3 carry INT4
-   * elements.  B uses the same widths while its active column count grows
-   * from GROUP_COUNT to two or four times GROUP_COUNT.
+   * The banks keep only the bits used by each K position. K0 can carry an
+   * INT16 element and K1 can carry an INT8 element. The remaining narrow
+   * slots preserve the regular internal storage shape but are inactive for
+   * supported requests.
    */
   logic [15:0] a_k0_q [0:GROUP_COUNT-1];
   logic [7:0]  a_k1_q [0:GROUP_COUNT-1];

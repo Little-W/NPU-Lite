@@ -38,17 +38,6 @@ module npu_shared_mac_vector_product_pack #(
         product_count_comb = 5'd4;
       end
 
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
-        pair_valid_comb = 1'b1;
-        product_count_comb = 5'd16;
-      end
-
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}: begin
-        pair_valid_comb = 1'b1;
-        product_count_comb = 5'd8;
-      end
-
       default: begin end
     endcase
   end

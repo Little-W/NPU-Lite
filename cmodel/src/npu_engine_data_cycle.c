@@ -138,9 +138,6 @@ static uint32_t npu_engine_data_dtype_bytes(
 static uint32_t npu_engine_data_dtype_bits(
     npu_dtype_t dtype)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return 4u;
-    }
     return npu_engine_data_dtype_bytes(dtype) * 8u;
 }
 
@@ -209,32 +206,20 @@ static uint64_t npu_engine_data_tensor_span(
     part = npu_engine_data_mul_limit(
         rows - 1u, tensor->row_stride_bytes);
     span = npu_engine_data_add_limit(span, part);
-    if (tensor->dtype == NPU_DTYPE_INT4) {
-        if (tensor->elem_stride_bytes == 0u) {
-            element_part =
-                ((uint64_t)tensor->start_nibble +
-                 length + 1u) /
-                2u;
-        } else {
-            element_part = npu_engine_data_add_limit(
-                npu_engine_data_mul_limit(
-                    length - 1u,
-                    tensor->elem_stride_bytes),
-                1u);
-        }
+    element_bytes =
+        npu_engine_data_dtype_bytes(tensor->dtype);
+    if (element_bytes == 0u) {
+        return 0u;
+    }
+    if (tensor->elem_stride_bytes == 0u) {
+        element_part = npu_engine_data_mul_limit(
+            length, element_bytes);
     } else {
-        element_bytes =
-            npu_engine_data_dtype_bytes(tensor->dtype);
-        if (tensor->elem_stride_bytes == 0u) {
-            element_part = npu_engine_data_mul_limit(
-                length, element_bytes);
-        } else {
-            element_part = npu_engine_data_add_limit(
-                npu_engine_data_mul_limit(
-                    length - 1u,
-                    tensor->elem_stride_bytes),
-                element_bytes);
-        }
+        element_part = npu_engine_data_add_limit(
+            npu_engine_data_mul_limit(
+                length - 1u,
+                tensor->elem_stride_bytes),
+            element_bytes);
     }
     span = npu_engine_data_add_limit(span, element_part);
     if (tensor->region_bytes != 0u &&
@@ -383,11 +368,9 @@ static uint64_t npu_engine_data_matrix_b_span(
     elements = npu_engine_data_mul_limit(
         elements,
         model->engine.functional_model->config.nt);
-    bytes = desc->b.dtype == NPU_DTYPE_INT4
-                ? npu_engine_data_add_limit(elements, 1u) / 2u
-                : npu_engine_data_mul_limit(
-                      elements,
-                      npu_engine_data_dtype_bytes(desc->b.dtype));
+    bytes = npu_engine_data_mul_limit(
+        elements,
+        npu_engine_data_dtype_bytes(desc->b.dtype));
     if (desc->batch_count > 1u) {
         bytes = npu_engine_data_add_limit(
             npu_engine_data_mul_limit(

@@ -31,11 +31,11 @@ static void matrix_accept_clear(uint8_t *memory, size_t bytes)
 static uint32_t matrix_accept_row_bytes(npu_dtype_t dtype,
                                         uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (length + 1u) / 2u;
-    }
     if (dtype == NPU_DTYPE_INT8) {
         return length;
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return length * 2u;
     }
     return length * 4u;
 }
@@ -56,7 +56,6 @@ static npu_tensor_t matrix_accept_tensor(npu_dtype_t dtype,
     tensor.row_stride_bytes = row_bytes;
     tensor.elem_stride_bytes = 0u;
     tensor.batch_stride_bytes = 0u;
-    tensor.start_nibble = 0u;
     return tensor;
 }
 
@@ -95,9 +94,7 @@ static npu_matrix_desc_t matrix_accept_desc(
         matrix_accept_config.kt *
         matrix_accept_config.nt;
     uint64_t b_bytes =
-        b_dtype == NPU_DTYPE_INT4
-            ? (b_elements + 1u) / 2u
-            : b_elements;
+        b_elements * matrix_accept_row_bytes(b_dtype, 1u);
 
     desc.m = m;
     desc.n = n;
@@ -151,16 +148,15 @@ static void matrix_accept_store_b(
         col % matrix_accept_config.nt;
     uint64_t addr = desc->b.addr;
 
-    if (desc->b.dtype == NPU_DTYPE_INT4) {
-        uint8_t old =
-            matrix_accept_l1[(size_t)(addr + linear / 2u)];
-
-        matrix_accept_l1[(size_t)(addr + linear / 2u)] =
-            npu_int4_insert(
-                old, (uint8_t)(linear & 1u), value);
-    } else {
+    if (desc->b.dtype == NPU_DTYPE_INT8) {
         matrix_accept_l1[(size_t)(addr + linear)] =
             (uint8_t)value;
+    } else {
+        size_t offset = (size_t)(addr + linear * 2u);
+
+        matrix_accept_l1[offset] = (uint8_t)value;
+        matrix_accept_l1[offset + 1u] =
+            (uint8_t)((uint32_t)value >> 8u);
     }
 }
 
@@ -206,9 +202,8 @@ static int matrix_accept_dtype_combinations(void)
         npu_dtype_t a_dtype;
         npu_dtype_t b_dtype;
     } combinations[] = {
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
         {NPU_DTYPE_INT8, NPU_DTYPE_INT8},
-        {NPU_DTYPE_INT8, NPU_DTYPE_INT4}
+        {NPU_DTYPE_INT16, NPU_DTYPE_INT16}
     };
     uint32_t combination;
     npu_dtype_t output_dtype;
@@ -217,13 +212,12 @@ static int matrix_accept_dtype_combinations(void)
          combination <
              sizeof(combinations) / sizeof(combinations[0]);
          combination++) {
-        for (output_dtype = NPU_DTYPE_INT4;
-             output_dtype <= NPU_DTYPE_INT32;
+        for (output_dtype = NPU_DTYPE_INT8;
+             output_dtype <= NPU_DTYPE_INT16;
              output_dtype++) {
             npu_matrix_desc_t desc;
             uint64_t progress = UINT64_MAX;
-            int32_t expected =
-                output_dtype == NPU_DTYPE_INT4 ? -8 : -10;
+            int32_t expected = -10;
             int line;
 
             TEST_CHECK(matrix_accept_init());
@@ -414,50 +408,6 @@ static int matrix_accept_overflow(void)
     return 0;
 }
 
-static int matrix_accept_int4_output(void)
-{
-    npu_matrix_desc_t desc;
-    uint64_t progress = UINT64_MAX;
-    int line;
-
-    TEST_CHECK(matrix_accept_init());
-    desc = matrix_accept_desc(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT8,
-        NPU_DTYPE_INT4, 1u, 3u, 1u);
-    desc.requant_addr = MATRIX_ACCEPT_REQUANT_ADDR;
-    desc.requant_count = 1u;
-    desc.requant_region_bytes = 8u;
-    desc.requant_enable = 1u;
-    matrix_accept_requant(0u, 1u, 0);
-    TEST_CHECK(matrix_accept_store_a(
-        &desc, 0u, 0u, 5));
-    matrix_accept_store_b(&desc, 0u, 0u, 1);
-    matrix_accept_store_b(&desc, 0u, 1u, 2);
-    matrix_accept_store_b(&desc, 0u, 2u, -2);
-    TEST_CHECK_STATUS(
-        npu_matrix_execute(
-            &matrix_accept_model, NPU_MATRIX_GEMM,
-            &desc, &progress),
-        NPU_STATUS_SUCCESS);
-    line = matrix_accept_read_c(&desc, 0u, 0u, 5);
-    if (line != 0) {
-        return line;
-    }
-    line = matrix_accept_read_c(&desc, 0u, 1u, 7);
-    if (line != 0) {
-        return line;
-    }
-    line = matrix_accept_read_c(&desc, 0u, 2u, -8);
-    if (line != 0) {
-        return line;
-    }
-    TEST_CHECK(
-        (matrix_accept_l1[
-             (size_t)desc.c.addr + 1u] &
-         0xf0u) == 0u);
-    return 0;
-}
-
 int test_matrix_acceptance(void)
 {
     int line;
@@ -471,10 +421,6 @@ int test_matrix_acceptance(void)
         return line;
     }
     line = matrix_accept_overflow();
-    if (line != 0) {
-        return line;
-    }
-    line = matrix_accept_int4_output();
     if (line != 0) {
         return line;
     }

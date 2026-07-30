@@ -12,7 +12,6 @@ import numpy as np
 
 
 DTYPE_LIMITS = {
-    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
     "int32": (-2147483648, 2147483647),
@@ -36,9 +35,9 @@ class FrontendOptions:
     pytorch_format: str = "auto"
 
     def __post_init__(self) -> None:
-        if self.dtype not in ("int4", "int8", "int16"):
+        if self.dtype not in ("int8", "int16"):
             raise FrontendError(
-                "framework import supports int4, int8, or int16 model data"
+                "framework import supports int8 or int16 model data"
             )
         if self.fraction_bits < 0 or self.fraction_bits > 30:
             raise FrontendError("fraction_bits must be in 0..30")

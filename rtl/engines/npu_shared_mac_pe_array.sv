@@ -79,11 +79,6 @@ module npu_shared_mac_pe_array #(
         return 5'd1;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
         return 5'd4;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
-        return 5'd16;
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
-        return 5'd8;
       default:
         return 5'd0;
     endcase
@@ -97,11 +92,6 @@ module npu_shared_mac_pe_array #(
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
         return 3'd1;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
-        return 3'd2;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
-      {NPU_DTYPE_INT8, NPU_DTYPE_INT4}:
-        return 3'd4;
-      {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
         return 3'd2;
       default:
         return 3'd0;
@@ -121,10 +111,6 @@ module npu_shared_mac_pe_array #(
           low_group_limit = 4;
         {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
           low_group_limit = 2;
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT4},
-        {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT8}:
-          low_group_limit = 1;
         default:
           return 1'b0;
       endcase
@@ -197,7 +183,14 @@ module npu_shared_mac_pe_array #(
 
     group_metadata_error = 1'b0;
     group_pair_valid = |group_enable_q[2];
-    request_shape_valid = |group_enable_q[2];
+    request_shape_valid =
+      |group_enable_q[2] &&
+      (
+        (dtype_a_q[2] == NPU_DTYPE_INT8 &&
+         dtype_b_q[2] == NPU_DTYPE_INT8) ||
+        (dtype_a_q[2] == NPU_DTYPE_INT16 &&
+         dtype_b_q[2] == NPU_DTYPE_INT16)
+      );
     rsp_pair_valid_o = 1'b0;
     rsp_error_o = 1'b0;
     rsp_dot_contributions_o = '0;
@@ -228,7 +221,10 @@ module npu_shared_mac_pe_array #(
         dtype_a_q[2], dtype_b_q[2], group_enable_q[2]
       );
 
-    rsp_pair_valid_o = rsp_valid_o && group_pair_valid;
+    rsp_pair_valid_o =
+      rsp_valid_o &&
+      group_pair_valid &&
+      !group_metadata_error;
     rsp_error_o =
       rsp_valid_o &&
       (!request_shape_valid ||
@@ -265,23 +261,6 @@ module npu_shared_mac_pe_array #(
               end
             end
           end
-        end
-
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
-          for (integer lane = 0; lane < 16; lane++) begin
-            rsp_elements_o[lane * 32 +: 32] =
-              group_rsp_products[0][lane * 32 +: 32];
-          end
-          rsp_element_count_o = 5'd16;
-        end
-
-        {NPU_DTYPE_INT8, NPU_DTYPE_INT4},
-        {NPU_DTYPE_INT4, NPU_DTYPE_INT8}: begin
-          for (integer lane = 0; lane < 8; lane++) begin
-            rsp_elements_o[lane * 32 +: 32] =
-              group_rsp_products[0][lane * 32 +: 32];
-          end
-          rsp_element_count_o = 5'd8;
         end
 
         default: begin end

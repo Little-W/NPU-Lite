@@ -65,13 +65,7 @@ npu_status_t npu_tensor_location(const npu_model_t *model,
                                  uint32_t batch,
                                  uint32_t row,
                                  uint32_t element,
-                                 uint64_t *byte_addr,
-                                 uint8_t *high_nibble);
-void npu_clear_int4_tail(npu_model_t *model,
-                         const npu_tensor_t *tensor,
-                         uint32_t batch,
-                         uint32_t row,
-                         uint32_t length);
+                                 uint64_t *byte_addr);
 
 npu_status_t npu_execute_task(npu_model_t *model,
                               npu_task_slot_t *slot);

@@ -36,9 +36,6 @@ static uint32_t int16_test_dtype_bytes(npu_dtype_t dtype)
 static uint32_t int16_test_storage_bytes(npu_dtype_t dtype,
                                          uint32_t length)
 {
-    if (dtype == NPU_DTYPE_INT4) {
-        return (length + 1u) / 2u;
-    }
     return length * int16_test_dtype_bytes(dtype);
 }
 
@@ -228,7 +225,6 @@ static int int16_test_dma_case(
 
 static int int16_test_dma(void)
 {
-    static const int32_t int4_values[] = {-8, -1, 0, 7};
     static const int32_t int8_values[] = {-128, -1, 0, 127};
     static const int32_t int16_values[] = {
         INT16_MIN, -1, 0, INT16_MAX
@@ -245,12 +241,6 @@ static int int16_test_dma(void)
     static const int32_t expected_8[] = {
         -128, -128, 127, 127
     };
-    static const int32_t narrow_to_4[] = {
-        -20, -8, 7, 20
-    };
-    static const int32_t expected_4[] = {
-        -8, -8, 7, 7
-    };
     int line;
 
 #define INT16_TEST_DMA_CASE(src, dst, mode, values, expected)       \
@@ -262,15 +252,6 @@ static int int16_test_dma(void)
         }                                                            \
     } while (0)
 
-    INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT4, NPU_DTYPE_INT8, NPU_DMA_SIGN_EXTEND,
-        int4_values, int4_values);
-    INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT4, NPU_DTYPE_INT16, NPU_DMA_SIGN_EXTEND,
-        int4_values, int4_values);
-    INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT4, NPU_DTYPE_INT32, NPU_DMA_SIGN_EXTEND,
-        int4_values, int4_values);
     INT16_TEST_DMA_CASE(
         NPU_DTYPE_INT8, NPU_DTYPE_INT16, NPU_DMA_SIGN_EXTEND,
         int8_values, int8_values);
@@ -290,21 +271,9 @@ static int int16_test_dma(void)
         NPU_DMA_SATURATE_NARROW,
         narrow_to_8, expected_8);
     INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT32, NPU_DTYPE_INT4,
-        NPU_DMA_SATURATE_NARROW,
-        narrow_to_4, expected_4);
-    INT16_TEST_DMA_CASE(
         NPU_DTYPE_INT16, NPU_DTYPE_INT8,
         NPU_DMA_SATURATE_NARROW,
         narrow_to_8, expected_8);
-    INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT16, NPU_DTYPE_INT4,
-        NPU_DMA_SATURATE_NARROW,
-        narrow_to_4, expected_4);
-    INT16_TEST_DMA_CASE(
-        NPU_DTYPE_INT8, NPU_DTYPE_INT4,
-        NPU_DMA_SATURATE_NARROW,
-        narrow_to_4, expected_4);
 
 #undef INT16_TEST_DMA_CASE
 

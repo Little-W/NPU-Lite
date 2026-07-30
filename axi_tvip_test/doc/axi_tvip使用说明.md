@@ -240,6 +240,22 @@ DUT 按 `AWLEN+1` 接收 W 数据，并逐拍比较 `WLAST`：
 检测到较早的 `WLAST` 后，DUT仍按 AW 声明的长度接收剩余 beat，随后返回
 `SLVERR`。这样 DUT 的 W 通道计数仍以已经接受的 AW 为依据。
 
+### 5.4 数据类型与保留位
+
+指令头的两位数据类型编码保持如下定义：
+
+| 编码 | 数据类型 |
+| ---: | --- |
+| `0` | 保留，指令返回 `BAD_DESC` |
+| `1` | INT8 |
+| `2` | INT32 |
+| `3` | INT16 |
+
+生成器和 UVM 正常用例只接受 INT8、INT16 与 INT32。DMA `COPY_1D` 和
+`COPY_ND` 的 payload `[1:0]`、`TRANSPOSE_2D` 的 payload `[5:4]`、
+Matrix 的 payload `[7]` 以及 BMM 的 payload `[13]` 均为保留位，必须写
+0。完整单核用例会提交错误编码，检查任务状态为 `BAD_DESC` 且进度保持 0。
+
 ## 6. CFE 后端接口
 
 `npu_axi_cmd_fifo_slave` 使用以下端口连接 Command Front End。方向以 DUT 为
@@ -503,8 +519,10 @@ tc 文件：
 10. Complex 激活计算；
 11. INT16 Vector，验证 dtype code 3；
 12. INT16 Matrix，验证 pack 5 和 pack 6；
-13. pack 7 返回 `BAD_DESC`，并保持目标区内容不变；
-14. `CANCEL` 取消正在等待的 `FENCE`。
+13. INT32 输出使用非零移位值时返回 `BAD_DESC`，并保持目标区内容不变；
+14. 数据类型编码 0 返回 `BAD_DESC`；
+15. DMA、转置、Matrix 与 BMM 保留位非零时返回 `BAD_DESC`；
+16. `CANCEL` 取消正在等待的 `FENCE`。
 
 ## 12. 运行方法
 

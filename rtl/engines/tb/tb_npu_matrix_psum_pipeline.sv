@@ -221,15 +221,13 @@ module tb_npu_matrix_psum_pipeline;
     if (request_outstanding || request_slot_ready)
       $fatal(1, "tag error did not cancel the block");
 
-    start_new_block(NPU_DTYPE_INT4);
-    drive_response(
-      11'h420,
-      NPU_DTYPE_INT4,
-      256'd0,
-      1'b0,
-      1'b1,
-      1'b0
-    );
+    @(negedge clk);
+    block_dtype = NPU_DTYPE_RESERVED;
+    block_start = 1'b1;
+    @(negedge clk);
+    block_start = 1'b0;
+    if (request_slot_ready || request_outstanding)
+      $fatal(1, "reserved dtype opened a partial-sum block");
 
     $display("tb_npu_matrix_psum_pipeline PASS");
     $finish;

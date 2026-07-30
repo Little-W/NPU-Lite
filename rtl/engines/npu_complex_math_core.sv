@@ -2,7 +2,7 @@
  * Complex Engine IEEE-754 binary32 reference datapath.
  *
  * The ports carry IEEE-754 binary32 bit patterns.  They are private to CME:
- * L1 and MIF continue to carry INT4, INT8, or INT32 tensors only.
+ * L1 and MIF continue to carry INT8, INT16, or INT32 tensors only.
  *
  * This combinational implementation provides deterministic simulation and a
  * synthesizable bit-level reference.  A production target may replace this

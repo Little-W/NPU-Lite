@@ -34,6 +34,8 @@ module npu_matrix_psum_pipeline #(
   output logic          request_outstanding_o
 );
 
+  import npu_engine_pkg::*;
+
   logic block_active_q;
   logic [1:0] block_dtype_q;
   logic request_outstanding_q;
@@ -60,7 +62,10 @@ module npu_matrix_psum_pipeline #(
     !response_error_i;
 
   assign request_slot_ready_o =
-    block_active_q && !request_outstanding_q;
+    block_active_q &&
+    (block_dtype_q == NPU_DTYPE_INT8 ||
+     block_dtype_q == NPU_DTYPE_INT16) &&
+    !request_outstanding_q;
   assign request_outstanding_o = request_outstanding_q;
   assign response_update_o =
     response_valid_i &&
@@ -116,7 +121,9 @@ module npu_matrix_psum_pipeline #(
       block_done_q <= 1'b0;
 
       if (block_start_i) begin
-        block_active_q <= 1'b1;
+        block_active_q <=
+          block_dtype_i == NPU_DTYPE_INT8 ||
+          block_dtype_i == NPU_DTYPE_INT16;
         block_dtype_q <= block_dtype_i;
         request_outstanding_q <= 1'b0;
         request_last_step_q <= 1'b0;

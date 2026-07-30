@@ -24,7 +24,6 @@ module npu_matrix_outer_output_stage #(
    */
   input  logic [63:0]        old_beat_i,
   input  logic [2:0]         byte_lane_i,
-  input  logic               high_nibble_i,
 
   output logic [31:0]        local_psum_data_o,
   output logic [63:0]        direct_write_data_o,
@@ -275,7 +274,6 @@ module npu_matrix_outer_output_stage #(
         old_beat_i,
         stage2_requantized_q,
         byte_lane_i,
-        high_nibble_i,
         stage2_dtype_q
       );
       merged_write_strobe_o =

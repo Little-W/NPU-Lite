@@ -52,7 +52,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     }[profile]
     tensor_type = str(model.get("tensor_type", "int8"))
     dtype_bits = {
-        "int4": 4,
         "int8": 8,
         "int16": 16,
     }.get(tensor_type)
@@ -73,8 +72,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "million": 8192,
         "large_matrix": 16384,
     }[profile]
-    if profile == "large_matrix" and tensor_type == "int4":
-        command_ceiling = 20_000
     command_count = int(manifest["command_count"])
     weight_bytes = int(manifest["weight_bytes"])
     batches = manifest["command_batches"]

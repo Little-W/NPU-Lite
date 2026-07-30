@@ -35,7 +35,6 @@ npu_tensor_t test_tensor(npu_dtype_t dtype,
     tensor.row_stride_bytes = row_stride;
     tensor.elem_stride_bytes = 0u;
     tensor.batch_stride_bytes = 0u;
-    tensor.start_nibble = 0u;
     return tensor;
 }
 
