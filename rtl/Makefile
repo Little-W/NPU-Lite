@@ -166,6 +166,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 	$(BUILD_DIR)/control_scheduler/Vtb_scheduler_ctl_smoke
 	mkdir -p $(GEN_DIR)/control_scheduler_join_fence
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		-Wno-MULTIDRIVEN \
+		-Wno-SYNCASYNCNET \
 		--top-module tb_scheduler_join_fence \
 		-Mdir $(GEN_DIR)/control_scheduler_join_fence \
 		-o Vtb_scheduler_join_fence \
@@ -338,6 +340,7 @@ engine-test:
 		engines/npu_shared_mac_group.sv \
 		engines/npu_shared_mac_pe_array.sv \
 		engines/npu_mv_shared_mac.sv \
+		engines/npu_matrix_dip_engine.sv \
 		engines/npu_matrix_engine.sv \
 		engines/npu_vector_engine.sv \
 		engines/npu_complex_engine.sv \
@@ -362,6 +365,7 @@ matrix-stream-test:
 		control/npu_inline_desc_decode.sv \
 		control/npu_task_scheduler.sv \
 		memory/npu_l1buf.sv \
+		$(DIP_SRCS) \
 		engines/npu_matrix_scalar_engine.sv \
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
@@ -381,6 +385,7 @@ matrix-stream-test:
 		engines/npu_shared_mac_result_register.sv \
 		engines/npu_shared_mac_group.sv \
 		engines/npu_shared_mac_pe_array.sv \
+		engines/npu_matrix_dip_engine.sv \
 		engines/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

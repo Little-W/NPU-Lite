@@ -3,8 +3,8 @@ module tb_npu_matrix_engine;
 
   localparam int unsigned BASE_MUL_ROWS = 8;
   localparam int unsigned BASE_MUL_COLS = 8;
-  localparam logic [4:0] MATRIX_ST_EP_MUL = 5'd16;
-  localparam logic [4:0] MATRIX_ST_EP_ABS = 5'd22;
+  localparam logic [5:0] MATRIX_ST_EP_MUL = 6'd16;
+  localparam logic [5:0] MATRIX_ST_EP_ABS = 6'd22;
 
   logic clk;
   logic reset_n;
@@ -56,6 +56,10 @@ module tb_npu_matrix_engine;
   logic saw_scalar_int8;
   logic saw_outer_int16;
   logic saw_outer_int8;
+  logic monitor_c_access;
+  logic [19:0] monitor_c_base;
+  logic [19:0] monitor_c_limit;
+  integer c_access_count;
   logic [127:0] inline_cmd;
   logic inline_decode_valid;
   logic [3:0] inline_decode_engine;
@@ -77,6 +81,7 @@ module tb_npu_matrix_engine;
   );
 
   npu_matrix_engine #(
+    .OUTER_ENABLE(1'b0),
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) dut (
@@ -189,6 +194,7 @@ module tb_npu_matrix_engine;
       saw_scalar_int8 <= 1'b0;
       saw_outer_int16 <= 1'b0;
       saw_outer_int8 <= 1'b0;
+      c_access_count <= 0;
     end else begin
       if (pe_req_valid && pe_req_ready) begin
         pe_request_count <= pe_request_count + 1;
@@ -210,6 +216,13 @@ module tb_npu_matrix_engine;
       end
       if (pe_rsp_valid)
         pe_response_count <= pe_response_count + 1;
+      if (
+        monitor_c_access &&
+        l1_req_valid && l1_req_ready &&
+        l1_req_addr >= monitor_c_base &&
+        l1_req_addr < monitor_c_limit
+      )
+        c_access_count <= c_access_count + 1;
     end
   end
 
@@ -328,7 +341,8 @@ module tb_npu_matrix_engine;
     input logic [1:0] dtype,
     input logic [7:0] b_pack,
     input logic [7:0] test_opcode,
-    input integer batches
+    input integer batches,
+    input integer k_size
   );
     integer logical_n;
     integer a_base_addr;
@@ -343,6 +357,7 @@ module tb_npu_matrix_engine;
     integer before_count;
     integer address;
     integer numeric;
+    integer a_stride;
     begin
       case (dtype)
         NPU_DTYPE_INT16: begin
@@ -366,6 +381,8 @@ module tb_npu_matrix_engine;
       b_batch_bytes = 'h100;
       c_batch_bytes = logical_n * logical_n * 4;
       last_mn = logical_n == 16 ? 8 : logical_n;
+      a_stride =
+        dtype == NPU_DTYPE_INT16 ? k_size * 2 : k_size;
 
       for (int byte_index = 'h800;
            byte_index < 'h1000;
@@ -374,14 +391,18 @@ module tb_npu_matrix_engine;
 
       for (int batch = 0; batch < batches; batch++) begin
         for (int row = 0; row < logical_n; row++) begin
-          for (int col = 0; col < logical_n; col++) begin
+          for (int col = 0; col < k_size; col++) begin
             address =
-              a_base_addr + batch * a_batch_bytes + row * 8 +
+              a_base_addr + batch * a_batch_bytes + row * a_stride +
               packed_byte_offset(dtype, col);
             write_packed_value(
               address, dtype,
               16'(fast_a_value(batch, row, col))
             );
+          end
+        end
+        for (int row = 0; row < k_size; row++) begin
+          for (int col = 0; col < logical_n; col++) begin
             address =
               b_base_addr + batch * b_batch_bytes +
               tiled_b_byte_offset(dtype, row, col, logical_n);
@@ -411,13 +432,13 @@ module tb_npu_matrix_engine;
       put32('h38, numeric);
       put32('h40, logical_n);
       put32('h44, logical_n);
-      put32('h48, logical_n);
+      put32('h48, k_size);
       put32('h4c, batches);
       put32('h50, last_mn);
       put32('h54, last_mn);
-      put32('h58, logical_n);
+      put32('h58, k_size % 16 == 0 ? 16 : k_size % 16);
       put32('h5c, 32'h0000_0080);
-      put32('h60, 32'd8);
+      put32('h60, a_stride);
       put32('h64, 32'd8);
       put32('h68, logical_n * 4);
       put64('h70, 64'(a_batch_bytes));
@@ -430,20 +451,12 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.multi_dtype_outer_task_count_q;
+      before_count = dut.dip_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (
-        test_opcode == NPU_MATRIX_GEMM &&
-        dut.multi_dtype_outer_task_count_q != before_count + 1
-      )
-        $fatal(1, "fixed square GEMM did not use multi-dtype outer path");
-      if (
-        test_opcode != NPU_MATRIX_GEMM &&
-        dut.multi_dtype_outer_task_count_q != before_count
-      )
+      if (dut.dip_task_count_q != before_count + 1)
         $fatal(
           1,
-          "fixed square BMM unexpectedly used multi-dtype outer path"
+          "fixed square task did not use DiP path"
         );
       if (done_progress != 64'(batches * logical_n * logical_n))
         $fatal(1, "fixed square progress %0d expected %0d",
@@ -453,7 +466,7 @@ module tb_npu_matrix_engine;
         for (int row = 0; row < logical_n; row++) begin
           for (int col = 0; col < logical_n; col++) begin
             expected = 0;
-            for (int k = 0; k < logical_n; k++)
+            for (int k = 0; k < k_size; k++)
               expected +=
                 fast_a_value(batch, row, k) *
                 fast_b_value(batch, k, col);
@@ -472,8 +485,8 @@ module tb_npu_matrix_engine;
       end
 
       $display(
-        "fixed square path PASS: dtype=%0d size=%0d batches=%0d",
-        dtype, logical_n, batches
+        "fixed square path PASS: dtype=%0d size=%0d k=%0d batches=%0d",
+        dtype, logical_n, k_size, batches
       );
     end
   endtask
@@ -543,11 +556,11 @@ module tb_npu_matrix_engine;
       before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
       if (
-        dut.multi_dtype_outer_task_count_q != before_count + 1
+        dut.multi_dtype_outer_task_count_q != before_count
       )
         $fatal(
           1,
-          "eligible INT8 GEMM did not use multi-dtype outer path"
+          "disabled outer engine unexpectedly accepted a task"
         );
       if (done_progress != 20)
         $fatal(1, "outer progress %0d expected 20", done_progress);
@@ -570,7 +583,7 @@ module tb_npu_matrix_engine;
             );
         end
       end
-      $display("outer wrapper selection PASS");
+      $display("scalar fallback selection PASS");
     end
   endtask
 
@@ -744,11 +757,11 @@ module tb_npu_matrix_engine;
       before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
       if (
-        dut.multi_dtype_outer_task_count_q != before_count + 1
+        dut.multi_dtype_outer_task_count_q != before_count
       )
         $fatal(
           1,
-          "tiled rollover case did not use multi-dtype outer path"
+          "disabled outer engine unexpectedly accepted rollover task"
         );
       if (done_progress != 9)
         $fatal(1, "tiled rollover progress %0d expected 9",
@@ -767,6 +780,391 @@ module tb_npu_matrix_engine;
             dtype, col, read_s32(address), expected
           );
       end
+    end
+  endtask
+
+  task automatic build_local_psum_desc(
+    input logic [1:0] dtype,
+    input integer a_base_addr,
+    input integer b_base_addr,
+    input integer c_base_addr,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size,
+    input logic [7:0] overflow
+  );
+    integer element_bytes;
+    integer numeric;
+    begin
+      element_bytes = dtype == NPU_DTYPE_INT16 ? 2 : 1;
+      numeric = {
+        24'd0,
+        NPU_DTYPE_INT32,
+        NPU_DTYPE_INT32,
+        dtype,
+        dtype
+      };
+      desc = '0;
+      put8('h00, 8'h01);
+      put8('h01, 8'h02);
+      put16('h02, 16'd256);
+      put64('h08, 64'(a_base_addr));
+      put64('h10, 64'(b_base_addr));
+      put64('h18, 64'(c_base_addr));
+      put64('h20, 64'(c_base_addr));
+      put32('h38, numeric);
+      put32('h40, m_size);
+      put32('h44, n_size);
+      put32('h48, k_size);
+      put32('h4c, 32'd1);
+      put32('h50, m_size);
+      put32('h54, n_size);
+      put32('h58, k_size);
+      put32('h5c, 32'h0000_0040);
+      put32('h60, k_size * element_bytes);
+      put32('h64, n_size * element_bytes);
+      put32('h68, n_size * 4);
+      put64('h70, 64'(m_size * k_size * element_bytes));
+      put64('h78, 64'(k_size * n_size * element_bytes));
+      put64('h80, 64'(m_size * n_size * 4));
+      put64('h88, 64'(m_size * n_size * 4));
+      put8('h90, dtype == NPU_DTYPE_INT16 ? 8'd5 : 8'd0);
+      put8('h91, dtype == NPU_DTYPE_INT16 ? 8'd5 : 8'd0);
+      put8('h92, 8'd4);
+      put8('h93, 8'd0);
+      put8('h94, overflow);
+      put8('h95, 8'd0);
+    end
+  endtask
+
+  task automatic run_local_psum_case(input logic [1:0] dtype);
+    localparam integer A_BASE = 'h100;
+    localparam integer B_BASE = 'h200;
+    localparam integer C_BASE = 'h600;
+    localparam integer M_SIZE = 2;
+    localparam integer N_SIZE = 2;
+    localparam integer K_SIZE = 3;
+    integer element_bytes;
+    integer address;
+    integer expected;
+    integer c_access_before;
+    integer c_access_after;
+    begin
+      element_bytes = dtype == NPU_DTYPE_INT16 ? 2 : 1;
+      for (int byte_index = A_BASE;
+           byte_index < C_BASE + 'h40;
+           byte_index++)
+        l1.mem[byte_index] = 8'd0;
+      for (int row = 0; row < M_SIZE; row++) begin
+        for (int k = 0; k < K_SIZE; k++) begin
+          address =
+            A_BASE + (row * K_SIZE + k) * element_bytes;
+          write_packed_value(
+            address, dtype, 16'(row + k + 1)
+          );
+        end
+      end
+      for (int k = 0; k < K_SIZE; k++) begin
+        for (int col = 0; col < N_SIZE; col++) begin
+          address =
+            B_BASE + (k * N_SIZE + col) * element_bytes;
+          write_packed_value(
+            address, dtype, 16'(2 * k - col + 1)
+          );
+        end
+      end
+      for (int byte_index = C_BASE;
+           byte_index < C_BASE + M_SIZE * N_SIZE * 4;
+           byte_index++)
+        l1.mem[byte_index] = 8'ha5;
+
+      @(negedge clk);
+      monitor_c_base = 20'(C_BASE);
+      monitor_c_limit = 20'(C_BASE + 'h40);
+      monitor_c_access = 1'b1;
+      c_access_before = c_access_count;
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE, N_SIZE, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (!local_psum_valid)
+        $fatal(1, "ZERO_LOCAL did not establish local state");
+      if (done_progress != M_SIZE * N_SIZE)
+        $fatal(1, "ZERO_LOCAL progress mismatch");
+      if (c_access_count != c_access_before)
+        $fatal(1, "ZERO_LOCAL accessed C memory");
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE, N_SIZE, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_BAD_SHAPE);
+      if (!local_psum_valid || c_access_count != c_access_before)
+        $fatal(1, "zero-K HOLD changed local state or accessed C");
+
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (!local_psum_valid)
+        $fatal(1, "ZERO_LOCAL did not restore local state");
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE + 1, N_SIZE, K_SIZE, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_BAD_DESC);
+      if (!local_psum_valid || c_access_count != c_access_before)
+        $fatal(1, "shape mismatch changed local state or accessed C");
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE, N_SIZE, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE + 'h40,
+        M_SIZE, N_SIZE, K_SIZE, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_BAD_DESC);
+      if (!local_psum_valid || c_access_count != c_access_before)
+        $fatal(1, "C address mismatch changed local state or accessed C");
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE, N_SIZE, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+
+      build_local_psum_desc(
+        dtype, A_BASE, B_BASE, C_BASE,
+        M_SIZE, N_SIZE, K_SIZE, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (!local_psum_valid || done_progress != M_SIZE * N_SIZE)
+        $fatal(1, "first HOLD did not retain local state");
+      if (c_access_count != c_access_before)
+        $fatal(1, "first HOLD accessed C memory");
+
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (!local_psum_valid || done_progress != M_SIZE * N_SIZE)
+        $fatal(1, "second HOLD did not retain local state");
+      if (c_access_count != c_access_before)
+        $fatal(1, "second HOLD accessed C memory");
+      for (int byte_index = C_BASE;
+           byte_index < C_BASE + M_SIZE * N_SIZE * 4;
+           byte_index++) begin
+        if (l1.mem[byte_index] != 8'ha5)
+          $fatal(1, "HOLD modified C byte %0d", byte_index);
+      end
+
+      opcode = NPU_MATRIX_GEMM_ACCUM;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (local_psum_valid)
+        $fatal(1, "final ACCUM did not clear local state");
+      c_access_after = c_access_count;
+      if (c_access_after <= c_access_before)
+        $fatal(1, "final ACCUM did not write C memory");
+      for (int row = 0; row < M_SIZE; row++) begin
+        for (int col = 0; col < N_SIZE; col++) begin
+          expected = 0;
+          for (int k = 0; k < K_SIZE; k++)
+            expected +=
+              (row + k + 1) * (2 * k - col + 1);
+          expected = expected * 3;
+          address = C_BASE + (row * N_SIZE + col) * 4;
+          if (read_s32(address) != expected)
+            $fatal(
+              1,
+              "local psum dtype=%0d row=%0d col=%0d got=%0d expected=%0d",
+              dtype, row, col, read_s32(address), expected
+            );
+        end
+      end
+      monitor_c_access = 1'b0;
+      $display("local psum sequence PASS dtype=%0d", dtype);
+    end
+  endtask
+
+  task automatic run_local_psum_overflow_case;
+    localparam integer A_BASE = 'h300;
+    localparam integer B_BASE = 'h380;
+    localparam integer C_BASE = 'h700;
+    localparam logic signed [63:0] DOT_VALUE =
+      64'sd3 * 64'sd32767 * 64'sd32767;
+    logic signed [31:0] wrapped_value;
+    integer c_access_after_saturate;
+    begin
+      for (int index = 0; index < 3; index++) begin
+        write_packed_value(
+          A_BASE + index * 2, NPU_DTYPE_INT16, 16'sd32767
+        );
+        write_packed_value(
+          B_BASE + index * 2, NPU_DTYPE_INT16, 16'sd32767
+        );
+      end
+      @(negedge clk);
+      monitor_c_base = 20'(C_BASE);
+      monitor_c_limit = 20'(C_BASE + 'h20);
+      monitor_c_access = 1'b1;
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 3, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      opcode = NPU_MATRIX_GEMM_ACCUM;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (read_s32(C_BASE) != 32'sh7fff_ffff)
+        $fatal(1, "saturating local psum overflow mismatch");
+      if (local_psum_valid)
+        $fatal(1, "saturating final ACCUM retained local state");
+      c_access_after_saturate = c_access_count;
+
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 0, 1
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 3, 1
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_NUMERIC_EXCEPTION);
+      if (!local_psum_valid)
+        $fatal(1, "first-element overflow invalidated clean local state");
+      if (c_access_count != c_access_after_saturate)
+        $fatal(1, "overflow exception unexpectedly accessed C");
+
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 0, 2
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      build_local_psum_desc(
+        NPU_DTYPE_INT16, A_BASE, B_BASE, C_BASE,
+        1, 1, 3, 2
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      opcode = NPU_MATRIX_GEMM_ACCUM;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      wrapped_value = 32'(DOT_VALUE);
+      if (read_s32(C_BASE) != 32'(wrapped_value + wrapped_value))
+        $fatal(
+          1,
+          "wrapping local psum got=%0d expected=%0d",
+          read_s32(C_BASE), 32'(wrapped_value + wrapped_value)
+        );
+      if (local_psum_valid)
+        $fatal(1, "wrapping final ACCUM retained local state");
+      monitor_c_access = 1'b0;
+      $display("local psum overflow modes PASS");
+    end
+  endtask
+
+  task automatic run_local_psum_midtask_fault_case;
+    localparam integer A_BASE = 'h100;
+    localparam integer FAULT_A_BASE = 'hff8;
+    localparam integer B_BASE = 'h200;
+    localparam integer C_BASE = 'h780;
+    integer c_access_before;
+    begin
+      for (int row = 0; row < 2; row++) begin
+        for (int k = 0; k < 3; k++)
+          write_packed_value(
+            A_BASE + row * 3 + k,
+            NPU_DTYPE_INT8,
+            16'(row + k + 1)
+          );
+      end
+      for (int k = 0; k < 3; k++) begin
+        for (int col = 0; col < 2; col++)
+          write_packed_value(
+            B_BASE + k * 2 + col,
+            NPU_DTYPE_INT8,
+            16'(k + col + 1)
+          );
+      end
+      for (int k = 0; k < 3; k++)
+        write_packed_value(
+          FAULT_A_BASE + k,
+          NPU_DTYPE_INT8,
+          16'(k + 2)
+        );
+
+      @(negedge clk);
+      monitor_c_base = 20'(C_BASE);
+      monitor_c_limit = 20'(C_BASE + 'h20);
+      monitor_c_access = 1'b1;
+      c_access_before = c_access_count;
+
+      build_local_psum_desc(
+        NPU_DTYPE_INT8, A_BASE, B_BASE, C_BASE,
+        2, 2, 0, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ZERO_LOCAL;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      build_local_psum_desc(
+        NPU_DTYPE_INT8, A_BASE, B_BASE, C_BASE,
+        2, 2, 3, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      if (!local_psum_valid)
+        $fatal(1, "first HOLD did not create valid local data");
+
+      build_local_psum_desc(
+        NPU_DTYPE_INT8, FAULT_A_BASE, B_BASE, C_BASE,
+        2, 2, 3, 0
+      );
+      put32('h60, 32'd8);
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_ADDR_FAULT);
+      if (done_fault_addr != 48'h0000_0000_1000)
+        $fatal(
+          1,
+          "mid-task fault address %012x expected 000000001000",
+          done_fault_addr
+        );
+      if (done_progress == 0 || done_progress >= 4)
+        $fatal(
+          1,
+          "mid-task fault did not follow partial local updates progress=%0d",
+          done_progress
+        );
+      if (local_psum_valid)
+        $fatal(1, "failed HOLD left partially updated local state valid");
+      if (c_access_count != c_access_before)
+        $fatal(1, "failed HOLD accessed C memory");
+
+      build_local_psum_desc(
+        NPU_DTYPE_INT8, A_BASE, B_BASE, C_BASE,
+        2, 2, 3, 0
+      );
+      opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+      submit_and_expect(NPU_STATUS_BAD_DESC);
+      if (c_access_count != c_access_before)
+        $fatal(1, "HOLD after invalidation accessed C memory");
+      monitor_c_access = 1'b0;
+      $display("local psum mid-task fault invalidation PASS");
     end
   endtask
 
@@ -1057,7 +1455,8 @@ module tb_npu_matrix_engine;
       if (done_status !== expected_status)
         $fatal(1, "matrix status %02x expected %02x",
                done_status, expected_status);
-      if (done_fault_addr !== 48'd0)
+      if (expected_status != NPU_STATUS_ADDR_FAULT &&
+          done_fault_addr !== 48'd0)
         $fatal(1, "matrix unexpected fault address %012x",
                done_fault_addr);
     end
@@ -1135,6 +1534,9 @@ module tb_npu_matrix_engine;
     command_id = 12'h301;
     desc = '0;
     inline_cmd = 128'd0;
+    monitor_c_access = 1'b0;
+    monitor_c_base = 20'd0;
+    monitor_c_limit = 20'd0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -1263,14 +1665,21 @@ module tb_npu_matrix_engine;
 
     run_outer_wrapper_case();
     run_fixed_square_fallback_case(
-      NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_BMM, 2
+      NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_BMM, 2, 4
     );
     run_fixed_square_fallback_case(
-      NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_GEMM, 1
+      NPU_DTYPE_INT16, 8'd6, NPU_MATRIX_GEMM, 1, 4
     );
     run_fixed_square_fallback_case(
-      NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1
+      NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1, 8
     );
+    run_fixed_square_fallback_case(
+      NPU_DTYPE_INT8, 8'd2, NPU_MATRIX_GEMM, 1, 16
+    );
+    run_local_psum_case(NPU_DTYPE_INT8);
+    run_local_psum_case(NPU_DTYPE_INT16);
+    run_local_psum_midtask_fault_case();
+    run_local_psum_overflow_case();
     requant_random_high_count = 0;
     run_requant_int16_case(
       1, 16'sd0, 16'sd1, 1'b0, 32'd0,
@@ -1312,11 +1721,11 @@ module tb_npu_matrix_engine;
         "matrix PE traffic mismatch requests=%0d responses=%0d",
         pe_request_count, pe_response_count
       );
-    if (!(saw_scalar_int16 && saw_scalar_int8 &&
-          saw_outer_int16 && saw_outer_int8))
+    if (!(saw_scalar_int16 && saw_scalar_int8) ||
+        saw_outer_int16 || saw_outer_int8)
       $fatal(
         1,
-        "matrix PE coverage scalar=%b%b outer=%b%b",
+        "matrix PE coverage scalar=%b%b disabled_outer=%b%b",
         saw_scalar_int16, saw_scalar_int8,
         saw_outer_int16, saw_outer_int8
       );
@@ -1326,7 +1735,7 @@ module tb_npu_matrix_engine;
   end
 
   initial begin
-    #2ms;
+    #10ms;
     $fatal(1, "tb_npu_matrix_engine global timeout");
   end
 endmodule

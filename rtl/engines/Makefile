@@ -26,6 +26,7 @@ MATRIX_SRCS := \
 	npu_matrix_outer_operand_packer.sv \
 	npu_matrix_outer_output_stage.sv \
 	npu_matrix_multi_dtype_outer_engine.sv \
+	npu_matrix_dip_engine.sv \
 	npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
 	npu_matrix_base_mul4.sv \
@@ -44,11 +45,12 @@ DUAL_MATRIX_SRCS := \
 	npu_matrix_context_l1_request_stage.sv \
 	npu_matrix_dual_context.sv
 MV_ENGINE_SRCS := \
+	$(DIP_SRCS) \
 	$(MATRIX_SRCS) \
-	$(DUAL_MATRIX_SRCS) \
+	npu_vector_packed_mul.sv \
+	npu_matrix_local_mul.sv \
+	npu_vector_local_mul.sv \
 	npu_vector_engine.sv \
-	$(SHARED_MAC_SRCS) \
-	npu_mv_shared_mac.sv \
 	npu_mv_l1_arbiter.sv \
 	npu_mv_bypass_cache.sv \
 	npu_mv_memory_path.sv \
@@ -61,7 +63,7 @@ MV_ENGINE_SRCS := \
 	matrix-multi-dtype-outer-8x16 matrix-dual-context \
 	matrix-context-l1-stage \
 	shared-mac \
-	vector vector-fast complex mv-infra \
+	vector vector-fast vector-serial complex mv-infra \
 	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-l1-request-fifo \
 	mv-shared-mac \
 	mv-engine mv-infra-lint clean
@@ -71,7 +73,7 @@ all: test
 test: dma matrix matrix-multi-precision matrix-outer-address \
 	matrix-multi-dtype-outer \
 	matrix-context-l1-stage matrix-dual-context shared-mac vector \
-	vector-fast complex mv-infra
+	vector-serial complex mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -86,7 +88,7 @@ matrix:
 		--Mdir $(OBJ_ROOT)/matrix \
 		../npu_rtl_pkg.sv $(PKG) \
 		../control/npu_inline_desc_decode.sv \
-		$(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
+		$(DIP_SRCS) $(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_engine.sv
 	$(OBJ_ROOT)/matrix/Vtb_npu_matrix_engine
 
@@ -94,7 +96,7 @@ matrix-dual-context:
 	mkdir -p $(OBJ_ROOT)/matrix-dual-context
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_dual_context \
 		--Mdir $(OBJ_ROOT)/matrix-dual-context \
-		$(PKG) $(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
+		$(PKG) $(DIP_SRCS) $(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
 		$(DUAL_MATRIX_SRCS) tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_dual_context.sv
 	$(OBJ_ROOT)/matrix-dual-context/Vtb_npu_matrix_dual_context
@@ -278,11 +280,24 @@ vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		--Mdir $(OBJ_ROOT)/vector \
-		$(PKG) $(SHARED_MAC_SRCS) npu_vector_engine.sv \
+		$(PKG) ../dip/dip_base_mul4.sv \
+		npu_vector_packed_mul.sv npu_vector_local_mul.sv \
+		npu_vector_engine.sv \
 		$(MEM) tb/tb_npu_vector_engine.sv
 	$(OBJ_ROOT)/vector/Vtb_npu_vector_engine
 
 vector-fast: vector
+
+vector-serial:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
+		-GFAST_MUL_ENABLE=0 \
+		--Mdir $(OBJ_ROOT)/vector-serial \
+		$(PKG) ../dip/dip_base_mul4.sv \
+		npu_vector_packed_mul.sv npu_vector_local_mul.sv \
+		npu_vector_engine.sv \
+		$(MEM) tb/tb_npu_vector_engine.sv
+	$(OBJ_ROOT)/vector-serial/Vtb_npu_vector_engine
 
 complex:
 	mkdir -p $(OBJ_ROOT)
@@ -369,10 +384,10 @@ lint: mv-infra-lint
 		$(PKG) npu_dma_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_engine \
-		$(PKG) $(MATRIX_SRCS)
+		$(PKG) $(DIP_SRCS) $(MATRIX_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_dual_context \
-		$(PKG) $(MATRIX_SRCS) $(DUAL_MATRIX_SRCS)
+		$(PKG) $(DIP_SRCS) $(MATRIX_SRCS) $(DUAL_MATRIX_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_multi_precision_group \
 		$(PKG) npu_matrix_base_mul4.sv \
@@ -395,7 +410,9 @@ lint: mv-infra-lint
 		$(PKG) $(SHARED_MAC_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
-		$(PKG) npu_vector_engine.sv
+		$(PKG) ../dip/dip_base_mul4.sv \
+		npu_vector_packed_mul.sv npu_vector_local_mul.sv \
+		npu_vector_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_complex_engine \
 		$(PKG) npu_fp32_alu_seq.sv npu_complex_math_seq.sv \

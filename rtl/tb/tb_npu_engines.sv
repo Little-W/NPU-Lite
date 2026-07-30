@@ -5,9 +5,9 @@ module tb_npu_engines;
     localparam int CLIENTS = 6;
     localparam int unsigned BASE_MUL_ROWS = 8;
     localparam int unsigned BASE_MUL_COLS = 8;
-    localparam logic [4:0] MATRIX_ST_EP_MUL   = 5'd16;
-    localparam logic [4:0] MATRIX_ST_EP_SHIFT = 5'd17;
-    localparam logic [4:0] MATRIX_ST_EP_CLIP  = 5'd18;
+    localparam logic [5:0] MATRIX_ST_EP_MUL   = 6'd16;
+    localparam logic [5:0] MATRIX_ST_EP_SHIFT = 6'd17;
+    localparam logic [5:0] MATRIX_ST_EP_CLIP  = 6'd18;
 
     logic clk_i;
     logic reset_n;

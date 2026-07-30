@@ -138,7 +138,10 @@ module tb_npu_dma_engine;
     desc[offset * 8 +: 64] = value;
   endtask
 
-  task automatic submit_and_expect(input logic [7:0] expected_status);
+  task automatic submit_and_expect_fault(
+    input logic [7:0] expected_status,
+    input logic [47:0] expected_fault_addr
+  );
     integer timeout;
     begin
       timeout = 0;
@@ -162,10 +165,14 @@ module tb_npu_dma_engine;
       if (done_status !== expected_status)
         $fatal(1, "dma status %02x expected %02x",
                done_status, expected_status);
-      if (done_fault_addr !== 48'd0)
-        $fatal(1, "dma unexpected fault address %012x",
-               done_fault_addr);
+      if (done_fault_addr !== expected_fault_addr)
+        $fatal(1, "dma fault address %012x expected %012x",
+               done_fault_addr, expected_fault_addr);
     end
+  endtask
+
+  task automatic submit_and_expect(input logic [7:0] expected_status);
+    submit_and_expect_fault(expected_status, 48'd0);
   endtask
 
   initial begin
@@ -303,6 +310,134 @@ module tb_npu_dma_engine;
         $fatal(1, "DMA aligned transfer mismatch byte=%0d", byte_index);
       end
     end
+
+    /*
+     * INT32 to INT8 conversion checks signed saturation at both limits and
+     * verifies byte writes do not depend on an unnecessary read-modify-write.
+     */
+    l1.mem['h600] = 8'h38;
+    l1.mem['h601] = 8'hff;
+    l1.mem['h602] = 8'hff;
+    l1.mem['h603] = 8'hff;
+    l1.mem['h604] = 8'h80;
+    l1.mem['h605] = 8'hff;
+    l1.mem['h606] = 8'hff;
+    l1.mem['h607] = 8'hff;
+    l1.mem['h608] = 8'h7f;
+    l1.mem['h609] = 8'h00;
+    l1.mem['h60a] = 8'h00;
+    l1.mem['h60b] = 8'h00;
+    l1.mem['h60c] = 8'h2c;
+    l1.mem['h60d] = 8'h01;
+    l1.mem['h60e] = 8'h00;
+    l1.mem['h60f] = 8'h00;
+    desc = '0;
+    opcode = NPU_DMA_COPY_1D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h600);
+    put64('h20, 64'h700);
+    put32('h38, 32'h0000_0042);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd2);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd4);
+    put64('h98, 64'd16);
+    put64('ha0, 64'd4);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "DMA narrowing progress %0d expected 4",
+             done_progress);
+    if (l1.mem['h700] != 8'h80 ||
+        l1.mem['h701] != 8'h80 ||
+        l1.mem['h702] != 8'h7f ||
+        l1.mem['h703] != 8'h7f)
+      $fatal(1, "DMA INT32-to-INT8 saturation mismatch");
+
+    /*
+     * Rank-five traversal exercises all four stored outer indices.  Unit
+     * dimensions intentionally force the cursor to carry across each level.
+     */
+    l1.mem['hc00] = 8'ha1;
+    l1.mem['hc01] = 8'hb2;
+    l1.mem['hc02] = 8'hc3;
+    l1.mem['hc03] = 8'hd4;
+    desc = '0;
+    opcode = NPU_DMA_COPY_ND;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'hc00);
+    put64('h20, 64'hc80);
+    put32('h38, 32'h0000_0041);
+    put8('h40, 8'd5);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'd2);
+    put32('h4c, 32'd1);
+    put32('h50, 32'd1);
+    put32('h54, 32'd2);
+    put32('h58, 32'd1);
+    put32('h60, 32'd2);
+    put32('h64, 32'd2);
+    put32('h68, 32'd2);
+    put32('h6c, 32'd1);
+    put32('h70, 32'd1);
+    put32('h78, 32'd2);
+    put32('h7c, 32'd2);
+    put32('h80, 32'd2);
+    put32('h84, 32'd1);
+    put32('h88, 32'd1);
+    put64('h98, 64'd4);
+    put64('ha0, 64'd4);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "DMA rank-five progress %0d expected 4",
+             done_progress);
+    if (l1.mem['hc80] != 8'ha1 ||
+        l1.mem['hc81] != 8'hb2 ||
+        l1.mem['hc82] != 8'hc3 ||
+        l1.mem['hc83] != 8'hd4)
+      $fatal(1, "DMA rank-five COPY_ND mismatch");
+
+    /*
+     * The shape product exceeds 64 bits only after the third factor.  The
+     * following zero-dimension case also checks that an empty tensor wins
+     * over an otherwise overflowing product.
+     */
+    desc = '0;
+    opcode = NPU_DMA_COPY_ND;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h100);
+    put64('h20, 64'h200);
+    put32('h38, 32'h0000_0041);
+    put8('h40, 8'd3);
+    put8('h41, 8'd0);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd0);
+    put8('h45, 8'd1);
+    put32('h48, 32'hffff_ffff);
+    put32('h4c, 32'hffff_ffff);
+    put32('h50, 32'd2);
+    put64('h98, 64'd1);
+    put64('ha0, 64'd1);
+    submit_and_expect(NPU_STATUS_BAD_SHAPE);
+
+    put32('h50, 32'd0);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "DMA empty-tensor progress %0d expected 0",
+             done_progress);
 
     $display("tb_npu_dma_engine PASS");
     $finish;

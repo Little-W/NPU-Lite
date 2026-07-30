@@ -46,16 +46,17 @@ module tb_npu_mv_memory_path;
   logic [7:0] external_write_byte_mask_i;
   logic external_write_hazard_valid_i;
   logic [19:0] external_write_hazard_addr_i;
+  logic external_write_hazard_all_i;
   logic [31:0] bypass_hit_count_o;
   logic [31:0] vector_l1_count_o;
-  logic [2:0] outstanding_o;
+  logic [1:0] outstanding_o;
   logic [2:0] bypass_occupancy_o;
   logic protocol_error_o;
 
   int l1_request_count;
 
   npu_mv_memory_path #(
-    .RESPONSE_TAG_DEPTH(4),
+    .RESPONSE_TAG_DEPTH(2),
     .BYPASS_ENTRIES(4)
   ) dut (
     .clk_i(clk_i),
@@ -104,6 +105,7 @@ module tb_npu_mv_memory_path;
     .external_write_hazard_addr_i(
       external_write_hazard_addr_i
     ),
+    .external_write_hazard_all_i(external_write_hazard_all_i),
     .bypass_hit_count_o(bypass_hit_count_o),
     .vector_l1_count_o(vector_l1_count_o),
     .outstanding_o(outstanding_o),
@@ -135,16 +137,17 @@ module tb_npu_mv_memory_path;
       matrix_req_wdata_i = data;
       matrix_req_wstrb_i = strb;
       do @(posedge clk_i); while (!matrix_req_ready_o);
+      @(negedge clk_i);
+      matrix_req_valid_i = 1'b0;
+      do @(posedge clk_i);
+      while (!(l1_req_valid_o && l1_req_ready_i));
       if (
-        !l1_req_valid_o ||
         l1_req_write_o != write ||
         l1_req_addr_o != addr ||
         l1_req_wdata_o != data ||
         l1_req_wstrb_o != strb
       )
         $fatal(1, "Matrix request changed on the real L1 port");
-      @(negedge clk_i);
-      matrix_req_valid_i = 1'b0;
     end
   endtask
 
@@ -199,7 +202,9 @@ module tb_npu_mv_memory_path;
       )
         $fatal(
           1,
-          "Vector response mismatch got=%h/%0d expected=%h/%0d",
+          "Vector response mismatch valid=%b outstanding=%0d got=%h/%0d expected=%h/%0d",
+          vector_rsp_valid_o,
+          outstanding_o,
           vector_rsp_rdata_o,
           vector_rsp_status_o,
           data,
@@ -236,6 +241,7 @@ module tb_npu_mv_memory_path;
     external_write_byte_mask_i = 8'hff;
     external_write_hazard_valid_i = 1'b0;
     external_write_hazard_addr_i = 20'd0;
+    external_write_hazard_all_i = 1'b0;
 
     repeat (4) @(posedge clk_i);
     @(negedge clk_i);
@@ -312,6 +318,33 @@ module tb_npu_mv_memory_path;
     complete_vector_l1(64'd0, 3'd0);
     issue_vector_request(1'b0, 20'h00300, 64'd0, 8'd0);
     complete_vector_l1(64'h9999_8888_7777_6666, 3'd0);
+
+    /*
+     * A Vector write accepted in one cycle and an external write reported
+     * in the following cycle must invalidate two different cached beats.
+     */
+    issue_matrix_request(
+      1'b1, 20'h00310, 64'h1111_2222_3333_4444, 8'hff
+    );
+    send_l1_response(64'd0, 3'd0);
+    issue_matrix_request(
+      1'b1, 20'h00320, 64'h5555_6666_7777_8888, 8'hff
+    );
+    send_l1_response(64'd0, 3'd0);
+    issue_vector_request(
+      1'b1, 20'h00310, 64'haaaa_bbbb_cccc_dddd, 8'hff
+    );
+    external_write_valid_i = 1'b1;
+    external_write_addr_i = 20'h00320;
+    external_write_byte_mask_i = 8'hff;
+    @(posedge clk_i);
+    @(negedge clk_i);
+    external_write_valid_i = 1'b0;
+    send_l1_response(64'd0, 3'd0);
+    issue_vector_request(1'b0, 20'h00310, 64'd0, 8'd0);
+    complete_vector_l1(64'h0123_0123_0123_0123, 3'd0);
+    issue_vector_request(1'b0, 20'h00320, 64'd0, 8'd0);
+    complete_vector_l1(64'h4567_4567_4567_4567, 3'd0);
 
     /*
      * A newer external write makes an older pending Matrix write ineligible
@@ -391,10 +424,13 @@ module tb_npu_mv_memory_path;
       vector_req_valid_i = 1'b1;
       vector_req_write_i = 1'b0;
       vector_req_addr_i = 20'h00600;
-      repeat (3) begin
+      @(posedge clk_i);
+      if (!vector_req_ready_o)
+        $fatal(1, "Vector input holder did not accept request");
+      @(negedge clk_i);
+      vector_req_valid_i = 1'b0;
+      repeat (2) begin
         @(posedge clk_i);
-        if (vector_req_ready_o)
-          $fatal(1, "pending Matrix write did not pause Vector");
         if (l1_request_count != request_count_before)
           $fatal(1, "paused Vector request reached L1");
       end
@@ -410,9 +446,6 @@ module tb_npu_mv_memory_path;
         $fatal(1, "released Matrix write did not precede Vector");
       @(negedge clk_i);
       matrix_req_valid_i = 1'b0;
-      do @(posedge clk_i); while (!vector_req_ready_o);
-      @(negedge clk_i);
-      vector_req_valid_i = 1'b0;
     end
     send_l1_response(64'd0, 3'd0);
     complete_vector_l1(64'haaaa_aaaa_aaaa_aaaa, 3'd0);
@@ -432,25 +465,25 @@ module tb_npu_mv_memory_path;
     vector_req_write_i = 1'b0;
     vector_req_addr_i = 20'h00700;
     @(posedge clk_i);
-    if (!matrix_req_ready_o || vector_req_ready_o)
-      $fatal(1, "same-beat Matrix write did not precede Vector read");
+    if (!matrix_req_ready_o || !vector_req_ready_o)
+      $fatal(1, "independent request holders did not accept requests");
+    @(negedge clk_i);
+    matrix_req_valid_i = 1'b0;
+    vector_req_valid_i = 1'b0;
+    do @(posedge clk_i);
+    while (!(l1_req_valid_o && l1_req_ready_i));
     if (
-      !l1_req_valid_o ||
       !l1_req_write_o ||
       l1_req_addr_o != 20'h00700
     )
       $fatal(1, "Matrix write was not issued first");
-    @(negedge clk_i);
-    matrix_req_valid_i = 1'b0;
-    do @(posedge clk_i); while (!vector_req_ready_o);
+    do @(posedge clk_i);
+    while (!(l1_req_valid_o && l1_req_ready_i));
     if (
-      !l1_req_valid_o ||
       l1_req_write_o ||
       l1_req_addr_o != 20'h00700
     )
       $fatal(1, "Vector read was not issued after Matrix write");
-    @(negedge clk_i);
-    vector_req_valid_i = 1'b0;
     send_l1_response(64'd0, 3'd0);
     complete_vector_l1(64'hbbbb_bbbb_bbbb_bbbb, 3'd0);
 
@@ -465,13 +498,22 @@ module tb_npu_mv_memory_path;
     external_write_hazard_valid_i = 1'b0;
     complete_vector_l1(64'h8888_8888_8888_8888, 3'd0);
 
+    /*
+     * Multiple raw external write candidates disable every local hit for
+     * the cycle; the selected L1 writer is snooped after its handshake.
+     */
+    external_write_hazard_all_i = 1'b1;
+    issue_vector_request(1'b0, 20'h00600, 64'd0, 8'd0);
+    external_write_hazard_all_i = 1'b0;
+    complete_vector_l1(64'h9999_9999_9999_9999, 3'd0);
+
     if (bypass_hit_count_o != 32'd3)
       $fatal(
         1,
         "Bypass hit count mismatch: %0d",
         bypass_hit_count_o
       );
-    if (vector_l1_count_o != 32'd10)
+    if (vector_l1_count_o != 32'd14)
       $fatal(
         1,
         "Forwarded Vector request count mismatch: %0d",

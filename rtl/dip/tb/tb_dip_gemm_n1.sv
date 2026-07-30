@@ -16,7 +16,7 @@ module tb_dip_gemm_n1;
   logic c_valid;
   logic c_last;
   logic [31:0] c_row;
-  logic [255:0] c_accum_row;
+  logic [127:0] c_accum_row;
   logic busy;
   logic done;
   wire unused_c_accum_row = ^c_accum_row;

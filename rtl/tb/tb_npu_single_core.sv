@@ -670,26 +670,14 @@ module tb_npu_single_core;
             ) begin
                 matrix_l1_handshakes_q <= matrix_l1_handshakes_q + 1'b1;
                 if (
-                    (dut.u_matrix_vector_engine
-                         .matrix_context_l1_accept[0] &&
-                     dut.u_matrix_vector_engine
-                         .matrix_context0_command_id == 12'h106) ||
-                    (dut.u_matrix_vector_engine
-                         .matrix_context_l1_accept[1] &&
-                     dut.u_matrix_vector_engine
-                         .matrix_context1_command_id == 12'h106)
+                    dut.u_matrix_vector_engine
+                        .matrix_active_command_id_q == 12'h106
                 )
                     matrix_int16_valid_l1_handshakes_q <=
                         matrix_int16_valid_l1_handshakes_q + 1'b1;
                 if (
-                    (dut.u_matrix_vector_engine
-                         .matrix_context_l1_accept[0] &&
-                     dut.u_matrix_vector_engine
-                         .matrix_context0_command_id == 12'h107) ||
-                    (dut.u_matrix_vector_engine
-                         .matrix_context_l1_accept[1] &&
-                     dut.u_matrix_vector_engine
-                         .matrix_context1_command_id == 12'h107)
+                    dut.u_matrix_vector_engine
+                        .matrix_active_command_id_q == 12'h107
                 )
                     matrix_int16_invalid_l1_handshakes_q <=
                         matrix_int16_invalid_l1_handshakes_q + 1'b1;
@@ -2322,7 +2310,8 @@ module tb_npu_single_core;
             matrix_int16_valid_l1_handshakes_q,
             matrix_int16_invalid_l1_handshakes_q
         );
-        // Scalar context adds one read and one write for each packed output.
+        // This scaled INT16 output uses the scalar fallback because the DiP
+        // path produces INT32 tiles.
         check(matrix_int16_valid_l1_handshakes_q == 32'd28,
               "INT16 Matrix issued an unexpected L1 request count");
         check(matrix_int16_invalid_l1_handshakes_q == 32'd0,

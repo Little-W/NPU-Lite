@@ -409,11 +409,10 @@ module npu_task_scheduler #(
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
   logic [3:0]    task_engine_q       [TASK_SLOTS];
   logic [7:0]    task_opcode_q       [TASK_SLOTS];
-  logic [11:0]   task_header_flags_q [TASK_SLOTS];
+  logic [4:0]    task_header_flags_q [TASK_SLOTS];
   logic [11:0]   task_wait0_q        [TASK_SLOTS];
   logic [11:0]   task_wait1_q        [TASK_SLOTS];
   logic [11:0]   task_signal_q       [TASK_SLOTS];
-  logic [63:0]   task_submit_seq_q   [TASK_SLOTS];
   logic [TASK_IDX_W-1:0] task_age_rank_q [TASK_SLOTS];
   logic [TASK_COUNT_W-1:0] task_table_count_q;
   logic [TASK_SLOTS-1:0] task_predecessor_mask_q [TASK_SLOTS];
@@ -433,8 +432,7 @@ module npu_task_scheduler #(
   logic [7:0]    task_status_q       [TASK_SLOTS];
   logic [47:0]   task_fault_addr_q   [TASK_SLOTS];
   logic [63:0]   task_progress_q     [TASK_SLOTS];
-  logic [31:0]   task_error_info_q   [TASK_SLOTS];
-  logic [15:0]   task_done_flags_q   [TASK_SLOTS];
+  logic [2:0]    task_error_stage_q  [TASK_SLOTS];
   logic          task_notify_q       [TASK_SLOTS];
   logic          task_event_published_q [TASK_SLOTS];
 
@@ -489,7 +487,6 @@ module npu_task_scheduler #(
   /* verilator lint_on UNUSEDSIGNAL */
 `endif
 
-  logic [63:0] submit_seq_q;
   logic        dma_active_q;
   logic [MATRIX_ACTIVE_ENTRIES-1:0] matrix_active_valid_q;
   logic        matrix_active_q;
@@ -529,14 +526,24 @@ module npu_task_scheduler #(
   logic [11:0] matrix_dispatch_command_id_q;
   logic [11:0] vector_dispatch_command_id_q;
   logic [11:0] complex_dispatch_command_id_q;
-  logic [127:0] dma_dispatch_cmd_q;
-  logic [127:0] matrix_dispatch_cmd_q;
-  logic [127:0] vector_dispatch_cmd_q;
-  logic [127:0] complex_dispatch_cmd_q;
-  logic [2047:0] dma_dispatch_desc_flat;
-  logic [2047:0] matrix_dispatch_desc_flat;
-  logic [2047:0] vector_dispatch_desc_flat;
-  logic [2047:0] complex_dispatch_desc_flat;
+  /*
+   * Only descriptor bits that the inline builder can drive are retained.
+   * The omitted ranges are constant zero for every instruction.
+   */
+  localparam int unsigned DISPATCH_DESC_W = 1512;
+  logic [DISPATCH_DESC_W-1:0] dma_dispatch_desc_q;
+  logic [DISPATCH_DESC_W-1:0] matrix_dispatch_desc_q;
+  logic [DISPATCH_DESC_W-1:0] vector_dispatch_desc_q;
+  logic [DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
+  logic [127:0] dispatch_decode_cmd;
+  logic [127:0] dispatch_decode_cmd_q;
+  logic decode_build_phase_q;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [2047:0] dispatch_decode_desc_flat;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic shared_decode_valid;
+  logic [3:0] shared_decode_engine;
+  logic [7:0] shared_decode_opcode;
   logic ctl_active_q;
   logic [1:0] ctl_op_q;
   logic [11:0] ctl_arg0_q;
@@ -625,13 +632,14 @@ module npu_task_scheduler #(
   logic [1:0] wait_scan_wait1_result;
   logic wait_eval_valid_q;
   logic [TASK_IDX_W-1:0] wait_eval_slot_q;
-  logic [63:0] wait_eval_seq_q;
+  logic [11:0] wait_eval_command_id_q;
   logic wait_eval_dependency_success_q;
   logic wait_eval_dependency_failed_q;
   logic [TASK_SLOTS-1:0] cmd_predecessor_mask;
   logic cmd_static_valid;
   logic cmd_capture;
   logic cmd_accept;
+  logic ctl_conflicts_with_cmd_capture;
   logic cmd_accept_static_valid;
   logic cmd_admit_event_resources_valid;
   logic [11:0] cmd_admit_wait0_resolved;
@@ -655,7 +663,7 @@ module npu_task_scheduler #(
   logic [11:0] cmd_command_id;
   logic [3:0] cmd_engine;
   logic [7:0] cmd_opcode;
-  logic [11:0] cmd_header_flags;
+  logic [4:0] cmd_header_flags;
   logic [11:0] cmd_wait0;
   logic [11:0] cmd_wait1;
   logic [11:0] cmd_signal;
@@ -665,7 +673,7 @@ module npu_task_scheduler #(
   logic [11:0] cmd_admit_command_id_q;
   logic [3:0] cmd_admit_engine_q;
   logic [7:0] cmd_admit_opcode_q;
-  logic [11:0] cmd_admit_header_flags_q;
+  logic [4:0] cmd_admit_header_flags_q;
   logic [11:0] cmd_admit_wait0_q;
   logic [11:0] cmd_admit_wait1_q;
   logic [11:0] cmd_admit_signal_q;
@@ -701,7 +709,7 @@ module npu_task_scheduler #(
   logic [11:0] control_rearm_current_ref;
   logic control_rearm_eval_valid_q;
   logic [TASK_IDX_W-1:0] control_rearm_eval_slot_q;
-  logic [63:0] control_rearm_eval_seq_q;
+  logic [11:0] control_rearm_eval_command_id_q;
   logic [11:0] control_rearm_eval_ref_q;
   logic [6:0] control_rearm_eval_entry_q;
   logic control_rearm_eval_entry_valid;
@@ -716,16 +724,22 @@ module npu_task_scheduler #(
   } event_read3_kind_e;
   event_read3_kind_e event_read3_kind_d;
   event_read3_kind_e event_read3_kind_q;
+  logic ctl_event_eval_valid_q;
+  event_read3_kind_e ctl_event_eval_kind_q;
+  logic [11:0] ctl_event_eval_ref_q;
+  logic [18:0] ctl_event_eval_data_q;
   logic [11:0] event_read3_ref_d;
   logic [11:0] event_read3_ref_q;
   logic [TASK_IDX_W-1:0] event_read3_rearm_slot_q;
-  logic [63:0] event_read3_rearm_seq_q;
+  logic [11:0] event_read3_rearm_command_id_q;
   logic [3:0] event_query_generation_q;
 
   assign cmd_command_id   = npu_cmd_command_id(cfe_cmd_i);
   assign cmd_engine       = inline_engine;
   assign cmd_opcode       = inline_opcode;
-  assign cmd_header_flags = npu_cmd_header_flags(cfe_cmd_i);
+  assign cmd_header_flags = {
+    cfe_cmd_i[84], 1'b0, cfe_cmd_i[85], cfe_cmd_i[86], cfe_cmd_i[87]
+  };
   assign cmd_wait0        = npu_cmd_wait0(cfe_cmd_i);
   assign cmd_wait1        = npu_cmd_wait1(cfe_cmd_i);
   assign cmd_signal       = npu_cmd_signal(cfe_cmd_i);
@@ -733,83 +747,31 @@ module npu_task_scheduler #(
     (cmd_engine == NPU_ENGINE_CONTROL) &&
     (cmd_opcode == NPU_OPCODE_EVENT_REARM);
 
-  /* verilator lint_off PINCONNECTEMPTY */
-  npu_inline_desc_decode u_inline_desc_decode (
-    .cmd_i(cfe_cmd_i),
-    .input_base_i(input_base_i),
-    .weight_base_i(weight_base_i),
-    .work_base_i(work_base_i),
-    .output_base_i(output_base_i),
-    .kv_base_i(kv_base_i),
-    .param_l1_base_i(param_l1_base_i),
-    .valid_o(inline_desc_valid),
-    .engine_o(inline_engine),
-    .opcode_o(inline_opcode),
-    .desc_flat_o()
-  );
-
   /*
-   * Each engine keeps one compact instruction while it applies backpressure.
-   * The descriptor is rebuilt from that registered instruction and the stable
-   * LSC configuration.  This preserves four independent dispatch queues
-   * without four 2048-bit payload registers.
+   * Command admission and dispatch preparation share one descriptor builder.
+   * A prepared descriptor is saved with its engine queue, which lets all four
+   * valid outputs remain independent while an engine applies backpressure.
    */
-  npu_inline_desc_decode u_dma_dispatch_decode (
-    .cmd_i(dma_dispatch_cmd_q),
+  assign dispatch_decode_cmd =
+    decode_build_phase_q ? dispatch_decode_cmd_q : cfe_cmd_i;
+
+  npu_inline_desc_decode u_shared_decode (
+    .cmd_i(dispatch_decode_cmd),
     .input_base_i(input_base_i),
     .weight_base_i(weight_base_i),
     .work_base_i(work_base_i),
     .output_base_i(output_base_i),
     .kv_base_i(kv_base_i),
     .param_l1_base_i(param_l1_base_i),
-    .valid_o(),
-    .engine_o(),
-    .opcode_o(),
-    .desc_flat_o(dma_dispatch_desc_flat)
+    .valid_o(shared_decode_valid),
+    .engine_o(shared_decode_engine),
+    .opcode_o(shared_decode_opcode),
+    .desc_flat_o(dispatch_decode_desc_flat)
   );
 
-  npu_inline_desc_decode u_matrix_dispatch_decode (
-    .cmd_i(matrix_dispatch_cmd_q),
-    .input_base_i(input_base_i),
-    .weight_base_i(weight_base_i),
-    .work_base_i(work_base_i),
-    .output_base_i(output_base_i),
-    .kv_base_i(kv_base_i),
-    .param_l1_base_i(param_l1_base_i),
-    .valid_o(),
-    .engine_o(),
-    .opcode_o(),
-    .desc_flat_o(matrix_dispatch_desc_flat)
-  );
-
-  npu_inline_desc_decode u_vector_dispatch_decode (
-    .cmd_i(vector_dispatch_cmd_q),
-    .input_base_i(input_base_i),
-    .weight_base_i(weight_base_i),
-    .work_base_i(work_base_i),
-    .output_base_i(output_base_i),
-    .kv_base_i(kv_base_i),
-    .param_l1_base_i(param_l1_base_i),
-    .valid_o(),
-    .engine_o(),
-    .opcode_o(),
-    .desc_flat_o(vector_dispatch_desc_flat)
-  );
-
-  npu_inline_desc_decode u_complex_dispatch_decode (
-    .cmd_i(complex_dispatch_cmd_q),
-    .input_base_i(input_base_i),
-    .weight_base_i(weight_base_i),
-    .work_base_i(work_base_i),
-    .output_base_i(output_base_i),
-    .kv_base_i(kv_base_i),
-    .param_l1_base_i(param_l1_base_i),
-    .valid_o(),
-    .engine_o(),
-    .opcode_o(),
-    .desc_flat_o(complex_dispatch_desc_flat)
-  );
-  /* verilator lint_on PINCONNECTEMPTY */
+  assign inline_desc_valid = shared_decode_valid;
+  assign inline_engine = shared_decode_engine;
+  assign inline_opcode = shared_decode_opcode;
 
   npu_event_table_sync #(
     .EVENT_COUNT(EVENT_COUNT),
@@ -902,11 +864,11 @@ module npu_task_scheduler #(
   endfunction
 
   function automatic logic [31:0] make_error_info(
-    input logic [3:0] stage,
+    input logic [2:0] stage,
     input logic [7:0] status,
     input logic [7:0] opcode
   );
-    return {stage, 4'd0, status, 8'hff, opcode};
+    return {1'b0, stage, 4'd0, status, 8'hff, opcode};
   endfunction
 
   function automatic logic engine_mask_selected(
@@ -1224,21 +1186,40 @@ module npu_task_scheduler #(
       event_read3_kind_q <= EVENT_READ3_NONE;
       event_read3_ref_q <= NPU_EVENT_NONE;
       event_read3_rearm_slot_q <= '0;
-      event_read3_rearm_seq_q <= 64'd0;
+      event_read3_rearm_command_id_q <= 12'd0;
+      ctl_event_eval_valid_q <= 1'b0;
+      ctl_event_eval_kind_q <= EVENT_READ3_NONE;
+      ctl_event_eval_ref_q <= NPU_EVENT_NONE;
+      ctl_event_eval_data_q <= EVENT_RESET_ENTRY;
       event_query_generation_q <= 4'd0;
     end else if (abort_i) begin
       event_read3_kind_q <= EVENT_READ3_NONE;
       event_read3_ref_q <= NPU_EVENT_NONE;
+      ctl_event_eval_valid_q <= 1'b0;
+      ctl_event_eval_kind_q <= EVENT_READ3_NONE;
+      ctl_event_eval_ref_q <= NPU_EVENT_NONE;
+      ctl_event_eval_data_q <= EVENT_RESET_ENTRY;
       event_query_generation_q <= 4'd0;
     end else begin
       event_read3_kind_q <= event_read3_valid
                           ? event_read3_kind_d : EVENT_READ3_NONE;
+      ctl_event_eval_valid_q <= 1'b0;
       if (event_read3_valid)
         event_read3_ref_q <= event_read3_ref_d;
+      if (event_read3_rsp_valid && ctl_active_q &&
+          ((event_read3_kind_q == EVENT_READ3_CTL_INITIAL) ||
+           (event_read3_kind_q == EVENT_READ3_CTL_POLL))) begin
+        ctl_event_eval_valid_q <= 1'b1;
+        ctl_event_eval_kind_q <= event_read3_kind_q;
+        ctl_event_eval_ref_q <= event_read3_ref_q;
+        ctl_event_eval_data_q <= event_read3_data;
+      end
+      if (axi_ctl_cancel_i && ctl_active_q)
+        ctl_event_eval_valid_q <= 1'b0;
       if (event_read3_kind_d == EVENT_READ3_REARM) begin
         event_read3_rearm_slot_q <= control_exec_slot_q;
-        event_read3_rearm_seq_q <=
-          task_submit_seq_q[control_exec_slot_q];
+        event_read3_rearm_command_id_q <=
+          task_command_id_q[control_exec_slot_q];
       end
       if (event_read4_valid)
         event_query_generation_q <= event_query_ref_i[11:8];
@@ -1311,8 +1292,8 @@ module npu_task_scheduler #(
     control_rearm_eval_success =
       control_rearm_eval_entry_valid &&
       (task_state_q[control_rearm_eval_slot_q] == NPU_TASK_RUNNING) &&
-      (task_submit_seq_q[control_rearm_eval_slot_q] ==
-       control_rearm_eval_seq_q) &&
+      (task_command_id_q[control_rearm_eval_slot_q] ==
+       control_rearm_eval_command_id_q) &&
       !event_has_live_waiter(control_rearm_eval_ref_q) &&
       !(cmd_accept && cmd_accept_static_valid &&
         ((cmd_admit_wait0_resolved == control_rearm_eval_ref_q) ||
@@ -1374,7 +1355,7 @@ module npu_task_scheduler #(
     if (!reset_n || abort_i) begin
       control_rearm_eval_valid_q <= 1'b0;
       control_rearm_eval_slot_q <= '0;
-      control_rearm_eval_seq_q <= 64'd0;
+      control_rearm_eval_command_id_q <= 12'd0;
       control_rearm_eval_ref_q <= NPU_EVENT_NONE;
       control_rearm_eval_entry_q <= EVENT_RESET_ENTRY[6:0];
     end else begin
@@ -1387,7 +1368,8 @@ module npu_task_scheduler #(
           (event_read3_kind_q == EVENT_READ3_REARM)) begin
         control_rearm_eval_valid_q <= 1'b1;
         control_rearm_eval_slot_q <= event_read3_rearm_slot_q;
-        control_rearm_eval_seq_q <= event_read3_rearm_seq_q;
+        control_rearm_eval_command_id_q <=
+          event_read3_rearm_command_id_q;
         control_rearm_eval_ref_q <= event_read3_ref_q;
         control_rearm_eval_entry_q <= event_read3_data[6:0];
       end
@@ -1731,10 +1713,30 @@ module npu_task_scheduler #(
   assign cfe_cmd_ready_o = event_table_init_done
                          && enable_i && !quiesce_i && !abort_i && free_found
                          && !cmd_admit_valid_q
+                         && !decode_pending_valid_q
                          && !control_exec_valid_q
                          && !control_rearm_busy;
   assign cmd_capture     = cfe_cmd_valid_i && cfe_cmd_ready_o;
   assign cmd_accept      = cmd_admit_valid_q && !abort_i;
+
+  /*
+   * A command capture and a software control request can arrive together.
+   * The captured command reaches the task table on the following cycle.
+   * Delay a matching QUERY or a FENCE that selects that command's engine
+   * until the task-table entry is visible.
+   */
+  always_comb begin
+    ctl_conflicts_with_cmd_capture = 1'b0;
+    if (cmd_capture) begin
+      if (axi_ctl_op_i == NPU_CTL_FENCE) begin
+        ctl_conflicts_with_cmd_capture =
+          engine_mask_selected(cmd_engine, axi_ctl_arg0_i[3:0]);
+      end else if (axi_ctl_op_i == NPU_CTL_QUERY) begin
+        ctl_conflicts_with_cmd_capture =
+          axi_ctl_arg0_i[11:0] == cmd_command_id;
+      end
+    end
+  end
 
   /*
    * Command admission is a one-entry registered stage.  Validation and Event
@@ -1825,26 +1827,62 @@ module npu_task_scheduler #(
   assign dma_task_valid_o       = dma_dispatch_valid_q && !abort_i;
   assign dma_task_opcode_o      = dma_dispatch_opcode_q;
   assign dma_task_command_id_o  = dma_dispatch_command_id_q;
-  assign dma_task_desc_flat_o   = dma_dispatch_desc_flat;
+  assign dma_task_desc_flat_o   = {
+    416'd0,
+    dma_dispatch_desc_q[1511:1416],
+    96'd0,
+    dma_dispatch_desc_q[1415:488],
+    dma_dispatch_desc_q[487:424],
+    dma_dispatch_desc_q[423:40],
+    24'd0,
+    dma_dispatch_desc_q[39:0]
+  };
   assign dma_done_ready_o       = dma_active_q;
 
   assign matrix_task_valid_o      = matrix_dispatch_valid_q && !abort_i
                                   && matrix_active_accept_capacity;
   assign matrix_task_opcode_o     = matrix_dispatch_opcode_q;
   assign matrix_task_command_id_o = matrix_dispatch_command_id_q;
-  assign matrix_task_desc_flat_o  = matrix_dispatch_desc_flat;
+  assign matrix_task_desc_flat_o  = {
+    416'd0,
+    matrix_dispatch_desc_q[1511:1416],
+    96'd0,
+    matrix_dispatch_desc_q[1415:488],
+    matrix_dispatch_desc_q[487:424],
+    matrix_dispatch_desc_q[423:40],
+    24'd0,
+    matrix_dispatch_desc_q[39:0]
+  };
   assign matrix_done_ready_o      = matrix_active_q;
 
   assign vector_task_valid_o      = vector_dispatch_valid_q && !abort_i;
   assign vector_task_opcode_o     = vector_dispatch_opcode_q;
   assign vector_task_command_id_o = vector_dispatch_command_id_q;
-  assign vector_task_desc_flat_o  = vector_dispatch_desc_flat;
+  assign vector_task_desc_flat_o  = {
+    416'd0,
+    vector_dispatch_desc_q[1511:1416],
+    96'd0,
+    vector_dispatch_desc_q[1415:488],
+    vector_dispatch_desc_q[487:424],
+    vector_dispatch_desc_q[423:40],
+    24'd0,
+    vector_dispatch_desc_q[39:0]
+  };
   assign vector_done_ready_o      = vector_active_q;
 
   assign complex_task_valid_o      = complex_dispatch_valid_q && !abort_i;
   assign complex_task_opcode_o     = complex_dispatch_opcode_q;
   assign complex_task_command_id_o = complex_dispatch_command_id_q;
-  assign complex_task_desc_flat_o  = complex_dispatch_desc_flat;
+  assign complex_task_desc_flat_o  = {
+    416'd0,
+    complex_dispatch_desc_q[1511:1416],
+    96'd0,
+    complex_dispatch_desc_q[1415:488],
+    complex_dispatch_desc_q[487:424],
+    complex_dispatch_desc_q[423:40],
+    24'd0,
+    complex_dispatch_desc_q[39:0]
+  };
   assign complex_done_ready_o      = complex_active_q;
 
   assign completion_valid_o       = completion_hold_valid_q;
@@ -1866,7 +1904,8 @@ module npu_task_scheduler #(
 
   assign axi_ctl_ready_o    = event_table_init_done
                             && !ctl_active_q && !ctl_rsp_valid_q
-                            && !cmd_admit_valid_q;
+                            && !cmd_admit_valid_q
+                            && !ctl_conflicts_with_cmd_capture;
   assign axi_ctl_rsp_valid_o = ctl_rsp_valid_q;
   assign axi_ctl_rsp_data_o  = ctl_rsp_data_q;
 
@@ -1879,8 +1918,18 @@ module npu_task_scheduler #(
     22'd0, task_command_id_q[query_select][9:0]
   };
   assign task_query_signal_event_o = task_signal_q[query_select];
-  assign task_query_error_info_o = task_error_info_q[query_select];
-  assign task_query_done_flags_o = task_done_flags_q[query_select];
+  assign task_query_error_info_o =
+    (task_status_q[query_select] == NPU_STATUS_SUCCESS)
+      ? 32'd0
+      : make_error_info(
+          task_error_stage_q[query_select],
+          task_status_q[query_select],
+          task_opcode_q[query_select]
+        );
+  assign task_query_done_flags_o =
+    (task_error_stage_q[query_select] == 3'd5) &&
+    (task_status_q[query_select] == NPU_STATUS_ABORTED)
+      ? 16'h0004 : 16'd0;
   assign task_ack_ready_o        = ack_found;
 
   assign task_ack_release_fire =
@@ -2000,7 +2049,6 @@ module npu_task_scheduler #(
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      submit_seq_q               <= 64'd0;
       dma_active_q               <= 1'b0;
       matrix_active_valid_q      <= '0;
       vector_active_q            <= 1'b0;
@@ -2028,11 +2076,8 @@ module npu_task_scheduler #(
       matrix_dispatch_command_id_q  <= 12'd0;
       vector_dispatch_command_id_q  <= 12'd0;
       complex_dispatch_command_id_q <= 12'd0;
-      dma_dispatch_cmd_q         <= 128'd0;
-      matrix_dispatch_cmd_q      <= 128'd0;
-      vector_dispatch_cmd_q      <= 128'd0;
-      complex_dispatch_cmd_q     <= 128'd0;
       decode_pending_valid_q     <= 1'b0;
+      decode_build_phase_q       <= 1'b0;
       decode_scan_active_q       <= 1'b0;
       decode_scan_slot_q         <= '0;
       decode_scan_mask_q         <= '0;
@@ -2041,7 +2086,7 @@ module npu_task_scheduler #(
       wait_scan_slot_q           <= '0;
       wait_eval_valid_q          <= 1'b0;
       wait_eval_slot_q           <= '0;
-      wait_eval_seq_q            <= 64'd0;
+      wait_eval_command_id_q     <= 12'd0;
       wait_eval_wait0_ref_q      <= NPU_EVENT_NONE;
       wait_eval_wait1_ref_q      <= NPU_EVENT_NONE;
       wait_eval_join_any_q       <= 1'b0;
@@ -2072,17 +2117,15 @@ module npu_task_scheduler #(
         task_command_id_q[slot]   <= 12'd0;
         task_engine_q[slot]       <= 4'd0;
         task_opcode_q[slot]       <= 8'd0;
-        task_header_flags_q[slot] <= 12'd0;
+        task_header_flags_q[slot] <= 5'd0;
         task_wait0_q[slot]        <= NPU_EVENT_NONE;
         task_wait1_q[slot]        <= NPU_EVENT_NONE;
         task_signal_q[slot]       <= NPU_EVENT_NONE;
-        task_submit_seq_q[slot]   <= 64'd0;
         task_predecessor_mask_q[slot] <= '0;
         task_status_q[slot]       <= NPU_STATUS_SUCCESS;
         task_fault_addr_q[slot]   <= 48'd0;
         task_progress_q[slot]     <= 64'd0;
-        task_error_info_q[slot]   <= 32'd0;
-        task_done_flags_q[slot]   <= 16'd0;
+        task_error_stage_q[slot]  <= 3'd0;
         task_notify_q[slot]       <= 1'b0;
         task_event_published_q[slot] <= 1'b0;
         ctl_fence_target_rank_q[slot] <= '0;
@@ -2102,7 +2145,8 @@ module npu_task_scheduler #(
                             NPU_TASK_WAIT_EVENT);
       if (event_read0_valid && !cmd_capture) begin
         wait_eval_slot_q <= wait_scan_slot_q;
-        wait_eval_seq_q <= task_submit_seq_q[wait_scan_slot_q];
+        wait_eval_command_id_q <=
+          task_command_id_q[wait_scan_slot_q];
         wait_eval_wait0_ref_q <= task_wait0_q[wait_scan_slot_q];
         wait_eval_wait1_ref_q <= task_wait1_q[wait_scan_slot_q];
         wait_eval_join_any_q <=
@@ -2129,8 +2173,7 @@ module npu_task_scheduler #(
           task_state_q[ctl_ack_slot_q]      <= NPU_TASK_FREE;
           task_notify_q[ctl_ack_slot_q]     <= 1'b0;
           task_progress_q[ctl_ack_slot_q]   <= 64'd0;
-          task_error_info_q[ctl_ack_slot_q] <= 32'd0;
-          task_done_flags_q[ctl_ack_slot_q] <= 16'd0;
+          task_error_stage_q[ctl_ack_slot_q] <= 3'd0;
           task_event_published_q[ctl_ack_slot_q] <= 1'b0;
           task_predecessor_mask_q[ctl_ack_slot_q] <= '0;
           ctl_ack_release_q                 <= 1'b0;
@@ -2199,12 +2242,24 @@ module npu_task_scheduler #(
                 end
                 3'd5: begin
                   ctl_rsp_data_q <= ctl_query_found
-                    ? {32'd0, task_error_info_q[ctl_query_select]}
+                    ? {32'd0,
+                       ((task_status_q[ctl_query_select] ==
+                         NPU_STATUS_SUCCESS)
+                        ? 32'd0
+                        : make_error_info(
+                            task_error_stage_q[ctl_query_select],
+                            task_status_q[ctl_query_select],
+                            task_opcode_q[ctl_query_select]
+                          ))}
                     : 64'd0;
                 end
                 3'd6: begin
                   ctl_rsp_data_q <= ctl_query_found
-                    ? {48'd0, task_done_flags_q[ctl_query_select]}
+                    ? {48'd0,
+                       (((task_error_stage_q[ctl_query_select] == 3'd5) &&
+                         (task_status_q[ctl_query_select] ==
+                          NPU_STATUS_ABORTED))
+                        ? 16'h0004 : 16'd0)}
                     : 64'd0;
                 end
                 default: ctl_rsp_data_q <= {56'd0, NPU_STATUS_BAD_DESC};
@@ -2263,48 +2318,52 @@ module npu_task_scheduler #(
           ctl_wait_count_q      <= 32'd0;
           ctl_wait_resolved_q   <= 1'b0;
         end else if (ctl_op_q == NPU_CTL_WAIT) begin
-          if (event_read3_rsp_valid &&
-              ((event_read3_kind_q == EVENT_READ3_CTL_INITIAL) ||
-               (event_read3_kind_q == EVENT_READ3_CTL_POLL))) begin
-            if ((event_read3_kind_q == EVENT_READ3_CTL_POLL) &&
-                (event_read3_data[6:3] != event_read3_ref_q[11:8])) begin
+          if (ctl_event_eval_valid_q) begin
+            if ((ctl_event_eval_kind_q == EVENT_READ3_CTL_POLL) &&
+                (ctl_event_eval_data_q[6:3] !=
+                 ctl_event_eval_ref_q[11:8])) begin
               ctl_rsp_data_q  <= {56'd0, NPU_STATUS_NOT_FOUND};
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q    <= 1'b0;
               ctl_wait_resolved_q <= 1'b0;
-            end else if (event_read3_data[2:0] == NPU_EVENT_FREE) begin
+            end else if (ctl_event_eval_data_q[2:0] ==
+                         NPU_EVENT_FREE) begin
               ctl_rsp_data_q  <= {56'd0, NPU_STATUS_NOT_FOUND};
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q    <= 1'b0;
               ctl_wait_resolved_q <= 1'b0;
-            end else if ((event_read3_data[2:0] == NPU_EVENT_SUCCESS) ||
-                         (event_read3_data[2:0] == NPU_EVENT_ERROR)) begin
+            end else if ((ctl_event_eval_data_q[2:0] ==
+                          NPU_EVENT_SUCCESS) ||
+                         (ctl_event_eval_data_q[2:0] ==
+                          NPU_EVENT_ERROR)) begin
               ctl_rsp_data_q <= {
                 44'd0,
-                event_read3_data[18:7],
+                ctl_event_eval_data_q[18:7],
                 5'd0,
-                event_read3_data[2:0]
+                ctl_event_eval_data_q[2:0]
               };
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q    <= 1'b0;
               ctl_wait_resolved_q <= 1'b0;
-            end else if ((event_read3_kind_q ==
+            end else if ((ctl_event_eval_kind_q ==
                           EVENT_READ3_CTL_INITIAL) &&
                          (ctl_arg1_q == 32'd0)) begin
               ctl_rsp_data_q  <= {56'd0, NPU_STATUS_TIMEOUT};
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q    <= 1'b0;
               ctl_wait_resolved_q <= 1'b0;
-            end else if ((event_read3_kind_q == EVENT_READ3_CTL_POLL) &&
+            end else if ((ctl_event_eval_kind_q ==
+                          EVENT_READ3_CTL_POLL) &&
                          (ctl_wait_count_q >= ctl_arg1_q)) begin
               ctl_rsp_data_q  <= {56'd0, NPU_STATUS_TIMEOUT};
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q    <= 1'b0;
               ctl_wait_resolved_q <= 1'b0;
-            end else if (event_read3_kind_q ==
+            end else if (ctl_event_eval_kind_q ==
                          EVENT_READ3_CTL_INITIAL) begin
               ctl_arg0_q <= {
-                event_read3_data[6:3], event_read3_ref_q[7:0]
+                ctl_event_eval_data_q[6:3],
+                ctl_event_eval_ref_q[7:0]
               };
               ctl_wait_resolved_q <= 1'b1;
             end else begin
@@ -2366,11 +2425,10 @@ module npu_task_scheduler #(
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
         task_header_flags_q[cmd_admit_slot_q] <=
           cmd_admit_header_flags_q |
-          {8'd0, cmd_admit_cmd_q[75], 3'd0};
+          {1'b0, cmd_admit_cmd_q[75], 3'd0};
         task_wait0_q[cmd_admit_slot_q] <= cmd_admit_wait0_resolved;
         task_wait1_q[cmd_admit_slot_q] <= cmd_admit_wait1_resolved;
         task_signal_q[cmd_admit_slot_q] <= cmd_admit_signal_resolved;
-        task_submit_seq_q[cmd_admit_slot_q] <= submit_seq_q;
         task_predecessor_mask_q[cmd_admit_slot_q] <=
           cmd_admit_predecessor_mask_q
           & ~(released_slots_q | released_slots_d);
@@ -2379,38 +2437,26 @@ module npu_task_scheduler #(
                                         : NPU_STATUS_BAD_DESC;
         task_fault_addr_q[cmd_admit_slot_q] <= 48'd0;
         task_progress_q[cmd_admit_slot_q] <= 64'd0;
-        task_error_info_q[cmd_admit_slot_q] <=
-          cmd_accept_static_valid
-          ? 32'd0
-          : make_error_info(
-              4'd6,
-              NPU_STATUS_BAD_DESC,
-              cmd_admit_opcode_q
-            );
-        task_done_flags_q[cmd_admit_slot_q] <= 16'd0;
+        task_error_stage_q[cmd_admit_slot_q] <=
+          cmd_accept_static_valid ? 3'd0 : 3'd6;
         task_notify_q[cmd_admit_slot_q] <= !cmd_accept_static_valid;
         task_event_published_q[cmd_admit_slot_q] <=
           !cmd_accept_static_valid ||
           (cmd_admit_signal_resolved == NPU_EVENT_NONE) ||
           cmd_admit_is_inline_rearm_q;
-        submit_seq_q                   <= submit_seq_q + 1'b1;
       end
 
       if (wait_eval_valid_q &&
           (task_state_q[wait_eval_slot_q] == NPU_TASK_WAIT_EVENT) &&
-          (task_submit_seq_q[wait_eval_slot_q] == wait_eval_seq_q)) begin
+          (task_command_id_q[wait_eval_slot_q] ==
+           wait_eval_command_id_q)) begin
         if (wait_eval_dependency_failed_q) begin
           task_state_q[wait_eval_slot_q] <= NPU_TASK_ERROR;
           task_status_q[wait_eval_slot_q] <=
             NPU_STATUS_DEPENDENCY_FAILED;
           task_fault_addr_q[wait_eval_slot_q] <= 48'd0;
           task_progress_q[wait_eval_slot_q] <= 64'd0;
-          task_error_info_q[wait_eval_slot_q] <= make_error_info(
-            4'd6,
-            NPU_STATUS_DEPENDENCY_FAILED,
-            task_opcode_q[wait_eval_slot_q]
-          );
-          task_done_flags_q[wait_eval_slot_q] <= 16'd0;
+          task_error_stage_q[wait_eval_slot_q] <= 3'd6;
           task_notify_q[wait_eval_slot_q] <= 1'b1;
         end else if (wait_eval_dependency_success_q &&
                      !order_blocked[wait_eval_slot_q]) begin
@@ -2421,14 +2467,13 @@ module npu_task_scheduler #(
       if (control_exec_task_valid && !abort_i) begin
         task_fault_addr_q[control_exec_slot_q] <= 48'd0;
         task_progress_q[control_exec_slot_q]   <= 64'd0;
-        task_done_flags_q[control_exec_slot_q] <= 16'd0;
         if (task_opcode_q[control_exec_slot_q] ==
             NPU_OPCODE_EVENT_REARM) begin
           task_state_q[control_exec_slot_q] <= NPU_TASK_RUNNING;
           task_notify_q[control_exec_slot_q] <= 1'b0;
         end else begin
           task_status_q[control_exec_slot_q] <= NPU_STATUS_SUCCESS;
-          task_error_info_q[control_exec_slot_q] <= 32'd0;
+          task_error_stage_q[control_exec_slot_q] <= 3'd0;
           task_state_q[control_exec_slot_q] <= NPU_TASK_SUCCESS;
           task_notify_q[control_exec_slot_q] <= 1'b1;
         end
@@ -2436,20 +2481,16 @@ module npu_task_scheduler #(
 
       if (control_rearm_eval_valid_q &&
           (task_state_q[control_rearm_eval_slot_q] == NPU_TASK_RUNNING) &&
-          (task_submit_seq_q[control_rearm_eval_slot_q] ==
-           control_rearm_eval_seq_q)) begin
+          (task_command_id_q[control_rearm_eval_slot_q] ==
+           control_rearm_eval_command_id_q)) begin
         if (!control_rearm_eval_success) begin
           task_status_q[control_rearm_eval_slot_q] <= NPU_STATUS_BAD_DESC;
-          task_error_info_q[control_rearm_eval_slot_q] <=
-            make_error_info(
-              4'd4, NPU_STATUS_BAD_DESC,
-              task_opcode_q[control_rearm_eval_slot_q]
-            );
+          task_error_stage_q[control_rearm_eval_slot_q] <= 3'd4;
           task_state_q[control_rearm_eval_slot_q] <= NPU_TASK_ERROR;
           task_notify_q[control_rearm_eval_slot_q] <= 1'b1;
         end else if (event_write_rearm_grant) begin
           task_status_q[control_rearm_eval_slot_q] <= NPU_STATUS_SUCCESS;
-          task_error_info_q[control_rearm_eval_slot_q] <= 32'd0;
+          task_error_stage_q[control_rearm_eval_slot_q] <= 3'd0;
           task_state_q[control_rearm_eval_slot_q] <= NPU_TASK_SUCCESS;
           task_notify_q[control_rearm_eval_slot_q] <= 1'b1;
         end
@@ -2461,6 +2502,10 @@ module npu_task_scheduler #(
         decode_scan_best_valid_q <= 1'b0;
         if (!decode_pending_task_valid) begin
           decode_pending_valid_q <= 1'b0;
+          decode_build_phase_q   <= 1'b0;
+        end else if (!decode_build_phase_q) begin
+          dispatch_decode_cmd_q <= decode_pending_cmd_q;
+          decode_build_phase_q  <= 1'b1;
         end else begin
           unique case (decode_pending_engine_q)
             NPU_ENGINE_DMA: begin
@@ -2470,8 +2515,22 @@ module npu_task_scheduler #(
                 dma_dispatch_opcode_q     <= decode_pending_opcode_q;
                 dma_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                dma_dispatch_cmd_q        <= decode_pending_cmd_q;
+                dma_dispatch_desc_q <= {
+                  128'd0,
+                  dispatch_decode_desc_flat[1407:1216],
+                  32'd0,
+                  dispatch_decode_desc_flat[1183:1152],
+                  160'd0,
+                  dispatch_decode_desc_flat[991:512],
+                  dispatch_decode_desc_flat[511:448],
+                  128'd0,
+                  dispatch_decode_desc_flat[319:256],
+                  128'd0,
+                  dispatch_decode_desc_flat[127:64],
+                  dispatch_decode_desc_flat[39:0]
+                };
                 decode_pending_valid_q    <= 1'b0;
+                decode_build_phase_q      <= 1'b0;
               end
             end
             NPU_ENGINE_MATRIX: begin
@@ -2481,8 +2540,16 @@ module npu_task_scheduler #(
                 matrix_dispatch_opcode_q     <= decode_pending_opcode_q;
                 matrix_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                matrix_dispatch_cmd_q        <= decode_pending_cmd_q;
+                matrix_dispatch_desc_q <= {
+                  96'd0,
+                  dispatch_decode_desc_flat[1439:512],
+                  dispatch_decode_desc_flat[511:448],
+                  64'd0,
+                  dispatch_decode_desc_flat[383:64],
+                  dispatch_decode_desc_flat[39:0]
+                };
                 decode_pending_valid_q       <= 1'b0;
+                decode_build_phase_q         <= 1'b0;
               end
             end
             NPU_ENGINE_VECTOR: begin
@@ -2492,8 +2559,16 @@ module npu_task_scheduler #(
                 vector_dispatch_opcode_q     <= decode_pending_opcode_q;
                 vector_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                vector_dispatch_cmd_q        <= decode_pending_cmd_q;
+                vector_dispatch_desc_q <= {
+                  320'd0,
+                  dispatch_decode_desc_flat[1215:512],
+                  dispatch_decode_desc_flat[511:448],
+                  64'd0,
+                  dispatch_decode_desc_flat[383:64],
+                  dispatch_decode_desc_flat[39:0]
+                };
                 decode_pending_valid_q       <= 1'b0;
+                decode_build_phase_q         <= 1'b0;
               end
             end
             NPU_ENGINE_COMPLEX: begin
@@ -2503,14 +2578,26 @@ module npu_task_scheduler #(
                 complex_dispatch_opcode_q     <= decode_pending_opcode_q;
                 complex_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                complex_dispatch_cmd_q        <= decode_pending_cmd_q;
+                complex_dispatch_desc_q <= {
+                  dispatch_decode_desc_flat[1631:1536],
+                  dispatch_decode_desc_flat[1439:512],
+                  dispatch_decode_desc_flat[511:448],
+                  128'd0,
+                  dispatch_decode_desc_flat[319:64],
+                  dispatch_decode_desc_flat[39:0]
+                };
                 decode_pending_valid_q        <= 1'b0;
+                decode_build_phase_q          <= 1'b0;
               end
             end
-            default: decode_pending_valid_q <= 1'b0;
+            default: begin
+              decode_pending_valid_q <= 1'b0;
+              decode_build_phase_q   <= 1'b0;
+            end
           endcase
         end
       end else if (!abort_i) begin
+        decode_build_phase_q <= 1'b0;
         if (!decode_scan_active_q) begin
           if (TASK_SLOTS == 1) begin
             if (decode_scan_winner_live_valid) begin
@@ -2600,19 +2687,7 @@ module npu_task_scheduler #(
           ? dma_done_status_i : NPU_STATUS_BAD_DESC;
         task_fault_addr_q[dma_active_slot_q] <= dma_done_fault_addr_i;
         task_progress_q[dma_active_slot_q] <= dma_done_progress_i;
-        task_error_info_q[dma_active_slot_q] <=
-          ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q])
-           && task_status_valid(dma_done_status_i)
-           && (dma_done_status_i == NPU_STATUS_SUCCESS))
-          ? 32'd0
-          : make_error_info(
-              4'd4,
-              ((dma_done_command_id_i ==
-                task_command_id_q[dma_active_slot_q])
-               && task_status_valid(dma_done_status_i))
-              ? dma_done_status_i : NPU_STATUS_BAD_DESC,
-              task_opcode_q[dma_active_slot_q]);
-        task_done_flags_q[dma_active_slot_q] <= 16'd0;
+        task_error_stage_q[dma_active_slot_q] <= 3'd4;
         task_state_q[dma_active_slot_q] <=
           ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q])
            && task_status_valid(dma_done_status_i)
@@ -2637,22 +2712,9 @@ module npu_task_scheduler #(
           task_progress_q[
             matrix_active_slot_q[matrix_done_match_index]
           ] <= matrix_done_progress_i;
-          task_error_info_q[
+          task_error_stage_q[
             matrix_active_slot_q[matrix_done_match_index]
-          ] <=
-            task_status_valid(matrix_done_status_i) &&
-            (matrix_done_status_i == NPU_STATUS_SUCCESS)
-            ? 32'd0
-            : make_error_info(
-                4'd4,
-                task_status_valid(matrix_done_status_i)
-                ? matrix_done_status_i : NPU_STATUS_BAD_DESC,
-                task_opcode_q[
-                  matrix_active_slot_q[matrix_done_match_index]
-                ]);
-          task_done_flags_q[
-            matrix_active_slot_q[matrix_done_match_index]
-          ] <= 16'd0;
+          ] <= 3'd4;
           task_state_q[
             matrix_active_slot_q[matrix_done_match_index]
           ] <=
@@ -2686,20 +2748,7 @@ module npu_task_scheduler #(
           ? vector_done_status_i : NPU_STATUS_BAD_DESC;
         task_fault_addr_q[vector_active_slot_q] <= vector_done_fault_addr_i;
         task_progress_q[vector_active_slot_q] <= vector_done_progress_i;
-        task_error_info_q[vector_active_slot_q] <=
-          ((vector_done_command_id_i ==
-            task_command_id_q[vector_active_slot_q])
-           && task_status_valid(vector_done_status_i)
-           && (vector_done_status_i == NPU_STATUS_SUCCESS))
-          ? 32'd0
-          : make_error_info(
-              4'd4,
-              ((vector_done_command_id_i ==
-                task_command_id_q[vector_active_slot_q])
-               && task_status_valid(vector_done_status_i))
-              ? vector_done_status_i : NPU_STATUS_BAD_DESC,
-              task_opcode_q[vector_active_slot_q]);
-        task_done_flags_q[vector_active_slot_q] <= 16'd0;
+        task_error_stage_q[vector_active_slot_q] <= 3'd4;
         task_state_q[vector_active_slot_q] <=
           ((vector_done_command_id_i == task_command_id_q[vector_active_slot_q])
            && task_status_valid(vector_done_status_i)
@@ -2719,20 +2768,7 @@ module npu_task_scheduler #(
           ? complex_done_status_i : NPU_STATUS_BAD_DESC;
         task_fault_addr_q[complex_active_slot_q] <= complex_done_fault_addr_i;
         task_progress_q[complex_active_slot_q] <= complex_done_progress_i;
-        task_error_info_q[complex_active_slot_q] <=
-          ((complex_done_command_id_i ==
-            task_command_id_q[complex_active_slot_q])
-           && task_status_valid(complex_done_status_i)
-           && (complex_done_status_i == NPU_STATUS_SUCCESS))
-          ? 32'd0
-          : make_error_info(
-              4'd4,
-              ((complex_done_command_id_i ==
-                task_command_id_q[complex_active_slot_q])
-               && task_status_valid(complex_done_status_i))
-              ? complex_done_status_i : NPU_STATUS_BAD_DESC,
-              task_opcode_q[complex_active_slot_q]);
-        task_done_flags_q[complex_active_slot_q] <= 16'd0;
+        task_error_stage_q[complex_active_slot_q] <= 3'd4;
         task_state_q[complex_active_slot_q] <=
           ((complex_done_command_id_i == task_command_id_q[complex_active_slot_q])
            && task_status_valid(complex_done_status_i)
@@ -2757,8 +2793,7 @@ module npu_task_scheduler #(
         task_state_q[ack_select]      <= NPU_TASK_FREE;
         task_notify_q[ack_select]     <= 1'b0;
         task_progress_q[ack_select]   <= 64'd0;
-        task_error_info_q[ack_select] <= 32'd0;
-        task_done_flags_q[ack_select] <= 16'd0;
+        task_error_stage_q[ack_select] <= 3'd0;
         task_event_published_q[ack_select] <= 1'b0;
         task_predecessor_mask_q[ack_select] <= '0;
       end
@@ -2787,6 +2822,7 @@ module npu_task_scheduler #(
         vector_dispatch_valid_q  <= 1'b0;
         complex_dispatch_valid_q <= 1'b0;
         decode_pending_valid_q   <= 1'b0;
+        decode_build_phase_q     <= 1'b0;
         decode_scan_active_q     <= 1'b0;
         decode_scan_slot_q       <= '0;
         decode_scan_best_valid_q <= 1'b0;
@@ -2804,9 +2840,7 @@ module npu_task_scheduler #(
             task_status_q[slot]     <= NPU_STATUS_ABORTED;
             task_fault_addr_q[slot] <= 48'd0;
             task_progress_q[slot]   <= 64'd0;
-            task_error_info_q[slot] <= make_error_info(
-              4'd5, NPU_STATUS_ABORTED, task_opcode_q[slot]);
-            task_done_flags_q[slot] <= 16'h0004;
+            task_error_stage_q[slot] <= 3'd5;
             task_notify_q[slot]     <= 1'b1;
           end
         end

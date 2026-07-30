@@ -94,6 +94,7 @@ module tb_scheduler_ctl_smoke;
   logic task_ack_ready;
   logic scheduler_idle;
   logic scheduler_quiescent;
+  logic [3:0] engine_quiescent;
   logic [15:0] task_occupancy;
 
   logic event_table_test_init_done;
@@ -287,7 +288,7 @@ module tb_scheduler_ctl_smoke;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(scheduler_idle),
     .scheduler_quiescent_o(scheduler_quiescent),
-    .engine_quiescent_o(),
+    .engine_quiescent_o(engine_quiescent),
     .task_occupancy_o(task_occupancy)
   );
 
@@ -623,6 +624,58 @@ module tb_scheduler_ctl_smoke;
     event_table_test_write_valid = 1'b0;
     event_table_test_write_addr = 4'd0;
     event_table_test_write_data = 19'd0;
+
+    /*
+     * A software FENCE may be presented on the same cycle that CFE hands a
+     * command to the scheduler.  The FENCE must wait through the registered
+     * admission stage so its task snapshot includes that command.
+     */
+    payload = {
+      28'h000_0100, 28'h000_0200, 20'd4,
+      NPU_DTYPE_INT8, 1'b0, 1'b0
+    };
+    cfe_cmd = make_command(
+      6'd5, 10'h001, NPU_DTYPE_INT8, payload, 8'hff);
+    cfe_cmd_valid = 1'b1;
+    ctl_op = NPU_CTL_FENCE;
+    ctl_arg0 = 64'h1;
+    ctl_arg1 = 64'd100;
+    ctl_valid = 1'b1;
+    #1;
+    if (!cfe_cmd_ready || ctl_ready) begin
+      $fatal(1, "same-cycle FENCE did not wait for command capture");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    cfe_cmd_valid = 1'b0;
+    cfe_cmd = 128'd0;
+    if (ctl_ready) begin
+      $fatal(1, "FENCE bypassed the command admission register");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    if (!ctl_ready) begin
+      $fatal(1, "FENCE stayed blocked after task-table admission");
+    end
+    @(posedge clk);
+    @(negedge clk);
+    ctl_valid = 1'b0;
+    ctl_op = 2'd0;
+    ctl_arg0 = 64'd0;
+    ctl_arg1 = 64'd0;
+
+    wait (dma_seen_q && dma_done_ready);
+    complete_dma(NPU_STATUS_SUCCESS, 64'h123);
+    receive_ctl(response);
+    if (response[7:0] != NPU_STATUS_SUCCESS) begin
+      $fatal(1, "same-cycle FENCE missed the captured command");
+    end
+
+    reset_n = 1'b0;
+    repeat (4) @(posedge clk);
+    reset_n = 1'b1;
+    wait (u_scheduler.event_table_init_done);
+    @(negedge clk);
 
     /*
      * Present command admission and a WAIT for that command's Event on the
@@ -1038,7 +1091,8 @@ module tb_scheduler_ctl_smoke;
         task_query_signal_event, task_query_error_info,
         task_query_done_flags, task_ack_ready,
         matrix_done_protocol_error,
-        scheduler_idle, scheduler_quiescent, task_occupancy
+        scheduler_idle, scheduler_quiescent, engine_quiescent,
+        task_occupancy
       }
     );
     $finish;

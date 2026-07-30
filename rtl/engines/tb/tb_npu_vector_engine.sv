@@ -1,4 +1,6 @@
-module tb_npu_vector_engine;
+module tb_npu_vector_engine #(
+  parameter bit FAST_MUL_ENABLE = 1'b1
+);
   import npu_engine_pkg::*;
 
   logic clk;
@@ -72,11 +74,13 @@ module tb_npu_vector_engine;
   integer l1_pause_cycle_count;
   integer l1_pause_cycle_before;
 
-  localparam logic [5:0] VECTOR_ST_ADDR_CHECK = 6'd27;
-  localparam logic [5:0] VECTOR_ST_MUL_POST = 6'd14;
-  localparam logic [5:0] VECTOR_ST_FAST_MUL_WAIT = 6'd20;
+  localparam logic [4:0] VECTOR_ST_ADDR_CHECK = 5'd27;
+  localparam logic [4:0] VECTOR_ST_MUL_POST = 5'd14;
+  localparam logic [4:0] VECTOR_ST_FAST_MUL_WAIT = 5'd20;
 
-  npu_vector_engine dut (
+  npu_vector_engine #(
+    .FAST_MUL_ENABLE(FAST_MUL_ENABLE)
+  ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -136,16 +140,12 @@ module tb_npu_vector_engine;
     l1_rsp_ready &&
     (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
 
-  npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11),
-    .BASE_MUL_ROWS(8),
-    .BASE_MUL_COLS(8)
-  ) pe_array (
+  npu_vector_local_mul pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
     .req_valid_i(pe_array_req_valid),
     .req_ready_o(pe_array_req_ready),
-    .req_client_tag_i(pe_req_local_tag),
+    .req_local_tag_i(pe_req_local_tag),
     .req_elementwise_i(pe_req_elementwise),
     .req_dtype_a_i(pe_req_dtype_a),
     .req_dtype_b_i(pe_req_dtype_b),
@@ -153,7 +153,7 @@ module tb_npu_vector_engine;
     .req_operand_a_i(pe_req_operand_a),
     .req_operand_b_i(pe_req_operand_b),
     .rsp_valid_o(pe_rsp_valid),
-    .rsp_client_tag_o(pe_rsp_local_tag),
+    .rsp_local_tag_o(pe_rsp_local_tag),
     .rsp_elementwise_o(pe_rsp_elementwise),
     .rsp_dtype_a_o(pe_rsp_dtype_a),
     .rsp_dtype_b_o(pe_rsp_dtype_b),
@@ -479,8 +479,15 @@ module tb_npu_vector_engine;
           expected_fault_addr
         );
       if (done_fault_addr !== expected_fault_addr)
-        $fatal(1, "vector fault address %012x expected %012x",
-               done_fault_addr, expected_fault_addr);
+        $fatal(
+          1,
+          "vector fault address %012x expected %012x dst=%09x base=%05x high=%0b",
+          done_fault_addr,
+          expected_fault_addr,
+          dut.element_dst_addr_q,
+          dut.dst_base_q,
+          dut.dst_base_high_q
+        );
     end
   endtask
 
@@ -878,15 +885,15 @@ module tb_npu_vector_engine;
         submit_and_expect(NPU_STATUS_SUCCESS);
       end
     join
-    if (pe_request_count - pe_request_before != 1)
-      $fatal(1, "INT16 fast MUL did not use one shared PE request");
+    if (pe_request_count - pe_request_before != 4)
+      $fatal(1, "INT16 MUL request count mismatch");
     if (pe_backpressure_cycles - pe_backpressure_before < 3)
       $fatal(1, "Vector PE request backpressure was not exercised");
     if (read_s32('h840) != 32'sd32768 ||
         read_s32('h844) != -32'sd24600 ||
         read_s32('h848) != -32'sd70200 ||
         read_s32('h84c) != 32'sd65534)
-      $fatal(1, "INT16 fast shared-PE MUL mismatch");
+      $fatal(1, "INT16 MUL mismatch");
 
     for (integer lane = 0; lane < 8; lane++) begin
       l1.mem['h880 + lane] = 8'(lane + 1);
@@ -901,12 +908,13 @@ module tb_npu_vector_engine;
     );
     pe_request_before = pe_request_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
-    if (pe_request_count - pe_request_before != 1)
-      $fatal(1, "INT8 fast MUL did not use one shared PE request");
+    if (pe_request_count - pe_request_before !=
+        (FAST_MUL_ENABLE ? 2 : 8))
+      $fatal(1, "INT8 MUL request count mismatch");
     for (integer lane = 0; lane < 8; lane++) begin
       if (read_s32('h8c0 + lane * 4) !=
           (lane + 1) * (lane[0] ? lane + 1 : -(lane + 1)))
-        $fatal(1, "INT8 fast shared-PE MUL lane %0d mismatch", lane);
+        $fatal(1, "INT8 MUL lane %0d mismatch", lane);
     end
 
     for (integer lane = 0; lane < 7; lane++) begin
@@ -923,18 +931,19 @@ module tb_npu_vector_engine;
     );
     pe_request_before = pe_request_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
-    if (pe_request_count - pe_request_before != 1)
-      $fatal(1, "odd INT8 fast MUL did not use one shared PE request");
+    if (pe_request_count - pe_request_before !=
+        (FAST_MUL_ENABLE ? 2 : 7))
+      $fatal(1, "odd INT8 MUL request count mismatch");
     for (integer lane = 0; lane < 7; lane++) begin
       if (read_s32('h1240 + lane * 4) !=
           (lane + 2) * (lane + 3))
-        $fatal(1, "odd INT8 fast shared-PE MUL lane %0d mismatch", lane);
+        $fatal(1, "odd INT8 MUL lane %0d mismatch", lane);
     end
     if (l1.mem['h125c] != 8'ha5 ||
         l1.mem['h125d] != 8'ha5 ||
         l1.mem['h125e] != 8'ha5 ||
         l1.mem['h125f] != 8'ha5)
-      $fatal(1, "odd INT8 fast MUL changed disabled write bytes");
+      $fatal(1, "odd INT8 MUL changed disabled write bytes");
 
     l1.mem['h990] = 8'h80;
     l1.mem['h991] = 8'hf9;
@@ -1081,8 +1090,9 @@ module tb_npu_vector_engine;
     );
     l1_request_before = l1_request_count;
     submit_and_expect_result(NPU_STATUS_ADDR_FAULT, 48'h0010_0000);
-    if (l1_request_count - l1_request_before != 3)
-      $fatal(1, "out-of-range fast write issued an L1 request");
+    if (l1_request_count - l1_request_before !=
+        (FAST_MUL_ENABLE ? 3 : 8))
+      $fatal(1, "out-of-range MUL issued an unexpected L1 request");
     if (pe_response_count != pe_request_count)
       $fatal(
         1, "Vector PE request/response count differs: %0d/%0d",

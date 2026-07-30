@@ -17,231 +17,116 @@ module npu_vector_packed_mul (
 
   import npu_engine_pkg::*;
 
-  logic [3:0] mul_a [0:15];
-  logic [3:0] mul_b [0:15];
-  logic       mul_a_signed [0:15];
-  logic       mul_b_signed [0:15];
-  logic [7:0] mul_product [0:15];
+  logic signed [15:0] mul_a [0:3];
+  logic signed [15:0] mul_b [0:3];
+  (* use_dsp = "yes" *) logic signed [31:0] product [0:3];
+  logic signed [31:0] product_q [0:3];
+  logic [1:0] dtype_q;
+  logic [1:0] group_q;
+  logic valid_q;
+  logic request_supported;
 
-  logic [7:0] product_q [0:15];
-  logic [1:0] product_dtype_q;
-  logic [1:0] product_group_q;
-  logic       product_valid_q;
-
-  logic signed [39:0] partial_comb [0:15];
-  logic signed [39:0] partial_q [0:15];
-  logic [1:0] partial_dtype_q;
-  logic [1:0] partial_group_q;
-  logic       partial_valid_q;
-  logic [511:0] products_comb;
-  logic [4:0] product_count_comb;
-
-  function automatic logic signed [39:0] extend_product (
-    input logic [7:0] product,
-    input logic       product_is_signed
-  );
-    if (product_is_signed)
-      return $signed({{32{product[7]}}, product});
-    return $signed({32'd0, product});
-  endfunction
-
-  function automatic logic signed [39:0] shifted_product (
-    input logic [7:0] product,
-    input logic       product_is_signed,
-    input integer     shift_bits
-  );
-    return extend_product(product, product_is_signed) <<< shift_bits;
-  endfunction
-
-  generate
-    for (genvar mul = 0; mul < 16; mul++) begin : gen_base_mul4
-      dip_base_mul4 u_mul4 (
-        .a_i(mul_a[mul]),
-        .b_i(mul_b[mul]),
-        .a_signed_i(mul_a_signed[mul]),
-        .b_signed_i(mul_b_signed[mul]),
-        .product_o(mul_product[mul])
-      );
-    end
-  endgenerate
-
-  /*
-   * One physical bank of sixteen 4x4 multipliers is reused as:
-   *   INT16: one 16x16 product per request;
-   *   INT8 : four 8x8 products per request.
-   *
-   * group_i selects one of four INT16 groups or one of two INT8 groups
-   * inside the captured 64-bit input beats.
-   */
-  always_comb begin : configure_base_multipliers
-    integer element_index;
-    logic [3:0] mul_index;
-
-    for (integer clear_index = 0;
-         clear_index < 16;
-         clear_index++) begin
-      mul_a[clear_index] = 4'd0;
-      mul_b[clear_index] = 4'd0;
-      mul_a_signed[clear_index] = 1'b0;
-      mul_b_signed[clear_index] = 1'b0;
+  always_comb begin
+    for (integer lane = 0; lane < 4; lane++) begin
+      mul_a[lane] = 16'sd0;
+      mul_b[lane] = 16'sd0;
     end
 
     case (dtype_i)
       NPU_DTYPE_INT8: begin
-        for (integer lane = 0; lane < 4; lane++) begin
-          element_index = integer'(group_i) * 4 + lane;
-          for (integer a_digit = 0; a_digit < 2; a_digit++) begin
-            for (integer b_digit = 0; b_digit < 2; b_digit++) begin
-              mul_index = 4'(lane * 4 + a_digit * 2 + b_digit);
-              mul_a[mul_index] =
-                src0_beat_i[element_index * 8 + a_digit * 4 +: 4];
-              mul_b[mul_index] =
-                src1_beat_i[element_index * 8 + b_digit * 4 +: 4];
-              mul_a_signed[mul_index] = (a_digit == 1);
-              mul_b_signed[mul_index] = (b_digit == 1);
+        case (group_i)
+          2'd0: begin
+            for (integer lane = 0; lane < 4; lane++) begin
+              mul_a[lane] = $signed({
+                {8{src0_beat_i[lane * 8 + 7]}},
+                src0_beat_i[lane * 8 +: 8]
+              });
+              mul_b[lane] = $signed({
+                {8{src1_beat_i[lane * 8 + 7]}},
+                src1_beat_i[lane * 8 +: 8]
+              });
             end
           end
-        end
-      end
-
-      NPU_DTYPE_INT16: begin
-        element_index = integer'(group_i);
-        for (integer a_digit = 0; a_digit < 4; a_digit++) begin
-          for (integer b_digit = 0; b_digit < 4; b_digit++) begin
-            mul_index = 4'(a_digit * 4 + b_digit);
-            mul_a[mul_index] =
-              src0_beat_i[element_index * 16 + a_digit * 4 +: 4];
-            mul_b[mul_index] =
-              src1_beat_i[element_index * 16 + b_digit * 4 +: 4];
-            mul_a_signed[mul_index] = (a_digit == 3);
-            mul_b_signed[mul_index] = (b_digit == 3);
+          2'd1: begin
+            for (integer lane = 0; lane < 4; lane++) begin
+              mul_a[lane] = $signed({
+                {8{src0_beat_i[32 + lane * 8 + 7]}},
+                src0_beat_i[32 + lane * 8 +: 8]
+              });
+              mul_b[lane] = $signed({
+                {8{src1_beat_i[32 + lane * 8 + 7]}},
+                src1_beat_i[32 + lane * 8 +: 8]
+              });
+            end
           end
-        end
+          default: begin end
+        endcase
+      end
+
+      NPU_DTYPE_INT16: begin
+        case (group_i)
+          2'd0: begin
+            mul_a[0] = $signed(src0_beat_i[15:0]);
+            mul_b[0] = $signed(src1_beat_i[15:0]);
+          end
+          2'd1: begin
+            mul_a[0] = $signed(src0_beat_i[31:16]);
+            mul_b[0] = $signed(src1_beat_i[31:16]);
+          end
+          2'd2: begin
+            mul_a[0] = $signed(src0_beat_i[47:32]);
+            mul_b[0] = $signed(src1_beat_i[47:32]);
+          end
+          default: begin
+            mul_a[0] = $signed(src0_beat_i[63:48]);
+            mul_b[0] = $signed(src1_beat_i[63:48]);
+          end
+        endcase
       end
       default: begin end
     endcase
   end
 
-  /*
-   * The first reduction register holds four INT16 partial sums or one
-   * completed sum for each INT8 lane.  Every
-   * four-term sum is written as a balanced pair-of-pairs tree.
-   */
-  always_comb begin : build_partial_sums
-    integer base_index;
+  generate
+    for (genvar lane = 0; lane < 4; lane++) begin : gen_product
+      always_comb product[lane] = mul_a[lane] * mul_b[lane];
+    end
+  endgenerate
 
-    for (integer lane = 0; lane < 16; lane++)
-      partial_comb[lane] = 40'sd0;
-
-    case (product_dtype_q)
-      NPU_DTYPE_INT8: begin
-        for (integer lane = 0; lane < 4; lane++) begin
-          base_index = lane * 4;
-          partial_comb[lane] =
-            (shifted_product(product_q[base_index], 1'b0, 0) +
-             shifted_product(product_q[base_index + 1], 1'b1, 4)) +
-            (shifted_product(product_q[base_index + 2], 1'b1, 4) +
-             shifted_product(product_q[base_index + 3], 1'b1, 8));
-        end
-      end
-
-      NPU_DTYPE_INT16: begin
-        for (integer a_digit = 0; a_digit < 4; a_digit++) begin
-          base_index = a_digit * 4;
-          partial_comb[a_digit] =
-            (shifted_product(
-               product_q[base_index],
-               a_digit == 3,
-               4 * a_digit
-             ) +
-             shifted_product(
-               product_q[base_index + 1],
-               (a_digit == 3) || 1'b0,
-               4 * (a_digit + 1)
-             )) +
-            (shifted_product(
-               product_q[base_index + 2],
-               (a_digit == 3) || 1'b0,
-               4 * (a_digit + 2)
-             ) +
-             shifted_product(
-               product_q[base_index + 3],
-               1'b1,
-               4 * (a_digit + 3)
-             ));
-        end
-      end
-      default: begin end
-    endcase
-  end
-
-  /*
-   * The second reduction stage joins the four registered INT16 partial sums
-   * through another balanced pair-of-pairs tree.  INT8 only packs its
-   * already completed lane results here.
-   */
-  always_comb begin : finish_products
-    logic signed [31:0] int16_product;
-
-    products_comb = 512'd0;
-    product_count_comb = 5'd1;
-    int16_product = 32'(
-      (partial_q[0] + partial_q[1]) +
-      (partial_q[2] + partial_q[3])
-    );
-
-    case (partial_dtype_q)
-      NPU_DTYPE_INT8: begin
-        product_count_comb = 5'd4;
-        for (integer lane = 0; lane < 4; lane++)
-          products_comb[lane * 32 +: 32] = partial_q[lane][31:0];
-      end
-
-      NPU_DTYPE_INT16: begin
-        product_count_comb = 5'd1;
-        products_comb[31:0] = int16_product;
-      end
-      default: begin
-        product_count_comb = 5'd0;
-      end
-    endcase
-  end
+  assign request_supported =
+    (dtype_i == NPU_DTYPE_INT8 && group_i < 2) ||
+    dtype_i == NPU_DTYPE_INT16;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) begin
-      product_valid_q <= 1'b0;
-      partial_valid_q <= 1'b0;
-      rsp_valid_o <= 1'b0;
+    if (!reset_n)
+      valid_q <= 1'b0;
+    else
+      valid_q <= req_valid_i && request_supported;
+  end
+
+  always_ff @(posedge clk_i) begin
+    if (req_valid_i && request_supported) begin
+      for (integer lane = 0; lane < 4; lane++)
+        product_q[lane] <= product[lane];
+      dtype_q <= dtype_i;
+      group_q <= group_i;
+    end
+  end
+
+  always_comb begin
+    rsp_valid_o = valid_q;
+    rsp_dtype_o = dtype_q;
+    rsp_group_o = group_q;
+    rsp_products_o = 512'd0;
+    if (dtype_q == NPU_DTYPE_INT8) begin
+      rsp_count_o = 5'd4;
+      for (integer lane = 0; lane < 4; lane++)
+        rsp_products_o[lane * 32 +: 32] = product_q[lane];
+    end else if (dtype_q == NPU_DTYPE_INT16) begin
+      rsp_count_o = 5'd1;
+      rsp_products_o[31:0] = product_q[0];
     end else begin
-      product_valid_q <=
-        req_valid_i &&
-        (
-          (dtype_i == NPU_DTYPE_INT8 && group_i < 2) ||
-          dtype_i == NPU_DTYPE_INT16
-        );
-      partial_valid_q <= product_valid_q;
-      rsp_valid_o <= partial_valid_q;
-
-      if (req_valid_i) begin
-        for (integer product = 0; product < 16; product++)
-          product_q[product] <= mul_product[product];
-        product_dtype_q <= dtype_i;
-        product_group_q <= group_i;
-      end
-
-      if (product_valid_q) begin
-        for (integer partial = 0; partial < 16; partial++)
-          partial_q[partial] <= partial_comb[partial];
-        partial_dtype_q <= product_dtype_q;
-        partial_group_q <= product_group_q;
-      end
-
-      if (partial_valid_q) begin
-        rsp_dtype_o <= partial_dtype_q;
-        rsp_group_o <= partial_group_q;
-        rsp_count_o <= product_count_comb;
-        rsp_products_o <= products_comb;
-      end
+      rsp_count_o = 5'd0;
     end
   end
 

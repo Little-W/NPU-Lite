@@ -13,7 +13,7 @@ module dip_systolic_array #(
 
   output logic                          result_valid_o,
   output logic [ARRAY_N * 32 - 1:0]     result_row_o,
-  output logic [ARRAY_N * 4 * 64 - 1:0] result_accum_row_o
+  output logic [ARRAY_N * 2 * 64 - 1:0] result_accum_row_o
 );
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
@@ -126,12 +126,12 @@ module dip_systolic_array #(
     for (genvar col = 0; col < ARRAY_N; col++) begin : gen_result_bus
       always_comb begin
         result_row_o[col * 32 +: 32] = '0;
-        result_accum_row_o[col * 4 * 64 +: 4 * 64] = '0;
+        result_accum_row_o[col * 2 * 64 +: 2 * 64] = '0;
         case (mode_i)
           MODE_INT16: begin
             result_row_o[col * 32 +: 32] =
               psum_from_pe[ARRAY_N-1][col][31:0];
-            result_accum_row_o[col * 4 * 64 +: 64] =
+            result_accum_row_o[col * 2 * 64 +: 64] =
               psum_from_pe[ARRAY_N-1][col];
           end
 
@@ -140,10 +140,10 @@ module dip_systolic_array #(
               psum_from_pe[ARRAY_N-1][col][15:0];
             result_row_o[col * 32 + 16 +: 16] =
               psum_from_pe[ARRAY_N-1][col][32 +: 16];
-            result_accum_row_o[col * 4 * 64 +: 64] =
+            result_accum_row_o[col * 2 * 64 +: 64] =
               {{32{psum_from_pe[ARRAY_N-1][col][31]}},
                psum_from_pe[ARRAY_N-1][col][31:0]};
-            result_accum_row_o[col * 4 * 64 + 64 +: 64] =
+            result_accum_row_o[col * 2 * 64 + 64 +: 64] =
               {{32{psum_from_pe[ARRAY_N-1][col][63]}},
                psum_from_pe[ARRAY_N-1][col][63:32]};
           end

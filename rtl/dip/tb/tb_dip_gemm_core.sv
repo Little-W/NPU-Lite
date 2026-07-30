@@ -20,7 +20,7 @@ module tb_dip_gemm_core;
   logic c_row_valid;
   logic c_row_last;
   logic [ARRAY_N * 32 - 1:0] c_row;
-  logic [ARRAY_N * 4 * 64 - 1:0] c_accum_row;
+  logic [ARRAY_N * 2 * 64 - 1:0] c_accum_row;
   logic busy;
   logic tile_done;
   wire unused_c_accum_row = ^c_accum_row;

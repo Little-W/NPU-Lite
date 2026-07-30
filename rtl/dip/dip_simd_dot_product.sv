@@ -16,17 +16,18 @@ module dip_simd_dot_product (
 
   localparam logic [1:0] MODE_INT16 = 2'b00;
   localparam logic [1:0] MODE_INT8  = 2'b01;
+  localparam int unsigned MULTIPLIER_COUNT = 4;
 
   /*
-   * Sixteen signed 16-bit multiplier lanes are retained by this legacy
-   * module. INT16 uses one lane and INT8 uses four lanes. Direct signed
-   * products retain the three registered stages expected by the surrounding
-   * systolic array.
+   * INT16 uses one signed multiplier and packed INT8 uses four signed
+   * multipliers.  Only the four physically reachable lanes are instantiated;
+   * the remaining product positions in the old digit-expanded organization
+   * are not present in this implementation.
    */
-  logic signed [15:0] multiplier_a [0:15];
-  logic signed [15:0] multiplier_b [0:15];
-  logic signed [31:0] product_comb [0:15];
-  logic signed [31:0] product_q [0:15];
+  logic signed [15:0] multiplier_a [0:MULTIPLIER_COUNT-1];
+  logic signed [15:0] multiplier_b [0:MULTIPLIER_COUNT-1];
+  logic signed [31:0] product_comb [0:MULTIPLIER_COUNT-1];
+  logic signed [31:0] product_q [0:MULTIPLIER_COUNT-1];
   logic [1:0] product_mode_q;
 
   logic signed [39:0] lane_sum_comb [0:3];
@@ -59,15 +60,15 @@ module dip_simd_dot_product (
   always_comb begin : configure_multiplier_lanes
     logic [7:0] data_int8;
     logic [7:0] weight_int8;
-    logic [3:0] lane;
-    logic [3:0] data_index;
+    logic [1:0] lane;
+    logic [1:0] data_index;
 
     data_int8 = 8'd0;
     weight_int8 = 8'd0;
     lane = 0;
     data_index = 0;
     for (int unsigned clear_lane = 0;
-         clear_lane < 16; clear_lane++) begin
+         clear_lane < MULTIPLIER_COUNT; clear_lane++) begin
       multiplier_a[clear_lane] = 16'sd0;
       multiplier_b[clear_lane] = 16'sd0;
     end
@@ -78,13 +79,15 @@ module dip_simd_dot_product (
              output_lane < 2; output_lane++) begin
           for (int unsigned k_lane = 0;
                k_lane < 2; k_lane++) begin
-            lane = 4'(output_lane * 2 + k_lane);
-            data_index = 4'(k_lane + output_lane);
+            lane = 2'(output_lane * 2 + k_lane);
+            data_index = 2'(k_lane + output_lane);
             if (data_index < 2)
               data_int8 = data_i[data_index * 8 +: 8];
             else
               data_int8 =
-                data_neighbor_i[(data_index - 2) * 8 +: 8];
+                data_neighbor_i[
+                  (32'(data_index) - 32'd2) * 8 +: 8
+                ];
             weight_int8 =
               weight_bank_i[
                 k_lane * 16 + output_lane * 8 +: 8
@@ -105,7 +108,8 @@ module dip_simd_dot_product (
 
   generate
     for (genvar multiplier = 0;
-         multiplier < 16; multiplier++) begin : gen_dsp_multiplier
+         multiplier < MULTIPLIER_COUNT;
+         multiplier++) begin : gen_dsp_multiplier
       (* use_dsp = "yes" *)
       logic signed [31:0] dsp_product;
 
@@ -167,7 +171,8 @@ module dip_simd_dot_product (
       contribution_mode_o <= MODE_INT16;
     end else begin
       if (mul_en_i) begin
-        for (int unsigned product = 0; product < 16; product++)
+        for (int unsigned product = 0;
+             product < MULTIPLIER_COUNT; product++)
           product_q[product] <= product_comb[product];
         product_mode_q <= supported_mode(mode_i);
       end

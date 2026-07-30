@@ -65,8 +65,8 @@ module npu_dma_engine (
   state_t state_q;
   logic [2047:0] desc_q;
   logic [7:0] opcode_q;
-  logic signed [63:0] source_value_q;
-  logic signed [63:0] result_q;
+  logic signed [31:0] source_value_q;
+  logic signed [31:0] result_q;
   logic [63:0] rmw_beat_q;
   logic fast_beat_q;
   logic [4:0] fast_beats_remaining_q;
@@ -86,34 +86,34 @@ module npu_dma_engine (
    * of every outer dimension removes division, remainder, and multiply
    * operations from the per-element path.
    */
-  logic [31:0] index_q [0:4];
+  logic [31:0] index_q [0:3];
   logic [31:0] inner_index_q;
-  logic [63:0] src_dim_offset_q [0:4];
-  logic [63:0] dst_dim_offset_q [0:4];
-  logic [63:0] src_inner_base_q;
-  logic [63:0] dst_inner_base_q;
-  logic [63:0] current_src_addr_q;
-  logic [63:0] current_dst_addr_q;
+  logic [48:0] src_dim_offset_q [0:3];
+  logic [48:0] dst_dim_offset_q [0:3];
+  logic [48:0] src_inner_base_q;
+  logic [48:0] dst_inner_base_q;
+  logic [48:0] current_src_addr_q;
+  logic [48:0] current_dst_addr_q;
   logic [2:0] advance_dim_q;
 
   logic [15:0] segment_index_q;
   logic [15:0] segment_byte_q;
-  logic [63:0] src_segment_base_q;
-  logic [63:0] dst_segment_base_q;
+  logic [48:0] src_segment_base_q;
+  logic [48:0] dst_segment_base_q;
 
   logic [31:0] transpose_row_q;
   logic [31:0] transpose_col_q;
-  logic [63:0] transpose_src_row_base_q;
-  logic [63:0] transpose_dst_inner_base_q;
+  logic [48:0] transpose_src_row_base_q;
+  logic [48:0] transpose_dst_inner_base_q;
 
   /*
-   * Shape overflow checking uses a bit-serial 128-by-32 multiply.  One
-   * 128-bit add is performed per cycle, so rank 1 through 5 no longer creates
+   * Shape overflow checking uses a bit-serial 96-by-32 multiply.  One
+   * 96-bit add is performed per cycle, so rank 1 through 5 no longer creates
    * a combinational cascade of wide multipliers.
    */
-  logic [127:0] shape_product_q;
-  logic [127:0] shape_mul_accum_q;
-  logic [127:0] shape_mul_multiplicand_q;
+  logic [95:0] shape_product_q;
+  logic [95:0] shape_mul_accum_q;
+  logic [95:0] shape_mul_multiplicand_q;
   logic [31:0] shape_mul_multiplier_q;
   logic [5:0] shape_mul_bit_q;
   logic [2:0] shape_dim_q;
@@ -130,7 +130,6 @@ module npu_dma_engine (
   wire [1:0] dst_dtype = numeric_cfg[7:6];
   wire unused_numeric_cfg = ^{numeric_cfg[5:2], numeric_cfg[16:10]};
   wire unused_command_id = ^command_id_i;
-  wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
     desc_q[2047:1408],
     desc_q[1215:1184],
@@ -186,18 +185,23 @@ module npu_dma_engine (
   wire [31:0] dst_stride_2 = dst_stride_packed[95:64];
   wire [31:0] dst_stride_3 = dst_stride_packed[127:96];
   wire [31:0] dst_stride_4 = dst_stride_packed[159:128];
+  wire [1:0] transfer_src_dtype =
+    byte_mode_q ? NPU_DTYPE_INT8 : src_dtype;
+  wire [1:0] transfer_dst_dtype =
+    byte_mode_q ? NPU_DTYPE_INT8 : dst_dtype;
 
   logic [31:0] shape_for_shape_dim;
   logic [31:0] shape_for_inner_dim;
   logic [31:0] shape_for_advance_dim;
   logic [31:0] src_stride_for_advance_dim;
   logic [31:0] dst_stride_for_advance_dim;
-  logic signed [63:0] fill_integer;
-  logic [31:0] fast_elements;
-  logic [31:0] fast_row_beats;
-  logic [4:0] fast_min_pair_0;
-  logic [4:0] fast_min_pair_1;
-  logic [4:0] fast_min_region_page;
+  logic signed [31:0] fill_integer;
+  logic signed [31:0] clipped_source_value;
+  logic [7:0] fast_elements;
+  logic [4:0] fast_row_limit;
+  logic [4:0] fast_src_region_limit;
+  logic [4:0] fast_dst_region_limit;
+  logic [4:0] fast_page_limit;
   logic [4:0] fast_selected_limit;
 
   always_comb begin
@@ -253,65 +257,138 @@ module npu_dma_engine (
     endcase
 
     case (dst_dtype)
-      NPU_DTYPE_INT8: fill_integer = {{56{fill_value[7]}},
+      NPU_DTYPE_INT8: fill_integer = {{24{fill_value[7]}},
                                       fill_value[7:0]};
-      NPU_DTYPE_INT16: fill_integer = {{48{fill_value[15]}},
+      NPU_DTYPE_INT16: fill_integer = {{16{fill_value[15]}},
                                        fill_value[15:0]};
-      default: fill_integer = {{32{fill_value[31]}}, fill_value};
+      default: fill_integer = fill_value;
+    endcase
+
+    case (dst_dtype)
+      NPU_DTYPE_INT8: begin
+        if (source_value_q < -32'sd128)
+          clipped_source_value = -32'sd128;
+        else if (source_value_q > 32'sd127)
+          clipped_source_value = 32'sd127;
+        else
+          clipped_source_value = source_value_q;
+      end
+      NPU_DTYPE_INT16: begin
+        if (source_value_q < -32'sd32768)
+          clipped_source_value = -32'sd32768;
+        else if (source_value_q > 32'sd32767)
+          clipped_source_value = 32'sd32767;
+        else
+          clipped_source_value = source_value_q;
+      end
+      default: clipped_source_value = source_value_q;
     endcase
 
     case (transfer_src_dtype)
       NPU_DTYPE_INT8: begin
-        fast_elements = 32'd8;
-        fast_row_beats =
-          (shape_for_inner_dim - inner_index_q) >> 3;
+        fast_elements = 8'd8;
       end
       NPU_DTYPE_INT16: begin
-        fast_elements = 32'd4;
-        fast_row_beats =
-          (shape_for_inner_dim - inner_index_q) >> 2;
+        fast_elements = 8'd4;
       end
       default: begin
-        fast_elements = 32'd2;
-        fast_row_beats =
-          (shape_for_inner_dim - inner_index_q) >> 1;
+        fast_elements = 8'd2;
       end
     endcase
-
-    fast_min_pair_0 =
-      fast_row_limit_q < fast_src_region_limit_q ?
-        fast_row_limit_q : fast_src_region_limit_q;
-    fast_min_pair_1 =
-      fast_dst_region_limit_q < fast_page_limit_q ?
-        fast_dst_region_limit_q : fast_page_limit_q;
-    fast_min_region_page =
-      fast_min_pair_0 < fast_min_pair_1 ?
-        fast_min_pair_0 : fast_min_pair_1;
-    fast_selected_limit =
-      fast_min_region_page < fast_burst_limit_q ?
-        fast_min_region_page : fast_burst_limit_q;
   end
 
-  wire [63:0] current_src_addr = current_src_addr_q;
-  wire [63:0] current_dst_addr = current_dst_addr_q;
-  wire [1:0] transfer_src_dtype =
-    byte_mode_q ? NPU_DTYPE_INT8 : src_dtype;
-  wire [1:0] transfer_dst_dtype =
-    byte_mode_q ? NPU_DTYPE_INT8 : dst_dtype;
-  wire [63:0] source_end_addr =
-    current_src_addr +
-    {61'd0, dtype_storage_bytes(transfer_src_dtype)};
-  wire [63:0] destination_end_addr =
-    current_dst_addr +
-    {61'd0, dtype_storage_bytes(transfer_dst_dtype)};
+  wire [48:0] current_src_addr = current_src_addr_q;
+  wire [48:0] current_dst_addr = current_dst_addr_q;
+  wire [1:0] advance_outer_dim = advance_dim_q[1:0];
+  wire [49:0] source_end_addr =
+    {1'b0, current_src_addr} +
+    {47'd0, dtype_storage_bytes(transfer_src_dtype)};
+  wire [49:0] destination_end_addr =
+    {1'b0, current_dst_addr} +
+    {47'd0, dtype_storage_bytes(transfer_dst_dtype)};
   wire [31:0] fast_remaining_elements =
     shape_for_inner_dim - inner_index_q;
-  wire [60:0] fast_src_region_beats =
-    61'((src_base + src_region_bytes - current_src_addr) >> 3);
-  wire [60:0] fast_dst_region_beats =
-    61'((dst_base + dst_region_bytes - current_dst_addr) >> 3);
-  wire [9:0] fast_page_beats =
+  wire [4:0] fast_requested_beats =
+    (src_space == 1 && dst_space == 0)
+      ? ({1'b0, burst_beats_minus1[3:0]} + 5'd1)
+      : 5'd1;
+  wire [49:0] src_region_sum =
+    {2'b00, src_base[47:0]} +
+    {1'b0, src_region_bytes[48:0]};
+  wire [49:0] dst_region_sum =
+    {2'b00, dst_base[47:0]} +
+    {1'b0, dst_region_bytes[48:0]};
+  wire [48:0] src_region_end =
+    ((|src_region_bytes[63:49]) || (|src_region_sum[49:48]))
+      ? {1'b1, 48'd0}
+      : src_region_sum[48:0];
+  wire [48:0] dst_region_end =
+    ((|dst_region_bytes[63:49]) || (|dst_region_sum[49:48]))
+      ? {1'b1, 48'd0}
+      : dst_region_sum[48:0];
+  wire [45:0] fast_src_region_beats_left =
+    46'((current_src_addr <= src_region_end
+       ? src_region_end - current_src_addr
+       : 49'd0) >> 3);
+  wire [45:0] fast_dst_region_beats_left =
+    46'((current_dst_addr <= dst_region_end
+       ? dst_region_end - current_dst_addr
+       : 49'd0) >> 3);
+  wire [31:0] fast_row_beats =
+    transfer_src_dtype == NPU_DTYPE_INT8
+      ? (fast_remaining_elements >> 3)
+      : (transfer_src_dtype == NPU_DTYPE_INT16
+         ? (fast_remaining_elements >> 2)
+         : (fast_remaining_elements >> 1));
+  wire [9:0] fast_page_beats_left =
     10'((13'd4096 - {1'b0, current_src_addr[11:0]}) >> 3);
+  wire source_addr_fits_space =
+    src_space == 0
+      ? (current_src_addr[48:20] == 0)
+      : (current_src_addr[48] == 0);
+  wire destination_addr_fits_space =
+    dst_space == 0
+      ? (current_dst_addr[48:20] == 0)
+      : (current_dst_addr[48] == 0);
+
+  always_comb begin
+    if (fast_row_beats >= 32'd16)
+      fast_row_limit = 5'd16;
+    else
+      fast_row_limit = fast_row_beats[4:0];
+
+    if (fast_src_region_beats_left[45:4] != 0)
+      fast_src_region_limit = 5'd16;
+    else
+      fast_src_region_limit =
+        {1'b0, fast_src_region_beats_left[3:0]};
+
+    if (fast_dst_region_beats_left[45:4] != 0)
+      fast_dst_region_limit = 5'd16;
+    else
+      fast_dst_region_limit =
+        {1'b0, fast_dst_region_beats_left[3:0]};
+
+    if (src_space == 1 && dst_space == 0) begin
+      if (fast_page_beats_left[9:4] != 0)
+        fast_page_limit = 5'd16;
+      else
+        fast_page_limit = {1'b0, fast_page_beats_left[3:0]};
+    end else begin
+      fast_page_limit = 5'd1;
+    end
+
+    fast_selected_limit = fast_burst_limit_q;
+    if (fast_row_limit_q < fast_selected_limit)
+      fast_selected_limit = fast_row_limit_q;
+    if (fast_src_region_limit_q < fast_selected_limit)
+      fast_selected_limit = fast_src_region_limit_q;
+    if (fast_dst_region_limit_q < fast_selected_limit)
+      fast_selected_limit = fast_dst_region_limit_q;
+    if (fast_page_limit_q < fast_selected_limit)
+      fast_selected_limit = fast_page_limit_q;
+  end
+
   wire fast_basic_candidate =
     (opcode_q == NPU_DMA_COPY_1D ||
      opcode_q == NPU_DMA_COPY_ND) &&
@@ -319,7 +396,7 @@ module npu_dma_engine (
     transfer_src_dtype == transfer_dst_dtype &&
     current_src_addr[2:0] == 3'd0 &&
     current_dst_addr[2:0] == 3'd0 &&
-    fast_remaining_elements >= fast_elements;
+    fast_remaining_elements >= {24'd0, fast_elements};
 
   wire read_rsp_valid =
     src_space == 0 ? l1_rsp_valid_i : mif_rsp_valid_i;
@@ -405,7 +482,7 @@ module npu_dma_engine (
           l1_req_wstrb_o = 8'hff;
         end else begin
           l1_req_wdata_o = store_element_data(
-            rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
+            64'd0, result_q, current_dst_addr[2:0],
             transfer_dst_dtype
           );
           l1_req_wstrb_o =
@@ -420,7 +497,7 @@ module npu_dma_engine (
           mif_req_wstrb_o = 8'hff;
         end else begin
           mif_req_wdata_o = store_element_data(
-            rmw_beat_q, result_q[31:0], current_dst_addr[2:0],
+            64'd0, result_q, current_dst_addr[2:0],
             transfer_dst_dtype
           );
           mif_req_wstrb_o =
@@ -472,8 +549,8 @@ module npu_dma_engine (
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    logic signed [63:0] converted_value;
-    logic [127:0] shape_mul_sum;
+    logic signed [31:0] converted_value;
+    logic [95:0] shape_mul_sum;
     logic read_ready;
     logic rmw_ready;
     logic write_ready;
@@ -493,14 +570,18 @@ module npu_dma_engine (
       write_ready = dst_space == 0 ? l1_req_ready_i : mif_req_ready_i;
       source_in_range =
         src_region_bytes != 0 &&
-        current_src_addr >= src_base &&
-        source_end_addr <= src_base + src_region_bytes &&
-        source_end_addr >= current_src_addr;
+        source_addr_fits_space &&
+        current_src_addr >= {1'b0, src_base[47:0]} &&
+        !source_end_addr[49] &&
+        source_end_addr[48:0] <= src_region_end &&
+        source_end_addr >= {1'b0, current_src_addr};
       destination_in_range =
         dst_region_bytes != 0 &&
-        current_dst_addr >= dst_base &&
-        destination_end_addr <= dst_base + dst_region_bytes &&
-        destination_end_addr >= current_dst_addr;
+        destination_addr_fits_space &&
+        current_dst_addr >= {1'b0, dst_base[47:0]} &&
+        !destination_end_addr[49] &&
+        destination_end_addr[48:0] <= dst_region_end &&
+        destination_end_addr >= {1'b0, current_dst_addr};
 
       case (state_q)
         ST_IDLE: begin
@@ -581,7 +662,7 @@ module npu_dma_engine (
             if (byte_mode_q) begin
               state_q <= ST_REGION_CHECK;
             end else begin
-              shape_product_q <= 128'd1;
+              shape_product_q <= 96'd1;
               shape_dim_q <= 3'd0;
               shape_zero_q <= 1'b0;
               shape_overflow_q <= 1'b0;
@@ -591,7 +672,7 @@ module npu_dma_engine (
         end
 
         ST_SHAPE_LOAD: begin
-          shape_mul_accum_q <= 128'd0;
+          shape_mul_accum_q <= 96'd0;
           shape_mul_multiplicand_q <= shape_product_q;
           shape_mul_multiplier_q <= shape_for_shape_dim;
           shape_mul_bit_q <= 6'd0;
@@ -604,10 +685,10 @@ module npu_dma_engine (
           shape_mul_sum =
             shape_mul_accum_q +
             (shape_mul_multiplier_q[0] ?
-             shape_mul_multiplicand_q : 128'd0);
+             shape_mul_multiplicand_q : 96'd0);
           if (shape_mul_bit_q == 6'd31) begin
             shape_product_q <= shape_mul_sum;
-            if (shape_mul_sum[127:64] != 0)
+            if (shape_mul_sum[95:64] != 0)
               shape_overflow_q <= 1'b1;
             if ({5'd0, shape_dim_q} + 8'd1 < rank) begin
               shape_dim_q <= shape_dim_q + 3'd1;
@@ -617,7 +698,7 @@ module npu_dma_engine (
               status_q <= NPU_STATUS_SUCCESS;
               state_q <= ST_DONE;
             end else if (shape_overflow_q ||
-                         shape_mul_sum[127:64] != 0 ||
+                         shape_mul_sum[95:64] != 0 ||
                          shape_mul_sum[63:0] ==
                            64'hffff_ffff_ffff_ffff) begin
               fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
@@ -640,37 +721,38 @@ module npu_dma_engine (
             fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
           else if (opcode_q != NPU_DMA_FILL &&
                    src_space == dst_space &&
-                   src_base < dst_base + dst_region_bytes &&
-                   dst_base < src_base + src_region_bytes)
+                   {1'b0, src_base[47:0]} < dst_region_end &&
+                   {1'b0, dst_base[47:0]} < src_region_end)
             fail_task(NPU_STATUS_ADDR_OVERLAP, dst_base[47:0]);
-          else
+          else begin
             state_q <= ST_CURSOR_INIT;
+          end
         end
 
         ST_CURSOR_INIT: begin
           for (dimension = 0;
-               dimension < 5;
+               dimension < 4;
                dimension = dimension + 1) begin
             index_q[dimension] <= 32'd0;
-            src_dim_offset_q[dimension] <= 64'd0;
-            dst_dim_offset_q[dimension] <= 64'd0;
+            src_dim_offset_q[dimension] <= 49'd0;
+            dst_dim_offset_q[dimension] <= 49'd0;
           end
-          src_inner_base_q <= src_base;
-          dst_inner_base_q <= dst_base;
-          current_src_addr_q <= src_base;
-          current_dst_addr_q <= dst_base;
+          src_inner_base_q <= {1'b0, src_base[47:0]};
+          dst_inner_base_q <= {1'b0, dst_base[47:0]};
+          current_src_addr_q <= {1'b0, src_base[47:0]};
+          current_dst_addr_q <= {1'b0, dst_base[47:0]};
           inner_index_q <= 32'd0;
           advance_dim_q <= 3'd7;
 
           segment_index_q <= 16'd0;
           segment_byte_q <= 16'd0;
-          src_segment_base_q <= src_base;
-          dst_segment_base_q <= dst_base;
+          src_segment_base_q <= {1'b0, src_base[47:0]};
+          dst_segment_base_q <= {1'b0, dst_base[47:0]};
 
           transpose_row_q <= 32'd0;
           transpose_col_q <= 32'd0;
-          transpose_src_row_base_q <= src_base;
-          transpose_dst_inner_base_q <= dst_base;
+          transpose_src_row_base_q <= {1'b0, src_base[47:0]};
+          transpose_dst_inner_base_q <= {1'b0, dst_base[47:0]};
           state_q <= ST_PREP;
         end
 
@@ -689,41 +771,20 @@ module npu_dma_engine (
                    (transfer_src_dtype == NPU_DTYPE_INT16 &&
                     current_src_addr[2:0] > 3'd6))
             fail_task(NPU_STATUS_ADDR_FAULT, current_src_addr[47:0]);
-          else if (fast_basic_candidate)
-            state_q <= ST_FAST_LIMITS;
-          else
-            state_q <= ST_READ_REQ;
+          else begin
+            if (fast_basic_candidate)
+              state_q <= ST_FAST_LIMITS;
+            else
+              state_q <= ST_READ_REQ;
+          end
         end
 
         ST_FAST_LIMITS: begin
-          if (fast_row_beats > 32'd16)
-            fast_row_limit_q <= 5'd16;
-          else
-            fast_row_limit_q <= fast_row_beats[4:0];
-
-          if (fast_src_region_beats[60:4] != 0)
-            fast_src_region_limit_q <= 5'd16;
-          else
-            fast_src_region_limit_q <=
-              {1'b0, fast_src_region_beats[3:0]};
-
-          if (fast_dst_region_beats[60:4] != 0)
-            fast_dst_region_limit_q <= 5'd16;
-          else
-            fast_dst_region_limit_q <=
-              {1'b0, fast_dst_region_beats[3:0]};
-
-          if (src_space == 1 && dst_space == 0) begin
-            if (fast_page_beats[9:4] != 0)
-              fast_page_limit_q <= 5'd16;
-            else
-              fast_page_limit_q <= {1'b0, fast_page_beats[3:0]};
-          end else begin
-            fast_page_limit_q <= 5'd1;
-          end
-
-          fast_burst_limit_q <=
-            {1'b0, burst_beats_minus1[3:0]} + 5'd1;
+          fast_row_limit_q <= fast_row_limit;
+          fast_src_region_limit_q <= fast_src_region_limit;
+          fast_dst_region_limit_q <= fast_dst_region_limit;
+          fast_page_limit_q <= fast_page_limit;
+          fast_burst_limit_q <= fast_requested_beats;
           state_q <= ST_FAST_SELECT;
         end
 
@@ -767,10 +828,10 @@ module npu_dma_engine (
               end
             end
             else begin
-              source_value_q <= load_element(
+              source_value_q <= 32'(load_element(
                 read_rsp_data, current_src_addr[2:0],
                 transfer_src_dtype
-              );
+              ));
               state_q <= ST_CONVERT;
             end
           end
@@ -778,7 +839,7 @@ module npu_dma_engine (
         ST_CONVERT: begin
           converted_value = source_value_q;
           if (convert_mode == 8'd2)
-            converted_value = clip_to_dtype(source_value_q, dst_dtype);
+            converted_value = clipped_source_value;
           result_q <= converted_value;
           rmw_beat_q <= 64'd0;
           if ((transfer_dst_dtype == NPU_DTYPE_INT32 &&
@@ -830,29 +891,33 @@ module npu_dma_engine (
               if (fast_beats_remaining_q > 5'd1) begin
                 fast_beats_remaining_q <=
                     fast_beats_remaining_q - 1'b1;
-                inner_index_q <= inner_index_q + fast_elements;
-                current_src_addr_q <= current_src_addr_q + 64'd8;
-                current_dst_addr_q <= current_dst_addr_q + 64'd8;
+                inner_index_q <=
+                    inner_index_q + {24'd0, fast_elements};
+                current_src_addr_q <= current_src_addr_q + 49'd8;
+                current_dst_addr_q <= current_dst_addr_q + 49'd8;
                 state_q <= ST_READ_RSP;
-              end else if (inner_index_q + fast_elements <
+              end else if (inner_index_q +
+                           {24'd0, fast_elements} <
                            shape_for_inner_dim) begin
                 fast_beats_remaining_q <= 5'd0;
-                inner_index_q <= inner_index_q + fast_elements;
-                current_src_addr_q <= current_src_addr_q + 64'd8;
-                current_dst_addr_q <= current_dst_addr_q + 64'd8;
+                inner_index_q <=
+                    inner_index_q + {24'd0, fast_elements};
+                current_src_addr_q <= current_src_addr_q + 49'd8;
+                current_dst_addr_q <= current_dst_addr_q + 49'd8;
                 state_q <= ST_PREP;
               end else begin
                 fast_beats_remaining_q <= 5'd0;
                 inner_index_q <=
-                    inner_index_q + fast_elements - 1'b1;
+                    inner_index_q +
+                    {24'd0, fast_elements} - 1'b1;
                 current_src_addr_q <=
                     current_src_addr_q +
-                    64'd8 -
-                    {61'd0, dtype_storage_bytes(transfer_src_dtype)};
+                    49'd8 -
+                    {46'd0, dtype_storage_bytes(transfer_src_dtype)};
                 current_dst_addr_q <=
                     current_dst_addr_q +
-                    64'd8 -
-                    {61'd0, dtype_storage_bytes(transfer_dst_dtype)};
+                    49'd8 -
+                    {46'd0, dtype_storage_bytes(transfer_dst_dtype)};
                 advance_dim_q <= 3'd7;
                 state_q <= ST_ADVANCE;
               end
@@ -883,8 +948,8 @@ module npu_dma_engine (
             NPU_DMA_SPLIT: begin
               if (segment_byte_q + 16'd1 < segment_bytes) begin
                 segment_byte_q <= segment_byte_q + 16'd1;
-                current_src_addr_q <= current_src_addr_q + 64'd1;
-                current_dst_addr_q <= current_dst_addr_q + 64'd1;
+                current_src_addr_q <= current_src_addr_q + 49'd1;
+                current_dst_addr_q <= current_dst_addr_q + 49'd1;
                 state_q <= ST_PREP;
               end else if (segment_index_q + 16'd1 <
                            segment_count) begin
@@ -893,29 +958,29 @@ module npu_dma_engine (
                 if (opcode_q == NPU_DMA_PACK) begin
                   src_segment_base_q <=
                     src_segment_base_q +
-                    {32'd0, segment_stride};
+                    {17'd0, segment_stride};
                   dst_segment_base_q <=
                     dst_segment_base_q +
-                    {48'd0, segment_bytes};
+                    {33'd0, segment_bytes};
                   current_src_addr_q <=
                     src_segment_base_q +
-                    {32'd0, segment_stride};
+                    {17'd0, segment_stride};
                   current_dst_addr_q <=
                     dst_segment_base_q +
-                    {48'd0, segment_bytes};
+                    {33'd0, segment_bytes};
                 end else begin
                   src_segment_base_q <=
                     src_segment_base_q +
-                    {48'd0, segment_bytes};
+                    {33'd0, segment_bytes};
                   dst_segment_base_q <=
                     dst_segment_base_q +
-                    {32'd0, segment_stride};
+                    {17'd0, segment_stride};
                   current_src_addr_q <=
                     src_segment_base_q +
-                    {48'd0, segment_bytes};
+                    {33'd0, segment_bytes};
                   current_dst_addr_q <=
                     dst_segment_base_q +
-                    {32'd0, segment_stride};
+                    {17'd0, segment_stride};
                 end
                 state_q <= ST_PREP;
               end else begin
@@ -928,10 +993,10 @@ module npu_dma_engine (
                 transpose_col_q <= transpose_col_q + 32'd1;
                 current_src_addr_q <=
                   current_src_addr_q +
-                  {61'd0, dtype_bytes(src_dtype)};
+                  {46'd0, dtype_bytes(src_dtype)};
                 current_dst_addr_q <=
                   current_dst_addr_q +
-                  {32'd0, dst_stride_0};
+                  {17'd0, dst_stride_0};
                 state_q <= ST_PREP;
               end else if (transpose_row_q + 32'd1 <
                            shape_0) begin
@@ -939,16 +1004,16 @@ module npu_dma_engine (
                 transpose_col_q <= 32'd0;
                 transpose_src_row_base_q <=
                   transpose_src_row_base_q +
-                  {32'd0, src_stride_0};
+                  {17'd0, src_stride_0};
                 current_src_addr_q <=
                   transpose_src_row_base_q +
-                  {32'd0, src_stride_0};
+                  {17'd0, src_stride_0};
                 transpose_dst_inner_base_q <=
                   transpose_dst_inner_base_q +
-                  {61'd0, dtype_bytes(dst_dtype)};
+                  {46'd0, dtype_bytes(dst_dtype)};
                 current_dst_addr_q <=
                   transpose_dst_inner_base_q +
-                  {61'd0, dtype_bytes(dst_dtype)};
+                  {46'd0, dtype_bytes(dst_dtype)};
                 state_q <= ST_PREP;
               end else begin
                 finish_pass_or_task();
@@ -962,10 +1027,10 @@ module npu_dma_engine (
                   inner_index_q <= inner_index_q + 32'd1;
                   current_src_addr_q <=
                     current_src_addr_q +
-                    {61'd0, dtype_bytes(src_dtype)};
+                    {46'd0, dtype_bytes(src_dtype)};
                   current_dst_addr_q <=
                     current_dst_addr_q +
-                    {61'd0, dtype_bytes(dst_dtype)};
+                    {46'd0, dtype_bytes(dst_dtype)};
                   state_q <= ST_PREP;
                 end else begin
                   inner_index_q <= 32'd0;
@@ -974,40 +1039,40 @@ module npu_dma_engine (
                   else
                     advance_dim_q <= rank[2:0] - 3'd2;
                 end
-              end else if (index_q[advance_dim_q] + 32'd1 <
+              end else if (index_q[advance_outer_dim] + 32'd1 <
                            shape_for_advance_dim) begin
-                index_q[advance_dim_q] <=
-                  index_q[advance_dim_q] + 32'd1;
-                src_dim_offset_q[advance_dim_q] <=
-                  src_dim_offset_q[advance_dim_q] +
-                  {32'd0, src_stride_for_advance_dim};
-                dst_dim_offset_q[advance_dim_q] <=
-                  dst_dim_offset_q[advance_dim_q] +
-                  {32'd0, dst_stride_for_advance_dim};
+                index_q[advance_outer_dim] <=
+                  index_q[advance_outer_dim] + 32'd1;
+                src_dim_offset_q[advance_outer_dim] <=
+                  src_dim_offset_q[advance_outer_dim] +
+                  {17'd0, src_stride_for_advance_dim};
+                dst_dim_offset_q[advance_outer_dim] <=
+                  dst_dim_offset_q[advance_outer_dim] +
+                  {17'd0, dst_stride_for_advance_dim};
                 src_inner_base_q <=
                   src_inner_base_q +
-                  {32'd0, src_stride_for_advance_dim};
+                  {17'd0, src_stride_for_advance_dim};
                 dst_inner_base_q <=
                   dst_inner_base_q +
-                  {32'd0, dst_stride_for_advance_dim};
+                  {17'd0, dst_stride_for_advance_dim};
                 current_src_addr_q <=
                   src_inner_base_q +
-                  {32'd0, src_stride_for_advance_dim};
+                  {17'd0, src_stride_for_advance_dim};
                 current_dst_addr_q <=
                   dst_inner_base_q +
-                  {32'd0, dst_stride_for_advance_dim};
+                  {17'd0, dst_stride_for_advance_dim};
                 advance_dim_q <= 3'd7;
                 state_q <= ST_PREP;
               end else begin
-                index_q[advance_dim_q] <= 32'd0;
+                index_q[advance_outer_dim] <= 32'd0;
                 src_inner_base_q <=
                   src_inner_base_q -
-                  src_dim_offset_q[advance_dim_q];
+                  src_dim_offset_q[advance_outer_dim];
                 dst_inner_base_q <=
                   dst_inner_base_q -
-                  dst_dim_offset_q[advance_dim_q];
-                src_dim_offset_q[advance_dim_q] <= 64'd0;
-                dst_dim_offset_q[advance_dim_q] <= 64'd0;
+                  dst_dim_offset_q[advance_outer_dim];
+                src_dim_offset_q[advance_outer_dim] <= 49'd0;
+                dst_dim_offset_q[advance_outer_dim] <= 49'd0;
                 if (advance_dim_q == 3'd0)
                   finish_pass_or_task();
                 else

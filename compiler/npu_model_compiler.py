@@ -27,6 +27,7 @@ if str(_HERE) not in sys.path:
 import npu_assembler
 import conv_lowering
 import l1_memory_scheduler
+import matrix_dip_tiling
 import matrix_outer_product
 import model_artifacts
 from frontends import (
@@ -1733,24 +1734,39 @@ def make_matrix_task(
             }
         )
         reads.append(requant.name)
+    opcode = "BMM" if batch_count > 1 else "GEMM"
+    task_planning = (
+        _matrix_parallel_planning(
+            m,
+            source.dtype,
+            weight.dtype,
+            target,
+            batch_count=batch_count,
+        )
+        if planning is None
+        else dict(planning)
+    )
+    task_planning["dip_fast_path"] = matrix_dip_tiling.assess_task(
+        opcode=opcode,
+        source_dtype=source.dtype,
+        weight_dtype=weight.dtype,
+        destination_dtype=destination.dtype,
+        m=m,
+        n=n,
+        k=k,
+        batch_count=batch_count,
+        bias_present=bias is not None,
+        requant_present=requant is not None,
+        final_output=bool(matrix["final_output"]),
+    ).as_dict()
     return VirtualTask(
         name=name,
         engine="matrix",
-        opcode="BMM" if batch_count > 1 else "GEMM",
+        opcode=opcode,
         reads=tuple(reads),
         writes=(destination.name,),
         descriptor={"common": common, "matrix": matrix},
-        planning=(
-            _matrix_parallel_planning(
-                m,
-                source.dtype,
-                weight.dtype,
-                target,
-                batch_count=batch_count,
-            )
-            if planning is None
-            else dict(planning)
-        ),
+        planning=task_planning,
         high_level_node=high_level_node,
     )
 
@@ -2273,15 +2289,77 @@ def _stage_matrix_b_tasks(
     local_k_tiles = (reduction.size + target.kt - 1) // target.kt
     k_tile_start = reduction.start // target.kt
     n_tile_start = column.start // target.nt
+    n_tile_inner = column.start % target.nt
     tile_elements = target.kt * target.nt
     copy_elements = local_n_tiles * tile_elements
     result: list[VirtualTask] = []
+    if n_tile_inner and n_tile_inner + column.size > target.nt:
+        raise fail(
+            f"operator {operator.name}",
+            "Matrix-B sub-tile crosses a packed N tile",
+        )
     for local_k_tile in range(local_k_tiles):
         global_tile = (
             (k_tile_start + local_k_tile) * global_n_tiles
             + n_tile_start
         )
         local_tile = local_k_tile * local_n_tiles
+        if n_tile_inner:
+            for tile_row in range(target.kt):
+                source_element = (
+                    global_tile * tile_elements
+                    + tile_row * target.nt
+                    + n_tile_inner
+                )
+                destination_element = (
+                    local_tile * tile_elements
+                    + tile_row * target.nt
+                )
+                source_ref = _tensor_ref_with_byte_offset(
+                    weight,
+                    element_byte_offset(source_element, weight.dtype),
+                )
+                destination_ref = _tensor_ref_with_byte_offset(
+                    stage,
+                    element_byte_offset(
+                        destination_element, stage.dtype
+                    ),
+                )
+                if (
+                    int(source_ref["addr"]) % 8
+                    or int(destination_ref["addr"]) % 8
+                ):
+                    raise fail(
+                        f"operator {operator.name}",
+                        "packed Matrix-B row fragment must begin at an "
+                        "8-byte address",
+                    )
+                result.append(
+                    VirtualTask(
+                        name=(
+                            f"{operator.name}_stage_b_{index}"
+                            f"_ktile_{local_k_tile}_row_{tile_row}"
+                        ),
+                        engine="dma",
+                        opcode="COPY_1D",
+                        reads=(weight.name,),
+                        writes=(stage.name,),
+                        descriptor={
+                            "common": {
+                                "src0": source_ref,
+                                "dst": destination_ref,
+                            },
+                            "dma": {
+                                "rank": 1,
+                                "shape": [column.size],
+                                "src_stride_bytes": [0],
+                                "dst_stride_bytes": [0],
+                            },
+                        },
+                        high_level_node=operator.name,
+                    )
+                )
+            continue
         source_offset = element_byte_offset(
             global_tile * tile_elements, weight.dtype
         )
@@ -2376,10 +2454,27 @@ def _make_matrix_accum_task(
             f"operator {high_level_node}",
             "matrix inputs A and B must use the same dtype",
         )
+    opcode = "GEMM_ACCUM_HOLD" if hold else "GEMM_ACCUM"
+    task_planning = (
+        _matrix_parallel_planning(
+            m, source.dtype, weight.dtype, target
+        )
+        if planning is None
+        else dict(planning)
+    )
+    task_planning["dip_fast_path"] = matrix_dip_tiling.assess_task(
+        opcode=opcode,
+        source_dtype=source.dtype,
+        weight_dtype=weight.dtype,
+        destination_dtype=destination.dtype,
+        m=m,
+        n=n,
+        k=k,
+    ).as_dict()
     return VirtualTask(
         name=name,
         engine="matrix",
-        opcode="GEMM_ACCUM_HOLD" if hold else "GEMM_ACCUM",
+        opcode=opcode,
         reads=(source.name, weight.name, destination.name),
         writes=(destination.name,),
         descriptor={
@@ -2394,13 +2489,7 @@ def _make_matrix_accum_task(
                 "k": k,
             },
         },
-        planning=(
-            _matrix_parallel_planning(
-                m, source.dtype, weight.dtype, target
-            )
-            if planning is None
-            else dict(planning)
-        ),
+        planning=task_planning,
         high_level_node=high_level_node,
     )
 
@@ -2540,6 +2629,8 @@ def lower_blocked_matmul(
     target: TargetConfig,
     requant_by_shift: Mapping[int, str],
     tensors: dict[str, TensorInfo],
+    *,
+    dip_tile_profile: matrix_dip_tiling.DiPTileProfile | None = None,
 ) -> list[VirtualTask]:
     m, k = source.shape
     n = weight.shape[1]
@@ -2550,23 +2641,40 @@ def lower_blocked_matmul(
     )
     source_address_grain = 64 // DTYPE_BITS[source.dtype]
     destination_address_grain = 64 // DTYPE_BITS[destination.dtype]
-    block_m = _matrix_axis_block_size(
-        operator, "block_m", m, target.mt, 8
-    )
-    block_n = _matrix_axis_block_size(
-        operator,
-        "block_n",
-        n,
-        target.nt,
-        destination_address_grain,
-    )
-    block_k = _matrix_axis_block_size(
-        operator,
-        "block_k",
-        k,
-        target.kt,
-        source_address_grain,
-    )
+    if dip_tile_profile is None:
+        block_m = _matrix_axis_block_size(
+            operator, "block_m", m, target.mt, 8
+        )
+        block_n = _matrix_axis_block_size(
+            operator,
+            "block_n",
+            n,
+            target.nt,
+            destination_address_grain,
+        )
+        block_k = _matrix_axis_block_size(
+            operator,
+            "block_k",
+            k,
+            target.kt,
+            source_address_grain,
+        )
+        schedule_mt = math.lcm(target.mt, 8)
+        schedule_nt = math.lcm(
+            target.nt, destination_address_grain
+        )
+        schedule_kt = math.lcm(target.kt, source_address_grain)
+    else:
+        block_m = dip_tile_profile.m
+        block_n = dip_tile_profile.n
+        block_k = k
+        schedule_mt = dip_tile_profile.m
+        schedule_nt = math.lcm(
+            dip_tile_profile.n, destination_address_grain
+        )
+        schedule_kt = math.lcm(
+            dip_tile_profile.k_grain, source_address_grain
+        )
     try:
         preliminary = matrix_outer_product.build_matrix_schedule(
             m,
@@ -2577,9 +2685,9 @@ def lower_blocked_matmul(
             block_k=block_k,
             row_group_blocks=1,
             column_group_blocks=1,
-            mt=math.lcm(target.mt, 8),
-            nt=math.lcm(target.nt, destination_address_grain),
-            kt=math.lcm(target.kt, source_address_grain),
+            mt=schedule_mt,
+            nt=schedule_nt,
+            kt=schedule_kt,
         )
     except matrix_outer_product.MatrixScheduleError as error:
         raise fail(f"operator {operator.name}", str(error)) from error
@@ -2607,9 +2715,9 @@ def lower_blocked_matmul(
             block_k=block_k,
             row_group_blocks=row_slots,
             column_group_blocks=column_slots,
-            mt=math.lcm(target.mt, 8),
-            nt=math.lcm(target.nt, destination_address_grain),
-            kt=math.lcm(target.kt, source_address_grain),
+            mt=schedule_mt,
+            nt=schedule_nt,
+            kt=schedule_kt,
         )
     except matrix_outer_product.MatrixScheduleError as error:
         raise fail(f"operator {operator.name}", str(error)) from error
@@ -2775,6 +2883,13 @@ def lower_blocked_matmul(
                     weight.dtype,
                     target,
                 )
+                if dip_tile_profile is not None:
+                    product_planning["dip_output_tiling"] = {
+                        "method": "automatic_output_tiling",
+                        "tile": dip_tile_profile.as_dict(),
+                        "source_matrix_shape": [m, k],
+                        "weight_matrix_shape": [k, n],
+                    }
                 product_name = (
                     f"{operator.name}_product_g{group.index}"
                     f"_r{product_step.row.index}"
@@ -3971,7 +4086,21 @@ def lower_simple_operator(
             0,
             31,
         )
-        if _matrix_blocking_requested(
+        dip_tile_profile, _dip_tiling_reason = (
+            matrix_dip_tiling.automatic_tiling_profile(
+                source_dtype=left.dtype,
+                weight_dtype=right.dtype,
+                destination_dtype=destination.dtype,
+                m=left.shape[0],
+                n=right.shape[1],
+                k=left.shape[1],
+                explicit_blocking=any(
+                    name in operator.attributes
+                    for name in _MATRIX_BLOCK_ATTRIBUTES
+                ),
+            )
+        )
+        if dip_tile_profile is not None or _matrix_blocking_requested(
             operator,
             m=left.shape[0],
             n=right.shape[1],
@@ -3986,6 +4115,7 @@ def lower_simple_operator(
                 target,
                 requant_by_shift,
                 tensors,
+                dip_tile_profile=dip_tile_profile,
             )
         return [
             make_matrix_task(
@@ -5252,6 +5382,7 @@ def expand_inline_matrix_task(
                         "matrix": chunk_fields,
                     },
                     flags=task.flags if is_last else {},
+                    planning=dict(task.planning),
                     extra_after=(
                         task.extra_after if previous is None else (previous,)
                     ),
@@ -5642,6 +5773,11 @@ def runtime_metadata(
         operation_offset += len(batch)
     if operation_offset != len(assembled):
         raise fail("runtime", "command batches do not cover the program")
+    dip_assessments = [
+        dict(task.planning["dip_fast_path"])
+        for task in tasks
+        if isinstance(task.planning.get("dip_fast_path"), Mapping)
+    ]
     result = {
         "runtime_version": 2,
         "model_name": model_name,
@@ -5676,6 +5812,11 @@ def runtime_metadata(
         "arithmetic_group_rows": target.arithmetic_group_rows,
         "arithmetic_group_columns": target.arithmetic_group_columns,
         "arithmetic_group_count": target.arithmetic_group_count,
+        "matrix_dip_fast_path": (
+            matrix_dip_tiling.summarize_assessments(
+                dip_assessments
+            )
+        ),
         "command_fifo_max_burst_commands": CMD_FIFO_MAX_BURST_COMMANDS,
         "batches": batches,
         "batch_execution": batch_execution,

@@ -54,7 +54,7 @@ module tb_npu_complex_engine;
 
   npu_single_beat_memory_model #(
     .ADDR_W(20),
-    .MEM_BYTES(4096)
+    .MEM_BYTES(1048576)
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -116,6 +116,39 @@ module tb_npu_complex_engine;
       if (done_fault_addr !== 48'd0)
         $fatal(1, "complex unexpected fault address %012x",
                done_fault_addr);
+    end
+  endtask
+
+  task automatic submit_and_expect_fault(
+    input logic [7:0] expected_status,
+    input logic [47:0] expected_fault_addr
+  );
+    integer timeout;
+    begin
+      timeout = 0;
+      while (!task_ready && timeout < 1000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!task_ready)
+        $fatal(1, "complex task_ready timeout");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 20000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!done_valid)
+        $fatal(1, "complex done timeout");
+      if (done_status !== expected_status)
+        $fatal(1, "complex status %02x expected %02x",
+               done_status, expected_status);
+      if (done_fault_addr !== expected_fault_addr)
+        $fatal(1, "complex fault address %012x expected %012x",
+               done_fault_addr, expected_fault_addr);
     end
   endtask
 
@@ -412,6 +445,36 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h290]),
         $signed(l1.mem['h291])
       );
+
+    l1.mem['hffff8] = 8'h00;
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h000f_fff8, 64'd0, 64'd0,
+      64'h0000_02b0, 32'd1,
+      32'h3f80_0000, 32'd0, 32'd0,
+      32'h3e80_0000, 32'd0
+    );
+    put32('h40, 32'd2);
+    put32('h50, 32'd8);
+    put32('h5c, 32'd8);
+    submit_and_expect_fault(
+      NPU_STATUS_ADDR_FAULT, 48'h0000_0010_0000
+    );
+    if (done_progress != 1)
+      $fatal(1, "complex row overflow progress %0d expected 1",
+             done_progress);
+
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h100, 64'd0, 64'd0, 64'h2c0, 32'd1,
+      32'h3f80_0000, 32'd0, 32'd0,
+      32'h3e80_0000, 32'd0
+    );
+    put32('h40, 32'd2);
+    put32('h50, 32'h0010_0000);
+    submit_and_expect(NPU_STATUS_ADDR_FAULT);
+    if (done_progress != 0)
+      $fatal(1, "complex high stride changed progress");
 
     l1.mem['h230] = 8'h01;
     setup_fp_task(

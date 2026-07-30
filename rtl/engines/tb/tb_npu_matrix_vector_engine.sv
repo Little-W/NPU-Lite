@@ -104,6 +104,7 @@ module tb_npu_matrix_vector_engine;
     .external_write_byte_mask_i(8'd0),
     .external_write_hazard_valid_i(1'b0),
     .external_write_hazard_addr_i(20'd0),
+    .external_write_hazard_all_i(1'b0),
     .bypass_hit_count_o(bypass_hit_count),
     .vector_l1_count_o(vector_l1_count),
     .l1_outstanding_o(l1_outstanding),
@@ -145,12 +146,10 @@ module tb_npu_matrix_vector_engine;
   always #5 clk = ~clk;
 
   initial begin : check_default_array_parameter_forwarding
-    if (dut.GROUP_COUNT != 16 || dut.GROUP_OPERAND_W != 1024)
+    if (dut.GROUP_COUNT != 16 || dut.DIP_ARRAY_N != 4)
       $fatal(1, "Default Matrix/Vector array dimensions are incorrect");
-    if (dut.u_shared_mac.GROUP_COUNT != dut.GROUP_COUNT)
-      $fatal(1, "Array dimensions did not reach the shared MAC");
-    if (dut.u_matrix_dual_context.GROUP_COUNT != dut.GROUP_COUNT)
-      $fatal(1, "Array dimensions did not reach Matrix control");
+    if (dut.MATRIX_LOCAL_GROUPS != 4)
+      $fatal(1, "Matrix request protocol must expose four groups");
   end
 
   function automatic logic [2047:0] build_matrix_desc;
@@ -408,19 +407,16 @@ module tb_npu_matrix_vector_engine;
     if (matrix_pe_grant_count == 0 || vector_pe_grant_count == 0)
       $fatal(
         1,
-        "shared PE did not grant both clients Matrix=%0d Vector=%0d",
+        "local multipliers were not used Matrix=%0d Vector=%0d",
         matrix_pe_grant_count,
         vector_pe_grant_count
       );
-    if (pe_conflict_cycle_count == 0)
-      $fatal(1, "simultaneous tasks produced no PE request conflict");
-    if (
-      matrix_pe_wait_cycle_count == 0 ||
-      vector_pe_wait_cycle_count == 0
-    )
+    if (pe_conflict_cycle_count != 0)
+      $fatal(1, "independent multipliers reported a conflict");
+    if (matrix_pe_wait_cycle_count == 0)
       $fatal(
         1,
-        "round-robin conflict did not stall both clients M=%0d V=%0d",
+        "configured Matrix issue interval was not exercised M=%0d V=%0d",
         matrix_pe_wait_cycle_count,
         vector_pe_wait_cycle_count
       );

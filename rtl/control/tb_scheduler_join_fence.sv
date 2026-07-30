@@ -628,8 +628,8 @@ module tb_scheduler_join_fence;
 
   initial begin
     logic [79:0] fence_payload;
-    logic [63:0] stale_wait_seq;
-    logic [63:0] reused_slot_seq;
+    logic [11:0] stale_wait_command_id;
+    logic [11:0] reused_slot_command_id;
     logic [11:0] temporary_command_id;
     int unsigned cycles;
 
@@ -1113,9 +1113,9 @@ module tb_scheduler_join_fence;
     /*
      * Retain a successful wait-scan record for slot 1, then let that task
      * dispatch, terminate, and release the slot normally.  A new waiter with
-     * a different submit_seq reuses slot 1 while Event 2 remains pending.
+     * a different command ID reuses slot 1 while Event 2 remains pending.
      * Re-presenting the retained record for one edge directly checks that the
-     * submit_seq comparison prevents an old registered decision from changing
+     * command ID comparison prevents an old registered decision from changing
      * the new occupant.
      */
     apply_reset();
@@ -1153,9 +1153,9 @@ module tb_scheduler_join_fence;
     end
     if (!dut.wait_eval_valid_q)
       $fatal(1, "old waiter scan result was not registered");
-    stale_wait_seq = dut.wait_eval_seq_q;
-    if (stale_wait_seq != dut.task_submit_seq_q[1])
-      $fatal(1, "registered old waiter sequence did not match slot 1");
+    stale_wait_command_id = dut.wait_eval_command_id_q;
+    if (stale_wait_command_id != dut.task_command_id_q[1])
+      $fatal(1, "registered old waiter command ID did not match slot 1");
 
     wait_for_dma_dispatch(12'h003);
     complete_dma(12'h003, NPU_STATUS_SUCCESS);
@@ -1174,28 +1174,28 @@ module tb_scheduler_join_fence;
         (dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
         (dut.task_status_q[1] != NPU_STATUS_SUCCESS))
       $fatal(1, "new waiter did not reuse slot 1 in WAIT_EVENT");
-    reused_slot_seq = dut.task_submit_seq_q[1];
-    if (reused_slot_seq == stale_wait_seq)
-      $fatal(1, "reused slot did not receive a new submit_seq");
+    reused_slot_command_id = dut.task_command_id_q[1];
+    if (reused_slot_command_id == stale_wait_command_id)
+      $fatal(1, "reused slot did not receive a new command ID");
 
     @(negedge clk);
     force dut.wait_eval_valid_q = 1'b1;
     force dut.wait_eval_slot_q = 4'd1;
-    force dut.wait_eval_seq_q = stale_wait_seq;
+    force dut.wait_eval_command_id_q = stale_wait_command_id;
     force dut.wait_eval_dependency_success_q = 1'b1;
     force dut.wait_eval_dependency_failed_q = 1'b0;
     @(posedge clk);
     @(negedge clk);
     if ((dut.task_state_q[1] != NPU_TASK_WAIT_EVENT) ||
         (dut.task_status_q[1] != NPU_STATUS_SUCCESS) ||
-        (dut.task_submit_seq_q[1] != reused_slot_seq))
+        (dut.task_command_id_q[1] != reused_slot_command_id))
       $fatal(
         1,
-        "stale wait result changed reused slot state/status/sequence"
+        "stale wait result changed reused slot state/status/command ID"
       );
     release dut.wait_eval_valid_q;
     release dut.wait_eval_slot_q;
-    release dut.wait_eval_seq_q;
+    release dut.wait_eval_command_id_q;
     release dut.wait_eval_dependency_success_q;
     release dut.wait_eval_dependency_failed_q;
 
@@ -1208,15 +1208,10 @@ module tb_scheduler_join_fence;
     );
 
     /*
-     * Queue four DMA tasks across the 64-bit submission-counter wrap while
-     * the first task keeps the engine occupied.  Dispatch must follow
-     * resident age, not the wrapped numeric counter value.
+     * Queue four DMA tasks while the first task keeps the engine occupied.
+     * Dispatch must follow the compact resident age.
      */
     apply_reset();
-    @(negedge clk);
-    force dut.submit_seq_q = 64'hffff_ffff_ffff_fffd;
-    #1;
-    release dut.submit_seq_q;
     submit_command(make_command(
       6'd5, 10'h001, NPU_DTYPE_INT8, dma_payload(),
       8'hff, 8'hff, 8'hff
@@ -1237,9 +1232,8 @@ module tb_scheduler_join_fence;
     if ((dut.task_age_rank_q[0] != 4'd0) ||
         (dut.task_age_rank_q[1] != 4'd1) ||
         (dut.task_age_rank_q[2] != 4'd2) ||
-        (dut.task_age_rank_q[3] != 4'd3) ||
-        (dut.submit_seq_q != 64'd1))
-      $fatal(1, "resident age changed across submit counter wrap");
+        (dut.task_age_rank_q[3] != 4'd3))
+      $fatal(1, "resident age did not follow submission order");
 
     wait_for_dma_stage(12'h002);
     if (!dma_done_ready || (dma_dispatch_id_q != 12'h001))
@@ -1262,8 +1256,8 @@ module tb_scheduler_join_fence;
       acknowledge_task(12'(command_id));
     end
     if (dut.task_table_count_q != 5'd0)
-      $fatal(1, "task count did not return to zero after wrapped queue");
-    $display("PASS: wrapped submit counter preserves oldest dispatch");
+      $fatal(1, "task count did not return to zero after ordered queue");
+    $display("PASS: compact resident age preserves oldest dispatch");
 
     /*
      * Release two different terminal slots through the direct ACK and
@@ -1335,15 +1329,10 @@ module tb_scheduler_join_fence;
 
     /*
      * Keep one Matrix producer and one DMA waiter resident while slot 2 is
-     * submitted, completed, and acknowledged repeatedly.  Starting close
-     * to the counter maximum makes the repetition cross wrap, while the
-     * waiter must retain rank 1 and remain attached to Event 2.
+     * submitted, completed, and acknowledged repeatedly.  The waiter must
+     * retain rank 1 and remain attached to Event 2.
      */
     apply_reset();
-    @(negedge clk);
-    force dut.submit_seq_q = 64'hffff_ffff_ffff_fff0;
-    #1;
-    release dut.submit_seq_q;
     submit_command(make_command(
       6'd12, 10'h001, NPU_DTYPE_INT8, matrix_payload(),
       8'hff, 8'hff, 8'h02
@@ -1374,15 +1363,12 @@ module tb_scheduler_join_fence;
           (dut.task_table_count_q != 5'd2))
         $fatal(1, "slot reuse changed resident waiter age/state");
     end
-    if (dut.submit_seq_q != 64'h0000_0000_0000_0012)
-      $fatal(1, "long reuse test did not cross submit counter wrap");
-
     complete_matrix(12'h001, NPU_STATUS_SUCCESS);
     wait_for_event(2, NPU_EVENT_SUCCESS);
     wait_for_dma_dispatch(12'h002);
     complete_dma(12'h002, NPU_STATUS_SUCCESS);
     $display(
-      "PASS: WAIT_EVENT survives long slot reuse across counter wrap"
+      "PASS: WAIT_EVENT survives long slot reuse"
     );
 
     apply_reset();

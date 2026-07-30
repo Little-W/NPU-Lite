@@ -1,5 +1,5 @@
 module npu_mv_memory_path #(
-  parameter int unsigned RESPONSE_TAG_DEPTH = 8,
+  parameter int unsigned RESPONSE_TAG_DEPTH = 2,
   parameter int unsigned BYPASS_ENTRIES = 8,
   localparam int unsigned TAG_COUNT_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
@@ -54,6 +54,7 @@ module npu_mv_memory_path #(
   input  logic [7:0]                 external_write_byte_mask_i,
   input  logic                       external_write_hazard_valid_i,
   input  logic [19:0]                external_write_hazard_addr_i,
+  input  logic                       external_write_hazard_all_i,
 
   output logic [31:0]                bypass_hit_count_o,
   output logic [31:0]                vector_l1_count_o,
@@ -69,6 +70,24 @@ module npu_mv_memory_path #(
   logic [63:0] arb_vector_rsp_rdata;
   logic [2:0] arb_vector_rsp_status;
   logic arb_protocol_error;
+
+  logic matrix_hold_valid_q;
+  logic matrix_hold_write_q;
+  logic [19:0] matrix_hold_addr_q;
+  logic [63:0] matrix_hold_wdata_q;
+  logic [7:0] matrix_hold_wstrb_q;
+  logic matrix_path_req_ready;
+  logic matrix_input_accept;
+
+  logic vector_hold_valid_q;
+  logic vector_hold_write_q;
+  logic [19:0] vector_hold_addr_q;
+  logic [63:0] vector_hold_wdata_q;
+  logic [7:0] vector_hold_wstrb_q;
+  logic vector_hold_force_l1_q;
+  logic vector_path_req_ready;
+  logic vector_input_accept;
+  logic vector_request_accept;
 
   logic bypass_lookup_hit;
   logic [63:0] bypass_lookup_data;
@@ -93,13 +112,10 @@ module npu_mv_memory_path #(
   logic vector_write_accept;
   logic vector_forward_response_accept;
   logic [TAG_COUNT_W-1:0] vector_forward_count_q;
-  logic bypass_read_allowed;
   logic vector_write_invalidate_q;
   logic [19:0] vector_write_invalidate_addr_q;
   logic [7:0] vector_write_invalidate_mask_q;
-  logic cache_external_write_valid;
-  logic [19:0] cache_external_write_addr;
-  logic [7:0] cache_external_write_mask;
+  logic bypass_read_allowed;
   logic local_protocol_error_q;
   logic matrix_write_order_hazard;
 
@@ -117,6 +133,19 @@ module npu_mv_memory_path #(
     (local_rsp_valid_q && vector_rsp_ready_i);
 
   /*
+   * Each engine writes into a one-entry request holder.  The ready returned
+   * to an engine depends only on that holder's valid bit; cache lookup,
+   * invalidation, arbitration, and downstream backpressure begin after the
+   * request has been registered.
+   */
+  assign matrix_req_ready_o = !matrix_hold_valid_q;
+  assign vector_req_ready_o = !vector_hold_valid_q;
+  assign matrix_input_accept =
+    matrix_req_valid_i && matrix_req_ready_o;
+  assign vector_input_accept =
+    vector_req_valid_i && vector_req_ready_o;
+
+  /*
    * A cache entry is used only after all eight bytes in the requested L1
    * beat have been written by Matrix.  The existing engine request port
    * carries an aligned beat address and does not expose the element byte
@@ -125,19 +154,26 @@ module npu_mv_memory_path #(
   assign matrix_write_order_hazard =
     matrix_pending_write_hazard_i ||
     (
-      matrix_req_valid_i &&
+      matrix_hold_valid_q &&
+      matrix_hold_write_q &&
+      matrix_hold_addr_q[19:3] == vector_hold_addr_q[19:3]
+    ) ||
+    (
+      matrix_input_accept &&
       matrix_req_write_i &&
-      matrix_req_addr_i[19:3] == vector_req_addr_i[19:3]
+      matrix_req_addr_i[19:3] == vector_hold_addr_q[19:3]
     );
 
   assign bypass_read_allowed =
     bypass_lookup_hit &&
     vector_forward_count_q == 0 &&
+    !vector_hold_force_l1_q &&
     !matrix_write_order_hazard &&
+    !external_write_hazard_all_i &&
     !(
       external_write_hazard_valid_i &&
       external_write_hazard_addr_i[19:3] ==
-        vector_req_addr_i[19:3]
+        vector_hold_addr_q[19:3]
     );
 
   npu_mv_bypass_cache #(
@@ -150,44 +186,49 @@ module npu_mv_memory_path #(
     .matrix_write_data_i(matrix_meta_data_q[matrix_meta_head_q]),
     .matrix_write_strb_i(matrix_meta_strb_q[matrix_meta_head_q]),
     .matrix_request_write_valid_i(
-      matrix_request_accept && matrix_req_write_i
+      matrix_request_accept && matrix_hold_write_q
     ),
-    .matrix_request_write_addr_i(matrix_req_addr_i),
-    .matrix_request_write_byte_mask_i(matrix_req_wstrb_i),
-    .lookup_valid_i(vector_req_valid_i && !vector_req_write_i),
-    .lookup_addr_i(vector_req_addr_i),
+    .matrix_request_write_addr_i(matrix_hold_addr_q),
+    .matrix_request_write_byte_mask_i(matrix_hold_wstrb_q),
+    .lookup_valid_i(vector_hold_valid_q && !vector_hold_write_q),
+    .lookup_addr_i(vector_hold_addr_q),
     .lookup_byte_mask_i(8'hff),
     .lookup_consume_i(1'b0),
     .lookup_hit_o(bypass_lookup_hit),
     .lookup_data_o(bypass_lookup_data),
     .lookup_valid_bytes_o(bypass_lookup_valid_bytes),
     .clear_i(bypass_clear_i),
-    .external_write_valid_i(cache_external_write_valid),
-    .external_write_addr_i(cache_external_write_addr),
-    .external_write_byte_mask_i(cache_external_write_mask),
+    .external_write_valid_i(external_write_valid_i),
+    .external_write_addr_i(external_write_addr_i),
+    .external_write_byte_mask_i(external_write_byte_mask_i),
+    .vector_write_valid_i(vector_write_invalidate_q),
+    .vector_write_addr_i(vector_write_invalidate_addr_q),
+    .vector_write_byte_mask_i(vector_write_invalidate_mask_q),
     .occupancy_o(bypass_occupancy_o)
   );
 
   assign arb_vector_req_valid =
-    vector_req_valid_i &&
+    vector_hold_valid_q &&
     !matrix_write_order_hazard &&
-    (vector_req_write_i || !bypass_read_allowed);
+    (vector_hold_write_q || !bypass_read_allowed);
 
-  assign vector_req_ready_o =
+  assign vector_path_req_ready =
     matrix_write_order_hazard ? 1'b0 :
-    (!vector_req_write_i && bypass_read_allowed) ?
+    (!vector_hold_write_q && bypass_read_allowed) ?
       local_rsp_available : arb_vector_req_ready;
 
   assign local_read_accept =
-    vector_req_valid_i &&
-    !vector_req_write_i &&
+    vector_hold_valid_q &&
+    !vector_hold_write_q &&
     bypass_read_allowed &&
-    vector_req_ready_o;
+    vector_path_req_ready;
 
   assign vector_forward_accept =
     arb_vector_req_valid && arb_vector_req_ready;
   assign vector_write_accept =
-    vector_forward_accept && vector_req_write_i;
+    vector_forward_accept && vector_hold_write_q;
+  assign vector_request_accept =
+    local_read_accept || vector_forward_accept;
   assign vector_forward_response_accept =
     arb_vector_rsp_valid && arb_vector_rsp_ready;
 
@@ -216,22 +257,22 @@ module npu_mv_memory_path #(
     .clk_i(clk_i),
     .reset_n(reset_n),
     .protocol_error_clear_i(protocol_error_clear_i),
-    .matrix_req_valid_i(matrix_req_valid_i),
-    .matrix_req_ready_o(matrix_req_ready_o),
-    .matrix_req_write_i(matrix_req_write_i),
-    .matrix_req_addr_i(matrix_req_addr_i),
-    .matrix_req_wdata_i(matrix_req_wdata_i),
-    .matrix_req_wstrb_i(matrix_req_wstrb_i),
+    .matrix_req_valid_i(matrix_hold_valid_q),
+    .matrix_req_ready_o(matrix_path_req_ready),
+    .matrix_req_write_i(matrix_hold_write_q),
+    .matrix_req_addr_i(matrix_hold_addr_q),
+    .matrix_req_wdata_i(matrix_hold_wdata_q),
+    .matrix_req_wstrb_i(matrix_hold_wstrb_q),
     .matrix_rsp_valid_o(matrix_rsp_valid_o),
     .matrix_rsp_ready_i(matrix_rsp_ready_i),
     .matrix_rsp_rdata_o(matrix_rsp_rdata_o),
     .matrix_rsp_status_o(matrix_rsp_status_o),
     .vector_req_valid_i(arb_vector_req_valid),
     .vector_req_ready_o(arb_vector_req_ready),
-    .vector_req_write_i(vector_req_write_i),
-    .vector_req_addr_i(vector_req_addr_i),
-    .vector_req_wdata_i(vector_req_wdata_i),
-    .vector_req_wstrb_i(vector_req_wstrb_i),
+    .vector_req_write_i(vector_hold_write_q),
+    .vector_req_addr_i(vector_hold_addr_q),
+    .vector_req_wdata_i(vector_hold_wdata_q),
+    .vector_req_wstrb_i(vector_hold_wstrb_q),
     .vector_rsp_valid_o(arb_vector_rsp_valid),
     .vector_rsp_ready_i(arb_vector_rsp_ready),
     .vector_rsp_rdata_o(arb_vector_rsp_rdata),
@@ -251,7 +292,7 @@ module npu_mv_memory_path #(
   );
 
   assign matrix_request_accept =
-    matrix_req_valid_i && matrix_req_ready_o;
+    matrix_hold_valid_q && matrix_path_req_ready;
   assign matrix_response_accept =
     matrix_rsp_valid_o && matrix_rsp_ready_i;
   assign matrix_cache_fill =
@@ -261,23 +302,22 @@ module npu_mv_memory_path #(
     matrix_meta_fill_q[matrix_meta_head_q] &&
     matrix_rsp_status_o == 3'd0;
 
-  assign cache_external_write_valid =
-    external_write_valid_i ||
-    vector_write_invalidate_q;
-  assign cache_external_write_addr =
-    vector_write_invalidate_q ?
-      vector_write_invalidate_addr_q :
-      external_write_addr_i;
-  assign cache_external_write_mask =
-    vector_write_invalidate_q ?
-      vector_write_invalidate_mask_q :
-      external_write_byte_mask_i;
-
   assign protocol_error_o =
     arb_protocol_error || local_protocol_error_q;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
+      matrix_hold_valid_q <= 1'b0;
+      matrix_hold_write_q <= 1'b0;
+      matrix_hold_addr_q <= 20'd0;
+      matrix_hold_wdata_q <= 64'd0;
+      matrix_hold_wstrb_q <= 8'd0;
+      vector_hold_valid_q <= 1'b0;
+      vector_hold_write_q <= 1'b0;
+      vector_hold_addr_q <= 20'd0;
+      vector_hold_wdata_q <= 64'd0;
+      vector_hold_wstrb_q <= 8'd0;
+      vector_hold_force_l1_q <= 1'b0;
       local_rsp_valid_q <= 1'b0;
       local_rsp_data_q <= 64'd0;
       matrix_meta_head_q <= '0;
@@ -302,11 +342,51 @@ module npu_mv_memory_path #(
         matrix_meta_strb_q[meta_index] <= 8'd0;
       end
     end else begin
+      if (matrix_input_accept) begin
+        matrix_hold_valid_q <= 1'b1;
+        matrix_hold_write_q <= matrix_req_write_i;
+        matrix_hold_addr_q <= matrix_req_addr_i;
+        matrix_hold_wdata_q <= matrix_req_wdata_i;
+        matrix_hold_wstrb_q <= matrix_req_wstrb_i;
+      end else if (matrix_request_accept) begin
+        matrix_hold_valid_q <= 1'b0;
+      end
+
+      if (vector_input_accept) begin
+        vector_hold_valid_q <= 1'b1;
+        vector_hold_write_q <= vector_req_write_i;
+        vector_hold_addr_q <= vector_req_addr_i;
+        vector_hold_wdata_q <= vector_req_wdata_i;
+        vector_hold_wstrb_q <= vector_req_wstrb_i;
+        vector_hold_force_l1_q <=
+          external_write_hazard_all_i ||
+          (
+            external_write_hazard_valid_i &&
+            external_write_hazard_addr_i[19:3] ==
+              vector_req_addr_i[19:3]
+          );
+      end else if (vector_request_accept) begin
+        vector_hold_valid_q <= 1'b0;
+        vector_hold_force_l1_q <= 1'b0;
+      end else if (
+        vector_hold_valid_q &&
+        (
+          external_write_hazard_all_i ||
+          (
+            external_write_hazard_valid_i &&
+            external_write_hazard_addr_i[19:3] ==
+              vector_hold_addr_q[19:3]
+          )
+        )
+      ) begin
+        vector_hold_force_l1_q <= 1'b1;
+      end
+
       vector_write_invalidate_q <= vector_write_accept;
-      if (vector_write_accept)
-        vector_write_invalidate_addr_q <= vector_req_addr_i;
-      if (vector_write_accept)
-        vector_write_invalidate_mask_q <= vector_req_wstrb_i;
+      if (vector_write_accept) begin
+        vector_write_invalidate_addr_q <= vector_hold_addr_q;
+        vector_write_invalidate_mask_q <= vector_hold_wstrb_q;
+      end
 
       if (local_rsp_valid_q && vector_rsp_ready_i)
         local_rsp_valid_q <= 1'b0;
@@ -352,14 +432,14 @@ module npu_mv_memory_path #(
           (
             (
               matrix_request_accept &&
-              matrix_req_write_i &&
+              matrix_hold_write_q &&
               matrix_meta_addr_q[invalidate_index][19:3] ==
-                matrix_req_addr_i[19:3]
+                matrix_hold_addr_q[19:3]
             ) ||
             (
               vector_write_accept &&
               matrix_meta_addr_q[invalidate_index][19:3] ==
-                vector_req_addr_i[19:3]
+                vector_hold_addr_q[19:3]
             ) ||
             (
               external_write_valid_i &&
@@ -379,15 +459,15 @@ module npu_mv_memory_path #(
           local_protocol_error_q <= 1'b1;
         else begin
           matrix_meta_write_q[matrix_meta_tail_q] <=
-            matrix_req_write_i;
+            matrix_hold_write_q;
           matrix_meta_fill_q[matrix_meta_tail_q] <=
-            matrix_req_write_i;
+            matrix_hold_write_q;
           matrix_meta_addr_q[matrix_meta_tail_q] <=
-            matrix_req_addr_i;
+            matrix_hold_addr_q;
           matrix_meta_data_q[matrix_meta_tail_q] <=
-            matrix_req_wdata_i;
+            matrix_hold_wdata_q;
           matrix_meta_strb_q[matrix_meta_tail_q] <=
-            matrix_req_wstrb_i;
+            matrix_hold_wstrb_q;
           matrix_meta_tail_q <=
             next_matrix_meta_ptr(matrix_meta_tail_q);
         end

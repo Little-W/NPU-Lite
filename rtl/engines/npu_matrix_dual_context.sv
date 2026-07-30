@@ -185,7 +185,6 @@ module npu_matrix_dual_context #(
     .protocol_error_o(dispatch_protocol_error)
   );
 
-  assign context_local_psum_valid[1] = 1'b0;
 
   npu_matrix_multi_dtype_outer_engine #(
     .LOCAL_PSUM_ENABLE(1'b1),
@@ -248,6 +247,7 @@ module npu_matrix_dual_context #(
     .opcode_i(opcode_i),
     .command_id_i(command_id_i),
     .desc_i(desc_i),
+    .local_psum_valid_o(context_local_psum_valid[1]),
     .pe_req_valid_o(context_pe_req_valid[1]),
     .pe_req_ready_i(context_pe_req_ready[1]),
     .pe_req_local_tag_o(context_pe_req_tag[1]),

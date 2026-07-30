@@ -39,6 +39,9 @@ module npu_mv_bypass_cache #(
   input  logic                       external_write_valid_i,
   input  logic [19:0]                external_write_addr_i,
   input  logic [7:0]                 external_write_byte_mask_i,
+  input  logic                       vector_write_valid_i,
+  input  logic [19:0]                vector_write_addr_i,
+  input  logic [7:0]                 vector_write_byte_mask_i,
 
   output logic [OCCUPANCY_W-1:0]     occupancy_o
 );
@@ -68,17 +71,27 @@ module npu_mv_bypass_cache #(
     matrix_request_write_addr_i[19:3];
   wire [16:0] lookup_tag = lookup_addr_i[19:3];
   wire [16:0] external_write_tag = external_write_addr_i[19:3];
+  wire [16:0] vector_write_tag = vector_write_addr_i[19:3];
   wire unused_address_low_bits = ^{
     matrix_write_addr_i[2:0],
     matrix_request_write_addr_i[2:0],
     lookup_addr_i[2:0],
-    external_write_addr_i[2:0]
+    external_write_addr_i[2:0],
+    vector_write_addr_i[2:0]
   };
+  wire [7:0] concurrent_write_mask =
+    (
+      external_write_valid_i &&
+      external_write_tag == matrix_write_tag ?
+        external_write_byte_mask_i : 8'd0
+    ) |
+    (
+      vector_write_valid_i &&
+      vector_write_tag == matrix_write_tag ?
+        vector_write_byte_mask_i : 8'd0
+    );
   wire [7:0] matrix_write_effective_strb =
-    external_write_valid_i &&
-    external_write_tag == matrix_write_tag ?
-      matrix_write_strb_i & ~external_write_byte_mask_i :
-      matrix_write_strb_i;
+    matrix_write_strb_i & ~concurrent_write_mask;
 
   function automatic logic [ENTRY_IDX_W-1:0] next_entry(
     input logic [ENTRY_IDX_W-1:0] current
@@ -136,6 +149,20 @@ module npu_mv_bypass_cache #(
           end
         end
       end
+      if (vector_write_valid_i) begin
+        for (integer entry = 0; entry < ENTRIES; entry++) begin
+          if (
+            entry_stage_valid[entry] &&
+            entry_stage_tag[entry] == vector_write_tag
+          ) begin
+            entry_stage_bytes[entry] =
+              entry_stage_bytes[entry] &
+              ~vector_write_byte_mask_i;
+            if (entry_stage_bytes[entry] == 0)
+              entry_stage_valid[entry] = 1'b0;
+          end
+        end
+      end
 
       for (integer entry = 0; entry < ENTRIES; entry++) begin
         if (
@@ -180,9 +207,10 @@ module npu_mv_bypass_cache #(
   end
 
   /*
-   * Lookup does not depend on acceptance of a new Matrix request.  The
-   * parent memory path separately blocks a same-beat local read while that
-   * request is live.  This keeps the L1 arbitration ready path acyclic.
+   * Lookup uses only the state captured at the preceding clock edge.
+   * Same-cycle fills and state updates take effect on the following lookup.
+   * External and Vector writes suppress a matching hit immediately so a
+   * request cannot consume bytes that are being invalidated.
    */
   always_comb begin : form_lookup
     lookup_match_found = 1'b0;
@@ -194,20 +222,32 @@ module npu_mv_bypass_cache #(
     for (integer entry = 0; entry < ENTRIES; entry++) begin
       if (
         !lookup_match_found &&
-        entry_stage_valid[entry] &&
-        entry_stage_tag[entry] == lookup_tag
+        entry_valid_q[entry] &&
+        entry_tag_q[entry] == lookup_tag
       ) begin
         lookup_match_found = 1'b1;
         lookup_index = ENTRY_IDX_W'(entry);
       end
     end
 
-    if (lookup_valid_i && lookup_match_found) begin
-      lookup_data_o = entry_stage_data[lookup_index];
-      lookup_valid_bytes_o = entry_stage_bytes[lookup_index];
+    if (
+      lookup_valid_i &&
+      lookup_match_found &&
+      !clear_i &&
+      !(
+        external_write_valid_i &&
+        external_write_tag == lookup_tag
+      ) &&
+      !(
+        vector_write_valid_i &&
+        vector_write_tag == lookup_tag
+      )
+    ) begin
+      lookup_data_o = entry_data_q[lookup_index];
+      lookup_valid_bytes_o = entry_bytes_q[lookup_index];
       lookup_hit_o =
         lookup_byte_mask_i != 0 &&
-        (entry_stage_bytes[lookup_index] & lookup_byte_mask_i) ==
+        (entry_bytes_q[lookup_index] & lookup_byte_mask_i) ==
           lookup_byte_mask_i;
     end
   end

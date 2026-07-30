@@ -24,6 +24,9 @@ module tb_npu_mv_bypass_cache;
   logic external_write_valid_i;
   logic [19:0] external_write_addr_i;
   logic [7:0] external_write_byte_mask_i;
+  logic vector_write_valid_i;
+  logic [19:0] vector_write_addr_i;
+  logic [7:0] vector_write_byte_mask_i;
   logic [$clog2(ENTRIES + 1)-1:0] occupancy_o;
 
   npu_mv_bypass_cache #(
@@ -51,6 +54,9 @@ module tb_npu_mv_bypass_cache;
     .external_write_valid_i(external_write_valid_i),
     .external_write_addr_i(external_write_addr_i),
     .external_write_byte_mask_i(external_write_byte_mask_i),
+    .vector_write_valid_i(vector_write_valid_i),
+    .vector_write_addr_i(vector_write_addr_i),
+    .vector_write_byte_mask_i(vector_write_byte_mask_i),
     .occupancy_o(occupancy_o)
   );
 
@@ -81,6 +87,9 @@ module tb_npu_mv_bypass_cache;
       external_write_valid_i = 1'b0;
       external_write_addr_i = 20'd0;
       external_write_byte_mask_i = 8'hff;
+      vector_write_valid_i = 1'b0;
+      vector_write_addr_i = 20'd0;
+      vector_write_byte_mask_i = 8'hff;
       reset_n = 1'b0;
       repeat (3) @(posedge clk_i);
       @(negedge clk_i);
@@ -157,8 +166,8 @@ module tb_npu_mv_bypass_cache;
     );
 
     /*
-     * A lookup in the same cycle as the upper-half write sees the merged
-     * value.  Consuming all requested bytes removes the entry at the edge.
+     * A fill becomes visible after the clock edge.  The lookup therefore
+     * sees the preceding partial entry during the fill cycle.
      */
     @(negedge clk_i);
     matrix_write_valid_i = 1'b1;
@@ -170,18 +179,22 @@ module tb_npu_mv_bypass_cache;
     lookup_byte_mask_i = 8'hff;
     lookup_consume_i = 1'b1;
     #1;
-    if (!lookup_hit_o ||
-        lookup_data_o != 64'h8877_6655_4433_2211 ||
-        lookup_valid_bytes_o != 8'hff)
-      fail("same-cycle fill, merge, and lookup ordering failed");
+    if (lookup_hit_o ||
+        lookup_data_o != 64'h0000_0000_4433_2211 ||
+        lookup_valid_bytes_o != 8'h0f)
+      fail("fill was visible before its capture edge");
     @(posedge clk_i);
     #1;
     matrix_write_valid_i = 1'b0;
     matrix_write_strb_i = 8'd0;
     lookup_valid_i = 1'b0;
     lookup_consume_i = 1'b0;
-    if (occupancy_o != 0)
-      fail("full-byte consume did not release the entry");
+    if (occupancy_o != 1)
+      fail("merged entry was not retained after the fill");
+    check_lookup(
+      20'h00104, 8'hff, 1'b1,
+      64'h8877_6655_4433_2211, 8'hff, 1'b1
+    );
 
     /*
      * Same-address write forwarding updates only selected bytes and remains
@@ -201,14 +214,18 @@ module tb_npu_mv_bypass_cache;
     lookup_consume_i = 1'b0;
     #1;
     if (!lookup_hit_o ||
-        lookup_data_o != 64'h1122_3344_aabb_7788 ||
+        lookup_data_o != 64'h1122_3344_5566_7788 ||
         lookup_valid_bytes_o != 8'hff)
-      fail("same-address read-after-write forwarding failed");
+      fail("same-cycle write changed the registered lookup state");
     @(posedge clk_i);
     #1;
     matrix_write_valid_i = 1'b0;
     matrix_write_strb_i = 8'd0;
     lookup_valid_i = 1'b0;
+    check_lookup(
+      20'h00187, 8'hff, 1'b1,
+      64'h1122_3344_aabb_7788, 8'hff, 1'b0
+    );
 
     /*
      * Consumption is byte granular.  Consumed low bytes miss afterward,
@@ -285,14 +302,17 @@ module tb_npu_mv_bypass_cache;
     lookup_addr_i = 20'h00287;
     lookup_byte_mask_i = 8'hff;
     #1;
-    if (!lookup_hit_o ||
-        lookup_data_o != 64'h2222_2222_2222_2222)
-      fail("different-beat invalidate and fill did not run together");
+    if (lookup_hit_o || lookup_valid_bytes_o != 0)
+      fail("new fill was visible before its capture edge");
     @(posedge clk_i);
     #1;
     external_write_valid_i = 1'b0;
     matrix_write_valid_i = 1'b0;
     lookup_valid_i = 1'b0;
+    check_lookup(
+      20'h00287, 8'hff, 1'b1,
+      64'h2222_2222_2222_2222, 8'hff, 1'b0
+    );
     check_lookup(
       20'h00240, 8'hff, 1'b0, 64'd0, 8'd0, 1'b0
     );
@@ -334,12 +354,8 @@ module tb_npu_mv_bypass_cache;
     lookup_addr_i = 20'h002d0;
     lookup_byte_mask_i = 8'hf0;
     #1;
-    if (
-      !lookup_hit_o ||
-      lookup_data_o != 64'h8877_6655_4433_2211 ||
-      lookup_valid_bytes_o != 8'hff
-    )
-      fail("response fill was not visible before request update");
+    if (lookup_hit_o || lookup_valid_bytes_o != 0)
+      fail("response fill was visible before its capture edge");
     @(posedge clk_i);
     #1;
     matrix_write_valid_i = 1'b0;
@@ -380,12 +396,8 @@ module tb_npu_mv_bypass_cache;
     lookup_addr_i = 20'h002e0;
     lookup_byte_mask_i = 8'hff;
     #1;
-    if (
-      !lookup_hit_o ||
-      lookup_data_o != 64'hffff_eeee_dddd_cccc ||
-      lookup_valid_bytes_o != 8'hff
-    )
-      fail("response fill was not formed before request update");
+    if (lookup_hit_o || lookup_valid_bytes_o != 0)
+      fail("response fill was visible before its capture edge");
     @(posedge clk_i);
     #1;
     matrix_write_valid_i = 1'b0;

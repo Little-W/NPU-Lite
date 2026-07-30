@@ -7,10 +7,13 @@ module npu_single_core_top #(
     parameter int unsigned AXI_M_ADDR_W = 40,
     parameter int unsigned L1_BYTES     = 1 << 20,
     parameter int unsigned L1_BANKS     = 16,
-    parameter int unsigned TASK_SLOTS   = 16,
+    parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
-    parameter int unsigned BASE_MUL_COLS = 16
+    parameter int unsigned BASE_MUL_COLS = 16,
+    parameter int unsigned DIP_ARRAY_N = BASE_MUL_ROWS / 4,
+    parameter int unsigned MATRIX_LOCAL_ROWS = 4,
+    parameter int unsigned MATRIX_LOCAL_COLS = 16
 ) (
     input  logic                       core_clk_i,
     input  logic                       noc_clk_i,
@@ -247,7 +250,7 @@ module npu_single_core_top #(
     logic [2:0] mv_l1_rsp_status;
     logic [31:0] mv_bypass_hit_count;
     logic [31:0] mv_vector_l1_count;
-    logic [3:0] mv_l1_outstanding;
+    logic [1:0] mv_l1_outstanding;
     logic [1:0] mv_bypass_occupancy;
     logic mv_protocol_error;
     logic mv_external_write_valid_q;
@@ -255,6 +258,7 @@ module npu_single_core_top #(
     logic [7:0] mv_external_write_wstrb_q;
     logic mv_external_write_hazard_valid;
     logic [19:0] mv_external_write_hazard_addr;
+    logic mv_external_write_hazard_all;
     logic [31:0] mv_matrix_pe_grant_count;
     logic [31:0] mv_vector_pe_grant_count;
     logic [31:0] mv_matrix_pe_wait_cycle_count;
@@ -386,18 +390,25 @@ module npu_single_core_top #(
         (|(l1_req_valid & l1_req_ready));
 
     always_comb begin
+        logic [2:0] write_candidates;
+        write_candidates = {
+            complex_l1_req_valid && complex_l1_req_write,
+            dma_l1_req_valid && dma_l1_req_write,
+            fe_l1_req_valid && fe_l1_req_write
+        };
         mv_external_write_hazard_valid = 1'b0;
         mv_external_write_hazard_addr = 20'd0;
-        if (fe_l1_req_valid && fe_l1_req_write) begin
+        mv_external_write_hazard_all =
+            (write_candidates[0] && write_candidates[1]) ||
+            (write_candidates[0] && write_candidates[2]) ||
+            (write_candidates[1] && write_candidates[2]);
+        if (write_candidates[0]) begin
             mv_external_write_hazard_valid = 1'b1;
             mv_external_write_hazard_addr = fe_l1_req_addr;
-        end else if (dma_l1_req_valid && dma_l1_req_write) begin
+        end else if (write_candidates[1]) begin
             mv_external_write_hazard_valid = 1'b1;
             mv_external_write_hazard_addr = dma_l1_req_addr;
-        end else if (
-            complex_l1_req_valid &&
-            complex_l1_req_write
-        ) begin
+        end else if (write_candidates[2]) begin
             mv_external_write_hazard_valid = 1'b1;
             mv_external_write_hazard_addr = complex_l1_req_addr;
         end
@@ -895,10 +906,13 @@ module npu_single_core_top #(
     );
 
     npu_matrix_vector_engine #(
-        .RESPONSE_TAG_DEPTH(8),
+        .RESPONSE_TAG_DEPTH(2),
         .BYPASS_ENTRIES(2),
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
-        .BASE_MUL_COLS(BASE_MUL_COLS)
+        .BASE_MUL_COLS(BASE_MUL_COLS),
+        .DIP_ARRAY_N(DIP_ARRAY_N),
+        .MATRIX_LOCAL_ROWS(MATRIX_LOCAL_ROWS),
+        .MATRIX_LOCAL_COLS(MATRIX_LOCAL_COLS)
     ) u_matrix_vector_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
@@ -943,6 +957,9 @@ module npu_single_core_top #(
         ),
         .external_write_hazard_addr_i(
             mv_external_write_hazard_addr
+        ),
+        .external_write_hazard_all_i(
+            mv_external_write_hazard_all
         ),
         .bypass_hit_count_o(mv_bypass_hit_count),
         .vector_l1_count_o(mv_vector_l1_count),

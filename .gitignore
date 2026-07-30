@@ -2,4 +2,5 @@
 *.pyc
 __pycache__/
 .pytest_cache/
+.Xil/
 hs_err_pid*.log

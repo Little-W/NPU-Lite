@@ -19,14 +19,6 @@ rtl_snapshot/dip/dip_data_preprocess.sv
 rtl_snapshot/dip/dip_gemm_core.sv
 
 rtl_snapshot/engines/npu_dma_engine.sv
-rtl_snapshot/engines/npu_matrix_base_mul4.sv
-rtl_snapshot/engines/npu_shared_mac_base_mul_stage.sv
-rtl_snapshot/engines/npu_shared_mac_precision_compose.sv
-rtl_snapshot/engines/npu_shared_mac_matrix_sum_tree.sv
-rtl_snapshot/engines/npu_shared_mac_vector_product_pack.sv
-rtl_snapshot/engines/npu_shared_mac_result_register.sv
-rtl_snapshot/engines/npu_shared_mac_group.sv
-rtl_snapshot/engines/npu_shared_mac_pe_array.sv
 rtl_snapshot/engines/npu_matrix_scalar_engine.sv
 rtl_snapshot/engines/npu_matrix_outer_engine.sv
 rtl_snapshot/engines/npu_matrix_segmented_adder64.sv
@@ -38,16 +30,13 @@ rtl_snapshot/engines/npu_matrix_outer_operand_buffer.sv
 rtl_snapshot/engines/npu_matrix_outer_operand_packer.sv
 rtl_snapshot/engines/npu_matrix_outer_output_stage.sv
 rtl_snapshot/engines/npu_matrix_multi_dtype_outer_engine.sv
+rtl_snapshot/engines/npu_matrix_dip_engine.sv
 rtl_snapshot/engines/npu_matrix_engine.sv
-rtl_snapshot/engines/npu_matrix_context_dispatch.sv
-rtl_snapshot/engines/npu_matrix_context_pe_router.sv
-rtl_snapshot/engines/npu_matrix_context_l1_router.sv
 rtl_snapshot/engines/npu_mv_l1_request_fifo.sv
-rtl_snapshot/engines/npu_matrix_context_l1_request_stage.sv
-rtl_snapshot/engines/npu_matrix_dual_context.sv
 rtl_snapshot/engines/npu_vector_packed_mul.sv
+rtl_snapshot/engines/npu_matrix_local_mul.sv
+rtl_snapshot/engines/npu_vector_local_mul.sv
 rtl_snapshot/engines/npu_vector_engine.sv
-rtl_snapshot/engines/npu_mv_shared_mac.sv
 rtl_snapshot/engines/npu_mv_l1_arbiter.sv
 rtl_snapshot/engines/npu_mv_bypass_cache.sv
 rtl_snapshot/engines/npu_mv_memory_path.sv

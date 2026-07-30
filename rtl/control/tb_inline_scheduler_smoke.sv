@@ -63,6 +63,7 @@ module tb_inline_scheduler_smoke;
   logic task_ack_ready;
   logic scheduler_idle;
   logic scheduler_quiescent;
+  logic [3:0] engine_quiescent;
   logic [15:0] task_occupancy;
   logic [127:0] decode_cmd;
   logic decode_valid;
@@ -340,7 +341,7 @@ module tb_inline_scheduler_smoke;
     .matrix_done_protocol_error_o(matrix_done_protocol_error),
     .scheduler_idle_o(scheduler_idle),
     .scheduler_quiescent_o(scheduler_quiescent),
-    .engine_quiescent_o(),
+    .engine_quiescent_o(engine_quiescent),
     .task_occupancy_o(task_occupancy)
   );
 
@@ -863,7 +864,8 @@ module tb_inline_scheduler_smoke;
         task_query_fault, task_query_progress, task_query_tag,
         task_query_signal, task_query_error, task_query_flags,
         task_ack_ready, matrix_done_protocol_error,
-        scheduler_idle, scheduler_quiescent, task_occupancy,
+        scheduler_idle, scheduler_quiescent, engine_quiescent,
+        task_occupancy,
         decode_cmd, decode_valid, decode_engine, decode_opcode, decode_desc
       }
     );
