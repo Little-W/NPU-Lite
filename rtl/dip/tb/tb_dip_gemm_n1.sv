@@ -27,6 +27,7 @@ module tb_dip_gemm_n1;
     .clk_i(clk),
     .reset_n(reset_n),
     .mode_i(mode),
+    .row_count_i(9'(ARRAY_N)),
     .b_raw_row_valid_i(b_valid),
     .b_raw_row_ready_o(b_ready),
     .b_raw_row_i(b_row),

@@ -32,6 +32,8 @@ module npu_matrix_dip_engine #(
 
   localparam int unsigned CORE_ARRAY_N = ARRAY_N;
   localparam int unsigned MAX_LOGICAL_N = CORE_ARRAY_N;
+  localparam int unsigned STREAM_ROWS = 256;
+  localparam int unsigned STREAM_INDEX_W = $clog2(STREAM_ROWS);
   localparam int unsigned DIP_ACCUM_ROW_W = CORE_ARRAY_N * 2 * 64;
   localparam int unsigned ROW_INDEX_W = $clog2(MAX_LOGICAL_N);
   localparam int unsigned ROW_BIT_INDEX_W =
@@ -53,8 +55,11 @@ module npu_matrix_dip_engine #(
     ST_A_REQ,
     ST_A_RSP,
     ST_A_SEND,
+    ST_A_PREFETCH_WRITE,
+    ST_A_STREAM,
     ST_WAIT_RESULT,
     ST_WRITE_ROW_LOAD,
+    ST_WRITE_ROW_WAIT,
     ST_WRITE_INIT,
     ST_WRITE_REQ,
     ST_WRITE_RSP,
@@ -69,7 +74,7 @@ module npu_matrix_dip_engine #(
   logic [31:0] batch_q;
   logic [4:0] b_row_index_q;
   logic [4:0] b_element_index_q;
-  logic [4:0] a_row_index_q;
+  logic [STREAM_INDEX_W:0] a_row_index_q;
   logic [4:0] a_element_index_q;
   logic [CORE_ARRAY_N * 16 - 1:0] b_row_q;
   logic [CORE_ARRAY_N * 16 - 1:0] a_row_q;
@@ -86,18 +91,27 @@ module npu_matrix_dip_engine #(
   logic read_cache_valid_q;
   logic [60:0] read_cache_tag_q;
   logic [63:0] read_cache_data_q;
-  logic [4:0] captured_rows_q;
+  logic [STREAM_INDEX_W:0] captured_rows_q;
   logic [31:0] k_base_q;
   // One row stores two signed 64-bit contribution slots per output column.
   // The complete 2048-bit row is read and written in one cycle.  A 7-series
   // BRAM port cannot supply that width in one access, so this local result
   // row remains on the result-stream path rather than a general cache.
   logic [DIP_ACCUM_ROW_W-1:0] accum_rows_q [0:MAX_LOGICAL_N-1];
-  logic [4:0] write_row_q;
+  logic [STREAM_INDEX_W:0] write_row_q;
   logic [3:0] write_pair_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
+  logic stream_mode_q;
+  logic [STREAM_INDEX_W:0] stream_read_index_q;
+  logic stream_read_req_valid;
+  logic stream_read_req_ready;
+  logic stream_read_rsp_valid;
+  logic stream_read_rsp_ready;
+  logic [CORE_ARRAY_N * 16 - 1:0] stream_read_data;
+  logic [CORE_ARRAY_N * 64 - 1:0] stream_accum_read_data;
+  logic stream_accum_read_enable;
 
   wire [63:0] a_base = desc_q[64 +: 64];
   wire [63:0] b_base = desc_q[128 +: 64];
@@ -122,6 +136,10 @@ module npu_matrix_dip_engine #(
   wire [31:0] matrix_k = desc_q[16'h48 * 8 +: 32];
   wire b_is_tiled =
     b_pack_format == 8'd2 || b_pack_format == 8'd6;
+  wire stream_shape =
+    matrix_m == STREAM_ROWS && matrix_k == CORE_ARRAY_N;
+  wire [STREAM_INDEX_W:0] output_row_count =
+    stream_mode_q ? 9'(STREAM_ROWS) : {4'd0, logical_n_q};
 
   logic dip_b_valid;
   logic dip_b_ready;
@@ -276,20 +294,33 @@ module npu_matrix_dip_engine #(
     ^dip_c_row ^ dip_c_last ^ dip_busy;
 
   assign dip_b_valid = state_q == ST_B_SEND;
-  assign dip_a_valid = state_q == ST_A_SEND;
+  assign dip_a_valid =
+    state_q == ST_A_SEND ||
+    (state_q == ST_A_STREAM && stream_read_rsp_valid);
+  assign stream_read_rsp_ready =
+    state_q == ST_A_STREAM && dip_a_ready;
+  assign stream_read_req_valid =
+    state_q == ST_A_STREAM &&
+    stream_read_index_q < 9'(STREAM_ROWS);
+  assign stream_accum_read_enable =
+    stream_mode_q && state_q == ST_WRITE_ROW_LOAD;
 
   dip_gemm_core #(
-    .ARRAY_N(CORE_ARRAY_N)
+    .ARRAY_N(CORE_ARRAY_N),
+    .MAX_INPUT_ROWS(STREAM_ROWS)
   ) u_dip_gemm_core (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .mode_i(dip_mode_q),
+    .row_count_i(
+      stream_mode_q ? 9'(STREAM_ROWS) : 9'(logical_n_q)
+    ),
     .b_raw_row_valid_i(dip_b_valid),
     .b_raw_row_ready_o(dip_b_ready),
     .b_raw_row_i(b_row_q),
     .a_row_valid_i(dip_a_valid),
     .a_row_ready_o(dip_a_ready),
-    .a_row_i(a_row_q),
+    .a_row_i(stream_mode_q ? stream_read_data : a_row_q),
     .c_row_valid_o(dip_c_valid),
     .c_row_last_o(dip_c_last),
     .c_row_o(dip_c_row),
@@ -297,6 +328,43 @@ module npu_matrix_dip_engine #(
     .busy_o(dip_busy),
     .tile_done_o(dip_tile_done)
   );
+
+  npu_matrix_dip_stream_ram #(
+    .DEPTH(STREAM_ROWS)
+  ) u_stream_ram (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .write_enable_i(
+      stream_mode_q && state_q == ST_A_PREFETCH_WRITE
+    ),
+    .write_addr_i(a_row_index_q[STREAM_INDEX_W-1:0]),
+    .write_data_i(a_row_q),
+    .read_req_valid_i(stream_read_req_valid),
+    .read_req_ready_o(stream_read_req_ready),
+    .read_addr_i(stream_read_index_q[STREAM_INDEX_W-1:0]),
+    .read_rsp_valid_o(stream_read_rsp_valid),
+    .read_rsp_ready_i(stream_read_rsp_ready),
+    .read_data_o(stream_read_data)
+  );
+
+  generate
+    for (genvar stream_col = 0;
+         stream_col < CORE_ARRAY_N; stream_col++) begin : g_stream_accum
+      npu_matrix_dip_accum_bank #(
+        .DEPTH(STREAM_ROWS)
+      ) u_accum_bank (
+        .clk_i(clk_i),
+        .write_enable_i(stream_mode_q && dip_c_valid),
+        .write_addr_i(captured_rows_q[STREAM_INDEX_W-1:0]),
+        .write_data_i(
+          dip_c_accum_row[stream_col * 128 +: 64]
+        ),
+        .read_enable_i(stream_accum_read_enable),
+        .read_addr_i(write_row_q[STREAM_INDEX_W-1:0]),
+        .read_data_o(stream_accum_read_data[stream_col * 64 +: 64])
+      );
+    end
+  endgenerate
 
   task automatic fail_task(
     input logic [7:0] fail_status,
@@ -355,19 +423,28 @@ module npu_matrix_dip_engine #(
    */
   always_ff @(posedge clk_i) begin
     if (dip_c_valid) begin
-      if (k_base_q == 0)
-        accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]] <=
-          dip_c_accum_row;
-      else
-        accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]] <=
-          add_accum_row(
-            accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]],
-            dip_c_accum_row
-          );
+      if (!stream_mode_q) begin
+        if (k_base_q == 0)
+          accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]] <=
+            dip_c_accum_row;
+        else
+          accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]] <=
+            add_accum_row(
+              accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]],
+              dip_c_accum_row
+            );
+      end
     end
-    if (state_q == ST_WRITE_ROW_LOAD) begin
+    if (!stream_mode_q && state_q == ST_WRITE_ROW_LOAD) begin
       write_row_data_q <=
         accum_rows_q[write_row_q[ROW_INDEX_W-1:0]];
+    end
+    if (stream_mode_q && state_q == ST_WRITE_ROW_WAIT) begin
+      write_row_data_q <= '0;
+      for (int col = 0; col < CORE_ARRAY_N; col++) begin
+        write_row_data_q[col * 128 +: 64] <=
+          stream_accum_read_data[col * 64 +: 64];
+      end
     end
   end
 
@@ -378,9 +455,11 @@ module npu_matrix_dip_engine #(
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
-      captured_rows_q <= 5'd0;
+      captured_rows_q <= '0;
       k_base_q <= 32'd0;
       read_cache_valid_q <= 1'b0;
+      stream_mode_q <= 1'b0;
+      stream_read_index_q <= '0;
     end else begin
       if (dip_c_valid) begin
         captured_rows_q <= captured_rows_q + 1'b1;
@@ -391,8 +470,9 @@ module npu_matrix_dip_engine #(
           status_q <= NPU_STATUS_SUCCESS;
           fault_addr_q <= 48'd0;
           progress_q <= 64'd0;
-          captured_rows_q <= 5'd0;
+          captured_rows_q <= '0;
           read_cache_valid_q <= 1'b0;
+          stream_mode_q <= 1'b0;
           if (task_valid_i) begin
             desc_q <= desc_i;
             opcode_q <= opcode_i;
@@ -417,16 +497,19 @@ module npu_matrix_dip_engine #(
                    c_pack_format != 8'd4)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (
-            matrix_m != {27'd0, expected_logical_n} ||
+            !(matrix_m == {27'd0, expected_logical_n} ||
+              stream_shape) ||
             matrix_n != {27'd0, expected_logical_n} ||
             matrix_k == 0 ||
             matrix_k > 32'd64 ||
-            !k_segment_valid
+            !k_segment_valid ||
+            (stream_shape && matrix_k != CORE_ARRAY_N)
           )
             fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
           else begin
             dip_mode_q <= dip_mode_from_dtype(a_dtype);
             logical_n_q <= logical_size_from_dtype(a_dtype);
+            stream_mode_q <= stream_shape;
             batch_q <= 32'd0;
             a_batch_base_q <= a_base;
             b_batch_base_q <= b_base;
@@ -436,7 +519,7 @@ module npu_matrix_dip_engine #(
             c_row_base_q <= c_base;
             b_row_index_q <= 5'd0;
             b_element_index_q <= 5'd0;
-            captured_rows_q <= 5'd0;
+            captured_rows_q <= '0;
             k_base_q <= 32'd0;
             state_q <= ST_B_ROW_INIT;
           end
@@ -500,7 +583,7 @@ module npu_matrix_dip_engine #(
         ST_B_SEND:
           if (dip_b_ready) begin
             if (b_row_index_q + 1 >= logical_n_q) begin
-              a_row_index_q <= 5'd0;
+              a_row_index_q <= '0;
               state_q <= ST_A_ROW_INIT;
             end else begin
               b_row_index_q <= b_row_index_q + 1'b1;
@@ -518,7 +601,8 @@ module npu_matrix_dip_engine #(
 
         ST_A_LOAD: begin
           if (a_element_index_q >= logical_n_q)
-            state_q <= ST_A_SEND;
+            state_q <= stream_mode_q ?
+              ST_A_PREFETCH_WRITE : ST_A_SEND;
           else if (current_load_addr[63:20] != 0 ||
                    crosses_beat(
                      current_load_addr[2:0], active_read_dtype
@@ -575,6 +659,28 @@ module npu_matrix_dip_engine #(
             end
           end
 
+        ST_A_PREFETCH_WRITE: begin
+          if (a_row_index_q + 9'd1 >= 9'(STREAM_ROWS)) begin
+            stream_read_index_q <= '0;
+            state_q <= ST_A_STREAM;
+          end else begin
+            a_row_index_q <= a_row_index_q + 1'b1;
+            a_row_base_q <= a_row_base_q + {32'd0, lda_bytes};
+            state_q <= ST_A_ROW_INIT;
+          end
+        end
+
+        ST_A_STREAM: begin
+          if (stream_read_req_valid && stream_read_req_ready)
+            stream_read_index_q <= stream_read_index_q + 1'b1;
+          if (dip_tile_done) begin
+            write_row_q <= '0;
+            write_pair_q <= 4'd0;
+            write_addr_q <= c_batch_base_q;
+            state_q <= ST_WRITE_ROW_LOAD;
+          end
+        end
+
         ST_WAIT_RESULT:
           if (dip_tile_done) begin
             if (
@@ -583,12 +689,12 @@ module npu_matrix_dip_engine #(
               k_base_q <= k_base_q + {27'd0, logical_n_q};
               b_row_index_q <= 5'd0;
               b_row_base_q <= b_batch_base_q;
-              a_row_index_q <= 5'd0;
+              a_row_index_q <= '0;
               a_row_base_q <= a_batch_base_q;
-              captured_rows_q <= 5'd0;
+              captured_rows_q <= '0;
               state_q <= ST_B_ROW_INIT;
             end else begin
-              write_row_q <= 5'd0;
+              write_row_q <= '0;
               write_pair_q <= 4'd0;
               write_addr_q <= c_batch_base_q;
               state_q <= ST_WRITE_ROW_LOAD;
@@ -596,6 +702,10 @@ module npu_matrix_dip_engine #(
           end
 
         ST_WRITE_ROW_LOAD:
+          state_q <= stream_mode_q ?
+            ST_WRITE_ROW_WAIT : ST_WRITE_INIT;
+
+        ST_WRITE_ROW_WAIT:
           state_q <= ST_WRITE_INIT;
 
         ST_WRITE_INIT: begin
@@ -628,7 +738,7 @@ module npu_matrix_dip_engine #(
                 write_pair_q <= write_pair_q + 1'b1;
                 write_addr_q <= write_addr_q + 8;
                 state_q <= ST_WRITE_INIT;
-              end else if (write_row_q + 1 < logical_n_q) begin
+              end else if (write_row_q + 1 < output_row_count) begin
                 write_row_q <= write_row_q + 1'b1;
                 write_pair_q <= 4'd0;
                 c_row_base_q <= c_row_base_q + {32'd0, ldc_bytes};
@@ -643,7 +753,7 @@ module npu_matrix_dip_engine #(
                 b_row_base_q <= b_batch_base_q + b_batch_stride;
                 c_row_base_q <= c_batch_base_q + c_batch_stride;
                 b_row_index_q <= 5'd0;
-                captured_rows_q <= 5'd0;
+                captured_rows_q <= '0;
                 k_base_q <= 32'd0;
                 state_q <= ST_B_ROW_INIT;
               end else begin

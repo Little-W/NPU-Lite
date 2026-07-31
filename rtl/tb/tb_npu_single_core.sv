@@ -256,6 +256,11 @@ module tb_npu_single_core;
     logic [63:0] perf_complex_l1_wait_cycles_q;
     logic [63:0] perf_matrix_scalar_cycles_q;
     logic [63:0] perf_matrix_outer_cycles_q;
+    logic [63:0] perf_matrix_dip_cycles_q;
+    logic [63:0] perf_dip_a_row_issues_q;
+    logic [63:0] perf_dip_b_row_issues_q;
+    logic [63:0] perf_dip_active_pe_slots_q;
+    logic [63:0] perf_dip_capacity_pe_slots_q;
     logic [63:0] perf_dma_state_cycles_q [0:31];
     logic [63:0] perf_complex_state_cycles_q [0:31];
     logic [63:0] perf_outer_mac_cycles_q;
@@ -368,6 +373,11 @@ module tb_npu_single_core;
             perf_complex_l1_wait_cycles_q <= 64'd0;
             perf_matrix_scalar_cycles_q <= 64'd0;
             perf_matrix_outer_cycles_q <= 64'd0;
+            perf_matrix_dip_cycles_q <= 64'd0;
+            perf_dip_a_row_issues_q <= 64'd0;
+            perf_dip_b_row_issues_q <= 64'd0;
+            perf_dip_active_pe_slots_q <= 64'd0;
+            perf_dip_capacity_pe_slots_q <= 64'd0;
             perf_outer_mac_cycles_q <= 64'd0;
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
             finite_l1_max_addr_q <= 20'd0;
@@ -476,10 +486,8 @@ module tb_npu_single_core;
                     perf_complex_l1_wait_cycles_q <=
                         perf_complex_l1_wait_cycles_q + 1'b1;
 
-                if (
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.context_active_o[1]
-                )
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd2)
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_task_scheduler.dma_active_q)
@@ -493,45 +501,47 @@ module tb_npu_single_core;
                     ] <= perf_complex_state_cycles_q[
                         dut.u_complex_engine.state_q
                     ] + 1'b1;
-                if (
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.context_active_o[0]
-                )
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd3)
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
-                if (
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context
-                        .context_pe_req_valid_o[0]
-                )
-                    perf_outer_mac_cycles_q <=
-                        perf_outer_mac_cycles_q + 1'b1;
-                if (
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.context_active_o[0]
-                )
-                    perf_outer_state_cycles_q[
-                        dut.u_matrix_vector_engine
-                            .u_matrix_dual_context
-                            .u_outer_context.state_q
-                    ] <= perf_outer_state_cycles_q[
-                        dut.u_matrix_vector_engine
-                            .u_matrix_dual_context
-                            .u_outer_context.state_q
-                    ] + 1'b1;
-                if (
-                    dut.u_matrix_vector_engine
-                        .u_matrix_dual_context.context_active_o[1]
-                )
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd2)
                     perf_scalar_state_cycles_q[
-                        dut.u_matrix_vector_engine
-                            .u_matrix_dual_context
-                            .u_scalar_context.state_q
+                        5'(dut.u_matrix_vector_engine
+                            .u_matrix_engine.g_scalar_engine
+                            .u_scalar_engine.state_q)
                     ] <= perf_scalar_state_cycles_q[
-                        dut.u_matrix_vector_engine
-                            .u_matrix_dual_context
-                            .u_scalar_context.state_q
+                        5'(dut.u_matrix_vector_engine
+                            .u_matrix_engine.g_scalar_engine
+                            .u_scalar_engine.state_q)
                     ] + 1'b1;
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd4) begin
+                    perf_matrix_dip_cycles_q <=
+                        perf_matrix_dip_cycles_q + 1'b1;
+                    perf_dip_capacity_pe_slots_q <=
+                        perf_dip_capacity_pe_slots_q + 64'd256;
+                    perf_dip_active_pe_slots_q <=
+                        perf_dip_active_pe_slots_q +
+                        ($countones(
+                          dut.u_matrix_vector_engine.u_matrix_engine
+                            .u_dip_engine.u_dip_gemm_core
+                            .u_systolic_array.mul_en
+                        ) * 16);
+                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                        .u_dip_engine.dip_a_valid &&
+                        dut.u_matrix_vector_engine.u_matrix_engine
+                        .u_dip_engine.dip_a_ready)
+                        perf_dip_a_row_issues_q <=
+                            perf_dip_a_row_issues_q + 1'b1;
+                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                        .u_dip_engine.dip_b_valid &&
+                        dut.u_matrix_vector_engine.u_matrix_engine
+                        .u_dip_engine.dip_b_ready)
+                        perf_dip_b_row_issues_q <=
+                            perf_dip_b_row_issues_q + 1'b1;
+                end
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
             if (protocol_checks_enable) begin : track_finite_l1_requests
@@ -1888,6 +1898,14 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[6],
             perf_scalar_state_cycles_q[7],
             perf_scalar_state_cycles_q[8]
+        );
+        $display(
+            "TB_LARGE_TRANSFORMER_PERF_DIP active_cycles=%0d a_row_issues=%0d b_row_issues=%0d active_pe_slots=%0d capacity_pe_slots=%0d",
+            perf_matrix_dip_cycles_q,
+            perf_dip_a_row_issues_q,
+            perf_dip_b_row_issues_q,
+            perf_dip_active_pe_slots_q,
+            perf_dip_capacity_pe_slots_q
         );
         $display(
             "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d load=%0d load_drain=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",

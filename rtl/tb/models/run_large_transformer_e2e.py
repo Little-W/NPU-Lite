@@ -489,6 +489,7 @@ def build_performance_report(
         "dma": "TB_LARGE_TRANSFORMER_PERF_DMA",
         "complex": "TB_LARGE_TRANSFORMER_PERF_COMPLEX",
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
+        "dip": "TB_LARGE_TRANSFORMER_PERF_DIP",
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
         "result": profile.result_prefix,
@@ -575,6 +576,7 @@ def build_performance_report(
     dma = counters["dma"]
     complex_states = counters["complex"]
     matrix = counters["matrix"]
+    dip = counters["dip"]
     outer = counters["outer"]
     epilogue = counters["epilogue"]
     cycles = window["cycles"]
@@ -790,6 +792,9 @@ def build_performance_report(
             "matrix_outer_path_of_matrix_active": safe_ratio(
                 matrix["outer_path"], matrix_active
             ),
+            "dip_active_pe_slots_of_capacity": safe_ratio(
+                dip["active_pe_slots"], dip["capacity_pe_slots"]
+            ),
             "matrix_l1_request_wait": safe_ratio(
                 matrix_l1_waits, matrix_l1_requests
             ),
@@ -851,6 +856,11 @@ def build_performance_report(
             "outer_epilogue": outer["epilogue"],
             "outer_c_access": outer_c_access_cycles,
             "outer_control": outer_control_cycles,
+            "dip_active_cycles": dip["active_cycles"],
+            "dip_a_row_issues": dip["a_row_issues"],
+            "dip_b_row_issues": dip["b_row_issues"],
+            "dip_active_pe_slots": dip["active_pe_slots"],
+            "dip_capacity_pe_slots": dip["capacity_pe_slots"],
             "dma_setup": dma_setup_cycles,
             "dma_data_loop": dma_data_cycles,
             "complex_address": complex_address_cycles,

@@ -63,6 +63,7 @@ module npu_matrix_engine #(
   import npu_engine_pkg::*;
 
   localparam int unsigned DIP_CORE_ARRAY_N = DIP_ARRAY_N;
+  localparam int unsigned DIP_STREAM_ROWS = 256;
 
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
@@ -250,12 +251,17 @@ module npu_matrix_engine #(
         numeric_cfg[5:4] == NPU_DTYPE_INT32 &&
         c_dtype == NPU_DTYPE_INT32 &&
         numeric_cfg[31:8] == 24'd0 &&
-        matrix_m == {27'd0, logical_n} &&
+        (
+          (matrix_m == {27'd0, logical_n} &&
+           matrix_k <= 32'd64) ||
+          (matrix_m == DIP_STREAM_ROWS &&
+           matrix_k == DIP_CORE_ARRAY_N)
+        ) &&
         matrix_n == {27'd0, logical_n} &&
         matrix_k != 0 &&
         matrix_k <= 32'd64 &&
         k_segment_valid &&
-        desc[16'h50 * 8 +: 32] == {27'd0, logical_n} &&
+        desc[16'h50 * 8 +: 32] == matrix_m &&
         desc[16'h54 * 8 +: 32] == {27'd0, logical_n} &&
         desc[16'h58 * 8 +: 32] == expected_last_k &&
         matrix_flags == 32'h0000_0080 &&

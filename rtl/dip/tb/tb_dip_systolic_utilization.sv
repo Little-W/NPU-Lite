@@ -3,7 +3,7 @@
 /* verilator lint_off UNUSEDSIGNAL */
 /* verilator lint_off BLKSEQ */
 module tb_dip_systolic_utilization #(
-  parameter int unsigned STREAM_ROWS = 128
+  parameter int unsigned STREAM_ROWS = 256
 );
 
   localparam int unsigned ARRAY_N = 16;
@@ -67,7 +67,7 @@ module tb_dip_systolic_utilization #(
 
   always @(posedge clk) begin
     // Count a complete fixed-weight stream: one 16-cycle weight preload,
-    // followed by 128 input rows that reuse those weights.  This is the
+    // followed by a 256-row input group that reuses those weights.  This is the
     // relevant array-level figure for a row group whose B tile remains in
     // the PE weight registers.
     if (weight_valid && !preload_reuse_measuring)
@@ -158,12 +158,12 @@ module tb_dip_systolic_utilization #(
     if (received_rows != STREAM_ROWS)
       $fatal(1, "received %0d rows, expected %0d",
              received_rows, STREAM_ROWS);
-    if (utilization_x100 < 6000)
-      $fatal(1, "PE utilization %0d.%02d%% is below 60.00%%",
+    if (utilization_x100 < 8500)
+      $fatal(1, "PE utilization %0d.%02d%% is below 85.00%%",
              utilization_x100 / 100, utilization_x100 % 100);
-    if (preload_reuse_utilization_x100 < 6000)
+    if (preload_reuse_utilization_x100 < 8500)
       $fatal(1,
-             "PE preload-and-reuse utilization %0d.%02d%% is below 60.00%%",
+             "PE preload-and-reuse utilization %0d.%02d%% is below 85.00%%",
              preload_reuse_utilization_x100 / 100,
              preload_reuse_utilization_x100 % 100);
 

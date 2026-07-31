@@ -1,9 +1,13 @@
 module dip_gemm_core #(
-  parameter int unsigned ARRAY_N = 16
+  parameter int unsigned ARRAY_N = 16,
+  parameter int unsigned MAX_INPUT_ROWS = 256,
+  localparam int unsigned ROW_COUNT_W =
+    (MAX_INPUT_ROWS <= 1) ? 1 : $clog2(MAX_INPUT_ROWS + 1)
 ) (
   input  logic                          clk_i,
   input  logic                          reset_n,
   input  logic [1:0]                    mode_i,
+  input  logic [ROW_COUNT_W-1:0]        row_count_i,
 
   input  logic                          b_raw_row_valid_i,
   output logic                          b_raw_row_ready_o,
@@ -25,10 +29,6 @@ module dip_gemm_core #(
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
   localparam int unsigned LOGICAL_N = ARRAY_N;
-  localparam int unsigned ROW_COUNT_W =
-    (LOGICAL_N <= 1) ? 1 : $clog2(LOGICAL_N + 1);
-  localparam int unsigned ROW_INDEX_W =
-    (LOGICAL_N <= 1) ? 1 : $clog2(LOGICAL_N);
 
   typedef enum logic [1:0] {
     ST_LOAD_WEIGHTS,
@@ -39,7 +39,8 @@ module dip_gemm_core #(
   state_t state_q;
   logic [1:0] mode_q;
   logic [ROW_COUNT_W-1:0] accepted_a_rows_q;
-  logic [ROW_INDEX_W-1:0] emitted_c_rows_q;
+  logic [ROW_COUNT_W-1:0] emitted_c_rows_q;
+  logic [ROW_COUNT_W-1:0] active_row_count_q;
 
   logic pre_raw_valid;
   logic pre_raw_ready;
@@ -66,6 +67,8 @@ module dip_gemm_core #(
     mode_i == MODE_INT16 || mode_i == MODE_INT8;
   wire active_mode_valid =
     mode_q == MODE_INT16 || mode_q == MODE_INT8;
+  wire requested_row_count_valid =
+    row_count_i != 0 && row_count_i <= ROW_COUNT_W'(MAX_INPUT_ROWS);
 
   assign preprocess_mode = idle_for_new_tile ? mode_i : mode_q;
   assign pre_raw_valid =
@@ -90,7 +93,7 @@ module dip_gemm_core #(
   assign a_row_ready_o = array_data_ready &&
     (((state_q == ST_LOAD_WEIGHTS) && last_weight_beat) ||
      ((state_q == ST_ACCEPT_INPUTS) &&
-      (int'(accepted_a_rows_q) < LOGICAL_N)));
+      (accepted_a_rows_q < active_row_count_q)));
   assign a_row_fire = a_row_valid_i && a_row_ready_o;
   assign array_data_valid = a_row_fire;
 
@@ -98,7 +101,7 @@ module dip_gemm_core #(
   assign c_row_o = array_result_row;
   assign c_row_last_o =
     array_result_valid &&
-    (int'(emitted_c_rows_q) == LOGICAL_N - 1);
+    (emitted_c_rows_q + 1'b1 == active_row_count_q);
 
   assign busy_o =
     (state_q != ST_LOAD_WEIGHTS) || pre_busy;
@@ -144,12 +147,15 @@ module dip_gemm_core #(
       mode_q <= MODE_INT16;
       accepted_a_rows_q <= '0;
       emitted_c_rows_q <= '0;
+      active_row_count_q <= ROW_COUNT_W'(LOGICAL_N);
       tile_done_o <= 1'b0;
     end else begin
       tile_done_o <= 1'b0;
 
       if (first_b_row_fire)
         mode_q <= mode_i;
+      if (first_b_row_fire && requested_row_count_valid)
+        active_row_count_q <= row_count_i;
 
       case (state_q)
         ST_LOAD_WEIGHTS: begin
@@ -159,7 +165,7 @@ module dip_gemm_core #(
           if (last_weight_beat) begin
             if (a_row_fire) begin
               accepted_a_rows_q <= 1;
-              if (LOGICAL_N == 1)
+              if (active_row_count_q == 1)
                 state_q <= ST_DRAIN;
               else
                 state_q <= ST_ACCEPT_INPUTS;
@@ -172,8 +178,7 @@ module dip_gemm_core #(
         ST_ACCEPT_INPUTS: begin
           if (a_row_fire) begin
             accepted_a_rows_q <= accepted_a_rows_q + 1'b1;
-            if (int'(accepted_a_rows_q) ==
-                LOGICAL_N - 1)
+            if (accepted_a_rows_q + 1'b1 == active_row_count_q)
               state_q <= ST_DRAIN;
           end
         end
@@ -186,11 +191,12 @@ module dip_gemm_core #(
           mode_q <= MODE_INT16;
           accepted_a_rows_q <= '0;
           emitted_c_rows_q <= '0;
+          active_row_count_q <= ROW_COUNT_W'(LOGICAL_N);
         end
       endcase
 
       if (array_result_valid) begin
-        if (int'(emitted_c_rows_q) == LOGICAL_N - 1) begin
+        if (emitted_c_rows_q + 1'b1 == active_row_count_q) begin
           emitted_c_rows_q <= '0;
           accepted_a_rows_q <= '0;
           state_q <= ST_LOAD_WEIGHTS;
@@ -205,6 +211,8 @@ module dip_gemm_core #(
   initial begin
     if (ARRAY_N < 1)
       $fatal(1, "dip_gemm_core ARRAY_N must be at least one");
+    if (MAX_INPUT_ROWS < ARRAY_N)
+      $fatal(1, "dip_gemm_core MAX_INPUT_ROWS is too small");
   end
 
 endmodule

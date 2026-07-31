@@ -345,8 +345,10 @@ engine-test:
 		engines/npu_shared_mac_result_register.sv \
 		engines/npu_shared_mac_group.sv \
 		engines/npu_shared_mac_pe_array.sv \
-		engines/npu_mv_shared_mac.sv \
-		engines/npu_matrix_dip_engine.sv \
+	engines/npu_mv_shared_mac.sv \
+	engines/npu_matrix_dip_accum_bank.sv \
+	engines/npu_matrix_dip_stream_ram.sv \
+	engines/npu_matrix_dip_engine.sv \
 		engines/npu_matrix_engine.sv \
 		engines/npu_vector_engine.sv \
 		engines/npu_complex_engine.sv \
@@ -392,8 +394,10 @@ matrix-stream-test:
 		engines/npu_shared_mac_vector_product_pack.sv \
 		engines/npu_shared_mac_result_register.sv \
 		engines/npu_shared_mac_group.sv \
-		engines/npu_shared_mac_pe_array.sv \
-		engines/npu_matrix_dip_engine.sv \
+	engines/npu_shared_mac_pe_array.sv \
+	engines/npu_matrix_dip_accum_bank.sv \
+	engines/npu_matrix_dip_stream_ram.sv \
+	engines/npu_matrix_dip_engine.sv \
 		engines/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

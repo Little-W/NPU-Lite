@@ -1,6 +1,7 @@
 VERILATOR ?= verilator
 PYTHON ?= python3
 OBJ_ROOT ?= /tmp/dip_verilator
+STREAM_ROWS ?= 256
 VECTOR_FILE ?= /tmp/dip_random_vectors_n2.txt
 VECTOR_SEED ?= 20250727
 TILES_PER_MODE ?= 2
@@ -99,6 +100,7 @@ utilization-test:
 	mkdir -p $(OBJ_ROOT)/utilization
 	$(VERILATOR) $(VFLAGS) \
 		--top-module tb_dip_systolic_utilization \
+		-GSTREAM_ROWS=$(STREAM_ROWS) \
 		--Mdir $(OBJ_ROOT)/utilization \
 		dip_base_add4.sv dip_pe.sv dip_systolic_array.sv \
 		tb/tb_dip_systolic_utilization.sv
