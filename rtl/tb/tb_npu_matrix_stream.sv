@@ -562,7 +562,8 @@ module tb_npu_matrix_stream;
 
   npu_matrix_engine #(
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
-    .BASE_MUL_COLS(BASE_MUL_COLS)
+    .BASE_MUL_COLS(BASE_MUL_COLS),
+    .DIP_ARRAY_N(4)
   ) u_matrix (
     .clk_i(clk),
     .reset_n(reset_n),
