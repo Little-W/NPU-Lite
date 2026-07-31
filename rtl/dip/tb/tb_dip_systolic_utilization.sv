@@ -2,10 +2,11 @@
 
 /* verilator lint_off UNUSEDSIGNAL */
 /* verilator lint_off BLKSEQ */
-module tb_dip_systolic_utilization;
+module tb_dip_systolic_utilization #(
+  parameter int unsigned STREAM_ROWS = 128
+);
 
   localparam int unsigned ARRAY_N = 16;
-  localparam int unsigned STREAM_ROWS = 128;
   localparam logic [1:0] MODE_INT16 = 2'd0;
 
   logic clk;
