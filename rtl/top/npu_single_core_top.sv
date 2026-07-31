@@ -11,7 +11,10 @@ module npu_single_core_top #(
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
     parameter int unsigned BASE_MUL_COLS = 16,
-    parameter int unsigned DIP_ARRAY_N = BASE_MUL_ROWS / 4,
+    // Physical DiP systolic array side length.  The default build exposes a
+    // 16x16 array; smaller power-of-two configurations remain available for
+    // area-constrained targets.
+    parameter int unsigned DIP_ARRAY_N = 16,
     parameter int unsigned MATRIX_LOCAL_ROWS = 4,
     parameter int unsigned MATRIX_LOCAL_COLS = 16
 ) (

@@ -83,7 +83,8 @@ module tb_npu_matrix_engine;
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b0),
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
-    .BASE_MUL_COLS(BASE_MUL_COLS)
+    .BASE_MUL_COLS(BASE_MUL_COLS),
+    .DIP_ARRAY_N(4)
   ) dut (
     .clk_i(clk),
     .reset_n(reset_n),
