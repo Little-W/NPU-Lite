@@ -329,3 +329,22 @@ Out-of-Context 工程没有 SoC 顶层的真实时钟缓冲位置、芯片引脚
 结构调整前的完整布线结果为 WNS `-78.625 ns`。`build_pipeline_round2_synth` 的综合后 WNS 为 `-4.037 ns`，`build_pipeline_round3_synth` 进一步改善到 `-2.157 ns`，但仍未满足 100 MHz。round3 的主要剩余路径位于 Matrix、Complex 和 Vector 到 L1 的地址请求逻辑。
 
 针对上述路径的进一步拆分已经写入 RTL，下一次综合与最终布局布线的数字必须从实际报告填入第 7 节。在最终布线报告生成之前，本文不声明 100 MHz 已经满足。
+
+## 11. `DIP_ARRAY_N=16` 面积配置结果
+
+当前顶层保留 `DIP_ARRAY_N=16` 的配置入口。为控制资源使用，`npu_matrix_dip_engine` 在顶层集成时采用可复用的 4×4 物理算术 tile，外部矩阵任务仍按 16×16 默认参数分段调度；独立 `dip_gemm_core` 支持 `ARRAY_N=16` 的功能验证。Vivado post-synthesis 使用 `xc7a200tfbg484-3`、100 MHz 时钟约束，报告目录为 `/tmp/npu_folded_final`。
+
+| 资源或时序指标 | post-synthesis 结果 |
+|---|---:|
+| Slice LUTs | 37,096 / 134,600（27.56%） |
+| Slice Registers | 25,416 / 269,200（9.44%） |
+| Block RAM Tile | 267.5 / 365（73.29%） |
+| DSP | 71 / 740（9.59%） |
+| Setup WNS | +0.058 ns |
+| Setup TNS | 0 ns |
+| Setup 失败端点 | 0 |
+| Hold WHS | -0.010 ns |
+| Hold THS | -1.088 ns |
+| Hold 失败端点 | 127 |
+
+L1 存储检查结果为 256 个 RAMB36、0 个 RAMB18、0 个 LUTRAM；其余小型控制存储包含 1,536 个 LUTRAM 原语。面积结果低于 40,000 LUT，setup 满足 100 MHz 约束；hold 仍需在布局布线阶段结合时钟树和局部布线继续处理。此次资源统计对应当前 RTL 和当前参数配置，不能替代最终布局布线报告。

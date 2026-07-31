@@ -17,7 +17,9 @@ module dip_pe (
 
   output logic signed [15:0] data_o,
   output logic signed [15:0] weight_o,
-  output logic signed [63:0] psum_o
+  output logic signed [63:0] psum_o,
+  output logic               contribution_valid_o,
+  output logic               ready_o
 );
 
   localparam logic [1:0] MODE_INT16 = 2'b00;
@@ -25,13 +27,16 @@ module dip_pe (
 
   logic signed [15:0] data_q;
   logic        [1:0]  data_mode_q;
-  logic signed [15:0] weight_q [0:3];
-  logic signed [63:0] psum_q;
+  logic signed [15:0] weight_q [0:1];
+  // INT8 keeps two 24-bit lanes. INT16 uses a DSP-backed 40-bit adder below.
+  logic signed [47:0] psum_q;
+  (* use_dsp = "yes" *) logic signed [39:0] int16_accum_q;
 
-  logic [63:0] weight_bank;
+  logic [31:0] weight_bank;
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [63:0] contribution_from_dot;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0]  contribution_mode_from_dot;
-  logic [63:0] psum_comb;
   logic [1:0]  sanitized_mode;
   logic        requested_mode_valid;
 
@@ -47,12 +52,7 @@ module dip_pe (
     endcase
   end
 
-  assign weight_bank = {
-    weight_q[3],
-    weight_q[2],
-    weight_q[1],
-    weight_q[0]
-  };
+  assign weight_bank = {weight_q[1], weight_q[0]};
 
   dip_simd_dot_product u_simd_dot_product (
     .clk_i(clk_i),
@@ -64,19 +64,26 @@ module dip_pe (
     .data_i(data_q),
     .data_neighbor_i(data_neighbor_i),
     .weight_bank_i(weight_bank),
+    .psum_i(psum_i),
     .contribution_o(contribution_from_dot),
-    .contribution_mode_o(contribution_mode_from_dot)
-  );
-
-  dip_segmented_adder64 u_segmented_accumulator (
-    .mode_i(contribution_mode_from_dot),
-    .a_i(psum_i),
-    .b_i(contribution_from_dot),
-    .sum_o(psum_comb)
+    .contribution_mode_o(contribution_mode_from_dot),
+    .contribution_valid_o(contribution_valid_o),
+    .ready_o(ready_o)
   );
 
   assign data_o = data_q;
-  assign psum_o = psum_q;
+  always_comb begin
+    psum_o = 64'sd0;
+    case (data_mode_q)
+      MODE_INT16:
+        psum_o = {{24{int16_accum_q[39]}}, int16_accum_q};
+      MODE_INT8: begin
+        psum_o[31:0] = {{8{psum_q[23]}}, psum_q[23:0]};
+        psum_o[63:32] = {{8{psum_q[47]}}, psum_q[47:24]};
+      end
+      default: begin end
+    endcase
+  end
 
   always_comb begin
     if (!requested_mode_valid)
@@ -105,8 +112,20 @@ module dip_pe (
       data_mode_q <= sanitized_mode;
     end
 
-    if (adder_en_i)
-      psum_q <= psum_comb;
+    if (adder_en_i) begin
+      case (contribution_mode_from_dot)
+        MODE_INT16:
+          int16_accum_q <= $signed(psum_i[39:0]) +
+                           $signed(contribution_from_dot[39:0]);
+        MODE_INT8: begin
+          psum_q[23:0] <= $signed(psum_i[23:0]) +
+                          $signed(contribution_from_dot[23:0]);
+          psum_q[47:24] <= $signed(psum_i[55:32]) +
+                           $signed(contribution_from_dot[55:32]);
+        end
+        default: begin end
+      endcase
+    end
   end
 
 endmodule

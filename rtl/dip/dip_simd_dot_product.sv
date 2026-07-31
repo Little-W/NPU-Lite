@@ -1,193 +1,161 @@
+/*
+ * One DSP-backed multiply path is shared by the supported formats.
+ * INT16 performs one product.  INT8 performs
+ * two products for each output lane in four microcycles, reusing the same
+ * DSP and keeping the two lanes separate in 24-bit registers.
+ */
+/* verilator lint_off UNUSEDSIGNAL */
 module dip_simd_dot_product (
   input  logic        clk_i,
   input  logic        reset_n,
   input  logic        mul_en_i,
   input  logic        reassemble_en_i,
   input  logic        reduce_en_i,
-
   input  logic [1:0]  mode_i,
   input  logic [15:0] data_i,
   input  logic [15:0] data_neighbor_i,
-  input  logic [63:0] weight_bank_i,
-
+  input  logic [31:0] weight_bank_i,
+  input  logic [63:0] psum_i,
   output logic [63:0] contribution_o,
-  output logic [1:0]  contribution_mode_o
+  output logic [1:0]  contribution_mode_o,
+  output logic        contribution_valid_o,
+  output logic        ready_o
 );
 
   localparam logic [1:0] MODE_INT16 = 2'b00;
   localparam logic [1:0] MODE_INT8  = 2'b01;
-  localparam int unsigned MULTIPLIER_COUNT = 4;
 
-  /*
-   * INT16 uses one signed multiplier and packed INT8 uses four signed
-   * multipliers.  Only the four physically reachable lanes are instantiated;
-   * the remaining product positions in the old digit-expanded organization
-   * are not present in this implementation.
-   */
-  logic signed [15:0] multiplier_a [0:MULTIPLIER_COUNT-1];
-  logic signed [15:0] multiplier_b [0:MULTIPLIER_COUNT-1];
-  logic signed [31:0] product_comb [0:MULTIPLIER_COUNT-1];
-  logic signed [31:0] product_q [0:MULTIPLIER_COUNT-1];
-  logic [1:0] product_mode_q;
+  logic       busy_q;
+  logic [2:0] step_q;
+  logic [1:0] mode_q;
 
-  logic signed [39:0] lane_sum_comb [0:3];
-  logic signed [39:0] lane_sum_q [0:3];
-  logic [1:0] lane_sum_mode_q;
-  logic [63:0] contribution_comb;
+  logic [15:0] int8_data_q;
+  logic [7:0]  int8_neighbor_q;
+  logic [15:0] int16_data_q;
+  logic [15:0] int16_weight_q;
+  logic signed [23:0] lane0_q;
 
-  function automatic logic [1:0] supported_mode(
-    input logic [1:0] requested_mode
-  );
-    case (requested_mode)
-      MODE_INT8: return MODE_INT8;
-      MODE_INT16: return MODE_INT16;
-      default: return 2'b11;
-    endcase
-  endfunction
+  logic signed [15:0] mul_a;
+  logic signed [15:0] mul_b;
+  logic signed [23:0] mac_c;
+  logic signed [31:0] product_full;
+  logic signed [31:0] int16_product;
+  logic signed [23:0] mac_next;
+  (* use_dsp = "yes" *) logic signed [23:0] mac_q;
 
-  function automatic logic signed [15:0] extend_int8(
-    input logic [7:0] value
-  );
-    return $signed({{8{value[7]}}, value});
-  endfunction
+  // Advertise readiness in the cycle whose rising edge retires the current
+  // operation. This keeps a valid source from observing a late ready pulse.
+  assign ready_o = (mode_i == MODE_INT16) || !busy_q ||
+                   (busy_q &&
+                    (mode_q == MODE_INT16 ||
+                     (mode_q == MODE_INT8 && step_q == 3'd3)));
 
-  function automatic logic signed [39:0] extend_product(
-    input logic signed [31:0] value
-  );
-    return {{8{value[31]}}, value};
-  endfunction
+  always_comb begin
+    mul_a = 16'sd0;
+    mul_b = 16'sd0;
+    mac_c = 24'sd0;
 
-  always_comb begin : configure_multiplier_lanes
-    logic [7:0] data_int8;
-    logic [7:0] weight_int8;
-    logic [1:0] lane;
-    logic [1:0] data_index;
-
-    data_int8 = 8'd0;
-    weight_int8 = 8'd0;
-    lane = 0;
-    data_index = 0;
-    for (int unsigned clear_lane = 0;
-         clear_lane < MULTIPLIER_COUNT; clear_lane++) begin
-      multiplier_a[clear_lane] = 16'sd0;
-      multiplier_b[clear_lane] = 16'sd0;
-    end
-
-    case (mode_i)
-      MODE_INT8: begin
-        for (int unsigned output_lane = 0;
-             output_lane < 2; output_lane++) begin
-          for (int unsigned k_lane = 0;
-               k_lane < 2; k_lane++) begin
-            lane = 2'(output_lane * 2 + k_lane);
-            data_index = 2'(k_lane + output_lane);
-            if (data_index < 2)
-              data_int8 = data_i[data_index * 8 +: 8];
-            else
-              data_int8 =
-                data_neighbor_i[
-                  (32'(data_index) - 32'd2) * 8 +: 8
-                ];
-            weight_int8 =
-              weight_bank_i[
-                k_lane * 16 + output_lane * 8 +: 8
-              ];
-            multiplier_a[lane] = extend_int8(data_int8);
-            multiplier_b[lane] = extend_int8(weight_int8);
-          end
+    if (!busy_q && mul_en_i && mode_i == MODE_INT16) begin
+      mul_a = $signed(data_i);
+      mul_b = $signed(weight_bank_i[15:0]);
+    end else if (busy_q && mode_q == MODE_INT16) begin
+      mul_a = int16_data_q;
+      mul_b = int16_weight_q;
+      mac_c = 24'sd0;
+    end else if (busy_q && mode_q == MODE_INT8) begin
+      case (step_q)
+        3'd0: begin
+          mul_a = $signed({{8{int8_data_q[7]}}, int8_data_q[7:0]});
+          mul_b = $signed({{8{weight_bank_i[7]}}, weight_bank_i[7:0]});
         end
-      end
-
-      MODE_INT16: begin
-        multiplier_a[0] = $signed(data_i);
-        multiplier_b[0] = $signed(weight_bank_i[15:0]);
-      end
-      default: begin end
-    endcase
-  end
-
-  generate
-    for (genvar multiplier = 0;
-         multiplier < MULTIPLIER_COUNT;
-         multiplier++) begin : gen_dsp_multiplier
-      (* use_dsp = "yes" *)
-      logic signed [31:0] dsp_product;
-
-      assign dsp_product =
-        multiplier_a[multiplier] * multiplier_b[multiplier];
-      assign product_comb[multiplier] = dsp_product;
+        3'd1: begin
+          mul_a = $signed({{8{int8_data_q[15]}}, int8_data_q[15:8]});
+          mul_b = $signed({{8{weight_bank_i[23]}}, weight_bank_i[23:16]});
+          mac_c = mac_q;
+        end
+        3'd2: begin
+          mul_a = $signed({{8{int8_data_q[15]}}, int8_data_q[15:8]});
+          mul_b = $signed({{8{weight_bank_i[15]}}, weight_bank_i[15:8]});
+        end
+        default: begin
+          mul_a = $signed({{8{int8_neighbor_q[7]}}, int8_neighbor_q});
+          mul_b = $signed({{8{weight_bank_i[31]}}, weight_bank_i[31:24]});
+          mac_c = mac_q;
+        end
+      endcase
     end
-  endgenerate
 
-  always_comb begin : add_local_k_lanes
-    for (int unsigned lane = 0; lane < 4; lane++)
-      lane_sum_comb[lane] = 40'sd0;
-
-    case (product_mode_q)
-      MODE_INT8: begin
-        lane_sum_comb[0] =
-          extend_product(product_q[0]) +
-          extend_product(product_q[1]);
-        lane_sum_comb[1] =
-          extend_product(product_q[2]) +
-          extend_product(product_q[3]);
-      end
-
-      MODE_INT16:
-        lane_sum_comb[0] = extend_product(product_q[0]);
-      default: begin end
-    endcase
+    product_full = $signed(mul_a) * $signed(mul_b);
+    int16_product = product_full;
+    mac_next = $signed(product_full[23:0]) + $signed(mac_c);
   end
 
-  always_comb begin : pack_contribution
-    contribution_comb = 64'd0;
-    case (lane_sum_mode_q)
-      MODE_INT8: begin
-        contribution_comb[0 * 32 +: 32] =
-          lane_sum_q[0][31:0];
-        contribution_comb[1 * 32 +: 32] =
-          lane_sum_q[1][31:0];
-      end
-
-      MODE_INT16:
-        contribution_comb = {
-          {32{lane_sum_q[0][31]}},
-          lane_sum_q[0][31:0]
-        };
-      default: begin end
-    endcase
-  end
-
-  /*
-   * Stage 1 captures products, stage 2 adds the K lanes belonging to each
-   * packed result, and stage 3 registers the contribution bus.  Payload
-   * registers do not need reset values because the valid pipeline in the
-   * systolic array prevents stale data from being consumed.
-   */
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      product_mode_q <= MODE_INT16;
-      lane_sum_mode_q <= MODE_INT16;
+      busy_q <= 1'b0;
+      step_q <= 3'd0;
+      mode_q <= MODE_INT16;
+      int8_data_q <= 16'd0;
+      int8_neighbor_q <= 8'd0;
+      int16_data_q <= 16'd0;
+      int16_weight_q <= 16'd0;
+      lane0_q <= 24'sd0;
+      mac_q <= 24'sd0;
+      contribution_o <= 64'd0;
       contribution_mode_o <= MODE_INT16;
+      contribution_valid_o <= 1'b0;
     end else begin
-      if (mul_en_i) begin
-        for (int unsigned product = 0;
-             product < MULTIPLIER_COUNT; product++)
-          product_q[product] <= product_comb[product];
-        product_mode_q <= supported_mode(mode_i);
-      end
+      contribution_valid_o <= 1'b0;
 
-      if (reassemble_en_i) begin
-        for (int unsigned lane = 0; lane < 4; lane++)
-          lane_sum_q[lane] <= lane_sum_comb[lane];
-        lane_sum_mode_q <= product_mode_q;
-      end
-
-      if (reduce_en_i) begin
-        contribution_o <= contribution_comb;
-        contribution_mode_o <= lane_sum_mode_q;
+      if (!busy_q && mul_en_i) begin
+        mode_q <= mode_i;
+        if (mode_i == MODE_INT8) begin
+          busy_q <= 1'b1;
+          step_q <= 3'd0;
+          int8_data_q <= data_i;
+          int8_neighbor_q <= data_neighbor_i[7:0];
+          lane0_q <= 24'sd0;
+        end else begin
+          busy_q <= 1'b0;
+          contribution_o <= {{32{int16_product[31]}}, int16_product};
+          contribution_mode_o <= MODE_INT16;
+          contribution_valid_o <= 1'b1;
+          int16_data_q <= data_i;
+          int16_weight_q <= weight_bank_i[15:0];
+        end
+      end else if (busy_q) begin
+        mac_q <= mac_next;
+        if (mode_q == MODE_INT16) begin
+          contribution_o <= {{32{int16_product[31]}}, int16_product};
+          contribution_mode_o <= MODE_INT16;
+          contribution_valid_o <= 1'b1;
+          busy_q <= 1'b0;
+        end else begin
+          case (step_q)
+            3'd0: step_q <= 3'd1;
+            3'd1: begin
+              lane0_q <= mac_next[23:0];
+              step_q <= 3'd2;
+            end
+            3'd2: step_q <= 3'd3;
+            default: begin
+              contribution_o <= {
+                {{8{mac_next[23]}}, mac_next[23:0]},
+                {{8{lane0_q[23]}}, lane0_q}
+              };
+              contribution_mode_o <= MODE_INT8;
+              contribution_valid_o <= 1'b1;
+              busy_q <= 1'b0;
+            end
+          endcase
+        end
       end
     end
   end
 
+  wire unused_reassemble = reassemble_en_i;
+  wire unused_reduce = reduce_en_i;
+  wire unused_controls = unused_reassemble ^ unused_reduce;
+
 endmodule
+/* verilator lint_on UNUSEDSIGNAL */

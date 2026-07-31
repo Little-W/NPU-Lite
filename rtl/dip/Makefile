@@ -21,8 +21,8 @@ RTL_SRCS := \
 	dip_data_preprocess.sv \
 	dip_gemm_core.sv
 
-.PHONY: all test random-vectors pe-test preprocess-test gemm-test \
-	n1-test lint clean
+.PHONY: all test random-vectors native16-vectors pe-test preprocess-test \
+	gemm-test native16-test n1-test lint clean
 
 all: test
 
@@ -51,6 +51,13 @@ random-vectors:
 		--seed $(VECTOR_SEED) \
 		--output $(VECTOR_FILE)
 
+native16-vectors:
+	$(PYTHON) tb/gen_random_vectors.py \
+		--array-n 16 \
+		--tiles-per-mode 1 \
+		--seed $(VECTOR_SEED) \
+		--output /tmp/dip_random_vectors_n16.txt
+
 gemm-test: random-vectors
 	mkdir -p $(OBJ_ROOT)/gemm
 	$(VERILATOR) $(VFLAGS) \
@@ -59,6 +66,16 @@ gemm-test: random-vectors
 		$(RTL_SRCS) tb/tb_dip_gemm_core.sv
 	$(OBJ_ROOT)/gemm/Vtb_dip_gemm_core \
 		+VECTOR_FILE=$(VECTOR_FILE)
+
+native16-test: native16-vectors
+	mkdir -p $(OBJ_ROOT)/gemm_n16
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_dip_gemm_core \
+		--Mdir $(OBJ_ROOT)/gemm_n16 \
+		-GARRAY_N=16 \
+		$(RTL_SRCS) tb/tb_dip_gemm_core.sv
+	$(OBJ_ROOT)/gemm_n16/Vtb_dip_gemm_core \
+		+VECTOR_FILE=/tmp/dip_random_vectors_n16.txt
 
 n1-test:
 	mkdir -p $(OBJ_ROOT)/n1

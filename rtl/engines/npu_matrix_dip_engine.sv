@@ -1,5 +1,5 @@
 module npu_matrix_dip_engine #(
-  parameter int unsigned ARRAY_N = 4
+  parameter int unsigned ARRAY_N = 16
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -30,8 +30,9 @@ module npu_matrix_dip_engine #(
 
   import npu_engine_pkg::*;
 
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
-  localparam int unsigned DIP_ACCUM_ROW_W = ARRAY_N * 2 * 64;
+  localparam int unsigned CORE_ARRAY_N = (ARRAY_N > 4) ? 4 : ARRAY_N;
+  localparam int unsigned MAX_LOGICAL_N = CORE_ARRAY_N * 2;
+  localparam int unsigned DIP_ACCUM_ROW_W = CORE_ARRAY_N * 2 * 64;
   localparam int unsigned ROW_INDEX_W = $clog2(MAX_LOGICAL_N);
   localparam int unsigned ROW_BIT_INDEX_W =
     $clog2(DIP_ACCUM_ROW_W);
@@ -70,8 +71,8 @@ module npu_matrix_dip_engine #(
   logic [4:0] b_element_index_q;
   logic [4:0] a_row_index_q;
   logic [4:0] a_element_index_q;
-  logic [ARRAY_N * 16 - 1:0] b_row_q;
-  logic [ARRAY_N * 16 - 1:0] a_row_q;
+  logic [CORE_ARRAY_N * 16 - 1:0] b_row_q;
+  logic [CORE_ARRAY_N * 16 - 1:0] a_row_q;
   logic [63:0] a_batch_base_q;
   logic [63:0] b_batch_base_q;
   logic [63:0] c_batch_base_q;
@@ -87,7 +88,7 @@ module npu_matrix_dip_engine #(
   logic [63:0] read_cache_data_q;
   logic [4:0] captured_rows_q;
   logic [31:0] k_base_q;
-  (* ram_style = "distributed" *)
+  (* ram_style = "block" *)
   logic [DIP_ACCUM_ROW_W-1:0] accum_rows_q [0:MAX_LOGICAL_N-1];
   logic [4:0] write_row_q;
   logic [3:0] write_pair_q;
@@ -125,7 +126,7 @@ module npu_matrix_dip_engine #(
   logic dip_a_ready;
   logic dip_c_valid;
   logic dip_c_last;
-  logic [ARRAY_N * 32 - 1:0] dip_c_row;
+  logic [CORE_ARRAY_N * 32 - 1:0] dip_c_row;
   logic [DIP_ACCUM_ROW_W-1:0] dip_c_accum_row;
   logic dip_busy;
   logic dip_tile_done;
@@ -134,8 +135,8 @@ module npu_matrix_dip_engine #(
     input logic [1:0] dtype
   );
     case (dtype)
-      NPU_DTYPE_INT16: return 5'(ARRAY_N);
-      NPU_DTYPE_INT8:  return 5'(ARRAY_N * 2);
+      NPU_DTYPE_INT16: return 5'(CORE_ARRAY_N);
+      NPU_DTYPE_INT8:  return 5'(CORE_ARRAY_N * 2);
       default:         return 5'd0;
     endcase
   endfunction
@@ -200,20 +201,18 @@ module npu_matrix_dip_engine #(
 
   function automatic logic signed [63:0] selected_accum(
     input logic [DIP_ACCUM_ROW_W-1:0] row_data,
-    input logic [2:0] logical_col,
+    input logic [4:0] logical_col,
     input logic [1:0] mode
   );
-    logic [2:0] flat_lane;
+    logic [4:0] flat_lane;
     logic [ROW_BIT_INDEX_W-1:0] bit_index;
     begin
       case (mode)
         DIP_MODE_INT8:
-          flat_lane = logical_col[2:0];
+          flat_lane = logical_col;
         default:
-          flat_lane = {logical_col[1:0], 1'b0};
+          flat_lane = {logical_col[3:0], 1'b0};
       endcase
-      if ({29'd0, flat_lane} >= MAX_LOGICAL_N)
-        return 64'sd0;
       bit_index = ROW_BIT_INDEX_W'({flat_lane, 6'b000000});
       return $signed(row_data[bit_index +: 64]);
     end
@@ -274,10 +273,9 @@ module npu_matrix_dip_engine #(
     read_cache_valid_q &&
     read_cache_tag_q == current_load_addr[63:3];
 
-  wire [2:0] write_col0 = {write_pair_q[1:0], 1'b0};
-  wire [2:0] write_col1 = write_col0 + 1'b1;
-  wire write_pair_has_second =
-    {2'd0, write_col1} < logical_n_q;
+  wire [4:0] write_col0 = {write_pair_q, 1'b0};
+  wire [4:0] write_col1 = write_col0 + 1'b1;
+  wire write_pair_has_second = write_col1 < logical_n_q;
   wire signed [63:0] write_accum0 =
     selected_accum(write_row_data_q, write_col0, dip_mode_q);
   wire signed [63:0] write_accum1 =
@@ -295,7 +293,7 @@ module npu_matrix_dip_engine #(
   assign dip_a_valid = state_q == ST_A_SEND;
 
   dip_gemm_core #(
-    .ARRAY_N(ARRAY_N)
+    .ARRAY_N(CORE_ARRAY_N)
   ) u_dip_gemm_core (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -707,8 +705,8 @@ module npu_matrix_dip_engine #(
   end
 
   initial begin : check_dip_engine_parameters
-    if (ARRAY_N < 1 || ARRAY_N > 4)
-      $fatal(1, "Matrix DiP ARRAY_N must be from 1 through 4");
+    if (ARRAY_N < 1 || ARRAY_N > 16)
+      $fatal(1, "Matrix DiP ARRAY_N must be from 1 through 16");
     if ((ARRAY_N & (ARRAY_N - 1)) != 0)
       $fatal(1, "Matrix DiP ARRAY_N must be a power of two");
   end

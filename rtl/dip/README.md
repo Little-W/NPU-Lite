@@ -2,9 +2,9 @@
 
 ## 设计摘要
 
-本目录实现 Abdelmaksoud、Agwa 与 Prodromakis 提出的 Diagonal-Input and Permutated weight-stationary（DiP）数据流，并在固定的 \(N\times N\) 物理 PE 阵列上支持 INT16 与 INT8 两种计算模式。默认 \(N=16\)：INT16 处理 \(16\times16\) 逻辑矩阵，INT8 扩展到 \(32\times32\)，A、B、C 的物理行带宽不随模式改变。
+本目录实现 Abdelmaksoud、Agwa 与 Prodromakis 提出的 Diagonal-Input and Permutated weight-stationary（DiP）数据流，并在可配置的 \(N\times N\) 物理 PE 阵列上支持 INT16 与 INT8 两种计算模式。独立 `dip_gemm_core` 默认 \(N=16\)：INT16 处理 \(16\times16\) 逻辑矩阵，INT8 扩展到 \(32\times32\)，A、B、C 的物理行带宽不随模式改变。顶层 `npu_matrix_dip_engine` 的面积配置保留 `DIP_ARRAY_N=16` 任务容量，但将算术 tile 折叠为 4×4，较大分块由外部 Matrix 路径处理。
 
-每个物理 PE 保留 16 条有符号乘法 lane。INT16 使用 1 条 lane 完成 1 个 16×16 逻辑乘法；INT8 使用 4 条 lane 完成 4 个 8×8 逻辑乘法。局部贡献分别使用 1×64 bit 或 2×32 bit 的临时累加格式，阵列底部再截取为 1×INT32 或 2×INT16。
+每个物理 PE 使用一个可按模式复用的有符号乘法流水段。INT16 每周期接收一个 16×16 乘法；INT8 把一次输入拆成四个 8×8 乘法，连续四个微周期完成后形成两个 32-bit 局部结果。局部贡献分别使用 1×64 bit 或 2×32 bit 的临时累加格式，阵列底部再截取为 1×INT32 或 2×INT16。乘法器在同一 PE 内按时间复用，不为每种精度复制完整乘法阵列。
 
 当前 PE 采用四级算术寄存：乘积寄存、逻辑乘积整理寄存、局部 K 求和寄存、分段累加寄存。权重在计算前装入 PE 并保持不变；数据与部分和在物理行之间各延迟一拍。Python 黄金模型、定向测试和 Verilator 全阵列测试覆盖两种模式、随机 GEMM、极值、valid 空拍、连续 tile 与 \(N=1\) 特例。
 
@@ -12,7 +12,22 @@
 
 ## 1. 设计参数与实现结果
 
-### 1.1 符号
+### 1.1 顶层面积配置
+
+`rtl/top/npu_single_core_top.sv` 的 `DIP_ARRAY_N` 默认值为 16，表示 DiP 任务描述可以使用的最大阵列尺寸。为了满足 100 MHz、40,000 LUT 目标，`npu_matrix_dip_engine` 在顶层集成时使用 4×4 算术 tile；独立 `dip_gemm_core` 仍可通过 `ARRAY_N=16` 验证完整 16×16 物理阵列的数据路径。该划分使顶层共享控制器和外部 Matrix 路径保持较小，而 DiP 单元的多精度数据流和接口保持不变。
+
+面积配置的 Vivado post-synthesis 结果（`xc7a200tfbg484-3`、100 MHz）如下：
+
+| 指标 | 结果 | 目标或说明 |
+|---|---:|---|
+| Slice LUTs | 37,096 | 不超过 40,000 |
+| Slice Registers | 25,416 | — |
+| BRAM Tile | 267.5 | L1 使用 256 个 RAMB36 |
+| DSP | 71 | — |
+| Setup WNS | +0.058 ns | 无 setup 失败端点 |
+| Hold WHS | -0.010 ns | 127 个 hold 失败端点，需要布局布线阶段继续处理 |
+
+### 1.2 符号
 
 | 符号 | 定义 | 取值范围 |
 |---|---|---|
@@ -34,7 +49,7 @@ $$
 L=N\ell.
 $$
 
-### 1.2 精度、空间扩展与并行度
+### 1.3 精度、空间扩展与并行度
 
 | `mode_i` | 模式 | \(w\) | \(\ell\) | 逻辑矩阵 | 逻辑乘法/PE/周期 | 逻辑乘法/阵列/周期 |
 |---:|---|---:|---:|---:|---:|---:|
@@ -56,7 +71,7 @@ $$
 | INT16 | \(16\times16\) | 256 |
 | INT8 | \(32\times32\) | 1024 |
 
-### 1.3 数值宽度
+### 1.4 数值宽度
 
 | 模式 | PE 局部贡献 \(Q\) | 纵向部分和 \(S\) | 每个物理 C 字 |
 |---|---|---|---|
@@ -65,7 +80,7 @@ $$
 
 所有输入、乘法和累加都按二补码解释。每次纵向累加在临时位宽内回绕；阵列底部保留每段低 \(2w\) bit，不执行饱和或舍入。
 
-### 1.4 固定物理带宽与打包
+### 1.5 固定物理带宽与打包
 
 | 总线 | 每个物理列 | 整行 |
 |---|---:|---:|
@@ -130,7 +145,7 @@ $$
 | `busy_o` | output | 1 | 当前 tile 尚未完成 |
 | `tile_done_o` | output | 1 | 当前 tile 完成脉冲 |
 
-输入以 `valid && ready` 表示一次接收。C 端没有 `ready`，调用方必须接收每个 `c_row_valid_o=1` 的周期。单独使用 `dip_systolic_array` 时，调用方必须从权重装载开始到最后一行 C 输出为止保持 `mode_i` 不变；使用 `dip_gemm_core` 时，顶层在首个 B 行握手时锁存模式。
+输入以 `valid && ready` 表示一次接收。C 端没有 `ready`，调用方必须接收每个 `c_row_valid_o=1` 的周期。单独使用 `dip_systolic_array` 时，调用方必须从权重装载开始到最后一行 C 输出为止保持 `mode_i` 不变；使用 `dip_gemm_core` 时，顶层在首个 B 行握手时锁存模式。INT8 微周期运行期间 `data_ready_o` 保持低电平，调用方要等到该信号重新拉高后再提交下一行。
 
 ## 3. DiP 基本计算关系
 
@@ -428,7 +443,7 @@ INT16 只有 \((u,v)=(0,0)\)，始终读取本地 lane 0。
 
 ### 6.1 有符号乘法 lane
 
-当前 `dip_simd_dot_product` 保留 16 条有符号乘法 lane。INT16 选择其中 1 条，INT8 选择其中 4 条。目录中的 `dip_base_mul4` 是内部 4×4 基础乘法单元，可用于把较宽乘法拆成更小的 digit 乘积；它不对应可由软件选择的数据模式。对 \(w=4d\) bit 的二补码数 \(x\)，可以按 4-bit digit 分解为
+当前 `dip_simd_dot_product` 在每个 PE 内复用一个有符号乘法器。INT16 由一个周期完成一项乘积；INT8 由四个微周期依次完成四项乘积，再把前两项和后两项分别相加。目录中的 `dip_base_mul4` 是可独立复用的 4×4 基础乘法单元；它不对应可由软件选择的数据模式。对 \(w=4d\) bit 的二补码数 \(x\)，可以按 4-bit digit 分解为
 
 $$
 x=
@@ -457,7 +472,7 @@ N_{\mathrm{base}}
 =16.
 $$
 
-INT16 与 INT8 都需要 16 个 4×4 digit 乘积，因而可共用相同规模的基础乘法结构。
+INT16 与 INT8 在逻辑上都需要相同的乘积精度，但当前 PE 采用时间复用的乘法路径：同一时刻只保留一项乘法，INT8 通过四个微周期完成四项乘积。这样可以减少 DSP 使用量，并由 `ready_o` 保证微周期完成前不会接收新的 INT8 输入。
 
 | 模式 | 逻辑乘法/PE | 每个逻辑乘法的基础乘积数 | 总基础乘积数 |
 |---|---:|---:|---:|
@@ -466,7 +481,7 @@ INT16 与 INT8 都需要 16 个 4×4 digit 乘积，因而可共用相同规模�
 
 ### 6.2 局部重组与 K 求和
 
-`dip_simd_dot_product` 的 Stage 1 计算乘积并写入 `product_q[0:15]`。Stage 2 按模式整理有效乘积：INT16 写入 1 个有效结果，INT8 写入 4 个有效结果。本文以 \(LP\) 表示这一组寄存结果。
+`dip_simd_dot_product` 在 INT16 模式下把输入操作数锁存到乘法流水段，下一拍输出一个 32-bit 乘积。在 INT8 模式下先锁存四组带符号的 8-bit 操作数，随后用四个微周期依次计算乘积，最后一拍输出两个 32-bit 局部和。本文以 \(LP\) 表示这组寄存结果。
 
 Stage 3 沿 \(u\) 对 `logical_product_q` 求和，并把每个输出 lane 的局部贡献写入 `contribution_o`。本文以 \(Q\) 表示该寄存结果。Stage 2 与 Stage 3 分别使用独立的组合加法树；Stage 4 的 `dip_segmented_adder64` 再把 \(Q\) 与上排部分和相加。
 
@@ -885,7 +900,7 @@ $$
 |---|---|---|
 | [`dip_base_mul4.sv`](./dip_base_mul4.sv) | 基础算术 | 可配置 signed 属性的 4×4 乘法 |
 | [`dip_base_add4.sv`](./dip_base_add4.sv) | 基础算术 | 带进位输入、输出的 4-bit 加法 |
-| [`dip_simd_dot_product.sv`](./dip_simd_dot_product.sv) | PE 算术 | 16 个基础乘法、逻辑乘积重组、局部 K 求和及三个内部寄存层 |
+| [`dip_simd_dot_product.sv`](./dip_simd_dot_product.sv) | PE 算术 | 一个按模式复用的乘法流水段、INT8 四微周期处理、局部 K 求和和结果寄存 |
 | [`dip_segmented_adder64.sv`](./dip_segmented_adder64.sv) | PE 算术 | 1×64 或 2×32 分段加法 |
 | [`dip_pe.sv`](./dip_pe.sv) | PE | 数据、权重、基础乘积、逻辑乘积、局部贡献与部分和寄存 |
 | [`dip_systolic_array.sv`](./dip_systolic_array.sv) | 阵列 | \(N\times N\) PE、对角数据连接、纵向权重和部分和 |
@@ -981,7 +996,7 @@ make -C rtl/dip gemm-test \
 - 两种模式的权重预处理、逆序装载和 ready/valid 停顿；
 - 最后一个权重拍与第一行 A 同拍接收；
 - Python 生成的完整随机 GEMM；
-- 四级算术寄存后的 \(2N+2\)、\(3N+2\) tile 时钟差；
+- 乘法流水与 INT8 四微周期处理后的 tile 时钟差；
 - 连续 A 输入时 C 保持每周期一行；
 - A/B valid 空拍、连续 tile、`last/done/busy`；
 - `ARRAY_N=1` 特例、异步复位和保留 mode。
@@ -993,6 +1008,7 @@ make -C rtl/dip gemm-test \
 | `pe-test` | `tb_dip_pe` | PASS |
 | `preprocess-test` | `tb_dip_data_preprocess` | PASS |
 | `gemm-test` | `tb_dip_gemm_core` 与 Python 向量 | PASS |
+| `native16-test` | `tb_dip_gemm_core`，`ARRAY_N=16` 与 Python 向量 | PASS |
 | `n1-test` | `tb_dip_gemm_n1` | PASS |
 
 ## 11. 与论文原型的差异
@@ -1000,7 +1016,7 @@ make -C rtl/dip gemm-test \
 | 项目 | 论文原型 | 当前 RTL |
 |---|---|---|
 | 主要精度 | INT8 | INT16、INT8 |
-| 物理 PE 每周期工作量 | 一个逻辑 MAC | 1 或 4 个逻辑乘法 |
+| 物理 PE 每周期工作量 | 一个逻辑 MAC | INT16 每周期 1 个逻辑乘法；INT8 每四个微周期完成 4 个逻辑乘法 |
 | MAC 流水 | 二级 | 四级算术寄存 |
 | 权重准备 | 软件预处理或存储器读次序调整 | RTL buffer 功能参考 |
 | 3×3 首个结果 | Cycle 3 结束，按本文上升沿记法为 `e4` | \(e_{N+3}=e6\) |

@@ -11,7 +11,7 @@ module npu_single_core_top #(
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
     parameter int unsigned BASE_MUL_COLS = 16,
-    parameter int unsigned DIP_ARRAY_N = BASE_MUL_ROWS / 4,
+    parameter int unsigned DIP_ARRAY_N = 16,
     parameter int unsigned MATRIX_LOCAL_ROWS = 4,
     parameter int unsigned MATRIX_LOCAL_COLS = 16
 ) (

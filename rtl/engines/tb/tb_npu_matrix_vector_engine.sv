@@ -146,7 +146,7 @@ module tb_npu_matrix_vector_engine;
   always #5 clk = ~clk;
 
   initial begin : check_default_array_parameter_forwarding
-    if (dut.GROUP_COUNT != 16 || dut.DIP_ARRAY_N != 4)
+    if (dut.GROUP_COUNT != 16 || dut.DIP_ARRAY_N != 16)
       $fatal(1, "Default Matrix/Vector array dimensions are incorrect");
     if (dut.MATRIX_LOCAL_GROUPS != 4)
       $fatal(1, "Matrix request protocol must expose four groups");

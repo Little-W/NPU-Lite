@@ -52,6 +52,7 @@ module dip_gemm_core #(
 
   logic array_data_valid;
   logic array_result_valid;
+  logic array_data_ready;
   logic [ARRAY_N * 32 - 1:0] array_result_row;
 
   logic [1:0] preprocess_mode;
@@ -96,10 +97,10 @@ module dip_gemm_core #(
     pre_permuted_ready &&
     pre_permuted_last;
 
-  assign a_row_ready_o =
-    ((state_q == ST_LOAD_WEIGHTS) && last_weight_beat) ||
-    ((state_q == ST_ACCEPT_INPUTS) &&
-     (int'(accepted_a_rows_q) < logical_size(mode_q)));
+  assign a_row_ready_o = array_data_ready &&
+    (((state_q == ST_LOAD_WEIGHTS) && last_weight_beat) ||
+     ((state_q == ST_ACCEPT_INPUTS) &&
+      (int'(accepted_a_rows_q) < logical_size(mode_q))));
   assign a_row_fire = a_row_valid_i && a_row_ready_o;
   assign array_data_valid = a_row_fire;
 
@@ -141,6 +142,7 @@ module dip_gemm_core #(
     .weight_row_i(pre_permuted_row),
     .data_valid_i(array_data_valid),
     .data_row_i(a_row_i),
+    .data_ready_o(array_data_ready),
     .result_valid_o(array_result_valid),
     .result_row_o(array_result_row),
     .result_accum_row_o(c_accum_row_o)

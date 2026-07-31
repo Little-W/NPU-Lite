@@ -4,7 +4,7 @@ module npu_matrix_engine #(
   parameter bit OUTER_ENABLE = 1'b1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
-  parameter int unsigned DIP_ARRAY_N = 4,
+  parameter int unsigned DIP_ARRAY_N = 16,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64
@@ -62,11 +62,14 @@ module npu_matrix_engine #(
 
   import npu_engine_pkg::*;
 
+  localparam int unsigned DIP_CORE_ARRAY_N =
+    (DIP_ARRAY_N > 4) ? 4 : DIP_ARRAY_N;
+
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
       $fatal(1, "Matrix engine supports 4 to 16 groups");
-    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 4)
-      $fatal(1, "Matrix engine DIP_ARRAY_N must be from 1 through 4");
+    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 16)
+      $fatal(1, "Matrix engine DIP_ARRAY_N must be from 1 through 16");
     if ((DIP_ARRAY_N & (DIP_ARRAY_N - 1)) != 0)
       $fatal(1, "Matrix engine DIP_ARRAY_N must be a power of two");
   end
@@ -154,8 +157,8 @@ module npu_matrix_engine #(
     input logic [1:0] dtype
   );
     case (dtype)
-      NPU_DTYPE_INT16: dip_logical_size = 5'(DIP_ARRAY_N);
-      NPU_DTYPE_INT8:  dip_logical_size = 5'(DIP_ARRAY_N * 2);
+      NPU_DTYPE_INT16: dip_logical_size = 5'(DIP_CORE_ARRAY_N);
+      NPU_DTYPE_INT8:  dip_logical_size = 5'(DIP_CORE_ARRAY_N * 2);
       default:         dip_logical_size = 5'd0;
     endcase
   endfunction
@@ -208,10 +211,10 @@ module npu_matrix_engine #(
       case (a_dtype)
         NPU_DTYPE_INT8:
           k_segment_valid =
-            (matrix_k % (DIP_ARRAY_N * 2)) == 0;
+            (matrix_k % (DIP_CORE_ARRAY_N * 2)) == 0;
         NPU_DTYPE_INT16:
           k_segment_valid =
-            (matrix_k % DIP_ARRAY_N) == 0;
+            (matrix_k % DIP_CORE_ARRAY_N) == 0;
         default:
           k_segment_valid = 1'b0;
       endcase

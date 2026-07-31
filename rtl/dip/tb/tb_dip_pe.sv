@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
 
+/* verilator lint_off UNUSEDSIGNAL */
 module tb_dip_pe;
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
@@ -21,6 +22,8 @@ module tb_dip_pe;
   logic signed [15:0] data_out;
   logic signed [15:0] weight_out;
   logic signed [63:0] psum_out;
+  logic contribution_valid;
+  logic ready;
   logic [1:0] segmented_mode;
   logic [63:0] segmented_a;
   logic [63:0] segmented_b;
@@ -42,7 +45,9 @@ module tb_dip_pe;
     .psum_i(psum_in),
     .data_o(data_out),
     .weight_o(weight_out),
-    .psum_o(psum_out)
+    .psum_o(psum_out),
+    .contribution_valid_o(contribution_valid),
+    .ready_o(ready)
   );
 
   dip_segmented_adder64 u_segmented_adder (
@@ -82,19 +87,19 @@ module tb_dip_pe;
 
   task automatic execute_mac(input logic [63:0] initial_psum);
     begin
+      psum_in = initial_psum;
       mul_en = 1'b1;
       @(posedge clk);
       @(negedge clk);
       mul_en = 1'b0;
-      reassemble_en = 1'b1;
-      @(posedge clk);
+      begin : wait_contribution
+        repeat (8) begin
+          @(posedge clk);
+          if (contribution_valid)
+            disable wait_contribution;
+        end
+      end
       @(negedge clk);
-      reassemble_en = 1'b0;
-      reduce_en = 1'b1;
-      @(posedge clk);
-      @(negedge clk);
-      reduce_en = 1'b0;
-      psum_in = initial_psum;
       adder_en = 1'b1;
       @(posedge clk);
       #1;
@@ -222,3 +227,4 @@ module tb_dip_pe;
   end
 
 endmodule
+/* verilator lint_on UNUSEDSIGNAL */
