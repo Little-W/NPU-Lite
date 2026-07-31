@@ -4,7 +4,7 @@ module npu_matrix_engine #(
   parameter bit OUTER_ENABLE = 1'b1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
-  parameter int unsigned DIP_ARRAY_N = 16,
+  parameter int unsigned DIP_ARRAY_N = 4,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64
@@ -65,8 +65,8 @@ module npu_matrix_engine #(
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
       $fatal(1, "Matrix engine supports 4 to 16 groups");
-    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 16)
-      $fatal(1, "Matrix engine DIP_ARRAY_N must be from 1 through 16");
+    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 4)
+      $fatal(1, "Matrix engine DIP_ARRAY_N must be from 1 through 4");
     if ((DIP_ARRAY_N & (DIP_ARRAY_N - 1)) != 0)
       $fatal(1, "Matrix engine DIP_ARRAY_N must be a power of two");
   end
@@ -150,13 +150,13 @@ module npu_matrix_engine #(
   logic [7:0] dip_l1_req_wstrb;
   logic dip_l1_rsp_ready;
 
-  function automatic logic [5:0] dip_logical_size(
+  function automatic logic [4:0] dip_logical_size(
     input logic [1:0] dtype
   );
     case (dtype)
-      NPU_DTYPE_INT16: dip_logical_size = 6'(DIP_ARRAY_N);
-      NPU_DTYPE_INT8:  dip_logical_size = 6'(DIP_ARRAY_N * 2);
-      default:         dip_logical_size = 6'd0;
+      NPU_DTYPE_INT16: dip_logical_size = 5'(DIP_ARRAY_N);
+      NPU_DTYPE_INT8:  dip_logical_size = 5'(DIP_ARRAY_N * 2);
+      default:         dip_logical_size = 5'd0;
     endcase
   endfunction
 
@@ -169,7 +169,7 @@ module npu_matrix_engine #(
     logic [1:0] a_dtype;
     logic [1:0] b_dtype;
     logic [1:0] c_dtype;
-    logic [5:0] logical_n;
+    logic [4:0] logical_n;
     logic [31:0] matrix_m;
     logic [31:0] matrix_n;
     logic [31:0] matrix_k;
@@ -247,18 +247,18 @@ module npu_matrix_engine #(
         numeric_cfg[5:4] == NPU_DTYPE_INT32 &&
         c_dtype == NPU_DTYPE_INT32 &&
         numeric_cfg[31:8] == 24'd0 &&
-        matrix_m == 32'(logical_n) &&
-        matrix_n == 32'(logical_n) &&
+        matrix_m == {27'd0, logical_n} &&
+        matrix_n == {27'd0, logical_n} &&
         matrix_k != 0 &&
         matrix_k <= 32'd64 &&
         k_segment_valid &&
-        desc[16'h50 * 8 +: 32] == 32'(logical_n) &&
-        desc[16'h54 * 8 +: 32] == 32'(logical_n) &&
+        desc[16'h50 * 8 +: 32] == {27'd0, logical_n} &&
+        desc[16'h54 * 8 +: 32] == {27'd0, logical_n} &&
         desc[16'h58 * 8 +: 32] == expected_last_k &&
         matrix_flags == 32'h0000_0080 &&
         lda_bytes >= matrix_k * input_element_bytes &&
         ldb_bytes >= 32'd8 &&
-        ldc_bytes >= (32'(logical_n) << 2) &&
+        ldc_bytes >= ({27'd0, logical_n} << 2) &&
         ldc_bytes[2:0] == 3'd0 &&
         pack_ok &&
         c_pack == 8'd4 &&

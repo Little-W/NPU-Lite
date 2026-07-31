@@ -1,5 +1,5 @@
 module npu_matrix_dip_engine #(
-  parameter int unsigned ARRAY_N = 16
+  parameter int unsigned ARRAY_N = 4
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -32,10 +32,7 @@ module npu_matrix_dip_engine #(
 
   localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
   localparam int unsigned DIP_ACCUM_ROW_W = ARRAY_N * 2 * 64;
-  localparam int unsigned LOGICAL_N_W =
-    (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N + 1);
-  localparam int unsigned ROW_INDEX_W =
-    (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N);
+  localparam int unsigned ROW_INDEX_W = $clog2(MAX_LOGICAL_N);
   localparam int unsigned ROW_BIT_INDEX_W =
     $clog2(DIP_ACCUM_ROW_W);
 
@@ -67,12 +64,12 @@ module npu_matrix_dip_engine #(
   logic [2047:0] desc_q;
   logic [7:0] opcode_q;
   logic [1:0] dip_mode_q;
-  logic [LOGICAL_N_W-1:0] logical_n_q;
+  logic [4:0] logical_n_q;
   logic [31:0] batch_q;
   logic [4:0] b_row_index_q;
-  logic [LOGICAL_N_W-1:0] b_element_index_q;
-  logic [ROW_INDEX_W-1:0] a_row_index_q;
-  logic [LOGICAL_N_W-1:0] a_element_index_q;
+  logic [4:0] b_element_index_q;
+  logic [4:0] a_row_index_q;
+  logic [4:0] a_element_index_q;
   logic [ARRAY_N * 16 - 1:0] b_row_q;
   logic [ARRAY_N * 16 - 1:0] a_row_q;
   logic [63:0] a_batch_base_q;
@@ -88,12 +85,12 @@ module npu_matrix_dip_engine #(
   logic read_cache_valid_q;
   logic [60:0] read_cache_tag_q;
   logic [63:0] read_cache_data_q;
-  logic [LOGICAL_N_W-1:0] captured_rows_q;
+  logic [4:0] captured_rows_q;
   logic [31:0] k_base_q;
   (* ram_style = "distributed" *)
   logic [DIP_ACCUM_ROW_W-1:0] accum_rows_q [0:MAX_LOGICAL_N-1];
   logic [4:0] write_row_q;
-  logic [ROW_INDEX_W-1:0] write_pair_q;
+  logic [3:0] write_pair_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
@@ -133,13 +130,13 @@ module npu_matrix_dip_engine #(
   logic dip_busy;
   logic dip_tile_done;
 
-  function automatic logic [LOGICAL_N_W-1:0] logical_size_from_dtype(
+  function automatic logic [4:0] logical_size_from_dtype(
     input logic [1:0] dtype
   );
     case (dtype)
-      NPU_DTYPE_INT16: return LOGICAL_N_W'(ARRAY_N);
-      NPU_DTYPE_INT8:  return LOGICAL_N_W'(ARRAY_N * 2);
-      default:         return '0;
+      NPU_DTYPE_INT16: return 5'(ARRAY_N);
+      NPU_DTYPE_INT8:  return 5'(ARRAY_N * 2);
+      default:         return 5'd0;
     endcase
   endfunction
 
@@ -152,7 +149,7 @@ module npu_matrix_dip_engine #(
     endcase
   endfunction
 
-  wire [LOGICAL_N_W-1:0] expected_logical_n =
+  wire [4:0] expected_logical_n =
     logical_size_from_dtype(a_dtype);
   wire k_segment_valid =
     (
@@ -203,21 +200,21 @@ module npu_matrix_dip_engine #(
 
   function automatic logic signed [63:0] selected_accum(
     input logic [DIP_ACCUM_ROW_W-1:0] row_data,
-    input logic [ROW_INDEX_W-1:0] logical_col,
+    input logic [2:0] logical_col,
     input logic [1:0] mode
   );
-    logic [ROW_INDEX_W-1:0] flat_lane;
+    logic [2:0] flat_lane;
     logic [ROW_BIT_INDEX_W-1:0] bit_index;
     begin
       case (mode)
         DIP_MODE_INT8:
-          flat_lane = logical_col;
+          flat_lane = logical_col[2:0];
         default:
-          flat_lane = logical_col << 1;
+          flat_lane = {logical_col[1:0], 1'b0};
       endcase
-      if (32'(flat_lane) >= MAX_LOGICAL_N)
+      if ({29'd0, flat_lane} >= MAX_LOGICAL_N)
         return 64'sd0;
-      bit_index = ROW_BIT_INDEX_W'(flat_lane << 6);
+      bit_index = ROW_BIT_INDEX_W'({flat_lane, 6'b000000});
       return $signed(row_data[bit_index +: 64]);
     end
   endfunction
@@ -247,12 +244,12 @@ module npu_matrix_dip_engine #(
         tiled_b_element_addr =
           b_batch_base_q +
           ({32'd0, global_b_row} << 4) +
-          (64'(b_element_index_q) << 1);
+          ({59'd0, b_element_index_q} << 1);
       NPU_DTYPE_INT8:
         tiled_b_element_addr =
           b_batch_base_q +
           ({32'd0, global_b_row} << 3) +
-          64'(b_element_index_q);
+          {59'd0, b_element_index_q};
       default:
         tiled_b_element_addr = b_batch_base_q;
     endcase
@@ -261,9 +258,9 @@ module npu_matrix_dip_engine #(
   wire [63:0] b_load_addr =
     b_is_tiled ? tiled_b_element_addr :
     b_row_base_q +
-    packed_element_offset(7'(b_element_index_q), b_dtype);
+    packed_element_offset({2'd0, b_element_index_q}, b_dtype);
   wire [6:0] a_global_element =
-    7'(k_base_q) + 7'(a_element_index_q);
+    7'(k_base_q) + {2'd0, a_element_index_q};
   wire [63:0] a_load_addr =
     a_row_base_q + packed_element_offset(a_global_element, a_dtype);
   wire b_read_state =
@@ -277,10 +274,10 @@ module npu_matrix_dip_engine #(
     read_cache_valid_q &&
     read_cache_tag_q == current_load_addr[63:3];
 
-  wire [ROW_INDEX_W-1:0] write_col0 = write_pair_q << 1;
-  wire [ROW_INDEX_W-1:0] write_col1 = write_col0 + 1'b1;
+  wire [2:0] write_col0 = {write_pair_q[1:0], 1'b0};
+  wire [2:0] write_col1 = write_col0 + 1'b1;
   wire write_pair_has_second =
-    LOGICAL_N_W'(write_col1) < logical_n_q;
+    {2'd0, write_col1} < logical_n_q;
   wire signed [63:0] write_accum0 =
     selected_accum(write_row_data_q, write_col0, dip_mode_q);
   wire signed [63:0] write_accum1 =
@@ -396,7 +393,7 @@ module npu_matrix_dip_engine #(
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
-      captured_rows_q <= '0;
+      captured_rows_q <= 5'd0;
       k_base_q <= 32'd0;
       read_cache_valid_q <= 1'b0;
     end else begin
@@ -409,7 +406,7 @@ module npu_matrix_dip_engine #(
           status_q <= NPU_STATUS_SUCCESS;
           fault_addr_q <= 48'd0;
           progress_q <= 64'd0;
-          captured_rows_q <= '0;
+          captured_rows_q <= 5'd0;
           read_cache_valid_q <= 1'b0;
           if (task_valid_i) begin
             desc_q <= desc_i;
@@ -435,8 +432,8 @@ module npu_matrix_dip_engine #(
                    c_pack_format != 8'd4)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (
-            matrix_m != 32'(expected_logical_n) ||
-            matrix_n != 32'(expected_logical_n) ||
+            matrix_m != {27'd0, expected_logical_n} ||
+            matrix_n != {27'd0, expected_logical_n} ||
             matrix_k == 0 ||
             matrix_k > 32'd64 ||
             !k_segment_valid
@@ -452,9 +449,9 @@ module npu_matrix_dip_engine #(
             a_row_base_q <= a_base;
             b_row_base_q <= b_base;
             c_row_base_q <= c_base;
-            b_row_index_q <= '0;
-            b_element_index_q <= '0;
-            captured_rows_q <= '0;
+            b_row_index_q <= 5'd0;
+            b_element_index_q <= 5'd0;
+            captured_rows_q <= 5'd0;
             k_base_q <= 32'd0;
             state_q <= ST_B_ROW_INIT;
           end
@@ -462,7 +459,7 @@ module npu_matrix_dip_engine #(
 
         ST_B_ROW_INIT: begin
           b_row_q <= '0;
-          b_element_index_q <= '0;
+          b_element_index_q <= 5'd0;
           read_cache_valid_q <= 1'b0;
           state_q <= ST_B_LOAD;
         end
@@ -532,7 +529,7 @@ module npu_matrix_dip_engine #(
         ST_B_SEND:
           if (dip_b_ready) begin
             if (b_row_index_q + 1 >= logical_n_q) begin
-              a_row_index_q <= '0;
+              a_row_index_q <= 5'd0;
               state_q <= ST_A_ROW_INIT;
             end else begin
               b_row_index_q <= b_row_index_q + 1'b1;
@@ -543,7 +540,7 @@ module npu_matrix_dip_engine #(
 
         ST_A_ROW_INIT: begin
           a_row_q <= '0;
-          a_element_index_q <= '0;
+          a_element_index_q <= 5'd0;
           read_cache_valid_q <= 1'b0;
           state_q <= ST_A_LOAD;
         end
@@ -624,18 +621,18 @@ module npu_matrix_dip_engine #(
         ST_WAIT_RESULT:
           if (dip_tile_done) begin
             if (
-            k_base_q + 32'(logical_n_q) < matrix_k
+            k_base_q + {27'd0, logical_n_q} < matrix_k
             ) begin
-              k_base_q <= k_base_q + 32'(logical_n_q);
-              b_row_index_q <= '0;
+              k_base_q <= k_base_q + {27'd0, logical_n_q};
+              b_row_index_q <= 5'd0;
               b_row_base_q <= b_batch_base_q;
-              a_row_index_q <= '0;
+              a_row_index_q <= 5'd0;
               a_row_base_q <= a_batch_base_q;
-              captured_rows_q <= '0;
+              captured_rows_q <= 5'd0;
               state_q <= ST_B_ROW_INIT;
             end else begin
               write_row_q <= 5'd0;
-              write_pair_q <= '0;
+              write_pair_q <= 4'd0;
               write_addr_q <= c_batch_base_q;
               state_q <= ST_WRITE_ROW_LOAD;
             end
@@ -676,7 +673,7 @@ module npu_matrix_dip_engine #(
                 state_q <= ST_WRITE_INIT;
               end else if (write_row_q + 1 < logical_n_q) begin
                 write_row_q <= write_row_q + 1'b1;
-                write_pair_q <= '0;
+                write_pair_q <= 4'd0;
                 c_row_base_q <= c_row_base_q + {32'd0, ldc_bytes};
                 write_addr_q <= c_row_base_q + {32'd0, ldc_bytes};
                 state_q <= ST_WRITE_ROW_LOAD;
@@ -688,8 +685,8 @@ module npu_matrix_dip_engine #(
                 a_row_base_q <= a_batch_base_q + a_batch_stride;
                 b_row_base_q <= b_batch_base_q + b_batch_stride;
                 c_row_base_q <= c_batch_base_q + c_batch_stride;
-                b_row_index_q <= '0;
-                captured_rows_q <= '0;
+                b_row_index_q <= 5'd0;
+                captured_rows_q <= 5'd0;
                 k_base_q <= 32'd0;
                 state_q <= ST_B_ROW_INIT;
               end else begin
@@ -710,8 +707,8 @@ module npu_matrix_dip_engine #(
   end
 
   initial begin : check_dip_engine_parameters
-    if (ARRAY_N < 1 || ARRAY_N > 16)
-      $fatal(1, "Matrix DiP ARRAY_N must be from 1 through 16");
+    if (ARRAY_N < 1 || ARRAY_N > 4)
+      $fatal(1, "Matrix DiP ARRAY_N must be from 1 through 4");
     if ((ARRAY_N & (ARRAY_N - 1)) != 0)
       $fatal(1, "Matrix DiP ARRAY_N must be a power of two");
   end
