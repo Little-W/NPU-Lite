@@ -25,7 +25,12 @@ module tb_dip_systolic_utilization;
   integer active_pe_slots;
   integer capacity_pe_slots;
   integer utilization_x100;
+  integer preload_reuse_cycles;
+  integer preload_reuse_active_pe_slots;
+  integer preload_reuse_capacity_pe_slots;
+  integer preload_reuse_utilization_x100;
   logic measuring;
+  logic preload_reuse_measuring;
 
   dip_systolic_array #(
     .ARRAY_N(ARRAY_N)
@@ -60,6 +65,21 @@ module tb_dip_systolic_utilization;
   endtask
 
   always @(posedge clk) begin
+    // Count a complete fixed-weight stream: one 16-cycle weight preload,
+    // followed by 128 input rows that reuse those weights.  This is the
+    // relevant array-level figure for a row group whose B tile remains in
+    // the PE weight registers.
+    if (weight_valid && !preload_reuse_measuring)
+      preload_reuse_measuring = 1'b1;
+
+    if (preload_reuse_measuring) begin
+      preload_reuse_cycles = preload_reuse_cycles + 1;
+      preload_reuse_active_pe_slots = preload_reuse_active_pe_slots +
+        ($countones(dut.mul_en) * ARRAY_N);
+      preload_reuse_capacity_pe_slots = preload_reuse_capacity_pe_slots +
+        ARRAY_N * ARRAY_N;
+    end
+
     if (measuring) begin
       measured_cycles = measured_cycles + 1;
       active_pe_slots = active_pe_slots +
@@ -72,6 +92,10 @@ module tb_dip_systolic_utilization;
       if (received_rows == STREAM_ROWS) begin
         measuring = 1'b0;
         utilization_x100 = (active_pe_slots * 10000) / capacity_pe_slots;
+        preload_reuse_measuring = 1'b0;
+        preload_reuse_utilization_x100 =
+          (preload_reuse_active_pe_slots * 10000) /
+          preload_reuse_capacity_pe_slots;
       end
     end
   end
@@ -91,7 +115,12 @@ module tb_dip_systolic_utilization;
     active_pe_slots = 0;
     capacity_pe_slots = 0;
     utilization_x100 = 0;
+    preload_reuse_cycles = 0;
+    preload_reuse_active_pe_slots = 0;
+    preload_reuse_capacity_pe_slots = 0;
+    preload_reuse_utilization_x100 = 0;
     measuring = 1'b0;
+    preload_reuse_measuring = 1'b0;
 
     repeat (4) @(posedge clk);
     @(negedge clk);
@@ -131,11 +160,20 @@ module tb_dip_systolic_utilization;
     if (utilization_x100 < 6000)
       $fatal(1, "PE utilization %0d.%02d%% is below 60.00%%",
              utilization_x100 / 100, utilization_x100 % 100);
+    if (preload_reuse_utilization_x100 < 6000)
+      $fatal(1,
+             "PE preload-and-reuse utilization %0d.%02d%% is below 60.00%%",
+             preload_reuse_utilization_x100 / 100,
+             preload_reuse_utilization_x100 % 100);
 
     $display(
-      "tb_dip_systolic_utilization: PASS rows=%0d cycles=%0d active_pe_slots=%0d capacity_pe_slots=%0d utilization=%0d.%02d%%",
+      "tb_dip_systolic_utilization: PASS rows=%0d stream_cycles=%0d stream_active_pe_slots=%0d stream_capacity_pe_slots=%0d stream_utilization=%0d.%02d%% preload_reuse_cycles=%0d preload_reuse_active_pe_slots=%0d preload_reuse_capacity_pe_slots=%0d preload_reuse_utilization=%0d.%02d%%",
       STREAM_ROWS, measured_cycles, active_pe_slots, capacity_pe_slots,
-      utilization_x100 / 100, utilization_x100 % 100
+      utilization_x100 / 100, utilization_x100 % 100,
+      preload_reuse_cycles, preload_reuse_active_pe_slots,
+      preload_reuse_capacity_pe_slots,
+      preload_reuse_utilization_x100 / 100,
+      preload_reuse_utilization_x100 % 100
     );
     $finish;
   end
