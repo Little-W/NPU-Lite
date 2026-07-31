@@ -951,19 +951,19 @@ module tb_npu_matrix_stream;
       if (matrix_pe_req_valid && matrix_pe_req_ready)
         mac_cycles <= mac_cycles + 1;
       if (
-        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
           5'd4, 5'd5, 5'd6, 5'd7
         }
       )
         outer_load_cycles <= outer_load_cycles + 1;
       if (
-        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
           5'd9, 5'd14, 5'd17, 5'd18
         }
       )
         outer_epilogue_cycles <= outer_epilogue_cycles + 1;
       if (
-        u_matrix.u_multi_dtype_outer_engine.state_q inside {
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
           5'd10, 5'd11, 5'd12, 5'd13
         }
       )
@@ -1025,11 +1025,11 @@ module tb_npu_matrix_stream;
       $display(
         "Matrix stream state: path=%0d outer=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b psum_outstanding=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b",
         u_matrix.active_path_q,
-        u_matrix.u_multi_dtype_outer_engine.state_q,
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q,
         matrix_pe_req_valid,
         matrix_pe_req_ready,
         matrix_pe_rsp_valid,
-        u_matrix.u_multi_dtype_outer_engine
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
           .psum_request_outstanding,
         matrix_l1_req_valid,
         matrix_l1_req_ready,
