@@ -62,8 +62,7 @@ module tb_npu_matrix_vector_engine;
   npu_matrix_vector_engine #(
     .RESPONSE_TAG_DEPTH(8),
     .BYPASS_ENTRIES(8),
-    .PE_ISSUE_INTERVAL(32),
-    .DIP_ARRAY_N(4)
+    .PE_ISSUE_INTERVAL(32)
   ) dut (
     .clk_i(clk),
     .reset_n(reset_n),

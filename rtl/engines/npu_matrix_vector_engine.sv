@@ -4,7 +4,7 @@ module npu_matrix_vector_engine #(
   parameter int unsigned PE_ISSUE_INTERVAL = 1,
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
-  parameter int unsigned DIP_ARRAY_N = 16,
+  parameter int unsigned DIP_ARRAY_N = BASE_MUL_ROWS / 4,
   parameter int unsigned MATRIX_LOCAL_ROWS = 4,
   parameter int unsigned MATRIX_LOCAL_COLS = 16,
   localparam int unsigned GROUP_COUNT =
@@ -167,8 +167,8 @@ module npu_matrix_vector_engine #(
       $fatal(1, "BASE_MUL_COLS must be a multiple of 4");
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
       $fatal(1, "Configured base multiplier grid supports 4 to 16 groups");
-    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 16)
-      $fatal(1, "DIP_ARRAY_N must be from 1 through 16");
+    if (DIP_ARRAY_N < 1 || DIP_ARRAY_N > 4)
+      $fatal(1, "DIP_ARRAY_N must be from 1 through 4");
     if (MATRIX_LOCAL_ROWS == 0 || MATRIX_LOCAL_COLS == 0)
       $fatal(1, "Matrix local multiplier dimensions must be positive");
     if ((MATRIX_LOCAL_ROWS % 4) != 0 ||
