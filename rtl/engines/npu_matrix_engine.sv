@@ -62,8 +62,7 @@ module npu_matrix_engine #(
 
   import npu_engine_pkg::*;
 
-  localparam int unsigned DIP_CORE_ARRAY_N =
-    (DIP_ARRAY_N > 4) ? 4 : DIP_ARRAY_N;
+  localparam int unsigned DIP_CORE_ARRAY_N = DIP_ARRAY_N;
 
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
@@ -158,7 +157,7 @@ module npu_matrix_engine #(
   );
     case (dtype)
       NPU_DTYPE_INT16: dip_logical_size = 5'(DIP_CORE_ARRAY_N);
-      NPU_DTYPE_INT8:  dip_logical_size = 5'(DIP_CORE_ARRAY_N * 2);
+      NPU_DTYPE_INT8:  dip_logical_size = 5'(DIP_CORE_ARRAY_N);
       default:         dip_logical_size = 5'd0;
     endcase
   endfunction
@@ -211,7 +210,7 @@ module npu_matrix_engine #(
       case (a_dtype)
         NPU_DTYPE_INT8:
           k_segment_valid =
-            (matrix_k % (DIP_CORE_ARRAY_N * 2)) == 0;
+            (matrix_k % DIP_CORE_ARRAY_N) == 0;
         NPU_DTYPE_INT16:
           k_segment_valid =
             (matrix_k % DIP_CORE_ARRAY_N) == 0;
@@ -242,6 +241,7 @@ module npu_matrix_engine #(
 
       dip_task_eligible =
         opcode_ok &&
+        (a_dtype == NPU_DTYPE_INT16 || a_dtype == NPU_DTYPE_INT8) &&
         desc[7:0] == 8'h01 &&
         desc[15:8] == 8'h02 &&
         desc[31:16] == 16'd256 &&

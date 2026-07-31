@@ -30,8 +30,8 @@ module npu_matrix_dip_engine #(
 
   import npu_engine_pkg::*;
 
-  localparam int unsigned CORE_ARRAY_N = (ARRAY_N > 4) ? 4 : ARRAY_N;
-  localparam int unsigned MAX_LOGICAL_N = CORE_ARRAY_N * 2;
+  localparam int unsigned CORE_ARRAY_N = ARRAY_N;
+  localparam int unsigned MAX_LOGICAL_N = CORE_ARRAY_N;
   localparam int unsigned DIP_ACCUM_ROW_W = CORE_ARRAY_N * 2 * 64;
   localparam int unsigned ROW_INDEX_W = $clog2(MAX_LOGICAL_N);
   localparam int unsigned ROW_BIT_INDEX_W =
@@ -88,7 +88,10 @@ module npu_matrix_dip_engine #(
   logic [63:0] read_cache_data_q;
   logic [4:0] captured_rows_q;
   logic [31:0] k_base_q;
-  (* ram_style = "block" *)
+  // One row stores two signed 64-bit contribution slots per output column.
+  // The complete 2048-bit row is read and written in one cycle.  A 7-series
+  // BRAM port cannot supply that width in one access, so this local result
+  // row remains on the result-stream path rather than a general cache.
   logic [DIP_ACCUM_ROW_W-1:0] accum_rows_q [0:MAX_LOGICAL_N-1];
   logic [4:0] write_row_q;
   logic [3:0] write_pair_q;
@@ -136,7 +139,7 @@ module npu_matrix_dip_engine #(
   );
     case (dtype)
       NPU_DTYPE_INT16: return 5'(CORE_ARRAY_N);
-      NPU_DTYPE_INT8:  return 5'(CORE_ARRAY_N * 2);
+      NPU_DTYPE_INT8:  return 5'(CORE_ARRAY_N);
       default:         return 5'd0;
     endcase
   endfunction
@@ -144,49 +147,40 @@ module npu_matrix_dip_engine #(
   function automatic logic [1:0] dip_mode_from_dtype(
     input logic [1:0] dtype
   );
-    case (dtype)
-      NPU_DTYPE_INT8: return DIP_MODE_INT8;
-      default:        return DIP_MODE_INT16;
-    endcase
+    if (dtype == NPU_DTYPE_INT8)
+      return DIP_MODE_INT8;
+    return DIP_MODE_INT16;
   endfunction
 
   wire [4:0] expected_logical_n =
     logical_size_from_dtype(a_dtype);
   wire k_segment_valid =
-    (
-      a_dtype == NPU_DTYPE_INT8 &&
-      (matrix_k % (ARRAY_N * 2)) == 0
-    ) ||
-    (
-      a_dtype == NPU_DTYPE_INT16 &&
-      (matrix_k % ARRAY_N) == 0
-    );
+    (a_dtype == NPU_DTYPE_INT16 || a_dtype == NPU_DTYPE_INT8) &&
+    (matrix_k % ARRAY_N) == 0;
 
   function automatic logic [63:0] packed_element_offset(
     input logic [6:0] element_index,
     input logic [1:0] dtype
   );
-    begin
-      if (dtype == NPU_DTYPE_INT8)
-        return {57'd0, element_index};
-      if (dtype == NPU_DTYPE_INT16)
-        return {57'd0, element_index} << 1;
-      return 64'd0;
-    end
+    if (dtype == NPU_DTYPE_INT8)
+      return {57'd0, element_index};
+    return {57'd0, element_index} << 1;
   endfunction
 
-  function automatic logic [DIP_ACCUM_ROW_W-1:0] add_accum_rows(
+  function automatic logic [DIP_ACCUM_ROW_W-1:0] add_accum_row(
     input logic [DIP_ACCUM_ROW_W-1:0] lhs,
     input logic [DIP_ACCUM_ROW_W-1:0] rhs
   );
     logic [DIP_ACCUM_ROW_W-1:0] result;
     begin
       result = '0;
-      for (int unsigned lane = 0;
-           lane < MAX_LOGICAL_N; lane++) begin
-        result[lane * 64 +: 64] =
-          $signed(lhs[lane * 64 +: 64]) +
-          $signed(rhs[lane * 64 +: 64]);
+      for (int col = 0; col < CORE_ARRAY_N; col++) begin
+        result[col * 128 +: 64] =
+          $signed(lhs[col * 128 +: 64]) +
+          $signed(rhs[col * 128 +: 64]);
+        result[col * 128 + 64 +: 64] =
+          $signed(lhs[col * 128 + 64 +: 64]) +
+          $signed(rhs[col * 128 + 64 +: 64]);
       end
       return result;
     end
@@ -201,18 +195,12 @@ module npu_matrix_dip_engine #(
 
   function automatic logic signed [63:0] selected_accum(
     input logic [DIP_ACCUM_ROW_W-1:0] row_data,
-    input logic [4:0] logical_col,
-    input logic [1:0] mode
+    input logic [3:0] logical_col
   );
     logic [4:0] flat_lane;
     logic [ROW_BIT_INDEX_W-1:0] bit_index;
     begin
-      case (mode)
-        DIP_MODE_INT8:
-          flat_lane = logical_col;
-        default:
-          flat_lane = {logical_col[3:0], 1'b0};
-      endcase
+      flat_lane = {logical_col[3:0], 1'b0};
       bit_index = ROW_BIT_INDEX_W'({flat_lane, 6'b000000});
       return $signed(row_data[bit_index +: 64]);
     end
@@ -235,23 +223,21 @@ module npu_matrix_dip_engine #(
 
   logic [63:0] tiled_b_element_addr;
   always_comb begin
+    logic [63:0] tiled_element_index;
     logic [31:0] global_b_row;
+
     global_b_row = k_base_q + {27'd0, b_row_index_q};
-    tiled_b_element_addr = b_batch_base_q;
-    case (b_dtype)
-      NPU_DTYPE_INT16:
-        tiled_b_element_addr =
-          b_batch_base_q +
-          ({32'd0, global_b_row} << 4) +
-          ({59'd0, b_element_index_q} << 1);
-      NPU_DTYPE_INT8:
-        tiled_b_element_addr =
-          b_batch_base_q +
-          ({32'd0, global_b_row} << 3) +
-          {59'd0, b_element_index_q};
-      default:
-        tiled_b_element_addr = b_batch_base_q;
-    endcase
+    // This direct array accepts a 16-column output tile.  B therefore has
+    // two adjacent NT=8 tiles for every KT=16 row block; using shifts keeps
+    // the tiled address calculation out of the multiplier data path.
+    tiled_element_index =
+      ({32'd0, global_b_row >> 4} << 8) +
+      ({63'd0, b_element_index_q[3]} << 7) +
+      ({60'd0, global_b_row[3:0]} << 3) +
+      {61'd0, b_element_index_q[2:0]};
+    tiled_b_element_addr = b_batch_base_q +
+      (b_dtype == NPU_DTYPE_INT16 ?
+       (tiled_element_index << 1) : tiled_element_index);
   end
 
   wire [63:0] b_load_addr =
@@ -277,9 +263,9 @@ module npu_matrix_dip_engine #(
   wire [4:0] write_col1 = write_col0 + 1'b1;
   wire write_pair_has_second = write_col1 < logical_n_q;
   wire signed [63:0] write_accum0 =
-    selected_accum(write_row_data_q, write_col0, dip_mode_q);
+    selected_accum(write_row_data_q, write_col0[3:0]);
   wire signed [63:0] write_accum1 =
-    selected_accum(write_row_data_q, write_col1, dip_mode_q);
+    selected_accum(write_row_data_q, write_col1[3:0]);
   wire [31:0] write_value0 = int32_result(write_accum0, overflow_mode);
   wire [31:0] write_value1 = int32_result(write_accum1, overflow_mode);
   wire unused_command_id = ^command_id_i;
@@ -374,14 +360,15 @@ module npu_matrix_dip_engine #(
           dip_c_accum_row;
       else
         accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]] <=
-          add_accum_rows(
+          add_accum_row(
             accum_rows_q[captured_rows_q[ROW_INDEX_W-1:0]],
             dip_c_accum_row
           );
     end
-    if (state_q == ST_WRITE_ROW_LOAD)
+    if (state_q == ST_WRITE_ROW_LOAD) begin
       write_row_data_q <=
         accum_rows_q[write_row_q[ROW_INDEX_W-1:0]];
+    end
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -414,18 +401,18 @@ module npu_matrix_dip_engine #(
         end
 
         ST_CHECK: begin
-          if (!dtype_valid(a_dtype) || !dtype_valid(b_dtype) ||
-              a_dtype == NPU_DTYPE_INT32 ||
-              b_dtype != a_dtype ||
+          if (!((a_dtype == NPU_DTYPE_INT16 ||
+                 a_dtype == NPU_DTYPE_INT8) &&
+                b_dtype == a_dtype) ||
               c_dtype != NPU_DTYPE_INT32)
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
           else if (!(
-                     (a_dtype == NPU_DTYPE_INT8 &&
-                      a_pack_format == 8'd0 &&
-                      b_pack_format == 8'd2) ||
                      (a_dtype == NPU_DTYPE_INT16 &&
                       a_pack_format == 8'd5 &&
-                      b_pack_format == 8'd6)
+                      b_pack_format == 8'd6) ||
+                     (a_dtype == NPU_DTYPE_INT8 &&
+                      a_pack_format == 8'd0 &&
+                      b_pack_format == 8'd2)
                    ) ||
                    c_pack_format != 8'd4)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
@@ -475,15 +462,8 @@ module npu_matrix_dip_engine #(
               read_cache_data_q, current_load_addr[2:0],
               active_read_dtype
             ));
-            case (b_dtype)
-              NPU_DTYPE_INT16:
-                b_row_q[b_element_index_q * 16 +: 16] <=
-                  loaded_value[15:0];
-              NPU_DTYPE_INT8:
-                b_row_q[b_element_index_q * 8 +: 8] <=
-                  loaded_value[7:0];
-              default: begin end
-            endcase
+            b_row_q[b_element_index_q * 16 +: 16] <=
+              loaded_value[15:0];
             b_element_index_q <= b_element_index_q + 1'b1;
           end else begin
             read_addr_q <= current_load_addr;
@@ -510,15 +490,8 @@ module npu_matrix_dip_engine #(
               read_cache_valid_q <= 1'b1;
               read_cache_tag_q <= read_addr_q[63:3];
               read_cache_data_q <= l1_rsp_rdata_i;
-              case (b_dtype)
-                NPU_DTYPE_INT16:
-                  b_row_q[b_element_index_q * 16 +: 16] <=
-                    loaded_value[15:0];
-                NPU_DTYPE_INT8:
-                  b_row_q[b_element_index_q * 8 +: 8] <=
-                    loaded_value[7:0];
-                default: begin end
-              endcase
+              b_row_q[b_element_index_q * 16 +: 16] <=
+                loaded_value[15:0];
               b_element_index_q <= b_element_index_q + 1'b1;
               state_q <= ST_B_LOAD;
             end
@@ -556,15 +529,8 @@ module npu_matrix_dip_engine #(
               read_cache_data_q, current_load_addr[2:0],
               active_read_dtype
             ));
-            case (a_dtype)
-              NPU_DTYPE_INT16:
-                a_row_q[a_element_index_q * 16 +: 16] <=
-                  loaded_value[15:0];
-              NPU_DTYPE_INT8:
-                a_row_q[a_element_index_q * 8 +: 8] <=
-                  loaded_value[7:0];
-              default: begin end
-            endcase
+            a_row_q[a_element_index_q * 16 +: 16] <=
+              loaded_value[15:0];
             a_element_index_q <= a_element_index_q + 1'b1;
           end else begin
             read_addr_q <= current_load_addr;
@@ -591,15 +557,8 @@ module npu_matrix_dip_engine #(
               read_cache_valid_q <= 1'b1;
               read_cache_tag_q <= read_addr_q[63:3];
               read_cache_data_q <= l1_rsp_rdata_i;
-              case (a_dtype)
-                NPU_DTYPE_INT16:
-                  a_row_q[a_element_index_q * 16 +: 16] <=
-                    loaded_value[15:0];
-                NPU_DTYPE_INT8:
-                  a_row_q[a_element_index_q * 8 +: 8] <=
-                    loaded_value[7:0];
-                default: begin end
-              endcase
+              a_row_q[a_element_index_q * 16 +: 16] <=
+                loaded_value[15:0];
               a_element_index_q <= a_element_index_q + 1'b1;
               state_q <= ST_A_LOAD;
             end

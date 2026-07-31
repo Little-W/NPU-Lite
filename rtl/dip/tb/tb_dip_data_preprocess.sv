@@ -3,7 +3,7 @@
 module tb_dip_data_preprocess;
 
   localparam int unsigned ARRAY_N = 2;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
+  localparam int unsigned MAX_LOGICAL_N = ARRAY_N;
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
 
@@ -195,7 +195,7 @@ module tb_dip_data_preprocess;
     @(negedge clk);
     reset_n = 1'b1;
 
-    for (int mode_index = 0; mode_index < 2; mode_index++) begin
+    for (int mode_index = 0; mode_index < 1; mode_index++) begin
       configure_mode(mode_index);
       send_raw_tile();
 

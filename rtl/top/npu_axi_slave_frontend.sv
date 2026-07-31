@@ -161,16 +161,13 @@ module npu_axi_slave_frontend #(
         CMD_WAIT_RSP
     } cmd_state_t;
 
-    (* ram_style = "block" *)
-    logic [63:0] ingress_mem [0:INGRESS_DEPTH-1];
-    (* ram_style = "block" *)
-    logic [63:0] rsp_mem [0:RSP_DEPTH-1];
-
     logic [INGRESS_PTR_W-1:0] ingress_wptr_q;
     logic [INGRESS_PTR_W-1:0] ingress_rptr_q;
     logic [INGRESS_PTR_W-1:0] ingress_rd_addr_w;
     logic ingress_rd_en_w;
     logic [63:0] ingress_rd_data_q;
+    logic ingress_wr_en_w;
+    logic [INGRESS_PTR_W-1:0] ingress_wr_addr_w;
     logic [INGRESS_CNT_W-1:0] ingress_count_q;
     logic [RSP_PTR_W-1:0] rsp_wptr_q;
     logic [RSP_PTR_W-1:0] rsp_rptr_q;
@@ -532,30 +529,36 @@ module npu_axi_slave_frontend #(
         endcase
     end
 
-    /*
-     * Both FIFOs use one synchronous read port and one write port.  The
-     * arrays intentionally have no reset so that Vivado can implement their
-     * data words with block RAM.  Pointer, count, and prefetch state remain
-     * in ordinary registers.
-     */
-    always_ff @(posedge clk_i) begin
-        if ((wr_state_q == WR_CMD) &&
-            s_axi_wvalid_i && s_axi_wready_o) begin
-            ingress_mem[
-                ingress_ptr_add(ingress_wptr_q, int'(wr_index_q))
-            ] <= s_axi_wdata_i;
-        end
-        if (ingress_rd_en_w) begin
-            ingress_rd_data_q <= ingress_mem[ingress_rd_addr_w];
-        end
-    end
+    assign ingress_wr_en_w =
+        (wr_state_q == WR_CMD) && s_axi_wvalid_i && s_axi_wready_o;
+    assign ingress_wr_addr_w =
+        ingress_ptr_add(ingress_wptr_q, int'(wr_index_q));
 
-    always_ff @(posedge clk_i) begin
-        if (rsp_push_w) begin
-            rsp_mem[rsp_wptr_q] <= cmd_rsp_data_i;
-        end
-        rsp_rd_data_q <= rsp_mem[rsp_rptr_q];
-    end
+    npu_axi_slave_sync_ram #(
+        .DATA_W(64),
+        .DEPTH(INGRESS_DEPTH)
+    ) u_ingress_ram (
+        .clk_i(clk_i),
+        .write_en_i(ingress_wr_en_w),
+        .write_addr_i(ingress_wr_addr_w),
+        .write_data_i(s_axi_wdata_i),
+        .read_en_i(ingress_rd_en_w),
+        .read_addr_i(ingress_rd_addr_w),
+        .read_data_o(ingress_rd_data_q)
+    );
+
+    npu_axi_slave_sync_ram #(
+        .DATA_W(64),
+        .DEPTH(RSP_DEPTH)
+    ) u_rsp_ram (
+        .clk_i(clk_i),
+        .write_en_i(rsp_push_w),
+        .write_addr_i(rsp_wptr_q),
+        .write_data_i(cmd_rsp_data_i),
+        .read_en_i(1'b1),
+        .read_addr_i(rsp_rptr_q),
+        .read_data_o(rsp_rd_data_q)
+    );
 
     always_ff @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin

@@ -92,12 +92,7 @@ module npu_matrix_outer_engine (
   logic [63:0] output_data_q;
   logic [63:0] c_write_data_q;
 
-  /*
-   * One 64x64 INT32 output block. The memory has a registered read port and
-   * no reset so FPGA synthesis can infer a 16 KiB block RAM.
-   */
-  (* ram_style = "block" *)
-  logic [63:0] psum_ram_q [0:PSUM_WORDS-1];
+  /* One 64x64 INT32 output block, held in a synchronous local RAM. */
   logic psum_ram_read_en;
   logic psum_ram_write_en;
   logic [10:0] psum_ram_addr;
@@ -443,12 +438,18 @@ module npu_matrix_outer_engine (
     endcase
   end
 
-  always_ff @(posedge clk_i) begin
-    if (psum_ram_write_en)
-      psum_ram_q[psum_ram_addr] <= psum_ram_write_data;
-    if (psum_ram_read_en)
-      psum_ram_read_data_q <= psum_ram_q[psum_ram_addr];
-  end
+  npu_matrix_outer_psum_ram #(
+    .ADDR_W(11),
+    .DATA_W(64)
+  ) u_psum_ram (
+    .clk_i(clk_i),
+    .read_en_i(psum_ram_read_en),
+    .read_addr_i(psum_ram_addr),
+    .read_data_o(psum_ram_read_data_q),
+    .write_en_i(psum_ram_write_en),
+    .write_addr_i(psum_ram_addr),
+    .write_data_i(psum_ram_write_data)
+  );
 
   integer lane;
   always_ff @(posedge clk_i or negedge reset_n) begin

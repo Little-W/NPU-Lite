@@ -59,11 +59,11 @@ module npu_event_table_sync #(
    * declarations keep inference predictable and give each client a
    * synchronous read port while retaining one common write.
    */
-  (* ram_style = "block" *) logic [18:0] event_mem0_q [0:EVENT_COUNT-1];
-  (* ram_style = "block" *) logic [18:0] event_mem1_q [0:EVENT_COUNT-1];
-  (* ram_style = "block" *) logic [18:0] event_mem2_q [0:EVENT_COUNT-1];
-  (* ram_style = "block" *) logic [18:0] event_mem3_q [0:EVENT_COUNT-1];
-  (* ram_style = "block" *) logic [18:0] event_mem4_q [0:EVENT_COUNT-1];
+  logic [18:0] event_mem0_q [0:EVENT_COUNT-1];
+  logic [18:0] event_mem1_q [0:EVENT_COUNT-1];
+  logic [18:0] event_mem2_q [0:EVENT_COUNT-1];
+  logic [18:0] event_mem3_q [0:EVENT_COUNT-1];
+  logic [18:0] event_mem4_q [0:EVENT_COUNT-1];
   logic [EVENT_ADDR_W-1:0] init_addr_q;
   logic                    memory_write_valid;
   logic [EVENT_ADDR_W-1:0] memory_write_addr;
@@ -261,7 +261,6 @@ module npu_task_cmd_sync_mem #(
   input  logic [TASK_IDX_W-1:0] read_addr_i,
   output logic [127:0]          read_data_o
 );
-  (* ram_style = "block" *)
   logic [127:0] memory_q [0:TASK_SLOTS-1];
 
   always_ff @(posedge clk_i) begin
@@ -527,14 +526,18 @@ module npu_task_scheduler #(
   logic [11:0] vector_dispatch_command_id_q;
   logic [11:0] complex_dispatch_command_id_q;
   /*
-   * Only descriptor bits that the inline builder can drive are retained.
-   * The omitted ranges are constant zero for every instruction.
+   * Each staged task keeps only descriptor ranges consumed by its engine.
+   * Constant-zero gaps are created at the engine interface.  This shortens
+   * the staging registers without adding a dispatch cycle.
    */
-  localparam int unsigned DISPATCH_DESC_W = 1512;
-  logic [DISPATCH_DESC_W-1:0] dma_dispatch_desc_q;
-  logic [DISPATCH_DESC_W-1:0] matrix_dispatch_desc_q;
-  logic [DISPATCH_DESC_W-1:0] vector_dispatch_desc_q;
-  logic [DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
+  localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
+  localparam int unsigned MATRIX_DISPATCH_DESC_W = 1352;
+  localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
+  localparam int unsigned COMPLEX_DISPATCH_DESC_W = 1384;
+  logic [DMA_DISPATCH_DESC_W-1:0] dma_dispatch_desc_q;
+  logic [MATRIX_DISPATCH_DESC_W-1:0] matrix_dispatch_desc_q;
+  logic [VECTOR_DISPATCH_DESC_W-1:0] vector_dispatch_desc_q;
+  logic [COMPLEX_DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
   logic [127:0] dispatch_decode_cmd;
   logic [127:0] dispatch_decode_cmd_q;
   logic decode_build_phase_q;
@@ -1845,11 +1848,12 @@ module npu_task_scheduler #(
   assign matrix_task_command_id_o = matrix_dispatch_command_id_q;
   assign matrix_task_desc_flat_o  = {
     416'd0,
-    matrix_dispatch_desc_q[1511:1416],
     96'd0,
-    matrix_dispatch_desc_q[1415:488],
-    matrix_dispatch_desc_q[487:424],
-    matrix_dispatch_desc_q[423:40],
+    96'd0,
+    matrix_dispatch_desc_q[1351:424],
+    matrix_dispatch_desc_q[423:360],
+    64'd0,
+    matrix_dispatch_desc_q[359:40],
     24'd0,
     matrix_dispatch_desc_q[39:0]
   };
@@ -1860,11 +1864,13 @@ module npu_task_scheduler #(
   assign vector_task_command_id_o = vector_dispatch_command_id_q;
   assign vector_task_desc_flat_o  = {
     416'd0,
-    vector_dispatch_desc_q[1511:1416],
     96'd0,
-    vector_dispatch_desc_q[1415:488],
-    vector_dispatch_desc_q[487:424],
-    vector_dispatch_desc_q[423:40],
+    96'd0,
+    224'd0,
+    vector_dispatch_desc_q[1127:424],
+    vector_dispatch_desc_q[423:360],
+    64'd0,
+    vector_dispatch_desc_q[359:40],
     24'd0,
     vector_dispatch_desc_q[39:0]
   };
@@ -1875,11 +1881,12 @@ module npu_task_scheduler #(
   assign complex_task_command_id_o = complex_dispatch_command_id_q;
   assign complex_task_desc_flat_o  = {
     416'd0,
-    complex_dispatch_desc_q[1511:1416],
+    complex_dispatch_desc_q[1383:1288],
     96'd0,
-    complex_dispatch_desc_q[1415:488],
-    complex_dispatch_desc_q[487:424],
-    complex_dispatch_desc_q[423:40],
+    complex_dispatch_desc_q[1287:360],
+    complex_dispatch_desc_q[359:296],
+    128'd0,
+    complex_dispatch_desc_q[295:40],
     24'd0,
     complex_dispatch_desc_q[39:0]
   };
@@ -2541,10 +2548,8 @@ module npu_task_scheduler #(
                 matrix_dispatch_command_id_q <=
                   decode_pending_command_id_q;
                 matrix_dispatch_desc_q <= {
-                  96'd0,
                   dispatch_decode_desc_flat[1439:512],
                   dispatch_decode_desc_flat[511:448],
-                  64'd0,
                   dispatch_decode_desc_flat[383:64],
                   dispatch_decode_desc_flat[39:0]
                 };
@@ -2560,10 +2565,8 @@ module npu_task_scheduler #(
                 vector_dispatch_command_id_q <=
                   decode_pending_command_id_q;
                 vector_dispatch_desc_q <= {
-                  320'd0,
                   dispatch_decode_desc_flat[1215:512],
                   dispatch_decode_desc_flat[511:448],
-                  64'd0,
                   dispatch_decode_desc_flat[383:64],
                   dispatch_decode_desc_flat[39:0]
                 };
@@ -2582,7 +2585,6 @@ module npu_task_scheduler #(
                   dispatch_decode_desc_flat[1631:1536],
                   dispatch_decode_desc_flat[1439:512],
                   dispatch_decode_desc_flat[511:448],
-                  128'd0,
                   dispatch_decode_desc_flat[319:64],
                   dispatch_decode_desc_flat[39:0]
                 };

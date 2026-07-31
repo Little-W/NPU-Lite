@@ -109,8 +109,6 @@ module tb_dip_pe;
   endtask
 
   initial begin
-    logic [15:0] int8_weight_u0;
-    logic [15:0] int8_weight_u1;
     logic [63:0] expected;
 
     clk = 1'b0;
@@ -173,35 +171,11 @@ module tb_dip_pe;
       $fatal(1, "INT16 PE got %0d expected %0d",
              $signed(psum_out), $signed(expected));
 
-    /*
-     * INT8:
-     *   own data     = [3, -4]
-     *   right data   = [9, 10]
-     *   W[u=0]       = [5, -6]
-     *   W[u=1]       = [7,  8]
-     * contribution lanes = [-13, 96].
-     */
-    mode = MODE_INT8;
-    int8_weight_u0[7:0] = 8'd5;
-    int8_weight_u0[15:8] = -8'sd6;
-    int8_weight_u1[7:0] = 8'd7;
-    int8_weight_u1[15:8] = 8'd8;
-    shift_weight(int8_weight_u1);
-    shift_weight(int8_weight_u0);
-    if (weight_out !== int8_weight_u1)
-      $fatal(1, "INT8 weight-chain tail mismatch");
-
-    load_data({-8'sd4, 8'd3}, {8'd10, 8'd9});
-    execute_mac({-32'sd2000, 32'd1000});
-    expected = {-32'sd1904, 32'd987};
-    if (psum_out !== expected)
-      $fatal(1, "INT8 PE got %h expected %h", psum_out, expected);
-
     mode = 2'd2;
     shift_weight(16'h55aa);
     load_data(16'h1234, 16'h5678);
     if (weight_out !== 16'sd0 ||
-        data_out !== {-8'sd4, 8'd3})
+        data_out !== 16'sd32767)
       $fatal(1, "reserved mode changed PE operand state");
 
     // Disabled datapath registers must hold.  The PE payload registers are
@@ -215,7 +189,7 @@ module tb_dip_pe;
     #1;
     if (psum_out !== expected)
       $fatal(1, "PE enable-low hold behavior failed");
-    if (data_out !== {-8'sd4, 8'd3})
+    if (data_out !== 16'sd32767)
       $fatal(1, "PE data enable-low hold behavior failed");
 
     @(negedge clk);

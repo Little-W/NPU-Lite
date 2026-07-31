@@ -14,7 +14,6 @@ module npu_matrix_outer_local_psum_ram #(
 
   generate
     if (ENABLE) begin : g_ram
-      (* ram_style = "block" *)
       logic [31:0] ram_q [0:WORDS-1];
 
       always_ff @(posedge clk_i) begin

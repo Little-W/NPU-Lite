@@ -22,7 +22,7 @@ RTL_SRCS := \
 	dip_gemm_core.sv
 
 .PHONY: all test random-vectors native16-vectors pe-test preprocess-test \
-	gemm-test native16-test n1-test lint clean
+	gemm-test native16-test int8-test n1-test utilization-test lint clean
 
 all: test
 
@@ -48,6 +48,7 @@ random-vectors:
 	$(PYTHON) tb/gen_random_vectors.py \
 		--array-n 2 \
 		--tiles-per-mode $(TILES_PER_MODE) \
+		--modes int16 \
 		--seed $(VECTOR_SEED) \
 		--output $(VECTOR_FILE)
 
@@ -55,6 +56,7 @@ native16-vectors:
 	$(PYTHON) tb/gen_random_vectors.py \
 		--array-n 16 \
 		--tiles-per-mode 1 \
+		--modes int16 \
 		--seed $(VECTOR_SEED) \
 		--output /tmp/dip_random_vectors_n16.txt
 
@@ -77,6 +79,14 @@ native16-test: native16-vectors
 	$(OBJ_ROOT)/gemm_n16/Vtb_dip_gemm_core \
 		+VECTOR_FILE=/tmp/dip_random_vectors_n16.txt
 
+int8-test:
+	mkdir -p $(OBJ_ROOT)/int8
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_dip_gemm_int8 \
+		--Mdir $(OBJ_ROOT)/int8 \
+		$(RTL_SRCS) tb/tb_dip_gemm_int8.sv
+	$(OBJ_ROOT)/int8/Vtb_dip_gemm_int8
+
 n1-test:
 	mkdir -p $(OBJ_ROOT)/n1
 	$(VERILATOR) $(VFLAGS) \
@@ -84,6 +94,15 @@ n1-test:
 		--Mdir $(OBJ_ROOT)/n1 \
 		$(RTL_SRCS) tb/tb_dip_gemm_n1.sv
 	$(OBJ_ROOT)/n1/Vtb_dip_gemm_n1
+
+utilization-test:
+	mkdir -p $(OBJ_ROOT)/utilization
+	$(VERILATOR) $(VFLAGS) \
+		--top-module tb_dip_systolic_utilization \
+		--Mdir $(OBJ_ROOT)/utilization \
+		dip_base_add4.sv dip_pe.sv dip_systolic_array.sv \
+		tb/tb_dip_systolic_utilization.sv
+	$(OBJ_ROOT)/utilization/Vtb_dip_systolic_utilization
 
 lint:
 	$(VERILATOR) --lint-only --sv --timing --assert \

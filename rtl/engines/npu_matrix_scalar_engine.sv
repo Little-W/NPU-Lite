@@ -152,8 +152,9 @@ module npu_matrix_scalar_engine (
   logic [31:0] local_psum_ldc_q;
   logic [63:0] local_psum_c_base_q;
   logic signed [31:0] local_psum_read_q;
-  (* ram_style = "block" *)
-  logic signed [31:0] local_psum_mem [0:4095];
+  logic local_psum_read_en;
+  logic local_psum_write_en;
+  logic signed [31:0] local_psum_write_data;
 
   wire signed [64:0] requant_product_high =
     requant_high_product_q +
@@ -260,6 +261,24 @@ module npu_matrix_scalar_engine (
   wire [13:0] zero_local_progress =
     matrix_m[6:0] * matrix_n[6:0];
   assign local_psum_valid_o = local_psum_valid_q;
+
+  assign local_psum_read_en = state_q == ST_LOCAL_PSUM_READ;
+  assign local_psum_write_en =
+    state_q == ST_LOCAL_PSUM_WRITE &&
+    !(local_psum_overflow && overflow_mode == 8'd1);
+  assign local_psum_write_data =
+    local_psum_result(accum_q, overflow_mode);
+
+  npu_matrix_scalar_local_psum_ram #(
+    .ADDR_W(12)
+  ) u_local_psum_ram (
+    .clk_i(clk_i),
+    .read_en_i(local_psum_read_en),
+    .write_en_i(local_psum_write_en),
+    .addr_i(local_psum_index),
+    .write_data_i(local_psum_write_data),
+    .read_data_o(local_psum_read_q)
+  );
 
   function automatic logic opcode_known(input logic [7:0] opcode);
     return opcode >= NPU_MATRIX_GEMM &&
@@ -1153,17 +1172,6 @@ module npu_matrix_scalar_engine (
         default: state_q <= ST_IDLE;
       endcase
     end
-  end
-
-  always_ff @(posedge clk_i) begin
-    if (state_q == ST_LOCAL_PSUM_READ)
-      local_psum_read_q <= local_psum_mem[local_psum_index];
-    if (
-      state_q == ST_LOCAL_PSUM_WRITE &&
-      !(local_psum_overflow && overflow_mode == 8'd1)
-    )
-      local_psum_mem[local_psum_index] <=
-        local_psum_result(accum_q, overflow_mode);
   end
 
 endmodule

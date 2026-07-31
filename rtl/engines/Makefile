@@ -16,12 +16,14 @@ DIP_SRCS := \
 	../dip/dip_data_preprocess.sv \
 	../dip/dip_gemm_core.sv
 MATRIX_SRCS := \
+	npu_matrix_scalar_local_psum_ram.sv \
 	npu_matrix_scalar_engine.sv \
 	npu_matrix_segmented_adder64.sv \
 	npu_matrix_psum_pipeline.sv \
 	npu_matrix_outer_accum_bank.sv \
 	npu_matrix_outer_address_gen.sv \
 	npu_matrix_outer_local_psum_ram.sv \
+	npu_matrix_outer_psum_ram.sv \
 	npu_matrix_outer_operand_buffer.sv \
 	npu_matrix_outer_operand_packer.sv \
 	npu_matrix_outer_output_stage.sv \
@@ -125,12 +127,12 @@ matrix-outer:
 	mkdir -p $(OBJ_ROOT)/matrix-outer
 	iverilog -g2012 -s tb_npu_matrix_outer_engine \
 		-o $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_engine.vvp \
-		$(PKG) npu_matrix_outer_engine.sv $(MEM) \
+		$(PKG) npu_matrix_outer_psum_ram.sv npu_matrix_outer_engine.sv $(MEM) \
 		tb/tb_npu_matrix_outer_engine.sv
 	vvp $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_engine.vvp
 	iverilog -g2012 -s tb_npu_matrix_outer_pipeline \
 		-o $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_pipeline.vvp \
-		$(PKG) npu_matrix_outer_engine.sv \
+		$(PKG) npu_matrix_outer_psum_ram.sv npu_matrix_outer_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_matrix_outer_pipeline.sv
 	vvp $(OBJ_ROOT)/matrix-outer/tb_npu_matrix_outer_pipeline.vvp

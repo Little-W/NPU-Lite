@@ -15,7 +15,7 @@ module npu_l1buf_bank #(
    * form lets FPGA synthesis infer block RAM while retaining byte write
    * enables.  Memory contents intentionally have no reset.
    */
-  (* ram_style = "block" *) logic [63:0] memory_q [0:ROWS-1];
+  logic [63:0] memory_q [0:ROWS-1];
 
   always_ff @(posedge clk_i) begin
     if (enable_i) begin

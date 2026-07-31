@@ -24,11 +24,11 @@ module dip_gemm_core #(
 
   localparam logic [1:0] MODE_INT16 = 2'd0;
   localparam logic [1:0] MODE_INT8 = 2'd1;
-  localparam int unsigned MAX_LOGICAL_N = ARRAY_N * 2;
+  localparam int unsigned LOGICAL_N = ARRAY_N;
   localparam int unsigned ROW_COUNT_W =
-    (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N + 1);
+    (LOGICAL_N <= 1) ? 1 : $clog2(LOGICAL_N + 1);
   localparam int unsigned ROW_INDEX_W =
-    (MAX_LOGICAL_N <= 1) ? 1 : $clog2(MAX_LOGICAL_N);
+    (LOGICAL_N <= 1) ? 1 : $clog2(LOGICAL_N);
 
   typedef enum logic [1:0] {
     ST_LOAD_WEIGHTS,
@@ -60,22 +60,12 @@ module dip_gemm_core #(
   logic a_row_fire;
   logic first_b_row_fire;
 
-  function automatic int unsigned lane_count(input logic [1:0] mode);
-    case (mode)
-      MODE_INT16: return 1;
-      MODE_INT8: return 2;
-      default: return 0;
-    endcase
-  endfunction
-
-  function automatic int unsigned logical_size(input logic [1:0] mode);
-    return ARRAY_N * lane_count(mode);
-  endfunction
-
   wire idle_for_new_tile =
     (state_q == ST_LOAD_WEIGHTS) && !pre_busy;
-  wire requested_mode_valid = lane_count(mode_i) != 0;
-  wire active_mode_valid = lane_count(mode_q) != 0;
+  wire requested_mode_valid =
+    mode_i == MODE_INT16 || mode_i == MODE_INT8;
+  wire active_mode_valid =
+    mode_q == MODE_INT16 || mode_q == MODE_INT8;
 
   assign preprocess_mode = idle_for_new_tile ? mode_i : mode_q;
   assign pre_raw_valid =
@@ -100,7 +90,7 @@ module dip_gemm_core #(
   assign a_row_ready_o = array_data_ready &&
     (((state_q == ST_LOAD_WEIGHTS) && last_weight_beat) ||
      ((state_q == ST_ACCEPT_INPUTS) &&
-      (int'(accepted_a_rows_q) < logical_size(mode_q))));
+      (int'(accepted_a_rows_q) < LOGICAL_N)));
   assign a_row_fire = a_row_valid_i && a_row_ready_o;
   assign array_data_valid = a_row_fire;
 
@@ -108,7 +98,7 @@ module dip_gemm_core #(
   assign c_row_o = array_result_row;
   assign c_row_last_o =
     array_result_valid &&
-    (int'(emitted_c_rows_q) == logical_size(mode_q) - 1);
+    (int'(emitted_c_rows_q) == LOGICAL_N - 1);
 
   assign busy_o =
     (state_q != ST_LOAD_WEIGHTS) || pre_busy;
@@ -169,7 +159,7 @@ module dip_gemm_core #(
           if (last_weight_beat) begin
             if (a_row_fire) begin
               accepted_a_rows_q <= 1;
-              if (logical_size(mode_q) == 1)
+              if (LOGICAL_N == 1)
                 state_q <= ST_DRAIN;
               else
                 state_q <= ST_ACCEPT_INPUTS;
@@ -183,7 +173,7 @@ module dip_gemm_core #(
           if (a_row_fire) begin
             accepted_a_rows_q <= accepted_a_rows_q + 1'b1;
             if (int'(accepted_a_rows_q) ==
-                logical_size(mode_q) - 1)
+                LOGICAL_N - 1)
               state_q <= ST_DRAIN;
           end
         end
@@ -200,8 +190,7 @@ module dip_gemm_core #(
       endcase
 
       if (array_result_valid) begin
-        if (int'(emitted_c_rows_q) ==
-            logical_size(mode_q) - 1) begin
+        if (int'(emitted_c_rows_q) == LOGICAL_N - 1) begin
           emitted_c_rows_q <= '0;
           accepted_a_rows_q <= '0;
           state_q <= ST_LOAD_WEIGHTS;

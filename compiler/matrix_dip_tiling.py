@@ -39,15 +39,15 @@ class DiPTileProfile:
 PROFILES = {
     "int8": DiPTileProfile(
         dtype="int8",
-        m=8,
-        n=8,
-        k_grain=8,
+        m=16,
+        n=16,
+        k_grain=16,
     ),
     "int16": DiPTileProfile(
         dtype="int16",
-        m=4,
-        n=4,
-        k_grain=4,
+        m=16,
+        n=16,
+        k_grain=16,
     ),
 }
 

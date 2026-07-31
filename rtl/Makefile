@@ -92,7 +92,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDSIGNAL \
 	-Wno-UNUSEDPARAM
 
-.PHONY: all lint fixture-generator-test control-test \
+.PHONY: all lint ram-attribute-check fixture-generator-test control-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-dual-matrix-test \
@@ -109,7 +109,10 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 
 all: test
 
-lint:
+ram-attribute-check:
+	! rg -n '\(\*[[:space:]]*ram_style' --glob '*.sv' .
+
+lint: ram-attribute-check
 	$(VERILATOR) --lint-only $(VERILATOR_COMMON) --top-module npu_single_core_top $(RTL_SRCS)
 
 fixture-generator-test:
@@ -298,6 +301,7 @@ frontend-test:
 		--top-module tb_npu_axi_slave_frontend \
 		-Mdir $(GEN_DIR)/module_frontend \
 		-o Vtb_npu_axi_slave_frontend \
+		top/npu_axi_slave_sync_ram.sv \
 		top/npu_axi_slave_frontend.sv \
 		tb/tb_npu_axi_slave_frontend.sv
 	mkdir -p $(BUILD_DIR)/module_frontend
@@ -320,12 +324,14 @@ engine-test:
 		engines/npu_complex_math_seq.sv \
 		engines/npu_dma_engine.sv \
 		$(DIP_SRCS) \
+		engines/npu_matrix_scalar_local_psum_ram.sv \
 		engines/npu_matrix_scalar_engine.sv \
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
 		engines/npu_matrix_outer_accum_bank.sv \
 		engines/npu_matrix_outer_address_gen.sv \
 		engines/npu_matrix_outer_local_psum_ram.sv \
+		engines/npu_matrix_outer_psum_ram.sv \
 		engines/npu_matrix_outer_operand_buffer.sv \
 		engines/npu_matrix_outer_operand_packer.sv \
 		engines/npu_matrix_outer_output_stage.sv \
@@ -366,12 +372,14 @@ matrix-stream-test:
 		control/npu_task_scheduler.sv \
 		memory/npu_l1buf.sv \
 		$(DIP_SRCS) \
+		engines/npu_matrix_scalar_local_psum_ram.sv \
 		engines/npu_matrix_scalar_engine.sv \
 		engines/npu_matrix_segmented_adder64.sv \
 		engines/npu_matrix_psum_pipeline.sv \
 		engines/npu_matrix_outer_accum_bank.sv \
 		engines/npu_matrix_outer_address_gen.sv \
 		engines/npu_matrix_outer_local_psum_ram.sv \
+		engines/npu_matrix_outer_psum_ram.sv \
 		engines/npu_matrix_outer_operand_buffer.sv \
 		engines/npu_matrix_outer_operand_packer.sv \
 		engines/npu_matrix_outer_output_stage.sv \

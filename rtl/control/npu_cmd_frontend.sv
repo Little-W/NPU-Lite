@@ -12,9 +12,7 @@ module npu_cmd_fifo_payload_ram #(
   input  logic [ADDR_W-1:0] rd_addr_i,
   output logic [DATA_W-1:0] rd_data_o
 );
-  (* ram_style = "block" *)
   logic [BANK_W-1:0] ram_low_q [0:RAM_DEPTH-1];
-  (* ram_style = "block" *)
   logic [BANK_W-1:0] ram_high_q [0:RAM_DEPTH-1];
 
   always_ff @(posedge clk_i) begin

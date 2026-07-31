@@ -79,9 +79,9 @@ class MatrixDiPTilingTests(unittest.TestCase):
             matrix_dip_tiling.PROFILES["int8"].as_dict(),
             {
                 "dtype": "int8",
-                "m": 8,
-                "n": 8,
-                "k_grain": 8,
+                "m": 16,
+                "n": 16,
+                "k_grain": 16,
                 "preferred_k": 16,
                 "maximum_k": 64,
             },
@@ -90,9 +90,9 @@ class MatrixDiPTilingTests(unittest.TestCase):
             matrix_dip_tiling.PROFILES["int16"].as_dict(),
             {
                 "dtype": "int16",
-                "m": 4,
-                "n": 4,
-                "k_grain": 4,
+                "m": 16,
+                "n": 16,
+                "k_grain": 16,
                 "preferred_k": 16,
                 "maximum_k": 64,
             },
@@ -100,9 +100,9 @@ class MatrixDiPTilingTests(unittest.TestCase):
 
     def test_direct_tasks_are_reported_as_eligible(self) -> None:
         cases = (
-            ("int8", 8, 16, 8),
-            ("int8", 8, 8, 8),
-            ("int16", 4, 16, 4),
+            ("int8", 16, 16, 16),
+            ("int8", 16, 32, 16),
+            ("int16", 16, 16, 16),
         )
         for dtype, m, k, n in cases:
             with self.subTest(dtype=dtype, m=m, k=k, n=n):
@@ -142,8 +142,8 @@ class MatrixDiPTilingTests(unittest.TestCase):
 
     def test_divisible_m_and_n_are_split_into_fast_tasks(self) -> None:
         for dtype, m, k, n, tile in (
-            ("int8", 16, 16, 16, (8, 8)),
-            ("int16", 8, 16, 8, (4, 4)),
+            ("int8", 32, 16, 32, (16, 16)),
+            ("int16", 32, 16, 32, (16, 16)),
         ):
             with self.subTest(dtype=dtype):
                 result = compiler.compile_model_document(
@@ -189,16 +189,16 @@ class MatrixDiPTilingTests(unittest.TestCase):
     def test_nonmatching_shapes_keep_the_direct_task(self) -> None:
         cases = (
             (
-                matmul_model("int8", 4, 16, 8),
+                matmul_model("int8", 8, 16, 16),
                 "output_tile_shape_mismatch",
             ),
             (
-                matmul_model("int8", 8, 10, 8),
+                matmul_model("int8", 16, 10, 16),
                 "reduction_granularity_mismatch",
             ),
             (
                 matmul_model(
-                    "int8", 8, 16, 8, output_dtype="int8"
+                    "int8", 16, 16, 16, output_dtype="int8"
                 ),
                 "output_dtype_not_int32",
             ),
@@ -233,26 +233,32 @@ class MatrixDiPTilingTests(unittest.TestCase):
                 16,
                 16,
                 attributes={
-                    "block_m": 16,
-                    "block_n": 16,
+                    "block_m": 8,
+                    "block_n": 8,
                     "block_k": 16,
                 },
             ),
             compiler.TargetConfig(),
         )
         tasks = matrix_compute_tasks(result)
-        self.assertEqual(len(tasks), 1)
-        self.assertEqual(
-            (
-                tasks[0].descriptor["matrix"]["m"],
-                tasks[0].descriptor["matrix"]["n"],
-                tasks[0].descriptor["matrix"]["k"],
-            ),
-            (16, 16, 16),
+        self.assertEqual(len(tasks), 4)
+        self.assertTrue(
+            all(
+                (
+                    task.descriptor["matrix"]["m"],
+                    task.descriptor["matrix"]["n"],
+                    task.descriptor["matrix"]["k"],
+                )
+                == (8, 8, 16)
+                for task in tasks
+            )
         )
-        self.assertEqual(
-            tasks[0].planning["dip_fast_path"]["reason"],
-            "output_tile_shape_mismatch",
+        self.assertTrue(
+            all(
+                task.planning["dip_fast_path"]["reason"]
+                == "output_tile_shape_mismatch"
+                for task in tasks
+            )
         )
 
     def test_automatic_tiles_run_in_cmodel(self) -> None:
@@ -279,7 +285,7 @@ class MatrixDiPTilingTests(unittest.TestCase):
             base = Path(temporary)
             for dtype, bits, m, k, n in (
                 ("int8", 8, 16, 16, 16),
-                ("int16", 16, 8, 16, 8),
+                ("int16", 16, 16, 16, 16),
             ):
                 with self.subTest(dtype=dtype):
                     result = compiler.compile_model_document(
