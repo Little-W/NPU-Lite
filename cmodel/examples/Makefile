@@ -1,3 +1,10 @@
+PROJECT_ROOT := $(abspath ../..)
+TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
+$(shell mkdir -p "$(TEMP_ROOT)")
+export TMPDIR := $(TEMP_ROOT)
+export TMP := $(TEMP_ROOT)
+export TEMP := $(TEMP_ROOT)
+
 MODELS := rnn gru lstm cnn transformer
 LARGE_MODELS := large_transformer
 STRESS_MODELS := million_transformer large_matrix_transformer

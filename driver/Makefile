@@ -1,6 +1,13 @@
 CC ?= cc
 AR ?= ar
 
+PROJECT_ROOT := $(abspath ..)
+TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
+$(shell mkdir -p "$(TEMP_ROOT)")
+export TMPDIR := $(TEMP_ROOT)
+export TMP := $(TEMP_ROOT)
+export TEMP := $(TEMP_ROOT)
+
 CPPFLAGS ?=
 CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror -Wpedantic
 LDFLAGS ?=
@@ -14,12 +21,14 @@ SOURCES := \
 	src/npu_driver_device.c \
 	src/npu_driver_memory.c \
 	src/npu_driver_runtime.c \
+	src/npu_direct_panel.c \
 	src/npu_tvm_runtime.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
-PUBLIC_HEADERS := include/npu_driver.h include/npu_tvm_runtime.h
+PUBLIC_HEADERS := include/npu_driver.h include/npu_direct_panel.h include/npu_tvm_runtime.h
 PRIVATE_HEADERS := src/npu_driver_internal.h
 TEST := $(BUILD_DIR)/test_npu_driver
 TVM_RUNTIME_TEST := $(BUILD_DIR)/test_npu_tvm_runtime
+DIRECT_PANEL_TEST := $(BUILD_DIR)/test_npu_direct_panel
 EXAMPLE := $(BUILD_DIR)/build_int16_gemm
 SANITIZER_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
@@ -43,12 +52,16 @@ $(TEST): tests/test_npu_driver.c $(LIB) $(PUBLIC_HEADERS)
 $(TVM_RUNTIME_TEST): tests/test_npu_tvm_runtime.c $(LIB) $(PUBLIC_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
 
+$(DIRECT_PANEL_TEST): tests/test_npu_direct_panel.c $(LIB) $(PUBLIC_HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
+
 $(EXAMPLE): examples/build_int16_gemm.c $(LIB) $(PUBLIC_HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $< $(LIB) $(LDFLAGS) -o $@
 
-test: $(TEST) $(TVM_RUNTIME_TEST)
+test: $(TEST) $(TVM_RUNTIME_TEST) $(DIRECT_PANEL_TEST)
 	$(TEST_ENV) $(TEST)
 	$(TEST_ENV) $(TVM_RUNTIME_TEST)
+	$(TEST_ENV) $(DIRECT_PANEL_TEST)
 
 example: $(EXAMPLE)
 	$(EXAMPLE)

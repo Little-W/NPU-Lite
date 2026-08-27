@@ -141,7 +141,8 @@ typedef enum {
     NPU_MATRIX_GEMM_ACCUM = 0x42,
     NPU_MATRIX_GEMM_ZERO = 0x43,
     NPU_MATRIX_GEMM_ZERO_LOCAL = 0x44,
-    NPU_MATRIX_GEMM_ACCUM_HOLD = 0x45
+    NPU_MATRIX_GEMM_ACCUM_HOLD = 0x45,
+    NPU_MATRIX_DIRECT_GEMM = 0x46
 } npu_matrix_opcode_t;
 
 typedef enum {
@@ -324,6 +325,7 @@ typedef struct {
     uint32_t requant_count;
     uint32_t requant_region_bytes;
     uint8_t b_tiled;
+    uint8_t direct_panel_layout;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;

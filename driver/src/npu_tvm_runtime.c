@@ -1,4 +1,5 @@
 #include "npu_tvm_runtime.h"
+#include "npu_direct_panel.h"
 
 #include <limits.h>
 #include <string.h>
@@ -212,6 +213,80 @@ static int npu_tvm_tensor_validate(
     return NPU_DRV_OK;
 }
 
+static int npu_tvm_direct_panel_validate(
+    const npu_tvm_runtime_model_t *model,
+    const npu_tvm_runtime_direct_panel_t *panel)
+{
+    npu_direct_panel_shape_t shape;
+    uint64_t source_end;
+    uint64_t destination_end;
+    uint64_t packed_a_end;
+    uint64_t packed_c_end;
+    size_t element_bytes;
+
+    if (model == (const npu_tvm_runtime_model_t *)0 ||
+        panel == (const npu_tvm_runtime_direct_panel_t *)0 ||
+        panel->reserved[0] != 0u || panel->reserved[1] != 0u ||
+        panel->reserved[2] != 0u ||
+        panel->source_base_select != NPU_TVM_RUNTIME_INPUT_REGION ||
+        panel->destination_base_select != NPU_TVM_RUNTIME_OUTPUT_REGION ||
+        panel->packed_a_base_select == 0u ||
+        panel->packed_a_base_select >= NPU_TVM_RUNTIME_REGION_COUNT ||
+        panel->packed_c_base_select == 0u ||
+        panel->packed_c_base_select >= NPU_TVM_RUNTIME_REGION_COUNT) {
+        return NPU_DRV_EINVAL;
+    }
+    shape.m = panel->m;
+    shape.n = panel->n;
+    shape.k = panel->k;
+    shape.dtype = (npu_drv_dtype_t)panel->dtype;
+    if (npu_direct_panel_validate(&shape) != NPU_DRV_OK) {
+        return NPU_DRV_EINVAL;
+    }
+    element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
+    if ((uint64_t)shape.m * shape.k * element_bytes !=
+            panel->source_bytes ||
+        (uint64_t)shape.m * shape.n * sizeof(int32_t) !=
+            panel->destination_bytes ||
+        npu_direct_panel_a_bytes(&shape) != panel->packed_a_bytes ||
+        npu_direct_panel_c_bytes(&shape) != panel->packed_c_bytes) {
+        return NPU_DRV_EINVAL;
+    }
+    source_end = (uint64_t)panel->source_region_offset +
+        panel->source_bytes;
+    destination_end = (uint64_t)panel->destination_region_offset +
+        panel->destination_bytes;
+    packed_a_end = (uint64_t)panel->packed_a_region_offset +
+        panel->packed_a_bytes;
+    packed_c_end = (uint64_t)panel->packed_c_region_offset +
+        panel->packed_c_bytes;
+    if (source_end > model->region_bytes[panel->source_base_select] ||
+        destination_end > model->region_bytes[panel->destination_base_select] ||
+        packed_a_end > model->region_bytes[panel->packed_a_base_select] ||
+        packed_c_end > model->region_bytes[panel->packed_c_base_select]) {
+        return NPU_DRV_ERANGE;
+    }
+    return NPU_DRV_OK;
+}
+
+static int npu_tvm_output_has_direct_restore(
+    const npu_tvm_runtime_model_t *model,
+    const npu_tvm_runtime_binding_t *binding)
+{
+    uint32_t index;
+
+    for (index = 0u; index < model->direct_panel_count; index++) {
+        const npu_tvm_runtime_direct_panel_t *panel =
+            &model->direct_panels[index];
+        if (binding->base_select == panel->destination_base_select &&
+            binding->region_offset == panel->destination_region_offset &&
+            binding->bytes == panel->destination_bytes) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int npu_tvm_model_validate(
     const npu_tvm_runtime_model_t *model)
 {
@@ -240,6 +315,8 @@ static int npu_tvm_model_validate(
         model->inputs == (const npu_tvm_runtime_binding_t *)0 ||
         model->output_count == 0u ||
         model->outputs == (const npu_tvm_runtime_binding_t *)0 ||
+        (model->direct_panel_count != 0u &&
+         model->direct_panels == (const npu_tvm_runtime_direct_panel_t *)0) ||
         model->input_count > (uint32_t)INT32_MAX ||
         model->output_count > (uint32_t)INT32_MAX ||
         model->weight_base_select != NPU_TVM_RUNTIME_WEIGHT_REGION ||
@@ -309,6 +386,13 @@ static int npu_tvm_model_validate(
             return NPU_DRV_EINVAL;
         }
         int result = npu_tvm_binding_validate(model, &model->outputs[index]);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    for (index = 0u; index < model->direct_panel_count; index++) {
+        int result = npu_tvm_direct_panel_validate(
+            model, &model->direct_panels[index]);
         if (result != NPU_DRV_OK) {
             return result;
         }
@@ -444,6 +528,94 @@ static int npu_tvm_clear_device_addresses(npu_driver_t *driver)
         result = NPU_DRV_EIO;
     }
     return result;
+}
+
+static int npu_tvm_prepare_direct_panels(
+    const npu_tvm_runtime_model_t *model,
+    const npu_tvm_arena_layout_t *layout,
+    npu_tvm_dma_arena_t *arena)
+{
+    uint32_t index;
+
+    for (index = 0u; index < model->direct_panel_count; index++) {
+        const npu_tvm_runtime_direct_panel_t *panel =
+            &model->direct_panels[index];
+        npu_direct_panel_shape_t shape;
+        uint8_t *source;
+        uint8_t *packed_a;
+        size_t source_stride;
+        size_t element_bytes;
+        int result;
+
+        shape.m = panel->m;
+        shape.n = panel->n;
+        shape.k = panel->k;
+        shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
+        source_stride = (size_t)shape.k * element_bytes;
+        source = (uint8_t *)arena->cpu_address +
+            layout->region_offset[panel->source_base_select] +
+            panel->source_region_offset;
+        packed_a = (uint8_t *)arena->cpu_address +
+            layout->region_offset[panel->packed_a_base_select] +
+            panel->packed_a_region_offset;
+        result = npu_direct_panel_pack_a(
+            packed_a,
+            panel->packed_a_bytes,
+            source,
+            panel->source_bytes,
+            source_stride,
+            &shape);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    return NPU_DRV_OK;
+}
+
+static int npu_tvm_restore_direct_panels(
+    const npu_tvm_runtime_platform_t *platform,
+    const npu_tvm_runtime_model_t *model,
+    const npu_tvm_arena_layout_t *layout,
+    npu_tvm_dma_arena_t *arena)
+{
+    uint32_t index;
+
+    for (index = 0u; index < model->direct_panel_count; index++) {
+        const npu_tvm_runtime_direct_panel_t *panel =
+            &model->direct_panels[index];
+        npu_direct_panel_shape_t shape;
+        uint8_t *packed_c;
+        uint8_t *destination;
+        int result;
+
+        shape.m = panel->m;
+        shape.n = panel->n;
+        shape.k = panel->k;
+        shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        packed_c = (uint8_t *)arena->cpu_address +
+            layout->region_offset[panel->packed_c_base_select] +
+            panel->packed_c_region_offset;
+        destination = (uint8_t *)arena->cpu_address +
+            layout->region_offset[panel->destination_base_select] +
+            panel->destination_region_offset;
+        result = npu_drv_sync_for_cpu(
+            platform->driver, packed_c, panel->packed_c_bytes);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        result = npu_direct_panel_unpack_c_int32(
+            destination,
+            panel->destination_bytes,
+            (size_t)shape.n * sizeof(int32_t),
+            packed_c,
+            panel->packed_c_bytes,
+            &shape);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    return NPU_DRV_OK;
 }
 
 static int npu_tvm_execute(
@@ -663,6 +835,10 @@ int32_t npu_tvm_runtime_invoke(
             data,
             binding->bytes);
     }
+    result = npu_tvm_prepare_direct_panels(model, &layout, &arena);
+    if (result != NPU_DRV_OK) {
+        goto cleanup;
+    }
     result = npu_drv_sync_for_device(
         platform.driver, arena.cpu_address, layout.total_bytes);
     if (result != NPU_DRV_OK) {
@@ -698,6 +874,11 @@ int32_t npu_tvm_runtime_invoke(
     if (result != NPU_DRV_OK) {
         goto cleanup;
     }
+    result = npu_tvm_restore_direct_panels(
+        &platform, model, &layout, &arena);
+    if (result != NPU_DRV_OK) {
+        goto cleanup;
+    }
     for (index = 0u; index < model->output_count; index++) {
         const npu_tvm_runtime_binding_t *binding =
             &model->outputs[index];
@@ -711,10 +892,12 @@ int32_t npu_tvm_runtime_invoke(
         if (result != NPU_DRV_OK) {
             goto cleanup;
         }
-        result = npu_drv_sync_for_cpu(
-            platform.driver, source, binding->bytes);
-        if (result != NPU_DRV_OK) {
-            goto cleanup;
+        if (!npu_tvm_output_has_direct_restore(model, binding)) {
+            result = npu_drv_sync_for_cpu(
+                platform.driver, source, binding->bytes);
+            if (result != NPU_DRV_OK) {
+                goto cleanup;
+            }
         }
         memcpy(destination, source, binding->bytes);
     }

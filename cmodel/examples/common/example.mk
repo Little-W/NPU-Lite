@@ -22,7 +22,7 @@ endif
 COMMON_DIR := ../common
 CMODEL_DIR := ../..
 NPU_DIR := ../../..
-COMPILER_DIR := $(NPU_DIR)/compiler
+COMPILER_DIR := $(NPU_DIR)/compiler/traditional
 DRIVER_DIR := $(NPU_DIR)/driver
 BACKEND_DIR := $(COMMON_DIR)
 

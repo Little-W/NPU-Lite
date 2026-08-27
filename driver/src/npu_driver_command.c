@@ -279,6 +279,45 @@ int npu_drv_matrix_bmm_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_matrix_direct_gemm_payload_encode(
+    uint16_t a_ref,
+    uint16_t b_ref,
+    uint16_t c_ref,
+    npu_drv_dtype_t dtype,
+    uint8_t m,
+    uint8_t n,
+    uint16_t k,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        a_ref >= (UINT16_C(1) << 14u) ||
+        b_ref >= (UINT16_C(1) << 14u) ||
+        c_ref >= (UINT16_C(1) << 14u) ||
+        (dtype != NPU_DRV_DTYPE_INT8 && dtype != NPU_DRV_DTYPE_INT16) ||
+        m < 16u || m > 64u || (m & 15u) != 0u ||
+        n < 16u || n > 64u || (n & 15u) != 0u ||
+        k == 0u || k > 511u) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 66u, 14u, a_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 52u, 14u, b_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 38u, 14u, c_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 6u, m - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 26u, 6u, n - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 17u, 9u, k - 1u) !=
+            NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command)
 {
@@ -289,7 +328,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD ||
+        fields->opcode > NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -342,7 +381,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD ||
+    if (fields->opcode > NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

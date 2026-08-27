@@ -56,7 +56,7 @@ extern "C" {
 #ifndef NPU_TVM_RUNTIME_ABI_TYPES
 #define NPU_TVM_RUNTIME_ABI_TYPES
 
-#define NPU_TVM_RUNTIME_ABI_VERSION 1u
+#define NPU_TVM_RUNTIME_ABI_VERSION 2u
 #define NPU_TVM_RUNTIME_MAX_RANK 5u
 #define NPU_TVM_RUNTIME_REGION_COUNT 6u
 #define NPU_TVM_RUNTIME_INPUT_REGION 1u
@@ -75,6 +75,31 @@ typedef struct {
     uint32_t bytes;
     uint32_t shape[NPU_TVM_RUNTIME_MAX_RANK];
 } npu_tvm_runtime_binding_t;
+
+/*
+ * Host-side conversion records for a packed MATRIX_DIRECT_GEMM.  TVM tensors
+ * remain ordinary row-major matrices; the runtime converts A before NPU
+ * execution and converts packed INT32 C after the corresponding task.
+ */
+typedef struct {
+    uint32_t m;
+    uint32_t n;
+    uint32_t k;
+    uint8_t dtype;
+    uint8_t source_base_select;
+    uint8_t destination_base_select;
+    uint8_t packed_a_base_select;
+    uint8_t packed_c_base_select;
+    uint8_t reserved[3];
+    uint32_t source_region_offset;
+    uint32_t source_bytes;
+    uint32_t destination_region_offset;
+    uint32_t destination_bytes;
+    uint32_t packed_a_region_offset;
+    uint32_t packed_a_bytes;
+    uint32_t packed_c_region_offset;
+    uint32_t packed_c_bytes;
+} npu_tvm_runtime_direct_panel_t;
 
 typedef struct {
     uint32_t command_offset;
@@ -103,6 +128,8 @@ typedef struct {
     uint32_t input_count;
     const npu_tvm_runtime_binding_t *outputs;
     uint32_t output_count;
+    const npu_tvm_runtime_direct_panel_t *direct_panels;
+    uint32_t direct_panel_count;
     const npu_tvm_runtime_batch_t *batches;
     uint32_t batch_count;
     uint32_t l1_base;

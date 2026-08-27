@@ -2,7 +2,7 @@ CC ?= cc
 PYTHON ?= python3
 
 NPU_DIR := ../../..
-COMPILER_DIR := $(NPU_DIR)/compiler
+COMPILER_DIR := $(NPU_DIR)/compiler/traditional
 DRIVER_DIR := $(NPU_DIR)/driver
 CMODEL_DIR := ../..
 COMMON_DIR := ../common

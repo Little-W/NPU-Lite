@@ -24,7 +24,7 @@ MODEL_MEMORY_CONFIG_DEP := $(if $(strip $(MODEL_MEMORY_CONFIG_HEADER)),\
 	$(MODEL_MEMORY_CONFIG_HEADER))
 
 NPU_ROOT := ../../..
-COMPILER_DIR := $(NPU_ROOT)/compiler
+COMPILER_DIR := $(NPU_ROOT)/compiler/traditional
 DRIVER_DIR := $(NPU_ROOT)/driver
 CMODEL_DIR := ../..
 BACKEND_DIR := ../common

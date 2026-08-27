@@ -16,12 +16,13 @@ endif
 FRACTION_BITS ?= $(DEFAULT_FRACTION_BITS)
 
 NPU_ROOT := ../../..
-MODEL_COMPILER := $(NPU_ROOT)/compiler/npu_model_compiler.py
-MODEL_ARTIFACTS := $(NPU_ROOT)/compiler/model_artifacts.py
-ASSEMBLER := $(NPU_ROOT)/compiler/npu_assembler.py
-CONV_LOWERING := $(NPU_ROOT)/compiler/conv_lowering.py
-L1_MEMORY_SCHEDULER := $(NPU_ROOT)/compiler/l1_memory_scheduler.py
-FRONTEND_SOURCES := $(wildcard $(NPU_ROOT)/compiler/frontends/*.py)
+TRADITIONAL_COMPILER_DIR := $(NPU_ROOT)/compiler/traditional
+MODEL_COMPILER := $(TRADITIONAL_COMPILER_DIR)/npu_model_compiler.py
+MODEL_ARTIFACTS := $(TRADITIONAL_COMPILER_DIR)/model_artifacts.py
+ASSEMBLER := $(TRADITIONAL_COMPILER_DIR)/npu_assembler.py
+CONV_LOWERING := $(TRADITIONAL_COMPILER_DIR)/conv_lowering.py
+L1_MEMORY_SCHEDULER := $(TRADITIONAL_COMPILER_DIR)/l1_memory_scheduler.py
+FRONTEND_SOURCES := $(wildcard $(TRADITIONAL_COMPILER_DIR)/frontends/*.py)
 DRIVER_DIR := $(NPU_ROOT)/driver
 CMODEL_DIR := ../..
 BACKEND_DIR := ../common

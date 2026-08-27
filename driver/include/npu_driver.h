@@ -149,7 +149,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_RECIP = 31,
     NPU_DRV_OPCODE_COMPLEX_ADD_RESCALE = 32,
     NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL = 33,
-    NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34
+    NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34,
+    NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM = 35
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -296,6 +297,15 @@ int npu_drv_matrix_bmm_payload_encode(
     uint8_t n,
     uint8_t k,
     uint8_t requant_shift,
+    npu_drv_payload80_t *payload);
+int npu_drv_matrix_direct_gemm_payload_encode(
+    uint16_t a_ref,
+    uint16_t b_ref,
+    uint16_t c_ref,
+    npu_drv_dtype_t dtype,
+    uint8_t m,
+    uint8_t n,
+    uint16_t k,
     npu_drv_payload80_t *payload);
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command);

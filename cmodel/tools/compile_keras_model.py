@@ -36,9 +36,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Examples:\n"
             "  python tools/compile_keras_model.py --model transformer\n"
             "  python tools/compile_keras_model.py --model rnn "
-            "--output-dir /tmp/rnn-build\n"
+            "--output-dir .work/rnn-build\n"
             "  python tools/compile_keras_model.py --model gru "
-            "--output /tmp/device-gru.json\n"
+            "--output .work/device-gru.json\n"
             "  python tools/compile_keras_model.py --model all --check"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,

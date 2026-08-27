@@ -40,7 +40,8 @@ enum {
     NPU_CMD_OPCODE_COMPLEX_RECIP = 31,
     NPU_CMD_OPCODE_COMPLEX_ADD_RESCALE = 32,
     NPU_CMD_OPCODE_MATRIX_GEMM_ZERO_LOCAL = 33,
-    NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34
+    NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34,
+    NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM = 35
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -600,6 +601,74 @@ static npu_status_t npu_inline_decode_matrix(
     npu_status_t status;
 
     memset(desc, 0, sizeof(*desc));
+    if (cmd->opcode == NPU_MATRIX_DIRECT_GEMM) {
+        uint32_t group_count;
+        uint64_t a_tiles;
+        uint64_t b_tiles;
+        uint64_t c_tiles;
+        uint64_t a_tile_bytes;
+        uint64_t b_tile_bytes;
+
+        desc->batch_count = 1u;
+        desc->m = (uint32_t)npu_inline_bits(cmd, 32u, 6u) + 1u;
+        desc->n = (uint32_t)npu_inline_bits(cmd, 26u, 6u) + 1u;
+        desc->k = (uint32_t)npu_inline_bits(cmd, 17u, 9u) + 1u;
+        a_dtype = cmd->inline_dtype;
+        b_dtype = a_dtype;
+        c_dtype = NPU_DTYPE_INT32;
+        if (npu_inline_bits(cmd, 0u, 17u) != 0u ||
+            !((a_dtype == NPU_DTYPE_INT8) ||
+              (a_dtype == NPU_DTYPE_INT16)) ||
+            desc->m < 16u || desc->m > 64u ||
+            desc->n < 16u || desc->n > 64u ||
+            (desc->m & 15u) != 0u ||
+            (desc->n & 15u) != 0u || desc->k == 0u ||
+            desc->k > 511u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        group_count = a_dtype == NPU_DTYPE_INT8
+            ? (desc->k + 3u) / 4u : desc->k;
+        a_tiles = (uint64_t)desc->m / 16u;
+        b_tiles = (uint64_t)desc->n / 16u;
+        c_tiles = a_tiles * b_tiles;
+        a_tile_bytes = (uint64_t)group_count * 128u;
+        b_tile_bytes = (uint64_t)group_count *
+            (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u);
+        region_a = a_tiles * a_tile_bytes;
+        region_b = b_tiles * b_tile_bytes;
+        region_c = c_tiles * 1024u;
+        status = npu_inline_matrix_tensor(
+            &desc->a, a_ref, a_dtype, region_a, 0u, 0u, limits);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        status = npu_inline_matrix_tensor(
+            &desc->b, b_ref, b_dtype, region_b, 0u, 0u, limits);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        status = npu_inline_matrix_tensor(
+            &desc->c, c_ref, c_dtype, region_c, 0u, 0u, limits);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        desc->b_tiled = 1u;
+        desc->direct_panel_layout = 1u;
+        desc->final_output = 1u;
+        desc->round_mode = NPU_ROUND_NEAREST_EVEN;
+        desc->overflow_mode = NPU_OVERFLOW_SATURATE;
+        meta->matrix_last_tile_valid_m = 16u;
+        meta->matrix_last_tile_valid_n = 16u;
+        meta->matrix_last_tile_valid_k =
+            a_dtype == NPU_DTYPE_INT8 ?
+                (desc->k & 3u) == 0u ? 4u : desc->k & 3u : 1u;
+        meta->matrix_a_pack_format =
+            a_dtype == NPU_DTYPE_INT8 ? 7u : 9u;
+        meta->matrix_b_pack_format =
+            a_dtype == NPU_DTYPE_INT8 ? 8u : 10u;
+        meta->matrix_c_pack_format = 11u;
+        return NPU_STATUS_SUCCESS;
+    }
     if (cmd->opcode == NPU_MATRIX_BMM) {
         desc->batch_count =
             (uint32_t)npu_inline_bits(cmd, 32u, 6u) + 1u;
@@ -1209,7 +1278,7 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD) {
+        opcode_field > NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM) {
         return 0;
     }
     if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
@@ -1236,6 +1305,9 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD) {
         *engine = NPU_ENGINE_MATRIX;
         *opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
+    } else if (opcode_field == NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM) {
+        *engine = NPU_ENGINE_MATRIX;
+        *opcode = NPU_MATRIX_DIRECT_GEMM;
     } else if (opcode_field <= NPU_CMD_OPCODE_VECTOR_RELU) {
         *engine = NPU_ENGINE_VECTOR;
         *opcode =
@@ -1299,6 +1371,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
     if (engine == NPU_ENGINE_MATRIX &&
         opcode == NPU_MATRIX_GEMM_ACCUM_HOLD) {
         *opcode_field = NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD;
+        return 1;
+    }
+    if (engine == NPU_ENGINE_MATRIX &&
+        opcode == NPU_MATRIX_DIRECT_GEMM) {
+        *opcode_field = NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM;
         return 1;
     }
     if (engine == NPU_ENGINE_VECTOR &&

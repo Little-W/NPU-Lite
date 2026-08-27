@@ -313,8 +313,9 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode <= NPU_DMA_SPLIT;
     }
     if (engine == NPU_ENGINE_MATRIX) {
-        return opcode >= NPU_MATRIX_GEMM &&
-               opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD;
+        return (opcode >= NPU_MATRIX_GEMM &&
+                opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
+               opcode == NPU_MATRIX_DIRECT_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD &&

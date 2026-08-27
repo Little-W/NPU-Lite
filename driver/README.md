@@ -13,6 +13,8 @@
 | `src/npu_driver_device.c` | 初始化、寄存器、启动、停止、中断和故障处理 |
 | `src/npu_driver_memory.c` | 权重、输入和输出的 cache 同步 |
 | `src/npu_driver_runtime.c` | 查询、等待、确认任务和 engine fence |
+| `include/npu_direct_panel.h` | Direct Array 的 A/B 面板打包、INT32 C tile 还原和尺寸检查 |
+| `src/npu_direct_panel.c` | Direct Array 面板存储辅助函数 |
 | `include/npu_tvm_runtime.h` | TVM 外部函数入口使用的模型记录、DMA arena 和平台注册接口 |
 | `src/npu_tvm_runtime.c` | 输入与权重搬运、寄存器配置、指令提交、等待、输出复制和错误清理 |
 
@@ -114,7 +116,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0 保留，1、2、3 分别表示 INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。编码或解码遇到 dtype 0 时返回 `NPU_DRV_EINVAL`。当前定义的操作码数值为 0～32；33～63 会返回 `NPU_DRV_EINVAL`。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0 保留，1、2、3 分别表示 INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。编码或解码遇到 dtype 0 时返回 `NPU_DRV_EINVAL`。当前定义的操作码数值为 0～35；36～63 会返回 `NPU_DRV_EINVAL`。
 
 ## 4. 事件
 
@@ -321,6 +323,8 @@ int register_tvm_npu(void *platform_context)
 ```
 
 `arena_alloc` 返回 CPU 可访问且物理连续的内存，CPU 地址和物理地址必须指向同一首字节，并满足 256 byte 对齐。运行函数会在 arena 内依次放置 input、weight、work、output 和 kv 区域，把各区域的物理基地址写入 NPU 寄存器，然后提交编译期已经生成的指令。驱动平台的 `cache_clean` 和 `cache_invalidate` 回调用于非一致性 cache；若 CPU 与 NPU 使用硬件一致性访问，这两个回调可以由平台实现为空操作。
+
+若生成的模型记录包含 Direct Array 面板项，`npu_tvm_runtime_invoke()` 会在 cache clean 前把行主序输入 A 打包到 work 区域；常量 B 已经由编译器预先打包。`DIRECT_GEMM` 完成且 C 面板回写后，运行函数先同步该面板，再还原为行主序 INT32 输出，最后复制到 TVM 的 `DLTensor`。应用仍传入普通行主序张量，不应自行调用面板打包函数或修改 work 区域。
 
 程序退出或设备不再使用时调用：
 

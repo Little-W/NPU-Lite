@@ -2,6 +2,82 @@
 
 #include <limits.h>
 
+static npu_status_t npu_matrix_direct_read_value(
+    const npu_model_t *model,
+    const npu_tensor_t *tensor,
+    uint64_t offset,
+    int32_t *value)
+{
+    npu_status_t status;
+
+    if (value == (int32_t *)0 ||
+        offset > tensor->region_bytes ||
+        npu_dtype_bytes(tensor->dtype) > tensor->region_bytes - offset ||
+        UINT64_MAX - tensor->addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    if (tensor->dtype == NPU_DTYPE_INT8) {
+        uint8_t raw_value;
+
+        status = npu_memory_read_u8(
+            model, tensor->space, tensor->addr + offset, &raw_value);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        *value = (raw_value & 0x80u) != 0u
+            ? -1 - (int32_t)(0xffu - raw_value) : (int32_t)raw_value;
+        return NPU_STATUS_SUCCESS;
+    }
+    if (tensor->dtype == NPU_DTYPE_INT16) {
+        return npu_memory_read_i16(
+            model, tensor->space, tensor->addr + offset, value);
+    }
+    return NPU_STATUS_DTYPE_UNSUPPORTED;
+}
+
+static npu_status_t npu_matrix_direct_read_a(
+    const npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint32_t m,
+    uint32_t k,
+    int32_t *value)
+{
+    uint64_t group_count = desc->a.dtype == NPU_DTYPE_INT8
+        ? ((uint64_t)desc->k + 3u) / 4u : (uint64_t)desc->k;
+    uint64_t offset;
+
+    if (desc->a.dtype == NPU_DTYPE_INT8) {
+        offset = ((uint64_t)(m / 16u) * group_count + k / 4u) * 128u +
+            (uint64_t)(m % 16u) * 8u + (uint64_t)(k % 4u);
+    } else {
+        offset = ((uint64_t)(m / 16u) * group_count + k) * 128u +
+            (uint64_t)(m % 16u) * 8u;
+    }
+    return npu_matrix_direct_read_value(model, &desc->a, offset, value);
+}
+
+static npu_status_t npu_matrix_direct_read_b(
+    const npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint32_t k,
+    uint32_t n,
+    int32_t *value)
+{
+    uint64_t group_count = desc->b.dtype == NPU_DTYPE_INT8
+        ? ((uint64_t)desc->k + 3u) / 4u : (uint64_t)desc->k;
+    uint64_t offset;
+
+    if (desc->b.dtype == NPU_DTYPE_INT8) {
+        offset = (uint64_t)(n / 16u) * group_count * 64u +
+            (uint64_t)(k / 4u) * 64u +
+            (uint64_t)(k % 4u) * 16u + (uint64_t)(n % 16u);
+    } else {
+        offset = (uint64_t)(n / 16u) * group_count * 32u +
+            (uint64_t)k * 32u + (uint64_t)(n % 16u) * 2u;
+    }
+    return npu_matrix_direct_read_value(model, &desc->b, offset, value);
+}
+
 static npu_status_t npu_matrix_read_b(const npu_model_t *model,
                                       const npu_matrix_desc_t *desc,
                                       uint32_t batch,
@@ -23,6 +99,9 @@ static npu_status_t npu_matrix_read_b(const npu_model_t *model,
     uint16_t raw_value;
     npu_status_t status;
 
+    if (desc->direct_panel_layout != 0u) {
+        return npu_matrix_direct_read_b(model, desc, k, n, value);
+    }
     if (!desc->b_tiled) {
         if (desc->transpose_b != 0u) {
             return npu_tensor_read(model, &desc->b, batch, n, k, value);
@@ -105,6 +184,9 @@ static npu_status_t npu_matrix_read_a(const npu_model_t *model,
                                       uint32_t k,
                                       int32_t *value)
 {
+    if (desc->direct_panel_layout != 0u) {
+        return npu_matrix_direct_read_a(model, desc, m, k, value);
+    }
     if (desc->transpose_a != 0u) {
         return npu_tensor_read(model, &desc->a, batch, k, m, value);
     }
@@ -266,6 +348,35 @@ static npu_status_t npu_matrix_write_result(npu_model_t *model,
     int32_t output;
     npu_status_t status;
 
+    if (desc->direct_panel_layout != 0u) {
+        uint64_t tiles_per_row;
+        uint64_t offset;
+
+        if (desc->c.dtype != NPU_DTYPE_INT32 || batch != 0u ||
+            desc->relu_enable != 0u || desc->requant_enable != 0u ||
+            desc->bias_enable != 0u || desc->residual_enable != 0u ||
+            desc->accum_from_src2 != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        status = npu_cast_integer(model, accumulator, NPU_DTYPE_INT32,
+                                  desc->overflow_mode, &output);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        tiles_per_row = (uint64_t)desc->n / 16u;
+        offset = (((uint64_t)(m / 16u) * tiles_per_row + n / 16u) *
+                  1024u) +
+            (uint64_t)((n % 16u) / 2u) * 128u +
+            (uint64_t)(m % 16u) * 8u + (uint64_t)(n % 2u) * 4u;
+        if (offset > desc->c.region_bytes ||
+            4u > desc->c.region_bytes - offset ||
+            UINT64_MAX - desc->c.addr < offset) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        return npu_memory_write_i32(
+            model, desc->c.space, desc->c.addr + offset, output);
+    }
+
     if (desc->relu_enable != 0u && value < 0) {
         value = 0;
     }
@@ -320,6 +431,22 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
           (desc->a.dtype == NPU_DTYPE_INT16 &&
            desc->b.dtype == NPU_DTYPE_INT16))) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
+    }
+    if (opcode == NPU_MATRIX_DIRECT_GEMM) {
+        if (desc->direct_panel_layout == 0u ||
+            desc->batch_count != 1u || desc->m < 16u ||
+            desc->m > 64u || desc->n < 16u || desc->n > 64u ||
+            (desc->m & 15u) != 0u || (desc->n & 15u) != 0u ||
+            desc->k == 0u || desc->k > 511u ||
+            desc->c.dtype != NPU_DTYPE_INT32 ||
+            desc->transpose_a != 0u || desc->transpose_b != 0u ||
+            desc->bias_enable != 0u || desc->residual_enable != 0u ||
+            desc->accum_from_src2 != 0u || desc->relu_enable != 0u ||
+            desc->requant_enable != 0u || desc->final_output == 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (desc->direct_panel_layout != 0u) {
+        return NPU_STATUS_BAD_DESC;
     }
     if (desc->b_tiled == 0u || desc->transpose_b != 0u) {
         return NPU_STATUS_BAD_DESC;
@@ -690,7 +817,8 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
         opcode != NPU_MATRIX_GEMM_ACCUM &&
         opcode != NPU_MATRIX_GEMM_ZERO &&
         opcode != NPU_MATRIX_GEMM_ZERO_LOCAL &&
-        opcode != NPU_MATRIX_GEMM_ACCUM_HOLD) {
+        opcode != NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        opcode != NPU_MATRIX_DIRECT_GEMM) {
         return NPU_STATUS_ILLEGAL_OPCODE;
     }
     if (opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
@@ -720,9 +848,11 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
         return NPU_STATUS_SUCCESS;
     }
 
-    status = npu_matrix_preflight(model, desc);
-    if (status != NPU_STATUS_SUCCESS) {
-        return status;
+    if (opcode != NPU_MATRIX_DIRECT_GEMM) {
+        status = npu_matrix_preflight(model, desc);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
     }
 
     for (batch = 0u; batch < desc->batch_count; batch++) {

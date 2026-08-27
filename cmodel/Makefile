@@ -1,6 +1,13 @@
 CC ?= cc
 AR ?= ar
 
+PROJECT_ROOT := $(abspath ..)
+TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
+$(shell mkdir -p "$(TEMP_ROOT)")
+export TMPDIR := $(TEMP_ROOT)
+export TMP := $(TEMP_ROOT)
+export TEMP := $(TEMP_ROOT)
+
 CPPFLAGS := -Iinclude -Isrc
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
 	-fno-fast-math -ffp-contract=off -fexcess-precision=standard

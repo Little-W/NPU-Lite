@@ -31,9 +31,10 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | L1 bank 数 | 16 |
 | L1 读延迟 | 2 cycles |
 | Matrix `MT/KT/NT` | 8 / 16 / 8 |
-| 共享 MAC 基础乘法器阵列 | `BASE_MUL_ROWS=16`，`BASE_MUL_COLS=16` |
+| Matrix 外积 PE 阵列 | `BASE_MUL_ROWS=16`，`BASE_MUL_COLS=16`，共 256 个 PE |
+| 每个外积 PE 的直接乘法器 | 4 个 INT8×INT8 |
 | 共享 MAC PE group 数 | 16 |
-| 每个 group 的基础乘法器 | 4 行×4 列，共 16 个 4-bit×4-bit 乘法器 |
+| 每个 group 的基础乘法器 | 4 个直接 INT8×INT8 乘法器 |
 | 共享 PE 固定响应延迟 | 3 cycles |
 | IVE lane 数 | 8 |
 | CME FP32 lane 数 | 4 |
@@ -48,7 +49,11 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | CMD 物理传输 | 低 64 bit 后高 64 bit |
 | CFE 第二拍等待上限 | 32 cycles |
 
-`BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 都可在硬件构建时配置。每 4 行×4 列的基础乘法器组成一个 group，因此 `GROUP_COUNT=(BASE_MUL_ROWS/4)×(BASE_MUL_COLS/4)`。默认 16×16 基础乘法器阵列包含 16 个 group。Matrix 的 group 使能位宽为 `GROUP_COUNT`，两个打包操作数的位宽各为 `GROUP_COUNT×64` bit；默认配置下分别为 16 bit 和 1024 bit。Vector 控制器使用低 4 个 group，两个 Vector 打包操作数各为 256 bit，其余 group 保持禁用；Vector 逐元素乘积结果接口保持 512 bit。
+`BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 可在硬件构建时配置。默认 Matrix 外积阵列为 16×16，共 256 个 PE。每个 PE 含 4 个直接 INT8×INT8 乘法器，因此阵列共有 1024 个直接乘法器。INT8 在一个计算周期处理 4 个 K 方向元素，局部部分和为 INT24；INT16 把 4 个字节部分乘积组成 1 个 INT16×INT16 结果，局部部分和为 INT48。默认 16×16 配置中，输出为 INT32 的标准 `GEMM` 由该阵列执行；窄位宽输出以及带局部部分和保存或读取的指令仍使用共享 MAC 和部分和存储单元。
+
+阵列输入按行和列广播：一行 A 数据送到该行全部 PE，一列 B 数据送到该列全部 PE。完整 16×16 块每个计算周期有 256 个 PE 同时工作。RTL 中的 INT8 `16×16×64` GEMM 用例记录 16 个阵列计算周期、4096 个有效 PE 槽位和 4096 个可用 PE 槽位，因此 PE 时间利用率和空间利用率均为 100%。对于 13×10 的尾块，130 个 PE 有效，空间利用率为 `130 / 256 = 50.78%`。这里的时间利用率只统计已进入阵列的计算周期，不把 L1 数据装入周期计入分母。
+
+共享 MAC 仍为 Vector 和需要标量处理的 Matrix 指令提供乘法服务。它的 `GROUP_COUNT=(BASE_MUL_ROWS/4)×(BASE_MUL_COLS/4)`，默认值为 16；Vector 使用低 4 个 group，两个 Vector 打包操作数各为 256 bit，其余 group 保持禁用；Vector 逐元素乘积结果接口保持 512 bit。
 
 `npu_config_reference()` 和 `npu_wire_limits_reference()` 填入参考值。调用者可在
 头文件静态上限内调整功能模型参数。组合周期模型还会检查
@@ -432,8 +437,8 @@ workspace、wire limits、LSC 配置和 MIF SoC 物理地址配置。
 
 ## 7. 模型编译器与示例
 
-`../compiler/npu_model_compiler.py` 接收 Keras、PyTorch、TFLite、ONNX 或
-高层 JSON；`../compiler/npu_assembler.py` 把低层 JSON IR 编成 128-bit 指令。
+`../compiler/traditional/npu_model_compiler.py` 接收 Keras、PyTorch、TFLite、ONNX 或
+高层 JSON；`../compiler/traditional/npu_assembler.py` 把低层 JSON IR 编成 128-bit 指令。
 默认生成：
 
 ```text

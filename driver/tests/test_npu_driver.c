@@ -314,6 +314,20 @@ static int test_references_and_payload(void)
     CHECK(((payload.lo >> 11u) & 0x3u) == NPU_DRV_DTYPE_INT8);
     CHECK(((payload.lo >> 6u) & 0x1fu) == 5u);
     CHECK((payload.lo & 0x3fu) == 0u);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
+              32u, 16u, 511u, &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 32u) & 0x3fu) == 31u);
+    CHECK(((payload.lo >> 26u) & 0x3fu) == 15u);
+    CHECK(((payload.lo >> 17u) & 0x1ffu) == 510u);
+    CHECK((payload.lo & UINT64_C(0x1ffff)) == 0u);
+    CHECK(payload.hi == (uint16_t)(0x40u << 2u));
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
+              8u, 16u, 5u, &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
+              16u, 16u, 512u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_gemm_payload_encode(
               0x40u,
               NPU_DRV_DTYPE_INT8,
@@ -440,13 +454,19 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD);
 
+    fields.opcode = NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 35u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM);
+
     fields.dtype = NPU_DRV_DTYPE_RESERVED;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
     command.hi &= ~(UINT64_C(0x3) << 16u);
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_EINVAL);
 
-    fields.opcode = (npu_drv_opcode_t)35;
+    fields.opcode = (npu_drv_opcode_t)36;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

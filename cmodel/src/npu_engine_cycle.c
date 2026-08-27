@@ -29,8 +29,9 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
                    : 0u;
     }
     if (engine == NPU_ENGINE_MATRIX) {
-        return opcode >= NPU_MATRIX_GEMM &&
-                       opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD
+        return (opcode >= NPU_MATRIX_GEMM &&
+                opcode <= NPU_MATRIX_GEMM_ACCUM_HOLD) ||
+                       opcode == NPU_MATRIX_DIRECT_GEMM
                    ? 1u
                    : 0u;
     }

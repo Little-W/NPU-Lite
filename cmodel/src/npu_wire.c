@@ -237,7 +237,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_MATRIX_GEMM_ACCUM ||
                opcode == NPU_MATRIX_GEMM_ZERO ||
                opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
-               opcode == NPU_MATRIX_GEMM_ACCUM_HOLD;
+               opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+               opcode == NPU_MATRIX_DIRECT_GEMM;
     }
     if (engine == NPU_ENGINE_VECTOR) {
         return opcode >= NPU_VECTOR_ADD && opcode <= NPU_VECTOR_RELU;
