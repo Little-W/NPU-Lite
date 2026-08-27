@@ -11,7 +11,8 @@ from pathlib import Path
 
 COMPILER = Path(__file__).resolve().parents[1]
 REPOSITORY = COMPILER.parent
-sys.path.insert(0, str(COMPILER))
+sys.path.insert(0, str(COMPILER / "tvm_backend"))
+sys.path.insert(0, str(COMPILER / "traditional"))
 
 import tvm_relax_backend
 import tvm_aot_compiler

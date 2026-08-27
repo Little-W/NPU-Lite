@@ -15,7 +15,8 @@ import numpy as np
 
 COMPILER = Path(__file__).resolve().parents[1]
 REPOSITORY = COMPILER.parent
-sys.path.insert(0, str(COMPILER))
+sys.path.insert(0, str(COMPILER / "tvm_backend"))
+sys.path.insert(0, str(COMPILER / "traditional"))
 
 import tvm_relax_backend
 
@@ -147,6 +148,15 @@ def _make_joint_fcompile(
             input_path = Path(input_name)
             suffix = input_path.suffix.lower()
             if suffix == ".c":
+                # TVM's C target may emit an empty translation unit as a
+                # single semicolon when no host PrimFunc is needed.  It is
+                # valid input for TVM's build pipeline but GCC -pedantic
+                # rejects it as a top-level statement.
+                if input_path.read_text(encoding="utf-8").strip() in {
+                    "",
+                    ";",
+                }:
+                    continue
                 object_path = (
                     object_directory /
                     f"{index:03d}_{input_path.stem}.o"
@@ -161,6 +171,7 @@ def _make_joint_fcompile(
                         "-Wextra",
                         "-Werror",
                         "-Wpedantic",
+                        "-Wno-unused-parameter",
                         "-fno-fast-math",
                         "-ffp-contract=off",
                         "-fexcess-precision=standard",
@@ -187,6 +198,7 @@ def _make_joint_fcompile(
                         "-Wextra",
                         "-Werror",
                         "-Wpedantic",
+                        "-Wno-unused-parameter",
                         *compile_options,
                         "-c",
                         str(input_path),
@@ -236,8 +248,7 @@ def _make_joint_fcompile(
 )
 class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
     def test_npu_matmul_then_cpu_int32_add(self) -> None:
-        if not tvm.runtime.enabled("llvm"):
-            self.skipTest("the imported TVM build has no LLVM target")
+        target_kind = "llvm" if tvm.runtime.enabled("llvm") else "c"
         c_compiler = shutil.which("cc")
         cxx_compiler = shutil.which("c++")
         if c_compiler is None or cxx_compiler is None:
@@ -325,7 +336,7 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
 
             executable = relax.build(
                 lowered,
-                tvm.target.Target("llvm"),
+                tvm.target.Target(target_kind),
             )
             driver_sources = sorted(
                 (driver / "src").glob("*.c")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "npu_assembler", ROOT / "npu_assembler.py"
+    "npu_assembler", ROOT / "traditional" / "npu_assembler.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 npu_assembler = importlib.util.module_from_spec(SPEC)
@@ -72,9 +72,17 @@ class CommandTests(unittest.TestCase):
             npu_assembler.encode_command128(
                 0, 1024, 0, 1, 0, 0, "none", "none", "none"
             )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..34"):
+        self.assertEqual(
+            len(
+                npu_assembler.encode_command128(
+                    0, 1, 35, 1, 0, 0, "none", "none", "none"
+                )
+            ),
+            16,
+        )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..35"):
             npu_assembler.encode_command128(
-                0, 1, 35, 1, 0, 0, "none", "none", "none"
+                0, 1, 36, 1, 0, 0, "none", "none", "none"
             )
         with self.assertRaisesRegex(npu_assembler.CompileError, "reserved"):
             npu_assembler.encode_command128(
@@ -134,6 +142,67 @@ class AssemblerTests(unittest.TestCase):
         matrix = operations[1]
         self.assertEqual((matrix.payload >> 5) & 0x3, 3)
         self.assertEqual(matrix.payload & 0x1F, 0)
+
+    def test_direct_gemm_encodes_panel_references_and_shape(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"axi_addr_bits": 40},
+            "tensors": {
+                "a_panel": {"addr": 0x40, "space": "l1", "dtype": "int8"},
+                "b_panel": {"addr": 0x80, "space": "l1", "dtype": "int8"},
+                "c_panel": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "direct",
+                    "engine": "matrix",
+                    "opcode": "DIRECT_GEMM",
+                    "fields": {
+                        "common": {
+                            "src0": "a_panel",
+                            "src1": "b_panel",
+                            "dst": "c_panel",
+                        },
+                        "matrix": {"m": 32, "n": 16, "k": 511},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        self.assertEqual(operation.opcode, 35)
+        self.assertEqual(
+            operation.payload,
+            (0x01 << 66)
+            | (0x02 << 52)
+            | (0x03 << 38)
+            | (31 << 32)
+            | (15 << 26)
+            | (510 << 17),
+        )
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual((high >> 58) & 0x3F, 35)
+
+    def test_direct_gemm_rejects_unaligned_tiles_and_requantization(self) -> None:
+        tensors = {
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
+            "b": {"addr": 0x80, "space": "l1", "dtype": "int8"},
+            "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
+        }
+        common = {"src0": "a", "src1": "b", "dst": "c"}
+        with self.assertRaisesRegex(npu_assembler.CompileError, "multiples of 16"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM", common, {"m": 17, "n": 16, "k": 1},
+                tensors, "direct"
+            )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "shift 0"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                common,
+                {"m": 16, "n": 16, "k": 1, "requant_shift": 1},
+                tensors,
+                "direct",
+            )
 
     def test_l1_aref_rejects_addresses_above_the_20_bit_l1_space(self) -> None:
         target = {"axi_addr_bits": 40}

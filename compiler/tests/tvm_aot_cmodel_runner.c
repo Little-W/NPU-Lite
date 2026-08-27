@@ -12,9 +12,15 @@
 
 #define TEST_L1_BYTES (1u << 20u)
 #define TEST_SYSTEM_MEMORY_BYTES (16u * 1024u * 1024u)
+#ifndef TEST_INPUT_ROWS
 #define TEST_INPUT_ROWS 2
+#endif
+#ifndef TEST_INPUT_COLUMNS
 #define TEST_INPUT_COLUMNS 3
+#endif
+#ifndef TEST_OUTPUT_COLUMNS
 #define TEST_OUTPUT_COLUMNS 4
+#endif
 #define TEST_OUTPUT_ELEMENTS (TEST_INPUT_ROWS * TEST_OUTPUT_COLUMNS)
 
 extern int32_t TEST_ENTRY_SYMBOL(
@@ -43,6 +49,31 @@ static int (*test_backend_mmio_write64)(
     uint64_t value,
     uint8_t strobe);
 
+#if defined(TEST_DYNAMIC_INPUT)
+static int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS];
+static int8_t test_weight[
+    TEST_INPUT_COLUMNS * TEST_OUTPUT_COLUMNS];
+
+static void test_fill_inputs_and_weights(void)
+{
+    int row;
+    int column;
+
+    for (row = 0; row < TEST_INPUT_ROWS; row++) {
+        for (column = 0; column < TEST_INPUT_COLUMNS; column++) {
+            test_input[row * TEST_INPUT_COLUMNS + column] =
+                (int8_t)(((row * 5 + column * 3) % 7) - 3);
+        }
+    }
+    for (row = 0; row < TEST_INPUT_COLUMNS; row++) {
+        for (column = 0; column < TEST_OUTPUT_COLUMNS; column++) {
+            test_weight[row * TEST_OUTPUT_COLUMNS + column] =
+                (int8_t)(((row * 11 + column * 7) % 7) - 3);
+        }
+    }
+}
+#else
 static const int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
     3, -2, 5,
@@ -55,6 +86,7 @@ static const int8_t test_weight[
     -4, 5, 1, 2,
     6, 2, -3, 4,
 };
+#endif
 
 static int test_mmio_write64(void *context,
                              uint32_t offset,
@@ -182,6 +214,9 @@ int main(void)
     (void)memset(test_l1, 0, sizeof(test_l1));
     (void)memset(test_system_memory, 0, sizeof(test_system_memory));
     (void)memset(output_data, 0, sizeof(output_data));
+#if defined(TEST_DYNAMIC_INPUT)
+    test_fill_inputs_and_weights();
+#endif
     if (npu_example_cmodel_backend_init(
             &test_backend,
             test_l1,

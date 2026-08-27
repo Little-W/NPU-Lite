@@ -447,6 +447,8 @@ def build_model_c_header(
         "    uint8_t arithmetic_group_rows;\n"
         "    uint8_t arithmetic_group_columns;\n"
         "    uint8_t arithmetic_group_count;\n"
+        "    uint16_t outer_pe_count;\n"
+        "    uint16_t outer_base_multiplier_count;\n"
         f"    const {symbol}_binding_t *inputs;\n"
         "    uint32_t input_count;\n"
         f"    const {symbol}_binding_t *outputs;\n"
@@ -499,6 +501,10 @@ def build_model_c_header(
         f"{int(result.runtime['arithmetic_group_columns'])}u\n"
         f"#define {upper}_ARITHMETIC_GROUP_COUNT "
         f"{int(result.runtime['arithmetic_group_count'])}u\n"
+        f"#define {upper}_OUTER_PE_COUNT "
+        f"{int(result.runtime['outer_pe_count'])}u\n"
+        f"#define {upper}_OUTER_BASE_MULTIPLIER_COUNT "
+        f"{int(result.runtime['outer_base_multiplier_count'])}u\n"
         f"#define {upper}_COMMAND_STORAGE_COUNT "
         f"{_storage_count(command_count)}u\n"
         f"#define {upper}_WEIGHT_BYTES {weight_bytes}u\n"
@@ -676,6 +682,8 @@ def build_model_c_source(
         + f"    {upper}_ARITHMETIC_GROUP_ROWS,\n"
         + f"    {upper}_ARITHMETIC_GROUP_COLUMNS,\n"
         + f"    {upper}_ARITHMETIC_GROUP_COUNT,\n"
+        + f"    {upper}_OUTER_PE_COUNT,\n"
+        + f"    {upper}_OUTER_BASE_MULTIPLIER_COUNT,\n"
         +
         f"    {symbol}_inputs,\n"
         f"    {upper}_INPUT_COUNT,\n"
@@ -775,6 +783,10 @@ def build_model_manifest_from_source(
                 ],
                 "arithmetic_group_count": result.runtime[
                     "arithmetic_group_count"
+                ],
+                "outer_pe_count": result.runtime["outer_pe_count"],
+                "outer_base_multiplier_count": result.runtime[
+                    "outer_base_multiplier_count"
                 ],
                 "task_entries": result.runtime["task_entries"],
             },
@@ -1019,8 +1031,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--mt",
         type=parse_cli_int,
         help=(
-            "M dimension of a data tile; this is not the 4-bit base "
-            "multiplier grid row count"
+            "M dimension of a data tile; this is not the INT8 "
+            "multiplier scheduling-area row count"
         ),
     )
     parser.add_argument(
@@ -1035,8 +1047,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--nt",
         type=parse_cli_int,
         help=(
-            "N dimension of a data tile; this is not the 4-bit base "
-            "multiplier grid column count, and the current Matrix-B "
+            "N dimension of a data tile; this is not the INT8 "
+            "multiplier scheduling-area column count, and the current Matrix-B "
             "format requires 8"
         ),
     )
@@ -1044,7 +1056,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--base-mul-rows",
         type=parse_cli_int,
         help=(
-            "physical row count of the 4-bit base multiplier grid; "
+            "row count of the INT8 multiplier scheduling area; "
             "separate from the mt data-tile dimension"
         ),
     )
@@ -1052,7 +1064,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--base-mul-cols",
         type=parse_cli_int,
         help=(
-            "physical column count of the 4-bit base multiplier grid; "
+            "column count of the INT8 multiplier scheduling area; "
             "separate from the nt data-tile dimension"
         ),
     )

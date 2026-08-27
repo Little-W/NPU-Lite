@@ -42,9 +42,9 @@ class PEParallelShape:
 
     ``m_lanes`` selects independent rows, ``n_lanes`` selects output
     columns, and ``k_lanes`` selects reduction terms accumulated in the same
-    compute step.  Every arithmetic group contains sixteen 4x4 base
-    multipliers.  The groups form INT16 or INT8 logical products without
-    changing the number of base multipliers.
+    compute step.  Every arithmetic group contains four direct INT8
+    multipliers.  INT8 uses all four multipliers for four logical products;
+    INT16 combines their four byte-part products into one logical product.
     """
 
     row_start: int
@@ -61,8 +61,8 @@ class PEParallelShape:
     @property
     def base_multiplier_slots(self) -> int:
         base_multipliers_per_logical = {
-            "int16": 16,
-            "int8": 4,
+            "int16": 4,
+            "int8": 1,
         }[self.dtype]
         return (
             self.logical_multiplier_slots
@@ -177,7 +177,7 @@ def plan_pe_parallel_shapes(
     *,
     arithmetic_groups: int = 16,
 ) -> tuple[PEParallelShape, ...]:
-    """Split M while keeping every 4x4 base multiplier assigned.
+    """Split M while keeping every direct INT8 multiplier assigned.
 
     One arithmetic group forms one INT16 or four INT8 logical products.
     Within a group those products cover one row, ``width_lanes`` columns,

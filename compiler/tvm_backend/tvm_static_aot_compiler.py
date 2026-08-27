@@ -29,6 +29,9 @@ sys.dont_write_bytecode = True
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+_TRADITIONAL = _HERE.parent / "traditional"
+if str(_TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(_TRADITIONAL))
 
 import model_artifacts
 import npu_assembler
@@ -1262,11 +1265,37 @@ def _extract_static_plan(
                 raise StaticAotError(
                     f"NPU artifact for {global_symbol!r} was not generated"
                 )
+            runtime_input_count = artifact.get("runtime_input_count")
+            runtime_output_count = artifact.get("runtime_output_count")
+            if (
+                isinstance(runtime_input_count, bool)
+                or not isinstance(runtime_input_count, int)
+                or runtime_input_count < 0
+            ):
+                raise StaticAotError(
+                    f"NPU artifact for {global_symbol!r} has no valid input count"
+                )
+            if (
+                isinstance(runtime_output_count, bool)
+                or not isinstance(runtime_output_count, int)
+                or runtime_output_count != 1
+            ):
+                raise StaticAotError(
+                    f"NPU artifact for {global_symbol!r} must produce one output"
+                )
+            if len(value.args) < runtime_input_count:
+                raise StaticAotError(
+                    f"NPU call {global_symbol!r} has fewer arguments than its "
+                    "runtime interface"
+                )
             steps.append(
                 {
                     "kind": "npu",
                     "symbol": str(artifact["entry_symbol"]),
-                    "inputs": [tensor_ref(argument) for argument in value.args],
+                    "inputs": [
+                        tensor_ref(argument)
+                        for argument in value.args[:runtime_input_count]
+                    ],
                     "outputs": [output_id],
                 }
             )

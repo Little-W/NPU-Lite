@@ -8,10 +8,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+TRADITIONAL = ROOT / "traditional"
+if str(TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(TRADITIONAL))
 SPEC = importlib.util.spec_from_file_location(
-    "npu_model_compiler", ROOT / "npu_model_compiler.py"
+    "npu_model_compiler", TRADITIONAL / "npu_model_compiler.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 npu_model_compiler = importlib.util.module_from_spec(SPEC)

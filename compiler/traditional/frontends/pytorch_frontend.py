@@ -11,6 +11,15 @@ from .common import FrontendError, FrontendOptions, fixed_shape
 from .onnx_frontend import normalize_onnx_model
 
 
+def _project_temporary_directory(*, prefix: str) -> tempfile.TemporaryDirectory:
+    """Create a PyTorch export directory below the repository work area."""
+
+    project_root = Path(__file__).resolve().parents[3]
+    directory = project_root / ".work" / "tmp" / "pytorch_frontend"
+    directory.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=directory)
+
+
 def _torchscript_input_shapes(
     module: Any,
     options: FrontendOptions,
@@ -149,7 +158,7 @@ def load_pytorch(path: Path, options: FrontendOptions) -> dict[str, Any]:
     )
     output_names = ["output_0"]
     try:
-        with tempfile.TemporaryDirectory(prefix="npu_torch_onnx_") as temp:
+        with _project_temporary_directory(prefix="npu_torch_onnx_") as temp:
             onnx_path = Path(temp) / "model.onnx"
             export_options = {
                 "export_params": True,

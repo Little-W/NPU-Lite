@@ -6,8 +6,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+TRADITIONAL = ROOT / "traditional"
+if str(TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(TRADITIONAL))
 
 import matrix_outer_product as schedule
 
@@ -43,7 +44,7 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                 )
                 self.assertTrue(
                     all(
-                        item.base_multiplier_slots == 256
+                        item.base_multiplier_slots == 64
                         for item in shapes
                     )
                 )
@@ -74,7 +75,7 @@ class MatrixOuterProductScheduleTests(unittest.TestCase):
                 self.assertEqual(shape[0].n_lanes, group_count)
                 self.assertEqual(
                     shape[0].base_multiplier_slots,
-                    base_rows * base_cols,
+                    group_count * 4,
                 )
 
         vector_matrix = schedule.plan_pe_parallel_shapes(1, "int16")

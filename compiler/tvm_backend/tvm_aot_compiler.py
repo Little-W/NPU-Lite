@@ -12,6 +12,9 @@ sys.dont_write_bytecode = True
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+_TRADITIONAL = _HERE.parent / "traditional"
+if str(_TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(_TRADITIONAL))
 
 import npu_assembler
 import tvm_relax_backend

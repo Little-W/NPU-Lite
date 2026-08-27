@@ -10,7 +10,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tvm_backend"))
+sys.path.insert(0, str(ROOT / "traditional"))
 
 import npu_model_compiler
 import tvm_relax_backend

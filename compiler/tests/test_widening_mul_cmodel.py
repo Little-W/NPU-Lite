@@ -10,7 +10,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+TRADITIONAL = ROOT / "traditional"
+sys.path.insert(0, str(TRADITIONAL))
 
 import npu_model_compiler as compiler
 

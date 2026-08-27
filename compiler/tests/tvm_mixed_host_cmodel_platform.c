@@ -225,3 +225,33 @@ uint64_t tvm_npu_test_cycles(void)
 {
     return test_backend.model.cycle;
 }
+
+uint64_t tvm_npu_test_core_active_cycles(void)
+{
+    return test_backend.model.perf.core_active_cycles;
+}
+
+uint64_t tvm_npu_test_matrix_mac_active_cycles(void)
+{
+    return test_backend.model.perf.matrix_mac_active_cycles;
+}
+
+uint64_t tvm_npu_test_matrix_accum_active_cycles(void)
+{
+    return test_backend.model.perf.matrix_accum_active_cycles;
+}
+
+uint64_t tvm_npu_test_matrix_overlap_cycles(void)
+{
+    return test_backend.model.perf.matrix_overlap_cycles;
+}
+
+uint64_t tvm_npu_test_matrix_hazard_stall_cycles(void)
+{
+    return test_backend.model.perf.matrix_hazard_stall_cycles;
+}
+
+uint64_t tvm_npu_test_matrix_operand_stall_cycles(void)
+{
+    return test_backend.model.perf.matrix_operand_stall_cycles;
+}

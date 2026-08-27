@@ -2,6 +2,21 @@
 
 本目录包含两个层次：
 
+## 0. 编译器目录结构
+
+编译器代码按输入形式和运行阶段分开维护：
+
+| 目录 | 内容 |
+|---|---|
+| `traditional/` | 传统 Python 编译器，包括 Keras、PyTorch、TFLite、ONNX 和高层 JSON 前端，图检查、算子下沉、L1 存储规划、外积矩阵乘法规划、指令汇编以及 C 模型文件生成。 |
+| `tvm_backend/` | TVM Relax/BYOC 后端、静态 AOT 导出器和 TVM 与 NPU 子图的联合编译入口。目录名带有 `backend`，避免遮蔽第三方 TVM 的 Python 包。 |
+| `tests/` | 传统编译器、TVM 编译器、CModel 和端到端测试。 |
+| `examples/` | 编译器输入样例和生成结果示例。 |
+| `apache-tvm-v0.24.0/` | Apache TVM 的第三方源代码，作为版本固定的子模块保存。 |
+
+根目录不再放置传统编译器和 TVM 后端的入口文件。传统编译器从
+`compiler/traditional/` 调用，TVM 后端从 `compiler/tvm_backend/` 调用；测试和示例的构建文件已经使用这两个明确路径。
+
 - `npu_model_compiler.py` 接收 Keras、PyTorch、TFLite、ONNX 或高层 JSON 模型，完成图检查、整数张量处理、常量排布、L1 地址分配、算子拆分和任务依赖生成。
 - `npu_assembler.py` 接收低层 JSON IR，把每个任务编码成一条 128-bit 指令。
 
@@ -52,17 +67,26 @@ TVM 接入后的模型专属文件由两部分组成：
 
 最终工程把这两部分与 NPU 驱动、`npu_tvm_runtime` 及平台代码共同编译，不需要把模型再制作为独立二进制文件。模型构建只在开发主机执行一次。目标设备不运行 Python、TVM 编译器或 NPU 编译器，不读取 Relax、ONNX、Keras、PyTorch 模型文件，也不在程序启动后生成 NPU 指令。
 
-固定形状模型默认使用普通 C 静态入口。它不需要 Relax VM、`libtvm_runtime`、`tvm-ffi` 或 C++ 运行库。详细的文件说明、模型入口及联合编译命令见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
+`tvm_aot_compiler.py` 导出的固定形状模型使用普通 C 静态入口，不需要 Relax VM、`libtvm_runtime`、`tvm-ffi` 或 C++ 运行库。另有一个直接调用 Relax `RunCodegen` 的测试，用 TVM `c` 目标生成主机侧模块并与 CModel 联合运行；该测试用到的 TVM 运行库只用于主机验证，不会进入静态固件包。详细的文件说明、模型入口及联合编译命令见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
-先用 `tvm.ir.save_json(relax_module)` 保存 Relax IRModule，再运行：
+先用 `tvm.ir.save_json(relax_module)` 保存 Relax IRModule。TVM 的构建、Python FFI 安装和环境变量设置见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。完成首次构建后，可运行真实的静态 AOT 联合测试：
 
 ```bash
-python3 compiler/tvm_aot_compiler.py model.relax.json \
-  --output-dir build/tvm_npu \
-  --array-rows 16 \
-  --array-cols 16 \
-  --l1-bytes 0x100000 \
-  --l1-banks 16
+make tvm-aot-test
+```
+
+导出固定形状 Relax JSON 时运行：
+
+```bash
+conda run -n tf_2_18 env \
+  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm-v0.24.0/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler" \
+  LD_LIBRARY_PATH="$PWD/.work/tvm_v024_build/lib" \
+  python compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
+    --output-dir build/tvm_npu \
+    --array-rows 16 \
+    --array-cols 16 \
+    --l1-bytes 0x100000 \
+    --l1-banks 16
 ```
 
 默认输出目录包含：
@@ -90,13 +114,9 @@ python3 compiler/tvm_aot_compiler.py model.relax.json \
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-当前自动选取的 Relax 子图包括：
+当前 `transformer_npu` 后端自动选取静态形状的 INT8、INT16 常量权重 MatMul，结果类型为 INT32。运行时 B 矩阵、逐元素运算、Softmax、LayerNorm、注意力主体和卷积前的 `img2col` 处理当前留在 CPU。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。软件接口接收 INT8、INT16 张量和 INT32 结果，不接收 INT4 张量。
 
-- INT8、INT16 常量权重 MatMul，结果为 INT32；
-- INT8、INT16 输入先转成 INT32 后的逐元素乘法；
-- INT8、INT16 ReLU。
-
-MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。运行时 B 矩阵、整数 Add、Softmax、LayerNorm 和注意力主体暂时留在 CPU。整数 Add 保留在 CPU，是因为 Relax 使用回绕结果，而当前 NPU 向量指令使用饱和结果。软件接口接收 INT8、INT16 张量和 INT32 结果，不接收 INT4 张量。
+使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
 ## 2. 指令公共字段
 
@@ -372,7 +392,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 
 ### 7.1 配置编译目标硬件
 
-编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，4-bit 基础乘法器网格尺寸参与矩阵分组代价计算，`mt`、`kt`、`nt` 描述数据 tile。这里的 4-bit 表示乘法器内部的数字分片，不是软件可选择的张量数据类型。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与实际硬件一致。默认配置如下：
+编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，`base_mul_rows` 与 `base_mul_cols` 指定外积 PE 阵列的行数和列数，`mt`、`kt`、`nt` 描述数据 tile。INT8 与 INT16 是软件可选择的张量数据类型；INT16 由四个字节部分乘积组合得到。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与 RTL 实例一致。默认配置如下：
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
@@ -382,7 +402,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 | `ddr_bytes` | 2097152 (2 MiB) | 每个可重定位 DDR 存储区可使用的容量 |
 | `axi_addr_bits` | 40 | AXI Master 地址位数，当前固定为 40 |
 | `mt` / `kt` / `nt` | 8 / 16 / 8 | 数据 tile 在 M、K、N 三个方向的尺寸；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
-| `base_mul_rows` / `base_mul_cols` | 16 / 16 | 4-bit 基础乘法器物理网格的行数和列数，与数据 tile 尺寸是两组不同参数 |
+| `base_mul_rows` / `base_mul_cols` | 16 / 16 | 外积 PE 阵列的行数和列数，与数据 tile 尺寸是两组不同参数 |
 | `task_entries` | 16 | 硬件 Task Table 可同时保存的任务项数 |
 
 可以把目标硬件参数写入 JSON 文件，并通过 `--target-config` 传给编译器。仓库中的 `compiler/examples/target_config.json` 可以直接复制后修改。JSON 数字采用十进制；完整格式如下：
@@ -406,7 +426,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 例如，下面的命令读取 `target.json`，再把 L1 容量改为 512 KiB、bank 数改为 8、基础乘法器阵列改为 `8×16`，并把 Task Table 容量改为 16：
 
 ```bash
-conda run -n tf_2_18 python compiler/npu_model_compiler.py \
+conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
   model.keras \
   --output-dir build/model \
   --target-config target.json \
@@ -425,27 +445,27 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
 | `--l1-bytes` | 设置 L1 Buffer 总字节数，范围为 8 B～1 MiB，并且必须是 8 B 的整数倍 |
 | `--l1-banks` | 设置硬件 L1 bank 数，必须是正的 2 的整数次幂，并且能够整除 L1 中的 64-bit 字数；该值用于检查和统计，不改变连续地址分配方法 |
 | `--ddr-bytes` | 设置每个 DDR 存储区的容量，不得超过 $2^{24}$ B |
-| `--mt` | 设置数据 tile 在 M 方向的尺寸，不表示 4-bit 基础乘法器网格的行数 |
+| `--mt` | 设置数据 tile 在 M 方向的尺寸，不表示 PE 阵列的行数 |
 | `--kt` | 设置参与乘加的 K 方向 tile 尺寸；当前必须为 16 |
-| `--nt` | 设置数据 tile 在 N 方向的尺寸；不表示 4-bit 基础乘法器网格的列数，当前必须为 8 |
-| `--base-mul-rows` | 设置 4-bit 基础乘法器物理网格的行数，与 `mt` 分开配置 |
-| `--base-mul-cols` | 设置 4-bit 基础乘法器物理网格的列数，与 `nt` 分开配置 |
+| `--nt` | 设置数据 tile 在 N 方向的尺寸；不表示 PE 阵列的列数，当前必须为 8 |
+| `--base-mul-rows` | 设置外积 PE 阵列的行数，与 `mt` 分开配置 |
+| `--base-mul-cols` | 设置外积 PE 阵列的列数，与 `nt` 分开配置 |
 | `--task-entries` | 设置 Task Table 项数，允许值为 1～32 |
 
 `kt` 和 `nt` 同时决定编译器生成的 Matrix-B 数据排列方式，也决定 RTL 读取 B 数据时的地址步长。当前硬件按 `16×8` 的小块读取，因此编译器会拒绝其他 `kt` 或 `nt` 值，避免生成能够通过编译但会被硬件按错误地址读取的模型。`mt` 只影响模型在 M 方向的任务拆分，可以按目标实例配置。
 
-一个算术组由 `4×4` 个 4-bit 基础乘法器组成。设基础乘法器阵列尺寸为 $R_\mathrm{base}\times C_\mathrm{base}$，则算术组行数、列数和总数分别为：
+外积阵列的每个 PE 含 4 个直接 INT8×INT8 乘法器。设 PE 阵列尺寸为 $R_\mathrm{pe}\times C_\mathrm{pe}$，则 PE 数与直接乘法器数为：
 
 $$
-R_\mathrm{group}=\frac{R_\mathrm{base}}{4},\qquad
-C_\mathrm{group}=\frac{C_\mathrm{base}}{4},\qquad
-G=R_\mathrm{group}C_\mathrm{group}
-=\frac{R_\mathrm{base}C_\mathrm{base}}{16}.
+P=R_\mathrm{pe}C_\mathrm{pe},\qquad
+M=4P.
 $$
 
-`base_mul_rows` 和 `base_mul_cols` 都必须是正整数且能被 4 整除；算术组总数 $G$ 必须是 2 的整数次幂，并且位于 4～16。因而 `8×8` 阵列包含 4 个算术组，`8×16` 阵列包含 8 个算术组，默认 `16×16` 阵列包含 16 个算术组。
+其中，$P$ 是 PE 数，$M$ 是直接 INT8×INT8 乘法器数。默认的 `16×16` 阵列有 256 个 PE 与 1024 个直接乘法器。
 
-当矩阵需要分块且模型没有指定 `block_group_rows`、`block_group_columns` 时，编译器把 $G$ 作为一个分组内暂存输出块数量的目标上限。候选方案首先避免暂存块数量超过 $G$，随后比较 A、B 数据传输量、分组数量和 L1 占用。因而在 L1 容量充足的 `4×4` 输出块网格上，`8×8`、`8×16`、`16×16` 基础乘法器网格通常分别选择 `2×2`、`2×4`、`4×4` 的工作分组。这个选择改变暂存区规模和任务排列，不改变矩阵尺寸及计算结果。模型显式指定分组尺寸时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+INT8 模式下，一个 PE 在一个计算周期读取 4 个 K 方向元素，产生四个 INT8×INT8 乘积并写入 INT24 局部部分和。INT16 模式下，同一组四个基础乘法器组合为一个 INT16×INT16 乘法，结果写入 INT48 局部部分和。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。当前单核顶层把默认 16×16 配置的 INT32 输出 `GEMM` 送入直接外积阵列；窄位宽输出和局部部分和操作走共享 MAC。
+
+`base_mul_rows` 和 `base_mul_cols` 都必须是正整数且能被 4 整除。编译器把 $P$ 作为自动选择输出分块组的容量参考：先选择可放入 L1 的候选组，再比较 A、B 数据传输量、任务数和 L1 占用。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。PE 阵列模块保留行数、列数参数；使用非默认尺寸时，应与对应 RTL 构建一起验证。局部部分和指令仍使用共享 MAC 路径，以保持局部部分和的读写方式不变。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 
@@ -456,7 +476,7 @@ RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间
 ### 7.2 编译框架模型
 
 ```bash
-conda run -n tf_2_18 python compiler/npu_model_compiler.py \
+conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
   model.keras \
   --output-dir build/model \
   --model-dtype int8 \
@@ -466,7 +486,7 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
 PyTorch 文件需要显式确认文件可信：
 
 ```bash
-conda run -n tf_2_18 python compiler/npu_model_compiler.py \
+conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
   model.torchscript \
   --output-dir build/model \
   --trust-model \
@@ -479,16 +499,16 @@ conda run -n tf_2_18 python compiler/npu_model_compiler.py \
 ### 7.3 汇编低层 JSON IR
 
 ```bash
-python3 compiler/npu_assembler.py \
+python3 compiler/traditional/npu_assembler.py \
   compiler/examples/int8_regression.json \
-  --output-dir /tmp/npu-int8 \
+  --output-dir .work/npu-int8 \
   --emit-c-header
 ```
 
 ### 7.4 检查已有结果
 
 ```bash
-python3 compiler/npu_model_compiler.py \
+python3 compiler/traditional/npu_model_compiler.py \
   model.json \
   --output-dir build/model \
   --check

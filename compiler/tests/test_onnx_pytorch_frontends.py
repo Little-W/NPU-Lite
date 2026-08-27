@@ -13,8 +13,9 @@ import numpy as np
 
 
 COMPILER_DIR = Path(__file__).resolve().parents[1]
-if str(COMPILER_DIR) not in sys.path:
-    sys.path.insert(0, str(COMPILER_DIR))
+TRADITIONAL = COMPILER_DIR / "traditional"
+if str(TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(TRADITIONAL))
 
 import npu_model_compiler as compiler
 from frontends import FrontendOptions, load_framework_document

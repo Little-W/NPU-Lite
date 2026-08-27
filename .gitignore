@@ -3,4 +3,6 @@
 __pycache__/
 .pytest_cache/
 .Xil/
+.work/
+vivado*.jou
 hs_err_pid*.log

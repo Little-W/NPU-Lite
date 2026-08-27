@@ -55,6 +55,7 @@ OPCODES = {
         "GEMM_ZERO": 0x43,
         "GEMM_ZERO_LOCAL": 0x44,
         "GEMM_ACCUM_HOLD": 0x45,
+        "DIRECT_GEMM": 0x46,
     },
     "vector": {
         "ADD": 0x60,
@@ -115,6 +116,7 @@ _OPCODE_NAMES = (
     ("complex", "ADD_RESCALE"),
     ("matrix", "GEMM_ZERO_LOCAL"),
     ("matrix", "GEMM_ACCUM_HOLD"),
+    ("matrix", "DIRECT_GEMM"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -322,7 +324,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x22)
+    opcode = parse_int(opcode, "opcode", 0, 0x23)
     dtype = parse_int(dtype, "dtype", 0, 3)
     if dtype == RESERVED_DTYPE_CODE:
         raise fail("dtype", "code 0 is reserved")
@@ -971,7 +973,26 @@ def encode_matrix_payload(
     payload = pack_field(payload, a_ref, 66, 14, f"{location}.src0")
     payload = pack_field(payload, b_ref, 52, 14, f"{location}.src1")
     payload = pack_field(payload, c_ref, 38, 14, f"{location}.dst")
-    if opcode_name == "BMM":
+    if opcode_name == "DIRECT_GEMM":
+        if bias:
+            raise fail(f"{location}.aux0", "DIRECT_GEMM has no bias input")
+        if c_dtype != "int32":
+            raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
+        m = parse_int(fields.get("m"), f"{location}.m", 16, 64)
+        n = parse_int(fields.get("n"), f"{location}.n", 16, 64)
+        k = parse_int(fields.get("k"), f"{location}.k", 1, 511)
+        if (m % 16) != 0 or (n % 16) != 0:
+            raise fail(location, "DIRECT_GEMM requires M and N multiples of 16")
+        shift = requant_shift(fields, common, location)
+        if shift != 0:
+            raise fail(f"{location}.requant_shift", "DIRECT_GEMM requires shift 0")
+        for value, lsb, width, name in (
+            (m - 1, 32, 6, "m"),
+            (n - 1, 26, 6, "n"),
+            (k - 1, 17, 9, "k"),
+        ):
+            payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
+    elif opcode_name == "BMM":
         if bias:
             raise fail(f"{location}.aux0", "BMM payload has no bias field")
         batch = parse_int(fields.get("batch_count", 1), f"{location}.batch_count", 1, 64)

@@ -23,6 +23,9 @@ sys.dont_write_bytecode = True
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+_TRADITIONAL = _HERE.parent / "traditional"
+if str(_TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(_TRADITIONAL))
 
 import model_artifacts
 import npu_assembler
@@ -909,7 +912,15 @@ def target_from_codegen_options(
     explicit: dict[str, tuple[str, int]] = {}
     for option_name, raw_value in raw.items():
         field_name = _TARGET_OPTION_ALIASES.get(option_name, option_name)
-        value = _integer(raw_value, f"options.{option_name}", 0)
+        if field_name == "direct_array_enable":
+            if isinstance(raw_value, bool):
+                value = int(raw_value)
+            else:
+                value = _integer(
+                    raw_value, f"options.{option_name}", 0, 1
+                )
+        else:
+            value = _integer(raw_value, f"options.{option_name}", 0)
         previous = explicit.get(field_name)
         if previous is not None and previous[1] != value:
             raise _error(
@@ -917,7 +928,11 @@ def target_from_codegen_options(
                 f"conflicts with options.{previous[0]}",
             )
         explicit[field_name] = (option_name, value)
-        values[field_name] = value
+        values[field_name] = (
+            bool(value)
+            if field_name == "direct_array_enable"
+            else value
+        )
 
     target = npu_model_compiler.TargetConfig(**values)
     try:
@@ -949,6 +964,39 @@ def _runtime_binding_rows(
             + "}},"
         )
     return "\n".join(rows) if rows else "    {0},"
+
+
+def _runtime_direct_panel_rows(
+    panels: Sequence[Mapping[str, Any]],
+) -> str:
+    rows: list[str] = []
+    for panel in panels:
+        rows.append(
+            "    {"
+            + f"{int(panel['m'])}u, {int(panel['n'])}u, {int(panel['k'])}u, "
+            + f"{npu_assembler.DTYPE_CODES[str(panel['dtype'])]}u, "
+            + f"{int(panel['source_base_select'])}u, "
+            + f"{int(panel['destination_base_select'])}u, "
+            + f"{int(panel['packed_a_base_select'])}u, "
+            + f"{int(panel['packed_c_base_select'])}u, "
+            + "{0u, 0u, 0u}, "
+            + f"UINT32_C(0x{int(panel['source_region_offset']):x}), "
+            + f"{int(panel['source_bytes'])}u, "
+            + f"UINT32_C(0x{int(panel['destination_region_offset']):x}), "
+            + f"{int(panel['destination_bytes'])}u, "
+            + f"UINT32_C(0x{int(panel['packed_a_region_offset']):x}), "
+            + f"{int(panel['packed_a_bytes'])}u, "
+            + f"UINT32_C(0x{int(panel['packed_c_region_offset']):x}), "
+            + f"{int(panel['packed_c_bytes'])}u}},"
+        )
+    return (
+        "\n".join(rows)
+        if rows
+        else (
+            "    {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, "
+            "{0u, 0u, 0u}, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},"
+        )
+    )
 
 
 def _runtime_batch_rows(result: npu_model_compiler.CompilationResult) -> str:
@@ -994,6 +1042,7 @@ def _runtime_view_source(
     view_symbol = model_artifacts.c_identifier(f"{stem}_runtime_view")
     input_symbol = model_artifacts.c_identifier(f"{stem}_runtime_inputs")
     output_symbol = model_artifacts.c_identifier(f"{stem}_runtime_outputs")
+    direct_symbol = model_artifacts.c_identifier(f"{stem}_runtime_direct_panels")
     batch_symbol = model_artifacts.c_identifier(f"{stem}_runtime_batches")
     regions = [0] * 6
     for region in result.runtime["ddr_regions"].values():
@@ -1001,6 +1050,8 @@ def _runtime_view_source(
     region_row = ", ".join(f"{value}u" for value in regions)
     input_count = len(result.runtime["inputs"])
     output_count = len(result.runtime["outputs"])
+    direct_panels = list(result.runtime.get("direct_panels", []))
+    direct_panel_count = len(direct_panels)
     batch_count = len(result.runtime["batches"])
     command_count = len(result.command_image) // 16
     command_id_count = sum(
@@ -1028,7 +1079,7 @@ def _runtime_view_source(
 
 #ifndef NPU_TVM_RUNTIME_ABI_TYPES
 #define NPU_TVM_RUNTIME_ABI_TYPES
-#define NPU_TVM_RUNTIME_ABI_VERSION 1u
+#define NPU_TVM_RUNTIME_ABI_VERSION 2u
 #define NPU_TVM_RUNTIME_MAX_RANK 5u
 #define NPU_TVM_RUNTIME_REGION_COUNT 6u
 
@@ -1042,6 +1093,26 @@ typedef struct {{
     uint32_t bytes;
     uint32_t shape[NPU_TVM_RUNTIME_MAX_RANK];
 }} npu_tvm_runtime_binding_t;
+
+typedef struct {{
+    uint32_t m;
+    uint32_t n;
+    uint32_t k;
+    uint8_t dtype;
+    uint8_t source_base_select;
+    uint8_t destination_base_select;
+    uint8_t packed_a_base_select;
+    uint8_t packed_c_base_select;
+    uint8_t reserved[3];
+    uint32_t source_region_offset;
+    uint32_t source_bytes;
+    uint32_t destination_region_offset;
+    uint32_t destination_bytes;
+    uint32_t packed_a_region_offset;
+    uint32_t packed_a_bytes;
+    uint32_t packed_c_region_offset;
+    uint32_t packed_c_bytes;
+}} npu_tvm_runtime_direct_panel_t;
 
 typedef struct {{
     uint32_t command_offset;
@@ -1070,6 +1141,8 @@ typedef struct {{
     uint32_t input_count;
     const npu_tvm_runtime_binding_t *outputs;
     uint32_t output_count;
+    const npu_tvm_runtime_direct_panel_t *direct_panels;
+    uint32_t direct_panel_count;
     const npu_tvm_runtime_batch_t *batches;
     uint32_t batch_count;
     uint32_t l1_base;
@@ -1107,6 +1180,11 @@ static const npu_tvm_runtime_binding_t
 {_runtime_binding_rows(result.runtime["outputs"])}
 }};
 
+static const npu_tvm_runtime_direct_panel_t
+{direct_symbol}[{max(1, direct_panel_count)}] = {{
+{_runtime_direct_panel_rows(direct_panels)}
+}};
+
 static const npu_tvm_runtime_batch_t
 {batch_symbol}[{max(1, batch_count)}] = {{
 {_runtime_batch_rows(result)}
@@ -1129,6 +1207,8 @@ static const npu_tvm_runtime_model_t {view_symbol} = {{
     {input_count}u,
     {output_symbol},
     {output_count}u,
+    {direct_symbol},
+    {direct_panel_count}u,
     {batch_symbol},
     {batch_count}u,
     {int(result.runtime["l1_base"])}u,
@@ -1335,6 +1415,8 @@ def make_artifact_callback(
             ),
             "const_vars": [],
             "artifact_key": key,
+            "runtime_input_count": len(result.runtime["inputs"]),
+            "runtime_output_count": len(result.runtime["outputs"]),
             "command_count": len(result.command_image) // 16,
             "weight_bytes": len(result.constant_image),
         }

@@ -15,8 +15,9 @@ os.environ.setdefault("TF_NUM_INTEROP_THREADS", "1")
 os.environ.setdefault("TF_NUM_INTRAOP_THREADS", "1")
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+TRADITIONAL = ROOT / "traditional"
+if str(TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(TRADITIONAL))
 
 import npu_model_compiler as compiler
 from frontends.common import FrontendError, FrontendOptions

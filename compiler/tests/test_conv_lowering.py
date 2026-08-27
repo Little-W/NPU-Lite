@@ -7,10 +7,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TRADITIONAL = ROOT / "traditional"
 
 
 def load_module(name: str, filename: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / filename)
+    spec = importlib.util.spec_from_file_location(name, TRADITIONAL / filename)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

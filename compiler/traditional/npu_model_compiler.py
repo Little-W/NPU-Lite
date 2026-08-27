@@ -27,7 +27,6 @@ if str(_HERE) not in sys.path:
 import npu_assembler
 import conv_lowering
 import l1_memory_scheduler
-import matrix_dip_tiling
 import matrix_outer_product
 import model_artifacts
 from frontends import (
@@ -110,6 +109,9 @@ class TargetConfig:
     base_mul_rows: int = 16
     base_mul_cols: int = 16
     task_entries: int = 16
+    # DIRECT_GEMM needs host-side panel conversion.  Keep it opt-in until the
+    # selected TVM partition exposes eligible, static matrix dimensions.
+    direct_array_enable: bool = False
 
     @property
     def arithmetic_group_rows(self) -> int:
@@ -125,6 +127,14 @@ class TargetConfig:
             self.arithmetic_group_rows
             * self.arithmetic_group_columns
         )
+
+    @property
+    def outer_pe_count(self) -> int:
+        return self.base_mul_rows * self.base_mul_cols
+
+    @property
+    def outer_base_multiplier_count(self) -> int:
+        return self.outer_pe_count * 4
 
     @property
     def l1_words_per_bank(self) -> int:
@@ -160,6 +170,23 @@ class VirtualTask:
     planning: dict[str, Any] = field(default_factory=dict)
     extra_after: tuple[str, ...] = ()
     high_level_node: str = ""
+
+
+@dataclass(frozen=True)
+class DirectGemmPlan:
+    """One host-packed DIRECT_GEMM with static 16x16-array dimensions."""
+
+    operator_name: str
+    source_name: str
+    weight_name: str
+    destination_name: str
+    packed_weight_name: str
+    packed_a_name: str
+    packed_c_name: str
+    m: int
+    n: int
+    k: int
+    dtype: str
 
 
 @dataclass
@@ -1099,6 +1126,162 @@ def matrix_constant_requirements(
     return requirements
 
 
+DIRECT_PANEL_TILE = 16
+
+
+def direct_panel_group_count(k: int, dtype: str) -> int:
+    if dtype == "int8":
+        return (k + 3) // 4
+    if dtype == "int16":
+        return k
+    raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
+
+
+def direct_panel_a_bytes(m: int, k: int, dtype: str) -> int:
+    return (m // DIRECT_PANEL_TILE) * direct_panel_group_count(k, dtype) * 128
+
+
+def direct_panel_b_bytes(n: int, k: int, dtype: str) -> int:
+    group_bytes = 64 if dtype == "int8" else 32
+    return (n // DIRECT_PANEL_TILE) * direct_panel_group_count(k, dtype) * group_bytes
+
+
+def direct_panel_c_bytes(m: int, n: int) -> int:
+    return (
+        (m // DIRECT_PANEL_TILE)
+        * (n // DIRECT_PANEL_TILE)
+        * 1024
+    )
+
+
+def pack_direct_panel_b_values(
+    values: Sequence[int],
+    rows: int,
+    columns: int,
+    dtype: str,
+) -> bytes:
+    """Pack a static row-major B[K,N] into the Direct Array panel order."""
+
+    if dtype not in ("int8", "int16"):
+        raise ValueError("DIRECT_GEMM B must use int8 or int16")
+    if len(values) != rows * columns:
+        raise ValueError("Direct B value count does not match shape")
+    if rows <= 0 or rows > 511 or columns < 16 or columns > 64 or columns % 16:
+        raise ValueError("Direct B dimensions are outside the Direct Array range")
+    groups = direct_panel_group_count(rows, dtype)
+    element_width = element_bytes(dtype)
+    group_bytes = 64 if dtype == "int8" else 32
+    packed = bytearray(direct_panel_b_bytes(columns, rows, dtype))
+    for tile_column in range(columns // DIRECT_PANEL_TILE):
+        tile_base = tile_column * groups * group_bytes
+        for group in range(groups):
+            lanes = 4 if dtype == "int8" else 1
+            for lane in range(lanes):
+                source_row = group * lanes + lane
+                if source_row >= rows:
+                    continue
+                for column in range(DIRECT_PANEL_TILE):
+                    source_column = tile_column * DIRECT_PANEL_TILE + column
+                    if dtype == "int8":
+                        offset = (
+                            tile_base
+                            + group * group_bytes
+                            + lane * DIRECT_PANEL_TILE
+                            + column
+                        )
+                        packed[offset] = values[
+                            source_row * columns + source_column
+                        ] & 0xFF
+                    else:
+                        offset = (
+                            tile_base
+                            + group * group_bytes
+                            + (column // 4) * 8
+                            + (column % 4) * element_width
+                        )
+                        struct.pack_into(
+                            "<h",
+                            packed,
+                            offset,
+                            values[source_row * columns + source_column],
+                        )
+    return bytes(packed)
+
+
+def direct_gemm_plans(
+    tensors: Mapping[str, TensorInfo],
+    operators: Sequence[OperatorInfo],
+    target: TargetConfig,
+) -> dict[str, DirectGemmPlan]:
+    """Select static NPU partitions that can use packed Direct Array I/O.
+
+    A Direct Array task consumes its A panel before command submission and
+    restores its C panel after task completion.  Restricting the first path to
+    model inputs and final model outputs keeps those CPU-side conversions
+    ordered with respect to TVM's surrounding AOT code.
+    """
+
+    if not target.direct_array_enable:
+        return {}
+    plans: dict[str, DirectGemmPlan] = {}
+    for operator in operators:
+        if operator.op_type.lower() not in ("matmul", "linear"):
+            continue
+        if len(operator.inputs) != 2 or len(operator.outputs) != 1:
+            continue
+        source = tensors[operator.inputs[0]]
+        weight = tensors[operator.inputs[1]]
+        destination = tensors[operator.outputs[0]]
+        if (
+            source.kind != "input"
+            or weight.kind != "constant"
+            or weight.data is None
+            or destination.kind != "output"
+            or len(source.shape) != 2
+            or len(weight.shape) != 2
+            or source.dtype not in ("int8", "int16")
+            or weight.dtype != source.dtype
+            or destination.dtype != "int32"
+        ):
+            continue
+        m, k = source.shape
+        weight_k, n = weight.shape
+        if (
+            weight_k != k
+            or m < 16
+            or m > 64
+            or n < 16
+            or n > 64
+            or m % DIRECT_PANEL_TILE
+            or n % DIRECT_PANEL_TILE
+            or k < 1
+            or k > 511
+        ):
+            continue
+        shift = parse_int(
+            operator.attributes.get("output_shift", 0),
+            f"operator {operator.name}.output_shift",
+            0,
+            31,
+        )
+        if shift != 0:
+            continue
+        plans[operator.name] = DirectGemmPlan(
+            operator_name=operator.name,
+            source_name=source.name,
+            weight_name=weight.name,
+            destination_name=destination.name,
+            packed_weight_name=f"__direct_{operator.name}_b",
+            packed_a_name=f"__direct_{operator.name}_a",
+            packed_c_name=f"__direct_{operator.name}_c",
+            m=m,
+            n=n,
+            k=k,
+            dtype=source.dtype,
+        )
+    return plans
+
+
 class AddressAllocator:
     def __init__(self, cursor: int, limit: int, location: str) -> None:
         self.cursor = cursor
@@ -1231,12 +1414,15 @@ def validate_target(target: TargetConfig) -> None:
         or target.task_entries > 32
     ):
         raise fail("target.task_entries", "must be in 1..32")
+    if not isinstance(target.direct_array_enable, bool):
+        raise fail("target.direct_array_enable", "must be a boolean")
 
 
 def prepare_constant_arena(
     tensors: dict[str, TensorInfo],
     operators: Sequence[OperatorInfo],
     target: TargetConfig,
+    direct_plans: Mapping[str, DirectGemmPlan] | None = None,
 ) -> tuple[ConstantArena, dict[int, str]]:
     arena = ConstantArena(target)
     matrix_requirements = matrix_constant_requirements(tensors, operators)
@@ -1250,6 +1436,33 @@ def prepare_constant_arena(
         else:
             arena.add_linear(tensor)
             tensor.layout = "linear"
+    for plan in (direct_plans or {}).values():
+        weight = tensors[plan.weight_name]
+        assert weight.data is not None
+        content = pack_direct_panel_b_values(
+            weight.data,
+            plan.k,
+            plan.n,
+            plan.dtype,
+        )
+        packed_name = plan.packed_weight_name
+        if packed_name in tensors:
+            raise fail("constants", f"duplicate Direct B buffer {packed_name!r}")
+        tensors[packed_name] = TensorInfo(
+            name=packed_name,
+            shape=(len(content) // element_bytes(plan.dtype),),
+            dtype=plan.dtype,
+            kind="constant",
+            storage_bytes=len(content),
+            layout="direct_panel_b",
+        )
+        arena.add_bytes(
+            packed_name,
+            content,
+            plan.dtype,
+            "direct_panel_b",
+            256,
+        )
     requant_by_shift: dict[int, str] = {}
     shifts = {0}
     for operator in operators:
@@ -1536,6 +1749,43 @@ def add_internal_tensor(
     return tensor
 
 
+def allocate_direct_panel_tensors(
+    tensors: dict[str, TensorInfo],
+    allocator: AddressAllocator,
+    ddr_allocators: Mapping[str, AddressAllocator],
+    plans: Mapping[str, DirectGemmPlan],
+) -> None:
+    """Reserve L1 and relocatable DDR storage for host-converted panels."""
+
+    for plan in plans.values():
+        a_bytes = direct_panel_a_bytes(plan.m, plan.k, plan.dtype)
+        c_bytes = direct_panel_c_bytes(plan.m, plan.n)
+        packed_a = add_internal_tensor(
+            tensors,
+            allocator,
+            plan.packed_a_name,
+            (a_bytes // element_bytes(plan.dtype),),
+            plan.dtype,
+            storage_bytes=a_bytes,
+            alignment=64,
+            layout="direct_panel_a",
+        )
+        packed_c = add_internal_tensor(
+            tensors,
+            allocator,
+            plan.packed_c_name,
+            (c_bytes // element_bytes("int32"),),
+            "int32",
+            storage_bytes=c_bytes,
+            alignment=64,
+            layout="direct_panel_c",
+        )
+        packed_a.ddr_region = "work"
+        packed_a.ddr_offset = ddr_allocators["work"].allocate(a_bytes, 64)
+        packed_c.ddr_region = "work"
+        packed_c.ddr_offset = ddr_allocators["work"].allocate(c_bytes, 64)
+
+
 def tensor_reference(tensor: TensorInfo, space: str = "l1") -> dict[str, Any]:
     address = tensor.l1_addr if space == "l1" else tensor.ddr_offset
     if address is None:
@@ -1588,6 +1838,10 @@ def _matrix_parallel_planning(
         "arithmetic_group_rows": target.arithmetic_group_rows,
         "arithmetic_group_columns": target.arithmetic_group_columns,
         "arithmetic_group_count": target.arithmetic_group_count,
+        "outer_pe_count": target.outer_pe_count,
+        "outer_base_multiplier_count": (
+            target.outer_base_multiplier_count
+        ),
     }
     if (
         source_dtype not in ("int8", "int16")
@@ -1600,43 +1854,41 @@ def _matrix_parallel_planning(
             "weight_dtype": weight_dtype,
             **array_planning,
         }
-    arithmetic_groups = target.arithmetic_group_count
-    base_multipliers_per_group = 16
-    width_lanes = {
+    k_lanes = {
         "int16": 1,
-        "int8": 2,
+        "int8": 4,
     }[source_dtype]
-    shapes = matrix_outer_product.plan_pe_parallel_shapes(
-        rows,
-        source_dtype,
-        arithmetic_groups=arithmetic_groups,
-    )
+    shape_rows = min(rows, target.base_mul_rows)
+    shape_columns = target.base_mul_cols
+    logical_multiplier_slots = shape_rows * shape_columns * k_lanes
     return {
-        "element_method": "adaptive_outer_product",
+        "element_method": "outer_product_array",
         **array_planning,
-        "base_multiplier_bits": 4,
-        "base_multipliers_per_group": base_multipliers_per_group,
-        "base_multiplier_count": (
-            target.base_mul_rows * target.base_mul_cols
+        "base_multiplier_bits": 8,
+        "base_multipliers_per_pe": 4,
+        "base_multiplier_count": target.outer_base_multiplier_count,
+        "pe_count": target.outer_pe_count,
+        "k_lanes_per_step": k_lanes,
+        "partial_sum_bits": (
+            24 if source_dtype == "int8" else 48
         ),
-        "local_contribution_segments": width_lanes,
-        "local_contribution_segment_bits": 64 // width_lanes,
-        "drain_lanes_per_group": width_lanes,
-        "drain_lane_bits": 32 // width_lanes,
         "pe_parallel_shapes": [
             {
-                "row_start": shape.row_start,
-                "dtype": shape.dtype,
-                "m_lanes": shape.m_lanes,
-                "n_lanes": shape.n_lanes,
-                "k_lanes": shape.k_lanes,
-                "logical_multiplier_slots": (
-                    shape.logical_multiplier_slots
+                "row_start": 0,
+                "dtype": source_dtype,
+                "m_lanes": shape_rows,
+                "n_lanes": shape_columns,
+                "k_lanes": k_lanes,
+                "logical_multiplier_slots": logical_multiplier_slots,
+                "base_multiplier_slots": (
+                    target.outer_base_multiplier_count
                 ),
-                "base_multiplier_slots": shape.base_multiplier_slots,
-                "name": shape.name,
+                "active_pe_slots": shape_rows * shape_columns,
+                "name": (
+                    f"{source_dtype}_m{shape_rows}"
+                    f"_n{shape_columns}_k{k_lanes}"
+                ),
             }
-            for shape in shapes
         ],
     }
 
@@ -1746,19 +1998,6 @@ def make_matrix_task(
         if planning is None
         else dict(planning)
     )
-    task_planning["dip_fast_path"] = matrix_dip_tiling.assess_task(
-        opcode=opcode,
-        source_dtype=source.dtype,
-        weight_dtype=weight.dtype,
-        destination_dtype=destination.dtype,
-        m=m,
-        n=n,
-        k=k,
-        batch_count=batch_count,
-        bias_present=bias is not None,
-        requant_present=requant is not None,
-        final_output=bool(matrix["final_output"]),
-    ).as_dict()
     return VirtualTask(
         name=name,
         engine="matrix",
@@ -1767,6 +2006,97 @@ def make_matrix_task(
         writes=(destination.name,),
         descriptor={"common": common, "matrix": matrix},
         planning=task_planning,
+        high_level_node=high_level_node,
+    )
+
+
+def make_direct_matrix_task(
+    plan: DirectGemmPlan,
+    tensors: Mapping[str, TensorInfo],
+) -> VirtualTask:
+    """Emit the packed-panel Matrix instruction for one Direct Array plan."""
+
+    source = tensors[plan.packed_a_name]
+    weight = tensors[plan.packed_weight_name]
+    destination = tensors[plan.packed_c_name]
+    if destination.dtype != "int32":
+        raise fail("lowering", f"{plan.operator_name} Direct C must be int32")
+    return VirtualTask(
+        name=plan.operator_name,
+        engine="matrix",
+        opcode="DIRECT_GEMM",
+        reads=(source.name, weight.name),
+        writes=(destination.name,),
+        descriptor={
+            "common": {
+                "src0": source.name,
+                "src1": weight.name,
+                "dst": destination.name,
+                "round_mode": "nearest_even",
+                "saturate_enable": False,
+            },
+            "matrix": {
+                "m": plan.m,
+                "n": plan.n,
+                "k": plan.k,
+                "batch_count": 1,
+                "requant_shift": 0,
+                "final_output": True,
+                "overflow_mode": "saturate",
+            },
+        },
+        planning={
+            "element_method": "direct_outer_product_array",
+            "pe_count": 256,
+            "base_multipliers_per_pe": 4,
+            "base_multiplier_count": 1024,
+            "m": plan.m,
+            "n": plan.n,
+            "k": plan.k,
+            "dtype": plan.dtype,
+        },
+        high_level_node=plan.operator_name,
+    )
+
+
+def make_direct_panel_dma_task(
+    name: str,
+    tensor: TensorInfo,
+    *,
+    direction: str,
+    high_level_node: str,
+) -> VirtualTask:
+    """Move a byte-addressed Direct panel between its DDR backing and L1."""
+
+    if direction not in ("load", "store"):
+        raise ValueError("Direct panel DMA direction must be load or store")
+    if tensor.ddr_offset is None or tensor.l1_addr is None:
+        raise fail("lowering", f"Direct panel {tensor.name!r} has no storage")
+    ddr = tensor_reference(tensor, "ddr")
+    l1 = tensor_reference(tensor, "l1")
+    # The DMA transfer count is in bytes, so explicitly use INT8 endpoint
+    # records even for an INT16 panel or packed INT32 result.
+    ddr["dtype"] = "int8"
+    l1["dtype"] = "int8"
+    source = ddr if direction == "load" else l1
+    destination = l1 if direction == "load" else ddr
+    return VirtualTask(
+        name=name,
+        engine="dma",
+        opcode="COPY_1D",
+        reads=(tensor.name,),
+        writes=(tensor.name,),
+        descriptor={
+            "common": {"src0": source, "dst": destination},
+            "dma": {
+                "rank": 1,
+                "shape": [tensor.storage_bytes],
+                "src_stride_bytes": [0],
+                "dst_stride_bytes": [0],
+                "burst_beats": 16,
+                "max_outstanding": 8,
+            },
+        },
         high_level_node=high_level_node,
     )
 
@@ -2092,7 +2422,7 @@ def _choose_matrix_group_shape(
                 (column_count + column_slots - 1) // column_slots
             )
             output_blocks = row_slots * column_slots
-            output_limit = target.arithmetic_group_count
+            output_limit = target.outer_pe_count
             # An implicit working group should not stage more output blocks
             # than the configured arithmetic-group count unless no smaller
             # choice is possible.  Explicit model attributes bypass this
@@ -2462,15 +2792,6 @@ def _make_matrix_accum_task(
         if planning is None
         else dict(planning)
     )
-    task_planning["dip_fast_path"] = matrix_dip_tiling.assess_task(
-        opcode=opcode,
-        source_dtype=source.dtype,
-        weight_dtype=weight.dtype,
-        destination_dtype=destination.dtype,
-        m=m,
-        n=n,
-        k=k,
-    ).as_dict()
     return VirtualTask(
         name=name,
         engine="matrix",
@@ -2611,7 +2932,7 @@ def _matrix_product_planning(
                 plan.row_group_blocks * plan.column_group_blocks
             ),
             "implicit_group_output_limit": (
-                target.arithmetic_group_count
+                target.outer_pe_count
             ),
             "a_block_use_count": product_step.a_use_count,
             "b_block_use_count": product_step.b_use_count,
@@ -2629,8 +2950,6 @@ def lower_blocked_matmul(
     target: TargetConfig,
     requant_by_shift: Mapping[int, str],
     tensors: dict[str, TensorInfo],
-    *,
-    dip_tile_profile: matrix_dip_tiling.DiPTileProfile | None = None,
 ) -> list[VirtualTask]:
     m, k = source.shape
     n = weight.shape[1]
@@ -2641,40 +2960,26 @@ def lower_blocked_matmul(
     )
     source_address_grain = 64 // DTYPE_BITS[source.dtype]
     destination_address_grain = 64 // DTYPE_BITS[destination.dtype]
-    if dip_tile_profile is None:
-        block_m = _matrix_axis_block_size(
-            operator, "block_m", m, target.mt, 8
-        )
-        block_n = _matrix_axis_block_size(
-            operator,
-            "block_n",
-            n,
-            target.nt,
-            destination_address_grain,
-        )
-        block_k = _matrix_axis_block_size(
-            operator,
-            "block_k",
-            k,
-            target.kt,
-            source_address_grain,
-        )
-        schedule_mt = math.lcm(target.mt, 8)
-        schedule_nt = math.lcm(
-            target.nt, destination_address_grain
-        )
-        schedule_kt = math.lcm(target.kt, source_address_grain)
-    else:
-        block_m = dip_tile_profile.m
-        block_n = dip_tile_profile.n
-        block_k = k
-        schedule_mt = dip_tile_profile.m
-        schedule_nt = math.lcm(
-            dip_tile_profile.n, destination_address_grain
-        )
-        schedule_kt = math.lcm(
-            dip_tile_profile.k_grain, source_address_grain
-        )
+    block_m = _matrix_axis_block_size(
+        operator, "block_m", m, target.mt, 8
+    )
+    block_n = _matrix_axis_block_size(
+        operator,
+        "block_n",
+        n,
+        target.nt,
+        destination_address_grain,
+    )
+    block_k = _matrix_axis_block_size(
+        operator,
+        "block_k",
+        k,
+        target.kt,
+        source_address_grain,
+    )
+    schedule_mt = math.lcm(target.mt, 8)
+    schedule_nt = math.lcm(target.nt, destination_address_grain)
+    schedule_kt = math.lcm(target.kt, source_address_grain)
     try:
         preliminary = matrix_outer_product.build_matrix_schedule(
             m,
@@ -2883,13 +3188,6 @@ def lower_blocked_matmul(
                     weight.dtype,
                     target,
                 )
-                if dip_tile_profile is not None:
-                    product_planning["dip_output_tiling"] = {
-                        "method": "automatic_output_tiling",
-                        "tile": dip_tile_profile.as_dict(),
-                        "source_matrix_shape": [m, k],
-                        "weight_matrix_shape": [k, n],
-                    }
                 product_name = (
                     f"{operator.name}_product_g{group.index}"
                     f"_r{product_step.row.index}"
@@ -4086,21 +4384,7 @@ def lower_simple_operator(
             0,
             31,
         )
-        dip_tile_profile, _dip_tiling_reason = (
-            matrix_dip_tiling.automatic_tiling_profile(
-                source_dtype=left.dtype,
-                weight_dtype=right.dtype,
-                destination_dtype=destination.dtype,
-                m=left.shape[0],
-                n=right.shape[1],
-                k=left.shape[1],
-                explicit_blocking=any(
-                    name in operator.attributes
-                    for name in _MATRIX_BLOCK_ATTRIBUTES
-                ),
-            )
-        )
-        if dip_tile_profile is not None or _matrix_blocking_requested(
+        if _matrix_blocking_requested(
             operator,
             m=left.shape[0],
             n=right.shape[1],
@@ -4115,7 +4399,6 @@ def lower_simple_operator(
                 target,
                 requant_by_shift,
                 tensors,
-                dip_tile_profile=dip_tile_profile,
             )
         return [
             make_matrix_task(
@@ -4551,11 +4834,21 @@ def lower_model_tasks(
     requant_by_shift: Mapping[int, str],
     *,
     include_runtime_transfers: bool = True,
+    direct_plans: Mapping[str, DirectGemmPlan] | None = None,
 ) -> list[VirtualTask]:
+    selected_direct = dict(direct_plans or {})
+    if selected_direct and not include_runtime_transfers:
+        raise fail(
+            "lowering",
+            "DIRECT_GEMM host panel conversion is unavailable in streaming mode",
+        )
     constant_l1, constant_ddr = constant_block_bases(tensors, arena)
     constant_names = tuple(arena.entries)
     tasks: list[VirtualTask] = []
     if include_runtime_transfers:
+        direct_input_names = {
+            plan.source_name for plan in selected_direct.values()
+        }
         tasks.append(
             VirtualTask(
                 name="__load_constants",
@@ -4594,6 +4887,14 @@ def lower_model_tasks(
         for tensor in list(tensors.values()):
             if tensor.kind != "input":
                 continue
+            # A Direct-only input is converted into its packed A panel by the
+            # CPU runtime.  Loading the unused row-major copy into L1 would
+            # add DMA commands without supplying any execution unit.
+            if (
+                tensor.name in direct_input_names
+                and all(name in selected_direct for name in tensor.consumers)
+            ):
+                continue
             if tensor.ddr_offset is None:
                 raise fail(
                     "lowering", f"input {tensor.name} has no DDR address"
@@ -4630,14 +4931,43 @@ def lower_model_tasks(
                     high_level_node="__runtime",
                 )
             )
-    for operator in operators:
-        tasks.extend(
-            lower_simple_operator(
-                operator, tensors, allocator, target, requant_by_shift
+        for plan in selected_direct.values():
+            packed_a = tensors[plan.packed_a_name]
+            tasks.append(
+                make_direct_panel_dma_task(
+                    f"__direct_load_{plan.operator_name}_a",
+                    packed_a,
+                    direction="load",
+                    high_level_node="__runtime",
+                )
             )
-        )
+    for operator in operators:
+        plan = selected_direct.get(operator.name)
+        if plan is not None:
+            tasks.append(make_direct_matrix_task(plan, tensors))
+        else:
+            tasks.extend(
+                lower_simple_operator(
+                    operator, tensors, allocator, target, requant_by_shift
+                )
+            )
     if include_runtime_transfers:
+        direct_outputs = {
+            plan.destination_name for plan in selected_direct.values()
+        }
+        for plan in selected_direct.values():
+            packed_c = tensors[plan.packed_c_name]
+            tasks.append(
+                make_direct_panel_dma_task(
+                    f"__direct_store_{plan.operator_name}_c",
+                    packed_c,
+                    direction="store",
+                    high_level_node="__runtime",
+                )
+            )
         for index, name in enumerate(outputs):
+            if name in direct_outputs:
+                continue
             tensor = tensors[name]
             if tensor.ddr_offset is None:
                 raise fail("lowering", f"output {name} has no DDR address")
@@ -5266,6 +5596,11 @@ def expand_inline_matrix_task(
 ) -> list[VirtualTask]:
     """Split Matrix M rows and BMM batches without changing packed-B layout."""
 
+    # DIRECT_GEMM has its own 9-bit K field and panel strides derived from
+    # M/N/K.  Its packed storage cannot use the scalar Matrix row splitter.
+    if task.opcode == "DIRECT_GEMM":
+        return [task]
+
     fields = dict(
         as_object(
             task.descriptor.get("matrix", {}),
@@ -5655,6 +5990,10 @@ def build_low_ir(
                 target.arithmetic_group_columns
             ),
             "arithmetic_group_count": target.arithmetic_group_count,
+            "outer_pe_count": target.outer_pe_count,
+            "outer_base_multiplier_count": (
+                target.outer_base_multiplier_count
+            ),
             "task_entries": target.task_entries,
             "compiler_managed_command_id_reuse": command_id_reuse,
         },
@@ -5682,6 +6021,7 @@ def runtime_metadata(
     arena: ConstantArena,
     constant_image: bytes,
     memory_schedule: Mapping[str, Any] | None = None,
+    direct_plans: Mapping[str, DirectGemmPlan] | None = None,
 ) -> dict[str, Any]:
     l1_base, ddr_base = constant_block_bases(tensors, arena)
     streaming = memory_schedule is not None
@@ -5773,11 +6113,6 @@ def runtime_metadata(
         operation_offset += len(batch)
     if operation_offset != len(assembled):
         raise fail("runtime", "command batches do not cover the program")
-    dip_assessments = [
-        dict(task.planning["dip_fast_path"])
-        for task in tasks
-        if isinstance(task.planning.get("dip_fast_path"), Mapping)
-    ]
     result = {
         "runtime_version": 2,
         "model_name": model_name,
@@ -5812,11 +6147,8 @@ def runtime_metadata(
         "arithmetic_group_rows": target.arithmetic_group_rows,
         "arithmetic_group_columns": target.arithmetic_group_columns,
         "arithmetic_group_count": target.arithmetic_group_count,
-        "matrix_dip_fast_path": (
-            matrix_dip_tiling.summarize_assessments(
-                dip_assessments
-            )
-        ),
+        "outer_pe_count": target.outer_pe_count,
+        "outer_base_multiplier_count": target.outer_base_multiplier_count,
         "command_fifo_max_burst_commands": CMD_FIFO_MAX_BURST_COMMANDS,
         "batches": batches,
         "batch_execution": batch_execution,
@@ -5862,6 +6194,45 @@ def runtime_metadata(
             if tensor.l1_addr is not None
         ],
     }
+    direct_rows: list[dict[str, Any]] = []
+    for plan in (direct_plans or {}).values():
+        source = tensors[plan.source_name]
+        destination = tensors[plan.destination_name]
+        packed_a = tensors[plan.packed_a_name]
+        packed_c = tensors[plan.packed_c_name]
+        if (
+            source.ddr_region is None
+            or source.ddr_offset is None
+            or destination.ddr_region is None
+            or destination.ddr_offset is None
+            or packed_a.ddr_region is None
+            or packed_a.ddr_offset is None
+            or packed_c.ddr_region is None
+            or packed_c.ddr_offset is None
+        ):
+            raise fail("runtime", f"Direct plan {plan.operator_name} has no DDR storage")
+        direct_rows.append(
+            {
+                "operator_name": plan.operator_name,
+                "m": plan.m,
+                "n": plan.n,
+                "k": plan.k,
+                "dtype": plan.dtype,
+                "source_base_select": DDR_REGION_SELECTORS[source.ddr_region],
+                "source_region_offset": source.ddr_offset,
+                "source_bytes": source.storage_bytes,
+                "destination_base_select": DDR_REGION_SELECTORS[destination.ddr_region],
+                "destination_region_offset": destination.ddr_offset,
+                "destination_bytes": destination.storage_bytes,
+                "packed_a_base_select": DDR_REGION_SELECTORS[packed_a.ddr_region],
+                "packed_a_region_offset": packed_a.ddr_offset,
+                "packed_a_bytes": packed_a.storage_bytes,
+                "packed_c_base_select": DDR_REGION_SELECTORS[packed_c.ddr_region],
+                "packed_c_region_offset": packed_c.ddr_offset,
+                "packed_c_bytes": packed_c.storage_bytes,
+            }
+        )
+    result["direct_panels"] = direct_rows
     if memory_schedule is not None:
         result["memory_schedule"] = dict(memory_schedule)
     return result
@@ -5875,8 +6246,13 @@ def _compile_model_document_mode(
     streaming: bool,
 ) -> CompilationResult:
     model_name, tensors, operators, outputs = parse_model_document(document)
+    selected_direct = direct_gemm_plans(tensors, operators, target)
+    if streaming and selected_direct:
+        raise L1CapacityError(
+            "DIRECT_GEMM host panel conversion currently requires static L1 placement"
+        )
     arena, requant_by_shift = prepare_constant_arena(
-        tensors, operators, target
+        tensors, operators, target, selected_direct
     )
     allocator, ddr_allocators, constant_image = allocate_model_storage(
         tensors,
@@ -5885,6 +6261,9 @@ def _compile_model_document_mode(
         target,
         arena,
         streaming=streaming,
+    )
+    allocate_direct_panel_tensors(
+        tensors, allocator, ddr_allocators, selected_direct
     )
     tasks = lower_model_tasks(
         tensors,
@@ -5896,6 +6275,7 @@ def _compile_model_document_mode(
         constant_image,
         requant_by_shift,
         include_runtime_transfers=not streaming,
+        direct_plans=selected_direct,
     )
     memory_schedule: Mapping[str, Any] | None = None
     if streaming:
@@ -5933,6 +6313,7 @@ def _compile_model_document_mode(
         arena,
         constant_image,
         memory_schedule,
+        selected_direct,
     )
     runtime["axi_addr_bits"] = target.axi_addr_bits
     runtime["ddr_region_capacity_bytes"] = target.ddr_bytes

@@ -9,14 +9,100 @@
 
 平台工程还需要加入 NPU 驱动、`npu_tvm_runtime`、寄存器访问、DMA 内存分配及 Cache 同步函数。原始模型、Python、TVM 编译器和 NPU 编译器不进入目标程序。目标设备启动后也不会再次分析模型或生成指令。
 
-`compiler/tvm_aot_compiler.py` 调用 `compiler/tvm_static_aot_compiler.py`，为固定形状模型生成顺序 C 调度。生成的普通 C 入口不需要 Relax VM、`libtvm_runtime` 或 `tvm-ffi`。
+`compiler/tvm_backend/tvm_aot_compiler.py` 调用同目录下的静态 AOT 实现，为固定形状模型生成顺序 C 调度。生成的普通 C 入口不需要 Relax VM、`libtvm_runtime` 或 `tvm-ffi`。
+
+## 1. 真实 TVM AOT 的前置条件
+
+`cmodel` 端到端用例直接调用本项目的 NPU 编译器和 CModel。它会检查指令、驱动和
+数值结果，但不会导入 TVM，也不会执行 Relax 的分区与 C 代码生成过程。
+
+TVM 与 CModel 联合用例必须同时具备以下内容：
+
+1. 可导入的 TVM 0.24.x Python 包及其 `libtvm_compiler.so`、`libtvm_runtime.so`；
+2. `tvm.relax.backend.contrib.transformer_npu` 后端，其中包含算子识别、NPU 子图划分和 `RunCodegen` 回调；
+3. 固定形状的 Relax IRModule；
+4. 本项目的驱动、`npu_tvm_runtime`、CModel 后端，以及 TVM 输出的 CPU C 文件和 NPU C 文件。
+
+首次使用时，在 `tf_2_18` 环境中构建 TVM 及其 Python FFI 扩展。下面的命令把临时文件都放在项目的 `.work` 目录：
+
+```bash
+cd /home/etc/FPGA/Transformer_NPU
+mkdir -p .work/tmp .work/tvm_ffi_py .work/tvm_ffi_runtime
+cmake -S compiler/apache-tvm-v0.24.0 -B .work/tvm_v024_build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DUSE_LLVM=OFF -DUSE_RPC=OFF \
+  -DBUILD_STATIC_RUNTIME=OFF -DTVM_FFI_USE_LIBBACKTRACE=OFF \
+  -DUSE_ALTERNATIVE_LINKER:STRING=OFF
+ninja -C .work/tvm_v024_build -j6
+TVM_PYTHON=$(conda run -n tf_2_18 python -c 'import sys; print(sys.executable)')
+cmake -S compiler/apache-tvm-v0.24.0/3rdparty/tvm-ffi \
+  -B .work/tvm_ffi_py -G Ninja \
+  -DPython_EXECUTABLE="$TVM_PYTHON" \
+  -DTVM_FFI_BUILD_PYTHON_MODULE=ON \
+  -DTVM_FFI_BUILD_TESTS=OFF \
+  -DTVM_FFI_USE_LIBBACKTRACE=OFF
+ninja -C .work/tvm_ffi_py -j6
+cp -a compiler/apache-tvm-v0.24.0/3rdparty/tvm-ffi/python/tvm_ffi \
+  .work/tvm_ffi_runtime/
+cp .work/tvm_ffi_py/core.cpython-310-*.so \
+  .work/tvm_ffi_runtime/tvm_ffi/
+```
+
+`USE_ALTERNATIVE_LINKER` 设为 `OFF`，使构建使用系统 GNU `ld`。本机的 `lld`
+不能处理系统目标文件中的压缩调试段。构建完成后，`libtvm_compiler.so`、
+`libtvm_runtime.so` 和 `libtvm_ffi.so` 位于 `.work/tvm_v024_build/lib/`。
+
+完成前置条件后，可在 `tf_2_18` 环境中运行：
+
+```bash
+cd /home/etc/FPGA/Transformer_NPU
+conda run -n tf_2_18 env \
+  TMPDIR="$PWD/.work/tmp" TEMP="$PWD/.work/tmp" TMP="$PWD/.work/tmp" \
+  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm-v0.24.0/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler" \
+  LD_LIBRARY_PATH="$PWD/.work/tvm_v024_build/lib" \
+  python -m unittest \
+    compiler.tests.test_tvm_static_aot \
+    compiler.tests.test_tvm_mixed_host_cmodel_e2e -v
+```
+
+完成首次构建后，也可直接运行：
+
+```bash
+make tvm-aot-test
+```
+
+随后使用固定形状 Relax JSON 生成可与裸机工程共同编译的文件：
+
+```bash
+conda run -n tf_2_18 env \
+  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm-v0.24.0/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler" \
+  LD_LIBRARY_PATH="$PWD/.work/tvm_v024_build/lib" \
+  python compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
+    --output-dir .work/tvm_aot_model \
+    --array-rows 16 --array-cols 16 \
+    --l1-bytes 0x100000 --l1-banks 16
+```
+
+本仓库的 TVM 源码包含 `transformer_npu` 后端。该后端把固定形状的 `relax.matmul` 交给 NPU 编译器，将生成的模型 C 文件和 TVM 的 C 源模块一起导出；其余算子继续由 TVM 处理。`compiler.tests.test_tvm_mixed_host_cmodel_e2e` 已验证“INT8 MatMul 在 NPU 执行、INT32 Add 在 TVM 侧执行”的完整 CModel 调用，包含驱动提交、响应、Cache 同步和数值结果检查。当前 TVM 构建关闭 LLVM，因此该用例选择 TVM 的 `c` 目标，适合先验证 CModel；后续启用 LLVM 时会自动使用 `llvm` 目标。
+
+### 1.1 Direct Array 的 AOT 条件和运行时处理
+
+在 `RunCodegen` 的 `transformer_npu` 选项中设置 `direct_array_enable=1` 后，后端会检查每个静态 `MatMul` 或 `Linear`。当前 Direct 路径要求：
+
+- A 是模型输入，B 是编译期常量，C 是最终 INT32 输出；
+- A 与 B 同为 INT8 或同为 INT16；
+- `M`、`N` 在 16～64 之间，且是 16 的整数倍；`K` 在 1～511 之间；
+- `output_shift=0`，不带 bias、外部部分和或后续 NPU 消费者。
+
+满足条件时，编译器把常量 B 预先整理为 Direct 面板字节序列，生成 `DIRECT_GEMM` 及 A 面板装载、C 面板回写指令。`npu_tvm_runtime` 在启动 NPU 前把行主序输入 A 写入 work 区域的面板缓冲区；执行结束后把 C 面板还原到行主序 INT32 输出。AOT 调用者和 TVM 的普通张量仍使用行主序格式，不需要了解 L1BUF 的 24-lane 面板格式。当前 `[64,511]×[511,64]` INT8 Relax 用例生成 4 条 NPU 指令，并逐项检查 4096 个 INT32 输出。
+
+该路径使用 `npu_direct_panel.c` 中的打包和还原函数。因此链接固件时应包含 `driver/src/*.c`，不能只选择少量驱动源文件。
 
 ## 2. 生成文件
 
 执行：
 
 ```bash
-python3 compiler/tvm_aot_compiler.py model.relax.json \
+python3 compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
   --output-dir build/model \
   --array-rows 16 \
   --array-cols 16 \
