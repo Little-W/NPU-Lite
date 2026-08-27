@@ -10,10 +10,7 @@ module npu_single_core_top #(
     parameter int unsigned TASK_SLOTS   = 8,
     parameter int unsigned EVENT_COUNT  = 255,
     parameter int unsigned BASE_MUL_ROWS = 16,
-    parameter int unsigned BASE_MUL_COLS = 16,
-    parameter int unsigned DIP_ARRAY_N = 16,
-    parameter int unsigned MATRIX_LOCAL_ROWS = 4,
-    parameter int unsigned MATRIX_LOCAL_COLS = 16
+    parameter int unsigned BASE_MUL_COLS = 16
 ) (
     input  logic                       core_clk_i,
     input  logic                       noc_clk_i,
@@ -248,6 +245,20 @@ module npu_single_core_top #(
     logic mv_l1_rsp_ready;
     logic [63:0] mv_l1_rsp_rdata;
     logic [2:0] mv_l1_rsp_status;
+    logic mv_panel_req_valid;
+    logic mv_panel_req_ready;
+    logic mv_panel_req_write;
+    logic [1:0] mv_panel_req_dtype;
+    logic [19:0] mv_panel_req_a_base;
+    logic [19:0] mv_panel_req_b_base;
+    logic [19:0] mv_panel_req_c_base;
+    logic [8:0] mv_panel_req_group;
+    logic [2:0] mv_panel_req_pair;
+    logic [16*64-1:0] mv_panel_req_wdata;
+    logic mv_panel_rsp_valid;
+    logic mv_panel_rsp_ready;
+    logic [24*64-1:0] mv_panel_rsp_rdata;
+    logic [2:0] mv_panel_rsp_status;
     logic [31:0] mv_bypass_hit_count;
     logic [31:0] mv_vector_l1_count;
     logic [1:0] mv_l1_outstanding;
@@ -387,6 +398,7 @@ module npu_single_core_top #(
         (completion_valid && completion_ready) ||
         (dma_mem_req_valid && dma_mem_req_ready) ||
         (dma_mem_rsp_valid && dma_mem_rsp_ready) ||
+        (mv_panel_req_valid && mv_panel_req_ready) ||
         (|(l1_req_valid & l1_req_ready));
 
     always_comb begin
@@ -909,10 +921,7 @@ module npu_single_core_top #(
         .RESPONSE_TAG_DEPTH(2),
         .BYPASS_ENTRIES(2),
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
-        .BASE_MUL_COLS(BASE_MUL_COLS),
-        .DIP_ARRAY_N(DIP_ARRAY_N),
-        .MATRIX_LOCAL_ROWS(MATRIX_LOCAL_ROWS),
-        .MATRIX_LOCAL_COLS(MATRIX_LOCAL_COLS)
+        .BASE_MUL_COLS(BASE_MUL_COLS)
     ) u_matrix_vector_engine (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
@@ -947,6 +956,20 @@ module npu_single_core_top #(
         .l1_rsp_ready_o(mv_l1_rsp_ready),
         .l1_rsp_rdata_i(mv_l1_rsp_rdata),
         .l1_rsp_status_i(mv_l1_rsp_status),
+        .panel_req_valid_o(mv_panel_req_valid),
+        .panel_req_ready_i(mv_panel_req_ready),
+        .panel_req_write_o(mv_panel_req_write),
+        .panel_req_dtype_o(mv_panel_req_dtype),
+        .panel_req_a_base_o(mv_panel_req_a_base),
+        .panel_req_b_base_o(mv_panel_req_b_base),
+        .panel_req_c_base_o(mv_panel_req_c_base),
+        .panel_req_group_o(mv_panel_req_group),
+        .panel_req_pair_o(mv_panel_req_pair),
+        .panel_req_wdata_o(mv_panel_req_wdata),
+        .panel_rsp_valid_i(mv_panel_rsp_valid),
+        .panel_rsp_ready_o(mv_panel_rsp_ready),
+        .panel_rsp_rdata_i(mv_panel_rsp_rdata),
+        .panel_rsp_status_i(mv_panel_rsp_status),
         .protocol_error_clear_i(interface_error_clear),
         .bypass_clear_i(1'b0),
         .external_write_valid_i(mv_external_write_valid_q),
@@ -1079,6 +1102,20 @@ module npu_single_core_top #(
         .rsp_ready_i(l1_rsp_ready),
         .rsp_rdata_o(l1_rsp_rdata),
         .rsp_status_o(l1_rsp_status),
+        .panel_req_valid_i(mv_panel_req_valid),
+        .panel_req_ready_o(mv_panel_req_ready),
+        .panel_req_write_i(mv_panel_req_write),
+        .panel_req_dtype_i(mv_panel_req_dtype),
+        .panel_req_a_base_i(mv_panel_req_a_base),
+        .panel_req_b_base_i(mv_panel_req_b_base),
+        .panel_req_c_base_i(mv_panel_req_c_base),
+        .panel_req_group_i(mv_panel_req_group),
+        .panel_req_pair_i(mv_panel_req_pair),
+        .panel_req_wdata_i(mv_panel_req_wdata),
+        .panel_rsp_valid_o(mv_panel_rsp_valid),
+        .panel_rsp_ready_i(mv_panel_rsp_ready),
+        .panel_rsp_rdata_o(mv_panel_rsp_rdata),
+        .panel_rsp_status_o(mv_panel_rsp_status),
         .l1_idle_o(l1_idle)
     );
 

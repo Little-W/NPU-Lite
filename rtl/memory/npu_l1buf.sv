@@ -3,12 +3,18 @@ module npu_l1buf_bank #(
   localparam int unsigned ROW_W = (ROWS <= 1) ? 1 : $clog2(ROWS)
 ) (
   input  logic                 clk_i,
-  input  logic                 enable_i,
-  input  logic                 write_i,
-  input  logic [ROW_W-1:0]     row_i,
-  input  logic [63:0]          wdata_i,
-  input  logic [7:0]           wstrb_i,
-  output logic [63:0]          rdata_o
+  input  logic                 port0_enable_i,
+  input  logic                 port0_write_i,
+  input  logic [ROW_W-1:0]     port0_row_i,
+  input  logic [63:0]          port0_wdata_i,
+  input  logic [7:0]           port0_wstrb_i,
+  output logic [63:0]          port0_rdata_o,
+  input  logic                 port1_enable_i,
+  input  logic                 port1_write_i,
+  input  logic [ROW_W-1:0]     port1_row_i,
+  input  logic [63:0]          port1_wdata_i,
+  input  logic [7:0]           port1_wstrb_i,
+  output logic [63:0]          port1_rdata_o
 );
   /*
    * Keep each bank as an independent one-dimensional synchronous RAM.  This
@@ -17,17 +23,42 @@ module npu_l1buf_bank #(
    */
   logic [63:0] memory_q [0:ROWS-1];
 
-  always_ff @(posedge clk_i) begin
-    if (enable_i) begin
-      if (write_i) begin
+  /*
+   * Keep the two physical SRAM ports in separate clocked processes.  This
+   * is the true-dual-port synchronous RAM template recognized by Vivado for
+   * independent byte writes and registered reads.  The two processes use
+   * `always`, rather than `always_ff`, because both physical ports write the
+   * same storage array.  SystemVerilog permits that RAM form; `always_ff`
+   * intentionally rejects it as multiple procedural writers.  Combining both
+   * ports in one process makes a 64-bit, 8192-row bank look like a general
+   * array and prevents block-RAM inference.
+   */
+  always @(posedge clk_i) begin
+    if (port0_enable_i) begin
+      if (port0_write_i) begin
         for (int unsigned byte_idx = 0; byte_idx < 8; byte_idx++) begin
-          if (wstrb_i[byte_idx]) begin
-            memory_q[row_i][byte_idx*8 +: 8]
-              <= wdata_i[byte_idx*8 +: 8];
+          if (port0_wstrb_i[byte_idx]) begin
+            memory_q[port0_row_i][byte_idx*8 +: 8]
+              <= port0_wdata_i[byte_idx*8 +: 8];
           end
         end
       end else begin
-        rdata_o <= memory_q[row_i];
+        port0_rdata_o <= memory_q[port0_row_i];
+      end
+    end
+  end
+
+  always @(posedge clk_i) begin
+    if (port1_enable_i) begin
+      if (port1_write_i) begin
+        for (int unsigned byte_idx = 0; byte_idx < 8; byte_idx++) begin
+          if (port1_wstrb_i[byte_idx]) begin
+            memory_q[port1_row_i][byte_idx*8 +: 8]
+              <= port1_wdata_i[byte_idx*8 +: 8];
+          end
+        end
+      end else begin
+        port1_rdata_o <= memory_q[port1_row_i];
       end
     end
   end
@@ -43,6 +74,7 @@ module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
   parameter int unsigned L1_BYTES  = 1 << 20,
   parameter int unsigned BANKS     = 16,
+  parameter int unsigned PANEL_LANES = 24,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
   localparam int unsigned WORDS    = L1_BYTES / 8,
   localparam int unsigned ROWS     = WORDS / BANKS,
@@ -63,6 +95,21 @@ module npu_l1buf #(
   input  logic [CLIENTS-1:0]      rsp_ready_i,
   output logic [CLIENTS*64-1:0]   rsp_rdata_o,
   output logic [CLIENTS*3-1:0]    rsp_status_o,
+
+  input  logic                     panel_req_valid_i,
+  output logic                     panel_req_ready_o,
+  input  logic                     panel_req_write_i,
+  input  logic [1:0]               panel_req_dtype_i,
+  input  logic [19:0]              panel_req_a_base_i,
+  input  logic [19:0]              panel_req_b_base_i,
+  input  logic [19:0]              panel_req_c_base_i,
+  input  logic [8:0]               panel_req_group_i,
+  input  logic [2:0]               panel_req_pair_i,
+  input  logic [16*64-1:0]         panel_req_wdata_i,
+  output logic                     panel_rsp_valid_o,
+  input  logic                     panel_rsp_ready_i,
+  output logic [PANEL_LANES*64-1:0] panel_rsp_rdata_o,
+  output logic [2:0]               panel_rsp_status_o,
 
   output logic                    l1_idle_o
 );
@@ -94,8 +141,9 @@ module npu_l1buf #(
   logic request_stage_ready;
   logic request_execute;
 
-  logic [BANKS-1:0] bank_enable;
-  logic [BANKS*64-1:0] bank_rdata;
+  logic [BANKS-1:0] normal_bank_enable;
+  logic [BANKS*64-1:0] bank_port0_rdata;
+  logic [BANKS*64-1:0] bank_port1_rdata;
   logic completion_valid_q;
   logic [CLIENT_W-1:0] completion_client_q;
   logic completion_read_q;
@@ -104,12 +152,58 @@ module npu_l1buf #(
   logic completion_accept;
   logic [63:0] completion_data;
 
+  logic [PANEL_LANES-1:0] panel_lane_active;
+  logic [PANEL_LANES*21-1:0] panel_lane_addr;
+  logic [8*BANK_W-1:0] panel_b_bank;
+  logic [PANEL_LANES-1:0] panel_lane_bad_align;
+  logic [PANEL_LANES-1:0] panel_lane_bad_range;
+  logic [PANEL_LANES-1:0] panel_lane_bad_bank;
+  logic [BANKS*2-1:0] panel_bank_port_enable;
+  logic [BANKS*2-1:0] panel_bank_port_write;
+  logic [BANKS*ROW_W-1:0] panel_bank_port0_row;
+  logic [BANKS*ROW_W-1:0] panel_bank_port1_row;
+  logic [BANKS*64-1:0] panel_bank_port0_wdata;
+  logic [BANKS*64-1:0] panel_bank_port1_wdata;
+  logic [BANKS*8-1:0] panel_bank_port0_wstrb;
+  logic [BANKS*8-1:0] panel_bank_port1_wstrb;
+  /*
+   * Panel requests cross from the Matrix control domain into sixteen
+   * synchronous RAM banks.  Registering their fields isolates the wide
+   * address-generation cone from the RAM address pins.  The stage can be
+   * replaced in the same clock in which its current entry starts, so a
+   * stream of panel requests still reaches the banks at one request per
+   * clock after the initial fill.
+   */
+  logic panel_stage_valid_q;
+  logic panel_stage_write_q;
+  logic [1:0] panel_stage_dtype_q;
+  logic [19:0] panel_stage_a_base_q;
+  logic [19:0] panel_stage_b_base_q;
+  logic [19:0] panel_stage_c_base_q;
+  logic [8:0] panel_stage_group_q;
+  logic [2:0] panel_stage_pair_q;
+  logic [16*64-1:0] panel_stage_wdata_q;
+  logic panel_stage_ready;
+  logic panel_request_execute;
+  logic panel_pending_q;
+  logic panel_response_read_q;
+  logic panel_response_int8_q;
+  logic [2:0] panel_response_status_q;
+  logic [8*BANK_W-1:0] panel_response_b_bank_q;
+  logic [PANEL_LANES*64-1:0] panel_response_data;
+  logic panel_request_protocol_error;
+  logic panel_request_addr_error;
+  logic [2:0] panel_request_status;
+
   always_comb begin
     grant_found  = 1'b0;
     grant_client = rr_client_q;
     for (int unsigned client_idx = 0;
          client_idx < CLIENTS; client_idx++) begin
       if (request_stage_ready
+          && !panel_req_valid_i
+          && !panel_stage_valid_q
+          && !panel_pending_q
           && !grant_found
           && (client_idx >= int'(rr_client_q))
           && req_valid_i[client_idx]
@@ -122,6 +216,9 @@ module npu_l1buf #(
     for (int unsigned client_idx = 0;
          client_idx < CLIENTS; client_idx++) begin
       if (request_stage_ready
+          && !panel_req_valid_i
+          && !panel_stage_valid_q
+          && !panel_pending_q
           && !grant_found
           && (client_idx < int'(rr_client_q))
           && req_valid_i[client_idx]
@@ -151,19 +248,152 @@ module npu_l1buf #(
           || rsp_ready_i[completion_client_q]);
   assign request_execute =
       request_valid_q
-      && (!completion_valid_q || completion_accept);
+      && (!completion_valid_q || completion_accept)
+      && !panel_req_valid_i
+      && !panel_stage_valid_q
+      && !panel_pending_q;
   assign request_stage_ready = !request_valid_q || request_execute;
   assign completion_data =
       completion_read_q
-      ? bank_rdata[completion_bank_q*64 +: 64]
+      ? bank_port0_rdata[completion_bank_q*64 +: 64]
       : 64'd0;
 
+  /*
+   * The Direct Matrix Array owns a fixed panel format, so it sends three
+   * tile bases and a group or result-pair index rather than 24 independent
+   * addresses.  Lanes 0..15 always use bank 0..15 through port 0.  On a
+   * read, lanes 16..23 use bank 0..7 through port 1 for B; INT16 needs only
+   * the first four B lanes.  On a write, the first sixteen lanes store one
+   * result pair per row through port 0.  Address generation is local to the
+   * SRAM interface, which removes the wide per-lane request crossbar from
+   * the Matrix controller and from the engine-to-L1 connection.
+   *
+   * A panel request has priority over a new normal request.  A previously
+   * accepted normal request still completes before the panel starts.  The
+   * ordinary 64-bit client protocol is therefore unchanged.
+   */
   always_comb begin
-    bank_enable = '0;
+    panel_lane_active = '0;
+    panel_lane_addr = '0;
+    panel_b_bank = '0;
+    if (panel_stage_write_q) begin
+      for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
+        panel_lane_active[lane_idx] = 1'b1;
+        panel_lane_addr[lane_idx*21 +: 21] =
+          {1'b0, panel_stage_c_base_q} +
+          ({18'd0, panel_stage_pair_q} << 7) + 21'(lane_idx << 3);
+      end
+    end else begin
+      for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
+        panel_lane_active[lane_idx] = 1'b1;
+        panel_lane_addr[lane_idx*21 +: 21] =
+          {1'b0, panel_stage_a_base_q} +
+          ({12'd0, panel_stage_group_q} << 7) + 21'(lane_idx << 3);
+      end
+      for (int unsigned lane_idx = 0; lane_idx < 8; lane_idx++) begin
+        if (panel_stage_dtype_q == NPU_DTYPE_INT8 || lane_idx < 4) begin
+          panel_lane_active[16 + lane_idx] = 1'b1;
+          panel_lane_addr[(16 + lane_idx)*21 +: 21] =
+            {1'b0, panel_stage_b_base_q} +
+            ({12'd0, panel_stage_group_q} <<
+              (panel_stage_dtype_q == NPU_DTYPE_INT8 ? 6 : 5)) +
+            21'(lane_idx << 3);
+        end
+      end
+    end
+
+    panel_lane_bad_align = '0;
+    panel_lane_bad_range = '0;
+    panel_lane_bad_bank = '0;
+    panel_bank_port_enable = '0;
+    panel_bank_port_write = '0;
+    panel_bank_port0_row = '0;
+    panel_bank_port1_row = '0;
+    panel_bank_port0_wdata = '0;
+    panel_bank_port1_wdata = '0;
+    panel_bank_port0_wstrb = '0;
+    panel_bank_port1_wstrb = '0;
+
+    for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
+      if (panel_lane_active[lane_idx]) begin
+        panel_lane_bad_align[lane_idx] =
+          panel_lane_addr[lane_idx*21 +: 3] != 3'd0;
+        panel_lane_bad_range[lane_idx] =
+          panel_lane_addr[lane_idx*21 + 20] ||
+          panel_lane_addr[lane_idx*21 +: 20] > 20'(L1_BYTES - 8);
+        panel_lane_bad_bank[lane_idx] =
+          panel_lane_addr[lane_idx*21 + 3 +: BANK_W] != BANK_W'(lane_idx);
+        if (!(panel_lane_bad_align[lane_idx] ||
+              panel_lane_bad_range[lane_idx] ||
+              panel_lane_bad_bank[lane_idx])) begin
+          panel_bank_port_enable[lane_idx*2] = 1'b1;
+          panel_bank_port_write[lane_idx*2] = panel_stage_write_q;
+          panel_bank_port0_row[lane_idx*ROW_W +: ROW_W] =
+            panel_lane_addr[lane_idx*21 + 7 +: ROW_W];
+          panel_bank_port0_wdata[lane_idx*64 +: 64] =
+            panel_stage_wdata_q[lane_idx*64 +: 64];
+          panel_bank_port0_wstrb[lane_idx*8 +: 8] = 8'hff;
+        end
+      end
+    end
+
+    for (int unsigned lane_idx = 0; lane_idx < 8; lane_idx++) begin
+      if (panel_lane_active[16 + lane_idx]) begin
+        panel_lane_bad_align[16 + lane_idx] =
+          panel_lane_addr[(16 + lane_idx)*21 +: 3] != 3'd0;
+        panel_lane_bad_range[16 + lane_idx] =
+          panel_lane_addr[(16 + lane_idx)*21 + 20] ||
+          panel_lane_addr[(16 + lane_idx)*21 +: 20] > 20'(L1_BYTES - 8);
+        /* B advances by 64 bytes for each INT8 group.  Its eight words
+         * therefore alternate between banks 0..7 and 8..15.  The direct
+         * panel port always assigns this operand to the second RAM port of
+         * the addressed bank, while A uses the first port of every bank. */
+        panel_b_bank[lane_idx*BANK_W +: BANK_W] =
+          panel_lane_addr[(16 + lane_idx)*21 + 3 +: BANK_W];
+        panel_lane_bad_bank[16 + lane_idx] = 1'b0;
+        if (!(panel_lane_bad_align[16 + lane_idx] ||
+              panel_lane_bad_range[16 + lane_idx] ||
+              panel_lane_bad_bank[16 + lane_idx])) begin
+          panel_bank_port_enable[
+            panel_b_bank[lane_idx*BANK_W +: BANK_W]*2 + 1
+          ] = 1'b1;
+          panel_bank_port_write[
+            panel_b_bank[lane_idx*BANK_W +: BANK_W]*2 + 1
+          ] = 1'b0;
+          panel_bank_port1_row[
+            panel_b_bank[lane_idx*BANK_W +: BANK_W]*ROW_W +: ROW_W
+          ] =
+            panel_lane_addr[(16 + lane_idx)*21 + 7 +: ROW_W];
+        end
+      end
+    end
+
+    panel_request_protocol_error =
+      |panel_lane_bad_align || |panel_lane_bad_bank;
+    panel_request_addr_error = |panel_lane_bad_range;
+    if (panel_request_protocol_error)
+      panel_request_status = NPU_L1_PROTOCOL_ERROR;
+    else if (panel_request_addr_error)
+      panel_request_status = NPU_L1_ADDR_FAULT;
+    else
+      panel_request_status = NPU_L1_OK;
+  end
+
+  assign panel_request_execute =
+      panel_stage_valid_q &&
+      (!panel_pending_q || panel_rsp_ready_i) &&
+      !request_execute;
+  assign panel_stage_ready = !panel_stage_valid_q || panel_request_execute;
+  assign panel_req_ready_o = panel_stage_ready;
+  assign panel_rsp_valid_o = panel_pending_q;
+
+  always_comb begin
+    normal_bank_enable = '0;
     if (request_execute
+        && !panel_request_execute
         && !request_bad_range
         && !request_bad_align) begin
-      bank_enable[request_bank] = 1'b1;
+      normal_bank_enable[request_bank] = 1'b1;
     end
   end
 
@@ -174,12 +404,35 @@ module npu_l1buf #(
         .ROWS(ROWS)
       ) u_bank (
         .clk_i(clk_i),
-        .enable_i(bank_enable[bank]),
-        .write_i(request_write_q),
-        .row_i(request_row),
-        .wdata_i(request_wdata_q),
-        .wstrb_i(request_wstrb_q),
-        .rdata_o(bank_rdata[bank*64 +: 64])
+        .port0_enable_i(
+          panel_request_execute ? panel_bank_port_enable[bank*2] :
+          normal_bank_enable[bank]
+        ),
+        .port0_write_i(
+          panel_request_execute ? panel_bank_port_write[bank*2] :
+          request_write_q
+        ),
+        .port0_row_i(
+          panel_request_execute ?
+          panel_bank_port0_row[bank*ROW_W +: ROW_W] : request_row
+        ),
+        .port0_wdata_i(
+          panel_request_execute ?
+          panel_bank_port0_wdata[bank*64 +: 64] : request_wdata_q
+        ),
+        .port0_wstrb_i(
+          panel_request_execute ?
+          panel_bank_port0_wstrb[bank*8 +: 8] : request_wstrb_q
+        ),
+        .port0_rdata_o(bank_port0_rdata[bank*64 +: 64]),
+        .port1_enable_i(
+          panel_request_execute && panel_bank_port_enable[bank*2 + 1]
+        ),
+        .port1_write_i(panel_bank_port_write[bank*2 + 1]),
+        .port1_row_i(panel_bank_port1_row[bank*ROW_W +: ROW_W]),
+        .port1_wdata_i(panel_bank_port1_wdata[bank*64 +: 64]),
+        .port1_wstrb_i(panel_bank_port1_wstrb[bank*8 +: 8]),
+        .port1_rdata_o(bank_port1_rdata[bank*64 +: 64])
       );
     end
   endgenerate
@@ -215,10 +468,34 @@ module npu_l1buf #(
       end
     end
   endgenerate
+
+  always_comb begin
+    panel_response_data = '0;
+    if (panel_response_read_q) begin
+      for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
+        panel_response_data[lane_idx*64 +: 64] =
+          bank_port0_rdata[lane_idx*64 +: 64];
+      end
+      for (int unsigned lane_idx = 0; lane_idx < 8; lane_idx++) begin
+        if (panel_response_int8_q || lane_idx < 4) begin
+          panel_response_data[(16 + lane_idx)*64 +: 64] =
+            bank_port1_rdata[
+              panel_response_b_bank_q[lane_idx*BANK_W +: BANK_W]*64 +: 64
+            ];
+        end
+      end
+    end
+  end
+
+  assign panel_rsp_rdata_o = panel_response_data;
+  assign panel_rsp_status_o = panel_response_status_q;
+
   assign rsp_valid_o = rsp_valid_q;
   assign l1_idle_o   = (rsp_valid_q == '0)
                      && !request_valid_q
-                     && !completion_valid_q;
+                     && !completion_valid_q
+                     && !panel_stage_valid_q
+                     && !panel_pending_q;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -234,7 +511,35 @@ module npu_l1buf #(
       completion_read_q   <= 1'b0;
       completion_bank_q   <= '0;
       completion_status_q <= NPU_L1_OK;
+      panel_pending_q <= 1'b0;
+      panel_response_read_q <= 1'b0;
+      panel_response_int8_q <= 1'b0;
+      panel_response_status_q <= '0;
+      panel_response_b_bank_q <= '0;
+      panel_stage_valid_q <= 1'b0;
+      panel_stage_write_q <= 1'b0;
+      panel_stage_dtype_q <= NPU_DTYPE_INT8;
+      panel_stage_a_base_q <= '0;
+      panel_stage_b_base_q <= '0;
+      panel_stage_c_base_q <= '0;
+      panel_stage_group_q <= '0;
+      panel_stage_pair_q <= '0;
+      panel_stage_wdata_q <= '0;
     end else begin
+      if (panel_stage_ready) begin
+        panel_stage_valid_q <= panel_req_valid_i;
+        if (panel_req_valid_i) begin
+          panel_stage_write_q <= panel_req_write_i;
+          panel_stage_dtype_q <= panel_req_dtype_i;
+          panel_stage_a_base_q <= panel_req_a_base_i;
+          panel_stage_b_base_q <= panel_req_b_base_i;
+          panel_stage_c_base_q <= panel_req_c_base_i;
+          panel_stage_group_q <= panel_req_group_i;
+          panel_stage_pair_q <= panel_req_pair_i;
+          panel_stage_wdata_q <= panel_req_wdata_i;
+        end
+      end
+
       if (request_stage_ready) begin
         request_valid_q <= grant_handshake;
         if (grant_handshake) begin
@@ -272,6 +577,17 @@ module npu_l1buf #(
           end
         end
       end
+
+      if (panel_pending_q && panel_rsp_ready_i)
+        panel_pending_q <= 1'b0;
+
+      if (panel_request_execute) begin
+        panel_pending_q <= 1'b1;
+        panel_response_read_q <= !panel_stage_write_q;
+        panel_response_int8_q <= panel_stage_dtype_q == NPU_DTYPE_INT8;
+        panel_response_status_q <= panel_request_status;
+        panel_response_b_bank_q <= panel_b_bank;
+      end
     end
   end
 
@@ -287,6 +603,9 @@ module npu_l1buf #(
     end
     if ((BANKS & (BANKS - 1)) != 0) begin
       $error("BANKS must be a power of two");
+    end
+    if ((BANKS != 16) || (PANEL_LANES != 24)) begin
+      $error("the direct matrix panel requires 16 banks and 24 lanes");
     end
   end
 

@@ -105,6 +105,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_GEMM_ZERO        = 8'h43;
   localparam logic [7:0] NPU_OPCODE_GEMM_ZERO_LOCAL  = 8'h44;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM_HOLD  = 8'h45;
+  localparam logic [7:0] NPU_OPCODE_DIRECT_GEMM      = 8'h46;
   localparam logic [7:0] NPU_OPCODE_VADD_I           = 8'h60;
   localparam logic [7:0] NPU_OPCODE_VSUB_I           = 8'h61;
   localparam logic [7:0] NPU_OPCODE_VMUL_I           = 8'h62;
@@ -126,7 +127,7 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd34 &&
+    return opcode_field <= 6'd35 &&
            opcode_field != 6'd11 &&
            opcode_field != 6'd29 &&
            opcode_field != 6'd31;
@@ -176,6 +177,7 @@ package npu_rtl_pkg;
       6'd32: return NPU_OPCODE_VADD_RESCALE_I;
       6'd33: return NPU_OPCODE_GEMM_ZERO_LOCAL;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
+      6'd35: return NPU_OPCODE_DIRECT_GEMM;
       default: return 8'hff;
     endcase
   endfunction
@@ -298,7 +300,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_GEMM_ACCUM,
             NPU_OPCODE_GEMM_ZERO,
             NPU_OPCODE_GEMM_ZERO_LOCAL,
-            NPU_OPCODE_GEMM_ACCUM_HOLD
+            NPU_OPCODE_GEMM_ACCUM_HOLD,
+            NPU_OPCODE_DIRECT_GEMM
           };
         end
         NPU_ENGINE_VECTOR: begin

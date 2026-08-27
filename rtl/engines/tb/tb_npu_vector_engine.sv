@@ -248,8 +248,8 @@ module tb_npu_vector_engine #(
 
       if (pe_rsp_valid) begin
         pe_response_count <= pe_response_count + 1;
-        if (dut.state_q != VECTOR_ST_MUL_POST &&
-            dut.state_q != VECTOR_ST_FAST_MUL_WAIT)
+        if (dut.u_controller.state_q != VECTOR_ST_MUL_POST &&
+            dut.u_controller.state_q != VECTOR_ST_FAST_MUL_WAIT)
           $fatal(1, "Vector PE response arrived outside wait state");
       end
     end
@@ -457,9 +457,9 @@ module tb_npu_vector_engine #(
       timeout = 0;
       while (!done_valid && timeout < 10000) begin
         @(posedge clk);
-        if (dut.state_q == VECTOR_ST_ADDR_CHECK)
+        if (dut.u_controller.state_q == VECTOR_ST_ADDR_CHECK)
           address_check_count = address_check_count + 1;
-        if (dut.state_q == VECTOR_ST_ADDR_CHECK) begin
+        if (dut.u_controller.state_q == VECTOR_ST_ADDR_CHECK) begin
           if (l1_req_valid)
             $fatal(1, "address preparation issued an L1 request");
         end
@@ -484,9 +484,9 @@ module tb_npu_vector_engine #(
           "vector fault address %012x expected %012x dst=%09x base=%05x high=%0b",
           done_fault_addr,
           expected_fault_addr,
-          dut.element_dst_addr_q,
-          dut.dst_base_q,
-          dut.dst_base_high_q
+          dut.u_controller.element_dst_addr_q,
+          dut.u_controller.dst_base_q,
+          dut.u_controller.dst_base_high_q
         );
     end
   endtask

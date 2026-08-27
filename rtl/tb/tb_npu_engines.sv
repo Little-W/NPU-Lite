@@ -264,6 +264,20 @@ module tb_npu_engines;
         .rsp_ready_i(l1_rsp_ready),
         .rsp_rdata_o(l1_rsp_rdata),
         .rsp_status_o(l1_rsp_status),
+        .panel_req_valid_i(1'b0),
+        .panel_req_ready_o(),
+        .panel_req_write_i(1'b0),
+        .panel_req_dtype_i('0),
+        .panel_req_a_base_i('0),
+        .panel_req_b_base_i('0),
+        .panel_req_c_base_i('0),
+        .panel_req_group_i('0),
+        .panel_req_pair_i('0),
+        .panel_req_wdata_i('0),
+        .panel_rsp_valid_o(),
+        .panel_rsp_ready_i(1'b0),
+        .panel_rsp_rdata_o(),
+        .panel_rsp_status_o(),
         .l1_idle_o(l1_idle)
     );
 
@@ -830,10 +844,6 @@ module tb_npu_engines;
 
     logic [63:0] read_word;
     logic [31:0] handshakes_before_bad_numeric;
-    longint unsigned dip_stream_active_slots;
-    longint unsigned dip_stream_capacity_slots;
-    integer dip_stream_utilization_x100;
-    logic dip_stream_measuring;
 
     initial begin
         clk_i = 1'b0;
@@ -1019,88 +1029,6 @@ module tb_npu_engines;
         check(read_word == 64'h0000_000d_0000_0006,
               "GEMM output row 1 mismatch");
 
-        /*
-         * A 256x16 INT8 by 16x16 INT8 tile uses the DiP path.  Inputs are
-         * first read from L1 into the synchronous row store.  After the
-         * first row reaches the array, every following row is issued from
-         * that store without an L1 round trip on the array issue cycle.
-         */
-        for (byte_index = 0; byte_index < 512; byte_index++) begin
-            l1_write_word(
-                20'((byte_index * 8) + 4096),
-                64'h0101_0101_0101_0101,
-                8'hff
-            );
-        end
-        for (byte_index = 0; byte_index < 32; byte_index++) begin
-            l1_write_word(
-                20'((byte_index * 8) + 12288),
-                64'h0101_0101_0101_0101,
-                8'hff
-            );
-        end
-        init_common(
-            matrix_desc, 8'h02, 16'd256,
-            64'h1000, 64'h3000, 64'd0, 64'h4000, 32'h0000_00a5
-        );
-        put_u32(matrix_desc, 16'h40, 32'd256);
-        put_u32(matrix_desc, 16'h44, 32'd16);
-        put_u32(matrix_desc, 16'h48, 32'd16);
-        put_u32(matrix_desc, 16'h4c, 32'd1);
-        put_u32(matrix_desc, 16'h50, 32'd256);
-        put_u32(matrix_desc, 16'h54, 32'd16);
-        put_u32(matrix_desc, 16'h58, 32'd16);
-        put_u32(matrix_desc, 16'h5c, 32'h0000_0080);
-        put_u32(matrix_desc, 16'h60, 32'd16);
-        put_u32(matrix_desc, 16'h64, 32'd16);
-        put_u32(matrix_desc, 16'h68, 32'd64);
-        put_u8(matrix_desc, 16'h90, 8'd0);
-        put_u8(matrix_desc, 16'h91, 8'd2);
-        put_u8(matrix_desc, 16'h92, 8'd4);
-        dip_stream_active_slots = 0;
-        dip_stream_capacity_slots = 0;
-        dip_stream_measuring = 1'b0;
-        start_matrix();
-        do begin
-            @(posedge clk_i);
-            if (u_matrix.u_dip_engine.dip_a_valid)
-                dip_stream_measuring = 1'b1;
-            if (dip_stream_measuring) begin
-                dip_stream_active_slots = dip_stream_active_slots +
-                    ($countones(
-                      u_matrix.u_dip_engine.u_dip_gemm_core
-                        .u_systolic_array.mul_en
-                    ) * 16);
-                dip_stream_capacity_slots =
-                    dip_stream_capacity_slots + 256;
-            end
-            if (u_matrix.u_dip_engine.dip_tile_done)
-                dip_stream_measuring = 1'b0;
-        end while (!matrix_done_valid);
-        check(matrix_done_status == 8'h00,
-              "DiP stream GEMM returned a failure status");
-        check(matrix_done_progress == 64'd4096,
-              "DiP stream GEMM progress mismatch");
-        dip_stream_utilization_x100 = 32'(
-            (dip_stream_active_slots * 10000) /
-            dip_stream_capacity_slots
-        );
-        check(dip_stream_utilization_x100 >= 8500,
-              "DiP stream PE utilization is below 85 percent");
-        l1_read_word(20'h04000, read_word);
-        check(read_word == 64'h0000_0010_0000_0010,
-              "DiP stream output row 0 mismatch");
-        l1_read_word(20'h07fc0, read_word);
-        check(read_word == 64'h0000_0010_0000_0010,
-              "DiP stream output row 255 mismatch");
-        $display(
-            "TB_DIP_STREAM_UTILIZATION active_slots=%0d capacity_slots=%0d utilization=%0d.%02d%%",
-            dip_stream_active_slots,
-            dip_stream_capacity_slots,
-            dip_stream_utilization_x100 / 100,
-            dip_stream_utilization_x100 % 100
-        );
-
         // VADD consumes the DMA result and checks every output byte.
         l1_write_word(20'h00400, 64'h0101_0101_0101_0101, 8'hff);
         init_common(
@@ -1282,14 +1210,8 @@ module tb_npu_engines;
         #2000000;
         $fatal(
             1,
-            "engine module test timed out matrix_path=%0d dip_state=%0d core_state=%0d stream_read=%0d stream_rsp=%0d captured=%0d write_row=%0d",
-            u_matrix.active_path_q,
-            u_matrix.u_dip_engine.state_q,
-            u_matrix.u_dip_engine.u_dip_gemm_core.state_q,
-            u_matrix.u_dip_engine.stream_read_index_q,
-            u_matrix.u_dip_engine.stream_read_rsp_valid,
-            u_matrix.u_dip_engine.captured_rows_q,
-            u_matrix.u_dip_engine.write_row_q
+            "engine module test timed out matrix_path=%0d",
+            u_matrix.active_path_q
         );
     end
 

@@ -50,6 +50,20 @@ module tb_npu_matrix_engine;
   logic [511:0] pe_rsp_elements;
   logic task_outer_supported;
   logic local_psum_valid;
+  logic panel_req_valid;
+  logic panel_req_write;
+  logic [1:0] panel_req_dtype;
+  logic [19:0] panel_req_a_base;
+  logic [19:0] panel_req_b_base;
+  logic [19:0] panel_req_c_base;
+  logic [8:0] panel_req_group;
+  logic [2:0] panel_req_pair;
+  logic [16*64-1:0] panel_req_wdata;
+  logic panel_rsp_ready;
+  wire panel_req_ready = 1'b0;
+  wire panel_rsp_valid = 1'b0;
+  wire [24*64-1:0] panel_rsp_rdata = '0;
+  wire [2:0] panel_rsp_status = '0;
   integer pe_request_count;
   integer pe_response_count;
   logic saw_scalar_int16;
@@ -128,7 +142,21 @@ module tb_npu_matrix_engine;
     .l1_rsp_valid_i(l1_rsp_valid),
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
-    .l1_rsp_status_i(l1_rsp_status)
+    .l1_rsp_status_i(l1_rsp_status),
+    .panel_req_valid_o(panel_req_valid),
+    .panel_req_ready_i(panel_req_ready),
+    .panel_req_write_o(panel_req_write),
+    .panel_req_dtype_o(panel_req_dtype),
+    .panel_req_a_base_o(panel_req_a_base),
+    .panel_req_b_base_o(panel_req_b_base),
+    .panel_req_c_base_o(panel_req_c_base),
+    .panel_req_group_o(panel_req_group),
+    .panel_req_pair_o(panel_req_pair),
+    .panel_req_wdata_o(panel_req_wdata),
+    .panel_rsp_valid_i(panel_rsp_valid),
+    .panel_rsp_ready_o(panel_rsp_ready),
+    .panel_rsp_rdata_i(panel_rsp_rdata),
+    .panel_rsp_status_i(panel_rsp_status)
   );
 
   npu_shared_mac_pe_array #(
@@ -162,7 +190,17 @@ module tb_npu_matrix_engine;
 
   wire unused_matrix_status = ^{
     task_outer_supported,
-    local_psum_valid
+    local_psum_valid,
+    panel_req_valid,
+    panel_req_write,
+    panel_req_dtype,
+    panel_req_a_base,
+    panel_req_b_base,
+    panel_req_c_base,
+    panel_req_group,
+    panel_req_pair,
+    panel_req_wdata,
+    panel_rsp_ready
   };
 
   npu_single_beat_memory_model #(
@@ -451,13 +489,10 @@ module tb_npu_matrix_engine;
       put8('h94, 8'd0);
       put8('h95, 8'd0);
 
-      before_count = dut.dip_task_count_q;
+      before_count = dut.multi_dtype_outer_task_count_q;
       submit_and_expect(NPU_STATUS_SUCCESS);
-      if (dut.dip_task_count_q != before_count + 1)
-        $fatal(
-          1,
-          "fixed square task did not use DiP path"
-        );
+      if (dut.multi_dtype_outer_task_count_q != before_count)
+        $fatal(1, "disabled outer-product array accepted a task");
       if (done_progress != 64'(batches * logical_n * logical_n))
         $fatal(1, "fixed square progress %0d expected %0d",
                done_progress, batches * logical_n * logical_n);

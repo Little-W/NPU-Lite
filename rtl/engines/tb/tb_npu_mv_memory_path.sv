@@ -488,6 +488,46 @@ module tb_npu_mv_memory_path;
     complete_vector_l1(64'hbbbb_bbbb_bbbb_bbbb, 3'd0);
 
     /*
+     * A Matrix write that enters while a cached Vector read is already
+     * waiting delays that local response for one clock.  The Matrix address
+     * is captured first, so the live Matrix address generator is not part of
+     * the Vector control calculation.  The Vector read still receives the
+     * correct cached word after that one-clock interlock.
+     */
+    @(negedge clk_i);
+    vector_rsp_ready_i = 1'b0;
+    vector_req_valid_i = 1'b1;
+    vector_req_write_i = 1'b0;
+    vector_req_addr_i = 20'h00700;
+    @(posedge clk_i);
+    if (!vector_req_ready_o)
+      $fatal(1, "Vector request holder did not accept cached read");
+    @(negedge clk_i);
+    vector_req_valid_i = 1'b0;
+    matrix_req_valid_i = 1'b1;
+    matrix_req_write_i = 1'b1;
+    matrix_req_addr_i = 20'h00780;
+    matrix_req_wdata_i = 64'hcccc_cccc_cccc_cccc;
+    matrix_req_wstrb_i = 8'hff;
+    @(posedge clk_i);
+    if (!matrix_req_ready_o || vector_rsp_valid_o)
+      $fatal(1, "Matrix interlock did not delay the Vector cache response");
+    @(negedge clk_i);
+    matrix_req_valid_i = 1'b0;
+    do @(posedge clk_i);
+    while (!(l1_req_valid_o && l1_req_ready_i));
+    if (!l1_req_write_o || l1_req_addr_o != 20'h00780)
+      $fatal(1, "Matrix write did not issue during Vector interlock");
+    send_l1_response(64'd0, 3'd0);
+    if (
+      !vector_rsp_valid_o ||
+      vector_rsp_rdata_o !== 64'hbbbb_bbbb_bbbb_bbbb
+    )
+      $fatal(1, "Cache was not restored after Matrix request registration");
+    vector_rsp_ready_i = 1'b1;
+    @(posedge clk_i);
+
+    /*
      * A live external write request to the same beat disables a local hit
      * without depending on the L1 ready signal.
      */
@@ -507,7 +547,7 @@ module tb_npu_mv_memory_path;
     external_write_hazard_all_i = 1'b0;
     complete_vector_l1(64'h9999_9999_9999_9999, 3'd0);
 
-    if (bypass_hit_count_o != 32'd3)
+    if (bypass_hit_count_o != 32'd4)
       $fatal(
         1,
         "Bypass hit count mismatch: %0d",

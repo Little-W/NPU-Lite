@@ -18,6 +18,21 @@ module tb_memory_smoke;
   logic [L1_CLIENTS*3-1:0] l1_rsp_status;
   logic l1_idle;
 
+  logic panel_req_valid;
+  logic panel_req_ready;
+  logic panel_req_write;
+  logic [1:0] panel_req_dtype;
+  logic [19:0] panel_req_a_base;
+  logic [19:0] panel_req_b_base;
+  logic [19:0] panel_req_c_base;
+  logic [8:0] panel_req_group;
+  logic [2:0] panel_req_pair;
+  logic [16*64-1:0] panel_req_wdata;
+  logic panel_rsp_valid;
+  logic panel_rsp_ready;
+  logic [24*64-1:0] panel_rsp_rdata;
+  logic [2:0] panel_rsp_status;
+
   logic mif_req_valid;
   logic mif_req_ready;
   logic mif_req_write;
@@ -83,8 +98,8 @@ module tb_memory_smoke;
 
   npu_l1buf #(
     .CLIENTS(L1_CLIENTS),
-    .L1_BYTES(256),
-    .BANKS(4)
+    .L1_BYTES(1024),
+    .BANKS(16)
   ) u_l1 (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -98,6 +113,20 @@ module tb_memory_smoke;
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status),
+    .panel_req_valid_i(panel_req_valid),
+    .panel_req_ready_o(panel_req_ready),
+    .panel_req_write_i(panel_req_write),
+    .panel_req_dtype_i(panel_req_dtype),
+    .panel_req_a_base_i(panel_req_a_base),
+    .panel_req_b_base_i(panel_req_b_base),
+    .panel_req_c_base_i(panel_req_c_base),
+    .panel_req_group_i(panel_req_group),
+    .panel_req_pair_i(panel_req_pair),
+    .panel_req_wdata_i(panel_req_wdata),
+    .panel_rsp_valid_o(panel_rsp_valid),
+    .panel_rsp_ready_i(panel_rsp_ready),
+    .panel_rsp_rdata_o(panel_rsp_rdata),
+    .panel_rsp_status_o(panel_rsp_status),
     .l1_idle_o(l1_idle)
   );
 
@@ -560,6 +589,69 @@ module tb_memory_smoke;
     end
   endtask
 
+  task automatic panel_access(
+    input logic write_access,
+    input logic [19:0] base_address,
+    input logic [63:0] data_seed
+  );
+    logic [63:0] expected_data;
+    integer response_wait_cycles;
+    begin
+      /*
+       * A C write uses lanes 0..15 through bank port 0.  A following read
+       * uses the same address as both A and B bases; it checks the sixteen
+       * port-0 lanes and the eight port-1 B lanes of the fixed format.
+       */
+      @(negedge clk);
+      panel_req_write = write_access;
+      panel_req_dtype = NPU_DTYPE_INT8;
+      panel_req_a_base = base_address;
+      panel_req_b_base = base_address;
+      panel_req_c_base = base_address;
+      panel_req_group = 9'd0;
+      panel_req_pair = 3'd0;
+      for (int unsigned lane = 0; lane < 16; lane++) begin
+        panel_req_wdata[lane*64 +: 64] = data_seed + 64'(lane);
+      end
+      panel_req_valid = 1'b1;
+      @(posedge clk);
+      if (!panel_req_ready) begin
+        $fatal(1, "L1 panel request was not accepted");
+      end
+      @(negedge clk);
+      panel_req_valid = 1'b0;
+      panel_rsp_ready = 1'b0;
+      response_wait_cycles = 0;
+      while (!panel_rsp_valid && response_wait_cycles < 4) begin
+        @(posedge clk);
+        @(negedge clk);
+        response_wait_cycles++;
+      end
+      if (!panel_rsp_valid) begin
+        $fatal(1, "L1 panel response was not produced");
+      end
+      if (panel_rsp_status !== '0) begin
+        $fatal(1, "L1 panel response reports an unexpected error");
+      end
+      if (!write_access) begin
+        for (int unsigned lane = 0; lane < 24; lane++) begin
+          expected_data = data_seed +
+            {32'd0, (lane < 16 ? lane : lane - 16)};
+          if (panel_rsp_rdata[lane*64 +: 64] !== expected_data) begin
+            $fatal(1, "L1 panel read data mismatch at lane %0d", lane);
+          end
+        end
+      end
+      panel_rsp_ready = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      panel_rsp_ready = 1'b0;
+      if (panel_rsp_valid) begin
+        $fatal(1, "L1 panel response did not clear after handshake");
+      end
+    end
+  endtask
+
   task automatic mif_access(
     input logic write_access,
     input logic [47:0] address,
@@ -618,6 +710,16 @@ module tb_memory_smoke;
     l1_req_wdata     = '0;
     l1_req_wstrb     = '0;
     l1_rsp_ready     = '1;
+    panel_req_valid  = 1'b0;
+    panel_req_write  = 1'b0;
+    panel_req_dtype  = NPU_DTYPE_INT8;
+    panel_req_a_base = '0;
+    panel_req_b_base = '0;
+    panel_req_c_base = '0;
+    panel_req_group  = '0;
+    panel_req_pair   = '0;
+    panel_req_wdata  = '0;
+    panel_rsp_ready  = 1'b0;
     mif_req_valid    = 1'b0;
     mif_req_write    = 1'b0;
     mif_req_addr     = 48'd0;
@@ -652,6 +754,9 @@ module tb_memory_smoke;
       consume_l1_responses();
     end
 
+    panel_access(1'b1, 20'h00100, 64'h6600_0000_0000_0000);
+    panel_access(1'b0, 20'h00100, 64'h6600_0000_0000_0000);
+
     l1_same_client_pipeline_check(0, 20'h00060);
 
     l1_access(
@@ -680,7 +785,7 @@ module tb_memory_smoke;
       );
       consume_l1_responses();
 
-      l1_access(client, 1'b0, 20'h00100, 64'd0, 8'd0);
+      l1_access(client, 1'b0, 20'h00400, 64'd0, 8'd0);
       expect_l1_response(client, NPU_L1_ADDR_FAULT, 64'd0);
       consume_l1_responses();
     end

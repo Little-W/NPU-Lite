@@ -87,11 +87,15 @@ module npu_axi_mif_master #(
   logic [AXI_ADDR_W-1:0] axi_addr_q;
   logic [7:0] axi_len_q;
   logic [8:0] read_beats_remaining_q;
-  logic read_response_q;
   logic aw_done_q;
   logic w_done_q;
   logic [63:0] rsp_rdata_q;
   logic [2:0] rsp_status_q;
+  logic [1:0] read_rsp_count_q;
+  logic [63:0] read_rsp_data0_q;
+  logic [63:0] read_rsp_data1_q;
+  logic [2:0] read_rsp_status0_q;
+  logic [2:0] read_rsp_status1_q;
   logic error_valid_q;
   logic [47:0] error_addr_q;
   logic [2:0] error_status_q;
@@ -103,6 +107,10 @@ module npu_axi_mif_master #(
   logic request_last_beat_overflow;
   logic [48:0] request_last_beat_addr;
   logic write_channels_done;
+  logic read_rsp_valid;
+  logic read_rsp_pop;
+  logic read_rsp_push;
+  logic [2:0] incoming_read_status;
 
   function automatic logic [2:0] axi_resp_status(input logic [1:0] response);
     unique case (response)
@@ -114,9 +122,29 @@ module npu_axi_mif_master #(
   endfunction
 
   assign req_ready_o = state_q == MIF_IDLE;
-  assign rsp_valid_o = state_q == MIF_INTERNAL_RESP;
-  assign rsp_rdata_o = rsp_rdata_q;
-  assign rsp_status_o = rsp_status_q;
+
+  /*
+   * AXI R-channel fields first enter this two-entry register queue.  The
+   * queue accepts a new beat while its oldest entry is consumed, so a burst
+   * still sustains one beat per clock.  More importantly, it prevents AXI
+   * input signals from reaching the L1 request arbitration and DMA cursor
+   * enable logic in the same clock period.
+   */
+  assign read_rsp_valid = state_q == MIF_READ_DATA &&
+    read_rsp_count_q != 0;
+  assign read_rsp_pop = read_rsp_valid && rsp_ready_i;
+  assign read_rsp_push = state_q == MIF_READ_DATA &&
+    m_axi_rvalid_i && m_axi_rready_o;
+  always_comb begin
+    if ((m_axi_rid_i != '0) ||
+        (m_axi_rlast_i != (read_beats_remaining_q == 9'd1)))
+      incoming_read_status = NPU_MEM_PROTOCOL;
+    else
+      incoming_read_status = axi_resp_status(m_axi_rresp_i);
+  end
+  assign rsp_valid_o = read_rsp_valid || state_q == MIF_INTERNAL_RESP;
+  assign rsp_rdata_o = read_rsp_valid ? read_rsp_data0_q : rsp_rdata_q;
+  assign rsp_status_o = read_rsp_valid ? read_rsp_status0_q : rsp_status_q;
 
   assign m_axi_awid_o    = '0;
   assign m_axi_awaddr_o  = axi_addr_q;
@@ -145,7 +173,9 @@ module npu_axi_mif_master #(
   assign m_axi_arprot_o  = 3'b000;
   assign m_axi_arqos_o   = 4'd0;
   assign m_axi_arvalid_o = state_q == MIF_READ_ADDR;
-  assign m_axi_rready_o  = state_q == MIF_READ_DATA;
+  assign m_axi_rready_o = state_q == MIF_READ_DATA &&
+    read_beats_remaining_q != 0 &&
+    ((read_rsp_count_q < 2) || read_rsp_pop);
 
   assign aw_handshake = m_axi_awvalid_o && m_axi_awready_i;
   assign w_handshake  = m_axi_wvalid_o && m_axi_wready_i;
@@ -176,11 +206,15 @@ module npu_axi_mif_master #(
       axi_addr_q          <= '0;
       axi_len_q           <= 8'd0;
       read_beats_remaining_q <= 9'd0;
-      read_response_q     <= 1'b0;
       aw_done_q           <= 1'b0;
       w_done_q            <= 1'b0;
       rsp_rdata_q         <= 64'd0;
       rsp_status_q        <= NPU_MEM_OK;
+      read_rsp_count_q    <= 2'd0;
+      read_rsp_data0_q    <= 64'd0;
+      read_rsp_data1_q    <= 64'd0;
+      read_rsp_status0_q  <= NPU_MEM_OK;
+      read_rsp_status1_q  <= NPU_MEM_OK;
       error_valid_q       <= 1'b0;
       error_addr_q        <= 48'd0;
       error_status_q      <= NPU_MEM_OK;
@@ -196,6 +230,7 @@ module npu_axi_mif_master #(
             req_wdata_q <= req_wdata_i;
             req_wstrb_q <= req_wstrb_i;
             rsp_rdata_q <= 64'd0;
+            read_rsp_count_q <= 2'd0;
             if ((req_addr_i[2:0] != 3'd0)
                 || !request_addr_fits
                 || !request_range_valid
@@ -205,21 +240,18 @@ module npu_axi_mif_master #(
                      ({5'd0, req_burst_len_i} << 3) + 13'd7 >
                      13'd4095))) begin
               rsp_status_q <= NPU_MEM_ADDR;
-              read_response_q <= 1'b0;
               state_q      <= MIF_INTERNAL_RESP;
             end else if (req_write_i) begin
               axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
               axi_len_q   <= 8'd0;
               aw_done_q  <= 1'b0;
               w_done_q   <= 1'b0;
-              read_response_q <= 1'b0;
               state_q    <= MIF_WRITE_ISSUE;
             end else begin
               axi_addr_q <= req_addr_i[AXI_ADDR_W-1:0];
               axi_len_q <= req_burst_len_i;
               read_beats_remaining_q <=
                   {1'b0, req_burst_len_i} + 9'd1;
-              read_response_q <= 1'b1;
               state_q <= MIF_READ_ADDR;
             end
           end
@@ -232,17 +264,52 @@ module npu_axi_mif_master #(
         end
 
         MIF_READ_DATA: begin
-          if (m_axi_rvalid_i && m_axi_rready_o) begin
-            rsp_rdata_q <= m_axi_rdata_i;
-            if ((m_axi_rid_i != '0) ||
-                (m_axi_rlast_i !=
-                 (read_beats_remaining_q == 9'd1))) begin
-              rsp_status_q <= NPU_MEM_PROTOCOL;
-            end else begin
-              rsp_status_q <= axi_resp_status(m_axi_rresp_i);
+          case ({read_rsp_push, read_rsp_pop})
+            2'b10: begin
+              if (read_rsp_count_q == 0) begin
+                read_rsp_data0_q <= m_axi_rdata_i;
+                read_rsp_status0_q <= incoming_read_status;
+              end else begin
+                read_rsp_data1_q <= m_axi_rdata_i;
+                read_rsp_status1_q <= incoming_read_status;
+              end
+              read_rsp_count_q <= read_rsp_count_q + 1'b1;
             end
+            2'b01: begin
+              if (read_rsp_count_q == 2) begin
+                read_rsp_data0_q <= read_rsp_data1_q;
+                read_rsp_status0_q <= read_rsp_status1_q;
+              end
+              read_rsp_count_q <= read_rsp_count_q - 1'b1;
+            end
+            2'b11: begin
+              if (read_rsp_count_q == 1) begin
+                read_rsp_data0_q <= m_axi_rdata_i;
+                read_rsp_status0_q <= incoming_read_status;
+              end else begin
+                read_rsp_data0_q <= read_rsp_data1_q;
+                read_rsp_status0_q <= read_rsp_status1_q;
+                read_rsp_data1_q <= m_axi_rdata_i;
+                read_rsp_status1_q <= incoming_read_status;
+              end
+            end
+            default: begin
+            end
+          endcase
+
+          if (read_rsp_push) begin
             read_beats_remaining_q <= read_beats_remaining_q - 1'b1;
-            state_q <= MIF_INTERNAL_RESP;
+            if (incoming_read_status != NPU_MEM_OK &&
+                (!error_valid_q || error_clear_i)) begin
+              error_valid_q  <= 1'b1;
+              error_addr_q   <= req_addr_q;
+              error_status_q <= incoming_read_status;
+            end
+          end
+
+          if (read_beats_remaining_q == 0 &&
+              read_rsp_count_q == 1 && read_rsp_pop) begin
+            state_q <= MIF_IDLE;
           end
         end
 
@@ -272,13 +339,7 @@ module npu_axi_mif_master #(
 
         MIF_INTERNAL_RESP: begin
           if (rsp_valid_o && rsp_ready_i) begin
-            if (read_response_q &&
-                (read_beats_remaining_q != 9'd0)) begin
-              req_addr_q <= req_addr_q + 48'd8;
-              state_q <= MIF_READ_DATA;
-            end else begin
-              state_q <= MIF_IDLE;
-            end
+            state_q <= MIF_IDLE;
           end
         end
 

@@ -1,0 +1,132 @@
+module npu_complex_engine (
+  input  logic          clk_i,
+  input  logic          reset_n,
+
+  input  logic          task_valid_i,
+  output logic          task_ready_o,
+  input  logic [7:0]    opcode_i,
+  input  logic [11:0]   command_id_i,
+  input  logic [2047:0] desc_i,
+
+  output logic          done_valid_o,
+  input  logic          done_ready_i,
+  output logic [7:0]    done_status_o,
+  output logic [47:0]   done_fault_addr_o,
+  output logic [63:0]   done_progress_o,
+
+  output logic          l1_req_valid_o,
+  input  logic          l1_req_ready_i,
+  output logic          l1_req_write_o,
+  output logic [19:0]   l1_req_addr_o,
+  output logic [63:0]   l1_req_wdata_o,
+  output logic [7:0]    l1_req_wstrb_o,
+  input  logic          l1_rsp_valid_i,
+  output logic          l1_rsp_ready_o,
+  input  logic [63:0]   l1_rsp_rdata_i,
+  input  logic [2:0]    l1_rsp_status_i
+);
+
+  logic                 mem_req_valid;
+  logic                 mem_req_ready;
+  logic                 mem_req_write;
+  logic [2:0]           mem_req_kind;
+  logic [19:0]          mem_req_addr;
+  logic [1:0]           mem_req_dtype;
+  logic signed [31:0]   mem_req_value;
+  logic                 mem_rsp_valid;
+  logic                 mem_rsp_ready;
+  logic [2:0]           mem_rsp_status;
+  logic signed [63:0]   mem_rsp_element;
+  logic                 mem_rsp_mask_nonzero;
+  logic signed [63:0]   src0_value;
+  logic signed [63:0]   src1_value;
+  logic signed [63:0]   src2_value;
+  logic                 mask_value;
+  logic                 math_req_valid;
+  logic                 math_req_ready;
+  logic [3:0]           math_operation;
+  logic [31:0]          math_operand0;
+  logic [31:0]          math_operand1;
+  logic                 math_rsp_valid;
+  logic                 math_rsp_ready;
+  logic [31:0]          math_rsp_result;
+
+  npu_complex_controller u_controller (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid_i),
+    .task_ready_o(task_ready_o),
+    .opcode_i(opcode_i),
+    .command_id_i(command_id_i),
+    .desc_i(desc_i),
+    .done_valid_o(done_valid_o),
+    .done_ready_i(done_ready_i),
+    .done_status_o(done_status_o),
+    .done_fault_addr_o(done_fault_addr_o),
+    .done_progress_o(done_progress_o),
+    .mem_req_valid_o(mem_req_valid),
+    .mem_req_ready_i(mem_req_ready),
+    .mem_req_write_o(mem_req_write),
+    .mem_req_kind_o(mem_req_kind),
+    .mem_req_addr_o(mem_req_addr),
+    .mem_req_dtype_o(mem_req_dtype),
+    .mem_req_value_o(mem_req_value),
+    .mem_rsp_valid_i(mem_rsp_valid),
+    .mem_rsp_ready_o(mem_rsp_ready),
+    .mem_rsp_status_i(mem_rsp_status),
+    .mem_rsp_element_i(mem_rsp_element),
+    .mem_rsp_mask_nonzero_i(mem_rsp_mask_nonzero),
+    .src0_value_i(src0_value),
+    .src1_value_i(src1_value),
+    .src2_value_i(src2_value),
+    .mask_value_i(mask_value),
+    .math_req_valid_o(math_req_valid),
+    .math_req_ready_i(math_req_ready),
+    .math_operation_o(math_operation),
+    .math_operand0_o(math_operand0),
+    .math_operand1_o(math_operand1),
+    .math_rsp_valid_i(math_rsp_valid),
+    .math_rsp_ready_o(math_rsp_ready),
+    .math_rsp_result_i(math_rsp_result)
+  );
+
+  npu_complex_datapath u_datapath (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .mem_req_valid_i(mem_req_valid),
+    .mem_req_ready_o(mem_req_ready),
+    .mem_req_write_i(mem_req_write),
+    .mem_req_kind_i(mem_req_kind),
+    .mem_req_addr_i(mem_req_addr),
+    .mem_req_dtype_i(mem_req_dtype),
+    .mem_req_value_i(mem_req_value),
+    .mem_rsp_valid_o(mem_rsp_valid),
+    .mem_rsp_ready_i(mem_rsp_ready),
+    .mem_rsp_status_o(mem_rsp_status),
+    .mem_rsp_element_o(mem_rsp_element),
+    .mem_rsp_mask_nonzero_o(mem_rsp_mask_nonzero),
+    .src0_value_o(src0_value),
+    .src1_value_o(src1_value),
+    .src2_value_o(src2_value),
+    .mask_value_o(mask_value),
+    .math_req_valid_i(math_req_valid),
+    .math_req_ready_o(math_req_ready),
+    .math_operation_i(math_operation),
+    .math_operand0_i(math_operand0),
+    .math_operand1_i(math_operand1),
+    .math_rsp_valid_o(math_rsp_valid),
+    .math_rsp_ready_i(math_rsp_ready),
+    .math_rsp_result_o(math_rsp_result),
+    .l1_req_valid_o(l1_req_valid_o),
+    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_write_o(l1_req_write_o),
+    .l1_req_addr_o(l1_req_addr_o),
+    .l1_req_wdata_o(l1_req_wdata_o),
+    .l1_req_wstrb_o(l1_req_wstrb_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i),
+    .l1_rsp_ready_o(l1_rsp_ready_o),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i)
+  );
+
+endmodule

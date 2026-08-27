@@ -29,6 +29,7 @@ module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
   parameter int unsigned L1_BYTES  = 1 << 20,
   parameter int unsigned BANKS     = 16,
+  parameter int unsigned PANEL_LANES = 24,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
   localparam int unsigned WORDS    = L1_BYTES / 8,
   localparam int unsigned ROWS     = WORDS / BANKS,
@@ -49,6 +50,21 @@ module npu_l1buf #(
   input  logic [CLIENTS-1:0]      rsp_ready_i,
   output logic [CLIENTS*64-1:0]   rsp_rdata_o,
   output logic [CLIENTS*3-1:0]    rsp_status_o,
+
+  input  logic                     panel_req_valid_i,
+  output logic                     panel_req_ready_o,
+  input  logic                     panel_req_write_i,
+  input  logic [1:0]               panel_req_dtype_i,
+  input  logic [19:0]              panel_req_a_base_i,
+  input  logic [19:0]              panel_req_b_base_i,
+  input  logic [19:0]              panel_req_c_base_i,
+  input  logic [8:0]               panel_req_group_i,
+  input  logic [2:0]               panel_req_pair_i,
+  input  logic [16*64-1:0]         panel_req_wdata_i,
+  output logic                     panel_rsp_valid_o,
+  input  logic                     panel_rsp_ready_i,
+  output logic [PANEL_LANES*64-1:0] panel_rsp_rdata_o,
+  output logic [2:0]               panel_rsp_status_o,
 
   output logic                    l1_idle_o
 );
@@ -150,7 +166,12 @@ module npu_l1buf #(
   endgenerate
 
   assign rsp_valid_o = rsp_valid_q;
-  assign l1_idle_o = rsp_valid_q == '0;
+  assign panel_req_ready_o = 1'b0;
+  assign panel_rsp_valid_o = 1'b0;
+  assign panel_rsp_rdata_o = '0;
+  assign panel_rsp_status_o = '0;
+  assign l1_idle_o = (rsp_valid_q == '0) && !panel_req_valid_i;
+
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

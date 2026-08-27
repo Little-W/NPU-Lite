@@ -1,0 +1,588 @@
+module npu_dma_controller (
+  input  logic          clk_i,
+  input  logic          reset_n,
+
+  input  logic          task_valid_i,
+  output logic          task_ready_o,
+  input  logic [7:0]    opcode_i,
+  input  logic [11:0]   command_id_i,
+  input  logic [2047:0] desc_i,
+
+  output logic          done_valid_o,
+  input  logic          done_ready_i,
+  output logic [7:0]    done_status_o,
+  output logic [47:0]   done_fault_addr_o,
+
+  output logic          l1_req_valid_o,
+  input  logic          l1_req_ready_i,
+  output logic          l1_req_write_o,
+  output logic [19:0]   l1_req_addr_o,
+  output logic [63:0]   l1_req_wdata_o,
+  output logic [7:0]    l1_req_wstrb_o,
+  input  logic          l1_rsp_valid_i,
+  output logic          l1_rsp_ready_o,
+  input  logic [63:0]   l1_rsp_rdata_i,
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          mif_req_valid_o,
+  input  logic          mif_req_ready_i,
+  output logic          mif_req_write_o,
+  output logic [47:0]   mif_req_addr_o,
+  output logic [63:0]   mif_req_wdata_o,
+  output logic [7:0]    mif_req_wstrb_o,
+  output logic [7:0]    mif_req_burst_len_o,
+  input  logic          mif_rsp_valid_i,
+  output logic          mif_rsp_ready_o,
+  input  logic [63:0]   mif_rsp_rdata_i,
+  input  logic [2:0]    mif_rsp_status_i,
+
+  output logic [4:0]    dp_state_o,
+  output logic [2047:0] dp_desc_o,
+  output logic [7:0]    dp_opcode_o,
+  output logic          dp_task_accept_o,
+  output logic          dp_shape_start_o,
+  output logic          dp_prep_fill_o,
+  output logic          dp_read_capture_o,
+  output logic [63:0]   dp_read_data_o,
+  output logic          dp_convert_o,
+  output logic          dp_rmw_capture_o,
+  output logic [63:0]   dp_rmw_data_o,
+  output logic          dp_write_success_o,
+  output logic          dp_burst_error_beat_o,
+  output logic          dp_burst_drain_o,
+  output logic          dp_stream_complete_o,
+  output logic          dp_advance_o,
+
+  output logic          stream_start_o,
+  input  logic          stream_done_i,
+  input  logic          stream_error_i,
+  input  logic [2:0]    stream_error_status_i,
+  input  logic [47:0]   stream_error_addr_i,
+
+  input  logic [7:0]    dp_src_space_i,
+  input  logic [7:0]    dp_dst_space_i,
+  input  logic [48:0]   dp_current_src_addr_i,
+  input  logic [48:0]   dp_current_dst_addr_i,
+  input  logic          dp_source_in_range_i,
+  input  logic          dp_destination_in_range_i,
+  input  logic          dp_source_alignment_ok_i,
+  input  logic          dp_destination_alignment_ok_i,
+  input  logic          dp_region_valid_i,
+  input  logic          dp_regions_overlap_i,
+  input  logic          dp_fast_candidate_i,
+  input  logic          dp_fast_beat_i,
+  input  logic [4:0]    dp_fast_beats_remaining_i,
+  input  logic          dp_fast_row_has_more_i,
+  input  logic          dp_fast_burst_row_has_more_i,
+  input  logic          dp_shape_last_bit_i,
+  input  logic          dp_shape_more_dims_i,
+  input  logic          dp_shape_zero_i,
+  input  logic          dp_shape_overflow_i,
+  input  logic [63:0]   dp_write_data_i,
+  input  logic [7:0]    dp_write_strb_i,
+  input  logic [1:0]    dp_advance_action_i
+);
+
+  import npu_engine_pkg::*;
+
+  typedef enum logic [4:0] {
+    ST_IDLE,
+    ST_CHECK,
+    ST_SHAPE_LOAD,
+    ST_SHAPE_MUL,
+    ST_REGION_CHECK,
+    ST_CURSOR_INIT,
+    ST_PREP,
+    ST_FAST_LIMITS,
+    ST_FAST_SELECT,
+    ST_READ_REQ,
+    ST_READ_RSP,
+    ST_CONVERT,
+    ST_RMW_REQ,
+    ST_RMW_RSP,
+    ST_WRITE_REQ,
+    ST_WRITE_RSP,
+    ST_BURST_DRAIN,
+    ST_ADVANCE,
+    ST_DONE,
+    ST_STREAM_WAIT
+  } state_t;
+
+  localparam logic [1:0] ADVANCE_PREP  = 2'd0;
+  localparam logic [1:0] ADVANCE_DONE  = 2'd2;
+
+  state_t state_q;
+  logic [2047:0] desc_q;
+  logic [7:0] opcode_q;
+  logic [7:0] status_q;
+  logic [47:0] fault_addr_q;
+
+  wire [7:0] desc_version = desc_q[7:0];
+  wire [7:0] desc_type = desc_q[15:8];
+  wire [15:0] desc_bytes = desc_q[31:16];
+  wire [63:0] src_base = desc_q[64 +: 64];
+  wire [63:0] dst_base = desc_q[256 +: 64];
+  wire [31:0] numeric_cfg = desc_q[448 +: 32];
+  wire [1:0] src_dtype = numeric_cfg[1:0];
+  wire [1:0] dst_dtype = numeric_cfg[7:6];
+  wire [7:0] rank = desc_q[16'h40 * 8 +: 8];
+  wire [7:0] src_space = desc_q[16'h41 * 8 +: 8];
+  wire [7:0] dst_space = desc_q[16'h42 * 8 +: 8];
+  wire [7:0] convert_mode = desc_q[16'h43 * 8 +: 8];
+  wire [7:0] burst_beats_minus1 = desc_q[16'h44 * 8 +: 8];
+  wire [7:0] max_outstanding = desc_q[16'h45 * 8 +: 8];
+  wire src_reserved_bit = desc_q[16'h46 * 8];
+  wire dst_reserved_bit = desc_q[16'h47 * 8];
+  wire [159:0] shape_packed = desc_q[16'h48 * 8 +: 160];
+  wire [15:0] segment_count = desc_q[16'ha8 * 8 +: 16];
+  wire [15:0] segment_bytes = desc_q[16'haa * 8 +: 16];
+  wire [31:0] segment_stride = desc_q[16'hac * 8 +: 32];
+  wire unused_command_id = ^command_id_i;
+  wire unused_desc_fields = ^{
+    src_base[19:0],
+    numeric_cfg[16:10],
+    numeric_cfg[5:2],
+    shape_packed[159:32],
+    dp_current_src_addr_i[48],
+    dp_current_dst_addr_i[48]
+  };
+
+  wire opcode_is_known =
+    opcode_q == NPU_DMA_COPY_1D ||
+    opcode_q == NPU_DMA_COPY_ND ||
+    opcode_q == NPU_DMA_FILL ||
+    opcode_q == NPU_DMA_TRANSPOSE_2D ||
+    opcode_q == NPU_DMA_PACK ||
+    opcode_q == NPU_DMA_SPLIT;
+  wire byte_mode =
+    opcode_q == NPU_DMA_PACK || opcode_q == NPU_DMA_SPLIT;
+  wire dtype_conversion_valid =
+    opcode_q == NPU_DMA_FILL ||
+    ((convert_mode == 0 && src_dtype == dst_dtype) ||
+     (convert_mode == 1 &&
+      ((src_dtype == NPU_DTYPE_INT8 &&
+        (dst_dtype == NPU_DTYPE_INT16 || dst_dtype == NPU_DTYPE_INT32)) ||
+       (src_dtype == NPU_DTYPE_INT16 && dst_dtype == NPU_DTYPE_INT32))) ||
+     (convert_mode == 2 &&
+      ((src_dtype == NPU_DTYPE_INT32 &&
+        (dst_dtype == NPU_DTYPE_INT16 || dst_dtype == NPU_DTYPE_INT8)) ||
+       (src_dtype == NPU_DTYPE_INT16 && dst_dtype == NPU_DTYPE_INT8))));
+  wire descriptor_check_ok =
+    opcode_is_known &&
+    desc_version == 8'h01 && desc_type == 8'h01 &&
+    desc_bytes == 16'd256 &&
+    (opcode_q == NPU_DMA_FILL || dtype_valid(src_dtype)) &&
+    dtype_valid(dst_dtype) &&
+    numeric_cfg[9:8] == 2'd0 && numeric_cfg[31:17] == 15'd0 &&
+    rank != 0 && rank <= 5 && src_space <= 1 && dst_space <= 1 &&
+    convert_mode <= 2 && burst_beats_minus1 <= 15 &&
+    max_outstanding != 0 && max_outstanding <= 16 &&
+    desc_q[16'h46 * 8 + 7 -: 7] == 0 &&
+    desc_q[16'h47 * 8 + 7 -: 7] == 0 &&
+    !src_reserved_bit && !dst_reserved_bit &&
+    !((src_space == 0 && src_base[63:20] != 0 &&
+       opcode_q != NPU_DMA_FILL) ||
+      (src_space == 1 && src_base[63:48] != 0 &&
+       opcode_q != NPU_DMA_FILL) ||
+      (dst_space == 0 && dst_base[63:20] != 0) ||
+      (dst_space == 1 && dst_base[63:48] != 0)) &&
+    !(opcode_q == NPU_DMA_COPY_1D && rank != 1) &&
+    !(opcode_q == NPU_DMA_TRANSPOSE_2D &&
+      (rank != 2 || src_dtype != dst_dtype || convert_mode != 0)) &&
+    !(byte_mode &&
+      (rank != 1 || convert_mode != 0 || src_dtype != dst_dtype ||
+       segment_count == 0 || segment_bytes == 0 ||
+       segment_stride < segment_bytes ||
+       shape_packed[31:0] != {16'd0, segment_count})) &&
+    !(opcode_q == NPU_DMA_FILL && convert_mode != 0) &&
+    dtype_conversion_valid;
+
+  wire read_rsp_valid =
+    dp_src_space_i == 0 ? l1_rsp_valid_i : mif_rsp_valid_i;
+  wire [63:0] read_rsp_data =
+    dp_src_space_i == 0 ? l1_rsp_rdata_i : mif_rsp_rdata_i;
+  wire [2:0] read_rsp_status =
+    dp_src_space_i == 0 ? l1_rsp_status_i : mif_rsp_status_i;
+  wire write_rsp_valid =
+    dp_dst_space_i == 0 ? l1_rsp_valid_i : mif_rsp_valid_i;
+  wire [2:0] write_rsp_status =
+    dp_dst_space_i == 0 ? l1_rsp_status_i : mif_rsp_status_i;
+  wire read_rsp_ready =
+    dp_src_space_i == 0 ? l1_rsp_ready_o : mif_rsp_ready_o;
+  wire write_rsp_ready =
+    dp_dst_space_i == 0 ? l1_rsp_ready_o : mif_rsp_ready_o;
+  wire read_rsp_fire = read_rsp_valid && read_rsp_ready;
+  wire write_rsp_fire = write_rsp_valid && write_rsp_ready;
+  wire read_req_ready =
+    dp_src_space_i == 0 ? l1_req_ready_i : mif_req_ready_i;
+  wire rmw_req_ready =
+    dp_dst_space_i == 0 ? l1_req_ready_i : mif_req_ready_i;
+  wire write_req_ready =
+    dp_dst_space_i == 0 ? l1_req_ready_i : mif_req_ready_i;
+
+  task automatic fail_task(
+    input logic [7:0] fail_status,
+    input logic [47:0] fail_addr
+  );
+    begin
+      status_q <= fail_status;
+      fault_addr_q <= fail_addr;
+      state_q <= ST_DONE;
+    end
+  endtask
+
+  task automatic finish_task;
+    begin
+      status_q <= NPU_STATUS_SUCCESS;
+      state_q <= ST_DONE;
+    end
+  endtask
+
+  always_comb begin
+    task_ready_o = state_q == ST_IDLE;
+    done_valid_o = state_q == ST_DONE;
+    done_status_o = status_q;
+    done_fault_addr_o = fault_addr_q;
+
+    dp_state_o = state_q;
+    dp_desc_o = desc_q;
+    dp_opcode_o = opcode_q;
+    dp_task_accept_o = state_q == ST_IDLE && task_valid_i;
+    dp_shape_start_o =
+      state_q == ST_CHECK && descriptor_check_ok && !byte_mode;
+    dp_prep_fill_o =
+      state_q == ST_PREP && dp_destination_in_range_i &&
+      opcode_q == NPU_DMA_FILL;
+    dp_read_capture_o = read_rsp_fire && read_rsp_status == 0;
+    dp_read_data_o = read_rsp_data;
+    dp_convert_o = state_q == ST_CONVERT && dp_destination_alignment_ok_i;
+    dp_rmw_capture_o =
+      state_q == ST_RMW_RSP && write_rsp_fire && write_rsp_status == 0;
+    dp_rmw_data_o =
+      dp_dst_space_i == 0 ? l1_rsp_rdata_i : mif_rsp_rdata_i;
+    dp_write_success_o =
+      state_q == ST_WRITE_RSP && write_rsp_fire && write_rsp_status == 0;
+    dp_burst_error_beat_o =
+      ((state_q == ST_READ_RSP && read_rsp_fire && read_rsp_status != 0) ||
+       (state_q == ST_WRITE_RSP && write_rsp_fire &&
+        write_rsp_status != 0)) &&
+      dp_fast_beat_i && dp_src_space_i == 1 &&
+      dp_fast_beats_remaining_i > 5'd1;
+    dp_burst_drain_o = state_q == ST_BURST_DRAIN && mif_rsp_valid_i;
+    dp_stream_complete_o = state_q == ST_STREAM_WAIT && stream_done_i &&
+      !stream_error_i;
+    dp_advance_o = state_q == ST_ADVANCE;
+
+    stream_start_o = state_q == ST_READ_REQ && dp_fast_beat_i &&
+      dp_src_space_i == 1 && dp_dst_space_i == 0 && mif_req_ready_i;
+
+    l1_req_valid_o = 1'b0;
+    l1_req_write_o = 1'b0;
+    l1_req_addr_o = 20'd0;
+    l1_req_wdata_o = 64'd0;
+    l1_req_wstrb_o = 8'd0;
+    l1_rsp_ready_o = 1'b0;
+
+    mif_req_valid_o = 1'b0;
+    mif_req_write_o = 1'b0;
+    mif_req_addr_o = 48'd0;
+    mif_req_wdata_o = 64'd0;
+    mif_req_wstrb_o = 8'd0;
+    mif_req_burst_len_o = 8'd0;
+    mif_rsp_ready_o = 1'b0;
+
+    if (state_q == ST_READ_REQ) begin
+      if (dp_src_space_i == 0) begin
+        l1_req_valid_o = 1'b1;
+        l1_req_addr_o = {dp_current_src_addr_i[19:3], 3'b000};
+      end else begin
+        mif_req_valid_o = 1'b1;
+        mif_req_addr_o = {dp_current_src_addr_i[47:3], 3'b000};
+        if (dp_fast_beat_i)
+          mif_req_burst_len_o =
+            {3'd0, dp_fast_beats_remaining_i} - 8'd1;
+      end
+    end
+
+    if (state_q == ST_RMW_REQ) begin
+      if (dp_dst_space_i == 0) begin
+        l1_req_valid_o = 1'b1;
+        l1_req_addr_o = {dp_current_dst_addr_i[19:3], 3'b000};
+      end else begin
+        mif_req_valid_o = 1'b1;
+        mif_req_addr_o = {dp_current_dst_addr_i[47:3], 3'b000};
+      end
+    end
+
+    if (state_q == ST_WRITE_REQ) begin
+      if (dp_dst_space_i == 0) begin
+        l1_req_valid_o = 1'b1;
+        l1_req_write_o = 1'b1;
+        l1_req_addr_o = {dp_current_dst_addr_i[19:3], 3'b000};
+        l1_req_wdata_o = dp_write_data_i;
+        l1_req_wstrb_o = dp_write_strb_i;
+      end else begin
+        mif_req_valid_o = 1'b1;
+        mif_req_write_o = 1'b1;
+        mif_req_addr_o = {dp_current_dst_addr_i[47:3], 3'b000};
+        mif_req_wdata_o = dp_write_data_i;
+        mif_req_wstrb_o = dp_write_strb_i;
+      end
+    end
+
+    if (state_q == ST_READ_RSP) begin
+      if (dp_fast_beat_i && dp_src_space_i == 0 &&
+                   dp_dst_space_i == 1) begin
+        if (read_rsp_status == 0) begin
+          mif_req_valid_o = read_rsp_valid;
+          mif_req_write_o = 1'b1;
+          mif_req_addr_o = {dp_current_dst_addr_i[47:3], 3'b000};
+          mif_req_wdata_o = read_rsp_data;
+          mif_req_wstrb_o = 8'hff;
+          l1_rsp_ready_o = mif_req_ready_i;
+        end else begin
+          l1_rsp_ready_o = 1'b1;
+        end
+      end else if (dp_src_space_i == 0) begin
+        l1_rsp_ready_o = 1'b1;
+      end else begin
+        mif_rsp_ready_o = 1'b1;
+      end
+    end
+
+    if (state_q == ST_RMW_RSP || state_q == ST_WRITE_RSP) begin
+      if (dp_dst_space_i == 0)
+        l1_rsp_ready_o = 1'b1;
+      else
+        mif_rsp_ready_o = 1'b1;
+    end
+
+    if (state_q == ST_BURST_DRAIN)
+      mif_rsp_ready_o = 1'b1;
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      state_q <= ST_IDLE;
+    end else begin
+      case (state_q)
+        ST_IDLE: begin
+          status_q <= NPU_STATUS_SUCCESS;
+          fault_addr_q <= 48'd0;
+          if (task_valid_i) begin
+            desc_q <= desc_i;
+            opcode_q <= opcode_i;
+            state_q <= ST_CHECK;
+          end
+        end
+
+        ST_CHECK: begin
+          if (!opcode_is_known)
+            fail_task(NPU_STATUS_ILLEGAL_OPCODE, 48'd0);
+          else if (desc_version != 8'h01 || desc_type != 8'h01 ||
+                   desc_bytes != 16'd256)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if ((opcode_q != NPU_DMA_FILL && !dtype_valid(src_dtype)) ||
+                   !dtype_valid(dst_dtype) ||
+                   numeric_cfg[9:8] != 2'd0 ||
+                   numeric_cfg[31:17] != 15'd0)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (rank == 0 || rank > 5 || src_space > 1 || dst_space > 1 ||
+                   convert_mode > 2 || burst_beats_minus1 > 15 ||
+                   max_outstanding == 0 || max_outstanding > 16 ||
+                   desc_q[16'h46 * 8 + 7 -: 7] != 0 ||
+                   desc_q[16'h47 * 8 + 7 -: 7] != 0)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (src_reserved_bit != 1'b0 || dst_reserved_bit != 1'b0)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if ((src_space == 0 && src_base[63:20] != 0 &&
+                    opcode_q != NPU_DMA_FILL) ||
+                   (src_space == 1 && src_base[63:48] != 0 &&
+                    opcode_q != NPU_DMA_FILL) ||
+                   (dst_space == 0 && dst_base[63:20] != 0) ||
+                   (dst_space == 1 && dst_base[63:48] != 0))
+            fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
+          else if (opcode_q == NPU_DMA_COPY_1D && rank != 1)
+            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
+          else if (opcode_q == NPU_DMA_TRANSPOSE_2D &&
+                   (rank != 2 || src_dtype != dst_dtype || convert_mode != 0))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (byte_mode &&
+                   (rank != 1 || convert_mode != 0 || src_dtype != dst_dtype ||
+                    segment_count == 0 || segment_bytes == 0 ||
+                    segment_stride < segment_bytes ||
+                    shape_packed[31:0] != {16'd0, segment_count}))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (opcode_q == NPU_DMA_FILL && convert_mode != 0)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (!dtype_conversion_valid)
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+          else if (byte_mode)
+            state_q <= ST_REGION_CHECK;
+          else
+            state_q <= ST_SHAPE_LOAD;
+        end
+
+        ST_SHAPE_LOAD:
+          state_q <= ST_SHAPE_MUL;
+
+        ST_SHAPE_MUL: begin
+          if (dp_shape_last_bit_i) begin
+            if (dp_shape_more_dims_i)
+              state_q <= ST_SHAPE_LOAD;
+            else if (dp_shape_zero_i)
+              finish_task();
+            else if (dp_shape_overflow_i)
+              fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
+            else
+              state_q <= ST_REGION_CHECK;
+          end
+        end
+
+        ST_REGION_CHECK: begin
+          if (!dp_region_valid_i)
+            fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
+          else if (dp_regions_overlap_i)
+            fail_task(NPU_STATUS_ADDR_OVERLAP, dst_base[47:0]);
+          else
+            state_q <= ST_CURSOR_INIT;
+        end
+
+        ST_CURSOR_INIT:
+          state_q <= ST_PREP;
+
+        ST_PREP: begin
+          if (!dp_destination_in_range_i)
+            fail_task(NPU_STATUS_ADDR_FAULT, dp_current_dst_addr_i[47:0]);
+          else if (opcode_q == NPU_DMA_FILL)
+            state_q <= ST_WRITE_REQ;
+          else if (!dp_source_in_range_i)
+            fail_task(NPU_STATUS_ADDR_FAULT, dp_current_src_addr_i[47:0]);
+          else if (!dp_source_alignment_ok_i)
+            fail_task(NPU_STATUS_ADDR_FAULT, dp_current_src_addr_i[47:0]);
+          else if (dp_fast_candidate_i)
+            state_q <= ST_FAST_LIMITS;
+          else
+            state_q <= ST_READ_REQ;
+        end
+
+        ST_FAST_LIMITS:
+          state_q <= ST_FAST_SELECT;
+
+        ST_FAST_SELECT:
+          state_q <= ST_READ_REQ;
+
+        ST_READ_REQ:
+          if (read_req_ready) begin
+            if (dp_fast_beat_i && dp_src_space_i == 1 &&
+                dp_dst_space_i == 0)
+              state_q <= ST_STREAM_WAIT;
+            else
+              state_q <= ST_READ_RSP;
+          end
+
+        ST_STREAM_WAIT:
+          if (stream_done_i) begin
+            if (stream_error_i)
+              fail_task(memory_status_to_task(stream_error_status_i),
+                        stream_error_addr_i);
+            else if (dp_fast_burst_row_has_more_i)
+              state_q <= ST_PREP;
+            else
+              state_q <= ST_ADVANCE;
+          end
+
+        ST_READ_RSP:
+          if (read_rsp_fire) begin
+            if (read_rsp_status != 0) begin
+              if (dp_fast_beat_i && dp_src_space_i == 1 &&
+                  dp_fast_beats_remaining_i > 5'd1) begin
+                status_q <= memory_status_to_task(read_rsp_status);
+                fault_addr_q <= dp_current_src_addr_i[47:0];
+                state_q <= ST_BURST_DRAIN;
+              end else begin
+                fail_task(memory_status_to_task(read_rsp_status),
+                          dp_current_src_addr_i[47:0]);
+              end
+            end else if (dp_fast_beat_i) begin
+              if (dp_src_space_i == dp_dst_space_i)
+                state_q <= ST_WRITE_REQ;
+              else
+                state_q <= ST_WRITE_RSP;
+            end else begin
+              state_q <= ST_CONVERT;
+            end
+          end
+
+        ST_CONVERT: begin
+          if (!dp_destination_alignment_ok_i)
+            fail_task(NPU_STATUS_ADDR_FAULT, dp_current_dst_addr_i[47:0]);
+          else
+            state_q <= ST_WRITE_REQ;
+        end
+
+        ST_RMW_REQ:
+          if (rmw_req_ready)
+            state_q <= ST_RMW_RSP;
+
+        ST_RMW_RSP:
+          if (write_rsp_fire) begin
+            if (write_rsp_status != 0)
+              fail_task(memory_status_to_task(write_rsp_status),
+                        dp_current_dst_addr_i[47:0]);
+            else
+              state_q <= ST_WRITE_REQ;
+          end
+
+        ST_WRITE_REQ:
+          if (write_req_ready)
+            state_q <= ST_WRITE_RSP;
+
+        ST_WRITE_RSP:
+          if (write_rsp_fire) begin
+            if (write_rsp_status != 0) begin
+              if (dp_fast_beat_i && dp_src_space_i == 1 &&
+                  dp_fast_beats_remaining_i > 5'd1) begin
+                status_q <= memory_status_to_task(write_rsp_status);
+                fault_addr_q <= dp_current_dst_addr_i[47:0];
+                state_q <= ST_BURST_DRAIN;
+              end else begin
+                fail_task(memory_status_to_task(write_rsp_status),
+                          dp_current_dst_addr_i[47:0]);
+              end
+            end else if (dp_fast_beat_i) begin
+              if (dp_fast_beats_remaining_i > 5'd1)
+                state_q <= ST_READ_RSP;
+              else if (dp_fast_row_has_more_i)
+                state_q <= ST_PREP;
+              else
+                state_q <= ST_ADVANCE;
+            end else begin
+              state_q <= ST_ADVANCE;
+            end
+          end
+
+        ST_BURST_DRAIN:
+          if (mif_rsp_valid_i) begin
+            if (dp_fast_beats_remaining_i == 5'd1)
+              state_q <= ST_DONE;
+          end
+
+        ST_ADVANCE: begin
+          case (dp_advance_action_i)
+            ADVANCE_PREP: state_q <= ST_PREP;
+            ADVANCE_DONE: finish_task();
+            default: state_q <= ST_ADVANCE;
+          endcase
+        end
+
+        ST_DONE:
+          if (done_ready_i)
+            state_q <= ST_IDLE;
+
+        default: state_q <= ST_IDLE;
+      endcase
+    end
+  end
+
+endmodule

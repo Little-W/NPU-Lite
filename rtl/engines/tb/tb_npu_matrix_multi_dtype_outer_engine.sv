@@ -115,6 +115,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
   logic [511:0] pe_rsp_elements;
   integer pe_request_count;
   integer pe_response_count;
+  integer last_task_cycles;
   logic pe_request_outstanding;
   logic [10:0] expected_pe_response_tag;
   logic [PE_REQUEST_PAYLOAD_W-1:0] pe_request_payload;
@@ -346,10 +347,10 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           !dut.output_pipe_output_valid ||
           {
             dut.output_pipe_tag,
-            dut.u_output_stage.stage2_accumulator_q,
-            dut.u_output_stage.stage2_requantized_q,
-            dut.u_output_stage.stage2_opcode_q,
-            dut.u_output_stage.stage2_dtype_q
+            dut.u_datapath.u_output_stage.stage2_accumulator_q,
+            dut.u_datapath.u_output_stage.stage2_requantized_q,
+            dut.u_datapath.u_output_stage.stage2_opcode_q,
+            dut.u_datapath.u_output_stage.stage2_dtype_q
           } !== stalled_output_payload_q
         )
       )
@@ -363,10 +364,10 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
       )
         stalled_output_payload_q <= {
           dut.output_pipe_tag,
-          dut.u_output_stage.stage2_accumulator_q,
-          dut.u_output_stage.stage2_requantized_q,
-          dut.u_output_stage.stage2_opcode_q,
-          dut.u_output_stage.stage2_dtype_q
+          dut.u_datapath.u_output_stage.stage2_accumulator_q,
+          dut.u_datapath.u_output_stage.stage2_requantized_q,
+          dut.u_datapath.u_output_stage.stage2_opcode_q,
+          dut.u_datapath.u_output_stage.stage2_dtype_q
         };
     end
   end
@@ -1010,6 +1011,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
         @(posedge clk);
         timeout++;
       end
+      last_task_cycles = timeout;
       if (!done_valid)
         $fatal(1, "task completion timeout");
       if (done_status != NPU_STATUS_SUCCESS)
@@ -1326,6 +1328,89 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     end
   endtask
 
+  task automatic run_array_int32_gemm_case(
+    input logic [1:0] dtype,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size,
+    input string label
+  );
+    integer address;
+    integer expected;
+    integer pe_requests_before;
+    begin
+      for (integer byte_index = A_BASE;
+           byte_index < MEM_BYTES; byte_index++)
+        l1.mem[byte_index] = 8'd0;
+
+      for (integer row = 0; row < m_size; row++)
+        for (integer k = 0; k < k_size; k++) begin
+          address = A_BASE + row *
+            (dtype == NPU_DTYPE_INT16 ? k_size * 2 : k_size) +
+            packed_byte_offset(dtype, k);
+          write_packed_value(
+            address, dtype, k[0], a_value(dtype, row, k)
+          );
+        end
+
+      for (integer k = 0; k < k_size; k++)
+        for (integer col = 0; col < n_size; col++) begin
+          address = B_BASE +
+            tiled_b_byte_offset(dtype, k, col, n_size);
+          write_packed_value(
+            address, dtype, col[0], b_value(dtype, k, col)
+          );
+        end
+
+      for (integer row = 0; row < m_size; row++)
+        for (integer col = 0; col < n_size; col++)
+          write_s32(C_BASE + (row * n_size + col) * 4, 32'd0);
+
+      build_desc(dtype, m_size, n_size, k_size);
+      opcode = NPU_MATRIX_GEMM;
+      put32('h5c, 32'h0000_0080);
+      #1;
+      if (!dut.incoming_array_outer_desc_valid)
+        $fatal(1, "%s did not select the direct outer PE array", label);
+      pe_requests_before = pe_request_count;
+      submit_task();
+
+      if (pe_request_count != pe_requests_before)
+        $fatal(1, "%s unexpectedly used the shared MAC request port", label);
+      if (dut.array_active_step_cycles == 0 ||
+          dut.array_compute_window_cycles !=
+            dut.array_active_step_cycles)
+        $fatal(1, "%s direct array utilization counters are invalid", label);
+      if (m_size == 16 && n_size == 16 &&
+          dut.array_active_pe_slots != dut.array_available_pe_slots)
+        $fatal(1, "%s did not keep every PE active", label);
+
+      for (integer row = 0; row < m_size; row++) begin
+        for (integer col = 0; col < n_size; col++) begin
+          expected = 0;
+          for (integer k = 0; k < k_size; k++)
+            expected += a_value(dtype, row, k) *
+              b_value(dtype, k, col);
+          address = C_BASE + (row * n_size + col) * 4;
+          if (read_s32(address) != expected)
+            $fatal(
+              1, "%s row=%0d col=%0d got=%0d expected=%0d",
+              label, row, col, read_s32(address), expected
+            );
+        end
+      end
+
+      $display(
+        "%s PASS dtype=%0d M=%0d N=%0d K=%0d task_cycles=%0d array_cycles=%0d active_slots=%0d available_slots=%0d",
+        label, dtype, m_size, n_size, k_size,
+        last_task_cycles,
+        dut.array_compute_window_cycles,
+        dut.array_active_pe_slots,
+        dut.array_available_pe_slots
+      );
+    end
+  endtask
+
   task automatic run_random_stall_gemm_case(
     input logic [1:0] dtype,
     input integer m_size,
@@ -1349,25 +1434,25 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
 
   task automatic run_psum_bypass_case(
     input logic [1:0] dtype,
+    input integer m_size,
+    input integer n_size,
+    input integer k_size,
     input string label
   );
-    localparam integer M_SIZE = 2;
-    localparam integer N_SIZE = 5;
-    localparam integer K_SIZE = 17;
     integer a_stride;
     integer address;
     integer expected;
     begin
       a_stride =
-        dtype == NPU_DTYPE_INT16 ? K_SIZE * 2 :
-        dtype == NPU_DTYPE_INT8 ? K_SIZE :
-        (K_SIZE + 1) / 2;
+        dtype == NPU_DTYPE_INT16 ? k_size * 2 :
+        dtype == NPU_DTYPE_INT8 ? k_size :
+        (k_size + 1) / 2;
       for (integer byte_index = A_BASE;
            byte_index < MEM_BYTES; byte_index++)
         l1.mem[byte_index] = 8'd0;
 
-      for (integer row = 0; row < M_SIZE; row++)
-        for (integer k = 0; k < K_SIZE; k++) begin
+      for (integer row = 0; row < m_size; row++)
+        for (integer k = 0; k < k_size; k++) begin
           address =
             A_BASE + row * a_stride +
             packed_byte_offset(dtype, k);
@@ -1375,50 +1460,50 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
             address, dtype, k[0], a_value(dtype, row, k)
           );
         end
-      for (integer k = 0; k < K_SIZE; k++)
-        for (integer col = 0; col < N_SIZE; col++) begin
+      for (integer k = 0; k < k_size; k++)
+        for (integer col = 0; col < n_size; col++) begin
           address =
             B_BASE +
             tiled_b_byte_offset(
-              dtype, k, col, N_SIZE
+              dtype, k, col, n_size
             );
           write_packed_value(
             address, dtype, col[0], b_value(dtype, k, col)
           );
         end
-      for (integer row = 0; row < M_SIZE; row++)
-        for (integer col = 0; col < N_SIZE; col++)
+      for (integer row = 0; row < m_size; row++)
+        for (integer col = 0; col < n_size; col++)
           write_s32(
-            C_BASE + (row * N_SIZE + col) * 4,
-            32'h1234_0000 + row * N_SIZE + col
+            C_BASE + (row * n_size + col) * 4,
+            32'h1234_0000 + row * n_size + col
           );
 
-      build_zero_local_desc(M_SIZE, N_SIZE);
+      build_zero_local_desc(m_size, n_size);
       submit_task();
       build_desc(
-        dtype, M_SIZE, N_SIZE, K_SIZE
+        dtype, m_size, n_size, k_size
       );
       c_read_count = 0;
       monitor_c_reads = 1'b1;
       opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
-      start_psum_address_monitor(M_SIZE, N_SIZE);
+      start_psum_address_monitor(m_size, n_size);
       submit_task();
       check_psum_address_monitor(
-        M_SIZE * N_SIZE,
+        m_size * n_size,
         $sformatf("%s first HOLD", label)
       );
       opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
-      start_psum_address_monitor(M_SIZE, N_SIZE);
+      start_psum_address_monitor(m_size, n_size);
       submit_task();
       check_psum_address_monitor(
-        M_SIZE * N_SIZE,
+        m_size * n_size,
         $sformatf("%s second HOLD", label)
       );
 
-      for (integer row = 0; row < M_SIZE; row++)
-        for (integer col = 0; col < N_SIZE; col++) begin
-          address = C_BASE + (row * N_SIZE + col) * 4;
-          expected = 32'h1234_0000 + row * N_SIZE + col;
+      for (integer row = 0; row < m_size; row++)
+        for (integer col = 0; col < n_size; col++) begin
+          address = C_BASE + (row * n_size + col) * 4;
+          expected = 32'h1234_0000 + row * n_size + col;
           if (read_s32(address) != expected)
             $fatal(
               1,
@@ -1429,11 +1514,11 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
 
       opcode = NPU_MATRIX_GEMM_ACCUM;
       start_output_monitor(
-        dtype, 1'b1, M_SIZE, N_SIZE
+        dtype, 1'b1, m_size, n_size
       );
       submit_task();
       check_output_monitor(
-        M_SIZE * N_SIZE,
+        m_size * n_size,
         $sformatf("%s final ACCUM", label)
       );
       monitor_c_reads = 1'b0;
@@ -1443,15 +1528,15 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
           label, c_read_count
         );
 
-      for (integer row = 0; row < M_SIZE; row++) begin
-        for (integer col = 0; col < N_SIZE; col++) begin
+      for (integer row = 0; row < m_size; row++) begin
+        for (integer col = 0; col < n_size; col++) begin
           expected = 0;
-          for (integer k = 0; k < K_SIZE; k++)
+          for (integer k = 0; k < k_size; k++)
             expected +=
               a_value(dtype, row, k) *
               b_value(dtype, k, col);
           expected *= 3;
-          address = C_BASE + (row * N_SIZE + col) * 4;
+          address = C_BASE + (row * n_size + col) * 4;
           if (read_s32(address) != expected)
             $fatal(
               1,
@@ -1491,6 +1576,7 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     monitor_c_reads = 1'b0;
     c_read_count = 0;
     pe_request_enable = 1'b0;
+    last_task_cycles = 0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
@@ -1542,6 +1628,22 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
     run_gemm_case(
       NPU_DTYPE_INT8, 5, 5, 17, 3, "INT8 GEMM narrow"
     );
+    if (BASE_MUL_ROWS == 16 && BASE_MUL_COLS == 16) begin
+      run_array_int32_gemm_case(
+        NPU_DTYPE_INT8, 5, 7, 17, "INT8 direct array GEMM"
+      );
+      run_array_int32_gemm_case(
+        NPU_DTYPE_INT8, 16, 16, 64,
+        "INT8 full-array sustained GEMM"
+      );
+      run_array_int32_gemm_case(
+        NPU_DTYPE_INT8, 16, 16, 511,
+        "INT8 full-array K511 direct GEMM"
+      );
+      run_array_int32_gemm_case(
+        NPU_DTYPE_INT16, 3, 5, 17, "INT16 direct array GEMM"
+      );
+    end
     run_random_stall_gemm_case(
       NPU_DTYPE_INT16, 1, 1, 3, 2,
       "INT16 one-output pipeline pause"
@@ -1551,11 +1653,14 @@ module tb_npu_matrix_multi_dtype_outer_engine #(
       "INT8 three-output pipeline pause"
     );
     run_psum_bypass_case(
-      NPU_DTYPE_INT16, "INT16"
+      NPU_DTYPE_INT16, 2, 5, 17, "INT16 tail tiles"
+    );
+    run_psum_bypass_case(
+      NPU_DTYPE_INT8, 16, 16, 17, "INT8 full direct array"
     );
     start_memory_stalls();
     run_psum_bypass_case(
-      NPU_DTYPE_INT8, "INT8"
+      NPU_DTYPE_INT8, 2, 5, 17, "INT8 tail tiles"
     );
     check_memory_stalls(
       "INT8 internal partial-sum sequence"

@@ -1,0 +1,396 @@
+/*
+ * Control path for the direct 16x16 array.
+ *
+ * The array reads a complete operand panel through the L1 panel port.  An
+ * INT8 panel has 16 A words and 8 B words; an INT16 panel has 16 A words and
+ * 4 B words.  Each word is 64 bit.  The next panel is requested while the
+ * current panel is consumed by the PE array, so after the initial fill the
+ * array receives one K step per clock.  Result pairs use the same panel
+ * port, writing one 64-bit word for every output row in parallel.
+ */
+module npu_matrix_direct_array_controller (
+  input  logic          clk_i,
+  input  logic          reset_n,
+  input  logic          task_valid_i,
+  output logic          task_ready_o,
+  input  logic [7:0]    opcode_i,
+  input  logic [11:0]   command_id_i,
+  input  logic [2047:0] desc_i,
+  output logic          task_supported_o,
+
+  output logic          done_valid_o,
+  input  logic          done_ready_i,
+  output logic [7:0]    done_status_o,
+  output logic [47:0]   done_fault_addr_o,
+  output logic [63:0]   done_progress_o,
+
+  output logic          l1_req_valid_o,
+  input  logic          l1_req_ready_i,
+  output logic          l1_req_write_o,
+  output logic [19:0]   l1_req_addr_o,
+  output logic [63:0]   l1_req_wdata_o,
+  output logic [7:0]    l1_req_wstrb_o,
+  input  logic          l1_rsp_valid_i,
+  output logic          l1_rsp_ready_o,
+  input  logic [63:0]   l1_rsp_rdata_i,
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          panel_req_valid_o,
+  input  logic          panel_req_ready_i,
+  output logic          panel_req_write_o,
+  output logic [1:0]    panel_req_dtype_o,
+  output logic [19:0]   panel_req_a_base_o,
+  output logic [19:0]   panel_req_b_base_o,
+  output logic [19:0]   panel_req_c_base_o,
+  output logic [8:0]    panel_req_group_o,
+  output logic [2:0]    panel_req_pair_o,
+  output logic [16*64-1:0] panel_req_wdata_o,
+  input  logic          panel_rsp_valid_i,
+  output logic          panel_rsp_ready_o,
+  input  logic [24*64-1:0] panel_rsp_rdata_i,
+  input  logic [2:0]    panel_rsp_status_i,
+
+  output logic          accum_clear_o,
+  output logic          compute_step_o,
+  output logic          output_shift_o,
+  output logic [2:0]    output_pair_select_o,
+  output logic [1:0]    dtype_o,
+  output logic          operand_load_valid_o,
+  output logic [24*64-1:0] operand_panel_data_o,
+  input  logic          compute_pipeline_pending_i,
+  input  logic [16*32-1:0] output_low_i,
+  input  logic [16*32-1:0] output_high_i
+);
+
+  import npu_engine_pkg::*;
+
+  typedef enum logic [3:0] {
+    ST_IDLE,
+    ST_TILE_SETUP,
+    ST_PANEL_WAIT,
+    ST_COMPUTE,
+    ST_COMPUTE_DRAIN,
+    ST_OUT_PREP,
+    ST_OUT_STORE,
+    ST_OUT_WAIT,
+    ST_DONE
+  } state_t;
+
+  state_t state_q;
+  logic [7:0] status_q;
+  logic [47:0] fault_addr_q;
+  logic [63:0] progress_q;
+
+  logic [1:0] dtype_q;
+  logic [6:0] matrix_m_q;
+  logic [6:0] matrix_n_q;
+  logic [8:0] matrix_k_q;
+  logic [8:0] group_count_q;
+  logic [8:0] request_group_q;
+  logic [8:0] compute_group_q;
+  logic [19:0] a_tile_stride_q;
+  logic [19:0] b_tile_stride_q;
+  logic [19:0] c_tile_stride_q;
+  logic [20:0] a_tile_base_q;
+  logic [20:0] b_origin_base_q;
+  logic [20:0] b_tile_base_q;
+  logic [20:0] c_tile_base_q;
+  logic [6:0] row_base_q;
+  logic [6:0] col_base_q;
+  logic [2:0] output_pair_q;
+  logic [3:0] output_response_count_q;
+  logic [16*64-1:0] output_wdata_q;
+  logic [16*64-1:0] output_wdata_next;
+
+  wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
+  wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
+  wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
+  wire [31:0] incoming_a_tile_stride = desc_i[16'h60 * 8 +: 32];
+  wire [31:0] incoming_b_tile_stride = desc_i[16'h64 * 8 +: 32];
+  wire [31:0] incoming_ldc = desc_i[16'h68 * 8 +: 32];
+  wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
+  wire incoming_int8 = incoming_a_dtype == NPU_DTYPE_INT8;
+  wire [31:0] incoming_group_count = incoming_int8
+    ? ((incoming_k + 32'd3) >> 2) : incoming_k;
+  /*
+   * All Matrix tasks originate in npu_inline_desc_decode.  Its DIRECT_GEMM
+   * branch checks opcode, data types, dimensions, alignment, reserved bits
+   * and address references before a task reaches the scheduler.  Repeating
+   * that complete check against a 2048-bit dispatch descriptor here made a
+   * large combinational cone that is not on the execution data path.  This
+   * controller therefore uses the decoder's valid-task contract and only
+   * classifies the already-decoded direct opcode.
+   */
+  wire incoming_direct_valid = opcode_i == NPU_MATRIX_DIRECT_GEMM;
+
+  wire request_more_panel = request_group_q < group_count_q;
+  wire panel_response_error = panel_rsp_status_i != 3'd0;
+
+  assign task_supported_o = incoming_direct_valid;
+  assign task_ready_o = state_q == ST_IDLE;
+  assign done_valid_o = state_q == ST_DONE;
+  assign done_status_o = status_q;
+  assign done_fault_addr_o = fault_addr_q;
+  assign done_progress_o = progress_q;
+  assign dtype_o = dtype_q;
+  assign accum_clear_o = state_q == ST_TILE_SETUP;
+  assign compute_step_o = state_q == ST_COMPUTE;
+  /*
+   * Output selection is performed at the PE-array result interface.  The
+   * accumulator registers are not moved while result pairs are written,
+   * keeping the multiply-accumulate registers and their input routing local
+   * to each PE.  Accumulation has already drained in ST_OUT_STORE.
+   */
+  assign output_shift_o = 1'b0;
+  /*
+   * L1 consumes panel write data only for a valid write request.  Keeping
+   * this 1024-bit bus continuously driven by its holding register avoids a
+   * per-bit state-controlled zero mux.  In particular, the control FSM no
+   * longer has to fan out across every write-data bit while no store is
+   * being issued.
+   */
+  assign panel_req_wdata_o = output_wdata_q;
+  /* While one result pair is sent through the panel request register, the
+   * PE result selector moves to the following pair.  The register captures
+   * that value on the request handshake, so eight stores remain consecutive
+   * after the one-cycle initial fill. */
+  always @* begin
+    output_pair_select_o = output_pair_q;
+    if (state_q == ST_OUT_STORE && output_pair_q != 3'd7)
+      output_pair_select_o = output_pair_q + 1'b1;
+  end
+  assign operand_panel_data_o = panel_rsp_rdata_i;
+
+  always @* begin
+    output_wdata_next = '0;
+    for (int unsigned row = 0; row < 16; row++) begin
+      output_wdata_next[row*64 +: 64] = {
+        output_high_i[row*32 +: 32],
+        output_low_i[row*32 +: 32]
+      };
+    end
+  end
+
+  always @* begin
+    panel_req_valid_o = 1'b0;
+    panel_req_write_o = 1'b0;
+    panel_req_dtype_o = dtype_q;
+    panel_req_a_base_o = a_tile_base_q[19:0];
+    panel_req_b_base_o = b_tile_base_q[19:0];
+    panel_req_c_base_o = c_tile_base_q[19:0];
+    panel_req_group_o = request_group_q;
+    panel_req_pair_o = output_pair_q;
+    panel_rsp_ready_o = 1'b0;
+    operand_load_valid_o = 1'b0;
+
+    if (state_q == ST_TILE_SETUP ||
+        ((state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) &&
+         request_more_panel)) begin
+      panel_req_valid_o = 1'b1;
+    end
+
+    if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) begin
+      if (panel_rsp_valid_i) begin
+        /*
+         * A response is always consumed in this clock.  The L1 panel port
+         * may then accept the next request in the same clock, but response
+         * acceptance must not depend on its ready signal: that dependency
+         * would create a ready/valid combinational loop through L1.
+         */
+        panel_rsp_ready_o = 1'b1;
+      end
+      operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o;
+    end
+
+    if (state_q == ST_OUT_STORE) begin
+      panel_req_valid_o = 1'b1;
+      panel_req_write_o = 1'b1;
+      panel_rsp_ready_o = panel_rsp_valid_i;
+    end else if (state_q == ST_OUT_WAIT) begin
+      panel_rsp_ready_o = panel_rsp_valid_i;
+    end
+  end
+
+  assign l1_req_valid_o = 1'b0;
+  assign l1_req_write_o = 1'b0;
+  assign l1_req_addr_o = 20'd0;
+  assign l1_req_wdata_o = 64'd0;
+  assign l1_req_wstrb_o = 8'd0;
+  assign l1_rsp_ready_o = 1'b0;
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      state_q <= ST_IDLE;
+      status_q <= NPU_STATUS_SUCCESS;
+      fault_addr_q <= 48'd0;
+      progress_q <= 64'd0;
+      dtype_q <= NPU_DTYPE_INT8;
+      matrix_m_q <= 7'd0;
+      matrix_n_q <= 7'd0;
+      matrix_k_q <= 9'd0;
+      group_count_q <= 9'd0;
+      request_group_q <= 9'd0;
+      compute_group_q <= 9'd0;
+      a_tile_stride_q <= 20'd0;
+      b_tile_stride_q <= 20'd0;
+      c_tile_stride_q <= 20'd0;
+      a_tile_base_q <= 21'd0;
+      b_origin_base_q <= 21'd0;
+      b_tile_base_q <= 21'd0;
+      c_tile_base_q <= 21'd0;
+      row_base_q <= 7'd0;
+      col_base_q <= 7'd0;
+      output_pair_q <= 3'd0;
+      output_response_count_q <= 4'd0;
+      output_wdata_q <= '0;
+    end else begin
+      if (state_q == ST_OUT_PREP) begin
+        /* output_pair_q is zero in this state, selecting the first pair. */
+        output_wdata_q <= output_wdata_next;
+      end else if (state_q == ST_OUT_STORE && panel_req_ready_i &&
+                   output_pair_q != 3'd7) begin
+        /* The selector is already looking at pair(q+1). */
+        output_wdata_q <= output_wdata_next;
+      end
+      case (state_q)
+        ST_IDLE: begin
+          status_q <= NPU_STATUS_SUCCESS;
+          fault_addr_q <= 48'd0;
+          progress_q <= 64'd0;
+          if (task_valid_i) begin
+            if (!incoming_direct_valid) begin
+              status_q <= NPU_STATUS_BAD_DESC;
+              state_q <= ST_DONE;
+            end else begin
+              dtype_q <= incoming_a_dtype;
+              matrix_m_q <= incoming_m[6:0];
+              matrix_n_q <= incoming_n[6:0];
+              matrix_k_q <= incoming_k[8:0];
+              group_count_q <= incoming_group_count[8:0];
+              a_tile_stride_q <= incoming_a_tile_stride[19:0];
+              b_tile_stride_q <= incoming_b_tile_stride[19:0];
+              c_tile_stride_q <= incoming_ldc[19:0];
+              a_tile_base_q <= {1'b0, desc_i[64 +: 20]};
+              b_origin_base_q <= {1'b0, desc_i[128 +: 20]};
+              b_tile_base_q <= {1'b0, desc_i[128 +: 20]};
+              c_tile_base_q <= {1'b0, desc_i[256 +: 20]};
+              row_base_q <= 7'd0;
+              col_base_q <= 7'd0;
+              request_group_q <= 9'd0;
+              compute_group_q <= 9'd0;
+              state_q <= ST_TILE_SETUP;
+            end
+          end
+        end
+        ST_TILE_SETUP: begin
+          compute_group_q <= 9'd0;
+          /* The descriptor registers were filled on the preceding edge.
+           * Issue the first panel read while the accumulators are cleared,
+           * avoiding a separate non-compute prime cycle for every tile. */
+          if (panel_req_ready_i) begin
+            request_group_q <= 9'd1;
+            state_q <= ST_PANEL_WAIT;
+          end
+        end
+        ST_PANEL_WAIT: begin
+          if (panel_req_valid_o && panel_req_ready_i)
+            request_group_q <= request_group_q + 1'b1;
+          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
+            if (panel_response_error) begin
+              status_q <= NPU_STATUS_BUS_SLVERR;
+              fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
+              state_q <= ST_DONE;
+            end else begin
+              state_q <= ST_COMPUTE;
+            end
+          end
+        end
+        ST_COMPUTE: begin
+          if (panel_req_valid_o && panel_req_ready_i)
+            request_group_q <= request_group_q + 1'b1;
+          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
+            if (panel_response_error) begin
+              status_q <= NPU_STATUS_BUS_SLVERR;
+              fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
+              state_q <= ST_DONE;
+            end
+          end
+          if (compute_group_q + 1'b1 >= group_count_q) begin
+            compute_group_q <= compute_group_q + 1'b1;
+            state_q <= ST_COMPUTE_DRAIN;
+          end else begin
+            compute_group_q <= compute_group_q + 1'b1;
+          end
+        end
+        ST_COMPUTE_DRAIN: begin
+          if (!compute_pipeline_pending_i) begin
+            output_pair_q <= 3'd0;
+            state_q <= ST_OUT_PREP;
+          end
+        end
+        ST_OUT_PREP: begin
+          output_response_count_q <= 4'd0;
+          state_q <= ST_OUT_STORE;
+        end
+        ST_OUT_STORE: begin
+          if (panel_rsp_valid_i && panel_rsp_ready_o &&
+              panel_response_error) begin
+            status_q <= NPU_STATUS_BUS_SLVERR;
+            fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
+            state_q <= ST_DONE;
+          end else begin
+            if (panel_rsp_valid_i && panel_rsp_ready_o)
+              output_response_count_q <= output_response_count_q + 1'b1;
+            if (panel_req_ready_i) begin
+              if (output_pair_q == 3'd7)
+                state_q <= ST_OUT_WAIT;
+              else
+                output_pair_q <= output_pair_q + 1'b1;
+            end
+          end
+        end
+        ST_OUT_WAIT: begin
+          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
+            if (panel_response_error) begin
+              status_q <= NPU_STATUS_BUS_SLVERR;
+              fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
+              state_q <= ST_DONE;
+            end else if (output_response_count_q == 4'd7) begin
+              if (col_base_q + 16 < matrix_n_q) begin
+                col_base_q <= col_base_q + 7'd16;
+                b_tile_base_q <= b_tile_base_q + {1'b0, b_tile_stride_q};
+                c_tile_base_q <= c_tile_base_q + {1'b0, c_tile_stride_q};
+                request_group_q <= 9'd0;
+                compute_group_q <= 9'd0;
+                state_q <= ST_TILE_SETUP;
+              end else if (row_base_q + 16 < matrix_m_q) begin
+                row_base_q <= row_base_q + 7'd16;
+                col_base_q <= 7'd0;
+                a_tile_base_q <= a_tile_base_q + {1'b0, a_tile_stride_q};
+                b_tile_base_q <= b_origin_base_q;
+                c_tile_base_q <= c_tile_base_q + {1'b0, c_tile_stride_q};
+                request_group_q <= 9'd0;
+                compute_group_q <= 9'd0;
+                state_q <= ST_TILE_SETUP;
+              end else begin
+                progress_q <= matrix_m_q * matrix_n_q;
+                state_q <= ST_DONE;
+              end
+            end else begin
+              output_response_count_q <= output_response_count_q + 1'b1;
+            end
+          end
+        end
+        ST_DONE: begin
+          if (done_ready_i)
+            state_q <= ST_IDLE;
+        end
+        default: state_q <= ST_IDLE;
+      endcase
+    end
+  end
+
+  wire unused_command_id = ^command_id_i;
+  wire unused_matrix_k = ^matrix_k_q;
+
+endmodule

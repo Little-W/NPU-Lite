@@ -146,10 +146,8 @@ module tb_npu_matrix_vector_engine;
   always #5 clk = ~clk;
 
   initial begin : check_default_array_parameter_forwarding
-    if (dut.GROUP_COUNT != 16 || dut.DIP_ARRAY_N != 16)
+    if (dut.GROUP_COUNT != 16)
       $fatal(1, "Default Matrix/Vector array dimensions are incorrect");
-    if (dut.MATRIX_LOCAL_GROUPS != 4)
-      $fatal(1, "Matrix request protocol must expose four groups");
   end
 
   function automatic logic [2047:0] build_matrix_desc;
@@ -407,12 +405,12 @@ module tb_npu_matrix_vector_engine;
     if (matrix_pe_grant_count == 0 || vector_pe_grant_count == 0)
       $fatal(
         1,
-        "local multipliers were not used Matrix=%0d Vector=%0d",
+        "shared MAC was not used Matrix=%0d Vector=%0d",
         matrix_pe_grant_count,
         vector_pe_grant_count
       );
-    if (pe_conflict_cycle_count != 0)
-      $fatal(1, "independent multipliers reported a conflict");
+    if (pe_conflict_cycle_count == 0)
+      $fatal(1, "shared MAC did not report simultaneous requests");
     if (matrix_pe_wait_cycle_count == 0)
       $fatal(
         1,

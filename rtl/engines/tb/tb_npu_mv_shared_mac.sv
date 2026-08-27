@@ -133,9 +133,10 @@ module tb_npu_mv_shared_mac;
   initial begin : check_array_parameter_forwarding
     if (dut.GROUP_COUNT != 4 || dut.GROUP_OPERAND_W != 256)
       $fatal(1, "8x8 shared MAC integration dimensions are incorrect");
-    if (dut.u_shared_pe_array.GROUP_COUNT != dut.GROUP_COUNT)
+    if (dut.u_datapath.u_shared_pe_array.GROUP_COUNT !=
+        dut.GROUP_COUNT)
       $fatal(1, "Group count did not reach the PE array");
-    if (dut.u_shared_pe_array.GROUP_OPERAND_W !=
+    if (dut.u_datapath.u_shared_pe_array.GROUP_OPERAND_W !=
         dut.GROUP_OPERAND_W)
       $fatal(1, "Operand width did not reach the PE array");
   end

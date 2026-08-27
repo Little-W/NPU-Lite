@@ -1,5 +1,11 @@
 VERILATOR ?= verilator
-BUILD_DIR ?= /tmp/npu_rtl_verilator
+PROJECT_ROOT := $(abspath ..)
+BUILD_DIR ?= $(PROJECT_ROOT)/.work/rtl_verilator
+TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
+$(shell mkdir -p "$(TEMP_ROOT)")
+export TMPDIR := $(TEMP_ROOT)
+export TMP := $(TEMP_ROOT)
+export TEMP := $(TEMP_ROOT)
 GEN_DIR ?= build_npu_rtl_verilator_gen
 LARGE_TRANSFORMER_DIR := ../cmodel/examples/large_transformer
 LARGE_TRANSFORMER_DATA := $(GEN_DIR)/large_transformer_e2e_data
@@ -18,6 +24,19 @@ LARGE_MATRIX_TRANSFORMER_DATA := \
 	$(GEN_DIR)/large_matrix_transformer_e2e_data
 LARGE_MATRIX_TRANSFORMER_PERF := \
 	$(BUILD_DIR)/large_matrix_transformer_e2e/performance.json
+TVM_LARGE_MATRIX_DATA := \
+	$(GEN_DIR)/tvm_large_matrix_e2e_data
+TVM_LARGE_MATRIX_PERF := \
+	$(BUILD_DIR)/tvm_large_matrix_e2e/performance.json
+TVM_MODEL_RTL_ROOT ?= $(PROJECT_ROOT)/.work/tvm_model_rtl
+TVM_MODEL_FIXTURES := $(TVM_MODEL_RTL_ROOT)/fixtures
+TVM_MODEL_GEN := $(TVM_MODEL_RTL_ROOT)/rtl_gen
+TVM_MODEL_BUILD := $(TVM_MODEL_RTL_ROOT)/rtl_build
+TVM_MODEL_REPORTS := $(TVM_MODEL_RTL_ROOT)/reports
+TVM_MODEL_NAMES := transformer rnn gru lstm cnn direct_gemm
+TVM_PYTHONPATH := \
+	$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm-v0.24.0/python:$(PROJECT_ROOT)/compiler/tvm_backend:$(PROJECT_ROOT)/compiler/traditional:$(PROJECT_ROOT)/compiler
+TVM_LD_LIBRARY_PATH := $(PROJECT_ROOT)/.work/tvm_v024_build/lib
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.
@@ -51,19 +70,19 @@ PKG_SRCS := \
 
 CONTROL_SRCS := $(filter-out control/tb_%.sv,$(wildcard control/*.sv))
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
-DIP_SRCS     := $(wildcard dip/*.sv)
-MV_ENGINE_FIFO_SRC := engines/npu_mv_l1_request_fifo.sv
-MV_ENGINE_TOP_SRC := engines/npu_matrix_vector_engine.sv
+# Keep the source tree grouped by function.  The complete design and all
+# top-level checks use these canonical subdirectories directly.
 ENGINE_SRCS  := \
-	$(filter-out engines/npu_engine_pkg.sv $(MV_ENGINE_FIFO_SRC) \
-		$(MV_ENGINE_TOP_SRC), \
-		$(wildcard engines/*.sv)) \
-	$(MV_ENGINE_FIFO_SRC) \
-	$(MV_ENGINE_TOP_SRC)
+	$(wildcard engines/complex/*.sv) \
+	$(wildcard engines/dma/*.sv) \
+	$(wildcard engines/matrix/*.sv) \
+	$(wildcard engines/context/*.sv) \
+	$(wildcard engines/shared_mac/*.sv) \
+	$(wildcard engines/vector/*.sv)
 TOP_SRCS     := $(wildcard top/*.sv)
 
 RTL_SRCS := $(PKG_SRCS) \
-	$(CONTROL_SRCS) $(MEMORY_SRCS) $(DIP_SRCS) $(ENGINE_SRCS) $(TOP_SRCS)
+	$(CONTROL_SRCS) $(MEMORY_SRCS) $(ENGINE_SRCS) $(TOP_SRCS)
 
 VERILATOR_COMMON := \
 	--sv \
@@ -76,7 +95,6 @@ VERILATOR_COMMON := \
 	-I. \
 	-Icontrol \
 	-Imemory \
-	-Idip \
 	-Iengines \
 	-Itop
 
@@ -97,7 +115,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	scheduler-param-test \
 	scheduler-dual-matrix-test \
 	memory-test math-reference-test frontend-test \
-	engine-test module-test system-test transformer-e2e \
+	engine-test outer-pe-test module-test system-test transformer-e2e \
 	matrix-stream-test \
 	large-transformer-e2e large-transformer-finite-l1-e2e \
 	million-transformer-fixture \
@@ -105,6 +123,18 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	large-matrix-transformer-fixture \
 	large-matrix-transformer-verilate \
 	large-matrix-transformer-e2e \
+	tvm-large-matrix-fixture \
+	tvm-large-matrix-verilate \
+	tvm-large-matrix-dpi-reference \
+	tvm-large-matrix-e2e \
+	tvm-model-fixtures \
+	tvm-models-verilate \
+	tvm-model-transformer-e2e \
+	tvm-model-rnn-e2e \
+	tvm-model-gru-e2e \
+	tvm-model-lstm-e2e \
+	tvm-model-cnn-e2e \
+	tvm-models-e2e \
 	multiwidth-reuse-test test clean
 
 all: test
@@ -285,8 +315,8 @@ math-reference-test:
 		--Mdir $(GEN_DIR)/math_reference \
 		-o Vtb_npu_math_reference \
 		engines/npu_engine_pkg.sv \
-		engines/npu_fp32_alu_seq.sv \
-		engines/npu_complex_math_seq.sv \
+		engines/complex/npu_fp32_alu_seq.sv \
+		engines/complex/npu_complex_math_seq.sv \
 		tb/tb_npu_math_reference.sv
 	mkdir -p $(BUILD_DIR)/math_reference
 	cp -a $(GEN_DIR)/math_reference/. $(BUILD_DIR)/math_reference/
@@ -320,38 +350,53 @@ engine-test:
 		npu_rtl_pkg.sv \
 		engines/npu_engine_pkg.sv \
 		memory/npu_l1buf.sv \
-		engines/npu_fp32_alu_seq.sv \
-		engines/npu_complex_math_seq.sv \
-		engines/npu_dma_engine.sv \
-		$(DIP_SRCS) \
-		engines/npu_matrix_scalar_local_psum_ram.sv \
-		engines/npu_matrix_scalar_engine.sv \
-		engines/npu_matrix_segmented_adder64.sv \
-		engines/npu_matrix_psum_pipeline.sv \
-		engines/npu_matrix_outer_accum_bank.sv \
-		engines/npu_matrix_outer_address_gen.sv \
-		engines/npu_matrix_outer_local_psum_ram.sv \
-		engines/npu_matrix_outer_psum_ram.sv \
-		engines/npu_matrix_outer_operand_buffer.sv \
-		engines/npu_matrix_outer_operand_packer.sv \
-		engines/npu_matrix_outer_output_stage.sv \
-		engines/npu_matrix_multi_dtype_outer_engine.sv \
-		engines/npu_matrix_outer_engine.sv \
-		engines/npu_matrix_base_mul4.sv \
-		engines/npu_shared_mac_base_mul_stage.sv \
-		engines/npu_shared_mac_precision_compose.sv \
-		engines/npu_shared_mac_matrix_sum_tree.sv \
-		engines/npu_shared_mac_vector_product_pack.sv \
-		engines/npu_shared_mac_result_register.sv \
-		engines/npu_shared_mac_group.sv \
-		engines/npu_shared_mac_pe_array.sv \
-	engines/npu_mv_shared_mac.sv \
-	engines/npu_matrix_dip_accum_bank.sv \
-	engines/npu_matrix_dip_stream_ram.sv \
-	engines/npu_matrix_dip_engine.sv \
-		engines/npu_matrix_engine.sv \
-		engines/npu_vector_engine.sv \
-		engines/npu_complex_engine.sv \
+		engines/complex/npu_fp32_alu_seq.sv \
+		engines/complex/npu_complex_math_seq.sv \
+		engines/dma/npu_dma_datapath.sv \
+		engines/dma/npu_dma_system_to_l1_stream.sv \
+		engines/dma/npu_dma_controller.sv \
+		engines/dma/npu_dma_engine.sv \
+		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
+		engines/matrix/npu_matrix_scalar_datapath.sv \
+		engines/matrix/npu_matrix_scalar_engine.sv \
+		engines/matrix/npu_matrix_segmented_adder64.sv \
+		engines/matrix/npu_matrix_psum_pipeline.sv \
+		engines/matrix/npu_matrix_outer_accum_bank.sv \
+		engines/matrix/npu_matrix_outer_address_gen.sv \
+		engines/matrix/npu_matrix_outer_local_psum_ram.sv \
+		engines/matrix/npu_matrix_outer_psum_ram.sv \
+		engines/matrix/npu_matrix_outer_operand_buffer.sv \
+		engines/matrix/npu_matrix_outer_operand_packer.sv \
+		engines/matrix/npu_matrix_outer_operand_array_packer.sv \
+		engines/matrix/npu_matrix_outer_pe.sv \
+		engines/matrix/npu_matrix_outer_pe_array.sv \
+		engines/matrix/npu_matrix_outer_output_stage.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_datapath.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_controller.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_engine.sv \
+		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_direct_array_controller.sv \
+		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/matrix/npu_matrix_outer_engine.sv \
+		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
+		engines/shared_mac/npu_shared_mac_precision_compose.sv \
+		engines/shared_mac/npu_shared_mac_matrix_sum_tree.sv \
+		engines/shared_mac/npu_shared_mac_vector_product_pack.sv \
+		engines/shared_mac/npu_shared_mac_result_register.sv \
+		engines/shared_mac/npu_shared_mac_group.sv \
+		engines/shared_mac/npu_shared_mac_pe_array.sv \
+		engines/shared_mac/npu_mv_shared_mac_controller.sv \
+		engines/shared_mac/npu_mv_shared_mac_datapath.sv \
+		engines/shared_mac/npu_mv_shared_mac.sv \
+		engines/matrix/npu_matrix_engine.sv \
+		engines/vector/npu_vector_engine.sv \
+		engines/vector/npu_vector_exec_pipeline.sv \
+		engines/vector/npu_vector_datapath.sv \
+		engines/vector/npu_vector_controller.sv \
+		engines/complex/npu_complex_datapath.sv \
+		engines/complex/npu_complex_controller.sv \
+		engines/complex/npu_complex_engine.sv \
 		tb/tb_npu_engines.sv
 	mkdir -p $(BUILD_DIR)/module_engines
 	cp -a $(GEN_DIR)/module_engines/. $(BUILD_DIR)/module_engines/
@@ -359,6 +404,25 @@ engine-test:
 		-f Vtb_npu_engines.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/module_engines/Vtb_npu_engines
+
+outer-pe-test:
+	mkdir -p $(GEN_DIR)/outer_pe
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		-Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_outer_pe_array \
+		-Mdir $(GEN_DIR)/outer_pe \
+		-o Vtb_npu_matrix_outer_pe_array \
+		engines/npu_engine_pkg.sv \
+		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/matrix/npu_matrix_outer_pe.sv \
+		engines/matrix/npu_matrix_outer_pe_array.sv \
+		engines/tb/tb_npu_matrix_outer_pe_array.sv
+	mkdir -p $(BUILD_DIR)/outer_pe
+	cp -a $(GEN_DIR)/outer_pe/. $(BUILD_DIR)/outer_pe/
+	$(MAKE) -C $(BUILD_DIR)/outer_pe \
+		-f Vtb_npu_matrix_outer_pe_array.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/outer_pe/Vtb_npu_matrix_outer_pe_array
 
 matrix-stream-test:
 	mkdir -p $(GEN_DIR)/matrix_stream
@@ -373,32 +437,37 @@ matrix-stream-test:
 		control/npu_inline_desc_decode.sv \
 		control/npu_task_scheduler.sv \
 		memory/npu_l1buf.sv \
-		$(DIP_SRCS) \
-		engines/npu_matrix_scalar_local_psum_ram.sv \
-		engines/npu_matrix_scalar_engine.sv \
-		engines/npu_matrix_segmented_adder64.sv \
-		engines/npu_matrix_psum_pipeline.sv \
-		engines/npu_matrix_outer_accum_bank.sv \
-		engines/npu_matrix_outer_address_gen.sv \
-		engines/npu_matrix_outer_local_psum_ram.sv \
-		engines/npu_matrix_outer_psum_ram.sv \
-		engines/npu_matrix_outer_operand_buffer.sv \
-		engines/npu_matrix_outer_operand_packer.sv \
-		engines/npu_matrix_outer_output_stage.sv \
-		engines/npu_matrix_multi_dtype_outer_engine.sv \
-		engines/npu_matrix_outer_engine.sv \
-		engines/npu_matrix_base_mul4.sv \
-		engines/npu_shared_mac_base_mul_stage.sv \
-		engines/npu_shared_mac_precision_compose.sv \
-		engines/npu_shared_mac_matrix_sum_tree.sv \
-		engines/npu_shared_mac_vector_product_pack.sv \
-		engines/npu_shared_mac_result_register.sv \
-		engines/npu_shared_mac_group.sv \
-	engines/npu_shared_mac_pe_array.sv \
-	engines/npu_matrix_dip_accum_bank.sv \
-	engines/npu_matrix_dip_stream_ram.sv \
-	engines/npu_matrix_dip_engine.sv \
-		engines/npu_matrix_engine.sv \
+		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
+		engines/matrix/npu_matrix_scalar_datapath.sv \
+		engines/matrix/npu_matrix_scalar_engine.sv \
+		engines/matrix/npu_matrix_segmented_adder64.sv \
+		engines/matrix/npu_matrix_psum_pipeline.sv \
+		engines/matrix/npu_matrix_outer_accum_bank.sv \
+		engines/matrix/npu_matrix_outer_address_gen.sv \
+		engines/matrix/npu_matrix_outer_local_psum_ram.sv \
+		engines/matrix/npu_matrix_outer_psum_ram.sv \
+		engines/matrix/npu_matrix_outer_operand_buffer.sv \
+		engines/matrix/npu_matrix_outer_operand_packer.sv \
+		engines/matrix/npu_matrix_outer_operand_array_packer.sv \
+		engines/matrix/npu_matrix_outer_pe.sv \
+		engines/matrix/npu_matrix_outer_pe_array.sv \
+		engines/matrix/npu_matrix_outer_output_stage.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_datapath.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_controller.sv \
+		engines/matrix/npu_matrix_multi_dtype_outer_engine.sv \
+		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_direct_array_controller.sv \
+		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/matrix/npu_matrix_outer_engine.sv \
+		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
+		engines/shared_mac/npu_shared_mac_precision_compose.sv \
+		engines/shared_mac/npu_shared_mac_matrix_sum_tree.sv \
+		engines/shared_mac/npu_shared_mac_vector_product_pack.sv \
+		engines/shared_mac/npu_shared_mac_result_register.sv \
+		engines/shared_mac/npu_shared_mac_group.sv \
+	engines/shared_mac/npu_shared_mac_pe_array.sv \
+		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream
 	cp -a $(GEN_DIR)/matrix_stream/. $(BUILD_DIR)/matrix_stream/
@@ -407,7 +476,7 @@ matrix-stream-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/matrix_stream/Vtb_npu_matrix_stream
 
-module-test: control-test memory-test math-reference-test frontend-test engine-test
+module-test: control-test memory-test math-reference-test frontend-test engine-test outer-pe-test
 
 system-test:
 	mkdir -p $(GEN_DIR)/system
@@ -583,13 +652,129 @@ large-matrix-transformer-e2e: large-matrix-transformer-verilate
 		--run $(BUILD_DIR)/large_matrix_transformer_e2e/Vtb_npu_large_matrix_transformer_e2e \
 		--perf-report $(LARGE_MATRIX_TRANSFORMER_PERF)
 
+tvm-large-matrix-fixture:
+	mkdir -p $(TVM_LARGE_MATRIX_DATA)
+	PYTHONPATH="$(TVM_PYTHONPATH)" \
+	LD_LIBRARY_PATH="$(TVM_LD_LIBRARY_PATH)" \
+	conda run --no-capture-output -n tf_2_18 python \
+		tb/models/generate_tvm_large_matrix_fixture.py \
+		--output-dir $(abspath $(TVM_LARGE_MATRIX_DATA))
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile tvm_large_matrix \
+		--fixture-dir $(TVM_LARGE_MATRIX_DATA)
+
+tvm-large-matrix-verilate: tvm-large-matrix-fixture
+	mkdir -p $(GEN_DIR)/tvm_large_matrix_e2e
+	$(VERILATOR) --cc --exe --main $(VERILATOR_TRANSFORMER) \
+		-DNPU_TRANSFORMER_E2E \
+		-DNPU_LARGE_TRANSFORMER_E2E \
+		-DNPU_TVM_LARGE_MATRIX_E2E \
+		--top-module tb_npu_single_core \
+		-Mdir $(GEN_DIR)/tvm_large_matrix_e2e \
+		-o Vtb_npu_tvm_large_matrix_e2e \
+		$(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv \
+		tb/tb_npu_single_core.sv \
+		$(abspath tb/models/tvm_matmul_dpi.c)
+
+tvm-large-matrix-dpi-reference: tvm-large-matrix-verilate
+	mkdir -p $(BUILD_DIR)/tvm_large_matrix_e2e
+	cp -a $(GEN_DIR)/tvm_large_matrix_e2e/. \
+		$(BUILD_DIR)/tvm_large_matrix_e2e/
+	$(MAKE) -C $(BUILD_DIR)/tvm_large_matrix_e2e \
+		-f Vtb_npu_single_core.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile tvm_large_matrix \
+		--fixture-dir $(TVM_LARGE_MATRIX_DATA) \
+		--run $(BUILD_DIR)/tvm_large_matrix_e2e/Vtb_npu_tvm_large_matrix_e2e \
+		--dpi-reference-only
+
+tvm-large-matrix-e2e: tvm-large-matrix-verilate
+	mkdir -p $(BUILD_DIR)/tvm_large_matrix_e2e
+	cp -a $(GEN_DIR)/tvm_large_matrix_e2e/. \
+		$(BUILD_DIR)/tvm_large_matrix_e2e/
+	$(MAKE) -C $(BUILD_DIR)/tvm_large_matrix_e2e \
+		-f Vtb_npu_single_core.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile tvm_large_matrix \
+		--fixture-dir $(TVM_LARGE_MATRIX_DATA) \
+		--run $(BUILD_DIR)/tvm_large_matrix_e2e/Vtb_npu_tvm_large_matrix_e2e \
+		--perf-report $(TVM_LARGE_MATRIX_PERF)
+
+tvm-model-fixtures: $(TVM_MODEL_NAMES:%=tvm-model-fixture-%)
+
+tvm-model-fixture-%:
+	mkdir -p $(TVM_MODEL_RTL_ROOT)/tmp $(TVM_MODEL_FIXTURES)
+	TMPDIR="$(TVM_MODEL_RTL_ROOT)/tmp" \
+	TMP="$(TVM_MODEL_RTL_ROOT)/tmp" \
+	TEMP="$(TVM_MODEL_RTL_ROOT)/tmp" \
+	PYTHONPATH="$(TVM_PYTHONPATH)" \
+	LD_LIBRARY_PATH="$(TVM_LD_LIBRARY_PATH)" \
+	conda run --no-capture-output -n tf_2_18 python \
+		tb/models/generate_tvm_model_fixtures.py \
+		--output-dir $(abspath $(TVM_MODEL_FIXTURES)) --model $*
+	@if [ "$*" != "direct_gemm" ]; then \
+		python3 tb/models/run_tvm_model_e2e.py \
+			--fixture-dir $(TVM_MODEL_FIXTURES)/$*; \
+	fi
+
+tvm-models-verilate: tvm-model-fixtures
+	mkdir -p $(TVM_MODEL_GEN)
+	$(VERILATOR) --cc --exe --main $(VERILATOR_TRANSFORMER) \
+		-DNPU_TRANSFORMER_E2E \
+		-DNPU_LARGE_TRANSFORMER_E2E \
+		-DNPU_TVM_MODEL_E2E \
+		-LDFLAGS "-lm" \
+		--top-module tb_npu_single_core \
+		-Mdir $(TVM_MODEL_GEN) \
+		-o Vtb_npu_tvm_models_e2e \
+		$(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv \
+		tb/tb_npu_single_core.sv \
+		$(abspath tb/models/tvm_matmul_dpi.c) \
+		$(abspath tb/models/tvm_model_cpu_dpi.c)
+	mkdir -p $(TVM_MODEL_BUILD)
+	cp -a $(TVM_MODEL_GEN)/. $(TVM_MODEL_BUILD)/
+	$(MAKE) -C $(TVM_MODEL_BUILD) \
+		-f Vtb_npu_single_core.mk -j1 $(VERILATOR_MAKE_FLAGS)
+
+tvm-model-transformer-e2e: tvm-models-verilate
+	python3 tb/models/run_tvm_model_e2e.py \
+		--fixture-dir $(TVM_MODEL_FIXTURES)/transformer \
+		--run $(TVM_MODEL_BUILD)/Vtb_npu_tvm_models_e2e \
+		--report $(TVM_MODEL_REPORTS)/transformer.json
+
+tvm-model-rnn-e2e: tvm-models-verilate
+	python3 tb/models/run_tvm_model_e2e.py \
+		--fixture-dir $(TVM_MODEL_FIXTURES)/rnn \
+		--run $(TVM_MODEL_BUILD)/Vtb_npu_tvm_models_e2e \
+		--report $(TVM_MODEL_REPORTS)/rnn.json
+
+tvm-model-gru-e2e: tvm-models-verilate
+	python3 tb/models/run_tvm_model_e2e.py \
+		--fixture-dir $(TVM_MODEL_FIXTURES)/gru \
+		--run $(TVM_MODEL_BUILD)/Vtb_npu_tvm_models_e2e \
+		--report $(TVM_MODEL_REPORTS)/gru.json
+
+tvm-model-lstm-e2e: tvm-models-verilate
+	python3 tb/models/run_tvm_model_e2e.py \
+		--fixture-dir $(TVM_MODEL_FIXTURES)/lstm \
+		--run $(TVM_MODEL_BUILD)/Vtb_npu_tvm_models_e2e \
+		--report $(TVM_MODEL_REPORTS)/lstm.json
+
+tvm-model-cnn-e2e: tvm-models-verilate
+	python3 tb/models/run_tvm_model_e2e.py \
+		--fixture-dir $(TVM_MODEL_FIXTURES)/cnn \
+		--run $(TVM_MODEL_BUILD)/Vtb_npu_tvm_models_e2e \
+		--report $(TVM_MODEL_REPORTS)/cnn.json
+
+tvm-models-e2e: tvm-model-transformer-e2e tvm-model-rnn-e2e \
+	tvm-model-gru-e2e tvm-model-lstm-e2e tvm-model-cnn-e2e
+
 multiwidth-reuse-test:
 	mkdir -p $(GEN_DIR)/multiwidth
-	$(MAKE) -C dip -j1 \
-		OBJ_ROOT=$(abspath $(GEN_DIR)/multiwidth/dip) \
-		VECTOR_FILE=$(abspath $(GEN_DIR)/multiwidth/dip_vectors.txt) \
-		TILES_PER_MODE=10 \
-		pe-test preprocess-test gemm-test
 	$(MAKE) -C engines -j1 \
 		OBJ_ROOT=$(abspath $(GEN_DIR)/multiwidth/engines) \
 		vector-fast

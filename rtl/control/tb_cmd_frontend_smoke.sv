@@ -532,16 +532,30 @@ module tb_cmd_frontend_smoke;
     end
     @(posedge clk);
 
-    command[127:122] = 6'd35;
-    command[121:112] = 10'h03e;
+    /* Opcode 35 is the aligned DIRECT_GEMM form.  Submit a complete
+     * instruction here so the command FIFO test covers the newly valid
+     * Matrix opcode instead of treating it as an illegal encoding. */
+    command_payload = {
+      14'h040, 14'h080, 14'h0c0,
+      6'd15, 6'd15, 9'd4, 17'd0
+    };
+    command = make_command(
+      6'd35, 10'h03e, NPU_DTYPE_INT8, command_payload
+    );
+    expected_lookup_id = 10'h03e;
     send_cmd_beat(command[63:0], 1'b1, 1'b0);
     send_cmd_beat(command[127:64], 1'b0, 1'b1);
     wait (cmd_rsp_valid);
-    check_cmd_response(12'h03e, NPU_STATUS_ILLEGAL_OPCODE);
-    if (ts_cmd_valid) begin
-      $fatal(1, "opcode 35 reached the scheduler output");
+    check_cmd_response(12'h03e, NPU_STATUS_SUCCESS);
+    wait (ts_cmd_valid);
+    if (ts_cmd != command) begin
+      $fatal(1, "DIRECT_GEMM changed while stored in the command FIFO");
     end
+    @(negedge clk);
+    ts_cmd_ready = 1'b1;
     @(posedge clk);
+    @(negedge clk);
+    ts_cmd_ready = 1'b0;
 
     expected_lookup_id = 10'h001;
     send_cmd_beat(low_word, 1'b1, 1'b0);
@@ -568,8 +582,8 @@ module tb_cmd_frontend_smoke;
 
     @(negedge clk);
 
-    if (!cfe_idle || (cmd_accepted_count != 17)
-        || (cfe_error_count != 8)) begin
+    if (!cfe_idle || (cmd_accepted_count != 18)
+        || (cfe_error_count != 7)) begin
       $fatal(
         1,
         "CFE state/count error: cfe_idle=%0b accepted=%0d errors=%0d",

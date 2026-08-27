@@ -3,11 +3,17 @@ SHELL := /bin/bash
 
 VIVADO ?= /home/yusen/opt/Xilinx/Vivado/2024.2/bin/vivado
 PYTHON ?= python3
-BUILD_DIR ?= build
+PROJECT_ROOT := $(abspath ../../..)
+BUILD_DIR ?= $(PROJECT_ROOT)/.work/vivado_100mhz
+TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
+$(shell mkdir -p "$(TEMP_ROOT)")
+export TMPDIR := $(TEMP_ROOT)
+export TMP := $(TEMP_ROOT)
+export TEMP := $(TEMP_ROOT)
 PART ?= xc7a200tfbg484-3
 PERIOD_NS ?= 10.000
 JOBS ?= 1
-VIVADO_SESSION_INFO ?= /tmp/npu_vivado_session:$(notdir $(BUILD_DIR))
+VIVADO_SESSION_INFO ?= $(PROJECT_ROOT)/.work/vivado_session:$(notdir $(BUILD_DIR))
 
 .PHONY: syn synth-only resume-route timing-dedup timing-dedup-synth clean
 

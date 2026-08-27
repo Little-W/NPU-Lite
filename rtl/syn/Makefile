@@ -20,18 +20,24 @@ sync:
 		npu_single_core_400mhz.sdc run_dc.tcl Makefile README.md .gitignore \
 		"$(NPU_SYN_DIR)/"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/control"
-	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/dip"
-	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/complex"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/dma"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/matrix"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/context"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/shared_mac"
+	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/vector"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/memory"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/top"
 	cp -a "$(SOURCE_RTL)/npu_rtl_pkg.sv" \
 		"$(NPU_SYN_DIR)/rtl_snapshot/"
 	cp -a "$(SOURCE_RTL)"/control/npu_*.sv \
 		"$(NPU_SYN_DIR)/rtl_snapshot/control/"
-	cp -a "$(SOURCE_RTL)"/dip/dip_*.sv \
-		"$(NPU_SYN_DIR)/rtl_snapshot/dip/"
-	cp -a "$(SOURCE_RTL)"/engines/npu_*.sv \
+	cp -a "$(SOURCE_RTL)"/engines/npu_engine_pkg.sv \
 		"$(NPU_SYN_DIR)/rtl_snapshot/engines/"
+	for group in complex dma matrix context shared_mac vector; do \
+		cp -a "$(SOURCE_RTL)"/engines/"$$group"/*.sv \
+			"$(NPU_SYN_DIR)/rtl_snapshot/engines/""$$group""/"; \
+	done
 	cp -a "$(SOURCE_RTL)"/memory/npu_axi_mif_master.sv \
 		"$(NPU_SYN_DIR)/rtl_snapshot/memory/"
 	cp -a "$(SOURCE_RTL)"/top/npu_*.sv \

@@ -4,11 +4,55 @@ module tb_npu_single_core;
 
     import npu_rtl_pkg::*;
 
+`ifdef NPU_TVM_MODEL_E2E
+    import "DPI-C" function int tvm_dpi_i8_mac(
+        input int accumulator,
+        input int lhs,
+        input int rhs
+    );
+    import "DPI-C" function int tvm_dpi_i32_add(
+        input int lhs,
+        input int rhs
+    );
+    import "DPI-C" function int tvm_dpi_model_reset();
+    import "DPI-C" function int tvm_dpi_model_load(
+        input string reference_file
+    );
+    import "DPI-C" function int tvm_dpi_model_set_npu_output(
+        input int index,
+        input int value
+    );
+    import "DPI-C" function int tvm_dpi_model_run();
+    import "DPI-C" function int tvm_dpi_model_output_count();
+    import "DPI-C" function int tvm_dpi_model_get_output(input int index);
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+    import "DPI-C" function int tvm_dpi_i8_mac(
+        input int accumulator,
+        input int lhs,
+        input int rhs
+    );
+`endif
+
     localparam int unsigned AXI_S_ID_W = 8;
     localparam int unsigned AXI_S_ADDR_W = 24;
     localparam int unsigned AXI_M_ID_W = 8;
     localparam int unsigned AXI_M_ADDR_W = 40;
-`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+`ifdef NPU_TVM_MODEL_E2E
+    localparam int unsigned TB_L1_BYTES = 1 << 20;
+    localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
+    localparam int unsigned TB_CTL_POLL_LIMIT = 20000000;
+    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 500000000;
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+    localparam int unsigned TB_L1_BYTES = 1 << 20;
+    localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
+    localparam int unsigned TB_CTL_POLL_LIMIT = 20000000;
+    localparam longint unsigned TB_BATCH_FENCE_TIMEOUT = 500000000;
+    localparam int unsigned TB_TVM_MATRIX_ROWS = 64;
+    localparam int unsigned TB_TVM_MATRIX_INNER = 1024;
+    localparam int unsigned TB_TVM_MATRIX_COLUMNS = 64;
+    localparam int unsigned TB_TVM_MATRIX_K_TILE = 16;
+    localparam int unsigned TB_TVM_MATRIX_N_TILE = 8;
+`elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
     localparam int unsigned TB_L1_BYTES = 1 << 20;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
     localparam int unsigned TB_CTL_POLL_LIMIT = 20000000;
@@ -162,7 +206,21 @@ module tb_npu_single_core;
 
     logic [127:0] command_words [0:7];
 `ifdef NPU_TRANSFORMER_E2E
-`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+`ifdef NPU_TVM_MODEL_E2E
+    localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
+    localparam int unsigned TB_TRANSFORMER_BATCHES = 512;
+    localparam int unsigned TB_TRANSFORMER_WEIGHTS = 65536;
+    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 65536;
+    localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 65536;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 65536;
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+    localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
+    localparam int unsigned TB_TRANSFORMER_BATCHES = 512;
+    localparam int unsigned TB_TRANSFORMER_WEIGHTS = 65600;
+    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 65536;
+    localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 16384;
+    localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 512;
+`elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 16384;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 2048;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 1001024;
@@ -194,6 +252,12 @@ module tb_npu_single_core;
     logic [127:0] transformer_commands [0:TB_TRANSFORMER_COMMANDS-1];
     logic [7:0] transformer_batch_sizes [0:TB_TRANSFORMER_BATCHES-1];
     logic [7:0] transformer_weights [0:TB_TRANSFORMER_WEIGHTS-1];
+`ifdef NPU_TVM_MODEL_E2E
+    logic [7:0] tvm_reference_weights [0:TB_TRANSFORMER_WEIGHTS-1];
+    logic [7:0] tvm_reference_bias [0:TB_TRANSFORMER_OUTPUT_BYTES-1];
+    logic [7:0] tvm_expected_add [0:TB_TRANSFORMER_OUTPUT_BYTES-1];
+    logic [7:0] tvm_expected_final [0:TB_TRANSFORMER_OUTPUT_BYTES-1];
+`endif
     logic [7:0] transformer_input [0:TB_TRANSFORMER_INPUT_BYTES-1];
     logic [7:0] transformer_expected [0:TB_TRANSFORMER_OUTPUT_BYTES-1];
 `ifdef NPU_LARGE_TRANSFORMER_E2E
@@ -256,11 +320,11 @@ module tb_npu_single_core;
     logic [63:0] perf_complex_l1_wait_cycles_q;
     logic [63:0] perf_matrix_scalar_cycles_q;
     logic [63:0] perf_matrix_outer_cycles_q;
-    logic [63:0] perf_matrix_dip_cycles_q;
-    logic [63:0] perf_dip_a_row_issues_q;
-    logic [63:0] perf_dip_b_row_issues_q;
-    logic [63:0] perf_dip_active_pe_slots_q;
-    logic [63:0] perf_dip_capacity_pe_slots_q;
+    logic [63:0] perf_direct_array_task_cycles_q;
+    logic [63:0] perf_direct_array_compute_cycles_q;
+    logic [63:0] perf_direct_array_active_pe_slots_q;
+    logic [63:0] perf_direct_array_available_pe_slots_q;
+    logic [63:0] perf_direct_array_dispatches_q;
     logic [63:0] perf_dma_state_cycles_q [0:31];
     logic [63:0] perf_complex_state_cycles_q [0:31];
     logic [63:0] perf_outer_mac_cycles_q;
@@ -373,11 +437,11 @@ module tb_npu_single_core;
             perf_complex_l1_wait_cycles_q <= 64'd0;
             perf_matrix_scalar_cycles_q <= 64'd0;
             perf_matrix_outer_cycles_q <= 64'd0;
-            perf_matrix_dip_cycles_q <= 64'd0;
-            perf_dip_a_row_issues_q <= 64'd0;
-            perf_dip_b_row_issues_q <= 64'd0;
-            perf_dip_active_pe_slots_q <= 64'd0;
-            perf_dip_capacity_pe_slots_q <= 64'd0;
+            perf_direct_array_task_cycles_q <= 64'd0;
+            perf_direct_array_compute_cycles_q <= 64'd0;
+            perf_direct_array_active_pe_slots_q <= 64'd0;
+            perf_direct_array_available_pe_slots_q <= 64'd0;
+            perf_direct_array_dispatches_q <= 64'd0;
             perf_outer_mac_cycles_q <= 64'd0;
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
             finite_l1_max_addr_q <= 20'd0;
@@ -491,20 +555,41 @@ module tb_npu_single_core;
                     perf_matrix_scalar_cycles_q <=
                         perf_matrix_scalar_cycles_q + 1'b1;
                 if (dut.u_task_scheduler.dma_active_q)
-                    perf_dma_state_cycles_q[dut.u_dma_engine.state_q] <=
+                    perf_dma_state_cycles_q[
+                        dut.u_dma_engine.u_controller.state_q
+                    ] <=
                         perf_dma_state_cycles_q[
-                            dut.u_dma_engine.state_q
+                            dut.u_dma_engine.u_controller.state_q
                         ] + 1'b1;
                 if (dut.u_task_scheduler.complex_active_q)
                     perf_complex_state_cycles_q[
-                        dut.u_complex_engine.state_q
+                        dut.u_complex_engine.u_controller.state_q
                     ] <= perf_complex_state_cycles_q[
-                        dut.u_complex_engine.state_q
+                        dut.u_complex_engine.u_controller.state_q
                     ] + 1'b1;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
                     .active_path_q == 3'd3)
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd3)
+                    perf_direct_array_task_cycles_q <=
+                        perf_direct_array_task_cycles_q + 1'b1;
+                if (dut.u_matrix_vector_engine.u_matrix_engine
+                    .g_outer_engine.u_multi_dtype_outer_engine
+                    .compute_step) begin
+                    perf_direct_array_compute_cycles_q <=
+                        perf_direct_array_compute_cycles_q + 1'b1;
+                    perf_direct_array_active_pe_slots_q <=
+                        perf_direct_array_active_pe_slots_q + 64'd256;
+                    perf_direct_array_available_pe_slots_q <=
+                        perf_direct_array_available_pe_slots_q + 64'd256;
+                end
+                if (dut.matrix_task_valid && dut.matrix_task_ready &&
+                    dut.u_matrix_vector_engine.u_matrix_engine
+                    .multi_dtype_outer_direct_array_candidate)
+                    perf_direct_array_dispatches_q <=
+                        perf_direct_array_dispatches_q + 1'b1;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
                     .active_path_q == 3'd2)
                     perf_scalar_state_cycles_q[
@@ -516,32 +601,6 @@ module tb_npu_single_core;
                             .u_matrix_engine.g_scalar_engine
                             .u_scalar_engine.state_q)
                     ] + 1'b1;
-                if (dut.u_matrix_vector_engine.u_matrix_engine
-                    .active_path_q == 3'd4) begin
-                    perf_matrix_dip_cycles_q <=
-                        perf_matrix_dip_cycles_q + 1'b1;
-                    perf_dip_capacity_pe_slots_q <=
-                        perf_dip_capacity_pe_slots_q + 64'd256;
-                    perf_dip_active_pe_slots_q <=
-                        perf_dip_active_pe_slots_q +
-                        ($countones(
-                          dut.u_matrix_vector_engine.u_matrix_engine
-                            .u_dip_engine.u_dip_gemm_core
-                            .u_systolic_array.mul_en
-                        ) * 16);
-                    if (dut.u_matrix_vector_engine.u_matrix_engine
-                        .u_dip_engine.dip_a_valid &&
-                        dut.u_matrix_vector_engine.u_matrix_engine
-                        .u_dip_engine.dip_a_ready)
-                        perf_dip_a_row_issues_q <=
-                            perf_dip_a_row_issues_q + 1'b1;
-                    if (dut.u_matrix_vector_engine.u_matrix_engine
-                        .u_dip_engine.dip_b_valid &&
-                        dut.u_matrix_vector_engine.u_matrix_engine
-                        .u_dip_engine.dip_b_ready)
-                        perf_dip_b_row_issues_q <=
-                            perf_dip_b_row_issues_q + 1'b1;
-                end
             end
 `ifdef NPU_FINITE_L1_TRANSFORMER_E2E
             if (protocol_checks_enable) begin : track_finite_l1_requests
@@ -877,6 +936,109 @@ module tb_npu_single_core;
         end
     endtask
 
+`ifdef NPU_TVM_LARGE_MATRIX_E2E
+    function automatic int unsigned tvm_matrix_b_packed_index(
+        input int unsigned inner,
+        input int unsigned column
+    );
+        return (
+            (
+                (
+                    (inner / TB_TVM_MATRIX_K_TILE) *
+                    (TB_TVM_MATRIX_COLUMNS / TB_TVM_MATRIX_N_TILE)
+                ) +
+                (column / TB_TVM_MATRIX_N_TILE)
+            ) * TB_TVM_MATRIX_K_TILE +
+            (inner % TB_TVM_MATRIX_K_TILE)
+        ) * TB_TVM_MATRIX_N_TILE +
+        (column % TB_TVM_MATRIX_N_TILE);
+    endfunction
+
+    task automatic check_tvm_large_matrix_dpi_element(
+        input int unsigned row,
+        input int unsigned column,
+        input longint unsigned output_memory_base,
+        input logic check_memory_output
+    );
+        int dpi_accumulator;
+        int dpi_lhs;
+        int dpi_rhs;
+        int dpi_value;
+        int unsigned packed_weight_index;
+        int unsigned output_index;
+        longint unsigned output_word_offset;
+        logic [63:0] dpi_output_word64;
+        logic [31:0] dpi_output_word;
+        logic [31:0] dpi_expected_word;
+
+        dpi_accumulator = 0;
+        for (int unsigned inner = 0;
+             inner < TB_TVM_MATRIX_INNER;
+             inner++) begin
+            packed_weight_index = tvm_matrix_b_packed_index(
+                inner, column
+            );
+            check(packed_weight_index <
+                  (TB_TVM_MATRIX_INNER * TB_TVM_MATRIX_COLUMNS),
+                  "TVM Matrix-B packed weight index is outside the constant tensor");
+            dpi_lhs = $signed({
+                {24{transformer_input[
+                    row * TB_TVM_MATRIX_INNER + inner
+                ][7]}},
+                transformer_input[row * TB_TVM_MATRIX_INNER + inner]
+            });
+            dpi_rhs = $signed({
+                {24{transformer_weights[packed_weight_index][7]}},
+                transformer_weights[packed_weight_index]
+            });
+            dpi_accumulator = tvm_dpi_i8_mac(
+                dpi_accumulator,
+                dpi_lhs,
+                dpi_rhs
+            );
+        end
+
+        output_index = row * TB_TVM_MATRIX_COLUMNS + column;
+        dpi_expected_word = {
+            transformer_expected[output_index * 4 + 3],
+            transformer_expected[output_index * 4 + 2],
+            transformer_expected[output_index * 4 + 1],
+            transformer_expected[output_index * 4]
+        };
+        if (dpi_accumulator != $signed(dpi_expected_word)) begin
+            $fatal(
+                1,
+                "TVM DPI fixture mismatch row=%0d column=%0d expected=%0d actual=%0d",
+                row,
+                column,
+                $signed(dpi_expected_word),
+                dpi_accumulator
+            );
+        end
+
+        if (check_memory_output) begin
+            output_word_offset = (longint'(output_index) >> 1) * 8;
+            dpi_output_word64 = u_system_memory.read_u64(
+                output_memory_base + output_word_offset
+            );
+            dpi_output_word = dpi_output_word64[
+                (output_index[0] * 32) +: 32
+            ];
+            dpi_value = $signed(dpi_output_word);
+            if (dpi_value != dpi_accumulator) begin
+                $fatal(
+                    1,
+                    "TVM DPI output mismatch row=%0d column=%0d expected=%0d actual=%0d",
+                    row,
+                    column,
+                    dpi_accumulator,
+                    dpi_value
+                );
+            end
+        end
+    endtask
+`endif
+
     function automatic logic [127:0] make_command(
         input logic [5:0] command_opcode,
         input logic [9:0] command_id,
@@ -1202,6 +1364,20 @@ module tb_npu_single_core;
         int unsigned logits_bytes;
         int unsigned dma_command_count;
         int unsigned l1_allocation_end;
+`ifdef NPU_TVM_MODEL_E2E
+        int unsigned tvm_matrix_rows;
+        int unsigned tvm_matrix_inner;
+        int unsigned tvm_matrix_cols;
+        int unsigned tvm_reference_weight_bytes;
+        int unsigned tvm_reference_bias_bytes;
+        int unsigned tvm_add_expected_bytes;
+        int unsigned tvm_final_expected_bytes;
+        string tvm_reference_weight_hex;
+        string tvm_reference_bias_hex;
+        string tvm_add_expected_hex;
+        string tvm_cpu_reference_bin;
+        string tvm_final_expected_hex;
+`endif
 `else
         int unsigned score_bytes;
         int unsigned probability_bytes;
@@ -1364,6 +1540,42 @@ module tb_npu_single_core;
         check($value$plusargs(
                   "L1_ALLOCATION_END=%d", l1_allocation_end
               ), "L1_ALLOCATION_END plusarg is missing");
+`ifdef NPU_TVM_MODEL_E2E
+        check($value$plusargs("MATRIX_ROWS=%d", tvm_matrix_rows),
+              "MATRIX_ROWS plusarg is missing");
+        check($value$plusargs("MATRIX_INNER=%d", tvm_matrix_inner),
+              "MATRIX_INNER plusarg is missing");
+        check($value$plusargs("MATRIX_COLS=%d", tvm_matrix_cols),
+              "MATRIX_COLS plusarg is missing");
+        check($value$plusargs(
+                  "REFERENCE_WEIGHT_HEX=%s", tvm_reference_weight_hex
+              ), "REFERENCE_WEIGHT_HEX plusarg is missing");
+        check($value$plusargs(
+                  "REFERENCE_WEIGHT_BYTES=%d",
+                  tvm_reference_weight_bytes
+              ), "REFERENCE_WEIGHT_BYTES plusarg is missing");
+        check($value$plusargs(
+                  "REFERENCE_BIAS_HEX=%s", tvm_reference_bias_hex
+              ), "REFERENCE_BIAS_HEX plusarg is missing");
+        check($value$plusargs(
+                  "REFERENCE_BIAS_BYTES=%d", tvm_reference_bias_bytes
+              ), "REFERENCE_BIAS_BYTES plusarg is missing");
+        check($value$plusargs(
+                  "ADD_EXPECTED_HEX=%s", tvm_add_expected_hex
+              ), "ADD_EXPECTED_HEX plusarg is missing");
+        check($value$plusargs(
+                  "ADD_EXPECTED_BYTES=%d", tvm_add_expected_bytes
+              ), "ADD_EXPECTED_BYTES plusarg is missing");
+        check($value$plusargs(
+                  "CPU_REFERENCE_BIN=%s", tvm_cpu_reference_bin
+              ), "CPU_REFERENCE_BIN plusarg is missing");
+        check($value$plusargs(
+                  "FINAL_EXPECTED_HEX=%s", tvm_final_expected_hex
+              ), "FINAL_EXPECTED_HEX plusarg is missing");
+        check($value$plusargs(
+                  "FINAL_EXPECTED_BYTES=%d", tvm_final_expected_bytes
+              ), "FINAL_EXPECTED_BYTES plusarg is missing");
+`endif
 `else
         check($value$plusargs("EXPECTED_HEX=%s", expected_hex),
               "EXPECTED_HEX plusarg is missing");
@@ -1395,7 +1607,28 @@ module tb_npu_single_core;
               "CONTEXT_L1 plusarg is missing");
 `endif
 `ifdef NPU_LARGE_TRANSFORMER_E2E
-`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+`ifdef NPU_TVM_MODEL_E2E
+        check((command_count >= 1) && (batch_count >= 1) &&
+              (weight_bytes >= tvm_matrix_inner * tvm_matrix_cols) &&
+              (tvm_reference_weight_bytes ==
+               tvm_matrix_inner * tvm_matrix_cols) &&
+              (tvm_reference_bias_bytes == tvm_matrix_cols * 4) &&
+              (tvm_add_expected_bytes == output_bytes) &&
+              (tvm_final_expected_bytes >= 4) &&
+              ((tvm_final_expected_bytes % 4) == 0) &&
+              (input_bytes == tvm_matrix_rows * tvm_matrix_inner) &&
+              (output_bytes ==
+               tvm_matrix_rows * tvm_matrix_cols * 4) &&
+              (logits_bytes == output_bytes) &&
+              (tvm_matrix_rows >= 1) && (tvm_matrix_inner >= 1) &&
+              (tvm_matrix_cols >= 1),
+              "TVM model fixture dimensions are incorrect");
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+        check((command_count >= 2000) && (batch_count >= 1) &&
+              (weight_bytes == 65600) && (input_bytes == 65536) &&
+              (output_bytes == 16384) && (logits_bytes == 512),
+              "TVM large-matrix fixture dimensions are incorrect");
+`elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
         check((command_count >= 1025) && (batch_count >= 1) &&
               (weight_bytes == 1001024) && (input_bytes == 2048) &&
               (output_bytes == 2048) && (logits_bytes == 512),
@@ -1425,6 +1658,14 @@ module tb_npu_single_core;
               (output_bytes <= TB_TRANSFORMER_OUTPUT_BYTES) &&
               (logits_bytes <= TB_TRANSFORMER_LOGITS_BYTES),
               "large Transformer fixture exceeds testbench storage");
+`ifdef NPU_TVM_MODEL_E2E
+        check(tvm_reference_weight_bytes <= TB_TRANSFORMER_WEIGHTS,
+              "TVM reference weight file exceeds testbench storage");
+        check((tvm_reference_bias_bytes <= TB_TRANSFORMER_OUTPUT_BYTES) &&
+              (tvm_add_expected_bytes <= TB_TRANSFORMER_OUTPUT_BYTES) &&
+              (tvm_final_expected_bytes <= TB_TRANSFORMER_OUTPUT_BYTES),
+              "TVM CPU reference file exceeds testbench storage");
+`endif
         check((weight_ddr + 64'(weight_bytes) <=
                64'(TB_SYSTEM_MEMORY_BYTES)) &&
               (input_ddr + 64'(input_bytes) <=
@@ -1482,6 +1723,32 @@ module tb_npu_single_core;
         $readmemh(command_hex, transformer_commands, 0, command_count - 1);
         $readmemh(batch_hex, transformer_batch_sizes, 0, batch_count - 1);
         $readmemh(weight_hex, transformer_weights, 0, weight_bytes - 1);
+`ifdef NPU_TVM_MODEL_E2E
+        $readmemh(
+            tvm_reference_weight_hex,
+            tvm_reference_weights,
+            0,
+            tvm_reference_weight_bytes - 1
+        );
+        $readmemh(
+            tvm_reference_bias_hex,
+            tvm_reference_bias,
+            0,
+            tvm_reference_bias_bytes - 1
+        );
+        $readmemh(
+            tvm_add_expected_hex,
+            tvm_expected_add,
+            0,
+            tvm_add_expected_bytes - 1
+        );
+        $readmemh(
+            tvm_final_expected_hex,
+            tvm_expected_final,
+            0,
+            tvm_final_expected_bytes - 1
+        );
+`endif
         $readmemh(input_hex, transformer_input, 0, input_bytes - 1);
         $readmemh(expected_hex, transformer_expected, 0, output_bytes - 1);
 `ifdef NPU_LARGE_TRANSFORMER_E2E
@@ -1505,6 +1772,22 @@ module tb_npu_single_core;
             0,
             context_bytes - 1
         );
+`endif
+`ifdef NPU_TVM_LARGE_MATRIX_E2E
+        if ($test$plusargs("TVM_DPI_REFERENCE_ONLY")) begin
+            check_tvm_large_matrix_dpi_element(0, 0, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(1, 7, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(7, 8, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(8, 15, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(31, 16, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(32, 23, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(47, 48, output_ddr, 1'b0);
+            check_tvm_large_matrix_dpi_element(63, 63, output_ddr, 1'b0);
+            $display(
+                "TB_TVM_DPI_REFERENCE_PREFLIGHT_PASS checked_outputs=8"
+            );
+            $finish;
+        end
 `endif
         transformer_output_ddr_q = 40'(output_ddr);
         transformer_output_bytes_q = output_bytes;
@@ -1545,7 +1828,6 @@ module tb_npu_single_core;
         repeat (2) @(posedge core_clk_i);
         check(accept_new_cmd_o,
               "NPU did not enter running state for Transformer");
-
         for (int unsigned index = 0; index < weight_bytes; index++) begin
             u_system_memory.write_byte(
                 weight_ddr + 64'(index), transformer_weights[index]
@@ -1556,7 +1838,6 @@ module tb_npu_single_core;
                 input_ddr + 64'(index), transformer_input[index]
             );
         end
-
 `ifdef NPU_LARGE_TRANSFORMER_E2E
         @(negedge core_clk_i);
         perf_profile_enable_q = 1'b1;
@@ -1638,6 +1919,141 @@ module tb_npu_single_core;
               "large Transformer encoder digest is incorrect");
         check(actual_logits_hash == expected_logits_hash,
               "large Transformer logits digest is incorrect");
+`ifdef NPU_TVM_MODEL_E2E
+        begin : tvm_model_dpi_reference_check
+            int dpi_accumulator;
+            int dpi_lhs;
+            int dpi_rhs;
+            int dpi_value;
+            int dpi_add_value;
+            int dpi_final_value;
+            int dpi_checks;
+            int dpi_add_checks;
+            int dpi_final_checks;
+            int unsigned dpi_output_index;
+            int unsigned dpi_final_index;
+            logic [63:0] dpi_output_word64;
+            logic [31:0] dpi_output_word;
+            logic [31:0] dpi_bias_word;
+            logic [31:0] dpi_add_expected_word;
+            logic [31:0] dpi_final_expected_word;
+
+            dpi_checks = 0;
+            dpi_add_checks = 0;
+            dpi_final_checks = 0;
+            check(tvm_dpi_model_reset() == 0,
+                  "TVM CPU/DPI reference reset failed");
+            check(tvm_dpi_model_load(tvm_cpu_reference_bin) == 0,
+                  "TVM CPU/DPI reference load failed");
+            for (int unsigned row = 0; row < tvm_matrix_rows; row++) begin
+                for (int unsigned column = 0;
+                     column < tvm_matrix_cols; column++) begin
+                    dpi_accumulator = 0;
+                    for (int unsigned inner = 0;
+                         inner < tvm_matrix_inner; inner++) begin
+                        dpi_lhs = $signed(
+                            transformer_input[row * tvm_matrix_inner + inner]
+                        );
+                        dpi_rhs = $signed(
+                            tvm_reference_weights[
+                                inner * tvm_matrix_cols + column
+                            ]
+                        );
+                        dpi_accumulator = tvm_dpi_i8_mac(
+                            dpi_accumulator,
+                            dpi_lhs,
+                            dpi_rhs
+                        );
+                    end
+                    dpi_output_index = row * tvm_matrix_cols + column;
+                    dpi_output_word64 = u_system_memory.read_u64(
+                        output_ddr + 64'((dpi_output_index >> 1) * 8)
+                    );
+                    dpi_output_word = dpi_output_word64[
+                        (dpi_output_index[0] * 32) +: 32
+                    ];
+                    dpi_value = $signed(dpi_output_word);
+                    check(dpi_value == dpi_accumulator,
+                          "TVM model DPI reference result is incorrect");
+                    dpi_checks++;
+                    dpi_bias_word = {
+                        tvm_reference_bias[column * 4 + 3],
+                        tvm_reference_bias[column * 4 + 2],
+                        tvm_reference_bias[column * 4 + 1],
+                        tvm_reference_bias[column * 4]
+                    };
+                    dpi_add_expected_word = {
+                        tvm_expected_add[dpi_output_index * 4 + 3],
+                        tvm_expected_add[dpi_output_index * 4 + 2],
+                        tvm_expected_add[dpi_output_index * 4 + 1],
+                        tvm_expected_add[dpi_output_index * 4]
+                    };
+                    dpi_add_value = tvm_dpi_i32_add(
+                        dpi_value,
+                        $signed(dpi_bias_word)
+                    );
+                    check(dpi_add_value == $signed(dpi_add_expected_word),
+                          "TVM CPU/DPI add result is incorrect");
+                    check(tvm_dpi_model_set_npu_output(
+                              dpi_output_index, dpi_value
+                          ) == 0,
+                          "TVM CPU/DPI reference input upload failed");
+                    dpi_add_checks++;
+                end
+            end
+            $display(
+                "TB_TVM_MODEL_DPI_REFERENCE_PASS checked_outputs=%0d",
+                dpi_checks
+            );
+            $display(
+                "TB_TVM_MODEL_RELAX_ADD_DPI_REFERENCE_PASS checked_outputs=%0d",
+                dpi_add_checks
+            );
+            check(tvm_dpi_model_run() == 0,
+                  "TVM CPU/DPI full model calculation failed");
+            check(tvm_dpi_model_output_count() ==
+                  (tvm_final_expected_bytes / 4),
+                  "TVM CPU/DPI final output count is incorrect");
+            for (dpi_final_index = 0;
+                 dpi_final_index < (tvm_final_expected_bytes / 4);
+                 dpi_final_index++) begin
+                dpi_final_expected_word = {
+                    tvm_expected_final[dpi_final_index * 4 + 3],
+                    tvm_expected_final[dpi_final_index * 4 + 2],
+                    tvm_expected_final[dpi_final_index * 4 + 1],
+                    tvm_expected_final[dpi_final_index * 4]
+                };
+                dpi_final_value = tvm_dpi_model_get_output(dpi_final_index);
+                check(dpi_final_value == $signed(dpi_final_expected_word),
+                      "TVM CPU/DPI final model output is incorrect");
+                dpi_final_checks++;
+            end
+            $display(
+                "TB_TVM_MODEL_CPU_DPI_REFERENCE_PASS checked_outputs=%0d",
+                dpi_final_checks
+            );
+        end
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+        begin : tvm_dpi_reference_check
+            int dpi_checks;
+            dpi_checks = 0;
+            for (int unsigned row = 0;
+                 row < TB_TVM_MATRIX_ROWS;
+                 row++) begin
+                check_tvm_large_matrix_dpi_element(
+                    row,
+                    row,
+                    output_ddr,
+                    1'b1
+                );
+                dpi_checks++;
+            end
+            $display(
+                "TB_TVM_DPI_REFERENCE_PASS checked_outputs=%0d",
+                dpi_checks
+            );
+        end
+`endif
 `else
         actual_output_word = u_system_memory.read_u64(output_ddr);
         for (output_index = 0; output_index < output_bytes;
@@ -1706,8 +2122,16 @@ module tb_npu_single_core;
               ((weight_bytes + 7) / 8) + ((input_bytes + 7) / 8),
               "Transformer AXI Master read count is too small");
 `ifdef NPU_LARGE_TRANSFORMER_E2E
+`ifdef NPU_TVM_MODEL_E2E
+        check(system_bus_write_handshakes >=
+              ((output_bytes + 7) / 8),
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+        check(system_bus_write_handshakes >=
+              ((output_bytes + 7) / 8),
+`else
         check(system_bus_write_handshakes >=
               ((output_bytes + 7) / 8) + ((logits_bytes + 7) / 8),
+`endif
               "large Transformer AXI Master write count is too small");
         check(system_aw_handshakes_q ==
               system_bus_write_handshakes,
@@ -1900,12 +2324,12 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[8]
         );
         $display(
-            "TB_LARGE_TRANSFORMER_PERF_DIP active_cycles=%0d a_row_issues=%0d b_row_issues=%0d active_pe_slots=%0d capacity_pe_slots=%0d",
-            perf_matrix_dip_cycles_q,
-            perf_dip_a_row_issues_q,
-            perf_dip_b_row_issues_q,
-            perf_dip_active_pe_slots_q,
-            perf_dip_capacity_pe_slots_q
+            "TB_LARGE_TRANSFORMER_PERF_PE_ARRAY e2e_cycles=%0d task_cycles=%0d compute_cycles=%0d active_pe_slots=%0d available_pe_slots=%0d dispatches=%0d",
+            perf_cycles_q, perf_direct_array_task_cycles_q,
+            perf_direct_array_compute_cycles_q,
+            perf_direct_array_active_pe_slots_q,
+            perf_direct_array_available_pe_slots_q,
+            perf_direct_array_dispatches_q
         );
         $display(
             "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d load=%0d load_drain=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",
@@ -1941,7 +2365,11 @@ module tb_npu_single_core;
             perf_scalar_state_cycles_q[23]
         );
         $display(
-`ifdef NPU_LARGE_MATRIX_TRANSFORMER_E2E
+`ifdef NPU_TVM_MODEL_E2E
+            "TB_TVM_MODEL_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`elsif NPU_TVM_LARGE_MATRIX_E2E
+            "TB_TVM_LARGE_MATRIX_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
+`elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
             "TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
 `elsif NPU_MILLION_TRANSFORMER_E2E
             "TB_MILLION_TRANSFORMER_E2E_PASS commands=%0d batches=%0d weights=%0d encoder_bytes=%0d logits_bytes=%0d cycles=%0d master_reads=%0d master_writes=%0d",
@@ -2328,7 +2756,7 @@ module tb_npu_single_core;
             matrix_int16_valid_l1_handshakes_q,
             matrix_int16_invalid_l1_handshakes_q
         );
-        // This scaled INT16 output uses the scalar fallback because the DiP
+        // This scaled INT16 output uses the scalar path because the outer
         // path produces INT32 tiles.
         check(matrix_int16_valid_l1_handshakes_q == 32'd28,
               "INT16 Matrix issued an unexpected L1 request count");

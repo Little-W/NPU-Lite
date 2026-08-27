@@ -142,6 +142,11 @@ module tb_inline_scheduler_smoke;
             6'd0, 6'd0, 6'd0, 6'd0,
             1'b0, NPU_DTYPE_INT32, 5'd0, 6'd0
           };
+        6'd35:
+          result = {
+            14'h004, 14'h008, 14'h00c,
+            6'd15, 6'd15, 9'd510, 17'd0
+          };
         6'd16, 6'd17, 6'd18, 6'd20, 6'd21:
           result = {
             16'h0010, 16'h0020, 16'h0000,
@@ -373,7 +378,7 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 34; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 35; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff, NPU_DTYPE_INT8,
         payload_for_opcode(6'(opcode_index))
@@ -413,13 +418,31 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd35, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd36, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );
     #1;
     if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd35) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd35) != 8'hff) begin
-      $fatal(1, "opcode 35 did not produce invalid decode values");
+        npu_cmd_engine_from_opcode(6'd36) != 4'hf ||
+        npu_cmd_expanded_opcode(6'd36) != 8'hff) begin
+      $fatal(1, "opcode 36 did not produce invalid decode values");
+    end
+
+    decode_cmd = make_command(
+      6'd35, 10'h002, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_MATRIX ||
+        decode_opcode != NPU_OPCODE_DIRECT_GEMM ||
+        decode_desc[16'h40 * 8 +: 32] != 32'd16 ||
+        decode_desc[16'h44 * 8 +: 32] != 32'd16 ||
+        decode_desc[16'h48 * 8 +: 32] != 32'd511 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd16384 ||
+        decode_desc[16'h64 * 8 +: 32] != 32'd8192 ||
+        decode_desc[16'h68 * 8 +: 32] != 32'd1024 ||
+        decode_desc[16'h90 * 8 +: 8] != 8'd7 ||
+        decode_desc[16'h91 * 8 +: 8] != 8'd8 ||
+        decode_desc[16'h92 * 8 +: 8] != 8'd11) begin
+      $fatal(1, "direct Matrix instruction expansion is incorrect");
     end
 
     decode_cmd = make_command(

@@ -1,0 +1,135 @@
+/*
+ * Direct-array Matrix engine.  Matrix instructions outside the complete,
+ * aligned GEMM subset are selected by npu_matrix_engine's Scalar path.
+ */
+module npu_matrix_direct_array_engine (
+  input  logic          clk_i,
+  input  logic          reset_n,
+  input  logic          task_valid_i,
+  output logic          task_ready_o,
+  input  logic [7:0]    opcode_i,
+  input  logic [11:0]   command_id_i,
+  input  logic [2047:0] desc_i,
+  output logic          task_supported_o,
+  output logic          direct_array_candidate_o,
+  output logic          local_psum_valid_o,
+
+  output logic          done_valid_o,
+  input  logic          done_ready_i,
+  output logic [7:0]    done_status_o,
+  output logic [47:0]   done_fault_addr_o,
+  output logic [63:0]   done_progress_o,
+
+  output logic          l1_req_valid_o,
+  input  logic          l1_req_ready_i,
+  output logic          l1_req_write_o,
+  output logic [19:0]   l1_req_addr_o,
+  output logic [63:0]   l1_req_wdata_o,
+  output logic [7:0]    l1_req_wstrb_o,
+  input  logic          l1_rsp_valid_i,
+  output logic          l1_rsp_ready_o,
+  input  logic [63:0]   l1_rsp_rdata_i,
+  input  logic [2:0]    l1_rsp_status_i,
+  output logic          panel_req_valid_o,
+  input  logic          panel_req_ready_i,
+  output logic          panel_req_write_o,
+  output logic [1:0]    panel_req_dtype_o,
+  output logic [19:0]   panel_req_a_base_o,
+  output logic [19:0]   panel_req_b_base_o,
+  output logic [19:0]   panel_req_c_base_o,
+  output logic [8:0]    panel_req_group_o,
+  output logic [2:0]    panel_req_pair_o,
+  output logic [16*64-1:0] panel_req_wdata_o,
+  input  logic          panel_rsp_valid_i,
+  output logic          panel_rsp_ready_o,
+  input  logic [24*64-1:0] panel_rsp_rdata_i,
+  input  logic [2:0]    panel_rsp_status_i
+);
+
+  logic accum_clear;
+  logic output_shift;
+  logic [2:0] output_pair_select;
+  logic compute_step;
+  logic [1:0] dtype;
+  logic operand_load_valid;
+  logic [24*64-1:0] operand_panel_data;
+  logic [16*32-1:0] output_low;
+  logic [16*32-1:0] output_high;
+  logic compute_pipeline_pending;
+
+  npu_matrix_direct_array_controller u_controller (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid_i),
+    .task_ready_o(task_ready_o),
+    .opcode_i(opcode_i),
+    .command_id_i(command_id_i),
+    .desc_i(desc_i),
+    .task_supported_o(task_supported_o),
+    .done_valid_o(done_valid_o),
+    .done_ready_i(done_ready_i),
+    .done_status_o(done_status_o),
+    .done_fault_addr_o(done_fault_addr_o),
+    .done_progress_o(done_progress_o),
+    .l1_req_valid_o(l1_req_valid_o),
+    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_write_o(l1_req_write_o),
+    .l1_req_addr_o(l1_req_addr_o),
+    .l1_req_wdata_o(l1_req_wdata_o),
+    .l1_req_wstrb_o(l1_req_wstrb_o),
+    .l1_rsp_valid_i(l1_rsp_valid_i),
+    .l1_rsp_ready_o(l1_rsp_ready_o),
+    .l1_rsp_rdata_i(l1_rsp_rdata_i),
+    .l1_rsp_status_i(l1_rsp_status_i),
+    .panel_req_valid_o(panel_req_valid_o),
+    .panel_req_ready_i(panel_req_ready_i),
+    .panel_req_write_o(panel_req_write_o),
+    .panel_req_dtype_o(panel_req_dtype_o),
+    .panel_req_a_base_o(panel_req_a_base_o),
+    .panel_req_b_base_o(panel_req_b_base_o),
+    .panel_req_c_base_o(panel_req_c_base_o),
+    .panel_req_group_o(panel_req_group_o),
+    .panel_req_pair_o(panel_req_pair_o),
+    .panel_req_wdata_o(panel_req_wdata_o),
+    .panel_rsp_valid_i(panel_rsp_valid_i),
+    .panel_rsp_ready_o(panel_rsp_ready_o),
+    .panel_rsp_rdata_i(panel_rsp_rdata_i),
+    .panel_rsp_status_i(panel_rsp_status_i),
+    .accum_clear_o(accum_clear),
+    .compute_step_o(compute_step),
+    .dtype_o(dtype),
+    .output_pair_select_o(output_pair_select),
+    .operand_load_valid_o(operand_load_valid),
+    .operand_panel_data_o(operand_panel_data),
+    .compute_pipeline_pending_i(compute_pipeline_pending),
+    .output_shift_o(output_shift),
+    .output_low_i(output_low),
+    .output_high_i(output_high)
+  );
+
+  /* Performance counters are test-only observability signals. Production
+   * completion uses compute_pipeline_pending_o instead. */
+  /* verilator lint_off PINCONNECTEMPTY */
+  npu_matrix_direct_array_datapath u_datapath (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .accum_clear_i(accum_clear),
+    .output_shift_i(output_shift),
+    .output_pair_select_i(output_pair_select),
+    .compute_step_i(compute_step),
+    .dtype_i(dtype),
+    .operand_load_valid_i(operand_load_valid),
+    .operand_panel_data_i(operand_panel_data),
+    .output_low_o(output_low),
+    .output_high_o(output_high),
+    .compute_pipeline_pending_o(compute_pipeline_pending),
+    .compute_window_cycles_o(),
+    .active_step_cycles_o(),
+    .active_pe_slots_o(),
+    .available_pe_slots_o()
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  assign direct_array_candidate_o = task_supported_o;
+  assign local_psum_valid_o = 1'b0;
+endmodule

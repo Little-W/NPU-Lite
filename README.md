@@ -6,7 +6,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| `rtl/` | SystemVerilog RTL、模块测试、系统测试、DiP 阵列和综合脚本 |
+| `rtl/` | SystemVerilog RTL、模块测试、系统测试和综合脚本 |
 | `cmodel/` | C 参考模型、单元测试和模型端到端示例 |
 | `compiler/` | 模型前端、低层 JSON IR、汇编器和测试 |
 | `driver/` | C 驱动库、测试和示例 |

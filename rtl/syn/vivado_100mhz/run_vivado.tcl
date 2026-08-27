@@ -332,17 +332,27 @@ if {$run_mode eq "post_synth_resume"} {
   set rtl_candidates [list \
     [file join $rtl_root npu_rtl_pkg.sv] \
     [file join $rtl_root engines npu_engine_pkg.sv]]
-  foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root dip dip_*.sv]]] {
-    lappend rtl_candidates $rtl_file
-  }
-  foreach subdir {control memory engines top} {
+  # Keep package compilation explicit, then include every active RTL
+  # subdirectory.  Execution units are organized beneath engines/ by
+  # function, so a non-recursive engines/npu_*.sv search misses the design
+  # after a directory-only refactor.
+  foreach subdir {control memory} {
     foreach rtl_file [lsort [glob -nocomplain \
         [file join $rtl_root $subdir npu_*.sv]]] {
       if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
         lappend rtl_candidates $rtl_file
       }
     }
+  }
+  foreach engine_subdir {complex context dma matrix shared_mac vector} {
+    foreach rtl_file [lsort [glob -nocomplain \
+        [file join $rtl_root engines $engine_subdir npu_*.sv]]] {
+      lappend rtl_candidates $rtl_file
+    }
+  }
+  foreach rtl_file [lsort [glob -nocomplain \
+      [file join $rtl_root top npu_*.sv]]] {
+    lappend rtl_candidates $rtl_file
   }
   set rtl_files [unique_normalized_files $rtl_candidates]
 

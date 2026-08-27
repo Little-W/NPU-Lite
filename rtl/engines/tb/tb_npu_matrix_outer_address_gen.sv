@@ -29,6 +29,7 @@ module tb_npu_matrix_outer_address_gen;
   logic tile_row_advance;
   logic step_start;
   logic pe_step_accept;
+  logic [2:0] k_step_elements;
   logic next_k_block;
   logic a_next_k;
   logic a_next_row;
@@ -81,6 +82,7 @@ module tb_npu_matrix_outer_address_gen;
     .tile_row_advance_i(tile_row_advance),
     .step_start_i(step_start),
     .pe_step_accept_i(pe_step_accept),
+    .k_step_elements_i(k_step_elements),
     .next_k_block_i(next_k_block),
     .a_next_k_i(a_next_k),
     .a_next_row_i(a_next_row),
@@ -379,6 +381,7 @@ module tb_npu_matrix_outer_address_gen;
     tile_row_advance = 1'b0;
     step_start = 1'b0;
     pe_step_accept = 1'b0;
+    k_step_elements = 3'd2;
     next_k_block = 1'b0;
     a_next_k = 1'b0;
     a_next_row = 1'b0;
@@ -432,6 +435,7 @@ module tb_npu_matrix_outer_address_gen;
 
     dtype = NPU_DTYPE_INT16;
     c_dtype = NPU_DTYPE_INT32;
+    k_step_elements = 3'd1;
     row_parallel = 3'd1;
     col_span = 5'd4;
     b_n_tiles = 32'd4;

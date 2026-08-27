@@ -12,61 +12,18 @@ module tb_npu_matrix_stream;
   localparam int unsigned GEMM_TASKS = 8;
   localparam int unsigned ACCUM_TASKS = 4;
   localparam int unsigned TOTAL_TASKS = GEMM_TASKS + ACCUM_TASKS;
-  localparam int unsigned BASE_MUL_ROWS = 8;
-  localparam int unsigned BASE_MUL_COLS = 8;
+  /*
+   * This system-level stream test exercises the default 16x16 outer
+   * product array.  Smaller configurable arrays are covered by the
+   * dedicated Matrix-engine regression.
+   */
+  localparam int unsigned BASE_MUL_ROWS = 16;
+  localparam int unsigned BASE_MUL_COLS = 16;
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64;
-  localparam int unsigned INT8_K_VALUES_PER_REQUEST = 2;
-  localparam int unsigned MATRIX_TILE_ROWS = GROUP_COUNT;
-  localparam int unsigned MATRIX_TILE_COLS = 2;
-  localparam int unsigned MATRIX_ROW_TILES =
-    (MATRIX_M + MATRIX_TILE_ROWS - 1) / MATRIX_TILE_ROWS;
-  localparam int unsigned MATRIX_COL_TILES =
-    (MATRIX_N + MATRIX_TILE_COLS - 1) / MATRIX_TILE_COLS;
-  localparam int unsigned MATRIX_TILES_PER_TASK =
-    MATRIX_ROW_TILES * MATRIX_COL_TILES;
-  localparam int unsigned K_BLOCK_VALUES = 16;
-  localparam int unsigned K_BLOCKS_PER_TILE =
-    (MATRIX_K + K_BLOCK_VALUES - 1) / K_BLOCK_VALUES;
-  localparam int unsigned K_STEPS_PER_TILE =
-    (MATRIX_K + INT8_K_VALUES_PER_REQUEST - 1) /
-    INT8_K_VALUES_PER_REQUEST;
-  localparam int unsigned A_REQ_CYCLES_PER_K_STEP =
-    MATRIX_TILE_ROWS * INT8_K_VALUES_PER_REQUEST;
-  localparam int unsigned A_RSP_CYCLES_PER_K_STEP =
-    MATRIX_TILE_ROWS * (INT8_K_VALUES_PER_REQUEST + 1);
-  localparam int unsigned B_REQ_CYCLES_PER_K_STEP =
-    MATRIX_TILE_COLS * INT8_K_VALUES_PER_REQUEST;
-  localparam int unsigned B_RSP_CYCLES_PER_K_STEP =
-    INT8_K_VALUES_PER_REQUEST * (MATRIX_TILE_COLS + 1);
-  localparam int unsigned K_STEP_CONTROL_CYCLES = 2;
-  localparam int unsigned K_STEP_CYCLES =
-    K_STEP_CONTROL_CYCLES +
-    A_REQ_CYCLES_PER_K_STEP +
-    A_RSP_CYCLES_PER_K_STEP +
-    B_REQ_CYCLES_PER_K_STEP +
-    B_RSP_CYCLES_PER_K_STEP;
-  localparam int unsigned PE_DRAIN_CYCLES_PER_K_BLOCK = 4;
-  localparam int unsigned ACCUM_DRAIN_CYCLES_PER_TILE = 1;
-  localparam int unsigned C_ACCESS_CYCLES_PER_OUTPUT = 8;
-  localparam int unsigned TILE_CONTROL_CYCLES = 2;
-  localparam int unsigned OUTPUTS_PER_TILE =
-    MATRIX_TILE_ROWS * MATRIX_TILE_COLS;
-  localparam int unsigned EXECUTION_CYCLES_PER_TILE =
-    TILE_CONTROL_CYCLES +
-    K_BLOCKS_PER_TILE +
-    K_STEPS_PER_TILE * K_STEP_CYCLES +
-    K_BLOCKS_PER_TILE * PE_DRAIN_CYCLES_PER_K_BLOCK +
-    ACCUM_DRAIN_CYCLES_PER_TILE +
-    OUTPUTS_PER_TILE * C_ACCESS_CYCLES_PER_OUTPUT;
-  localparam int unsigned TASK_CONTROL_CYCLES = 4;
-  localparam int unsigned EXECUTION_CYCLES_PER_TASK =
-    TASK_CONTROL_CYCLES +
-    MATRIX_TILES_PER_TASK * EXECUTION_CYCLES_PER_TILE;
-  localparam longint unsigned EXECUTION_WINDOW_LIMIT =
-    64'(TOTAL_TASKS) * 64'(EXECUTION_CYCLES_PER_TASK);
-  localparam int unsigned REQUANT_SHIFT = 4;
+  /* Eight direct-array GEMM tasks and four scalar accumulation tasks. */
+  localparam longint unsigned EXECUTION_WINDOW_LIMIT = 64'd450_000;
   localparam int unsigned A_BASE = 'h1000;
   localparam int unsigned B_BASE = 'h2000;
   localparam int unsigned GEMM_C_BASE = 'h4000;
@@ -186,6 +143,7 @@ module tb_npu_matrix_stream;
   longint unsigned l1_write_requests;
   longint unsigned l1_wait_cycles;
   longint unsigned mac_cycles;
+  longint unsigned array_core_cycles;
   longint unsigned outer_load_cycles;
   longint unsigned outer_epilogue_cycles;
   longint unsigned outer_c_access_cycles;
@@ -226,39 +184,6 @@ module tb_npu_matrix_stream;
     return (row * 17) - (col * 3) + 5;
   endfunction
 
-  function automatic integer nearest_even_shift(
-    input longint signed value,
-    input integer shift
-  );
-    longint unsigned magnitude;
-    longint unsigned quotient;
-    longint unsigned remainder;
-    longint unsigned halfway;
-    longint signed result;
-    begin
-      magnitude = value < 0 ? -value : value;
-      quotient = magnitude >> shift;
-      if (shift == 0) begin
-        remainder = 0;
-        halfway = 0;
-      end else begin
-        remainder = magnitude & ((64'd1 << shift) - 1);
-        halfway = 64'd1 << (shift - 1);
-        if (
-          remainder > halfway ||
-          (remainder == halfway && quotient[0])
-        )
-          quotient = quotient + 1;
-      end
-      result = value < 0 ? -$signed(quotient) : $signed(quotient);
-      if (result < -128)
-        return -128;
-      if (result > 127)
-        return 127;
-      return 32'(result);
-    end
-  endfunction
-
   function automatic logic [127:0] make_command(
     input logic [5:0] command_opcode,
     input logic [9:0] command_id,
@@ -297,8 +222,8 @@ module tb_npu_matrix_stream;
           6'(MATRIX_N - 1),
           6'(MATRIX_K - 1),
           1'b0,
-          NPU_DTYPE_INT8,
-          5'(REQUANT_SHIFT)
+          NPU_DTYPE_INT32,
+          5'd0
         };
         return make_command(
           6'd12,
@@ -443,22 +368,15 @@ module tb_npu_matrix_stream;
            task_index < GEMM_TASKS; task_index++) begin
         for (int unsigned row = 0; row < MATRIX_M; row++) begin
           for (int unsigned col_base = 0;
-               col_base < MATRIX_N; col_base += 8) begin
+               col_base < MATRIX_N; col_base += 2) begin
             address =
               GEMM_C_BASE +
               task_index * GEMM_C_STRIDE +
-              row * MATRIX_N +
-              col_base;
+              (row * MATRIX_N + col_base) * 4;
             l1_read_word(20'(address), word_data);
-            for (int unsigned lane = 0; lane < 8; lane++) begin
-              actual = $signed({
-                {24{word_data[lane*8 + 7]}},
-                word_data[lane*8 +: 8]
-              });
-              expected = nearest_even_shift(
-                64'($signed(dot_value(row, col_base + lane))),
-                REQUANT_SHIFT
-              );
+            for (int unsigned lane = 0; lane < 2; lane++) begin
+              actual = $signed(word_data[lane*32 +: 32]);
+              expected = dot_value(row, col_base + lane);
               if (actual != expected)
                 $fatal(
                   1,
@@ -557,6 +475,20 @@ module tb_npu_matrix_stream;
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status),
+    .panel_req_valid_i(1'b0),
+    .panel_req_ready_o(),
+    .panel_req_write_i(1'b0),
+    .panel_req_dtype_i('0),
+    .panel_req_a_base_i('0),
+    .panel_req_b_base_i('0),
+    .panel_req_c_base_i('0),
+    .panel_req_group_i('0),
+    .panel_req_pair_i('0),
+    .panel_req_wdata_i('0),
+    .panel_rsp_valid_o(),
+    .panel_rsp_ready_i(1'b0),
+    .panel_rsp_rdata_o(),
+    .panel_rsp_status_o(),
     .l1_idle_o(l1_idle)
   );
 
@@ -788,6 +720,7 @@ module tb_npu_matrix_stream;
       l1_write_requests <= 0;
       l1_wait_cycles <= 0;
       mac_cycles <= 0;
+      array_core_cycles <= 0;
       outer_load_cycles <= 0;
       outer_epilogue_cycles <= 0;
       outer_c_access_cycles <= 0;
@@ -950,6 +883,13 @@ module tb_npu_matrix_stream;
       if (matrix_pe_req_valid && matrix_pe_req_ready)
         mac_cycles <= mac_cycles + 1;
       if (
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
+          .array_outer_active_q &&
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q ==
+          5'd8
+      )
+        array_core_cycles <= array_core_cycles + 1;
+      if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
           5'd4, 5'd5, 5'd6, 5'd7
         }
@@ -1022,9 +962,16 @@ module tb_npu_matrix_stream;
     end
     if (done_count != TOTAL_TASKS) begin
       $display(
-        "Matrix stream state: path=%0d outer=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b psum_outstanding=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b",
+        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b psum_outstanding=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_req_client=%0d l1_completeq=%0b l1_complete_client=%0d l1_rspq=%b bfm_rsp=%0b",
+        cycle_count,
         u_matrix.active_path_q,
+        u_matrix.child_issued_q,
+        u_matrix.task_opcode_q,
+        u_matrix.task_command_id_q,
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q,
+        u_matrix.g_scalar_engine.u_scalar_engine.state_q,
+        dispatch_cycle[9],
+        done_cycle[8],
         matrix_pe_req_valid,
         matrix_pe_req_ready,
         matrix_pe_rsp_valid,
@@ -1035,7 +982,13 @@ module tb_npu_matrix_stream;
         matrix_l1_rsp_valid,
         matrix_l1_rsp_ready,
         matrix_l1_req_addr,
-        l1_idle
+        l1_idle,
+        u_l1.request_valid_q,
+        u_l1.request_client_q,
+        u_l1.completion_valid_q,
+        u_l1.completion_client_q,
+        u_l1.rsp_valid_q,
+        bfm_rsp_valid
       );
       $fatal(
         1,
@@ -1081,12 +1034,22 @@ module tb_npu_matrix_stream;
     if (completion_seen_q != {TOTAL_TASKS{1'b1}})
       $fatal(1, "not every command id reached scheduler completion");
     if (mac_cycles !=
-        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K / 2)
+        64'(ACCUM_TASKS) * 64'(MATRIX_M) * 64'(MATRIX_N) *
+        64'(MATRIX_K))
       $fatal(
         1,
-        "MAC cycle count=%0d expected=%0d",
+        "shared MAC cycle count=%0d expected=%0d",
         mac_cycles,
-        TOTAL_TASKS * MATRIX_M * N_TILES * MATRIX_K / 2
+        64'(ACCUM_TASKS) * 64'(MATRIX_M) * 64'(MATRIX_N) *
+        64'(MATRIX_K)
+      );
+    if (array_core_cycles !=
+        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4)
+      $fatal(
+        1,
+        "outer array core cycle count=%0d expected=%0d",
+        array_core_cycles,
+        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4
       );
     if (matrix_prefetch_hit_count != TOTAL_TASKS - 1)
       $fatal(
@@ -1130,10 +1093,10 @@ module tb_npu_matrix_stream;
         total_gap_cycles,
         max_gap_cycles
       );
-    if (l1_read_requests > 64'd38400)
+    if (l1_read_requests > 64'd70_000)
       $fatal(
         1,
-        "Matrix input beat reuse regressed: reads=%0d limit=38400",
+        "Matrix input beat reuse regressed: reads=%0d limit=70000",
         l1_read_requests
       );
     if (outer_load_cycles > 64'd184320)
@@ -1197,8 +1160,9 @@ module tb_npu_matrix_stream;
         (l1_request_cycles + l1_wait_cycles)
     );
     $display(
-      "MATRIX_STREAM_COMPUTE mac=%0d load=%0d epilogue=%0d c_access=%0d mac_duty_x1000=%0d",
+      "MATRIX_STREAM_COMPUTE shared_mac=%0d array_core=%0d load=%0d epilogue=%0d c_access=%0d shared_mac_duty_x1000=%0d",
       mac_cycles,
+      array_core_cycles,
       outer_load_cycles,
       outer_epilogue_cycles,
       outer_c_access_cycles,

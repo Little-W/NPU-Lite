@@ -64,6 +64,10 @@ module npu_inline_desc_decode (
   logic [31:0] mask_mode;
   logic [63:0] aux_addr;
   logic [63:0] beta_addr;
+  logic [31:0] direct_m;
+  logic [31:0] direct_n;
+  logic [31:0] direct_k;
+  logic [31:0] direct_group_count;
 
   function automatic logic [2:0] dtype_bytes_value(
     input logic [1:0] dtype
@@ -244,6 +248,14 @@ module npu_inline_desc_decode (
   endfunction
 
   always_comb begin
+    direct_m = {26'd0, cmd_i[37:32]} + 1'b1;
+    direct_n = {26'd0, cmd_i[31:26]} + 1'b1;
+    direct_k = {23'd0, cmd_i[25:17]} + 1'b1;
+    direct_group_count =
+      cmd_i[81:80] == NPU_DTYPE_INT8
+        ? (direct_k + 32'd3) >> 2
+        : direct_k;
+
     matrix_src_dtype = cmd_i[81:80];
     if (cmd_i[127:122] == 6'd13) begin
       batch_count = {1'b0, cmd_i[37:32]} + 7'd1;
@@ -668,6 +680,53 @@ module npu_inline_desc_decode (
             mul_input_dtype_valid(src_dtype) &&
             npu_dtype_valid(dst_dtype);
         end
+      end
+
+      6'd35: begin
+        src_dtype = header_dtype;
+        src1_dtype = header_dtype;
+        src2_dtype = NPU_DTYPE_INT32;
+        dst_dtype = NPU_DTYPE_INT32;
+        numeric_cfg[1:0] = src_dtype;
+        numeric_cfg[3:2] = src1_dtype;
+        numeric_cfg[5:4] = src2_dtype;
+        numeric_cfg[7:6] = dst_dtype;
+        numeric_cfg[12] = 1'b1;
+
+        valid_o = valid_o &&
+          mul_input_dtype_valid(src_dtype) &&
+          direct_m >= 32'd16 && direct_m <= 32'd64 &&
+          direct_n >= 32'd16 && direct_n <= 32'd64 &&
+          direct_k != 0 && direct_k <= 32'd511 &&
+          direct_m[3:0] == 0 && direct_n[3:0] == 0 &&
+          payload[16:0] == 17'd0;
+
+        desc_flat_o[39:32] = 8'd0;
+        desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);
+        desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
+        desc_flat_o[256 +: 64] = lref14_addr(payload[51:38]);
+        desc_flat_o[448 +: 32] = numeric_cfg;
+        desc_flat_o[16'h40 * 8 +: 32] = direct_m;
+        desc_flat_o[16'h44 * 8 +: 32] = direct_n;
+        desc_flat_o[16'h48 * 8 +: 32] = direct_k;
+        desc_flat_o[16'h4c * 8 +: 32] = 32'd1;
+        desc_flat_o[16'h50 * 8 +: 32] = 32'd16;
+        desc_flat_o[16'h54 * 8 +: 32] = 32'd16;
+        desc_flat_o[16'h58 * 8 +: 32] =
+          src_dtype == NPU_DTYPE_INT8 ? 32'd4 : 32'd1;
+        desc_flat_o[16'h5c * 8 +: 32] = 32'h0000_0080;
+        desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
+        desc_flat_o[16'h64 * 8 +: 32] =
+          src_dtype == NPU_DTYPE_INT8
+            ? (direct_group_count << 6)
+            : (direct_group_count << 5);
+        desc_flat_o[16'h68 * 8 +: 32] = 32'd1024;
+        desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
+        desc_flat_o[16'h90 * 8 +: 8] =
+          src_dtype == NPU_DTYPE_INT8 ? 8'd7 : 8'd9;
+        desc_flat_o[16'h91 * 8 +: 8] =
+          src_dtype == NPU_DTYPE_INT8 ? 8'd8 : 8'd10;
+        desc_flat_o[16'h92 * 8 +: 8] = 8'd11;
       end
 
       6'd13: begin

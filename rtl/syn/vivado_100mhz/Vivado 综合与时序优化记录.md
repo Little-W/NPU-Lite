@@ -112,14 +112,13 @@ L1 的 16 个 bank 各使用 16 个 RAMB36E1，大容量 L1 存储由 Block RAM 
 
 ## 4. 已实施的 RTL 调整
 
-### 4.1 DiP 矩阵计算路径
+### 4.1 外积 PE 矩阵计算路径
 
-- Matrix Engine 为适合 DiP 的矩阵任务选择 DiP 脉动阵列，其他任务仍可进入标量执行单元。
-- `dip_simd_dot_product` 将基础乘法、分组重组和加法树分到连续寄存阶段，避免乘法和宽加法全部落在一个周期。
-- 16 个 4×4 基础乘法器按照数据类型复用：INT16 每次形成 1 个乘积，INT8 每次形成 4 个乘积，INT4 每次形成 16 个乘积。
-- PE 累加器按照数据类型分段：INT16 使用 64-bit 累加，INT8 使用两组 32-bit 累加，INT4 使用四组 16-bit 累加。这样不会让某个分段的进位进入相邻分段。
-- DiP 结果以完整的 16 列部分和向量在计算路径中保存。该向量的单行位宽超过一个 BRAM 读写端口可直接提供的位宽，因此不把它伪装成 RAM；需要长期保存的数据由带时钟读端口的独立 RAM 模块承担。
-- 分段累加器改为直接表达 64-bit、两组 32-bit 或四组 16-bit 加法，便于综合工具使用 FPGA 的进位资源。
+- 常规 `GEMM` 由 `16×16` 外积 PE 阵列处理；阵列共有 256 个 PE。
+- 每个 PE 含 4 个直接 INT8×INT8 乘法器。INT8 模式在一个计算周期处理 4 个 K 方向元素并累计到 INT24；INT16 模式将四个字节部分乘积组合为一个 INT16×INT16 结果并累计到 INT48。
+- A 操作数按行送入 PE，B 操作数按列送入 PE。完整 `16×16` 输出块的 256 个 PE 可在同一个计算周期工作。
+- 局部部分和保存、读取与标量矩阵请求继续通过共享 MAC 和局部部分和存储单元完成。
+- 本文现有综合数字来自旧 RTL 快照，不能用于评价该外积 PE 阵列。更新后的综合与布局布线报告需要重新生成后再填入本文。
 
 ### 4.2 Matrix 标量执行单元
 
@@ -199,7 +198,7 @@ WNS 从基线综合后的 `-58.981 ns` 改善到 `-4.037 ns`。该结果仍不�
 | `u_l1buf` | `1769` | `341` | `256` | `0` | `0` |
 | `u_cmd_frontend` | `886` | `1164` | `0` | `0` | `0` |
 
-L1 仍使用 256 个 RAMB36E1，L1 内没有 RAMB18E1、LUTRAM 或 `memory_q` 数据触发器。新增的 14 个 RAMB36E1 和 1 个 RAMB18E1 位于 Matrix Engine 的 DiP 结果暂存数组。顶层 DSP 报告值为 `133`。
+L1 仍使用 256 个 RAMB36E1，L1 内没有 RAMB18E1、LUTRAM 或 `memory_q` 数据触发器。该轮 Matrix 资源来自旧矩阵实现，顶层 DSP 报告值为 `133`；它不是当前外积 PE 阵列的资源结果。
 
 ### 5.3 各层级最差 setup 路径
 
@@ -207,7 +206,7 @@ L1 仍使用 256 个 RAMB36E1，L1 内没有 RAMB18E1、LUTRAM 或 `memory_q` �
 
 | 起点层级 | Slack | 数据路径延迟 | 逻辑级数 | 路径摘要 |
 |---|---:|---:|---:|---|
-| Matrix | `-4.037 ns` | `13.796 ns` | `31` | DiP 乘积贡献寄存器到同一 PE 的 64-bit 部分和寄存器 |
+| Matrix | `-4.037 ns` | `13.796 ns` | `31` | 旧矩阵阵列的乘积贡献寄存器到 PE 的 64-bit 部分和寄存器 |
 | Vector | `-2.740 ns` | `12.121 ns` | `14` | Vector 列地址计算经过 DSP 与地址选择后到 L1 Block RAM 使能 |
 | Command Frontend | `-2.671 ns` | `12.430 ns` | `25` | 命令 FIFO 数据经过指令检查和 Event 选择后到 Scheduler Event 状态 |
 | Complex | `-1.960 ns` | `11.719 ns` | `27` | EXP 舍入整数寄存器经过宽移位和选择后到工作寄存器 |
@@ -216,7 +215,7 @@ L1 仍使用 256 个 RAMB36E1，L1 内没有 RAMB18E1、LUTRAM 或 `memory_q` �
 | DMA | `+1.492 ns` | `7.889 ns` | `9` | DMA 状态经过 L1 仲裁选择后到 Block RAM 使能 |
 | L1 | `+1.927 ns` | `7.454 ns` | `9` | 待读客户端寄存器经过 bank 选择后到 Block RAM 使能 |
 
-顶层最差路径是 DiP PE 内的 64-bit 部分和加法。下一组路径是 Matrix 标量执行单元 `k_q` 到 L1 Block RAM 使能，Slack 为 `-2.890 ns`、数据路径延迟为 `12.272 ns`、逻辑级数为 `15`。第 4 节记录的分段加法、B 地址寄存、Vector 写动作寄存、指令接收暂存、Control 执行暂存、EXP 多级舍入和 L1 静态客户端响应，分别针对这些路径继续拆分。
+该轮顶层最差路径位于旧矩阵阵列的 64-bit 部分和加法。下一组路径是 Matrix 标量执行单元 `k_q` 到 L1 Block RAM 使能，Slack 为 `-2.890 ns`、数据路径延迟为 `12.272 ns`、逻辑级数为 `15`。第 4 节记录的分段加法、B 地址寄存、Vector 写动作寄存、指令接收暂存、Control 执行暂存、EXP 多级舍入和 L1 静态客户端响应，分别针对这些路径继续拆分。
 
 ## 6. `build_pipeline_round3_synth` 综合结果
 
@@ -256,7 +255,7 @@ round3 在相同器件、时钟周期、Vivado 版本和进程数下运行。本
 | DMA | `+1.991 ns` | `7.591 ns` | `24` | DMA 操作码经过地址计算和错误选择后到故障地址寄存器使能 |
 | L1 | `+2.378 ns` | `7.003 ns` | `9` | 轮询客户端寄存器经过 bank 选择后到 Block RAM 使能 |
 
-round2 的 DiP PE 累加路径不再是顶层最差路径，Vector、Command Frontend、Scheduler、AXI Slave Frontend、DMA 和 L1 的层级最差 Slack 均得到改善。round3 的前三条剩余路径集中在 Matrix、Complex 和 Vector 的 L1 地址请求。
+round2 的旧矩阵 PE 累加路径不再是顶层最差路径，Vector、Command Frontend、Scheduler、AXI Slave Frontend、DMA 和 L1 的层级最差 Slack 均得到改善。round3 的前三条剩余路径集中在 Matrix、Complex 和 Vector 的 L1 地址请求。
 
 ### 6.3 round3 报告产生后继续实施的调整
 
@@ -330,21 +329,6 @@ Out-of-Context 工程没有 SoC 顶层的真实时钟缓冲位置、芯片引脚
 
 针对上述路径的进一步拆分已经写入 RTL，下一次综合与最终布局布线的数字必须从实际报告填入第 7 节。在最终布线报告生成之前，本文不声明 100 MHz 已经满足。
 
-## 11. `DIP_ARRAY_N=16` 面积配置结果
+## 11. 当前外积 PE 阵列的综合记录
 
-当前顶层保留 `DIP_ARRAY_N=16` 的配置入口。为控制资源使用，`npu_matrix_dip_engine` 在顶层集成时采用可复用的 4×4 物理算术 tile，外部矩阵任务仍按 16×16 默认参数分段调度；独立 `dip_gemm_core` 支持 `ARRAY_N=16` 的功能验证。Vivado post-synthesis 使用 `xc7a200tfbg484-3`、100 MHz 时钟约束，报告目录为 `/tmp/npu_folded_final`。
-
-| 资源或时序指标 | post-synthesis 结果 |
-|---|---:|
-| Slice LUTs | 37,096 / 134,600（27.56%） |
-| Slice Registers | 25,416 / 269,200（9.44%） |
-| Block RAM Tile | 267.5 / 365（73.29%） |
-| DSP | 71 / 740（9.59%） |
-| Setup WNS | +0.058 ns |
-| Setup TNS | 0 ns |
-| Setup 失败端点 | 0 |
-| Hold WHS | -0.010 ns |
-| Hold THS | -1.088 ns |
-| Hold 失败端点 | 127 |
-
-L1 存储检查结果为 256 个 RAMB36、0 个 RAMB18、0 个 LUTRAM；其余小型控制存储包含 1,536 个 LUTRAM 原语。面积结果低于 40,000 LUT，setup 满足 100 MHz 约束；hold 仍需在布局布线阶段结合时钟树和局部布线继续处理。此次资源统计对应当前 RTL 和当前参数配置，不能替代最终布局布线报告。
+当前 RTL 默认使用 `16×16` 外积 PE 阵列。旧阵列的综合与时序数字已不适用，不能用于说明当前面积或时钟结果。后续运行 Vivado 时，应在本节记录 `npu_single_core_top` 的 Slice LUT、Slice Register、Block RAM Tile、DSP、setup WNS/TNS 与 hold WHS/THS，并核对 L1 大容量存储是否由同步读取 Block RAM 实现。

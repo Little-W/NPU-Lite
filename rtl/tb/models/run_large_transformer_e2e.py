@@ -38,6 +38,7 @@ class FixtureProfile:
     l1_reload_task_count: int | None = None
     l1_spill_task_count: int | None = None
     require_nonzero_system_base: bool = False
+    allow_output_alias: bool = False
 
 
 PROFILES = {
@@ -130,6 +131,28 @@ PROFILES = {
         system_memory_bytes=2 << 20,
         result_prefix="TB_LARGE_MATRIX_TRANSFORMER_E2E_PASS",
     ),
+    "tvm_large_matrix": FixtureProfile(
+        name="tvm_large_matrix",
+        command_minimum=2000,
+        command_capacity=8192,
+        batch_capacity=1024,
+        weight_bytes=65600,
+        input_bytes=65536,
+        probe_bytes=16384,
+        logits_bytes=512,
+        command_id_reuse=True,
+        parameters=4194304,
+        tokens=64,
+        width=64,
+        heads=1,
+        head_width=64,
+        ffn_width=1024,
+        estimated_macs=4194304,
+        l1_bytes=1 << 20,
+        system_memory_bytes=2 << 20,
+        result_prefix="TB_TVM_LARGE_MATRIX_E2E_PASS",
+        allow_output_alias=True,
+    ),
 }
 
 
@@ -143,6 +166,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--run", type=Path)
     parser.add_argument("--perf-report", type=Path)
+    parser.add_argument("--dpi-reference-only", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -453,7 +477,11 @@ def validate_fixture(
     probe_end = probe_begin + int(manifest["probe_bytes"])
     logits_begin = int(manifest["logits_ddr"])
     logits_end = logits_begin + int(manifest["logits_bytes"])
-    if probe_begin < logits_end and logits_begin < probe_end:
+    if (
+        not profile.allow_output_alias
+        and probe_begin < logits_end
+        and logits_begin < probe_end
+    ):
         raise RuntimeError("encoder and logits output tensors overlap")
     return manifest, paths
 
@@ -489,7 +517,7 @@ def build_performance_report(
         "dma": "TB_LARGE_TRANSFORMER_PERF_DMA",
         "complex": "TB_LARGE_TRANSFORMER_PERF_COMPLEX",
         "matrix": "TB_LARGE_TRANSFORMER_PERF_MATRIX",
-        "dip": "TB_LARGE_TRANSFORMER_PERF_DIP",
+        "pe_array": "TB_LARGE_TRANSFORMER_PERF_PE_ARRAY",
         "outer": "TB_LARGE_TRANSFORMER_PERF_OUTER",
         "epilogue": "TB_LARGE_TRANSFORMER_PERF_EPILOGUE",
         "result": profile.result_prefix,
@@ -576,10 +604,21 @@ def build_performance_report(
     dma = counters["dma"]
     complex_states = counters["complex"]
     matrix = counters["matrix"]
-    dip = counters["dip"]
+    pe_array = counters["pe_array"]
     outer = counters["outer"]
     epilogue = counters["epilogue"]
     cycles = window["cycles"]
+    if pe_array["e2e_cycles"] != cycles:
+        raise RuntimeError("PE array profile window does not match E2E window")
+    if (
+        pe_array["compute_cycles"] > pe_array["task_cycles"]
+        or pe_array["task_cycles"] > cycles
+        or pe_array["active_pe_slots"]
+        > pe_array["available_pe_slots"]
+        or pe_array["dispatches"]
+        > int(manifest["matrix_operations"])
+    ):
+        raise RuntimeError("PE array counters are inconsistent")
     for engine_name in ("dma", "matrix", "vector", "complex"):
         expected_dispatches = int(
             manifest[f"{engine_name}_operations"]
@@ -792,8 +831,18 @@ def build_performance_report(
             "matrix_outer_path_of_matrix_active": safe_ratio(
                 matrix["outer_path"], matrix_active
             ),
-            "dip_active_pe_slots_of_capacity": safe_ratio(
-                dip["active_pe_slots"], dip["capacity_pe_slots"]
+            "pe_compute_of_complete_e2e": safe_ratio(
+                pe_array["compute_cycles"], cycles
+            ),
+            "pe_active_slots_of_complete_e2e_capacity": safe_ratio(
+                pe_array["active_pe_slots"], cycles * 256
+            ),
+            "pe_compute_of_direct_matrix_task": safe_ratio(
+                pe_array["compute_cycles"], pe_array["task_cycles"]
+            ),
+            "pe_spatial_utilization_while_computing": safe_ratio(
+                pe_array["active_pe_slots"],
+                pe_array["available_pe_slots"],
             ),
             "matrix_l1_request_wait": safe_ratio(
                 matrix_l1_waits, matrix_l1_requests
@@ -856,11 +905,12 @@ def build_performance_report(
             "outer_epilogue": outer["epilogue"],
             "outer_c_access": outer_c_access_cycles,
             "outer_control": outer_control_cycles,
-            "dip_active_cycles": dip["active_cycles"],
-            "dip_a_row_issues": dip["a_row_issues"],
-            "dip_b_row_issues": dip["b_row_issues"],
-            "dip_active_pe_slots": dip["active_pe_slots"],
-            "dip_capacity_pe_slots": dip["capacity_pe_slots"],
+            "pe_array_task": pe_array["task_cycles"],
+            "pe_array_compute": pe_array["compute_cycles"],
+            "pe_array_active_slots": pe_array["active_pe_slots"],
+            "pe_array_available_slots": pe_array[
+                "available_pe_slots"
+            ],
             "dma_setup": dma_setup_cycles,
             "dma_data_loop": dma_data_cycles,
             "complex_address": complex_address_cycles,
@@ -897,6 +947,7 @@ def run_simulator(
     paths: dict[str, Path],
     perf_report: Path | None,
     profile: FixtureProfile,
+    dpi_reference_only: bool,
 ) -> None:
     arguments = [
         str(binary.resolve()),
@@ -931,6 +982,8 @@ def run_simulator(
         f"+DMA_COMMAND_COUNT={manifest['dma_command_count']}",
         f"+L1_ALLOCATION_END={manifest['l1_allocation_end']}",
     ]
+    if dpi_reference_only:
+        arguments.append("+TVM_DPI_REFERENCE_ONLY")
     process = subprocess.Popen(
         arguments,
         stdout=subprocess.PIPE,
@@ -949,6 +1002,11 @@ def run_simulator(
     return_code = process.wait()
     if return_code != 0:
         raise subprocess.CalledProcessError(return_code, arguments)
+    if dpi_reference_only:
+        marker = "TB_TVM_DPI_REFERENCE_PREFLIGHT_PASS checked_outputs=8"
+        if marker not in output_lines:
+            raise RuntimeError("simulator did not run the TVM DPI preflight")
+        return
     if perf_report is not None:
         report = build_performance_report(
             output_lines, profile, manifest
@@ -975,6 +1033,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     fixture_dir = args.fixture_dir.resolve()
     profile = PROFILES[args.profile]
+    if args.dpi_reference_only and profile.name != "tvm_large_matrix":
+        raise RuntimeError(
+            "--dpi-reference-only is available only for tvm_large_matrix"
+        )
+    if args.dpi_reference_only and args.perf_report is not None:
+        raise RuntimeError(
+            "--dpi-reference-only cannot write a performance report"
+        )
     manifest, paths = validate_fixture(fixture_dir, profile)
     print(
         f"{profile.name}_rtl_fixture "
@@ -988,10 +1054,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.run is not None:
         run_simulator(
-            args.run, manifest, paths, args.perf_report, profile
+            args.run,
+            manifest,
+            paths,
+            args.perf_report,
+            profile,
+            args.dpi_reference_only,
         )
     elif args.perf_report is not None:
         raise RuntimeError("--perf-report requires --run")
+    elif args.dpi_reference_only:
+        raise RuntimeError("--dpi-reference-only requires --run")
     return 0
 
 

@@ -1,0 +1,275 @@
+module npu_dma_engine (
+  input  logic          clk_i,
+  input  logic          reset_n,
+
+  input  logic          task_valid_i,
+  output logic          task_ready_o,
+  input  logic [7:0]    opcode_i,
+  input  logic [11:0]   command_id_i,
+  input  logic [2047:0] desc_i,
+
+  output logic          done_valid_o,
+  input  logic          done_ready_i,
+  output logic [7:0]    done_status_o,
+  output logic [47:0]   done_fault_addr_o,
+  output logic [63:0]   done_progress_o,
+
+  output logic          l1_req_valid_o,
+  input  logic          l1_req_ready_i,
+  output logic          l1_req_write_o,
+  output logic [19:0]   l1_req_addr_o,
+  output logic [63:0]   l1_req_wdata_o,
+  output logic [7:0]    l1_req_wstrb_o,
+  input  logic          l1_rsp_valid_i,
+  output logic          l1_rsp_ready_o,
+  input  logic [63:0]   l1_rsp_rdata_i,
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          mif_req_valid_o,
+  input  logic          mif_req_ready_i,
+  output logic          mif_req_write_o,
+  output logic [47:0]   mif_req_addr_o,
+  output logic [63:0]   mif_req_wdata_o,
+  output logic [7:0]    mif_req_wstrb_o,
+  output logic [7:0]    mif_req_burst_len_o,
+  input  logic          mif_rsp_valid_i,
+  output logic          mif_rsp_ready_o,
+  input  logic [63:0]   mif_rsp_rdata_i,
+  input  logic [2:0]    mif_rsp_status_i
+);
+
+  logic [4:0] dp_state;
+  logic [2047:0] dp_desc;
+  logic [7:0] dp_opcode;
+  logic dp_task_accept;
+  logic dp_shape_start;
+  logic dp_prep_fill;
+  logic dp_read_capture;
+  logic [63:0] dp_read_data;
+  logic dp_convert;
+  logic dp_rmw_capture;
+  logic [63:0] dp_rmw_data;
+  logic dp_write_success;
+  logic dp_burst_error_beat;
+  logic dp_burst_drain;
+  logic dp_stream_complete;
+  logic dp_advance;
+
+  logic stream_start;
+  logic stream_active;
+  logic stream_done;
+  logic stream_error;
+  logic [2:0] stream_error_status;
+  logic [47:0] stream_error_addr;
+
+  logic [7:0] dp_src_space;
+  logic [7:0] dp_dst_space;
+  logic [48:0] dp_current_src_addr;
+  logic [48:0] dp_current_dst_addr;
+  logic dp_source_in_range;
+  logic dp_destination_in_range;
+  logic dp_source_alignment_ok;
+  logic dp_destination_alignment_ok;
+  logic dp_region_valid;
+  logic dp_regions_overlap;
+  logic dp_fast_candidate;
+  logic dp_fast_beat;
+  logic [4:0] dp_fast_beats_remaining;
+  logic dp_fast_row_has_more;
+  logic dp_fast_burst_row_has_more;
+  logic dp_shape_last_bit;
+  logic dp_shape_more_dims;
+  logic dp_shape_zero;
+  logic dp_shape_overflow;
+  logic [63:0] dp_write_data;
+  logic [7:0] dp_write_strb;
+  logic [63:0] dp_progress;
+  logic [1:0] dp_advance_action;
+
+  logic ctrl_l1_req_valid;
+  logic ctrl_l1_req_write;
+  logic [19:0] ctrl_l1_req_addr;
+  logic [63:0] ctrl_l1_req_wdata;
+  logic [7:0] ctrl_l1_req_wstrb;
+  logic ctrl_l1_rsp_ready;
+  logic ctrl_mif_req_valid;
+  logic ctrl_mif_req_write;
+  logic [47:0] ctrl_mif_req_addr;
+  logic [63:0] ctrl_mif_req_wdata;
+  logic [7:0] ctrl_mif_req_wstrb;
+  logic [7:0] ctrl_mif_req_burst_len;
+  logic ctrl_mif_rsp_ready;
+  logic stream_l1_req_valid;
+  logic stream_l1_req_write;
+  logic [19:0] stream_l1_req_addr;
+  logic [63:0] stream_l1_req_wdata;
+  logic [7:0] stream_l1_req_wstrb;
+  logic stream_l1_rsp_ready;
+  logic stream_mif_rsp_ready;
+
+  npu_dma_controller u_controller (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(task_valid_i),
+    .task_ready_o(task_ready_o),
+    .opcode_i(opcode_i),
+    .command_id_i(command_id_i),
+    .desc_i(desc_i),
+    .done_valid_o(done_valid_o),
+    .done_ready_i(done_ready_i),
+    .done_status_o(done_status_o),
+    .done_fault_addr_o(done_fault_addr_o),
+    .l1_req_valid_o(ctrl_l1_req_valid),
+    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_write_o(ctrl_l1_req_write),
+    .l1_req_addr_o(ctrl_l1_req_addr),
+    .l1_req_wdata_o(ctrl_l1_req_wdata),
+    .l1_req_wstrb_o(ctrl_l1_req_wstrb),
+    .l1_rsp_valid_i(stream_active ? 1'b0 : l1_rsp_valid_i),
+    .l1_rsp_ready_o(ctrl_l1_rsp_ready),
+    .l1_rsp_rdata_i(stream_active ? 64'd0 : l1_rsp_rdata_i),
+    .l1_rsp_status_i(stream_active ? 3'd0 : l1_rsp_status_i),
+    .mif_req_valid_o(ctrl_mif_req_valid),
+    .mif_req_ready_i(mif_req_ready_i),
+    .mif_req_write_o(ctrl_mif_req_write),
+    .mif_req_addr_o(ctrl_mif_req_addr),
+    .mif_req_wdata_o(ctrl_mif_req_wdata),
+    .mif_req_wstrb_o(ctrl_mif_req_wstrb),
+    .mif_req_burst_len_o(ctrl_mif_req_burst_len),
+    .mif_rsp_valid_i(stream_active ? 1'b0 : mif_rsp_valid_i),
+    .mif_rsp_ready_o(ctrl_mif_rsp_ready),
+    .mif_rsp_rdata_i(stream_active ? 64'd0 : mif_rsp_rdata_i),
+    .mif_rsp_status_i(stream_active ? 3'd0 : mif_rsp_status_i),
+    .dp_state_o(dp_state),
+    .dp_desc_o(dp_desc),
+    .dp_opcode_o(dp_opcode),
+    .dp_task_accept_o(dp_task_accept),
+    .dp_shape_start_o(dp_shape_start),
+    .dp_prep_fill_o(dp_prep_fill),
+    .dp_read_capture_o(dp_read_capture),
+    .dp_read_data_o(dp_read_data),
+    .dp_convert_o(dp_convert),
+    .dp_rmw_capture_o(dp_rmw_capture),
+    .dp_rmw_data_o(dp_rmw_data),
+    .dp_write_success_o(dp_write_success),
+    .dp_burst_error_beat_o(dp_burst_error_beat),
+    .dp_burst_drain_o(dp_burst_drain),
+    .dp_stream_complete_o(dp_stream_complete),
+    .dp_advance_o(dp_advance),
+    .stream_start_o(stream_start),
+    .stream_done_i(stream_done),
+    .stream_error_i(stream_error),
+    .stream_error_status_i(stream_error_status),
+    .stream_error_addr_i(stream_error_addr),
+    .dp_src_space_i(dp_src_space),
+    .dp_dst_space_i(dp_dst_space),
+    .dp_current_src_addr_i(dp_current_src_addr),
+    .dp_current_dst_addr_i(dp_current_dst_addr),
+    .dp_source_in_range_i(dp_source_in_range),
+    .dp_destination_in_range_i(dp_destination_in_range),
+    .dp_source_alignment_ok_i(dp_source_alignment_ok),
+    .dp_destination_alignment_ok_i(dp_destination_alignment_ok),
+    .dp_region_valid_i(dp_region_valid),
+    .dp_regions_overlap_i(dp_regions_overlap),
+    .dp_fast_candidate_i(dp_fast_candidate),
+    .dp_fast_beat_i(dp_fast_beat),
+    .dp_fast_beats_remaining_i(dp_fast_beats_remaining),
+    .dp_fast_row_has_more_i(dp_fast_row_has_more),
+    .dp_fast_burst_row_has_more_i(dp_fast_burst_row_has_more),
+    .dp_shape_last_bit_i(dp_shape_last_bit),
+    .dp_shape_more_dims_i(dp_shape_more_dims),
+    .dp_shape_zero_i(dp_shape_zero),
+    .dp_shape_overflow_i(dp_shape_overflow),
+    .dp_write_data_i(dp_write_data),
+    .dp_write_strb_i(dp_write_strb),
+    .dp_advance_action_i(dp_advance_action)
+  );
+
+  npu_dma_datapath u_datapath (
+    .clk_i(clk_i),
+    .state_i(dp_state),
+    .desc_i(dp_desc),
+    .opcode_i(dp_opcode),
+    .task_accept_i(dp_task_accept),
+    .shape_start_i(dp_shape_start),
+    .prep_fill_i(dp_prep_fill),
+    .read_capture_i(dp_read_capture),
+    .read_data_i(dp_read_data),
+    .convert_i(dp_convert),
+    .rmw_capture_i(dp_rmw_capture),
+    .rmw_data_i(dp_rmw_data),
+    .write_success_i(dp_write_success),
+    .burst_error_beat_i(dp_burst_error_beat),
+    .burst_drain_i(dp_burst_drain),
+    .stream_complete_i(dp_stream_complete),
+    .advance_i(dp_advance),
+    .src_space_o(dp_src_space),
+    .dst_space_o(dp_dst_space),
+    .current_src_addr_o(dp_current_src_addr),
+    .current_dst_addr_o(dp_current_dst_addr),
+    .source_in_range_o(dp_source_in_range),
+    .destination_in_range_o(dp_destination_in_range),
+    .source_alignment_ok_o(dp_source_alignment_ok),
+    .destination_alignment_ok_o(dp_destination_alignment_ok),
+    .region_valid_o(dp_region_valid),
+    .regions_overlap_o(dp_regions_overlap),
+    .fast_candidate_o(dp_fast_candidate),
+    .fast_beat_o(dp_fast_beat),
+    .fast_beats_remaining_o(dp_fast_beats_remaining),
+    .fast_row_has_more_o(dp_fast_row_has_more),
+    .fast_burst_row_has_more_o(dp_fast_burst_row_has_more),
+    .shape_last_bit_o(dp_shape_last_bit),
+    .shape_more_dims_o(dp_shape_more_dims),
+    .shape_zero_o(dp_shape_zero),
+    .shape_overflow_o(dp_shape_overflow),
+    .write_data_o(dp_write_data),
+    .write_strb_o(dp_write_strb),
+    .progress_o(dp_progress),
+    .advance_action_o(dp_advance_action)
+  );
+
+  npu_dma_system_to_l1_stream u_system_to_l1_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .start_i(stream_start),
+    .dst_addr_i(dp_current_dst_addr[19:0]),
+    .src_addr_i(dp_current_src_addr[47:0]),
+    .beats_i(dp_fast_beats_remaining),
+    .active_o(stream_active),
+    .done_o(stream_done),
+    .error_o(stream_error),
+    .error_status_o(stream_error_status),
+    .error_addr_o(stream_error_addr),
+    .mif_rsp_valid_i(mif_rsp_valid_i),
+    .mif_rsp_ready_o(stream_mif_rsp_ready),
+    .mif_rsp_rdata_i(mif_rsp_rdata_i),
+    .mif_rsp_status_i(mif_rsp_status_i),
+    .l1_req_valid_o(stream_l1_req_valid),
+    .l1_req_ready_i(l1_req_ready_i),
+    .l1_req_write_o(stream_l1_req_write),
+    .l1_req_addr_o(stream_l1_req_addr),
+    .l1_req_wdata_o(stream_l1_req_wdata),
+    .l1_req_wstrb_o(stream_l1_req_wstrb),
+    .l1_rsp_valid_i(l1_rsp_valid_i),
+    .l1_rsp_ready_o(stream_l1_rsp_ready),
+    .l1_rsp_status_i(l1_rsp_status_i)
+  );
+
+  always_comb begin
+    l1_req_valid_o = stream_active ? stream_l1_req_valid : ctrl_l1_req_valid;
+    l1_req_write_o = stream_active ? stream_l1_req_write : ctrl_l1_req_write;
+    l1_req_addr_o = stream_active ? stream_l1_req_addr : ctrl_l1_req_addr;
+    l1_req_wdata_o = stream_active ? stream_l1_req_wdata : ctrl_l1_req_wdata;
+    l1_req_wstrb_o = stream_active ? stream_l1_req_wstrb : ctrl_l1_req_wstrb;
+    l1_rsp_ready_o = stream_active ? stream_l1_rsp_ready : ctrl_l1_rsp_ready;
+    mif_req_valid_o = ctrl_mif_req_valid;
+    mif_req_write_o = ctrl_mif_req_write;
+    mif_req_addr_o = ctrl_mif_req_addr;
+    mif_req_wdata_o = ctrl_mif_req_wdata;
+    mif_req_wstrb_o = ctrl_mif_req_wstrb;
+    mif_req_burst_len_o = ctrl_mif_req_burst_len;
+    mif_rsp_ready_o = stream_active ? stream_mif_rsp_ready : ctrl_mif_rsp_ready;
+  end
+
+  assign done_progress_o = dp_progress;
+endmodule

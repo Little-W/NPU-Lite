@@ -56,7 +56,7 @@ module npu_pipelined_memory_model #(
   assign rsp_status_o = response_status_q[head_q];
   assign response_pop = rsp_valid_o && rsp_ready_i;
 
-  always_comb begin
+  always @* begin
     requested_due =
       cycle_q +
       64'(RESPONSE_LATENCY) +
