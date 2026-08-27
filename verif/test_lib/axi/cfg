@@ -1,0 +1,15 @@
+npu_cmd_fifo
+npu_single_core
+npu_finite_l1_dma
+npu_finite_l1_model
+npu_transformer_e2e
+npu_rnn_e2e
+npu_gru_e2e
+npu_lstm_e2e
+npu_cnn_e2e
+npu_tvm_transformer_e2e
+npu_tvm_rnn_e2e
+npu_tvm_gru_e2e
+npu_tvm_lstm_e2e
+npu_tvm_cnn_e2e
+cov_metrics = line+toggle

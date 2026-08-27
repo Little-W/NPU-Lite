@@ -1,3 +1,0 @@
-+UVM_TESTNAME=axi_tvip_npu_lstm_e2e_test
-+NPU_SINGLE_CORE
-+NPU_MODEL_ARTIFACT_DIR=/home/yusen/opt/axi_tvip_test/generated_models/lstm

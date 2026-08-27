@@ -1,0 +1,4 @@
++COMP+ +define+NPU_FINITE_L1_MODEL_TEST
++UVM_TESTNAME=axi_tvip_npu_finite_l1_model_e2e_test
++NPU_SINGLE_CORE
++NPU_MODEL_ARTIFACT_DIR=/home/etc/FPGA/Transformer_NPU/verif/generated_models/finite_l1_exchange
