@@ -1,0 +1,29 @@
+digraph NPU_MATRIX_VECTOR_SUBMODULES {
+  graph [rankdir=LR, bgcolor="#FFFFFF", pad="0.22", nodesep="0.46", ranksep="0.84", splines=polyline, outputorder=nodesfirst, fontname="Noto Sans CJK SC", fontsize=20, fontcolor="#123B5D", labelloc=t, label="Matrix-Vector Engine 子模块连接"];
+  node [shape=box, style="rounded,filled", margin="0.16,0.11", fontname="Noto Sans CJK SC", fontsize=12, color="#64748B", penwidth=1.3, fillcolor="#F8FAFC", fontcolor="#17324D"];
+  edge [fontname="Noto Sans CJK SC", fontsize=10, color="#2563EB", fontcolor="#334155", penwidth=1.3, arrowsize=0.68];
+  TS [label="TaskScheduler\nMatrix / Vector Task", fillcolor="#E0F2FE", color="#0284C7"];
+  subgraph cluster_mve {
+    label="Matrix-Vector Engine"; fontname="Noto Sans CJK SC"; fontsize=16; color="#93C5FD"; fillcolor="#EFF6FF"; style="rounded,filled"; penwidth=1.4;
+    PATH [label="Matrix 路径选择\nDirect 或 Scalar"];
+    DIRECT [label="Direct Matrix Array\n控制器 / 数据通路\n16×16 PE 阵列", fillcolor="#FEF3C7", color="#D97706"];
+    SCALAR [label="Scalar Matrix\n控制器 / 数据通路\n本地部分和 RAM"];
+    VEC [label="Integer Vector\n控制器 / 数据通路\n两级整数流水", fillcolor="#DBEAFE"];
+    MAC [label="Shared MAC\n轮询控制 / 数据通路\n4 group PE", fillcolor="#FDE68A", color="#D97706"];
+    MEM [label="MV Memory Path\n请求选择 / 两项旁路\n读响应分发", fillcolor="#F3E8FF", color="#7C3AED"];
+    FIFO [label="L1 Request FIFO\n2 项 / 93 bit / 非直通"];
+    PATH -> DIRECT; PATH -> SCALAR;
+    SCALAR -> MAC [dir=both, label="乘法请求 / 返回"];
+    VEC -> MAC [dir=both, label="MUL / FMA"];
+    SCALAR -> MEM [dir=both]; VEC -> MEM [dir=both]; MEM -> FIFO;
+  }
+  L1 [label="L1BUF Controller\n普通端口 / 面板端口", fillcolor="#F3E8FF", color="#7C3AED"];
+  TS -> PATH [label="Matrix"];
+  TS -> VEC [label="Vector"];
+  DIRECT -> L1 [dir=both, label="24-lane 面板"];
+  FIFO -> L1 [label="普通请求"];
+  L1 -> MEM [label="普通响应"];
+  DIRECT -> TS [label="Matrix done"];
+  SCALAR -> TS [label="Matrix done"];
+  VEC -> TS [label="Vector done"];
+}
