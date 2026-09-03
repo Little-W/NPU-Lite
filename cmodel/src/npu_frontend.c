@@ -49,7 +49,9 @@ static int npu_frontend_descriptor_opcode_valid(
                opcode == NPU_COMPLEX_SOFTMAX ||
                opcode == NPU_COMPLEX_NORM ||
                opcode == NPU_COMPLEX_STAT ||
-               opcode == NPU_COMPLEX_ADD_RESCALE;
+               opcode == NPU_COMPLEX_ADD_RESCALE ||
+               opcode == NPU_COMPLEX_MUL_RESCALE ||
+               opcode == NPU_COMPLEX_REQUANTIZE;
     }
     return 0;
 }

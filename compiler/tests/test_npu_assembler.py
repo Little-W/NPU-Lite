@@ -75,14 +75,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 36, 1, 0, 0, "none", "none", "none"
+                    0, 1, 37, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..36"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..37"):
             npu_assembler.encode_command128(
-                0, 1, 37, 1, 0, 0, "none", "none", "none"
+                0, 1, 38, 1, 0, 0, "none", "none", "none"
             )
         with self.assertRaisesRegex(npu_assembler.CompileError, "reserved"):
             npu_assembler.encode_command128(

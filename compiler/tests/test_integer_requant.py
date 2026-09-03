@@ -103,6 +103,38 @@ class IntegerRequantTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x314C4D51)
         self.assertEqual(encoded[32:], bytes(32))
 
+    def test_int32_accumulator_requantization_is_tflite_exact(self) -> None:
+        params = integer_requant.prepare_qrequant_parameters(
+            0.25,
+            0.5,
+            -3,
+            "int8",
+            activation_min=-10,
+            activation_max=10,
+        )
+        self.assertEqual(params.output_multiplier, 1 << 30)
+        self.assertEqual(params.output_shift, 0)
+        self.assertEqual(
+            [
+                integer_requant.reference_qrequant(value, params)
+                for value in (-20, -5, -1, 0, 1, 5, 20)
+            ],
+            [-10, -5, -3, -3, -2, 0, 7],
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x31515251)
+        self.assertEqual(encoded[24:], bytes(40))
+
+    def test_requantization_rejects_left_shift(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "less than one",
+        ):
+            integer_requant.prepare_qrequant_parameters(
+                1.0, 0.5, 0, "int8"
+            )
+
     def test_mul_rejects_unsafe_or_asymmetric_int16_parameters(self) -> None:
         with self.assertRaisesRegex(
             integer_requant.IntegerRequantError,

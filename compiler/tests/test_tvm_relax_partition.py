@@ -184,6 +184,80 @@ class TvmRelaxPartitionTests(unittest.TestCase):
             },
         )
 
+    def test_qdq_matmul_is_partitioned_as_matrix_and_requantize(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        builder = relax.BlockBuilder()
+        left = relax.Var("left", relax.TensorType((2, 4), "int8"))
+        right = relax.const(
+            np.asarray(
+                [[1, 2, 3], [4, -5, 6], [7, 8, 9], [-10, 11, 12]],
+                dtype=np.int8,
+            )
+        )
+        with builder.function("main", [left]):
+            with builder.dataflow():
+                left_f32 = builder.emit(
+                    relax.op.dequantize(
+                        left,
+                        relax.const(np.float32(0.02)),
+                        relax.const(np.int32(0)),
+                        axis=0,
+                    )
+                )
+                right_f32 = builder.emit(
+                    relax.op.dequantize(
+                        right,
+                        relax.const(np.float32(0.03)),
+                        relax.const(np.int32(0)),
+                        axis=0,
+                    )
+                )
+                accumulator = builder.emit(relax.op.matmul(left_f32, right_f32))
+                output = builder.emit(
+                    relax.op.quantize(
+                        accumulator,
+                        relax.const(np.float32(0.01)),
+                        relax.const(np.int32(-3)),
+                        axis=0,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_qdq_matmul_entry",
+                "artifact_key": "test_qdq_matmul_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        self.assertEqual(len(self._external_functions(partitioned)), 1)
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+
+        self.assertEqual(len(descriptions), 1)
+        nodes = descriptions[0]["nodes"]
+        self.assertEqual(
+            [node["composite"] for node in nodes],
+            ["transformer_npu.matmul", "transformer_npu.qrequant"],
+        )
+        self.assertEqual(nodes[0]["outputs"][0]["dtype"], "int32")
+        self.assertEqual(nodes[1]["inputs"], [nodes[0]["name"]])
+        self.assertAlmostEqual(nodes[1]["attrs"]["accumulator_scale"], 0.0006)
+        self.assertEqual(nodes[1]["attrs"]["output_zero_point"], -3)
+
     def test_integer_tflite_add_reaches_qadd_partition(self) -> None:
         assert relax is not None
         assert partition_for_transformer_npu is not None

@@ -206,14 +206,16 @@ module npu_complex_controller (
                    zero_point_enable;
   wire qmul_mode = opcode_q == NPU_COMPLEX_MUL_RESCALE &&
                    zero_point_enable;
+  wire qrequant_mode = opcode_q == NPU_COMPLEX_REQUANTIZE &&
+                       zero_point_enable;
   wire qact_mode = opcode_q == NPU_COMPLEX_ACT &&
                    zero_point_enable;
   wire qsoftmax_mode = opcode_q == NPU_COMPLEX_SOFTMAX &&
                        zero_point_enable;
   wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
                     zero_point_enable;
-  wire qparam_mode = qadd_mode || qmul_mode || qact_mode || qsoftmax_mode ||
-                     qnorm_mode;
+  wire qparam_mode = qadd_mode || qmul_mode || qrequant_mode || qact_mode ||
+                     qsoftmax_mode || qnorm_mode;
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
@@ -315,7 +317,8 @@ module npu_complex_controller (
            opcode == NPU_COMPLEX_NORM ||
            opcode == NPU_COMPLEX_STAT ||
            opcode == NPU_COMPLEX_ADD_RESCALE ||
-           opcode == NPU_COMPLEX_MUL_RESCALE;
+           opcode == NPU_COMPLEX_MUL_RESCALE ||
+           opcode == NPU_COMPLEX_REQUANTIZE;
   endfunction
 
   function automatic logic function_matches(
@@ -335,6 +338,8 @@ module npu_complex_controller (
         return function_value == 12;
       NPU_COMPLEX_MUL_RESCALE:
         return function_value == 13;
+      NPU_COMPLEX_REQUANTIZE:
+        return function_value == 14;
       default:
         return 1'b0;
     endcase
@@ -963,6 +968,7 @@ module npu_complex_controller (
                    (zero_point_enable &&
                     opcode_q != NPU_COMPLEX_ADD_RESCALE &&
                     opcode_q != NPU_COMPLEX_MUL_RESCALE &&
+                    opcode_q != NPU_COMPLEX_REQUANTIZE &&
                     opcode_q != NPU_COMPLEX_ACT &&
                     opcode_q != NPU_COMPLEX_SOFTMAX &&
                     opcode_q != NPU_COMPLEX_NORM) ||
@@ -1028,7 +1034,8 @@ module npu_complex_controller (
           else if (rows != 0 && length == 0 &&
                    !(opcode_q == NPU_COMPLEX_ACT ||
                      opcode_q == NPU_COMPLEX_ADD_RESCALE ||
-                     opcode_q == NPU_COMPLEX_MUL_RESCALE))
+                     opcode_q == NPU_COMPLEX_MUL_RESCALE ||
+                     opcode_q == NPU_COMPLEX_REQUANTIZE))
             fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
           else if (opcode_q == NPU_COMPLEX_STAT &&
                    dst_dtype != NPU_DTYPE_INT32)
@@ -1053,6 +1060,13 @@ module npu_complex_controller (
                     src0_dtype != dst_dtype ||
                     (src0_dtype != NPU_DTYPE_INT8 &&
                      src0_dtype != NPU_DTYPE_INT16)))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (qrequant_mode &&
+                   (scale_mode != 0 || internal_fp32_enable ||
+                    !saturate_enable || overflow_mode != 0 ||
+                    src0_dtype != NPU_DTYPE_INT32 ||
+                    (dst_dtype != NPU_DTYPE_INT8 &&
+                     dst_dtype != NPU_DTYPE_INT16)))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (qact_mode &&
                    (scale_mode != 0 || !internal_fp32_enable ||
@@ -1108,6 +1122,9 @@ module npu_complex_controller (
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (opcode_q == NPU_COMPLEX_MUL_RESCALE &&
                    !qmul_mode)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (opcode_q == NPU_COMPLEX_REQUANTIZE &&
+                   !qrequant_mode)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (((opcode_q == NPU_COMPLEX_ACT && !qact_mode) ||
                     opcode_q == NPU_COMPLEX_SOFTMAX) &&
@@ -1243,6 +1260,33 @@ module npu_complex_controller (
                       qparam_q[7] < -32768 ||
                       qparam_q[7] > 32767 ||
                       qparam_q[6] > qparam_q[7]))
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else
+              start_rows();
+          end else if (qrequant_mode) begin
+            if (qparam_q[0] != 32'h3151_5251 ||
+                qparam_q[2] < 0 ||
+                qparam_q[3] < -31 || qparam_q[3] > 0 ||
+                qparam_q[6] != 0 || qparam_q[7] != 0 ||
+                qparam_q[8] != 0 || qparam_q[9] != 0 ||
+                qparam_q[10] != 0 || qparam_q[11] != 0 ||
+                qparam_q[12] != 0 || qparam_q[13] != 0 ||
+                qparam_q[14] != 0 || qparam_q[15] != 0)
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else if (dst_dtype == NPU_DTYPE_INT8 &&
+                     (qparam_q[1] < -128 || qparam_q[1] > 127 ||
+                      qparam_q[4] < -128 || qparam_q[4] > 127 ||
+                      qparam_q[5] < -128 || qparam_q[5] > 127 ||
+                      qparam_q[4] > qparam_q[5]))
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else if (dst_dtype == NPU_DTYPE_INT16 &&
+                     (qparam_q[1] < -32768 || qparam_q[1] > 32767 ||
+                      qparam_q[4] < -32768 || qparam_q[4] > 32767 ||
+                      qparam_q[5] < -32768 || qparam_q[5] > 32767 ||
+                      qparam_q[4] > qparam_q[5]))
               fail_task(NPU_STATUS_BAD_DESC,
                         {28'd0, qparams_base[19:0]});
             else
@@ -1603,6 +1647,22 @@ module npu_complex_controller (
             else if (qmul_output >
                      $signed({{32{qparam_q[7][31]}}, qparam_q[7]}))
               result_q <= {{32{qparam_q[7][31]}}, qparam_q[7]};
+            else
+              result_q <= qmul_output;
+            state_q <= ST_WRITE_REQ;
+          end else if (qrequant_mode) begin
+            qmul_scaled = qmul_multiply(
+              $signed(src0_value_q[31:0]), qparam_q[2], qparam_q[3]
+            );
+            qmul_output =
+              {{32{qmul_scaled[31]}}, qmul_scaled} +
+              {{32{qparam_q[1][31]}}, qparam_q[1]};
+            if (qmul_output <
+                $signed({{32{qparam_q[4][31]}}, qparam_q[4]}))
+              result_q <= {{32{qparam_q[4][31]}}, qparam_q[4]};
+            else if (qmul_output >
+                     $signed({{32{qparam_q[5][31]}}, qparam_q[5]}))
+              result_q <= {{32{qparam_q[5][31]}}, qparam_q[5]};
             else
               result_q <= qmul_output;
             state_q <= ST_WRITE_REQ;

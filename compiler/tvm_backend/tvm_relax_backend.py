@@ -221,6 +221,8 @@ _OP_ALIASES = {
     "mul": "Mul",
     "qmul": "Mul",
     "multiply": "Mul",
+    "requantize": "Requantize",
+    "qrequant": "Requantize",
     "relu": "ReLU",
     "tanh": "Tanh",
     "qtanh": "Tanh",
@@ -435,6 +437,15 @@ def _node_attributes(
             "activation_min",
             "activation_max",
         },
+        "Requantize": {
+            "out_dtype",
+            "output_dtype",
+            "accumulator_scale",
+            "output_scale",
+            "output_zero_point",
+            "activation_min",
+            "activation_max",
+        },
         "ReLU": {"scale"},
         "Softmax": {
             "axis",
@@ -538,7 +549,34 @@ def _node_attributes(
                 f"is {parsed}, but output tensor uses {destination.dtype}",
             )
 
-    if op_type == "MatMul":
+    if op_type == "Requantize":
+        attrs["output_dtype"] = destination.dtype
+        for field in ("accumulator_scale", "output_scale"):
+            attrs[field] = _float(attrs.get(field), f"{location}.attrs.{field}")
+            if attrs[field] <= 0.0:
+                raise _error(f"{location}.attrs.{field}", "must be positive")
+        dtype_min, dtype_max = (
+            (-128, 127)
+            if destination.dtype == "int8"
+            else (-32768, 32767)
+        )
+        for field in ("output_zero_point", "activation_min", "activation_max"):
+            if field in attrs:
+                attrs[field] = _integer(
+                    attrs[field], f"{location}.attrs.{field}", dtype_min, dtype_max
+                )
+        if "output_zero_point" not in attrs:
+            raise _error(
+                f"{location}.attrs.output_zero_point", "is required"
+            )
+        if attrs.get("activation_min", dtype_min) > attrs.get(
+            "activation_max", dtype_max
+        ):
+            raise _error(
+                f"{location}.attrs",
+                "activation_min must not exceed activation_max",
+            )
+    elif op_type == "MatMul":
         attrs["output_dtype"] = destination.dtype
         attrs["output_shift"] = _integer(
             attrs.get("output_shift", 0),
@@ -964,12 +1002,28 @@ def _validate_node(
         "Sigmoid": 1,
         "LayerNorm": 3,
         "RMSNorm": 2,
+        "Requantize": 1,
     }[op_type]
     if len(source) != expected_inputs:
         raise _error(
             f"{location}.inputs",
             f"{op_type} requires {expected_inputs} inputs",
         )
+
+    if op_type == "Requantize":
+        if source[0].dtype != "int32":
+            raise _error(location, "Requantize input must use int32")
+        if destination.dtype not in SUPPORTED_DATA_DTYPES:
+            raise _error(
+                location,
+                "Requantize output must use int8 or int16",
+            )
+        if destination.shape != source[0].shape:
+            raise _error(
+                f"{location}.outputs[0].shape",
+                "must preserve the input shape",
+            )
+        return
 
     if op_type == "MatMul":
         left, right = source
@@ -1293,6 +1347,31 @@ def relax_function_to_model_document(
                     attributes["input0_zero_point"],
                     attributes["input1_scale"],
                     attributes["input1_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    activation_min=attributes.get("activation_min"),
+                    activation_max=attributes.get("activation_max"),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type == "Requantize":
+            parameter_name = f"__qrequant_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qrequant_parameters(
+                    attributes["accumulator_scale"],
                     attributes["output_scale"],
                     attributes["output_zero_point"],
                     destination.dtype,

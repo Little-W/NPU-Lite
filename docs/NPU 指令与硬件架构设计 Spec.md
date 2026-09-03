@@ -896,7 +896,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～36；其中 11、29、31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～37；其中 11、29、31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1043,8 +1043,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K | 专用 16×16 阵列矩阵乘法。A/B 为 INT8 或 INT16，C 为 INT32；M、N 为 16～64 的 16 整数倍，K 为 1～511；不支持 bias、外部部分和和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
+| `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 把 Matrix 的 INT32 累加结果按 Q31 乘数、移位和输出 zero point 重量化为 INT8 或 INT16，并执行目标限幅。 |
 
-数值 37～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND`、`COMPLEX_ROPE` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 38～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND`、`COMPLEX_ROPE` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 ### 6.7 操作专有 payload 位域
 
@@ -1230,6 +1231,7 @@ CME 公共 payload：
 | `COMPLEX_ADD_RESCALE`，幂指数模式 | `[18:15] src0_scale_exp`，`[14:11] src1_scale_exp`，`[10:7] dst_scale_exp`，`[6:5] dst_dtype`，`[4:1]=0`，`[0]=0` |
 | `COMPLEX_ADD_RESCALE`，整数定点模式 | `[18:3] qparams`的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
 | `COMPLEX_MUL_RESCALE` | `[18:3] qparams` 的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
+| `COMPLEX_REQUANTIZE` | `[18:3] qparams` 的 `LREF16`，`[2:1] dst_dtype`，`[0]=1` |
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
@@ -1242,6 +1244,8 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 `COMPLEX_ADD_RESCALE` 的 `[0]` 选择数值路径。编码 0 表示幂指数模式，必须使用上表中的三个 signed4 scale 指数，两个输入 dtype 必须相同，目标 dtype 可独立选择 INT8、INT16 或 INT32。编码 1 表示整数定点模式，三个张量必须使用同一 INT8 或 INT16 数据格式；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的定点数值参数记录。`src1_broadcast` 沿用 Integer Vector 广播编码：0 为 `[rows][length]`，1 为标量，2 为 `[rows][1]`，3 为 `[1][length]`。第一输入和目标张量始终为 `[rows][length]`。
 
 `COMPLEX_MUL_RESCALE` 只使用整数定点模式，`[0]` 必须为 1；三个张量必须使用同一 INT8 或 INT16 数据格式。`qparams` 的地址和 `src1_broadcast` 编码与 `COMPLEX_ADD_RESCALE` 整数定点模式相同。该指令不得选择幂指数模式或软件可见 FP32 张量。
+
+`COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT32，`dst_dtype` 必须为 INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
 
 ### 6.8 字段检查和错误处理
 
@@ -1414,9 +1418,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～36` 中已经启用的值可以继续处理；
+- `opcode=0～37` 中已经启用的值可以继续处理；
 - 未启用的 11、29、31 返回 `ILLEGAL_OPCODE`；
-- `opcode=37～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=38～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -3601,7 +3605,7 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE 和 MUL_RESCALE 则使用 offset、Q31 乘数和二进制移位计算。结果均写回 INT8、INT16 或 INT32，其中 FP32 只存在于 CME 寄存器和共享数学单元内，不写成软件可见张量。
+Complex Math Engine（CME）接收整数张量。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。结果均写回 INT8、INT16 或 INT32，其中 FP32 只存在于 CME 寄存器和共享数学单元内，不写成软件可见张量。
 
 CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂数学执行单元逐元素控制 L1 访问；顺序数学单元一次只接受一个数学请求；其中所有 FP32 加、减、乘共用一个顺序 FP32 算术单元。复合函数由显式微状态依次调用 Exp、Reciprocal、ReciprocalSqrt 和基础 ALU 运算。
 
@@ -3617,7 +3621,7 @@ CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂�
 | --- | --- | ---: | --- |
 | `clk_i`、`reset_n` | Input | 各 1 | Core 时钟与低有效异步复位 |
 | `task_valid_i`、`task_ready_o` | Input/Output | 各 1 | 任务握手；ready 仅在 `ST_IDLE` 为 1 |
-| `opcode_i` | Input | 8 | `0x80`、`0x81`、`0x82`、`0x84`、`0x86` 或 `0x87` |
+| `opcode_i` | Input | 8 | `0x80`、`0x81`、`0x82`、`0x84`、`0x86`、`0x87` 或 `0x88` |
 | `command_id_i` | Input | 12 | 内部任务编号 |
 | `desc_i` | Input | 2048 | CME 发射暂存提供的当前任务 Task Context |
 | `done_valid_o`、`done_ready_i` | Output/Input | 各 1 | 完成握手 |
@@ -3654,7 +3658,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x40` | `rows` | 32 | 行数 |
 | `0x44` | `length` | 32 | 每行元素数 |
 | `0x48` | `valid_length` | 32 | 公开指令固定等于 `length` |
-| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法 |
+| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化 |
 | `0x50` | `src0_row_stride` | 32 | 主输入连续一行的字节数 |
 | `0x54` | `src1_row_stride` | 32 | ADD_RESCALE、MUL_RESCALE 为连续一行字节数；Norm 参数为 0 |
 | `0x58` | `src2_row_stride` | 32 | 公开指令固定为 0 |
@@ -3673,7 +3677,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9D` | `overflow_mode` | 8 | 普通 CME 指令与统计指令均固定为 0 |
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
-| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
+| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
@@ -3696,6 +3700,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | ADD_RESCALE 幂指数模式 | 公共 dtype | 第二输入也使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src0、src1、dst 各一个 signed4 指数 |
 | ADD_RESCALE 整数定点模式 | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 定点数值参数记录 |
 | MUL_RESCALE | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 乘法定点数值参数记录 |
+| REQUANTIZE | INT32 | 无 | INT8 或 INT16 | 64-byte L1BUF 重量化定点参数记录 |
 
 signed4 指数 $e\in[-8,7]$ 展开成精确 FP32 幂
 
@@ -3703,7 +3708,7 @@ $$
 s=2^e.
 $$
 
-因此 ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式只产生有限且大于 0 的 per-tensor scale。这些路径的 zero point 固定为 0，并固定使用 round-to-nearest-even、饱和写回和内部 FP32。ACT 数值参数模式从 L1BUF 参数记录取得任意有限正 per-tensor scale、输入和输出 zero point 及输入限制区间；SOFTMAX 数值参数模式取得任意有限正 per-tensor scale 及输入和输出 zero point；NORM 数值参数模式取得主输入、gamma、beta 和输出的任意有限正 per-tensor scale、相应 zero point 及任意有限正 epsilon。三种模式仍固定使用内部 FP32、round-to-nearest-even 和饱和写回。ADD_RESCALE 和 MUL_RESCALE 的整数定点模式不使用 Task Context 中的 FP32 scale 和 zero point 字段，具体值及舍入顺序由各自的 L1BUF 参数记录定义。命令头中的 `strict_numeric` 不进入复杂数学执行单元的任务端口或 Task Context，CME 不依据该 bit 改变数学单元结果。
+因此 ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式只产生有限且大于 0 的 per-tensor scale。这些路径的 zero point 固定为 0，并固定使用 round-to-nearest-even、饱和写回和内部 FP32。ACT 数值参数模式从 L1BUF 参数记录取得任意有限正 per-tensor scale、输入和输出 zero point 及输入限制区间；SOFTMAX 数值参数模式取得任意有限正 per-tensor scale 及输入和输出 zero point；NORM 数值参数模式取得主输入、gamma、beta 和输出的任意有限正 per-tensor scale、相应 zero point 及任意有限正 epsilon。三种模式仍固定使用内部 FP32、round-to-nearest-even 和饱和写回。ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 的整数定点模式不使用 Task Context 中的 FP32 scale 和 zero point 字段，具体值及舍入顺序由各自的 L1BUF 参数记录定义。命令头中的 `strict_numeric` 不进入复杂数学执行单元的任务端口或 Task Context，CME 不依据该 bit 改变数学单元结果。
 
 Norm 的 `aux` 指向 gamma。设 $H=\texttt{length}$，参数 dtype 为 $D_p$，gamma 占用字节数为 $B_\gamma=\operatorname{storage\_bytes}(H,D_p)$，则 LayerNorm beta 起点为
 
@@ -4092,6 +4097,33 @@ $$
 
 左移后的 $p$ 必须可由 signed32 表示；编译器不得为可能超过该范围的量化参数生成 MUL_RESCALE。参数记录必须在首个元素读取前完整装入并检查；记录、地址或 L1BUF 读取状态不合法时，任务不得写任何输出元素。
 
+REQUANTIZE 把 Matrix 产生的 INT32 累加张量转换到目标整数张量。它使用独立的 64-byte 小端数值参数记录；16 个 32-bit word 必须按下表排列：
+
+| Word | 字段 | 要求 |
+| ---: | --- | --- |
+| 0 | `magic` | 固定为 `0x31515251` |
+| 1 | `output_offset` | signed32，等于输出 zero point，且必须落在目标 dtype 范围内 |
+| 2 | `output_multiplier` | 非负 signed Q31 乘数 |
+| 3 | `output_shift` | signed32，范围 -31～0 |
+| 4～5 | `activation_min`、`activation_max` | 按输出整数编码限幅，且最小值不得大于最大值 |
+| 6～15 | 保留 | 必须为 0 |
+
+设 INT32 累加值为 $a$，其 scale 为 $s_a=s_0s_1$，输出 scale 为 $s_y$，输出 offset、Q31 乘数和移位分别为 $O_y,M,r$。编译器必须按
+
+$$
+m=\frac{s_a}{s_y}
+$$
+
+量化成 $(M,r)$，且 $0<m<1$。每个输出元素必须按以下次序计算：
+
+$$
+q_y=\operatorname{clip}_{[A_{\min},A_{\max}]}\left(
+\operatorname{MulQ31}(a,M,r)+O_y
+\right).
+$$
+
+该计算次序必须与整数 Add 和 Multiply 的 Q31 舍入规则一致。若 scale 比例无法由非正移位表示，编译器不得生成 REQUANTIZE。参数记录必须在首个元素读取前完整装入并检查；记录、地址或 L1BUF 读取状态不合法时，任务不得写任何输出元素。
+
 ### 13.9 CME 主状态、数学微状态与时序
 
 ![复杂数学执行单元主状态机](./_assets/npu_complex_state_machine.svg)
@@ -4102,7 +4134,7 @@ CME 外层状态机如下：
 | --- | --- |
 | `ST_IDLE` | 等待任务，与 CME 发射暂存握手后锁存操作码与 Task Context |
 | `ST_CHECK` | 检查操作、内部字段、dtype、shape、scale、mask、地址和函数组合 |
-| `ST_QPARAM_REQ/RSP` | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE 按 32-bit word 顺序读取 64-byte 参数记录 |
+| `ST_QPARAM_REQ/RSP` | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 按 32-bit word 顺序读取 64-byte 参数记录 |
 | `ST_QPARAM_CHECK` | 按操作检查记录标识、scale、zero point、限制区间，或 offset、Q31 乘数、移位、数据格式限幅范围；同时检查保留 word |
 | `ST_ROW_INIT` | 清零当前行的统计寄存器，寄存 causal query 位置，并选择初始 phase；STAT 目的地址已在任务检查结束时保存，后续在每行写成功后增加 stride |
 | `ST_VLEN_CHECK` | 每行有效长度模式下，检查当前 INT32 长度元素是否跨越 8B beat；通过后才能发出读取请求 |
@@ -4113,7 +4145,7 @@ CME 外层状态机如下：
 | `ST_SRC0_REQ/RSP` | 读取主输入 |
 | `ST_SRC1_REQ/RSP` | 读取第二输入或 gamma |
 | `ST_SRC2_REQ/RSP` | LayerNorm 读取 beta |
-| `ST_COMPUTE` | 整数定点 ADD_RESCALE 执行 offset、左移、Q31 乘法、加法和限幅；MUL_RESCALE 执行 offset、整数乘法、Q31 重量化、输出 offset 和限幅；STAT SUM/MAX 更新 signed64 统计值；SUMSQ 转到平方状态；其他操作发起 I2F 请求 |
+| `ST_COMPUTE` | 整数定点 ADD_RESCALE 执行 offset、左移、Q31 乘法、加法和限幅；MUL_RESCALE 执行 offset、整数乘法、Q31 重量化、输出 offset 和限幅；REQUANTIZE 对 INT32 输入执行 Q31 重量化、输出 offset 和限幅；STAT SUM/MAX 更新 signed64 统计值；SUMSQ 转到平方状态；其他操作发起 I2F 请求 |
 | `ST_STAT_SQUARE` | 对当前 signed32 输入执行平方，保存 signed64 乘积、行末标志和溢出方式 |
 | `ST_STAT_ACCUM` | 把平方加入 signed64 平方和，推进元素或形成当前行的 INT32 统计输出 |
 | `ST_MATH_REQ/RSP` | 与共享数学单元完成一次请求和响应握手；`MA_F2I` 响应在此拆解 FP32，并保存商、余数、中点、正负号、特殊值标志和输出控制字段 |
@@ -4130,7 +4162,7 @@ CME 外层状态机如下：
 
 | phase | 用途 |
 | --- | --- |
-| `PH_ELEMENT` | ACT、ADD_RESCALE 或 MUL_RESCALE 单遍逐元素输出 |
+| `PH_ELEMENT` | ACT、ADD_RESCALE、MUL_RESCALE 或 REQUANTIZE 单遍逐元素输出 |
 | `PH_SOFT_MAX` | Softmax 行最大值 |
 | `PH_SOFT_SUM` | Softmax 指数和 |
 | `PH_SOFT_OUT` | Softmax 最终输出 |
@@ -4188,6 +4220,7 @@ CME 外层状态机如下：
 | ACT | src0 一次 | 每元素一次 |
 | ADD_RESCALE | src0、src1 各一次 | 每元素一次 |
 | MUL_RESCALE | src0、src1 各一次 | 每元素一次 |
+| REQUANTIZE | src0 一次 | 每元素一次 |
 | SOFTMAX | 每个有效 src0 在 MAX、SUM、OUT 各一次 | 每元素一次，包括 mask 无效位置写 0 |
 | LayerNorm | src0 在 ACC、VAR、OUT 各一次；OUT 再读 gamma、beta | 每元素一次 |
 | RMSNorm | src0 在 ACC、OUT 各一次；OUT 再读 gamma | 每元素一次 |

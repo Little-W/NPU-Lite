@@ -166,7 +166,8 @@ typedef enum {
     NPU_COMPLEX_STAT = 0x84,
     NPU_COMPLEX_RECIP = 0x85,
     NPU_COMPLEX_ADD_RESCALE = 0x86,
-    NPU_COMPLEX_MUL_RESCALE = 0x87
+    NPU_COMPLEX_MUL_RESCALE = 0x87,
+    NPU_COMPLEX_REQUANTIZE = 0x88
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -206,7 +207,8 @@ typedef enum {
     NPU_FUNC_RECIPROCAL = 10,
     NPU_FUNC_RECIPROCAL_SQRT = 11,
     NPU_FUNC_ADD_RESCALE = 12,
-    NPU_FUNC_MUL_RESCALE = 13
+    NPU_FUNC_MUL_RESCALE = 13,
+    NPU_FUNC_REQUANTIZE = 14
 } npu_function_t;
 
 typedef enum {
@@ -232,6 +234,8 @@ typedef enum {
 #define NPU_QADD_PARAMS_BYTES 64u
 #define NPU_QMUL_PARAMS_MAGIC UINT32_C(0x314c4d51)
 #define NPU_QMUL_PARAMS_BYTES 64u
+#define NPU_QREQUANT_PARAMS_MAGIC UINT32_C(0x31515251)
+#define NPU_QREQUANT_PARAMS_BYTES 64u
 #define NPU_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_QACT_PARAMS_BYTES 64u
 #define NPU_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
@@ -273,6 +277,19 @@ typedef struct {
 
 _Static_assert(sizeof(npu_qmul_params_t) == NPU_QMUL_PARAMS_BYTES,
                "npu_qmul_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    int32_t output_offset;
+    int32_t output_multiplier;
+    int32_t output_shift;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t reserved[10];
+} npu_qrequant_params_t;
+
+_Static_assert(sizeof(npu_qrequant_params_t) == NPU_QREQUANT_PARAMS_BYTES,
+               "npu_qrequant_params_t must occupy one 64-byte record");
 
 typedef struct {
     uint32_t magic;
@@ -502,6 +519,7 @@ typedef struct {
     uint8_t strict_numeric;
     uint8_t quantized_add;
     uint8_t quantized_mul;
+    uint8_t quantized_requant;
     uint8_t quantized_activation;
     uint8_t quantized_softmax;
     uint8_t quantized_norm;

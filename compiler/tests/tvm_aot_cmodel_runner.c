@@ -49,7 +49,18 @@ static int (*test_backend_mmio_write64)(
     uint64_t value,
     uint8_t strobe);
 
-#if defined(TEST_QADD)
+#if defined(TEST_QMATMUL)
+static const int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    4, -4, 4,
+    -4, 4, -4,
+};
+
+static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
+    10, -4, -1, 2,
+    -10, 4, 1, -2,
+};
+#elif defined(TEST_QADD)
 static const int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
     -128, -10, 3, 20,
@@ -236,7 +247,8 @@ static void test_unlock(void *context)
 
 static int32_t reference_output(int row, int column)
 {
-#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+#if defined(TEST_QMATMUL) || defined(TEST_QADD) || defined(TEST_QMUL) || \
+    defined(TEST_QACT) || \
     defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     return test_expected[row * TEST_OUTPUT_COLUMNS + column];
@@ -259,7 +271,8 @@ static int32_t reference_output(int row, int column)
 
 int main(void)
 {
-#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+#if defined(TEST_QMATMUL) || defined(TEST_QADD) || defined(TEST_QMUL) || \
+    defined(TEST_QACT) || \
     defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     int8_t output_data[TEST_OUTPUT_ELEMENTS];
@@ -370,7 +383,8 @@ int main(void)
     output_tensor.device.device_id = 0;
     output_tensor.ndim = 2;
     output_tensor.dtype.code = kDLInt;
-#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+#if defined(TEST_QMATMUL) || defined(TEST_QADD) || defined(TEST_QMUL) || \
+    defined(TEST_QACT) || \
     defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     output_tensor.dtype.bits = 8u;
@@ -453,7 +467,14 @@ int main(void)
         return 1;
     }
 
-#if defined(TEST_QADD)
+#if defined(TEST_QMATMUL)
+    (void)printf(
+        "TVM AOT INT8 quantized MatMul: %d/%d outputs correct; "
+        "first=%" PRId32 "\n",
+        TEST_OUTPUT_ELEMENTS,
+        TEST_OUTPUT_ELEMENTS,
+        (int32_t)output_data[0]);
+#elif defined(TEST_QADD)
     (void)printf(
         "TVM AOT INT8 fixed-point Add: %d/%d outputs correct; "
         "first=%" PRId32 "\n",

@@ -327,7 +327,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_NORM ||
                opcode == NPU_COMPLEX_STAT ||
                opcode == NPU_COMPLEX_ADD_RESCALE ||
-               opcode == NPU_COMPLEX_MUL_RESCALE;
+               opcode == NPU_COMPLEX_MUL_RESCALE ||
+               opcode == NPU_COMPLEX_REQUANTIZE;
     }
     return 0;
 }

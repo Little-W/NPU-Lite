@@ -921,6 +921,70 @@ typedef struct {
         self.assertEqual(command.opcode, 36)
         self.assertEqual(command.payload & 1, 1)
 
+    def test_qdq_matmul_uses_int32_accumulator_and_requantize(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_matmul",
+            inputs=[tensor("left", [2, 4], "int8")],
+            constants=[
+                {
+                    **tensor("weight", [4, 3], "int8"),
+                    "data": [1, 2, 3, 4, -5, 6, 7, 8, 9, -10, 11, 12],
+                }
+            ],
+            nodes=[
+                {
+                    "name": "accumulator",
+                    "composite": "transformer_npu.matmul",
+                    "op": "relax.matmul",
+                    "inputs": ["left", "weight"],
+                    "outputs": [tensor("accumulator", [2, 3], "int32")],
+                    "attrs": {"out_dtype": "int32"},
+                },
+                {
+                    "name": "output",
+                    "composite": "transformer_npu.qrequant",
+                    "op": "transformer_npu.requantize",
+                    "inputs": ["accumulator"],
+                    "outputs": [tensor("output", [2, 3], "int8")],
+                    "attrs": {
+                        "accumulator_scale": 0.01,
+                        "output_scale": 0.04,
+                        "output_zero_point": -3,
+                        "activation_min": -64,
+                        "activation_max": 63,
+                    },
+                },
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qrequant_params_")
+        )
+        self.assertEqual(
+            parameters["data"][:6],
+            [0x31515251, -3, 1 << 30, -1, -64, 63],
+        )
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        matrix = next(item for item in result.tasks if item.name == "accumulator")
+        requant = next(item for item in result.tasks if item.name == "output")
+        self.assertEqual(matrix.engine, "matrix")
+        self.assertEqual(requant.engine, "complex")
+        self.assertEqual(requant.opcode, "REQUANTIZE")
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.opcode, 37)
+        self.assertEqual(command.command[10] & 0x3, 2)
+        self.assertEqual(command.payload & 1, 1)
+
     def test_qdq_sigmoid_uses_quantized_complex_activation(self) -> None:
         description = external_function(
             symbol="fused_qdq_sigmoid",

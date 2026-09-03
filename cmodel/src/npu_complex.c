@@ -68,6 +68,33 @@ static npu_status_t npu_qmul_params_load(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_qrequant_params_load(
+    const npu_model_t *model,
+    uint64_t address,
+    npu_qrequant_params_t *params)
+{
+    uint32_t words[NPU_QREQUANT_PARAMS_BYTES / 4u];
+    uint32_t index;
+    npu_status_t status;
+
+    if (params == (npu_qrequant_params_t *)0 ||
+        (address & 63u) != 0u ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, address,
+                                NPU_QREQUANT_PARAMS_BYTES)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (index = 0u; index < NPU_QREQUANT_PARAMS_BYTES / 4u; index++) {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     address + (uint64_t)index * 4u,
+                                     &words[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    memcpy(params, words, sizeof(*params));
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_qact_params_load(
     const npu_model_t *model,
     uint64_t address,
@@ -305,6 +332,40 @@ static int npu_qmul_params_valid(const npu_qmul_params_t *params,
            params->input1_offset >= input_offset_min &&
            params->input1_offset <= input_offset_max &&
            params->output_offset >= value_min &&
+           params->output_offset <= value_max &&
+           params->activation_min >= value_min &&
+           params->activation_max <= value_max &&
+           params->activation_min <= params->activation_max;
+}
+
+static int npu_qrequant_params_valid(
+    const npu_qrequant_params_t *params,
+    npu_dtype_t dtype)
+{
+    int32_t value_min;
+    int32_t value_max;
+    uint32_t index;
+
+    if (params->magic != NPU_QREQUANT_PARAMS_MAGIC ||
+        params->output_multiplier < 0 ||
+        params->output_shift < -31 || params->output_shift > 0) {
+        return 0;
+    }
+    for (index = 0u; index < 10u; index++) {
+        if (params->reserved[index] != 0u) {
+            return 0;
+        }
+    }
+    if (dtype == NPU_DTYPE_INT8) {
+        value_min = INT8_MIN;
+        value_max = INT8_MAX;
+    } else if (dtype == NPU_DTYPE_INT16) {
+        value_min = INT16_MIN;
+        value_max = INT16_MAX;
+    } else {
+        return 0;
+    }
+    return params->output_offset >= value_min &&
            params->output_offset <= value_max &&
            params->activation_min >= value_min &&
            params->activation_max <= value_max &&
@@ -777,6 +838,9 @@ static int npu_complex_opcode_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_MUL_RESCALE) {
         return function == NPU_FUNC_MUL_RESCALE;
     }
+    if (opcode == NPU_COMPLEX_REQUANTIZE) {
+        return function == NPU_FUNC_REQUANTIZE;
+    }
     return 0;
 }
 
@@ -786,6 +850,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
 {
     npu_qadd_params_t qadd_params;
     npu_qmul_params_t qmul_params;
+    npu_qrequant_params_t qrequant_params;
     npu_qact_params_t qact_params;
     npu_qsoftmax_params_t qsoftmax_params;
     npu_qnorm_params_t qnorm_params;
@@ -812,10 +877,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->strict_numeric > 1u ||
         desc->quantized_add > 1u ||
         desc->quantized_mul > 1u ||
+        desc->quantized_requant > 1u ||
         desc->quantized_activation > 1u ||
         desc->quantized_softmax > 1u ||
         desc->quantized_norm > 1u ||
         desc->quantized_add + desc->quantized_mul +
+            desc->quantized_requant +
             desc->quantized_activation + desc->quantized_softmax +
             desc->quantized_norm > 1) {
         return NPU_STATUS_BAD_DESC;
@@ -826,6 +893,10 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     }
     if (desc->quantized_mul != 0u &&
         desc->function != NPU_FUNC_MUL_RESCALE) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->quantized_requant != 0u &&
+        desc->function != NPU_FUNC_REQUANTIZE) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->quantized_activation != 0u &&
@@ -846,6 +917,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     }
     if (desc->quantized_add == 0u &&
         desc->quantized_mul == 0u &&
+        desc->quantized_requant == 0u &&
         desc->quantized_activation == 0u &&
         desc->quantized_softmax == 0u &&
         desc->quantized_norm == 0u &&
@@ -896,6 +968,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
          desc->function == NPU_FUNC_SILU ||
          desc->function == NPU_FUNC_ADD_RESCALE ||
          desc->function == NPU_FUNC_MUL_RESCALE ||
+         desc->function == NPU_FUNC_REQUANTIZE ||
          desc->function == NPU_FUNC_STAT_SUM ||
          desc->function == NPU_FUNC_STAT_MAX ||
          desc->function == NPU_FUNC_STAT_SUMSQ) &&
@@ -944,6 +1017,30 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                 return status;
             }
             if (!npu_qmul_params_valid(&qmul_params, desc->dst.dtype)) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->quantized_requant != 0u) {
+            if (desc->scale_mode != NPU_SCALE_NONE ||
+                desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+                desc->src0.dtype != NPU_DTYPE_INT32 ||
+                (desc->dst.dtype != NPU_DTYPE_INT8 &&
+                 desc->dst.dtype != NPU_DTYPE_INT16) ||
+                desc->src0_scale != 0.0f ||
+                desc->src1_scale != 0.0f ||
+                desc->src2_scale != 0.0f ||
+                desc->dst_scale != 0.0f ||
+                desc->src0_scale_table_addr != 0u ||
+                desc->dst_scale_table_addr != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            status = npu_qrequant_params_load(
+                model, desc->quant_params_addr, &qrequant_params
+            );
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (!npu_qrequant_params_valid(
+                    &qrequant_params, desc->dst.dtype)) {
                 return NPU_STATUS_BAD_DESC;
             }
         } else if (desc->quantized_activation != 0u) {
@@ -1132,7 +1229,8 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
     } else if (desc->function == NPU_FUNC_ADD_RESCALE ||
-               desc->function == NPU_FUNC_MUL_RESCALE) {
+               desc->function == NPU_FUNC_MUL_RESCALE ||
+               desc->function == NPU_FUNC_REQUANTIZE) {
         if (desc->epsilon != 0.0f ||
             desc->input_clip_min != 0.0f ||
             desc->input_clip_max != 0.0f ||
@@ -1917,6 +2015,56 @@ static npu_status_t npu_complex_mul_rescale(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_complex_requantize(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    npu_qrequant_params_t params;
+    uint32_t row;
+    uint32_t element;
+    uint32_t row_length;
+    int32_t input;
+    int32_t scaled;
+    int32_t output;
+    int64_t with_offset;
+    npu_status_t status;
+
+    status = npu_qrequant_params_load(
+        model, desc->quant_params_addr, &params
+    );
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    for (row = 0u; row < desc->rows; row++) {
+        row_length = npu_complex_row_length(desc, row);
+        for (element = 0u; element < row_length; element++) {
+            status = npu_tensor_read(model, &desc->src0, 0u,
+                                     row, element, &input);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            scaled = npu_qmul_multiply(input, params.output_multiplier,
+                                       params.output_shift);
+            with_offset = (int64_t)scaled + params.output_offset;
+            if (with_offset < params.activation_min) {
+                output = params.activation_min;
+            } else if (with_offset > params.activation_max) {
+                output = params.activation_max;
+            } else {
+                output = (int32_t)with_offset;
+            }
+            status = npu_tensor_write(model, &desc->dst, 0u,
+                                      row, element, output);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_stat(npu_model_t *model,
                                      const npu_complex_desc_t *desc,
                                      uint64_t *progress)
@@ -2258,6 +2406,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_MUL_RESCALE) {
         return npu_complex_mul_rescale(model, desc, progress);
+    }
+    if (desc->function == NPU_FUNC_REQUANTIZE) {
+        return npu_complex_requantize(model, desc, progress);
     }
     return npu_complex_stat(model, desc, progress);
 }

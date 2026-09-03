@@ -114,9 +114,9 @@ conda run -n tf_2_18 env \
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入、常量权重且 INT32 输出的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
-带明确 scale 和 zero point 的 NPU 外部函数描述可生成 Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按低位保留规则生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。TVM 原生 Softmax、GELU、SiLU、LayerNorm 和 RMSNorm 只接受浮点张量；没有受支持 QDQ 复合模式时必须保留在 CPU。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理也保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
+带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按低位保留规则生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。TVM 原生 Softmax、GELU、SiLU、LayerNorm 和 RMSNorm 只接受浮点张量；没有受支持 QDQ 复合模式时必须保留在 CPU。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理也保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
@@ -124,7 +124,7 @@ conda run -n tf_2_18 env \
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～36 |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～37 |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -145,7 +145,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～36；37～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～37；38～63 尚未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -187,6 +187,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 34 | GEMM_ACCUM_HOLD | P0 |
 | 35 | DIRECT_GEMM | P0 |
 | 36 | VMUL_RESCALE | P0 |
+| 37 | VREQUANTIZE | P0 |
 
 P1 功能位关闭时，DMA_GATHER_ND、VROPE 和 VRECIP 可以被编码和提交，但设备
 返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、
@@ -334,7 +335,7 @@ A、B 必须使用相同的数据类型，并且只能为 INT8 或 INT16。GEMM 
 [18:0]  function metadata
 ```
 
-行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 只使用整数定点参数记录。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
+行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 与 REQUANTIZE 只使用整数定点参数记录，其中 REQUANTIZE 的公共输入格式固定为 INT32，目标格式为 INT8 或 INT16。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
 
 LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之后的下一个 64-byte 对齐地址。例如 gamma 是 16 个 INT16，共 32 byte，gamma 位于 `0x2000` 时，beta 应位于 `0x2040`。
 
@@ -351,7 +352,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   每行元素数超过 32 时会逐行发出指令。例如 `[2,48]` 的逐元素加法生成
   四条指令，对应第 0 行的 32、16 个元素和第 1 行的 32、16 个元素。
   每个分块的 L1 地址仍须满足 16-byte 对齐要求。
-- Complex 的行数超过 32 时按连续的 32 行拆分。ACT、ADD_RESCALE 和 MUL_RESCALE 是
+- Complex 的行数超过 32 时按连续的 32 行拆分。ACT、ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 是
   逐元素计算，每行元素数超过 256 时还可逐行拆分。SOFTMAX、NORM 和
   STAT 会使用一整行的数据计算统计值，不能沿每行元素方向拆开；这类操作
   的每行元素数超过 256 时，编译器会停止并说明原因。

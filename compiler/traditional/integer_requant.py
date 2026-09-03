@@ -12,6 +12,8 @@ QADD_PARAMS_MAGIC = 0x31444151
 QADD_PARAMS_BYTES = 64
 QMUL_PARAMS_MAGIC = 0x314C4D51
 QMUL_PARAMS_BYTES = 64
+QREQUANT_PARAMS_MAGIC = 0x31515251
+QREQUANT_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
@@ -108,6 +110,42 @@ class QMulParameters:
     def pack(self) -> bytes:
         result = struct.pack("<I7i8I", *self.words())
         assert len(result) == QMUL_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QRequantParameters:
+    """INT32-to-integer requantization parameters in the public layout."""
+
+    output_offset: int
+    output_multiplier: int
+    output_shift: int
+    activation_min: int
+    activation_max: int
+
+    def words(self) -> tuple[int, ...]:
+        return (
+            QREQUANT_PARAMS_MAGIC,
+            self.output_offset,
+            self.output_multiplier,
+            self.output_shift,
+            self.activation_min,
+            self.activation_max,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<I5i10I", *self.words())
+        assert len(result) == QREQUANT_PARAMS_BYTES
         return result
 
 
@@ -450,6 +488,55 @@ def prepare_qmul_parameters(
     )
 
 
+def prepare_qrequant_parameters(
+    accumulator_scale: float,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    activation_min: int | None = None,
+    activation_max: int | None = None,
+) -> QRequantParameters:
+    """Prepare a TFLite-style INT32 accumulator requantization record."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError("requantization output supports int8 or int16")
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    scale_in = _positive_finite(accumulator_scale, "accumulator_scale")
+    scale_out = _positive_finite(output_scale, "output_scale")
+    zero_out = _integer(output_zero_point, "output_zero_point", value_min, value_max)
+    clamp_min = _integer(
+        value_min if activation_min is None else activation_min,
+        "activation_min",
+        value_min,
+        value_max,
+    )
+    clamp_max = _integer(
+        value_max if activation_max is None else activation_max,
+        "activation_max",
+        value_min,
+        value_max,
+    )
+    if clamp_min > clamp_max:
+        raise IntegerRequantError("activation_min must not exceed activation_max")
+    real_multiplier = scale_in / scale_out
+    if real_multiplier >= 1.0:
+        raise IntegerRequantError(
+            "requantization accumulator_scale/output_scale must be less than one"
+        )
+    output_multiplier, output_shift = quantize_multiplier_smaller_than_one(
+        real_multiplier
+    )
+    return QRequantParameters(
+        output_offset=zero_out,
+        output_multiplier=output_multiplier,
+        output_shift=output_shift,
+        activation_min=clamp_min,
+        activation_max=clamp_max,
+    )
+
+
 def prepare_qactivation_parameters(
     input_scale: float,
     input_zero_point: int,
@@ -637,6 +724,22 @@ def reference_qmul(input0: int, input1: int, params: QMulParameters) -> int:
     )
     scaled = multiply_by_quantized_multiplier(
         product,
+        params.output_multiplier,
+        params.output_shift,
+    )
+    return min(
+        params.activation_max,
+        max(params.activation_min, scaled + params.output_offset),
+    )
+
+
+def reference_qrequant(value: int, params: QRequantParameters) -> int:
+    """Requantize one signed INT32 accumulator with TFLite operation order."""
+
+    if value < _INT32_MIN or value > _INT32_MAX:
+        raise IntegerRequantError("requantization input must fit INT32")
+    scaled = multiply_by_quantized_multiplier(
+        value,
         params.output_multiplier,
         params.output_shift,
     )

@@ -78,6 +78,7 @@ OPCODES = {
         "RECIP": 0x85,
         "ADD_RESCALE": 0x86,
         "MUL_RESCALE": 0x87,
+        "REQUANTIZE": 0x88,
     },
 }
 
@@ -119,6 +120,7 @@ _OPCODE_NAMES = (
     ("matrix", "GEMM_ACCUM_HOLD"),
     ("matrix", "DIRECT_GEMM"),
     ("complex", "MUL_RESCALE"),
+    ("complex", "REQUANTIZE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -327,7 +329,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x24)
+    opcode = parse_int(opcode, "opcode", 0, 0x25)
     dtype = parse_int(dtype, "dtype", 0, 3)
     if dtype == RESERVED_DTYPE_CODE:
         raise fail("dtype", "code 0 is reserved")
@@ -1442,6 +1444,28 @@ def encode_complex_payload(
                 | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 7)
                 | (DTYPE_CODES[destination_dtype] << 5)
             )
+    elif opcode_name == "REQUANTIZE":
+        if source_dtype != "int32" or destination_dtype not in (
+            "int8",
+            "int16",
+        ):
+            raise fail(
+                location,
+                "REQUANTIZE requires an INT32 source and an INT8 or INT16 destination",
+            )
+        if common.get("src1") is not None or common.get("src2") is not None:
+            raise fail(location, "REQUANTIZE accepts only src0")
+        qparams = resolve_tensor(
+            common.get("quant_params"), tensors, f"{location}.quant_params"
+        )
+        qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+        if qparams_addr % 64:
+            raise fail(
+                f"{location}.quant_params.addr",
+                "integer requantization parameters must be 64-byte aligned",
+            )
+        qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
+        meta = (qparams_ref << 3) | (DTYPE_CODES[destination_dtype] << 1) | 1
     payload = 0
     for value, lsb, width, name in (
         (src_ref, 64, 16, "src0"),

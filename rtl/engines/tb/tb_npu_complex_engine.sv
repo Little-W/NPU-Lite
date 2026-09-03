@@ -593,6 +593,59 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h5b6]), $signed(l1.mem['h5b7])
       );
 
+    l1_put32('h700, -32'sd20);
+    l1_put32('h704, -32'sd5);
+    l1_put32('h708, -32'sd1);
+    l1_put32('h70c, 32'sd0);
+    l1_put32('h710, 32'sd1);
+    l1_put32('h714, 32'sd5);
+    l1_put32('h718, 32'sd20);
+    l1_put32('h71c, 32'sh7fff_ffff);
+    l1_put32('h640, 32'h3151_5251);
+    l1_put32('h644, -32'sd3);
+    l1_put32('h648, 32'sd1073741824);
+    l1_put32('h64c, 32'sd0);
+    l1_put32('h650, -32'sd10);
+    l1_put32('h654, 32'sd10);
+    l1_put32('h658, 32'd0);
+    l1_put32('h65c, 32'd0);
+    l1_put32('h660, 32'd0);
+    l1_put32('h664, 32'd0);
+    l1_put32('h668, 32'd0);
+    l1_put32('h66c, 32'd0);
+    l1_put32('h670, 32'd0);
+    l1_put32('h674, 32'd0);
+    l1_put32('h678, 32'd0);
+    l1_put32('h67c, 32'd0);
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h700, 64'd0, 64'd0, 64'h5c0, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9042);
+    put32('h50, 32'd32);
+    put32('h5c, 32'd8);
+    put64('ha0, 64'h640);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 8)
+      $fatal(1, "complex REQUANTIZE progress %0d expected 8", done_progress);
+    if ($signed(l1.mem['h5c0]) != -10 ||
+        $signed(l1.mem['h5c1]) != -5 ||
+        $signed(l1.mem['h5c2]) != -3 ||
+        $signed(l1.mem['h5c3]) != -3 ||
+        $signed(l1.mem['h5c4]) != -2 ||
+        $signed(l1.mem['h5c5]) != 0 ||
+        $signed(l1.mem['h5c6]) != 7 ||
+        $signed(l1.mem['h5c7]) != 10)
+      $fatal(
+        1,
+        "complex REQUANTIZE result mismatch: %0d %0d %0d %0d %0d %0d %0d %0d",
+        $signed(l1.mem['h5c0]), $signed(l1.mem['h5c1]),
+        $signed(l1.mem['h5c2]), $signed(l1.mem['h5c3]),
+        $signed(l1.mem['h5c4]), $signed(l1.mem['h5c5]),
+        $signed(l1.mem['h5c6]), $signed(l1.mem['h5c7])
+      );
+
     l1.mem['h530] = 8'sd2;
     l1.mem['h531] = 8'sd6;
     l1.mem['h532] = 8'sd10;

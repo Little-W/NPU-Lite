@@ -175,7 +175,8 @@ typedef enum {
     NPU_DRV_OPCODE_MATRIX_GEMM_ZERO_LOCAL = 33,
     NPU_DRV_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34,
     NPU_DRV_OPCODE_MATRIX_DIRECT_GEMM = 35,
-    NPU_DRV_OPCODE_COMPLEX_MUL_RESCALE = 36
+    NPU_DRV_OPCODE_COMPLEX_MUL_RESCALE = 36,
+    NPU_DRV_OPCODE_COMPLEX_REQUANTIZE = 37
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -203,6 +204,8 @@ typedef struct {
 #define NPU_DRV_QADD_PARAMS_BYTES 64u
 #define NPU_DRV_QMUL_PARAMS_MAGIC UINT32_C(0x314c4d51)
 #define NPU_DRV_QMUL_PARAMS_BYTES 64u
+#define NPU_DRV_QREQUANT_PARAMS_MAGIC UINT32_C(0x31515251)
+#define NPU_DRV_QREQUANT_PARAMS_BYTES 64u
 #define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_DRV_QACT_PARAMS_BYTES 64u
 #define NPU_DRV_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
@@ -244,6 +247,20 @@ typedef struct {
 
 _Static_assert(sizeof(npu_drv_qmul_params_t) == NPU_DRV_QMUL_PARAMS_BYTES,
                "npu_drv_qmul_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    int32_t output_offset;
+    int32_t output_multiplier;
+    int32_t output_shift;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t reserved[10];
+} npu_drv_qrequant_params_t;
+
+_Static_assert(sizeof(npu_drv_qrequant_params_t) ==
+                   NPU_DRV_QREQUANT_PARAMS_BYTES,
+               "npu_drv_qrequant_params_t must occupy one 64-byte record");
 
 typedef struct {
     uint32_t magic;
@@ -415,6 +432,14 @@ int npu_drv_complex_qmul_payload_encode(
     uint8_t rows,
     uint16_t length,
     npu_drv_broadcast_t source1_broadcast,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_requantize_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_dtype_t destination_dtype,
     npu_drv_payload80_t *payload);
 int npu_drv_complex_qactivation_payload_encode(
     uint16_t source_ref,

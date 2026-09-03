@@ -690,6 +690,20 @@ def infer_graph(
             else:
                 output_dtype = left.dtype
             output_shapes = [shape]
+        elif kind == "requantize":
+            require_count(operator, 1)
+            if inputs[0].dtype != "int32":
+                raise fail(location, "Requantize input must use INT32")
+            output_dtype = normalize_dtype(
+                operator.attributes.get("output_dtype"),
+                f"{location}.output_dtype",
+            )
+            if output_dtype not in ("int8", "int16"):
+                raise fail(
+                    location,
+                    "Requantize output must use INT8 or INT16",
+                )
+            output_shapes = [inputs[0].shape]
         elif kind in ("relu", "sigmoid", "tanh", "silu"):
             require_count(operator, 1)
             output_dtype = inputs[0].dtype
@@ -4683,6 +4697,55 @@ def lower_simple_operator(
             )
         ]
 
+    if kind == "requantize":
+        source = sources[0]
+        quant_params_name = operator.attributes.get("quant_params")
+        if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
+            raise fail(
+                f"operator {operator.name}.quant_params",
+                "must name a fixed 16-element INT32 constant",
+            )
+        quant_params = tensors[quant_params_name]
+        if (
+            quant_params.kind != "constant"
+            or quant_params.dtype != "int32"
+            or quant_params.shape != (16,)
+        ):
+            raise fail(
+                f"operator {operator.name}.quant_params",
+                "must be a 16-element INT32 constant",
+            )
+        rows, length = vector_dimensions(source.shape)
+        return [
+            VirtualTask(
+                name=operator.name,
+                engine="complex",
+                opcode="REQUANTIZE",
+                reads=(source.name, quant_params.name),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {
+                        "src0": source.name,
+                        "dst": destination.name,
+                        "quant_params": quant_params.name,
+                    },
+                    "complex": {
+                        "rows": rows,
+                        "length": length,
+                        "valid_length": length,
+                        "function": "requantize",
+                        "src0_row_stride_bytes": logical_tensor_bytes(
+                            (length,), source.dtype
+                        ),
+                        "dst_row_stride_bytes": logical_tensor_bytes(
+                            (length,), destination.dtype
+                        ),
+                    },
+                },
+                high_level_node=operator.name,
+            )
+        ]
+
     if kind == "relu":
         source = sources[0]
         rows, length = vector_dimensions(source.shape)
@@ -5660,6 +5723,7 @@ def expand_inline_complex_task(
         "ACT",
         "ADD_RESCALE",
         "MUL_RESCALE",
+        "REQUANTIZE",
     ):
         raise fail(
             f"task {task.name}.length",
