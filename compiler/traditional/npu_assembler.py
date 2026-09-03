@@ -77,6 +77,7 @@ OPCODES = {
         "STAT": 0x84,
         "RECIP": 0x85,
         "ADD_RESCALE": 0x86,
+        "MUL_RESCALE": 0x87,
     },
 }
 
@@ -117,6 +118,7 @@ _OPCODE_NAMES = (
     ("matrix", "GEMM_ZERO_LOCAL"),
     ("matrix", "GEMM_ACCUM_HOLD"),
     ("matrix", "DIRECT_GEMM"),
+    ("complex", "MUL_RESCALE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -325,7 +327,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x23)
+    opcode = parse_int(opcode, "opcode", 0, 0x24)
     dtype = parse_int(dtype, "dtype", 0, 3)
     if dtype == RESERVED_DTYPE_CODE:
         raise fail("dtype", "code 0 is reserved")
@@ -1395,7 +1397,7 @@ def encode_complex_payload(
         if destination_dtype != "int32":
             raise fail(f"{location}.dst.dtype", "STAT output must be int32")
         meta = function << 17
-    elif opcode_name == "ADD_RESCALE":
+    elif opcode_name in ("ADD_RESCALE", "MUL_RESCALE"):
         src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
@@ -1409,7 +1411,8 @@ def encode_complex_payload(
             if qparams_addr % 64:
                 raise fail(
                     f"{location}.quant_params.addr",
-                    "integer ADD parameters must be 64-byte aligned",
+                    f"integer {opcode_name.removesuffix('_RESCALE')} parameters "
+                    "must be 64-byte aligned",
                 )
             if destination_dtype != source_dtype or source_dtype not in (
                 "int8",
@@ -1417,7 +1420,8 @@ def encode_complex_payload(
             ):
                 raise fail(
                     location,
-                    "integer ADD rescaling requires matching INT8 or INT16 tensors",
+                    f"integer {opcode_name.removesuffix('_RESCALE')} rescaling "
+                    "requires matching INT8 or INT16 tensors",
                 )
             qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
             broadcast = enum_value(
@@ -1427,6 +1431,11 @@ def encode_complex_payload(
             )
             meta = (qparams_ref << 3) | (broadcast << 1) | 1
         else:
+            if opcode_name == "MUL_RESCALE":
+                raise fail(
+                    f"{location}.quant_params",
+                    "integer MUL rescaling requires a parameter record",
+                )
             meta = (
                 (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 15)
                 | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 11)

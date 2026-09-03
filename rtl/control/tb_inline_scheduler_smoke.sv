@@ -203,6 +203,11 @@ module tb_inline_scheduler_smoke;
             16'h0010, 16'h0040, 16'h0020, 5'd0, 8'd0,
             4'd0, 4'd0, 4'd0, NPU_DTYPE_INT8, 5'd0
           };
+        6'd36:
+          result = {
+            16'h0010, 16'h0040, 16'h0020, 5'd0, 8'd0,
+            16'h0080, 2'd0, 1'b1
+          };
         default: begin
         end
       endcase
@@ -378,7 +383,7 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 35; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 36; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff, NPU_DTYPE_INT8,
         payload_for_opcode(6'(opcode_index))
@@ -536,13 +541,13 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd36, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd37, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );
     #1;
     if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd36) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd36) != 8'hff) begin
-      $fatal(1, "opcode 36 did not produce invalid decode values");
+        npu_cmd_engine_from_opcode(6'd37) != 4'hf ||
+        npu_cmd_expanded_opcode(6'd37) != 8'hff) begin
+      $fatal(1, "opcode 37 did not produce invalid decode values");
     end
 
     begin
@@ -577,6 +582,26 @@ module tb_inline_scheduler_smoke;
       #1;
       if (decode_valid)
         $fatal(1, "integer ADD accepted a misaligned parameter record");
+
+      qadd_payload[3] = 1'b0;
+      decode_cmd = make_command(
+        6'd36, 10'h001, NPU_DTYPE_INT8, qadd_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VMUL_RESCALE_I ||
+          decode_desc[448 + 15] != 1'b1 ||
+          decode_desc[448 + 16] != 1'b0 ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd13 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0800)
+        $fatal(1, "integer MUL rescale instruction expansion is incorrect");
+      qadd_payload[0] = 1'b0;
+      decode_cmd = make_command(
+        6'd36, 10'h001, NPU_DTYPE_INT8, qadd_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "integer MUL accepted missing parameter mode");
     end
 
     decode_cmd = make_command(

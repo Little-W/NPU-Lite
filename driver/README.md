@@ -116,7 +116,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0 保留，1、2、3 分别表示 INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。编码或解码遇到 dtype 0 时返回 `NPU_DRV_EINVAL`。当前定义的操作码数值为 0～35；36～63 会返回 `NPU_DRV_EINVAL`。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0 保留，1、2、3 分别表示 INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。编码或解码遇到 dtype 0 时返回 `NPU_DRV_EINVAL`。当前定义的操作码数值为 0～36；37～63 会返回 `NPU_DRV_EINVAL`。
 
 ## 4. 事件
 
@@ -349,7 +349,7 @@ NPU_DRV_OPCODE_COMPLEX_RECIP  /* 31 */
 ```
 
 P1 功能位关闭时，设备会对这三类指令返回 `ILLEGAL_OPCODE`。驱动仍能编码、
-解码并提交它们。`VSTAT=30`，`VADD_RESCALE=32`。
+解码并提交它们。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`。
 
 ## 9. 构建与测试
 

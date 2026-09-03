@@ -46,7 +46,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
                        opcode == NPU_COMPLEX_SOFTMAX ||
                        opcode == NPU_COMPLEX_NORM ||
                        opcode == NPU_COMPLEX_STAT ||
-                       opcode == NPU_COMPLEX_ADD_RESCALE
+                       opcode == NPU_COMPLEX_ADD_RESCALE ||
+                       opcode == NPU_COMPLEX_MUL_RESCALE
                    ? 1u
                    : 0u;
     }

@@ -123,11 +123,12 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_VSTAT_I          = 8'h84;
   localparam logic [7:0] NPU_OPCODE_VRECIP_I         = 8'h85;
   localparam logic [7:0] NPU_OPCODE_VADD_RESCALE_I   = 8'h86;
+  localparam logic [7:0] NPU_OPCODE_VMUL_RESCALE_I   = 8'h87;
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd35 &&
+    return opcode_field <= 6'd36 &&
            opcode_field != 6'd11 &&
            opcode_field != 6'd29 &&
            opcode_field != 6'd31;
@@ -138,7 +139,7 @@ package npu_rtl_pkg;
   );
     if (!npu_cmd_opcode_valid(opcode_field))
       return 4'hf;
-    if (opcode_field >= 6'd33)
+    if (opcode_field >= 6'd33 && opcode_field <= 6'd35)
       return NPU_ENGINE_MATRIX;
     if (opcode_field <= 6'd4)
       return NPU_ENGINE_CONTROL;
@@ -178,6 +179,7 @@ package npu_rtl_pkg;
       6'd33: return NPU_OPCODE_GEMM_ZERO_LOCAL;
       6'd34: return NPU_OPCODE_GEMM_ACCUM_HOLD;
       6'd35: return NPU_OPCODE_DIRECT_GEMM;
+      6'd36: return NPU_OPCODE_VMUL_RESCALE_I;
       default: return 8'hff;
     endcase
   endfunction
@@ -324,7 +326,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_VSOFTMAX_I,
             NPU_OPCODE_VNORM_I,
             NPU_OPCODE_VSTAT_I,
-            NPU_OPCODE_VADD_RESCALE_I
+            NPU_OPCODE_VADD_RESCALE_I,
+            NPU_OPCODE_VMUL_RESCALE_I
           };
         end
         default: return 1'b0;

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 QADD_PARAMS_MAGIC = 0x31444151
 QADD_PARAMS_BYTES = 64
+QMUL_PARAMS_MAGIC = 0x314C4D51
+QMUL_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
@@ -68,6 +70,44 @@ class QAddParameters:
     def pack(self) -> bytes:
         result = struct.pack("<I12i3I", *self.words())
         assert len(result) == QADD_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QMulParameters:
+    """Integer MUL parameters in the hardware-visible 64-byte layout."""
+
+    input0_offset: int
+    input1_offset: int
+    output_offset: int
+    output_multiplier: int
+    output_shift: int
+    activation_min: int
+    activation_max: int
+
+    def words(self) -> tuple[int, ...]:
+        return (
+            QMUL_PARAMS_MAGIC,
+            self.input0_offset,
+            self.input1_offset,
+            self.output_offset,
+            self.output_multiplier,
+            self.output_shift,
+            self.activation_min,
+            self.activation_max,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<I7i8I", *self.words())
+        assert len(result) == QMUL_PARAMS_BYTES
         return result
 
 
@@ -251,6 +291,30 @@ def quantize_multiplier_smaller_than_one(real_multiplier: float) -> tuple[int, i
     return multiplier, shift
 
 
+def quantize_multiplier(real_multiplier: float) -> tuple[int, int]:
+    """Return the TFLite signed Q31 multiplier and binary shift."""
+
+    value = float(real_multiplier)
+    if not math.isfinite(value) or value < 0.0:
+        raise IntegerRequantError(
+            "fixed-point multiplier must be finite and non-negative"
+        )
+    if value == 0.0:
+        return 0, 0
+    significand, shift = math.frexp(value)
+    multiplier = int(math.floor(significand * (1 << 31) + 0.5))
+    if multiplier == 1 << 31:
+        multiplier //= 2
+        shift += 1
+    if shift < -31:
+        return 0, 0
+    if shift > 30:
+        raise IntegerRequantError(
+            "fixed-point multiplier shift exceeds the supported range"
+        )
+    return multiplier, shift
+
+
 def prepare_qadd_parameters(
     input0_scale: float,
     input0_zero_point: int,
@@ -315,6 +379,72 @@ def prepare_qadd_parameters(
         input1_shift=input1_shift,
         output_shift=output_shift,
         left_shift=left_shift,
+        activation_min=clamp_min,
+        activation_max=clamp_max,
+    )
+
+
+def prepare_qmul_parameters(
+    input0_scale: float,
+    input0_zero_point: int,
+    input1_scale: float,
+    input1_zero_point: int,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    activation_min: int | None = None,
+    activation_max: int | None = None,
+) -> QMulParameters:
+    """Prepare the fixed-point MUL parameters used by integer TFLite kernels."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError("integer MUL supports int8 or int16")
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    scale0 = _positive_finite(input0_scale, "input0_scale")
+    scale1 = _positive_finite(input1_scale, "input1_scale")
+    scale_out = _positive_finite(output_scale, "output_scale")
+    zero0 = _integer(input0_zero_point, "input0_zero_point", value_min, value_max)
+    zero1 = _integer(input1_zero_point, "input1_zero_point", value_min, value_max)
+    zero_out = _integer(output_zero_point, "output_zero_point", value_min, value_max)
+    if normalized_dtype == "int16" and (zero0 != 0 or zero1 != 0 or zero_out != 0):
+        raise IntegerRequantError("INT16 MUL requires symmetric zero points")
+    clamp_min = _integer(
+        value_min if activation_min is None else activation_min,
+        "activation_min",
+        value_min,
+        value_max,
+    )
+    clamp_max = _integer(
+        value_max if activation_max is None else activation_max,
+        "activation_max",
+        value_min,
+        value_max,
+    )
+    if clamp_min > clamp_max:
+        raise IntegerRequantError("activation_min must not exceed activation_max")
+    output_multiplier, output_shift = quantize_multiplier(
+        scale0 * scale1 / scale_out
+    )
+    maximum_shift = 15 if normalized_dtype == "int8" else 0
+    if output_shift > maximum_shift:
+        raise IntegerRequantError(
+            "integer MUL scale can overflow the supported INT32 multiplier input"
+        )
+    maximum0 = max(abs(value_min - zero0), abs(value_max - zero0))
+    maximum1 = max(abs(value_min - zero1), abs(value_max - zero1))
+    shifted_maximum = maximum0 * maximum1 * (1 << max(output_shift, 0))
+    if shifted_maximum > _INT32_MAX:
+        raise IntegerRequantError(
+            "integer MUL scale can overflow the TFLite INT32 multiplier input"
+        )
+    return QMulParameters(
+        input0_offset=-zero0,
+        input1_offset=-zero1,
+        output_offset=zero_out,
+        output_multiplier=output_multiplier,
+        output_shift=output_shift,
         activation_min=clamp_min,
         activation_max=clamp_max,
     )
@@ -463,11 +593,15 @@ def rounding_divide_by_power_of_two(value: int, exponent: int) -> int:
 
 
 def multiply_by_quantized_multiplier(value: int, multiplier: int, shift: int) -> int:
-    if shift < -31 or shift > 0:
-        raise IntegerRequantError("fixed-point shift must be in -31..0")
+    if shift < -31 or shift > 30:
+        raise IntegerRequantError("fixed-point shift must be in -31..30")
+    if shift > 0:
+        value *= 1 << shift
+        if value < _INT32_MIN or value > _INT32_MAX:
+            raise IntegerRequantError("fixed-point left shift overflows INT32")
     return rounding_divide_by_power_of_two(
         saturating_rounding_doubling_high_mul(value, multiplier),
-        -shift,
+        max(-shift, 0),
     )
 
 
@@ -492,4 +626,21 @@ def reference_qadd(input0: int, input1: int, params: QAddParameters) -> int:
     return min(
         params.activation_max,
         max(params.activation_min, scaled_sum + params.output_offset),
+    )
+
+
+def reference_qmul(input0: int, input1: int, params: QMulParameters) -> int:
+    """Evaluate one element with the TFLite integer MUL operation order."""
+
+    product = (input0 + params.input0_offset) * (
+        input1 + params.input1_offset
+    )
+    scaled = multiply_by_quantized_multiplier(
+        product,
+        params.output_multiplier,
+        params.output_shift,
+    )
+    return min(
+        params.activation_max,
+        max(params.activation_min, scaled + params.output_offset),
     )

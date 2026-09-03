@@ -860,6 +860,67 @@ typedef struct {
         ):
             tvm_relax_backend.compile_relax_function(description)
 
+    def test_qdq_mul_uses_tflite_fixed_point_complex_command(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_mul",
+            inputs=[
+                tensor("left", [2, 4], "int8"),
+                tensor("scale", [1], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "qmul",
+                    "composite": "transformer_npu.qmul",
+                    "op": "relax.multiply",
+                    "inputs": ["left", "scale"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                    "attrs": {
+                        "input0_scale": 0.3,
+                        "input0_zero_point": -3,
+                        "input1_scale": 0.25,
+                        "input1_zero_point": 5,
+                        "output_scale": 0.05,
+                        "output_zero_point": -7,
+                        "activation_min": -100,
+                        "activation_max": 100,
+                    },
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qmul_params_")
+        )
+        self.assertEqual(parameters["data"][:8], [
+            0x314C4D51,
+            3,
+            -5,
+            -7,
+            1610612736,
+            1,
+            -100,
+            100,
+        ])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "qmul")
+        self.assertEqual(task.engine, "complex")
+        self.assertEqual(task.opcode, "MUL_RESCALE")
+        self.assertEqual(task.descriptor["complex"]["src1_broadcast"], "scalar")
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.opcode, 36)
+        self.assertEqual(command.payload & 1, 1)
+
     def test_qdq_sigmoid_uses_quantized_complex_activation(self) -> None:
         description = external_function(
             symbol="fused_qdq_sigmoid",

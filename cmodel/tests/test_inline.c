@@ -89,7 +89,7 @@ static void inline_wire(const npu_cmd_t *cmd,
 
 static int inline_test_opcode_table(void)
 {
-    static const uint8_t opcode[36] = {
+    static const uint8_t opcode[37] = {
         NPU_CTRL_NOP,
         NPU_CTRL_EVENT_SIGNAL,
         NPU_CTRL_EVENT_REARM,
@@ -125,9 +125,10 @@ static int inline_test_opcode_table(void)
         NPU_COMPLEX_ADD_RESCALE,
         NPU_MATRIX_GEMM_ZERO_LOCAL,
         NPU_MATRIX_GEMM_ACCUM_HOLD,
-        NPU_MATRIX_DIRECT_GEMM
+        NPU_MATRIX_DIRECT_GEMM,
+        NPU_COMPLEX_MUL_RESCALE
     };
-    static const npu_engine_t engine[36] = {
+    static const npu_engine_t engine[37] = {
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
@@ -163,11 +164,12 @@ static int inline_test_opcode_table(void)
         NPU_ENGINE_COMPLEX,
         NPU_ENGINE_MATRIX,
         NPU_ENGINE_MATRIX,
-        NPU_ENGINE_MATRIX
+        NPU_ENGINE_MATRIX,
+        NPU_ENGINE_COMPLEX
     };
     uint32_t index;
 
-    for (index = 0u; index < 36u; index++) {
+    for (index = 0u; index < 37u; index++) {
         npu_engine_t decoded_engine = NPU_ENGINE_CONTROL;
         uint8_t decoded_opcode = 0u;
         uint8_t encoded_opcode = 0xffu;
@@ -245,7 +247,7 @@ static int inline_test_vector_and_header(npu_model_t *model,
         npu_cmd_decode(
             low,
             (high & ~(UINT64_C(0x3f) << 58u)) |
-                (UINT64_C(36) << 58u),
+                (UINT64_C(37) << 58u),
             &decoded),
         NPU_STATUS_ILLEGAL_OPCODE);
 
@@ -770,6 +772,55 @@ static int inline_test_complex(npu_model_t *model,
         TEST_CHECK((int8_t)inline_l1[0x1425u] == 19);
         TEST_CHECK((int8_t)inline_l1[0x1426u] == 119);
         TEST_CHECK((int8_t)inline_l1[0x1427u] == 127);
+    }
+    {
+        npu_qmul_params_t params = {
+            .magic = NPU_QMUL_PARAMS_MAGIC,
+            .output_multiplier = INT32_C(1073741824),
+            .output_shift = 0,
+            .activation_min = INT8_MIN,
+            .activation_max = INT8_MAX,
+        };
+        uint32_t qmul_meta =
+            (UINT32_C(0x0190) << 3u) |
+            ((uint32_t)NPU_BROADCAST_SCALAR << 1u) | 1u;
+
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x140u);
+        inline_payload_set(payload, 48u, 16u, 0x141u);
+        inline_payload_set(payload, 32u, 16u, 0x144u);
+        inline_payload_set(payload, 27u, 5u, 1u);
+        inline_payload_set(payload, 19u, 8u, 3u);
+        inline_payload_set(payload, 0u, 19u, qmul_meta);
+        cmd = inline_command(
+            payload, 5u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_MUL_RESCALE, NPU_DTYPE_INT8);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.quantized_mul == 1u);
+        TEST_CHECK(request.desc.complex.quant_params_addr == 0x1900u);
+        TEST_CHECK(request.desc.complex.src1_broadcast ==
+                   NPU_BROADCAST_SCALAR);
+        memcpy(&inline_l1[0x1900u], &params, sizeof(params));
+        inline_l1[0x1410u] = 10u;
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 8u);
+        TEST_CHECK((int8_t)inline_l1[0x1440u] == -50);
+        TEST_CHECK((int8_t)inline_l1[0x1441u] == 15);
+        TEST_CHECK((int8_t)inline_l1[0x1442u] == 100);
+        TEST_CHECK((int8_t)inline_l1[0x1443u] == 127);
+        TEST_CHECK((int8_t)inline_l1[0x1444u] == -100);
+        TEST_CHECK((int8_t)inline_l1[0x1445u] == 0);
+        TEST_CHECK((int8_t)inline_l1[0x1446u] == 127);
+        TEST_CHECK((int8_t)inline_l1[0x1447u] == 127);
     }
     {
         npu_qact_params_t params = {

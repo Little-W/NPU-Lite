@@ -671,14 +671,21 @@ def infer_graph(
                     "or a feature vector matching the last dimension",
                 )
             if kind == "mul":
+                quantized = "quant_params" in operator.attributes
                 output_dtype = normalize_dtype(
-                    operator.attributes.get("output_dtype", "int32"),
+                    operator.attributes.get(
+                        "output_dtype",
+                        left.dtype if quantized else "int32",
+                    ),
                     f"{location}.output_dtype",
                 )
-                if output_dtype != "int32":
+                expected_dtype = left.dtype if quantized else "int32"
+                if output_dtype != expected_dtype:
                     raise fail(
                         location,
-                        "Mul output dtype must be INT32",
+                        "quantized Mul output must preserve its input dtype"
+                        if quantized
+                        else "Mul output dtype must be INT32",
                     )
             else:
                 output_dtype = left.dtype
@@ -4483,10 +4490,10 @@ def lower_simple_operator(
         left, right = sources
         quant_params_name = operator.attributes.get("quant_params")
         if quant_params_name is not None:
-            if kind != "add" or not isinstance(quant_params_name, str):
+            if not isinstance(quant_params_name, str):
                 raise fail(
                     f"operator {operator.name}.quant_params",
-                    "must name the fixed-point parameter constant for Add",
+                    f"must name the fixed-point parameter constant for {kind.title()}",
                 )
             if quant_params_name not in tensors:
                 raise fail(
@@ -4506,7 +4513,7 @@ def lower_simple_operator(
             if product(left.shape) == 1 and left.shape != right.shape:
                 raise fail(
                     f"operator {operator.name}",
-                    "integer rescaled Add requires a broadcast operand as input1",
+                    f"integer rescaled {kind.title()} requires a broadcast operand as input1",
                 )
             if (
                 left.shape != destination.shape
@@ -4515,7 +4522,7 @@ def lower_simple_operator(
             ):
                 raise fail(
                     f"operator {operator.name}",
-                    "integer rescaled Add requires a broadcast operand as input1",
+                    f"integer rescaled {kind.title()} requires a broadcast operand as input1",
                 )
             if left.shape == right.shape:
                 broadcast = "none"
@@ -4531,7 +4538,9 @@ def lower_simple_operator(
                 VirtualTask(
                     name=operator.name,
                     engine="complex",
-                    opcode="ADD_RESCALE",
+                    opcode=(
+                        "ADD_RESCALE" if kind == "add" else "MUL_RESCALE"
+                    ),
                     reads=(left.name, right.name, quant_params.name),
                     writes=(destination.name,),
                     descriptor={
@@ -4545,7 +4554,11 @@ def lower_simple_operator(
                             "rows": rows,
                             "length": length,
                             "valid_length": length,
-                            "function": "add_rescale",
+                            "function": (
+                                "add_rescale"
+                                if kind == "add"
+                                else "mul_rescale"
+                            ),
                             "src0_row_stride_bytes": row_bytes,
                             "src1_row_stride_bytes": (
                                 0 if broadcast != "none" else row_bytes
@@ -5643,7 +5656,11 @@ def expand_inline_complex_task(
     length = parse_int(fields.get("length"), f"task {task.name}.length", 1)
     if rows <= 32 and length <= 256:
         return [task]
-    if length > 256 and task.opcode not in ("ACT", "ADD_RESCALE"):
+    if length > 256 and task.opcode not in (
+        "ACT",
+        "ADD_RESCALE",
+        "MUL_RESCALE",
+    ):
         raise fail(
             f"task {task.name}.length",
             f"{task.opcode} length {length} exceeds 256; splitting the "
@@ -5680,7 +5697,7 @@ def expand_inline_complex_task(
                         alignment=16,
                         location=f"task {task.name}.{key}",
                     )
-            if task.opcode == "ADD_RESCALE" and "src1" in common:
+            if task.opcode in ("ADD_RESCALE", "MUL_RESCALE") and "src1" in common:
                 broadcast = str(fields.get("src1_broadcast", "none")).lower()
                 if broadcast == "scalar":
                     source1_offset = 0

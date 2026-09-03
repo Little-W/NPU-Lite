@@ -288,7 +288,8 @@ static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_SOFTMAX ||
                opcode == NPU_COMPLEX_NORM ||
                opcode == NPU_COMPLEX_STAT ||
-               opcode == NPU_COMPLEX_ADD_RESCALE;
+               opcode == NPU_COMPLEX_ADD_RESCALE ||
+               opcode == NPU_COMPLEX_MUL_RESCALE;
     }
     return 0;
 }

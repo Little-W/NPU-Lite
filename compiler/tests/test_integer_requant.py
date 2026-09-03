@@ -77,6 +77,48 @@ class IntegerRequantTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<i", encoded[4:8])[0], -3)
         self.assertEqual(encoded[-12:], bytes(12))
 
+    def test_int8_mul_uses_general_tflite_multiplier(self) -> None:
+        params = integer_requant.prepare_qmul_parameters(
+            0.3,
+            -3,
+            0.25,
+            5,
+            0.05,
+            -7,
+            "int8",
+        )
+        self.assertEqual(params.input0_offset, 3)
+        self.assertEqual(params.input1_offset, -5)
+        self.assertEqual(params.output_multiplier, 1610612736)
+        self.assertEqual(params.output_shift, 1)
+        self.assertEqual(
+            [
+                integer_requant.reference_qmul(left, right, params)
+                for left, right in ((-10, 5), (3, 10), (20, -20), (127, -128))
+            ],
+            [-7, 38, -128, -128],
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x314C4D51)
+        self.assertEqual(encoded[32:], bytes(32))
+
+    def test_mul_rejects_unsafe_or_asymmetric_int16_parameters(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "symmetric zero points",
+        ):
+            integer_requant.prepare_qmul_parameters(
+                0.1, 1, 0.1, 0, 0.1, 0, "int16"
+            )
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "overflow",
+        ):
+            integer_requant.prepare_qmul_parameters(
+                1.0, 0, 1.0, 0, 1.0e-5, 0, "int8"
+            )
+
     def test_invalid_scale_and_zero_point_are_rejected(self) -> None:
         with self.assertRaisesRegex(
             integer_requant.IntegerRequantError,

@@ -1511,6 +1511,55 @@ int test_complex(void)
                           NPU_STATUS_BAD_DESC);
     }
 
+    {
+        static const int32_t qmul_src0[4] = {-10, 3, 20, 127};
+        static const int32_t qmul_src1[4] = {5, 10, -20, -128};
+        static const int32_t qmul_expected[4] = {-7, 38, -128, -128};
+        npu_qmul_params_t params = {
+            .magic = NPU_QMUL_PARAMS_MAGIC,
+            .input0_offset = 3,
+            .input1_offset = -5,
+            .output_offset = -7,
+            .output_multiplier = INT32_C(1610612736),
+            .output_shift = 1,
+            .activation_min = INT8_MIN,
+            .activation_max = INT8_MAX,
+        };
+
+        memcpy(&test_l1[0x3840u], &params, sizeof(params));
+        desc = test_complex_base();
+        desc.length = 4u;
+        desc.valid_length = 4u;
+        desc.function = NPU_FUNC_MUL_RESCALE;
+        desc.scale_mode = NPU_SCALE_NONE;
+        desc.src0_scale = 0.0f;
+        desc.src1_scale = 0.0f;
+        desc.src2_scale = 0.0f;
+        desc.dst_scale = 0.0f;
+        desc.input_clip_min = 0.0f;
+        desc.input_clip_max = 0.0f;
+        desc.quantized_mul = 1u;
+        desc.quant_params_addr = 0x3840u;
+        for (index = 0u; index < 4u; index++) {
+            TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                         qmul_src0[index]));
+            TEST_CHECK(test_write_tensor(&desc.src1, 0u, index,
+                                         qmul_src1[index]));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_MUL_RESCALE,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        TEST_CHECK(test_complex_vector(&desc, qmul_expected, 4u));
+        params.output_shift = 16;
+        memcpy(&test_l1[0x3840u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_MUL_RESCALE,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+    }
+
     desc = test_complex_base();
     desc.length = 4u;
     desc.valid_length = 4u;

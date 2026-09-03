@@ -75,14 +75,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 35, 1, 0, 0, "none", "none", "none"
+                    0, 1, 36, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..35"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..36"):
             npu_assembler.encode_command128(
-                0, 1, 36, 1, 0, 0, "none", "none", "none"
+                0, 1, 37, 1, 0, 0, "none", "none", "none"
             )
         with self.assertRaisesRegex(npu_assembler.CompileError, "reserved"):
             npu_assembler.encode_command128(
@@ -770,6 +770,17 @@ class AssemblerTests(unittest.TestCase):
 
         document["tensors"]["qparams"]["addr"] = 0x1810
         with self.assertRaisesRegex(npu_assembler.CompileError, "64-byte aligned"):
+            npu_assembler.compile_document(document)
+
+        document["tensors"]["qparams"]["addr"] = 0x1800
+        document["operations"][0]["opcode"] = "MUL_RESCALE"
+        operations, _commands = npu_assembler.compile_document(document)
+        _low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual((high >> 58) & 0x3F, 36)
+        del document["operations"][0]["fields"]["common"]["quant_params"]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "requires a parameter record"
+        ):
             npu_assembler.compile_document(document)
 
     def test_activation_encodes_quantized_parameter_record(self) -> None:

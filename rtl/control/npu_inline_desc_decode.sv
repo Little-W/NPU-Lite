@@ -896,7 +896,7 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h4c * 8 +: 32] = vector_flags;
       end
 
-      6'd26, 6'd27, 6'd28, 6'd30, 6'd32: begin
+      6'd26, 6'd27, 6'd28, 6'd30, 6'd32, 6'd36: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1083,7 +1083,7 @@ module npu_inline_desc_decode (
           end
 
           default: begin
-            function_mode = 32'd12;
+            function_mode = command_opcode == 6'd32 ? 32'd12 : 32'd13;
             desc_flat_o[128 +: 64] = aux_addr;
             numeric_cfg[1:0] = src_dtype;
             numeric_cfg[3:2] = src_dtype;
@@ -1107,6 +1107,8 @@ module npu_inline_desc_decode (
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);
             end else begin
+              if (command_opcode == 6'd36)
+                valid_o = 1'b0;
               dst_dtype = payload[6:5];
               numeric_cfg[7:6] = dst_dtype;
               numeric_cfg[14:13] = 2'd1;

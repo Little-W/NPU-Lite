@@ -219,6 +219,7 @@ _OP_ALIASES = {
     "add": "Add",
     "qadd": "Add",
     "mul": "Mul",
+    "qmul": "Mul",
     "multiply": "Mul",
     "relu": "ReLU",
     "tanh": "Tanh",
@@ -422,7 +423,18 @@ def _node_attributes(
             "activation_min",
             "activation_max",
         },
-        "Mul": {"out_dtype", "output_dtype"},
+        "Mul": {
+            "out_dtype",
+            "output_dtype",
+            "input0_scale",
+            "input1_scale",
+            "output_scale",
+            "input0_zero_point",
+            "input1_zero_point",
+            "output_zero_point",
+            "activation_min",
+            "activation_max",
+        },
         "ReLU": {"scale"},
         "Softmax": {
             "axis",
@@ -553,7 +565,68 @@ def _node_attributes(
                 "must be zero for an INT32 MatMul output",
             )
     elif op_type == "Mul":
-        attrs["output_dtype"] = "int32"
+        qmul_fields = {
+            "input0_scale",
+            "input1_scale",
+            "output_scale",
+            "input0_zero_point",
+            "input1_zero_point",
+            "output_zero_point",
+        }
+        present_qmul_fields = qmul_fields & set(attrs)
+        if present_qmul_fields and present_qmul_fields != qmul_fields:
+            missing = sorted(qmul_fields - present_qmul_fields)
+            raise _error(
+                f"{location}.attrs",
+                "integer rescaled Mul is missing: " + ", ".join(missing),
+            )
+        if present_qmul_fields:
+            if destination.dtype != source[0].dtype:
+                raise _error(
+                    f"{location}.outputs[0].dtype",
+                    "integer rescaled Mul must preserve the input dtype",
+                )
+            for field in ("input0_scale", "input1_scale", "output_scale"):
+                attrs[field] = _float(
+                    attrs[field], f"{location}.attrs.{field}"
+                )
+                if attrs[field] <= 0.0:
+                    raise _error(
+                        f"{location}.attrs.{field}", "must be positive"
+                    )
+            dtype_min, dtype_max = (
+                (-128, 127)
+                if destination.dtype == "int8"
+                else (-32768, 32767)
+            )
+            for field in (
+                "input0_zero_point",
+                "input1_zero_point",
+                "output_zero_point",
+                "activation_min",
+                "activation_max",
+            ):
+                if field in attrs:
+                    attrs[field] = _integer(
+                        attrs[field],
+                        f"{location}.attrs.{field}",
+                        dtype_min,
+                        dtype_max,
+                    )
+            if attrs.get("activation_min", dtype_min) > attrs.get(
+                "activation_max", dtype_max
+            ):
+                raise _error(
+                    f"{location}.attrs",
+                    "activation_min must not exceed activation_max",
+                )
+        else:
+            attrs["output_dtype"] = "int32"
+            if destination.dtype != "int32":
+                raise _error(
+                    f"{location}.outputs[0].dtype",
+                    "widening Mul output must use int32",
+                )
     elif op_type == "Add":
         if "saturate_enable" in attrs and not isinstance(
             attrs["saturate_enable"], bool
@@ -947,11 +1020,13 @@ def _validate_node(
                 f"{location}.outputs[0].shape",
                 f"must be {list(expected_shape)}",
             )
-        expected_dtype = "int32" if op_type == "Mul" else left.dtype
-        if destination.dtype != expected_dtype:
+        expected_dtypes = (
+            ("int32", left.dtype) if op_type == "Mul" else (left.dtype,)
+        )
+        if destination.dtype not in expected_dtypes:
             raise _error(
                 f"{location}.outputs[0].dtype",
-                f"{op_type} output must use {expected_dtype}",
+                f"{op_type} output must use " + " or ".join(expected_dtypes),
             )
         return
 
@@ -1018,7 +1093,8 @@ def relax_function_to_model_document(
     * ``nodes`` contain ``name``, ``composite`` or ``op``, tensor names, and
       output tensor records.  Composite names use ``transformer_npu.*``.
       ``transformer_npu.mul`` denotes widening INT8/INT16 multiplication with
-      an INT32 result; a same-dtype Relax multiply is not equivalent.
+      an INT32 result. ``transformer_npu.qmul`` denotes same-dtype quantized
+      multiplication with explicit input and output quantization parameters.
       The supported calls cover Matrix, Vector and Complex operations:
       MatMul, Add, Mul, ReLU, Sigmoid, Tanh, GELU, SiLU, Softmax,
       LayerNorm and RMSNorm.
@@ -1179,12 +1255,40 @@ def relax_function_to_model_document(
             destination,
             location,
         )
-        if "input0_scale" in attributes:
+        if op_type == "Add" and "input0_scale" in attributes:
             parameter_name = f"__qadd_params_{len(generated_constants)}"
             while parameter_name in specs or parameter_name in constant_names:
                 parameter_name += "_"
             try:
                 parameters = integer_requant.prepare_qadd_parameters(
+                    attributes["input0_scale"],
+                    attributes["input0_zero_point"],
+                    attributes["input1_scale"],
+                    attributes["input1_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    activation_min=attributes.get("activation_min"),
+                    activation_max=attributes.get("activation_max"),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type == "Mul" and "input0_scale" in attributes:
+            parameter_name = f"__qmul_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qmul_parameters(
                     attributes["input0_scale"],
                     attributes["input0_zero_point"],
                     attributes["input1_scale"],

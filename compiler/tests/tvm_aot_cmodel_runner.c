@@ -66,6 +66,23 @@ static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
     0, 0, 2, 3,
     6, 6, 0, 0,
 };
+#elif defined(TEST_QMUL)
+static const int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    -128, -10, 3, 20,
+    127, 50, -50, 0,
+};
+
+static const int8_t test_weight[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    127, 5, 10, -20,
+    -128, 20, -20, 1,
+};
+
+static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
+    -100, -15, -2, -91,
+    -100, 100, 100, -2,
+};
 #elif defined(TEST_QACT)
 static const int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
@@ -219,7 +236,8 @@ static void test_unlock(void *context)
 
 static int32_t reference_output(int row, int column)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+    defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     return test_expected[row * TEST_OUTPUT_COLUMNS + column];
 #else
@@ -241,7 +259,8 @@ static int32_t reference_output(int row, int column)
 
 int main(void)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+    defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     int8_t output_data[TEST_OUTPUT_ELEMENTS];
 #else
@@ -260,11 +279,11 @@ int main(void)
         TEST_OUTPUT_COLUMNS, 1
     };
     DLTensor input_tensor;
-#if defined(TEST_QADD)
+#if defined(TEST_QADD) || defined(TEST_QMUL)
     DLTensor right_tensor;
 #endif
     DLTensor output_tensor;
-#if defined(TEST_QADD)
+#if defined(TEST_QADD) || defined(TEST_QMUL)
     DLTensor *input_tensors[] = {&input_tensor, &right_tensor};
 #else
     DLTensor *input_tensors[] = {&input_tensor};
@@ -332,7 +351,7 @@ int main(void)
     input_tensor.shape = input_shape;
     input_tensor.strides = input_strides;
 
-#if defined(TEST_QADD)
+#if defined(TEST_QADD) || defined(TEST_QMUL)
     (void)memset(&right_tensor, 0, sizeof(right_tensor));
     right_tensor.data = (void *)(uintptr_t)test_weight;
     right_tensor.device.device_type = kDLCPU;
@@ -351,7 +370,8 @@ int main(void)
     output_tensor.device.device_id = 0;
     output_tensor.ndim = 2;
     output_tensor.dtype.code = kDLInt;
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+#if defined(TEST_QADD) || defined(TEST_QMUL) || defined(TEST_QACT) || \
+    defined(TEST_QSOFTMAX) || \
     defined(TEST_QNORM)
     output_tensor.dtype.bits = 8u;
 #else
@@ -362,7 +382,7 @@ int main(void)
     output_tensor.strides = output_strides;
 
     status = TEST_ENTRY_SYMBOL(
-#if defined(TEST_QADD)
+#if defined(TEST_QADD) || defined(TEST_QMUL)
         input_tensors, 2, output_tensors, 1);
 #else
         input_tensors, 1, output_tensors, 1);
@@ -436,6 +456,13 @@ int main(void)
 #if defined(TEST_QADD)
     (void)printf(
         "TVM AOT INT8 fixed-point Add: %d/%d outputs correct; "
+        "first=%" PRId32 "\n",
+        TEST_OUTPUT_ELEMENTS,
+        TEST_OUTPUT_ELEMENTS,
+        (int32_t)output_data[0]);
+#elif defined(TEST_QMUL)
+    (void)printf(
+        "TVM AOT INT8 fixed-point Mul: %d/%d outputs correct; "
         "first=%" PRId32 "\n",
         TEST_OUTPUT_ELEMENTS,
         TEST_OUTPUT_ELEMENTS,
