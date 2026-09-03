@@ -1,7 +1,7 @@
 # 面向 Transformer、LSTM、GRU 和 RNN 加速的 NPU 设计目标
 
 > [!ABSTRACT] 文档目的
-> 本文说明推理型 NPU 对 Transformer、LSTM、GRU 和普通 RNN 的可执行基础任务、存储组织、调度、精度与软件接口边界。设计以 Matrix/Vector Engine、Complex Math Engine、DMA、片上 SRAM（下文记为 L1BUF）和任务调度单元为基础，不为每种模型复制一套计算阵列。Statistics 表示沿指定维度求和、求最大值或求平均值。
+> 本文说明推理型 NPU 对 Transformer、LSTM、GRU 和普通 RNN 的可执行基础任务、存储组织、调度、精度与软件接口边界。设计以 Matrix/Vector Engine、Complex Math Engine、DMA、片上 SRAM（下文记为 L1BUF）和任务调度单元为基础，不为每种模型复制一套计算阵列。Statistics 表示按行求和、求最大值或求平方和。
 
 > [!SUMMARY] 设计结论
 >
@@ -10,12 +10,12 @@
 > | 计算核心 | Matrix/Vector Engine 在一项 Matrix 任务内选择 Direct Matrix Array 或 Scalar Matrix；Direct 路径为 16×16 PE 阵列，Scalar Matrix 与 Vector MUL/FMA 共用 MAC |
 > | 非矩阵计算 | Integer Vector 执行加、减、最大/最小、比较、选择、裁剪、ReLU 与乘法；Complex Math Engine 在内部 FP32 通路上执行 Softmax、Norm、激活和统计 |
 > | 数据移动 | DMA 支持连续 Copy、受限的 Copy ND、格式转换、Fill、二维 Transpose、Pack/Split；L1BUF 为 1 MiB、16 个 bank，连接 4 个普通客户端 |
-> | 调度 | Command Fetch Engine 将两个 64-bit 命令拼为一条 128-bit 命令；Task Scheduler 维护 8 个任务槽，以依赖满足、优先度、存储压力和轮转顺序选择一项任务发射 |
+> | 调度 | Command Fetch Engine 将两个 64-bit 命令拼为一条 128-bit 命令；Task Scheduler 维护 8 个任务槽，在依赖与执行资源均满足的任务中选择提交序号最小的一项发射 |
 > | 接口边界 | 指令操作码为 6 bit；`DIRECT_GEMM` 为 opcode 35。RoPE、倒数、通用 Gather、专用 Attention 和循环宏任务没有硬件操作码，软件必须分解为已支持任务或由 CPU 处理 |
-> | 暂不配置专用大模块 | tokenizer、采样、复杂搜索、页表管理和任务专用后处理继续由 CPU 或 Runtime 执行 |
+> | 软件职责 | tokenizer、采样、复杂搜索、页表管理和任务专用后处理由 CPU 或 Runtime 执行 |
 
-> [!important] 文档范围与实现状态
-> 本文以目标模型公式说明软件如何拆分基础任务；这些公式不表示存在相应的模型专用状态机。操作码、CMD 位段、形状限制和错误返回由《NPU 指令与硬件架构设计 Spec》定义。软件只能依赖本文明确列出的 DMA、Matrix、Integer Vector、Complex 与 Control 接口，不得假设存在模型宏命令、任意 rank/stride DMA、Vector 浮点格式或软件可读性能计数器。
+> [!important] 文档范围与设计约束
+> 本文以目标模型公式说明软件如何拆分基础任务；这些公式不表示存在相应的模型专用状态机。操作码、CMD 位域、形状限制和错误返回由《NPU 指令与硬件架构设计 Spec》定义。软件只能依赖本文明确列出的 DMA、Matrix、Integer Vector、Complex 与 Control 接口，不得假设存在模型宏命令、任意 rank/stride DMA、Vector 浮点格式或软件可读性能计数器。
 
 ## 1. 需求范围与设计约束
 
@@ -31,16 +31,16 @@
 
 本文聚焦推理。反向传播、优化器更新、梯度通信和随机失活不属于 NPU 接口范围。
 
-### 1.2 可验证的设计目标
+### 1.2 设计目标
 
-| 目标 | 设计要求 | 验证方式 |
+| 目标 | 设计要求 | 验收约束 |
 |---|---|---|
-| 算子完备 | 四类目标模型都能分解为 GEMM/BMM、Vector、Statistics、SFU 与 DMA 任务 | 使用第 11.2 节形状运行完整 Block 或完整循环层 |
-| 小任务效率 | Batch Size 为 1、Decoder 单 token 和小隐藏宽度循环层不因命令启动而长期空转 | 记录发射周期、Matrix 空闲周期和每时间步延迟 |
-| 片上复用 | QKV tile、Norm/Softmax 统计量、$h_t$、$c_t$ 在消费完成前不默认回写 DDR | 统计 DDR 字节数与状态回写次数 |
-| 形状适配 | shape、stride、tail mask 和 Head 数由描述符给出，不为常见尺寸复制 RTL | 覆盖随机形状、非整 tile 与多种布局 |
-| 数值明确 | 输入、累加、输出格式以及特殊函数近似模式都有明确定义 | 与高精度参考结果比较，并执行长序列状态测试 |
-| 可观测 | 地址错误、非法 opcode、dtype 不被接受和任务超时可被软件识别 | 注入异常描述符并检查状态寄存器与事件 |
+| 算子完备 | 四类目标模型都能分解为 GEMM/BMM、Integer Vector、Complex 与 DMA 基础任务 | 第 11.2 节的基准工作量必须能够形成合法命令序列；不支持的步骤由 CPU 或 Runtime 承担 |
+| 小任务效率 | Batch Size 为 1、Decoder 单 token 和小隐藏宽度循环层不因命令启动而长期空转 | 必须分别报告任务发射周期、Matrix 空闲周期和单时间步时延 |
+| 片上复用 | QKV tile、Norm/Softmax 统计量、$h_t$、$c_t$ 在消费完成前不默认回写 DDR | 软件必须按最后使用时刻管理 L1BUF 区域，并报告 DDR 字节数与状态回写次数 |
+| 形状适配 | 软件按公开指令的 shape、连续访问、二维转置和分段搬运限制拆分任务 | 不满足 Direct 对齐、连续 DMA 或操作尺寸限制时，必须改用 Scalar 路径、多条 DMA 命令或 CPU 处理 |
+| 数值明确 | 输入、累加、输出格式以及固定的特殊函数计算方式均有明确定义 | 输出必须满足第 8 章的舍入、饱和、函数误差和长序列状态一致性约束 |
+| 可观测 | 地址错误、非法 opcode、不支持的数据格式和 WDT 超时可被软件识别 | 相应条件必须形成规定的任务终态、中断状态或故障寄存器记录 |
 
 吞吐、时延、利用率和误差的具体记录方式见第 11 章。这里先定义“必须能做什么”，避免只用峰值 TOPS 描述设计目标。
 
@@ -49,10 +49,10 @@
 | 决策对象  | 软件动作                             | 硬件动作                 |
 | ----- | -------------------------------- | -------------------- |
 | 模型结构  | 图解析、算子拆分、门顺序、Head 组织             | 译码并执行通用任务            |
-| 分块与融合 | 根据 shape 和 L1BUF 容量选择 tile 与融合方案 | 执行描述符指定的 tile 和后处理   |
-| 地址与缓存 | 分配全局内存、状态区和 KV 块表                | 按地址与 stride 搬运、预取和回写 |
+| 分块与融合 | 根据 shape、指令限制和 L1BUF 容量选择 tile 与任务组合 | 执行 CMD 指定的 tile 和独立后处理任务 |
+| 地址与缓存 | 分配全局内存、状态区和 KV 块表                | 按公开地址引用和受限 DMA 方式搬运与回写 |
 | 时间依赖  | 生成事件、循环次数和有效长度                   | 等待事件、更新状态槽、报告完成或错误   |
-| 数值模式  | 选择输入、累加、输出格式和近似档位                | 按描述符执行舍入、饱和和特殊函数     |
+| 数值模式  | 选择输入、累加和输出格式，生成固定近似模式允许的操作 | 按 CMD 执行舍入、饱和和特殊函数     |
 
 第 7 章给出逐项职责表，第 9 章给出相应指令和描述符。
 
@@ -458,7 +458,7 @@ GRU 不应简单地把三组门完全合并成“一个输出后直接激活”�
 | 两次逐元素乘和一次加法 | Vector | 更新 $h_t$ |
 | 状态读写 | Vector 寄存器 / L1BUF / DMA | $h_t$ 需要传给下一个时间步 |
 
-GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小。双向 GRU 的两个方向互不读取对方状态，但当前调度器每周期只发射一项任务，软件应按依赖和资源可用条件组织两个方向的任务。
+GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小。双向 GRU 的两个方向互不读取对方状态，但调度器每周期只发射一项任务，软件应按依赖和资源可用条件组织两个方向的任务。
 
 ---
 
@@ -466,16 +466,16 @@ GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小�
 
 ### 3.1 优先度分级与算子总表
 
-下表列出已实现操作的用途、执行单元和接口限制。
+下表列出设计规定操作的用途、执行单元和接口限制。
 
-| 类别 | 当前可用操作 | Transformer 用途 | LSTM / GRU / RNN 用途 | 执行单元 | 当前限制 |
+| 类别 | 规定操作 | Transformer 用途 | LSTM / GRU / RNN 用途 | 执行单元 | 设计限制 |
 | --- | --- | --- | --- | --- | --- |
 | Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | Direct 仅支持 16～64 的 M/N 对齐形状；不提供通用浮点、bias 或激活 Epilogue |
 | Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 与 Scalar Matrix 共用 MAC；没有通用逐维 Reduce 指令 |
 | Complex | `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE` | Softmax、Norm、激活 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 内部 FP32、外部整数；因果 Softmax 描述符不被接受 |
-| DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 当前为连续范围搬运，不是任意 rank/stride 搬运 |
+| DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 为连续范围搬运，不是任意 rank/stride 搬运 |
 | 控制 | `FENCE`、事件等待/信号、完成记录与错误返回 | 算子间依赖 | 时间步间依赖 | Task Scheduler | 顶层 8 个任务槽、每周期单发射，不含硬件循环宏任务 |
-| CPU / Runtime | tokenizer、Embedding Gather、RoPE、通用 Gather、Top-k、Sampling、KV 块表与复杂控制流 | 模型前后处理和未实现操作 | 模型导入、循环展开和序列管理 | CPU / Runtime | NPU 不解析模型图或页管理策略 |
+| CPU / Runtime | tokenizer、Embedding Gather、RoPE、通用 Gather、Top-k、Sampling、KV 块表与复杂控制流 | 模型前后处理和 NPU 不支持的操作 | 模型导入、循环展开和序列管理 | CPU / Runtime | NPU 不解析模型图或页管理策略 |
 
 ### 3.2 GEMM、Batched MatMul 与线性层
 
@@ -498,14 +498,14 @@ $$
 
 例如 $A$ 形状为 $M_{\mathrm g}\times K_{\mathrm g}$、$W$ 形状为 $K_{\mathrm g}\times N_{\mathrm g}$ 时，输出 $C$ 形状为 $M_{\mathrm g}\times N_{\mathrm g}$。下标 $\mathrm g$ 表示 GEMM 维度，用来避免与 Batch Size $B$、注意力掩码 $M_{\mathrm{mask}}$ 混淆。一个 $C_{m,n}$ 需要 $K_{\mathrm g}$ 次乘法和约 $K_{\mathrm g}$ 次加法；Matrix 阵列沿 $K_{\mathrm g}$ 维并行执行这些乘累加。
 
-当前 Matrix 单元执行以下受限的整数计算：
+Matrix 单元执行以下受限的整数计算：
 
 - `DIRECT_GEMM`：$M\times K$ 乘 $K\times N$，其中 M、N 为 16 的整数倍且均不超过 64，K 不超过 511；
 - `GEMM`、`BMM` 与部分和类 Matrix 操作：由 Scalar Matrix 逐元素推进；
 - INT8/INT16 输入和 INT32 写回；Direct Array 的局部和为 signed48，Scalar Matrix 的局部累加为 signed64；
 - 对于 Direct Matrix Array，A、B、C 使用固定的面板存储组织；非整 tile、逻辑转置、bias、残差和激活须由 DMA、Integer Vector 或 Complex 的独立任务完成。
 
-复杂函数只在 Complex Math Engine 内部临时使用 FP32，结果写回前转成整数。软件若需要 $QK^{\mathsf T}$、非整矩阵或任意 leading stride，必须按照当前 Scalar Matrix 描述符限制准备数据，不能把逻辑矩阵公式直接当作 Direct Array 的存储格式。
+复杂函数只在 Complex Math Engine 内部临时使用 FP32，结果写回前转成整数。软件若需要 $QK^{\mathsf T}$、非整矩阵或任意 leading stride，必须按照 Scalar Matrix 指令限制准备数据，不能把逻辑矩阵公式直接当作 Direct Array 的存储格式。
 
 对 Transformer，把 QKV 三次线性层合并为一次：
 
@@ -544,7 +544,7 @@ $$
 > [!note] Norm 的统计范围与参数广播
 > 对形状为 $[B,S,H]$ 的激活，LayerNorm/RMSNorm 通常独立处理每一个 $(b,s)$ 对应的长度为 $H$ 的特征向量；它们不跨 Batch维度或 token 位置求均值。$\gamma,\beta\in\mathbb R^H$ 沿 $B$ 和 $S$ 两个维度广播。部分 RMSNorm 实现没有 $\beta$，因此 NORM 描述符应把平移项设计为可选。
 
-> [!note] 当前 NORM 的实现位置
+> [!note] NORM 的执行位置
 > `NORM` 是 Complex Math Engine 的独立任务，不是 Integer Vector 的 Reduce 指令组合。Complex 从 L1BUF 顺序读取整数输入，在内部 FP32 通路上计算均值或均方根、方差、倒数标准差、缩放和可选平移，并将饱和后的整数结果写回 L1BUF。两遍算法、Welford、可选近似模式和软件可见 FP32 统计缓冲均不属于接口字段。
 
 执行 NORM 时，Task Scheduler 只负责等待输入 DMA 或前一项 Matrix 完成，再把 NORM Task Context 交给 Complex。Complex 的 FP32 计算序列一次只处理一个任务，因而编译器应根据 L1BUF 容量和依赖关系安排输入、输出、$\gamma$ 与 $\beta$ 的驻留地址。LayerNorm、RMSNorm 的逻辑公式仍用于模型拆分和数值参考，不表示存在一组独立的 Vector 统计树。
@@ -559,7 +559,7 @@ m=\max_j x_j,
 p_i=\frac{\exp(x_i-m)}{\sum_j\exp(x_j-m)}.
 $$
 
-因果注意力中，未来位置不可参与当前行计算。可将不允许的位置加上负无穷，或在指数计算前令其贡献为零：
+因果注意力中，序号大于当前 Query 的 Key 位置不可参与当前行计算。可将不允许的位置加上负无穷，或在指数计算前令其贡献为零：
 
 $$
 m=\max_{j:\operatorname{valid}_j=1}x_j,
@@ -575,7 +575,7 @@ $$
 
 式中 $x_i$ 是第 $i$ 个原始分数，$m$ 只从有效位置中取最大值，$p_i$ 是第 $i$ 个输出权重。$\operatorname{valid}_i\in\{0,1\}$：取 $1$ 表示该位置可用，取 $0$ 表示该位置不可用。无效 lane 不执行 Exp，直接写 $0$。减去 $m$ 不改变有效位置的 Softmax 权重，因为分子和分母同时乘上了同一个 $e^{-m}$，但能避免 $\exp(x)$ 过大。
 
-使用 mask 时，应先排除不可用位置，再求 $m$；也就是 $m$ 只能从 $\operatorname{valid}_j=1$ 的分数中取最大值。实现中常见的做法是先给不可用位置加上极小值，再执行 ReduceMax 与 Softmax。
+使用 mask 时，应先排除不可用位置，再求 $m$；也就是 $m$ 只能从 $\operatorname{valid}_j=1$ 的分数中取最大值。软件可先给不可用位置加上足够小的有限值，再执行 ReduceMax 与 Softmax，但不得使这些位置参与有效最大值的判定。
 
 > [!warning] 全 mask 行需要单独定义结果
 > 若一行所有位置都被 mask，则上式的分母为 $0$，而且行最大值没有定义。Causal mask 正常情况下不会产生这种行；padding、稀疏 attention 或异常输入则可能产生。描述符或 Vector 内核应定义该情形的输出（通常为全 $0$），并避免对该行执行倒数。
@@ -617,7 +617,7 @@ $$
 
 在这些式子中，$x$ 是输入元素，$e$ 是自然常数，$\pi\approx3.14159$，$x^3=x\times x\times x$。Sigmoid 的输出位于 0 到 1 之间；Tanh 的输出位于 $-1$ 到 $1$ 之间；SiLU 把输入 $x$ 与其 Sigmoid 相乘；GELU 式中的 $\approx$ 表示常用的近似计算式，不要求硬件直接计算精确积分形式。
 
-这些算子的算术密度不足以单独占用 Matrix 阵列。Complex Math Engine 的 `ACT` 任务执行 ReLU、Sigmoid、Tanh、GELU、SiLU 和 Exp；Integer Vector 只承担 ReLU、基本整数算术与乘法。bias、残差和逐元素乘若需要参与模型计算，必须通过独立的 Vector 或 Complex Task 编排，不能假定与 Matrix 任务融合发射。
+这些算子的算术密度不足以单独占用 Matrix 阵列。Complex Math Engine 的 `ACT` 任务执行 Sigmoid、Tanh、GELU 和 SiLU；Exp 只作为 CME 内部数学操作供 Softmax 和复合函数调用。Integer Vector 承担 ReLU、基本整数算术与乘法。bias、残差和逐元素乘若需要参与模型计算，必须通过独立的 Vector 或 Complex Task 编排，不能假定与 Matrix 任务融合发射。
 
 ### 3.6 张量布局转换与切分
 
@@ -662,7 +662,7 @@ $$
 DMA 不读取通用多维 shape 与 stride。它可搬运连续范围、进行受限 Copy ND、格式转换、填充、二维转置、Pack/Split；编译器必须把 QKV 切分、Head 维重排、KV Cache 写入和 BMM 输入准备分解为这些受限操作，并为每一步给出连续的源、目的本地地址。任意 rank 的张量解释、任意 stride、通用 Gather 和 KV 块表解析均在 CPU/Runtime 侧完成。
 
 > [!note] reshape 与 transpose 是不同操作
-> 从 $[B,S,H]$ 切分到 $[B,h,S,D]$ 至少包含两步：先把最后一维 reshape 为 $[h,D]$，再把序列维与 head 维调换为矩阵乘友好的次序。reshape 在连续布局下只改变软件侧的 shape 解释；transpose 通常改变元素访问次序，需要 DMA 的二维转置或一系列连续搬运。当前 Matrix 没有逻辑转置视图，软件须显式给出实际的 L1BUF 存储组织。
+> 从 $[B,S,H]$ 切分到 $[B,h,S,D]$ 至少包含两步：先把最后一维 reshape 为 $[h,D]$，再把序列维与 head 维调换为矩阵乘友好的次序。reshape 在连续布局下只改变软件侧的 shape 解释；transpose 通常改变元素访问次序，需要 DMA 的二维转置或一系列连续搬运。Matrix 没有逻辑转置视图，软件须显式给出实际的 L1BUF 存储组织。
 
 ---
 
@@ -670,11 +670,13 @@ DMA 不读取通用多维 shape 与 stride。它可搬运连续范围、进行�
 
 ### 4.1 顶层组成
 
-![NPU 顶层与大模块连接](./_assets/npu_single_core_topology.svg)
+下图仅表示 NPU 与主控 CPU、SoC AXI Fabric 和系统存储之间的系统级连接；Core 内部的调度、执行和片上存储结构在硬件架构规范中单独展开。
 
-NPU 顶层由 AXI Slave Frontend、Command Fetch Engine、Task Scheduler、DMA Engine、Matrix/Vector Engine、Complex Math Engine、L1BUF Controller、Memory Interface、Load/Store Controller 和 CRG/WDT 组成。AXI Slave Frontend 接收 CPU 的 AXI4-Lite MMIO 访问；Command Fetch Engine 每次从低、高两个 64-bit 写入拼接一条 128-bit 命令；Task Scheduler 对 8 个任务槽完成检查后，向 DMA、Matrix/Vector 或 Complex 发射一项任务。
+![NPU 在 SoC 中的系统连接](./_assets/npu_system_architecture.svg)
 
-L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix/Vector 和 Complex。DMA 通过 Memory Interface 访问外部 AXI4 存储器；其他计算单元不直接访问外部存储器。Load/Store Controller 维护软件可见控制寄存器和中断，CRG/WDT 提供时钟、复位与超时控制。该连接关系限定了数据移动次序：全局数据必须先经 DMA 进入 L1BUF，计算完成的结果再由 DMA 写回全局地址空间。
+NPU 顶层由 AXI Slave Frontend、Command Front End、Task Scheduler、DMA Engine、Matrix-Vector Engine、Complex Math Engine、L1BUF、Memory Interface 和 LSC / CRG / WDT 组成。AXI Slave Frontend 接收 CPU 的 AXI4-Lite MMIO 访问；Command Front End 每次从低、高两个 64-bit 写入组合一条 128-bit 命令；Task Scheduler 对 8 个任务槽完成检查后，向 DMA、Matrix-Vector 或 Complex 发射一项任务。
+
+L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix-Vector 和 Complex。DMA 通过 Memory Interface 访问外部 AXI4 存储器；其他计算单元不直接访问外部存储器。LSC 维护软件可见控制寄存器、状态和中断，CRG/WDT 提供时钟、复位与超时控制。该连接关系限定了数据移动次序：全局数据必须先经 DMA 进入 L1BUF，计算完成的结果再由 DMA 写回全局地址空间。
 
 ### 4.2 Matrix / Tensor Engine
 
@@ -685,17 +687,17 @@ L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix/Vector
 | Scalar Matrix | `GEMM`、`BMM` 和部分和类操作由逐元素 Scalar 流程执行；其乘法请求与 Vector MUL/FMA 共用 MAC | 非 Direct 形状、带部分和或整数后处理的 Matrix 任务 |
 | 共享 MAC | 4 个 group，每组 16 个 4×4 乘法器；Matrix 与 Vector 轮转申请 | 在较小面积下支持 Scalar Matrix 与向量乘法 |
 | 数据格式 | L1BUF 与全局地址空间的软件可见数据格式为 INT8、INT16、INT32；Complex 内部另有 FP32 通路 | 输入、权重、中间结果和输出 |
-| 尾部与转置 | 当前 Direct 路径不接受尾 tile 或逻辑转置；软件须先以 DMA 整理数据，或使用 Scalar 指令序列 | 不规则形状与布局 |
+| 尾部与转置 | Direct 路径不接受尾 tile 或逻辑转置；软件须先以 DMA 整理数据，或使用 Scalar 指令序列 | 不规则形状与布局 |
 
-Matrix 单元无需区分 QKV、FFN、LSTM 门控、GRU 门控或 RNN 递推；它只执行命令中已检查的整数 Matrix 操作。模型功能、权重拼接、输出切分、bias、残差和激活的任务划分由编译器决定。当前 Direct Matrix Array 没有通用 bias、残差、激活或逻辑转置 Epilogue；这些操作由 Vector 或 Complex 的独立任务完成。
+Matrix 单元无需区分 QKV、FFN、LSTM 门控、GRU 门控或 RNN 递推；它只执行命令中已检查的整数 Matrix 操作。模型功能、权重拼接、输出切分、bias、残差和激活的任务划分由编译器决定。Direct Matrix Array 没有通用 bias、残差、激活或逻辑转置 Epilogue；这些操作由 Vector 或 Complex 的独立任务完成。
 
 这里 $M_t,K_t,N_t$ 是一个 tile 的行数、公共维度长度和列数；下标 $t$ 在这里表示 tile 标记，不表示时间步。完整矩阵会被切成多个 tile，由 DMA 搬入 L1BUF 后逐块计算和写回。Direct Matrix Array 通过 24-lane 面板端口读取 A/B 并以面板端口写回 C；Scalar Matrix 使用普通 64-bit L1BUF 请求。两条路径在同一项 Matrix 任务中二选一，不能并行执行两项 Matrix 任务。
 
 ### 4.3 Integer Vector 与 Complex Math Engine
 
-Matrix/Vector Engine 内的 Integer Vector 支持 `VADD`、`VSUB`、`VMAX`、`VMIN`、`VCMP`、`VSELECT`、`VCLAMP`、`VRELU`、`VMUL` 和 `VFMA`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至共享 MAC。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
+Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、`VECTOR_MUL`、`VECTOR_FMA`、`VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CMP`、`VECTOR_SELECT`、`VECTOR_CLAMP` 和 `VECTOR_RELU`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至共享 MAC。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
 
-Complex Math Engine 不是 Vector 的附属 Special Function Unit，而是独立的任务执行单元。它从 L1BUF 读取 INT8、INT16 或 INT32，内部转为 FP32，并在单个 FP32 计算序列和单个 FP32 ALU 上执行 `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`。`ACT` 覆盖 ReLU、Sigmoid、Tanh、GELU、SiLU 和 Exp；`SOFTMAX`、LayerNorm 与 RMSNorm 的行长度、地址、格式与缩放均受任务描述符检查。完成后结果饱和并写回整数格式。
+Complex Math Engine 不是 Vector 的附属 Special Function Unit，而是独立的任务执行单元。它从 L1BUF 读取 INT8、INT16 或 INT32，内部转为 FP32，并在单个 FP32 计算序列和单个 FP32 ALU 上执行 `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`。`ACT` 覆盖 Sigmoid、Tanh、GELU 和 SiLU；Exp、Reciprocal 与 ReciprocalSqrt 仅作为 CME 内部数学操作。`SOFTMAX`、LayerNorm 与 RMSNorm 的行长度、地址、格式与缩放均受任务字段检查。完成后结果饱和并写回整数格式。
 
 NPU 没有 Vector 浮点数据格式、`VRECIP`、`VRSQRT`、`VROPE`、通用逐维 Reduce 指令或可编程 SFU 近似档位。软件需要把未被上述操作码覆盖的模型步骤拆为多个已支持任务，或留在 CPU 侧处理。Softmax 的因果模式不被 Complex Task 接受；因果 mask 需要由软件预处理或使用可支持的任务组织方式表达。
 
@@ -703,19 +705,19 @@ NPU 没有 Vector 浮点数据格式、`VRECIP`、`VRSQRT`、`VROPE`、通用逐
 
 | DMA 功能 | 作用 |
 | --- | --- |
-| `DMA_COPY_1D` | 在全局地址与 L1BUF 地址之间搬运一段连续数据；读突发为 1～16 beat，写请求为 1 beat |
+| `DMA_COPY_1D` | 在全局地址与 L1BUF 地址之间搬运一段连续数据；公开指令的读突发为 1～8 beat，写请求为 1 beat |
 | `DMA_COPY_ND` | 按连续字节范围搬运，不提供任意 rank、任意 stride 的地址发生器 |
-| `DMA_FMT_CONVERT` | 在 INT8、INT16、INT32 间完成格式转换和饱和 |
+| COPY 格式转换 | `DMA_COPY_1D` 或 `DMA_COPY_ND` 在源、目的数据格式不同时，在 INT8、INT16、INT32 间执行符号扩展或饱和缩窄 |
 | `DMA_FILL` | 用给定整数常量填充连续 L1BUF 区域 |
-| `DMA_TRANSPOSE_2D` | 对二维连续矩阵执行转置；行、列、元素宽度和地址范围须通过描述符检查 |
-| `DMA_PACK` / `DMA_SPLIT` | 按当前支持的固定组织合并或拆分连续数据块，不解析张量 shape |
+| `DMA_TRANSPOSE_2D` | 对二维连续矩阵执行转置；行、列、元素宽度和地址范围须通过指令字段检查 |
+| `DMA_PACK` / `DMA_SPLIT` | 按固定分段组织合并或拆分连续数据块，不解析张量 shape |
 | DMA 任务组织 | 一项 DMA 任务独占 DMA Engine；任务完成后经 Task Scheduler 产生完成记录和可选事件 |
 
 L1BUF 容量为 1 MiB，分为 16 个 bank，每个 bank 有两个 64-bit 同步 SRAM 端口。普通访问每拍最多接受一项 64-bit 请求；Direct Matrix Array 的 24-lane 面板端口独立仲裁，允许同拍使用各 bank 的两个端口。L1BUF 不按张量类型划分固定区域，也不具有 ECC、Cache 一致性或参数区写保护。编译器必须自行分配激活、权重、部分和、循环状态和临时缓冲的本地地址，保证读写依赖正确。
 
 ### 4.5 调度器
 
-当前硬件调度器管理以下短任务序列：
+硬件调度器管理以下短任务序列：
 
     DMA 预取 A/B tile
             ↓
@@ -728,9 +730,9 @@ L1BUF 容量为 1 MiB，分为 16 个 bank，每个 bank 有两个 64-bit 同步
 层数、Head 数、序列长度和融合方案不进入硬件状态机。编译器生成任务列表与描述符；Command Fetch Engine 与 Task Scheduler 分工如下：
 
 1. Command Fetch Engine 仅接收成对的低、高 64-bit 命令，间隔超过 32 个周期则丢弃半命令并产生错误记录。
-2. Task Scheduler 保存 8 个任务槽。任务包含操作码、命令编号、依赖掩码、事件信号、优先度、资源类别和 2048-bit Task Context。
-3. 任务只有在依赖事件满足、目标执行单元 ready、所需 L1BUF 资源可用且没有停止条件时才能发射。符合条件的任务按优先度和轮转顺序竞争；每周期最多发射一项任务。
-4. DMA、Matrix/Vector、Complex 和控制任务分别使用各自的握手接口返回完成信息。调度器据此更新事件、命令状态与错误状态；当前控制寄存器没有实现软件可读的性能计数器组。
+2. Task Scheduler 维护 8 个任务槽。每个占用槽保存完整 128-bit CMD、命令编号、Event 引用、前序任务掩码、提交时基地址快照、状态和 `submit_seq`；不为每个等待任务保存 2048-bit Task Context。
+3. 任务只有在依赖事件满足、前序任务不再阻塞、目标执行单元 ready 且没有停止条件时才能发射。调度器逐槽检查候选，在全部可发射任务中选择 `submit_seq` 最小的一项；每周期最多发射一项任务。获胜任务在发射前才展开为 2048-bit Task Context。
+4. DMA、Matrix/Vector、Complex 和控制任务分别使用各自的握手接口返回完成信息。调度器据此更新事件、命令状态与错误状态；控制寄存器不提供软件可读的性能计数器组。
 
 因此，软件用命令顺序、依赖掩码和本地地址分配表达数据依赖，不应假设硬件能从张量 shape、循环次数或地址范围自动推导任务先后关系。
 
@@ -895,7 +897,7 @@ $$
 =2B\,h_{\mathrm{kv}}(t+1)D\cdot\operatorname{elem\_bytes}.
 $$
 
-系数 $2$ 分别对应 K 和 V。该式未计入块表、对齐填充、当前 K/V 追加写入和重复读取，因此性能测试中的 DMA 字节数不应低于此值；若高出较多，应检查 tile 重复搬运和布局转换。
+系数 $2$ 分别对应 K 和 V。该式未计入块表、对齐填充、本轮 K/V 追加写入和重复读取，因此性能评估中的 DMA 字节数不应低于此值；若高出较多，应检查 tile 重复搬运和布局转换。
 
 > [!note] KV Cache 的逻辑形状与物理布局
 > $h_{\mathrm{kv}}$ 是 Key/Value 头数；在普通多头注意力中它等于 Query 头数 $h$，而在 GQA/MQA 中通常满足 $h_{\mathrm{kv}}<h$。上式只定义逻辑顺序，物理上可以采用 `[layer][block][head][token][D]`、分页块表或其他布局。只要 Runtime 能把逻辑下标 $(\ell,b,\text{head},t)$ 换算成 DMA 描述符中的地址和 stride，NPU 就不需要把页表策略硬编码到 RTL。
@@ -1014,7 +1016,7 @@ h_t,
 \psi\in\{\tanh,\operatorname{ReLU}\}.
 $$
 
-其中 $h_t$ 应直接写入寄存器或 L1BUF 的状态槽，而非默认回写 DDR。这个数据依赖使下一时间步必须等待当前 $h_t$ 完成；但同一时间步中的 Batch 行和输出特征仍可由 Matrix 并行计算。
+其中 $h_t$ 应直接写入软件分配的 L1BUF 状态地址，而非默认回写 DDR。这个数据依赖使下一时间步必须等待当前 $h_t$ 完成；但同一时间步中的 Batch 行和输出特征仍可由 Matrix 并行计算。
 
 $b_{\mathrm{rnn}}\in\mathbb R^H$。对输出 $[B,H]$，第 $j$ 个 bias 加到全部 Batch 行的第 $j$ 个输出 Feature 上。
 
@@ -1048,7 +1050,7 @@ h_t&=(1-z_t)\odot n_t+z_t\odot h_{t-1}.
 \end{aligned}
 $$
 
-这里 $\mathbf R_{x,*}$ 与 $\mathbf R_{h,*}$ 是各自拼接 GEMM 的三段输出，形状都为 $(B,H)$。两条 GEMM 在当前 Matrix 执行路径上按资源可用次序发射；两条结果都完成后，Vector 先得到 $r_t,z_t$，再计算候选状态 $n_t$ 和新状态 $h_t$。
+这里 $\mathbf R_{x,*}$ 与 $\mathbf R_{h,*}$ 是各自拼接 GEMM 的三段输出，形状都为 $(B,H)$。两条 GEMM 按 Matrix 资源可用次序发射；两条结果都完成后，Vector 先得到 $r_t,z_t$，再计算候选状态 $n_t$ 和新状态 $h_t$。
 
 输入侧与状态侧矩阵乘都可将三个输出通道拼接，因此每个时间步通常是两次大一些的 GEMM，而不是六次小 GEMM。候选状态中的 reset 逐元素乘必须放在第二个 GEMM 的结果之后，以保持 PyTorch GRU 的计算顺序。
 
@@ -1101,11 +1103,11 @@ PyTorch 普通 RNN 的输入权重 shape 为 $[H,I]$，GRU 的输入权重 shape
 
 状态更新和序列输出必须使用同一个有效样本 mask，避免无效时间步改写最终状态。
 
-双向层的正向与反向状态互不读取。PyTorch 默认把两个方向的序列输出沿最后一个 Feature 维拼接，因此单向输出 $[B,T,H]$ 变为 $[B,T,2H]$；最终隐藏状态则按“层、方向、Batch、Feature”保存。若目标图要求相加而非拼接，编译器在两个方向都完成后发射 `VADD`，循环调度器本身不改变组合方式。
+双向层的正向与反向状态互不读取。PyTorch 默认把两个方向的序列输出沿最后一个 Feature 维拼接，因此单向输出 $[B,T,H]$ 变为 $[B,T,2H]$；最终隐藏状态则按“层、方向、Batch、Feature”保存。若目标图要求相加而非拼接，编译器在两个方向都完成后发射 `VECTOR_ADD`，循环调度器本身不改变组合方式。
 
 ### 6.7 投影 LSTM 与 peephole LSTM
 
-首阶段完整网络测试使用没有 projection、没有 peephole 的标准 LSTM。基础指令仍可表达两种变体：
+标准 LSTM 不包含 projection 或 peephole。基础指令也可表达以下两种变体：
 
 - 投影 LSTM 的 cell 宽度为 $H$，对外隐藏宽度为 $P$。门控 GEMM 的权重 shape 为 $(I+P)\times4H$，先得到长度为 $H$ 的未投影隐藏值，再乘 $W_{\mathrm{proj}}\in\mathbb R^{H\times P}$ 得到 $h_t\in\mathbb R^P$。
 - peephole LSTM 在部分门的仿射结果中加入 $c_{t-1}$ 或 $c_t$ 与长度为 $H$ 的 peephole 权重逐元素乘。Vector 执行这些乘加，Matrix 仍执行门控 GEMM。
@@ -1117,7 +1119,7 @@ PyTorch 普通 RNN 的输入权重 shape 为 $[H,I]$，GRU 的输入权重 shape
 ## 7. 软硬件职责划分
 
 > [!important] 接口判定原则
-> “NPU 动作”一栏仅在当前操作码、Task Context 和 RTL 状态机已具备相应实现时成立。对形状解析、门顺序、任意 stride、循环模板、KV 块表、动态内存、掩码生成与性能分析，当前设计的职责均在编译器、Runtime 或 CPU；NPU 不从模型名称推断这些规则。
+> “NPU 动作”一栏只适用于本文件规定的有效操作码和 Task Context。形状解析、门顺序、任意 stride、循环模板、KV 块表、动态内存、掩码生成与性能分析由编译器、Runtime 或 CPU 负责；NPU 不从模型名称推断这些规则。
 
 ### 7.1 决策方法
 
@@ -1153,13 +1155,13 @@ PyTorch 普通 RNN 的输入权重 shape 为 $[H,I]$，GRU 的输入权重 shape
 
 ### 7.3 采用通用基础指令的原因
 
-硬件提供 Matrix、Integer Vector、Complex、DMA、Control 和 L1BUF，编译器把模型拆成这些任务。LayerNorm/RMSNorm、MHA/GQA、位置编码、FFN 激活或 KV Cache 布局发生变化时，软件只可调整由既定操作码支持的任务序列和 CMD 位段；没有对应操作码的模型步骤不能下发。
+硬件提供 Matrix、Integer Vector、Complex、DMA、Control 和 L1BUF，编译器把模型拆成这些任务。LayerNorm/RMSNorm、MHA/GQA、位置编码、FFN 激活或 KV Cache 布局发生变化时，软件只可调整由既定操作码支持的任务序列和 CMD 位域；没有对应操作码的模型步骤不能下发。
 
 ---
 
 ## 8. 数据格式、精度与误差控制
 
-> [!note] 当前数值接口
+> [!note] 数值接口
 > 软件可见的 L1BUF 与全局内存数据格式仅为 INT8、INT16、INT32。FP32 只存在于 Complex Math Engine 内部，不能通过 DMA、Matrix 或 Integer Vector 作为张量格式传递。近似方法、舍入和饱和由硬件固定，不存在 `approx_mode`、Vector 浮点转换或由软件选择的近似档位。
 
 ### 8.1 数据格式与累加格式
@@ -1175,10 +1177,10 @@ Matrix 数据通路采用 INT8/INT16 输入和 INT32 写回。Direct Matrix Arra
 
 ### 8.2 特殊函数近似
 
-Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm 所需的内部 FP32 运算。倒数、倒数平方根不是独立指令，硬件也不向软件暴露查找表大小、迭代次数或近似档位。软件应按命令、输入格式和输出格式建立误差测试集，并将误差结果作为系统验证数据，而不是写入不存在的 CMD 字段。
+Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm 所需的内部 FP32 运算。倒数、倒数平方根不是独立指令，硬件也不向软件暴露查找表大小、运算轮数或近似档位。软件必须按命令、输入格式和输出格式遵守规定的函数输入范围、误差上限和整数写回规则，不得写入不存在的 CMD 字段。
 
 > [!note] 近似误差应按算子和端到端两层验收
-> 对参考输出 $y$ 与 NPU 输出 $\hat y$，可同时报告绝对误差 $|\hat y-y|$、相对误差 $|\hat y-y|/\max(|y|,\delta)$，以及最大误差和均方误差。$\delta>0$ 用于避免参考值接近 $0$ 时相对误差失去意义。Softmax、Norm 与循环状态更新还应做端到端长序列测试：单次误差很小的近似，在反复递推后也可能累积为明显偏差。
+> 对规定值 $y$ 与 NPU 输出 $\hat y$，误差以绝对误差 $|\hat y-y|$、相对误差 $|\hat y-y|/\max(|y|,\delta)$、最大误差和均方误差描述。$\delta>0$ 用于避免 $y$ 接近 $0$ 时相对误差失去意义。Softmax、Norm 与循环状态更新还必须满足长序列一致性要求，防止单步近似误差在反复递推后累积为明显偏差。
 
 ### 8.3 累加精度
 
@@ -1196,9 +1198,9 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 
 本节定义软件可提交的 128-bit CMD、片上生成的 Task Context，以及任务的执行与完成规则。CMD 是唯一的软件任务接口：软件不提供外部描述符地址、可变长微码、SREG/VREG 或模型专用宏命令。
 
-### 9.1 指令集合与实现状态
+### 9.1 指令集合与设计限制
 
-| opcode | 指令类别 | 已实现的操作 | 主要限制 |
+| opcode | 指令类别 | 有效操作 | 主要限制 |
 | ---: | --- | --- | --- |
 | 0～4 | Control | `NOP`、`EVENT_SIGNAL`、`EVENT_REARM`、`EVENT_JOIN`、`GLOBAL_FENCE` | 只操作任务和 Event 状态，不读写模型张量 |
 | 5～10 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | Copy ND 为连续范围复制；二维转置不含行步长字段 |
@@ -1214,18 +1216,18 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 
 每条 CMD 固定为 128 bit。CPU 向固定 CMD FIFO 地址发送低 64 bit，再发送高 64 bit；合法 burst 为 2～16 个 64-bit beat 的 FIXED burst，一次可提交 1～8 条命令。Command Fetch Engine 收到低 beat 后最多等待 32 个周期；高 beat 未按时到达、先后次序错误或 AXI 属性不符合要求时，接收失败且不会创建任务。
 
-CMD 的公共位段见第 9.10 节。Task Scheduler 接收完整 CMD 后检查 opcode、数据格式、保留位、地址引用、Event 用法和操作专有字段，并把通过检查的命令写入 8 项任务表。任务等待 Event、资源和前序任务条件满足后才可发射；调度器每周期最多选择一项任务，生成仅在 NPU 内部使用的 2048-bit Task Context。DMA、Matrix/Vector 和 Complex 接收 Task Context 后执行，完成信息经调度器保存为任务终态。
+CMD 的公共位域见第 9.10 节。Task Scheduler 接收完整 CMD 后检查 opcode、数据格式、保留位、地址引用、Event 用法和操作专有字段，并把通过检查的命令写入 8 项任务表。任务等待 Event、资源和前序任务条件满足后才可发射；调度器每周期最多选择一项任务，生成仅在 NPU 内部使用的 2048-bit Task Context。DMA、Matrix/Vector 和 Complex 接收 Task Context 后执行，完成信息经调度器保存为任务终态。
 
 > [!note] 命令粒度与软件职责
 > CMD 对应一次受限的 DMA、Matrix、Integer Vector、Complex 或 Control 操作，而不是一个标量运算或模型层。软件负责把模型算子展开为命令序列、分配 L1BUF 地址、安排 Event 依赖和读取终态；NPU 不读取外部描述符块，也不从模型名称推导任务顺序。
 
 ### 9.3 地址空间与数据对象
 
-| 对象 | 当前设计 | 软件约束 |
+| 对象 | 设计规定 | 软件约束 |
 | --- | --- | --- |
 | 全局地址 | DMA 通过 MIF 使用 48-bit 全局字节地址访问外部 AXI4 存储器 | 软件分配输入、权重和输出，DMA 命令中的地址引用由提交时的基址扩展 |
 | L1 地址 | L1BUF 使用 20-bit 本地字节地址，容量 1 MiB | 软件分配所有活跃 tile、部分和和中间结果；访问必须满足操作的对齐与范围检查 |
-| 地址引用 | `AREF28` 与 `LREF14/LREF12` 是 CMD 操作专有位段中的紧凑地址引用 | 驱动提供命令使用的基址配置；软件不能把外部描述符地址写入 CMD |
+| 地址引用 | `AREF28` 与 `LREF14/LREF12` 是 CMD 操作专有位域中的紧凑地址引用 | 驱动提供命令使用的基址配置；软件不能把外部描述符地址写入 CMD |
 | Event Table | 255 项 Event，ID 为 0～254；`8'hff` 表示无 Event | 提交时由调度器锁存当前 4-bit 代次，软件通过 REARM 才能复用已终态 Event |
 | Task Context | 2048-bit 片上展开信息 | 由解码器从 CMD、基址快照和检查结果生成；软件不可访问或保存该对象 |
 | 模型张量 | INT8、INT16、INT32 | L1BUF、DMA、Matrix 与 Integer Vector 不接受 FP32 软件张量；FP32 仅在 Complex 内部使用 |
@@ -1234,22 +1236,22 @@ L1BUF 是共享片上存储，不设置固定 State、SREG 或 VREG 区。循环
 
 ### 9.4 公共字段、完成规则和精度控制
 
-所有 CMD 使用以下公共位段：
+所有 CMD 使用以下公共位域：
 
-| CMD 位段 | 字段 | 有效条件与作用 |
+| CMD 位域 | 字段 | 有效条件与作用 |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | 选择操作；未实现或保留值返回 `ILLEGAL_OPCODE` |
+| `[127:122]` | `opcode` | 选择操作；不支持或保留值返回 `ILLEGAL_OPCODE` |
 | `[121:112]` | `command_id` | 在尚未 ACK 的任务与 CFE 接收队列中必须唯一 |
 | `[111:104]`、`[103:96]` | `wait0`、`wait1` | 有效 Event ID 为 0～254；`8'hff` 表示字段不用 |
 | `[95:88]` | `signal` | 任务进入终态后发布对应 Event；`8'hff` 表示不发布 |
 | `[87]`、`[86]` | `irq_success`、`irq_error` | 请求成功或错误中断 |
-| `[85]` | `strict_numeric` | 仅由 Complex 任务使用的数值异常检查控制 |
+| `[85]` | `strict_numeric` | 任务表保存该位，但该位不改变 Complex 或整数执行单元的数值处理 |
 | `[84]` | `ordered` | 要求该任务作为顺序点处理 |
-| `[83:82]` | `timeout_class` | 选择任务超时配置 |
+| `[83:82]` | `timeout_class` | 任务表保存该字段，但硬件不提供按任务类别计时；停滞检查由 WDT 负责 |
 | `[81:80]` | `dtype` | 公共数据格式；0 保留、1=INT8、2=INT32、3=INT16 |
-| `[79:0]` | 操作专有位段 | 由 opcode 解释；未使用位必须为 0 |
+| `[79:0]` | 操作专有位域 | 由 opcode 解释；未使用位必须为 0 |
 
-任务接收时，Task Scheduler 将两个等待 Event 与信号 Event 的当前代次保存在任务表。任务只有在两个等待 Event 均成功、前序任务已终态、目标执行单元可接收且资源条件满足时才变为可发射；任一依赖失败则任务以 `DEPENDENCY_FAILED` 终态结束。已进入终态的任务继续占用任务槽和 `command_id`，直到 QUERY 的 ACK 操作释放该任务槽。
+任务接收时，Task Scheduler 将两个等待 Event 与信号 Event 的当前代次保存在任务表。普通任务只有在全部有效等待 Event 均成功、前序任务已终态、目标执行单元可接收且资源条件满足时才变为可发射；任一有效依赖失败则任务以 `DEPENDENCY_FAILED` 终态结束。`EVENT_JOIN(join_mode=1)` 是例外：任一等待 Event 成功即可继续，只有全部有效等待 Event 都失败时才返回 `DEPENDENCY_FAILED`。已进入终态的任务继续占用任务槽和 `command_id`，直到 QUERY 的 ACK 操作释放该任务槽。
 
 模型张量使用有符号 INT8、INT16 和 INT32。Matrix 输入 A/B 只接受 INT8 或 INT16：Direct Matrix Array 以 signed48 维护局部和，最终显式饱和为 INT32；Scalar Matrix 的局部累加使用 signed64，并按 Matrix 指令规定写回。Matrix 计算不使用非零 zero point。Complex 将整数转换为内部 FP32 完成计算，再根据目标格式饱和为整数。软件不能把 FP32 张量、任意 scale 数组或近似模式作为通用 CMD 字段提交。
 
@@ -1257,12 +1259,12 @@ L1BUF 是共享片上存储，不设置固定 State、SREG 或 VREG 区。循环
 
 ### 9.5 DMA 与布局转换指令
 
-DMA 在全局地址空间与 L1BUF 之间搬运数据；它是唯一能够经 MIF 发起 AXI4 主设备访问的执行单元。DMA Controller 一次只维持一项未完成存储请求，MIF 同样一次只处理一项外部 AXI 事务。读请求为 1～16 个 64-bit beat，写请求为一个 64-bit beat。
+DMA 在全局地址空间与 L1BUF 之间搬运数据；它是唯一能够经 MIF 发起 AXI4 主设备访问的执行单元。DMA Controller 一次只维持一项未完成存储请求，MIF 同样一次只处理一项外部 AXI 事务。公开指令的读请求为 1～8 个 64-bit beat，写请求为一个 64-bit beat；MIF 内部接口保留 1～16 beat 的表示范围。
 
-| 指令 | 操作专有字段 | 当前行为与检查 |
+| 指令 | 操作专有字段 | 规定行为与检查 |
 | --- | --- | --- |
 | `DMA_COPY_1D` | 源/目的 `AREF28`、20-bit 元素数、目标格式 | 连续元素复制。元素数为 1～1048575；源格式来自 CMD `dtype`，格式加宽时符号扩展，缩窄时饱和 |
-| `DMA_COPY_ND` | 与 COPY 1D 相同 | 当前同样复制连续元素范围；不含 rank、shape、stride 或循环字段 |
+| `DMA_COPY_ND` | 与 COPY 1D 相同 | 复制连续元素范围；不含 rank、shape、stride 或循环字段 |
 | `DMA_FILL` | 目的 `AREF28`、20-bit 元素数、32-bit 立即数 | 将立即数的低 8/16/32 bit 按目标格式连续写入 L1BUF |
 | `DMA_TRANSPOSE_2D` | 源/目的 `AREF28`、rows、columns、目标格式 | 转置连续行优先二维数组；rows/columns 为 1～255，源和目的格式必须相同 |
 | `DMA_PACK` | 源/目的 `AREF28`、段数、段字节数、段间隔 | 从等间隔源区取段并连续写入目的区 |
@@ -1277,7 +1279,7 @@ DMA 在全局地址空间与 L1BUF 之间搬运数据；它是唯一能够经 MI
 
 Matrix/Vector Engine 对 Matrix 任务在 Direct Matrix Array 与 Scalar Matrix 之间二选一。`DIRECT_GEMM` 使用 16×16 PE 阵列；其余公开 Matrix 操作进入 Scalar Matrix，且同一时刻只处理一项 Matrix 任务。Scalar 的乘法请求与 Integer Vector 的 MUL/FMA 共用 4 组 MAC，每组含 16 个 4×4 基础乘法器。
 
-| 指令 | 关键字段和数据排布 | 当前行为 |
+| 指令 | 关键字段和数据排布 | 规定行为 |
 | --- | --- | --- |
 | `GEMM` | A/B/C 的 `LREF14`、bias 的 `LREF12`、M/N/K、C 格式、右移位；A 为连续行优先，B 为 `KT=16`、`NT=8` tile 排布 | Scalar Matrix 计算；A/B 为 INT8 或 INT16，可加 INT32 bias |
 | `BMM` | A/B/C 的 `LREF14`、batch、M/N/K、C 格式、右移位 | Scalar Matrix 对连续保存的多组矩阵依次计算；不含 bias |
@@ -1300,11 +1302,11 @@ Integer Vector 使用 L1BUF 中的连续二维向量段，命令字段给出源�
 | `VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CLAMP`、`VECTOR_RELU` | 整数向量 | 最大/最小、立即数范围裁剪或 `max(x,0)` |
 | `VECTOR_CMP`、`VECTOR_SELECT` | 两输入和可选 INT8 mask | 比较类型为 EQ、NE、LT、LE、GT、GE；SELECT 按 mask 选输入 |
 
-Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_STAT` 和 `COMPLEX_ADD_RESCALE`。它从 L1BUF 读整数，转为内部 FP32，使用单个 FP32 数学序列和算术单元完成行级或逐元素计算，再饱和写回 INT8、INT16 或 INT32。ACT 支持 Sigmoid、Tanh、GELU、SiLU 和 Exp；STAT 对每行输出 SUM、MAX 或 SUMSQ 的 INT32 结果；NORM 支持 LayerNorm 和 RMSNorm。`COMPLEX_ROPE` 和 `COMPLEX_RECIP` 为非法操作码，提交时返回 `ILLEGAL_OPCODE`。
+Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_STAT` 和 `COMPLEX_ADD_RESCALE`。它从 L1BUF 读整数，转为内部 FP32，使用单个 FP32 数学序列和算术单元完成行级或逐元素计算，再饱和写回 INT8、INT16 或 INT32。ACT 支持 Sigmoid、Tanh、GELU 和 SiLU；Exp 只作为 CME 内部操作供 Softmax 和复合函数调用。STAT 对每行输出 SUM、MAX 或 SUMSQ 的 INT32 结果；NORM 支持 LayerNorm 和 RMSNorm。`COMPLEX_ROPE` 和 `COMPLEX_RECIP` 为非法操作码，提交时返回 `ILLEGAL_OPCODE`。
 
 ### 9.8 控制、同步和异常处理
 
-| 操作 | 提交方式 | 当前定义 |
+| 操作 | 提交方式 | 设计规定 |
 | --- | --- | --- |
 | `EVENT_SIGNAL` | CMD opcode 1 | 把 `signal` 指定的 Event 置为成功，不启动 DMA 或计算执行单元 |
 | `EVENT_REARM` | CMD opcode 2 | 已终态 Event 且不存在等待者时进入下一代；命令中不保存 Event 代次 |
@@ -1312,13 +1314,13 @@ Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`C
 | `GLOBAL_FENCE` | CMD opcode 4 | 等待 engine mask 指定执行部分中在 FENCE 前已提交的任务终态 |
 | WAIT、QUERY、FENCE | AXI Slave Frontend 控制参数和启动寄存器 | WAIT 检查 Event，QUERY 读取任务或 ACK，FENCE 检查选定执行部分的更早任务；三者不是 CMD opcode |
 
-`LOOP`、`REPEAT`、`STATE_LOAD`、`STATE_STORE`、`PERF_SNAPSHOT`、`TRAP` 和独立的 `STATUS_QUERY` 指令均不存在。软件用连续 CMD、L1BUF 地址和 Event 依赖展开时间步及模型控制流。当前 LSC 不提供软件可读的 MAC、DMA 或 L1 等待性能计数器；异常通过任务终态、完成记录、错误中断和故障寄存器报告。
+`LOOP`、`REPEAT`、`STATE_LOAD`、`STATE_STORE`、`PERF_SNAPSHOT`、`TRAP` 和独立的 `STATUS_QUERY` 指令均不存在。软件用连续 CMD、L1BUF 地址和 Event 依赖展开时间步及模型控制流。LSC 不提供软件可读的 MAC、DMA 或 L1 等待性能计数器；异常通过任务终态、完成记录、错误中断和故障寄存器报告。
 
-### 9.9 从模型算子到当前指令序列
+### 9.9 从模型算子到指令序列
 
-下表给出当前已实现操作可以承担的模型片段。每一条箭头都表示必须由 Event、前序任务关系或 FENCE 保证数据完成后再读取。
+下表给出有效操作可以承担的模型片段。每一条箭头都表示必须由 Event、前序任务关系或 FENCE 保证数据完成后再读取。
 
-| 模型片段 | 当前可用序列 | 软件必须处理的部分 |
+| 模型片段 | 指令序列 | 软件必须处理的部分 |
 | --- | --- | --- |
 | 对齐的 QKV/FFN 矩阵乘 | 连续 DMA 装入 A/B $\to$ `DIRECT_GEMM` $\to$ DMA/Vector/Complex 后处理 | Direct 面板排布、16 对齐 M/N、bias/激活拆分和输出布局 |
 | 非对齐或带部分和矩阵乘 | DMA 整理 $\to$ `GEMM`/`BMM`/部分和指令 $\to$ 独立后处理 | Scalar B tile 排布、任务拆分与 L1BUF 区域分配 |
@@ -1330,9 +1332,9 @@ Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`C
 > [!note] L1BUF 中间结果
 > Matrix、Integer Vector 和 Complex 之间的数据经 L1BUF 传递。软件为每个中间结果分配地址，在最后一个消费者确认完成前不得复用该区域。NPU 不以模型算子名称建立数据驻留或融合规则。
 
-### 9.10 CMD 字段与操作专有位段
+### 9.10 CMD 字段与操作专有位域
 
-| 操作族 | CMD 的操作专有位段 | 关键约束 |
+| 操作族 | CMD 的操作专有位域 | 关键约束 |
 | --- | --- | --- |
 | Control | `engine_mask` 或 `join_mode`；其余位为 0 | `GLOBAL_FENCE` 至少选择一个执行部分；Event 操作要求相应 Event 字段有效 |
 | DMA Copy | 源/目的 `AREF28`、20-bit count、目标格式 | count 为 1～1048575；Copy ND 与 Copy 1D 均为连续范围 |
@@ -1342,7 +1344,7 @@ Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`C
 | Integer Vector | 源/目的 LREF、rows、length、广播或比较/立即数控制 | 只覆盖已定义的十个整数操作 |
 | Complex | 源、辅助或参数 LREF、目的 LREF、rows、length、函数/Norm/统计/缩放字段 | 任务在内部 FP32 执行，软件可见输入输出保持整数 |
 
-CMD 的 `[79:0]` 位段只在对应 opcode 下解释。所有保留位为 0 是接收条件的一部分；若地址、尺寸、数据格式或字段组合不符合该操作的限制，接收阶段返回 `BAD_DESC` 或 `BAD_SHAPE`。例如，`DIRECT_GEMM` 的 `[16:0]` 必须为 0，`DMA_COPY_1D` 和 `DMA_COPY_ND` 的最低两个位必须为 0，`DMA_TRANSPOSE_2D` 的未定义位也必须为 0。
+CMD 的 `[79:0]` 位域只在对应 opcode 下解释。所有保留位为 0 是接收条件的一部分；若地址、尺寸、数据格式或字段组合不符合该操作的限制，接收阶段返回 `BAD_DESC` 或 `BAD_SHAPE`。例如，`DIRECT_GEMM` 的 `[16:0]` 必须为 0，`DMA_COPY_1D` 和 `DMA_COPY_ND` 的最低两个位必须为 0，`DMA_TRANSPOSE_2D` 的未定义位也必须为 0。
 
 Event 依赖由 `wait0`、`wait1` 和 `signal` 表达。下面给出一个无因果 mask 的 Softmax 前置数据组织示例：
 
@@ -1354,23 +1356,23 @@ Event 依赖由 `wait0`、`wait1` 和 `signal` 表达。下面给出一个无因
 
 ### 9.11 CMD 提交、Task Context 与完成接口
 
-当前软件接口是一条固定 128-bit CMD，而不是“命令头加外部描述符”。CPU 经 AXI4-Lite CMD FIFO 按低 64 bit、再高 64 bit的顺序提交；连续 burst 必须为 FIXED，长度为 2～16 个 64-bit beat，因此一次可提交 1～8 条 CMD。AXI Slave Frontend 为低、高 beat 产生 first/last 标志，Command Fetch Engine 在高 beat 到达后组成完整 CMD。若收到低 beat 后 32 个周期仍未收到高 beat，或 beat 数、次序、`WSTRB`、`WLAST`、burst 属性不符合要求，命令不进入 Task Scheduler。
+软件接口是一条固定 128-bit CMD，而不是“命令头加外部描述符”。CPU 经 AXI4-Lite CMD FIFO 按低 64 bit、再高 64 bit 的顺序提交；连续 burst 必须为 FIXED，长度为 2～16 个 64-bit beat，因此一次可提交 1～8 条 CMD。AXI Slave Frontend 为低、高 beat 产生 first/last 标志，Command Fetch Engine 在高 beat 到达后组成完整 CMD。若收到低 beat 后 32 个周期仍未收到高 beat，或 beat 数、次序、`WSTRB`、`WLAST`、burst 属性不符合要求，命令不进入 Task Scheduler。
 
-| CMD 位段 | 字段 | 当前定义 |
+| CMD 位域 | 字段 | 设计规定 |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～35 中只有表内标为已实现的值可提交，36～63 返回 `ILLEGAL_OPCODE` |
+| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～35 中只有表内有效值可提交，36～63 返回 `ILLEGAL_OPCODE` |
 | `[121:112]` | `command_id` | 10-bit 命令编号；从接收成功起占用，直到软件 ACK 终态任务后才能复用 |
 | `[111:104]`、`[103:96]` | `wait0`、`wait1` | 两个等待 Event ID；`8'hff` 表示不用 |
 | `[95:88]` | `signal` | 任务终态时更新的 Event ID；`8'hff` 表示不用 |
 | `[87]`、`[86]` | `irq_success`、`irq_error` | 分别在成功或非成功终态请求中断 |
-| `[85]`、`[84]` | `strict_numeric`、`ordered` | Complex 数值检查与顺序点控制 |
-| `[83:82]` | `timeout_class` | 选择四组任务超时配置之一 |
+| `[85]`、`[84]` | `strict_numeric`、`ordered` | `strict_numeric` 仅保存且不改变数值处理；`ordered` 建立顺序点 |
+| `[83:82]` | `timeout_class` | 保存到任务表但不启动按任务计时；停滞检查由 WDT 负责 |
 | `[81:80]` | `dtype` | 1=INT8、2=INT32、3=INT16；0 为保留编码 |
-| `[79:0]` | 操作专有位段 | 由 opcode 解释；未使用位必须为 0 |
+| `[79:0]` | 操作专有位域 | 由 opcode 解释；未使用位必须为 0 |
 
-Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事件编号和代次保存到任务表中。任务表有 8 个任务槽；任务会经历等待依赖、就绪、运行和终态状态。调度器每周期最多发射一项任务，按依赖满足、目标执行单元 ready、L1BUF 资源、优先度和轮转顺序选择。发射时，片上解码器把 80-bit 操作专有位段、地址基址快照和检查结果展开成 2048-bit Task Context。Task Context 仅在 NPU 内部使用，不存放在 DDR，也不经 MIF 读取。
+Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事件编号和代次保存到任务表中。任务表有 8 个任务槽；任务会经历等待依赖、就绪、运行和终态状态。调度器逐槽检查 READY 任务，只保留依赖与目标执行单元接收条件均满足的候选，并选择 `submit_seq` 最小的一项发射；每周期最多完成一项任务发射。发射时，片上解码器把 80-bit 操作专有位域、地址基址快照和检查结果展开成 2048-bit Task Context。Task Context 仅在 NPU 内部使用，不存放在 DDR，也不经 MIF 读取。
 
-#### 9.11.1 当前操作码集合
+#### 9.11.1 操作码集合
 
 | opcode | 指令 | 执行部分 | 要点 |
 | ---: | --- | --- | --- |
@@ -1384,13 +1386,13 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 
 #### 9.11.2 地址引用、DMA 与 L1BUF
 
-CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件不可把绝对 48-bit 物理地址或外部描述符地址写入 80-bit 操作专有位段。DMA 是唯一能通过 MIF 访问外部 AXI4 存储器的执行单元。正常 DMA 一次只有一项存储请求未完成；MIF 同样一次只处理一项 AXI 事务。读突发支持 1～16 beat，写请求为 1 beat。
+CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件不可把绝对 48-bit 物理地址或外部描述符地址写入 80-bit 操作专有位域。DMA 是唯一能通过 MIF 访问外部 AXI4 存储器的执行单元。DMA 一次只有一项存储请求未完成；MIF 同样一次只处理一项 AXI 事务。公开指令的读突发支持 1～8 beat，写请求为 1 beat。
 
-`DMA_COPY_1D` 与 `DMA_COPY_ND` 的位段均为源地址引用、目的地址引用、20-bit 元素数量、目标格式和两个保留位。`DMA_COPY_ND` 当前与连续 Copy 具有相同的地址行为；多维非连续访问必须由编译器拆成多条连续 Copy，或组合 `DMA_PACK`、`DMA_SPLIT`、`DMA_TRANSPOSE_2D`。格式相同则原样复制，目标更宽时符号扩展，缩窄到 INT8/INT16 时饱和。`DMA_TRANSPOSE_2D` 只处理连续行优先二维数组，行、列均为 1～255，源和目的格式必须一致。
+`DMA_COPY_1D` 与 `DMA_COPY_ND` 的位域均为源地址引用、目的地址引用、20-bit 元素数量、目标格式和两个保留位。`DMA_COPY_ND` 与连续 Copy 具有相同的地址行为；多维非连续访问必须由编译器拆成多条连续 Copy，或组合 `DMA_PACK`、`DMA_SPLIT`、`DMA_TRANSPOSE_2D`。格式相同则原样复制，目标更宽时符号扩展，缩窄到 INT8/INT16 时饱和。`DMA_TRANSPOSE_2D` 只处理连续行优先二维数组，行、列均为 1～255，源和目的格式必须一致。
 
 所有执行单元的工作数据位于 1 MiB、16 bank 的 L1BUF。普通客户端每个请求仅访问一个 64-bit beat；AXI Slave Frontend、DMA、Matrix/Vector 和 Complex 共用四个普通客户端槽。Direct Matrix Array 另用 24-lane 面板端口，一项面板请求中每个 lane 对应一个对齐 64-bit 读或写。L1BUF 不含形状解释、ECC、Cache 一致性或循环状态专用区。
 
-#### 9.11.3 Matrix、Vector 与 Complex 位段规则
+#### 9.11.3 Matrix、Vector 与 Complex 位域规则
 
 `GEMM`、`GEMM_ACCUM` 和局部部分和类操作使用 A/B/C 的 `LREF14`、bias 的 `LREF12`、M/N/K、C 格式与整数右移位。A 采用连续行优先排布，B 采用 `KT=16`、`NT=8` tile 排布，C 为连续行优先。A/B 只允许 INT8 或 INT16。`GEMM` 可选择 INT32 bias；`GEMM_ACCUM` 的 C 必须为 INT32，且 bias、右移位为 0；`GEMM_ZERO` 清零 L1 中的 INT32 C 区；`GEMM_ZERO_LOCAL` 与 `GEMM_ACCUM_HOLD` 使用 Scalar Matrix 的本地部分和 RAM。
 
@@ -1400,7 +1402,7 @@ Integer Vector 的 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/RELU 使用两级整数 ALU�
 
 #### 9.11.4 完成、查询、等待与错误处理
 
-执行单元以 ready/valid 向 Task Scheduler 返回状态、故障地址和进度；Matrix 完成还带回命令编号。终态任务继续占用任务槽，直到软件使用 QUERY 的 ACK selector 确认。WAIT、QUERY 和 FENCE 通过 AXI Slave Frontend 的控制参数寄存器发起：WAIT 检查一个 Event，QUERY 检查一个 `command_id`，FENCE 检查在控制请求握手时已经提交到所选执行单元的任务。FENCE 在当前 8 槽配置下逐槽扫描，一轮需要 8 个周期；控制请求之后新提交的任务不属于该次 FENCE。
+执行单元以 ready/valid 向 Task Scheduler 返回状态、故障地址和进度；Matrix 完成还带回命令编号。终态任务继续占用任务槽，直到软件使用 QUERY 的 ACK selector 确认。WAIT、QUERY 和 FENCE 通过 AXI Slave Frontend 的控制参数寄存器发起：WAIT 检查一个 Event，QUERY 检查一个 `command_id`，FENCE 检查在控制请求握手时已经提交到所选执行单元的任务。FENCE 对 8 个任务槽逐槽扫描，一轮需要 8 个周期；控制请求之后新提交的任务不属于该次 FENCE。
 
 常见完成状态包括 `SUCCESS`、`ILLEGAL_OPCODE`、`BAD_DESC`、`BAD_SHAPE`、`ADDR_FAULT`、`ADDR_OVERLAP`、`DTYPE_UNSUPPORTED`、`DEPENDENCY_FAILED`、`TIMEOUT`、`BUS_SLVERR` 与 `ABORTED`。接收阶段的字段错误不会创建任务；运行阶段的地址或 L1/AXI 返回错误则由对应执行单元完成任务并回报状态。软件在复用 L1BUF 区域、命令编号或 Event 前，必须先经依赖、QUERY/ACK 或 FENCE 确认相关任务终态。
 
@@ -1410,17 +1412,7 @@ Integer Vector 的 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/RELU 使用两级整数 ALU�
 
 ### 10.1 Transformer Encoder Block 的任务边界
 
-```mermaid
-flowchart TD
-    A["DDR: 整数输入与权重"] --> B["DMA: 连续范围装入 L1BUF"]
-    B --> C["Complex: LayerNorm 或 RMSNorm"]
-    C --> D["Matrix: QKV 或 FFN 的单项矩阵任务"]
-    D --> E["DMA: 受限转置、Pack 或 Split"]
-    E --> F["CPU / Runtime: 因果掩码、块表和未支持 Attention 步骤"]
-    D --> G["Integer Vector / Complex: 残差、激活或重缩放"]
-    G --> H["Matrix: 后续线性层"]
-    H --> I["DMA: 回写或交给下一项任务"]
-```
+![Transformer Encoder Block 基础任务流程](./_assets/npu_transformer_task_flow.svg)
 
 编译器根据活跃区间分配 L1BUF：Norm 输出、QKV 输出、线性层输出和 FFN 中间结果在最后一个消费者完成前保存在片上。NPU 不含 Attention 专用流水、因果 Softmax、KV 块表解释或模型层融合状态机；仅把能够满足指令字段和地址限制的基础任务下发。
 
@@ -1428,15 +1420,7 @@ flowchart TD
 
 ### 10.2 LSTM 时间步
 
-```mermaid
-flowchart TD
-    A["输入 xₜ 与状态 hₜ₋₁、cₜ₋₁"] --> B["DMA: 预取 xₜ / 权重"]
-    B --> C["Matrix: 四门融合 GEMM"]
-    C --> D["Complex: Sigmoid / Tanh"]
-    D --> E["Integer Vector / Complex: 更新 cₜ 与 hₜ"]
-    E --> F["L1BUF: 软件分配的状态地址"]
-    F --> G["下一时间步"]
-```
+![LSTM 单时间步基础任务流程](./_assets/npu_lstm_task_flow.svg)
 
 $h_t$ 与 $c_t$ 保存在由软件分配的 L1BUF 地址，下一时间步在前序写响应完成后读取。L1BUF 不设置循环状态专用区；权重是否跨时间步保留在 L1BUF 由软件的地址分配和 DMA 任务决定。
 
@@ -1444,22 +1428,15 @@ $h_t$ 与 $c_t$ 保存在由软件分配的 L1BUF 地址，下一时间步在前
 
 普通 RNN 和 GRU 共用输入预取、Matrix、Integer Vector、Complex 与软件分配的状态地址；GRU 还需按门顺序安排多个 Matrix、Complex 和 Vector 任务。
 
-```mermaid
-flowchart TD
-    A["输入 xₜ 与 hₜ₋₁"] --> B["DMA: 预取输入与权重"]
-    B --> C["Matrix: RNN 一次 GEMM<br/>或 GRU 输入侧/状态侧 GEMM"]
-    C --> D["Complex / Integer Vector: 激活与逐元素计算"]
-    D --> E["L1BUF: 保存 hₜ"]
-    E --> F["下一时间步"]
-```
+![RNN 与 GRU 单时间步基础任务流程](./_assets/npu_rnn_gru_task_flow.svg)
 
 RNN 的激活由 `COMPLEX_ACT` 或 `VECTOR_RELU` 完成；GRU 需要按 $r_t,z_t,n_t,h_t$ 的顺序安排多个基础任务。两者均可在状态地址复用前由 Event 确认写入完成。
 
 ---
 
-## 11. 性能目标与测试集合
+## 11. 性能约束与基准任务
 
-### 11.1 需要采集的指标
+### 11.1 性能指标
 
 | 类别 | 指标 |
 | --- | --- |
@@ -1476,46 +1453,46 @@ RNN 的激活由 `COMPLEX_ACT` 或 `VECTOR_RELU` 完成；GRU 需要按 $r_t,z_t
 | 软件 | 编译时间、CMD 数量、CPU 调度开销 |
 
 > [!note] 指标应同时报告吞吐、时延与利用率
-> 对运行 $N$ 次、总耗时为 $t_{\mathrm{total}}$ 的稳定测试，吞吐记为 $N/t_{\mathrm{total}}$；单 token 生成单独报告首 token、稳态 token 和尾部 token 的时延。Matrix 利用率定义为 $\text{有效 MAC 数}/(\text{峰值 MAC/cycle}\times\text{运行 cycle})$。只报告 TOPS 或平均 token/s 会隐藏小 Batch Size、非整 tile 和 KV Cache 访问造成的空转周期。
+> 对重复运行 $N$ 次、总耗时为 $t_{\mathrm{total}}$ 的稳定基准任务，吞吐记为 $N/t_{\mathrm{total}}$；单 token 生成分别报告首 token、稳态 token 和尾部 token 的时延。Matrix 利用率定义为 $\text{有效 MAC 数}/(\text{峰值 MAC/cycle}\times\text{运行 cycle})$。只报告 TOPS 或平均 token/s 会隐藏小 Batch Size、非整 tile 和 KV Cache 访问造成的空转周期。
 
 ### 11.2 基准形状
 
-| 场景 | 测试形状 | 目的 |
+| 场景 | 基准形状 | 评估用途 |
 | --- | --- | --- |
-| Encoder 短序列 | $B\in\{1,4\}$，$S\in\{64,128\}$，$H\in\{256,768\}$ | 验证常规文本和视觉 token 计算 |
+| Encoder 短序列 | $B\in\{1,4\}$，$S\in\{64,128\}$，$H\in\{256,768\}$ | 表征常规文本和视觉 token 计算 |
 | Encoder 长序列 | $S\in\{512,1024,2048\}$ | 观察 Attention 的存储压力 |
 | Decoder Prefill | $B\in\{1,4\}$，多种 prompt 长度 | 测量大矩阵与分块 Attention |
 | Decoder 逐 token | $B=1$，不同 KV 长度 | 测量小 GEMM 启动开销和 KV 读取 |
-| LSTM 小隐藏层 | $I,H\in\{64,128\}$ | 验证四门小矩阵调度效率 |
-| LSTM 大隐藏层 | $I,H\in\{512,1024\}$，$T\in\{50,100\}$ | 验证状态驻留和权重复用 |
-| GRU | $I,H\in\{64,128,512\}$，$T\in\{50,100\}$ | 验证三门两侧 GEMM、reset 与更新状态 |
-| RNN | $I,H\in\{32,64,128,512\}$，$T\in\{50,100\}$ | 验证单次递推 GEMM 和小 Batch Size 启动开销 |
+| LSTM 小隐藏层 | $I,H\in\{64,128\}$ | 表征四门小矩阵调度效率 |
+| LSTM 大隐藏层 | $I,H\in\{512,1024\}$，$T\in\{50,100\}$ | 表征状态驻留和权重复用 |
+| GRU | $I,H\in\{64,128,512\}$，$T\in\{50,100\}$ | 表征三门两侧 GEMM、reset 与更新状态 |
+| RNN | $I,H\in\{32,64,128,512\}$，$T\in\{50,100\}$ | 表征单次递推 GEMM 和小 Batch Size 启动开销 |
 
-### 11.3 正确性测试
+### 11.3 数值与功能一致性约束
 
-每类算子至少应有：
+设计必须满足以下一致性要求：
 
-1. 与 PyTorch 或高精度参考实现的逐元素对比；
-2. 连续多层网络的端到端对比；
-3. 各操作码允许的随机尺寸、Direct 对齐尺寸和受限 DMA 地址组织的压力测试；
-4. mask、全零输入、大幅值输入、极小方差输入等特殊数据；
-5. 任务并行执行时的 Event 依赖、L1BUF 地址复用和 DMA 数据正确性测试；
-6. 长序列 RNN、GRU、LSTM 状态与 Decoder KV Cache 的持续读写测试；
-7. GRU 两种 reset 次序、不同门顺序、两组 bias 保存格式，以及 reset/update 门接近 0 和 1 时的状态更新测试；
-8. RNN 的 Tanh/ReLU、双向、多层、变长序列，以及 $L_b=0$、$L_b<T$ 时的状态保持和输出清零测试；
-9. 标准 LSTM、投影 LSTM 与 peephole LSTM 的基础任务分解测试；
-10. 普通 FFN 与 SwiGLU、Cross-Attention、GQA Head 复用，以及 CPU/Runtime 完成 Q/K 位置编码后的输入一致性测试；
-11. 每条已实现指令对合法字段范围、地址对齐、数据格式、保留位和格式转换的参考比对；
-12. `DMA_COPY_ND`、transpose、pack/split 和连续 KV 块搬运的地址换算测试；源与目的重叠时应在写入前返回 `ADDR_OVERLAP`；
-13. Event 失败传播、Event 代次复用、任务完成 ACK、L1BUF 双缓冲和 bank 冲突的压力测试；
-14. 对称 scale/zero point、INT32 bias、整数右移、饱和写回和 Direct signed48 到 INT32 饱和的测试；
-15. 空 K/V 块、全 mask 行、NaN/Inf、非法 opcode、越界地址和 dtype 不被接受的状态测试。
+1. 每类算子的逐元素结果必须符合本文公式、数据格式、舍入和饱和规则；
+2. 连续多层网络不得因中间格式转换或任务拆分改变规定结果；
+3. 各操作码必须接受规定尺寸和 Direct 对齐尺寸，并拒绝超出范围的字段与地址组织；
+4. mask、全零输入、大幅值输入和极小方差输入必须按相应操作的特殊数据规则处理；
+5. 任务交叠执行时，Event 依赖、L1BUF 地址复用和 DMA 数据传递不得产生先读后写或提前覆盖；
+6. 长序列 RNN、GRU、LSTM 状态与 Decoder KV Cache 必须在持续读写中保持时间步次序；
+7. GRU 的两种 reset 次序、不同门顺序、两组 bias 保存格式，以及 reset/update 门接近 0 和 1 时，状态更新必须符合第 2.5 节公式；
+8. RNN 的 Tanh/ReLU、双向、多层和变长序列在 $L_b=0$、$L_b<T$ 时必须保持无效时间步状态并按约定写零输出；
+9. 标准 LSTM、投影 LSTM 与 peephole LSTM 必须分解为本文件规定的基础任务，不得依赖模型专用操作码；
+10. 普通 FFN、SwiGLU、Cross-Attention、GQA Head 复用以及由 CPU/Runtime 完成的 Q/K 位置编码，必须在任务接口处保持输入格式与布局一致；
+11. 每条有效指令都必须遵守合法字段范围、地址对齐、数据格式、保留位和格式转换规则；
+12. `DMA_COPY_ND`、Transpose、Pack/Split 和连续 KV 块搬运必须按规定地址公式访问；源与目的重叠时应在写入前返回 `ADDR_OVERLAP`；
+13. Event 失败传播、Event 代次复用、任务完成 ACK、L1BUF 双缓冲和 bank 冲突不得破坏任务终态或数据次序；
+14. 对称 scale、zero point、INT32 bias、整数右移、饱和写回和 Direct signed48 到 INT32 的结果必须符合数值规则；
+15. 空 K/V 块、全 mask 行、NaN/Inf、非法 opcode、越界地址和不支持的数据格式必须形成规定结果或错误状态。
 
-### 11.4 定版性能测量条件
+### 11.4 性能评估条件
 
 固定硬件参数见《NPU 指令与硬件架构设计 Spec》。本节定义模型级测量项目和条件；报告 token/s 或周期数时必须同时给出模型、张量形状、数据格式、L1BUF 地址组织、DMA 字节数和 CPU/Runtime 承担的步骤。
 
-| 参数 | 数值定义 | 测量条件 |
+| 参数 | 数值定义 | 评估条件 |
 | --- | --- | --- |
 | $P_{\mathrm{mat}}$ | Matrix 峰值 MAC/cycle | 阵列所有乘加 lane 同周期工作 |
 | $\eta_{\mathrm{mat,target}}$ | tile 对齐 GEMM 的最低有效 MAC 利用率 | $M,N,K$ 均不小于 4 个对应 tile，数据已在 L1BUF |
@@ -1571,7 +1548,7 @@ $$
 ## 13. 设计决策汇总
 
 1. Matrix/Vector Engine、Complex Math Engine、DMA、L1BUF 和 Task Scheduler 构成固定执行结构。
-2. 编译器选择 tile、布局、门次序和任务依赖；NPU 执行固定 CMD 位段表达的基础任务。
+2. 编译器选择 tile、布局、门次序和任务依赖；NPU 执行固定 CMD 位域表达的基础任务。
 3. Transformer 线性层、Attention 与 FFN，以及 RNN、GRU、LSTM 的递推计算复用 Matrix、Integer Vector、Complex 和 L1BUF。
 4. 仅有 `DIRECT_GEMM` 使用专用 16×16 PE 阵列；其余 Matrix 指令走 Scalar 路径，Direct 与 Scalar 不并行执行。
 5. tokenizer、采样、复杂搜索、页管理和未被操作码覆盖的模型步骤由 CPU 或 Runtime 执行。
