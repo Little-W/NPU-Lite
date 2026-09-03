@@ -225,7 +225,7 @@
         <mxCell id="v48" value="&lt;b&gt;done handshake&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
           <mxGeometry x="235" y="777" width="110" height="32" as="geometry" />
         </mxCell>
-        <mxCell id="v49" value="&lt;b&gt;QPARAM LOAD/CHECK&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;读取并检查定点参数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=19;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=18;spacing=5;" vertex="1" parent="1">
+        <mxCell id="v49" value="&lt;b&gt;QPARAM LOAD/CHECK&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;读取并检查数值参数&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=19;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="330" y="285" width="215" height="80" as="geometry" />
         </mxCell>
         <mxCell id="s50" style="edgeStyle=none;rounded=1;curved=1;html=1;strokeColor=#D97706;strokeWidth=2.5;endArrow=block;endFill=1;" edge="1" parent="1">
@@ -234,7 +234,7 @@
             <mxPoint x="480" y="285" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="v51" value="&lt;b&gt;[整数定点 ADD]&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=17;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
+        <mxCell id="v51" value="&lt;b&gt;[需要数值参数]&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=17;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=0;" vertex="1" parent="1">
           <mxGeometry x="490" y="248" width="140" height="28" as="geometry" />
         </mxCell>
         <mxCell id="s52" style="edgeStyle=none;rounded=1;curved=1;html=1;strokeColor=#D97706;strokeWidth=2.5;endArrow=block;endFill=1;" edge="1" parent="1">

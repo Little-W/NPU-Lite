@@ -545,6 +545,43 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h526]), $signed(l1.mem['h527])
       );
 
+    l1.mem['h530] = 8'sd2;
+    l1.mem['h531] = 8'sd6;
+    l1.mem['h532] = 8'sd10;
+    l1.mem['h533] = 8'sd14;
+    l1.mem['h534] = 8'sd18;
+    l1_put32('h440, 32'h3154_4151);
+    l1_put32('h444, 32'h3f00_0000);
+    l1_put32('h448, 32'h3c00_0000);
+    l1_put32('h44c, 32'sd10);
+    l1_put32('h450, -32'sd64);
+    l1_put32('h454, 32'hc180_0000);
+    l1_put32('h458, 32'h4180_0000);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd0,
+      64'h530, 64'd0, 64'd0, 64'h540, 32'd5,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h440);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 5)
+      $fatal(1, "complex QACT progress %0d expected 5", done_progress);
+    if ($signed(l1.mem['h540]) != -62 ||
+        $signed(l1.mem['h541]) != -49 ||
+        $signed(l1.mem['h542]) != 0 ||
+        $signed(l1.mem['h543]) != 49 ||
+        $signed(l1.mem['h544]) != 62)
+      $fatal(
+        1,
+        "complex QACT result mismatch: %0d %0d %0d %0d %0d",
+        $signed(l1.mem['h540]), $signed(l1.mem['h541]),
+        $signed(l1.mem['h542]), $signed(l1.mem['h543]),
+        $signed(l1.mem['h544])
+      );
+
     l1.mem['h230] = 8'h01;
     setup_fp_task(
       NPU_COMPLEX_ADD_RESCALE, 32'd12,

@@ -127,6 +127,13 @@ typedef enum {
 } npu_drv_add_overflow_t;
 
 typedef enum {
+    NPU_DRV_ACT_SIGMOID = 0,
+    NPU_DRV_ACT_TANH = 1,
+    NPU_DRV_ACT_GELU = 2,
+    NPU_DRV_ACT_SILU = 3
+} npu_drv_activation_t;
+
+typedef enum {
     NPU_DRV_OPCODE_NOP = 0,
     NPU_DRV_OPCODE_EVENT_SIGNAL = 1,
     NPU_DRV_OPCODE_EVENT_REARM = 2,
@@ -188,6 +195,8 @@ typedef struct {
 
 #define NPU_DRV_QADD_PARAMS_MAGIC UINT32_C(0x31444151)
 #define NPU_DRV_QADD_PARAMS_BYTES 64u
+#define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
+#define NPU_DRV_QACT_PARAMS_BYTES 64u
 
 typedef struct {
     uint32_t magic;
@@ -208,6 +217,20 @@ typedef struct {
 
 _Static_assert(sizeof(npu_drv_qadd_params_t) == NPU_DRV_QADD_PARAMS_BYTES,
                "npu_drv_qadd_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t input_scale_bits;
+    uint32_t output_scale_bits;
+    int32_t input_zero_point;
+    int32_t output_zero_point;
+    uint32_t input_clip_min_bits;
+    uint32_t input_clip_max_bits;
+    uint32_t reserved[9];
+} npu_drv_qact_params_t;
+
+_Static_assert(sizeof(npu_drv_qact_params_t) == NPU_DRV_QACT_PARAMS_BYTES,
+               "npu_drv_qact_params_t must occupy one 64-byte record");
 
 typedef struct {
     npu_drv_payload80_t payload;
@@ -325,6 +348,14 @@ int npu_drv_complex_qadd_payload_encode(
     uint8_t rows,
     uint16_t length,
     npu_drv_broadcast_t source1_broadcast,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_qactivation_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_activation_t function,
     npu_drv_payload80_t *payload);
 int npu_drv_matrix_gemm_payload_encode(
     uint16_t a_ref,

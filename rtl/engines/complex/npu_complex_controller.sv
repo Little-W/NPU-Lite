@@ -204,6 +204,9 @@ module npu_complex_controller (
   wire internal_fp32_enable = numeric_cfg[16];
   wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE &&
                    zero_point_enable;
+  wire qact_mode = opcode_q == NPU_COMPLEX_ACT &&
+                   zero_point_enable;
+  wire qparam_mode = qadd_mode || qact_mode;
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
@@ -270,6 +273,18 @@ module npu_complex_controller (
     desc_q[16'hc0 * 8 +: 64];
   wire [31:0] valid_length_stride =
     desc_q[16'hc8 * 8 +: 32];
+  wire [31:0] active_src0_scale_bits =
+    qact_mode ? qparam_q[1] : src0_scale_bits;
+  wire [31:0] active_dst_scale_bits =
+    qact_mode ? qparam_q[2] : dst_scale_bits;
+  wire signed [31:0] active_src0_zero_point =
+    qact_mode ? qparam_q[3] : src0_zero_point;
+  wire signed [31:0] active_dst_zero_point =
+    qact_mode ? qparam_q[4] : dst_zero_point;
+  wire [31:0] active_input_clip_min_bits =
+    qact_mode ? qparam_q[5] : input_clip_min_bits;
+  wire [31:0] active_input_clip_max_bits =
+    qact_mode ? qparam_q[6] : input_clip_max_bits;
 
   function automatic logic opcode_known(input logic [7:0] opcode);
     return opcode == NPU_COMPLEX_ACT ||
@@ -472,7 +487,7 @@ module npu_complex_controller (
 
   wire signed [63:0] src0_centered_integer =
     src0_value_q -
-    {{32{src0_zero_point[31]}}, src0_zero_point};
+    {{32{active_src0_zero_point[31]}}, active_src0_zero_point};
   wire signed [63:0] src1_centered_integer =
     src1_value_q -
     {{32{src1_zero_point[31]}}, src1_zero_point};
@@ -506,7 +521,7 @@ module npu_complex_controller (
       MA_SRC0_I2F: begin
         math_operation = MATH_I2F_MUL;
         math_operand0 = src0_centered_integer[31:0];
-        math_operand1 = src0_scale_bits;
+        math_operand1 = active_src0_scale_bits;
       end
       MA_SRC1_I2F: begin
         math_operation = MATH_I2F_MUL;
@@ -520,10 +535,10 @@ module npu_complex_controller (
       end
       MA_ACT_VALUE: begin
         math_operation = function_mode[3:0];
-        if (fp32_less_than(math_rsp_result, input_clip_min_bits))
-          math_operand0 = input_clip_min_bits;
-        else if (fp32_less_than(input_clip_max_bits, math_rsp_result))
-          math_operand0 = input_clip_max_bits;
+        if (fp32_less_than(math_rsp_result, active_input_clip_min_bits))
+          math_operand0 = active_input_clip_min_bits;
+        else if (fp32_less_than(active_input_clip_max_bits, math_rsp_result))
+          math_operand0 = active_input_clip_max_bits;
         else
           math_operand0 = math_rsp_result;
       end
@@ -674,7 +689,7 @@ module npu_complex_controller (
         math_operation = MATH_DIV_APRX;
         math_operand0 =
           math_force_zero_q ? 32'd0 : math_rsp_result;
-        math_operand1 = dst_scale_bits;
+        math_operand1 = active_dst_scale_bits;
       end
       default: begin end
     endcase
@@ -706,7 +721,7 @@ module npu_complex_controller (
       issue_math(
         MATH_DIV_APRX,
         value,
-        dst_scale_bits,
+        active_dst_scale_bits,
         MA_F2I
       );
     end
@@ -899,7 +914,8 @@ module npu_complex_controller (
                    mask_mode > 3 || scratch_request_elems > 4096 ||
                    src1_broadcast > 3 ||
                    (zero_point_enable &&
-                    opcode_q != NPU_COMPLEX_ADD_RESCALE) ||
+                    opcode_q != NPU_COMPLEX_ADD_RESCALE &&
+                    opcode_q != NPU_COMPLEX_ACT) ||
                    src0_zero_point != 0 || src1_zero_point != 0 ||
                    src2_zero_point != 0 || dst_zero_point != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
@@ -916,17 +932,16 @@ module npu_complex_controller (
                    (mask_mode == 1 && mask_base[63:20] != 0) ||
                    (mask_mode == 3 &&
                     valid_length_base[63:20] != 0) ||
-                   (qadd_mode && qparams_base[63:20] != 0) ||
+                   (qparam_mode && qparams_base[63:20] != 0) ||
                    aux0_addr_high != 0 || aux1_addr_high != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
-          else if ((qadd_mode &&
-                    (qparams_base[5:0] != 0 ||
-                     qparams_base[19:0] > 20'hfffc0)) ||
-                   (!qadd_mode &&
-                    (qparams_base != 0 || src1_broadcast != 0)))
-            fail_task(qadd_mode ? NPU_STATUS_ADDR_FAULT :
-                                  NPU_STATUS_BAD_DESC,
-                      qadd_mode ? qparams_base[47:0] : 48'd0);
+          else if (qparam_mode &&
+                   (qparams_base[5:0] != 0 ||
+                    qparams_base[19:0] > 20'hfffc0))
+            fail_task(NPU_STATUS_ADDR_FAULT, qparams_base[47:0]);
+          else if ((!qparam_mode && qparams_base != 0) ||
+                   (!qadd_mode && src1_broadcast != 0))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (src0_row_stride_high ||
                    dst_row_stride_high ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -977,16 +992,23 @@ module npu_complex_controller (
                     (src0_dtype != NPU_DTYPE_INT8 &&
                      src0_dtype != NPU_DTYPE_INT16)))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q != NPU_COMPLEX_STAT && !qadd_mode &&
+          else if (qact_mode &&
+                   (scale_mode != 0 || !internal_fp32_enable ||
+                    !saturate_enable || overflow_mode != 0 ||
+                    src0_dtype != dst_dtype ||
+                    (src0_dtype != NPU_DTYPE_INT8 &&
+                     src0_dtype != NPU_DTYPE_INT16)))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (opcode_q != NPU_COMPLEX_STAT && !qparam_mode &&
                    (scale_mode != 1 || !internal_fp32_enable ||
                     zero_point_enable || !saturate_enable ||
                     overflow_mode != 0))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (qadd_mode &&
+          else if (qparam_mode &&
                    (src0_scale_bits != 0 || src1_scale_bits != 0 ||
                     src2_scale_bits != 0 || dst_scale_bits != 0))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q != NPU_COMPLEX_STAT && !qadd_mode &&
+          else if (opcode_q != NPU_COMPLEX_STAT && !qparam_mode &&
                    (!fp32_finite_positive(src0_scale_bits) ||
                     !fp32_finite_positive(dst_scale_bits) ||
                     ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -1002,13 +1024,17 @@ module npu_complex_controller (
           else if (opcode_q != NPU_COMPLEX_NORM &&
                    epsilon_bits != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if ((opcode_q == NPU_COMPLEX_ACT ||
+          else if (((opcode_q == NPU_COMPLEX_ACT && !qact_mode) ||
                     opcode_q == NPU_COMPLEX_SOFTMAX) &&
                    (!fp32_less_than(
                       input_clip_min_bits, input_clip_max_bits
                     ) ||
                     input_clip_min_bits[30:23] == 8'hff ||
                     input_clip_max_bits[30:23] == 8'hff))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (qact_mode &&
+                   (input_clip_min_bits != 0 ||
+                    input_clip_max_bits != 0))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (!(opcode_q == NPU_COMPLEX_ACT ||
                      opcode_q == NPU_COMPLEX_SOFTMAX) &&
@@ -1034,7 +1060,7 @@ module npu_complex_controller (
           else if (rows == 0 || length == 0) begin
             status_q <= NPU_STATUS_SUCCESS;
             state_q <= ST_DONE;
-          end else if (qadd_mode) begin
+          end else if (qparam_mode) begin
             qparam_index_q <= 0;
             qparam_addr_q <= {1'b0, qparams_base[19:0]};
             state_q <= ST_QPARAM_REQ;
@@ -1065,40 +1091,66 @@ module npu_complex_controller (
           end
 
         ST_QPARAM_CHECK: begin
-          if (qparam_q[0] != 32'h3144_4151 ||
-              qparam_q[13] != 0 || qparam_q[14] != 0 ||
-              qparam_q[15] != 0 ||
-              qparam_q[4] < 0 || qparam_q[5] < 0 ||
-              qparam_q[6] < 0 ||
-              qparam_q[7] < -31 || qparam_q[7] > 0 ||
-              qparam_q[8] < -31 || qparam_q[8] > 0 ||
-              qparam_q[9] < -31 || qparam_q[9] > 0 ||
-              (qparam_q[7] == 0 &&
-               qparam_q[4] > 32'sh4000_0000) ||
-              (qparam_q[8] == 0 &&
-               qparam_q[5] > 32'sh4000_0000))
+          if (qadd_mode) begin
+            if (qparam_q[0] != 32'h3144_4151 ||
+                qparam_q[13] != 0 || qparam_q[14] != 0 ||
+                qparam_q[15] != 0 ||
+                qparam_q[4] < 0 || qparam_q[5] < 0 ||
+                qparam_q[6] < 0 ||
+                qparam_q[7] < -31 || qparam_q[7] > 0 ||
+                qparam_q[8] < -31 || qparam_q[8] > 0 ||
+                qparam_q[9] < -31 || qparam_q[9] > 0 ||
+                (qparam_q[7] == 0 &&
+                 qparam_q[4] > 32'sh4000_0000) ||
+                (qparam_q[8] == 0 &&
+                 qparam_q[5] > 32'sh4000_0000))
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else if (src0_dtype == NPU_DTYPE_INT8 &&
+                     (qparam_q[1] < -127 || qparam_q[1] > 128 ||
+                      qparam_q[2] < -127 || qparam_q[2] > 128 ||
+                      qparam_q[3] < -128 || qparam_q[3] > 127 ||
+                      qparam_q[10] != 20 ||
+                      qparam_q[11] < -128 || qparam_q[11] > 127 ||
+                      qparam_q[12] < -128 || qparam_q[12] > 127 ||
+                      qparam_q[11] > qparam_q[12]))
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else if (src0_dtype == NPU_DTYPE_INT16 &&
+                     (qparam_q[1] < -32767 || qparam_q[1] > 32768 ||
+                      qparam_q[2] < -32767 || qparam_q[2] > 32768 ||
+                      qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
+                      qparam_q[10] != 15 ||
+                      qparam_q[11] < -32768 ||
+                      qparam_q[11] > 32767 ||
+                      qparam_q[12] < -32768 ||
+                      qparam_q[12] > 32767 ||
+                      qparam_q[11] > qparam_q[12]))
+              fail_task(NPU_STATUS_BAD_DESC,
+                        {28'd0, qparams_base[19:0]});
+            else
+              start_rows();
+          end else if (qparam_q[0] != 32'h3154_4151 ||
+                       qparam_q[7] != 0 || qparam_q[8] != 0 ||
+                       qparam_q[9] != 0 || qparam_q[10] != 0 ||
+                       qparam_q[11] != 0 || qparam_q[12] != 0 ||
+                       qparam_q[13] != 0 || qparam_q[14] != 0 ||
+                       qparam_q[15] != 0 ||
+                       !fp32_finite_positive(qparam_q[1]) ||
+                       !fp32_finite_positive(qparam_q[2]) ||
+                       qparam_q[5][30:23] == 8'hff ||
+                       qparam_q[6][30:23] == 8'hff ||
+                       !fp32_less_than(qparam_q[5], qparam_q[6]))
             fail_task(NPU_STATUS_BAD_DESC,
                       {28'd0, qparams_base[19:0]});
           else if (src0_dtype == NPU_DTYPE_INT8 &&
-                   (qparam_q[1] < -127 || qparam_q[1] > 128 ||
-                    qparam_q[2] < -127 || qparam_q[2] > 128 ||
-                    qparam_q[3] < -128 || qparam_q[3] > 127 ||
-                    qparam_q[10] != 20 ||
-                    qparam_q[11] < -128 || qparam_q[11] > 127 ||
-                    qparam_q[12] < -128 || qparam_q[12] > 127 ||
-                    qparam_q[11] > qparam_q[12]))
+                   (qparam_q[3] < -128 || qparam_q[3] > 127 ||
+                    qparam_q[4] < -128 || qparam_q[4] > 127))
             fail_task(NPU_STATUS_BAD_DESC,
                       {28'd0, qparams_base[19:0]});
           else if (src0_dtype == NPU_DTYPE_INT16 &&
-                   (qparam_q[1] < -32767 || qparam_q[1] > 32768 ||
-                    qparam_q[2] < -32767 || qparam_q[2] > 32768 ||
-                    qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
-                    qparam_q[10] != 15 ||
-                    qparam_q[11] < -32768 ||
-                    qparam_q[11] > 32767 ||
-                    qparam_q[12] < -32768 ||
-                    qparam_q[12] > 32767 ||
-                    qparam_q[11] > qparam_q[12]))
+                   (qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
+                    qparam_q[4] < -32768 || qparam_q[4] > 32767))
             fail_task(NPU_STATUS_BAD_DESC,
                       {28'd0, qparams_base[19:0]});
           else
@@ -1978,7 +2030,9 @@ module npu_complex_controller (
         end
 
         ST_F2I_OFFSET: begin
-          f2i_output_integer_q <= f2i_rounded_q;
+          f2i_output_integer_q <=
+            f2i_rounded_q +
+            {{2{active_dst_zero_point[31]}}, active_dst_zero_point};
           state_q <= ST_F2I_FINISH;
         end
 

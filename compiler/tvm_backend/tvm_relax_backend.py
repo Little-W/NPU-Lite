@@ -27,8 +27,8 @@ _TRADITIONAL = _HERE.parent / "traditional"
 if str(_TRADITIONAL) not in sys.path:
     sys.path.insert(0, str(_TRADITIONAL))
 
-import model_artifacts
 import integer_requant
+import model_artifacts
 import npu_assembler
 import npu_model_compiler
 
@@ -222,10 +222,14 @@ _OP_ALIASES = {
     "multiply": "Mul",
     "relu": "ReLU",
     "tanh": "Tanh",
+    "qtanh": "Tanh",
     "sigmoid": "Sigmoid",
+    "qsigmoid": "Sigmoid",
     "softmax": "Softmax",
     "gelu": "GELU",
+    "qgelu": "GELU",
     "silu": "SiLU",
+    "qsilu": "SiLU",
     "layer_norm": "LayerNorm",
     "layernorm": "LayerNorm",
     "rms_norm": "RMSNorm",
@@ -421,24 +425,32 @@ def _node_attributes(
         "GELU": {
             "input_scale",
             "output_scale",
+            "input_zero_point",
+            "output_zero_point",
             "clip_min",
             "clip_max",
         },
         "SiLU": {
             "input_scale",
             "output_scale",
+            "input_zero_point",
+            "output_zero_point",
             "clip_min",
             "clip_max",
         },
         "Tanh": {
             "input_scale",
             "output_scale",
+            "input_zero_point",
+            "output_zero_point",
             "clip_min",
             "clip_max",
         },
         "Sigmoid": {
             "input_scale",
             "output_scale",
+            "input_zero_point",
+            "output_zero_point",
             "clip_min",
             "clip_max",
         },
@@ -594,6 +606,35 @@ def _node_attributes(
             attrs["input_scale"] = source[0].scale
         if "output_scale" not in attrs and destination.scale is not None:
             attrs["output_scale"] = destination.scale
+        zero_point_fields = {"input_zero_point", "output_zero_point"}
+        present_zero_points = zero_point_fields & set(attrs)
+        if present_zero_points and present_zero_points != zero_point_fields:
+            missing = sorted(zero_point_fields - present_zero_points)
+            raise _error(
+                f"{location}.attrs",
+                "quantized activation is missing: " + ", ".join(missing),
+            )
+        if present_zero_points and not {
+            "input_scale",
+            "output_scale",
+        }.issubset(attrs):
+            raise _error(
+                f"{location}.attrs",
+                "quantized activation requires input_scale and output_scale",
+            )
+        if present_zero_points:
+            dtype_min, dtype_max = (
+                (-128, 127)
+                if destination.dtype == "int8"
+                else (-32768, 32767)
+            )
+            for field in sorted(zero_point_fields):
+                attrs[field] = _integer(
+                    attrs[field],
+                    f"{location}.attrs.{field}",
+                    dtype_min,
+                    dtype_max,
+                )
     elif op_type == "Softmax":
         attrs["axis"] = _last_axis(
             attrs.get("axis", -1),
@@ -662,26 +703,39 @@ def _node_attributes(
         if field in attrs and attrs[field] <= 0.0:
             raise _error(f"{location}.attrs.{field}", "must be positive")
     if op_type in _ACTIVATION_OPS:
-        for field in ("input_scale", "output_scale"):
-            value = attrs.get(field, 1.0)
-            try:
-                npu_assembler.power2_exponent(
-                    value,
-                    f"{location}.attrs.{field}",
-                )
-            except npu_assembler.CompileError as error:
-                raise _error(
-                    f"{location}.attrs.{field}",
-                    "must equal 2^e with e in -8..7",
-                ) from error
+        if "input_zero_point" not in attrs:
+            for field in ("input_scale", "output_scale"):
+                value = attrs.get(field, 1.0)
+                try:
+                    npu_assembler.power2_exponent(
+                        value,
+                        f"{location}.attrs.{field}",
+                    )
+                except npu_assembler.CompileError as error:
+                    raise _error(
+                        f"{location}.attrs.{field}",
+                        "must equal 2^e with e in -8..7",
+                    ) from error
         clip_pair = (
             attrs.get("clip_min", -16.0),
             attrs.get("clip_max", 16.0),
         )
-        if clip_pair not in npu_assembler.CLIP_PROFILES:
+        if (
+            "input_zero_point" not in attrs
+            and clip_pair not in npu_assembler.CLIP_PROFILES
+        ):
             raise _error(
                 f"{location}.attrs",
                 "activation clip must be ±16, ±8, ±4, or ±2",
+            )
+        if (
+            not math.isfinite(clip_pair[0])
+            or not math.isfinite(clip_pair[1])
+            or clip_pair[0] >= clip_pair[1]
+        ):
+            raise _error(
+                f"{location}.attrs",
+                "activation clip bounds must be finite and increasing",
             )
     if op_type == "Softmax":
         for field in ("input_scale", "output_scale"):
@@ -1060,6 +1114,32 @@ def relax_function_to_model_document(
                     destination.dtype,
                     activation_min=attributes.get("activation_min"),
                     activation_max=attributes.get("activation_max"),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type in _ACTIVATION_OPS and "input_zero_point" in attributes:
+            parameter_name = f"__qact_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qactivation_parameters(
+                    attributes["input_scale"],
+                    attributes["input_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    clip_min=attributes.get("clip_min", -16.0),
+                    clip_max=attributes.get("clip_max", 16.0),
                 )
             except integer_requant.IntegerRequantError as error:
                 raise _error(f"{location}.attrs", str(error)) from error

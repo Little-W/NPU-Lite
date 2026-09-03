@@ -4749,6 +4749,31 @@ def lower_simple_operator(
             "internal_fp32_enable": True,
         }
         reads = [source.name]
+        quant_params_name = operator.attributes.get("quant_params")
+        if quant_params_name is not None:
+            if kind not in ("gelu", "sigmoid", "tanh", "silu"):
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    "is only valid for Complex activation functions",
+                )
+            if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    "must name a fixed 16-element INT32 constant",
+                )
+            quant_params = tensors[quant_params_name]
+            if (
+                quant_params.kind != "constant"
+                or quant_params.dtype != "int32"
+                or quant_params.shape != (16,)
+            ):
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    "must be a 16-element INT32 constant",
+                )
+            common["quant_params"] = quant_params.name
+            common["scale_mode"] = "none"
+            reads.append(quant_params.name)
         if kind in ("layernorm", "rmsnorm"):
             common["src1"] = sources[1].name
             reads.append(sources[1].name)
@@ -4765,6 +4790,7 @@ def lower_simple_operator(
             "src2_row_stride_bytes": 0,
             "dst_row_stride_bytes": row_stride,
             "src0_scale": parse_float(
+                0.0 if quant_params_name is not None else
                 operator.attributes.get("input_scale", 1.0),
                 f"operator {operator.name}.input_scale",
             ),
@@ -4785,6 +4811,7 @@ def lower_simple_operator(
                 else 0.0
             ),
             "dst_scale": parse_float(
+                0.0 if quant_params_name is not None else
                 operator.attributes.get("output_scale", 1.0),
                 f"operator {operator.name}.output_scale",
             ),
@@ -4798,7 +4825,7 @@ def lower_simple_operator(
             ),
             "input_clip_min": (
                 0.0
-                if kind in ("layernorm", "rmsnorm")
+                if kind in ("layernorm", "rmsnorm") or quant_params_name is not None
                 else parse_float(
                     operator.attributes.get("clip_min", -16.0),
                     f"operator {operator.name}.clip_min",
@@ -4806,7 +4833,7 @@ def lower_simple_operator(
             ),
             "input_clip_max": (
                 0.0
-                if kind in ("layernorm", "rmsnorm")
+                if kind in ("layernorm", "rmsnorm") or quant_params_name is not None
                 else parse_float(
                     operator.attributes.get("clip_max", 16.0),
                     f"operator {operator.name}.clip_max",

@@ -41,6 +41,33 @@ static npu_status_t npu_qadd_params_load(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_qact_params_load(
+    const npu_model_t *model,
+    uint64_t address,
+    npu_qact_params_t *params)
+{
+    uint32_t words[NPU_QACT_PARAMS_BYTES / 4u];
+    uint32_t index;
+    npu_status_t status;
+
+    if (params == (npu_qact_params_t *)0 ||
+        (address & 63u) != 0u ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, address,
+                                NPU_QACT_PARAMS_BYTES)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (index = 0u; index < NPU_QACT_PARAMS_BYTES / 4u; index++) {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     address + (uint64_t)index * 4u,
+                                     &words[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    memcpy(params, words, sizeof(*params));
+    return NPU_STATUS_SUCCESS;
+}
+
 static int32_t npu_qadd_rounding_high_mul(int32_t left, int32_t right)
 {
     int64_t product;
@@ -140,6 +167,50 @@ static int npu_qadd_params_valid(const npu_qadd_params_t *params,
            params->activation_min >= value_min &&
            params->activation_max <= value_max &&
            params->activation_min <= params->activation_max;
+}
+
+static int npu_qact_params_valid(const npu_qact_params_t *params,
+                                 npu_dtype_t dtype)
+{
+    npu_complex_float_bits_t input_scale;
+    npu_complex_float_bits_t output_scale;
+    npu_complex_float_bits_t clip_min;
+    npu_complex_float_bits_t clip_max;
+    int32_t value_min;
+    int32_t value_max;
+    uint32_t index;
+
+    if (params->magic != NPU_QACT_PARAMS_MAGIC) {
+        return 0;
+    }
+    for (index = 0u; index < 9u; index++) {
+        if (params->reserved[index] != 0u) {
+            return 0;
+        }
+    }
+    if (dtype == NPU_DTYPE_INT8) {
+        value_min = INT8_MIN;
+        value_max = INT8_MAX;
+    } else if (dtype == NPU_DTYPE_INT16) {
+        value_min = INT16_MIN;
+        value_max = INT16_MAX;
+    } else {
+        return 0;
+    }
+    input_scale.bits = params->input_scale_bits;
+    output_scale.bits = params->output_scale_bits;
+    clip_min.bits = params->input_clip_min_bits;
+    clip_max.bits = params->input_clip_max_bits;
+    return input_scale.value > 0.0f && output_scale.value > 0.0f &&
+           (input_scale.bits & 0x7f800000u) != 0x7f800000u &&
+           (output_scale.bits & 0x7f800000u) != 0x7f800000u &&
+           (clip_min.bits & 0x7f800000u) != 0x7f800000u &&
+           (clip_max.bits & 0x7f800000u) != 0x7f800000u &&
+           clip_min.value < clip_max.value &&
+           params->input_zero_point >= value_min &&
+           params->input_zero_point <= value_max &&
+           params->output_zero_point >= value_min &&
+           params->output_zero_point <= value_max;
 }
 
 static void npu_qadd_source_position(const npu_complex_desc_t *desc,
@@ -470,6 +541,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                                          const npu_complex_desc_t *desc)
 {
     npu_qadd_params_t qadd_params;
+    npu_qact_params_t qact_params;
     uint32_t element;
     uint64_t table_bytes;
     float table_scale;
@@ -491,11 +563,26 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->approx_mode != 0u ||
         desc->stats_mode > 1u ||
         desc->strict_numeric > 1u ||
-        desc->quantized_add > 1u) {
+        desc->quantized_add > 1u ||
+        desc->quantized_activation > 1u ||
+        (desc->quantized_add != 0u &&
+         desc->quantized_activation != 0u)) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->quantized_add != 0u &&
         desc->function != NPU_FUNC_ADD_RESCALE) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->quantized_activation != 0u &&
+        desc->function != NPU_FUNC_SIGMOID &&
+        desc->function != NPU_FUNC_TANH &&
+        desc->function != NPU_FUNC_GELU &&
+        desc->function != NPU_FUNC_SILU) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->quantized_add == 0u &&
+        desc->quantized_activation == 0u &&
+        desc->quant_params_addr != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->stats_mode != 0u &&
@@ -570,6 +657,28 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                 return status;
             }
             if (!npu_qadd_params_valid(&qadd_params, desc->dst.dtype)) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->quantized_activation != 0u) {
+            if (desc->scale_mode != NPU_SCALE_NONE ||
+                desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+                desc->src0.dtype != desc->dst.dtype ||
+                (desc->dst.dtype != NPU_DTYPE_INT8 &&
+                 desc->dst.dtype != NPU_DTYPE_INT16) ||
+                desc->src0_scale != 0.0f ||
+                desc->src1_scale != 0.0f ||
+                desc->src2_scale != 0.0f ||
+                desc->dst_scale != 0.0f ||
+                desc->src0_scale_table_addr != 0u ||
+                desc->dst_scale_table_addr != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            status = npu_qact_params_load(model, desc->quant_params_addr,
+                                          &qact_params);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (!npu_qact_params_valid(&qact_params, desc->dst.dtype)) {
                 return NPU_STATUS_BAD_DESC;
             }
         } else if (desc->scale_mode == NPU_SCALE_PER_TENSOR) {
@@ -679,6 +788,13 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
     } else if (desc->function == NPU_FUNC_ADD_RESCALE) {
+        if (desc->epsilon != 0.0f ||
+            desc->input_clip_min != 0.0f ||
+            desc->input_clip_max != 0.0f ||
+            desc->mask_mode != NPU_MASK_NONE) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (desc->quantized_activation != 0u) {
         if (desc->epsilon != 0.0f ||
             desc->input_clip_min != 0.0f ||
             desc->input_clip_max != 0.0f ||
@@ -1610,6 +1726,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                                  const npu_complex_desc_t *desc,
                                  uint64_t *progress)
 {
+    npu_complex_desc_t effective_desc;
+    npu_qact_params_t qact_params;
+    npu_complex_float_bits_t bits;
     npu_status_t status;
     uint8_t read_capture;
 
@@ -1642,6 +1761,31 @@ npu_status_t npu_complex_execute(npu_model_t *model,
         desc->function == NPU_FUNC_TANH ||
         desc->function == NPU_FUNC_GELU ||
         desc->function == NPU_FUNC_SILU) {
+        if (desc->quantized_activation != 0u) {
+            status = npu_qact_params_load(model, desc->quant_params_addr,
+                                          &qact_params);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            effective_desc = *desc;
+            bits.bits = qact_params.input_scale_bits;
+            effective_desc.src0_scale = bits.value;
+            bits.bits = qact_params.output_scale_bits;
+            effective_desc.dst_scale = bits.value;
+            bits.bits = qact_params.input_clip_min_bits;
+            effective_desc.input_clip_min = bits.value;
+            bits.bits = qact_params.input_clip_max_bits;
+            effective_desc.input_clip_max = bits.value;
+            effective_desc.src0_zero_point =
+                qact_params.input_zero_point;
+            effective_desc.dst_zero_point =
+                qact_params.output_zero_point;
+            effective_desc.scale_mode = NPU_SCALE_PER_TENSOR;
+            effective_desc.quantized_activation = 0u;
+            return npu_complex_activation_rows(
+                model, &effective_desc, progress
+            );
+        }
         return npu_complex_activation_rows(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_SOFTMAX) {

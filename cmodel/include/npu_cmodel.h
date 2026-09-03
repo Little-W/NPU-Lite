@@ -228,6 +228,8 @@ typedef enum {
 
 #define NPU_QADD_PARAMS_MAGIC UINT32_C(0x31444151)
 #define NPU_QADD_PARAMS_BYTES 64u
+#define NPU_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
+#define NPU_QACT_PARAMS_BYTES 64u
 
 typedef struct {
     uint32_t magic;
@@ -248,6 +250,20 @@ typedef struct {
 
 _Static_assert(sizeof(npu_qadd_params_t) == NPU_QADD_PARAMS_BYTES,
                "npu_qadd_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t input_scale_bits;
+    uint32_t output_scale_bits;
+    int32_t input_zero_point;
+    int32_t output_zero_point;
+    uint32_t input_clip_min_bits;
+    uint32_t input_clip_max_bits;
+    uint32_t reserved[9];
+} npu_qact_params_t;
+
+_Static_assert(sizeof(npu_qact_params_t) == NPU_QACT_PARAMS_BYTES,
+               "npu_qact_params_t must occupy one 64-byte record");
 
 typedef enum {
     NPU_EVENT_FREE = 0,
@@ -433,6 +449,7 @@ typedef struct {
     uint8_t beta_enable;
     uint8_t strict_numeric;
     uint8_t quantized_add;
+    uint8_t quantized_activation;
 } npu_complex_desc_t;
 
 typedef union {

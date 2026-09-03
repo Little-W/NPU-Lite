@@ -1129,29 +1129,44 @@ static npu_status_t npu_inline_decode_complex(
     }
 
     if (cmd->opcode == NPU_COMPLEX_ACT) {
-        desc->function =
-            (npu_function_t)((meta_bits >> 17u) & 0x03u);
-        desc->src0_scale =
-            npu_inline_pow2_scale((meta_bits >> 13u) & 0x0fu);
-        desc->dst_scale =
-            npu_inline_pow2_scale((meta_bits >> 9u) & 0x0fu);
-        destination_dtype =
-            (npu_dtype_t)((meta_bits >> 7u) & 0x03u);
-        if (((meta_bits >> 5u) & 0x03u) == 0u) {
-            desc->input_clip_min = -16.0f;
-            desc->input_clip_max = 16.0f;
-        } else if (((meta_bits >> 5u) & 0x03u) == 1u) {
-            desc->input_clip_min = -8.0f;
-            desc->input_clip_max = 8.0f;
-        } else if (((meta_bits >> 5u) & 0x03u) == 2u) {
-            desc->input_clip_min = -4.0f;
-            desc->input_clip_max = 4.0f;
+        if ((meta_bits & 0x01u) != 0u) {
+            desc->quantized_activation = 1u;
+            desc->scale_mode = NPU_SCALE_NONE;
+            desc->function =
+                (npu_function_t)((meta_bits >> 1u) & 0x03u);
+            desc->quant_params_addr =
+                (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
+            if ((desc->quant_params_addr & 63u) != 0u ||
+                !npu_inline_address_in_range(
+                    NPU_SPACE_L1, desc->quant_params_addr,
+                    NPU_QACT_PARAMS_BYTES, limits)) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
         } else {
-            desc->input_clip_min = -2.0f;
-            desc->input_clip_max = 2.0f;
-        }
-        if ((meta_bits & 0x1fu) != 0u) {
-            return NPU_STATUS_BAD_DESC;
+            desc->function =
+                (npu_function_t)((meta_bits >> 17u) & 0x03u);
+            desc->src0_scale =
+                npu_inline_pow2_scale((meta_bits >> 13u) & 0x0fu);
+            desc->dst_scale =
+                npu_inline_pow2_scale((meta_bits >> 9u) & 0x0fu);
+            destination_dtype =
+                (npu_dtype_t)((meta_bits >> 7u) & 0x03u);
+            if (((meta_bits >> 5u) & 0x03u) == 0u) {
+                desc->input_clip_min = -16.0f;
+                desc->input_clip_max = 16.0f;
+            } else if (((meta_bits >> 5u) & 0x03u) == 1u) {
+                desc->input_clip_min = -8.0f;
+                desc->input_clip_max = 8.0f;
+            } else if (((meta_bits >> 5u) & 0x03u) == 2u) {
+                desc->input_clip_min = -4.0f;
+                desc->input_clip_max = 4.0f;
+            } else {
+                desc->input_clip_min = -2.0f;
+                desc->input_clip_max = 2.0f;
+            }
+            if ((meta_bits & 0x1fu) != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
         }
     } else if (cmd->opcode == NPU_COMPLEX_SOFTMAX) {
         desc->function = NPU_FUNC_SOFTMAX;

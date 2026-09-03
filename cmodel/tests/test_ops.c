@@ -1121,7 +1121,61 @@ int test_complex(void)
                                           &desc, &progress),
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(test_complex_vector(&desc, sigmoid_expected, 5u));
+    desc.quant_params_addr = 0x3c00u;
+    TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_ACT,
+                                          &desc, &progress),
+                      NPU_STATUS_BAD_DESC);
 
+    {
+        static const int32_t qactivation_input[5] = {2, 6, 10, 14, 18};
+        static const int32_t qactivation_expected[5] = {-62, -49, 0, 49, 62};
+        npu_qact_params_t params = {
+            .magic = NPU_QACT_PARAMS_MAGIC,
+            .input_scale_bits = UINT32_C(0x3f000000),
+            .output_scale_bits = UINT32_C(0x3c000000),
+            .input_zero_point = 10,
+            .output_zero_point = -64,
+            .input_clip_min_bits = UINT32_C(0xc1800000),
+            .input_clip_max_bits = UINT32_C(0x41800000),
+        };
+
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        desc = test_complex_base();
+        desc.function = NPU_FUNC_SIGMOID;
+        desc.scale_mode = NPU_SCALE_NONE;
+        desc.src0_scale = 0.0f;
+        desc.src1_scale = 0.0f;
+        desc.src2_scale = 0.0f;
+        desc.dst_scale = 0.0f;
+        desc.input_clip_min = 0.0f;
+        desc.input_clip_max = 0.0f;
+        desc.quantized_activation = 1u;
+        desc.quant_params_addr = 0x3c00u;
+        for (index = 0u; index < 5u; index++) {
+            TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                         qactivation_input[index]));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 5u);
+        TEST_CHECK(test_complex_vector(
+            &desc, qactivation_expected, 5u
+        ));
+        params.magic = 0u;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+    }
+
+    desc = test_complex_base();
+    for (index = 0u; index < 5u; index++) {
+        TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                     activation_input[index]));
+    }
     desc.function = NPU_FUNC_TANH;
     TEST_CHECK_STATUS(npu_complex_execute(&test_model, NPU_COMPLEX_ACT,
                                           &desc, &progress),

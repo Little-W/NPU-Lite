@@ -417,6 +417,41 @@ module tb_inline_scheduler_smoke;
       end
     end
 
+    begin
+      logic [79:0] qactivation_payload;
+      logic [18:0] qactivation_meta;
+
+      qactivation_payload = 80'd0;
+      qactivation_meta =
+        (19'(16'h0084) << 3) | (19'(2'd1) << 1) | 19'd1;
+      qactivation_payload[79:64] = 16'h0010;
+      qactivation_payload[47:32] = 16'h0030;
+      qactivation_payload[31:27] = 5'd1;
+      qactivation_payload[26:19] = 8'd7;
+      qactivation_payload[18:0] = qactivation_meta;
+      decode_cmd = make_command(
+        6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VACT_I ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd1 ||
+          decode_desc[448 + 15] != 1'b1 ||
+          decode_desc[448 + 16] != 1'b1 ||
+          decode_desc[448 + 14 -: 2] != 2'd0 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0840 ||
+          decode_desc[16'h94 * 8 +: 32] != 32'd0 ||
+          decode_desc[16'h98 * 8 +: 32] != 32'd0)
+        $fatal(1, "quantized activation instruction expansion is incorrect");
+      qactivation_payload[3] = 1'b1;
+      decode_cmd = make_command(
+        6'd26, 10'h001, NPU_DTYPE_INT8, qactivation_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "quantized activation accepted a misaligned parameter record");
+    end
+
     decode_cmd = make_command(
       6'd36, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );

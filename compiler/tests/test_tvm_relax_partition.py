@@ -411,6 +411,63 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         self.assertEqual(len(external), 1)
         self.assertIn("transformer_npu.qadd_clip", str(external[0]))
 
+    def test_qdq_sigmoid_is_selected_as_one_partition(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 8), "int8"))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                dequantized = builder.emit(
+                    relax.op.dequantize(
+                        source,
+                        relax.const(np.float32(0.3)),
+                        relax.const(np.int32(-7)),
+                        axis=0,
+                    )
+                )
+                activated = builder.emit(relax.op.sigmoid(dequantized))
+                output = builder.emit(
+                    relax.op.quantize(
+                        activated,
+                        relax.const(np.float32(1.0 / 256.0)),
+                        relax.const(np.int32(-128)),
+                        axis=0,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_qdq_sigmoid_entry",
+                "artifact_key": "test_qdq_sigmoid_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.qsigmoid", str(external[0]))
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+        self.assertEqual(len(descriptions), 1)
+        node = descriptions[0]["nodes"][0]
+        self.assertEqual(node["composite"], "transformer_npu.qsigmoid")
+        self.assertEqual(node["inputs"], ["source"])
+        self.assertEqual(node["attrs"]["input_zero_point"], -7)
+        self.assertEqual(node["attrs"]["output_zero_point"], -128)
+
     def test_narrowing_matmul_remains_on_cpu(self) -> None:
         assert tvm is not None
         assert relax is not None

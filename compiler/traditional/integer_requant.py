@@ -10,6 +10,8 @@ from dataclasses import dataclass
 
 QADD_PARAMS_MAGIC = 0x31444151
 QADD_PARAMS_BYTES = 64
+QACT_PARAMS_MAGIC = 0x31544151
+QACT_PARAMS_BYTES = 64
 _INT32_MIN = -(1 << 31)
 _INT32_MAX = (1 << 31) - 1
 _DTYPE_LIMITS = {
@@ -62,6 +64,52 @@ class QAddParameters:
     def pack(self) -> bytes:
         result = struct.pack("<I12i3I", *self.words())
         assert len(result) == QADD_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QActivationParameters:
+    """Quantized activation parameters in the hardware-visible layout."""
+
+    input_scale: float
+    output_scale: float
+    input_zero_point: int
+    output_zero_point: int
+    clip_min: float
+    clip_max: float
+
+    def _unsigned_words(self) -> tuple[int, ...]:
+        def float_word(value: float) -> int:
+            return struct.unpack("<I", struct.pack("<f", value))[0]
+
+        return (
+            QACT_PARAMS_MAGIC,
+            float_word(self.input_scale),
+            float_word(self.output_scale),
+            self.input_zero_point & 0xFFFFFFFF,
+            self.output_zero_point & 0xFFFFFFFF,
+            float_word(self.clip_min),
+            float_word(self.clip_max),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def words(self) -> tuple[int, ...]:
+        return tuple(
+            word if word < (1 << 31) else word - (1 << 32)
+            for word in self._unsigned_words()
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<16I", *self._unsigned_words())
+        assert len(result) == QACT_PARAMS_BYTES
         return result
 
 
@@ -172,6 +220,46 @@ def prepare_qadd_parameters(
         left_shift=left_shift,
         activation_min=clamp_min,
         activation_max=clamp_max,
+    )
+
+
+def prepare_qactivation_parameters(
+    input_scale: float,
+    input_zero_point: int,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    clip_min: float = -16.0,
+    clip_max: float = 16.0,
+) -> QActivationParameters:
+    """Prepare the numeric record for a quantized Complex activation."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError("quantized activation supports int8 or int16")
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    scale_in = _positive_finite(input_scale, "input_scale")
+    scale_out = _positive_finite(output_scale, "output_scale")
+    zero_in = _integer(
+        input_zero_point, "input_zero_point", value_min, value_max
+    )
+    zero_out = _integer(
+        output_zero_point, "output_zero_point", value_min, value_max
+    )
+    lower = float(clip_min)
+    upper = float(clip_max)
+    if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper:
+        raise IntegerRequantError(
+            "activation clip bounds must be finite and increasing"
+        )
+    return QActivationParameters(
+        input_scale=scale_in,
+        output_scale=scale_out,
+        input_zero_point=zero_in,
+        output_zero_point=zero_out,
+        clip_min=lower,
+        clip_max=upper,
     )
 
 

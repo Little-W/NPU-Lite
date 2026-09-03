@@ -1215,25 +1215,49 @@ def encode_complex_payload(
         function = enum_value(
             ACT_FUNCTION_CODES, fields.get("function"), f"{location}.function"
         )
-        source_exp = power2_exponent(
-            fields.get("src0_scale", 1.0), f"{location}.src0_scale"
-        )
-        destination_exp = power2_exponent(
-            fields.get("dst_scale", 1.0), f"{location}.dst_scale"
-        )
-        clip_pair = (
-            parse_float(fields.get("input_clip_min", -16.0), f"{location}.input_clip_min"),
-            parse_float(fields.get("input_clip_max", 16.0), f"{location}.input_clip_max"),
-        )
-        if clip_pair not in CLIP_PROFILES:
-            raise fail(location, "activation clip must be ±16, ±8, ±4, or ±2")
-        meta = (
-            (function << 17)
-            | (source_exp << 13)
-            | (destination_exp << 9)
-            | (DTYPE_CODES[destination_dtype] << 7)
-            | (CLIP_PROFILES[clip_pair] << 5)
-        )
+        qparams_value = common.get("quant_params")
+        if qparams_value is not None:
+            qparams = resolve_tensor(
+                qparams_value, tensors, f"{location}.quant_params"
+            )
+            qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+            if qparams_addr % 64:
+                raise fail(
+                    f"{location}.quant_params.addr",
+                    "quantized activation parameters must be 64-byte aligned",
+                )
+            if destination_dtype != source_dtype or source_dtype not in (
+                "int8",
+                "int16",
+            ):
+                raise fail(
+                    location,
+                    "quantized activation requires matching INT8 or INT16 tensors",
+                )
+            qparams_ref = encode_lref(
+                qparams, 4, 16, f"{location}.quant_params"
+            )
+            meta = (qparams_ref << 3) | (function << 1) | 1
+        else:
+            source_exp = power2_exponent(
+                fields.get("src0_scale", 1.0), f"{location}.src0_scale"
+            )
+            destination_exp = power2_exponent(
+                fields.get("dst_scale", 1.0), f"{location}.dst_scale"
+            )
+            clip_pair = (
+                parse_float(fields.get("input_clip_min", -16.0), f"{location}.input_clip_min"),
+                parse_float(fields.get("input_clip_max", 16.0), f"{location}.input_clip_max"),
+            )
+            if clip_pair not in CLIP_PROFILES:
+                raise fail(location, "activation clip must be ±16, ±8, ±4, or ±2")
+            meta = (
+                (function << 17)
+                | (source_exp << 13)
+                | (destination_exp << 9)
+                | (DTYPE_CODES[destination_dtype] << 7)
+                | (CLIP_PROFILES[clip_pair] << 5)
+            )
     elif opcode_name == "SOFTMAX":
         mask_mode = enum_value(
             MASK_CODES, fields.get("mask_mode", "none"), f"{location}.mask_mode"

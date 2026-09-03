@@ -860,6 +860,56 @@ typedef struct {
         ):
             tvm_relax_backend.compile_relax_function(description)
 
+    def test_qdq_sigmoid_uses_quantized_complex_activation(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_sigmoid",
+            inputs=[tensor("source", [2, 4], "int8")],
+            constants=[],
+            nodes=[
+                {
+                    "name": "qsigmoid",
+                    "composite": "transformer_npu.qsigmoid",
+                    "op": "relax.sigmoid",
+                    "inputs": ["source"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                    "attrs": {
+                        "input_scale": 0.3,
+                        "input_zero_point": -7,
+                        "output_scale": 1.0 / 256.0,
+                        "output_zero_point": -128,
+                        "clip_min": -8.0,
+                        "clip_max": 8.0,
+                    },
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qact_params_")
+        )
+        self.assertEqual(parameters["shape"], [16])
+        self.assertEqual(parameters["dtype"], "int32")
+        self.assertEqual(parameters["data"][0], 0x31544151)
+        self.assertEqual(parameters["data"][3:5], [-7, -128])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "qsigmoid")
+        self.assertEqual(task.engine, "complex")
+        self.assertEqual(task.opcode, "ACT")
+        self.assertEqual(task.descriptor["common"]["scale_mode"], "none")
+        self.assertIn("quant_params", task.descriptor["common"])
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.payload & 0x7, 1)
+
     def test_wrong_codegen_is_rejected(self) -> None:
         description = matmul_add_relu_description()
         description["attrs"]["Codegen"] = "llvm"

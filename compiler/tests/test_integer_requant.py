@@ -93,6 +93,51 @@ class IntegerRequantTests(unittest.TestCase):
                 0.5, 0, 0.25, 128, 1.0, 0, "int8"
             )
 
+    def test_quantized_activation_record_preserves_float_and_zero_points(
+        self,
+    ) -> None:
+        params = integer_requant.prepare_qactivation_parameters(
+            0.125,
+            -7,
+            1.0 / 256.0,
+            -128,
+            "int8",
+            clip_min=-8.0,
+            clip_max=8.0,
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x31544151)
+        self.assertEqual(struct.unpack("<f", encoded[4:8])[0], 0.125)
+        self.assertEqual(struct.unpack("<f", encoded[8:12])[0], 1.0 / 256.0)
+        self.assertEqual(struct.unpack("<i", encoded[12:16])[0], -7)
+        self.assertEqual(struct.unpack("<i", encoded[16:20])[0], -128)
+        self.assertEqual(struct.unpack("<f", encoded[20:24])[0], -8.0)
+        self.assertEqual(struct.unpack("<f", encoded[24:28])[0], 8.0)
+        self.assertEqual(encoded[28:], bytes(36))
+
+    def test_quantized_activation_rejects_invalid_parameters(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "input_zero_point",
+        ):
+            integer_requant.prepare_qactivation_parameters(
+                0.125, 128, 1.0 / 256.0, -128, "int8"
+            )
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "clip bounds",
+        ):
+            integer_requant.prepare_qactivation_parameters(
+                0.125,
+                0,
+                1.0 / 256.0,
+                -128,
+                "int8",
+                clip_min=8.0,
+                clip_max=-8.0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
