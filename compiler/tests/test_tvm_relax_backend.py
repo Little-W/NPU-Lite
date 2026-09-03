@@ -769,14 +769,16 @@ typedef struct {
             0,
         )
 
-    def test_wraparound_add_request_is_rejected(self) -> None:
+    def test_wraparound_add_request_is_encoded(self) -> None:
         description = matmul_add_relu_description()
         description["nodes"][1]["attrs"] = {"saturate_enable": False}
-        with self.assertRaisesRegex(
-            tvm_relax_backend.RelaxBackendError,
-            "wraparound addition is not encoded",
-        ):
-            tvm_relax_backend.compile_relax_function(description)
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.opcode == "ADD")
+        self.assertEqual(task.descriptor["vector"]["overflow_mode"], "wrap")
+        add_command = next(
+            item for item in result.assembled_operations if item.engine == "vector"
+        )
+        self.assertEqual(add_command.payload & 0x3, 2)
 
     def test_wrong_codegen_is_rejected(self) -> None:
         description = matmul_add_relu_description()

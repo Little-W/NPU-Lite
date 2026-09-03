@@ -174,7 +174,11 @@ npu_drv_lref_encode(
 
 向量和复杂数学单元把 `unit_shift` 设为 4，字段宽度设为 16。函数检查地址对齐和字段容量。
 
-### 5.4 GATHER_ND payload
+### 5.4 Vector ADD payload
+
+`npu_drv_vector_add_payload_encode()` 编码两个 LREF16 输入、一个 LREF16 输出、行数、行长度、两个输入广播方式和加法范围处理方式。`NPU_DRV_ADD_SATURATE` 将结果限制到目标整数范围，`NPU_DRV_ADD_WRAP` 保留目标位宽低位；其他取值会被拒绝。
+
+### 5.5 GATHER_ND payload
 
 `npu_drv_dma_gather_nd_payload_encode()` 把全局源 AREF28、索引表 LREF16、
 目标 LREF16、块数和每块字节数写入 80-bit payload。块数范围为 1～256，

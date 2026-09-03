@@ -519,12 +519,6 @@ def _node_attributes(
                 f"{location}.attrs.saturate_enable",
                 "must be a boolean",
             )
-        if not attrs["saturate_enable"]:
-            raise _error(
-                f"{location}.attrs.saturate_enable",
-                "wraparound addition is not encoded by the current "
-                "NPU vector instruction",
-            )
     elif op_type in _ACTIVATION_OPS:
         if "input_scale" not in attrs and source[0].scale is not None:
             attrs["input_scale"] = source[0].scale

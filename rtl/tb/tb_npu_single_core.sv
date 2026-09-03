@@ -2678,6 +2678,34 @@ module tb_npu_single_core;
               "INT16 Vector request count is incorrect");
         acknowledge_task(12'h105);
 
+        // INT8 Vector ADD selects two's-complement wraparound explicitly.
+        l1_write_word(
+            20'h00e00, 64'h807f_7f80_0100_ff7f, 8'hff
+        );
+        l1_write_word(
+            20'h00e10, 64'hff01_01ff_7fff_0201, 8'hff
+        );
+        command_payload = {
+            16'h00e0, 16'h00e1, 16'h0000, 16'h00e2,
+            5'd0, 5'd7, 2'd0, 2'd0, 2'd2
+        };
+        command_words[0] = make_command(
+            6'd16, 10'h10a, NPU_DTYPE_INT8, command_payload,
+            8'hff, 8'hff, 8'hff
+        );
+        axi_submit_commands(1);
+        read_command_response(12'h10a, NPU_STATUS_SUCCESS);
+        ctl_request(NPU_CTL_FENCE, 64'h4, 64'd50000, ctl_data);
+        check(ctl_data[7:0] == NPU_STATUS_SUCCESS,
+              "wraparound Vector FENCE returned a failure");
+        query_task(12'h10a, 3'd3, ctl_data);
+        check(ctl_data == 64'd8,
+              "wraparound Vector progress is not eight outputs");
+        l1_read_word(20'h00e20, read_data);
+        check(read_data == 64'h7f80_807f_80ff_0180,
+              "wraparound Vector ADD result is incorrect");
+        acknowledge_task(12'h10a);
+
         // INT16 Matrix uses tiled B storage and INT16 output scaling.
         l1_write_word(
             20'h00b00, 64'hffff_0003_0002_0001, 8'hff
@@ -2775,10 +2803,10 @@ module tb_npu_single_core;
               "system-bus write count does not include the DMA write beat");
         check(!system_bus_protocol_error,
               "system-bus AXI model detected a protocol error");
-        check(cfe_low_word_count_q == 32'd8,
-              "CFE did not receive eight command low words");
-        check(cfe_high_word_count_q == 32'd8,
-              "CFE did not receive eight command high words");
+        check(cfe_low_word_count_q == 32'd9,
+              "CFE did not receive nine command low words");
+        check(cfe_high_word_count_q == 32'd9,
+              "CFE did not receive nine command high words");
         check(!cfe_expect_high_q, "CFE ended with an unmatched low word");
         check(!wdt_reset_req_o, "watchdog unexpectedly requested reset");
         check(!(irq_done_o || irq_exception_o || irq_error_o),

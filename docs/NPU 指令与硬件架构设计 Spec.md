@@ -1192,9 +1192,11 @@ IVE 公共 payload：
 | `[10:6]` | `length - 1`，实际范围 1～32 |
 | `[5:4]` | `broadcast0` |
 | `[3:2]` | `broadcast1` |
-| `[1:0]` | `broadcast2` |
+| `[1:0]` | `VECTOR_ADD` 为 `overflow_mode`；其他指令为 `broadcast2` |
 
 广播编码为：0 表示输入形状为 `[rows][length]`；1 表示一个 scalar 用于全部输出位置；2 表示输入形状为 `[rows][1]`；3 表示输入形状为 `[1][length]`。
+
+`VECTOR_ADD` 只使用 `src0` 与 `src1`，因此 `[1:0]` 不表示第三输入广播。`overflow_mode=0` 时，超出目的数据格式范围的结果必须饱和到对应最小值或最大值；`overflow_mode=2` 时，执行单元必须保留结果的低 8、16 或 32 bit，并按相应宽度的二进制补码解释。编码 1 和 3 为非法值，命令必须以 `BAD_DESC` 结束。其他 Integer Vector 指令仍按 `broadcast2` 解释 `[1:0]`。
 
 `VECTOR_CMP` 使用 `src2[15:13]` 保存比较类型，0～5 依次表示 EQ、NE、LT、LE、GT、GE，`src2[12:0]` 必须为 0。输出是与比较位置一一对应的 INT8 mask，条件成立写 1，否则写 0。`VECTOR_SELECT` 的 `src2` 指向该 mask；mask 为零时选择 `src0`，mask 非零时选择 `src1`。
 
@@ -3518,7 +3520,10 @@ $$
 > [!example] 整数 FMA
 > 令 $a=[1,2,-3,4]$，$b=[5,-2,7,8]$，$c=[10,20,30,40]$，则 $a\,b+c=[15,16,9,72]$，输出为 INT32。
 
-引擎计算 $t$ 后与目的 dtype 的最小值和最大值比较。内部 `overflow_mode` 支持 0 饱和、1 返回 `NUMERIC_EXCEPTION`、2 保留目的位宽低位后按二进制补码解释；公开指令固定选择 0。普通 IVE 指令不携带 scale 或 zero point，IVE 也不比较 FP32 scale。两个张量代表的实数单位不同时，应使用 CME 的 `COMPLEX_ADD_RESCALE`。
+引擎计算 $t$ 后与目的 dtype 的最小值和最大值比较。`VECTOR_ADD` 由 `overflow_mode` 选择范围处理：0 表示饱和，2 表示保留目的位宽低位后按二进制补码解释。其他公开 IVE 指令固定选择饱和。内部 Task Context 还保留编码 1 的数值异常处理能力，但公开指令不得生成该编码。普通 IVE 指令不携带 scale 或 zero point，IVE 也不比较 FP32 scale。两个张量代表的实数单位不同时，应使用 CME 的 `COMPLEX_ADD_RESCALE`。
+
+> [!example] ADD 的饱和与低位保留
+> INT8 输入 $a=127$、$b=1$ 时，`overflow_mode=0` 写出 127，`overflow_mode=2` 写出二进制编码 `0x80`，按 INT8 解释为 -128。未显式指定范围处理方式的编译入口必须选择编码 0。
 
 ### 12.6 控制状态与功能时序
 

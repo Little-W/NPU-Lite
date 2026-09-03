@@ -141,6 +141,49 @@ int npu_drv_dma_gather_nd_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_vector_add_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint8_t length,
+    npu_drv_broadcast_t source0_broadcast,
+    npu_drv_broadcast_t source1_broadcast,
+    npu_drv_add_overflow_t overflow_mode,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        rows == 0u || rows > 32u ||
+        length == 0u || length > 32u ||
+        source0_broadcast > NPU_DRV_BROADCAST_FEATURE ||
+        source1_broadcast > NPU_DRV_BROADCAST_FEATURE ||
+        (overflow_mode != NPU_DRV_ADD_SATURATE &&
+         overflow_mode != NPU_DRV_ADD_WRAP)) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source0_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 48u, 16u, source1_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 16u, 16u, destination_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 11u, 5u, rows - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 6u, 5u, length - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 4u, 2u, source0_broadcast) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 2u, 2u, source1_broadcast) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 0u, 2u, overflow_mode) !=
+            NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 static int npu_drv_dtype_is_active(npu_drv_dtype_t dtype)
 {
     return dtype == NPU_DRV_DTYPE_INT8 ||

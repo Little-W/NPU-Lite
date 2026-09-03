@@ -4519,11 +4519,10 @@ def lower_simple_operator(
                 f"operator {operator.name}.saturate_enable",
                 "must be a boolean",
             )
-        if not saturate_enable:
+        if not saturate_enable and kind != "add":
             raise fail(
                 f"operator {operator.name}.saturate_enable",
-                "wraparound vector arithmetic is not encoded by the "
-                "current instruction format",
+                "wraparound is only available for vector Add",
             )
         common: dict[str, Any] = {
             "src0": left.name,
@@ -4541,6 +4540,10 @@ def lower_simple_operator(
             "dst_row_stride_bytes": destination_row_stride,
             "src2_scale_bits": 0,
         }
+        if kind == "add":
+            vector["overflow_mode"] = (
+                "saturate" if saturate_enable else "wrap"
+            )
         reads = [left.name]
         if not scalar_broadcast:
             common["src1"] = right.name

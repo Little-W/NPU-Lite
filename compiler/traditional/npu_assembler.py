@@ -126,6 +126,7 @@ RESERVED_DTYPE_CODE = 0
 DTYPE_CODES = {"int8": 1, "int32": 2, "int16": 3}
 DTYPE_BITS = {"int8": 8, "int32": 32, "int16": 16}
 BROADCAST_CODES = {"none": 0, "scalar": 1, "row": 2, "feature": 3}
+ADD_OVERFLOW_CODES = {"saturate": 0, "wrap": 2}
 COMPARE_CODES = {"eq": 0, "ne": 1, "lt": 2, "le": 3, "gt": 4, "ge": 5}
 MASK_CODES = {"none": 0, "boolean": 1, "causal": 2, "valid_length": 3}
 GADDR_BASE_CODES = {
@@ -1102,6 +1103,32 @@ def encode_vector_payload(
         broadcast_value(fields, name, location)
         for name in ("broadcast0", "broadcast1", "broadcast2")
     ]
+    overflow_mode = 0
+    if opcode_name == "ADD":
+        if broadcasts[2] != BROADCAST_CODES["none"]:
+            raise fail(
+                f"{location}.broadcast2",
+                "must be none because ADD uses bits [1:0] for overflow_mode",
+            )
+        saturate_enable = common.get("saturate_enable")
+        if saturate_enable is not None and not isinstance(saturate_enable, bool):
+            raise fail(f"{location}.saturate_enable", "must be a boolean")
+        requested_mode = fields.get(
+            "overflow_mode",
+            "wrap" if saturate_enable is False else "saturate",
+        )
+        overflow_mode = enum_value(
+            ADD_OVERFLOW_CODES,
+            requested_mode,
+            f"{location}.overflow_mode",
+        )
+        if saturate_enable is not None and (
+            saturate_enable != (overflow_mode == ADD_OVERFLOW_CODES["saturate"])
+        ):
+            raise fail(
+                location,
+                "saturate_enable and overflow_mode select different ADD behavior",
+            )
     if fields.get("src1_from_scalar0", False) or fields.get("src2_from_scalar1", False):
         raise fail(location, "scalar arithmetic must be lowered before inline assembly")
     src0_raw = encode_lref(src0, 4, 16, f"{location}.src0")
@@ -1152,7 +1179,12 @@ def encode_vector_payload(
         (length - 1, 6, 5, "length"),
         (broadcasts[0], 4, 2, "broadcast0"),
         (broadcasts[1], 2, 2, "broadcast1"),
-        (broadcasts[2], 0, 2, "broadcast2"),
+        (
+            overflow_mode if opcode_name == "ADD" else broadcasts[2],
+            0,
+            2,
+            "overflow_mode" if opcode_name == "ADD" else "broadcast2",
+        ),
     ):
         payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
     return payload, DTYPE_CODES[dtype]

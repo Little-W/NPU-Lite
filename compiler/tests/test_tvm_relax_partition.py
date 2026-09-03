@@ -42,7 +42,7 @@ class TvmRelaxPartitionTests(unittest.TestCase):
             and function.attrs.get("Codegen") == "transformer_npu"
         ]
 
-    def test_only_semantically_safe_integer_vector_call_is_partitioned(
+    def test_wraparound_add_and_relu_are_partitioned(
         self,
     ) -> None:
         assert relax is not None
@@ -84,10 +84,16 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         finally:
             set_artifact_callback(previous)
 
+        selected = [
+            node
+            for description in descriptions
+            for node in description["nodes"]
+        ]
         self.assertEqual(
-            [description["nodes"][0]["op"] for description in descriptions],
-            ["relax.nn.relu"],
+            [node["op"] for node in selected],
+            ["relax.add", "relax.nn.relu"],
         )
+        self.assertFalse(selected[0]["attrs"]["saturate_enable"])
 
     def test_float_complex_call_remains_on_cpu(self) -> None:
         assert relax is not None

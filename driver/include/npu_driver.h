@@ -115,6 +115,18 @@ typedef enum {
 } npu_drv_dtype_t;
 
 typedef enum {
+    NPU_DRV_BROADCAST_NONE = 0,
+    NPU_DRV_BROADCAST_SCALAR = 1,
+    NPU_DRV_BROADCAST_ROW = 2,
+    NPU_DRV_BROADCAST_FEATURE = 3
+} npu_drv_broadcast_t;
+
+typedef enum {
+    NPU_DRV_ADD_SATURATE = 0,
+    NPU_DRV_ADD_WRAP = 2
+} npu_drv_add_overflow_t;
+
+typedef enum {
     NPU_DRV_OPCODE_NOP = 0,
     NPU_DRV_OPCODE_EVENT_SIGNAL = 1,
     NPU_DRV_OPCODE_EVENT_REARM = 2,
@@ -271,6 +283,16 @@ int npu_drv_dma_gather_nd_payload_encode(
     uint16_t destination_ref,
     uint16_t block_count,
     uint16_t block_bytes,
+    npu_drv_payload80_t *payload);
+int npu_drv_vector_add_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint8_t length,
+    npu_drv_broadcast_t source0_broadcast,
+    npu_drv_broadcast_t source1_broadcast,
+    npu_drv_add_overflow_t overflow_mode,
     npu_drv_payload80_t *payload);
 int npu_drv_matrix_gemm_payload_encode(
     uint16_t a_ref,

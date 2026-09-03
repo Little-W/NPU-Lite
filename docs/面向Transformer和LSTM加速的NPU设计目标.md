@@ -695,7 +695,7 @@ Matrix 单元无需区分 QKV、FFN、LSTM 门控、GRU 门控或 RNN 递推；�
 
 ### 4.3 Integer Vector 与 Complex Math Engine
 
-Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、`VECTOR_MUL`、`VECTOR_FMA`、`VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CMP`、`VECTOR_SELECT`、`VECTOR_CLAMP` 和 `VECTOR_RELU`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至共享 MAC。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
+Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、`VECTOR_MUL`、`VECTOR_FMA`、`VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CMP`、`VECTOR_SELECT`、`VECTOR_CLAMP` 和 `VECTOR_RELU`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至共享 MAC。`VECTOR_ADD` 可选择目的格式饱和或低位保留，低位保留结果按目的宽度的二进制补码解释；其他公开 Vector 操作固定采用各自定义的范围处理方式。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
 
 Complex Math Engine 不是 Vector 的附属 Special Function Unit，而是独立的任务执行单元。它从 L1BUF 读取 INT8、INT16 或 INT32，内部转为 FP32，并在单个 FP32 计算序列和单个 FP32 ALU 上执行 `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`。`ACT` 覆盖 Sigmoid、Tanh、GELU 和 SiLU；Exp、Reciprocal 与 ReciprocalSqrt 仅作为 CME 内部数学操作。`SOFTMAX`、LayerNorm 与 RMSNorm 的行长度、地址、格式与缩放均受任务字段检查。完成后结果饱和并写回整数格式。
 

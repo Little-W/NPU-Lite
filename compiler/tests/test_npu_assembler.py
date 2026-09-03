@@ -569,12 +569,31 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((vector >> 11) & 0x1F, 2)
         self.assertEqual((vector >> 6) & 0x1F, 6)
         self.assertEqual((vector >> 2) & 0x3, 3)
+        self.assertEqual(vector & 0x3, 0)
         complex_payload = operations[1].payload
         meta = complex_payload & ((1 << 19) - 1)
         self.assertEqual((meta >> 17) & 0x3, 2)
         self.assertEqual((meta >> 13) & 0xF, 0xE)
         self.assertEqual((meta >> 9) & 0xF, 0xD)
         self.assertEqual((meta >> 5) & 0x3, 1)
+
+        document["operations"][0]["fields"]["common"][
+            "saturate_enable"
+        ] = False
+        document["operations"][0]["fields"]["vector"][
+            "overflow_mode"
+        ] = "wrap"
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual(operations[0].payload & 0x3, 2)
+
+        document["operations"][0]["fields"]["vector"][
+            "overflow_mode"
+        ] = "error"
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError,
+            "overflow_mode.*use saturate, wrap",
+        ):
+            npu_assembler.compile_document(document)
 
     def test_norm_layout_and_size_limits_are_checked(self) -> None:
         document = {

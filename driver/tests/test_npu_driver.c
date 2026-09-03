@@ -251,6 +251,34 @@ static int test_references_and_payload(void)
               3u,
               64u,
               &payload) == NPU_DRV_EINVAL);
+
+    CHECK(npu_drv_vector_add_payload_encode(
+              0x100u,
+              0x110u,
+              0x120u,
+              3u,
+              7u,
+              NPU_DRV_BROADCAST_NONE,
+              NPU_DRV_BROADCAST_FEATURE,
+              NPU_DRV_ADD_WRAP,
+              &payload) == NPU_DRV_OK);
+    CHECK(payload.hi == UINT16_C(0x0100));
+    CHECK(((payload.lo >> 48u) & 0xffffu) == 0x110u);
+    CHECK(((payload.lo >> 16u) & 0xffffu) == 0x120u);
+    CHECK(((payload.lo >> 11u) & 0x1fu) == 2u);
+    CHECK(((payload.lo >> 6u) & 0x1fu) == 6u);
+    CHECK(((payload.lo >> 2u) & 0x3u) == NPU_DRV_BROADCAST_FEATURE);
+    CHECK((payload.lo & 0x3u) == NPU_DRV_ADD_WRAP);
+    CHECK(npu_drv_vector_add_payload_encode(
+              0x100u,
+              0x110u,
+              0x120u,
+              1u,
+              1u,
+              NPU_DRV_BROADCAST_NONE,
+              NPU_DRV_BROADCAST_NONE,
+              (npu_drv_add_overflow_t)1,
+              &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_dma_gather_nd_payload_encode(
               UINT32_C(0x0a000100),
               0x100u,

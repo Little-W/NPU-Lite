@@ -802,7 +802,9 @@ module npu_inline_desc_decode (
         src2_dtype = header_dtype;
         dst_dtype = header_dtype;
         broadcast_mode = {
-          2'd0, payload[1:0], payload[3:2], payload[5:4]
+          2'd0,
+          command_opcode == 6'd16 ? 2'd0 : payload[1:0],
+          payload[3:2], payload[5:4]
         };
         if (command_opcode == 6'd18) begin
           dst_dtype = NPU_DTYPE_INT32;
@@ -841,10 +843,14 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h6c * 8 +: 32] =
           storage_bytes(length, dst_dtype);
         desc_flat_o[16'h78 * 8 +: 8] = broadcast_mode;
-        desc_flat_o[16'h7a * 8 +: 8] = 8'd0;
+        desc_flat_o[16'h7a * 8 +: 8] =
+          command_opcode == 6'd16 ? {6'd0, payload[1:0]} : 8'd0;
         valid_o = valid_o &&
           npu_dtype_valid(src_dtype) &&
           npu_dtype_valid(dst_dtype) &&
+          ((command_opcode != 6'd16) ||
+           (payload[1:0] == 2'd0) ||
+           (payload[1:0] == 2'd2)) &&
           (((command_opcode == 6'd19) ||
             (command_opcode == 6'd22) ||
             (command_opcode == 6'd23) ||

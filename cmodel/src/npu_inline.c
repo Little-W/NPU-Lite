@@ -934,9 +934,19 @@ static npu_status_t npu_inline_decode_vector(
         (npu_broadcast_t)npu_inline_bits(cmd, 4u, 2u);
     desc->broadcast1 =
         (npu_broadcast_t)npu_inline_bits(cmd, 2u, 2u);
-    desc->broadcast2 =
-        (npu_broadcast_t)npu_inline_bits(cmd, 0u, 2u);
-    desc->overflow_mode = NPU_OVERFLOW_SATURATE;
+    if (cmd->opcode == NPU_VECTOR_ADD) {
+        desc->broadcast2 = NPU_BROADCAST_NONE;
+        desc->overflow_mode =
+            (npu_overflow_mode_t)npu_inline_bits(cmd, 0u, 2u);
+        if (desc->overflow_mode != NPU_OVERFLOW_SATURATE &&
+            desc->overflow_mode != NPU_OVERFLOW_WRAP) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else {
+        desc->broadcast2 =
+            (npu_broadcast_t)npu_inline_bits(cmd, 0u, 2u);
+        desc->overflow_mode = NPU_OVERFLOW_SATURATE;
+    }
     desc->src0_scale_bits = UINT32_C(0x3f800000);
     desc->src1_scale_bits = UINT32_C(0x3f800000);
     desc->src2_scale_bits = UINT32_C(0x3f800000);

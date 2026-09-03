@@ -207,6 +207,7 @@ static int inline_test_vector_and_header(npu_model_t *model,
     inline_payload_set(payload, 16u, 16u, 0x120u);
     inline_payload_set(payload, 11u, 5u, 1u);
     inline_payload_set(payload, 6u, 5u, 3u);
+    inline_payload_set(payload, 0u, 2u, NPU_OVERFLOW_WRAP);
     encoded = inline_command(
         payload, 0x155u, NPU_ENGINE_VECTOR,
         NPU_VECTOR_ADD, NPU_DTYPE_INT8);
@@ -257,12 +258,16 @@ static int inline_test_vector_and_header(npu_model_t *model,
     TEST_CHECK(request.desc_version == NPU_INLINE_DESC_VERSION);
     TEST_CHECK(request.desc.vector.rows == 2u);
     TEST_CHECK(request.desc.vector.length == 4u);
+    TEST_CHECK(request.desc.vector.broadcast2 == NPU_BROADCAST_NONE);
+    TEST_CHECK(request.desc.vector.overflow_mode == NPU_OVERFLOW_WRAP);
     TEST_CHECK(request.desc.vector.src0.addr == 0x1000u);
     TEST_CHECK(request.desc.vector.src1.addr == 0x1100u);
     TEST_CHECK(request.desc.vector.dst.addr == 0x1200u);
     for (index = 0u; index < 8u; index++) {
-        inline_l1[0x1000u + index] = (uint8_t)(index + 1u);
-        inline_l1[0x1100u + index] = (uint8_t)(10u + index);
+        inline_l1[0x1000u + index] =
+            index == 0u ? 127u : (uint8_t)(index + 1u);
+        inline_l1[0x1100u + index] =
+            index == 0u ? 1u : (uint8_t)(10u + index);
     }
     TEST_CHECK_STATUS(
         npu_vector_execute(
@@ -272,8 +277,20 @@ static int inline_test_vector_and_header(npu_model_t *model,
     TEST_CHECK(progress == 8u);
     for (index = 0u; index < 8u; index++) {
         TEST_CHECK(inline_l1[0x1200u + index] ==
-                   (uint8_t)(11u + index * 2u));
+                   (index == 0u ? 128u :
+                    (uint8_t)(11u + index * 2u)));
     }
+
+    inline_payload_set(payload, 0u, 2u, NPU_OVERFLOW_ERROR);
+    encoded = inline_command(
+        payload, 0x156u, NPU_ENGINE_VECTOR,
+        NPU_VECTOR_ADD, NPU_DTYPE_INT8);
+    inline_wire(&encoded, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_BAD_DESC);
     return 0;
 }
 
