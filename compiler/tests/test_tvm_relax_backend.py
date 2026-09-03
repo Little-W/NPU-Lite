@@ -910,6 +910,55 @@ typedef struct {
         )
         self.assertEqual(command.payload & 0x7, 1)
 
+    def test_qdq_softmax_uses_quantized_complex_parameters(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_softmax",
+            inputs=[tensor("source", [2, 4], "int8")],
+            constants=[],
+            nodes=[
+                {
+                    "name": "qsoftmax",
+                    "composite": "transformer_npu.qsoftmax",
+                    "op": "relax.nn.softmax",
+                    "inputs": ["source"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                    "attrs": {
+                        "axis": -1,
+                        "input_scale": 0.3,
+                        "input_zero_point": -7,
+                        "output_scale": 1.0 / 256.0,
+                        "output_zero_point": -128,
+                    },
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qsoftmax_params_")
+        )
+        self.assertEqual(parameters["shape"], [16])
+        self.assertEqual(parameters["dtype"], "int32")
+        self.assertEqual(parameters["data"][0], 0x314D5351)
+        self.assertEqual(parameters["data"][3:5], [-7, -128])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "qsoftmax")
+        self.assertEqual(task.engine, "complex")
+        self.assertEqual(task.opcode, "SOFTMAX")
+        self.assertEqual(task.descriptor["common"]["scale_mode"], "none")
+        self.assertIn("quant_params", task.descriptor["common"])
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.payload & 0x7, 1)
+
     def test_wrong_codegen_is_rejected(self) -> None:
         description = matmul_add_relu_description()
         description["attrs"]["Codegen"] = "llvm"

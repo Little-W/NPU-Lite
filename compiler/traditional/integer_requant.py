@@ -12,6 +12,8 @@ QADD_PARAMS_MAGIC = 0x31444151
 QADD_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
+QSOFTMAX_PARAMS_MAGIC = 0x314D5351
+QSOFTMAX_PARAMS_BYTES = 64
 _INT32_MIN = -(1 << 31)
 _INT32_MAX = (1 << 31) - 1
 _DTYPE_LIMITS = {
@@ -110,6 +112,50 @@ class QActivationParameters:
     def pack(self) -> bytes:
         result = struct.pack("<16I", *self._unsigned_words())
         assert len(result) == QACT_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QSoftmaxParameters:
+    """Quantized Softmax parameters in the hardware-visible layout."""
+
+    input_scale: float
+    output_scale: float
+    input_zero_point: int
+    output_zero_point: int
+
+    def _unsigned_words(self) -> tuple[int, ...]:
+        def float_word(value: float) -> int:
+            return struct.unpack("<I", struct.pack("<f", value))[0]
+
+        return (
+            QSOFTMAX_PARAMS_MAGIC,
+            float_word(self.input_scale),
+            float_word(self.output_scale),
+            self.input_zero_point & 0xFFFFFFFF,
+            self.output_zero_point & 0xFFFFFFFF,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def words(self) -> tuple[int, ...]:
+        return tuple(
+            word if word < (1 << 31) else word - (1 << 32)
+            for word in self._unsigned_words()
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<16I", *self._unsigned_words())
+        assert len(result) == QSOFTMAX_PARAMS_BYTES
         return result
 
 
@@ -260,6 +306,31 @@ def prepare_qactivation_parameters(
         output_zero_point=zero_out,
         clip_min=lower,
         clip_max=upper,
+    )
+
+
+def prepare_qsoftmax_parameters(
+    input_scale: float,
+    input_zero_point: int,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+) -> QSoftmaxParameters:
+    """Prepare the numeric record for a quantized Softmax operation."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError("quantized Softmax supports int8 or int16")
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    return QSoftmaxParameters(
+        input_scale=_positive_finite(input_scale, "input_scale"),
+        output_scale=_positive_finite(output_scale, "output_scale"),
+        input_zero_point=_integer(
+            input_zero_point, "input_zero_point", value_min, value_max
+        ),
+        output_zero_point=_integer(
+            output_zero_point, "output_zero_point", value_min, value_max
+        ),
     )
 
 

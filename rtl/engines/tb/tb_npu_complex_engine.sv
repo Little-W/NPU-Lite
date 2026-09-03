@@ -582,6 +582,37 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h544])
       );
 
+    l1.mem['h550] = -8'sd7;
+    l1.mem['h551] = -8'sd7;
+    l1.mem['h552] = -8'sd7;
+    l1.mem['h553] = -8'sd7;
+    l1_put32('h480, 32'h314d_5351);
+    l1_put32('h484, 32'h3e99_999a);
+    l1_put32('h488, 32'h3b80_0000);
+    l1_put32('h48c, -32'sd7);
+    l1_put32('h490, -32'sd128);
+    setup_fp_task(
+      NPU_COMPLEX_SOFTMAX, 32'd4,
+      64'h550, 64'd0, 64'd0, 64'h560, 32'd4,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('hb0, 32'd4);
+    put64('ha0, 64'h480);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4)
+      $fatal(1, "complex QSOFTMAX progress %0d expected 4", done_progress);
+    if ($signed(l1.mem['h560]) != -64 ||
+        $signed(l1.mem['h561]) != -64 ||
+        $signed(l1.mem['h562]) != -64 ||
+        $signed(l1.mem['h563]) != -64)
+      $fatal(
+        1,
+        "complex QSOFTMAX result mismatch: %0d %0d %0d %0d",
+        $signed(l1.mem['h560]), $signed(l1.mem['h561]),
+        $signed(l1.mem['h562]), $signed(l1.mem['h563])
+      );
+
     l1.mem['h230] = 8'h01;
     setup_fp_task(
       NPU_COMPLEX_ADD_RESCALE, 32'd12,

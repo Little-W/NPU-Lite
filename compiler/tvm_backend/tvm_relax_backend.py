@@ -226,6 +226,7 @@ _OP_ALIASES = {
     "sigmoid": "Sigmoid",
     "qsigmoid": "Sigmoid",
     "softmax": "Softmax",
+    "qsoftmax": "Softmax",
     "gelu": "GELU",
     "qgelu": "GELU",
     "silu": "SiLU",
@@ -421,7 +422,13 @@ def _node_attributes(
         },
         "Mul": {"out_dtype", "output_dtype"},
         "ReLU": {"scale"},
-        "Softmax": {"axis", "input_scale", "output_scale"},
+        "Softmax": {
+            "axis",
+            "input_scale",
+            "output_scale",
+            "input_zero_point",
+            "output_zero_point",
+        },
         "GELU": {
             "input_scale",
             "output_scale",
@@ -645,6 +652,35 @@ def _node_attributes(
             attrs["input_scale"] = source[0].scale
         if "output_scale" not in attrs and destination.scale is not None:
             attrs["output_scale"] = destination.scale
+        zero_point_fields = {"input_zero_point", "output_zero_point"}
+        present_zero_points = zero_point_fields & set(attrs)
+        if present_zero_points and present_zero_points != zero_point_fields:
+            missing = sorted(zero_point_fields - present_zero_points)
+            raise _error(
+                f"{location}.attrs",
+                "quantized Softmax is missing: " + ", ".join(missing),
+            )
+        if present_zero_points and not {
+            "input_scale",
+            "output_scale",
+        }.issubset(attrs):
+            raise _error(
+                f"{location}.attrs",
+                "quantized Softmax requires input_scale and output_scale",
+            )
+        if present_zero_points:
+            dtype_min, dtype_max = (
+                (-128, 127)
+                if destination.dtype == "int8"
+                else (-32768, 32767)
+            )
+            for field in sorted(zero_point_fields):
+                attrs[field] = _integer(
+                    attrs[field],
+                    f"{location}.attrs.{field}",
+                    dtype_min,
+                    dtype_max,
+                )
     elif op_type in _NORMALIZATION_OPS:
         if "axis" in attrs and "axes" in attrs:
             raise _error(
@@ -738,18 +774,19 @@ def _node_attributes(
                 "activation clip bounds must be finite and increasing",
             )
     if op_type == "Softmax":
-        for field in ("input_scale", "output_scale"):
-            value = attrs.get(field, 1.0)
-            try:
-                npu_assembler.power2_exponent(
-                    value,
-                    f"{location}.attrs.{field}",
-                )
-            except npu_assembler.CompileError as error:
-                raise _error(
-                    f"{location}.attrs.{field}",
-                    "must equal 2^e with e in -8..7",
-                ) from error
+        if "input_zero_point" not in attrs:
+            for field in ("input_scale", "output_scale"):
+                value = attrs.get(field, 1.0)
+                try:
+                    npu_assembler.power2_exponent(
+                        value,
+                        f"{location}.attrs.{field}",
+                    )
+                except npu_assembler.CompileError as error:
+                    raise _error(
+                        f"{location}.attrs.{field}",
+                        "must equal 2^e with e in -8..7",
+                    ) from error
     if op_type in _NORMALIZATION_OPS:
         epsilon = _float(
             attrs.get("epsilon", 1.0e-5),
@@ -1140,6 +1177,30 @@ def relax_function_to_model_document(
                     destination.dtype,
                     clip_min=attributes.get("clip_min", -16.0),
                     clip_max=attributes.get("clip_max", 16.0),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type == "Softmax" and "input_zero_point" in attributes:
+            parameter_name = f"__qsoftmax_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qsoftmax_parameters(
+                    attributes["input_scale"],
+                    attributes["input_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
                 )
             except integer_requant.IntegerRequantError as error:
                 raise _error(f"{location}.attrs", str(error)) from error

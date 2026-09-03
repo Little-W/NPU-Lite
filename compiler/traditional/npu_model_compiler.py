@@ -4751,10 +4751,10 @@ def lower_simple_operator(
         reads = [source.name]
         quant_params_name = operator.attributes.get("quant_params")
         if quant_params_name is not None:
-            if kind not in ("gelu", "sigmoid", "tanh", "silu"):
+            if kind not in ("softmax", "gelu", "sigmoid", "tanh", "silu"):
                 raise fail(
                     f"operator {operator.name}.quant_params",
-                    "is only valid for Complex activation functions",
+                    "is only valid for Complex activation and Softmax functions",
                 )
             if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
                 raise fail(

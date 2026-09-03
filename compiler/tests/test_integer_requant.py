@@ -138,6 +138,34 @@ class IntegerRequantTests(unittest.TestCase):
                 clip_max=-8.0,
             )
 
+    def test_quantized_softmax_record_preserves_scale_and_zero_points(
+        self,
+    ) -> None:
+        params = integer_requant.prepare_qsoftmax_parameters(
+            0.3,
+            -7,
+            1.0 / 256.0,
+            -128,
+            "int8",
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x314D5351)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[4:8])[0], 0.3)
+        self.assertEqual(struct.unpack("<f", encoded[8:12])[0], 1.0 / 256.0)
+        self.assertEqual(struct.unpack("<i", encoded[12:16])[0], -7)
+        self.assertEqual(struct.unpack("<i", encoded[16:20])[0], -128)
+        self.assertEqual(encoded[20:], bytes(44))
+
+    def test_quantized_softmax_rejects_invalid_parameters(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "output_scale",
+        ):
+            integer_requant.prepare_qsoftmax_parameters(
+                0.3, -7, 0.0, -128, "int8"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

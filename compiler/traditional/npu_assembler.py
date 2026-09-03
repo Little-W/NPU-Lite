@@ -1259,31 +1259,63 @@ def encode_complex_payload(
                 | (CLIP_PROFILES[clip_pair] << 5)
             )
     elif opcode_name == "SOFTMAX":
-        mask_mode = enum_value(
-            MASK_CODES, fields.get("mask_mode", "none"), f"{location}.mask_mode"
-        )
-        if mask_mode == MASK_CODES["causal"]:
-            raise fail(f"{location}.mask_mode", "causal mode must be lowered before assembly")
-        if mask_mode != MASK_CODES["none"]:
-            aux_value = common.get("aux0")
-            if aux_value is None and fields.get("mask_addr", 0):
-                aux_value = {
-                    "addr": fields["mask_addr"],
-                    "space": "l1",
-                    "dtype": "int8" if mask_mode == 1 else "int32",
-                }
-            aux = resolve_tensor(aux_value, tensors, f"{location}.aux0")
-            aux_ref = encode_lref(aux, 4, 16, f"{location}.aux0")
-        all_mask = parse_int(
-            fields.get("all_mask_mode", 0), f"{location}.all_mask_mode", 0, 1
-        )
-        meta = (
-            (mask_mode << 17)
-            | (all_mask << 16)
-            | (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 12)
-            | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 8)
-            | (DTYPE_CODES[destination_dtype] << 6)
-        )
+        qparams_value = common.get("quant_params")
+        if qparams_value is not None:
+            mask_mode = enum_value(
+                MASK_CODES, fields.get("mask_mode", "none"), f"{location}.mask_mode"
+            )
+            qparams = resolve_tensor(
+                qparams_value, tensors, f"{location}.quant_params"
+            )
+            qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+            if qparams_addr % 64:
+                raise fail(
+                    f"{location}.quant_params.addr",
+                    "quantized Softmax parameters must be 64-byte aligned",
+                )
+            if destination_dtype != source_dtype or source_dtype not in (
+                "int8",
+                "int16",
+            ):
+                raise fail(
+                    location,
+                    "quantized Softmax requires matching INT8 or INT16 tensors",
+                )
+            if mask_mode != MASK_CODES["none"] or common.get("aux0") is not None:
+                raise fail(
+                    location,
+                    "quantized Softmax does not accept a mask input",
+                )
+            qparams_ref = encode_lref(
+                qparams, 4, 16, f"{location}.quant_params"
+            )
+            meta = (qparams_ref << 3) | 1
+        else:
+            mask_mode = enum_value(
+                MASK_CODES, fields.get("mask_mode", "none"), f"{location}.mask_mode"
+            )
+            if mask_mode == MASK_CODES["causal"]:
+                raise fail(f"{location}.mask_mode", "causal mode must be lowered before assembly")
+            if mask_mode != MASK_CODES["none"]:
+                aux_value = common.get("aux0")
+                if aux_value is None and fields.get("mask_addr", 0):
+                    aux_value = {
+                        "addr": fields["mask_addr"],
+                        "space": "l1",
+                        "dtype": "int8" if mask_mode == 1 else "int32",
+                    }
+                aux = resolve_tensor(aux_value, tensors, f"{location}.aux0")
+                aux_ref = encode_lref(aux, 4, 16, f"{location}.aux0")
+            all_mask = parse_int(
+                fields.get("all_mask_mode", 0), f"{location}.all_mask_mode", 0, 1
+            )
+            meta = (
+                (mask_mode << 17)
+                | (all_mask << 16)
+                | (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 12)
+                | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 8)
+                | (DTYPE_CODES[destination_dtype] << 6)
+            )
     elif opcode_name == "NORM":
         function = str(fields.get("function", "layernorm")).lower()
         if function not in ("layernorm", "rmsnorm"):

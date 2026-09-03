@@ -1249,6 +1249,59 @@ int test_complex(void)
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(test_complex_vector(&desc, softmax_expected, 4u));
 
+    {
+        npu_qsoftmax_params_t params = {
+            .magic = NPU_QSOFTMAX_PARAMS_MAGIC,
+            .input_scale_bits = UINT32_C(0x3e99999a),
+            .output_scale_bits = UINT32_C(0x3b800000),
+            .input_zero_point = -7,
+            .output_zero_point = -128,
+        };
+
+        memcpy(&test_l1[0x3c40u], &params, sizeof(params));
+        desc = test_complex_base();
+        desc.length = 4u;
+        desc.valid_length = 4u;
+        desc.function = NPU_FUNC_SOFTMAX;
+        desc.scratch_request_elems = 4u;
+        desc.scale_mode = NPU_SCALE_NONE;
+        desc.src0_scale = 0.0f;
+        desc.src1_scale = 0.0f;
+        desc.src2_scale = 0.0f;
+        desc.dst_scale = 0.0f;
+        desc.quantized_softmax = 1u;
+        desc.quant_params_addr = 0x3c40u;
+        for (index = 0u; index < 4u; index++) {
+            TEST_CHECK(test_write_tensor(&desc.src0, 0u, index, -7));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_SOFTMAX,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        for (index = 0u; index < 4u; index++) {
+            TEST_CHECK(test_read_tensor(&desc.dst, 0u, index, -64));
+        }
+        params.reserved[0] = 1u;
+        memcpy(&test_l1[0x3c40u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_SOFTMAX,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+    }
+
+    desc = test_complex_base();
+    desc.length = 4u;
+    desc.valid_length = 4u;
+    desc.src0_scale = 1.0f;
+    desc.dst_scale = 1.0f / 128.0f;
+    desc.function = NPU_FUNC_SOFTMAX;
+    desc.scratch_request_elems = 5u;
+    for (index = 0u; index < 4u; index++) {
+        TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                     (int32_t)(index + 1u)));
+    }
+
     desc.mask_mode = NPU_MASK_BOOLEAN;
     for (index = 0u; index < 4u; index++) {
         TEST_CHECK(test_write_tensor(&desc.mask, 0u, index,

@@ -77,6 +77,17 @@ static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
     -128, -128, -59, 0,
     59, 127, 127, 127,
 };
+#elif defined(TEST_QSOFTMAX)
+static const int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    -7, -7, -7, -7,
+    13, 13, 13, 13,
+};
+
+static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
+    -64, -64, -64, -64,
+    -64, -64, -64, -64,
+};
 #elif defined(TEST_DYNAMIC_INPUT)
 static int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS];
@@ -197,7 +208,7 @@ static void test_unlock(void *context)
 
 static int32_t reference_output(int row, int column)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
     return test_expected[row * TEST_OUTPUT_COLUMNS + column];
 #else
     int32_t sum = 0;
@@ -218,7 +229,7 @@ static int32_t reference_output(int row, int column)
 
 int main(void)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
     int8_t output_data[TEST_OUTPUT_ELEMENTS];
 #else
     int32_t output_data[TEST_OUTPUT_ELEMENTS];
@@ -327,7 +338,7 @@ int main(void)
     output_tensor.device.device_id = 0;
     output_tensor.ndim = 2;
     output_tensor.dtype.code = kDLInt;
-#if defined(TEST_QADD) || defined(TEST_QACT)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
     output_tensor.dtype.bits = 8u;
 #else
     output_tensor.dtype.bits = 32u;
@@ -393,6 +404,13 @@ int main(void)
 #elif defined(TEST_QACT)
     (void)printf(
         "TVM AOT INT8 fixed-point Sigmoid: %d/%d outputs correct; "
+        "first=%" PRId32 "\n",
+        TEST_OUTPUT_ELEMENTS,
+        TEST_OUTPUT_ELEMENTS,
+        (int32_t)output_data[0]);
+#elif defined(TEST_QSOFTMAX)
+    (void)printf(
+        "TVM AOT INT8 fixed-point Softmax: %d/%d outputs correct; "
         "first=%" PRId32 "\n",
         TEST_OUTPUT_ELEMENTS,
         TEST_OUTPUT_ELEMENTS,

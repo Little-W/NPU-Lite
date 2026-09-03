@@ -1170,40 +1170,56 @@ static npu_status_t npu_inline_decode_complex(
         }
     } else if (cmd->opcode == NPU_COMPLEX_SOFTMAX) {
         desc->function = NPU_FUNC_SOFTMAX;
-        desc->mask_mode =
-            (npu_mask_mode_t)((meta_bits >> 17u) & 0x03u);
-        desc->all_mask_mode =
-            (npu_all_mask_mode_t)((meta_bits >> 16u) & 0x01u);
-        desc->src0_scale =
-            npu_inline_pow2_scale((meta_bits >> 12u) & 0x0fu);
-        desc->dst_scale =
-            npu_inline_pow2_scale((meta_bits >> 8u) & 0x0fu);
-        destination_dtype =
-            (npu_dtype_t)((meta_bits >> 6u) & 0x03u);
         desc->scratch_request_elems = desc->length;
         desc->input_clip_min = -16.0f;
         desc->input_clip_max = 16.0f;
-        if ((meta_bits & 0x3fu) != 0u ||
-            desc->mask_mode == NPU_MASK_CAUSAL) {
-            return NPU_STATUS_BAD_DESC;
-        }
-        if (desc->mask_mode == NPU_MASK_BOOLEAN) {
-            status = npu_inline_complex_tensor(
-                &desc->mask, aux_ref, NPU_DTYPE_INT8,
-                desc->rows, desc->length, NPU_BROADCAST_NONE,
-                limits);
-            if (status != NPU_STATUS_SUCCESS) {
-                return status;
+        if ((meta_bits & 0x01u) != 0u) {
+            desc->quantized_softmax = 1u;
+            desc->scale_mode = NPU_SCALE_NONE;
+            desc->quant_params_addr =
+                (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
+            if ((meta_bits & 0x06u) != 0u || aux_ref != 0u) {
+                return NPU_STATUS_BAD_DESC;
             }
-        } else if (desc->mask_mode == NPU_MASK_VALID_LENGTH) {
-            status = npu_inline_complex_tensor(
-                &desc->valid_lengths, aux_ref, NPU_DTYPE_INT32,
-                desc->rows, 1u, NPU_BROADCAST_NONE, limits);
-            if (status != NPU_STATUS_SUCCESS) {
-                return status;
+            if ((desc->quant_params_addr & 63u) != 0u ||
+                !npu_inline_address_in_range(
+                    NPU_SPACE_L1, desc->quant_params_addr,
+                    NPU_QSOFTMAX_PARAMS_BYTES, limits)) {
+                return NPU_STATUS_ADDR_FAULT;
             }
-        } else if (desc->mask_mode != NPU_MASK_NONE) {
-            return NPU_STATUS_BAD_DESC;
+        } else {
+            desc->mask_mode =
+                (npu_mask_mode_t)((meta_bits >> 17u) & 0x03u);
+            desc->all_mask_mode =
+                (npu_all_mask_mode_t)((meta_bits >> 16u) & 0x01u);
+            desc->src0_scale =
+                npu_inline_pow2_scale((meta_bits >> 12u) & 0x0fu);
+            desc->dst_scale =
+                npu_inline_pow2_scale((meta_bits >> 8u) & 0x0fu);
+            destination_dtype =
+                (npu_dtype_t)((meta_bits >> 6u) & 0x03u);
+            if ((meta_bits & 0x3fu) != 0u ||
+                desc->mask_mode == NPU_MASK_CAUSAL) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            if (desc->mask_mode == NPU_MASK_BOOLEAN) {
+                status = npu_inline_complex_tensor(
+                    &desc->mask, aux_ref, NPU_DTYPE_INT8,
+                    desc->rows, desc->length, NPU_BROADCAST_NONE,
+                    limits);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+            } else if (desc->mask_mode == NPU_MASK_VALID_LENGTH) {
+                status = npu_inline_complex_tensor(
+                    &desc->valid_lengths, aux_ref, NPU_DTYPE_INT32,
+                    desc->rows, 1u, NPU_BROADCAST_NONE, limits);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+            } else if (desc->mask_mode != NPU_MASK_NONE) {
+                return NPU_STATUS_BAD_DESC;
+            }
         }
     } else if (cmd->opcode == NPU_COMPLEX_NORM) {
         desc->function =

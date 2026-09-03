@@ -970,37 +970,51 @@ module npu_inline_desc_decode (
 
           6'd27: begin
             function_mode = 32'd4;
-            mask_mode = {30'd0, payload[18:17]};
-            dst_dtype = payload[7:6];
             numeric_cfg[1:0] = src_dtype;
             numeric_cfg[3:2] = src_dtype;
             numeric_cfg[5:4] = src_dtype;
-            numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
-            numeric_cfg[14:13] = 2'd1;
             numeric_cfg[16] = 1'b1;
-            desc_flat_o[16'h70 * 8 +: 32] =
-              fp32_pow2(payload[15:12]);
-            desc_flat_o[16'h7c * 8 +: 32] =
-              fp32_pow2(payload[11:8]);
-            desc_flat_o[16'h9e * 8 +: 8] = {7'd0, payload[16]};
             desc_flat_o[16'hb0 * 8 +: 32] = length;
             desc_flat_o[16'h94 * 8 +: 32] = 32'hc180_0000;
             desc_flat_o[16'h98 * 8 +: 32] = 32'h4180_0000;
-            if (mask_mode == 32'd1) begin
-              desc_flat_o[16'h60 * 8 +: 64] = aux_addr;
-              desc_flat_o[16'h68 * 8 +: 32] = length;
-            end else if (mask_mode == 32'd3) begin
-              desc_flat_o[16'hc0 * 8 +: 64] = aux_addr;
-              desc_flat_o[16'hc8 * 8 +: 32] = 32'd4;
+            if (payload[0]) begin
+              dst_dtype = src_dtype;
+              numeric_cfg[7:6] = src_dtype;
+              numeric_cfg[15] = 1'b1;
+              desc_flat_o[16'ha0 * 8 +: 64] =
+                lref16_addr(payload[18:3]);
+              valid_o = valid_o &&
+                        (payload[18:3] <= 16'hfffc) &&
+                        (payload[4:1] == 4'd0) &&
+                        (payload[63:48] == 16'd0) &&
+                        (src_dtype == NPU_DTYPE_INT8 ||
+                         src_dtype == NPU_DTYPE_INT16);
+            end else begin
+              mask_mode = {30'd0, payload[18:17]};
+              dst_dtype = payload[7:6];
+              numeric_cfg[7:6] = dst_dtype;
+              numeric_cfg[14:13] = 2'd1;
+              desc_flat_o[16'h70 * 8 +: 32] =
+                fp32_pow2(payload[15:12]);
+              desc_flat_o[16'h7c * 8 +: 32] =
+                fp32_pow2(payload[11:8]);
+              desc_flat_o[16'h9e * 8 +: 8] = {7'd0, payload[16]};
+              if (mask_mode == 32'd1) begin
+                desc_flat_o[16'h60 * 8 +: 64] = aux_addr;
+                desc_flat_o[16'h68 * 8 +: 32] = length;
+              end else if (mask_mode == 32'd3) begin
+                desc_flat_o[16'hc0 * 8 +: 64] = aux_addr;
+                desc_flat_o[16'hc8 * 8 +: 32] = 32'd4;
+              end
+              valid_o = valid_o && (payload[5:0] == 6'd0) &&
+                (((mask_mode == 32'd0) &&
+                  (payload[63:48] == 16'd0)) ||
+                 (mask_mode == 32'd1 || mask_mode == 32'd3)) &&
+                (mask_mode != 32'd2);
+              valid_o = valid_o && npu_dtype_valid(src_dtype) &&
+                        npu_dtype_valid(dst_dtype);
             end
-            valid_o = valid_o && (payload[5:0] == 6'd0) &&
-              (((mask_mode == 32'd0) &&
-                (payload[63:48] == 16'd0)) ||
-               (mask_mode == 32'd1 || mask_mode == 32'd3)) &&
-              (mask_mode != 32'd2);
-            valid_o = valid_o && npu_dtype_valid(src_dtype) &&
-                      npu_dtype_valid(dst_dtype);
           end
 
           6'd28: begin

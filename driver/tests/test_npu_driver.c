@@ -329,6 +329,27 @@ static int test_references_and_payload(void)
               8u,
               NPU_DRV_ACT_TANH,
               &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_complex_qsoftmax_payload_encode(
+              0x100u,
+              0x120u,
+              0x180u,
+              2u,
+              256u,
+              &payload) == NPU_DRV_OK);
+    CHECK(payload.hi == UINT16_C(0x0100));
+    CHECK(((payload.lo >> 48u) & 0xffffu) == 0u);
+    CHECK(((payload.lo >> 32u) & 0xffffu) == 0x120u);
+    CHECK(((payload.lo >> 27u) & 0x1fu) == 1u);
+    CHECK(((payload.lo >> 19u) & 0xffu) == 0xffu);
+    CHECK(((payload.lo >> 3u) & 0xffffu) == 0x180u);
+    CHECK((payload.lo & 0x7u) == 1u);
+    CHECK(npu_drv_complex_qsoftmax_payload_encode(
+              0x100u,
+              0x120u,
+              0x181u,
+              2u,
+              8u,
+              &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_dma_gather_nd_payload_encode(
               UINT32_C(0x0a000100),
               0x100u,

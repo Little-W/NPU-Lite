@@ -452,6 +452,40 @@ module tb_inline_scheduler_smoke;
         $fatal(1, "quantized activation accepted a misaligned parameter record");
     end
 
+    begin
+      logic [79:0] qsoftmax_payload;
+      logic [18:0] qsoftmax_meta;
+
+      qsoftmax_payload = 80'd0;
+      qsoftmax_meta = (19'(16'h0088) << 3) | 19'd1;
+      qsoftmax_payload[79:64] = 16'h0010;
+      qsoftmax_payload[47:32] = 16'h0030;
+      qsoftmax_payload[31:27] = 5'd1;
+      qsoftmax_payload[26:19] = 8'd7;
+      qsoftmax_payload[18:0] = qsoftmax_meta;
+      decode_cmd = make_command(
+        6'd27, 10'h001, NPU_DTYPE_INT8, qsoftmax_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VSOFTMAX_I ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd4 ||
+          decode_desc[448 + 15] != 1'b1 ||
+          decode_desc[448 + 16] != 1'b1 ||
+          decode_desc[448 + 14 -: 2] != 2'd0 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0880 ||
+          decode_desc[16'h94 * 8 +: 32] != 32'hc180_0000 ||
+          decode_desc[16'h98 * 8 +: 32] != 32'h4180_0000)
+        $fatal(1, "quantized Softmax instruction expansion is incorrect");
+      qsoftmax_payload[3] = 1'b1;
+      decode_cmd = make_command(
+        6'd27, 10'h001, NPU_DTYPE_INT8, qsoftmax_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "quantized Softmax accepted a misaligned parameter record");
+    end
+
     decode_cmd = make_command(
       6'd36, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );

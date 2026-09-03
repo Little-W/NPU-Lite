@@ -197,6 +197,8 @@ typedef struct {
 #define NPU_DRV_QADD_PARAMS_BYTES 64u
 #define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_DRV_QACT_PARAMS_BYTES 64u
+#define NPU_DRV_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
+#define NPU_DRV_QSOFTMAX_PARAMS_BYTES 64u
 
 typedef struct {
     uint32_t magic;
@@ -231,6 +233,19 @@ typedef struct {
 
 _Static_assert(sizeof(npu_drv_qact_params_t) == NPU_DRV_QACT_PARAMS_BYTES,
                "npu_drv_qact_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t input_scale_bits;
+    uint32_t output_scale_bits;
+    int32_t input_zero_point;
+    int32_t output_zero_point;
+    uint32_t reserved[11];
+} npu_drv_qsoftmax_params_t;
+
+_Static_assert(sizeof(npu_drv_qsoftmax_params_t) ==
+                   NPU_DRV_QSOFTMAX_PARAMS_BYTES,
+               "npu_drv_qsoftmax_params_t must occupy one 64-byte record");
 
 typedef struct {
     npu_drv_payload80_t payload;
@@ -356,6 +371,13 @@ int npu_drv_complex_qactivation_payload_encode(
     uint8_t rows,
     uint16_t length,
     npu_drv_activation_t function,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_qsoftmax_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
     npu_drv_payload80_t *payload);
 int npu_drv_matrix_gemm_payload_encode(
     uint16_t a_ref,

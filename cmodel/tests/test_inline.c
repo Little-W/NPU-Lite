@@ -827,6 +827,47 @@ static int inline_test_complex(npu_model_t *model,
         TEST_CHECK((int8_t)inline_l1[0x1466u] == -49);
         TEST_CHECK((int8_t)inline_l1[0x1467u] == 0);
     }
+    {
+        npu_qsoftmax_params_t params = {
+            .magic = NPU_QSOFTMAX_PARAMS_MAGIC,
+            .input_scale_bits = UINT32_C(0x3e99999a),
+            .output_scale_bits = UINT32_C(0x3b800000),
+            .input_zero_point = -7,
+            .output_zero_point = -128,
+        };
+        uint32_t qsoftmax_meta =
+            (UINT32_C(0x0188) << 3u) | 1u;
+
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x140u);
+        inline_payload_set(payload, 32u, 16u, 0x148u);
+        inline_payload_set(payload, 27u, 5u, 1u);
+        inline_payload_set(payload, 19u, 8u, 3u);
+        inline_payload_set(payload, 0u, 19u, qsoftmax_meta);
+        cmd = inline_command(
+            payload, 6u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_SOFTMAX, NPU_DTYPE_INT8);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.quantized_softmax == 1u);
+        TEST_CHECK(request.desc.complex.quant_params_addr == 0x1880u);
+        TEST_CHECK(request.desc.complex.function == NPU_FUNC_SOFTMAX);
+        memcpy(&inline_l1[0x1880u], &params, sizeof(params));
+        memset(&inline_l1[0x1400u], (uint8_t)-7, 8u);
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 8u);
+        for (uint32_t index = 0u; index < 8u; index++) {
+            TEST_CHECK((int8_t)inline_l1[0x1480u + index] == -64);
+        }
+    }
     return 0;
 }
 
