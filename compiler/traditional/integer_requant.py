@@ -14,6 +14,8 @@ QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
 QSOFTMAX_PARAMS_BYTES = 64
+QNORM_PARAMS_MAGIC = 0x314D4E51
+QNORM_PARAMS_BYTES = 64
 _INT32_MIN = -(1 << 31)
 _INT32_MAX = (1 << 31) - 1
 _DTYPE_LIMITS = {
@@ -156,6 +158,55 @@ class QSoftmaxParameters:
     def pack(self) -> bytes:
         result = struct.pack("<16I", *self._unsigned_words())
         assert len(result) == QSOFTMAX_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QNormParameters:
+    """Quantized normalization parameters in the hardware-visible layout."""
+
+    input_scale: float
+    gamma_scale: float
+    beta_scale: float
+    output_scale: float
+    epsilon: float
+    input_zero_point: int
+    gamma_zero_point: int
+    beta_zero_point: int
+    output_zero_point: int
+
+    def _unsigned_words(self) -> tuple[int, ...]:
+        def float_word(value: float) -> int:
+            return struct.unpack("<I", struct.pack("<f", value))[0]
+
+        return (
+            QNORM_PARAMS_MAGIC,
+            float_word(self.input_scale),
+            float_word(self.gamma_scale),
+            float_word(self.beta_scale),
+            float_word(self.output_scale),
+            float_word(self.epsilon),
+            self.input_zero_point & 0xFFFFFFFF,
+            self.gamma_zero_point & 0xFFFFFFFF,
+            self.beta_zero_point & 0xFFFFFFFF,
+            self.output_zero_point & 0xFFFFFFFF,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def words(self) -> tuple[int, ...]:
+        return tuple(
+            word if word < (1 << 31) else word - (1 << 32)
+            for word in self._unsigned_words()
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<16I", *self._unsigned_words())
+        assert len(result) == QNORM_PARAMS_BYTES
         return result
 
 
@@ -328,6 +379,55 @@ def prepare_qsoftmax_parameters(
         input_zero_point=_integer(
             input_zero_point, "input_zero_point", value_min, value_max
         ),
+        output_zero_point=_integer(
+            output_zero_point, "output_zero_point", value_min, value_max
+        ),
+    )
+
+
+def prepare_qnorm_parameters(
+    input_scale: float,
+    input_zero_point: int,
+    gamma_scale: float,
+    gamma_zero_point: int,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    epsilon: float,
+    beta_scale: float | None = None,
+    beta_zero_point: int = 0,
+) -> QNormParameters:
+    """Prepare the numeric record for quantized LayerNorm or RMSNorm."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError(
+            "quantized normalization supports int8 or int16"
+        )
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    epsilon_value = _positive_finite(epsilon, "epsilon")
+    if beta_scale is None:
+        normalized_beta_scale = 0.0
+        normalized_beta_zero = 0
+    else:
+        normalized_beta_scale = _positive_finite(beta_scale, "beta_scale")
+        normalized_beta_zero = _integer(
+            beta_zero_point, "beta_zero_point", value_min, value_max
+        )
+    return QNormParameters(
+        input_scale=_positive_finite(input_scale, "input_scale"),
+        gamma_scale=_positive_finite(gamma_scale, "gamma_scale"),
+        beta_scale=normalized_beta_scale,
+        output_scale=_positive_finite(output_scale, "output_scale"),
+        epsilon=epsilon_value,
+        input_zero_point=_integer(
+            input_zero_point, "input_zero_point", value_min, value_max
+        ),
+        gamma_zero_point=_integer(
+            gamma_zero_point, "gamma_zero_point", value_min, value_max
+        ),
+        beta_zero_point=normalized_beta_zero,
         output_zero_point=_integer(
             output_zero_point, "output_zero_point", value_min, value_max
         ),

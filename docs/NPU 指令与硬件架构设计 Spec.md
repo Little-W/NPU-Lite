@@ -168,7 +168,7 @@ $$
 | $s$ | FP32 缩放系数；它由指令中的字段或任务拥有的 L1BUF 参数区提供，不是模型张量 |
 | $x_{\mathrm{fp}}$ | 专用单元内部使用的 FP32 数值 |
 
-Matrix 输入采用对称形式，即 $z=0$。激活函数、Softmax 和 Norm 的参数由指令中的字段或 L1BUF 参数区提供。ACT 和 SOFTMAX 的数值参数模式可从参数记录取得非零输入与输出 zero point；其他未明确允许非零 zero point 的模式收到非零值时必须返回 `BAD_DESC`，不得静默忽略。
+Matrix 输入采用对称形式，即 $z=0$。激活函数、Softmax 和 Norm 的参数由指令中的字段或 L1BUF 参数区提供。ACT、SOFTMAX 和 NORM 的数值参数模式可从参数记录取得非零输入与输出 zero point；NORM 还可取得 gamma 和 beta 的非零 zero point。其他未明确允许非零 zero point 的模式收到非零值时必须返回 `BAD_DESC`，不得静默忽略。
 
 #### 2.3.3 `INT → FP → INT` 计算次序
 
@@ -1034,7 +1034,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `25` | `0x69` | `VECTOR_RELU` | IVE | 有效 | `src0`、`dst`、rows、length | 计算 `max(src0,0)`，未使用输入字段必须为 0。 |
 | `26` | `0x80` | `COMPLEX_ACT` | CME | 有效 | `src0`、`dst`、rows、length、函数、scale 指数与 profile，或数值参数引用 | 执行 Sigmoid、Tanh、GELU 或 SiLU，内部计算使用 FP32；数值参数模式支持任意有限正 scale 和非零 zero point。 |
 | `27` | `0x81` | `COMPLEX_SOFTMAX` | CME | 有效 | `src0`、可选 `aux`、`dst`、rows、length、mask 模式、scale 指数、目标 dtype，或数值参数引用 | 逐行 Softmax，支持 boolean mask 和 valid length；数值参数模式支持任意有限正 scale 和非零 zero point；causal 模式返回 `BAD_DESC`。 |
-| `28` | `0x82` | `COMPLEX_NORM` | CME | 有效 | `src0`、gamma/beta 参数区、`dst`、rows、length、Norm 类型、epsilon、scale 指数、目标 dtype | 执行 LayerNorm 或 RMSNorm。 |
+| `28` | `0x82` | `COMPLEX_NORM` | CME | 有效 | `src0`、gamma/beta 参数区、`dst`、rows、length、Norm 类型、epsilon、scale 指数、目标 dtype，或数值参数引用 | 执行 LayerNorm 或 RMSNorm；数值参数模式支持任意有限正 scale、epsilon 和非零 zero point。 |
 | `29` | `0x83` | `COMPLEX_ROPE` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不得启动 CME 或写目标张量。 |
 | `30` | `0x84` | `COMPLEX_STAT` | CME | 有效 | `src0`、`dst`、rows、length、统计方式 | 按行计算 SUM、MAX 或 SUMSQ，每行写一个 INT32。 |
 | `31` | `0x85` | `COMPLEX_RECIP` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不得启动 CME 或写目标张量。 |
@@ -1223,7 +1223,8 @@ CME 公共 payload：
 | `COMPLEX_ACT`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1] function`，`[0]=1` |
 | `COMPLEX_SOFTMAX`，幂指数模式 | `[18:17] mask_mode`，`[16] all_mask_mode`，`[15:12] src_scale_exp`，`[11:8] dst_scale_exp`，`[7:6] dst_dtype`，`[5:1]=0`，`[0]=0` |
 | `COMPLEX_SOFTMAX`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1]=0`，`[0]=1` |
-| `COMPLEX_NORM` | `[18] norm_type`，`[17:16] epsilon_profile`，`[15:12] src_scale_exp`，`[11:8] parameter_scale_exp`，`[7:4] dst_scale_exp`，`[3:2] dst_dtype`，`[1:0]=0` |
+| `COMPLEX_NORM`，幂指数模式 | `[18] norm_type`，`[17:16] epsilon_profile`，`[15:12] src_scale_exp`，`[11:8] parameter_scale_exp`，`[7:4] dst_scale_exp`，`[3:2] dst_dtype`，`[1:0]=0` |
+| `COMPLEX_NORM`，数值参数模式 | `[18] norm_type`，`[17:2] qparams` 的 `LREF16`，`[1]=0`，`[0]=1` |
 | `COMPLEX_STAT` | `[18:17] stat_mode`，`[16:0]=0` |
 | `COMPLEX_ADD_RESCALE`，幂指数模式 | `[18:15] src0_scale_exp`，`[14:11] src1_scale_exp`，`[10:7] dst_scale_exp`，`[6:5] dst_dtype`，`[4:1]=0`，`[0]=0` |
 | `COMPLEX_ADD_RESCALE`，整数定点模式 | `[18:3] qparams`的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
@@ -1232,7 +1233,7 @@ ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`funct
 
 SOFTMAX 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式；`mask_mode` 为 0、1、2、3 时分别表示无 mask、boolean mask、causal mask、每行有效长度。causal 模式不开放给公开指令，编码 2 返回 `BAD_DESC`。boolean mask 的 `aux` 指向同形状 INT8 数据；每行有效长度模式的 `aux` 指向每行一个 INT32 长度值。编码 1 表示数值参数模式，源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 和 `[2:1]` 必须为 0，且不得同时选择 mask；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Softmax 数值参数记录。
 
-NORM 的 `norm_type=0` 表示 LayerNorm，`norm_type=1` 表示 RMSNorm。`epsilon_profile` 为 0、1、2、3 时分别选择 $10^{-5}$、$10^{-6}$、$10^{-3}$、$10^{-4}$。`aux` 指向 gamma；LayerNorm 的 beta 紧随对齐后的 gamma 区域，RMSNorm 不读取 beta。
+NORM 的 `[0]` 选择数值参数来源，`norm_type=0` 表示 LayerNorm，`norm_type=1` 表示 RMSNorm。编码 0 表示幂指数模式；`epsilon_profile` 为 0、1、2、3 时分别选择 $10^{-5}$、$10^{-6}$、$10^{-3}$、$10^{-4}$。编码 1 表示数值参数模式；源、gamma、beta 和目标必须使用相同 INT8 或 INT16 数据格式，`[1]` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Norm 数值参数记录。两种模式下的 `aux` 都指向 gamma；LayerNorm 的 beta 紧随对齐后的 gamma 区域，RMSNorm 不读取 beta。
 
 STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 非法。每行写一个 INT32 结果。
 
@@ -3596,7 +3597,7 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数和 Softmax 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE 则使用 offset、Q31 乘数和二进制移位计算。结果均写回 INT8、INT16 或 INT32，其中 FP32 只存在于 CME 寄存器和共享数学单元内，不写成软件可见张量。
+Complex Math Engine（CME）接收整数张量。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE 则使用 offset、Q31 乘数和二进制移位计算。结果均写回 INT8、INT16 或 INT32，其中 FP32 只存在于 CME 寄存器和共享数学单元内，不写成软件可见张量。
 
 CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂数学执行单元逐元素控制 L1 访问；顺序数学单元一次只接受一个数学请求；其中所有 FP32 加、减、乘共用一个顺序 FP32 算术单元。复合函数由显式微状态依次调用 Exp、Reciprocal、ReciprocalSqrt 和基础 ALU 运算。
 
@@ -3661,14 +3662,14 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x74` | `src1_scale_bits` | 32 | 第二输入或 gamma scale |
 | `0x78` | `src2_scale_bits` | 32 | beta scale；Norm 中与 gamma scale 相同 |
 | `0x7C` | `dst_scale_bits` | 32 | 输出 scale |
-| `0x80～0x8C` | 四个 zero point | 各 32 | 指令展开固定全部为 0；ACT 和 SOFTMAX 数值参数模式在执行前从参数记录取得输入与输出 zero point |
+| `0x80～0x8C` | 四个 zero point | 各 32 | 指令展开固定全部为 0；ACT 和 SOFTMAX 数值参数模式在执行前取得输入与输出 zero point，NORM 数值参数模式取得主输入、gamma、beta 与输出 zero point |
 | `0x90` | `epsilon_bits` | 32 | Norm 使用的正 FP32 $\epsilon$ |
 | `0x94/0x98` | 输入限制最小值/最大值 | 各 32 | ACT 的 profile 范围；Softmax 固定 `[-16,16]` |
 | `0x9C` | `approx_mode` | 8 | 公开指令固定为 0 |
 | `0x9D` | `overflow_mode` | 8 | 普通 CME 指令与统计指令均固定为 0 |
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
-| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX 数值参数模式或整数定点 ADD_RESCALE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
+| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
@@ -3685,7 +3686,8 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | ACT 数值参数模式 | INT8 或 INT16 | 无 | 与 src0 相同 | 64-byte L1BUF 激活数值参数记录 |
 | SOFTMAX 幂指数模式 | 公共 dtype | boolean mask 或逐行 INT32 长度 | 指令选择 INT8、INT16 或 INT32 | src、dst 各一个 signed4 指数 |
 | SOFTMAX 数值参数模式 | INT8 或 INT16 | 无 | 与 src0 相同 | 64-byte L1BUF Softmax 数值参数记录 |
-| NORM | 公共 dtype | gamma 与可选 beta 都使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src、参数、dst 各一个 signed4 指数；epsilon 使用 profile |
+| NORM 幂指数模式 | 公共 dtype | gamma 与可选 beta 都使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src、参数、dst 各一个 signed4 指数；epsilon 使用 profile |
+| NORM 数值参数模式 | INT8 或 INT16 | gamma 与可选 beta 都使用 src0 dtype | 与 src0 相同 | 64-byte L1BUF Norm 数值参数记录 |
 | STAT | 公共 dtype | 无 | INT32，每行一个 | 不使用 FP32 scale |
 | ADD_RESCALE 幂指数模式 | 公共 dtype | 第二输入也使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src0、src1、dst 各一个 signed4 指数 |
 | ADD_RESCALE 整数定点模式 | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 定点数值参数记录 |
@@ -3696,7 +3698,7 @@ $$
 s=2^e.
 $$
 
-因此 ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式只产生有限且大于 0 的 per-tensor scale。这些路径的 zero point 固定为 0，并固定使用 round-to-nearest-even、饱和写回和内部 FP32。ACT 数值参数模式从 L1BUF 参数记录取得任意有限正 per-tensor scale、输入和输出 zero point 及输入限制区间；SOFTMAX 数值参数模式取得任意有限正 per-tensor scale 及输入和输出 zero point，两者仍固定使用内部 FP32、round-to-nearest-even 和饱和写回。ADD_RESCALE 整数定点模式不使用 Task Context 中的 FP32 scale 和 zero point 字段，具体值及舍入顺序由 L1BUF 参数记录定义。命令头中的 `strict_numeric` 不进入复杂数学执行单元的任务端口或 Task Context，CME 不依据该 bit 改变数学单元结果。
+因此 ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式只产生有限且大于 0 的 per-tensor scale。这些路径的 zero point 固定为 0，并固定使用 round-to-nearest-even、饱和写回和内部 FP32。ACT 数值参数模式从 L1BUF 参数记录取得任意有限正 per-tensor scale、输入和输出 zero point 及输入限制区间；SOFTMAX 数值参数模式取得任意有限正 per-tensor scale 及输入和输出 zero point；NORM 数值参数模式取得主输入、gamma、beta 和输出的任意有限正 per-tensor scale、相应 zero point 及任意有限正 epsilon。三种模式仍固定使用内部 FP32、round-to-nearest-even 和饱和写回。ADD_RESCALE 整数定点模式不使用 Task Context 中的 FP32 scale 和 zero point 字段，具体值及舍入顺序由 L1BUF 参数记录定义。命令头中的 `strict_numeric` 不进入复杂数学执行单元的任务端口或 Task Context，CME 不依据该 bit 改变数学单元结果。
 
 Norm 的 `aux` 指向 gamma。设 $H=\texttt{length}$，参数 dtype 为 $D_p$，gamma 占用字节数为 $B_\gamma=\operatorname{storage\_bytes}(H,D_p)$，则 LayerNorm beta 起点为
 
@@ -3905,7 +3907,7 @@ Softmax 每行使用三个阶段：
 
 ### 13.7 LayerNorm 与 RMSNorm
 
-令一行长度为 $H$，主输入为 $x_j=q_{x,j}s_x$，gamma 为 $g_j=q_{g,j}s_g$，beta 为 $b_j=q_{b,j}s_b$，$\epsilon$ 是指令 profile 展开的正 FP32 常数。
+令一行长度为 $H$，主输入为 $x_j=(q_{x,j}-z_x)s_x$，gamma 为 $g_j=(q_{g,j}-z_g)s_g$，beta 为 $b_j=(q_{b,j}-z_b)s_b$。幂指数模式的 $z_x,z_g,z_b,z_y$ 固定为 0，$\epsilon$ 由指令 profile 展开；数值参数模式从 L1BUF 参数记录取得这些 scale、zero point 和 $\epsilon$。
 
 LayerNorm 计算
 
@@ -3931,7 +3933,18 @@ $$
 y_j=g_jx_j\frac{1}{\sqrt{u+\epsilon}}.
 $$
 
-它在 `PH_NORM_ACC` 扫描平方和，在 `PH_NORM_OUT` 重读主输入和 gamma；不读取 beta。LayerNorm 和 RMSNorm 都使用四个按 `j mod 4` 交错的 FP32 部分和寄存器，行末通过三次 FP32 加法合成总和。
+它在 `PH_NORM_ACC` 扫描平方和，在 `PH_NORM_OUT` 重读主输入和 gamma；不读取 beta。LayerNorm 和 RMSNorm 都使用四个按 `j mod 4` 交错的 FP32 部分和寄存器，行末通过三次 FP32 加法合成总和。最终实数结果按 $q_y=\operatorname{roundEven}(y/s_y)+z_y$ 转换并饱和写回目标整数格式。
+
+NORM 数值参数模式从 L1BUF 读取一条 64-byte 小端记录。该记录是归一化计算所需的只读常量，不是任务描述符。其 16 个 32-bit word 必须按下表排列：
+
+| Word | 字段 | 要求 |
+| ---: | --- | --- |
+| 0 | `magic` | 固定为 `0x314D4E51` |
+| 1～5 | `input_scale`、`gamma_scale`、`beta_scale`、`output_scale`、`epsilon` | IEEE 754 binary32 比特模式；使用的 scale 和 epsilon 必须有限且大于 0 |
+| 6～9 | `input_zero_point`、`gamma_zero_point`、`beta_zero_point`、`output_zero_point` | signed32；使用的 zero point 必须位于公共 INT8 或 INT16 数据格式的范围内 |
+| 10～15 | 保留 | 必须为 0 |
+
+LayerNorm 必须使用正 `beta_scale` 和有效 `beta_zero_point`。RMSNorm 不读取 beta，必须把 `beta_scale` 和 `beta_zero_point` 都写为 0。参数记录必须在首个元素读取前完整装入并检查；标识、数值范围、保留 word、L1BUF 读取状态或对齐不符合要求时，任务不得写任何输出元素。
 
 > [!example] 两元素 LayerNorm
 > 令输入为 `[-1,1]`，$s_x=1$，gamma 为 `[1,1]` 且 $s_g=1$，beta 为 `[0,0]`，$s_b=1$，$\epsilon=10^{-4}$，输出 scale 为 1。此时 $\mu=0$、$v=1$，整数写回为 `[-1,1]`。
@@ -4042,7 +4055,7 @@ CME 外层状态机如下：
 | --- | --- |
 | `ST_IDLE` | 等待任务，与 CME 发射暂存握手后锁存操作码与 Task Context |
 | `ST_CHECK` | 检查操作、内部字段、dtype、shape、scale、mask、地址和函数组合 |
-| `ST_QPARAM_REQ/RSP` | ACT、SOFTMAX 数值参数模式或整数定点 ADD_RESCALE 按 32-bit word 顺序读取 64-byte 参数记录 |
+| `ST_QPARAM_REQ/RSP` | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE 按 32-bit word 顺序读取 64-byte 参数记录 |
 | `ST_QPARAM_CHECK` | 按操作检查记录标识、scale、zero point、限制区间，或 offset、Q31 乘数、移位、数据格式限幅范围；同时检查保留 word |
 | `ST_ROW_INIT` | 清零当前行的统计寄存器，寄存 causal query 位置，并选择初始 phase；STAT 目的地址已在任务检查结束时保存，后续在每行写成功后增加 stride |
 | `ST_VLEN_CHECK` | 每行有效长度模式下，检查当前 INT32 长度元素是否跨越 8B beat；通过后才能发出读取请求 |

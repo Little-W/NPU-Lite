@@ -233,8 +233,10 @@ _OP_ALIASES = {
     "qsilu": "SiLU",
     "layer_norm": "LayerNorm",
     "layernorm": "LayerNorm",
+    "qlayernorm": "LayerNorm",
     "rms_norm": "RMSNorm",
     "rmsnorm": "RMSNorm",
+    "qrmsnorm": "RMSNorm",
 }
 
 _ACTIVATION_OPS = frozenset(("GELU", "SiLU", "Tanh", "Sigmoid"))
@@ -471,6 +473,10 @@ def _node_attributes(
             "gamma_scale",
             "beta_scale",
             "output_scale",
+            "input_zero_point",
+            "gamma_zero_point",
+            "beta_zero_point",
+            "output_zero_point",
         },
         "RMSNorm": {
             "axis",
@@ -479,6 +485,9 @@ def _node_attributes(
             "input_scale",
             "gamma_scale",
             "output_scale",
+            "input_zero_point",
+            "gamma_zero_point",
+            "output_zero_point",
         },
     }[op_type]
     unknown = sorted(set(attrs) - allowed)
@@ -712,6 +721,42 @@ def _node_attributes(
             attrs["beta_scale"] = source[2].scale
         if "output_scale" not in attrs and destination.scale is not None:
             attrs["output_scale"] = destination.scale
+        zero_point_fields = {
+            "input_zero_point",
+            "gamma_zero_point",
+            "output_zero_point",
+        }
+        if op_type == "LayerNorm":
+            zero_point_fields.add("beta_zero_point")
+        present_zero_points = zero_point_fields & set(attrs)
+        if present_zero_points and present_zero_points != zero_point_fields:
+            missing = sorted(zero_point_fields - present_zero_points)
+            raise _error(
+                f"{location}.attrs",
+                "quantized normalization is missing: " + ", ".join(missing),
+            )
+        required_scales = {"input_scale", "gamma_scale", "output_scale"}
+        if op_type == "LayerNorm":
+            required_scales.add("beta_scale")
+        if present_zero_points and not required_scales.issubset(attrs):
+            missing = sorted(required_scales - set(attrs))
+            raise _error(
+                f"{location}.attrs",
+                "quantized normalization is missing: " + ", ".join(missing),
+            )
+        if present_zero_points:
+            dtype_min, dtype_max = (
+                (-128, 127)
+                if destination.dtype == "int8"
+                else (-32768, 32767)
+            )
+            for field in sorted(zero_point_fields):
+                attrs[field] = _integer(
+                    attrs[field],
+                    f"{location}.attrs.{field}",
+                    dtype_min,
+                    dtype_max,
+                )
     elif op_type == "ReLU":
         if "scale" not in attrs and source[0].scale is not None:
             attrs["scale"] = source[0].scale
@@ -792,40 +837,38 @@ def _node_attributes(
             attrs.get("epsilon", 1.0e-5),
             f"{location}.attrs.epsilon",
         )
-        try:
-            npu_assembler.epsilon_profile(
-                epsilon,
-                f"{location}.attrs.epsilon",
-            )
-        except npu_assembler.CompileError as error:
+        if not math.isfinite(epsilon) or epsilon <= 0.0:
             raise _error(
                 f"{location}.attrs.epsilon",
-                "must be 1e-5, 1e-6, 1e-3, or 1e-4",
-            ) from error
+                "must be positive and finite",
+            )
         attrs["epsilon"] = epsilon
-        for field in ("input_scale", "gamma_scale", "output_scale"):
-            value = attrs.get(field, 1.0)
+        if "input_zero_point" not in attrs:
             try:
-                npu_assembler.power2_exponent(
-                    value,
-                    f"{location}.attrs.{field}",
+                npu_assembler.epsilon_profile(
+                    epsilon,
+                    f"{location}.attrs.epsilon",
                 )
             except npu_assembler.CompileError as error:
                 raise _error(
-                    f"{location}.attrs.{field}",
-                    "must equal 2^e with e in -8..7",
+                    f"{location}.attrs.epsilon",
+                    "must be 1e-5, 1e-6, 1e-3, or 1e-4",
                 ) from error
-        if op_type == "LayerNorm":
-            try:
-                npu_assembler.power2_exponent(
-                    attrs.get("beta_scale", 1.0),
-                    f"{location}.attrs.beta_scale",
-                )
-            except npu_assembler.CompileError as error:
-                raise _error(
-                    f"{location}.attrs.beta_scale",
-                    "must equal 2^e with e in -8..7",
-                ) from error
+            scale_fields = ["input_scale", "gamma_scale", "output_scale"]
+            if op_type == "LayerNorm":
+                scale_fields.append("beta_scale")
+            for field in scale_fields:
+                value = attrs.get(field, 1.0)
+                try:
+                    npu_assembler.power2_exponent(
+                        value,
+                        f"{location}.attrs.{field}",
+                    )
+                except npu_assembler.CompileError as error:
+                    raise _error(
+                        f"{location}.attrs.{field}",
+                        "must equal 2^e with e in -8..7",
+                    ) from error
     return attrs
 
 
@@ -1201,6 +1244,39 @@ def relax_function_to_model_document(
                     attributes["output_scale"],
                     attributes["output_zero_point"],
                     destination.dtype,
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type in _NORMALIZATION_OPS and "input_zero_point" in attributes:
+            parameter_name = f"__qnorm_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qnorm_parameters(
+                    attributes["input_scale"],
+                    attributes["input_zero_point"],
+                    attributes["gamma_scale"],
+                    attributes["gamma_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    epsilon=attributes["epsilon"],
+                    beta_scale=(
+                        attributes["beta_scale"]
+                        if op_type == "LayerNorm"
+                        else None
+                    ),
+                    beta_zero_point=attributes.get("beta_zero_point", 0),
                 )
             except integer_requant.IntegerRequantError as error:
                 raise _error(f"{location}.attrs", str(error)) from error

@@ -95,6 +95,33 @@ static npu_status_t npu_qsoftmax_params_load(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_qnorm_params_load(
+    const npu_model_t *model,
+    uint64_t address,
+    npu_qnorm_params_t *params)
+{
+    uint32_t words[NPU_QNORM_PARAMS_BYTES / 4u];
+    uint32_t index;
+    npu_status_t status;
+
+    if (params == (npu_qnorm_params_t *)0 ||
+        (address & 63u) != 0u ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, address,
+                                NPU_QNORM_PARAMS_BYTES)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (index = 0u; index < NPU_QNORM_PARAMS_BYTES / 4u; index++) {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     address + (uint64_t)index * 4u,
+                                     &words[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    memcpy(params, words, sizeof(*params));
+    return NPU_STATUS_SUCCESS;
+}
+
 static int32_t npu_qadd_rounding_high_mul(int32_t left, int32_t right)
 {
     int64_t product;
@@ -276,6 +303,67 @@ static int npu_qsoftmax_params_valid(
            params->input_zero_point <= value_max &&
            params->output_zero_point >= value_min &&
            params->output_zero_point <= value_max;
+}
+
+static int npu_qnorm_params_valid(
+    const npu_qnorm_params_t *params,
+    npu_dtype_t dtype,
+    npu_function_t function)
+{
+    npu_complex_float_bits_t input_scale;
+    npu_complex_float_bits_t gamma_scale;
+    npu_complex_float_bits_t beta_scale;
+    npu_complex_float_bits_t output_scale;
+    npu_complex_float_bits_t epsilon;
+    int32_t value_min;
+    int32_t value_max;
+    uint32_t index;
+
+    if (params->magic != NPU_QNORM_PARAMS_MAGIC) {
+        return 0;
+    }
+    for (index = 0u; index < 6u; index++) {
+        if (params->reserved[index] != 0u) {
+            return 0;
+        }
+    }
+    if (dtype == NPU_DTYPE_INT8) {
+        value_min = INT8_MIN;
+        value_max = INT8_MAX;
+    } else if (dtype == NPU_DTYPE_INT16) {
+        value_min = INT16_MIN;
+        value_max = INT16_MAX;
+    } else {
+        return 0;
+    }
+    input_scale.bits = params->input_scale_bits;
+    gamma_scale.bits = params->gamma_scale_bits;
+    beta_scale.bits = params->beta_scale_bits;
+    output_scale.bits = params->output_scale_bits;
+    epsilon.bits = params->epsilon_bits;
+    if (input_scale.value <= 0.0f || gamma_scale.value <= 0.0f ||
+        output_scale.value <= 0.0f || epsilon.value <= 0.0f ||
+        (input_scale.bits & 0x7f800000u) == 0x7f800000u ||
+        (gamma_scale.bits & 0x7f800000u) == 0x7f800000u ||
+        (output_scale.bits & 0x7f800000u) == 0x7f800000u ||
+        (epsilon.bits & 0x7f800000u) == 0x7f800000u ||
+        params->input_zero_point < value_min ||
+        params->input_zero_point > value_max ||
+        params->gamma_zero_point < value_min ||
+        params->gamma_zero_point > value_max ||
+        params->output_zero_point < value_min ||
+        params->output_zero_point > value_max) {
+        return 0;
+    }
+    if (function == NPU_FUNC_LAYERNORM) {
+        return beta_scale.value > 0.0f &&
+               (beta_scale.bits & 0x7f800000u) != 0x7f800000u &&
+               params->beta_zero_point >= value_min &&
+               params->beta_zero_point <= value_max;
+    }
+    return function == NPU_FUNC_RMSNORM &&
+           params->beta_scale_bits == 0u &&
+           params->beta_zero_point == 0;
 }
 
 static void npu_qadd_source_position(const npu_complex_desc_t *desc,
@@ -608,6 +696,7 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     npu_qadd_params_t qadd_params;
     npu_qact_params_t qact_params;
     npu_qsoftmax_params_t qsoftmax_params;
+    npu_qnorm_params_t qnorm_params;
     uint32_t element;
     uint64_t table_bytes;
     float table_scale;
@@ -632,11 +721,16 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->quantized_add > 1u ||
         desc->quantized_activation > 1u ||
         desc->quantized_softmax > 1u ||
+        desc->quantized_norm > 1u ||
         (desc->quantized_add != 0u &&
          (desc->quantized_activation != 0u ||
-          desc->quantized_softmax != 0u)) ||
+          desc->quantized_softmax != 0u ||
+          desc->quantized_norm != 0u)) ||
         (desc->quantized_activation != 0u &&
-         desc->quantized_softmax != 0u)) {
+         (desc->quantized_softmax != 0u ||
+          desc->quantized_norm != 0u)) ||
+        (desc->quantized_softmax != 0u &&
+         desc->quantized_norm != 0u)) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->quantized_add != 0u &&
@@ -654,9 +748,15 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->function != NPU_FUNC_SOFTMAX) {
         return NPU_STATUS_BAD_DESC;
     }
+    if (desc->quantized_norm != 0u &&
+        desc->function != NPU_FUNC_LAYERNORM &&
+        desc->function != NPU_FUNC_RMSNORM) {
+        return NPU_STATUS_BAD_DESC;
+    }
     if (desc->quantized_add == 0u &&
         desc->quantized_activation == 0u &&
         desc->quantized_softmax == 0u &&
+        desc->quantized_norm == 0u &&
         desc->quant_params_addr != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -782,6 +882,34 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                     &qsoftmax_params, desc->dst.dtype)) {
                 return NPU_STATUS_BAD_DESC;
             }
+        } else if (desc->quantized_norm != 0u) {
+            if (desc->scale_mode != NPU_SCALE_NONE ||
+                desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+                desc->src0.dtype != desc->src1.dtype ||
+                desc->src0.dtype != desc->dst.dtype ||
+                (desc->function == NPU_FUNC_LAYERNORM &&
+                 desc->src0.dtype != desc->src2.dtype) ||
+                (desc->dst.dtype != NPU_DTYPE_INT8 &&
+                 desc->dst.dtype != NPU_DTYPE_INT16) ||
+                desc->src0_scale != 0.0f ||
+                desc->src1_scale != 0.0f ||
+                desc->src2_scale != 0.0f ||
+                desc->dst_scale != 0.0f ||
+                desc->epsilon != 0.0f ||
+                desc->src0_scale_table_addr != 0u ||
+                desc->dst_scale_table_addr != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            status = npu_qnorm_params_load(
+                model, desc->quant_params_addr, &qnorm_params
+            );
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (!npu_qnorm_params_valid(
+                    &qnorm_params, desc->dst.dtype, desc->function)) {
+                return NPU_STATUS_BAD_DESC;
+            }
         } else if (desc->scale_mode == NPU_SCALE_PER_TENSOR) {
             if (!npu_float_is_finite_positive(desc->src0_scale) ||
                 !npu_float_is_finite_positive(desc->dst_scale) ||
@@ -845,15 +973,17 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->function == NPU_FUNC_RMSNORM) {
         if (desc->src1.space != NPU_SPACE_L1 ||
             !npu_dtype_valid(desc->src1.dtype) ||
-            !npu_float_is_finite_positive(desc->src1_scale) ||
-            !npu_float_is_finite_positive(desc->epsilon)) {
+            (desc->quantized_norm == 0u &&
+             (!npu_float_is_finite_positive(desc->src1_scale) ||
+              !npu_float_is_finite_positive(desc->epsilon)))) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->function == NPU_FUNC_LAYERNORM &&
             (desc->beta_enable == 0u ||
              desc->src2.space != NPU_SPACE_L1 ||
              !npu_dtype_valid(desc->src2.dtype) ||
-             !npu_float_is_finite_positive(desc->src2_scale))) {
+             (desc->quantized_norm == 0u &&
+              !npu_float_is_finite_positive(desc->src2_scale)))) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->function == NPU_FUNC_RMSNORM &&
@@ -1830,6 +1960,7 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     npu_complex_desc_t effective_desc;
     npu_qact_params_t qact_params;
     npu_qsoftmax_params_t qsoftmax_params;
+    npu_qnorm_params_t qnorm_params;
     npu_complex_float_bits_t bits;
     npu_status_t status;
     uint8_t read_capture;
@@ -1915,6 +2046,36 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_LAYERNORM ||
         desc->function == NPU_FUNC_RMSNORM) {
+        if (desc->quantized_norm != 0u) {
+            status = npu_qnorm_params_load(
+                model, desc->quant_params_addr, &qnorm_params
+            );
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            effective_desc = *desc;
+            bits.bits = qnorm_params.input_scale_bits;
+            effective_desc.src0_scale = bits.value;
+            bits.bits = qnorm_params.gamma_scale_bits;
+            effective_desc.src1_scale = bits.value;
+            bits.bits = qnorm_params.beta_scale_bits;
+            effective_desc.src2_scale = bits.value;
+            bits.bits = qnorm_params.output_scale_bits;
+            effective_desc.dst_scale = bits.value;
+            bits.bits = qnorm_params.epsilon_bits;
+            effective_desc.epsilon = bits.value;
+            effective_desc.src0_zero_point =
+                qnorm_params.input_zero_point;
+            effective_desc.src1_zero_point =
+                qnorm_params.gamma_zero_point;
+            effective_desc.src2_zero_point =
+                qnorm_params.beta_zero_point;
+            effective_desc.dst_zero_point =
+                qnorm_params.output_zero_point;
+            effective_desc.scale_mode = NPU_SCALE_PER_TENSOR;
+            effective_desc.quantized_norm = 0u;
+            return npu_complex_norm(model, &effective_desc, progress);
+        }
         return npu_complex_norm(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_ADD_RESCALE) {

@@ -613,6 +613,46 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h562]), $signed(l1.mem['h563])
       );
 
+    l1.mem['h570] = 8'sd4;
+    l1.mem['h571] = 8'sd6;
+    l1.mem['h580] = 8'sd4;
+    l1.mem['h581] = 8'sd4;
+    l1.mem['h590] = -8'sd2;
+    l1.mem['h591] = -8'sd2;
+    l1_put32('h4c0, 32'h314d_4e51);
+    l1_put32('h4c4, 32'h3f80_0000);
+    l1_put32('h4c8, 32'h3f80_0000);
+    l1_put32('h4cc, 32'h3f80_0000);
+    l1_put32('h4d0, 32'h3f80_0000);
+    l1_put32('h4d4, 32'h38d1_b717);
+    l1_put32('h4d8, 32'sd5);
+    l1_put32('h4dc, 32'sd3);
+    l1_put32('h4e0, -32'sd2);
+    l1_put32('h4e4, 32'sd10);
+    l1_put32('h4e8, 32'd0);
+    l1_put32('h4ec, 32'd0);
+    l1_put32('h4f0, 32'd0);
+    l1_put32('h4f4, 32'd0);
+    l1_put32('h4f8, 32'd0);
+    l1_put32('h4fc, 32'd0);
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd5,
+      64'h570, 64'h580, 64'h590, 64'h5a0, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put64('ha0, 64'h4c0);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2)
+      $fatal(1, "complex QNORM progress %0d expected 2", done_progress);
+    if ($signed(l1.mem['h5a0]) != 9 ||
+        $signed(l1.mem['h5a1]) != 11)
+      $fatal(
+        1,
+        "complex QNORM result mismatch: %0d %0d",
+        $signed(l1.mem['h5a0]), $signed(l1.mem['h5a1])
+      );
+
     l1.mem['h230] = 8'h01;
     setup_fp_task(
       NPU_COMPLEX_ADD_RESCALE, 32'd12,

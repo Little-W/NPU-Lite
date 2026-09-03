@@ -1226,20 +1226,37 @@ static npu_status_t npu_inline_decode_complex(
             ((meta_bits >> 18u) & 0x01u) != 0u
                 ? NPU_FUNC_RMSNORM
                 : NPU_FUNC_LAYERNORM;
-        desc->epsilon =
-            npu_inline_epsilon((meta_bits >> 16u) & 0x03u);
-        desc->src0_scale =
-            npu_inline_pow2_scale((meta_bits >> 12u) & 0x0fu);
-        desc->src1_scale =
-            npu_inline_pow2_scale((meta_bits >> 8u) & 0x0fu);
-        desc->src2_scale = desc->src1_scale;
-        desc->dst_scale =
-            npu_inline_pow2_scale((meta_bits >> 4u) & 0x0fu);
-        destination_dtype =
-            (npu_dtype_t)((meta_bits >> 2u) & 0x03u);
         desc->scratch_request_elems = desc->length;
-        if ((meta_bits & 0x03u) != 0u) {
-            return NPU_STATUS_BAD_DESC;
+        if ((meta_bits & 0x01u) != 0u) {
+            desc->quantized_norm = 1u;
+            desc->scale_mode = NPU_SCALE_NONE;
+            destination_dtype = source_dtype;
+            desc->quant_params_addr =
+                (uint64_t)((meta_bits >> 2u) & 0xffffu) << 4u;
+            if ((meta_bits & 0x02u) != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            if ((desc->quant_params_addr & 63u) != 0u ||
+                !npu_inline_address_in_range(
+                    NPU_SPACE_L1, desc->quant_params_addr,
+                    NPU_QNORM_PARAMS_BYTES, limits)) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
+        } else {
+            desc->epsilon =
+                npu_inline_epsilon((meta_bits >> 16u) & 0x03u);
+            desc->src0_scale =
+                npu_inline_pow2_scale((meta_bits >> 12u) & 0x0fu);
+            desc->src1_scale =
+                npu_inline_pow2_scale((meta_bits >> 8u) & 0x0fu);
+            desc->src2_scale = desc->src1_scale;
+            desc->dst_scale =
+                npu_inline_pow2_scale((meta_bits >> 4u) & 0x0fu);
+            destination_dtype =
+                (npu_dtype_t)((meta_bits >> 2u) & 0x03u);
+            if ((meta_bits & 0x03u) != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
         }
         status = npu_inline_complex_tensor(
             &desc->src1, aux_ref, source_dtype, 1u,

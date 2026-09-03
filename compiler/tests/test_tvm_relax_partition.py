@@ -528,6 +528,169 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         self.assertEqual(node["attrs"]["input_zero_point"], -7)
         self.assertEqual(node["attrs"]["output_zero_point"], -128)
 
+    def test_qdq_rmsnorm_is_selected_as_one_partition(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 8), "int8"))
+        gamma = relax.const(np.full((8,), 4, dtype=np.int8))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                dequantized_source = builder.emit(
+                    relax.op.dequantize(
+                        source,
+                        relax.const(np.float32(0.25)),
+                        relax.const(np.int32(5)),
+                        axis=0,
+                    )
+                )
+                dequantized_gamma = builder.emit(
+                    relax.op.dequantize(
+                        gamma,
+                        relax.const(np.float32(0.125)),
+                        relax.const(np.int32(3)),
+                        axis=0,
+                    )
+                )
+                normalized = builder.emit(
+                    relax.op.nn.rms_norm(
+                        dequantized_source,
+                        dequantized_gamma,
+                        axes=-1,
+                        epsilon=2.5e-5,
+                    )
+                )
+                output = builder.emit(
+                    relax.op.quantize(
+                        normalized,
+                        relax.const(np.float32(0.125)),
+                        relax.const(np.int32(-4)),
+                        axis=0,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_qdq_rmsnorm_entry",
+                "artifact_key": "test_qdq_rmsnorm_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.qrmsnorm", str(external[0]))
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+        self.assertEqual(len(descriptions), 1)
+        node = descriptions[0]["nodes"][0]
+        self.assertEqual(node["composite"], "transformer_npu.qrmsnorm")
+        self.assertEqual(node["inputs"][0], "source")
+        self.assertEqual(node["attrs"]["axes"], [-1])
+        self.assertEqual(node["attrs"]["epsilon"], 2.5e-5)
+        self.assertEqual(node["attrs"]["input_zero_point"], 5)
+        self.assertEqual(node["attrs"]["gamma_zero_point"], 3)
+        self.assertEqual(node["attrs"]["output_zero_point"], -4)
+
+    def test_qdq_layernorm_is_selected_as_one_partition(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 8), "int16"))
+        gamma = relax.const(np.full((8,), 10, dtype=np.int16))
+        beta = relax.const(np.full((8,), -3, dtype=np.int16))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                dequantized_source = builder.emit(
+                    relax.op.dequantize(
+                        source,
+                        relax.const(np.float32(0.2)),
+                        relax.const(np.int32(7)),
+                        axis=0,
+                    )
+                )
+                dequantized_gamma = builder.emit(
+                    relax.op.dequantize(
+                        gamma,
+                        relax.const(np.float32(0.05)),
+                        relax.const(np.int32(2)),
+                        axis=0,
+                    )
+                )
+                dequantized_beta = builder.emit(
+                    relax.op.dequantize(
+                        beta,
+                        relax.const(np.float32(0.125)),
+                        relax.const(np.int32(-1)),
+                        axis=0,
+                    )
+                )
+                normalized = builder.emit(
+                    relax.op.nn.layer_norm(
+                        dequantized_source,
+                        dequantized_gamma,
+                        dequantized_beta,
+                        axes=-1,
+                        epsilon=3.0e-5,
+                    )
+                )
+                output = builder.emit(
+                    relax.op.quantize(
+                        normalized,
+                        relax.const(np.float32(0.25)),
+                        relax.const(np.int32(-5)),
+                        axis=0,
+                        out_dtype="int16",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_qdq_layernorm_entry",
+                "artifact_key": "test_qdq_layernorm_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.qlayernorm", str(external[0]))
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+        self.assertEqual(len(descriptions), 1)
+        node = descriptions[0]["nodes"][0]
+        self.assertEqual(node["composite"], "transformer_npu.qlayernorm")
+        self.assertEqual(node["inputs"][0], "source")
+        self.assertEqual(node["attrs"]["axes"], [-1])
+        self.assertEqual(node["attrs"]["epsilon"], 3.0e-5)
+        self.assertEqual(node["attrs"]["input_zero_point"], 7)
+        self.assertEqual(node["attrs"]["gamma_zero_point"], 2)
+        self.assertEqual(node["attrs"]["beta_zero_point"], -1)
+        self.assertEqual(node["attrs"]["output_zero_point"], -5)
+
     def test_narrowing_matmul_remains_on_cpu(self) -> None:
         assert tvm is not None
         assert relax is not None

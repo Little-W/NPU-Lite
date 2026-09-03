@@ -632,10 +632,31 @@ class AssemblerTests(unittest.TestCase):
         }
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual((operations[0].payload >> 48) & 0xFFFF, 0x200)
+        document["tensors"]["qparams"] = {
+            "addr": 0x2400,
+            "space": "l1",
+            "dtype": "int32",
+        }
+        document["operations"][0]["fields"]["common"][
+            "quant_params"
+        ] = "qparams"
+        operations, _commands = npu_assembler.compile_document(document)
+        metadata = operations[0].payload & ((1 << 19) - 1)
+        self.assertEqual(metadata & 1, 1)
+        self.assertEqual((metadata >> 2) & 0xFFFF, 0x240)
+        document["operations"][0]["fields"]["common"].pop("quant_params")
         document["tensors"]["beta"]["addr"] = 0x2050
         with self.assertRaisesRegex(npu_assembler.CompileError, "next 64-byte"):
             npu_assembler.compile_document(document)
         document["tensors"]["beta"]["addr"] = 0x2040
+        document["tensors"]["beta"]["dtype"] = "int8"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "src2.dtype.*match"):
+            npu_assembler.compile_document(document)
+        document["tensors"]["beta"]["dtype"] = "int16"
+        document["tensors"]["beta"]["space"] = "ddr"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "must reside in L1"):
+            npu_assembler.compile_document(document)
+        document["tensors"]["beta"]["space"] = "l1"
         document["operations"][0]["fields"]["complex"]["length"] = 257
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..256"):
             npu_assembler.compile_document(document)

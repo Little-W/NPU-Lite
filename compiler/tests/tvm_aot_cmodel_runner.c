@@ -88,6 +88,17 @@ static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
     -64, -64, -64, -64,
     -64, -64, -64, -64,
 };
+#elif defined(TEST_QNORM)
+static const int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    4, 6, 4, 6,
+    6, 4, 6, 4,
+};
+
+static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
+    9, 11, 9, 11,
+    11, 9, 11, 9,
+};
 #elif defined(TEST_DYNAMIC_INPUT)
 static int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS];
@@ -208,7 +219,8 @@ static void test_unlock(void *context)
 
 static int32_t reference_output(int row, int column)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+    defined(TEST_QNORM)
     return test_expected[row * TEST_OUTPUT_COLUMNS + column];
 #else
     int32_t sum = 0;
@@ -229,7 +241,8 @@ static int32_t reference_output(int row, int column)
 
 int main(void)
 {
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+    defined(TEST_QNORM)
     int8_t output_data[TEST_OUTPUT_ELEMENTS];
 #else
     int32_t output_data[TEST_OUTPUT_ELEMENTS];
@@ -338,7 +351,8 @@ int main(void)
     output_tensor.device.device_id = 0;
     output_tensor.ndim = 2;
     output_tensor.dtype.code = kDLInt;
-#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX)
+#if defined(TEST_QADD) || defined(TEST_QACT) || defined(TEST_QSOFTMAX) || \
+    defined(TEST_QNORM)
     output_tensor.dtype.bits = 8u;
 #else
     output_tensor.dtype.bits = 32u;
@@ -355,10 +369,35 @@ int main(void)
 #endif
     npu_tvm_runtime_unregister_platform();
     if (status != NPU_DRV_OK) {
+        uint16_t query_id;
+
         (void)fprintf(
             stderr,
-            "generated TVM entry returned %" PRId32 "\n",
-            status);
+            "generated TVM entry returned %" PRId32
+            "; bursts=%" PRIu32 " responses=%" PRIu32
+            " allocations=%" PRIu32 " locks=%" PRIu32 "\n",
+            status,
+            test_backend.submitted_bursts,
+            test_backend.responses,
+            runtime_context.allocation_count,
+            runtime_context.lock_count);
+        for (query_id = 0u; query_id < 16u; query_id++) {
+            npu_task_result_t result;
+            npu_status_t query_status = npu_model_query(
+                &test_backend.model, query_id, 0, &result);
+
+            if (query_status != NPU_STATUS_NOT_FOUND) {
+                (void)fprintf(
+                    stderr,
+                    "command %u query=%u status=%u fault=%" PRIu64
+                    " progress=%" PRIu64 "\n",
+                    (unsigned int)query_id,
+                    (unsigned int)query_status,
+                    (unsigned int)result.status,
+                    result.fault_addr,
+                    result.progress);
+            }
+        }
         return 1;
     }
     for (row = 0; row < TEST_INPUT_ROWS; row++) {
@@ -411,6 +450,13 @@ int main(void)
 #elif defined(TEST_QSOFTMAX)
     (void)printf(
         "TVM AOT INT8 fixed-point Softmax: %d/%d outputs correct; "
+        "first=%" PRId32 "\n",
+        TEST_OUTPUT_ELEMENTS,
+        TEST_OUTPUT_ELEMENTS,
+        (int32_t)output_data[0]);
+#elif defined(TEST_QNORM)
+    (void)printf(
+        "TVM AOT INT8 quantized LayerNorm: %d/%d outputs correct; "
         "first=%" PRId32 "\n",
         TEST_OUTPUT_ELEMENTS,
         TEST_OUTPUT_ELEMENTS,

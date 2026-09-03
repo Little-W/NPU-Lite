@@ -486,6 +486,55 @@ module tb_inline_scheduler_smoke;
         $fatal(1, "quantized Softmax accepted a misaligned parameter record");
     end
 
+    begin
+      logic [79:0] qnorm_payload;
+      logic [18:0] qnorm_meta;
+
+      qnorm_payload = 80'd0;
+      qnorm_meta = (19'(16'h008c) << 2) | 19'd1;
+      qnorm_payload[79:64] = 16'h0010;
+      qnorm_payload[63:48] = 16'h0020;
+      qnorm_payload[47:32] = 16'h0030;
+      qnorm_payload[31:27] = 5'd1;
+      qnorm_payload[26:19] = 8'd7;
+      qnorm_payload[18:0] = qnorm_meta;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT8, qnorm_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VNORM_I ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd5 ||
+          decode_desc[448 + 15] != 1'b1 ||
+          decode_desc[448 + 16] != 1'b1 ||
+          decode_desc[448 + 14 -: 2] != 2'd0 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_08c0 ||
+          decode_desc[128 +: 64] != 64'h0000_0200 ||
+          decode_desc[192 +: 64] != 64'h0000_0240 ||
+          decode_desc[16'h90 * 8 +: 32] != 32'd0)
+        $fatal(1, "quantized normalization instruction expansion is incorrect");
+      qnorm_payload[2] = 1'b1;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT8, qnorm_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "quantized normalization accepted a misaligned parameter record");
+
+      qnorm_meta = (19'd1 << 18) | (19'(16'h008c) << 2) | 19'd1;
+      qnorm_payload[63:48] = 16'hffff;
+      qnorm_payload[18:0] = qnorm_meta;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT8, qnorm_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'h4c * 8 +: 32] != 32'd6 ||
+          decode_desc[128 +: 64] != 64'h000f_fff0 ||
+          decode_desc[192 +: 64] != 64'd0)
+        $fatal(1, "quantized RMSNorm rejected gamma at the L1 upper boundary");
+    end
+
     decode_cmd = make_command(
       6'd36, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );

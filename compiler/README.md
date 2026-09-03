@@ -116,7 +116,7 @@ conda run -n tf_2_18 env \
 
 `transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入、常量权重且 INT32 输出的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
-带明确量化语义的 NPU 外部函数描述可生成 Add、宽化 Mul、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按低位保留语义生成 `VECTOR_ADD`；带 scale 和 zero point 的 Add、Sigmoid、Tanh、GELU、SiLU 与无 mask Softmax 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。TVM 原生 Softmax、GELU、SiLU、LayerNorm 和 RMSNorm 只接受浮点张量；没有受支持 QDQ 复合模式时必须保留在 CPU。运行时 B 矩阵、带量化参数的归一化、注意力主体和卷积前的 `img2col` 处理也保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
+带明确 scale 和 zero point 的 NPU 外部函数描述可生成 Add、宽化 Mul、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按低位保留规则生成 `VECTOR_ADD`；带 scale 和 zero point 的 Add、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。TVM 原生 Softmax、GELU、SiLU、LayerNorm 和 RMSNorm 只接受浮点张量；没有受支持 QDQ 复合模式时必须保留在 CPU。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理也保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
@@ -332,7 +332,7 @@ A、B 必须使用相同的数据类型，并且只能为 INT8 或 INT16。GEMM 
 [18:0]  function metadata
 ```
 
-行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的比例参数必须是 `2^e`，其中 `e` 为 -8～7。NORM 的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`。
+行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
 
 LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之后的下一个 64-byte 对齐地址。例如 gamma 是 16 个 INT16，共 32 byte，gamma 位于 `0x2000` 时，beta 应位于 `0x2040`。
 

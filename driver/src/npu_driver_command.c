@@ -295,6 +295,46 @@ int npu_drv_complex_qsoftmax_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_qnorm_payload_encode(
+    uint16_t source_ref,
+    uint16_t gamma_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_norm_t function,
+    npu_drv_payload80_t *payload)
+{
+    uint32_t metadata;
+
+    if (payload == (npu_drv_payload80_t *)0 ||
+        rows == 0u || rows > 32u ||
+        length == 0u || length > 256u ||
+        function > NPU_DRV_NORM_RMSNORM ||
+        (params_ref & 3u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    metadata = ((uint32_t)function << 18u) |
+               ((uint32_t)params_ref << 2u) | 1u;
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 48u, 16u, gamma_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 27u, 5u, rows - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 19u, 8u, length - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 0u, 19u, metadata) !=
+            NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 static int npu_drv_dtype_is_active(npu_drv_dtype_t dtype)
 {
     return dtype == NPU_DRV_DTYPE_INT8 ||

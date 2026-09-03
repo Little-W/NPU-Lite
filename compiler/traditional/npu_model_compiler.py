@@ -4751,10 +4751,13 @@ def lower_simple_operator(
         reads = [source.name]
         quant_params_name = operator.attributes.get("quant_params")
         if quant_params_name is not None:
-            if kind not in ("softmax", "gelu", "sigmoid", "tanh", "silu"):
+            if kind not in (
+                "softmax", "gelu", "sigmoid", "tanh", "silu",
+                "layernorm", "rmsnorm",
+            ):
                 raise fail(
                     f"operator {operator.name}.quant_params",
-                    "is only valid for Complex activation and Softmax functions",
+                    "is only valid for Complex activation, Softmax, and normalization functions",
                 )
             if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
                 raise fail(
@@ -4796,6 +4799,7 @@ def lower_simple_operator(
             ),
             "src1_scale": (
                 parse_float(
+                    0.0 if quant_params_name is not None else
                     operator.attributes.get("gamma_scale", 1.0),
                     f"operator {operator.name}.gamma_scale",
                 )
@@ -4804,6 +4808,7 @@ def lower_simple_operator(
             ),
             "src2_scale": (
                 parse_float(
+                    0.0 if quant_params_name is not None else
                     operator.attributes.get("beta_scale", 1.0),
                     f"operator {operator.name}.beta_scale",
                 )
@@ -4817,6 +4822,7 @@ def lower_simple_operator(
             ),
             "epsilon": (
                 parse_float(
+                    0.0 if quant_params_name is not None else
                     operator.attributes.get("epsilon", 1e-5),
                     f"operator {operator.name}.epsilon",
                 )

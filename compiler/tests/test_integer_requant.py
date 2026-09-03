@@ -166,6 +166,45 @@ class IntegerRequantTests(unittest.TestCase):
                 0.3, -7, 0.0, -128, "int8"
             )
 
+    def test_quantized_norm_record_preserves_all_numeric_parameters(self) -> None:
+        params = integer_requant.prepare_qnorm_parameters(
+            0.3,
+            -7,
+            0.02,
+            3,
+            0.04,
+            -5,
+            "int8",
+            epsilon=1.0e-5,
+            beta_scale=0.01,
+            beta_zero_point=-2,
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x314D4E51)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[4:8])[0], 0.3)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[8:12])[0], 0.02)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[12:16])[0], 0.01)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[16:20])[0], 0.04)
+        self.assertAlmostEqual(struct.unpack("<f", encoded[20:24])[0], 1.0e-5)
+        self.assertEqual(struct.unpack("<4i", encoded[24:40]), (-7, 3, -2, -5))
+        self.assertEqual(encoded[40:], bytes(24))
+
+        rms = integer_requant.prepare_qnorm_parameters(
+            0.3, -7, 0.02, 3, 0.04, -5, "int8", epsilon=1.0e-6
+        )
+        self.assertEqual(rms.beta_scale, 0.0)
+        self.assertEqual(rms.beta_zero_point, 0)
+
+    def test_quantized_norm_rejects_invalid_parameters(self) -> None:
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "epsilon",
+        ):
+            integer_requant.prepare_qnorm_parameters(
+                0.3, -7, 0.02, 3, 0.04, -5, "int8", epsilon=0.0
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

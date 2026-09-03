@@ -959,6 +959,65 @@ typedef struct {
         )
         self.assertEqual(command.payload & 0x7, 1)
 
+    def test_qdq_layernorm_uses_quantized_complex_parameters(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_layernorm",
+            inputs=[tensor("source", [2, 4], "int8")],
+            constants=[
+                {**tensor("gamma", [4], "int8"), "data": [4, 4, 4, 4]},
+                {**tensor("beta", [4], "int8"), "data": [-2, -2, -2, -2]},
+            ],
+            nodes=[
+                {
+                    "name": "qlayernorm",
+                    "composite": "transformer_npu.qlayernorm",
+                    "op": "relax.nn.layer_norm",
+                    "inputs": ["source", "gamma", "beta"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                    "attrs": {
+                        "axes": [-1],
+                        "epsilon": 2.5e-5,
+                        "center": True,
+                        "scale": True,
+                        "input_scale": 0.3,
+                        "input_zero_point": -7,
+                        "gamma_scale": 0.02,
+                        "gamma_zero_point": 3,
+                        "beta_scale": 0.01,
+                        "beta_zero_point": -2,
+                        "output_scale": 0.04,
+                        "output_zero_point": -5,
+                    },
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qnorm_params_")
+        )
+        self.assertEqual(parameters["shape"], [16])
+        self.assertEqual(parameters["dtype"], "int32")
+        self.assertEqual(parameters["data"][0], 0x314D4E51)
+        self.assertEqual(parameters["data"][6:10], [-7, 3, -2, -5])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "qlayernorm")
+        self.assertEqual(task.engine, "complex")
+        self.assertEqual(task.opcode, "NORM")
+        self.assertEqual(task.descriptor["common"]["scale_mode"], "none")
+        self.assertIn("quant_params", task.descriptor["common"])
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.payload & 0x3, 1)
+
     def test_wrong_codegen_is_rejected(self) -> None:
         description = matmul_add_relu_description()
         description["attrs"]["Codegen"] = "llvm"

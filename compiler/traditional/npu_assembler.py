@@ -1327,6 +1327,10 @@ def encode_complex_payload(
             raise fail(f"{location}.src1.dtype", "must match src0 dtype")
         if function == "layernorm":
             beta = resolve_tensor(common.get("src2"), tensors, f"{location}.src2")
+            encode_lref(beta, 4, 16, f"{location}.src2")
+            beta_dtype = tensor_dtype(beta, source_dtype, f"{location}.src2")
+            if beta_dtype != source_dtype:
+                raise fail(f"{location}.src2.dtype", "must match src0 dtype")
             parameter_bytes = (length * DTYPE_BITS[source_dtype] + 7) // 8
             expected_beta = tensor_addr(gamma, f"{location}.src1")
             expected_beta = (expected_beta + parameter_bytes + 63) & ~63
@@ -1335,14 +1339,42 @@ def encode_complex_payload(
                     f"{location}.src2.addr",
                     "LayerNorm beta must follow gamma at the next 64-byte address",
                 )
-        meta = (
-            ((1 if function == "rmsnorm" else 0) << 18)
-            | (epsilon_profile(fields.get("epsilon", 1.0e-5), f"{location}.epsilon") << 16)
-            | (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 12)
-            | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 8)
-            | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 4)
-            | (DTYPE_CODES[destination_dtype] << 2)
-        )
+        qparams_value = common.get("quant_params")
+        if qparams_value is not None:
+            qparams = resolve_tensor(
+                qparams_value, tensors, f"{location}.quant_params"
+            )
+            qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+            if qparams_addr % 64:
+                raise fail(
+                    f"{location}.quant_params.addr",
+                    "quantized normalization parameters must be 64-byte aligned",
+                )
+            if destination_dtype != source_dtype or source_dtype not in (
+                "int8",
+                "int16",
+            ):
+                raise fail(
+                    location,
+                    "quantized normalization requires matching INT8 or INT16 tensors",
+                )
+            qparams_ref = encode_lref(
+                qparams, 4, 16, f"{location}.quant_params"
+            )
+            meta = (
+                ((1 if function == "rmsnorm" else 0) << 18)
+                | (qparams_ref << 2)
+                | 1
+            )
+        else:
+            meta = (
+                ((1 if function == "rmsnorm" else 0) << 18)
+                | (epsilon_profile(fields.get("epsilon", 1.0e-5), f"{location}.epsilon") << 16)
+                | (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 12)
+                | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 8)
+                | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 4)
+                | (DTYPE_CODES[destination_dtype] << 2)
+            )
     elif opcode_name in ("ROPE", "RECIP"):
         aux_value = common.get("src1", common.get("aux0"))
         if aux_value is not None:
