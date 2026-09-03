@@ -11,7 +11,11 @@ export TMP := $(TEMP_ROOT)
 export TEMP := $(TEMP_ROOT)
 
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
-	rtl-lint rtl-test million-transformer-test tvm-aot-test clean
+	rtl-lint rtl-test million-transformer-test tvm-aot-test \
+	qwen3-int8-test clean
+
+QWEN3_MODEL ?= Qwen/Qwen3-0.6B
+QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
 
 test: compiler-test cmodel-test driver-test relocation-test rtl-test
 
@@ -43,10 +47,19 @@ tvm-aot-test:
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		python -S -m unittest \
 			compiler.tests.test_tvm_relax_partition \
+			compiler.tests.test_qwen3_int8 \
 			compiler.tests.test_tvm_static_aot \
 			compiler.tests.test_tvm_mixed_host_cmodel_e2e \
 			compiler.tests.test_tvm_large_matrix_cmodel_e2e \
 			compiler.tests.test_tvm_direct_array_relax_e2e -v
+
+qwen3-int8-test:
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S compiler/examples/qwen3_int8/run.py \
+			--model "$(QWEN3_MODEL)" --backend cmodel $(QWEN3_ARGS)
 
 clean:
 	$(MAKE) -C cmodel clean

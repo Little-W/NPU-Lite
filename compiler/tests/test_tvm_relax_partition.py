@@ -15,6 +15,7 @@ try:
     import tvm
     from tvm import relax
     from tvm.relax.backend.contrib.transformer_npu import (
+        extract_partition_descriptions,
         partition_for_transformer_npu,
         set_artifact_callback,
     )
@@ -23,6 +24,7 @@ try:
 except (ImportError, OSError) as error:
     tvm = None
     relax = None
+    extract_partition_descriptions = None
     partition_for_transformer_npu = None
     set_artifact_callback = None
     TVM_IMPORT_ERROR = error
@@ -94,6 +96,38 @@ class TvmRelaxPartitionTests(unittest.TestCase):
             ["relax.add", "relax.nn.relu"],
         )
         self.assertFalse(selected[0]["attrs"]["saturate_enable"])
+
+    def test_partition_descriptions_can_be_consumed_without_codegen(
+        self,
+    ) -> None:
+        assert relax is not None
+        assert extract_partition_descriptions is not None
+        assert partition_for_transformer_npu is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var(
+            "source",
+            relax.TensorType((1, 16), "int8"),
+        )
+        weight = relax.const(np.zeros((16, 8), dtype=np.int8))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                output = builder.emit(
+                    relax.op.matmul(source, weight, out_dtype="int32")
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        descriptions = extract_partition_descriptions(partitioned)
+        self.assertEqual(len(descriptions), 1)
+        self.assertEqual(
+            [node["op"] for node in descriptions[0]["nodes"]],
+            ["relax.matmul"],
+        )
+        self.assertEqual(descriptions[0]["inputs"][0]["shape"], [1, 16])
+        self.assertEqual(
+            descriptions[0]["constants"][0]["shape"], [16, 8]
+        )
 
     def test_float_complex_call_remains_on_cpu(self) -> None:
         assert relax is not None

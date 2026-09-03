@@ -1,0 +1,1305 @@
+"""Run one Qwen3-0.6B next-token step with INT8 NPU linear layers.
+
+The host keeps model-control work that is outside the NPU instruction set:
+tokenization, embedding lookup, RoPE, causal attention, RMSNorm and sampling.
+Every dense projection dynamically quantizes its activation to symmetric INT8.
+The weight is quantized to symmetric INT8, packed in Matrix-B layout and either
+executed by the driver/CModel path or by an exact NumPy INT32 reference.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import dataclasses
+import json
+import math
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+COMPILER = HERE.parents[1]
+REPOSITORY = COMPILER.parent
+for candidate in (COMPILER / "traditional", COMPILER / "tvm_backend"):
+    if str(candidate) not in sys.path:
+        sys.path.insert(0, str(candidate))
+
+import npu_model_compiler  # noqa: E402
+import tvm_relax_backend  # noqa: E402
+
+
+class QwenInt8Error(RuntimeError):
+    """The checkpoint or NPU execution cannot satisfy the test contract."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Qwen3Config:
+    hidden_size: int
+    intermediate_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    vocab_size: int
+    rms_norm_eps: float
+    rope_theta: float
+    tie_word_embeddings: bool
+
+    @classmethod
+    def load(cls, model_dir: Path) -> Qwen3Config:
+        config_path = model_dir / "config.json"
+        try:
+            document = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise QwenInt8Error(f"cannot read {config_path}: {error}") from error
+        if document.get("model_type") != "qwen3":
+            raise QwenInt8Error("checkpoint model_type must be qwen3")
+        if document.get("quantization_config") is not None:
+            raise QwenInt8Error(
+                "the source checkpoint must contain dense weights; the test "
+                "performs its own symmetric INT8 conversion"
+            )
+        fields = {
+            "hidden_size": document.get("hidden_size"),
+            "intermediate_size": document.get("intermediate_size"),
+            "num_hidden_layers": document.get("num_hidden_layers"),
+            "num_attention_heads": document.get("num_attention_heads"),
+            "num_key_value_heads": document.get("num_key_value_heads"),
+            "head_dim": document.get("head_dim"),
+            "vocab_size": document.get("vocab_size"),
+        }
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in fields.values()
+        ):
+            raise QwenInt8Error("Qwen3 dimensions must be positive integers")
+        epsilon = document.get("rms_norm_eps")
+        theta = document.get("rope_theta")
+        if not isinstance(epsilon, (int, float)) or not 0.0 < epsilon < 1.0:
+            raise QwenInt8Error("rms_norm_eps must be finite and positive")
+        if not isinstance(theta, (int, float)) or not math.isfinite(theta) or theta <= 1.0:
+            raise QwenInt8Error("rope_theta must be finite and greater than one")
+        result = cls(
+            **{name: int(value) for name, value in fields.items()},
+            rms_norm_eps=float(epsilon),
+            rope_theta=float(theta),
+            tie_word_embeddings=bool(document.get("tie_word_embeddings")),
+        )
+        result.validate_profile()
+        return result
+
+    def validate_profile(self) -> None:
+        expected = {
+            "hidden_size": 1024,
+            "intermediate_size": 3072,
+            "num_hidden_layers": 28,
+            "num_attention_heads": 16,
+            "num_key_value_heads": 8,
+            "head_dim": 128,
+            "vocab_size": 151936,
+        }
+        actual = dataclasses.asdict(self)
+        mismatches = [
+            f"{name}={actual[name]} (expected {value})"
+            for name, value in expected.items()
+            if actual[name] != value
+        ]
+        if mismatches:
+            raise QwenInt8Error(
+                "checkpoint is not the Qwen3-0.6B profile: "
+                + ", ".join(mismatches)
+            )
+        if not self.tie_word_embeddings:
+            raise QwenInt8Error("Qwen3-0.6B must use tied embeddings")
+        if self.num_attention_heads % self.num_key_value_heads:
+            raise QwenInt8Error("query heads must be divisible by KV heads")
+        if self.num_attention_heads * self.head_dim != 2048:
+            raise QwenInt8Error("unexpected Qwen3 query projection width")
+
+
+def symmetric_int8(values: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return zero-point-zero INT8 values and their positive scale."""
+
+    array = np.asarray(values, dtype=np.float32)
+    if array.size == 0 or not np.all(np.isfinite(array)):
+        raise QwenInt8Error("quantized tensors must be finite and non-empty")
+    maximum = float(np.max(np.abs(array)))
+    scale = maximum / 127.0 if maximum != 0.0 else 1.0
+    quantized = np.clip(np.rint(array / scale), -127, 127).astype(np.int8)
+    return np.ascontiguousarray(quantized), scale
+
+
+def symmetric_int8_per_output(
+    weight: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize an [output, input] weight matrix per output channel."""
+
+    matrix = np.asarray(weight, dtype=np.float32)
+    if matrix.ndim != 2 or matrix.size == 0 or not np.all(np.isfinite(matrix)):
+        raise QwenInt8Error("linear weights must be a finite rank-2 tensor")
+    maximum = np.max(np.abs(matrix), axis=1)
+    scales = np.where(maximum == 0.0, 1.0, maximum / 127.0).astype(np.float32)
+    quantized = np.clip(
+        np.rint(matrix / scales[:, None]), -127, 127
+    ).astype(np.int8)
+    return np.ascontiguousarray(quantized), scales
+
+
+def pack_matrix_b(values: np.ndarray, kt: int = 16, nt: int = 8) -> bytes:
+    """Pack a KxN INT8 matrix into the compiler's Matrix-B tile order."""
+
+    matrix = np.asarray(values)
+    if matrix.ndim != 2 or matrix.dtype != np.int8:
+        raise QwenInt8Error("Matrix-B input must be a rank-2 INT8 array")
+    rows, columns = (int(item) for item in matrix.shape)
+    padded_rows = (rows + kt - 1) // kt * kt
+    padded_columns = (columns + nt - 1) // nt * nt
+    padded = np.zeros((padded_rows, padded_columns), dtype=np.int8)
+    padded[:rows, :columns] = matrix
+    tiled = padded.reshape(
+        padded_rows // kt, kt, padded_columns // nt, nt
+    ).transpose(0, 2, 1, 3)
+    return np.ascontiguousarray(tiled).tobytes()
+
+
+class _Binding(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("base_select", ctypes.c_uint8),
+        ("dtype", ctypes.c_uint8),
+        ("rank", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
+        ("region_offset", ctypes.c_uint32),
+        ("bytes", ctypes.c_uint32),
+        ("shape", ctypes.c_uint32 * 5),
+    ]
+
+
+class _DirectPanel(ctypes.Structure):
+    _fields_ = [
+        ("m", ctypes.c_uint32),
+        ("n", ctypes.c_uint32),
+        ("k", ctypes.c_uint32),
+        ("dtype", ctypes.c_uint8),
+        ("source_base_select", ctypes.c_uint8),
+        ("destination_base_select", ctypes.c_uint8),
+        ("packed_a_base_select", ctypes.c_uint8),
+        ("packed_c_base_select", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+        ("source_region_offset", ctypes.c_uint32),
+        ("source_bytes", ctypes.c_uint32),
+        ("destination_region_offset", ctypes.c_uint32),
+        ("destination_bytes", ctypes.c_uint32),
+        ("packed_a_region_offset", ctypes.c_uint32),
+        ("packed_a_bytes", ctypes.c_uint32),
+        ("packed_c_region_offset", ctypes.c_uint32),
+        ("packed_c_bytes", ctypes.c_uint32),
+    ]
+
+
+class _Batch(ctypes.Structure):
+    _fields_ = [
+        ("command_offset", ctypes.c_uint32),
+        ("command_count", ctypes.c_uint32),
+        ("command_id_offset", ctypes.c_uint32),
+        ("host_sync_before", ctypes.c_uint8),
+        ("host_sync_after", ctypes.c_uint8),
+        ("contains_event_rearm", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
+    ]
+
+
+class _RuntimeModel(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint32),
+        ("model_name", ctypes.c_char_p),
+        ("command_bytes", ctypes.POINTER(ctypes.c_uint8)),
+        ("command_count", ctypes.c_uint32),
+        ("command_ids", ctypes.POINTER(ctypes.c_uint16)),
+        ("command_id_count", ctypes.c_uint32),
+        ("weights", ctypes.POINTER(ctypes.c_uint8)),
+        ("weight_bytes", ctypes.c_uint32),
+        ("weight_base_select", ctypes.c_uint8),
+        ("reserved0", ctypes.c_uint8 * 3),
+        ("weight_region_offset", ctypes.c_uint32),
+        ("region_bytes", ctypes.c_uint32 * 6),
+        ("inputs", ctypes.POINTER(_Binding)),
+        ("input_count", ctypes.c_uint32),
+        ("outputs", ctypes.POINTER(_Binding)),
+        ("output_count", ctypes.c_uint32),
+        ("direct_panels", ctypes.POINTER(_DirectPanel)),
+        ("direct_panel_count", ctypes.c_uint32),
+        ("batches", ctypes.POINTER(_Batch)),
+        ("batch_count", ctypes.c_uint32),
+        ("l1_base", ctypes.c_uint32),
+        ("l1_bytes", ctypes.c_uint32),
+        ("l1_banks", ctypes.c_uint32),
+        ("ddr_region_capacity_bytes", ctypes.c_uint32),
+        ("task_entries", ctypes.c_uint16),
+        ("mt", ctypes.c_uint8),
+        ("kt", ctypes.c_uint8),
+        ("nt", ctypes.c_uint8),
+        ("base_mul_rows", ctypes.c_uint8),
+        ("base_mul_cols", ctypes.c_uint8),
+        ("reserved1", ctypes.c_uint8),
+    ]
+
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint8),
+        ("bits", ctypes.c_uint8),
+        ("lanes", ctypes.c_uint16),
+    ]
+
+
+class _DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+_DTYPE_CODE = {"int8": 1, "int32": 2, "int16": 3}
+_NUMPY_DTYPE = {"int8": np.int8, "int16": np.int16, "int32": np.int32}
+
+
+def _build_cmodel_library(output: Path) -> None:
+    compiler = shutil.which("cc")
+    if compiler is None:
+        raise QwenInt8Error("a C11 compiler is required for the CModel test")
+    sources = [
+        REPOSITORY / "compiler" / "tests" / "tvm_mixed_host_cmodel_platform.c",
+        REPOSITORY / "cmodel" / "examples" / "common" / "cmodel_driver_backend.c",
+        *sorted((REPOSITORY / "driver" / "src").glob("*.c")),
+        *sorted((REPOSITORY / "cmodel" / "src").glob("*.c")),
+    ]
+    headers = [
+        *sorted((REPOSITORY / "driver" / "include").glob("*.h")),
+        *sorted((REPOSITORY / "cmodel" / "include").glob("*.h")),
+    ]
+    if output.is_file() and all(
+        source.stat().st_mtime_ns <= output.stat().st_mtime_ns
+        for source in [*sources, *headers]
+    ):
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        compiler,
+        "-std=c11",
+        "-O2",
+        "-fPIC",
+        "-shared",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wpedantic",
+        f"-I{REPOSITORY / 'driver' / 'include'}",
+        f"-I{REPOSITORY / 'driver' / 'src'}",
+        f"-I{REPOSITORY / 'cmodel' / 'include'}",
+        f"-I{REPOSITORY / 'cmodel' / 'src'}",
+        f"-I{REPOSITORY / 'cmodel' / 'examples' / 'common'}",
+        *(str(source) for source in sources),
+        "-lm",
+        "-o",
+        str(output),
+    ]
+    subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+@dataclasses.dataclass
+class MatmulTemplate:
+    result: npu_model_compiler.CompilationResult
+    weight_offset: int
+    weight_bytes: int
+    rows: int
+    inner: int
+    columns: int
+
+    def constant_image(self, packed_weight: bytes) -> bytes:
+        if len(packed_weight) != self.weight_bytes:
+            raise QwenInt8Error(
+                f"packed weight uses {len(packed_weight)} bytes; "
+                f"template requires {self.weight_bytes}"
+            )
+        result = bytearray(self.result.constant_image)
+        result[self.weight_offset : self.weight_offset + self.weight_bytes] = (
+            packed_weight
+        )
+        return bytes(result)
+
+
+@dataclasses.dataclass(frozen=True)
+class GroupedMatmulTemplate:
+    result: npu_model_compiler.CompilationResult
+    weight_segments: tuple[tuple[int, int], ...]
+    rows: int
+    inner: int
+    columns: int
+    group_size: int
+
+    def constant_image(self, packed_weights: Sequence[bytes]) -> bytes:
+        if len(packed_weights) != len(self.weight_segments):
+            raise QwenInt8Error("packed weight group count does not match template")
+        result = bytearray(self.result.constant_image)
+        for packed, (offset, byte_count) in zip(
+            packed_weights, self.weight_segments
+        ):
+            if len(packed) != byte_count:
+                raise QwenInt8Error(
+                    f"packed group uses {len(packed)} bytes; "
+                    f"template requires {byte_count}"
+                )
+            result[offset : offset + byte_count] = packed
+        return bytes(result)
+
+
+class RelaxMatmulTemplates:
+    """Compile and cache static INT8 MatMul command templates through Relax."""
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[int, int, int], MatmulTemplate] = {}
+
+    def get(self, rows: int, inner: int, columns: int) -> MatmulTemplate:
+        key = (rows, inner, columns)
+        if key not in self._cache:
+            self._cache[key] = self._compile(*key)
+        return self._cache[key]
+
+    @staticmethod
+    def _description(rows: int, inner: int, columns: int) -> dict[str, Any]:
+        try:
+            from tvm import relax
+            from tvm.relax.backend.contrib.transformer_npu import (
+                extract_partition_descriptions,
+                partition_for_transformer_npu,
+            )
+        except (ImportError, OSError) as error:
+            raise QwenInt8Error(
+                "the TVM checkout and its runtime library are required"
+            ) from error
+        builder = relax.BlockBuilder()
+        source = relax.Var(
+            "input",
+            relax.TensorType((rows, inner), "int8"),
+        )
+        weight = relax.const(np.zeros((inner, columns), dtype=np.int8))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                output = builder.emit(
+                    relax.op.matmul(source, weight, out_dtype="int32")
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+        partitioned = partition_for_transformer_npu(builder.get())
+        descriptions = extract_partition_descriptions(partitioned)
+        if len(descriptions) != 1:
+            raise QwenInt8Error(
+                f"expected one Relax MatMul partition, got {len(descriptions)}"
+            )
+        return descriptions[0]
+
+    @staticmethod
+    def _compile(rows: int, inner: int, columns: int) -> MatmulTemplate:
+        description = RelaxMatmulTemplates._description(rows, inner, columns)
+        result = tvm_relax_backend.compile_relax_function(
+            description,
+            npu_model_compiler.TargetConfig(
+                ddr_bytes=1 << 24,
+                task_entries=8,
+            ),
+        )
+        candidates = [
+            entry
+            for entry in result.runtime["memory_plan"]
+            if entry["kind"] == "constant"
+            and str(entry["layout"]).startswith("matrix_b:")
+            and entry["shape"] == [inner, columns]
+        ]
+        if len(candidates) != 1:
+            raise QwenInt8Error("compiled MatMul has no unique Matrix-B weight")
+        weight_entry = candidates[0]
+        constant_base = int(result.runtime["constant_region_offset"])
+        weight_offset = int(weight_entry["region_offset"]) - constant_base
+        weight_bytes = int(weight_entry["bytes"])
+        if weight_offset < 0 or weight_offset + weight_bytes > len(result.constant_image):
+            raise QwenInt8Error("compiled Matrix-B weight lies outside constants")
+        for tensor in result.tensors.values():
+            if tensor.kind == "constant":
+                tensor.data = None
+        return MatmulTemplate(
+            result=result,
+            weight_offset=weight_offset,
+            weight_bytes=weight_bytes,
+            rows=rows,
+            inner=inner,
+            columns=columns,
+        )
+
+
+class GroupedMatmulTemplates:
+    """Compile one static NPU program containing all K groups of a linear."""
+
+    def __init__(self) -> None:
+        self._cache: dict[tuple[int, int, int, int], GroupedMatmulTemplate] = {}
+
+    def get(
+        self,
+        rows: int,
+        inner: int,
+        columns: int,
+        group_size: int,
+    ) -> GroupedMatmulTemplate:
+        key = (rows, inner, columns, group_size)
+        if key not in self._cache:
+            self._cache[key] = self._compile(*key)
+        return self._cache[key]
+
+    @staticmethod
+    def _compile(
+        rows: int,
+        inner: int,
+        columns: int,
+        group_size: int,
+    ) -> GroupedMatmulTemplate:
+        widths = [
+            min(group_size, inner - start)
+            for start in range(0, inner, group_size)
+        ]
+        for width in sorted(set(widths)):
+            prototype = RelaxMatmulTemplates._description(rows, width, columns)
+            if [node["op"] for node in prototype["nodes"]] != ["relax.matmul"]:
+                raise QwenInt8Error("Relax did not isolate the grouped MatMul shape")
+        description: dict[str, Any] = {
+            "schema_version": 1,
+            "attrs": {
+                "Codegen": "transformer_npu",
+                "global_symbol": "qwen3_grouped_linear",
+            },
+            "inputs": [
+                {
+                    "name": f"input_{index}",
+                    "shape": [rows, width],
+                    "dtype": "int8",
+                }
+                for index, width in enumerate(widths)
+            ],
+            "constants": [
+                {
+                    "name": f"weight_{index}",
+                    "shape": [width, columns],
+                    "dtype": "int8",
+                    "data": [0] * (width * columns),
+                }
+                for index, width in enumerate(widths)
+            ],
+            "nodes": [
+                {
+                    "name": f"matmul_{index}",
+                    "composite": "transformer_npu.matmul",
+                    "op": "relax.matmul",
+                    "inputs": [f"input_{index}", f"weight_{index}"],
+                    "outputs": [
+                        {
+                            "name": f"accumulator_{index}",
+                            "shape": [rows, columns],
+                            "dtype": "int32",
+                        }
+                    ],
+                    "attrs": {"out_dtype": "int32", "output_dtype": "int32"},
+                }
+                for index in range(len(widths))
+            ],
+            "outputs": [f"accumulator_{index}" for index in range(len(widths))],
+        }
+        result = tvm_relax_backend.compile_relax_function(
+            description,
+            npu_model_compiler.TargetConfig(
+                ddr_bytes=1 << 24,
+                task_entries=8,
+            ),
+        )
+        memory_by_name = {
+            str(entry["name"]): entry for entry in result.runtime["memory_plan"]
+        }
+        constant_base = int(result.runtime["constant_region_offset"])
+        segments = []
+        for index, width in enumerate(widths):
+            name = f"weight_{index}"
+            entry = memory_by_name.get(name)
+            if (
+                entry is None
+                or entry["kind"] != "constant"
+                or not str(entry["layout"]).startswith("matrix_b:")
+                or entry["shape"] != [width, columns]
+            ):
+                raise QwenInt8Error(f"compiled group {index} has no Matrix-B weight")
+            offset = int(entry["region_offset"]) - constant_base
+            byte_count = int(entry["bytes"])
+            if offset < 0 or offset + byte_count > len(result.constant_image):
+                raise QwenInt8Error(f"compiled group {index} lies outside constants")
+            segments.append((offset, byte_count))
+        for tensor in result.tensors.values():
+            if tensor.kind == "constant":
+                tensor.data = None
+        return GroupedMatmulTemplate(
+            result=result,
+            weight_segments=tuple(segments),
+            rows=rows,
+            inner=inner,
+            columns=columns,
+            group_size=group_size,
+        )
+
+
+class CModelRuntime:
+    """Invoke compiled command images through the C11 driver and CModel."""
+
+    def __init__(self, library: Path | None = None) -> None:
+        library_path = library or (
+            REPOSITORY / ".work" / "qwen3_int8" / "libnpu_qwen3_cmodel.so"
+        )
+        _build_cmodel_library(library_path)
+        self._library = ctypes.CDLL(str(library_path))
+        self._library.tvm_npu_test_platform_init.argtypes = []
+        self._library.tvm_npu_test_platform_init.restype = ctypes.c_int
+        self._library.tvm_npu_test_platform_shutdown.argtypes = []
+        self._library.tvm_npu_test_platform_shutdown.restype = None
+        self._library.npu_tvm_runtime_invoke.argtypes = [
+            ctypes.POINTER(_RuntimeModel),
+            ctypes.POINTER(ctypes.POINTER(_DLTensor)),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.POINTER(_DLTensor)),
+            ctypes.c_int32,
+        ]
+        self._library.npu_tvm_runtime_invoke.restype = ctypes.c_int32
+        for name in (
+            "submitted_bursts",
+            "submitted_beats",
+            "responses",
+            "cycles",
+            "core_active_cycles",
+            "matrix_mac_active_cycles",
+        ):
+            function = getattr(self._library, f"tvm_npu_test_{name}")
+            function.argtypes = []
+            function.restype = ctypes.c_uint64
+        if self._library.tvm_npu_test_platform_init() != 0:
+            raise QwenInt8Error("cannot initialize the driver/CModel platform")
+        self._closed = False
+
+    def close(self) -> None:
+        if not self._closed:
+            self._library.tvm_npu_test_platform_shutdown()
+            self._closed = True
+
+    def __enter__(self) -> CModelRuntime:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def counters(self) -> dict[str, int]:
+        return {
+            name: int(getattr(self._library, f"tvm_npu_test_{name}")())
+            for name in (
+                "submitted_bursts",
+                "submitted_beats",
+                "responses",
+                "cycles",
+                "core_active_cycles",
+                "matrix_mac_active_cycles",
+            )
+        }
+
+    @staticmethod
+    def _bindings(rows: Sequence[Mapping[str, Any]], refs: list[Any]):
+        bindings = (_Binding * len(rows))()
+        for index, row in enumerate(rows):
+            encoded_name = str(row["name"]).encode("utf-8")
+            refs.append(encoded_name)
+            bindings[index].name = encoded_name
+            bindings[index].base_select = int(row["base_select"])
+            bindings[index].dtype = _DTYPE_CODE[str(row["dtype"])]
+            shape = tuple(int(item) for item in row["shape"])
+            bindings[index].rank = len(shape)
+            bindings[index].region_offset = int(row["region_offset"])
+            bindings[index].bytes = int(row["bytes"])
+            bindings[index].shape[:] = (*shape, *(0 for _ in range(5 - len(shape))))
+        refs.append(bindings)
+        return bindings
+
+    @staticmethod
+    def _dl_tensor(array: np.ndarray, refs: list[Any]) -> _DLTensor:
+        shape = (ctypes.c_int64 * array.ndim)(*array.shape)
+        refs.append(shape)
+        return _DLTensor(
+            array.ctypes.data,
+            _DLDevice(1, 0),
+            array.ndim,
+            _DLDataType(0, array.dtype.itemsize * 8, 1),
+            shape,
+            None,
+            0,
+        )
+
+    def invoke(
+        self,
+        template: MatmulTemplate,
+        constants: bytes,
+        source: np.ndarray,
+    ) -> np.ndarray:
+        outputs = self.invoke_many(template.result, constants, [source])
+        if len(outputs) != 1:
+            raise QwenInt8Error("MatMul template returned multiple outputs")
+        return outputs[0]
+
+    def invoke_many(
+        self,
+        result: npu_model_compiler.CompilationResult,
+        constants: bytes,
+        sources: Sequence[np.ndarray],
+    ) -> list[np.ndarray]:
+        if self._closed:
+            raise QwenInt8Error("CModel runtime is closed")
+        runtime = result.runtime
+        if runtime.get("direct_panels"):
+            raise QwenInt8Error("Qwen templates must not use Direct panels")
+        inputs = runtime["inputs"]
+        outputs = runtime["outputs"]
+        if len(sources) != len(inputs) or not outputs:
+            raise QwenInt8Error("runtime tensor count does not match the template")
+        input_arrays = []
+        for source, expected_input in zip(sources, inputs):
+            input_array = np.ascontiguousarray(source)
+            if (
+                str(input_array.dtype) != expected_input["dtype"]
+                or list(input_array.shape) != expected_input["shape"]
+            ):
+                raise QwenInt8Error(
+                    "runtime input does not match the MatMul template"
+                )
+            input_arrays.append(input_array)
+        output_arrays = [
+            np.empty(row["shape"], dtype=_NUMPY_DTYPE[row["dtype"]])
+            for row in outputs
+        ]
+        if len(constants) != int(runtime["constant_bytes"]):
+            raise QwenInt8Error("constant image size does not match runtime metadata")
+
+        refs: list[Any] = []
+        command_storage = (ctypes.c_uint8 * len(result.command_image))(
+            *result.command_image
+        )
+        weight_storage = (ctypes.c_uint8 * len(constants))(*constants)
+        command_ids = [item for batch in runtime["batches"] for item in batch]
+        command_id_storage = (ctypes.c_uint16 * len(command_ids))(*command_ids)
+        refs.extend((command_storage, weight_storage, command_id_storage))
+        input_bindings = self._bindings(inputs, refs)
+        output_bindings = self._bindings(outputs, refs)
+        batches = (_Batch * len(runtime["batches"]))()
+        command_offset = 0
+        for index, (batch, metadata) in enumerate(
+            zip(runtime["batches"], runtime["batch_execution"])
+        ):
+            batches[index] = _Batch(
+                command_offset,
+                len(batch),
+                command_offset,
+                bool(metadata["host_sync_before"]),
+                bool(metadata["host_sync_after"]),
+                bool(metadata["contains_event_rearm"]),
+                0,
+            )
+            command_offset += len(batch)
+        refs.append(batches)
+        region_bytes = (ctypes.c_uint32 * 6)()
+        for row in runtime["ddr_regions"].values():
+            region_bytes[int(row["selector"])] = int(row["bytes"])
+        name = str(runtime["model_name"]).encode("utf-8")
+        refs.append(name)
+        model = _RuntimeModel()
+        model.abi_version = 2
+        model.model_name = name
+        model.command_bytes = command_storage
+        model.command_count = len(result.command_image) // 16
+        model.command_ids = command_id_storage
+        model.command_id_count = len(command_ids)
+        model.weights = weight_storage
+        model.weight_bytes = len(constants)
+        model.weight_base_select = int(runtime["constant_base_select"])
+        model.weight_region_offset = int(runtime["constant_region_offset"])
+        model.region_bytes = region_bytes
+        model.inputs = input_bindings
+        model.input_count = len(inputs)
+        model.outputs = output_bindings
+        model.output_count = len(outputs)
+        model.direct_panels = None
+        model.direct_panel_count = 0
+        model.batches = batches
+        model.batch_count = len(batches)
+        for field in (
+            "l1_base",
+            "l1_bytes",
+            "l1_banks",
+            "ddr_region_capacity_bytes",
+            "task_entries",
+            "mt",
+            "kt",
+            "nt",
+            "base_mul_rows",
+            "base_mul_cols",
+        ):
+            setattr(model, field, int(runtime[field]))
+
+        input_tensors = [self._dl_tensor(array, refs) for array in input_arrays]
+        output_tensors = [self._dl_tensor(array, refs) for array in output_arrays]
+        input_pointers = (ctypes.POINTER(_DLTensor) * len(input_tensors))(
+            *(ctypes.pointer(tensor) for tensor in input_tensors)
+        )
+        output_pointers = (ctypes.POINTER(_DLTensor) * len(output_tensors))(
+            *(ctypes.pointer(tensor) for tensor in output_tensors)
+        )
+        return_code = self._library.npu_tvm_runtime_invoke(
+            ctypes.byref(model),
+            input_pointers,
+            len(input_tensors),
+            output_pointers,
+            len(output_tensors),
+        )
+        if return_code != 0:
+            raise QwenInt8Error(
+                f"driver/CModel invocation failed with status {return_code}"
+            )
+        return output_arrays
+
+
+class FloatLinear:
+    name = "float32"
+
+    def __init__(self) -> None:
+        self.linear_calls = 0
+        self.weight_bytes = 0
+
+    def linear(self, source: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        self.linear_calls += 1
+        self.weight_bytes += int(weight.size * weight.dtype.itemsize)
+        return np.asarray(source, dtype=np.float32) @ np.asarray(
+            weight, dtype=np.float32
+        ).T
+
+    def metrics(self) -> dict[str, Any]:
+        return {
+            "backend": self.name,
+            "linear_calls": self.linear_calls,
+            "weight_bytes": self.weight_bytes,
+        }
+
+
+class NumpyInt8Linear:
+    name = "numpy-int8"
+
+    def __init__(self, *, group_size: int = 32) -> None:
+        if group_size <= 0:
+            raise QwenInt8Error("group_size must be positive")
+        self.group_size = group_size
+        self.linear_calls = 0
+        self.matrix_invocations = 0
+        self.weight_bytes = 0
+
+    def linear(self, source: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        source_f32 = np.asarray(source, dtype=np.float32)
+        weight_f32 = np.asarray(weight, dtype=np.float32)
+        if source_f32.ndim != 2 or weight_f32.ndim != 2:
+            raise QwenInt8Error("linear tensors must be rank two")
+        if source_f32.shape[1] != weight_f32.shape[1]:
+            raise QwenInt8Error("linear input and weight dimensions do not match")
+        output = np.zeros(
+            (source_f32.shape[0], weight_f32.shape[0]), dtype=np.float32
+        )
+        self.linear_calls += 1
+        for start in range(0, source_f32.shape[1], self.group_size):
+            stop = min(start + self.group_size, source_f32.shape[1])
+            qsource, source_scale = symmetric_int8(source_f32[:, start:stop])
+            qweight, weight_scale = symmetric_int8_per_output(
+                weight_f32[:, start:stop]
+            )
+            accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
+            output += accumulator.astype(np.float32) * (
+                source_scale * weight_scale[None, :]
+            )
+            self.matrix_invocations += 1
+            self.weight_bytes += qweight.nbytes
+        return output
+
+    def metrics(self) -> dict[str, Any]:
+        return {
+            "backend": self.name,
+            "linear_calls": self.linear_calls,
+            "matrix_invocations": self.matrix_invocations,
+            "quant_group_size": self.group_size,
+            "int8_weight_bytes": self.weight_bytes,
+        }
+
+
+class CModelInt8Linear:
+    name = "npu-cmodel-int8"
+
+    def __init__(self, *, group_size: int = 32, verify: bool = False) -> None:
+        if group_size <= 0:
+            raise QwenInt8Error("group_size must be positive")
+        self.templates = GroupedMatmulTemplates()
+        self.runtime = CModelRuntime()
+        self.group_size = group_size
+        self.verify = verify
+        self.linear_calls = 0
+        self.matrix_invocations = 0
+        self.weight_bytes = 0
+        self.command_count = 0
+
+    def close(self) -> None:
+        self.runtime.close()
+
+    def __enter__(self) -> CModelInt8Linear:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def linear(self, source: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        source_f32 = np.asarray(source, dtype=np.float32)
+        weight_f32 = np.asarray(weight, dtype=np.float32)
+        if source_f32.ndim != 2 or weight_f32.ndim != 2:
+            raise QwenInt8Error("linear tensors must be rank two")
+        rows, inner = source_f32.shape
+        columns, weight_inner = weight_f32.shape
+        if inner != weight_inner:
+            raise QwenInt8Error("linear input and weight dimensions do not match")
+        output = np.zeros((rows, columns), dtype=np.float32)
+        self.linear_calls += 1
+        quantized_sources = []
+        packed_weights = []
+        group_scales = []
+        verification_weights = []
+        for start in range(0, inner, self.group_size):
+            stop = min(start + self.group_size, inner)
+            qsource, source_scale = symmetric_int8(source_f32[:, start:stop])
+            qweight, weight_scale = symmetric_int8_per_output(
+                weight_f32[:, start:stop]
+            )
+            quantized_sources.append(qsource)
+            packed_weights.append(pack_matrix_b(qweight.T))
+            group_scales.append((source_scale, weight_scale))
+            if self.verify:
+                verification_weights.append(qweight)
+            self.weight_bytes += qweight.nbytes
+        template = self.templates.get(
+            rows, inner, columns, self.group_size
+        )
+        constants = template.constant_image(packed_weights)
+        accumulators = self.runtime.invoke_many(
+            template.result, constants, quantized_sources
+        )
+        for index, (accumulator, scales) in enumerate(
+            zip(accumulators, group_scales)
+        ):
+            if self.verify:
+                expected = (
+                    quantized_sources[index].astype(np.int32)
+                    @ verification_weights[index].astype(np.int32).T
+                )
+                if not np.array_equal(accumulator, expected):
+                    mismatch = int(np.count_nonzero(accumulator != expected))
+                    raise QwenInt8Error(
+                        "NPU MatMul differs from INT32 reference at "
+                        f"{mismatch} elements"
+                    )
+            source_scale, weight_scale = scales
+            output += accumulator.astype(np.float32) * (
+                source_scale * weight_scale[None, :]
+            )
+            self.matrix_invocations += 1
+        self.command_count += len(template.result.command_image) // 16
+        return output
+
+    def metrics(self) -> dict[str, Any]:
+        return {
+            "backend": self.name,
+            "linear_calls": self.linear_calls,
+            "matrix_invocations": self.matrix_invocations,
+            "runtime_invocations": self.linear_calls,
+            "quant_group_size": self.group_size,
+            "int8_weight_bytes": self.weight_bytes,
+            "submitted_commands": self.command_count,
+            **self.runtime.counters(),
+        }
+
+
+class QwenCheckpoint:
+    """Lazy tensor access for one dense safetensors checkpoint."""
+
+    def __init__(self, model_dir: Path) -> None:
+        try:
+            from safetensors import safe_open
+        except ImportError as error:
+            raise QwenInt8Error("safetensors is required") from error
+        model_path = model_dir / "model.safetensors"
+        if not model_path.is_file():
+            raise QwenInt8Error(
+                f"{model_path} is required; sharded checkpoints are not accepted"
+            )
+        self._context = safe_open(model_path, framework="pt", device="cpu")
+        self._handle = self._context.__enter__()
+        self.keys = frozenset(self._handle.keys())
+
+    def close(self) -> None:
+        if self._context is not None:
+            self._context.__exit__(None, None, None)
+            self._context = None
+
+    def __enter__(self) -> QwenCheckpoint:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def tensor(
+        self,
+        name: str,
+        row_range: tuple[int, int] | None = None,
+    ) -> np.ndarray:
+        if name not in self.keys:
+            raise QwenInt8Error(f"checkpoint tensor {name!r} is missing")
+        if row_range is None:
+            value = self._handle.get_tensor(name)
+        else:
+            start, stop = row_range
+            value = self._handle.get_slice(name)[start:stop]
+        return np.ascontiguousarray(value.float().cpu().numpy())
+
+
+def rms_norm(values: np.ndarray, weight: np.ndarray, epsilon: float) -> np.ndarray:
+    values_f32 = np.asarray(values, dtype=np.float32)
+    variance = np.mean(values_f32 * values_f32, axis=-1, keepdims=True)
+    return values_f32 * (1.0 / np.sqrt(variance + epsilon)) * weight
+
+
+def apply_rope(
+    values: np.ndarray,
+    positions: np.ndarray,
+    theta: float,
+) -> np.ndarray:
+    head_dim = values.shape[-1]
+    inverse_frequency = 1.0 / (
+        theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim)
+    )
+    frequency = np.outer(positions.astype(np.float32), inverse_frequency)
+    embedding = np.concatenate((frequency, frequency), axis=-1)
+    cosine = np.cos(embedding)[None, :, :]
+    sine = np.sin(embedding)[None, :, :]
+    half = head_dim // 2
+    rotated = np.concatenate((-values[..., half:], values[..., :half]), axis=-1)
+    return values * cosine + rotated * sine
+
+
+def softmax(values: np.ndarray) -> np.ndarray:
+    shifted = values - np.max(values, axis=-1, keepdims=True)
+    exponent = np.exp(shifted)
+    return exponent / np.sum(exponent, axis=-1, keepdims=True)
+
+
+class Qwen3Runner:
+    def __init__(
+        self,
+        checkpoint: QwenCheckpoint,
+        config: Qwen3Config,
+        linear_backend: Any,
+        *,
+        vocab_chunk: int = 4096,
+    ) -> None:
+        maximum_vocab_chunk = (1 << 24) // config.hidden_size
+        if vocab_chunk <= 0 or vocab_chunk > maximum_vocab_chunk:
+            raise QwenInt8Error(
+                f"vocab_chunk must be in 1..{maximum_vocab_chunk} so each "
+                "weight window fits the 24-bit NPU region offset"
+            )
+        self.checkpoint = checkpoint
+        self.config = config
+        self.linear_backend = linear_backend
+        self.vocab_chunk = vocab_chunk
+
+    def _weight(self, name: str) -> np.ndarray:
+        return self.checkpoint.tensor(name)
+
+    def _embedding(self, token_ids: Sequence[int]) -> np.ndarray:
+        rows = []
+        name = "model.embed_tokens.weight"
+        for token_id in token_ids:
+            if token_id < 0 or token_id >= self.config.vocab_size:
+                raise QwenInt8Error(f"token id {token_id} is outside the vocabulary")
+            rows.append(self.checkpoint.tensor(name, (token_id, token_id + 1)))
+        return np.concatenate(rows, axis=0)
+
+    def _linear(self, values: np.ndarray, name: str) -> np.ndarray:
+        return self.linear_backend.linear(values, self._weight(name))
+
+    def _attention(self, values: np.ndarray, layer: int) -> np.ndarray:
+        config = self.config
+        prefix = f"model.layers.{layer}.self_attn"
+        query = self._linear(values, f"{prefix}.q_proj.weight")
+        key = self._linear(values, f"{prefix}.k_proj.weight")
+        value = self._linear(values, f"{prefix}.v_proj.weight")
+        tokens = values.shape[0]
+        query = query.reshape(tokens, config.num_attention_heads, config.head_dim)
+        key = key.reshape(tokens, config.num_key_value_heads, config.head_dim)
+        value = value.reshape(tokens, config.num_key_value_heads, config.head_dim)
+        query = np.transpose(query, (1, 0, 2))
+        key = np.transpose(key, (1, 0, 2))
+        value = np.transpose(value, (1, 0, 2))
+        query = rms_norm(
+            query,
+            self._weight(f"{prefix}.q_norm.weight"),
+            config.rms_norm_eps,
+        )
+        key = rms_norm(
+            key,
+            self._weight(f"{prefix}.k_norm.weight"),
+            config.rms_norm_eps,
+        )
+        positions = np.arange(tokens, dtype=np.int32)
+        query = apply_rope(query, positions, config.rope_theta)
+        key = apply_rope(key, positions, config.rope_theta)
+        repeats = config.num_attention_heads // config.num_key_value_heads
+        key = np.repeat(key, repeats, axis=0)
+        value = np.repeat(value, repeats, axis=0)
+        scores = query @ np.transpose(key, (0, 2, 1))
+        scores *= 1.0 / math.sqrt(config.head_dim)
+        causal = np.triu(np.ones((tokens, tokens), dtype=bool), k=1)
+        scores = np.where(causal[None, :, :], -np.inf, scores)
+        context = softmax(scores) @ value
+        context = np.transpose(context, (1, 0, 2)).reshape(tokens, -1)
+        return self._linear(context, f"{prefix}.o_proj.weight")
+
+    def _feed_forward(self, values: np.ndarray, layer: int) -> np.ndarray:
+        prefix = f"model.layers.{layer}.mlp"
+        gate = self._linear(values, f"{prefix}.gate_proj.weight")
+        up = self._linear(values, f"{prefix}.up_proj.weight")
+        silu = gate / (1.0 + np.exp(-np.clip(gate, -80.0, 80.0)))
+        return self._linear(silu * up, f"{prefix}.down_proj.weight")
+
+    def _logits(self, hidden: np.ndarray) -> np.ndarray:
+        last = hidden[-1:, :]
+        chunks = []
+        embedding_name = "model.embed_tokens.weight"
+        for start in range(0, self.config.vocab_size, self.vocab_chunk):
+            stop = min(start + self.vocab_chunk, self.config.vocab_size)
+            weight = self.checkpoint.tensor(embedding_name, (start, stop))
+            chunks.append(self.linear_backend.linear(last, weight).reshape(-1))
+        return np.concatenate(chunks)
+
+    def forward(self, token_ids: Sequence[int]) -> np.ndarray:
+        if not token_ids:
+            raise QwenInt8Error("at least one token is required")
+        values = self._embedding(token_ids)
+        for layer in range(self.config.num_hidden_layers):
+            prefix = f"model.layers.{layer}"
+            residual = values
+            normalized = rms_norm(
+                values,
+                self._weight(f"{prefix}.input_layernorm.weight"),
+                self.config.rms_norm_eps,
+            )
+            values = residual + self._attention(normalized, layer)
+            residual = values
+            normalized = rms_norm(
+                values,
+                self._weight(f"{prefix}.post_attention_layernorm.weight"),
+                self.config.rms_norm_eps,
+            )
+            values = residual + self._feed_forward(normalized, layer)
+        values = rms_norm(
+            values,
+            self._weight("model.norm.weight"),
+            self.config.rms_norm_eps,
+        )
+        return self._logits(values)
+
+
+def resolve_model(source: str, *, local_only: bool) -> Path:
+    local = Path(source).expanduser()
+    if local.is_dir():
+        return local.resolve()
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as error:
+        raise QwenInt8Error("huggingface_hub is required for model download") from error
+    try:
+        return Path(
+            snapshot_download(
+                repo_id=source,
+                allow_patterns=(
+                    "config.json",
+                    "generation_config.json",
+                    "model.safetensors",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "vocab.json",
+                    "merges.txt",
+                ),
+                local_files_only=local_only,
+            )
+        ).resolve()
+    except Exception as error:
+        raise QwenInt8Error(f"cannot resolve model {source!r}: {error}") from error
+
+
+def token_ids_from_args(args: argparse.Namespace, model_dir: Path) -> list[int]:
+    if args.token_ids:
+        try:
+            result = [int(item, 0) for item in args.token_ids.split(",")]
+        except ValueError as error:
+            raise QwenInt8Error("--token-ids must be comma-separated integers") from error
+        return result
+    if args.prompt is None:
+        return [151643]
+    try:
+        from transformers import AutoTokenizer
+    except ImportError as error:
+        raise QwenInt8Error("transformers is required for prompt tokenization") from error
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    encoded = tokenizer.apply_chat_template(
+        [{"role": "user", "content": args.prompt}],
+        tokenize=True,
+        add_generation_prompt=True,
+        enable_thinking=False,
+    )
+    if args.max_input_tokens is not None and len(encoded) > args.max_input_tokens:
+        raise QwenInt8Error(
+            f"prompt has {len(encoded)} tokens, exceeding --max-input-tokens"
+        )
+    return [int(item) for item in encoded]
+
+
+def compare_logits(reference: np.ndarray, actual: np.ndarray) -> dict[str, Any]:
+    if reference.shape != actual.shape:
+        raise QwenInt8Error("reference and INT8 logits have different shapes")
+    reference_f64 = reference.astype(np.float64)
+    actual_f64 = actual.astype(np.float64)
+    denominator = float(np.linalg.norm(reference_f64) * np.linalg.norm(actual_f64))
+    cosine = float(np.dot(reference_f64, actual_f64) / denominator) if denominator else 1.0
+    reference_top5 = np.argsort(reference)[-5:][::-1]
+    actual_top5 = np.argsort(actual)[-5:][::-1]
+    return {
+        "reference_token": int(reference_top5[0]),
+        "int8_token": int(actual_top5[0]),
+        "top1_match": bool(reference_top5[0] == actual_top5[0]),
+        "top5_overlap": len(set(reference_top5) & set(actual_top5)),
+        "cosine_similarity": cosine,
+        "mean_absolute_error": float(np.mean(np.abs(reference_f64 - actual_f64))),
+        "maximum_absolute_error": float(np.max(np.abs(reference_f64 - actual_f64))),
+    }
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
+    parser.add_argument("--backend", choices=("numpy", "cmodel"), default="cmodel")
+    input_group = parser.add_mutually_exclusive_group()
+    input_group.add_argument("--prompt")
+    input_group.add_argument("--token-ids")
+    parser.add_argument("--max-input-tokens", type=int, default=8)
+    parser.add_argument("--vocab-chunk", type=int, default=4096)
+    parser.add_argument("--quant-group-size", type=int, default=32)
+    parser.add_argument("--compare-float", action="store_true")
+    parser.add_argument("--require-top1-match", action="store_true")
+    parser.add_argument("--verify-matmul", action="store_true")
+    parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--output-json", type=Path)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.require_top1_match and not args.compare_float:
+        raise QwenInt8Error("--require-top1-match requires --compare-float")
+    model_dir = resolve_model(args.model, local_only=args.local_files_only)
+    config = Qwen3Config.load(model_dir)
+    token_ids = token_ids_from_args(args, model_dir)
+    reference_logits = None
+    with QwenCheckpoint(model_dir) as checkpoint:
+        if args.compare_float:
+            reference_backend = FloatLinear()
+            reference_logits = Qwen3Runner(
+                checkpoint,
+                config,
+                reference_backend,
+                vocab_chunk=args.vocab_chunk,
+            ).forward(token_ids)
+            reference_metrics = reference_backend.metrics()
+        else:
+            reference_metrics = None
+
+        backend: Any
+        if args.backend == "numpy":
+            backend = NumpyInt8Linear(group_size=args.quant_group_size)
+        else:
+            backend = CModelInt8Linear(
+                group_size=args.quant_group_size,
+                verify=args.verify_matmul,
+            )
+        try:
+            int8_logits = Qwen3Runner(
+                checkpoint,
+                config,
+                backend,
+                vocab_chunk=args.vocab_chunk,
+            ).forward(token_ids)
+            backend_metrics = backend.metrics()
+        finally:
+            close = getattr(backend, "close", None)
+            if close is not None:
+                close()
+
+    summary: dict[str, Any] = {
+        "model": "Qwen3-0.6B",
+        "input_token_ids": token_ids,
+        "output_token_id": int(np.argmax(int8_logits)),
+        "backend": backend_metrics,
+    }
+    if reference_logits is not None:
+        comparison = compare_logits(reference_logits, int8_logits)
+        summary["float_reference"] = reference_metrics
+        summary["comparison"] = comparison
+        if args.require_top1_match and not comparison["top1_match"]:
+            raise QwenInt8Error(
+                "INT8 and float32 next-token results differ: "
+                f"{comparison['int8_token']} != {comparison['reference_token']}"
+            )
+    rendered = json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False)
+    print(rendered)
+    if args.output_json is not None:
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(rendered + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (OSError, subprocess.CalledProcessError, QwenInt8Error) as error:
+        raise SystemExit(f"Qwen3 INT8 inference failed: {error}") from error

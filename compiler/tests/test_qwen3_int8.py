@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from compiler.examples.qwen3_int8.run import (
+    CModelInt8Linear,
+    CModelRuntime,
+    NumpyInt8Linear,
+    Qwen3Config,
+    Qwen3Runner,
+    QwenInt8Error,
+    RelaxMatmulTemplates,
+    apply_rope,
+    compare_logits,
+    main,
+    pack_matrix_b,
+    symmetric_int8,
+    symmetric_int8_per_output,
+)
+
+try:
+    import tvm  # noqa: F401
+
+    TVM_IMPORT_ERROR: Exception | None = None
+except (ImportError, OSError) as error:
+    TVM_IMPORT_ERROR = error
+
+
+class Qwen3Int8HelperTests(unittest.TestCase):
+    def test_profile_and_quantization(self) -> None:
+        document = {
+            "model_type": "qwen3",
+            "hidden_size": 1024,
+            "intermediate_size": 3072,
+            "num_hidden_layers": 28,
+            "num_attention_heads": 16,
+            "num_key_value_heads": 8,
+            "head_dim": 128,
+            "vocab_size": 151936,
+            "rms_norm_eps": 1.0e-6,
+            "rope_theta": 1000000.0,
+            "tie_word_embeddings": True,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            (path / "config.json").write_text(
+                json.dumps(document), encoding="utf-8"
+            )
+            config = Qwen3Config.load(path)
+        self.assertEqual(config.hidden_size, 1024)
+        self.assertEqual(config.num_hidden_layers, 28)
+        with self.assertRaisesRegex(QwenInt8Error, "24-bit"):
+            Qwen3Runner(None, config, None, vocab_chunk=16385)
+
+        quantized, scale = symmetric_int8(
+            np.asarray([-2.0, 0.0, 1.0], dtype=np.float32)
+        )
+        np.testing.assert_array_equal(
+            quantized, np.asarray([-127, 0, 64], dtype=np.int8)
+        )
+        self.assertAlmostEqual(scale, 2.0 / 127.0)
+        weight, scales = symmetric_int8_per_output(
+            np.asarray([[-2.0, 1.0], [-1.0, 4.0]], dtype=np.float32)
+        )
+        np.testing.assert_array_equal(
+            weight,
+            np.asarray([[-127, 64], [-32, 127]], dtype=np.int8),
+        )
+        np.testing.assert_allclose(
+            scales,
+            np.asarray([2.0 / 127.0, 4.0 / 127.0], dtype=np.float32),
+        )
+
+    def test_matrix_b_packer_matches_compiler_layout(self) -> None:
+        from compiler.traditional import npu_model_compiler
+
+        values = (
+            (np.arange(17 * 9, dtype=np.int32) % 255) - 127
+        ).astype(np.int8).reshape(17, 9)
+        expected = npu_model_compiler.pack_matrix_b_values(
+            tuple(int(item) for item in values.reshape(-1)),
+            17,
+            9,
+            "int8",
+            npu_model_compiler.TargetConfig(),
+        )
+        self.assertEqual(pack_matrix_b(values), expected)
+
+    def test_rope_position_zero_is_identity(self) -> None:
+        values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
+        rotated = apply_rope(
+            values,
+            np.asarray([0], dtype=np.int32),
+            1000000.0,
+        )
+        np.testing.assert_array_equal(rotated, values)
+
+    def test_logit_comparison_reports_top_tokens(self) -> None:
+        metrics = compare_logits(
+            np.asarray([0.0, 3.0, 1.0], dtype=np.float32),
+            np.asarray([0.0, 2.0, 1.5], dtype=np.float32),
+        )
+        self.assertEqual(metrics["reference_token"], 1)
+        self.assertEqual(metrics["int8_token"], 1)
+        self.assertTrue(metrics["top1_match"])
+
+    def test_top1_requirement_needs_float_reference(self) -> None:
+        with self.assertRaisesRegex(QwenInt8Error, "--compare-float"):
+            main(["--require-top1-match"])
+
+
+@unittest.skipIf(
+    TVM_IMPORT_ERROR is not None,
+    f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
+)
+class Qwen3Int8CModelTests(unittest.TestCase):
+    def test_relax_template_runs_through_driver_and_cmodel(self) -> None:
+        source = np.arange(32, dtype=np.int8).reshape(2, 16) - 8
+        weight = (
+            (np.arange(16 * 8, dtype=np.int32) % 17) - 8
+        ).astype(np.int8).reshape(16, 8)
+        template = RelaxMatmulTemplates().get(2, 16, 8)
+        constants = template.constant_image(pack_matrix_b(weight))
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke(template, constants, source)
+            counters = runtime.counters()
+        expected = source.astype(np.int32) @ weight.astype(np.int32)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertGreater(counters["submitted_bursts"], 0)
+        self.assertGreater(counters["matrix_mac_active_cycles"], 0)
+
+    def test_grouped_linear_uses_one_runtime_invocation(self) -> None:
+        source = np.linspace(-2.0, 3.0, 64, dtype=np.float32).reshape(2, 32)
+        weight = np.linspace(-1.5, 2.5, 32 * 8, dtype=np.float32).reshape(8, 32)
+        reference_backend = NumpyInt8Linear(group_size=16)
+        expected = reference_backend.linear(source, weight)
+        with CModelInt8Linear(group_size=16, verify=True) as backend:
+            actual = backend.linear(source, weight)
+            metrics = backend.metrics()
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(metrics["linear_calls"], 1)
+        self.assertEqual(metrics["matrix_invocations"], 2)
+        self.assertEqual(metrics["runtime_invocations"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
