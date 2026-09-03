@@ -60,10 +60,14 @@ module npu_complex_controller (
   localparam logic [2:0] MEM_REQ_SRC1  = 3'd3;
   localparam logic [2:0] MEM_REQ_SRC2  = 3'd4;
   localparam logic [2:0] MEM_REQ_WRITE = 3'd5;
+  localparam logic [2:0] MEM_REQ_QPARAM = 3'd6;
 
-  typedef enum logic [4:0] {
+  typedef enum logic [5:0] {
     ST_IDLE,
     ST_CHECK,
+    ST_QPARAM_REQ,
+    ST_QPARAM_RSP,
+    ST_QPARAM_CHECK,
     ST_ROW_INIT,
     ST_VLEN_CHECK,
     ST_VLEN_REQ,
@@ -170,6 +174,9 @@ module npu_complex_controller (
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
+  logic [3:0] qparam_index_q;
+  logic [20:0] qparam_addr_q;
+  logic signed [31:0] qparam_q [0:15];
 
   wire mask_value_q = mask_value_i;
   wire signed [63:0] src0_value_q = src0_value_i;
@@ -195,11 +202,14 @@ module npu_complex_controller (
   wire [1:0] scale_mode = numeric_cfg[14:13];
   wire zero_point_enable = numeric_cfg[15];
   wire internal_fp32_enable = numeric_cfg[16];
+  wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE &&
+                   zero_point_enable;
   wire unused_command_id = ^command_id_i;
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
     desc_q[2047:1632],
-    desc_q[1407:1280],
+    desc_q[1407:1392],
+    desc_q[1383:1344],
     desc_q[511:480],
     desc_q[403:384],
     desc_q[339:320],
@@ -252,6 +262,10 @@ module npu_complex_controller (
     desc_q[16'hbc * 8 +: 32];
   wire [31:0] scratch_request_elems =
     desc_q[16'hb0 * 8 +: 32];
+  wire [63:0] qparams_base =
+    desc_q[16'ha0 * 8 +: 64];
+  wire [7:0] src1_broadcast =
+    desc_q[16'had * 8 +: 8];
   wire [63:0] valid_length_base =
     desc_q[16'hc0 * 8 +: 64];
   wire [31:0] valid_length_stride =
@@ -332,7 +346,10 @@ module npu_complex_controller (
   wire [20:0] src1_addr = element_addr(
     norm_parameter_phase ?
     {1'b0, src1_base[19:0]} : src1_row_addr_q,
-    col_q[19:0], src1_dtype
+    qadd_mode &&
+    (src1_broadcast == 1 || src1_broadcast == 2) ?
+      20'd0 : col_q[19:0],
+    src1_dtype
   );
   wire [20:0] src2_addr = element_addr(
     norm_parameter_phase ?
@@ -363,6 +380,53 @@ module npu_complex_controller (
   );
     return (dtype == NPU_DTYPE_INT32 && byte_lane > 3'd4) ||
            (dtype == NPU_DTYPE_INT16 && byte_lane > 3'd6);
+  endfunction
+
+  function automatic logic signed [31:0] qadd_rounding_high_mul(
+    input logic signed [31:0] left,
+    input logic signed [31:0] right
+  );
+    logic signed [63:0] product;
+    logic signed [63:0] nudge;
+    begin
+      if (left == 32'sh8000_0000 && right == 32'sh8000_0000)
+        return 32'sh7fff_ffff;
+      product = left * right;
+      nudge = product >= 0 ? 64'sh0000_0000_4000_0000
+                           : -64'sh0000_0000_3fff_ffff;
+      return 32'((product + nudge) / 64'sh0000_0000_8000_0000);
+    end
+  endfunction
+
+  function automatic logic signed [31:0] qadd_rounding_divide_by_pot(
+    input logic signed [31:0] value,
+    input logic [4:0] exponent
+  );
+    logic [31:0] mask;
+    logic [31:0] remainder;
+    logic [31:0] threshold;
+    logic signed [31:0] quotient;
+    begin
+      if (exponent == 0)
+        return value;
+      mask = exponent == 31 ? 32'hffff_ffff :
+             (32'h0000_0001 << exponent) - 1'b1;
+      remainder = $unsigned(value) & mask;
+      threshold = (mask >> 1) + (value < 0 ? 32'd1 : 32'd0);
+      quotient = value >>> exponent;
+      return quotient + (remainder > threshold ? 32'sd1 : 32'sd0);
+    end
+  endfunction
+
+  function automatic logic signed [31:0] qadd_multiply(
+    input logic signed [31:0] value,
+    input logic signed [31:0] multiplier,
+    input logic [4:0] shift_low
+  );
+    return qadd_rounding_divide_by_pot(
+      qadd_rounding_high_mul(value, multiplier),
+      $unsigned(-shift_low)
+    );
   endfunction
 
   localparam logic [3:0] MATH_EXP      = 4'd4;
@@ -664,6 +728,22 @@ module npu_complex_controller (
     end
   endtask
 
+  task automatic start_rows;
+    begin
+      row_q <= 0;
+      col_q <= 0;
+      src0_row_addr_q <= {1'b0, src0_base[19:0]};
+      src1_row_addr_q <= {1'b0, src1_base[19:0]};
+      src2_row_addr_q <= {1'b0, src2_base[19:0]};
+      dst_row_addr_q <= {1'b0, dst_base[19:0]};
+      mask_row_addr_q <= {1'b0, mask_base[19:0]};
+      valid_length_row_addr_q <= {1'b0, valid_length_base[19:0]};
+      causal_query_position_q <= query_position_base;
+      stat_dst_addr_q <= {1'b0, dst_base[19:0]};
+      state_q <= ST_ROW_INIT;
+    end
+  endtask
+
   always_comb begin
     task_ready_o = (state_q == ST_IDLE);
     done_valid_o = (state_q == ST_DONE);
@@ -680,6 +760,12 @@ module npu_complex_controller (
     mem_rsp_ready_o = 1'b0;
 
     case (state_q)
+      ST_QPARAM_REQ: begin
+        mem_req_valid_o = 1'b1;
+        mem_req_kind_o = MEM_REQ_QPARAM;
+        mem_req_addr_o = qparam_addr_q[19:0];
+        mem_req_dtype_o = NPU_DTYPE_INT32;
+      end
       ST_VLEN_REQ: begin
         mem_req_valid_o = 1'b1;
         mem_req_kind_o = MEM_REQ_VLEN;
@@ -719,6 +805,7 @@ module npu_complex_controller (
         mem_req_value_o = result_q[31:0];
       end
       ST_VLEN_RSP,
+      ST_QPARAM_RSP,
       ST_MASK_RSP,
       ST_SRC0_RSP,
       ST_SRC1_RSP,
@@ -745,12 +832,23 @@ module npu_complex_controller (
     integer f2i_shift_amount;
     logic output_overflow;
     logic current_valid;
+    logic signed [31:0] qadd_centered0;
+    logic signed [31:0] qadd_centered1;
+    logic signed [31:0] qadd_shifted0;
+    logic signed [31:0] qadd_shifted1;
+    logic signed [31:0] qadd_scaled0;
+    logic signed [31:0] qadd_scaled1;
+    logic signed [31:0] qadd_raw_sum;
+    logic signed [31:0] qadd_scaled_sum;
+    logic signed [63:0] qadd_output;
     if (!reset_n) begin
       state_q <= ST_IDLE;
       phase_q <= PH_ELEMENT;
       status_q <= NPU_STATUS_SUCCESS;
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
+      qparam_index_q <= 4'd0;
+      qparam_addr_q <= 21'd0;
       causal_query_position_q <= 32'd0;
       src0_row_addr_q <= 21'd0;
       src1_row_addr_q <= 21'd0;
@@ -799,7 +897,9 @@ module npu_complex_controller (
                    approx_mode != 0 || overflow_mode > 2 ||
                    all_mask_mode > 1 || stats_mode > 1 ||
                    mask_mode > 3 || scratch_request_elems > 4096 ||
-                   zero_point_enable ||
+                   src1_broadcast > 3 ||
+                   (zero_point_enable &&
+                    opcode_q != NPU_COMPLEX_ADD_RESCALE) ||
                    src0_zero_point != 0 || src1_zero_point != 0 ||
                    src2_zero_point != 0 || dst_zero_point != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
@@ -816,8 +916,17 @@ module npu_complex_controller (
                    (mask_mode == 1 && mask_base[63:20] != 0) ||
                    (mask_mode == 3 &&
                     valid_length_base[63:20] != 0) ||
+                   (qadd_mode && qparams_base[63:20] != 0) ||
                    aux0_addr_high != 0 || aux1_addr_high != 0)
             fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
+          else if ((qadd_mode &&
+                    (qparams_base[5:0] != 0 ||
+                     qparams_base[19:0] > 20'hfffc0)) ||
+                   (!qadd_mode &&
+                    (qparams_base != 0 || src1_broadcast != 0)))
+            fail_task(qadd_mode ? NPU_STATUS_ADDR_FAULT :
+                                  NPU_STATUS_BAD_DESC,
+                      qadd_mode ? qparams_base[47:0] : 48'd0);
           else if (src0_row_stride_high ||
                    dst_row_stride_high ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -857,13 +966,27 @@ module npu_complex_controller (
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
           else if (opcode_q == NPU_COMPLEX_STAT &&
                    (scale_mode != 0 || internal_fp32_enable ||
+                    zero_point_enable ||
                     saturate_enable != (overflow_mode == 0)))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q != NPU_COMPLEX_STAT &&
-                   (scale_mode != 1 || !internal_fp32_enable ||
-                    !saturate_enable || overflow_mode != 0))
+          else if (qadd_mode &&
+                   (scale_mode != 0 || internal_fp32_enable ||
+                    !saturate_enable || overflow_mode != 0 ||
+                    src0_dtype != src1_dtype ||
+                    src0_dtype != dst_dtype ||
+                    (src0_dtype != NPU_DTYPE_INT8 &&
+                     src0_dtype != NPU_DTYPE_INT16)))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q != NPU_COMPLEX_STAT &&
+          else if (opcode_q != NPU_COMPLEX_STAT && !qadd_mode &&
+                   (scale_mode != 1 || !internal_fp32_enable ||
+                    zero_point_enable || !saturate_enable ||
+                    overflow_mode != 0))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (qadd_mode &&
+                   (src0_scale_bits != 0 || src1_scale_bits != 0 ||
+                    src2_scale_bits != 0 || dst_scale_bits != 0))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (opcode_q != NPU_COMPLEX_STAT && !qadd_mode &&
                    (!fp32_finite_positive(src0_scale_bits) ||
                     !fp32_finite_positive(dst_scale_bits) ||
                     ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -911,20 +1034,75 @@ module npu_complex_controller (
           else if (rows == 0 || length == 0) begin
             status_q <= NPU_STATUS_SUCCESS;
             state_q <= ST_DONE;
+          end else if (qadd_mode) begin
+            qparam_index_q <= 0;
+            qparam_addr_q <= {1'b0, qparams_base[19:0]};
+            state_q <= ST_QPARAM_REQ;
           end else begin
-            row_q <= 0;
-            col_q <= 0;
-            src0_row_addr_q <= {1'b0, src0_base[19:0]};
-            src1_row_addr_q <= {1'b0, src1_base[19:0]};
-            src2_row_addr_q <= {1'b0, src2_base[19:0]};
-            dst_row_addr_q <= {1'b0, dst_base[19:0]};
-            mask_row_addr_q <= {1'b0, mask_base[19:0]};
-            valid_length_row_addr_q <=
-              {1'b0, valid_length_base[19:0]};
-            causal_query_position_q <= query_position_base;
-            stat_dst_addr_q <= {1'b0, dst_base[19:0]};
-            state_q <= ST_ROW_INIT;
+            start_rows();
           end
+        end
+
+        ST_QPARAM_REQ:
+          if (mem_req_ready_i)
+            state_q <= ST_QPARAM_RSP;
+
+        ST_QPARAM_RSP:
+          if (mem_rsp_valid_i) begin
+            if (mem_rsp_status_i != 0)
+              fail_task(memory_status_to_task(mem_rsp_status_i),
+                        {27'd0, qparam_addr_q});
+            else begin
+              qparam_q[qparam_index_q] <= mem_rsp_element_i[31:0];
+              if (qparam_index_q == 15)
+                state_q <= ST_QPARAM_CHECK;
+              else begin
+                qparam_index_q <= qparam_index_q + 1'b1;
+                qparam_addr_q <= qparam_addr_q + 21'd4;
+                state_q <= ST_QPARAM_REQ;
+              end
+            end
+          end
+
+        ST_QPARAM_CHECK: begin
+          if (qparam_q[0] != 32'h3144_4151 ||
+              qparam_q[13] != 0 || qparam_q[14] != 0 ||
+              qparam_q[15] != 0 ||
+              qparam_q[4] < 0 || qparam_q[5] < 0 ||
+              qparam_q[6] < 0 ||
+              qparam_q[7] < -31 || qparam_q[7] > 0 ||
+              qparam_q[8] < -31 || qparam_q[8] > 0 ||
+              qparam_q[9] < -31 || qparam_q[9] > 0 ||
+              (qparam_q[7] == 0 &&
+               qparam_q[4] > 32'sh4000_0000) ||
+              (qparam_q[8] == 0 &&
+               qparam_q[5] > 32'sh4000_0000))
+            fail_task(NPU_STATUS_BAD_DESC,
+                      {28'd0, qparams_base[19:0]});
+          else if (src0_dtype == NPU_DTYPE_INT8 &&
+                   (qparam_q[1] < -127 || qparam_q[1] > 128 ||
+                    qparam_q[2] < -127 || qparam_q[2] > 128 ||
+                    qparam_q[3] < -128 || qparam_q[3] > 127 ||
+                    qparam_q[10] != 20 ||
+                    qparam_q[11] < -128 || qparam_q[11] > 127 ||
+                    qparam_q[12] < -128 || qparam_q[12] > 127 ||
+                    qparam_q[11] > qparam_q[12]))
+            fail_task(NPU_STATUS_BAD_DESC,
+                      {28'd0, qparams_base[19:0]});
+          else if (src0_dtype == NPU_DTYPE_INT16 &&
+                   (qparam_q[1] < -32767 || qparam_q[1] > 32768 ||
+                    qparam_q[2] < -32767 || qparam_q[2] > 32768 ||
+                    qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
+                    qparam_q[10] != 15 ||
+                    qparam_q[11] < -32768 ||
+                    qparam_q[11] > 32767 ||
+                    qparam_q[12] < -32768 ||
+                    qparam_q[12] > 32767 ||
+                    qparam_q[11] > qparam_q[12]))
+            fail_task(NPU_STATUS_BAD_DESC,
+                      {28'd0, qparams_base[19:0]});
+          else
+            start_rows();
         end
 
         ST_ROW_INIT: begin
@@ -1150,7 +1328,34 @@ module npu_complex_controller (
           end
 
         ST_COMPUTE: begin
-          if (phase_q == PH_STAT_ACC) begin
+          if (qadd_mode) begin
+            qadd_centered0 = $signed(src0_value_q[31:0]) + qparam_q[1];
+            qadd_centered1 = $signed(src1_value_q[31:0]) + qparam_q[2];
+            qadd_shifted0 = qadd_centered0 <<< qparam_q[10][4:0];
+            qadd_shifted1 = qadd_centered1 <<< qparam_q[10][4:0];
+            qadd_scaled0 = qadd_multiply(
+              qadd_shifted0, qparam_q[4], qparam_q[7][4:0]
+            );
+            qadd_scaled1 = qadd_multiply(
+              qadd_shifted1, qparam_q[5], qparam_q[8][4:0]
+            );
+            qadd_raw_sum = qadd_scaled0 + qadd_scaled1;
+            qadd_scaled_sum = qadd_multiply(
+              qadd_raw_sum, qparam_q[6], qparam_q[9][4:0]
+            );
+            qadd_output =
+              {{32{qadd_scaled_sum[31]}}, qadd_scaled_sum} +
+              {{32{qparam_q[3][31]}}, qparam_q[3]};
+            if (qadd_output <
+                $signed({{32{qparam_q[11][31]}}, qparam_q[11]}))
+              result_q <= {{32{qparam_q[11][31]}}, qparam_q[11]};
+            else if (qadd_output >
+                     $signed({{32{qparam_q[12][31]}}, qparam_q[12]}))
+              result_q <= {{32{qparam_q[12][31]}}, qparam_q[12]};
+            else
+              result_q <= qadd_output;
+            state_q <= ST_WRITE_REQ;
+          end else if (phase_q == PH_STAT_ACC) begin
             if (function_mode == 9)
               state_q <= ST_STAT_SQUARE;
             else begin

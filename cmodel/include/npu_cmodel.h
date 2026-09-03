@@ -226,6 +226,29 @@ typedef enum {
     NPU_SCALE_PER_FEATURE = 3
 } npu_scale_mode_t;
 
+#define NPU_QADD_PARAMS_MAGIC UINT32_C(0x31444151)
+#define NPU_QADD_PARAMS_BYTES 64u
+
+typedef struct {
+    uint32_t magic;
+    int32_t input0_offset;
+    int32_t input1_offset;
+    int32_t output_offset;
+    int32_t input0_multiplier;
+    int32_t input1_multiplier;
+    int32_t output_multiplier;
+    int32_t input0_shift;
+    int32_t input1_shift;
+    int32_t output_shift;
+    int32_t left_shift;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t reserved[3];
+} npu_qadd_params_t;
+
+_Static_assert(sizeof(npu_qadd_params_t) == NPU_QADD_PARAMS_BYTES,
+               "npu_qadd_params_t must occupy one 64-byte record");
+
 typedef enum {
     NPU_EVENT_FREE = 0,
     NPU_EVENT_RESERVED = 1,
@@ -397,8 +420,10 @@ typedef struct {
     npu_scale_mode_t scale_mode;
     npu_mask_mode_t mask_mode;
     npu_all_mask_mode_t all_mask_mode;
+    npu_broadcast_t src1_broadcast;
     uint64_t src0_scale_table_addr;
     uint64_t dst_scale_table_addr;
+    uint64_t quant_params_addr;
     uint32_t query_position_base;
     uint32_t key_position_base;
     uint32_t query_position_step;
@@ -407,6 +432,7 @@ typedef struct {
     uint8_t stats_mode;
     uint8_t beta_enable;
     uint8_t strict_numeric;
+    uint8_t quantized_add;
 } npu_complex_desc_t;
 
 typedef union {

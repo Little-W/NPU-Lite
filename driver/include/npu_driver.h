@@ -186,6 +186,29 @@ typedef struct {
     uint64_t hi;
 } npu_drv_cmd128_t;
 
+#define NPU_DRV_QADD_PARAMS_MAGIC UINT32_C(0x31444151)
+#define NPU_DRV_QADD_PARAMS_BYTES 64u
+
+typedef struct {
+    uint32_t magic;
+    int32_t input0_offset;
+    int32_t input1_offset;
+    int32_t output_offset;
+    int32_t input0_multiplier;
+    int32_t input1_multiplier;
+    int32_t output_multiplier;
+    int32_t input0_shift;
+    int32_t input1_shift;
+    int32_t output_shift;
+    int32_t left_shift;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t reserved[3];
+} npu_drv_qadd_params_t;
+
+_Static_assert(sizeof(npu_drv_qadd_params_t) == NPU_DRV_QADD_PARAMS_BYTES,
+               "npu_drv_qadd_params_t must occupy one 64-byte record");
+
 typedef struct {
     npu_drv_payload80_t payload;
     uint16_t command_id;
@@ -293,6 +316,15 @@ int npu_drv_vector_add_payload_encode(
     npu_drv_broadcast_t source0_broadcast,
     npu_drv_broadcast_t source1_broadcast,
     npu_drv_add_overflow_t overflow_mode,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_qadd_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_broadcast_t source1_broadcast,
     npu_drv_payload80_t *payload);
 int npu_drv_matrix_gemm_payload_encode(
     uint16_t a_ref,

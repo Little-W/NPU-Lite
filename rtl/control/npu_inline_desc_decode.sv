@@ -1040,24 +1040,43 @@ module npu_inline_desc_decode (
 
           default: begin
             function_mode = 32'd12;
-            dst_dtype = payload[6:5];
+            desc_flat_o[128 +: 64] = aux_addr;
             numeric_cfg[1:0] = src_dtype;
             numeric_cfg[3:2] = src_dtype;
             numeric_cfg[5:4] = src_dtype;
-            numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
-            numeric_cfg[14:13] = 2'd1;
-            numeric_cfg[16] = 1'b1;
-            desc_flat_o[128 +: 64] = aux_addr;
-            desc_flat_o[16'h54 * 8 +: 32] =
-              storage_bytes(length, src1_dtype);
-            desc_flat_o[16'h70 * 8 +: 32] =
-              fp32_pow2(payload[18:15]);
-            desc_flat_o[16'h74 * 8 +: 32] =
-              fp32_pow2(payload[14:11]);
-            desc_flat_o[16'h7c * 8 +: 32] =
-              fp32_pow2(payload[10:7]);
-            valid_o = valid_o && (payload[4:0] == 5'd0);
+            if (payload[0]) begin
+              dst_dtype = src_dtype;
+              numeric_cfg[7:6] = src_dtype;
+              numeric_cfg[15] = 1'b1;
+              desc_flat_o[16'h54 * 8 +: 32] =
+                broadcast_row_bytes(
+                  length, src1_dtype, payload[2:1]
+                );
+              desc_flat_o[16'ha0 * 8 +: 64] =
+                lref16_addr(payload[18:3]);
+              desc_flat_o[16'had * 8 +: 8] =
+                {6'd0, payload[2:1]};
+              valid_o = valid_o &&
+                        (payload[18:3] <= 16'hfffc) &&
+                        (payload[4:3] == 2'd0) &&
+                        (src_dtype == NPU_DTYPE_INT8 ||
+                         src_dtype == NPU_DTYPE_INT16);
+            end else begin
+              dst_dtype = payload[6:5];
+              numeric_cfg[7:6] = dst_dtype;
+              numeric_cfg[14:13] = 2'd1;
+              numeric_cfg[16] = 1'b1;
+              desc_flat_o[16'h54 * 8 +: 32] =
+                storage_bytes(length, src1_dtype);
+              desc_flat_o[16'h70 * 8 +: 32] =
+                fp32_pow2(payload[18:15]);
+              desc_flat_o[16'h74 * 8 +: 32] =
+                fp32_pow2(payload[14:11]);
+              desc_flat_o[16'h7c * 8 +: 32] =
+                fp32_pow2(payload[10:7]);
+              valid_o = valid_o && (payload[4:0] == 5'd0);
+            end
             valid_o = valid_o && npu_dtype_valid(src_dtype) &&
                       npu_dtype_valid(dst_dtype);
           end

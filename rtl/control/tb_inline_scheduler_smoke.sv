@@ -427,6 +427,40 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "opcode 36 did not produce invalid decode values");
     end
 
+    begin
+      logic [79:0] qadd_payload;
+      logic [18:0] qadd_meta;
+
+      qadd_payload = 80'd0;
+      qadd_meta = (19'(16'h0080) << 3) | (19'(2'd3) << 1) | 19'd1;
+      qadd_payload[79:64] = 16'h0010;
+      qadd_payload[63:48] = 16'h0020;
+      qadd_payload[47:32] = 16'h0030;
+      qadd_payload[31:27] = 5'd1;
+      qadd_payload[26:19] = 8'd7;
+      qadd_payload[18:0] = qadd_meta;
+      decode_cmd = make_command(
+        6'd32, 10'h001, NPU_DTYPE_INT8, qadd_payload
+      );
+      #1;
+      if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+          decode_opcode != NPU_OPCODE_VADD_RESCALE_I ||
+          decode_desc[448 + 15] != 1'b1 ||
+          decode_desc[448 + 16] != 1'b0 ||
+          decode_desc[448 + 14 -: 2] != 2'd0 ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0800 ||
+          decode_desc[16'had * 8 +: 8] != 8'd3 ||
+          decode_desc[16'h54 * 8 +: 32] != 32'd0)
+        $fatal(1, "integer ADD rescale instruction expansion is incorrect");
+      qadd_payload[3] = 1'b1;
+      decode_cmd = make_command(
+        6'd32, 10'h001, NPU_DTYPE_INT8, qadd_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "integer ADD accepted a misaligned parameter record");
+    end
+
     decode_cmd = make_command(
       6'd35, 10'h002, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
     );

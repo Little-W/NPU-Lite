@@ -28,6 +28,7 @@ if str(_TRADITIONAL) not in sys.path:
     sys.path.insert(0, str(_TRADITIONAL))
 
 import model_artifacts
+import integer_requant
 import npu_assembler
 import npu_model_compiler
 
@@ -216,6 +217,7 @@ def _broadcast_shape(
 _OP_ALIASES = {
     "matmul": "MatMul",
     "add": "Add",
+    "qadd": "Add",
     "mul": "Mul",
     "multiply": "Mul",
     "relu": "ReLU",
@@ -401,7 +403,18 @@ def _node_attributes(
             "block_group_rows",
             "block_group_columns",
         },
-        "Add": {"saturate_enable", "scale"},
+        "Add": {
+            "saturate_enable",
+            "scale",
+            "input0_scale",
+            "input1_scale",
+            "output_scale",
+            "input0_zero_point",
+            "input1_zero_point",
+            "output_zero_point",
+            "activation_min",
+            "activation_max",
+        },
         "Mul": {"out_dtype", "output_dtype"},
         "ReLU": {"scale"},
         "Softmax": {"axis", "input_scale", "output_scale"},
@@ -513,12 +526,69 @@ def _node_attributes(
             )
     elif op_type == "Mul":
         attrs["output_dtype"] = "int32"
-    elif op_type == "Add" and "saturate_enable" in attrs:
-        if not isinstance(attrs["saturate_enable"], bool):
+    elif op_type == "Add":
+        if "saturate_enable" in attrs and not isinstance(
+            attrs["saturate_enable"], bool
+        ):
             raise _error(
                 f"{location}.attrs.saturate_enable",
                 "must be a boolean",
             )
+        qadd_fields = {
+            "input0_scale",
+            "input1_scale",
+            "output_scale",
+            "input0_zero_point",
+            "input1_zero_point",
+            "output_zero_point",
+        }
+        present_qadd_fields = qadd_fields & set(attrs)
+        if present_qadd_fields and present_qadd_fields != qadd_fields:
+            missing = sorted(qadd_fields - present_qadd_fields)
+            raise _error(
+                f"{location}.attrs",
+                "integer rescaled Add is missing: " + ", ".join(missing),
+            )
+        if present_qadd_fields:
+            if "saturate_enable" in attrs or "scale" in attrs:
+                raise _error(
+                    f"{location}.attrs",
+                    "integer rescaled Add cannot use scale or saturate_enable",
+                )
+            for field in ("input0_scale", "input1_scale", "output_scale"):
+                attrs[field] = _float(
+                    attrs[field], f"{location}.attrs.{field}"
+                )
+                if attrs[field] <= 0.0:
+                    raise _error(
+                        f"{location}.attrs.{field}", "must be positive"
+                    )
+            dtype_min, dtype_max = (
+                (-128, 127)
+                if destination.dtype == "int8"
+                else (-32768, 32767)
+            )
+            for field in (
+                "input0_zero_point",
+                "input1_zero_point",
+                "output_zero_point",
+                "activation_min",
+                "activation_max",
+            ):
+                if field in attrs:
+                    attrs[field] = _integer(
+                        attrs[field],
+                        f"{location}.attrs.{field}",
+                        dtype_min,
+                        dtype_max,
+                    )
+            if attrs.get("activation_min", dtype_min) > attrs.get(
+                "activation_max", dtype_max
+            ):
+                raise _error(
+                    f"{location}.attrs",
+                    "activation_min must not exceed activation_max",
+                )
     elif op_type in _ACTIVATION_OPS:
         if "input_scale" not in attrs and source[0].scale is not None:
             attrs["input_scale"] = source[0].scale
@@ -936,6 +1006,7 @@ def relax_function_to_model_document(
         node_outputs.append(outputs)
 
     constant_names = {item.name for item in constant_specs}
+    generated_constants: list[dict[str, Any]] = []
     operators: list[dict[str, Any]] = []
     composites: list[str] = []
     for index, (record, outputs) in enumerate(zip(nodes, node_outputs)):
@@ -974,6 +1045,34 @@ def relax_function_to_model_document(
             destination,
             location,
         )
+        if "input0_scale" in attributes:
+            parameter_name = f"__qadd_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qadd_parameters(
+                    attributes["input0_scale"],
+                    attributes["input0_zero_point"],
+                    attributes["input1_scale"],
+                    attributes["input1_zero_point"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    activation_min=attributes.get("activation_min"),
+                    activation_max=attributes.get("activation_max"),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
         operators.append(
             {
                 "name": node_name,
@@ -1027,6 +1126,7 @@ def relax_function_to_model_document(
         declaration = compiler_declaration(spec)
         declaration["data"] = constant_record_by_name[spec.name]["data"]
         constants.append(declaration)
+    constants.extend(generated_constants)
 
     document = {
         "schema_version": npu_model_compiler.MODEL_SCHEMA_VERSION,

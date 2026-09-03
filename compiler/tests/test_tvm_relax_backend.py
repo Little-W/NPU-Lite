@@ -780,6 +780,86 @@ typedef struct {
         )
         self.assertEqual(add_command.payload & 0x3, 2)
 
+    def test_qdq_add_uses_fixed_point_complex_command(self) -> None:
+        description = external_function(
+            symbol="fused_qdq_add",
+            inputs=[
+                tensor("left", [2, 4], "int8"),
+                tensor("bias", [4], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "qadd",
+                    "composite": "transformer_npu.qadd",
+                    "op": "relax.add",
+                    "inputs": ["left", "bias"],
+                    "outputs": [tensor("output", [2, 4], "int8")],
+                    "attrs": {
+                        "input0_scale": 0.5,
+                        "input0_zero_point": 3,
+                        "input1_scale": 0.25,
+                        "input1_zero_point": 1,
+                        "output_scale": 1.0,
+                        "output_zero_point": 0,
+                        "activation_min": 0,
+                        "activation_max": 6,
+                    },
+                }
+            ],
+            outputs=["output"],
+        )
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        parameters = next(
+            item
+            for item in document["constants"]
+            if item["name"].startswith("__qadd_params_")
+        )
+        self.assertEqual(parameters["shape"], [16])
+        self.assertEqual(parameters["dtype"], "int32")
+        self.assertEqual(parameters["data"][0], 0x31444151)
+        self.assertEqual(parameters["data"][1:4], [-3, -1, 0])
+        self.assertEqual(parameters["data"][10:13], [20, 0, 6])
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        task = next(item for item in result.tasks if item.name == "qadd")
+        self.assertEqual(task.engine, "complex")
+        self.assertEqual(task.opcode, "ADD_RESCALE")
+        self.assertEqual(task.descriptor["complex"]["src1_broadcast"], "feature")
+        command = next(
+            item
+            for item in result.assembled_operations
+            if item.engine == "complex"
+        )
+        self.assertEqual(command.payload & 1, 1)
+
+    def test_qdq_add_rejects_incomplete_numeric_parameters(self) -> None:
+        description = external_function(
+            symbol="invalid_qdq_add",
+            inputs=[
+                tensor("left", [4], "int8"),
+                tensor("right", [4], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "qadd",
+                    "composite": "transformer_npu.qadd",
+                    "inputs": ["left", "right"],
+                    "outputs": [tensor("output", [4], "int8")],
+                    "attrs": {"input0_scale": 0.5},
+                }
+            ],
+            outputs=["output"],
+        )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "integer rescaled Add is missing",
+        ):
+            tvm_relax_backend.compile_relax_function(description)
+
     def test_wrong_codegen_is_rejected(self) -> None:
         description = matmul_add_relu_description()
         description["attrs"]["Codegen"] = "llvm"

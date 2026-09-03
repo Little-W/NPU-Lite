@@ -2,6 +2,7 @@
 #include "npu_engine_data_cycle.h"
 
 #include <limits.h>
+#include <string.h>
 
 typedef union {
     float value;
@@ -12,6 +13,150 @@ typedef struct {
     uint64_t low;
     uint32_t high;
 } npu_u96_t;
+
+static npu_status_t npu_qadd_params_load(
+    const npu_model_t *model,
+    uint64_t address,
+    npu_qadd_params_t *params)
+{
+    uint32_t words[NPU_QADD_PARAMS_BYTES / 4u];
+    uint32_t index;
+    npu_status_t status;
+
+    if (params == (npu_qadd_params_t *)0 ||
+        (address & 63u) != 0u ||
+        !npu_memory_range_valid(model, NPU_SPACE_L1, address,
+                                NPU_QADD_PARAMS_BYTES)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    for (index = 0u; index < NPU_QADD_PARAMS_BYTES / 4u; index++) {
+        status = npu_memory_read_u32(model, NPU_SPACE_L1,
+                                     address + (uint64_t)index * 4u,
+                                     &words[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    memcpy(params, words, sizeof(*params));
+    return NPU_STATUS_SUCCESS;
+}
+
+static int32_t npu_qadd_rounding_high_mul(int32_t left, int32_t right)
+{
+    int64_t product;
+    int64_t nudge;
+
+    if (left == INT32_MIN && right == INT32_MIN) {
+        return INT32_MAX;
+    }
+    product = (int64_t)left * right;
+    nudge = product >= 0 ? INT64_C(1) << 30
+                         : 1 - (INT64_C(1) << 30);
+    return (int32_t)((product + nudge) / (INT64_C(1) << 31));
+}
+
+static int32_t npu_qadd_rounding_divide_by_pot(int32_t value,
+                                               uint32_t exponent)
+{
+    uint32_t mask;
+    uint32_t remainder;
+    uint32_t threshold;
+    int64_t divisor;
+    int64_t quotient;
+
+    if (exponent == 0u) {
+        return value;
+    }
+    mask = exponent == 31u ? UINT32_MAX
+                           : (UINT32_C(1) << exponent) - 1u;
+    remainder = (uint32_t)value & mask;
+    threshold = (mask >> 1u) + (value < 0 ? 1u : 0u);
+    divisor = INT64_C(1) << exponent;
+    if (value >= 0) {
+        quotient = (int64_t)value / divisor;
+    } else {
+        quotient = -((-((int64_t)value) + divisor - 1) / divisor);
+    }
+    return (int32_t)(quotient + (remainder > threshold ? 1 : 0));
+}
+
+static int32_t npu_qadd_multiply(int32_t value,
+                                 int32_t multiplier,
+                                 int32_t shift)
+{
+    return npu_qadd_rounding_divide_by_pot(
+        npu_qadd_rounding_high_mul(value, multiplier),
+        (uint32_t)-shift);
+}
+
+static int npu_qadd_params_valid(const npu_qadd_params_t *params,
+                                 npu_dtype_t dtype)
+{
+    int32_t value_min;
+    int32_t value_max;
+    int32_t input_offset_min;
+    int32_t input_offset_max;
+
+    if (params->magic != NPU_QADD_PARAMS_MAGIC ||
+        params->reserved[0] != 0u || params->reserved[1] != 0u ||
+        params->reserved[2] != 0u ||
+        params->input0_multiplier < 0 ||
+        params->input1_multiplier < 0 ||
+        params->output_multiplier < 0 ||
+        (params->input0_shift == 0 &&
+         params->input0_multiplier > (INT32_C(1) << 30)) ||
+        (params->input1_shift == 0 &&
+         params->input1_multiplier > (INT32_C(1) << 30)) ||
+        params->input0_shift < -31 || params->input0_shift > 0 ||
+        params->input1_shift < -31 || params->input1_shift > 0 ||
+        params->output_shift < -31 || params->output_shift > 0) {
+        return 0;
+    }
+    if (dtype == NPU_DTYPE_INT8) {
+        value_min = INT8_MIN;
+        value_max = INT8_MAX;
+        input_offset_min = -INT8_MAX;
+        input_offset_max = -INT8_MIN;
+        if (params->left_shift != 20) {
+            return 0;
+        }
+    } else if (dtype == NPU_DTYPE_INT16) {
+        value_min = INT16_MIN;
+        value_max = INT16_MAX;
+        input_offset_min = -INT16_MAX;
+        input_offset_max = -INT16_MIN;
+        if (params->left_shift != 15) {
+            return 0;
+        }
+    } else {
+        return 0;
+    }
+    return params->input0_offset >= input_offset_min &&
+           params->input0_offset <= input_offset_max &&
+           params->input1_offset >= input_offset_min &&
+           params->input1_offset <= input_offset_max &&
+           params->output_offset >= value_min &&
+           params->output_offset <= value_max &&
+           params->activation_min >= value_min &&
+           params->activation_max <= value_max &&
+           params->activation_min <= params->activation_max;
+}
+
+static void npu_qadd_source_position(const npu_complex_desc_t *desc,
+                                     uint32_t row,
+                                     uint32_t element,
+                                     uint32_t *source_row,
+                                     uint32_t *source_element)
+{
+    *source_row = desc->src1_broadcast == NPU_BROADCAST_SCALAR ||
+                          desc->src1_broadcast == NPU_BROADCAST_FEATURE
+                      ? 0u
+                      : row;
+    *source_element = desc->src1_broadcast == NPU_BROADCAST_SCALAR ||
+                              desc->src1_broadcast == NPU_BROADCAST_ROW
+                          ? 0u
+                          : element;
+}
 
 static void npu_u96_add_u64(npu_u96_t *accumulator, uint64_t value)
 {
@@ -324,9 +469,11 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                                          uint8_t opcode,
                                          const npu_complex_desc_t *desc)
 {
+    npu_qadd_params_t qadd_params;
     uint32_t element;
     uint64_t table_bytes;
     float table_scale;
+    npu_status_t status;
 
     if (!npu_complex_opcode_matches(opcode, desc->function)) {
         if (opcode == NPU_COMPLEX_ROPE ||
@@ -340,9 +487,15 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->scale_mode > NPU_SCALE_PER_FEATURE ||
         desc->mask_mode > NPU_MASK_VALID_LENGTH ||
         desc->all_mask_mode > NPU_ALL_MASK_ERROR ||
+        desc->src1_broadcast > NPU_BROADCAST_FEATURE ||
         desc->approx_mode != 0u ||
         desc->stats_mode > 1u ||
-        desc->strict_numeric > 1u) {
+        desc->strict_numeric > 1u ||
+        desc->quantized_add > 1u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->quantized_add != 0u &&
+        desc->function != NPU_FUNC_ADD_RESCALE) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->stats_mode != 0u &&
@@ -400,7 +553,26 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         if (desc->overflow_mode != NPU_OVERFLOW_SATURATE) {
             return NPU_STATUS_BAD_DESC;
         }
-        if (desc->scale_mode == NPU_SCALE_PER_TENSOR) {
+        if (desc->quantized_add != 0u) {
+            if (desc->scale_mode != NPU_SCALE_NONE ||
+                desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+                desc->src0_scale != 0.0f ||
+                desc->src1_scale != 0.0f ||
+                desc->src2_scale != 0.0f ||
+                desc->dst_scale != 0.0f ||
+                desc->src0_scale_table_addr != 0u ||
+                desc->dst_scale_table_addr != 0u) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            status = npu_qadd_params_load(model, desc->quant_params_addr,
+                                          &qadd_params);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (!npu_qadd_params_valid(&qadd_params, desc->dst.dtype)) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->scale_mode == NPU_SCALE_PER_TENSOR) {
             if (!npu_float_is_finite_positive(desc->src0_scale) ||
                 !npu_float_is_finite_positive(desc->dst_scale) ||
                 desc->src0_scale_table_addr != 0u ||
@@ -447,7 +619,15 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     if (desc->function == NPU_FUNC_ADD_RESCALE) {
         if (desc->src1.space != NPU_SPACE_L1 ||
             !npu_dtype_valid(desc->src1.dtype) ||
-            !npu_float_is_finite_positive(desc->src1_scale)) {
+            (desc->quantized_add != 0u &&
+             (desc->src0.dtype != desc->src1.dtype ||
+              desc->src0.dtype != desc->dst.dtype ||
+              (desc->dst.dtype != NPU_DTYPE_INT8 &&
+               desc->dst.dtype != NPU_DTYPE_INT16))) ||
+            (desc->quantized_add == 0u &&
+             (!npu_float_is_finite_positive(desc->src1_scale) ||
+              desc->src1_broadcast != NPU_BROADCAST_NONE ||
+              desc->quant_params_addr != 0u))) {
             return NPU_STATUS_BAD_DESC;
         }
     }
@@ -1098,14 +1278,81 @@ static npu_status_t npu_complex_add_rescale(npu_model_t *model,
                                             const npu_complex_desc_t *desc,
                                             uint64_t *progress)
 {
+    npu_qadd_params_t params;
     uint32_t row;
     uint32_t element;
     uint32_t row_length;
+    uint32_t source_row;
+    uint32_t source_element;
+    int32_t input0;
+    int32_t input1;
+    int32_t scaled0;
+    int32_t scaled1;
+    int32_t raw_sum;
+    int32_t scaled_sum;
+    int32_t output;
+    int64_t shifted;
+    int64_t with_offset;
     float x0;
     float x1;
     float src0_scale;
     float dst_scale;
     npu_status_t status;
+
+    if (desc->quantized_add != 0u) {
+        status = npu_qadd_params_load(model, desc->quant_params_addr,
+                                      &params);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        for (row = 0u; row < desc->rows; row++) {
+            row_length = npu_complex_row_length(desc, row);
+            for (element = 0u; element < row_length; element++) {
+                status = npu_tensor_read(model, &desc->src0, 0u,
+                                         row, element, &input0);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                npu_qadd_source_position(desc, row, element,
+                                         &source_row, &source_element);
+                status = npu_tensor_read(model, &desc->src1, 0u,
+                                         source_row, source_element,
+                                         &input1);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                shifted = ((int64_t)input0 + params.input0_offset) *
+                          (INT64_C(1) << params.left_shift);
+                scaled0 = npu_qadd_multiply((int32_t)shifted,
+                                            params.input0_multiplier,
+                                            params.input0_shift);
+                shifted = ((int64_t)input1 + params.input1_offset) *
+                          (INT64_C(1) << params.left_shift);
+                scaled1 = npu_qadd_multiply((int32_t)shifted,
+                                            params.input1_multiplier,
+                                            params.input1_shift);
+                raw_sum = scaled0 + scaled1;
+                scaled_sum = npu_qadd_multiply(raw_sum,
+                                               params.output_multiplier,
+                                               params.output_shift);
+                with_offset = (int64_t)scaled_sum + params.output_offset;
+                if (with_offset < params.activation_min) {
+                    output = params.activation_min;
+                } else if (with_offset > params.activation_max) {
+                    output = params.activation_max;
+                } else {
+                    output = (int32_t)with_offset;
+                }
+                status = npu_tensor_write(model, &desc->dst, 0u,
+                                          row, element, output);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                (*progress)++;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
+    }
 
     for (row = 0u; row < desc->rows; row++) {
         row_length = npu_complex_row_length(desc, row);
@@ -1274,8 +1521,14 @@ static npu_status_t npu_complex_preflight(
                 return status;
             }
             if (desc->function == NPU_FUNC_ADD_RESCALE) {
+                uint32_t source_row;
+                uint32_t source_element;
+
+                npu_qadd_source_position(desc, row, element,
+                                         &source_row, &source_element);
                 status = npu_tensor_read(model, &desc->src1, 0u,
-                                         row, element, &value);
+                                         source_row, source_element,
+                                         &value);
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }

@@ -89,6 +89,18 @@ module tb_npu_complex_engine;
     desc[offset * 8 +: 64] = value;
   endtask
 
+  task automatic l1_put32(
+    input integer address,
+    input logic [31:0] value
+  );
+    begin
+      l1.mem[address] = value[7:0];
+      l1.mem[address + 1] = value[15:8];
+      l1.mem[address + 2] = value[23:16];
+      l1.mem[address + 3] = value[31:24];
+    end
+  endtask
+
   task automatic submit_and_expect(input logic [7:0] expected_status);
     integer timeout;
     begin
@@ -475,6 +487,63 @@ module tb_npu_complex_engine;
     submit_and_expect(NPU_STATUS_ADDR_FAULT);
     if (done_progress != 0)
       $fatal(1, "complex high stride changed progress");
+
+    l1.mem['h500] = -8'sd10;
+    l1.mem['h501] = 8'sd3;
+    l1.mem['h502] = 8'sd20;
+    l1.mem['h503] = 8'sd127;
+    l1.mem['h504] = -8'sd20;
+    l1.mem['h505] = 8'sd0;
+    l1.mem['h506] = 8'sd50;
+    l1.mem['h507] = 8'sd100;
+    l1.mem['h510] = 8'sd10;
+    l1_put32('h400, 32'h3144_4151);
+    l1_put32('h404, 32'sd3);
+    l1_put32('h408, -32'sd5);
+    l1_put32('h40c, -32'sd7);
+    l1_put32('h410, 32'sd1073741824);
+    l1_put32('h414, 32'sd1073741824);
+    l1_put32('h418, 32'sd1073741824);
+    l1_put32('h41c, -32'sd1);
+    l1_put32('h420, 32'sd0);
+    l1_put32('h424, -32'sd16);
+    l1_put32('h428, 32'sd20);
+    l1_put32('h42c, -32'sd128);
+    l1_put32('h430, 32'sd127);
+    l1_put32('h434, 32'd0);
+    l1_put32('h438, 32'd0);
+    l1_put32('h43c, 32'd0);
+    setup_fp_task(
+      NPU_COMPLEX_ADD_RESCALE, 32'd12,
+      64'h500, 64'h510, 64'd0, 64'h520, 32'd4,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_9055);
+    put32('h40, 32'd2);
+    put32('h50, 32'd4);
+    put32('h54, 32'd0);
+    put32('h5c, 32'd4);
+    put64('ha0, 64'h400);
+    put8('had, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 8)
+      $fatal(1, "complex QADD progress %0d expected 8", done_progress);
+    if ($signed(l1.mem['h520]) != -1 ||
+        $signed(l1.mem['h521]) != 25 ||
+        $signed(l1.mem['h522]) != 59 ||
+        $signed(l1.mem['h523]) != 127 ||
+        $signed(l1.mem['h524]) != -21 ||
+        $signed(l1.mem['h525]) != 19 ||
+        $signed(l1.mem['h526]) != 119 ||
+        $signed(l1.mem['h527]) != 127)
+      $fatal(
+        1,
+        "complex QADD result mismatch: %0d %0d %0d %0d %0d %0d %0d %0d",
+        $signed(l1.mem['h520]), $signed(l1.mem['h521]),
+        $signed(l1.mem['h522]), $signed(l1.mem['h523]),
+        $signed(l1.mem['h524]), $signed(l1.mem['h525]),
+        $signed(l1.mem['h526]), $signed(l1.mem['h527])
+      );
 
     l1.mem['h230] = 8'h01;
     setup_fp_task(

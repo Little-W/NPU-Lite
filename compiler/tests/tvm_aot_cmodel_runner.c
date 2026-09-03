@@ -49,7 +49,24 @@ static int (*test_backend_mmio_write64)(
     uint64_t value,
     uint8_t strobe);
 
-#if defined(TEST_DYNAMIC_INPUT)
+#if defined(TEST_QADD)
+static const int8_t test_input[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    -128, -10, 3, 20,
+    127, 50, -50, 0,
+};
+
+static const int8_t test_weight[
+    TEST_INPUT_ROWS * TEST_INPUT_COLUMNS] = {
+    127, 5, 10, -20,
+    -128, 20, -20, 1,
+};
+
+static const int8_t test_expected[TEST_OUTPUT_ELEMENTS] = {
+    0, 0, 2, 3,
+    6, 6, 0, 0,
+};
+#elif defined(TEST_DYNAMIC_INPUT)
 static int8_t test_input[
     TEST_INPUT_ROWS * TEST_INPUT_COLUMNS];
 static int8_t test_weight[
@@ -169,6 +186,9 @@ static void test_unlock(void *context)
 
 static int32_t reference_output(int row, int column)
 {
+#if defined(TEST_QADD)
+    return test_expected[row * TEST_OUTPUT_COLUMNS + column];
+#else
     int32_t sum = 0;
     int reduction;
 
@@ -182,11 +202,16 @@ static int32_t reference_output(int row, int column)
                 reduction * TEST_OUTPUT_COLUMNS + column];
     }
     return sum;
+#endif
 }
 
 int main(void)
 {
+#if defined(TEST_QADD)
+    int8_t output_data[TEST_OUTPUT_ELEMENTS];
+#else
     int32_t output_data[TEST_OUTPUT_ELEMENTS];
+#endif
     int64_t input_shape[] = {
         TEST_INPUT_ROWS, TEST_INPUT_COLUMNS
     };
@@ -200,8 +225,15 @@ int main(void)
         TEST_OUTPUT_COLUMNS, 1
     };
     DLTensor input_tensor;
+#if defined(TEST_QADD)
+    DLTensor right_tensor;
+#endif
     DLTensor output_tensor;
+#if defined(TEST_QADD)
+    DLTensor *input_tensors[] = {&input_tensor, &right_tensor};
+#else
     DLTensor *input_tensors[] = {&input_tensor};
+#endif
     DLTensor *output_tensors[] = {&output_tensor};
     npu_drv_platform_ops_t driver_operations;
     npu_tvm_runtime_platform_t runtime_platform;
@@ -265,19 +297,40 @@ int main(void)
     input_tensor.shape = input_shape;
     input_tensor.strides = input_strides;
 
+#if defined(TEST_QADD)
+    (void)memset(&right_tensor, 0, sizeof(right_tensor));
+    right_tensor.data = (void *)(uintptr_t)test_weight;
+    right_tensor.device.device_type = kDLCPU;
+    right_tensor.device.device_id = 0;
+    right_tensor.ndim = 2;
+    right_tensor.dtype.code = kDLInt;
+    right_tensor.dtype.bits = 8u;
+    right_tensor.dtype.lanes = 1u;
+    right_tensor.shape = input_shape;
+    right_tensor.strides = input_strides;
+#endif
+
     (void)memset(&output_tensor, 0, sizeof(output_tensor));
     output_tensor.data = output_data;
     output_tensor.device.device_type = kDLCPU;
     output_tensor.device.device_id = 0;
     output_tensor.ndim = 2;
     output_tensor.dtype.code = kDLInt;
+#if defined(TEST_QADD)
+    output_tensor.dtype.bits = 8u;
+#else
     output_tensor.dtype.bits = 32u;
+#endif
     output_tensor.dtype.lanes = 1u;
     output_tensor.shape = output_shape;
     output_tensor.strides = output_strides;
 
     status = TEST_ENTRY_SYMBOL(
+#if defined(TEST_QADD)
+        input_tensors, 2, output_tensors, 1);
+#else
         input_tensors, 1, output_tensors, 1);
+#endif
     npu_tvm_runtime_unregister_platform();
     if (status != NPU_DRV_OK) {
         (void)fprintf(
@@ -300,7 +353,7 @@ int main(void)
                     row,
                     column,
                     expected,
-                    output_data[index]);
+                    (int32_t)output_data[index]);
                 return 1;
             }
         }
@@ -319,11 +372,20 @@ int main(void)
         return 1;
     }
 
+#if defined(TEST_QADD)
+    (void)printf(
+        "TVM AOT INT8 fixed-point Add: %d/%d outputs correct; "
+        "first=%" PRId32 "\n",
+        TEST_OUTPUT_ELEMENTS,
+        TEST_OUTPUT_ELEMENTS,
+        (int32_t)output_data[0]);
+#else
     (void)printf(
         "TVM AOT INT8 MatMul: %d/%d INT32 outputs correct; "
         "first=%" PRId32 "\n",
         TEST_OUTPUT_ELEMENTS,
         TEST_OUTPUT_ELEMENTS,
         output_data[0]);
+#endif
     return 0;
 }

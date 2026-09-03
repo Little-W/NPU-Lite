@@ -4481,6 +4481,82 @@ def lower_simple_operator(
 
     if kind in ("add", "mul"):
         left, right = sources
+        quant_params_name = operator.attributes.get("quant_params")
+        if quant_params_name is not None:
+            if kind != "add" or not isinstance(quant_params_name, str):
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    "must name the fixed-point parameter constant for Add",
+                )
+            if quant_params_name not in tensors:
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    f"unknown tensor {quant_params_name!r}",
+                )
+            quant_params = tensors[quant_params_name]
+            if (
+                quant_params.kind != "constant"
+                or quant_params.dtype != "int32"
+                or quant_params.shape != (16,)
+            ):
+                raise fail(
+                    f"operator {operator.name}.quant_params",
+                    "must be a 16-element INT32 constant",
+                )
+            if product(left.shape) == 1 and left.shape != right.shape:
+                raise fail(
+                    f"operator {operator.name}",
+                    "integer rescaled Add requires a broadcast operand as input1",
+                )
+            if (
+                left.shape != destination.shape
+                and left.shape[-1] == destination.shape[-1]
+                and product(left.shape) == destination.shape[-1]
+            ):
+                raise fail(
+                    f"operator {operator.name}",
+                    "integer rescaled Add requires a broadcast operand as input1",
+                )
+            if left.shape == right.shape:
+                broadcast = "none"
+            elif product(right.shape) == 1:
+                broadcast = "scalar"
+            else:
+                broadcast = "feature"
+            rows, length = vector_dimensions(destination.shape)
+            row_bytes = logical_tensor_bytes(
+                (destination.shape[-1],), destination.dtype
+            )
+            return [
+                VirtualTask(
+                    name=operator.name,
+                    engine="complex",
+                    opcode="ADD_RESCALE",
+                    reads=(left.name, right.name, quant_params.name),
+                    writes=(destination.name,),
+                    descriptor={
+                        "common": {
+                            "src0": left.name,
+                            "src1": right.name,
+                            "dst": destination.name,
+                            "quant_params": quant_params.name,
+                        },
+                        "complex": {
+                            "rows": rows,
+                            "length": length,
+                            "valid_length": length,
+                            "function": "add_rescale",
+                            "src0_row_stride_bytes": row_bytes,
+                            "src1_row_stride_bytes": (
+                                0 if broadcast != "none" else row_bytes
+                            ),
+                            "dst_row_stride_bytes": row_bytes,
+                            "src1_broadcast": broadcast,
+                        },
+                    },
+                    high_level_node=operator.name,
+                )
+            ]
         scalar_broadcast = False
         feature = False
         if product(left.shape) == 1:
@@ -5572,10 +5648,19 @@ def expand_inline_complex_task(
                         location=f"task {task.name}.{key}",
                     )
             if task.opcode == "ADD_RESCALE" and "src1" in common:
+                broadcast = str(fields.get("src1_broadcast", "none")).lower()
+                if broadcast == "scalar":
+                    source1_offset = 0
+                elif broadcast == "row":
+                    source1_offset = row_start
+                elif broadcast == "feature":
+                    source1_offset = feature_start
+                else:
+                    source1_offset = source_offset
                 chunk_common["src1"] = _offset_inline_reference(
                     common["src1"],
                     tensors,
-                    element_offset=source_offset,
+                    element_offset=source1_offset,
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )

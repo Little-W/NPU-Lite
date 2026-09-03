@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Fixed-point parameter preparation shared by integer compiler paths."""
+
+from __future__ import annotations
+
+import math
+import struct
+from dataclasses import dataclass
+
+
+QADD_PARAMS_MAGIC = 0x31444151
+QADD_PARAMS_BYTES = 64
+_INT32_MIN = -(1 << 31)
+_INT32_MAX = (1 << 31) - 1
+_DTYPE_LIMITS = {
+    "int8": (-(1 << 7), (1 << 7) - 1),
+    "int16": (-(1 << 15), (1 << 15) - 1),
+}
+
+
+class IntegerRequantError(ValueError):
+    """Invalid fixed-point scaling parameters."""
+
+
+@dataclass(frozen=True)
+class QAddParameters:
+    """Integer ADD parameters in the hardware-visible 64-byte layout."""
+
+    input0_offset: int
+    input1_offset: int
+    output_offset: int
+    input0_multiplier: int
+    input1_multiplier: int
+    output_multiplier: int
+    input0_shift: int
+    input1_shift: int
+    output_shift: int
+    left_shift: int
+    activation_min: int
+    activation_max: int
+
+    def words(self) -> tuple[int, ...]:
+        return (
+            QADD_PARAMS_MAGIC,
+            self.input0_offset,
+            self.input1_offset,
+            self.output_offset,
+            self.input0_multiplier,
+            self.input1_multiplier,
+            self.output_multiplier,
+            self.input0_shift,
+            self.input1_shift,
+            self.output_shift,
+            self.left_shift,
+            self.activation_min,
+            self.activation_max,
+            0,
+            0,
+            0,
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<I12i3I", *self.words())
+        assert len(result) == QADD_PARAMS_BYTES
+        return result
+
+
+def _positive_finite(value: float, name: str) -> float:
+    result = float(value)
+    if not math.isfinite(result) or result <= 0.0:
+        raise IntegerRequantError(f"{name} must be positive and finite")
+    return result
+
+
+def _integer(value: int, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise IntegerRequantError(f"{name} must be an integer")
+    if value < minimum or value > maximum:
+        raise IntegerRequantError(
+            f"{name} must be in {minimum}..{maximum}"
+        )
+    return value
+
+
+def quantize_multiplier_smaller_than_one(real_multiplier: float) -> tuple[int, int]:
+    """Return the signed Q31 multiplier and non-positive binary shift."""
+
+    value = float(real_multiplier)
+    if not math.isfinite(value) or value < 0.0 or value >= 1.0:
+        raise IntegerRequantError(
+            "fixed-point multiplier must be finite and in [0, 1)"
+        )
+    if value == 0.0:
+        return 0, 0
+    significand, shift = math.frexp(value)
+    multiplier = int(math.floor(significand * (1 << 31) + 0.5))
+    if multiplier == 1 << 31:
+        multiplier //= 2
+        shift += 1
+    if shift > 0:
+        raise IntegerRequantError(
+            "fixed-point multiplier requires a positive shift"
+        )
+    if shift < -31:
+        return 0, 0
+    return multiplier, shift
+
+
+def prepare_qadd_parameters(
+    input0_scale: float,
+    input0_zero_point: int,
+    input1_scale: float,
+    input1_zero_point: int,
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    activation_min: int | None = None,
+    activation_max: int | None = None,
+) -> QAddParameters:
+    """Prepare the fixed-point ADD parameters used by integer TFLite kernels."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _DTYPE_LIMITS:
+        raise IntegerRequantError("integer ADD supports int8 or int16")
+    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    scale0 = _positive_finite(input0_scale, "input0_scale")
+    scale1 = _positive_finite(input1_scale, "input1_scale")
+    scale_out = _positive_finite(output_scale, "output_scale")
+    zero0 = _integer(input0_zero_point, "input0_zero_point", value_min, value_max)
+    zero1 = _integer(input1_zero_point, "input1_zero_point", value_min, value_max)
+    zero_out = _integer(output_zero_point, "output_zero_point", value_min, value_max)
+    clamp_min = _integer(
+        value_min if activation_min is None else activation_min,
+        "activation_min",
+        value_min,
+        value_max,
+    )
+    clamp_max = _integer(
+        value_max if activation_max is None else activation_max,
+        "activation_max",
+        value_min,
+        value_max,
+    )
+    if clamp_min > clamp_max:
+        raise IntegerRequantError("activation_min must not exceed activation_max")
+
+    left_shift = 20 if normalized_dtype == "int8" else 15
+    twice_max_input_scale = 2.0 * max(scale0, scale1)
+    output_real_multiplier = twice_max_input_scale / (
+        float(1 << left_shift) * scale_out
+    )
+    input0_multiplier, input0_shift = quantize_multiplier_smaller_than_one(
+        scale0 / twice_max_input_scale
+    )
+    input1_multiplier, input1_shift = quantize_multiplier_smaller_than_one(
+        scale1 / twice_max_input_scale
+    )
+    output_multiplier, output_shift = quantize_multiplier_smaller_than_one(
+        output_real_multiplier
+    )
+    return QAddParameters(
+        input0_offset=-zero0,
+        input1_offset=-zero1,
+        output_offset=zero_out,
+        input0_multiplier=input0_multiplier,
+        input1_multiplier=input1_multiplier,
+        output_multiplier=output_multiplier,
+        input0_shift=input0_shift,
+        input1_shift=input1_shift,
+        output_shift=output_shift,
+        left_shift=left_shift,
+        activation_min=clamp_min,
+        activation_max=clamp_max,
+    )
+
+
+def _truncating_divide(numerator: int, denominator: int) -> int:
+    quotient = abs(numerator) // denominator
+    return -quotient if numerator < 0 else quotient
+
+
+def saturating_rounding_doubling_high_mul(left: int, right: int) -> int:
+    """Bit-exact signed 32-bit high multiply used by the hardware path."""
+
+    if left == _INT32_MIN and right == _INT32_MIN:
+        return _INT32_MAX
+    product = left * right
+    nudge = (1 << 30) if product >= 0 else 1 - (1 << 30)
+    return _truncating_divide(product + nudge, 1 << 31)
+
+
+def rounding_divide_by_power_of_two(value: int, exponent: int) -> int:
+    """Round a signed integer division by 2**exponent away from a tie."""
+
+    if exponent < 0 or exponent > 31:
+        raise IntegerRequantError("division exponent must be in 0..31")
+    if exponent == 0:
+        return value
+    mask = (1 << exponent) - 1
+    remainder = value & mask
+    threshold = (mask >> 1) + (1 if value < 0 else 0)
+    return (value >> exponent) + (1 if remainder > threshold else 0)
+
+
+def multiply_by_quantized_multiplier(value: int, multiplier: int, shift: int) -> int:
+    if shift < -31 or shift > 0:
+        raise IntegerRequantError("fixed-point shift must be in -31..0")
+    return rounding_divide_by_power_of_two(
+        saturating_rounding_doubling_high_mul(value, multiplier),
+        -shift,
+    )
+
+
+def reference_qadd(input0: int, input1: int, params: QAddParameters) -> int:
+    """Evaluate one element with the same fixed-point order as the NPU."""
+
+    scaled0 = multiply_by_quantized_multiplier(
+        (input0 + params.input0_offset) * (1 << params.left_shift),
+        params.input0_multiplier,
+        params.input0_shift,
+    )
+    scaled1 = multiply_by_quantized_multiplier(
+        (input1 + params.input1_offset) * (1 << params.left_shift),
+        params.input1_multiplier,
+        params.input1_shift,
+    )
+    scaled_sum = multiply_by_quantized_multiplier(
+        scaled0 + scaled1,
+        params.output_multiplier,
+        params.output_shift,
+    )
+    return min(
+        params.activation_max,
+        max(params.activation_min, scaled_sum + params.output_offset),
+    )

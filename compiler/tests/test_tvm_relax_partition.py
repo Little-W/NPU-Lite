@@ -112,6 +112,305 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         partitioned = partition_for_transformer_npu(builder.get())
         self.assertEqual(self._external_functions(partitioned), [])
 
+    def test_qdq_add_is_partitioned_with_fixed_point_parameters(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        builder = relax.BlockBuilder()
+        left = relax.Var("left", relax.TensorType((2, 8), "int8"))
+        right = relax.Var("right", relax.TensorType((8,), "int8"))
+        scale0 = relax.const(np.asarray(0.5, dtype=np.float32))
+        zero0 = relax.const(np.asarray(3, dtype=np.int32))
+        scale1 = relax.const(np.asarray(0.25, dtype=np.float32))
+        zero1 = relax.const(np.asarray(1, dtype=np.int32))
+        output_scale = relax.const(np.asarray(1.0, dtype=np.float32))
+        output_zero = relax.const(np.asarray(0, dtype=np.int32))
+        with builder.function("main", [left, right]):
+            with builder.dataflow():
+                left_f32 = builder.emit(
+                    relax.op.dequantize(left, scale0, zero0, axis=0)
+                )
+                right_f32 = builder.emit(
+                    relax.op.dequantize(right, scale1, zero1, axis=0)
+                )
+                summed = builder.emit(relax.op.add(left_f32, right_f32))
+                output = builder.emit(
+                    relax.op.quantize(
+                        summed,
+                        output_scale,
+                        output_zero,
+                        axis=0,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_qdq_add_entry",
+                "artifact_key": "test_qdq_add_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        self.assertEqual(len(self._external_functions(partitioned)), 1)
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+
+        self.assertEqual(len(descriptions), 1)
+        node = descriptions[0]["nodes"][0]
+        self.assertEqual(node["composite"], "transformer_npu.qadd")
+        self.assertEqual(node["inputs"], ["left", "right"])
+        self.assertEqual(
+            node["attrs"],
+            {
+                "input0_scale": 0.5,
+                "input0_zero_point": 3,
+                "input1_scale": 0.25,
+                "input1_zero_point": 1,
+                "output_scale": 1.0,
+                "output_zero_point": 0,
+                "activation_min": -128,
+                "activation_max": 127,
+            },
+        )
+
+    def test_integer_tflite_add_reaches_qadd_partition(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert set_artifact_callback is not None
+        try:
+            import flatbuffers
+            import tflite.Model
+            from tvm.relax.frontend.tflite import from_tflite
+        except ImportError as error:
+            self.skipTest(f"TensorFlow Lite dependencies are unavailable: {error}")
+
+        def schema_module(name):
+            return __import__(f"tflite.{name}", fromlist=[name])
+
+        add_options = schema_module("AddOptions")
+        buffer_schema = schema_module("Buffer")
+        model_schema = schema_module("Model")
+        operator_schema = schema_module("Operator")
+        operator_code_schema = schema_module("OperatorCode")
+        quant_schema = schema_module("QuantizationParameters")
+        subgraph_schema = schema_module("SubGraph")
+        tensor_schema = schema_module("Tensor")
+        activation_type = schema_module("ActivationFunctionType").ActivationFunctionType
+        builtin_operator = schema_module("BuiltinOperator").BuiltinOperator
+        builtin_options = schema_module("BuiltinOptions").BuiltinOptions
+        tensor_type = schema_module("TensorType").TensorType
+
+        def int32_vector(builder, start, values):
+            start(builder, len(values))
+            for value in reversed(values):
+                builder.PrependInt32(value)
+            return builder.EndVector()
+
+        def int64_vector(builder, start, values):
+            start(builder, len(values))
+            for value in reversed(values):
+                builder.PrependInt64(value)
+            return builder.EndVector()
+
+        def float_vector(builder, start, values):
+            start(builder, len(values))
+            for value in reversed(values):
+                builder.PrependFloat32(value)
+            return builder.EndVector()
+
+        def offset_vector(builder, start, values):
+            start(builder, len(values))
+            for value in reversed(values):
+                builder.PrependUOffsetTRelative(value)
+            return builder.EndVector()
+
+        def quant_params(builder, scale, zero_point):
+            scales = float_vector(
+                builder,
+                quant_schema.QuantizationParametersStartScaleVector,
+                [scale],
+            )
+            zero_points = int64_vector(
+                builder,
+                quant_schema.QuantizationParametersStartZeroPointVector,
+                [zero_point],
+            )
+            quant_schema.QuantizationParametersStart(builder)
+            quant_schema.QuantizationParametersAddScale(builder, scales)
+            quant_schema.QuantizationParametersAddZeroPoint(builder, zero_points)
+            quant_schema.QuantizationParametersAddQuantizedDimension(builder, 0)
+            return quant_schema.QuantizationParametersEnd(builder)
+
+        def tensor(builder, shape, parameters):
+            shape_vector = int32_vector(
+                builder, tensor_schema.TensorStartShapeVector, shape
+            )
+            tensor_schema.TensorStart(builder)
+            tensor_schema.TensorAddBuffer(builder, 0)
+            tensor_schema.TensorAddHasRank(builder, True)
+            tensor_schema.TensorAddShape(builder, shape_vector)
+            tensor_schema.TensorAddQuantization(builder, parameters)
+            tensor_schema.TensorAddType(builder, tensor_type.INT8)
+            return tensor_schema.TensorEnd(builder)
+
+        builder = flatbuffers.Builder(1024)
+        left_tensor = tensor(builder, [2, 8], quant_params(builder, 0.5, 3))
+        right_tensor = tensor(builder, [8], quant_params(builder, 0.25, 1))
+        output_tensor = tensor(builder, [2, 8], quant_params(builder, 1.0, 0))
+        add_options.AddOptionsStart(builder)
+        add_options.AddOptionsAddFusedActivationFunction(
+            builder, activation_type.RELU6
+        )
+        options = add_options.AddOptionsEnd(builder)
+        operator_inputs = int32_vector(
+            builder, operator_schema.OperatorStartInputsVector, [0, 1]
+        )
+        operator_outputs = int32_vector(
+            builder, operator_schema.OperatorStartOutputsVector, [2]
+        )
+        operator_schema.OperatorStart(builder)
+        operator_schema.OperatorAddOpcodeIndex(builder, 0)
+        operator_schema.OperatorAddInputs(builder, operator_inputs)
+        operator_schema.OperatorAddOutputs(builder, operator_outputs)
+        operator_schema.OperatorAddBuiltinOptionsType(
+            builder, builtin_options.AddOptions
+        )
+        operator_schema.OperatorAddBuiltinOptions(builder, options)
+        add_operator = operator_schema.OperatorEnd(builder)
+        tensors = offset_vector(
+            builder,
+            subgraph_schema.SubGraphStartTensorsVector,
+            [left_tensor, right_tensor, output_tensor],
+        )
+        operators = offset_vector(
+            builder,
+            subgraph_schema.SubGraphStartOperatorsVector,
+            [add_operator],
+        )
+        inputs = int32_vector(
+            builder, subgraph_schema.SubGraphStartInputsVector, [0, 1]
+        )
+        outputs = int32_vector(
+            builder, subgraph_schema.SubGraphStartOutputsVector, [2]
+        )
+        subgraph_schema.SubGraphStart(builder)
+        subgraph_schema.SubGraphAddTensors(builder, tensors)
+        subgraph_schema.SubGraphAddOperators(builder, operators)
+        subgraph_schema.SubGraphAddInputs(builder, inputs)
+        subgraph_schema.SubGraphAddOutputs(builder, outputs)
+        subgraph = subgraph_schema.SubGraphEnd(builder)
+        operator_code_schema.OperatorCodeStart(builder)
+        operator_code_schema.OperatorCodeAddDeprecatedBuiltinCode(
+            builder, builtin_operator.ADD
+        )
+        operator_code_schema.OperatorCodeAddBuiltinCode(
+            builder, builtin_operator.ADD
+        )
+        operator_code_schema.OperatorCodeAddVersion(builder, 1)
+        operator_code = operator_code_schema.OperatorCodeEnd(builder)
+        buffer_schema.BufferStart(builder)
+        empty_buffer = buffer_schema.BufferEnd(builder)
+        model_buffers = offset_vector(
+            builder, model_schema.ModelStartBuffersVector, [empty_buffer]
+        )
+        model_opcodes = offset_vector(
+            builder, model_schema.ModelStartOperatorCodesVector, [operator_code]
+        )
+        model_subgraphs = offset_vector(
+            builder, model_schema.ModelStartSubgraphsVector, [subgraph]
+        )
+        model_schema.ModelStart(builder)
+        model_schema.ModelAddBuffers(builder, model_buffers)
+        model_schema.ModelAddSubgraphs(builder, model_subgraphs)
+        model_schema.ModelAddOperatorCodes(builder, model_opcodes)
+        model_schema.ModelAddVersion(builder, 3)
+        model = model_schema.ModelEnd(builder)
+        builder.Finish(model, b"TFL3")
+        model_buffer = bytes(builder.Output())
+        model_type = getattr(tflite.Model, "Model", tflite.Model)
+        relax_module = from_tflite(
+            model_type.GetRootAsModel(model_buffer, 0)
+        )
+
+        descriptions: list[dict] = []
+
+        def artifact_callback(description: dict, _options: dict) -> dict:
+            descriptions.append(description)
+            return {
+                "entry_symbol": "test_tflite_qadd_entry",
+                "artifact_key": "test_tflite_qadd_artifact",
+                "c_source": "",
+                "runtime_input_count": len(description["inputs"]),
+                "runtime_output_count": 1,
+            }
+
+        partitioned = partition_for_transformer_npu(relax_module)
+        self.assertEqual(len(self._external_functions(partitioned)), 1)
+        previous = set_artifact_callback(artifact_callback)
+        try:
+            relax.transform.RunCodegen({"transformer_npu": {}})(partitioned)
+        finally:
+            set_artifact_callback(previous)
+        self.assertEqual(len(descriptions), 1)
+        self.assertEqual(
+            descriptions[0]["nodes"][0]["composite"],
+            "transformer_npu.qadd",
+        )
+
+    def test_qdq_add_with_clip_is_selected_as_one_partition(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        builder = relax.BlockBuilder()
+        left = relax.Var("left", relax.TensorType((8,), "int8"))
+        right = relax.Var("right", relax.TensorType((8,), "int8"))
+        with builder.function("main", [left, right]):
+            with builder.dataflow():
+                left_f32 = builder.emit(
+                    relax.op.dequantize(
+                        left,
+                        relax.const(np.float32(0.5)),
+                        relax.const(np.int32(3)),
+                        axis=0,
+                    )
+                )
+                right_f32 = builder.emit(
+                    relax.op.dequantize(
+                        right,
+                        relax.const(np.float32(0.25)),
+                        relax.const(np.int32(1)),
+                        axis=0,
+                    )
+                )
+                summed = builder.emit(relax.op.add(left_f32, right_f32))
+                clipped = builder.emit(relax.op.clip(summed, 0.0, 6.0))
+                output = builder.emit(
+                    relax.op.quantize(
+                        clipped,
+                        relax.const(np.float32(1.0)),
+                        relax.const(np.int32(0)),
+                        axis=0,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.qadd_clip", str(external[0]))
+
     def test_narrowing_matmul_remains_on_cpu(self) -> None:
         assert tvm is not None
         assert relax is not None

@@ -1349,6 +1349,70 @@ int test_complex(void)
         TEST_CHECK(test_read_tensor(&desc.dst, 0u, index,
                                     (int32_t)(4u + index * 2u)));
     }
+
+    {
+        static const int32_t qadd_src0[4] = {-10, 3, 20, 127};
+        static const int32_t qadd_src1[4] = {5, 10, -20, -128};
+        static const int32_t qadd_expected[4] = {-21, 25, -61, -128};
+        npu_qadd_params_t params = {
+            .magic = NPU_QADD_PARAMS_MAGIC,
+            .input0_offset = 3,
+            .input1_offset = -5,
+            .output_offset = -7,
+            .input0_multiplier = INT32_C(1073741824),
+            .input1_multiplier = INT32_C(1073741824),
+            .output_multiplier = INT32_C(1073741824),
+            .input0_shift = -1,
+            .input1_shift = 0,
+            .output_shift = -16,
+            .left_shift = 20,
+            .activation_min = INT8_MIN,
+            .activation_max = INT8_MAX,
+        };
+
+        memcpy(&test_l1[0x3800u], &params, sizeof(params));
+        desc = test_complex_base();
+        desc.length = 4u;
+        desc.valid_length = 4u;
+        desc.function = NPU_FUNC_ADD_RESCALE;
+        desc.scale_mode = NPU_SCALE_NONE;
+        desc.src0_scale = 0.0f;
+        desc.src1_scale = 0.0f;
+        desc.src2_scale = 0.0f;
+        desc.dst_scale = 0.0f;
+        desc.input_clip_min = 0.0f;
+        desc.input_clip_max = 0.0f;
+        desc.quantized_add = 1u;
+        desc.quant_params_addr = 0x3800u;
+        for (index = 0u; index < 4u; index++) {
+            TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                         qadd_src0[index]));
+            TEST_CHECK(test_write_tensor(&desc.src1, 0u, index,
+                                         qadd_src1[index]));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ADD_RESCALE,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        TEST_CHECK(test_complex_vector(&desc, qadd_expected, 4u));
+        params.magic = 0u;
+        memcpy(&test_l1[0x3800u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ADD_RESCALE,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+    }
+
+    desc = test_complex_base();
+    desc.length = 4u;
+    desc.valid_length = 4u;
+    desc.function = NPU_FUNC_ADD_RESCALE;
+    desc.src0_scale = 0.5f;
+    desc.src1_scale = 0.25f;
+    desc.dst_scale = 0.25f;
+    desc.input_clip_min = 0.0f;
+    desc.input_clip_max = 0.0f;
     for (index = 0u; index < 3u; index++) {
         TEST_CHECK(test_write_tensor(&desc.dst, 0u, index, 77));
     }

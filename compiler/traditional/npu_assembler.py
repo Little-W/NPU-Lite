@@ -1312,12 +1312,39 @@ def encode_complex_payload(
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
             raise fail(f"{location}.src1.dtype", "must match src0 dtype")
-        meta = (
-            (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 15)
-            | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 11)
-            | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 7)
-            | (DTYPE_CODES[destination_dtype] << 5)
-        )
+        qparams_value = common.get("quant_params")
+        if qparams_value is not None:
+            qparams = resolve_tensor(
+                qparams_value, tensors, f"{location}.quant_params"
+            )
+            qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+            if qparams_addr % 64:
+                raise fail(
+                    f"{location}.quant_params.addr",
+                    "integer ADD parameters must be 64-byte aligned",
+                )
+            if destination_dtype != source_dtype or source_dtype not in (
+                "int8",
+                "int16",
+            ):
+                raise fail(
+                    location,
+                    "integer ADD rescaling requires matching INT8 or INT16 tensors",
+                )
+            qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
+            broadcast = enum_value(
+                BROADCAST_CODES,
+                fields.get("src1_broadcast", "none"),
+                f"{location}.src1_broadcast",
+            )
+            meta = (qparams_ref << 3) | (broadcast << 1) | 1
+        else:
+            meta = (
+                (power2_exponent(fields.get("src0_scale", 1.0), f"{location}.src0_scale") << 15)
+                | (power2_exponent(fields.get("src1_scale", 1.0), f"{location}.src1_scale") << 11)
+                | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 7)
+                | (DTYPE_CODES[destination_dtype] << 5)
+            )
     payload = 0
     for value, lsb, width, name in (
         (src_ref, 64, 16, "src0"),

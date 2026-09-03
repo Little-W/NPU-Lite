@@ -702,6 +702,55 @@ class AssemblerTests(unittest.TestCase):
             _low, high = struct.unpack("<QQ", operation.command)
             self.assertEqual((high >> 58) & 0x3F, expected)
 
+    def test_add_rescale_encodes_integer_parameter_record(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "x": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
+                "bias": {"addr": 0x1100, "space": "l1", "dtype": "int8"},
+                "y": {"addr": 0x1200, "space": "l1", "dtype": "int8"},
+                "qparams": {
+                    "addr": 0x1800,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            },
+            "operations": [
+                {
+                    "name": "qadd",
+                    "engine": "complex",
+                    "opcode": "ADD_RESCALE",
+                    "fields": {
+                        "common": {
+                            "src0": "x",
+                            "src1": "bias",
+                            "dst": "y",
+                            "quant_params": "qparams",
+                        },
+                        "complex": {
+                            "rows": 2,
+                            "length": 8,
+                            "src1_broadcast": "feature",
+                        },
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        payload = operations[0].payload
+        meta = payload & ((1 << 19) - 1)
+        self.assertEqual((payload >> 64) & 0xFFFF, 0x100)
+        self.assertEqual((payload >> 48) & 0xFFFF, 0x110)
+        self.assertEqual((payload >> 32) & 0xFFFF, 0x120)
+        self.assertEqual(meta >> 3, 0x180)
+        self.assertEqual((meta >> 1) & 0x3, 3)
+        self.assertEqual(meta & 1, 1)
+
+        document["tensors"]["qparams"]["addr"] = 0x1810
+        with self.assertRaisesRegex(npu_assembler.CompileError, "64-byte aligned"):
+            npu_assembler.compile_document(document)
+
     def test_gather_nd_has_an_inline_p1_payload(self) -> None:
         document = {
             "schema_version": 1,

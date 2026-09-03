@@ -80,7 +80,128 @@ def int8_matmul_description() -> dict:
     }
 
 
+def int8_qadd_description() -> dict:
+    return {
+        "schema_version": 1,
+        "attrs": {
+            "Codegen": "transformer_npu",
+            "global_symbol": "fused_int8_qadd",
+        },
+        "inputs": [
+            {"name": "left", "shape": [2, 4], "dtype": "int8"},
+            {"name": "right", "shape": [2, 4], "dtype": "int8"},
+        ],
+        "constants": [],
+        "nodes": [
+            {
+                "name": "qadd",
+                "composite": "transformer_npu.qadd",
+                "op": "relax.add",
+                "inputs": ["left", "right"],
+                "outputs": [
+                    {"name": "output", "shape": [2, 4], "dtype": "int8"}
+                ],
+                "attrs": {
+                    "input0_scale": 0.5,
+                    "input0_zero_point": 3,
+                    "input1_scale": 0.25,
+                    "input1_zero_point": 1,
+                    "output_scale": 1.0,
+                    "output_zero_point": 0,
+                    "activation_min": 0,
+                    "activation_max": 6,
+                },
+            }
+        ],
+        "outputs": ["output"],
+    }
+
+
 class TvmAotCModelEndToEndTests(unittest.TestCase):
+    def test_fixed_point_add_runs_through_driver_and_cmodel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+
+        cmodel = REPOSITORY / "cmodel"
+        driver = REPOSITORY / "driver"
+        common = cmodel / "examples" / "common"
+        cmodel_library = cmodel / "build" / "libnpu_cmodel.a"
+        driver_library = driver / "build" / "libnpu_driver.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), "build/libnpu_cmodel.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [make, "-C", str(driver), "build/libnpu_driver.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_directory = Path(temporary)
+            callback = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=output_directory,
+                emit_raw=False,
+                embed_artifacts=False,
+            )
+            artifact = callback(int8_qadd_description(), {})
+            key = artifact["artifact_key"]
+            entry_symbol = artifact["entry_symbol"]
+            runner = output_directory / "tvm_qadd_cmodel_runner"
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-fno-fast-math",
+                    "-ffp-contract=off",
+                    "-fexcess-precision=standard",
+                    f"-DTEST_ENTRY_SYMBOL={entry_symbol}",
+                    "-DTEST_QADD=1",
+                    "-DTEST_INPUT_COLUMNS=4",
+                    "-DTEST_OUTPUT_COLUMNS=4",
+                    "-I",
+                    str(output_directory),
+                    "-I",
+                    str(driver / "include"),
+                    "-I",
+                    str(cmodel / "include"),
+                    "-I",
+                    str(common),
+                    str(ROOT / "tests" / "tvm_aot_cmodel_runner.c"),
+                    str(common / "cmodel_driver_backend.c"),
+                    str(output_directory / f"{key}_model.c"),
+                    str(output_directory / f"{key}.tvm_entry.c"),
+                    str(driver_library),
+                    str(cmodel_library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [str(runner)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "TVM AOT INT8 fixed-point Add: 8/8 outputs correct",
+                completed.stdout,
+            )
+
     def test_generated_aot_package_runs_through_driver_and_cmodel(
         self,
     ) -> None:
