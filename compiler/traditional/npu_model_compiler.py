@@ -699,23 +699,35 @@ def infer_graph(
                 raise fail(location, f"{operator.op_type} supports the last axis")
             output_dtype = source.dtype
             output_shapes = [source.shape]
-        elif kind == "layernorm":
-            require_count(operator, 3)
-            source, gamma, beta = inputs
+        elif kind in ("layernorm", "rmsnorm"):
+            require_count(operator, 3 if kind == "layernorm" else 2)
+            source, gamma = inputs[:2]
+            beta = inputs[2] if kind == "layernorm" else None
+            operation_name = "LayerNorm" if kind == "layernorm" else "RMSNorm"
             if len(source.shape) < 2:
-                raise fail(location, "LayerNorm input rank must be at least 2")
+                raise fail(
+                    location,
+                    f"{operation_name} input rank must be at least 2",
+                )
             axis = normalize_axis(
                 operator.attributes.get("axis", -1),
                 len(source.shape),
                 f"{location}.axis",
             )
             if axis != len(source.shape) - 1:
-                raise fail(location, "LayerNorm supports the last axis")
+                raise fail(location, f"{operation_name} supports the last axis")
             expected = (source.shape[-1],)
-            if gamma.shape != expected or beta.shape != expected:
-                raise fail(location, "gamma and beta must match the last dimension")
-            if source.dtype != gamma.dtype or source.dtype != beta.dtype:
-                raise fail(location, "LayerNorm tensors must use the same dtype")
+            if gamma.shape != expected:
+                raise fail(location, "gamma must match the last dimension")
+            if beta is not None and beta.shape != expected:
+                raise fail(location, "beta must match the last dimension")
+            if source.dtype != gamma.dtype or (
+                beta is not None and source.dtype != beta.dtype
+            ):
+                raise fail(
+                    location,
+                    f"{operation_name} tensors must use the same dtype",
+                )
             output_dtype = source.dtype
             output_shapes = [source.shape]
         elif kind == "reshape":
@@ -1426,9 +1438,47 @@ def prepare_constant_arena(
 ) -> tuple[ConstantArena, dict[int, str]]:
     arena = ConstantArena(target)
     matrix_requirements = matrix_constant_requirements(tensors, operators)
-    for tensor in tensors.values():
-        if tensor.kind != "constant":
+    norm_beta_by_gamma: dict[str, str] = {}
+    norm_gamma_by_beta: dict[str, str] = {}
+    for operator in operators:
+        if operator.op_type.lower() != "layernorm":
             continue
+        gamma_name, beta_name = operator.inputs[1:3]
+        if (
+            tensors[gamma_name].kind != "constant"
+            or tensors[beta_name].kind != "constant"
+        ):
+            continue
+        previous = norm_beta_by_gamma.setdefault(gamma_name, beta_name)
+        if previous != beta_name:
+            raise fail(
+                f"operator {operator.name}",
+                "LayerNorm gamma cannot use different beta tensors",
+            )
+        previous_gamma = norm_gamma_by_beta.setdefault(beta_name, gamma_name)
+        if previous_gamma != gamma_name:
+            raise fail(
+                f"operator {operator.name}",
+                "LayerNorm beta cannot be shared by different gamma tensors",
+            )
+
+    shared_roles = sorted(set(norm_beta_by_gamma) & set(norm_gamma_by_beta))
+    if shared_roles:
+        raise fail(
+            "constants",
+            "a LayerNorm parameter cannot be both gamma and beta: "
+            + ", ".join(shared_roles),
+        )
+    paired_names = set(norm_beta_by_gamma) | set(norm_gamma_by_beta)
+    incompatible = sorted(paired_names & set(matrix_requirements))
+    if incompatible:
+        raise fail(
+            "constants",
+            "LayerNorm parameters cannot also use Matrix-B layout: "
+            + ", ".join(incompatible),
+        )
+
+    def add_constant(tensor: TensorInfo) -> None:
         if tensor.name in matrix_requirements:
             rows, columns, values = matrix_requirements[tensor.name]
             arena.add_matrix_b(tensor, rows, columns, values)
@@ -1436,6 +1486,16 @@ def prepare_constant_arena(
         else:
             arena.add_linear(tensor)
             tensor.layout = "linear"
+
+    for tensor in tensors.values():
+        if tensor.kind != "constant":
+            continue
+        if tensor.name in paired_names:
+            continue
+        add_constant(tensor)
+    for gamma_name, beta_name in norm_beta_by_gamma.items():
+        add_constant(tensors[gamma_name])
+        add_constant(tensors[beta_name])
     for plan in (direct_plans or {}).values():
         weight = tensors[plan.weight_name]
         assert weight.data is not None
@@ -4587,6 +4647,7 @@ def lower_simple_operator(
         "tanh",
         "silu",
         "layernorm",
+        "rmsnorm",
     ):
         source = sources[0]
         rows, length = vector_dimensions(source.shape)
@@ -4598,6 +4659,7 @@ def lower_simple_operator(
             "tanh": "tanh",
             "silu": "silu",
             "layernorm": "layernorm",
+            "rmsnorm": "rmsnorm",
         }[kind]
         common: dict[str, Any] = {
             "src0": source.name,
@@ -4608,10 +4670,12 @@ def lower_simple_operator(
             "internal_fp32_enable": True,
         }
         reads = [source.name]
-        if kind == "layernorm":
+        if kind in ("layernorm", "rmsnorm"):
             common["src1"] = sources[1].name
+            reads.append(sources[1].name)
+        if kind == "layernorm":
             common["src2"] = sources[2].name
-            reads.extend((sources[1].name, sources[2].name))
+            reads.append(sources[2].name)
         complex_fields = {
             "rows": rows,
             "length": length,
@@ -4630,7 +4694,7 @@ def lower_simple_operator(
                     operator.attributes.get("gamma_scale", 1.0),
                     f"operator {operator.name}.gamma_scale",
                 )
-                if kind == "layernorm"
+                if kind in ("layernorm", "rmsnorm")
                 else 0.0
             ),
             "src2_scale": (
@@ -4650,12 +4714,12 @@ def lower_simple_operator(
                     operator.attributes.get("epsilon", 1e-5),
                     f"operator {operator.name}.epsilon",
                 )
-                if kind == "layernorm"
+                if kind in ("layernorm", "rmsnorm")
                 else 0.0
             ),
             "input_clip_min": (
                 0.0
-                if kind == "layernorm"
+                if kind in ("layernorm", "rmsnorm")
                 else parse_float(
                     operator.attributes.get("clip_min", -16.0),
                     f"operator {operator.name}.clip_min",
@@ -4663,14 +4727,14 @@ def lower_simple_operator(
             ),
             "input_clip_max": (
                 0.0
-                if kind == "layernorm"
+                if kind in ("layernorm", "rmsnorm")
                 else parse_float(
                     operator.attributes.get("clip_max", 16.0),
                     f"operator {operator.name}.clip_max",
                 )
             ),
             "scratch_request_elems": (
-                length if kind in ("softmax", "layernorm") else 0
+                length if kind in ("softmax", "layernorm", "rmsnorm") else 0
             ),
         }
         return [
@@ -4678,7 +4742,7 @@ def lower_simple_operator(
                 name=operator.name,
                 engine="complex",
                 opcode="SOFTMAX" if kind == "softmax" else (
-                    "NORM" if kind == "layernorm" else "ACT"
+                    "NORM" if kind in ("layernorm", "rmsnorm") else "ACT"
                 ),
                 reads=tuple(reads),
                 writes=(destination.name,),

@@ -14,7 +14,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 NPU_DIR = SCRIPT_DIR.parents[2]
-COMPILER_DIR = NPU_DIR / "compiler"
+COMPILER_DIR = NPU_DIR / "compiler" / "traditional"
 sys.path.insert(0, str(COMPILER_DIR))
 
 import npu_model_compiler as compiler  # noqa: E402

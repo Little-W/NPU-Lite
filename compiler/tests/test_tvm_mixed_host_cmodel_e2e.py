@@ -66,7 +66,7 @@ def _build_mixed_module():
     builder = relax.BlockBuilder()
     input_tensor = relax.Var(
         "input",
-        relax.TensorStructInfo((2, 3), "int8"),
+        relax.TensorType((2, 3), "int8"),
     )
     weight = relax.const(WEIGHT)
     bias = relax.const(BIAS)
@@ -101,26 +101,7 @@ def _run_command(command: list[str]) -> None:
 
 
 def _tvm_runtime_libraries() -> list[Path]:
-    candidates = [
-        Path(path).resolve()
-        for path in tvm.libinfo.find_lib_path()
-    ]
-    runtime = [
-        path
-        for path in candidates
-        if "tvm_runtime" in path.name
-    ]
-    if not runtime:
-        runtime = [
-            path
-            for path in candidates
-            if path.name.startswith(("libtvm.", "tvm."))
-        ]
-    if not runtime:
-        raise RuntimeError(
-            "TVM runtime library was not found beside the imported package"
-        )
-    return list(dict.fromkeys(runtime))
+    return [Path(tvm.libinfo.find_libtvm_runtime()).resolve()]
 
 
 def _make_joint_fcompile(

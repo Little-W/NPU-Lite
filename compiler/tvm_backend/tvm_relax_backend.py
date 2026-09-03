@@ -48,7 +48,7 @@ class RelaxBackendError(ValueError):
 
 @dataclass(frozen=True)
 class RelaxTensorSpec:
-    """Static tensor information copied from Relax TensorStructInfo."""
+    """Static tensor information copied from a Relax tensor type."""
 
     name: str
     shape: tuple[int, ...]
@@ -221,7 +221,32 @@ _OP_ALIASES = {
     "relu": "ReLU",
     "tanh": "Tanh",
     "sigmoid": "Sigmoid",
+    "softmax": "Softmax",
+    "gelu": "GELU",
+    "silu": "SiLU",
+    "layer_norm": "LayerNorm",
+    "layernorm": "LayerNorm",
+    "rms_norm": "RMSNorm",
+    "rmsnorm": "RMSNorm",
 }
+
+_ACTIVATION_OPS = frozenset(("GELU", "SiLU", "Tanh", "Sigmoid"))
+_NORMALIZATION_OPS = frozenset(("LayerNorm", "RMSNorm"))
+
+
+def _last_axis(value: Any, rank: int, location: str) -> int:
+    """Normalize a serialized one-axis Relax reduction to the final axis."""
+
+    raw = value
+    if isinstance(raw, list):
+        if len(raw) != 1:
+            raise _error(location, "must contain exactly one axis")
+        raw = raw[0]
+    axis = _integer(raw, location, -rank, rank - 1)
+    normalized = axis if axis >= 0 else rank + axis
+    if normalized != rank - 1:
+        raise _error(location, "must select the last tensor axis")
+    return normalized
 
 
 def _canonical_op(value: Any, location: str) -> str:
@@ -237,14 +262,7 @@ def _canonical_op(value: Any, location: str) -> str:
     if key not in _OP_ALIASES:
         supported = ", ".join(
             f"{CODEGEN_NAME}.{name}"
-            for name in (
-                "matmul",
-                "add",
-                "mul",
-                "relu",
-                "tanh",
-                "sigmoid",
-            )
+            for name in sorted(_OP_ALIASES)
         )
         raise _error(location, f"unsupported call {raw!r}; supported: {supported}")
     return _OP_ALIASES[key]
@@ -386,6 +404,19 @@ def _node_attributes(
         "Add": {"saturate_enable", "scale"},
         "Mul": {"out_dtype", "output_dtype"},
         "ReLU": {"scale"},
+        "Softmax": {"axis", "input_scale", "output_scale"},
+        "GELU": {
+            "input_scale",
+            "output_scale",
+            "clip_min",
+            "clip_max",
+        },
+        "SiLU": {
+            "input_scale",
+            "output_scale",
+            "clip_min",
+            "clip_max",
+        },
         "Tanh": {
             "input_scale",
             "output_scale",
@@ -397,6 +428,25 @@ def _node_attributes(
             "output_scale",
             "clip_min",
             "clip_max",
+        },
+        "LayerNorm": {
+            "axis",
+            "axes",
+            "epsilon",
+            "center",
+            "scale",
+            "input_scale",
+            "gamma_scale",
+            "beta_scale",
+            "output_scale",
+        },
+        "RMSNorm": {
+            "axis",
+            "axes",
+            "epsilon",
+            "input_scale",
+            "gamma_scale",
+            "output_scale",
         },
     }[op_type]
     unknown = sorted(set(attrs) - allowed)
@@ -475,9 +525,50 @@ def _node_attributes(
                 "wraparound addition is not encoded by the current "
                 "NPU vector instruction",
             )
-    elif op_type in ("Tanh", "Sigmoid"):
+    elif op_type in _ACTIVATION_OPS:
         if "input_scale" not in attrs and source[0].scale is not None:
             attrs["input_scale"] = source[0].scale
+        if "output_scale" not in attrs and destination.scale is not None:
+            attrs["output_scale"] = destination.scale
+    elif op_type == "Softmax":
+        attrs["axis"] = _last_axis(
+            attrs.get("axis", -1),
+            len(source[0].shape),
+            f"{location}.attrs.axis",
+        )
+        if "input_scale" not in attrs and source[0].scale is not None:
+            attrs["input_scale"] = source[0].scale
+        if "output_scale" not in attrs and destination.scale is not None:
+            attrs["output_scale"] = destination.scale
+    elif op_type in _NORMALIZATION_OPS:
+        if "axis" in attrs and "axes" in attrs:
+            raise _error(
+                f"{location}.attrs",
+                "axis and axes cannot both be present",
+            )
+        attrs["axis"] = _last_axis(
+            attrs.pop("axes", attrs.pop("axis", -1)),
+            len(source[0].shape),
+            f"{location}.attrs.axes",
+        )
+        if op_type == "LayerNorm":
+            for field in ("center", "scale"):
+                value = attrs.pop(field, True)
+                if value is not True:
+                    raise _error(
+                        f"{location}.attrs.{field}",
+                        "must be true for the NPU LayerNorm operation",
+                    )
+        if "input_scale" not in attrs and source[0].scale is not None:
+            attrs["input_scale"] = source[0].scale
+        if "gamma_scale" not in attrs and source[1].scale is not None:
+            attrs["gamma_scale"] = source[1].scale
+        if (
+            op_type == "LayerNorm"
+            and "beta_scale" not in attrs
+            and source[2].scale is not None
+        ):
+            attrs["beta_scale"] = source[2].scale
         if "output_scale" not in attrs and destination.scale is not None:
             attrs["output_scale"] = destination.scale
     elif op_type == "ReLU":
@@ -486,6 +577,8 @@ def _node_attributes(
     for field in (
         "scale",
         "input_scale",
+        "gamma_scale",
+        "beta_scale",
         "output_scale",
         "clip_min",
         "clip_max",
@@ -495,10 +588,16 @@ def _node_attributes(
                 attrs[field],
                 f"{location}.attrs.{field}",
             )
-    for field in ("scale", "input_scale", "output_scale"):
+    for field in (
+        "scale",
+        "input_scale",
+        "gamma_scale",
+        "beta_scale",
+        "output_scale",
+    ):
         if field in attrs and attrs[field] <= 0.0:
             raise _error(f"{location}.attrs.{field}", "must be positive")
-    if op_type in ("Tanh", "Sigmoid"):
+    if op_type in _ACTIVATION_OPS:
         for field in ("input_scale", "output_scale"):
             value = attrs.get(field, 1.0)
             try:
@@ -520,6 +619,58 @@ def _node_attributes(
                 f"{location}.attrs",
                 "activation clip must be ±16, ±8, ±4, or ±2",
             )
+    if op_type == "Softmax":
+        for field in ("input_scale", "output_scale"):
+            value = attrs.get(field, 1.0)
+            try:
+                npu_assembler.power2_exponent(
+                    value,
+                    f"{location}.attrs.{field}",
+                )
+            except npu_assembler.CompileError as error:
+                raise _error(
+                    f"{location}.attrs.{field}",
+                    "must equal 2^e with e in -8..7",
+                ) from error
+    if op_type in _NORMALIZATION_OPS:
+        epsilon = _float(
+            attrs.get("epsilon", 1.0e-5),
+            f"{location}.attrs.epsilon",
+        )
+        try:
+            npu_assembler.epsilon_profile(
+                epsilon,
+                f"{location}.attrs.epsilon",
+            )
+        except npu_assembler.CompileError as error:
+            raise _error(
+                f"{location}.attrs.epsilon",
+                "must be 1e-5, 1e-6, 1e-3, or 1e-4",
+            ) from error
+        attrs["epsilon"] = epsilon
+        for field in ("input_scale", "gamma_scale", "output_scale"):
+            value = attrs.get(field, 1.0)
+            try:
+                npu_assembler.power2_exponent(
+                    value,
+                    f"{location}.attrs.{field}",
+                )
+            except npu_assembler.CompileError as error:
+                raise _error(
+                    f"{location}.attrs.{field}",
+                    "must equal 2^e with e in -8..7",
+                ) from error
+        if op_type == "LayerNorm":
+            try:
+                npu_assembler.power2_exponent(
+                    attrs.get("beta_scale", 1.0),
+                    f"{location}.attrs.beta_scale",
+                )
+            except npu_assembler.CompileError as error:
+                raise _error(
+                    f"{location}.attrs.beta_scale",
+                    "must equal 2^e with e in -8..7",
+                ) from error
     return attrs
 
 
@@ -530,7 +681,19 @@ def _validate_node(
     constants: set[str],
     location: str,
 ) -> None:
-    expected_inputs = 1 if op_type in ("ReLU", "Tanh", "Sigmoid") else 2
+    expected_inputs = {
+        "MatMul": 2,
+        "Add": 2,
+        "Mul": 2,
+        "ReLU": 1,
+        "Softmax": 1,
+        "GELU": 1,
+        "SiLU": 1,
+        "Tanh": 1,
+        "Sigmoid": 1,
+        "LayerNorm": 3,
+        "RMSNorm": 2,
+    }[op_type]
     if len(source) != expected_inputs:
         raise _error(
             f"{location}.inputs",
@@ -596,10 +759,41 @@ def _validate_node(
 
     source_spec = source[0]
     if source_spec.dtype not in SUPPORTED_DATA_DTYPES:
-        raise _error(
-            location,
-            f"{op_type} input must use int8 or int16",
-        )
+        raise _error(location, f"{op_type} input must use int8 or int16")
+    if op_type in _NORMALIZATION_OPS:
+        gamma = source[1]
+        if gamma.name not in constants:
+            raise _error(
+                f"{location}.inputs[1]",
+                "normalization gamma must be a serialized constant",
+            )
+        if gamma.shape != (source_spec.shape[-1],):
+            raise _error(
+                f"{location}.inputs[1]",
+                "gamma must have the final-axis shape",
+            )
+        if gamma.dtype != source_spec.dtype:
+            raise _error(
+                f"{location}.inputs[1]",
+                "gamma dtype must match the input dtype",
+            )
+        if op_type == "LayerNorm":
+            beta = source[2]
+            if beta.name not in constants:
+                raise _error(
+                    f"{location}.inputs[2]",
+                    "LayerNorm beta must be a serialized constant",
+                )
+            if beta.shape != (source_spec.shape[-1],):
+                raise _error(
+                    f"{location}.inputs[2]",
+                    "beta must have the final-axis shape",
+                )
+            if beta.dtype != source_spec.dtype:
+                raise _error(
+                    f"{location}.inputs[2]",
+                    "beta dtype must match the input dtype",
+                )
     if (
         destination.shape != source_spec.shape
         or destination.dtype != source_spec.dtype
@@ -627,6 +821,9 @@ def relax_function_to_model_document(
       output tensor records.  Composite names use ``transformer_npu.*``.
       ``transformer_npu.mul`` denotes widening INT8/INT16 multiplication with
       an INT32 result; a same-dtype Relax multiply is not equivalent.
+      The supported calls cover Matrix, Vector and Complex operations:
+      MatMul, Add, Mul, ReLU, Sigmoid, Tanh, GELU, SiLU, Softmax,
+      LayerNorm and RMSNorm.
     * ``outputs`` names the function result tensors.
     """
 

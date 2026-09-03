@@ -35,8 +35,8 @@ TVM_MODEL_BUILD := $(TVM_MODEL_RTL_ROOT)/rtl_build
 TVM_MODEL_REPORTS := $(TVM_MODEL_RTL_ROOT)/reports
 TVM_MODEL_NAMES := transformer rnn gru lstm cnn direct_gemm
 TVM_PYTHONPATH := \
-	$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm-v0.24.0/python:$(PROJECT_ROOT)/compiler/tvm_backend:$(PROJECT_ROOT)/compiler/traditional:$(PROJECT_ROOT)/compiler
-TVM_LD_LIBRARY_PATH := $(PROJECT_ROOT)/.work/tvm_v024_build/lib
+	$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(PROJECT_ROOT)/compiler/tvm_backend:$(PROJECT_ROOT)/compiler/traditional:$(PROJECT_ROOT)/compiler
+TVM_LD_LIBRARY_PATH := $(PROJECT_ROOT)/.work/tvm_build/lib
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.

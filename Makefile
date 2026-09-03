@@ -1,6 +1,9 @@
 PROJECT_ROOT := $(abspath .)
 TRADITIONAL_COMPILER_DIR := $(PROJECT_ROOT)/compiler/traditional
 TVM_COMPILER_DIR := $(PROJECT_ROOT)/compiler/tvm_backend
+TVM_PYTHON_SITE = $(shell conda run -n tf_2_18 python -S -c \
+	"import sysconfig; print(sysconfig.get_paths()['purelib'])" \
+	2>/dev/null | sed -n '/./p' | tail -n 1)
 TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
 $(shell mkdir -p "$(TEMP_ROOT)")
 export TMPDIR := $(TEMP_ROOT)
@@ -36,9 +39,10 @@ million-transformer-test:
 tvm-aot-test:
 	conda run -n tf_2_18 env \
 		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
-		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm-v0.24.0/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler" \
-		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_v024_build/lib" \
-		python -m unittest \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S -m unittest \
+			compiler.tests.test_tvm_relax_partition \
 			compiler.tests.test_tvm_static_aot \
 			compiler.tests.test_tvm_mixed_host_cmodel_e2e \
 			compiler.tests.test_tvm_large_matrix_cmodel_e2e \

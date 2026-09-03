@@ -43,8 +43,6 @@ class StaticAotError(ValueError):
 
 
 _C_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_TVM_VERSION = re.compile(r"^([0-9]+)\.([0-9]+)(?:\.|$)")
-_SUPPORTED_TVM_MAJOR_MINOR = (0, 24)
 _WORKSPACE_ALIGNMENT = 64
 _C_TYPES = {
     "int8": "int8_t",
@@ -72,23 +70,6 @@ _STATIC_ROOT_OUTPUT_NAMES = (
     "tvm_static_model_static_aot.c",
     "tvm_static_model_static_aot.h",
 )
-
-
-def _require_supported_tvm_version(tvm: Any) -> str:
-    """Reject TVM releases whose TIR API is not covered by this exporter."""
-
-    version = getattr(tvm, "__version__", None)
-    match = _TVM_VERSION.match(version) if isinstance(version, str) else None
-    if match is None:
-        raise StaticAotError(
-            "TVM 0.24.x is required; the imported TVM version is unavailable"
-        )
-    major_minor = (int(match.group(1)), int(match.group(2)))
-    if major_minor != _SUPPORTED_TVM_MAJOR_MINOR:
-        raise StaticAotError(
-            f"TVM 0.24.x is required; found TVM {version}"
-        )
-    return version
 
 
 def _require_identifier(value: Any, location: str) -> str:
@@ -937,6 +918,7 @@ def _standalone_cpu_source(source: str) -> str:
         '#include "tvm/runtime/base.h"',
         '#include "tvm/runtime/c_backend_api.h"',
         '#include "tvm/ffi/c_api.h"',
+        '#include "tvm/ffi/extra/c_env_api.h"',
         "#define TVM_EXPORTS",
         "void* __tvm_ffi_",
     )
@@ -970,7 +952,7 @@ def _standalone_cpu_source(source: str) -> str:
 
 
 def _raw_cpu_pipeline(tvm):
-    """Return the TVM v0.24 scalar CPU pipeline without a packed-function ABI."""
+    """Return the scalar CPU pipeline without a packed-function ABI."""
 
     from tvm import s_tir, tirx
 
@@ -981,7 +963,7 @@ def _raw_cpu_pipeline(tvm):
             s_tir.transform.PlanAndUpdateBufferAllocationLocation(),
             s_tir.transform.ConvertBlocksToOpaque(),
             s_tir.transform.LowerMatchBuffer(),
-            tirx.transform.Simplify(),
+            tirx.transform.StmtSimplify(),
             s_tir.transform.LowerOpaqueBlock(),
             tirx.transform.FlattenBuffer(),
             tirx.transform.BF16ComputeLegalize(),
@@ -990,7 +972,7 @@ def _raw_cpu_pipeline(tvm):
             s_tir.transform.InjectVirtualThread(),
             tirx.transform.StorageRewrite(),
             tirx.transform.UnrollLoop(),
-            tirx.transform.Simplify(),
+            tirx.transform.StmtSimplify(),
             tirx.transform.RemoveNoOp(),
             s_tir.transform.RewriteUnsafeSelect(),
             tirx.transform.CommonSubexprElim(),
@@ -1027,21 +1009,29 @@ def _externalize_cpu_primfunc(tvm, function):
         ["tirx.SBlock"],
     )
     parameters = []
+    declarations = []
+
+    def external_pointer(buffer, name):
+        pointer = tvm.ir.Var(
+            f"{name}_data",
+            tvm.tirx.buffer_data_pointer_type(buffer),
+        )
+        parameters.append(pointer)
+        declarations.append(tvm.tirx.DeclBuffer(buffer, data=pointer))
+
     for parameter in function.params:
-        try:
-            buffer = function.buffer_map[parameter]
-        except KeyError as error:
+        if not tvm.tirx.is_buffer_var(parameter):
             raise StaticAotError(
-                "CPU PrimFunc has a parameter without a buffer binding"
-            ) from error
-        parameters.append(buffer.data)
+                "CPU PrimFunc scalar parameters are unsupported"
+            )
+        external_pointer(parameter, parameter.name)
 
     scratch: list[CpuScratch] = []
-    seen_data: set[Any] = set(parameters)
+    seen_buffers: set[Any] = set(function.params)
     for index, buffer in enumerate(scratch_buffers):
-        if buffer.data in seen_data:
+        if buffer in seen_buffers:
             continue
-        seen_data.add(buffer.data)
+        seen_buffers.add(buffer)
         scope = str(buffer.scope())
         if scope not in {"", "global"}:
             raise StaticAotError(
@@ -1063,7 +1053,7 @@ def _externalize_cpu_primfunc(tvm, function):
             shape.append(value)
         dtype = str(buffer.dtype)
         _dtype_bits(dtype)
-        parameters.append(buffer.data)
+        external_pointer(buffer, str(buffer.name) or f"scratch_{index}")
         scratch.append(
             CpuScratch(
                 name=str(buffer.name) or f"scratch_{index}",
@@ -1072,11 +1062,11 @@ def _externalize_cpu_primfunc(tvm, function):
             )
         )
 
+    body = tvm.tirx.SeqStmt([*declarations, body])
     raw_function = tvm.tirx.PrimFunc(
         parameters,
         body,
         function.ret_type,
-        {},
         function.attrs,
         function.span,
     )
@@ -1084,15 +1074,15 @@ def _externalize_cpu_primfunc(tvm, function):
 
 
 def _tensor_descriptor(expr: Any, location: str) -> tuple[tuple[int, ...], str]:
-    """Read one positive static TensorStructInfo without importing TVM globally."""
+    """Read one positive static tensor type without importing TVM globally."""
 
     import tvm
-    from tvm.relax import TensorStructInfo
+    from tvm.relax import TensorType
 
-    sinfo = getattr(expr, "struct_info", None)
-    if not isinstance(sinfo, TensorStructInfo) or sinfo.shape is None:
-        raise StaticAotError(f"{location} must have TensorStructInfo")
-    values = getattr(sinfo.shape, "values", None)
+    tensor_type = getattr(expr, "ty", None)
+    if not isinstance(tensor_type, TensorType) or tensor_type.shape is None:
+        raise StaticAotError(f"{location} must have a tensor type")
+    values = getattr(tensor_type.shape, "values", None)
     if values is None:
         raise StaticAotError(f"{location} must have a static shape")
     shape: list[int] = []
@@ -1103,7 +1093,7 @@ def _tensor_descriptor(expr: Any, location: str) -> tuple[tuple[int, ...], str]:
         if value <= 0:
             raise StaticAotError(f"{location} has a non-positive dimension")
         shape.append(value)
-    dtype = str(sinfo.dtype)
+    dtype = str(tensor_type.dtype)
     _dtype_bits(dtype)
     return tuple(shape), dtype
 
@@ -1189,7 +1179,7 @@ def _extract_static_plan(
     for index, param in enumerate(main.params):
         add_tensor(
             param,
-            param.name_hint or f"input_{index}",
+            param.name or f"input_{index}",
             "input",
             index=index,
         )
@@ -1246,7 +1236,7 @@ def _extract_static_plan(
             )
         output_id = add_tensor(
             binding.var,
-            binding.var.name_hint or f"value_{len(steps)}",
+            binding.var.name or f"value_{len(steps)}",
             "workspace",
         )
         if isinstance(value.op, GlobalVar):
@@ -1323,7 +1313,7 @@ def _extract_static_plan(
             raise StaticAotError(
                 "CPU PrimFunc must receive input buffers followed by one output buffer"
             )
-        if any(str(param.dtype) != "handle" for param in prim_func.params):
+        if any(not tvm.tirx.is_buffer_var(param) for param in prim_func.params):
             raise StaticAotError("CPU PrimFunc scalar parameters are unsupported")
         symbol_attr = prim_func.attrs.get("global_symbol", None)
         symbol = str(symbol_attr) if symbol_attr is not None else value.args[0].name_hint
@@ -1340,7 +1330,7 @@ def _extract_static_plan(
         scratch_ids: list[str] = []
         for scratch_index, scratch in enumerate(cpu_scratch[value.args[0]]):
             scratch_id = unique_id(
-                f"{binding.var.name_hint or symbol}_{scratch.name}_"
+                f"{binding.var.name or symbol}_{scratch.name}_"
                 f"scratch_{scratch_index}"
             )
             scratch_row = {
@@ -1425,7 +1415,6 @@ def compile_relax_static_aot(
             "TVM with the transformer_npu Relax backend is required"
         ) from error
 
-    tvm_version = _require_supported_tvm_version(tvm)
     source = Path(input_path).read_text(encoding="utf-8")
     module = tvm.ir.load_json(source)
     if not isinstance(module, tvm.IRModule):
@@ -1473,10 +1462,14 @@ def compile_relax_static_aot(
                 "tirx.disable_cse_tir": False,
             }
         ):
-            cpu_module = tvm.tirx.build(
-                tir_module,
-                target=tvm.target.Target("c"),
-                pipeline=_raw_cpu_pipeline(tvm),
+            target = tvm.target.Target("c")
+            lowered_module = tvm.tirx.transform.BindTarget(target)(tir_module)
+            lowered_module = _raw_cpu_pipeline(tvm)(lowered_module)
+            lowered_module = tvm.tirx.transform.LowerTVMBuiltin()(lowered_module)
+            lowered_module = tvm.tirx.transform.LowerIntrin()(lowered_module)
+            cpu_module = tvm.target.codegen.build_module(
+                lowered_module,
+                target,
             )
         if getattr(cpu_module, "imported_modules", ()):
             raise StaticAotError("CPU source unexpectedly contains device modules")
@@ -1498,7 +1491,6 @@ def compile_relax_static_aot(
         "format_version": 1,
         "input": Path(input_path).name,
         "input_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
-        "tvm_version": tvm_version,
         "execution_mode": "fixed_shape_straight_line_c",
         "model_manifest": "tvm_static_model.static_manifest.json",
         "npu_directory": "npu",

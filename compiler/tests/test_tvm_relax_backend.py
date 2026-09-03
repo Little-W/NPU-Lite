@@ -307,6 +307,126 @@ class TvmRelaxBackendTests(unittest.TestCase):
             )
         )
 
+    def test_complex_math_family_lowers_to_npu_tasks(self) -> None:
+        description = external_function(
+            symbol="fused_complex_math_family",
+            inputs=[tensor("x", [2, 8], "int8", scale=0.015625)],
+            constants=[
+                {
+                    **tensor("gamma", [8], "int8", scale=0.015625),
+                    "data": [1] * 8,
+                },
+                {
+                    **tensor("beta", [8], "int8", scale=0.015625),
+                    "data": [0] * 8,
+                },
+            ],
+            nodes=[
+                {
+                    "name": "softmax",
+                    "composite": "transformer_npu.softmax",
+                    "op": "relax.nn.softmax",
+                    "inputs": ["x"],
+                    "outputs": [
+                        tensor("softmax_out", [2, 8], "int8", scale=0.015625)
+                    ],
+                },
+                {
+                    "name": "gelu",
+                    "composite": "transformer_npu.gelu",
+                    "op": "relax.nn.gelu",
+                    "inputs": ["softmax_out"],
+                    "outputs": [
+                        tensor("gelu_out", [2, 8], "int8", scale=0.015625)
+                    ],
+                },
+                {
+                    "name": "silu",
+                    "composite": "transformer_npu.silu",
+                    "op": "relax.nn.silu",
+                    "inputs": ["gelu_out"],
+                    "outputs": [
+                        tensor("silu_out", [2, 8], "int8", scale=0.015625)
+                    ],
+                },
+                {
+                    "name": "layernorm",
+                    "composite": "transformer_npu.layernorm",
+                    "op": "relax.nn.layer_norm",
+                    "inputs": ["silu_out", "gamma", "beta"],
+                    "outputs": [
+                        tensor(
+                            "layernorm_out",
+                            [2, 8],
+                            "int8",
+                            scale=0.015625,
+                        )
+                    ],
+                    "attrs": {"axes": [-1], "epsilon": 1.0e-5},
+                },
+                {
+                    "name": "rmsnorm",
+                    "composite": "transformer_npu.rmsnorm",
+                    "op": "relax.nn.rms_norm",
+                    "inputs": ["layernorm_out", "gamma"],
+                    "outputs": [
+                        tensor("output", [2, 8], "int8", scale=0.015625)
+                    ],
+                    "attrs": {"axes": [-1], "epsilon": 1.0e-5},
+                },
+            ],
+            outputs=["output"],
+        )
+        result = tvm_relax_backend.compile_relax_function(description)
+        tasks = {
+            task.name: task
+            for task in result.tasks
+            if task.name
+            in {"softmax", "gelu", "silu", "layernorm", "rmsnorm"}
+        }
+        self.assertEqual(
+            [tasks[name].opcode for name in (
+                "softmax", "gelu", "silu", "layernorm", "rmsnorm"
+            )],
+            ["SOFTMAX", "ACT", "ACT", "NORM", "NORM"],
+        )
+        self.assertEqual(
+            tasks["rmsnorm"].descriptor["complex"]["function"],
+            "rmsnorm",
+        )
+        self.assertEqual(
+            [
+                item.name
+                for item in result.assembled_operations
+                if item.name
+                in {"softmax", "gelu", "silu", "layernorm", "rmsnorm"}
+            ],
+            ["softmax", "gelu", "silu", "layernorm", "rmsnorm"],
+        )
+
+    def test_rmsnorm_rejects_nonconstant_gamma(self) -> None:
+        description = external_function(
+            inputs=[
+                tensor("x", [2, 8], "int8"),
+                tensor("gamma", [8], "int8"),
+            ],
+            constants=[],
+            nodes=[
+                {
+                    "name": "rmsnorm",
+                    "op": "relax.nn.rms_norm",
+                    "inputs": ["x", "gamma"],
+                    "outputs": [tensor("output", [2, 8], "int8")],
+                }
+            ],
+            outputs=["output"],
+        )
+        with self.assertRaisesRegex(
+            tvm_relax_backend.RelaxBackendError,
+            "normalization gamma must be a serialized constant",
+        ):
+            tvm_relax_backend.compile_relax_function(description)
+
     def test_widening_mul_emits_vector_mul_with_int32_output(self) -> None:
         for dtype, source_stride in (("int8", 1), ("int16", 2)):
             with self.subTest(dtype=dtype):
@@ -682,8 +802,8 @@ typedef struct {
             constants=[],
             nodes=[
                 {
-                    "name": "unsupported_softmax",
-                    "op": "relax.nn.softmax",
+                    "name": "unsupported_exp",
+                    "op": "relax.exp",
                     "inputs": ["x"],
                     "outputs": [tensor("output", [1, 8], "int8")],
                 }
@@ -692,7 +812,7 @@ typedef struct {
         )
         with self.assertRaisesRegex(
             tvm_relax_backend.RelaxBackendError,
-            "nodes\\[0\\]\\.op: unsupported call 'relax.nn.softmax'",
+            "nodes\\[0\\]\\.op: unsupported call 'relax.exp'",
         ) as context:
             tvm_relax_backend.relax_function_to_model_document(description)
         self.assertIn("transformer_npu.matmul", str(context.exception))

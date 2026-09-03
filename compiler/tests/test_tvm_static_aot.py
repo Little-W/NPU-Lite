@@ -291,25 +291,7 @@ class TvmStaticAotTests(unittest.TestCase):
         ):
             tvm_static_aot_compiler.validate_static_plan(base)
 
-    def test_version_check_and_stale_output_cleanup(self) -> None:
-        class FakeTvm:
-            def __init__(self, version: str) -> None:
-                self.__version__ = version
-
-        self.assertEqual(
-            tvm_static_aot_compiler._require_supported_tvm_version(
-                FakeTvm("0.24.0")
-            ),
-            "0.24.0",
-        )
-        with self.assertRaisesRegex(
-            tvm_static_aot_compiler.StaticAotError,
-            "0.24.x is required",
-        ):
-            tvm_static_aot_compiler._require_supported_tvm_version(
-                FakeTvm("0.25.0")
-            )
-
+    def test_stale_output_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary)
             unrelated = output_dir / "keep.txt"
@@ -614,7 +596,7 @@ class TvmRealStaticAotTests(unittest.TestCase):
         builder = relax.BlockBuilder()
         input_tensor = relax.Var(
             "input",
-            relax.TensorStructInfo(shape, "float32"),
+            relax.TensorType(shape, "float32"),
         )
         weight = relax.const(
             np.linspace(0.5, 1.5, shape[1], dtype="float32")
@@ -647,7 +629,6 @@ class TvmRealStaticAotTests(unittest.TestCase):
                 input_path,
                 output_dir,
             )
-            self.assertEqual(summary["tvm_version"], tvm.__version__)
             self.assertEqual(summary["npu_manifests"], [])
             plan = json.loads(
                 (
@@ -746,7 +727,7 @@ class TvmRealStaticAotTests(unittest.TestCase):
         builder = relax.BlockBuilder()
         input_tensor = relax.Var(
             "input",
-            relax.TensorStructInfo((2, 3), "int8"),
+            relax.TensorType((2, 3), "int8"),
         )
         weight = relax.const(
             np.asarray(WEIGHT, dtype="int8").reshape(3, 4)

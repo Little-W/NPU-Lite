@@ -1,3 +1,4 @@
-[submodule "compiler/apache-tvm-v0.24.0"]
-	path = compiler/apache-tvm-v0.24.0
-	url = https://github.com/apache/tvm.git
+[submodule "compiler/apache-tvm"]
+	path = compiler/apache-tvm
+	url = git@github.com:Little-W/tvm.git
+	branch = feature/transformer-npu-relax-aot

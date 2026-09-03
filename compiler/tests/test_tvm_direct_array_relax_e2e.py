@@ -50,7 +50,7 @@ WEIGHT = RNG.integers(-3, 4, size=(INNER, COLUMNS), dtype=np.int8)
 def _build_direct_module():
     builder = relax.BlockBuilder()
     input_tensor = relax.Var(
-        "input", relax.TensorStructInfo((ROWS, INNER), "int8")
+        "input", relax.TensorType((ROWS, INNER), "int8")
     )
     weight = relax.const(WEIGHT)
     with builder.function("main", [input_tensor]):

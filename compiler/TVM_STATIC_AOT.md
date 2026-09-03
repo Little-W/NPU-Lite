@@ -18,7 +18,7 @@
 
 TVM 与 CModel 联合用例必须同时具备以下内容：
 
-1. 可导入的 TVM 0.24.x Python 包及其 `libtvm_compiler.so`、`libtvm_runtime.so`；
+1. 可导入的 TVM Python 包及其 `libtvm_compiler.so`、`libtvm_runtime.so`；
 2. `tvm.relax.backend.contrib.transformer_npu` 后端，其中包含算子识别、NPU 子图划分和 `RunCodegen` 回调；
 3. 固定形状的 Relax IRModule；
 4. 本项目的驱动、`npu_tvm_runtime`、CModel 后端，以及 TVM 输出的 CPU C 文件和 NPU C 文件。
@@ -28,38 +28,51 @@ TVM 与 CModel 联合用例必须同时具备以下内容：
 ```bash
 cd /home/etc/FPGA/Transformer_NPU
 mkdir -p .work/tmp .work/tvm_ffi_py .work/tvm_ffi_runtime
-cmake -S compiler/apache-tvm-v0.24.0 -B .work/tvm_v024_build -G Ninja \
+cmake -S compiler/apache-tvm -B .work/tvm_build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DUSE_LLVM=OFF -DUSE_RPC=OFF \
   -DBUILD_STATIC_RUNTIME=OFF -DTVM_FFI_USE_LIBBACKTRACE=OFF \
   -DUSE_ALTERNATIVE_LINKER:STRING=OFF
-ninja -C .work/tvm_v024_build -j6
+ninja -C .work/tvm_build -j6
 TVM_PYTHON=$(conda run -n tf_2_18 python -c 'import sys; print(sys.executable)')
-cmake -S compiler/apache-tvm-v0.24.0/3rdparty/tvm-ffi \
+cmake -S compiler/apache-tvm/3rdparty/tvm-ffi \
   -B .work/tvm_ffi_py -G Ninja \
   -DPython_EXECUTABLE="$TVM_PYTHON" \
   -DTVM_FFI_BUILD_PYTHON_MODULE=ON \
   -DTVM_FFI_BUILD_TESTS=OFF \
   -DTVM_FFI_USE_LIBBACKTRACE=OFF
 ninja -C .work/tvm_ffi_py -j6
-cp -a compiler/apache-tvm-v0.24.0/3rdparty/tvm-ffi/python/tvm_ffi \
+cp -a compiler/apache-tvm/3rdparty/tvm-ffi/python/tvm_ffi \
   .work/tvm_ffi_runtime/
 cp .work/tvm_ffi_py/core.cpython-310-*.so \
   .work/tvm_ffi_runtime/tvm_ffi/
+mkdir -p .work/tvm_ffi_runtime/tvm_ffi/lib \
+  .work/tvm_ffi_runtime/tvm_ffi/include \
+  .work/tvm_ffi_runtime/apache_tvm_ffi.dist-info
+cp .work/tvm_ffi_py/lib/libtvm_ffi*.so \
+  .work/tvm_ffi_runtime/tvm_ffi/lib/
+cp -a compiler/apache-tvm/3rdparty/tvm-ffi/include/. \
+  .work/tvm_ffi_runtime/tvm_ffi/include/
+cp -a compiler/apache-tvm/3rdparty/tvm-ffi/3rdparty/dlpack/include/. \
+  .work/tvm_ffi_runtime/tvm_ffi/include/
+python -c 'from pathlib import Path; p=Path(".work/tvm_ffi_runtime/apache_tvm_ffi.dist-info"); p.joinpath("METADATA").write_text("Metadata-Version: 2.1\\nName: apache-tvm-ffi\\n"); p.joinpath("RECORD").write_text("tvm_ffi/lib/libtvm_ffi.so,,\\ntvm_ffi/lib/libtvm_ffi_testing.so,,\\n")'
 ```
 
 `USE_ALTERNATIVE_LINKER` 设为 `OFF`，使构建使用系统 GNU `ld`。本机的 `lld`
 不能处理系统目标文件中的压缩调试段。构建完成后，`libtvm_compiler.so`、
-`libtvm_runtime.so` 和 `libtvm_ffi.so` 位于 `.work/tvm_v024_build/lib/`。
+`libtvm_runtime.so` 和 `libtvm_ffi.so` 位于 `.work/tvm_build/lib/`。
 
 完成前置条件后，可在 `tf_2_18` 环境中运行：
 
 ```bash
 cd /home/etc/FPGA/Transformer_NPU
+TVM_PYTHON_SITE=$(conda run -n tf_2_18 python -S -c \
+  'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 conda run -n tf_2_18 env \
   TMPDIR="$PWD/.work/tmp" TEMP="$PWD/.work/tmp" TMP="$PWD/.work/tmp" \
-  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm-v0.24.0/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler" \
-  LD_LIBRARY_PATH="$PWD/.work/tvm_v024_build/lib" \
-  python -m unittest \
+  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler:$TVM_PYTHON_SITE" \
+  LD_LIBRARY_PATH="$PWD/.work/tvm_build/lib" \
+  python -S -m unittest \
+    compiler.tests.test_tvm_relax_partition \
     compiler.tests.test_tvm_static_aot \
     compiler.tests.test_tvm_mixed_host_cmodel_e2e -v
 ```
@@ -73,16 +86,20 @@ make tvm-aot-test
 随后使用固定形状 Relax JSON 生成可与裸机工程共同编译的文件：
 
 ```bash
+TVM_PYTHON_SITE=$(conda run -n tf_2_18 python -S -c \
+  'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 conda run -n tf_2_18 env \
-  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm-v0.24.0/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler" \
-  LD_LIBRARY_PATH="$PWD/.work/tvm_v024_build/lib" \
-  python compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
+  PYTHONPATH="$PWD/.work/tvm_ffi_runtime:$PWD/compiler/apache-tvm/python:$PWD/compiler/tvm_backend:$PWD/compiler/traditional:$PWD/compiler:$TVM_PYTHON_SITE" \
+  LD_LIBRARY_PATH="$PWD/.work/tvm_build/lib" \
+  python -S compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
     --output-dir .work/tvm_aot_model \
     --array-rows 16 --array-cols 16 \
     --l1-bytes 0x100000 --l1-banks 16
 ```
 
-本仓库的 TVM 源码包含 `transformer_npu` 后端。该后端把固定形状的 `relax.matmul` 交给 NPU 编译器，将生成的模型 C 文件和 TVM 的 C 源模块一起导出；其余算子继续由 TVM 处理。`compiler.tests.test_tvm_mixed_host_cmodel_e2e` 已验证“INT8 MatMul 在 NPU 执行、INT32 Add 在 TVM 侧执行”的完整 CModel 调用，包含驱动提交、响应、Cache 同步和数值结果检查。当前 TVM 构建关闭 LLVM，因此该用例选择 TVM 的 `c` 目标，适合先验证 CModel；后续启用 LLVM 时会自动使用 `llvm` 目标。
+本仓库的 TVM 源码包含 `transformer_npu` 后端。该后端自动分区固定形状的安全整数 MatMul 和 ReLU，并将生成的模型 C 文件与 TVM 的 C 源模块一起导出。带明确量化语义的外部函数描述还可生成 Add、宽化 Mul、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 指令。TVM 原生整数 Add 的回绕语义与 NPU 饱和语义不等价，而原生复杂数学算子只接受浮点张量，因此这些节点在没有量化 Relax 表示时由 TVM 处理。
+
+`compiler.tests.test_tvm_mixed_host_cmodel_e2e` 检查“INT8 MatMul 在 NPU 执行、INT32 Add 在 TVM 侧执行”的完整 CModel 调用，包含驱动提交、响应、Cache 同步和数值结果检查。当前 TVM 构建关闭 LLVM，因此该用例选择 TVM 的 `c` 目标，用于验证 CModel；启用 LLVM 时会自动使用 `llvm` 目标。
 
 ### 1.1 Direct Array 的 AOT 条件和运行时处理
 
@@ -168,7 +185,7 @@ void add(int32_t *left, int32_t *right, int32_t *output);
 
 生成结果只含普通 C 循环和数学函数。编译器会检查输出中是否仍然调用 TVM 运行函数；若发现此类调用，会停止导出并给出错误。
 
-当前导出器按 TVM 0.24.x 的 TIR 接口实现。编译开始时会检查版本，其他主版本或次版本会被拒绝，防止因编译接口变化而产生不完整的 C 文件。
+导出器使用当前子模块提供的 TIR 接口，并通过联合测试检查接口兼容性。
 
 ## 5. 与平台代码一起编译
 
@@ -214,7 +231,7 @@ FP16、BF16 和布尔张量暂不进入静态 C 输出，因为当前独立 C �
 `compiler/tests/test_tvm_static_aot.py` 包含以下检查：
 
 - 在不安装 TVM Python 包的环境中，验证静态计划、C 文件生成及 NPU 子图执行；
-- 在可导入 TVM v0.24 的环境中，构建“INT8 常量权重 MatMul 交给 NPU，INT32 Add 留给 CPU”的 Relax 模型，生成真实 TVM CPU C 文件和 NPU 文件，再与驱动及 CModel 编成一个可执行程序。
+- 在可导入 TVM 的环境中，构建“INT8 常量权重 MatMul 交给 NPU，INT32 Add 留给 CPU”的 Relax 模型，生成真实 TVM CPU C 文件和 NPU 文件，再与驱动及 CModel 编成一个可执行程序。
 - 构建尺寸为 `32 × 128` 的 Softmax 与 RMSNorm 纯 CPU 模型，验证内部临时数组进入模型工作区，并逐项检查 4096 个输出。
 
 第二个用例逐项检查 8 个 INT32 输出，并使用符号表确认最终程序没有未解析的 TVM 运行函数。

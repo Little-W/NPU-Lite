@@ -52,7 +52,7 @@ def _build_large_matmul_module():
     builder = relax.BlockBuilder()
     input_tensor = relax.Var(
         "input",
-        relax.TensorStructInfo((ROWS, INNER), "int8"),
+        relax.TensorType((ROWS, INNER), "int8"),
     )
     weight = relax.const(WEIGHT)
     with builder.function("main", [input_tensor]):
