@@ -9,7 +9,7 @@ Host 负责 tokenizer、Embedding Gather、RMSNorm、RoPE、因果 Attention、K
 | 程序 | 运行组成 | 默认后端 | 用途 |
 | --- | --- | --- | --- |
 | `qwen3-chat-python` | C++ 终端、常驻 Python worker、Transformers 和 PyTorch CUDA | `cuda` | GPU 加速的开发主机快速对话与逐 token 输出 |
-| `qwen3-chat` | 纯 C++ tokenizer、模型会话、C11 驱动和 CModel | `cmodel` | 不依赖 Python 的 Matrix 命令仿真与 Host 混合执行路径 |
+| `qwen3-chat` | 纯 C++ tokenizer、模型会话、C11 驱动，以及可选的 CModel 或 VCS RTL | `cmodel` | 不依赖 Python 的 NPU 命令仿真与 Host 混合执行路径 |
 
 ### qwen3-chat-python
 
@@ -43,6 +43,25 @@ make qwen3-chat QWEN3_PACKAGE=/path/to/qwen3.npu
 ```
 
 `qwen3-chat` 默认使用 `cmodel`、生成 1 个 token，并把上下文限制为 16 个 token。它会通过 C11 驱动提交全部 NPU 线性层命令；CModel 逐周期解释任务，因此不得用其主机耗时估计 C++ 或真实 NPU 的性能。生成结果按 token 立即刷新到终端。
+
+需要用 RTL 获取 NPU 的准确周期数时，先构建 VCS 仿真器和 DPI 平台插件，再选择 `rtl_sim`：
+
+```bash
+make qwen3-chat-rtl-build
+make qwen3-chat \
+  QWEN3_PACKAGE=/path/to/qwen3.npu \
+  QWEN3_CHAT_ARGS='--backend rtl_sim --max-new-tokens 1 --max-context-tokens 16'
+```
+
+该后端通过与 CModel 相同的 C11 驱动提交命令，由 VCS 执行完整 NPU RTL；C++ DPI 仅提供系统内存和进程间控制，不替代 NPU 的命令解析、调度或执行逻辑。RTL 与 DPI C++ 均采用面向本机的最高优化构建：VCS 启用 `+rad`、全核并行和增量编译，生成代码及 DPI 使用 `-O3 -march=native -flto -DNDEBUG`。每轮回答结束后，程序报告精确的 RTL 周期数，并按 100 MHz 换算 NPU 时间；Host C++ 时间会扣除等待 VCS 的墙钟时间，再乘以 500，作为目标 CPU 性能为当前机器 `1/500` 时的软件耗时估计。两部分相加得到估计端到端时间。
+
+当前工程的 VCS 安装位于 `almalinux8` LXC 环境，插件会自动在该容器中启动 `simv`。如容器名或用户不同，可分别设置 `QWEN3_RTL_SIM_LXC_CONTAINER` 和 `QWEN3_RTL_SIM_LXC_USER`。全模型 RTL 仿真的宿主机墙钟时间可能很长；可先运行下列小规模命令测试，核对真实 RTL 写回结果与周期计数：
+
+```bash
+make qwen3-rtl-sim-test
+```
+
+`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。Qwen3 部署包目前只为各线性层生成 Matrix 命令，因此该后端中的 RMSNorm、RoPE、Attention/Softmax、残差加法和 SwiGLU 逐元素部分仍由 Host C++ 执行。
 
 纯 C++ 程序仍保留 `--backend cpu`，用于把 Host C++ 模型计算与 CModel 仿真耗时分离：
 

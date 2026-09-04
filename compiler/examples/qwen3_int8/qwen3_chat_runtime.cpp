@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
@@ -54,6 +56,8 @@ constexpr std::uint32_t kFloat32 = 3;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
+constexpr double kRtlClockHz = 100000000.0;
+constexpr double kTargetCpuSlowdown = 500.0;
 
 [[noreturn]] void fail(const std::string &message) {
   throw std::runtime_error(message);
@@ -654,11 +658,90 @@ std::vector<float> bfloat16_tensor(const TensorView &tensor) {
   return result;
 }
 
+class RtlSimPlatform {
+public:
+  RtlSimPlatform() {
+    library_ = ::dlopen("libqwen3_rtl_sim.so", RTLD_NOW | RTLD_LOCAL);
+    if (library_ == nullptr) {
+      const char *reason = ::dlerror();
+      fail("cannot load libqwen3_rtl_sim.so; run "
+           "'make qwen3-chat-rtl-build' first: " +
+           std::string(reason == nullptr ? "unknown dynamic-loader error"
+                                         : reason));
+    }
+    try {
+      initialize_ = symbol<Initialize>("qwen3_rtl_sim_platform_init");
+      shutdown_ = symbol<Shutdown>("qwen3_rtl_sim_platform_shutdown");
+      cycles_ = symbol<Counter>("qwen3_rtl_sim_cycles");
+      eval_nanoseconds_ =
+          symbol<Counter>("qwen3_rtl_sim_eval_nanoseconds");
+      last_error_ = symbol<LastError>("qwen3_rtl_sim_last_error");
+      if (initialize_() != 0) {
+        const char *detail = last_error_();
+        fail("cannot initialize the RTL simulation platform: " +
+             std::string(detail == nullptr || detail[0] == '\0'
+                             ? "unknown RTL simulation error"
+                             : detail));
+      }
+      initialized_ = true;
+    } catch (...) {
+      ::dlclose(library_);
+      library_ = nullptr;
+      throw;
+    }
+  }
+
+  ~RtlSimPlatform() {
+    if (initialized_) {
+      shutdown_();
+    }
+    if (library_ != nullptr) {
+      ::dlclose(library_);
+    }
+  }
+
+  RtlSimPlatform(const RtlSimPlatform &) = delete;
+  RtlSimPlatform &operator=(const RtlSimPlatform &) = delete;
+
+  std::uint64_t cycles() const { return cycles_(); }
+  std::uint64_t eval_nanoseconds() const { return eval_nanoseconds_(); }
+
+private:
+  using Initialize = int (*)();
+  using Shutdown = void (*)();
+  using Counter = std::uint64_t (*)();
+  using LastError = const char *(*)();
+
+  template <typename Function> Function symbol(const char *name) {
+    ::dlerror();
+    void *address = ::dlsym(library_, name);
+    const char *reason = ::dlerror();
+    if (reason != nullptr || address == nullptr) {
+      fail("RTL simulation plugin has no symbol " + std::string(name) +
+           ": " +
+           std::string(reason == nullptr ? "unknown dynamic-loader error"
+                                         : reason));
+    }
+    static_assert(sizeof(Function) == sizeof(address));
+    Function function{};
+    std::memcpy(&function, &address, sizeof(function));
+    return function;
+  }
+
+  void *library_ = nullptr;
+  Initialize initialize_ = nullptr;
+  Shutdown shutdown_ = nullptr;
+  Counter cycles_ = nullptr;
+  Counter eval_nanoseconds_ = nullptr;
+  LastError last_error_ = nullptr;
+  bool initialized_ = false;
+};
+
 class LinearEngine {
 public:
   LinearEngine(Package &package, const std::string &backend)
-      : package_(package), use_npu_(backend == "cmodel") {
-    if (use_npu_) {
+      : package_(package), use_npu_(backend != "cpu") {
+    if (backend == "cmodel") {
 #ifdef QWEN3_CMODEL_PLATFORM
       if (tvm_npu_test_platform_init() != 0) {
         fail("cannot initialize the driver/CModel runtime platform");
@@ -667,6 +750,10 @@ public:
 #else
       fail("this executable was built without a registered NPU platform");
 #endif
+    } else if (backend == "rtl_sim") {
+      rtl_platform_ = std::make_unique<RtlSimPlatform>();
+    } else if (backend != "cpu") {
+      fail("unknown linear execution backend: " + backend);
     }
   }
 
@@ -676,6 +763,15 @@ public:
       tvm_npu_test_platform_shutdown();
     }
 #endif
+  }
+
+  std::uint64_t rtl_cycles() const {
+    return rtl_platform_ == nullptr ? 0U : rtl_platform_->cycles();
+  }
+
+  std::uint64_t rtl_eval_nanoseconds() const {
+    return rtl_platform_ == nullptr ? 0U
+                                    : rtl_platform_->eval_nanoseconds();
   }
 
   std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
@@ -925,7 +1021,7 @@ private:
         static_cast<std::int32_t>(inputs.size()), output_pointers.data(),
         static_cast<std::int32_t>(outputs.size()));
     if (status != 0) {
-      fail("driver/CModel invocation failed with status " +
+      fail("NPU runtime invocation failed with status " +
            std::to_string(status));
     }
     const std::size_t columns = weight.shape[0];
@@ -958,6 +1054,7 @@ private:
 
   Package &package_;
   std::unordered_map<std::string, CpuWeight> cpu_weights_;
+  std::unique_ptr<RtlSimPlatform> rtl_platform_;
   bool use_npu_ = false;
   bool owns_platform_ = false;
 };
@@ -1221,8 +1318,13 @@ public:
   }
 
   std::string backend_name() const override {
-    return options_.backend == "cmodel" ? "driver/CModel Matrix + Host C++"
-                                        : "C++ INT8 reference";
+    if (options_.backend == "cmodel") {
+      return "driver/CModel Matrix + Host C++";
+    }
+    if (options_.backend == "rtl_sim") {
+      return "VCS RTL NPU + Host C++";
+    }
+    return "C++ INT8 reference";
   }
 
   std::string ask(const std::string &text,
@@ -1230,12 +1332,17 @@ public:
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
       fail("chat input must not be empty");
     }
+    last_performance_.reset();
+    const auto wall_start = std::chrono::steady_clock::now();
+    const std::uint64_t cycle_start = linear_.rtl_cycles();
+    const std::uint64_t eval_start = linear_.rtl_eval_nanoseconds();
     messages_.push_back(Message{"user", text});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
       ModelSession session(package_, linear_);
       std::vector<float> logits = session.forward(prompt);
       std::string rendered;
+      std::size_t generated_tokens = 0;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const auto maximum = std::max_element(logits.begin(), logits.end());
         const std::uint32_t token =
@@ -1245,6 +1352,7 @@ public:
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
+        ++generated_tokens;
         rendered += piece;
         if (on_token && !piece.empty()) {
           on_token(piece);
@@ -1254,6 +1362,27 @@ public:
         }
       }
       messages_.push_back(Message{"assistant", rendered});
+      if (options_.backend == "rtl_sim") {
+        const auto wall_stop = std::chrono::steady_clock::now();
+        const std::uint64_t cycles = linear_.rtl_cycles() - cycle_start;
+        const std::uint64_t eval_nanoseconds =
+            linear_.rtl_eval_nanoseconds() - eval_start;
+        const double wall_seconds =
+            std::chrono::duration<double>(wall_stop - wall_start).count();
+        const double eval_seconds =
+            static_cast<double>(eval_nanoseconds) / 1.0e9;
+        PerformanceReport report;
+        report.rtl_cycles = cycles;
+        report.host_measured_seconds = std::max(0.0, wall_seconds - eval_seconds);
+        report.estimated_cpu_seconds =
+            report.host_measured_seconds * kTargetCpuSlowdown;
+        report.estimated_npu_seconds =
+            static_cast<double>(cycles) / kRtlClockHz;
+        report.estimated_total_seconds =
+            report.estimated_cpu_seconds + report.estimated_npu_seconds;
+        report.generated_tokens = generated_tokens;
+        last_performance_ = report;
+      }
       return rendered;
     } catch (...) {
       if (!messages_.empty() && messages_.back().role == "user") {
@@ -1263,7 +1392,14 @@ public:
     }
   }
 
-  void clear() override { reset_messages(); }
+  void clear() override {
+    reset_messages();
+    last_performance_.reset();
+  }
+
+  std::optional<PerformanceReport> last_performance() const override {
+    return last_performance_;
+  }
 
 private:
   void reset_messages() {
@@ -1342,6 +1478,7 @@ private:
   Tokenizer tokenizer_;
   LinearEngine linear_;
   std::vector<Message> messages_;
+  std::optional<PerformanceReport> last_performance_;
 };
 
 } // namespace

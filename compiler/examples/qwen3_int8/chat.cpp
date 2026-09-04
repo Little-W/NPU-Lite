@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <exception>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -37,7 +38,8 @@ std::size_t parse_size(std::string_view encoded, const std::string &name) {
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --package PATH             离线生成的 Qwen3 NPU 部署包\n"
-         << "  --backend cmodel|cpu       INT8 线性层执行后端\n"
+         << "  --backend cmodel|cpu|rtl_sim\n"
+         << "                             INT8 线性层执行后端\n"
          << "  --max-new-tokens N         每轮最多生成 token 数\n"
          << "  --max-context-tokens N     聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT       可选 system 消息\n"
@@ -74,8 +76,9 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
   if (options.package_path.empty()) {
     fail("--package is required");
   }
-  if (options.backend != "cmodel" && options.backend != "cpu") {
-    fail("--backend must be cmodel or cpu");
+  if (options.backend != "cmodel" && options.backend != "cpu" &&
+      options.backend != "rtl_sim") {
+    fail("--backend must be cmodel, cpu, or rtl_sim");
   }
   if (options.max_new_tokens < 1 || options.max_new_tokens > 128) {
     fail("--max-new-tokens must be in 1..128");
@@ -133,6 +136,23 @@ int main(int argc, char **argv) {
         std::cout << "(空响应)";
       }
       std::cout << '\n';
+      const auto performance = runtime->last_performance();
+      if (performance.has_value()) {
+        const double tokens_per_second =
+            performance->estimated_total_seconds > 0.0
+                ? static_cast<double>(performance->generated_tokens) /
+                      performance->estimated_total_seconds
+                : 0.0;
+        std::cout << std::fixed << std::setprecision(6)
+                  << "[rtl_sim] NPU: " << performance->rtl_cycles
+                  << " cycles, 100 MHz = "
+                  << performance->estimated_npu_seconds << " s; "
+                  << "CPU: host " << performance->host_measured_seconds
+                  << " s x 500 = " << performance->estimated_cpu_seconds
+                  << " s; estimated total = "
+                  << performance->estimated_total_seconds << " s, "
+                  << tokens_per_second << " token/s\n";
+      }
     }
     return 0;
   } catch (const std::exception &error) {

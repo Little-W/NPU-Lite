@@ -37,6 +37,22 @@ TVM_MODEL_NAMES := transformer rnn gru lstm cnn direct_gemm
 TVM_PYTHONPATH := \
 	$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(PROJECT_ROOT)/compiler/tvm_backend:$(PROJECT_ROOT)/compiler/traditional:$(PROJECT_ROOT)/compiler
 TVM_LD_LIBRARY_PATH := $(PROJECT_ROOT)/.work/tvm_build/lib
+QWEN3_RTL_SIM_GEN ?= $(PROJECT_ROOT)/.work/qwen3_int8/rtl_sim_gen
+QWEN3_RTL_SIM_LIB ?= $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_rtl_sim.so
+QWEN3_RTL_SIMV ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv
+QWEN3_RTL_SIM_PROTOCOL := \
+	../compiler/examples/qwen3_int8/qwen3_rtl_sim_protocol.hpp
+QWEN3_RTL_SIM_BRIDGE := \
+	../compiler/examples/qwen3_int8/qwen3_rtl_sim_vcs_bridge.cpp
+QWEN3_RTL_SIM_PLATFORM := \
+	../compiler/examples/qwen3_int8/qwen3_rtl_sim_vcs_platform.cpp
+VCS ?= vcs
+VCS_JOBS ?= $(shell nproc 2>/dev/null || echo 1)
+VCS_RTL_SIM_FLAGS ?= -full64 -sverilog +rad -Mupdate -j$(VCS_JOBS) \
+	-timescale=1ns/1ps +vcs+initreg+random \
+	-CFLAGS "-std=c++17 -O3 -march=native -flto -DNDEBUG \
+	-I$(abspath ../compiler/examples/qwen3_int8)" \
+	-LDFLAGS "-O3 -flto"
 
 # Do not use the host-wide ccache here.  A full or read-only cache makes an
 # otherwise valid RTL build fail before the generated model is linked.
@@ -135,9 +151,42 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	tvm-model-lstm-e2e \
 	tvm-model-cnn-e2e \
 	tvm-models-e2e \
+	qwen3-rtl-sim-plugin \
 	multiwidth-reuse-test test clean
 
 all: test
+
+$(QWEN3_RTL_SIMV): $(RTL_SRCS) \
+		tb/npu_rtl_dpi_axi_memory.sv tb/npu_rtl_runtime_wrapper.sv \
+		tb/tb_qwen3_rtl_sim_vcs.sv $(QWEN3_RTL_SIM_BRIDGE) \
+		$(QWEN3_RTL_SIM_PROTOCOL)
+	mkdir -p $(QWEN3_RTL_SIM_GEN)
+	cd $(QWEN3_RTL_SIM_GEN) && $(VCS) $(VCS_RTL_SIM_FLAGS) \
+		+incdir+$(abspath .) \
+		+incdir+$(abspath control) \
+		+incdir+$(abspath memory) \
+		+incdir+$(abspath engines) \
+		+incdir+$(abspath top) \
+		-top tb_qwen3_rtl_sim_vcs \
+		$(abspath $(RTL_SRCS)) \
+		$(abspath tb/npu_rtl_dpi_axi_memory.sv) \
+		$(abspath tb/npu_rtl_runtime_wrapper.sv) \
+		$(abspath tb/tb_qwen3_rtl_sim_vcs.sv) \
+		$(abspath $(QWEN3_RTL_SIM_BRIDGE)) \
+		-o $(QWEN3_RTL_SIMV)
+
+$(QWEN3_RTL_SIM_LIB): \
+		$(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIM_PLATFORM) \
+		$(QWEN3_RTL_SIM_PROTOCOL)
+	mkdir -p $(dir $(QWEN3_RTL_SIM_LIB))
+	$(CXX) -std=c++17 -O3 -march=native -flto -DNDEBUG \
+		-fPIC -shared -Wall -Wextra -Werror -Wpedantic \
+		-I../driver/include \
+		-I../compiler/examples/qwen3_int8 \
+		$(QWEN3_RTL_SIM_PLATFORM) \
+		-pthread -o $(QWEN3_RTL_SIM_LIB)
+
+qwen3-rtl-sim-plugin: $(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIM_LIB)
 
 ram-attribute-check:
 	! rg -n '\(\*[[:space:]]*ram_style' --glob '*.sv' .

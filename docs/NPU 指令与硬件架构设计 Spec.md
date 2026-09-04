@@ -497,7 +497,7 @@ Vector、Direct Matrix Array、Shared MAC、Complex 和 DMA 都采用顶层、�
 | `irq_error_o` | Output | 1 | 0 | 地址、协议、ECC 或命令字段错误中断 |
 | `wdt_reset_req_o` | Output | 1 | 0 | 看门狗复位请求 |
 
-外部主控停止提交命令时，不需要控制处理器取指。软件先停止新的命令提交，再写 `CORE_CONTROL.stop`，随后等待 `core_idle_o` 或 `CORE_STATUS.idle`。`accept_new_cmd_o=0` 后，AXI Slave Frontend 不再接受新的 CMD burst，但已经接收的命令继续执行或按软复位规则结束。
+外部主控停止提交命令时，不需要控制处理器取指。软件先停止新的命令提交，再写 `CORE_CONTROL.stop`，随后等待 `core_idle_o`；通过 AXI 轮询时，软件读取 `CORE_STATUS.idle`，该字段使用不包含当前 CSR 读事务的功能空闲条件。`accept_new_cmd_o=0` 后，AXI Slave Frontend 不再接受新的 CMD burst，但已经接收的命令继续执行或按软复位规则结束。
 
 `soft_reset_req_i/soft_reset_done_o` 与 `power_down_req_i/power_down_ack_o` 均采用请求与确认握手，详细次序见第 15.8、15.9 节。`power_down_ack_o` 只能在 `core_idle_o=1`、MIF 无未完成事务且 LSC 已进入停止状态后置 1。外部主控 CPU 自身的运行状态由 SoC 电源管理单元处理，不计入 NPU 的 `core_idle_o`。
 
@@ -4678,15 +4678,27 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 
 同一次写入不能同时设置 `START` 和 `STOP`。只写 0 不改变 start/stop 状态。
 
-`CORE_STATUS` 位定义如下：
+`CORE_STATUS` 使用以下功能空闲条件：
+
+```text
+functional_idle_status =
+    cmd_ingress_idle_i
+  & cfe_idle_i
+  & ts_idle_i
+  & (&eng_quiescent_i)
+  & l1_idle_i
+  & mif_idle_i;
+```
+
+该条件不包含 `s_axi_idle_i`，因此读取 `CORE_STATUS` 的 AXI 事务不得清除自身观察到的 `IDLE`。外部 `core_idle_o` 仍按第 15.2.1 节定义，必须同时要求 `s_axi_idle_i=1`。`CORE_STATUS` 位定义如下：
 
 | Bit | 名称 | 为 1 的条件 |
 | ---: | --- | --- |
-| 0 | `IDLE` | `core_idle_o=1` |
-| 1 | `BUSY` | `core_idle_o=0` |
+| 0 | `IDLE` | `functional_idle_status=1` |
+| 1 | `BUSY` | `functional_idle_status=0` |
 | 2 | `ACCEPT_NEW_CMD` | `accept_new_cmd_o=1` |
 | 3 | `ERROR` | `FAULT_*` 中存在有效记录 |
-| 4 | `POWER_READY` | core idle 且 stop=1 |
+| 4 | `POWER_READY` | `functional_idle_status=1` 且 stop=1 |
 | 5 | `SOFT_RESET_BUSY` | 受控软复位处于排空或完成保持阶段 |
 | 63:6 | `RESERVED` | 恒为 0 |
 

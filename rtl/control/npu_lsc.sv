@@ -226,14 +226,19 @@ module npu_lsc (
         16'h0030: csr_read_data = {16'd0, 16'd4096, 7'd0, 4'b0001,
                                   13'h1fff, 8'd4};
         16'h0040: csr_read_data = {62'd0, stop_q, start_q};
+        /*
+         * A CSR read makes s_axi_idle_i false while the response is in
+         * flight.  Report functional idle here so the read transaction does
+         * not clear its own IDLE indication and defeat software polling.
+         */
         16'h0048: csr_read_data = {
           58'd0,
           (reset_state_q != RESET_IDLE),
-          (core_idle_o && stop_q),
+          (config_idle && stop_q),
           fault_valid_q,
           accept_new_cmd_o,
-          !core_idle_o,
-          core_idle_o
+          !config_idle,
+          config_idle
         };
         16'h0058: csr_read_data = {16'd0, input_base_q};
         16'h0060: csr_read_data = {16'd0, weight_base_q};

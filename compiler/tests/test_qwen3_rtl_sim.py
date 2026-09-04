@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+
+COMPILER = Path(__file__).resolve().parents[1]
+EXAMPLE = COMPILER / "examples" / "qwen3_int8"
+for candidate in (
+    EXAMPLE,
+    COMPILER / "traditional",
+    COMPILER / "tvm_backend",
+):
+    sys.path.insert(0, str(candidate))
+
+from run import (  # noqa: E402
+    CModelRuntime,
+    GroupedMatmulTemplates,
+    QwenInt8Error,
+    _DLTensor,
+    _RuntimeModel,
+    pack_matrix_b,
+)
+
+
+RTL_LIBRARY = os.environ.get("QWEN3_RTL_SIM_LIBRARY")
+CMODEL_LIBRARY = os.environ.get("QWEN3_CMODEL_LIBRARY")
+
+
+@unittest.skipUnless(
+    RTL_LIBRARY and CMODEL_LIBRARY,
+    "set QWEN3_RTL_SIM_LIBRARY and QWEN3_CMODEL_LIBRARY to run RTL simulation",
+)
+class Qwen3RtlSimTests(unittest.TestCase):
+    def test_grouped_matmul_runs_through_rtl_and_reports_cycles(self) -> None:
+        runtime_library = ctypes.CDLL(CMODEL_LIBRARY, mode=ctypes.RTLD_GLOBAL)
+        runtime_library.npu_tvm_runtime_invoke.argtypes = [
+            ctypes.POINTER(_RuntimeModel),
+            ctypes.POINTER(ctypes.POINTER(_DLTensor)),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.POINTER(_DLTensor)),
+            ctypes.c_int32,
+        ]
+        runtime_library.npu_tvm_runtime_invoke.restype = ctypes.c_int32
+
+        rtl_library = ctypes.CDLL(RTL_LIBRARY)
+        rtl_library.qwen3_rtl_sim_platform_init.argtypes = []
+        rtl_library.qwen3_rtl_sim_platform_init.restype = ctypes.c_int
+        rtl_library.qwen3_rtl_sim_platform_shutdown.argtypes = []
+        rtl_library.qwen3_rtl_sim_platform_shutdown.restype = None
+        rtl_library.qwen3_rtl_sim_cycles.argtypes = []
+        rtl_library.qwen3_rtl_sim_cycles.restype = ctypes.c_uint64
+        rtl_library.qwen3_rtl_sim_last_error.argtypes = []
+        rtl_library.qwen3_rtl_sim_last_error.restype = ctypes.c_char_p
+        for counter in (
+            "memory_reads",
+            "memory_writes",
+            "last_query",
+            "last_query_argument",
+            "last_query_snapshot",
+        ):
+            function = getattr(rtl_library, f"qwen3_rtl_sim_{counter}")
+            function.argtypes = []
+            function.restype = ctypes.c_uint64
+        rtl_library.qwen3_rtl_sim_protocol_error.argtypes = []
+        rtl_library.qwen3_rtl_sim_protocol_error.restype = ctypes.c_int
+
+        status = rtl_library.qwen3_rtl_sim_platform_init()
+        if status != 0:
+            detail = rtl_library.qwen3_rtl_sim_last_error()
+            self.fail(
+                "RTL platform initialization failed: "
+                + (detail.decode("utf-8") if detail else "unknown error")
+            )
+        try:
+            template = GroupedMatmulTemplates().get(1, 16, 8, 16)
+            source = np.array(
+                [[3, -2, 1, 4, -3, 2, 0, 1, -1, 2, 3, -4, 1, 0, 2, -2]],
+                dtype=np.int8,
+            )
+            weight = np.arange(-64, 64, dtype=np.int8).reshape(16, 8)
+            constants = template.constant_image([pack_matrix_b(weight)])
+
+            runtime = CModelRuntime.__new__(CModelRuntime)
+            runtime._library = runtime_library
+            runtime._closed = False
+            start_cycles = int(rtl_library.qwen3_rtl_sim_cycles())
+            try:
+                outputs = runtime.invoke_many(template.result, constants, [source])
+            except QwenInt8Error as error:
+                detail = rtl_library.qwen3_rtl_sim_last_error()
+                counters = {
+                    name: int(getattr(rtl_library, f"qwen3_rtl_sim_{name}")())
+                    for name in (
+                        "memory_reads",
+                        "memory_writes",
+                        "last_query",
+                        "last_query_argument",
+                        "last_query_snapshot",
+                    )
+                }
+                counters["protocol_error"] = int(
+                    rtl_library.qwen3_rtl_sim_protocol_error()
+                )
+                counters["cycles"] = int(rtl_library.qwen3_rtl_sim_cycles())
+                self.fail(
+                    f"{error}; RTL detail: "
+                    + (detail.decode("utf-8") if detail else "none")
+                    + f"; RTL counters: {counters}"
+                )
+            elapsed_cycles = int(rtl_library.qwen3_rtl_sim_cycles()) - start_cycles
+
+            expected = source.astype(np.int32) @ weight.astype(np.int32)
+            self.assertEqual(len(outputs), 1)
+            np.testing.assert_array_equal(outputs[0], expected)
+            self.assertGreater(elapsed_cycles, 0)
+            print(f"QWEN3_RTL_SIM cycles={elapsed_cycles}")
+        finally:
+            rtl_library.qwen3_rtl_sim_platform_shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

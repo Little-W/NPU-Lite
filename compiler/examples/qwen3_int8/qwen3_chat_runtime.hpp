@@ -2,8 +2,10 @@
 #define QWEN3_CHAT_RUNTIME_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -18,6 +20,15 @@ struct RuntimeOptions {
   bool enable_thinking = false;
 };
 
+struct PerformanceReport {
+  std::uint64_t rtl_cycles = 0;
+  double host_measured_seconds = 0.0;
+  double estimated_cpu_seconds = 0.0;
+  double estimated_npu_seconds = 0.0;
+  double estimated_total_seconds = 0.0;
+  std::size_t generated_tokens = 0;
+};
+
 class ChatRuntime {
 public:
   using TokenCallback = std::function<void(std::string_view)>;
@@ -27,6 +38,9 @@ public:
   virtual std::string ask(const std::string &text,
                           const TokenCallback &on_token = {}) = 0;
   virtual void clear() = 0;
+  virtual std::optional<PerformanceReport> last_performance() const {
+    return std::nullopt;
+  }
 };
 
 std::unique_ptr<ChatRuntime> create_chat_runtime(const RuntimeOptions &options);

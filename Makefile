@@ -15,6 +15,7 @@ export TEMP := $(TEMP_ROOT)
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
 	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
+	qwen3-chat-rtl-build qwen3-rtl-sim-test \
 	qwen3-chat-python-build qwen3-chat-python clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -30,6 +31,8 @@ QWEN3_CHAT_ARCH_FLAGS ?= -march=native
 QWEN3_CHAT_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat
 QWEN3_CHAT_PYTHON_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat_python
 QWEN3_CHAT_CMODEL_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_cmodel.so
+QWEN3_CHAT_RTL_SIM_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_rtl_sim.so
+QWEN3_CHAT_RTL_SIMV := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv
 QWEN3_CHAT_C_SOURCES := \
 	compiler/tests/tvm_mixed_host_cmodel_platform.c \
 	cmodel/examples/common/cmodel_driver_backend.c \
@@ -107,9 +110,27 @@ $(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN3_CHAT_CMODEL_LIB))" -lqwen3_cmodel \
-		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -o "$@"
+		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -ldl -o "$@"
 
 qwen3-chat-build: $(QWEN3_CHAT_BIN)
+
+qwen3-chat-rtl-build: qwen3-chat-build
+	$(MAKE) -C rtl qwen3-rtl-sim-plugin \
+		QWEN3_RTL_SIM_LIB="$(QWEN3_CHAT_RTL_SIM_LIB)" \
+		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_SIMV)"
+	@test -x "$(QWEN3_CHAT_RTL_SIMV)"
+	@test -f "$(QWEN3_CHAT_RTL_SIM_LIB)"
+
+qwen3-rtl-sim-test: qwen3-chat-rtl-build
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		QWEN3_RTL_SIM_LIBRARY="$(QWEN3_CHAT_RTL_SIM_LIB)" \
+		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_SIMV)" \
+		QWEN3_CMODEL_LIBRARY="$(QWEN3_CHAT_CMODEL_LIB)" \
+		QWEN3_RTL_SIM_TASK_POLL_LIMIT=1000 \
+		python -S compiler/tests/test_qwen3_rtl_sim.py -v
 
 qwen3-chat: qwen3-chat-build
 	@test -f "$(QWEN3_PACKAGE)" || \
@@ -138,4 +159,7 @@ clean:
 	$(MAKE) -C driver clean
 	$(MAKE) -C rtl clean
 	rm -f "$(QWEN3_CHAT_BIN)" "$(QWEN3_CHAT_PYTHON_BIN)" \
-		"$(QWEN3_CHAT_CMODEL_LIB)"
+		"$(QWEN3_CHAT_CMODEL_LIB)" "$(QWEN3_CHAT_RTL_SIM_LIB)" \
+		"$(QWEN3_CHAT_RTL_SIMV)"
+	rm -rf "$(QWEN3_CHAT_RTL_SIMV).daidir" \
+		"$(PROJECT_ROOT)/.work/qwen3_int8/rtl_sim_gen"
