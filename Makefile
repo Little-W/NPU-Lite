@@ -12,10 +12,14 @@ export TEMP := $(TEMP_ROOT)
 
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
-	qwen3-int8-test clean
+	qwen3-int8-test qwen3-chat-build qwen3-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
+QWEN3_CHAT_ARGS ?= --backend numpy --max-new-tokens 8 --max-context-tokens 64
+QWEN3_CHAT_CXX ?= c++
+QWEN3_CHAT_CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror -Wpedantic
+QWEN3_CHAT_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat
 
 test: compiler-test cmodel-test driver-test relocation-test rtl-test
 
@@ -61,7 +65,23 @@ qwen3-int8-test:
 		python -S compiler/examples/qwen3_int8/run.py \
 			--model "$(QWEN3_MODEL)" --backend cmodel $(QWEN3_ARGS)
 
+$(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat_frontend.cpp
+	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
+	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) "$<" -o "$@"
+
+qwen3-chat-build: $(QWEN3_CHAT_BIN)
+
+qwen3-chat: qwen3-chat-build
+	conda run --no-capture-output -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		"$(QWEN3_CHAT_BIN)" \
+			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_worker.py" \
+			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_ARGS)
+
 clean:
 	$(MAKE) -C cmodel clean
 	$(MAKE) -C driver clean
 	$(MAKE) -C rtl clean
+	rm -f "$(QWEN3_CHAT_BIN)"

@@ -1168,6 +1168,39 @@ def resolve_model(source: str, *, local_only: bool) -> Path:
         raise QwenInt8Error(f"cannot resolve model {source!r}: {error}") from error
 
 
+def chat_template_token_ids(
+    tokenizer: Any,
+    messages: Sequence[Mapping[str, str]],
+    *,
+    enable_thinking: bool,
+) -> list[int]:
+    """Normalize tokenizer chat-template results to one flat token list."""
+
+    encoded = tokenizer.apply_chat_template(
+        messages,
+        tokenize=True,
+        add_generation_prompt=True,
+        enable_thinking=enable_thinking,
+    )
+    if isinstance(encoded, Mapping):
+        if "input_ids" not in encoded:
+            raise QwenInt8Error("chat template result has no input_ids")
+        encoded = encoded["input_ids"]
+    to_list = getattr(encoded, "tolist", None)
+    if to_list is not None:
+        encoded = to_list()
+    if not isinstance(encoded, (list, tuple)):
+        raise QwenInt8Error("chat template did not return a token sequence")
+    if encoded and isinstance(encoded[0], (list, tuple)):
+        if len(encoded) != 1:
+            raise QwenInt8Error("chat template returned more than one token sequence")
+        encoded = encoded[0]
+    try:
+        return [int(item) for item in encoded]
+    except (TypeError, ValueError) as error:
+        raise QwenInt8Error("chat template returned invalid token IDs") from error
+
+
 def token_ids_from_args(args: argparse.Namespace, model_dir: Path) -> list[int]:
     if args.token_ids:
         try:
@@ -1182,10 +1215,9 @@ def token_ids_from_args(args: argparse.Namespace, model_dir: Path) -> list[int]:
     except ImportError as error:
         raise QwenInt8Error("transformers is required for prompt tokenization") from error
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
-    encoded = tokenizer.apply_chat_template(
+    encoded = chat_template_token_ids(
+        tokenizer,
         [{"role": "user", "content": args.prompt}],
-        tokenize=True,
-        add_generation_prompt=True,
         enable_thinking=False,
     )
     if args.max_input_tokens is not None and len(encoded) > args.max_input_tokens:

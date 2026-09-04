@@ -16,6 +16,7 @@ from compiler.examples.qwen3_int8.run import (
     QwenInt8Error,
     RelaxMatmulTemplates,
     apply_rope,
+    chat_template_token_ids,
     compare_logits,
     main,
     pack_matrix_b,
@@ -112,6 +113,21 @@ class Qwen3Int8HelperTests(unittest.TestCase):
     def test_top1_requirement_needs_float_reference(self) -> None:
         with self.assertRaisesRegex(QwenInt8Error, "--compare-float"):
             main(["--require-top1-match"])
+
+    def test_chat_template_mapping_is_normalized(self) -> None:
+        class Tokenizer:
+            @staticmethod
+            def apply_chat_template(*_args: object, **_kwargs: object):
+                return {"input_ids": [[151644, 872, 151645]]}
+
+        self.assertEqual(
+            chat_template_token_ids(
+                Tokenizer(),
+                [{"role": "user", "content": "你好"}],
+                enable_thinking=False,
+            ),
+            [151644, 872, 151645],
+        )
 
 
 @unittest.skipIf(

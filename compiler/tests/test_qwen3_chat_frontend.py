@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+FRONTEND = REPOSITORY / "compiler" / "examples" / "qwen3_int8" / "chat_frontend.cpp"
+FAKE_WORKER = Path(__file__).with_name("qwen3_chat_fake_worker.py")
+
+
+@unittest.skipIf(shutil.which("c++") is None, "a C++17 compiler is required")
+class Qwen3ChatFrontendTests(unittest.TestCase):
+    def test_terminal_frontend_streams_utf8_and_clears_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "qwen3_chat"
+            subprocess.run(
+                [
+                    "c++",
+                    "-std=c++17",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    str(FRONTEND),
+                    "-o",
+                    str(executable),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            result = subprocess.run(
+                [
+                    str(executable),
+                    "--python",
+                    sys.executable,
+                    "--worker",
+                    str(FAKE_WORKER),
+                    "--backend",
+                    "numpy",
+                ],
+                input="你好\n/clear\n再见\n/exit\n",
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Qwen3 INT8 终端对话已就绪（numpy）", result.stdout)
+        self.assertIn("Qwen> 回声：你好", result.stdout)
+        self.assertIn("聊天历史已清除。", result.stdout)
+        self.assertIn("Qwen> 回声：再见", result.stdout)
+
+    def test_help_does_not_start_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "qwen3_chat"
+            subprocess.run(
+                ["c++", "-std=c++17", str(FRONTEND), "-o", str(executable)],
+                check=True,
+            )
+            result = subprocess.run(
+                [str(executable), "--help"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--backend numpy|cmodel", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

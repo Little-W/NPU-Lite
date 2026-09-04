@@ -120,7 +120,7 @@ conda run -n tf_2_18 env \
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
-Qwen3-0.6B 的完整 next-token 参考工作负载可通过 `make qwen3-int8-test` 运行。该工作负载读取实际稠密 checkpoint，将每个线性层沿 K 轴分组为 W8A8 MatMul，通过 Relax 自动分区、NPU 后端、C11 驱动和 CModel 执行 INT32 累加，并与同一模型的 FP32 参考结果比较。RMSNorm、RoPE、因果 Attention、SwiGLU 的逐元素部分和采样由 Host 执行；词表投影按列分块，以满足单个 24-bit 外部区域窗口的容量限制。完整说明见 [Qwen3-0.6B INT8 推理测试](examples/qwen3_int8/README.md)。
+Qwen3-0.6B 的完整 next-token 参考工作负载可通过 `make qwen3-int8-test` 运行，C++ 终端对话前端可通过 `make qwen3-chat` 启动。该工作负载读取实际稠密 checkpoint，将每个线性层沿 K 轴分组为 W8A8 MatMul，通过 Relax 自动分区、NPU 后端、C11 驱动和 CModel 执行 INT32 累加，并与同一模型的 FP32 参考结果比较。RMSNorm、RoPE、因果 Attention、SwiGLU 的逐元素部分和采样由 Host 执行；词表投影按列分块，以满足单个 24-bit 外部区域窗口的容量限制。完整说明见 [Qwen3-0.6B INT8 推理测试](examples/qwen3_int8/README.md)。
 
 ## 2. 指令公共字段
 
