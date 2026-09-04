@@ -26,29 +26,16 @@ void npu_mv_pe_cycle_eval(
         return;
     }
 
-    outputs->conflict =
-        (uint8_t)(inputs->matrix_request != 0u &&
-                  inputs->vector_request != 0u);
+    outputs->conflict = 0u;
     outputs->idle =
         (uint8_t)(inputs->matrix_request == 0u &&
                   inputs->vector_request == 0u);
-
-    if (outputs->conflict != 0u) {
-        outputs->vector_grant = model->prefer_vector;
-        outputs->matrix_grant =
-            (uint8_t)(model->prefer_vector == 0u);
-    } else {
-        outputs->matrix_grant =
-            (uint8_t)(inputs->matrix_request != 0u);
-        outputs->vector_grant =
-            (uint8_t)(inputs->vector_request != 0u);
-    }
-    outputs->matrix_wait =
-        (uint8_t)(inputs->matrix_request != 0u &&
-                  outputs->matrix_grant == 0u);
-    outputs->vector_wait =
-        (uint8_t)(inputs->vector_request != 0u &&
-                  outputs->vector_grant == 0u);
+    outputs->matrix_grant =
+        (uint8_t)(inputs->matrix_request != 0u);
+    outputs->vector_grant =
+        (uint8_t)(inputs->vector_request != 0u);
+    outputs->matrix_wait = 0u;
+    outputs->vector_wait = 0u;
 }
 
 void npu_mv_pe_cycle_step(
@@ -82,9 +69,4 @@ void npu_mv_pe_cycle_step(
     model->perf.conflict_count += resolved.conflict;
     model->perf.idle_count += resolved.idle;
 
-    if (resolved.matrix_grant != 0u) {
-        model->prefer_vector = 1u;
-    } else if (resolved.vector_grant != 0u) {
-        model->prefer_vector = 0u;
-    }
 }

@@ -33,9 +33,10 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | Matrix `MT/KT/NT` | 8 / 16 / 8 |
 | Matrix 外积 PE 阵列 | `BASE_MUL_ROWS=16`，`BASE_MUL_COLS=16`，共 256 个 PE |
 | 每个外积 PE 的直接乘法器 | 4 个 INT8×INT8 |
-| 共享 MAC PE group 数 | 16 |
+| Scalar Matrix MAC group 数 | 4 |
+| Vector Multiply Unit group 数 | 1 |
 | 每个 group 的基础乘法器 | 4 个直接 INT8×INT8 乘法器 |
-| 共享 PE 固定响应延迟 | 3 cycles |
+| 独立乘法单元固定响应延迟 | 3 cycles |
 | IVE lane 数 | 8 |
 | CME FP32 lane 数 | 4 |
 | CME 私有暂存 | 4096 FP32 元素 |
@@ -49,11 +50,11 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | CMD 物理传输 | 低 64 bit 后高 64 bit |
 | CFE 第二拍等待上限 | 32 cycles |
 
-`BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 可在硬件构建时配置。默认 Matrix 外积阵列为 16×16，共 256 个 PE。每个 PE 含 4 个直接 INT8×INT8 乘法器，因此阵列共有 1024 个直接乘法器。INT8 在一个计算周期处理 4 个 K 方向元素，局部部分和为 INT24；INT16 把 4 个字节部分乘积组成 1 个 INT16×INT16 结果，局部部分和为 INT48。默认 16×16 配置中，输出为 INT32 的标准 `GEMM` 由该阵列执行；窄位宽输出以及带局部部分和保存或读取的指令仍使用共享 MAC 和部分和存储单元。
+`BASE_MUL_ROWS` 和 `BASE_MUL_COLS` 可在硬件构建时配置。默认 Direct Matrix Array 为 16×16，共 256 个 PE。每个 PE 含 4 个直接 INT8×INT8 乘法器，因此阵列共有 1024 个直接乘法器。INT8 在一个计算周期处理 4 个 K 方向元素，INT16 每周期处理 1 个 K 方向元素；两种格式的局部部分和均为 signed48。只有显式 `DIRECT_GEMM` 由该阵列执行；公开 `GEMM`、BMM、窄位宽输出以及带局部部分和保存或读取的指令使用 Scalar Matrix MAC 和部分和存储单元。
 
 阵列输入按行和列广播：一行 A 数据送到该行全部 PE，一列 B 数据送到该列全部 PE。完整 16×16 块每个计算周期有 256 个 PE 同时工作。RTL 中的 INT8 `16×16×64` GEMM 用例记录 16 个阵列计算周期、4096 个有效 PE 槽位和 4096 个可用 PE 槽位，因此 PE 时间利用率和空间利用率均为 100%。对于 13×10 的尾块，130 个 PE 有效，空间利用率为 `130 / 256 = 50.78%`。这里的时间利用率只统计已进入阵列的计算周期，不把 L1 数据装入周期计入分母。
 
-共享 MAC 仍为 Vector 和需要标量处理的 Matrix 指令提供乘法服务。它的 `GROUP_COUNT=(BASE_MUL_ROWS/4)×(BASE_MUL_COLS/4)`，默认值为 16；Vector 使用低 4 个 group，两个 Vector 打包操作数各为 256 bit，其余 group 保持禁用；Vector 逐元素乘积结果接口保持 512 bit。
+Scalar Matrix MAC 固定包含 4 个 group，Vector Multiply Unit 包含一个四路有符号乘法组；两者拥有独立发射和返回通路。两个打包操作数接口各为 256 bit，Vector 单元使用其中低 64 bit，逐元素乘积结果接口保持 512 bit。
 
 `npu_config_reference()` 和 `npu_wire_limits_reference()` 填入参考值。调用者可在
 头文件静态上限内调整功能模型参数。组合周期模型还会检查
@@ -85,7 +86,7 @@ workspace 都由调用者提供并保持所有权。
 | `include/src/npu_ts_cycle.*` | Task/Event、128-bit 指令展开、发射、完成与 Descriptor 诊断支路 |
 | `include/src/npu_engine_cycle.*` | 四类执行单元周期适配器 |
 | `include/src/npu_engine_data_cycle.*` | 算子访问记录与逐 beat L1/MIF 组合 |
-| `include/src/npu_mv_pe_cycle.*` | Matrix 与 Vector 共享 MAC PE 的公平仲裁、等待和利用率计数 |
+| `include/src/npu_mv_pe_cycle.*` | Scalar Matrix MAC 与 Vector Multiply Unit 独立发射、等待和利用率计数 |
 | `include/src/npu_l1_cycle.*` | 13 读端口、5 写端口、16 bank、ECC |
 | `include/src/npu_l1_diag_bridge.*` | AXI Slave 请求到 L1 Debug 端口的桥 |
 | `include/src/npu_mif_cycle.*` | 物理地址检查、4 KiB burst 拆分、未完成事务、64 bit AXI Master |
@@ -402,9 +403,9 @@ DMA/Matrix/Vector/Complex 绑定功能模型。
 `npu_engine_cycle_eval()` 只计算当前组合输出，不提交状态，也不调用功能算子；
 `npu_engine_cycle_step()` 才推进一个周期。
 
-Matrix 与 Vector 的乘法周期由 `npu_mv_pe_cycle` 仲裁。Matrix 的非清零任务会请求共享 MAC PE；Vector 只有 `VMUL_I` 和 `VFMA_I` 请求该资源，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 继续使用轻量整数 ALU。两端同时请求时，仲裁器按上次授权结果轮流选择，避免任一端长期等待。
+`npu_mv_pe_cycle` 为 Scalar Matrix MAC 和 Vector Multiply Unit 分别给出授予。Matrix 的非清零任务请求 Scalar Matrix MAC；Vector 只有 `VMUL_I` 和 `VFMA_I` 请求 Vector Multiply Unit，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 继续使用轻量整数 ALU。两端同时请求时均可获得授予，不产生乘法发射冲突。
 
-Matrix 在一个乘积得到授权后安排一个独立的部分和更新周期。下一次 Matrix 乘法请求可以与前一次部分和更新处于同一周期；Vector 也可以在 Matrix 更新部分和时获得 PE。`npu_single_core_cycle_outputs_t` 提供双方授权数、等待周期数、请求冲突周期数和 PE 空闲周期数，测试可据此确认共享资源确实被使用。
+Matrix 在一个乘积得到授权后安排一个独立的部分和更新周期。下一次 Matrix 乘法请求可以与前一次部分和更新处于同一周期；Vector 也可以同时使用自己的乘法单元。`npu_single_core_cycle_outputs_t` 提供双方授权数、等待周期数、兼容冲突计数和联合空闲周期数；独立单元配置下冲突计数必须为 0。
 
 ### 6.2 L1、MIF、AXI
 

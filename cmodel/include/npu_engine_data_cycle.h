@@ -124,13 +124,13 @@ typedef enum {
  * interval because the access trace does not yet identify row-local
  * dependencies between passes.
  *
- * ME requests the shared MAC PE once for each valid (Batch, M tile, N tile,
- * K tile) group. GEMM_ZERO emits none. A Matrix partial-sum cycle follows
- * each granted product and may overlap the next PE request. IVE emits one
- * cycle per element group; only VMUL and VFMA request the shared PE. Other
- * Vector operations advance through the light ALU even when no PE grant is
- * supplied. ive_lane_valid identifies the exact valid lanes, including the
- * final group.
+ * ME requests the Scalar Matrix MAC once for each valid (Batch, M tile,
+ * N tile, K tile) group. GEMM_ZERO emits none. A Matrix partial-sum cycle
+ * follows each granted product and may overlap the next MAC request. IVE
+ * emits one cycle per element group; only VMUL and VFMA request the
+ * independent Vector Multiply Unit. Other Vector operations advance through
+ * the light ALU even when no multiply grant is supplied. ive_lane_valid
+ * identifies the exact valid lanes, including the final group.
  * Direct CME operations use token pipelines with I2F, function, and F2I
  * latencies. Softmax and normalization use the explicit reference work
  * formulas in npu_engine_data_prepare_compute(); those formulas describe

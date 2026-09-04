@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mxfile host="Electron" agent="NPU design specification" version="31.3.2" compressed="false">
-  <diagram id="31962edb10b6" name="Page-1">
-    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1292" math="1" shadow="0">
+  <diagram id="c290e70ed98c" name="Page-1">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1292" background="#FFFFFF" math="1" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -95,7 +95,7 @@
         <mxCell id="v31" value="&lt;b&gt;连续乘法整理&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;INT8 四项 / INT16 一项&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="290" y="826" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="v32" value="&lt;b&gt;共享乘加单元&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;MUL / FMA 请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="v32" value="&lt;b&gt;Vector Multiply Unit&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;独立 MUL / FMA 请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="1010" y="826" width="400" height="94" as="geometry" />
         </mxCell>
         <mxCell id="e33" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v31" target="v32">
@@ -107,7 +107,7 @@
         <mxCell id="v35" value="&lt;b&gt;向量数据通路&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;操作数、掩码、结果与写回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="290" y="944" width="400" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="v36" value="&lt;b&gt;共享乘加单元&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;MUL / FMA 请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
+        <mxCell id="v36" value="&lt;b&gt;Vector Multiply Unit&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;独立 MUL / FMA 请求与返回&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;" vertex="1" parent="1">
           <mxGeometry x="1010" y="944" width="400" height="94" as="geometry" />
         </mxCell>
         <mxCell id="e37" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=18;html=1;strokeColor=#D97706;strokeWidth=2.2;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#475569;labelBackgroundColor=#FFFFFF;endArrow=block;endFill=1;startArrow=block;startFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="v35" target="v36">

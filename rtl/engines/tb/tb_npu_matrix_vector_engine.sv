@@ -412,12 +412,16 @@ module tb_npu_matrix_vector_engine;
     if (matrix_pe_grant_count == 0 || vector_pe_grant_count == 0)
       $fatal(
         1,
-        "shared MAC was not used Matrix=%0d Vector=%0d",
+        "independent MAC units were not used Matrix=%0d Vector=%0d",
         matrix_pe_grant_count,
         vector_pe_grant_count
       );
-    if (pe_conflict_cycle_count == 0)
-      $fatal(1, "shared MAC did not report simultaneous requests");
+    if (pe_conflict_cycle_count != 0)
+      $fatal(
+        1,
+        "independent MAC units reported a false request conflict: %0d",
+        pe_conflict_cycle_count
+      );
     if (matrix_pe_wait_cycle_count == 0)
       $fatal(
         1,
@@ -501,7 +505,7 @@ module tb_npu_matrix_vector_engine;
       vector_pe_wait_cycle_count
     );
     $display(
-      "MV engine PASS grants=%0d/%0d conflicts=%0d bypass=%0d",
+      "MV engine PASS independent_grants=%0d/%0d conflicts=%0d bypass=%0d",
       matrix_pe_grant_count,
       vector_pe_grant_count,
       pe_conflict_cycle_count,

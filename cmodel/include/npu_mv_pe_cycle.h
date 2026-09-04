@@ -31,13 +31,8 @@ typedef struct {
     uint64_t idle_count;
 } npu_mv_pe_cycle_perf_t;
 
-/*
- * Cycle model for the MAC PE shared by Matrix and Vector. Requests are
- * independent of grants. When both clients request the PE, the client that
- * did not win the previous accepted request has priority.
- */
+/* Cycle model for independent Scalar Matrix and Vector multiply units. */
 typedef struct {
-    uint8_t prefer_vector;
     npu_mv_pe_cycle_perf_t perf;
 } npu_mv_pe_cycle_t;
 

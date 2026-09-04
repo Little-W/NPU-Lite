@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 
 ASSET_DIR = pathlib.Path(__file__).resolve().parent
 FONT = "Noto Sans CJK SC"
+ONLY_NAMES: set[str] | None = None
 
 COLORS = {
     "ink": "#17324D",
@@ -305,7 +306,9 @@ class Drawio:
         ET.SubElement(geom, "mxPoint", x=str(points[-1][0]), y=str(points[-1][1]), **{"as": "targetPoint"})
         return cell_id
 
-    def write(self) -> pathlib.Path:
+    def write(self) -> pathlib.Path | None:
+        if ONLY_NAMES is not None and self.name not in ONLY_NAMES:
+            return None
         ET.indent(self.mxfile, space="  ")
         path = ASSET_DIR / f"{self.name}.drawio"
         ET.ElementTree(self.mxfile).write(path, encoding="utf-8", xml_declaration=True)
@@ -824,7 +827,8 @@ def npu_core_architecture_diagram() -> None:
         ("Direct Matrix Array", "控制器、数据通路与 16×16 PE"),
         ("Scalar Matrix", "控制器、数据通路与局部部分和"),
         ("Integer Vector", "控制器、数据通路与两级整数流水"),
-        ("Shared MAC", "轮转仲裁、精度组合、PE 与求和树"),
+        ("Scalar Matrix MAC", "独立发射、精度组合、PE 与求和树"),
+        ("Vector Multiply Unit", "独立四路 MUL / FMA 计算"),
         ("内部存储通路", "请求仲裁、深度 2 FIFO、旁路与响应"),
     ], 2)
     module_panel("cme", "Complex Math Engine", (1125, 1110, 360, 415), "compute", [
@@ -1000,13 +1004,14 @@ def generate_modules() -> None:
         ("direct", "直接矩阵阵列", "控制器、数据通路与 16×16 PE", "compute"),
         ("scalar", "标量矩阵通路", "控制器、数据通路与部分和存储", "compute"),
         ("vector", "整数向量通路", "控制器、数据通路与整数流水", "compute"),
-        ("mac", "共享乘加单元", "标量矩阵与向量 MUL/FMA", "compute"),
+        ("smac", "Scalar Matrix MAC", "独立标量矩阵乘法发射", "compute"),
+        ("vmul", "Vector Multiply Unit", "独立向量 MUL / FMA 发射", "compute"),
         ("mem", "内部存储通路", "请求选择、两项旁路与响应分发", "memory"),
         ("fifo", "L1 请求队列", "深度 2；非直通", "memory")], [
         ("l1", "L1BUF 子系统", "普通端口与面板端口", "memory"),
         ("done", "两类完成接口", "矩阵完成 / 向量完成", "status")], [
         ("mtask","path","矩阵任务","blue"),("path","direct","直接路径","blue"),("path","scalar","标量路径","blue"),
-        ("vtask","vector","向量任务","blue"),("scalar","mac","乘法请求 / 返回","amber","both"),("vector","mac","MUL / FMA","amber","both"),
+        ("vtask","vector","向量任务","blue"),("scalar","smac","乘法请求 / 返回","amber","both"),("vector","vmul","MUL / FMA","amber","both"),
         ("scalar","mem","普通 L1","purple","both"),("vector","mem","普通 L1","purple","both"),("mem","fifo","排队请求","purple"),
         ("fifo","l1","普通请求","purple"),("l1","mem","普通响应","purple"),("direct","l1","面板访问","purple","both"),
         ("direct","done","矩阵完成","green"),("scalar","done","矩阵完成","green"),("vector","done","向量完成","green")])
@@ -1018,7 +1023,7 @@ def generate_modules() -> None:
         ("pipe", "整数执行流水", "加减、比较、选择、裁剪与 ReLU", "compute"),
         ("mul", "连续乘法整理", "INT8 四项 / INT16 一项", "compute")], [
         ("mem", "内部存储通路", "L1 请求与响应", "memory"),
-        ("mac", "共享乘加单元", "MUL / FMA 请求与返回", "compute"),
+        ("mac", "Vector Multiply Unit", "独立 MUL / FMA 请求与返回", "compute"),
         ("done", "向量完成", "状态、地址与进度", "status")], [
         ("task","ctrl","任务握手","blue"),("ctrl","dp","阶段控制","blue"),("dp","ctrl","访存与计算状态","green"),
         ("dp","pipe","整数操作","amber","both"),("dp","mul","连续乘法数据","amber","both"),("dp","mem","64-bit L1","purple","both"),
@@ -1113,7 +1118,7 @@ def generate_states() -> None:
     state_diagram("npu_scalar_matrix_state_machine", "标量矩阵控制状态机", [
         ("i","","",45,175,0,0,"initial"),("idle","IDLE","等待矩阵任务",95,140,150,80,"normal"),
         ("check","CHECK","操作、形状与格式检查",300,140,185,80,"normal"),("addr","ADDRESS","输出与 A/B 地址分阶段形成",550,140,210,80,"normal"),
-        ("read","READ_OPERANDS","依次读取 A、B 与可选输入",830,140,220,80,"memory"),("mac","MAC","请求共享乘加并累加",1120,140,200,80,"normal"),
+        ("read","READ_OPERANDS","依次读取 A、B 与可选输入",830,140,220,80,"memory"),("mac","MAC","请求 Scalar Matrix MAC 并累加",1120,140,200,80,"normal"),
         ("post","POSTPROCESS","偏置、缩放、舍入与裁剪",1120,350,200,80,"normal"),("write","WRITE","写出一个 C 元素",830,350,220,80,"memory"),
         ("next","ADVANCE","推进 K、列、行或批次",550,350,210,80,"normal"),("done","DONE","保持完成消息",300,350,185,80,"done")], [
         ("i","idle","复位完成"),("idle","check","任务握手"),("check","addr","字段合法"),("check","done","检查失败"),
@@ -1124,9 +1129,9 @@ def generate_states() -> None:
     state_diagram("npu_vector_state_machine", "整数向量控制状态机", [
         ("i","","",40,165,0,0,"initial"),("idle","IDLE","等待向量任务",95,130,150,80,"normal"),
         ("check","CHECK","格式、形状和操作检查",300,130,190,80,"normal"),("addr","ADDRESS","形成并检查元素地址",560,130,200,80,"normal"),
-        ("read","READ","读取掩码与源操作数",830,130,200,80,"memory"),("exec","EXECUTE","整数流水或共享乘加",1100,130,210,80,"normal"),
+        ("read","READ","读取掩码与源操作数",830,130,200,80,"memory"),("exec","EXECUTE","整数流水或向量乘法单元",1100,130,210,80,"normal"),
         ("write","WRITE","写回结果并等待响应",1100,345,210,80,"memory"),("advance","ADVANCE","推进元素或行",830,345,200,80,"normal"),
-        ("fastread","FAST_READ","整拍读取两个输入",560,515,200,80,"memory"),("fastmul","FAST_MUL","分组请求共享乘加",830,515,200,80,"normal"),
+        ("fastread","FAST_READ","整拍读取两个输入",560,515,200,80,"memory"),("fastmul","FAST_MUL","分组请求向量乘法单元",830,515,200,80,"normal"),
         ("fastwrite","FAST_WRITE","成对写回 INT32 结果",1100,515,210,80,"memory"),("done","DONE","保持完成消息",300,345,190,80,"done")], [
         ("i","idle","复位完成"),("idle","check","任务握手"),("check","addr","通用路径"),("check","fastread","连续乘法快速路径"),
         ("check","done","检查失败"),("addr","read","地址合法"),("read","exec","操作数就绪"),("exec","write","结果有效"),
@@ -1299,32 +1304,35 @@ def generate_state_topologies() -> None:
         {"src":"done","dst":"idle","src_side":"left","dst_side":"bottom","dst_offset":0.3,"waypoints":[(45,426),(45,270),(150,270)],"label":"done_valid && done_ready","label_box":(42,292,125,22),"color":"green"},
     ])
 
-    fsm_topology("npu_direct_matrix_state_machine", "直接矩阵阵列控制状态机", 1700, 790, [
+    fsm_topology("npu_direct_matrix_state_machine", "直接矩阵阵列控制状态机", 2050, 820, [
         ("i","","",40,165,26,26,"initial"),("idle","IDLE","等待直接矩阵任务",95,135,175,82,"normal"),
-        ("setup","TILE_SETUP","清累加器并发出首个面板读",340,135,210,82,"normal"),("wait","PANEL_WAIT","等待首个 A/B 面板",620,135,190,82,"wait"),
-        ("compute","COMPUTE","连续发射 K 组并预取下一面板",880,135,220,82,"normal"),("drain","COMPUTE_DRAIN","等待最后乘积完成累加",1170,135,220,82,"wait"),
-        ("prep","OUT_PREP","形成首个输出列对",1170,395,220,82,"normal"),("store","OUT_STORE","逐拍写出 8 个列对",880,395,220,82,"memory"),
-        ("outwait","OUT_WAIT","等待最后写响应",620,395,190,82,"wait"),("done","DONE","保持完成消息",340,395,180,82,"done"),
+        ("setup","TILE_SETUP","清累加器并准备首个面板",330,135,210,82,"normal"),("accum","ACCUM_LOAD","读取并装入 8 个 C 列对",610,135,210,82,"memory"),
+        ("prime","PANEL_PRIME","发出首个 A/B 面板读",890,135,200,82,"normal"),("wait","PANEL_WAIT","等待首个 A/B 面板",1160,135,190,82,"wait"),
+        ("compute","COMPUTE","连续发射 K 组并预取下一面板",1420,135,230,82,"normal"),("drain","COMPUTE_DRAIN","等待最后乘积完成累加",1420,420,230,82,"wait"),
+        ("prep","OUT_PREP","形成首个输出列对",1160,420,190,82,"normal"),("store","OUT_STORE","逐拍写出 8 个列对",890,420,200,82,"memory"),
+        ("outwait","OUT_WAIT","等待最后写响应",610,420,210,82,"wait"),("done","DONE","保持完成消息",330,420,180,82,"done"),
     ], [
         {"src":"i","dst":"idle","label":"[复位释放]","label_box":(48,120,75,22)},
         {"src":"idle","dst":"setup","label":"task handshake","label_box":(270,103,72,22)},
-        {"src":"setup","dst":"wait","label":"panel_req accepted","label_box":(550,103,72,22)},
-        {"src":"wait","dst":"compute","label":"panel_rsp [OK]","label_box":(810,103,72,22)},
-        {"src":"compute","dst":"drain","label":"[last_k_issued]","label_box":(1098,103,72,22)},
-        {"src":"drain","dst":"prep","src_side":"bottom","dst_side":"top","label":"pipeline_empty","label_box":(1390,290,100,22)},
-        {"src":"prep","dst":"store","src_side":"left","dst_side":"right","label":"output_valid","label_box":(1098,363,72,22)},
-        {"src":"store","dst":"outwait","src_side":"left","dst_side":"right","label":"[last_pair_issued]","label_box":(808,363,72,22)},
-        {"src":"outwait","dst":"done","src_side":"left","dst_side":"right","label":"[all_tiles_done]","label_box":(520,363,100,22)},
-        {"src":"outwait","dst":"setup","src_side":"bottom","dst_side":"top","src_offset":0.7,"dst_offset":0.7,"waypoints":[(753,650),(1550,650),(1550,80),(487,80)],"label":"[more_tiles]","label_box":(770,617,90,22)},
-        {"src":"done","dst":"idle","src_side":"bottom","dst_side":"bottom","waypoints":[(430,720),(182,720)],"label":"done handshake","label_box":(245,687,105,22),"color":"green"},
-        {"src":"compute","dst":"compute","src_side":"bottom","dst_side":"bottom","src_offset":0.3,"dst_offset":0.7,"waypoints":[(946,280),(1034,280)],"label":"[more_k && panel_ready]","label_box":(932,247,122,22)},
-        {"src":"store","dst":"store","src_side":"bottom","dst_side":"bottom","src_offset":0.7,"dst_offset":0.3,"waypoints":[(1034,525),(946,525)],"label":"[more_output_pairs]","label_box":(932,532,118,22)},
+        {"src":"setup","dst":"accum","label":"[accumulate_c]","label_box":(540,103,72,22)},
+        {"src":"setup","dst":"prime","src_side":"top","dst_side":"top","waypoints":[(435,75),(990,75)],"label":"[!accumulate_c]","label_box":(665,42,105,22)},
+        {"src":"accum","dst":"prime","label":"[all_c_pairs_loaded]","label_box":(820,103,72,22)},
+        {"src":"prime","dst":"wait","label":"panel_req accepted","label_box":(1090,103,72,22)},
+        {"src":"wait","dst":"compute","label":"panel_rsp [OK]","label_box":(1350,103,72,22)},
+        {"src":"compute","dst":"drain","src_side":"bottom","dst_side":"top","label":"[last_k_issued]","label_box":(1648,292,105,22)},
+        {"src":"drain","dst":"prep","src_side":"left","dst_side":"right","label":"pipeline_empty","label_box":(1350,388,72,22)},
+        {"src":"prep","dst":"store","src_side":"left","dst_side":"right","label":"output_valid","label_box":(1090,388,72,22)},
+        {"src":"store","dst":"outwait","src_side":"left","dst_side":"right","label":"[last_pair_issued]","label_box":(820,388,72,22)},
+        {"src":"outwait","dst":"done","src_side":"left","dst_side":"right","label":"last_rsp [OK]","label_box":(510,388,100,22)},
+        {"src":"done","dst":"idle","src_side":"bottom","dst_side":"bottom","waypoints":[(420,680),(182,680)],"label":"done handshake","label_box":(235,647,105,22),"color":"green"},
+        {"src":"compute","dst":"compute","src_side":"bottom","dst_side":"bottom","src_offset":0.3,"dst_offset":0.7,"waypoints":[(1489,300),(1581,300)],"label":"[more_k && panel_ready]","label_box":(1470,307,130,22)},
+        {"src":"store","dst":"store","src_side":"bottom","dst_side":"bottom","src_offset":0.7,"dst_offset":0.3,"waypoints":[(1030,555),(950,555)],"label":"[more_output_pairs]","label_box":(920,562,140,22)},
     ])
 
     fsm_topology("npu_scalar_matrix_state_machine", "标量矩阵控制状态机", 1700, 740, [
         ("i","","",38,165,26,26,"initial"),("idle","IDLE","等待矩阵任务",95,135,160,82,"normal"),
         ("check","CHECK","操作、形状与格式检查",320,135,190,82,"normal"),("addr","ADDRESS","分阶段形成输出与 A/B 地址",575,135,210,82,"normal"),
-        ("read","READ_OPERANDS","依次读取 A、B 与可选输入",850,135,210,82,"memory"),("mac","MAC","请求共享乘加并累加",1125,135,190,82,"normal"),
+        ("read","READ_OPERANDS","依次读取 A、B 与可选输入",850,135,210,82,"memory"),("mac","MAC","请求 Scalar Matrix MAC 并累加",1125,135,190,82,"normal"),
         ("post","POSTPROCESS","偏置、缩放、舍入与裁剪",1125,405,190,82,"normal"),("write","WRITE","写出一个 C 元素",850,405,210,82,"memory"),
         ("next","ADVANCE","推进 K、列、行或批次",575,405,210,82,"normal"),("done","DONE","保持完成消息",320,405,190,82,"done"),
     ], [
@@ -1345,9 +1353,9 @@ def generate_state_topologies() -> None:
 
     fsm_topology("npu_vector_state_machine", "整数向量控制状态机", 1800, 930, [
         ("i","","",40,175,26,26,"initial"),("idle","IDLE","等待向量任务",95,145,160,82,"normal"),("check","CHECK","格式、形状和操作检查",320,145,200,82,"normal"),
-        ("choice","","",585,165,42,42,"choice"),("addr","ADDRESS","形成并检查元素地址",700,100,190,82,"normal"),("read","READ","读取掩码与源操作数",950,100,190,82,"memory"),("exec","EXECUTE","整数流水或共享乘加",1200,100,200,82,"normal"),
+        ("choice","","",585,165,42,42,"choice"),("addr","ADDRESS","形成并检查元素地址",700,100,190,82,"normal"),("read","READ","读取掩码与源操作数",950,100,190,82,"memory"),("exec","EXECUTE","整数流水或 Vector Multiply Unit",1200,100,200,82,"normal"),
         ("write","WRITE","写回结果并等待响应",1450,100,190,82,"memory"),("advance","ADVANCE","推进元素或行",1450,350,190,82,"normal"),("done","DONE","保持完成消息",1200,350,200,82,"done"),
-        ("fastread","FAST_READ","整拍读取两个输入",700,560,190,82,"memory"),("fastmul","FAST_MUL","分组请求共享乘加",950,560,190,82,"normal"),("fastwrite","FAST_WRITE","成对写回 INT32 结果",1200,560,200,82,"memory"),
+        ("fastread","FAST_READ","整拍读取两个输入",700,560,190,82,"memory"),("fastmul","FAST_MUL","分组请求 Vector Multiply Unit",950,560,190,82,"normal"),("fastwrite","FAST_WRITE","成对写回 INT32 结果",1200,560,200,82,"memory"),
         ("err","ERROR","形成描述符错误完成消息",330,400,200,82,"error"),
     ], [
         {"src":"i","dst":"idle","label":"[复位释放]","label_box":(46,130,72,22)},
@@ -1494,9 +1502,12 @@ def generate_waves() -> None:
 
 
 def main() -> None:
+    global ONLY_NAMES
     parser = argparse.ArgumentParser()
     parser.add_argument("--group", choices=["all", "architecture", "module", "state", "wave"], default="all")
+    parser.add_argument("--only", nargs="+", metavar="NAME", help="仅生成指定名称的图源")
     args = parser.parse_args()
+    ONLY_NAMES = set(args.only) if args.only else None
     if args.group in {"all", "architecture"}:
         generate_architectures()
         generate_model_task_flows()

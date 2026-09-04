@@ -1,14 +1,14 @@
 <?xml version='1.0' encoding='utf-8'?>
 <mxfile host="Electron" agent="NPU design specification" version="31.3.2" compressed="false">
-  <diagram id="360ba18bf237" name="Page-1">
-    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="740" math="1" shadow="0">
+  <diagram id="ed4af1dee492" name="Page-1">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1700" pageHeight="740" background="#FFFFFF" math="1" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
         <mxCell id="v2" value="&lt;b&gt;标量矩阵控制状态机&lt;/b&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=none;strokeColor=none;strokeWidth=0;fontFamily=Noto Sans CJK SC;fontSize=30;fontColor=#17324D;align=left;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;fontColor=#17324D;spacing=0;" vertex="1" parent="1">
           <mxGeometry x="40" y="14" width="1620" height="52" as="geometry" />
         </mxCell>
-        <mxCell id="v3" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#17324D;strokeColor=#17324D;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=15;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;ellipse;" vertex="1" parent="1">
+        <mxCell id="v3" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#17324D;strokeColor=#17324D;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=18;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;ellipse;" vertex="1" parent="1">
           <mxGeometry x="38" y="165" width="26" height="26" as="geometry" />
         </mxCell>
         <mxCell id="v4" value="&lt;b&gt;IDLE&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;等待矩阵任务&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
@@ -23,7 +23,7 @@
         <mxCell id="v7" value="&lt;b&gt;READ_OPERANDS&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;依次读取 A、B 与可选输入&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="850" y="135" width="210" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="v8" value="&lt;b&gt;MAC&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;请求共享乘加并累加&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
+        <mxCell id="v8" value="&lt;b&gt;MAC&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;请求 Scalar Matrix MAC 并累加&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">
           <mxGeometry x="1125" y="135" width="190" height="100" as="geometry" />
         </mxCell>
         <mxCell id="v9" value="&lt;b&gt;POSTPROCESS&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#475569&quot;&gt;偏置、缩放、舍入与裁剪&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.5;fontFamily=Noto Sans CJK SC;fontSize=22;fontColor=#17324D;align=center;fontStyle=1;verticalAlign=middle;spacing=8;arcSize=12;arcSize=18;spacing=5;" vertex="1" parent="1">

@@ -15,7 +15,8 @@ set groups {
   dma u_dma_engine/*
   matrix_vector u_matrix_vector_engine/*
   matrix_contexts u_matrix_vector_engine/u_matrix_dual_context/*
-  shared_mac u_matrix_vector_engine/u_shared_mac/*
+  scalar_matrix_mac u_matrix_vector_engine/u_scalar_matrix_mac/*
+  vector_multiply_unit u_matrix_vector_engine/u_vector_multiply_unit/*
   vector_controller u_matrix_vector_engine/u_vector_controller/*
   matrix_vector_memory u_matrix_vector_engine/u_memory_path/*
   complex u_complex_engine/*

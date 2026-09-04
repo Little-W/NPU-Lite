@@ -7,7 +7,7 @@
 >
 > | 项目 | 结论 |
 > |---|---|
-> | 计算核心 | Matrix/Vector Engine 在一项 Matrix 任务内选择 Direct Matrix Array 或 Scalar Matrix；Direct 路径为 16×16 PE 阵列，Scalar Matrix 与 Vector MUL/FMA 共用 MAC |
+> | 计算核心 | Matrix/Vector Engine 在一项 Matrix 任务内选择 Direct Matrix Array 或 Scalar Matrix；Direct 路径为 16×16 PE 阵列，Scalar Matrix MAC 与 Vector Multiply Unit 独立发射 |
 > | 非矩阵计算 | Integer Vector 执行加、减、最大/最小、比较、选择、裁剪、ReLU 与乘法；Complex Math Engine 在内部 FP32 通路上执行 Softmax、Norm、激活和统计 |
 > | 数据移动 | DMA 支持连续 Copy、受限的 Copy ND、格式转换、Fill、二维 Transpose、Pack/Split；L1BUF 为 1 MiB、16 个 bank，连接 4 个普通客户端 |
 > | 调度 | Command Fetch Engine 将两个 64-bit 命令拼为一条 128-bit 命令；Task Scheduler 维护 8 个任务槽，在依赖与执行资源均满足的任务中选择提交序号最小的一项发射 |
@@ -471,7 +471,7 @@ GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小�
 | 类别 | 规定操作 | Transformer 用途 | LSTM / GRU / RNN 用途 | 执行单元 | 设计限制 |
 | --- | --- | --- | --- | --- | --- |
 | Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | 每条 Direct 命令固定处理 16×16 输出块；不提供通用浮点、bias 或激活 Epilogue |
-| Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 与 Scalar Matrix 共用 MAC；没有通用逐维 Reduce 指令 |
+| Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 使用独立 Vector Multiply Unit；没有通用逐维 Reduce 指令 |
 | Complex | `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Softmax、Norm、激活、量化逐元素乘和矩阵累加结果重量化 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
 | DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 为连续范围搬运，不是任意 rank/stride 搬运 |
 | 控制 | `FENCE`、事件等待/信号、完成记录与错误返回 | 算子间依赖 | 时间步间依赖 | Task Scheduler | 顶层 8 个任务槽、每周期单发射，不含硬件循环宏任务 |
@@ -684,8 +684,9 @@ L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix-Vector
 | --- | --- | --- |
 | Direct Matrix Array | `DIRECT_GEMM` 固定使用 16×16 PE 阵列；每条命令的 M、N 固定为 16，K 取 1～511 | 对齐的 INT8/INT16 GEMM |
 | Direct 累加 | INT8 每 PE 每步处理 4 组 8-bit 乘法；INT16 每步处理 1 组 16-bit 乘法；均使用 signed48 局部和并显式饱和为 INT32 | 保持 Direct Array 的数值边界明确 |
-| Scalar Matrix | `GEMM`、`BMM` 和部分和类操作由逐元素 Scalar 流程执行；其乘法请求与 Vector MUL/FMA 共用 MAC | 非 Direct 形状、带部分和或整数后处理的 Matrix 任务 |
-| 共享 MAC | 4 个 group，每组 16 个 4×4 乘法器；Matrix 与 Vector 轮转申请 | 在较小面积下支持 Scalar Matrix 与向量乘法 |
+| Scalar Matrix | `GEMM`、`BMM` 和部分和类操作由逐元素 Scalar 流程执行；乘法请求进入独立 Scalar Matrix MAC | 非 Direct 形状、带部分和或整数后处理的 Matrix 任务 |
+| Scalar Matrix MAC | 4 个 group，每组 4 个直接 INT8×INT8 基础乘法器；只接收 Scalar Matrix 请求 | 标量矩阵乘加 |
+| Vector Multiply Unit | 1 个四路有符号乘法组；只接收 Vector MUL/FMA 请求 | 向量乘法与 FMA |
 | 数据格式 | L1BUF 与全局地址空间的软件可见数据格式为 INT8、INT16、INT32；Complex 内部另有 FP32 通路 | 输入、权重、中间结果和输出 |
 | 尾部与转置 | Direct 路径不接受尾 tile 或逻辑转置；软件须先以 DMA 整理数据，或使用 Scalar 指令序列 | 不规则形状与布局 |
 
@@ -695,7 +696,7 @@ Matrix 单元无需区分 QKV、FFN、LSTM 门控、GRU 门控或 RNN 递推；�
 
 ### 4.3 Integer Vector 与 Complex Math Engine
 
-Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、`VECTOR_MUL`、`VECTOR_FMA`、`VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CMP`、`VECTOR_SELECT`、`VECTOR_CLAMP` 和 `VECTOR_RELU`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至共享 MAC。`VECTOR_ADD` 可选择目的格式饱和或低位保留，低位保留结果按目的宽度的二进制补码解释；其他公开 Vector 操作固定采用各自定义的范围处理方式。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
+Matrix/Vector Engine 内的 Integer Vector 支持 `VECTOR_ADD`、`VECTOR_SUB`、`VECTOR_MUL`、`VECTOR_FMA`、`VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CMP`、`VECTOR_SELECT`、`VECTOR_CLAMP` 和 `VECTOR_RELU`。其中加、减、最大/最小、比较、选择、裁剪和 ReLU 走两级整数 ALU；乘法和 FMA 将请求送至独立 Vector Multiply Unit。`VECTOR_ADD` 可选择目的格式饱和或低位保留，低位保留结果按目的宽度的二进制补码解释；其他公开 Vector 操作固定采用各自定义的范围处理方式。INT8 连续乘法可在一个数据批中处理 4 个元素，INT16 每批处理 1 个元素。Vector 通过普通 64-bit L1BUF 请求读写数据，写响应成功后才更新两项写后旁路缓存。
 
 Complex Math Engine 不是 Vector 的附属 Special Function Unit，而是独立的任务执行单元。它从 L1BUF 读取 INT8、INT16 或 INT32。`ACT`、`SOFTMAX`、`NORM` 和 ADD_RESCALE 幂指数模式在内部转换为 FP32，并在单个 FP32 计算序列和单个 FP32 ALU 上执行；ADD_RESCALE、MUL_RESCALE 与 REQUANTIZE 的整数定点模式使用 offset、Q31 乘数和二进制移位。`ACT` 覆盖 Sigmoid、Tanh、GELU 和 SiLU；Exp、Reciprocal 与 ReciprocalSqrt 仅作为 CME 内部数学操作。`SOFTMAX`、LayerNorm 与 RMSNorm 的行长度、地址、格式与缩放均受任务字段检查。REQUANTIZE 用于把 Matrix 产生的 INT32 累加值转换为 INT8 或 INT16。完成后结果饱和并写回整数格式。
 
@@ -1277,7 +1278,7 @@ DMA 在全局地址空间与 L1BUF 之间搬运数据；它是唯一能够经 MI
 
 ### 9.6 Matrix 指令与 Matrix Engine
 
-Matrix/Vector Engine 对 Matrix 任务在 Direct Matrix Array 与 Scalar Matrix 之间二选一。`DIRECT_GEMM` 使用 16×16 PE 阵列；其余公开 Matrix 操作进入 Scalar Matrix，且同一时刻只处理一项 Matrix 任务。Scalar 的乘法请求与 Integer Vector 的 MUL/FMA 共用 4 组 MAC，每组含 16 个 4×4 基础乘法器。
+Matrix/Vector Engine 对 Matrix 任务在 Direct Matrix Array 与 Scalar Matrix 之间二选一。`DIRECT_GEMM` 使用 16×16 PE 阵列；其余公开 Matrix 操作进入 Scalar Matrix，且同一时刻只处理一项 Matrix 任务。Scalar Matrix MAC 含 4 个 group，每组含 4 个直接 INT8×INT8 基础乘法器；Vector Multiply Unit 含一个四路有符号乘法组。两者可同拍接收请求。
 
 | 指令 | 关键字段和数据排布 | 规定行为 |
 | --- | --- | --- |
@@ -1292,12 +1293,12 @@ Direct 的 A、B、C L1 地址均按 64B 对齐，并按 Direct Matrix Array 面
 
 ### 9.7 Integer Vector 与 Complex 指令
 
-Integer Vector 使用 L1BUF 中的连续二维向量段，命令字段给出源、目的、rows、length、广播方式和数据格式。ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP、RELU 使用两级整数 ALU；MUL、FMA 的乘法部分通过共享 MAC 完成。对 MUL，结果写为 INT32；对 FMA，第三输入与结果均为 INT32。CMP 在 INT8 mask 中写 0 或 1，SELECT 在 mask 为 0 时取 `src0`，否则取 `src1`。
+Integer Vector 使用 L1BUF 中的连续二维向量段，命令字段给出源、目的、rows、length、广播方式和数据格式。ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP、RELU 使用两级整数 ALU；MUL、FMA 的乘法部分通过 Vector Multiply Unit 完成。对 MUL，结果写为 INT32；对 FMA，第三输入与结果均为 INT32。CMP 在 INT8 mask 中写 0 或 1，SELECT 在 mask 为 0 时取 `src0`，否则取 `src1`。
 
 | 指令 | 输入与输出 | 计算规则 |
 | --- | --- | --- |
 | `VECTOR_ADD`、`VECTOR_SUB` | 两个同格式向量，输出保持该格式 | 逐元素加/减，可按命令的广播方式重复读取一侧输入 |
-| `VECTOR_MUL` | INT8/INT16 输入，INT32 输出 | 逐元素有符号相乘，经共享 MAC 写回 |
+| `VECTOR_MUL` | INT8/INT16 输入，INT32 输出 | 逐元素有符号相乘，经 Vector Multiply Unit 写回 |
 | `VECTOR_FMA` | 前两输入为 INT8/INT16，第三输入和输出为 INT32 | `src0 × src1 + src2` |
 | `VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CLAMP`、`VECTOR_RELU` | 整数向量 | 最大/最小、立即数范围裁剪或 `max(x,0)` |
 | `VECTOR_CMP`、`VECTOR_SELECT` | 两输入和可选 INT8 mask | 比较类型为 EQ、NE、LT、LE、GT、GE；SELECT 按 mask 选输入 |
@@ -1379,7 +1380,7 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 | 0～4 | `NOP`、`EVENT_SIGNAL`、`EVENT_REARM`、`EVENT_JOIN`、`GLOBAL_FENCE` | Control | 创建占位/事件任务或等待指定执行单元中更早提交的任务；不是 CPU 自定义指令 |
 | 5～10 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | DMA | 受限连续搬运与布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
 | 12～15、33、34 | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | INT8/INT16 输入；公开 Matrix 操作走 Scalar 路径，可使用 INT32 bias 或局部部分和流程 |
-| 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 与 Scalar Matrix 共用 MAC |
+| 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 使用独立 Vector Multiply Unit |
 | 26～28、30、32、36、37 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Complex | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；`SOFTMAX` 的 causal 模式返回 `BAD_DESC` |
 | 35 | `DIRECT_GEMM` | Direct Matrix Array | 专用 16×16 阵列；只接受指定的对齐 INT8/INT16 GEMM |
 | 11、29、31 | `DMA_GATHER_ND`、`COMPLEX_ROPE`、`COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
@@ -1398,7 +1399,7 @@ CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件
 
 `DIRECT_GEMM` 的 A/B/C 各占一个 `LREF14`，M、N、K 分别编码为减一后的 6、6、9 bit 数；`[16:1]` 必须为 0，`[0]` 为 `accumulate_c`。A、B 使用相同的 INT8 或 INT16 格式，C 固定 INT32；M、N 必须固定为 16，K 必须是 1～511，三项 L1 地址均按 64B 对齐。该指令不含 bias、缩放、整数右移或激活字段。`accumulate_c=1` 时先从 C 面板读取已有 INT32 值；Direct 数据通路以 signed48 继续累加，完成后显式饱和为 INT32，不得按低 24 bit 截取结果。
 
-Integer Vector 的 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/RELU 使用两级整数 ALU；MUL/FMA 的乘法请求进入共享 MAC。`VECTOR_MUL` 结果为 INT32，`VECTOR_FMA` 的第三输入和结果为 INT32；CMP 生成 INT8 的 0/1 mask，SELECT 在 mask 为零时选择 `src0`，非零时选择 `src1`。Complex Task 从 L1BUF 读取整数，在内部 FP32 序列中运行后按目标整数格式饱和写回；它不接受外部 FP32 张量。
+Integer Vector 的 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/RELU 使用两级整数 ALU；MUL/FMA 的乘法请求进入独立 Vector Multiply Unit。`VECTOR_MUL` 结果为 INT32，`VECTOR_FMA` 的第三输入和结果为 INT32；CMP 生成 INT8 的 0/1 mask，SELECT 在 mask 为零时选择 `src0`，非零时选择 `src1`。Complex Task 从 L1BUF 读取整数，在内部 FP32 序列中运行后按目标整数格式饱和写回；它不接受外部 FP32 张量。
 
 #### 9.11.4 完成、查询、等待与错误处理
 
@@ -1441,7 +1442,7 @@ RNN 的激活由 `COMPLEX_ACT` 或 `VECTOR_RELU` 完成；GRU 需要按 $r_t,z_t
 | 类别 | 指标 |
 | --- | --- |
 | Matrix | 有效 MAC 利用率、tile 空闲周期、权重复用次数、累加精度 |
-| Integer Vector | 元素吞吐、整数 ALU 与共享 MAC 等待周期 |
+| Integer Vector | 元素吞吐、整数 ALU 与 Vector Multiply Unit 等待周期 |
 | Complex | ACT、SOFTMAX、NORM、STAT 的行级时延与整数输出误差 |
 | DMA | 有效带宽、burst 利用率、预取命中率、转置开销 |
 | SRAM | bank 冲突、读写端口利用率、各类缓冲占用 |

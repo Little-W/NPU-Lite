@@ -68,6 +68,7 @@ MV_ENGINE_SRCS := \
 	$(SHARED_MAC_SRCS) \
 	shared_mac/npu_mv_shared_mac.sv \
 	vector/npu_vector_packed_mul.sv \
+	vector/npu_vector_local_mul.sv \
 	vector/npu_vector_exec_pipeline.sv \
 	vector/npu_vector_datapath.sv \
 	vector/npu_vector_controller.sv \

@@ -493,7 +493,7 @@ $$
 
 INT8 模式下，一个 Direct Matrix PE 在一个计算周期读取 4 个 K 方向元素，产生四个 INT8×INT8 乘积并写入 INT48 局部部分和。INT16 模式下，同一组四个基础乘法器组合为一个 INT16×INT16 乘法，结果同样写入 INT48 局部部分和。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局和唯一的 Direct Matrix Array。
 
-普通 Matrix 指令复用 Shared MAC。`M=1`、BMM、带 bias 或不满足 Direct 条件的任务由标量矩阵控制器使用这组资源，Vector `MUL/FMA` 也通过仲裁复用同一组资源。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定 Shared MAC 的算术组数；每组包含四个 INT8 基础乘法器。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+普通 Matrix 指令使用独立 Scalar Matrix MAC。`M=1`、BMM、带 bias 或不满足 Direct 条件的任务由标量矩阵控制器使用该资源；Vector `MUL/FMA` 使用独立 Vector Multiply Unit，不与 Scalar Matrix 争用乘法发射口。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定 Direct Matrix Array 的阵列尺寸；Scalar Matrix MAC 固定使用 4 个计算组，Vector Multiply Unit 使用一个四路有符号乘法组。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 

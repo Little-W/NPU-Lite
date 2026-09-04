@@ -57,7 +57,7 @@
 下列物理参数由硬件配置确定，第 2.2 节给出本设计采用的固定值：
 
 - Matrix 的物理阵列规模、逻辑 tile 大小与标量分支计算速率；
-- Vector 标量分支每次处理的元素数与共享 PE 每次请求的乘积数；
+- Vector 标量分支每次处理的元素数与 Vector Multiply Unit 每次请求的乘积数；
 - L1BUF 总容量、bank 数和每个 bank 的端口数；
 - AXI outstanding 深度；
 - 具体工艺下的 SRAM 和乘法器实现；
@@ -80,7 +80,7 @@ NPU 子系统必须满足以下要求：
 7. DDR Channel 选择或交织方式由 SoC 配置决定，NPU 指令不因该配置变化而改变。
 8. 地址错误、命令字段错误、数据格式不被接受、依赖任务失败和看门狗超时必须产生可读取的错误状态。
 9. DDR 和 L1BUF 中的模型张量只采用 INT8、INT16、INT32；FP32 可以作为只读 scale、$\epsilon$、函数系数或查找表参数，也可以用于复杂数学函数的内部计算过程，但不能作为软件可见的模型张量格式。
-10. Matrix 与 Vector 是两类调度任务，由矩阵向量执行单元统一接收。公开 `GEMM`、`BMM` 和带部分和的 Matrix 指令进入标量矩阵通路；专用 `DIRECT_GEMM` 进入独立的 16×16 PE 阵列。标量矩阵通路与 Vector 的 MUL/FMA 共用多精度 MAC PE。标量矩阵通路与 Vector 通过内部存储通道访问 L1BUF；直接矩阵阵列使用专用面板端口读取 A、B 面板并写回 C tile。
+10. Matrix 与 Vector 是两类调度任务，由矩阵向量执行单元统一接收。公开 `GEMM`、`BMM` 和带部分和的 Matrix 指令进入标量矩阵通路；专用 `DIRECT_GEMM` 进入独立的 16×16 PE 阵列。标量矩阵通路使用独立 Scalar Matrix MAC，Vector MUL/FMA 使用独立 Vector Multiply Unit，两者可在同一周期接收计算请求。标量矩阵通路与 Vector 通过单路普通内部存储通道访问 L1BUF；直接矩阵阵列使用专用面板端口读取 A、B 面板并写回 C tile。
 11. 外部主控处理器通过软件驱动发起 AXI 访问，不属于 NPU 硬件，也不使用 NPU 内部取指端口或自定义指令端口。
 12. NPU 对外提供 AXI Slave 和 AXI Master：AXI Slave 接收指令、CSR 与 L1BUF 窗口访问；AXI Master 由 DMA/MIF 发起全局内存访问。
 
@@ -104,13 +104,14 @@ NPU 子系统必须满足以下要求：
 | L1BUF bank 数 | 16 | 每个 bank 具有两个 64-bit 同步端口 |
 | L1BUF 读延迟 | 2 cycles | 从读请求完成握手后的下一周期开始计数 |
 | Matrix 执行通路数 | 2 | 直接矩阵阵列处理 `DIRECT_GEMM`；标量矩阵通路处理公开 GEMM、BMM 和部分和任务 |
-| 共享 PE 组数 | 4 | 每组包含 16 个 4×4 基础乘法器，供标量矩阵与 Vector MUL/FMA 共用 |
+| Scalar Matrix MAC 组数 | 4 | 每组包含 4 个直接 INT8×INT8 基础乘法器，仅供标量矩阵使用 |
+| Vector Multiply Unit 组数 | 1 | 包含 4 路有符号乘法器，仅供 Vector MUL/FMA 使用 |
 | 普通 L1 请求队列深度 | 2 | 每项保存写标志、20-bit 地址、64-bit 数据和 8-bit 字节写使能 |
 | 普通 L1 旁路缓存项数 | 2 | 每项保存一个 64-bit 数据拍的地址标签、数据和逐字节有效位 |
 | 直接矩阵阵列规模 | 16×16 PE | INT8 每个 PE 每拍完成 4 个 8×8 乘法；INT16 每拍完成 1 个 16×16 乘法 |
 | 直接矩阵 B 面板 | 16×8 | B 按连续 K 位置和 8 列小块保存；16 列输出 tile 使用两个 B 小块 |
 | 标量矩阵临时累加宽度 | signed 64 bit | 直接矩阵 PE 的局部累加宽度为 signed 48 bit |
-| 标量矩阵计算速率 | 1 个乘积/计算步骤 | 每次向共享 PE 提交一个逐元素乘法请求 |
+| 标量矩阵计算速率 | 1 个乘积/计算步骤 | 每次向 Scalar Matrix MAC 提交一个逐元素乘法请求 |
 | Vector 标量通路处理数 | 1 个元素/计算步骤 | 每个源读请求和目的写请求均等待对应响应 |
 | Vector 连续 MUL 每次请求乘积数 | INT16 为 1，INT8 为 4 | INT16 和 INT8 对一个输入数据拍分别提交 4 次和 2 次请求 |
 | CME 同时处理的数学请求数 | 1 | 顺序数学单元完成一项后再接受下一项 |
@@ -126,7 +127,7 @@ NPU 子系统必须满足以下要求：
 > 本节参数是本设计的固定配置，不是软件可写参数。软件不得根据其他容量、任务槽数、阵列规模或端口宽度生成命令。若产品配置发生变化，必须形成新的设计规格和对应的软件目标描述。
 
 > [!important] 64-bit 总线要求
-> 所有软件可见总线均以 64 bit 为一个 beat。一条指令固定使用两个 beat，传送顺序为低 64 bit 在前、高 64 bit 在后。Scalar 与 Vector 的乘法使用共享 MAC PE，并通过深度为 2 的寄存请求 FIFO 访问普通 64-bit L1 请求端口。Direct Matrix Array 使用独立 PE 阵列和 L1BUF 的 24-lane 面板端口；该端口只在片上使用，不改变 AXI Slave、AXI Master 或软件可见 L1 窗口的 64-bit beat 定义。
+> 所有软件可见总线均以 64 bit 为一个 beat。一条指令固定使用两个 beat，传送顺序为低 64 bit 在前、高 64 bit 在后。Scalar Matrix MAC 与 Vector Multiply Unit 独立接收乘法请求；Scalar 与 Vector 的普通 L1BUF 访问仍经同一个深度为 2 的寄存请求 FIFO。Direct Matrix Array 使用独立 PE 阵列和 L1BUF 的 24-lane 面板端口；该端口只在片上使用，不改变 AXI Slave、AXI Master 或软件可见 L1 窗口的 64-bit beat 定义。
 
 > [!note] L1BUF bank 的 RAM 结构
 > L1BUF 的每个 bank 是一个 64-bit、同步读取的双端口存储体。普通客户端使用端口 0；直接矩阵阵列的面板访问可同时使用两个端口。两个端口可在同一周期访问不同地址；访问相同地址时的行为必须遵守第 10 章规定。存储内容没有复位值，复位后的数据只有在被有效写入后才能使用。
@@ -201,7 +202,7 @@ Sigmoid、Tanh、GELU、SiLU、Exp、Reciprocal、ReciprocalSqrt、Softmax、Lay
 
 #### 2.3.4 Matrix 的整数计算
 
-Matrix 子系统支持 INT8 和 INT16 输入。A 与 B 必须使用相同的数据格式。专用 `DIRECT_GEMM` 使用直接阵列：每条命令的 `M`、`N` 均固定为 16，`K` 为 1～511，A、B、C 的 L1 基址均小于 `0x100000`，C 格式为 INT32，且任务不包含 bias、缩放或截断。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 16×16 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸或保留位不符合要求的指令；Direct 控制器只接收已经通过该检查的 Task Context。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。直接阵列以完整 16×16 输出 tile 计算该子集；更大的逻辑 M、N 或 K 必须由编译器生成多条命令。公开 `GEMM`、BMM 和其他 Matrix 任务由 Scalar 路径通过共享 MAC PE 执行。两条路径都先对输入元素进行符号扩展，再执行有符号乘法。Scalar 的乘积加入 signed64 临时累加寄存器；Direct PE 使用一组 signed48 累加寄存器。INT8 和 INT16 均在完整 signed48 局部和中完成累加；结果格式化时显式饱和为 INT32，不截取低 24 bit。先定义不含 bias 的乘累加结果：
+Matrix 子系统支持 INT8 和 INT16 输入。A 与 B 必须使用相同的数据格式。专用 `DIRECT_GEMM` 使用直接阵列：每条命令的 `M`、`N` 均固定为 16，`K` 为 1～511，A、B、C 的 L1 基址均小于 `0x100000`，C 格式为 INT32，且任务不包含 bias、缩放或截断。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 16×16 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸或保留位不符合要求的指令；Direct 控制器只接收已经通过该检查的 Task Context。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。直接阵列以完整 16×16 输出 tile 计算该子集；更大的逻辑 M、N 或 K 必须由编译器生成多条命令。公开 `GEMM`、BMM 和其他 Matrix 任务由 Scalar 路径通过独立 Scalar Matrix MAC 执行。两条路径都先对输入元素进行符号扩展，再执行有符号乘法。Scalar 的乘积加入 signed64 临时累加寄存器；Direct PE 使用一组 signed48 累加寄存器。INT8 和 INT16 均在完整 signed48 局部和中完成累加；结果格式化时显式饱和为 INT32，不截取低 24 bit。先定义不含 bias 的乘累加结果：
 
 $$
 p_{m,n}
@@ -344,22 +345,24 @@ $$
 | Event Table / Scoreboard | CMD 中的依赖事件、各单元完成消息      | 可发射任务、事件状态、错误状态                  | 检查依赖、保存任务状态、传播错误                                     |
 | Inline Decode            | 指令、任务表保存的基地址快照       | 接收检查结果或内部展开的 Task Context | 接收检查实例判断字段是否合法；共享发射实例根据窄快照生成 Task Context，均不访问全局内存 |
 | Task Decode / Dispatch   | 任务表中的指令与基地址快照   | 各执行单元任务 | 每周期检查一个非 Control 任务槽；轮末复查后保存发射窄快照。Control 获胜项保存槽号和提交序号，下一周期复查并执行 |
-| Matrix-Vector Engine 顶层 | Matrix 与 Vector Task Context、普通 L1 数据和面板数据 | 矩阵和向量结果、两组完成消息 | 矩阵向量执行单元是物理集成层，连接 Matrix 路径选择、Direct Matrix Array、Matrix Scalar、Vector、Shared MAC、内部存储通道和旁路缓存；不保存逐元素操作数、乘加值或结果 RAM |
+| Matrix-Vector Engine 顶层 | Matrix 与 Vector Task Context、普通 L1 数据和面板数据 | 矩阵和向量结果、两组完成消息 | 矩阵向量执行单元是物理集成层，连接 Matrix 路径选择、Direct Matrix Array、Matrix Scalar、Vector、Scalar Matrix MAC、Vector Multiply Unit、内部存储通道和旁路缓存；不保存逐元素操作数、乘加值或结果 RAM |
 | Matrix 路径选择          | Matrix 任务和操作码 | Direct 或 Scalar 任务握手、带 `command_id` 的完成消息 | 矩阵任务控制器先保存任务；已经由 Inline Decode 展开并检查通过的 `DIRECT_GEMM` 选择 Direct，公开 Matrix 指令选择 Scalar；两条路径一次只运行一项 Matrix 任务 |
-| Direct Matrix Array 顶层 | Direct Task Context、L1 面板响应 | 面板读写请求、完成消息 | 直接矩阵阵列通路只连接 Direct 控制器和数据通路；它不向 Shared MAC 发送计算请求，完整 16×16 tile 由内部 16×16 PE 阵列计算 |
+| Direct Matrix Array 顶层 | Direct Task Context、L1 面板响应 | 面板读写请求、完成消息 | 直接矩阵阵列通路只连接 Direct 控制器和数据通路；它不向 Scalar Matrix MAC 发送计算请求，完整 16×16 tile 由内部 16×16 PE 阵列计算 |
 | Direct Matrix 控制器     | Direct Task Context、L1 ready/valid、数据通路进度 | 数据通路配置和操作信号、请求阶段、完成消息 | 直接矩阵阵列控制器负责任务接收、tile 与 K 步调度、连续 L1 请求发起和响应计数、PE 发射次序、结果写回次序、错误处理及 done/status。它依赖 Inline Decode 已完成的 Direct 指令字段检查，不重复比较整条 2048-bit Task Context |
 | Direct Matrix 数据通路   | 控制器配置与操作信号、L1 读返回 | PE 操作数、读写地址与数据字段、累加值及写回数据 | 直接矩阵阵列数据通路 保存 A 行缓存和 B 行缓存，组织 16×16 PE 的操作数，维护 PE 累加器；写回时按 `output_pair` 从每一行读取对应的两列，形成 L1BUF 写数据与 byte strobe |
-| Matrix Scalar 控制器     | Scalar Task Context、L1 与共享 PE ready/valid | 数据通路操作信号、请求阶段、完成消息 | 标量矩阵通路的控制层入口保存任务状态、描述符检查、矩阵游标、地址游标和完成状态，推进源读、PE 请求、后处理与写回阶段 |
-| Matrix Scalar 数据通路   | 控制器操作信号、L1 读数据、共享 PE 返回 | PE 操作数、部分和、写数据与写 strobe | 标量矩阵数据通路 保存 A/B 操作数、整数累加值、局部部分和 RAM、后处理寄存器和写回数据，完成整数乘加、局部部分和读写与结果格式化 |
+| Matrix Scalar 控制器     | Scalar Task Context、L1 与 Scalar Matrix MAC ready/valid | 数据通路操作信号、请求阶段、完成消息 | 标量矩阵通路的控制层入口保存任务状态、描述符检查、矩阵游标、地址游标和完成状态，推进源读、MAC 请求、后处理与写回阶段 |
+| Matrix Scalar 数据通路   | 控制器操作信号、L1 读数据、Scalar Matrix MAC 返回 | MAC 操作数、部分和、写数据与写 strobe | 标量矩阵数据通路保存 A/B 操作数、整数累加值、局部部分和 RAM、后处理寄存器和写回数据，完成整数乘加、局部部分和读写与结果格式化 |
 | Matrix-Vector L1 请求 FIFO | 内部存储通道输出的 L1 请求 | 排队后的 L1 请求 | 保存两项 93-bit 请求，按接收次序送到 L1BUF；响应不经过该 FIFO |
-| Shared MAC 顶层          | Matrix 与 Vector PE 请求 | Matrix 与 Vector PE 返回、计数器 | 共享乘加单元只连接仲裁控制器与计算数据通路；顶层不保存客户端操作数和乘法结果 |
-| Shared MAC 控制器        | Matrix/Vector 请求 valid、数据通路 ready | 客户端 ready、发射许可、请求归属、计数器 | Shared MAC 控制器负责轮转选择、发射间隔、ready/valid 握手和 Matrix/Vector 等待及授予计数 |
-| Shared MAC 数据通路      | 控制器发射许可与请求归属、Matrix/Vector 操作数 | 分段贡献值或逐元素 INT32 乘积 | Shared MAC 数据通路选择请求、保存并传递 client tag、组织操作数字段，接收 PE 返回后按请求方拆分并整理结果 |
-| Shared MAC PE 阵列       | 数据通路给出的 tag、数据格式、group 使能与操作数 | 原始乘法结果 | PE 阵列以及基础乘法、精度组合、求和树和结果寄存器是 Shared MAC 数据通路的子模块；供 Scalar 与 Vector 使用，不参与 Direct Matrix Array 的 16×16 PE 计算 |
-| Vector 顶层              | Vector Task Context、L1 返回、共享 PE 返回 | L1/PE 请求、完成消息 | 整数向量通路只连接 Vector 控制器、数据通路和整数流水级，保持外部接口；顶层不保存源操作数、mask 或运算结果 |
-| Vector 控制器            | Vector Task Context、L1 请求/返回状态、共享 PE ready/valid | 数据通路控制信号、完成消息 | 锁存并检查任务字段，推进读源、计算、写回和完成状态；保存元素游标与 L1 地址游标 |
-| Vector 数据通路          | 控制器操作信号、L1 读数据、共享 PE 返回 | 共享 PE 请求、L1 写数据与写 strobe、计算状态 | 保存源操作数、mask、结果、快速 MUL beat 和乘法累加值；接收逐元素流水级结果，形成 MUL/FMA 返回处理和写回数据 |
-| Vector 整数流水级        | 操作码、源操作数、标量与数据格式 | 逐元素整数结果与数值错误标志 | ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 使用两级寄存流水；MUL/FMA 的乘法部分才送入共享 PE |
+| Scalar Matrix MAC 顶层 | Scalar 乘法请求 | Scalar 分段贡献值、授予和等待计数 | 只接收 Scalar Matrix 请求，不执行 Matrix/Vector 请求仲裁 |
+| Scalar Matrix MAC 控制器 | Scalar 请求 valid、数据通路 ready | Scalar ready、发射许可与计数器 | 按发射间隔完成 ready/valid 握手；不因 Vector 请求延迟 Scalar 发射 |
+| Scalar Matrix MAC 数据通路与 PE 阵列 | Scalar tag、数据格式、4-bit group 使能与两组 256-bit 操作数 | 分段贡献值 | 4 个 group 分别完成基础乘法、精度组合、求和树和结果寄存；不参与 Direct Matrix Array 计算 |
+| Vector Multiply Unit | Vector MUL/FMA 请求 | 逐元素 INT32 乘积、授予和等待计数 | 只接收 Vector 乘法请求，按发射间隔完成 ready/valid 握手，不执行 Matrix/Vector 请求仲裁 |
+| Vector Multiply Unit 返回登记 | Vector tag、数据格式、4-bit group 使能与两组 256-bit 操作数 | 返回 tag、格式、group 使能和有效结果数 | 只接受 `group_enable=0001`，使用操作数低 64 bit；保存请求信息直到乘法结果返回 |
+| Vector Multiply Unit 四路乘法数据通路 | 两组 64-bit 有效操作数和 beat 内分组位置 | 最多 4 个逐元素 INT32 乘积 | INT8 同时计算 4 项，INT16 计算 1 项；乘数按 signed16 处理，结果为 signed32 |
+| Vector 顶层              | Vector Task Context、L1 返回、Vector Multiply Unit 返回 | L1/乘法请求、完成消息 | 整数向量通路只连接 Vector 控制器、数据通路和整数流水级，保持外部接口；顶层不保存源操作数、mask 或运算结果 |
+| Vector 控制器            | Vector Task Context、L1 请求/返回状态、Vector Multiply Unit ready/valid | 数据通路控制信号、完成消息 | 锁存并检查任务字段，推进读源、计算、写回和完成状态；保存元素游标与 L1 地址游标 |
+| Vector 数据通路          | 控制器操作信号、L1 读数据、Vector Multiply Unit 返回 | 乘法请求、L1 写数据与写 strobe、计算状态 | 保存源操作数、mask、结果、快速 MUL beat 和乘法累加值；接收逐元素流水级结果，形成 MUL/FMA 返回处理和写回数据 |
+| Vector 整数流水级        | 操作码、源操作数、标量与数据格式 | 逐元素整数结果与数值错误标志 | ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 使用两级寄存流水；MUL/FMA 的乘法部分送入 Vector Multiply Unit |
 | Complex 顶层          | Complex Task Context、L1 返回 | L1 请求、完成消息 | 复杂数学执行单元只连接 Complex 控制器和数据通路；顶层不保存行级源值、函数中间值或 FP32 数学状态 |
 | Complex 控制器        | Complex Task Context、L1 请求/返回状态、数学单元 ready/valid | 数据通路控制信号、完成消息 | 复杂数学控制器锁存并检查任务字段，推进按行统计、读源、数学操作、写回和完成状态；保存行列游标、统计控制值和数学动作编号 |
 | Complex 数据通路      | 控制器访存和数学动作信号、L1 读数据 | L1 写数据与写 strobe、数学请求/返回、源操作数 | 复杂数学数据通路格式化 L1BUF 访问，保存源操作数和 mask，解析读返回，并连接 顺序数学单元的请求和返回接口 |
@@ -373,14 +376,14 @@ $$
 
 #### 3.3.1 执行单元的控制通路、数据通路与功能时序
 
-Vector、Direct Matrix Array、Shared MAC、Complex 和 DMA 都采用顶层、控制器、数据通路三层组织。具备独立顶层的 `*_engine` 模块只完成端口连接以及控制器和数据通路之间的信号传递；顶层不新增任务状态机、操作数或结果寄存器、算术单元或本地 RAM 状态。为保留既有模块名，标量矩阵通路作为 Scalar 的控制层入口，数值处理和局部 RAM 读写由 标量矩阵数据通路 承担。
+Vector、Direct Matrix Array、Scalar Matrix、Complex 和 DMA 采用顶层、控制器、数据通路三层组织。具备独立顶层的 `*_engine` 模块只完成端口连接以及控制器和数据通路之间的信号传递；顶层不新增任务状态机、操作数或结果寄存器、算术单元或本地 RAM 状态。Scalar Matrix MAC 由独立发射控制和多组乘法数据通路组成；Vector Multiply Unit 只保留发射间隔、请求信息登记和四路有符号乘法数据通路，不复制矩阵求和树。标量矩阵通路作为 Scalar 的控制层入口，数值处理和局部 RAM 读写由标量矩阵数据通路承担。
 
 控制通路负责接收任务、保存任务状态、管理 ready/valid 握手、安排读写和计算阶段、记录错误并提交完成消息。指令字段的通用检查由 Inline Decode 在任务进入表项前完成；执行单元只检查运行期间才能确定的返回状态、资源状态和地址访问错误。数据通路负责操作数和结果寄存器、地址计算、数据整理、算术、结果格式化以及本地 RAM 与 L1BUF 访问的数据字段。PE 阵列、整数流水级、部分和流水、FP32 数学序列和各类算术叶模块均属于数据通路；它们不接收 Task Context，也不独立产生完成消息。
 
 | 阶段 | 控制通路 | 数据通路 | 进入下一阶段的条件 |
 | --- | --- | --- | --- |
 | 任务接收 | 以 `task_valid/task_ready` 接收任务，保存描述符和任务状态，完成初始检查并选择执行阶段 | 初始化操作数、结果和局部 RAM 的工作寄存器；装载数据格式和固定参数 | 任务字段有效，或控制器已形成错误完成状态 |
-| 请求发出 | 选择 L1BUF 读写、AXI 读写、共享 PE 或数学单元请求，维持 valid 直到对方接受 | 根据游标给出地址、读写数据、byte strobe、PE 操作数、tag 和数据格式 | 请求 ready/valid 握手完成，或地址检查失败 |
+| 请求发出 | 选择 L1BUF 读写、AXI 读写、对应计算单元或数学单元请求，维持 valid 直到对方接受 | 根据游标给出地址、读写数据、byte strobe、PE 操作数、tag 和数据格式 | 请求 ready/valid 握手完成，或地址检查失败 |
 | 返回捕获 | 检查返回状态和 tag，决定重试、错误处理或下一状态 | 保存读返回值，提取元素或 mask，更新操作数、部分和或结果寄存器 | 返回 valid 被接收且状态正确，或转入错误完成状态 |
 | 计算 | 安排 PE、整数流水级或数学序列的发射次序，并等待对应返回 | 执行乘加、逐元素运算、部分和累加、函数计算和结果格式化 | 当前计算结果有效，且所需流水级或 PE 返回已经捕获 |
 | 写回与完成 | 发出写请求，等待写确认，更新进度并在全部元素完成后提交 `done_valid` | 形成写数据与 byte strobe，写入本地部分和 RAM 或输出数据字段 | 最后一项写确认完成，或任务不需要写回 |
@@ -858,7 +861,7 @@ FENCE 在控制请求握手时保存当时被执行单元选择值选中的全�
 > [!note] 为什么仍保留内部 Task Context
 > DMA、Matrix、IVE 和 CME 接口需要较多展开字段，例如实际地址、行字节数、tile 尾部尺寸和内部函数参数。发射前把 80 bit 载荷展开成固定的内部 Task Context，可以让各执行单元使用清晰的模块接口，同时不要求软件创建外部参数块。任务表不为每项保存 2048 bit 展开结果；该结果只保存在对应发射暂存和接收任务后的执行单元内部。
 
-DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务也可以同时处于运行状态，但它们在 Matrix-Vector Engine 内共用 PE 和 L1 端口。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
+DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务也可以同时处于运行状态；它们在 Matrix-Vector Engine 内使用独立乘法单元，但共用单路普通 L1 请求通道。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
 
 ### 6.2 64 bit AXI 上的提交方式
 
@@ -2378,13 +2381,13 @@ Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。�
 
 - 专用 `DIRECT_GEMM` 进入 直接矩阵阵列通路。该操作要求 INT8 或 INT16 输入、INT32 C、M/N 固定为 16、K 为 1 到 511；可按 `accumulate_c` 选择从零开始或读入旧 C 后续算，不带 bias、整数右移、截断、残差或激活后处理。该路径有 16×16 个 PE；每个 PE 含四个 8×8 基础乘法器，INT8 和 INT16 均使用完整 signed48 局部和，并显式饱和为 INT32。
 - 公开 `GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL` 与 `GEMM_ACCUM_HOLD` 进入 标量矩阵通路。Scalar 逐个输出元素推进，支持局部部分和、旧 C、bias、整数重缩放、ReLU 和多种输出格式。
-- Vector 的 ADD、SUB、MAX、MIN、比较、选择和 ReLU 使用轻量整数数据通路。Vector 的 MUL/FMA 与 Scalar Matrix 的乘法请求经过 共享乘加单元；Direct Matrix Array 不经过该共享 MAC PE。
+- Vector 的 ADD、SUB、MAX、MIN、比较、选择和 ReLU 使用轻量整数数据通路。Vector 的 MUL/FMA 进入独立 Vector Multiply Unit，Scalar Matrix 的乘法请求进入独立 Scalar Matrix MAC；Direct Matrix Array 不经过上述两个单元。
 
 
 
 | 正式模块 | 职责 |
 | --- | --- |
-| 矩阵向量执行单元| Matrix、Vector、共享 MAC、内部旁路和外部 L1 端口的顶层连接 |
+| 矩阵向量执行单元| Matrix、Vector、Scalar Matrix MAC、Vector Multiply Unit、内部旁路和外部 L1 端口的顶层连接 |
 | 矩阵任务控制器| 保存一条当前 Matrix 任务，在 Direct Matrix Array 与 Scalar 之间选择执行路径 |
 | 直接矩阵阵列通路| 直接阵列的控制器、操作数缓存、PE 阵列和结果写回接口 |
 | 直接矩阵阵列控制器| 已检查描述符的 A/B/C 地址流、A/B 装载、K 步发射和 C 写回 |
@@ -2392,16 +2395,17 @@ Matrix 和 Integer Vector 在物理结构中属于 矩阵向量执行单元。�
 | 直接矩阵阵列 | 256 个直接阵列 PE；每个 K 步并行更新完整 16×16 输出块 |
 | 标量矩阵通路| 通用 Matrix 控制器和局部部分和控制 |
 | 标量矩阵数据通路 | 标量乘加、局部部分和 RAM、整数重缩放和写数据格式化 |
-| 共享乘加单元| Scalar Matrix 与 Vector MUL/FMA 的请求选择、返回来源和计数器 |
+| Scalar Matrix MAC | Scalar Matrix 的乘法发射、精度组合、分段求和与计数器 |
+| Vector Multiply Unit | Vector MUL/FMA 的 beat 内分组位置、四路有符号乘法、逐元素结果与计数器 |
 | 整数向量通路| Vector 控制器及其整数数据通路 |
 | 内部存储通路 | Matrix、Vector 请求选择、L1 返回分发、写后旁路和写入风险处理 |
 | L1 请求队列 | 两项、93-bit、非直通的 L1 请求 FIFO |
 
 矩阵任务控制器检查操作码和 Direct Matrix Array 的 shape、数据格式及限制条件后，只向已选的一个子模块给出 `task_valid`。它保存原始 `command_id`，并在对应子模块与上游完成握手时返回该编号。Direct 分支的实际模块为 直接矩阵阵列通路；公开 Matrix 指令不经 Direct 分支。
 
-Direct Matrix Array 的 PE 不使用 共享乘加单元。INT8 时，每个 PE 对四组 8-bit 操作数形成四个 16-bit 乘积并在一个计算步加入同一个 signed48 局部和；INT16 时，每步处理一组 16-bit 操作数并加入该局部和。无论输入格式如何，阵列都以完整 signed48 局部和作为结果格式化的输入，并在全部 K 步结束后显式饱和为 INT32。控制器在最后一个 K 步之后进入排空和输出准备状态，再读取结果并写回 C。
+Direct Matrix Array 的 PE 不使用 Scalar Matrix MAC 或 Vector Multiply Unit。INT8 时，每个 PE 对四组 8-bit 操作数形成四个 16-bit 乘积并在一个计算步加入同一个 signed48 局部和；INT16 时，每步处理一组 16-bit 操作数并加入该局部和。无论输入格式如何，阵列都以完整 signed48 局部和作为结果格式化的输入，并在全部 K 步结束后显式饱和为 INT32。控制器在最后一个 K 步之后进入排空和输出准备状态，再读取结果并写回 C。
 
-Scalar 与 Vector 通过 共享乘加单元使用同一组小型 MAC PE。请求握手时，来源写入来源 FIFO；返回时按 FIFO 头部选择 Scalar Matrix 或 Vector。Direct Matrix Array 的完整 16×16 输出块通过独立 PE 阵列计算，不进入此仲裁器。
+Scalar Matrix MAC 含 4 个小型 MAC group；Vector Multiply Unit 含一个四路有符号乘法组。两者拥有独立的 ready/valid 握手、发射间隔控制和返回通路；同周期到达的 Scalar 与 Vector 乘法请求可同时被接收，不需要请求归属 FIFO。Direct Matrix Array 的完整 16×16 输出块通过独立 PE 阵列计算，不进入这两个单元。
 
 Scalar 和 Vector 的 L1 请求进入 内部存储通路，再经 L1 请求队列 交给 L1BUF。FIFO 深度为 2，保存 write、20-bit 地址、64-bit 写数据和 8-bit strobe；它不是直通结构。L1 返回按请求接收次序回到内部存储通道，再由来源 FIFO 送给 Scalar 或 Vector。Direct Matrix Array 直接使用 L1BUF 的 24-lane 面板读写接口，不经过该 FIFO 或来源 FIFO。
 
@@ -2454,7 +2458,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | --- | ---: | --- |
 | `RESPONSE_TAG_DEPTH` | 2 | Matrix/Vector 到外部 L1 客户端端口的响应目标 FIFO 深度 |
 | `BYPASS_ENTRIES` | 2 | Matrix 到 Vector 内部旁路缓存项数 |
-| `PE_ISSUE_INTERVAL` | 1 | 共享 PE 两次可接收请求之间的最小周期距离 |
+| `PE_ISSUE_INTERVAL` | 1 | Scalar Matrix MAC 和 Vector Multiply Unit 各自两次可接收请求之间的最小周期距离 |
 | L1 请求 FIFO 深度 | 2 | 本设计的固定值；该 FIFO 不增加响应存储 |
 
 | 信号 | 方向 | 位宽 | 作用 |
@@ -2503,7 +2507,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | `panel_rsp_ready_o` | Output | 1 | Direct Matrix Array 可接收面板响应 |
 | `panel_rsp_rdata_i` | Input | `24 × 64` | 面板读数据 |
 | `panel_rsp_status_i` | Input | `24 × 3` | 面板内各 lane 的访问状态 |
-| `protocol_error_clear_i` | Input | 1 | 清除共享 MAC、内部存储通道和旁路缓存的保持型协议错误 |
+| `protocol_error_clear_i` | Input | 1 | 清除内部存储通道和旁路缓存的保持型协议错误 |
 | `bypass_clear_i` | Input | 1 | 清除 2 项旁路缓存的全部有效状态 |
 | `external_write_valid_i` | Input | 1 | DMA、CME 或 L1 外部窗口已经接受一次写请求 |
 | `external_write_addr_i` | Input | 20 | 外部写请求的 L1 字节地址 |
@@ -2514,36 +2518,36 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 | `vector_l1_count_o` | Output | 32 | Vector 请求实际送往 L1BUF 的次数 |
 | `l1_outstanding_o` | Output | 4 | 已由内部存储通道送入请求 FIFO、但响应尚未完成的请求数，范围 0～8 |
 | `bypass_occupancy_o` | Output | 2 | 2 项旁路缓存中当前有效项数，范围 0～2 |
-| `matrix_pe_grant_count_o` | Output | 32 | Scalar Matrix 请求被共享 PE 接收的次数；Direct Matrix Array 的 K 步不计入该值 |
-| `vector_pe_grant_count_o` | Output | 32 | Vector 请求被共享 PE 接收的次数 |
-| `matrix_pe_wait_cycle_count_o` | Output | 32 | Scalar Matrix 请求等待共享 PE 的周期数；Direct Matrix Array 不等待共享 MAC PE |
-| `vector_pe_wait_cycle_count_o` | Output | 32 | Vector 请求等待共享 PE 的周期数 |
-| `pe_conflict_cycle_count_o` | Output | 32 | Scalar Matrix 与 Vector 同周期申请共享 PE 的周期数 |
-| `pe_idle_cycle_count_o` | Output | 32 | 共享 PE 本周期没有接收新请求的周期数 |
-| `protocol_error_o` | Output | 1 | 共享 MAC、L1 返回次序或内部旁路状态错误 |
+| `matrix_pe_grant_count_o` | Output | 32 | Scalar Matrix 请求被 Scalar Matrix MAC 接收的次数；Direct Matrix Array 的 K 步不计入该值 |
+| `vector_pe_grant_count_o` | Output | 32 | Vector 请求被 Vector Multiply Unit 接收的次数 |
+| `matrix_pe_wait_cycle_count_o` | Output | 32 | Scalar Matrix 请求等待其独立 MAC 发射间隔或返回通路的周期数；Direct Matrix Array 不计入 |
+| `vector_pe_wait_cycle_count_o` | Output | 32 | Vector 请求等待其独立乘法单元发射间隔或返回通路的周期数 |
+| `pe_conflict_cycle_count_o` | Output | 32 | 兼容计数器，固定为 0；Scalar Matrix 与 Vector 不共享乘法发射口 |
+| `pe_idle_cycle_count_o` | Output | 32 | Scalar Matrix MAC 和 Vector Multiply Unit 本周期均未接收新请求的周期数 |
+| `protocol_error_o` | Output | 1 | L1 返回次序或内部旁路状态错误 |
 
 当 `matrix_task_valid_i && matrix_task_ready_o` 为 1 时，矩阵任务控制器在同一时钟沿锁存操作码、任务编号和 2048-bit Task Context。该单元只保留一项正在执行的 Matrix 任务，因此 `matrix_task_ready_o` 仅在空闲状态为 1。Inline Decode 已在任务进入调度器前完成描述符、地址和数据格式检查；锁存后的 `PATH_CLASSIFY` 依据已检查的操作码选择路径：`DIRECT_GEMM` 进入 Direct Array，其余已支持的 Matrix 指令进入 Scalar Matrix。解码或发射检查失败时，任务不访问 L1，并直接返回错误完成信息。
 
-`reset_n=0` 时，当前任务状态、完成保持寄存器、共享 MAC 响应目标 FIFO、L1 请求 FIFO 计数和旁路缓存有效位均清零。L1 RAM 本身的内容不要求清零，但复位后不存在可引用的 Matrix 局部部分和状态。复位期间 L1 请求 valid 和 done valid 均为 0。
+`reset_n=0` 时，当前任务状态、完成保持寄存器、Scalar/Vector 乘法单元流水有效位、L1 请求 FIFO 计数和旁路缓存有效位均清零。L1 RAM 本身的内容不要求清零，但复位后不存在可引用的 Matrix 局部部分和状态。复位期间 L1 请求 valid 和 done valid 均为 0。
 
 #### 11.2.1 Matrix 路径选择与完成时序
 
 | 任务类别 | 选择的执行部分 | 说明 |
 | --- | --- | --- |
 | `DIRECT_GEMM`，INT8 或 INT16 输入、INT32 输出、M/N 固定为 16、K 不超过 511 | Direct Array | 由 16×16 PE 阵列完成；INT8 每次计算步处理 4 个 K 元素，INT16 每次处理 1 个 K 元素；K 续算段可先载入旧 C |
-| `GEMM`、`BMM` 以及带 bias、部分和或整数后处理的 Matrix 指令 | Scalar Matrix | 通过共享 MAC 逐组计算并写回 |
+| `GEMM`、`BMM` 以及带 bias、部分和或整数后处理的 Matrix 指令 | Scalar Matrix | 通过 Scalar Matrix MAC 逐组计算并写回 |
 | `GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | 使用 Scalar Matrix 的部分和与写回流程 |
 | 描述符、地址或数据格式检查失败 | 不启动计算 | `matrix_done_valid_o` 返回对应错误状态 |
 
-在 `PATH_DIRECT` 或 `PATH_SCALAR` 中，任务仅将选定执行部分的 L1 接口和 done 信息转发到模块输出。Direct Array 使用面板接口；Scalar 使用普通 64-bit 接口。done valid 保持到 `matrix_done_ready_i=1`；握手完成后清除当前任务并回到空闲状态。Direct Array 不经过共享 MAC；Scalar Matrix 与 Vector 的乘法请求由 共享乘加单元轮流接收。
+在 `PATH_DIRECT` 或 `PATH_SCALAR` 中，任务仅将选定执行部分的 L1 接口和 done 信息转发到模块输出。Direct Array 使用面板接口；Scalar 使用普通 64-bit 接口。done valid 保持到 `matrix_done_ready_i=1`；握手完成后清除当前任务并回到空闲状态。Direct Array 不经过 Scalar Matrix MAC；Scalar Matrix 与 Vector 乘法请求分别由独立计算单元接收。
 
-#### 11.2.2 Direct Array 与共享 MAC
+#### 11.2.2 Direct Array 与独立 Scalar/Vector 乘法单元
 
 Direct Array 包含 16×16 个 直接矩阵处理单元。每个 PE 有 4 个 INT8×INT8 乘法器；INT8 模式每个计算步得到 4 项乘积。硬件 为 INT8 和 INT16 复用一组 signed48 累加寄存器：两种格式均在该寄存器中保留完整局部和，不能把 INT8 结果理解为从低 24 bit 截取。`DIRECT_GEMM` 的 INT8 K 不大于 511，INT16 每个计算步处理一个 K 元素。完成全部 K 步后，结果格式化单元对 signed48 局部和作显式 INT32 饱和，再按两个输出列为一组，通过面板写请求写回 L1。
 
 面板读响应到达时，Direct 控制器在该周期无条件给出 `panel_rsp_ready=1`，并把响应写入下一组 A/B 操作数寄存器。PE 阵列在同一时钟沿使用前一组寄存器内容完成当前计算步，因此两个动作不会相互覆盖。L1BUF 看到响应已经被接收后，可以在同一时钟沿接受下一面板请求。`panel_rsp_ready` 不依赖 `panel_req_ready`，避免控制器与 L1BUF 的 ready 信号形成组合环路。若某个面板的 lane 对同一 bank 请求超过两个端口，L1BUF 拉低 `panel_req_ready`；请求方保持完整面板字段，直到该请求被接收。
 
-Scalar Matrix 和 Vector 使用 共享乘加单元。其请求包含 11-bit 本地 tag、逐元素标志、两种输入数据格式、4-bit group 使能以及两组 256-bit 操作数。共享 MAC 的返回根据请求接受顺序送回 Matrix 或 Vector；FIFO 空却收到返回时置起协议错误。`PE_ISSUE_INTERVAL=1` 表示共享 MAC 能够在连续时钟周期接收请求，但 Scalar 控制器是否有下一项请求还取决于操作数读取和前一项结果。
+Scalar Matrix MAC 和 Vector Multiply Unit 的请求均包含 11-bit 本地 tag、逐元素标志、两种输入数据格式、4-bit group 使能以及两组 256-bit 操作数。当前 Scalar Matrix 和 Vector 请求都必须设置 `group_enable=0001`，并分别使用操作数接口的低 64 bit；Scalar Matrix 的单个 A/B 标量位于低 16 bit，Vector 的一个打包组位于低 64 bit。每个单元只接收自己所属通路的请求，并把返回直接送回该通路。`PE_ISSUE_INTERVAL=1` 表示两个单元各自能够在连续时钟周期接收请求，但控制器是否有下一项请求还取决于操作数读取和前一项结果。
 
 #### 11.2.3 合并单元内部存储通道
 
@@ -2586,7 +2590,7 @@ Vector 读只有在该 beat 的八个字节全部有效时才由内部寄存响�
 
 #### 11.2.4 Matrix 与 Vector 的并行条件
 
-Matrix 单元本身每次只执行一条任务。Direct Array 运行期间不使用共享 MAC，因此 Vector 可以在没有 L1 请求冲突时使用共享 MAC；两者仍经过同一 Matrix/Vector L1 请求 FIFO。Scalar Matrix 与 Vector 同周期申请共享 MAC 时，共享乘加单元按轮转状态选择一项，未被选择的一方保持请求直到被接收。两个执行部分都访问 L1 时，内部存储通路 使用同样的轮转方式；请求 FIFO 满时，上游在下一周期继续保持请求。
+Matrix 单元本身每次只执行一条任务。Direct Array、Scalar Matrix MAC 和 Vector Multiply Unit 的计算资源彼此独立；数据依赖允许时，Matrix 与 Vector 任务可同时运行，Scalar 与 Vector 乘法请求也可同拍被接收。Scalar 与 Vector 仍经过同一 Matrix/Vector 普通 L1 请求 FIFO。两个执行部分同时访问普通 L1 端口时，内部存储通路按轮转状态选择一项；请求 FIFO 满时，上游在下一周期继续保持请求。
 
 ### 11.3 从指令到片上 Task Context
 
@@ -3180,8 +3184,8 @@ Direct Matrix Array 的主要状态次序为：
 | `ST_A_RSP` | 等待 A 读响应并提取、符号扩展一个元素 |
 | `ST_B_REQ` | 发出当前 `B[k,n]` 所在 8B beat 的读请求 |
 | `ST_B_RSP` | 等待 B 读响应并提取、符号扩展一个元素 |
-| `ST_MAC_MUL` | 把当前 A/B 标量打包为逐元素请求并等待共享 PE 接收，同时保存本次请求的数据类型 |
-| `ST_MAC_ACC` | 等待共享 PE 返回并检查 tag、数据类型、group 使能和结果数量；把 signed32 乘积符号扩展到 signed64并加入 `accum_q` |
+| `ST_MAC_MUL` | 把当前 A/B 标量打包为逐元素请求并等待 Scalar Matrix MAC 接收，同时保存本次请求的数据类型 |
+| `ST_MAC_ACC` | 等待 Scalar Matrix MAC 返回并检查 tag、数据类型、group 使能和结果数量；把 signed32 乘积符号扩展到 signed64并加入 `accum_q` |
 | `ST_SRC2_REQ` | `GEMM_ACCUM` 读取旧 C；内部 residual 功能也共用此状态 |
 | `ST_SRC2_RSP` | 接收旧 C 并加入累加值 |
 | `ST_BIAS_REQ` | 读取当前输出列的一个 INT32 bias |
@@ -3204,9 +3208,9 @@ Direct Matrix Array 的主要状态次序为：
 
 主要状态次序为：
 
-标量矩阵通路按地址形成、操作数读取、共享乘加、可选后处理、写回和索引推进的次序执行；各阶段只有在前一阶段完成握手后才能前进。
+标量矩阵通路按地址形成、操作数读取、Scalar Matrix MAC 乘加、可选后处理、写回和索引推进的次序执行；各阶段只有在前一阶段完成握手后才能前进。
 
-两个控制器都不存在从片外读取任务参数的状态。任务接收后，检查直接使用已经锁存的片上 Task Context。Direct Matrix Array 使用专用 16×16 PE 阵列，Scalar 通过共享 MAC PE 完成逐元素乘法。
+两个控制器都不存在从片外读取任务参数的状态。任务接收后，检查直接使用已经锁存的片上 Task Context。Direct Matrix Array 使用专用 16×16 PE 阵列，Scalar 通过 Scalar Matrix MAC 完成逐元素乘法。
 
 ### 11.10 功能时序
 
@@ -3237,9 +3241,9 @@ INT16 每个面板对应一个 K 位置：16 个 A word 与 4 个 B word 同时�
 | 5 | `ST_ADDR_PREP` 用三拍依次保存 `A[m,0]`、`B[0,n]` 的各类偏移，形成相对地址，再加入基地址并保存完整地址和 valid |
 | 6 | `ST_A_REQ/RSP` 使用保存且有效的 A 地址读取 `A[m,0]` |
 | 7 | `ST_B_REQ/RSP` 使用保存且有效的 B 地址读取 `B[0,n]` |
-| 8 | `ST_MAC_MUL` 把 A/B 标量打包后向共享 PE 发出逐元素乘法请求 |
-| 9 | `ST_MAC_ACC` 等待共享 PE 返回，检查 tag 和格式，并把 signed32 结果加入 signed64 `accum_q` |
-| 10 | 对 `k=1` 到 `K-1` 重复三拍地址生成、A 读、B 读、共享 PE 请求和累加 |
+| 8 | `ST_MAC_MUL` 把 A/B 标量打包后向 Scalar Matrix MAC 发出逐元素乘法请求 |
+| 9 | `ST_MAC_ACC` 等待 Scalar Matrix MAC 返回，检查 tag 和格式，并把 signed32 结果加入 signed64 `accum_q` |
+| 10 | 对 `k=1` 到 `K-1` 重复三拍地址生成、A 读、B 读、Scalar Matrix MAC 请求和累加 |
 | 11 | 若启用 bias，先检查保存的 `bias_addr_valid_q`，再读取 `b[n]` 并加入累加值 |
 | 12 | 若 C 不是 INT32，装入指令给出的右移位数 |
 | 13 | `ST_EPILOGUE` 选择累加值并完成 ReLU，保存 signed64 后处理输入 |
@@ -3279,7 +3283,7 @@ shift 为 0 或负数时，`ST_EP_SHIFT` 已经得到带符号结果，因此跳
 
 `GEMM_ACCUM_HOLD` 的处理次序为：
 
-该操作可先读取本地部分和，再完成 A/B 读取、共享乘加和累加，随后写入本地部分和存储并推进到下一个输出元素。
+该操作可先读取本地部分和，再完成 A/B 读取、Scalar Matrix MAC 乘加和累加，随后写入本地部分和存储并推进到下一个输出元素。
 
 它不把中间 C 写到 L1BUF。第一次 HOLD 在 `has_data=0` 时把本地旧值视为 0，后续 HOLD 先读取 RAM再累加。Matrix 顶层一次只接收一项 Matrix 任务，因此这些任务不与 Direct Matrix Array 并行执行。
 
@@ -3319,7 +3323,7 @@ Matrix 只在以下条件都满足后报告成功：
 任一 L1 响应非零时，Matrix 将其转换成任务错误并进入 `ST_DONE`。元素跨越单个 8B beat 或输出按配置处理失败时，`done_fault_addr_o` 保存对应地址；启动检查发现基地址高位非零时，该信号为 0。已经完成的输出不会回退，`done_progress_o` 保留错误发生前的成功写回数量。
 
 > [!important] 吞吐特征
-> Matrix 顶层一次保存一项 Matrix 任务。Direct Matrix Array 使用独立 16×16 PE 阵列和 L1 面板端口；Scalar 与 Vector 共用可配置 MAC PE，并使用普通 64-bit L1 客户端端口。Direct 任务内部可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar 和 Vector 仍受共享 MAC 与普通 L1 请求 FIFO 限制。性能估算必须分别统计 Direct 面板等待、Scalar/Vector 的 PE 等待、普通 L1 等待以及任务接收和完成周期。
+> Matrix 顶层一次保存一项 Matrix 任务。Direct Matrix Array 使用独立 16×16 PE 阵列和 L1 面板端口；Scalar Matrix MAC 与 Vector Multiply Unit 也是彼此独立的计算资源，可同拍接收请求。Direct 任务内部可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar 和 Vector 仍共用普通 64-bit L1 客户端口和请求 FIFO。性能估算必须分别统计 Direct 面板等待、Scalar/Vector 各自的乘法单元等待、普通 L1 等待以及任务接收和完成周期。
 
 ---
 
@@ -3329,18 +3333,18 @@ Matrix 只在以下条件都满足后报告成功：
 
 ![Integer Vector 子模块连接](./_assets/npu_vector_submodules.svg)
 
-Integer Vector 子系统执行有符号整数逐元素运算。它包含连续 MUL 快速分支和通用标量分支：符合连续访问条件的 INT8 或 INT16 MUL 每次各读取一个 64-bit src0 beat 和一个 64-bit src1 beat，并向 Matrix-Vector 公共 PE 提交整拍乘法请求；广播、mask、FMA、非乘法操作、未对齐地址和其他步长组合继续逐元素执行。通用分支中的 MUL 和 FMA 也向公共 PE 提交单元素请求，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 则由 Vector 控制器内的轻量整数 ALU 计算。
+Integer Vector 子系统执行有符号整数逐元素运算。它包含连续 MUL 快速分支和通用标量分支：符合连续访问条件的 INT8 或 INT16 MUL 每次各读取一个 64-bit src0 beat 和一个 64-bit src1 beat，并向 Vector Multiply Unit 提交整拍乘法请求；广播、mask、FMA、非乘法操作、未对齐地址和其他步长组合继续逐元素执行。通用分支中的 MUL 和 FMA 也向 Vector Multiply Unit 提交单元素请求，ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 则由 Vector 控制器内的轻量整数 ALU 计算。
 
 
 
-通用共享 MAC PE 的每个 group 包含 16 个 4×4 基础乘法器；Vector 逐元素模式按输入格式选择 group 数和返回元素数：
+Vector Multiply Unit 只包含一个四路有符号乘法组；Vector 逐元素模式按输入格式选择输入 beat 内的分组位置和返回元素数：
 
 | 输入格式 | 一次请求的逻辑结果 | 一个 64-bit 输入 beat 需要的请求组数 | 整个输入 beat 的元素数 |
 | --- | ---: | ---: | ---: |
 | INT16 | 1 个 16×16 | 4 | 4 |
 | INT8 | 4 个 8×8 | 2 | 8 |
 
-共享乘加阵列 以三段寄存标签跟随 PE 结果。每个 共享乘加组 先保存 16 个内部 4×4 基础乘积，再保存重组后的逻辑乘积，最后形成逐元素 signed32 结果或 Matrix 使用的分段贡献值。Vector 请求设置 `elementwise=1`，返回 `element_count` 和最多 4 个有效 signed32 结果。INT8 与 INT16 共用这些基础乘法器，不为 Vector 另放一套乘法阵列。
+Vector Multiply Unit 在一次请求中直接执行 4 路 signed16×signed16 乘法，并登记数据格式、输入 beat 内的分组位置和 signed32 结果。INT8 请求同时返回 4 个有效结果，INT16 请求仅启用第 1 路并返回 1 个结果。Vector 请求设置 `elementwise=1`，返回 `element_count` 和最多 4 个有效 signed32 结果；Vector 不使用 Scalar Matrix MAC。
 
 快速分支的使用条件如下：
 
@@ -3396,14 +3400,14 @@ IVE 不读取外部任务参数，不经过 MIF 取得执行字段，也没有�
 | `pe_req_dtype_a_o` / `pe_req_dtype_b_o` | Output | 各 2 | 两个乘数的数据类型 |
 | `pe_req_group_enable_o` | Output | 4 | 本次使用的 PE group |
 | `pe_req_operand_a_o` / `pe_req_operand_b_o` | Output | 各 256 | 四组 64-bit 打包操作数 |
-| `pe_rsp_valid_i` | Input | 1 | 共享 PE 返回有效 |
+| `pe_rsp_valid_i` | Input | 1 | Vector Multiply Unit 返回有效 |
 | `pe_rsp_local_tag_i` | Input | 11 | 返回的 Vector 内部请求编号 |
 | `pe_rsp_element_count_i` | Input | 5 | 返回的 signed32 结果数量 |
-| `pe_rsp_elements_i` | Input | 512 | 最多 16 个 signed32 逻辑乘积 |
+| `pe_rsp_elements_i` | Input | 512 | 逐元素乘积返回接口；当前最多 4 个 signed32 有效结果位于低位 |
 
 Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、src2、mask、目的旧值和目的写入在时间上共用它，不存在四组同时工作的源读端口。该内部端口先进入 内部存储通路。未命中旁路的请求与 Matrix 请求完成选择后，进入深度为 2 的 L1 请求队列，随后提交给 L1BUF。L1 响应不经过请求 FIFO，而是直接返回 内部存储通路，再送给 Vector 或 Matrix 请求方。Matrix 写回后的完整 64-bit beat 命中内部旁路时，Vector 读响应可由合并单元内部产生。
 
-`reset_n=0` 时，IVE 把 `state_q` 置为 `ST_IDLE`，并清除 status、fault address、progress、快速分支活动标志和 PE 未完成记录；公共 PE 清除三级 valid。Task Context、地址、循环计数器、输入 beat、乘积数组、结果及写回数据属于 payload 寄存器，不使用复位清零；新任务在进入相应状态前覆盖将要使用的字段。状态回到 `ST_IDLE` 后，L1 请求 valid、PE 请求 valid 和 done valid 均为 0，因此复位后的无效 payload 不会被使用。
+`reset_n=0` 时，IVE 把 `state_q` 置为 `ST_IDLE`，并清除 status、fault address、progress、快速分支活动标志和乘法未完成记录；Vector Multiply Unit 清除响应 valid 和发射间隔计数。Task Context、地址、循环计数器、输入 beat、乘积数组、结果及写回数据属于 payload 寄存器，不使用复位清零；新任务在进入相应状态前覆盖将要使用的字段。状态回到 `ST_IDLE` 后，L1 请求 valid、乘法请求 valid 和 done valid 均为 0，因此复位后的无效 payload 不会被使用。
 
 ### 12.3 指令展开得到的 IVE Task Context
 
@@ -3505,7 +3509,7 @@ $$
 \end{aligned}
 $$
 
-这里的 FMA 是整数乘法后加法，不是 FP32 fused multiply-add。FMA 与未进入快速分支的 MUL 在 `ST_MUL` 向共享 PE 发出一个逐元素请求；FMA 的第三输入为 signed32。硬件在 `ST_MUL_POST` 等待返回，检查 tag、数据类型、group 使能、错误标志和结果数量，再把 signed32 乘积扩展到 signed64、执行可选加法并处理输出范围。连续 MUL 快速分支不改变数学公式：共享 PE 把每个有符号整数拆成 4-bit 基 16 数位，用基础乘积和位移重新得到相同的 signed32 结果。对 INT8、INT16 的最小值、最大值、负数和零，快速分支的 signed32 结果必须与直接有符号乘法相同。CLAMP 要求 $l\le h$。
+这里的 FMA 是整数乘法后加法，不是 FP32 fused multiply-add。FMA 与未进入快速分支的 MUL 在 `ST_MUL` 向 Vector Multiply Unit 发出一个逐元素请求；FMA 的第三输入为 signed32。硬件在 `ST_MUL_POST` 等待返回，检查 tag、数据类型、group 使能、错误标志和结果数量，再把 signed32 乘积扩展到 signed64、执行可选加法并处理输出范围。连续 MUL 快速分支不改变数学公式：Vector Multiply Unit 把 INT8 操作数符号扩展为 signed16，INT16 操作数保持 signed16，并直接形成 signed32 乘积。对 INT8、INT16 的最小值、最大值、负数和零，快速分支的 signed32 结果必须与逐元素有符号乘法相同。CLAMP 要求 $l\le h$。
 
 CMP 根据 `compare_mode` 计算
 
@@ -3560,13 +3564,13 @@ IVE 的主控制状态与 硬件 枚举一致：
 | `ST_SRC2_REQ/RSP` | FMA 读取 INT32 src2 |
 | `ST_KEEP_REQ/RSP` | 内部 mask-false 保持模式读取旧目的值；公开指令不进入该状态 |
 | `ST_EXEC` | 执行 ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 或 RELU，并完成范围处理 |
-| `ST_MUL` | 把一个元素的两个乘数打包，向共享 PE 发出请求，并保存 tag、数据类型、group 使能和预期结果数 |
-| `ST_MUL_POST` | 等待共享 PE 返回并检查保存的请求信息；把 signed32 乘积扩展到 signed64，执行可选 FMA 加法、范围处理和写回状态选择 |
+| `ST_MUL` | 把一个元素的两个乘数打包，向 Vector Multiply Unit 发出请求，并保存 tag、数据类型、group 使能和预期结果数 |
+| `ST_MUL_POST` | 等待 Vector Multiply Unit 返回并检查保存的请求信息；把 signed32 乘积扩展到 signed64，执行可选 FMA 加法、范围处理和写回状态选择 |
 | `ST_FAST_ADDR_CHECK` | 快速分支检查当前 src0、src1 地址是否位于 20-bit L1 地址范围且按 8B 对齐 |
 | `ST_FAST_SRC0_REQ/RSP` | 快速分支读取并保存一个 64-bit src0 beat |
 | `ST_FAST_SRC1_REQ/RSP` | 快速分支读取并保存一个 64-bit src1 beat |
-| `ST_FAST_MUL_REQ` | 向共享 PE 提交当前输入格式、group 使能和整拍操作数 |
-| `ST_FAST_MUL_WAIT` | 等待共享 PE 返回，检查 tag 和结果数，按 INT16 或 INT8 的组内位置保存 signed32 结果 |
+| `ST_FAST_MUL_REQ` | 向 Vector Multiply Unit 提交当前输入格式、group 使能和整拍操作数 |
+| `ST_FAST_MUL_WAIT` | 等待 Vector Multiply Unit 返回，检查 tag 和结果数，按 INT16 或 INT8 的组内位置保存 signed32 结果 |
 | `ST_FAST_WRITE_PREP` | 保存当前输出对的 48-bit 地址、64-bit 写数据和 8-bit strobe；末尾剩一个结果时高 32 bit 写 0，并把 strobe 设为 `8'h0f` |
 | `ST_FAST_WRITE_CHECK` | 检查 `ST_FAST_WRITE_PREP` 保存的目的地址是否位于 20-bit L1 地址范围且按 8B 对齐 |
 | `ST_FAST_WRITE_REQ` | 只用快速写寄存器和地址检查寄存器发出请求；请求握手时保存本次进度增量和写响应后的动作 |
@@ -3580,7 +3584,7 @@ IVE 的主控制状态与 硬件 枚举一致：
 
 一个没有 mask 的双输入非乘法元素至少包含四个地址处理周期、两次读请求/响应、一个 `ST_EXEC` 周期和一次写请求/响应。未进入快速分支的 MUL 在两次输入读取后还经过 `ST_MUL` 和 `ST_MUL_POST`；FMA 额外读取一次 src2，再经过相同的两个计算状态。SELECT 额外读取一次 mask。实际周期数还包含 L1 的 `ready` 等待和响应延迟。
 
-连续 MUL 快速分支按输入 beat 工作：每个 beat 有两次 L1 读请求，INT16、INT8 分别发出 4、2 次共享 PE 请求，然后发出 2、4 次写请求；每个 64-bit 写 beat 携带两个 INT32，末尾只剩一个有效元素时仅使用低 4B。全部 PE 结果保存后，首个输出对先进入 `ST_FAST_WRITE_PREP`；后续每个 `NEXT_PAIR` 也先返回该状态。该状态把 `fast_dst_write_addr`、当前两个结果组成的 64-bit 数据和 strobe 分别保存到 `fast_write_addr_q`、`fast_write_data_q` 与 `fast_write_strb_q`。`ST_FAST_WRITE_REQ` 的 L1 地址、数据和 strobe 只读取这些寄存值，因此请求暂停时三项保持不变。`ST_CHECK` 保存首行元素数和是否为末行；每次进入新行时，`ST_FAST_WRITE_RSP` 提前保存下一行的元素数和末行标志，最后一行使用 `valid_length`，其他行使用 `length`。
+连续 MUL 快速分支按输入 beat 工作：每个 beat 有两次 L1 读请求，INT16、INT8 分别向 Vector Multiply Unit 发出 4、2 次请求，然后发出 2、4 次写请求；每个 64-bit 写 beat 携带两个 INT32，末尾只剩一个有效元素时仅使用低 4B。全部乘法结果保存后，首个输出对先进入 `ST_FAST_WRITE_PREP`；后续每个 `NEXT_PAIR` 也先返回该状态。该状态把 `fast_dst_write_addr`、当前两个结果组成的 64-bit 数据和 strobe 分别保存到 `fast_write_addr_q`、`fast_write_data_q` 与 `fast_write_strb_q`。`ST_FAST_WRITE_REQ` 的 L1 地址、数据和 strobe 只读取这些寄存值，因此请求暂停时三项保持不变。`ST_CHECK` 保存首行元素数和是否为末行；每次进入新行时，`ST_FAST_WRITE_RSP` 提前保存下一行的元素数和末行标志，最后一行使用 `valid_length`，其他行使用 `length`。
 
 在 `ST_FAST_WRITE_REQ` 与 L1 完成请求握手时，IVE 根据当前写下标、当前输入 beat 有效元素数、当前列位置、当前行元素数和末行标志，把以下两项写入寄存器：
 
@@ -3589,14 +3593,14 @@ IVE 的主控制状态与 硬件 枚举一致：
 | `fast_write_progress_q` | 1 或 2 | 本次成功写回的 INT32 元素数 |
 | `fast_write_action_q` | `NEXT_PAIR`、`NEXT_BEAT`、`NEXT_ROW`、`DONE` | 写响应成功后要执行的游标更新 |
 
-`ST_FAST_WRITE_RSP` 收到成功响应后只增加保存的进度，并按保存的动作更新游标。`NEXT_PAIR` 把写下标增加 2；`NEXT_BEAT` 把输入地址各增加 8B并把目的地址增加一个输入 beat 对应的 INT32 字节数；`NEXT_ROW` 装入下一行基址并更新当前行元素数；`DONE` 进入完成状态。响应周期不再重新计算“是否末对、末 beat、末行”，L1 返回状态和后续控制选择之间只经过窄寄存字段。该分支在完成当前输入 beat 的全部结果写入后才读取下一 beat，尚未把 L1 访问与共享 PE 请求或写回交叠。周期估算必须依据数据格式、PE 请求数、输出写 beat 数、Matrix 竞争和 L1 等待时间计算。
+`ST_FAST_WRITE_RSP` 收到成功响应后只增加保存的进度，并按保存的动作更新游标。`NEXT_PAIR` 把写下标增加 2；`NEXT_BEAT` 把输入地址各增加 8B并把目的地址增加一个输入 beat 对应的 INT32 字节数；`NEXT_ROW` 装入下一行基址并更新当前行元素数；`DONE` 进入完成状态。响应周期不再重新计算“是否末对、末 beat、末行”，L1 返回状态和后续控制选择之间只经过窄寄存字段。该分支在完成当前输入 beat 的全部结果写入后才读取下一 beat，尚未把 L1 访问与 Vector Multiply Unit 请求或写回交叠。周期估算必须依据数据格式、乘法请求数、输出写 beat 数和 L1 等待时间计算。
 
 > [!example] 快速写后动作
 > 对一行 9 个 INT8 元素，首个输入 beat 包含 8 个有效元素，快速分支产生 4 个 64-bit 目的写请求。每个输出对都先在 `ST_FAST_WRITE_PREP` 保存地址、两个 INT32 结果和 `8'hff` strobe，再进入请求状态。前三次请求分别保存 `NEXT_PAIR`，第 4 次保存 `NEXT_BEAT`；对应写响应成功后才把输入地址各增加 8B并开始读取最后 1 个元素。末拍的准备状态把最后一个结果放在低 32 bit、高 32 bit 写 0，并保存 `8'h0f` strobe；请求握手时 `fast_write_progress_q=1`。若这是最后一行，动作保存为 `DONE`；若后面还有一行，则保存为 `NEXT_ROW`。因此完成进度最终增加 \(8+1=9\)。
 
 标量分支每个目的写响应成功后，`done_progress_o` 增加 1。连续 MUL 分支按本次写 beat 中的有效 INT32 元素数增加 2 或 1。若第 $k$ 个元素失败，进度保留此前已经成功写完的元素数，`done_fault_addr_o` 保存当前相关地址。L1 status 1、2 分别转换成 `BUS_SLVERR`、`BUS_DECERR`，其他非零编码转换成 `ADDR_FAULT`。
 
-Vector 与 Matrix 同周期申请共享 PE 时，共享乘加单元按轮转状态选择一方。未获选择的 Vector 状态保持在 `ST_MUL` 或 `ST_FAST_MUL_REQ`，操作数、tag、数据类型和 group 使能保持不变。请求被接收后才进入等待状态。ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 不经过该选择，因此可在 Matrix 使用 PE 时继续计算；它们仍可能因内部 L1 端口竞争而等待。
+Vector Multiply Unit 与 Scalar Matrix MAC 不存在请求仲裁。当 Vector 请求在 `ST_MUL` 或 `ST_FAST_MUL_REQ` 等待其专用单元的发射间隔或返回通路时，操作数、tag、数据类型和 group 使能必须保持不变。ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 不经过乘法单元；所有 Vector 操作仍可能因与 Scalar Matrix 共用普通 L1 端口而等待。
 
 Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写控制字段，并在 L1 成功响应后更新 2 项内部旁路缓存。Vector 读命中且该 beat 的八个字节全部有效时，合并单元直接产生 Vector 响应；未命中、部分字节无效、存在同地址待写请求或早先 Vector L1 读尚未返回时，仍通过 L1BUF 读取。Vector、DMA、CME 或外部 L1 窗口写同一 beat 时，对应缓存字节失效。
 
@@ -4952,7 +4956,7 @@ PMU 撤销 `power_down_req_i` 后，LSC 立即撤销 `power_down_ack_o`，同时
 | CFE | 低 beat 保存寄存器无效，128-bit CMD FIFO 空，`ready=0` 直到复位释放 |
 | TaskScheduler | 命令接纳 valid、WAIT_EVENT 检查结果 valid 和 Control 执行快照 valid 为 0；`wait_scan_slot_q` 为 0，任务表和 Event Table 为 FREE，全部 `predecessor_mask` 为 0，发射与选择扫描候选无效，`decode_pending_valid_q=0`，四组发射暂存 valid 为 0，`completion_hold_valid_q=0`，`event_publish_pending_valid_q=0`，四类任务请求 valid 为 0 |
 | DMA | `state_q=ST_IDLE`，MIF、L1 请求 valid 和 done valid 为 0；Task Context、游标、shape 乘法和数据寄存器的旧值无效 |
-| Matrix-Vector Engine | Direct、Scalar 与 Vector 控制器回到 `ST_IDLE`，Matrix 任务无效、PE/L1 请求来源 FIFO、共享 PE valid、普通 L1 请求 FIFO 计数、内部旁路有效位、普通和面板 L1 请求 valid 以及两组 done valid 均为 0；Scalar 本地部分和 RAM不清零，但控制字段和有效状态清零 |
+| Matrix-Vector Engine | Direct、Scalar 与 Vector 控制器回到 `ST_IDLE`，Matrix 任务无效、Scalar/Vector 乘法流水 valid、PE/L1 请求来源 FIFO、普通 L1 请求 FIFO 计数、内部旁路有效位、普通和面板 L1 请求 valid 以及两组 done valid 均为 0；Scalar 本地部分和 RAM不清零，但控制字段和有效状态清零 |
 | CME | 主状态为 `ST_IDLE`，数学单元状态为 `ST_IDLE`，L1 请求 valid、数学响应 valid 和 done valid 为 0；行统计与 FP32 工作寄存器在新任务中重新赋值 |
 | L1BUF Controller | 请求寄存级、读等待和逐客户端响应 valid 均清零；SRAM 数据内容不保证为 0 |
 | MIF | 回到 `MIF_IDLE`，AXI 各通道 valid 为 0；没有内部 tag 表 |
@@ -5164,7 +5168,7 @@ GRU 单时间步的硬件任务如下：
 | 7 | CME | 用 `VADD_RESCALE_I` 合成并转换为 $h_t$ 的整数 scale |
 | 8 | L1BUF | 最后一个 $h_t$ 写响应返回后，允许时间步 $t+1$ 开始 |
 
-Matrix 子系统一次只保存一项活动任务。步骤 1 和步骤 2 必须由 Event 或前序任务关系确定先后；Scalar Matrix 与 Direct Matrix Array 二选一，且 Matrix/Vector Engine 内部仍对共享 MAC 和 L1 访问进行仲裁。
+Matrix 子系统一次只保存一项活动任务。步骤 1 和步骤 2 必须由 Event 或前序任务关系确定先后；Scalar Matrix 与 Direct Matrix Array 二选一。Scalar Matrix MAC 和 Vector Multiply Unit 互相独立，但 Matrix/Vector Engine 内部仍对 Scalar 与 Vector 的普通 L1 访问进行仲裁。
 
 普通 RNN 每个时间步执行：
 
@@ -5332,7 +5336,7 @@ $$
 | 激活函数 | 选择函数和输入输出 scale | CME 执行 INT→FP32→INT |
 | Softmax / Norm | 生成行数、行长度、mask 和参数 | CME 多遍读取并写整数输出 |
 | 任务依赖 | 为写入任务和读取任务分配事件，把引用直接写入 CMD | Event Table 检查成功或失败终态 |
-| Matrix 执行 | 安排 `DIRECT_GEMM`、GEMM、GEMM_ACCUM、GEMM_ACCUM_HOLD 和清零任务的次序与 L1 区域 | 专用 `DIRECT_GEMM` 使用独立 16×16 PE 阵列和面板端口；公开 GEMM、本地部分和序列与不规则形状使用 Scalar 的共享 MAC PE |
+| Matrix 执行 | 安排 `DIRECT_GEMM`、GEMM、GEMM_ACCUM、GEMM_ACCUM_HOLD 和清零任务的次序与 L1 区域 | 专用 `DIRECT_GEMM` 使用独立 16×16 PE 阵列和面板端口；公开 GEMM、本地部分和序列与不规则形状使用独立 Scalar Matrix MAC |
 | 系统内存地址配置 | 模型编译器只分配存储区编号和 24-bit 区内偏移；部署配置给出各存储区物理基址和允许访问范围，驱动写入 LSC | 用提交时保存的基址加区内偏移形成物理地址；MIF 检查范围并发起 AXI 访问 |
 | 错误处理 | 读取错误状态，决定重试、复位或停止 | 停止新请求、排空并报告 |
 

@@ -4151,13 +4151,9 @@ static int single_test_mv_shared_concurrent(
     perf = &env->top.mv_pe.perf;
     TEST_CHECK(perf->matrix_grant_count == 64u);
     TEST_CHECK(perf->vector_grant_count == 256u);
-    TEST_CHECK(perf->conflict_count > 1u);
+    TEST_CHECK(perf->conflict_count == 0u);
     TEST_CHECK(perf->matrix_wait_count == 0u);
-    TEST_CHECK(perf->vector_wait_count != 0u);
-    TEST_CHECK(
-        perf->matrix_wait_count +
-            perf->vector_wait_count ==
-        perf->conflict_count);
+    TEST_CHECK(perf->vector_wait_count == 0u);
     TEST_CHECK(
         perf->vector_wait_count <
         perf->vector_grant_count);
