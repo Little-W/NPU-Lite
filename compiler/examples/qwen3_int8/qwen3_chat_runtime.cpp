@@ -1244,6 +1244,7 @@ private:
 struct Message {
   std::string role;
   std::string content;
+  std::optional<std::vector<std::uint32_t>> content_tokens;
 };
 
 class NativeChatRuntime final : public ChatRuntime {
@@ -1276,12 +1277,14 @@ public:
     const auto wall_start = std::chrono::steady_clock::now();
     const std::uint64_t cycle_start = linear_.rtl_cycles();
     const std::uint64_t eval_start = linear_.rtl_eval_nanoseconds();
-    messages_.push_back(Message{"user", text});
+    messages_.push_back(Message{"user", text, std::nullopt});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
       ModelSession session(package_, linear_);
       std::vector<float> logits = session.forward(prompt);
       std::string rendered;
+      std::vector<std::uint32_t> generated;
+      generated.reserve(options_.max_new_tokens);
       std::size_t generated_tokens = 0;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const auto maximum = std::max_element(logits.begin(), logits.end());
@@ -1292,6 +1295,7 @@ public:
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
+        generated.push_back(token);
         ++generated_tokens;
         rendered += piece;
         if (on_token && !piece.empty()) {
@@ -1301,7 +1305,8 @@ public:
           logits = session.forward({token});
         }
       }
-      messages_.push_back(Message{"assistant", rendered});
+      messages_.push_back(
+          Message{"assistant", rendered, std::move(generated)});
       if (options_.backend == "rtl_sim") {
         const auto wall_stop = std::chrono::steady_clock::now();
         const std::uint64_t cycles = linear_.rtl_cycles() - cycle_start;
@@ -1345,7 +1350,8 @@ private:
   void reset_messages() {
     messages_.clear();
     if (!options_.system_prompt.empty()) {
-      messages_.push_back(Message{"system", options_.system_prompt});
+      messages_.push_back(
+          Message{"system", options_.system_prompt, std::nullopt});
     }
   }
 
@@ -1381,7 +1387,12 @@ private:
     for (const Message &message : messages_) {
       result.push_back(package_.config().im_start);
       append_text(result, message.role + "\n");
-      append_chat_content(result, message.content);
+      if (message.content_tokens.has_value()) {
+        result.insert(result.end(), message.content_tokens->begin(),
+                      message.content_tokens->end());
+      } else {
+        append_chat_content(result, message.content);
+      }
       result.push_back(package_.config().im_end);
       append_text(result, "\n");
     }
