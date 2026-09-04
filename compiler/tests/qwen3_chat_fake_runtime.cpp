@@ -9,7 +9,15 @@ namespace {
 class FakeRuntime final : public ChatRuntime {
 public:
   std::string backend_name() const override { return "native-test"; }
-  std::string ask(const std::string &text) override { return "回声：" + text; }
+  std::string ask(const std::string &text,
+                  const TokenCallback &on_token) override {
+    const std::string prefix = "回声：";
+    if (on_token) {
+      on_token(prefix);
+      on_token(text);
+    }
+    return prefix + text;
+  }
   void clear() override {}
 };
 

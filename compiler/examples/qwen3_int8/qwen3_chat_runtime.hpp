@@ -2,8 +2,10 @@
 #define QWEN3_CHAT_RUNTIME_HPP
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace qwen3 {
 
@@ -18,9 +20,12 @@ struct RuntimeOptions {
 
 class ChatRuntime {
 public:
+  using TokenCallback = std::function<void(std::string_view)>;
+
   virtual ~ChatRuntime() = default;
   virtual std::string backend_name() const = 0;
-  virtual std::string ask(const std::string &text) = 0;
+  virtual std::string ask(const std::string &text,
+                          const TokenCallback &on_token = {}) = 0;
   virtual void clear() = 0;
 };
 

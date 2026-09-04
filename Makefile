@@ -1,7 +1,9 @@
 PROJECT_ROOT := $(abspath .)
 TRADITIONAL_COMPILER_DIR := $(PROJECT_ROOT)/compiler/traditional
 TVM_COMPILER_DIR := $(PROJECT_ROOT)/compiler/tvm_backend
-TVM_PYTHON_SITE = $(shell conda run -n tf_2_18 python -S -c \
+PYTHON_ENV_EXECUTABLE := $(shell conda run -n tf_2_18 python -c \
+	"import sys; print(sys.executable)" 2>/dev/null | sed -n '/./p' | tail -n 1)
+TVM_PYTHON_SITE := $(shell "$(PYTHON_ENV_EXECUTABLE)" -S -c \
 	"import sysconfig; print(sysconfig.get_paths()['purelib'])" \
 	2>/dev/null | sed -n '/./p' | tail -n 1)
 TEMP_ROOT := $(PROJECT_ROOT)/.work/tmp
@@ -19,10 +21,12 @@ QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
 QWEN3_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3.npu
 QWEN3_CHAT_ARGS ?= --backend cmodel --max-new-tokens 1 --max-context-tokens 16
-QWEN3_CHAT_PYTHON_ARGS ?= --backend numpy --max-new-tokens 8 --max-context-tokens 64
+QWEN3_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 64
+QWEN3_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN3_CHAT_CXX ?= c++
 QWEN3_CHAT_CC ?= cc
 QWEN3_CHAT_CXXFLAGS ?= -std=c++17 -O3 -fopenmp -Wall -Wextra -Werror -Wpedantic
+QWEN3_CHAT_ARCH_FLAGS ?= -march=native
 QWEN3_CHAT_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat
 QWEN3_CHAT_PYTHON_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat_python
 QWEN3_CHAT_CMODEL_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_cmodel.so
@@ -97,7 +101,8 @@ $(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
 		$(QWEN3_CHAT_CMODEL_LIB)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
-	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) -DQWEN3_CMODEL_PLATFORM \
+	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) $(QWEN3_CHAT_ARCH_FLAGS) \
+		-DQWEN3_CMODEL_PLATFORM \
 		-Idriver/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
@@ -119,11 +124,12 @@ $(QWEN3_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp
 qwen3-chat-python-build: $(QWEN3_CHAT_PYTHON_BIN)
 
 qwen3-chat-python: qwen3-chat-python-build
-	conda run --no-capture-output -n tf_2_18 env \
+	env \
 		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
 		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		"$(QWEN3_CHAT_PYTHON_BIN)" \
+			--python "$(QWEN3_CHAT_PYTHON)" \
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
 			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_PYTHON_ARGS)
 

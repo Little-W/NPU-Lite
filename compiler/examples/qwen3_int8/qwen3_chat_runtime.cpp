@@ -242,6 +242,24 @@ public:
     return byte_token_ids_;
   }
   const std::vector<VocabView> &vocab() const { return vocab_; }
+  std::uint32_t token_id(std::string_view text) const {
+    std::size_t match = vocab_.size();
+    for (std::size_t index = 0; index < vocab_.size(); ++index) {
+      const VocabView &token = vocab_[index];
+      if (token.bytes == text.size() &&
+          std::memcmp(token.data, text.data(), text.size()) == 0) {
+        if (match != vocab_.size()) {
+          fail("deployment package has duplicate token text " +
+               std::string(text));
+        }
+        match = index;
+      }
+    }
+    if (match == vocab_.size()) {
+      fail("deployment package has no required token " + std::string(text));
+    }
+    return static_cast<std::uint32_t>(match);
+  }
   const std::unordered_map<std::uint64_t, Merge> &merges() const {
     return merges_;
   }
@@ -535,18 +553,15 @@ public:
     return result;
   }
 
-  std::string decode(const std::vector<std::uint32_t> &tokens) const {
-    std::string result;
-    for (const std::uint32_t token : tokens) {
-      if (token >= package_.vocab().size()) {
-        fail("model emitted a token outside the vocabulary");
-      }
-      const VocabView &value = package_.vocab()[token];
-      if (!value.special) {
-        result.append(reinterpret_cast<const char *>(value.data), value.bytes);
-      }
+  std::string decode_token(std::uint32_t token) const {
+    if (token >= package_.vocab().size()) {
+      fail("model emitted a token outside the vocabulary");
     }
-    return result;
+    const VocabView &value = package_.vocab()[token];
+    if (value.special) {
+      return {};
+    }
+    return std::string(reinterpret_cast<const char *>(value.data), value.bytes);
   }
 
 private:
@@ -698,8 +713,8 @@ public:
         execute_npu(program, weight, scale, quantized, activation_scales,
                     active_rows, result, row_start);
       } else {
-        execute_cpu(program, weight, scale, quantized, activation_scales,
-                    active_rows, result, row_start);
+        execute_cpu(weight_name, program, weight, scale, quantized,
+                    activation_scales, active_rows, result, row_start);
       }
       row_start += active_rows;
     }
@@ -750,26 +765,77 @@ private:
     return static_cast<std::int8_t>(group[offset]);
   }
 
-  void execute_cpu(const TemplateView &program, const TensorView &weight,
+  struct CpuWeight {
+    std::vector<std::int8_t> values;
+    std::vector<std::size_t> group_offsets;
+  };
+
+  const CpuWeight &cpu_weight(const std::string &name,
+                              const TemplateView &program,
+                              const TensorView &weight) {
+    const auto cached = cpu_weights_.find(name);
+    if (cached != cpu_weights_.end()) {
+      return cached->second;
+    }
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    const std::size_t group_size = package_.config().group_size;
+    const std::size_t group_count = (inner + group_size - 1U) / group_size;
+    if (program.segments.size() != group_count) {
+      fail("NPU template group count does not match the packed weight");
+    }
+    CpuWeight unpacked;
+    unpacked.values.resize(columns * inner);
+    unpacked.group_offsets.resize(program.segments.size());
+    std::vector<std::size_t> packed_offsets(program.segments.size());
+    std::size_t value_offset = 0;
+    std::size_t packed_offset = 0;
+    for (std::size_t group = 0; group < program.segments.size(); ++group) {
+      unpacked.group_offsets[group] = value_offset;
+      packed_offsets[group] = packed_offset;
+      const std::size_t width =
+          std::min(group_size, inner - group * group_size);
+      value_offset += columns * width;
+      packed_offset += program.segments[group].bytes;
+    }
+    if (value_offset != unpacked.values.size() ||
+        packed_offset != weight.bytes) {
+      fail("packed weight size does not match the NPU template");
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (std::int64_t group_signed = 0;
+         group_signed < static_cast<std::int64_t>(program.segments.size());
+         ++group_signed) {
+      const std::size_t group = static_cast<std::size_t>(group_signed);
+      const std::size_t width =
+          std::min(group_size, inner - group * group_size);
+      const std::uint8_t *packed = weight.data + packed_offsets[group];
+      std::int8_t *destination =
+          unpacked.values.data() + unpacked.group_offsets[group];
+      for (std::size_t column = 0; column < columns; ++column) {
+        for (std::size_t item = 0; item < width; ++item) {
+          destination[column * width + item] =
+              packed_value(packed, columns, item, column);
+        }
+      }
+    }
+    auto inserted = cpu_weights_.emplace(name, std::move(unpacked));
+    return inserted.first->second;
+  }
+
+  void execute_cpu(const std::string &weight_name,
+                   const TemplateView &program, const TensorView &weight,
                    const TensorView &scale,
                    const std::vector<std::vector<std::int8_t>> &inputs,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
-                   std::size_t result_row) const {
+                   std::size_t result_row) {
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
     const float *weight_scales = reinterpret_cast<const float *>(scale.data);
-    std::vector<const std::uint8_t *> packed_groups;
-    packed_groups.reserve(inputs.size());
-    std::size_t packed_offset = 0;
-    for (std::size_t group = 0; group < inputs.size(); ++group) {
-      const std::size_t group_bytes = program.segments[group].bytes;
-      packed_groups.push_back(weight.data + packed_offset);
-      packed_offset += group_bytes;
-    }
-    if (packed_offset != weight.bytes) {
-      fail("packed weight size does not match the NPU template");
-    }
+    const CpuWeight &unpacked = cpu_weight(weight_name, program, weight);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -784,11 +850,16 @@ private:
         const std::size_t width =
             std::min<std::size_t>(package_.config().group_size,
                                   inner - group * package_.config().group_size);
+        const std::int8_t *input = inputs[group].data() + row * width;
+        const std::int8_t *weights =
+            unpacked.values.data() + unpacked.group_offsets[group] +
+            column * width;
         std::int32_t accumulator = 0;
+#ifdef _OPENMP
+#pragma omp simd reduction(+ : accumulator)
+#endif
         for (std::size_t item = 0; item < width; ++item) {
-          accumulator +=
-              static_cast<std::int32_t>(inputs[group][row * width + item]) *
-              packed_value(packed_groups[group], columns, item, column);
+          accumulator += static_cast<std::int32_t>(input[item]) * weights[item];
         }
         accumulated += static_cast<float>(accumulator) *
                        activation_scales[group] *
@@ -886,6 +957,7 @@ private:
   }
 
   Package &package_;
+  std::unordered_map<std::string, CpuWeight> cpu_weights_;
   bool use_npu_ = false;
   bool owns_platform_ = false;
 };
@@ -1149,11 +1221,12 @@ public:
   }
 
   std::string backend_name() const override {
-    return options_.backend == "cmodel" ? "driver/CModel"
+    return options_.backend == "cmodel" ? "driver/CModel Matrix + Host C++"
                                         : "C++ INT8 reference";
   }
 
-  std::string ask(const std::string &text) override {
+  std::string ask(const std::string &text,
+                  const TokenCallback &on_token) override {
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
       fail("chat input must not be empty");
     }
@@ -1162,7 +1235,7 @@ public:
       std::vector<std::uint32_t> prompt = trimmed_prompt();
       ModelSession session(package_, linear_);
       std::vector<float> logits = session.forward(prompt);
-      std::vector<std::uint32_t> generated;
+      std::string rendered;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const auto maximum = std::max_element(logits.begin(), logits.end());
         const std::uint32_t token =
@@ -1171,12 +1244,15 @@ public:
             token == package_.config().stop_ids[1]) {
           break;
         }
-        generated.push_back(token);
+        const std::string piece = tokenizer_.decode_token(token);
+        rendered += piece;
+        if (on_token && !piece.empty()) {
+          on_token(piece);
+        }
         if (index + 1U < options_.max_new_tokens) {
           logits = session.forward({token});
         }
       }
-      std::string rendered = tokenizer_.decode(generated);
       messages_.push_back(Message{"assistant", rendered});
       return rendered;
     } catch (...) {
@@ -1203,18 +1279,43 @@ private:
     tokens.insert(tokens.end(), encoded.begin(), encoded.end());
   }
 
+  void append_chat_content(std::vector<std::uint32_t> &tokens,
+                           const std::string &text) const {
+    static constexpr std::string_view start = "<think>";
+    static constexpr std::string_view stop = "</think>";
+    std::size_t cursor = 0;
+    while (cursor < text.size()) {
+      const std::size_t start_position = text.find(start, cursor);
+      const std::size_t stop_position = text.find(stop, cursor);
+      const std::size_t position = std::min(start_position, stop_position);
+      if (position == std::string::npos) {
+        append_text(tokens, text.substr(cursor));
+        return;
+      }
+      append_text(tokens, text.substr(cursor, position - cursor));
+      const std::string_view token =
+          position == start_position ? start : stop;
+      tokens.push_back(package_.token_id(token));
+      cursor = position + token.size();
+    }
+  }
+
   std::vector<std::uint32_t> prompt_tokens() const {
     std::vector<std::uint32_t> result;
     for (const Message &message : messages_) {
       result.push_back(package_.config().im_start);
-      append_text(result, message.role + "\n" + message.content);
+      append_text(result, message.role + "\n");
+      append_chat_content(result, message.content);
       result.push_back(package_.config().im_end);
       append_text(result, "\n");
     }
     result.push_back(package_.config().im_start);
     append_text(result, "assistant\n");
     if (!options_.enable_thinking) {
-      append_text(result, "<think>\n\n</think>\n\n");
+      result.push_back(package_.token_id("<think>"));
+      append_text(result, "\n\n");
+      result.push_back(package_.token_id("</think>"));
+      append_text(result, "\n\n");
     }
     return result;
   }

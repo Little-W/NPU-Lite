@@ -27,14 +27,10 @@ struct Options {
   std::string python = "python";
   std::string worker = "compiler/examples/qwen3_int8/chat_python_worker.py";
   std::string model = "Qwen/Qwen3-0.6B";
-  std::string backend = "numpy";
   std::string max_new_tokens = "8";
   std::string max_context_tokens = "64";
-  std::string vocab_chunk = "4096";
-  std::string quant_group_size = "32";
   std::string system_prompt;
   bool local_files_only = false;
-  bool verify_matmul = false;
   bool enable_thinking = false;
 };
 
@@ -162,12 +158,10 @@ std::string require_value(int argc, char **argv, int *index) {
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --model PATH_OR_ID          模型目录或 Hugging Face ID\n"
-         << "  --backend numpy|cmodel      INT8 线性层执行后端\n"
          << "  --max-new-tokens N          每轮最多生成 token 数\n"
          << "  --max-context-tokens N      聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT        可选 system 消息\n"
          << "  --local-files-only          禁止下载模型\n"
-         << "  --verify-matmul             逐次核对 CModel MatMul\n"
          << "  --enable-thinking           启用 Qwen thinking 模板\n"
          << "  --python PATH               Python 解释器\n"
          << "  --worker PATH               Python worker 文件\n"
@@ -187,30 +181,19 @@ Options parse_options(int argc, char **argv) {
       options.worker = require_value(argc, argv, &index);
     } else if (argument == "--model") {
       options.model = require_value(argc, argv, &index);
-    } else if (argument == "--backend") {
-      options.backend = require_value(argc, argv, &index);
     } else if (argument == "--max-new-tokens") {
       options.max_new_tokens = require_value(argc, argv, &index);
     } else if (argument == "--max-context-tokens") {
       options.max_context_tokens = require_value(argc, argv, &index);
-    } else if (argument == "--vocab-chunk") {
-      options.vocab_chunk = require_value(argc, argv, &index);
-    } else if (argument == "--quant-group-size") {
-      options.quant_group_size = require_value(argc, argv, &index);
     } else if (argument == "--system-prompt") {
       options.system_prompt = require_value(argc, argv, &index);
     } else if (argument == "--local-files-only") {
       options.local_files_only = true;
-    } else if (argument == "--verify-matmul") {
-      options.verify_matmul = true;
     } else if (argument == "--enable-thinking") {
       options.enable_thinking = true;
     } else {
       fail("unknown option: " + argument);
     }
-  }
-  if (options.backend != "numpy" && options.backend != "cmodel") {
-    fail("--backend must be numpy or cmodel");
   }
   const std::size_t new_tokens =
       parse_size(options.max_new_tokens, "--max-new-tokens");
@@ -232,16 +215,10 @@ std::vector<std::string> worker_arguments(const Options &options) {
       options.worker,
       "--model",
       options.model,
-      "--backend",
-      options.backend,
       "--max-new-tokens",
       options.max_new_tokens,
       "--max-context-tokens",
       options.max_context_tokens,
-      "--vocab-chunk",
-      options.vocab_chunk,
-      "--quant-group-size",
-      options.quant_group_size,
   };
   if (!options.system_prompt.empty()) {
     result.emplace_back("--system-prompt");
@@ -249,9 +226,6 @@ std::vector<std::string> worker_arguments(const Options &options) {
   }
   if (options.local_files_only) {
     result.emplace_back("--local-files-only");
-  }
-  if (options.verify_matmul) {
-    result.emplace_back("--verify-matmul");
   }
   if (options.enable_thinking) {
     result.emplace_back("--enable-thinking");
@@ -365,7 +339,7 @@ int chat(const Options &options) {
   if (ready.type != "READY") {
     fail("Qwen worker did not send READY");
   }
-  std::cout << "Qwen3 INT8 终端对话已就绪（" << options.backend << "）\n";
+  std::cout << "Qwen3 GPU 终端对话已就绪（CUDA）\n";
   print_help();
 
   std::string input;

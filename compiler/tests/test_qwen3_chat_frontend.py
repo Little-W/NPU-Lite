@@ -52,13 +52,10 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Qwen3 INT8 终端对话已就绪（native-test，纯 C++ Runtime）", result.stdout)
-        self.assertEqual(
-            result.stdout.count("NPU> 正在计算首个 token，请稍候..."),
-            2,
-        )
-        self.assertIn("Qwen> 回声：你好", result.stdout)
+        self.assertNotIn("正在计算首个 token", result.stdout)
+        self.assertEqual(result.stdout.count("Qwen> 回声：你好"), 1)
         self.assertIn("聊天历史已清除。", result.stdout)
-        self.assertIn("Qwen> 回声：再见", result.stdout)
+        self.assertEqual(result.stdout.count("Qwen> 回声：再见"), 1)
 
     def test_help_does_not_start_worker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

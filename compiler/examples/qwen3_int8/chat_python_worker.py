@@ -5,41 +5,22 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import math
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
-import numpy as np
-
 try:
     from .run import (
-        CModelInt8Linear,
-        NumpyInt8Linear,
-        Qwen3Config,
-        Qwen3Runner,
-        QwenCheckpoint,
         QwenInt8Error,
-        apply_rope,
         chat_template_token_ids,
         resolve_model,
-        rms_norm,
-        softmax,
     )
 except ImportError:
     from run import (  # type: ignore[no-redef]
-        CModelInt8Linear,
-        NumpyInt8Linear,
-        Qwen3Config,
-        Qwen3Runner,
-        QwenCheckpoint,
         QwenInt8Error,
-        apply_rope,
         chat_template_token_ids,
         resolve_model,
-        rms_norm,
-        softmax,
     )
 
 
@@ -124,111 +105,15 @@ def generation_stop_tokens(model_dir: Path, tokenizer: Any) -> tuple[int, ...]:
     return tuple(sorted(result))
 
 
-class Qwen3GenerationSession:
-    """Run one prefill followed by incremental tokens with per-layer KV state."""
-
-    def __init__(self, runner: Qwen3Runner) -> None:
-        self.runner = runner
-        self.key_cache: list[np.ndarray | None] = [
-            None for _ in range(runner.config.num_hidden_layers)
-        ]
-        self.value_cache: list[np.ndarray | None] = [
-            None for _ in range(runner.config.num_hidden_layers)
-        ]
-        self.position = 0
-
-    def _attention(self, values: np.ndarray, layer: int) -> np.ndarray:
-        runner = self.runner
-        config = runner.config
-        prefix = f"model.layers.{layer}.self_attn"
-        query = runner._linear(values, f"{prefix}.q_proj.weight")
-        key = runner._linear(values, f"{prefix}.k_proj.weight")
-        value = runner._linear(values, f"{prefix}.v_proj.weight")
-        token_count = values.shape[0]
-        query = query.reshape(token_count, config.num_attention_heads, config.head_dim)
-        key = key.reshape(token_count, config.num_key_value_heads, config.head_dim)
-        value = value.reshape(token_count, config.num_key_value_heads, config.head_dim)
-        query = np.transpose(query, (1, 0, 2))
-        key = np.transpose(key, (1, 0, 2))
-        value = np.transpose(value, (1, 0, 2))
-        query = rms_norm(
-            query,
-            runner._weight(f"{prefix}.q_norm.weight"),
-            config.rms_norm_eps,
-        )
-        key = rms_norm(
-            key,
-            runner._weight(f"{prefix}.k_norm.weight"),
-            config.rms_norm_eps,
-        )
-        positions = np.arange(
-            self.position, self.position + token_count, dtype=np.int32
-        )
-        query = apply_rope(query, positions, config.rope_theta)
-        key = apply_rope(key, positions, config.rope_theta)
-
-        previous_key = self.key_cache[layer]
-        previous_value = self.value_cache[layer]
-        if previous_key is not None and previous_value is not None:
-            complete_key = np.concatenate((previous_key, key), axis=1)
-            complete_value = np.concatenate((previous_value, value), axis=1)
-        else:
-            complete_key = key
-            complete_value = value
-        self.key_cache[layer] = complete_key
-        self.value_cache[layer] = complete_value
-
-        repeats = config.num_attention_heads // config.num_key_value_heads
-        repeated_key = np.repeat(complete_key, repeats, axis=0)
-        repeated_value = np.repeat(complete_value, repeats, axis=0)
-        scores = query @ np.transpose(repeated_key, (0, 2, 1))
-        scores *= 1.0 / math.sqrt(config.head_dim)
-        key_positions = np.arange(complete_key.shape[1], dtype=np.int32)
-        query_positions = positions[:, None]
-        causal = key_positions[None, :] > query_positions
-        scores = np.where(causal[None, :, :], -np.inf, scores)
-        context = softmax(scores) @ repeated_value
-        context = np.transpose(context, (1, 0, 2)).reshape(token_count, -1)
-        return runner._linear(context, f"{prefix}.o_proj.weight")
-
-    def forward(self, token_ids: Sequence[int]) -> np.ndarray:
-        if not token_ids:
-            raise QwenInt8Error("generation step requires at least one token")
-        runner = self.runner
-        values = runner._embedding(token_ids)
-        token_count = len(token_ids)
-        for layer in range(runner.config.num_hidden_layers):
-            prefix = f"model.layers.{layer}"
-            residual = values
-            normalized = rms_norm(
-                values,
-                runner._weight(f"{prefix}.input_layernorm.weight"),
-                runner.config.rms_norm_eps,
-            )
-            values = residual + self._attention(normalized, layer)
-            residual = values
-            normalized = rms_norm(
-                values,
-                runner._weight(f"{prefix}.post_attention_layernorm.weight"),
-                runner.config.rms_norm_eps,
-            )
-            values = residual + runner._feed_forward(normalized, layer)
-        values = rms_norm(
-            values,
-            runner._weight("model.norm.weight"),
-            runner.config.rms_norm_eps,
-        )
-        self.position += token_count
-        return runner._logits(values)
-
-
-class ConversationEngine:
-    """Maintain chat messages and generate deterministic assistant replies."""
+class CudaConversationEngine:
+    """Maintain chat messages and run greedy generation on a resident CUDA model."""
 
     def __init__(
         self,
         tokenizer: Any,
-        runner: Qwen3Runner,
+        model: Any,
+        torch_module: Any,
+        device: Any,
         *,
         max_new_tokens: int,
         max_context_tokens: int,
@@ -237,7 +122,9 @@ class ConversationEngine:
         stop_tokens: Sequence[int] = (),
     ) -> None:
         self.tokenizer = tokenizer
-        self.runner = runner
+        self.model = model
+        self.torch = torch_module
+        self.device = device
         self.max_new_tokens = max_new_tokens
         self.max_context_tokens = max_context_tokens
         self.enable_thinking = enable_thinking
@@ -291,24 +178,43 @@ class ConversationEngine:
         self.messages.append({"role": "user", "content": text})
         try:
             prompt_ids = self._trimmed_prompt()
-            session = Qwen3GenerationSession(self.runner)
-            logits = session.forward(prompt_ids)
+            input_ids = self.torch.tensor(
+                [prompt_ids], dtype=self.torch.long, device=self.device
+            )
             generated: list[int] = []
             rendered = ""
-            for token_index in range(self.max_new_tokens):
-                token_id = int(np.argmax(logits))
-                if token_id in self.stop_tokens:
-                    break
-                generated.append(token_id)
-                rendered = self.tokenizer.decode(
-                    generated,
-                    skip_special_tokens=True,
-                    clean_up_tokenization_spaces=False,
+            with self.torch.inference_mode():
+                outputs = self.model(
+                    input_ids=input_ids,
+                    use_cache=True,
+                    return_dict=True,
                 )
-                if on_token is not None:
-                    on_token(rendered)
-                if token_index + 1 < self.max_new_tokens:
-                    logits = session.forward([token_id])
+                cache = outputs.past_key_values
+                logits = outputs.logits[:, -1, :]
+                for token_index in range(self.max_new_tokens):
+                    token_id = int(self.torch.argmax(logits, dim=-1).item())
+                    if token_id in self.stop_tokens:
+                        break
+                    generated.append(token_id)
+                    rendered = self.tokenizer.decode(
+                        generated,
+                        skip_special_tokens=True,
+                        clean_up_tokenization_spaces=False,
+                    )
+                    if on_token is not None:
+                        on_token(rendered)
+                    if token_index + 1 < self.max_new_tokens:
+                        next_token = self.torch.tensor(
+                            [[token_id]], dtype=self.torch.long, device=self.device
+                        )
+                        outputs = self.model(
+                            input_ids=next_token,
+                            past_key_values=cache,
+                            use_cache=True,
+                            return_dict=True,
+                        )
+                        cache = outputs.past_key_values
+                        logits = outputs.logits[:, -1, :]
             self.messages.append({"role": "assistant", "content": rendered})
             return rendered
         except Exception:
@@ -320,14 +226,10 @@ class ConversationEngine:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
-    parser.add_argument("--backend", choices=("numpy", "cmodel"), default="numpy")
     parser.add_argument("--max-new-tokens", type=int, default=8)
     parser.add_argument("--max-context-tokens", type=int, default=64)
-    parser.add_argument("--vocab-chunk", type=int, default=4096)
-    parser.add_argument("--quant-group-size", type=int, default=32)
     parser.add_argument("--system-prompt")
     parser.add_argument("--enable-thinking", action="store_true")
-    parser.add_argument("--verify-matmul", action="store_true")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
     if not 1 <= args.max_new_tokens <= 128:
@@ -342,33 +244,36 @@ def run_worker(args: argparse.Namespace) -> int:
     protocol_output = sys.stdout.buffer
     with contextlib.redirect_stdout(sys.stderr):
         model_dir = resolve_model(args.model, local_only=args.local_files_only)
-        config = Qwen3Config.load(model_dir)
         try:
-            from transformers import AutoTokenizer
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            from transformers.utils import logging as transformers_logging
         except ImportError as error:
-            raise QwenInt8Error("transformers is required for terminal chat") from error
+            raise QwenInt8Error(
+                "PyTorch and Transformers are required for GPU terminal chat"
+            ) from error
+        if not torch.cuda.is_available():
+            raise QwenInt8Error("qwen3-chat-python requires a CUDA GPU")
+        transformers_logging.disable_progress_bar()
         tokenizer = AutoTokenizer.from_pretrained(
             model_dir,
             local_files_only=True,
         )
-        checkpoint = QwenCheckpoint(model_dir)
-        backend: Any
-        if args.backend == "numpy":
-            backend = NumpyInt8Linear(group_size=args.quant_group_size)
-        else:
-            backend = CModelInt8Linear(
-                group_size=args.quant_group_size,
-                verify=args.verify_matmul,
-            )
-        runner = Qwen3Runner(
-            checkpoint,
-            config,
-            backend,
-            vocab_chunk=args.vocab_chunk,
+        device = torch.device("cuda:0")
+        model_dtype = (
+            torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         )
-        engine = ConversationEngine(
+        model = AutoModelForCausalLM.from_pretrained(
+            model_dir,
+            dtype=model_dtype,
+            local_files_only=True,
+        ).to(device)
+        model.eval()
+        engine = CudaConversationEngine(
             tokenizer,
-            runner,
+            model,
+            torch,
+            device,
             max_new_tokens=args.max_new_tokens,
             max_context_tokens=args.max_context_tokens,
             enable_thinking=args.enable_thinking,
@@ -378,7 +283,9 @@ def run_worker(args: argparse.Namespace) -> int:
 
     ready = json.dumps(
         {
-            "backend": args.backend,
+            "backend": "cuda",
+            "device": str(device),
+            "dtype": str(model_dtype),
             "max_context_tokens": args.max_context_tokens,
             "max_new_tokens": args.max_new_tokens,
             "model": "Qwen3-0.6B",
@@ -415,10 +322,9 @@ def run_worker(args: argparse.Namespace) -> int:
             except Exception as error:  # noqa: BLE001
                 write_frame(protocol_output, "ERROR", str(error))
     finally:
-        close = getattr(backend, "close", None)
-        if close is not None:
-            close()
-        checkpoint.close()
+        del engine
+        del model
+        torch.cuda.empty_cache()
     return 0
 
 
@@ -426,7 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run_worker(args)
-    # Initialization can fail in optional tokenizer, TVM or CModel libraries.
+    # Initialization can fail in tokenizer, PyTorch or CUDA libraries.
     # Convert every ordinary exception into one protocol error frame.
     except Exception as error:  # noqa: BLE001
         try:

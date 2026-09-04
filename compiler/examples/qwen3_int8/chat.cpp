@@ -124,9 +124,15 @@ int main(int argc, char **argv) {
       if (input.empty()) {
         continue;
       }
-      std::cout << "NPU> 正在计算首个 token，请稍候...\n" << std::flush;
-      const std::string reply = runtime->ask(input);
-      std::cout << "Qwen> " << reply << '\n';
+      std::cout << "Qwen> " << std::flush;
+      const std::string reply = runtime->ask(
+          input, [](std::string_view token) {
+            std::cout << token << std::flush;
+          });
+      if (reply.empty()) {
+        std::cout << "(空响应)";
+      }
+      std::cout << '\n';
     }
     return 0;
   } catch (const std::exception &error) {

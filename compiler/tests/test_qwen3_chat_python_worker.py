@@ -5,94 +5,66 @@ import json
 import tempfile
 import types
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 
 from compiler.examples.qwen3_int8.chat_python_worker import (
     ChatProtocolError,
-    Qwen3GenerationSession,
+    CudaConversationEngine,
     generation_stop_tokens,
     read_frame,
     write_frame,
 )
 
 
-class _TinyRunner:
+class _FakeTokenizer:
+    eos_token_id = 9
+
+    def apply_chat_template(self, *_args: object, **_kwargs: object) -> list[int]:
+        return [5, 6]
+
+    @staticmethod
+    def decode(token_ids: list[int], **_kwargs: object) -> str:
+        return "".join({1: "你", 2: "好"}[item] for item in token_ids)
+
+
+class _FakeTorch:
+    long = np.int64
+
+    @staticmethod
+    def tensor(value: object, **_kwargs: object) -> np.ndarray:
+        return np.asarray(value, dtype=np.int64)
+
+    @staticmethod
+    def inference_mode() -> nullcontext[None]:
+        return nullcontext()
+
+    @staticmethod
+    def argmax(values: np.ndarray, dim: int) -> np.ndarray:
+        return np.argmax(values, axis=dim)
+
+
+class _FakeModel:
     def __init__(self) -> None:
-        self.config = types.SimpleNamespace(
-            hidden_size=4,
-            num_hidden_layers=1,
-            num_attention_heads=2,
-            num_key_value_heads=1,
-            head_dim=2,
-            rms_norm_eps=1.0e-6,
-            rope_theta=1000.0,
+        self.calls: list[tuple[list[list[int]], object]] = []
+
+    def __call__(
+        self,
+        *,
+        input_ids: np.ndarray,
+        past_key_values: object = None,
+        **_kwargs: object,
+    ) -> object:
+        self.calls.append((input_ids.tolist(), past_key_values))
+        selected = (1, 2, 9)[len(self.calls) - 1]
+        logits = np.zeros((1, 1, 10), dtype=np.float32)
+        logits[0, 0, selected] = 1.0
+        return types.SimpleNamespace(
+            logits=logits,
+            past_key_values=f"cache-{len(self.calls)}",
         )
-        self.embeddings = np.asarray(
-            [
-                [0.2, -0.1, 0.3, 0.4],
-                [0.5, 0.7, -0.2, 0.1],
-                [-0.4, 0.6, 0.8, -0.3],
-            ],
-            dtype=np.float32,
-        )
-        self.matrices = {
-            "model.layers.0.self_attn.q_proj.weight": np.asarray(
-                [
-                    [0.3, 0.1, -0.2, 0.4],
-                    [-0.1, 0.5, 0.2, 0.3],
-                    [0.4, -0.3, 0.6, 0.1],
-                    [0.2, 0.7, -0.4, 0.5],
-                ],
-                dtype=np.float32,
-            ),
-            "model.layers.0.self_attn.k_proj.weight": np.asarray(
-                [[0.2, 0.6, -0.1, 0.3], [0.5, -0.4, 0.2, 0.1]],
-                dtype=np.float32,
-            ),
-            "model.layers.0.self_attn.v_proj.weight": np.asarray(
-                [[0.7, -0.2, 0.4, 0.1], [-0.3, 0.5, 0.2, 0.6]],
-                dtype=np.float32,
-            ),
-            "model.layers.0.self_attn.o_proj.weight": np.asarray(
-                [
-                    [0.2, 0.1, 0.3, -0.2],
-                    [0.4, -0.3, 0.2, 0.5],
-                    [-0.1, 0.6, 0.4, 0.2],
-                    [0.5, 0.2, -0.3, 0.1],
-                ],
-                dtype=np.float32,
-            ),
-        }
-
-    def _embedding(self, token_ids: list[int]) -> np.ndarray:
-        return self.embeddings[np.asarray(token_ids)]
-
-    def _linear(self, values: np.ndarray, name: str) -> np.ndarray:
-        return values @ self.matrices[name].T
-
-    @staticmethod
-    def _weight(name: str) -> np.ndarray:
-        if name.endswith(("q_norm.weight", "k_norm.weight")):
-            return np.ones(2, dtype=np.float32)
-        return np.ones(4, dtype=np.float32)
-
-    @staticmethod
-    def _feed_forward(values: np.ndarray, _layer: int) -> np.ndarray:
-        return np.tanh(values) * np.float32(0.25)
-
-    @staticmethod
-    def _logits(values: np.ndarray) -> np.ndarray:
-        projection = np.asarray(
-            [
-                [0.2, 0.3, -0.1, 0.5],
-                [-0.4, 0.6, 0.2, 0.1],
-                [0.7, -0.2, 0.4, 0.3],
-            ],
-            dtype=np.float32,
-        )
-        return values[-1:] @ projection.T
 
 
 class Qwen3ChatPythonWorkerTests(unittest.TestCase):
@@ -120,15 +92,24 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
                 (151643, 151645),
             )
 
-    def test_incremental_kv_matches_full_causal_prefill(self) -> None:
-        runner = _TinyRunner()
-        full = Qwen3GenerationSession(runner).forward([0, 1])
-        incremental_session = Qwen3GenerationSession(runner)
-        incremental_session.forward([0])
-        incremental = incremental_session.forward([1])
-        np.testing.assert_allclose(incremental, full, rtol=1.0e-5, atol=1.0e-6)
-        self.assertEqual(incremental_session.position, 2)
-        self.assertEqual(incremental_session.key_cache[0].shape, (1, 2, 2))
+    def test_cuda_engine_streams_tokens_and_reuses_kv_cache(self) -> None:
+        model = _FakeModel()
+        engine = CudaConversationEngine(
+            _FakeTokenizer(),
+            model,
+            _FakeTorch(),
+            "cuda:0",
+            max_new_tokens=4,
+            max_context_tokens=16,
+            enable_thinking=False,
+            system_prompt=None,
+        )
+        streamed: list[str] = []
+        self.assertEqual(engine.ask("你好", streamed.append), "你好")
+        self.assertEqual(streamed, ["你", "你好"])
+        self.assertEqual(model.calls[0], ([[5, 6]], None))
+        self.assertEqual(model.calls[1], ([[1]], "cache-1"))
+        self.assertEqual(model.calls[2], ([[2]], "cache-2"))
 
 
 if __name__ == "__main__":
