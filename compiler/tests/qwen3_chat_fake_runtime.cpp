@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace qwen3 {
 namespace {
@@ -15,24 +16,31 @@ public:
   std::string backend_name() const override { return "native-test"; }
   std::string ask(const std::string &text,
                   const TokenCallback &on_token) override {
-    const std::string prefix = "回声：";
+    const std::string prefix = history_.empty() ? "回声：" : "续聊：";
+    const std::string reply = history_.empty()
+                                  ? prefix + text
+                                  : prefix + history_.back() + " -> " + text;
     if (on_token) {
-      on_token(prefix);
-      on_token(text);
+      on_token(reply);
     }
+    history_.push_back(text);
     if (report_performance_) {
       performance_ = PerformanceReport{1000U, 0.002, 1.0, 0.00001,
                                        1.00001, 1U};
     }
-    return prefix + text;
+    return reply;
   }
-  void clear() override { performance_.reset(); }
+  void clear() override {
+    history_.clear();
+    performance_.reset();
+  }
   std::optional<PerformanceReport> last_performance() const override {
     return performance_;
   }
 
 private:
   bool report_performance_ = false;
+  std::vector<std::string> history_;
   std::optional<PerformanceReport> performance_;
 };
 

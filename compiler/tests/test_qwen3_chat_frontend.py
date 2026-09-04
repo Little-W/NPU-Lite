@@ -84,6 +84,46 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
         self.assertNotIn("--python", result.stdout)
         self.assertNotIn("--worker", result.stdout)
 
+    def test_terminal_frontend_reuses_runtime_across_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "qwen3_chat"
+            subprocess.run(
+                [
+                    "c++",
+                    "-std=c++17",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    f"-I{EXAMPLE}",
+                    str(FRONTEND),
+                    str(FAKE_RUNTIME),
+                    "-o",
+                    str(executable),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            result = subprocess.run(
+                [
+                    str(executable),
+                    "--package",
+                    "unused-in-native-test.npu",
+                    "--backend",
+                    "cpu",
+                ],
+                input="你好\n说话不准带表情\n/exit\n",
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Qwen> 回声：你好", result.stdout)
+        self.assertIn("Qwen> 续聊：你好 -> 说话不准带表情", result.stdout)
+
     def test_rtl_sim_prints_cycle_and_scaled_cpu_report(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             executable = Path(temporary) / "qwen3_chat"

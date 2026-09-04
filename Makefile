@@ -16,7 +16,7 @@ export TEMP := $(TEMP_ROOT)
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
 	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
 	qwen3-chat-rtl-build qwen3-rtl-sim-test \
-	qwen3-chat-python-build qwen3-chat-python clean
+	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
@@ -99,7 +99,8 @@ $(QWEN3_CHAT_CMODEL_LIB): $(QWEN3_CHAT_C_SOURCES)
 		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
 		-Icmodel/examples/common $(QWEN3_CHAT_C_SOURCES) -lm -o "$@"
 
-$(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat.cpp \
+$(QWEN3_CHAT_BIN): qwen3-chat-force \
+		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
 		$(QWEN3_CHAT_CMODEL_LIB)
@@ -111,6 +112,8 @@ $(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		-L"$(dir $(QWEN3_CHAT_CMODEL_LIB))" -lqwen3_cmodel \
 		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -ldl -o "$@"
+
+qwen3-chat-force:
 
 qwen3-chat-build: $(QWEN3_CHAT_BIN)
 
