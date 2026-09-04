@@ -108,7 +108,7 @@ conda run -n tf_2_18 env \
 
 ### 1.1 Direct Array 的 AOT 条件和运行时处理
 
-在 `RunCodegen` 的 `transformer_npu` 选项中设置 `direct_array_enable=1` 后，后端会检查每个静态 `MatMul` 或 `Linear`。当前 Direct 路径要求：
+后端默认检查每个静态 `MatMul` 或 `Linear`，符合条件时自动生成 `DIRECT_GEMM`。`RunCodegen` 的 `transformer_npu` 选项可设置 `direct_array_enable=0`，仅用于诊断或固定 Scalar 路径。当前 Direct 路径要求：
 
 - A 是模型输入，B 是编译期常量，C 是最终 INT32 输出；
 - A 与 B 同为 INT8 或同为 INT16；

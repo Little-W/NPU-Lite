@@ -482,6 +482,85 @@ class EndToEndCompilerTests(unittest.TestCase):
                     group_count,
                 )
 
+    def test_aligned_int32_matmul_automatically_uses_direct_array(
+        self,
+    ) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "automatic_direct_matmul"},
+            "inputs": [
+                {"name": "x", "shape": [16, 64], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [64, 16],
+                    "dtype": "int8",
+                    "data": [1] * (64 * 16),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 1)
+        self.assertEqual(matrix_operations[0]["opcode"], "DIRECT_GEMM")
+        self.assertEqual(
+            matrix_operations[0]["planning"]["selection_reason"],
+            "aligned_integer_gemm_uses_direct_array",
+        )
+        self.assertEqual(len(result.runtime["direct_panels"]), 1)
+
+        finite_l1 = compiler.compile_model_document(
+            document,
+            compiler.TargetConfig(l1_bytes=0x2000),
+        )
+        self.assertEqual(
+            finite_l1.runtime["memory_schedule"]["mode"],
+            "working_set_streaming",
+        )
+        self.assertTrue(
+            all(
+                operation["opcode"] != "DIRECT_GEMM"
+                for operation in finite_l1.runtime["operations"]
+                if operation["engine"] == "matrix"
+            )
+        )
+
+        scalar = compiler.compile_model_document(
+            document,
+            compiler.TargetConfig(direct_array_enable=False),
+        )
+        scalar_matrix_operations = [
+            operation
+            for operation in scalar.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertTrue(scalar_matrix_operations)
+        self.assertTrue(
+            all(
+                operation["opcode"] != "DIRECT_GEMM"
+                and operation["planning"]["element_method"]
+                == "scalar_shared_mac"
+                for operation in scalar_matrix_operations
+            )
+        )
+
     def test_large_matrix_working_group_spans_task_table_waves(
         self,
     ) -> None:

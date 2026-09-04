@@ -109,9 +109,9 @@ class TargetConfig:
     base_mul_rows: int = 16
     base_mul_cols: int = 16
     task_entries: int = 8
-    # DIRECT_GEMM needs host-side panel conversion.  Keep it opt-in until the
-    # selected TVM partition exposes eligible, static matrix dimensions.
-    direct_array_enable: bool = False
+    # Eligible static Matrix operators use the Direct Array automatically.
+    # The option remains available as an explicit diagnostic/fallback switch.
+    direct_array_enable: bool = True
 
     @property
     def arithmetic_group_rows(self) -> int:
@@ -2217,6 +2217,7 @@ def make_direct_matrix_tasks(
             },
             planning={
                 "element_method": "direct_outer_product_array",
+                "selection_reason": "aligned_integer_gemm_uses_direct_array",
                 "pe_count": 256,
                 "base_multipliers_per_pe": 4,
                 "base_multiplier_count": 1024,
@@ -6695,11 +6696,12 @@ def _compile_model_document_mode(
     streaming: bool,
 ) -> CompilationResult:
     model_name, tensors, operators, outputs = parse_model_document(document)
-    selected_direct = direct_gemm_plans(tensors, operators, target)
-    if streaming and selected_direct:
-        raise L1CapacityError(
-            "DIRECT_GEMM host panel conversion currently requires static L1 placement"
-        )
+    # Host-visible Direct panels require static L1 placement.  If the first
+    # compilation attempt overflows L1, the finite-L1 retry keeps the same
+    # mathematical GEMM but selects the Scalar block schedule instead.
+    selected_direct = (
+        {} if streaming else direct_gemm_plans(tensors, operators, target)
+    )
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target, selected_direct
     )

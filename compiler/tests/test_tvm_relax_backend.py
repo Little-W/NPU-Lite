@@ -571,6 +571,11 @@ class TvmRelaxBackendTests(unittest.TestCase):
         )
 
     def test_codegen_target_options_support_array_aliases(self) -> None:
+        self.assertTrue(
+            tvm_relax_backend.target_from_codegen_options(
+                None
+            ).direct_array_enable
+        )
         target = tvm_relax_backend.target_from_codegen_options(
             {
                 "array_rows": 16,
