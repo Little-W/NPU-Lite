@@ -25,6 +25,8 @@ typedef struct {
     uint32_t fixed_burst_count;
     int fixed_burst_result;
     uint32_t query_count;
+    uint32_t ack_busy_remaining;
+    uint64_t ack_result;
     uint32_t cache_clean_count;
     uint32_t cache_invalidate_count;
     uint32_t write_barrier_count;
@@ -124,6 +126,16 @@ static int fake_control(void *context,
     fake->last_control_operation = operation;
     fake->last_control_rs1 = rs1;
     fake->last_control_rs2 = rs2;
+    if (operation == NPU_DRV_CTL_QUERY &&
+        rs2 == NPU_DRV_QUERY_ACK) {
+        if (fake->ack_busy_remaining != 0u) {
+            fake->ack_busy_remaining--;
+            *rd = 1u;
+        } else {
+            *rd = fake->ack_result;
+        }
+        return 0;
+    }
     if (operation == NPU_DRV_CTL_QUERY) {
         uint8_t state = fake->query_count == 0u
                             ? NPU_DRV_TASK_WAITING
@@ -789,6 +801,20 @@ static int test_driver(void)
     CHECK(task.state == NPU_DRV_TASK_TERMINAL);
     CHECK(fake.relax_count == 2u);
     CHECK(npu_drv_ack_task(&driver, 0x123u) == NPU_DRV_OK);
+    fake.ack_busy_remaining = 2u;
+    CHECK(npu_drv_ack_task_wait(
+              &driver, 0x123u, 3u) == NPU_DRV_OK);
+    CHECK(fake.relax_count == 4u);
+    fake.ack_busy_remaining = 2u;
+    CHECK(npu_drv_ack_task_wait(
+              &driver, 0x123u, 2u) == NPU_DRV_ETIMEOUT);
+    CHECK(fake.relax_count == 5u);
+    fake.ack_busy_remaining = 0u;
+    fake.ack_result = 2u;
+    CHECK(npu_drv_ack_task(&driver, 0x123u) == NPU_DRV_EINVAL);
+    fake.ack_result = 3u;
+    CHECK(npu_drv_ack_task(&driver, 0x123u) == NPU_DRV_EIO);
+    fake.ack_result = 0u;
 
     event.id = 4u;
     CHECK(npu_drv_wait_event(
@@ -814,7 +840,7 @@ static int test_driver(void)
     fake.registers[NPU_DRV_REG_CORE_STATUS / 8u] =
         NPU_DRV_CORE_STATUS_SOFT_RESET_BUSY;
     CHECK(npu_drv_soft_reset_wait(&driver, 2u) == NPU_DRV_ETIMEOUT);
-    CHECK(fake.relax_count == 4u);
+    CHECK(fake.relax_count == 7u);
     CHECK(npu_drv_irq_ack(&driver, NPU_DRV_IRQ_ALL) == NPU_DRV_OK);
     CHECK(npu_drv_fault_clear(&driver) == NPU_DRV_OK);
     return 0;

@@ -132,6 +132,8 @@ public:
   std::uint64_t last_query() const { return last_query_; }
   std::uint64_t last_query_argument() const { return last_query_argument_; }
   std::uint64_t last_query_snapshot() const { return debug_snapshot_; }
+  std::uint64_t last_task_error() const { return last_task_error_; }
+  std::uint64_t last_submit_error() const { return last_submit_error_; }
   bool protocol_error() const { return (debug_snapshot_ & (1U << 18U)) != 0U; }
 
 private:
@@ -417,7 +419,13 @@ private:
     memory_writes_ = response.memory_writes;
     debug_snapshot_ = response.debug_snapshot;
     if (response.status != 0) {
-      fail("VCS RTL AXI transaction returned an error response");
+      fail("VCS RTL AXI transaction failed: operation=" +
+           std::to_string(request.operation) +
+           ", address=" + std::to_string(request.address) +
+           ", value=" + std::to_string(request.value) +
+           ", response_status=" + std::to_string(response.status) +
+           ", debug_snapshot=" +
+           std::to_string(response.debug_snapshot));
     }
     return response;
   }
@@ -483,6 +491,11 @@ private:
         if (operation == NPU_DRV_CTL_QUERY) {
           last_query_ = *result;
           last_query_argument_ = argument0 | (argument1 << 32U);
+          if (argument1 == NPU_DRV_QUERY_STATUS &&
+              (*result & 0x0fU) == NPU_DRV_TASK_TERMINAL &&
+              ((*result >> 4U) & 0xffU) != 0U) {
+            last_task_error_ = *result;
+          }
         }
         return;
       }
@@ -503,7 +516,9 @@ private:
       function();
       return 0;
     } catch (const std::exception &error) {
-      g_last_error = error.what();
+      if (g_last_error.empty()) {
+        g_last_error = error.what();
+      }
       return -1;
     }
   }
@@ -539,7 +554,12 @@ private:
   }
 
   static int callback_submit_response(void *context, std::uint64_t *value) {
-    return callback_mmio_read64(context, NPU_DRV_CMD_RSP_FIFO, value);
+    const int result =
+        callback_mmio_read64(context, NPU_DRV_CMD_RSP_FIFO, value);
+    if (result == 0 && value != nullptr && ((*value >> 12U) & 0xffU) != 0U) {
+      instance(context).last_submit_error_ = *value;
+    }
+    return result;
   }
 
   static int callback_control_request(void *context, std::uint8_t operation,
@@ -560,7 +580,9 @@ private:
     try {
       instance(context).tick();
     } catch (const std::exception &error) {
-      g_last_error = error.what();
+      if (g_last_error.empty()) {
+        g_last_error = error.what();
+      }
     }
   }
 
@@ -590,7 +612,9 @@ private:
         platform.arena_in_use_ = false;
       }
     } catch (const std::exception &error) {
-      g_last_error = error.what();
+      if (g_last_error.empty()) {
+        g_last_error = error.what();
+      }
     }
   }
 
@@ -608,7 +632,9 @@ private:
     try {
       instance(context).locked_ = false;
     } catch (const std::exception &error) {
-      g_last_error = error.what();
+      if (g_last_error.empty()) {
+        g_last_error = error.what();
+      }
     }
   }
 
@@ -628,6 +654,8 @@ private:
   std::uint64_t debug_snapshot_ = 0;
   std::uint64_t last_query_ = 0;
   std::uint64_t last_query_argument_ = 0;
+  std::uint64_t last_task_error_ = 0;
+  std::uint64_t last_submit_error_ = 0;
   bool arena_in_use_ = false;
   bool locked_ = false;
   bool registered_ = false;
@@ -685,6 +713,14 @@ extern "C" std::uint64_t qwen3_rtl_sim_last_query_argument() {
 
 extern "C" std::uint64_t qwen3_rtl_sim_last_query_snapshot() {
   return g_platform == nullptr ? 0U : g_platform->last_query_snapshot();
+}
+
+extern "C" std::uint64_t qwen3_rtl_sim_last_task_error() {
+  return g_platform == nullptr ? 0U : g_platform->last_task_error();
+}
+
+extern "C" std::uint64_t qwen3_rtl_sim_last_submit_error() {
+  return g_platform == nullptr ? 0U : g_platform->last_submit_error();
 }
 
 extern "C" int qwen3_rtl_sim_protocol_error() {

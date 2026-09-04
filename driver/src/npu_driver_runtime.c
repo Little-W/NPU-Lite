@@ -75,7 +75,8 @@ int npu_drv_wait_task(npu_driver_t *driver,
             }
             return NPU_DRV_OK;
         }
-        if (driver->ops.relax != (void *)0) {
+        if (poll + 1u < poll_limit &&
+            driver->ops.relax != (void *)0) {
             driver->ops.relax(driver->ops.context);
         }
     }
@@ -85,8 +86,47 @@ int npu_drv_wait_task(npu_driver_t *driver,
 int npu_drv_ack_task(npu_driver_t *driver, uint16_t command_id)
 {
     uint64_t raw;
-    return npu_drv_query_raw(
+    int result = npu_drv_query_raw(
         driver, command_id, NPU_DRV_QUERY_ACK, &raw);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    if (raw == NPU_DRV_ACKED) {
+        return NPU_DRV_OK;
+    }
+    if (raw == NPU_DRV_ACK_NOT_TERMINAL) {
+        return NPU_DRV_ETIMEOUT;
+    }
+    if (raw == NPU_DRV_ACK_NOT_FOUND) {
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_EIO;
+}
+
+int npu_drv_ack_task_wait(npu_driver_t *driver,
+                          uint16_t command_id,
+                          uint32_t poll_limit)
+{
+    uint32_t poll;
+
+    if (driver == (npu_driver_t *)0 ||
+        command_id > NPU_DRV_MAX_COMMAND_ID ||
+        poll_limit == 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    for (poll = 0u; poll < poll_limit; poll++) {
+        int result = npu_drv_ack_task(driver, command_id);
+
+        if (result != NPU_DRV_ETIMEOUT) {
+            return result;
+        }
+        if (poll + 1u < poll_limit &&
+            driver->ops.relax != (void *)0) {
+            driver->ops.relax(driver->ops.context);
+        }
+    }
+    return NPU_DRV_ETIMEOUT;
 }
 
 int npu_drv_wait_event(npu_driver_t *driver,

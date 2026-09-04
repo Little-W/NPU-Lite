@@ -661,18 +661,21 @@ static int npu_tvm_wait_and_ack(
     uint16_t command_id)
 {
     npu_drv_task_status_t status;
+    uint32_t poll_limit =
+        platform->task_poll_limit == 0u
+            ? NPU_TVM_RUNTIME_DEFAULT_POLL_LIMIT
+            : platform->task_poll_limit;
     int result = npu_drv_wait_task(
         platform->driver,
         command_id,
-        platform->task_poll_limit == 0u
-            ? NPU_TVM_RUNTIME_DEFAULT_POLL_LIMIT
-            : platform->task_poll_limit,
+        poll_limit,
         &status);
 
     if (result != NPU_DRV_OK) {
         return result;
     }
-    result = npu_drv_ack_task(platform->driver, command_id);
+    result = npu_drv_ack_task_wait(
+        platform->driver, command_id, poll_limit);
     if (result != NPU_DRV_OK) {
         return result;
     }

@@ -35,6 +35,7 @@ typedef struct {
     uint32_t submit_count;
     uint32_t status_query_count;
     uint32_t ack_count;
+    uint32_t ack_busy_remaining;
     uint32_t fence_count;
     uint32_t start_count;
     uint32_t stop_count;
@@ -195,7 +196,12 @@ static int fake_control(void *context,
     if (operation == NPU_DRV_CTL_QUERY &&
         rs2 == NPU_DRV_QUERY_ACK) {
         fake->ack_count++;
-        *rd = 0u;
+        if (fake->ack_busy_remaining != 0u) {
+            fake->ack_busy_remaining--;
+            *rd = 1u;
+        } else {
+            *rd = 0u;
+        }
         return 0;
     }
     if (operation == NPU_DRV_CTL_FENCE) {
@@ -488,6 +494,7 @@ static int test_success_and_validation(void)
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_ENOTSUP);
     CHECK(npu_tvm_runtime_register_platform(&platform) == NPU_DRV_OK);
+    fake.ack_busy_remaining = 2u;
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_OK);
     CHECK(output_storage[0] == TEST_OUTPUT_VALUE);
@@ -502,7 +509,7 @@ static int test_success_and_validation(void)
     CHECK(fake.invalidate_count == 1u);
     CHECK(fake.submit_count == 1u);
     CHECK(fake.status_query_count == 1u);
-    CHECK(fake.ack_count == 1u);
+    CHECK(fake.ack_count == 3u);
     CHECK(fake.fence_count == 1u);
     CHECK(fake.start_count == 1u);
     CHECK(fake.stop_count == 1u);

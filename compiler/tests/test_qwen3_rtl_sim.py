@@ -105,6 +105,8 @@ if before != during or before != after:
             "last_query",
             "last_query_argument",
             "last_query_snapshot",
+            "last_task_error",
+            "last_submit_error",
         ):
             function = getattr(rtl_library, f"qwen3_rtl_sim_{counter}")
             function.argtypes = []
@@ -144,6 +146,8 @@ if before != during or before != after:
                         "last_query",
                         "last_query_argument",
                         "last_query_snapshot",
+                        "last_task_error",
+                        "last_submit_error",
                     )
                 }
                 counters["protocol_error"] = int(
@@ -161,6 +165,12 @@ if before != during or before != after:
             self.assertEqual(len(outputs), 1)
             np.testing.assert_array_equal(outputs[0], expected)
             self.assertGreater(elapsed_cycles, 0)
+            self.assertEqual(
+                int(rtl_library.qwen3_rtl_sim_last_task_error()), 0
+            )
+            self.assertEqual(
+                int(rtl_library.qwen3_rtl_sim_last_submit_error()), 0
+            )
             print(f"QWEN3_RTL_SIM cycles={elapsed_cycles}")
         finally:
             rtl_library.qwen3_rtl_sim_platform_shutdown()

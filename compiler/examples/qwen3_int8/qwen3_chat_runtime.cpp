@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -676,6 +677,15 @@ public:
       cycles_ = symbol<Counter>("qwen3_rtl_sim_cycles");
       eval_nanoseconds_ =
           symbol<Counter>("qwen3_rtl_sim_eval_nanoseconds");
+      memory_reads_ = symbol<Counter>("qwen3_rtl_sim_memory_reads");
+      memory_writes_ = symbol<Counter>("qwen3_rtl_sim_memory_writes");
+      last_query_snapshot_ =
+          symbol<Counter>("qwen3_rtl_sim_last_query_snapshot");
+      last_task_error_ =
+          symbol<Counter>("qwen3_rtl_sim_last_task_error");
+      last_submit_error_ =
+          symbol<Counter>("qwen3_rtl_sim_last_submit_error");
+      protocol_error_ = symbol<Flag>("qwen3_rtl_sim_protocol_error");
       last_error_ = symbol<LastError>("qwen3_rtl_sim_last_error");
       if (initialize_() != 0) {
         const char *detail = last_error_();
@@ -706,12 +716,83 @@ public:
 
   std::uint64_t cycles() const { return cycles_(); }
   std::uint64_t eval_nanoseconds() const { return eval_nanoseconds_(); }
+  std::string failure_detail() const {
+    const std::uint64_t task_error = last_task_error_();
+    const std::uint64_t submit_error = last_submit_error_();
+    const std::uint8_t task_status =
+        static_cast<std::uint8_t>((task_error >> 4U) & 0xffU);
+    const std::uint16_t command_id =
+        static_cast<std::uint16_t>((task_error >> 12U) & 0x0fffU);
+    std::ostringstream detail;
+    if (task_error != 0U) {
+      detail << ", RTL task command_id=" << command_id
+             << ", task_status=" << status_name(task_status)
+             << "(0x" << std::hex << static_cast<unsigned int>(task_status)
+             << std::dec << ')';
+    }
+    if (submit_error != 0U) {
+      const std::uint16_t submit_command_id = static_cast<std::uint16_t>(
+          submit_error & NPU_DRV_MAX_COMMAND_ID);
+      const std::uint8_t submit_status =
+          static_cast<std::uint8_t>((submit_error >> 12U) & 0xffU);
+      detail << ", RTL command acceptance command_id=" << submit_command_id
+             << ", status=" << status_name(submit_status)
+             << "(0x" << std::hex << static_cast<unsigned int>(submit_status)
+             << std::dec << ')';
+    }
+    const char *platform_error = last_error_();
+    if (platform_error != nullptr && platform_error[0] != '\0') {
+      detail << ", platform_error=" << platform_error;
+    }
+    detail << ", cycles=" << cycles_()
+           << ", memory_reads=" << memory_reads_()
+           << ", memory_writes=" << memory_writes_()
+           << ", protocol_error=" << protocol_error_()
+           << ", debug_snapshot=0x" << std::hex << last_query_snapshot_();
+    return detail.str();
+  }
 
 private:
   using Initialize = int (*)();
   using Shutdown = void (*)();
   using Counter = std::uint64_t (*)();
+  using Flag = int (*)();
   using LastError = const char *(*)();
+
+  static const char *status_name(std::uint8_t status) {
+    switch (status) {
+    case 0x00:
+      return "SUCCESS";
+    case 0x01:
+      return "ILLEGAL_OPCODE";
+    case 0x02:
+      return "BAD_DESC";
+    case 0x03:
+      return "BAD_SHAPE";
+    case 0x04:
+      return "ADDR_FAULT";
+    case 0x05:
+      return "BUS_DECERR";
+    case 0x06:
+      return "BUS_SLVERR";
+    case 0x07:
+      return "DTYPE_UNSUPPORTED";
+    case 0x08:
+      return "DEPENDENCY_FAILED";
+    case 0x09:
+      return "TIMEOUT";
+    case 0x0a:
+      return "ABORTED";
+    case 0x0b:
+      return "L1_ECC_UNCORRECTABLE";
+    case 0x0c:
+      return "NUMERIC_EXCEPTION";
+    case 0x0d:
+      return "ADDR_OVERLAP";
+    default:
+      return "UNKNOWN";
+    }
+  }
 
   template <typename Function> Function symbol(const char *name) {
     ::dlerror();
@@ -734,6 +815,12 @@ private:
   Shutdown shutdown_ = nullptr;
   Counter cycles_ = nullptr;
   Counter eval_nanoseconds_ = nullptr;
+  Counter memory_reads_ = nullptr;
+  Counter memory_writes_ = nullptr;
+  Counter last_query_snapshot_ = nullptr;
+  Counter last_task_error_ = nullptr;
+  Counter last_submit_error_ = nullptr;
+  Flag protocol_error_ = nullptr;
   LastError last_error_ = nullptr;
   bool initialized_ = false;
 };
@@ -804,8 +891,8 @@ public:
       quantize_source(source, rows, row_start, active_rows, inner,
                       template_rows, quantized, activation_scales);
       if (use_npu_) {
-        execute_npu(program, weight, scale, quantized, activation_scales,
-                    active_rows, result, row_start);
+        execute_npu(weight_name, program, weight, scale, quantized,
+                    activation_scales, active_rows, result, row_start);
       } else {
         execute_cpu(weight_name, program, weight, scale, quantized,
                     activation_scales, active_rows, result, row_start);
@@ -924,7 +1011,8 @@ private:
     }
   }
 
-  void execute_npu(TemplateView &program, const TensorView &weight,
+  void execute_npu(const std::string &weight_name, TemplateView &program,
+                   const TensorView &weight,
                    const TensorView &scale,
                    const std::vector<std::int8_t> &input,
                    const std::vector<float> &activation_scales,
@@ -965,7 +1053,12 @@ private:
         &program.model, &input_pointer, 1, &output_pointer, 1);
     if (status != 0) {
       fail("NPU runtime invocation failed with status " +
-           std::to_string(status));
+           std::to_string(status) + " while executing " + weight_name +
+           " [" + std::to_string(program.rows) + "x" +
+           std::to_string(program.inner) + "x" +
+           std::to_string(program.columns) + "]" +
+           (rtl_platform_ == nullptr ? std::string()
+                                     : rtl_platform_->failure_detail()));
     }
     const std::size_t columns = weight.shape[0];
     const float *weight_scales = reinterpret_cast<const float *>(scale.data);

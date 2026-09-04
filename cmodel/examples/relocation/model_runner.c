@@ -83,7 +83,8 @@ static int run_batches(npu_driver_t *driver)
                     driver, command_id, 1000000u, &status) !=
                     NPU_DRV_OK ||
                 status.status != NPU_DRV_OK ||
-                npu_drv_ack_task(driver, command_id) != NPU_DRV_OK) {
+                npu_drv_ack_task_wait(
+                    driver, command_id, 1000000u) != NPU_DRV_OK) {
                 return -1;
             }
         }

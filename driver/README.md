@@ -265,7 +265,8 @@ int submit_model(npu_driver_t *driver)
                 if (rc != NPU_DRV_OK) {
                     return rc;
                 }
-                rc = npu_drv_ack_task(driver, command_id);
+                rc = npu_drv_ack_task_wait(
+                    driver, command_id, 1000000u);
                 if (rc != NPU_DRV_OK) {
                     return rc;
                 }

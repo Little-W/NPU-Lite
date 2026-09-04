@@ -97,6 +97,9 @@ extern "C" {
 #define NPU_DRV_QUERY_ACK UINT8_C(4)
 #define NPU_DRV_QUERY_ERROR_INFO UINT8_C(5)
 #define NPU_DRV_QUERY_DONE_FLAGS UINT8_C(6)
+#define NPU_DRV_ACKED UINT64_C(0)
+#define NPU_DRV_ACK_NOT_TERMINAL UINT64_C(1)
+#define NPU_DRV_ACK_NOT_FOUND UINT64_C(2)
 
 typedef enum {
     NPU_DRV_OK = 0,
@@ -563,6 +566,9 @@ int npu_drv_wait_task(npu_driver_t *driver,
                       uint32_t poll_limit,
                       npu_drv_task_status_t *status);
 int npu_drv_ack_task(npu_driver_t *driver, uint16_t command_id);
+int npu_drv_ack_task_wait(npu_driver_t *driver,
+                          uint16_t command_id,
+                          uint32_t poll_limit);
 int npu_drv_wait_event(npu_driver_t *driver,
                        npu_drv_event_t event,
                        uint32_t max_cycles,

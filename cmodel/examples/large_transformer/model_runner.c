@@ -849,9 +849,10 @@ static int wait_and_ack_batch(npu_driver_t *driver,
         }
     }
     for (index = begin; index < end; index++) {
-        if (npu_drv_ack_task(
+        if (npu_drv_ack_task_wait(
                 driver,
-                model_model_batch_command_ids[index]) != NPU_DRV_OK) {
+                model_model_batch_command_ids[index],
+                1000000u) != NPU_DRV_OK) {
             return -1;
         }
     }

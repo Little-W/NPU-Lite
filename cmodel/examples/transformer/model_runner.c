@@ -473,7 +473,8 @@ static int wait_query_batch(npu_driver_t *driver,
     for (index = begin; index < end; index++) {
         uint16_t command_id =
             keras_transformer_model_batch_command_ids[index];
-        if (npu_drv_ack_task(driver, command_id) != NPU_DRV_OK) {
+        if (npu_drv_ack_task_wait(
+                driver, command_id, 1000000u) != NPU_DRV_OK) {
             return -1;
         }
         if (verbose != 0) {
