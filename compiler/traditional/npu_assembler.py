@@ -855,16 +855,48 @@ def encode_dma_payload(
         payload = pack_field(payload, 0, 5, 1, f"{location}.reserved_bit_5")
         payload = pack_field(payload, 0, 4, 1, f"{location}.reserved_bit_4")
     elif opcode_name in ("PACK", "SPLIT"):
-        segment_values: dict[str, int] = {}
-        for name, lsb in (
-            ("segment_count", 16),
-            ("segment_bytes", 8),
-            ("segment_stride", 0),
+        segment_count = parse_int(
+            fields.get("segment_count"),
+            f"{location}.segment_count",
+            1,
+            64,
+        )
+        dtype_bytes = DTYPE_BITS[source_dtype] // 8
+        segment_bytes = parse_int(
+            fields.get("segment_bytes"),
+            f"{location}.segment_bytes",
+            dtype_bytes,
+            64 * dtype_bytes,
+        )
+        if segment_bytes % dtype_bytes:
+            raise fail(
+                f"{location}.segment_bytes",
+                f"must be a multiple of the {dtype_bytes}-byte dtype",
+            )
+        segment_stride = parse_int(
+            fields.get("segment_stride"),
+            f"{location}.segment_stride",
+            1,
+            4096,
+        )
+        segment_values = {
+            "segment_count": segment_count,
+            "segment_bytes": segment_bytes,
+            "segment_stride": segment_stride,
+        }
+        for value, lsb, width, name in (
+            (segment_count - 1, 18, 6, "segment_count"),
+            (
+                segment_bytes // dtype_bytes - 1,
+                12,
+                6,
+                "segment_bytes",
+            ),
+            (segment_stride - 1, 0, 12, "segment_stride"),
         ):
-            minimum = 1
-            value = parse_int(fields.get(name), f"{location}.{name}", minimum, 0xFF)
-            segment_values[name] = value
-            payload = pack_field(payload, value, lsb, 8, f"{location}.{name}")
+            payload = pack_field(
+                payload, value, lsb, width, f"{location}.{name}"
+            )
         if segment_values["segment_stride"] < segment_values["segment_bytes"]:
             raise fail(
                 f"{location}.segment_stride",
@@ -983,20 +1015,31 @@ def encode_matrix_payload(
             raise fail(f"{location}.aux0", "DIRECT_GEMM has no bias input")
         if c_dtype != "int32":
             raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
-        m = parse_int(fields.get("m"), f"{location}.m", 16, 64)
-        n = parse_int(fields.get("n"), f"{location}.n", 16, 64)
+        m = parse_int(fields.get("m"), f"{location}.m", 16, 16)
+        n = parse_int(fields.get("n"), f"{location}.n", 16, 16)
         k = parse_int(fields.get("k"), f"{location}.k", 1, 511)
-        if (m % 16) != 0 or (n % 16) != 0:
-            raise fail(location, "DIRECT_GEMM requires M and N multiples of 16")
         shift = requant_shift(fields, common, location)
         if shift != 0:
             raise fail(f"{location}.requant_shift", "DIRECT_GEMM requires shift 0")
+        accumulate_c = fields.get("accumulate_c", False)
+        if not isinstance(accumulate_c, bool):
+            raise fail(
+                f"{location}.accumulate_c",
+                "must be true or false",
+            )
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
             (k - 1, 17, 9, "k"),
         ):
             payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
+        payload = pack_field(
+            payload,
+            int(accumulate_c),
+            0,
+            1,
+            f"{location}.accumulate_c",
+        )
     elif opcode_name == "BMM":
         if bias:
             raise fail(f"{location}.aux0", "BMM payload has no bias field")

@@ -22,8 +22,8 @@ import numpy as np
 
 try:
     from .run import (
-        GroupedMatmulTemplate,
-        GroupedMatmulTemplates,
+        MatmulTemplate,
+        RelaxMatmulTemplates,
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
@@ -33,8 +33,8 @@ try:
     )
 except ImportError:
     from run import (  # type: ignore[no-redef]
-        GroupedMatmulTemplate,
-        GroupedMatmulTemplates,
+        MatmulTemplate,
+        RelaxMatmulTemplates,
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
@@ -202,7 +202,7 @@ def binding_record(row: dict[str, object]) -> bytes:
     )
 
 
-def write_template(writer: PackageWriter, template: GroupedMatmulTemplate) -> tuple[int, int]:
+def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int, int]:
     result = template.result
     runtime = result.runtime
     inputs = list(runtime["inputs"])
@@ -228,9 +228,10 @@ def write_template(writer: PackageWriter, template: GroupedMatmulTemplate) -> tu
         (offset, value)
         for offset, value in enumerate(result.constant_image)
         if value != 0
-        and not any(
-            start <= offset < start + byte_count
-            for start, byte_count in template.weight_segments
+        and not (
+            template.weight_offset
+            <= offset
+            < template.weight_offset + template.weight_bytes
         )
     ]
     regions = [0] * 6
@@ -241,7 +242,7 @@ def write_template(writer: PackageWriter, template: GroupedMatmulTemplate) -> tu
         template.rows,
         template.inner,
         template.columns,
-        template.group_size,
+        0,
         len(result.constant_image),
         int(runtime["constant_base_select"]),
         int(runtime["constant_region_offset"]),
@@ -250,7 +251,7 @@ def write_template(writer: PackageWriter, template: GroupedMatmulTemplate) -> tu
         len(inputs),
         len(outputs),
         len(batches),
-        len(template.weight_segments),
+        1,
         len(patches),
         int(runtime["l1_base"]),
         int(runtime["l1_bytes"]),
@@ -280,8 +281,9 @@ def write_template(writer: PackageWriter, template: GroupedMatmulTemplate) -> tu
     for row in batches:
         writer.stream.write(row)
     writer.pad()
-    for offset, byte_count in template.weight_segments:
-        writer.stream.write(struct.pack("<II", offset, byte_count))
+    writer.stream.write(
+        struct.pack("<II", template.weight_offset, template.weight_bytes)
+    )
     writer.pad()
     for offset, value in patches:
         writer.stream.write(struct.pack("<IB3x", offset, value))
@@ -340,9 +342,9 @@ def export_package(args: argparse.Namespace) -> None:
         stop_ids.append(stop_ids[0])
 
     shapes = template_shapes(config, args.vocab_chunk)
-    template_cache = GroupedMatmulTemplates()
+    template_cache = RelaxMatmulTemplates()
     templates = [
-        template_cache.get(rows, inner, columns, args.group_size)
+        template_cache.get(rows, inner, columns)
         for rows in (1, args.prefill_rows)
         for inner, columns in shapes
     ]
@@ -373,7 +375,7 @@ def export_package(args: argparse.Namespace) -> None:
                     template.rows,
                     template.inner,
                     template.columns,
-                    template.group_size,
+                    0,
                     offset,
                     byte_count,
                 )
@@ -419,30 +421,24 @@ def export_package(args: argparse.Namespace) -> None:
             for name in linear_names(config.num_hidden_layers):
                 values = checkpoint.tensor(name)
                 output_count, input_count = values.shape
-                packed_groups = []
-                scales = []
-                for start in range(0, input_count, args.group_size):
-                    stop = min(start + args.group_size, input_count)
-                    quantized, scale = symmetric_int8_per_output(values[:, start:stop])
-                    packed_groups.append(pack_matrix_b(quantized.T))
-                    scales.append(scale)
+                quantized, scale = symmetric_int8_per_output(values)
+                packed = pack_matrix_b(quantized.T)
                 writer.pad()
                 packed_offset = writer.tell()
-                for packed in packed_groups:
-                    writer.stream.write(packed)
+                writer.stream.write(packed)
                 packed_bytes = writer.tell() - packed_offset
                 tensor_records.append(
                     tensor_record(
                         name,
                         TENSOR_PACKED_INT8,
-                        (output_count, input_count, len(packed_groups)),
+                        (output_count, input_count),
                         packed_offset,
                         packed_bytes,
                     )
                 )
                 writer.pad()
                 scale_offset = writer.tell()
-                scale_values = np.ascontiguousarray(np.stack(scales), dtype="<f4")
+                scale_values = np.ascontiguousarray(scale, dtype="<f4")
                 writer.stream.write(scale_values.tobytes())
                 tensor_records.append(
                     tensor_record(
@@ -459,33 +455,25 @@ def export_package(args: argparse.Namespace) -> None:
             ):
                 stop = min(start + args.vocab_chunk, config.vocab_size)
                 values = checkpoint.tensor(embedding_name, (start, stop))
-                packed_groups = []
-                scales = []
-                for group_start in range(0, config.hidden_size, args.group_size):
-                    group_stop = min(group_start + args.group_size, config.hidden_size)
-                    quantized, scale = symmetric_int8_per_output(
-                        values[:, group_start:group_stop]
-                    )
-                    packed_groups.append(pack_matrix_b(quantized.T))
-                    scales.append(scale)
+                quantized, scale = symmetric_int8_per_output(values)
+                packed = pack_matrix_b(quantized.T)
                 name = f"lm_head.{chunk_index:03d}"
                 writer.pad()
                 packed_offset = writer.tell()
-                for packed in packed_groups:
-                    writer.stream.write(packed)
+                writer.stream.write(packed)
                 packed_bytes = writer.tell() - packed_offset
                 tensor_records.append(
                     tensor_record(
                         name,
                         TENSOR_PACKED_INT8,
-                        (stop - start, config.hidden_size, len(packed_groups)),
+                        (stop - start, config.hidden_size),
                         packed_offset,
                         packed_bytes,
                     )
                 )
                 writer.pad()
                 scale_offset = writer.tell()
-                scale_values = np.ascontiguousarray(np.stack(scales), dtype="<f4")
+                scale_values = np.ascontiguousarray(scale, dtype="<f4")
                 writer.stream.write(scale_values.tobytes())
                 tensor_records.append(
                     tensor_record(
@@ -512,7 +500,7 @@ def export_package(args: argparse.Namespace) -> None:
             config.num_key_value_heads,
             config.head_dim,
             config.vocab_size,
-            args.group_size,
+            0,
             args.vocab_chunk,
             args.prefill_rows,
         )
@@ -553,13 +541,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--group-size", type=int, default=32)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     parser.add_argument("--prefill-rows", type=int, default=32)
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
-    if args.group_size != 32:
-        parser.error("the deployment profile requires --group-size 32")
     if args.prefill_rows < 1 or args.prefill_rows > 32:
         parser.error("--prefill-rows must be in 1..32")
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:

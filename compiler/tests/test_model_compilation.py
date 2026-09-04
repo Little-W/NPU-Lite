@@ -427,9 +427,11 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(target.l1_banks, 16)
         self.assertEqual(target.base_mul_rows, 16)
         self.assertEqual(target.base_mul_cols, 16)
-        self.assertEqual(target.task_entries, 16)
+        self.assertEqual(target.task_entries, 8)
 
-    def test_target_base_array_sizes_drive_matrix_planning(self) -> None:
+    def test_ordinary_gemm_planning_uses_scalar_shared_mac_path(
+        self,
+    ) -> None:
         configurations = (
             (8, 8, 4),
             (8, 16, 8),
@@ -445,8 +447,10 @@ class EndToEndCompilerTests(unittest.TestCase):
                     base_mul_rows=base_rows,
                     base_mul_cols=base_cols,
                 )
+                document = int16_matmul_model()
+                document["inputs"][0]["shape"] = [2, 2]
                 result = compiler.compile_model_document(
-                    int16_matmul_model(), target
+                    document, target
                 )
                 runtime_operation = next(
                     operation
@@ -454,30 +458,17 @@ class EndToEndCompilerTests(unittest.TestCase):
                     if operation["name"] == "projection"
                 )
                 planning = runtime_operation["planning"]
-                self.assertEqual(planning["base_mul_rows"], base_rows)
-                self.assertEqual(planning["base_mul_cols"], base_cols)
                 self.assertEqual(
-                    planning["arithmetic_group_rows"],
-                    base_rows // 4,
+                    planning["element_method"],
+                    "scalar_shared_mac",
                 )
                 self.assertEqual(
-                    planning["arithmetic_group_columns"],
-                    base_cols // 4,
-                )
-                self.assertEqual(
-                    planning["arithmetic_group_count"],
-                    group_count,
+                    planning["selection_reason"],
+                    "ordinary_gemm_uses_scalar_shared_mac",
                 )
                 self.assertEqual(
                     planning["base_multiplier_count"],
-                    base_rows * base_cols * 4,
-                )
-                self.assertEqual(
-                    planning["pe_parallel_shapes"][0]["n_lanes"],
-                    base_cols,
-                )
-                self.assertEqual(
-                    planning["pe_count"], base_rows * base_cols
+                    4,
                 )
 
                 low_operation = next(
@@ -491,13 +482,13 @@ class EndToEndCompilerTests(unittest.TestCase):
                     group_count,
                 )
 
-    def test_array_group_count_changes_large_matrix_working_group(
+    def test_large_matrix_working_group_spans_task_table_waves(
         self,
     ) -> None:
         expected_shapes = {
-            (8, 8): (4, 4, 16, 64),
-            (8, 16): (4, 4, 16, 128),
-            (16, 16): (4, 4, 16, 256),
+            (8, 8): (4, 4, 16, 8, 2),
+            (8, 16): (4, 4, 16, 8, 2),
+            (16, 16): (4, 4, 16, 8, 2),
         }
         observed_task_counts: set[int] = set()
         for array_shape, expected in expected_shapes.items():
@@ -521,7 +512,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                         planning["group_rows"],
                         planning["group_columns"],
                         planning["staged_output_block_count"],
-                        planning["implicit_group_output_limit"],
+                        planning["task_table_entries"],
+                        planning["task_table_issue_waves"],
                     ),
                     expected,
                 )
@@ -863,7 +855,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         )
         names = [item.name for item in result.assembled_operations]
         self.assertEqual(names[0], "__load_constants")
-        self.assertEqual(names[-1], "__store_output_y__row_1")
+        self.assertEqual(names[-1], "__store_output_y")
         self.assertIn("sum", names)
         self.assertEqual(result.runtime["command_bits"], 128)
         self.assertEqual(result.runtime["inputs"][0]["name"], "x")
@@ -967,58 +959,36 @@ class EndToEndCompilerTests(unittest.TestCase):
             if operation["name"].startswith("projection_product_")
         ]
         self.assertEqual(
-            [
-                operation["planning"]["pe_parallel_shapes"]
-                for operation in runtime_products
-            ],
-            [
-                [
-                    {
-                        "row_start": 0,
-                        "dtype": "int8",
-                        "m_lanes": 16,
-                        "n_lanes": 16,
-                        "k_lanes": 4,
-                        "logical_multiplier_slots": 1024,
-                        "base_multiplier_slots": 1024,
-                        "active_pe_slots": 256,
-                        "name": "int8_m16_n16_k4",
-                    }
-                ],
-                [
-                    {
-                        "row_start": 0,
-                        "dtype": "int8",
-                        "m_lanes": 1,
-                        "n_lanes": 16,
-                        "k_lanes": 4,
-                        "logical_multiplier_slots": 64,
-                        "base_multiplier_slots": 1024,
-                        "active_pe_slots": 16,
-                        "name": "int8_m1_n16_k4",
-                    }
-                ],
-            ],
+            runtime_products[0]["planning"]["element_method"],
+            "scalar_shared_mac",
         )
-        x_base = result.tensors["x"].l1_addr
-        y_base = result.tensors["y"].l1_addr
-        a_stages = [
-            result.tensors[f"__projection_blocks_a_{index}"].l1_addr
-            for index in range(2)
-        ]
-        output_stages = [
-            result.tensors[
-                f"__projection_blocks_out_{index}_0"
-            ].l1_addr
-            for index in range(2)
-        ]
+        self.assertEqual(
+            runtime_products[0]["planning"]["selection_reason"],
+            "ordinary_gemm_uses_scalar_shared_mac",
+        )
+        self.assertEqual(
+            runtime_products[1]["planning"]["element_method"],
+            "scalar_shared_mac",
+        )
+        self.assertEqual(
+            runtime_products[1]["planning"]["selection_reason"],
+            "decode_m1_uses_shared_mac",
+        )
+        task_by_name = {task.name: task for task in result.tasks}
+        products = [task_by_name[item.name] for item in chunks]
         self.assertEqual(
             [((item.payload >> 66) & 0x3FFF) << 6 for item in chunks],
-            a_stages,
+            [
+                task.descriptor["common"]["src0"]["addr"]
+                for task in products
+            ],
         )
         self.assertEqual(
             [((item.payload >> 38) & 0x3FFF) << 6 for item in chunks],
-            output_stages,
+            [
+                task.descriptor["common"]["dst"]["addr"]
+                for task in products
+            ],
         )
         self.assertEqual(
             len(
@@ -1029,26 +999,25 @@ class EndToEndCompilerTests(unittest.TestCase):
             ),
             1,
         )
-        task_by_name = {task.name: task for task in result.tasks}
         first_a = task_by_name["projection_stage_a_g0_r0_k0"]
         second_a = task_by_name["projection_stage_a_g0_r1_k0"]
         self.assertEqual(
-            first_a.descriptor["common"]["src0"]["addr"],
-            x_base,
+            first_a.descriptor["common"]["src0"]["base_select"],
+            "input",
         )
         self.assertEqual(
             second_a.descriptor["common"]["src0"]["addr"],
-            x_base + 64 * 16,
+            first_a.descriptor["common"]["src0"]["addr"] + 64 * 16,
         )
         first_store = task_by_name["projection_store_c_g0_r0_w0"]
         second_store = task_by_name["projection_store_c_g0_r1_w0"]
         self.assertEqual(
-            first_store.descriptor["common"]["dst"]["addr"],
-            y_base,
+            first_store.descriptor["common"]["dst"]["base_select"],
+            "output",
         )
         self.assertEqual(
             second_store.descriptor["common"]["dst"]["addr"],
-            y_base + 64 * 8,
+            first_store.descriptor["common"]["dst"]["addr"] + 64 * 8,
         )
 
     def test_matrix_n_axis_over_64_uses_staged_output_blocks(self) -> None:
@@ -1186,22 +1155,6 @@ class EndToEndCompilerTests(unittest.TestCase):
         )
 
     def test_matrix_k_blocks_cover_int8_and_int16(self) -> None:
-        expected = {
-            "int8": {
-                "m_lanes": 2,
-                "n_lanes": 16,
-                "k_lanes": 4,
-                "logical_slots": 128,
-                "partial_sum_bits": 24,
-            },
-            "int16": {
-                "m_lanes": 2,
-                "n_lanes": 16,
-                "k_lanes": 1,
-                "logical_slots": 32,
-                "partial_sum_bits": 48,
-            },
-        }
         for dtype in ("int8", "int16"):
             with self.subTest(dtype=dtype):
                 document = {
@@ -1270,46 +1223,19 @@ class EndToEndCompilerTests(unittest.TestCase):
                 self.assertEqual(len(runtime_products), 2)
                 for operation in runtime_products:
                     planning = operation["planning"]
-                    shape = planning["pe_parallel_shapes"]
-                    item = expected[dtype]
                     self.assertEqual(
                         planning["element_method"],
-                        "outer_product_array",
+                        "scalar_shared_mac",
                     )
                     self.assertEqual(
-                        planning["base_multiplier_count"],
-                        1024,
+                        planning["source_dtype"], dtype
                     )
                     self.assertEqual(
-                        planning["base_multiplier_bits"],
-                        8,
+                        planning["weight_dtype"], dtype
                     )
                     self.assertEqual(
-                        planning["base_multipliers_per_pe"],
-                        4,
-                    )
-                    self.assertEqual(
-                        planning["partial_sum_bits"],
-                        item["partial_sum_bits"],
-                    )
-                    self.assertEqual(len(shape), 1)
-                    self.assertEqual(shape[0]["dtype"], dtype)
-                    self.assertEqual(
-                        shape[0]["m_lanes"], item["m_lanes"]
-                    )
-                    self.assertEqual(
-                        shape[0]["n_lanes"], item["n_lanes"]
-                    )
-                    self.assertEqual(
-                        shape[0]["k_lanes"], item["k_lanes"]
-                    )
-                    self.assertEqual(
-                        shape[0]["logical_multiplier_slots"],
-                        item["logical_slots"],
-                    )
-                    self.assertEqual(
-                        shape[0]["base_multiplier_slots"],
-                        1024,
+                        planning["selection_reason"],
+                        "ordinary_gemm_uses_scalar_shared_mac",
                     )
 
     def test_local_psum_accepts_odd_n_for_all_matrix_dtypes(
@@ -1370,11 +1296,11 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     {
-                        task.descriptor["common"]["dst"]
+                        task.descriptor["common"]["dst"]["addr"]
                         for task in local_zero + products
                     },
                     {
-                        local_zero[0].descriptor["common"]["dst"]
+                        local_zero[0].descriptor["common"]["dst"]["addr"]
                     },
                 )
 
@@ -1524,6 +1450,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertEqual(len(a_loads), 4)
         self.assertEqual(len(b_loads), 4)
+        self.assertFalse(
+            any(
+                operation.name.startswith("__event_join_")
+                for operation in result.assembled_operations
+            )
+        )
         product_runtime = [
             operation
             for operation in result.runtime["operations"]
@@ -1538,24 +1470,10 @@ class EndToEndCompilerTests(unittest.TestCase):
                 == "balanced_block_reuse"
                 and operation["planning"]["group_rows"] == 2
                 and operation["planning"]["group_columns"] == 2
-                and operation["planning"]["base_multiplier_count"] == 1024
-                and operation["planning"]["arithmetic_group_count"] == 16
-                and operation["planning"]["base_multipliers_per_pe"] == 4
-                and operation["planning"]["partial_sum_bits"] == 24
-                and operation["planning"]["pe_parallel_shapes"]
-                == [
-                    {
-                        "row_start": 0,
-                        "dtype": "int8",
-                        "m_lanes": 8,
-                        "n_lanes": 16,
-                        "k_lanes": 4,
-                        "logical_multiplier_slots": 512,
-                        "base_multiplier_slots": 1024,
-                        "active_pe_slots": 128,
-                        "name": "int8_m8_n16_k4",
-                    },
-                ]
+                and operation["planning"]["element_method"]
+                == "scalar_shared_mac"
+                and operation["planning"]["selection_reason"]
+                == "ordinary_gemm_uses_scalar_shared_mac"
                 for operation in product_runtime
             )
         )
@@ -2151,11 +2069,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertFalse(
             result.runtime["batch_execution"][0]["host_sync_before"]
         )
-        self.assertTrue(
-            all(
+        self.assertEqual(
+            [
                 row["host_sync_after"]
                 for row in result.runtime["batch_execution"]
-            )
+            ],
+            [False, False, False, False, False, True],
         )
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -2720,7 +2639,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             target,
         )
         schedule = result.runtime["memory_schedule"]
-        self.assertEqual(schedule["mode"], "task_streaming")
+        self.assertEqual(schedule["mode"], "working_set_streaming")
         self.assertLessEqual(
             schedule["l1_base"] + schedule["peak_l1_bytes"],
             target.l1_bytes,
@@ -2728,7 +2647,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertGreater(schedule["load_task_count"], 0)
         self.assertGreater(schedule["reload_task_count"], 0)
         self.assertGreater(schedule["spill_task_count"], 0)
-        self.assertGreater(schedule["direct_system_dma_task_count"], 0)
+        self.assertGreater(schedule["direct_l1_dma_task_count"], 0)
         self.assertGreater(schedule["reused_l1_address_count"], 0)
         self.assertEqual(
             schedule["local_psum_stable_sequence_count"], 1
@@ -2736,11 +2655,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(
             schedule["local_psum_fallback_sequence_count"], 0
         )
-        self.assertEqual(schedule["load_task_count"], 31)
-        self.assertEqual(schedule["reload_task_count"], 23)
-        self.assertEqual(schedule["spill_task_count"], 23)
-        self.assertEqual(schedule["direct_system_dma_task_count"], 128)
-        self.assertEqual(schedule["scheduled_task_count"], 233)
+        self.assertEqual(schedule["load_task_count"], 15)
+        self.assertEqual(schedule["reload_task_count"], 11)
+        self.assertEqual(schedule["spill_task_count"], 9)
+        self.assertEqual(schedule["direct_system_dma_task_count"], 0)
+        self.assertEqual(schedule["direct_l1_dma_task_count"], 84)
+        self.assertEqual(schedule["scheduled_task_count"], 147)
         self.assertGreater(len(result.constant_image), target.l1_bytes)
         self.assertGreater(
             result.runtime["ddr_regions"]["work"]["bytes"], 0
@@ -2779,11 +2699,13 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertGreater(len(local_psum_operations), 2)
         self.assertEqual(
-            {
-                operation["fields"]["common"]["dst"]["addr"]
-                for operation in local_psum_operations
-            },
-            {target.l1_base},
+            len(
+                {
+                    operation["fields"]["common"]["dst"]["addr"]
+                    for operation in local_psum_operations
+                }
+            ),
+            1,
         )
         accumulator_transfers = [
             operation
@@ -2791,31 +2713,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             if operation["engine"] == "dma"
             and "__ffn_down_blocks_acc_0_0" in operation["name"]
         ]
-        self.assertEqual(
-            [
-                (
-                    (
-                        "spill"
-                        if operation["name"].startswith("__l1_spill_")
-                        else "load"
-                    ),
-                    operation["fields"]["common"]["src0"][
-                        "region_bytes"
-                    ],
-                )
-                for operation in accumulator_transfers
-            ],
-            [("spill", 2048), ("load", 1024)],
-        )
-        self.assertEqual(
-            sum(
-                operation["fields"]["common"]["src0"][
-                    "region_bytes"
-                ]
-                for operation in accumulator_transfers
-            ),
-            3072,
-        )
+        self.assertEqual(accumulator_transfers, [])
 
         for operation in result.low_ir["operations"]:
             self.assertTrue(operation["flags"]["ordered"])
@@ -2844,7 +2742,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         ]
         self.assertTrue(work_tensors)
         self.assertTrue(
-            all(tensor.ddr_region == "work" for tensor in work_tensors)
+            all(tensor.ddr_region is None for tensor in work_tensors)
         )
         model_source = model_artifacts.build_model_c_source(
             "finite_l1_transformer", result
@@ -2864,7 +2762,7 @@ class EndToEndCompilerTests(unittest.TestCase):
             target,
         )
         schedule = result.runtime["memory_schedule"]
-        self.assertEqual(schedule["mode"], "task_streaming")
+        self.assertEqual(schedule["mode"], "working_set_streaming")
         self.assertEqual(schedule["peak_l1_bytes"], 16 * 1024)
         self.assertEqual(schedule["load_task_count"], 2)
         self.assertEqual(schedule["reload_task_count"], 0)
@@ -3203,10 +3101,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             commands["__load_constants"].payload >> 52
         ) & 0x0FFFFFFF
         input_aref = (
-            commands["__load_input_x__row_0"].payload >> 52
+            commands["__load_input_x"].payload >> 52
         ) & 0x0FFFFFFF
         output_aref = (
-            commands["__store_output_y__row_0"].payload >> 24
+            commands["__store_output_y"].payload >> 24
         ) & 0x0FFFFFFF
         self.assertEqual((constant_aref >> 24) & 0x7, 2)
         self.assertEqual((input_aref >> 24) & 0x7, 1)

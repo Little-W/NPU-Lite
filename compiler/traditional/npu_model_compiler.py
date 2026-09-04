@@ -108,7 +108,7 @@ class TargetConfig:
     nt: int = 8
     base_mul_rows: int = 16
     base_mul_cols: int = 16
-    task_entries: int = 16
+    task_entries: int = 8
     # DIRECT_GEMM needs host-side panel conversion.  Keep it opt-in until the
     # selected TVM partition exposes eligible, static matrix dimensions.
     direct_array_enable: bool = False
@@ -174,7 +174,7 @@ class VirtualTask:
 
 @dataclass(frozen=True)
 class DirectGemmPlan:
-    """One host-packed DIRECT_GEMM with static 16x16-array dimensions."""
+    """One host-packed Direct Array GEMM with static matrix dimensions."""
 
     operator_name: str
     source_name: str
@@ -1170,6 +1170,32 @@ def direct_panel_group_count(k: int, dtype: str) -> int:
     raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
 
 
+def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
+    """Return address-aligned K chunks accepted by one Direct instruction."""
+
+    if k <= 0:
+        raise ValueError("DIRECT_GEMM K must be positive")
+    if dtype == "int8":
+        maximum = 508
+        alignment = 4
+    elif dtype == "int16":
+        # One INT16 B group occupies 32 bytes, while command addresses are
+        # 64-byte aligned.  Every noninitial chunk must therefore start on an
+        # even group.
+        maximum = 510
+        alignment = 2
+    else:
+        raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
+    result: list[tuple[int, int]] = []
+    start = 0
+    while k - start > 511:
+        size = maximum - (maximum % alignment)
+        result.append((start, size))
+        start += size
+    result.append((start, k - start))
+    return tuple(result)
+
+
 def direct_panel_a_bytes(m: int, k: int, dtype: str) -> int:
     return (m // DIRECT_PANEL_TILE) * direct_panel_group_count(k, dtype) * 128
 
@@ -1199,7 +1225,7 @@ def pack_direct_panel_b_values(
         raise ValueError("DIRECT_GEMM B must use int8 or int16")
     if len(values) != rows * columns:
         raise ValueError("Direct B value count does not match shape")
-    if rows <= 0 or rows > 511 or columns < 16 or columns > 64 or columns % 16:
+    if rows <= 0 or columns < 16 or columns > 64 or columns % 16:
         raise ValueError("Direct B dimensions are outside the Direct Array range")
     groups = direct_panel_group_count(rows, dtype)
     element_width = element_bytes(dtype)
@@ -1288,7 +1314,6 @@ def direct_gemm_plans(
             or m % DIRECT_PANEL_TILE
             or n % DIRECT_PANEL_TILE
             or k < 1
-            or k > 511
         ):
             continue
         shift = parse_int(
@@ -1459,6 +1484,10 @@ def prepare_constant_arena(
 ) -> tuple[ConstantArena, dict[int, str]]:
     arena = ConstantArena(target)
     matrix_requirements = matrix_constant_requirements(tensors, operators)
+    selected_direct = dict(direct_plans or {})
+    direct_weight_names = {
+        plan.weight_name for plan in selected_direct.values()
+    }
     norm_beta_by_gamma: dict[str, str] = {}
     norm_gamma_by_beta: dict[str, str] = {}
     for operator in operators:
@@ -1513,11 +1542,20 @@ def prepare_constant_arena(
             continue
         if tensor.name in paired_names:
             continue
+        if (
+            tensor.name in direct_weight_names
+            and tensor.consumers
+            and all(name in selected_direct for name in tensor.consumers)
+        ):
+            # The Direct panel is the execution layout.  Keeping a second
+            # scalar Matrix-B image would duplicate the model weight without
+            # serving an instruction.
+            continue
         add_constant(tensor)
     for gamma_name, beta_name in norm_beta_by_gamma.items():
         add_constant(tensors[gamma_name])
         add_constant(tensors[beta_name])
-    for plan in (direct_plans or {}).values():
+    for plan in selected_direct.values():
         weight = tensors[plan.weight_name]
         assert weight.data is not None
         content = pack_direct_panel_b_values(
@@ -1771,11 +1809,11 @@ def allocate_streaming_backings(
     tensors: Mapping[str, TensorInfo],
     ddr_allocators: Mapping[str, AddressAllocator],
 ) -> None:
-    """Give every lowered tensor a relocatable system-memory location."""
+    """Give non-transient lowered tensors relocatable system-memory storage."""
 
     work_allocator = ddr_allocators["work"]
     for tensor in tensors.values():
-        if tensor.ddr_offset is not None:
+        if tensor.ddr_offset is not None or tensor.kind == "internal":
             continue
         tensor.ddr_region = "work"
         tensor.ddr_offset = work_allocator.allocate(
@@ -1907,6 +1945,7 @@ def contiguous_tensor_strides(
 
 def _matrix_parallel_planning(
     rows: int,
+    columns: int,
     source_dtype: str,
     weight_dtype: str,
     target: TargetConfig,
@@ -1920,57 +1959,24 @@ def _matrix_parallel_planning(
         "arithmetic_group_columns": target.arithmetic_group_columns,
         "arithmetic_group_count": target.arithmetic_group_count,
         "outer_pe_count": target.outer_pe_count,
-        "outer_base_multiplier_count": (
-            target.outer_base_multiplier_count
-        ),
+        "outer_base_multiplier_count": target.outer_base_multiplier_count,
     }
-    if (
-        source_dtype not in ("int8", "int16")
-        or weight_dtype != source_dtype
-        or batch_count != 1
-    ):
-        return {
-            "element_method": "packed_scalar",
-            "source_dtype": source_dtype,
-            "weight_dtype": weight_dtype,
-            **array_planning,
-        }
-    k_lanes = {
-        "int16": 1,
-        "int8": 4,
-    }[source_dtype]
-    shape_rows = min(rows, target.base_mul_rows)
-    shape_columns = target.base_mul_cols
-    logical_multiplier_slots = shape_rows * shape_columns * k_lanes
     return {
-        "element_method": "outer_product_array",
+        "element_method": "scalar_shared_mac",
+        "source_dtype": source_dtype,
+        "weight_dtype": weight_dtype,
+        "batch_count": batch_count,
+        "selection_reason": (
+            "decode_m1_uses_shared_mac"
+            if rows == 1 and batch_count == 1
+            else "ordinary_gemm_uses_scalar_shared_mac"
+        ),
         **array_planning,
         "base_multiplier_bits": 8,
         "base_multipliers_per_pe": 4,
-        "base_multiplier_count": target.outer_base_multiplier_count,
-        "pe_count": target.outer_pe_count,
-        "k_lanes_per_step": k_lanes,
-        "partial_sum_bits": (
-            24 if source_dtype == "int8" else 48
-        ),
-        "pe_parallel_shapes": [
-            {
-                "row_start": 0,
-                "dtype": source_dtype,
-                "m_lanes": shape_rows,
-                "n_lanes": shape_columns,
-                "k_lanes": k_lanes,
-                "logical_multiplier_slots": logical_multiplier_slots,
-                "base_multiplier_slots": (
-                    target.outer_base_multiplier_count
-                ),
-                "active_pe_slots": shape_rows * shape_columns,
-                "name": (
-                    f"{source_dtype}_m{shape_rows}"
-                    f"_n{shape_columns}_k{k_lanes}"
-                ),
-            }
-        ],
+        "base_multiplier_count": 4,
+        "pe_count": 1,
+        "partial_sum_bits": 64,
     }
 
 
@@ -2071,6 +2077,7 @@ def make_matrix_task(
     task_planning = (
         _matrix_parallel_planning(
             m,
+            n,
             source.dtype,
             weight.dtype,
             target,
@@ -2091,53 +2098,142 @@ def make_matrix_task(
     )
 
 
-def make_direct_matrix_task(
+def _direct_subregion_reference(
+    tensor: TensorInfo,
+    byte_offset: int,
+    region_bytes: int,
+) -> dict[str, Any]:
+    if tensor.l1_addr is None:
+        raise fail("lowering", f"tensor {tensor.name!r} has no L1 address")
+    if (
+        byte_offset < 0
+        or region_bytes <= 0
+        or byte_offset + region_bytes > tensor.storage_bytes
+    ):
+        raise fail(
+            "lowering",
+            f"Direct subregion is outside tensor {tensor.name!r}",
+        )
+    address = tensor.l1_addr + byte_offset
+    if address % 64:
+        raise fail(
+            "lowering",
+            f"Direct subregion address 0x{address:x} is not 64-byte aligned",
+        )
+    return {
+        "addr": address,
+        "space": "l1",
+        "dtype": tensor.dtype,
+        "region_bytes": region_bytes,
+    }
+
+
+def make_direct_matrix_tasks(
     plan: DirectGemmPlan,
     tensors: Mapping[str, TensorInfo],
-) -> VirtualTask:
-    """Emit the packed-panel Matrix instruction for one Direct Array plan."""
+) -> list[VirtualTask]:
+    """Emit addressable K-block updates for one packed Direct Array plan."""
 
     source = tensors[plan.packed_a_name]
     weight = tensors[plan.packed_weight_name]
     destination = tensors[plan.packed_c_name]
     if destination.dtype != "int32":
         raise fail("lowering", f"{plan.operator_name} Direct C must be int32")
-    return VirtualTask(
-        name=plan.operator_name,
-        engine="matrix",
-        opcode="DIRECT_GEMM",
-        reads=(source.name, weight.name),
-        writes=(destination.name,),
-        descriptor={
-            "common": {
-                "src0": source.name,
-                "src1": weight.name,
-                "dst": destination.name,
-                "round_mode": "nearest_even",
-                "saturate_enable": False,
-            },
-            "matrix": {
-                "m": plan.m,
-                "n": plan.n,
-                "k": plan.k,
-                "batch_count": 1,
-                "requant_shift": 0,
-                "final_output": True,
-                "overflow_mode": "saturate",
-            },
-        },
-        planning={
-            "element_method": "direct_outer_product_array",
-            "pe_count": 256,
-            "base_multipliers_per_pe": 4,
-            "base_multiplier_count": 1024,
-            "m": plan.m,
-            "n": plan.n,
-            "k": plan.k,
-            "dtype": plan.dtype,
-        },
-        high_level_node=plan.operator_name,
+    chunks = direct_gemm_k_chunks(plan.k, plan.dtype)
+    work_items = tuple(
+        (row_tile, column_tile, k_start, k_size)
+        for k_start, k_size in chunks
+        for row_tile in range(plan.m // DIRECT_PANEL_TILE)
+        for column_tile in range(plan.n // DIRECT_PANEL_TILE)
     )
+    full_groups = direct_panel_group_count(plan.k, plan.dtype)
+    group_lanes = 4 if plan.dtype == "int8" else 1
+    b_group_bytes = 64 if plan.dtype == "int8" else 32
+    tasks: list[VirtualTask] = []
+    for row_tile, column_tile, k_start, k_size in work_items:
+        group_start = k_start // group_lanes
+        chunk_groups = direct_panel_group_count(k_size, plan.dtype)
+        accumulate_c = k_start != 0
+        a_offset = (
+            row_tile * full_groups * 128
+            + group_start * 128
+        )
+        b_offset = (
+            column_tile * full_groups * b_group_bytes
+            + group_start * b_group_bytes
+        )
+        c_offset = (
+            row_tile * (plan.n // DIRECT_PANEL_TILE)
+            + column_tile
+        ) * 1024
+        command_m = DIRECT_PANEL_TILE
+        command_n = DIRECT_PANEL_TILE
+        task_name = (
+            plan.operator_name
+            if len(work_items) == 1
+            else (
+                f"{plan.operator_name}_k{k_start}"
+                f"_m{row_tile * DIRECT_PANEL_TILE}"
+                f"_n{column_tile * DIRECT_PANEL_TILE}"
+            )
+        )
+        tasks.append(VirtualTask(
+            name=task_name,
+            engine="matrix",
+            opcode="DIRECT_GEMM",
+            reads=(
+                (source.name, weight.name, destination.name)
+                if accumulate_c
+                else (source.name, weight.name)
+            ),
+            writes=(destination.name,),
+            descriptor={
+                "common": {
+                    "src0": _direct_subregion_reference(
+                        source, a_offset, chunk_groups * 128
+                    ),
+                    "src1": _direct_subregion_reference(
+                        weight,
+                        b_offset,
+                        chunk_groups * b_group_bytes,
+                    ),
+                    "dst": _direct_subregion_reference(
+                        destination, c_offset, 1024
+                    ),
+                    "round_mode": "nearest_even",
+                    "saturate_enable": False,
+                },
+                "matrix": {
+                    "m": command_m,
+                    "n": command_n,
+                    "k": k_size,
+                    "batch_count": 1,
+                    "requant_shift": 0,
+                    "accumulate_c": accumulate_c,
+                    "final_output": True,
+                    "overflow_mode": "saturate",
+                },
+            },
+            planning={
+                "element_method": "direct_outer_product_array",
+                "pe_count": 256,
+                "base_multipliers_per_pe": 4,
+                "base_multiplier_count": 1024,
+                "matrix_shape": [plan.m, plan.k, plan.n],
+                "tile_origin": [
+                    row_tile * DIRECT_PANEL_TILE,
+                    column_tile * DIRECT_PANEL_TILE,
+                ],
+                "k_start": k_start,
+                "m": command_m,
+                "n": command_n,
+                "k": k_size,
+                "dtype": plan.dtype,
+                "accumulate_c": accumulate_c,
+            },
+            high_level_node=plan.operator_name,
+        ))
+    return tasks
 
 
 def make_direct_panel_dma_task(
@@ -2312,44 +2408,47 @@ def _matrix_stage_bytes(
     accumulated: bool,
     start: int = 0,
 ) -> int:
+    effective_m = max(row.size for row in plan.row_blocks)
+    effective_n = max(column.size for column in plan.column_blocks)
+    operand_buffer_count = 2 if len(plan.reduction_blocks) > 1 else 1
     a_bytes = logical_tensor_bytes(
-        (plan.block_m, plan.block_k), source_dtype
+        (effective_m, plan.block_k), source_dtype
     )
     b_bytes = tiled_matrix_bytes(
-        plan.block_k, plan.block_n, weight_dtype, target
+        plan.block_k, effective_n, weight_dtype, target
     )
     output_slots = row_slots * column_slots
     if accumulated:
         output_bytes = logical_tensor_bytes(
-            (plan.block_m, plan.block_n), "int32"
+            (effective_m, effective_n), "int32"
         )
         if destination_dtype != "int32":
             output_bytes += logical_tensor_bytes(
-                (plan.block_m, plan.block_n), destination_dtype
+                (effective_m, effective_n), destination_dtype
             )
     else:
         output_bytes = logical_tensor_bytes(
-            (plan.block_m, plan.block_n), destination_dtype
+            (effective_m, effective_n), destination_dtype
         )
     cursor = start
-    for _slot in range(row_slots):
+    for _slot in range(row_slots * operand_buffer_count):
         cursor = align_up(cursor, 64) + a_bytes
-    for _slot in range(column_slots):
+    for _slot in range(column_slots * operand_buffer_count):
         cursor = align_up(cursor, 256) + b_bytes
     for _slot in range(output_slots):
         if accumulated:
             cursor = align_up(cursor, 64) + logical_tensor_bytes(
-                (plan.block_m, plan.block_n), "int32"
+                (effective_m, effective_n), "int32"
             )
             if destination_dtype != "int32":
                 cursor = align_up(cursor, 64) + logical_tensor_bytes(
-                    (plan.block_m, plan.block_n), destination_dtype
+                    (effective_m, effective_n), destination_dtype
                 )
         else:
             cursor = align_up(cursor, 64) + output_bytes
     if accumulated and destination_dtype != "int32":
         cursor = align_up(cursor, 64) + logical_tensor_bytes(
-            (plan.block_m, plan.block_n), "int32"
+            (effective_m, effective_n), "int32"
         )
     return cursor - start
 
@@ -2470,7 +2569,12 @@ def _choose_matrix_group_shape(
             for columns in range(1, min(32, column_count) + 1)
         ]
 
-    available = allocator.limit - allocator.cursor
+    if allocator.limit > target.l1_bytes:
+        working_start = align_up(target.l1_base, 256)
+        available = target.l1_bytes - working_start
+    else:
+        working_start = allocator.cursor
+        available = allocator.limit - allocator.cursor
     feasible: list[
         tuple[tuple[int, int, int, int, int, int], int, int]
     ] = []
@@ -2484,7 +2588,7 @@ def _choose_matrix_group_shape(
             row_slots=row_slots,
             column_slots=column_slots,
             accumulated=accumulated,
-            start=allocator.cursor,
+            start=working_start,
         )
         if required <= available:
             if explicit:
@@ -2503,18 +2607,22 @@ def _choose_matrix_group_shape(
                 (column_count + column_slots - 1) // column_slots
             )
             output_blocks = row_slots * column_slots
-            output_limit = target.outer_pe_count
-            # An implicit working group should not stage more output blocks
-            # than the configured arithmetic-group count unless no smaller
-            # choice is possible.  Explicit model attributes bypass this
-            # preference and remain subject only to the L1 capacity check.
+            issue_waves = (
+                output_blocks + target.task_entries - 1
+            ) // target.task_entries
+            # A working group does not have to fit in one Task Table
+            # population.  Commands enter the table in successive waves
+            # while the group's L1 allocations remain live.  Operand
+            # traffic is therefore the primary criterion; the number of
+            # admission waves is only a tie-breaker between schedules with
+            # the same compulsory traffic.
             score = (
-                max(0, output_blocks - output_limit),
                 a_transfer + b_transfer,
-                max(0, output_limit - output_blocks),
                 group_count,
+                issue_waves,
                 -output_blocks,
                 required,
+                row_slots + column_slots,
             )
             feasible.append((score, row_slots, column_slots))
     if feasible:
@@ -2530,7 +2638,7 @@ def _choose_matrix_group_shape(
         row_slots=smallest[0],
         column_slots=smallest[1],
         accumulated=accumulated,
-        start=allocator.cursor,
+        start=working_start,
     )
     raise L1CapacityError(
         f"operator {operator.name}: "
@@ -2582,8 +2690,9 @@ def _matrix_row_transfer_tasks(
         destination, destination_byte_offset
     )
     if (
-        row_bytes <= 0xFF
-        and spaced_stride <= 0xFF
+        rows <= 64
+        and row_bytes <= 64 * (DTYPE_BITS[dtype] // 8)
+        and spaced_stride <= 4096
         and int(source_ref["addr"]) % 8 == 0
         and int(destination_ref["addr"]) % 8 == 0
     ):
@@ -2709,6 +2818,38 @@ def _stage_matrix_b_tasks(
             f"operator {operator.name}",
             "Matrix-B sub-tile crosses a packed N tile",
         )
+    if not n_tile_inner and local_n_tiles == global_n_tiles:
+        source_offset = element_byte_offset(
+            (k_tile_start * global_n_tiles + n_tile_start) * tile_elements,
+            weight.dtype,
+        )
+        source_ref = _tensor_ref_with_byte_offset(weight, source_offset)
+        destination_ref = _tensor_ref_with_byte_offset(stage, 0)
+        if int(source_ref["addr"]) % 8 or int(destination_ref["addr"]) % 8:
+            raise fail(
+                f"operator {operator.name}",
+                "packed Matrix-B block must begin at an 8-byte address",
+            )
+        return [
+            VirtualTask(
+                name=f"{operator.name}_stage_b_{index}",
+                engine="dma",
+                opcode="COPY_1D",
+                reads=(weight.name,),
+                writes=(stage.name,),
+                descriptor={
+                    "common": {"src0": source_ref, "dst": destination_ref},
+                    "dma": {
+                        "rank": 1,
+                        "shape": [local_k_tiles * copy_elements],
+                        "src_stride_bytes": [0],
+                        "dst_stride_bytes": [0],
+                    },
+                },
+                high_level_node=operator.name,
+            )
+        ]
+
     for local_k_tile in range(local_k_tiles):
         global_tile = (
             (k_tile_start + local_k_tile) * global_n_tiles
@@ -2868,7 +3009,7 @@ def _make_matrix_accum_task(
     opcode = "GEMM_ACCUM_HOLD" if hold else "GEMM_ACCUM"
     task_planning = (
         _matrix_parallel_planning(
-            m, source.dtype, weight.dtype, target
+            m, n, source.dtype, weight.dtype, target
         )
         if planning is None
         else dict(planning)
@@ -2992,6 +3133,7 @@ def _matrix_product_planning(
 ) -> dict[str, Any]:
     result = _matrix_parallel_planning(
         product_step.row.size,
+        product_step.column.size,
         source_dtype,
         weight_dtype,
         target,
@@ -3012,9 +3154,13 @@ def _matrix_product_planning(
             "staged_output_block_count": (
                 plan.row_group_blocks * plan.column_group_blocks
             ),
-            "implicit_group_output_limit": (
-                target.outer_pe_count
-            ),
+            "task_table_entries": target.task_entries,
+            "task_table_issue_waves": (
+                product_step.a_use_count * product_step.b_use_count
+                + target.task_entries
+                - 1
+            )
+            // target.task_entries,
             "a_block_use_count": product_step.a_use_count,
             "b_block_use_count": product_step.b_use_count,
         }
@@ -3086,11 +3232,12 @@ def lower_blocked_matmul(
         target,
         allocator,
     )
-    if use_psum_bypass:
-        # The first hardware cache holds one output block.  Keep all K
-        # blocks for that output adjacent before moving to another block.
-        row_slots = 1
-        column_slots = 1
+    local_psum_bypass = (
+        use_psum_bypass
+        and m > 1
+        and row_slots == 1
+        and column_slots == 1
+    )
     try:
         plan = matrix_outer_product.build_matrix_schedule(
             m,
@@ -3109,30 +3256,47 @@ def lower_blocked_matmul(
         raise fail(f"operator {operator.name}", str(error)) from error
 
     prefix = f"__{operator.name}_blocks"
+    stage_m = max(row.size for row in plan.row_blocks)
+    stage_n = max(column.size for column in plan.column_blocks)
+    operand_buffer_count = 2 if len(plan.reduction_blocks) > 1 else 1
     a_stages = [
-        add_internal_tensor(
-            tensors,
-            allocator,
-            f"{prefix}_a_{slot}",
-            (block_m, block_k),
-            source.dtype,
-        )
-        for slot in range(row_slots)
+        [
+            add_internal_tensor(
+                tensors,
+                allocator,
+                (
+                    f"{prefix}_a_{slot}"
+                    if operand_buffer_count == 1
+                    else f"{prefix}_a_{buffer}_{slot}"
+                ),
+                (stage_m, block_k),
+                source.dtype,
+            )
+            for slot in range(row_slots)
+        ]
+        for buffer in range(operand_buffer_count)
     ]
     b_stages = [
-        add_internal_tensor(
-            tensors,
-            allocator,
-            f"{prefix}_b_{slot}",
-            (block_k, block_n),
-            weight.dtype,
-            storage_bytes=tiled_matrix_bytes(
-                block_k, block_n, weight.dtype, target
-            ),
-            alignment=256,
-            layout="matrix_b",
-        )
-        for slot in range(column_slots)
+        [
+            add_internal_tensor(
+                tensors,
+                allocator,
+                (
+                    f"{prefix}_b_{slot}"
+                    if operand_buffer_count == 1
+                    else f"{prefix}_b_{buffer}_{slot}"
+                ),
+                (block_k, stage_n),
+                weight.dtype,
+                storage_bytes=tiled_matrix_bytes(
+                    block_k, stage_n, weight.dtype, target
+                ),
+                alignment=256,
+                layout="matrix_b",
+            )
+            for slot in range(column_slots)
+        ]
+        for buffer in range(operand_buffer_count)
     ]
 
     accumulated = len(plan.reduction_blocks) > 1
@@ -3149,7 +3313,7 @@ def lower_blocked_matmul(
                         tensors,
                         allocator,
                         f"{prefix}_acc_{slot_name}",
-                        (block_m, block_n),
+                        (stage_m, stage_n),
                         "int32",
                     )
                 )
@@ -3159,7 +3323,7 @@ def lower_blocked_matmul(
                             tensors,
                             allocator,
                             f"{prefix}_out_{slot_name}",
-                            (block_m, block_n),
+                            (stage_m, stage_n),
                             destination.dtype,
                         )
                     )
@@ -3183,15 +3347,15 @@ def lower_blocked_matmul(
             tensors,
             allocator,
             f"{prefix}_zero",
-            (block_m, block_n),
+            (stage_m, stage_n),
             "int32",
         )
         result.append(
             _make_matrix_zero_task(
                 f"{operator.name}_zero_epilogue_input",
                 zero_stage,
-                m=block_m,
-                n=block_n,
+                m=stage_m,
+                n=stage_n,
                 high_level_node=operator.name,
             )
         )
@@ -3222,18 +3386,20 @@ def lower_blocked_matmul(
                             m=row.size,
                             n=column.size,
                             high_level_node=operator.name,
-                            local=use_psum_bypass,
+                            local=local_psum_bypass,
                         )
                     )
 
         for reduction_step in group.reductions:
             reduction = reduction_step.reduction
+            operand_buffer = reduction.index % operand_buffer_count
+            staging_tasks: list[VirtualTask] = []
             for row_slot, row in enumerate(reduction_step.rows):
-                result.extend(
+                staging_tasks.extend(
                     _stage_matrix_a_tasks(
                         operator,
                         source,
-                        a_stages[row_slot],
+                        a_stages[operand_buffer][row_slot],
                         row,
                         reduction,
                         (
@@ -3245,11 +3411,11 @@ def lower_blocked_matmul(
             for column_slot, column in enumerate(
                 reduction_step.columns
             ):
-                result.extend(
+                staging_tasks.extend(
                     _stage_matrix_b_tasks(
                         operator,
                         weight,
-                        b_stages[column_slot],
+                        b_stages[operand_buffer][column_slot],
                         column,
                         reduction,
                         target,
@@ -3259,6 +3425,21 @@ def lower_blocked_matmul(
                         ),
                     )
                 )
+            # All operand transfers share the physical DMA engine.  Preserve
+            # their issue order explicitly so that the last transfer proves
+            # completion of the whole K-step working set.  Matrix products
+            # then need at most that event plus their previous partial sum,
+            # avoiding synthetic EVENT_JOIN commands without reducing DMA or
+            # Matrix overlap across double-buffered K steps.
+            previous_stage: str | None = None
+            for task in staging_tasks:
+                if previous_stage is not None:
+                    task = replace(
+                        task,
+                        extra_after=task.extra_after + (previous_stage,),
+                    )
+                result.append(task)
+                previous_stage = task.name
             for product_step in reduction_step.products:
                 row_slot = product_step.row_slot
                 column_slot = product_step.column_slot
@@ -3279,8 +3460,8 @@ def lower_blocked_matmul(
                     result.append(
                         _make_matrix_accum_task(
                             product_name,
-                            a_stages[row_slot],
-                            b_stages[column_slot],
+                            a_stages[operand_buffer][row_slot],
+                            b_stages[operand_buffer][column_slot],
                             accumulator_stages[row_slot][column_slot],
                             target=target,
                             m=product_step.row.size,
@@ -3288,7 +3469,7 @@ def lower_blocked_matmul(
                             k=reduction.size,
                             high_level_node=operator.name,
                             hold=(
-                                use_psum_bypass
+                                local_psum_bypass
                                 and not product_step.last_reduction
                             ),
                             planning=product_planning,
@@ -3298,8 +3479,8 @@ def lower_blocked_matmul(
                     result.append(
                         make_matrix_task(
                             product_name,
-                            a_stages[row_slot],
-                            b_stages[column_slot],
+                            a_stages[operand_buffer][row_slot],
+                            b_stages[operand_buffer][column_slot],
                             output_stages[row_slot][column_slot],
                             requant,
                             target=target,
@@ -5155,11 +5336,7 @@ def lower_model_tasks(
                 VirtualTask(
                     name=f"__load_input_{tensor.name}",
                     engine="dma",
-                    opcode=(
-                        "COPY_1D"
-                        if len(tensor.shape) == 1
-                        else "COPY_ND"
-                    ),
+                    opcode="COPY_1D",
                     reads=(f"__host_{tensor.name}",),
                     writes=(tensor.name,),
                     descriptor={
@@ -5168,14 +5345,10 @@ def lower_model_tasks(
                             "dst": tensor_reference(tensor, "l1"),
                         },
                         "dma": {
-                            "rank": len(tensor.shape),
-                            "shape": list(tensor.shape),
-                            "src_stride_bytes": contiguous_tensor_strides(
-                                tensor.shape, tensor.dtype
-                            ),
-                            "dst_stride_bytes": contiguous_tensor_strides(
-                                tensor.shape, tensor.dtype
-                            ),
+                            "rank": 1,
+                            "shape": [product(tensor.shape)],
+                            "src_stride_bytes": [0],
+                            "dst_stride_bytes": [0],
                             "burst_beats": 16,
                             "max_outstanding": 8,
                         },
@@ -5196,7 +5369,7 @@ def lower_model_tasks(
     for operator in operators:
         plan = selected_direct.get(operator.name)
         if plan is not None:
-            tasks.append(make_direct_matrix_task(plan, tensors))
+            tasks.extend(make_direct_matrix_tasks(plan, tensors))
         else:
             tasks.extend(
                 lower_simple_operator(
@@ -5227,11 +5400,7 @@ def lower_model_tasks(
                 VirtualTask(
                     name=f"__store_output_{name}",
                     engine="dma",
-                    opcode=(
-                        "COPY_1D"
-                        if len(tensor.shape) == 1
-                        else "COPY_ND"
-                    ),
+                    opcode="COPY_1D",
                     reads=(name,),
                     writes=(f"__host_{name}",),
                     descriptor={
@@ -5240,14 +5409,10 @@ def lower_model_tasks(
                             "dst": tensor_reference(tensor, "ddr"),
                         },
                         "dma": {
-                            "rank": len(tensor.shape),
-                            "shape": list(tensor.shape),
-                            "src_stride_bytes": contiguous_tensor_strides(
-                                tensor.shape, tensor.dtype
-                            ),
-                            "dst_stride_bytes": contiguous_tensor_strides(
-                                tensor.shape, tensor.dtype
-                            ),
+                            "rank": 1,
+                            "shape": [product(tensor.shape)],
+                            "src_stride_bytes": [0],
+                            "dst_stride_bytes": [0],
                             "burst_beats": 16,
                             "max_outstanding": 8,
                         },
@@ -6357,28 +6522,45 @@ def runtime_metadata(
         if len(current_batch) == command_batch_limit:
             finish_batch()
     finish_batch()
-    batch_execution: list[dict[str, Any]] = []
+    batch_contains_rearm: list[bool] = []
     operation_offset = 0
-    for index, batch in enumerate(batches):
+    for batch in batches:
         batch_operations = assembled[
             operation_offset : operation_offset + len(batch)
         ]
-        batch_execution.append(
-            {
-                "command_ids": batch,
-                "host_sync_before": index != 0,
-                "host_sync_after": True,
-                "contains_event_rearm": any(
-                    operation.engine == "control"
-                    and operation.opcode
-                    == npu_assembler.OPCODES["control"]["EVENT_REARM"]
-                    for operation in batch_operations
-                ),
-            }
+        batch_contains_rearm.append(
+            any(
+                operation.engine == "control"
+                and operation.opcode
+                == npu_assembler.OPCODES["control"]["EVENT_REARM"]
+                for operation in batch_operations
+            )
         )
         operation_offset += len(batch)
     if operation_offset != len(assembled):
         raise fail("runtime", "command batches do not cover the program")
+
+    batch_execution: list[dict[str, Any]] = []
+    for index, batch in enumerate(batches):
+        contains_rearm = batch_contains_rearm[index]
+        batch_execution.append(
+            {
+                "command_ids": batch,
+                "host_sync_before": (
+                    index != 0
+                    and (
+                        contains_rearm
+                        or batch_contains_rearm[index - 1]
+                    )
+                ),
+                "host_sync_after": (
+                    index == len(batches) - 1
+                    or contains_rearm
+                    or batch_contains_rearm[index + 1]
+                ),
+                "contains_event_rearm": contains_rearm,
+            }
+        )
     result = {
         "runtime_version": 2,
         "model_name": model_name,
@@ -6543,6 +6725,13 @@ def _compile_model_document_mode(
         include_runtime_transfers=not streaming,
         direct_plans=selected_direct,
     )
+    if not streaming and any(
+        task.planning.get("block_method") == "block_outer_product"
+        for task in tasks
+    ):
+        raise L1CapacityError(
+            "blocked Matrix operators use working-set L1 scheduling"
+        )
     memory_schedule: Mapping[str, Any] | None = None
     if streaming:
         allocate_streaming_backings(tensors, ddr_allocators)
@@ -6564,7 +6753,10 @@ def _compile_model_document_mode(
             target,
             tasks_are_inline=True,
             include_tensor_table=False,
-            ordered_serial=True,
+            ordered_serial=(
+                schedule.metadata["execution_order"]
+                == "ordered_instructions"
+            ),
         )
     else:
         low_ir, expanded_tasks = build_low_ir(tensors, tasks, target)

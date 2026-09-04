@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import sys
 from pathlib import Path
 
@@ -65,6 +66,41 @@ def write_commands(path: Path, image: bytes) -> list[int]:
     return commands
 
 
+def pack_direct_a(values: np.ndarray) -> bytes:
+    rows, inner = values.shape
+    groups = (inner + 3) // 4
+    packed = bytearray((rows // 16) * groups * 128)
+    for row in range(rows):
+        tile_base = (row // 16) * groups * 128
+        for k in range(inner):
+            offset = (
+                tile_base
+                + (k // 4) * 128
+                + (row % 16) * 8
+                + (k % 4)
+            )
+            packed[offset] = int(values[row, k]) & 0xFF
+    return bytes(packed)
+
+
+def pack_direct_c(values: np.ndarray) -> bytes:
+    rows, columns = values.shape
+    packed = bytearray((rows // 16) * (columns // 16) * 1024)
+    for row in range(rows):
+        for column in range(columns):
+            tile_base = (
+                (row // 16) * (columns // 16) + (column // 16)
+            ) * 1024
+            offset = (
+                tile_base
+                + ((column % 16) // 2) * 128
+                + (row % 16) * 8
+                + (column % 2) * 4
+            )
+            struct.pack_into("<i", packed, offset, int(values[row, column]))
+    return bytes(packed)
+
+
 def build_fixture(output_dir: Path) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact_dir = output_dir / "tvm_artifacts"
@@ -85,7 +121,13 @@ def build_fixture(output_dir: Path) -> dict:
     try:
         partitioned = partition_for_transformer_npu(_build_large_matmul_module())
         relax.transform.RunCodegen(
-            {"transformer_npu": {"array_rows": 16, "array_cols": 16}}
+            {
+                "transformer_npu": {
+                    "array_rows": 16,
+                    "array_cols": 16,
+                    "direct_array_enable": 1,
+                }
+            }
         )(partitioned)
     finally:
         set_artifact_callback(previous_callback)
@@ -101,8 +143,12 @@ def build_fixture(output_dir: Path) -> dict:
     command_image = (artifact_dir / f"{artifact_key}.cmd.bin").read_bytes()
     weight_image = (artifact_dir / f"{artifact_key}.const.bin").read_bytes()
     output = (INPUT.astype(np.int32) @ WEIGHT.astype(np.int32)).astype("<i4")
-    input_bytes = INPUT.view(np.uint8).tobytes()
-    output_bytes = output.tobytes()
+    direct_panels = runtime.get("direct_panels", [])
+    if len(direct_panels) != 1:
+        raise RuntimeError("TVM fixture expected one Direct panel record")
+    panel = direct_panels[0]
+    input_bytes = pack_direct_a(INPUT)
+    output_bytes = pack_direct_c(output)
 
     regions, offsets, total_bytes = model_artifacts._region_layout(
         type("Result", (), {"runtime": runtime})()
@@ -111,9 +157,13 @@ def build_fixture(output_dir: Path) -> dict:
         raise RuntimeError("TVM fixture exceeds the RTL system memory size")
     base_by_name = {name: offset for name, offset in offsets.items()}
     base_by_name["kv"] = base_by_name.get("kv", 0)
-    input_ddr = base_by_name["input"]
+    input_ddr = (
+        base_by_name["work"] + int(panel["packed_a_region_offset"])
+    )
     weight_ddr = base_by_name["weight"] + int(runtime["constant_region_offset"])
-    output_ddr = base_by_name["output"]
+    output_ddr = (
+        base_by_name["work"] + int(panel["packed_c_region_offset"])
+    )
     commands = write_commands(output_dir / "commands.hex", command_image)
     write_hex(output_dir / "weights.hex", weight_image)
     write_hex(output_dir / "input.hex", input_bytes)

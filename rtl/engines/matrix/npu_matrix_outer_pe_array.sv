@@ -17,6 +17,9 @@ module npu_matrix_outer_pe_array #(
   input  logic                         clk_i,
   input  logic                         reset_n,
   input  logic                         accum_clear_i,
+  input  logic                         accum_load_valid_i,
+  input  logic [OUTPUT_PAIR_W-1:0]     accum_load_pair_i,
+  input  logic [PE_ROWS*64-1:0]        accum_load_data_i,
   input  logic                         output_shift_i,
   input  logic [OUTPUT_PAIR_W-1:0]     output_pair_select_i,
   input  logic                         step_valid_i,
@@ -67,6 +70,23 @@ module npu_matrix_outer_pe_array #(
       logic signed [23:0] int8_accum;
       logic signed [47:0] int16_accum;
       logic signed [47:0] output_shift_value;
+      logic signed [31:0] accum_load_value32;
+      logic signed [47:0] accum_load_value;
+      wire accum_load_this_pe =
+        accum_load_valid_i &&
+        accum_load_pair_i == OUTPUT_PAIR_W'(col / 2);
+      if ((col % 2) == 0) begin : g_load_low
+        always_comb accum_load_value32 = $signed(
+          accum_load_data_i[row * 64 +: 32]
+        );
+      end else begin : g_load_high
+        always_comb accum_load_value32 = $signed(
+          accum_load_data_i[row * 64 + 32 +: 32]
+        );
+      end
+      always_comb accum_load_value = {
+        {16{accum_load_value32[31]}}, accum_load_value32
+      };
       if ((col + 2) < PE_COLS) begin : g_shift_source
         assign output_shift_value = pe_accums[
           (row * PE_COLS + col + 2) * 48 +: 48
@@ -82,6 +102,8 @@ module npu_matrix_outer_pe_array #(
         .clk_i(clk_i),
         .reset_n(reset_n),
         .accum_clear_i(accum_clear_i),
+        .accum_load_i(accum_load_this_pe),
+        .accum_load_value_i(accum_load_value),
         .output_shift_i(ENABLE_OUTPUT_SHIFT && output_shift_i),
         .output_shift_value_i(output_shift_value),
         .step_valid_i(

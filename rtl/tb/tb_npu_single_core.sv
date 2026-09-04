@@ -50,8 +50,8 @@ module tb_npu_single_core;
     localparam int unsigned TB_TVM_MATRIX_ROWS = 64;
     localparam int unsigned TB_TVM_MATRIX_INNER = 1024;
     localparam int unsigned TB_TVM_MATRIX_COLUMNS = 64;
-    localparam int unsigned TB_TVM_MATRIX_K_TILE = 16;
-    localparam int unsigned TB_TVM_MATRIX_N_TILE = 8;
+    localparam int unsigned TB_TVM_MATRIX_M_TILE = 16;
+    localparam int unsigned TB_TVM_MATRIX_N_TILE = 16;
 `elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
     localparam int unsigned TB_L1_BYTES = 1 << 20;
     localparam int unsigned TB_SYSTEM_MEMORY_BYTES = 1 << 21;
@@ -217,7 +217,7 @@ module tb_npu_single_core;
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
     localparam int unsigned TB_TRANSFORMER_BATCHES = 512;
     localparam int unsigned TB_TRANSFORMER_WEIGHTS = 65600;
-    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 65536;
+    localparam int unsigned TB_TRANSFORMER_INPUT_BYTES = 131072;
     localparam int unsigned TB_TRANSFORMER_OUTPUT_BYTES = 16384;
     localparam int unsigned TB_TRANSFORMER_LOGITS_BYTES = 512;
 `elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
@@ -568,13 +568,28 @@ module tb_npu_single_core;
                         dut.u_complex_engine.u_controller.state_q
                     ] + 1'b1;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
-                    .active_path_q == 3'd3)
+                    .active_path_q == 3'd3) begin
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
-                if (dut.u_matrix_vector_engine.u_matrix_engine
-                    .active_path_q == 3'd3)
+                    perf_outer_state_cycles_q[
+                        5'(dut.u_matrix_vector_engine.u_matrix_engine
+                            .g_outer_engine
+                            .u_multi_dtype_outer_engine
+                            .u_controller.state_q)
+                    ] <= perf_outer_state_cycles_q[
+                        5'(dut.u_matrix_vector_engine.u_matrix_engine
+                            .g_outer_engine
+                            .u_multi_dtype_outer_engine
+                            .u_controller.state_q)
+                    ] + 1'b1;
+                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                        .g_outer_engine
+                        .u_multi_dtype_outer_engine.compute_step)
+                        perf_outer_mac_cycles_q <=
+                            perf_outer_mac_cycles_q + 1'b1;
                     perf_direct_array_task_cycles_q <=
                         perf_direct_array_task_cycles_q + 1'b1;
+                end
                 if (dut.u_matrix_vector_engine.u_matrix_engine
                     .g_outer_engine.u_multi_dtype_outer_engine
                     .compute_step) begin
@@ -941,17 +956,41 @@ module tb_npu_single_core;
         input int unsigned inner,
         input int unsigned column
     );
+        return
+            (column / TB_TVM_MATRIX_N_TILE) *
+                ((TB_TVM_MATRIX_INNER + 3) / 4) * 64 +
+            (inner / 4) * 64 +
+            (inner % 4) * TB_TVM_MATRIX_N_TILE +
+            (column % TB_TVM_MATRIX_N_TILE);
+    endfunction
+
+    function automatic int unsigned tvm_matrix_a_packed_index(
+        input int unsigned row,
+        input int unsigned inner
+    );
+        return (
+            (row / TB_TVM_MATRIX_M_TILE) *
+            ((TB_TVM_MATRIX_INNER + 3) / 4) * 128
+        ) + (
+            (inner / 4) * 128
+        ) + (
+            (row % TB_TVM_MATRIX_M_TILE) * 8
+        ) + (inner % 4);
+    endfunction
+
+    function automatic int unsigned tvm_matrix_c_packed_offset(
+        input int unsigned row,
+        input int unsigned column
+    );
         return (
             (
-                (
-                    (inner / TB_TVM_MATRIX_K_TILE) *
-                    (TB_TVM_MATRIX_COLUMNS / TB_TVM_MATRIX_N_TILE)
-                ) +
-                (column / TB_TVM_MATRIX_N_TILE)
-            ) * TB_TVM_MATRIX_K_TILE +
-            (inner % TB_TVM_MATRIX_K_TILE)
-        ) * TB_TVM_MATRIX_N_TILE +
-        (column % TB_TVM_MATRIX_N_TILE);
+                (row / TB_TVM_MATRIX_M_TILE) *
+                (TB_TVM_MATRIX_COLUMNS / TB_TVM_MATRIX_N_TILE)
+            ) + (column / TB_TVM_MATRIX_N_TILE)
+        ) * 1024 +
+        ((column % TB_TVM_MATRIX_N_TILE) / 2) * 128 +
+        (row % TB_TVM_MATRIX_M_TILE) * 8 +
+        (column % 2) * 4;
     endfunction
 
     task automatic check_tvm_large_matrix_dpi_element(
@@ -963,6 +1002,7 @@ module tb_npu_single_core;
         int dpi_accumulator;
         int dpi_lhs;
         int dpi_rhs;
+        int unsigned packed_input_index;
         int dpi_value;
         int unsigned packed_weight_index;
         int unsigned output_index;
@@ -975,6 +1015,7 @@ module tb_npu_single_core;
         for (int unsigned inner = 0;
              inner < TB_TVM_MATRIX_INNER;
              inner++) begin
+            packed_input_index = tvm_matrix_a_packed_index(row, inner);
             packed_weight_index = tvm_matrix_b_packed_index(
                 inner, column
             );
@@ -983,9 +1024,9 @@ module tb_npu_single_core;
                   "TVM Matrix-B packed weight index is outside the constant tensor");
             dpi_lhs = $signed({
                 {24{transformer_input[
-                    row * TB_TVM_MATRIX_INNER + inner
+                    packed_input_index
                 ][7]}},
-                transformer_input[row * TB_TVM_MATRIX_INNER + inner]
+                transformer_input[packed_input_index]
             });
             dpi_rhs = $signed({
                 {24{transformer_weights[packed_weight_index][7]}},
@@ -998,7 +1039,7 @@ module tb_npu_single_core;
             );
         end
 
-        output_index = row * TB_TVM_MATRIX_COLUMNS + column;
+        output_index = tvm_matrix_c_packed_offset(row, column) / 4;
         dpi_expected_word = {
             transformer_expected[output_index * 4 + 3],
             transformer_expected[output_index * 4 + 2],
@@ -1017,12 +1058,13 @@ module tb_npu_single_core;
         end
 
         if (check_memory_output) begin
-            output_word_offset = (longint'(output_index) >> 1) * 8;
+            output_word_offset = tvm_matrix_c_packed_offset(row, column);
+            output_word_offset = (output_word_offset >> 3) << 3;
             dpi_output_word64 = u_system_memory.read_u64(
                 output_memory_base + output_word_offset
             );
             dpi_output_word = dpi_output_word64[
-                (output_index[0] * 32) +: 32
+                (column[0] * 32) +: 32
             ];
             dpi_value = $signed(dpi_output_word);
             if (dpi_value != dpi_accumulator) begin
@@ -1314,6 +1356,22 @@ module tb_npu_single_core;
             64'(TB_BATCH_FENCE_TIMEOUT),
             fence_result
         );
+        if (fence_result[7:0] != NPU_STATUS_SUCCESS) begin
+            $display(
+                "TB_TRANSFORMER_FENCE_FAILURE offset=%0d count=%0d status=%0h",
+                command_offset, command_count, fence_result[7:0]
+            );
+            for (int unsigned index = 0; index < command_count; index++) begin
+                command_id = transformer_command_id(
+                    transformer_commands[command_offset + index]
+                );
+                query_task(command_id, 3'd0, task_status);
+                $display(
+                    "TB_TRANSFORMER_TASK_FAILURE command_id=%0d state=%0d status=%0h raw=%016h",
+                    command_id, task_status[3:0], task_status[11:4], task_status
+                );
+            end
+        end
         check(fence_result[7:0] == NPU_STATUS_SUCCESS,
               "Transformer batch FENCE returned a failure");
         for (int unsigned index = 0; index < command_count; index++) begin
@@ -1624,8 +1682,9 @@ module tb_npu_single_core;
               (tvm_matrix_cols >= 1),
               "TVM model fixture dimensions are incorrect");
 `elsif NPU_TVM_LARGE_MATRIX_E2E
-        check((command_count >= 2000) && (batch_count >= 1) &&
-              (weight_bytes == 65600) && (input_bytes == 65536) &&
+        check((command_count >= 50) && (command_count <= 64) &&
+              (batch_count >= 1) && (batch_count <= 8) &&
+              (weight_bytes == 65600) && (input_bytes == 131072) &&
               (output_bytes == 16384) && (logits_bytes == 512),
               "TVM large-matrix fixture dimensions are incorrect");
 `elsif NPU_LARGE_MATRIX_TRANSFORMER_E2E
@@ -1887,10 +1946,15 @@ module tb_npu_single_core;
             end
             actual_output_byte =
                 actual_output_word[(output_index % 8)*8 +: 8];
-            check(
-                actual_output_byte == transformer_expected[output_index],
-                "large Transformer encoder output byte is incorrect"
-            );
+            if (actual_output_byte != transformer_expected[output_index]) begin
+                $fatal(
+                    1,
+                    "large Transformer encoder output mismatch byte=%0d expected=%0h actual=%0h",
+                    output_index,
+                    transformer_expected[output_index],
+                    actual_output_byte
+                );
+            end
             actual_probe_hash =
                 (actual_probe_hash ^ 64'(actual_output_byte)) *
                 64'h00000100000001b3;
@@ -2335,16 +2399,17 @@ module tb_npu_single_core;
             "TB_LARGE_TRANSFORMER_PERF_OUTER idle=%0d start_tile=%0d load=%0d load_drain=%0d mac=%0d epilogue=%0d c_read_req=%0d c_read_rsp=%0d c_write_req=%0d c_write_rsp=%0d next_tile=%0d done=%0d",
             perf_outer_state_cycles_q[0],
             perf_outer_state_cycles_q[1],
-            perf_outer_state_cycles_q[2],
-            perf_outer_state_cycles_q[3],
+            perf_outer_state_cycles_q[3] +
+                perf_outer_state_cycles_q[4],
+            perf_outer_state_cycles_q[6],
             perf_outer_mac_cycles_q,
             perf_outer_state_cycles_q[7],
+            perf_outer_state_cycles_q[2],
+            64'd0,
             perf_outer_state_cycles_q[8],
             perf_outer_state_cycles_q[9],
-            perf_outer_state_cycles_q[10],
-            perf_outer_state_cycles_q[11],
-            perf_outer_state_cycles_q[12],
-            perf_outer_state_cycles_q[13]
+            64'd0,
+            perf_outer_state_cycles_q[10]
         );
         $display(
             "TB_LARGE_TRANSFORMER_PERF_EPILOGUE src2_req=%0d src2_rsp=%0d bias_req=%0d bias_rsp=%0d requant_req=%0d requant_rsp=%0d epilogue=%0d ep_mul=%0d ep_shift=%0d ep_clip=%0d rmw_req=%0d rmw_rsp=%0d write_req=%0d write_rsp=%0d done=%0d",

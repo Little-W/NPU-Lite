@@ -1,6 +1,6 @@
 # Qwen3-0.6B INT8 推理测试
 
-该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。线性层沿 K 轴分成 32 元素整数转换组；每组输入激活按对称 per-tensor scale 转换为 INT8，模型权重按输出通道分别使用对称 scale 转换为 INT8。TVM Relax 自动划分每种静态分组 MatMul，后端再把同一线性层的分组合并为一个静态 NPU 程序；模型编译器生成分块命令，C11 驱动将命令提交给 CModel。Matrix 输出为 INT32，Host 按当前组输入 scale 与各输出通道权重 scale 的乘积恢复为 FP32，再对各 K 组求和，供后续不在 NPU 指令集内的步骤使用。
+该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。每个完整线性层共用一个覆盖全部 K 轴的对称激活 scale，模型权重按输出通道分别使用对称 scale 转换为 INT8。TVM Relax 为整个静态 MatMul 生成一个 NPU Linear 计划，模型编译器再在计划内部按 M、N、K 分块并复用 L1BUF 数据，C11 驱动将命令提交给 CModel。Matrix 输出为 INT32，Host 按激活 scale 与各输出通道权重 scale 的乘积恢复为 FP32，供后续尚未进入 NPU 子图的步骤使用。
 
 Host 负责 tokenizer、Embedding Gather、RMSNorm、RoPE、因果 Attention、KV Head 复用、采样和词表分块。Qwen3-0.6B 的隐藏宽度为 1024，超过单条 NORM 的 256 元素上限，因此该测试不得把 RMSNorm 标记为 NPU 任务。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 

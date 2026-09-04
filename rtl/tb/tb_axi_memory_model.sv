@@ -3,7 +3,8 @@
 module tb_axi_memory_model #(
     parameter int unsigned AXI_ID_W = 8,
     parameter int unsigned AXI_ADDR_W = 40,
-    parameter int unsigned MEM_BYTES = 1 << 18
+    parameter int unsigned MEM_BYTES = 1 << 18,
+    parameter int unsigned EXTERNAL_LATENCY_CYCLES = 5
 ) (
     input  logic                       clk_i,
     input  logic                       reset_n,
@@ -62,6 +63,8 @@ module tb_axi_memory_model #(
     localparam int unsigned MEM_WORDS = MEM_BYTES / 8;
     localparam int unsigned MEM_INDEX_W =
         MEM_WORDS > 1 ? $clog2(MEM_WORDS) : 1;
+    localparam int unsigned DELAY_W =
+        $clog2(EXTERNAL_LATENCY_CYCLES + 3);
 
     logic [63:0] mem [0:MEM_WORDS-1];
     logic [31:0] cycle_count_q;
@@ -74,9 +77,11 @@ module tb_axi_memory_model #(
     logic [63:0] w_hold_data_q;
     logic [7:0] w_hold_strb_q;
     logic w_hold_error_q;
+    logic write_pending_q;
+    logic [DELAY_W-1:0] write_delay_q;
 
     logic read_pending_q;
-    logic [1:0] read_delay_q;
+    logic [DELAY_W-1:0] read_delay_q;
     logic [AXI_ID_W-1:0] read_id_q;
     logic [AXI_ADDR_W-1:0] read_addr_q;
     logic read_error_q;
@@ -169,13 +174,18 @@ module tb_axi_memory_model #(
         (AXI_ADDR_W + 1)'(7);
 
     assign s_axi_awready_o =
-        reset_n && !aw_hold_valid_q && !s_axi_bvalid_o && aw_gate;
+        reset_n && !aw_hold_valid_q && !write_pending_q &&
+        !s_axi_bvalid_o && aw_gate;
     assign s_axi_wready_o =
-        reset_n && !w_hold_valid_q && !s_axi_bvalid_o && w_gate;
+        reset_n && !w_hold_valid_q && !write_pending_q &&
+        !s_axi_bvalid_o && w_gate;
     assign s_axi_arready_o =
         reset_n && !read_pending_q && !s_axi_rvalid_o && ar_gate;
 
-    always_ff @(posedge clk_i or negedge reset_n) begin
+    // The testbench preload tasks and the bus process both update the memory
+    // array.  Use a procedural always block so VCS accepts those two
+    // testbench access mechanisms; the clocked behavior is unchanged.
+    always @(posedge clk_i or negedge reset_n) begin
         if (!reset_n) begin
             cycle_count_q <= 32'd0;
             aw_hold_valid_q <= 1'b0;
@@ -186,8 +196,10 @@ module tb_axi_memory_model #(
             w_hold_data_q <= 64'd0;
             w_hold_strb_q <= 8'd0;
             w_hold_error_q <= 1'b0;
+            write_pending_q <= 1'b0;
+            write_delay_q <= '0;
             read_pending_q <= 1'b0;
-            read_delay_q <= 2'd0;
+            read_delay_q <= '0;
             read_id_q <= '0;
             read_addr_q <= '0;
             read_error_q <= 1'b0;
@@ -217,7 +229,7 @@ module tb_axi_memory_model #(
                     read_beats_remaining_q <=
                         read_beats_remaining_q - 1'b1;
                     read_addr_q <= read_addr_q + AXI_ADDR_W'(8);
-                    read_delay_q <= 2'd0;
+                    read_delay_q <= '0;
                     read_pending_q <= 1'b1;
                 end else begin
                     read_beats_remaining_q <= 9'd0;
@@ -237,12 +249,16 @@ module tb_axi_memory_model #(
                 w_hold_error_q <= w_format_error;
             end
 
-            if (aw_hold_valid_q && w_hold_valid_q && !s_axi_bvalid_o) begin
+            if (
+                aw_hold_valid_q && w_hold_valid_q &&
+                !write_pending_q && !s_axi_bvalid_o
+            ) begin
                 s_axi_bid_o <= aw_hold_id_q;
                 s_axi_bresp_o <=
                     (aw_hold_error_q || w_hold_error_q) ?
                     AXI_RESP_SLVERR : AXI_RESP_OKAY;
-                s_axi_bvalid_o <= 1'b1;
+                write_pending_q <= 1'b1;
+                write_delay_q <= DELAY_W'(EXTERNAL_LATENCY_CYCLES);
                 if (aw_hold_error_q || w_hold_error_q) begin
                     protocol_error_o <= 1'b1;
                 end else begin
@@ -261,9 +277,21 @@ module tb_axi_memory_model #(
                 w_hold_valid_q <= 1'b0;
             end
 
+            if (write_pending_q && !s_axi_bvalid_o) begin
+                if (write_delay_q != '0) begin
+                    write_delay_q <= write_delay_q - 1'b1;
+                end else begin
+                    s_axi_bvalid_o <= 1'b1;
+                    write_pending_q <= 1'b0;
+                end
+            end
+
             if (s_axi_arvalid_i && s_axi_arready_o) begin
                 read_pending_q <= 1'b1;
-                read_delay_q <= backpressure_enable_i ? 2'd2 : 2'd0;
+                read_delay_q <= DELAY_W'(
+                    EXTERNAL_LATENCY_CYCLES +
+                    (backpressure_enable_i ? 2 : 0)
+                );
                 read_id_q <= s_axi_arid_i;
                 read_addr_q <= s_axi_araddr_i;
                 read_error_q <= ar_format_error;
@@ -272,7 +300,7 @@ module tb_axi_memory_model #(
             end
 
             if (read_pending_q && !s_axi_rvalid_o) begin
-                if (read_delay_q != 2'd0) begin
+                if (read_delay_q != '0) begin
                     read_delay_q <= read_delay_q - 1'b1;
                 end else begin
                     s_axi_rid_o <= read_id_q;

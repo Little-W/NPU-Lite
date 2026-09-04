@@ -2,11 +2,11 @@
 """Schedule system-memory transfers for models that do not fit in L1.
 
 The high-level compiler first lowers operators with logical L1 addresses.  This
-module replaces compute operands with a task-local physical L1 allocation and
-inserts DMA reads and writes around each compute task.  Existing DMA work runs
-between relocatable system-memory regions.  Tensor contents are therefore
-preserved while the same small set of L1 addresses can be reused by later
-tasks.
+module gives lowered staging tensors a lifetime-based physical L1 allocation,
+so an output-block group keeps its A, B, and C blocks resident across all of
+the group's compute tasks.  Existing staging DMA work is rewritten directly
+between the tensor's relocatable system-memory region and that resident L1
+allocation.  Non-staging operands use a small task-local scratch area.
 
 Keeping this pass independent from ``npu_model_compiler`` avoids another large
 section in that module.  The pass uses the public attributes of TensorInfo,
@@ -49,6 +49,14 @@ class SegmentUse:
 class MemoryScheduleResult:
     tasks: tuple[Any, ...]
     metadata: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ResidentAllocation:
+    segment: LogicalSegment
+    l1_addr: int
+    first_task: int
+    last_task: int
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -138,11 +146,36 @@ def _task_reference_element_count(task: Any, key: str) -> int | None:
     return None
 
 
+def _task_dma_reference_byte_count(task: Any, key: str) -> int | None:
+    if task.engine != "dma" or key not in ("src0", "dst"):
+        return None
+    fields = task.descriptor.get("dma", {})
+    if not isinstance(fields, Mapping):
+        return None
+    if task.opcode in ("PACK", "SPLIT"):
+        count = _positive_descriptor_integer(fields.get("segment_count"))
+        segment_bytes = _positive_descriptor_integer(
+            fields.get("segment_bytes")
+        )
+        stride = _positive_descriptor_integer(fields.get("segment_stride"))
+        if count is None or segment_bytes is None or stride is None:
+            return None
+        contiguous = count * segment_bytes
+        spaced = (count - 1) * stride + segment_bytes
+        if task.opcode == "PACK":
+            return spaced if key == "src0" else contiguous
+        return contiguous if key == "src0" else spaced
+    return None
+
+
 def _task_reference_byte_count(
     task: Any,
     key: str,
     dtype: str,
 ) -> int | None:
+    dma_bytes = _task_dma_reference_byte_count(task, key)
+    if dma_bytes is not None:
+        return dma_bytes
     elements = _task_reference_element_count(task, key)
     if elements is None:
         return None
@@ -302,6 +335,8 @@ def _allocate_task_segments(
         and task.opcode == "NORM"
         and str(task.descriptor["complex"].get("function", "layernorm")).lower()
         == "layernorm"
+        and "src1" in key_segments
+        and "src2" in key_segments
     ):
         gamma = key_segments["src1"]
         beta = key_segments["src2"]
@@ -398,6 +433,7 @@ def _transfer_task(
     load: bool,
     previous: str | None,
     high_level_node: str,
+    ordered_serial: bool = True,
 ) -> Any:
     l1_reference = _l1_reference(
         segment,
@@ -435,8 +471,12 @@ def _transfer_task(
                 "max_outstanding": 8,
             },
         },
-        flags={"ordered": True},
-        extra_after=() if previous is None else (previous,),
+        flags={"ordered": True} if ordered_serial else {},
+        extra_after=(
+            (() if previous is None else (previous,))
+            if ordered_serial
+            else ()
+        ),
         high_level_node=high_level_node,
     )
 
@@ -477,6 +517,255 @@ def _rewrite_task(
         descriptor=descriptor,
         flags={**task.flags, "ordered": True},
         extra_after=() if previous is None else (previous,),
+    )
+
+
+def _merge_free_ranges(
+    ranges: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for address, size in sorted(ranges):
+        if size <= 0:
+            continue
+        if merged and merged[-1][0] + merged[-1][1] == address:
+            previous_address, previous_size = merged[-1]
+            merged[-1] = (previous_address, previous_size + size)
+        else:
+            merged.append((address, size))
+    return merged
+
+
+def _allocate_working_set(
+    tasks: Sequence[Any],
+    tensors: Mapping[str, Any],
+    *,
+    l1_base: int,
+    l1_limit: int,
+) -> tuple[
+    dict[str, ResidentAllocation],
+    dict[int, dict[LogicalSegment, SegmentUse]],
+    int,
+    dict[int, set[str]],
+]:
+    """Linear-scan allocate resident tensors and one-cycle scratch bundles."""
+
+    lifetimes: dict[str, list[int]] = {}
+    scratch_inputs: dict[
+        int, tuple[Any, dict[str, SegmentUse], dict[str, LogicalSegment], int]
+    ] = {}
+    for task_index, task in enumerate(tasks):
+        for name in (*task.reads, *task.writes):
+            tensor = tensors.get(name)
+            if tensor is None or tensor.kind != "internal":
+                continue
+            lifetime = lifetimes.setdefault(name, [task_index, task_index])
+            lifetime[0] = min(lifetime[0], task_index)
+            lifetime[1] = max(lifetime[1], task_index)
+
+        if task.engine == "dma":
+            continue
+        raw_uses, key_segments = _task_segment_uses(task, tensors)
+        scratch_raw_uses = {
+            name: use
+            for name, use in raw_uses.items()
+            if tensors[use.segment.tensor_name].kind != "internal"
+        }
+        scratch_key_segments = {
+            key: segment
+            for key, segment in key_segments.items()
+            if tensors[segment.tensor_name].kind != "internal"
+        }
+        scratch_end, _uses = _allocate_task_segments(
+            task,
+            scratch_raw_uses,
+            scratch_key_segments,
+            l1_base=0,
+            l1_limit=1 << 62,
+        )
+        scratch_inputs[task_index] = (
+            task,
+            scratch_raw_uses,
+            scratch_key_segments,
+            _align_up(scratch_end, 256),
+        )
+
+    requests: list[tuple[int, int, str, int, int]] = []
+    for name, (first_task, last_task) in lifetimes.items():
+        tensor = tensors[name]
+        requests.append(
+            (
+                first_task,
+                last_task,
+                f"tensor:{name}",
+                int(tensor.storage_bytes),
+                256 if tensor.layout == "matrix_b" else 64,
+            )
+        )
+    for task_index, (_task, _raw, _keys, size) in scratch_inputs.items():
+        if size:
+            requests.append(
+                (task_index, task_index, f"scratch:{task_index}", size, 256)
+            )
+
+    cursor = _align_up(l1_base, 256)
+    active: list[tuple[int, str, int, int]] = []
+    free_ranges: list[tuple[int, int]] = []
+    request_addresses: dict[str, int] = {}
+    address_owners: dict[int, set[str]] = {}
+
+    for first_task, last_task, key, size, alignment in sorted(
+        requests,
+        key=lambda item: (item[0], 0 if item[2].startswith("tensor:") else 1, item[2]),
+    ):
+        still_active: list[tuple[int, str, int, int]] = []
+        for active_last, active_key, address, active_size in active:
+            if active_last < first_task:
+                free_ranges.append((address, active_size))
+            else:
+                still_active.append(
+                    (active_last, active_key, address, active_size)
+                )
+        active = still_active
+        free_ranges = _merge_free_ranges(free_ranges)
+
+        selected_index: int | None = None
+        selected_address = 0
+        selected_waste = 0
+        for index, (free_address, free_size) in enumerate(free_ranges):
+            address = _align_up(free_address, alignment)
+            end = address + size
+            if end > free_address + free_size:
+                continue
+            waste = free_size - size
+            if selected_index is None or waste < selected_waste:
+                selected_index = index
+                selected_address = address
+                selected_waste = waste
+
+        if selected_index is None:
+            selected_address = _align_up(cursor, alignment)
+            end = selected_address + size
+            if end > l1_limit:
+                raise L1MemoryScheduleError(
+                    "resident L1 working set needs at least "
+                    f"0x{end - _align_up(l1_base, 256):x} bytes; "
+                    f"0x{max(0, l1_limit - _align_up(l1_base, 256)):x} "
+                    "bytes are available"
+                )
+            cursor = end
+        else:
+            free_address, free_size = free_ranges.pop(selected_index)
+            free_end = free_address + free_size
+            if free_address < selected_address:
+                free_ranges.append(
+                    (free_address, selected_address - free_address)
+                )
+            selected_end = selected_address + size
+            if selected_end < free_end:
+                free_ranges.append((selected_end, free_end - selected_end))
+            free_ranges = _merge_free_ranges(free_ranges)
+
+        request_addresses[key] = selected_address
+        address_owners.setdefault(selected_address, set()).add(key)
+        active.append((last_task, key, selected_address, size))
+
+    allocations: dict[str, ResidentAllocation] = {}
+    for name, (first_task, last_task) in lifetimes.items():
+        tensor = tensors[name]
+        size = int(tensor.storage_bytes)
+        segment = LogicalSegment(
+            tensor_name=name,
+            byte_offset=0,
+            byte_count=size,
+            dtype=tensor.dtype,
+            layout=tensor.layout,
+        )
+        allocations[name] = ResidentAllocation(
+            segment=segment,
+            l1_addr=request_addresses[f"tensor:{name}"],
+            first_task=first_task,
+            last_task=last_task,
+        )
+
+    scratch_uses: dict[int, dict[LogicalSegment, SegmentUse]] = {}
+    for task_index, (task, raw_uses, key_segments, size) in scratch_inputs.items():
+        if not size:
+            scratch_uses[task_index] = {}
+            continue
+        address = request_addresses[f"scratch:{task_index}"]
+        _end, uses = _allocate_task_segments(
+            task,
+            raw_uses,
+            key_segments,
+            l1_base=address,
+            l1_limit=address + size,
+        )
+        scratch_uses[task_index] = uses
+
+    return allocations, scratch_uses, cursor, address_owners
+
+
+def _resident_use(allocation: ResidentAllocation) -> SegmentUse:
+    return SegmentUse(
+        segment=allocation.segment,
+        read=True,
+        write=True,
+        l1_addr=allocation.l1_addr,
+    )
+
+
+def _rewrite_task_with_residency(
+    task: Any,
+    tensors: Mapping[str, Any],
+    key_segments: Mapping[str, LogicalSegment],
+    scratch_uses: Mapping[LogicalSegment, SegmentUse],
+    resident: Mapping[str, ResidentAllocation],
+    *,
+    previous: str | None,
+    ordered_serial: bool = True,
+) -> Any:
+    descriptor = copy.deepcopy(task.descriptor)
+    common = descriptor.get("common", {})
+    for key, segment in key_segments.items():
+        original = common[key]
+        if isinstance(original, str):
+            reference_offset = segment.byte_offset
+        else:
+            tensor, reference_offset = _reference_tensor(
+                original,
+                tensors,
+                location=f"task {task.name}.{key}",
+            )
+            if tensor.name != segment.tensor_name:
+                raise L1MemoryScheduleError(
+                    f"task {task.name}.{key}: tensor changed during rewrite"
+                )
+        allocation = resident.get(segment.tensor_name)
+        if allocation is not None:
+            common[key] = _l1_reference(
+                allocation.segment,
+                _resident_use(allocation),
+                reference_offset=reference_offset,
+            )
+        else:
+            common[key] = _l1_reference(
+                segment,
+                scratch_uses[segment],
+                reference_offset=reference_offset,
+            )
+    descriptor["common"] = common
+    return replace(
+        task,
+        descriptor=descriptor,
+        flags={
+            **task.flags,
+            **({"ordered": True} if ordered_serial else {}),
+        },
+        extra_after=(
+            (() if previous is None else (previous,))
+            if ordered_serial
+            else task.extra_after
+        ),
     )
 
 
@@ -692,18 +981,21 @@ def _prepare_local_psum_sequences(
     return result, roles, stable_count, fallback_count
 
 
-def _rewrite_dma_to_system(
+def _rewrite_dma_for_working_set(
     task: Any,
     tensors: Mapping[str, Any],
+    resident: Mapping[str, ResidentAllocation],
     *,
     previous: str | None,
-) -> Any:
+    ordered_serial: bool = True,
+) -> tuple[Any, bool]:
     if task.opcode in ("GATHER_ND", "SCATTER_ND"):
         raise L1MemoryScheduleError(
             f"DMA opcode {task.opcode!r} requires an L1 index operand"
         )
     descriptor = copy.deepcopy(task.descriptor)
     common = descriptor.get("common", {})
+    uses_l1 = False
     for key in REFERENCE_KEYS:
         if key not in common:
             continue
@@ -712,13 +1004,7 @@ def _rewrite_dma_to_system(
             tensors,
             location=f"task {task.name}.{key}",
         )
-        if tensor.ddr_region is None or tensor.ddr_offset is None:
-            raise L1MemoryScheduleError(
-                f"tensor {tensor.name!r} has no system-memory backing"
-            )
-        byte_count = _task_reference_byte_count(
-            task, key, tensor.dtype
-        )
+        byte_count = _task_reference_byte_count(task, key, tensor.dtype)
         if byte_count is None:
             byte_count = int(tensor.storage_bytes) - byte_offset
         if (
@@ -726,24 +1012,56 @@ def _rewrite_dma_to_system(
             or byte_offset + byte_count > int(tensor.storage_bytes)
         ):
             raise L1MemoryScheduleError(
-                f"task {task.name}.{key}: bytes 0x{byte_offset:x}.."
-                f"0x{byte_offset + byte_count:x} exceed tensor "
-                f"{tensor.name!r} size 0x{int(tensor.storage_bytes):x}"
+                f"task {task.name}.{key}: invalid tensor reference"
             )
-        common[key] = {
-            "addr": int(tensor.ddr_offset) + byte_offset,
-            "space": "ddr",
-            "base_select": tensor.ddr_region,
-            "dtype": tensor.dtype,
-            "region_bytes": byte_count,
-        }
+        allocation = resident.get(tensor.name)
+        if allocation is not None:
+            common[key] = _l1_reference(
+                allocation.segment,
+                _resident_use(allocation),
+                reference_offset=byte_offset,
+            )
+            uses_l1 = True
+        else:
+            segment = LogicalSegment(
+                tensor_name=tensor.name,
+                byte_offset=byte_offset,
+                byte_count=byte_count,
+                dtype=tensor.dtype,
+                layout=tensor.layout,
+            )
+            common[key] = _system_reference(tensor, segment)
     descriptor["common"] = common
-    return replace(
-        task,
-        descriptor=descriptor,
-        flags={**task.flags, "ordered": True},
-        extra_after=() if previous is None else (previous,),
+    return (
+        replace(
+            task,
+            descriptor=descriptor,
+            flags={
+                **task.flags,
+                **({"ordered": True} if ordered_serial else {}),
+            },
+            extra_after=(
+                (() if previous is None else (previous,))
+                if ordered_serial
+                else task.extra_after
+            ),
+        ),
+        uses_l1,
     )
+
+
+def _rewrite_dma_to_system(
+    task: Any,
+    tensors: Mapping[str, Any],
+    *,
+    previous: str | None,
+) -> Any:
+    """Compatibility helper for tests that require both endpoints in DDR."""
+
+    rewritten, _uses_l1 = _rewrite_dma_for_working_set(
+        task, tensors, {}, previous=previous, ordered_serial=True
+    )
+    return rewritten
 
 
 def schedule_finite_l1(
@@ -752,88 +1070,91 @@ def schedule_finite_l1(
     target: Any,
     output_names: Sequence[str],
 ) -> MemoryScheduleResult:
-    """Insert task-local DMA transfers and assign physical L1 addresses."""
+    """Keep lowered working sets resident and stream remaining operands."""
 
     if not tasks:
         raise L1MemoryScheduleError("cannot schedule an empty task list")
     task_type = type(tasks[0])
     (
         prepared_tasks,
-        local_psum_roles,
+        stable_sequences,
         stable_psum_count,
         fallback_psum_count,
-    ) = _prepare_local_psum_sequences(tasks, tensors, target)
+    ) = _analyze_local_psum_sequences(tasks)
+    local_psum_roles: dict[int, str] = {}
+    for sequence in stable_sequences:
+        for task_index in sequence:
+            opcode = prepared_tasks[task_index].opcode
+            local_psum_roles[task_index] = (
+                "zero"
+                if opcode == "GEMM_ZERO_LOCAL"
+                else "hold"
+                if opcode == "GEMM_ACCUM_HOLD"
+                else "final"
+            )
+    schedule_base = _align_up(int(target.l1_base), 256)
+    (
+        resident,
+        scratch_uses_by_task,
+        working_set_peak_end,
+        resident_address_owners,
+    ) = _allocate_working_set(
+        prepared_tasks,
+        tensors,
+        l1_base=int(target.l1_base),
+        l1_limit=int(target.l1_bytes),
+    )
     scheduled: list[Any] = []
     previous: str | None = None
     seen_loads: set[tuple[str, int, int]] = set()
-    address_owners: dict[int, set[tuple[str, int, int]]] = {}
+    address_owners: dict[int, set[tuple[str, int, int]]] = {
+        address: {(name, 0, 0) for name in names}
+        for address, names in resident_address_owners.items()
+    }
+    ordered_serial = any(
+        len(owners) > 1 for owners in resident_address_owners.values()
+    )
     load_count = 0
     reload_count = 0
     spill_count = 0
-    peak_end = _align_up(int(target.l1_base), 256)
+    peak_end = working_set_peak_end
     last_output_store: int | None = None
     direct_dma_count = 0
+    resident_dma_count = 0
 
     for task_index, task in enumerate(prepared_tasks):
         if task.engine == "dma":
-            rewritten_dma = _rewrite_dma_to_system(
+            rewritten_dma, uses_l1 = _rewrite_dma_for_working_set(
                 task,
                 tensors,
+                resident,
                 previous=previous,
+                ordered_serial=ordered_serial,
             )
             scheduled.append(rewritten_dma)
             previous = rewritten_dma.name
-            direct_dma_count += 1
+            if uses_l1:
+                resident_dma_count += 1
+            else:
+                direct_dma_count += 1
             if any(name in output_names for name in task.writes):
                 last_output_store = len(scheduled) - 1
             continue
         raw_uses, key_segments = _task_segment_uses(task, tensors)
-        try:
-            task_end, uses = _allocate_task_segments(
-                task,
-                raw_uses,
-                key_segments,
-                l1_base=int(target.l1_base),
-                l1_limit=int(target.l1_bytes),
-            )
-        except L1MemoryScheduleError:
-            if (
-                task.engine != "matrix"
-                or task.opcode
-                not in (
-                    "GEMM_ZERO_LOCAL",
-                    "GEMM_ACCUM_HOLD",
-                    "GEMM_ACCUM",
-                )
-            ):
-                raise
-            task_end, uses = _allocate_task_segments(
-                task,
-                raw_uses,
-                key_segments,
-                l1_base=int(target.l1_base),
-                l1_limit=int(target.l1_bytes),
-                stable_matrix_accumulator=False,
-            )
-        peak_end = max(peak_end, task_end)
+        uses = scratch_uses_by_task[task_index]
         local_psum_plan = local_psum_roles.get(task_index)
         if local_psum_plan is not None:
-            local_psum_role, expected_accumulator_addr = (
-                local_psum_plan
-            )
+            local_psum_role = local_psum_plan
             accumulator = key_segments.get("dst")
-            if accumulator is None or accumulator not in uses:
+            if accumulator is None:
                 raise L1MemoryScheduleError(
                     f"task {task.name!r} has no local accumulator"
                 )
-            accumulator_use = uses[accumulator]
-            if accumulator_use.l1_addr != expected_accumulator_addr:
-                raise L1MemoryScheduleError(
-                    f"task {task.name!r} moved its local accumulator"
-                )
-            accumulator_use.read = False
-            if local_psum_role != "final":
-                accumulator_use.write = False
+            accumulator_use = uses.get(accumulator)
+            if accumulator_use is not None:
+                accumulator_use.read = False
+                if local_psum_role != "final":
+                    accumulator_use.write = False
         for segment, use in uses.items():
             owner = (
                 segment.tensor_name,
@@ -868,6 +1189,7 @@ def schedule_finite_l1(
                 load=True,
                 previous=previous,
                 high_level_node=task.high_level_node,
+                ordered_serial=ordered_serial,
             )
             scheduled.append(transfer)
             previous = transfer.name
@@ -877,12 +1199,14 @@ def schedule_finite_l1(
             else:
                 load_count += 1
 
-        rewritten = _rewrite_task(
+        rewritten = _rewrite_task_with_residency(
             task,
             tensors,
             key_segments,
             uses,
+            resident,
             previous=previous,
+            ordered_serial=ordered_serial,
         )
         scheduled.append(rewritten)
         previous = rewritten.name
@@ -906,6 +1230,7 @@ def schedule_finite_l1(
                 load=False,
                 previous=previous,
                 high_level_node=task.high_level_node,
+                ordered_serial=ordered_serial,
             )
             scheduled.append(transfer)
             previous = transfer.name
@@ -923,20 +1248,26 @@ def schedule_finite_l1(
             },
         )
 
-    scratch_base = _align_up(int(target.l1_base), 256)
     reused_addresses = sum(
         1 for owners in address_owners.values() if len(owners) > 1
     )
     metadata = {
-        "mode": "task_streaming",
-        "execution_order": "ordered_instructions",
-        "l1_base": scratch_base,
+        "mode": "working_set_streaming",
+        "execution_order": (
+            "ordered_instructions"
+            if ordered_serial
+            else "dependency_scheduled"
+        ),
+        "l1_base": schedule_base,
         "l1_limit": int(target.l1_bytes),
-        "peak_l1_bytes": peak_end - scratch_base,
+        "peak_l1_bytes": peak_end - schedule_base,
+        "resident_working_set_bytes": peak_end - schedule_base,
+        "resident_tensor_count": len(resident),
         "load_task_count": load_count,
         "reload_task_count": reload_count,
         "spill_task_count": spill_count,
         "direct_system_dma_task_count": direct_dma_count,
+        "direct_l1_dma_task_count": resident_dma_count,
         "reused_l1_address_count": reused_addresses,
         "local_psum_stable_sequence_count": stable_psum_count,
         "local_psum_fallback_sequence_count": fallback_psum_count,

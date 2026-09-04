@@ -154,6 +154,7 @@ module npu_l1buf #(
 
   logic [PANEL_LANES-1:0] panel_lane_active;
   logic [PANEL_LANES*21-1:0] panel_lane_addr;
+  logic [16*BANK_W-1:0] panel_a_bank;
   logic [8*BANK_W-1:0] panel_b_bank;
   logic [PANEL_LANES-1:0] panel_lane_bad_align;
   logic [PANEL_LANES-1:0] panel_lane_bad_range;
@@ -188,7 +189,9 @@ module npu_l1buf #(
   logic panel_pending_q;
   logic panel_response_read_q;
   logic panel_response_int8_q;
+  logic panel_response_c_q;
   logic [2:0] panel_response_status_q;
+  logic [16*BANK_W-1:0] panel_response_a_bank_q;
   logic [8*BANK_W-1:0] panel_response_b_bank_q;
   logic [PANEL_LANES*64-1:0] panel_response_data;
   logic panel_request_protocol_error;
@@ -275,8 +278,10 @@ module npu_l1buf #(
   always_comb begin
     panel_lane_active = '0;
     panel_lane_addr = '0;
+    panel_a_bank = '0;
     panel_b_bank = '0;
-    if (panel_stage_write_q) begin
+    if (panel_stage_write_q ||
+        panel_stage_dtype_q == NPU_DTYPE_INT32) begin
       for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
         panel_lane_active[lane_idx] = 1'b1;
         panel_lane_addr[lane_idx*21 +: 21] =
@@ -321,18 +326,34 @@ module npu_l1buf #(
         panel_lane_bad_range[lane_idx] =
           panel_lane_addr[lane_idx*21 + 20] ||
           panel_lane_addr[lane_idx*21 +: 20] > 20'(L1_BYTES - 8);
-        panel_lane_bad_bank[lane_idx] =
-          panel_lane_addr[lane_idx*21 + 3 +: BANK_W] != BANK_W'(lane_idx);
+        /* A and C panels span sixteen consecutive 64-bit words.  A legal
+         * 64-byte base can begin at bank 0 or bank 8, so route each logical
+         * lane to the bank selected by its address instead of requiring
+         * lane zero to reside in bank zero.  The sixteen addresses remain
+         * a permutation of all banks and therefore retain full bandwidth. */
+        panel_a_bank[lane_idx*BANK_W +: BANK_W] =
+          panel_lane_addr[lane_idx*21 + 3 +: BANK_W];
+        panel_lane_bad_bank[lane_idx] = 1'b0;
         if (!(panel_lane_bad_align[lane_idx] ||
               panel_lane_bad_range[lane_idx] ||
               panel_lane_bad_bank[lane_idx])) begin
-          panel_bank_port_enable[lane_idx*2] = 1'b1;
-          panel_bank_port_write[lane_idx*2] = panel_stage_write_q;
-          panel_bank_port0_row[lane_idx*ROW_W +: ROW_W] =
+          panel_bank_port_enable[
+            panel_a_bank[lane_idx*BANK_W +: BANK_W]*2
+          ] = 1'b1;
+          panel_bank_port_write[
+            panel_a_bank[lane_idx*BANK_W +: BANK_W]*2
+          ] = panel_stage_write_q;
+          panel_bank_port0_row[
+            panel_a_bank[lane_idx*BANK_W +: BANK_W]*ROW_W +: ROW_W
+          ] =
             panel_lane_addr[lane_idx*21 + 7 +: ROW_W];
-          panel_bank_port0_wdata[lane_idx*64 +: 64] =
+          panel_bank_port0_wdata[
+            panel_a_bank[lane_idx*BANK_W +: BANK_W]*64 +: 64
+          ] =
             panel_stage_wdata_q[lane_idx*64 +: 64];
-          panel_bank_port0_wstrb[lane_idx*8 +: 8] = 8'hff;
+          panel_bank_port0_wstrb[
+            panel_a_bank[lane_idx*BANK_W +: BANK_W]*8 +: 8
+          ] = 8'hff;
         end
       end
     end
@@ -474,10 +495,13 @@ module npu_l1buf #(
     if (panel_response_read_q) begin
       for (int unsigned lane_idx = 0; lane_idx < 16; lane_idx++) begin
         panel_response_data[lane_idx*64 +: 64] =
-          bank_port0_rdata[lane_idx*64 +: 64];
+          bank_port0_rdata[
+            panel_response_a_bank_q[lane_idx*BANK_W +: BANK_W]*64 +: 64
+          ];
       end
       for (int unsigned lane_idx = 0; lane_idx < 8; lane_idx++) begin
-        if (panel_response_int8_q || lane_idx < 4) begin
+        if (!panel_response_c_q &&
+            (panel_response_int8_q || lane_idx < 4)) begin
           panel_response_data[(16 + lane_idx)*64 +: 64] =
             bank_port1_rdata[
               panel_response_b_bank_q[lane_idx*BANK_W +: BANK_W]*64 +: 64
@@ -514,7 +538,9 @@ module npu_l1buf #(
       panel_pending_q <= 1'b0;
       panel_response_read_q <= 1'b0;
       panel_response_int8_q <= 1'b0;
+      panel_response_c_q <= 1'b0;
       panel_response_status_q <= '0;
+      panel_response_a_bank_q <= '0;
       panel_response_b_bank_q <= '0;
       panel_stage_valid_q <= 1'b0;
       panel_stage_write_q <= 1'b0;
@@ -585,7 +611,9 @@ module npu_l1buf #(
         panel_pending_q <= 1'b1;
         panel_response_read_q <= !panel_stage_write_q;
         panel_response_int8_q <= panel_stage_dtype_q == NPU_DTYPE_INT8;
+        panel_response_c_q <= panel_stage_dtype_q == NPU_DTYPE_INT32;
         panel_response_status_q <= panel_request_status;
+        panel_response_a_bank_q <= panel_a_bank;
         panel_response_b_bank_q <= panel_b_bank;
       end
     end

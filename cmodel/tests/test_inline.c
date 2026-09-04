@@ -609,6 +609,7 @@ static int inline_test_direct_matrix(npu_model_t *model,
         NPU_STATUS_SUCCESS);
     TEST_CHECK(request.cmd.opcode == NPU_MATRIX_DIRECT_GEMM);
     TEST_CHECK(request.desc.matrix.direct_panel_layout == 1u);
+    TEST_CHECK(request.desc.matrix.direct_accumulate_c == 0u);
     TEST_CHECK(request.desc.matrix.m == direct_m);
     TEST_CHECK(request.desc.matrix.n == direct_n);
     TEST_CHECK(request.desc.matrix.k == direct_k);
@@ -663,6 +664,47 @@ static int inline_test_direct_matrix(npu_model_t *model,
                 ((uint32_t)inline_l1[address + 3u] << 24u);
             actual = (int32_t)raw;
             TEST_CHECK(actual == expected);
+        }
+    }
+
+    inline_payload_set(payload, 0u, 1u, 1u);
+    cmd = inline_command(
+        payload, 33u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.direct_accumulate_c == 1u);
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            model, request.cmd.opcode, &request.desc.matrix, &progress),
+        NPU_STATUS_SUCCESS);
+    for (row = 0u; row < direct_m; row++) {
+        for (col = 0u; col < direct_n; col++) {
+            int32_t expected = 0;
+            uint32_t address;
+            uint32_t raw;
+            int32_t actual;
+
+            for (k = 0u; k < direct_k; k++) {
+                int32_t a =
+                    (int32_t)((row * 3u + k * 5u + 1u) % 13u) - 6;
+                int32_t b =
+                    (int32_t)((k * 7u + col * 2u + 3u) % 11u) - 5;
+
+                expected += a * b;
+            }
+            address = direct_c_addr + (col / 2u) * 128u + row * 8u +
+                (col % 2u) * 4u;
+            raw = (uint32_t)inline_l1[address] |
+                ((uint32_t)inline_l1[address + 1u] << 8u) |
+                ((uint32_t)inline_l1[address + 2u] << 16u) |
+                ((uint32_t)inline_l1[address + 3u] << 24u);
+            actual = (int32_t)raw;
+            TEST_CHECK(actual == expected * 2);
         }
     }
     return 0;

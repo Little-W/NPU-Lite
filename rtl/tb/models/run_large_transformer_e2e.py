@@ -51,7 +51,7 @@ PROFILES = {
         input_bytes=256,
         probe_bytes=256,
         logits_bytes=64,
-        command_id_reuse=False,
+        command_id_reuse=True,
         parameters=230_672,
         tokens=4,
         width=64,
@@ -72,7 +72,7 @@ PROFILES = {
         input_bytes=128,
         probe_bytes=128,
         logits_bytes=32,
-        command_id_reuse=True,
+        command_id_reuse=False,
         parameters=1_000_720,
         tokens=2,
         width=64,
@@ -133,14 +133,14 @@ PROFILES = {
     ),
     "tvm_large_matrix": FixtureProfile(
         name="tvm_large_matrix",
-        command_minimum=2000,
-        command_capacity=8192,
-        batch_capacity=1024,
+        command_minimum=50,
+        command_capacity=64,
+        batch_capacity=8,
         weight_bytes=65600,
-        input_bytes=65536,
+        input_bytes=131072,
         probe_bytes=16384,
         logits_bytes=512,
-        command_id_reuse=True,
+        command_id_reuse=False,
         parameters=4194304,
         tokens=64,
         width=64,
@@ -167,6 +167,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run", type=Path)
     parser.add_argument("--perf-report", type=Path)
     parser.add_argument("--dpi-reference-only", action="store_true")
+    parser.add_argument("--vcs-lxc", action="store_true")
+    parser.add_argument("--vcs-lxc-name", default="almalinux8")
+    parser.add_argument("--vcs-lxc-user", default="yusen")
     return parser.parse_args(argv)
 
 
@@ -454,12 +457,33 @@ def validate_fixture(
                 f"{previous[2]} and {current[2]} regions overlap"
             )
 
-    for name, address_key, bytes_key, region_name in (
-        ("weights", "weight_ddr", "weight_bytes", "weight"),
-        ("input", "input_ddr", "input_bytes", "input"),
-        ("encoder output", "probe_ddr", "probe_bytes", "output"),
-        ("logits output", "logits_ddr", "logits_bytes", "output"),
-    ):
+    tensor_regions = (
+        (
+            "weights",
+            "weight_ddr",
+            "weight_bytes",
+            "weight",
+        ),
+        (
+            "input",
+            "input_ddr",
+            "input_bytes",
+            "work" if profile.name == "tvm_large_matrix" else "input",
+        ),
+        (
+            "encoder output",
+            "probe_ddr",
+            "probe_bytes",
+            "work" if profile.name == "tvm_large_matrix" else "output",
+        ),
+        (
+            "logits output",
+            "logits_ddr",
+            "logits_bytes",
+            "work" if profile.name == "tvm_large_matrix" else "output",
+        ),
+    )
+    for name, address_key, bytes_key, region_name in tensor_regions:
         address = int(manifest[address_key])
         byte_count = int(manifest[bytes_key])
         region_begin, region_end = region_by_name[region_name]
@@ -760,6 +784,33 @@ def build_performance_report(
         )
     )
     estimated_macs = profile.estimated_macs
+    outer_shared_mac_slots = outer["mac"] * 64
+    outer_shared_mac_utilization = safe_ratio(
+        estimated_macs, outer_shared_mac_slots
+    )
+    direct_array_mac_slots = pe_array["available_pe_slots"] * 4
+    direct_array_mac_slot_utilization = safe_ratio(
+        estimated_macs, direct_array_mac_slots
+    )
+    if profile.name == "tvm_large_matrix":
+        if pe_array["dispatches"] != int(manifest["matrix_operations"]):
+            raise RuntimeError(
+                "TVM large MatMul did not dispatch every Matrix command "
+                "to the Direct Matrix Array"
+            )
+        if matrix_l1_waits != 0:
+            raise RuntimeError(
+                "TVM large MatMul stalled on Matrix L1 arbitration"
+            )
+        if direct_array_mac_slot_utilization < 0.95:
+            raise RuntimeError(
+                "TVM large MatMul uses less than 95% of Direct Array MAC "
+                "slots while issuing arithmetic work"
+            )
+        if scalar_cycles != 0 or pe_array["compute_cycles"] == 0:
+            raise RuntimeError(
+                "TVM large MatMul unexpectedly used the Scalar Matrix path"
+            )
 
     return {
         "format_version": 1,
@@ -844,6 +895,9 @@ def build_performance_report(
                 pe_array["active_pe_slots"],
                 pe_array["available_pe_slots"],
             ),
+            "direct_array_mac_slot_utilization_while_issuing": (
+                direct_array_mac_slot_utilization
+            ),
             "matrix_l1_request_wait": safe_ratio(
                 matrix_l1_waits, matrix_l1_requests
             ),
@@ -883,6 +937,9 @@ def build_performance_report(
             "outer_mac_of_outer_path": safe_ratio(
                 outer["mac"], matrix["outer_path"]
             ),
+            "outer_shared_mac_slot_utilization_while_issuing": (
+                outer_shared_mac_utilization
+            ),
             "outer_epilogue_of_outer_path": safe_ratio(
                 outer["epilogue"], matrix["outer_path"]
             ),
@@ -902,6 +959,7 @@ def build_performance_report(
             "scalar_epilogue": scalar_epilogue_cycles,
             "outer_operand_read": outer_operand_read_cycles,
             "outer_multiply_accumulate": outer["mac"],
+            "outer_shared_mac_product_slots": outer_shared_mac_slots,
             "outer_epilogue": outer["epilogue"],
             "outer_c_access": outer_c_access_cycles,
             "outer_control": outer_control_cycles,
@@ -911,6 +969,7 @@ def build_performance_report(
             "pe_array_available_slots": pe_array[
                 "available_pe_slots"
             ],
+            "pe_array_available_mac_slots": direct_array_mac_slots,
             "dma_setup": dma_setup_cycles,
             "dma_data_loop": dma_data_cycles,
             "complex_address": complex_address_cycles,
@@ -948,8 +1007,11 @@ def run_simulator(
     perf_report: Path | None,
     profile: FixtureProfile,
     dpi_reference_only: bool,
+    vcs_lxc: bool,
+    vcs_lxc_name: str,
+    vcs_lxc_user: str,
 ) -> None:
-    arguments = [
+    simulator_arguments = [
         str(binary.resolve()),
         f"+COMMAND_HEX={paths['commands']}",
         f"+COMMAND_COUNT={manifest['command_count']}",
@@ -983,7 +1045,24 @@ def run_simulator(
         f"+L1_ALLOCATION_END={manifest['l1_allocation_end']}",
     ]
     if dpi_reference_only:
-        arguments.append("+TVM_DPI_REFERENCE_ONLY")
+        simulator_arguments.append("+TVM_DPI_REFERENCE_ONLY")
+    if vcs_lxc:
+        simulator_arguments[1:1] = ["+vcs+lic+wait", "+vcs+initreg+0"]
+        arguments = [
+            "sudo",
+            "lxc-attach",
+            "-n",
+            vcs_lxc_name,
+            "--clear-env",
+            "--",
+            "/usr/sbin/runuser",
+            "-u",
+            vcs_lxc_user,
+            "--",
+            *simulator_arguments,
+        ]
+    else:
+        arguments = simulator_arguments
     process = subprocess.Popen(
         arguments,
         stdout=subprocess.PIPE,
@@ -1022,6 +1101,8 @@ def run_simulator(
             f"{ratios['pending_task_without_active_engine']:.6f} "
             "matrix_l1_wait="
             f"{ratios['matrix_l1_request_wait']:.6f} "
+            "shared_mac_slots="
+            f"{ratios['outer_shared_mac_slot_utilization_while_issuing']:.6f} "
             "mac_per_cycle="
             f"{throughput['estimated_macs_per_profile_cycle']:.6f} "
             f"report={perf_report}",
@@ -1060,6 +1141,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.perf_report,
             profile,
             args.dpi_reference_only,
+            args.vcs_lxc,
+            args.vcs_lxc_name,
+            args.vcs_lxc_user,
         )
     elif args.perf_report is not None:
         raise RuntimeError("--perf-report requires --run")

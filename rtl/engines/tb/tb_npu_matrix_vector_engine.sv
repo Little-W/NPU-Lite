@@ -54,6 +54,7 @@ module tb_npu_matrix_vector_engine;
 
   integer matrix_done_count;
   integer vector_done_count;
+  logic [63:0] cycle_count;
   logic [7:0] matrix_last_status;
   logic [7:0] vector_last_status;
   logic [63:0] matrix_last_progress;
@@ -255,6 +256,7 @@ module tb_npu_matrix_vector_engine;
 
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
+      cycle_count <= 64'd0;
       matrix_done_count <= 0;
       vector_done_count <= 0;
       matrix_last_status <= NPU_STATUS_SUCCESS;
@@ -262,6 +264,7 @@ module tb_npu_matrix_vector_engine;
       matrix_last_progress <= 64'd0;
       vector_last_progress <= 64'd0;
     end else begin
+      cycle_count <= cycle_count + 1'b1;
       if (matrix_done_valid && matrix_done_ready) begin
         if (matrix_done_command_id != 12'h101)
           $fatal(
@@ -284,6 +287,8 @@ module tb_npu_matrix_vector_engine;
   initial begin : run_test
     integer timeout;
     logic [31:0] bypass_hits_before;
+    logic [63:0] concurrent_start_cycle;
+    logic [63:0] concurrent_elapsed_cycles;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -328,6 +333,7 @@ module tb_npu_matrix_vector_engine;
       $fatal(1, "both controllers were not ready together");
 
     @(negedge clk);
+    concurrent_start_cycle = cycle_count;
     matrix_task_valid = 1'b1;
     vector_task_valid = 1'b1;
     @(negedge clk);
@@ -380,6 +386,7 @@ module tb_npu_matrix_vector_engine;
         matrix_done_count,
         vector_done_count
       );
+    concurrent_elapsed_cycles = cycle_count - concurrent_start_cycle;
     if (
       matrix_last_status != NPU_STATUS_SUCCESS ||
       vector_last_status != NPU_STATUS_SUCCESS
@@ -484,6 +491,15 @@ module tb_npu_matrix_vector_engine;
         pe_idle_cycle_count
       );
 
+    $display(
+      "MV_ENGINE_CONCURRENT cycles=%0d grants=%0d/%0d conflicts=%0d matrix_wait=%0d vector_wait=%0d",
+      concurrent_elapsed_cycles,
+      matrix_pe_grant_count,
+      vector_pe_grant_count,
+      pe_conflict_cycle_count,
+      matrix_pe_wait_cycle_count,
+      vector_pe_wait_cycle_count
+    );
     $display(
       "MV engine PASS grants=%0d/%0d conflicts=%0d bypass=%0d",
       matrix_pe_grant_count,

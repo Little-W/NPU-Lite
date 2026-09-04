@@ -1,6 +1,6 @@
 #include "npu_internal.h"
+#include "npu_axi_mem_target_cycle.h"
 #include "npu_inline.h"
-#include "npu_matrix_dispatch.h"
 
 #include <limits.h>
 #include <string.h>
@@ -79,8 +79,10 @@ void npu_config_reference(npu_config_t *config)
     for (index = 0u; index < NPU_TIMEOUT_CLASS_NUM; index++) {
         config->timeout_cycles[index] = timeout_values[index];
     }
-    config->ddr_read_latency = 20u;
-    config->ddr_write_latency = 12u;
+    config->ddr_read_latency =
+        NPU_AXI_MEM_TARGET_DEFAULT_READ_LATENCY;
+    config->ddr_write_latency =
+        NPU_AXI_MEM_TARGET_DEFAULT_WRITE_LATENCY;
     config->cfe_beat_timeout = 32u;
 }
 
@@ -986,6 +988,13 @@ static uint64_t npu_matrix_accum_timing(
     uint64_t output_beats;
     uint64_t cycles;
 
+    if (opcode == NPU_MATRIX_DIRECT_GEMM) {
+        uint64_t tiles = npu_timing_mul_limit(
+            desc->m / 16u, desc->n / 16u);
+
+        /* OUT_PREP, eight packed result-pair stores, and response drain. */
+        return npu_timing_mul_limit(tiles, 10u);
+    }
     output_elements = npu_timing_mul_limit(
         desc->batch_count, desc->m);
     output_elements = npu_timing_mul_limit(
@@ -1028,6 +1037,22 @@ static uint64_t npu_matrix_timing(const npu_model_t *model,
     if (opcode == NPU_MATRIX_GEMM_ZERO ||
         opcode == NPU_MATRIX_GEMM_ZERO_LOCAL) {
         return npu_matrix_accum_timing(model, opcode, desc);
+    }
+    if (opcode == NPU_MATRIX_DIRECT_GEMM) {
+        uint64_t groups = desc->a.dtype == NPU_DTYPE_INT8
+            ? npu_ceil_div_u64(desc->k, 4u)
+            : desc->k;
+        uint64_t tiles = npu_timing_mul_limit(
+            desc->m / 16u, desc->n / 16u);
+        uint64_t per_tile = npu_timing_add_limit(groups, 14u);
+
+        if (desc->direct_accumulate_c != 0u) {
+            /* Eight packed C seed reads precede each K-block update. */
+            per_tile = npu_timing_add_limit(per_tile, 9u);
+        }
+        /* One Direct-controller terminal cycle and two path-select cycles. */
+        return npu_timing_add_limit(
+            npu_timing_mul_limit(tiles, per_tile), 3u);
     }
     m_tiles = npu_ceil_div_u64(desc->m, model->config.mt);
     n_tiles = npu_ceil_div_u64(desc->n, model->config.nt);
@@ -1740,6 +1765,8 @@ static int npu_matrix_collect_regions(
 {
     const npu_matrix_desc_t *desc =
         &slot->request.desc.matrix;
+    int direct =
+        slot->request.cmd.opcode == NPU_MATRIX_DIRECT_GEMM;
     npu_matrix_region_t *region;
     uint64_t span;
 
@@ -1748,16 +1775,32 @@ static int npu_matrix_collect_regions(
     if (slot->request.cmd.opcode != NPU_MATRIX_GEMM_ZERO &&
         slot->request.cmd.opcode != NPU_MATRIX_GEMM_ZERO_LOCAL) {
         region = &regions->reads[regions->read_count++];
-        if (!npu_matrix_tensor_region(
-                &desc->a, desc->batch_count,
-                desc->transpose_a != 0u ? desc->k : desc->m,
-                desc->transpose_a != 0u ? desc->m : desc->k,
-                region)) {
+        if (!(direct
+                  ? npu_matrix_region_set(
+                        region, desc->a.space, desc->a.addr,
+                        desc->a.region_bytes)
+                  : npu_matrix_tensor_region(
+                        &desc->a, desc->batch_count,
+                        desc->transpose_a != 0u ? desc->k : desc->m,
+                        desc->transpose_a != 0u ? desc->m : desc->k,
+                        region))) {
             return 0;
         }
         region = &regions->reads[regions->read_count++];
-        if (!npu_matrix_b_region(model, desc, region)) {
+        if (!(direct
+                  ? npu_matrix_region_set(
+                        region, desc->b.space, desc->b.addr,
+                        desc->b.region_bytes)
+                  : npu_matrix_b_region(model, desc, region))) {
             return 0;
+        }
+        if (direct && desc->direct_accumulate_c != 0u) {
+            region = &regions->reads[regions->read_count++];
+            if (!npu_matrix_region_set(
+                    region, desc->c.space, desc->c.addr,
+                    desc->c.region_bytes)) {
+                return 0;
+            }
         }
         if (desc->residual_enable != 0u ||
             desc->accum_from_src2 != 0u) {
@@ -1791,6 +1834,11 @@ static int npu_matrix_collect_regions(
         }
     }
     region = &regions->writes[regions->write_count++];
+    if (direct) {
+        return npu_matrix_region_set(
+            region, desc->c.space, desc->c.addr,
+            desc->c.region_bytes);
+    }
     return npu_matrix_tensor_region(
         &desc->c, desc->batch_count,
         desc->m, desc->n, region);
@@ -2117,52 +2165,15 @@ static void npu_step_running(npu_model_t *model)
     }
 }
 
-static int npu_matrix_outer_required(
-    const npu_model_t *model,
-    uint8_t opcode,
-    int outer_supported)
-{
-    return opcode == NPU_MATRIX_GEMM_ZERO_LOCAL ||
-           opcode == NPU_MATRIX_GEMM_ACCUM_HOLD ||
-           (opcode == NPU_MATRIX_GEMM_ACCUM &&
-            (outer_supported ||
-             model->matrix_psum_valid != 0u));
-}
-
 static int npu_matrix_dispatch_context(
     const npu_model_t *model,
     const npu_task_slot_t *slot)
 {
-    uint8_t opcode = slot->request.cmd.opcode;
-    int outer_supported =
-        npu_matrix_outer_supported(
-            opcode, &slot->request.desc.matrix);
-    int outer_required =
-        npu_matrix_outer_required(
-            model, opcode, outer_supported);
-    int outer_eligible =
-        outer_required ||
-        (opcode == NPU_MATRIX_GEMM &&
-         model->matrix_psum_valid == 0u &&
-         outer_supported);
-    int scalar_eligible = !outer_required;
-    int outer_ready = model->matrix_active_slot[0] < 0;
-    int scalar_ready = model->matrix_active_slot[1] < 0;
-
-    if (outer_required) {
-        return outer_ready ? 0 : -1;
-    }
-    if (outer_eligible && scalar_eligible &&
-        outer_ready && scalar_ready) {
-        return model->matrix_next_context;
-    }
-    if (outer_eligible && outer_ready) {
-        return 0;
-    }
-    if (scalar_eligible && scalar_ready) {
-        return 1;
-    }
-    return -1;
+    (void)slot;
+    /* RTL has one Matrix task interface.  Scalar/Shared-MAC and Direct
+     * Array are alternative paths behind that interface, not independent
+     * task contexts. */
+    return model->matrix_active_slot[0] < 0 ? 0 : -1;
 }
 
 static void npu_step_dispatch(npu_model_t *model)

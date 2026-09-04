@@ -5,6 +5,8 @@ module npu_matrix_outer_pe #(
   input  logic         clk_i,
   input  logic         reset_n,
   input  logic         accum_clear_i,
+  input  logic         accum_load_i,
+  input  logic signed [47:0] accum_load_value_i,
   input  logic         output_shift_i,
   input  logic signed [47:0] output_shift_value_i,
   input  logic         step_valid_i,
@@ -177,6 +179,9 @@ module npu_matrix_outer_pe #(
         pipeline_product_q[index] <= 16'd0;
     end else if (accum_clear_i) begin
       accum_q <= '0;
+      pipeline_valid_q <= 1'b0;
+    end else if (accum_load_i) begin
+      accum_q <= accum_load_value_i;
       pipeline_valid_q <= 1'b0;
     end else if (output_shift_i) begin
       accum_q <= output_shift_value_i;

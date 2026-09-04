@@ -163,7 +163,12 @@ class AssemblerTests(unittest.TestCase):
                             "src1": "b_panel",
                             "dst": "c_panel",
                         },
-                        "matrix": {"m": 32, "n": 16, "k": 511},
+                        "matrix": {
+                            "m": 16,
+                            "n": 16,
+                            "k": 511,
+                            "accumulate_c": True,
+                        },
                     },
                 }
             ],
@@ -176,9 +181,10 @@ class AssemblerTests(unittest.TestCase):
             (0x01 << 66)
             | (0x02 << 52)
             | (0x03 << 38)
-            | (31 << 32)
+            | (15 << 32)
             | (15 << 26)
-            | (510 << 17),
+            | (510 << 17)
+            | 1,
         )
         _low, high = struct.unpack("<QQ", operation.command)
         self.assertEqual((high >> 58) & 0x3F, 35)
@@ -190,7 +196,7 @@ class AssemblerTests(unittest.TestCase):
             "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
         }
         common = {"src0": "a", "src1": "b", "dst": "c"}
-        with self.assertRaisesRegex(npu_assembler.CompileError, "multiples of 16"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "16..16"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM", common, {"m": 17, "n": 16, "k": 1},
                 tensors, "direct"
@@ -303,6 +309,64 @@ class AssemblerTests(unittest.TestCase):
                                 target,
                                 opcode.lower(),
                             )
+
+    def test_pack_uses_wide_stride_block_fields(self) -> None:
+        tensors = {
+            "src": {"addr": 0x100, "space": "l1", "dtype": "int8"},
+            "dst": {"addr": 0x200, "space": "l1", "dtype": "int8"},
+        }
+        common = {"src0": "src", "dst": "dst"}
+        target = {"axi_addr_bits": 40}
+        payload, _dtype = npu_assembler.encode_dma_payload(
+            "PACK",
+            common,
+            {
+                "segment_count": 64,
+                "segment_bytes": 64,
+                "segment_stride": 4096,
+            },
+            tensors,
+            target,
+            "pack",
+        )
+        self.assertEqual(
+            payload & ((1 << 24) - 1),
+            (63 << 18) | (63 << 12) | 4095,
+        )
+        for field, value in (
+            ("segment_count", 65),
+            ("segment_bytes", 257),
+            ("segment_stride", 4097),
+        ):
+            fields = {
+                "segment_count": 1,
+                "segment_bytes": 1,
+                "segment_stride": 1,
+            }
+            fields[field] = value
+            with self.subTest(field=field):
+                with self.assertRaises(npu_assembler.CompileError):
+                    npu_assembler.encode_dma_payload(
+                        "PACK",
+                        {
+                            "src0": {
+                                "addr": 0x100,
+                                "space": "l1",
+                                "dtype": "int32",
+                            },
+                            "dst": {
+                                "addr": 0x200,
+                                "space": "l1",
+                                "dtype": "int32",
+                            },
+                        }
+                        if field == "segment_bytes"
+                        else common,
+                        fields,
+                        tensors,
+                        target,
+                        "pack",
+                    )
 
     def test_control_event_rearm_uses_signal_field(self) -> None:
         document = {

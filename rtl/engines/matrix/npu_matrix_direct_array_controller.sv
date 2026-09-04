@@ -51,6 +51,9 @@ module npu_matrix_direct_array_controller (
   input  logic [2:0]    panel_rsp_status_i,
 
   output logic          accum_clear_o,
+  output logic          accum_load_valid_o,
+  output logic [2:0]    accum_load_pair_o,
+  output logic [16*64-1:0] accum_load_data_o,
   output logic          compute_step_o,
   output logic          output_shift_o,
   output logic [2:0]    output_pair_select_o,
@@ -67,6 +70,8 @@ module npu_matrix_direct_array_controller (
   typedef enum logic [3:0] {
     ST_IDLE,
     ST_TILE_SETUP,
+    ST_ACCUM_LOAD,
+    ST_PANEL_PRIME,
     ST_PANEL_WAIT,
     ST_COMPUTE,
     ST_COMPUTE_DRAIN,
@@ -82,33 +87,23 @@ module npu_matrix_direct_array_controller (
   logic [63:0] progress_q;
 
   logic [1:0] dtype_q;
-  logic [6:0] matrix_m_q;
-  logic [6:0] matrix_n_q;
-  logic [8:0] matrix_k_q;
+  logic accumulate_c_q;
   logic [8:0] group_count_q;
   logic [8:0] request_group_q;
   logic [8:0] compute_group_q;
-  logic [19:0] a_tile_stride_q;
-  logic [19:0] b_tile_stride_q;
-  logic [19:0] c_tile_stride_q;
   logic [20:0] a_tile_base_q;
-  logic [20:0] b_origin_base_q;
   logic [20:0] b_tile_base_q;
   logic [20:0] c_tile_base_q;
-  logic [6:0] row_base_q;
-  logic [6:0] col_base_q;
   logic [2:0] output_pair_q;
   logic [3:0] output_response_count_q;
+  logic [3:0] accum_request_count_q;
+  logic [3:0] accum_response_count_q;
   logic [16*64-1:0] output_wdata_q;
   logic [16*64-1:0] output_wdata_next;
 
-  wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
-  wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
-  wire [31:0] incoming_a_tile_stride = desc_i[16'h60 * 8 +: 32];
-  wire [31:0] incoming_b_tile_stride = desc_i[16'h64 * 8 +: 32];
-  wire [31:0] incoming_ldc = desc_i[16'h68 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
+  wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
   wire incoming_int8 = incoming_a_dtype == NPU_DTYPE_INT8;
   wire [31:0] incoming_group_count = incoming_int8
     ? ((incoming_k + 32'd3) >> 2) : incoming_k;
@@ -134,6 +129,11 @@ module npu_matrix_direct_array_controller (
   assign done_progress_o = progress_q;
   assign dtype_o = dtype_q;
   assign accum_clear_o = state_q == ST_TILE_SETUP;
+  assign accum_load_valid_o =
+    state_q == ST_ACCUM_LOAD && panel_rsp_valid_i && panel_rsp_ready_o &&
+    !panel_response_error;
+  assign accum_load_pair_o = accum_response_count_q[2:0];
+  assign accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
   assign compute_step_o = state_q == ST_COMPUTE;
   /*
    * Output selection is performed at the PE-array result interface.  The
@@ -183,10 +183,23 @@ module npu_matrix_direct_array_controller (
     panel_rsp_ready_o = 1'b0;
     operand_load_valid_o = 1'b0;
 
-    if (state_q == ST_TILE_SETUP ||
+    if (state_q == ST_TILE_SETUP && accumulate_c_q) begin
+      panel_req_valid_o = 1'b1;
+      panel_req_dtype_o = NPU_DTYPE_INT32;
+      panel_req_pair_o = 3'd0;
+    end else if (state_q == ST_TILE_SETUP || state_q == ST_PANEL_PRIME ||
         ((state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) &&
          request_more_panel)) begin
       panel_req_valid_o = 1'b1;
+    end
+
+    if (state_q == ST_ACCUM_LOAD) begin
+      if (accum_request_count_q < 4'd8) begin
+        panel_req_valid_o = 1'b1;
+        panel_req_dtype_o = NPU_DTYPE_INT32;
+        panel_req_pair_o = accum_request_count_q[2:0];
+      end
+      panel_rsp_ready_o = panel_rsp_valid_i;
     end
 
     if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) begin
@@ -225,23 +238,17 @@ module npu_matrix_direct_array_controller (
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
       dtype_q <= NPU_DTYPE_INT8;
-      matrix_m_q <= 7'd0;
-      matrix_n_q <= 7'd0;
-      matrix_k_q <= 9'd0;
+      accumulate_c_q <= 1'b0;
       group_count_q <= 9'd0;
       request_group_q <= 9'd0;
       compute_group_q <= 9'd0;
-      a_tile_stride_q <= 20'd0;
-      b_tile_stride_q <= 20'd0;
-      c_tile_stride_q <= 20'd0;
       a_tile_base_q <= 21'd0;
-      b_origin_base_q <= 21'd0;
       b_tile_base_q <= 21'd0;
       c_tile_base_q <= 21'd0;
-      row_base_q <= 7'd0;
-      col_base_q <= 7'd0;
       output_pair_q <= 3'd0;
       output_response_count_q <= 4'd0;
+      accum_request_count_q <= 4'd0;
+      accum_response_count_q <= 4'd0;
       output_wdata_q <= '0;
     end else begin
       if (state_q == ST_OUT_PREP) begin
@@ -263,30 +270,54 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_DONE;
             end else begin
               dtype_q <= incoming_a_dtype;
-              matrix_m_q <= incoming_m[6:0];
-              matrix_n_q <= incoming_n[6:0];
-              matrix_k_q <= incoming_k[8:0];
+              accumulate_c_q <= incoming_accumulate_c;
               group_count_q <= incoming_group_count[8:0];
-              a_tile_stride_q <= incoming_a_tile_stride[19:0];
-              b_tile_stride_q <= incoming_b_tile_stride[19:0];
-              c_tile_stride_q <= incoming_ldc[19:0];
               a_tile_base_q <= {1'b0, desc_i[64 +: 20]};
-              b_origin_base_q <= {1'b0, desc_i[128 +: 20]};
               b_tile_base_q <= {1'b0, desc_i[128 +: 20]};
               c_tile_base_q <= {1'b0, desc_i[256 +: 20]};
-              row_base_q <= 7'd0;
-              col_base_q <= 7'd0;
               request_group_q <= 9'd0;
               compute_group_q <= 9'd0;
+              accum_request_count_q <= 4'd0;
+              accum_response_count_q <= 4'd0;
               state_q <= ST_TILE_SETUP;
             end
           end
         end
         ST_TILE_SETUP: begin
           compute_group_q <= 9'd0;
-          /* The descriptor registers were filled on the preceding edge.
-           * Issue the first panel read while the accumulators are cleared,
-           * avoiding a separate non-compute prime cycle for every tile. */
+          accum_request_count_q <= 4'd0;
+          accum_response_count_q <= 4'd0;
+          /* A continuing K block seeds the PE accumulators from the
+           * existing C tile.  A first block instead requests its first A/B
+           * panel while the accumulator clear is active. */
+          if (accumulate_c_q) begin
+            if (panel_req_ready_i) begin
+              accum_request_count_q <= 4'd1;
+              state_q <= ST_ACCUM_LOAD;
+            end
+          end else if (panel_req_ready_i) begin
+            request_group_q <= 9'd1;
+            state_q <= ST_PANEL_WAIT;
+          end
+        end
+        ST_ACCUM_LOAD: begin
+          if (panel_req_valid_o && panel_req_ready_i)
+            accum_request_count_q <= accum_request_count_q + 1'b1;
+          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
+            if (panel_response_error) begin
+              status_q <= NPU_STATUS_BUS_SLVERR;
+              fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
+              state_q <= ST_DONE;
+            end else if (accum_response_count_q == 4'd7) begin
+              accum_response_count_q <= 4'd8;
+              request_group_q <= 9'd0;
+              state_q <= ST_PANEL_PRIME;
+            end else begin
+              accum_response_count_q <= accum_response_count_q + 1'b1;
+            end
+          end
+        end
+        ST_PANEL_PRIME: begin
           if (panel_req_ready_i) begin
             request_group_q <= 9'd1;
             state_q <= ST_PANEL_WAIT;
@@ -356,26 +387,8 @@ module npu_matrix_direct_array_controller (
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
               state_q <= ST_DONE;
             end else if (output_response_count_q == 4'd7) begin
-              if (col_base_q + 16 < matrix_n_q) begin
-                col_base_q <= col_base_q + 7'd16;
-                b_tile_base_q <= b_tile_base_q + {1'b0, b_tile_stride_q};
-                c_tile_base_q <= c_tile_base_q + {1'b0, c_tile_stride_q};
-                request_group_q <= 9'd0;
-                compute_group_q <= 9'd0;
-                state_q <= ST_TILE_SETUP;
-              end else if (row_base_q + 16 < matrix_m_q) begin
-                row_base_q <= row_base_q + 7'd16;
-                col_base_q <= 7'd0;
-                a_tile_base_q <= a_tile_base_q + {1'b0, a_tile_stride_q};
-                b_tile_base_q <= b_origin_base_q;
-                c_tile_base_q <= c_tile_base_q + {1'b0, c_tile_stride_q};
-                request_group_q <= 9'd0;
-                compute_group_q <= 9'd0;
-                state_q <= ST_TILE_SETUP;
-              end else begin
-                progress_q <= matrix_m_q * matrix_n_q;
-                state_q <= ST_DONE;
-              end
+              progress_q <= 64'd256;
+              state_q <= ST_DONE;
             end else begin
               output_response_count_q <= output_response_count_q + 1'b1;
             end
@@ -391,6 +404,4 @@ module npu_matrix_direct_array_controller (
   end
 
   wire unused_command_id = ^command_id_i;
-  wire unused_matrix_k = ^matrix_k_q;
-
 endmodule

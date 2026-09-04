@@ -135,7 +135,6 @@ struct Config {
   std::uint32_t kv_head_count = 0;
   std::uint32_t head_dim = 0;
   std::uint32_t vocab_size = 0;
-  std::uint32_t group_size = 0;
   std::uint32_t vocab_chunk = 0;
   std::uint32_t prefill_rows = 0;
   float epsilon = 0.0F;
@@ -178,7 +177,6 @@ struct TemplateView {
   std::uint32_t rows = 0;
   std::uint32_t inner = 0;
   std::uint32_t columns = 0;
-  std::uint32_t group_size = 0;
   std::uint32_t constant_bytes = 0;
   std::vector<std::uint16_t> command_ids;
   std::vector<npu_tvm_runtime_binding_t> inputs;
@@ -210,7 +208,7 @@ public:
     config_.kv_head_count = u32(header, 40);
     config_.head_dim = u32(header, 44);
     config_.vocab_size = u32(header, 48);
-    config_.group_size = u32(header, 52);
+    const std::uint32_t reserved_linear_quantization = u32(header, 52);
     config_.vocab_chunk = u32(header, 56);
     config_.prefill_rows = u32(header, 60);
     config_.epsilon = load_scalar<float>(header + 64);
@@ -227,7 +225,7 @@ public:
     const std::uint64_t merge_offset = u64(header, 128);
     const std::uint64_t template_offset = u64(header, 136);
     const std::uint64_t byte_tokens_offset = u64(header, 144);
-    validate_config(vocab_count);
+    validate_config(vocab_count, reserved_linear_quantization);
     load_tensors(tensor_offset, tensor_count);
     load_vocab(vocab_offset, vocab_count);
     load_merges(merge_offset, merge_count);
@@ -299,12 +297,14 @@ private:
            (static_cast<std::uint64_t>(inner) << 26U) | columns;
   }
 
-  void validate_config(std::uint32_t vocab_count) const {
+  void validate_config(
+      std::uint32_t vocab_count,
+      std::uint32_t reserved_linear_quantization) const {
     if (config_.hidden_size != 1024 || config_.intermediate_size != 3072 ||
         config_.layer_count != 28 || config_.head_count != 16 ||
         config_.kv_head_count != 8 || config_.head_dim != 128 ||
         config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
-        config_.group_size != 32 || config_.prefill_rows == 0 ||
+        reserved_linear_quantization != 0U || config_.prefill_rows == 0 ||
         config_.prefill_rows > 32 || !(config_.epsilon > 0.0F) ||
         !(config_.rope_theta > 1.0)) {
       fail("deployment package does not match the supported Qwen3 profile");
@@ -398,7 +398,7 @@ private:
       value.rows = u32(header, 0);
       value.inner = u32(header, 4);
       value.columns = u32(header, 8);
-      value.group_size = u32(header, 12);
+      const std::uint32_t reserved_linear_quantization = u32(header, 12);
       value.constant_bytes = u32(header, 16);
       const std::uint32_t command_count = u32(header, 28);
       const std::uint32_t command_id_count = u32(header, 32);
@@ -451,13 +451,14 @@ private:
             Patch{u32(patches, item * 8U), patches[item * 8U + 4U]});
       }
       cursor = aligned(cursor + patch_count * 8ULL);
-      if (cursor > block_offset + block_bytes || value.group_size != 32 ||
-          value.inputs.size() != value.segments.size() ||
-          value.outputs.size() != value.segments.size()) {
+      if (cursor > block_offset + block_bytes ||
+          reserved_linear_quantization != 0U ||
+          value.inputs.size() != 1U || value.outputs.size() != 1U ||
+          value.segments.size() != 1U) {
         fail("deployment package contains an invalid NPU template");
       }
       value.model.abi_version = NPU_TVM_RUNTIME_ABI_VERSION;
-      value.model.model_name = "qwen3_grouped_linear";
+      value.model.model_name = "qwen3_linear";
       value.model.command_bytes = commands;
       value.model.command_count = command_count;
       value.model.command_ids = value.command_ids.data();
@@ -780,12 +781,9 @@ public:
     const TensorView &scale = package_.tensor(weight_name + ":scale", kFloat32);
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
-    const std::size_t groups = weight.shape[2];
-    if (rows == 0 || source.size() != rows * inner ||
-        groups != (inner + package_.config().group_size - 1U) /
-                      package_.config().group_size ||
-        scale.shape[0] != groups || scale.shape[1] != columns ||
-        scale.bytes != groups * columns * sizeof(float)) {
+    if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
+        scale.rank != 1U || scale.shape[0] != columns ||
+        scale.bytes != columns * sizeof(float)) {
       fail("linear tensor dimensions do not match the deployment package");
     }
     std::vector<float> result(rows * columns, 0.0F);
@@ -801,8 +799,8 @@ public:
       TemplateView &program = package_.matrix_template(
           template_rows, static_cast<std::uint32_t>(inner),
           static_cast<std::uint32_t>(columns));
-      std::vector<std::vector<std::int8_t>> quantized(groups);
-      std::vector<float> activation_scales(groups, 1.0F);
+      std::vector<std::int8_t> quantized;
+      std::vector<float> activation_scales;
       quantize_source(source, rows, row_start, active_rows, inner,
                       template_rows, quantized, activation_scales);
       if (use_npu_) {
@@ -822,48 +820,40 @@ private:
                        std::size_t source_rows, std::size_t row_start,
                        std::size_t active_rows, std::size_t inner,
                        std::size_t template_rows,
-                       std::vector<std::vector<std::int8_t>> &quantized,
+                       std::vector<std::int8_t> &quantized,
                        std::vector<float> &scales) const {
-    const std::size_t group_size = package_.config().group_size;
-    for (std::size_t group = 0; group < quantized.size(); ++group) {
-      const std::size_t begin = group * group_size;
-      const std::size_t width = std::min(group_size, inner - begin);
+    scales.assign(active_rows, 1.0F);
+    quantized.assign(template_rows * inner, 0);
+    for (std::size_t row = 0; row < active_rows; ++row) {
       float maximum = 0.0F;
-      for (std::size_t row = 0; row < active_rows; ++row) {
-        for (std::size_t item = 0; item < width; ++item) {
-          maximum = std::max(
-              maximum,
-              std::fabs(source[(row_start + row) * inner + begin + item]));
-        }
+      for (std::size_t item = 0; item < inner; ++item) {
+        maximum = std::max(
+            maximum,
+            std::fabs(source[(row_start + row) * inner + item]));
       }
-      const float scale = maximum == 0.0F ? 1.0F : maximum / 127.0F;
-      scales[group] = scale;
-      quantized[group].assign(template_rows * width, 0);
-      for (std::size_t row = 0; row < active_rows; ++row) {
-        for (std::size_t item = 0; item < width; ++item) {
-          const float scaled =
-              source[(row_start + row) * inner + begin + item] / scale;
-          const long rounded = std::lround(scaled);
-          quantized[group][row * width + item] = static_cast<std::int8_t>(
-              std::max<long>(-127, std::min<long>(127, rounded)));
-        }
+      scales[row] = maximum == 0.0F ? 1.0F : maximum / 127.0F;
+      for (std::size_t item = 0; item < inner; ++item) {
+        const float scaled =
+            source[(row_start + row) * inner + item] / scales[row];
+        const float rounded = std::nearbyint(scaled);
+        quantized[row * inner + item] = static_cast<std::int8_t>(
+            std::max(-127.0F, std::min(127.0F, rounded)));
       }
     }
     (void)source_rows;
   }
 
-  static std::int8_t packed_value(const std::uint8_t *group,
+  static std::int8_t packed_value(const std::uint8_t *packed,
                                   std::size_t columns, std::size_t k,
                                   std::size_t n) {
     const std::size_t column_tiles = (columns + 7U) / 8U;
     const std::size_t offset =
         (((k / 16U) * column_tiles + n / 8U) * 16U + k % 16U) * 8U + n % 8U;
-    return static_cast<std::int8_t>(group[offset]);
+    return static_cast<std::int8_t>(packed[offset]);
   }
 
   struct CpuWeight {
     std::vector<std::int8_t> values;
-    std::vector<std::size_t> group_offsets;
   };
 
   const CpuWeight &cpu_weight(const std::string &name,
@@ -875,46 +865,22 @@ private:
     }
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
-    const std::size_t group_size = package_.config().group_size;
-    const std::size_t group_count = (inner + group_size - 1U) / group_size;
-    if (program.segments.size() != group_count) {
-      fail("NPU template group count does not match the packed weight");
+    if (program.segments.size() != 1U ||
+        program.segments.front().bytes != weight.bytes) {
+      fail("NPU template weight segment does not match the packed weight");
     }
     CpuWeight unpacked;
     unpacked.values.resize(columns * inner);
-    unpacked.group_offsets.resize(program.segments.size());
-    std::vector<std::size_t> packed_offsets(program.segments.size());
-    std::size_t value_offset = 0;
-    std::size_t packed_offset = 0;
-    for (std::size_t group = 0; group < program.segments.size(); ++group) {
-      unpacked.group_offsets[group] = value_offset;
-      packed_offsets[group] = packed_offset;
-      const std::size_t width =
-          std::min(group_size, inner - group * group_size);
-      value_offset += columns * width;
-      packed_offset += program.segments[group].bytes;
-    }
-    if (value_offset != unpacked.values.size() ||
-        packed_offset != weight.bytes) {
-      fail("packed weight size does not match the NPU template");
-    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-    for (std::int64_t group_signed = 0;
-         group_signed < static_cast<std::int64_t>(program.segments.size());
-         ++group_signed) {
-      const std::size_t group = static_cast<std::size_t>(group_signed);
-      const std::size_t width =
-          std::min(group_size, inner - group * group_size);
-      const std::uint8_t *packed = weight.data + packed_offsets[group];
-      std::int8_t *destination =
-          unpacked.values.data() + unpacked.group_offsets[group];
-      for (std::size_t column = 0; column < columns; ++column) {
-        for (std::size_t item = 0; item < width; ++item) {
-          destination[column * width + item] =
-              packed_value(packed, columns, item, column);
-        }
+    for (std::int64_t column_signed = 0;
+         column_signed < static_cast<std::int64_t>(columns);
+         ++column_signed) {
+      const std::size_t column = static_cast<std::size_t>(column_signed);
+      for (std::size_t item = 0; item < inner; ++item) {
+        unpacked.values[column * inner + item] =
+            packed_value(weight.data, columns, item, column);
       }
     }
     auto inserted = cpu_weights_.emplace(name, std::move(unpacked));
@@ -924,7 +890,7 @@ private:
   void execute_cpu(const std::string &weight_name,
                    const TemplateView &program, const TensorView &weight,
                    const TensorView &scale,
-                   const std::vector<std::vector<std::int8_t>> &inputs,
+                   const std::vector<std::int8_t> &input,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
                    std::size_t result_row) {
@@ -941,99 +907,73 @@ private:
       const std::size_t output = static_cast<std::size_t>(output_signed);
       const std::size_t row = output / columns;
       const std::size_t column = output % columns;
-      float accumulated = 0.0F;
-      for (std::size_t group = 0; group < inputs.size(); ++group) {
-        const std::size_t width =
-            std::min<std::size_t>(package_.config().group_size,
-                                  inner - group * package_.config().group_size);
-        const std::int8_t *input = inputs[group].data() + row * width;
-        const std::int8_t *weights =
-            unpacked.values.data() + unpacked.group_offsets[group] +
-            column * width;
-        std::int32_t accumulator = 0;
+      const std::int8_t *input_row = input.data() + row * inner;
+      const std::int8_t *weights =
+          unpacked.values.data() + column * inner;
+      std::int32_t accumulator = 0;
 #ifdef _OPENMP
 #pragma omp simd reduction(+ : accumulator)
 #endif
-        for (std::size_t item = 0; item < width; ++item) {
-          accumulator += static_cast<std::int32_t>(input[item]) * weights[item];
-        }
-        accumulated += static_cast<float>(accumulator) *
-                       activation_scales[group] *
-                       weight_scales[group * columns + column];
+      for (std::size_t item = 0; item < inner; ++item) {
+        accumulator +=
+            static_cast<std::int32_t>(input_row[item]) * weights[item];
       }
-      result[(result_row + row) * columns + column] += accumulated;
+      result[(result_row + row) * columns + column] =
+          static_cast<float>(accumulator) * activation_scales[row] *
+          weight_scales[column];
     }
   }
 
   void execute_npu(TemplateView &program, const TensorView &weight,
                    const TensorView &scale,
-                   const std::vector<std::vector<std::int8_t>> &inputs,
+                   const std::vector<std::int8_t> &input,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
                    std::size_t result_row) {
     std::vector<std::uint8_t> constants(program.constant_bytes, 0);
-    std::size_t packed_offset = 0;
-    for (std::size_t group = 0; group < program.segments.size(); ++group) {
-      const Segment segment = program.segments[group];
-      if (segment.offset > constants.size() ||
-          segment.bytes > constants.size() - segment.offset ||
-          segment.bytes > weight.bytes - packed_offset) {
-        fail("packed weight does not fit the NPU constant image");
-      }
-      std::memcpy(constants.data() + segment.offset,
-                  weight.data + packed_offset, segment.bytes);
-      packed_offset += segment.bytes;
-    }
-    if (packed_offset != weight.bytes) {
+    const Segment segment = program.segments.front();
+    if (segment.offset > constants.size() ||
+        segment.bytes > constants.size() - segment.offset ||
+        segment.bytes != weight.bytes) {
       fail("packed weight size does not match the NPU template");
     }
+    std::memcpy(constants.data() + segment.offset, weight.data, segment.bytes);
     for (const Patch patch : program.patches) {
       if (patch.offset >= constants.size()) {
         fail("NPU constant patch is outside the constant image");
       }
       constants[patch.offset] = patch.value;
     }
-    std::vector<std::vector<std::int32_t>> outputs(program.outputs.size());
-    std::vector<std::array<std::int64_t, 2>> input_shapes(inputs.size());
-    std::vector<std::array<std::int64_t, 2>> output_shapes(outputs.size());
-    std::vector<DLTensor> input_tensors(inputs.size());
-    std::vector<DLTensor> output_tensors(outputs.size());
-    std::vector<DLTensor *> input_pointers(inputs.size());
-    std::vector<DLTensor *> output_pointers(outputs.size());
-    for (std::size_t group = 0; group < inputs.size(); ++group) {
-      const auto &binding = program.inputs[group];
-      input_shapes[group] = {binding.shape[0], binding.shape[1]};
-      input_tensors[group] =
-          make_tensor(const_cast<std::int8_t *>(inputs[group].data()),
-                      input_shapes[group].data(), 2, 8);
-      input_pointers[group] = &input_tensors[group];
-      const auto &output = program.outputs[group];
-      outputs[group].resize(static_cast<std::size_t>(output.shape[0]) *
-                            output.shape[1]);
-      output_shapes[group] = {output.shape[0], output.shape[1]};
-      output_tensors[group] = make_tensor(outputs[group].data(),
-                                          output_shapes[group].data(), 2, 32);
-      output_pointers[group] = &output_tensors[group];
-    }
+    const auto &input_binding = program.inputs.front();
+    const auto &output_binding = program.outputs.front();
+    std::array<std::int64_t, 2> input_shape = {
+        input_binding.shape[0], input_binding.shape[1]};
+    std::array<std::int64_t, 2> output_shape = {
+        output_binding.shape[0], output_binding.shape[1]};
+    std::vector<std::int32_t> output(
+        static_cast<std::size_t>(output_binding.shape[0]) *
+        output_binding.shape[1]);
+    DLTensor input_tensor =
+        make_tensor(const_cast<std::int8_t *>(input.data()),
+                    input_shape.data(), 2, 8);
+    DLTensor output_tensor =
+        make_tensor(output.data(), output_shape.data(), 2, 32);
+    DLTensor *input_pointer = &input_tensor;
+    DLTensor *output_pointer = &output_tensor;
     program.model.weights = constants.data();
     const int status = npu_tvm_runtime_invoke(
-        &program.model, input_pointers.data(),
-        static_cast<std::int32_t>(inputs.size()), output_pointers.data(),
-        static_cast<std::int32_t>(outputs.size()));
+        &program.model, &input_pointer, 1, &output_pointer, 1);
     if (status != 0) {
       fail("NPU runtime invocation failed with status " +
            std::to_string(status));
     }
     const std::size_t columns = weight.shape[0];
     const float *weight_scales = reinterpret_cast<const float *>(scale.data);
-    for (std::size_t group = 0; group < outputs.size(); ++group) {
-      for (std::size_t row = 0; row < active_rows; ++row) {
-        for (std::size_t column = 0; column < columns; ++column) {
-          result[(result_row + row) * columns + column] +=
-              static_cast<float>(outputs[group][row * columns + column]) *
-              activation_scales[group] *
-              weight_scales[group * columns + column];
-        }
+    for (std::size_t row = 0; row < active_rows; ++row) {
+      for (std::size_t column = 0; column < columns; ++column) {
+        result[(result_row + row) * columns + column] =
+            static_cast<float>(output[row * columns + column]) *
+            activation_scales[row] * weight_scales[column];
       }
     }
   }

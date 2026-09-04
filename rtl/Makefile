@@ -28,6 +28,13 @@ TVM_LARGE_MATRIX_DATA := \
 	$(GEN_DIR)/tvm_large_matrix_e2e_data
 TVM_LARGE_MATRIX_PERF := \
 	$(BUILD_DIR)/tvm_large_matrix_e2e/performance.json
+RTL_VCS_BUILD ?= $(PROJECT_ROOT)/.work/rtl_vcs
+TVM_LARGE_MATRIX_VCS_DIR := \
+	$(RTL_VCS_BUILD)/tvm_large_matrix_e2e
+TVM_LARGE_MATRIX_VCSV := \
+	$(TVM_LARGE_MATRIX_VCS_DIR)/simv
+TVM_LARGE_MATRIX_VCS_PERF := \
+	$(TVM_LARGE_MATRIX_VCS_DIR)/performance.json
 TVM_MODEL_RTL_ROOT ?= $(PROJECT_ROOT)/.work/tvm_model_rtl
 TVM_MODEL_FIXTURES := $(TVM_MODEL_RTL_ROOT)/fixtures
 TVM_MODEL_GEN := $(TVM_MODEL_RTL_ROOT)/rtl_gen
@@ -143,6 +150,8 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	tvm-large-matrix-verilate \
 	tvm-large-matrix-dpi-reference \
 	tvm-large-matrix-e2e \
+	tvm-large-matrix-vcs-build \
+	tvm-large-matrix-vcs-e2e \
 	tvm-model-fixtures \
 	tvm-models-verilate \
 	tvm-model-transformer-e2e \
@@ -751,6 +760,38 @@ tvm-large-matrix-e2e: tvm-large-matrix-verilate
 		--fixture-dir $(TVM_LARGE_MATRIX_DATA) \
 		--run $(BUILD_DIR)/tvm_large_matrix_e2e/Vtb_npu_tvm_large_matrix_e2e \
 		--perf-report $(TVM_LARGE_MATRIX_PERF)
+
+$(TVM_LARGE_MATRIX_VCSV): $(RTL_SRCS) \
+		tb/tb_axi_memory_model.sv tb/tb_npu_single_core.sv \
+		tb/models/tvm_matmul_dpi.c
+	mkdir -p $(TVM_LARGE_MATRIX_VCS_DIR)
+	cd $(TVM_LARGE_MATRIX_VCS_DIR) && $(VCS) $(VCS_RTL_SIM_FLAGS) \
+		+define+NPU_TRANSFORMER_E2E \
+		+define+NPU_LARGE_TRANSFORMER_E2E \
+		+define+NPU_TVM_LARGE_MATRIX_E2E \
+		+incdir+$(abspath .) \
+		+incdir+$(abspath control) \
+		+incdir+$(abspath memory) \
+		+incdir+$(abspath engines) \
+		+incdir+$(abspath top) \
+		-top tb_npu_single_core \
+		$(abspath $(RTL_SRCS)) \
+		$(abspath tb/tb_axi_memory_model.sv) \
+		$(abspath tb/tb_npu_single_core.sv) \
+		$(abspath tb/models/tvm_matmul_dpi.c) \
+		-o $(TVM_LARGE_MATRIX_VCSV)
+
+tvm-large-matrix-vcs-build: tvm-large-matrix-fixture \
+		$(TVM_LARGE_MATRIX_VCSV)
+
+tvm-large-matrix-vcs-e2e: tvm-large-matrix-fixture \
+		$(TVM_LARGE_MATRIX_VCSV)
+	python3 tb/models/run_large_transformer_e2e.py \
+		--profile tvm_large_matrix \
+		--fixture-dir $(TVM_LARGE_MATRIX_DATA) \
+		--run $(TVM_LARGE_MATRIX_VCSV) \
+		--vcs-lxc \
+		--perf-report $(TVM_LARGE_MATRIX_VCS_PERF)
 
 tvm-model-fixtures: $(TVM_MODEL_NAMES:%=tvm-model-fixture-%)
 

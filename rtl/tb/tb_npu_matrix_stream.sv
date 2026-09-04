@@ -5,7 +5,7 @@ module tb_npu_matrix_stream;
 
   localparam int unsigned CLIENTS = 2;
   localparam int unsigned L1_BYTES = 64 * 1024;
-  localparam int unsigned MATRIX_M = 8;
+  localparam int unsigned MATRIX_M = 16;
   localparam int unsigned MATRIX_N = 16;
   localparam int unsigned MATRIX_K = 64;
   localparam int unsigned N_TILES = MATRIX_N / 8;
@@ -23,12 +23,14 @@ module tb_npu_matrix_stream;
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64;
   /* Eight direct-array GEMM tasks and four scalar accumulation tasks. */
-  localparam longint unsigned EXECUTION_WINDOW_LIMIT = 64'd450_000;
-  localparam int unsigned A_BASE = 'h1000;
-  localparam int unsigned B_BASE = 'h2000;
+  localparam longint unsigned EXECUTION_WINDOW_LIMIT = 64'd900_000;
+  localparam int unsigned DIRECT_A_BASE = 'h1000;
+  localparam int unsigned DIRECT_B_BASE = 'h2000;
+  localparam int unsigned SCALAR_A_BASE = 'h3000;
+  localparam int unsigned SCALAR_B_BASE = 'h3400;
   localparam int unsigned GEMM_C_BASE = 'h4000;
-  localparam int unsigned GEMM_C_STRIDE = 'h0200;
-  localparam int unsigned ACCUM_C_BASE = 'h6000;
+  localparam int unsigned GEMM_C_STRIDE = 'h0400;
+  localparam int unsigned ACCUM_C_BASE = 'h7000;
 
   logic clk;
   logic reset_n;
@@ -92,6 +94,21 @@ module tb_npu_matrix_stream;
   logic bfm_rsp_ready;
   logic [63:0] bfm_rsp_rdata;
   logic [2:0] bfm_rsp_status;
+
+  logic panel_req_valid;
+  logic panel_req_ready;
+  logic panel_req_write;
+  logic [1:0] panel_req_dtype;
+  logic [19:0] panel_req_a_base;
+  logic [19:0] panel_req_b_base;
+  logic [19:0] panel_req_c_base;
+  logic [8:0] panel_req_group;
+  logic [2:0] panel_req_pair;
+  logic [16*64-1:0] panel_req_wdata;
+  logic panel_rsp_valid;
+  logic panel_rsp_ready;
+  logic [24*64-1:0] panel_rsp_rdata;
+  logic [2:0] panel_rsp_status;
 
   logic [CLIENTS-1:0] l1_req_valid;
   logic [CLIENTS-1:0] l1_req_ready;
@@ -214,19 +231,17 @@ module tb_npu_matrix_stream;
         c_ref =
           14'((GEMM_C_BASE + task_index * GEMM_C_STRIDE) >> 6);
         payload = {
-          14'(A_BASE >> 6),
-          14'(B_BASE >> 6),
+          14'(DIRECT_A_BASE >> 6),
+          14'(DIRECT_B_BASE >> 6),
           c_ref,
-          12'd0,
           6'(MATRIX_M - 1),
           6'(MATRIX_N - 1),
-          6'(MATRIX_K - 1),
-          1'b0,
-          NPU_DTYPE_INT32,
-          5'd0
+          9'(MATRIX_K - 1),
+          16'd0,
+          1'b0
         };
         return make_command(
-          6'd12,
+          6'd35,
           10'(task_index + 1),
           NPU_DTYPE_INT8,
           payload
@@ -234,8 +249,8 @@ module tb_npu_matrix_stream;
       end
 
       payload = {
-        14'(A_BASE >> 6),
-        14'(B_BASE >> 6),
+        14'(SCALAR_A_BASE >> 6),
+        14'(SCALAR_B_BASE >> 6),
         14'(ACCUM_C_BASE >> 6),
         12'd0,
         6'(MATRIX_M - 1),
@@ -316,12 +331,37 @@ module tb_npu_matrix_stream;
     logic [63:0] word_data;
     integer address;
     begin
+      for (int unsigned group = 0;
+           group < MATRIX_K / 4; group++) begin
+        for (int unsigned row = 0; row < MATRIX_M; row++) begin
+          word_data = 64'd0;
+          for (int unsigned lane = 0; lane < 4; lane++) begin
+            word_data[lane*8 +: 8] =
+              8'(a_value(row, group * 4 + lane));
+          end
+          address = DIRECT_A_BASE + group * 128 + row * 8;
+          l1_write_word(20'(address), word_data, 8'hff);
+        end
+        for (int unsigned k_lane = 0; k_lane < 4; k_lane++) begin
+          for (int unsigned half = 0; half < 2; half++) begin
+            word_data = 64'd0;
+            for (int unsigned lane = 0; lane < 8; lane++) begin
+              word_data[lane*8 +: 8] =
+                8'(b_value(group * 4 + k_lane, half * 8 + lane));
+            end
+            address =
+              DIRECT_B_BASE + group * 64 + (k_lane * 2 + half) * 8;
+            l1_write_word(20'(address), word_data, 8'hff);
+          end
+        end
+      end
+
       for (int unsigned row = 0; row < MATRIX_M; row++) begin
         for (int unsigned k_base = 0; k_base < MATRIX_K; k_base += 8) begin
           word_data = 64'd0;
           for (int unsigned lane = 0; lane < 8; lane++)
             word_data[lane*8 +: 8] = 8'(a_value(row, k_base + lane));
-          address = A_BASE + row * MATRIX_K + k_base;
+          address = SCALAR_A_BASE + row * MATRIX_K + k_base;
           l1_write_word(20'(address), word_data, 8'hff);
         end
       end
@@ -337,7 +377,7 @@ module tb_npu_matrix_stream;
                 8'(b_value(k_block + k_lane, n_tile * 8 + lane));
             end
             address =
-              B_BASE +
+              SCALAR_B_BASE +
               (k_block / 16) * N_TILES * 128 +
               n_tile * 128 +
               k_lane * 8;
@@ -369,10 +409,8 @@ module tb_npu_matrix_stream;
         for (int unsigned row = 0; row < MATRIX_M; row++) begin
           for (int unsigned col_base = 0;
                col_base < MATRIX_N; col_base += 2) begin
-            address =
-              GEMM_C_BASE +
-              task_index * GEMM_C_STRIDE +
-              (row * MATRIX_N + col_base) * 4;
+            address = GEMM_C_BASE + task_index * GEMM_C_STRIDE +
+              (col_base / 2) * 128 + row * 8;
             l1_read_word(20'(address), word_data);
             for (int unsigned lane = 0; lane < 2; lane++) begin
               actual = $signed(word_data[lane*32 +: 32]);
@@ -475,20 +513,20 @@ module tb_npu_matrix_stream;
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status),
-    .panel_req_valid_i(1'b0),
-    .panel_req_ready_o(),
-    .panel_req_write_i(1'b0),
-    .panel_req_dtype_i('0),
-    .panel_req_a_base_i('0),
-    .panel_req_b_base_i('0),
-    .panel_req_c_base_i('0),
-    .panel_req_group_i('0),
-    .panel_req_pair_i('0),
-    .panel_req_wdata_i('0),
-    .panel_rsp_valid_o(),
-    .panel_rsp_ready_i(1'b0),
-    .panel_rsp_rdata_o(),
-    .panel_rsp_status_o(),
+    .panel_req_valid_i(panel_req_valid),
+    .panel_req_ready_o(panel_req_ready),
+    .panel_req_write_i(panel_req_write),
+    .panel_req_dtype_i(panel_req_dtype),
+    .panel_req_a_base_i(panel_req_a_base),
+    .panel_req_b_base_i(panel_req_b_base),
+    .panel_req_c_base_i(panel_req_c_base),
+    .panel_req_group_i(panel_req_group),
+    .panel_req_pair_i(panel_req_pair),
+    .panel_req_wdata_i(panel_req_wdata),
+    .panel_rsp_valid_o(panel_rsp_valid),
+    .panel_rsp_ready_i(panel_rsp_ready),
+    .panel_rsp_rdata_o(panel_rsp_rdata),
+    .panel_rsp_status_o(panel_rsp_status),
     .l1_idle_o(l1_idle)
   );
 
@@ -541,7 +579,21 @@ module tb_npu_matrix_stream;
     .l1_rsp_valid_i(matrix_l1_rsp_valid),
     .l1_rsp_ready_o(matrix_l1_rsp_ready),
     .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
-    .l1_rsp_status_i(matrix_l1_rsp_status)
+    .l1_rsp_status_i(matrix_l1_rsp_status),
+    .panel_req_valid_o(panel_req_valid),
+    .panel_req_ready_i(panel_req_ready),
+    .panel_req_write_o(panel_req_write),
+    .panel_req_dtype_o(panel_req_dtype),
+    .panel_req_a_base_o(panel_req_a_base),
+    .panel_req_b_base_o(panel_req_b_base),
+    .panel_req_c_base_o(panel_req_c_base),
+    .panel_req_group_o(panel_req_group),
+    .panel_req_pair_o(panel_req_pair),
+    .panel_req_wdata_o(panel_req_wdata),
+    .panel_rsp_valid_i(panel_rsp_valid),
+    .panel_rsp_ready_o(panel_rsp_ready),
+    .panel_rsp_rdata_i(panel_rsp_rdata),
+    .panel_rsp_status_i(panel_rsp_status)
   );
 
   npu_shared_mac_pe_array #(
@@ -748,7 +800,7 @@ module tb_npu_matrix_stream;
         dispatch_seen_q[matrix_task_command_id - 1] <= 1'b1;
         if (
           (int'(matrix_task_command_id) <= GEMM_TASKS &&
-           matrix_task_opcode != NPU_OPCODE_GEMM) ||
+           matrix_task_opcode != NPU_OPCODE_DIRECT_GEMM) ||
           (int'(matrix_task_command_id) > GEMM_TASKS &&
            matrix_task_opcode != NPU_OPCODE_GEMM_ACCUM)
         )
@@ -884,26 +936,27 @@ module tb_npu_matrix_stream;
         mac_cycles <= mac_cycles + 1;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
-          .array_outer_active_q &&
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q ==
-          5'd8
+          .u_controller.state_q == 4'd5
       )
         array_core_cycles <= array_core_cycles + 1;
       if (
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
-          5'd4, 5'd5, 5'd6, 5'd7
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
+          .u_controller.state_q inside {
+          4'd1, 4'd2, 4'd3, 4'd4
         }
       )
         outer_load_cycles <= outer_load_cycles + 1;
       if (
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
-          5'd9, 5'd14, 5'd17, 5'd18
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
+          .u_controller.state_q inside {
+          4'd6, 4'd7
         }
       )
         outer_epilogue_cycles <= outer_epilogue_cycles + 1;
       if (
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q inside {
-          5'd10, 5'd11, 5'd12, 5'd13
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
+          .u_controller.state_q inside {
+          4'd8, 4'd9
         }
       )
         outer_c_access_cycles <= outer_c_access_cycles + 1;
@@ -962,21 +1015,22 @@ module tb_npu_matrix_stream;
     end
     if (done_count != TOTAL_TASKS) begin
       $display(
-        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b psum_outstanding=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_req_client=%0d l1_completeq=%0b l1_complete_client=%0d l1_rspq=%b bfm_rsp=%0b",
+        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b panel_req=%0b panel_ready=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_req_client=%0d l1_completeq=%0b l1_complete_client=%0d l1_rspq=%b bfm_rsp=%0b",
         cycle_count,
         u_matrix.active_path_q,
         u_matrix.child_issued_q,
         u_matrix.task_opcode_q,
         u_matrix.task_command_id_q,
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine.state_q,
+        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
+          .u_controller.state_q,
         u_matrix.g_scalar_engine.u_scalar_engine.state_q,
         dispatch_cycle[9],
         done_cycle[8],
         matrix_pe_req_valid,
         matrix_pe_req_ready,
         matrix_pe_rsp_valid,
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
-          .psum_request_outstanding,
+        panel_req_valid,
+        panel_req_ready,
         matrix_l1_req_valid,
         matrix_l1_req_ready,
         matrix_l1_rsp_valid,
@@ -1093,10 +1147,10 @@ module tb_npu_matrix_stream;
         total_gap_cycles,
         max_gap_cycles
       );
-    if (l1_read_requests > 64'd70_000)
+    if (l1_read_requests > 64'd140_000)
       $fatal(
         1,
-        "Matrix input beat reuse regressed: reads=%0d limit=70000",
+        "Matrix input beat reuse regressed: reads=%0d limit=140000",
         l1_read_requests
       );
     if (outer_load_cycles > 64'd184320)

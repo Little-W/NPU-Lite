@@ -24,7 +24,7 @@ typedef struct {
     npu_drv_dtype_t dtype;
 } npu_direct_panel_shape_t;
 
-/* Validate the range accepted by the current 16x16 Direct Array. */
+/* Validate a full packed-panel shape; one instruction may cover a K slice. */
 int npu_direct_panel_validate(const npu_direct_panel_shape_t *shape);
 
 /* Return exact packed storage sizes, or zero for an invalid shape. */

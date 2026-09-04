@@ -534,9 +534,10 @@ module npu_inline_desc_decode (
       end
 
       6'd9, 6'd10: begin
-        count = {24'd0, payload[23:16]};
-        rows = {24'd0, payload[15:8]};
-        length = {24'd0, payload[7:0]};
+        count = {26'd0, payload[23:18]} + 32'd1;
+        rows = ({26'd0, payload[17:12]} + 32'd1) *
+               dtype_bytes_value(header_dtype);
+        length = {20'd0, payload[11:0]} + 32'd1;
         numeric_cfg[1:0] = header_dtype;
         numeric_cfg[3:2] = header_dtype;
         numeric_cfg[5:4] = header_dtype;
@@ -695,11 +696,10 @@ module npu_inline_desc_decode (
 
         valid_o = valid_o &&
           mul_input_dtype_valid(src_dtype) &&
-          direct_m >= 32'd16 && direct_m <= 32'd64 &&
-          direct_n >= 32'd16 && direct_n <= 32'd64 &&
+          direct_m == 32'd16 &&
+          direct_n == 32'd16 &&
           direct_k != 0 && direct_k <= 32'd511 &&
-          direct_m[3:0] == 0 && direct_n[3:0] == 0 &&
-          payload[16:0] == 17'd0;
+          payload[16:1] == 16'd0;
 
         desc_flat_o[39:32] = 8'd0;
         desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);
@@ -714,7 +714,9 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h54 * 8 +: 32] = 32'd16;
         desc_flat_o[16'h58 * 8 +: 32] =
           src_dtype == NPU_DTYPE_INT8 ? 32'd4 : 32'd1;
-        desc_flat_o[16'h5c * 8 +: 32] = 32'h0000_0080;
+        matrix_flags = 32'h0000_0080;
+        matrix_flags[6] = payload[0];
+        desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
         desc_flat_o[16'h64 * 8 +: 32] =
           src_dtype == NPU_DTYPE_INT8

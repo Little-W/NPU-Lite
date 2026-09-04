@@ -92,7 +92,7 @@ def _install_counter_signatures(native_library):
     f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
 )
 class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
-    def test_large_matmul_reports_complete_interval_utilization(self) -> None:
+    def test_large_matmul_uses_direct_array_at_high_slot_utilization(self) -> None:
         c_compiler = shutil.which("cc")
         cxx_compiler = shutil.which("c++")
         if c_compiler is None or cxx_compiler is None:
@@ -110,7 +110,7 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
             artifact_directory = temporary_directory / "artifacts"
             base_callback = tvm_relax_backend.make_artifact_callback(
                 artifact_dir=artifact_directory,
-                emit_raw=False,
+                emit_raw=True,
                 embed_artifacts=False,
             )
             descriptions = []
@@ -132,6 +132,7 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
                         "transformer_npu": {
                             "array_rows": 16,
                             "array_cols": 16,
+                            "direct_array_enable": 1,
                         }
                     }
                 )(partitioned)
@@ -141,7 +142,36 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
             self.assertEqual(len(descriptions), 1)
             self.assertEqual(len(artifacts), 1)
             artifact = artifacts[0]
-            self.assertGreater(artifact["command_count"], 0)
+            self.assertGreaterEqual(artifact["command_count"], 50)
+            self.assertLessEqual(artifact["command_count"], 64)
+
+            runtime_path = (
+                artifact_directory / f"{artifact['artifact_key']}.runtime.json"
+            )
+            runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+            direct_operations = [
+                operation
+                for operation in runtime["operations"]
+                if operation["engine"] == "matrix"
+                and operation["opcode"] == "DIRECT_GEMM"
+            ]
+            matrix_operations = [
+                operation
+                for operation in runtime["operations"]
+                if operation["engine"] == "matrix"
+            ]
+            self.assertEqual(matrix_operations, direct_operations)
+            self.assertEqual(len(direct_operations), 48)
+            available_mac_slots = sum(
+                int(operation["planning"]["m"])
+                * int(operation["planning"]["n"])
+                * ((int(operation["planning"]["k"]) + 3) // 4)
+                * 4
+                for operation in direct_operations
+            )
+            logical_macs = ROWS * INNER * COLS
+            slot_utilization = logical_macs / available_mac_slots
+            self.assertGreaterEqual(slot_utilization, 0.95)
 
             model_source = artifact_directory / f"{artifact['artifact_key']}_model.c"
             entry_source = artifact_directory / f"{artifact['artifact_key']}.tvm_entry.c"
@@ -210,13 +240,25 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
                     - values["matrix_overlap_cycles"]
                 )
                 e2e_cycles = values["cycles"]
-                time_utilization = matrix_active / e2e_cycles
-                tile_m = (ROWS + 15) // 16
-                tile_n = (COLS + 15) // 16
-                tile_k = (INNER + 15) // 16
-                full_slots = tile_m * tile_n * tile_k * 16 * 16
-                useful_slots = ROWS * COLS * tile_k
-                spatial_utilization = useful_slots / full_slots
+                matrix_time_share = matrix_active / e2e_cycles
+                ideal_compute_cycles = (
+                    logical_macs + 1024 - 1
+                ) // 1024
+                compulsory_memory_bytes = (
+                    INPUT.nbytes + WEIGHT.nbytes + expected.nbytes
+                )
+                compulsory_memory_cycles = (
+                    compulsory_memory_bytes + 8 - 1
+                ) // 8
+                roofline_time_share_ceiling = (
+                    ideal_compute_cycles
+                    / max(ideal_compute_cycles, compulsory_memory_cycles)
+                )
+                self.assertEqual(
+                    values["matrix_operand_stall_cycles"],
+                    0,
+                    "the grouped L1 schedule must not stall Matrix operand service",
+                )
                 report = {
                     "source": "TVM Relax",
                     "shape": [ROWS, INNER, COLS],
@@ -228,8 +270,17 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
                     "matrix_overlap_cycles": values["matrix_overlap_cycles"],
                     "matrix_hazard_stall_cycles": values["matrix_hazard_stall_cycles"],
                     "matrix_operand_stall_cycles": values["matrix_operand_stall_cycles"],
-                    "matrix_time_utilization": time_utilization,
-                    "logical_spatial_utilization": spatial_utilization,
+                    "direct_command_count": len(direct_operations),
+                    "logical_macs": logical_macs,
+                    "available_mac_slots": available_mac_slots,
+                    "direct_array_slot_utilization": slot_utilization,
+                    "matrix_path_time_share": matrix_time_share,
+                    "ideal_compute_cycles": ideal_compute_cycles,
+                    "compulsory_memory_bytes": compulsory_memory_bytes,
+                    "compulsory_memory_cycles": compulsory_memory_cycles,
+                    "roofline_matrix_time_share_ceiling": (
+                        roofline_time_share_ceiling
+                    ),
                     "counter_snapshot": values,
                 }
                 report_path = REPOSITORY / ".work" / "tvm_cmodel_large_matrix_utilization.json"
@@ -244,8 +295,9 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
                     f"commands={artifact['command_count']} "
                     f"e2e_cycles={e2e_cycles} "
                     f"matrix_active_cycles={matrix_active} "
-                    f"time={time_utilization:.6f} "
-                    f"spatial={spatial_utilization:.6f} "
+                    f"slot={slot_utilization:.6f} "
+                    f"matrix_time_share={matrix_time_share:.6f} "
+                    f"roofline_ceiling={roofline_time_share_ceiling:.6f} "
                     f"report={report_path}"
                 )
             finally:

@@ -3,7 +3,8 @@
 module npu_rtl_dpi_axi_memory #(
     parameter int unsigned AXI_ID_W = 8,
     parameter int unsigned AXI_ADDR_W = 40,
-    parameter longint unsigned MEM_BYTES = 32 * 1024 * 1024
+    parameter longint unsigned MEM_BYTES = 32 * 1024 * 1024,
+    parameter int unsigned EXTERNAL_LATENCY_CYCLES = 5
 ) (
     input  logic                       clk_i,
     input  logic                       reset_n,
@@ -68,6 +69,8 @@ module npu_rtl_dpi_axi_memory #(
     localparam logic [1:0] AXI_RESP_OKAY = 2'b00;
     localparam logic [1:0] AXI_RESP_SLVERR = 2'b10;
     localparam logic [1:0] AXI_BURST_INCR = 2'b01;
+    localparam int unsigned DELAY_W =
+        $clog2(EXTERNAL_LATENCY_CYCLES + 3);
 
     logic [63:0] cycle_count_q;
     logic aw_hold_valid_q;
@@ -78,8 +81,10 @@ module npu_rtl_dpi_axi_memory #(
     logic [63:0] w_hold_data_q;
     logic [7:0] w_hold_strb_q;
     logic w_hold_error_q;
+    logic write_pending_q;
+    logic [DELAY_W-1:0] write_delay_q;
     logic read_pending_q;
-    logic [1:0] read_delay_q;
+    logic [DELAY_W-1:0] read_delay_q;
     logic [AXI_ID_W-1:0] read_id_q;
     logic [AXI_ADDR_W-1:0] read_addr_q;
     logic read_error_q;
@@ -119,9 +124,11 @@ module npu_rtl_dpi_axi_memory #(
          ({5'd0, s_axi_arlen_i} << 3) + 13'd7 > 13'd4095);
 
     assign s_axi_awready_o =
-        reset_n && !aw_hold_valid_q && !s_axi_bvalid_o && aw_gate;
+        reset_n && !aw_hold_valid_q && !write_pending_q &&
+        !s_axi_bvalid_o && aw_gate;
     assign s_axi_wready_o =
-        reset_n && !w_hold_valid_q && !s_axi_bvalid_o && w_gate;
+        reset_n && !w_hold_valid_q && !write_pending_q &&
+        !s_axi_bvalid_o && w_gate;
     assign s_axi_arready_o =
         reset_n && !read_pending_q && !s_axi_rvalid_o && ar_gate;
 
@@ -136,8 +143,10 @@ module npu_rtl_dpi_axi_memory #(
             w_hold_data_q <= 64'd0;
             w_hold_strb_q <= 8'd0;
             w_hold_error_q <= 1'b0;
+            write_pending_q <= 1'b0;
+            write_delay_q <= '0;
             read_pending_q <= 1'b0;
-            read_delay_q <= 2'd0;
+            read_delay_q <= '0;
             read_id_q <= '0;
             read_addr_q <= '0;
             read_error_q <= 1'b0;
@@ -164,7 +173,7 @@ module npu_rtl_dpi_axi_memory #(
                 if (read_beats_remaining_q > 9'd1) begin
                     read_beats_remaining_q <= read_beats_remaining_q - 1'b1;
                     read_addr_q <= read_addr_q + AXI_ADDR_W'(8);
-                    read_delay_q <= 2'd0;
+                    read_delay_q <= '0;
                     read_pending_q <= 1'b1;
                 end else begin
                     read_beats_remaining_q <= 9'd0;
@@ -184,12 +193,16 @@ module npu_rtl_dpi_axi_memory #(
                 w_hold_error_q <= w_format_error;
             end
 
-            if (aw_hold_valid_q && w_hold_valid_q && !s_axi_bvalid_o) begin
+            if (
+                aw_hold_valid_q && w_hold_valid_q &&
+                !write_pending_q && !s_axi_bvalid_o
+            ) begin
                 s_axi_bid_o <= aw_hold_id_q;
                 s_axi_bresp_o <=
                     (aw_hold_error_q || w_hold_error_q) ?
                     AXI_RESP_SLVERR : AXI_RESP_OKAY;
-                s_axi_bvalid_o <= 1'b1;
+                write_pending_q <= 1'b1;
+                write_delay_q <= DELAY_W'(EXTERNAL_LATENCY_CYCLES);
                 if (aw_hold_error_q || w_hold_error_q) begin
                     protocol_error_o <= 1'b1;
                 end else begin
@@ -204,9 +217,22 @@ module npu_rtl_dpi_axi_memory #(
                 w_hold_valid_q <= 1'b0;
             end
 
+
+            if (write_pending_q && !s_axi_bvalid_o) begin
+                if (write_delay_q != '0) begin
+                    write_delay_q <= write_delay_q - 1'b1;
+                end else begin
+                    s_axi_bvalid_o <= 1'b1;
+                    write_pending_q <= 1'b0;
+                end
+            end
+
             if (s_axi_arvalid_i && s_axi_arready_o) begin
                 read_pending_q <= 1'b1;
-                read_delay_q <= backpressure_enable_i ? 2'd2 : 2'd0;
+                read_delay_q <= DELAY_W'(
+                    EXTERNAL_LATENCY_CYCLES +
+                    (backpressure_enable_i ? 2 : 0)
+                );
                 read_id_q <= s_axi_arid_i;
                 read_addr_q <= s_axi_araddr_i;
                 read_error_q <= ar_format_error;
@@ -215,7 +241,7 @@ module npu_rtl_dpi_axi_memory #(
             end
 
             if (read_pending_q && !s_axi_rvalid_o) begin
-                if (read_delay_q != 2'd0) begin
+                if (read_delay_q != '0) begin
                     read_delay_q <= read_delay_q - 1'b1;
                 end else begin
                     s_axi_rid_o <= read_id_q;

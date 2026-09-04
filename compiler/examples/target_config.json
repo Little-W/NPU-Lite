@@ -9,5 +9,5 @@
   "nt": 8,
   "base_mul_rows": 16,
   "base_mul_cols": 16,
-  "task_entries": 16
+  "task_entries": 8
 }

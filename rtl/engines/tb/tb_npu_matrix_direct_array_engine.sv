@@ -3,7 +3,7 @@
 module tb_npu_matrix_direct_array_engine;
   import npu_engine_pkg::*;
 
-  /* The optional 64x64x511 case needs 64 KiB A, 32 KiB B, and 16 KiB C. */
+  /* Reserve independent A, B, and C panel regions. */
   localparam integer MEM_BYTES = 262144;
   localparam integer A_BASE = 0;
   localparam integer B_BASE = 65536;
@@ -123,7 +123,7 @@ module tb_npu_matrix_direct_array_engine;
 
   function automatic logic panel_lane_enabled(input integer lane);
     begin
-      if (panel_req_write)
+      if (panel_req_write || panel_req_dtype == NPU_DTYPE_INT32)
         panel_lane_enabled = lane < 16;
       else if (lane < 16)
         panel_lane_enabled = 1'b1;
@@ -136,7 +136,7 @@ module tb_npu_matrix_direct_array_engine;
   function automatic logic [19:0] panel_lane_address(input integer lane);
     logic [20:0] address;
     begin
-      if (panel_req_write) begin
+      if (panel_req_write || panel_req_dtype == NPU_DTYPE_INT32) begin
         address = {1'b0, panel_req_c_base} +
           ({18'd0, panel_req_pair} << 7) + 21'(lane << 3);
       end else if (lane < 16) begin
@@ -288,6 +288,7 @@ module tb_npu_matrix_direct_array_engine;
     input integer m_size,
     input integer n_size,
     input integer k_size,
+    input integer c_seed,
     input string label
   );
     integer address;
@@ -323,6 +324,20 @@ module tb_npu_matrix_direct_array_engine;
              ((k % 4) * 16 + (col % 16)) : (col % 16) * 2);
           write_value(address, dtype, 16'(b_value(dtype, k, col)));
         end
+      if (c_seed != 0) begin
+        for (integer row = 0; row < m_size; row++) begin
+          for (integer col = 0; col < n_size; col++) begin
+            address = C_BASE +
+              ((row / 16) * (n_size / 16) + (col / 16)) * 1024 +
+              ((col % 16) / 2) * 16 * 8 + (row % 16) * 8 +
+              ((col % 2) * 4);
+            l1.mem[address] = c_seed[7:0];
+            l1.mem[address + 1] = c_seed[15:8];
+            l1.mem[address + 2] = c_seed[23:16];
+            l1.mem[address + 3] = c_seed[31:24];
+          end
+        end
+      end
 
       desc = '0;
       opcode = npu_engine_pkg::NPU_MATRIX_DIRECT_GEMM;
@@ -338,7 +353,10 @@ module tb_npu_matrix_direct_array_engine;
       set_word('h44, n_size);
       set_word('h48, k_size);
       set_word('h4c, 32'd1);
-      set_word('h5c, 32'h0000_0080);
+      set_word(
+        'h5c,
+        c_seed == 0 ? 32'h0000_0080 : 32'h0000_00c0
+      );
       set_word('h60, a_tile_stride);
       set_word('h64, b_tile_stride);
       set_word('h68, 32'd1024);
@@ -374,7 +392,7 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s progress=%0d", label, done_progress);
       for (integer row = 0; row < m_size; row++)
         for (integer col = 0; col < n_size; col++) begin
-          expected = 0;
+          expected = c_seed;
           for (integer k = 0; k < k_size; k++)
             expected += a_value(dtype, row, k) * b_value(dtype, k, col);
           if (expected > 64'sd2147483647)
@@ -405,15 +423,19 @@ module tb_npu_matrix_direct_array_engine;
     desc = '0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, "int8_single_tile_tail_k");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0,
+             "int8_single_tile_tail_k");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37,
+             "int8_accumulate_c");
     if (!$test$plusargs("skip_max_k"))
-      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 511, "int8_single_tile_max_k");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3, "int16_single_tile");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 32, 32, 5, "int16_four_tiles");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 32, 32, 8, "int8_four_tiles");
-    if ($test$plusargs("large"))
-      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 64, 64, 511,
-               "int8_large_64x64x511");
+      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 511, 0,
+               "int8_single_tile_max_k");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3, 0,
+             "int16_single_tile");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 5, 0,
+             "int16_second_tile_sequence");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 8, 0,
+             "int8_second_tile_sequence");
     $display("TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS");
     $finish;
   end

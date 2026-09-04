@@ -135,6 +135,22 @@ def symmetric_int8(values: np.ndarray) -> tuple[np.ndarray, float]:
     return np.ascontiguousarray(quantized), scale
 
 
+def symmetric_int8_per_row(
+    values: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize each row independently across its complete K axis."""
+
+    matrix = np.asarray(values, dtype=np.float32)
+    if matrix.ndim != 2 or matrix.size == 0 or not np.all(np.isfinite(matrix)):
+        raise QwenInt8Error("linear activations must be a finite rank-2 tensor")
+    maximum = np.max(np.abs(matrix), axis=1)
+    scales = np.where(maximum == 0.0, 1.0, maximum / 127.0).astype(np.float32)
+    quantized = np.clip(
+        np.rint(matrix / scales[:, None]), -127, 127
+    ).astype(np.int8)
+    return np.ascontiguousarray(quantized), scales
+
+
 def symmetric_int8_per_output(
     weight: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -344,31 +360,6 @@ class MatmulTemplate:
         return bytes(result)
 
 
-@dataclasses.dataclass(frozen=True)
-class GroupedMatmulTemplate:
-    result: npu_model_compiler.CompilationResult
-    weight_segments: tuple[tuple[int, int], ...]
-    rows: int
-    inner: int
-    columns: int
-    group_size: int
-
-    def constant_image(self, packed_weights: Sequence[bytes]) -> bytes:
-        if len(packed_weights) != len(self.weight_segments):
-            raise QwenInt8Error("packed weight group count does not match template")
-        result = bytearray(self.result.constant_image)
-        for packed, (offset, byte_count) in zip(
-            packed_weights, self.weight_segments
-        ):
-            if len(packed) != byte_count:
-                raise QwenInt8Error(
-                    f"packed group uses {len(packed)} bytes; "
-                    f"template requires {byte_count}"
-                )
-            result[offset : offset + byte_count] = packed
-        return bytes(result)
-
-
 class RelaxMatmulTemplates:
     """Compile and cache static INT8 MatMul command templates through Relax."""
 
@@ -450,122 +441,6 @@ class RelaxMatmulTemplates:
             inner=inner,
             columns=columns,
         )
-
-
-class GroupedMatmulTemplates:
-    """Compile one static NPU program containing all K groups of a linear."""
-
-    def __init__(self) -> None:
-        self._cache: dict[tuple[int, int, int, int], GroupedMatmulTemplate] = {}
-
-    def get(
-        self,
-        rows: int,
-        inner: int,
-        columns: int,
-        group_size: int,
-    ) -> GroupedMatmulTemplate:
-        key = (rows, inner, columns, group_size)
-        if key not in self._cache:
-            self._cache[key] = self._compile(*key)
-        return self._cache[key]
-
-    @staticmethod
-    def _compile(
-        rows: int,
-        inner: int,
-        columns: int,
-        group_size: int,
-    ) -> GroupedMatmulTemplate:
-        widths = [
-            min(group_size, inner - start)
-            for start in range(0, inner, group_size)
-        ]
-        for width in sorted(set(widths)):
-            prototype = RelaxMatmulTemplates._description(rows, width, columns)
-            if [node["op"] for node in prototype["nodes"]] != ["relax.matmul"]:
-                raise QwenInt8Error("Relax did not isolate the grouped MatMul shape")
-        description: dict[str, Any] = {
-            "schema_version": 1,
-            "attrs": {
-                "Codegen": "transformer_npu",
-                "global_symbol": "qwen3_grouped_linear",
-            },
-            "inputs": [
-                {
-                    "name": f"input_{index}",
-                    "shape": [rows, width],
-                    "dtype": "int8",
-                }
-                for index, width in enumerate(widths)
-            ],
-            "constants": [
-                {
-                    "name": f"weight_{index}",
-                    "shape": [width, columns],
-                    "dtype": "int8",
-                    "data": [0] * (width * columns),
-                }
-                for index, width in enumerate(widths)
-            ],
-            "nodes": [
-                {
-                    "name": f"matmul_{index}",
-                    "composite": "transformer_npu.matmul",
-                    "op": "relax.matmul",
-                    "inputs": [f"input_{index}", f"weight_{index}"],
-                    "outputs": [
-                        {
-                            "name": f"accumulator_{index}",
-                            "shape": [rows, columns],
-                            "dtype": "int32",
-                        }
-                    ],
-                    "attrs": {"out_dtype": "int32", "output_dtype": "int32"},
-                }
-                for index in range(len(widths))
-            ],
-            "outputs": [f"accumulator_{index}" for index in range(len(widths))],
-        }
-        result = tvm_relax_backend.compile_relax_function(
-            description,
-            npu_model_compiler.TargetConfig(
-                ddr_bytes=1 << 24,
-                task_entries=8,
-            ),
-        )
-        memory_by_name = {
-            str(entry["name"]): entry for entry in result.runtime["memory_plan"]
-        }
-        constant_base = int(result.runtime["constant_region_offset"])
-        segments = []
-        for index, width in enumerate(widths):
-            name = f"weight_{index}"
-            entry = memory_by_name.get(name)
-            if (
-                entry is None
-                or entry["kind"] != "constant"
-                or not str(entry["layout"]).startswith("matrix_b:")
-                or entry["shape"] != [width, columns]
-            ):
-                raise QwenInt8Error(f"compiled group {index} has no Matrix-B weight")
-            offset = int(entry["region_offset"]) - constant_base
-            byte_count = int(entry["bytes"])
-            if offset < 0 or offset + byte_count > len(result.constant_image):
-                raise QwenInt8Error(f"compiled group {index} lies outside constants")
-            segments.append((offset, byte_count))
-        for tensor in result.tensors.values():
-            if tensor.kind == "constant":
-                tensor.data = None
-        return GroupedMatmulTemplate(
-            result=result,
-            weight_segments=tuple(segments),
-            rows=rows,
-            inner=inner,
-            columns=columns,
-            group_size=group_size,
-        )
-
 
 class CModelRuntime:
     """Invoke compiled command images through the C11 driver and CModel."""
@@ -814,10 +689,7 @@ class FloatLinear:
 class NumpyInt8Linear:
     name = "numpy-int8"
 
-    def __init__(self, *, group_size: int = 32) -> None:
-        if group_size <= 0:
-            raise QwenInt8Error("group_size must be positive")
-        self.group_size = group_size
+    def __init__(self) -> None:
         self.linear_calls = 0
         self.matrix_invocations = 0
         self.weight_bytes = 0
@@ -829,30 +701,23 @@ class NumpyInt8Linear:
             raise QwenInt8Error("linear tensors must be rank two")
         if source_f32.shape[1] != weight_f32.shape[1]:
             raise QwenInt8Error("linear input and weight dimensions do not match")
-        output = np.zeros(
-            (source_f32.shape[0], weight_f32.shape[0]), dtype=np.float32
-        )
         self.linear_calls += 1
-        for start in range(0, source_f32.shape[1], self.group_size):
-            stop = min(start + self.group_size, source_f32.shape[1])
-            qsource, source_scale = symmetric_int8(source_f32[:, start:stop])
-            qweight, weight_scale = symmetric_int8_per_output(
-                weight_f32[:, start:stop]
-            )
-            accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
-            output += accumulator.astype(np.float32) * (
-                source_scale * weight_scale[None, :]
-            )
-            self.matrix_invocations += 1
-            self.weight_bytes += qweight.nbytes
-        return output
+        qsource, source_scale = symmetric_int8_per_row(source_f32)
+        qweight, weight_scale = symmetric_int8_per_output(weight_f32)
+        accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
+        self.matrix_invocations += 1
+        self.weight_bytes += qweight.nbytes
+        return accumulator.astype(np.float32) * (
+            source_scale[:, None] * weight_scale[None, :]
+        )
 
     def metrics(self) -> dict[str, Any]:
         return {
             "backend": self.name,
             "linear_calls": self.linear_calls,
             "matrix_invocations": self.matrix_invocations,
-            "quant_group_size": self.group_size,
+            "activation_scale_scope": "per_token_complete_k_axis",
+            "weight_scale_scope": "per_output_channel",
             "int8_weight_bytes": self.weight_bytes,
         }
 
@@ -860,12 +725,9 @@ class NumpyInt8Linear:
 class CModelInt8Linear:
     name = "npu-cmodel-int8"
 
-    def __init__(self, *, group_size: int = 32, verify: bool = False) -> None:
-        if group_size <= 0:
-            raise QwenInt8Error("group_size must be positive")
-        self.templates = GroupedMatmulTemplates()
+    def __init__(self, *, verify: bool = False) -> None:
+        self.templates = RelaxMatmulTemplates()
         self.runtime = CModelRuntime()
-        self.group_size = group_size
         self.verify = verify
         self.linear_calls = 0
         self.matrix_invocations = 0
@@ -890,52 +752,32 @@ class CModelInt8Linear:
         columns, weight_inner = weight_f32.shape
         if inner != weight_inner:
             raise QwenInt8Error("linear input and weight dimensions do not match")
-        output = np.zeros((rows, columns), dtype=np.float32)
         self.linear_calls += 1
-        quantized_sources = []
-        packed_weights = []
-        group_scales = []
-        verification_weights = []
-        for start in range(0, inner, self.group_size):
-            stop = min(start + self.group_size, inner)
-            qsource, source_scale = symmetric_int8(source_f32[:, start:stop])
-            qweight, weight_scale = symmetric_int8_per_output(
-                weight_f32[:, start:stop]
-            )
-            quantized_sources.append(qsource)
-            packed_weights.append(pack_matrix_b(qweight.T))
-            group_scales.append((source_scale, weight_scale))
-            if self.verify:
-                verification_weights.append(qweight)
-            self.weight_bytes += qweight.nbytes
-        template = self.templates.get(
-            rows, inner, columns, self.group_size
-        )
-        constants = template.constant_image(packed_weights)
+        qsource, source_scale = symmetric_int8_per_row(source_f32)
+        qweight, weight_scale = symmetric_int8_per_output(weight_f32)
+        packed_weight = pack_matrix_b(qweight.T)
+        self.weight_bytes += qweight.nbytes
+        template = self.templates.get(rows, inner, columns)
+        constants = template.constant_image(packed_weight)
         accumulators = self.runtime.invoke_many(
-            template.result, constants, quantized_sources
+            template.result, constants, [qsource]
         )
-        for index, (accumulator, scales) in enumerate(
-            zip(accumulators, group_scales)
-        ):
-            if self.verify:
-                expected = (
-                    quantized_sources[index].astype(np.int32)
-                    @ verification_weights[index].astype(np.int32).T
+        if len(accumulators) != 1:
+            raise QwenInt8Error("fused Linear returned multiple accumulators")
+        accumulator = accumulators[0]
+        if self.verify:
+            expected = qsource.astype(np.int32) @ qweight.astype(np.int32).T
+            if not np.array_equal(accumulator, expected):
+                mismatch = int(np.count_nonzero(accumulator != expected))
+                raise QwenInt8Error(
+                    "NPU MatMul differs from INT32 reference at "
+                    f"{mismatch} elements"
                 )
-                if not np.array_equal(accumulator, expected):
-                    mismatch = int(np.count_nonzero(accumulator != expected))
-                    raise QwenInt8Error(
-                        "NPU MatMul differs from INT32 reference at "
-                        f"{mismatch} elements"
-                    )
-            source_scale, weight_scale = scales
-            output += accumulator.astype(np.float32) * (
-                source_scale * weight_scale[None, :]
-            )
-            self.matrix_invocations += 1
+        self.matrix_invocations += 1
         self.command_count += len(template.result.command_image) // 16
-        return output
+        return accumulator.astype(np.float32) * (
+            source_scale[:, None] * weight_scale[None, :]
+        )
 
     def metrics(self) -> dict[str, Any]:
         return {
@@ -943,7 +785,8 @@ class CModelInt8Linear:
             "linear_calls": self.linear_calls,
             "matrix_invocations": self.matrix_invocations,
             "runtime_invocations": self.linear_calls,
-            "quant_group_size": self.group_size,
+            "activation_scale_scope": "per_token_complete_k_axis",
+            "weight_scale_scope": "per_output_channel",
             "int8_weight_bytes": self.weight_bytes,
             "submitted_commands": self.command_count,
             **self.runtime.counters(),
@@ -1256,7 +1099,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     input_group.add_argument("--token-ids")
     parser.add_argument("--max-input-tokens", type=int, default=8)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
-    parser.add_argument("--quant-group-size", type=int, default=32)
     parser.add_argument("--compare-float", action="store_true")
     parser.add_argument("--require-top1-match", action="store_true")
     parser.add_argument("--verify-matmul", action="store_true")
@@ -1288,10 +1130,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         backend: Any
         if args.backend == "numpy":
-            backend = NumpyInt8Linear(group_size=args.quant_group_size)
+            backend = NumpyInt8Linear()
         else:
             backend = CModelInt8Linear(
-                group_size=args.quant_group_size,
                 verify=args.verify_matmul,
             )
         try:

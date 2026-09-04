@@ -434,6 +434,7 @@ typedef struct {
     uint32_t requant_region_bytes;
     uint8_t b_tiled;
     uint8_t direct_panel_layout;
+    uint8_t direct_accumulate_c;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;
@@ -648,6 +649,8 @@ typedef struct {
     uint8_t waiters_released;
 } npu_task_slot_t;
 
+/* Storage is kept at two entries for source compatibility.  The production
+ * Matrix interface dispatches only context zero. */
 #define NPU_MATRIX_CONTEXT_COUNT 2u
 #define NPU_MATRIX_CONTEXT_INVALID UINT8_MAX
 

@@ -553,6 +553,77 @@ static int test_success_and_validation(void)
     return 0;
 }
 
+static int test_sliding_outstanding_window(void)
+{
+    static const uint8_t weights[] = {5u, 6u, 7u, 8u};
+    uint8_t input_storage[] = {99u, 1u, 2u, 3u, 4u};
+    int32_t output_storage[2] = {0, 0};
+    int64_t input_shape[] = {1, 4};
+    int64_t input_strides[] = {4, 1};
+    int64_t output_shape[] = {1, 1};
+    fake_runtime_t fake;
+    npu_drv_platform_ops_t operations;
+    npu_tvm_runtime_platform_t platform;
+    npu_driver_t driver;
+    npu_drv_cmd128_t commands[10];
+    uint16_t command_ids[10];
+    npu_tvm_runtime_binding_t input_binding;
+    npu_tvm_runtime_binding_t output_binding;
+    npu_tvm_runtime_batch_t batches[2];
+    npu_tvm_runtime_model_t model;
+    DLTensor input;
+    DLTensor output;
+    DLTensor *inputs[] = {&input};
+    DLTensor *outputs[] = {&output};
+    uint32_t index;
+
+    memset(&fake, 0, sizeof(fake));
+    operations = fake_driver_operations(&fake);
+    CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
+    platform = fake_runtime_platform(&fake, &driver);
+    make_bindings(&input_binding, &output_binding);
+    for (index = 0u; index < 10u; index++) {
+        command_ids[index] = (uint16_t)(32u + index);
+        commands[index] = make_command(command_ids[index]);
+    }
+    memset(batches, 0, sizeof(batches));
+    batches[0].command_count = 8u;
+    batches[1].command_offset = 8u;
+    batches[1].command_count = 2u;
+    batches[1].command_id_offset = 8u;
+    batches[1].host_sync_after = 1u;
+    model = make_model(
+        commands,
+        command_ids,
+        weights,
+        &input_binding,
+        &output_binding,
+        batches);
+    model.command_count = 10u;
+    model.command_id_count = 10u;
+    model.batch_count = 2u;
+    model.task_entries = 8u;
+    make_tensors(
+        &input,
+        &output,
+        input_storage,
+        output_storage,
+        input_shape,
+        input_strides,
+        output_shape);
+
+    CHECK(npu_tvm_runtime_register_platform(&platform) == NPU_DRV_OK);
+    CHECK(npu_tvm_runtime_invoke(
+              &model, inputs, 1, outputs, 1) == NPU_DRV_OK);
+    CHECK(fake.submit_count == 3u);
+    CHECK(fake.status_query_count == 10u);
+    CHECK(fake.ack_count == 10u);
+    CHECK(fake.fence_count == 1u);
+    CHECK(output_storage[0] == TEST_OUTPUT_VALUE);
+    npu_tvm_runtime_unregister_platform();
+    return 0;
+}
+
 static int test_error_cleanup(void)
 {
     static const uint8_t weights[] = {5u, 6u, 7u, 8u};
@@ -665,6 +736,7 @@ int main(void)
 {
     CHECK(test_platform_registration() == 0);
     CHECK(test_success_and_validation() == 0);
+    CHECK(test_sliding_outstanding_window() == 0);
     CHECK(test_error_cleanup() == 0);
     puts("npu_tvm_runtime mock-driver tests: PASS");
     return 0;

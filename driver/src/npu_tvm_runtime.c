@@ -618,7 +618,68 @@ static int npu_tvm_restore_direct_panels(
     return NPU_DRV_OK;
 }
 
-static int npu_tvm_execute(
+static int npu_tvm_submit_commands(
+    const npu_tvm_runtime_platform_t *platform,
+    const npu_tvm_runtime_model_t *model,
+    uint32_t command_offset,
+    uint32_t command_count)
+{
+    npu_drv_cmd128_t commands[
+        NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
+    npu_drv_submit_result_t results[
+        NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
+    npu_drv_submit_batch_result_t summary;
+    uint32_t command_index;
+
+    if (command_count == 0u ||
+        command_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS ||
+        command_count > model->command_count ||
+        command_offset > model->command_count - command_count) {
+        return NPU_DRV_EINVAL;
+    }
+    for (command_index = 0u;
+         command_index < command_count;
+         command_index++) {
+        size_t byte_offset =
+            (size_t)(command_offset + command_index) *
+            NPU_DRV_CMD128_BYTES;
+        memcpy(
+            &commands[command_index],
+            model->command_bytes + byte_offset,
+            sizeof(commands[command_index]));
+    }
+    return npu_drv_submit_batch(
+        platform->driver,
+        commands,
+        command_count,
+        results,
+        &summary);
+}
+
+static int npu_tvm_wait_and_ack(
+    const npu_tvm_runtime_platform_t *platform,
+    uint16_t command_id)
+{
+    npu_drv_task_status_t status;
+    int result = npu_drv_wait_task(
+        platform->driver,
+        command_id,
+        platform->task_poll_limit == 0u
+            ? NPU_TVM_RUNTIME_DEFAULT_POLL_LIMIT
+            : platform->task_poll_limit,
+        &status);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    result = npu_drv_ack_task(platform->driver, command_id);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    return status.status == 0u ? NPU_DRV_OK : NPU_DRV_EDEVICE;
+}
+
+static int npu_tvm_execute_synchronized_batches(
     const npu_tvm_runtime_platform_t *platform,
     const npu_tvm_runtime_model_t *model)
 {
@@ -629,57 +690,89 @@ static int npu_tvm_execute(
          batch_index++) {
         const npu_tvm_runtime_batch_t *batch =
             &model->batches[batch_index];
-        npu_drv_cmd128_t commands[
-            NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
-        npu_drv_submit_result_t results[
-            NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
-        npu_drv_submit_batch_result_t summary;
         uint32_t command_index;
-        int result;
-
-        for (command_index = 0u;
-             command_index < batch->command_count;
-             command_index++) {
-            size_t byte_offset =
-                (size_t)(batch->command_offset + command_index) *
-                NPU_DRV_CMD128_BYTES;
-            memcpy(
-                &commands[command_index],
-                model->command_bytes + byte_offset,
-                sizeof(commands[command_index]));
-        }
-        result = npu_drv_submit_batch(
-            platform->driver,
-            commands,
-            batch->command_count,
-            results,
-            &summary);
+        int result = npu_tvm_submit_commands(
+            platform,
+            model,
+            batch->command_offset,
+            batch->command_count);
         if (result != NPU_DRV_OK) {
             return result;
         }
         for (command_index = 0u;
              command_index < batch->command_count;
              command_index++) {
-            npu_drv_task_status_t status;
             uint16_t command_id = model->command_ids[
                 batch->command_id_offset + command_index];
 
-            result = npu_drv_wait_task(
-                platform->driver,
-                command_id,
-                platform->task_poll_limit == 0u
-                    ? NPU_TVM_RUNTIME_DEFAULT_POLL_LIMIT
-                    : platform->task_poll_limit,
-                &status);
+            result = npu_tvm_wait_and_ack(platform, command_id);
             if (result != NPU_DRV_OK) {
                 return result;
             }
-            result = npu_drv_ack_task(platform->driver, command_id);
+        }
+    }
+    return NPU_DRV_OK;
+}
+
+static int npu_tvm_execute(
+    const npu_tvm_runtime_platform_t *platform,
+    const npu_tvm_runtime_model_t *model)
+{
+    uint32_t command_index;
+    uint32_t next_command;
+    uint32_t initial_count;
+    uint32_t batch_index;
+    int requires_synchronized_batches = 0;
+    int result;
+
+    for (batch_index = 0u;
+         batch_index < model->batch_count;
+         batch_index++) {
+        if (model->batches[batch_index].contains_event_rearm != 0u) {
+            requires_synchronized_batches = 1;
+            break;
+        }
+        if (batch_index + 1u < model->batch_count &&
+            (model->batches[batch_index].host_sync_after != 0u ||
+             model->batches[batch_index + 1u].host_sync_before != 0u)) {
+            requires_synchronized_batches = 1;
+            break;
+        }
+    }
+    if (requires_synchronized_batches != 0) {
+        result = npu_tvm_execute_synchronized_batches(platform, model);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    } else {
+        initial_count = model->command_count;
+        if (initial_count > model->task_entries) {
+            initial_count = model->task_entries;
+        }
+        if (initial_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {
+            initial_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
+        }
+        result = npu_tvm_submit_commands(
+            platform, model, 0u, initial_count);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        next_command = initial_count;
+        for (command_index = 0u;
+             command_index < model->command_count;
+             command_index++) {
+            result = npu_tvm_wait_and_ack(
+                platform, model->command_ids[command_index]);
             if (result != NPU_DRV_OK) {
                 return result;
             }
-            if (status.status != 0u) {
-                return NPU_DRV_EDEVICE;
+            if (next_command < model->command_count) {
+                result = npu_tvm_submit_commands(
+                    platform, model, next_command, 1u);
+                if (result != NPU_DRV_OK) {
+                    return result;
+                }
+                next_command++;
             }
         }
     }

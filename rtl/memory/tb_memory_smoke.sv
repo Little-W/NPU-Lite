@@ -756,6 +756,10 @@ module tb_memory_smoke;
 
     panel_access(1'b1, 20'h00100, 64'h6600_0000_0000_0000);
     panel_access(1'b0, 20'h00100, 64'h6600_0000_0000_0000);
+    /* A/C bases are encoded in 64-byte units.  Exercise the legal bank-8
+     * starting position as well as the bank-0 position above. */
+    panel_access(1'b1, 20'h00140, 64'h7700_0000_0000_0000);
+    panel_access(1'b0, 20'h00140, 64'h7700_0000_0000_0000);
 
     l1_same_client_pipeline_check(0, 20'h00060);
 

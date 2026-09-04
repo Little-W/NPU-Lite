@@ -21,6 +21,7 @@ from compiler.examples.qwen3_int8.run import (
     main,
     pack_matrix_b,
     symmetric_int8,
+    symmetric_int8_per_row,
     symmetric_int8_per_output,
 )
 
@@ -65,6 +66,18 @@ class Qwen3Int8HelperTests(unittest.TestCase):
             quantized, np.asarray([-127, 0, 64], dtype=np.int8)
         )
         self.assertAlmostEqual(scale, 2.0 / 127.0)
+
+        rows, row_scales = symmetric_int8_per_row(
+            np.asarray([[1.0, -1.0], [100.0, -50.0]], dtype=np.float32)
+        )
+        np.testing.assert_array_equal(
+            rows,
+            np.asarray([[127, -127], [127, -64]], dtype=np.int8),
+        )
+        np.testing.assert_allclose(
+            row_scales,
+            np.asarray([1.0 / 127.0, 100.0 / 127.0], dtype=np.float32),
+        )
         weight, scales = symmetric_int8_per_output(
             np.asarray([[-2.0, 1.0], [-1.0, 4.0]], dtype=np.float32)
         )
@@ -150,17 +163,17 @@ class Qwen3Int8CModelTests(unittest.TestCase):
         self.assertGreater(counters["submitted_bursts"], 0)
         self.assertGreater(counters["matrix_mac_active_cycles"], 0)
 
-    def test_grouped_linear_uses_one_runtime_invocation(self) -> None:
+    def test_complete_linear_uses_one_runtime_invocation(self) -> None:
         source = np.linspace(-2.0, 3.0, 64, dtype=np.float32).reshape(2, 32)
         weight = np.linspace(-1.5, 2.5, 32 * 8, dtype=np.float32).reshape(8, 32)
-        reference_backend = NumpyInt8Linear(group_size=16)
+        reference_backend = NumpyInt8Linear()
         expected = reference_backend.linear(source, weight)
-        with CModelInt8Linear(group_size=16, verify=True) as backend:
+        with CModelInt8Linear(verify=True) as backend:
             actual = backend.linear(source, weight)
             metrics = backend.metrics()
         np.testing.assert_array_equal(actual, expected)
         self.assertEqual(metrics["linear_calls"], 1)
-        self.assertEqual(metrics["matrix_invocations"], 2)
+        self.assertEqual(metrics["matrix_invocations"], 1)
         self.assertEqual(metrics["runtime_invocations"], 1)
 
 

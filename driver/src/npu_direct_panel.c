@@ -93,7 +93,7 @@ int npu_direct_panel_validate(const npu_direct_panel_shape_t *shape)
         shape->n > 64u ||
         (shape->m % NPU_DIRECT_PANEL_TILE) != 0u ||
         (shape->n % NPU_DIRECT_PANEL_TILE) != 0u ||
-        shape->k == 0u || shape->k > 511u) {
+        shape->k == 0u) {
         return NPU_DRV_ERANGE;
     }
     return NPU_DRV_OK;

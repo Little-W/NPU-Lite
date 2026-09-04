@@ -147,7 +147,10 @@ static int test_int16_layout_and_rejection(void)
             CHECK(actual == b[row][column]);
         }
     }
-    shape.k = 512u;
+    shape.k = 1024u;
+    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_a_bytes(&shape) == 131072u);
+    shape.m = 15u;
     CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_ERANGE);
     CHECK(npu_direct_panel_a_bytes(&shape) == 0u);
     return 0;

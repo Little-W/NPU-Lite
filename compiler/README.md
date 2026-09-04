@@ -8,7 +8,7 @@
 
 | 目录 | 内容 |
 |---|---|
-| `traditional/` | 传统 Python 编译器，包括 Keras、PyTorch、TFLite、ONNX 和高层 JSON 前端，图检查、算子下沉、L1 存储规划、外积矩阵乘法规划、指令汇编以及 C 模型文件生成。 |
+| `traditional/` | 传统 Python 编译器，包括 Keras、PyTorch、TFLite、ONNX 和高层 JSON 前端，图检查、算子下沉、L1 存储规划、矩阵输出块组调度、指令汇编以及 C 模型文件生成。 |
 | `tvm_backend/` | TVM Relax/BYOC 后端、静态 AOT 导出器和 TVM 与 NPU 子图的联合编译入口。目录名带有 `backend`，避免遮蔽第三方 TVM 的 Python 包。 |
 | `tests/` | 传统编译器、TVM 编译器、CModel 和端到端测试。 |
 | `examples/` | 编译器输入样例和生成结果示例。 |
@@ -120,7 +120,7 @@ conda run -n tf_2_18 env \
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
-Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运行。开发主机快速交互使用 `make qwen3-chat-python`，该目标启动 C++ 终端和常驻 PyTorch CUDA worker，将模型保留在 GPU，并在单轮增量解码中复用 KV Cache。无 Python 的 Matrix 命令仿真与 Host 混合执行使用 `make qwen3-chat`：先通过 `make qwen3-deploy-package` 生成固定格式模型包，再由纯 C++ Runtime、C11 驱动和 CModel 执行；运行时不依赖 Python、TVM、Transformers 或 Safetensors。该工作读取实际稠密 checkpoint，将每个线性层沿 K 轴分组为 W8A8 MatMul，并执行 INT32 累加。RMSNorm、RoPE、因果 Attention、SwiGLU 的逐元素部分和下一 token 选择由 Host 执行；词表投影按列分块，以满足单个 24-bit 外部区域窗口的容量限制。示例命令见 [Qwen3-0.6B INT8 推理测试](examples/qwen3_int8/README.md)，通用部署说明见 [模型编译与部署](../docs/模型编译与部署.md)。
+Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运行。开发主机快速交互使用 `make qwen3-chat-python`，该目标启动 C++ 终端和常驻 PyTorch CUDA worker，将模型保留在 GPU，并在单轮增量解码中复用 KV Cache。无 Python 的 Matrix 命令仿真与 Host 混合执行使用 `make qwen3-chat`：先通过 `make qwen3-deploy-package` 生成固定格式模型包，再由纯 C++ Runtime、C11 驱动和 CModel 执行；运行时不依赖 Python、TVM、Transformers 或 Safetensors。该工作读取实际稠密 checkpoint，将每个线性层作为一个覆盖完整 K 轴的 W8A8 MatMul 计划；激活按 token 独立确定 scale，批内各行仍合并执行整数矩阵乘法，并在计划内部生成分块 INT32 累加。RMSNorm、RoPE、因果 Attention、SwiGLU 的逐元素部分和下一 token 选择由 Host 执行；词表投影按列分块，以满足单个 24-bit 外部区域窗口的容量限制。示例命令见 [Qwen3-0.6B INT8 推理测试](examples/qwen3_int8/README.md)，通用部署说明见 [模型编译与部署](../docs/模型编译与部署.md)。
 
 ## 2. 指令公共字段
 
@@ -248,7 +248,15 @@ FILL 指令使用 `[79:52]` 保存目标地址、`[51:32]` 保存元素数、`[3
 
 TRANSPOSE 指令使用两个 AREF28，并在低 24 bit 保存 8-bit 行数、8-bit 列数和目标数据类型。最低两个 bit 必须写成 0。行数和列数均为 1～255。
 
-PACK/SPLIT 使用两个 AREF28，并保存 8-bit `segment_count`、`segment_bytes` 和 `segment_stride`。
+PACK/SPLIT 使用两个 AREF28，并按下列方式保存分段参数：
+
+```text
+[23:18] segment_count-1
+[17:12] segment_elements-1
+[11:0]  segment_stride_bytes-1
+```
+
+分段数和每段元素数均为 1～64，分段字节数由每段元素数与命令数据格式共同确定；分段跨距为 1～4096 byte。
 
 ### 5.2 矩阵
 
@@ -307,6 +315,11 @@ PACK/SPLIT 写入 tile。这样，每个有效元素和尾部填充位置都有�
 A、B 必须使用相同的数据类型，并且只能为 INT8 或 INT16。GEMM 和 BMM
 中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
+
+`DIRECT_GEMM` 每条命令固定计算一个 16×16 输出块，K 为 1～511。逻辑
+M、N 大于 16 时，编译器为每个输出块生成独立命令；逻辑 K 大于 511 时，
+第一段设置 `accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一
+C 面板。Direct 路径不带 bias、重定标或激活后处理。
 
 ### 5.3 向量
 
@@ -370,15 +383,23 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   0～31，因此 Q5、Q6 和 Q8 模型都不需要改成其他小数位数。
 - 编译器先尝试让常量和当前需要的张量保存在 L1。当常量、输入输出和中间
   张量无法放入 `--l1-bytes` 指定的容量时，会自动启用有限 L1 调度。常量
-  保存在 weight 存储区，模型输入保存在 input 存储区，中间结果和内部暂存
-  数据保存在 work 存储区，最终结果保存在 output 存储区。每个计算任务
-  开始前，编译器为本次用到的数据分配物理 L1 地址，并生成 DMA load 或
-  reload；任务写出的数据随后由 DMA spill 保存到对应系统内存存储区。已有
-  的 COPY、FILL、PACK、SPLIT 和 TRANSPOSE 任务可直接在系统内存存储区之间
-  读写，不需要增加一次 L1 中转。后续计算任务可以重复使用同一组 L1 地址，
-  因此模型不需要让全部中间张量同时占用 L1。有限 L1 调度把这些指令设置为
-  `ordered`，硬件按程序顺序完成数据搬运和计算，避免 L1 地址被后续任务提前
-  改写。
+  保存在 weight 存储区，模型输入保存在 input 存储区，中间结果保存在 work
+  存储区，最终结果保存在 output 存储区；只在计算期间存在的内部暂存块不
+  分配系统内存副本。调度器按张量及暂存块的首末使用任务分配物理 L1 地址，
+  在最后一个使用者完成后才允许后续数据复用该地址。
+- 大矩阵采用输出块组调度。设一个组包含 `R` 个 M 方向块和 `W` 个 N 方向
+  块，则每个 K 步先各装入 `R` 个 A 块和 `W` 个 B 块，再执行全部 `R×W`
+  次矩阵更新。A 块在同一步内被 `W` 个输出块复用，B 块被 `R` 个输出块
+  复用；INT32 输出部分和保留在 L1，直至该组的最后一个 K 步结束。存在多个
+  K 块时使用两组 A/B 暂存地址，使相邻 K 步的操作数地址独立。组尺寸必须
+  满足 L1 容量，编译器在可行候选中优先减少 A/B 搬运量。一个输出块组可
+  包含多于 8 个 Matrix 任务；这些任务分多轮进入 Task Table，组内数据在
+  最后一轮完成前保持有效。
+- 预排的 Matrix-B 块直接从 weight 区装入 L1，输入块直接从 input 区装入
+  L1，完成的输出块直接写入 output 区，不生成 DDR→DDR staging。已有的
+  COPY、FILL、PACK、SPLIT 和 TRANSPOSE 若用于系统内存数据重排，也直接在
+  所选系统存储区与最终 L1 暂存块之间执行。有限 L1 调度只在地址存在复用
+  风险时强制程序顺序，地址生命周期互不重叠的任务可继续由依赖关系调度。
 - 有限 L1 调度生成的所有系统内存引用仍然是“存储区编号 + 24-bit 区内
   偏移”。Python 端不会填入 SoC 物理基地址。`runtime.json` 中的
   `memory_schedule` 给出实际峰值 L1 用量、load、reload、spill 数量、
@@ -410,7 +431,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 | `axi_addr_bits` | 40 | AXI Master 地址位数，当前固定为 40 |
 | `mt` / `kt` / `nt` | 8 / 16 / 8 | 数据 tile 在 M、K、N 三个方向的尺寸；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
 | `base_mul_rows` / `base_mul_cols` | 16 / 16 | 外积 PE 阵列的行数和列数，与数据 tile 尺寸是两组不同参数 |
-| `task_entries` | 16 | 硬件 Task Table 可同时保存的任务项数 |
+| `task_entries` | 8 | 硬件 Task Table 可同时保存的任务项数 |
 
 可以把目标硬件参数写入 JSON 文件，并通过 `--target-config` 传给编译器。仓库中的 `compiler/examples/target_config.json` 可以直接复制后修改。JSON 数字采用十进制；完整格式如下：
 
@@ -426,11 +447,11 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   "nt": 8,
   "base_mul_rows": 16,
   "base_mul_cols": 16,
-  "task_entries": 16
+  "task_entries": 8
 }
 ```
 
-例如，下面的命令读取 `target.json`，再把 L1 容量改为 512 KiB、bank 数改为 8、基础乘法器阵列改为 `8×16`，并把 Task Table 容量改为 16：
+例如，下面的命令读取 `target.json`，再把 L1 容量改为 512 KiB、bank 数改为 8、基础乘法器阵列改为 `8×16`，并把 Task Table 容量改为 4：
 
 ```bash
 conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
@@ -441,7 +462,7 @@ conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
   --l1-banks 8 \
   --base-mul-rows 8 \
   --base-mul-cols 16 \
-  --task-entries 16
+  --task-entries 4
 ```
 
 参数采用“默认值、JSON 文件、命令行选项”的覆盖顺序，右侧来源优先级更高。可在命令行中覆盖的硬件参数如下：
@@ -470,13 +491,13 @@ $$
 
 其中，$P$ 是 PE 数，$M$ 是直接 INT8×INT8 乘法器数。默认的 `16×16` 阵列有 256 个 PE 与 1024 个直接乘法器。
 
-INT8 模式下，一个 PE 在一个计算周期读取 4 个 K 方向元素，产生四个 INT8×INT8 乘积并写入 INT24 局部部分和。INT16 模式下，同一组四个基础乘法器组合为一个 INT16×INT16 乘法，结果写入 INT48 局部部分和。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。当前单核顶层把默认 16×16 配置的 INT32 输出 `GEMM` 送入直接外积阵列；窄位宽输出和局部部分和操作走共享 MAC。
+INT8 模式下，一个 Direct Matrix PE 在一个计算周期读取 4 个 K 方向元素，产生四个 INT8×INT8 乘积并写入 INT48 局部部分和。INT16 模式下，同一组四个基础乘法器组合为一个 INT16×INT16 乘法，结果同样写入 INT48 局部部分和。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局和唯一的 Direct Matrix Array。
 
-`base_mul_rows` 和 `base_mul_cols` 都必须是正整数且能被 4 整除。编译器把 $P$ 作为自动选择输出分块组的容量参考：先选择可放入 L1 的候选组，再比较 A、B 数据传输量、任务数和 L1 占用。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。PE 阵列模块保留行数、列数参数；使用非默认尺寸时，应与对应 RTL 构建一起验证。局部部分和指令仍使用共享 MAC 路径，以保持局部部分和的读写方式不变。
+普通 Matrix 指令复用 Shared MAC。`M=1`、BMM、带 bias 或不满足 Direct 条件的任务由标量矩阵控制器使用这组资源，Vector `MUL/FMA` 也通过仲裁复用同一组资源。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定 Shared MAC 的算术组数；每组包含四个 INT8 基础乘法器。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 
-`task_entries` 直接限制运行时批次长度。编译器同时受固定 burst 最多 8 条指令的限制，因此每批任务数不超过 `min(task_entries, 8)`。测试会使用较小的 Task Table 容量在 CModel 中逐批提交、执行和确认任务，检查生成批次确实能够在配置容量内运行。
+`task_entries` 直接限制单次 AXI burst 的命令数。编译器同时受固定 burst 最多 8 条指令的限制，因此每次提交不超过 `min(task_entries, 8)`。普通批次之间不要求清空 Task Table：Runtime 先提交最多 8 条命令，随后每确认一个最早完成的任务便补交一条命令，形成滚动 outstanding 窗口。只有 `host_sync_before`、`host_sync_after` 或 `EVENT_REARM` 要求同步时，Runtime 才等待并确认规定范围内的全部任务。一个输出块组可跨越多次提交；其仍被引用的 L1BUF 数据必须保持有效。
 
 这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。`SYSTEM_MEMORY_BYTES` 的默认值给出输入、权重、工作区、输出和 KV 存储区合计需要的最少系统内存字节数，CModel runner 可以按编译结果分配系统内存；C 工程也可以在 memory config header 中把它改为更大的物理内存窗口容量。
 

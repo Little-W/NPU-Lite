@@ -23,8 +23,8 @@ for candidate in (
 
 from run import (  # noqa: E402
     CModelRuntime,
-    GroupedMatmulTemplates,
     QwenInt8Error,
+    RelaxMatmulTemplates,
     _DLTensor,
     _RuntimeModel,
     pack_matrix_b,
@@ -79,7 +79,7 @@ if before != during or before != after:
         self.assertEqual(process.returncode, 0)
         self.assertEqual(after, before)
 
-    def test_grouped_matmul_runs_through_rtl_and_reports_cycles(self) -> None:
+    def test_complete_matmul_runs_through_rtl_and_reports_cycles(self) -> None:
         runtime_library = ctypes.CDLL(CMODEL_LIBRARY, mode=ctypes.RTLD_GLOBAL)
         runtime_library.npu_tvm_runtime_invoke.argtypes = [
             ctypes.POINTER(_RuntimeModel),
@@ -120,13 +120,13 @@ if before != during or before != after:
                 + (detail.decode("utf-8") if detail else "unknown error")
             )
         try:
-            template = GroupedMatmulTemplates().get(1, 16, 8, 16)
+            template = RelaxMatmulTemplates().get(1, 16, 8)
             source = np.array(
                 [[3, -2, 1, 4, -3, 2, 0, 1, -1, 2, 3, -4, 1, 0, 2, -2]],
                 dtype=np.int8,
             )
             weight = np.arange(-64, 64, dtype=np.int8).reshape(16, 8)
-            constants = template.constant_image([pack_matrix_b(weight)])
+            constants = template.constant_image(pack_matrix_b(weight))
 
             runtime = CModelRuntime.__new__(CModelRuntime)
             runtime._library = runtime_library

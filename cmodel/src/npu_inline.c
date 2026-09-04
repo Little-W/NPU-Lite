@@ -502,12 +502,20 @@ static npu_status_t npu_inline_decode_dma(
         desc->dst_region_bytes = destination_bytes;
     } else if (cmd->opcode == NPU_DMA_PACK ||
                cmd->opcode == NPU_DMA_SPLIT) {
+        uint64_t encoded_segment_bytes;
+
         desc->segment_count =
-            (uint32_t)npu_inline_bits(cmd, 16u, 8u);
-        desc->segment_bytes =
-            (uint32_t)npu_inline_bits(cmd, 8u, 8u);
+            (uint32_t)npu_inline_bits(cmd, 18u, 6u) + 1u;
+        if (!npu_inline_storage_bytes(
+                source_dtype,
+                (uint32_t)npu_inline_bits(cmd, 12u, 6u) + 1u,
+                &encoded_segment_bytes) ||
+            encoded_segment_bytes > UINT32_MAX) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        desc->segment_bytes = (uint32_t)encoded_segment_bytes;
         desc->segment_stride =
-            (uint32_t)npu_inline_bits(cmd, 0u, 8u);
+            (uint32_t)npu_inline_bits(cmd, 0u, 12u) + 1u;
         if (desc->segment_count == 0u ||
             desc->segment_bytes == 0u ||
             desc->segment_stride < desc->segment_bytes) {
@@ -618,13 +626,10 @@ static npu_status_t npu_inline_decode_matrix(
         a_dtype = cmd->inline_dtype;
         b_dtype = a_dtype;
         c_dtype = NPU_DTYPE_INT32;
-        if (npu_inline_bits(cmd, 0u, 17u) != 0u ||
+        if (npu_inline_bits(cmd, 1u, 16u) != 0u ||
             !((a_dtype == NPU_DTYPE_INT8) ||
               (a_dtype == NPU_DTYPE_INT16)) ||
-            desc->m < 16u || desc->m > 64u ||
-            desc->n < 16u || desc->n > 64u ||
-            (desc->m & 15u) != 0u ||
-            (desc->n & 15u) != 0u || desc->k == 0u ||
+            desc->m != 16u || desc->n != 16u || desc->k == 0u ||
             desc->k > 511u) {
             return NPU_STATUS_BAD_DESC;
         }
@@ -656,6 +661,8 @@ static npu_status_t npu_inline_decode_matrix(
         }
         desc->b_tiled = 1u;
         desc->direct_panel_layout = 1u;
+        desc->direct_accumulate_c =
+            (uint8_t)npu_inline_bits(cmd, 0u, 1u);
         desc->final_output = 1u;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;
         desc->overflow_mode = NPU_OVERFLOW_SATURATE;

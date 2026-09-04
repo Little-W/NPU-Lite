@@ -470,7 +470,7 @@ GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小�
 
 | 类别 | 规定操作 | Transformer 用途 | LSTM / GRU / RNN 用途 | 执行单元 | 设计限制 |
 | --- | --- | --- | --- | --- | --- |
-| Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | Direct 仅支持 16～64 的 M/N 对齐形状；不提供通用浮点、bias 或激活 Epilogue |
+| Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | 每条 Direct 命令固定处理 16×16 输出块；不提供通用浮点、bias 或激活 Epilogue |
 | Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 与 Scalar Matrix 共用 MAC；没有通用逐维 Reduce 指令 |
 | Complex | `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Softmax、Norm、激活、量化逐元素乘和矩阵累加结果重量化 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
 | DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 为连续范围搬运，不是任意 rank/stride 搬运 |
@@ -500,7 +500,7 @@ $$
 
 Matrix 单元执行以下受限的整数计算：
 
-- `DIRECT_GEMM`：$M\times K$ 乘 $K\times N$，其中 M、N 为 16 的整数倍且均不超过 64，K 不超过 511；
+- `DIRECT_GEMM`：每条命令执行 $16\times K$ 乘 $K\times16$，K 不超过 511；更大的逻辑矩阵由多条命令分块完成，K 续算段先载入同一输出块的旧 C；
 - `GEMM`、`BMM` 与部分和类 Matrix 操作：由 Scalar Matrix 逐元素推进；
 - INT8/INT16 输入和 INT32 写回；Direct Array 的局部和为 signed48，Scalar Matrix 的局部累加为 signed64；
 - 对于 Direct Matrix Array，A、B、C 使用固定的面板存储组织；非整 tile、逻辑转置、bias、残差和激活须由 DMA、Integer Vector 或 Complex 的独立任务完成。
@@ -682,7 +682,7 @@ L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix-Vector
 
 | 硬件项 | 具体设计 | 直接用途 |
 | --- | --- | --- |
-| Direct Matrix Array | `DIRECT_GEMM` 固定使用 16×16 PE 阵列；M、N 为 16 的整数倍且取 16～64，K 取 1～511 | 对齐的 INT8/INT16 GEMM |
+| Direct Matrix Array | `DIRECT_GEMM` 固定使用 16×16 PE 阵列；每条命令的 M、N 固定为 16，K 取 1～511 | 对齐的 INT8/INT16 GEMM |
 | Direct 累加 | INT8 每 PE 每步处理 4 组 8-bit 乘法；INT16 每步处理 1 组 16-bit 乘法；均使用 signed48 局部和并显式饱和为 INT32 | 保持 Direct Array 的数值边界明确 |
 | Scalar Matrix | `GEMM`、`BMM` 和部分和类操作由逐元素 Scalar 流程执行；其乘法请求与 Vector MUL/FMA 共用 MAC | 非 Direct 形状、带部分和或整数后处理的 Matrix 任务 |
 | 共享 MAC | 4 个 group，每组 16 个 4×4 乘法器；Matrix 与 Vector 轮转申请 | 在较小面积下支持 Scalar Matrix 与向量乘法 |
@@ -1207,7 +1207,7 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 | 12～15、33、34 | Matrix | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | 公开 Matrix 操作走 Scalar 路径，输入只接受 INT8/INT16 |
 | 16～25 | Integer Vector | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU | 不提供通用浮点、倒数或逐维 Reduce 指令 |
 | 26～28、30、32、36、37 | Complex | ACT、SOFTMAX、NORM、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
-| 35 | Direct Matrix | `DIRECT_GEMM` | M/N 为 16～64 的 16 整数倍，K 为 1～511，A/B 为 INT8/INT16、C 为 INT32 |
+| 35 | Direct Matrix | `DIRECT_GEMM` | M/N 固定为 16，K 为 1～511，A/B 为 INT8/INT16、C 为 INT32；可选择载入旧 C 后续算 |
 | 11、29、31、38～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
 
 指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm 和 Softmax 由编译器在上述操作的约束内拆分。RoPE、通用 Gather、专用 Attention、硬件循环模板和 KV 块表解析没有对应的可提交指令。
@@ -1286,9 +1286,9 @@ Matrix/Vector Engine 对 Matrix 任务在 Direct Matrix Array 与 Scalar Matrix 
 | `GEMM_ACCUM` | 与 GEMM 相同，但 C=INT32、bias=0、右移位=0 | 把新乘加结果加入 L1 中已有 INT32 C |
 | `GEMM_ZERO` | C 的 `LREF14`、M/N | 将 L1 中的 `[M][N]` INT32 C 区清零 |
 | `GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | C 的 `LREF14`、M/N 或 ACCUM 字段 | 建立或更新 Scalar 本地部分和 RAM，不立即写回最终 C |
-| `DIRECT_GEMM` | A/B/C 的 `LREF14`、M-1、N-1、K-1；其余 17 bit 为 0 | M/N 为 16～64 的 16 整数倍，K 为 1～511，A/B 为相同 INT8 或 INT16 格式，C 固定 INT32 |
+| `DIRECT_GEMM` | A/B/C 的 `LREF14`、M-1、N-1、K-1、`accumulate_c`；`[16:1]` 为 0 | M/N 固定为 16，K 为 1～511，A/B 为相同 INT8 或 INT16 格式，C 固定 INT32 |
 
-Direct 的 A、B、C L1 地址均按 64B 对齐，并按 Direct Matrix Array 面板组织存放。Direct 不含 bias、外部部分和、缩放、右移或激活字段；数据通路在 signed48 中保存完整局部和，结果显式饱和为 INT32。Scalar Matrix 使用 signed64 局部累加，`GEMM_ACCUM` 和局部部分和指令只能走 Scalar 路径。非整 Direct tile、逻辑转置、残差、激活和未支持的数据整理必须由 DMA、Integer Vector 或 Complex 的独立任务完成。
+Direct 的 A、B、C L1 地址均按 64B 对齐，并按 Direct Matrix Array 面板组织存放。Direct 不含 bias、缩放、右移或激活字段；`accumulate_c=0` 时从零开始，`accumulate_c=1` 时先载入旧 C 面板，数据通路在 signed48 中继续累加并显式饱和为 INT32。Scalar Matrix 使用 signed64 局部累加，常规 `GEMM_ACCUM` 和局部部分和指令只能走 Scalar 路径。非整 Direct tile、逻辑转置、残差、激活和未支持的数据整理必须由 DMA、Integer Vector 或 Complex 的独立任务完成。
 
 ### 9.7 Integer Vector 与 Complex 指令
 
@@ -1340,11 +1340,11 @@ Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`C
 | DMA Copy | 源/目的 `AREF28`、20-bit count、目标格式 | count 为 1～1048575；Copy ND 与 Copy 1D 均为连续范围 |
 | DMA Fill/转置/Pack/Split | 目的 AREF 与 count/立即数，或源/目的 AREF 与二维/分段字段 | 转置只处理连续二维数组；段数、段字节数、段间隔均为 8-bit 非零字段 |
 | Scalar Matrix | A/B/C `LREF14`、可选 bias `LREF12`、M/N/K、C 格式、右移位 | A/B 为 INT8 或 INT16；B 使用固定 `KT=16`、`NT=8` tile 排布 |
-| Direct Matrix | A/B/C `LREF14`、M/N/K 减一编码 | M/N 16 对齐，K≤511，地址 64B 对齐，保留位为 0 |
+| Direct Matrix | A/B/C `LREF14`、M/N/K 减一编码、C 累加使能 | M/N 固定为 16，K≤511，地址 64B 对齐，`[16:1]` 为 0 |
 | Integer Vector | 源/目的 LREF、rows、length、广播或比较/立即数控制 | 只覆盖已定义的十个整数操作 |
 | Complex | 源、辅助或参数 LREF、目的 LREF、rows、length、函数/Norm/统计/缩放字段 | 任务在内部 FP32 执行，软件可见输入输出保持整数 |
 
-CMD 的 `[79:0]` 位域只在对应 opcode 下解释。所有保留位为 0 是接收条件的一部分；若地址、尺寸、数据格式或字段组合不符合该操作的限制，接收阶段返回 `BAD_DESC` 或 `BAD_SHAPE`。例如，`DIRECT_GEMM` 的 `[16:0]` 必须为 0，`DMA_COPY_1D` 和 `DMA_COPY_ND` 的最低两个位必须为 0，`DMA_TRANSPOSE_2D` 的未定义位也必须为 0。
+CMD 的 `[79:0]` 位域只在对应 opcode 下解释。所有保留位为 0 是接收条件的一部分；若地址、尺寸、数据格式或字段组合不符合该操作的限制，接收阶段返回 `BAD_DESC` 或 `BAD_SHAPE`。例如，`DIRECT_GEMM` 的 `[16:1]` 必须为 0，`[0]` 为 C 累加使能；`DMA_COPY_1D` 和 `DMA_COPY_ND` 的最低两个位必须为 0，`DMA_TRANSPOSE_2D` 的未定义位也必须为 0。
 
 Event 依赖由 `wait0`、`wait1` 和 `signal` 表达。下面给出一个无因果 mask 的 Softmax 前置数据组织示例：
 
@@ -1396,7 +1396,7 @@ CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件
 
 `GEMM`、`GEMM_ACCUM` 和局部部分和类操作使用 A/B/C 的 `LREF14`、bias 的 `LREF12`、M/N/K、C 格式与整数右移位。A 采用连续行优先排布，B 采用 `KT=16`、`NT=8` tile 排布，C 为连续行优先。A/B 只允许 INT8 或 INT16。`GEMM` 可选择 INT32 bias；`GEMM_ACCUM` 的 C 必须为 INT32，且 bias、右移位为 0；`GEMM_ZERO` 清零 L1 中的 INT32 C 区；`GEMM_ZERO_LOCAL` 与 `GEMM_ACCUM_HOLD` 使用 Scalar Matrix 的本地部分和 RAM。
 
-`DIRECT_GEMM` 的 A/B/C 各占一个 `LREF14`，M、N、K 分别编码为减一后的 6、6、9 bit 数；其余 17 bit 必须为 0。A、B 使用相同的 INT8 或 INT16 格式，C 固定 INT32；M、N 必须是 16～64 的 16 整数倍，K 必须是 1～511，三项 L1 地址均按 64B 对齐。该指令不含 bias、外部部分和、缩放、整数右移或激活字段。Direct 数据通路以 signed48 维护完整局部和，完成后显式饱和为 INT32；不得按低 24 bit 截取结果。
+`DIRECT_GEMM` 的 A/B/C 各占一个 `LREF14`，M、N、K 分别编码为减一后的 6、6、9 bit 数；`[16:1]` 必须为 0，`[0]` 为 `accumulate_c`。A、B 使用相同的 INT8 或 INT16 格式，C 固定 INT32；M、N 必须固定为 16，K 必须是 1～511，三项 L1 地址均按 64B 对齐。该指令不含 bias、缩放、整数右移或激活字段。`accumulate_c=1` 时先从 C 面板读取已有 INT32 值；Direct 数据通路以 signed48 继续累加，完成后显式饱和为 INT32，不得按低 24 bit 截取结果。
 
 Integer Vector 的 ADD/SUB/MAX/MIN/CMP/SELECT/CLAMP/RELU 使用两级整数 ALU；MUL/FMA 的乘法请求进入共享 MAC。`VECTOR_MUL` 结果为 INT32，`VECTOR_FMA` 的第三输入和结果为 INT32；CMP 生成 INT8 的 0/1 mask，SELECT 在 mask 为零时选择 `src0`，非零时选择 `src1`。Complex Task 从 L1BUF 读取整数，在内部 FP32 序列中运行后按目标整数格式饱和写回；它不接受外部 FP32 张量。
 
