@@ -4,9 +4,28 @@
 
 Host 负责 tokenizer、Embedding Gather、RMSNorm、RoPE、因果 Attention、KV Head 复用、采样和词表分块。Qwen3-0.6B 的隐藏宽度为 1024，超过单条 NORM 的 256 元素上限，因此该测试不得把 RMSNorm 标记为 NPU 任务。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 
-## 纯 C++ 终端对话
+## 两种终端对话程序
 
-终端程序不在运行时启动 Python，也不读取 Hugging Face checkpoint、Safetensors 或 tokenizer JSON。开发主机必须先生成固定格式部署包：
+| 程序 | 运行组成 | 默认后端 | 用途 |
+| --- | --- | --- | --- |
+| `qwen3-chat-python` | C++ 终端、常驻 Python worker、Transformers tokenizer 和 NumPy | `numpy` | 开发主机快速对话与逐 token 输出 |
+| `qwen3-chat` | 纯 C++ tokenizer、模型会话、C11 驱动和 CModel | `cmodel` | 不依赖 Python 的完整 NPU 仿真路径 |
+
+### qwen3-chat-python
+
+该程序恢复原有的 C++ 终端与 Python worker 结构。Python worker 在进程启动时打开原始 checkpoint 和 tokenizer，并在多轮对话之间保留模型、KV Cache 与 NumPy 后端。生成每个 token 后会立即向 C++ 终端发送增量文本。
+
+```bash
+make qwen3-chat-python \
+  QWEN3_MODEL=/path/to/Qwen3-0.6B \
+  QWEN3_CHAT_PYTHON_ARGS='--backend numpy --max-new-tokens 8 --max-context-tokens 64 --local-files-only'
+```
+
+该路径需要开发主机提供 Python、NumPy、Transformers 和 Safetensors，不属于目标设备的无 Python 部署程序。
+
+### qwen3-chat
+
+该程序不启动 Python，也不读取 Hugging Face checkpoint、Safetensors 或 tokenizer JSON。开发主机必须先生成固定格式部署包：
 
 ```bash
 make qwen3-deploy-package \
@@ -14,28 +33,26 @@ make qwen3-deploy-package \
   QWEN3_PACKAGE=/path/to/qwen3.npu
 ```
 
-该离线步骤使用开发主机上的 Python 环境，把模型配置、tokenizer、预排的 INT8 线性层权重、scale 和静态 NPU 命令模板写入一个包。生成结果可以复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
+离线步骤把模型配置、tokenizer、预排的 INT8 线性层权重、scale 和静态 NPU 命令模板写入部署包。生成结果可复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
 
-构建并启动交互式终端：
+构建并启动完整仿真路径：
 
 ```bash
 make qwen3-chat-build
+make qwen3-chat QWEN3_PACKAGE=/path/to/qwen3.npu
+```
+
+`qwen3-chat` 默认使用 `cmodel`、生成 1 个 token，并把上下文限制为 16 个 token。它会通过 C11 驱动提交全部 NPU 线性层命令；CModel 逐周期解释任务，因此不得用其主机耗时估计 C++ 或真实 NPU 的性能。该路径在用户提交文本后立即显示“正在计算首个 token”。
+
+纯 C++ 程序仍保留 `--backend cpu`，用于把 Host C++ 模型计算与 CModel 仿真耗时分离：
+
+```bash
 make qwen3-chat \
   QWEN3_PACKAGE=/path/to/qwen3.npu \
   QWEN3_CHAT_ARGS='--backend cpu --max-new-tokens 8 --max-context-tokens 64'
 ```
 
-程序启动后可直接输入中文或英文消息。`/clear` 清除聊天历史和 KV Cache，`/help` 显示命令，`/exit` 或 Ctrl-D 退出。模型包、tokenizer、NPU 命令模板和各层 KV Cache 在多轮输入之间保持打开。
-
-终端默认使用 C++ CPU INT8 参考后端，并在每轮最多生成 8 个 token。使用 C11 驱动和 CModel 执行 NPU 命令时可运行：
-
-```bash
-make qwen3-chat \
-  QWEN3_PACKAGE=/path/to/qwen3.npu \
-  QWEN3_CHAT_ARGS='--backend cmodel --max-new-tokens 1 --max-context-tokens 64'
-```
-
-CModel 对每个生成 token 执行完整的 NPU 线性层命令，运行时间显著长于 CPU 参考后端；输入完成后程序会先显示“正在计算首个 token”，这一阶段根据主机性能持续数分钟至十几分钟仍属于正常执行。上述命令的调用形式正确，`--max-context-tokens 16` 也可用于最小冒烟检查。日常对话应使用 `cpu` 后端，驱动与命令回归再使用 `cmodel` 后端，并把 `--max-new-tokens` 设为 1。`--max-context-tokens` 控制聊天模板长度，超过限制时优先移除最早的完整问答，当前输入自身超限则返回错误。可通过 `--system-prompt` 设置 system 消息，通过 `--enable-thinking` 使用 Qwen thinking 模板。
+两个程序均支持 `/clear`、`/help` 和 `/exit`。`--max-context-tokens` 控制聊天模板长度，`--system-prompt` 设置 system 消息，`--enable-thinking` 使用 Qwen thinking 模板。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 

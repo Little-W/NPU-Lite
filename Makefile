@@ -12,16 +12,19 @@ export TEMP := $(TEMP_ROOT)
 
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
-	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat clean
+	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
+	qwen3-chat-python-build qwen3-chat-python clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
 QWEN3_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3.npu
-QWEN3_CHAT_ARGS ?= --backend cpu --max-new-tokens 8 --max-context-tokens 64
+QWEN3_CHAT_ARGS ?= --backend cmodel --max-new-tokens 1 --max-context-tokens 16
+QWEN3_CHAT_PYTHON_ARGS ?= --backend numpy --max-new-tokens 8 --max-context-tokens 64
 QWEN3_CHAT_CXX ?= c++
 QWEN3_CHAT_CC ?= cc
 QWEN3_CHAT_CXXFLAGS ?= -std=c++17 -O3 -fopenmp -Wall -Wextra -Werror -Wpedantic
 QWEN3_CHAT_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat
+QWEN3_CHAT_PYTHON_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat_python
 QWEN3_CHAT_CMODEL_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_cmodel.so
 QWEN3_CHAT_C_SOURCES := \
 	compiler/tests/tvm_mixed_host_cmodel_platform.c \
@@ -108,8 +111,25 @@ qwen3-chat: qwen3-chat-build
 		{ echo "missing $(QWEN3_PACKAGE); run 'make qwen3-deploy-package' first" >&2; exit 1; }
 	"$(QWEN3_CHAT_BIN)" --package "$(QWEN3_PACKAGE)" $(QWEN3_CHAT_ARGS)
 
+$(QWEN3_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp
+	mkdir -p "$(dir $(QWEN3_CHAT_PYTHON_BIN))"
+	$(QWEN3_CHAT_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Wpedantic \
+		"$<" -o "$@"
+
+qwen3-chat-python-build: $(QWEN3_CHAT_PYTHON_BIN)
+
+qwen3-chat-python: qwen3-chat-python-build
+	conda run --no-capture-output -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		"$(QWEN3_CHAT_PYTHON_BIN)" \
+			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
+			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_PYTHON_ARGS)
+
 clean:
 	$(MAKE) -C cmodel clean
 	$(MAKE) -C driver clean
 	$(MAKE) -C rtl clean
-	rm -f "$(QWEN3_CHAT_BIN)" "$(QWEN3_CHAT_CMODEL_LIB)"
+	rm -f "$(QWEN3_CHAT_BIN)" "$(QWEN3_CHAT_PYTHON_BIN)" \
+		"$(QWEN3_CHAT_CMODEL_LIB)"
