@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-FRONTEND = REPOSITORY / "compiler" / "examples" / "qwen3_int8" / "chat_frontend.cpp"
-FAKE_WORKER = Path(__file__).with_name("qwen3_chat_fake_worker.py")
+EXAMPLE = REPOSITORY / "compiler" / "examples" / "qwen3_int8"
+FRONTEND = EXAMPLE / "chat.cpp"
+FAKE_RUNTIME = Path(__file__).with_name("qwen3_chat_fake_runtime.cpp")
 
 
 @unittest.skipIf(shutil.which("c++") is None, "a C++17 compiler is required")
@@ -26,7 +26,9 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     "-Wpedantic",
+                    f"-I{EXAMPLE}",
                     str(FRONTEND),
+                    str(FAKE_RUNTIME),
                     "-o",
                     str(executable),
                 ],
@@ -37,12 +39,10 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
             result = subprocess.run(
                 [
                     str(executable),
-                    "--python",
-                    sys.executable,
-                    "--worker",
-                    str(FAKE_WORKER),
+                    "--package",
+                    "unused-in-native-test.npu",
                     "--backend",
-                    "numpy",
+                    "cpu",
                 ],
                 input="你好\n/clear\n再见\n/exit\n",
                 check=False,
@@ -51,7 +51,7 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Qwen3 INT8 终端对话已就绪（numpy）", result.stdout)
+        self.assertIn("Qwen3 INT8 终端对话已就绪（native-test，纯 C++ Runtime）", result.stdout)
         self.assertIn("Qwen> 回声：你好", result.stdout)
         self.assertIn("聊天历史已清除。", result.stdout)
         self.assertIn("Qwen> 回声：再见", result.stdout)
@@ -60,7 +60,15 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             executable = Path(temporary) / "qwen3_chat"
             subprocess.run(
-                ["c++", "-std=c++17", str(FRONTEND), "-o", str(executable)],
+                [
+                    "c++",
+                    "-std=c++17",
+                    f"-I{EXAMPLE}",
+                    str(FRONTEND),
+                    str(FAKE_RUNTIME),
+                    "-o",
+                    str(executable),
+                ],
                 check=True,
             )
             result = subprocess.run(
@@ -71,7 +79,14 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
                 timeout=10,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--backend numpy|cmodel", result.stdout)
+        self.assertIn("--backend cmodel|cpu", result.stdout)
+        self.assertNotIn("--python", result.stdout)
+        self.assertNotIn("--worker", result.stdout)
+
+    def test_frontend_has_no_process_or_python_bridge(self) -> None:
+        source = FRONTEND.read_text(encoding="utf-8")
+        for forbidden in ("fork(", "execv", "python", "chat_worker", "popen("):
+            self.assertNotIn(forbidden, source.lower())
 
 
 if __name__ == "__main__":

@@ -6,7 +6,9 @@
 #include <string.h>
 
 #define TEST_L1_BYTES (1u << 20u)
+#ifndef TEST_SYSTEM_MEMORY_BYTES
 #define TEST_SYSTEM_MEMORY_BYTES (16u * 1024u * 1024u)
+#endif
 
 typedef struct {
     uint8_t *memory;

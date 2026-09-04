@@ -12,14 +12,22 @@ export TEMP := $(TEMP_ROOT)
 
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
-	qwen3-int8-test qwen3-chat-build qwen3-chat clean
+	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
-QWEN3_CHAT_ARGS ?= --backend numpy --max-new-tokens 8 --max-context-tokens 64
+QWEN3_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3.npu
+QWEN3_CHAT_ARGS ?= --backend cpu --max-new-tokens 8 --max-context-tokens 64
 QWEN3_CHAT_CXX ?= c++
-QWEN3_CHAT_CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Werror -Wpedantic
+QWEN3_CHAT_CC ?= cc
+QWEN3_CHAT_CXXFLAGS ?= -std=c++17 -O3 -fopenmp -Wall -Wextra -Werror -Wpedantic
 QWEN3_CHAT_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat
+QWEN3_CHAT_CMODEL_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_cmodel.so
+QWEN3_CHAT_C_SOURCES := \
+	compiler/tests/tvm_mixed_host_cmodel_platform.c \
+	cmodel/examples/common/cmodel_driver_backend.c \
+	$(sort $(wildcard driver/src/*.c)) \
+	$(sort $(wildcard cmodel/src/*.c))
 
 test: compiler-test cmodel-test driver-test relocation-test rtl-test
 
@@ -65,23 +73,43 @@ qwen3-int8-test:
 		python -S compiler/examples/qwen3_int8/run.py \
 			--model "$(QWEN3_MODEL)" --backend cmodel $(QWEN3_ARGS)
 
-$(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat_frontend.cpp
+qwen3-deploy-package:
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S compiler/examples/qwen3_int8/export_deployment.py \
+			--model "$(QWEN3_MODEL)" --output "$(QWEN3_PACKAGE)"
+
+$(QWEN3_CHAT_CMODEL_LIB): $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
-	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) "$<" -o "$@"
+	$(QWEN3_CHAT_CC) -std=c11 -O2 -fPIC -shared \
+		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
+		-Wall -Wextra -Werror -Wpedantic \
+		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
+		-Icmodel/examples/common $(QWEN3_CHAT_C_SOURCES) -lm -o "$@"
+
+$(QWEN3_CHAT_BIN): compiler/examples/qwen3_int8/chat.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
+		$(QWEN3_CHAT_CMODEL_LIB)
+	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
+	$(QWEN3_CHAT_CXX) $(QWEN3_CHAT_CXXFLAGS) -DQWEN3_CMODEL_PLATFORM \
+		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		compiler/examples/qwen3_int8/chat.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
+		-L"$(dir $(QWEN3_CHAT_CMODEL_LIB))" -lqwen3_cmodel \
+		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -o "$@"
 
 qwen3-chat-build: $(QWEN3_CHAT_BIN)
 
 qwen3-chat: qwen3-chat-build
-	conda run --no-capture-output -n tf_2_18 env \
-		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
-		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
-		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
-		"$(QWEN3_CHAT_BIN)" \
-			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_worker.py" \
-			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_ARGS)
+	@test -f "$(QWEN3_PACKAGE)" || \
+		{ echo "missing $(QWEN3_PACKAGE); run 'make qwen3-deploy-package' first" >&2; exit 1; }
+	"$(QWEN3_CHAT_BIN)" --package "$(QWEN3_PACKAGE)" $(QWEN3_CHAT_ARGS)
 
 clean:
 	$(MAKE) -C cmodel clean
 	$(MAKE) -C driver clean
 	$(MAKE) -C rtl clean
-	rm -f "$(QWEN3_CHAT_BIN)"
+	rm -f "$(QWEN3_CHAT_BIN)" "$(QWEN3_CHAT_CMODEL_LIB)"

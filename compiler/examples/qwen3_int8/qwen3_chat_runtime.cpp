@@ -1,0 +1,1253 @@
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+
+#ifdef __cplusplus
+#define _Static_assert static_assert
+#endif
+#include "npu_tvm_runtime.h"
+#ifdef __cplusplus
+#undef _Static_assert
+#endif
+#include "qwen3_chat_runtime.hpp"
+
+#include <unicode/errorcode.h>
+#include <unicode/normalizer2.h>
+#include <unicode/unistr.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fcntl.h>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#ifdef QWEN3_CMODEL_PLATFORM
+extern "C" int tvm_npu_test_platform_init(void);
+extern "C" void tvm_npu_test_platform_shutdown(void);
+#endif
+
+namespace qwen3 {
+namespace {
+
+constexpr std::array<std::uint8_t, 8> kMagic = {'Q', 'N', 'P', 'U',
+                                                'A', 'O', 'T', 0};
+constexpr std::size_t kHeaderBytes = 192;
+constexpr std::size_t kTensorRecordBytes = 112;
+constexpr std::size_t kVocabRecordBytes = 16;
+constexpr std::size_t kMergeRecordBytes = 16;
+constexpr std::size_t kTemplateIndexBytes = 32;
+constexpr std::uint32_t kBfloat16 = 1;
+constexpr std::uint32_t kPackedInt8 = 2;
+constexpr std::uint32_t kFloat32 = 3;
+constexpr std::size_t kTemplateHeaderBytes = 128;
+constexpr std::size_t kAlignment = 64;
+constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
+
+[[noreturn]] void fail(const std::string &message) {
+  throw std::runtime_error(message);
+}
+
+std::size_t aligned(std::size_t value) {
+  return (value + kAlignment - 1) / kAlignment * kAlignment;
+}
+
+template <typename T> T load_scalar(const std::uint8_t *source) {
+  T value{};
+  std::memcpy(&value, source, sizeof(value));
+  return value;
+}
+
+class MappedFile {
+public:
+  explicit MappedFile(const std::string &path) {
+    descriptor_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor_ < 0) {
+      fail("cannot open deployment package " + path + ": " +
+           std::strerror(errno));
+    }
+    struct stat status{};
+    if (::fstat(descriptor_, &status) != 0 || status.st_size <= 0) {
+      const std::string reason = std::strerror(errno);
+      ::close(descriptor_);
+      descriptor_ = -1;
+      fail("cannot inspect deployment package " + path + ": " + reason);
+    }
+    bytes_ = static_cast<std::size_t>(status.st_size);
+    void *mapping =
+        ::mmap(nullptr, bytes_, PROT_READ, MAP_PRIVATE, descriptor_, 0);
+    if (mapping == MAP_FAILED) {
+      const std::string reason = std::strerror(errno);
+      ::close(descriptor_);
+      descriptor_ = -1;
+      fail("cannot map deployment package " + path + ": " + reason);
+    }
+    data_ = static_cast<const std::uint8_t *>(mapping);
+  }
+
+  ~MappedFile() {
+    if (data_ != nullptr) {
+      ::munmap(const_cast<std::uint8_t *>(data_), bytes_);
+    }
+    if (descriptor_ >= 0) {
+      ::close(descriptor_);
+    }
+  }
+
+  MappedFile(const MappedFile &) = delete;
+  MappedFile &operator=(const MappedFile &) = delete;
+
+  const std::uint8_t *at(std::uint64_t offset, std::uint64_t count) const {
+    if (offset > bytes_ || count > bytes_ - static_cast<std::size_t>(offset)) {
+      fail("deployment package contains an out-of-range section");
+    }
+    return data_ + offset;
+  }
+
+  std::size_t size() const { return bytes_; }
+
+private:
+  int descriptor_ = -1;
+  const std::uint8_t *data_ = nullptr;
+  std::size_t bytes_ = 0;
+};
+
+struct Config {
+  std::uint32_t hidden_size = 0;
+  std::uint32_t intermediate_size = 0;
+  std::uint32_t layer_count = 0;
+  std::uint32_t head_count = 0;
+  std::uint32_t kv_head_count = 0;
+  std::uint32_t head_dim = 0;
+  std::uint32_t vocab_size = 0;
+  std::uint32_t group_size = 0;
+  std::uint32_t vocab_chunk = 0;
+  std::uint32_t prefill_rows = 0;
+  float epsilon = 0.0F;
+  double rope_theta = 0.0;
+  std::array<std::uint32_t, 2> stop_ids{};
+  std::uint32_t im_start = 0;
+  std::uint32_t im_end = 0;
+};
+
+struct TensorView {
+  std::uint32_t kind = 0;
+  std::uint32_t rank = 0;
+  std::array<std::uint32_t, 3> shape{};
+  const std::uint8_t *data = nullptr;
+  std::size_t bytes = 0;
+};
+
+struct VocabView {
+  const std::uint8_t *data = nullptr;
+  std::size_t bytes = 0;
+  bool special = false;
+};
+
+struct Merge {
+  std::uint32_t result = 0;
+  std::uint32_t rank = 0;
+};
+
+struct Segment {
+  std::uint32_t offset = 0;
+  std::uint32_t bytes = 0;
+};
+
+struct Patch {
+  std::uint32_t offset = 0;
+  std::uint8_t value = 0;
+};
+
+struct TemplateView {
+  std::uint32_t rows = 0;
+  std::uint32_t inner = 0;
+  std::uint32_t columns = 0;
+  std::uint32_t group_size = 0;
+  std::uint32_t constant_bytes = 0;
+  std::vector<std::uint16_t> command_ids;
+  std::vector<npu_tvm_runtime_binding_t> inputs;
+  std::vector<npu_tvm_runtime_binding_t> outputs;
+  std::vector<npu_tvm_runtime_batch_t> batches;
+  std::vector<Segment> segments;
+  std::vector<Patch> patches;
+  npu_tvm_runtime_model_t model{};
+};
+
+std::uint64_t pair_key(std::uint32_t left, std::uint32_t right) {
+  return (static_cast<std::uint64_t>(left) << 32U) | right;
+}
+
+class Package {
+public:
+  explicit Package(const std::string &path) : file_(path) {
+    const std::uint8_t *header = file_.at(0, kHeaderBytes);
+    if (!std::equal(kMagic.begin(), kMagic.end(), header) ||
+        load_scalar<std::uint32_t>(header + 8) != kHeaderBytes ||
+        load_scalar<std::uint32_t>(header + 12) != kAlignment ||
+        load_scalar<std::uint64_t>(header + 16) != file_.size()) {
+      fail("deployment package header is invalid");
+    }
+    config_.hidden_size = u32(header, 24);
+    config_.intermediate_size = u32(header, 28);
+    config_.layer_count = u32(header, 32);
+    config_.head_count = u32(header, 36);
+    config_.kv_head_count = u32(header, 40);
+    config_.head_dim = u32(header, 44);
+    config_.vocab_size = u32(header, 48);
+    config_.group_size = u32(header, 52);
+    config_.vocab_chunk = u32(header, 56);
+    config_.prefill_rows = u32(header, 60);
+    config_.epsilon = load_scalar<float>(header + 64);
+    config_.rope_theta = load_scalar<double>(header + 72);
+    config_.stop_ids = {u32(header, 80), u32(header, 84)};
+    config_.im_start = u32(header, 88);
+    config_.im_end = u32(header, 92);
+    const std::uint32_t tensor_count = u32(header, 96);
+    const std::uint32_t vocab_count = u32(header, 100);
+    const std::uint32_t merge_count = u32(header, 104);
+    const std::uint32_t template_count = u32(header, 108);
+    const std::uint64_t tensor_offset = u64(header, 112);
+    const std::uint64_t vocab_offset = u64(header, 120);
+    const std::uint64_t merge_offset = u64(header, 128);
+    const std::uint64_t template_offset = u64(header, 136);
+    const std::uint64_t byte_tokens_offset = u64(header, 144);
+    validate_config(vocab_count);
+    load_tensors(tensor_offset, tensor_count);
+    load_vocab(vocab_offset, vocab_count);
+    load_merges(merge_offset, merge_count);
+    load_templates(template_offset, template_count);
+    const std::uint8_t *byte_tokens = file_.at(byte_tokens_offset, 256U * 4U);
+    for (std::size_t index = 0; index < byte_token_ids_.size(); ++index) {
+      byte_token_ids_[index] = u32(byte_tokens, index * 4U);
+      if (byte_token_ids_[index] >= vocab_.size()) {
+        fail("deployment package byte token is outside the vocabulary");
+      }
+    }
+  }
+
+  const Config &config() const { return config_; }
+  const std::array<std::uint32_t, 256> &byte_token_ids() const {
+    return byte_token_ids_;
+  }
+  const std::vector<VocabView> &vocab() const { return vocab_; }
+  const std::unordered_map<std::uint64_t, Merge> &merges() const {
+    return merges_;
+  }
+
+  const TensorView &tensor(const std::string &name, std::uint32_t kind) const {
+    const auto iterator = tensors_.find(name);
+    if (iterator == tensors_.end() || iterator->second.kind != kind) {
+      fail("deployment tensor is missing or has the wrong type: " + name);
+    }
+    return iterator->second;
+  }
+
+  TemplateView &matrix_template(std::uint32_t rows, std::uint32_t inner,
+                                std::uint32_t columns) {
+    const std::uint64_t key = template_key(rows, inner, columns);
+    const auto iterator = template_by_shape_.find(key);
+    if (iterator == template_by_shape_.end()) {
+      fail("deployment package has no NPU program for requested matrix shape");
+    }
+    return templates_[iterator->second];
+  }
+
+private:
+  static std::uint32_t u32(const std::uint8_t *data, std::size_t offset) {
+    return load_scalar<std::uint32_t>(data + offset);
+  }
+  static std::uint64_t u64(const std::uint8_t *data, std::size_t offset) {
+    return load_scalar<std::uint64_t>(data + offset);
+  }
+  static std::uint64_t template_key(std::uint32_t rows, std::uint32_t inner,
+                                    std::uint32_t columns) {
+    return (static_cast<std::uint64_t>(rows) << 52U) |
+           (static_cast<std::uint64_t>(inner) << 26U) | columns;
+  }
+
+  void validate_config(std::uint32_t vocab_count) const {
+    if (config_.hidden_size != 1024 || config_.intermediate_size != 3072 ||
+        config_.layer_count != 28 || config_.head_count != 16 ||
+        config_.kv_head_count != 8 || config_.head_dim != 128 ||
+        config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
+        config_.group_size != 32 || config_.prefill_rows == 0 ||
+        config_.prefill_rows > 32 || !(config_.epsilon > 0.0F) ||
+        !(config_.rope_theta > 1.0)) {
+      fail("deployment package does not match the supported Qwen3 profile");
+    }
+  }
+
+  void load_tensors(std::uint64_t table_offset, std::uint32_t count) {
+    const std::uint8_t *table = file_.at(
+        table_offset, static_cast<std::uint64_t>(count) * kTensorRecordBytes);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const std::uint8_t *row = table + index * kTensorRecordBytes;
+      const std::size_t name_length =
+          strnlen(reinterpret_cast<const char *>(row), 72);
+      if (name_length == 0 || name_length == 72) {
+        fail("deployment package contains an invalid tensor name");
+      }
+      const std::string name(reinterpret_cast<const char *>(row), name_length);
+      TensorView tensor;
+      tensor.kind = u32(row, 72);
+      tensor.rank = u32(row, 76);
+      tensor.shape = {u32(row, 80), u32(row, 84), u32(row, 88)};
+      const std::uint64_t offset = u64(row, 96);
+      tensor.bytes = static_cast<std::size_t>(u64(row, 104));
+      tensor.data = file_.at(offset, tensor.bytes);
+      if (tensor.rank == 0 || tensor.rank > 3 ||
+          !tensors_.emplace(name, tensor).second) {
+        fail("deployment package contains an invalid tensor record");
+      }
+    }
+  }
+
+  void load_vocab(std::uint64_t table_offset, std::uint32_t count) {
+    const std::uint8_t *table = file_.at(
+        table_offset, static_cast<std::uint64_t>(count) * kVocabRecordBytes);
+    vocab_.resize(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const std::uint8_t *row = table + index * kVocabRecordBytes;
+      const std::uint64_t offset = u64(row, 0);
+      vocab_[index].bytes = u32(row, 8);
+      vocab_[index].special = (u32(row, 12) & 1U) != 0;
+      vocab_[index].data = file_.at(offset, vocab_[index].bytes);
+    }
+  }
+
+  void load_merges(std::uint64_t table_offset, std::uint32_t count) {
+    const std::uint8_t *table = file_.at(
+        table_offset, static_cast<std::uint64_t>(count) * kMergeRecordBytes);
+    merges_.reserve(count * 2U);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const std::uint8_t *row = table + index * kMergeRecordBytes;
+      const std::uint32_t left = u32(row, 0);
+      const std::uint32_t right = u32(row, 4);
+      const Merge merge{u32(row, 8), u32(row, 12)};
+      if (left >= vocab_.size() || right >= vocab_.size() ||
+          merge.result >= vocab_.size() ||
+          !merges_.emplace(pair_key(left, right), merge).second) {
+        fail("deployment package contains an invalid BPE merge");
+      }
+    }
+  }
+
+  static npu_tvm_runtime_binding_t binding(const std::uint8_t *row) {
+    npu_tvm_runtime_binding_t result{};
+    result.name = "tensor";
+    result.base_select = row[0];
+    result.dtype = row[1];
+    result.rank = row[2];
+    result.region_offset = u32(row, 4);
+    result.bytes = u32(row, 8);
+    for (std::size_t index = 0; index < 5; ++index) {
+      result.shape[index] = u32(row, 12 + index * 4);
+    }
+    return result;
+  }
+
+  void load_templates(std::uint64_t table_offset, std::uint32_t count) {
+    const std::uint8_t *table = file_.at(
+        table_offset, static_cast<std::uint64_t>(count) * kTemplateIndexBytes);
+    templates_.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const std::uint8_t *entry = table + index * kTemplateIndexBytes;
+      const std::uint64_t block_offset = u64(entry, 16);
+      const std::uint64_t block_bytes = u64(entry, 24);
+      const std::uint8_t *header = file_.at(block_offset, kTemplateHeaderBytes);
+      if (u32(entry, 0) != u32(header, 0) || u32(entry, 4) != u32(header, 4) ||
+          u32(entry, 8) != u32(header, 8) ||
+          u32(entry, 12) != u32(header, 12)) {
+        fail("deployment package template index is inconsistent");
+      }
+      TemplateView value;
+      value.rows = u32(header, 0);
+      value.inner = u32(header, 4);
+      value.columns = u32(header, 8);
+      value.group_size = u32(header, 12);
+      value.constant_bytes = u32(header, 16);
+      const std::uint32_t command_count = u32(header, 28);
+      const std::uint32_t command_id_count = u32(header, 32);
+      const std::uint32_t input_count = u32(header, 36);
+      const std::uint32_t output_count = u32(header, 40);
+      const std::uint32_t batch_count = u32(header, 44);
+      const std::uint32_t segment_count = u32(header, 48);
+      const std::uint32_t patch_count = u32(header, 52);
+      std::uint64_t cursor = aligned(block_offset + kTemplateHeaderBytes);
+      const std::uint8_t *commands = file_.at(cursor, command_count * 16ULL);
+      cursor = aligned(cursor + command_count * 16ULL);
+      const std::uint8_t *ids = file_.at(cursor, command_id_count * 2ULL);
+      value.command_ids.reserve(command_id_count);
+      for (std::uint32_t item = 0; item < command_id_count; ++item) {
+        value.command_ids.push_back(
+            load_scalar<std::uint16_t>(ids + item * 2U));
+      }
+      cursor = aligned(cursor + command_id_count * 2ULL);
+      const std::uint8_t *bindings =
+          file_.at(cursor, (input_count + output_count) * 32ULL);
+      for (std::uint32_t item = 0; item < input_count; ++item) {
+        value.inputs.push_back(binding(bindings + item * 32U));
+      }
+      for (std::uint32_t item = 0; item < output_count; ++item) {
+        value.outputs.push_back(binding(bindings + (input_count + item) * 32U));
+      }
+      cursor = aligned(cursor + (input_count + output_count) * 32ULL);
+      const std::uint8_t *batch_rows = file_.at(cursor, batch_count * 16ULL);
+      for (std::uint32_t item = 0; item < batch_count; ++item) {
+        const std::uint8_t *row = batch_rows + item * 16U;
+        npu_tvm_runtime_batch_t batch{};
+        batch.command_offset = u32(row, 0);
+        batch.command_count = u32(row, 4);
+        batch.command_id_offset = u32(row, 8);
+        batch.host_sync_before = row[12];
+        batch.host_sync_after = row[13];
+        batch.contains_event_rearm = row[14];
+        value.batches.push_back(batch);
+      }
+      cursor = aligned(cursor + batch_count * 16ULL);
+      const std::uint8_t *segments = file_.at(cursor, segment_count * 8ULL);
+      for (std::uint32_t item = 0; item < segment_count; ++item) {
+        value.segments.push_back(
+            Segment{u32(segments, item * 8U), u32(segments, item * 8U + 4U)});
+      }
+      cursor = aligned(cursor + segment_count * 8ULL);
+      const std::uint8_t *patches = file_.at(cursor, patch_count * 8ULL);
+      for (std::uint32_t item = 0; item < patch_count; ++item) {
+        value.patches.push_back(
+            Patch{u32(patches, item * 8U), patches[item * 8U + 4U]});
+      }
+      cursor = aligned(cursor + patch_count * 8ULL);
+      if (cursor > block_offset + block_bytes || value.group_size != 32 ||
+          value.inputs.size() != value.segments.size() ||
+          value.outputs.size() != value.segments.size()) {
+        fail("deployment package contains an invalid NPU template");
+      }
+      value.model.abi_version = NPU_TVM_RUNTIME_ABI_VERSION;
+      value.model.model_name = "qwen3_grouped_linear";
+      value.model.command_bytes = commands;
+      value.model.command_count = command_count;
+      value.model.command_ids = value.command_ids.data();
+      value.model.command_id_count = command_id_count;
+      value.model.weight_bytes = value.constant_bytes;
+      value.model.weight_base_select =
+          static_cast<std::uint8_t>(u32(header, 20));
+      value.model.weight_region_offset = u32(header, 24);
+      for (std::size_t region = 0; region < 6; ++region) {
+        value.model.region_bytes[region] = u32(header, 96 + region * 4U);
+      }
+      value.model.inputs = value.inputs.data();
+      value.model.input_count = input_count;
+      value.model.outputs = value.outputs.data();
+      value.model.output_count = output_count;
+      value.model.direct_panels = nullptr;
+      value.model.direct_panel_count = 0;
+      value.model.batches = value.batches.data();
+      value.model.batch_count = batch_count;
+      value.model.l1_base = u32(header, 56);
+      value.model.l1_bytes = u32(header, 60);
+      value.model.l1_banks = u32(header, 64);
+      value.model.ddr_region_capacity_bytes = u32(header, 68);
+      value.model.task_entries = static_cast<std::uint16_t>(u32(header, 72));
+      value.model.mt = static_cast<std::uint8_t>(u32(header, 76));
+      value.model.kt = static_cast<std::uint8_t>(u32(header, 80));
+      value.model.nt = static_cast<std::uint8_t>(u32(header, 84));
+      value.model.base_mul_rows = static_cast<std::uint8_t>(u32(header, 88));
+      value.model.base_mul_cols = static_cast<std::uint8_t>(u32(header, 92));
+      const std::uint64_t key =
+          template_key(value.rows, value.inner, value.columns);
+      if (!template_by_shape_.emplace(key, templates_.size()).second) {
+        fail("deployment package contains a duplicate NPU template");
+      }
+      templates_.push_back(std::move(value));
+      TemplateView &stored = templates_.back();
+      stored.model.command_ids = stored.command_ids.data();
+      stored.model.inputs = stored.inputs.data();
+      stored.model.outputs = stored.outputs.data();
+      stored.model.batches = stored.batches.data();
+    }
+  }
+
+  MappedFile file_;
+  Config config_;
+  std::unordered_map<std::string, TensorView> tensors_;
+  std::vector<VocabView> vocab_;
+  std::array<std::uint32_t, 256> byte_token_ids_{};
+  std::unordered_map<std::uint64_t, Merge> merges_;
+  std::vector<TemplateView> templates_;
+  std::unordered_map<std::uint64_t, std::size_t> template_by_shape_;
+};
+
+class Tokenizer {
+public:
+  explicit Tokenizer(const Package &package)
+      : package_(package), normalizer_(create_normalizer()),
+        pattern_(compile_pattern()) {}
+
+  ~Tokenizer() { pcre2_code_free(pattern_); }
+
+  std::vector<std::uint32_t> encode(const std::string &text) const {
+    UErrorCode status = U_ZERO_ERROR;
+    const icu::UnicodeString source = icu::UnicodeString::fromUTF8(text);
+    icu::UnicodeString normalized;
+    normalizer_->normalize(source, normalized, status);
+    if (U_FAILURE(status)) {
+      fail("ICU could not normalize terminal input");
+    }
+    std::string utf8;
+    normalized.toUTF8String(utf8);
+    std::vector<std::uint32_t> result;
+    pcre2_match_data *match_data =
+        pcre2_match_data_create_from_pattern(pattern_, nullptr);
+    if (match_data == nullptr) {
+      fail("PCRE2 could not allocate tokenizer match data");
+    }
+    std::size_t position = 0;
+    while (position < utf8.size()) {
+      const int count = pcre2_match(
+          pattern_, reinterpret_cast<PCRE2_SPTR>(utf8.data()), utf8.size(),
+          position, PCRE2_NO_UTF_CHECK, match_data, nullptr);
+      if (count < 0) {
+        pcre2_match_data_free(match_data);
+        fail("Qwen tokenizer pre-tokenizer did not cover UTF-8 input");
+      }
+      PCRE2_SIZE *range = pcre2_get_ovector_pointer(match_data);
+      if (range[0] != position || range[1] <= range[0]) {
+        pcre2_match_data_free(match_data);
+        fail("Qwen tokenizer produced a non-contiguous match");
+      }
+      append_piece(std::string_view(utf8).substr(range[0], range[1] - range[0]),
+                   result);
+      position = range[1];
+    }
+    pcre2_match_data_free(match_data);
+    return result;
+  }
+
+  std::string decode(const std::vector<std::uint32_t> &tokens) const {
+    std::string result;
+    for (const std::uint32_t token : tokens) {
+      if (token >= package_.vocab().size()) {
+        fail("model emitted a token outside the vocabulary");
+      }
+      const VocabView &value = package_.vocab()[token];
+      if (!value.special) {
+        result.append(reinterpret_cast<const char *>(value.data), value.bytes);
+      }
+    }
+    return result;
+  }
+
+private:
+  static const icu::Normalizer2 *create_normalizer() {
+    UErrorCode status = U_ZERO_ERROR;
+    const icu::Normalizer2 *value = icu::Normalizer2::getNFCInstance(status);
+    if (U_FAILURE(status) || value == nullptr) {
+      fail("ICU NFC normalizer is unavailable");
+    }
+    return value;
+  }
+
+  static pcre2_code *compile_pattern() {
+    static constexpr char expression[] =
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|"
+        "\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|"
+        "\\s+(?!\\S)|\\s+";
+    int error = 0;
+    PCRE2_SIZE offset = 0;
+    pcre2_code *value = pcre2_compile(
+        reinterpret_cast<PCRE2_SPTR>(expression), PCRE2_ZERO_TERMINATED,
+        PCRE2_UTF | PCRE2_UCP, &error, &offset, nullptr);
+    if (value == nullptr) {
+      fail("PCRE2 could not compile the Qwen pre-tokenizer expression");
+    }
+    return value;
+  }
+
+  void append_piece(std::string_view piece,
+                    std::vector<std::uint32_t> &output) const {
+    std::vector<std::uint32_t> symbols;
+    symbols.reserve(piece.size());
+    for (const unsigned char byte : piece) {
+      symbols.push_back(package_.byte_token_ids()[byte]);
+    }
+    while (symbols.size() > 1) {
+      std::uint32_t best_rank = std::numeric_limits<std::uint32_t>::max();
+      std::uint64_t best_pair = 0;
+      bool found = false;
+      for (std::size_t index = 0; index + 1 < symbols.size(); ++index) {
+        const std::uint64_t key = pair_key(symbols[index], symbols[index + 1]);
+        const auto iterator = package_.merges().find(key);
+        if (iterator != package_.merges().end() &&
+            iterator->second.rank < best_rank) {
+          best_rank = iterator->second.rank;
+          best_pair = key;
+          found = true;
+        }
+      }
+      if (!found) {
+        break;
+      }
+      const Merge merge = package_.merges().at(best_pair);
+      std::vector<std::uint32_t> next;
+      next.reserve(symbols.size());
+      for (std::size_t index = 0; index < symbols.size();) {
+        if (index + 1 < symbols.size() &&
+            pair_key(symbols[index], symbols[index + 1]) == best_pair) {
+          next.push_back(merge.result);
+          index += 2;
+        } else {
+          next.push_back(symbols[index]);
+          ++index;
+        }
+      }
+      symbols.swap(next);
+    }
+    output.insert(output.end(), symbols.begin(), symbols.end());
+  }
+
+  const Package &package_;
+  const icu::Normalizer2 *normalizer_;
+  pcre2_code *pattern_;
+};
+
+float bfloat16_to_float(const std::uint8_t *source) {
+  const std::uint32_t bits =
+      static_cast<std::uint32_t>(load_scalar<std::uint16_t>(source)) << 16U;
+  return load_scalar<float>(reinterpret_cast<const std::uint8_t *>(&bits));
+}
+
+std::vector<float> bfloat16_tensor(const TensorView &tensor) {
+  if (tensor.kind != kBfloat16 || tensor.bytes % 2U != 0) {
+    fail("invalid bfloat16 tensor in deployment package");
+  }
+  std::vector<float> result(tensor.bytes / 2U);
+  for (std::size_t index = 0; index < result.size(); ++index) {
+    result[index] = bfloat16_to_float(tensor.data + index * 2U);
+  }
+  return result;
+}
+
+class LinearEngine {
+public:
+  LinearEngine(Package &package, const std::string &backend)
+      : package_(package), use_npu_(backend == "cmodel") {
+    if (use_npu_) {
+#ifdef QWEN3_CMODEL_PLATFORM
+      if (tvm_npu_test_platform_init() != 0) {
+        fail("cannot initialize the driver/CModel runtime platform");
+      }
+      owns_platform_ = true;
+#else
+      fail("this executable was built without a registered NPU platform");
+#endif
+    }
+  }
+
+  ~LinearEngine() {
+#ifdef QWEN3_CMODEL_PLATFORM
+    if (owns_platform_) {
+      tvm_npu_test_platform_shutdown();
+    }
+#endif
+  }
+
+  std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
+                            const std::string &weight_name) {
+    const TensorView &weight = package_.tensor(weight_name, kPackedInt8);
+    const TensorView &scale = package_.tensor(weight_name + ":scale", kFloat32);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    const std::size_t groups = weight.shape[2];
+    if (rows == 0 || source.size() != rows * inner ||
+        groups != (inner + package_.config().group_size - 1U) /
+                      package_.config().group_size ||
+        scale.shape[0] != groups || scale.shape[1] != columns ||
+        scale.bytes != groups * columns * sizeof(float)) {
+      fail("linear tensor dimensions do not match the deployment package");
+    }
+    std::vector<float> result(rows * columns, 0.0F);
+    std::size_t row_start = 0;
+    while (row_start < rows) {
+      const std::size_t remaining = rows - row_start;
+      const std::size_t active_rows =
+          remaining == 1 ? 1
+                         : std::min<std::size_t>(
+                               remaining, package_.config().prefill_rows);
+      const std::size_t template_rows =
+          active_rows == 1 ? 1 : package_.config().prefill_rows;
+      TemplateView &program = package_.matrix_template(
+          template_rows, static_cast<std::uint32_t>(inner),
+          static_cast<std::uint32_t>(columns));
+      std::vector<std::vector<std::int8_t>> quantized(groups);
+      std::vector<float> activation_scales(groups, 1.0F);
+      quantize_source(source, rows, row_start, active_rows, inner,
+                      template_rows, quantized, activation_scales);
+      if (use_npu_) {
+        execute_npu(program, weight, scale, quantized, activation_scales,
+                    active_rows, result, row_start);
+      } else {
+        execute_cpu(program, weight, scale, quantized, activation_scales,
+                    active_rows, result, row_start);
+      }
+      row_start += active_rows;
+    }
+    return result;
+  }
+
+private:
+  void quantize_source(const std::vector<float> &source,
+                       std::size_t source_rows, std::size_t row_start,
+                       std::size_t active_rows, std::size_t inner,
+                       std::size_t template_rows,
+                       std::vector<std::vector<std::int8_t>> &quantized,
+                       std::vector<float> &scales) const {
+    const std::size_t group_size = package_.config().group_size;
+    for (std::size_t group = 0; group < quantized.size(); ++group) {
+      const std::size_t begin = group * group_size;
+      const std::size_t width = std::min(group_size, inner - begin);
+      float maximum = 0.0F;
+      for (std::size_t row = 0; row < active_rows; ++row) {
+        for (std::size_t item = 0; item < width; ++item) {
+          maximum = std::max(
+              maximum,
+              std::fabs(source[(row_start + row) * inner + begin + item]));
+        }
+      }
+      const float scale = maximum == 0.0F ? 1.0F : maximum / 127.0F;
+      scales[group] = scale;
+      quantized[group].assign(template_rows * width, 0);
+      for (std::size_t row = 0; row < active_rows; ++row) {
+        for (std::size_t item = 0; item < width; ++item) {
+          const float scaled =
+              source[(row_start + row) * inner + begin + item] / scale;
+          const long rounded = std::lround(scaled);
+          quantized[group][row * width + item] = static_cast<std::int8_t>(
+              std::max<long>(-127, std::min<long>(127, rounded)));
+        }
+      }
+    }
+    (void)source_rows;
+  }
+
+  static std::int8_t packed_value(const std::uint8_t *group,
+                                  std::size_t columns, std::size_t k,
+                                  std::size_t n) {
+    const std::size_t column_tiles = (columns + 7U) / 8U;
+    const std::size_t offset =
+        (((k / 16U) * column_tiles + n / 8U) * 16U + k % 16U) * 8U + n % 8U;
+    return static_cast<std::int8_t>(group[offset]);
+  }
+
+  void execute_cpu(const TemplateView &program, const TensorView &weight,
+                   const TensorView &scale,
+                   const std::vector<std::vector<std::int8_t>> &inputs,
+                   const std::vector<float> &activation_scales,
+                   std::size_t active_rows, std::vector<float> &result,
+                   std::size_t result_row) const {
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    const float *weight_scales = reinterpret_cast<const float *>(scale.data);
+    std::vector<const std::uint8_t *> packed_groups;
+    packed_groups.reserve(inputs.size());
+    std::size_t packed_offset = 0;
+    for (std::size_t group = 0; group < inputs.size(); ++group) {
+      const std::size_t group_bytes = program.segments[group].bytes;
+      packed_groups.push_back(weight.data + packed_offset);
+      packed_offset += group_bytes;
+    }
+    if (packed_offset != weight.bytes) {
+      fail("packed weight size does not match the NPU template");
+    }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (std::int64_t output_signed = 0;
+         output_signed < static_cast<std::int64_t>(active_rows * columns);
+         ++output_signed) {
+      const std::size_t output = static_cast<std::size_t>(output_signed);
+      const std::size_t row = output / columns;
+      const std::size_t column = output % columns;
+      float accumulated = 0.0F;
+      for (std::size_t group = 0; group < inputs.size(); ++group) {
+        const std::size_t width =
+            std::min<std::size_t>(package_.config().group_size,
+                                  inner - group * package_.config().group_size);
+        std::int32_t accumulator = 0;
+        for (std::size_t item = 0; item < width; ++item) {
+          accumulator +=
+              static_cast<std::int32_t>(inputs[group][row * width + item]) *
+              packed_value(packed_groups[group], columns, item, column);
+        }
+        accumulated += static_cast<float>(accumulator) *
+                       activation_scales[group] *
+                       weight_scales[group * columns + column];
+      }
+      result[(result_row + row) * columns + column] += accumulated;
+    }
+  }
+
+  void execute_npu(TemplateView &program, const TensorView &weight,
+                   const TensorView &scale,
+                   const std::vector<std::vector<std::int8_t>> &inputs,
+                   const std::vector<float> &activation_scales,
+                   std::size_t active_rows, std::vector<float> &result,
+                   std::size_t result_row) {
+    std::vector<std::uint8_t> constants(program.constant_bytes, 0);
+    std::size_t packed_offset = 0;
+    for (std::size_t group = 0; group < program.segments.size(); ++group) {
+      const Segment segment = program.segments[group];
+      if (segment.offset > constants.size() ||
+          segment.bytes > constants.size() - segment.offset ||
+          segment.bytes > weight.bytes - packed_offset) {
+        fail("packed weight does not fit the NPU constant image");
+      }
+      std::memcpy(constants.data() + segment.offset,
+                  weight.data + packed_offset, segment.bytes);
+      packed_offset += segment.bytes;
+    }
+    if (packed_offset != weight.bytes) {
+      fail("packed weight size does not match the NPU template");
+    }
+    for (const Patch patch : program.patches) {
+      if (patch.offset >= constants.size()) {
+        fail("NPU constant patch is outside the constant image");
+      }
+      constants[patch.offset] = patch.value;
+    }
+    std::vector<std::vector<std::int32_t>> outputs(program.outputs.size());
+    std::vector<std::array<std::int64_t, 2>> input_shapes(inputs.size());
+    std::vector<std::array<std::int64_t, 2>> output_shapes(outputs.size());
+    std::vector<DLTensor> input_tensors(inputs.size());
+    std::vector<DLTensor> output_tensors(outputs.size());
+    std::vector<DLTensor *> input_pointers(inputs.size());
+    std::vector<DLTensor *> output_pointers(outputs.size());
+    for (std::size_t group = 0; group < inputs.size(); ++group) {
+      const auto &binding = program.inputs[group];
+      input_shapes[group] = {binding.shape[0], binding.shape[1]};
+      input_tensors[group] =
+          make_tensor(const_cast<std::int8_t *>(inputs[group].data()),
+                      input_shapes[group].data(), 2, 8);
+      input_pointers[group] = &input_tensors[group];
+      const auto &output = program.outputs[group];
+      outputs[group].resize(static_cast<std::size_t>(output.shape[0]) *
+                            output.shape[1]);
+      output_shapes[group] = {output.shape[0], output.shape[1]};
+      output_tensors[group] = make_tensor(outputs[group].data(),
+                                          output_shapes[group].data(), 2, 32);
+      output_pointers[group] = &output_tensors[group];
+    }
+    program.model.weights = constants.data();
+    const int status = npu_tvm_runtime_invoke(
+        &program.model, input_pointers.data(),
+        static_cast<std::int32_t>(inputs.size()), output_pointers.data(),
+        static_cast<std::int32_t>(outputs.size()));
+    if (status != 0) {
+      fail("driver/CModel invocation failed with status " +
+           std::to_string(status));
+    }
+    const std::size_t columns = weight.shape[0];
+    const float *weight_scales = reinterpret_cast<const float *>(scale.data);
+    for (std::size_t group = 0; group < outputs.size(); ++group) {
+      for (std::size_t row = 0; row < active_rows; ++row) {
+        for (std::size_t column = 0; column < columns; ++column) {
+          result[(result_row + row) * columns + column] +=
+              static_cast<float>(outputs[group][row * columns + column]) *
+              activation_scales[group] *
+              weight_scales[group * columns + column];
+        }
+      }
+    }
+  }
+
+  static DLTensor make_tensor(void *data, std::int64_t *shape,
+                              std::int32_t rank, std::uint8_t bits) {
+    DLTensor tensor{};
+    tensor.data = data;
+    tensor.device.device_type = kDLCPU;
+    tensor.device.device_id = 0;
+    tensor.ndim = rank;
+    tensor.dtype.code = kDLInt;
+    tensor.dtype.bits = bits;
+    tensor.dtype.lanes = 1;
+    tensor.shape = shape;
+    return tensor;
+  }
+
+  Package &package_;
+  bool use_npu_ = false;
+  bool owns_platform_ = false;
+};
+
+void rms_norm_in_place(std::vector<float> &values, std::size_t rows,
+                       std::size_t width, const std::vector<float> &weight,
+                       float epsilon) {
+  if (values.size() != rows * width || weight.size() != width) {
+    fail("RMSNorm dimensions are inconsistent");
+  }
+  for (std::size_t row = 0; row < rows; ++row) {
+    double sum = 0.0;
+    for (std::size_t item = 0; item < width; ++item) {
+      const float value = values[row * width + item];
+      sum += static_cast<double>(value) * value;
+    }
+    const float inverse =
+        1.0F / std::sqrt(static_cast<float>(sum / width) + epsilon);
+    for (std::size_t item = 0; item < width; ++item) {
+      values[row * width + item] *= inverse * weight[item];
+    }
+  }
+}
+
+void add_in_place(std::vector<float> &destination,
+                  const std::vector<float> &source) {
+  if (destination.size() != source.size()) {
+    fail("residual tensor dimensions are inconsistent");
+  }
+  for (std::size_t index = 0; index < destination.size(); ++index) {
+    destination[index] += source[index];
+  }
+}
+
+struct LayerCache {
+  std::vector<float> key;
+  std::vector<float> value;
+  std::size_t tokens = 0;
+};
+
+class ModelSession {
+public:
+  ModelSession(Package &package, LinearEngine &linear)
+      : package_(package), linear_(linear),
+        caches_(package.config().layer_count) {}
+
+  std::vector<float> forward(const std::vector<std::uint32_t> &token_ids) {
+    if (token_ids.empty()) {
+      fail("generation requires at least one token");
+    }
+    const Config &config = package_.config();
+    const std::size_t rows = token_ids.size();
+    std::vector<float> values = embedding(token_ids);
+    for (std::size_t layer = 0; layer < config.layer_count; ++layer) {
+      const std::string prefix = "model.layers." + std::to_string(layer);
+      std::vector<float> normalized = values;
+      rms_norm_in_place(normalized, rows, config.hidden_size,
+                        weight(prefix + ".input_layernorm.weight"),
+                        config.epsilon);
+      add_in_place(values, attention(normalized, rows, layer));
+      normalized = values;
+      rms_norm_in_place(normalized, rows, config.hidden_size,
+                        weight(prefix + ".post_attention_layernorm.weight"),
+                        config.epsilon);
+      add_in_place(values, feed_forward(normalized, rows, layer));
+    }
+    rms_norm_in_place(values, rows, config.hidden_size,
+                      weight("model.norm.weight"), config.epsilon);
+    position_ += rows;
+    return logits(values, rows);
+  }
+
+private:
+  const std::vector<float> &weight(const std::string &name) {
+    const auto iterator = float_weights_.find(name);
+    if (iterator != float_weights_.end()) {
+      return iterator->second;
+    }
+    auto inserted = float_weights_.emplace(
+        name, bfloat16_tensor(package_.tensor(name, kBfloat16)));
+    return inserted.first->second;
+  }
+
+  std::vector<float> embedding(const std::vector<std::uint32_t> &tokens) const {
+    const TensorView &table =
+        package_.tensor("model.embed_tokens.weight", kBfloat16);
+    const std::size_t width = package_.config().hidden_size;
+    std::vector<float> result(tokens.size() * width);
+    for (std::size_t row = 0; row < tokens.size(); ++row) {
+      if (tokens[row] >= package_.config().vocab_size) {
+        fail("prompt token is outside the model vocabulary");
+      }
+      const std::uint8_t *source =
+          table.data + (static_cast<std::size_t>(tokens[row]) * width) * 2U;
+      for (std::size_t item = 0; item < width; ++item) {
+        result[row * width + item] = bfloat16_to_float(source + item * 2U);
+      }
+    }
+    return result;
+  }
+
+  void head_norm_and_rope(std::vector<float> &values, std::size_t rows,
+                          std::size_t heads,
+                          const std::vector<float> &norm) const {
+    const Config &config = package_.config();
+    const std::size_t dimension = config.head_dim;
+    if (norm.size() != dimension) {
+      fail("attention head norm has the wrong width");
+    }
+    for (std::size_t row = 0; row < rows; ++row) {
+      for (std::size_t head = 0; head < heads; ++head) {
+        float *vector = values.data() + (row * heads + head) * dimension;
+        double sum = 0.0;
+        for (std::size_t item = 0; item < dimension; ++item) {
+          sum += static_cast<double>(vector[item]) * vector[item];
+        }
+        const float inverse =
+            1.0F /
+            std::sqrt(static_cast<float>(sum / dimension) + config.epsilon);
+        for (std::size_t item = 0; item < dimension; ++item) {
+          vector[item] *= inverse * norm[item];
+        }
+        for (std::size_t item = 0; item < dimension / 2U; ++item) {
+          const double exponent = static_cast<double>(2U * item) / dimension;
+          const double frequency = static_cast<double>(position_ + row) /
+                                   std::pow(config.rope_theta, exponent);
+          const float cosine = static_cast<float>(std::cos(frequency));
+          const float sine = static_cast<float>(std::sin(frequency));
+          const float first = vector[item];
+          const float second = vector[item + dimension / 2U];
+          vector[item] = first * cosine - second * sine;
+          vector[item + dimension / 2U] = second * cosine + first * sine;
+        }
+      }
+    }
+  }
+
+  std::vector<float> attention(const std::vector<float> &source,
+                               std::size_t rows, std::size_t layer) {
+    const Config &config = package_.config();
+    const std::string prefix =
+        "model.layers." + std::to_string(layer) + ".self_attn";
+    std::vector<float> query =
+        linear_.linear(source, rows, prefix + ".q_proj.weight");
+    std::vector<float> key =
+        linear_.linear(source, rows, prefix + ".k_proj.weight");
+    std::vector<float> value =
+        linear_.linear(source, rows, prefix + ".v_proj.weight");
+    head_norm_and_rope(query, rows, config.head_count,
+                       weight(prefix + ".q_norm.weight"));
+    head_norm_and_rope(key, rows, config.kv_head_count,
+                       weight(prefix + ".k_norm.weight"));
+    LayerCache &cache = caches_[layer];
+    const std::size_t old_tokens = cache.tokens;
+    const std::size_t dimension = config.head_dim;
+    cache.key.insert(cache.key.end(), key.begin(), key.end());
+    cache.value.insert(cache.value.end(), value.begin(), value.end());
+    cache.tokens += rows;
+    std::vector<float> context(rows * config.head_count * dimension, 0.0F);
+    std::vector<float> scores(cache.tokens);
+    const std::size_t repeats = config.head_count / config.kv_head_count;
+    const float factor = 1.0F / std::sqrt(static_cast<float>(dimension));
+    for (std::size_t row = 0; row < rows; ++row) {
+      const std::size_t visible = old_tokens + row + 1U;
+      for (std::size_t head = 0; head < config.head_count; ++head) {
+        const std::size_t kv_head = head / repeats;
+        const float *q =
+            query.data() + (row * config.head_count + head) * dimension;
+        float maximum = kNegativeInfinity;
+        for (std::size_t token = 0; token < visible; ++token) {
+          const float *k = cache.key.data() +
+                           (token * config.kv_head_count + kv_head) * dimension;
+          float dot = 0.0F;
+          for (std::size_t item = 0; item < dimension; ++item) {
+            dot += q[item] * k[item];
+          }
+          scores[token] = dot * factor;
+          maximum = std::max(maximum, scores[token]);
+        }
+        float total = 0.0F;
+        for (std::size_t token = 0; token < visible; ++token) {
+          scores[token] = std::exp(scores[token] - maximum);
+          total += scores[token];
+        }
+        float *destination =
+            context.data() + (row * config.head_count + head) * dimension;
+        for (std::size_t token = 0; token < visible; ++token) {
+          const float probability = scores[token] / total;
+          const float *v = cache.value.data() +
+                           (token * config.kv_head_count + kv_head) * dimension;
+          for (std::size_t item = 0; item < dimension; ++item) {
+            destination[item] += probability * v[item];
+          }
+        }
+      }
+    }
+    return linear_.linear(context, rows, prefix + ".o_proj.weight");
+  }
+
+  std::vector<float> feed_forward(const std::vector<float> &source,
+                                  std::size_t rows, std::size_t layer) {
+    const std::string prefix = "model.layers." + std::to_string(layer) + ".mlp";
+    std::vector<float> gate =
+        linear_.linear(source, rows, prefix + ".gate_proj.weight");
+    std::vector<float> up =
+        linear_.linear(source, rows, prefix + ".up_proj.weight");
+    for (std::size_t index = 0; index < gate.size(); ++index) {
+      const float clipped = std::max(-80.0F, std::min(80.0F, gate[index]));
+      gate[index] = (gate[index] / (1.0F + std::exp(-clipped))) * up[index];
+    }
+    return linear_.linear(gate, rows, prefix + ".down_proj.weight");
+  }
+
+  std::vector<float> logits(const std::vector<float> &values,
+                            std::size_t rows) {
+    const Config &config = package_.config();
+    std::vector<float> last(values.end() - config.hidden_size, values.end());
+    std::vector<float> result;
+    result.reserve(config.vocab_size);
+    std::size_t chunk_index = 0;
+    for (std::size_t start = 0; start < config.vocab_size;
+         start += config.vocab_chunk, ++chunk_index) {
+      const std::string name = "lm_head." + three_digits(chunk_index);
+      std::vector<float> chunk = linear_.linear(last, 1, name);
+      result.insert(result.end(), chunk.begin(), chunk.end());
+    }
+    (void)rows;
+    return result;
+  }
+
+  static std::string three_digits(std::size_t value) {
+    if (value >= 1000) {
+      fail("vocabulary chunk index is too large");
+    }
+    std::string result = std::to_string(value);
+    result.insert(result.begin(), 3U - result.size(), '0');
+    return result;
+  }
+
+  Package &package_;
+  LinearEngine &linear_;
+  std::vector<LayerCache> caches_;
+  std::unordered_map<std::string, std::vector<float>> float_weights_;
+  std::size_t position_ = 0;
+};
+
+struct Message {
+  std::string role;
+  std::string content;
+};
+
+class NativeChatRuntime final : public ChatRuntime {
+public:
+  explicit NativeChatRuntime(const RuntimeOptions &options)
+      : options_(options), package_(options.package_path), tokenizer_(package_),
+        linear_(package_, options.backend) {
+    if (options_.max_context_tokens == 0) {
+      fail("context limit must be positive");
+    }
+    reset_messages();
+  }
+
+  std::string backend_name() const override {
+    return options_.backend == "cmodel" ? "driver/CModel"
+                                        : "C++ INT8 reference";
+  }
+
+  std::string ask(const std::string &text) override {
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+      fail("chat input must not be empty");
+    }
+    messages_.push_back(Message{"user", text});
+    try {
+      std::vector<std::uint32_t> prompt = trimmed_prompt();
+      ModelSession session(package_, linear_);
+      std::vector<float> logits = session.forward(prompt);
+      std::vector<std::uint32_t> generated;
+      for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
+        const auto maximum = std::max_element(logits.begin(), logits.end());
+        const std::uint32_t token =
+            static_cast<std::uint32_t>(std::distance(logits.begin(), maximum));
+        if (token == package_.config().stop_ids[0] ||
+            token == package_.config().stop_ids[1]) {
+          break;
+        }
+        generated.push_back(token);
+        if (index + 1U < options_.max_new_tokens) {
+          logits = session.forward({token});
+        }
+      }
+      std::string rendered = tokenizer_.decode(generated);
+      messages_.push_back(Message{"assistant", rendered});
+      return rendered;
+    } catch (...) {
+      if (!messages_.empty() && messages_.back().role == "user") {
+        messages_.pop_back();
+      }
+      throw;
+    }
+  }
+
+  void clear() override { reset_messages(); }
+
+private:
+  void reset_messages() {
+    messages_.clear();
+    if (!options_.system_prompt.empty()) {
+      messages_.push_back(Message{"system", options_.system_prompt});
+    }
+  }
+
+  void append_text(std::vector<std::uint32_t> &tokens,
+                   const std::string &text) const {
+    std::vector<std::uint32_t> encoded = tokenizer_.encode(text);
+    tokens.insert(tokens.end(), encoded.begin(), encoded.end());
+  }
+
+  std::vector<std::uint32_t> prompt_tokens() const {
+    std::vector<std::uint32_t> result;
+    for (const Message &message : messages_) {
+      result.push_back(package_.config().im_start);
+      append_text(result, message.role + "\n" + message.content);
+      result.push_back(package_.config().im_end);
+      append_text(result, "\n");
+    }
+    result.push_back(package_.config().im_start);
+    append_text(result, "assistant\n");
+    if (!options_.enable_thinking) {
+      append_text(result, "<think>\n\n</think>\n\n");
+    }
+    return result;
+  }
+
+  std::vector<std::uint32_t> trimmed_prompt() {
+    for (;;) {
+      std::vector<std::uint32_t> result = prompt_tokens();
+      if (result.size() <= options_.max_context_tokens) {
+        return result;
+      }
+      const std::size_t first_turn =
+          !messages_.empty() && messages_.front().role == "system" ? 1U : 0U;
+      if (messages_.size() < first_turn + 3U) {
+        fail("current input exceeds the configured context limit");
+      }
+      messages_.erase(
+          messages_.begin() + static_cast<std::ptrdiff_t>(first_turn),
+          messages_.begin() + static_cast<std::ptrdiff_t>(first_turn + 2U));
+    }
+  }
+
+  RuntimeOptions options_;
+  Package package_;
+  Tokenizer tokenizer_;
+  LinearEngine linear_;
+  std::vector<Message> messages_;
+};
+
+} // namespace
+
+std::unique_ptr<ChatRuntime>
+create_chat_runtime(const RuntimeOptions &options) {
+  return std::make_unique<NativeChatRuntime>(options);
+}
+
+} // namespace qwen3
