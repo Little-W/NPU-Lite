@@ -40,7 +40,7 @@ module tb_npu_matrix_direct_array_engine;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
   logic [19:0] panel_req_c_base;
-  logic [8:0] panel_req_group;
+  logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
@@ -141,10 +141,10 @@ module tb_npu_matrix_direct_array_engine;
           ({18'd0, panel_req_pair} << 7) + 21'(lane << 3);
       end else if (lane < 16) begin
         address = {1'b0, panel_req_a_base} +
-          ({12'd0, panel_req_group} << 7) + 21'(lane << 3);
+          ({6'd0, panel_req_group} << 7) + 21'(lane << 3);
       end else begin
         address = {1'b0, panel_req_b_base} +
-          ({12'd0, panel_req_group} <<
+          ({6'd0, panel_req_group} <<
             (panel_req_dtype == NPU_DTYPE_INT8 ? 6 : 5)) +
           21'((lane - 16) << 3);
       end
@@ -428,8 +428,8 @@ module tb_npu_matrix_direct_array_engine;
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37,
              "int8_accumulate_c");
     if (!$test$plusargs("skip_max_k"))
-      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 511, 0,
-               "int8_single_tile_max_k");
+      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 1024, 0,
+               "int8_single_tile_k1024");
     run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3, 0,
              "int16_single_tile");
     run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 5, 0,

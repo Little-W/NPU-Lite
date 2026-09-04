@@ -250,7 +250,7 @@ module npu_inline_desc_decode (
   always_comb begin
     direct_m = {26'd0, cmd_i[37:32]} + 1'b1;
     direct_n = {26'd0, cmd_i[31:26]} + 1'b1;
-    direct_k = {23'd0, cmd_i[25:17]} + 1'b1;
+    direct_k = {18'd0, cmd_i[25:12]} + 1'b1;
     direct_group_count =
       cmd_i[81:80] == NPU_DTYPE_INT8
         ? (direct_k + 32'd3) >> 2
@@ -698,8 +698,8 @@ module npu_inline_desc_decode (
           mul_input_dtype_valid(src_dtype) &&
           direct_m == 32'd16 &&
           direct_n == 32'd16 &&
-          direct_k != 0 && direct_k <= 32'd511 &&
-          payload[16:1] == 16'd0;
+          direct_k != 0 && direct_k <= 32'd16384 &&
+          payload[11:1] == 11'd0;
 
         desc_flat_o[39:32] = 8'd0;
         desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);

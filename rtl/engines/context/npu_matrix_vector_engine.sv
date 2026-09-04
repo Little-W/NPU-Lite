@@ -57,7 +57,7 @@ module npu_matrix_vector_engine #(
   output logic [19:0]                panel_req_a_base_o,
   output logic [19:0]                panel_req_b_base_o,
   output logic [19:0]                panel_req_c_base_o,
-  output logic [8:0]                 panel_req_group_o,
+  output logic [14:0]                panel_req_group_o,
   output logic [2:0]                 panel_req_pair_o,
   output logic [16*64-1:0]           panel_req_wdata_o,
   input  logic                       panel_rsp_valid_i,

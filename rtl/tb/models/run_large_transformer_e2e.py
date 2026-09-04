@@ -133,8 +133,8 @@ PROFILES = {
     ),
     "tvm_large_matrix": FixtureProfile(
         name="tvm_large_matrix",
-        command_minimum=50,
-        command_capacity=64,
+        command_minimum=19,
+        command_capacity=19,
         batch_capacity=8,
         weight_bytes=65600,
         input_bytes=131072,
@@ -806,6 +806,14 @@ def build_performance_report(
             raise RuntimeError(
                 "TVM large MatMul uses less than 95% of Direct Array MAC "
                 "slots while issuing arithmetic work"
+            )
+        direct_compute_fraction = safe_ratio(
+            pe_array["compute_cycles"], pe_array["task_cycles"]
+        )
+        if direct_compute_fraction < 0.90:
+            raise RuntimeError(
+                "TVM large MatMul keeps the Direct Array computing for less "
+                "than 90% of its Matrix-task window"
             )
         if scalar_cycles != 0 or pe_array["compute_cycles"] == 0:
             raise RuntimeError(

@@ -1160,6 +1160,7 @@ def matrix_constant_requirements(
 
 
 DIRECT_PANEL_TILE = 16
+DIRECT_GEMM_MAX_K = 16384
 
 
 def direct_panel_group_count(k: int, dtype: str) -> int:
@@ -1176,19 +1177,19 @@ def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
     if k <= 0:
         raise ValueError("DIRECT_GEMM K must be positive")
     if dtype == "int8":
-        maximum = 508
+        maximum = DIRECT_GEMM_MAX_K
         alignment = 4
     elif dtype == "int16":
         # One INT16 B group occupies 32 bytes, while command addresses are
         # 64-byte aligned.  Every noninitial chunk must therefore start on an
         # even group.
-        maximum = 510
+        maximum = DIRECT_GEMM_MAX_K
         alignment = 2
     else:
         raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
     result: list[tuple[int, int]] = []
     start = 0
-    while k - start > 511:
+    while k - start > DIRECT_GEMM_MAX_K:
         size = maximum - (maximum % alignment)
         result.append((start, size))
         start += size
@@ -6027,7 +6028,7 @@ def expand_inline_matrix_task(
 ) -> list[VirtualTask]:
     """Split Matrix M rows and BMM batches without changing packed-B layout."""
 
-    # DIRECT_GEMM has its own 9-bit K field and panel strides derived from
+    # DIRECT_GEMM has its own 14-bit K field and panel strides derived from
     # M/N/K.  Its packed storage cannot use the scalar Matrix row splitter.
     if task.opcode == "DIRECT_GEMM":
         return [task]

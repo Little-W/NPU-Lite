@@ -166,7 +166,7 @@ class AssemblerTests(unittest.TestCase):
                         "matrix": {
                             "m": 16,
                             "n": 16,
-                            "k": 511,
+                            "k": 16384,
                             "accumulate_c": True,
                         },
                     },
@@ -183,7 +183,7 @@ class AssemblerTests(unittest.TestCase):
             | (0x03 << 38)
             | (15 << 32)
             | (15 << 26)
-            | (510 << 17)
+            | (16383 << 12)
             | 1,
         )
         _low, high = struct.unpack("<QQ", operation.command)
@@ -206,6 +206,14 @@ class AssemblerTests(unittest.TestCase):
                 "DIRECT_GEMM",
                 common,
                 {"m": 16, "n": 16, "k": 1, "requant_shift": 1},
+                tensors,
+                "direct",
+            )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..16384"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                common,
+                {"m": 16, "n": 16, "k": 16385},
                 tensors,
                 "direct",
             )

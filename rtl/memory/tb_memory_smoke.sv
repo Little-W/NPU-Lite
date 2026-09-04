@@ -25,7 +25,7 @@ module tb_memory_smoke;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
   logic [19:0] panel_req_c_base;
-  logic [8:0] panel_req_group;
+  logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
@@ -608,7 +608,7 @@ module tb_memory_smoke;
       panel_req_a_base = base_address;
       panel_req_b_base = base_address;
       panel_req_c_base = base_address;
-      panel_req_group = 9'd0;
+      panel_req_group = 15'd0;
       panel_req_pair = 3'd0;
       for (int unsigned lane = 0; lane < 16; lane++) begin
         panel_req_wdata[lane*64 +: 64] = data_seed + 64'(lane);

@@ -56,7 +56,7 @@ module tb_npu_matrix_engine;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
   logic [19:0] panel_req_c_base;
-  logic [8:0] panel_req_group;
+  logic [14:0] panel_req_group;
   logic [2:0] panel_req_pair;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_ready;

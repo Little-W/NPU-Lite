@@ -142,8 +142,7 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
             self.assertEqual(len(descriptions), 1)
             self.assertEqual(len(artifacts), 1)
             artifact = artifacts[0]
-            self.assertGreaterEqual(artifact["command_count"], 50)
-            self.assertLessEqual(artifact["command_count"], 64)
+            self.assertEqual(artifact["command_count"], 19)
 
             runtime_path = (
                 artifact_directory / f"{artifact['artifact_key']}.runtime.json"
@@ -161,7 +160,7 @@ class TvmLargeMatrixCModelEndToEndTests(unittest.TestCase):
                 if operation["engine"] == "matrix"
             ]
             self.assertEqual(matrix_operations, direct_operations)
-            self.assertEqual(len(direct_operations), 48)
+            self.assertEqual(len(direct_operations), 16)
             available_mac_slots = sum(
                 int(operation["planning"]["m"])
                 * int(operation["planning"]["n"])

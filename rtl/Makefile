@@ -138,7 +138,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	scheduler-param-test \
 	scheduler-dual-matrix-test \
 	memory-test math-reference-test frontend-test \
-	engine-test outer-pe-test module-test system-test transformer-e2e \
+	engine-test outer-pe-test direct-array-test module-test system-test transformer-e2e \
 	matrix-stream-test \
 	large-transformer-e2e large-transformer-finite-l1-e2e \
 	million-transformer-fixture \
@@ -482,6 +482,29 @@ outer-pe-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/outer_pe/Vtb_npu_matrix_outer_pe_array
 
+direct-array-test:
+	mkdir -p $(GEN_DIR)/direct_array
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+		-Wno-UNUSEDPARAM \
+		--top-module tb_npu_matrix_direct_array_engine \
+		-Mdir $(GEN_DIR)/direct_array \
+		-o Vtb_npu_matrix_direct_array_engine \
+		engines/npu_engine_pkg.sv \
+		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/matrix/npu_matrix_outer_pe.sv \
+		engines/matrix/npu_matrix_outer_pe_array.sv \
+		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_direct_array_controller.sv \
+		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/tb/npu_pipelined_memory_model.sv \
+		engines/tb/tb_npu_matrix_direct_array_engine.sv
+	mkdir -p $(BUILD_DIR)/direct_array
+	cp -a $(GEN_DIR)/direct_array/. $(BUILD_DIR)/direct_array/
+	$(MAKE) -C $(BUILD_DIR)/direct_array \
+		-f Vtb_npu_matrix_direct_array_engine.mk -j1 \
+		$(VERILATOR_MAKE_FLAGS)
+	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine
+
 matrix-stream-test:
 	mkdir -p $(GEN_DIR)/matrix_stream
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
@@ -534,7 +557,8 @@ matrix-stream-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/matrix_stream/Vtb_npu_matrix_stream
 
-module-test: control-test memory-test math-reference-test frontend-test engine-test outer-pe-test
+module-test: control-test memory-test math-reference-test frontend-test engine-test \
+	outer-pe-test direct-array-test
 
 system-test:
 	mkdir -p $(GEN_DIR)/system

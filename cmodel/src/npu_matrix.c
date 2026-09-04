@@ -490,7 +490,7 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         if (desc->direct_panel_layout == 0u ||
             desc->batch_count != 1u || desc->m != 16u ||
             desc->n != 16u ||
-            desc->k == 0u || desc->k > 511u ||
+            desc->k == 0u || desc->k > 16384u ||
             desc->c.dtype != NPU_DTYPE_INT32 ||
             desc->transpose_a != 0u || desc->transpose_b != 0u ||
             desc->bias_enable != 0u || desc->residual_enable != 0u ||

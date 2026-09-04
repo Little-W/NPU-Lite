@@ -575,10 +575,10 @@ static int inline_test_direct_matrix(npu_model_t *model,
     enum {
         direct_m = 16u,
         direct_n = 16u,
-        direct_k = 5u,
-        direct_a_addr = 0x4000u,
-        direct_b_addr = 0x8000u,
-        direct_c_addr = 0xc000u
+        direct_k = 1024u,
+        direct_a_addr = 0x10000u,
+        direct_b_addr = 0x20000u,
+        direct_c_addr = 0x28000u
     };
     uint8_t payload[10] = {0};
     uint8_t wire[NPU_WIRE_CMD_BYTES];
@@ -597,7 +597,7 @@ static int inline_test_direct_matrix(npu_model_t *model,
     inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
     inline_payload_set(payload, 32u, 6u, direct_m - 1u);
     inline_payload_set(payload, 26u, 6u, direct_n - 1u);
-    inline_payload_set(payload, 17u, 9u, direct_k - 1u);
+    inline_payload_set(payload, 12u, 14u, direct_k - 1u);
     cmd = inline_command(
         payload, 32u, NPU_ENGINE_MATRIX,
         NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);

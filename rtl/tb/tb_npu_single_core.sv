@@ -1682,8 +1682,8 @@ module tb_npu_single_core;
               (tvm_matrix_cols >= 1),
               "TVM model fixture dimensions are incorrect");
 `elsif NPU_TVM_LARGE_MATRIX_E2E
-        check((command_count >= 50) && (command_count <= 64) &&
-              (batch_count >= 1) && (batch_count <= 8) &&
+        check((command_count == 19) && (batch_count == 3) &&
+              (dma_command_count == 3) &&
               (weight_bytes == 65600) && (input_bytes == 131072) &&
               (output_bytes == 16384) && (logits_bytes == 512),
               "TVM large-matrix fixture dimensions are incorrect");

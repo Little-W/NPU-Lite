@@ -622,15 +622,15 @@ static npu_status_t npu_inline_decode_matrix(
         desc->batch_count = 1u;
         desc->m = (uint32_t)npu_inline_bits(cmd, 32u, 6u) + 1u;
         desc->n = (uint32_t)npu_inline_bits(cmd, 26u, 6u) + 1u;
-        desc->k = (uint32_t)npu_inline_bits(cmd, 17u, 9u) + 1u;
+        desc->k = (uint32_t)npu_inline_bits(cmd, 12u, 14u) + 1u;
         a_dtype = cmd->inline_dtype;
         b_dtype = a_dtype;
         c_dtype = NPU_DTYPE_INT32;
-        if (npu_inline_bits(cmd, 1u, 16u) != 0u ||
+        if (npu_inline_bits(cmd, 1u, 11u) != 0u ||
             !((a_dtype == NPU_DTYPE_INT8) ||
               (a_dtype == NPU_DTYPE_INT16)) ||
             desc->m != 16u || desc->n != 16u || desc->k == 0u ||
-            desc->k > 511u) {
+            desc->k > 16384u) {
             return NPU_STATUS_BAD_DESC;
         }
         group_count = a_dtype == NPU_DTYPE_INT8

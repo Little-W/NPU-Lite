@@ -146,12 +146,10 @@ module npu_matrix_outer_pe #(
     int16_high_high = $signed({{16{active_product[3][15]}},
                                active_product[3]}) <<< 16;
     /*
-     * A DIRECT_GEMM INT8 task is limited to K<=511.  Its largest possible
-     * accumulated magnitude is 511*128*128, which fits in signed24.
-     * Therefore a signed48 accumulator produces the same low signed24
-     * result as a separate wrapping signed24 accumulator.  Keeping one
-     * accumulator add path for both data types removes the otherwise idle
-     * INT8-specific 24-bit adder from every PE.
+     * A DIRECT_GEMM task is limited to K<=16384.  A signed48 accumulator
+     * covers the complete INT8 and INT16 product sums throughout that range.
+     * Keeping one accumulator add path for both data types removes the
+     * otherwise idle INT8-specific narrow adder from every PE.
      */
     int16_product_sum = int16_low_low + int16_low_high +
       int16_high_low + int16_high_high;

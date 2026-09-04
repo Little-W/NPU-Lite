@@ -1017,7 +1017,7 @@ def encode_matrix_payload(
             raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
         m = parse_int(fields.get("m"), f"{location}.m", 16, 16)
         n = parse_int(fields.get("n"), f"{location}.n", 16, 16)
-        k = parse_int(fields.get("k"), f"{location}.k", 1, 511)
+        k = parse_int(fields.get("k"), f"{location}.k", 1, 16384)
         shift = requant_shift(fields, common, location)
         if shift != 0:
             raise fail(f"{location}.requant_shift", "DIRECT_GEMM requires shift 0")
@@ -1030,7 +1030,7 @@ def encode_matrix_payload(
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
-            (k - 1, 17, 9, "k"),
+            (k - 1, 12, 14, "k"),
         ):
             payload = pack_field(payload, value, lsb, width, f"{location}.{name}")
         payload = pack_field(

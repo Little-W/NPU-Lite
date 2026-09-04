@@ -103,7 +103,7 @@ module npu_l1buf #(
   input  logic [19:0]              panel_req_a_base_i,
   input  logic [19:0]              panel_req_b_base_i,
   input  logic [19:0]              panel_req_c_base_i,
-  input  logic [8:0]               panel_req_group_i,
+  input  logic [14:0]              panel_req_group_i,
   input  logic [2:0]               panel_req_pair_i,
   input  logic [16*64-1:0]         panel_req_wdata_i,
   output logic                     panel_rsp_valid_o,
@@ -181,7 +181,7 @@ module npu_l1buf #(
   logic [19:0] panel_stage_a_base_q;
   logic [19:0] panel_stage_b_base_q;
   logic [19:0] panel_stage_c_base_q;
-  logic [8:0] panel_stage_group_q;
+  logic [14:0] panel_stage_group_q;
   logic [2:0] panel_stage_pair_q;
   logic [16*64-1:0] panel_stage_wdata_q;
   logic panel_stage_ready;
@@ -293,14 +293,14 @@ module npu_l1buf #(
         panel_lane_active[lane_idx] = 1'b1;
         panel_lane_addr[lane_idx*21 +: 21] =
           {1'b0, panel_stage_a_base_q} +
-          ({12'd0, panel_stage_group_q} << 7) + 21'(lane_idx << 3);
+          ({6'd0, panel_stage_group_q} << 7) + 21'(lane_idx << 3);
       end
       for (int unsigned lane_idx = 0; lane_idx < 8; lane_idx++) begin
         if (panel_stage_dtype_q == NPU_DTYPE_INT8 || lane_idx < 4) begin
           panel_lane_active[16 + lane_idx] = 1'b1;
           panel_lane_addr[(16 + lane_idx)*21 +: 21] =
             {1'b0, panel_stage_b_base_q} +
-            ({12'd0, panel_stage_group_q} <<
+            ({6'd0, panel_stage_group_q} <<
               (panel_stage_dtype_q == NPU_DTYPE_INT8 ? 6 : 5)) +
             21'(lane_idx << 3);
         end

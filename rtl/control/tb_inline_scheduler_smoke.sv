@@ -145,7 +145,7 @@ module tb_inline_scheduler_smoke;
         6'd35:
           result = {
             14'h004, 14'h008, 14'h00c,
-            6'd15, 6'd15, 9'd510, 17'd0
+            6'd15, 6'd15, 14'd1023, 12'd0
           };
         6'd16, 6'd17, 6'd18, 6'd20, 6'd21:
           result = {
@@ -622,9 +622,9 @@ module tb_inline_scheduler_smoke;
         decode_opcode != NPU_OPCODE_DIRECT_GEMM ||
         decode_desc[16'h40 * 8 +: 32] != 32'd16 ||
         decode_desc[16'h44 * 8 +: 32] != 32'd16 ||
-        decode_desc[16'h48 * 8 +: 32] != 32'd511 ||
-        decode_desc[16'h60 * 8 +: 32] != 32'd16384 ||
-        decode_desc[16'h64 * 8 +: 32] != 32'd8192 ||
+        decode_desc[16'h48 * 8 +: 32] != 32'd1024 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd32768 ||
+        decode_desc[16'h64 * 8 +: 32] != 32'd16384 ||
         decode_desc[16'h68 * 8 +: 32] != 32'd1024 ||
         decode_desc[16'h90 * 8 +: 8] != 8'd7 ||
         decode_desc[16'h91 * 8 +: 8] != 8'd8 ||
