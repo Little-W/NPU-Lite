@@ -35,7 +35,7 @@ make qwen3-chat \
   QWEN3_CHAT_ARGS='--backend cmodel --max-new-tokens 1 --max-context-tokens 64'
 ```
 
-CModel 对每个生成 token 执行完整的 NPU 线性层命令，运行时间显著长于 CPU 参考后端；因此 CModel 交互检查应先使用较小的 `--max-new-tokens`。`--max-context-tokens` 控制聊天模板长度，超过限制时优先移除最早的完整问答，当前输入自身超限则返回错误。可通过 `--system-prompt` 设置 system 消息，通过 `--enable-thinking` 使用 Qwen thinking 模板。
+CModel 对每个生成 token 执行完整的 NPU 线性层命令，运行时间显著长于 CPU 参考后端；输入完成后程序会先显示“正在计算首个 token”，这一阶段根据主机性能持续数分钟至十几分钟仍属于正常执行。上述命令的调用形式正确，`--max-context-tokens 16` 也可用于最小冒烟检查。日常对话应使用 `cpu` 后端，驱动与命令回归再使用 `cmodel` 后端，并把 `--max-new-tokens` 设为 1。`--max-context-tokens` 控制聊天模板长度，超过限制时优先移除最早的完整问答，当前输入自身超限则返回错误。可通过 `--system-prompt` 设置 system 消息，通过 `--enable-thinking` 使用 Qwen thinking 模板。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 

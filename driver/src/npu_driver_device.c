@@ -221,6 +221,35 @@ int npu_drv_soft_reset(npu_driver_t *driver)
         driver, NPU_DRV_REG_CORE_CONTROL, NPU_DRV_CORE_SOFT_RESET);
 }
 
+int npu_drv_soft_reset_wait(npu_driver_t *driver,
+                            uint32_t max_poll_count)
+{
+    uint32_t poll_count;
+    int result = npu_drv_soft_reset(driver);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    for (poll_count = 0u; poll_count <= max_poll_count; poll_count++) {
+        uint64_t status;
+
+        result = npu_drv_reg_read(
+            driver, NPU_DRV_REG_CORE_STATUS, &status);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        if ((status & NPU_DRV_CORE_STATUS_SOFT_RESET_BUSY) == 0u &&
+            (status & NPU_DRV_CORE_STATUS_IDLE) != 0u) {
+            return NPU_DRV_OK;
+        }
+        if (poll_count != max_poll_count &&
+            driver->ops.relax != (void *)0) {
+            driver->ops.relax(driver->ops.context);
+        }
+    }
+    return NPU_DRV_ETIMEOUT;
+}
+
 int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask)
 {
     if ((mask & ~NPU_DRV_IRQ_ALL) != 0u) {

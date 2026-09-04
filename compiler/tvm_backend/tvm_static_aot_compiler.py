@@ -1400,6 +1400,8 @@ def compile_relax_static_aot(
     *,
     target_options: Mapping[str, int] | None = None,
     emit_raw: bool = False,
+    calibration_profile: Path | Mapping[str, object] | None = None,
+    quantize_float: bool = True,
 ) -> dict[str, Any]:
     """Compile one fixed-shape Relax module without a target-side Relax VM."""
 
@@ -1407,7 +1409,9 @@ def compile_relax_static_aot(
         import tvm
         from tvm import relax
         from tvm.relax.backend.contrib.transformer_npu import (
+            FloatQuantizationError,
             partition_for_transformer_npu,
+            quantize_float_for_transformer_npu,
             set_artifact_callback,
         )
     except (ImportError, OSError) as error:
@@ -1433,6 +1437,41 @@ def compile_relax_static_aot(
     optimized = relax.transform.FoldConstant()(module)
     optimized = relax.transform.EliminateCommonSubexpr()(optimized)
     optimized = relax.transform.DeadCodeElimination()(optimized)
+    profile_name = None
+    profile_source = b""
+    if quantize_float:
+        if calibration_profile is None:
+            implicit_profile = Path(input_path).with_name(
+                f"{Path(input_path).stem}.calibration.json"
+            )
+            if implicit_profile.is_file():
+                calibration_profile = implicit_profile
+        if isinstance(calibration_profile, Mapping):
+            profile = dict(calibration_profile)
+            profile_source = model_artifacts.canonical_json(profile)
+            profile_name = "in_memory"
+        elif calibration_profile is not None:
+            profile_path = Path(calibration_profile)
+            try:
+                profile_source = profile_path.read_bytes()
+                profile = json.loads(profile_source)
+            except (OSError, json.JSONDecodeError) as error:
+                raise StaticAotError(
+                    f"cannot read calibration profile {profile_path}: {error}"
+                ) from error
+            profile_name = profile_path.name
+        else:
+            profile = {"format_version": 1, "tensors": {}}
+        try:
+            optimized = quantize_float_for_transformer_npu(
+                optimized, profile
+            )
+        except FloatQuantizationError as error:
+            raise StaticAotError(
+                f"automatic INT8 conversion requires calibrated ranges: {error}"
+            ) from error
+        optimized = relax.transform.FoldConstant()(optimized)
+        optimized = relax.transform.DeadCodeElimination()(optimized)
     partitioned = partition_for_transformer_npu(optimized)
     external_artifacts: dict[str, Mapping[str, Any]] = {}
 
@@ -1498,6 +1537,15 @@ def compile_relax_static_aot(
             path.name for path in npu_dir.glob("*.manifest.json")
         ),
         "target_options": options,
+        "float_quantization": {
+            "enabled": quantize_float,
+            "profile": profile_name,
+            "profile_sha256": (
+                hashlib.sha256(profile_source).hexdigest()
+                if profile_source
+                else None
+            ),
+        },
         "workspace_bytes": manifest["workspace_bytes"],
         "target_uses_relax_vm": False,
         "target_uses_libtvm_runtime": False,
@@ -1528,6 +1576,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--array-rows", type=model_artifacts.parse_cli_int)
     parser.add_argument("--array-cols", type=model_artifacts.parse_cli_int)
     parser.add_argument("--task-entries", type=model_artifacts.parse_cli_int)
+    parser.add_argument("--calibration-profile", type=Path)
+    parser.add_argument(
+        "--preserve-float",
+        action="store_true",
+        help="keep supported FP32 calls on the CPU instead of inserting INT8 QDQ",
+    )
     parser.add_argument("--emit-raw", action="store_true")
     return parser.parse_args(argv)
 
@@ -1562,6 +1616,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output_dir,
         target_options=_target_options(args),
         emit_raw=args.emit_raw,
+        calibration_profile=args.calibration_profile,
+        quantize_float=not args.preserve_float,
     )
     print(
         f"static_entry=tvm_static_model_run "

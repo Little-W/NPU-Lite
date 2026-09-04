@@ -30,6 +30,9 @@ static int backend_mmio_read64(
         return -1;
     }
     switch (offset) {
+    case NPU_DRV_REG_CORE_STATUS:
+        *value = NPU_DRV_CORE_STATUS_IDLE;
+        return 0;
     case NPU_DRV_REG_INPUT_BASE:
         *value = backend->gaddr_bases[1];
         return 0;
@@ -68,8 +71,22 @@ static int backend_mmio_write64(
     uint32_t selector = 0u;
 
     if (backend == (npu_example_cmodel_backend_t *)0 ||
-        strobe != NPU_DRV_FULL_WSTRB ||
-        (value & 7u) != 0u ||
+        strobe != NPU_DRV_FULL_WSTRB) {
+        return -1;
+    }
+    if (offset == NPU_DRV_REG_CORE_CONTROL) {
+        if (value == NPU_DRV_CORE_SOFT_RESET) {
+            npu_model_reset(&backend->model);
+            return backend_apply_global_addresses(backend);
+        }
+        return value == NPU_DRV_CORE_START || value == NPU_DRV_CORE_STOP
+                   ? 0
+                   : -1;
+    }
+    if (offset == NPU_DRV_REG_FAULT_CLEAR) {
+        return value == 1u ? 0 : -1;
+    }
+    if ((value & 7u) != 0u ||
         (value & ~NPU_DRV_PHYS_ADDR_MASK) != 0u) {
         return -1;
     }

@@ -42,16 +42,6 @@ static int test_mmio_write64(void *context,
     if (strobe != NPU_DRV_FULL_WSTRB) {
         return -1;
     }
-    if (offset == NPU_DRV_REG_CORE_CONTROL) {
-        return value == NPU_DRV_CORE_START ||
-                       value == NPU_DRV_CORE_STOP ||
-                       value == NPU_DRV_CORE_SOFT_RESET
-                   ? 0
-                   : -1;
-    }
-    if (offset == NPU_DRV_REG_FAULT_CLEAR) {
-        return value == 1u ? 0 : -1;
-    }
     if (test_backend_mmio_write64 == 0) {
         return -1;
     }

@@ -582,6 +582,70 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
     f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
 )
 class TvmRealStaticAotTests(unittest.TestCase):
+    def test_float_graph_is_int8_converted_by_default(self) -> None:
+        assert np is not None
+        assert tvm is not None
+        assert relax is not None
+
+        builder = relax.BlockBuilder()
+        input_tensor = relax.Var(
+            "input", relax.TensorType((2, 4), "float32")
+        )
+        weight = relax.const(
+            np.asarray(
+                [[1.0, 2.0], [3.0, -4.0], [5.0, 6.0], [-7.0, 8.0]],
+                dtype="float32",
+            )
+        )
+        with builder.function("main", [input_tensor]):
+            with builder.dataflow():
+                projected = builder.emit(
+                    relax.op.matmul(input_tensor, weight),
+                    name_hint="projected",
+                )
+                activated = builder.emit(
+                    relax.op.sigmoid(projected), name_hint="activated"
+                )
+                activated = builder.emit_output(activated)
+            builder.emit_func_output(activated)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_dir = Path(temporary)
+            input_path = temporary_dir / "float.relax.json"
+            input_path.write_text(
+                tvm.ir.save_json(builder.get()), encoding="utf-8"
+            )
+            profile_path = temporary_dir / "float.relax.calibration.json"
+            profile_path.write_text(
+                json.dumps(
+                    {
+                        "format_version": 1,
+                        "tensors": {
+                            "input": {"min": -2.0, "max": 2.0},
+                            "projected": {"min": -32.0, "max": 32.0},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output_dir = temporary_dir / "output"
+            summary = tvm_aot_compiler.compile_relax_aot(
+                input_path, output_dir
+            )
+
+            self.assertEqual(len(summary["npu_manifests"]), 2)
+            self.assertTrue(summary["float_quantization"]["enabled"])
+            self.assertEqual(
+                summary["float_quantization"]["profile"],
+                profile_path.name,
+            )
+            plan = json.loads(
+                (output_dir / "tvm_static_model.static_plan.json").read_text()
+            )
+            self.assertEqual(
+                [step["kind"] for step in plan["steps"]].count("npu"), 2
+            )
+
     def test_large_softmax_and_rms_norm_externalize_cpu_temporaries(
         self,
     ) -> None:
@@ -628,6 +692,7 @@ class TvmRealStaticAotTests(unittest.TestCase):
             summary = tvm_aot_compiler.compile_relax_aot(
                 input_path,
                 output_dir,
+                quantize_float=False,
             )
             self.assertEqual(summary["npu_manifests"], [])
             plan = json.loads(

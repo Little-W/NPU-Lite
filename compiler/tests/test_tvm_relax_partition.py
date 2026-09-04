@@ -15,8 +15,10 @@ try:
     import tvm
     from tvm import relax
     from tvm.relax.backend.contrib.transformer_npu import (
+        FloatQuantizationError,
         extract_partition_descriptions,
         partition_for_transformer_npu,
+        quantize_float_for_transformer_npu,
         set_artifact_callback,
     )
 
@@ -24,8 +26,10 @@ try:
 except (ImportError, OSError) as error:
     tvm = None
     relax = None
+    FloatQuantizationError = ValueError
     extract_partition_descriptions = None
     partition_for_transformer_npu = None
+    quantize_float_for_transformer_npu = None
     set_artifact_callback = None
     TVM_IMPORT_ERROR = error
 
@@ -44,7 +48,7 @@ class TvmRelaxPartitionTests(unittest.TestCase):
             and function.attrs.get("Codegen") == "transformer_npu"
         ]
 
-    def test_wraparound_add_and_relu_are_partitioned(
+    def test_saturating_add_and_relu_are_partitioned(
         self,
     ) -> None:
         assert relax is not None
@@ -95,7 +99,7 @@ class TvmRelaxPartitionTests(unittest.TestCase):
             [node["op"] for node in selected],
             ["relax.add", "relax.nn.relu"],
         )
-        self.assertFalse(selected[0]["attrs"]["saturate_enable"])
+        self.assertTrue(selected[0]["attrs"]["saturate_enable"])
 
     def test_partition_descriptions_can_be_consumed_without_codegen(
         self,
@@ -145,6 +149,99 @@ class TvmRelaxPartitionTests(unittest.TestCase):
 
         partitioned = partition_for_transformer_npu(builder.get())
         self.assertEqual(self._external_functions(partitioned), [])
+
+    def test_calibrated_float_graph_is_quantized_and_partitioned(self) -> None:
+        assert relax is not None
+        assert quantize_float_for_transformer_npu is not None
+        assert partition_for_transformer_npu is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 4), "float32"))
+        weight = relax.const(
+            np.asarray(
+                [[1.0, 2.0, 3.0], [4.0, -5.0, 6.0],
+                 [7.0, 8.0, 9.0], [-10.0, 11.0, 12.0]],
+                dtype=np.float32,
+            )
+        )
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                projection = builder.emit(
+                    relax.op.matmul(source, weight),
+                    name_hint="projection",
+                )
+                activated = builder.emit(
+                    relax.op.sigmoid(projection),
+                    name_hint="activated",
+                )
+                activated = builder.emit_output(activated)
+            builder.emit_func_output(activated)
+
+        quantized = quantize_float_for_transformer_npu(
+            builder.get(),
+            {
+                "format_version": 1,
+                "tensors": {
+                    "source": {"min": -4.0, "max": 4.0},
+                    "projection": {"min": -64.0, "max": 64.0},
+                },
+            },
+        )
+        partitioned = partition_for_transformer_npu(quantized)
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 2)
+        external_text = "\n".join(str(function) for function in external)
+        self.assertIn("transformer_npu.qmatmul", external_text)
+        self.assertIn("transformer_npu.qsigmoid", external_text)
+
+    def test_float_quantization_requires_calibrated_runtime_values(self) -> None:
+        assert relax is not None
+        assert quantize_float_for_transformer_npu is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 8), "float32"))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                output = builder.emit(
+                    relax.op.nn.gelu(source), name_hint="gelu_output"
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        with self.assertRaisesRegex(
+            FloatQuantizationError,
+            "missing calibration parameters for tensor 'source'",
+        ):
+            quantize_float_for_transformer_npu(
+                builder.get(), {"format_version": 1, "tensors": {}}
+            )
+
+    def test_float_relu_uses_zero_centered_integer_encoding(self) -> None:
+        assert relax is not None
+        assert quantize_float_for_transformer_npu is not None
+        assert partition_for_transformer_npu is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((2, 8), "float32"))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                output = builder.emit(
+                    relax.op.nn.relu(source), name_hint="relu_output"
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        quantized = quantize_float_for_transformer_npu(
+            builder.get(),
+            {
+                "format_version": 1,
+                "tensors": {
+                    "source": {"scale": 0.25, "zero_point": 7},
+                },
+            },
+        )
+        self.assertNotIn('R.const(7, "int32")', str(quantized))
+        partitioned = partition_for_transformer_npu(quantized)
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.relu", str(external[0]))
 
     def test_qdq_add_is_partitioned_with_fixed_point_parameters(self) -> None:
         assert relax is not None
@@ -587,6 +684,7 @@ class TvmRelaxPartitionTests(unittest.TestCase):
 
     def test_qdq_sigmoid_is_selected_as_one_partition(self) -> None:
         assert relax is not None
+        assert quantize_float_for_transformer_npu is not None
         assert partition_for_transformer_npu is not None
         assert set_artifact_callback is not None
         builder = relax.BlockBuilder()
@@ -626,7 +724,10 @@ class TvmRelaxPartitionTests(unittest.TestCase):
                 "runtime_output_count": 1,
             }
 
-        partitioned = partition_for_transformer_npu(builder.get())
+        quantized = quantize_float_for_transformer_npu(
+            builder.get(), {"format_version": 1, "tensors": {}}
+        )
+        partitioned = partition_for_transformer_npu(quantized)
         external = self._external_functions(partitioned)
         self.assertEqual(len(external), 1)
         self.assertIn("transformer_npu.qsigmoid", str(external[0]))

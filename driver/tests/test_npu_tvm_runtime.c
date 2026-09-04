@@ -101,6 +101,8 @@ static int fake_write64(void *context,
             fake->stop_count++;
         } else if (value == NPU_DRV_CORE_SOFT_RESET) {
             fake->reset_count++;
+            fake->registers[NPU_DRV_REG_CORE_STATUS / 8u] =
+                NPU_DRV_CORE_STATUS_IDLE;
         }
     } else if (offset == NPU_DRV_REG_FAULT_CLEAR && value == 1u) {
         fake->fault_clear_count++;
@@ -614,7 +616,7 @@ static int test_error_cleanup(void)
     CHECK(fake.free_count == 1u);
     CHECK(fake.start_count == 1u);
     CHECK(fake.stop_count == 1u);
-    CHECK(fake.reset_count == 1u);
+    CHECK(fake.reset_count == 3u);
     CHECK(fake.fault_clear_count == 1u);
     CHECK(fake.registers[NPU_DRV_REG_INPUT_BASE / 8u] == 0u);
     CHECK(fake.registers[NPU_DRV_REG_M_AXI_ADDR_LIMIT / 8u] == 0u);
@@ -624,7 +626,7 @@ static int test_error_cleanup(void)
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_EDEVICE);
     CHECK(fake.ack_count == 1u);
-    CHECK(fake.reset_count == 2u);
+    CHECK(fake.reset_count == 5u);
     CHECK(fake.fault_clear_count == 2u);
     CHECK(fake.free_count == 2u);
     CHECK(fake.lock_count == 3u);
@@ -649,6 +651,11 @@ static int test_platform_registration(void)
           NPU_DRV_EINVAL);
     platform = fake_runtime_platform(&fake, &driver);
     platform.unlock = (npu_tvm_runtime_unlock_fn)0;
+    CHECK(npu_tvm_runtime_register_platform(&platform) ==
+          NPU_DRV_EINVAL);
+    operations.mmio_read64 = 0;
+    CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
+    platform = fake_runtime_platform(&fake, &driver);
     CHECK(npu_tvm_runtime_register_platform(&platform) ==
           NPU_DRV_EINVAL);
     return 0;

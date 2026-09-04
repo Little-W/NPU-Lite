@@ -75,6 +75,8 @@ extern "C" {
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
 #define NPU_DRV_CORE_SOFT_RESET UINT64_C(0x4)
+#define NPU_DRV_CORE_STATUS_IDLE UINT64_C(0x1)
+#define NPU_DRV_CORE_STATUS_SOFT_RESET_BUSY UINT64_C(0x20)
 #define NPU_DRV_IRQ_DONE UINT64_C(0x1)
 #define NPU_DRV_IRQ_EXCEPTION UINT64_C(0x2)
 #define NPU_DRV_IRQ_ERROR UINT64_C(0x4)
@@ -527,6 +529,8 @@ int npu_drv_configure_global_addresses(
 int npu_drv_start(npu_driver_t *driver);
 int npu_drv_stop(npu_driver_t *driver);
 int npu_drv_soft_reset(npu_driver_t *driver);
+int npu_drv_soft_reset_wait(npu_driver_t *driver,
+                            uint32_t max_poll_count);
 int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask);
 int npu_drv_irq_ack(npu_driver_t *driver, uint64_t mask);
 int npu_drv_fault_clear(npu_driver_t *driver);

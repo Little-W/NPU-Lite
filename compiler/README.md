@@ -114,9 +114,9 @@ conda run -n tf_2_18 env \
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
-带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按低位保留规则生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。TVM 原生 Softmax、GELU、SiLU、LayerNorm 和 RMSNorm 只接受浮点张量；没有受支持 QDQ 复合模式时必须保留在 CPU。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理也保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
+带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；Softmax 和 Norm 的归约长度仍不得超过 256。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 

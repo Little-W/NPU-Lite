@@ -124,7 +124,9 @@ int main(int argc, char **argv) {
       if (input.empty()) {
         continue;
       }
-      std::cout << "Qwen> " << runtime->ask(input) << '\n';
+      std::cout << "NPU> 正在计算首个 token，请稍候...\n" << std::flush;
+      const std::string reply = runtime->ask(input);
+      std::cout << "Qwen> " << reply << '\n';
     }
     return 0;
   } catch (const std::exception &error) {

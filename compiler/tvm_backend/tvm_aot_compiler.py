@@ -27,6 +27,8 @@ def compile_relax_aot(
     *,
     target_options: Mapping[str, int] | None = None,
     emit_raw: bool = False,
+    calibration_profile: Path | Mapping[str, object] | None = None,
+    quantize_float: bool = True,
 ) -> dict:
     """Generate CPU kernels, static scheduling, and NPU model C files."""
 
@@ -35,6 +37,8 @@ def compile_relax_aot(
         output_dir,
         target_options=target_options,
         emit_raw=emit_raw,
+        calibration_profile=calibration_profile,
+        quantize_float=quantize_float,
     )
 
 

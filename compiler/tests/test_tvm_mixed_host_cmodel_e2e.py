@@ -60,6 +60,13 @@ BIAS = np.array(
     ],
     dtype=np.int32,
 )
+ADDEND = np.array(
+    [
+        [127, -128, 126],
+        [127, -128, 125],
+    ],
+    dtype=np.int8,
+)
 
 
 def _build_mixed_module():
@@ -68,9 +75,13 @@ def _build_mixed_module():
         "input",
         relax.TensorType((2, 3), "int8"),
     )
+    addend = relax.Var(
+        "addend",
+        relax.TensorType((2, 3), "int8"),
+    )
     weight = relax.const(WEIGHT)
     bias = relax.const(BIAS)
-    with builder.function("main", [input_tensor]):
+    with builder.function("main", [input_tensor, addend]):
         with builder.dataflow():
             projected = builder.emit(
                 relax.op.matmul(
@@ -80,7 +91,8 @@ def _build_mixed_module():
                 )
             )
             biased = builder.emit(relax.op.add(projected, bias))
-            output = builder.emit_output(biased)
+            saturated = builder.emit(relax.op.add(input_tensor, addend))
+            output = builder.emit_output(relax.Tuple([biased, saturated]))
         builder.emit_func_output(output)
     return builder.get()
 
@@ -228,7 +240,7 @@ def _make_joint_fcompile(
     f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
 )
 class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
-    def test_npu_matmul_then_cpu_int32_add(self) -> None:
+    def test_mixed_host_and_saturating_npu_add(self) -> None:
         target_kind = "llvm" if tvm.runtime.enabled("llvm") else "c"
         c_compiler = shutil.which("cc")
         cxx_compiler = shutil.which("c++")
@@ -278,41 +290,56 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
             finally:
                 set_artifact_callback(previous_callback)
 
-            self.assertEqual(len(descriptions), 1)
-            self.assertEqual(len(artifacts), 1)
+            self.assertEqual(len(descriptions), 2)
+            self.assertEqual(len(artifacts), 2)
             self.assertEqual(
-                [node["op"] for node in descriptions[0]["nodes"]],
-                ["relax.matmul"],
+                sorted(
+                    node["op"]
+                    for description in descriptions
+                    for node in description["nodes"]
+                ),
+                ["relax.add", "relax.matmul"],
+            )
+            add_description = next(
+                description
+                for description in descriptions
+                if description["nodes"][0]["op"] == "relax.add"
+            )
+            self.assertTrue(
+                add_description["nodes"][0]["attrs"]["saturate_enable"]
             )
 
-            artifact = artifacts[0]
-            artifact_key = artifact["artifact_key"]
-            model_source = (
-                artifact_directory /
-                f"{artifact_key}_model.c"
-            )
-            entry_source = (
-                artifact_directory /
-                f"{artifact_key}.tvm_entry.c"
-            )
-            manifest_path = (
-                artifact_directory /
-                f"{artifact_key}.manifest.json"
-            )
-            self.assertEqual(artifact["c_source"], "")
-            self.assertGreater(artifact["command_count"], 0)
-            self.assertGreater(artifact["weight_bytes"], 0)
-            self.assertTrue(model_source.is_file())
-            self.assertTrue(entry_source.is_file())
-            self.assertTrue(manifest_path.is_file())
+            generated_sources = []
+            manifests = []
+            for artifact in artifacts:
+                artifact_key = artifact["artifact_key"]
+                model_source = (
+                    artifact_directory /
+                    f"{artifact_key}_model.c"
+                )
+                entry_source = (
+                    artifact_directory /
+                    f"{artifact_key}.tvm_entry.c"
+                )
+                manifest_path = (
+                    artifact_directory /
+                    f"{artifact_key}.manifest.json"
+                )
+                self.assertEqual(artifact["c_source"], "")
+                self.assertGreater(artifact["command_count"], 0)
+                self.assertTrue(model_source.is_file())
+                self.assertTrue(entry_source.is_file())
+                self.assertTrue(manifest_path.is_file())
+                generated_sources.extend((model_source, entry_source))
+                manifests.append(json.loads(manifest_path.read_text()))
 
-            manifest = json.loads(manifest_path.read_text())
             self.assertEqual(
-                [
+                sorted(
                     operator["type"]
+                    for manifest in manifests
                     for operator in manifest["high_level_operators"]
-                ],
-                ["MatMul"],
+                ),
+                ["Add", "MatMul"],
             )
 
             executable = relax.build(
@@ -326,8 +353,7 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
                 (cmodel / "src").glob("*.c")
             )
             addon_sources = [
-                model_source,
-                entry_source,
+                *generated_sources,
                 *driver_sources,
                 *cmodel_sources,
                 common / "cmodel_driver_backend.c",
@@ -405,7 +431,8 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
                 )
                 vm = relax.VirtualMachine(loaded, tvm.cpu())
                 result = vm["main"](
-                    tvm.runtime.tensor(INPUT, tvm.cpu())
+                    tvm.runtime.tensor(INPUT, tvm.cpu()),
+                    tvm.runtime.tensor(ADDEND, tvm.cpu()),
                 )
                 expected = (
                     INPUT.astype(np.int32) @
@@ -413,8 +440,26 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
                     BIAS
                 )
                 np.testing.assert_array_equal(
-                    result.numpy(),
+                    result[0].numpy(),
                     expected,
+                )
+                saturated_expected = np.clip(
+                    INPUT.astype(np.int16) + ADDEND.astype(np.int16),
+                    -128,
+                    127,
+                ).astype(np.int8)
+                np.testing.assert_array_equal(
+                    result[1].numpy(),
+                    saturated_expected,
+                    err_msg=(
+                        "counters="
+                        + repr(
+                            {
+                                name: function()
+                                for name, function in counters.items()
+                            }
+                        )
+                    ),
                 )
 
                 self.assertGreater(
@@ -423,7 +468,10 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
                 )
                 self.assertGreaterEqual(
                     counters["submitted_beats"](),
-                    artifact["command_count"] * 2,
+                    sum(
+                        artifact["command_count"]
+                        for artifact in artifacts
+                    ) * 2,
                 )
                 self.assertGreater(counters["responses"](), 0)
                 self.assertGreater(
@@ -436,11 +484,11 @@ class TvmMixedHostCModelEndToEndTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     counters["allocation_count"](),
-                    1,
+                    2,
                 )
-                self.assertEqual(counters["free_count"](), 1)
-                self.assertEqual(counters["lock_count"](), 1)
-                self.assertEqual(counters["unlock_count"](), 1)
+                self.assertEqual(counters["free_count"](), 2)
+                self.assertEqual(counters["lock_count"](), 2)
+                self.assertEqual(counters["unlock_count"](), 2)
                 self.assertGreater(counters["cycles"](), 0)
             finally:
                 shutdown()

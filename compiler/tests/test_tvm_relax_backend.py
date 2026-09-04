@@ -171,6 +171,15 @@ class TvmRelaxBackendTests(unittest.TestCase):
         self.assertIn("GEMM", opcodes)
         self.assertIn("ADD", opcodes)
         self.assertIn("RELU", opcodes)
+        add_task = next(task for task in result.tasks if task.opcode == "ADD")
+        self.assertEqual(
+            add_task.descriptor["vector"]["overflow_mode"],
+            "saturate",
+        )
+        add_command = next(
+            item for item in result.assembled_operations if item.engine == "vector"
+        )
+        self.assertEqual(add_command.payload & 0x3, 0)
 
     def test_int16_matmul_add_relu_compiles(self) -> None:
         result = tvm_relax_backend.compile_relax_function(

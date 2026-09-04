@@ -703,6 +703,7 @@ int npu_tvm_runtime_register_platform(
         platform->arena_free == (npu_tvm_arena_free_fn)0 ||
         ((platform->lock == (npu_tvm_runtime_lock_fn)0) !=
          (platform->unlock == (npu_tvm_runtime_unlock_fn)0)) ||
+        platform->driver->ops.mmio_read64 == (void *)0 ||
         platform->driver->ops.mmio_write64 == (void *)0 ||
         platform->driver->ops.submit_fixed_burst == (void *)0 ||
         platform->driver->ops.submit_response == (void *)0 ||
@@ -780,6 +781,15 @@ int32_t npu_tvm_runtime_invoke(
             return NPU_DRV_EIO;
         }
         locked = 1;
+    }
+
+    result = npu_drv_soft_reset_wait(
+        platform.driver,
+        platform.task_poll_limit == 0u
+            ? NPU_TVM_RUNTIME_DEFAULT_POLL_LIMIT
+            : platform.task_poll_limit);
+    if (result != NPU_DRV_OK) {
+        goto cleanup;
     }
 
     memset(&arena, 0, sizeof(arena));

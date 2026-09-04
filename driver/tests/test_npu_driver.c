@@ -802,6 +802,13 @@ static int test_driver(void)
     CHECK(fake.cache_invalidate_count == 1u);
     CHECK(npu_drv_stop(&driver) == NPU_DRV_OK);
     CHECK(npu_drv_soft_reset(&driver) == NPU_DRV_OK);
+    fake.registers[NPU_DRV_REG_CORE_STATUS / 8u] =
+        NPU_DRV_CORE_STATUS_IDLE;
+    CHECK(npu_drv_soft_reset_wait(&driver, 2u) == NPU_DRV_OK);
+    fake.registers[NPU_DRV_REG_CORE_STATUS / 8u] =
+        NPU_DRV_CORE_STATUS_SOFT_RESET_BUSY;
+    CHECK(npu_drv_soft_reset_wait(&driver, 2u) == NPU_DRV_ETIMEOUT);
+    CHECK(fake.relax_count == 4u);
     CHECK(npu_drv_irq_ack(&driver, NPU_DRV_IRQ_ALL) == NPU_DRV_OK);
     CHECK(npu_drv_fault_clear(&driver) == NPU_DRV_OK);
     return 0;
