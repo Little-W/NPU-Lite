@@ -29,6 +29,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace {
@@ -255,6 +256,9 @@ private:
         "QWEN3_RTL_SIM_SOCKET=" + socket_path_;
     const std::string memory_environment =
         "QWEN3_RTL_SIM_MEMORY=" + memory_path_;
+    terminal_state_valid_ =
+        ::isatty(STDIN_FILENO) != 0 &&
+        ::tcgetattr(STDIN_FILENO, &terminal_state_) == 0;
     child_pid_ = ::fork();
     if (child_pid_ < 0) {
       fail("cannot start the VCS RTL simulator process");
@@ -262,13 +266,17 @@ private:
     if (child_pid_ == 0) {
       ::close(server_socket_);
       (void)::chdir(temporary_directory_.c_str());
-      if (std::getenv("QWEN3_RTL_SIM_VERBOSE") == nullptr) {
-        const int null_fd = ::open("/dev/null", O_WRONLY);
-        if (null_fd >= 0) {
-          (void)::dup2(null_fd, STDOUT_FILENO);
-          (void)::dup2(null_fd, STDERR_FILENO);
-          ::close(null_fd);
-        }
+      const int null_fd = ::open("/dev/null", O_RDWR);
+      if (null_fd < 0 || ::dup2(null_fd, STDIN_FILENO) < 0) {
+        _exit(127);
+      }
+      if (std::getenv("QWEN3_RTL_SIM_VERBOSE") == nullptr &&
+          (::dup2(null_fd, STDOUT_FILENO) < 0 ||
+           ::dup2(null_fd, STDERR_FILENO) < 0)) {
+        _exit(127);
+      }
+      if (null_fd > STDERR_FILENO) {
+        ::close(null_fd);
       }
       ::execl("/usr/bin/sudo", "sudo", "/usr/bin/lxc-attach", "-n",
               container.c_str(), "--clear-env", "--set-var",
@@ -309,6 +317,13 @@ private:
         ::accept4(server_socket_, nullptr, nullptr, SOCK_CLOEXEC);
     if (control_socket_ < 0) {
       fail("cannot accept the VCS RTL simulation control connection");
+    }
+    restore_terminal();
+  }
+
+  void restore_terminal() noexcept {
+    if (terminal_state_valid_) {
+      (void)::tcsetattr(STDIN_FILENO, TCSANOW, &terminal_state_);
     }
   }
 
@@ -367,6 +382,7 @@ private:
       (void)::unlink(ucli_key.c_str());
       (void)::rmdir(temporary_directory_.c_str());
     }
+    restore_terminal();
   }
 
   qwen3::rtl_sim::Response exchange(qwen3::rtl_sim::Request &request) {
@@ -616,6 +632,8 @@ private:
   bool locked_ = false;
   bool registered_ = false;
   bool trace_enabled_ = false;
+  bool terminal_state_valid_ = false;
+  termios terminal_state_{};
 };
 
 } // namespace

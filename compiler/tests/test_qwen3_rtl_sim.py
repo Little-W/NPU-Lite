@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import ctypes
 import os
+import pty
+import subprocess
 import sys
+import termios
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,45 @@ CMODEL_LIBRARY = os.environ.get("QWEN3_CMODEL_LIBRARY")
     "set QWEN3_RTL_SIM_LIBRARY and QWEN3_CMODEL_LIBRARY to run RTL simulation",
 )
 class Qwen3RtlSimTests(unittest.TestCase):
+    def test_vcs_process_does_not_modify_terminal_mode(self) -> None:
+        script = """
+import ctypes
+import sys
+import termios
+
+ctypes.CDLL(sys.argv[1], mode=ctypes.RTLD_GLOBAL)
+rtl = ctypes.CDLL(sys.argv[2])
+rtl.qwen3_rtl_sim_platform_init.argtypes = []
+rtl.qwen3_rtl_sim_platform_init.restype = ctypes.c_int
+rtl.qwen3_rtl_sim_platform_shutdown.argtypes = []
+rtl.qwen3_rtl_sim_platform_shutdown.restype = None
+before = termios.tcgetattr(0)
+if rtl.qwen3_rtl_sim_platform_init() != 0:
+    raise SystemExit(2)
+during = termios.tcgetattr(0)
+rtl.qwen3_rtl_sim_platform_shutdown()
+after = termios.tcgetattr(0)
+if before != during or before != after:
+    raise SystemExit(3)
+"""
+        master, slave = pty.openpty()
+        try:
+            before = termios.tcgetattr(slave)
+            process = subprocess.run(
+                [sys.executable, "-c", script, CMODEL_LIBRARY, RTL_LIBRARY],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                check=False,
+                timeout=90,
+            )
+            after = termios.tcgetattr(slave)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(after, before)
+
     def test_grouped_matmul_runs_through_rtl_and_reports_cycles(self) -> None:
         runtime_library = ctypes.CDLL(CMODEL_LIBRARY, mode=ctypes.RTLD_GLOBAL)
         runtime_library.npu_tvm_runtime_invoke.argtypes = [

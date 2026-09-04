@@ -55,7 +55,7 @@ make qwen3-chat \
 
 该后端通过与 CModel 相同的 C11 驱动提交命令，由 VCS 执行完整 NPU RTL；C++ DPI 仅提供系统内存和进程间控制，不替代 NPU 的命令解析、调度或执行逻辑。RTL 与 DPI C++ 均采用面向本机的最高优化构建：VCS 启用 `+rad`、全核并行和增量编译，生成代码及 DPI 使用 `-O3 -march=native -flto -DNDEBUG`。每轮回答结束后，程序报告精确的 RTL 周期数，并按 100 MHz 换算 NPU 时间；Host C++ 时间会扣除等待 VCS 的墙钟时间，再乘以 500，作为目标 CPU 性能为当前机器 `1/500` 时的软件耗时估计。两部分相加得到估计端到端时间。
 
-当前工程的 VCS 安装位于 `almalinux8` LXC 环境，插件会自动在该容器中启动 `simv`。如容器名或用户不同，可分别设置 `QWEN3_RTL_SIM_LXC_CONTAINER` 和 `QWEN3_RTL_SIM_LXC_USER`。全模型 RTL 仿真的宿主机墙钟时间可能很长；可先运行下列小规模命令测试，核对真实 RTL 写回结果与周期计数：
+当前工程的 VCS 安装位于 `almalinux8` LXC 环境，插件会自动在该容器中启动 `simv`。`simv` 的标准输入与交互终端隔离，所有控制请求只通过本地 Socket 传递，因而不得改变对话前端的换行、输入回显或规范输入模式。如容器名或用户不同，可分别设置 `QWEN3_RTL_SIM_LXC_CONTAINER` 和 `QWEN3_RTL_SIM_LXC_USER`。全模型 RTL 仿真的宿主机墙钟时间可能很长；可先运行下列小规模命令测试，核对真实 RTL 写回结果与周期计数：
 
 ```bash
 make qwen3-rtl-sim-test
