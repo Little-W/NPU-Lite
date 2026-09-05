@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "packed_group_register_pe_4x4_array_ooc",
+  "commit_parent": "4e81052",
+  "change": "replace_pairwise_four_term_group_reduction_with_flat_native_addition",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 1,
+    "paired_run": true
+  },
+  "source_sha256": {
+    "baseline_pe": "2c68ae9090789575bd7638667e0a4593149d6c8e27ebb7593bed439a844e57c9",
+    "candidate_pe": "266bbb963afc3f4743f223b9f03c67d996939a1b3aba1a5c768710002105a81a"
+  },
+  "baseline": {
+    "lut": 13589,
+    "ff": 3232,
+    "carry4": 1920,
+    "dsp": 0,
+    "wns_ns": 1.703,
+    "tns_ns": 0.0,
+    "failing_endpoints": 0,
+    "directory": ".work/matrix_flat_group_sum_20260906/baseline_ooc_pair1",
+    "dcp_sha256": "144643c53d82f05146a7709402dd29bb28c5b6c17ca50d9825c346363cdc6cb0",
+    "utilization_sha256": "1bf8cc45f77afaed05b3ed83fbe2b9cce598d847d21bf3032911848e8ed5ffef",
+    "timing_sha256": "f3e5738bf3844e913c6fdba659088d6c4186345950ef823e87f1ee8059ef1d38"
+  },
+  "candidate": {
+    "lut": 13586,
+    "ff": 3232,
+    "carry4": 1920,
+    "dsp": 0,
+    "wns_ns": 1.703,
+    "tns_ns": 0.0,
+    "failing_endpoints": 0,
+    "directory": ".work/matrix_flat_group_sum_20260906/candidate_ooc_pair1",
+    "dcp_sha256": "87122a62e47cf23ce20710a49a82480c2c6ab2250982912d3d19630eaf2b2824",
+    "utilization_sha256": "1d58071a57186cbcee93f58fa4e72a1bef2e893c1089dc2ee50fb1d35f5f86e3",
+    "timing_sha256": "7567bfdce8572bddfdcbb1b3cdd63593b7e0703c28feaca98ee5a19b503d18d5"
+  },
+  "delta": {
+    "lut": -3,
+    "lut_percent": -0.02,
+    "ff": 0,
+    "carry4": 0,
+    "dsp": 0,
+    "wns_ns": 0.0,
+    "tns_ns": 0.0
+  },
+  "validation": {
+    "random_cycle_equivalence": 400000,
+    "dtype_interleave": true,
+    "bubble_and_clear": true,
+    "simulation_sha256": "96cc72030ed365e21db847636070fd788ef2304592f92384d64d10752ae203f0",
+    "lint_pass": true,
+    "initiation_interval": 1,
+    "pipeline_stages_unchanged": true,
+    "mac_per_pe_per_cycle": {
+      "int4": 16,
+      "int8": 4,
+      "int16": 1
+    },
+    "warning_sets_identical": true
+  },
+  "decision": "positive_low_magnitude_keep_as_synthesis_style_evidence"
+}
