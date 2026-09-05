@@ -141,6 +141,12 @@ Direct 广播阵列按上述 lane 数扩展逻辑 N 维：INT4 为 16×64、INT8
 
 compiler 的 packed INT4 存储 ABI、pack/unpack、stride、odd-tail、模型 artifact 与 driver 一致性将在单独提交中完成；当前记录不宣称编译器已经能生成该格式，也不采用主工作区中曾出现的一元素一字节临时实现。完成本功能提交后，以同一提交作为完整 `npu_vector_engine` 严格 OOC 基线，再根据综合网表层次选择面积候选。
 
+#### Vector 地址状态复用与 100 MHz 时序修复
+
+packed INT4 功能提交 `1fbcbc8` 的完整 `npu_vector_engine` 严格 OOC 基线为 3,533 LUT、2,457 FF、387 CARRY4、0 DSP，其中 controller 为 2,668 LUT/1,417 FF，datapath 为 865 LUT/1,040 FF。100 MHz 下 WNS -0.449 ns、TNS -1.628 ns，共 18 个 setup 失败端点；WHS -0.010 ns、THS -0.177 ns。最差路径从 `row_q` 出发，串过 32-bit 行末选择和列末比较，再由 INT4 低半字节延迟写回条件门控 `l1_req_valid_o`，共有 20 级逻辑和 12 个 CARRY4。证据位于 `.work/vector_ooc_20260906/packed_baseline_retry_1fbcbc8/`。
+
+正向候选利用既有 `ST_ADDR_CHECK` 周期提前寄存当前元素的 `last_col/last_row`，写请求阶段只读取寄存标志，状态数、接口拍数和背压行为不变；同时让 fast 与 serial 路径复用 src0/src1/dst 的 current-address 和 row-base 六组 33-bit 寄存器，不再保存内容相同的 fast 副本。完整 Vector 同口径 OOC 为 3,516 LUT、2,257 FF、378 CARRY4、0 DSP，相对基线减少 17 LUT、200 FF 和 9 CARRY4；WNS +1.045 ns、TNS 0，WHS +0.053 ns、THS 0，100 MHz setup/hold 均通过。controller 降为 2,652 LUT/1,217 FF，datapath 为 864 LUT/1,040 FF。Vector fast/serial 回归分别保持 54/98 个 PE 请求，真实 Matrix/Vector context 仍为 553 cycles、32/17 grants，Verilator lint 无 warning/error。证据位于 `.work/vector_ooc_20260906/candidate_addr_reuse_timing/`。该修改达到时序收敛并减少重复状态，但完整 Vector 仍高于 3,000 LUT 预算，后续继续针对 controller 的描述符校验、地址生成和状态输出译码做完整 OOC A/B。
+
 ## 方案与证据口径更新
 
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。

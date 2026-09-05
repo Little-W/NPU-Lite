@@ -171,12 +171,6 @@ module npu_vector_controller #(
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
   logic fast_path_active_q;
-  logic [32:0] fast_src0_row_base_q;
-  logic [32:0] fast_src1_row_base_q;
-  logic [32:0] fast_dst_row_base_q;
-  logic [32:0] fast_src0_addr_q;
-  logic [32:0] fast_src1_addr_q;
-  logic [32:0] fast_dst_addr_q;
   logic fast_src0_addr_valid_q;
   logic fast_src1_addr_valid_q;
   logic [3:0] fast_write_index_q;
@@ -376,20 +370,20 @@ module npu_vector_controller #(
     (fast_remaining_elements < {27'd0, fast_elements_per_beat}) ?
     fast_remaining_elements[4:0] : fast_elements_per_beat;
   wire [32:0] fast_next_src0_row_addr =
-    fast_src0_row_base_q + {1'b0, src0_row_stride};
+    element_src0_row_base_q + {1'b0, src0_row_stride};
   wire [32:0] fast_next_src1_row_addr =
-    fast_src1_row_base_q + {1'b0, src1_row_stride};
+    element_src1_row_base_q + {1'b0, src1_row_stride};
   wire [32:0] fast_next_dst_row_addr =
-    fast_dst_row_base_q + {1'b0, dst_row_stride};
+    element_dst_row_base_q + {1'b0, dst_row_stride};
   wire [32:0] fast_next_src0_beat_addr =
-    fast_src0_addr_q + 33'd8;
+    element_src0_addr_q + 33'd8;
   wire [32:0] fast_next_src1_beat_addr =
-    fast_src1_addr_q + 33'd8;
+    element_src1_addr_q + 33'd8;
   wire [32:0] fast_next_dst_beat_addr =
-    fast_dst_addr_q +
+    element_dst_addr_q +
     {26'd0, fast_elements_per_beat, 2'b00};
   wire [32:0] fast_dst_write_addr =
-    fast_dst_addr_q + {27'd0, fast_write_index_q, 2'b00};
+    element_dst_addr_q + {27'd0, fast_write_index_q, 2'b00};
   wire [4:0] fast_write_index_plus_one =
     {1'b0, fast_write_index_q} + 5'd1;
   wire [4:0] fast_write_index_plus_two =
@@ -476,9 +470,9 @@ module npu_vector_controller #(
   wire [47:0] mask_fault_addr =
     {15'd0, element_mask_addr_q};
   wire [47:0] fast_src0_fault_addr =
-    {15'd0, fast_src0_addr_q};
+    {15'd0, element_src0_addr_q};
   wire [47:0] fast_src1_fault_addr =
-    {15'd0, fast_src1_addr_q};
+    {15'd0, element_src1_addr_q};
   wire [47:0] fast_write_fault_addr =
     {15'd0, fast_dst_write_addr};
   wire vector_mul_opcode =
@@ -489,7 +483,7 @@ module npu_vector_controller #(
   wire current_write_last_row = row_q + 1 >= rows;
   wire int4_defer_low_write =
     dst_dtype == NPU_DTYPE_INT4 && !col_q[0] &&
-    !current_write_last_col;
+    !write_last_col_q;
   wire int4_stride_invalid =
     (src0_dtype == NPU_DTYPE_INT4 && src0_col_advance &&
      src0_elem_stride == 0) ||
@@ -613,12 +607,12 @@ module npu_vector_controller #(
       ST_FAST_SRC0_REQ: begin
         l1_req_valid_o =
           fast_path_active_q && fast_src0_addr_valid_q;
-        l1_req_addr_o = fast_src0_addr_q[19:0];
+        l1_req_addr_o = element_src0_addr_q[19:0];
       end
       ST_FAST_SRC1_REQ: begin
         l1_req_valid_o =
           fast_path_active_q && fast_src1_addr_valid_q;
-        l1_req_addr_o = fast_src1_addr_q[19:0];
+        l1_req_addr_o = element_src1_addr_q[19:0];
       end
       ST_FAST_WRITE_REQ: begin
         l1_req_valid_o =
@@ -826,12 +820,6 @@ module npu_vector_controller #(
             element_dst_addr_q <= {13'd0, dst_base_q};
             element_mask_addr_q <= {13'd0, mask_base_q};
             fast_path_active_q <= fast_path_eligible;
-            fast_src0_row_base_q <= {13'd0, src0_base_q};
-            fast_src1_row_base_q <= {13'd0, src1_base_q};
-            fast_dst_row_base_q <= {13'd0, dst_base_q};
-            fast_src0_addr_q <= {13'd0, src0_base_q};
-            fast_src1_addr_q <= {13'd0, src1_base_q};
-            fast_dst_addr_q <= {13'd0, dst_base_q};
             fast_src0_addr_valid_q <= 1'b0;
             fast_src1_addr_valid_q <= 1'b0;
             fast_write_index_q <= 4'd0;
@@ -844,6 +832,8 @@ module npu_vector_controller #(
         end
 
         ST_ADDR_CHECK: begin
+          write_last_col_q <= current_write_last_col;
+          write_last_row_q <= current_write_last_row;
           element_src0_addr_valid_q <=
             (element_src0_addr_q[32:20] == 13'd0) &&
             !element_crosses_beat(
@@ -871,11 +861,11 @@ module npu_vector_controller #(
 
         ST_FAST_ADDR_CHECK: begin
           fast_src0_addr_valid_q <=
-            (fast_src0_addr_q[32:20] == 13'd0) &&
-            (fast_src0_addr_q[2:0] == 3'd0);
+            (element_src0_addr_q[32:20] == 13'd0) &&
+            (element_src0_addr_q[2:0] == 3'd0);
           fast_src1_addr_valid_q <=
-            (fast_src1_addr_q[32:20] == 13'd0) &&
-            (fast_src1_addr_q[2:0] == 3'd0);
+            (element_src1_addr_q[32:20] == 13'd0) &&
+            (element_src1_addr_q[2:0] == 3'd0);
           state_q <= ST_FAST_SRC0_REQ;
         end
 
@@ -1062,12 +1052,12 @@ module npu_vector_controller #(
                 FAST_WRITE_NEXT_ROW: begin
                   row_q <= row_q + 1;
                   col_q <= 32'd0;
-                  fast_src0_row_base_q <= fast_next_src0_row_addr;
-                  fast_src1_row_base_q <= fast_next_src1_row_addr;
-                  fast_dst_row_base_q <= fast_next_dst_row_addr;
-                  fast_src0_addr_q <= fast_next_src0_row_addr;
-                  fast_src1_addr_q <= fast_next_src1_row_addr;
-                  fast_dst_addr_q <= fast_next_dst_row_addr;
+                  element_src0_row_base_q <= fast_next_src0_row_addr;
+                  element_src1_row_base_q <= fast_next_src1_row_addr;
+                  element_dst_row_base_q <= fast_next_dst_row_addr;
+                  element_src0_addr_q <= fast_next_src0_row_addr;
+                  element_src1_addr_q <= fast_next_src1_row_addr;
+                  element_dst_addr_q <= fast_next_dst_row_addr;
                   fast_write_index_q <= 4'd0;
                   fast_row_element_count_q <=
                     (row_q + 32'd2 >= rows) ?
@@ -1079,9 +1069,9 @@ module npu_vector_controller #(
 
                 FAST_WRITE_NEXT_BEAT: begin
                   col_q <= col_q + {27'd0, fast_elements_per_beat};
-                  fast_src0_addr_q <= fast_next_src0_beat_addr;
-                  fast_src1_addr_q <= fast_next_src1_beat_addr;
-                  fast_dst_addr_q <= fast_next_dst_beat_addr;
+                  element_src0_addr_q <= fast_next_src0_beat_addr;
+                  element_src1_addr_q <= fast_next_src1_beat_addr;
+                  element_dst_addr_q <= fast_next_dst_beat_addr;
                   fast_write_index_q <= 4'd0;
                   state_q <= ST_FAST_ADDR_CHECK;
                 end
@@ -1189,8 +1179,6 @@ module npu_vector_controller #(
             state_q <= ST_ADDR_CHECK;
           end
           else if (l1_req_ready_i) begin
-            write_last_col_q <= current_write_last_col;
-            write_last_row_q <= current_write_last_row;
             state_q <= ST_WRITE_RSP;
           end
 
