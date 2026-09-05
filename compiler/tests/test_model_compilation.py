@@ -2066,6 +2066,73 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(vector["src1_scale_bits"], 0)
         self.assertEqual(vector["src2_scale_bits"], 0)
 
+    def test_segmented_integer_reduction_uses_ordered_stat_chain(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "segmented_sum"},
+            "inputs": [
+                {"name": "x", "shape": [1, 513], "dtype": "int8"}
+            ],
+            "constants": [],
+            "operators": [
+                {
+                    "name": "reduce",
+                    "type": "ReduceSum",
+                    "inputs": ["x"],
+                    "outputs": ["y"],
+                    "attributes": {"axis": -1, "input_abs_max": 7},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        self.assertEqual(result.tensors["y"].shape, (1, 1))
+        self.assertEqual(result.tensors["y"].dtype, "int32")
+        reduction_tasks = [
+            task for task in result.tasks if task.high_level_node == "reduce"
+        ]
+        self.assertEqual(
+            [task.opcode for task in reduction_tasks],
+            ["FILL", "STAT", "STAT", "STAT", "STAT"],
+        )
+        self.assertEqual(
+            [
+                task.descriptor.get("complex", {}).get("length")
+                for task in reduction_tasks
+            ],
+            [None, 256, 256, 1, 12],
+        )
+        self.assertEqual(
+            reduction_tasks[-1].extra_after,
+            ("reduce_segment_2",),
+        )
+
+    def test_integer_reduction_rejects_packed_int4_source(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "packed_int4_sum"},
+            "inputs": [
+                {"name": "x", "shape": [1, 17], "dtype": "int4"}
+            ],
+            "constants": [],
+            "operators": [
+                {
+                    "name": "reduce",
+                    "type": "ReduceSum",
+                    "inputs": ["x"],
+                    "outputs": ["y"],
+                }
+            ],
+            "outputs": ["y"],
+        }
+        with self.assertRaisesRegex(
+            compiler.ModelCompileError,
+            "reduction requires INT8",
+        ):
+            compiler.compile_model_document(document, compiler.TargetConfig())
+
     def test_int4_model_uses_row_padded_packed_storage(self) -> None:
         result = compiler.compile_model_document(
             add_model("int4", 5), compiler.TargetConfig()

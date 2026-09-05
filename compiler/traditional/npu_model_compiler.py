@@ -700,6 +700,51 @@ def infer_graph(
             else:
                 output_dtype = left.dtype
             output_shapes = [shape]
+        elif kind in ("reducesum", "reducemax", "reducesumsquare"):
+            require_count(operator, 1)
+            source = inputs[0]
+            width = source.shape[-1]
+            if source.dtype not in ("int8", "int16", "int32"):
+                raise fail(
+                    location,
+                    "integer reduction requires INT8, INT16 or INT32",
+                )
+            if normalize_axis(
+                operator.attributes.get("axis", -1),
+                len(source.shape),
+                f"{location}.axis",
+            ) != len(source.shape) - 1:
+                raise fail(
+                    location,
+                    "integer reduction supports only the last axis",
+                )
+            if width > 16384 or (
+                width > 256 and product(source.shape[:-1]) != 1
+            ):
+                raise fail(
+                    location,
+                    "segmented reduction supports one row of up to 16384 elements",
+                )
+            maximum_input = 1 << (DTYPE_BITS[source.dtype] - 1)
+            bound = parse_int(
+                operator.attributes.get("input_abs_max", maximum_input),
+                f"{location}.input_abs_max",
+                0,
+                maximum_input,
+            )
+            maximum = width * (
+                bound * bound
+                if kind == "reducesumsquare"
+                else bound
+            )
+            if kind != "reducemax" and maximum > (1 << 31) - 1:
+                raise fail(
+                    location,
+                    "integer reduction cannot prove an exact INT32 result; "
+                    "provide a bounded input_abs_max quantization contract",
+                )
+            output_dtype = "int32"
+            output_shapes = [source.shape[:-1] + (1,)]
         elif kind == "requantize":
             require_count(operator, 1)
             if inputs[0].dtype != "int32":
@@ -1662,7 +1707,7 @@ def _allocate_high_level_l1(
     for operator in operators:
         kind = operator.op_type.lower()
         engine = ("matrix" if kind in ("matmul", "linear", "gemm", "bmm", "conv", "conv2d")
-                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm")
+                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "reducesum", "reducemax", "reducesumsquare")
                   else "vector")
         for name in operator.inputs:
             readers.setdefault(name, set()).add(engine)
@@ -4718,6 +4763,125 @@ def lower_simple_operator(
     kind = operator.op_type.lower()
     sources = [tensors[name] for name in operator.inputs]
     destination = tensors[operator.outputs[0]]
+
+    if kind in ("reducesum", "reducemax", "reducesumsquare"):
+        source = sources[0]
+        rows, width = vector_dimensions(source.shape)
+        function = {
+            "reducesum": "stat_sum",
+            "reducemax": "stat_max",
+            "reducesumsquare": "stat_sumsq",
+        }[kind]
+
+        def stat(
+            name: str,
+            src: Any,
+            dst: Any,
+            count: int,
+            read: str,
+            write: str,
+            fn: str,
+            row_count: int = 1,
+        ) -> VirtualTask:
+            return VirtualTask(
+                name=name,
+                engine="complex",
+                opcode="STAT",
+                reads=(read,),
+                writes=(write,),
+                descriptor={
+                    "common": {"src0": src, "dst": dst},
+                    "complex": {
+                        "rows": row_count,
+                        "length": count,
+                        "valid_length": count,
+                        "function": fn,
+                    },
+                },
+                high_level_node=operator.name,
+            )
+
+        if width <= 256:
+            return [
+                stat(
+                    operator.name,
+                    source.name,
+                    destination.name,
+                    width,
+                    source.name,
+                    destination.name,
+                    function,
+                    rows,
+                )
+            ]
+        segments = (width + 255) // 256
+        # Each partial occupies a 16-byte inline-reference slot.  Neutral
+        # padding lets the final STAT consume all four words per slot.
+        partial = add_internal_tensor(
+            tensors,
+            allocator,
+            f"__{operator.name}_partials",
+            (segments * 4,),
+            "int32",
+        )
+        neutral = 0x80000000 if kind == "reducemax" else 0
+        tasks = [
+            VirtualTask(
+                name=f"{operator.name}_clear_partials",
+                engine="dma",
+                opcode="FILL",
+                reads=(),
+                writes=(partial.name,),
+                descriptor={
+                    "common": {"dst": partial.name, "dst_dtype": "int32"},
+                    "dma": {
+                        "rank": 1,
+                        "shape": [segments * 4],
+                        "fill_value": neutral,
+                    },
+                },
+                high_level_node=operator.name,
+            )
+        ]
+        for segment in range(segments):
+            start = segment * 256
+            src = _offset_inline_reference(
+                source.name,
+                tensors,
+                element_offset=start,
+                alignment=16,
+                location=operator.name,
+            )
+            dst = _offset_inline_reference(
+                partial.name,
+                tensors,
+                element_offset=segment * 4,
+                alignment=16,
+                location=operator.name,
+            )
+            task = stat(
+                f"{operator.name}_segment_{segment}",
+                src,
+                dst,
+                min(256, width - start),
+                source.name,
+                partial.name,
+                function,
+            )
+            task.extra_after = (tasks[-1].name,)
+            tasks.append(task)
+        merge = stat(
+            operator.name,
+            partial.name,
+            destination.name,
+            segments * 4,
+            partial.name,
+            destination.name,
+            "stat_max" if kind == "reducemax" else "stat_sum",
+        )
+        merge.extra_after = (tasks[-1].name,)
+        tasks.append(merge)
+        return tasks
 
     if kind in ("matmul", "linear"):
         left, right = sources
