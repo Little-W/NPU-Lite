@@ -202,8 +202,7 @@ static int32_t npu_qadd_rounding_divide_by_pot(int32_t value,
     if (exponent == 0u) {
         return value;
     }
-    mask = exponent == 31u ? UINT32_MAX
-                           : (UINT32_C(1) << exponent) - 1u;
+    mask = (UINT32_C(1) << exponent) - 1u;
     remainder = (uint32_t)value & mask;
     threshold = (mask >> 1u) + (value < 0 ? 1u : 0u);
     divisor = INT64_C(1) << exponent;

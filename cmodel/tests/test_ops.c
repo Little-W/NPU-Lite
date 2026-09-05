@@ -1636,6 +1636,27 @@ int test_complex(void)
                           NPU_STATUS_SUCCESS);
         TEST_CHECK(progress == 4u);
         TEST_CHECK(test_complex_vector(&desc, qrequant_expected, 4u));
+        {
+            static const int32_t edge_src[4] = {
+                INT32_MIN, INT32_MAX, -1, 1
+            };
+            static const int32_t edge_expected[4] = {-8, -6, -7, -7};
+
+            params.output_offset = -7;
+            params.output_multiplier = INT32_C(0x60000000);
+            params.output_shift = -31;
+            memcpy(&test_l1[0x3880u], &params, sizeof(params));
+            for (index = 0u; index < 4u; index++) {
+                TEST_CHECK(test_write_tensor(
+                    &desc.src0, 0u, index, edge_src[index]
+                ));
+            }
+            TEST_CHECK_STATUS(npu_complex_execute(
+                                  &test_model, NPU_COMPLEX_REQUANTIZE,
+                                  &desc, &progress),
+                              NPU_STATUS_SUCCESS);
+            TEST_CHECK(test_complex_vector(&desc, edge_expected, 4u));
+        }
         params.output_shift = 1;
         memcpy(&test_l1[0x3880u], &params, sizeof(params));
         TEST_CHECK_STATUS(npu_complex_execute(
