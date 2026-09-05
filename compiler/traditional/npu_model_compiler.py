@@ -1266,18 +1266,33 @@ def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
 
 
 def direct_panel_a_bytes(m: int, k: int, dtype: str) -> int:
-    return (m // DIRECT_PANEL_TILE) * direct_panel_group_count(k, dtype) * 128
+    return (
+        (m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
+    ) * direct_panel_group_count(k, dtype) * 128
+
+
+def direct_panel_b_tile_bytes(k: int, dtype: str) -> int:
+    group_bytes = 64 if dtype == "int8" else 32
+    return align_up(
+        direct_panel_group_count(k, dtype) * group_bytes,
+        64,
+    )
 
 
 def direct_panel_b_bytes(n: int, k: int, dtype: str) -> int:
+    tile_count = (n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     group_bytes = 64 if dtype == "int8" else 32
-    return (n // DIRECT_PANEL_TILE) * direct_panel_group_count(k, dtype) * group_bytes
+    last_tile_bytes = direct_panel_group_count(k, dtype) * group_bytes
+    return (
+        (tile_count - 1) * direct_panel_b_tile_bytes(k, dtype)
+        + last_tile_bytes
+    )
 
 
 def direct_panel_c_bytes(m: int, n: int) -> int:
     return (
-        (m // DIRECT_PANEL_TILE)
-        * (n // DIRECT_PANEL_TILE)
+        ((m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE)
+        * ((n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE)
         * 1024
     )
 
@@ -1294,14 +1309,17 @@ def pack_direct_panel_b_values(
         raise ValueError("DIRECT_GEMM B must use int8 or int16")
     if len(values) != rows * columns:
         raise ValueError("Direct B value count does not match shape")
-    if rows <= 0 or columns < 16 or columns > 64 or columns % 16:
+    if rows <= 0 or columns < 1 or columns > 4096:
         raise ValueError("Direct B dimensions are outside the Direct Array range")
     groups = direct_panel_group_count(rows, dtype)
     element_width = element_bytes(dtype)
     group_bytes = 64 if dtype == "int8" else 32
+    tile_bytes = direct_panel_b_tile_bytes(rows, dtype)
     packed = bytearray(direct_panel_b_bytes(columns, rows, dtype))
-    for tile_column in range(columns // DIRECT_PANEL_TILE):
-        tile_base = tile_column * groups * group_bytes
+    for tile_column in range(
+        (columns + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
+    ):
+        tile_base = tile_column * tile_bytes
         for group in range(groups):
             lanes = 4 if dtype == "int8" else 1
             for lane in range(lanes):
@@ -1310,6 +1328,8 @@ def pack_direct_panel_b_values(
                     continue
                 for column in range(DIRECT_PANEL_TILE):
                     source_column = tile_column * DIRECT_PANEL_TILE + column
+                    if source_column >= columns:
+                        continue
                     if dtype == "int8":
                         offset = (
                             tile_base
@@ -1376,12 +1396,10 @@ def direct_gemm_plans(
         weight_k, n = weight.shape
         if (
             weight_k != k
-            or m < 16
+            or m < 1
             or m > 64
-            or n < 16
-            or n > 64
-            or m % DIRECT_PANEL_TILE
-            or n % DIRECT_PANEL_TILE
+            or n < 1
+            or n > 4096
             or k < 1
         ):
             continue
@@ -2255,15 +2273,18 @@ def make_direct_matrix_tasks(
     if destination.dtype != "int32":
         raise fail("lowering", f"{plan.operator_name} Direct C must be int32")
     chunks = direct_gemm_k_chunks(plan.k, plan.dtype)
+    row_tiles = (plan.m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
+    column_tiles = (plan.n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     work_items = tuple(
         (row_tile, column_tile, k_start, k_size)
         for k_start, k_size in chunks
-        for row_tile in range(plan.m // DIRECT_PANEL_TILE)
-        for column_tile in range(plan.n // DIRECT_PANEL_TILE)
+        for row_tile in range(row_tiles)
+        for column_tile in range(column_tiles)
     )
     full_groups = direct_panel_group_count(plan.k, plan.dtype)
     group_lanes = 4 if plan.dtype == "int8" else 1
     b_group_bytes = 64 if plan.dtype == "int8" else 32
+    b_tile_bytes = direct_panel_b_tile_bytes(plan.k, plan.dtype)
     tasks: list[VirtualTask] = []
     for row_tile, column_tile, k_start, k_size in work_items:
         group_start = k_start // group_lanes
@@ -2274,11 +2295,11 @@ def make_direct_matrix_tasks(
             + group_start * 128
         )
         b_offset = (
-            column_tile * full_groups * b_group_bytes
+            column_tile * b_tile_bytes
             + group_start * b_group_bytes
         )
         c_offset = (
-            row_tile * (plan.n // DIRECT_PANEL_TILE)
+            row_tile * column_tiles
             + column_tile
         ) * 1024
         command_m = DIRECT_PANEL_TILE
@@ -2331,7 +2352,16 @@ def make_direct_matrix_tasks(
             },
             planning={
                 "element_method": "direct_outer_product_array",
-                "selection_reason": "aligned_integer_gemm_uses_direct_array",
+                "selection_reason": (
+                    "decode_m1_uses_padded_direct_array"
+                    if plan.m == 1
+                    else (
+                        "integer_gemm_uses_padded_direct_array"
+                        if plan.m % DIRECT_PANEL_TILE
+                        or plan.n % DIRECT_PANEL_TILE
+                        else "aligned_integer_gemm_uses_direct_array"
+                    )
+                ),
                 "pe_count": 256,
                 "base_multipliers_per_pe": 4,
                 "base_multiplier_count": 1024,
@@ -2340,6 +2370,14 @@ def make_direct_matrix_tasks(
                     row_tile * DIRECT_PANEL_TILE,
                     column_tile * DIRECT_PANEL_TILE,
                 ],
+                "logical_m": min(
+                    DIRECT_PANEL_TILE,
+                    plan.m - row_tile * DIRECT_PANEL_TILE,
+                ),
+                "logical_n": min(
+                    DIRECT_PANEL_TILE,
+                    plan.n - column_tile * DIRECT_PANEL_TILE,
+                ),
                 "k_start": k_start,
                 "m": command_m,
                 "n": command_n,

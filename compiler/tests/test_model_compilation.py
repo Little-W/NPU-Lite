@@ -561,6 +561,124 @@ class EndToEndCompilerTests(unittest.TestCase):
             )
         )
 
+    def test_decode_m1_and_tail_columns_use_padded_direct_array(
+        self,
+    ) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "decode_m1_direct_matmul"},
+            "inputs": [
+                {"name": "x", "shape": [1, 19], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [19, 17],
+                    "dtype": "int8",
+                    "data": [1] * (19 * 17),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 2)
+        self.assertTrue(
+            all(
+                operation["opcode"] == "DIRECT_GEMM"
+                for operation in matrix_operations
+            )
+        )
+        self.assertTrue(
+            all(
+                operation["planning"]["selection_reason"]
+                == "decode_m1_uses_padded_direct_array"
+                for operation in matrix_operations
+            )
+        )
+        self.assertEqual(
+            [
+                operation["planning"]["logical_n"]
+                for operation in matrix_operations
+            ],
+            [16, 1],
+        )
+        panel = result.runtime["direct_panels"][0]
+        self.assertEqual(panel["m"], 1)
+        self.assertEqual(panel["n"], 17)
+        self.assertEqual(panel["packed_a_bytes"], 640)
+        self.assertEqual(panel["packed_c_bytes"], 2048)
+
+    def test_int16_mn_tails_use_padded_direct_array(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "int16_tail_direct_matmul"},
+            "inputs": [
+                {"name": "x", "shape": [17, 3], "dtype": "int16"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [3, 19],
+                    "dtype": "int16",
+                    "data": [1] * (3 * 19),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 4)
+        self.assertTrue(
+            all(
+                operation["opcode"] == "DIRECT_GEMM"
+                for operation in matrix_operations
+            )
+        )
+        self.assertEqual(
+            [
+                (
+                    operation["planning"]["logical_m"],
+                    operation["planning"]["logical_n"],
+                )
+                for operation in matrix_operations
+            ],
+            [(16, 16), (16, 3), (1, 16), (1, 3)],
+        )
+        panel = result.runtime["direct_panels"][0]
+        self.assertEqual(panel["packed_a_bytes"], 768)
+        self.assertEqual(panel["packed_c_bytes"], 4096)
+
     def test_large_matrix_working_group_spans_task_table_waves(
         self,
     ) -> None:
@@ -1456,18 +1574,15 @@ class EndToEndCompilerTests(unittest.TestCase):
                 for operation in result.assembled_operations
             )
         )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 1)
+        self.assertEqual(matrix_operations[0]["opcode"], "DIRECT_GEMM")
         self.assertEqual(
-            len(
-                [
-                    operation
-                    for operation in result.assembled_operations
-                    if operation.engine_opcode
-                    == npu_assembler.OPCODES["matrix"][
-                        "GEMM_ZERO_LOCAL"
-                    ]
-                ]
-            ),
-            1,
+            matrix_operations[0]["planning"]["logical_m"], 2
         )
 
     def test_explicit_matrix_blocks_enable_grouped_products(self) -> None:

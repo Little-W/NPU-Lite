@@ -16,9 +16,9 @@ sys.path.insert(0, str(ROOT / "traditional"))
 import tvm_relax_backend
 
 
-ROWS = 64
+ROWS = 17
 INNER = 511
-COLUMNS = 64
+COLUMNS = 19
 
 
 def _input_value(row: int, column: int) -> int:
@@ -180,7 +180,7 @@ class TvmDirectArrayCModelEndToEndTests(unittest.TestCase):
                 text=True,
             )
             self.assertIn(
-                "TVM AOT INT8 MatMul: 4096/4096 INT32 outputs correct",
+                f"TVM AOT INT8 MatMul: {ROWS*COLUMNS}/{ROWS*COLUMNS} INT32 outputs correct",
                 completed.stdout,
             )
 

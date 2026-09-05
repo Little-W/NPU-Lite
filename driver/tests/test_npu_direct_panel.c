@@ -150,14 +150,178 @@ static int test_int16_layout_and_rejection(void)
     shape.k = 1024u;
     CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
     CHECK(npu_direct_panel_a_bytes(&shape) == 131072u);
-    shape.m = 15u;
+    shape.m = 0u;
     CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_ERANGE);
     CHECK(npu_direct_panel_a_bytes(&shape) == 0u);
     return 0;
 }
 
+static int test_decode_m1_and_tail_columns(void)
+{
+    enum { m = 1, n = 19, k = 5 };
+    npu_direct_panel_shape_t shape = {
+        m, n, k, NPU_DRV_DTYPE_INT8
+    };
+    int8_t a[m][k];
+    int8_t b[k][n];
+    int32_t c[m][n];
+    uint8_t packed_a[256];
+    uint8_t packed_b[256];
+    uint8_t packed_c[2048];
+    uint32_t row;
+    uint32_t column;
+
+    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_a_bytes(&shape) == sizeof(packed_a));
+    CHECK(npu_direct_panel_b_bytes(&shape) == sizeof(packed_b));
+    CHECK(npu_direct_panel_c_bytes(&shape) == sizeof(packed_c));
+    for (column = 0u; column < k; column++)
+        a[0][column] = (int8_t)(column * 3u - 7u);
+    for (row = 0u; row < k; row++) {
+        for (column = 0u; column < n; column++)
+            b[row][column] = (int8_t)(row * 11u - column * 2u);
+    }
+    memset(packed_a, 0xa5, sizeof(packed_a));
+    memset(packed_b, 0xa5, sizeof(packed_b));
+    CHECK(npu_direct_panel_pack_a(
+              packed_a, sizeof(packed_a), a, sizeof(a), sizeof(a[0]),
+              &shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_pack_b(
+              packed_b, sizeof(packed_b), b, sizeof(b), sizeof(b[0]),
+              &shape) == NPU_DRV_OK);
+    for (column = 0u; column < k; column++) {
+        size_t offset = (size_t)(column / 4u) * 128u + column % 4u;
+        CHECK((int8_t)packed_a[offset] == a[0][column]);
+        CHECK(packed_a[offset + 8u] == 0u);
+    }
+    for (row = 0u; row < k; row++) {
+        for (column = 0u; column < n; column++) {
+            size_t offset = (size_t)(column / 16u) * 128u +
+                (size_t)(row / 4u) * 64u +
+                (size_t)(row % 4u) * 16u + column % 16u;
+            CHECK((int8_t)packed_b[offset] == b[row][column]);
+        }
+        for (column = n; column < 32u; column++) {
+            size_t offset = (size_t)(column / 16u) * 128u +
+                (size_t)(row / 4u) * 64u +
+                (size_t)(row % 4u) * 16u + column % 16u;
+            CHECK(packed_b[offset] == 0u);
+        }
+    }
+
+    memset(packed_c, 0, sizeof(packed_c));
+    for (column = 0u; column < n; column++) {
+        int32_t value = 1000 - (int32_t)column * 13;
+        size_t offset = (size_t)(column / 16u) * 1024u +
+            (size_t)((column % 16u) / 2u) * 128u +
+            (size_t)(column % 2u) * sizeof(value);
+        memcpy(packed_c + offset, &value, sizeof(value));
+    }
+    CHECK(npu_direct_panel_unpack_c_int32(
+              c, sizeof(c), sizeof(c[0]), packed_c, sizeof(packed_c),
+              &shape) == NPU_DRV_OK);
+    for (column = 0u; column < n; column++)
+        CHECK(c[0][column] == 1000 - (int32_t)column * 13);
+    return 0;
+}
+
+static int test_int16_mn_tail_layout(void)
+{
+    enum { m = 17, n = 19, k = 3 };
+    npu_direct_panel_shape_t shape = {
+        m, n, k, NPU_DRV_DTYPE_INT16
+    };
+    int16_t a[m][k];
+    int16_t b[k][n];
+    int32_t c[m][n];
+    uint8_t packed_a[768];
+    uint8_t packed_b[224];
+    uint8_t packed_c[4096];
+    uint32_t row;
+    uint32_t column;
+
+    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_a_bytes(&shape) == sizeof(packed_a));
+    CHECK(npu_direct_panel_b_bytes(&shape) == sizeof(packed_b));
+    CHECK(npu_direct_panel_c_bytes(&shape) == sizeof(packed_c));
+    for (row = 0u; row < m; row++) {
+        for (column = 0u; column < k; column++)
+            a[row][column] = (int16_t)(row * 37u + column * 11u - 400u);
+    }
+    for (row = 0u; row < k; row++) {
+        for (column = 0u; column < n; column++)
+            b[row][column] = (int16_t)(row * 43u - column * 17u + 200u);
+    }
+    memset(packed_a, 0xa5, sizeof(packed_a));
+    memset(packed_b, 0xa5, sizeof(packed_b));
+    CHECK(npu_direct_panel_pack_a(
+              packed_a, sizeof(packed_a), a, sizeof(a), sizeof(a[0]),
+              &shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_pack_b(
+              packed_b, sizeof(packed_b), b, sizeof(b), sizeof(b[0]),
+              &shape) == NPU_DRV_OK);
+    for (row = 0u; row < m; row++) {
+        for (column = 0u; column < k; column++) {
+            int16_t actual;
+            size_t offset = (size_t)(row / 16u) * (k * 128u) +
+                (size_t)column * 128u + (size_t)(row % 16u) * 8u;
+            memcpy(&actual, packed_a + offset, sizeof(actual));
+            CHECK(actual == a[row][column]);
+        }
+    }
+    for (column = 0u; column < k; column++) {
+        size_t offset = (size_t)k * 128u +
+            (size_t)column * 128u + 8u;
+        CHECK(packed_a[offset] == 0u && packed_a[offset + 1u] == 0u);
+    }
+    for (row = 0u; row < k; row++) {
+        for (column = 0u; column < n; column++) {
+            int16_t actual;
+            size_t offset = (size_t)(column / 16u) * 128u +
+                (size_t)row * 32u +
+                (size_t)((column % 16u) / 4u) * 8u +
+                (size_t)(column % 4u) * sizeof(actual);
+            memcpy(&actual, packed_b + offset, sizeof(actual));
+            CHECK(actual == b[row][column]);
+        }
+    }
+    for (row = 0u; row < k; row++) {
+        for (column = n; column < 32u; column++) {
+            size_t offset = (size_t)(column / 16u) * 128u +
+                (size_t)row * 32u +
+                (size_t)((column % 16u) / 4u) * 8u +
+                (size_t)(column % 4u) * sizeof(int16_t);
+            CHECK(packed_b[offset] == 0u && packed_b[offset + 1u] == 0u);
+        }
+    }
+
+    memset(packed_c, 0, sizeof(packed_c));
+    for (row = 0u; row < m; row++) {
+        for (column = 0u; column < n; column++) {
+            int32_t value = (int32_t)row * 1000 - (int32_t)column * 29;
+            size_t offset = ((size_t)(row / 16u) * 2u +
+                             column / 16u) * 1024u +
+                (size_t)((column % 16u) / 2u) * 128u +
+                (size_t)(row % 16u) * 8u +
+                (size_t)(column % 2u) * sizeof(value);
+            memcpy(packed_c + offset, &value, sizeof(value));
+        }
+    }
+    CHECK(npu_direct_panel_unpack_c_int32(
+              c, sizeof(c), sizeof(c[0]), packed_c, sizeof(packed_c),
+              &shape) == NPU_DRV_OK);
+    for (row = 0u; row < m; row++) {
+        for (column = 0u; column < n; column++)
+            CHECK(c[row][column] ==
+                  (int32_t)row * 1000 - (int32_t)column * 29);
+    }
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(test_decode_m1_and_tail_columns() == 0);
+    CHECK(test_int16_mn_tail_layout() == 0);
     CHECK(test_int8_layout() == 0);
     CHECK(test_int16_layout_and_rejection() == 0);
     puts("npu_direct_panel tests: PASS");
