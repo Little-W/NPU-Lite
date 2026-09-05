@@ -5,12 +5,15 @@
 +incdir+rtl/control/frontend
 +incdir+rtl/control/scheduler
 +incdir+rtl/control/system
++incdir+rtl/common
 +incdir+rtl/memory
 +incdir+rtl/engines
 +incdir+rtl/top
 
 rtl/npu_rtl_pkg.sv
 rtl/engines/npu_engine_pkg.sv
+rtl/common/npu_sync_sdp_ram.sv
+rtl/common/npu_sync_fifo.sv
 rtl/control/frontend/npu_cmd_fifo_payload_ram.sv
 rtl/control/frontend/npu_cmd_frontend.sv
 rtl/control/frontend/npu_inline_desc_decode.sv
