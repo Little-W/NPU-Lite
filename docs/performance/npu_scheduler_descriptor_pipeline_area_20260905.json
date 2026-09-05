@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-05",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "clock_period_ns": 10.0,
+  "clock_uncertainty_ns": 0.2,
+  "top": "npu_task_scheduler",
+  "scope": "scheduler_ooc",
+  "configuration": {
+    "task_slots": 16,
+    "events": 255,
+    "flatten_hierarchy": "rebuilt",
+    "opt_design": true
+  },
+  "source_sha256": {
+    "npu_rtl_pkg.sv": "18a914a2ea8fbee9883407ba523a58e9e7a13685f525801c46991a86b58232c4",
+    "npu_inline_desc_decode.sv": "f5e754fa3c2dd7d647d14df16df23d6c60a21c7d62a4da3e8c4e9811aed2b043",
+    "baseline_npu_task_scheduler.sv": "1339dbcb3e22705de22adeec129f863e626f057d566ba1bf0cc645b26a107362",
+    "optimized_npu_task_scheduler.sv": "17613b32f3b2930ea4c7530dac1f0f718f32f5a7b6810a3067dc3a18f4af6dfc"
+  },
+  "baseline": {
+    "build_dir": ".work/scheduler_area_agent_20260905_baseline",
+    "lut": 13527,
+    "ff": 6979,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": -0.048,
+    "tns_ns": -0.480,
+    "failing_setup_endpoints": 10
+  },
+  "optimized": {
+    "build_dir": ".work/scheduler_area_agent_20260905_candidate1",
+    "lut": 13412,
+    "ff": 6404,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.152,
+    "tns_ns": 0.000,
+    "failing_setup_endpoints": 0,
+    "lut_delta": -115,
+    "lut_delta_percent": -0.85,
+    "ff_delta": -575,
+    "ff_delta_percent": -8.24,
+    "wns_delta_ns": 0.200
+  },
+  "hierarchy": {
+    "scheduler_body": {
+      "baseline_lut": 9601,
+      "optimized_lut": 9580,
+      "baseline_ff": 6901,
+      "optimized_ff": 6326
+    },
+    "event_table": {
+      "baseline_lut": 3273,
+      "optimized_lut": 3166,
+      "ff": 78,
+      "ramb18": 5
+    },
+    "inline_decoder": {
+      "lut": 298,
+      "dsp": 4
+    },
+    "command_memory_wrapper": {
+      "baseline_lut": 355,
+      "optimized_lut": 368,
+      "ramb36": 2
+    }
+  },
+  "change": "Remove the redundant 2048-bit decoded-descriptor staging bank. Pipeline stage 2 writes only the selected engine's compact descriptor queue and stage 3 publishes the queue valid bit, preserving the original three-stage dispatch latency.",
+  "validation": {
+    "command": "make -C rtl -j4 control-test",
+    "passed": true,
+    "coverage": [
+      "dispatch prefetch and same-cycle replacement",
+      "TASK_SLOTS 1, 3, and 5",
+      "dual Matrix completion routing",
+      "WAIT, FENCE, QUERY, ACK, JOIN, dependency, abort, and slot reuse",
+      "all-engine inline descriptors",
+      "CFE, LSC, CRG, and WDT control checks"
+    ]
+  },
+  "warnings": {
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0,
+    "synthesis_warnings": 5786,
+    "drc_checks": 62,
+    "drc_changed_from_baseline": false,
+    "ooc_clock_source_note": "HD.CLK_SRC is intentionally unset in both same-methodology OOC runs."
+  }
+}
