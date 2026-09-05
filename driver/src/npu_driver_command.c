@@ -545,7 +545,7 @@ int npu_drv_matrix_direct_gemm_payload_encode(
         c_ref >= (UINT16_C(1) << 14u) ||
         (dtype != NPU_DRV_DTYPE_INT8 && dtype != NPU_DRV_DTYPE_INT16) ||
         m != 16u || n != 16u ||
-        k == 0u || k > 16384u || accumulate_c > 1u) {
+        k == 0u || k > 511u || accumulate_c > 1u) {
         return NPU_DRV_EINVAL;
     }
     memset(payload, 0, sizeof(*payload));
