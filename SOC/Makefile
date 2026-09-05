@@ -1,10 +1,14 @@
 PROJECT_ROOT := $(abspath ..)
 VERILATOR ?= verilator
 PYTHON ?= python3
+CC ?= cc
 
 ALKAID_FILELIST := SOC/rtl/filelists/alkaid_rtl.f
 NPU_FILELIST := SOC/rtl/filelists/npu_rtl.f
 INTEGRATION_FILELIST := SOC/rtl/filelists/integration_rtl.f
+WRITE_ADAPTER_RTL := SOC/rtl/integration/npu_soc_write_adapter.sv
+WRITE_ADAPTER_TB := SOC/sim/verilator/tb_npu_soc_write_adapter.sv
+WRITE_ADAPTER_OBJ := $(PROJECT_ROOT)/.work/soc_write_adapter_obj_make
 
 LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
 	-Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL \
@@ -12,11 +16,13 @@ LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
 ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 
 .PHONY: all check manifest-check filelist-check npu-source-guard \
-	lint lint-alkaid lint-integration
+	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
+	npu-header-check
 
 all: check
 
-check: manifest-check filelist-check npu-source-guard lint-alkaid lint-integration
+check: manifest-check filelist-check npu-source-guard lint-write-adapter \
+	sim-write-adapter npu-header-check lint-alkaid lint-integration
 
 manifest-check:
 	cd $(PROJECT_ROOT) && sha256sum --check SOC/SOURCE_SHA256SUMS
@@ -30,11 +36,29 @@ npu-source-guard:
 	@test ! -d rtl/npu
 	@test "$$(find rtl -type f \( -name 'npu_*.sv' -o -name 'npu_*.v' \) \
 		! -path 'rtl/integration/npu_rv64_soc_top.sv' \
+		! -path 'rtl/integration/npu_soc_write_adapter.sv' \
 		! -path 'rtl/alkaid/fabric/npu_axi_master_boundary.sv' | wc -l)" -eq 0
 	@grep -q '^rtl/top/npu_single_core_top.sv$$' \
 		$(PROJECT_ROOT)/$(NPU_FILELIST)
 
 lint: lint-integration
+
+lint-write-adapter:
+	cd $(PROJECT_ROOT) && $(VERILATOR) --lint-only --sv --timing -Wall \
+		--top-module npu_soc_write_adapter $(WRITE_ADAPTER_RTL)
+
+sim-write-adapter:
+	@mkdir -p $(WRITE_ADAPTER_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		--top-module tb_npu_soc_write_adapter \
+		--Mdir $(WRITE_ADAPTER_OBJ) \
+		$(WRITE_ADAPTER_RTL) $(WRITE_ADAPTER_TB)
+	$(WRITE_ADAPTER_OBJ)/Vtb_npu_soc_write_adapter
+
+npu-header-check:
+	cd $(PROJECT_ROOT) && $(CC) -std=c11 -Wall -Wextra -Werror \
+		-I SOC/sw/bsp/include -include npu_soc.h \
+		-fsyntax-only -x c /dev/null
 
 lint-alkaid:
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \

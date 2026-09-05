@@ -1,8 +1,8 @@
 `timescale 1ns/1ps
 
-// Stage-one structural integration of the Alkaid RV64 SoC shell and the
-// repository's canonical NPU top.  Command-burst adaptation is intentionally
-// left for the next milestone; see SOC/README.md.
+// Alkaid RV64 SoC shell integrated with the repository's canonical NPU top.
+// A write-only adapter preserves ordinary NPU transactions and converts the
+// command alias registers into the FIXED2 burst required by CMD_DATA.
 module npu_rv64_soc_top #(
     parameter bit ENABLE_DDR_SIM = 1'b0
 ) (
@@ -50,6 +50,27 @@ module npu_rv64_soc_top #(
     logic [1:0]  ctrl_bresp;
     logic        ctrl_bvalid;
     logic        ctrl_bready;
+
+    logic [7:0]  npu_awid;
+    logic [63:0] npu_awaddr;
+    logic [7:0]  npu_awlen;
+    logic [2:0]  npu_awsize;
+    logic [1:0]  npu_awburst;
+    logic        npu_awlock;
+    logic [3:0]  npu_awcache;
+    logic [2:0]  npu_awprot;
+    logic [3:0]  npu_awqos;
+    logic        npu_awvalid;
+    logic        npu_awready;
+    logic [63:0] npu_wdata;
+    logic [7:0]  npu_wstrb;
+    logic        npu_wlast;
+    logic        npu_wvalid;
+    logic        npu_wready;
+    logic [7:0]  npu_bid;
+    logic [1:0]  npu_bresp;
+    logic        npu_bvalid;
+    logic        npu_bready;
     logic [7:0]  ctrl_arid;
     logic [63:0] ctrl_araddr;
     logic [7:0]  ctrl_arlen;
@@ -211,26 +232,14 @@ module npu_rv64_soc_top #(
         .low_speed_clk_i(low_speed_clk_i)
     );
 
-    npu_single_core_top u_npu (
-        .core_clk_i(clk_i),
-        .noc_clk_i(clk_i),
-        .reset_n(reset_n_i),
-        .dvfs_prepare_req_i(1'b0),
-        .dvfs_prepare_ack_o(unused_dvfs_prepare_ack),
-        .soft_reset_req_i(1'b0),
-        .soft_reset_done_o(unused_soft_reset_done),
-        .power_down_req_i(1'b0),
-        .power_down_ack_o(unused_power_down_ack),
-        .accept_new_cmd_o(npu_accept_new_cmd_o),
-        .core_idle_o(npu_core_idle_o),
-        .module_clk_active_o(unused_module_clk_active),
-        .wdt_reset_req_o(npu_wdt_reset_req_o),
-        .irq_done_o(npu_irq_done_o),
-        .irq_exception_o(npu_irq_exception_o),
-        .irq_error_o(npu_irq_error_o),
-
+    npu_soc_write_adapter #(
+        .ADDR_WIDTH(64),
+        .ID_WIDTH(8)
+    ) u_npu_write_adapter (
+        .clk_i(clk_i),
+        .reset_n_i(reset_n_i),
         .s_axi_awid_i(ctrl_awid),
-        .s_axi_awaddr_i(ctrl_awaddr[23:0]),
+        .s_axi_awaddr_i(ctrl_awaddr),
         .s_axi_awlen_i(ctrl_awlen),
         .s_axi_awsize_i(ctrl_awsize),
         .s_axi_awburst_i(ctrl_awburst),
@@ -249,6 +258,66 @@ module npu_rv64_soc_top #(
         .s_axi_bresp_o(ctrl_bresp),
         .s_axi_bvalid_o(ctrl_bvalid),
         .s_axi_bready_i(ctrl_bready),
+        .m_axi_awid_o(npu_awid),
+        .m_axi_awaddr_o(npu_awaddr),
+        .m_axi_awlen_o(npu_awlen),
+        .m_axi_awsize_o(npu_awsize),
+        .m_axi_awburst_o(npu_awburst),
+        .m_axi_awlock_o(npu_awlock),
+        .m_axi_awcache_o(npu_awcache),
+        .m_axi_awprot_o(npu_awprot),
+        .m_axi_awqos_o(npu_awqos),
+        .m_axi_awvalid_o(npu_awvalid),
+        .m_axi_awready_i(npu_awready),
+        .m_axi_wdata_o(npu_wdata),
+        .m_axi_wstrb_o(npu_wstrb),
+        .m_axi_wlast_o(npu_wlast),
+        .m_axi_wvalid_o(npu_wvalid),
+        .m_axi_wready_i(npu_wready),
+        .m_axi_bid_i(npu_bid),
+        .m_axi_bresp_i(npu_bresp),
+        .m_axi_bvalid_i(npu_bvalid),
+        .m_axi_bready_o(npu_bready)
+    );
+
+    npu_single_core_top u_npu (
+        .core_clk_i(clk_i),
+        .noc_clk_i(clk_i),
+        .reset_n(reset_n_i),
+        .dvfs_prepare_req_i(1'b0),
+        .dvfs_prepare_ack_o(unused_dvfs_prepare_ack),
+        .soft_reset_req_i(1'b0),
+        .soft_reset_done_o(unused_soft_reset_done),
+        .power_down_req_i(1'b0),
+        .power_down_ack_o(unused_power_down_ack),
+        .accept_new_cmd_o(npu_accept_new_cmd_o),
+        .core_idle_o(npu_core_idle_o),
+        .module_clk_active_o(unused_module_clk_active),
+        .wdt_reset_req_o(npu_wdt_reset_req_o),
+        .irq_done_o(npu_irq_done_o),
+        .irq_exception_o(npu_irq_exception_o),
+        .irq_error_o(npu_irq_error_o),
+
+        .s_axi_awid_i(npu_awid),
+        .s_axi_awaddr_i(npu_awaddr[23:0]),
+        .s_axi_awlen_i(npu_awlen),
+        .s_axi_awsize_i(npu_awsize),
+        .s_axi_awburst_i(npu_awburst),
+        .s_axi_awlock_i(npu_awlock),
+        .s_axi_awcache_i(npu_awcache),
+        .s_axi_awprot_i(npu_awprot),
+        .s_axi_awqos_i(npu_awqos),
+        .s_axi_awvalid_i(npu_awvalid),
+        .s_axi_awready_o(npu_awready),
+        .s_axi_wdata_i(npu_wdata),
+        .s_axi_wstrb_i(npu_wstrb),
+        .s_axi_wlast_i(npu_wlast),
+        .s_axi_wvalid_i(npu_wvalid),
+        .s_axi_wready_o(npu_wready),
+        .s_axi_bid_o(npu_bid),
+        .s_axi_bresp_o(npu_bresp),
+        .s_axi_bvalid_o(npu_bvalid),
+        .s_axi_bready_i(npu_bready),
         .s_axi_arid_i(ctrl_arid),
         .s_axi_araddr_i(ctrl_araddr[23:0]),
         .s_axi_arlen_i(ctrl_arlen),

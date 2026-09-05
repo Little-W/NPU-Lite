@@ -1,4 +1,4 @@
-# Extraction-stage validation
+# SoC command-write integration validation
 
 Validation was run in the isolated worktree on 2026-09-06 with Verilator
 5.040. No Vivado command was run.
@@ -9,13 +9,31 @@ Validation was run in the isolated worktree on 2026-09-06 with Verilator
 make -C SOC manifest-check       PASS (136/136 upstream files)
 make -C SOC filelist-check       PASS (3 repository-relative file lists)
 make -C SOC npu-source-guard     PASS
+make -C SOC lint-write-adapter   PASS (strict -Wall, zero warnings/errors)
+make -C SOC sim-write-adapter    PASS (273 writes, 134 downstream bursts)
+make -C SOC npu-header-check     PASS (C11, -Wall -Wextra -Werror)
 make -C SOC lint-alkaid          PASS (no Verilator errors)
 make -C SOC lint-integration     PASS (no Verilator errors)
 git diff --cached --check        PASS
 ```
 
-The integrated lint elaborated 191 modules from about 325 MB of parsed source
-and completed in about 5.6 seconds on one Verilator thread.
+The integrated lint elaborated 194 modules from about 333 MB of parsed source
+and completed in about 5.5 seconds on one Verilator thread.
+
+The adapter simulation completed at 28 us and reported:
+
+```text
+tb_npu_soc_write_adapter PASS tests=273 downstream=134 reads=1
+```
+
+Coverage includes ordinary CSR and L1BUF writes, a three-beat streaming pass-
+through, exact preservation of all AW attributes and W payload fields,
+independent AW/W arrival, independent randomized downstream AW/W ready, CPU and
+downstream B backpressure, partial-WSTRB command assembly, FIXED2 generation,
+downstream `SLVERR`/`DECERR`, retained retry state, malformed alias forwarding,
+AW-only/W-only/launch/B-wait reset interruption, and payload stability while
+VALID is stalled. A small NPU-style read arbiter verifies both read-first and
+generated-command-AW-first orderings for simultaneous CPU AR and SUBMIT.
 
 ## Remaining lint warnings
 
@@ -49,7 +67,6 @@ files remain covered by `git diff --check`.
 
 ## Functional work still required
 
-- CPU single-beat store to NPU FIXED2 command bridge;
 - DTCM linker carve-out and tiny static-AOT bare-metal application;
 - active Verilator testbench for `npu_rv64_soc_top`;
 - NPU IRQ integration into an expanded PLIC;
