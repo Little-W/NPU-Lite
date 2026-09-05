@@ -93,7 +93,20 @@ PKG_SRCS := \
 	npu_rtl_pkg.sv \
 	engines/npu_engine_pkg.sv
 
-CONTROL_SRCS := $(filter-out control/tb_%.sv,$(wildcard control/*.sv))
+CONTROL_CMD_FRONTEND_SRCS := \
+	control/frontend/npu_cmd_fifo_payload_ram.sv \
+	control/frontend/npu_cmd_frontend.sv
+CONTROL_SCHEDULER_SRCS := \
+	control/frontend/npu_inline_desc_decode.sv \
+	control/scheduler/npu_event_table_sync.sv \
+	control/scheduler/npu_task_cmd_sync_mem.sv \
+	control/scheduler/npu_task_scheduler.sv
+CONTROL_SYSTEM_SRCS := \
+	control/system/npu_lsc.sv \
+	control/system/npu_crg.sv \
+	control/system/npu_wdt.sv
+CONTROL_SRCS := $(CONTROL_CMD_FRONTEND_SRCS) \
+	$(CONTROL_SCHEDULER_SRCS) $(CONTROL_SYSTEM_SRCS)
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
 # Keep the source tree grouped by function.  The complete design and all
 # top-level checks use these canonical subdirectories directly.
@@ -119,6 +132,9 @@ VERILATOR_COMMON := \
 	-Wno-TIMESCALEMOD \
 	-I. \
 	-Icontrol \
+	-Icontrol/frontend \
+	-Icontrol/scheduler \
+	-Icontrol/system \
 	-Imemory \
 	-Iengines \
 	-Itop
@@ -221,8 +237,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-Mdir $(GEN_DIR)/control_cmd_frontend \
 		-o Vtb_cmd_frontend_smoke \
 		npu_rtl_pkg.sv \
-		control/npu_cmd_frontend.sv \
-		control/tb_cmd_frontend_smoke.sv
+		$(CONTROL_CMD_FRONTEND_SRCS) \
+		control/tb/frontend/tb_cmd_frontend_smoke.sv
 	mkdir -p $(BUILD_DIR)/control_cmd_frontend
 	cp -a $(GEN_DIR)/control_cmd_frontend/. \
 		$(BUILD_DIR)/control_cmd_frontend/
@@ -236,10 +252,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-Mdir $(GEN_DIR)/control_lsc_crg_wdt \
 		-o Vtb_lsc_crg_wdt_smoke \
 		npu_rtl_pkg.sv \
-		control/npu_lsc.sv \
-		control/npu_crg.sv \
-		control/npu_wdt.sv \
-		control/tb_lsc_crg_wdt_smoke.sv
+		$(CONTROL_SYSTEM_SRCS) \
+		control/tb/system/tb_lsc_crg_wdt_smoke.sv
 	mkdir -p $(BUILD_DIR)/control_lsc_crg_wdt
 	cp -a $(GEN_DIR)/control_lsc_crg_wdt/. \
 		$(BUILD_DIR)/control_lsc_crg_wdt/
@@ -253,9 +267,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-Mdir $(GEN_DIR)/control_scheduler \
 		-o Vtb_scheduler_ctl_smoke \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_scheduler_ctl_smoke.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_scheduler_ctl_smoke.sv
 	mkdir -p $(BUILD_DIR)/control_scheduler
 	cp -a $(GEN_DIR)/control_scheduler/. $(BUILD_DIR)/control_scheduler/
 	$(MAKE) -C $(BUILD_DIR)/control_scheduler \
@@ -270,9 +283,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-Mdir $(GEN_DIR)/control_scheduler_join_fence \
 		-o Vtb_scheduler_join_fence \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_scheduler_join_fence.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_scheduler_join_fence.sv
 	mkdir -p $(BUILD_DIR)/control_scheduler_join_fence
 	cp -a $(GEN_DIR)/control_scheduler_join_fence/. \
 		$(BUILD_DIR)/control_scheduler_join_fence/
@@ -286,9 +298,8 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-Mdir $(GEN_DIR)/control_inline_scheduler \
 		-o Vtb_inline_scheduler_smoke \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_inline_scheduler_smoke.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_inline_scheduler_smoke.sv
 	mkdir -p $(BUILD_DIR)/control_inline_scheduler
 	cp -a $(GEN_DIR)/control_inline_scheduler/. \
 		$(BUILD_DIR)/control_inline_scheduler/
@@ -304,9 +315,8 @@ scheduler-dispatch-prefetch-test:
 		-Mdir $(GEN_DIR)/control_scheduler_dispatch_prefetch \
 		-o Vtb_scheduler_dispatch_prefetch \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_scheduler_dispatch_prefetch.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_scheduler_dispatch_prefetch.sv
 	mkdir -p $(BUILD_DIR)/control_scheduler_dispatch_prefetch
 	cp -a $(GEN_DIR)/control_scheduler_dispatch_prefetch/. \
 		$(BUILD_DIR)/control_scheduler_dispatch_prefetch/
@@ -326,9 +336,8 @@ scheduler-param-test-%:
 		-Mdir $(GEN_DIR)/control_scheduler_wait_scan_$* \
 		-o Vtb_scheduler_wait_scan_param \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_scheduler_wait_scan_param.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_scheduler_wait_scan_param.sv
 	mkdir -p $(BUILD_DIR)/control_scheduler_wait_scan_$*
 	cp -a $(GEN_DIR)/control_scheduler_wait_scan_$*/. \
 		$(BUILD_DIR)/control_scheduler_wait_scan_$*/
@@ -344,9 +353,8 @@ scheduler-dual-matrix-test:
 		-Mdir $(GEN_DIR)/control_scheduler_dual_matrix \
 		-o Vtb_scheduler_dual_matrix \
 		npu_rtl_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
-		control/tb_scheduler_dual_matrix.sv
+		$(CONTROL_SCHEDULER_SRCS) \
+		control/tb/scheduler/tb_scheduler_dual_matrix.sv
 	mkdir -p $(BUILD_DIR)/control_scheduler_dual_matrix
 	cp -a $(GEN_DIR)/control_scheduler_dual_matrix/. \
 		$(BUILD_DIR)/control_scheduler_dual_matrix/
@@ -544,8 +552,7 @@ matrix-stream-test:
 		-o Vtb_npu_matrix_stream \
 		npu_rtl_pkg.sv \
 		engines/npu_engine_pkg.sv \
-		control/npu_inline_desc_decode.sv \
-		control/npu_task_scheduler.sv \
+		$(CONTROL_SCHEDULER_SRCS) \
 		memory/npu_l1buf.sv \
 		engines/matrix/npu_matrix_scalar_local_psum_ram.sv \
 		engines/matrix/npu_matrix_scalar_datapath.sv \

@@ -19,7 +19,9 @@ sync:
 	cp -a filelist.f npu_l1buf_timing_wrapper.sv \
 		npu_single_core_400mhz.sdc run_dc.tcl Makefile README.md .gitignore \
 		"$(NPU_SYN_DIR)/"
-	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/control"
+	for group in frontend scheduler system; do \
+		mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/control/$$group"; \
+	done
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/complex"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/dma"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/matrix"
@@ -30,8 +32,10 @@ sync:
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/top"
 	cp -a "$(SOURCE_RTL)/npu_rtl_pkg.sv" \
 		"$(NPU_SYN_DIR)/rtl_snapshot/"
-	cp -a "$(SOURCE_RTL)"/control/npu_*.sv \
-		"$(NPU_SYN_DIR)/rtl_snapshot/control/"
+	for group in frontend scheduler system; do \
+		cp -a "$(SOURCE_RTL)"/control/"$$group"/npu_*.sv \
+			"$(NPU_SYN_DIR)/rtl_snapshot/control/$$group/"; \
+	done
 	cp -a "$(SOURCE_RTL)"/engines/npu_engine_pkg.sv \
 		"$(NPU_SYN_DIR)/rtl_snapshot/engines/"
 	for group in complex dma matrix context shared_mac vector; do \

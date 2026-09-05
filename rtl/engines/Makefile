@@ -112,7 +112,7 @@ matrix:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_engine \
 		--Mdir $(OBJ_ROOT)/matrix \
 		../npu_rtl_pkg.sv $(PKG) \
-		../control/npu_inline_desc_decode.sv \
+		../control/frontend/npu_inline_desc_decode.sv \
 		$(MATRIX_SRCS) $(SHARED_MAC_SRCS) \
 		$(MEM) tb/tb_npu_matrix_engine.sv
 	$(OBJ_ROOT)/matrix/Vtb_npu_matrix_engine

@@ -20,13 +20,17 @@ set_param general.maxThreads 1
 set rtl_files [list \
   [file join $rtl_root npu_rtl_pkg.sv] \
   [file join $rtl_root engines npu_engine_pkg.sv]]
-foreach subdir {control memory} {
+foreach control_subdir {frontend scheduler system} {
   foreach rtl_file [lsort [glob -nocomplain \
-      [file join $rtl_root $subdir npu_*.sv]]] {
+      [file join $rtl_root control $control_subdir npu_*.sv]]] {
     if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
       lappend rtl_files $rtl_file
     }
   }
+}
+foreach rtl_file [lsort [glob -nocomplain \
+    [file join $rtl_root memory npu_*.sv]]] {
+  lappend rtl_files $rtl_file
 }
 foreach engine_subdir {complex context dma matrix shared_mac vector} {
   foreach rtl_file [lsort [glob -nocomplain \

@@ -2,12 +2,15 @@
 rtl_snapshot/npu_rtl_pkg.sv
 rtl_snapshot/engines/npu_engine_pkg.sv
 
-rtl_snapshot/control/npu_inline_desc_decode.sv
-rtl_snapshot/control/npu_cmd_frontend.sv
-rtl_snapshot/control/npu_task_scheduler.sv
-rtl_snapshot/control/npu_lsc.sv
-rtl_snapshot/control/npu_wdt.sv
-rtl_snapshot/control/npu_crg.sv
+rtl_snapshot/control/frontend/npu_cmd_fifo_payload_ram.sv
+rtl_snapshot/control/frontend/npu_cmd_frontend.sv
+rtl_snapshot/control/frontend/npu_inline_desc_decode.sv
+rtl_snapshot/control/scheduler/npu_event_table_sync.sv
+rtl_snapshot/control/scheduler/npu_task_cmd_sync_mem.sv
+rtl_snapshot/control/scheduler/npu_task_scheduler.sv
+rtl_snapshot/control/system/npu_lsc.sv
+rtl_snapshot/control/system/npu_crg.sv
+rtl_snapshot/control/system/npu_wdt.sv
 
 rtl_snapshot/engines/dma/npu_dma_datapath.sv
 rtl_snapshot/engines/dma/npu_dma_system_to_l1_stream.sv

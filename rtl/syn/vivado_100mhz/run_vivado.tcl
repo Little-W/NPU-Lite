@@ -336,13 +336,17 @@ if {$run_mode eq "post_synth_resume"} {
   # subdirectory.  Execution units are organized beneath engines/ by
   # function, so a non-recursive engines/npu_*.sv search misses the design
   # after a directory-only refactor.
-  foreach subdir {control memory} {
+  foreach control_subdir {frontend scheduler system} {
     foreach rtl_file [lsort [glob -nocomplain \
-        [file join $rtl_root $subdir npu_*.sv]]] {
+        [file join $rtl_root control $control_subdir npu_*.sv]]] {
       if {[file tail $rtl_file] ne "npu_engine_pkg.sv"} {
         lappend rtl_candidates $rtl_file
       }
     }
+  }
+  foreach rtl_file [lsort [glob -nocomplain \
+      [file join $rtl_root memory npu_*.sv]]] {
+    lappend rtl_candidates $rtl_file
   }
   foreach engine_subdir {complex context dma matrix shared_mac vector} {
     foreach rtl_file [lsort [glob -nocomplain \

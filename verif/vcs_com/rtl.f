@@ -3,12 +3,15 @@
 /home/etc/FPGA/Transformer_NPU/rtl/npu_rtl_pkg.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/npu_engine_pkg.sv
 
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_cmd_frontend.sv
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_crg.sv
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_inline_desc_decode.sv
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_lsc.sv
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_task_scheduler.sv
-/home/etc/FPGA/Transformer_NPU/rtl/control/npu_wdt.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_cmd_fifo_payload_ram.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_cmd_frontend.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/frontend/npu_inline_desc_decode.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_event_table_sync.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_task_cmd_sync_mem.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/scheduler/npu_task_scheduler.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/system/npu_crg.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/system/npu_lsc.sv
+/home/etc/FPGA/Transformer_NPU/rtl/control/system/npu_wdt.sv
 
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_axi_mif_master.sv
 /home/etc/FPGA/Transformer_NPU/rtl/memory/npu_l1buf.sv

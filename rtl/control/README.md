@@ -13,15 +13,21 @@ submitted task does not fetch a parameter block from system memory.
 | File | Function |
 | --- | --- |
 | `../npu_rtl_pkg.sv` | Shared widths, status values, integer data types, six-bit instruction opcodes, and instruction field helpers |
-| `npu_cmd_frontend.sv` | Reassembles two 64-bit beats into one instruction, checks the header, checks duplicate command IDs, and holds accepted commands in an eight-entry FIFO |
-| `npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
-| `npu_task_scheduler.sv` | Holds the task table and Event Table, resolves Event generations, dispatches ready tasks, and records terminal results |
-| `npu_descriptor_fetch.sv` | Standalone parameter-block fetch unit retained for module-level verification; inline task submission does not request it |
-| `npu_lsc.sv` | Implements 64-bit control registers, first-fault state, interrupt state, reset drain control, and exported configuration |
-| `npu_crg.sv` | Synchronizes reset release, qualifies local clock enables, and acknowledges an idle DVFS request |
-| `npu_wdt.sv` | Detects a lack of observable forward progress and holds a timeout request until software kicks or disables it |
+| `frontend/npu_cmd_fifo_payload_ram.sv` | Stores assembled 128-bit commands in two synchronous payload banks |
+| `frontend/npu_cmd_frontend.sv` | Reassembles two 64-bit beats into one instruction, checks the header and duplicate command IDs, and manages the command FIFO |
+| `frontend/npu_inline_desc_decode.sv` | Checks the inline payload and expands it into the internal engine request structure |
+| `scheduler/npu_event_table_sync.sv` | Implements the five-read-port Event Table as replicated synchronous memories with one common write |
+| `scheduler/npu_task_cmd_sync_mem.sv` | Stores accepted 128-bit command payloads for the task table |
+| `scheduler/npu_task_scheduler.sv` | Resolves dependencies, dispatches ready tasks, and records terminal results |
+| `system/npu_lsc.sv` | Implements 64-bit control registers, first-fault state, interrupt state, reset drain control, and exported configuration |
+| `system/npu_crg.sv` | Synchronizes reset release, qualifies local clock enables, and acknowledges an idle DVFS request |
+| `system/npu_wdt.sv` | Detects a lack of observable forward progress and holds a timeout request until software kicks or disables it |
 | `../memory/npu_l1buf.sv` | Arbitrates single-beat clients and stores data in banked 64-bit SRAM arrays |
 | `../memory/npu_axi_mif_master.sv` | Checks a physical address and converts an internal 64-bit global-memory request into an AXI4 read or write |
+
+Testbenches follow the same grouping under `tb/frontend`, `tb/scheduler`, and
+`tb/system`. Each synthesizable SystemVerilog file declares exactly one module;
+the source lists keep helper memories before the modules that instantiate them.
 
 ## CMD ingress
 
