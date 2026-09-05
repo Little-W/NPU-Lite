@@ -93,22 +93,21 @@ module npu_matrix_direct_array_controller (
   logic [14:0] group_count_q;
   logic [14:0] request_group_q;
   logic [14:0] compute_group_q;
-  logic [20:0] a_tile_base_q;
-  logic [20:0] b_tile_base_q;
-  logic [20:0] c_tile_base_q;
+  logic [19:0] a_tile_base_q;
+  logic [19:0] b_tile_base_q;
+  logic [19:0] c_tile_base_q;
   logic [2:0] output_pair_q;
   logic [3:0] output_response_count_q;
   logic [3:0] accum_request_count_q;
   logic [3:0] accum_response_count_q;
-  logic [16*64-1:0] output_wdata_q;
-  logic [16*64-1:0] output_wdata_next;
 
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
-  wire incoming_int8 = incoming_a_dtype == NPU_DTYPE_INT8;
-  wire [31:0] incoming_group_count = incoming_int8
-    ? ((incoming_k + 32'd3) >> 2) : incoming_k;
+  wire incoming_narrow = incoming_a_dtype == NPU_DTYPE_INT4 ||
+                         incoming_a_dtype == NPU_DTYPE_INT8;
+  wire [14:0] incoming_group_count = incoming_narrow
+    ? 15'((incoming_k + 32'd3) >> 2) : incoming_k[14:0];
   /*
    * All Matrix tasks originate in npu_inline_desc_decode.  Its DIRECT_GEMM
    * branch checks opcode, data types, dimensions, alignment, reserved bits
@@ -144,33 +143,17 @@ module npu_matrix_direct_array_controller (
    * to each PE.  Accumulation has already drained in ST_OUT_STORE.
    */
   assign output_shift_o = 1'b0;
-  /*
-   * L1 consumes panel write data only for a valid write request.  Keeping
-   * this 1024-bit bus continuously driven by its holding register avoids a
-   * per-bit state-controlled zero mux.  In particular, the control FSM no
-   * longer has to fan out across every write-data bit while no store is
-   * being issued.
-   */
-  assign panel_req_wdata_o = output_wdata_q;
-  /* While one result pair is sent through the panel request register, the
-   * PE result selector moves to the following pair.  The register captures
-   * that value on the request handshake, so eight stores remain consecutive
-   * after the one-cycle initial fill. */
-  always @* begin
-    output_pair_select_o = output_pair_q;
-    if (state_q == ST_OUT_STORE && output_pair_q != 3'd7)
-      output_pair_select_o = output_pair_q + 1'b1;
-  end
+  /* L1 captures panel write data on the request handshake.  Hold the PE
+   * selector at the current pair while back-pressured and drive that capture
+   * boundary directly, avoiding a duplicate 1024-bit holding register. */
+  assign output_pair_select_o = output_pair_q;
   assign operand_panel_data_o = panel_rsp_rdata_i;
 
-  always @* begin
-    output_wdata_next = '0;
-    for (int unsigned row = 0; row < 16; row++) begin
-      output_wdata_next[row*64 +: 64] = {
+  for (genvar row = 0; row < 16; row++) begin : g_output_wdata
+    assign panel_req_wdata_o[row*64 +: 64] = {
         output_high_i[row*32 +: 32],
         output_low_i[row*32 +: 32]
       };
-    end
   end
 
   always @* begin
@@ -244,23 +227,14 @@ module npu_matrix_direct_array_controller (
       group_count_q <= 15'd0;
       request_group_q <= 15'd0;
       compute_group_q <= 15'd0;
-      a_tile_base_q <= 21'd0;
-      b_tile_base_q <= 21'd0;
-      c_tile_base_q <= 21'd0;
+      a_tile_base_q <= 20'd0;
+      b_tile_base_q <= 20'd0;
+      c_tile_base_q <= 20'd0;
       output_pair_q <= 3'd0;
       output_response_count_q <= 4'd0;
       accum_request_count_q <= 4'd0;
       accum_response_count_q <= 4'd0;
-      output_wdata_q <= '0;
     end else begin
-      if (state_q == ST_OUT_PREP) begin
-        /* output_pair_q is zero in this state, selecting the first pair. */
-        output_wdata_q <= output_wdata_next;
-      end else if (state_q == ST_OUT_STORE && panel_req_ready_i &&
-                   output_pair_q != 3'd7) begin
-        /* The selector is already looking at pair(q+1). */
-        output_wdata_q <= output_wdata_next;
-      end
       case (state_q)
         ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
@@ -274,9 +248,9 @@ module npu_matrix_direct_array_controller (
               dtype_q <= incoming_a_dtype;
               accumulate_c_q <= incoming_accumulate_c;
               group_count_q <= incoming_group_count[14:0];
-              a_tile_base_q <= {1'b0, desc_i[64 +: 20]};
-              b_tile_base_q <= {1'b0, desc_i[128 +: 20]};
-              c_tile_base_q <= {1'b0, desc_i[256 +: 20]};
+              a_tile_base_q <= desc_i[64 +: 20];
+              b_tile_base_q <= desc_i[128 +: 20];
+              c_tile_base_q <= desc_i[256 +: 20];
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
               accum_request_count_q <= 4'd0;
@@ -404,5 +378,8 @@ module npu_matrix_direct_array_controller (
     end
   end
 
-  wire unused_command_id = ^command_id_i;
+  // The common engine interface retains scalar-memory ports and the full
+  // descriptor. Direct Array uses only panel memory and decoded fields.
+  wire unused_common_interface = ^{command_id_i, desc_i,
+    l1_req_ready_i, l1_rsp_valid_i, l1_rsp_rdata_i, l1_rsp_status_i};
 endmodule

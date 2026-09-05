@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-05",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "clock_period_ns": 10.0,
+  "clock_uncertainty_ns": 0.2,
+  "top": "npu_matrix_direct_array_controller",
+  "scope": "direct_array_controller_ooc",
+  "baseline": {
+    "source_sha256": "a57a7065adf396b339ab8f9361d37390f5516058cef332de98c528e4c3aeca82",
+    "build_dir": ".work/direct_array_controller_baseline_20260905_1",
+    "lut": 129,
+    "ff": 1174,
+    "dsp": 0,
+    "wns_ns": 5.274
+  },
+  "optimized": {
+    "source_sha256": "49474beeb4bcbbf4178a948c99c530cf63098fa7e7e49bfb06d451f6409df0a0",
+    "build_dir": ".work/direct_array_controller_direct_wdata_20260905_1",
+    "lut": 126,
+    "ff": 150,
+    "dsp": 0,
+    "wns_ns": 5.274,
+    "lut_delta": -3,
+    "lut_delta_percent": -2.33,
+    "ff_delta": -1024
+  },
+  "timing_note": "The controller OOC covers its internal register paths. The PE-result-to-L1-panel-capture path is checked by the integrated core build."
+}
