@@ -109,6 +109,57 @@
     "directory": ".work/matrix_group_csa_20260906",
     "decision": "reject_due_to_lut_increase"
   },
+  "packed_six_product_screening": {
+    "description": "one common 4-bit A times six base-16-packed B digits with exact field carry recovery",
+    "random_transactions": 1000000,
+    "formal_input_bits": 28,
+    "formal_all_inputs_proved": true,
+    "baseline": {
+      "lut": 96,
+      "ff": 48,
+      "carry4": 12,
+      "dsp": 0,
+      "wns_ns": 7.082,
+      "tns_ns": 0.0,
+      "source_sha256": "22229a02c050b697d061038b9250d80dd9deeceddf8caa1ec80e8aa30c35347e",
+      "directory": ".work/matrix_packed_six_mul4_20260906/baseline_ooc_pair1",
+      "dcp_sha256": "0598c7da9851941aaefe7695f489e252360d675e63a04e7ec4971d2678a2dc66",
+      "utilization_sha256": "1ea125a4aa23397d8b9ca5d9f1da1daa634c58d1c2fab20ee34cd745a655c572",
+      "timing_sha256": "22120c5e5e479eea14315b3bf95f0d829eb803487bbc81a7218fda7568d8afc9"
+    },
+    "automatic_mapping_candidate": {
+      "lut": 188,
+      "ff": 48,
+      "carry4": 18,
+      "dsp": 0,
+      "wns_ns": 2.294,
+      "tns_ns": 0.0,
+      "lut_delta_vs_baseline": 92,
+      "source_sha256": "77faff5100a55b4d89a82b1ab71783c0cf9bb3ec8312df0a39bbb5c5f63c0488",
+      "directory": ".work/matrix_packed_six_mul4_20260906/candidate_ooc_pair1",
+      "dcp_sha256": "8d0caa4df869b6dc6a469b91fb69a1034eba8349052371d692ecd2d7344a5033",
+      "utilization_sha256": "fe12a3ae4da219a8a690971992470c65a3416772ae822750c808a89cff7b26a5",
+      "timing_sha256": "6a08274a328cb4ac499692bab1c32a68eddaa470cba5903ca160d94d8a7dbd45"
+    },
+    "block_multiplier_mapping_probe": {
+      "production_candidate": false,
+      "lut": 119,
+      "ff": 48,
+      "carry4": 12,
+      "dsp": 1,
+      "wns_ns": 1.856,
+      "tns_ns": 0.0,
+      "lut_delta_vs_baseline": 23,
+      "source_sha256": "119d2eda3a512dc0e140ee6ebbf3cd4ec4455e2d8a94d256cfe8c82854923ac8",
+      "directory": ".work/matrix_packed_six_mul4_20260906/mapping_probe_ooc",
+      "dcp_sha256": "0428be9ac9261d03f7ad982dcdea7f6c170871aa5344d1b11be6fb7d4e9c06c4",
+      "utilization_sha256": "c343dba72c112ecf31a5bd0bc5adc761938cb94af220049f5a1f1a056a1e8867",
+      "timing_sha256": "a127384ead1130034c0e718c22a7ccfdb1362d7765dbc50982cb037e89f23b84"
+    },
+    "simulation_sha256": "4de2bcb52510c5207b627e0aa870328eed7b219e7ee898f13522f7b3f5ef1e01",
+    "formal_log_sha256": "145304a7ac7f8e5d9744b81fc92c0dfe50168621d5d5923bcfee02c2423bab3c",
+    "decision": "reject_both_automatic_and_block_multiplier_mapping_due_to_lut_increase"
+  },
   "interpretation": {
     "mathematical_lower_bound": false,
     "linear_projection_only": true,
