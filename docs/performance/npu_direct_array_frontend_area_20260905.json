@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-05",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "clock_period_ns": 10.0,
+  "clock_uncertainty_ns": 0.2,
+  "top": "npu_matrix_direct_array_datapath",
+  "scope": "datapath_frontend_with_pe_array_black_box",
+  "baseline": {
+    "build_dir": ".work/direct_array_frontend_baseline_20260905_2",
+    "lut": 2334,
+    "ff": 1280,
+    "dsp": 0
+  },
+  "optimized": {
+    "build_dir": ".work/direct_array_frontend_packed_operands_20260905_1",
+    "lut": 1626,
+    "ff": 1024,
+    "dsp": 0,
+    "lut_delta": -708,
+    "lut_delta_percent": -30.33,
+    "ff_delta": -256
+  },
+  "timing_note": "The PE-array black-box boundary leaves no complete register-to-register timing path; validate timing again in the real array hierarchy."
+}

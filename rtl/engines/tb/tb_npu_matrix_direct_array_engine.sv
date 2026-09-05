@@ -56,6 +56,10 @@ module tb_npu_matrix_direct_array_engine;
 
   wire unused_task_outputs = ^{task_ready, local_psum_valid};
 
+  function automatic logic is_narrow(input logic [1:0] dtype);
+    is_narrow = dtype == NPU_DTYPE_INT4 || dtype == NPU_DTYPE_INT8;
+  endfunction
+
   npu_matrix_direct_array_engine dut (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -132,7 +136,7 @@ module tb_npu_matrix_direct_array_engine;
         panel_lane_enabled = 1'b1;
       else
         panel_lane_enabled =
-          panel_req_dtype == NPU_DTYPE_INT8 || lane < 20;
+          is_narrow(panel_req_dtype) || lane < 20;
     end
   endfunction
 
@@ -148,7 +152,7 @@ module tb_npu_matrix_direct_array_engine;
       end else begin
         address = {1'b0, panel_req_b_base} +
           ({6'd0, panel_req_group} <<
-            (panel_req_dtype == NPU_DTYPE_INT8 ? 6 : 5)) +
+            (is_narrow(panel_req_dtype) ? 6 : 5)) +
           21'((lane - 16) << 3);
       end
       panel_lane_address = address[19:0];
@@ -308,27 +312,27 @@ module tb_npu_matrix_direct_array_engine;
     integer b_tile_stride;
     begin
       element_bytes = dtype == npu_engine_pkg::NPU_DTYPE_INT16 ? 2 : 1;
-      a_tile_stride = dtype == npu_engine_pkg::NPU_DTYPE_INT8
+      a_tile_stride = is_narrow(dtype)
         ? ((k_size + 3) / 4) * 128 : k_size * 128;
-      b_tile_stride = dtype == npu_engine_pkg::NPU_DTYPE_INT8
+      b_tile_stride = is_narrow(dtype)
         ? ((k_size + 3) / 4) * 64 : k_size * 32;
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
       for (integer row = 0; row < m_size; row++)
         for (integer k = 0; k < k_size; k++) begin
           address = A_BASE + (row / 16) * a_tile_stride +
-            (dtype == npu_engine_pkg::NPU_DTYPE_INT8 ? (k / 4) * 128 :
+            (is_narrow(dtype) ? (k / 4) * 128 :
              k * 128) + (row % 16) * 8 +
-            (dtype == npu_engine_pkg::NPU_DTYPE_INT8 ? (k % 4) : 0) *
+            (is_narrow(dtype) ? (k % 4) : 0) *
               element_bytes;
           write_value(address, dtype, 16'(a_value(dtype, row, k)));
         end
       for (integer k = 0; k < k_size; k++)
         for (integer col = 0; col < n_size; col++) begin
           address = B_BASE + (col / 16) * b_tile_stride +
-            (dtype == npu_engine_pkg::NPU_DTYPE_INT8 ? (k / 4) * 64 :
+            (is_narrow(dtype) ? (k / 4) * 64 :
              k * 32) +
-            (dtype == npu_engine_pkg::NPU_DTYPE_INT8 ?
+            (is_narrow(dtype) ?
              ((k % 4) * 16 + (col % 16)) : (col % 16) * 2);
           write_value(address, dtype, 16'(b_value(dtype, k, col)));
         end
@@ -431,6 +435,8 @@ module tb_npu_matrix_direct_array_engine;
     desc = '0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 7, 0,
+             "int4_byte_aligned_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0,
              "int8_single_tile_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37,

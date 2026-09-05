@@ -29,8 +29,8 @@ module npu_matrix_direct_array_datapath (
 
   import npu_engine_pkg::*;
 
-  logic [15:0] a_q [0:15][0:3];
-  logic [15:0] b_q [0:3][0:15];
+  logic [31:0] row_operand_q [0:15];
+  logic [31:0] col_operand_q [0:15];
   logic [16*32-1:0] row_operands;
   logic [16*32-1:0] col_operands;
   logic [16*48-1:0] row_col0_accums;
@@ -44,64 +44,55 @@ module npu_matrix_direct_array_datapath (
 
   always_ff @(posedge clk_i) begin
     if (operand_load_valid_i) begin
-      if (dtype_i == NPU_DTYPE_INT8) begin
+      if (dtype_i == NPU_DTYPE_INT4) begin
         for (integer row = 0; row < 16; row++) begin
           for (integer lane = 0; lane < 4; lane++) begin
-            a_q[row][lane] <= {{8{
-              operand_panel_data_i[row*64 + lane*8 + 7]}},
-              operand_panel_data_i[row*64 + lane*8 +: 8]};
+            row_operand_q[row][lane*8 +: 8] <= {{4{
+              operand_panel_data_i[row*64 + lane*8 + 3]}},
+              operand_panel_data_i[row*64 + lane*8 +: 4]};
           end
         end
         for (integer k = 0; k < 4; k++) begin
           for (integer col = 0; col < 16; col++) begin
-            b_q[k][col] <= {{8{
+            col_operand_q[col][k*8 +: 8] <= {{4{
               operand_panel_data_i[(16 + k*2 + col/8)*64 +
-                                   (col%8)*8 + 7]}},
+                                   (col%8)*8 + 3]}},
               operand_panel_data_i[(16 + k*2 + col/8)*64 +
-                                   (col%8)*8 +: 8]};
+                                   (col%8)*8 +: 4]};
+          end
+        end
+      end else if (dtype_i == NPU_DTYPE_INT8) begin
+        for (integer row = 0; row < 16; row++) begin
+          row_operand_q[row] <= operand_panel_data_i[row*64 +: 32];
+        end
+        for (integer k = 0; k < 4; k++) begin
+          for (integer col = 0; col < 16; col++) begin
+            col_operand_q[col][k*8 +: 8] <=
+              operand_panel_data_i[(16 + k*2 + col/8)*64 +
+                                   (col%8)*8 +: 8];
           end
         end
       end else if (dtype_i == NPU_DTYPE_INT16) begin
         for (integer row = 0; row < 16; row++) begin
-          a_q[row][0] <= operand_panel_data_i[row*64 +: 16];
-          for (integer lane = 1; lane < 4; lane++)
-            a_q[row][lane] <= 16'd0;
+          row_operand_q[row] <= {
+            16'd0, operand_panel_data_i[row*64 +: 16]
+          };
         end
         for (integer col = 0; col < 16; col++) begin
-          b_q[0][col] <=
-            operand_panel_data_i[(16 + col/4)*64 + (col%4)*16 +: 16];
-        end
-        for (integer k = 1; k < 4; k++) begin
-          for (integer col = 0; col < 16; col++)
-            b_q[k][col] <= 16'd0;
+          col_operand_q[col] <= {
+            16'd0,
+            operand_panel_data_i[(16 + col/4)*64 + (col%4)*16 +: 16]
+          };
         end
       end
     end
   end
 
-  always @* begin
-    row_operands = '0;
-    col_operands = '0;
-    for (integer row = 0; row < 16; row++) begin
-      if (dtype_i == NPU_DTYPE_INT16) begin
-        row_operands[row*32 +: 32] = {16'd0, a_q[row][0]};
-      end else begin
-        row_operands[row*32 +: 32] = {
-          a_q[row][3][7:0], a_q[row][2][7:0],
-          a_q[row][1][7:0], a_q[row][0][7:0]
-        };
-      end
-    end
-    for (integer col = 0; col < 16; col++) begin
-      if (dtype_i == NPU_DTYPE_INT16) begin
-        col_operands[col*32 +: 32] = {16'd0, b_q[0][col]};
-      end else begin
-        col_operands[col*32 +: 32] = {
-          b_q[3][col][7:0], b_q[2][col][7:0],
-          b_q[1][col][7:0], b_q[0][col][7:0]
-        };
-      end
-    end
+  for (genvar row = 0; row < 16; row++) begin : g_row_operand
+    assign row_operands[row*32 +: 32] = row_operand_q[row];
+  end
+  for (genvar col = 0; col < 16; col++) begin : g_col_operand
+    assign col_operands[col*32 +: 32] = col_operand_q[col];
   end
 
   /* These optional statistics are retained for the standalone PE-array test.

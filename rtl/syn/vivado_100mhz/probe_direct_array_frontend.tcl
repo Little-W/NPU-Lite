@@ -1,0 +1,36 @@
+set script_dir [file dirname [file normalize [info script]]]
+set root [file normalize [file join $script_dir ../../..]]
+if {[llength $argv] < 1 || [llength $argv] > 2} {
+    error "usage: probe_direct_array_frontend.tcl BUILD_DIR ?DATAPATH_SOURCE?"
+}
+set out [file normalize [lindex $argv 0]]
+file mkdir $out
+set_param general.maxThreads 1
+set datapath_source $root/rtl/engines/matrix/npu_matrix_direct_array_datapath.sv
+if {[llength $argv] == 2} {
+    set datapath_source [file normalize [lindex $argv 1]]
+}
+set sources [list $root/rtl/engines/npu_engine_pkg.sv \
+    $script_dir/direct_array_frontend_pe_blackbox.sv \
+    $datapath_source]
+set snapshots {}
+set manifest [open $out/source_sha256.txt w]
+foreach source $sources {
+    set snapshot $out/[file tail $source]
+    file copy -force $source $snapshot
+    puts $manifest [exec sha256sum $snapshot]
+    lappend snapshots $snapshot
+}
+close $manifest
+create_project -in_memory -part xc7a200tfbg484-3
+read_verilog -sv $snapshots
+synth_design -top npu_matrix_direct_array_datapath \
+    -part xc7a200tfbg484-3 -mode out_of_context -flatten_hierarchy rebuilt
+create_clock -name core_clk -period 10 [get_ports clk_i]
+set_clock_uncertainty 0.2 [get_clocks core_clk]
+set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
+report_utilization -hierarchical -file $out/frontend_util.rpt
+report_timing_summary -file $out/frontend_timing.rpt
+write_checkpoint -force $out/frontend.dcp
+close_project
+exit
