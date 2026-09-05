@@ -24,6 +24,7 @@
 | 2026-09-05 | `e349a45` | Direct Array 控制器 OOC | 129 | 126 | -3 (-2.33%) | 150 | 0 | +5.274 | 利用 L1 面板请求握手处已有的写数据捕获边界，直接驱动当前 PE 结果对，删除控制器内重复的 1,024-bit 写数据寄存器；FF 从 1,174 降到 150。Direct Array INT4/INT8/INT16 回归逐项通过，K=1024 仍为 256 个计算周期；基线与结果目录分别为 `.work/direct_array_controller_baseline_20260905_1`、`.work/direct_array_controller_direct_wdata_20260905_1`。控制器内部 WNS 不变，PE 到 L1 的跨模块路径留待整核综合复核。 |
 | 2026-09-05 | `e235550` | Matrix/Vector Engine OOC | 142,035 | 141,586 | -449 (-0.32%) | 38,465 | 9 | -1.363 | Scalar GEMM 删除独立 `u_scalar_matrix_mac`，经可扩展 array micro-op 接口复用 Direct 16×16 PE；保留 Scalar 64-bit 累加、local psum、requant 和全部 INT4/INT8/INT16 组合。FF 从 38,734 降至 38,465，4 RAMB36 和 9 DSP 不变；WNS 不变，TNS 从 -63.166 ns 改善到 -56.750 ns，失败端点从 127 降到 122。Direct micro-op accept 到 response 保持 2 周期；0x46 的 INT4 K7、INT8 K5/K1024 和 INT16 K3/K5 周期与基线一致，M1 INT8/INT16/INT4×INT8/INT8×INT4 均为 17 周期，local psum hold/final 为 114/134 周期，INT16 K1 requant 为 24 周期。Matrix、Direct、Matrix/Vector 并发回归和目标 lint 通过且无 lint 警告。成对冻结基线/候选及哈希位于 `.work/complex_area_p1_ooc/true_baseline/`、`.work/complex_area_p1_ooc/run_true_baseline/` 和 `.work/complex_area_p1_ooc/run_candidate/`。两者综合均有既存 OOC 警告；候选仍因 141,586 LUT 超过器件 134,600 LUT 而报 `UTLZ-1`，不代表 100 MHz 或全核面积已经验收通过。 |
 | 2026-09-06 | `9d5eb16` | Matrix/Vector Engine OOC | 141,586 | 139,395 | -2,191 (-1.55%) | 38,120 | 9 | -1.347 | 删除 4-bit 基础乘法器上的强制资源映射属性，把映射选择交给综合器；未增加任何面向资源类型命名的模块或包装层。FF 减少 345，4 RAMB36 和 9 DSP 不变，完整 PE 阵列仍为 118,723 LUT、29,093 FF、0 DSP。基线和候选都施加 10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay；WNS 均为 -1.347 ns，TNS 从 -54.798 ns 改善到 -54.650 ns，setup 违例端点均为 122，hold 均为 -0.010 ns/33 个端点。`base-mul` 穷举、完整 16×16 PE、Direct INT4/INT8/INT16、Matrix M=1/local psum/requant、Matrix/Vector 并发及 Vector 回归通过；INT8 K=1024 保持 256 个计算周期。冻结候选和报告位于 `.work/matrix_auto_dsp_20260905/candidate_source/`、`.work/matrix_auto_dsp_20260905/baseline_io_normalized/` 和 `.work/matrix_auto_dsp_20260905/candidate_run/`。`synth_design`、`opt_design` 及全部资源/时序/DRC 报告均已完成；运行脚本仅在报告完成后的可选 primitive 计数命令因 Tcl 引号错误退出。候选仍有面积超限 `UTLZ-1`，当前负 WNS 也尚未达到最终 100 MHz 验收。 |
+| 2026-09-06 | 本提交 | Task Scheduler OOC | 13,527 | 13,412 | -115 (-0.85%) | 6,404 | 4 | +0.152 | 删除共享 inline decoder 后冗余的 2,048-bit 全宽 descriptor 暂存级；第二阶段只写所选引擎的紧凑 descriptor 队列，第三阶段发布 valid，保留原三阶段延迟、16 task slots、255 events、接口和吞吐。FF 从 6,979 降到 6,404，2 RAMB36 + 5 RAMB18 不变；WNS 从 -0.048 ns 改善到 +0.152 ns，TNS 从 -0.480 ns 改善到 0。基于当前 HEAD 重建后的 `control-test` 全部通过；DMA 完成与下一次发射可同拍，Vector/Complex 的边沿间隔为 1 拍且没有空闲拍。基线与结果目录分别为 `.work/scheduler_area_agent_20260905_baseline`、`.work/scheduler_area_agent_20260905_candidate1`，结构化结果见 `docs/performance/npu_scheduler_descriptor_pipeline_area_20260905.json`。DRC 与基线相同。 |
 
 上表中 2026-09-05 的 Direct PE 和 Direct Array INT4 回归沿用了当时“每个 INT4 占一个符号扩展字节”的实现，只能证明对应提交没有破坏当时语义，不能证明当前要求的 packed INT4 或 819.2 GOPS 峰值。恢复后的规范为低半字节保存偶数下标、高半字节保存奇数下标；奇数元素个数只在最后一个字节补齐未用半字节，不增加半字节起始地址字段。
 
@@ -63,14 +64,6 @@
 Direct 广播阵列按上述 lane 数扩展逻辑 N 维：INT4 为 16×64、INT8 为 16×32、INT16 为 16×16。一个面板中，INT4 的 A 为 16 行×16 bit、B 为 16 列×64 bit，共 4+16=20 个 64-bit 字；INT8 为 4+8=12 个字；INT16 为 4+4=8 个字，均不超过现有 24-word 面板容量。INT4 的两个元素仍打包在一个字节中，偶数下标放低半字节、奇数下标放高半字节；奇数元素尾部只填充最后一个未用半字节。
 
 动态有符号、集中符号修正和阵列共享预解码三个完整 PE 候选均已完成逐周期仿真和同口径 OOC；虽然全部满足单 PE 的 100 MHz 时序，面积外推都远超 Matrix 目标，因而当前没有候选可以记为正向面积优化，也尚未替换正式阵列。下一轮不再调整符号预处理位置，集中评估乘积重组与归约的 carry-save 压缩、基础乘法器布尔结构和阵列级综合共享。进入正式 RTL 前还需同时验证多 lane 的 `accumulate_c` 装载、结果写回、非规则 N 尾部屏蔽和 K 分块续算。INT4 的 16-bit 局部累加 lane 对最坏正乘积采用 K≤511 的安全块长，块间符号扩展为 INT32 后续加，避免局部溢出。只接受功能、16/4/1 MAC 吞吐和正 WNS 都不退化的实现。
-
-## 已测候选，尚待独立提交
-
-下项同口径面积收益已有报告；当前拆分源码与测量快照已核查对应，独立 RTL 提交尚待整理。它不计入已提交版本的全核资源。
-
-| 日期 | 提交/快照 | 综合范围 | 修改前 LUT | 修改后 LUT | LUT 变化 | FF | DSP | WNS/ns | 验证与说明 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 2026-09-05 | 待提交候选 | Task Scheduler OOC | 13,527 | 13,412 | -115 (-0.85%) | 6,404 | 4 | +0.152 | 删除共享 inline decoder 后冗余的 2,048-bit 全宽 descriptor 暂存级；第二阶段直接写所选引擎的紧凑 descriptor 队列，第三阶段发布 valid，保留原三阶段延迟、16 task slots、255 events、接口和吞吐。FF 从 6,979 降到 6,404，2 RAMB36 + 5 RAMB18 不变；WNS 从 -0.048 ns 改善到 +0.152 ns，TNS 从 -0.480 ns 改善到 0。`control-test` 全部通过；基线与结果目录分别为 `.work/scheduler_area_agent_20260905_baseline`、`.work/scheduler_area_agent_20260905_candidate1`，结构化结果见 `docs/performance/npu_scheduler_descriptor_pipeline_area_20260905.json`。DRC 与基线相同。 |
 
 单 PE OOC 只用于比较单 PE 实现。按旧无 DSP 603 LUT 和 256 个 PE 线性估算约为 154,368 LUT；这不是数学下限，实际整阵列会因共享控制、DSP 映射和跨层优化而变化。现有结果没有证明 45,000 LUT 全核目标可达，不能把 PE 共享和外围压缩的预计收益提前计入；后续必须用真实 16×16 自动映射阵列和全核综合复核。
 

@@ -277,7 +277,6 @@ module npu_task_scheduler #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic [2047:0] dispatch_decode_desc_flat;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [2047:0] dispatch_decode_desc_flat_q;
   logic shared_decode_valid;
   logic [3:0] shared_decode_engine;
   logic [7:0] shared_decode_opcode;
@@ -1506,6 +1505,60 @@ module npu_task_scheduler #(
     end
   end
 
+  // Capture only the destination engine's compact descriptor from the
+  // shared decoder. The following phase publishes its valid bit, retaining
+  // the original three-stage dispatch latency without a redundant 2048-bit
+  // descriptor register.
+  always_ff @(posedge clk_i) begin
+    if (decode_pending_valid_q && !abort_i && decode_pending_task_valid
+        && decode_build_phase_q && !decode_desc_capture_phase_q) begin
+      case (decode_pending_engine_q)
+        NPU_ENGINE_DMA: if (!dma_dispatch_valid_q) begin
+          dma_dispatch_desc_q <= {
+            128'd0,
+            dispatch_decode_desc_flat[1407:1216],
+            32'd0,
+            dispatch_decode_desc_flat[1183:1152],
+            160'd0,
+            dispatch_decode_desc_flat[991:512],
+            dispatch_decode_desc_flat[511:448],
+            128'd0,
+            dispatch_decode_desc_flat[319:256],
+            128'd0,
+            dispatch_decode_desc_flat[127:64],
+            dispatch_decode_desc_flat[39:0]
+          };
+        end
+        NPU_ENGINE_MATRIX: if (!matrix_dispatch_valid_q) begin
+          matrix_dispatch_desc_q <= {
+            dispatch_decode_desc_flat[1439:512],
+            dispatch_decode_desc_flat[511:448],
+            dispatch_decode_desc_flat[383:64],
+            dispatch_decode_desc_flat[39:0]
+          };
+        end
+        NPU_ENGINE_VECTOR: if (!vector_dispatch_valid_q) begin
+          vector_dispatch_desc_q <= {
+            dispatch_decode_desc_flat[1215:512],
+            dispatch_decode_desc_flat[511:448],
+            dispatch_decode_desc_flat[383:64],
+            dispatch_decode_desc_flat[39:0]
+          };
+        end
+        NPU_ENGINE_COMPLEX: if (!complex_dispatch_valid_q) begin
+          complex_dispatch_desc_q <= {
+            dispatch_decode_desc_flat[1631:1536],
+            dispatch_decode_desc_flat[1439:512],
+            dispatch_decode_desc_flat[511:448],
+            dispatch_decode_desc_flat[319:64],
+            dispatch_decode_desc_flat[39:0]
+          };
+        end
+        default: begin end
+      endcase
+    end
+  end
+
   assign cmd_id_lookup_ready_o = 1'b1;
   assign cmd_id_busy_o          = lookup_busy_q;
 
@@ -1821,7 +1874,6 @@ module npu_task_scheduler #(
       decode_build_phase_q       <= 1'b0;
       decode_desc_capture_phase_q <= 1'b0;
       dispatch_decode_cmd_q      <= 128'd0;
-      dispatch_decode_desc_flat_q <= 2048'd0;
       decode_scan_active_q       <= 1'b0;
       decode_scan_slot_q         <= '0;
       decode_scan_mask_q         <= '0;
@@ -2253,7 +2305,6 @@ module npu_task_scheduler #(
           decode_build_phase_q  <= 1'b1;
           decode_desc_capture_phase_q <= 1'b0;
         end else if (!decode_desc_capture_phase_q) begin
-          dispatch_decode_desc_flat_q <= dispatch_decode_desc_flat;
           decode_desc_capture_phase_q <= 1'b1;
         end else begin
           unique case (decode_pending_engine_q)
@@ -2264,20 +2315,6 @@ module npu_task_scheduler #(
                 dma_dispatch_opcode_q     <= decode_pending_opcode_q;
                 dma_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                dma_dispatch_desc_q <= {
-                  128'd0,
-                  dispatch_decode_desc_flat_q[1407:1216],
-                  32'd0,
-                  dispatch_decode_desc_flat_q[1183:1152],
-                  160'd0,
-                  dispatch_decode_desc_flat_q[991:512],
-                  dispatch_decode_desc_flat_q[511:448],
-                  128'd0,
-                  dispatch_decode_desc_flat_q[319:256],
-                  128'd0,
-                  dispatch_decode_desc_flat_q[127:64],
-                  dispatch_decode_desc_flat_q[39:0]
-                };
                 decode_pending_valid_q    <= 1'b0;
                 decode_build_phase_q      <= 1'b0;
                 decode_desc_capture_phase_q <= 1'b0;
@@ -2290,12 +2327,6 @@ module npu_task_scheduler #(
                 matrix_dispatch_opcode_q     <= decode_pending_opcode_q;
                 matrix_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                matrix_dispatch_desc_q <= {
-                  dispatch_decode_desc_flat_q[1439:512],
-                  dispatch_decode_desc_flat_q[511:448],
-                  dispatch_decode_desc_flat_q[383:64],
-                  dispatch_decode_desc_flat_q[39:0]
-                };
                 decode_pending_valid_q       <= 1'b0;
                 decode_build_phase_q         <= 1'b0;
                 decode_desc_capture_phase_q  <= 1'b0;
@@ -2308,12 +2339,6 @@ module npu_task_scheduler #(
                 vector_dispatch_opcode_q     <= decode_pending_opcode_q;
                 vector_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                vector_dispatch_desc_q <= {
-                  dispatch_decode_desc_flat_q[1215:512],
-                  dispatch_decode_desc_flat_q[511:448],
-                  dispatch_decode_desc_flat_q[383:64],
-                  dispatch_decode_desc_flat_q[39:0]
-                };
                 decode_pending_valid_q       <= 1'b0;
                 decode_build_phase_q         <= 1'b0;
                 decode_desc_capture_phase_q  <= 1'b0;
@@ -2326,13 +2351,6 @@ module npu_task_scheduler #(
                 complex_dispatch_opcode_q     <= decode_pending_opcode_q;
                 complex_dispatch_command_id_q <=
                   decode_pending_command_id_q;
-                complex_dispatch_desc_q <= {
-                  dispatch_decode_desc_flat_q[1631:1536],
-                  dispatch_decode_desc_flat_q[1439:512],
-                  dispatch_decode_desc_flat_q[511:448],
-                  dispatch_decode_desc_flat_q[319:64],
-                  dispatch_decode_desc_flat_q[39:0]
-                };
                 decode_pending_valid_q        <= 1'b0;
                 decode_build_phase_q          <= 1'b0;
                 decode_desc_capture_phase_q   <= 1'b0;

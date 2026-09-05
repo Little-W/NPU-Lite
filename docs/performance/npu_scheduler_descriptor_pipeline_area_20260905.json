@@ -17,7 +17,8 @@
     "npu_rtl_pkg.sv": "18a914a2ea8fbee9883407ba523a58e9e7a13685f525801c46991a86b58232c4",
     "npu_inline_desc_decode.sv": "f5e754fa3c2dd7d647d14df16df23d6c60a21c7d62a4da3e8c4e9811aed2b043",
     "baseline_npu_task_scheduler.sv": "1339dbcb3e22705de22adeec129f863e626f057d566ba1bf0cc645b26a107362",
-    "optimized_npu_task_scheduler.sv": "17613b32f3b2930ea4c7530dac1f0f718f32f5a7b6810a3067dc3a18f4af6dfc"
+    "optimized_npu_task_scheduler.sv": "17613b32f3b2930ea4c7530dac1f0f718f32f5a7b6810a3067dc3a18f4af6dfc",
+    "integrated_split_scheduler.sv": "cb942c883153b39cfed58efe350d2dbf9a27af44c01fe59d869108b7bd4cb92c"
   },
   "baseline": {
     "build_dir": ".work/scheduler_area_agent_20260905_baseline",
@@ -70,6 +71,7 @@
     }
   },
   "change": "Remove the redundant 2048-bit decoded-descriptor staging bank. Pipeline stage 2 writes only the selected engine's compact descriptor queue and stage 3 publishes the queue valid bit, preserving the original three-stage dispatch latency.",
+  "integration_note": "The integrated source applies only the measured descriptor-register transformation to the post-split Scheduler at HEAD 16bb4db. Earlier unmeasured reset/payload and Event response-address changes are excluded.",
   "validation": {
     "command": "make -C rtl -j4 control-test",
     "passed": true,
