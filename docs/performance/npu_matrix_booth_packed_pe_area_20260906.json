@@ -89,6 +89,55 @@
     "utilization_sha256": "b9618dfe20bdb886406c384f419492dffd0461981e17aa175c50ebb194c5eade",
     "timing_sha256": "35dc6223b503eb891a5f3f8bf3d0412a56de324811b983618f66b74efb8bddcf"
   },
+  "production_outer_pe_array_4x4_crosscheck": {
+    "scope": "production_npu_matrix_outer_pe_array_4x4",
+    "directory": ".work/matrix_booth_production_ooc_20260906",
+    "baseline": {
+      "lut": 8092,
+      "ff": 1848,
+      "carry4": 1392,
+      "dsp": 0,
+      "bram": 0,
+      "wns_ns": 3.793,
+      "tns_ns": 0.0,
+      "base_mul4_sha256": "9d001bd821e8ff5bd3e7dbe074c4fef9f61a1dd4398a553eefd00b0931076ad2",
+      "dcp_sha256": "9184c135015ddb32df1f991f23044a44b24e520d9c432ddbdac779c5fee7ec30",
+      "utilization_sha256": "2e6ad85476bc3a8700b3a33028cfb4cde769b8d19ecc9a1011cbff1bf6a68140",
+      "timing_sha256": "197eb718793591e1d178f6870115cc0533d362d729b230d37d7a2426fbc73f99"
+    },
+    "candidate": {
+      "lut": 8586,
+      "ff": 1849,
+      "carry4": 1072,
+      "dsp": 0,
+      "bram": 0,
+      "wns_ns": 3.918,
+      "tns_ns": 0.0,
+      "base_mul4_sha256": "ba107def0fc83ac3e0e65656bb3d55228fec4363f6fc0bd0a7786d4c43341e9a",
+      "dcp_sha256": "2abf37abb1b799a16cdf6bb5fb6b715845759ff1e546f665663578399f50d149",
+      "utilization_sha256": "0989057d62875d688fec6e2fe7329ca5c0895be050aac16de96584d45c0db805",
+      "timing_sha256": "2dd826b4b8c540f42133825d856226939b341d7133c808e2f17f53afb44468f6"
+    },
+    "delta": {
+      "lut": 494,
+      "lut_percent": 6.11,
+      "ff": 1,
+      "carry4": -320,
+      "dsp": 0,
+      "bram": 0,
+      "wns_ns": 0.125
+    },
+    "formal_base_mul_equivalence": true,
+    "direct_array_regression": {
+      "normal_supply": true,
+      "panel_gaps": true,
+      "int4_byte_aligned_tail": true,
+      "int8_accumulate_c": true,
+      "int8_k1024_compute_cycles": 256,
+      "int16": true
+    },
+    "decision": "reject_production_integration_due_to_lut_increase"
+  },
   "validation": {
     "base_mul_exhaustive": true,
     "dynamic_sign_combinations": 4,
@@ -103,5 +152,5 @@
       "int16": 1
     }
   },
-  "decision": "positive_array_candidate_not_yet_production_integrated"
+  "decision": "positive_only_in_experimental_grouped_pe_rejected_by_production_outer_pe_crosscheck"
 }
