@@ -23,7 +23,7 @@
 | 2026-09-05 | `722c27f` | Direct Datapath 前端 OOC，PE 阵列黑盒隔离 | 2,334 | 1,626 | -708 (-30.33%) | 1,024 | 0 | — | 将 A/B 的 16-bit 分元素缓存及 dtype 输出重排改成阵列实际消费的 32-bit 行/列缓存；FF 从 1,280 降到 1,024。Direct Array INT4/INT8/INT16 回归通过，K=1024 保持 256 个计算周期；基线与结果目录分别为 `.work/direct_array_frontend_baseline_20260905_2`、`.work/direct_array_frontend_packed_operands_20260905_1`。黑盒探针没有完整 reg-to-reg 时序路径，时序留待真实阵列层次复核。 |
 | 2026-09-05 | `e349a45` | Direct Array 控制器 OOC | 129 | 126 | -3 (-2.33%) | 150 | 0 | +5.274 | 利用 L1 面板请求握手处已有的写数据捕获边界，直接驱动当前 PE 结果对，删除控制器内重复的 1,024-bit 写数据寄存器；FF 从 1,174 降到 150。Direct Array INT4/INT8/INT16 回归逐项通过，K=1024 仍为 256 个计算周期；基线与结果目录分别为 `.work/direct_array_controller_baseline_20260905_1`、`.work/direct_array_controller_direct_wdata_20260905_1`。控制器内部 WNS 不变，PE 到 L1 的跨模块路径留待整核综合复核。 |
 | 2026-09-05 | `e235550` | Matrix/Vector Engine OOC | 142,035 | 141,586 | -449 (-0.32%) | 38,465 | 9 | -1.363 | Scalar GEMM 删除独立 `u_scalar_matrix_mac`，经可扩展 array micro-op 接口复用 Direct 16×16 PE；保留 Scalar 64-bit 累加、local psum、requant 和全部 INT4/INT8/INT16 组合。FF 从 38,734 降至 38,465，4 RAMB36 和 9 DSP 不变；WNS 不变，TNS 从 -63.166 ns 改善到 -56.750 ns，失败端点从 127 降到 122。Direct micro-op accept 到 response 保持 2 周期；0x46 的 INT4 K7、INT8 K5/K1024 和 INT16 K3/K5 周期与基线一致，M1 INT8/INT16/INT4×INT8/INT8×INT4 均为 17 周期，local psum hold/final 为 114/134 周期，INT16 K1 requant 为 24 周期。Matrix、Direct、Matrix/Vector 并发回归和目标 lint 通过且无 lint 警告。成对冻结基线/候选及哈希位于 `.work/complex_area_p1_ooc/true_baseline/`、`.work/complex_area_p1_ooc/run_true_baseline/` 和 `.work/complex_area_p1_ooc/run_candidate/`。两者综合均有既存 OOC 警告；候选仍因 141,586 LUT 超过器件 134,600 LUT 而报 `UTLZ-1`，不代表 100 MHz 或全核面积已经验收通过。 |
-| 2026-09-06 | 本提交 | Matrix/Vector Engine OOC | 141,586 | 139,395 | -2,191 (-1.55%) | 38,120 | 9 | -1.347 | 删除 4-bit 基础乘法器上的强制资源映射属性，把映射选择交给综合器；未增加任何面向资源类型命名的模块或包装层。FF 减少 345，4 RAMB36 和 9 DSP 不变，完整 PE 阵列仍为 118,723 LUT、29,093 FF、0 DSP。基线和候选都施加 10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay；WNS 均为 -1.347 ns，TNS 从 -54.798 ns 改善到 -54.650 ns，setup 违例端点均为 122，hold 均为 -0.010 ns/33 个端点。`base-mul` 穷举、完整 16×16 PE、Direct INT4/INT8/INT16、Matrix M=1/local psum/requant、Matrix/Vector 并发及 Vector 回归通过；INT8 K=1024 保持 256 个计算周期。冻结候选和报告位于 `.work/matrix_auto_dsp_20260905/candidate_source/`、`.work/matrix_auto_dsp_20260905/baseline_io_normalized/` 和 `.work/matrix_auto_dsp_20260905/candidate_run/`。`synth_design`、`opt_design` 及全部资源/时序/DRC 报告均已完成；运行脚本仅在报告完成后的可选 primitive 计数命令因 Tcl 引号错误退出。候选仍有面积超限 `UTLZ-1`，当前负 WNS 也尚未达到最终 100 MHz 验收。 |
+| 2026-09-06 | `9d5eb16` | Matrix/Vector Engine OOC | 141,586 | 139,395 | -2,191 (-1.55%) | 38,120 | 9 | -1.347 | 删除 4-bit 基础乘法器上的强制资源映射属性，把映射选择交给综合器；未增加任何面向资源类型命名的模块或包装层。FF 减少 345，4 RAMB36 和 9 DSP 不变，完整 PE 阵列仍为 118,723 LUT、29,093 FF、0 DSP。基线和候选都施加 10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay；WNS 均为 -1.347 ns，TNS 从 -54.798 ns 改善到 -54.650 ns，setup 违例端点均为 122，hold 均为 -0.010 ns/33 个端点。`base-mul` 穷举、完整 16×16 PE、Direct INT4/INT8/INT16、Matrix M=1/local psum/requant、Matrix/Vector 并发及 Vector 回归通过；INT8 K=1024 保持 256 个计算周期。冻结候选和报告位于 `.work/matrix_auto_dsp_20260905/candidate_source/`、`.work/matrix_auto_dsp_20260905/baseline_io_normalized/` 和 `.work/matrix_auto_dsp_20260905/candidate_run/`。`synth_design`、`opt_design` 及全部资源/时序/DRC 报告均已完成；运行脚本仅在报告完成后的可选 primitive 计数命令因 Tcl 引号错误退出。候选仍有面积超限 `UTLZ-1`，当前负 WNS 也尚未达到最终 100 MHz 验收。 |
 
 上表中 2026-09-05 的 Direct PE 和 Direct Array INT4 回归沿用了当时“每个 INT4 占一个符号扩展字节”的实现，只能证明对应提交没有破坏当时语义，不能证明当前要求的 packed INT4 或 819.2 GOPS 峰值。恢复后的规范为低半字节保存偶数下标、高半字节保存奇数下标；奇数元素个数只在最后一个字节补齐未用半字节，不增加半字节起始地址字段。
 
@@ -31,7 +31,25 @@
 
 | 日期 | 提交/快照 | 综合范围 | LUT | FF | CARRY4 | WNS/ns | 结论 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 2026-09-06 | 本提交 | 16 个 64-bit 分段加法器 OOC | 1,072 | 3,104 | 256 | +6.331 | 为共享 64-bit 进位链加入 INT4 的 4×16-bit 分段；INT8 为 2×32-bit，INT16 为 1×64-bit。相同正式 RTL 基线为 1,072 LUT、3,104 FF、256 CARRY4、WNS +6.275 ns，因此恢复 INT4 没有增加 LUT/FF/CARRY4，WNS 改善 0.056 ns。40 万组随机向量及边界向量通过。显式三套分片表达式为 4,096 LUT、WNS +6.254 ns；逐 4-bit 手工串联为 1,584 LUT、WNS -4.352 ns，均淘汰。证据位于 `.work/matrix_segmented_adder_eval_20260906/`。该结果是算术构件筛选，尚未表示 Direct PE 已迁移到四个 INT4 累加 lane。 |
+| 2026-09-06 | `247d206` | 16 个 64-bit 分段加法器 OOC | 1,072 | 3,104 | 256 | +6.331 | 为共享 64-bit 进位链加入 INT4 的 4×16-bit 分段；INT8 为 2×32-bit，INT16 为 1×64-bit。相同正式 RTL 基线为 1,072 LUT、3,104 FF、256 CARRY4、WNS +6.275 ns，因此恢复 INT4 没有增加 LUT/FF/CARRY4，WNS 改善 0.056 ns。40 万组随机向量及边界向量通过。显式三套分片表达式为 4,096 LUT、WNS +6.254 ns；逐 4-bit 手工串联为 1,584 LUT、WNS -4.352 ns，均淘汰。证据位于 `.work/matrix_segmented_adder_eval_20260906/`。该结果是算术构件筛选，尚未表示 Direct PE 已迁移到四个 INT4 累加 lane。 |
+
+### Matrix 多位宽算术组织方式对比（2026-09-06）
+
+目标组织方式是让 16 个 4×4 基础乘法器和一条 64-bit 累加资源在三种精度之间复用。INT4 每个 PE 每周期形成 4 个输出 lane、每个 lane 归约 4 个 K 项，并按 4×16-bit 累加；INT8 每个 PE 每周期形成 2 个输出 lane、每个 lane 归约 2 个 K 项，每个 8×8 乘法由 2×2 个 4×4 乘法及移位重组构成，并按 2×32-bit 累加；INT16 每个 PE 每周期形成 1 个输出 lane，一个 16×16 乘法由 4×4 个 4×4 乘法及移位重组构成，并按 1×64-bit 累加。三种模式都占满 16 个基础乘法器，对应 16/4/1 MAC/PE/cycle，不通过减少物理 PE 或增加计算周期换面积。
+
+当前优先方案使用一条综合器可识别的 64-bit 原生加法表达式，通过模式相关的段首异或和段间进位屏蔽形成 4×16、2×32 或 1×64 的独立累加器。其含义仍是“小位宽加法器沿进位方向串联形成大位宽加法器”，但 RTL 保持标准加法形式，使 Vivado 能映射为连续 CARRY4。16 实例 OOC 已证明该方式相对原 2×32/1×64 基线不增加 LUT、FF 或 CARRY4，并保持正 WNS。
+
+| 组织方式 | 资源复用 | 已测结果 | 判定 |
+| --- | --- | --- | --- |
+| 单条 64-bit 原生进位链，模式控制段边界 | 4×16、2×32、1×64 共用同一条物理加法链 | 16 实例 1,072 LUT、3,104 FF、256 CARRY4、WNS +6.331 ns；相同正式基线 1,072 LUT、WNS +6.275 ns | 当前采用；同时满足复用、面积和 100 MHz 时序 |
+| 三种精度分别书写独立分片加法器，再在输出端选择 | 各模式算术树容易并存，跨精度共享依赖综合器证明 | 16 实例 4,096 LUT、WNS +6.254 ns | 面积约为当前方案 3.82 倍，淘汰 |
+| 用 RTL 手工展开逐 4-bit ripple carry，再逐段串接 | 结构上最直接表达“小加法器串大加法器” | 初步结构试验 1,584 LUT、未识别为 CARRY4，WNS -4.352 ns | 映射和时序均不合格；该结果只用于排除这种编码形式，正式模式编码复核后再作定量引用 |
+| 分级 carry-save/压缩树，末级统一分段加法 | 乘积归约共用压缩级，末级仍复用 64-bit 进位链 | 尚未完成同口径 OOC | 仅在完整 PE 的重组加法成为主要面积或时序瓶颈时启用 |
+| 固定无符号 4×4 基乘法器，重组级集中做符号修正 | 三种精度共用完全一致的无符号基乘法器，符号位不进入每个乘法核 | 尚未完成同口径 OOC | 若动态符号扩展使完整 PE 面积恶化，作为首选替代候选 |
+
+Direct 广播阵列按上述 lane 数扩展逻辑 N 维：INT4 为 16×64、INT8 为 16×32、INT16 为 16×16。一个面板中，INT4 的 A 为 16 行×16 bit、B 为 16 列×64 bit，共 4+16=20 个 64-bit 字；INT8 为 4+8=12 个字；INT16 为 4+4=8 个字，均不超过现有 24-word 面板容量。INT4 的两个元素仍打包在一个字节中，偶数下标放低半字节、奇数下标放高半字节；奇数元素尾部只填充最后一个未用半字节。
+
+完整 PE 候选目前已通过 INT4、INT8 和 INT16 的逐周期随机功能仿真，但尚未完成同口径 OOC，因而不能记为正向面积优化，也尚未替换正式阵列。进入正式 RTL 前还需同时验证多 lane 的 `accumulate_c` 装载、结果写回、非规则 N 尾部屏蔽和 K 分块续算。INT4 的 16-bit 局部累加 lane 对最坏正乘积采用 K≤511 的安全块长，块间符号扩展为 INT32 后续加，避免局部溢出。若完整 PE 的 LUT 或 100 MHz WNS 比同功能目标更差，将依次比较集中符号修正、分级压缩树和重组流水级边界；只接受功能、16/4/1 MAC 吞吐和正 WNS 都不退化的实现。
 
 ## 已测候选，尚待独立提交
 
