@@ -1,0 +1,6 @@
+# Pinned upstream files remain byte-identical, including historical whitespace.
+rtl/alkaid/** -whitespace
+sim/verilator/upstream_reference/** -whitespace
+sw/bsp/** -whitespace
+tools/split_memory.py -whitespace
+tools/split_memory.sh -whitespace

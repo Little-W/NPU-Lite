@@ -1,0 +1,445 @@
+/*
+ The MIT License (MIT)
+
+ Copyright (c) 2026 Yusen Wang
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+*/
+
+`timescale 1ns/1ps
+
+// -----------------------------------------------------------------------------
+// Sparse AXI4-Full DDR simulation target
+// -----------------------------------------------------------------------------
+// This is a behavioural external-memory target, rather than a DDR PHY.  Its
+// address aperture is large (2 GiB by default) but its simulation backing store
+// is sparse: unread locations return zero and only written bus words consume
+// host memory.  Consequently a 2 GiB target does not allocate 2 GiB of the
+// simulator's address space.
+//
+// ENABLE_DDR_TIMING=0 turns the target into a conventional large RAM model:
+// read data and B responses appear one clock after the relevant transaction.
+// With timing enabled, the first beat of each burst uses an open-page model:
+//   closed bank : tRCD + tCL
+//   row hit     :       tCL
+//   row conflict: tRP + tRCD + tCL
+// Consecutive beats are separated by tCCD.  Bank selection is interleaved below
+// the row field, so sequential ROW_BYTES regions visit consecutive banks.  The
+// model accepts one read burst and one write burst at a time; this intentionally
+// keeps AXI ordering deterministic while exposing the latency differences that
+// software and cache experiments need.
+// -----------------------------------------------------------------------------
+module ddr_sim_axi_controller #(
+    parameter int C_S_AXI_ID_WIDTH   = 4,
+    parameter int C_S_AXI_DATA_WIDTH = 64,
+    parameter int C_S_AXI_ADDR_WIDTH = 64,
+    parameter logic [63:0] BASE_ADDR = 64'h0000_0010_0000_0000,
+    parameter logic [63:0] MEMORY_BYTES = 64'd2 * 1024 * 1024 * 1024,
+    parameter bit ENABLE_DDR_TIMING = 1'b1,
+    parameter int unsigned BANK_COUNT = 8,
+    parameter int unsigned ROW_BYTES = 8192,
+    parameter int unsigned DDR_T_RCD = 6,
+    parameter int unsigned DDR_T_CL  = 6,
+    parameter int unsigned DDR_T_RP  = 6,
+    parameter int unsigned DDR_T_CCD = 2
+) (
+    input  wire                              S_AXI_ACLK,
+    input  wire                              S_AXI_ARESETN,
+
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_AWID,
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,
+    input  wire [7:0]                        S_AXI_AWLEN,
+    input  wire [2:0]                        S_AXI_AWSIZE,
+    input  wire [1:0]                        S_AXI_AWBURST,
+    input  wire                              S_AXI_AWLOCK,
+    input  wire [3:0]                        S_AXI_AWCACHE,
+    input  wire [2:0]                        S_AXI_AWPROT,
+    input  wire [3:0]                        S_AXI_AWQOS,
+    input  wire                              S_AXI_AWVALID,
+    output wire                              S_AXI_AWREADY,
+    input  wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_WDATA,
+    input  wire [C_S_AXI_DATA_WIDTH/8-1:0]   S_AXI_WSTRB,
+    input  wire                              S_AXI_WLAST,
+    input  wire                              S_AXI_WVALID,
+    output wire                              S_AXI_WREADY,
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_BID,
+    output wire [1:0]                        S_AXI_BRESP,
+    output wire                              S_AXI_BVALID,
+    input  wire                              S_AXI_BREADY,
+
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_ARID,
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,
+    input  wire [7:0]                        S_AXI_ARLEN,
+    input  wire [2:0]                        S_AXI_ARSIZE,
+    input  wire [1:0]                        S_AXI_ARBURST,
+    input  wire                              S_AXI_ARLOCK,
+    input  wire [3:0]                        S_AXI_ARCACHE,
+    input  wire [2:0]                        S_AXI_ARPROT,
+    input  wire [3:0]                        S_AXI_ARQOS,
+    input  wire                              S_AXI_ARVALID,
+    output wire                              S_AXI_ARREADY,
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_RID,
+    output wire [C_S_AXI_DATA_WIDTH-1:0]     S_AXI_RDATA,
+    output wire [1:0]                        S_AXI_RRESP,
+    output wire                              S_AXI_RLAST,
+    output wire                              S_AXI_RVALID,
+    input  wire                              S_AXI_RREADY
+);
+    localparam int unsigned BYTE_LANES = C_S_AXI_DATA_WIDTH / 8;
+    localparam int unsigned BYTE_SHIFT = $clog2(BYTE_LANES);
+    localparam int unsigned BANK_BITS = (BANK_COUNT <= 1) ? 1 : $clog2(BANK_COUNT);
+    localparam int unsigned ROW_SHIFT = $clog2(ROW_BYTES);
+    localparam logic [63:0] MAX_MEMORY_BYTES = 64'd16 * 1024 * 1024 * 1024;
+
+    // An integral-key associative array is deliberately kept out of synthesis.
+    // Vivado still elaborates the AXI protocol shell when this source is packed,
+    // while RTL simulators obtain a genuinely sparse 2 GiB backing store.
+`ifndef SYNTHESIS
+    logic [C_S_AXI_DATA_WIDTH-1:0] sparse_mem [longint unsigned];
+`endif
+
+    reg [BANK_COUNT-1:0] bank_open_q;
+    reg [63:0] bank_row_q [0:BANK_COUNT-1];
+
+    reg w_active_q;
+    reg [C_S_AXI_ID_WIDTH-1:0] w_id_q;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] w_addr_q;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] w_start_q;
+    reg [7:0] w_len_q;
+    reg [7:0] w_left_q;
+    reg [2:0] w_size_q;
+    reg [1:0] w_burst_q;
+    reg [15:0] w_response_latency_q;
+    reg w_error_q;
+
+    reg b_pending_q;
+    reg [15:0] b_wait_q;
+    reg b_valid_q;
+    reg [C_S_AXI_ID_WIDTH-1:0] b_id_q;
+    reg [1:0] b_resp_q;
+
+    reg r_active_q;
+    reg [C_S_AXI_ID_WIDTH-1:0] r_id_q;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_addr_q;
+    reg [C_S_AXI_ADDR_WIDTH-1:0] r_start_q;
+    reg [7:0] r_len_q;
+    reg [7:0] r_left_q;
+    reg [2:0] r_size_q;
+    reg [1:0] r_burst_q;
+    reg [15:0] r_wait_q;
+    reg r_valid_q;
+    reg [C_S_AXI_ID_WIDTH-1:0] r_id_response_q;
+    reg [C_S_AXI_DATA_WIDTH-1:0] r_data_q;
+    reg [1:0] r_resp_q;
+    reg r_last_q;
+
+    function automatic [C_S_AXI_ADDR_WIDTH-1:0] burst_next_addr(
+        input [C_S_AXI_ADDR_WIDTH-1:0] current,
+        input [C_S_AXI_ADDR_WIDTH-1:0] start,
+        input [7:0] len,
+        input [2:0] size,
+        input [1:0] burst
+    );
+        reg [C_S_AXI_ADDR_WIDTH-1:0] bytes_per_beat;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_bytes;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] wrap_base;
+        reg [C_S_AXI_ADDR_WIDTH-1:0] candidate;
+        begin
+            bytes_per_beat = {{(C_S_AXI_ADDR_WIDTH-1){1'b0}}, 1'b1} << size;
+            candidate = current + bytes_per_beat;
+            case (burst)
+                2'b00: burst_next_addr = current;
+                2'b10: begin
+                    wrap_bytes = ({{(C_S_AXI_ADDR_WIDTH-8){1'b0}}, len} + 1'b1) << size;
+                    wrap_base = start & ~(wrap_bytes - 1'b1);
+                    burst_next_addr = ((candidate & ~(wrap_bytes - 1'b1)) != wrap_base) ?
+                                      wrap_base : candidate;
+                end
+                default: burst_next_addr = candidate;
+            endcase
+        end
+    endfunction
+
+    function automatic [63:0] address_offset(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [63:0] full_addr;
+        begin
+            full_addr = addr;
+            address_offset = full_addr - BASE_ADDR;
+        end
+    endfunction
+
+    function automatic address_in_range(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [63:0] full_addr;
+        begin
+            full_addr = addr;
+            address_in_range = (full_addr >= BASE_ADDR) &&
+                               ((full_addr - BASE_ADDR) < MEMORY_BYTES);
+        end
+    endfunction
+
+    function automatic [BANK_BITS-1:0] address_bank(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [63:0] offset;
+        begin
+            offset = address_offset(addr);
+            // BANK_COUNT is constrained to a power of two, so truncating the
+            // low BANK_BITS after the column field is exactly modulo-bank
+            // selection and avoids a generic divider in the model shell.
+            address_bank = BANK_BITS'(offset >> ROW_SHIFT);
+        end
+    endfunction
+
+    function automatic [63:0] address_row(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [63:0] offset;
+        begin
+            offset = address_offset(addr);
+            address_row = offset >> (ROW_SHIFT + BANK_BITS);
+        end
+    endfunction
+
+    function automatic [15:0] first_access_latency(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        reg [BANK_BITS-1:0] bank;
+        reg [63:0] row;
+        begin
+            if (!ENABLE_DDR_TIMING) begin
+                first_access_latency = 16'd1;
+            end else begin
+                bank = address_bank(addr);
+                row = address_row(addr);
+                if (bank_open_q[bank] && (bank_row_q[bank] == row)) begin
+                    first_access_latency = 16'(DDR_T_CL);
+                end else if (bank_open_q[bank]) begin
+                    first_access_latency = 16'(DDR_T_RP + DDR_T_RCD + DDR_T_CL);
+                end else begin
+                    first_access_latency = 16'(DDR_T_RCD + DDR_T_CL);
+                end
+            end
+        end
+    endfunction
+
+    function automatic [15:0] next_beat_latency;
+        begin
+            next_beat_latency = ENABLE_DDR_TIMING ? 16'(DDR_T_CCD) : 16'd1;
+        end
+    endfunction
+
+    function automatic longint unsigned word_key(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+        begin
+            word_key = address_offset(addr) >> BYTE_SHIFT;
+        end
+    endfunction
+
+    function automatic [C_S_AXI_DATA_WIDTH-1:0] merge_wstrb(
+        input [C_S_AXI_DATA_WIDTH-1:0] old_data,
+        input [C_S_AXI_DATA_WIDTH-1:0] new_data,
+        input [BYTE_LANES-1:0] strb
+    );
+        integer byte_idx;
+        begin
+            merge_wstrb = old_data;
+            for (byte_idx = 0; byte_idx < BYTE_LANES; byte_idx = byte_idx + 1) begin
+                if (strb[byte_idx]) begin
+                    merge_wstrb[byte_idx*8 +: 8] = new_data[byte_idx*8 +: 8];
+                end
+            end
+        end
+    endfunction
+
+    function automatic [C_S_AXI_DATA_WIDTH-1:0] memory_read(input [C_S_AXI_ADDR_WIDTH-1:0] addr);
+`ifndef SYNTHESIS
+        longint unsigned key;
+`endif
+        begin
+            if (!address_in_range(addr)) begin
+                memory_read = '0;
+            end else begin
+`ifndef SYNTHESIS
+                key = word_key(addr);
+                memory_read = sparse_mem.exists(key) ? sparse_mem[key] : '0;
+`else
+                // This target is simulation-only.  Retain a deterministic
+                // zero-read stub for synthesis and IP-packaging elaboration.
+                memory_read = '0;
+`endif
+            end
+        end
+    endfunction
+
+    wire aw_fire = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire w_fire = S_AXI_WVALID && S_AXI_WREADY;
+    wire ar_fire = S_AXI_ARVALID && S_AXI_ARREADY;
+    wire b_fire = S_AXI_BVALID && S_AXI_BREADY;
+    wire r_fire = S_AXI_RVALID && S_AXI_RREADY;
+    wire w_last_expected = (w_left_q == 0);
+
+    assign S_AXI_AWREADY = !w_active_q && !b_pending_q && !b_valid_q;
+    assign S_AXI_WREADY = w_active_q && !b_pending_q && !b_valid_q;
+    assign S_AXI_BID = b_id_q;
+    assign S_AXI_BRESP = b_resp_q;
+    assign S_AXI_BVALID = b_valid_q;
+
+    assign S_AXI_ARREADY = !r_active_q && !r_valid_q;
+    assign S_AXI_RID = r_id_response_q;
+    assign S_AXI_RDATA = r_data_q;
+    assign S_AXI_RRESP = r_resp_q;
+    assign S_AXI_RLAST = r_last_q;
+    assign S_AXI_RVALID = r_valid_q;
+
+    integer bank_index;
+`ifndef SYNTHESIS
+    reg [C_S_AXI_DATA_WIDTH-1:0] write_old_word;
+`endif
+
+    initial begin
+        if ((BANK_COUNT & (BANK_COUNT - 1)) != 0) begin
+            $fatal(1, "ddr_sim_axi_controller: BANK_COUNT must be a power of two");
+        end
+        if ((ROW_BYTES & (ROW_BYTES - 1)) != 0 || ROW_BYTES < BYTE_LANES) begin
+            $fatal(1, "ddr_sim_axi_controller: ROW_BYTES must be a power of two and at least one bus word");
+        end
+        if (MEMORY_BYTES == 0 || MEMORY_BYTES > MAX_MEMORY_BYTES) begin
+            $fatal(1, "ddr_sim_axi_controller: MEMORY_BYTES must be in 1..MAX_MEMORY_BYTES");
+        end
+    end
+
+    always @(posedge S_AXI_ACLK or negedge S_AXI_ARESETN) begin
+        if (!S_AXI_ARESETN) begin
+            bank_open_q <= '0;
+            for (bank_index = 0; bank_index < BANK_COUNT; bank_index = bank_index + 1) begin
+                bank_row_q[bank_index] <= '0;
+            end
+            w_active_q <= 1'b0;
+            w_id_q <= '0;
+            w_addr_q <= '0;
+            w_start_q <= '0;
+            w_len_q <= '0;
+            w_left_q <= '0;
+            w_size_q <= '0;
+            w_burst_q <= '0;
+            w_response_latency_q <= 16'd1;
+            w_error_q <= 1'b0;
+            b_pending_q <= 1'b0;
+            b_wait_q <= '0;
+            b_valid_q <= 1'b0;
+            b_id_q <= '0;
+            b_resp_q <= 2'b00;
+            r_active_q <= 1'b0;
+            r_id_q <= '0;
+            r_addr_q <= '0;
+            r_start_q <= '0;
+            r_len_q <= '0;
+            r_left_q <= '0;
+            r_size_q <= '0;
+            r_burst_q <= '0;
+            r_wait_q <= '0;
+            r_valid_q <= 1'b0;
+            r_id_response_q <= '0;
+            r_data_q <= '0;
+            r_resp_q <= 2'b00;
+            r_last_q <= 1'b0;
+        end else begin
+            if (aw_fire) begin
+                w_active_q <= 1'b1;
+                w_id_q <= S_AXI_AWID;
+                w_addr_q <= S_AXI_AWADDR;
+                w_start_q <= S_AXI_AWADDR;
+                w_len_q <= S_AXI_AWLEN;
+                w_left_q <= S_AXI_AWLEN;
+                w_size_q <= S_AXI_AWSIZE;
+                w_burst_q <= S_AXI_AWBURST;
+                w_response_latency_q <= first_access_latency(S_AXI_AWADDR);
+                w_error_q <= !address_in_range(S_AXI_AWADDR);
+                bank_open_q[address_bank(S_AXI_AWADDR)] <= 1'b1;
+                bank_row_q[address_bank(S_AXI_AWADDR)] <= address_row(S_AXI_AWADDR);
+            end
+
+            if (ar_fire) begin
+                r_active_q <= 1'b1;
+                r_id_q <= S_AXI_ARID;
+                r_addr_q <= S_AXI_ARADDR;
+                r_start_q <= S_AXI_ARADDR;
+                r_len_q <= S_AXI_ARLEN;
+                r_left_q <= S_AXI_ARLEN;
+                r_size_q <= S_AXI_ARSIZE;
+                r_burst_q <= S_AXI_ARBURST;
+                r_wait_q <= (first_access_latency(S_AXI_ARADDR) > 0) ?
+                            first_access_latency(S_AXI_ARADDR) - 1'b1 : '0;
+                bank_open_q[address_bank(S_AXI_ARADDR)] <= 1'b1;
+                bank_row_q[address_bank(S_AXI_ARADDR)] <= address_row(S_AXI_ARADDR);
+            end
+
+            if (w_fire) begin
+`ifndef SYNTHESIS
+                if (address_in_range(w_addr_q)) begin
+                    write_old_word = memory_read(w_addr_q);
+                    sparse_mem[word_key(w_addr_q)] = merge_wstrb(
+                        write_old_word, S_AXI_WDATA, S_AXI_WSTRB);
+                end
+`endif
+                if (w_last_expected) begin
+                    w_active_q <= 1'b0;
+                    b_pending_q <= 1'b1;
+                    b_wait_q <= (w_response_latency_q > 0) ?
+                                w_response_latency_q - 1'b1 : '0;
+                    b_id_q <= w_id_q;
+                    b_resp_q <= (w_error_q || !address_in_range(w_addr_q) ||
+                                 (S_AXI_WLAST != 1'b1)) ? 2'b10 : 2'b00;
+                end else begin
+                    w_addr_q <= burst_next_addr(w_addr_q, w_start_q, w_len_q,
+                                                 w_size_q, w_burst_q);
+                    w_left_q <= w_left_q - 1'b1;
+                    w_error_q <= w_error_q || !address_in_range(w_addr_q);
+                end
+            end
+
+            if (b_valid_q && b_fire) begin
+                b_valid_q <= 1'b0;
+            end
+            if (!b_valid_q && b_pending_q) begin
+                if (b_wait_q == 0) begin
+                    b_valid_q <= 1'b1;
+                    b_pending_q <= 1'b0;
+                end else begin
+                    b_wait_q <= b_wait_q - 1'b1;
+                end
+            end
+
+            if (r_valid_q && r_fire) begin
+                r_valid_q <= 1'b0;
+                if (r_last_q) begin
+                    r_active_q <= 1'b0;
+                end else begin
+                    r_addr_q <= burst_next_addr(r_addr_q, r_start_q, r_len_q,
+                                                 r_size_q, r_burst_q);
+                    r_left_q <= r_left_q - 1'b1;
+                    r_wait_q <= (next_beat_latency() > 0) ?
+                                next_beat_latency() - 1'b1 : '0;
+                end
+            end else if (r_active_q && !r_valid_q) begin
+                if (r_wait_q == 0) begin
+                    r_valid_q <= 1'b1;
+                    r_id_response_q <= r_id_q;
+                    r_data_q <= memory_read(r_addr_q);
+                    r_resp_q <= address_in_range(r_addr_q) ? 2'b00 : 2'b11;
+                    r_last_q <= (r_left_q == 0);
+                end else begin
+                    r_wait_q <= r_wait_q - 1'b1;
+                end
+            end
+        end
+    end
+
+    // Attributes are deliberately retained on the port for a protocol-faithful
+    // AXI4-Full target.  This model does not assign cache/QoS policy.
+    wire unused_attrs = &{1'b0, S_AXI_AWLOCK, S_AXI_AWCACHE, S_AXI_AWPROT,
+                          S_AXI_AWQOS, S_AXI_ARLOCK, S_AXI_ARCACHE,
+                          S_AXI_ARPROT, S_AXI_ARQOS};
+
+endmodule

@@ -1,0 +1,309 @@
+`timescale 1ns/1ps
+
+// Stage-one structural integration of the Alkaid RV64 SoC shell and the
+// repository's canonical NPU top.  Command-burst adaptation is intentionally
+// left for the next milestone; see SOC/README.md.
+module npu_rv64_soc_top #(
+    parameter bit ENABLE_DDR_SIM = 1'b0
+) (
+    input  logic clk_i,
+    input  logic reset_n_i,
+    input  logic low_speed_clk_i,
+    input  logic uart0_rxd_i,
+    output logic uart0_txd_o,
+
+    output logic npu_accept_new_cmd_o,
+    output logic npu_core_idle_o,
+    output logic npu_wdt_reset_req_o,
+    output logic npu_irq_done_o,
+    output logic npu_irq_exception_o,
+    output logic npu_irq_error_o
+);
+
+    logic [31:0] unused_gpio0_out;
+    logic [31:0] unused_gpio0_dir;
+    logic [31:0] unused_gpio1_out;
+    logic [31:0] unused_gpio1_dir;
+
+    logic        unused_dvfs_prepare_ack;
+    logic        unused_soft_reset_done;
+    logic        unused_power_down_ack;
+    logic [7:0]  unused_module_clk_active;
+
+    logic [7:0]  ctrl_awid;
+    logic [63:0] ctrl_awaddr;
+    logic [7:0]  ctrl_awlen;
+    logic [2:0]  ctrl_awsize;
+    logic [1:0]  ctrl_awburst;
+    logic        ctrl_awlock;
+    logic [3:0]  ctrl_awcache;
+    logic [2:0]  ctrl_awprot;
+    logic [3:0]  ctrl_awqos;
+    logic        ctrl_awvalid;
+    logic        ctrl_awready;
+    logic [63:0] ctrl_wdata;
+    logic [7:0]  ctrl_wstrb;
+    logic        ctrl_wlast;
+    logic        ctrl_wvalid;
+    logic        ctrl_wready;
+    logic [7:0]  ctrl_bid;
+    logic [1:0]  ctrl_bresp;
+    logic        ctrl_bvalid;
+    logic        ctrl_bready;
+    logic [7:0]  ctrl_arid;
+    logic [63:0] ctrl_araddr;
+    logic [7:0]  ctrl_arlen;
+    logic [2:0]  ctrl_arsize;
+    logic [1:0]  ctrl_arburst;
+    logic        ctrl_arlock;
+    logic [3:0]  ctrl_arcache;
+    logic [2:0]  ctrl_arprot;
+    logic [3:0]  ctrl_arqos;
+    logic        ctrl_arvalid;
+    logic        ctrl_arready;
+    logic [7:0]  ctrl_rid;
+    logic [63:0] ctrl_rdata;
+    logic [1:0]  ctrl_rresp;
+    logic        ctrl_rlast;
+    logic        ctrl_rvalid;
+    logic        ctrl_rready;
+
+    logic [7:0]  dma_awid;
+    logic [39:0] dma_awaddr;
+    logic [7:0]  dma_awlen;
+    logic [2:0]  dma_awsize;
+    logic [1:0]  dma_awburst;
+    logic        dma_awlock;
+    logic [3:0]  dma_awcache;
+    logic [2:0]  dma_awprot;
+    logic [3:0]  dma_awqos;
+    logic        dma_awvalid;
+    logic        dma_awready;
+    logic [63:0] dma_wdata;
+    logic [7:0]  dma_wstrb;
+    logic        dma_wlast;
+    logic        dma_wvalid;
+    logic        dma_wready;
+    logic [7:0]  dma_bid;
+    logic [1:0]  dma_bresp;
+    logic        dma_bvalid;
+    logic        dma_bready;
+    logic [7:0]  dma_arid;
+    logic [39:0] dma_araddr;
+    logic [7:0]  dma_arlen;
+    logic [2:0]  dma_arsize;
+    logic [1:0]  dma_arburst;
+    logic        dma_arlock;
+    logic [3:0]  dma_arcache;
+    logic [2:0]  dma_arprot;
+    logic [3:0]  dma_arqos;
+    logic        dma_arvalid;
+    logic        dma_arready;
+    logic [7:0]  dma_rid;
+    logic [63:0] dma_rdata;
+    logic [1:0]  dma_rresp;
+    logic        dma_rlast;
+    logic        dma_rvalid;
+    logic        dma_rready;
+
+    alkaid_soc_top #(
+        .ENABLE_RV64(1'b1),
+        .ENABLE_NPU_AXI(1'b1),
+        .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .ENABLE_ICACHE(1'b0),
+        .ENABLE_DCACHE(1'b0),
+        .ENABLE_PERIP_TIMER(1'b0),
+        .ENABLE_PERIP_SPI(1'b0),
+        .ENABLE_PERIP_I2C0(1'b0),
+        .ENABLE_PERIP_I2C1(1'b0),
+        .ENABLE_PERIP_UART0(1'b1),
+        .ENABLE_PERIP_UART1(1'b0),
+        .ENABLE_PERIP_GPIO0(1'b0),
+        .ENABLE_PERIP_GPIO1(1'b0)
+    ) u_soc (
+        .clk(clk_i),
+        .rst_n(reset_n_i),
+
+        .NPU_DMA_AXI_AWID(dma_awid),
+        .NPU_DMA_AXI_AWADDR({24'd0, dma_awaddr}),
+        .NPU_DMA_AXI_AWLEN(dma_awlen),
+        .NPU_DMA_AXI_AWSIZE(dma_awsize),
+        .NPU_DMA_AXI_AWBURST(dma_awburst),
+        .NPU_DMA_AXI_AWLOCK(dma_awlock),
+        .NPU_DMA_AXI_AWCACHE(dma_awcache),
+        .NPU_DMA_AXI_AWPROT(dma_awprot),
+        .NPU_DMA_AXI_AWQOS(dma_awqos),
+        .NPU_DMA_AXI_AWVALID(dma_awvalid),
+        .NPU_DMA_AXI_AWREADY(dma_awready),
+        .NPU_DMA_AXI_WDATA(dma_wdata),
+        .NPU_DMA_AXI_WSTRB(dma_wstrb),
+        .NPU_DMA_AXI_WLAST(dma_wlast),
+        .NPU_DMA_AXI_WVALID(dma_wvalid),
+        .NPU_DMA_AXI_WREADY(dma_wready),
+        .NPU_DMA_AXI_BID(dma_bid),
+        .NPU_DMA_AXI_BRESP(dma_bresp),
+        .NPU_DMA_AXI_BVALID(dma_bvalid),
+        .NPU_DMA_AXI_BREADY(dma_bready),
+        .NPU_DMA_AXI_ARID(dma_arid),
+        .NPU_DMA_AXI_ARADDR({24'd0, dma_araddr}),
+        .NPU_DMA_AXI_ARLEN(dma_arlen),
+        .NPU_DMA_AXI_ARSIZE(dma_arsize),
+        .NPU_DMA_AXI_ARBURST(dma_arburst),
+        .NPU_DMA_AXI_ARLOCK(dma_arlock),
+        .NPU_DMA_AXI_ARCACHE(dma_arcache),
+        .NPU_DMA_AXI_ARPROT(dma_arprot),
+        .NPU_DMA_AXI_ARQOS(dma_arqos),
+        .NPU_DMA_AXI_ARVALID(dma_arvalid),
+        .NPU_DMA_AXI_ARREADY(dma_arready),
+        .NPU_DMA_AXI_RID(dma_rid),
+        .NPU_DMA_AXI_RDATA(dma_rdata),
+        .NPU_DMA_AXI_RRESP(dma_rresp),
+        .NPU_DMA_AXI_RLAST(dma_rlast),
+        .NPU_DMA_AXI_RVALID(dma_rvalid),
+        .NPU_DMA_AXI_RREADY(dma_rready),
+
+        .NPU_CTRL_AXI_AWID(ctrl_awid),
+        .NPU_CTRL_AXI_AWADDR(ctrl_awaddr),
+        .NPU_CTRL_AXI_AWLEN(ctrl_awlen),
+        .NPU_CTRL_AXI_AWSIZE(ctrl_awsize),
+        .NPU_CTRL_AXI_AWBURST(ctrl_awburst),
+        .NPU_CTRL_AXI_AWLOCK(ctrl_awlock),
+        .NPU_CTRL_AXI_AWCACHE(ctrl_awcache),
+        .NPU_CTRL_AXI_AWPROT(ctrl_awprot),
+        .NPU_CTRL_AXI_AWQOS(ctrl_awqos),
+        .NPU_CTRL_AXI_AWVALID(ctrl_awvalid),
+        .NPU_CTRL_AXI_AWREADY(ctrl_awready),
+        .NPU_CTRL_AXI_WDATA(ctrl_wdata),
+        .NPU_CTRL_AXI_WSTRB(ctrl_wstrb),
+        .NPU_CTRL_AXI_WLAST(ctrl_wlast),
+        .NPU_CTRL_AXI_WVALID(ctrl_wvalid),
+        .NPU_CTRL_AXI_WREADY(ctrl_wready),
+        .NPU_CTRL_AXI_BID(ctrl_bid),
+        .NPU_CTRL_AXI_BRESP(ctrl_bresp),
+        .NPU_CTRL_AXI_BVALID(ctrl_bvalid),
+        .NPU_CTRL_AXI_BREADY(ctrl_bready),
+        .NPU_CTRL_AXI_ARID(ctrl_arid),
+        .NPU_CTRL_AXI_ARADDR(ctrl_araddr),
+        .NPU_CTRL_AXI_ARLEN(ctrl_arlen),
+        .NPU_CTRL_AXI_ARSIZE(ctrl_arsize),
+        .NPU_CTRL_AXI_ARBURST(ctrl_arburst),
+        .NPU_CTRL_AXI_ARLOCK(ctrl_arlock),
+        .NPU_CTRL_AXI_ARCACHE(ctrl_arcache),
+        .NPU_CTRL_AXI_ARPROT(ctrl_arprot),
+        .NPU_CTRL_AXI_ARQOS(ctrl_arqos),
+        .NPU_CTRL_AXI_ARVALID(ctrl_arvalid),
+        .NPU_CTRL_AXI_ARREADY(ctrl_arready),
+        .NPU_CTRL_AXI_RID(ctrl_rid),
+        .NPU_CTRL_AXI_RDATA(ctrl_rdata),
+        .NPU_CTRL_AXI_RRESP(ctrl_rresp),
+        .NPU_CTRL_AXI_RLAST(ctrl_rlast),
+        .NPU_CTRL_AXI_RVALID(ctrl_rvalid),
+        .NPU_CTRL_AXI_RREADY(ctrl_rready),
+
+        .uart0_rxd_i(uart0_rxd_i),
+        .uart0_txd_o(uart0_txd_o),
+        .gpio0_in_i(32'd0),
+        .gpio0_out_o(unused_gpio0_out),
+        .gpio0_dir_o(unused_gpio0_dir),
+        .gpio1_in_i(32'd0),
+        .gpio1_out_o(unused_gpio1_out),
+        .gpio1_dir_o(unused_gpio1_dir),
+        .low_speed_clk_i(low_speed_clk_i)
+    );
+
+    npu_single_core_top u_npu (
+        .core_clk_i(clk_i),
+        .noc_clk_i(clk_i),
+        .reset_n(reset_n_i),
+        .dvfs_prepare_req_i(1'b0),
+        .dvfs_prepare_ack_o(unused_dvfs_prepare_ack),
+        .soft_reset_req_i(1'b0),
+        .soft_reset_done_o(unused_soft_reset_done),
+        .power_down_req_i(1'b0),
+        .power_down_ack_o(unused_power_down_ack),
+        .accept_new_cmd_o(npu_accept_new_cmd_o),
+        .core_idle_o(npu_core_idle_o),
+        .module_clk_active_o(unused_module_clk_active),
+        .wdt_reset_req_o(npu_wdt_reset_req_o),
+        .irq_done_o(npu_irq_done_o),
+        .irq_exception_o(npu_irq_exception_o),
+        .irq_error_o(npu_irq_error_o),
+
+        .s_axi_awid_i(ctrl_awid),
+        .s_axi_awaddr_i(ctrl_awaddr[23:0]),
+        .s_axi_awlen_i(ctrl_awlen),
+        .s_axi_awsize_i(ctrl_awsize),
+        .s_axi_awburst_i(ctrl_awburst),
+        .s_axi_awlock_i(ctrl_awlock),
+        .s_axi_awcache_i(ctrl_awcache),
+        .s_axi_awprot_i(ctrl_awprot),
+        .s_axi_awqos_i(ctrl_awqos),
+        .s_axi_awvalid_i(ctrl_awvalid),
+        .s_axi_awready_o(ctrl_awready),
+        .s_axi_wdata_i(ctrl_wdata),
+        .s_axi_wstrb_i(ctrl_wstrb),
+        .s_axi_wlast_i(ctrl_wlast),
+        .s_axi_wvalid_i(ctrl_wvalid),
+        .s_axi_wready_o(ctrl_wready),
+        .s_axi_bid_o(ctrl_bid),
+        .s_axi_bresp_o(ctrl_bresp),
+        .s_axi_bvalid_o(ctrl_bvalid),
+        .s_axi_bready_i(ctrl_bready),
+        .s_axi_arid_i(ctrl_arid),
+        .s_axi_araddr_i(ctrl_araddr[23:0]),
+        .s_axi_arlen_i(ctrl_arlen),
+        .s_axi_arsize_i(ctrl_arsize),
+        .s_axi_arburst_i(ctrl_arburst),
+        .s_axi_arlock_i(ctrl_arlock),
+        .s_axi_arcache_i(ctrl_arcache),
+        .s_axi_arprot_i(ctrl_arprot),
+        .s_axi_arqos_i(ctrl_arqos),
+        .s_axi_arvalid_i(ctrl_arvalid),
+        .s_axi_arready_o(ctrl_arready),
+        .s_axi_rid_o(ctrl_rid),
+        .s_axi_rdata_o(ctrl_rdata),
+        .s_axi_rresp_o(ctrl_rresp),
+        .s_axi_rlast_o(ctrl_rlast),
+        .s_axi_rvalid_o(ctrl_rvalid),
+        .s_axi_rready_i(ctrl_rready),
+
+        .m_axi_awid_o(dma_awid),
+        .m_axi_awaddr_o(dma_awaddr),
+        .m_axi_awlen_o(dma_awlen),
+        .m_axi_awsize_o(dma_awsize),
+        .m_axi_awburst_o(dma_awburst),
+        .m_axi_awlock_o(dma_awlock),
+        .m_axi_awcache_o(dma_awcache),
+        .m_axi_awprot_o(dma_awprot),
+        .m_axi_awqos_o(dma_awqos),
+        .m_axi_awvalid_o(dma_awvalid),
+        .m_axi_awready_i(dma_awready),
+        .m_axi_wdata_o(dma_wdata),
+        .m_axi_wstrb_o(dma_wstrb),
+        .m_axi_wlast_o(dma_wlast),
+        .m_axi_wvalid_o(dma_wvalid),
+        .m_axi_wready_i(dma_wready),
+        .m_axi_bid_i(dma_bid),
+        .m_axi_bresp_i(dma_bresp),
+        .m_axi_bvalid_i(dma_bvalid),
+        .m_axi_bready_o(dma_bready),
+        .m_axi_arid_o(dma_arid),
+        .m_axi_araddr_o(dma_araddr),
+        .m_axi_arlen_o(dma_arlen),
+        .m_axi_arsize_o(dma_arsize),
+        .m_axi_arburst_o(dma_arburst),
+        .m_axi_arlock_o(dma_arlock),
+        .m_axi_arcache_o(dma_arcache),
+        .m_axi_arprot_o(dma_arprot),
+        .m_axi_arqos_o(dma_arqos),
+        .m_axi_arvalid_o(dma_arvalid),
+        .m_axi_arready_i(dma_arready),
+        .m_axi_rid_i(dma_rid),
+        .m_axi_rdata_i(dma_rdata),
+        .m_axi_rresp_i(dma_rresp),
+        .m_axi_rlast_i(dma_rlast),
+        .m_axi_rvalid_i(dma_rvalid),
+        .m_axi_rready_o(dma_rready)
+    );
+
+endmodule
