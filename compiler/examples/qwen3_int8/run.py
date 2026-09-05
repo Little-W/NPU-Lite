@@ -348,6 +348,20 @@ class MatmulTemplate:
     columns: int
 
     def constant_image(self, packed_weight: bytes) -> bytes:
+        if self.result.runtime.get("direct_panels"):
+            # Deployment weights retain the Scalar B layout shared by Decode.
+            # Only the current Prefill column block is converted to Direct B.
+            k_tiles = (self.inner + 15) // 16
+            n_tiles = (self.columns + 7) // 8
+            if len(packed_weight) != k_tiles * n_tiles * 128:
+                raise QwenInt8Error("packed Matrix-B weight size is invalid")
+            weight = np.frombuffer(packed_weight, dtype=np.int8).reshape(
+                k_tiles, n_tiles, 16, 8
+            ).transpose(0, 2, 1, 3).reshape(k_tiles * 16, n_tiles * 8)
+            packed_weight = npu_model_compiler.pack_direct_panel_b_values(
+                weight[:self.inner, :self.columns].reshape(-1).tolist(),
+                self.inner, self.columns, "int8",
+            )
         if len(packed_weight) != self.weight_bytes:
             raise QwenInt8Error(
                 f"packed weight uses {len(packed_weight)} bytes; "
@@ -363,13 +377,16 @@ class MatmulTemplate:
 class RelaxMatmulTemplates:
     """Compile and cache static INT8 MatMul command templates through Relax."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, direct_array_enable: bool = True) -> None:
         self._cache: dict[tuple[int, int, int], MatmulTemplate] = {}
+        self.direct_array_enable = direct_array_enable
 
     def get(self, rows: int, inner: int, columns: int) -> MatmulTemplate:
         key = (rows, inner, columns)
         if key not in self._cache:
-            self._cache[key] = self._compile(*key)
+            self._cache[key] = self._compile(
+                *key, direct_array_enable=self.direct_array_enable
+            )
         return self._cache[key]
 
     @staticmethod
@@ -406,21 +423,26 @@ class RelaxMatmulTemplates:
         return descriptions[0]
 
     @staticmethod
-    def _compile(rows: int, inner: int, columns: int) -> MatmulTemplate:
+    def _compile(rows: int, inner: int, columns: int, *,
+                 direct_array_enable: bool = True) -> MatmulTemplate:
         description = RelaxMatmulTemplates._description(rows, inner, columns)
         result = tvm_relax_backend.compile_relax_function(
             description,
             npu_model_compiler.TargetConfig(
                 ddr_bytes=1 << 24,
                 task_entries=8,
+                direct_array_enable=direct_array_enable,
             ),
         )
         candidates = [
             entry
             for entry in result.runtime["memory_plan"]
             if entry["kind"] == "constant"
-            and str(entry["layout"]).startswith("matrix_b:")
-            and entry["shape"] == [inner, columns]
+            and (
+                (str(entry["layout"]).startswith("matrix_b:")
+                 and entry["shape"] == [inner, columns])
+                or entry["layout"] == "direct_panel_b"
+            )
         ]
         if len(candidates) != 1:
             raise QwenInt8Error("compiled MatMul has no unique Matrix-B weight")
@@ -553,8 +575,6 @@ class CModelRuntime:
         if self._closed:
             raise QwenInt8Error("CModel runtime is closed")
         runtime = result.runtime
-        if runtime.get("direct_panels"):
-            raise QwenInt8Error("Qwen templates must not use Direct panels")
         inputs = runtime["inputs"]
         outputs = runtime["outputs"]
         if len(sources) != len(inputs) or not outputs:
@@ -624,8 +644,17 @@ class CModelRuntime:
         model.input_count = len(inputs)
         model.outputs = output_bindings
         model.output_count = len(outputs)
-        model.direct_panels = None
-        model.direct_panel_count = 0
+        panel_rows = runtime.get("direct_panels", [])
+        panels = (_DirectPanel * len(panel_rows))()
+        for index, row in enumerate(panel_rows):
+            for field, _ctype in _DirectPanel._fields_:
+                if field != "reserved":
+                    setattr(panels[index], field,
+                            _DTYPE_CODE[row[field]] if field == "dtype"
+                            else int(row[field]))
+        refs.append(panels)
+        model.direct_panels = panels
+        model.direct_panel_count = len(panel_rows)
         model.batches = batches
         model.batch_count = len(batches)
         for field in (
@@ -755,16 +784,17 @@ class CModelInt8Linear:
         self.linear_calls += 1
         qsource, source_scale = symmetric_int8_per_row(source_f32)
         qweight, weight_scale = symmetric_int8_per_output(weight_f32)
-        packed_weight = pack_matrix_b(qweight.T)
         self.weight_bytes += qweight.nbytes
-        template = self.templates.get(rows, inner, columns)
-        constants = template.constant_image(packed_weight)
-        accumulators = self.runtime.invoke_many(
-            template.result, constants, [qsource]
-        )
-        if len(accumulators) != 1:
-            raise QwenInt8Error("fused Linear returned multiple accumulators")
-        accumulator = accumulators[0]
+        column_block = 64 if rows in (16, 32, 48, 64) else columns
+        blocks = []
+        for start in range(0, columns, column_block):
+            block_weight = qweight[start:start + column_block]
+            template = self.templates.get(rows, inner, block_weight.shape[0])
+            constants = template.constant_image(pack_matrix_b(block_weight.T))
+            blocks.append(self.runtime.invoke(template, constants, qsource))
+            self.matrix_invocations += 1
+            self.command_count += len(template.result.command_image) // 16
+        accumulator = np.concatenate(blocks, axis=1)
         if self.verify:
             expected = qsource.astype(np.int32) @ qweight.astype(np.int32).T
             if not np.array_equal(accumulator, expected):
@@ -773,8 +803,6 @@ class CModelInt8Linear:
                     "NPU MatMul differs from INT32 reference at "
                     f"{mismatch} elements"
                 )
-        self.matrix_invocations += 1
-        self.command_count += len(template.result.command_image) // 16
         return accumulator.astype(np.float32) * (
             source_scale[:, None] * weight_scale[None, :]
         )

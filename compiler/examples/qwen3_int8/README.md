@@ -35,6 +35,8 @@ make qwen3-deploy-package \
 
 离线步骤把模型配置、tokenizer、预排的 INT8 线性层权重、scale 和静态 NPU 命令模板写入部署包。生成结果可复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
 
+Prefill 默认使用 16/32 行、最多 64 列的静态模板，满足条件的块进入 Direct Array；2～16 个有效行选 16 行模板。Decode 的 `M=1` 使用完整输出列的 Scalar 模板。列块输出按原通道的 scale 恢复，K 尾部和不足的行填零。部署包共用一份 Scalar Matrix-B 权重，C++ 在提交当前 Prefill 块前准备 Direct B 常量。更新优化后的模板需要重新导出包；旧包仍按已有完整矩阵模板执行。导出器 `--prefill-columns 0` 可生成完整输出列模板用于对照。
+
 构建并启动完整仿真路径：
 
 ```bash
@@ -53,13 +55,30 @@ make qwen3-chat \
   QWEN3_CHAT_ARGS='--backend rtl_sim --max-new-tokens 1 --max-context-tokens 16'
 ```
 
-该后端通过与 CModel 相同的 C11 驱动提交命令，由 VCS 执行完整 NPU RTL；C++ DPI 仅提供系统内存和进程间控制，不替代 NPU 的命令解析、调度或执行逻辑。RTL 与 DPI C++ 均采用面向本机的最高优化构建：VCS 启用 `+rad`、全核并行和增量编译，生成代码及 DPI 使用 `-O3 -march=native -flto -DNDEBUG`。每轮回答结束后，程序报告精确的 RTL 周期数，并按 100 MHz 换算 NPU 时间；Host C++ 时间会扣除等待 VCS 的墙钟时间，再乘以 500，作为目标 CPU 性能为当前机器 `1/500` 时的软件耗时估计。两部分相加得到估计端到端时间。
+该后端通过与 CModel 相同的 C11 驱动提交命令，由 VCS 执行完整 NPU RTL；C++ DPI 仅提供系统内存和进程间控制，不替代 NPU 的命令解析、调度或执行逻辑。VCS 启用 `+rad`、全核并行编译和增量编译，生成代码及 DPI 使用 `-O3 -march=native -flto -DNDEBUG`。每轮回答结束后，程序报告精确的 RTL 周期数，并按 100 MHz 换算 NPU 时间；Host C++ 时间会扣除等待 VCS 的墙钟时间，再乘以 500，作为目标 CPU 性能为当前机器 `1/500` 时的软件耗时估计。两部分相加得到估计端到端时间。
+
+`VCS_JOBS` / `-j` 只控制编译并行度。运行时多线程使用 VCS FGP，须单独构建并启用：
+
+```bash
+make qwen3-chat-rtl-build QWEN3_RTL_SIM_THREADS=2
+make qwen3-chat QWEN3_RTL_SIM_THREADS=2 \
+  QWEN3_CHAT_ARGS='--backend rtl_sim --max-new-tokens 1 --max-context-tokens 16'
+make qwen3-rtl-sim-benchmark QWEN3_RTL_SIM_THREADS=2
+```
+
+`QWEN3_RTL_SIM_THREADS=2` 请求两个 FGP 工作线程和一个主线程；4 则请求五个核心。FGP 使用独立的 `qwen3_rtl_simv_fgp` 和编译目录，插件按线程配置选择程序；显式的 `QWEN3_RTL_SIMV` 可覆盖选择。设为 0 或不设置时使用原单线程程序。VCS 通过 `single_socket_mode,num_cores` 分配核心，线程数应结合物理核心数和其他进程负载选择；`QWEN3_RTL_SIM_VERBOSE=1` 可显示 VCS 启动诊断。编译后启动的新会话才会使用新配置。
+
+当前 i7-11800H 上，`32×1024×384` Prefill 的单线程、两个和四个 FGP 工作线程分别为 4.22、5.66、5.02 秒；`1×1024×384` Decode 分别为 24.99、32.88、40.78 秒，结果和周期均一致。上述单次矩阵测量未体现多线程加速，因此默认保留单线程；完整记录及统计范围见 [性能记录](../../../docs/performance/qwen3_rtl_sim_20260905.json)。
 
 当前工程的 VCS 安装位于 `almalinux8` LXC 环境，插件会自动在该容器中启动 `simv`。`simv` 的标准输入与交互终端隔离，所有控制请求只通过本地 Socket 传递，因而不得改变对话前端的换行、输入回显或规范输入模式。如容器名或用户不同，可分别设置 `QWEN3_RTL_SIM_LXC_CONTAINER` 和 `QWEN3_RTL_SIM_LXC_USER`。全模型 RTL 仿真的宿主机墙钟时间可能很长；可先运行下列小规模命令测试，核对真实 RTL 写回结果与周期计数：
 
 ```bash
 make qwen3-rtl-sim-test
 ```
+
+仿真控制默认把参数写入、启动、轮询、结果读取放在 VCS 内连续执行，减少 Socket 往返并保持原来的 AXI 事务与 RTL 周期。设 `QWEN3_RTL_SIM_BATCH_CONTROL=0` 可运行逐寄存器控制对照。测试覆盖两种方式的数值、周期、DMA 计数一致性，以及 Direct 的 K 尾部处理。
+
+`make qwen3-rtl-sim-benchmark` 默认测量 `32×1024×384` 的 64 列 Direct 分块。用 `QWEN3_RTL_BENCH_ARGS='--rows 32 --inner 1024 --columns 384 --column-block 0 --scalar'` 测量完整 Scalar 基线；用 `--rows 1 --inner 1024 --columns 384 --column-block 0` 测量 Decode。附加 `--legacy-control` 比较通信开销，`--output /path/report.json` 保存周期、DMA、计算占比与数值核对结果。基准只测一个矩阵，完整 token 还包含其他矩阵及 Host 操作。
 
 `rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。Qwen3 部署包目前只为各线性层生成 Matrix 命令，因此该后端中的 RMSNorm、RoPE、Attention/Softmax、残差加法和 SwiGLU 逐元素部分仍由 Host C++ 执行。
 

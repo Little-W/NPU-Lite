@@ -202,6 +202,22 @@ def binding_record(row: dict[str, object]) -> bytes:
     )
 
 
+def direct_panel_record(row: dict[str, object]) -> bytes:
+    return struct.pack(
+        "<3I5B3x8I",
+        *(int(row[key]) for key in ("m", "n", "k")),
+        {"int8": 1, "int16": 3}[str(row["dtype"])],
+        *(int(row[key]) for key in (
+            "source_base_select", "destination_base_select",
+            "packed_a_base_select", "packed_c_base_select",
+            "source_region_offset", "source_bytes",
+            "destination_region_offset", "destination_bytes",
+            "packed_a_region_offset", "packed_a_bytes",
+            "packed_c_region_offset", "packed_c_bytes",
+        )),
+    )
+
+
 def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int, int]:
     result = template.result
     runtime = result.runtime
@@ -264,7 +280,7 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
         int(runtime["base_mul_rows"]),
         int(runtime["base_mul_cols"]),
         *regions,
-        0,
+        len(runtime.get("direct_panels", [])),
         0,
     )
     writer.pad()
@@ -287,6 +303,9 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
     writer.pad()
     for offset, value in patches:
         writer.stream.write(struct.pack("<IB3x", offset, value))
+    writer.pad()
+    for row in runtime.get("direct_panels", []):
+        writer.stream.write(direct_panel_record(row))
     writer.pad()
     return start, writer.tell() - start
 
@@ -343,11 +362,18 @@ def export_package(args: argparse.Namespace) -> None:
 
     shapes = template_shapes(config, args.vocab_chunk)
     template_cache = RelaxMatmulTemplates()
-    templates = [
-        template_cache.get(rows, inner, columns)
-        for rows in (1, args.prefill_rows)
-        for inner, columns in shapes
-    ]
+    # Keep Decode's complete matrix-vector template.  Prefill uses bounded
+    # output-column blocks so packed A/B/C fit the existing Direct L1 plan.
+    keys = {(1, inner, columns) for inner, columns in shapes}
+    prefill_row_counts = {args.prefill_rows}
+    if args.prefill_columns and args.prefill_rows == 32:
+        prefill_row_counts.add(16)
+    for inner, columns in shapes:
+        for start in range(0, columns, args.prefill_columns or columns):
+            for rows in prefill_row_counts:
+                keys.add((rows, inner,
+                          min(args.prefill_columns or columns, columns - start)))
+    templates = [template_cache.get(*key) for key in sorted(keys)]
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))
@@ -519,6 +545,7 @@ def export_package(args: argparse.Namespace) -> None:
             template_table_offset,
             byte_tokens_offset,
         )
+        struct.pack_into("<I", header, 152, args.prefill_columns)
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(tensor_records))
         writer.write_at(vocab_table_offset, b"".join(vocab_offsets))
@@ -543,10 +570,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     parser.add_argument("--prefill-rows", type=int, default=32)
+    parser.add_argument("--prefill-columns", type=int, default=64,
+                        help="Prefill column block: 16, 32, 64; 0 disables blocking")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
     if args.prefill_rows < 1 or args.prefill_rows > 32:
         parser.error("--prefill-rows must be in 1..32")
+    if args.prefill_columns not in (0, 16, 32, 64):
+        parser.error("--prefill-columns must be 0, 16, 32, or 64")
+    if args.prefill_rows == 1 and args.prefill_columns:
+        parser.error("--prefill-rows 1 requires --prefill-columns 0")
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:
         parser.error("--vocab-chunk must be an 8-element multiple in 8..4096")
     return args

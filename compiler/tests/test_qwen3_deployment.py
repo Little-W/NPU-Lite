@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from compiler.examples.qwen3_int8.export_deployment import (
+    MAGIC, PackageWriter, tensor_record, write_template,
+)
+from compiler.examples.qwen3_int8.run import (
+    RelaxMatmulTemplates, _build_cmodel_library, pack_matrix_b,
+)
+from compiler.tests.test_qwen3_int8 import TVM_IMPORT_ERROR
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_linear_fixture(path: Path, *, column_block: int, direct: bool) -> None:
+    """A real package with Qwen's profile and one small, irregular linear layer."""
+    inner, columns, rows = 19, 72, 32
+    templates = RelaxMatmulTemplates(direct_array_enable=direct)
+    keys = {(1, inner, columns)}
+    for start in range(0, columns, column_block or columns):
+        for template_rows in ((16, rows) if column_block else (rows,)):
+            keys.add((template_rows, inner, min(column_block or columns, columns - start)))
+    programs = [templates.get(*key) for key in sorted(keys)]
+    writer = PackageWriter(path)
+    try:
+        writer.reserve(192)
+        tensors = writer.reserve(2 * 112)
+        vocab = writer.reserve(151936 * 16)
+        indexes = writer.reserve(len(programs) * 32)
+        byte_ids = writer.reserve(256 * 4)
+        index_rows = []
+        for program in programs:
+            offset, count = write_template(writer, program)
+            index_rows.append(struct.pack("<4I2Q", program.rows, program.inner,
+                                          program.columns, 0, offset, count))
+        writer.pad()
+        weight_offset = writer.tell()
+        weight = (np.arange(inner * columns) % 23 - 11).astype(np.int8).reshape(inner, columns)
+        packed = pack_matrix_b(weight)
+        writer.stream.write(packed)
+        writer.pad()
+        scale_offset = writer.tell()
+        scales = np.linspace(0.01, 0.5, columns, dtype="<f4").tobytes()
+        writer.stream.write(scales)
+        writer.write_at(tensors, tensor_record("test.weight", 2, (columns, inner),
+                                              weight_offset, len(packed)) +
+                        tensor_record("test.weight:scale", 3, (columns,),
+                                      scale_offset, len(scales)))
+        writer.write_at(indexes, b"".join(index_rows))
+        header = bytearray(192)
+        header[:8] = MAGIC
+        struct.pack_into("<IIQ", header, 8, 192, 64, writer.tell())
+        struct.pack_into("<10I", header, 24, 1024, 3072, 28, 16, 8, 128,
+                         151936, 0, 4096, rows)
+        struct.pack_into("<f", header, 64, 1e-6)
+        struct.pack_into("<d", header, 72, 1e6)
+        struct.pack_into("<8I", header, 80, 151643, 151645, 151644, 151645,
+                         2, 151936, 0, len(programs))
+        struct.pack_into("<5Q", header, 112, tensors, vocab, 0, indexes, byte_ids)
+        struct.pack_into("<I", header, 152, column_block)
+        writer.write_at(0, header)
+    finally:
+        writer.close()
+
+
+@unittest.skipIf(TVM_IMPORT_ERROR is not None or shutil.which("c++") is None,
+                 "TVM and C++ are required")
+class Qwen3DeploymentTests(unittest.TestCase):
+    def test_native_package_column_blocks_and_legacy_scalar(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            library = directory / "libqwen3_cmodel.so"
+            _build_cmodel_library(library)
+            binary = directory / "linear_runner"
+            subprocess.run([
+                "c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-DQWEN3_CMODEL_PLATFORM", f"-I{ROOT / 'driver/include'}",
+                str(Path(__file__).with_name("qwen3_linear_runtime_runner.cpp")),
+                str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
+            ], check=True, capture_output=True, text=True)
+            for column_block, direct in ((64, True), (64, False), (0, False)):
+                with self.subTest(column_block=column_block, direct=direct):
+                    package = directory / "fixture.npu"
+                    write_linear_fixture(package, column_block=column_block, direct=direct)
+                    result = subprocess.run([str(binary), str(package), "cmodel"],
+                                            check=True, capture_output=True, text=True,
+                                            timeout=90, env={**os.environ, "OMP_NUM_THREADS": "1"})
+                    self.assertIn("QWEN3_NATIVE_LINEAR PASS", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

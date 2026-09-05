@@ -138,6 +138,7 @@ struct Config {
   std::uint32_t vocab_size = 0;
   std::uint32_t vocab_chunk = 0;
   std::uint32_t prefill_rows = 0;
+  std::uint32_t prefill_columns = 0;
   float epsilon = 0.0F;
   double rope_theta = 0.0;
   std::array<std::uint32_t, 2> stop_ids{};
@@ -185,6 +186,7 @@ struct TemplateView {
   std::vector<npu_tvm_runtime_batch_t> batches;
   std::vector<Segment> segments;
   std::vector<Patch> patches;
+  std::vector<npu_tvm_runtime_direct_panel_t> direct_panels;
   npu_tvm_runtime_model_t model{};
 };
 
@@ -212,6 +214,7 @@ public:
     const std::uint32_t reserved_linear_quantization = u32(header, 52);
     config_.vocab_chunk = u32(header, 56);
     config_.prefill_rows = u32(header, 60);
+    config_.prefill_columns = u32(header, 152);
     config_.epsilon = load_scalar<float>(header + 64);
     config_.rope_theta = load_scalar<double>(header + 72);
     config_.stop_ids = {u32(header, 80), u32(header, 84)};
@@ -306,6 +309,9 @@ private:
         config_.kv_head_count != 8 || config_.head_dim != 128 ||
         config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
         reserved_linear_quantization != 0U || config_.prefill_rows == 0 ||
+        (config_.prefill_columns != 0 && config_.prefill_columns != 16 &&
+         config_.prefill_columns != 32 && config_.prefill_columns != 64) ||
+        (config_.prefill_rows == 1 && config_.prefill_columns != 0) ||
         config_.prefill_rows > 32 || !(config_.epsilon > 0.0F) ||
         !(config_.rope_theta > 1.0)) {
       fail("deployment package does not match the supported Qwen3 profile");
@@ -408,6 +414,7 @@ private:
       const std::uint32_t batch_count = u32(header, 44);
       const std::uint32_t segment_count = u32(header, 48);
       const std::uint32_t patch_count = u32(header, 52);
+      const std::uint32_t panel_count = u32(header, 120);
       std::uint64_t cursor = aligned(block_offset + kTemplateHeaderBytes);
       const std::uint8_t *commands = file_.at(cursor, command_count * 16ULL);
       cursor = aligned(cursor + command_count * 16ULL);
@@ -452,8 +459,38 @@ private:
             Patch{u32(patches, item * 8U), patches[item * 8U + 4U]});
       }
       cursor = aligned(cursor + patch_count * 8ULL);
+      const std::uint8_t *panels = file_.at(cursor, panel_count * 52ULL);
+      for (std::uint32_t item = 0; item < panel_count; ++item) {
+        const std::uint8_t *row = panels + item * 52U;
+        npu_tvm_runtime_direct_panel_t panel{};
+        panel.m = u32(row, 0);
+        panel.n = u32(row, 4);
+        panel.k = u32(row, 8);
+        panel.dtype = row[12];
+        panel.source_base_select = row[13];
+        panel.destination_base_select = row[14];
+        panel.packed_a_base_select = row[15];
+        panel.packed_c_base_select = row[16];
+        panel.source_region_offset = u32(row, 20);
+        panel.source_bytes = u32(row, 24);
+        panel.destination_region_offset = u32(row, 28);
+        panel.destination_bytes = u32(row, 32);
+        panel.packed_a_region_offset = u32(row, 36);
+        panel.packed_a_bytes = u32(row, 40);
+        panel.packed_c_region_offset = u32(row, 44);
+        panel.packed_c_bytes = u32(row, 48);
+        if (panel.m != value.rows || panel.n != value.columns ||
+            panel.k != value.inner || panel.dtype != NPU_DRV_DTYPE_INT8 ||
+            panel.m < 16 || panel.m > 64 || panel.m % 16 != 0 ||
+            panel.n < 16 || panel.n > 64 || panel.n % 16 != 0 || panel.k == 0) {
+          fail("deployment Direct panel does not match its matrix template");
+        }
+        value.direct_panels.push_back(panel);
+      }
+      cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
           reserved_linear_quantization != 0U ||
+          u32(header, 124) != 0U || panel_count > 1U ||
           value.inputs.size() != 1U || value.outputs.size() != 1U ||
           value.segments.size() != 1U) {
         fail("deployment package contains an invalid NPU template");
@@ -475,8 +512,7 @@ private:
       value.model.input_count = input_count;
       value.model.outputs = value.outputs.data();
       value.model.output_count = output_count;
-      value.model.direct_panels = nullptr;
-      value.model.direct_panel_count = 0;
+      value.model.direct_panel_count = panel_count;
       value.model.batches = value.batches.data();
       value.model.batch_count = batch_count;
       value.model.l1_base = u32(header, 56);
@@ -500,6 +536,7 @@ private:
       stored.model.inputs = stored.inputs.data();
       stored.model.outputs = stored.outputs.data();
       stored.model.batches = stored.batches.data();
+      stored.model.direct_panels = stored.direct_panels.data();
     }
   }
 
@@ -869,6 +906,7 @@ public:
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
     if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
+        weight.bytes != ((inner + 15U) / 16U) * ((columns + 7U) / 8U) * 128U ||
         scale.rank != 1U || scale.shape[0] != columns ||
         scale.bytes != columns * sizeof(float)) {
       fail("linear tensor dimensions do not match the deployment package");
@@ -881,20 +919,31 @@ public:
           remaining == 1 ? 1
                          : std::min<std::size_t>(
                                remaining, package_.config().prefill_rows);
-      const std::size_t template_rows =
+      std::size_t template_rows =
           active_rows == 1 ? 1 : package_.config().prefill_rows;
-      TemplateView &program = package_.matrix_template(
-          template_rows, static_cast<std::uint32_t>(inner),
-          static_cast<std::uint32_t>(columns));
+      if (active_rows > 1 && active_rows <= 16 &&
+          package_.config().prefill_columns != 0 && template_rows == 32) {
+        template_rows = 16;
+      }
       std::vector<std::int8_t> quantized;
       std::vector<float> activation_scales;
       quantize_source(source, rows, row_start, active_rows, inner,
                       template_rows, quantized, activation_scales);
       if (use_npu_) {
-        execute_npu(weight_name, program, weight, scale, quantized,
-                    activation_scales, active_rows, result, row_start);
+        const std::size_t column_block =
+            template_rows > 1 && package_.config().prefill_columns != 0
+                ? package_.config().prefill_columns : columns;
+        for (std::size_t column_start = 0; column_start < columns;
+             column_start += column_block) {
+          TemplateView &program = package_.matrix_template(
+              template_rows, static_cast<std::uint32_t>(inner),
+              static_cast<std::uint32_t>(std::min(column_block, columns - column_start)));
+          execute_npu(weight_name, program, weight, scale, quantized,
+                      activation_scales, active_rows, result, row_start,
+                      column_start);
+        }
       } else {
-        execute_cpu(weight_name, program, weight, scale, quantized,
+        execute_cpu(weight_name, weight, scale, quantized,
                     activation_scales, active_rows, result, row_start);
       }
       row_start += active_rows;
@@ -944,7 +993,6 @@ private:
   };
 
   const CpuWeight &cpu_weight(const std::string &name,
-                              const TemplateView &program,
                               const TensorView &weight) {
     const auto cached = cpu_weights_.find(name);
     if (cached != cpu_weights_.end()) {
@@ -952,10 +1000,6 @@ private:
     }
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
-    if (program.segments.size() != 1U ||
-        program.segments.front().bytes != weight.bytes) {
-      fail("NPU template weight segment does not match the packed weight");
-    }
     CpuWeight unpacked;
     unpacked.values.resize(columns * inner);
 #ifdef _OPENMP
@@ -975,7 +1019,7 @@ private:
   }
 
   void execute_cpu(const std::string &weight_name,
-                   const TemplateView &program, const TensorView &weight,
+                   const TensorView &weight,
                    const TensorView &scale,
                    const std::vector<std::int8_t> &input,
                    const std::vector<float> &activation_scales,
@@ -984,7 +1028,7 @@ private:
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
     const float *weight_scales = reinterpret_cast<const float *>(scale.data);
-    const CpuWeight &unpacked = cpu_weight(weight_name, program, weight);
+    const CpuWeight &unpacked = cpu_weight(weight_name, weight);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
@@ -1017,15 +1061,38 @@ private:
                    const std::vector<std::int8_t> &input,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
-                   std::size_t result_row) {
+                   std::size_t result_row, std::size_t column_start) {
     std::vector<std::uint8_t> constants(program.constant_bytes, 0);
     const Segment segment = program.segments.front();
     if (segment.offset > constants.size() ||
         segment.bytes > constants.size() - segment.offset ||
-        segment.bytes != weight.bytes) {
+        column_start > weight.shape[0] ||
+        program.columns > weight.shape[0] - column_start) {
       fail("packed weight size does not match the NPU template");
     }
-    std::memcpy(constants.data() + segment.offset, weight.data, segment.bytes);
+    const bool direct = !program.direct_panels.empty();
+    const std::size_t expected_bytes = direct
+        ? ((program.inner + 3ULL) / 4) * program.columns * 4
+        : ((program.inner + 15ULL) / 16) * ((program.columns + 7ULL) / 8) * 128;
+    if (segment.bytes != expected_bytes) {
+      fail("NPU weight segment does not match its execution layout");
+    }
+    if (!direct && column_start == 0 && program.columns == weight.shape[0] &&
+        segment.bytes == weight.bytes) {
+      std::memcpy(constants.data() + segment.offset, weight.data, segment.bytes);
+    } else {
+      for (std::size_t k = 0; k < program.inner; ++k) {
+        for (std::size_t n = 0; n < program.columns; ++n) {
+          const std::size_t offset = direct
+              ? ((n / 16) * ((program.inner + 3ULL) / 4) + k / 4) * 64
+                    + (k % 4) * 16 + n % 16
+              : (((k / 16) * ((program.columns + 7ULL) / 8) + n / 8) * 16
+                    + k % 16) * 8 + n % 8;
+          constants[segment.offset + offset] = static_cast<std::uint8_t>(
+              packed_value(weight.data, weight.shape[0], k, column_start + n));
+        }
+      }
+    }
     for (const Patch patch : program.patches) {
       if (patch.offset >= constants.size()) {
         fail("NPU constant patch is outside the constant image");
@@ -1063,10 +1130,10 @@ private:
     const std::size_t columns = weight.shape[0];
     const float *weight_scales = reinterpret_cast<const float *>(scale.data);
     for (std::size_t row = 0; row < active_rows; ++row) {
-      for (std::size_t column = 0; column < columns; ++column) {
-        result[(result_row + row) * columns + column] =
-            static_cast<float>(output[row * columns + column]) *
-            activation_scales[row] * weight_scales[column];
+      for (std::size_t column = 0; column < program.columns; ++column) {
+        result[(result_row + row) * columns + column_start + column] =
+            static_cast<float>(output[row * program.columns + column]) *
+            activation_scales[row] * weight_scales[column_start + column];
       }
     }
   }

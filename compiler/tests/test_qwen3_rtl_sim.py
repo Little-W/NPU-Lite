@@ -40,6 +40,28 @@ CMODEL_LIBRARY = os.environ.get("QWEN3_CMODEL_LIBRARY")
     "set QWEN3_RTL_SIM_LIBRARY and QWEN3_CMODEL_LIBRARY to run RTL simulation",
 )
 class Qwen3RtlSimTests(unittest.TestCase):
+    def test_batched_control_preserves_rtl_cycles_and_reduces_exchanges(self) -> None:
+        from benchmark_rtl_sim import benchmark
+
+        legacy = benchmark(1, 32, 16, 0, direct=False, batch_control=False)
+        batched = benchmark(1, 32, 16, 0, direct=False, batch_control=True)
+        for key in ("cycles", "dma_read_bytes", "dma_write_bytes",
+                    "dma_busy_cycles", "matrix_busy_cycles", "scalar_issue_cycles"):
+            self.assertEqual(legacy[key], batched[key], key)
+        self.assertLess(batched["control_exchanges"], legacy["control_exchanges"] / 2)
+        self.assertGreater(batched["scalar_issue_cycles"], 0)
+        print(f"QWEN3_CONTROL legacy={legacy['control_exchanges']} "
+              f"batched={batched['control_exchanges']} cycles={batched['cycles']}")
+
+    def test_direct_prefill_k_tail_runs_through_rtl(self) -> None:
+        from benchmark_rtl_sim import benchmark
+
+        result = benchmark(16, 19, 32, 32, direct=True, batch_control=True)
+        self.assertEqual(result["direct_commands"], 2)
+        self.assertEqual(result["direct_compute_cycles"], 10)
+        self.assertEqual(result["scalar_issue_cycles"], 0)
+        self.assertAlmostEqual(result["direct_multiply_slot_utilization"], 19 / 20)
+
     def test_vcs_process_does_not_modify_terminal_mode(self) -> None:
         script = """
 import ctypes

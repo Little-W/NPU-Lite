@@ -682,7 +682,7 @@ L1BUF 的四个普通客户端固定为 AXI Slave Frontend、DMA、Matrix-Vector
 
 | 硬件项 | 具体设计 | 直接用途 |
 | --- | --- | --- |
-| Direct Matrix Array | `DIRECT_GEMM` 固定使用 16×16 PE 阵列；每条命令的 M、N 固定为 16，K 取 1～16384 | 对齐的 INT8/INT16 GEMM |
+| Direct Matrix Array | `DIRECT_GEMM` 固定使用 16×16 PE 阵列，每 PE 含四个基础字节乘法器，全阵列共 1024 个；INT8 与 INT16 的输出 PE 规模相同；每条命令的 M、N 固定为 16，K 取 1～16384 | 对齐的 INT8/INT16 GEMM |
 | Direct 累加 | INT8 每 PE 每步处理 4 组 8-bit 乘法；INT16 每步处理 1 组 16-bit 乘法；均使用 signed48 局部和并显式饱和为 INT32 | 保持 Direct Array 的数值边界明确 |
 | Scalar Matrix | `GEMM`、`BMM` 和部分和类操作由逐元素 Scalar 流程执行；乘法请求进入独立 Scalar Matrix MAC | 非 Direct 形状、带部分和或整数后处理的 Matrix 任务 |
 | Scalar Matrix MAC | 4 个 group，每组 4 个直接 INT8×INT8 基础乘法器；只接收 Scalar Matrix 请求 | 标量矩阵乘加 |
@@ -1341,7 +1341,7 @@ Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`C
 | DMA Copy | 源/目的 `AREF28`、20-bit count、目标格式 | count 为 1～1048575；Copy ND 与 Copy 1D 均为连续范围 |
 | DMA Fill/转置/Pack/Split | 目的 AREF 与 count/立即数，或源/目的 AREF 与二维/分段字段 | 转置只处理连续二维数组；段数、段字节数、段间隔均为 8-bit 非零字段 |
 | Scalar Matrix | A/B/C `LREF14`、可选 bias `LREF12`、M/N/K、C 格式、右移位 | A/B 为 INT8 或 INT16；B 使用固定 `KT=16`、`NT=8` tile 排布 |
-| Direct Matrix | A/B/C `LREF14`、M/N/K 减一编码、C 累加使能 | M/N 固定为 16，K≤511，地址 64B 对齐，`[16:1]` 为 0 |
+| Direct Matrix | A/B/C `LREF14`、M/N 减一编码、14-bit K 减一编码、C 累加使能 | M/N 固定为 16，K 为 1～16384，地址 64B 对齐，`[11:1]` 为 0 |
 | Integer Vector | 源/目的 LREF、rows、length、广播或比较/立即数控制 | 只覆盖已定义的十个整数操作 |
 | Complex | 源、辅助或参数 LREF、目的 LREF、rows、length、函数/Norm/统计/缩放字段 | 任务在内部 FP32 执行，软件可见输入输出保持整数 |
 

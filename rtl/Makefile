@@ -47,6 +47,8 @@ TVM_LD_LIBRARY_PATH := $(PROJECT_ROOT)/.work/tvm_build/lib
 QWEN3_RTL_SIM_GEN ?= $(PROJECT_ROOT)/.work/qwen3_int8/rtl_sim_gen
 QWEN3_RTL_SIM_LIB ?= $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_rtl_sim.so
 QWEN3_RTL_SIMV ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv
+QWEN3_RTL_SIMV_FGP ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv_fgp
+QWEN3_RTL_SIM_GEN_FGP ?= $(PROJECT_ROOT)/.work/qwen3_int8/rtl_sim_gen_fgp
 QWEN3_RTL_SIM_PROTOCOL := \
 	../compiler/examples/qwen3_int8/qwen3_rtl_sim_protocol.hpp
 QWEN3_RTL_SIM_BRIDGE := \
@@ -160,17 +162,20 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	tvm-model-lstm-e2e \
 	tvm-model-cnn-e2e \
 	tvm-models-e2e \
-	qwen3-rtl-sim-plugin \
+	qwen3-rtl-sim-plugin qwen3-rtl-sim-fgp \
 	multiwidth-reuse-test test clean
 
 all: test
 
-$(QWEN3_RTL_SIMV): $(RTL_SRCS) \
+$(QWEN3_RTL_SIMV_FGP): QWEN3_RTL_SIM_GEN := $(QWEN3_RTL_SIM_GEN_FGP)
+$(QWEN3_RTL_SIMV_FGP): VCS_RTL_SIM_EXTRA_FLAGS := -fgp
+
+$(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIMV_FGP): $(RTL_SRCS) \
 		tb/npu_rtl_dpi_axi_memory.sv tb/npu_rtl_runtime_wrapper.sv \
 		tb/tb_qwen3_rtl_sim_vcs.sv $(QWEN3_RTL_SIM_BRIDGE) \
 		$(QWEN3_RTL_SIM_PROTOCOL)
 	mkdir -p $(QWEN3_RTL_SIM_GEN)
-	cd $(QWEN3_RTL_SIM_GEN) && $(VCS) $(VCS_RTL_SIM_FLAGS) \
+	cd $(QWEN3_RTL_SIM_GEN) && $(VCS) $(VCS_RTL_SIM_FLAGS) $(VCS_RTL_SIM_EXTRA_FLAGS) \
 		+incdir+$(abspath .) \
 		+incdir+$(abspath control) \
 		+incdir+$(abspath memory) \
@@ -182,7 +187,7 @@ $(QWEN3_RTL_SIMV): $(RTL_SRCS) \
 		$(abspath tb/npu_rtl_runtime_wrapper.sv) \
 		$(abspath tb/tb_qwen3_rtl_sim_vcs.sv) \
 		$(abspath $(QWEN3_RTL_SIM_BRIDGE)) \
-		-o $(QWEN3_RTL_SIMV)
+		-o $@
 
 $(QWEN3_RTL_SIM_LIB): \
 		$(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIM_PLATFORM) \
@@ -196,6 +201,8 @@ $(QWEN3_RTL_SIM_LIB): \
 		-pthread -o $(QWEN3_RTL_SIM_LIB)
 
 qwen3-rtl-sim-plugin: $(QWEN3_RTL_SIMV) $(QWEN3_RTL_SIM_LIB)
+
+qwen3-rtl-sim-fgp: $(QWEN3_RTL_SIMV_FGP) $(QWEN3_RTL_SIM_LIB)
 
 ram-attribute-check:
 	! rg -n '\(\*[[:space:]]*ram_style' --glob '*.sv' .

@@ -129,14 +129,39 @@ public:
   }
   std::uint64_t memory_reads() const { return memory_reads_; }
   std::uint64_t memory_writes() const { return memory_writes_; }
+  std::uint64_t exchanges() const { return exchanges_; }
   std::uint64_t last_query() const { return last_query_; }
   std::uint64_t last_query_argument() const { return last_query_argument_; }
   std::uint64_t last_query_snapshot() const { return debug_snapshot_; }
   std::uint64_t last_task_error() const { return last_task_error_; }
   std::uint64_t last_submit_error() const { return last_submit_error_; }
   bool protocol_error() const { return (debug_snapshot_ & (1U << 18U)) != 0U; }
+  std::uint64_t profile(std::uint32_t selector) {
+    qwen3::rtl_sim::Request request;
+    request.operation = static_cast<std::uint32_t>(qwen3::rtl_sim::Operation::kProfile);
+    request.address = selector;
+    return exchange(request).value;
+  }
 
 private:
+  static unsigned int simulation_threads() {
+    const char *encoded = std::getenv("QWEN3_RTL_SIM_THREADS");
+    if (encoded == nullptr || encoded[0] == '\0') {
+      return 0U;
+    }
+    unsigned int value = 0U;
+    for (const char *digit = encoded; *digit != '\0'; ++digit) {
+      if (*digit < '0' || *digit > '9' || value > 1024U) {
+        fail("QWEN3_RTL_SIM_THREADS must be an integer in 0..1024");
+      }
+      value = value * 10U + static_cast<unsigned int>(*digit - '0');
+    }
+    if (value > 1024U) {
+      fail("QWEN3_RTL_SIM_THREADS must be an integer in 0..1024");
+    }
+    return value;
+  }
+
   static std::uint32_t task_poll_limit() {
     const char *encoded = std::getenv("QWEN3_RTL_SIM_TASK_POLL_LIMIT");
     if (encoded == nullptr || encoded[0] == '\0') {
@@ -164,7 +189,8 @@ private:
     if (separator == std::string::npos) {
       fail("qwen3_chat executable path has no parent directory");
     }
-    return path.substr(0, separator + 1U) + "qwen3_rtl_simv";
+    return path.substr(0, separator + 1U) +
+           (simulation_threads() == 0U ? "qwen3_rtl_simv" : "qwen3_rtl_simv_fgp");
   }
 
   static std::string simulator_path() {
@@ -200,6 +226,11 @@ private:
   }
 
   void start_simulator() {
+    const unsigned int threads = simulation_threads();
+    // Explicit socket/core allocation avoids rejecting an otherwise idle host
+    // because the preceding model import briefly loaded every core.
+    const std::string thread_option =
+        "-fgp=single_socket_mode,num_cores:" + std::to_string(threads + 1U);
     const std::string simulator = simulator_path();
     const std::string directory_template =
         parent_directory(simulator) + "/rtl_sim_runtime_XXXXXX";
@@ -285,7 +316,8 @@ private:
               socket_environment.c_str(), "--set-var",
               memory_environment.c_str(), "--", "/usr/sbin/runuser", "-u",
               user.c_str(), "--", simulator.c_str(), "+vcs+lic+wait",
-              "+vcs+initreg+0", static_cast<char *>(nullptr));
+              "+vcs+initreg+0", threads == 0U ? nullptr : thread_option.c_str(),
+              static_cast<char *>(nullptr));
       _exit(127);
     }
 
@@ -393,6 +425,7 @@ private:
     }
     const auto start = Clock::now();
     qwen3::rtl_sim::Response response;
+    ++exchanges_;
     const bool transferred =
         transfer_all(control_socket_, &request, sizeof(request), true) &&
         transfer_all(control_socket_, &response, sizeof(response), false);
@@ -478,6 +511,20 @@ private:
         operation > NPU_DRV_CTL_FENCE) {
       fail("invalid VCS RTL control request");
     }
+    const char *batch_control = std::getenv("QWEN3_RTL_SIM_BATCH_CONTROL");
+    if (batch_control == nullptr || std::strcmp(batch_control, "0") != 0) {
+      qwen3::rtl_sim::Request request;
+      request.operation = static_cast<std::uint32_t>(
+          qwen3::rtl_sim::Operation::kControl);
+      request.address = operation;
+      request.value = argument0;
+      request.beat_count = 2;
+      request.beats[0] = argument1;
+      request.beats[1] = kControlPollLimit;
+      *result = exchange(request).value;
+      record_query(operation, argument0, argument1, *result);
+      return;
+    }
     write64(kCtlArg0, argument0);
     write64(kCtlArg1, argument1);
     write64(kCtlStart, operation);
@@ -488,20 +535,25 @@ private:
           fail("VCS RTL control request returned a failure status");
         }
         *result = read64(kCtlResult);
-        if (operation == NPU_DRV_CTL_QUERY) {
-          last_query_ = *result;
-          last_query_argument_ = argument0 | (argument1 << 32U);
-          if (argument1 == NPU_DRV_QUERY_STATUS &&
-              (*result & 0x0fU) == NPU_DRV_TASK_TERMINAL &&
-              ((*result >> 4U) & 0xffU) != 0U) {
-            last_task_error_ = *result;
-          }
-        }
+        record_query(operation, argument0, argument1, *result);
         return;
       }
       tick();
     }
     fail("VCS RTL control request timed out");
+  }
+
+  void record_query(std::uint8_t operation, std::uint64_t argument0,
+                    std::uint64_t argument1, std::uint64_t result) {
+    if (operation == NPU_DRV_CTL_QUERY) {
+      last_query_ = result;
+      last_query_argument_ = argument0 | (argument1 << 32U);
+      if (argument1 == NPU_DRV_QUERY_STATUS &&
+          (result & 0x0fU) == NPU_DRV_TASK_TERMINAL &&
+          ((result >> 4U) & 0xffU) != 0U) {
+        last_task_error_ = result;
+      }
+    }
   }
 
   static RtlPlatform &instance(void *context) {
@@ -649,6 +701,7 @@ private:
   npu_driver_t driver_{};
   std::uint64_t cycles_ = 0;
   std::uint64_t simulation_nanoseconds_ = 0;
+  std::uint64_t exchanges_ = 0;
   std::uint64_t memory_reads_ = 0;
   std::uint64_t memory_writes_ = 0;
   std::uint64_t debug_snapshot_ = 0;
@@ -701,6 +754,19 @@ extern "C" std::uint64_t qwen3_rtl_sim_memory_reads() {
 
 extern "C" std::uint64_t qwen3_rtl_sim_memory_writes() {
   return g_platform == nullptr ? 0U : g_platform->memory_writes();
+}
+
+extern "C" std::uint64_t qwen3_rtl_sim_exchanges() {
+  return g_platform == nullptr ? 0U : g_platform->exchanges();
+}
+
+extern "C" std::uint64_t qwen3_rtl_sim_profile(std::uint32_t selector) {
+  try {
+    return g_platform == nullptr ? 0U : g_platform->profile(selector);
+  } catch (const std::exception &error) {
+    g_last_error = error.what();
+    return 0U;
+  }
 }
 
 extern "C" std::uint64_t qwen3_rtl_sim_last_query() {

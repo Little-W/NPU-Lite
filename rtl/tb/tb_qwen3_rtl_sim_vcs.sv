@@ -6,6 +6,8 @@ module tb_qwen3_rtl_sim_vcs;
     localparam int unsigned OP_FIXED_BURST = 3;
     localparam int unsigned OP_TICK = 4;
     localparam int unsigned OP_EXIT = 5;
+    localparam int unsigned OP_CONTROL = 6;
+    localparam int unsigned OP_PROFILE = 7;
     localparam logic [23:0] CORE_CONTROL = 24'h000040;
 
     import "DPI-C" function int qwen3_vcs_bridge_init();
@@ -83,6 +85,28 @@ module tb_qwen3_rtl_sim_vcs;
     logic [63:0] memory_write_count_o;
 
     npu_rtl_runtime_wrapper dut (.*);
+
+    longint unsigned dma_cycles, matrix_cycles, direct_compute_cycles;
+    longint unsigned scalar_issue_cycles;
+    always @(posedge core_clk_i) begin
+        if (!reset_n) begin
+            dma_cycles <= 0;
+            matrix_cycles <= 0;
+            direct_compute_cycles <= 0;
+            scalar_issue_cycles <= 0;
+        end else begin
+            if (dut.dut.u_task_scheduler.dma_active_q)
+                dma_cycles <= dma_cycles + 1;
+            if (dut.dut.u_task_scheduler.matrix_active_q)
+                matrix_cycles <= matrix_cycles + 1;
+            if (dut.dut.u_matrix_vector_engine.u_matrix_engine.g_outer_engine
+                .u_multi_dtype_outer_engine.compute_step)
+                direct_compute_cycles <= direct_compute_cycles + 1;
+            if (dut.dut.u_matrix_vector_engine.matrix_pe_req_valid &&
+                dut.dut.u_matrix_vector_engine.matrix_pe_req_ready)
+                scalar_issue_cycles <= scalar_issue_cycles + 1;
+        end
+    end
 
     always #5 core_clk_i = ~core_clk_i;
 
@@ -184,6 +208,46 @@ module tb_qwen3_rtl_sim_vcs;
         s_axi_bready_i = 1'b0;
     endtask
 
+    // Preserve the same AXI tasks and polling clock edges as the host-driven
+    // path. Socket transfers do not advance simulation time.
+    task automatic control_request(
+        input longint unsigned control_op,
+        input longint unsigned argument0,
+        input int unsigned beat_count,
+        output longint unsigned result,
+        output int status
+    );
+        longint unsigned control_status;
+        longint unsigned poll_limit;
+        result = 0;
+        status = -1;
+        if (beat_count != 2 || control_op < 1 || control_op > 3)
+            return;
+        poll_limit = qwen3_vcs_bridge_beat(1);
+        if (poll_limit == 0 || poll_limit > 100000000)
+            return;
+        axi_write_single(24'h020020, argument0, 8'hff, status);
+        if (status != 0) return;
+        axi_write_single(24'h020028, qwen3_vcs_bridge_beat(0), 8'hff, status);
+        if (status != 0) return;
+        axi_write_single(24'h020030, control_op, 8'hff, status);
+        if (status != 0) return;
+        for (longint unsigned poll_index = 0; poll_index < poll_limit; poll_index++) begin
+            axi_read_single(24'h020038, control_status, status);
+            if (status != 0) return;
+            if (control_status[1]) begin
+                if (control_status[15:8] != 0) begin
+                    status = -2;
+                    return;
+                end
+                axi_read_single(24'h020040, result, status);
+                return;
+            end
+            @(posedge core_clk_i);
+        end
+        status = -3;
+    endtask
+
     initial begin
         int bridge_status;
         int operation_status;
@@ -250,6 +314,17 @@ module tb_qwen3_rtl_sim_vcs;
                     );
                 OP_TICK:
                     @(posedge core_clk_i);
+                OP_CONTROL:
+                    control_request(address, value, beat_count, value, operation_status);
+                OP_PROFILE: begin
+                    case (address)
+                        0: value = dma_cycles;
+                        1: value = matrix_cycles;
+                        2: value = direct_compute_cycles;
+                        3: value = scalar_issue_cycles;
+                        default: operation_status = -1;
+                    endcase
+                end
                 OP_EXIT: begin
                     bridge_status = qwen3_vcs_bridge_complete(
                         0, 64'd0, cycle_count_o,

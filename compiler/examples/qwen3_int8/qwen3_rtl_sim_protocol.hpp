@@ -14,6 +14,10 @@ enum class Operation : std::uint32_t {
   kFixedBurst = 3,
   kTick = 4,
   kExit = 5,
+  // Execute the driver's control-register transaction entirely in VCS.
+  // address=control opcode, value=arg0, beats={arg1, poll limit}.
+  kControl = 6,
+  kProfile = 7, // Read a testbench counter without advancing RTL clocks.
 };
 
 struct Request {

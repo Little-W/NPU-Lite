@@ -148,6 +148,33 @@ class Qwen3Int8HelperTests(unittest.TestCase):
     f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
 )
 class Qwen3Int8CModelTests(unittest.TestCase):
+    def test_direct_prefill_handles_k_tail_and_real_qwen_inner(self) -> None:
+        templates = RelaxMatmulTemplates()
+        with CModelRuntime() as runtime:
+            for rows, inner, columns in ((16, 19, 32), (32, 1024, 64)):
+                with self.subTest(shape=(rows, inner, columns)):
+                    source = (np.arange(rows * inner) % 17 - 8).astype(
+                        np.int8).reshape(rows, inner)
+                    weight = (np.arange(inner * columns) % 23 - 11).astype(
+                        np.int8).reshape(inner, columns)
+                    template = templates.get(rows, inner, columns)
+                    self.assertEqual(len(template.result.runtime["direct_panels"]), 1)
+                    actual = runtime.invoke(
+                        template, template.constant_image(pack_matrix_b(weight)), source)
+                    np.testing.assert_array_equal(
+                        actual, source.astype(np.int32) @ weight.astype(np.int32))
+
+    def test_prefill_column_blocks_preserve_per_channel_scaling(self) -> None:
+        source = np.linspace(-2, 3, 16 * 19, dtype=np.float32).reshape(16, 19)
+        weight = np.linspace(-1.5, 2.5, 72 * 19, dtype=np.float32).reshape(72, 19)
+        expected = NumpyInt8Linear().linear(source, weight)
+        with CModelInt8Linear(verify=True) as backend:
+            actual = backend.linear(source, weight)
+            self.assertEqual(backend.matrix_invocations, 2)
+            self.assertTrue(backend.templates.get(16, 19, 64).result.runtime["direct_panels"])
+            self.assertFalse(backend.templates.get(16, 19, 8).result.runtime["direct_panels"])
+        np.testing.assert_array_equal(actual, expected)
+
     def test_relax_template_runs_through_driver_and_cmodel(self) -> None:
         source = np.arange(32, dtype=np.int8).reshape(2, 16) - 8
         weight = (

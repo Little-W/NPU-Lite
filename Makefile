@@ -16,12 +16,16 @@ export TEMP := $(TEMP_ROOT)
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
 	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
 	qwen3-chat-rtl-build qwen3-rtl-sim-test \
+	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
 QWEN3_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3.npu
 QWEN3_CHAT_ARGS ?= --backend cmodel --max-new-tokens 1 --max-context-tokens 16
+QWEN3_RTL_BENCH_ARGS ?= --rows 32 --inner 1024 --columns 384 --column-block 64
+QWEN3_RTL_SIM_THREADS ?= 0
+export QWEN3_RTL_SIM_THREADS
 QWEN3_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 64
 QWEN3_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN3_CHAT_CXX ?= c++
@@ -33,6 +37,8 @@ QWEN3_CHAT_PYTHON_BIN := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_chat_python
 QWEN3_CHAT_CMODEL_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_cmodel.so
 QWEN3_CHAT_RTL_SIM_LIB := $(PROJECT_ROOT)/.work/qwen3_int8/libqwen3_rtl_sim.so
 QWEN3_CHAT_RTL_SIMV := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv
+QWEN3_CHAT_RTL_SIMV_FGP := $(PROJECT_ROOT)/.work/qwen3_int8/qwen3_rtl_simv_fgp
+QWEN3_CHAT_RTL_RUN_SIMV := $(if $(filter-out 0,$(QWEN3_RTL_SIM_THREADS)),$(QWEN3_CHAT_RTL_SIMV_FGP),$(QWEN3_CHAT_RTL_SIMV))
 QWEN3_CHAT_C_SOURCES := \
 	compiler/tests/tvm_mixed_host_cmodel_platform.c \
 	cmodel/examples/common/cmodel_driver_backend.c \
@@ -70,6 +76,7 @@ tvm-aot-test:
 		python -S -m unittest \
 			compiler.tests.test_tvm_relax_partition \
 			compiler.tests.test_qwen3_int8 \
+			compiler.tests.test_qwen3_deployment \
 			compiler.tests.test_tvm_static_aot \
 			compiler.tests.test_tvm_mixed_host_cmodel_e2e \
 			compiler.tests.test_tvm_large_matrix_cmodel_e2e \
@@ -118,10 +125,11 @@ qwen3-chat-force:
 qwen3-chat-build: $(QWEN3_CHAT_BIN)
 
 qwen3-chat-rtl-build: qwen3-chat-build
-	$(MAKE) -C rtl qwen3-rtl-sim-plugin \
+	$(MAKE) -C rtl $(if $(filter-out 0,$(QWEN3_RTL_SIM_THREADS)),qwen3-rtl-sim-fgp,qwen3-rtl-sim-plugin) \
 		QWEN3_RTL_SIM_LIB="$(QWEN3_CHAT_RTL_SIM_LIB)" \
-		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_SIMV)"
-	@test -x "$(QWEN3_CHAT_RTL_SIMV)"
+		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_SIMV)" \
+		QWEN3_RTL_SIMV_FGP="$(QWEN3_CHAT_RTL_SIMV_FGP)"
+	@test -x "$(QWEN3_CHAT_RTL_RUN_SIMV)"
 	@test -f "$(QWEN3_CHAT_RTL_SIM_LIB)"
 
 qwen3-rtl-sim-test: qwen3-chat-rtl-build
@@ -130,7 +138,7 @@ qwen3-rtl-sim-test: qwen3-chat-rtl-build
 		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		QWEN3_RTL_SIM_LIBRARY="$(QWEN3_CHAT_RTL_SIM_LIB)" \
-		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_SIMV)" \
+		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_RUN_SIMV)" \
 		QWEN3_CMODEL_LIBRARY="$(QWEN3_CHAT_CMODEL_LIB)" \
 		QWEN3_RTL_SIM_TASK_POLL_LIMIT=1000 \
 		python -S compiler/tests/test_qwen3_rtl_sim.py -v
@@ -139,6 +147,15 @@ qwen3-chat: qwen3-chat-build
 	@test -f "$(QWEN3_PACKAGE)" || \
 		{ echo "missing $(QWEN3_PACKAGE); run 'make qwen3-deploy-package' first" >&2; exit 1; }
 	"$(QWEN3_CHAT_BIN)" --package "$(QWEN3_PACKAGE)" $(QWEN3_CHAT_ARGS)
+
+qwen3-rtl-sim-benchmark: qwen3-chat-rtl-build
+	conda run --no-capture-output -n tf_2_18 env \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		QWEN3_RTL_SIM_LIBRARY="$(QWEN3_CHAT_RTL_SIM_LIB)" \
+		QWEN3_RTL_SIMV="$(QWEN3_CHAT_RTL_RUN_SIMV)" \
+		QWEN3_CMODEL_LIBRARY="$(QWEN3_CHAT_CMODEL_LIB)" \
+		python -S compiler/examples/qwen3_int8/benchmark_rtl_sim.py $(QWEN3_RTL_BENCH_ARGS)
 
 $(QWEN3_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp
 	mkdir -p "$(dir $(QWEN3_CHAT_PYTHON_BIN))"
