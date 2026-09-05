@@ -5,7 +5,7 @@ module tb_scheduler_result_store;
 
   localparam int unsigned TASK_SLOTS = 16;
   localparam int unsigned TASK_IDX_W = $clog2(TASK_SLOTS);
-  localparam int unsigned DATA_W = 112;
+  localparam int unsigned DATA_W = 116;
 
   logic clk;
   logic dma_write_valid;
@@ -91,16 +91,16 @@ module tb_scheduler_result_store;
     @(negedge clk);
     dma_write_valid = 1'b1;
     dma_write_addr = 4'd5;
-    dma_write_data = 112'h111111111111_1111111111111111;
+    dma_write_data = 116'h1_111111111111_1111111111111111;
     matrix_write_valid = 1'b1;
     matrix_write_addr = 4'd5;
-    matrix_write_data = 112'h222222222222_2222222222222222;
+    matrix_write_data = 116'h2_222222222222_2222222222222222;
     vector_write_valid = 1'b1;
     vector_write_addr = 4'd5;
-    vector_write_data = 112'h333333333333_3333333333333333;
+    vector_write_data = 116'h3_333333333333_3333333333333333;
     complex_write_valid = 1'b1;
     complex_write_addr = 4'd5;
-    complex_write_data = 112'h444444444444_4444444444444444;
+    complex_write_data = 116'h4_444444444444_4444444444444444;
     @(posedge clk);
     #1;
     clear_writes();
@@ -112,26 +112,26 @@ module tb_scheduler_result_store;
     read1_engine = NPU_ENGINE_MATRIX;
     read2_engine = NPU_ENGINE_VECTOR;
     #1;
-    if (read0_data != 112'h111111111111_1111111111111111 ||
-        read1_data != 112'h222222222222_2222222222222222 ||
-        read2_data != 112'h333333333333_3333333333333333)
+    if (read0_data != 116'h1_111111111111_1111111111111111 ||
+        read1_data != 116'h2_222222222222_2222222222222222 ||
+        read2_data != 116'h3_333333333333_3333333333333333)
       $fatal(1, "four-bank simultaneous completion write lost data");
 
     read0_engine = NPU_ENGINE_COMPLEX;
     #1;
-    if (read0_data != 112'h444444444444_4444444444444444)
+    if (read0_data != 116'h4_444444444444_4444444444444444)
       $fatal(1, "Complex completion bank lost data");
 
     /* All three observation paths remain independently addressable. */
     @(negedge clk);
     dma_write_valid = 1'b1;
     dma_write_addr = 4'd6;
-    dma_write_data = 112'h666666666666_6666666666666666;
+    dma_write_data = 116'h6_666666666666_6666666666666666;
     @(posedge clk);
     #1;
     @(negedge clk);
     dma_write_addr = 4'd7;
-    dma_write_data = 112'h777777777777_7777777777777777;
+    dma_write_data = 116'h7_777777777777_7777777777777777;
     @(posedge clk);
     #1;
     clear_writes();
@@ -143,9 +143,9 @@ module tb_scheduler_result_store;
     read1_engine = NPU_ENGINE_DMA;
     read2_engine = NPU_ENGINE_DMA;
     #1;
-    if (read0_data != 112'h111111111111_1111111111111111 ||
-        read1_data != 112'h666666666666_6666666666666666 ||
-        read2_data != 112'h777777777777_7777777777777777)
+    if (read0_data != 116'h1_111111111111_1111111111111111 ||
+        read1_data != 116'h6_666666666666_6666666666666666 ||
+        read2_data != 116'h7_777777777777_7777777777777777)
       $fatal(1, "three independent result reads were not coherent");
 
     read0_engine = NPU_ENGINE_CONTROL;
@@ -153,7 +153,9 @@ module tb_scheduler_result_store;
     if (read0_data != '0)
       $fatal(1, "non-engine result read did not return zero");
 
-    $display("PASS: Scheduler result store accepted four concurrent writes and three independent reads");
+    $display(
+      "PASS: 116-bit Scheduler result store kept four concurrent status/payload writes and three independent reads"
+    );
     $finish;
   end
 endmodule

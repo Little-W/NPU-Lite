@@ -1,0 +1,245 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_task_scheduler",
+  "scope": "scheduler_status_result_ram_ooc",
+  "integration_parent": "963c59a1538d501e15adf044b639fad739d5e832",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "opt_design": true,
+    "max_threads": 1,
+    "paired_script": ".work/scheduler_status_result_ooc_20260906/run_frozen_ooc.tcl",
+    "paired_script_sha256": "b5b74f302b5f697f224cb7ca23a5365e06966080c55d9246782f1ad17e3b2521"
+  },
+  "configuration": {
+    "task_slots": 16,
+    "events": 255,
+    "completion_writers_per_cycle": 4,
+    "independent_result_readers": 3,
+    "result_width_bits": 116,
+    "result_fields": {
+      "status_bits": 4,
+      "fault_address_bits": 48,
+      "progress_bits": 64
+    },
+    "read2_users": [
+      "AXI control QUERY while no control operation is active",
+      "one-slot-per-cycle FENCE scan while FENCE is active"
+    ]
+  },
+  "source_sha256": {
+    "baseline_npu_task_scheduler.sv": "d1a54eb535bce667dc588308e9230fe799f50ae923d53515b9ae414e196e3878",
+    "candidate_npu_task_scheduler.sv": "24ea3493b1803c203d0b6c6be8d3370361193728a29eef8b91cb224198337699",
+    "npu_scheduler_result_ram.sv": "ff625f8ac233419d0794bf40292d617551794bff976396458ea8a3b0016d880c",
+    "npu_scheduler_result_store.sv": "0357e101db7e303a49479d3917a7f12dfa027a56fa4e1563a07eddc0238841e5",
+    "npu_event_table_sync.sv": "849fc6cd92327d81c4232f749ef73b93dbd0ccff02952cd0247419bc4bb70b9d",
+    "npu_task_cmd_sync_mem.sv": "4cb484e69f03c2ce6b32866edd103ca11dd53cc3d94318101db8ec0883dec006",
+    "npu_inline_desc_decode.sv": "0cda1298ecdf25625795070b2c49ace6cc5124b37d61b5608b568a889616b3d6",
+    "npu_rtl_pkg.sv": "5599f640799c1075103ba215f14f1141e4e7a5080f956013eb0e83b3b1ff1ae3"
+  },
+  "baseline": {
+    "build_dir": ".work/scheduler_status_result_ooc_20260906/run_baseline",
+    "total_lut": 9687,
+    "logic_lut": 8775,
+    "lutram": 912,
+    "ff": 4597,
+    "f7_mux": 633,
+    "f8_mux": 262,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.770,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "candidate": {
+    "build_dir": ".work/scheduler_status_result_ooc_20260906/run_candidate",
+    "total_lut": 9541,
+    "logic_lut": 8581,
+    "lutram": 960,
+    "ff": 4550,
+    "f7_mux": 539,
+    "f8_mux": 229,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.287,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "delta": {
+    "total_lut": -146,
+    "total_lut_percent": -1.51,
+    "logic_lut": -194,
+    "lutram": 48,
+    "ff": -47,
+    "f7_mux": -94,
+    "f8_mux": -33,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": -0.483,
+    "tns_ns": 0.0
+  },
+  "hierarchy": {
+    "scheduler_body": {
+      "baseline_lut": 3832,
+      "candidate_lut": 3639,
+      "lut_delta": -193,
+      "baseline_ff": 4519,
+      "candidate_ff": 4472,
+      "ff_delta": -47
+    },
+    "event_table": {
+      "baseline_lut": 2829,
+      "candidate_lut": 2403,
+      "lut_delta": -426,
+      "ff": 78,
+      "ramb18": 5
+    },
+    "result_store": {
+      "baseline_total_lut": 2489,
+      "candidate_total_lut": 2851,
+      "total_lut_delta": 362,
+      "baseline_logic_lut": 1577,
+      "candidate_logic_lut": 1891,
+      "logic_lut_delta": 314,
+      "baseline_lutram": 912,
+      "candidate_lutram": 960,
+      "lutram_delta": 48
+    },
+    "command_memory_wrapper": {
+      "baseline_lut": 234,
+      "candidate_lut": 344,
+      "lut_delta": 110,
+      "ramb36": 2
+    },
+    "inline_decoder": {
+      "baseline_lut": 303,
+      "candidate_lut": 304,
+      "lut_delta": 1,
+      "dsp": 4
+    },
+    "interpretation": "The rebuilt flattened netlist moves combinational ownership across unchanged source-module boundaries. The total count and primitive deltas are authoritative; per-module LUT deltas explain placement of optimized logic but are not independent source changes."
+  },
+  "ram_inference": {
+    "baseline": {
+      "RAM32M": 228,
+      "RAMD32": 1368,
+      "RAMS32": 456,
+      "reported_lutram": 912
+    },
+    "candidate": {
+      "RAM32M": 228,
+      "RAM32X1D": 24,
+      "RAMD32": 1416,
+      "RAMS32": 456,
+      "reported_lutram": 960
+    },
+    "description": "The four status bits add 48 LUTRAM across the four engine banks and their three independent read replicas. No BRAM or DSP count changes."
+  },
+  "report_sha256": {
+    "baseline_vivado_log": "5bf0a7d938c76ac06e4a825acc729a68249c53236bfedcd56df7231c0039b5cf",
+    "baseline_flat_utilization": "e04a3d4256c665d552ffd5d4e3f3fecaf1d303e178988b8ac95cc160a43d2baf",
+    "baseline_hierarchical_utilization": "cb1981f80ae6ca24f56f63be987f4e45ffa5ce1e3dab5d6f33ef5de2ca1a5251",
+    "baseline_timing": "0b683eda361e3456d5e689e88923be0dbfa508b67915d7db8371f9bc5f356fa5",
+    "baseline_drc": "a8ce4184e2504459791cb0233a8e1cf95f1a771079e6ad880c3899e94ad77040",
+    "candidate_vivado_log": "46d4cd184d228469514444dc1a34e1a57ba2b62f7cfbdeed59057686728e487f",
+    "candidate_flat_utilization": "bd6d67d197339e78418e9ebeca72785baa94a896bb827e7f94ddb364c4c32655",
+    "candidate_hierarchical_utilization": "b96601c724030c83f5832144ba7b91e6db2f0645f10ebc8838b8c55c65c8fba6",
+    "candidate_timing": "d79f8422da8821a8a40ca7696782baaf77c825720693fe41c5133469043caf60",
+    "candidate_drc": "c07c862f16c0341eb8b517167c94074a84a0ca3eaba96bb32fc39dd8afc8c8c9"
+  },
+  "change": "Normalize each DMA, Matrix, Vector, and Complex terminal status once and append its low four bits to the existing banked terminal result RAM. Completion, task query, AXI control query, and FENCE select the RAM status only for terminal stage-4 engine results. AXI QUERY and FENCE share the existing third result read port because the control interface cannot accept QUERY while FENCE is active. A per-slot FENCE snapshot source bit keeps a released terminal engine result visible without copying the status payload back into task_status_q.",
+  "validation": {
+    "lint": {
+      "passed": true,
+      "scheduler_warnings": 0,
+      "existing_unrelated_warning_classes": [
+        "top-level Matrix instance PINMISSING",
+        "Matrix outer PE window_close_i UNUSEDSIGNAL"
+      ],
+      "log": ".work/scheduler_status_result_20260906/lint2.log",
+      "log_sha256": "683cc8ac6c6c115b0da6ef578badf8d9cb892230f40d6c10030c0a284e68e6de"
+    },
+    "control_regression": {
+      "passed": true,
+      "log": ".work/scheduler_status_result_20260906/control_test.log",
+      "log_sha256": "eea9b06cce2f2864444494e49ab311dcf0644dad6274069163526868a815c506",
+      "coverage": [
+        "WAIT, registered FENCE scan, QUERY, ACK, JOIN, dependency failures, abort, timeout, cancellation, and slot reuse",
+        "TASK_SLOTS 1, 3, and 5 parameter scans",
+        "dual Matrix completion routing",
+        "maximum 15-slot dependency delay",
+        "all-engine inline descriptor dispatch"
+      ]
+    },
+    "four_writer_three_reader_result_store": {
+      "passed": true,
+      "result_width_bits": 116,
+      "log": ".work/scheduler_status_result_20260906/result_store2.log",
+      "log_sha256": "5a9bd9bbb03cbd0751b3d823254b90f68ed17a9ef7ff6e093eef562c9498d68a"
+    },
+    "dispatch_cycle_gate": {
+      "passed": true,
+      "dma_completion_to_next_fire_edges": 0,
+      "vector_completion_to_next_fire_edges": 1,
+      "complex_completion_to_next_fire_edges": 1,
+      "empty_cycles_each": 0,
+      "nonzero_status_queries": [
+        "DMA address fault",
+        "Vector slave error",
+        "Complex numeric exception"
+      ],
+      "log": ".work/scheduler_status_result_20260906/dispatch2.log",
+      "log_sha256": "85b6b72c99d1dd302a9d76ffc1c1dd5ca28a583b1f334593680b7cd6f2af080a"
+    },
+    "synthesis_view": {
+      "definition": "Verilator -DSYNTHESIS excludes compatibility-only engine writes into task_status_q, so observable status must come from result RAM.",
+      "dispatch_passed": true,
+      "dispatch_build_log_sha256": "8615c21c04f21bfcdedc6420c546559c848bbc4432393549596e3e49f9097cc6",
+      "dispatch_run_log_sha256": "9f1e76c92eb8f047dd691f70914082953c903d6feea0a6e912c11ead897831fe",
+      "control_fence_passed": true,
+      "control_fence_coverage": [
+        "AXI QUERY RAM-backed status",
+        "older failed task selection",
+        "FENCE and ACK accepted on the same edge",
+        "released slot protection and retained status",
+        "abort, timeout, cancellation, and subsequent FENCE"
+      ],
+      "control_build_log_sha256": "592d45fad24a36c898187e9cff8f90fcbe5339986c9c7c907dfae076d4d70f30",
+      "control_run_log_sha256": "1fd90e9ae7a4c332b3bbf03becf275e7c9fa32bdf8f06e24f60b25b82ee01365"
+    },
+    "integration_replay": {
+      "parent": "963c59a1538d501e15adf044b639fad739d5e832",
+      "candidate_scheduler_sha256_matches_measured_input": true,
+      "lint_passed": true,
+      "lint_log": ".work/scheduler_status_result_commit_checks_20260906_lint.log",
+      "lint_log_sha256": "ff765e7915a9a03de3480d2931fa93c741d6ac4f90e064a85326e0c8e8758382",
+      "control_test_passed": true,
+      "control_test_log": ".work/scheduler_status_result_commit_checks_20260906_control.log",
+      "control_test_log_sha256": "254a50280b45a709cdf1a5365c34766d5c279a93ebb8a5480e7fdf3086520a8c",
+      "json_validation_passed": true,
+      "git_diff_check_passed": true
+    }
+  },
+  "warnings": {
+    "baseline_synthesis_warnings": 148,
+    "candidate_synthesis_warnings": 148,
+    "warning_class_counts_equal": true,
+    "synthesis_errors_each": 0,
+    "synthesis_critical_warnings_each": 0,
+    "drc_total_each": 62,
+    "drc_changed_from_baseline": false
+  },
+  "timing_note": "The worst path changes to command-ID lookup through the result status RAM and AXI QUERY response. WNS decreases by 0.483 ns but remains positive at +0.287 ns with TNS 0 at 100 MHz.",
+  "decision": "positive_by_clean_paired_ooc",
+  "integration_note": "This OOC result reduces Scheduler from 9,687 to 9,541 LUT. It remains above the 3,000-LUT module budget and still requires full-core area and timing validation after integration."
+}

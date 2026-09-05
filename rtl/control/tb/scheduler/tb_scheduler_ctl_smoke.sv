@@ -816,15 +816,23 @@ module tb_scheduler_ctl_smoke;
 
     submit_command(make_command(
       6'd2, 10'h003, NPU_DTYPE_INT8, 80'd0, 8'h00));
+`ifndef SYNTHESIS
     wait ((completion_count == 3)
           && (u_scheduler.event_state_q[0] == NPU_EVENT_FREE)
           && (u_scheduler.event_generation_q[0] == 4'd1));
+`else
+    wait (completion_count == 3);
+`endif
 
     submit_command(make_command(
       6'd1, 10'h004, NPU_DTYPE_INT8, 80'd0, 8'h00));
+`ifndef SYNTHESIS
     wait ((completion_count == 4)
           && (u_scheduler.event_state_q[0] == NPU_EVENT_SUCCESS)
           && (u_scheduler.event_generation_q[0] == 4'd1));
+`else
+    wait (completion_count == 4);
+`endif
 
     @(negedge clk);
     event_query_ref = 12'h100;

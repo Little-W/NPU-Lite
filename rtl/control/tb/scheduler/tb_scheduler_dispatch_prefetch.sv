@@ -16,6 +16,7 @@ module tb_scheduler_dispatch_prefetch;
   logic dma_done_valid;
   logic dma_done_ready;
   logic [11:0] dma_done_command_id;
+  logic [7:0] dma_done_status;
   logic dma_busy_q;
   logic dma_same_cycle_ready;
 
@@ -25,6 +26,7 @@ module tb_scheduler_dispatch_prefetch;
   logic vector_done_valid;
   logic vector_done_ready;
   logic [11:0] vector_done_command_id;
+  logic [7:0] vector_done_status;
   logic vector_busy_q;
 
   logic complex_task_valid;
@@ -33,8 +35,13 @@ module tb_scheduler_dispatch_prefetch;
   logic complex_done_valid;
   logic complex_done_ready;
   logic [11:0] complex_done_command_id;
+  logic [7:0] complex_done_status;
   logic complex_busy_q;
   logic [3:0] engine_quiescent;
+  logic task_query_valid;
+  logic [11:0] task_query_command_id;
+  logic task_query_found;
+  logic [7:0] task_query_status;
 
   int unsigned cycle_q;
   int unsigned dma_first_fire_count_q;
@@ -117,15 +124,41 @@ module tb_scheduler_dispatch_prefetch;
       cfe_cmd = 128'd0;
       dma_done_valid = 1'b0;
       dma_done_command_id = 12'd0;
+      dma_done_status = NPU_STATUS_SUCCESS;
       dma_same_cycle_ready = 1'b0;
       vector_done_valid = 1'b0;
       vector_done_command_id = 12'd0;
+      vector_done_status = NPU_STATUS_SUCCESS;
       complex_done_valid = 1'b0;
       complex_done_command_id = 12'd0;
+      complex_done_status = NPU_STATUS_SUCCESS;
+      task_query_valid = 1'b0;
+      task_query_command_id = 12'd0;
       repeat (4) @(posedge clk);
       reset_n = 1'b1;
       wait (dut.event_table_init_done);
       @(negedge clk);
+    end
+  endtask
+
+  task automatic expect_task_status(
+    input logic [11:0] command_id,
+    input logic [7:0] expected_status
+  );
+    begin
+      @(negedge clk);
+      task_query_valid = 1'b1;
+      task_query_command_id = command_id;
+      #1;
+      if (!task_query_found || (task_query_status != expected_status)) begin
+        $fatal(
+          1,
+          "task %03x status mismatch expected=%02x actual=%02x found=%0b",
+          command_id, expected_status, task_query_status, task_query_found
+        );
+      end
+      task_query_valid = 1'b0;
+      task_query_command_id = 12'd0;
     end
   endtask
 
@@ -289,7 +322,7 @@ module tb_scheduler_dispatch_prefetch;
     .dma_done_valid_i(dma_done_valid),
     .dma_done_ready_o(dma_done_ready),
     .dma_done_command_id_i(dma_done_command_id),
-    .dma_done_status_i(NPU_STATUS_SUCCESS),
+    .dma_done_status_i(dma_done_status),
     .dma_done_fault_addr_i(48'd0),
     .dma_done_progress_i(64'd0),
     .matrix_task_valid_o(),
@@ -311,7 +344,7 @@ module tb_scheduler_dispatch_prefetch;
     .vector_done_valid_i(vector_done_valid),
     .vector_done_ready_o(vector_done_ready),
     .vector_done_command_id_i(vector_done_command_id),
-    .vector_done_status_i(NPU_STATUS_SUCCESS),
+    .vector_done_status_i(vector_done_status),
     .vector_done_fault_addr_i(48'd0),
     .vector_done_progress_i(64'd0),
     .complex_task_valid_o(complex_task_valid),
@@ -322,7 +355,7 @@ module tb_scheduler_dispatch_prefetch;
     .complex_done_valid_i(complex_done_valid),
     .complex_done_ready_o(complex_done_ready),
     .complex_done_command_id_i(complex_done_command_id),
-    .complex_done_status_i(NPU_STATUS_SUCCESS),
+    .complex_done_status_i(complex_done_status),
     .complex_done_fault_addr_i(48'd0),
     .complex_done_progress_i(64'd0),
     .completion_valid_o(),
@@ -349,11 +382,11 @@ module tb_scheduler_dispatch_prefetch;
     .event_query_found_o(),
     .event_query_state_o(),
     .event_query_producer_command_id_o(),
-    .task_query_valid_i(1'b0),
-    .task_query_command_id_i(12'd0),
-    .task_query_found_o(),
+    .task_query_valid_i(task_query_valid),
+    .task_query_command_id_i(task_query_command_id),
+    .task_query_found_o(task_query_found),
     .task_query_state_o(),
-    .task_query_status_o(),
+    .task_query_status_o(task_query_status),
     .task_query_fault_addr_o(),
     .task_query_progress_o(),
     .task_query_user_tag_o(),
@@ -381,11 +414,16 @@ module tb_scheduler_dispatch_prefetch;
     cfe_cmd = 128'd0;
     dma_done_valid = 1'b0;
     dma_done_command_id = 12'd0;
+    dma_done_status = NPU_STATUS_SUCCESS;
     dma_same_cycle_ready = 1'b0;
     vector_done_valid = 1'b0;
     vector_done_command_id = 12'd0;
+    vector_done_status = NPU_STATUS_SUCCESS;
     complex_done_valid = 1'b0;
     complex_done_command_id = 12'd0;
+    complex_done_status = NPU_STATUS_SUCCESS;
+    task_query_valid = 1'b0;
+    task_query_command_id = 12'd0;
 
     apply_reset();
     dma_same_cycle_ready = 1'b1;
@@ -417,7 +455,9 @@ module tb_scheduler_dispatch_prefetch;
       dma_done_cycle_q, dma_second_fire_cycle_q, gap_cycles
     );
     dma_same_cycle_ready = 1'b0;
+    dma_done_status = NPU_STATUS_ADDR_FAULT;
     pulse_dma_done(12'h002);
+    expect_task_status(12'h002, NPU_STATUS_ADDR_FAULT);
     if (dma_second_fire_count_q != 1)
       $fatal(1, "DMA staged task fired more than once");
     if (!engine_quiescent[0])
@@ -451,7 +491,9 @@ module tb_scheduler_dispatch_prefetch;
       "PREFETCH_GAP engine=Vector done_cycle=%0d next_fire_cycle=%0d edge_distance=1 empty_cycles=%0d",
       vector_done_cycle_q, vector_second_fire_cycle_q, gap_cycles
     );
+    vector_done_status = NPU_STATUS_BUS_SLVERR;
     pulse_vector_done(12'h012);
+    expect_task_status(12'h012, NPU_STATUS_BUS_SLVERR);
     if (vector_second_fire_count_q != 1)
       $fatal(1, "Vector staged task fired more than once");
     if (!engine_quiescent[2])
@@ -485,7 +527,9 @@ module tb_scheduler_dispatch_prefetch;
       "PREFETCH_GAP engine=Complex done_cycle=%0d next_fire_cycle=%0d edge_distance=1 empty_cycles=%0d",
       complex_done_cycle_q, complex_second_fire_cycle_q, gap_cycles
     );
+    complex_done_status = NPU_STATUS_NUMERIC_EXCEPTION;
     pulse_complex_done(12'h022);
+    expect_task_status(12'h022, NPU_STATUS_NUMERIC_EXCEPTION);
     if (complex_second_fire_count_q != 1)
       $fatal(1, "Complex staged task fired more than once");
     if (!engine_quiescent[3])

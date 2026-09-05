@@ -166,17 +166,31 @@ module npu_task_scheduler #(
    * four-writer task-register array. State and error stage qualify each read,
    * so stale payload in a reused slot is never externally visible.
    */
-  localparam int unsigned TASK_RESULT_W = 112;
+  localparam int unsigned TASK_RESULT_W = 116;
+  localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
+  localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
   logic [TASK_RESULT_W-1:0] completion_result_raw;
   logic [TASK_RESULT_W-1:0] task_query_result_raw;
   logic [TASK_RESULT_W-1:0] ctl_query_result_raw;
-  logic [TASK_RESULT_W-1:0] completion_result;
-  logic [TASK_RESULT_W-1:0] task_query_result;
-  logic [TASK_RESULT_W-1:0] ctl_query_result;
+  logic [TASK_RESULT_FAULT_MSB:0] completion_result;
+  logic [TASK_RESULT_FAULT_MSB:0] task_query_result;
+  logic [TASK_RESULT_FAULT_MSB:0] ctl_query_result;
   logic dma_result_write_valid;
   logic matrix_result_write_valid;
   logic vector_result_write_valid;
   logic complex_result_write_valid;
+  logic [3:0] dma_result_status;
+  logic [3:0] matrix_result_status;
+  logic [3:0] vector_result_status;
+  logic [3:0] complex_result_status;
+  logic [7:0] completion_status_value;
+  logic [7:0] task_query_status_value;
+  logic [7:0] ctl_query_status_value;
+  logic completion_uses_engine_result;
+  logic task_query_uses_engine_result;
+  logic ctl_query_uses_engine_result;
+  logic [TASK_IDX_W-1:0] result_read2_addr;
+  logic [3:0] result_read2_engine;
 
   localparam logic [18:0] EVENT_RESET_ENTRY = {
     12'd0, 4'd0, NPU_EVENT_FREE
@@ -309,6 +323,7 @@ module npu_task_scheduler #(
   logic [TASK_SLOTS-1:0] ctl_fence_target_q;
   logic [TASK_IDX_W-1:0] ctl_fence_target_rank_q [TASK_SLOTS];
   logic [TASK_SLOTS-1:0] ctl_fence_snapshot_terminal_q;
+  logic [TASK_SLOTS-1:0] ctl_fence_snapshot_engine_result_q;
   logic [7:0] ctl_fence_snapshot_status_q [TASK_SLOTS];
   logic [TASK_IDX_W-1:0] ctl_fence_scan_slot_q;
   logic [7:0] ctl_fence_status_q;
@@ -615,6 +630,13 @@ module npu_task_scheduler #(
     return status <= NPU_STATUS_ADDR_OVERLAP;
   endfunction
 
+  function automatic logic engine_has_result(input logic [3:0] engine);
+    return (engine == NPU_ENGINE_DMA) ||
+           (engine == NPU_ENGINE_MATRIX) ||
+           (engine == NPU_ENGINE_VECTOR) ||
+           (engine == NPU_ENGINE_COMPLEX);
+  endfunction
+
   function automatic logic [31:0] make_error_info(
     input logic [2:0] stage,
     input logic [7:0] status,
@@ -758,7 +780,11 @@ module npu_task_scheduler #(
       if (ctl_fence_snapshot_terminal_q[ctl_fence_scan_slot_q]) begin
         ctl_fence_scan_current_done = 1'b1;
         ctl_fence_scan_current_status =
-          ctl_fence_snapshot_status_q[ctl_fence_scan_slot_q];
+          ctl_fence_snapshot_engine_result_q[ctl_fence_scan_slot_q]
+            ? {4'd0,
+               ctl_query_result_raw[TASK_RESULT_W-1:
+                                    TASK_RESULT_STATUS_LSB]}
+            : ctl_fence_snapshot_status_q[ctl_fence_scan_slot_q];
       end else if (task_state_q[ctl_fence_scan_slot_q] ==
                    NPU_TASK_FREE) begin
         ctl_fence_scan_current_done = 1'b1;
@@ -766,7 +792,12 @@ module npu_task_scheduler #(
                      task_state_q[ctl_fence_scan_slot_q])) begin
         ctl_fence_scan_current_done = 1'b1;
         ctl_fence_scan_current_status =
-          task_status_q[ctl_fence_scan_slot_q];
+          ((task_error_stage_q[ctl_fence_scan_slot_q] == 3'd4) &&
+           engine_has_result(task_engine_q[ctl_fence_scan_slot_q]))
+            ? {4'd0,
+               ctl_query_result_raw[TASK_RESULT_W-1:
+                                    TASK_RESULT_STATUS_LSB]}
+            : task_status_q[ctl_fence_scan_slot_q];
       end
 
       if (ctl_fence_scan_current_done) begin
@@ -1095,8 +1126,8 @@ module npu_task_scheduler #(
       event_write_data = {
         task_command_id_q[event_publish_pending_slot_q],
         task_signal_q[event_publish_pending_slot_q][11:8],
-        (task_status_q[event_publish_pending_slot_q] ==
-         NPU_STATUS_SUCCESS)
+        (task_state_q[event_publish_pending_slot_q] ==
+         NPU_TASK_SUCCESS)
           ? NPU_EVENT_SUCCESS : NPU_EVENT_ERROR
       };
       event_write_publish_grant = 1'b1;
@@ -1630,6 +1661,23 @@ module npu_task_scheduler #(
   assign matrix_done_protocol_error_o =
     matrix_done_fire && !matrix_done_unique_match;
 
+  assign dma_result_status =
+    ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q]) &&
+     task_status_valid(dma_done_status_i))
+      ? dma_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+  assign matrix_result_status = task_status_valid(matrix_done_status_i)
+      ? matrix_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+  assign vector_result_status =
+    ((vector_done_command_id_i ==
+      task_command_id_q[vector_active_slot_q]) &&
+     task_status_valid(vector_done_status_i))
+      ? vector_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+  assign complex_result_status =
+    ((complex_done_command_id_i ==
+      task_command_id_q[complex_active_slot_q]) &&
+     task_status_valid(complex_done_status_i))
+      ? complex_done_status_i[3:0] : NPU_STATUS_BAD_DESC[3:0];
+
   assign dma_result_write_valid =
     dma_done_fire && !terminal_state(task_state_q[dma_active_slot_q]);
   assign matrix_result_write_valid =
@@ -1651,45 +1699,77 @@ module npu_task_scheduler #(
     .clk_i(clk_i),
     .dma_write_valid_i(dma_result_write_valid),
     .dma_write_addr_i(dma_active_slot_q),
-    .dma_write_data_i({dma_done_fault_addr_i, dma_done_progress_i}),
+    .dma_write_data_i({
+      dma_result_status, dma_done_fault_addr_i, dma_done_progress_i
+    }),
     .matrix_write_valid_i(matrix_result_write_valid),
     .matrix_write_addr_i(
       matrix_active_slot_q[matrix_done_match_index]
     ),
-    .matrix_write_data_i({
-      matrix_done_fault_addr_i, matrix_done_progress_i
-    }),
+    .matrix_write_data_i({matrix_result_status,
+                          matrix_done_fault_addr_i,
+                          matrix_done_progress_i}),
     .vector_write_valid_i(vector_result_write_valid),
     .vector_write_addr_i(vector_active_slot_q),
-    .vector_write_data_i({vector_done_fault_addr_i, vector_done_progress_i}),
+    .vector_write_data_i({vector_result_status,
+                          vector_done_fault_addr_i,
+                          vector_done_progress_i}),
     .complex_write_valid_i(complex_result_write_valid),
     .complex_write_addr_i(complex_active_slot_q),
-    .complex_write_data_i({
-      complex_done_fault_addr_i, complex_done_progress_i
-    }),
+    .complex_write_data_i({complex_result_status,
+                           complex_done_fault_addr_i,
+                           complex_done_progress_i}),
     .read0_addr_i(completion_hold_slot_q),
     .read0_engine_i(task_engine_q[completion_hold_slot_q]),
     .read0_data_o(completion_result_raw),
     .read1_addr_i(query_select),
     .read1_engine_i(task_engine_q[query_select]),
     .read1_data_o(task_query_result_raw),
-    .read2_addr_i(ctl_query_select),
-    .read2_engine_i(task_engine_q[ctl_query_select]),
+    .read2_addr_i(result_read2_addr),
+    .read2_engine_i(result_read2_engine),
     .read2_data_o(ctl_query_result_raw)
   );
 
-  assign completion_result =
+  assign result_read2_addr =
+    (ctl_active_q && (ctl_op_q == NPU_CTL_FENCE))
+      ? ctl_fence_scan_slot_q : ctl_query_select;
+  assign result_read2_engine = task_engine_q[result_read2_addr];
+
+  assign completion_uses_engine_result =
     terminal_state(task_state_q[completion_hold_slot_q]) &&
-    (task_error_stage_q[completion_hold_slot_q] == 3'd4)
-      ? completion_result_raw : '0;
-  assign task_query_result =
+    (task_error_stage_q[completion_hold_slot_q] == 3'd4) &&
+    engine_has_result(task_engine_q[completion_hold_slot_q]);
+  assign task_query_uses_engine_result =
     terminal_state(task_state_q[query_select]) &&
-    (task_error_stage_q[query_select] == 3'd4)
-      ? task_query_result_raw : '0;
-  assign ctl_query_result =
+    (task_error_stage_q[query_select] == 3'd4) &&
+    engine_has_result(task_engine_q[query_select]);
+  assign ctl_query_uses_engine_result =
     terminal_state(task_state_q[ctl_query_select]) &&
-    (task_error_stage_q[ctl_query_select] == 3'd4)
-      ? ctl_query_result_raw : '0;
+    (task_error_stage_q[ctl_query_select] == 3'd4) &&
+    engine_has_result(task_engine_q[ctl_query_select]);
+
+  assign completion_result =
+    completion_uses_engine_result
+      ? completion_result_raw[TASK_RESULT_FAULT_MSB:0] : '0;
+  assign task_query_result =
+    task_query_uses_engine_result
+      ? task_query_result_raw[TASK_RESULT_FAULT_MSB:0] : '0;
+  assign ctl_query_result =
+    ctl_query_uses_engine_result
+      ? ctl_query_result_raw[TASK_RESULT_FAULT_MSB:0] : '0;
+
+  assign completion_status_value = completion_uses_engine_result
+    ? {4'd0,
+       completion_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
+    : task_status_q[completion_hold_slot_q];
+  assign task_query_status_value = task_query_uses_engine_result
+    ? {4'd0,
+       task_query_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
+    : task_status_q[query_select];
+  assign ctl_query_status_value = ctl_query_uses_engine_result
+    ? {4'd0,
+       ctl_query_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
+    : task_status_q[ctl_query_select];
 
   assign dma_task_valid_o       = dma_dispatch_valid_q && !abort_i;
   assign dma_task_opcode_o      = dma_dispatch_opcode_q;
@@ -1761,17 +1841,17 @@ module npu_task_scheduler #(
     task_command_id_q[completion_hold_slot_q];
   assign completion_engine_o      = task_engine_q[completion_hold_slot_q];
   assign completion_opcode_o      = task_opcode_q[completion_hold_slot_q];
-  assign completion_status_o      = task_status_q[completion_hold_slot_q];
+  assign completion_status_o      = completion_status_value;
   assign completion_fault_addr_o  =
-    completion_result[TASK_RESULT_W-1:64];
+    completion_result[TASK_RESULT_FAULT_MSB:64];
   assign completion_progress_o    =
     completion_result[63:0];
   assign completion_irq_success_o =
     task_header_flags_q[completion_hold_slot_q][0] &&
-    (task_status_q[completion_hold_slot_q] == NPU_STATUS_SUCCESS);
+    (completion_status_value == NPU_STATUS_SUCCESS);
   assign completion_irq_error_o =
     task_header_flags_q[completion_hold_slot_q][1] &&
-    (task_status_q[completion_hold_slot_q] != NPU_STATUS_SUCCESS);
+    (completion_status_value != NPU_STATUS_SUCCESS);
 
   assign axi_ctl_ready_o    = event_table_init_done
                             && !ctl_active_q && !ctl_rsp_valid_q
@@ -1782,24 +1862,25 @@ module npu_task_scheduler #(
 
   assign task_query_found_o      = task_query_valid_i && query_found;
   assign task_query_state_o      = software_task_state(task_state_q[query_select]);
-  assign task_query_status_o     = task_status_q[query_select];
-  assign task_query_fault_addr_o = task_query_result[TASK_RESULT_W-1:64];
+  assign task_query_status_o     = task_query_status_value;
+  assign task_query_fault_addr_o =
+    task_query_result[TASK_RESULT_FAULT_MSB:64];
   assign task_query_progress_o   = task_query_result[63:0];
   assign task_query_user_tag_o   = {
     22'd0, task_command_id_q[query_select][9:0]
   };
   assign task_query_signal_event_o = task_signal_q[query_select];
   assign task_query_error_info_o =
-    (task_status_q[query_select] == NPU_STATUS_SUCCESS)
+    (task_query_status_value == NPU_STATUS_SUCCESS)
       ? 32'd0
       : make_error_info(
           task_error_stage_q[query_select],
-          task_status_q[query_select],
+          task_query_status_value,
           task_opcode_q[query_select]
         );
   assign task_query_done_flags_o =
     (task_error_stage_q[query_select] == 3'd5) &&
-    (task_status_q[query_select] == NPU_STATUS_ABORTED)
+    (task_query_status_value == NPU_STATUS_ABORTED)
       ? 16'h0004 : 16'd0;
   assign task_ack_ready_o        = ack_found;
 
@@ -1982,6 +2063,7 @@ module npu_task_scheduler #(
       released_slots_q           <= '0;
       ctl_fence_target_q         <= '0;
       ctl_fence_snapshot_terminal_q <= '0;
+      ctl_fence_snapshot_engine_result_q <= '0;
       ctl_fence_scan_slot_q      <= '0;
       ctl_fence_status_q         <= NPU_STATUS_SUCCESS;
       ctl_fence_failure_rank_q   <= TASK_COUNT_W'(TASK_SLOTS);
@@ -2059,6 +2141,7 @@ module npu_task_scheduler #(
         ctl_ack_release_q       <= 1'b0;
         ctl_fence_target_q      <= '0;
         ctl_fence_snapshot_terminal_q <= '0;
+        ctl_fence_snapshot_engine_result_q <= '0;
         ctl_fence_scan_slot_q   <= '0;
         ctl_fence_status_q      <= NPU_STATUS_SUCCESS;
         ctl_fence_failure_rank_q <= TASK_COUNT_W'(TASK_SLOTS);
@@ -2076,7 +2159,7 @@ module npu_task_scheduler #(
                   ctl_rsp_data_q <= ctl_query_found
                     ? {40'd0,
                        task_command_id_q[ctl_query_select],
-                       task_status_q[ctl_query_select],
+                       ctl_query_status_value,
                        software_task_state(task_state_q[ctl_query_select])}
                     : {40'd0, axi_ctl_arg0_i[11:0],
                        NPU_STATUS_NOT_FOUND, 4'd0};
@@ -2090,7 +2173,8 @@ module npu_task_scheduler #(
                 end
                 3'd2: begin
                   ctl_rsp_data_q <= ctl_query_found
-                    ? {16'd0, ctl_query_result[TASK_RESULT_W-1:64]}
+                    ? {16'd0,
+                       ctl_query_result[TASK_RESULT_FAULT_MSB:64]}
                     : 64'd0;
                 end
                 3'd3: begin
@@ -2113,12 +2197,12 @@ module npu_task_scheduler #(
                 3'd5: begin
                   ctl_rsp_data_q <= ctl_query_found
                     ? {32'd0,
-                       ((task_status_q[ctl_query_select] ==
+                       ((ctl_query_status_value ==
                          NPU_STATUS_SUCCESS)
                         ? 32'd0
                         : make_error_info(
                             task_error_stage_q[ctl_query_select],
-                            task_status_q[ctl_query_select],
+                            ctl_query_status_value,
                             task_opcode_q[ctl_query_select]
                           ))}
                     : 64'd0;
@@ -2127,7 +2211,7 @@ module npu_task_scheduler #(
                   ctl_rsp_data_q <= ctl_query_found
                     ? {48'd0,
                        (((task_error_stage_q[ctl_query_select] == 3'd5) &&
-                         (task_status_q[ctl_query_select] ==
+                         (ctl_query_status_value ==
                           NPU_STATUS_ABORTED))
                         ? 16'h0004 : 16'd0)}
                     : 64'd0;
@@ -2164,6 +2248,11 @@ module npu_task_scheduler #(
                 ctl_fence_snapshot_terminal_q[slot] <=
                   ctl_fence_accept_target[slot]
                   && terminal_state(task_state_q[slot]);
+                ctl_fence_snapshot_engine_result_q[slot] <=
+                  ctl_fence_accept_target[slot] &&
+                  terminal_state(task_state_q[slot]) &&
+                  (task_error_stage_q[slot] == 3'd4) &&
+                  engine_has_result(task_engine_q[slot]);
                 ctl_fence_snapshot_status_q[slot] <= task_status_q[slot];
               end
               ctl_active_q <= 1'b1;
@@ -2184,6 +2273,7 @@ module npu_task_scheduler #(
           ctl_active_q          <= 1'b0;
           ctl_fence_target_q    <= '0;
           ctl_fence_snapshot_terminal_q <= '0;
+          ctl_fence_snapshot_engine_result_q <= '0;
           ctl_fence_scan_slot_q <= '0;
           ctl_wait_count_q      <= 32'd0;
           ctl_wait_resolved_q   <= 1'b0;
@@ -2246,6 +2336,7 @@ module npu_task_scheduler #(
             ctl_rsp_valid_q <= 1'b1;
             ctl_active_q    <= 1'b0;
             ctl_fence_snapshot_terminal_q <= '0;
+            ctl_fence_snapshot_engine_result_q <= '0;
             ctl_fence_scan_slot_q <= '0;
           end else begin
             ctl_fence_target_q <= ctl_fence_scan_next_target;
@@ -2259,6 +2350,7 @@ module npu_task_scheduler #(
               ctl_rsp_valid_q <= 1'b1;
               ctl_active_q <= 1'b0;
               ctl_fence_snapshot_terminal_q <= '0;
+              ctl_fence_snapshot_engine_result_q <= '0;
               ctl_fence_scan_slot_q <= '0;
             end else if (ctl_fence_pending
                          && (ctl_wait_count_q >= ctl_arg1_q)) begin
@@ -2267,6 +2359,7 @@ module npu_task_scheduler #(
               ctl_active_q <= 1'b0;
               ctl_fence_target_q <= '0;
               ctl_fence_snapshot_terminal_q <= '0;
+              ctl_fence_snapshot_engine_result_q <= '0;
               ctl_fence_scan_slot_q <= '0;
             end else begin
               ctl_wait_count_q <= ctl_wait_count_q + 1'b1;
@@ -2517,15 +2610,12 @@ module npu_task_scheduler #(
         if (!dma_task_fire)
           dma_active_q <= 1'b0;
         if (!terminal_state(task_state_q[dma_active_slot_q])) begin
-        task_status_q[dma_active_slot_q] <=
-          ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q])
-           && task_status_valid(dma_done_status_i))
-          ? dma_done_status_i : NPU_STATUS_BAD_DESC;
+`ifndef SYNTHESIS
+        task_status_q[dma_active_slot_q] <= {4'd0, dma_result_status};
+`endif
         task_error_stage_q[dma_active_slot_q] <= 3'd4;
         task_state_q[dma_active_slot_q] <=
-          ((dma_done_command_id_i == task_command_id_q[dma_active_slot_q])
-           && task_status_valid(dma_done_status_i)
-           && (dma_done_status_i == NPU_STATUS_SUCCESS))
+          (dma_result_status == NPU_STATUS_SUCCESS[3:0])
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[dma_active_slot_q] <= 1'b1;
         end
@@ -2536,18 +2626,18 @@ module npu_task_scheduler #(
               task_state_q[
                 matrix_active_slot_q[matrix_done_match_index]
               ])) begin
+`ifndef SYNTHESIS
           task_status_q[
             matrix_active_slot_q[matrix_done_match_index]
-          ] <= task_status_valid(matrix_done_status_i)
-               ? matrix_done_status_i : NPU_STATUS_BAD_DESC;
+          ] <= {4'd0, matrix_result_status};
+`endif
           task_error_stage_q[
             matrix_active_slot_q[matrix_done_match_index]
           ] <= 3'd4;
           task_state_q[
             matrix_active_slot_q[matrix_done_match_index]
           ] <=
-            task_status_valid(matrix_done_status_i) &&
-            (matrix_done_status_i == NPU_STATUS_SUCCESS)
+            (matrix_result_status == NPU_STATUS_SUCCESS[3:0])
             ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
           task_notify_q[
             matrix_active_slot_q[matrix_done_match_index]
@@ -2569,16 +2659,13 @@ module npu_task_scheduler #(
         if (!vector_task_fire)
           vector_active_q <= 1'b0;
         if (!terminal_state(task_state_q[vector_active_slot_q])) begin
+`ifndef SYNTHESIS
         task_status_q[vector_active_slot_q] <=
-          ((vector_done_command_id_i ==
-            task_command_id_q[vector_active_slot_q])
-           && task_status_valid(vector_done_status_i))
-          ? vector_done_status_i : NPU_STATUS_BAD_DESC;
+          {4'd0, vector_result_status};
+`endif
         task_error_stage_q[vector_active_slot_q] <= 3'd4;
         task_state_q[vector_active_slot_q] <=
-          ((vector_done_command_id_i == task_command_id_q[vector_active_slot_q])
-           && task_status_valid(vector_done_status_i)
-           && (vector_done_status_i == NPU_STATUS_SUCCESS))
+          (vector_result_status == NPU_STATUS_SUCCESS[3:0])
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[vector_active_slot_q] <= 1'b1;
         end
@@ -2587,16 +2674,13 @@ module npu_task_scheduler #(
         if (!complex_task_fire)
           complex_active_q <= 1'b0;
         if (!terminal_state(task_state_q[complex_active_slot_q])) begin
+`ifndef SYNTHESIS
         task_status_q[complex_active_slot_q] <=
-          ((complex_done_command_id_i ==
-            task_command_id_q[complex_active_slot_q])
-           && task_status_valid(complex_done_status_i))
-          ? complex_done_status_i : NPU_STATUS_BAD_DESC;
+          {4'd0, complex_result_status};
+`endif
         task_error_stage_q[complex_active_slot_q] <= 3'd4;
         task_state_q[complex_active_slot_q] <=
-          ((complex_done_command_id_i == task_command_id_q[complex_active_slot_q])
-           && task_status_valid(complex_done_status_i)
-           && (complex_done_status_i == NPU_STATUS_SUCCESS))
+          (complex_result_status == NPU_STATUS_SUCCESS[3:0])
           ? NPU_TASK_SUCCESS : NPU_TASK_ERROR;
         task_notify_q[complex_active_slot_q] <= 1'b1;
         end
