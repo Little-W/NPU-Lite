@@ -111,7 +111,7 @@ module npu_single_core_top #(
 
     import npu_rtl_pkg::*;
 
-    localparam int unsigned L1_CLIENTS = 4;
+    localparam int unsigned L1_CLIENTS = 5;
 
     logic crg_core_reset_n;
     logic crg_noc_reset_n;
@@ -235,16 +235,16 @@ module npu_single_core_top #(
     logic [63:0] dma_l1_rsp_rdata;
     logic [2:0] dma_l1_rsp_status;
 
-    logic mv_l1_req_valid;
-    logic mv_l1_req_ready;
-    logic mv_l1_req_write;
-    logic [19:0] mv_l1_req_addr;
-    logic [63:0] mv_l1_req_wdata;
-    logic [7:0] mv_l1_req_wstrb;
-    logic mv_l1_rsp_valid;
-    logic mv_l1_rsp_ready;
-    logic [63:0] mv_l1_rsp_rdata;
-    logic [2:0] mv_l1_rsp_status;
+    logic [1:0] mv_l1_req_valid;
+    logic [1:0] mv_l1_req_ready;
+    logic [1:0] mv_l1_req_write;
+    logic [39:0] mv_l1_req_addr;
+    logic [127:0] mv_l1_req_wdata;
+    logic [15:0] mv_l1_req_wstrb;
+    logic [1:0] mv_l1_rsp_valid;
+    logic [1:0] mv_l1_rsp_ready;
+    logic [127:0] mv_l1_rsp_rdata;
+    logic [5:0] mv_l1_rsp_status;
     logic mv_panel_req_valid;
     logic mv_panel_req_ready;
     logic mv_panel_req_write;
@@ -261,7 +261,7 @@ module npu_single_core_top #(
     logic [2:0] mv_panel_rsp_status;
     logic [31:0] mv_bypass_hit_count;
     logic [31:0] mv_vector_l1_count;
-    logic [1:0] mv_l1_outstanding;
+    logic [2:0] mv_l1_outstanding;
     logic [1:0] mv_bypass_occupancy;
     logic mv_protocol_error;
     logic mv_external_write_valid_q;
@@ -1067,23 +1067,23 @@ module npu_single_core_top #(
 
     assign fe_l1_req_ready = l1_req_ready[0];
     assign dma_l1_req_ready = l1_req_ready[1];
-    assign mv_l1_req_ready = l1_req_ready[2];
-    assign complex_l1_req_ready = l1_req_ready[3];
+    assign mv_l1_req_ready = l1_req_ready[2 +: 2];
+    assign complex_l1_req_ready = l1_req_ready[4];
 
     assign fe_l1_rsp_valid = l1_rsp_valid[0];
     assign dma_l1_rsp_valid = l1_rsp_valid[1];
-    assign mv_l1_rsp_valid = l1_rsp_valid[2];
-    assign complex_l1_rsp_valid = l1_rsp_valid[3];
+    assign mv_l1_rsp_valid = l1_rsp_valid[2 +: 2];
+    assign complex_l1_rsp_valid = l1_rsp_valid[4];
 
     assign fe_l1_rsp_rdata = l1_rsp_rdata[0*64 +: 64];
     assign dma_l1_rsp_rdata = l1_rsp_rdata[1*64 +: 64];
-    assign mv_l1_rsp_rdata = l1_rsp_rdata[2*64 +: 64];
-    assign complex_l1_rsp_rdata = l1_rsp_rdata[3*64 +: 64];
+    assign mv_l1_rsp_rdata = l1_rsp_rdata[2*64 +: 128];
+    assign complex_l1_rsp_rdata = l1_rsp_rdata[4*64 +: 64];
 
     assign fe_l1_rsp_status = l1_rsp_status[0*3 +: 3];
     assign dma_l1_rsp_status = l1_rsp_status[1*3 +: 3];
-    assign mv_l1_rsp_status = l1_rsp_status[2*3 +: 3];
-    assign complex_l1_rsp_status = l1_rsp_status[3*3 +: 3];
+    assign mv_l1_rsp_status = l1_rsp_status[2*3 +: 6];
+    assign complex_l1_rsp_status = l1_rsp_status[4*3 +: 3];
 
     npu_l1buf #(
         .CLIENTS(L1_CLIENTS),

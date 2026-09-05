@@ -19,6 +19,8 @@ import copy
 from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
+import l1_bank_allocator
+
 
 DTYPE_BITS = {"int8": 8, "int16": 16, "int32": 32}
 REFERENCE_KEYS = ("src0", "src1", "src2", "dst", "aux0", "aux1")
@@ -535,12 +537,14 @@ def _merge_free_ranges(
     return merged
 
 
-def _allocate_working_set(
+def _allocate_working_set_impl(
     tasks: Sequence[Any],
     tensors: Mapping[str, Any],
     *,
     l1_base: int,
     l1_limit: int,
+    banks: int = 16,
+    bank_coloring: bool = True,
 ) -> tuple[
     dict[str, ResidentAllocation],
     dict[int, dict[LogicalSegment, SegmentUse]],
@@ -549,6 +553,7 @@ def _allocate_working_set(
 ]:
     """Linear-scan allocate resident tensors and one-cycle scratch bundles."""
 
+    readers = l1_bank_allocator.reader_engines(tasks)
     lifetimes: dict[str, list[int]] = {}
     scratch_inputs: dict[
         int, tuple[Any, dict[str, SegmentUse], dict[str, LogicalSegment], int]
@@ -628,22 +633,32 @@ def _allocate_working_set(
         active = still_active
         free_ranges = _merge_free_ranges(free_ranges)
 
+        addresses = {active_key.removeprefix("tensor:"): address
+                     for _last, active_key, address, _size in active
+                     if active_key.startswith("tensor:")}
+        peers = (l1_bank_allocator.peers_for(key.removeprefix("tensor:"), addresses, readers)
+                 if bank_coloring and key.startswith("tensor:") else [])
         selected_index: int | None = None
+        selected_cost = 0
         selected_address = 0
         selected_waste = 0
         for index, (free_address, free_size) in enumerate(free_ranges):
-            address = _align_up(free_address, alignment)
+            address = l1_bank_allocator.choose_address(
+                free_address, size, alignment, free_address + free_size, peers, banks)
             end = address + size
             if end > free_address + free_size:
                 continue
             waste = free_size - size
-            if selected_index is None or waste < selected_waste:
+            cost = l1_bank_allocator.placement_cost(address, peers, banks)
+            if selected_index is None or (cost, waste) < (selected_cost, selected_waste):
+                selected_cost = cost
                 selected_index = index
                 selected_address = address
                 selected_waste = waste
 
         if selected_index is None:
-            selected_address = _align_up(cursor, alignment)
+            selected_address = l1_bank_allocator.choose_address(
+                cursor, size, alignment, l1_limit, peers, banks)
             end = selected_address + size
             if end > l1_limit:
                 raise L1MemoryScheduleError(
@@ -652,6 +667,8 @@ def _allocate_working_set(
                     f"0x{max(0, l1_limit - _align_up(l1_base, 256)):x} "
                     "bytes are available"
                 )
+            if cursor < selected_address:
+                free_ranges.append((cursor, selected_address - cursor))
             cursor = end
         else:
             free_address, free_size = free_ranges.pop(selected_index)
@@ -703,6 +720,20 @@ def _allocate_working_set(
         scratch_uses[task_index] = uses
 
     return allocations, scratch_uses, cursor, address_owners
+
+
+def _allocate_working_set(tasks, tensors, *, l1_base, l1_limit,
+                          banks=16, bank_coloring=True):
+    try:
+        return _allocate_working_set_impl(tasks, tensors, l1_base=l1_base,
+                                         l1_limit=l1_limit, banks=banks,
+                                         bank_coloring=bank_coloring)
+    except L1MemoryScheduleError:
+        if not bank_coloring:
+            raise
+        return _allocate_working_set_impl(tasks, tensors, l1_base=l1_base,
+                                         l1_limit=l1_limit, banks=banks,
+                                         bank_coloring=False)
 
 
 def _resident_use(allocation: ResidentAllocation) -> SegmentUse:
@@ -1103,6 +1134,8 @@ def schedule_finite_l1(
         tensors,
         l1_base=int(target.l1_base),
         l1_limit=int(target.l1_bytes),
+        banks=int(target.l1_banks),
+        bank_coloring=bool(target.l1_bank_coloring),
     )
     scheduled: list[Any] = []
     previous: str | None = None
@@ -1253,6 +1286,11 @@ def schedule_finite_l1(
     )
     metadata = {
         "mode": "working_set_streaming",
+        "bank_coloring": bool(target.l1_bank_coloring),
+        "resident_bank_phases": {
+            name: l1_bank_allocator.bank_phase(allocation.l1_addr, int(target.l1_banks))
+            for name, allocation in resident.items()
+        },
         "execution_order": (
             "ordered_instructions"
             if ordered_serial

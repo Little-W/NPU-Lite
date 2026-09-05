@@ -4,8 +4,10 @@
  * The array reads a complete operand panel through the L1 panel port.  An
  * INT8 panel has 16 A words and 8 B words; an INT16 panel has 16 A words and
  * 4 B words.  Each word is 64 bit.  The next panel is requested while the
- * current panel is consumed by the PE array, so after the initial fill the
- * array receives one K step per clock.  Result pairs use the same panel
+ * current panel is consumed by the PE array. A missing next response returns
+ * the controller to PANEL_WAIT; each accepted panel is computed exactly once.
+ * With 1R1W banks, A and B arrive as one response after two read phases.
+ * Result pairs use the same panel
  * port, writing one 64-bit word for every output row in parallel.
  */
 module npu_matrix_direct_array_controller (
@@ -339,18 +341,17 @@ module npu_matrix_direct_array_controller (
         ST_COMPUTE: begin
           if (panel_req_valid_o && panel_req_ready_i)
             request_group_q <= request_group_q + 1'b1;
-          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
-            if (panel_response_error) begin
-              status_q <= NPU_STATUS_BUS_SLVERR;
-              fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
-              state_q <= ST_DONE;
-            end
-          end
-          if (compute_group_q + 1'b1 >= group_count_q) begin
+          if (panel_rsp_valid_i && panel_rsp_ready_o && panel_response_error) begin
+            status_q <= NPU_STATUS_BUS_SLVERR;
+            fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
+            state_q <= ST_DONE;
+          end else if (compute_group_q + 1'b1 >= group_count_q) begin
             compute_group_q <= compute_group_q + 1'b1;
             state_q <= ST_COMPUTE_DRAIN;
           end else begin
             compute_group_q <= compute_group_q + 1'b1;
+            if (!(panel_rsp_valid_i && panel_rsp_ready_o))
+              state_q <= ST_PANEL_WAIT;
           end
         end
         ST_COMPUTE_DRAIN: begin

@@ -80,7 +80,7 @@ NPU 子系统必须满足以下要求：
 7. DDR Channel 选择或交织方式由 SoC 配置决定，NPU 指令不因该配置变化而改变。
 8. 地址错误、命令字段错误、数据格式不被接受、依赖任务失败和看门狗超时必须产生可读取的错误状态。
 9. DDR 和 L1BUF 中的模型张量只采用 INT8、INT16、INT32；FP32 可以作为只读 scale、$\epsilon$、函数系数或查找表参数，也可以用于复杂数学函数的内部计算过程，但不能作为软件可见的模型张量格式。
-10. Matrix 与 Vector 是两类调度任务，由矩阵向量执行单元统一接收。公开 `GEMM`、`BMM` 和带部分和的 Matrix 指令进入标量矩阵通路；专用 `DIRECT_GEMM` 进入独立的 16×16 PE 阵列。标量矩阵通路使用独立 Scalar Matrix MAC，Vector MUL/FMA 使用独立 Vector Multiply Unit，两者可在同一周期接收计算请求。标量矩阵通路与 Vector 通过单路普通内部存储通道访问 L1BUF；直接矩阵阵列使用专用面板端口读取 A、B 面板并写回 C tile。
+10. Matrix 与 Vector 是两类调度任务，由矩阵向量执行单元统一接收。公开 `GEMM`、`BMM` 和带部分和的 Matrix 指令进入标量矩阵通路；专用 `DIRECT_GEMM` 进入独立的 16×16 PE 阵列。标量矩阵通路使用独立 Scalar Matrix MAC，Vector MUL/FMA 使用独立 Vector Multiply Unit，两者可在同一周期接收计算请求。标量矩阵通路与 Vector 通过两路独立的普通内部存储通道访问 L1BUF；直接矩阵阵列使用专用面板端口读取 A、B 面板并写回 C tile。
 11. 外部主控处理器通过软件驱动发起 AXI 访问，不属于 NPU 硬件，也不使用 NPU 内部取指端口或自定义指令端口。
 12. NPU 对外提供 AXI Slave 和 AXI Master：AXI Slave 接收指令、CSR 与 L1BUF 窗口访问；AXI Master 由 DMA/MIF 发起全局内存访问。
 
@@ -101,7 +101,7 @@ NPU 子系统必须满足以下要求：
 | DDR 交织粒度 | 256 B | 由 SoC 存储系统配置，指令格式不随其变化 |
 | 目标工作频率 | 100 MHz | 标称时钟周期为 10 ns |
 | L1BUF 容量 | 1 MiB | 地址范围为 `0x00000`～`0xFFFFF` |
-| L1BUF bank 数 | 16 | 每个 bank 具有两个 64-bit 同步端口 |
+| L1BUF bank 数 | 16 | 每个 bank 具有 64-bit 专用读口与专用写口（1R1W） |
 | L1BUF 读延迟 | 2 cycles | 从读请求完成握手后的下一周期开始计数 |
 | Matrix 执行通路数 | 2 | 直接矩阵阵列处理 `DIRECT_GEMM`；标量矩阵通路处理公开 GEMM、BMM 和部分和任务 |
 | Scalar Matrix MAC 组数 | 4 | 每组包含 4 个直接 INT8×INT8 基础乘法器，仅供标量矩阵使用 |
@@ -127,10 +127,10 @@ NPU 子系统必须满足以下要求：
 > 本节参数是本设计的固定配置，不是软件可写参数。软件不得根据其他容量、任务槽数、阵列规模或端口宽度生成命令。若产品配置发生变化，必须形成新的设计规格和对应的软件目标描述。
 
 > [!important] 64-bit 总线要求
-> 所有软件可见总线均以 64 bit 为一个 beat。一条指令固定使用两个 beat，传送顺序为低 64 bit 在前、高 64 bit 在后。Scalar Matrix MAC 与 Vector Multiply Unit 独立接收乘法请求；Scalar 与 Vector 的普通 L1BUF 访问仍经同一个深度为 2 的寄存请求 FIFO。Direct Matrix Array 使用独立 PE 阵列和 L1BUF 的 24-lane 面板端口；该端口只在片上使用，不改变 AXI Slave、AXI Master 或软件可见 L1 窗口的 64-bit beat 定义。
+> 所有软件可见总线均以 64 bit 为一个 beat。一条指令固定使用两个 beat，传送顺序为低 64 bit 在前、高 64 bit 在后。Scalar Matrix MAC 与 Vector Multiply Unit 独立接收乘法请求；Scalar 与 Vector 的普通 L1BUF 访问分别经深度为 2 的寄存请求 FIFO。Direct Matrix Array 使用独立 PE 阵列和 L1BUF 的 24-lane 面板端口；该端口只在片上使用，不改变 AXI Slave、AXI Master 或软件可见 L1 窗口的 64-bit beat 定义。
 
 > [!note] L1BUF bank 的 RAM 结构
-> L1BUF 的每个 bank 是一个 64-bit、同步读取的双端口存储体。普通客户端使用端口 0；直接矩阵阵列的面板访问可同时使用两个端口。两个端口可在同一周期访问不同地址；访问相同地址时的行为必须遵守第 10 章规定。存储内容没有复位值，复位后的数据只有在被有效写入后才能使用。
+> L1BUF 的每个 bank 是一个 64-bit、同步读取的伪双端存储体，专用读口和专用写口共用一份阵列。同 bank 不同地址可一读一写并行；同地址读写以及同方向访问必须按第 10 章仲裁。存储内容没有复位值，复位后的数据只有在被有效写入后才能使用。
 
 ### 2.3 整数推理与内部浮点计算
 
@@ -861,7 +861,7 @@ FENCE 在控制请求握手时保存当时被执行单元选择值选中的全�
 > [!note] 为什么仍保留内部 Task Context
 > DMA、Matrix、IVE 和 CME 接口需要较多展开字段，例如实际地址、行字节数、tile 尾部尺寸和内部函数参数。发射前把 80 bit 载荷展开成固定的内部 Task Context，可以让各执行单元使用清晰的模块接口，同时不要求软件创建外部参数块。任务表不为每项保存 2048 bit 展开结果；该结果只保存在对应发射暂存和接收任务后的执行单元内部。
 
-DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务也可以同时处于运行状态；它们在 Matrix-Vector Engine 内使用独立乘法单元，但共用单路普通 L1 请求通道。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
+DMA、Matrix-Vector Engine 和 CME 可以同时工作。Matrix 与 Vector 任务也可以同时处于运行状态；它们在 Matrix-Vector Engine 内使用独立乘法单元，并分别使用独立的普通 L1 请求通道。普通任务由 `wait0`、`wait1` 和 `signal` 表达数据先后关系；需要严格顺序的任务使用 `ordered`。Matrix 子系统还要保证分块乘累加、部分和读取与结果写回的先后关系。
 
 ### 6.2 64 bit AXI 上的提交方式
 
@@ -2118,23 +2118,17 @@ DMA 一次只保留一个请求，所以响应必须与该请求一一对应，�
 
 ![L1BUF Controller 与 SRAM 子模块连接](./_assets/npu_l1buf_submodules.svg)
 
-L1BUF 是 NPU 内部的共享片上存储，由以下两个正式模块组成：
+L1BUF 是共享片上存储，由 16 个 SRAM bank 和 L1BUF Controller 组成。每个 bank 使用伪双端 RAM（Simple Dual Port，1R1W）：一个专用同步读口、一个支持逐字节写使能的写口，共用一份存储阵列。不得通过复制存储内容、多倍时钟或增加第二个读写口实现普通客户端并行。
 
-- L1BUF 存储 bank：一组带 port0、port1 的 64-bit 同步 SRAM，两个端口均支持逐字节写使能；
-- L1BUF 子系统：完成普通客户端仲裁、请求寄存、地址检查、bank 与 row 计算、读请求流水、写入控制、逐客户端响应保持，以及 Direct Matrix Array 的面板读写请求。
-
-本文把 L1BUF 子系统中的控制逻辑称为 L1BUF Controller，但它不是另一个硬件 模块。普通客户端每次请求只访问一个 64-bit beat，不含多 beat 请求、请求标记、ECC 检查或参数区写保护。普通客户端共用一组请求接口，Controller 每周期最多接受一个普通客户端请求。Direct Matrix Array 另有 24 lane 面板端口；每个 lane 为一个 64-bit 对齐读或写，可在同一拍使用每个 bank 的两个同步端口。普通请求握手后先保存到 `request_*_q` 寄存级，下一拍才驱动 SRAM bank 或产生地址错误响应，因此普通执行单元到 bank 的地址和写数据路径经过寄存器。
-
-> [!note] 单请求接口约束
-> Matrix、DMA、Vector、Complex 和 AXI Slave 前端虽然可能连续访问很多元素，但每个 `req_valid/req_ready` 握手都只代表一次 8B 访问。执行单元负责把张量操作拆成一系列单 beat 请求，L1BUF 不会根据张量形状自动产生后续地址。
+普通客户端各有请求寄存级、同步返回流水和深度为 2 的响应 FIFO。Controller 按 bank、读写方向分别仲裁，同一周期可以接受和执行多个客户端请求。每次普通请求只访问一个 64-bit beat；连续张量地址由执行单元产生。Direct Matrix Array 使用独立面板接口，A、B 分两个读阶段访问 bank，随后按原 lane 顺序返回一个完整面板。
 
 ### 10.2 参数、容量与基本存储单位
 
 | 参数或常量 | 默认值 | 说明 |
 | --- | ---: | --- |
-| `CLIENTS` | 4（顶层配置） | 客户端槽数量；顺序为 AXI Slave Frontend、DMA、Matrix/Vector 和 Complex |
+| `CLIENTS` | 5（顶层配置） | AXI Slave Frontend、DMA、Scalar Matrix、Vector 和 Complex 各占一槽 |
 | `L1_BYTES` | $2^{20}$ B | L1BUF 总容量，即 1 MiB |
-| `BANKS` | 16 | SRAM bank 数量，必须是 2 的幂 |
+| `BANKS` | 16 | 固定 SRAM bank 数量 |
 | 本地地址宽度 | 20 bit | 可表示 `0x00000`～`0xfffff` |
 | 一个 word | 8B | 与 64-bit 数据总线一致 |
 | `WORDS` | `L1_BYTES / 8` | 默认 131072 个 word |
@@ -2187,95 +2181,59 @@ $$
 
 一个 word 内，第 $j$ 个字节对应 `memory_q[row][8j +: 8]`，其中 $j=0,\ldots,7$。写请求的 `wstrb_i[j]` 为 1 时，只更新地址 $A+j$ 对应的字节；其余字节保持原值。
 
-> [!important] 普通客户端与面板端口的并发能力不同
-> 普通客户端仍只有一个全局 grant，一个周期内只接受一项普通 64-bit 请求。Direct Matrix Array 的面板端口不经过该 grant：同一面板请求可访问最多 24 个 64-bit lane，每个 bank 最多服务其中两个 lane。若某个 bank 被请求超过两次，`panel_req_ready_o` 保持为 0，控制器不接收该面板请求。编译器的面板排布必须满足这一限制。
-
 ### 10.4 顶层客户端编号
 
-NPU 顶层把四个客户端槽按以下顺序接入 L1BUF：
-
-| 客户端编号 | 顶层来源 | 用途 |
+| 客户端编号 | 来源 | 用途 |
 | ---: | --- | --- |
-| 0 | AXI Slave 前端 | 外部主控访问片上 Buffer |
+| 0 | AXI Slave 前端 | 主控访问片上 Buffer |
 | 1 | DMA Engine | L1BUF 与系统内存之间的数据搬运 |
-| 2 | Matrix-Vector Engine | A、B、旧部分和、bias、C 与整数逐元素访问 |
-| 3 | Complex Engine | 激活函数、Softmax、Norm 等操作 |
+| 2 | Scalar Matrix | A、B、旧部分和、bias 和 C |
+| 3 | Integer Vector | 整数逐元素读写 |
+| 4 | Complex Engine | 激活函数、Softmax、Norm 等操作 |
 
-Scalar Matrix、Vector 没有 A、B、bias、C 和各 Vector 源的多组独立 L1 物理端口。它们先通过 Matrix L1 路由和内部存储通道；排队后的请求由深度为 2 的寄存 FIFO 送到客户端 2，L1 响应直接返回内部存储通道。Direct Matrix Array 不使用该 FIFO，而是通过面板端口访问 bank 的两个同步端口。
+Scalar Matrix 与 Vector 分别经过一个深度为 2 的寄存请求 FIFO，独立接入客户端 2、3；每路内部存储通道最多跟踪 2 项已发出未返回请求。单个执行单元的不同操作数仍复用本单元的普通端口。Direct 面板接口不经过这两个 FIFO。
 
 ### 10.5 模块级信号
 
-以下方向均以 L1BUF 子系统 为参照：
+方向以 L1BUF 子系统为参照。
 
 | 信号 | 方向 | 位宽 | 作用 |
 | --- | --- | ---: | --- |
-| `clk_i` | Input | 1 | L1BUF 工作时钟 |
-| `reset_n` | Input | 1 | 低有效异步复位，只清控制状态 |
-| `req_valid_i` | Input | `CLIENTS` | 各客户端请求有效 |
-| `req_ready_o` | Output | `CLIENTS` | 对应客户端本周期可完成请求握手 |
-| `req_write_i` | Input | `CLIENTS` | 1 为写，0 为读 |
-| `req_addr_i` | Input | `CLIENTS × 20` | 每个客户端一组 20-bit 字节地址 |
-| `req_wdata_i` | Input | `CLIENTS × 64` | 每个客户端的写数据 |
-| `req_wstrb_i` | Input | `CLIENTS × 8` | 每个客户端的逐字节写使能 |
-| `rsp_valid_o` | Output | `CLIENTS` | 各客户端响应有效 |
-| `rsp_ready_i` | Input | `CLIENTS` | 客户端可接收响应 |
-| `rsp_rdata_o` | Output | `CLIENTS × 64` | 读数据；写响应和错误响应返回 0 |
-| `rsp_status_o` | Output | `CLIENTS × 3` | 每个客户端的 L1 状态 |
-| `panel_req_valid_i` | Input | 1 | Direct Matrix Array 面板请求有效 |
-| `panel_req_ready_o` | Output | 1 | 本周期可接收完整面板请求 |
-| `panel_req_write_i` | Input | 1 | 1 为面板写，0 为面板读 |
-| `panel_req_mask_i` | Input | 24 | 24 个 64-bit lane 的有效位 |
-| `panel_req_addr_i` | Input | `24 × 20` | 每个 lane 的 20-bit、8B 对齐 L1 字节地址 |
-| `panel_req_wdata_i` | Input | `24 × 64` | 面板写的各 lane 数据 |
-| `panel_req_wstrb_i` | Input | `24 × 8` | 面板写的各 lane 逐字节写使能 |
-| `panel_rsp_valid_o` | Output | 1 | 面板读写响应有效 |
-| `panel_rsp_ready_i` | Input | 1 | Direct Matrix Array 可接收面板响应 |
-| `panel_rsp_rdata_o` | Output | `24 × 64` | 面板读出的各 lane 数据；写响应返回 0 |
-| `panel_rsp_status_o` | Output | `24 × 3` | 每个 lane 的地址或对齐检查状态 |
-| `l1_idle_o` | Output | 1 | 请求寄存级为空、没有待读结果，也没有尚未接收的响应 |
+| `clk_i` / `reset_n` | Input | 各 1 | 工作时钟、低有效控制复位 |
+| `req_valid_i` / `req_write_i` | Input | 各 `CLIENTS` | 各客户端请求有效、读写方向 |
+| `req_ready_o` | Output | `CLIENTS` | 对应请求寄存级可接收 |
+| `req_addr_i` | Input | `CLIENTS × 20` | 各客户端字节地址 |
+| `req_wdata_i` / `req_wstrb_i` | Input | `CLIENTS × 64` / `CLIENTS × 8` | 写数据、逐字节写使能 |
+| `rsp_valid_o` / `rsp_ready_i` | Output / Input | 各 `CLIENTS` | 各客户端响应握手 |
+| `rsp_rdata_o` / `rsp_status_o` | Output | `CLIENTS × 64` / `CLIENTS × 3` | 读数据、访问状态；写或错误响应的数据为 0 |
+| `panel_req_valid_i` / `panel_req_ready_o` | Input / Output | 各 1 | 面板请求握手 |
+| `panel_req_write_i` / `panel_req_dtype_i` | Input | 1 / 2 | 面板读写方向、数据格式 |
+| `panel_req_a_base_i` / `panel_req_b_base_i` / `panel_req_c_base_i` | Input | 各 20 | A、B、C 字节基址 |
+| `panel_req_group_i` / `panel_req_pair_i` | Input | 15 / 3 | K 组编号、C 列对编号 |
+| `panel_req_wdata_i` | Input | `16 × 64` | C 的 16 行列对数据 |
+| `panel_rsp_valid_o` / `panel_rsp_ready_i` | Output / Input | 各 1 | 完整面板响应握手 |
+| `panel_rsp_rdata_o` / `panel_rsp_status_o` | Output | `24 × 64` / 3 | 合并后的面板数据、整个请求的状态 |
+| `l1_idle_o` | Output | 1 | 已接受的普通和面板访问均已完成并交付响应 |
 
-扁平总线中，第 $i$ 个客户端使用下列切片：
+扁平总线的客户端编号按低位到高位排列：地址取 `[20i +: 20]`，数据取 `[64i +: 64]`，strobe 取 `[8i +: 8]`。请求只在 `valid && ready` 的时钟沿被接受；响应也只在对应握手沿被接收。暂停期间有效请求和有效响应的所有字段必须稳定。响应无 tag，同一客户端严格按请求顺序返回；不同客户端之间的先后关系由任务依赖保证。
 
-$$
-\mathrm{addr}_i=\texttt{req\_addr\_i}[20i +: 20],
-$$
+### 10.6 bank 仲裁与响应容量
 
-$$
-\mathrm{wdata}_i=\texttt{req\_wdata\_i}[64i +: 64],
-\qquad
-\mathrm{wstrb}_i=\texttt{req\_wstrb\_i}[8i +: 8].
-$$
+每个 bank 分别保存读轮转指针和写轮转指针，各自从已经寄存且有响应容量的有效请求中选择一个客户端。只有实际执行访问才推进对应指针。非法地址不占用 RAM 端口，但仍占用本客户端的响应容量并按序返回。
 
-请求只在 `req_valid_i[i] && req_ready_o[i]` 为 1 的时钟沿被接受。响应只在 `rsp_valid_o[i] && rsp_ready_i[i]` 为 1 的时钟沿被客户端接收。客户端必须在请求等待期间保持地址、读写方向、写数据和写使能稳定；Controller 必须在响应等待期间保持数据和状态稳定。
-
-### 10.6 仲裁与响应槽
-
-Controller 使用 `rr_client_q` 保存下一次搜索的起始客户端。组合仲裁先检查编号大于或等于 `rr_client_q` 的客户端，再从编号 0 检查到起始编号之前。一次握手完成后，起始编号更新为本次获选客户端的下一个编号，最后一个客户端之后回到 0。
-
-客户端满足以下条件时才可参加本周期仲裁：
-
-1. `req_valid_i[i]=1`；
-2. 该客户端的响应槽为空，或者旧响应会在本周期被接收；
-3. 请求寄存级中没有该客户端的请求；
-4. 全局读等待寄存器中没有一个即将返回给该客户端的请求。
-
-每个客户端有一个响应槽，保存 `valid`、64-bit 数据和 3-bit 状态。若客户端令 `rsp_ready_i=0`，该槽保持不变，来自同一客户端的新请求不能覆盖它。其他客户端仍可继续参加仲裁。
-
-请求握手时，Controller 把客户端编号、读写方向、20-bit 地址、64-bit 写数据、8-bit strobe 以及对齐和地址范围检查结果保存到请求寄存级。下一周期，若请求有效且地址正确，`request_bank` 与 `request_row` 驱动对应 SRAM；若地址错误，则不使能任何 bank。请求寄存级每拍都可装入刚完成握手的新请求，因此不同客户端可以连续拍被接受。仲裁会阻止同一客户端在它仍处于请求寄存级、读等待或响应待取阶段时再次握手，避免该客户端的返回被覆盖。
-
-硬件 为每个客户端生成一段固定归属的响应寄存逻辑，而不是用运行时客户端编号去选择某一组响应寄存器。组合逻辑先生成以下逐客户端信号：
-
-| 信号 | 为 1 的条件 |
+| 同拍访问组合 | 处理规则 |
 | --- | --- |
-| `request_complete_oh[i]` | 请求寄存级有效，保存的客户端编号为 \(i\) |
-| `read_return_oh[i]` | 同步 SRAM 读结果待返回，保存的读客户端编号为 \(i\) |
+| 不同 bank | 各 bank 独立执行 |
+| 同 bank 两个读 | 读仲裁器每拍选择一个 |
+| 同 bank 两个写 | 写仲裁器每拍选择一个 |
+| 同 bank 一读一写、不同 row | 同时使用专用读口与写口 |
+| 同 bank 一读一写、相同 row | 串行执行；持续冲突时交替优先读、写 |
 
-`request_complete_oh` 和 `read_return_oh` 都是 one-hot 信号。第 \(i\) 个生成块只写 `rsp_valid_q[i]`、`rsp_data_q[i]` 和 `rsp_status_q[i]`，按“旧响应握手清除、读返回写入、请求寄存级中的写请求或错误响应写入”的次序处理。同一客户端在请求寄存、待读返回或响应待取期间不能获得新 grant，因此读返回不会与该客户端的新请求响应互相覆盖。不同客户端的响应寄存器在结构上彼此独立，客户端编号选择只出现在 one-hot 生成逻辑和读返回数据选择中。
+每个客户端保存一项待执行请求；请求执行的同一周期可接收下一项请求。执行前必须为下一拍的同步返回预留响应 FIFO 空间。容量判断包含已排队响应、正在返回的结果以及本拍即将被消费的旧响应，不能仅检查 FIFO 当前是否满。同步 RAM 的输出在下一时钟沿进入对应客户端的响应 FIFO；响应暂停不占用 bank 输出寄存器，其他客户端可以继续使用该 bank。
 
-> [!note] 为什么采用固定归属的响应寄存器
-> 这种写法使每个响应寄存器的写入条件都直接来自本客户端的 one-hot 信号，综合工具无需从一个可变客户端编号展开多组宽写入选择。接口行为不变：每周期仍最多接受一个请求，每个客户端仍只有一个响应槽，暂停期间仍保持响应字段。
+面板优先使用其当前阶段需要的端口。A 读使用全部 16 个 bank 的读口；B 读使用 INT8 的 8 个或 INT16 的 4 个读口；C 读或写使用全部 16 个同方向端口。普通客户端可以使用其余端口，包括同 bank 不同 row 的反方向端口。面板流持续占用的方向可使普通请求等待；普通客户端轮转公平性不意味着可以抢占面板。
 
-全局 `read_pending_q` 保存同步 SRAM 读出的客户端编号和 bank 编号。请求寄存级在本周期驱动一次读 bank 的同时，仲裁器可以把另一个客户端的新请求保存到请求寄存级；交付前一次读结果时，也可以继续处理不同客户端的后续请求。因此不同客户端可形成连续请求流，但每周期仍只接受一个新请求。
+面板 A、B 的地址与打包格式保持固定。A 读结果先暂存，B 读结果随后合并；响应必须使用独立寄存器保持，不能直接引用后续可能被其他请求覆盖的 bank 输出。两阶段读最多每两拍提供一个完整操作数面板。Direct 控制器只有取得有效面板后才能发射对应计算步，面板之间有空拍时必须等待，不得重复计算前一组操作数。
 
 ### 10.7 地址检查、状态与复位
 
@@ -2299,73 +2257,43 @@ $$
 | 地址不是 8B 对齐 | `NPU_L1_PROTOCOL_ERROR = 3` | 否 |
 | 地址超过允许范围 | `NPU_L1_ADDR_FAULT = 4` | 否 |
 
-公共状态定义中保留 ECC 相关编码 1 和 2，但 L1BUF 不计算或保存 ECC，因此不会产生这两种状态。写请求即使 `wstrb_i=0` 也会得到成功响应，此时 SRAM 内容不变。
+公共状态定义保留 ECC 编码 1 和 2，但 L1BUF 不实现 ECC。若地址同时越界且未对齐，返回协议错误。面板在首次访问前检查全部有效 lane；任一 lane 错误时不得部分写入。保留的数据格式编码返回协议错误。
 
-`reset_n=0` 时会清除轮询起点、请求寄存级 valid、读等待状态、所有响应有效位、响应数据和响应状态。L1BUF 存储 bank 的 SRAM 数组没有复位，原有数据不保证被清零。复位释放后，软件或 DMA 必须先写入将要使用的区域。
-
-`l1_idle_o` 必须按下式生成：
-
-$$
-\texttt{l1\_idle\_o}
-=
-\left(\texttt{rsp\_valid\_q}=0\right)
-\land
-\neg\texttt{request\_valid\_q}
-\land
-\neg\texttt{read\_pending\_q}.
-$$
-
-该信号表示 Controller 内部没有未完成工作；尚未获得 `req_ready` 的外部 `req_valid` 不计入该信号。
+复位只清请求、返回流水、响应队列、仲裁指针和面板控制状态，不清 SRAM 内容。复位后的数据必须先写后读。当普通请求寄存级、同步返回流水、所有响应 FIFO、面板请求级、面板返回级与面板响应槽均为空时，`l1_idle_o=1`。未握手的请求仍由发起者持有。
 
 ### 10.8 读功能时序
 
 ![L1BUF 普通端口读时序](./_assets/npu_l1_read_timing.svg)
 
-在没有其他客户端占用 grant、响应槽可用且客户端持续 `rsp_ready=1` 时，一次读访问按下表进行：
+下表表示没有 bank 冲突和响应容量等待时的一次普通读取。
 
-| 时段 | Controller 与 SRAM 的动作 |
+| 时钟沿 | 动作 |
 | --- | --- |
-| T0 | 客户端给出 `req_valid=1`、`req_write=0` 和 8B 对齐地址 |
-| T0→T1 | 仲裁选中该客户端，`req_ready=1` |
-| T1 上升沿 | 请求握手；Controller 把客户端、地址、读写方向和检查结果保存到请求寄存级 |
-| T1→T2 | 请求寄存级计算 bank 与 row，并对目标 bank给出 `enable=1` |
-| T2 上升沿 | bank 接收 row并启动同步读；Controller 把客户端与 bank保存到 `read_pending_q/read_client_q/read_bank_q` |
-| T2→T3 | SRAM 的 64-bit 读数据稳定在所选 bank输出 |
-| T3 上升沿 | `read_return_oh[client]=1`，对应客户端的固定响应寄存逻辑保存 bank 数据并置 `rsp_valid=1` |
-| T3→T4 | 客户端看到稳定的 `rsp_rdata` 与 `rsp_status` |
-| T4 上升沿 | `rsp_valid && rsp_ready`，响应完成 |
+| T1 | 请求握手并进入本客户端请求寄存级 |
+| T2 | bank 读仲裁获选，同步 RAM 锁存读地址并更新输出；返回流水保存 bank 和状态 |
+| T3 | 返回流水把 RAM 结果写入本客户端响应 FIFO，随后 `rsp_valid=1` |
+| T4 或以后 | 客户端握手取走响应；暂停期间响应数据、状态保持 |
 
-若 T0 没有获得 grant，客户端继续保持请求。若客户端暂停接收，T3 之后的响应会一直保留。地址错误不启动 SRAM 读；错误请求同样先进入请求寄存级，再在 T2 上升沿把错误状态写入客户端响应槽。请求寄存级使读响应相对于请求握手多经过一拍请求准备时间。
+等待 bank 或响应容量只延迟 T2，不能改变请求内容、顺序和结果。多个客户端可以在相同 T2 访问不同 bank；本客户端也可在 T2 接受下一项请求。
 
 ### 10.9 写功能时序
 
 ![L1BUF 普通端口写时序](./_assets/npu_l1_write_timing.svg)
 
-写访问也只处理一个 64-bit beat：
-
-| 时段 | Controller 与 SRAM 的动作 |
+| 时钟沿 | 动作 |
 | --- | --- |
-| T0 | 客户端给出 `req_valid=1`、`req_write=1`、地址、`req_wdata` 和 `req_wstrb` |
-| T0→T1 | 仲裁选中该客户端，`req_ready=1` |
-| T1 上升沿 | 请求握手；Controller 把客户端、地址、写数据、strobe 和检查结果保存到请求寄存级 |
-| T1→T2 | 请求寄存级计算 bank 与 row，并把保存的写数据和 strobe 送到目标 bank |
-| T2 上升沿 | 被 strobe 选中的字节写入 bank；`request_complete_oh[client]=1`，对应客户端的固定响应寄存逻辑把响应槽置为成功 |
-| T2→T3 | `rsp_valid=1`，写响应数据为 0 |
-| T3 上升沿 | `rsp_valid && rsp_ready`，响应完成 |
+| T1 | 写请求进入本客户端请求寄存级 |
+| T2 | bank 写仲裁获选，按 strobe 更新字节，返回流水保存完成状态 |
+| T3 | 成功状态进入响应 FIFO，写响应数据为 0 |
+| T4 或以后 | 客户端消费写完成响应 |
 
-地址不对齐或超过允许范围时，T2 不使能任何 bank，只产生错误响应。写请求与错误请求都先经过请求寄存级，所以写响应相对于请求握手也多经过一拍请求准备时间。由于每个写请求都需要响应，执行单元在看到写响应之前不能把该元素计为已经写回。
+错误请求采用相同返回流水，但不使能 RAM。执行单元必须以写响应作为完成依据；仅接受写请求不代表写数据已经提交。
 
-### 10.10 L1BUF 对执行单元的影响
+### 10.10 执行单元与编译器约束
 
-- 多个执行单元可以同时提出 `req_valid`，但 L1BUF 每周期只选择一个请求。
-- 获选请求先进入请求寄存级，下一拍才访问 bank；执行单元计算得到的地址、写数据和 strobe 不直接进入 SRAM 输入。
-- 同一客户端在请求寄存级、读等待或响应待取期间不能再次被接受；旧响应本周期会被客户端接收时，该客户端可重新参加仲裁。
-- 不同客户端可以连续拍完成请求握手，请求寄存级、读等待和逐客户端响应槽按时钟向前推进。
-- 连续地址通常依次访问不同 bank，但 Controller 仍按全局单 grant 规则每周期最多服务一个普通客户端。
-- 读写同一地址不会在同一周期被 Controller 接受，因为全局 grant 只有一个。
-- 请求没有 tag；每个客户端必须按照“一个响应槽可用”的限制管理未完成访问。
-- Scalar 与 Vector 可以同时提出普通 L1 请求，但经两级仲裁和深度为 2 的请求 FIFO 后，每周期最多向 L1BUF 提交一个普通 64-bit 请求，不能按多端口 SRAM 的吞吐估算该路径性能。Direct Matrix Array 的面板端口不经过此 FIFO。
-- 请求 FIFO 不是直通结构。空 FIFO 在某个时钟沿接受请求后，最早从下一周期拉高输出 valid；FIFO 已满时，即使同周期 L1 接受队首，请求侧 ready 仍保持为 0。
+编译器根据 `bank=(address/8) mod 16` 在合法对齐地址中选择缓冲基址，使可能并行读取的不同执行单元尽量错开起始 bank。64B 对齐缓冲可选择起始 bank 0 或 8；256B 对齐缓冲的起始 bank 固定为 0。不得为避免冲突破坏指令地址单位、Matrix-B 排布、生命周期或任务依赖。该策略降低冲突概率，不保证带任意偏移和暂停的运行轨迹完全无冲突。
+
+Scalar 写与 Vector 读存在同地址依赖时，内部存储通道必须检查请求保持、请求 FIFO 和等待响应的写元数据；在写完成确认之前不得从 L1 或旁路缓存返回旧值。Host、DMA、Complex 的外部写入，以及 Direct C 写入，必须使可能过期的旁路项失效。多个外部写地址同拍出现时允许保守清空旁路缓存，同时取消未完成写响应对旧缓存项的填充资格。
 
 ---
 
@@ -2545,13 +2473,13 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 
 Direct Array 包含 16×16 个 直接矩阵处理单元。每个 PE 有 4 个 INT8×INT8 乘法器；INT8 模式每个计算步得到 4 项乘积。硬件为 INT8 和 INT16 复用一组 signed48 累加寄存器：两种格式均在该寄存器中保留完整局部和，不能把 INT8 结果理解为从低 24 bit 截取。`DIRECT_GEMM` 的 K 不大于 16384；INT8 每个计算步处理四个 K 元素，INT16 每个计算步处理一个 K 元素。完成全部 K 步后，结果格式化单元对 signed48 局部和作显式 INT32 饱和，再按两个输出列为一组，通过面板写请求写回 L1。
 
-面板读响应到达时，Direct 控制器在该周期无条件给出 `panel_rsp_ready=1`，并把响应写入下一组 A/B 操作数寄存器。PE 阵列在同一时钟沿使用前一组寄存器内容完成当前计算步，因此两个动作不会相互覆盖。L1BUF 看到响应已经被接收后，可以在同一时钟沿接受下一面板请求。`panel_rsp_ready` 不依赖 `panel_req_ready`，避免控制器与 L1BUF 的 ready 信号形成组合环路。若某个面板的 lane 对同一 bank 请求超过两个端口，L1BUF 拉低 `panel_req_ready`；请求方保持完整面板字段，直到该请求被接收。
+面板读响应到达时，Direct 控制器在该周期无条件给出 `panel_rsp_ready=1`，并把响应写入下一组 A/B 操作数寄存器。PE 阵列在同一时钟沿使用前一组寄存器内容完成当前计算步，因此两个动作不会相互覆盖。L1BUF 看到响应已经被接收后，可以在同一时钟沿接受下一面板请求。`panel_rsp_ready` 不依赖 `panel_req_ready`，避免控制器与 L1BUF 的 ready 信号形成组合环路。L1BUF 按 A、B 两个读阶段生成完整响应；控制器在当前计算步结束后若未取得下一组响应，返回面板等待状态。请求暂停期间必须保持完整面板字段。
 
 Scalar Matrix MAC 和 Vector Multiply Unit 的请求均包含 11-bit 本地 tag、逐元素标志、两种输入数据格式、4-bit group 使能以及两组 256-bit 操作数。当前 Scalar Matrix 和 Vector 请求都必须设置 `group_enable=0001`，并分别使用操作数接口的低 64 bit；Scalar Matrix 的单个 A/B 标量位于低 16 bit，Vector 的一个打包组位于低 64 bit。每个单元只接收自己所属通路的请求，并把返回直接送回该通路。`PE_ISSUE_INTERVAL=1` 表示两个单元各自能够在连续时钟周期接收请求，但控制器是否有下一项请求还取决于操作数读取和前一项结果。
 
 #### 11.2.3 合并单元内部存储通道
 
-内部存储通路 在 Matrix 与 Vector 请求之间轮流选择，并用深度为 2 的来源 FIFO 把 L1 读返回送给原请求方。请求在该模块与后级 FIFO 完成输入握手时，来源标记和 Matrix 写回参数已经写入队列。后级 L1 请求队列 只保存请求位域：
+内部存储通路为 Matrix 与 Vector 分别保留独立的请求、响应和在途计数，每路最多 2 项在途请求。请求进入各自的后级 FIFO 时，记录本路返回所需的元数据；两路响应直接按固定归属返回。每个后级请求 FIFO 只保存请求位域：
 
 $$
 1\text{ bit write}+20\text{ bit addr}+64\text{ bit wdata}+8\text{ bit wstrb}=93\text{ bit}.
@@ -2559,7 +2487,7 @@ $$
 
 该 FIFO 深度为 2，使用寄存的 head、tail 和 count，按输入握手次序向 L1BUF 提交。`s_ready_o` 只由寄存占用数决定，`m_valid_o` 只在 FIFO 已有项目时为 1，因此它不是直通结构。FIFO 满时，即使同周期 `m_valid_o && m_ready_i` 弹出队首，输入侧也要到下一周期才恢复 ready。输出暂停时，队首 write、addr、wdata 和 wstrb保持不变。
 
-L1 响应不进入请求 FIFO，而是直接送回内部存储通路。L1 按请求接受顺序返回响应，响应目标 FIFO 据此选择 Matrix 或 Vector。内部存储通路还保存 Matrix 写请求的地址、数据与 strobe，只有对应 L1 写响应握手且 status 为成功时才更新内部旁路缓存。请求只是进入 FIFO、等待 L1 接受或等待写响应时，均不得提前填充旁路。顶层把 `BYPASS_ENTRIES` 设置为 2，因此缓存包含 2 项，每项保存一个对齐 64-bit beat 的地址标签、数据和 8-bit 逐字节有效状态。
+L1 响应不进入请求 FIFO，而是直接送回内部存储通路。L1 在各客户端内部按请求接受顺序返回响应，两路之间无需通过来源 FIFO 恢复全局顺序。内部存储通路还保存 Matrix 写请求的地址、数据与 strobe，只有对应 L1 写响应握手且 status 为成功时才更新内部旁路缓存。请求只是进入 FIFO、等待 L1 接受或等待写响应时，均不得提前填充旁路。顶层把 `BYPASS_ENTRIES` 设置为 2，因此缓存包含 2 项，每项保存一个对齐 64-bit beat 的地址标签、数据和 8-bit 逐字节有效状态。
 
 请求 FIFO 的内部信号如下。`s_*` 位于内部存储通道一侧，`m_*` 位于 L1BUF 客户端一侧：
 
@@ -2580,17 +2508,17 @@ L1 响应不进入请求 FIFO，而是直接送回内部存储通路。L1 按请
 
 从空 FIFO 开始的一次请求时序为：
 
-1. T0 组合阶段，内部存储通道给出 `s_valid_i=1` 及 93-bit 请求数据，FIFO 给出 `s_ready_o=1`。Matrix/Vector 请求来源与 Matrix 写回控制字段在这次输入握手对应的时钟沿记录。
+1. T0 组合阶段，内部存储通道给出 `s_valid_i=1` 及 93-bit 请求数据，FIFO 给出 `s_ready_o=1`。本路在途计数与 Matrix 写回控制字段在这次输入握手对应的时钟沿记录。
 2. T0 时钟沿，请求写入 tail，计数从 0 变为 1。由于输出只读取已寄存项目，T0 组合阶段不会把该请求直接送到 `m_*`。
 3. T1 组合阶段，`m_valid_o=1`，输出 head对应的完整 payload。若 `m_ready_i=0`，这些输出逐周期保持。
 4. 某一时钟沿出现 `m_valid_o && m_ready_i` 后，队首从请求 FIFO 弹出；后续响应不回到该 FIFO。
-5. L1 响应到达时直接与内部存储通路握手。响应目标 FIFO 头部决定响应目标；成功的 Matrix 写响应还触发旁路填充，失败响应只报告状态并禁止填充。
+5. L1 响应到达时直接与内部存储通路握手。固定的客户端连线决定响应目标；成功且未被外部写取消填充资格的 Matrix 写响应还触发旁路填充，失败响应只报告状态并禁止填充。
 
-Vector 读只有在该 beat 的八个字节全部有效时才由内部寄存响应返回，未命中时进入 L1 仲裁。存在较早已送往 L1 但尚未返回的 Vector 请求、当前 Matrix 对同一 beat 的待接收写请求，或顶层报告同地址外部写风险时，Vector 读不能采用旁路。Matrix 较新写请求、Vector 写和顶层报告的 DMA、CME、外部 L1 窗口写会使同 beat 中相应字节失效。
+Vector 读只有在该 beat 的八个字节全部有效时才由内部寄存响应返回，未命中时进入 L1 仲裁。存在较早已送往 L1 但尚未返回的 Vector 请求、Matrix 对同一 beat 的请求保持、FIFO 排队或等待完成响应的写请求，或顶层报告同地址外部写风险时，Vector 读不能采用旁路。Matrix 较新写请求、Vector 写和顶层报告的 DMA、CME、外部 L1 窗口写会使同 beat 中相应字节失效。
 
 #### 11.2.4 Matrix 与 Vector 的并行条件
 
-Matrix 单元本身每次只执行一条任务。Direct Array、Scalar Matrix MAC 和 Vector Multiply Unit 的计算资源彼此独立；数据依赖允许时，Matrix 与 Vector 任务可同时运行，Scalar 与 Vector 乘法请求也可同拍被接收。Scalar 与 Vector 仍经过同一 Matrix/Vector 普通 L1 请求 FIFO。两个执行部分同时访问普通 L1 端口时，内部存储通路按轮转状态选择一项；请求 FIFO 满时，上游在下一周期继续保持请求。
+Matrix 单元本身每次只执行一条任务。Direct Array、Scalar Matrix MAC 和 Vector Multiply Unit 的计算资源彼此独立；数据依赖允许时，Matrix 与 Vector 任务可同时运行，Scalar 与 Vector 乘法请求也可同拍被接收。Scalar 与 Vector 分别经过独立的普通 L1 请求 FIFO；两路可以同拍提交，并由 L1BUF 按 Bank 和方向仲裁。任一路 FIFO 满时，该路上游继续保持请求。
 
 ### 11.3 从指令到片上 Task Context
 
@@ -2832,7 +2760,7 @@ $$
 \quad q\in\{0,1\},\quad 0\le j<8.
 $$
 
-一次 INT8 面板读在 lane 0～15 放置 16 个 A word；lane 16～23 放置 8 个 B word。A 的 16 个 word 顺次落在 16 个 bank，B 的 8 个 word 与 bank 0～7 的 A word 同拍使用第二端口。因此每个 bank 最多使用两个端口。
+一次 INT8 面板读在 lane 0～15 放置 16 个 A word；lane 16～23 放置 8 个 B word。A 的 16 个 word 顺次落在 16 个 bank；B 的 8 个 word 在下一读阶段访问其地址对应的 bank。每个 bank 每拍最多读取一个 word，A/B 结果合并后才返回。
 
 对于 INT16，一个 K 位置为一组。每组仍有 16 个 A word，每个 word 的低 16 bit 为 (A[r,g]\)；B 使用 4 个 word，每个 word 保存连续 4 个 INT16 输出列：
 
@@ -3159,8 +3087,8 @@ Direct Matrix Array 控制器的状态及功能如下：
 | `ST_TILE_SETUP` | 清零 16×16 PE 局部累加器并复位 K 组读写游标。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
 | `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 256 个 PE 的局部累加器。 |
 | `ST_PANEL_PRIME` | C 载入完成后发出第一个 A/B 面板读。 |
-| `ST_PANEL_WAIT` | 等待第一个面板响应；响应正确时把面板送入操作数寄存器并进入计算。 |
-| `ST_COMPUTE` | 每拍向 PE 阵列发出一个 K 组。收到当前面板响应时，同时请求下一面板，使后续 K 组连续进入产品流水级。 |
+| `ST_PANEL_WAIT` | 等待首组或后续一组面板响应；响应正确时把面板送入操作数寄存器并进入计算。 |
+| `ST_COMPUTE` | 将已保存的一个 K 组发射到 PE 阵列，并接收下一组面板。未到最后一组且下一响应尚未到达时返回 `ST_PANEL_WAIT`，避免重复计算旧面板。 |
 | `ST_COMPUTE_DRAIN` | 等待最后一个产品寄存器内容完成累加。 |
 | `ST_OUT_PREP` | 选择第 0 个输出列对，把 16 个 INT32 行结果组装到输出寄存器。 |
 | `ST_OUT_STORE` | 每拍从输出寄存器发出一个列对的 16 个 64-bit 写数据；发送当前列对时，PE 结果选择器切换到下一列对，下一拍装入输出寄存器。 |
@@ -3323,7 +3251,7 @@ Matrix 只在以下条件都满足后报告成功：
 任一 L1 响应非零时，Matrix 将其转换成任务错误并进入 `ST_DONE`。元素跨越单个 8B beat 或输出按配置处理失败时，`done_fault_addr_o` 保存对应地址；启动检查发现基地址高位非零时，该信号为 0。已经完成的输出不会回退，`done_progress_o` 保留错误发生前的成功写回数量。
 
 > [!important] 吞吐特征
-> Matrix 顶层一次保存一项 Matrix 任务。Direct Matrix Array 使用独立 16×16 PE 阵列和 L1 面板端口；Scalar Matrix MAC 与 Vector Multiply Unit 也是彼此独立的计算资源，可同拍接收请求。Direct 任务内部可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar 和 Vector 仍共用普通 64-bit L1 客户端口和请求 FIFO。性能估算必须分别统计 Direct 面板等待、Scalar/Vector 各自的乘法单元等待、普通 L1 等待以及任务接收和完成周期。
+> Matrix 顶层一次保存一项 Matrix 任务。Direct Matrix Array 使用独立 16×16 PE 阵列和 L1 面板端口；Scalar Matrix MAC 与 Vector Multiply Unit 也是彼此独立的计算资源，可同拍接收请求。Direct 任务内部可使下一 A/B 面板请求与当前 K 组计算重叠；Scalar 和 Vector 分别使用普通 64-bit L1 客户端口和请求 FIFO。性能估算必须分别统计 Direct 面板等待、Scalar/Vector 各自的乘法单元等待、普通 L1 等待以及任务接收和完成周期。
 
 ---
 
@@ -3405,7 +3333,7 @@ IVE 不读取外部任务参数，不经过 MIF 取得执行字段，也没有�
 | `pe_rsp_element_count_i` | Input | 5 | 返回的 signed32 结果数量 |
 | `pe_rsp_elements_i` | Input | 512 | 逐元素乘积返回接口；当前最多 4 个 signed32 有效结果位于低位 |
 
-Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、src2、mask、目的旧值和目的写入在时间上共用它，不存在四组同时工作的源读端口。该内部端口先进入 内部存储通路。未命中旁路的请求与 Matrix 请求完成选择后，进入深度为 2 的 L1 请求队列，随后提交给 L1BUF。L1 响应不经过请求 FIFO，而是直接返回 内部存储通路，再送给 Vector 或 Matrix 请求方。Matrix 写回后的完整 64-bit beat 命中内部旁路时，Vector 读响应可由合并单元内部产生。
+Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、src2、mask、目的旧值和目的写入在时间上共用它，不存在四组同时工作的源读端口。该内部端口先进入 内部存储通路。未命中旁路的 Vector 请求进入本路深度为 2 的 L1 请求队列；Matrix 使用另一队列，两路独立提交给 L1BUF。L1 响应不经过请求 FIFO，而是直接返回 内部存储通路，再送给 Vector 或 Matrix 请求方。Matrix 写回后的完整 64-bit beat 命中内部旁路时，Vector 读响应可由合并单元内部产生。
 
 `reset_n=0` 时，IVE 把 `state_q` 置为 `ST_IDLE`，并清除 status、fault address、progress、快速分支活动标志和乘法未完成记录；Vector Multiply Unit 清除响应 valid 和发射间隔计数。Task Context、地址、循环计数器、输入 beat、乘积数组、结果及写回数据属于 payload 寄存器，不使用复位清零；新任务在进入相应状态前覆盖将要使用的字段。状态回到 `ST_IDLE` 后，L1 请求 valid、乘法请求 valid 和 done valid 均为 0，因此复位后的无效 payload 不会被使用。
 

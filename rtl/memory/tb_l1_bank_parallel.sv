@@ -1,0 +1,171 @@
+module tb_l1_bank_parallel;
+  import npu_rtl_pkg::*;
+  localparam int C = 5;
+  localparam int BYTES = 4096;
+  localparam int N = 128;
+  logic clk = 0;
+  always #5 clk = !clk;
+  logic reset_n = 0;
+  logic [C-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
+  logic [C*20-1:0] req_addr;
+  logic [C*64-1:0] req_wdata, rsp_rdata;
+  logic [C*8-1:0] req_wstrb;
+  logic [C*3-1:0] rsp_status;
+  logic idle;
+  logic [63:0] shadow [BYTES/8];
+  logic [63:0] expected [C][512];
+  logic [2:0] expected_status [C][512];
+  int sent [C], received [C];
+  int same_cycles, colored_cycles, rw_cycles, ww_cycles, alias_cycles;
+  int random_seed = 32'h143829;
+  npu_l1buf #(.CLIENTS(C), .L1_BYTES(BYTES)) dut (
+    .clk_i(clk), .reset_n(reset_n),
+    .req_valid_i(req_valid), .req_ready_o(req_ready), .req_write_i(req_write),
+    .req_addr_i(req_addr), .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
+    .rsp_valid_o(rsp_valid), .rsp_ready_i(rsp_ready),
+    .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status),
+    .panel_req_valid_i(1'b0), .panel_req_ready_o(), .panel_req_write_i(1'b0),
+    .panel_req_dtype_i(NPU_DTYPE_INT8), .panel_req_a_base_i(20'd0),
+    .panel_req_b_base_i(20'd0), .panel_req_c_base_i(20'd0),
+    .panel_req_group_i(15'd0), .panel_req_pair_i(3'd0), .panel_req_wdata_i('0),
+    .panel_rsp_valid_o(), .panel_rsp_ready_i(1'b1), .panel_rsp_rdata_o(),
+    .panel_rsp_status_o(), .l1_idle_o(idle)
+  );
+
+`ifndef L1_SERIAL_BASELINE
+  for (genvar b = 0; b < 16; b++) begin : g_check_bank
+    always @(posedge clk)
+      if (reset_n && dut.bank_read_enable[b] && dut.bank_write_enable[b]
+          && dut.bank_read_row[b] == dut.bank_write_row[b])
+        $fatal(1, "same-address 1R1W collision on bank %0d", b);
+  end
+`endif
+
+  task automatic write_word(input int address, input logic [63:0] data);
+    @(negedge clk);
+    req_valid = 1; req_write = 1; req_addr = '0; req_addr[19:0] = 20'(address);
+    req_wdata = '0; req_wdata[63:0] = data; req_wstrb = '1;
+    do @(posedge clk); while (!req_ready[0]);
+    @(negedge clk); req_valid = '0;
+    do @(posedge clk); while (!rsp_valid[0]);
+    if (rsp_status[2:0] != NPU_L1_OK) $fatal(1, "initial write failed");
+    shadow[address/8] = data;
+    @(negedge clk);
+  endtask
+
+  task automatic stream(input string label, input int a0, input int a1,
+                        input logic [1:0] writes, output int cycles);
+    @(negedge clk);
+    for (int c=0;c<C;c++) begin sent[c]=0;received[c]=0; end
+    req_valid='0; req_write='0; req_write[1:0]=writes;
+    req_addr='0; req_addr[19:0]=20'(a0);req_addr[39:20]=20'(a1);
+    req_wdata='0; req_wdata[63:0]=64'h1357;req_wdata[127:64]=64'h1357;
+    req_wstrb='1; rsp_ready='1; cycles=0;
+    while (received[0] < N || received[1] < N) begin
+      req_valid[0]=sent[0]<N; req_valid[1]=sent[1]<N;
+      @(posedge clk);
+      for (int c=0;c<2;c++) begin
+        if(req_valid[c] && req_ready[c]) sent[c]++;
+        if(rsp_valid[c] && rsp_ready[c]) begin
+          if(received[c]>=sent[c] || rsp_status[c*3+:3]!=NPU_L1_OK ||
+             rsp_rdata[c*64+:64] !== (writes[c] ? 64'd0 : 64'h1357))
+            $fatal(1,"stream %s response mismatch client=%0d",label,c);
+          received[c]++;
+        end
+      end
+      cycles++;
+      if(cycles>4*N+30) $fatal(1,"stream timeout %s",label);
+      @(negedge clk);
+    end
+    req_valid='0;
+    repeat(3) @(negedge clk);
+    if(!idle) $fatal(1,"L1 not idle after stream");
+    $display("L1_BANK_PERF case=%s requests=%0d cycles=%0d",label,2*N,cycles);
+  endtask
+
+  task automatic randomized;
+    int cycle;
+    logic [C-1:0] accepted;
+    logic [63:0] held [C];
+    logic [2:0] held_status [C];
+    logic [C-1:0] stalled;
+    @(negedge clk);
+    req_valid='0; rsp_ready='0; stalled='0; accepted='1;
+    for(int c=0;c<C;c++) begin sent[c]=0;received[c]=0; end
+    cycle=0;
+    while(received[0]+received[1]+received[2]+received[3]+received[4]<C*N) begin
+      for(int c=0;c<C;c++) begin
+        if(accepted[c] || !req_valid[c]) begin
+          req_valid[c]=sent[c]<N && ($urandom_range(0,3)!=0);
+          // Disjoint client regions keep the software scoreboard independent
+          // of arbitration while exercising all bank indices and byte masks.
+          req_addr[c*20+:20]=20'(c*512+$urandom_range(0,63)*8);
+          if(sent[c]%29==5) req_addr[c*20+:20]=20'(BYTES+8*c);
+          if(sent[c]%31==7) req_addr[c*20+:20]=20'(c*512+3);
+          req_write[c]=$urandom_range(0,1)!=0;
+          req_wdata[c*64+:64]={$urandom,$urandom};
+          req_wstrb[c*8+:8]=8'($urandom);
+        end
+        // One blocked consumer must not stall unrelated clients.
+        rsp_ready[c]=(c!=0 || cycle%40>=20) && $urandom_range(0,3)!=0;
+      end
+      @(posedge clk);
+      accepted=req_valid & req_ready;
+      for(int c=0;c<C;c++) begin
+        int address;
+        if(stalled[c] && (!rsp_valid[c] || rsp_rdata[c*64+:64]!==held[c]
+                            || rsp_status[c*3+:3]!==held_status[c]))
+          $fatal(1,"response changed under backpressure client=%0d",c);
+        if(accepted[c]) begin
+          address=int'(req_addr[c*20+:20]);
+          expected_status[c][sent[c]]=address%8 ? NPU_L1_PROTOCOL_ERROR
+              : address>=BYTES ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
+          expected[c][sent[c]]=0;
+          if(expected_status[c][sent[c]]==NPU_L1_OK) begin
+            if(req_write[c]) begin
+              for(int b=0;b<8;b++)
+                if(req_wstrb[c*8+b]) shadow[address/8][b*8+:8]=req_wdata[c*64+b*8+:8];
+            end else expected[c][sent[c]]=shadow[address/8];
+          end
+          sent[c]++;
+        end
+        if(rsp_valid[c] && rsp_ready[c]) begin
+          if(received[c]>=sent[c] || rsp_status[c*3+:3]!==expected_status[c][received[c]]
+              || rsp_rdata[c*64+:64]!==expected[c][received[c]])
+            $fatal(1,"random response mismatch client=%0d response=%0d",c,received[c]);
+          received[c]++;
+        end
+        stalled[c]=rsp_valid[c] && !rsp_ready[c];
+        held[c]=rsp_rdata[c*64+:64]; held_status[c]=rsp_status[c*3+:3];
+      end
+      cycle++;
+      if(cycle>10000) $fatal(1,"random requests did not drain");
+      @(negedge clk);
+    end
+    req_valid='0; rsp_ready='1;
+    repeat(3) @(negedge clk);
+    if(!idle) $fatal(1,"L1 not idle after randomized requests");
+    $display("L1_BANK_RANDOM requests=%0d cycles=%0d",C*N,cycle);
+  endtask
+
+  initial begin
+    req_valid='0; req_write='0;req_addr='0;req_wdata='0;req_wstrb='0;rsp_ready='1;
+    random_seed=$urandom(random_seed);
+    repeat(3) @(negedge clk); reset_n=1;
+    for(int w=0;w<BYTES/8;w++) write_word(w*8,64'h1357);
+    stream("read_same_bank",0,128,2'b00,same_cycles);
+    stream("read_colored_banks",0,64,2'b00,colored_cycles);
+    stream("read_write_distinct_rows",0,128,2'b10,rw_cycles);
+    stream("write_same_bank",0,128,2'b11,ww_cycles);
+    stream("read_write_alias",0,0,2'b10,alias_cycles);
+`ifndef L1_SERIAL_BASELINE
+    if(colored_cycles*18>=same_cycles*10 || rw_cycles*18>=same_cycles*10)
+      $fatal(1,"bank separation and 1R1W must approach twice the conflicting throughput");
+    if(ww_cycles<2*N || alias_cycles<2*N) $fatal(1,"conflicting requests were not serialized");
+`endif
+    randomized();
+    $display("PASS: bank arbitration, 1R1W hazards, byte writes, ordered responses and backpressure");
+    $finish;
+  end
+  initial begin #1000000; $fatal(1,"global timeout"); end
+endmodule

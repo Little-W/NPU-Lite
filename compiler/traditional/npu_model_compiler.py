@@ -27,6 +27,7 @@ if str(_HERE) not in sys.path:
 import npu_assembler
 import conv_lowering
 import l1_memory_scheduler
+import l1_bank_allocator
 import matrix_outer_product
 import model_artifacts
 from frontends import (
@@ -112,6 +113,7 @@ class TargetConfig:
     # Eligible static Matrix operators use the Direct Array automatically.
     # The option remains available as an explicit diagnostic/fallback switch.
     direct_array_enable: bool = True
+    l1_bank_coloring: bool = True
 
     @property
     def arithmetic_group_rows(self) -> int:
@@ -155,6 +157,10 @@ def l1_bank_statistics(target: TargetConfig) -> dict[str, Any]:
         "words_per_bank": target.l1_words_per_bank,
         "bank_select_source": "hardware_word_address",
         "compiler_selects_bank": False,
+        "read_ports_per_bank": 1,
+        "write_ports_per_bank": 1,
+        "bank_coloring": target.l1_bank_coloring,
+        "bank_coloring_method": "independent_reader_base_phase",
     }
 
 
@@ -1473,6 +1479,8 @@ def validate_target(target: TargetConfig) -> None:
         or target.task_entries > 32
     ):
         raise fail("target.task_entries", "must be in 1..32")
+    if not isinstance(target.l1_bank_coloring, bool):
+        raise fail("target.l1_bank_coloring", "must be a boolean")
     if not isinstance(target.direct_array_enable, bool):
         raise fail("target.direct_array_enable", "must be a boolean")
 
@@ -1624,13 +1632,23 @@ class ReusableBlock:
     previous_tensor: str
 
 
-def allocate_high_level_l1(
+def _allocate_high_level_l1(
     tensors: dict[str, TensorInfo],
     operators: Sequence[OperatorInfo],
     allocator: AddressAllocator,
     *,
     reuse: bool = True,
+    banks: int = 16,
+    bank_coloring: bool = True,
 ) -> None:
+    readers: dict[str, set[str]] = {}
+    for operator in operators:
+        kind = operator.op_type.lower()
+        engine = ("matrix" if kind in ("matmul", "linear", "gemm", "bmm", "conv", "conv2d")
+                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm")
+                  else "vector")
+        for name in operator.inputs:
+            readers.setdefault(name, set()).add(engine)
     operator_index = {
         operator.name: index for index, operator in enumerate(operators)
     }
@@ -1666,6 +1684,10 @@ def allocate_high_level_l1(
         key=lambda tensor: (tensor.first_task, tensor.name)
     )
     for tensor in candidates:
+        addresses = {name: int(peer.l1_addr) for name, peer in tensors.items()
+                     if peer.l1_addr is not None and
+                     (peer.kind == "constant" or peer.last_task >= tensor.first_task)}
+        peers = l1_bank_allocator.peers_for(tensor.name, addresses, readers) if bank_coloring else []
         if reuse:
             still_active: list[tuple[int, ReusableBlock]] = []
             for last, block in active:
@@ -1682,13 +1704,17 @@ def allocate_high_level_l1(
         else:
             fitting = []
         if fitting:
-            block = min(fitting, key=lambda item: item.capacity)
+            block = min(fitting, key=lambda item: (
+                l1_bank_allocator.placement_cost(item.addr, peers, banks), item.capacity, item.addr))
             free_blocks.remove(block)
             tensor.l1_addr = block.addr
             tensor.storage_id = block.storage_id
             tensor.allocation_bytes = block.capacity
             tensor.reused_from = block.previous_tensor
         else:
+            preferred = l1_bank_allocator.choose_address(
+                allocator.cursor, tensor.storage_bytes, 64, allocator.limit, peers, banks)
+            allocator.cursor = preferred
             address = allocator.allocate(tensor.storage_bytes, 64)
             block = ReusableBlock(
                 addr=address,
@@ -1711,6 +1737,28 @@ def allocate_high_level_l1(
                 ),
             )
         )
+
+
+def allocate_high_level_l1(tensors: dict[str, TensorInfo], operators: Sequence[OperatorInfo],
+                           allocator: AddressAllocator, *, reuse: bool = True,
+                           banks: int = 16, bank_coloring: bool = True) -> None:
+    # Bank padding must never turn a previously fitting model into a spill.
+    start = allocator.cursor
+    fields = ("l1_addr", "storage_id", "allocation_bytes", "reused_from")
+    saved = {name: tuple(getattr(tensor, field) for field in fields)
+             for name, tensor in tensors.items()}
+    try:
+        _allocate_high_level_l1(tensors, operators, allocator, reuse=reuse,
+                                banks=banks, bank_coloring=bank_coloring)
+    except L1CapacityError:
+        if not bank_coloring:
+            raise
+        allocator.cursor = start
+        for name, values in saved.items():
+            for field, value in zip(fields, values):
+                setattr(tensors[name], field, value)
+        _allocate_high_level_l1(tensors, operators, allocator, reuse=reuse,
+                                banks=banks, bank_coloring=False)
 
 
 def allocate_model_storage(
@@ -1766,6 +1814,8 @@ def allocate_model_storage(
         operators,
         l1_allocator,
         reuse=not streaming,
+        banks=target.l1_banks,
+        bank_coloring=target.l1_bank_coloring,
     )
     for tensor in list(tensors.values()):
         if tensor.kind == "input":

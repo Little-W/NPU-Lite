@@ -56,6 +56,7 @@ module tb_npu_mv_memory_path;
   int l1_request_count;
 
   npu_mv_memory_path #(
+    .L1_PORTS(1),
     .RESPONSE_TAG_DEPTH(2),
     .BYPASS_ENTRIES(4)
   ) dut (

@@ -714,7 +714,7 @@ NPU 没有 Vector 浮点数据格式、`VRECIP`、`VRSQRT`、`VROPE`、通用逐
 | `DMA_PACK` / `DMA_SPLIT` | 按固定分段组织合并或拆分连续数据块，不解析张量 shape |
 | DMA 任务组织 | 一项 DMA 任务独占 DMA Engine；任务完成后经 Task Scheduler 产生完成记录和可选事件 |
 
-L1BUF 容量为 1 MiB，分为 16 个 bank，每个 bank 有两个 64-bit 同步 SRAM 端口。普通访问每拍最多接受一项 64-bit 请求；Direct Matrix Array 的 24-lane 面板端口独立仲裁，允许同拍使用各 bank 的两个端口。L1BUF 不按张量类型划分固定区域，也不具有 ECC、Cache 一致性或参数区写保护。编译器必须自行分配激活、权重、部分和、循环状态和临时缓冲的本地地址，保证读写依赖正确。
+L1BUF 容量为 1 MiB，分为 16 个 bank，每个 bank 使用一读一写的 64-bit 同步伪双端 SRAM，并只保存一份数据。普通访问按 bank 和读写方向独立仲裁；不同 bank 以及同 bank 不同地址的一读一写可以并行。Direct Matrix Array 的 A/B 面板分两个读阶段合并返回。L1BUF 不按张量类型划分固定区域，也不具有 ECC、Cache 一致性或参数区写保护。编译器必须自行分配激活、权重、部分和、循环状态和临时缓冲的本地地址，保证读写依赖正确。
 
 ### 4.5 调度器
 
@@ -1391,7 +1391,7 @@ CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件
 
 `DMA_COPY_1D` 与 `DMA_COPY_ND` 的位域均为源地址引用、目的地址引用、20-bit 元素数量、目标格式和两个保留位。`DMA_COPY_ND` 与连续 Copy 具有相同的地址行为；多维非连续访问必须由编译器拆成多条连续 Copy，或组合 `DMA_PACK`、`DMA_SPLIT`、`DMA_TRANSPOSE_2D`。格式相同则原样复制，目标更宽时符号扩展，缩窄到 INT8/INT16 时饱和。`DMA_TRANSPOSE_2D` 只处理连续行优先二维数组，行、列均为 1～255，源和目的格式必须一致。
 
-所有执行单元的工作数据位于 1 MiB、16 bank 的 L1BUF。普通客户端每个请求仅访问一个 64-bit beat；AXI Slave Frontend、DMA、Matrix/Vector 和 Complex 共用四个普通客户端槽。Direct Matrix Array 另用 24-lane 面板端口，一项面板请求中每个 lane 对应一个对齐 64-bit 读或写。L1BUF 不含形状解释、ECC、Cache 一致性或循环状态专用区。
+所有执行单元的工作数据位于 1 MiB、16 bank 的 L1BUF。普通客户端每个请求仅访问一个 64-bit beat；AXI Slave Frontend、DMA、Scalar Matrix、Vector 和 Complex 分别使用五个普通客户端槽。Direct Matrix Array 另用 24-lane 面板端口，一项面板请求中每个 lane 对应一个对齐 64-bit 读或写。L1BUF 不含形状解释、ECC、Cache 一致性或循环状态专用区。
 
 #### 9.11.3 Matrix、Vector 与 Complex 位域规则
 

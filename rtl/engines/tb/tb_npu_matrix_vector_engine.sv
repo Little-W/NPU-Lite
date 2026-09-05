@@ -61,6 +61,7 @@ module tb_npu_matrix_vector_engine;
   logic [63:0] vector_last_progress;
 
   npu_matrix_vector_engine #(
+    .L1_PORTS(1),
     .RESPONSE_TAG_DEPTH(8),
     .BYPASS_ENTRIES(8),
     .PE_ISSUE_INTERVAL(32)

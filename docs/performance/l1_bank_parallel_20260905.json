@@ -1,0 +1,191 @@
+{
+  "date": "2026-09-05",
+  "baseline_commit": "9b0544a",
+  "scope": "16-bank 1R1W L1, five ordinary clients, independent Matrix/Vector channels, compiler base-bank coloring. Existing Direct panel layout is retained; A/B use two read phases.",
+  "bank_ports": {
+    "read": 1,
+    "write": 1,
+    "copies": 1
+  },
+  "bank_streams": {
+    "requests_per_case": 256,
+    "baseline_cycles": {
+      "read_same_bank": 259,
+      "read_colored_banks": 259,
+      "read_write_distinct_rows": 259,
+      "write_same_bank": 259,
+      "read_write_alias": 259
+    },
+    "new_cycles": {
+      "read_same_bank": 259,
+      "read_colored_banks": 131,
+      "read_write_distinct_rows": 131,
+      "write_same_bank": 259,
+      "read_write_alias": 259
+    },
+    "description": "Two continuously requesting clients, fixed addresses, responses always ready; pipeline fill/drain included."
+  },
+  "randomized": {
+    "requests": 640,
+    "clients": 5,
+    "baseline_cycles": 795,
+    "new_cycles": 383,
+    "checks": [
+      "byte strobes",
+      "range/alignment errors",
+      "per-client response ordering",
+      "independent response backpressure",
+      "same-address RAM collision exclusion"
+    ]
+  },
+  "qwen_baseline": {
+    "prefill_direct": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 64,
+      "direct_enabled": true,
+      "batch_control": true,
+      "runtime_invocations": 6,
+      "commands": 66,
+      "direct_commands": 48,
+      "cycles": 542608,
+      "npu_ms_100mhz": 5.42608,
+      "wall_seconds": 3.9161575799953425,
+      "control_exchanges": 47094,
+      "dma_read_bytes": 786816,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 525187,
+      "matrix_busy_cycles": 13200,
+      "direct_compute_cycles": 12288,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.9309090909090909,
+      "useful_macs_over_direct_peak_cycles": 0.02264618287972164,
+      "integer_reference_match": true
+    },
+    "decode": {
+      "shape_mkn": [
+        1,
+        1024,
+        384
+      ],
+      "column_block": 0,
+      "direct_enabled": true,
+      "batch_control": true,
+      "runtime_invocations": 1,
+      "commands": 872,
+      "direct_commands": 0,
+      "cycles": 6657402,
+      "npu_ms_100mhz": 66.57402,
+      "wall_seconds": 26.99439415500092,
+      "control_exchanges": 577405,
+      "dma_read_bytes": 401408,
+      "dma_write_bytes": 12288,
+      "dma_busy_cycles": 272934,
+      "matrix_busy_cycles": 6400618,
+      "direct_compute_cycles": 0,
+      "scalar_issue_cycles": 393216,
+      "direct_multiply_slot_utilization": null,
+      "direct_compute_over_matrix_busy": null,
+      "useful_macs_over_direct_peak_cycles": 5.7680158115733434e-05,
+      "integer_reference_match": true
+    }
+  },
+  "qwen_new": {
+    "prefill_direct": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 64,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 0,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/l1_vcs/qwen3_rtl_simv",
+      "runtime_invocations": 6,
+      "commands": 66,
+      "direct_commands": 48,
+      "cycles": 555373,
+      "npu_ms_100mhz": 5.55373,
+      "wall_seconds": 7.153057323012035,
+      "control_exchanges": 48204,
+      "dma_read_bytes": 786816,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 525185,
+      "matrix_busy_cycles": 25920,
+      "direct_compute_cycles": 12288,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.4740740740740741,
+      "useful_macs_over_direct_peak_cycles": 0.022125670495324764,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 12.596269615998608,
+      "simulator_child_cpu_seconds": 7.258949000000001,
+      "simulator_lifecycle_mean_cpu_cores": 0.5762776775419574
+    },
+    "decode": {
+      "shape_mkn": [
+        1,
+        1024,
+        384
+      ],
+      "column_block": 0,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 0,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/l1_vcs/qwen3_rtl_simv",
+      "runtime_invocations": 1,
+      "commands": 872,
+      "direct_commands": 0,
+      "cycles": 6657402,
+      "npu_ms_100mhz": 66.57402,
+      "wall_seconds": 38.08414048398845,
+      "control_exchanges": 577405,
+      "dma_read_bytes": 401408,
+      "dma_write_bytes": 12288,
+      "dma_busy_cycles": 272891,
+      "matrix_busy_cycles": 6400536,
+      "direct_compute_cycles": 0,
+      "scalar_issue_cycles": 393216,
+      "direct_multiply_slot_utilization": null,
+      "direct_compute_over_matrix_busy": null,
+      "useful_macs_over_direct_peak_cycles": 5.7680158115733434e-05,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 46.57299599700491,
+      "simulator_child_cpu_seconds": 36.251553,
+      "simulator_lifecycle_mean_cpu_cores": 0.7783813822570342
+    }
+  },
+  "wall_time_note": "Single samples under concurrent host workloads; not an isolated wall-time speedup claim. New L1 arbitration increases VCS simulation work. NPU cycles are deterministic.",
+  "validation": {
+    "compiler_tests": 235,
+    "compiler_skipped": 39,
+    "tvm_tests": 30,
+    "tvm_skipped": 1,
+    "qwen_vcs_tests": 4,
+    "cmodel_driver_rtl_regression": "pass",
+    "direct_panel_response_gaps_int8_int16": "pass",
+    "matrix_vector_parallel_ordering_and_bypass": "pass",
+    "memory_panel_hold_while_ordinary_reads": "pass",
+    "synthesis_wrapper_verilator_lint": "pass"
+  },
+  "synthesis": {
+    "tool": "Vivado",
+    "stage": "post_synth after opt_design",
+    "part": "xc7a200tfbg484-3",
+    "target_period_ns": 10,
+    "l1_ramb36": 256,
+    "l1_memory_flip_flops": 0,
+    "l1_registers": 5678,
+    "l1_mapping": "pass: one copy, 1R1W",
+    "slice_luts": 208742,
+    "available_slice_luts": 134600,
+    "wns_ns": -28.951,
+    "critical_path": "Complex src0_value -> result_q integer rescaling",
+    "timing_and_fit": "fail; not placed/routed; synthesis mapping is not 100 MHz signoff"
+  }
+}

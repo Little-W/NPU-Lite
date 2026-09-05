@@ -46,7 +46,7 @@ if {![elaborate $top_name]} {
 }
 current_design $top_name
 
-set sram_designs [get_designs -quiet npu_l1_sram_bank_blackbox*]
+set sram_designs [get_designs -quiet npu_l1buf_bank*]
 if {[sizeof_collection $sram_designs] > 0} {
   if {[catch {
     set_black_box $sram_designs
@@ -63,7 +63,7 @@ if {![link]} {
 }
 
 set sram_cells [get_cells -quiet -hierarchical \
-  -filter "ref_name =~ npu_l1_sram_bank_blackbox*"]
+  -filter "ref_name =~ npu_l1buf_bank*"]
 if {[sizeof_collection $sram_cells] > 0} {
   set_dont_touch $sram_cells
 }
@@ -136,6 +136,7 @@ puts $summary_fp "setup_uncertainty_ns=0.150"
 puts $summary_fp "io_delay_ns=0.250"
 puts $summary_fp "l1_organization=16x8192x64"
 puts $summary_fp "l1_storage_bits=8388608"
+puts $summary_fp "l1_bank_ports=1R1W"
 puts $summary_fp "l1_macro_area_and_timing=in_external_db_not_in_this_run"
 if {[sizeof_collection $worst_paths] > 0} {
   set worst_path [index_collection $worst_paths 0]

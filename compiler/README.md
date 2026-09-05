@@ -420,13 +420,14 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
 
 ### 7.1 配置编译目标硬件
 
-编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，`base_mul_rows` 与 `base_mul_cols` 指定外积 PE 阵列的行数和列数，`mt`、`kt`、`nt` 描述数据 tile。INT8 与 INT16 是软件可选择的张量数据类型；INT16 由四个字节部分乘积组合得到。`l1_banks` 用于配置合法性检查和统计，编译器不会独立指定某个地址应进入哪个 bank。编译时使用的配置必须与 RTL 实例一致。默认配置如下：
+编译器使用 `TargetConfig` 描述模型将要运行的 NPU 实例。不同参数控制不同工作：`l1_bytes` 限制 L1 地址分配，`task_entries` 限制每次提交的任务数，`base_mul_rows` 与 `base_mul_cols` 指定外积 PE 阵列的行数和列数，`mt`、`kt`、`nt` 描述数据 tile。INT8 与 INT16 是软件可选择的张量数据类型；INT16 由四个字节部分乘积组合得到。`l1_banks` 用于合法性检查、统计和基址 Bank 分配；硬件仍按字节地址交织选 Bank。默认开启 `l1_bank_coloring`，使不同执行单元的读缓冲尽量选择不同起始 Bank。编译时使用的配置必须与 RTL 实例一致。默认配置如下：
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
 | `l1_base` | 4096 (`0x1000`) | 编译器可分配的首个 L1 地址，低地址可留给软件或硬件暂存数据 |
 | `l1_bytes` | 1048576 (1 MiB) | L1 Buffer（L1BUF）总容量 |
-| `l1_banks` | 16 | L1 Buffer 的硬件 bank 数；用于检查和生成统计，不控制编译器选址 |
+| `l1_banks` | 16 | L1 Buffer 的硬件 bank 数；用于检查、选址与统计 |
+| `l1_bank_coloring` | `true` | 按不同执行单元的读关系选择合法基址；容量不足时自动回退到紧凑分配 |
 | `ddr_bytes` | 2097152 (2 MiB) | 每个可重定位 DDR 存储区可使用的容量 |
 | `axi_addr_bits` | 40 | AXI Master 地址位数，当前固定为 40 |
 | `mt` / `kt` / `nt` | 8 / 16 / 8 | 数据 tile 在 M、K、N 三个方向的尺寸；当前 Matrix-B 存储格式要求 `kt=16`、`nt=8` |
@@ -440,6 +441,7 @@ LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之
   "l1_base": 4096,
   "l1_bytes": 1048576,
   "l1_banks": 16,
+  "l1_bank_coloring": true,
   "ddr_bytes": 2097152,
   "axi_addr_bits": 40,
   "mt": 8,
@@ -560,3 +562,5 @@ conda run -n tf_2_18 python -m unittest discover \
 ```
 
 测试包含 INT8、INT16、INT32 张量检查、保留数据类型编码和保留位检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
+
+普通 L1BUF 的每个 Bank 使用 1R1W 伪双端 RAM，Matrix 与 Vector 独立提交请求。基址满足 `bank=(address//8)%16`；64B 对齐允许 Bank 0/8 两种起点，Matrix-B 的 256B 对齐和 Direct Panel 排布保持原定义。该策略降低并行读冲突，不保证任意运行时访问都不冲突。可在 `--target-config` JSON 中设置 `"l1_bank_coloring": false` 做对照。

@@ -16,7 +16,6 @@ rtl_snapshot/engines/dma/npu_dma_engine.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_local_psum_ram.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_datapath.sv
 rtl_snapshot/engines/matrix/npu_matrix_scalar_engine.sv
-rtl_snapshot/engines/matrix/npu_matrix_outer_engine.sv
 rtl_snapshot/engines/matrix/npu_matrix_segmented_adder64.sv
 rtl_snapshot/engines/matrix/npu_matrix_psum_pipeline.sv
 rtl_snapshot/engines/matrix/npu_matrix_outer_accum_bank.sv
@@ -64,6 +63,7 @@ rtl_snapshot/engines/complex/npu_complex_controller.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 
 rtl_snapshot/memory/npu_axi_mif_master.sv
+rtl_snapshot/top/npu_axi_slave_sync_ram.sv
 rtl_snapshot/top/npu_axi_slave_frontend.sv
 
 # The synthesizable timing wrapper replaces the behavioral 1 MiB array.

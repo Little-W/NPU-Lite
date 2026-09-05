@@ -2467,6 +2467,10 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "words_per_bank": 2048,
                 "bank_select_source": "hardware_word_address",
                 "compiler_selects_bank": False,
+                "read_ports_per_bank": 1,
+                "write_ports_per_bank": 1,
+                "bank_coloring": True,
+                "bank_coloring_method": "independent_reader_base_phase",
             }
             self.assertEqual(
                 low_ir["target"]["l1_bank_statistics"],

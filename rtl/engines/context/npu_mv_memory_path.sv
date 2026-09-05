@@ -1,9 +1,10 @@
 module npu_mv_memory_path #(
   parameter int unsigned RESPONSE_TAG_DEPTH = 2,
+  parameter int unsigned L1_PORTS = 2,
   parameter int unsigned BYPASS_ENTRIES = 8,
   localparam int unsigned TAG_COUNT_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
-    $clog2(RESPONSE_TAG_DEPTH + 1),
+    $clog2(L1_PORTS * RESPONSE_TAG_DEPTH + 1),
   localparam int unsigned MATRIX_META_PTR_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
     $clog2(RESPONSE_TAG_DEPTH),
@@ -37,16 +38,16 @@ module npu_mv_memory_path #(
   output logic [63:0]                vector_rsp_rdata_o,
   output logic [2:0]                 vector_rsp_status_o,
 
-  output logic                       l1_req_valid_o,
-  input  logic                       l1_req_ready_i,
-  output logic                       l1_req_write_o,
-  output logic [19:0]                l1_req_addr_o,
-  output logic [63:0]                l1_req_wdata_o,
-  output logic [7:0]                 l1_req_wstrb_o,
-  input  logic                       l1_rsp_valid_i,
-  output logic                       l1_rsp_ready_o,
-  input  logic [63:0]                l1_rsp_rdata_i,
-  input  logic [2:0]                 l1_rsp_status_i,
+  output logic [L1_PORTS*1-1:0] l1_req_valid_o,
+  input  logic [L1_PORTS*1-1:0] l1_req_ready_i,
+  output logic [L1_PORTS*1-1:0] l1_req_write_o,
+  output logic [L1_PORTS*20-1:0] l1_req_addr_o,
+  output logic [L1_PORTS*64-1:0] l1_req_wdata_o,
+  output logic [L1_PORTS*8-1:0] l1_req_wstrb_o,
+  input  logic [L1_PORTS*1-1:0] l1_rsp_valid_i,
+  output logic [L1_PORTS*1-1:0] l1_rsp_ready_o,
+  input  logic [L1_PORTS*64-1:0] l1_rsp_rdata_i,
+  input  logic [L1_PORTS*3-1:0] l1_rsp_status_i,
 
   input  logic                       bypass_clear_i,
   input  logic                       external_write_valid_i,
@@ -118,6 +119,7 @@ module npu_mv_memory_path #(
   logic bypass_read_allowed;
   logic local_protocol_error_q;
   logic matrix_write_order_hazard;
+  logic matrix_meta_write_hazard;
 
   function automatic logic [MATRIX_META_PTR_W-1:0]
     next_matrix_meta_ptr(
@@ -157,8 +159,21 @@ module npu_mv_memory_path #(
    * uses the normal L1 request on that cycle and may use the cache again
    * after the write is recorded.
    */
+  always_comb begin
+    matrix_meta_write_hazard = 1'b0;
+    for (int offset = 0; offset < RESPONSE_TAG_DEPTH; offset++) begin
+      int index;
+      index = int'(matrix_meta_head_q) + offset;
+      if (index >= RESPONSE_TAG_DEPTH) index = index - RESPONSE_TAG_DEPTH;
+      if (offset < int'(matrix_meta_count_q) && matrix_meta_write_q[index]
+          && matrix_meta_addr_q[index][19:3] == vector_hold_addr_q[19:3])
+        matrix_meta_write_hazard = 1'b1;
+    end
+  end
+
   assign matrix_write_order_hazard =
     matrix_pending_write_hazard_i ||
+    (L1_PORTS == 2 && matrix_meta_write_hazard) ||
     (
       matrix_hold_valid_q &&
       matrix_hold_write_q &&
@@ -202,7 +217,7 @@ module npu_mv_memory_path #(
     .lookup_hit_o(bypass_lookup_hit),
     .lookup_data_o(bypass_lookup_data),
     .lookup_valid_bytes_o(bypass_lookup_valid_bytes),
-    .clear_i(bypass_clear_i),
+    .clear_i(bypass_clear_i || external_write_hazard_all_i),
     .external_write_valid_i(external_write_valid_i),
     .external_write_addr_i(external_write_addr_i),
     .external_write_byte_mask_i(external_write_byte_mask_i),
@@ -256,6 +271,7 @@ module npu_mv_memory_path #(
     end
   end
 
+  if (L1_PORTS == 1) begin : g_serial_l1
   npu_mv_l1_arbiter #(
     .TAG_DEPTH(RESPONSE_TAG_DEPTH)
   ) u_l1_arbiter (
@@ -295,6 +311,29 @@ module npu_mv_memory_path #(
     .outstanding_o(outstanding_o),
     .protocol_error_o(arb_protocol_error)
   );
+  end else begin : g_parallel_l1
+    wire matrix_credit = matrix_meta_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
+                         || matrix_response_accept;
+    wire vector_credit = vector_forward_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
+                         || vector_forward_response_accept;
+    assign l1_req_valid_o = {arb_vector_req_valid && vector_credit,
+                             matrix_hold_valid_q && matrix_credit};
+    assign l1_req_write_o = {vector_hold_write_q, matrix_hold_write_q};
+    assign l1_req_addr_o = {vector_hold_addr_q, matrix_hold_addr_q};
+    assign l1_req_wdata_o = {vector_hold_wdata_q, matrix_hold_wdata_q};
+    assign l1_req_wstrb_o = {vector_hold_wstrb_q, matrix_hold_wstrb_q};
+    assign matrix_path_req_ready = l1_req_ready_i[0] && matrix_credit;
+    assign arb_vector_req_ready = l1_req_ready_i[1] && vector_credit;
+    assign matrix_rsp_valid_o = l1_rsp_valid_i[0];
+    assign matrix_rsp_rdata_o = l1_rsp_rdata_i[0 +: 64];
+    assign matrix_rsp_status_o = l1_rsp_status_i[0 +: 3];
+    assign arb_vector_rsp_valid = l1_rsp_valid_i[1];
+    assign arb_vector_rsp_rdata = l1_rsp_rdata_i[64 +: 64];
+    assign arb_vector_rsp_status = l1_rsp_status_i[3 +: 3];
+    assign l1_rsp_ready_o = {arb_vector_rsp_ready, matrix_rsp_ready_i};
+    assign outstanding_o = matrix_meta_count_q + vector_forward_count_q;
+    assign arb_protocol_error = 1'b0;
+  end
 
   assign matrix_request_accept =
     matrix_hold_valid_q && matrix_path_req_ready;
@@ -435,6 +474,7 @@ module npu_mv_memory_path #(
         if (
           matrix_meta_fill_q[invalidate_index] &&
           (
+            bypass_clear_i || external_write_hazard_all_i ||
             (
               matrix_request_accept &&
               matrix_hold_write_q &&
@@ -466,7 +506,7 @@ module npu_mv_memory_path #(
           matrix_meta_write_q[matrix_meta_tail_q] <=
             matrix_hold_write_q;
           matrix_meta_fill_q[matrix_meta_tail_q] <=
-            matrix_hold_write_q;
+            matrix_hold_write_q && !bypass_clear_i && !external_write_hazard_all_i;
           matrix_meta_addr_q[matrix_meta_tail_q] <=
             matrix_hold_addr_q;
           matrix_meta_data_q[matrix_meta_tail_q] <=
@@ -499,6 +539,8 @@ module npu_mv_memory_path #(
     ^external_write_hazard_addr_i[2:0];
 
   initial begin
+    if (L1_PORTS != 1 && L1_PORTS != 2)
+      $error("L1_PORTS must be one or two");
     if (RESPONSE_TAG_DEPTH < 2)
       $error("RESPONSE_TAG_DEPTH must be at least two");
     if (BYPASS_ENTRIES < 2)

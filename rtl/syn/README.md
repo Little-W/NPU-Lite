@@ -36,3 +36,5 @@ make syn
 ```
 
 运行任何流程前都应执行相应目录的 `make clean`，避免读取旧报告。
+
+L1BUF 时序包装层使用 `rtl_snapshot/memory/npu_l1buf.sv` 中的实际控制器，仅将每个 bank 替换为 1R1W SRAM 黑盒。`make sync` 同步该源文件；DC 保留 bank 的专用读口和逐字节写口。标准单元报告不包含 SRAM 宏面积与访问时序，不能据此声称已完成 SRAM 面积或时序签核。

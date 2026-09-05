@@ -139,7 +139,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-dual-matrix-test \
-	memory-test math-reference-test frontend-test \
+	memory-test l1-bank-test mv-bank-test math-reference-test frontend-test \
 	engine-test outer-pe-test direct-array-test module-test system-test transformer-e2e \
 	matrix-stream-test \
 	large-transformer-e2e large-transformer-finite-l1-e2e \
@@ -372,6 +372,27 @@ memory-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/memory_smoke/Vtb_memory_smoke
 
+l1-bank-test:
+	mkdir -p $(BUILD_DIR)/l1_bank_parallel
+	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
+		--top-module tb_l1_bank_parallel \
+		-Mdir $(BUILD_DIR)/l1_bank_parallel \
+		-CFLAGS "-O2" -MAKEFLAGS "OBJCACHE=" \
+		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_bank_parallel.sv
+	$(BUILD_DIR)/l1_bank_parallel/Vtb_l1_bank_parallel
+
+mv-bank-test:
+	mkdir -p $(BUILD_DIR)/mv_bank_parallel
+	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
+		--top-module tb_mv_bank_parallel -Mdir $(BUILD_DIR)/mv_bank_parallel \
+		-CFLAGS "-O2" -MAKEFLAGS "OBJCACHE=" \
+		npu_rtl_pkg.sv memory/npu_l1buf.sv \
+		engines/context/npu_mv_bypass_cache.sv \
+		engines/context/npu_mv_l1_arbiter.sv \
+		engines/context/npu_mv_l1_request_fifo.sv \
+		engines/context/npu_mv_memory_path.sv engines/tb/tb_mv_bank_parallel.sv
+	$(BUILD_DIR)/mv_bank_parallel/Vtb_mv_bank_parallel
+
 math-reference-test:
 	mkdir -p $(GEN_DIR)/math_reference
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
@@ -511,6 +532,7 @@ direct-array-test:
 		-f Vtb_npu_matrix_direct_array_engine.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine
+	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine +panel_gaps
 
 matrix-stream-test:
 	mkdir -p $(GEN_DIR)/matrix_stream
@@ -564,7 +586,7 @@ matrix-stream-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/matrix_stream/Vtb_npu_matrix_stream
 
-module-test: control-test memory-test math-reference-test frontend-test engine-test \
+module-test: control-test memory-test l1-bank-test mv-bank-test math-reference-test frontend-test engine-test \
 	outer-pe-test direct-array-test
 
 system-test:

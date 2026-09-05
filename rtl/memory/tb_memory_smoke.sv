@@ -595,12 +595,12 @@ module tb_memory_smoke;
     input logic [63:0] data_seed
   );
     logic [63:0] expected_data;
+    logic [24*64-1:0] held_panel_data;
     integer response_wait_cycles;
     begin
       /*
-       * A C write uses lanes 0..15 through bank port 0.  A following read
-       * uses the same address as both A and B bases; it checks the sixteen
-       * port-0 lanes and the eight port-1 B lanes of the fixed format.
+       * A C write uses the sixteen dedicated write ports. A following read
+       * uses the same A and B bases in separate phases on the read ports.
        */
       @(negedge clk);
       panel_req_write = write_access;
@@ -642,6 +642,14 @@ module tb_memory_smoke;
           end
         end
       end
+      // Backpressure must hold the gathered panel, not reserve RAM outputs.
+      held_panel_data = panel_rsp_rdata;
+      l1_access(0, 1'b0, base_address + 20'd8, 64'd0, 8'd0);
+      expect_l1_response(0, NPU_L1_OK, data_seed + 64'd1);
+      consume_l1_responses();
+      if (!panel_rsp_valid || panel_rsp_status != NPU_L1_OK ||
+          panel_rsp_rdata !== held_panel_data)
+        $fatal(1, "Held panel response changed during ordinary bank activity");
       panel_rsp_ready = 1'b1;
       @(posedge clk);
       @(negedge clk);

@@ -1,5 +1,6 @@
 module npu_matrix_vector_engine #(
   parameter int unsigned RESPONSE_TAG_DEPTH = 2,
+  parameter int unsigned L1_PORTS = 2,
   parameter int unsigned BYPASS_ENTRIES = 8,
   parameter int unsigned PE_ISSUE_INTERVAL = 1,
   parameter int unsigned BASE_MUL_ROWS = 16,
@@ -9,7 +10,7 @@ module npu_matrix_vector_engine #(
   localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned TAG_COUNT_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
-    $clog2(RESPONSE_TAG_DEPTH + 1),
+    $clog2(L1_PORTS * RESPONSE_TAG_DEPTH + 1),
   localparam int unsigned BYPASS_COUNT_W =
     (BYPASS_ENTRIES <= 1) ? 1 : $clog2(BYPASS_ENTRIES + 1)
 ) (
@@ -39,16 +40,16 @@ module npu_matrix_vector_engine #(
   output logic [47:0]                vector_done_fault_addr_o,
   output logic [63:0]                vector_done_progress_o,
 
-  output logic                       l1_req_valid_o,
-  input  logic                       l1_req_ready_i,
-  output logic                       l1_req_write_o,
-  output logic [19:0]                l1_req_addr_o,
-  output logic [63:0]                l1_req_wdata_o,
-  output logic [7:0]                 l1_req_wstrb_o,
-  input  logic                       l1_rsp_valid_i,
-  output logic                       l1_rsp_ready_o,
-  input  logic [63:0]                l1_rsp_rdata_i,
-  input  logic [2:0]                 l1_rsp_status_i,
+  output logic [L1_PORTS*1-1:0] l1_req_valid_o,
+  input  logic [L1_PORTS*1-1:0] l1_req_ready_i,
+  output logic [L1_PORTS*1-1:0] l1_req_write_o,
+  output logic [L1_PORTS*20-1:0] l1_req_addr_o,
+  output logic [L1_PORTS*64-1:0] l1_req_wdata_o,
+  output logic [L1_PORTS*8-1:0] l1_req_wstrb_o,
+  input  logic [L1_PORTS*1-1:0] l1_rsp_valid_i,
+  output logic [L1_PORTS*1-1:0] l1_rsp_ready_o,
+  input  logic [L1_PORTS*64-1:0] l1_rsp_rdata_i,
+  input  logic [L1_PORTS*3-1:0] l1_rsp_status_i,
 
   output logic                       panel_req_valid_o,
   input  logic                       panel_req_ready_i,
@@ -193,12 +194,12 @@ module npu_matrix_vector_engine #(
   logic matrix_local_psum_valid;
   logic [11:0] matrix_active_command_id_q;
 
-  logic mv_l1_req_valid;
-  logic mv_l1_req_ready;
-  logic mv_l1_req_write;
-  logic [19:0] mv_l1_req_addr;
-  logic [63:0] mv_l1_req_wdata;
-  logic [7:0] mv_l1_req_wstrb;
+  logic [L1_PORTS*1-1:0] mv_l1_req_valid;
+  logic [L1_PORTS*1-1:0] mv_l1_req_ready;
+  logic [L1_PORTS*1-1:0] mv_l1_req_write;
+  logic [L1_PORTS*20-1:0] mv_l1_req_addr;
+  logic [L1_PORTS*64-1:0] mv_l1_req_wdata;
+  logic [L1_PORTS*8-1:0] mv_l1_req_wstrb;
   logic output_fifo_pending_write_hazard;
 
   initial begin : check_array_parameters
@@ -445,6 +446,7 @@ module npu_matrix_vector_engine #(
 
   npu_mv_memory_path #(
     .RESPONSE_TAG_DEPTH(RESPONSE_TAG_DEPTH),
+    .L1_PORTS(L1_PORTS),
     .BYPASS_ENTRIES(BYPASS_ENTRIES)
   ) u_memory_path (
     .clk_i(clk_i),
@@ -483,7 +485,7 @@ module npu_matrix_vector_engine #(
     .l1_rsp_ready_o(l1_rsp_ready_o),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
     .l1_rsp_status_i(l1_rsp_status_i),
-    .bypass_clear_i(bypass_clear_i),
+    .bypass_clear_i(bypass_clear_i || (panel_req_valid_o && panel_req_write_o)),
     .external_write_valid_i(external_write_valid_i),
     .external_write_addr_i(external_write_addr_i),
     .external_write_byte_mask_i(external_write_byte_mask_i),
@@ -503,27 +505,31 @@ module npu_matrix_vector_engine #(
     .protocol_error_o(protocol_error_o)
   );
 
+  logic [L1_PORTS-1:0] fifo_write_hazard;
+  assign output_fifo_pending_write_hazard = fifo_write_hazard[0];
+  for (genvar port_index = 0; port_index < L1_PORTS; port_index++) begin : g_l1_fifo
   npu_mv_l1_request_fifo #(
     .DEPTH(2)
   ) u_l1_request_fifo (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .s_valid_i(mv_l1_req_valid),
-    .s_ready_o(mv_l1_req_ready),
-    .s_write_i(mv_l1_req_write),
-    .s_addr_i(mv_l1_req_addr),
-    .s_wdata_i(mv_l1_req_wdata),
-    .s_wstrb_i(mv_l1_req_wstrb),
-    .m_valid_o(l1_req_valid_o),
-    .m_ready_i(l1_req_ready_i),
-    .m_write_o(l1_req_write_o),
-    .m_addr_o(l1_req_addr_o),
-    .m_wdata_o(l1_req_wdata_o),
-    .m_wstrb_o(l1_req_wstrb_o),
+    .s_valid_i(mv_l1_req_valid[port_index*1 +: 1]),
+    .s_ready_o(mv_l1_req_ready[port_index*1 +: 1]),
+    .s_write_i(mv_l1_req_write[port_index*1 +: 1]),
+    .s_addr_i(mv_l1_req_addr[port_index*20 +: 20]),
+    .s_wdata_i(mv_l1_req_wdata[port_index*64 +: 64]),
+    .s_wstrb_i(mv_l1_req_wstrb[port_index*8 +: 8]),
+    .m_valid_o(l1_req_valid_o[port_index*1 +: 1]),
+    .m_ready_i(l1_req_ready_i[port_index*1 +: 1]),
+    .m_write_o(l1_req_write_o[port_index*1 +: 1]),
+    .m_addr_o(l1_req_addr_o[port_index*20 +: 20]),
+    .m_wdata_o(l1_req_wdata_o[port_index*64 +: 64]),
+    .m_wstrb_o(l1_req_wstrb_o[port_index*8 +: 8]),
     .pending_write_query_valid_i(vector_l1_req_valid),
     .pending_write_query_addr_i(vector_l1_req_addr),
-    .pending_write_hazard_o(output_fifo_pending_write_hazard)
+    .pending_write_hazard_o(fifo_write_hazard[port_index])
   );
+  end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n)

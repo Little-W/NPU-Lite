@@ -48,6 +48,9 @@ module tb_npu_matrix_direct_array_engine;
   logic [24*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
   logic panel_pending_q;
+  int unsigned panel_delay_q;
+  int unsigned panel_sequence_q;
+  wire panel_gaps = $test$plusargs("panel_gaps");
   logic [24*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
 
@@ -116,8 +119,8 @@ module tb_npu_matrix_direct_array_engine;
     .rsp_status_o(l1_rsp_status)
   );
 
-  assign panel_req_ready = !panel_pending_q || panel_rsp_ready;
-  assign panel_rsp_valid = panel_pending_q;
+  assign panel_req_ready = !panel_pending_q || (panel_rsp_valid && panel_rsp_ready);
+  assign panel_rsp_valid = panel_pending_q && panel_delay_q == 0;
   assign panel_rsp_rdata = panel_data_q;
   assign panel_rsp_status = panel_status_q;
 
@@ -155,13 +158,18 @@ module tb_npu_matrix_direct_array_engine;
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
       panel_pending_q <= 1'b0;
+      panel_delay_q <= 0;
+      panel_sequence_q <= 0;
       panel_data_q <= '0;
       panel_status_q <= '0;
     end else begin
-      if (panel_pending_q && panel_rsp_ready)
+      if (panel_delay_q != 0) panel_delay_q <= panel_delay_q - 1;
+      if (panel_rsp_valid && panel_rsp_ready)
         panel_pending_q <= 1'b0;
       if (panel_req_valid && panel_req_ready) begin
         panel_pending_q <= 1'b1;
+        panel_delay_q <= panel_gaps ? panel_sequence_q % 4 : 0;
+        panel_sequence_q <= panel_sequence_q + 1;
         for (integer lane = 0; lane < 24; lane++) begin
           if (panel_lane_enabled(lane)) begin
             if (panel_req_write) begin

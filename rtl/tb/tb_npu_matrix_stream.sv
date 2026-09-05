@@ -1015,7 +1015,7 @@ module tb_npu_matrix_stream;
     end
     if (done_count != TOTAL_TASKS) begin
       $display(
-        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b panel_req=%0b panel_ready=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_req_client=%0d l1_completeq=%0b l1_complete_client=%0d l1_rspq=%b bfm_rsp=%0b",
+        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b panel_req=%0b panel_ready=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_completeq=%0b l1_rspq=%b bfm_rsp=%0b",
         cycle_count,
         u_matrix.active_path_q,
         u_matrix.child_issued_q,
@@ -1038,10 +1038,8 @@ module tb_npu_matrix_stream;
         matrix_l1_req_addr,
         l1_idle,
         u_l1.request_valid_q,
-        u_l1.request_client_q,
         u_l1.completion_valid_q,
-        u_l1.completion_client_q,
-        u_l1.rsp_valid_q,
+        u_l1.rsp_valid_o,
         bfm_rsp_valid
       );
       $fatal(
