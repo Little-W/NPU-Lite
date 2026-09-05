@@ -1,11 +1,5 @@
 module npu_matrix_base_mul8 #(
   /*
-   * Eight-bit operands need one additional signed bit after extension.
-   * The direct array fixes this parameter at nine, and the shared scalar
-   * MAC uses the same default.  No implementation attribute is required.
-   */
-  parameter int unsigned EXT_W = 9,
-  /*
    * -1 keeps the run-time sign input.  A value of 0 or 1 fixes the sign
    * interpretation at elaboration, allowing the direct PE to remove mode
    * selection that is structurally constant for a byte lane.
@@ -22,29 +16,68 @@ module npu_matrix_base_mul8 #(
   output logic [15:0] product_o
 );
 
-  logic signed [EXT_W-1:0] a_ext;
-  logic signed [EXT_W-1:0] b_ext;
+  logic [7:0] digit_product [0:3];
+  logic signed [15:0] term_uu;
+  logic signed [15:0] term_us;
+  logic signed [15:0] term_su;
+  logic signed [15:0] term_ss;
+  logic a_effective_signed;
+  logic b_effective_signed;
 
   generate
     if (A_SIGN_MODE == 1) begin : g_a_signed
-      assign a_ext = $signed({{(EXT_W-8){a_i[7]}}, a_i});
+      assign a_effective_signed = 1'b1;
     end else if (A_SIGN_MODE == 0) begin : g_a_unsigned
-      assign a_ext = $signed({{(EXT_W-8){1'b0}}, a_i});
+      assign a_effective_signed = 1'b0;
     end else begin : g_a_dynamic
-      assign a_ext = a_signed_i
-        ? $signed({{(EXT_W-8){a_i[7]}}, a_i})
-        : $signed({{(EXT_W-8){1'b0}}, a_i});
+      assign a_effective_signed = a_signed_i;
     end
     if (B_SIGN_MODE == 1) begin : g_b_signed
-      assign b_ext = $signed({{(EXT_W-8){b_i[7]}}, b_i});
+      assign b_effective_signed = 1'b1;
     end else if (B_SIGN_MODE == 0) begin : g_b_unsigned
-      assign b_ext = $signed({{(EXT_W-8){1'b0}}, b_i});
+      assign b_effective_signed = 1'b0;
     end else begin : g_b_dynamic
-      assign b_ext = b_signed_i
-        ? $signed({{(EXT_W-8){b_i[7]}}, b_i})
-        : $signed({{(EXT_W-8){1'b0}}, b_i});
+      assign b_effective_signed = b_signed_i;
     end
-    assign product_o = 16'(a_ext * b_ext);
+
+    npu_matrix_base_mul4 #(
+      .A_SIGN_MODE(0), .B_SIGN_MODE(0)
+    ) u_uu (
+      .a_i(a_i[3:0]), .b_i(b_i[3:0]),
+      .a_signed_i(1'b0), .b_signed_i(1'b0),
+      .product_o(digit_product[0])
+    );
+    npu_matrix_base_mul4 #(
+      .A_SIGN_MODE(0), .B_SIGN_MODE(B_SIGN_MODE)
+    ) u_us (
+      .a_i(a_i[3:0]), .b_i(b_i[7:4]),
+      .a_signed_i(1'b0), .b_signed_i(b_signed_i),
+      .product_o(digit_product[1])
+    );
+    npu_matrix_base_mul4 #(
+      .A_SIGN_MODE(A_SIGN_MODE), .B_SIGN_MODE(0)
+    ) u_su (
+      .a_i(a_i[7:4]), .b_i(b_i[3:0]),
+      .a_signed_i(a_signed_i), .b_signed_i(1'b0),
+      .product_o(digit_product[2])
+    );
+    npu_matrix_base_mul4 #(
+      .A_SIGN_MODE(A_SIGN_MODE), .B_SIGN_MODE(B_SIGN_MODE)
+    ) u_ss (
+      .a_i(a_i[7:4]), .b_i(b_i[7:4]),
+      .a_signed_i(a_signed_i), .b_signed_i(b_signed_i),
+      .product_o(digit_product[3])
+    );
   endgenerate
+
+  assign term_uu = $signed({8'd0, digit_product[0]});
+  assign term_us = $signed({{4{b_effective_signed &&
+                                  digit_product[1][7]}},
+                             digit_product[1], 4'd0});
+  assign term_su = $signed({{4{a_effective_signed &&
+                                  digit_product[2][7]}},
+                             digit_product[2], 4'd0});
+  assign term_ss = $signed({digit_product[3], 8'd0});
+  assign product_o = 16'(term_uu + term_us + term_su + term_ss);
 
 endmodule

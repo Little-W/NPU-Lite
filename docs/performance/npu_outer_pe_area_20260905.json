@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-05",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "clock_period_ns": 10.0,
+  "clock_uncertainty_ns": 0.2,
+  "top": "npu_outer_pe_probe",
+  "configuration": {
+    "pipelined_product": true,
+    "int4_elements_per_step": 4,
+    "int8_elements_per_step": 4,
+    "int16_elements_per_step": 1,
+    "dsp_allowed": false
+  },
+  "results": [
+    {
+      "implementation": "magnitude_shift_add_base_mul4",
+      "build_dir": ".work/outer_pe_probe_byte_int4_nodsp_20260905_1",
+      "lut": 660,
+      "ff": 115,
+      "dsp": 0,
+      "wns_ns": 4.288
+    },
+    {
+      "implementation": "unsigned_base_mul4_with_twos_complement_correction",
+      "build_dir": ".work/outer_pe_probe_unsigned4_correction_20260905_1",
+      "lut": 635,
+      "ff": 115,
+      "dsp": 0,
+      "wns_ns": 4.288,
+      "lut_delta": -25,
+      "lut_delta_percent": -3.79
+    }
+  ]
+}

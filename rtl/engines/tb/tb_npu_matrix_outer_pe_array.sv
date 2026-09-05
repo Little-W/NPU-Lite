@@ -115,6 +115,44 @@ module tb_npu_matrix_outer_pe_array;
     end
   endtask
 
+  task automatic issue_int4_step(input integer step_index);
+    integer row;
+    integer col;
+    integer lane;
+    integer a_value;
+    integer b_value;
+    begin
+      row_operands = '0;
+      col_operands = '0;
+      for (row = 0; row < PE_ROWS; row++) begin
+        for (lane = 0; lane < 4; lane++) begin
+          a_value = ((row * 5 + lane * 3 + step_index * 7) % 16) - 8;
+          row_operands[row * 32 + lane * 8 +: 8] = a_value[7:0];
+        end
+      end
+      for (col = 0; col < PE_COLS; col++) begin
+        for (lane = 0; lane < 4; lane++) begin
+          b_value = ((col * 11 + lane * 5 + step_index * 9) % 16) - 8;
+          col_operands[col * 32 + lane * 8 +: 8] = b_value[7:0];
+        end
+      end
+      for (row = 0; row < PE_ROWS; row++) begin
+        for (col = 0; col < PE_COLS; col++) begin
+          for (lane = 0; lane < 4; lane++) begin
+            a_value = ((row * 5 + lane * 3 + step_index * 7) % 16) - 8;
+            b_value = ((col * 11 + lane * 5 + step_index * 9) % 16) - 8;
+            expected_int8[row][col] = expected_int8[row][col] +
+              a_value * b_value;
+          end
+        end
+      end
+      step_valid = 1'b1;
+      @(posedge clk);
+      #1;
+      step_valid = 1'b0;
+    end
+  endtask
+
   task automatic issue_int16_step(input integer step_index);
     integer row;
     integer col;
@@ -173,10 +211,45 @@ module tb_npu_matrix_outer_pe_array;
     repeat (3) @(posedge clk);
     reset_n = 1'b1;
 
+    dtype = NPU_DTYPE_INT4;
+    clear_array();
+    row_enable = '1;
+    col_enable = '1;
+    for (row = 0; row < PE_ROWS; row++) begin
+      for (col = 0; col < PE_COLS; col++)
+        expected_int8[row][col] = 0;
+    end
+    for (step_index = 0; step_index < 32; step_index++)
+      issue_int4_step(step_index);
+    window_close = 1'b1;
+    @(posedge clk);
+    #1;
+    window_close = 1'b0;
+    if (compute_window_cycles != 32 || active_step_cycles != 32 ||
+        active_pe_slots != 32 * PE_COUNT ||
+        available_pe_slots != 32 * PE_COUNT)
+      $fatal(1, "INT4 utilization counters mismatch");
+    for (row = 0; row < PE_ROWS; row++) begin
+      for (col = 0; col < PE_COLS; col++) begin
+        pe_index = row * PE_COLS + col;
+        observed_int8 = $signed({
+          {8{accums[pe_index * 48 + 23]}},
+          accums[pe_index * 48 +: 24]
+        });
+        if (observed_int8 !== expected_int8[row][col])
+          $fatal(1, "INT4 PE %0d mismatch got %0d expected %0d",
+                 pe_index, observed_int8, expected_int8[row][col]);
+      end
+    end
+
     dtype = NPU_DTYPE_INT8;
     clear_array();
     row_enable = '1;
     col_enable = '1;
+    for (row = 0; row < PE_ROWS; row++) begin
+      for (col = 0; col < PE_COLS; col++)
+        expected_int8[row][col] = 0;
+    end
     for (step_index = 0; step_index < 64; step_index++)
       issue_int8_step(step_index);
     window_close = 1'b1;

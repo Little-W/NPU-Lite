@@ -42,6 +42,7 @@ MATRIX_SRCS := \
 	matrix/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
 SHARED_MAC_SRCS := \
+	matrix/npu_matrix_base_mul4.sv \
 	matrix/npu_matrix_base_mul8.sv \
 	shared_mac/npu_shared_mac_base_mul_stage.sv \
 	shared_mac/npu_shared_mac_precision_compose.sv \
@@ -53,6 +54,7 @@ SHARED_MAC_SRCS := \
 	shared_mac/npu_mv_shared_mac_controller.sv \
 	shared_mac/npu_mv_shared_mac_datapath.sv
 OUTER_PE_SRCS := \
+	matrix/npu_matrix_base_mul4.sv \
 	matrix/npu_matrix_base_mul8.sv \
 	matrix/npu_matrix_outer_pe.sv \
 	matrix/npu_matrix_outer_pe_array.sv
@@ -286,6 +288,7 @@ matrix-direct-array:
 	iverilog -g2012 -s tb_npu_matrix_direct_array_engine \
 		-o $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
 		$(PKG) \
+		matrix/npu_matrix_base_mul4.sv \
 		matrix/npu_matrix_base_mul8.sv \
 		matrix/npu_matrix_outer_operand_buffer.sv \
 		matrix/npu_matrix_outer_operand_array_packer.sv \
@@ -330,11 +333,21 @@ outer-pe:
 		tb/tb_npu_matrix_outer_pe_array.sv
 	$(OBJ_ROOT)/outer-pe/Vtb_npu_matrix_outer_pe_array
 
+base-mul:
+	mkdir -p $(OBJ_ROOT)/base-mul
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_base_mul \
+		--Mdir $(OBJ_ROOT)/base-mul \
+		matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_base_mul8.sv \
+		tb/tb_npu_matrix_base_mul.sv
+	$(OBJ_ROOT)/base-mul/Vtb_npu_matrix_base_mul
+
 vector:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		--Mdir $(OBJ_ROOT)/vector \
-		$(PKG) vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
+		$(PKG) matrix/npu_matrix_base_mul4.sv matrix/npu_matrix_base_mul8.sv \
+		vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
 		vector/npu_vector_exec_pipeline.sv \
 		vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv \
@@ -349,7 +362,8 @@ vector-serial:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_vector_engine \
 		-GFAST_MUL_ENABLE=0 \
 		--Mdir $(OBJ_ROOT)/vector-serial \
-		$(PKG) vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
+		$(PKG) matrix/npu_matrix_base_mul4.sv matrix/npu_matrix_base_mul8.sv \
+		vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
 		vector/npu_vector_exec_pipeline.sv \
 		vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv \
@@ -444,14 +458,17 @@ lint: mv-infra-lint
 		$(PKG) $(DMA_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_engine \
-		$(PKG) matrix/npu_matrix_base_mul8.sv $(MATRIX_SRCS)
+		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_base_mul8.sv $(MATRIX_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_dual_context \
-		$(PKG) matrix/npu_matrix_base_mul8.sv $(MATRIX_SRCS) \
+		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_base_mul8.sv $(MATRIX_SRCS) \
 		$(DUAL_MATRIX_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_matrix_multi_dtype_outer_engine \
 		$(PKG) \
+		matrix/npu_matrix_base_mul4.sv \
 		matrix/npu_matrix_base_mul8.sv \
 		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_psum_pipeline.sv \
@@ -472,7 +489,8 @@ lint: mv-infra-lint
 		$(PKG) $(SHARED_MAC_SRCS)
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_vector_engine \
-		$(PKG) vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
+		$(PKG) matrix/npu_matrix_base_mul4.sv matrix/npu_matrix_base_mul8.sv \
+		vector/npu_vector_packed_mul.sv vector/npu_vector_local_mul.sv \
 		vector/npu_vector_exec_pipeline.sv \
 		vector/npu_vector_datapath.sv \
 		vector/npu_vector_controller.sv \

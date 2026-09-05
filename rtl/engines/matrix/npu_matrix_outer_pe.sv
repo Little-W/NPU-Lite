@@ -1,6 +1,5 @@
 module npu_matrix_outer_pe #(
-  parameter bit PIPELINED_PRODUCT = 1'b0,
-  parameter bit DSP_LANE1 = 1'b1
+  parameter bit PIPELINED_PRODUCT = 1'b0
 ) (
   input  logic         clk_i,
   input  logic         reset_n,
@@ -32,8 +31,9 @@ module npu_matrix_outer_pe #(
   logic [15:0] active_product [0:3];
   logic [1:0] active_dtype;
   logic accumulation_step;
-  wire int8_mode = dtype_i == NPU_DTYPE_INT8;
-  wire supported_dtype = int8_mode || dtype_i == NPU_DTYPE_INT16;
+  wire narrow_mode =
+    dtype_i == NPU_DTYPE_INT4 || dtype_i == NPU_DTYPE_INT8;
+  wire supported_dtype = narrow_mode || dtype_i == NPU_DTYPE_INT16;
 
   /*
    * The direct 16x16 array stores the four byte products for one Matrix
@@ -46,24 +46,12 @@ module npu_matrix_outer_pe #(
   for (genvar lane = 0; lane < 4; lane++) begin : g_mul8
     localparam int unsigned LANE = lane;
     /*
-     * Lane 2 is always signed×input-controlled and remains a 9-bit
-     * multiplier.  Lanes 0 and 3 use the 18-bit form.  Lane 1 selects the
-     * 18-bit form only for the PE subset assigned a DSP48E1 multiplier;
-     * the remaining lane-1 multipliers use the 9-bit form.  This keeps the
-     * 16x16 array within the FPGA DSP count without adding attributes.
-     */
-    localparam int unsigned MUL_EXT_W =
-      (LANE == 2 || (LANE == 1 && !DSP_LANE1)) ? 9 : 18;
-    /*
-     * Each input is one byte, represented either as a signed INT8 value or
-     * as one byte of an INT16 value.  Nine signed bits are sufficient for
-     * both forms: the INT8 case has one sign bit and the INT16 low byte is
-     * zero-extended.  The product remains within 16 bits.  Keeping this
-     * primitive at its required width avoids creating a 18x18 multiplier
-     * for an 8x8 operation in every PE.
+     * Each byte multiplier is composed from four LUT 4x4 multipliers. INT4
+     * values use the same byte lanes with a canonical sign-extended stored
+     * byte. INT8 and INT16 keep their existing four-products-per-step and
+     * one-product-per-step schedules.
      */
     npu_matrix_base_mul8 #(
-      .EXT_W(MUL_EXT_W),
       /* Lane 1 always has a signed B byte and lane 2 always has a signed
        * A byte.  The other lanes retain the input-controlled form: the
        * existing Vivado OOC result keeps more byte multipliers in DSP48E1
@@ -81,29 +69,27 @@ module npu_matrix_outer_pe #(
        * is preserved.
       */
       .a_signed_i(
-        (LANE == 0 || LANE == 1) ? int8_mode : supported_dtype
+        (LANE == 0 || LANE == 1) ? narrow_mode : supported_dtype
       ),
       .b_signed_i(
-        (LANE == 0 || LANE == 2) ? int8_mode : supported_dtype
+        (LANE == 0 || LANE == 2) ? narrow_mode : supported_dtype
       ),
       .product_o(base_product[LANE])
     );
   end
 
   always @* begin : select_operands_and_combine
-    logic signed [23:0] int8_product_sum;
-    logic signed [31:0] int16_low_low;
-    logic signed [31:0] int16_low_high;
-    logic signed [31:0] int16_high_low;
-    logic signed [31:0] int16_high_high;
-    logic signed [31:0] int16_product_sum;
+    logic signed [16:0] cross_sum, outer_sum;
+    logic signed [17:0] int8_sum;
+    logic signed [23:0] int16_upper;
+    logic signed [31:0] int16_sum;
 
     for (integer index = 0; index < 4; index++) begin
       base_a[index] = 8'd0;
       base_b[index] = 8'd0;
     end
 
-    if (dtype_i == NPU_DTYPE_INT8) begin
+    if (dtype_i == NPU_DTYPE_INT4 || dtype_i == NPU_DTYPE_INT8) begin
       for (integer index = 0; index < 4; index++) begin
         base_a[index] = operand_a_i[index * 8 +: 8];
         base_b[index] = operand_b_i[index * 8 +: 8];
@@ -133,32 +119,27 @@ module npu_matrix_outer_pe #(
       accumulation_step = step_valid_i;
     end
 
-    int8_product_sum =
-      $signed({{8{active_product[0][15]}}, active_product[0]}) +
-      $signed({{8{active_product[1][15]}}, active_product[1]}) +
-      $signed({{8{active_product[2][15]}}, active_product[2]}) +
-      $signed({{8{active_product[3][15]}}, active_product[3]});
-    int16_low_low = $signed({16'd0, active_product[0]});
-    int16_low_high = $signed({{16{active_product[1][15]}},
-                              active_product[1]}) <<< 8;
-    int16_high_low = $signed({{16{active_product[2][15]}},
-                              active_product[2]}) <<< 8;
-    int16_high_high = $signed({{16{active_product[3][15]}},
-                               active_product[3]}) <<< 16;
-    /*
-     * A DIRECT_GEMM task is limited to K<=16384.  A signed48 accumulator
-     * covers the complete INT8 and INT16 product sums throughout that range.
-     * Keeping one accumulator add path for both data types removes the
-     * otherwise idle INT8-specific narrow adder from every PE.
-     */
-    int16_product_sum = int16_low_low + int16_low_high +
-      int16_high_low + int16_high_high;
+    // Preserve four byte products per step. The signed cross-product pair
+    // is common to both modes; INT16's low byte bypasses the upper sum.
+    // INT8 needs 18 sum bits; INT16 is reconstructed modulo 2^32 before
+    // sign extension to the unchanged signed48 accumulator.
+    cross_sum = $signed({active_product[1][15], active_product[1]})
+              + $signed({active_product[2][15], active_product[2]});
+    outer_sum = $signed({active_product[0][15], active_product[0]})
+              + $signed({active_product[3][15], active_product[3]});
+    int8_sum = $signed({cross_sum[16], cross_sum})
+             + $signed({outer_sum[16], outer_sum});
+    // Low eight bits never participate in an INT16 cross-product carry.
+    int16_upper = $signed({16'd0,active_product[0][15:8]})
+                + $signed({{7{cross_sum[16]}},cross_sum})
+                + $signed({active_product[3],8'd0});
+    int16_sum = {int16_upper,active_product[0][7:0]};
     active_step_value = 48'sd0;
-    if (active_dtype == NPU_DTYPE_INT8) begin
-      active_step_value = {{24{int8_product_sum[23]}}, int8_product_sum};
-    end else if (active_dtype == NPU_DTYPE_INT16) begin
-      active_step_value = {{16{int16_product_sum[31]}}, int16_product_sum};
-    end
+    if (active_dtype == NPU_DTYPE_INT4 ||
+        active_dtype == NPU_DTYPE_INT8)
+      active_step_value = {{30{int8_sum[17]}}, int8_sum};
+    else if (active_dtype == NPU_DTYPE_INT16)
+      active_step_value = {{16{int16_sum[31]}}, int16_sum};
   end
 
   /* INT8 and INT16 share one physical signed48 accumulator register. */
@@ -197,7 +178,8 @@ module npu_matrix_outer_pe #(
       end
 
       if (accumulation_step &&
-          (active_dtype == NPU_DTYPE_INT8 ||
+          (active_dtype == NPU_DTYPE_INT4 ||
+           active_dtype == NPU_DTYPE_INT8 ||
            active_dtype == NPU_DTYPE_INT16))
         accum_q <= accum_q + active_step_value;
     end

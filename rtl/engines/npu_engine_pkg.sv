@@ -45,22 +45,31 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_MUL_RESCALE = 8'h87;
   localparam logic [7:0] NPU_COMPLEX_REQUANTIZE   = 8'h88;
 
-  localparam logic [1:0] NPU_DTYPE_RESERVED = 2'd0;
+  localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
+  // Descriptor fields are only two bits wide.  Opcodes that do not consume
+  // an operand leave its dtype field at zero, which is also the INT4 code.
+  // Validation must therefore be opcode-aware instead of treating code zero
+  // as an invalid data type.
+  /* verilator lint_off UNUSEDPARAM */
+  localparam logic [1:0] NPU_DTYPE_RESERVED = NPU_DTYPE_INT4;
+  /* verilator lint_on UNUSEDPARAM */
   localparam logic [1:0] NPU_DTYPE_INT8  = 2'd1;
   localparam logic [1:0] NPU_DTYPE_INT32 = 2'd2;
   localparam logic [1:0] NPU_DTYPE_INT16 = 2'd3;
 
   function automatic logic dtype_valid(input logic [1:0] dtype);
     case (dtype)
+      NPU_DTYPE_INT4,
       NPU_DTYPE_INT8,
       NPU_DTYPE_INT32,
       NPU_DTYPE_INT16: return 1'b1;
-      default:         return 1'b0;
+      default: return 1'b0;
     endcase
   endfunction
 
   function automatic logic [5:0] dtype_width(input logic [1:0] dtype);
     case (dtype)
+      NPU_DTYPE_INT4:  return 6'd4;
       NPU_DTYPE_INT8:  return 6'd8;
       NPU_DTYPE_INT32: return 6'd32;
       NPU_DTYPE_INT16: return 6'd16;
@@ -70,6 +79,9 @@ package npu_engine_pkg;
 
   function automatic logic [2:0] dtype_bytes(input logic [1:0] dtype);
     case (dtype)
+      // INT4 is byte-addressed.  The stored byte is the sign extension of
+      // the low nibble, so no descriptor-visible half-byte address exists.
+      NPU_DTYPE_INT4:  return 3'd1;
       NPU_DTYPE_INT8:  return 3'd1;
       NPU_DTYPE_INT32: return 3'd4;
       NPU_DTYPE_INT16: return 3'd2;
@@ -83,8 +95,26 @@ package npu_engine_pkg;
     return dtype_bytes(dtype);
   endfunction
 
+  function automatic logic dtype_is_narrow_mul(
+    input logic [1:0] dtype
+  );
+    return dtype == NPU_DTYPE_INT4 || dtype == NPU_DTYPE_INT8;
+  endfunction
+
+  function automatic logic mul_dtype_pair_supported(
+    input logic [1:0] dtype_a,
+    input logic [1:0] dtype_b
+  );
+    return
+      (dtype_is_narrow_mul(dtype_a) &&
+       dtype_is_narrow_mul(dtype_b)) ||
+      (dtype_a == NPU_DTYPE_INT16 &&
+       dtype_b == NPU_DTYPE_INT16);
+  endfunction
+
   function automatic logic signed [63:0] dtype_min(input logic [1:0] dtype);
     case (dtype)
+      NPU_DTYPE_INT4:  return -64'sd8;
       NPU_DTYPE_INT8:  return -64'sd128;
       NPU_DTYPE_INT32: return -64'sd2147483648;
       NPU_DTYPE_INT16: return -64'sd32768;
@@ -94,6 +124,7 @@ package npu_engine_pkg;
 
   function automatic logic signed [63:0] dtype_max(input logic [1:0] dtype);
     case (dtype)
+      NPU_DTYPE_INT4:  return 64'sd7;
       NPU_DTYPE_INT8:  return 64'sd127;
       NPU_DTYPE_INT32: return 64'sd2147483647;
       NPU_DTYPE_INT16: return 64'sd32767;
@@ -114,6 +145,8 @@ package npu_engine_pkg;
       half_value = beat[byte_lane * 8 +: 16];
       word_value = beat[byte_lane * 8 +: 32];
       case (dtype)
+        NPU_DTYPE_INT4:
+          load_element = {{60{byte_value[3]}}, byte_value[3:0]};
         NPU_DTYPE_INT8:
           load_element = {{56{byte_value[7]}}, byte_value};
         NPU_DTYPE_INT32:
@@ -136,6 +169,8 @@ package npu_engine_pkg;
     begin
       result = old_beat;
       case (dtype)
+        NPU_DTYPE_INT4:
+          result[byte_lane * 8 +: 8] = {{4{value[3]}}, value[3:0]};
         NPU_DTYPE_INT8:
           result[byte_lane * 8 +: 8] = value[7:0];
         NPU_DTYPE_INT32:
@@ -156,6 +191,7 @@ package npu_engine_pkg;
     begin
       result = 8'd0;
       case (dtype)
+        NPU_DTYPE_INT4,
         NPU_DTYPE_INT8: result[byte_lane] = 1'b1;
         NPU_DTYPE_INT32: result = 8'h0f << byte_lane;
         NPU_DTYPE_INT16: result = 8'h03 << byte_lane;
@@ -185,8 +221,9 @@ package npu_engine_pkg;
   function automatic logic signed [63:0] wrap_to_dtype(
     input logic signed [31:0] value,
     input logic [1:0] dtype
-  );
+    );
     case (dtype)
+      NPU_DTYPE_INT4:  return {{60{value[3]}}, value[3:0]};
       NPU_DTYPE_INT8:  return {{56{value[7]}}, value[7:0]};
       NPU_DTYPE_INT32: return {{32{value[31]}}, value[31:0]};
       NPU_DTYPE_INT16: return {{48{value[15]}}, value[15:0]};

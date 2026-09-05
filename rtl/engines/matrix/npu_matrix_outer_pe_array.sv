@@ -96,8 +96,7 @@ module npu_matrix_outer_pe_array #(
       end
 
       npu_matrix_outer_pe #(
-        .PIPELINED_PRODUCT(PIPELINED_PRODUCT),
-        .DSP_LANE1(PE_INDEX < 192)
+        .PIPELINED_PRODUCT(PIPELINED_PRODUCT)
       ) u_pe (
         .clk_i(clk_i),
         .reset_n(reset_n),
