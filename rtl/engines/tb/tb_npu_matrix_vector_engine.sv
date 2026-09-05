@@ -40,6 +40,17 @@ module tb_npu_matrix_vector_engine;
   logic memory_req_ready;
   logic request_stall;
 
+  logic panel_req_valid;
+  logic panel_req_write;
+  logic [1:0] panel_req_dtype;
+  logic [19:0] panel_req_a_base;
+  logic [19:0] panel_req_b_base;
+  logic [19:0] panel_req_c_base;
+  logic [14:0] panel_req_group;
+  logic [2:0] panel_req_pair;
+  logic [16*64-1:0] panel_req_wdata;
+  logic panel_rsp_ready;
+
   logic [31:0] bypass_hit_count;
   logic [31:0] vector_l1_count;
   logic [3:0] l1_outstanding;
@@ -99,6 +110,20 @@ module tb_npu_matrix_vector_engine;
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
     .l1_rsp_status_i(l1_rsp_status),
+    .panel_req_valid_o(panel_req_valid),
+    .panel_req_ready_i(1'b0),
+    .panel_req_write_o(panel_req_write),
+    .panel_req_dtype_o(panel_req_dtype),
+    .panel_req_a_base_o(panel_req_a_base),
+    .panel_req_b_base_o(panel_req_b_base),
+    .panel_req_c_base_o(panel_req_c_base),
+    .panel_req_group_o(panel_req_group),
+    .panel_req_pair_o(panel_req_pair),
+    .panel_req_wdata_o(panel_req_wdata),
+    .panel_rsp_valid_i(1'b0),
+    .panel_rsp_ready_o(panel_rsp_ready),
+    .panel_rsp_rdata_i('0),
+    .panel_rsp_status_i(3'd0),
     .protocol_error_clear_i(1'b0),
     .bypass_clear_i(1'b0),
     .external_write_valid_i(1'b0),
@@ -144,6 +169,13 @@ module tb_npu_matrix_vector_engine;
   );
 
   assign l1_req_ready = memory_req_ready && !request_stall;
+
+  wire unused_panel_outputs = ^{
+    panel_req_valid, panel_req_write, panel_req_dtype,
+    panel_req_a_base, panel_req_b_base, panel_req_c_base,
+    panel_req_group, panel_req_pair, panel_req_wdata,
+    panel_rsp_ready
+  };
 
   always #5 clk = ~clk;
 
@@ -413,20 +445,20 @@ module tb_npu_matrix_vector_engine;
     if (matrix_pe_grant_count == 0 || vector_pe_grant_count == 0)
       $fatal(
         1,
-        "independent MAC units were not used Matrix=%0d Vector=%0d",
+        "Matrix unified array or Vector multiplier was not used M=%0d V=%0d",
         matrix_pe_grant_count,
         vector_pe_grant_count
       );
     if (pe_conflict_cycle_count != 0)
       $fatal(
         1,
-        "independent MAC units reported a false request conflict: %0d",
+        "independent Matrix/Vector compute paths reported a false conflict: %0d",
         pe_conflict_cycle_count
       );
-    if (matrix_pe_wait_cycle_count == 0)
+    if (matrix_pe_wait_cycle_count != 0)
       $fatal(
         1,
-        "configured Matrix issue interval was not exercised M=%0d V=%0d",
+        "unified Matrix array reported a false request wait M=%0d V=%0d",
         matrix_pe_wait_cycle_count,
         vector_pe_wait_cycle_count
       );

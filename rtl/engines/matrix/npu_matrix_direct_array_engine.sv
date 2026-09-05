@@ -14,6 +14,21 @@ module npu_matrix_direct_array_engine (
   output logic          direct_array_candidate_o,
   output logic          local_psum_valid_o,
 
+  input  logic          array_uop_valid_i,
+  output logic          array_uop_ready_o,
+  input  logic [1:0]    array_uop_mode_i,
+  input  logic          array_uop_start_i,
+  input  logic          array_uop_last_i,
+  input  logic [1:0]    array_uop_dtype_i,
+  input  logic [15:0]   array_uop_row_mask_i,
+  input  logic [15:0]   array_uop_col_mask_i,
+  input  logic [16*32-1:0] array_uop_row_operands_i,
+  input  logic [16*32-1:0] array_uop_col_operands_i,
+  input  logic [2:0]    array_uop_result_pair_i,
+  output logic          array_uop_rsp_valid_o,
+  output logic [16*48-1:0] array_uop_rsp_low_o,
+  output logic [16*48-1:0] array_uop_rsp_high_o,
+
   output logic          done_valid_o,
   input  logic          done_ready_i,
   output logic [7:0]    done_status_o,
@@ -59,6 +74,7 @@ module npu_matrix_direct_array_engine (
   logic [16*32-1:0] output_low;
   logic [16*32-1:0] output_high;
   logic compute_pipeline_pending;
+  logic array_datapath_uop_ready;
 
   npu_matrix_direct_array_controller u_controller (
     .clk_i(clk_i),
@@ -129,6 +145,20 @@ module npu_matrix_direct_array_engine (
     .dtype_i(dtype),
     .operand_load_valid_i(operand_load_valid),
     .operand_panel_data_i(operand_panel_data),
+    .array_uop_valid_i(array_uop_valid_i && task_ready_o),
+    .array_uop_ready_o(array_datapath_uop_ready),
+    .array_uop_mode_i(array_uop_mode_i),
+    .array_uop_start_i(array_uop_start_i),
+    .array_uop_last_i(array_uop_last_i),
+    .array_uop_dtype_i(array_uop_dtype_i),
+    .array_uop_row_mask_i(array_uop_row_mask_i),
+    .array_uop_col_mask_i(array_uop_col_mask_i),
+    .array_uop_row_operands_i(array_uop_row_operands_i),
+    .array_uop_col_operands_i(array_uop_col_operands_i),
+    .array_uop_result_pair_i(array_uop_result_pair_i),
+    .array_uop_rsp_valid_o(array_uop_rsp_valid_o),
+    .array_uop_rsp_low_o(array_uop_rsp_low_o),
+    .array_uop_rsp_high_o(array_uop_rsp_high_o),
     .output_low_o(output_low),
     .output_high_o(output_high),
     .compute_pipeline_pending_o(compute_pipeline_pending),
@@ -141,4 +171,5 @@ module npu_matrix_direct_array_engine (
 
   assign direct_array_candidate_o = task_supported_o;
   assign local_psum_valid_o = 1'b0;
+  assign array_uop_ready_o = task_ready_o && array_datapath_uop_ready;
 endmodule

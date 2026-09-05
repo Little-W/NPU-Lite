@@ -47,12 +47,27 @@ module tb_npu_matrix_direct_array_engine;
   logic panel_rsp_ready;
   logic [24*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
+  logic array_uop_valid;
+  logic array_uop_ready;
+  logic [1:0] array_uop_mode;
+  logic array_uop_start;
+  logic array_uop_last;
+  logic [1:0] array_uop_dtype;
+  logic [15:0] array_uop_row_mask;
+  logic [15:0] array_uop_col_mask;
+  logic [16*32-1:0] array_uop_row_operands;
+  logic [16*32-1:0] array_uop_col_operands;
+  logic [2:0] array_uop_result_pair;
+  logic array_uop_rsp_valid;
+  logic [16*48-1:0] array_uop_rsp_low;
+  logic [16*48-1:0] array_uop_rsp_high;
   logic panel_pending_q;
   int unsigned panel_delay_q;
   int unsigned panel_sequence_q;
   wire panel_gaps = $test$plusargs("panel_gaps");
   logic [24*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
+  integer cycle_count;
 
   wire unused_task_outputs = ^{task_ready, local_psum_valid};
 
@@ -71,6 +86,20 @@ module tb_npu_matrix_direct_array_engine;
     .task_supported_o(task_supported),
     .direct_array_candidate_o(direct_array_candidate),
     .local_psum_valid_o(local_psum_valid),
+    .array_uop_valid_i(array_uop_valid),
+    .array_uop_ready_o(array_uop_ready),
+    .array_uop_mode_i(array_uop_mode),
+    .array_uop_start_i(array_uop_start),
+    .array_uop_last_i(array_uop_last),
+    .array_uop_dtype_i(array_uop_dtype),
+    .array_uop_row_mask_i(array_uop_row_mask),
+    .array_uop_col_mask_i(array_uop_col_mask),
+    .array_uop_row_operands_i(array_uop_row_operands),
+    .array_uop_col_operands_i(array_uop_col_operands),
+    .array_uop_result_pair_i(array_uop_result_pair),
+    .array_uop_rsp_valid_o(array_uop_rsp_valid),
+    .array_uop_rsp_low_o(array_uop_rsp_low),
+    .array_uop_rsp_high_o(array_uop_rsp_high),
     .done_valid_o(done_valid),
     .done_ready_i(1'b1),
     .done_status_o(done_status),
@@ -426,6 +455,102 @@ module tb_npu_matrix_direct_array_engine;
     end
   endtask
 
+  task automatic submit_array_uop;
+    integer timeout;
+    integer accept_cycle;
+    begin
+      timeout = 0;
+      @(negedge clk);
+      array_uop_valid = 1'b1;
+      while (!array_uop_ready && timeout < 20) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!array_uop_ready)
+        $fatal(1, "array micro-op request timeout");
+      @(posedge clk);
+      #1;
+      accept_cycle = cycle_count;
+      @(negedge clk);
+      array_uop_valid = 1'b0;
+      timeout = 0;
+      while (!array_uop_rsp_valid && timeout < 20) begin
+        @(negedge clk);
+        timeout++;
+      end
+      if (!array_uop_rsp_valid)
+        $fatal(1, "array micro-op response timeout");
+      if (cycle_count - accept_cycle != 2)
+        $fatal(
+          1,
+          "array micro-op latency=%0d expected 2 cycles",
+          cycle_count - accept_cycle
+        );
+    end
+  endtask
+
+  task automatic run_array_uop_mask_case;
+    logic signed [47:0] row0_col1;
+    logic signed [47:0] row2_col1;
+    begin
+      array_uop_mode = 2'd0;
+      array_uop_start = 1'b1;
+      array_uop_last = 1'b1;
+      array_uop_dtype = NPU_DTYPE_INT8;
+      array_uop_row_mask = 16'h0005;
+      array_uop_col_mask = 16'h0002;
+      array_uop_row_operands = '0;
+      array_uop_col_operands = '0;
+      array_uop_result_pair = 3'd0;
+      array_uop_row_operands[0*32 +: 32] = {
+        8'(-4), 8'(3), 8'(-2), 8'(1)
+      };
+      array_uop_row_operands[2*32 +: 32] = {
+        8'(3), 8'(-1), 8'(1), 8'(2)
+      };
+      array_uop_col_operands[1*32 +: 32] = {
+        8'(-1), 8'(2), 8'(4), 8'(-3)
+      };
+      submit_array_uop();
+      row0_col1 = $signed(array_uop_rsp_high[0*48 +: 48]);
+      row2_col1 = $signed(array_uop_rsp_high[2*48 +: 48]);
+      if (row0_col1 != -48'sd1 || row2_col1 != -48'sd7)
+        $fatal(
+          1,
+          "masked array micro-op mismatch row0=%0d row2=%0d",
+          row0_col1, row2_col1
+        );
+      if (array_uop_rsp_low != '0 ||
+          array_uop_rsp_high[1*48 +: 48] != 48'd0)
+        $fatal(1, "masked array micro-op updated an inactive PE");
+      $display("ARRAY_UOP_MASK_PASS");
+      @(negedge clk);
+    end
+  endtask
+
+  task automatic run_array_uop_int16_case;
+    logic signed [47:0] product;
+    begin
+      array_uop_mode = 2'd0;
+      array_uop_start = 1'b1;
+      array_uop_last = 1'b1;
+      array_uop_dtype = NPU_DTYPE_INT16;
+      array_uop_row_mask = 16'h0001;
+      array_uop_col_mask = 16'h0001;
+      array_uop_row_operands = '0;
+      array_uop_col_operands = '0;
+      array_uop_row_operands[15:0] = 16'sd30000;
+      array_uop_col_operands[15:0] = -16'sd2;
+      array_uop_result_pair = 3'd0;
+      submit_array_uop();
+      product = $signed(array_uop_rsp_low[47:0]);
+      if (product != -48'sd60000)
+        $fatal(1, "INT16 array micro-op product=%0d", product);
+      $display("ARRAY_UOP_INT16_PASS");
+      @(negedge clk);
+    end
+  endtask
+
   initial begin
     clk = 1'b0;
     reset_n = 1'b0;
@@ -433,8 +558,33 @@ module tb_npu_matrix_direct_array_engine;
     opcode = npu_engine_pkg::NPU_MATRIX_DIRECT_GEMM;
     command_id = 12'd0;
     desc = '0;
+    array_uop_valid = 1'b0;
+    array_uop_mode = 2'd0;
+    array_uop_start = 1'b0;
+    array_uop_last = 1'b0;
+    array_uop_dtype = NPU_DTYPE_INT8;
+    array_uop_row_mask = 16'd0;
+    array_uop_col_mask = 16'd0;
+    array_uop_row_operands = '0;
+    array_uop_col_operands = '0;
+    array_uop_result_pair = 3'd0;
+    cycle_count = 0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+    @(negedge clk);
+    array_uop_valid = 1'b1;
+    array_uop_mode = 2'd1;
+    array_uop_row_mask = 16'h0001;
+    array_uop_col_mask = 16'h0001;
+    #1;
+    if (array_uop_ready)
+      $fatal(1, "reserved array micro-op mode was accepted");
+    array_uop_valid = 1'b0;
+    array_uop_mode = 2'd0;
+
+    run_array_uop_mask_case();
+    run_array_uop_int16_case();
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 7, 0,
              "int4_byte_aligned_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0,
@@ -453,4 +603,8 @@ module tb_npu_matrix_direct_array_engine;
     $display("TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS");
     $finish;
   end
+
+  always @(posedge clk)
+    if (reset_n)
+      cycle_count <= cycle_count + 1;
 endmodule

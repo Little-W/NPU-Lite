@@ -18,6 +18,34 @@ module npu_matrix_direct_array_datapath (
   input  logic [1:0]    dtype_i,
   input  logic          operand_load_valid_i,
   input  logic [24*64-1:0] operand_panel_data_i,
+
+  /*
+   * General array micro-op port.  A request supplies all row/column
+   * operands and active masks for one outer-product step.  start clears the
+   * array before that step; intermediate requests may keep accumulating;
+   * last returns the selected result pair after the product pipeline drains.
+   * Mode 0 is the integer outer-product operation implemented today.  The
+   * explicit mode field leaves room for later GEMV/edge-tile scheduling
+   * without changing this physical-array boundary.
+   *
+   * The first client is Scalar fallback and activates only row 0/column 0.
+   * Its signed64 accumulator and epilogue remain outside this port.
+   */
+  input  logic          array_uop_valid_i,
+  output logic          array_uop_ready_o,
+  input  logic [1:0]    array_uop_mode_i,
+  input  logic          array_uop_start_i,
+  input  logic          array_uop_last_i,
+  input  logic [1:0]    array_uop_dtype_i,
+  input  logic [15:0]   array_uop_row_mask_i,
+  input  logic [15:0]   array_uop_col_mask_i,
+  input  logic [16*32-1:0] array_uop_row_operands_i,
+  input  logic [16*32-1:0] array_uop_col_operands_i,
+  input  logic [2:0]    array_uop_result_pair_i,
+  output logic          array_uop_rsp_valid_o,
+  output logic [16*48-1:0] array_uop_rsp_low_o,
+  output logic [16*48-1:0] array_uop_rsp_high_o,
+
   output logic [16*32-1:0] output_low_o,
   output logic [16*32-1:0] output_high_o,
   output logic          compute_pipeline_pending_o,
@@ -39,8 +67,83 @@ module npu_matrix_direct_array_datapath (
   logic [15:0] col_enable;
   logic pipeline_pending;
 
-  assign row_enable = 16'hffff;
-  assign col_enable = 16'hffff;
+  typedef enum logic [1:0] {
+    ARRAY_UOP_IDLE,
+    ARRAY_UOP_ISSUE,
+    ARRAY_UOP_DRAIN,
+    ARRAY_UOP_RESPONSE
+  } array_uop_state_t;
+
+  array_uop_state_t array_uop_state_q;
+  logic array_uop_last_q;
+  logic [1:0] array_uop_dtype_q;
+  logic [15:0] array_uop_row_mask_q;
+  logic [15:0] array_uop_col_mask_q;
+  logic [2:0] array_uop_result_pair_q;
+  logic [2:0] array_output_pair_select;
+
+  wire array_uop_dtype_supported =
+    array_uop_dtype_i == NPU_DTYPE_INT4 ||
+    array_uop_dtype_i == NPU_DTYPE_INT8 ||
+    array_uop_dtype_i == NPU_DTYPE_INT16;
+  wire array_uop_request_supported =
+    array_uop_mode_i == 2'd0 &&
+    array_uop_dtype_supported &&
+    array_uop_row_mask_i != 16'd0 &&
+    array_uop_col_mask_i != 16'd0;
+  wire array_uop_accept = array_uop_valid_i && array_uop_ready_o;
+  wire array_uop_issue = array_uop_state_q == ARRAY_UOP_ISSUE;
+
+  assign array_uop_ready_o =
+    array_uop_state_q == ARRAY_UOP_IDLE &&
+    array_uop_request_supported;
+  assign array_uop_rsp_valid_o =
+    array_uop_state_q == ARRAY_UOP_RESPONSE;
+  assign array_uop_rsp_low_o = row_col0_accums;
+  assign array_uop_rsp_high_o = row_col1_accums;
+  assign row_enable = array_uop_issue
+    ? array_uop_row_mask_q : 16'hffff;
+  assign col_enable = array_uop_issue
+    ? array_uop_col_mask_q : 16'hffff;
+  assign array_output_pair_select =
+    array_uop_state_q != ARRAY_UOP_IDLE
+      ? array_uop_result_pair_q : output_pair_select_i;
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      array_uop_state_q <= ARRAY_UOP_IDLE;
+      array_uop_last_q <= 1'b0;
+      array_uop_dtype_q <= NPU_DTYPE_INT16;
+      array_uop_row_mask_q <= 16'd0;
+      array_uop_col_mask_q <= 16'd0;
+      array_uop_result_pair_q <= 3'd0;
+    end else begin
+      case (array_uop_state_q)
+        ARRAY_UOP_IDLE: begin
+          if (array_uop_accept) begin
+            array_uop_last_q <= array_uop_last_i;
+            array_uop_dtype_q <= array_uop_dtype_i;
+            array_uop_row_mask_q <= array_uop_row_mask_i;
+            array_uop_col_mask_q <= array_uop_col_mask_i;
+            array_uop_result_pair_q <= array_uop_result_pair_i;
+            array_uop_state_q <= ARRAY_UOP_ISSUE;
+          end
+        end
+        ARRAY_UOP_ISSUE:
+          array_uop_state_q <= ARRAY_UOP_DRAIN;
+        ARRAY_UOP_DRAIN: begin
+          if (array_uop_last_q)
+            array_uop_state_q <= ARRAY_UOP_RESPONSE;
+          else
+            array_uop_state_q <= ARRAY_UOP_IDLE;
+        end
+        ARRAY_UOP_RESPONSE:
+          array_uop_state_q <= ARRAY_UOP_IDLE;
+        default:
+          array_uop_state_q <= ARRAY_UOP_IDLE;
+      endcase
+    end
+  end
 
   always_ff @(posedge clk_i) begin
     if (operand_load_valid_i) begin
@@ -85,6 +188,15 @@ module npu_matrix_direct_array_datapath (
           };
         end
       end
+    end else if (array_uop_accept) begin
+      /* Reuse the panel operand registers.  The 0x46 data path remains a
+       * direct register-to-PE connection with no new wide operand mux. */
+      for (integer row = 0; row < 16; row++)
+        row_operand_q[row] <=
+          array_uop_row_operands_i[row*32 +: 32];
+      for (integer col = 0; col < 16; col++)
+        col_operand_q[col] <=
+          array_uop_col_operands_i[col*32 +: 32];
     end
   end
 
@@ -114,15 +226,20 @@ module npu_matrix_direct_array_datapath (
   ) u_pe_array (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .accum_clear_i(accum_clear_i),
+    .accum_clear_i(
+      accum_clear_i || (array_uop_accept && array_uop_start_i)
+    ),
     .accum_load_valid_i(accum_load_valid_i),
     .accum_load_pair_i(accum_load_pair_i),
     .accum_load_data_i(accum_load_data_i),
     .output_shift_i(output_shift_i),
-    .output_pair_select_i(output_pair_select_i),
-    .step_valid_i(compute_step_i),
+    .output_pair_select_i(array_output_pair_select),
+    .step_valid_i(compute_step_i || array_uop_issue),
     .window_close_i(1'b0),
-    .dtype_i(dtype_i),
+    .dtype_i(
+      array_uop_accept ? array_uop_dtype_i :
+      array_uop_issue ? array_uop_dtype_q : dtype_i
+    ),
     .row_enable_i(row_enable),
     .col_enable_i(col_enable),
     .row_operands_i(row_operands),

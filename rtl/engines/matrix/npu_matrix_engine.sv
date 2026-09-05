@@ -79,23 +79,18 @@ module npu_matrix_engine #(
   initial begin : check_matrix_engine_parameters
     if (GROUP_COUNT < 4 || GROUP_COUNT > 16)
       $fatal(1, "Matrix engine supports 4 to 16 groups");
+    if (SCALAR_ENABLE && !OUTER_ENABLE)
+      $fatal(1, "Scalar fallback requires the unified Direct array");
   end
 
   typedef enum logic [2:0] {
     PATH_IDLE,
-    PATH_CLASSIFY,
     PATH_SCALAR,
     PATH_OUTER,
     PATH_REJECT
   } path_t;
 
   path_t active_path_q;
-  logic child_issued_q;
-  logic [7:0] task_opcode_q;
-  logic [11:0] task_command_id_q;
-  logic [2047:0] task_desc_q;
-  logic [31:0] outer_task_count_q;
-  logic [31:0] multi_dtype_outer_task_count_q;
 
   logic scalar_task_valid;
   logic scalar_task_ready;
@@ -144,15 +139,80 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_task_supported;
   logic multi_dtype_outer_direct_array_candidate;
   logic multi_dtype_outer_local_psum_valid;
+  logic multi_dtype_outer_array_uop_ready;
+  logic multi_dtype_outer_array_uop_rsp_valid;
+  logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_low;
+  logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_high;
+  logic [16*32-1:0] scalar_array_uop_row_operands;
+  logic [16*32-1:0] scalar_array_uop_col_operands;
+  logic [511:0] scalar_array_rsp_elements;
+
+  wire scalar_array_narrow_pair =
+    (scalar_pe_req_dtype_a == NPU_DTYPE_INT4 ||
+     scalar_pe_req_dtype_a == NPU_DTYPE_INT8) &&
+    (scalar_pe_req_dtype_b == NPU_DTYPE_INT4 ||
+     scalar_pe_req_dtype_b == NPU_DTYPE_INT8);
+  wire scalar_array_int16_pair =
+    scalar_pe_req_dtype_a == NPU_DTYPE_INT16 &&
+    scalar_pe_req_dtype_b == NPU_DTYPE_INT16;
+  wire [1:0] scalar_array_exec_dtype = scalar_array_int16_pair
+    ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8;
+  wire [4:0] scalar_array_element_count = scalar_array_int16_pair
+    ? 5'd1 : 5'd4;
+
+  always_comb begin
+    scalar_array_uop_row_operands = '0;
+    scalar_array_uop_col_operands = '0;
+    if (scalar_array_int16_pair) begin
+      scalar_array_uop_row_operands[15:0] =
+        scalar_pe_req_operand_a[15:0];
+      scalar_array_uop_col_operands[15:0] =
+        scalar_pe_req_operand_b[15:0];
+    end else begin
+      /* load_element already canonicalizes both INT4 and INT8 to signed
+       * values.  One byte lane plus three zero lanes makes the physical
+       * narrow dot product an exact mixed-width scalar product. */
+      scalar_array_uop_row_operands[7:0] =
+        scalar_pe_req_operand_a[7:0];
+      scalar_array_uop_col_operands[7:0] =
+        scalar_pe_req_operand_b[7:0];
+    end
+
+    scalar_array_rsp_elements = '0;
+    scalar_array_rsp_elements[31:0] =
+      multi_dtype_outer_array_uop_rsp_low[31:0];
+  end
 
   wire choose_outer =
     multi_dtype_outer_task_supported &&
     multi_dtype_outer_direct_array_candidate;
   wire idle_path = active_path_q == PATH_IDLE;
-  /* Keep the inactive OUTER_ENABLE=0 configuration lint-clean.  In the
-   * normal configuration these panel inputs are consumed by the Direct
-   * Array instance below. */
+  wire accept_scalar = idle_path && !choose_outer && SCALAR_ENABLE;
+  wire accept_outer = idle_path && choose_outer;
+  wire accept_reject = idle_path && !choose_outer && !SCALAR_ENABLE;
+  wire task_fire = task_valid_i && task_ready_o;
+  /* Scalar arithmetic responses now come from the unified Direct array.
+   * Keep the retired external Matrix-MAC response port and optional panel
+   * configurations lint-clean while the request port remains observable
+   * for the existing performance counters. */
   wire unused_outer_panel_inputs = ^{
+    LOCAL_PSUM_ENABLE,
+    multi_dtype_outer_task_valid,
+    pe_req_ready_i,
+    pe_rsp_valid_i,
+    pe_rsp_local_tag_i,
+    pe_rsp_elementwise_i,
+    pe_rsp_dtype_a_i,
+    pe_rsp_dtype_b_i,
+    pe_rsp_group_enable_i,
+    pe_rsp_pair_valid_i,
+    pe_rsp_error_i,
+    pe_rsp_dot_contributions_i,
+    pe_rsp_element_count_i,
+    pe_rsp_elements_i,
+    scalar_array_narrow_pair,
+    multi_dtype_outer_array_uop_rsp_low[16*48-1:32],
+    multi_dtype_outer_array_uop_rsp_high,
     panel_req_ready_i,
     panel_rsp_valid_i,
     panel_rsp_rdata_i,
@@ -165,11 +225,12 @@ module npu_matrix_engine #(
     scalar_local_psum_valid ||
     multi_dtype_outer_local_psum_valid;
 
-  assign scalar_task_valid =
-    active_path_q == PATH_SCALAR && !child_issued_q;
-  assign multi_dtype_outer_task_valid =
-    active_path_q == PATH_OUTER && !child_issued_q;
-  assign task_ready_o = idle_path;
+  assign scalar_task_valid = task_valid_i && accept_scalar;
+  assign multi_dtype_outer_task_valid = task_valid_i && accept_outer;
+  assign task_ready_o =
+    accept_outer ? multi_dtype_outer_task_ready :
+    accept_scalar ? scalar_task_ready :
+    accept_reject;
   /*
    * The panel RAM observes write data only when panel_req_valid_o and
    * panel_req_write_o are asserted.  Passing the Direct Array's held data
@@ -186,13 +247,14 @@ module npu_matrix_engine #(
         .reset_n(reset_n),
         .task_valid_i(scalar_task_valid),
         .task_ready_o(scalar_task_ready),
-        .opcode_i(task_opcode_q),
-        .command_id_i(task_command_id_q),
-        .desc_i(task_desc_q),
+        .opcode_i(opcode_i),
+        .command_id_i(command_id_i),
+        .desc_i(desc_i),
         .local_psum_valid_o(scalar_local_psum_valid),
         .pe_req_valid_o(scalar_pe_req_valid),
         .pe_req_ready_i(
-          pe_req_ready_i && active_path_q == PATH_SCALAR
+          multi_dtype_outer_array_uop_ready &&
+          active_path_q == PATH_SCALAR
         ),
         .pe_req_local_tag_o(scalar_pe_req_local_tag),
         .pe_req_elementwise_o(scalar_pe_req_elementwise),
@@ -202,20 +264,19 @@ module npu_matrix_engine #(
         .pe_req_operand_a_o(scalar_pe_req_operand_a),
         .pe_req_operand_b_o(scalar_pe_req_operand_b),
         .pe_rsp_valid_i(
-          pe_rsp_valid_i && active_path_q == PATH_SCALAR
+          multi_dtype_outer_array_uop_rsp_valid &&
+          active_path_q == PATH_SCALAR
         ),
-        .pe_rsp_local_tag_i(pe_rsp_local_tag_i),
-        .pe_rsp_elementwise_i(pe_rsp_elementwise_i),
-        .pe_rsp_dtype_a_i(pe_rsp_dtype_a_i),
-        .pe_rsp_dtype_b_i(pe_rsp_dtype_b_i),
-        .pe_rsp_group_enable_i(pe_rsp_group_enable_i[3:0]),
-        .pe_rsp_pair_valid_i(pe_rsp_pair_valid_i),
-        .pe_rsp_error_i(pe_rsp_error_i),
-        .pe_rsp_dot_contributions_i(
-          pe_rsp_dot_contributions_i[255:0]
-        ),
-        .pe_rsp_element_count_i(pe_rsp_element_count_i),
-        .pe_rsp_elements_i(pe_rsp_elements_i),
+        .pe_rsp_local_tag_i(scalar_pe_req_local_tag),
+        .pe_rsp_elementwise_i(1'b1),
+        .pe_rsp_dtype_a_i(scalar_pe_req_dtype_a),
+        .pe_rsp_dtype_b_i(scalar_pe_req_dtype_b),
+        .pe_rsp_group_enable_i(4'b0001),
+        .pe_rsp_pair_valid_i(1'b1),
+        .pe_rsp_error_i(1'b0),
+        .pe_rsp_dot_contributions_i(256'd0),
+        .pe_rsp_element_count_i(scalar_array_element_count),
+        .pe_rsp_elements_i(scalar_array_rsp_elements),
         .done_valid_o(scalar_done_valid),
         .done_ready_i(
           done_ready_i && active_path_q == PATH_SCALAR
@@ -271,16 +332,32 @@ module npu_matrix_engine #(
         .reset_n(reset_n),
         .task_valid_i(multi_dtype_outer_task_valid),
         .task_ready_o(multi_dtype_outer_task_ready),
-        .opcode_i(idle_path ? opcode_i : task_opcode_q),
-        .command_id_i(
-          idle_path ? command_id_i : task_command_id_q
-        ),
-        .desc_i(idle_path ? desc_i : task_desc_q),
+        .opcode_i(opcode_i),
+        .command_id_i(command_id_i),
+        .desc_i(desc_i),
         .task_supported_o(multi_dtype_outer_task_supported),
         .direct_array_candidate_o(
           multi_dtype_outer_direct_array_candidate
         ),
         .local_psum_valid_o(multi_dtype_outer_local_psum_valid),
+        .array_uop_valid_i(
+          scalar_pe_req_valid && active_path_q == PATH_SCALAR
+        ),
+        .array_uop_ready_o(multi_dtype_outer_array_uop_ready),
+        .array_uop_mode_i(2'd0),
+        .array_uop_start_i(1'b1),
+        .array_uop_last_i(1'b1),
+        .array_uop_dtype_i(scalar_array_exec_dtype),
+        .array_uop_row_mask_i(16'h0001),
+        .array_uop_col_mask_i(16'h0001),
+        .array_uop_row_operands_i(scalar_array_uop_row_operands),
+        .array_uop_col_operands_i(scalar_array_uop_col_operands),
+        .array_uop_result_pair_i(3'd0),
+        .array_uop_rsp_valid_o(
+          multi_dtype_outer_array_uop_rsp_valid
+        ),
+        .array_uop_rsp_low_o(multi_dtype_outer_array_uop_rsp_low),
+        .array_uop_rsp_high_o(multi_dtype_outer_array_uop_rsp_high),
         .done_valid_o(multi_dtype_outer_done_valid),
         .done_ready_i(
           done_ready_i && active_path_q == PATH_OUTER
@@ -347,6 +424,10 @@ module npu_matrix_engine #(
         multi_dtype_outer_task_supported = 1'b0;
         multi_dtype_outer_direct_array_candidate = 1'b0;
         multi_dtype_outer_local_psum_valid = 1'b0;
+        multi_dtype_outer_array_uop_ready = 1'b0;
+        multi_dtype_outer_array_uop_rsp_valid = 1'b0;
+        multi_dtype_outer_array_uop_rsp_low = '0;
+        multi_dtype_outer_array_uop_rsp_high = '0;
       end
     end
   endgenerate
@@ -434,37 +515,27 @@ module npu_matrix_engine #(
     endcase
   end
 
+`ifndef SYNTHESIS
+  // Simulation-only route coverage; no software-visible counter exists.
+  logic [31:0] multi_dtype_outer_task_count_q;
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) multi_dtype_outer_task_count_q <= '0;
+    else if (task_fire && choose_outer)
+      multi_dtype_outer_task_count_q <= multi_dtype_outer_task_count_q + 1'b1;
+  end
+`endif
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       active_path_q <= PATH_IDLE;
-      child_issued_q <= 1'b0;
-      outer_task_count_q <= 32'd0;
-      multi_dtype_outer_task_count_q <= 32'd0;
     end else begin
-      if (idle_path && task_valid_i && task_ready_o) begin
-        task_opcode_q <= opcode_i;
-        task_command_id_q <= command_id_i;
-        task_desc_q <= desc_i;
-        active_path_q <= PATH_CLASSIFY;
-        child_issued_q <= 1'b0;
-      end else if (active_path_q == PATH_CLASSIFY) begin
-        if (choose_outer) begin
+      if (task_fire) begin
+        if (choose_outer)
           active_path_q <= PATH_OUTER;
-          outer_task_count_q <= outer_task_count_q + 1'b1;
-          multi_dtype_outer_task_count_q <=
-            multi_dtype_outer_task_count_q + 1'b1;
-        end else if (SCALAR_ENABLE)
+        else if (SCALAR_ENABLE)
           active_path_q <= PATH_SCALAR;
         else
           active_path_q <= PATH_REJECT;
-      end else if (
-        (active_path_q == PATH_SCALAR &&
-         scalar_task_valid && scalar_task_ready) ||
-        (active_path_q == PATH_OUTER &&
-         multi_dtype_outer_task_valid &&
-         multi_dtype_outer_task_ready)
-      ) begin
-        child_issued_q <= 1'b1;
       end else if (
         (active_path_q == PATH_SCALAR &&
          scalar_done_valid && done_ready_i) ||
@@ -473,7 +544,6 @@ module npu_matrix_engine #(
         (active_path_q == PATH_REJECT && done_ready_i)
       ) begin
         active_path_q <= PATH_IDLE;
-        child_issued_q <= 1'b0;
       end
     end
   end

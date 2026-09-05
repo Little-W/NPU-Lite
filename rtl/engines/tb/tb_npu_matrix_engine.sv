@@ -29,7 +29,6 @@ module tb_npu_matrix_engine;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
   logic pe_req_valid;
-  logic pe_req_ready;
   logic [10:0] pe_req_local_tag;
   logic pe_req_elementwise;
   logic [1:0] pe_req_dtype_a;
@@ -37,17 +36,6 @@ module tb_npu_matrix_engine;
   logic [3:0] pe_req_group_enable;
   logic [255:0] pe_req_operand_a;
   logic [255:0] pe_req_operand_b;
-  logic pe_rsp_valid;
-  logic [10:0] pe_rsp_local_tag;
-  logic pe_rsp_elementwise;
-  logic [1:0] pe_rsp_dtype_a;
-  logic [1:0] pe_rsp_dtype_b;
-  logic [3:0] pe_rsp_group_enable;
-  logic pe_rsp_pair_valid;
-  logic pe_rsp_error;
-  logic [255:0] pe_rsp_dot_contributions;
-  logic [4:0] pe_rsp_element_count;
-  logic [511:0] pe_rsp_elements;
   logic task_outer_supported;
   logic local_psum_valid;
   logic panel_req_valid;
@@ -66,8 +54,11 @@ module tb_npu_matrix_engine;
   wire [2:0] panel_rsp_status = '0;
   integer pe_request_count;
   integer pe_response_count;
+  integer last_submit_cycles;
+  integer last_requant_cycles;
   logic saw_scalar_int16;
   logic saw_scalar_int8;
+  logic saw_scalar_int4_mixed;
   logic saw_outer_int16;
   logic saw_outer_int8;
   logic monitor_c_access;
@@ -95,7 +86,7 @@ module tb_npu_matrix_engine;
   );
 
   npu_matrix_engine #(
-    .OUTER_ENABLE(1'b0),
+    .OUTER_ENABLE(1'b1),
     .BASE_MUL_ROWS(BASE_MUL_ROWS),
     .BASE_MUL_COLS(BASE_MUL_COLS)
   ) dut (
@@ -109,7 +100,9 @@ module tb_npu_matrix_engine;
     .task_outer_supported_o(task_outer_supported),
     .local_psum_valid_o(local_psum_valid),
     .pe_req_valid_o(pe_req_valid),
-    .pe_req_ready_i(pe_req_ready),
+    /* The retired external Matrix-MAC interface is deliberately stalled;
+     * Scalar arithmetic must complete through the internal Direct array. */
+    .pe_req_ready_i(1'b0),
     .pe_req_local_tag_o(pe_req_local_tag),
     .pe_req_elementwise_o(pe_req_elementwise),
     .pe_req_dtype_a_o(pe_req_dtype_a),
@@ -117,17 +110,17 @@ module tb_npu_matrix_engine;
     .pe_req_group_enable_o(pe_req_group_enable),
     .pe_req_operand_a_o(pe_req_operand_a),
     .pe_req_operand_b_o(pe_req_operand_b),
-    .pe_rsp_valid_i(pe_rsp_valid),
-    .pe_rsp_local_tag_i(pe_rsp_local_tag),
-    .pe_rsp_elementwise_i(pe_rsp_elementwise),
-    .pe_rsp_dtype_a_i(pe_rsp_dtype_a),
-    .pe_rsp_dtype_b_i(pe_rsp_dtype_b),
-    .pe_rsp_group_enable_i(pe_rsp_group_enable),
-    .pe_rsp_pair_valid_i(pe_rsp_pair_valid),
-    .pe_rsp_error_i(pe_rsp_error),
-    .pe_rsp_dot_contributions_i(pe_rsp_dot_contributions),
-    .pe_rsp_element_count_i(pe_rsp_element_count),
-    .pe_rsp_elements_i(pe_rsp_elements),
+    .pe_rsp_valid_i(1'b0),
+    .pe_rsp_local_tag_i(11'd0),
+    .pe_rsp_elementwise_i(1'b0),
+    .pe_rsp_dtype_a_i(2'd0),
+    .pe_rsp_dtype_b_i(2'd0),
+    .pe_rsp_group_enable_i(4'd0),
+    .pe_rsp_pair_valid_i(1'b0),
+    .pe_rsp_error_i(1'b0),
+    .pe_rsp_dot_contributions_i(256'd0),
+    .pe_rsp_element_count_i(5'd0),
+    .pe_rsp_elements_i(512'd0),
     .done_valid_o(done_valid),
     .done_ready_i(done_ready),
     .done_status_o(done_status),
@@ -159,38 +152,13 @@ module tb_npu_matrix_engine;
     .panel_rsp_status_i(panel_rsp_status)
   );
 
-  npu_shared_mac_pe_array #(
-    .CLIENT_TAG_W(11),
-    .BASE_MUL_ROWS(BASE_MUL_ROWS),
-    .BASE_MUL_COLS(BASE_MUL_COLS)
-  ) pe_array (
-    .clk_i(clk),
-    .reset_n(reset_n),
-    .req_valid_i(pe_req_valid),
-    .req_ready_o(pe_req_ready),
-    .req_client_tag_i(pe_req_local_tag),
-    .req_elementwise_i(pe_req_elementwise),
-    .req_dtype_a_i(pe_req_dtype_a),
-    .req_dtype_b_i(pe_req_dtype_b),
-    .req_group_enable_i(pe_req_group_enable),
-    .req_operand_a_i(pe_req_operand_a),
-    .req_operand_b_i(pe_req_operand_b),
-    .rsp_valid_o(pe_rsp_valid),
-    .rsp_client_tag_o(pe_rsp_local_tag),
-    .rsp_elementwise_o(pe_rsp_elementwise),
-    .rsp_dtype_a_o(pe_rsp_dtype_a),
-    .rsp_dtype_b_o(pe_rsp_dtype_b),
-    .rsp_group_enable_o(pe_rsp_group_enable),
-    .rsp_pair_valid_o(pe_rsp_pair_valid),
-    .rsp_error_o(pe_rsp_error),
-    .rsp_dot_contributions_o(pe_rsp_dot_contributions),
-    .rsp_element_count_o(pe_rsp_element_count),
-    .rsp_elements_o(pe_rsp_elements)
-  );
-
   wire unused_matrix_status = ^{
     task_outer_supported,
     local_psum_valid,
+    pe_req_local_tag,
+    pe_req_group_enable,
+    pe_req_operand_a,
+    pe_req_operand_b,
     panel_req_valid,
     panel_req_write,
     panel_req_dtype,
@@ -230,11 +198,12 @@ module tb_npu_matrix_engine;
       pe_response_count <= 0;
       saw_scalar_int16 <= 1'b0;
       saw_scalar_int8 <= 1'b0;
+      saw_scalar_int4_mixed <= 1'b0;
       saw_outer_int16 <= 1'b0;
       saw_outer_int8 <= 1'b0;
       c_access_count <= 0;
     end else begin
-      if (pe_req_valid && pe_req_ready) begin
+      if (pe_req_valid) begin
         pe_request_count <= pe_request_count + 1;
         if (pe_req_elementwise) begin
           case ({pe_req_dtype_a, pe_req_dtype_b})
@@ -242,6 +211,9 @@ module tb_npu_matrix_engine;
               saw_scalar_int16 <= 1'b1;
             {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
               saw_scalar_int8 <= 1'b1;
+            {NPU_DTYPE_INT4, NPU_DTYPE_INT8},
+            {NPU_DTYPE_INT8, NPU_DTYPE_INT4}:
+              saw_scalar_int4_mixed <= 1'b1;
             default: begin end
           endcase
         end else begin
@@ -252,7 +224,7 @@ module tb_npu_matrix_engine;
           endcase
         end
       end
-      if (pe_rsp_valid)
+      if (dut.multi_dtype_outer_array_uop_rsp_valid)
         pe_response_count <= pe_response_count + 1;
       if (
         monitor_c_access &&
@@ -595,7 +567,7 @@ module tb_npu_matrix_engine;
       )
         $fatal(
           1,
-          "disabled outer engine unexpectedly accepted a task"
+          "ordinary GEMM unexpectedly selected the 0x46 panel path"
         );
       if (done_progress != 20)
         $fatal(1, "outer progress %0d expected 20", done_progress);
@@ -884,6 +856,8 @@ module tb_npu_matrix_engine;
     integer expected;
     integer c_access_before;
     integer c_access_after;
+    integer hold_cycles;
+    integer final_accum_cycles;
     begin
       element_bytes = dtype == NPU_DTYPE_INT16 ? 2 : 1;
       for (int byte_index = A_BASE;
@@ -984,6 +958,7 @@ module tb_npu_matrix_engine;
       );
       opcode = NPU_MATRIX_GEMM_ACCUM_HOLD;
       submit_and_expect(NPU_STATUS_SUCCESS);
+      hold_cycles = last_submit_cycles;
       if (!local_psum_valid || done_progress != M_SIZE * N_SIZE)
         $fatal(1, "first HOLD did not retain local state");
       if (c_access_count != c_access_before)
@@ -1003,6 +978,7 @@ module tb_npu_matrix_engine;
 
       opcode = NPU_MATRIX_GEMM_ACCUM;
       submit_and_expect(NPU_STATUS_SUCCESS);
+      final_accum_cycles = last_submit_cycles;
       if (local_psum_valid)
         $fatal(1, "final ACCUM did not clear local state");
       c_access_after = c_access_count;
@@ -1025,7 +1001,10 @@ module tb_npu_matrix_engine;
         end
       end
       monitor_c_access = 1'b0;
-      $display("local psum sequence PASS dtype=%0d", dtype);
+      $display(
+        "local psum sequence PASS dtype=%0d hold_cycles=%0d final_cycles=%0d",
+        dtype, hold_cycles, final_accum_cycles
+      );
     end
   endtask
 
@@ -1232,6 +1211,78 @@ module tb_npu_matrix_engine;
     end
   endtask
 
+  task automatic run_scalar_single_product_case(
+    input logic [1:0] a_dtype,
+    input logic [1:0] b_dtype,
+    input logic signed [15:0] a_value,
+    input logic signed [15:0] b_value,
+    input string case_name
+  );
+    logic [31:0] numeric;
+    integer expected;
+    begin
+      l1.mem['h300] = a_dtype == NPU_DTYPE_INT4
+        ? {4'd0, a_value[3:0]} : a_value[7:0];
+      l1.mem['h301] = a_dtype == NPU_DTYPE_INT16
+        ? a_value[15:8] : 8'd0;
+      l1.mem['h320] = b_dtype == NPU_DTYPE_INT4
+        ? {4'd0, b_value[3:0]} : b_value[7:0];
+      l1.mem['h321] = b_dtype == NPU_DTYPE_INT16
+        ? b_value[15:8] : 8'd0;
+      for (integer byte_index = 'h380;
+           byte_index < 'h384; byte_index++)
+        l1.mem[byte_index] = 8'd0;
+
+      numeric = 32'd0;
+      numeric[1:0] = a_dtype;
+      numeric[3:2] = b_dtype;
+      numeric[7:6] = NPU_DTYPE_INT32;
+      desc = '0;
+      opcode = NPU_MATRIX_GEMM;
+      put8('h00, 8'h01);
+      put8('h01, 8'h02);
+      put16('h02, 16'd256);
+      put64('h08, 64'h300);
+      put64('h10, 64'h320);
+      put64('h20, 64'h380);
+      put32('h38, numeric);
+      put32('h40, 32'd1);
+      put32('h44, 32'd1);
+      put32('h48, 32'd1);
+      put32('h4c, 32'd1);
+      put32('h50, 32'd1);
+      put32('h54, 32'd1);
+      put32('h58, 32'd1);
+      put32('h5c, 32'h0000_0080);
+      put32('h60, a_dtype == NPU_DTYPE_INT16 ? 32'd2 : 32'd1);
+      put32('h64, b_dtype == NPU_DTYPE_INT16 ? 32'd2 : 32'd1);
+      put32('h68, 32'd4);
+      put8(
+        'h90,
+        a_dtype == NPU_DTYPE_INT4 ? 8'd1 :
+        a_dtype == NPU_DTYPE_INT16 ? 8'd5 : 8'd0
+      );
+      put8(
+        'h91,
+        b_dtype == NPU_DTYPE_INT4 ? 8'd1 :
+        b_dtype == NPU_DTYPE_INT16 ? 8'd5 : 8'd0
+      );
+      put8('h92, 8'd4);
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      expected = $signed(a_value) * $signed(b_value);
+      if (read_s32('h380) != expected)
+        $fatal(
+          1,
+          "%s dtype=%0d/%0d got=%0d expected=%0d",
+          case_name, a_dtype, b_dtype, read_s32('h380), expected
+        );
+      $display(
+        "SCALAR_TASK_CYCLES %s dtype=%0d/%0d cycles=%0d",
+        case_name, a_dtype, b_dtype, last_submit_cycles
+      );
+    end
+  endtask
+
   task automatic run_requant_int16_case(
     input integer k_count,
     input logic signed [15:0] fixed_a,
@@ -1424,6 +1475,7 @@ module tb_npu_matrix_engine;
       end
       if (!done_valid)
         $fatal(1, "%s completion timeout", case_name);
+      last_requant_cycles = timeout;
       if (done_status !== NPU_STATUS_SUCCESS)
         $fatal(
           1,
@@ -1487,6 +1539,7 @@ module tb_npu_matrix_engine;
       end
       if (!done_valid)
         $fatal(1, "matrix done timeout");
+      last_submit_cycles = timeout;
       if (done_status !== expected_status)
         $fatal(1, "matrix status %02x expected %02x",
                done_status, expected_status);
@@ -1575,6 +1628,15 @@ module tb_npu_matrix_engine;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
+    opcode = NPU_MATRIX_DIRECT_GEMM;
+    #1;
+    if (!task_outer_supported)
+      $fatal(1, "0x46 capability did not select the unified Direct array");
+    opcode = NPU_MATRIX_GEMM;
+    #1;
+    if (task_outer_supported)
+      $fatal(1, "ordinary GEMM incorrectly advertised the 0x46 route");
+
     run_inline_zero_case();
 
     l1.mem['h100] = 8'd1;
@@ -1630,6 +1692,23 @@ module tb_npu_matrix_engine;
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
     run_scalar_reserved_dtype_case();
+    run_scalar_single_product_case(
+      NPU_DTYPE_INT8, NPU_DTYPE_INT8,
+      -16'sd6, 16'sd7, "m1_int8"
+    );
+    run_scalar_single_product_case(
+      NPU_DTYPE_INT16, NPU_DTYPE_INT16,
+      16'sd30000, -16'sd2, "m1_int16"
+    );
+    run_scalar_single_product_case(
+      NPU_DTYPE_INT4, NPU_DTYPE_INT8,
+      -16'sd3, 16'sd7, "m1_int4_int8"
+    );
+    run_scalar_single_product_case(
+      NPU_DTYPE_INT8, NPU_DTYPE_INT4,
+      -16'sd6, -16'sd2, "m1_int8_int4"
+    );
+    $display("scalar mixed INT4/INT8 unified-array path PASS");
     run_scalar_tiled_b_case();
     run_scalar_tiled_rollover_case(
       NPU_DTYPE_INT8, 8'd0, 8'd2
@@ -1720,6 +1799,10 @@ module tb_npu_matrix_engine;
       1, 16'sd0, 16'sd1, 1'b0, 32'd0,
       8'sd0, 1'b0, "requant zero input"
     );
+    $display(
+      "SCALAR_TASK_CYCLES requant_int16_k1 cycles=%0d",
+      last_requant_cycles
+    );
     run_requant_int16_case(
       1, 16'sd1, 16'sd1, 1'b0, 32'd0,
       8'sd31, 1'b0, "requant one input"
@@ -1756,12 +1839,13 @@ module tb_npu_matrix_engine;
         "matrix PE traffic mismatch requests=%0d responses=%0d",
         pe_request_count, pe_response_count
       );
-    if (!(saw_scalar_int16 && saw_scalar_int8) ||
+    if (!(saw_scalar_int16 && saw_scalar_int8 &&
+          saw_scalar_int4_mixed) ||
         saw_outer_int16 || saw_outer_int8)
       $fatal(
         1,
-        "matrix PE coverage scalar=%b%b disabled_outer=%b%b",
-        saw_scalar_int16, saw_scalar_int8,
+        "matrix PE coverage scalar=%b%b%b disabled_outer=%b%b",
+        saw_scalar_int16, saw_scalar_int8, saw_scalar_int4_mixed,
         saw_outer_int16, saw_outer_int8
       );
 
