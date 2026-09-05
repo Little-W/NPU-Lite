@@ -149,6 +149,8 @@ packed INT4 功能提交 `1fbcbc8` 的完整 `npu_vector_engine` 严格 OOC 基�
 
 非乘法执行流水原先把 ADD/SUB、比较、选择、CLAMP 和 ReLU 的共同算术结果统一扩成 48 bit。两个 signed 32-bit 数加减的完整数学范围恰好只需要 signed 33 bit，因此在保留乘法侧独立 48-bit 累加器的前提下，把 `npu_vector_exec_pipeline` 的算术结果和上下界比较器缩为 33 bit。测试新增 INT32 最大/最小值的饱和与回绕边界；Vector fast/serial 和真实 context 回归均通过，周期及 PE 请求数不变。完整 Vector 严格 OOC 为 3,500 LUT、2,257 FF、374 CARRY4、0 DSP，相对上一提交再减少 16 LUT 和 4 CARRY4，FF 不变；执行流水层次从 403 降至 387 LUT，controller 保持 2,652 LUT；WNS +1.045 ns、WHS +0.053 ns，setup/hold 裕量不变。证据位于 `.work/vector_ooc_20260906/candidate_exec33/`。
 
+描述符只在任务接收时采样，原 controller 仍保存了完整 32-bit header、多个互斥的 high/reserved 校验标志和 10-bit numeric 配置。候选在接收边界把返回相同 `BAD_DESC` 的固定字段检查压成一个 `descriptor_bad` 位，把按 opcode/broadcast/mask 选择的高地址检查压成一个 `base_high_error` 位；运行期 numeric 配置只保留实际使用的 8 bit。所有可达 L1 故障地址最多 33 bit，controller 内部 fault 寄存器由 48 bit 缩到 33 bit，外部 48-bit done 接口仍做零扩展，故障状态、地址和值保持一致。Vector fast/serial、边界错误与真实 context 回归通过，周期和请求数不变。完整 Vector 严格 OOC 为 3,454 LUT、2,211 FF、374 CARRY4、0 DSP，相对上一提交减少 46 LUT 和 46 FF；controller 从 2,652 LUT/1,217 FF 降为 2,602 LUT/1,171 FF。WNS +1.030 ns、WHS +0.055 ns，100 MHz setup/hold 继续通过。证据位于 `.work/vector_ooc_20260906/candidate_descriptor_compact/`。
+
 ## 方案与证据口径更新
 
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。

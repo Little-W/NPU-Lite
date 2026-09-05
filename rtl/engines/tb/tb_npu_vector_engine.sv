@@ -507,7 +507,7 @@ module tb_npu_vector_engine #(
           expected_fault_addr,
           dut.u_controller.element_dst_addr_q,
           dut.u_controller.dst_base_q,
-          dut.u_controller.dst_base_high_q
+          |desc[319:276]
         );
     end
   endtask

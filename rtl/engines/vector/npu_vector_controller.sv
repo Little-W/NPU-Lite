@@ -109,24 +109,18 @@ module npu_vector_controller #(
 
   state_t state_q;
   logic [7:0] opcode_q;
-  logic [31:0] desc_header_q;
+  logic descriptor_bad_q;
+  logic base_high_error_q;
   logic [19:0] src0_base_q;
   logic [19:0] src1_base_q;
   logic [19:0] src2_base_q;
   logic [19:0] dst_base_q;
   logic [19:0] mask_base_q;
-  logic src0_base_high_q;
-  logic src1_base_high_q;
-  logic src2_base_high_q;
-  logic dst_base_high_q;
-  logic mask_base_high_q;
-  logic [9:0] numeric_cfg_q;
-  logic numeric_cfg_high_q;
+  logic [7:0] numeric_cfg_q;
   logic [31:0] rows_q;
   logic [31:0] length_q;
   logic [31:0] valid_length_q;
   logic [3:0] vector_flags_q;
-  logic vector_flags_high_q;
   logic [31:0] src0_elem_stride_q;
   logic [31:0] src0_row_stride_q;
   logic [31:0] src1_elem_stride_q;
@@ -138,14 +132,9 @@ module npu_vector_controller #(
   logic signed [31:0] scalar0_q;
   logic signed [31:0] scalar1_q;
   logic [5:0] broadcast_mode_q;
-  logic broadcast_mode_high_q;
   logic [2:0] compare_mode_q;
-  logic compare_mode_high_q;
   logic [1:0] overflow_mode_q;
-  logic overflow_mode_high_q;
   logic mask_mode_q;
-  logic mask_mode_high_q;
-  logic reserved_bytes_nonzero_q;
   logic [31:0] mask_elem_stride_q;
   logic [31:0] mask_row_stride_q;
   logic [31:0] row_q;
@@ -168,7 +157,7 @@ module npu_vector_controller #(
   logic write_last_col_q;
   logic write_last_row_q;
   logic [7:0] status_q;
-  logic [47:0] fault_addr_q;
+  logic [32:0] fault_addr_q;
   logic [63:0] progress_q;
   logic fast_path_active_q;
   logic fast_src0_addr_valid_q;
@@ -197,10 +186,7 @@ module npu_vector_controller #(
   localparam logic [1:0] PE_ISSUE_SCALAR   = 2'd1;
   localparam logic [1:0] PE_ISSUE_FAST     = 2'd2;
 
-  wire [7:0] desc_version = desc_header_q[7:0];
-  wire [7:0] desc_type = desc_header_q[15:8];
-  wire [15:0] desc_bytes = desc_header_q[31:16];
-  wire [9:0] numeric_cfg = numeric_cfg_q;
+  wire [7:0] numeric_cfg = numeric_cfg_q;
   wire [1:0] src0_dtype = numeric_cfg[1:0];
   wire [1:0] src1_dtype = numeric_cfg[3:2];
   wire [1:0] src2_dtype = numeric_cfg[5:4];
@@ -242,25 +228,38 @@ module npu_vector_controller #(
   always_ff @(posedge clk_i) begin
     if (state_q == ST_IDLE && task_valid_i) begin
       opcode_q <= opcode_i;
-      desc_header_q <= desc_i[31:0];
+      descriptor_bad_q <=
+        desc_i[31:0] != {16'd192, 8'h03, 8'h01} ||
+        |desc_i[16'h38 * 8 + 8 +: 2] ||
+        |desc_i[479:465] ||
+        |desc_i[16'h4c * 8 + 31 -: 28] ||
+        |desc_i[16'h78 * 8 + 7 -: 2] ||
+        |desc_i[16'h79 * 8 + 7 -: 5] ||
+        desc_i[16'h79 * 8 +: 3] > 3'd5 ||
+        |desc_i[16'h7a * 8 + 7 -: 6] ||
+        desc_i[16'h7a * 8 +: 2] > 2'd2 ||
+        |desc_i[16'h7b * 8 + 7 -: 7] ||
+        |desc_i[16'h7c * 8 +: 32];
+      base_high_error_q <=
+        |desc_i[127:84] ||
+        |desc_i[319:276] ||
+        (opcode_uses_src1(opcode_i) &&
+         !desc_i[16'h4c * 8 + 2] &&
+         |desc_i[191:148]) ||
+        (opcode_uses_src2(opcode_i) &&
+         !desc_i[16'h4c * 8 + 3] &&
+         |desc_i[255:212]) ||
+        (desc_i[16'h4c * 8] && |desc_i[383:340]);
       src0_base_q <= desc_i[64 +: 20];
       src1_base_q <= desc_i[128 +: 20];
       src2_base_q <= desc_i[192 +: 20];
       dst_base_q <= desc_i[256 +: 20];
       mask_base_q <= desc_i[320 +: 20];
-      src0_base_high_q <= |desc_i[127:84];
-      src1_base_high_q <= |desc_i[191:148];
-      src2_base_high_q <= |desc_i[255:212];
-      dst_base_high_q <= |desc_i[319:276];
-      mask_base_high_q <= |desc_i[383:340];
-      numeric_cfg_q <= desc_i[448 +: 10];
-      numeric_cfg_high_q <= |desc_i[479:465];
+      numeric_cfg_q <= desc_i[448 +: 8];
       rows_q <= desc_i[16'h40 * 8 +: 32];
       length_q <= desc_i[16'h44 * 8 +: 32];
       valid_length_q <= desc_i[16'h48 * 8 +: 32];
       vector_flags_q <= desc_i[16'h4c * 8 +: 4];
-      vector_flags_high_q <=
-        |desc_i[16'h4c * 8 + 31 -: 28];
       src0_elem_stride_q <= desc_i[16'h50 * 8 +: 32];
       src0_row_stride_q <= desc_i[16'h54 * 8 +: 32];
       src1_elem_stride_q <= desc_i[16'h58 * 8 +: 32];
@@ -272,21 +271,9 @@ module npu_vector_controller #(
       scalar0_q <= desc_i[16'h70 * 8 +: 32];
       scalar1_q <= desc_i[16'h74 * 8 +: 32];
       broadcast_mode_q <= desc_i[16'h78 * 8 +: 6];
-      broadcast_mode_high_q <=
-        |desc_i[16'h78 * 8 + 7 -: 2];
       compare_mode_q <= desc_i[16'h79 * 8 +: 3];
-      compare_mode_high_q <=
-        |desc_i[16'h79 * 8 + 7 -: 5] ||
-        desc_i[16'h79 * 8 +: 3] > 3'd5;
       overflow_mode_q <= desc_i[16'h7a * 8 +: 2];
-      overflow_mode_high_q <=
-        |desc_i[16'h7a * 8 + 7 -: 6] ||
-        desc_i[16'h7a * 8 +: 2] > 2'd2;
       mask_mode_q <= desc_i[16'h7b * 8];
-      mask_mode_high_q <=
-        |desc_i[16'h7b * 8 + 7 -: 7];
-      reserved_bytes_nonzero_q <=
-        |desc_i[16'h7c * 8 +: 32];
       mask_elem_stride_q <= desc_i[16'h90 * 8 +: 32];
       mask_row_stride_q <= desc_i[16'h94 * 8 +: 32];
     end
@@ -459,22 +446,14 @@ module npu_vector_controller #(
     element_dst_addr_q + dst_col_delta;
   wire [32:0] next_mask_col_addr =
     element_mask_addr_q + {1'b0, mask_elem_stride};
-  wire [47:0] src0_fault_addr =
-    {15'd0, element_src0_addr_q};
-  wire [47:0] src1_fault_addr =
-    {15'd0, element_src1_addr_q};
-  wire [47:0] src2_fault_addr =
-    {15'd0, element_src2_addr_q};
-  wire [47:0] dst_fault_addr =
-    {15'd0, element_dst_addr_q};
-  wire [47:0] mask_fault_addr =
-    {15'd0, element_mask_addr_q};
-  wire [47:0] fast_src0_fault_addr =
-    {15'd0, element_src0_addr_q};
-  wire [47:0] fast_src1_fault_addr =
-    {15'd0, element_src1_addr_q};
-  wire [47:0] fast_write_fault_addr =
-    {15'd0, fast_dst_write_addr};
+  wire [32:0] src0_fault_addr = element_src0_addr_q;
+  wire [32:0] src1_fault_addr = element_src1_addr_q;
+  wire [32:0] src2_fault_addr = element_src2_addr_q;
+  wire [32:0] dst_fault_addr = element_dst_addr_q;
+  wire [32:0] mask_fault_addr = element_mask_addr_q;
+  wire [32:0] fast_src0_fault_addr = element_src0_addr_q;
+  wire [32:0] fast_src1_fault_addr = element_src1_addr_q;
+  wire [32:0] fast_write_fault_addr = fast_dst_write_addr;
   wire vector_mul_opcode =
     opcode_q == NPU_VECTOR_MUL || opcode_q == NPU_VECTOR_FMA;
   wire [31:0] current_row_length =
@@ -527,7 +506,7 @@ module npu_vector_controller #(
 
   task automatic fail_task(
     input logic [7:0] fail_status,
-    input logic [47:0] fail_addr
+    input logic [32:0] fail_addr
   );
     begin
       status_q <= fail_status;
@@ -540,7 +519,7 @@ module npu_vector_controller #(
     task_ready_o = (state_q == ST_IDLE);
     done_valid_o = (state_q == ST_DONE);
     done_status_o = status_q;
-    done_fault_addr_o = fault_addr_q;
+    done_fault_addr_o = {15'd0, fault_addr_q};
     done_progress_o = progress_q;
 
     l1_req_valid_o = 1'b0;
@@ -722,7 +701,7 @@ module npu_vector_controller #(
       case (state_q)
         ST_IDLE: begin
           status_q <= NPU_STATUS_SUCCESS;
-          fault_addr_q <= 48'd0;
+          fault_addr_q <= 33'd0;
           progress_q <= 64'd0;
           fast_path_active_q <= 1'b0;
           if (task_valid_i) begin
@@ -732,59 +711,43 @@ module npu_vector_controller #(
 
         ST_CHECK: begin
           if (!opcode_known(opcode_q))
-            fail_task(NPU_STATUS_ILLEGAL_OPCODE, 48'd0);
-          else if (desc_version != 8'h01 || desc_type != 8'h03 ||
-                   desc_bytes != 16'd192)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+            fail_task(NPU_STATUS_ILLEGAL_OPCODE, 33'd0);
+          else if (descriptor_bad_q)
+            fail_task(NPU_STATUS_BAD_DESC, 33'd0);
           else if (!dtype_valid(src0_dtype) ||
                    (opcode_uses_src1(opcode_q) &&
                     !dtype_valid(src1_dtype)) ||
                    !dtype_valid(dst_dtype) ||
                    (opcode_uses_src2(opcode_q) &&
-                    !dtype_valid(src2_dtype)) ||
-                   numeric_cfg[9:8] != 2'd0 ||
-                   numeric_cfg_high_q)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (vector_flags_high_q ||
-                   broadcast_mode_high_q ||
-                   compare_mode_high_q ||
-                   overflow_mode_high_q ||
-                   mask_mode_high_q)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+                    !dtype_valid(src2_dtype)))
+            fail_task(NPU_STATUS_BAD_DESC, 33'd0);
           else if ((rows == 0 || length == 0) &&
                    valid_length != 0)
-            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
+            fail_task(NPU_STATUS_BAD_SHAPE, 33'd0);
           else if (rows != 0 && length != 0 &&
                    (valid_length == 0 || valid_length > length))
-            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
-          else if (reserved_bytes_nonzero_q)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+            fail_task(NPU_STATUS_BAD_SHAPE, 33'd0);
           else if (int4_stride_invalid)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (src0_base_high_q || dst_base_high_q ||
-                   (opcode_uses_src1(opcode_q) && !src1_from_scalar0 &&
-                    src1_base_high_q) ||
-                   (opcode_uses_src2(opcode_q) && !src2_from_scalar1 &&
-                    src2_base_high_q) ||
-                   (mask_enable && mask_base_high_q))
-            fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
+            fail_task(NPU_STATUS_BAD_DESC, 33'd0);
+          else if (base_high_error_q)
+            fail_task(NPU_STATUS_ADDR_FAULT, 33'd0);
           else if ((mask_enable && mask_mode != 8'd1) ||
                    (!mask_enable && mask_mode != 8'd0) ||
                    (mask_enable &&
                     (mask_elem_stride != 32'd1 ||
                      (rows > 1 && mask_row_stride == 0))))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+            fail_task(NPU_STATUS_BAD_DESC, 33'd0);
           else if ((opcode_q == NPU_VECTOR_ADD ||
                     opcode_q == NPU_VECTOR_SUB ||
                     opcode_q == NPU_VECTOR_MAX ||
                     opcode_q == NPU_VECTOR_MIN ||
                     opcode_q == NPU_VECTOR_SELECT) &&
                    (src0_dtype != src1_dtype || dst_dtype != src0_dtype))
-            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 33'd0);
           else if (opcode_q == NPU_VECTOR_CMP &&
                    (src0_dtype != src1_dtype ||
                     dst_dtype != NPU_DTYPE_INT8))
-            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 33'd0);
           else if ((opcode_q == NPU_VECTOR_MUL ||
                     opcode_q == NPU_VECTOR_FMA) &&
                    ((src0_dtype == NPU_DTYPE_INT32) ||
@@ -796,13 +759,13 @@ module npu_vector_controller #(
                     dst_dtype != NPU_DTYPE_INT32 ||
                     (opcode_q == NPU_VECTOR_FMA &&
                      src2_dtype != NPU_DTYPE_INT32)))
-            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 33'd0);
           else if ((opcode_q == NPU_VECTOR_CLAMP ||
                     opcode_q == NPU_VECTOR_RELU) &&
                    dst_dtype != src0_dtype)
-            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
+            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 33'd0);
           else if (opcode_q == NPU_VECTOR_CLAMP && scalar0 > scalar1)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+            fail_task(NPU_STATUS_BAD_DESC, 33'd0);
           else if (rows == 0 || length == 0) begin
             status_q <= NPU_STATUS_SUCCESS;
             state_q <= ST_DONE;
@@ -994,7 +957,7 @@ module npu_vector_controller #(
         ST_FAST_MUL_WAIT:
           if (pe_rsp_valid_i) begin
             if (dp_fast_protocol_error_i) begin
-              fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+              fail_task(NPU_STATUS_BAD_DESC, 33'd0);
             end else begin
               if (fast_mul_last_group) begin
                 fast_write_index_q <= 4'd0;
