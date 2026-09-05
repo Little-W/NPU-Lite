@@ -100,6 +100,8 @@ CONTROL_SCHEDULER_SRCS := \
 	control/frontend/npu_inline_desc_decode.sv \
 	control/scheduler/npu_event_table_sync.sv \
 	control/scheduler/npu_task_cmd_sync_mem.sv \
+	control/scheduler/npu_scheduler_result_ram.sv \
+	control/scheduler/npu_scheduler_result_store.sv \
 	control/scheduler/npu_task_scheduler.sv
 CONTROL_SYSTEM_SRCS := \
 	control/system/npu_lsc.sv \
@@ -154,6 +156,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 .PHONY: all lint ram-attribute-check fixture-generator-test control-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
+	scheduler-result-store-test \
 	scheduler-dual-matrix-test \
 	memory-test l1-bank-test mv-bank-test math-reference-test frontend-test \
 	engine-test outer-pe-test direct-array-test module-test system-test transformer-e2e \
@@ -230,6 +233,7 @@ fixture-generator-test:
 	python3 -m unittest discover -s tb/models -p 'test_*.py'
 
 control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
+	scheduler-result-store-test \
 	scheduler-dual-matrix-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
@@ -345,6 +349,17 @@ scheduler-param-test-%:
 		-f Vtb_scheduler_wait_scan_param.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_scheduler_wait_scan_$*/Vtb_scheduler_wait_scan_param
+
+scheduler-result-store-test:
+	mkdir -p $(BUILD_DIR)/control_scheduler_result_store
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		--top-module tb_scheduler_result_store \
+		--Mdir $(BUILD_DIR)/control_scheduler_result_store \
+		npu_rtl_pkg.sv \
+		control/scheduler/npu_scheduler_result_ram.sv \
+		control/scheduler/npu_scheduler_result_store.sv \
+		control/tb/scheduler/tb_scheduler_result_store.sv
+	$(BUILD_DIR)/control_scheduler_result_store/Vtb_scheduler_result_store
 
 scheduler-dual-matrix-test:
 	mkdir -p $(GEN_DIR)/control_scheduler_dual_matrix

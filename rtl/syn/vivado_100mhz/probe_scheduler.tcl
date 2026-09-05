@@ -1,0 +1,49 @@
+set script_dir [file dirname [file normalize [info script]]]
+set root [file normalize [file join $script_dir ../../..]]
+if {[llength $argv] != 1} { error "usage: probe_scheduler.tcl BUILD_DIR" }
+set out [file normalize [lindex $argv 0]]
+file mkdir $out
+set_param general.maxThreads 1
+set sources [list \
+    $root/rtl/npu_rtl_pkg.sv \
+    $root/rtl/control/frontend/npu_inline_desc_decode.sv \
+    $root/rtl/control/scheduler/npu_event_table_sync.sv \
+    $root/rtl/control/scheduler/npu_task_cmd_sync_mem.sv \
+    $root/rtl/control/scheduler/npu_scheduler_result_ram.sv \
+    $root/rtl/control/scheduler/npu_scheduler_result_store.sv \
+    $root/rtl/control/scheduler/npu_task_scheduler.sv]
+set snapshots {}
+set manifest [open $out/source_sha256.txt w]
+foreach source $sources {
+    set snapshot $out/[file tail $source]
+    file copy -force $source $snapshot
+    puts $manifest [exec sha256sum $snapshot]
+    lappend snapshots $snapshot
+}
+close $manifest
+create_project -in_memory -part xc7a200tfbg484-3
+read_verilog -sv $snapshots
+synth_design -top npu_task_scheduler -part xc7a200tfbg484-3 \
+    -mode out_of_context -flatten_hierarchy rebuilt
+create_clock -name core_clk -period 10 [get_ports clk_i]
+set_clock_uncertainty 0.2 [get_clocks core_clk]
+opt_design
+report_utilization -hierarchical -file $out/scheduler_util.rpt
+report_utilization -file $out/scheduler_util_flat.rpt
+report_timing_summary -file $out/scheduler_timing.rpt
+report_drc -file $out/scheduler_drc.rpt
+set primitive_file [open $out/ram_primitive_counts.txt w]
+set primitive_counts [dict create]
+foreach cell [get_cells -quiet -hierarchical] {
+  set ref_name [get_property REF_NAME $cell]
+  if {[string match "RAM*" $ref_name]} {
+    dict incr primitive_counts $ref_name
+  }
+}
+foreach ref_name [lsort [dict keys $primitive_counts]] {
+  puts $primitive_file "$ref_name [dict get $primitive_counts $ref_name]"
+}
+close $primitive_file
+write_checkpoint -force $out/scheduler.dcp
+close_project
+exit

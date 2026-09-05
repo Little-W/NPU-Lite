@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_task_scheduler",
+  "scope": "scheduler_result_store_ooc",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "opt_design": true,
+    "max_threads": 1,
+    "paired_script": ".work/scheduler_result_clean_ooc_20260906/run_frozen_ooc.tcl"
+  },
+  "configuration": {
+    "task_slots": 16,
+    "events": 255,
+    "completion_writers_per_cycle": 4,
+    "independent_result_readers": 3,
+    "result_payload_width_bits": 112
+  },
+  "source_sha256": {
+    "baseline_npu_task_scheduler.sv": "cb942c883153b39cfed58efe350d2dbf9a27af44c01fe59d869108b7bd4cb92c",
+    "candidate_npu_task_scheduler.sv": "d1a54eb535bce667dc588308e9230fe799f50ae923d53515b9ae414e196e3878",
+    "npu_scheduler_result_ram.sv": "ff625f8ac233419d0794bf40292d617551794bff976396458ea8a3b0016d880c",
+    "npu_scheduler_result_store.sv": "0357e101db7e303a49479d3917a7f12dfa027a56fa4e1563a07eddc0238841e5",
+    "npu_event_table_sync.sv": "849fc6cd92327d81c4232f749ef73b93dbd0ccff02952cd0247419bc4bb70b9d",
+    "npu_task_cmd_sync_mem.sv": "4cb484e69f03c2ce6b32866edd103ca11dd53cc3d94318101db8ec0883dec006",
+    "npu_inline_desc_decode.sv": "0cda1298ecdf25625795070b2c49ace6cc5124b37d61b5608b568a889616b3d6",
+    "npu_rtl_pkg.sv": "5599f640799c1075103ba215f14f1141e4e7a5080f956013eb0e83b3b1ff1ae3"
+  },
+  "baseline": {
+    "build_dir": ".work/scheduler_result_clean_ooc_20260906/run_baseline_1",
+    "total_lut": 14769,
+    "logic_lut": 14769,
+    "lutram": 0,
+    "ff": 6427,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.435,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "candidate": {
+    "build_dir": ".work/scheduler_result_clean_ooc_20260906/run_candidate_1",
+    "total_lut": 9687,
+    "logic_lut": 8775,
+    "lutram": 912,
+    "ff": 4597,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.770,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "delta": {
+    "total_lut": -5082,
+    "total_lut_percent": -34.41,
+    "logic_lut": -5994,
+    "logic_lut_percent": -40.58,
+    "lutram": 912,
+    "ff": -1830,
+    "ff_percent": -28.47,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": 0.335
+  },
+  "candidate_hierarchy": {
+    "scheduler_body": {
+      "total_lut": 3832,
+      "logic_lut": 3832,
+      "lutram": 0,
+      "ff": 4519
+    },
+    "event_table": {
+      "total_lut": 2829,
+      "logic_lut": 2829,
+      "lutram": 0,
+      "ff": 78,
+      "ramb18": 5
+    },
+    "result_store": {
+      "total_lut": 2489,
+      "logic_lut": 1577,
+      "lutram": 912,
+      "ff": 0,
+      "engine_banks": {
+        "dma": {"total_lut": 246, "logic_lut": 18, "lutram": 228},
+        "matrix": {"total_lut": 297, "logic_lut": 69, "lutram": 228},
+        "vector": {"total_lut": 941, "logic_lut": 713, "lutram": 228},
+        "complex": {"total_lut": 1005, "logic_lut": 777, "lutram": 228}
+      }
+    },
+    "inline_decoder": {
+      "total_lut": 303,
+      "dsp": 4
+    },
+    "command_memory_wrapper": {
+      "total_lut": 234,
+      "ramb36": 2
+    }
+  },
+  "ram_inference": {
+    "synthesis_intermediate": {"RAM32M": 228},
+    "optimized_netlist": {"RAMD32": 1368, "RAMS32": 456},
+    "reported_lutram": 912,
+    "description": "Four engine-local result banks, each replicated three times for independent asynchronous completion, task-query, and control-query reads."
+  },
+  "change": "Move each slot's 48-bit fault address and 64-bit progress payload from a resettable four-writer register array into engine-local shallow result memories. Scheduler state and terminal engine stage gate stale payloads, while four independent engine banks preserve same-cycle completions and three memory replicas preserve all observation paths.",
+  "validation": {
+    "lint": {
+      "command": "make -C rtl -j4 lint",
+      "passed": true,
+      "errors": 0,
+      "existing_unrelated_warnings": [
+        "npu_matrix_outer_pe_array.window_close_i is unused in the HEAD baseline"
+      ],
+      "log": ".work/scheduler_result_clean_20260906/.work/evidence/lint.log"
+    },
+    "control_regression": {
+      "command": "make -C rtl -j4 control-test",
+      "passed": true,
+      "coverage": [
+        "four concurrent engine writes and three independent result reads",
+        "TASK_SLOTS 1, 3, and 5 dependency scans",
+        "dual Matrix completion routing and retained progress by command ID",
+        "WAIT, FENCE, QUERY, ACK, JOIN, dependency failure, abort, and slot reuse",
+        "DMA, Vector, and Complex completion-to-next-dispatch edge distance no greater than one",
+        "all-engine inline descriptor dispatch"
+      ],
+      "log": ".work/scheduler_result_clean_20260906/.work/evidence/control_test.log"
+    }
+  },
+  "warnings": {
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0,
+    "synthesis_warnings_each": 145,
+    "drc_total_each": 62,
+    "drc_changed_from_baseline": false,
+    "drc_rules": {
+      "CFGBVS-1": 1,
+      "CHECK-3": 2,
+      "DPIP-1": 9,
+      "DPOP-1": 4,
+      "DPOP-2": 4,
+      "RBOR-1": 2,
+      "REQP-1839": 20,
+      "REQP-1840": 20
+    },
+    "ooc_notes": [
+      "HD.CLK_SRC is intentionally unset in both OOC runs.",
+      "Connectivity-dependent DRC coverage is limited in OOC mode."
+    ]
+  },
+  "decision": "positive_by_clean_paired_ooc",
+  "integration_note": "This OOC result reduces Scheduler to 9,687 LUT, but it remains above the 3,000-LUT module budget and requires full-core synthesis after integration."
+}
