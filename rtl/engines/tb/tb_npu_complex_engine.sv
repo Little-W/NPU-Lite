@@ -27,7 +27,12 @@ module tb_npu_complex_engine;
   integer round_index;
   integer hold_index;
 
+  wire unused_complex_write_intent;
+  wire [19:0] unused_complex_write_intent_addr;
   npu_complex_engine dut (
+    .write_intent_o(unused_complex_write_intent),
+    .write_intent_addr_o(unused_complex_write_intent_addr),
+    .external_write_hazard_i(1'b0),
     .clk_i(clk),
     .reset_n(reset_n),
     .task_valid_i(task_valid),
@@ -70,6 +75,44 @@ module tb_npu_complex_engine;
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );
+
+  // Integer ABI golden values from integer_requant.reference_qrequant.
+  // Covers INT32 limits, negative ties, and every supported right shift.
+  localparam logic [31:0] Q31_INPUT [0:7] = '{32'h80000000, 32'h7fffffff, 32'hfffeffff, 32'h00010001, 32'hfffffffd, 32'hffffffff, 32'h00000001, 32'h00000003};
+  localparam logic [15:0] Q31_EXPECTED [0:255] = '{
+    16'h8000, 16'h7fff, 16'h8000, 16'h7fff, 16'hfff7, 16'hfff8, 16'hfffa, 16'hfffb,
+    16'h8000, 16'h7fff, 16'h9ff8, 16'h5ffa, 16'hfff8, 16'hfff8, 16'hfffa, 16'hfffa,
+    16'h8000, 16'h7fff, 16'hcff9, 16'h2ff9, 16'hfff8, 16'hfff9, 16'hfff9, 16'hfffa,
+    16'h8000, 16'h7fff, 16'he7f9, 16'h17f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hf3f9, 16'h0bf9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hf9f9, 16'h05f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hfcf9, 16'h02f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hfe79, 16'h0179, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hff39, 16'h00b9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hff99, 16'h0059, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hffc9, 16'h0029, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hffe1, 16'h0011, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hffed, 16'h0005, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hfff3, 16'hffff, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hfff6, 16'hfffc, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h8000, 16'h7fff, 16'hfff7, 16'hfffb, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'h9ff9, 16'h5ff9, 16'hfff8, 16'hfffa, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hcff9, 16'h2ff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'he7f9, 16'h17f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hf3f9, 16'h0bf9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hf9f9, 16'h05f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfcf9, 16'h02f9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfe79, 16'h0179, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hff39, 16'h00b9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hff99, 16'h0059, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hffc9, 16'h0029, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hffe1, 16'h0011, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hffed, 16'h0005, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfff3, 16'hffff, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfff6, 16'hfffc, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfff7, 16'hfffa, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9,
+    16'hfff8, 16'hfffa, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9, 16'hfff9
+  };
 
   always #5 clk = ~clk;
 
@@ -123,8 +166,8 @@ module tb_npu_complex_engine;
       if (!done_valid)
         $fatal(1, "complex done timeout");
       if (done_status !== expected_status)
-        $fatal(1, "complex status %02x expected %02x",
-               done_status, expected_status);
+        $fatal(1, "complex status %02x expected %02x fault=%012x",
+               done_status, expected_status, done_fault_addr);
       if (done_fault_addr !== 48'd0)
         $fatal(1, "complex unexpected fault address %012x",
                done_fault_addr);
@@ -645,6 +688,30 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h5c4]), $signed(l1.mem['h5c5]),
         $signed(l1.mem['h5c6]), $signed(l1.mem['h5c7])
       );
+
+    for (int shift_case = 0; shift_case <= 31; shift_case++) begin
+      for (int item = 0; item < 8; item++)
+        l1_put32('h700 + item * 4, Q31_INPUT[item]);
+      l1_put32('h644, -32'sd7);
+      l1_put32('h648, 32'h6000_0000);
+      l1_put32('h64c, -shift_case);
+      l1_put32('h650, -32'sd32768);
+      l1_put32('h654, 32'sd32767);
+      setup_fp_task(
+        NPU_COMPLEX_REQUANTIZE, 32'd14,
+        64'h700, 64'd0, 64'd0, 64'h5e0, 32'd8,
+        32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+      );
+      put32('h38, 32'h0000_90c2);
+      put32('h50, 32'd32);
+      put32('h5c, 32'd16);
+      put64('ha0, 64'h640);
+      submit_and_expect(NPU_STATUS_SUCCESS);
+      for (int item = 0; item < 8; item++)
+        if ({l1.mem['h5e1 + item*2], l1.mem['h5e0 + item*2]} !=
+            Q31_EXPECTED[shift_case*8 + item])
+          $fatal(1, "Q31 shift=%0d input=%0d mismatch", shift_case, item);
+    end
 
     l1.mem['h530] = 8'sd2;
     l1.mem['h531] = 8'sd6;
