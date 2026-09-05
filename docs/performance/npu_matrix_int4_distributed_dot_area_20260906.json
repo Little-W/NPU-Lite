@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "int4_dot4_4x4_physical_pe_array_ooc",
+  "commit_parent": "3546184",
+  "change": "expand_signed_int4_dot4_by_a_bit_planes_before_reduction",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synth_directive": "AreaOptimized_high",
+    "opt_directive": "ExploreArea",
+    "max_threads": 1,
+    "paired_run": true
+  },
+  "source_sha256": {
+    "baseline_dot": "b8dd2b36eda063ceb6c273afd93c982be685ee2f9224d4e4d3caff457e542de9",
+    "baseline_array": "c890594053d2dce0f51e3edf805c9982cba77246231abd66ffde839aca8085c7",
+    "candidate_dot": "5a6115b840b3a33f245a1c94497bc3a2d969e889b1e8dea42febe00a9fadb67a",
+    "candidate_array": "9b43e3889a60e8582f0fec76b6765ad30692db0a6906f78b99b8f759a5a3ad1b"
+  },
+  "baseline": {
+    "lut": 5888,
+    "ff": 640,
+    "carry4": 1088,
+    "dsp": 0,
+    "wns_ns": 3.259,
+    "tns_ns": 0.0,
+    "failing_endpoints": 0,
+    "linear_16x16_lut_projection": 94208,
+    "directory": ".work/matrix_int4_distributed_dot_20260906/run_reference",
+    "dcp_sha256": "39308d9c7627c7e930c21ae4d1b0e8ce6943d28c32f29865098fbd8dffde8270",
+    "utilization_sha256": "9cfa36bfa889b6d7b05787b6ae357c03f42424691b6b1371c385ff3b9a06c003",
+    "timing_sha256": "b57b64e5aeadee3862a2d646277807b1b3195eced89d4cf1732d32201f68f935"
+  },
+  "candidate": {
+    "lut": 5504,
+    "ff": 640,
+    "carry4": 192,
+    "dsp": 0,
+    "wns_ns": 5.068,
+    "tns_ns": 0.0,
+    "failing_endpoints": 0,
+    "linear_16x16_lut_projection": 88064,
+    "directory": ".work/matrix_int4_distributed_dot_20260906/run_distributed",
+    "dcp_sha256": "d54aef4efc36c4de6d43b8c8cf83244d700e8d44685bc54cd59758808bed2460",
+    "utilization_sha256": "0f4cef8700b44849f4e195b0ccb501513efe871308e762f79bdb7ca7b777f0ff",
+    "timing_sha256": "a46d40732351aee0ae35b3729b9e039f09d80087539ad3cc3eb1cbc405977a1b"
+  },
+  "delta": {
+    "lut": -384,
+    "lut_percent": -6.52,
+    "ff": 0,
+    "carry4": -896,
+    "dsp": 0,
+    "wns_ns": 1.809,
+    "tns_ns": 0.0,
+    "linear_16x16_lut_projection": -6144
+  },
+  "validation": {
+    "random_dot_vectors": 1000000,
+    "exact_registered_result_comparison": true,
+    "initiation_interval": 1,
+    "pipeline_stages_unchanged": true,
+    "simulation_sha256": "438b64a8cdfbbaa473d39a638da75b3d833e1281320ded7d659ab165d9d2be34",
+    "vivado_warning_count_each": 3,
+    "vivado_warning_sets_identical": true,
+    "error_count_each": 0
+  },
+  "decision": "positive_arithmetic_screening_requires_multidtype_pe_integration"
+}
