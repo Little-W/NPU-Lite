@@ -10,11 +10,17 @@ package npu_rtl_pkg;
   /* verilator lint_on UNUSEDPARAM */
 
   typedef enum logic [1:0] {
-    NPU_DTYPE_RESERVED = 2'd0,
+    NPU_DTYPE_INT4  = 2'd0,
     NPU_DTYPE_INT8  = 2'd1,
     NPU_DTYPE_INT32 = 2'd2,
     NPU_DTYPE_INT16 = 2'd3
   } npu_dtype_e;
+
+  // Zero-filled unused dtype fields share the two-bit INT4 encoding.  Opcode
+  // decoders decide whether the corresponding operand is present.
+  /* verilator lint_off UNUSEDPARAM */
+  localparam logic [1:0] NPU_DTYPE_RESERVED = NPU_DTYPE_INT4;
+  /* verilator lint_on UNUSEDPARAM */
 
   typedef enum logic [3:0] {
     NPU_ENGINE_CONTROL = 4'h0,
@@ -247,6 +253,7 @@ package npu_rtl_pkg;
 
   function automatic logic npu_dtype_valid(input logic [1:0] dtype);
     return dtype inside {
+      NPU_DTYPE_INT4,
       NPU_DTYPE_INT8,
       NPU_DTYPE_INT32,
       NPU_DTYPE_INT16
