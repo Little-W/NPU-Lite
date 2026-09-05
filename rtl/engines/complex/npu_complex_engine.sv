@@ -1,6 +1,9 @@
 module npu_complex_engine (
   input  logic          clk_i,
   input  logic          reset_n,
+  input  logic          external_write_hazard_i,
+  output logic          write_intent_o,
+  output logic [19:0]   write_intent_addr_o,
 
   input  logic          task_valid_i,
   output logic          task_ready_o,
@@ -38,9 +41,9 @@ module npu_complex_engine (
   logic [2:0]           mem_rsp_status;
   logic signed [63:0]   mem_rsp_element;
   logic                 mem_rsp_mask_nonzero;
-  logic signed [63:0]   src0_value;
-  logic signed [63:0]   src1_value;
-  logic signed [63:0]   src2_value;
+  logic signed [31:0]   src0_value;
+  logic signed [31:0]   src1_value;
+  logic signed [31:0]   src2_value;
   logic                 mask_value;
   logic                 math_req_valid;
   logic                 math_req_ready;
@@ -51,14 +54,25 @@ module npu_complex_engine (
   logic                 math_rsp_ready;
   logic [31:0]          math_rsp_result;
 
+  logic [50:0] input_word;
+  logic [31:0] metadata_rsp_value;
+  wire [63:0] unused_source_response_element;
+  wire unused_command_id = ^command_id_i;
+  wire unused_desc_tail = ^desc_i[2047:1632];
+  assign mem_rsp_element = {{32{metadata_rsp_value[31]}}, metadata_rsp_value};
+  // Write is asserted only in ST_WRITE_REQ. Expose intent and the registered
+  // destination independently of the input lookup for other engines' RAW
+  // checks. A malformed write may conservatively block a lookup, but cannot
+  // issue a memory request.
+  assign write_intent_o = mem_req_write;
+
   npu_complex_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .task_valid_i(task_valid_i),
     .task_ready_o(task_ready_o),
     .opcode_i(opcode_i),
-    .command_id_i(command_id_i),
-    .desc_i(desc_i),
+    .desc_i(desc_i[1631:0]),
     .done_valid_o(done_valid_o),
     .done_ready_i(done_ready_i),
     .done_status_o(done_status_o),
@@ -69,6 +83,8 @@ module npu_complex_engine (
     .mem_req_write_o(mem_req_write),
     .mem_req_kind_o(mem_req_kind),
     .mem_req_addr_o(mem_req_addr),
+    .input_word_o(input_word),
+    .write_intent_addr_o(write_intent_addr_o),
     .mem_req_dtype_o(mem_req_dtype),
     .mem_req_value_o(mem_req_value),
     .mem_rsp_valid_i(mem_rsp_valid),
@@ -93,17 +109,21 @@ module npu_complex_engine (
   npu_complex_datapath u_datapath (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .task_start_i(task_valid_i && task_ready_o),
+    .external_write_hazard_i(external_write_hazard_i),
     .mem_req_valid_i(mem_req_valid),
     .mem_req_ready_o(mem_req_ready),
     .mem_req_write_i(mem_req_write),
     .mem_req_kind_i(mem_req_kind),
     .mem_req_addr_i(mem_req_addr),
+    .input_word_i(input_word),
     .mem_req_dtype_i(mem_req_dtype),
     .mem_req_value_i(mem_req_value),
     .mem_rsp_valid_o(mem_rsp_valid),
     .mem_rsp_ready_i(mem_rsp_ready),
     .mem_rsp_status_o(mem_rsp_status),
-    .mem_rsp_element_o(mem_rsp_element),
+    .mem_rsp_element_o(unused_source_response_element),
+    .metadata_rsp_value_o(metadata_rsp_value),
     .mem_rsp_mask_nonzero_o(mem_rsp_mask_nonzero),
     .src0_value_o(src0_value),
     .src1_value_o(src1_value),

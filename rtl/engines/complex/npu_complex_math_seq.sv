@@ -333,13 +333,23 @@ module npu_complex_math_seq (
     .result_o(alu_result)
   );
 
+  // Combinational helpers have no storage or reset semantics.
+  wire signed [10:0] staged_exponent = round_sign_q ?
+            -$signed({4'd0, round_magnitude_q}) :
+            $signed({4'd0, round_magnitude_q});
+  wire [31:0] magnitude = fp32_abs(x_q);
+  wire [31:0] clamped = fp32_less_than(32'h4180_0000, x_q) ?
+              32'h4180_0000 : x_q;
+  wire [5:0] i2f_shift = {1'b0, i2f_leading_q} - 6'd23;
+  wire [7:0] i2f_mask = (8'd1 << i2f_shift) - 1'b1;
+  wire [24:0] i2f_rounded = {1'b0, i2f_significand_q} + {
+              24'd0,
+              i2f_remainder_q > i2f_halfway_q ||
+              (i2f_remainder_q == i2f_halfway_q &&
+               i2f_significand_q[0])
+            };
+
   always_ff @(posedge clk_i or negedge reset_n) begin
-    logic signed [10:0] staged_exponent;
-    logic [31:0] magnitude;
-    logic [31:0] clamped;
-    logic [5:0] i2f_shift;
-    logic [7:0] i2f_mask;
-    logic [24:0] i2f_rounded;
 
     if (!reset_n) begin
       state_q <= ST_IDLE;
@@ -533,12 +543,8 @@ module npu_complex_math_seq (
             i2f_remainder_q <= 8'd0;
             i2f_halfway_q <= 8'd1;
           end else begin
-            i2f_shift =
-              {1'b0, i2f_leading_q} - 6'd23;
             i2f_significand_q <=
               24'(i2f_magnitude_q >> i2f_shift);
-            i2f_mask =
-              (8'd1 << i2f_shift) - 1'b1;
             i2f_remainder_q <=
               i2f_magnitude_q[7:0] & i2f_mask;
             i2f_halfway_q <=
@@ -548,13 +554,6 @@ module npu_complex_math_seq (
         end
 
         ST_I2F_ROUND: begin
-          i2f_rounded =
-            {1'b0, i2f_significand_q} + {
-              24'd0,
-              i2f_remainder_q > i2f_halfway_q ||
-              (i2f_remainder_q == i2f_halfway_q &&
-               i2f_significand_q[0])
-            };
           if (i2f_rounded[24])
             work0_q <= {
               i2f_sign_q,
@@ -588,9 +587,6 @@ module npu_complex_math_seq (
               fp32_less_than(x_q, 32'hc180_0000))
             return_subroutine(32'd0);
           else begin
-            clamped =
-              fp32_less_than(32'h4180_0000, x_q) ?
-              32'h4180_0000 : x_q;
             work0_q <= clamped;
             state_q <= ST_EXP_RANGE_MUL_START;
           end
@@ -682,10 +678,6 @@ module npu_complex_math_seq (
         end
 
         ST_EXP_RANGE_COMMIT: begin
-          staged_exponent =
-            round_sign_q ?
-            -$signed({4'd0, round_magnitude_q}) :
-            $signed({4'd0, round_magnitude_q});
           exponent_q <= staged_exponent;
           state_q <= ST_EXP_RANGE_FROM_INT;
         end
@@ -779,7 +771,6 @@ module npu_complex_math_seq (
           return_subroutine(temp_q);
 
         ST_RECIP_ENTRY: begin
-          magnitude = fp32_abs(x_q);
           recip_sign_q <= x_q[31];
           recip_magnitude_q <= magnitude;
           if (fp32_is_zero(magnitude))
@@ -1007,7 +998,6 @@ module npu_complex_math_seq (
           if (fp32_is_nan(x_q))
             return_subroutine(32'd0);
           else begin
-            magnitude = fp32_abs(x_q);
             function_sign_q <= x_q[31];
             work0_q <= magnitude;
             if (fp32_less_than(32'h4100_0000, magnitude))
@@ -1267,7 +1257,6 @@ module npu_complex_math_seq (
           return_subroutine(temp_q);
 
         ST_RSQRT_ENTRY: begin
-          magnitude = fp32_abs(x_q);
           work0_q <= magnitude;
           if (magnitude[30:23] == 8'hff) begin
             if (magnitude[22:0] != 0 || !x_q[31])

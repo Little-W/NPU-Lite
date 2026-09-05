@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_complex_engine",
+  "scope": "complex_engine_ooc",
+  "commit_parent": "fd7980e8d7e989dc21e1f711568f0fbb1d1d6936",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synth_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 1,
+    "paired_script": ".work/complex_port_narrow_20260905/run_paired_ooc.tcl",
+    "frozen_package": ".work/complex_ooc_baseline_20260905_agent/npu_engine_pkg.sv"
+  },
+  "source_sha256": {
+    "package": "ba823854a57bcef27e0963ce0b9c0430514f0b3209f3a248020e2f660ffa843a",
+    "baseline_controller": "e0098bcc27b2f50062259a0ed161f80d2fd560648554d7f0320ee6b9a6e9c2d4",
+    "baseline_datapath": "95b1f2616f6d902e007b5e64cbbf50064046c3ace232d343891f31f9c48d5d58",
+    "baseline_engine": "28cf00275117f2808ff39dc8d0aa861990a6fa1233eb1412490c603e04775464",
+    "candidate_controller": "eb5d9de35d3ff623c26cea5115f2850d4c1b21fa211345d7d77918267a3ec624",
+    "candidate_datapath": "f90fabe7e296c850968e770b6a38034570655dfaf353783c6264f0c936deeb10",
+    "candidate_engine": "7e3ca6ded0834d7e8b3a456d7f032a245cf1d3fd69ce8444ac6e8bcef83d1c05",
+    "common_math_seq": "9f8b45ebd9a147ab25213bcfd021510edaf3a558a4c9f5c57f62acea8be5fe88",
+    "common_fp32_alu": "99437a477176ec87f8167b0097dfa13f2212d858519459a2dfd5b0c563547a46"
+  },
+  "baseline": {
+    "build_dir": ".work/complex_port_narrow_20260905/run_baseline",
+    "lut": 9544,
+    "ff": 5503,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.370,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 11983,
+    "process_exit_status": 0,
+    "elapsed_seconds": 330.26,
+    "post_opt_dcp_sha256": "2b3b47aeae05a8442ea722d60a7036bc5e27b1f480d47ff4ae73bbeb6acee4cf"
+  },
+  "rejected_candidate_1": {
+    "build_dir": ".work/complex_port_narrow_20260905/run_candidate",
+    "lut": 9425,
+    "ff": 5496,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": -0.218,
+    "tns_ns": -6.744,
+    "failing_setup_endpoints": 31,
+    "decision": "rejected_for_100mhz_timing_failure"
+  },
+  "candidate": {
+    "build_dir": ".work/complex_port_narrow_20260905/run_candidate2",
+    "lut": 9440,
+    "ff": 5496,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.238,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 12175,
+    "process_exit_status": 0,
+    "elapsed_seconds": 299.46,
+    "post_opt_dcp_sha256": "b7b7e57562dc3a61e38c673cf0290af41d6d9af25fb70a4eb5bd76ebf11f2d03"
+  },
+  "delta": {
+    "lut": -104,
+    "lut_percent": -1.09,
+    "ff": -7,
+    "ff_percent": -0.13,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": -0.132,
+    "tns_ns": 0.0
+  },
+  "hierarchy": {
+    "controller": {
+      "baseline_lut": 6303,
+      "candidate_lut": 6276,
+      "baseline_ff": 3925,
+      "candidate_ff": 3921
+    },
+    "datapath": {
+      "baseline_lut": 3331,
+      "candidate_lut": 3255,
+      "baseline_ff": 1578,
+      "candidate_ff": 1575
+    },
+    "datapath_shell": {
+      "baseline_lut": 419,
+      "candidate_lut": 393,
+      "baseline_ff": 372,
+      "candidate_ff": 372
+    },
+    "math_seq": {
+      "baseline_lut": 2912,
+      "candidate_lut": 2862,
+      "baseline_ff": 1206,
+      "candidate_ff": 1203
+    },
+    "fp32_alu": {
+      "baseline_lut": 949,
+      "candidate_lut": 949,
+      "baseline_ff": 445,
+      "candidate_ff": 445
+    }
+  },
+  "change": {
+    "private_ports": "Narrow held SRC0/SRC1/SRC2 values and controller connections from signed 64 bits to signed 32 bits; reconstruct signed 64-bit SRC0 only for STAT sum/max.",
+    "descriptor": "Narrow the private controller descriptor register from 2048 to the highest used bit, 1632, while retaining the public 2048-bit engine ABI.",
+    "command_id": "Remove unused command_id only from the private controller interface and retain the public engine ABI.",
+    "timing": "Set extract_reset=no on col_q so Vivado does not map the 19-level task validation decode onto 31 FDRE reset pins.",
+    "cycle_behavior": "No FSM transition, request/response handshake, math sequencing, task latency, or initiation interval changed."
+  },
+  "validation": {
+    "complex_regression": {
+      "passed": true,
+      "finish_time_us": 181,
+      "log": ".work/complex_port_narrow_20260905/timingfix_regression.log"
+    },
+    "input_cache_regression": {
+      "passed": true,
+      "finish_time_us": 1,
+      "log": ".work/complex_port_narrow_20260905/timingfix_regression.log"
+    },
+    "targeted_lint": {
+      "passed": true,
+      "warnings": 0,
+      "errors": 0,
+      "log": ".work/complex_port_narrow_20260905/timingfix_lint.log"
+    },
+    "datapath_random_equivalence": {
+      "passed": true,
+      "cycles": 100000,
+      "log": ".work/complex_port_narrow_20260905/datapath_equiv_run_final.log"
+    }
+  },
+  "warnings": {
+    "baseline_printed": 106,
+    "candidate_printed": 105,
+    "removed_private_controller": {
+      "command_id_bits": 12,
+      "source_upper_bits": 64,
+      "descriptor_trim": 1
+    },
+    "remaining": {
+      "public_engine_command_id_printed": 12,
+      "public_engine_descriptor_tail_printed": 88,
+      "fp32_dsp_absorption_trim": 2,
+      "ooc_drc": 2,
+      "parallel_synthesis_informational": 1,
+      "hd_clk_src": 0
+    },
+    "message_limit_note": "Synth 8-7129 is limited after 100 prints. Removing private warnings exposes more of the already-unused public descriptor tail, so raw warning totals do not measure semantic cleanup."
+  },
+  "constraint_note": "The asynchronous reset_n port is intentionally excluded from the data input-delay set, leaving one check_timing no_input_delay entry. This OOC result is not full-interface or full-core timing closure.",
+  "decision": "positive_area_with_100mhz_ooc_timing_met",
+  "integration_note": "The candidate remains above the 5000-LUT Complex budget and requires further structural optimization plus final full-core synthesis. Packed-INT4 storage ABI changes are outside this commit."
+}
