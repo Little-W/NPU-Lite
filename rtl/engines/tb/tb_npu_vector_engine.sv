@@ -574,6 +574,49 @@ module tb_npu_vector_engine #(
              $signed(l1.mem['h140]), $signed(l1.mem['h141]),
              $signed(l1.mem['h142]), $signed(l1.mem['h143]));
 
+    // A signed 33-bit intermediate is the exact range required by 32-bit
+    // add/sub.  Exercise both extremes before narrowing that datapath.
+    put_s32('h1800, 32'sh7fff_ffff);
+    put_s32('h1804, 32'sh8000_0000);
+    put_s32('h1808, 32'sh7fff_ffff);
+    put_s32('h180c, 32'sh8000_0000);
+    put_s32('h1820, 32'sd1);
+    put_s32('h1824, -32'sd1);
+    put_s32('h1828, 32'sh7fff_ffff);
+    put_s32('h182c, 32'sh8000_0000);
+    desc = '0;
+    opcode = NPU_VECTOR_ADD;
+    put8('h00, 8'h01);
+    put8('h01, 8'h03);
+    put16('h02, 16'd192);
+    put64('h08, 64'h1800);
+    put64('h10, 64'h1820);
+    put64('h20, 64'h1840);
+    put32('h38, 32'h0000_008a);
+    put32('h40, 32'd1);
+    put32('h44, 32'd4);
+    put32('h48, 32'd4);
+    put32('h50, 32'd4);
+    put32('h54, 32'd16);
+    put32('h58, 32'd4);
+    put32('h5c, 32'd16);
+    put32('h68, 32'd4);
+    put32('h6c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (read_s32('h1840) != 32'sh7fff_ffff ||
+        read_s32('h1844) != 32'sh8000_0000 ||
+        read_s32('h1848) != 32'sh7fff_ffff ||
+        read_s32('h184c) != 32'sh8000_0000)
+      $fatal(1, "vector INT32 saturating ADD extremes mismatch");
+
+    put8('h7a, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (read_s32('h1840) != 32'sh8000_0000 ||
+        read_s32('h1844) != 32'sh7fff_ffff ||
+        read_s32('h1848) != -32'sd2 ||
+        read_s32('h184c) != 32'sd0)
+      $fatal(1, "vector INT32 wrapping ADD extremes mismatch");
+
     desc['h38 * 8 + 8 +: 2] = 2'd1;
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
