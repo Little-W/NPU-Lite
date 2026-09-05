@@ -302,6 +302,25 @@ module tb_npu_vector_engine #(
     end
   endtask
 
+  task automatic put_s4(
+    input logic [19:0] base_address,
+    input logic [20:0] element_index,
+    input logic signed [3:0] value
+  );
+    logic [19:0] byte_address;
+    logic [3:0] nibble_value;
+    begin
+      byte_address = base_address + element_index[20:1];
+      nibble_value = value;
+      if (element_index[0])
+        l1.mem[byte_address] =
+          (l1.mem[byte_address] & 8'h0f) | {nibble_value, 4'd0};
+      else
+        l1.mem[byte_address] =
+          (l1.mem[byte_address] & 8'hf0) | {4'd0, nibble_value};
+    end
+  endtask
+
   task automatic setup_int8_vector_task(
     input logic [7:0] task_opcode,
     input logic [63:0] dst_address,
@@ -365,6 +384,7 @@ module tb_npu_vector_engine #(
     input logic [1:0] dtype
   );
     case (dtype)
+      NPU_DTYPE_INT4:  return 32'd1;
       NPU_DTYPE_INT8:  return 32'd1;
       NPU_DTYPE_INT16: return 32'd2;
       NPU_DTYPE_INT32: return 32'd4;
@@ -377,6 +397,7 @@ module tb_npu_vector_engine #(
     input logic [1:0] dtype
   );
     case (dtype)
+      NPU_DTYPE_INT4:  return (element_count + 1) >> 1;
       NPU_DTYPE_INT8:  return element_count;
       NPU_DTYPE_INT16: return element_count << 1;
       NPU_DTYPE_INT32: return element_count << 2;
@@ -568,16 +589,101 @@ module tb_npu_vector_engine #(
     put32('h40, 32'd1);
     put32('h44, 32'd5);
     put32('h48, 32'd5);
-    put32('h50, 32'd0);
+    put32('h50, 32'd1);
     put32('h54, 32'd3);
-    put32('h58, 32'd0);
+    put32('h58, 32'd1);
     put32('h5c, 32'd3);
-    put32('h68, 32'd0);
+    put32('h68, 32'd1);
     put32('h6c, 32'd3);
     put8('h7a, 8'd0);
-    submit_and_expect(NPU_STATUS_BAD_DESC);
+    l1.mem['h200] = 8'h87;
+    l1.mem['h201] = 8'h87;
+    l1.mem['h202] = 8'h05;
+    l1.mem['h220] = 8'h87;
+    l1.mem['h221] = 8'hf1;
+    l1.mem['h222] = 8'h05;
+    l1.mem['h240] = 8'ha5;
+    l1.mem['h241] = 8'ha5;
+    l1.mem['h242] = 8'ha5;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (l1.mem['h240] != 8'h87 ||
+        l1.mem['h241] != 8'h87 ||
+        l1.mem['h242] != 8'h07)
+      $fatal(1, "packed INT4 ADD mismatch: %02x %02x %02x",
+             l1.mem['h240], l1.mem['h241], l1.mem['h242]);
+
+    put8('h7a, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (l1.mem['h240] != 8'h0e ||
+        l1.mem['h241] != 8'h78 ||
+        l1.mem['h242] != 8'h0a)
+      $fatal(1, "packed INT4 wrap mismatch: %02x %02x %02x",
+             l1.mem['h240], l1.mem['h241], l1.mem['h242]);
+
+    // Packed INT4 resets to the low nibble at every row.  The final row may
+    // use valid_length < length, and an odd tail always clears its pad nibble.
+    put32('h40, 32'd2);
+    put32('h44, 32'd3);
+    put32('h48, 32'd1);
+    put32('h54, 32'd2);
+    put32('h5c, 32'd2);
+    put32('h6c, 32'd2);
+    put8('h7a, 8'd0);
+    l1.mem['h200] = 8'h78;
+    l1.mem['h201] = 8'h0f;
+    l1.mem['h202] = 8'ha3;
+    l1.mem['h220] = 8'h11;
+    l1.mem['h221] = 8'h0e;
+    l1.mem['h222] = 8'hbb;
+    l1.mem['h240] = 8'ha5;
+    l1.mem['h241] = 8'ha5;
+    l1.mem['h242] = 8'ha5;
+    l1.mem['h243] = 8'ha5;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4 ||
+        l1.mem['h240] != 8'h79 ||
+        l1.mem['h241] != 8'h0d ||
+        l1.mem['h242] != 8'h0e ||
+        l1.mem['h243] != 8'ha5)
+      $fatal(1,
+        "packed INT4 multirow/tail mismatch progress=%0d data=%02x %02x %02x %02x",
+        done_progress, l1.mem['h240], l1.mem['h241],
+        l1.mem['h242], l1.mem['h243]);
+
+    // A masked keep writes the two nibbles atomically after the high element.
+    // This checks that a kept low nibble can share a byte with a computed high.
+    put64('h08, 64'h1400);
+    put64('h10, 64'h1420);
+    put64('h20, 64'h1440);
+    put64('h28, 64'h1460);
+    put32('h40, 32'd1);
+    put32('h44, 32'd4);
+    put32('h48, 32'd4);
+    put32('h4c, 32'd3);
+    put32('h54, 32'd2);
+    put32('h5c, 32'd2);
+    put32('h6c, 32'd2);
+    put8('h7b, 8'd1);
+    put32('h90, 32'd1);
+    put32('h94, 32'd4);
+    l1.mem['h1400] = 8'h43;
+    l1.mem['h1401] = 8'hde;
+    l1.mem['h1420] = 8'h11;
+    l1.mem['h1421] = 8'h11;
+    l1.mem['h1440] = 8'h12;
+    l1.mem['h1441] = 8'hc7;
+    l1.mem['h1460] = 8'd0;
+    l1.mem['h1461] = 8'd1;
+    l1.mem['h1462] = 8'd0;
+    l1.mem['h1463] = 8'd1;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4 ||
+        l1.mem['h1440] != 8'h52 ||
+        l1.mem['h1441] != 8'he7)
+      $fatal(1, "packed INT4 masked keep mismatch");
 
     put32('h38, 32'h0000_0045);
+    put8('h7a, 8'd0);
     put8('h7c, 8'd1);
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
@@ -894,6 +1000,57 @@ module tb_npu_vector_engine #(
         read_s32('h848) != -32'sd70200 ||
         read_s32('h84c) != 32'sd65534)
       $fatal(1, "INT16 MUL mismatch");
+
+    for (integer lane = 0; lane < 16; lane++) begin
+      put_s4('h1300, lane[20:0], 4'(lane - 8));
+      put_s4('h1320, lane[20:0], 4'((lane % 5) - 2));
+    end
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h1300, 64'h1320, 64'd0, 64'h1340,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+      32'd16, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (pe_request_count - pe_request_before !=
+        (FAST_MUL_ENABLE ? 1 : 16))
+      $fatal(1, "packed INT4 MUL request count mismatch");
+    for (integer lane = 0; lane < 16; lane++) begin
+      if (read_s32('h1340 + lane * 4) !=
+          (lane - 8) * ((lane % 5) - 2))
+        $fatal(1, "packed INT4 MUL lane %0d mismatch", lane);
+    end
+
+    // Seventeen elements force one full 64-bit packed beat plus one odd tail.
+    // The high padding nibble in each source tail must not become an output.
+    for (integer byte_index = 0; byte_index < 16; byte_index++) begin
+      l1.mem['h1500 + byte_index] = 8'd0;
+      l1.mem['h1520 + byte_index] = 8'd0;
+    end
+    for (integer lane = 0; lane < 17; lane++) begin
+      put_s4('h1500, lane[20:0], 4'((lane % 8) - 4));
+      put_s4('h1520, lane[20:0], 4'((lane % 3) - 1));
+    end
+    l1.mem['h1508][7:4] = 4'h7;
+    l1.mem['h1528][7:4] = 4'h8;
+    setup_pe_mul_task(
+      NPU_VECTOR_MUL,
+      64'h1500, 64'h1520, 64'd0, 64'h1540,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4,
+      32'd17, 32'd0, 32'sd0, 32'sd0
+    );
+    pe_request_before = pe_request_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 17 ||
+        pe_request_count - pe_request_before !=
+        (FAST_MUL_ENABLE ? 2 : 17))
+      $fatal(1, "packed INT4 partial-beat accounting mismatch");
+    for (integer lane = 0; lane < 17; lane++) begin
+      if (read_s32('h1540 + lane * 4) !=
+          ((lane % 8) - 4) * ((lane % 3) - 1))
+        $fatal(1, "packed INT4 partial-beat lane %0d mismatch", lane);
+    end
 
     for (integer lane = 0; lane < 8; lane++) begin
       l1.mem['h880 + lane] = 8'(lane + 1);

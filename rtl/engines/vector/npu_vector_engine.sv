@@ -83,6 +83,11 @@ module npu_vector_engine #(
   logic [2:0]    dp_src2_byte_offset;
   logic [2:0]    dp_dst_byte_offset;
   logic [2:0]    dp_mask_byte_offset;
+  logic          dp_src0_nibble_high;
+  logic          dp_src1_nibble_high;
+  logic          dp_src2_nibble_high;
+  logic          dp_dst_nibble_high;
+  logic          dp_int4_capture_low;
   logic [7:0]    dp_mask_rsp_byte;
   logic          dp_exec_valid;
   logic          dp_exec_fault;
@@ -156,7 +161,12 @@ module npu_vector_engine #(
     .dp_src1_byte_offset_o(dp_src1_byte_offset),
     .dp_src2_byte_offset_o(dp_src2_byte_offset),
     .dp_dst_byte_offset_o(dp_dst_byte_offset),
-    .dp_mask_byte_offset_o(dp_mask_byte_offset)
+    .dp_mask_byte_offset_o(dp_mask_byte_offset),
+    .dp_src0_nibble_high_o(dp_src0_nibble_high),
+    .dp_src1_nibble_high_o(dp_src1_nibble_high),
+    .dp_src2_nibble_high_o(dp_src2_nibble_high),
+    .dp_dst_nibble_high_o(dp_dst_nibble_high),
+    .dp_int4_capture_low_o(dp_int4_capture_low)
   );
 
   npu_vector_datapath u_datapath (
@@ -191,6 +201,11 @@ module npu_vector_engine #(
     .src2_byte_offset_i(dp_src2_byte_offset),
     .dst_byte_offset_i(dp_dst_byte_offset),
     .mask_byte_offset_i(dp_mask_byte_offset),
+    .src0_nibble_high_i(dp_src0_nibble_high),
+    .src1_nibble_high_i(dp_src1_nibble_high),
+    .src2_nibble_high_i(dp_src2_nibble_high),
+    .dst_nibble_high_i(dp_dst_nibble_high),
+    .int4_capture_low_i(dp_int4_capture_low),
     .mask_rsp_byte_o(dp_mask_rsp_byte),
     .exec_valid_o(dp_exec_valid),
     .exec_fault_o(dp_exec_fault),

@@ -131,6 +131,16 @@ Direct 广播阵列按上述 lane 数扩展逻辑 N 维：INT4 为 16×64、INT8
 
 单 PE OOC 只用于比较单 PE 实现。按旧无 DSP 603 LUT 和 256 个 PE 线性估算约为 154,368 LUT；这不是数学下限，实际整阵列会因共享控制、DSP 映射和跨层优化而变化。现有结果没有证明 45,000 LUT 全核目标可达，不能把 PE 共享和外围压缩的预计收益提前计入；后续必须用真实 16×16 自动映射阵列和全核综合复核。
 
+### 2026-09-06：恢复 Vector packed INT4 RTL 功能基线
+
+本提交恢复 Vector Engine 和真实共享 MAC 的 packed INT4 数据通路，只建立后续面积 A/B 综合所需的功能基线，**不计为面积正向优化**。Vector 的 INT4 存储与地址语义为：一个字节存放两个有符号 INT4 逻辑元素，偶数元素位于低半字节，奇数元素位于高半字节；奇数个元素的最后一个字节把未使用的高半字节填零。描述符中的 INT4 element stride 表示相邻 packed 字节存储单元之间的字节跨度，连续存储取 1；同一字节内的低、高半字节由逻辑元素下标选择，行跨度按 `ceil(logical_length / 2)` 字节计算。广播 INT4 标量使用低半字节，mask 仍按逻辑元素逐字节存放。输出端在同一字节的两个结果之间保留低半字节，待高半字节产生后合并写回；奇数尾直接写 `{4'b0, low_nibble}`，不需要真半字节寻址或字节级读改写。
+
+64-bit Vector MUL 快速通路现在每次请求处理 16 对 packed INT4，响应返回 16 个 signed 32-bit 乘积；INT8 和 INT16 仍分别处理 8/4 个逻辑元素。共享 MAC 每个 4×4 group 使用同一组 16 个物理 4×4 基乘法器：INT4 直接形成 16 个乘积，INT8 把每四个 4×4 结果重组为一个 8×8 乘积，INT16 再把四个 8×8 部分积重组为一个 16×16 乘积。共享阵列的固定请求到响应延迟仍为 3 拍，INT8/INT16 原有请求数、结果顺序和背压语义不变。
+
+功能验证覆盖了低/高半字节选择、跨字节地址推进、5/17 元素奇数尾、两行奇数长度、同字节 mask 合并、饱和/回绕、L1 与 PE 响应背压，以及 INT8/INT16 旧用例。独立 Vector fast/serial 回归分别通过，PE 请求数为 54/98；8×8、16×16 和 8×16 shared-MAC 的逐拍固定延迟 scoreboard 通过，其中随机 8×8 用例完成 341 个请求；真实 `npu_matrix_vector_engine` 联调通过 Vector→arbiter→16×16 shared PE→response→L1 完整路径，报告 `cycles=553`、Matrix/Vector grants 为 `32/17`。Vector 与 shared-MAC 修改文件的 Verilator lint 无 warning/error；context 联调只保留 Matrix 文件中既有的 `window_close_i` 未使用告警。
+
+compiler 的 packed INT4 存储 ABI、pack/unpack、stride、odd-tail、模型 artifact 与 driver 一致性将在单独提交中完成；当前记录不宣称编译器已经能生成该格式，也不采用主工作区中曾出现的一元素一字节临时实现。完成本功能提交后，以同一提交作为完整 `npu_vector_engine` 严格 OOC 基线，再根据综合网表层次选择面积候选。
+
 ## 方案与证据口径更新
 
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。

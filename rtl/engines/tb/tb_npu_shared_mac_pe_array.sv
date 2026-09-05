@@ -85,6 +85,7 @@ module tb_npu_shared_mac_pe_array;
     input logic [1:0] dtype_b
   );
     return
+      (dtype_a == NPU_DTYPE_INT4 && dtype_b == NPU_DTYPE_INT4) ||
       (dtype_a == NPU_DTYPE_INT16 && dtype_b == NPU_DTYPE_INT16) ||
       (dtype_a == NPU_DTYPE_INT8 && dtype_b == NPU_DTYPE_INT8);
   endfunction
@@ -93,6 +94,7 @@ module tb_npu_shared_mac_pe_array;
     input logic [1:0] dtype
   );
     case (dtype)
+      NPU_DTYPE_INT4:  return 4;
       NPU_DTYPE_INT16: return 1;
       NPU_DTYPE_INT8:  return 2;
       default:         return 0;
@@ -108,6 +110,8 @@ module tb_npu_shared_mac_pe_array;
     if (!elementwise)
       return |group_enable;
     case ({dtype_a, dtype_b})
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        return group_enable[0] && !(|group_enable[3:1]);
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
         return |group_enable;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
@@ -127,6 +131,15 @@ module tb_npu_shared_mac_pe_array;
       packed_word = 64'd0;
       random_state = 32'(seed) ^ 32'h6d2b_79f5;
       case (dtype)
+        NPU_DTYPE_INT4: begin
+          for (integer lane = 0; lane < 16; lane++) begin
+            random_state =
+              random_state * 32'd1_664_525 +
+              32'd1_013_904_223;
+            packed_word[lane * 4 +: 4] = random_state[3:0];
+          end
+          packed_word[3:0] = seed[0] ? 4'h8 : 4'h7;
+        end
         NPU_DTYPE_INT16: begin
           for (integer lane = 0; lane < 4; lane++) begin
             random_state =
@@ -161,6 +174,11 @@ module tb_npu_shared_mac_pe_array;
     input integer lane
   );
     case (dtype)
+      NPU_DTYPE_INT4:
+        return $signed({
+          {28{packed_word[lane * 4 + 3]}},
+          packed_word[lane * 4 +: 4]
+        });
       NPU_DTYPE_INT16:
         return $signed({
           {16{packed_word[lane * 16 + 15]}},
@@ -251,6 +269,10 @@ module tb_npu_shared_mac_pe_array;
               for (integer k = 0; k < k_lanes; k++)
                 dot_sum += product[column * k_lanes + k];
               case (dtype_b)
+                NPU_DTYPE_INT4:
+                  expected_dot[request_count][
+                    group * 64 + column * 16 +: 16
+                  ] = dot_sum[15:0];
                 NPU_DTYPE_INT16:
                   expected_dot[request_count][
                     group * 64 +: 64
@@ -270,6 +292,22 @@ module tb_npu_shared_mac_pe_array;
           expected_pair_valid[request_count] &&
           !expected_error[request_count]) begin
         case ({dtype_a, dtype_b})
+          {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
+            word_a = operand_a[0 * 64 +: 64];
+            word_b = operand_b[0 * 64 +: 64];
+            if (group_enable[0]) begin
+              for (integer lane = 0; lane < 16; lane++) begin
+                dot_sum =
+                  packed_element(word_a, dtype_a, lane) *
+                  packed_element(word_b, dtype_b, lane);
+                expected_elements[request_count][
+                  lane * 32 +: 32
+                ] = dot_sum[31:0];
+              end
+              expected_element_count[request_count] = 5'd16;
+            end
+          end
+
           {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
             for (integer group = 0; group < 4; group++) begin
               word_a = operand_a[group * 64 +: 64];
@@ -545,7 +583,7 @@ module tb_npu_shared_mac_pe_array;
     directed_operand_b[63:0] = 64'h78f1_2e3d_4c5b_6a09;
     issue_request_with_operands(
       12'h812, 1'b1,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, 4'b0001,
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4, 4'b0001,
       directed_operand_a, directed_operand_b
     );
 
@@ -563,7 +601,7 @@ module tb_npu_shared_mac_pe_array;
     );
     issue_request(
       12'h102, 1'b0,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, 4'b1011, 16
+      NPU_DTYPE_INT32, NPU_DTYPE_INT32, 4'b1011, 16
     );
     issue_request(
       12'h802, 1'b1,
@@ -571,15 +609,15 @@ module tb_npu_shared_mac_pe_array;
     );
     issue_request(
       12'h103, 1'b0,
-      NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, 4'b1111, 32
+      NPU_DTYPE_INT8, NPU_DTYPE_INT32, 4'b1111, 32
     );
     issue_request(
       12'h803, 1'b1,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_INT8, 4'b0001, 40
+      NPU_DTYPE_INT32, NPU_DTYPE_INT8, 4'b0001, 40
     );
     issue_request(
       12'h804, 1'b1,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, 4'b0001, 48
+      NPU_DTYPE_INT32, NPU_DTYPE_INT32, 4'b0001, 48
     );
     issue_request(
       12'h104, 1'b0,
@@ -587,11 +625,11 @@ module tb_npu_shared_mac_pe_array;
     );
     issue_request(
       12'h805, 1'b1,
-      NPU_DTYPE_INT8, NPU_DTYPE_RESERVED, 4'b0001, 64
+      NPU_DTYPE_INT8, NPU_DTYPE_INT32, 4'b0001, 64
     );
     issue_request(
       12'h105, 1'b0,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_INT8, 4'b1110, 72
+      NPU_DTYPE_INT32, NPU_DTYPE_INT8, 4'b1110, 72
     );
     issue_request(
       12'h806, 1'b1,
@@ -603,7 +641,7 @@ module tb_npu_shared_mac_pe_array;
     );
     issue_request(
       12'h807, 1'b1,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, 4'b0000, 96
+      NPU_DTYPE_INT32, NPU_DTYPE_INT32, 4'b0000, 96
     );
     issue_request(
       12'h808, 1'b1,
@@ -619,7 +657,7 @@ module tb_npu_shared_mac_pe_array;
     );
     issue_request(
       12'h80b, 1'b1,
-      NPU_DTYPE_RESERVED, NPU_DTYPE_RESERVED, 4'b0010, 128
+      NPU_DTYPE_INT4, NPU_DTYPE_INT4, 4'b0010, 128
     );
     insert_bubbles(3);
 
@@ -640,15 +678,15 @@ module tb_npu_shared_mac_pe_array;
           random_dtype_b = NPU_DTYPE_INT8;
         end
         3'd2: begin
-          random_dtype_a = NPU_DTYPE_RESERVED;
-          random_dtype_b = NPU_DTYPE_RESERVED;
+          random_dtype_a = NPU_DTYPE_INT4;
+          random_dtype_b = NPU_DTYPE_INT4;
         end
         3'd3: begin
           random_dtype_a = NPU_DTYPE_INT8;
-          random_dtype_b = NPU_DTYPE_RESERVED;
+          random_dtype_b = NPU_DTYPE_INT32;
         end
         3'd4: begin
-          random_dtype_a = NPU_DTYPE_RESERVED;
+          random_dtype_a = NPU_DTYPE_INT32;
           random_dtype_b = NPU_DTYPE_INT8;
         end
         3'd5: begin
@@ -657,7 +695,7 @@ module tb_npu_shared_mac_pe_array;
         end
         3'd6: begin
           random_dtype_a = NPU_DTYPE_INT16;
-          random_dtype_b = NPU_DTYPE_RESERVED;
+          random_dtype_b = NPU_DTYPE_INT32;
         end
         default: begin
           random_dtype_a = NPU_DTYPE_INT8;
@@ -668,6 +706,9 @@ module tb_npu_shared_mac_pe_array;
       random_group_enable = random_state[7:4];
       if (random_elementwise) begin
         case ({random_dtype_a, random_dtype_b})
+          {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+            random_group_enable =
+              random_state[9] ? 4'b0010 : 4'b0001;
           {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
             random_group_enable =
               random_state[7:4] == 4'd0

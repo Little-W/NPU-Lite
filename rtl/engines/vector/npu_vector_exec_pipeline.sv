@@ -38,6 +38,10 @@ module npu_vector_exec_pipeline (
 
   always_comb begin
     case (stage0_dst_dtype_q)
+      NPU_DTYPE_INT4: begin
+        minimum_s0 = -48'sd8;
+        maximum_s0 = 48'sd7;
+      end
       NPU_DTYPE_INT8: begin
         minimum_s0 = -48'sd128;
         maximum_s0 = 48'sd127;
@@ -106,6 +110,8 @@ module npu_vector_exec_pipeline (
     fault_s0 = overflow_s0 && stage0_overflow_mode_q == 2'd1;
     if (stage0_overflow_mode_q == 2'd2) begin
       case (stage0_dst_dtype_q)
+        NPU_DTYPE_INT4:
+          result_s0 = {{28{arithmetic_s0[3]}}, arithmetic_s0[3:0]};
         NPU_DTYPE_INT8:
           result_s0 = {{24{arithmetic_s0[7]}}, arithmetic_s0[7:0]};
         NPU_DTYPE_INT16:

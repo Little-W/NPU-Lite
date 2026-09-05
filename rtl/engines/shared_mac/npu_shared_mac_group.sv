@@ -27,7 +27,7 @@ module npu_shared_mac_group #(
   logic         product_valid;
   logic [1:0]   product_dtype_a;
   logic [1:0]   product_dtype_b;
-  logic [63:0] base_products;
+  logic [127:0] base_products;
 
   logic         logical_valid;
   logic [1:0]   logical_dtype_a;

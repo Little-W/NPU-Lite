@@ -28,6 +28,11 @@ module npu_shared_mac_vector_product_pack #(
     product_count_comb = 5'd0;
 
     case ({dtype_a_i, dtype_b_i})
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
+        pair_valid_comb = 1'b1;
+        product_count_comb = 5'd16;
+      end
+
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
         pair_valid_comb = 1'b1;
         product_count_comb = 5'd1;

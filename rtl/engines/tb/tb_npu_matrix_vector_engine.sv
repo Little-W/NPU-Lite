@@ -264,6 +264,30 @@ module tb_npu_matrix_vector_engine;
     end
   endfunction
 
+  function automatic logic [2047:0] build_vector_int4_mul_desc;
+    logic [2047:0] value;
+    begin
+      value = '0;
+      value[8'h00 * 8 +: 8] = 8'h01;
+      value[8'h01 * 8 +: 8] = 8'h03;
+      value[8'h02 * 8 +: 16] = 16'd192;
+      value[8'h08 * 8 +: 64] = 64'h900;
+      value[8'h10 * 8 +: 64] = 64'h920;
+      value[8'h20 * 8 +: 64] = 64'h940;
+      value[8'h38 * 8 +: 32] = 32'h0000_00a0;
+      value[8'h40 * 8 +: 32] = 32'd1;
+      value[8'h44 * 8 +: 32] = 32'd16;
+      value[8'h48 * 8 +: 32] = 32'd16;
+      value[8'h50 * 8 +: 32] = 32'd1;
+      value[8'h54 * 8 +: 32] = 32'd8;
+      value[8'h58 * 8 +: 32] = 32'd1;
+      value[8'h5c * 8 +: 32] = 32'd8;
+      value[8'h68 * 8 +: 32] = 32'd4;
+      value[8'h6c * 8 +: 32] = 32'd64;
+      build_vector_int4_mul_desc = value;
+    end
+  endfunction
+
   function automatic logic signed [31:0] read_i32(
     input integer address
   );
@@ -515,6 +539,46 @@ module tb_npu_matrix_vector_engine;
         read_i32('h480),
         read_i32('h484)
       );
+
+    // Exercise the complete Vector -> arbiter -> shared PE -> Vector return
+    // route with sixteen packed signed INT4 products in one PE request.
+    for (integer lane = 0; lane < 16; lane++) begin
+      if (lane[0]) begin
+        l1.mem['h900 + lane / 2][7:4] = 4'(lane - 8);
+        l1.mem['h920 + lane / 2][7:4] = 4'((lane % 5) - 2);
+      end else begin
+        l1.mem['h900 + lane / 2][3:0] = 4'(lane - 8);
+        l1.mem['h920 + lane / 2][3:0] = 4'((lane % 5) - 2);
+      end
+    end
+    vector_opcode = NPU_VECTOR_MUL;
+    vector_command_id = 12'h203;
+    vector_desc = build_vector_int4_mul_desc();
+    timeout = 0;
+    while (!vector_task_ready && timeout < 100) begin
+      @(posedge clk);
+      timeout++;
+    end
+    if (!vector_task_ready)
+      $fatal(1, "Packed INT4 Vector controller did not return ready");
+    @(negedge clk);
+    vector_task_valid = 1'b1;
+    @(negedge clk);
+    vector_task_valid = 1'b0;
+    timeout = 0;
+    while (vector_done_count < 3 && timeout < 2000) begin
+      @(posedge clk);
+      timeout++;
+    end
+    if (vector_done_count != 3 ||
+        vector_last_status != NPU_STATUS_SUCCESS ||
+        vector_last_progress != 16)
+      $fatal(1, "Packed INT4 Vector context completion mismatch");
+    for (integer lane = 0; lane < 16; lane++) begin
+      if (read_i32('h940 + lane * 4) !=
+          (lane - 8) * ((lane % 5) - 2))
+        $fatal(1, "Packed INT4 Vector context lane %0d mismatch", lane);
+    end
     if (protocol_error)
       $fatal(1, "merged memory path protocol error");
     if (l1_outstanding != 0)

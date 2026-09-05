@@ -17,83 +17,44 @@ module npu_vector_packed_mul (
 
   import npu_engine_pkg::*;
 
-  logic signed [15:0] mul_a [0:3];
-  logic signed [15:0] mul_b [0:3];
-  (* use_dsp = "yes" *) logic signed [31:0] product [0:3];
-  logic signed [31:0] product_q [0:3];
+  logic signed [31:0] product_comb [0:15];
+  logic signed [31:0] product_q [0:15];
   logic [1:0] dtype_q;
   logic [1:0] group_q;
   logic valid_q;
   logic request_supported;
 
   always_comb begin
-    for (integer lane = 0; lane < 4; lane++) begin
-      mul_a[lane] = 16'sd0;
-      mul_b[lane] = 16'sd0;
-    end
+    for (integer lane = 0; lane < 16; lane++)
+      product_comb[lane] = 32'sd0;
 
     case (dtype_i)
+      NPU_DTYPE_INT4: begin
+        for (integer lane = 0; lane < 16; lane++)
+          product_comb[lane] =
+            $signed(src0_beat_i[lane * 4 +: 4]) *
+            $signed(src1_beat_i[lane * 4 +: 4]);
+      end
+
       NPU_DTYPE_INT8: begin
-        case (group_i)
-          2'd0: begin
-            for (integer lane = 0; lane < 4; lane++) begin
-              mul_a[lane] = $signed({
-                {8{src0_beat_i[lane * 8 + 7]}},
-                src0_beat_i[lane * 8 +: 8]
-              });
-              mul_b[lane] = $signed({
-                {8{src1_beat_i[lane * 8 + 7]}},
-                src1_beat_i[lane * 8 +: 8]
-              });
-            end
-          end
-          2'd1: begin
-            for (integer lane = 0; lane < 4; lane++) begin
-              mul_a[lane] = $signed({
-                {8{src0_beat_i[32 + lane * 8 + 7]}},
-                src0_beat_i[32 + lane * 8 +: 8]
-              });
-              mul_b[lane] = $signed({
-                {8{src1_beat_i[32 + lane * 8 + 7]}},
-                src1_beat_i[32 + lane * 8 +: 8]
-              });
-            end
-          end
-          default: begin end
-        endcase
+        for (integer lane = 0; lane < 4; lane++)
+          product_comb[lane] =
+            $signed(src0_beat_i[group_i * 32 + lane * 8 +: 8]) *
+            $signed(src1_beat_i[group_i * 32 + lane * 8 +: 8]);
       end
 
       NPU_DTYPE_INT16: begin
-        case (group_i)
-          2'd0: begin
-            mul_a[0] = $signed(src0_beat_i[15:0]);
-            mul_b[0] = $signed(src1_beat_i[15:0]);
-          end
-          2'd1: begin
-            mul_a[0] = $signed(src0_beat_i[31:16]);
-            mul_b[0] = $signed(src1_beat_i[31:16]);
-          end
-          2'd2: begin
-            mul_a[0] = $signed(src0_beat_i[47:32]);
-            mul_b[0] = $signed(src1_beat_i[47:32]);
-          end
-          default: begin
-            mul_a[0] = $signed(src0_beat_i[63:48]);
-            mul_b[0] = $signed(src1_beat_i[63:48]);
-          end
-        endcase
+        product_comb[0] =
+          $signed(src0_beat_i[group_i * 16 +: 16]) *
+          $signed(src1_beat_i[group_i * 16 +: 16]);
       end
+
       default: begin end
     endcase
   end
 
-  generate
-    for (genvar lane = 0; lane < 4; lane++) begin : gen_product
-      always_comb product[lane] = mul_a[lane] * mul_b[lane];
-    end
-  endgenerate
-
   assign request_supported =
+    (dtype_i == NPU_DTYPE_INT4 && group_i == 0) ||
     (dtype_i == NPU_DTYPE_INT8 && group_i < 2) ||
     dtype_i == NPU_DTYPE_INT16;
 
@@ -106,8 +67,8 @@ module npu_vector_packed_mul (
 
   always_ff @(posedge clk_i) begin
     if (req_valid_i && request_supported) begin
-      for (integer lane = 0; lane < 4; lane++)
-        product_q[lane] <= product[lane];
+      for (integer lane = 0; lane < 16; lane++)
+        product_q[lane] <= product_comb[lane];
       dtype_q <= dtype_i;
       group_q <= group_i;
     end
@@ -118,16 +79,23 @@ module npu_vector_packed_mul (
     rsp_dtype_o = dtype_q;
     rsp_group_o = group_q;
     rsp_products_o = 512'd0;
-    if (dtype_q == NPU_DTYPE_INT8) begin
-      rsp_count_o = 5'd4;
-      for (integer lane = 0; lane < 4; lane++)
-        rsp_products_o[lane * 32 +: 32] = product_q[lane];
-    end else if (dtype_q == NPU_DTYPE_INT16) begin
-      rsp_count_o = 5'd1;
-      rsp_products_o[31:0] = product_q[0];
-    end else begin
-      rsp_count_o = 5'd0;
-    end
+    case (dtype_q)
+      NPU_DTYPE_INT4: begin
+        rsp_count_o = 5'd16;
+        for (integer lane = 0; lane < 16; lane++)
+          rsp_products_o[lane * 32 +: 32] = product_q[lane];
+      end
+      NPU_DTYPE_INT8: begin
+        rsp_count_o = 5'd4;
+        for (integer lane = 0; lane < 4; lane++)
+          rsp_products_o[lane * 32 +: 32] = product_q[lane];
+      end
+      NPU_DTYPE_INT16: begin
+        rsp_count_o = 5'd1;
+        rsp_products_o[31:0] = product_q[0];
+      end
+      default: rsp_count_o = 5'd0;
+    endcase
   end
 
 endmodule

@@ -22,7 +22,10 @@ module npu_shared_mac_matrix_sum_tree #(
 
   localparam integer INT8_VECTOR_PRODUCT_COUNT =
     (VECTOR_PRODUCT_LIMIT < 4) ? VECTOR_PRODUCT_LIMIT : 4;
+  localparam integer INT4_VECTOR_PRODUCT_COUNT =
+    (VECTOR_PRODUCT_LIMIT < 16) ? VECTOR_PRODUCT_LIMIT : 16;
 
+  logic signed [7:0] int4_product [0:15];
   logic signed [15:0] int8_product [0:3];
   logic signed [31:0] int16_row_product [0:3];
 
@@ -31,6 +34,8 @@ module npu_shared_mac_matrix_sum_tree #(
   logic signed [31:0] int16_product_comb;
 
   logic signed [16:0] int8_dot_comb [0:1];
+  logic signed [8:0] int4_pair_comb [0:7];
+  logic signed [9:0] int4_dot_comb [0:3];
 
   logic [2:0]  dot_lane_count_comb;
   logic [63:0] dot_contribution_comb;
@@ -41,6 +46,11 @@ module npu_shared_mac_matrix_sum_tree #(
    * balanced additions and fixed sign extension.
   */
   generate
+    for (genvar lane = 0; lane < 16; lane++) begin : g_int4_product
+      assign int4_product[lane] =
+        base_products_i[lane * 8 +: 8];
+    end
+
     for (genvar lane = 0; lane < 4; lane++) begin : g_int8_product
       assign int8_product[lane] =
         base_products_i[lane * 16 +: 16];
@@ -54,6 +64,22 @@ module npu_shared_mac_matrix_sum_tree #(
          int8_product[lane * 2 + 0]} +
         {int8_product[lane * 2 + 1][15],
          int8_product[lane * 2 + 1]};
+    end
+
+    for (genvar lane = 0; lane < 8; lane++) begin : g_int4_pair
+      assign int4_pair_comb[lane] =
+        {int4_product[lane * 2 + 0][7],
+         int4_product[lane * 2 + 0]} +
+        {int4_product[lane * 2 + 1][7],
+         int4_product[lane * 2 + 1]};
+    end
+
+    for (genvar lane = 0; lane < 4; lane++) begin : g_int4_dot
+      assign int4_dot_comb[lane] =
+        {int4_pair_comb[lane * 2 + 0][8],
+         int4_pair_comb[lane * 2 + 0]} +
+        {int4_pair_comb[lane * 2 + 1][8],
+         int4_pair_comb[lane * 2 + 1]};
     end
 
   endgenerate
@@ -71,6 +97,20 @@ module npu_shared_mac_matrix_sum_tree #(
     vector_products_comb_o = '0;
 
     case ({dtype_a_i, dtype_b_i})
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
+        dot_lane_count_comb = 3'd4;
+        for (integer lane = 0; lane < 4; lane++) begin
+          dot_contribution_comb[lane * 16 +: 16] =
+            {{6{int4_dot_comb[lane][9]}}, int4_dot_comb[lane]};
+        end
+        for (integer product = 0;
+             product < INT4_VECTOR_PRODUCT_COUNT;
+             product++) begin
+          vector_products_comb_o[product * 32 +: 32] =
+            {{24{int4_product[product][7]}}, int4_product[product]};
+        end
+      end
+
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
         dot_lane_count_comb = 3'd1;
         dot_contribution_comb =

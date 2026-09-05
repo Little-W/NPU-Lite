@@ -75,6 +75,8 @@ module npu_shared_mac_pe_array #(
     input logic [1:0] dtype_b
   );
     case ({dtype_a, dtype_b})
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        return 5'd16;
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
         return 5'd1;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
@@ -89,6 +91,8 @@ module npu_shared_mac_pe_array #(
     input logic [1:0] dtype_b
   );
     case ({dtype_a, dtype_b})
+      {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+        return 3'd4;
       {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
         return 3'd1;
       {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
@@ -107,6 +111,8 @@ module npu_shared_mac_pe_array #(
     integer low_group_limit;
     begin
       case ({dtype_a, dtype_b})
+        {NPU_DTYPE_INT4, NPU_DTYPE_INT4}:
+          low_group_limit = 1;
         {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
           low_group_limit = 4;
         {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
@@ -186,6 +192,8 @@ module npu_shared_mac_pe_array #(
     request_shape_valid =
       |group_enable_q[2] &&
       (
+        (dtype_a_q[2] == NPU_DTYPE_INT4 &&
+         dtype_b_q[2] == NPU_DTYPE_INT4) ||
         (dtype_a_q[2] == NPU_DTYPE_INT8 &&
          dtype_b_q[2] == NPU_DTYPE_INT8) ||
         (dtype_a_q[2] == NPU_DTYPE_INT16 &&
@@ -235,6 +243,13 @@ module npu_shared_mac_pe_array #(
         rsp_pair_valid_o &&
         !rsp_error_o) begin
       case ({dtype_a_q[2], dtype_b_q[2]})
+        {NPU_DTYPE_INT4, NPU_DTYPE_INT4}: begin
+          if (group_enable_q[2][0]) begin
+            rsp_elements_o = group_rsp_products[0];
+            rsp_element_count_o = 5'd16;
+          end
+        end
+
         {NPU_DTYPE_INT16, NPU_DTYPE_INT16}: begin
           for (integer group = 0;
                group < GROUP_COUNT;

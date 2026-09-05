@@ -53,7 +53,8 @@ module npu_vector_local_mul #(
     req_elementwise_i &&
     req_dtype_a_i == req_dtype_b_i &&
     req_group_enable_i == 4'b0001 &&
-    ((req_dtype_a_i == NPU_DTYPE_INT8) ||
+    ((req_dtype_a_i == NPU_DTYPE_INT4) ||
+     (req_dtype_a_i == NPU_DTYPE_INT8) ||
      (req_dtype_a_i == NPU_DTYPE_INT16));
   assign req_ready_o = issue_cooldown_q == 0;
   assign request_accept = req_valid_i && req_ready_o;
@@ -62,7 +63,9 @@ module npu_vector_local_mul #(
     packed_rsp_valid &&
     packed_rsp_dtype == dtype_a_q &&
     packed_rsp_group == 2'd0 &&
-    ((dtype_a_q == NPU_DTYPE_INT8 &&
+    ((dtype_a_q == NPU_DTYPE_INT4 &&
+      packed_rsp_count == 5'd16) ||
+     (dtype_a_q == NPU_DTYPE_INT8 &&
       packed_rsp_count == 5'd4) ||
      (dtype_a_q == NPU_DTYPE_INT16 &&
       packed_rsp_count == 5'd1));

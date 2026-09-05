@@ -62,7 +62,12 @@ module npu_vector_controller #(
   output logic [2:0]    dp_src1_byte_offset_o,
   output logic [2:0]    dp_src2_byte_offset_o,
   output logic [2:0]    dp_dst_byte_offset_o,
-  output logic [2:0]    dp_mask_byte_offset_o
+  output logic [2:0]    dp_mask_byte_offset_o,
+  output logic          dp_src0_nibble_high_o,
+  output logic          dp_src1_nibble_high_o,
+  output logic          dp_src2_nibble_high_o,
+  output logic          dp_dst_nibble_high_o,
+  output logic          dp_int4_capture_low_o
 );
 
   import npu_engine_pkg::*;
@@ -298,6 +303,8 @@ module npu_vector_controller #(
     input logic [1:0] dtype_b
   );
     return
+      (dtype_a == NPU_DTYPE_INT4 &&
+       dtype_b == NPU_DTYPE_INT4) ||
       (dtype_a == NPU_DTYPE_INT16 &&
        dtype_b == NPU_DTYPE_INT16) ||
       (dtype_a == NPU_DTYPE_INT8 &&
@@ -310,6 +317,11 @@ module npu_vector_controller #(
 
   always_comb begin
     case (src0_dtype)
+      NPU_DTYPE_INT4: begin
+        fast_elements_per_beat = 5'd16;
+        fast_expected_elem_stride = 32'd1;
+        fast_src_row_bytes = ({32'd0, length} + 64'd1) >> 1;
+      end
       NPU_DTYPE_INT8: begin
         fast_elements_per_beat = 5'd8;
         fast_expected_elem_stride = 32'd1;
@@ -345,7 +357,8 @@ module npu_vector_controller #(
     (broadcast_mode == 8'd0) &&
     (mask_mode == 8'd0) &&
     (src0_dtype == src1_dtype) &&
-    ((src0_dtype == NPU_DTYPE_INT8) ||
+    ((src0_dtype == NPU_DTYPE_INT4) ||
+     (src0_dtype == NPU_DTYPE_INT8) ||
      (src0_dtype == NPU_DTYPE_INT16)) &&
     (dst_dtype == NPU_DTYPE_INT32) &&
     (src0_elem_stride == fast_expected_elem_stride) &&
@@ -386,8 +399,10 @@ module npu_vector_controller #(
   wire fast_write_has_next_pair =
     fast_write_index_plus_two < fast_beat_element_count;
   wire fast_mul_last_group =
-    (src0_dtype == NPU_DTYPE_INT8) ?
-    fast_mul_group_q == 2'd1 : fast_mul_group_q == 2'd3;
+    (src0_dtype == NPU_DTYPE_INT4) ?
+    fast_mul_group_q == 2'd0 :
+    ((src0_dtype == NPU_DTYPE_INT8) ?
+     fast_mul_group_q == 2'd1 : fast_mul_group_q == 2'd3);
 
   wire src0_row_advance = !broadcast_mode[0];
   wire src1_row_advance = !broadcast_mode[2];
@@ -413,12 +428,20 @@ module npu_vector_controller #(
 
   always_comb begin
     src0_col_delta =
-      src0_col_advance ? {1'b0, src0_elem_stride} : 33'd0;
+      (src0_col_advance &&
+       (src0_dtype != NPU_DTYPE_INT4 || col_q[0])) ?
+      {1'b0, src0_elem_stride} : 33'd0;
     src1_col_delta =
-      src1_col_advance ? {1'b0, src1_elem_stride} : 33'd0;
+      (src1_col_advance &&
+       (src1_dtype != NPU_DTYPE_INT4 || col_q[0])) ?
+      {1'b0, src1_elem_stride} : 33'd0;
     src2_col_delta =
-      src2_col_advance ? {1'b0, src2_elem_stride} : 33'd0;
-    dst_col_delta = {1'b0, dst_elem_stride};
+      (src2_col_advance &&
+       (src2_dtype != NPU_DTYPE_INT4 || col_q[0])) ?
+      {1'b0, src2_elem_stride} : 33'd0;
+    dst_col_delta =
+      (dst_dtype != NPU_DTYPE_INT4 || col_q[0]) ?
+      {1'b0, dst_elem_stride} : 33'd0;
   end
 
   wire [32:0] next_src0_row_base =
@@ -460,6 +483,23 @@ module npu_vector_controller #(
     {15'd0, fast_dst_write_addr};
   wire vector_mul_opcode =
     opcode_q == NPU_VECTOR_MUL || opcode_q == NPU_VECTOR_FMA;
+  wire [31:0] current_row_length =
+    (row_q + 1 == rows) ? valid_length : length;
+  wire current_write_last_col = col_q + 1 >= current_row_length;
+  wire current_write_last_row = row_q + 1 >= rows;
+  wire int4_defer_low_write =
+    dst_dtype == NPU_DTYPE_INT4 && !col_q[0] &&
+    !current_write_last_col;
+  wire int4_stride_invalid =
+    (src0_dtype == NPU_DTYPE_INT4 && src0_col_advance &&
+     src0_elem_stride == 0) ||
+    (opcode_uses_src1(opcode_q) && !src1_from_scalar0 &&
+     src1_dtype == NPU_DTYPE_INT4 && src1_col_advance &&
+     src1_elem_stride == 0) ||
+    (opcode_uses_src2(opcode_q) && !src2_from_scalar1 &&
+     src2_dtype == NPU_DTYPE_INT4 && src2_col_advance &&
+     src2_elem_stride == 0) ||
+    (dst_dtype == NPU_DTYPE_INT4 && dst_elem_stride == 0);
 
   function automatic logic opcode_uses_src1(input logic [7:0] opcode);
     case (opcode)
@@ -543,6 +583,15 @@ module npu_vector_controller #(
     dp_src2_byte_offset_o = element_src2_addr_q[2:0];
     dp_dst_byte_offset_o = element_dst_addr_q[2:0];
     dp_mask_byte_offset_o = element_mask_addr_q[2:0];
+    dp_src0_nibble_high_o =
+      src0_dtype == NPU_DTYPE_INT4 && src0_col_advance && col_q[0];
+    dp_src1_nibble_high_o =
+      src1_dtype == NPU_DTYPE_INT4 && src1_col_advance && col_q[0];
+    dp_src2_nibble_high_o =
+      src2_dtype == NPU_DTYPE_INT4 && src2_col_advance && col_q[0];
+    dp_dst_nibble_high_o =
+      dst_dtype == NPU_DTYPE_INT4 && col_q[0];
+    dp_int4_capture_low_o = 1'b0;
 
     case (state_q)
       ST_MASK_REQ: begin
@@ -582,9 +631,13 @@ module npu_vector_controller #(
         l1_req_addr_o = {element_dst_addr_q[19:3], 3'b000};
       end
       ST_WRITE_REQ: begin
-        l1_req_valid_o = element_dst_addr_valid_q;
-        l1_req_write_o = 1'b1;
-        l1_req_addr_o = {element_dst_addr_q[19:3], 3'b000};
+        if (int4_defer_low_write) begin
+          dp_int4_capture_low_o = 1'b1;
+        end else begin
+          l1_req_valid_o = element_dst_addr_valid_q;
+          l1_req_write_o = 1'b1;
+          l1_req_addr_o = {element_dst_addr_q[19:3], 3'b000};
+        end
       end
       ST_MASK_RSP,
       ST_SRC0_RSP,
@@ -711,6 +764,8 @@ module npu_vector_controller #(
                    (valid_length == 0 || valid_length > length))
             fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
           else if (reserved_bytes_nonzero_q)
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (int4_stride_invalid)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (src0_base_high_q || dst_base_high_q ||
                    (opcode_uses_src1(opcode_q) && !src1_from_scalar0 &&
@@ -1124,11 +1179,18 @@ module npu_vector_controller #(
             fail_task(
               NPU_STATUS_ADDR_FAULT, dst_fault_addr
             );
+          else if (int4_defer_low_write) begin
+            col_q <= col_q + 1;
+            element_src0_addr_q <= next_src0_col_addr;
+            element_src1_addr_q <= next_src1_col_addr;
+            element_src2_addr_q <= next_src2_col_addr;
+            element_dst_addr_q <= next_dst_col_addr;
+            element_mask_addr_q <= next_mask_col_addr;
+            state_q <= ST_ADDR_CHECK;
+          end
           else if (l1_req_ready_i) begin
-            write_last_col_q <=
-              col_q + 1 >=
-              ((row_q + 1 == rows) ? valid_length : length);
-            write_last_row_q <= row_q + 1 >= rows;
+            write_last_col_q <= current_write_last_col;
+            write_last_row_q <= current_write_last_row;
             state_q <= ST_WRITE_RSP;
           end
 
@@ -1138,7 +1200,8 @@ module npu_vector_controller #(
               fail_task(memory_status_to_task(l1_rsp_status_i),
                         dst_fault_addr);
             else begin
-              progress_q <= progress_q + 1;
+              progress_q <= progress_q +
+                ((dst_dtype == NPU_DTYPE_INT4 && col_q[0]) ? 2 : 1);
               if (!write_last_col_q) begin
                 col_q <= col_q + 1;
                 element_src0_addr_q <= next_src0_col_addr;

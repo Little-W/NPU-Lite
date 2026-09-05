@@ -32,6 +32,11 @@ module npu_vector_datapath (
   input  logic [2:0]    src2_byte_offset_i,
   input  logic [2:0]    dst_byte_offset_i,
   input  logic [2:0]    mask_byte_offset_i,
+  input  logic          src0_nibble_high_i,
+  input  logic          src1_nibble_high_i,
+  input  logic          src2_nibble_high_i,
+  input  logic          dst_nibble_high_i,
+  input  logic          int4_capture_low_i,
 
   output logic [7:0]    mask_rsp_byte_o,
   output logic          exec_valid_o,
@@ -86,7 +91,8 @@ module npu_vector_datapath (
   logic                mask_value_q;
   logic [63:0] fast_src0_beat_q;
   logic [63:0] fast_src1_beat_q;
-  logic signed [31:0] fast_products_q [0:7];
+  logic signed [31:0] fast_products_q [0:15];
+  logic [3:0]          int4_low_result_q;
 
   logic signed [47:0] mul_accum_q;
   logic signed [31:0] mul_addend_q;
@@ -112,6 +118,24 @@ module npu_vector_datapath (
   logic [63:0]          fast_product_pair;
   logic [4:0]           fast_write_index_plus_one;
   logic                 fast_write_has_second;
+  logic [7:0]           int4_write_byte;
+
+  function automatic logic signed [31:0] load_vector_element(
+    input logic [63:0] beat,
+    input logic [2:0]  byte_lane,
+    input logic [1:0]  dtype,
+    input logic        nibble_high
+  );
+    logic [3:0] nibble;
+    begin
+      nibble = nibble_high ?
+        beat[byte_lane * 8 + 4 +: 4] :
+        beat[byte_lane * 8 +: 4];
+      if (dtype == NPU_DTYPE_INT4)
+        return {{28{nibble[3]}}, nibble};
+      return 32'(load_element(beat, byte_lane, dtype));
+    end
+  endfunction
 
   function automatic logic [255:0] pack_single_pe_operand(
     input logic [15:0] value,
@@ -122,6 +146,7 @@ module npu_vector_datapath (
       packed_operand = 256'd0;
       case (dtype)
         NPU_DTYPE_INT16: packed_operand[15:0] = value[15:0];
+        NPU_DTYPE_INT4:  packed_operand[3:0] = value[3:0];
         NPU_DTYPE_INT8: packed_operand[7:0] = value[7:0];
         default: begin end
       endcase
@@ -138,6 +163,10 @@ module npu_vector_datapath (
     begin
       packed_operand = 256'd0;
       case (dtype)
+        NPU_DTYPE_INT4: begin
+          if (group == 2'd0)
+            packed_operand[63:0] = beat;
+        end
         NPU_DTYPE_INT16: begin
           case (group)
             2'd0: packed_operand[15:0] = beat[15:0];
@@ -171,6 +200,10 @@ module npu_vector_datapath (
     mul_scalar_digit = scalar_digit15(scalar0_i, mul_scalar_step_q);
 
     case (mul_dst_dtype_q)
+      NPU_DTYPE_INT4: begin
+        mul_dst_min_value = -48'sd8;
+        mul_dst_max_value = 48'sd7;
+      end
       NPU_DTYPE_INT8: begin
         mul_dst_min_value = -48'sd128;
         mul_dst_max_value = 48'sd127;
@@ -233,11 +266,18 @@ module npu_vector_datapath (
       3'd0: fast_product_pair = {fast_products_q[1], fast_products_q[0]};
       3'd1: fast_product_pair = {fast_products_q[3], fast_products_q[2]};
       3'd2: fast_product_pair = {fast_products_q[5], fast_products_q[4]};
-      default: fast_product_pair = {fast_products_q[7], fast_products_q[6]};
+      3'd3: fast_product_pair = {fast_products_q[7], fast_products_q[6]};
+      3'd4: fast_product_pair = {fast_products_q[9], fast_products_q[8]};
+      3'd5: fast_product_pair = {fast_products_q[11], fast_products_q[10]};
+      3'd6: fast_product_pair = {fast_products_q[13], fast_products_q[12]};
+      default: fast_product_pair = {fast_products_q[15], fast_products_q[14]};
     endcase
     fast_write_index_plus_one = {1'b0, fast_write_index_i} + 5'd1;
     fast_write_has_second =
       fast_write_index_plus_one < fast_beat_element_count_i;
+    int4_write_byte = dst_nibble_high_i ?
+      {result_q[3:0], int4_low_result_q} :
+      {4'd0, result_q[3:0]};
   end
 
   npu_vector_exec_pipeline u_exec_pipeline (
@@ -315,8 +355,9 @@ module npu_vector_datapath (
       pe_rsp_group_enable_i != 4'b0001 ||
       !pe_rsp_pair_valid_i || pe_rsp_error_i ||
       pe_rsp_element_count_i !=
-        ((mul_scalar_mode_q || src0_dtype_i == NPU_DTYPE_INT16) ?
-         5'd1 : 5'd4);
+        (mul_scalar_mode_q ? 5'd1 :
+         (src0_dtype_i == NPU_DTYPE_INT4 ? 5'd16 :
+          (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1)));
     mul_continue_o = mul_scalar_mode_q && mul_scalar_step_q != 2'd2;
     mul_numeric_fault_o = mul_overflow && mul_overflow_mode_q == 2'd1;
     fast_protocol_error_o =
@@ -327,12 +368,22 @@ module npu_vector_datapath (
       pe_rsp_group_enable_i != 4'b0001 ||
       !pe_rsp_pair_valid_i || pe_rsp_error_i ||
       pe_rsp_element_count_i !=
-        (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1);
+        (src0_dtype_i == NPU_DTYPE_INT4 ? 5'd16 :
+         (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1));
 
-    write_wdata_o = store_element_data(
-      64'd0, result_q, dst_byte_offset_i, dst_dtype_i
-    );
-    write_wstrb_o = store_element_strb(dst_byte_offset_i, dst_dtype_i);
+    if (dst_dtype_i == NPU_DTYPE_INT4) begin
+      write_wdata_o = store_element_data(
+        64'd0, 32'(int4_write_byte), dst_byte_offset_i, NPU_DTYPE_INT8
+      );
+      write_wstrb_o = store_element_strb(
+        dst_byte_offset_i, NPU_DTYPE_INT8
+      );
+    end else begin
+      write_wdata_o = store_element_data(
+        64'd0, result_q, dst_byte_offset_i, dst_dtype_i
+      );
+      write_wstrb_o = store_element_strb(dst_byte_offset_i, dst_dtype_i);
+    end
     fast_write_wdata_o = fast_write_has_second ?
       fast_product_pair : {32'd0, fast_product_pair[31:0]};
     fast_write_wstrb_o = fast_write_has_second ? 8'hff : 8'h0f;
@@ -347,6 +398,7 @@ module npu_vector_datapath (
       result_q <= 32'sd0;
       fast_src0_beat_q <= 64'd0;
       fast_src1_beat_q <= 64'd0;
+      int4_low_result_q <= 4'd0;
       mul_accum_q <= 48'sd0;
       mul_addend_q <= 32'sd0;
       mul_is_fma_q <= 1'b0;
@@ -362,18 +414,22 @@ module npu_vector_datapath (
       if (l1_capture_valid_i) begin
         case (l1_capture_select_i)
           CAPTURE_MASK: mask_value_q <= mask_rsp_byte_o != 8'd0;
-          CAPTURE_SRC0: src0_value_q <= 32'(load_element(
-            l1_rdata_i, src0_byte_offset_i, src0_dtype_i
-          ));
-          CAPTURE_SRC1: src1_value_q <= 32'(load_element(
-            l1_rdata_i, src1_byte_offset_i, src1_dtype_i
-          ));
-          CAPTURE_SRC2: src2_value_q <= 32'(load_element(
-            l1_rdata_i, src2_byte_offset_i, src2_dtype_i
-          ));
-          CAPTURE_KEEP: result_q <= 32'(load_element(
-            l1_rdata_i, dst_byte_offset_i, dst_dtype_i
-          ));
+          CAPTURE_SRC0: src0_value_q <= load_vector_element(
+            l1_rdata_i, src0_byte_offset_i, src0_dtype_i,
+            src0_nibble_high_i
+          );
+          CAPTURE_SRC1: src1_value_q <= load_vector_element(
+            l1_rdata_i, src1_byte_offset_i, src1_dtype_i,
+            src1_nibble_high_i
+          );
+          CAPTURE_SRC2: src2_value_q <= load_vector_element(
+            l1_rdata_i, src2_byte_offset_i, src2_dtype_i,
+            src2_nibble_high_i
+          );
+          CAPTURE_KEEP: result_q <= load_vector_element(
+            l1_rdata_i, dst_byte_offset_i, dst_dtype_i,
+            dst_nibble_high_i
+          );
           CAPTURE_FAST_SRC0: fast_src0_beat_q <= l1_rdata_i;
           CAPTURE_FAST_SRC1: fast_src1_beat_q <= l1_rdata_i;
           default: begin end
@@ -381,6 +437,8 @@ module npu_vector_datapath (
       end
       if (exec_pipe_valid)
         result_q <= exec_pipe_result;
+      if (int4_capture_low_i)
+        int4_low_result_q <= result_q[3:0];
       if (mul_start_i) begin
         mul_accum_q <= 48'sd0;
         mul_addend_q <= src2_value;
@@ -401,7 +459,10 @@ module npu_vector_datapath (
       end
       if (fast_rsp_active_i && pe_rsp_valid_i &&
           !fast_protocol_error_o) begin
-        if (src0_dtype_i == NPU_DTYPE_INT8) begin
+        if (src0_dtype_i == NPU_DTYPE_INT4) begin
+          for (integer lane = 0; lane < 16; lane = lane + 1)
+            fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
+        end else if (src0_dtype_i == NPU_DTYPE_INT8) begin
           if (fast_mul_group_i == 2'd0) begin
             for (integer lane = 0; lane < 4; lane = lane + 1)
               fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
