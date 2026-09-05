@@ -15,7 +15,7 @@ module gnrl_ram_pseudo_dual_axi #(
     parameter integer ADDR_WIDTH = 16,
     parameter integer DATA_WIDTH = 32,
     parameter bit     INIT_MEM = 1'b1,
-    parameter         INIT_FILE = "prog.mem",
+    parameter string  INIT_FILE = "prog.mem",
     parameter integer C_S_AXI_ID_WIDTH   = 2,
     parameter integer C_S_AXI_DATA_WIDTH = 32,
     parameter integer C_S_AXI_ADDR_WIDTH = 16,

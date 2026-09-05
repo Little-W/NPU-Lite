@@ -1,0 +1,4 @@
+destination	upstream_commit	upstream_blob	change	validation
+SOC/rtl/alkaid/memory/gnrl_ram_pseudo_dual.sv	de2d866be6fce3e865a9d776f969efb4e35fb57f	9845378062dcbafc922964e67cd8c2af899cca86	type INIT_FILE as string so an instance parameter reaches Verilator $readmemh	make -C SOC lint-smoke; make -C SOC sim-smoke
+SOC/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv	de2d866be6fce3e865a9d776f969efb4e35fb57f	1e96ef981fbcaae1407c6d1e14e1ea2939c9a808	type INIT_FILE as string across the AXI RAM wrapper	make -C SOC lint-smoke; make -C SOC sim-smoke
+SOC/rtl/alkaid/memory/pdram_axi_controller.sv	de2d866be6fce3e865a9d776f969efb4e35fb57f	7db7dde86806145aee010570ef781ef8504e88f1	retire a same-cycle single-beat AW/W descriptor before the next split write	make -C SOC sim-pdram; make -C SOC sim-smoke

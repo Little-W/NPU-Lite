@@ -1,6 +1,7 @@
 # RTL composition
 
-`alkaid/` is the pinned, byte-identical CPU-side source snapshot.
+`alkaid/` comes from the pinned CPU-side snapshot; the three reviewed local
+deltas are recorded in `../LOCAL_PATCHES.tsv`.
 `integration/` contains locally authored wrappers. `filelists/` uses paths
 relative to the repository root.
 

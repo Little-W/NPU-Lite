@@ -4,7 +4,12 @@
 // A write-only adapter preserves ordinary NPU transactions and converts the
 // command alias registers into the FIXED2 burst required by CMD_DATA.
 module npu_rv64_soc_top #(
-    parameter bit ENABLE_DDR_SIM = 1'b0
+    parameter int PIPELINE_STAGES = 5,
+    parameter bit ENABLE_DDR_SIM = 1'b0,
+    parameter bit INIT_ITCM = 1'b0,
+    parameter string ITCM_INIT_FILE = "main_itcm.mem",
+    parameter bit INIT_DTCM = 1'b0,
+    parameter string DTCM_INIT_FILE = "main_dtcm.mem"
 ) (
     input  logic clk_i,
     input  logic reset_n_i,
@@ -129,8 +134,13 @@ module npu_rv64_soc_top #(
 
     alkaid_soc_top #(
         .ENABLE_RV64(1'b1),
+        .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .INIT_ITCM(INIT_ITCM),
+        .ITCM_INIT_FILE(ITCM_INIT_FILE),
+        .INIT_DTCM(INIT_DTCM),
+        .DTCM_INIT_FILE(DTCM_INIT_FILE),
         .ENABLE_ICACHE(1'b0),
         .ENABLE_DCACHE(1'b0),
         .ENABLE_PERIP_TIMER(1'b0),

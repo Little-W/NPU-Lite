@@ -3,17 +3,30 @@
 ## Alkaid snapshot
 
 - Source repository: `git@github.com:Little-W/alkaid_simulator.git`
-- Local source used for extraction: `/media/proj_tmp/alkaid_simulator`
+- Fixed local source: `/media/proj_tmp/alkaid_simulator`
 - Commit: `de2d866be6fce3e865a9d776f969efb4e35fb57f`
 - Commit subject: `feat(sim): add configurable sparse DDR AXI target`
-- Extraction method: each tracked blob was read with
-  `git show <commit>:<upstream-path>`; untracked source-worktree files were not
-  read into the snapshot.
+- Extraction method: `git show <commit>:<upstream-path>` for each tracked blob;
+  untracked files in the source worktree were excluded.
 
-The 136 copied files are byte-identical to their Git blobs. Their destination,
-upstream path, Git blob object ID, and SHA-256 are recorded in
-`SOURCE_MANIFEST.tsv`. `SOURCE_SHA256SUMS` supports direct integrity checking
-from the repository root.
+`SOURCE_MANIFEST.tsv` records the original upstream path, Git blob and SHA-256
+for all 136 extracted files. Of these, 133 remain byte-identical. The three
+necessary local deltas are listed in `LOCAL_PATCHES.tsv`, while
+`SOURCE_SHA256SUMS` checks the current checked-in snapshot. All three modified
+files retain their upstream MIT license header.
+
+## Local deltas
+
+Two RAM wrappers type `INIT_FILE` as a SystemVerilog `string`; without that
+type, Verilator receives an empty path after parameter propagation and cannot
+load the ITCM/DTCM images.
+
+`pdram_axi_controller.sv` now advances the write read pointer after every
+accepted last beat, including an empty-queue same-cycle AW/W transaction. The
+upstream condition left that descriptor live. A later split AW/W transaction
+then reused its stale address; in the system smoke this allowed an NPU DTCM
+write to overwrite a CPU stack slot. `tb_pdram_axi_controller.sv` preserves the
+minimal reproducer.
 
 ## Directory mapping
 
@@ -30,14 +43,11 @@ from the repository root.
 
 ## Deliberately excluded
 
-The snapshot excludes CoreMark, Dhrystone, UVM, Spike/riscv-dv, environment
-package submodules, the full RT-Thread tree, FPGA/Vivado project scripts, Apache
-TVM, and Qwen host runtime sources. The upstream testbench files are reference
-material and are not part of the active RTL file list.
+The snapshot excludes benchmark suites, UVM, Spike/riscv-dv, package
+submodules, the full RT-Thread tree, FPGA/Vivado scripts, Apache TVM, and the
+Qwen host runtime. The upstream Verilator testbench is reference material and
+is absent from active file lists.
 
-## Local files
-
-Files outside `SOURCE_MANIFEST.tsv` are local integration/build/documentation
-files and do not claim byte identity with Alkaid. The canonical NPU sources are
-the repository-root `rtl/` and `driver/` trees referenced by relative build
-paths.
+Files outside `SOURCE_MANIFEST.tsv` are local integration, test, software, tool
+or documentation files. The NPU RTL and driver remain canonical in repository
+root `rtl/` and `driver/`; SOC file lists refer to them instead of copying them.

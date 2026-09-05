@@ -1,21 +1,40 @@
 # Verilator simulation
 
-`upstream_reference/` is the byte-identical Alkaid testbench snapshot. It is
-excluded from active file lists because it instantiates `alkaid_soc_top`
-directly and leaves the NPU ports unconnected.
+`upstream_reference/` preserves the Alkaid testbench snapshot and is excluded
+from active file lists.
 
-The executable milestone will add a small testbench for
-`npu_rv64_soc_top`, reuse the ITCM/DTCM memory split format, drive UART, and
-terminate on the bare-metal pass/fail marker.
+The active system test consists of `tb_npu_rv64_soc.sv` and
+`tb_npu_rv64_soc.cpp`. It loads the bare-metal ITCM/DTCM images, drives a 100 MHz
+clock, decodes physical UART TX, and validates these internal protocol totals
+before accepting the software PASS marker:
 
-`tb_npu_soc_write_adapter.sv` is the active self-checking write-path regression.
-It covers ordinary CSR/L1 pass-through, multi-beat streaming, all AW attributes,
-AW/W independent arrival, random AW/W/B backpressure, WSTRB command assembly,
-FIXED2 generation, downstream error retry, reset interruption and AXI payload
-stability. Its read-arbitration model also covers a CPU AR arriving with
-SUBMIT and an AR held behind a pending generated command AW.
+- four NPU command accepts;
+- three DMA completions;
+- one matrix completion.
 
-Run it directly with:
+Several copied Alkaid flops use a 1 ns clock-to-Q simulation delay. The C++
+harness therefore advances Verilator time through each 1 ns slot in a 5 ns
+half-cycle; skipping those timed events can make the CPU advance its fetch PC
+without valid instructions.
+
+Run the system test with:
+
+```sh
+make -C SOC lint-smoke
+NPU_SOC_MAX_CYCLES=300000 make -C SOC sim-smoke
+```
+
+`tb_pdram_axi_controller.sv` is the minimal regression for an empty-queue,
+same-cycle single-beat AW/W followed by split AW then W. Both original and new
+addresses are read back, catching stale write-descriptor reuse:
+
+```sh
+make -C SOC sim-pdram
+```
+
+`tb_npu_soc_write_adapter.sv` remains the self-checking command-adapter test. It
+covers pass-through writes, WSTRB command assembly, FIXED2 generation,
+independent AW/W arrival, backpressure, downstream errors, retry and reset:
 
 ```sh
 make -C SOC lint-write-adapter

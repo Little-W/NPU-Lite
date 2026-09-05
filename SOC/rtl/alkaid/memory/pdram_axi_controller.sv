@@ -276,7 +276,7 @@ module pdram_axi_controller #(
                 w_wr_ptr <= ptr_inc(w_wr_ptr);
             end
             if (w_fire) begin
-                if (w_last_expected && !w_use_new_aw) begin
+                if (w_last_expected) begin
                     w_rd_ptr <= ptr_inc(w_rd_ptr);
                 end else if (!w_use_new_aw) begin
                     w_addr[w_rd_ptr] <= burst_next_addr(

@@ -1,74 +1,84 @@
-# SoC command-write integration validation
+# RV64 bare-metal NPU smoke validation
 
-Validation was run in the isolated worktree on 2026-09-06 with Verilator
-5.040. No Vivado command was run.
+Validation was run in the isolated worktree on 2026-09-06 with Verilator 5.040
+and the offline `riscv64-unknown-elf-gcc` 15.1.0 toolchain. `TMPDIR` and all
+build outputs were kept below the worktree `.work/` directory. No Vivado
+command was run.
 
-## Passing checks
+## Executable result
+
+The clean full-system run was:
+
+```sh
+export TMPDIR="$PWD/.work/tmp"
+NPU_SOC_MAX_CYCLES=300000 make -C SOC sim-smoke
+```
+
+It built RV64 `rv64im_zicsr/lp64` software, loaded the ITCM/DTCM images, and
+completed with:
 
 ```text
-make -C SOC manifest-check       PASS (136/136 upstream files)
-make -C SOC filelist-check       PASS (3 repository-relative file lists)
-make -C SOC npu-source-guard     PASS
-make -C SOC lint-write-adapter   PASS (strict -Wall, zero warnings/errors)
+SOC_NPU_SMOKE_BOOT
+SOC_NPU_SMOKE_PASS
+VERILATOR_SOC_SMOKE_PASS cycles=149745 accepted=4 dma_done=3 matrix_done=1
+```
+
+The application compares every element of the 16×16 INT32 result after the
+final DMA writeback. UART PASS alone is insufficient: the C++ harness also
+checks the command and engine handshake counts above.
+
+## DTCM write-controller regression
+
+The system test initially failed while submitting command 4 even though the
+NPU response FIFO returned the correct command ID and success status. The NPU
+DMA had overwritten the CPU stack. The copied PDRAM controller failed to retire
+the write descriptor when an empty queue accepted AW and the last W beat in the
+same cycle. A later split transaction reused that stale address.
+
+The fix advances `w_rd_ptr` for every accepted last beat. The minimal directed
+regression runs:
+
+```sh
+make -C SOC sim-pdram
+```
+
+and reports:
+
+```text
+TB_PDRAM_AXI_CONTROLLER_PASS
+```
+
+`LOCAL_PATCHES.tsv` records this upstream delta and the two Verilator image-path
+typing changes.
+
+## Other passing checks
+
+```text
+make -C driver test              PASS (driver, TVM runtime mock, panel tests)
+make -C SOC smoke-software       PASS (linker layout checks included)
+make -C SOC lint-smoke           PASS (no Verilator errors)
+make -C SOC manifest-check       PASS (136 current snapshot files)
+make -C SOC filelist-check       PASS (three repository-relative file lists)
+make -C SOC npu-source-guard     PASS (canonical root NPU only)
+make -C SOC lint-write-adapter   PASS
 make -C SOC sim-write-adapter    PASS (273 writes, 134 downstream bursts)
 make -C SOC npu-header-check     PASS (C11, -Wall -Wextra -Werror)
 make -C SOC lint-alkaid          PASS (no Verilator errors)
 make -C SOC lint-integration     PASS (no Verilator errors)
-git diff --cached --check        PASS
+make -C SOC check                PASS
+git diff --check                PASS
 ```
 
-The integrated lint elaborated 194 modules from about 333 MB of parsed source
-and completed in about 5.5 seconds on one Verilator thread.
+Integrated lint still reports nonfatal warnings inherited from the pinned
+Alkaid snapshot and canonical NPU base, including unnamed generate blocks,
+RV64 width extensions/truncations, two unused interconnect clock/reset outputs,
+and five missing NPU top-level hazard/pending-write connections. The active
+smoke elaborates and runs despite these warnings; they remain visible through
+`-Wno-fatal` and are not claimed as resolved here.
 
-The adapter simulation completed at 28 us and reported:
+## Scope remaining
 
-```text
-tb_npu_soc_write_adapter PASS tests=273 downstream=134 reads=1
-```
-
-Coverage includes ordinary CSR and L1BUF writes, a three-beat streaming pass-
-through, exact preservation of all AW attributes and W payload fields,
-independent AW/W arrival, independent randomized downstream AW/W ready, CPU and
-downstream B backpressure, partial-WSTRB command assembly, FIXED2 generation,
-downstream `SLVERR`/`DECERR`, retained retry state, malformed alias forwarding,
-AW-only/W-only/launch/B-wait reset interruption, and payload stability while
-VALID is stalled. A small NPU-style read arbiter verifies both read-first and
-generated-command-AW-first orderings for simultaneous CPU AR and SUBMIT.
-
-## Remaining lint warnings
-
-Integrated lint completed with 37 warnings:
-
-| Verilator class | Count | Source/status |
-| --- | ---: | --- |
-| `PINMISSING` | 7 | Two unconnected OM3 clock/reset outputs in pinned Alkaid top; five canonical NPU top connections missing at repository base commit |
-| `GENUNNAMED` | 9 | Pinned Alkaid enhanced BPU generate blocks |
-| `VARHIDDEN` | 2 | Pinned Alkaid dispatch local names |
-| `WIDTHEXPAND` | 11 | Primarily 32-bit low-address constants/PLIC data extended on RV64 |
-| `WIDTHTRUNC` | 7 | UART FIFO parameters, AXI size constants, IFU index and PLIC low-word access |
-| `SYNCASYNCNET` | 1 | Pinned Alkaid reset usage |
-
-The five canonical NPU warnings are existing top/module interface drift at the
-worktree base commit: `npu_complex_engine.external_write_hazard_i`, its two
-write-intent outputs, and two `npu_l1buf` pending-write outputs are absent from
-their parent instance connections. They are outside the copied SOC snapshot and
-should be fixed or consumed by the canonical NPU integration before executable
-simulation, especially the unconnected complex-engine input.
-
-Warnings remain visible because the build uses `-Wno-fatal` rather than hiding
-warning classes. The extraction stage accepts no errors; the executable stage
-should reduce the relevant interface and RV64 width warnings before treating
-lint as a zero-warning gate.
-
-Pinned upstream files retain their historical trailing whitespace to preserve
-their SHA-256. `SOC/.gitattributes` disables whitespace diagnostics only for
-those exact snapshot paths; locally authored integration and documentation
-files remain covered by `git diff --check`.
-
-## Functional work still required
-
-- DTCM linker carve-out and tiny static-AOT bare-metal application;
-- active Verilator testbench for `npu_rv64_soc_top`;
-- NPU IRQ integration into an expanded PLIC;
-- NPU DMA routing beyond DTCM and deterministic invalid-address responses;
-- cache-maintenance contract before CPU DCache is enabled.
+This milestone uses a deterministic driver-level GEMM rather than TVM-generated
+AOT code. PLIC delivery of the three NPU interrupts, external-memory DMA,
+RT-Thread Nano, the tiny generated model, and Qwen deployment remain future
+milestones.

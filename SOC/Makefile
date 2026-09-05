@@ -9,6 +9,12 @@ INTEGRATION_FILELIST := SOC/rtl/filelists/integration_rtl.f
 WRITE_ADAPTER_RTL := SOC/rtl/integration/npu_soc_write_adapter.sv
 WRITE_ADAPTER_TB := SOC/sim/verilator/tb_npu_soc_write_adapter.sv
 WRITE_ADAPTER_OBJ := $(PROJECT_ROOT)/.work/soc_write_adapter_obj_make
+PDRAM_OBJ := $(PROJECT_ROOT)/.work/soc_pdram_obj_make
+PDRAM_TB := SOC/sim/verilator/tb_pdram_axi_controller.sv
+SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
+SOC_SMOKE_TB := SOC/sim/verilator/tb_npu_rv64_soc.sv
+SOC_SMOKE_CPP := SOC/sim/verilator/tb_npu_rv64_soc.cpp
+SOC_SMOKE_APP := SOC/sw/apps/tiny_aot
 
 LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
 	-Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL \
@@ -17,12 +23,12 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 
 .PHONY: all check manifest-check filelist-check npu-source-guard \
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
-	npu-header-check
+	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke
 
 all: check
 
 check: manifest-check filelist-check npu-source-guard lint-write-adapter \
-	sim-write-adapter npu-header-check lint-alkaid lint-integration
+	sim-write-adapter sim-pdram npu-header-check lint-alkaid lint-integration
 
 manifest-check:
 	cd $(PROJECT_ROOT) && sha256sum --check SOC/SOURCE_SHA256SUMS
@@ -55,10 +61,41 @@ sim-write-adapter:
 		$(WRITE_ADAPTER_RTL) $(WRITE_ADAPTER_TB)
 	$(WRITE_ADAPTER_OBJ)/Vtb_npu_soc_write_adapter
 
+sim-pdram:
+	@mkdir -p $(PDRAM_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		-Wno-fatal -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
+		-Wno-UNUSEDSIGNAL \
+		-ISOC/rtl/alkaid/cpu --top-module tb_pdram_axi_controller \
+		--Mdir $(PDRAM_OBJ) \
+		SOC/rtl/alkaid/memory/pdram_axi_controller.sv \
+		SOC/rtl/alkaid/memory/gnrl_ram_pseudo_dual.sv \
+		SOC/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv $(PDRAM_TB)
+	$(PDRAM_OBJ)/Vtb_pdram_axi_controller
+
 npu-header-check:
 	cd $(PROJECT_ROOT) && $(CC) -std=c11 -Wall -Wextra -Werror \
 		-I SOC/sw/bsp/include -include npu_soc.h \
 		-fsyntax-only -x c /dev/null
+
+smoke-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_SMOKE_APP) all
+
+lint-smoke: smoke-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		--top-module tb_npu_rv64_soc -f $(INTEGRATION_FILELIST) \
+		$(SOC_SMOKE_TB)
+
+sim-smoke: smoke-software
+	@mkdir -p $(SOC_SMOKE_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -j 2 \
+		--top-module tb_npu_rv64_soc --Mdir $(SOC_SMOKE_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
+		-CFLAGS "-O1"
+	cd $(PROJECT_ROOT) && $(SOC_SMOKE_OBJ)/Vtb_npu_rv64_soc
 
 lint-alkaid:
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \

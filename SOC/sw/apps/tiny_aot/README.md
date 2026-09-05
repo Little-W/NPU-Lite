@@ -1,11 +1,16 @@
-# rv64_npu_tiny_aot application placeholder
+# rv64_npu_tiny_aot application
 
-This directory will contain the first bare-metal system application. It will
-link the canonical C11 driver sources from `SOC/sw/npu_sources.mk` and generated
-static-AOT C/H files. No generated model or duplicate driver source is checked
-in at the extraction stage.
+The current bare-metal program is the executable GEMM baseline for this future
+static-AOT application. It links the canonical C11 driver directly, uses the
+SOC platform callbacks, and runs DMA-in, `MATRIX_DIRECT_GEMM`, DMA-out and a
+full CPU result comparison before emitting `SOC_NPU_SMOKE_PASS`.
 
-The CPU single-beat to NPU FIXED2 bridge is now integrated. The executable
-milestone still requires a DTCM DMA carve-out, a platform implementation that
-maps each 128-bit command to the aliases in `npu_soc.h`, and a UART
-`NPU_TINY_AOT_PASS` completion marker.
+Build it with the offline RV64 toolchain extracted at `.work/toolchain`:
+
+```sh
+make -C SOC/sw/apps/tiny_aot
+```
+
+The checked-in source is deterministic driver-level setup rather than generated
+TVM AOT C. Generated model sources and a tiny deployed model remain the next
+milestone; no generated or duplicate driver source is checked in here.

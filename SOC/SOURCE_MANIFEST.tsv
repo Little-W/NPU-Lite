@@ -1,4 +1,4 @@
-destination	upstream_path	git_blob	sha256
+destination	upstream_path	git_blob	upstream_sha256
 SOC/rtl/alkaid/cpu/agu.sv	deps/hardware-level/src/alkaid/rtl/core/agu.sv	99392996f6cfe5544c24737c4d418c2e106415c1	df9c1b483ca17aad8bd02e9f64a26e6ca4869e6bf00c4199b3a50e62c60ffbf1
 SOC/rtl/alkaid/cpu/clint.sv	deps/hardware-level/src/alkaid/rtl/core/clint.sv	cc6c7e579a54624e5cb75d606dc08e7a5df66f37	e59f09a55e929d877960782bbb8b94d0562e6340a094455e69a696b0983d3378
 SOC/rtl/alkaid/cpu/clint_swi.sv	deps/hardware-level/src/alkaid/rtl/core/clint_swi.sv	86afae15325df566b68a8f6a320a98c56ff90f37	85712cc2c2a1ed2c86154385b12e6d1deb2580098ca503f7bbb965d4b55b617e

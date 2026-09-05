@@ -29,7 +29,7 @@ module gnrl_ram_pseudo_dual #(
     parameter ADDR_WIDTH = 16,  // 地址宽度参数
     parameter DATA_WIDTH = 32,  // 数据宽度参数
     parameter INIT_MEM = 1,     // 是否初始化内存，1表示初始化，0表示不初始化
-    parameter INIT_FILE = "prog.mem"  // 初始化文件路径
+    parameter string INIT_FILE = "prog.mem"  // 初始化文件路径
 ) (
     input wire clk,
     input wire rst_n,

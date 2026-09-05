@@ -1,56 +1,58 @@
 # RV64 NPU SoC
 
-This directory is the staged system-integration root for the Alkaid RV64 CPU
-and the Transformer NPU. The first extraction pins the CPU-side source to
-Alkaid commit `de2d866be6fce3e865a9d776f969efb4e35fb57f` and keeps the NPU RTL and
-C driver in their canonical repository locations.
+`SOC/` integrates the canonical Transformer NPU with the RV64 Alkaid platform
+pinned at commit `de2d866be6fce3e865a9d776f969efb4e35fb57f`.
 
-## Current stage
+## Executable milestone
 
-The wrapper `rtl/integration/npu_rv64_soc_top.sv` joins:
+The active Verilator smoke now boots RV64 code from ITCM, initializes UART,
+uses the canonical C driver to submit four 128-bit commands, and checks a real
+16×16×4 INT8 GEMM:
 
-- a 64-bit Alkaid core and AXI fabric;
-- the CPU-to-NPU control aperture at `0x9000_0000` with the decoded low 24
-  address bits connected to the NPU slave;
-- the NPU 40-bit DMA master, zero-extended onto the SoC 64-bit physical bus;
-- a single shared core/NOC clock and active-low reset;
-- UART0 for the eventual bare-metal pass/fail marker.
+1. DMA packed A from DTCM to L1BUF;
+2. DMA packed B from DTCM to L1BUF;
+3. execute `MATRIX_DIRECT_GEMM`;
+4. DMA 256 INT32 results from L1BUF to DTCM;
+5. unpack and compare all 256 results on the CPU.
 
-The CPU control write path now passes through
-`rtl/integration/npu_soc_write_adapter.sv`. Ordinary NPU CSR, control and L1BUF
-writes retain their complete AXI AW metadata, W payload and downstream B
-response. Correctly formatted writes to four reserved aliases stage a 128-bit
-command and turn SUBMIT into the native two-beat command FIFO burst:
+The testbench accepts success only after UART emits `SOC_NPU_SMOKE_PASS` and it
+has observed four command accepts, three DMA completions and one matrix
+completion. This is a deterministic driver-level GEMM smoke through the real
+instruction and RTL path. It is not yet an artifact emitted by the TVM AOT
+generator; replacing the handwritten setup with generated model code is the
+next software milestone.
 
-| Physical address | Register | Behavior |
+## Memory and MMIO map
+
+| Address range | Use |
+| --- | --- |
+| `0x8000_0000`–`0x8001_ffff` | 128 KiB ITCM, code and read-only data |
+| `0x8010_0000`–`0x8010_5fff` | 24 KiB DTCM, data/BSS/heap |
+| `0x8010_6000`–`0x8010_dfff` | 32 KiB NPU DMA arena, 256-byte aligned |
+| `0x8010_e000`–`0x8010_ffff` | 8 KiB stack |
+| `0x8400_4000` | UART0 |
+| `0x9000_0000`–`0x90ff_ffff` | NPU control aperture |
+
+The derived linker script enforces the three DTCM regions with link-time
+`ASSERT`s. CPU caches are disabled, and platform cache callbacks issue fences.
+The NPU DMA master currently reaches only the DTCM window.
+
+## RV64 command adaptation
+
+A CPU cannot issue the NPU command FIFO's native two-beat fixed burst with an
+ordinary 64-bit store. `rtl/integration/npu_soc_write_adapter.sv` therefore
+provides four aliases:
+
+| Address | Register | Meaning |
 | --- | --- | --- |
-| `0x9002_0080` | `CMD_ALIAS_WORD0` | Merge WSTRB-selected bytes into command bits 63:0 |
-| `0x9002_0088` | `CMD_ALIAS_WORD1` | Merge WSTRB-selected bytes into command bits 127:64 |
-| `0x9002_0090` | `CMD_ALIAS_SUBMIT` | Write 1 after all 16 bytes are valid; emit FIXED2 at `0x9002_0000` |
-| `0x9002_0098` | `CMD_ALIAS_CLEAR` | Write 1 to discard staged byte-valid state |
+| `0x9002_0080` | `CMD_ALIAS_WORD0` | stage command bits 63:0 |
+| `0x9002_0088` | `CMD_ALIAS_WORD1` | stage command bits 127:64 |
+| `0x9002_0090` | `CMD_ALIAS_SUBMIT` | write 1 to emit a FIXED2 burst |
+| `0x9002_0098` | `CMD_ALIAS_CLEAR` | write 1 to clear staged bytes |
 
-The generated command has `AWLEN=1`, `AWSIZE=3`, `AWBURST=FIXED`, full WSTRB
-on both beats, and WLAST on beat 1. It retains the SUBMIT AWID, AWCACHE,
-AWPROT and AWQOS. A successful downstream B clears staging; an error B is
-returned unchanged and retains the command for a SUBMIT-only retry.
-
-CPU caches and unrelated peripherals are disabled in the wrapper. The copied
-upstream peripheral RTL remains in the source list because `perip_top` refers
-to those modules during elaboration; only UART0 is instantiated by the selected
-parameters.
-
-The bridge has a self-checking Verilator regression, but the whole SoC is not
-yet executable. In particular:
-
-1. NPU DMA is routed only to the 64 KiB DTCM window;
-2. the three NPU interrupts are exposed by the wrapper but are not connected
-   to the 11-source PLIC;
-3. the upstream Verilator testbench is retained only as reference and does not
-   instantiate `npu_rv64_soc_top`;
-4. the BSP linker script has no dedicated NPU DMA arena.
-
-The next implementation step is a DTCM-carved bare-metal static-AOT GEMM smoke,
-followed by PLIC and external-memory DMA integration.
+The SOC driver callback emits WORD0, WORD1, a memory fence, then SUBMIT for
+each command pair. It supports the canonical driver's 2–16 beat batch and
+reads the blocking native response FIFO at `0x9002_0008`.
 
 ## Directory layout
 
@@ -58,39 +60,49 @@ followed by PLIC and external-memory DMA integration.
 SOC/
 ├── rtl/
 │   ├── alkaid/{cpu,fabric,memory,perip,soc}/
-│   ├── integration/{npu_soc_write_adapter,npu_rv64_soc_top}.sv
-│   └── filelists/{alkaid,npu,integration}_rtl.f
-├── sim/verilator/upstream_reference/
-├── sw/{bsp,apps/tiny_aot}/
+│   ├── integration/
+│   └── filelists/
+├── sim/verilator/
+│   ├── tb_npu_rv64_soc.{sv,cpp}
+│   ├── tb_pdram_axi_controller.sv
+│   └── upstream_reference/
+├── sw/
+│   ├── bsp/{npu_smoke.ld,npu_smoke_startup.S,...}
+│   ├── platform/npu_soc_platform.{h,c}
+│   └── apps/tiny_aot/
 ├── tools/
 ├── SOURCE_MANIFEST.tsv
 ├── SOURCE_SHA256SUMS
+├── LOCAL_PATCHES.tsv
 ├── LICENSE_AUDIT.tsv
 ├── THIRD_PARTY_NOTICES.md
-└── UPSTREAM.md
+├── UPSTREAM.md
+└── VALIDATION.md
 ```
 
-The three Verilator source lists use repository-root-relative paths. The NPU list
-references `rtl/` directly, so no second NPU RTL copy can drift under `SOC/`.
+The NPU file list references root `rtl/` directly. No NPU RTL is duplicated
+under `SOC/`.
 
-## Checks
+## Build and test
 
-Run from the repository root or through `make -C SOC`:
+The offline RV64 toolchain is expected at `.work/toolchain`; override
+`TOOLCHAIN_ROOT` or `CROSS_COMPILE` when needed. Keep temporary compiler files
+on a volume with space, for example:
 
 ```sh
-make -C SOC manifest-check
-make -C SOC filelist-check
-make -C SOC lint-write-adapter
-make -C SOC sim-write-adapter
-make -C SOC npu-header-check
-make -C SOC lint-alkaid
-make -C SOC lint-integration
+export TMPDIR="$PWD/.work/tmp"
+make -C SOC smoke-software
+make -C SOC lint-smoke
+NPU_SOC_MAX_CYCLES=300000 make -C SOC sim-smoke
+make -C SOC sim-pdram
+make -C SOC check
 ```
 
-`make -C SOC check` runs provenance, file-list and duplicate-NPU guards, strict
-adapter lint, the directed/random adapter simulation, extracted Alkaid lint and
-complete integrated lint. The latter may require substantially more memory and
-time as the NPU grows.
+`make -C SOC check` runs provenance, file-list and duplicate-source guards,
+adapter lint/simulation, the PDRAM regression, header checking, and Alkaid plus
+integrated lint. `sim-smoke` is separate because compiling the full timed model
+is substantially more expensive.
 
-No Vivado flow, benchmark, UVM, Spike, full RT-Thread tree, Apache TVM checkout,
-or Qwen POSIX runtime is part of this stage.
+Outstanding system work includes NPU IRQ integration into the PLIC, DMA access
+to external memory, generated TVM AOT model integration, RT-Thread Nano, and
+Qwen deployment. No Vivado flow is part of this milestone.
