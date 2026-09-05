@@ -20,11 +20,10 @@ SPEC.loader.exec_module(npu_assembler)
 
 
 class CommandTests(unittest.TestCase):
-    def test_dtype_codes_keep_reserved_zero(self) -> None:
-        self.assertEqual(npu_assembler.RESERVED_DTYPE_CODE, 0)
+    def test_dtype_codes_assign_packed_int4_to_zero(self) -> None:
         self.assertEqual(
             npu_assembler.DTYPE_CODES,
-            {"int8": 1, "int32": 2, "int16": 3},
+            {"int4": 0, "int8": 1, "int32": 2, "int16": 3},
         )
 
     def test_exact_cmd128_encoding(self) -> None:
@@ -84,10 +83,12 @@ class CommandTests(unittest.TestCase):
             npu_assembler.encode_command128(
                 0, 1, 38, 1, 0, 0, "none", "none", "none"
             )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "reserved"):
-            npu_assembler.encode_command128(
+        self.assertEqual(
+            len(npu_assembler.encode_command128(
                 0, 1, 0, 0, 0, 0, "none", "none", "none"
-            )
+            )),
+            16,
+        )
 
 
 class AssemblerTests(unittest.TestCase):
@@ -530,7 +531,7 @@ class AssemblerTests(unittest.TestCase):
         del document["operations"][0]["fields"]["matrix"]["b_int4"]
         document["tensors"]["b"]["dtype"] = "int4"
         with self.assertRaisesRegex(
-            npu_assembler.CompileError, "use int8"
+            npu_assembler.CompileError, "same dtype"
         ):
             npu_assembler.compile_document(document)
 

@@ -874,17 +874,18 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(options.dtype, "int16")
         self.assertEqual(options.fraction_bits, 8)
         self.assertEqual(options.scale, 1.0 / 256.0)
-        with contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                model_artifacts.parse_args(
-                    [
-                        "model.onnx",
-                        "--output-dir",
-                        "out",
-                        "--model-dtype",
-                        "int4",
-                    ]
-                )
+        int4_arguments = model_artifacts.parse_args(
+            [
+                "model.onnx",
+                "--output-dir",
+                "out",
+                "--model-dtype",
+                "int4",
+                "--fraction-bits",
+                "2",
+            ]
+        )
+        self.assertEqual(options_from_namespace(int4_arguments).dtype, "int4")
 
         result = compiler.compile_model_document(
             int16_matmul_model(), compiler.TargetConfig()
@@ -2065,13 +2066,25 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(vector["src1_scale_bits"], 0)
         self.assertEqual(vector["src2_scale_bits"], 0)
 
-    def test_int4_model_dtype_is_rejected(self) -> None:
-        with self.assertRaisesRegex(
-            compiler.ModelCompileError,
-            "supported dtypes are int8",
-        ):
-            compiler.compile_model_document(
-                add_model("int4", 5), compiler.TargetConfig()
+    def test_int4_model_uses_row_padded_packed_storage(self) -> None:
+        result = compiler.compile_model_document(
+            add_model("int4", 5), compiler.TargetConfig()
+        )
+        self.assertEqual(result.tensors["x"].storage_bytes, 6)
+        self.assertEqual(result.tensors["bias"].storage_bytes, 6)
+        self.assertEqual(result.tensors["y"].storage_bytes, 6)
+        self.assertEqual(result.constant_image[:6], b"\x11\x11\x01" * 2)
+        vector = next(item for item in result.assembled_operations
+                      if item.name == "sum")
+        self.assertEqual((vector.command[10] >> 0) & 0x03, 0)
+        transfers = [task for task in result.tasks if task.engine == "dma"]
+        self.assertTrue(transfers)
+        for task in transfers:
+            self.assertNotEqual(
+                task.descriptor["common"]["src0"].get("dtype"), "int4"
+            )
+            self.assertNotEqual(
+                task.descriptor["common"]["dst"].get("dtype"), "int4"
             )
 
     def test_command_batches_fit_fixed_fifo_bursts(self) -> None:

@@ -91,10 +91,17 @@ module npu_inline_desc_decode (
     endcase
   endfunction
 
-  function automatic logic mul_input_dtype_valid(
+  function automatic logic matrix_mul_input_dtype_valid(
     input logic [1:0] dtype
   );
     return dtype == NPU_DTYPE_INT8 || dtype == NPU_DTYPE_INT16;
+  endfunction
+
+  function automatic logic vector_mul_input_dtype_valid(
+    input logic [1:0] dtype
+  );
+    return dtype == NPU_DTYPE_INT4 ||
+           dtype == NPU_DTYPE_INT8 || dtype == NPU_DTYPE_INT16;
   endfunction
 
   function automatic logic [31:0] storage_bytes(
@@ -102,6 +109,7 @@ module npu_inline_desc_decode (
     input logic [1:0] dtype
   );
     unique case (dtype)
+      NPU_DTYPE_INT4:  return (elements + 1'b1) >> 1;
       NPU_DTYPE_INT8:  return elements;
       NPU_DTYPE_INT16: return elements << 1;
       NPU_DTYPE_INT32: return elements << 2;
@@ -441,6 +449,8 @@ module npu_inline_desc_decode (
         valid_o = valid_o && aref_valid(src_aref) &&
                   aref_valid(dst_aref) && (count != 0) &&
                   (payload[1:0] == 2'd0) &&
+                  (src_dtype != NPU_DTYPE_INT4) &&
+                  (dst_dtype != NPU_DTYPE_INT4) &&
                   npu_dtype_valid(src_dtype) &&
                   npu_dtype_valid(dst_dtype);
         desc_flat_o[39:32] = {
@@ -478,6 +488,7 @@ module npu_inline_desc_decode (
         numeric_cfg[5:4] = header_dtype;
         numeric_cfg[7:6] = header_dtype;
         valid_o = valid_o && aref_valid(dst_aref) && (count != 0) &&
+                  (header_dtype != NPU_DTYPE_INT4) &&
                   npu_dtype_valid(header_dtype);
         desc_flat_o[39:32] = {4'd0, dst_aref[27], 3'd0};
         desc_flat_o[256 +: 64] = dst_addr;
@@ -506,6 +517,7 @@ module npu_inline_desc_decode (
         numeric_cfg[7:6] = dst_dtype;
         valid_o = valid_o && aref_valid(src_aref) &&
                   aref_valid(dst_aref) && (src_dtype == dst_dtype) &&
+                  (src_dtype != NPU_DTYPE_INT4) &&
                   npu_dtype_valid(src_dtype) &&
                   (rows != 0) && (length != 0) &&
                   (payload[5:4] == 2'd0) &&
@@ -545,6 +557,7 @@ module npu_inline_desc_decode (
         valid_o = valid_o && aref_valid(src_aref) &&
                   aref_valid(dst_aref) && (count != 0) &&
                   (rows != 0) && (length >= rows) &&
+                  (header_dtype != NPU_DTYPE_INT4) &&
                   npu_dtype_valid(header_dtype);
         desc_flat_o[39:32] = {
           4'd0, dst_aref[27], 2'd0, src_aref[27]
@@ -642,7 +655,7 @@ module npu_inline_desc_decode (
                     (payload[37:26] == 12'd0) &&
                     (payload[4:0] == 5'd0) &&
                     !payload[7] &&
-                    mul_input_dtype_valid(src_dtype);
+                    matrix_mul_input_dtype_valid(src_dtype);
         end else if (command_opcode == 6'd15 ||
                      command_opcode == 6'd33) begin
           valid_o = valid_o && (dst_dtype == NPU_DTYPE_INT32) &&
@@ -678,7 +691,7 @@ module npu_inline_desc_decode (
             ((dst_dtype != NPU_DTYPE_INT32) ||
              (payload[4:0] == 5'd0)) &&
             !payload[7] &&
-            mul_input_dtype_valid(src_dtype) &&
+            matrix_mul_input_dtype_valid(src_dtype) &&
             npu_dtype_valid(dst_dtype);
         end
       end
@@ -695,7 +708,7 @@ module npu_inline_desc_decode (
         numeric_cfg[12] = 1'b1;
 
         valid_o = valid_o &&
-          mul_input_dtype_valid(src_dtype) &&
+          matrix_mul_input_dtype_valid(src_dtype) &&
           direct_m == 32'd16 &&
           direct_n == 32'd16 &&
           direct_k != 0 && direct_k <= 32'd16384 &&
@@ -745,7 +758,7 @@ module npu_inline_desc_decode (
           ((dst_dtype != NPU_DTYPE_INT32) ||
            (payload[10:6] == 5'd0)) &&
           !payload[13] &&
-          mul_input_dtype_valid(src_dtype) &&
+          matrix_mul_input_dtype_valid(src_dtype) &&
           npu_dtype_valid(dst_dtype);
         desc_flat_o[64 +: 64] = lref14_addr(payload[79:66]);
         desc_flat_o[128 +: 64] = lref14_addr(payload[65:52]);
@@ -859,7 +872,7 @@ module npu_inline_desc_decode (
             (command_opcode == 6'd24)) ||
            (payload[47:32] == 16'd0));
         if (command_opcode == 6'd18 || command_opcode == 6'd19)
-          valid_o = valid_o && mul_input_dtype_valid(src_dtype);
+          valid_o = valid_o && vector_mul_input_dtype_valid(src_dtype);
         if (command_opcode == 6'd22) begin
           desc_flat_o[192 +: 64] = 64'd0;
           desc_flat_o[16'h79 * 8 +: 8] =

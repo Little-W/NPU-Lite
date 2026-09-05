@@ -10,19 +10,29 @@
 #error "TEST_INPUT_BITS must be defined"
 #endif
 
-#if TEST_INPUT_BITS != 8 && TEST_INPUT_BITS != 16
-#error "TEST_INPUT_BITS must be 8 or 16"
+#if TEST_INPUT_BITS != 4 && TEST_INPUT_BITS != 8 && TEST_INPUT_BITS != 16
+#error "TEST_INPUT_BITS must be 4, 8 or 16"
 #endif
 
 #define TEST_ELEMENTS 16u
-#define TEST_INPUT_BYTES (TEST_ELEMENTS * (TEST_INPUT_BITS / 8u))
+#define TEST_INPUT_BYTES (TEST_ELEMENTS * TEST_INPUT_BITS / 8u)
 #define TEST_OUTPUT_BYTES (TEST_ELEMENTS * 4u)
 
 static uint8_t test_l1[MUL_MODEL_L1_BYTES];
 static uint8_t test_memory[MUL_MODEL_SYSTEM_MEMORY_BYTES];
 static npu_model_t test_model;
 
-#if TEST_INPUT_BITS == 8
+#if TEST_INPUT_BITS == 4
+static const int8_t test_left[TEST_ELEMENTS] = {
+    -8, 7, -6, 5, -4, 3, -2, 1,
+    6, -7, 4, -5, 2, -3, 7, -8,
+};
+
+static const int8_t test_right[TEST_ELEMENTS] = {
+    -8, -7, 6, -5, 4, -3, 2, -1,
+    -6, 7, -4, 5, -2, 3, -7, 7,
+};
+#elif TEST_INPUT_BITS == 8
 static const int8_t test_left[TEST_ELEMENTS] = {
     -128, 127, -100, 99, -64, 63, -7, 11,
     42, -55, 80, -90, 3, -4, 120, -121,
@@ -68,7 +78,7 @@ static int32_t load_i32(const uint8_t *source)
 
 static int32_t expected_product(uint32_t index)
 {
-#if TEST_INPUT_BITS == 8
+#if TEST_INPUT_BITS == 4 || TEST_INPUT_BITS == 8
     return (int32_t)test_left[index] *
            (int32_t)test_right[index];
 #else
@@ -84,7 +94,15 @@ static void populate_input(
     uint32_t index;
 
     for (index = 0u; index < TEST_ELEMENTS; index++) {
-#if TEST_INPUT_BITS == 8
+#if TEST_INPUT_BITS == 4
+        uint32_t shift = (index & 1u) * 4u;
+        uint32_t byte = index / 2u;
+
+        test_memory[left->ddr_addr + byte] |=
+            (uint8_t)(((uint8_t)test_left[index] & 0x0fu) << shift);
+        test_memory[right->ddr_addr + byte] |=
+            (uint8_t)(((uint8_t)test_right[index] & 0x0fu) << shift);
+#elif TEST_INPUT_BITS == 8
         test_memory[left->ddr_addr + index] =
             (uint8_t)test_left[index];
         test_memory[right->ddr_addr + index] =
@@ -229,7 +247,9 @@ int main(void)
         int32_t actual = load_i32(
             &test_memory[output->ddr_addr + index * 4u]);
 
-#if TEST_INPUT_BITS == 8
+#if TEST_INPUT_BITS == 4
+        if (expected < -8 || expected > 7) {
+#elif TEST_INPUT_BITS == 8
         if (expected < INT8_MIN || expected > INT8_MAX) {
 #else
         if (expected < INT16_MIN || expected > INT16_MAX) {

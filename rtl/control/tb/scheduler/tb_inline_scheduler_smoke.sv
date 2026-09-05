@@ -432,6 +432,58 @@ module tb_inline_scheduler_smoke;
       end
     end
 
+    vector_payload = {
+      16'h0010, 16'h0020, 16'h0000, 16'h0030,
+      5'd1, 5'd4, 2'd0, 2'd0, 2'd0
+    };
+    decode_cmd = make_command(
+      6'd16, 10'h020, NPU_DTYPE_INT4, vector_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_VECTOR ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd1 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd3 ||
+        decode_desc[16'h6c * 8 +: 32] != 32'd3)
+      $fatal(1, "packed INT4 inline Vector row stride is incorrect");
+
+    decode_cmd = make_command(
+      6'd18, 10'h021, NPU_DTYPE_INT4, vector_payload
+    );
+    #1;
+    if (!decode_valid ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[448 + 7 -: 2] != NPU_DTYPE_INT32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd3 ||
+        decode_desc[16'h6c * 8 +: 32] != 32'd20)
+      $fatal(1, "packed INT4 inline Vector MUL decode is incorrect");
+
+    matrix_payload = {
+      14'h004, 14'h008, 14'h00c, 12'd0,
+      6'd0, 6'd0, 6'd0,
+      1'b0, NPU_DTYPE_INT32, 5'd0
+    };
+    decode_cmd = make_command(
+      6'd12, 10'h022, NPU_DTYPE_INT4, matrix_payload
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "Matrix INT4 command became legal before production restore");
+
+    decode_cmd = make_command(
+      6'd5, 10'h023, NPU_DTYPE_INT4, payload_for_opcode(6'd5)
+    );
+    #1;
+    if (decode_valid)
+      $fatal(1, "DMA accepted packed INT4 source instead of raw byte view");
+    decode_cmd = make_command(
+      6'd5, 10'h024, NPU_DTYPE_INT8, payload_for_opcode(6'd5)
+    );
+    decode_cmd[3:2] = NPU_DTYPE_INT4;
+    #1;
+    if (decode_valid)
+      $fatal(1, "DMA accepted packed INT4 destination conversion");
+
     begin
       logic [79:0] qactivation_payload;
       logic [18:0] qactivation_meta;
@@ -641,12 +693,15 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "VCLAMP accepted a nonzero reserved broadcast field");
 
     decode_cmd = make_command(
-      6'd18, 10'h001, NPU_DTYPE_RESERVED,
+      6'd18, 10'h001, NPU_DTYPE_INT4,
       payload_for_opcode(6'd18)
     );
     #1;
-    if (decode_valid)
-      $fatal(1, "VMUL_I accepted reserved input dtype");
+    if (!decode_valid || decode_engine != NPU_ENGINE_VECTOR ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[454 +: 2] != NPU_DTYPE_INT32)
+      $fatal(1, "VMUL_I rejected packed INT4 widening pair");
     decode_cmd = make_command(
       6'd18, 10'h001, NPU_DTYPE_INT32,
       payload_for_opcode(6'd18)
@@ -655,12 +710,16 @@ module tb_inline_scheduler_smoke;
     if (decode_valid)
       $fatal(1, "VMUL_I accepted INT32 input dtype");
     decode_cmd = make_command(
-      6'd19, 10'h001, NPU_DTYPE_RESERVED,
+      6'd19, 10'h001, NPU_DTYPE_INT4,
       payload_for_opcode(6'd19)
     );
     #1;
-    if (decode_valid)
-      $fatal(1, "VFMA_I accepted reserved input dtype");
+    if (!decode_valid || decode_engine != NPU_ENGINE_VECTOR ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[452 +: 2] != NPU_DTYPE_INT32 ||
+        decode_desc[454 +: 2] != NPU_DTYPE_INT32)
+      $fatal(1, "VFMA_I rejected packed INT4 widening pair");
     decode_cmd = make_command(
       6'd19, 10'h001, NPU_DTYPE_INT32,
       payload_for_opcode(6'd19)

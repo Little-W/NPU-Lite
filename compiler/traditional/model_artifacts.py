@@ -951,7 +951,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--model-dtype",
-        choices=("int8", "int16"),
+        choices=("int4", "int8", "int16"),
         default="int8",
         help="integer tensor type used for imported framework models",
     )

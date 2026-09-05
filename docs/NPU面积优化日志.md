@@ -150,6 +150,13 @@ packed INT4 功能提交 `1fbcbc8` 的完整 `npu_vector_engine` 严格 OOC 基�
 非乘法执行流水原先把 ADD/SUB、比较、选择、CLAMP 和 ReLU 的共同算术结果统一扩成 48 bit。两个 signed 32-bit 数加减的完整数学范围恰好只需要 signed 33 bit，因此在保留乘法侧独立 48-bit 累加器的前提下，把 `npu_vector_exec_pipeline` 的算术结果和上下界比较器缩为 33 bit。测试新增 INT32 最大/最小值的饱和与回绕边界；Vector fast/serial 和真实 context 回归均通过，周期及 PE 请求数不变。完整 Vector 严格 OOC 为 3,500 LUT、2,257 FF、374 CARRY4、0 DSP，相对上一提交再减少 16 LUT 和 4 CARRY4，FF 不变；执行流水层次从 403 降至 387 LUT，controller 保持 2,652 LUT；WNS +1.045 ns、WHS +0.053 ns，setup/hold 裕量不变。证据位于 `.work/vector_ooc_20260906/candidate_exec33/`。
 
 描述符只在任务接收时采样，原 controller 仍保存了完整 32-bit header、多个互斥的 high/reserved 校验标志和 10-bit numeric 配置。候选在接收边界把返回相同 `BAD_DESC` 的固定字段检查压成一个 `descriptor_bad` 位，把按 opcode/broadcast/mask 选择的高地址检查压成一个 `base_high_error` 位；运行期 numeric 配置只保留实际使用的 8 bit。所有可达 L1 故障地址最多 33 bit，controller 内部 fault 寄存器由 48 bit 缩到 33 bit，外部 48-bit done 接口仍做零扩展，故障状态、地址和值保持一致。Vector fast/serial、边界错误与真实 context 回归通过，周期和请求数不变。完整 Vector 严格 OOC 为 3,454 LUT、2,211 FF、374 CARRY4、0 DSP，相对上一提交减少 46 LUT 和 46 FF；controller 从 2,652 LUT/1,217 FF 降为 2,602 LUT/1,171 FF。WNS +1.030 ns、WHS +0.055 ns，100 MHz setup/hold 继续通过。证据位于 `.work/vector_ooc_20260906/candidate_descriptor_compact/`。
+### 2026-09-06：完成软件、Driver 与 CModel 的 packed INT4 ABI
+
+本提交完成 Vector packed INT4 RTL 基线对应的软件合同，属于功能一致性修改，**不计为面积正向优化**。dtype 编码 0 统一解释为 signed INT4；每行偶数元素放低半字节、奇数元素放高半字节，奇数长度的末 byte 高半字节清零。shape 为 `[...,L]` 的容量按 `product(shape[:-1])*ceil(L/2)` 计算，因此 `[2,5]` 固定占 6 B。Vector inline descriptor 的连续 INT4 element stride 为 1 B、row stride 为 `ceil(L/2)` B；公开指令没有 `start_nibble`，编译器拒绝从奇数 feature 下标开始的分块。详细合同见 [Packed INT4 存储 ABI](INT4存储ABI.md)。
+
+Compiler 已能生成 INT4 常量、模型 artifact、运行时输入/输出和 Vector 任务；无量化参数的 INT4 MUL 按宽化语义写 INT32。DMA 没有半字节转换路径，编译器统一使用 INT8 原始 byte 视图并以物理存储字节数传输。Driver 增加按行 pack/unpack API，CModel 增加半字节寻址、符号扩展、读改写以及奇数尾部清零。Complex 继续拒绝 INT4；在生产 Matrix packed 数据路径与面板合同合入前，assembler、inline decode 和 CModel 继续拒绝 Matrix INT4，防止软件提前生成不可执行命令。
+
+验证结果：compiler 全量 235 项通过、39 项因环境条件跳过；compiler 生成的 INT4/INT8/INT16 widening MUL 指令经 inline decode 后在真实 CModel 执行通过；CModel 43 项全部通过；Driver 全部回归及 packed `[-8,-1,0,3,7] -> f8 30 07` 边界通过；真实 Vector Engine 回归通过，报告 `pe_requests=54`；Inline Scheduler 独立重编译通过全部 128-bit 指令展开检查，包括 INT4 Vector 合法组合和 DMA/Matrix INT4 拒绝边界。该提交没有综合面积数据，不改变 LUT 统计。
 
 ## 方案与证据口径更新
 

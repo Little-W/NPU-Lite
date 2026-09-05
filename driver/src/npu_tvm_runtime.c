@@ -46,6 +46,9 @@ static int npu_tvm_dtype_bits(uint8_t dtype, uint8_t *bits)
         return NPU_DRV_EINVAL;
     }
     switch (dtype) {
+    case NPU_DRV_DTYPE_INT4:
+        *bits = 4u;
+        return NPU_DRV_OK;
     case NPU_DRV_DTYPE_INT8:
         *bits = 8u;
         return NPU_DRV_OK;

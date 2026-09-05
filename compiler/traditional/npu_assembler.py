@@ -126,9 +126,8 @@ OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
 }
 
-RESERVED_DTYPE_CODE = 0
-DTYPE_CODES = {"int8": 1, "int32": 2, "int16": 3}
-DTYPE_BITS = {"int8": 8, "int32": 32, "int16": 16}
+DTYPE_CODES = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
+DTYPE_BITS = {"int4": 4, "int8": 8, "int32": 32, "int16": 16}
 BROADCAST_CODES = {"none": 0, "scalar": 1, "row": 2, "feature": 3}
 ADD_OVERFLOW_CODES = {"saturate": 0, "wrap": 2}
 COMPARE_CODES = {"eq": 0, "ne": 1, "lt": 2, "le": 3, "gt": 4, "ge": 5}
@@ -248,7 +247,7 @@ def enum_value(table: Mapping[str, int], value: Any, location: str) -> int:
 
 def dtype_name(value: Any, location: str) -> str:
     if not isinstance(value, str) or value.lower() not in DTYPE_CODES:
-        raise fail(location, "use int8, int16, or int32")
+        raise fail(location, "use int4, int8, int16, or int32")
     return value.lower()
 
 
@@ -331,8 +330,6 @@ def encode_command128(
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
     opcode = parse_int(opcode, "opcode", 0, 0x25)
     dtype = parse_int(dtype, "dtype", 0, 3)
-    if dtype == RESERVED_DTYPE_CODE:
-        raise fail("dtype", "code 0 is reserved")
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
     wait0 = parse_event(wait0, "wait0")
@@ -684,6 +681,11 @@ def encode_dma_payload(
         common.get("dst_dtype", source_dtype),
         f"{location}.dst",
     )
+    if source_dtype == "int4" or destination_dtype == "int4":
+        raise fail(
+            location,
+            "DMA has no packed-element mode; copy packed INT4 storage through INT8 byte views",
+        )
     payload = 0
     if opcode_name == "FILL":
         destination_ref = encode_aref(destination, target, f"{location}.dst")
@@ -1252,6 +1254,8 @@ def encode_complex_payload(
     destination_dtype = tensor_dtype(
         dst, common.get("dst_dtype", source_dtype), f"{location}.dst"
     )
+    if source_dtype == "int4" or destination_dtype == "int4":
+        raise fail(location, "Complex Engine does not support packed INT4 tensors")
     rows = parse_int(fields.get("rows"), f"{location}.rows", 1, 32)
     length = parse_int(fields.get("length"), f"{location}.length", 1, 256)
     src_ref = encode_lref(src0, 4, 16, f"{location}.src0")

@@ -522,7 +522,26 @@ static int test_success_and_validation(void)
     CHECK(fake.registers[NPU_DRV_REG_M_AXI_ADDR_BASE / 8u] == 0u);
     CHECK(fake.registers[NPU_DRV_REG_M_AXI_ADDR_LIMIT / 8u] == 0u);
 
-    input_binding.dtype = NPU_DRV_DTYPE_RESERVED;
+    input_binding.dtype = NPU_DRV_DTYPE_INT4;
+    input_binding.bytes = 4u;
+    input_binding.shape[0] = 2u;
+    input_binding.shape[1] = 3u;
+    input.dtype.bits = 4u;
+    input_shape[0] = 2;
+    input_shape[1] = 3;
+    input_strides[0] = 3;
+    CHECK(npu_tvm_runtime_invoke(
+              &model, inputs, 1, outputs, 1) == NPU_DRV_OK);
+    input_binding.dtype = NPU_DRV_DTYPE_INT8;
+    input_binding.bytes = 4u;
+    input_binding.shape[0] = 1u;
+    input_binding.shape[1] = 4u;
+    input.dtype.bits = 8u;
+    input_shape[0] = 1;
+    input_shape[1] = 4;
+    input_strides[0] = 4;
+
+    input_binding.dtype = 4u;
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_EINVAL);
     input_binding.dtype = NPU_DRV_DTYPE_INT8;
@@ -555,7 +574,7 @@ static int test_success_and_validation(void)
     command_ids[0] = 8u;
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_EINVAL);
-    CHECK(fake.alloc_count == 1u);
+    CHECK(fake.alloc_count == 2u);
     npu_tvm_runtime_unregister_platform();
     return 0;
 }

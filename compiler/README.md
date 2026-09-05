@@ -116,7 +116,7 @@ conda run -n tf_2_18 env \
 
 `transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
-带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；Softmax 和 Norm 的归约长度仍不得超过 256。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见的 NPU 张量使用 INT8、INT16 或 INT32，不使用 INT4 或 FP32 模型张量。
+带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；Softmax 和 Norm 的归约长度仍不得超过 256。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见整数张量允许 INT4、INT8、INT16 或 INT32；INT4 采用每行独立补齐的双半字节存储，目前用于 Integer Vector，Matrix 和 Complex 前端仍拒绝 INT4。完整规则见 [Packed INT4 存储 ABI](../docs/INT4存储ABI.md)。FP32 不作为模型张量格式。
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
@@ -136,7 +136,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 | 85 | `strict_numeric` | 复杂数学单元使用严格数值检查 |
 | 84 | `ordered` | 要求按程序顺序处理 |
 | 83:82 | `timeout_class` | 选择 4 组超时寄存器之一 |
-| 81:80 | `dtype` | `0` 保留且不得用于指令，`1=int8`、`2=int32`、`3=int16` |
+| 81:80 | `dtype` | `0=int4`、`1=int8`、`2=int32`、`3=int16`；各 opcode 另行限制可用组合 |
 | 79:0 | `payload` | 当前操作的全部执行参数 |
 
 事件字段只保存 8-bit ID，不保存 generation。`EVENT_REARM` 把待重置的事件 ID 放在 `signal_event` 中，两个等待字段均为 `0xFF`；Event Table 在硬件内部更新 generation。
@@ -524,7 +524,7 @@ conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
   --input-shape 0=1,16
 ```
 
-支持的输入格式选项为 `json`、`keras`、`pytorch`、`tflite` 和 `onnx`。`auto` 根据文件后缀选择。`--model-dtype` 接收 `int8` 或 `int16`。
+支持的输入格式选项为 `json`、`keras`、`pytorch`、`tflite` 和 `onnx`。`auto` 根据文件后缀选择。`--model-dtype` 接收 `int4`、`int8` 或 `int16`；INT4 的 `fraction-bits` 必须适合 4-bit 有符号范围。
 
 ### 7.3 汇编低层 JSON IR
 
@@ -561,6 +561,6 @@ conda run -n tf_2_18 python -m unittest discover \
   -s compiler/tests -v
 ```
 
-测试包含 INT8、INT16、INT32 张量检查、保留数据类型编码和保留位检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
+测试包含 packed INT4、INT8、INT16、INT32 张量检查、操作专有数据类型约束和保留位检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
 
 普通 L1BUF 的每个 Bank 使用 1R1W 伪双端 RAM，Matrix 与 Vector 独立提交请求。基址满足 `bank=(address//8)%16`；64B 对齐允许 Bank 0/8 两种起点，Matrix-B 的 256B 对齐和 Direct Panel 排布保持原定义。该策略降低并行读冲突，不保证任意运行时访问都不冲突。可在 `--target-config` JSON 中设置 `"l1_bank_coloring": false` 做对照。

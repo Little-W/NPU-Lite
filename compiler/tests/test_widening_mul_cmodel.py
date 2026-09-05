@@ -62,7 +62,7 @@ class WideningMulCModelTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            for dtype, input_bits in (("int8", 8), ("int16", 16)):
+            for dtype, input_bits in (("int4", 4), ("int8", 8), ("int16", 16)):
                 with self.subTest(dtype=dtype):
                     case_directory = base / dtype
                     case_directory.mkdir()

@@ -44,14 +44,12 @@ extern "C" {
 #define NPU_DONE_ABORT_DRAINED (1u << 2)
 
 typedef enum {
-    /*
-     * Code 0 is retained for zero-filled, unused descriptor fields.  It is
-     * not a tensor data type and must be rejected for every used operand.
-     */
-    NPU_DTYPE_RESERVED = 0,
+    /* Code 0 is packed signed INT4; unused dtype fields remain zero-filled. */
+    NPU_DTYPE_INT4 = 0,
     NPU_DTYPE_INT8 = 1,
     NPU_DTYPE_INT32 = 2,
-    NPU_DTYPE_INT16 = 3
+    NPU_DTYPE_INT16 = 3,
+    NPU_DTYPE_RESERVED = NPU_DTYPE_INT4
 } npu_dtype_t;
 
 typedef enum {

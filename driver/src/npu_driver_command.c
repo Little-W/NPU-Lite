@@ -390,7 +390,8 @@ int npu_drv_complex_qnorm_payload_encode(
 
 static int npu_drv_dtype_is_active(npu_drv_dtype_t dtype)
 {
-    return dtype == NPU_DRV_DTYPE_INT8 ||
+    return dtype == NPU_DRV_DTYPE_INT4 ||
+           dtype == NPU_DRV_DTYPE_INT8 ||
            dtype == NPU_DRV_DTYPE_INT16 ||
            dtype == NPU_DRV_DTYPE_INT32;
 }
@@ -406,6 +407,7 @@ static int npu_drv_matrix_type_fields(npu_drv_dtype_t a_dtype,
          a_dtype != NPU_DRV_DTYPE_INT16) ||
         b_dtype != a_dtype ||
         !npu_drv_dtype_is_active(c_dtype) ||
+        c_dtype == NPU_DRV_DTYPE_INT4 ||
         requant_shift > 31u ||
         (c_dtype == NPU_DRV_DTYPE_INT32 && requant_shift != 0u)) {
         return NPU_DRV_EINVAL;

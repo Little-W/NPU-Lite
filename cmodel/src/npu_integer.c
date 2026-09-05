@@ -32,6 +32,9 @@ uint64_t npu_ceil_div_u64(uint64_t value, uint64_t divisor)
 
 uint32_t npu_dtype_bits(npu_dtype_t dtype)
 {
+    if (dtype == NPU_DTYPE_INT4) {
+        return 4u;
+    }
     if (dtype == NPU_DTYPE_INT8) {
         return 8u;
     }
@@ -46,6 +49,9 @@ uint32_t npu_dtype_bits(npu_dtype_t dtype)
 
 uint32_t npu_dtype_bytes(npu_dtype_t dtype)
 {
+    if (dtype == NPU_DTYPE_INT4) {
+        return 1u;
+    }
     if (dtype == NPU_DTYPE_INT8) {
         return 1u;
     }
@@ -60,7 +66,8 @@ uint32_t npu_dtype_bytes(npu_dtype_t dtype)
 
 int npu_dtype_valid(npu_dtype_t dtype)
 {
-    return dtype == NPU_DTYPE_INT8 ||
+    return dtype == NPU_DTYPE_INT4 ||
+           dtype == NPU_DTYPE_INT8 ||
            dtype == NPU_DTYPE_INT16 ||
            dtype == NPU_DTYPE_INT32;
 }
@@ -442,7 +449,9 @@ npu_status_t npu_tensor_location(const npu_model_t *model,
     offset = batch_part + row_part;
 
     elem_bytes = npu_dtype_bytes(tensor->dtype);
-    elem_part = (uint64_t)element *
+    elem_part = (uint64_t)(tensor->dtype == NPU_DTYPE_INT4
+                               ? element >> 1u
+                               : element) *
                 (uint64_t)(tensor->elem_stride_bytes != 0u
                                ? tensor->elem_stride_bytes
                                : elem_bytes);
@@ -498,6 +507,19 @@ npu_status_t npu_tensor_read(const npu_model_t *model,
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
+    if (tensor->dtype == NPU_DTYPE_INT4) {
+        uint8_t nibble;
+
+        status = npu_memory_read_u8(model, tensor->space, addr, &byte_value);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        nibble = (uint8_t)((byte_value >> ((element & 1u) * 4u)) & 0x0fu);
+        *value = (nibble & 0x08u) != 0u
+                     ? -1 - (int32_t)(0x0fu - nibble)
+                     : (int32_t)nibble;
+        return NPU_STATUS_SUCCESS;
+    }
     if (tensor->dtype == NPU_DTYPE_INT8) {
         status = npu_memory_read_u8(model, tensor->space, addr, &byte_value);
         if (status != NPU_STATUS_SUCCESS) {
@@ -529,6 +551,19 @@ npu_status_t npu_tensor_write(npu_model_t *model,
     status = npu_tensor_location(model, tensor, batch, row, element, &addr);
     if (status != NPU_STATUS_SUCCESS) {
         return status;
+    }
+    if (tensor->dtype == NPU_DTYPE_INT4) {
+        uint8_t byte_value;
+        uint8_t shift = (uint8_t)((element & 1u) * 4u);
+
+        status = npu_memory_read_u8(model, tensor->space, addr, &byte_value);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        byte_value = (uint8_t)(
+            (byte_value & (uint8_t)~(uint8_t)(0x0fu << shift)) |
+            (uint8_t)(((uint32_t)value & 0x0fu) << shift));
+        return npu_memory_write_u8(model, tensor->space, addr, byte_value);
     }
     if (tensor->dtype == NPU_DTYPE_INT8) {
         return npu_memory_write_u8(model, tensor->space, addr,
@@ -668,7 +703,10 @@ npu_status_t npu_cast_integer(npu_model_t *model,
         return NPU_STATUS_BAD_DESC;
     }
     bits = npu_dtype_bits(dtype);
-    if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT4) {
+        minimum = -8;
+        maximum = 7;
+    } else if (dtype == NPU_DTYPE_INT8) {
         minimum = -128;
         maximum = 127;
     } else if (dtype == NPU_DTYPE_INT16) {

@@ -136,18 +136,19 @@ NPU 子系统必须满足以下要求：
 
 #### 2.3.1 软件可见的数据格式
 
-模型输入、权重、bias、中间张量、KV Cache 和模型输出只允许以下三种整数格式：
+模型输入、权重、bias、中间张量、KV Cache 和模型输出允许以下四种整数格式：
 
 | 格式 | 数值范围 | 典型用途 | 存储方式 |
 | --- | ---: | --- | --- |
+| INT4 | $[-8,7]$ | 低位宽激活与权重、Integer Vector 输入 | 每字节两个元素；偶数下标在低半字节，奇数下标在高半字节 |
 | INT8 | $[-128,127]$ | 激活、权重、门值、Softmax 或 Norm 的整数输出 | 每个元素一个字节 |
 | INT16 | $[-32768,32767]$ | 循环层输入、循环层权重、需要更细数值间隔的中间张量或输出 | 每个元素两个字节，低地址保存低 8 bit |
 | INT32 | $[-2^{31},2^{31}-1]$ | Matrix 累加结果、bias、需要较大数值范围的中间结果 | 每个元素四个字节 |
 
-模型整数采用有符号二进制补码。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。
+模型整数采用有符号二进制补码。INT4 的偶数逻辑元素保存在低半字节，奇数逻辑元素保存在高半字节；每行独立补齐到字节边界，奇数长度行的最后一个高半字节必须为 0。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。完整 packed 规则见 [Packed INT4 存储 ABI](./INT4存储ABI.md)。
 
 > [!important] 数据格式编码 0 的处理
-> 指令中的 2-bit 数据格式编码保持 `1=INT8`、`2=INT32`、`3=INT16`。编码 0 为保留值，不能作为任何有效输入、权重、中间张量或输出的数据格式。编译器和驱动不得生成编码 0。正常指令入口在内联解码时拒绝该编码并建立 `BAD_DESC` 终态；模块级 Task Context 直接把编码 0 送入执行单元时返回 `DTYPE_UNSUPPORTED`。
+> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 接受 packed INT4，DMA 只按 INT8 原始字节视图搬运 packed 缓冲区，Complex 和生产 Matrix 指令入口拒绝 INT4。
 
 > [!important] FP 不是模型张量格式
 > FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区，但不能被选择为模型输入、权重、中间张量、KV Cache 或模型输出的数据格式。指令中的张量 dtype 不得选择任何浮点格式。
@@ -164,7 +165,7 @@ $$
 
 | 符号 | 含义 |
 | --- | --- |
-| $q$ | INT8、INT16 或 INT32 的存储值 |
+| $q$ | INT4、INT8、INT16 或 INT32 的存储值 |
 | $z$ | 与 $q$ 使用相同数值范围的整数 zero point |
 | $s$ | FP32 缩放系数；它由指令中的字段或任务拥有的 L1BUF 参数区提供，不是模型张量 |
 | $x_{\mathrm{fp}}$ | 专用单元内部使用的 FP32 数值 |
@@ -918,7 +919,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | 编码 | 数据格式 | 每个元素的有效位数 | 常规字节存储 |
 | ---: | --- | ---: | --- |
-| `0` | 保留 | — | 正常指令入口返回 `BAD_DESC`；执行单元直接接口返回 `DTYPE_UNSUPPORTED` |
+| `0` | INT4 | 4 | 每行 `ceil(length/2)` B，低半字节在前，奇数尾部高半字节补 0 |
 | `1` | INT8 | 8 | 1B |
 | `2` | INT32 | 32 | 4B |
 | `3` | INT16 | 16 | 2B |
@@ -1077,7 +1078,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `[1]` | 保留位，必须为 0 |
 | `[0]` | 保留位，必须为 0 |
 
-命令头 `dtype` 是源数据格式。源和目标格式相同时原样复制；目标更宽时执行符号扩展；目标缩窄到 INT8 或 INT16 时执行饱和处理。`DMA_COPY_ND` 按连续区域复制执行，不直接携带 rank、shape 或 stride。编码 0 或任一非零保留位都会使指令被拒绝。
+命令头 `dtype` 是源数据格式。源和目标格式相同时原样复制；目标更宽时执行符号扩展；目标缩窄到 INT8 或 INT16 时执行饱和处理。`DMA_COPY_ND` 按连续区域复制执行，不直接携带 rank、shape 或 stride。DMA 没有 packed 元素转换模式，源或目标声明为 INT4 时拒绝；packed INT4 缓冲区应以 INT8 原始 byte 视图复制。任一非零保留位都会使指令被拒绝。
 
 `DMA_FILL`：
 
@@ -1087,7 +1088,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `[51:32]` | `count`，元素数，范围 1～1048575 |
 | `[31:0]` | `fill_value` |
 
-命令头 `dtype` 是目标数据格式。硬件对 INT8、INT16、INT32 分别取 `fill_value` 的低 8、16、32 bit，并对每个目标元素重复写入。编码 0 会使指令被拒绝。
+命令头 `dtype` 是目标数据格式。硬件对 INT8、INT16、INT32 分别取 `fill_value` 的低 8、16、32 bit，并对每个目标元素重复写入。INT4 目标会使指令被拒绝；软件需要填充 packed 缓冲区时按原始 byte 生成数据。
 
 `DMA_TRANSPOSE_2D`：
 
@@ -1262,7 +1263,7 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 5. 地址引用格式、对齐和加法是否有效。
 6. 数据格式组合是否受该操作支持。
 7. `count`、M/N/K、rows、length、segment 等尺寸字段是否在允许范围。
-8. 数据格式编码 0 是否被拒绝，DMA 的两个保留位和 Matrix 的保留位是否保持为 0；任一保留位非零时是否返回正确错误。
+8. 数据格式编码是否满足对应 opcode 的能力约束，DMA 的两个保留位和 Matrix 的保留位是否保持为 0；任一保留位非零时是否返回正确错误。
 9. DMA 在任务开始时检查可预先计算的完整源区和目标区；Matrix 与 IVE 还会在逐项访问时检查计算所得地址是否仍位于 20-bit L1 地址空间。CME 在任务开始时检查各基址的高位，逐项访问时检查元素是否跨越 8B beat，但不再检查行、列步长计算所得地址的高位；因此软件和编译器必须保证 CME 的全部实际访问地址都小于 `0x100000`。
 10. 源区与目标区重叠时，该操作是否明确允许重叠；DMA 在硬件中检查，连续 Vector MUL 由编译器保证 src0、src1、dst 两两不相交。
 
@@ -3377,14 +3378,14 @@ Vector 控制器只有这一组内部 L1 请求和响应信号。src0、src1、s
 | 指令 | src0 | src1 | src2 或 mask | dst |
 | --- | --- | --- | --- | --- |
 | ADD、SUB、MAX、MIN | 公共 dtype | 与 src0 相同 | 不使用 | 与 src0 相同 |
-| MUL | 公共 dtype，不能为 INT32 | 与 src0 相同 | 不使用 | INT32 |
-| FMA | 公共 dtype，不能为 INT32 | 与 src0 相同 | INT32 | INT32 |
+| MUL | 公共 dtype，只能为 INT4、INT8 或 INT16 | 与 src0 相同 | 不使用 | INT32 |
+| FMA | 公共 dtype，只能为 INT4、INT8 或 INT16 | 与 src0 相同 | INT32 | INT32 |
 | CMP | 公共 dtype | 与 src0 相同 | 指令中保存比较类型 | INT8，元素只能为 0 或 1 |
 | SELECT | 公共 dtype | 与 src0 相同 | 同 shape INT8 mask | 与 src0 相同 |
 | CLAMP | 公共 dtype | signed16 下限立即数 | signed16 上限立即数 | 与 src0 相同 |
 | RELU | 公共 dtype | 不使用 | 不使用 | 与 src0 相同 |
 
-公共 dtype 可以是 INT8、INT16 或 INT32。MUL 和 FMA 只接受 INT8 或 INT16 乘数；乘积和 FMA 结果写 INT32。编码 0 作为公共 dtype 时返回 `DTYPE_UNSUPPORTED`。
+公共 dtype 可以是 INT4、INT8、INT16 或 INT32。MUL 和 FMA 只接受 INT4、INT8 或 INT16 乘数；乘积和 FMA 结果写 INT32。
 
 ### 12.4 Shape、整数格式与广播
 
@@ -3396,11 +3397,11 @@ $$
 
 其中 $R=\texttt{rows}$，$N=\texttt{length}$。内部任务信息保留 `valid_length`，但公开指令展开必须令其等于 $N$；软件不得利用该内部字段表达缩短的尾行。
 
-IVE 从 64 bit L1 返回中按 little-endian 次序取元素，并把全部输入符号扩展为 signed 64 bit。
+IVE 从 64 bit L1 返回中按 little-endian 次序取元素，并把全部输入符号扩展为 signed 64 bit。INT4 的地址和半字节选择按 [Packed INT4 存储 ABI](./INT4存储ABI.md) 解释。
 
 | dtype | 编码 | 数值范围 | 连续存储 |
 | --- | ---: | ---: | --- |
-| 保留 | 0 | — | 不能用于有效输入或输出 |
+| INT4 | 0 | `[-8,7]` | 每字节两个元素，每行独立补齐 |
 | INT8 | 1 | `[-128,127]` | 1B/元素 |
 | INT32 | 2 | `[-2147483648,2147483647]` | 4B/元素 |
 | INT16 | 3 | `[-32768,32767]` | 2B/元素 |
@@ -3418,7 +3419,7 @@ B=3:\quad &a(r,c)=a_0+c\,s_e.
 \end{aligned}
 $$
 
-其中 $B=0,1,2,3$ 分别表示输入 shape 为 `[R][N]`、`[1][1]`、`[R][1]`、`[1][N]`。目的张量不使用广播。
+其中 $B=0,1,2,3$ 分别表示输入 shape 为 `[R][N]`、`[1][1]`、`[R][1]`、`[1][N]`。目的张量不使用广播。对 INT4，式中的列项改为 $\lfloor c/2\rfloor s_e$，再由 $c\bmod2$ 选择低或高半字节；普通张量的 $s_e=1$ B、$s_r=\lceil N/2\rceil$ B。公开指令不能表达从高半字节开始的子区域。
 
 ### 12.5 运算、CMP mask 与 SELECT
 
@@ -4574,7 +4575,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | 7:0 | `MT` | 8 | M 方向 tile 大小 |
 | 15:8 | `KT` | 16 | K 方向 tile 大小 |
 | 23:16 | `NT` | 8 | N 方向 tile 大小 |
-| 27:24 | `DTYPE_MASK` | `0b1110` | bit 0 对应保留编码 0，固定为 0；bit 1～3 分别表示 INT8、INT32、INT16 |
+| 27:24 | `DTYPE_MASK` | `0b1110` | Matrix 当前不开启 bit 0 的 INT4；bit 1～3 分别表示 INT8、INT32、INT16 |
 | 63:28 | `RESERVED` | 0 | 固定读 0 |
 
 `VECTOR_CONFIG` 位域固定如下：
@@ -5166,6 +5167,14 @@ $$
 $$
 
 其中 `elem_bytes` 对 INT8、INT16、INT32 分别为 1、2、4。`row_stride` 以字节为单位，可以等于一行的连续字节数，也可以包含行末填充。
+
+对 packed INT4，`row_stride` 至少为 $\lceil C/2\rceil$ B，逻辑元素 `(r,c)` 的 byte 地址为
+
+$$
+\operatorname{base}+r\cdot\operatorname{row\_stride}+\lfloor c/2\rfloor,
+$$
+
+并由 `c mod 2` 选择低或高半字节。每行独立补齐，奇数 `C` 的末 byte 高半字节为 0。
 
 ### 17.3 GEMM 输入、Kernel 与输出
 

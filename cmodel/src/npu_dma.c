@@ -7,7 +7,9 @@ static int npu_dma_dtype_pair_valid(const npu_dma_desc_t *desc)
     uint32_t src_bits;
     uint32_t dst_bits;
 
-    if (!npu_dtype_valid(desc->src_dtype) ||
+    if (desc->src_dtype == NPU_DTYPE_INT4 ||
+        desc->dst_dtype == NPU_DTYPE_INT4 ||
+        !npu_dtype_valid(desc->src_dtype) ||
         !npu_dtype_valid(desc->dst_dtype)) {
         return 0;
     }
@@ -481,7 +483,9 @@ static npu_status_t npu_dma_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
     }
-    if (opcode == NPU_DMA_FILL && !npu_dtype_valid(desc->dst_dtype)) {
+    if (opcode == NPU_DMA_FILL &&
+        (!npu_dtype_valid(desc->dst_dtype) ||
+         desc->dst_dtype == NPU_DTYPE_INT4)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     if (desc->burst_beats == 0u ||

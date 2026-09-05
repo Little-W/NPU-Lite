@@ -22,7 +22,7 @@ from typing import Any, Mapping, Sequence
 import l1_bank_allocator
 
 
-DTYPE_BITS = {"int8": 8, "int16": 16, "int32": 32}
+DTYPE_BITS = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}
 REFERENCE_KEYS = ("src0", "src1", "src2", "dst", "aux0", "aux1")
 
 
@@ -178,6 +178,34 @@ def _task_reference_byte_count(
     dma_bytes = _task_dma_reference_byte_count(task, key)
     if dma_bytes is not None:
         return dma_bytes
+    if task.engine == "dma":
+        common = task.descriptor.get("common", {})
+        reference = common.get(key) if isinstance(common, Mapping) else None
+        if isinstance(reference, Mapping):
+            dtype = str(reference.get("dtype", dtype)).lower()
+    if task.engine == "vector" and dtype == "int4":
+        fields = task.descriptor.get("vector", {})
+        if not isinstance(fields, Mapping):
+            return None
+        rows = _positive_descriptor_integer(fields.get("rows"))
+        length = _positive_descriptor_integer(fields.get("length"))
+        if rows is None or length is None:
+            return None
+        if key == "dst" or (key == "aux0" and task.opcode == "SELECT"):
+            broadcast = "none"
+        elif key in ("src0", "src1", "src2"):
+            broadcast = str(fields.get(f"broadcast{key[-1]}", "none")).lower()
+        else:
+            return None
+        if broadcast == "none":
+            return rows * ((length + 1) // 2)
+        if broadcast == "scalar":
+            return 1
+        if broadcast == "row":
+            return rows
+        if broadcast == "feature":
+            return (length + 1) // 2
+        return None
     elements = _task_reference_element_count(task, key)
     if elements is None:
         return None
@@ -185,7 +213,7 @@ def _task_reference_byte_count(
     if bits is None:
         return None
     total_bits = elements * bits
-    return total_bits // 8
+    return (total_bits + 7) // 8
 
 
 def _reference_tensor(
@@ -443,10 +471,15 @@ def _transfer_task(
         reference_offset=segment.byte_offset,
     )
     system_reference = _system_reference(tensor, segment)
+    if segment.dtype == "int4":
+        l1_reference["dtype"] = "int8"
+        system_reference["dtype"] = "int8"
     source = system_reference if load else l1_reference
     destination = l1_reference if load else system_reference
-    elements = _element_count_for_bytes(
-        segment.byte_count, segment.dtype
+    elements = (
+        segment.byte_count
+        if segment.dtype == "int4"
+        else _element_count_for_bytes(segment.byte_count, segment.dtype)
     )
     return task_type(
         name=name,

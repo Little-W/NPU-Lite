@@ -113,7 +113,7 @@ class ModelGraphValidationTests(unittest.TestCase):
     def test_supported_integer_dtypes_are_accepted_for_elementwise_graph(
         self,
     ) -> None:
-        for dtype in ("int8", "int16", "int32"):
+        for dtype in ("int4", "int8", "int16", "int32"):
             with self.subTest(dtype=dtype):
                 graph = {
                     "schema_version": 1,
@@ -145,11 +145,11 @@ class ModelGraphValidationTests(unittest.TestCase):
                 )
                 self.assertEqual(tensors["output"].dtype, dtype)
 
-        graph["inputs"][0]["dtype"] = "int4"
-        graph["tensors"][0]["dtype"] = "int4"
+        graph["inputs"][0]["dtype"] = "uint8"
+        graph["tensors"][0]["dtype"] = "uint8"
         with self.assertRaisesRegex(
             npu_model_compiler.ModelCompileError,
-            "supported dtypes are int8",
+            "supported dtypes are int4",
         ):
             npu_model_compiler.parse_model_document(graph)
 

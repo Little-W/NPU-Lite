@@ -123,6 +123,9 @@ static uint64_t npu_engine_data_mul_limit(uint64_t a,
 static uint32_t npu_engine_data_dtype_bytes(
     npu_dtype_t dtype)
 {
+    if (dtype == NPU_DTYPE_INT4) {
+        return 1u;
+    }
     if (dtype == NPU_DTYPE_INT32) {
         return 4u;
     }
@@ -138,6 +141,9 @@ static uint32_t npu_engine_data_dtype_bytes(
 static uint32_t npu_engine_data_dtype_bits(
     npu_dtype_t dtype)
 {
+    if (dtype == NPU_DTYPE_INT4) {
+        return 4u;
+    }
     return npu_engine_data_dtype_bytes(dtype) * 8u;
 }
 
@@ -211,7 +217,19 @@ static uint64_t npu_engine_data_tensor_span(
     if (element_bytes == 0u) {
         return 0u;
     }
-    if (tensor->elem_stride_bytes == 0u) {
+    if (tensor->dtype == NPU_DTYPE_INT4) {
+        uint64_t packed_elements = ((uint64_t)length + 1u) / 2u;
+
+        if (tensor->elem_stride_bytes == 0u) {
+            element_part = packed_elements;
+        } else {
+            element_part = npu_engine_data_add_limit(
+                npu_engine_data_mul_limit(
+                    packed_elements - 1u,
+                    tensor->elem_stride_bytes),
+                1u);
+        }
+    } else if (tensor->elem_stride_bytes == 0u) {
         element_part = npu_engine_data_mul_limit(
             length, element_bytes);
     } else {

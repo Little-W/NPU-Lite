@@ -640,11 +640,12 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_REQUANTIZE);
 
-    fields.dtype = NPU_DRV_DTYPE_RESERVED;
+    fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
     command.hi &= ~(UINT64_C(0x3) << 16u);
-    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
     fields.opcode = (npu_drv_opcode_t)38;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

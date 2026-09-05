@@ -89,12 +89,12 @@ int test_bits(void)
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(value == -126);
     TEST_CHECK_STATUS(npu_cast_integer(&test_model, 8,
-                                       NPU_DTYPE_RESERVED,
+                                       (npu_dtype_t)4,
                                        NPU_OVERFLOW_ERROR,
                                        &value),
                       NPU_STATUS_BAD_DESC);
 
-    tensor = test_tensor(NPU_DTYPE_RESERVED, 0x100u, 2u, 2u);
+    tensor = test_tensor((npu_dtype_t)4, 0x100u, 2u, 2u);
     TEST_CHECK_STATUS(
         npu_tensor_write(&test_model, &tensor, 0u, 0u, 0u, -3),
         NPU_STATUS_BAD_DESC);
@@ -1021,6 +1021,45 @@ int test_vector(void)
         TEST_CHECK(test_read_tensor(&desc.dst, 0u, index, 2));
     }
     TEST_CHECK(test_read_tensor(&desc.dst, 0u, 8u, 55));
+
+    desc = test_vector_base();
+    desc.rows = 2u;
+    desc.length = 5u;
+    desc.valid_length = 5u;
+    desc.src0 = test_tensor(NPU_DTYPE_INT4, 0x2700u, 6u, 3u);
+    desc.src1 = test_tensor(NPU_DTYPE_INT4, 0x2800u, 6u, 3u);
+    desc.dst = test_tensor(NPU_DTYPE_INT4, 0x2900u, 6u, 3u);
+    for (index = 0u; index < 10u; index++) {
+        TEST_CHECK(test_write_tensor(
+            &desc.src0, index / 5u, index % 5u,
+            (int32_t)(index % 5u) - 2));
+        TEST_CHECK(test_write_tensor(
+            &desc.src1, index / 5u, index % 5u, 1));
+    }
+    test_l1[0x2902u] = 0xf0u;
+    test_l1[0x2905u] = 0xf0u;
+    TEST_CHECK_STATUS(npu_vector_execute(
+                          &test_model, NPU_VECTOR_ADD, &desc, &progress),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 10u);
+    for (index = 0u; index < 10u; index++) {
+        TEST_CHECK(test_read_tensor(
+            &desc.dst, index / 5u, index % 5u,
+            (int32_t)(index % 5u) - 1));
+    }
+    TEST_CHECK(test_l1[0x2902u] == 0x03u);
+    TEST_CHECK(test_l1[0x2905u] == 0x03u);
+
+    desc.dst = test_tensor(NPU_DTYPE_INT32, 0x2a00u, 40u, 20u);
+    TEST_CHECK_STATUS(npu_vector_execute(
+                          &test_model, NPU_VECTOR_MUL, &desc, &progress),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 10u);
+    for (index = 0u; index < 10u; index++) {
+        TEST_CHECK(test_read_tensor(
+            &desc.dst, index / 5u, index % 5u,
+            (int32_t)(index % 5u) - 2));
+    }
     return 0;
 }
 

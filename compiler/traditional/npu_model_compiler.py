@@ -39,8 +39,9 @@ from frontends import (
 
 
 MODEL_SCHEMA_VERSION = 1
-DTYPE_BITS = {"int8": 8, "int16": 16, "int32": 32}
+DTYPE_BITS = {"int4": 4, "int8": 8, "int16": 16, "int32": 32}
 DTYPE_LIMITS = {
+    "int4": (-8, 7),
     "int8": (-128, 127),
     "int16": (-32768, 32767),
     "int32": (-(1 << 31), (1 << 31) - 1),
@@ -291,6 +292,8 @@ def dtype_storage_bytes(dtype: str, elements: int) -> int:
 
 
 def logical_tensor_bytes(shape: tuple[int, ...], dtype: str) -> int:
+    if dtype == "int4":
+        return product(shape[:-1]) * dtype_storage_bytes(dtype, shape[-1])
     return dtype_storage_bytes(dtype, product(shape))
 
 
@@ -301,7 +304,7 @@ def normalize_dtype(value: Any, location: str) -> str:
     if result not in DTYPE_BITS:
         raise fail(
             location,
-            "supported dtypes are int8, int16 and int32",
+            "supported dtypes are int4, int8, int16 and int32",
         )
     return result
 
@@ -641,12 +644,13 @@ def infer_graph(
                     f"{operator.op_type} inputs must use the same dtype",
                 )
             if kind == "mul" and left.dtype not in (
+                "int4",
                 "int8",
                 "int16",
             ):
                 raise fail(
                     location,
-                    "Mul inputs must use INT8 or INT16",
+                    "Mul inputs must use INT4, INT8 or INT16",
                 )
 
             def is_feature_shape(
@@ -915,6 +919,13 @@ def parse_model_document(
 def pack_integer_values(values: Sequence[int], dtype: str) -> bytes:
     """Pack signed integer values in the device's little-endian order."""
 
+    if dtype == "int4":
+        packed = bytearray((len(values) + 1) // 2)
+        for index, value in enumerate(values):
+            if value < -8 or value > 7:
+                raise ValueError("INT4 value is outside signed range -8..7")
+            packed[index // 2] |= (value & 0xF) << (4 * (index & 1))
+        return bytes(packed)
     if dtype == "int8":
         return bytes(value & 0xFF for value in values)
     if dtype == "int16":
@@ -931,7 +942,13 @@ def pack_linear_tensor_values(
 ) -> bytes:
     if len(values) != product(shape):
         raise ValueError("linear tensor value count does not match shape")
-    return pack_integer_values(values, dtype)
+    if dtype != "int4":
+        return pack_integer_values(values, dtype)
+    row_elements = shape[-1]
+    return b"".join(
+        pack_integer_values(values[start : start + row_elements], dtype)
+        for start in range(0, len(values), row_elements)
+    )
 
 
 def pack_matrix_b_values(
@@ -1873,13 +1890,15 @@ def allocate_streaming_backings(
 
 
 def element_bytes(dtype: str, count: int = 1) -> int:
-    bits = DTYPE_BITS[dtype] * count
-    if bits % 8:
-        raise fail("layout", f"{dtype} row is not byte aligned")
-    return bits // 8
+    return dtype_storage_bytes(dtype, count)
 
 
 def element_byte_offset(index: int, dtype: str) -> int:
+    if dtype == "int4" and index % 2:
+        raise fail(
+            "layout",
+            "packed INT4 subregion must start at an even logical element",
+        )
     bits = DTYPE_BITS[dtype] * index
     if bits % 8:
         raise fail("layout", "element offset is not byte aligned")
@@ -2358,6 +2377,16 @@ def make_dma_copy_task(
     elements = product(source.shape)
     if elements != product(destination.shape):
         raise fail("lowering", f"{name} source and destination sizes differ")
+    if source.dtype != destination.dtype:
+        raise fail("lowering", f"{name} source and destination dtypes differ")
+    byte_copy = source.dtype == "int4"
+    if byte_copy and source.storage_bytes != destination.storage_bytes:
+        raise fail("lowering", f"{name} packed INT4 storage sizes differ")
+    source_ref = tensor_reference(source, source_space)
+    destination_ref = tensor_reference(destination, destination_space)
+    if byte_copy:
+        source_ref["dtype"] = "int8"
+        destination_ref["dtype"] = "int8"
     return VirtualTask(
         name=name,
         engine="dma",
@@ -2366,12 +2395,12 @@ def make_dma_copy_task(
         writes=(destination.name,),
         descriptor={
             "common": {
-                "src0": tensor_reference(source, source_space),
-                "dst": tensor_reference(destination, destination_space),
+                "src0": source_ref,
+                "dst": destination_ref,
             },
             "dma": {
                 "rank": 1,
-                "shape": [elements],
+                "shape": [source.storage_bytes if byte_copy else elements],
                 "src_stride_bytes": [0],
                 "dst_stride_bytes": [0],
                 "burst_beats": 16,
@@ -4736,6 +4765,11 @@ def lower_simple_operator(
     if kind in ("add", "mul"):
         left, right = sources
         quant_params_name = operator.attributes.get("quant_params")
+        if quant_params_name is not None and left.dtype == "int4":
+            raise fail(
+                f"operator {operator.name}",
+                "Complex Engine rescaled Mul does not support INT4",
+            )
         if quant_params_name is not None:
             if not isinstance(quant_params_name, str):
                 raise fail(
@@ -5384,6 +5418,13 @@ def lower_model_tasks(
                 raise fail(
                     "lowering", f"input {tensor.name} has no DDR address"
                 )
+            source_ref = tensor_reference(tensor, "ddr")
+            destination_ref = tensor_reference(tensor, "l1")
+            transfer_count = product(tensor.shape)
+            if tensor.dtype == "int4":
+                source_ref["dtype"] = "int8"
+                destination_ref["dtype"] = "int8"
+                transfer_count = tensor.storage_bytes
             tasks.append(
                 VirtualTask(
                     name=f"__load_input_{tensor.name}",
@@ -5393,12 +5434,12 @@ def lower_model_tasks(
                     writes=(tensor.name,),
                     descriptor={
                         "common": {
-                            "src0": tensor_reference(tensor, "ddr"),
-                            "dst": tensor_reference(tensor, "l1"),
+                            "src0": source_ref,
+                            "dst": destination_ref,
                         },
                         "dma": {
                             "rank": 1,
-                            "shape": [product(tensor.shape)],
+                            "shape": [transfer_count],
                             "src_stride_bytes": [0],
                             "dst_stride_bytes": [0],
                             "burst_beats": 16,
@@ -5448,6 +5489,13 @@ def lower_model_tasks(
             tensor = tensors[name]
             if tensor.ddr_offset is None:
                 raise fail("lowering", f"output {name} has no DDR address")
+            source_ref = tensor_reference(tensor, "l1")
+            destination_ref = tensor_reference(tensor, "ddr")
+            transfer_count = product(tensor.shape)
+            if tensor.dtype == "int4":
+                source_ref["dtype"] = "int8"
+                destination_ref["dtype"] = "int8"
+                transfer_count = tensor.storage_bytes
             tasks.append(
                 VirtualTask(
                     name=f"__store_output_{name}",
@@ -5457,12 +5505,12 @@ def lower_model_tasks(
                     writes=(f"__host_{name}",),
                     descriptor={
                         "common": {
-                            "src0": tensor_reference(tensor, "l1"),
-                            "dst": tensor_reference(tensor, "ddr"),
+                            "src0": source_ref,
+                            "dst": destination_ref,
                         },
                         "dma": {
                             "rank": 1,
-                            "shape": [product(tensor.shape)],
+                            "shape": [transfer_count],
                             "src_stride_bytes": [0],
                             "dst_stride_bytes": [0],
                             "burst_beats": 16,
@@ -5744,23 +5792,32 @@ def _vector_chunk_reference(
     dtype = str(reference["dtype"]).lower()
     if dtype not in DTYPE_BITS:
         raise fail(f"{location}.dtype", "must be an integer NPU dtype")
-    if broadcast == "none":
-        element_offset = row * full_length + feature
+    if dtype == "int4":
+        if broadcast in ("none", "feature") and feature % 2:
+            raise fail(
+                location,
+                "packed INT4 vector chunk must start at an even feature",
+            )
+        if broadcast == "none":
+            byte_offset = row * ((full_length + 1) // 2) + feature // 2
+        elif broadcast == "scalar":
+            byte_offset = 0
+        elif broadcast == "row":
+            byte_offset = row
+        elif broadcast == "feature":
+            byte_offset = feature // 2
+        else:
+            raise fail(location, f"unsupported vector broadcast {broadcast!r}")
+    elif broadcast == "none":
+        byte_offset = (row * full_length + feature) * DTYPE_BITS[dtype] // 8
     elif broadcast == "scalar":
-        element_offset = 0
+        byte_offset = 0
     elif broadcast == "row":
-        element_offset = row
+        byte_offset = row * DTYPE_BITS[dtype] // 8
     elif broadcast == "feature":
-        element_offset = feature
+        byte_offset = feature * DTYPE_BITS[dtype] // 8
     else:
         raise fail(location, f"unsupported vector broadcast {broadcast!r}")
-    bit_offset = element_offset * DTYPE_BITS[dtype]
-    if bit_offset % 8:
-        raise fail(
-            location,
-            "vector chunk begins in the middle of a byte",
-        )
-    byte_offset = bit_offset // 8
     reference["addr"] = int(reference["addr"]) + byte_offset
     if int(reference["addr"]) & 0xF:
         raise fail(
