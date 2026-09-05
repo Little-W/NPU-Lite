@@ -7,6 +7,7 @@ rtl_snapshot/control/frontend/npu_cmd_frontend.sv
 rtl_snapshot/control/frontend/npu_inline_desc_decode.sv
 rtl_snapshot/control/scheduler/npu_event_table_sync.sv
 rtl_snapshot/control/scheduler/npu_task_cmd_sync_mem.sv
+rtl_snapshot/control/scheduler/npu_scheduler_status_ram.sv
 rtl_snapshot/control/scheduler/npu_scheduler_result_ram.sv
 rtl_snapshot/control/scheduler/npu_scheduler_result_store.sv
 rtl_snapshot/control/scheduler/npu_task_scheduler.sv

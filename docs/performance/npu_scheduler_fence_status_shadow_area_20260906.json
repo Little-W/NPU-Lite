@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_task_scheduler",
+  "scope": "scheduler_fence_status_shadow_ooc",
+  "integration_parent": "42acc0971d3f2b480296773d9881b03b50b00a56",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "opt_design": true,
+    "max_threads": 1,
+    "paired_script": ".work/scheduler_fence_shadow_ooc_20260906/run_frozen_ooc.tcl",
+    "paired_script_sha256": "7a60d0c351df94e837de71b4ad15a950028f9e39d0b2efb53f30c73b5173e2cd"
+  },
+  "configuration": {
+    "task_slots": 16,
+    "events": 255,
+    "completion_writers_per_cycle": 4,
+    "independent_result_readers": 3,
+    "result_width_bits": 116,
+    "fence_status_banks": 4,
+    "fence_status_depth_per_bank": 16,
+    "fence_status_width_bits": 4,
+    "fence_scan_slots_per_cycle": 1
+  },
+  "source_sha256": {
+    "baseline_npu_task_scheduler.sv": "24ea3493b1803c203d0b6c6be8d3370361193728a29eef8b91cb224198337699",
+    "candidate_npu_task_scheduler.sv": "8894cb1191c87d2406d83bbc16407c8aed9476d8ebb69120c363c99efaf15e48",
+    "baseline_npu_scheduler_result_store.sv": "0357e101db7e303a49479d3917a7f12dfa027a56fa4e1563a07eddc0238841e5",
+    "candidate_npu_scheduler_result_store.sv": "e2f9eee75b3c8e6ed27f964e0dd58c559330faead4f0f844e6a803a3e34c0d3f",
+    "npu_scheduler_status_ram.sv": "f3a200a76db4c076f28fc782975553db6516ba834343c4b37bf08d7e492d8408",
+    "npu_scheduler_result_ram.sv": "ff625f8ac233419d0794bf40292d617551794bff976396458ea8a3b0016d880c",
+    "npu_event_table_sync.sv": "849fc6cd92327d81c4232f749ef73b93dbd0ccff02952cd0247419bc4bb70b9d",
+    "npu_task_cmd_sync_mem.sv": "4cb484e69f03c2ce6b32866edd103ca11dd53cc3d94318101db8ec0883dec006",
+    "npu_inline_desc_decode.sv": "0cda1298ecdf25625795070b2c49ace6cc5124b37d61b5608b568a889616b3d6",
+    "npu_rtl_pkg.sv": "5599f640799c1075103ba215f14f1141e4e7a5080f956013eb0e83b3b1ff1ae3"
+  },
+  "baseline": {
+    "build_dir": ".work/scheduler_fence_shadow_ooc_20260906/run_baseline",
+    "total_lut": 9541,
+    "logic_lut": 8581,
+    "lutram": 960,
+    "ff": 4550,
+    "f7_mux": 539,
+    "f8_mux": 229,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.287,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "candidate": {
+    "build_dir": ".work/scheduler_fence_shadow_ooc_20260906/run_candidate",
+    "total_lut": 9525,
+    "logic_lut": 8549,
+    "lutram": 976,
+    "ff": 4527,
+    "f7_mux": 558,
+    "f8_mux": 247,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 4,
+    "wns_ns": 0.374,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "process_exit_status": 0
+  },
+  "delta": {
+    "total_lut": -16,
+    "total_lut_percent": -0.17,
+    "logic_lut": -32,
+    "lutram": 16,
+    "ff": -23,
+    "f7_mux": 19,
+    "f8_mux": 18,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": 0.087,
+    "tns_ns": 0.0
+  },
+  "hierarchy": {
+    "scheduler_body": {
+      "baseline_lut": 3639,
+      "candidate_lut": 3606,
+      "lut_delta": -33,
+      "baseline_ff": 4472,
+      "candidate_ff": 4449,
+      "ff_delta": -23
+    },
+    "event_table": {
+      "baseline_lut": 2403,
+      "candidate_lut": 2470,
+      "lut_delta": 67,
+      "ff": 78,
+      "ramb18": 5
+    },
+    "result_store": {
+      "baseline_total_lut": 2851,
+      "candidate_total_lut": 2913,
+      "total_lut_delta": 62,
+      "baseline_logic_lut": 1891,
+      "candidate_logic_lut": 1937,
+      "logic_lut_delta": 46,
+      "baseline_lutram": 960,
+      "candidate_lutram": 976,
+      "lutram_delta": 16
+    },
+    "command_memory_wrapper": {
+      "baseline_lut": 344,
+      "candidate_lut": 234,
+      "lut_delta": -110,
+      "ramb36": 2
+    },
+    "inline_decoder": {
+      "baseline_lut": 304,
+      "candidate_lut": 302,
+      "lut_delta": -2,
+      "dsp": 4
+    },
+    "interpretation": "The rebuilt flattened netlist moves combinational ownership across unchanged source-module boundaries. Total and primitive deltas are authoritative; hierarchy deltas are not independent source costs."
+  },
+  "ram_inference": {
+    "baseline": {
+      "RAM32M": 228,
+      "RAM32X1D": 24,
+      "RAMD32": 1416,
+      "RAMS32": 456,
+      "reported_lutram": 960
+    },
+    "candidate": {
+      "RAM32M": 232,
+      "RAM32X1D": 24,
+      "RAMD32": 1440,
+      "RAMS32": 464,
+      "reported_lutram": 976
+    },
+    "description": "Four 4-bit by 16-slot engine-local FENCE status banks infer 16 additional LUTRAM. The existing 116-bit result RAM retains three replicas, and BRAM/DSP usage is unchanged."
+  },
+  "report_sha256": {
+    "baseline_vivado_log": "ba008e765e6d1e051f45322bedb8499756c33869d8d271dfe9325436199499a3",
+    "candidate_vivado_log": "d4755c038f9422fdff40f1fbae1721911af1809ba845245e419caf6557953075",
+    "baseline_flat_utilization": "af23e3f8dff07e299ad90dbf76fd09dd6f6548e9e60380e193753efbafcaf75d",
+    "candidate_flat_utilization": "20eee8eb9bfafc1799c0a4aabb69897f470e3050e8151b74eb7a068e46dd8516",
+    "baseline_hierarchical_utilization": "cc0d432f922a3caa0641053b128ce9c633ea065a6ad147500abcde7624c917d1",
+    "candidate_hierarchical_utilization": "758e4cd5086a62deb3ddd4918af84ad14cbfa239eea8a84f1c1299bb45125aff",
+    "baseline_timing": "9c36e2875b8615df022468c481f3f6d324b0d44b71afa7fc3d88d74ed30d532e",
+    "candidate_timing": "e9117a0840299061f7ffc1a597a84bc4c778f4c7dd10382b4a3f3944305d0145",
+    "baseline_drc": "bb114db9523bf5c00daa163ca4dca41cc6b4a9f587058ef7a3b3db80d160a3ae",
+    "candidate_drc": "e0aae403aeac223ed3c05ed2613e37062d92139a1c1132a9e6d65a3642db437c",
+    "baseline_primitive_counts": "68526d3b79f1f8978a24f3301ac9111da5c7f91490d21c3ffbb474f8fde7fecc",
+    "candidate_primitive_counts": "3b1a941793fb82feb5a43ebc524ca3e031bdcb95877ed6bb7f7f2db36d41e762"
+  },
+  "validation": {
+    "lint": {
+      "passed": true,
+      "scheduler_warnings": 0,
+      "log": ".work/scheduler_fence_shadow_20260906_lint.log",
+      "log_sha256": "5ea2d6bab516df4d86b3c4e593dfbbfcc8bd3383ece9fd9432ac0060ce827fad"
+    },
+    "result_store": {
+      "passed": true,
+      "coverage": "Four engine banks write different status/payload values on one edge; three payload reads and the independent FENCE status read select coherently.",
+      "log": ".work/scheduler_fence_shadow_20260906_store.log",
+      "log_sha256": "52da55c6ad02fec85b6e2b17bb835c2e255d7d475689ece9d7b5b1eea8294f96"
+    },
+    "control_regression": {
+      "passed": true,
+      "log": ".work/scheduler_fence_shadow_20260906_control_retry.log",
+      "log_sha256": "5204ca468c316419b08574a0f8968f09618bf8cc987e5a776f566815811071bf",
+      "coverage": [
+        "WAIT, QUERY, ACK, JOIN, dependency failures, maximum dependency delay, timeout, cancellation, abort, and slot reuse",
+        "AXI FENCE failure ordering, post-scan ACK, same-edge FENCE plus ACK snapshot, protected slot reuse, cancellation, and abort",
+        "TASK_SLOTS 1, 3, and 5",
+        "same-cycle four-engine result-store writes and dual Matrix completion routing"
+      ]
+    },
+    "dispatch_cycle_gate": {
+      "passed": true,
+      "dma_completion_to_next_fire_edges": 0,
+      "vector_completion_to_next_fire_edges": 1,
+      "complex_completion_to_next_fire_edges": 1,
+      "empty_cycles_each": 0,
+      "synthesis_view_log": ".work/scheduler_fence_shadow_20260906_dispatch_synthesis_run.log",
+      "synthesis_view_log_sha256": "cd4d85c7c930f8fcf13b071dd423f6394768c4147f8170a89c51d218bd5dfeca"
+    },
+    "synthesis_view_control": {
+      "passed": true,
+      "definition": "Verilator -DSYNTHESIS removes the compatibility-only task_status_q mirror.",
+      "log": ".work/scheduler_fence_shadow_20260906_ctl_synthesis_run.log",
+      "log_sha256": "1fd90e9ae7a4c332b3bbf03becf275e7c9fa32bdf8f06e24f60b25b82ee01365"
+    },
+    "bounded_sat": {
+      "passed": true,
+      "steps": 8,
+      "property": "For arbitrary writes and read addresses, one compact status bank equals the upper four bits of the corresponding 116-bit result-RAM replica after identical initialization; directed testing covers the four-bank engine mux.",
+      "log": ".work/scheduler_fence_shadow_20260906/formal/prove_fence_status_shadow.log",
+      "log_sha256": "eb513f2c12b1c101729a35f797bd1604092b2fbf4a701355cf8ab552fe845329"
+    },
+    "integration_replay": {
+      "parent": "42acc0971d3f2b480296773d9881b03b50b00a56",
+      "candidate_source_sha256_matches_measured_input": true,
+      "lint_passed": true,
+      "lint_log": ".work/scheduler_fence_shadow_commit_checks_20260906_lint.log",
+      "lint_log_sha256": "cb1a70bccb47696437d8f95eaf701ce2cecf39a6cbeb7831d2a2f422281248eb",
+      "result_store_test_passed": true,
+      "result_store_log": ".work/scheduler_fence_shadow_commit_checks_20260906_store.log",
+      "result_store_log_sha256": "4bb1fd02042f28bb38e741061784aa350dbcd7435c7cd06b9785901770b95745",
+      "full_control_result_reused_from_exact_source_hash": true,
+      "json_validation_passed": true,
+      "git_diff_check_passed": true
+    }
+  },
+  "warnings": {
+    "baseline_synthesis_warnings": 148,
+    "candidate_synthesis_warnings": 148,
+    "warning_class_multiset_equal": true,
+    "warning_class_counts": {
+      "DRC 23-814": 2,
+      "Synth 8-3917": 100,
+      "Synth 8-6014": 3,
+      "Synth 8-7080": 1,
+      "Synth 8-7129": 26,
+      "Synth 8-7137": 15,
+      "Timing 38-242": 1
+    },
+    "synthesis_errors_each": 0,
+    "synthesis_critical_warnings_each": 0,
+    "drc_total_each": 62,
+    "drc_rule_multiset_equal": true
+  },
+  "change": "Replace the production 8-bit per-task terminal-status register array with three-bit error-stage decoding for non-engine results. Preserve exact engine status in four compact 4-bit by 16-slot RAM banks used only by AXI FENCE. The third 116-bit result-RAM read port now serves AXI QUERY exclusively, removing the QUERY/FENCE address mux from the earlier failing timing cone while retaining four simultaneous engine completions and one-slot-per-cycle FENCE scanning.",
+  "timing_note": "The rejected stage-only intermediate was 9,412 LUT but failed timing at WNS -0.807 ns because AXI QUERY command-ID selection remained coupled through the third 116-bit asynchronous read to FENCE failure reduction. The compact shadow cuts that path. Candidate WNS is +0.374 ns, and the worst path moves to Event RAM through dependency handling into task state.",
+  "decision": "positive_by_clean_paired_ooc",
+  "integration_note": "This OOC result reduces Scheduler from 9,541 to 9,525 LUT and remains above the 3,000-LUT module budget. Full-core area and timing validation remain required."
+}

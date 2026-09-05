@@ -38,6 +38,11 @@ module tb_scheduler_join_fence;
   logic [7:0]  completion_status;
   logic        scheduler_quiescent;
   logic [15:0] task_occupancy;
+  logic task_query_valid;
+  logic [11:0] task_query_command_id;
+  logic task_query_found;
+  logic [7:0] task_query_status;
+  logic [31:0] task_query_error_info;
 
   logic        dma_dispatch_seen_q;
   logic [11:0] dma_dispatch_id_q;
@@ -602,16 +607,16 @@ module tb_scheduler_join_fence;
     .event_query_state_o(),
     .event_query_producer_command_id_o(),
 
-    .task_query_valid_i(1'b0),
-    .task_query_command_id_i(12'd0),
-    .task_query_found_o(),
+    .task_query_valid_i(task_query_valid),
+    .task_query_command_id_i(task_query_command_id),
+    .task_query_found_o(task_query_found),
     .task_query_state_o(),
-    .task_query_status_o(),
+    .task_query_status_o(task_query_status),
     .task_query_fault_addr_o(),
     .task_query_progress_o(),
     .task_query_user_tag_o(),
     .task_query_signal_event_o(),
-    .task_query_error_info_o(),
+    .task_query_error_info_o(task_query_error_info),
     .task_query_done_flags_o(),
 
     .task_ack_valid_i(task_ack_valid),
@@ -645,6 +650,8 @@ module tb_scheduler_join_fence;
     matrix_done_status     = NPU_STATUS_SUCCESS;
     task_ack_valid         = 1'b0;
     task_ack_command_id    = 12'd0;
+    task_query_valid       = 1'b0;
+    task_query_command_id  = 12'd0;
 
     apply_reset();
     start_join(1'b1);
@@ -1093,6 +1100,17 @@ module tb_scheduler_join_fence;
     if ((dut.task_state_q[1] != NPU_TASK_ERROR) ||
         (dut.task_status_q[1] != NPU_STATUS_DEPENDENCY_FAILED))
       $fatal(1, "ordinary waiter did not classify one ERROR as failure");
+    task_query_command_id = 12'h002;
+    task_query_valid = 1'b1;
+    #1;
+    if (!task_query_found ||
+        (task_query_status != NPU_STATUS_DEPENDENCY_FAILED) ||
+        (task_query_error_info[30:28] != 3'd6) ||
+        (task_query_error_info[23:16] != NPU_STATUS_DEPENDENCY_FAILED)) begin
+      $fatal(1, "dependency query did not preserve status/stage ABI");
+    end
+    task_query_valid = 1'b0;
+    task_query_command_id = 12'd0;
     if (matrix_dispatch_seen_q)
       $fatal(1, "failed ordinary waiter reached the Matrix engine");
     wait_for_completion(

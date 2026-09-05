@@ -29,6 +29,9 @@ module tb_scheduler_result_store;
   logic [TASK_IDX_W-1:0] read2_addr;
   logic [3:0] read2_engine;
   logic [DATA_W-1:0] read2_data;
+  logic [TASK_IDX_W-1:0] fence_status_addr;
+  logic [3:0] fence_status_engine;
+  logic [3:0] fence_status;
 
   always #5 clk = ~clk;
 
@@ -57,7 +60,10 @@ module tb_scheduler_result_store;
     .read1_data_o(read1_data),
     .read2_addr_i(read2_addr),
     .read2_engine_i(read2_engine),
-    .read2_data_o(read2_data)
+    .read2_data_o(read2_data),
+    .fence_status_addr_i(fence_status_addr),
+    .fence_status_engine_i(fence_status_engine),
+    .fence_status_o(fence_status)
   );
 
   task automatic clear_writes;
@@ -83,9 +89,11 @@ module tb_scheduler_result_store;
     read0_addr = '0;
     read1_addr = '0;
     read2_addr = '0;
+    fence_status_addr = '0;
     read0_engine = NPU_ENGINE_CONTROL;
     read1_engine = NPU_ENGINE_CONTROL;
     read2_engine = NPU_ENGINE_CONTROL;
+    fence_status_engine = NPU_ENGINE_CONTROL;
 
     /* Four engines may retire on one edge without sharing a write port. */
     @(negedge clk);
@@ -111,11 +119,20 @@ module tb_scheduler_result_store;
     read0_engine = NPU_ENGINE_DMA;
     read1_engine = NPU_ENGINE_MATRIX;
     read2_engine = NPU_ENGINE_VECTOR;
+    fence_status_addr = 4'd5;
+    fence_status_engine = NPU_ENGINE_COMPLEX;
     #1;
     if (read0_data != 116'h1_111111111111_1111111111111111 ||
         read1_data != 116'h2_222222222222_2222222222222222 ||
         read2_data != 116'h3_333333333333_3333333333333333)
       $fatal(1, "four-bank simultaneous completion write lost data");
+    if (fence_status != 4'h4)
+      $fatal(1, "compact FENCE status shadow lost concurrent Complex write");
+
+    fence_status_engine = NPU_ENGINE_DMA;
+    #1;
+    if (fence_status != 4'h1)
+      $fatal(1, "compact FENCE status shadow selected the wrong engine");
 
     read0_engine = NPU_ENGINE_COMPLEX;
     #1;
@@ -149,12 +166,15 @@ module tb_scheduler_result_store;
       $fatal(1, "three independent result reads were not coherent");
 
     read0_engine = NPU_ENGINE_CONTROL;
+    fence_status_engine = NPU_ENGINE_CONTROL;
     #1;
     if (read0_data != '0)
       $fatal(1, "non-engine result read did not return zero");
+    if (fence_status != NPU_STATUS_SUCCESS[3:0])
+      $fatal(1, "non-engine FENCE status did not return success");
 
     $display(
-      "PASS: 116-bit Scheduler result store kept four concurrent status/payload writes and three independent reads"
+      "PASS: result store kept four concurrent payload/status writes, three payload reads, and an independent FENCE status read"
     );
     $finish;
   end

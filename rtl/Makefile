@@ -100,6 +100,7 @@ CONTROL_SCHEDULER_SRCS := \
 	control/frontend/npu_inline_desc_decode.sv \
 	control/scheduler/npu_event_table_sync.sv \
 	control/scheduler/npu_task_cmd_sync_mem.sv \
+	control/scheduler/npu_scheduler_status_ram.sv \
 	control/scheduler/npu_scheduler_result_ram.sv \
 	control/scheduler/npu_scheduler_result_store.sv \
 	control/scheduler/npu_task_scheduler.sv
@@ -356,6 +357,7 @@ scheduler-result-store-test:
 		--top-module tb_scheduler_result_store \
 		--Mdir $(BUILD_DIR)/control_scheduler_result_store \
 		npu_rtl_pkg.sv \
+		control/scheduler/npu_scheduler_status_ram.sv \
 		control/scheduler/npu_scheduler_result_ram.sv \
 		control/scheduler/npu_scheduler_result_store.sv \
 		control/tb/scheduler/tb_scheduler_result_store.sv

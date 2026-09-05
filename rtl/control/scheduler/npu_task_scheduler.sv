@@ -155,7 +155,12 @@ module npu_task_scheduler #(
    * remain stable for every queued or active task and do not need per-task
    * copies.
    */
+`ifndef SYNTHESIS
+  /* Historical verification hierarchy; production status is derived. */
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [7:0]    task_status_q       [TASK_SLOTS];
+  /* verilator lint_on UNUSEDSIGNAL */
+`endif
   logic [2:0]    task_error_stage_q  [TASK_SLOTS];
   logic          task_notify_q       [TASK_SLOTS];
   logic          task_event_published_q [TASK_SLOTS];
@@ -169,9 +174,11 @@ module npu_task_scheduler #(
   localparam int unsigned TASK_RESULT_W = 116;
   localparam int unsigned TASK_RESULT_STATUS_LSB = 112;
   localparam int unsigned TASK_RESULT_FAULT_MSB = 111;
+  localparam logic [2:0] TASK_ERROR_STAGE_DEPENDENCY = 3'd7;
   logic [TASK_RESULT_W-1:0] completion_result_raw;
   logic [TASK_RESULT_W-1:0] task_query_result_raw;
   logic [TASK_RESULT_W-1:0] ctl_query_result_raw;
+  logic [3:0] fence_engine_status;
   logic [TASK_RESULT_FAULT_MSB:0] completion_result;
   logic [TASK_RESULT_FAULT_MSB:0] task_query_result;
   logic [TASK_RESULT_FAULT_MSB:0] ctl_query_result;
@@ -642,7 +649,25 @@ module npu_task_scheduler #(
     input logic [7:0] status,
     input logic [7:0] opcode
   );
-    return {1'b0, stage, 4'd0, status, 8'hff, opcode};
+    logic [2:0] software_stage;
+    begin
+      software_stage = (stage == TASK_ERROR_STAGE_DEPENDENCY)
+        ? 3'd6 : stage;
+      return {1'b0, software_stage, 4'd0, status, 8'hff, opcode};
+    end
+  endfunction
+
+  function automatic logic [7:0] task_metadata_status(
+    input logic [2:0] error_stage
+  );
+    unique case (error_stage)
+      3'd4: return NPU_STATUS_BAD_DESC;
+      3'd5: return NPU_STATUS_ABORTED;
+      3'd6: return NPU_STATUS_BAD_DESC;
+      TASK_ERROR_STAGE_DEPENDENCY:
+        return NPU_STATUS_DEPENDENCY_FAILED;
+      default: return NPU_STATUS_SUCCESS;
+    endcase
   endfunction
 
   function automatic logic engine_mask_selected(
@@ -782,8 +807,7 @@ module npu_task_scheduler #(
         ctl_fence_scan_current_status =
           ctl_fence_snapshot_engine_result_q[ctl_fence_scan_slot_q]
             ? {4'd0,
-               ctl_query_result_raw[TASK_RESULT_W-1:
-                                    TASK_RESULT_STATUS_LSB]}
+               fence_engine_status}
             : ctl_fence_snapshot_status_q[ctl_fence_scan_slot_q];
       end else if (task_state_q[ctl_fence_scan_slot_q] ==
                    NPU_TASK_FREE) begin
@@ -795,9 +819,10 @@ module npu_task_scheduler #(
           ((task_error_stage_q[ctl_fence_scan_slot_q] == 3'd4) &&
            engine_has_result(task_engine_q[ctl_fence_scan_slot_q]))
             ? {4'd0,
-               ctl_query_result_raw[TASK_RESULT_W-1:
-                                    TASK_RESULT_STATUS_LSB]}
-            : task_status_q[ctl_fence_scan_slot_q];
+               fence_engine_status}
+            : task_metadata_status(
+                task_error_stage_q[ctl_fence_scan_slot_q]
+              );
       end
 
       if (ctl_fence_scan_current_done) begin
@@ -1727,12 +1752,13 @@ module npu_task_scheduler #(
     .read1_data_o(task_query_result_raw),
     .read2_addr_i(result_read2_addr),
     .read2_engine_i(result_read2_engine),
-    .read2_data_o(ctl_query_result_raw)
+    .read2_data_o(ctl_query_result_raw),
+    .fence_status_addr_i(ctl_fence_scan_slot_q),
+    .fence_status_engine_i(task_engine_q[ctl_fence_scan_slot_q]),
+    .fence_status_o(fence_engine_status)
   );
 
-  assign result_read2_addr =
-    (ctl_active_q && (ctl_op_q == NPU_CTL_FENCE))
-      ? ctl_fence_scan_slot_q : ctl_query_select;
+  assign result_read2_addr = ctl_query_select;
   assign result_read2_engine = task_engine_q[result_read2_addr];
 
   assign completion_uses_engine_result =
@@ -1761,15 +1787,21 @@ module npu_task_scheduler #(
   assign completion_status_value = completion_uses_engine_result
     ? {4'd0,
        completion_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
-    : task_status_q[completion_hold_slot_q];
+    : task_metadata_status(
+        task_error_stage_q[completion_hold_slot_q]
+      );
   assign task_query_status_value = task_query_uses_engine_result
     ? {4'd0,
        task_query_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
-    : task_status_q[query_select];
+    : task_metadata_status(
+        task_error_stage_q[query_select]
+      );
   assign ctl_query_status_value = ctl_query_uses_engine_result
     ? {4'd0,
        ctl_query_result_raw[TASK_RESULT_W-1:TASK_RESULT_STATUS_LSB]}
-    : task_status_q[ctl_query_select];
+    : task_metadata_status(
+        task_error_stage_q[ctl_query_select]
+      );
 
   assign dma_task_valid_o       = dma_dispatch_valid_q && !abort_i;
   assign dma_task_opcode_o      = dma_dispatch_opcode_q;
@@ -2077,7 +2109,9 @@ module npu_task_scheduler #(
         task_wait1_q[slot]        <= NPU_EVENT_NONE;
         task_signal_q[slot]       <= NPU_EVENT_NONE;
         task_predecessor_mask_q[slot] <= '0;
+`ifndef SYNTHESIS
         task_status_q[slot]       <= NPU_STATUS_SUCCESS;
+`endif
         task_error_stage_q[slot]  <= 3'd0;
         task_notify_q[slot]       <= 1'b0;
         task_event_published_q[slot] <= 1'b0;
@@ -2253,7 +2287,10 @@ module npu_task_scheduler #(
                   terminal_state(task_state_q[slot]) &&
                   (task_error_stage_q[slot] == 3'd4) &&
                   engine_has_result(task_engine_q[slot]);
-                ctl_fence_snapshot_status_q[slot] <= task_status_q[slot];
+                ctl_fence_snapshot_status_q[slot] <=
+                  task_metadata_status(
+                    task_error_stage_q[slot]
+                  );
               end
               ctl_active_q <= 1'b1;
             end
@@ -2395,9 +2432,11 @@ module npu_task_scheduler #(
         task_predecessor_mask_q[cmd_admit_slot_q] <=
           cmd_admit_predecessor_mask_q
           & ~(released_slots_q | released_slots_d);
+`ifndef SYNTHESIS
         task_status_q[cmd_admit_slot_q] <= cmd_accept_static_valid
                                         ? NPU_STATUS_SUCCESS
                                         : NPU_STATUS_BAD_DESC;
+`endif
         task_error_stage_q[cmd_admit_slot_q] <=
           cmd_accept_static_valid ? 3'd0 : 3'd6;
         task_notify_q[cmd_admit_slot_q] <= !cmd_accept_static_valid;
@@ -2413,9 +2452,12 @@ module npu_task_scheduler #(
            wait_eval_command_id_q)) begin
         if (wait_eval_dependency_failed_q) begin
           task_state_q[wait_eval_slot_q] <= NPU_TASK_ERROR;
+`ifndef SYNTHESIS
           task_status_q[wait_eval_slot_q] <=
             NPU_STATUS_DEPENDENCY_FAILED;
-          task_error_stage_q[wait_eval_slot_q] <= 3'd6;
+`endif
+          task_error_stage_q[wait_eval_slot_q] <=
+            TASK_ERROR_STAGE_DEPENDENCY;
           task_notify_q[wait_eval_slot_q] <= 1'b1;
         end else if (wait_eval_dependency_success_q &&
                      !order_blocked[wait_eval_slot_q]) begin
@@ -2429,7 +2471,9 @@ module npu_task_scheduler #(
           task_state_q[control_exec_slot_q] <= NPU_TASK_RUNNING;
           task_notify_q[control_exec_slot_q] <= 1'b0;
         end else begin
+`ifndef SYNTHESIS
           task_status_q[control_exec_slot_q] <= NPU_STATUS_SUCCESS;
+`endif
           task_error_stage_q[control_exec_slot_q] <= 3'd0;
           task_state_q[control_exec_slot_q] <= NPU_TASK_SUCCESS;
           task_notify_q[control_exec_slot_q] <= 1'b1;
@@ -2441,12 +2485,16 @@ module npu_task_scheduler #(
           (task_command_id_q[control_rearm_eval_slot_q] ==
            control_rearm_eval_command_id_q)) begin
         if (!control_rearm_eval_success) begin
+`ifndef SYNTHESIS
           task_status_q[control_rearm_eval_slot_q] <= NPU_STATUS_BAD_DESC;
+`endif
           task_error_stage_q[control_rearm_eval_slot_q] <= 3'd4;
           task_state_q[control_rearm_eval_slot_q] <= NPU_TASK_ERROR;
           task_notify_q[control_rearm_eval_slot_q] <= 1'b1;
         end else if (event_write_rearm_grant) begin
+`ifndef SYNTHESIS
           task_status_q[control_rearm_eval_slot_q] <= NPU_STATUS_SUCCESS;
+`endif
           task_error_stage_q[control_rearm_eval_slot_q] <= 3'd0;
           task_state_q[control_rearm_eval_slot_q] <= NPU_TASK_SUCCESS;
           task_notify_q[control_rearm_eval_slot_q] <= 1'b1;
@@ -2745,7 +2793,9 @@ module npu_task_scheduler #(
           if ((task_state_q[slot] != NPU_TASK_FREE) &&
               !terminal_state(task_state_q[slot])) begin
             task_state_q[slot]      <= NPU_TASK_ERROR;
+`ifndef SYNTHESIS
             task_status_q[slot]     <= NPU_STATUS_ABORTED;
+`endif
             task_error_stage_q[slot] <= 3'd5;
             task_notify_q[slot]     <= 1'b1;
           end
