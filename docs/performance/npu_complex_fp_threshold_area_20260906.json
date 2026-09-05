@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_complex_engine",
+  "scope": "complex_engine_ooc",
+  "commit_parent": "8a8997f916d596b19661143d9442fb1c403dbb3b",
+  "measured_baseline_commit": "6d8197adde45d6407c3145df3c2f959059bbf2ea",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synth_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 1,
+    "paired_script": ".work/complex_port_narrow_20260905/run_paired_ooc.tcl",
+    "paired_script_sha256": "d278e7479cd510069c706a57b40b8c4ebf69bc495649aa88a8e08be68af33900",
+    "manifest": ".work/complex_fp_threshold_candidate_20260906/ooc_pair_6d8197a_20260906/MANIFEST.txt",
+    "manifest_sha256": "a346646cc67d6970485ddcc181bf3cb90272b77d2817951cb2e499015a6e98b2"
+  },
+  "source_sha256": {
+    "baseline_math_seq": "9f8b45ebd9a147ab25213bcfd021510edaf3a558a4c9f5c57f62acea8be5fe88",
+    "candidate_math_seq": "38655b77641d34ceac0f1b88656e05961f87fe345e809eaaac53920bd0df2f93",
+    "common_controller": "ee922fb7f56488770d5224b61b9973f34a01339dacfc9abb0e0a3548fb6bd582",
+    "common_datapath": "f90fabe7e296c850968e770b6a38034570655dfaf353783c6264f0c936deeb10",
+    "common_engine": "7e3ca6ded0834d7e8b3a456d7f032a245cf1d3fd69ce8444ac6e8bcef83d1c05",
+    "common_fp32_alu": "99437a477176ec87f8167b0097dfa13f2212d858519459a2dfd5b0c563547a46",
+    "common_package": "ba823854a57bcef27e0963ce0b9c0430514f0b3209f3a248020e2f660ffa843a"
+  },
+  "baseline": {
+    "build_dir": ".work/complex_fp_threshold_candidate_20260906/ooc_pair_6d8197a_20260906/baseline",
+    "lut": 8791,
+    "ff": 5507,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.356,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 11974,
+    "process_exit_status": 0,
+    "elapsed_seconds": 323.14,
+    "post_opt_dcp_sha256": "7fcfda78d6324d6c54a5c5f0cc3f1583379f3046eb465c7d1200628c7e1ee581",
+    "utilization_sha256": "747a9c12d2dd7f41cb143de5cda3d6aed056b91ca1c06e8e53acb59ea146ceed",
+    "hierarchy_sha256": "fb10e70de1f8cb590cd4c619f0cf6c9541c9fae323108e47d9a22ec69dd8b693",
+    "timing_summary_sha256": "6de15f75e929ff6aee76cbb012f27beca74b0ebe288109f8bef4ebb75b9715c0",
+    "driver_log_sha256": "76c6c4080ed98a75bdb0d446fa9e4823e9b59ac03ef7bdb154e0a36e76840c4b"
+  },
+  "candidate": {
+    "build_dir": ".work/complex_fp_threshold_candidate_20260906/ooc_pair_6d8197a_20260906/candidate",
+    "lut": 8774,
+    "ff": 5508,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.356,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 11976,
+    "process_exit_status": 0,
+    "elapsed_seconds": 313.54,
+    "post_opt_dcp_sha256": "6e53de04166eafb8da2bf942f07a2453a9648b1d712d9fe1cd00821e939f388b",
+    "utilization_sha256": "d020d00cff1f78413116eba621837ba79a76f607497406d04777c7e113f8a1cd",
+    "hierarchy_sha256": "8ee47ccadbfc93bf25a26446de61c1677cfaf010b1523c336dded5b3d30167e9",
+    "timing_summary_sha256": "89f647477100d1077650a4b1b90cd30a562254d576fd702cea4120d8c2a67e98",
+    "driver_log_sha256": "84ad422fa5901b095a5b984428c9d7f0b5c6ee6626a7904f19c8500f809795ed"
+  },
+  "delta": {
+    "lut": -17,
+    "lut_percent": -0.19,
+    "ff": 1,
+    "ff_percent": 0.02,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": 0.0,
+    "tns_ns": 0.0
+  },
+  "hierarchy": {
+    "controller": {
+      "baseline_lut": 5534,
+      "candidate_lut": 5553,
+      "baseline_ff": 3930,
+      "candidate_ff": 3930,
+      "attribution_note": "Controller RTL is byte-identical; rebuilt cross-boundary optimization changes hierarchical attribution."
+    },
+    "datapath": {
+      "baseline_lut": 3306,
+      "candidate_lut": 3270,
+      "baseline_ff": 1577,
+      "candidate_ff": 1578
+    },
+    "math_seq": {
+      "baseline_lut": 2887,
+      "candidate_lut": 2856,
+      "baseline_ff": 1205,
+      "candidate_ff": 1206,
+      "local_logic_baseline_lut": 1938,
+      "local_logic_candidate_lut": 1911,
+      "fp32_alu_baseline_lut": 949,
+      "fp32_alu_candidate_lut": 945,
+      "fp32_alu_baseline_ff": 445,
+      "fp32_alu_candidate_ff": 445
+    }
+  },
+  "change": {
+    "symmetric_thresholds": "Share absolute-magnitude threshold comparisons at 16.0 across EXP, Sigmoid and SiLU, and at 8.0 across Tanh and GELU; apply x_q sign only at each consumer.",
+    "quarter_threshold": "Use the already classified absolute magnitude for Tanh's 0.25 boundary.",
+    "special_values": "Preserve generic fp32_less_than semantics for NaN, infinity, signed zero and exact equality.",
+    "cycle_behavior": "No register, FSM state, request/response handshake, task latency or initiation interval changes."
+  },
+  "validation": {
+    "predicate_formal": {
+      "passed": true,
+      "input_bit_patterns": 4294967296,
+      "assertions": 6,
+      "tool": "Yosys SAT",
+      "result": "SAT proof finished - no model found: SUCCESS",
+      "log": ".work/complex_fp_threshold_candidate_20260906/equivalence_threshold.log",
+      "log_sha256": "e30f2205dfec53670ae098ec949b5e75b0e94f8c6b0167161880a7279c168614"
+    },
+    "paired_cycle_trace": {
+      "passed": true,
+      "operations": 6,
+      "directed_values": 27,
+      "transactions": 162,
+      "coverage": ["signed_zero", "subnormal", "threshold_neighbors", "infinity", "NaN"],
+      "baseline_trace": ".work/complex_fp_threshold_candidate_20260906/threshold_baseline_trace.log",
+      "candidate_trace": ".work/complex_fp_threshold_candidate_20260906/threshold_candidate_trace.log",
+      "common_trace_sha256": "00c485511740edb34024394d9f4fb4110547a23ca4b297fab2d3af653ebc992d",
+      "result_and_latency_diff_empty": true
+    },
+    "complex_regression": {
+      "passed": true,
+      "finish_time_us": 181,
+      "log": ".work/complex_fp_threshold_candidate_20260906/regress_run.log",
+      "log_sha256": "f0081841bc95304999dac814cf640a84fd66ce40da0df6998df61d0e439f1a60"
+    },
+    "targeted_lint": {
+      "passed": true,
+      "warnings": 0,
+      "errors": 0,
+      "log": ".work/complex_fp_threshold_candidate_20260906/lint.log",
+      "log_sha256": "3105686693f941c3cb5194ca2554927686ed6b0d16849bfbb2f61ea7486f96bd"
+    }
+  },
+  "warnings": {
+    "baseline_printed": 105,
+    "candidate_printed": 105,
+    "normalized_multiset_equal": true,
+    "errors_each": 0,
+    "critical_warnings_each": 0,
+    "categories_each": {
+      "Synth_8_7129_capped_unused_port_bits": 100,
+      "Synth_8_3936_existing_fp32_trim": 2,
+      "Synth_8_7080_parallel_criteria": 1,
+      "DRC_23_814_ooc": 2
+    }
+  },
+  "worst_path": {
+    "unchanged": true,
+    "source": "u_controller/state_q_reg[4]_rep__0/C",
+    "destination": "u_controller/stat_square_q_reg[61]/D",
+    "logic_levels": 18,
+    "slack_ns_each": 0.356
+  },
+  "constraint_note": "The asynchronous reset_n port is intentionally excluded from the data input-delay set, leaving one check_timing no_input_delay entry on each side. This OOC result is not full-interface or full-core timing closure.",
+  "decision": "positive_area_with_100mhz_ooc_timing_met",
+  "integration_note": "The candidate remains above the 5000-LUT Complex budget and requires further structural optimization plus final full-core synthesis."
+}

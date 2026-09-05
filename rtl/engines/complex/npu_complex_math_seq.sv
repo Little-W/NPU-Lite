@@ -338,8 +338,24 @@ module npu_complex_math_seq (
             -$signed({4'd0, round_magnitude_q}) :
             $signed({4'd0, round_magnitude_q});
   wire [31:0] magnitude = fp32_abs(x_q);
-  wire [31:0] clamped = fp32_less_than(32'h4180_0000, x_q) ?
-              32'h4180_0000 : x_q;
+  // EXP, SIGMOID and SILU all test the same symmetric +/-16 boundary;
+  // TANH and GELU do the same at +/-8.  Decode each absolute-magnitude
+  // threshold once and apply the sign afterwards.  This preserves the
+  // package comparator's NaN, infinity, signed-zero and equality behavior
+  // while avoiding repeated generic FP compare cones in mutually exclusive
+  // states.
+  wire x_is_nan = fp32_is_nan(x_q);
+  wire magnitude_above_16 = !x_is_nan &&
+                            x_q[30:0] > 31'h4180_0000;
+  wire magnitude_above_8 = !x_is_nan &&
+                           x_q[30:0] > 31'h4100_0000;
+  wire magnitude_below_quarter = !x_is_nan &&
+                                 x_q[30:0] < 31'h3e80_0000;
+  wire x_above_16 = !x_q[31] && magnitude_above_16;
+  wire x_below_minus_16 = x_q[31] && magnitude_above_16;
+  wire x_above_8 = !x_q[31] && magnitude_above_8;
+  wire x_below_minus_8 = x_q[31] && magnitude_above_8;
+  wire [31:0] clamped = x_above_16 ? 32'h4180_0000 : x_q;
   wire [5:0] i2f_shift = {1'b0, i2f_leading_q} - 6'd23;
   wire [7:0] i2f_mask = (8'd1 << i2f_shift) - 1'b1;
   wire [24:0] i2f_rounded = {1'b0, i2f_significand_q} + {
@@ -583,8 +599,7 @@ module npu_complex_math_seq (
           );
 
         ST_EXP_ENTRY: begin
-          if (fp32_is_nan(x_q) ||
-              fp32_less_than(x_q, 32'hc180_0000))
+          if (x_is_nan || x_below_minus_16)
             return_subroutine(32'd0);
           else begin
             work0_q <= clamped;
@@ -940,11 +955,11 @@ module npu_complex_math_seq (
         end
 
         ST_SIG_ENTRY: begin
-          if (fp32_is_nan(x_q))
+          if (x_is_nan)
             return_subroutine(32'd0);
-          else if (fp32_less_than(32'h4180_0000, x_q))
+          else if (x_above_16)
             return_subroutine(32'h3f80_0000);
-          else if (fp32_less_than(x_q, 32'hc180_0000))
+          else if (x_below_minus_16)
             return_subroutine(32'd0);
           else begin
             function_sign_q <= x_q[31];
@@ -995,14 +1010,14 @@ module npu_complex_math_seq (
           return_subroutine(temp_q);
 
         ST_TANH_ENTRY: begin
-          if (fp32_is_nan(x_q))
+          if (x_is_nan)
             return_subroutine(32'd0);
           else begin
             function_sign_q <= x_q[31];
             work0_q <= magnitude;
-            if (fp32_less_than(32'h4100_0000, magnitude))
+            if (magnitude_above_8)
               return_subroutine({x_q[31], 8'h7f, 23'd0});
-            else if (fp32_less_than(magnitude, 32'h3e80_0000))
+            else if (magnitude_below_quarter)
               state_q <= ST_TANH_SMALL_SQUARE_START;
             else
               state_q <= ST_TANH_EXP_ARG_MUL_START;
@@ -1128,11 +1143,11 @@ module npu_complex_math_seq (
           );
 
         ST_GELU_ENTRY: begin
-          if (fp32_is_nan(x_q))
+          if (x_is_nan)
             return_subroutine(32'd0);
-          else if (fp32_less_than(32'h4100_0000, x_q))
+          else if (x_above_8)
             return_subroutine(x_q);
-          else if (fp32_less_than(x_q, 32'hc100_0000))
+          else if (x_below_minus_8)
             return_subroutine(32'd0);
           else
             state_q <= ST_GELU_SQUARE_START;
@@ -1228,11 +1243,11 @@ module npu_complex_math_seq (
           return_subroutine(temp_q);
 
         ST_SILU_ENTRY: begin
-          if (fp32_is_nan(x_q))
+          if (x_is_nan)
             return_subroutine(32'd0);
-          else if (fp32_less_than(32'h4180_0000, x_q))
+          else if (x_above_16)
             return_subroutine(x_q);
-          else if (fp32_less_than(x_q, 32'hc180_0000))
+          else if (x_below_minus_16)
             return_subroutine(32'd0);
           else
             call_subroutine(
