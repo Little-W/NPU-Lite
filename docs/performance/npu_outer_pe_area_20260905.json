@@ -31,6 +31,16 @@
       "wns_ns": 4.288,
       "lut_delta": -25,
       "lut_delta_percent": -3.79
+    },
+    {
+      "implementation": "signed_5bit_lut_multiplier",
+      "build_dir": ".work/outer_pe_probe_signed5_mul_20260905_1",
+      "lut": 624,
+      "ff": 115,
+      "dsp": 0,
+      "wns_ns": 4.288,
+      "lut_delta": -11,
+      "lut_delta_percent": -1.73
     }
   ]
 }
