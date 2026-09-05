@@ -19,29 +19,39 @@ module npu_matrix_base_mul4 #(
   output logic [7:0] product_o
 );
 
-  logic signed [4:0] a_extended;
-  logic signed [4:0] b_extended;
-  (* use_dsp = "no" *) logic signed [7:0] full_product;
-
   generate
-    if (A_SIGN_MODE == 1) begin : g_a_signed
-      assign a_extended = $signed({a_i[3], a_i});
-    end else if (A_SIGN_MODE == 0) begin : g_a_unsigned
-      assign a_extended = $signed({1'b0, a_i});
-    end else begin : g_a_dynamic
-      assign a_extended = $signed({a_signed_i && a_i[3], a_i});
-    end
+    if (A_SIGN_MODE == 0 && B_SIGN_MODE == 0) begin : g_unsigned
+      (* use_dsp = "no" *) logic [7:0] full_product;
+      assign full_product = a_i * b_i;
+      assign product_o = full_product;
+    end else if (A_SIGN_MODE == 1 && B_SIGN_MODE == 1) begin : g_signed
+      (* use_dsp = "no" *) logic signed [7:0] full_product;
+      assign full_product = $signed(a_i) * $signed(b_i);
+      assign product_o = full_product;
+    end else begin : g_mixed_or_dynamic
+      logic signed [4:0] a_extended;
+      logic signed [4:0] b_extended;
+      (* use_dsp = "no" *) logic signed [7:0] full_product;
 
-    if (B_SIGN_MODE == 1) begin : g_b_signed
-      assign b_extended = $signed({b_i[3], b_i});
-    end else if (B_SIGN_MODE == 0) begin : g_b_unsigned
-      assign b_extended = $signed({1'b0, b_i});
-    end else begin : g_b_dynamic
-      assign b_extended = $signed({b_signed_i && b_i[3], b_i});
+      if (A_SIGN_MODE == 1) begin : g_a_signed
+        assign a_extended = $signed({a_i[3], a_i});
+      end else if (A_SIGN_MODE == 0) begin : g_a_unsigned
+        assign a_extended = $signed({1'b0, a_i});
+      end else begin : g_a_dynamic
+        assign a_extended = $signed({a_signed_i && a_i[3], a_i});
+      end
+
+      if (B_SIGN_MODE == 1) begin : g_b_signed
+        assign b_extended = $signed({b_i[3], b_i});
+      end else if (B_SIGN_MODE == 0) begin : g_b_unsigned
+        assign b_extended = $signed({1'b0, b_i});
+      end else begin : g_b_dynamic
+        assign b_extended = $signed({b_signed_i && b_i[3], b_i});
+      end
+
+      assign full_product = a_extended * b_extended;
+      assign product_o = full_product;
     end
   endgenerate
-
-  assign full_product = a_extended * b_extended;
-  assign product_o = full_product;
 
 endmodule

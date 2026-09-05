@@ -41,6 +41,16 @@
       "wns_ns": 4.288,
       "lut_delta": -11,
       "lut_delta_percent": -1.73
+    },
+    {
+      "implementation": "elaboration_specialized_signed_unsigned_mul4",
+      "build_dir": ".work/outer_pe_probe_specialized_mul4_20260905_1",
+      "lut": 608,
+      "ff": 115,
+      "dsp": 0,
+      "wns_ns": 4.288,
+      "lut_delta": -16,
+      "lut_delta_percent": -2.56
     }
   ]
 }
