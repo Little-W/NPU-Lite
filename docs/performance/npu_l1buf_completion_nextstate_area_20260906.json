@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_l1buf",
+  "scope": "l1buf_ooc",
+  "commit_parent": "d5b14ce828f66d804a2a97446ddd23148003bbdc",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "explicit_clock_uncertainty_ns": null,
+    "reported_clock_uncertainty_ns": 0.035,
+    "io_delay_constraint": null,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 1,
+    "paired_script": ".work/l1buf_candidate13_completion_nextstate_20260906/run_ooc.tcl",
+    "paired_script_sha256": "a2d771032405f208b7f0151d92af196f9a96d793162f82682078cd9f4193fd20"
+  },
+  "source_sha256": {
+    "baseline_l1buf": "57f982055d67fb9f60a3282ee77dce4b01d19e3840470a8acbfc73146087f98f",
+    "candidate_l1buf": "52f4ef277bd33c9c038b5a625e9bfe79dfc9a5a29d6303d3566f54383c340216",
+    "common_package_used_by_ooc": "18a914a2ea8fbee9883407ba523a58e9e7a13685f525801c46991a86b58232c4"
+  },
+  "baseline": {
+    "build_dir": ".work/l1buf_candidate13_completion_nextstate_20260906/run_baseline",
+    "lut": 17240,
+    "logic_lut": 16839,
+    "memory_lut": 401,
+    "srl_lut": 401,
+    "ff": 5448,
+    "ramb36": 256,
+    "ramb18": 0,
+    "lutram": 0,
+    "memory_named_ff": 0,
+    "dsp": 0,
+    "wns_ns": -0.198,
+    "tns_ns": -5.206,
+    "failing_setup_endpoints": 46,
+    "timing_endpoints": 17351,
+    "process_exit_status": 0,
+    "elapsed_seconds": 73,
+    "post_synth_dcp_sha256": "c1de4d99f72b4f75ab743790d792f7ae815bd1060fe32c86583ee4915999d12e",
+    "utilization_sha256": "014db5dcce8218c6f7010595ce956bb93b576becbc410c4fb83782e8f7054056",
+    "hierarchy_sha256": "aceb7323f9087888e59669b00a7e16b2084f27ed71438358d1a721191ff01127",
+    "timing_summary_sha256": "59240044adeb3c6e1f837cf0b5a87c08dabf8a144351cfa47545800db61e26f4",
+    "timing_paths_sha256": "53e2327755c7976e87eb6d52872df9e5daf50781f728b9fa6f3a6262ef195546",
+    "drc_sha256": "2519e5a27512bc175911759388b8e502676223343daf16050c076c2c1c2c630a",
+    "driver_log_sha256": "619073c8de6f074d701c6feaca524a950ba83043956ab531adac31ea1fd14667"
+  },
+  "candidate": {
+    "build_dir": ".work/l1buf_candidate13_completion_nextstate_20260906/run_candidate",
+    "lut": 17107,
+    "logic_lut": 16710,
+    "memory_lut": 397,
+    "srl_lut": 397,
+    "ff": 5445,
+    "ramb36": 256,
+    "ramb18": 0,
+    "lutram": 0,
+    "memory_named_ff": 0,
+    "dsp": 0,
+    "wns_ns": 0.084,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 17271,
+    "process_exit_status": 0,
+    "elapsed_seconds": 75,
+    "post_synth_dcp_sha256": "6d0dc2a8efd7318ad1f03c7d500585bd28d146e4a61c9ee472d3ed93776b9ecc",
+    "utilization_sha256": "5331243f991ef78c6fcae2307e2e2006f2ff1292846926800493d9ea027463c3",
+    "hierarchy_sha256": "c61e1f041b730482228d53e6d75a2ddac574dd741a9001f9e5b34ad6031ac52d",
+    "timing_summary_sha256": "aafb5c122b30faef11faec1fcf88d2c86f0464aba0d6f9c32d247662093a1d53",
+    "timing_paths_sha256": "3805b5dd8f313995d9f83c4be6ff9021ea56caad0183a0399f1ea298d1cbdbcd",
+    "drc_sha256": "b3a2ca78ee2da44b5c623bf278f0ae47996295e345e75d0793d11af05986aaad",
+    "driver_log_sha256": "0e3b60b5da1fcb7afc132262ed173d7021c5346a5ba038002c4f0514aab94f49"
+  },
+  "delta": {
+    "lut": -133,
+    "lut_percent": -0.77,
+    "logic_lut": -129,
+    "memory_lut": -4,
+    "srl_lut": -4,
+    "ff": -3,
+    "ff_percent": -0.06,
+    "ramb36": 0,
+    "ramb18": 0,
+    "lutram": 0,
+    "dsp": 0,
+    "wns_ns": 0.282,
+    "tns_ns": 5.206,
+    "failing_setup_endpoints": -46
+  },
+  "hierarchy": {
+    "top_owned": {
+      "baseline_lut": 5181,
+      "candidate_lut": 5156,
+      "delta_lut": -25
+    },
+    "sixteen_banks_sum": {
+      "baseline_lut": 12059,
+      "candidate_lut": 11951,
+      "delta_lut": -108,
+      "attribution_note": "The bank RTL is byte-identical; flatten_hierarchy rebuilt can redistribute cross-boundary arbitration logic into bank instances."
+    }
+  },
+  "change": {
+    "request_head": "Express the conditional head toggle as head XOR request_execute so the exact next state reaches D logic.",
+    "completion_payload": "Capture read, bank and status from the current request head every cycle. completion_valid remains request_execute, so payload written while invalid is unobservable.",
+    "cycle_behavior": "No FIFO capacity, arbitration, response credit, round-robin fairness, panel behavior, interface latency or initiation interval changes.",
+    "memory_behavior": "Preserve 1 MiB, 16 banks and one synchronous read plus one byte-write port per bank."
+  },
+  "validation": {
+    "formal_next_state": {
+      "passed": true,
+      "tool": "Yosys SAT",
+      "result": "SAT proof finished - no model found: SUCCESS",
+      "log": ".work/l1buf_candidate13_completion_nextstate_20260906/formal_completion_nextstate.log",
+      "log_sha256": "1c66bd4c48a07ad41481f3e90ffba4204df8817a0c3c2ea2b5f7bf82203ca0f6"
+    },
+    "targeted_lint": {
+      "passed": true,
+      "runs": 3,
+      "warnings": 0,
+      "errors": 0,
+      "log_sha256": {
+        "bank": "893ac48f77472817428a2759c00075c192aadad98a9832b3723b24de5be91915",
+        "panel": "1e32a6b69ab8752f96a95340bd94568bd7181bb3a9747f301614d75f0b20b1a3",
+        "smoke": "42ec4992dc11f4699eeaee9bf534a4480449838355a5ada2c0e9a5b35fa3804e"
+      }
+    },
+    "bank_regression": {
+      "passed": true,
+      "cycles": {
+        "read_same_bank_256": 259,
+        "read_colored_banks_256": 131,
+        "read_write_distinct_rows_256": 131,
+        "write_same_bank_256": 259,
+        "read_write_alias_256": 259,
+        "random_640": 383
+      },
+      "coverage": ["fifo_tail", "committed_write_hazard", "1r1w", "byte_write", "response_order", "backpressure"],
+      "log": ".work/l1buf_candidate13_completion_nextstate_20260906/bank_run.log",
+      "log_sha256": "a01b8e8b3387e81919325cb9f4be9c4be1a63d8069992f158e5e2feed6c9206e"
+    },
+    "panel_regression": {
+      "passed": true,
+      "coverage": ["all_16_start_bank_rotations", "byte_aligned_int4", "int8", "int16", "int32_c", "read", "write"],
+      "log": ".work/l1buf_candidate13_completion_nextstate_20260906/panel_run.log",
+      "log_sha256": "af858a8599daa334b3d0074de8cf4307ec1edd13f6ec3c8a848c6be9dadec09e"
+    },
+    "memory_smoke": {
+      "passed": true,
+      "signature": 0,
+      "log": ".work/l1buf_candidate13_completion_nextstate_20260906/smoke_run.log",
+      "log_sha256": "7d032c12476e02efd40f6eee174ccc781486b343b009ecd8cf50e91009898f55"
+    }
+  },
+  "bram_mapping": {
+    "exact_match": true,
+    "bank_count": 16,
+    "ramb36_per_bank": 16,
+    "total_ramb36": 256,
+    "ramb18": 0,
+    "lutram": 0,
+    "memory_named_ff": 0,
+    "baseline_mapping_sha256": "fa571e83965a45a92d80fd5625a4359035497d09318ca3734b6d82b19fedb96c",
+    "candidate_mapping_sha256": "fa571e83965a45a92d80fd5625a4359035497d09318ca3734b6d82b19fedb96c",
+    "baseline_structure_sha256": "9e6cc210f206f316b7f17cc8995f2df5804a7d780151c68741b6898f1a811043",
+    "candidate_structure_sha256": "9e6cc210f206f316b7f17cc8995f2df5804a7d780151c68741b6898f1a811043"
+  },
+  "warnings": {
+    "printed_each": 2,
+    "normalized_multiset_equal": true,
+    "errors_each": 0,
+    "critical_warnings_each": 0,
+    "printed_categories_each": {
+      "Synth_8_7080_parallel_criteria": 1,
+      "DRC_23_814_ooc_connectivity": 1
+    },
+    "drc_each": {
+      "total": 22,
+      "error": 0,
+      "critical": 0,
+      "warning": 22,
+      "advisory": 0,
+      "rules": {
+        "CFGBVS_1": 1,
+        "REQP_1839": 20,
+        "CHECK_3": 1
+      }
+    },
+    "new_candidate_warnings": 0
+  },
+  "worst_path": {
+    "baseline": {
+      "slack_ns": -0.198,
+      "source": "g_client[3].request_addr_mem_reg[3][1][18]/C",
+      "destination": "g_client[3].completion_bank_q_reg[3][0]/CE",
+      "logic_levels": 14,
+      "data_path_delay_ns": 9.914
+    },
+    "candidate": {
+      "slack_ns": 0.084,
+      "source": "g_client[0].request_addr_mem_reg[0][1][11]/C",
+      "destination": "g_client[2].request_count_q_reg[2][1]/D",
+      "logic_levels": 15,
+      "data_path_delay_ns": 9.809
+    }
+  },
+  "constraint_note": "This paired OOC run uses a 10 ns clock and explicit HD.CLK_SRC only. It has no explicit I/O delay or set_clock_uncertainty command, so final full-core timing remains required.",
+  "decision": "positive_area_and_100mhz_ooc_timing_met",
+  "integration_note": "The candidate removes the baseline completion payload CE failure cone, preserves exact BRAM mapping and passes 100 MHz at L1BUF OOC scope. Final full-core synthesis is still required."
+}

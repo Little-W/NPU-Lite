@@ -15,14 +15,17 @@ module npu_l1buf_bank #(
   // Simple dual-port (1R1W): one array, one read port, one write port.
   // The controller serializes same-address read/write collisions. There is
   // no second writer, memory replication, multipumping or content reset.
-  logic [63:0] memory_q [0:ROWS-1];
-  always_ff @(posedge clk_i)
-    if (read_enable_i) rdata_o <= memory_q[read_row_i];
-  always_ff @(posedge clk_i) begin
-    if (write_enable_i)
-      for (int unsigned byte_idx = 0; byte_idx < 8; byte_idx++)
-        if (wstrb_i[byte_idx])
-          memory_q[write_row_i][byte_idx*8 +: 8] <= wdata_i[byte_idx*8 +: 8];
+  // Byte slices share the same read/write addresses and together store each
+  // word exactly once. At this bank depth Vivado uses two 8192x4 RAMB36s per
+  // byte; explicit full-byte writes match that mapping without asking for a
+  // byte-enable mode unavailable at the inferred primitive width.
+  for (genvar byte_idx = 0; byte_idx < 8; byte_idx++) begin : g_byte
+    logic [7:0] memory_q [0:ROWS-1];
+    always_ff @(posedge clk_i)
+      if (read_enable_i) rdata_o[byte_idx*8 +: 8] <= memory_q[read_row_i];
+    always_ff @(posedge clk_i)
+      if (write_enable_i && wstrb_i[byte_idx])
+        memory_q[write_row_i] <= wdata_i[byte_idx*8 +: 8];
   end
 endmodule
 `endif
@@ -68,14 +71,23 @@ module npu_l1buf #(
   output logic [PANEL_LANES*64-1:0] panel_rsp_rdata_o,
   output logic [2:0]               panel_rsp_status_o,
 
-  output logic                    l1_idle_o
+  output logic                    l1_idle_o,
+  output logic [CLIENTS-1:0]      write_pending_o,
+  output logic                    panel_write_pending_o
 );
   import npu_rtl_pkg::*;
 
-  // Independent request holders preserve each client's order. A two-entry
-  // response FIFO reserves space for the synchronous RAM result before issue,
-  // so a stalled client never pins a bank's output or blocks other clients.
+  // Two request slots decouple upstream ready from bank arbitration. Three
+  // response credits cover RAM issue, result capture and response consumption;
+  // registered credits sustain one issue per cycle without a combinational
+  // path from downstream response-ready back through the bank grant logic.
   logic [CLIENTS-1:0] request_valid_q, request_execute;
+  logic [CLIENTS-1:0] request_push, request_head_q, request_tail_q;
+  logic [1:0] request_count_q [CLIENTS], reserved_count_q [CLIENTS];
+  logic request_write_mem [CLIENTS][2];
+  logic [19:0] request_addr_mem [CLIENTS][2];
+  logic [63:0] request_wdata_mem [CLIENTS][2];
+  logic [7:0] request_wstrb_mem [CLIENTS][2];
   logic [CLIENTS-1:0] request_write_q;
   logic [19:0] request_addr_q [CLIENTS];
   logic [63:0] request_wdata_q [CLIENTS];
@@ -88,14 +100,15 @@ module npu_l1buf #(
   logic [BANK_W-1:0] completion_bank_q [CLIENTS];
   logic [2:0] completion_status_q [CLIENTS];
   logic [1:0] rsp_count_q [CLIENTS];
-  logic [CLIENTS-1:0] rsp_head_q, rsp_tail_q, rsp_pop;
-  logic [63:0] rsp_data_q [CLIENTS][2];
-  logic [2:0] rsp_status_q [CLIENTS][2];
+  logic [CLIENTS-1:0] rsp_pop;
+  logic [1:0] rsp_read_slot [CLIENTS];
 
   logic [CLIENT_W-1:0] rr_read_q [BANKS], rr_write_q [BANKS];
   logic [BANKS-1:0] conflict_write_q, normal_alias_conflict;
   logic [BANKS-1:0] normal_bank_read, normal_bank_write;
   logic [CLIENT_W-1:0] normal_read_client [BANKS], normal_write_client [BANKS];
+  logic [CLIENTS-1:0] normal_read_grant [BANKS], normal_write_grant [BANKS];
+  logic [CLIENTS-1:0] request_same_row [CLIENTS];
   logic [BANKS-1:0] bank_read_enable, bank_write_enable;
   logic [ROW_W-1:0] bank_read_row [BANKS], bank_write_row [BANKS];
   logic [63:0] bank_wdata [BANKS];
@@ -107,86 +120,135 @@ module npu_l1buf #(
   // use every bank not reserved by the current panel phase.
   logic panel_stage_valid_q, panel_stage_write_q, panel_phase_q;
   logic [1:0] panel_stage_dtype_q;
-  logic [19:0] panel_stage_a_base_q, panel_stage_b_base_q, panel_stage_c_base_q;
-  logic [14:0] panel_stage_group_q;
-  logic [2:0] panel_stage_pair_q;
+  wire panel_input_narrow = panel_req_dtype_i == NPU_DTYPE_INT4 ||
+                            panel_req_dtype_i == NPU_DTYPE_INT8;
+  wire panel_stage_narrow = panel_stage_dtype_q == NPU_DTYPE_INT4 ||
+                            panel_stage_dtype_q == NPU_DTYPE_INT8;
+  // Form group starts at request capture, outside the bank-arbitration path.
+  // Keep all carry bits: a malformed 15-bit group can exceed 4 MiB.
+  logic [BANK_W-1:0] panel_main_start_bank_q, panel_b_start_bank_q, panel_phase_start_bank;
+  logic [22:0] panel_input_main_start;
+  logic [BANK_W-1:0] panel_capture_start_bank_q;
+  logic [22:0] panel_input_a_start, panel_input_b_start, panel_input_c_start;
+  logic [2:0] panel_input_status, panel_stage_status_q;
   logic [16*64-1:0] panel_stage_wdata_q;
   logic panel_request_execute, panel_stage_ready, panel_last;
-  logic [PANEL_LANES-1:0] panel_lane_active;
-  logic [20:0] panel_lane_addr [PANEL_LANES];
-  logic [BANK_W-1:0] panel_lane_bank [PANEL_LANES];
   logic [2:0] panel_request_status;
   logic [BANKS-1:0] panel_bank_enable;
+  logic [BANKS-1:0] panel_b_bank_enable_q;
   logic [ROW_W-1:0] panel_bank_row [BANKS];
   logic [63:0] panel_bank_wdata [BANKS];
   logic panel_capture_valid_q, panel_capture_last_q;
   logic panel_capture_phase_q, panel_capture_read_q;
   logic [PANEL_LANES-1:0] panel_capture_lanes_q;
-  logic [BANK_W-1:0] panel_capture_bank_q [PANEL_LANES];
   logic [2:0] panel_capture_status_q;
-  logic [PANEL_LANES*64-1:0] panel_gather_q, panel_capture_data;
+  logic [16*64-1:0] panel_gather_q;
+  logic [PANEL_LANES*64-1:0] panel_capture_data;
   logic panel_pending_q;
   logic [PANEL_LANES*64-1:0] panel_rsp_data_q;
   logic [2:0] panel_rsp_status_q;
 
+  // Report accepted ordinary writes while queued or committing to RAM.
+  // Consumers also include their external upstream write-valid signals.
+  // Completion covers the cycle immediately following the RAM edge.
+  assign panel_write_pending_o = (panel_req_valid_i && panel_req_write_i)
+      || (panel_stage_valid_q && panel_stage_write_q)
+      || (panel_capture_valid_q && !panel_capture_read_q);
+
   for (genvar client = 0; client < CLIENTS; client++) begin : g_client
+    assign write_pending_o[client] = (request_count_q[client] != 0 && request_write_q[client])
+        || (request_count_q[client] == 2 && request_write_mem[client][!request_head_q[client]])
+        || (completion_valid_q[client] && !completion_read_q[client]);
+    assign request_valid_q[client] = request_count_q[client] != 0;
+    assign request_write_q[client] = request_write_mem[client][request_head_q[client]];
+    assign request_addr_q[client] = request_addr_mem[client][request_head_q[client]];
+    assign request_wdata_q[client] = request_wdata_mem[client][request_head_q[client]];
+    assign request_wstrb_q[client] = request_wstrb_mem[client][request_head_q[client]];
     assign request_bank[client] = BANK_W'(request_addr_q[client][19:3] % BANKS);
     assign request_row[client] = ROW_W'(request_addr_q[client][19:3] / BANKS);
     assign request_status[client] = request_addr_q[client][2:0] != 0
         ? NPU_L1_PROTOCOL_ERROR
         : request_addr_q[client] > 20'(L1_BYTES - 8)
           ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
+    assign rsp_read_slot[client] = rsp_count_q[client] - 1'b1;
     assign rsp_valid_o[client] = rsp_count_q[client] != 0;
     assign rsp_pop[client] = rsp_valid_o[client] && rsp_ready_i[client];
-    assign rsp_rdata_o[client*64 +: 64] = rsp_data_q[client][rsp_head_q[client]];
-    assign rsp_status_o[client*3 +: 3] = rsp_status_q[client][rsp_head_q[client]];
-    assign request_credit[client] =
-        (int'(rsp_count_q[client]) + int'(completion_valid_q[client])
-         - int'(rsp_pop[client])) < 2;
-    assign req_ready_o[client] = !request_valid_q[client] || request_execute[client];
+    assign request_credit[client] = reserved_count_q[client] != 2'd3;
+    assign req_ready_o[client] = request_count_q[client] != 2'd2;
+    assign request_push[client] = req_valid_i[client] && req_ready_o[client];
+    for (genvar other = 0; other < CLIENTS; other++) begin : g_row_compare
+      assign request_same_row[client][other] = request_row[client] == request_row[other];
+    end
+    // Grants for a client can only originate at its own bank. Express the
+    // merge as a reduction, not successive writes to a variable bit index.
+    logic [BANKS-1:0] bank_grants;
+    for (genvar bank = 0; bank < BANKS; bank++) begin : g_grant
+      assign bank_grants[bank] = normal_read_grant[bank][client]
+          || normal_write_grant[bank][client];
+    end
+    assign request_execute[client] = (|bank_grants)
+        || (request_valid_q[client] && request_credit[client]
+            && request_status[client] != NPU_L1_OK);
+
+    logic [66:0] response_insert, response_oldest;
+    assign response_insert = {completion_status_q[client], completion_read_q[client]
+        ? bank_rdata[completion_bank_q[client]] : 64'd0};
+    assign rsp_rdata_o[client*64 +: 64] = response_oldest[63:0];
+    assign rsp_status_o[client*3 +: 3] = response_oldest[66:64];
+    for (genvar bit_idx = 0; bit_idx < 67; bit_idx++) begin : g_response_shift
+      (* shreg_extract = "yes" *) logic [3:0] shift_q;
+      always_ff @(posedge clk_i)
+        if (completion_valid_q[client])
+          shift_q <= {shift_q[2:0], response_insert[bit_idx]};
+      assign response_oldest[bit_idx] = shift_q[rsp_read_slot[client]];
+    end
 
     always_ff @(posedge clk_i or negedge reset_n) begin
       if (!reset_n) begin
-        request_valid_q[client] <= 1'b0;
-        request_write_q[client] <= 1'b0;
-        request_addr_q[client] <= '0;
-        request_wdata_q[client] <= '0;
-        request_wstrb_q[client] <= '0;
+        request_count_q[client] <= '0;
+        request_head_q[client] <= 1'b0;
+        request_tail_q[client] <= 1'b0;
+        reserved_count_q[client] <= '0;
+        for (int slot = 0; slot < 2; slot++) begin
+          request_write_mem[client][slot] <= 1'b0;
+          request_addr_mem[client][slot] <= '0;
+          request_wdata_mem[client][slot] <= '0;
+          request_wstrb_mem[client][slot] <= '0;
+        end
         completion_valid_q[client] <= 1'b0;
         completion_read_q[client] <= 1'b0;
         completion_bank_q[client] <= '0;
         completion_status_q[client] <= NPU_L1_OK;
         rsp_count_q[client] <= '0;
-        rsp_head_q[client] <= 1'b0;
-        rsp_tail_q[client] <= 1'b0;
-        for (int slot = 0; slot < 2; slot++) begin
-          rsp_data_q[client][slot] <= '0;
-          rsp_status_q[client][slot] <= NPU_L1_OK;
-        end
       end else begin
-        if (req_ready_o[client]) begin
-          request_valid_q[client] <= req_valid_i[client];
-          if (req_valid_i[client]) begin
-            request_write_q[client] <= req_write_i[client];
-            request_addr_q[client] <= req_addr_i[client*20 +: 20];
-            request_wdata_q[client] <= req_wdata_i[client*64 +: 64];
-            request_wstrb_q[client] <= req_wstrb_i[client*8 +: 8];
-          end
+        if (request_push[client]) begin
+          request_write_mem[client][request_tail_q[client]] <= req_write_i[client];
+          request_addr_mem[client][request_tail_q[client]] <= req_addr_i[client*20 +: 20];
+          request_wdata_mem[client][request_tail_q[client]] <= req_wdata_i[client*64 +: 64];
+          request_wstrb_mem[client][request_tail_q[client]] <= req_wstrb_i[client*8 +: 8];
+          request_tail_q[client] <= !request_tail_q[client];
         end
+        // Make the exact next state explicit so the deep execute cone is not
+        // replicated onto the clock-enable pins of head and completion payload.
+        request_head_q[client] <= request_head_q[client] ^ request_execute[client];
+        case ({request_push[client], request_execute[client]})
+          2'b10: request_count_q[client] <= request_count_q[client] + 1'b1;
+          2'b01: request_count_q[client] <= request_count_q[client] - 1'b1;
+          default: begin end
+        endcase
+        case ({request_execute[client], rsp_pop[client]})
+          2'b10: reserved_count_q[client] <= reserved_count_q[client] + 1'b1;
+          2'b01: reserved_count_q[client] <= reserved_count_q[client] - 1'b1;
+          default: begin end
+        endcase
         completion_valid_q[client] <= request_execute[client];
-        if (request_execute[client]) begin
-          completion_read_q[client] <= !request_write_q[client]
-                                      && request_status[client] == NPU_L1_OK;
-          completion_bank_q[client] <= request_bank[client];
-          completion_status_q[client] <= request_status[client];
-        end
-        if (completion_valid_q[client]) begin
-          rsp_data_q[client][rsp_tail_q[client]] <= completion_read_q[client]
-              ? bank_rdata[completion_bank_q[client]] : 64'd0;
-          rsp_status_q[client][rsp_tail_q[client]] <= completion_status_q[client];
-          rsp_tail_q[client] <= !rsp_tail_q[client];
-        end
-        if (rsp_pop[client]) rsp_head_q[client] <= !rsp_head_q[client];
+        // Payload is observable only when completion_valid_q is set.  Capturing
+        // the current request head every cycle removes eight per-client CE
+        // endpoints while preserving the payload paired with an executed request.
+        completion_read_q[client] <= !request_write_q[client]
+                                    && request_status[client] == NPU_L1_OK;
+        completion_bank_q[client] <= request_bank[client];
+        completion_status_q[client] <= request_status[client];
         case ({completion_valid_q[client], rsp_pop[client]})
           2'b10: rsp_count_q[client] <= rsp_count_q[client] + 1'b1;
           2'b01: rsp_count_q[client] <= rsp_count_q[client] - 1'b1;
@@ -197,55 +259,86 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    panel_lane_active = '0;
-    for (int lane = 0; lane < PANEL_LANES; lane++) begin
-      panel_lane_addr[lane] = '0;
-      panel_lane_bank[lane] = '0;
+    panel_input_a_start = {3'b0, panel_req_a_base_i} + (23'(panel_req_group_i) << 7);
+    panel_input_b_start = {3'b0, panel_req_b_base_i} +
+        (23'(panel_req_group_i) << (panel_input_narrow ? 6 : 5));
+    panel_input_c_start = {3'b0, panel_req_c_base_i} + (23'(panel_req_pair_i) << 7);
+    panel_input_status = NPU_L1_OK;
+    if (panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32) begin
+      if (panel_input_c_start + 23'd128 > 23'(L1_BYTES))
+        panel_input_status = NPU_L1_ADDR_FAULT;
+      if (panel_input_c_start[2:0] != 0)
+        panel_input_status = NPU_L1_PROTOCOL_ERROR;
+    end else begin
+      if (panel_input_a_start + 23'd128 > 23'(L1_BYTES) ||
+          panel_input_b_start + (panel_input_narrow ? 23'd64 : 23'd32) > 23'(L1_BYTES))
+        panel_input_status = NPU_L1_ADDR_FAULT;
+      if (panel_input_a_start[2:0] != 0 || panel_input_b_start[2:0] != 0)
+        panel_input_status = NPU_L1_PROTOCOL_ERROR;
     end
-    for (int lane = 0; lane < 16; lane++) begin
-      panel_lane_active[lane] = 1'b1;
-      if (panel_stage_write_q || panel_stage_dtype_q == NPU_DTYPE_INT32)
-        panel_lane_addr[lane] = {1'b0, panel_stage_c_base_q}
-            + (21'(panel_stage_pair_q) << 7) + 21'(lane * 8);
-      else
-        panel_lane_addr[lane] = {1'b0, panel_stage_a_base_q}
-            + (21'(panel_stage_group_q) << 7) + 21'(lane * 8);
+    if (panel_req_dtype_i != NPU_DTYPE_INT4 &&
+        panel_req_dtype_i != NPU_DTYPE_INT8 && panel_req_dtype_i != NPU_DTYPE_INT16 &&
+        panel_req_dtype_i != NPU_DTYPE_INT32)
+      panel_input_status = NPU_L1_PROTOCOL_ERROR;
+  end
+
+  assign panel_input_main_start = panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32
+      ? panel_input_c_start : panel_input_a_start;
+  assign panel_phase_start_bank = panel_phase_q ? panel_b_start_bank_q : panel_main_start_bank_q;
+  assign panel_request_status = panel_stage_status_q;
+
+  // A/C are exactly one bank-width of consecutive words. B is a shorter
+  // consecutive run. The only possible row crossing is at the wrap bank;
+  // determine it directly instead of adding and routing 24 lane addresses.
+  for (genvar bank = 0; bank < BANKS; bank++) begin : g_panel_bank
+    wire [BANK_W-1:0] input_b_lane = BANK_W'(bank) - panel_input_b_start[3 +: BANK_W];
+    // Decode the short B run at the existing request-capture boundary. Bank
+    // arbitration then sees a registered reservation bit, without a subtract
+    // and range compare ahead of round-robin and same-row collision logic.
+    always_ff @(posedge clk_i) begin
+      if (panel_stage_ready && panel_req_valid_i)
+        panel_b_bank_enable_q[bank] <= input_b_lane <
+            (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
     end
-    if (!panel_stage_write_q && panel_stage_dtype_q != NPU_DTYPE_INT32)
-      for (int lane = 0; lane < 8; lane++) begin
-        if (panel_stage_dtype_q == NPU_DTYPE_INT8 || lane < 4) begin
-          panel_lane_active[16 + lane] = 1'b1;
-          panel_lane_addr[16 + lane] = {1'b0, panel_stage_b_base_q}
-              + (21'(panel_stage_group_q) <<
-                 (panel_stage_dtype_q == NPU_DTYPE_INT8 ? 6 : 5)) + 21'(lane * 8);
+    assign panel_bank_enable[bank] = panel_request_status == NPU_L1_OK
+        && (!panel_phase_q || panel_b_bank_enable_q[bank]);
+    logic [ROW_W-1:0] main_row_q, b_row_q;
+    if (bank == BANKS - 1) begin : g_last_bank
+      always_ff @(posedge clk_i) begin
+        if (panel_stage_ready && panel_req_valid_i) begin
+          main_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W));
+          b_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W));
         end
       end
-    panel_request_status = NPU_L1_OK;
-    for (int lane = 0; lane < PANEL_LANES; lane++) begin
-      panel_lane_bank[lane] = BANK_W'(panel_lane_addr[lane][19:3] % BANKS);
-      if (panel_lane_active[lane] &&
-          (panel_lane_addr[lane][20] || panel_lane_addr[lane] > 21'(L1_BYTES - 8)))
-        panel_request_status = NPU_L1_ADDR_FAULT;
+    end else begin : g_wrap_bank
+      always_ff @(posedge clk_i) begin
+        if (panel_stage_ready && panel_req_valid_i) begin
+          main_row_q <= ROW_W'(panel_input_main_start >> (3 + BANK_W))
+              + ROW_W'(BANK_W'(bank) < panel_input_main_start[3 +: BANK_W]);
+          b_row_q <= ROW_W'(panel_input_b_start >> (3 + BANK_W))
+              + ROW_W'(BANK_W'(bank) < panel_input_b_start[3 +: BANK_W]);
+        end
+      end
     end
-    for (int lane = 0; lane < PANEL_LANES; lane++)
-      if (panel_lane_active[lane] && panel_lane_addr[lane][2:0] != 0)
-        panel_request_status = NPU_L1_PROTOCOL_ERROR;
-    if (panel_stage_dtype_q != NPU_DTYPE_INT8 &&
-        panel_stage_dtype_q != NPU_DTYPE_INT16 && panel_stage_dtype_q != NPU_DTYPE_INT32)
-      panel_request_status = NPU_L1_PROTOCOL_ERROR;
-
-    panel_bank_enable = '0;
-    for (int bank = 0; bank < BANKS; bank++) begin
-      panel_bank_row[bank] = '0;
-      panel_bank_wdata[bank] = '0;
-    end
-    for (int lane = 0; lane < PANEL_LANES; lane++) begin
-      if (panel_lane_active[lane] && panel_request_status == NPU_L1_OK &&
-          (panel_phase_q ? lane >= 16 : lane < 16)) begin
-        panel_bank_enable[panel_lane_bank[lane]] = 1'b1;
-        panel_bank_row[panel_lane_bank[lane]] = ROW_W'(panel_lane_addr[lane][19:3] / BANKS);
-        if (lane < 16)
-          panel_bank_wdata[panel_lane_bank[lane]] = panel_stage_wdata_q[lane*64 +: 64];
+    assign panel_bank_row[bank] = panel_phase_q ? b_row_q : main_row_q;
+    assign panel_bank_wdata[bank] = g_panel_rotate[BANK_W].write_data[bank];
+  end
+  // A shared circular permutation preserves all bank lanes with four mux
+  // stages. Writes map logical lanes to banks; reads perform the inverse.
+  for (genvar level = 0; level <= BANK_W; level++) begin : g_panel_rotate
+    logic [63:0] write_data [BANKS];
+    logic [63:0] read_data [BANKS];
+    for (genvar bank = 0; bank < BANKS; bank++) begin : g_word
+      if (level == 0) begin : g_input
+        assign write_data[bank] = panel_stage_wdata_q[bank*64 +: 64];
+        assign read_data[bank] = bank_rdata[bank];
+      end else begin : g_stage
+        assign write_data[bank] = panel_main_start_bank_q[level-1]
+            ? g_panel_rotate[level-1].write_data[(bank + BANKS - (1 << (level-1))) % BANKS]
+            : g_panel_rotate[level-1].write_data[bank];
+        assign read_data[bank] = panel_capture_start_bank_q[level-1]
+            ? g_panel_rotate[level-1].read_data[(bank + (1 << (level-1))) % BANKS]
+            : g_panel_rotate[level-1].read_data[bank];
       end
     end
   end
@@ -262,54 +355,63 @@ module npu_l1buf #(
   assign panel_rsp_status_o = panel_rsp_status_q;
 
   always_comb begin
-    request_execute = '0;
     normal_bank_read = '0;
     normal_bank_write = '0;
-    normal_alias_conflict = '0;
-    for (int client = 0; client < CLIENTS; client++)
-      if (request_valid_q[client] && request_credit[client] &&
-          request_status[client] != NPU_L1_OK)
-        request_execute[client] = 1'b1;
+      normal_alias_conflict = '0;
     for (int bank = 0; bank < BANKS; bank++) begin
       normal_read_client[bank] = '0;
       normal_write_client[bank] = '0;
-      for (int offset = 0; offset < CLIENTS; offset++) begin
-        int read_client, write_client;
-        read_client = int'(rr_read_q[bank]) + offset;
-        write_client = int'(rr_write_q[bank]) + offset;
-        if (read_client >= CLIENTS) read_client = read_client - CLIENTS;
-        if (write_client >= CLIENTS) write_client = write_client - CLIENTS;
-        if (!normal_bank_read[bank] && request_valid_q[read_client]
-            && !request_write_q[read_client] && request_credit[read_client]
-            && request_status[read_client] == NPU_L1_OK
-            && request_bank[read_client] == BANK_W'(bank)
-            && !(panel_request_execute && panel_bank_enable[bank]
-                 && (!panel_stage_write_q ||
-                     panel_bank_row[bank] == request_row[read_client]))) begin
-          normal_bank_read[bank] = 1'b1;
-          normal_read_client[bank] = CLIENT_W'(read_client);
+      normal_read_grant[bank] = '0;
+      normal_write_grant[bank] = '0;
+      begin
+        logic [CLIENTS-1:0] read_eligible, write_eligible, read_tail, write_tail;
+        logic [CLIENTS-1:0] read_candidates, write_candidates;
+        for (int client = 0; client < CLIENTS; client++) begin
+          read_eligible[client] = request_valid_q[client] && !request_write_q[client]
+              && request_credit[client] && request_status[client] == NPU_L1_OK
+              && request_bank[client] == BANK_W'(bank)
+              && !(panel_request_execute && panel_bank_enable[bank] &&
+                   (!panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
+          write_eligible[client] = request_valid_q[client] && request_write_q[client]
+              && request_credit[client] && request_status[client] == NPU_L1_OK
+              && request_bank[client] == BANK_W'(bank)
+              && !(panel_request_execute && panel_bank_enable[bank] &&
+                   (panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
+          read_tail[client] = read_eligible[client] && CLIENT_W'(client) >= rr_read_q[bank];
+          write_tail[client] = write_eligible[client] && CLIENT_W'(client) >= rr_write_q[bank];
         end
-        if (!normal_bank_write[bank] && request_valid_q[write_client]
-            && request_write_q[write_client] && request_credit[write_client]
-            && request_status[write_client] == NPU_L1_OK
-            && request_bank[write_client] == BANK_W'(bank)
-            && !(panel_request_execute && panel_bank_enable[bank]
-                 && (panel_stage_write_q ||
-                     panel_bank_row[bank] == request_row[write_client]))) begin
-          normal_bank_write[bank] = 1'b1;
-          normal_write_client[bank] = CLIENT_W'(write_client);
+        read_candidates = |read_tail ? read_tail : read_eligible;
+        write_candidates = |write_tail ? write_tail : write_eligible;
+        normal_bank_read[bank] = |read_candidates;
+        normal_bank_write[bank] = |write_candidates;
+        for (int client = CLIENTS-1; client >= 0; client--) begin
+          if (read_candidates[client]) normal_read_client[bank] = CLIENT_W'(client);
+          if (write_candidates[client]) normal_write_client[bank] = CLIENT_W'(client);
+        end
+        for (int client = 0; client < CLIENTS; client++) begin
+          normal_read_grant[bank][client] = read_candidates[client];
+          normal_write_grant[bank][client] = write_candidates[client];
+          for (int earlier = 0; earlier < client; earlier++) begin
+            normal_read_grant[bank][client] &= !read_candidates[earlier];
+            normal_write_grant[bank][client] &= !write_candidates[earlier];
+          end
         end
       end
       // Different rows may use R and W together. Alternate conflicting
       // read/write grants so a continuously active writer cannot starve a reader.
-      if (normal_bank_read[bank] && normal_bank_write[bank] &&
-          request_row[normal_read_client[bank]] == request_row[normal_write_client[bank]]) begin
-        normal_alias_conflict[bank] = 1'b1;
-        if (conflict_write_q[bank]) normal_bank_read[bank] = 1'b0;
-        else normal_bank_write[bank] = 1'b0;
+      for (int reader = 0; reader < CLIENTS; reader++)
+        for (int writer = 0; writer < CLIENTS; writer++)
+          normal_alias_conflict[bank] |= normal_read_grant[bank][reader]
+              && normal_write_grant[bank][writer] && request_same_row[reader][writer];
+      if (normal_alias_conflict[bank]) begin
+        if (conflict_write_q[bank]) begin
+          normal_bank_read[bank] = 1'b0;
+          normal_read_grant[bank] = '0;
+        end else begin
+          normal_bank_write[bank] = 1'b0;
+          normal_write_grant[bank] = '0;
+        end
       end
-      if (normal_bank_read[bank]) request_execute[normal_read_client[bank]] = 1'b1;
-      if (normal_bank_write[bank]) request_execute[normal_write_client[bank]] = 1'b1;
     end
   end
 
@@ -348,10 +450,11 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    panel_capture_data = panel_capture_phase_q ? panel_gather_q : '0;
+    panel_capture_data = panel_capture_phase_q
+        ? {{(PANEL_LANES-16)*64{1'b0}}, panel_gather_q} : '0;
     for (int lane = 0; lane < PANEL_LANES; lane++)
       if (panel_capture_read_q && panel_capture_lanes_q[lane])
-        panel_capture_data[lane*64 +: 64] = bank_rdata[panel_capture_bank_q[lane]];
+        panel_capture_data[lane*64 +: 64] = g_panel_rotate[BANK_W].read_data[lane % BANKS];
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -359,11 +462,9 @@ module npu_l1buf #(
       panel_stage_valid_q <= 1'b0;
       panel_stage_write_q <= 1'b0;
       panel_stage_dtype_q <= NPU_DTYPE_INT8;
-      panel_stage_a_base_q <= '0;
-      panel_stage_b_base_q <= '0;
-      panel_stage_c_base_q <= '0;
-      panel_stage_group_q <= '0;
-      panel_stage_pair_q <= '0;
+      panel_main_start_bank_q <= '0;
+      panel_b_start_bank_q <= '0;
+      panel_stage_status_q <= NPU_L1_OK;
       panel_stage_wdata_q <= '0;
       panel_phase_q <= 1'b0;
       panel_capture_valid_q <= 1'b0;
@@ -372,7 +473,7 @@ module npu_l1buf #(
       panel_capture_read_q <= 1'b0;
       panel_capture_lanes_q <= '0;
       panel_capture_status_q <= NPU_L1_OK;
-      for (int lane = 0; lane < PANEL_LANES; lane++) panel_capture_bank_q[lane] <= '0;
+      panel_capture_start_bank_q <= '0;
       panel_pending_q <= 1'b0;
       panel_rsp_data_q <= '0;
       panel_rsp_status_q <= NPU_L1_OK;
@@ -384,11 +485,9 @@ module npu_l1buf #(
         if (panel_req_valid_i) begin
           panel_stage_write_q <= panel_req_write_i;
           panel_stage_dtype_q <= panel_req_dtype_i;
-          panel_stage_a_base_q <= panel_req_a_base_i;
-          panel_stage_b_base_q <= panel_req_b_base_i;
-          panel_stage_c_base_q <= panel_req_c_base_i;
-          panel_stage_group_q <= panel_req_group_i;
-          panel_stage_pair_q <= panel_req_pair_i;
+          panel_main_start_bank_q <= panel_input_main_start[3 +: BANK_W];
+          panel_b_start_bank_q <= panel_input_b_start[3 +: BANK_W];
+          panel_stage_status_q <= panel_input_status;
           panel_stage_wdata_q <= panel_req_wdata_i;
         end
       end else if (panel_request_execute) panel_phase_q <= 1'b1;
@@ -399,15 +498,16 @@ module npu_l1buf #(
         panel_capture_phase_q <= panel_phase_q;
         panel_capture_read_q <= !panel_stage_write_q && panel_request_status == NPU_L1_OK;
         panel_capture_status_q <= panel_request_status;
-        for (int lane = 0; lane < PANEL_LANES; lane++) begin
-          panel_capture_bank_q[lane] <= panel_lane_bank[lane];
-          panel_capture_lanes_q[lane] <= panel_lane_active[lane]
-              && (panel_phase_q ? lane >= 16 : lane < 16);
-        end
+        panel_capture_start_bank_q <= panel_phase_start_bank;
+        for (int lane = 0; lane < PANEL_LANES; lane++)
+          panel_capture_lanes_q[lane] <= panel_phase_q
+              ? (lane >= 16 && (panel_stage_narrow || lane < 20))
+              : lane < 16;
       end
       if (panel_pending_q && panel_rsp_ready_i) panel_pending_q <= 1'b0;
       if (panel_capture_valid_q) begin
-        panel_gather_q <= panel_capture_data;
+        if (!panel_capture_phase_q)
+          panel_gather_q <= panel_capture_data[16*64-1:0];
         if (panel_capture_last_q) begin
           panel_rsp_data_q <= panel_capture_data;
           panel_rsp_status_q <= panel_capture_status_q;
