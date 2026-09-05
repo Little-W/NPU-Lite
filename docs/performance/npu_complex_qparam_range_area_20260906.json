@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_complex_engine",
+  "scope": "complex_engine_ooc",
+  "commit_parent": "a5691a8d5a55d0cbb7f7eafd39fa6b750c9847c1",
+  "measured_baseline_commit": "66b846859e8c3bb365857520b4c923cc4f338c7f",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synth_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 1,
+    "paired_script": ".work/complex_port_narrow_20260905/run_paired_ooc.tcl",
+    "paired_script_sha256": "d278e7479cd510069c706a57b40b8c4ebf69bc495649aa88a8e08be68af33900"
+  },
+  "source_sha256": {
+    "baseline_controller": "eb5d9de35d3ff623c26cea5115f2850d4c1b21fa211345d7d77918267a3ec624",
+    "candidate_controller": "ee922fb7f56488770d5224b61b9973f34a01339dacfc9abb0e0a3548fb6bd582",
+    "common_datapath": "f90fabe7e296c850968e770b6a38034570655dfaf353783c6264f0c936deeb10",
+    "common_engine": "7e3ca6ded0834d7e8b3a456d7f032a245cf1d3fd69ce8444ac6e8bcef83d1c05",
+    "common_math_seq": "9f8b45ebd9a147ab25213bcfd021510edaf3a558a4c9f5c57f62acea8be5fe88",
+    "common_fp32_alu": "99437a477176ec87f8167b0097dfa13f2212d858519459a2dfd5b0c563547a46",
+    "common_package": "ba823854a57bcef27e0963ce0b9c0430514f0b3209f3a248020e2f660ffa843a"
+  },
+  "baseline": {
+    "build_dir": ".work/complex_qparam_fit_20260906/ooc_pair_66b8468_20260906/baseline",
+    "lut": 9440,
+    "ff": 5496,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.238,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 12175,
+    "process_exit_status": 0,
+    "elapsed_seconds": 263.26,
+    "post_opt_dcp_sha256": "546e473c21c0f603496a6eda9351cab3f7064dcf4f6886c40e3284c696c627d6",
+    "utilization_sha256": "8a23e5713be4a63b2bd5846a6f0767a886d0e0b9005e222f3592fd21c7349cf1",
+    "timing_summary_sha256": "1a7e3345a87b15a17f5f8d7940caa17936d9807b0d89b3347bf1c53a6e3d8662"
+  },
+  "candidate": {
+    "build_dir": ".work/complex_qparam_fit_20260906/ooc_pair_66b8468_20260906/candidate",
+    "lut": 8791,
+    "ff": 5507,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.356,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "timing_endpoints": 11974,
+    "process_exit_status": 0,
+    "elapsed_seconds": 322.45,
+    "post_opt_dcp_sha256": "63131f6f25d6787058f1e76289a50d50de06bcbc162b2a651391243f8ec2a115",
+    "utilization_sha256": "e4a371aed55be42bebf9643726811450ab1e8a360627d20b7f978fed7c7bed79",
+    "timing_summary_sha256": "e2b9d941bce8ce5a1cbc9f2ffdf842331481e4fd7724115f96e8e1d77779c7f4"
+  },
+  "delta": {
+    "lut": -649,
+    "lut_percent": -6.88,
+    "ff": 11,
+    "ff_percent": 0.20,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": 0.118,
+    "tns_ns": 0.0
+  },
+  "hierarchy": {
+    "controller": {
+      "baseline_lut": 6276,
+      "candidate_lut": 5534,
+      "baseline_ff": 3921,
+      "candidate_ff": 3930
+    },
+    "datapath": {
+      "baseline_lut": 3255,
+      "candidate_lut": 3306,
+      "baseline_ff": 1575,
+      "candidate_ff": 1577,
+      "attribution_note": "Datapath RTL is byte-identical; rebuilt cross-boundary optimization changes hierarchical attribution."
+    }
+  },
+  "change": {
+    "ordinary_ranges": "Replace repeated INT4/INT8/INT16 signed lower/upper bound comparisons with exact sign-extension predicates.",
+    "shifted_zero_point_ranges": "Preserve distinct asymmetric ranges [-7,8], [-127,128], and [-32767,32768] for QADD/QMUL source zero points.",
+    "branch_sharing": "Merge dtype branches only where all validation semantics are identical; retain INT16-specific shift rules and INT32 bypasses.",
+    "timing": "Retain extract_reset=no on col_q from the baseline.",
+    "cycle_behavior": "No state transition, request/response handshake, math action, task latency, or initiation interval changes."
+  },
+  "validation": {
+    "complex_regression": {
+      "passed": true,
+      "finish_time_us": 181,
+      "testbench_sha256": "32ae30027ba40792a4782ba19db7f8c1add8519b79d1e2856564f32ebd9ece7d",
+      "log": ".work/complex_qparam_fit_20260906/regress_attr2_run.log",
+      "log_sha256": "885d81681bc03f1e93fcea4d8514d4f8a9602f0a02d22572b04e0cc7c385be73"
+    },
+    "input_cache_regression": {
+      "passed": true,
+      "finish_time_us": 1,
+      "testbench_sha256": "f1c336bbe4b620263661769e49647f04a8b24b141b655bdb78e6a0f30a5fd85d",
+      "log": ".work/complex_qparam_fit_20260906/cache_attr2_run.log",
+      "log_sha256": "0b174701af327cccf1af1ab34802d8b55f16c4b8ebb1509dcf5a790763778870"
+    },
+    "targeted_lint": {
+      "passed": true,
+      "warnings": 0,
+      "errors": 0,
+      "log": ".work/complex_qparam_fit_20260906/lint_attr.log",
+      "log_sha256": "1da544ecfbd0730436716492e24806412d795fbc9d9a499a91a660462d4c238f"
+    },
+    "predicate_equivalence": {
+      "passed": true,
+      "primitive_values": 1200008,
+      "primitive_dtypes": 3,
+      "primitive_predicates": 2,
+      "branch_vectors": 500000,
+      "branch_dtypes": 4,
+      "coverage": ["QADD", "QMUL", "REQUANT", "ACT", "SOFTMAX", "NORM"],
+      "log": ".work/complex_qparam_fit_20260906/predicate_equivalence_attr.log",
+      "log_sha256": "65ddd12b84079a3039d30e2e0f6291827115c9f5096dce6602a9e39f0503d718"
+    }
+  },
+  "warnings": {
+    "baseline_printed": 105,
+    "candidate_printed": 105,
+    "normalized_multiset_equal": true,
+    "errors_each": 0,
+    "critical_warnings_each": 0,
+    "categories_each": {
+      "Synth_8_7129_capped_unused_port_bits": 100,
+      "Synth_8_3936_existing_fp32_trim": 2,
+      "Synth_8_7080_parallel_criteria": 1,
+      "DRC_23_814_ooc": 2
+    }
+  },
+  "constraint_note": "The asynchronous reset_n port is intentionally excluded from the data input-delay set, leaving one check_timing no_input_delay entry on each side. This OOC result is not full-interface or full-core timing closure.",
+  "decision": "positive_area_with_100mhz_ooc_timing_met",
+  "integration_note": "The candidate remains above the 5000-LUT Complex budget and requires further structural optimization plus final full-core synthesis. Packed-INT4 storage ABI changes are outside this commit."
+}

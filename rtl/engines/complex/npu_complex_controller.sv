@@ -143,8 +143,7 @@ module npu_complex_controller (
   logic [1631:0] desc_q;
   logic [7:0] opcode_q;
   logic [31:0] row_q;
-  (* extract_reset = "no" *)
-  logic [31:0] col_q;
+  (* extract_reset = "no" *) logic [31:0] col_q;
   logic [31:0] row_key_length_q;
   logic [20:0] src0_row_addr_q;
   logic [20:0] src1_row_addr_q;
@@ -430,6 +429,45 @@ module npu_complex_controller (
   );
     return (dtype == NPU_DTYPE_INT32 && byte_lane > 3'd4) ||
            (dtype == NPU_DTYPE_INT16 && byte_lane > 3'd6);
+  endfunction
+
+  function automatic logic fits_signed_dtype(
+    input logic signed [31:0] value,
+    input logic [1:0] dtype
+  );
+    logic unused_value_low;
+    begin
+      unused_value_low = ^value[2:0];
+      case (dtype)
+        NPU_DTYPE_INT4:
+          return value[31:3] == {29{value[3]}};
+        NPU_DTYPE_INT8:
+          return value[31:7] == {25{value[7]}};
+        NPU_DTYPE_INT16:
+          return value[31:15] == {17{value[15]}};
+        default:
+          return 1'b1;
+      endcase
+    end
+  endfunction
+
+  function automatic logic fits_shifted_zero_point(
+    input logic signed [31:0] value,
+    input logic [1:0] dtype
+  );
+    case (dtype)
+      NPU_DTYPE_INT4:
+        return (fits_signed_dtype(value, dtype) && value != -32'sd8) ||
+               value == 32'sd8;
+      NPU_DTYPE_INT8:
+        return (fits_signed_dtype(value, dtype) && value != -32'sd128) ||
+               value == 32'sd128;
+      NPU_DTYPE_INT16:
+        return (fits_signed_dtype(value, dtype) && value != -32'sd32768) ||
+               value == 32'sd32768;
+      default:
+        return 1'b1;
+    endcase
   endfunction
 
   function automatic logic signed [31:0] qadd_rounding_divide_by_pot(
@@ -1300,33 +1338,14 @@ module npu_complex_controller (
                 (qparam_q[8] == 0 &&
                  qparam_q[5] > 32'sh4000_0000))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype == NPU_DTYPE_INT4 &&
-                     (qparam_q[1] < -7 || qparam_q[1] > 8 ||
-                      qparam_q[2] < -7 || qparam_q[2] > 8 ||
-                      qparam_q[3] < -8 || qparam_q[3] > 7 ||
-                      qparam_q[10] != 20 ||
-                      qparam_q[11] < -8 || qparam_q[11] > 7 ||
-                      qparam_q[12] < -8 || qparam_q[12] > 7 ||
-                      qparam_q[11] > qparam_q[12]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype == NPU_DTYPE_INT8 &&
-                     (qparam_q[1] < -127 || qparam_q[1] > 128 ||
-                      qparam_q[2] < -127 || qparam_q[2] > 128 ||
-                      qparam_q[3] < -128 || qparam_q[3] > 127 ||
-                      qparam_q[10] != 20 ||
-                      qparam_q[11] < -128 || qparam_q[11] > 127 ||
-                      qparam_q[12] < -128 || qparam_q[12] > 127 ||
-                      qparam_q[11] > qparam_q[12]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype == NPU_DTYPE_INT16 &&
-                     (qparam_q[1] < -32767 || qparam_q[1] > 32768 ||
-                      qparam_q[2] < -32767 || qparam_q[2] > 32768 ||
-                      qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
-                      qparam_q[10] != 15 ||
-                      qparam_q[11] < -32768 ||
-                      qparam_q[11] > 32767 ||
-                      qparam_q[12] < -32768 ||
-                      qparam_q[12] > 32767 ||
+            else if (src0_dtype != NPU_DTYPE_INT32 &&
+                     (!fits_shifted_zero_point(qparam_q[1], src0_dtype) ||
+                      !fits_shifted_zero_point(qparam_q[2], src0_dtype) ||
+                      !fits_signed_dtype(qparam_q[3], src0_dtype) ||
+                      qparam_q[10] !=
+                        (src0_dtype == NPU_DTYPE_INT16 ? 15 : 20) ||
+                      !fits_signed_dtype(qparam_q[11], src0_dtype) ||
+                      !fits_signed_dtype(qparam_q[12], src0_dtype) ||
                       qparam_q[11] > qparam_q[12]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else
@@ -1350,31 +1369,21 @@ module npu_complex_controller (
                 qparam_q[12] != 0 || qparam_q[13] != 0 ||
                 qparam_q[14] != 0 || qparam_q[15] != 0)
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype == NPU_DTYPE_INT4 &&
-                     (qparam_q[1] < -7 || qparam_q[1] > 8 ||
-                      qparam_q[2] < -7 || qparam_q[2] > 8 ||
-                      qparam_q[3] < -8 || qparam_q[3] > 7 ||
+            else if ((src0_dtype == NPU_DTYPE_INT4 ||
+                      src0_dtype == NPU_DTYPE_INT8) &&
+                     (!fits_shifted_zero_point(qparam_q[1], src0_dtype) ||
+                      !fits_shifted_zero_point(qparam_q[2], src0_dtype) ||
+                      !fits_signed_dtype(qparam_q[3], src0_dtype) ||
                       qparam_q[5] > 15 ||
-                      qparam_q[6] < -8 || qparam_q[6] > 7 ||
-                      qparam_q[7] < -8 || qparam_q[7] > 7 ||
-                      qparam_q[6] > qparam_q[7]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (src0_dtype == NPU_DTYPE_INT8 &&
-                     (qparam_q[1] < -127 || qparam_q[1] > 128 ||
-                      qparam_q[2] < -127 || qparam_q[2] > 128 ||
-                      qparam_q[3] < -128 || qparam_q[3] > 127 ||
-                      qparam_q[5] > 15 ||
-                      qparam_q[6] < -128 || qparam_q[6] > 127 ||
-                      qparam_q[7] < -128 || qparam_q[7] > 127 ||
+                      !fits_signed_dtype(qparam_q[6], src0_dtype) ||
+                      !fits_signed_dtype(qparam_q[7], src0_dtype) ||
                       qparam_q[6] > qparam_q[7]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else if (src0_dtype == NPU_DTYPE_INT16 &&
                      (qparam_q[1] != 0 || qparam_q[2] != 0 ||
                       qparam_q[3] != 0 || qparam_q[5] > 0 ||
-                      qparam_q[6] < -32768 ||
-                      qparam_q[6] > 32767 ||
-                      qparam_q[7] < -32768 ||
-                      qparam_q[7] > 32767 ||
+                      !fits_signed_dtype(qparam_q[6], src0_dtype) ||
+                      !fits_signed_dtype(qparam_q[7], src0_dtype) ||
                       qparam_q[6] > qparam_q[7]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else
@@ -1399,22 +1408,10 @@ module npu_complex_controller (
                 qparam_q[12] != 0 || qparam_q[13] != 0 ||
                 qparam_q[14] != 0 || qparam_q[15] != 0)
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (dst_dtype == NPU_DTYPE_INT4 &&
-                     (qparam_q[1] < -8 || qparam_q[1] > 7 ||
-                      qparam_q[4] < -8 || qparam_q[4] > 7 ||
-                      qparam_q[5] < -8 || qparam_q[5] > 7 ||
-                      qparam_q[4] > qparam_q[5]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (dst_dtype == NPU_DTYPE_INT8 &&
-                     (qparam_q[1] < -128 || qparam_q[1] > 127 ||
-                      qparam_q[4] < -128 || qparam_q[4] > 127 ||
-                      qparam_q[5] < -128 || qparam_q[5] > 127 ||
-                      qparam_q[4] > qparam_q[5]))
-              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-            else if (dst_dtype == NPU_DTYPE_INT16 &&
-                     (qparam_q[1] < -32768 || qparam_q[1] > 32767 ||
-                      qparam_q[4] < -32768 || qparam_q[4] > 32767 ||
-                      qparam_q[5] < -32768 || qparam_q[5] > 32767 ||
+            else if (dst_dtype != NPU_DTYPE_INT32 &&
+                     (!fits_signed_dtype(qparam_q[1], dst_dtype) ||
+                      !fits_signed_dtype(qparam_q[4], dst_dtype) ||
+                      !fits_signed_dtype(qparam_q[5], dst_dtype) ||
                       qparam_q[4] > qparam_q[5]))
               begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
             else
@@ -1442,17 +1439,9 @@ module npu_complex_controller (
                        qparam_q[6][30:23] == 8'hff ||
                        !fp32_less_than(qparam_q[5], qparam_q[6])))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qact_mode && src0_dtype == NPU_DTYPE_INT4 &&
-                   (qparam_q[3] < -8 || qparam_q[3] > 7 ||
-                    qparam_q[4] < -8 || qparam_q[4] > 7))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qact_mode && src0_dtype == NPU_DTYPE_INT8 &&
-                   (qparam_q[3] < -128 || qparam_q[3] > 127 ||
-                    qparam_q[4] < -128 || qparam_q[4] > 127))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qact_mode && src0_dtype == NPU_DTYPE_INT16 &&
-                   (qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
-                    qparam_q[4] < -32768 || qparam_q[4] > 32767))
+          else if (qact_mode && src0_dtype != NPU_DTYPE_INT32 &&
+                   (!fits_signed_dtype(qparam_q[3], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[4], src0_dtype)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
           else if (qsoftmax_mode &&
                    (qparam_q[0] != 32'h314d_5351 ||
@@ -1465,17 +1454,9 @@ module npu_complex_controller (
                     !fp32_finite_positive(qparam_q[1]) ||
                     !fp32_finite_positive(qparam_q[2])))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qsoftmax_mode && src0_dtype == NPU_DTYPE_INT4 &&
-                   (qparam_q[3] < -8 || qparam_q[3] > 7 ||
-                    qparam_q[4] < -8 || qparam_q[4] > 7))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qsoftmax_mode && src0_dtype == NPU_DTYPE_INT8 &&
-                   (qparam_q[3] < -128 || qparam_q[3] > 127 ||
-                    qparam_q[4] < -128 || qparam_q[4] > 127))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qsoftmax_mode && src0_dtype == NPU_DTYPE_INT16 &&
-                   (qparam_q[3] < -32768 || qparam_q[3] > 32767 ||
-                    qparam_q[4] < -32768 || qparam_q[4] > 32767))
+          else if (qsoftmax_mode && src0_dtype != NPU_DTYPE_INT32 &&
+                   (!fits_signed_dtype(qparam_q[3], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[4], src0_dtype)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
           else if (qnorm_mode &&
                    (qparam_q[0] != 32'h314d_4e51 ||
@@ -1491,38 +1472,12 @@ module npu_complex_controller (
                     (function_mode == 6 &&
                      (qparam_q[3] != 0 || qparam_q[8] != 0))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qnorm_mode && src0_dtype == NPU_DTYPE_INT4 &&
-                   ($signed(qparam_q[6]) < -8 ||
-                    $signed(qparam_q[6]) > 7 ||
-                    $signed(qparam_q[7]) < -8 ||
-                    $signed(qparam_q[7]) > 7 ||
-                    $signed(qparam_q[9]) < -8 ||
-                    $signed(qparam_q[9]) > 7 ||
+          else if (qnorm_mode && src0_dtype != NPU_DTYPE_INT32 &&
+                   (!fits_signed_dtype(qparam_q[6], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[7], src0_dtype) ||
+                    !fits_signed_dtype(qparam_q[9], src0_dtype) ||
                     (function_mode == 5 &&
-                     ($signed(qparam_q[8]) < -8 ||
-                      $signed(qparam_q[8]) > 7))))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qnorm_mode && src0_dtype == NPU_DTYPE_INT8 &&
-                   ($signed(qparam_q[6]) < -128 ||
-                    $signed(qparam_q[6]) > 127 ||
-                    $signed(qparam_q[7]) < -128 ||
-                    $signed(qparam_q[7]) > 127 ||
-                    $signed(qparam_q[9]) < -128 ||
-                    $signed(qparam_q[9]) > 127 ||
-                    (function_mode == 5 &&
-                     ($signed(qparam_q[8]) < -128 ||
-                      $signed(qparam_q[8]) > 127))))
-            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
-          else if (qnorm_mode && src0_dtype == NPU_DTYPE_INT16 &&
-                   ($signed(qparam_q[6]) < -32768 ||
-                    $signed(qparam_q[6]) > 32767 ||
-                    $signed(qparam_q[7]) < -32768 ||
-                    $signed(qparam_q[7]) > 32767 ||
-                    $signed(qparam_q[9]) < -32768 ||
-                    $signed(qparam_q[9]) > 32767 ||
-                    (function_mode == 5 &&
-                     ($signed(qparam_q[8]) < -32768 ||
-                      $signed(qparam_q[8]) > 32767))))
+                     !fits_signed_dtype(qparam_q[8], src0_dtype))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
           else
             begin row_d = 0;
