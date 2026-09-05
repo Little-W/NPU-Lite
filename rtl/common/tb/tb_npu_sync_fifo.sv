@@ -1,0 +1,19 @@
+module tb_npu_sync_fifo;
+  logic [6:0] done;
+  npu_fifo_test_case #(.DEPTH(1), .WIDTH(7)) u_one (.done_o(done[0]));
+  npu_fifo_test_case #(.DEPTH(2), .WIDTH(64)) u_two (.done_o(done[1]));
+  npu_fifo_test_case #(.DEPTH(3), .WIDTH(13)) u_three (.done_o(done[2]));
+  npu_fifo_test_case #(.DEPTH(5), .WIDTH(32)) u_five (.done_o(done[3]));
+  npu_fifo_test_case #(.DEPTH(16), .WIDTH(64)) u_sixteen (.done_o(done[4]));
+  npu_fifo_test_case #(.DEPTH(255), .WIDTH(19)) u_odd_ram (.done_o(done[5]));
+  npu_fifo_test_case #(.DEPTH(512), .WIDTH(64)) u_ram (.done_o(done[6]));
+  initial begin
+    wait (&done);
+    $display("tb_npu_sync_fifo PASS all 7 configurations");
+    $finish;
+  end
+  initial begin
+    #1000000;
+    $fatal(1, "FIFO test timeout");
+  end
+endmodule

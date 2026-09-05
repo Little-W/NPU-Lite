@@ -1,0 +1,20 @@
+VERILATOR ?= verilator
+PROJECT_ROOT := $(abspath ../..)
+OBJ_ROOT ?= $(PROJECT_ROOT)/.work/common_verilator
+
+.PHONY: test fifo lint
+test: fifo
+
+fifo:
+	mkdir -p $(OBJ_ROOT)/fifo
+	$(VERILATOR) --binary --timing -Wall --timescale 1ns/1ps \
+		--top-module tb_npu_sync_fifo --Mdir $(OBJ_ROOT)/fifo \
+		npu_sync_sdp_ram.sv npu_sync_fifo.sv \
+		tb/npu_fifo_test_case.sv tb/tb_npu_sync_fifo.sv
+	$(OBJ_ROOT)/fifo/Vtb_npu_sync_fifo
+
+lint:
+	$(VERILATOR) --lint-only -Wall --top-module npu_sync_fifo \
+		npu_sync_sdp_ram.sv npu_sync_fifo.sv
+	$(VERILATOR) --lint-only -Wall --top-module npu_sync_fifo -GDEPTH=5 \
+		npu_sync_sdp_ram.sv npu_sync_fifo.sv
