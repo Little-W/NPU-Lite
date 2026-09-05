@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "matrix_int4_arithmetic_4x4_physical_pe_probes",
+  "commit_parent": "16eb7fa",
+  "methodology": {
+    "physical_pe_rows": 4,
+    "physical_pe_cols": 4,
+    "base_multipliers_per_pe": 16,
+    "parallel_base_multipliers": 256,
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 1
+  },
+  "native_product_probe": {
+    "description": "256 signed 4x4 products with all 8-bit products registered",
+    "lut": 4372,
+    "ff": 2048,
+    "carry4": 512,
+    "dsp": 0,
+    "wns_ns": 6.426,
+    "tns_ns": 0.0,
+    "linear_16x16_lut_projection": 69952,
+    "source_sha256": {
+      "base_multiplier": "9d001bd821e8ff5bd3e7dbe074c4fef9f61a1dd4398a553eefd00b0931076ad2",
+      "probe": "9e3214dedf0c83293c03cc4220f0aeaf62d9cd1ef01a88618810e63729b8ae47"
+    },
+    "directory": ".work/matrix_int4_multiplier_floor_20260906/run_4x4_ooc",
+    "dcp_sha256": "1c62159b282d3aeaf04a1bb8388194e90c8b527e289dd08756358247c92fec3d",
+    "utilization_sha256": "c299c85831b1a32304dafaa7d3f554436a4be32c1db97897a8bb2a163960d3d3",
+    "timing_sha256": "faa1a6687216c47a663e6b6aa486449c90a097310f1ee5dcf83f49d12f7ea224"
+  },
+  "booth_product_probe": {
+    "description": "same probe using equivalent radix-4 Booth base multiplier",
+    "lut": 5312,
+    "ff": 2048,
+    "carry4": 512,
+    "dsp": 0,
+    "wns_ns": 6.344,
+    "tns_ns": 0.0,
+    "lut_delta_vs_native": 940,
+    "linear_16x16_lut_projection": 84992,
+    "exhaustive_signed_input_pairs": 256,
+    "source_sha256": {
+      "base_multiplier": "9f6fe19fc43dc0646c070c331d69442970bc04b2123e374de6a6030625ae6aa6",
+      "probe": "9a8905035b1a86d3936e86f1a1e37b277d9bd7e57c48a45ef5b04079d4859820"
+    },
+    "directory": ".work/matrix_int4_multiplier_floor_20260906/run_4x4_booth_ooc",
+    "dcp_sha256": "56e336757b237e38157257d178ecf4f780e0a1e6ed35a4e5a07fa0b6fe525751",
+    "utilization_sha256": "cf3e7e6dfaf62a065e341bb3af8bbc34c87765d9a007d12b87684a1f63c5cc0c",
+    "timing_sha256": "7f2897780b4ac60d6109324d74b1c233826a0084cc846a0c37fc7a438e2c82dd",
+    "decision": "reject_due_to_lut_increase"
+  },
+  "native_dot4_probe": {
+    "description": "64 parallel four-term signed INT4 dot products with 10-bit registered results",
+    "parallel_dot_products": 64,
+    "lut": 5888,
+    "ff": 640,
+    "carry4": 1088,
+    "dsp": 0,
+    "wns_ns": 3.716,
+    "tns_ns": 0.0,
+    "linear_16x16_lut_projection": 94208,
+    "random_vectors": 10000,
+    "dot_products_checked_per_vector": 64,
+    "source_sha256": "0f23583a7c3d685f8a35d66da367fb26115b63e7d85ef3d29d45ef349495520d",
+    "simulation_sha256": "25a3ce7cdce21303548283b04467653172cc27058c9d083dbdfd41f3c02ec9a2",
+    "directory": ".work/matrix_int4_dot_floor_20260906/run_4x4_ooc",
+    "dcp_sha256": "6a330f0aa8783d1be7c4c0a3bf90c91de1ccb5877decc0f6900f54abe81062a0",
+    "utilization_sha256": "8e4b8379374f35c9abe4487770708298d8d0a498833d65c62317618e4f19b049",
+    "timing_sha256": "38926aa9d0b6ec4d4e9d7d535267d55037c81a6384557a356017da83913d3e28"
+  },
+  "group_carry_save_screening": {
+    "validation_cycles": 400000,
+    "baseline": {
+      "lut": 13589,
+      "ff": 3232,
+      "carry4": 1920,
+      "dsp": 0,
+      "wns_ns": 1.703,
+      "tns_ns": 0.0
+    },
+    "candidate": {
+      "lut": 13646,
+      "ff": 3232,
+      "carry4": 1920,
+      "dsp": 0,
+      "wns_ns": 1.945,
+      "tns_ns": 0.0
+    },
+    "delta": {
+      "lut": 57,
+      "ff": 0,
+      "carry4": 0,
+      "dsp": 0,
+      "wns_ns": 0.242
+    },
+    "source_sha256": {
+      "baseline": "2c68ae9090789575bd7638667e0a4593149d6c8e27ebb7593bed439a844e57c9",
+      "candidate": "c9c90a6ef0b7f259fa4aa1adbfbbd0d6674f6b8252f930710629dd7de2c180d3"
+    },
+    "directory": ".work/matrix_group_csa_20260906",
+    "decision": "reject_due_to_lut_increase"
+  },
+  "interpretation": {
+    "mathematical_lower_bound": false,
+    "linear_projection_only": true,
+    "conclusion": "current_native_lut_multiplier_and_dot_reduction_mapping_cannot_meet_matrix_25000_lut_budget_at_required_parallelism"
+  }
+}
