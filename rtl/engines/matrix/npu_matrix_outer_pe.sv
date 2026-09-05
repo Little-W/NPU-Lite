@@ -79,9 +79,9 @@ module npu_matrix_outer_pe #(
   end
 
   always @* begin : select_operands_and_combine
-    logic signed [16:0] cross_sum, outer_sum;
-    logic signed [17:0] int8_sum;
-    logic signed [23:0] int16_upper;
+    logic signed [16:0] cross_sum;
+    logic signed [23:0] mode_outer_sum;
+    logic signed [23:0] combined_sum;
     logic signed [31:0] int16_sum;
 
     for (integer index = 0; index < 4; index++) begin
@@ -119,25 +119,27 @@ module npu_matrix_outer_pe #(
       accumulation_step = step_valid_i;
     end
 
-    // Preserve four byte products per step. The signed cross-product pair
-    // is common to both modes; INT16's low byte bypasses the upper sum.
-    // INT8 needs 18 sum bits; INT16 is reconstructed modulo 2^32 before
-    // sign extension to the unchanged signed48 accumulator.
+    // Preserve four byte products per step.  The cross-product pair and its
+    // final adder are shared by narrow dot products and INT16 composition;
+    // only the two outer-product terms change with dtype.  INT16's low byte
+    // bypasses the upper sum before sign extension to signed48.
     cross_sum = $signed({active_product[1][15], active_product[1]})
               + $signed({active_product[2][15], active_product[2]});
-    outer_sum = $signed({active_product[0][15], active_product[0]})
-              + $signed({active_product[3][15], active_product[3]});
-    int8_sum = $signed({cross_sum[16], cross_sum})
-             + $signed({outer_sum[16], outer_sum});
-    // Low eight bits never participate in an INT16 cross-product carry.
-    int16_upper = $signed({16'd0,active_product[0][15:8]})
-                + $signed({{7{cross_sum[16]}},cross_sum})
-                + $signed({active_product[3],8'd0});
-    int16_sum = {int16_upper,active_product[0][7:0]};
+    if (active_dtype == NPU_DTYPE_INT4 ||
+        active_dtype == NPU_DTYPE_INT8)
+      mode_outer_sum =
+          $signed({{8{active_product[0][15]}}, active_product[0]})
+        + $signed({{8{active_product[3][15]}}, active_product[3]});
+    else
+      mode_outer_sum = $signed({16'd0, active_product[0][15:8]})
+                     + $signed({active_product[3], 8'd0});
+    combined_sum = $signed({{7{cross_sum[16]}}, cross_sum})
+                 + mode_outer_sum;
+    int16_sum = {combined_sum, active_product[0][7:0]};
     active_step_value = 48'sd0;
     if (active_dtype == NPU_DTYPE_INT4 ||
         active_dtype == NPU_DTYPE_INT8)
-      active_step_value = {{30{int8_sum[17]}}, int8_sum};
+      active_step_value = {{24{combined_sum[23]}}, combined_sum};
     else if (active_dtype == NPU_DTYPE_INT16)
       active_step_value = {{16{int16_sum[31]}}, int16_sum};
   end

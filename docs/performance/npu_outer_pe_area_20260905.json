@@ -51,6 +51,16 @@
       "wns_ns": 4.288,
       "lut_delta": -16,
       "lut_delta_percent": -2.56
+    },
+    {
+      "implementation": "shared_dtype_final_partial_product_adder",
+      "build_dir": ".work/outer_pe_probe_shared_final_adder_20260905_1",
+      "lut": 603,
+      "ff": 115,
+      "dsp": 0,
+      "wns_ns": 3.866,
+      "lut_delta": -5,
+      "lut_delta_percent": -0.82
     }
   ]
 }
