@@ -11,6 +11,21 @@
 
 namespace qwen3 {
 
+namespace detail {
+
+inline bool generation_token_is_terminal(std::uint32_t token,
+                                         std::uint32_t stop0,
+                                         std::uint32_t stop1,
+                                         std::uint32_t think_start,
+                                         std::uint32_t think_end,
+                                         bool enable_thinking) {
+  return token == stop0 || token == stop1 ||
+         (!enable_thinking &&
+          (token == think_start || token == think_end));
+}
+
+} // namespace detail
+
 struct RuntimeOptions {
   std::string package_path;
   std::string backend = "cmodel";

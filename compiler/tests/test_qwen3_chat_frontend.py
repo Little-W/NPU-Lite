@@ -10,10 +10,43 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 EXAMPLE = REPOSITORY / "compiler" / "examples" / "qwen3_int8"
 FRONTEND = EXAMPLE / "chat.cpp"
 FAKE_RUNTIME = Path(__file__).with_name("qwen3_chat_fake_runtime.cpp")
+GENERATION_CONTROL_RUNNER = Path(__file__).with_name(
+    "qwen3_generation_control_runner.cpp"
+)
 
 
 @unittest.skipIf(shutil.which("c++") is None, "a C++17 compiler is required")
 class Qwen3ChatFrontendTests(unittest.TestCase):
+    def test_disabled_thinking_stops_before_stray_think_markup(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "qwen3_generation_control"
+            subprocess.run(
+                [
+                    "c++",
+                    "-std=c++17",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    f"-I{EXAMPLE}",
+                    str(GENERATION_CONTROL_RUNNER),
+                    "-o",
+                    str(executable),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            result = subprocess.run(
+                [str(executable)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_terminal_frontend_streams_utf8_and_clears_history(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             executable = Path(temporary) / "qwen3_chat"

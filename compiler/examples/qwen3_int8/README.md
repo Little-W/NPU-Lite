@@ -95,7 +95,7 @@ make qwen3-chat \
 
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
 
-两个程序均支持 `/clear`、`/help` 和 `/exit`。`--max-context-tokens` 控制聊天模板长度，`--system-prompt` 设置 system 消息。默认关闭 thinking，并在 assistant 前缀中写入 tokenizer 定义的 `<think>\n\n</think>\n\n` token 序列；指定 `--enable-thinking` 后，模型生成的 `<think>`、推理正文和 `</think>` 会随其他 token 一同流式显示。
+两个程序均支持 `/clear`、`/help` 和 `/exit`。`--max-context-tokens` 控制聊天模板长度，`--system-prompt` 设置 system 消息。默认关闭 thinking，并在 assistant 前缀中写入 tokenizer 定义的 `<think>\n\n</think>\n\n` token 序列；如果量化模型随后错误地产生 `<think>` 或 `</think>`，Runtime 会把它作为本轮终止边界，不显示标记及其后的内容。指定 `--enable-thinking` 后，模型生成的 `<think>`、推理正文和 `</think>` 会随其他 token 一同流式显示。
 
 Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的 RMS、残差与 SwiGLU 子图。RoPE 和带因果 mask 的 Attention/Softmax 保留在 Host。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
 

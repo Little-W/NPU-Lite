@@ -1812,12 +1812,16 @@ public:
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
       std::size_t generated_tokens = 0;
+      const std::uint32_t think_start = package_.token_id("<think>");
+      const std::uint32_t think_end = package_.token_id("</think>");
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const auto maximum = std::max_element(logits.begin(), logits.end());
         const std::uint32_t token =
             static_cast<std::uint32_t>(std::distance(logits.begin(), maximum));
-        if (token == package_.config().stop_ids[0] ||
-            token == package_.config().stop_ids[1]) {
+        if (detail::generation_token_is_terminal(
+                token, package_.config().stop_ids[0],
+                package_.config().stop_ids[1], think_start, think_end,
+                options_.enable_thinking)) {
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
