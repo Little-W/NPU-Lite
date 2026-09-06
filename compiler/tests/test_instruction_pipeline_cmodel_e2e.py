@@ -11,6 +11,7 @@ COMPILER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPILER / "tvm_backend"))
 
 from compiler.examples.qwen3_int8.run import CModelRuntime  # noqa: E402
+from compiler.traditional import npu_model_compiler  # noqa: E402
 import tvm_relax_backend  # noqa: E402
 
 
@@ -70,6 +71,104 @@ def _matrix_silu_description(rows: int) -> dict:
 
 
 class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
+    def test_next_weight_prefetch_overlaps_matrix_execution(self) -> None:
+        rows = 64
+        width = 64
+        document = {
+            "schema_version": 1,
+            "model": {"name": "dma_matrix_prefetch"},
+            "inputs": [
+                {"name": "x", "shape": [rows, width], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": name,
+                    "shape": [width, width],
+                    "dtype": "int8",
+                    "data": [value] * (width * width),
+                }
+                for name, value in (("weight0", 1), ("weight1", -1))
+            ],
+            "operators": [
+                {
+                    "name": name,
+                    "type": "MatMul",
+                    "inputs": ["x", weight],
+                    "outputs": [output],
+                    "attributes": {"output_dtype": "int32"},
+                }
+                for name, weight, output in (
+                    ("projection0", "weight0", "y0"),
+                    ("projection1", "weight1", "y1"),
+                )
+            ],
+            "outputs": ["y0", "y1"],
+        }
+        result = npu_model_compiler.compile_model_document(
+            document,
+            npu_model_compiler.TargetConfig(direct_array_enable=False),
+        )
+        relevant = [
+            operation.name
+            for operation in result.assembled_operations
+            if operation.name.startswith("__load_")
+            or operation.engine == "matrix"
+        ]
+        self.assertEqual(
+            relevant[:5],
+            [
+                "__load_input_x",
+                "__load_constant_0",
+                "projection0",
+                "__load_constant_1",
+                "projection1",
+            ],
+        )
+        constant_loads = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["name"].startswith("__load_constant_")
+        ]
+        self.assertEqual(
+            [operation["planning"]["constant_name"]
+             for operation in constant_loads],
+            ["weight0", "weight1"],
+        )
+        schedule = result.runtime["instruction_schedule"]
+        self.assertEqual(schedule["constant_prefetch_blocks"], 2)
+        self.assertGreaterEqual(
+            schedule["dma_compute_overlap_candidates"], 1
+        )
+
+        source = np.arange(rows * width, dtype=np.int16)
+        source = ((source % 31) - 15).astype(np.int8).reshape(rows, width)
+        with CModelRuntime() as runtime:
+            counters_before = runtime.counters()
+            outputs = runtime.invoke_many(
+                result,
+                result.constant_image,
+                [source],
+            )
+            counters_after = runtime.counters()
+
+        row_sums = source.astype(np.int32).sum(axis=1, keepdims=True)
+        np.testing.assert_array_equal(
+            outputs[0], np.repeat(row_sums, width, axis=1)
+        )
+        np.testing.assert_array_equal(
+            outputs[1], np.repeat(-row_sums, width, axis=1)
+        )
+        overlap_cycles = (
+            counters_after["dma_compute_overlap_cycles"]
+            - counters_before["dma_compute_overlap_cycles"]
+        )
+        self.assertGreater(
+            overlap_cycles,
+            0,
+            "the second weight DMA must overlap the first Matrix command",
+        )
+        print(f"DMA_MATRIX_PIPELINE overlap_cycles={overlap_cycles}")
+
     def test_matrix_and_complex_chunks_execute_concurrently(self) -> None:
         rows = 64
         width = 16

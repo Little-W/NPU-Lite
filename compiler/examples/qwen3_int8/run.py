@@ -687,6 +687,8 @@ class CModelRuntime:
             "responses",
             "cycles",
             "core_active_cycles",
+            "dma_active_cycles",
+            "dma_compute_overlap_cycles",
             "matrix_mac_active_cycles",
             "matrix_complex_overlap_cycles",
         ):
@@ -717,6 +719,8 @@ class CModelRuntime:
                 "responses",
                 "cycles",
                 "core_active_cycles",
+                "dma_active_cycles",
+                "dma_compute_overlap_cycles",
                 "matrix_mac_active_cycles",
                 "matrix_complex_overlap_cycles",
             )

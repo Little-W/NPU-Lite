@@ -561,6 +561,8 @@ static void npu_engine_data_perf_delta(
     NPU_PERF_DELTA_FIELD(task_failed);
     NPU_PERF_DELTA_FIELD(dma_read_bytes);
     NPU_PERF_DELTA_FIELD(dma_write_bytes);
+    NPU_PERF_DELTA_FIELD(dma_active_cycles);
+    NPU_PERF_DELTA_FIELD(dma_compute_overlap_cycles);
     NPU_PERF_DELTA_FIELD(dma_stall_cycles);
     NPU_PERF_DELTA_FIELD(l1_bank_stall_cycles);
     NPU_PERF_DELTA_FIELD(matrix_mac_active_cycles);
@@ -697,6 +699,8 @@ static void npu_engine_data_perf_add(
     NPU_PERF_ADD_FIELD(task_failed);
     NPU_PERF_ADD_FIELD(dma_read_bytes);
     NPU_PERF_ADD_FIELD(dma_write_bytes);
+    NPU_PERF_ADD_FIELD(dma_active_cycles);
+    NPU_PERF_ADD_FIELD(dma_compute_overlap_cycles);
     NPU_PERF_ADD_FIELD(dma_stall_cycles);
     NPU_PERF_ADD_FIELD(l1_bank_stall_cycles);
     NPU_PERF_ADD_FIELD(matrix_mac_active_cycles);

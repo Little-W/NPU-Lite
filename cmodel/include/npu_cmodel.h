@@ -612,6 +612,8 @@ typedef struct {
     uint64_t task_failed;
     uint64_t dma_read_bytes;
     uint64_t dma_write_bytes;
+    uint64_t dma_active_cycles;
+    uint64_t dma_compute_overlap_cycles;
     uint64_t dma_stall_cycles;
     uint64_t l1_bank_stall_cycles;
     uint64_t matrix_mac_active_cycles;

@@ -371,3 +371,9 @@ TVM serialized Relax backend 已增加独立的 Matrix→SiLU 流水回归。64�
 检查 INT4 全链时确认：工作集 Matrix staging 的 DMA 必须使用 INT8 字节视图，编译器已修正 PACK/SPLIT/COPY 的端点类型和传输计数，避免把半字节元素直接提交给 DMA。该修复没有被误记为 INT4 Matrix→Complex 已完成；普通 GEMM 指令仍只接受 INT8/INT16，而 Direct C 使用 16×16 tile-major、列对交织布局。若直接把该地址作为线性 Complex 输入会产生错误结果。后续需要增加硬件可识别的 Direct tile 流式后处理或等价的布局出口，再让 Qwen W4A4 模板使用这条跨引擎流水。本项是编译器正确性准备，未运行 Vivado 综合，不计入面积结果。
 
 CModel 性能计数新增 `matrix_complex_overlap_cycles`，仅在 Matrix 的 MAC/累加活动与 Complex 任务同拍执行时增加。端到端回归通过 Driver 和完整 CModel 执行 64×16 INT8 Matrix→SiLU 流水，再与两个独立 32 行调用逐元素比较，输出一致。单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 拍与 Complex 重叠。CModel 全部 43 组测试以及编译器相关 99 项测试通过；该结果证明任务实际并发，不代表 Direct INT4 布局问题已经解决，也不是 Vivado 面积或时序结果。
+
+### 2026-09-07：按首次使用分块的常量 DMA 预取
+
+模型编译器删除了启动阶段覆盖整个常量 arena 的单条 `__load_constants`。每个实际被计算任务读取的常量块现在拥有独立 DMA 命令；未被选中指令引用的通用辅助常量不会搬入 L1BUF。输入、权重和 Direct A panel 的运行时搬运按首次计算使用排序，并按唯一 DMA 引擎的物理执行顺序建立显式链。依赖归约后，第一块权重到达即可启动其 Matrix 消费者，下一块权重能够在前一个 Matrix 运行时进入 L1BUF，不再要求全部模型常量先完成搬运。地址、长度和常量布局仍完全由编译期确定，Runtime 只提交 cmd128 和事件关系。
+
+新增 `dma_active_cycles` 与 `dma_compute_overlap_cycles` CModel 计数，并把预取块数、运行时搬运数和潜在 DMA/计算重叠数写入 `runtime.json`。两个独立 64×64 INT8 投影按 `输入搬运、权重0搬运、Matrix0、权重1搬运、Matrix1` 的计算相关顺序准入；结果与 NumPy 参考逐元素一致，实际观测到 6,198 个 DMA 与计算同时活跃周期。69 项模型编译/流水测试、31 项 TVM backend/Direct 端到端测试和 CModel 全部 43 组测试通过。本项属于编译器功能和吞吐调度优化，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。

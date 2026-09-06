@@ -5768,47 +5768,11 @@ def lower_model_tasks(
             "DIRECT_GEMM host panel conversion is unavailable in streaming mode",
         )
     constant_l1, constant_ddr = constant_block_bases(tensors, arena)
-    constant_names = tuple(arena.entries)
     tasks: list[VirtualTask] = []
     if include_runtime_transfers:
         direct_input_names = {
             plan.source_name for plan in selected_direct.values()
         }
-        tasks.append(
-            VirtualTask(
-                name="__load_constants",
-                engine="dma",
-                opcode="COPY_1D",
-                reads=("__constant_image_ddr",),
-                writes=constant_names,
-                descriptor={
-                    "common": {
-                        "src0": {
-                            "addr": constant_ddr,
-                            "space": "ddr",
-                            "base_select": "weight",
-                            "dtype": "int8",
-                            "region_bytes": len(constant_image),
-                        },
-                        "dst": {
-                            "addr": constant_l1,
-                            "space": "l1",
-                            "dtype": "int8",
-                            "region_bytes": len(constant_image),
-                        },
-                    },
-                    "dma": {
-                        "rank": 1,
-                        "shape": [len(constant_image)],
-                        "src_stride_bytes": [0],
-                        "dst_stride_bytes": [0],
-                        "burst_beats": 16,
-                        "max_outstanding": 8,
-                    },
-                },
-                high_level_node="__runtime",
-            )
-        )
         for tensor in list(tensors.values()):
             if tensor.kind != "input":
                 continue
@@ -5855,6 +5819,55 @@ def lower_model_tasks(
                     high_level_node="__runtime",
                 )
             )
+        # Move constants independently so a consumer can start as soon as
+        # its own block is resident.  The DMA engine may then prefetch a later
+        # weight while Matrix or Complex executes the preceding operation.
+        # Padding between arena entries is never referenced and is therefore
+        # intentionally not transferred.
+        for index, (name, entry) in enumerate(arena.entries.items()):
+            offset, byte_count, _dtype, layout = entry
+            tasks.append(
+                VirtualTask(
+                    name=f"__load_constant_{index}",
+                    engine="dma",
+                    opcode="COPY_1D",
+                    reads=(f"__constant_image_ddr:{name}",),
+                    writes=(name,),
+                    descriptor={
+                        "common": {
+                            "src0": {
+                                "addr": constant_ddr + offset,
+                                "space": "ddr",
+                                "base_select": "weight",
+                                "dtype": "int8",
+                                "region_bytes": byte_count,
+                            },
+                            "dst": {
+                                "addr": constant_l1 + offset,
+                                "space": "l1",
+                                "dtype": "int8",
+                                "region_bytes": byte_count,
+                            },
+                        },
+                        "dma": {
+                            "rank": 1,
+                            "shape": [byte_count],
+                            "src_stride_bytes": [0],
+                            "dst_stride_bytes": [0],
+                            "burst_beats": 16,
+                            "max_outstanding": 8,
+                        },
+                    },
+                    planning={
+                        "constant_name": name,
+                        "constant_offset": offset,
+                        "constant_bytes": byte_count,
+                        "constant_layout": layout,
+                    },
+                    write_spans=((name, 0, byte_count),),
+                    high_level_node="__runtime",
+                )
+            )
         for plan in selected_direct.values():
             packed_a = tensors[plan.packed_a_name]
             tasks.append(
@@ -5865,6 +5878,7 @@ def lower_model_tasks(
                     high_level_node="__runtime",
                 )
             )
+    runtime_load_count = len(tasks)
     for operator in operators:
         plan = selected_direct.get(operator.name)
         if plan is not None:
@@ -5875,6 +5889,73 @@ def lower_model_tasks(
                     operator, tensors, allocator, target, requant_by_shift
                 )
             )
+    if include_runtime_transfers and runtime_load_count:
+        load_tasks = tasks[:runtime_load_count]
+        compute_tasks = tasks[runtime_load_count:]
+        first_compute_use: dict[str, int] = {}
+        for compute_index, task in enumerate(compute_tasks):
+            for name in task.reads:
+                first_compute_use.setdefault(name, compute_index)
+
+        # An arena may contain a generic helper parameter that no selected
+        # instruction references.  Per-block loading lets us leave those
+        # bytes in DDR instead of issuing a useless DMA command.
+        load_tasks = [
+            task
+            for task in load_tasks
+            if any(name in first_compute_use for name in task.writes)
+        ]
+
+        # One physical DMA engine already serializes these transfers.  Make
+        # that order explicit and sort blocks by first compute use.  Each
+        # compute task then only needs the latest load in the chain that
+        # covers its inputs; transitive dependency reduction removes earlier
+        # input/parameter waits and avoids EVENT_JOIN inflation.
+        never_used = len(compute_tasks) + len(load_tasks)
+        original_load_index = {
+            task.name: index for index, task in enumerate(load_tasks)
+        }
+        load_tasks.sort(
+            key=lambda task: (
+                min(
+                    (
+                        first_compute_use.get(name, never_used)
+                        for name in task.writes
+                    ),
+                    default=never_used,
+                ),
+                original_load_index[task.name],
+            )
+        )
+        chained_loads: list[VirtualTask] = []
+        previous_load: str | None = None
+        for load_index, task in enumerate(load_tasks):
+            dependencies = list(task.extra_after)
+            if previous_load is not None and previous_load not in dependencies:
+                dependencies.append(previous_load)
+            planning = dict(task.planning)
+            planning.update(
+                {
+                    "prefetch_order": load_index,
+                    "prefetch_first_compute_use": min(
+                        (
+                            first_compute_use.get(name, never_used)
+                            for name in task.writes
+                        ),
+                        default=never_used,
+                    ),
+                    "runtime_load_chain": True,
+                }
+            )
+            chained_loads.append(
+                replace(
+                    task,
+                    extra_after=tuple(dependencies),
+                    planning=planning,
+                )
+            )
+            previous_load = task.name
+        tasks = [*chained_loads, *compute_tasks]
     if include_runtime_transfers:
         direct_outputs = {
             plan.destination_name for plan in selected_direct.values()
@@ -7233,10 +7314,35 @@ def build_low_ir(
         for task in inline_tasks
         for dependency in base_dependencies[task.name]
     )
+    dma_compute_edges = sum(
+        base_task_by_name[dependency].engine == "dma"
+        and task.engine in ("matrix", "vector", "complex")
+        for task in inline_tasks
+        for dependency in base_dependencies[task.name]
+    )
     adjacent_cross_engine_pairs = sum(
         previous.name in base_dependencies[current.name]
         and previous.engine != current.engine
         for previous, current in zip(inline_tasks, inline_tasks[1:])
+    )
+    adjacent_independent_engine_pairs = sum(
+        previous.name not in base_dependencies[current.name]
+        and previous.engine != current.engine
+        for previous, current in zip(inline_tasks, inline_tasks[1:])
+    )
+    dma_compute_overlap_candidates = sum(
+        task.engine == "dma"
+        and task.planning.get("runtime_load_chain") is True
+        and int(task.planning.get("prefetch_first_compute_use", 0)) > 0
+        for task in inline_tasks
+    )
+    runtime_load_count = sum(
+        task.planning.get("runtime_load_chain") is True
+        for task in inline_tasks
+    )
+    constant_prefetch_blocks = sum(
+        "constant_name" in task.planning
+        for task in inline_tasks
     )
     expanded, dependencies = expand_dependency_joins(
         inline_tasks, base_dependencies
@@ -7415,7 +7521,16 @@ def build_low_ir(
                 ),
                 "cross_engine_dependency_edges": cross_engine_edges,
                 "matrix_complex_dependency_edges": matrix_complex_edges,
+                "dma_compute_dependency_edges": dma_compute_edges,
                 "adjacent_cross_engine_pairs": adjacent_cross_engine_pairs,
+                "adjacent_independent_engine_pairs": (
+                    adjacent_independent_engine_pairs
+                ),
+                "dma_compute_overlap_candidates": (
+                    dma_compute_overlap_candidates
+                ),
+                "runtime_load_count": runtime_load_count,
+                "constant_prefetch_blocks": constant_prefetch_blocks,
             },
         },
         "tensors": low_tensors,

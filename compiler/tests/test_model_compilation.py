@@ -1346,7 +1346,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             len(result.assembled_operations) * 16,
         )
         names = [item.name for item in result.assembled_operations]
-        self.assertEqual(names[0], "__load_constants")
+        self.assertEqual(names[0], "__load_input_x")
+        self.assertTrue(
+            any(name.startswith("__load_constant_") for name in names)
+        )
         self.assertEqual(names[-1], "__store_output_y")
         self.assertIn("sum", names)
         self.assertEqual(result.runtime["command_bits"], 128)
@@ -2279,7 +2282,10 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertIn("attention_softmax", names)
         self.assertIn("attention_attention_value", names)
         self.assertIn("attention_output_projection", names)
-        self.assertFalse(any(name.startswith("__event_join_") for name in names))
+        self.assertLessEqual(
+            sum(name.startswith("__event_join_") for name in names),
+            1,
+        )
 
     def test_attention_initializes_and_populates_matrix_b_tiles(self) -> None:
         tokens = 10
@@ -2789,9 +2795,12 @@ class EndToEndCompilerTests(unittest.TestCase):
 
         result = results[32]
         self.assertGreater(result.runtime["command_count"], 32)
+        full_batches, final_batch = divmod(
+            result.runtime["command_count"], 8
+        )
         self.assertEqual(
             [len(batch) for batch in result.runtime["batches"]],
-            [8, 8, 8, 8, 8, 3],
+            [8] * full_batches + ([final_batch] if final_batch else []),
         )
         self.assertEqual(
             result.runtime["command_fifo_max_burst_commands"], 8
@@ -3846,9 +3855,12 @@ class EndToEndCompilerTests(unittest.TestCase):
         commands = {
             item.name: item for item in result.assembled_operations
         }
-        constant_aref = (
-            commands["__load_constants"].payload >> 52
-        ) & 0x0FFFFFFF
+        constant_load = next(
+            operation
+            for operation in result.assembled_operations
+            if operation.name.startswith("__load_constant_")
+        )
+        constant_aref = (constant_load.payload >> 52) & 0x0FFFFFFF
         input_aref = (
             commands["__load_input_x"].payload >> 52
         ) & 0x0FFFFFFF

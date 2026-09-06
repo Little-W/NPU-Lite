@@ -223,6 +223,16 @@ uint64_t tvm_npu_test_core_active_cycles(void)
     return test_backend.model.perf.core_active_cycles;
 }
 
+uint64_t tvm_npu_test_dma_active_cycles(void)
+{
+    return test_backend.model.perf.dma_active_cycles;
+}
+
+uint64_t tvm_npu_test_dma_compute_overlap_cycles(void)
+{
+    return test_backend.model.perf.dma_compute_overlap_cycles;
+}
+
 uint64_t tvm_npu_test_matrix_mac_active_cycles(void)
 {
     return test_backend.model.perf.matrix_mac_active_cycles;
