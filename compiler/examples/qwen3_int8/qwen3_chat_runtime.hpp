@@ -1,6 +1,7 @@
 #ifndef QWEN3_CHAT_RUNTIME_HPP
 #define QWEN3_CHAT_RUNTIME_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -8,10 +9,18 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace qwen3 {
 
 namespace detail {
+
+inline bool cached_tokens_are_prefix(
+    const std::vector<std::uint32_t> &cached,
+    const std::vector<std::uint32_t> &prompt) {
+  return cached.size() <= prompt.size() &&
+         std::equal(cached.begin(), cached.end(), prompt.begin());
+}
 
 inline bool generation_token_is_terminal(std::uint32_t token,
                                          std::uint32_t stop0,

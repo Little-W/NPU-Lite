@@ -109,15 +109,15 @@ qwen3-deploy-package:
 			--model "$(QWEN3_MODEL)" --output "$(QWEN3_PACKAGE)" \
 			--linear-bits "$(QWEN3_LINEAR_BITS)" $(QWEN3_DEPLOY_ARGS)
 
-$(QWEN3_CHAT_CMODEL_LIB): $(QWEN3_CHAT_C_SOURCES)
+$(QWEN3_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"
-	$(QWEN3_CHAT_CC) -std=c11 -O2 -fPIC -shared \
+	$(QWEN3_CHAT_CC) -std=c11 -O3 -fPIC -shared \
 		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
 		-Wall -Wextra -Werror -Wpedantic \
 		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
 		-Icmodel/examples/common $(QWEN3_CHAT_C_SOURCES) -lm -o "$@"
 
-$(QWEN3_CHAT_BIN): qwen3-chat-force \
+$(QWEN3_CHAT_BIN): qwen3-chat-force Makefile \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
@@ -168,9 +168,9 @@ qwen3-rtl-sim-benchmark: qwen3-chat-rtl-build
 		QWEN3_CMODEL_LIBRARY="$(QWEN3_CHAT_CMODEL_LIB)" \
 		python -S compiler/examples/qwen3_int8/benchmark_rtl_sim.py $(QWEN3_RTL_BENCH_ARGS)
 
-$(QWEN3_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp
+$(QWEN3_CHAT_PYTHON_BIN): Makefile compiler/examples/qwen3_int8/chat_python_frontend.cpp
 	mkdir -p "$(dir $(QWEN3_CHAT_PYTHON_BIN))"
-	$(QWEN3_CHAT_CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Wpedantic \
+	$(QWEN3_CHAT_CXX) -std=c++17 -O3 -Wall -Wextra -Werror -Wpedantic \
 		"$<" -o "$@"
 
 qwen3-chat-python-build: $(QWEN3_CHAT_PYTHON_BIN)

@@ -1321,7 +1321,8 @@ static void npu_release_task_waiters(npu_model_t *model,
     }
     for (index = 0u; index < 2u; index++) {
         event = slot->request.cmd.wait_event[index];
-        if (npu_event_is_none(event)) {
+        if (npu_event_is_none(event) ||
+            event.id >= NPU_EVENT_NUM) {
             continue;
         }
         if (index == 1u &&

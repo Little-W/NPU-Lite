@@ -1773,7 +1773,8 @@ class NativeChatRuntime final : public ChatRuntime {
 public:
   explicit NativeChatRuntime(const RuntimeOptions &options)
       : options_(options), package_(options.package_path), tokenizer_(package_),
-        linear_(package_, options.backend) {
+        linear_(package_, options.backend),
+        session_(std::make_unique<ModelSession>(package_, linear_)) {
     if (options_.max_context_tokens == 0) {
       fail("context limit must be positive");
     }
@@ -1806,8 +1807,18 @@ public:
     messages_.push_back(Message{"user", text, std::nullopt});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
-      ModelSession session(package_, linear_);
-      std::vector<float> logits = session.forward(prompt);
+      if (!detail::cached_tokens_are_prefix(cached_tokens_, prompt)) {
+        reset_session();
+      }
+      std::vector<std::uint32_t> uncached(
+          prompt.begin() + static_cast<std::ptrdiff_t>(cached_tokens_.size()),
+          prompt.end());
+      if (uncached.empty()) {
+        fail("chat prompt does not contain any uncached token");
+      }
+      std::vector<float> logits = session_->forward(uncached);
+      cached_tokens_.insert(cached_tokens_.end(), uncached.begin(),
+                            uncached.end());
       std::string rendered;
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
@@ -1832,7 +1843,8 @@ public:
           on_token(piece);
         }
         if (index + 1U < options_.max_new_tokens) {
-          logits = session.forward({token});
+          logits = session_->forward({token});
+          cached_tokens_.push_back(token);
         }
       }
       messages_.push_back(
@@ -1863,12 +1875,17 @@ public:
       if (!messages_.empty() && messages_.back().role == "user") {
         messages_.pop_back();
       }
+      // A failed forward may already have appended part of the prompt to the
+      // per-layer KV cache. Rebuild on the next request instead of attempting
+      // to roll back partially updated cache state.
+      reset_session();
       throw;
     }
   }
 
   void clear() override {
     reset_messages();
+    reset_session();
     last_performance_.reset();
   }
 
@@ -1877,6 +1894,11 @@ public:
   }
 
 private:
+  void reset_session() {
+    session_ = std::make_unique<ModelSession>(package_, linear_);
+    cached_tokens_.clear();
+  }
+
   void reset_messages() {
     messages_.clear();
     if (!options_.system_prompt.empty()) {
@@ -1958,6 +1980,8 @@ private:
   Package package_;
   Tokenizer tokenizer_;
   LinearEngine linear_;
+  std::unique_ptr<ModelSession> session_;
+  std::vector<std::uint32_t> cached_tokens_;
   std::vector<Message> messages_;
   std::optional<PerformanceReport> last_performance_;
 };

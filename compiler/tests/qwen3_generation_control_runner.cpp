@@ -4,6 +4,18 @@
 
 int main()
 {
+    const std::vector<std::uint32_t> empty;
+    const std::vector<std::uint32_t> prefix{1U, 2U};
+    const std::vector<std::uint32_t> prompt{1U, 2U, 3U};
+    const std::vector<std::uint32_t> mismatch{1U, 4U};
+    const std::vector<std::uint32_t> longer{1U, 2U, 3U, 4U};
+    if (!qwen3::detail::cached_tokens_are_prefix(empty, prompt) ||
+        !qwen3::detail::cached_tokens_are_prefix(prefix, prompt) ||
+        qwen3::detail::cached_tokens_are_prefix(mismatch, prompt) ||
+        qwen3::detail::cached_tokens_are_prefix(longer, prompt)) {
+        return 1;
+    }
+
     constexpr std::uint32_t stop0 = 151645U;
     constexpr std::uint32_t stop1 = 151643U;
     constexpr std::uint32_t im_end = 151645U;
