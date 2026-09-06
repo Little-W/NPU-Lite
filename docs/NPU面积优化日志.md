@@ -261,3 +261,9 @@ M=2/4/8/16四组仿真均通过完整token INT4/INT8/INT16/INT32 ADD、packed IN
 功能门禁包括单 PE 400,000 周期随机逐拍比较、4×4 阵列三种 dtype、mask 和利用率计数，以及 Direct INT4 K=1/15/16/17/511、K 上限拒绝、INT8 K=1024、旧 C 累加和 INT16。全部通过。Icarus 对 `always_comb` 内固定数组切片打印的 `sorry: constant selects in always_* processes...` 已通过改用等价 `always @*` 清除，修改后的 Direct 编译输出为 0 条该提示；测试平台自身在 `always_ff` 内调用 `$fatal` 的两条 warning 与生产 RTL 无关。结构化证据见 `docs/performance/npu_matrix_product_cut_pipeline_area_20260906.json`，综合目录为 `.work/matrix_reconfig16_fullrate_20260906/`。
 
 供数审计同时确认当前 L1 panel 并未并行读 A/B：16 个 1R1W bank 的唯一读口先读 16 个 A word，下一相位再读 16/8/4 个 B word，连续 panel 的启动间隔为两拍。控制器预取只能隐藏固定读延迟，不能把真实 L1 的持续启动间隔降到一拍；Direct Engine 单测使用可每拍接受请求的理想 panel model，因此其中 94.4% 的长 K 时间利用率不能代表 L1 集成上限。新 16 PE 拓扑必须使用编译器 bank 分配和单拍 panel：`4×4` 每拍 4A+4B、`2×8` 每拍 2A+8B，A/B 放到互不冲突的 bank；`1×16` 先把 1 个 A word 驻留在入口寄存器，随后每拍流入 16B。只有完成这一改造，持续阵列发射才能达到每拍一次并兑现上述峰值。
+
+#### 固定切片仿真告警清理
+
+Icarus 对 `always_comb` 中的固定或可变 part-select 会打印 `sorry: constant selects in always_* processes are not fully supported`，并把敏感列表保守扩大到完整向量。相关 Matrix 累加、地址、控制、输出、数据通路及仍参与旧回归的 Shared MAC 组合过程已改成语义等价的 `always @*`。这不改变组合逻辑、状态、接口或流水拍数。
+
+清理后的 Matrix accumulator、address、8×8 multi-dtype outer、Direct array 和新 16-PE 可变阵列回归全部通过，三个 Icarus 编译日志中上述 `sorry` 提示均为 0。曾同时实验把 16 个 8-bit leaf product payload 拆到无复位进程，以消除 Vivado `Synth 8-7137`；严格 16-PE OOC 的 LUT 从 16,107 增至 16,281（+174），WNS 仍为 +1.555 ns，因此按面积门禁淘汰，没有进入生产 RTL。固定切片兼容性修复保留原有寄存器组织和 16,107 LUT 基线；其余 Vivado 提示后续按不增加面积的原则逐类处理。

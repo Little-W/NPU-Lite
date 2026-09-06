@@ -105,7 +105,7 @@ module npu_matrix_outer_output_stage #(
   logic [63:0] stage0_halfway;
   logic signed [64:0] stage0_accumulator_ext;
 
-  always_comb begin
+  always @* begin
     stage0_negative = stage0_accumulator_q < 0;
     stage0_magnitude = stage0_negative
       ? $unsigned(-stage0_accumulator_q)
@@ -137,7 +137,7 @@ module npu_matrix_outer_output_stage #(
   logic signed [63:0] stage1_rounded;
   logic signed [31:0] stage1_clipped;
 
-  always_comb begin
+  always @* begin
     stage1_increment =
       !stage1_shift_zero_q &&
       (
@@ -228,7 +228,7 @@ module npu_matrix_outer_output_stage #(
   logic [31:0] accumulated_int32;
   logic [31:0] selected_int32;
 
-  always_comb begin
+  always @* begin
     selected_old_word = byte_lane_i[2]
       ? old_beat_i[63:32] : old_beat_i[31:0];
     accumulated_ext = {

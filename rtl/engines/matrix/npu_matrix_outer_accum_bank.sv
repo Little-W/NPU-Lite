@@ -131,7 +131,7 @@ module npu_matrix_outer_accum_bank #(
     read_col_i,
     lanes_per_group_i
   );
-  always_comb
+  always @*
     read_data_o = accum_q[read_group][read_lane];
 
   wire lanes_supported =
@@ -209,7 +209,7 @@ module npu_matrix_outer_accum_bank #(
     logic signed [63:0] active_add_value;
     logic signed [63:0] active_sum;
 
-    always_comb begin
+    always @* begin
       case (active_add_lane)
         2'd0: active_accum = accum_q[group][0];
         2'd1: active_accum = accum_q[group][1];

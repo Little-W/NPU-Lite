@@ -143,7 +143,7 @@ module npu_matrix_outer_address_gen #(
   logic [10:0] b_col_tile_elements;
   logic [40:0] b_tile_count_minus_one;
 
-  always_comb begin
+  always @* begin
     b_col_phase_sum =
       {5'd0, b_tile_col_phase_q} +
       {{(8-COL_COUNT_W){1'b0}}, col_span_i};

@@ -275,7 +275,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
     OUTER_PE_TAG_PREFIX, pe_request_sequence_i
   };
 
-  always_comb begin
+  always @* begin
     output_pipe_output_ready = 1'b0;
     if (state_i == ST_PSUM_STORE || state_i == ST_C_FORMAT_WAIT)
       output_pipe_output_ready = 1'b1;
@@ -363,7 +363,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
       for (genvar array_row = 0;
            array_row < BASE_MUL_ROWS;
            array_row++) begin : g_array_row_enable
-        always_comb
+        always @*
           array_row_enable[array_row] =
             valid_rows_i > ROW_COUNT_W'(array_row);
       end
@@ -371,7 +371,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
       for (genvar array_col = 0;
            array_col < BASE_MUL_COLS;
            array_col++) begin : g_array_col_enable
-        always_comb
+        always @*
           array_col_enable[array_col] =
             valid_cols_i > COL_COUNT_W'(array_col);
       end
@@ -446,7 +446,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
     array_pipeline_pending_unused
   };
 
-  always_comb begin
+  always @* begin
     array_output_accum_value = 64'sd0;
     if (int'(output_issue_row_i) < BASE_MUL_ROWS &&
         int'(output_issue_col_i) < BASE_MUL_COLS) begin
@@ -463,7 +463,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
     end
   end
 
-  always_comb begin
+  always @* begin
     if (array_outer_active_i) begin
       output_accum_value = array_output_accum_value;
     end else begin
@@ -471,7 +471,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
     end
   end
 
-  always_comb begin
+  always @* begin
     pe_req_valid_o =
       state_i == ST_CORE_ISSUE && psum_request_slot_ready_o &&
       !array_outer_active_i;
@@ -563,7 +563,7 @@ module npu_matrix_multi_dtype_outer_datapath #(
     .merged_write_strobe_o(output_merged_write_strobe)
   );
 
-  always_comb begin
+  always @* begin
     psum_ram_read_en = state_i == ST_PSUM_LOAD_REQ;
     psum_ram_write_en = output_pipe_local_accept;
     psum_ram_addr = current_psum_addr;

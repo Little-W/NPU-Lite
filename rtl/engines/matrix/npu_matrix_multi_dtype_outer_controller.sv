@@ -495,7 +495,7 @@ module npu_matrix_multi_dtype_outer_controller #(
    * score comparison.  Both products in that comparison have a constant
    * power-of-two operand and are written as fixed shifts below.
    */
-  always_comb begin : select_tile_shape
+  always @* begin : select_tile_shape
     shape_m_remaining = m_remaining;
     shape_matrix_n = matrix_n_q[6:0];
     shape_dtype = dtype_q;
@@ -750,7 +750,7 @@ module npu_matrix_multi_dtype_outer_controller #(
   logic [ROW_COUNT_W-1:0] tile_valid_rows;
   logic [COL_COUNT_W-1:0] tile_valid_cols;
 
-  always_comb begin
+  always @* begin
     case (u_q)
       3'd1:
         tile_col_span = COL_COUNT_W'(col_bundle_count_q);
@@ -908,7 +908,7 @@ module npu_matrix_multi_dtype_outer_controller #(
   assign dp_pe_request_sequence_o = pe_request_sequence_q;
   assign dp_array_outer_active_o = array_outer_active_q;
 
-  always_comb begin
+  always @* begin
     l1_req_valid_o = 1'b0;
     l1_req_write_o = 1'b0;
     l1_req_addr_o = 20'd0;

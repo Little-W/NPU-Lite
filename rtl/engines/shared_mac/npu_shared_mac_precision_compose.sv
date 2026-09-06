@@ -17,7 +17,7 @@ module npu_shared_mac_precision_compose (
   logic signed [31:0] int16_product_comb;
   logic [127:0] composed_products_comb;
 
-  always_comb begin : compose_products
+  always @* begin : compose_products
     logic signed [15:0] term_uu;
     logic signed [15:0] term_us;
     logic signed [15:0] term_su;

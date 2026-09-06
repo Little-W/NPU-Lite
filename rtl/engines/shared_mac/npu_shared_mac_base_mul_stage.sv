@@ -38,7 +38,7 @@ module npu_shared_mac_base_mul_stage (
     end
   endgenerate
 
-  always_comb begin : configure_multipliers
+  always @* begin : configure_multipliers
     for (integer index = 0; index < 16; index++) begin
       base_a[index] = 4'd0;
       base_b[index] = 4'd0;
