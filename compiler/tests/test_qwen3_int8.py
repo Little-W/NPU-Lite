@@ -18,8 +18,10 @@ from compiler.examples.qwen3_int8.run import (
     apply_rope,
     chat_template_token_ids,
     compare_logits,
+    direct_int8_l1_working_set_bytes,
     main,
     pack_matrix_b,
+    select_direct_int8_column_block,
     symmetric_int8,
     symmetric_int8_per_row,
     symmetric_int8_per_output,
@@ -105,6 +107,24 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         )
         self.assertEqual(pack_matrix_b(values), expected)
 
+    def test_qwen_direct_column_block_uses_full_l1_capacity(self) -> None:
+        shapes = [
+            (1024, 2048),
+            (1024, 1024),
+            (2048, 1024),
+            (1024, 3072),
+            (3072, 1024),
+            (1024, 4096),
+            (1024, 384),
+        ]
+        self.assertEqual(select_direct_int8_column_block(shapes, 32), 256)
+        self.assertLessEqual(
+            direct_int8_l1_working_set_bytes(32, 3072, 256), 1 << 20
+        )
+        self.assertGreater(
+            direct_int8_l1_working_set_bytes(32, 3072, 272), 1 << 20
+        )
+
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
         rotated = apply_rope(
@@ -170,9 +190,8 @@ class Qwen3Int8CModelTests(unittest.TestCase):
         expected = NumpyInt8Linear().linear(source, weight)
         with CModelInt8Linear(verify=True) as backend:
             actual = backend.linear(source, weight)
-            self.assertEqual(backend.matrix_invocations, 2)
-            self.assertTrue(backend.templates.get(16, 19, 64).result.runtime["direct_panels"])
-            self.assertFalse(backend.templates.get(16, 19, 8).result.runtime["direct_panels"])
+            self.assertEqual(backend.matrix_invocations, 1)
+            self.assertTrue(backend.templates.get(16, 19, 72).result.runtime["direct_panels"])
         np.testing.assert_array_equal(actual, expected)
 
     def test_relax_template_runs_through_driver_and_cmodel(self) -> None:

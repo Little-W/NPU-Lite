@@ -184,6 +184,63 @@ def pack_matrix_b(values: np.ndarray, kt: int = 16, nt: int = 8) -> bytes:
     return np.ascontiguousarray(tiled).tobytes()
 
 
+def direct_int8_l1_working_set_bytes(
+    rows: int,
+    inner: int,
+    columns: int,
+    *,
+    l1_base: int = 0x1000,
+) -> int:
+    """Return the exact static-L1 footprint of one Direct INT8 MatMul."""
+
+    if not 1 <= rows <= 64 or inner <= 0 or not 1 <= columns <= 4096:
+        raise QwenInt8Error("Direct INT8 dimensions are outside the hardware range")
+    packed_b = npu_model_compiler.direct_panel_b_bytes(columns, inner, "int8")
+    # Every standalone MatMul template also contains the eight-byte shift-0
+    # requant record; the constant arena closes on a 64-byte boundary.
+    constant_bytes = (packed_b + 8 + 63) // 64 * 64
+    return (
+        (l1_base + 255) // 256 * 256
+        + constant_bytes
+        + npu_model_compiler.direct_panel_a_bytes(rows, inner, "int8")
+        + npu_model_compiler.direct_panel_c_bytes(rows, columns)
+    )
+
+
+def select_direct_int8_column_block(
+    shapes: Sequence[tuple[int, int]],
+    rows: int,
+    *,
+    l1_bytes: int = 1 << 20,
+    l1_base: int = 0x1000,
+    maximum: int = 4096,
+) -> int:
+    """Choose the widest 16-column block that keeps every shape Direct."""
+
+    normalized = tuple((int(inner), int(columns)) for inner, columns in shapes)
+    if (
+        not normalized
+        or not 1 <= rows <= 64
+        or l1_bytes <= l1_base
+        or maximum < 16
+        or maximum > 4096
+        or maximum % 16
+        or any(inner <= 0 or columns <= 0 for inner, columns in normalized)
+    ):
+        raise QwenInt8Error("cannot select a Direct INT8 column block")
+    widest_shape = max(columns for _inner, columns in normalized)
+    candidate = min(maximum, max(16, (widest_shape + 15) // 16 * 16))
+    for block in range(candidate, 15, -16):
+        if all(
+            direct_int8_l1_working_set_bytes(
+                rows, inner, min(columns, block), l1_base=l1_base
+            ) <= l1_bytes
+            for inner, columns in normalized
+        ):
+            return block
+    raise QwenInt8Error("no Direct INT8 column block fits in L1")
+
+
 class _Binding(ctypes.Structure):
     _fields_ = [
         ("name", ctypes.c_char_p),
@@ -785,7 +842,10 @@ class CModelInt8Linear:
         qsource, source_scale = symmetric_int8_per_row(source_f32)
         qweight, weight_scale = symmetric_int8_per_output(weight_f32)
         self.weight_bytes += qweight.nbytes
-        column_block = 64 if rows in (16, 32, 48, 64) else columns
+        column_block = (
+            select_direct_int8_column_block([(inner, columns)], rows)
+            if rows <= 64 else columns
+        )
         blocks = []
         for start in range(0, columns, column_block):
             block_weight = qweight[start:start + column_block]

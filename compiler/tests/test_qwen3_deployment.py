@@ -21,15 +21,20 @@ from compiler.tests.test_qwen3_int8 import TVM_IMPORT_ERROR
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def write_linear_fixture(path: Path, *, column_block: int, direct: bool) -> None:
+def write_linear_fixture(path: Path, *, column_block: int, direct: bool, host_widths=(), include_linear=True) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
-    inner, columns, rows = 19, 72, 32
+    inner, columns, rows = 19, 136, 32
     templates = RelaxMatmulTemplates(direct_array_enable=direct)
-    keys = {(1, inner, columns)}
+    keys = set()
     for start in range(0, columns, column_block or columns):
+        width = min(column_block or columns, columns - start)
+        keys.add((1, inner, width))
         for template_rows in ((16, rows) if column_block else (rows,)):
-            keys.add((template_rows, inner, min(column_block or columns, columns - start)))
-    programs = [templates.get(*key) for key in sorted(keys)]
+            keys.add((template_rows, inner, width))
+    programs = [templates.get(*key) for key in sorted(keys)] if include_linear else []
+    from compiler.examples.qwen3_int8.host_kernels import compile_host_template
+    for width in host_widths:
+        programs.extend(compile_host_template(kind, width) for kind in range(1, 5))
     writer = PackageWriter(path)
     try:
         writer.reserve(192)
@@ -41,7 +46,7 @@ def write_linear_fixture(path: Path, *, column_block: int, direct: bool) -> None
         for program in programs:
             offset, count = write_template(writer, program)
             index_rows.append(struct.pack("<4I2Q", program.rows, program.inner,
-                                          program.columns, 0, offset, count))
+                                          program.columns, getattr(program, "operation_kind", 0), offset, count))
         writer.pad()
         weight_offset = writer.tell()
         weight = (np.arange(inner * columns) % 23 - 11).astype(np.int8).reshape(inner, columns)
@@ -87,7 +92,7 @@ class Qwen3DeploymentTests(unittest.TestCase):
                 str(Path(__file__).with_name("qwen3_linear_runtime_runner.cpp")),
                 str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
             ], check=True, capture_output=True, text=True)
-            for column_block, direct in ((64, True), (64, False), (0, False)):
+            for column_block, direct in ((128, True), (64, True), (64, False), (0, False)):
                 with self.subTest(column_block=column_block, direct=direct):
                     package = directory / "fixture.npu"
                     write_linear_fixture(package, column_block=column_block, direct=direct)

@@ -85,9 +85,9 @@ def benchmark(rows: int, inner: int, columns: int, column_block: int,
             "dma_write_bytes": rtl.qwen3_rtl_sim_memory_writes() * 8,
             "dma_busy_cycles": dma, "matrix_busy_cycles": matrix,
             "direct_compute_cycles": compute, "scalar_issue_cycles": scalar,
-            "direct_multiply_slot_utilization": direct_macs / (compute * 1024) if compute else None,
+            "direct_multiply_slot_utilization": direct_macs / (compute * 64) if compute else None,
             "direct_compute_over_matrix_busy": compute / matrix if compute else None,
-            "useful_macs_over_direct_peak_cycles": rows * inner * columns / (cycles * 1024),
+            "useful_macs_over_direct_peak_cycles": rows * inner * columns / (cycles * 64),
             "integer_reference_match": True,
         }
     finally:
@@ -113,7 +113,7 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=32)
     parser.add_argument("--inner", type=int, default=1024)
     parser.add_argument("--columns", type=int, default=384)
-    parser.add_argument("--column-block", type=int, default=64)
+    parser.add_argument("--column-block", type=int, default=256)
     parser.add_argument("--scalar", action="store_true")
     parser.add_argument("--legacy-control", action="store_true")
     parser.add_argument("--output", type=Path)

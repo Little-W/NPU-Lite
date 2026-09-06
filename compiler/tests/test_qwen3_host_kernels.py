@@ -1,0 +1,102 @@
+from __future__ import annotations
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import numpy as np
+import npu_model_compiler as compiler
+from compiler.examples.qwen3_int8.host_kernels import (
+    causal_segment_lengths, compile_host_template, rms_integer_limit,
+)
+from compiler.examples.qwen3_int8.run import CModelRuntime, _build_cmodel_library
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class QwenHostKernelTests(unittest.TestCase):
+    def test_integer_stat_tail_negative_max_and_bound(self):
+        with CModelRuntime() as runtime:
+            for width in (257, 1031, 3072):
+                for operation in ("ReduceSum", "ReduceMax", "ReduceSumSquare"):
+                    document = {"schema_version": 1, "model": {"name": "stat_tail"},
+                        "inputs": [{"name": "x", "shape": [1, width], "dtype": "int16"}],
+                        "operators": [{"name": "reduce", "type": operation, "inputs": ["x"],
+                            "outputs": ["out"], "attributes": {"input_abs_max": 100}}], "outputs": ["out"]}
+                    program = compiler.compile_model_document(document, compiler.TargetConfig())
+                    values = -(np.arange(width) % 100 + 1).astype(np.int16).reshape(1, -1)
+                    actual = runtime.invoke_many(program, program.constant_image, [values])[0].item()
+                    expected = (int(values.max()) if operation == "ReduceMax" else
+                                int(np.sum(values.astype(np.int64) ** (2 if operation == "ReduceSumSquare" else 1))))
+                    self.assertEqual(actual, expected, (operation, width))
+            document["operators"][0]["attributes"] = {}
+            with self.assertRaisesRegex(ValueError, "exact INT32"):
+                compiler.compile_model_document(document, compiler.TargetConfig())
+            width = 1024; limit = rms_integer_limit(width)
+            program = compile_host_template(1, width).result
+            values = np.full((1, width), -limit, dtype=np.int16)
+            actual = runtime.invoke_many(program, program.constant_image, [values])[0].item()
+            self.assertEqual(actual, width * limit * limit)
+            self.assertLessEqual(actual, 2**31 - 1)
+            self.assertGreater(width * (limit + 1)**2, 2**31 - 1)
+
+    def test_swiglu_intermediate_stays_in_l1(self):
+        program = compile_host_template(4, 3072).result
+        row = next(row for row in program.runtime["memory_plan"] if row["name"] == "activated")
+        self.assertEqual(row["bytes"], 6144)
+        self.assertIsNone(row["ddr_region"])
+        self.assertIsNotNone(row["l1_addr"])
+        self.assertEqual(len(program.runtime["inputs"]), 2)
+        self.assertEqual(len(program.runtime["outputs"]), 1)
+        self.assertNotIn("activated", [row["name"] for row in program.runtime["outputs"]])
+
+    def test_causal_segments_require_global_normalization(self):
+        self.assertEqual(causal_segment_lengths(1031, 255, 1031), (256, 0, 0, 0, 0))
+        self.assertEqual(causal_segment_lengths(1031, 256, 1031), (256, 1, 0, 0, 0))
+        self.assertEqual(causal_segment_lengths(1031, 1028, 513), (256, 256, 1, 0, 0))
+        self.assertEqual(causal_segment_lengths(1031, -1, 0), (0, 0, 0, 0, 0))
+        scores = np.linspace(-9, 9, 1031)
+        for query in (-1, 255, 256, 512, 1030):
+            lengths = causal_segment_lengths(len(scores), query, len(scores))
+            pieces = [scores[start:start+count] for start, count in zip(range(0, len(scores), 256), lengths)]
+            visible = np.concatenate(pieces)
+            out = np.zeros_like(scores)
+            if len(visible):
+                maximum = max(float(p.max()) for p in pieces if len(p))
+                denominator = math.fsum(float(np.exp(p-maximum).sum()) for p in pieces)
+                for start, p in zip(range(0, len(scores), 256), pieces):
+                    out[start:start+len(p)] = np.exp(p-maximum) / denominator
+                reference = np.exp(visible-visible.max()); reference /= reference.sum()
+                np.testing.assert_allclose(out[:query+1], reference, atol=1e-15)
+            self.assertTrue(np.all(out[query+1:] == 0))
+
+    @unittest.skipUnless(shutil.which("c++"), "C++ compiler required")
+    def test_native_integer_host_package(self):
+        from compiler.tests.test_qwen3_deployment import write_linear_fixture
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            library = directory / "libqwen3_cmodel.so"
+            _build_cmodel_library(library)
+            binary = directory / "host_runner"
+            result = subprocess.run([
+                "c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-DQWEN3_CMODEL_PLATFORM", f"-I{ROOT / 'driver/include'}",
+                str(Path(__file__).with_name("qwen3_host_runtime_runner.cpp")),
+                str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            package = directory / "host.npu"
+            write_linear_fixture(package, column_block=128, direct=True, host_widths=(1024, 3072), include_linear=False)
+            result = subprocess.run([str(binary), str(package), "cmodel", "edges"],
+                                    capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("QWEN3_NATIVE_HOST PASS", result.stdout)
+            self.assertIn("RESIDUAL_SCALE_EDGE_CASES PASS", result.stdout)
+            print(result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

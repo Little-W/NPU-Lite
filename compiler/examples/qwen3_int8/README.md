@@ -35,7 +35,7 @@ make qwen3-deploy-package \
 
 离线步骤把模型配置、tokenizer、预排的 INT8 线性层权重、scale 和静态 NPU 命令模板写入部署包。生成结果可复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
 
-Prefill 默认使用 16/32 行、最多 64 列的静态模板，满足条件的块进入 Direct Array；2～16 个有效行选 16 行模板。Decode 的 `M=1` 使用完整输出列的 Scalar 模板。列块输出按原通道的 scale 恢复，K 尾部和不足的行填零。部署包共用一份 Scalar Matrix-B 权重，C++ 在提交当前 Prefill 块前准备 Direct B 常量。更新优化后的模板需要重新导出包；旧包仍按已有完整矩阵模板执行。导出器 `--prefill-columns 0` 可生成完整输出列模板用于对照。
+Prefill 默认根据 1 MiB L1 容量选择最宽的 16 列对齐静态模板；Qwen3-0.6B 在 32 行及最坏 `K=3072` 下选择 256 列，2～16 个有效行选 16 行模板。Decode 的 `M=1` 也按相同列块进入 Direct Array：物理 A 面板补齐到 16 行，只有第 0 行有效，输出只还原逻辑行。M/N 尾块和 K 末组由面板补零处理，不再因尺寸不足 16 自动退回 Scalar。Direct 专用的逻辑输入和输出只保留 DDR 绑定，不再重复占用 L1；L1 用于常量 B、打包 A 和打包 C。列块输出按原通道的 scale 恢复。部署包共用一份 Matrix-B 权重，C++ 在提交当前块前准备 Direct B 常量。更新优化后的模板需要重新导出包；旧包仍按已有模板执行。导出器 `--prefill-columns 0` 使用自动容量规划，显式给出超过容量的列块会报错。
 
 构建并启动完整仿真路径：
 
@@ -78,9 +78,9 @@ make qwen3-rtl-sim-test
 
 仿真控制默认把参数写入、启动、轮询、结果读取放在 VCS 内连续执行，减少 Socket 往返并保持原来的 AXI 事务与 RTL 周期。设 `QWEN3_RTL_SIM_BATCH_CONTROL=0` 可运行逐寄存器控制对照。测试覆盖两种方式的数值、周期、DMA 计数一致性，以及 Direct 的 K 尾部处理。
 
-`make qwen3-rtl-sim-benchmark` 默认测量 `32×1024×384` 的 64 列 Direct 分块。用 `QWEN3_RTL_BENCH_ARGS='--rows 32 --inner 1024 --columns 384 --column-block 0 --scalar'` 测量完整 Scalar 基线；用 `--rows 1 --inner 1024 --columns 384 --column-block 0` 测量 Decode。附加 `--legacy-control` 比较通信开销，`--output /path/report.json` 保存周期、DMA、计算占比与数值核对结果。基准只测一个矩阵，完整 token 还包含其他矩阵及 Host 操作。
+`make qwen3-rtl-sim-benchmark` 默认测量 `32×1024×384` 的 256 列 Direct 分块。用 `QWEN3_RTL_BENCH_ARGS='--rows 32 --inner 1024 --columns 384 --column-block 0 --scalar'` 测量历史 Scalar 基线；用 `--rows 1 --inner 1024 --columns 384 --column-block 256` 测量 Decode 的 Direct 尾块路径。附加 `--legacy-control` 比较通信开销，`--output /path/report.json` 保存周期、DMA、计算占比与数值核对结果。基准只测一个矩阵，完整 token 还包含其他矩阵及 Host 操作。
 
-`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。Qwen3 部署包目前只为各线性层生成 Matrix 命令，因此该后端中的 RMSNorm、RoPE、Attention/Softmax、残差加法和 SwiGLU 逐元素部分仍由 Host C++ 执行。
+`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。默认包只为各线性层生成 Matrix 命令。导出时使用 `--integer-host-ops` 可加入 RMS 统计与缩放、残差和 SwiGLU 的整数 Complex 子图；RoPE、Attention/Softmax 及 RMS 行标量倒平方根保留在 Host。
 
 纯 C++ 程序仍保留 `--backend cpu`，用于把 Host C++ 模型计算与 CModel 仿真耗时分离：
 
@@ -94,7 +94,7 @@ CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连
 
 两个程序均支持 `/clear`、`/help` 和 `/exit`。`--max-context-tokens` 控制聊天模板长度，`--system-prompt` 设置 system 消息。默认关闭 thinking，并在 assistant 前缀中写入 tokenizer 定义的 `<think>\n\n</think>\n\n` token 序列；指定 `--enable-thinking` 后，模型生成的 `<think>`、推理正文和 `</think>` 会随其他 token 一同流式显示。
 
-Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：当前只有各线性层和词表投影的 MatMul 进入 CModel，RMSNorm、RoPE、带因果 mask 的 Attention/Softmax、残差加法和 SwiGLU 逐元素部分仍由 Host C++ 执行。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
+Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的 RMS、残差与 SwiGLU 子图。RoPE 和带因果 mask 的 Attention/Softmax 保留在 Host。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 
@@ -129,3 +129,5 @@ conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
 ```
 
 官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称 INT8 转换。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。
+
+整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段 STAT，明确 scale 的 QADD 残差加法，以及同一子图内的 SiLU→Mul 驻留；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。

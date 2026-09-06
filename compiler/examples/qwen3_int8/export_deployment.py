@@ -21,25 +21,31 @@ from typing import BinaryIO
 import numpy as np
 
 try:
+    from .host_kernels import compile_host_template
     from .run import (
         MatmulTemplate,
         RelaxMatmulTemplates,
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        direct_int8_l1_working_set_bytes,
         pack_matrix_b,
         resolve_model,
+        select_direct_int8_column_block,
         symmetric_int8_per_output,
     )
 except ImportError:
+    from host_kernels import compile_host_template
     from run import (  # type: ignore[no-redef]
         MatmulTemplate,
         RelaxMatmulTemplates,
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        direct_int8_l1_working_set_bytes,
         pack_matrix_b,
         resolve_model,
+        select_direct_int8_column_block,
         symmetric_int8_per_output,
     )
 
@@ -240,15 +246,13 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
             )
         )
         command_offset += len(batch)
+    segments = (template.parameter_segments if hasattr(template, "parameter_segments")
+                else ((template.weight_offset, template.weight_bytes),))
     patches = [
         (offset, value)
         for offset, value in enumerate(result.constant_image)
         if value != 0
-        and not (
-            template.weight_offset
-            <= offset
-            < template.weight_offset + template.weight_bytes
-        )
+        and not any(start <= offset < start + size for start, size in segments)
     ]
     regions = [0] * 6
     for row in runtime["ddr_regions"].values():
@@ -258,7 +262,7 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
         template.rows,
         template.inner,
         template.columns,
-        0,
+        getattr(template, "operation_kind", 0),
         len(result.constant_image),
         int(runtime["constant_base_select"]),
         int(runtime["constant_region_offset"]),
@@ -267,7 +271,7 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
         len(inputs),
         len(outputs),
         len(batches),
-        1,
+        len(segments),
         len(patches),
         int(runtime["l1_base"]),
         int(runtime["l1_bytes"]),
@@ -297,9 +301,8 @@ def write_template(writer: PackageWriter, template: MatmulTemplate) -> tuple[int
     for row in batches:
         writer.stream.write(row)
     writer.pad()
-    writer.stream.write(
-        struct.pack("<II", template.weight_offset, template.weight_bytes)
-    )
+    for segment_offset, segment_bytes in segments:
+        writer.stream.write(struct.pack("<II", segment_offset, segment_bytes))
     writer.pad()
     for offset, value in patches:
         writer.stream.write(struct.pack("<IB3x", offset, value))
@@ -361,19 +364,41 @@ def export_package(args: argparse.Namespace) -> None:
         stop_ids.append(stop_ids[0])
 
     shapes = template_shapes(config, args.vocab_chunk)
+    prefill_columns = args.prefill_columns or select_direct_int8_column_block(
+        shapes, args.prefill_rows
+    )
+    oversized = [
+        (inner, min(columns, prefill_columns))
+        for inner, columns in shapes
+        if direct_int8_l1_working_set_bytes(
+            args.prefill_rows, inner, min(columns, prefill_columns)
+        ) > 1 << 20
+    ]
+    if oversized:
+        automatic = select_direct_int8_column_block(shapes, args.prefill_rows)
+        raise QwenInt8Error(
+            f"--prefill-columns {prefill_columns} exceeds the 1 MiB L1 "
+            f"working set; use {automatic} or less"
+        )
     template_cache = RelaxMatmulTemplates()
-    # Keep Decode's complete matrix-vector template.  Prefill uses bounded
-    # output-column blocks so packed A/B/C fit the existing Direct L1 plan.
-    keys = {(1, inner, columns) for inner, columns in shapes}
+    # Decode and Prefill use the same bounded Direct panels.  M=1 remains a
+    # logical Decode specialization, while its physical A/C panels are padded
+    # to one 16-row tile by the common Direct layout.
+    keys: set[tuple[int, int, int]] = set()
     prefill_row_counts = {args.prefill_rows}
-    if args.prefill_columns and args.prefill_rows == 32:
+    if prefill_columns and args.prefill_rows == 32:
         prefill_row_counts.add(16)
     for inner, columns in shapes:
-        for start in range(0, columns, args.prefill_columns or columns):
+        column_block = prefill_columns
+        for start in range(0, columns, column_block):
+            width = min(column_block, columns - start)
+            keys.add((1, inner, width))
             for rows in prefill_row_counts:
-                keys.add((rows, inner,
-                          min(args.prefill_columns or columns, columns - start)))
+                keys.add((rows, inner, width))
     templates = [template_cache.get(*key) for key in sorted(keys)]
+    if getattr(args, "integer_host_ops", False):
+        for width in sorted({config.hidden_size, config.intermediate_size, config.head_dim}):
+            templates.extend(compile_host_template(kind, width) for kind in range(1, 5))
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))
@@ -401,7 +426,7 @@ def export_package(args: argparse.Namespace) -> None:
                     template.rows,
                     template.inner,
                     template.columns,
-                    0,
+                    getattr(template, "operation_kind", 0),
                     offset,
                     byte_count,
                 )
@@ -545,7 +570,7 @@ def export_package(args: argparse.Namespace) -> None:
             template_table_offset,
             byte_tokens_offset,
         )
-        struct.pack_into("<I", header, 152, args.prefill_columns)
+        struct.pack_into("<I", header, 152, prefill_columns)
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(tensor_records))
         writer.write_at(vocab_table_offset, b"".join(vocab_offsets))
@@ -561,7 +586,10 @@ def export_package(args: argparse.Namespace) -> None:
         args.output.unlink(missing_ok=True)
         raise
     writer.close()
-    print(f"wrote {args.output} ({file_bytes} bytes)")
+    print(
+        f"wrote {args.output} ({file_bytes} bytes, "
+        f"Direct column block {prefill_columns})"
+    )
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -570,16 +598,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     parser.add_argument("--prefill-rows", type=int, default=32)
-    parser.add_argument("--prefill-columns", type=int, default=64,
-                        help="Prefill column block: 16, 32, 64; 0 disables blocking")
+    parser.add_argument("--prefill-columns", type=int, default=0,
+                        help="Matrix column block: 0 selects the widest L1-safe Direct block; explicit values are multiples of 16 through 4096")
+    parser.add_argument("--integer-host-ops", action="store_true",
+                        help="Embed experimental INT16 RMS statistics, residual and SwiGLU kernels")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
     if args.prefill_rows < 1 or args.prefill_rows > 32:
         parser.error("--prefill-rows must be in 1..32")
-    if args.prefill_columns not in (0, 16, 32, 64):
-        parser.error("--prefill-columns must be 0, 16, 32, or 64")
-    if args.prefill_rows == 1 and args.prefill_columns:
-        parser.error("--prefill-rows 1 requires --prefill-columns 0")
+    if args.prefill_columns < 0 or args.prefill_columns > 4096 or args.prefill_columns % 16:
+        parser.error("--prefill-columns must be 0 or a multiple of 16 in 16..4096")
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:
         parser.error("--vocab-chunk must be an 8-element multiple in 8..4096")
     return args

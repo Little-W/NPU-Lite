@@ -58,7 +58,7 @@ class Qwen3RtlSimTests(unittest.TestCase):
 
         result = benchmark(16, 19, 32, 32, direct=True, batch_control=True)
         self.assertEqual(result["direct_commands"], 2)
-        self.assertEqual(result["direct_compute_cycles"], 10)
+        self.assertEqual(result["direct_compute_cycles"], 160)
         self.assertEqual(result["scalar_issue_cycles"], 0)
         self.assertAlmostEqual(result["direct_multiply_slot_utilization"], 19 / 20)
 

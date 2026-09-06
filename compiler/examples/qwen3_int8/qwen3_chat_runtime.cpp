@@ -176,6 +176,7 @@ struct Patch {
 };
 
 struct TemplateView {
+  std::uint32_t operation_kind = 0;
   std::uint32_t rows = 0;
   std::uint32_t inner = 0;
   std::uint32_t columns = 0;
@@ -288,6 +289,16 @@ public:
     return templates_[iterator->second];
   }
 
+  bool has_host_template(std::uint32_t kind, std::uint32_t width) const {
+    return host_by_kind_width_.count(pair_key(kind, width)) != 0;
+  }
+
+  TemplateView &host_template(std::uint32_t kind, std::uint32_t width) {
+    const auto found = host_by_kind_width_.find(pair_key(kind, width));
+    if (found == host_by_kind_width_.end()) fail("missing integer Host kernel");
+    return templates_[found->second];
+  }
+
 private:
   static std::uint32_t u32(const std::uint8_t *data, std::size_t offset) {
     return load_scalar<std::uint32_t>(data + offset);
@@ -309,9 +320,7 @@ private:
         config_.kv_head_count != 8 || config_.head_dim != 128 ||
         config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
         reserved_linear_quantization != 0U || config_.prefill_rows == 0 ||
-        (config_.prefill_columns != 0 && config_.prefill_columns != 16 &&
-         config_.prefill_columns != 32 && config_.prefill_columns != 64) ||
-        (config_.prefill_rows == 1 && config_.prefill_columns != 0) ||
+        (config_.prefill_columns > 4096 || config_.prefill_columns % 16 != 0) ||
         config_.prefill_rows > 32 || !(config_.epsilon > 0.0F) ||
         !(config_.rope_theta > 1.0)) {
       fail("deployment package does not match the supported Qwen3 profile");
@@ -405,7 +414,7 @@ private:
       value.rows = u32(header, 0);
       value.inner = u32(header, 4);
       value.columns = u32(header, 8);
-      const std::uint32_t reserved_linear_quantization = u32(header, 12);
+      value.operation_kind = u32(header, 12);
       value.constant_bytes = u32(header, 16);
       const std::uint32_t command_count = u32(header, 28);
       const std::uint32_t command_id_count = u32(header, 32);
@@ -481,19 +490,44 @@ private:
         panel.packed_c_bytes = u32(row, 48);
         if (panel.m != value.rows || panel.n != value.columns ||
             panel.k != value.inner || panel.dtype != NPU_DRV_DTYPE_INT8 ||
-            panel.m < 16 || panel.m > 64 || panel.m % 16 != 0 ||
-            panel.n < 16 || panel.n > 64 || panel.n % 16 != 0 || panel.k == 0) {
+            panel.m == 0 || panel.m > 64 ||
+            panel.n == 0 || panel.n > 4096 || panel.k == 0) {
           fail("deployment Direct panel does not match its matrix template");
         }
         value.direct_panels.push_back(panel);
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          reserved_linear_quantization != 0U ||
-          u32(header, 124) != 0U || panel_count > 1U ||
-          value.inputs.size() != 1U || value.outputs.size() != 1U ||
-          value.segments.size() != 1U) {
+          value.operation_kind > 4U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.outputs.size() != 1U ||
+          (value.operation_kind == 0U &&
+           (value.inputs.size() != 1U || value.segments.size() != 1U))) {
         fail("deployment package contains an invalid NPU template");
+      }
+      if (value.operation_kind != 0) {
+        const bool statistic = value.operation_kind == 1;
+        const std::size_t expected_segments = statistic ? 0 : (value.operation_kind == 4 ? 2 : 1);
+        if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
+            value.columns != value.inner || panel_count != 0 ||
+            value.inputs.size() != (statistic ? 1U : 2U) ||
+            value.segments.size() != expected_segments)
+          fail("invalid integer Host kernel layout");
+        for (const auto &binding : value.inputs) {
+          if (binding.rank != 2 || binding.shape[0] != 1 ||
+              binding.shape[1] != value.inner || binding.dtype != NPU_DRV_DTYPE_INT16)
+            fail("invalid integer Host input binding");
+        }
+        const auto &output = value.outputs.front();
+        if (output.rank != 2 || output.shape[0] != 1 ||
+            output.shape[1] != (statistic ? 1U : value.inner) ||
+            output.dtype != (statistic ? NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
+          fail("invalid integer Host output binding");
+        for (const auto &segment : value.segments) {
+          if (segment.bytes != 64 || segment.offset % 64 != 0 ||
+              segment.offset > value.constant_bytes ||
+              segment.bytes > value.constant_bytes - segment.offset)
+            fail("invalid integer Host parameter segment");
+        }
       }
       value.model.abi_version = NPU_TVM_RUNTIME_ABI_VERSION;
       value.model.model_name = "qwen3_linear";
@@ -527,7 +561,10 @@ private:
       value.model.base_mul_cols = static_cast<std::uint8_t>(u32(header, 92));
       const std::uint64_t key =
           template_key(value.rows, value.inner, value.columns);
-      if (!template_by_shape_.emplace(key, templates_.size()).second) {
+      const bool inserted = value.operation_kind == 0
+          ? template_by_shape_.emplace(key, templates_.size()).second
+          : host_by_kind_width_.emplace(pair_key(value.operation_kind, value.inner), templates_.size()).second;
+      if (!inserted) {
         fail("deployment package contains a duplicate NPU template");
       }
       templates_.push_back(std::move(value));
@@ -547,6 +584,7 @@ private:
   std::array<std::uint32_t, 256> byte_token_ids_{};
   std::unordered_map<std::uint64_t, Merge> merges_;
   std::vector<TemplateView> templates_;
+  std::unordered_map<std::uint64_t, std::size_t> host_by_kind_width_;
   std::unordered_map<std::uint64_t, std::size_t> template_by_shape_;
 };
 
@@ -862,6 +900,10 @@ private:
   bool initialized_ = false;
 };
 
+void rms_norm_in_place(std::vector<float> &, std::size_t, std::size_t,
+                       const std::vector<float> &, float);
+void add_in_place(std::vector<float> &, const std::vector<float> &);
+
 class LinearEngine {
 public:
   LinearEngine(Package &package, const std::string &backend)
@@ -931,8 +973,9 @@ public:
                       template_rows, quantized, activation_scales);
       if (use_npu_) {
         const std::size_t column_block =
-            template_rows > 1 && package_.config().prefill_columns != 0
-                ? package_.config().prefill_columns : columns;
+            package_.config().prefill_columns != 0
+                ? package_.config().prefill_columns
+                : std::min<std::size_t>(columns, 4096U);
         for (std::size_t column_start = 0; column_start < columns;
              column_start += column_block) {
           TemplateView &program = package_.matrix_template(
@@ -951,7 +994,191 @@ public:
     return result;
   }
 
+  bool integer_host_ops(std::size_t width) const {
+    return use_npu_ && package_.has_host_template(1, width) &&
+           package_.has_host_template(2, width) &&
+           package_.has_host_template(3, width) && package_.has_host_template(4, width);
+  }
+
+  void rms_norm(std::vector<float> &values, std::size_t rows, std::size_t width,
+                const std::vector<float> &gamma, float epsilon) {
+    if (width == 0 || gamma.size() != width || values.size() != rows * width ||
+        !std::isfinite(epsilon) || epsilon <= 0) fail("invalid integer RMSNorm dimensions or epsilon");
+    if (!integer_host_ops(width)) {
+      rms_norm_in_place(values, rows, width, gamma, epsilon);
+      return;
+    }
+    const int limit = std::min(32767, static_cast<int>(std::sqrt(2147483647ULL / width)));
+    const auto g = quantize_host(gamma.data(), width);
+    for (std::size_t row = 0; row < rows; ++row) {
+      auto x = quantize_host(values.data() + row * width, width, limit);
+      std::int32_t squares = 0;
+      execute_host(1, width, {x.values.data()}, {}, &squares);
+      if (squares < 0) fail("integer RMS sum of squares overflow");
+      // Only the row scalar reciprocal square root remains on the Host.
+      const double inverse = 1.0 / std::sqrt(
+          static_cast<double>(squares) * x.scale * x.scale / width + epsilon);
+      const double output_scale = std::max(1e-30, x.scale * limit * g.scale * inverse);
+      const auto params = multiply_params(x.scale * inverse, g.scale, output_scale);
+      std::vector<std::int16_t> output(width);
+      execute_host(3, width, {x.values.data(), g.values.data()}, {params}, output.data());
+      for (std::size_t i = 0; i < width; ++i)
+        values[row * width + i] = static_cast<float>(output[i] * output_scale);
+    }
+  }
+
+  void residual(std::vector<float> &values, const std::vector<float> &other,
+                std::size_t width) {
+    if (!integer_host_ops(width)) {
+      add_in_place(values, other);
+      return;
+    }
+    if (values.size() != other.size() || values.size() % width != 0)
+      fail("integer residual shape mismatch");
+    for (std::size_t start = 0; start < values.size(); start += width) {
+      auto x = quantize_host(values.data() + start, width);
+      auto y = quantize_host(other.data() + start, width);
+      // An all-zero tensor may use any positive scale. Match its nonzero
+      // partner so the arbitrary zero-row scale=1 does not erase tiny values
+      // through an underflowed Q31 multiplier or a coarse output scale.
+      if (x.all_zero && !y.all_zero) x.scale = y.scale;
+      if (y.all_zero && !x.all_zero) y.scale = x.scale;
+      const double output_scale = x.scale + y.scale;
+      const double twice_max = 2 * std::max(x.scale, y.scale);
+      const auto m0 = q31(x.scale / twice_max), m1 = q31(y.scale / twice_max);
+      const auto mo = q31(twice_max / (32768.0 * output_scale));
+      QParams params{};
+      params[0] = 0x31444151; params[4] = m0.first; params[5] = m1.first;
+      params[6] = mo.first; params[7] = m0.second; params[8] = m1.second;
+      params[9] = mo.second; params[10] = 15; params[11] = -32768; params[12] = 32767;
+      std::vector<std::int16_t> output(width);
+      execute_host(2, width, {x.values.data(), y.values.data()}, {params}, output.data());
+      for (std::size_t i = 0; i < width; ++i)
+        values[start + i] = static_cast<float>(output[i] * output_scale);
+    }
+  }
+
+  void swiglu(std::vector<float> &gate, const std::vector<float> &up, std::size_t width) {
+    if (width == 0 || gate.size() != up.size() || gate.size() % width != 0)
+      fail("SwiGLU shape mismatch");
+    for (std::size_t start = 0; start < gate.size(); start += width) {
+      bool supported = integer_host_ops(width);
+      // The public QACT clips its input. Preserve the existing Host formula
+      // when that clipping would alter x * sigmoid(x) outside [-80, 80].
+      for (std::size_t i = 0; i < width; ++i)
+        supported = supported && std::isfinite(gate[start+i]) && std::abs(gate[start+i]) <= 80.0F;
+      if (!supported) {
+        for (std::size_t i = 0; i < width; ++i) {
+          const float x = gate[start+i];
+          gate[start+i] = x / (1.0F + std::exp(-std::max(-80.0F, std::min(80.0F, x)))) * up[start+i];
+        }
+        continue;
+      }
+      auto x = quantize_host(gate.data() + start, width);
+      auto y = quantize_host(up.data() + start, width);
+      const double output_scale = std::max(1e-30, x.scale * y.scale * 32767.0);
+      QParams activation{};
+      activation[0] = 0x31544151;
+      activation[1] = float_word(static_cast<float>(x.scale));
+      activation[2] = float_word(static_cast<float>(x.scale));
+      activation[5] = float_word(-80.0F); activation[6] = float_word(80.0F);
+      std::vector<std::int16_t> output(width);
+      execute_host(4, width, {x.values.data(), y.values.data()},
+                   {activation, multiply_params(x.scale, y.scale, output_scale)}, output.data());
+      for (std::size_t i = 0; i < width; ++i)
+        gate[start+i] = static_cast<float>(output[i] * output_scale);
+    }
+  }
+
 private:
+  using QParams = std::array<std::int32_t, 16>;
+  struct HostQuantized {
+    std::vector<std::int16_t> values;
+    double scale;
+    bool all_zero;
+  };
+
+  static std::int32_t float_word(float value) {
+    std::int32_t word;
+    std::memcpy(&word, &value, sizeof(word));
+    return word;
+  }
+
+  static double maximum_host_abs(const float *source, std::size_t width) {
+    double maximum = 0;
+    for (std::size_t i = 0; i < width; ++i) {
+      if (!std::isfinite(source[i])) fail("non-finite integer Host input");
+      maximum = std::max(maximum, std::abs(static_cast<double>(source[i])));
+    }
+    return maximum;
+  }
+
+  static HostQuantized quantize_host(const float *source, std::size_t width, int limit = 32767) {
+    const double maximum = maximum_host_abs(source, width);
+    HostQuantized result{std::vector<std::int16_t>(width),
+        maximum == 0 ? 1.0 : std::max(1e-30, maximum / limit), maximum == 0};
+    for (std::size_t i = 0; i < width; ++i) {
+      // Explicit nearest-even; independent of the process floating rounding mode.
+      const double scaled = source[i] / result.scale;
+      const double magnitude = std::abs(scaled), lower = std::floor(magnitude);
+      const double fraction = magnitude - lower;
+      const double rounded = lower + ((fraction > 0.5 || (fraction == 0.5 && std::fmod(lower, 2.0) != 0)) ? 1 : 0);
+      result.values[i] = static_cast<std::int16_t>(std::copysign(std::min<double>(limit, rounded), scaled));
+    }
+    return result;
+  }
+
+  static std::pair<std::int32_t, std::int32_t> q31(double value) {
+    if (!std::isfinite(value) || value < 0 || value >= 1)
+      fail("unsupported integer Host rescaling multiplier");
+    if (value == 0) return {0, 0};
+    int shift;
+    const double significand = std::frexp(value, &shift);
+    auto multiplier = static_cast<std::int64_t>(std::floor(significand * 2147483648.0 + 0.5));
+    if (multiplier == 2147483648LL) { multiplier /= 2; ++shift; }
+    if (shift < -31) return {0, 0};
+    if (shift > 0) fail("integer Host rescaling requires a positive shift");
+    return {static_cast<std::int32_t>(multiplier), shift};
+  }
+
+  static QParams multiply_params(double left_scale, double right_scale, double output_scale) {
+    QParams params{};
+    const auto multiplier = q31(left_scale * right_scale / output_scale);
+    params[0] = 0x314c4d51; params[4] = multiplier.first; params[5] = multiplier.second;
+    params[6] = -32768; params[7] = 32767;
+    return params;
+  }
+
+  void execute_host(std::uint32_t kind, std::size_t width,
+                    const std::vector<const std::int16_t *> &sources,
+                    const std::vector<QParams> &parameters, void *output) {
+    auto &program = package_.host_template(kind, width);
+    if (sources.size() != program.inputs.size() || parameters.size() != program.segments.size())
+      fail("integer Host kernel argument mismatch");
+    std::vector<std::uint8_t> constants(program.constant_bytes, 0);
+    for (const auto &patch : program.patches) {
+      if (patch.offset >= constants.size()) fail("integer Host constant patch is out of bounds");
+      constants[patch.offset] = patch.value;
+    }
+    for (std::size_t i = 0; i < parameters.size(); ++i)
+      std::memcpy(constants.data() + program.segments[i].offset, parameters[i].data(), 64);
+    std::array<std::int64_t, 2> input_shape{1, static_cast<std::int64_t>(width)};
+    std::array<std::int64_t, 2> output_shape{1, static_cast<std::int64_t>(kind == 1 ? 1 : width)};
+    std::vector<DLTensor> tensors(sources.size());
+    std::vector<DLTensor *> pointers(sources.size());
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+      tensors[i] = make_tensor(const_cast<std::int16_t *>(sources[i]), input_shape.data(), 2, 16);
+      pointers[i] = &tensors[i];
+    }
+    DLTensor out = make_tensor(output, output_shape.data(), 2, kind == 1 ? 32 : 16);
+    DLTensor *out_ptr = &out;
+    program.model.weights = constants.data();
+    const int status = npu_tvm_runtime_invoke(&program.model, pointers.data(), pointers.size(), &out_ptr, 1);
+    program.model.weights = nullptr;
+    if (status != 0) fail("integer Host kernel " + std::to_string(kind) + " failed: " + std::to_string(status) +
+                         (rtl_platform_ == nullptr ? std::string() : rtl_platform_->failure_detail()));
+  }
+
   void quantize_source(const std::vector<float> &source,
                        std::size_t source_rows, std::size_t row_start,
                        std::size_t active_rows, std::size_t inner,
@@ -1072,7 +1299,7 @@ private:
     }
     const bool direct = !program.direct_panels.empty();
     const std::size_t expected_bytes = direct
-        ? ((program.inner + 3ULL) / 4) * program.columns * 4
+        ? ((program.inner + 3ULL) / 4) * ((program.columns + 15ULL) / 16) * 64
         : ((program.inner + 15ULL) / 16) * ((program.columns + 7ULL) / 8) * 128;
     if (segment.bytes != expected_bytes) {
       fail("NPU weight segment does not match its execution layout");
@@ -1189,6 +1416,36 @@ void add_in_place(std::vector<float> &destination,
   }
 }
 
+// Causality uses absolute cache positions. Masked values never enter MAX or
+// SUM, including masked NaNs. All segments share one maximum and denominator.
+void causal_softmax_in_place(std::vector<float> &scores, std::int64_t query_position,
+                             std::size_t valid_length) {
+  if (query_position < -1 || valid_length > scores.size()) fail("invalid causal Softmax bounds");
+  const std::size_t visible = query_position < 0 ? 0 :
+      std::min<std::uint64_t>(valid_length, static_cast<std::uint64_t>(query_position) + 1);
+  std::fill(scores.begin() + visible, scores.end(), 0.0F);
+  if (visible == 0) return;
+  float maximum = kNegativeInfinity;
+  for (std::size_t start = 0; start < visible; start += 256) {
+    float partial_max = kNegativeInfinity;
+    for (std::size_t i = start; i < std::min(visible, start + 256); ++i) {
+      if (!std::isfinite(scores[i])) fail("non-finite unmasked Softmax input");
+      partial_max = std::max(partial_max, scores[i]);
+    }
+    maximum = std::max(maximum, partial_max);
+  }
+  double total = 0;
+  for (std::size_t start = 0; start < visible; start += 256) {
+    double partial_sum = 0;
+    for (std::size_t i = start; i < std::min(visible, start + 256); ++i) {
+      scores[i] = std::exp(scores[i] - maximum);
+      partial_sum += scores[i];
+    }
+    total += partial_sum;
+  }
+  for (std::size_t i = 0; i < visible; ++i) scores[i] = static_cast<float>(scores[i] / total);
+}
+
 struct LayerCache {
   std::vector<float> key;
   std::vector<float> value;
@@ -1211,17 +1468,17 @@ public:
     for (std::size_t layer = 0; layer < config.layer_count; ++layer) {
       const std::string prefix = "model.layers." + std::to_string(layer);
       std::vector<float> normalized = values;
-      rms_norm_in_place(normalized, rows, config.hidden_size,
+      linear_.rms_norm(normalized, rows, config.hidden_size,
                         weight(prefix + ".input_layernorm.weight"),
                         config.epsilon);
-      add_in_place(values, attention(normalized, rows, layer));
+      linear_.residual(values, attention(normalized, rows, layer), config.hidden_size);
       normalized = values;
-      rms_norm_in_place(normalized, rows, config.hidden_size,
+      linear_.rms_norm(normalized, rows, config.hidden_size,
                         weight(prefix + ".post_attention_layernorm.weight"),
                         config.epsilon);
-      add_in_place(values, feed_forward(normalized, rows, layer));
+      linear_.residual(values, feed_forward(normalized, rows, layer), config.hidden_size);
     }
-    rms_norm_in_place(values, rows, config.hidden_size,
+    linear_.rms_norm(values, rows, config.hidden_size,
                       weight("model.norm.weight"), config.epsilon);
     position_ += rows;
     return logits(values, rows);
@@ -1264,19 +1521,10 @@ private:
     if (norm.size() != dimension) {
       fail("attention head norm has the wrong width");
     }
+    linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
     for (std::size_t row = 0; row < rows; ++row) {
       for (std::size_t head = 0; head < heads; ++head) {
         float *vector = values.data() + (row * heads + head) * dimension;
-        double sum = 0.0;
-        for (std::size_t item = 0; item < dimension; ++item) {
-          sum += static_cast<double>(vector[item]) * vector[item];
-        }
-        const float inverse =
-            1.0F /
-            std::sqrt(static_cast<float>(sum / dimension) + config.epsilon);
-        for (std::size_t item = 0; item < dimension; ++item) {
-          vector[item] *= inverse * norm[item];
-        }
         for (std::size_t item = 0; item < dimension / 2U; ++item) {
           const double exponent = static_cast<double>(2U * item) / dimension;
           const double frequency = static_cast<double>(position_ + row) /
@@ -1323,7 +1571,6 @@ private:
         const std::size_t kv_head = head / repeats;
         const float *q =
             query.data() + (row * config.head_count + head) * dimension;
-        float maximum = kNegativeInfinity;
         for (std::size_t token = 0; token < visible; ++token) {
           const float *k = cache.key.data() +
                            (token * config.kv_head_count + kv_head) * dimension;
@@ -1332,17 +1579,12 @@ private:
             dot += q[item] * k[item];
           }
           scores[token] = dot * factor;
-          maximum = std::max(maximum, scores[token]);
         }
-        float total = 0.0F;
-        for (std::size_t token = 0; token < visible; ++token) {
-          scores[token] = std::exp(scores[token] - maximum);
-          total += scores[token];
-        }
+        causal_softmax_in_place(scores, static_cast<std::int64_t>(old_tokens + row), cache.tokens);
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
         for (std::size_t token = 0; token < visible; ++token) {
-          const float probability = scores[token] / total;
+          const float probability = scores[token];
           const float *v = cache.value.data() +
                            (token * config.kv_head_count + kv_head) * dimension;
           for (std::size_t item = 0; item < dimension; ++item) {
@@ -1361,10 +1603,7 @@ private:
         linear_.linear(source, rows, prefix + ".gate_proj.weight");
     std::vector<float> up =
         linear_.linear(source, rows, prefix + ".up_proj.weight");
-    for (std::size_t index = 0; index < gate.size(); ++index) {
-      const float clipped = std::max(-80.0F, std::min(80.0F, gate[index]));
-      gate[index] = (gate[index] / (1.0F + std::exp(-clipped))) * up[index];
-    }
+    linear_.swiglu(gate, up, package_.config().intermediate_size);
     return linear_.linear(gate, rows, prefix + ".down_proj.weight");
   }
 

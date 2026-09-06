@@ -1,0 +1,301 @@
+{
+  "date": "2026-09-05",
+  "l1_baseline_commit": "fa194fc",
+  "shape_mkn": [
+    32,
+    1024,
+    384
+  ],
+  "prefill": {
+    "column64": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 64,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 0,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/l1_vcs/qwen3_rtl_simv",
+      "runtime_invocations": 6,
+      "commands": 66,
+      "direct_commands": 48,
+      "cycles": 555373,
+      "npu_ms_100mhz": 5.55373,
+      "wall_seconds": 7.153057323012035,
+      "control_exchanges": 48204,
+      "dma_read_bytes": 786816,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 525185,
+      "matrix_busy_cycles": 25920,
+      "direct_compute_cycles": 12288,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.4740740740740741,
+      "useful_macs_over_direct_peak_cycles": 0.022125670495324764,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 12.596269615998608,
+      "simulator_child_cpu_seconds": 7.258949000000001,
+      "simulator_lifecycle_mean_cpu_cores": 0.5762776775419574
+    },
+    "column128": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 128,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 0,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/host_vcs/qwen3_rtl_simv",
+      "runtime_invocations": 3,
+      "commands": 57,
+      "direct_commands": 48,
+      "cycles": 449101,
+      "npu_ms_100mhz": 4.49101,
+      "wall_seconds": 9.928891959993052,
+      "control_exchanges": 38976,
+      "dma_read_bytes": 590016,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 420290,
+      "matrix_busy_cycles": 25920,
+      "direct_compute_cycles": 12288,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.4740740740740741,
+      "useful_macs_over_direct_peak_cycles": 0.02736132852075591,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 18.564654796995455,
+      "simulator_child_cpu_seconds": 10.149453,
+      "simulator_lifecycle_mean_cpu_cores": 0.5467084150491508,
+      "rtl_snapshot": ".work/vivado_split_round_final_20260905/rtl_snapshot"
+    },
+    "column384": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 0,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 0,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/host_vcs/qwen3_rtl_simv",
+      "runtime_invocations": 1,
+      "commands": 51,
+      "direct_commands": 48,
+      "cycles": 378276,
+      "npu_ms_100mhz": 3.78276,
+      "wall_seconds": 9.724243482007296,
+      "control_exchanges": 32826,
+      "dma_read_bytes": 458816,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 350357,
+      "matrix_busy_cycles": 25920,
+      "direct_compute_cycles": 12288,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.4740740740740741,
+      "useful_macs_over_direct_peak_cycles": 0.0324842178726644,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 15.17107673099963,
+      "simulator_child_cpu_seconds": 9.880780000000001,
+      "simulator_lifecycle_mean_cpu_cores": 0.6512906219642429,
+      "rtl_snapshot": ".work/vivado_split_round_final_20260905/rtl_snapshot"
+    }
+  },
+  "comparison": {
+    "cycles_reduction_128": 0.19135247842441028,
+    "cycles_reduction_384": 0.3188793837655054,
+    "dma_read_reduction_128": 0.25012201073694484,
+    "dma_read_reduction_384": 0.4168700178949081
+  },
+  "measurement_note": "Deterministic RTL cycles and exact integer reference. Wall samples were taken under concurrent host workloads, not isolated full-chat speed measurements.",
+  "host_kernels": {
+    "enabled_by_default": false,
+    "activation_dtype": "int16",
+    "zero_point": 0,
+    "rms_sumsq_dtype": "int32",
+    "rms_integer_limit": "min(32767,isqrt(INT32_MAX // width))",
+    "rms_host_remainder": "one reciprocal square root scalar per row; quantization and parameter preparation",
+    "softmax": "Host global masked MAX and SUM; no independent segment normalization",
+    "native_cmodel_and_vcs_max_error_over_max_abs_reference_or_one": {
+      "rmsnorm_1024": 0.000334979963,
+      "rmsnorm_3072": 0.000589627984,
+      "residual": 2.74292345e-05,
+      "swiglu": 3.38086187e-05
+    },
+    "full_model_quality_validated": false,
+    "swiglu_3072_intermediate": {
+      "bytes": 6144,
+      "ddr_region": null,
+      "separate_kernel_intermediate_dma_bytes_avoided": 12288
+    },
+    "residual_contract": "Independent INT16 symmetric input scales, sum as output scale, zero points 0; QADD; a sole all-zero input uses its partner scale to preserve tiny nonzero residuals",
+    "representative_rtl_cycles": {
+      "baseline": 2544319,
+      "initial_shared_q31_candidate": 2786095,
+      "final": 2512119,
+      "reduction": 0.012655645773977264,
+      "workload": "1024 and 3072 widths, RMSNorm, Residual, SwiGLU, zero and outlier RMSNorm, activation Host fallback",
+      "note": "Not a per-instruction latency guarantee or full-chat timing comparison",
+      "final_log": ".work/qwen_host_optimization/native_host_split_round_final.log",
+      "vector_add_candidate": 2520899,
+      "rtl_snapshot": ".work/vivado_split_round_final_20260905/rtl_snapshot"
+    },
+    "input_cache": {
+      "streams": 3,
+      "bytes_per_stream": 8,
+      "lookup": "parallel registered source word comparisons",
+      "hit_response": "request handshake cycle",
+      "external_write_invalidation": "Host/DMA/Scalar/Vector upstream, L1 FIFO head/tail and RAM commit, Direct panel write activity",
+      "pending_fill_poisoned_on_external_write": true,
+      "accepted_response_stable_under_backpressure": true
+    },
+    "full_model_smoke": {
+      "package_bytes": 915180352,
+      "prompt": "\u4f60\u597d",
+      "max_context_tokens": 16,
+      "max_new_tokens": 1,
+      "backends": [
+        "cmodel",
+        "cpu"
+      ],
+      "outputs": [
+        "\u4f60\u597d",
+        "\u4f60\u597d"
+      ],
+      "passed": true,
+      "quality_evaluation": false,
+      "full_rtl_chat_measured": false,
+      "final_cmodel_log": ".work/qwen_host_optimization/chat_qadd_cmodel_final.log",
+      "prefill_column_block": 256,
+      "integer_host_ops": true,
+      "package": ".work/qwen3_int8/qwen3_auto256.npu"
+    }
+  },
+  "residency_assessment": {
+    "within_call_A": "wider logical N reuses the same loaded A across more 16-column tiles",
+    "within_call_B": "one constant load; B reused across M tiles",
+    "cross_call_weights": "not implemented; runtime resets, allocates/frees arenas and generated commands reload constants",
+    "required_session_contract": [
+      "persistent arena ownership",
+      "stable L1 layout and tensor identity",
+      "reset/error invalidation",
+      "DMA/Host overwrite invalidation",
+      "dependency completion before reuse"
+    ],
+    "cross_operator_intermediate": "SiLU -> Mul fused into one compiled invocation; RMS statistic and scaling still use separate invocations"
+  },
+  "validation": {
+    "compiler_tests": 248,
+    "compiler_skipped": 39,
+    "cmodel_tests": 43,
+    "q31_rtl_golden_values": 256,
+    "host_kernel_tests": 4,
+    "residual_scale_edge_scenarios": 5,
+    "top_lint_warnings": 0,
+    "wide_direct_cmodel_tests": 1,
+    "tvm_relax_direct_e2e_tests": 1,
+    "tvm_aot_tests": 42,
+    "tvm_aot_skipped": 1,
+    "qwen_rtl_sim_tests": 4
+  },
+  "current_reconfigurable_array_prefill": {
+    "date": "2026-09-06",
+    "shape_mkn": [
+      32,
+      1024,
+      384
+    ],
+    "int8_peak_macs_per_cycle": 64,
+    "column128": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 128,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 2,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/qwen3_int8/qwen3_rtl_simv_fgp",
+      "runtime_invocations": 3,
+      "commands": 57,
+      "direct_commands": 48,
+      "cycles": 620635,
+      "npu_ms_100mhz": 6.20635,
+      "wall_seconds": 24.489270035002846,
+      "control_exchanges": 53892,
+      "dma_read_bytes": 590016,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 420289,
+      "matrix_busy_cycles": 197472,
+      "direct_compute_cycles": 196608,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.9956246961594555,
+      "useful_macs_over_direct_peak_cycles": 0.3167852280325795,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 34.47697697399417,
+      "simulator_child_cpu_seconds": 23.779175000000006,
+      "simulator_lifecycle_mean_cpu_cores": 0.6897117174146832
+    },
+    "column256": {
+      "shape_mkn": [
+        32,
+        1024,
+        384
+      ],
+      "column_block": 256,
+      "direct_enabled": true,
+      "batch_control": true,
+      "fgp_worker_threads": 2,
+      "simulator": "/media/proj_tmp/Transformer_NPU/.work/qwen3_int8/qwen3_rtl_simv_fgp",
+      "runtime_invocations": 2,
+      "commands": 54,
+      "direct_commands": 48,
+      "cycles": 585234,
+      "npu_ms_100mhz": 5.85234,
+      "wall_seconds": 18.74600479201763,
+      "control_exchanges": 50818,
+      "dma_read_bytes": 524416,
+      "dma_write_bytes": 49152,
+      "dma_busy_cycles": 385323,
+      "matrix_busy_cycles": 197472,
+      "direct_compute_cycles": 196608,
+      "scalar_issue_cycles": 0,
+      "direct_multiply_slot_utilization": 1.0,
+      "direct_compute_over_matrix_busy": 0.9956246961594555,
+      "useful_macs_over_direct_peak_cycles": 0.335947672213166,
+      "integer_reference_match": true,
+      "simulator_lifecycle_wall_seconds": 25.81316182098817,
+      "simulator_child_cpu_seconds": 19.104176,
+      "simulator_lifecycle_mean_cpu_cores": 0.7400943802423604
+    },
+    "comparison_256_vs_128": {
+      "runtime_invocation_reduction": 1,
+      "cycle_reduction": 0.05703996713043898,
+      "dma_read_reduction": 0.11118342553422281,
+      "control_exchange_reduction": 0.05704000593780153,
+      "direct_slot_utilization_preserved": 1.0
+    },
+    "measurement_note": "Both column blocks use the same rebuilt two-worker FGP RTL simulator and current 16-PE reconfigurable array. Earlier prefill entries used an older array/counter snapshot and their absolute cycles are not a valid baseline for this comparison.",
+    "l1_capacity_planning": {
+      "l1_bytes": 1048576,
+      "selected_columns": 256,
+      "worst_shape_mkn": [
+        32,
+        3072,
+        256
+      ],
+      "selected_working_set_bytes": 1019968,
+      "free_bytes": 28608,
+      "next_candidate_columns": 272,
+      "next_candidate_working_set_bytes": 1071168,
+      "direct_only_row_major_io_l1_copies_removed": true
+    }
+  }
+}
