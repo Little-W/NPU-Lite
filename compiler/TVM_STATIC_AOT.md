@@ -102,7 +102,7 @@ conda run -n tf_2_18 env \
 
 静态 AOT 默认把可支持的 FP32 调用转换为 INT8 QDQ 图。编译器自动读取与输入同目录的 `<Relax 文件主名>.calibration.json`，也可使用 `--calibration-profile` 指定文件。校准文件的 `tensors` 对象必须按 Relax 张量名称给出 `min`、`max`，或直接给出 `scale`、`zero_point`。常量由编译器依据其数值范围转换；运行时张量缺少校准记录时停止导出。已有 QDQ 图保持原有参数，不会再次转换。`--preserve-float` 仅用于明确要求保留 CPU 浮点计算的对照构建。
 
-逐元素 Complex 工作若超过单条指令的行列上限，后端会生成串行依赖的多条硬件任务。Softmax、LayerNorm 和 RMSNorm 的归约长度超过 256 时不能直接分段，必须留在 CPU，直至存在数学等价的多阶段归约程序。
+逐元素 Complex 工作若超过单条指令的行列上限，后端会生成串行依赖的多条硬件任务。传统模型 lowering 已能为带静态量化参数的无 mask Softmax 和 RMSNorm 生成数学等价的多阶段归约程序，最大宽度为 4096；Softmax 使用全局 MAX、全局指数和、输出重放三阶段，RMSNorm 使用全局平方和、输出重放两阶段。同一分片事务在 Complex 准入顺序中保持连续。宽 LayerNorm 仍需要专用的分片 gamma/beta 参数布局，暂不由高层接口生成。
 
 `compiler.tests.test_tvm_mixed_host_cmodel_e2e` 检查“INT8 MatMul 在 NPU 执行、INT32 Add 在 TVM 侧执行，并由另一个 NPU 子图执行饱和 INT8 Add”的完整 CModel 调用，包含连续子图调用、驱动提交、响应、Cache 同步和数值结果检查。TVM 构建关闭 LLVM 时，该用例选择 TVM 的 `c` 目标；启用 LLVM 时自动使用 `llvm` 目标。
 

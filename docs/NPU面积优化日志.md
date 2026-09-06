@@ -363,3 +363,5 @@ CModel、Driver 和传统汇编器同步实现相同 ABI。CModel 按 RTL 规则
 公开 opcode 39 映射为内部 `0x8a` 的 `COMPLEX_FP32_SUM`。硬件每拍读取一个含两个 binary32 的 64-bit beat，先做 lane 内求和，再用八路轮转部分和隐藏五级反馈延迟，扫描完成后复用同一加法流水执行 8→4→2→1 归并。奇数长度的最后一个高 lane 由硬件屏蔽。`REDUCE0_PARTIAL/FINAL` 可让编译器把一行最多 4096 个元素静态拆成多条命令，部分和留在 CME，只在 FINAL 写回；CPU 不读取或合并浮点中间值。256 元素独立门禁观测到 128 个必要读取连续占用 128 拍，并覆盖单条、分片、孤立 FINAL、非零奇数填充、生产 Complex 路由和完整 cmd128 解码。
 
 传统编译器、汇编器、CModel、Driver、RTL 与文档已经使用同一 opcode、位域、分片和 raw binary32 容器语义。95 项编译器测试、43 组 CModel 测试、Driver 回归、Complex 回归、完整 Control 回归以及全核 Verilator lint 通过。本项属于功能和吞吐结构更新，尚未执行 Vivado 面积与 100 MHz 配对综合，不计入面积最优记录。
+
+随后高层编译器开始实际使用已有的 Complex 分片 ABI。带编译期量化参数的无 mask Softmax 在宽度 257～4096 时生成 `REDUCE0(MAX) → REDUCE1(EXP-SUM) → OUTPUT`，RMSNorm 生成 `REDUCE0(SUMSQ) → OUTPUT`；每阶段按最多 256 个元素切片，并按行串联。准入调度把同一 `complex_slice_group` 视为连续事务，防止其他 Matrix 消费者对应的 Complex 指令插入有状态分片之间，同时不阻止 Matrix、DMA 等不同引擎运行。高层 `RoPE` 也已接入 INT16/Q1.15 静态系数路径，超过 32 行时同步偏移输入、系数和输出。编译器与汇编器共 99 项回归通过。本项只更新功能与静态调度，未运行 Vivado 综合，不计入面积结果。

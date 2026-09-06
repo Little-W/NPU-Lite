@@ -461,6 +461,35 @@ class TaskDependencyReductionTests(unittest.TestCase):
             ["matrix_0", "complex_0", "matrix_1", "complex_1"],
         )
 
+    def test_complex_slice_group_is_atomic_in_admission_order(self) -> None:
+        producer = replace(self.task("producer"), engine="matrix")
+        slice0 = replace(
+            self.task("slice0", extra_after=("producer",)),
+            engine="complex",
+            planning={"complex_slice_group": "wide_norm"},
+        )
+        slice1 = replace(
+            self.task("slice1", extra_after=("slice0",)),
+            engine="complex",
+            planning={"complex_slice_group": "wide_norm"},
+        )
+        other_matrix = replace(self.task("other_matrix"), engine="matrix")
+        other_complex = replace(
+            self.task("other_complex", extra_after=("other_matrix",)),
+            engine="complex",
+        )
+        tasks = [producer, slice0, slice1, other_matrix, other_complex]
+        dependencies = {
+            task.name: task.extra_after
+            for task in tasks
+        }
+
+        ordered = compiler.schedule_parallel_admission(tasks, dependencies)
+
+        names = [task.name for task in ordered]
+        self.assertEqual(names[:3], ["producer", "slice0", "slice1"])
+        self.assertEqual(names[3:], ["other_matrix", "other_complex"])
+
 
 class EndToEndCompilerTests(unittest.TestCase):
     def test_default_target_matches_l1_and_array_hardware_defaults(
@@ -1970,11 +1999,188 @@ class EndToEndCompilerTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(
             compiler.ModelCompileError,
-            "feature axis would change the operation result",
+            "requires compile-time quantization parameters",
         ):
             compiler.compile_model_document(
                 document, compiler.TargetConfig()
             )
+
+    def test_wide_quantized_softmax_uses_static_three_phase_slices(self) -> None:
+        width = 600
+        document = {
+            "schema_version": 1,
+            "model": {"name": "wide_quantized_softmax"},
+            "inputs": [
+                {"name": "x", "shape": [1, width], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "qparams",
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": [
+                        0x314D5351,
+                        0x3F800000,
+                        0x3C000000,
+                        0,
+                        0,
+                    ] + [0] * 11,
+                }
+            ],
+            "operators": [
+                {
+                    "name": "softmax",
+                    "type": "Softmax",
+                    "inputs": ["x"],
+                    "outputs": ["y"],
+                    "attributes": {"quant_params": "qparams"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        slices = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x81
+        ]
+        self.assertEqual(len(slices), 9)
+        self.assertEqual(
+            [(operation.payload >> 1) & 0x7 for operation in slices],
+            [1, 1, 2, 3, 3, 4, 5, 5, 6],
+        )
+        self.assertEqual(
+            [((operation.payload >> 19) & 0xFF) + 1 for operation in slices],
+            [256, 256, 88] * 3,
+        )
+        for previous, current in zip(slices, slices[1:]):
+            self.assertIn(previous.signal_event, current.wait_events)
+        self.assertEqual(
+            [
+                operation.planning["complex_slice_phase"]
+                for operation in result.tasks
+                if operation.opcode == "SOFTMAX"
+            ],
+            ["reduce0"] * 3 + ["reduce1"] * 3 + ["output"] * 3,
+        )
+
+    def test_wide_quantized_rmsnorm_uses_static_two_phase_slices(self) -> None:
+        width = 1024
+        document = {
+            "schema_version": 1,
+            "model": {"name": "wide_quantized_rmsnorm"},
+            "inputs": [
+                {"name": "x", "shape": [1, width], "dtype": "int16"}
+            ],
+            "constants": [
+                {
+                    "name": "gamma",
+                    "shape": [width],
+                    "dtype": "int16",
+                    "data": [1] * width,
+                },
+                {
+                    "name": "qparams",
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": [
+                        0x314D4E51,
+                        0x3F800000,
+                        0x3F800000,
+                        0,
+                        0x3E800000,
+                        0x358637BD,
+                    ] + [0] * 10,
+                },
+            ],
+            "operators": [
+                {
+                    "name": "norm",
+                    "type": "RMSNorm",
+                    "inputs": ["x", "gamma"],
+                    "outputs": ["y"],
+                    "attributes": {
+                        "epsilon": 1.0e-6,
+                        "quant_params": "qparams",
+                    },
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        slices = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x82
+        ]
+        self.assertEqual(len(slices), 8)
+        self.assertEqual(
+            [(operation.payload >> 1) & 0x7 for operation in slices],
+            [1, 1, 1, 2, 5, 5, 5, 6],
+        )
+        self.assertEqual(
+            [((operation.payload >> 19) & 0xFF) + 1 for operation in slices],
+            [256] * 8,
+        )
+        source_base = result.tensors["x"].l1_addr
+        gamma_base = result.tensors["gamma"].l1_addr
+        self.assertEqual(
+            [((operation.payload >> 64) & 0xFFFF) << 4 for operation in slices],
+            [source_base + offset for offset in (0, 512, 1024, 1536)] * 2,
+        )
+        self.assertEqual(
+            [((operation.payload >> 48) & 0xFFFF) << 4 for operation in slices],
+            [gamma_base + offset for offset in (0, 512, 1024, 1536)] * 2,
+        )
+
+    def test_rope_high_level_operator_splits_rows_and_offsets_coefficients(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "rope_rows"},
+            "inputs": [
+                {"name": "x", "shape": [40, 128], "dtype": "int16"}
+            ],
+            "constants": [
+                {
+                    "name": "coefficients",
+                    "shape": [40, 128],
+                    "dtype": "int16",
+                    "data": [0] * (40 * 128),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "rope",
+                    "type": "RoPE",
+                    "inputs": ["x", "coefficients"],
+                    "outputs": ["y"],
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        operations = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x83
+        ]
+        self.assertEqual(len(operations), 2)
+        source_base = result.tensors["x"].l1_addr
+        coefficient_base = result.tensors["coefficients"].l1_addr
+        self.assertEqual(
+            [((item.payload >> 64) & 0xFFFF) << 4 for item in operations],
+            [source_base, source_base + 32 * 128 * 2],
+        )
+        self.assertEqual(
+            [((item.payload >> 48) & 0xFFFF) << 4 for item in operations],
+            [coefficient_base, coefficient_base + 32 * 128 * 2],
+        )
 
     def test_attention_48_tokens_splits_complex_rows(self) -> None:
         result = compiler.compile_model_document(

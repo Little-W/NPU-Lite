@@ -808,6 +808,25 @@ def infer_graph(
                 raise fail(location, f"{operator.op_type} supports the last axis")
             output_dtype = source.dtype
             output_shapes = [source.shape]
+        elif kind == "rope":
+            require_count(operator, 2)
+            source, coefficients = inputs
+            if source.dtype != "int16" or coefficients.dtype != "int16":
+                raise fail(location, "RoPE input and coefficients must use INT16")
+            if source.shape != coefficients.shape:
+                raise fail(
+                    location,
+                    "RoPE coefficients must have the same shape as the input",
+                )
+            if len(source.shape) < 2 or source.shape[-1] % 2:
+                raise fail(
+                    location,
+                    "RoPE requires an even last dimension and rank at least 2",
+                )
+            if source.shape[-1] > 256:
+                raise fail(location, "RoPE head width must not exceed 256")
+            output_dtype = "int16"
+            output_shapes = [source.shape]
         elif kind in ("layernorm", "rmsnorm"):
             require_count(operator, 3 if kind == "layernorm" else 2)
             source, gamma = inputs[:2]
@@ -5537,6 +5556,37 @@ def lower_simple_operator(
             )
         ]
 
+    if kind == "rope":
+        source, coefficients = sources
+        rows, length = vector_dimensions(source.shape)
+        row_stride = logical_tensor_bytes((length,), source.dtype)
+        return [
+            VirtualTask(
+                name=operator.name,
+                engine="complex",
+                opcode="ROPE",
+                reads=(source.name, coefficients.name),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {
+                        "src0": source.name,
+                        "src1": coefficients.name,
+                        "dst": destination.name,
+                    },
+                    "complex": {
+                        "rows": rows,
+                        "length": length,
+                        "valid_length": length,
+                        "function": "rope",
+                        "src0_row_stride_bytes": row_stride,
+                        "src1_row_stride_bytes": row_stride,
+                        "dst_row_stride_bytes": row_stride,
+                    },
+                },
+                high_level_node=operator.name,
+            )
+        ]
+
     if kind == "reshape":
         source = sources[0]
         return [
@@ -6056,8 +6106,17 @@ def schedule_parallel_admission(
     previous_name: str | None = None
     previous_engine: str | None = None
     while ready:
-        def priority(name: str) -> tuple[int, int, int]:
+        def priority(name: str) -> tuple[int, int, int, int]:
             task = by_name[name]
+            previous_group = (
+                by_name[previous_name].planning.get("complex_slice_group")
+                if previous_name is not None
+                else None
+            )
+            same_atomic_group = (
+                previous_group is not None
+                and task.planning.get("complex_slice_group") == previous_group
+            )
             direct_cross_engine = (
                 previous_name is not None
                 and previous_name in dependencies[name]
@@ -6065,6 +6124,7 @@ def schedule_parallel_admission(
             )
             different_engine = task.engine != previous_engine
             return (
+                0 if same_atomic_group else 1,
                 0 if direct_cross_engine else 1,
                 0 if different_engine else 1,
                 original_index[name],
@@ -6475,7 +6535,7 @@ def expand_inline_complex_task(
     task: VirtualTask,
     tensors: Mapping[str, TensorInfo],
 ) -> list[VirtualTask]:
-    """Split Complex work only where each chunk is mathematically independent."""
+    """Split Complex work into independent chunks or a staged reduction."""
 
     fields = dict(
         as_object(
@@ -6487,11 +6547,14 @@ def expand_inline_complex_task(
     length = parse_int(fields.get("length"), f"task {task.name}.length", 1)
     if rows <= 32 and length <= 256:
         return [task]
+    staged_reduction = length > 256 and task.opcode in ("SOFTMAX", "NORM")
     if length > 256 and task.opcode not in (
         "ACT",
         "ADD_RESCALE",
         "MUL_RESCALE",
         "REQUANTIZE",
+        "SOFTMAX",
+        "NORM",
     ):
         raise fail(
             f"task {task.name}.length",
@@ -6501,6 +6564,33 @@ def expand_inline_complex_task(
     common = dict(
         as_object(task.descriptor.get("common", {}), f"task {task.name}.common")
     )
+    if staged_reduction:
+        if length > 4096:
+            raise fail(
+                f"task {task.name}.length",
+                f"{task.opcode} staged reduction supports at most 4096 elements",
+            )
+        if "quant_params" not in common:
+            raise fail(
+                f"task {task.name}.quant_params",
+                f"wide {task.opcode} requires compile-time quantization parameters",
+            )
+        if task.opcode == "SOFTMAX" and (
+            str(fields.get("mask_mode", "none")).lower() != "none"
+            or "aux0" in common
+        ):
+            raise fail(
+                f"task {task.name}.mask_mode",
+                "staged quantized Softmax currently requires an unmasked input",
+            )
+        if task.opcode == "NORM" and (
+            str(fields.get("function", "layernorm")).lower() == "layernorm"
+        ):
+            raise fail(
+                f"task {task.name}.function",
+                "wide LayerNorm requires a sliced gamma/beta parameter layout; "
+                "use RMSNorm or keep the width at 256 or less",
+            )
     if length > 256:
         row_ranges = [(row, 1) for row in range(rows)]
         feature_ranges = [
@@ -6515,6 +6605,156 @@ def expand_inline_complex_task(
         feature_ranges = [(0, length)]
 
     result: list[VirtualTask] = []
+    if staged_reduction:
+        phases = (
+            ("reduce0", "reduce1", "output")
+            if task.opcode == "SOFTMAX"
+            else ("reduce0", "output")
+        )
+        source_name = task.reads[0]
+        destination_name = task.writes[0]
+        source_dtype = tensors[source_name].dtype
+        destination_dtype = tensors[destination_name].dtype
+        base_read_offset = next(
+            (
+                span_offset
+                for span_name, span_offset, _span_bytes in task.read_spans
+                if span_name == source_name
+            ),
+            0,
+        )
+        base_write_offset = next(
+            (
+                span_offset
+                for span_name, span_offset, _span_bytes in task.write_spans
+                if span_name == destination_name
+            ),
+            0,
+        )
+        feature_ranges = [
+            (feature, min(256, length - feature))
+            for feature in range(0, length, 256)
+        ]
+        previous_slice_name: str | None = None
+        for row_start in range(rows):
+            row_byte_offset = element_byte_offset(
+                row_start * length, source_dtype
+            )
+            if row_byte_offset % 16:
+                raise fail(
+                    f"task {task.name}.length",
+                    "each staged reduction row must begin on a 16-byte boundary",
+                )
+            for phase in phases:
+                for feature_index, (feature_start, feature_count) in enumerate(
+                    feature_ranges
+                ):
+                    phase_final = feature_index == len(feature_ranges) - 1
+                    slice_role = (
+                        f"{phase}_{'final' if phase_final else 'partial'}"
+                    )
+                    source_offset = row_start * length + feature_start
+                    chunk_common = dict(common)
+                    for key in ("src0", "dst"):
+                        if key in common:
+                            chunk_common[key] = _offset_inline_reference(
+                                common[key],
+                                tensors,
+                                element_offset=source_offset,
+                                alignment=16,
+                                location=f"task {task.name}.{key}",
+                            )
+                    if task.opcode == "NORM" and "src1" in common:
+                        chunk_common["src1"] = _offset_inline_reference(
+                            common["src1"],
+                            tensors,
+                            element_offset=feature_start,
+                            alignment=16,
+                            location=f"task {task.name}.src1",
+                        )
+                    chunk_fields = dict(fields)
+                    chunk_fields.update(
+                        {
+                            "rows": 1,
+                            "length": feature_count,
+                            "valid_length": feature_count,
+                            "slice_role": slice_role,
+                            "src0_row_stride_bytes": logical_tensor_bytes(
+                                (feature_count,), source_dtype
+                            ),
+                            "dst_row_stride_bytes": logical_tensor_bytes(
+                                (feature_count,), destination_dtype
+                            ),
+                            "scratch_request_elems": feature_count,
+                        }
+                    )
+                    if task.opcode == "NORM":
+                        chunk_fields["src1_row_stride_bytes"] = 0
+                        chunk_fields["src2_row_stride_bytes"] = 0
+                    name = (
+                        f"{task.name}__row_{row_start}__{phase}"
+                        f"_{feature_start}_{feature_count}"
+                    )
+                    is_last = (
+                        row_start == rows - 1
+                        and phase == phases[-1]
+                        and phase_final
+                    )
+                    dependencies = (
+                        task.extra_after
+                        if previous_slice_name is None
+                        else (previous_slice_name,)
+                    )
+                    output_phase = phase == "output"
+                    read_span = (
+                        source_name,
+                        base_read_offset
+                        + element_byte_offset(source_offset, source_dtype),
+                        logical_tensor_bytes((feature_count,), source_dtype),
+                    )
+                    writes: tuple[str, ...] = ()
+                    write_spans: tuple[tuple[str, int, int], ...] = ()
+                    if output_phase:
+                        writes = task.writes
+                        write_spans = ((
+                            destination_name,
+                            base_write_offset
+                            + element_byte_offset(
+                                source_offset, destination_dtype
+                            ),
+                            logical_tensor_bytes(
+                                (feature_count,), destination_dtype
+                            ),
+                        ),)
+                    result.append(
+                        VirtualTask(
+                            name=name,
+                            engine="complex",
+                            opcode=task.opcode,
+                            reads=task.reads,
+                            writes=writes,
+                            descriptor={
+                                "common": chunk_common,
+                                "complex": chunk_fields,
+                            },
+                            flags=task.flags if is_last else {},
+                            planning={
+                                **task.planning,
+                                "complex_slice_group": task.name,
+                                "complex_slice_phase": phase,
+                                "complex_slice_role": slice_role,
+                                "logical_row": row_start,
+                                "logical_length": length,
+                            },
+                            extra_after=dependencies,
+                            high_level_node=task.high_level_node,
+                            read_spans=(read_span,),
+                            write_spans=write_spans,
+                        )
+                    )
+                    previous_slice_name = name
+        return result
+
     for row_start, row_count in row_ranges:
         for feature_start, feature_count in feature_ranges:
             chunk_common = dict(common)
@@ -6542,6 +6782,14 @@ def expand_inline_complex_task(
                     common["src1"],
                     tensors,
                     element_offset=source1_offset,
+                    alignment=16,
+                    location=f"task {task.name}.src1",
+                )
+            elif task.opcode == "ROPE" and "src1" in common:
+                chunk_common["src1"] = _offset_inline_reference(
+                    common["src1"],
+                    tensors,
+                    element_offset=source_offset,
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
