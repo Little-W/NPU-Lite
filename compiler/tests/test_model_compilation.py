@@ -533,6 +533,33 @@ class TaskDependencyReductionTests(unittest.TestCase):
             ["load0", "matrix0", "load1", "matrix1", "store0"],
         )
 
+    def test_wide_dependency_join_releases_events_during_admission(self) -> None:
+        producers = [self.task(f"producer_{index}") for index in range(300)]
+        consumer = self.task(
+            "consumer",
+            extra_after=tuple(task.name for task in producers),
+        )
+
+        low_ir, scheduled = compiler.build_low_ir(
+            {},
+            [*producers, consumer],
+            compiler.TargetConfig(),
+            tasks_are_inline=True,
+        )
+
+        names = [task.name for task in scheduled]
+        self.assertEqual(
+            sum(name.startswith("__event_join_") for name in names),
+            298,
+        )
+        self.assertLess(names.index("__event_join_0"), names.index("producer_2"))
+        consumer_operation = next(
+            operation
+            for operation in low_ir["operations"]
+            if operation["name"] == "consumer"
+        )
+        self.assertEqual(len(consumer_operation["wait_events"]), 2)
+
 
 class EndToEndCompilerTests(unittest.TestCase):
     def test_packed_int4_matrix_staging_uses_dma_byte_views(self) -> None:

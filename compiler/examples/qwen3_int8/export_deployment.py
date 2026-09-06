@@ -584,25 +584,6 @@ def export_package(args: argparse.Namespace) -> None:
             flags = 1 if token_id in special_ids else 0
             vocab_offsets.append(struct.pack("<QII", offset, len(token), flags))
 
-        if getattr(args, "integer_host_ops", False):
-            writer.pad()
-            rope_offset = writer.tell()
-            rope_values = rope_coefficients(
-                getattr(args, "rope_positions", 4096),
-                config.head_dim,
-                config.rope_theta,
-            )
-            writer.stream.write(rope_values.tobytes())
-            tensor_records.append(
-                tensor_record(
-                    "rope.coefficients",
-                    TENSOR_INT16,
-                    rope_values.shape,
-                    rope_offset,
-                    rope_values.nbytes,
-                )
-            )
-
         with QwenCheckpoint(model_dir) as checkpoint:
             writer.pad()
             embedding_offset = writer.tell()
@@ -727,6 +708,28 @@ def export_package(args: argparse.Namespace) -> None:
                         scale_values.nbytes,
                     )
                 )
+
+        # Keep all historical model tensor indices stable for small bare-metal
+        # parsers. New compiler-owned tables are appended after checkpoint
+        # tensors and are discovered by name by feature-aware runtimes.
+        if getattr(args, "integer_host_ops", False):
+            writer.pad()
+            rope_offset = writer.tell()
+            rope_values = rope_coefficients(
+                getattr(args, "rope_positions", 4096),
+                config.head_dim,
+                config.rope_theta,
+            )
+            writer.stream.write(rope_values.tobytes())
+            tensor_records.append(
+                tensor_record(
+                    "rope.coefficients",
+                    TENSOR_INT16,
+                    rope_values.shape,
+                    rope_offset,
+                    rope_values.nbytes,
+                )
+            )
 
         if len(tensor_records) != tensor_count:
             raise QwenInt8Error("deployment tensor count changed while exporting")

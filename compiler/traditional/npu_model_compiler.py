@@ -6305,15 +6305,36 @@ def expand_dependency_joins(
     tasks: Sequence[VirtualTask],
     dependencies: Mapping[str, tuple[str, ...]],
 ) -> tuple[list[VirtualTask], dict[str, tuple[str, ...]]]:
+    """Reduce wide wait sets while producers are still being admitted.
+
+    A join emitted only immediately before its final consumer keeps every
+    producer event live until that point. Large Matrix tiles can have more
+    than 255 independent producers, so a late left-fold exhausts the public
+    event ID space even though every EVENT_JOIN consumes two events. Anchor
+    each fold node immediately after its newest input instead. The running
+    aggregate then replaces old producer events throughout the remaining
+    admission stream.
+    """
+
     expanded: list[VirtualTask] = []
     result_dependencies: dict[str, tuple[str, ...]] = {}
     used_names = {task.name for task in tasks}
+    task_position = {task.name: index for index, task in enumerate(tasks)}
+    joins_after: dict[int, list[VirtualTask]] = {}
+    ready_position = dict(task_position)
     join_index = 0
+
     for task in tasks:
-        values = list(dependencies[task.name])
-        while len(values) > 2:
-            first = values.pop(0)
-            second = values.pop(0)
+        values = sorted(
+            dependencies[task.name],
+            key=lambda name: task_position[name],
+        )
+        if len(values) <= 2:
+            result_dependencies[task.name] = tuple(values)
+            continue
+
+        aggregate = values[0]
+        for current in values[1:-1]:
             while True:
                 join_name = f"__event_join_{join_index}"
                 join_index += 1
@@ -6329,11 +6350,16 @@ def expand_dependency_joins(
                 descriptor={},
                 high_level_node="__scheduler",
             )
-            expanded.append(join)
-            result_dependencies[join_name] = (first, second)
-            values.insert(0, join_name)
+            anchor = max(ready_position[aggregate], task_position[current])
+            joins_after.setdefault(anchor, []).append(join)
+            result_dependencies[join_name] = (aggregate, current)
+            ready_position[join_name] = anchor
+            aggregate = join_name
+        result_dependencies[task.name] = (aggregate, values[-1])
+
+    for index, task in enumerate(tasks):
         expanded.append(task)
-        result_dependencies[task.name] = tuple(values)
+        expanded.extend(joins_after.get(index, ()))
     return expanded, result_dependencies
 
 

@@ -409,3 +409,13 @@ Qwen 部署导出器新增 operation kind 7 的 RoPE 模板和 `rope.coefficient
 部署包新增 operation kind 8，把 Attention head 的 RMSNorm 与 RoPE 编译为同一个静态 NPU 程序。RMSNorm 的结果张量 `normalized` 只分配 L1BUF 地址，不出现在 Runtime 输出绑定中；RoPE 通过 RAW Event 直接等待 RMSNorm 写回可见。Runtime 对每个 head 只调用一次程序，删除了两个独立程序之间的反量化、Host 暂存和第二次量化。为容纳 RoPE 两路蝶形叠加，RMSNorm 输出 scale 在原有 `gamma_scale×sqrt(head_dim)` 上预留固定 `sqrt(2)` 余量。
 
 宽度 128 的组合模板实际生成一条 RMSNorm 和一条 RoPE Complex 指令，后者直接等待前者事件。原生 C++/CModel 以两行、每行两头、起始 position 3 做整条组合数值比较，最大归一化误差为 `0.000351524`，低于 0.002 门限；独立 RoPE、Softmax、宽 RMSNorm、残差和 SwiGLU 回归同时通过。该优化减少了 Host 边界和一次量化，但当前仍按 head 分别提交；Matrix 输出也仍因逐 K-group 动态 activation/weight scale 的 FP32 合并而返回 Host，尚不能把 Qwen 的 Matrix→RMSNorm 直接连成同一模板。下一步需以校准所得固定 activation scale 替换动态扫描，并把跨 K-group 缩放累加放入 NPU，才能安全接通这一级流水。本项未运行 Vivado 综合，不计入面积或时序结果。
+
+### 2026-09-07：大规模指令图的流式事件归约
+
+大规模 Qwen Matrix 模板暴露出事件 JOIN 的准入位置问题：旧实现虽然把一个消费者的宽依赖集合归约到两个等待事件，却把全部 JOIN 放在最终消费者之前。300 个生产任务因此会同时占住超过 8-bit 公共事件编号空间，完整 Qwen3-0.6B INT4 部署包在编译阶段报出“超过 255 个依赖事件同时存活”。
+
+编译器现在按生产任务顺序构造滚动 JOIN，并在新输入事件出现后立即插入对应 JOIN。每条 JOIN 消费旧的聚合事件和当前生产者事件，再用一个新事件代表累计依赖；较早的事件可在后续任务进入 Task Table 前回收。最终消费者仍只等待两个事件，依赖语义和确定性顺序不变。新增 300 生产者门禁实际生成 298 条 JOIN，第一条 JOIN 位于第三个生产任务之前；模型编译、流水和 CModel 共 71 项测试通过。
+
+修复后使用本地 Qwen3-0.6B checkpoint 成功导出 `linear_bits=4`、`quant_group_size=32` 的完整包，大小为 822,304,448 byte，SHA-256 为 `7ce12e1aab3345e23792c6c8ab1958508042a90b57b06e78431d5948d17ab5e3`。包内有 583 个张量和 56 个静态指令模板：30 个 Matrix 模板，以及 statistic、residual、SwiGLU、RMSNorm、因果 Softmax、RoPE 和 RMSNorm→RoPE 共 26 个 Complex/组合模板。编译器自有的 RoPE 系数表追加在历史 checkpoint 张量之后，保持裸机小型解析器依赖的旧张量索引稳定。
+
+流水执行门禁继续观测到 Matrix MAC 的 290 个活跃周期中有 162 拍与 Complex 同时活跃；下一权重 DMA 与计算有 1,567 拍重叠。Qwen Complex 原生回归 8 项通过，包含完整 RMSNorm、因果 Softmax、RoPE 和 RMSNorm→RoPE 数值比较。本项属于编译器调度、部署格式兼容和功能正确性修改，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
