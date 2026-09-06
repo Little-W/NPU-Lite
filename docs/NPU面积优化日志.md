@@ -1,5 +1,13 @@
 # NPU 面积优化日志
 
+### 2026-09-06：多位宽共享乘法网络文献调研与下一版 Matrix 结构
+
+完成精确多位宽 MAC、bit-group unrolling、Sum-Together、BitFusion、BitBlade、DVAFS、bit-serial、DSP packing 和 FPGA multiplier tiling 的论文及公开 RTL 调研；通过电子科技大学 WebVPN 的正常入口核对 IEEE Xplore 与 ACM Digital Library 原文，详细结论见 [多位宽共享乘法网络调研](多位宽共享乘法网络调研.md)。本项只更新设计依据，**没有新增面积收益，不计作面积正向优化**。
+
+调研确认当前 Matrix 的低精度并行项最终都归约到同一个 C 元素：每个 PE 每拍的 INT4 `dot16`、INT8 `dot4` 和 INT16 `dot1` 都恰好包含 256 个一位部分积。下一候选因此改为两级分层 Sum-Together：16 个固定 `4×4` raw tile 先在四个 `2×2` fusion island 内选择“等权求和”或 `0/4/4/8` 重组，再在第二级选择“四 island 等权求和”或 `0/8/8/16` 重组。signed 修正直接注入对应压缩列；PE 只保留一个 contribution 和一个 ISA 可见 dot accumulator，不再先生成 16 个 binary product 和四/二个中间累加 lane。
+
+阵列级同时把 dtype operand expansion 从每个 PE 移到每行/每列入口，使 A 选择只实现 16 份、B 选择只实现 16 份，而不是在 256 个 PE 内重复。compact panel、L1BUF 和 DMA 格式不变，展开数据不写入存储。另增加一个 FPGA 特定探针：signed INT4 先偏置为 unsigned，把一个 `2×2` 空间 tile 的四个 `4×4` 乘积无重叠打包到普通 `12×21` 乘法表达式，再在行列点积边界精确修正；先比较 640 DSP/6 LUT lane 和 704 DSP/5 LUT lane 的完整 4×4 阵列。Bit-serial/temporal 方案因降低 INT8/INT16 每拍吞吐而排除；DSP48E1 的 SIMD 只分割 ALU，且要求关闭 multiplier，不能作为四路小乘法器。候选必须依次通过单 PE、4×4、16×16 和完整 Matrix 的逐拍等价与严格成对综合，保持 `16/4/1 MAC/PE/cycle`、`II=1` 和 100 MHz 正 WNS 后才允许进入生产 RTL。
+
 ## 记录规则
 
 全核验收器件为 `xc7a200tfbg484-3`，时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。2026-09-05 按最新目标改为 Slice LUT < 45,000；Matrix 独立阶段目标约 25,000 LUT，Vector 独立统计，二者只在最终集成时与共享存储通路一起综合。保留 16×16 物理 PE、INT4/INT8/INT16 的 16/4/1 MAC/PE/cycle 吞吐、每字节两个 INT4 的字节对齐存储、1 MiB 16-bank 1R1W L1BUF 和全部指令功能；Matrix、Vector 和 Complex 乘法均允许 Vivado 自动映射 DSP，但全核 DSP 不得超过器件容量。INT4 不要求必须映射 DSP，也不允许因映射困难而删减功能或吞吐。矩阵乘法共用 PE，非矩阵额外操作可使用专用硬件。
