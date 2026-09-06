@@ -47,13 +47,13 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
-	mv-infra mv-bypass-cache \
+	complex-input-cache mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
-	vector vector-serial complex mv-infra
+	vector vector-serial complex complex-input-cache mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -139,6 +139,14 @@ vector-serial:
 		vector/npu_vector_engine.sv \
 		$(MEM) tb/tb_npu_vector_engine.sv
 	$(OBJ_ROOT)/vector-serial/Vtb_npu_vector_engine
+
+complex-input-cache:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_complex_input_cache \
+		--Mdir $(OBJ_ROOT)/complex-input-cache \
+		$(PKG) complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
+		complex/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
+	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
 complex:
 	mkdir -p $(OBJ_ROOT)
