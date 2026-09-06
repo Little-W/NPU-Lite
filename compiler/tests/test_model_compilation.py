@@ -603,6 +603,53 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(schedule["matrix_complex_dependency_edges"], 2)
         self.assertGreaterEqual(schedule["adjacent_cross_engine_pairs"], 2)
 
+    def test_fp32_sum_uses_static_sliced_reduction_commands(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "fp32_sum_slices"},
+            "inputs": [
+                {"name": "x", "shape": [1, 600], "dtype": "int32"}
+            ],
+            "operators": [
+                {
+                    "name": "sum",
+                    "type": "FP32Sum",
+                    "inputs": ["x"],
+                    "outputs": ["y"],
+                    "attributes": {"axis": -1},
+                }
+            ],
+            "outputs": ["y"],
+        }
+
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        reductions = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x8A
+        ]
+        self.assertEqual(len(reductions), 3)
+        self.assertEqual(
+            [(operation.payload >> 14) & 0x7 for operation in reductions],
+            [1, 1, 2],
+        )
+        self.assertEqual(
+            [((operation.payload >> 19) & 0xFF) + 1
+             for operation in reductions],
+            [256, 256, 88],
+        )
+        self.assertIn(reductions[0].signal_event, reductions[1].wait_events)
+        self.assertIn(reductions[1].signal_event, reductions[2].wait_events)
+        self.assertEqual(result.tensors["y"].shape, (1, 1))
+
+        document["inputs"][0]["shape"] = [2, 16]
+        with self.assertRaisesRegex(
+            compiler.ModelCompileError, "FP32Sum supports one row"
+        ):
+            compiler.compile_model_document(document, compiler.TargetConfig())
+
     def test_aligned_int32_matmul_automatically_uses_direct_array(
         self,
     ) -> None:

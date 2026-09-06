@@ -80,6 +80,7 @@ OPCODES = {
         "MUL_RESCALE": 0x87,
         "REQUANTIZE": 0x88,
         "FP32_ADD": 0x89,
+        "FP32_SUM": 0x8A,
     },
 }
 
@@ -123,6 +124,7 @@ _OPCODE_NAMES = (
     ("complex", "MUL_RESCALE"),
     ("complex", "REQUANTIZE"),
     ("complex", "FP32_ADD"),
+    ("complex", "FP32_SUM"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -339,7 +341,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x26)
+    opcode = parse_int(opcode, "opcode", 0, 0x27)
     dtype = parse_int(dtype, "dtype", 0, 3)
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
@@ -1514,6 +1516,33 @@ def encode_complex_payload(
             )
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         meta = 0
+    elif opcode_name == "FP32_SUM":
+        if source_dtype != "int32" or destination_dtype != "int32":
+            raise fail(
+                location,
+                "FP32_SUM uses INT32 tensors as raw binary32 bit containers",
+            )
+        if (
+            common.get("src1") is not None
+            or common.get("src2") is not None
+            or common.get("aux0") is not None
+            or common.get("quant_params") is not None
+        ):
+            raise fail(location, "FP32_SUM accepts exactly src0 and dst")
+        if slice_role not in (
+            COMPLEX_SLICE_ROLE_CODES["single"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_partial"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_final"],
+        ):
+            raise fail(location, "FP32_SUM supports only REDUCE0 slice roles")
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != 0:
+            raise fail(
+                f"{location}.p1_meta",
+                "FP32_SUM metadata is derived from slice_role",
+            )
+        meta = slice_role << 14
     elif opcode_name == "RECIP":
         aux_value = common.get("src1", common.get("aux0"))
         if aux_value is not None:

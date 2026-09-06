@@ -74,14 +74,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 38, 1, 0, 0, "none", "none", "none"
+                    0, 1, 39, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..38"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..39"):
             npu_assembler.encode_command128(
-                0, 1, 39, 1, 0, 0, "none", "none", "none"
+                0, 1, 40, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -730,6 +730,44 @@ class AssemblerTests(unittest.TestCase):
 
         document["tensors"]["b"]["dtype"] = "int16"
         with self.assertRaisesRegex(npu_assembler.CompileError, "raw binary32"):
+            npu_assembler.compile_document(document)
+
+    def test_fp32_sum_encodes_reduction_slice_role(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "x": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "sum": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "fp32_sum",
+                    "engine": "complex",
+                    "opcode": "FP32_SUM",
+                    "fields": {
+                        "common": {"src0": "x", "dst": "sum"},
+                        "complex": {
+                            "rows": 1,
+                            "length": 256,
+                            "slice_role": "reduce0_partial",
+                        },
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x8A)
+        self.assertEqual((high >> 58) & 0x3F, 39)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0)
+        self.assertEqual((operation.payload >> 14) & 0x7, 1)
+
+        document["operations"][0]["fields"]["complex"]["rows"] = 2
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "sliced Complex.*rows=1"
+        ):
             npu_assembler.compile_document(document)
 
     def test_norm_layout_and_size_limits_are_checked(self) -> None:

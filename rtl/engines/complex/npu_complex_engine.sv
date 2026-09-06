@@ -124,9 +124,28 @@ module npu_complex_engine (
   logic                 fp32_write_intent;
   logic [19:0]          fp32_write_intent_addr;
 
+  logic                 sum_task_ready;
+  logic                 sum_done_valid;
+  logic [7:0]           sum_done_status;
+  logic [47:0]          sum_done_fault_addr;
+  logic [63:0]          sum_done_progress;
+  logic                 sum_l1_req_valid;
+  logic                 sum_l1_req_ready;
+  logic                 sum_l1_req_write;
+  logic [19:0]          sum_l1_req_addr;
+  logic [63:0]          sum_l1_req_wdata;
+  logic [7:0]           sum_l1_req_wstrb;
+  logic                 sum_l1_rsp_valid;
+  logic                 sum_l1_rsp_ready;
+  logic [63:0]          sum_l1_rsp_rdata;
+  logic [2:0]           sum_l1_rsp_status;
+  logic                 sum_write_intent;
+  logic [19:0]          sum_write_intent_addr;
+
   logic                 task_active_q;
   logic                 stream_selected_q;
   logic                 fp32_selected_q;
+  logic                 sum_selected_q;
 
   logic [50:0] input_word;
   logic [31:0] metadata_rsp_value;
@@ -164,6 +183,10 @@ module npu_complex_engine (
   wire [8:0] route_fp32_beats =
       {1'b0, route_length[8:1]} + {8'd0, route_length[0]};
   wire [19:0] route_fp32_stride = {8'd0, route_fp32_beats, 3'b000};
+  wire [2:0] route_slice_role = desc_i[16'hac * 8 +: 3];
+  wire [24:0] route_sum_dst_bytes = {16'd0, route_rows[5:0], 3'b000};
+  wire [24:0] route_sum_dst_end =
+      {5'd0, route_dst_base[19:0]} + route_sum_dst_bytes;
 
   /*
    * Compiler-generated Qwen RoPE rows are 64-bit aligned and contain an
@@ -215,76 +238,128 @@ module npu_complex_engine (
       desc_i[340 +: 44] == 0 && desc_i[404 +: 44] == 0 &&
       desc_i[16'h60 * 8 +: 108*8] == 0;
 
-  wire selected_done_valid = fp32_selected_q ? fp32_done_valid :
-      (stream_selected_q ? stream_done_valid : slow_done_valid);
+  wire sum_opcode = opcode_i == NPU_COMPLEX_FP32_SUM;
+  wire sum_desc_valid =
+      desc_i[7:0] == 8'h01 && desc_i[15:8] == 8'h04 &&
+      desc_i[31:16] == 16'd256 && desc_i[63:32] == 0 &&
+      route_numeric_cfg == 32'h0000_1082 && route_function == 32'd17 &&
+      route_rows >= 1 && route_rows <= 32 &&
+      route_length >= 1 && route_length <= 256 &&
+      route_valid_length == route_length &&
+      route_src0_stride == {12'd0, route_fp32_stride} &&
+      route_src1_stride == 0 && route_dst_stride == 32'd8 &&
+      desc_i[16'h58 * 8 +: 32] == 0 &&
+      route_src0_base[63:20] == 0 && route_dst_base[63:20] == 0 &&
+      route_src1_base == 0 && route_src2_base == 0 &&
+      route_src0_base[2:0] == 0 && route_dst_base[2:0] == 0 &&
+      route_src0_end <= 25'h10_0000 &&
+      route_sum_dst_end <= 25'h10_0000 &&
+      (route_sum_dst_end <= {5'd0, route_src0_base[19:0]} ||
+       route_src0_end <= {5'd0, route_dst_base[19:0]}) &&
+      route_slice_role <= 3'd2 &&
+      (route_slice_role == 0 || route_rows == 1) &&
+      desc_i[16'hac * 8 + 3 +: 5] == 0 &&
+      desc_i[340 +: 44] == 0 && desc_i[404 +: 44] == 0 &&
+      desc_i[16'h60 * 8 +: 76*8] == 0 &&
+      desc_i[16'had * 8 +: 31*8] == 0;
+
+  wire selected_done_valid = sum_selected_q ? sum_done_valid :
+      fp32_selected_q ? fp32_done_valid :
+      stream_selected_q ? stream_done_valid : slow_done_valid;
   wire selected_done_ready = selected_done_valid && done_ready_i;
   wire slow_task_valid = task_valid_i && !task_active_q &&
-      !stream_eligible && !fp32_opcode;
+      !stream_eligible && !fp32_opcode && !sum_opcode;
   wire stream_task_valid = task_valid_i && !task_active_q && stream_eligible;
   wire fp32_task_valid = task_valid_i && !task_active_q && fp32_opcode;
+  wire sum_task_valid = task_valid_i && !task_active_q && sum_opcode;
   wire slow_task_start = slow_task_valid && slow_task_ready;
 
   assign task_ready_o = !task_active_q &&
-      (fp32_opcode ? fp32_task_ready :
-       (stream_eligible ? stream_task_ready : slow_task_ready));
+      (sum_opcode ? sum_task_ready :
+       (fp32_opcode ? fp32_task_ready :
+        (stream_eligible ? stream_task_ready : slow_task_ready)));
   assign done_valid_o = task_active_q && selected_done_valid;
-  assign done_status_o = fp32_selected_q ? fp32_done_status :
-      (stream_selected_q ? stream_done_status : slow_done_status);
-  assign done_fault_addr_o = fp32_selected_q ? fp32_done_fault_addr :
-      (stream_selected_q ? stream_done_fault_addr : slow_done_fault_addr);
-  assign done_progress_o = fp32_selected_q ? fp32_done_progress :
-      (stream_selected_q ? stream_done_progress : slow_done_progress);
+  assign done_status_o = sum_selected_q ? sum_done_status :
+      fp32_selected_q ? fp32_done_status :
+      stream_selected_q ? stream_done_status : slow_done_status;
+  assign done_fault_addr_o = sum_selected_q ? sum_done_fault_addr :
+      fp32_selected_q ? fp32_done_fault_addr :
+      stream_selected_q ? stream_done_fault_addr : slow_done_fault_addr;
+  assign done_progress_o = sum_selected_q ? sum_done_progress :
+      fp32_selected_q ? fp32_done_progress :
+      stream_selected_q ? stream_done_progress : slow_done_progress;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       task_active_q <= 1'b0;
       stream_selected_q <= 1'b0;
       fp32_selected_q <= 1'b0;
+      sum_selected_q <= 1'b0;
     end else begin
       if (task_valid_i && task_ready_o) begin
         task_active_q <= 1'b1;
         stream_selected_q <= stream_eligible;
         fp32_selected_q <= fp32_opcode;
+        sum_selected_q <= sum_opcode;
       end else if (task_active_q && selected_done_ready) begin
         task_active_q <= 1'b0;
         stream_selected_q <= 1'b0;
         fp32_selected_q <= 1'b0;
+        sum_selected_q <= 1'b0;
       end
     end
   end
 
-  assign write_intent_o = fp32_selected_q ? fp32_write_intent :
-      (stream_selected_q ? stream_write_intent : slow_write_intent);
-  assign write_intent_addr_o = fp32_selected_q ? fp32_write_intent_addr :
+  assign write_intent_o = sum_selected_q ? sum_write_intent :
+      fp32_selected_q ? fp32_write_intent :
+      stream_selected_q ? stream_write_intent : slow_write_intent;
+  assign write_intent_addr_o = sum_selected_q ? sum_write_intent_addr :
+      (fp32_selected_q ? fp32_write_intent_addr :
       (stream_selected_q ? stream_write_intent_addr :
-       slow_write_intent_addr);
+       slow_write_intent_addr));
 
-  assign l1_req_valid_o = fp32_selected_q ? fp32_l1_req_valid :
-      (stream_selected_q ? stream_l1_req_valid : slow_l1_req_valid);
-  assign l1_req_write_o = fp32_selected_q ? fp32_l1_req_write :
-      (stream_selected_q ? stream_l1_req_write : slow_l1_req_write);
-  assign l1_req_addr_o = fp32_selected_q ? fp32_l1_req_addr :
-      (stream_selected_q ? stream_l1_req_addr : slow_l1_req_addr);
-  assign l1_req_wdata_o = fp32_selected_q ? fp32_l1_req_wdata :
-      (stream_selected_q ? stream_l1_req_wdata : slow_l1_req_wdata);
-  assign l1_req_wstrb_o = fp32_selected_q ? fp32_l1_req_wstrb :
-      (stream_selected_q ? stream_l1_req_wstrb : slow_l1_req_wstrb);
+  assign l1_req_valid_o = sum_selected_q ? sum_l1_req_valid :
+      fp32_selected_q ? fp32_l1_req_valid :
+      stream_selected_q ? stream_l1_req_valid : slow_l1_req_valid;
+  assign l1_req_write_o = sum_selected_q ? sum_l1_req_write :
+      fp32_selected_q ? fp32_l1_req_write :
+      stream_selected_q ? stream_l1_req_write : slow_l1_req_write;
+  assign l1_req_addr_o = sum_selected_q ? sum_l1_req_addr :
+      fp32_selected_q ? fp32_l1_req_addr :
+      stream_selected_q ? stream_l1_req_addr : slow_l1_req_addr;
+  assign l1_req_wdata_o = sum_selected_q ? sum_l1_req_wdata :
+      fp32_selected_q ? fp32_l1_req_wdata :
+      stream_selected_q ? stream_l1_req_wdata : slow_l1_req_wdata;
+  assign l1_req_wstrb_o = sum_selected_q ? sum_l1_req_wstrb :
+      fp32_selected_q ? fp32_l1_req_wstrb :
+      stream_selected_q ? stream_l1_req_wstrb : slow_l1_req_wstrb;
   assign slow_l1_req_ready = !stream_selected_q && !fp32_selected_q &&
+      !sum_selected_q &&
       l1_req_ready_i;
-  assign stream_l1_req_ready = stream_selected_q && l1_req_ready_i;
-  assign fp32_l1_req_ready = fp32_selected_q && l1_req_ready_i;
+  assign stream_l1_req_ready = stream_selected_q && !sum_selected_q &&
+      l1_req_ready_i;
+  assign fp32_l1_req_ready = fp32_selected_q && !sum_selected_q &&
+      l1_req_ready_i;
+  assign sum_l1_req_ready = sum_selected_q && l1_req_ready_i;
   assign slow_l1_rsp_valid = !stream_selected_q && !fp32_selected_q &&
+      !sum_selected_q &&
       l1_rsp_valid_i;
-  assign stream_l1_rsp_valid = stream_selected_q && l1_rsp_valid_i;
-  assign fp32_l1_rsp_valid = fp32_selected_q && l1_rsp_valid_i;
+  assign stream_l1_rsp_valid = stream_selected_q && !sum_selected_q &&
+      l1_rsp_valid_i;
+  assign fp32_l1_rsp_valid = fp32_selected_q && !sum_selected_q &&
+      l1_rsp_valid_i;
+  assign sum_l1_rsp_valid = sum_selected_q && l1_rsp_valid_i;
   assign slow_l1_rsp_rdata = l1_rsp_rdata_i;
   assign stream_l1_rsp_rdata = l1_rsp_rdata_i;
   assign fp32_l1_rsp_rdata = l1_rsp_rdata_i;
+  assign sum_l1_rsp_rdata = l1_rsp_rdata_i;
   assign slow_l1_rsp_status = l1_rsp_status_i;
   assign stream_l1_rsp_status = l1_rsp_status_i;
   assign fp32_l1_rsp_status = l1_rsp_status_i;
-  assign l1_rsp_ready_o = fp32_selected_q ? fp32_l1_rsp_ready :
-      (stream_selected_q ? stream_l1_rsp_ready : slow_l1_rsp_ready);
+  assign sum_l1_rsp_status = l1_rsp_status_i;
+  assign l1_rsp_ready_o = sum_selected_q ? sum_l1_rsp_ready :
+      fp32_selected_q ? fp32_l1_rsp_ready :
+      stream_selected_q ? stream_l1_rsp_ready : slow_l1_rsp_ready;
 
   npu_complex_controller u_controller (
     .clk_i(clk_i),
@@ -464,6 +539,38 @@ module npu_complex_engine (
     .l1_rsp_ready_o(fp32_l1_rsp_ready),
     .l1_rsp_rdata_i(fp32_l1_rsp_rdata),
     .l1_rsp_status_i(fp32_l1_rsp_status)
+  );
+
+  npu_complex_fp32_sum_stream u_fp32_sum_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(sum_task_valid),
+    .task_ready_o(sum_task_ready),
+    .desc_valid_i(sum_desc_valid),
+    .src_base_i(route_src0_base[19:0]),
+    .dst_base_i(route_dst_base[19:0]),
+    .src_row_stride_i(route_fp32_stride),
+    .dst_row_stride_i(20'd8),
+    .length_i(route_length[8:0]),
+    .rows_i(route_rows[5:0]),
+    .slice_role_i(route_slice_role),
+    .done_valid_o(sum_done_valid),
+    .done_ready_i(task_active_q && sum_selected_q && done_ready_i),
+    .done_status_o(sum_done_status),
+    .done_fault_addr_o(sum_done_fault_addr),
+    .done_progress_o(sum_done_progress),
+    .write_intent_o(sum_write_intent),
+    .write_intent_addr_o(sum_write_intent_addr),
+    .l1_req_valid_o(sum_l1_req_valid),
+    .l1_req_ready_i(sum_l1_req_ready),
+    .l1_req_write_o(sum_l1_req_write),
+    .l1_req_addr_o(sum_l1_req_addr),
+    .l1_req_wdata_o(sum_l1_req_wdata),
+    .l1_req_wstrb_o(sum_l1_req_wstrb),
+    .l1_rsp_valid_i(sum_l1_rsp_valid),
+    .l1_rsp_ready_o(sum_l1_rsp_ready),
+    .l1_rsp_rdata_i(sum_l1_rsp_rdata),
+    .l1_rsp_status_i(sum_l1_rsp_status)
   );
 
 endmodule

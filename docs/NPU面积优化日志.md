@@ -355,3 +355,11 @@ RoPE 不再用控制器连续四拍复用 32×32 乘法器。新增两级 ready/
 公共 cmd128 操作码 38 映射为内部 `0x89`，Complex function 16。内联译码把三个 `LREF16` 解释为 raw-binary32 `src0/src1/dst`，命令头使用 INT32 作为位型容器，行步长固定为 `ceil(length/2)×8` byte，奇数尾由编译器填充。生产 `npu_complex_engine` 在任务接收时完成函数、数值配置、dtype、步长、基址、保留位和危险重叠检查，合法任务直接路由到双 lane beat-stream；旧 Complex 控制器不再参与该指令的数据流。
 
 CModel、Driver 和传统汇编器同步实现相同 ABI。CModel 按 RTL 规则处理 NaN、无穷、正负零和普通 binary32 加法；Driver 提供静态 payload 构造函数；汇编器拒绝非 INT32 位型容器、量化参数、额外输入、非零元数据和分片角色。Complex 单元、全核 lint、CModel 43 组测试、Driver 测试和汇编器 32 组测试均通过；独立吞吐数字继续采用上一节的 48 个必要请求/52 拍请求跨度，即 92.3% L1 请求占用率。本项建立后续 FP32_SUM、Softmax、RMSNorm 和逐元素 Complex 指令的共同流式路由，尚未执行 Vivado 面积与 100 MHz 配对综合，不计为面积正向优化。
+
+### 2026-09-07：跨引擎指令流水与 FP32_SUM 静态分片
+
+编译器依赖分析由整张量粒度细化为 L1 字节区间的 RAW、WAR 和 WAW 关系。普通 Matrix 结果被 Complex 消费时按 32 行形成生产块和消费块，准入顺序交错为 `Matrix0、Complex0、Matrix1、Complex1`；每个 Complex 块只等待覆盖自身输入范围的 Matrix 块，后一 Matrix 块可与前一 Complex 块同时运行。中间结果继续驻留 L1BUF，Event 是写回可见边界，没有增加 DDR 往返或运行时动态调度。Direct Array 的 C 仍为 tile-major panel，当前不会被错误解释为 Complex 的线性输入。
+
+公开 opcode 39 映射为内部 `0x8a` 的 `COMPLEX_FP32_SUM`。硬件每拍读取一个含两个 binary32 的 64-bit beat，先做 lane 内求和，再用八路轮转部分和隐藏五级反馈延迟，扫描完成后复用同一加法流水执行 8→4→2→1 归并。奇数长度的最后一个高 lane 由硬件屏蔽。`REDUCE0_PARTIAL/FINAL` 可让编译器把一行最多 4096 个元素静态拆成多条命令，部分和留在 CME，只在 FINAL 写回；CPU 不读取或合并浮点中间值。256 元素独立门禁观测到 128 个必要读取连续占用 128 拍，并覆盖单条、分片、孤立 FINAL、非零奇数填充、生产 Complex 路由和完整 cmd128 解码。
+
+传统编译器、汇编器、CModel、Driver、RTL 与文档已经使用同一 opcode、位域、分片和 raw binary32 容器语义。95 项编译器测试、43 组 CModel 测试、Driver 回归、Complex 回归、完整 Control 回归以及全核 Verilator lint 通过。本项属于功能和吞吐结构更新，尚未执行 Vivado 面积与 100 MHz 配对综合，不计入面积最优记录。

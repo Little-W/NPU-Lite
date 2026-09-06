@@ -53,7 +53,8 @@ static int npu_frontend_descriptor_opcode_valid(
                opcode == NPU_COMPLEX_ADD_RESCALE ||
                opcode == NPU_COMPLEX_MUL_RESCALE ||
                opcode == NPU_COMPLEX_REQUANTIZE ||
-               opcode == NPU_COMPLEX_FP32_ADD;
+               opcode == NPU_COMPLEX_FP32_ADD ||
+               opcode == NPU_COMPLEX_FP32_SUM;
     }
     return 0;
 }

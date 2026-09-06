@@ -371,6 +371,28 @@ module tb_npu_complex_engine;
             32'h7fc0_0000)
       $fatal(1, "complex FP32_ADD result mismatch");
 
+    // Raw FP32 reduction takes one packed two-element beat per scan cycle.
+    for (round_index = 0; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('h9c0 + round_index * 4, 32'h3f80_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_SUM, 32'd17,
+      64'h9c0, 64'd0, 64'd0, 64'ha40, 32'd16,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1082);
+    put32('h50, 32'd64);
+    put32('h54, 32'd0);
+    put32('h5c, 32'd8);
+    #1;
+    if (!dut.sum_desc_valid)
+      $fatal(1, "valid FP32_SUM descriptor was rejected");
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 ||
+        {l1.mem['ha43], l1.mem['ha42], l1.mem['ha41], l1.mem['ha40]} !=
+            32'h4180_0000)
+      $fatal(1, "complex FP32_SUM result mismatch");
+
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;
     l1.mem['h102] = 8'h02;

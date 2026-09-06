@@ -292,7 +292,8 @@ static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_ADD_RESCALE ||
                opcode == NPU_COMPLEX_MUL_RESCALE ||
                opcode == NPU_COMPLEX_REQUANTIZE ||
-               opcode == NPU_COMPLEX_FP32_ADD;
+               opcode == NPU_COMPLEX_FP32_ADD ||
+               opcode == NPU_COMPLEX_FP32_SUM;
     }
     return 0;
 }

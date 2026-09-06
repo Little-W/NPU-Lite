@@ -45,6 +45,7 @@ rtl_snapshot/engines/complex/npu_complex_math_seq.sv
 rtl_snapshot/engines/complex/npu_complex_datapath.sv
 rtl_snapshot/engines/complex/npu_fp32_add_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_fp32_add_stream.sv
+rtl_snapshot/engines/complex/npu_complex_fp32_sum_stream.sv
 rtl_snapshot/engines/complex/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_rope_stream.sv
 rtl_snapshot/engines/complex/npu_complex_controller.sv

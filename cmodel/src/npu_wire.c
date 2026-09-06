@@ -252,7 +252,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_ADD_RESCALE ||
                opcode == NPU_COMPLEX_MUL_RESCALE ||
                opcode == NPU_COMPLEX_REQUANTIZE ||
-               opcode == NPU_COMPLEX_FP32_ADD;
+               opcode == NPU_COMPLEX_FP32_ADD ||
+               opcode == NPU_COMPLEX_FP32_SUM;
     }
     return 0;
 }
@@ -2235,6 +2236,9 @@ static int npu_wire_complex_function_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_ADD) {
         return function == NPU_FUNC_FP32_ADD;
     }
+    if (opcode == NPU_COMPLEX_FP32_SUM) {
+        return function == NPU_FUNC_FP32_SUM;
+    }
     return 0;
 }
 
@@ -2301,6 +2305,7 @@ static npu_status_t npu_wire_decode_complex(
     int src1_used;
     int src2_used;
     uint32_t src1_rows;
+    uint32_t dst_elements;
     int fp_function;
     npu_status_t status;
 
@@ -2313,14 +2318,15 @@ static npu_status_t npu_wire_decode_complex(
         !npu_wire_zero_range(wire, 0xccu,
                              NPU_WIRE_COMPLEX_DESC_BYTES) ||
         (common->op_flags & 0x3fu) != 0u ||
-        function_raw > NPU_FUNC_FP32_ADD ||
+        function_raw > NPU_FUNC_FP32_SUM ||
         mask_mode > NPU_MASK_VALID_LENGTH ||
         mask_mode == NPU_MASK_CAUSAL ||
         overflow_mode > NPU_OVERFLOW_WRAP ||
         all_mask_mode > NPU_ALL_MASK_ERROR ||
         stats_mode > 1u ||
         approx_mode != 0u ||
-        pair_mode != 0u ||
+        (cmd->opcode != NPU_COMPLEX_FP32_SUM && pair_mode != 0u) ||
+        (cmd->opcode == NPU_COMPLEX_FP32_SUM && pair_mode > 2u) ||
         rotary_dim != 0u ||
         position_base != 0u ||
         position_step != 0u ||
@@ -2358,6 +2364,9 @@ static npu_status_t npu_wire_decode_complex(
     desc->query_position_step = npu_wire_u32(wire, 0xbcu);
     desc->approx_mode = approx_mode;
     desc->stats_mode = stats_mode;
+    desc->slice_role = cmd->opcode == NPU_COMPLEX_FP32_SUM
+                           ? pair_mode
+                           : NPU_COMPLEX_SLICE_SINGLE;
     desc->beta_enable =
         (uint8_t)(desc->function == NPU_FUNC_LAYERNORM);
     desc->strict_numeric =
@@ -2398,7 +2407,8 @@ static npu_status_t npu_wire_decode_complex(
          cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
          cmd->opcode == NPU_COMPLEX_ROPE ||
          cmd->opcode == NPU_COMPLEX_STAT ||
-         cmd->opcode == NPU_COMPLEX_FP32_ADD) &&
+         cmd->opcode == NPU_COMPLEX_FP32_ADD ||
+         cmd->opcode == NPU_COMPLEX_FP32_SUM) &&
         desc->scratch_request_elems != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -2412,8 +2422,10 @@ static npu_status_t npu_wire_decode_complex(
 
     fp_function = cmd->opcode != NPU_COMPLEX_STAT &&
                   cmd->opcode != NPU_COMPLEX_ROPE &&
-                  cmd->opcode != NPU_COMPLEX_FP32_ADD;
-    if ((cmd->opcode == NPU_COMPLEX_FP32_ADD &&
+                  cmd->opcode != NPU_COMPLEX_FP32_ADD &&
+                  cmd->opcode != NPU_COMPLEX_FP32_SUM;
+    if (((cmd->opcode == NPU_COMPLEX_FP32_ADD ||
+          cmd->opcode == NPU_COMPLEX_FP32_SUM) &&
          (common->internal_fp32_enable == 0u ||
           common->saturate_enable == 0u ||
           common->scale_mode != 0u ||
@@ -2424,7 +2436,8 @@ static npu_status_t npu_wire_decode_complex(
           common->scale_mode == 0u ||
           common->scale_mode == 2u ||
           overflow_mode != NPU_OVERFLOW_SATURATE)) ||
-        (fp_function == 0 &&
+        ((cmd->opcode == NPU_COMPLEX_STAT ||
+          cmd->opcode == NPU_COMPLEX_ROPE) &&
          (common->internal_fp32_enable != 0u ||
           common->scale_mode != 0u ||
           common->saturate_enable !=
@@ -2512,6 +2525,29 @@ static npu_status_t npu_wire_decode_complex(
             common->src2_addr != 0u || src2_row != 0u ||
             src0_row != padded_row || src1_row != padded_row ||
             dst_row != padded_row ||
+            common->aux0_addr != 0u || common->aux1_addr != 0u ||
+            mask_addr != 0u || mask_row != 0u ||
+            mask_mode != NPU_MASK_NONE ||
+            valid_length_addr != 0u || valid_length_stride != 0u ||
+            src0_scale_bits != 0u || src1_scale_bits != 0u ||
+            src2_scale_bits != 0u || dst_scale_bits != 0u ||
+            epsilon_bits != 0u || clip_min_bits != 0u ||
+            clip_max_bits != 0u || stats_mode != 0u ||
+            common->zero_point_enable != 0u ||
+            common->round_mode != NPU_ROUND_NEAREST_EVEN) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (cmd->opcode == NPU_COMPLEX_FP32_SUM) {
+        uint32_t padded_row = ((desc->length + 1u) / 2u) * 8u;
+        if (desc->rows > 32u || desc->length > 256u ||
+            (pair_mode != 0u && desc->rows != 1u) ||
+            common->src0_dtype != NPU_DTYPE_INT32 ||
+            common->src1_dtype != NPU_DTYPE_RESERVED ||
+            common->src2_dtype != NPU_DTYPE_RESERVED ||
+            common->dst_dtype != NPU_DTYPE_INT32 ||
+            common->src1_addr != 0u || common->src2_addr != 0u ||
+            src1_row != 0u || src2_row != 0u ||
+            src0_row != padded_row || dst_row != 8u ||
             common->aux0_addr != 0u || common->aux1_addr != 0u ||
             mask_addr != 0u || mask_row != 0u ||
             mask_mode != NPU_MASK_NONE ||
@@ -2704,8 +2740,9 @@ static npu_status_t npu_wire_decode_complex(
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
+    dst_elements = cmd->opcode == NPU_COMPLEX_FP32_SUM ? 1u : desc->length;
     status = npu_wire_validate_tensor(&desc->dst, 1u,
-                                      desc->rows, desc->length,
+                                      desc->rows, dst_elements,
                                       limits, meta, &dst_span);
     if (status != NPU_STATUS_SUCCESS) {
         return status;

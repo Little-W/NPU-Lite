@@ -932,7 +932,7 @@ module npu_inline_desc_decode (
       end
 
       6'd26, 6'd27, 6'd28, 6'd29, 6'd30, 6'd32, 6'd36, 6'd37,
-      6'd38: begin
+      6'd38, 6'd39: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1201,6 +1201,35 @@ module npu_inline_desc_decode (
                       (payload[18:0] == 19'd0);
           end
 
+          6'd39: begin
+            function_mode = 32'd17;
+            src_dtype = NPU_DTYPE_INT32;
+            src1_dtype = NPU_DTYPE_RESERVED;
+            src2_dtype = NPU_DTYPE_RESERVED;
+            dst_dtype = NPU_DTYPE_INT32;
+            numeric_cfg[1:0] = NPU_DTYPE_INT32;
+            numeric_cfg[3:2] = NPU_DTYPE_RESERVED;
+            numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
+            numeric_cfg[7:6] = NPU_DTYPE_INT32;
+            numeric_cfg[12] = 1'b1;
+            // Raw FP32 input rows are padded to complete 64-bit beats.  One
+            // 32-bit sum is written into an eight-byte destination row.
+            row_bytes_src =
+                {21'd0, length[8:1], 3'b000} +
+                (length[0] ? 32'd8 : 32'd0);
+            desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
+            desc_flat_o[16'h54 * 8 +: 32] = 32'd0;
+            desc_flat_o[16'h5c * 8 +: 32] = 32'd8;
+            desc_flat_o[16'hac * 8 +: 8] = {5'd0, payload[16:14]};
+            valid_o = valid_o &&
+                      (header_dtype == NPU_DTYPE_INT32) &&
+                      (payload[63:48] == 16'd0) &&
+                      (payload[18:17] == 2'd0) &&
+                      (payload[13:0] == 14'd0) &&
+                      (payload[16:14] <= 3'd2) &&
+                      (payload[16:14] == 0 || rows == 1);
+          end
+
           default: begin
             function_mode = command_opcode == 6'd32 ? 32'd12 : 32'd13;
             desc_flat_o[128 +: 64] = aux_addr;
@@ -1250,7 +1279,7 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h4c * 8 +: 32] = function_mode;
         if (command_opcode == 6'd30)
           desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
-        else if (command_opcode != 6'd38)
+        else if (command_opcode != 6'd38 && command_opcode != 6'd39)
           desc_flat_o[16'h5c * 8 +: 32] =
             storage_bytes(length, dst_dtype);
         desc_flat_o[16'h6c * 8 +: 32] = mask_mode;

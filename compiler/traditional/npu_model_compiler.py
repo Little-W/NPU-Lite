@@ -711,6 +711,28 @@ def infer_graph(
             else:
                 output_dtype = left.dtype
             output_shapes = [shape]
+        elif kind == "fp32sum":
+            require_count(operator, 1)
+            source = inputs[0]
+            width = source.shape[-1]
+            if source.dtype != "int32":
+                raise fail(
+                    location,
+                    "FP32Sum uses INT32 tensors as raw binary32 containers",
+                )
+            if normalize_axis(
+                operator.attributes.get("axis", -1),
+                len(source.shape),
+                f"{location}.axis",
+            ) != len(source.shape) - 1:
+                raise fail(location, "FP32Sum supports only the last axis")
+            if width > 4096 or product(source.shape[:-1]) != 1:
+                raise fail(
+                    location,
+                    "FP32Sum supports one row of up to 4096 elements",
+                )
+            output_dtype = "int32"
+            output_shapes = [source.shape[:-1] + (1,)]
         elif kind in ("reducesum", "reducemax", "reducesumsquare"):
             require_count(operator, 1)
             source = inputs[0]
@@ -1756,7 +1778,7 @@ def _allocate_high_level_l1(
     for operator in operators:
         kind = operator.op_type.lower()
         engine = ("matrix" if kind in ("matmul", "linear", "gemm", "bmm", "conv", "conv2d")
-                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "reducesum", "reducemax", "reducesumsquare")
+                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "fp32sum", "reducesum", "reducemax", "reducesumsquare")
                   else "vector")
         for name in operator.inputs:
             readers.setdefault(name, set()).add(engine)
@@ -4849,6 +4871,63 @@ def lower_simple_operator(
     sources = [tensors[name] for name in operator.inputs]
     destination = tensors[operator.outputs[0]]
 
+    if kind == "fp32sum":
+        source = sources[0]
+        rows, width = vector_dimensions(source.shape)
+        segments = (width + 255) // 256
+        tasks: list[VirtualTask] = []
+        for segment in range(segments):
+            start = segment * 256
+            count = min(256, width - start)
+            source_ref = _offset_inline_reference(
+                source.name,
+                tensors,
+                element_offset=start,
+                alignment=16,
+                location=operator.name,
+            )
+            role = (
+                "single"
+                if segments == 1
+                else "reduce0_final"
+                if segment + 1 == segments
+                else "reduce0_partial"
+            )
+            task = VirtualTask(
+                name=(
+                    operator.name
+                    if segments == 1
+                    else f"{operator.name}_segment_{segment}"
+                ),
+                engine="complex",
+                opcode="FP32_SUM",
+                reads=(source.name,),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {"src0": source_ref, "dst": destination.name},
+                    "complex": {
+                        "rows": rows,
+                        "length": count,
+                        "valid_length": count,
+                        "slice_role": role,
+                    },
+                },
+                extra_after=(tasks[-1].name,) if tasks else (),
+                high_level_node=operator.name,
+                read_spans=((
+                    source.name,
+                    element_byte_offset(start, source.dtype),
+                    logical_tensor_bytes((count,), source.dtype),
+                ),),
+                write_spans=((
+                    destination.name,
+                    0,
+                    logical_tensor_bytes((rows,), destination.dtype),
+                ),),
+            )
+            tasks.append(task)
+        return tasks
+
     if kind in ("reducesum", "reducemax", "reducesumsquare"):
         source = sources[0]
         rows, width = vector_dimensions(source.shape)
@@ -6481,7 +6560,7 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.aux0",
                 )
-            if task.opcode == "STAT" and "dst" in common:
+            if task.opcode in ("STAT", "FP32_SUM") and "dst" in common:
                 chunk_common["dst"] = _offset_inline_reference(
                     common["dst"],
                     tensors,
@@ -6512,22 +6591,41 @@ def expand_inline_complex_task(
             destination_name = task.writes[0]
             source_dtype = tensors[source_name].dtype
             destination_dtype = tensors[destination_name].dtype
+            base_read_offset = next(
+                (
+                    span_offset
+                    for span_name, span_offset, _span_bytes in task.read_spans
+                    if span_name == source_name
+                ),
+                0,
+            )
+            base_write_offset = next(
+                (
+                    span_offset
+                    for span_name, span_offset, _span_bytes in task.write_spans
+                    if span_name == destination_name
+                ),
+                0,
+            )
             read_span = (
                 source_name,
+                base_read_offset +
                 element_byte_offset(source_offset, source_dtype),
                 logical_tensor_bytes(
                     (row_count, feature_count), source_dtype
                 ),
             )
-            if task.opcode == "STAT":
+            if task.opcode in ("STAT", "FP32_SUM"):
                 write_span = (
                     destination_name,
+                    base_write_offset +
                     element_byte_offset(row_start, destination_dtype),
                     logical_tensor_bytes((row_count,), destination_dtype),
                 )
             else:
                 write_span = (
                     destination_name,
+                    base_write_offset +
                     element_byte_offset(source_offset, destination_dtype),
                     logical_tensor_bytes(
                         (row_count, feature_count), destination_dtype

@@ -188,6 +188,17 @@ complex-fp32-add-stream:
 		tb/tb_npu_complex_fp32_add_stream.sv
 	$(OBJ_ROOT)/complex-fp32-add-stream/Vtb_npu_complex_fp32_add_stream
 
+complex-fp32-sum-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_sum_stream \
+		--Mdir $(OBJ_ROOT)/complex-fp32-sum-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_fp32_add_pipeline.sv \
+		complex/npu_complex_fp32_sum_stream.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_complex_fp32_sum_stream.sv
+	$(OBJ_ROOT)/complex-fp32-sum-stream/Vtb_npu_complex_fp32_sum_stream
+
 complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
@@ -197,6 +208,7 @@ complex:
 		complex/npu_complex_datapath.sv \
 		complex/npu_fp32_add_pipeline.sv \
 		complex/npu_complex_fp32_add_stream.sv \
+		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
@@ -258,6 +270,7 @@ lint: mv-infra-lint
 		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv complex/npu_fp32_add_pipeline.sv \
 		complex/npu_complex_fp32_add_stream.sv \
+		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
