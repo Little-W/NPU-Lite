@@ -18,10 +18,16 @@ from compiler.examples.qwen3_int8.run import (
     apply_rope,
     chat_template_token_ids,
     compare_logits,
+    direct_int4_l1_working_set_bytes,
     direct_int8_l1_working_set_bytes,
     main,
     pack_matrix_b,
+    pack_int4_rows,
+    select_direct_int4_column_block,
     select_direct_int8_column_block,
+    symmetric_int4,
+    symmetric_int4_per_output,
+    symmetric_int4_per_row,
     symmetric_int8,
     symmetric_int8_per_row,
     symmetric_int8_per_output,
@@ -69,6 +75,14 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         )
         self.assertAlmostEqual(scale, 2.0 / 127.0)
 
+        quantized4, scale4 = symmetric_int4(
+            np.asarray([-2.0, 0.0, 1.0], dtype=np.float32)
+        )
+        np.testing.assert_array_equal(
+            quantized4, np.asarray([-7, 0, 3], dtype=np.int8)
+        )
+        self.assertAlmostEqual(scale4, 2.0 / 7.0)
+
         rows, row_scales = symmetric_int8_per_row(
             np.asarray([[1.0, -1.0], [100.0, -50.0]], dtype=np.float32)
         )
@@ -107,6 +121,24 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         )
         self.assertEqual(pack_matrix_b(values), expected)
 
+        values4 = ((np.arange(17 * 9) % 15) - 7).astype(np.int8).reshape(17, 9)
+        expected4 = npu_model_compiler.pack_matrix_b_values(
+            tuple(int(item) for item in values4.reshape(-1)),
+            17,
+            9,
+            "int4",
+            npu_model_compiler.TargetConfig(),
+        )
+        self.assertEqual(pack_matrix_b(values4, dtype="int4"), expected4)
+
+    def test_int4_rows_pack_low_nibble_first_and_pad_tail(self) -> None:
+        values = np.asarray([[-7, -1, 0, 7, 3], [1, 2, 3, 4, -2]], dtype=np.int8)
+        packed = pack_int4_rows(values)
+        np.testing.assert_array_equal(
+            packed,
+            np.asarray([[0xF9, 0x70, 0x03], [0x21, 0x43, 0x0E]], dtype=np.uint8),
+        )
+
     def test_qwen_direct_column_block_uses_full_l1_capacity(self) -> None:
         shapes = [
             (1024, 2048),
@@ -132,6 +164,11 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         self.assertGreater(
             direct_int8_l1_working_set_bytes(64, 3072, 208), 1 << 20
         )
+        int4_block = select_direct_int4_column_block(shapes, 64)
+        self.assertGreaterEqual(int4_block, 192)
+        self.assertLessEqual(
+            direct_int4_l1_working_set_bytes(64, 3072, int4_block), 1 << 20
+        )
 
     def test_deployment_defaults_separate_prefill_and_decode_shapes(self) -> None:
         from compiler.examples.qwen3_int8.export_deployment import parse_args
@@ -140,6 +177,7 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         self.assertEqual(args.prefill_rows, 64)
         self.assertEqual(args.prefill_columns, 0)
         self.assertEqual(args.decode_columns, 0)
+        self.assertEqual(args.linear_bits, 4)
 
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
@@ -184,6 +222,19 @@ class Qwen3Int8HelperTests(unittest.TestCase):
     f"TVM checkout is not importable: {TVM_IMPORT_ERROR}",
 )
 class Qwen3Int8CModelTests(unittest.TestCase):
+    def test_direct_int4_uses_packed_rows_and_nibbles(self) -> None:
+        rows, inner, columns = 16, 19, 32
+        source = ((np.arange(rows * inner) % 15) - 7).astype(np.int8).reshape(rows, inner)
+        weight = ((np.arange(inner * columns) * 3 % 15) - 7).astype(np.int8).reshape(inner, columns)
+        template = RelaxMatmulTemplates(dtype="int4").get(rows, inner, columns)
+        constants = template.constant_image(pack_matrix_b(weight, dtype="int4"))
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke(template, constants, pack_int4_rows(source))
+        np.testing.assert_array_equal(
+            actual, source.astype(np.int32) @ weight.astype(np.int32)
+        )
+        self.assertEqual(template.result.runtime["inputs"][0]["dtype"], "int4")
+
     def test_direct_prefill_handles_k_tail_and_real_qwen_inner(self) -> None:
         templates = RelaxMatmulTemplates()
         with CModelRuntime() as runtime:

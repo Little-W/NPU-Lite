@@ -54,6 +54,7 @@ constexpr std::size_t kTemplateIndexBytes = 32;
 constexpr std::uint32_t kBfloat16 = 1;
 constexpr std::uint32_t kPackedInt8 = 2;
 constexpr std::uint32_t kFloat32 = 3;
+constexpr std::uint32_t kPackedInt4 = 4;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -136,6 +137,7 @@ struct Config {
   std::uint32_t kv_head_count = 0;
   std::uint32_t head_dim = 0;
   std::uint32_t vocab_size = 0;
+  std::uint32_t linear_bits = 8;
   std::uint32_t vocab_chunk = 0;
   std::uint32_t prefill_rows = 0;
   std::uint32_t prefill_columns = 0;
@@ -213,7 +215,8 @@ public:
     config_.kv_head_count = u32(header, 40);
     config_.head_dim = u32(header, 44);
     config_.vocab_size = u32(header, 48);
-    const std::uint32_t reserved_linear_quantization = u32(header, 52);
+    const std::uint32_t encoded_linear_bits = u32(header, 52);
+    config_.linear_bits = encoded_linear_bits == 0U ? 8U : encoded_linear_bits;
     config_.vocab_chunk = u32(header, 56);
     config_.prefill_rows = u32(header, 60);
     config_.prefill_columns = u32(header, 152);
@@ -232,7 +235,7 @@ public:
     const std::uint64_t merge_offset = u64(header, 128);
     const std::uint64_t template_offset = u64(header, 136);
     const std::uint64_t byte_tokens_offset = u64(header, 144);
-    validate_config(vocab_count, reserved_linear_quantization);
+    validate_config(vocab_count);
     load_tensors(tensor_offset, tensor_count);
     load_vocab(vocab_offset, vocab_count);
     load_merges(merge_offset, merge_count);
@@ -314,14 +317,13 @@ private:
            (static_cast<std::uint64_t>(inner) << 26U) | columns;
   }
 
-  void validate_config(
-      std::uint32_t vocab_count,
-      std::uint32_t reserved_linear_quantization) const {
+  void validate_config(std::uint32_t vocab_count) const {
     if (config_.hidden_size != 1024 || config_.intermediate_size != 3072 ||
         config_.layer_count != 28 || config_.head_count != 16 ||
         config_.kv_head_count != 8 || config_.head_dim != 128 ||
         config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
-        reserved_linear_quantization != 0U || config_.prefill_rows == 0 ||
+        (config_.linear_bits != 4U && config_.linear_bits != 8U) ||
+        config_.prefill_rows == 0 ||
         (config_.prefill_columns > 4096 || config_.prefill_columns % 16 != 0) ||
         (config_.decode_columns > 4096 || config_.decode_columns % 16 != 0) ||
         config_.prefill_rows > 64 || !(config_.epsilon > 0.0F) ||
@@ -492,7 +494,10 @@ private:
         panel.packed_c_region_offset = u32(row, 44);
         panel.packed_c_bytes = u32(row, 48);
         if (panel.m != value.rows || panel.n != value.columns ||
-            panel.k != value.inner || panel.dtype != NPU_DRV_DTYPE_INT8 ||
+            panel.k != value.inner ||
+            panel.dtype != (config_.linear_bits == 4U
+                                 ? NPU_DRV_DTYPE_INT4
+                                 : NPU_DRV_DTYPE_INT8) ||
             panel.m == 0 || panel.m > 64 ||
             panel.n == 0 || panel.n > 4096 || panel.k == 0) {
           fail("deployment Direct panel does not match its matrix template");
@@ -946,12 +951,15 @@ public:
 
   std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
                             const std::string &weight_name) {
-    const TensorView &weight = package_.tensor(weight_name, kPackedInt8);
+    const std::uint32_t weight_kind =
+        package_.config().linear_bits == 4U ? kPackedInt4 : kPackedInt8;
+    const TensorView &weight = package_.tensor(weight_name, weight_kind);
     const TensorView &scale = package_.tensor(weight_name + ":scale", kFloat32);
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
     if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
-        weight.bytes != ((inner + 15U) / 16U) * ((columns + 7U) / 8U) * 128U ||
+        weight.bytes != ((inner + 15U) / 16U) * ((columns + 7U) / 8U) *
+                            (package_.config().linear_bits == 4U ? 64U : 128U) ||
         scale.rank != 1U || scale.shape[0] != columns ||
         scale.bytes != columns * sizeof(float)) {
       fail("linear tensor dimensions do not match the deployment package");
@@ -971,7 +979,7 @@ public:
                 : std::min<std::size_t>(
                       package_.config().prefill_rows,
                       ((active_rows + 15U) / 16U) * 16U);
-      std::vector<std::int8_t> quantized;
+      std::vector<std::uint8_t> quantized;
       std::vector<float> activation_scales;
       quantize_source(source, rows, row_start, active_rows, inner,
                       template_rows, quantized, activation_scales);
@@ -1190,10 +1198,13 @@ private:
                        std::size_t source_rows, std::size_t row_start,
                        std::size_t active_rows, std::size_t inner,
                        std::size_t template_rows,
-                       std::vector<std::int8_t> &quantized,
+                       std::vector<std::uint8_t> &quantized,
                        std::vector<float> &scales) const {
+    const std::size_t bits = package_.config().linear_bits;
+    const std::size_t row_bytes = bits == 4U ? (inner + 1U) / 2U : inner;
+    const float limit = bits == 4U ? 7.0F : 127.0F;
     scales.assign(active_rows, 1.0F);
-    quantized.assign(template_rows * inner, 0);
+    quantized.assign(template_rows * row_bytes, 0);
     for (std::size_t row = 0; row < active_rows; ++row) {
       float maximum = 0.0F;
       for (std::size_t item = 0; item < inner; ++item) {
@@ -1201,25 +1212,48 @@ private:
             maximum,
             std::fabs(source[(row_start + row) * inner + item]));
       }
-      scales[row] = maximum == 0.0F ? 1.0F : maximum / 127.0F;
+      scales[row] = maximum == 0.0F ? 1.0F : maximum / limit;
       for (std::size_t item = 0; item < inner; ++item) {
         const float scaled =
             source[(row_start + row) * inner + item] / scales[row];
         const float rounded = std::nearbyint(scaled);
-        quantized[row * inner + item] = static_cast<std::int8_t>(
-            std::max(-127.0F, std::min(127.0F, rounded)));
+        const std::int8_t value = static_cast<std::int8_t>(
+            std::max(-limit, std::min(limit, rounded)));
+        if (bits == 4U) {
+          quantized[row * row_bytes + item / 2U] |=
+              static_cast<std::uint8_t>(value & 0x0F) << (4U * (item & 1U));
+        } else {
+          quantized[row * row_bytes + item] = static_cast<std::uint8_t>(value);
+        }
       }
     }
     (void)source_rows;
   }
 
-  static std::int8_t packed_value(const std::uint8_t *packed,
-                                  std::size_t columns, std::size_t k,
-                                  std::size_t n) {
+  std::int8_t packed_value(const std::uint8_t *packed,
+                           std::size_t columns, std::size_t k,
+                           std::size_t n) const {
     const std::size_t column_tiles = (columns + 7U) / 8U;
-    const std::size_t offset =
+    const std::size_t scalar =
         (((k / 16U) * column_tiles + n / 8U) * 16U + k % 16U) * 8U + n % 8U;
-    return static_cast<std::int8_t>(packed[offset]);
+    if (package_.config().linear_bits == 4U) {
+      const std::uint8_t nibble =
+          (packed[scalar / 2U] >> (4U * (scalar & 1U))) & 0x0FU;
+      return static_cast<std::int8_t>(nibble & 8U ? nibble | 0xF0U : nibble);
+    }
+    return static_cast<std::int8_t>(packed[scalar]);
+  }
+
+  std::int8_t activation_value(const std::vector<std::uint8_t> &packed,
+                               std::size_t row, std::size_t inner,
+                               std::size_t item) const {
+    if (package_.config().linear_bits == 4U) {
+      const std::size_t row_bytes = (inner + 1U) / 2U;
+      const std::uint8_t nibble =
+          (packed[row * row_bytes + item / 2U] >> (4U * (item & 1U))) & 0x0FU;
+      return static_cast<std::int8_t>(nibble & 8U ? nibble | 0xF0U : nibble);
+    }
+    return static_cast<std::int8_t>(packed[row * inner + item]);
   }
 
   struct CpuWeight {
@@ -1255,7 +1289,7 @@ private:
   void execute_cpu(const std::string &weight_name,
                    const TensorView &weight,
                    const TensorView &scale,
-                   const std::vector<std::int8_t> &input,
+                   const std::vector<std::uint8_t> &input,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
                    std::size_t result_row) {
@@ -1272,7 +1306,6 @@ private:
       const std::size_t output = static_cast<std::size_t>(output_signed);
       const std::size_t row = output / columns;
       const std::size_t column = output % columns;
-      const std::int8_t *input_row = input.data() + row * inner;
       const std::int8_t *weights =
           unpacked.values.data() + column * inner;
       std::int32_t accumulator = 0;
@@ -1281,7 +1314,8 @@ private:
 #endif
       for (std::size_t item = 0; item < inner; ++item) {
         accumulator +=
-            static_cast<std::int32_t>(input_row[item]) * weights[item];
+            static_cast<std::int32_t>(activation_value(input, row, inner, item)) *
+            weights[item];
       }
       result[(result_row + row) * columns + column] =
           static_cast<float>(accumulator) * activation_scales[row] *
@@ -1292,7 +1326,7 @@ private:
   void execute_npu(const std::string &weight_name, TemplateView &program,
                    const TensorView &weight,
                    const TensorView &scale,
-                   const std::vector<std::int8_t> &input,
+                   const std::vector<std::uint8_t> &input,
                    const std::vector<float> &activation_scales,
                    std::size_t active_rows, std::vector<float> &result,
                    std::size_t result_row, std::size_t column_start) {
@@ -1305,9 +1339,15 @@ private:
       fail("packed weight size does not match the NPU template");
     }
     const bool direct = !program.direct_panels.empty();
+    const bool int4 = package_.config().linear_bits == 4U;
     const std::size_t expected_bytes = direct
-        ? ((program.inner + 3ULL) / 4) * ((program.columns + 15ULL) / 16) * 64
-        : ((program.inner + 15ULL) / 16) * ((program.columns + 7ULL) / 8) * 128;
+        ? (int4
+               ? ((program.inner + 15ULL) / 16ULL) *
+                     ((program.columns + 15ULL) / 16ULL) * 128ULL
+               : ((program.inner + 3ULL) / 4ULL) *
+                     ((program.columns + 15ULL) / 16ULL) * 64ULL)
+        : ((program.inner + 15ULL) / 16ULL) *
+              ((program.columns + 7ULL) / 8ULL) * (int4 ? 64ULL : 128ULL);
     if (segment.bytes != expected_bytes) {
       fail("NPU weight segment does not match its execution layout");
     }
@@ -1317,13 +1357,32 @@ private:
     } else {
       for (std::size_t k = 0; k < program.inner; ++k) {
         for (std::size_t n = 0; n < program.columns; ++n) {
-          const std::size_t offset = direct
-              ? ((n / 16) * ((program.inner + 3ULL) / 4) + k / 4) * 64
-                    + (k % 4) * 16 + n % 16
-              : (((k / 16) * ((program.columns + 7ULL) / 8) + n / 8) * 16
-                    + k % 16) * 8 + n % 8;
-          constants[segment.offset + offset] = static_cast<std::uint8_t>(
+          std::size_t scalar = 0;
+          std::size_t offset = 0;
+          unsigned int shift = 0;
+          if (direct && int4) {
+            const std::size_t groups = (program.inner + 15ULL) / 16ULL;
+            offset = (n / 16ULL) * groups * 128ULL +
+                     (k / 16ULL) * 128ULL + (n % 16ULL) * 8ULL +
+                     (k % 16ULL) / 2ULL;
+            shift = static_cast<unsigned int>(4ULL * (k & 1ULL));
+          } else if (direct) {
+            offset = ((n / 16ULL) * ((program.inner + 3ULL) / 4ULL) +
+                      k / 4ULL) * 64ULL + (k % 4ULL) * 16ULL + n % 16ULL;
+          } else {
+            scalar = (((k / 16ULL) * ((program.columns + 7ULL) / 8ULL) +
+                       n / 8ULL) * 16ULL + k % 16ULL) * 8ULL + n % 8ULL;
+            offset = int4 ? scalar / 2ULL : scalar;
+            shift = int4 ? static_cast<unsigned int>(4ULL * (scalar & 1ULL)) : 0U;
+          }
+          const std::uint8_t value = static_cast<std::uint8_t>(
               packed_value(weight.data, weight.shape[0], k, column_start + n));
+          if (int4) {
+            constants[segment.offset + offset] |=
+                static_cast<std::uint8_t>((value & 0x0FU) << shift);
+          } else {
+            constants[segment.offset + offset] = value;
+          }
         }
       }
     }
@@ -1343,8 +1402,9 @@ private:
         static_cast<std::size_t>(output_binding.shape[0]) *
         output_binding.shape[1]);
     DLTensor input_tensor =
-        make_tensor(const_cast<std::int8_t *>(input.data()),
-                    input_shape.data(), 2, 8);
+        make_tensor(const_cast<std::uint8_t *>(input.data()),
+                    input_shape.data(), 2,
+                    static_cast<std::uint8_t>(package_.config().linear_bits));
     DLTensor output_tensor =
         make_tensor(output.data(), output_shape.data(), 2, 32);
     DLTensor *input_pointer = &input_tensor;

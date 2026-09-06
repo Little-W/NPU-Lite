@@ -28,10 +28,13 @@ try:
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        direct_int4_l1_working_set_bytes,
         direct_int8_l1_working_set_bytes,
         pack_matrix_b,
         resolve_model,
+        select_direct_int4_column_block,
         select_direct_int8_column_block,
+        symmetric_int4_per_output,
         symmetric_int8_per_output,
     )
 except ImportError:
@@ -42,10 +45,13 @@ except ImportError:
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        direct_int4_l1_working_set_bytes,
         direct_int8_l1_working_set_bytes,
         pack_matrix_b,
         resolve_model,
+        select_direct_int4_column_block,
         select_direct_int8_column_block,
+        symmetric_int4_per_output,
         symmetric_int8_per_output,
     )
 
@@ -60,6 +66,7 @@ MERGE_RECORD_BYTES = 16
 TENSOR_BFLOAT16 = 1
 TENSOR_PACKED_INT8 = 2
 TENSOR_FLOAT32 = 3
+TENSOR_PACKED_INT4 = 4
 
 
 def align(value: int, alignment: int = ALIGNMENT) -> int:
@@ -193,7 +200,7 @@ def tensor_record(
 
 
 def binding_record(row: dict[str, object]) -> bytes:
-    dtype_codes = {"int8": 1, "int32": 2, "int16": 3}
+    dtype_codes = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
     shape = [int(item) for item in row["shape"]]  # type: ignore[arg-type]
     shape += [0] * (5 - len(shape))
     return struct.pack(
@@ -212,7 +219,7 @@ def direct_panel_record(row: dict[str, object]) -> bytes:
     return struct.pack(
         "<3I5B3x8I",
         *(int(row[key]) for key in ("m", "n", "k")),
-        {"int8": 1, "int16": 3}[str(row["dtype"])],
+        {"int4": 0, "int8": 1, "int16": 3}[str(row["dtype"])],
         *(int(row[key]) for key in (
             "source_base_select", "destination_base_select",
             "packed_a_base_select", "packed_c_base_select",
@@ -364,10 +371,27 @@ def export_package(args: argparse.Namespace) -> None:
         stop_ids.append(stop_ids[0])
 
     shapes = template_shapes(config, args.vocab_chunk)
-    prefill_columns = args.prefill_columns or select_direct_int8_column_block(
+    linear_dtype = f"int{args.linear_bits}"
+    select_columns = (
+        select_direct_int4_column_block
+        if args.linear_bits == 4
+        else select_direct_int8_column_block
+    )
+    working_set_bytes = (
+        direct_int4_l1_working_set_bytes
+        if args.linear_bits == 4
+        else direct_int8_l1_working_set_bytes
+    )
+    quantize_weight = (
+        symmetric_int4_per_output
+        if args.linear_bits == 4
+        else symmetric_int8_per_output
+    )
+    tensor_kind = TENSOR_PACKED_INT4 if args.linear_bits == 4 else TENSOR_PACKED_INT8
+    prefill_columns = args.prefill_columns or select_columns(
         shapes, args.prefill_rows
     )
-    decode_columns = args.decode_columns or select_direct_int8_column_block(
+    decode_columns = args.decode_columns or select_columns(
         shapes, 1
     )
     for option, block, rows in (
@@ -377,17 +401,17 @@ def export_package(args: argparse.Namespace) -> None:
         oversized = [
             (inner, min(columns, block))
             for inner, columns in shapes
-            if direct_int8_l1_working_set_bytes(
+            if working_set_bytes(
                 rows, inner, min(columns, block)
             ) > 1 << 20
         ]
         if oversized:
-            automatic = select_direct_int8_column_block(shapes, rows)
+            automatic = select_columns(shapes, rows)
             raise QwenInt8Error(
                 f"{option} {block} exceeds the 1 MiB L1 working set; "
                 f"use {automatic} or less"
             )
-    template_cache = RelaxMatmulTemplates()
+    template_cache = RelaxMatmulTemplates(dtype=linear_dtype)
     # Decode and Prefill use the same bounded Direct panels.  M=1 remains a
     # logical Decode specialization, while its physical A/C panels are padded
     # to one 16-row tile by the common Direct layout.
@@ -482,8 +506,8 @@ def export_package(args: argparse.Namespace) -> None:
             for name in linear_names(config.num_hidden_layers):
                 values = checkpoint.tensor(name)
                 output_count, input_count = values.shape
-                quantized, scale = symmetric_int8_per_output(values)
-                packed = pack_matrix_b(quantized.T)
+                quantized, scale = quantize_weight(values)
+                packed = pack_matrix_b(quantized.T, dtype=linear_dtype)
                 writer.pad()
                 packed_offset = writer.tell()
                 writer.stream.write(packed)
@@ -491,7 +515,7 @@ def export_package(args: argparse.Namespace) -> None:
                 tensor_records.append(
                     tensor_record(
                         name,
-                        TENSOR_PACKED_INT8,
+                        tensor_kind,
                         (output_count, input_count),
                         packed_offset,
                         packed_bytes,
@@ -516,8 +540,8 @@ def export_package(args: argparse.Namespace) -> None:
             ):
                 stop = min(start + args.vocab_chunk, config.vocab_size)
                 values = checkpoint.tensor(embedding_name, (start, stop))
-                quantized, scale = symmetric_int8_per_output(values)
-                packed = pack_matrix_b(quantized.T)
+                quantized, scale = quantize_weight(values)
+                packed = pack_matrix_b(quantized.T, dtype=linear_dtype)
                 name = f"lm_head.{chunk_index:03d}"
                 writer.pad()
                 packed_offset = writer.tell()
@@ -526,7 +550,7 @@ def export_package(args: argparse.Namespace) -> None:
                 tensor_records.append(
                     tensor_record(
                         name,
-                        TENSOR_PACKED_INT8,
+                        tensor_kind,
                         (stop - start, config.hidden_size),
                         packed_offset,
                         packed_bytes,
@@ -561,7 +585,7 @@ def export_package(args: argparse.Namespace) -> None:
             config.num_key_value_heads,
             config.head_dim,
             config.vocab_size,
-            0,
+            args.linear_bits,
             args.vocab_chunk,
             args.prefill_rows,
         )
@@ -598,7 +622,7 @@ def export_package(args: argparse.Namespace) -> None:
     writer.close()
     print(
         f"wrote {args.output} ({file_bytes} bytes, "
-        f"Direct Prefill/Decode column blocks "
+        f"INT{args.linear_bits} Direct Prefill/Decode column blocks "
         f"{prefill_columns}/{decode_columns})"
     )
 
@@ -607,6 +631,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--linear-bits", type=int, choices=(4, 8), default=4,
+                        help="pack linear weights and activations as INT4 or INT8; default: 4")
     parser.add_argument("--vocab-chunk", type=int, default=4096)
     parser.add_argument("--prefill-rows", type=int, default=64)
     parser.add_argument("--prefill-columns", type=int, default=0,

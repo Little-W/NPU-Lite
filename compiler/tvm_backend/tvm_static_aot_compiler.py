@@ -45,6 +45,7 @@ class StaticAotError(ValueError):
 _C_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WORKSPACE_ALIGNMENT = 64
 _C_TYPES = {
+    "int4": "uint8_t",
     "int8": "int8_t",
     "int16": "int16_t",
     "int32": "int32_t",
@@ -57,6 +58,7 @@ _C_TYPES = {
     "float64": "double",
 }
 _NPU_DTYPES = {
+    "int4": (0, 4),
     "int8": (0, 8),
     "int16": (0, 16),
     "int32": (0, 32),
@@ -105,14 +107,15 @@ def _dtype_bits(dtype: str) -> int:
 
 
 def _tensor_bytes(shape: Sequence[int], dtype: str) -> int:
-    elements = math.prod(shape)
-    bits = _dtype_bits(dtype)
-    return (elements * bits + 7) // 8
+    _dtype_bits(dtype)
+    return npu_model_compiler.logical_tensor_bytes(tuple(shape), dtype)
 
 
 def _constant_scalar_values(dtype: str, data: bytes) -> tuple[int | float, ...]:
     """Decode the plan's little-endian scalar byte representation."""
 
+    if dtype == "int4":
+        return tuple(data)
     bits = _dtype_bits(dtype)
     scalar_bytes = bits // 8
     if len(data) % scalar_bytes != 0:
@@ -168,7 +171,8 @@ def _constant_c_rows(tensor: "StaticTensor") -> str:
     values = _constant_scalar_values(tensor.dtype, tensor.data)
     literals = [
         (
-            _integer_c_literal(tensor.dtype, int(value))
+            (f"UINT8_C({int(value)})" if tensor.dtype == "int4" else
+             _integer_c_literal(tensor.dtype, int(value)))
             if tensor.dtype.startswith(("int", "uint"))
             else _float_c_literal(tensor.dtype, float(value))
         )
@@ -545,7 +549,11 @@ def build_static_aot_source(stem: str, plan: StaticPlan) -> bytes:
             f"{stem}_constant_{tensor.tensor_id}"
         )
         c_type = _C_TYPES[tensor.dtype]
-        scalar_count = math.prod(tensor.shape)
+        scalar_count = (
+            tensor.byte_count
+            if tensor.dtype == "int4"
+            else math.prod(tensor.shape)
+        )
         constants.append(
             f"_Alignas({_WORKSPACE_ALIGNMENT}) static const {c_type} "
             f"{symbol}[{scalar_count}u] = {{\n"

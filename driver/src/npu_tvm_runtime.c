@@ -247,7 +247,9 @@ static int npu_tvm_direct_panel_validate(
         return NPU_DRV_EINVAL;
     }
     element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
-    if ((uint64_t)shape.m * shape.k * element_bytes !=
+    if ((shape.dtype == NPU_DRV_DTYPE_INT4
+             ? (uint64_t)shape.m * (((uint64_t)shape.k + 1u) / 2u)
+             : (uint64_t)shape.m * shape.k * element_bytes) !=
             panel->source_bytes ||
         (uint64_t)shape.m * shape.n * sizeof(int32_t) !=
             panel->destination_bytes ||
@@ -555,7 +557,9 @@ static int npu_tvm_prepare_direct_panels(
         shape.k = panel->k;
         shape.dtype = (npu_drv_dtype_t)panel->dtype;
         element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
-        source_stride = (size_t)shape.k * element_bytes;
+        source_stride = shape.dtype == NPU_DRV_DTYPE_INT4
+            ? ((size_t)shape.k + 1u) / 2u
+            : (size_t)shape.k * element_bytes;
         source = (uint8_t *)arena->cpu_address +
             layout->region_offset[panel->source_base_select] +
             panel->source_region_offset;

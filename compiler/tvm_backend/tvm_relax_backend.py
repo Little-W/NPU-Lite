@@ -35,8 +35,9 @@ import npu_model_compiler
 
 RELAX_DESCRIPTION_VERSION = 1
 CODEGEN_NAME = "transformer_npu"
-SUPPORTED_DATA_DTYPES = frozenset(("int8", "int16"))
-SUPPORTED_VALUE_DTYPES = frozenset(("int8", "int16", "int32"))
+SUPPORTED_DATA_DTYPES = frozenset(("int4", "int8", "int16"))
+SUPPORTED_VECTOR_DTYPES = frozenset(("int8", "int16"))
+SUPPORTED_VALUE_DTYPES = frozenset(("int4", "int8", "int16", "int32"))
 _TARGET_OPTION_ALIASES = {
     "array_rows": "base_mul_rows",
     "array_cols": "base_mul_cols",
@@ -155,7 +156,7 @@ def _dtype(value: Any, location: str) -> str:
     if result not in SUPPORTED_VALUE_DTYPES:
         raise _error(
             location,
-            "this backend supports int8, int16, and INT32 results",
+            "this backend supports int4, int8, int16, and INT32 results",
         )
     return result
 
@@ -1016,7 +1017,7 @@ def _validate_node(
         if destination.dtype not in SUPPORTED_DATA_DTYPES:
             raise _error(
                 location,
-                "Requantize output must use int8 or int16",
+                "Requantize output must use int4, int8 or int16",
             )
         if destination.shape != source[0].shape:
             raise _error(
@@ -1041,7 +1042,7 @@ def _validate_node(
         if left.dtype != right.dtype or left.dtype not in SUPPORTED_DATA_DTYPES:
             raise _error(
                 location,
-                "MatMul inputs must share the int8 or int16 dtype",
+                "MatMul inputs must share the int4, int8 or int16 dtype",
             )
         if right.name not in constants:
             raise _error(
@@ -1063,7 +1064,7 @@ def _validate_node(
 
     if op_type in ("Add", "Mul"):
         left, right = source
-        if left.dtype != right.dtype or left.dtype not in SUPPORTED_DATA_DTYPES:
+        if left.dtype != right.dtype or left.dtype not in SUPPORTED_VECTOR_DTYPES:
             raise _error(
                 location,
                 f"{op_type} inputs must share the int8 or int16 dtype",
@@ -1085,7 +1086,7 @@ def _validate_node(
         return
 
     source_spec = source[0]
-    if source_spec.dtype not in SUPPORTED_DATA_DTYPES:
+    if source_spec.dtype not in SUPPORTED_VECTOR_DTYPES:
         raise _error(location, f"{op_type} input must use int8 or int16")
     if op_type in _NORMALIZATION_OPS:
         gamma = source[1]
@@ -1212,7 +1213,7 @@ def relax_function_to_model_document(
         if spec.dtype not in SUPPORTED_DATA_DTYPES:
             raise _error(
                 f"inputs[{index}].dtype",
-                "external inputs must use int8 or int16",
+                "external inputs must use int4, int8 or int16",
             )
         register(spec, f"inputs[{index}].name")
         input_specs.append(spec)
@@ -1222,7 +1223,7 @@ def relax_function_to_model_document(
         if spec.dtype not in SUPPORTED_DATA_DTYPES:
             raise _error(
                 f"{location}.dtype",
-                "constants must use int8 or int16",
+                "constants must use int4, int8 or int16",
             )
         if "data" not in record:
             raise _error(f"{location}.data", "is required")

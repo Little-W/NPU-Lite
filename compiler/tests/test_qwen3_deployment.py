@@ -28,12 +28,14 @@ def write_linear_fixture(
     direct: bool,
     decode_column_block: int = 0,
     prefill_rows: int = 32,
+    linear_bits: int = 4,
     host_widths=(),
     include_linear=True,
 ) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
     inner, columns = 19, 136
-    templates = RelaxMatmulTemplates(direct_array_enable=direct)
+    dtype = f"int{linear_bits}"
+    templates = RelaxMatmulTemplates(direct_array_enable=direct, dtype=dtype)
     keys = set()
     decode_block = decode_column_block or column_block or columns
     for start in range(0, columns, decode_block):
@@ -67,14 +69,15 @@ def write_linear_fixture(
                                           program.columns, getattr(program, "operation_kind", 0), offset, count))
         writer.pad()
         weight_offset = writer.tell()
-        weight = (np.arange(inner * columns) % 23 - 11).astype(np.int8).reshape(inner, columns)
-        packed = pack_matrix_b(weight)
+        limit = 7 if linear_bits == 4 else 11
+        weight = (np.arange(inner * columns) % (2 * limit + 1) - limit).astype(np.int8).reshape(inner, columns)
+        packed = pack_matrix_b(weight, dtype=dtype)
         writer.stream.write(packed)
         writer.pad()
         scale_offset = writer.tell()
         scales = np.linspace(0.01, 0.5, columns, dtype="<f4").tobytes()
         writer.stream.write(scales)
-        writer.write_at(tensors, tensor_record("test.weight", 2, (columns, inner),
+        writer.write_at(tensors, tensor_record("test.weight", 4 if linear_bits == 4 else 2, (columns, inner),
                                               weight_offset, len(packed)) +
                         tensor_record("test.weight:scale", 3, (columns,),
                                       scale_offset, len(scales)))
@@ -83,7 +86,7 @@ def write_linear_fixture(
         header[:8] = MAGIC
         struct.pack_into("<IIQ", header, 8, 192, 64, writer.tell())
         struct.pack_into("<10I", header, 24, 1024, 3072, 28, 16, 8, 128,
-                         151936, 0, 4096, prefill_rows)
+                         151936, linear_bits, 4096, prefill_rows)
         struct.pack_into("<f", header, 64, 1e-6)
         struct.pack_into("<d", header, 72, 1e6)
         struct.pack_into("<8I", header, 80, 151643, 151645, 151644, 151645,
@@ -112,13 +115,14 @@ class Qwen3DeploymentTests(unittest.TestCase):
                 str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
             ], check=True, capture_output=True, text=True)
             cases = (
-                (128, 64, 64, True),
-                (64, 0, 32, True),
-                (64, 0, 32, False),
-                (0, 0, 32, False),
+                (4, 128, 64, 64, True),
+                (4, 64, 0, 32, True),
+                (8, 64, 0, 32, True),
+                (8, 0, 0, 32, False),
             )
-            for column_block, decode_block, prefill_rows, direct in cases:
+            for linear_bits, column_block, decode_block, prefill_rows, direct in cases:
                 with self.subTest(
+                    linear_bits=linear_bits,
                     column_block=column_block,
                     decode_block=decode_block,
                     prefill_rows=prefill_rows,
@@ -131,6 +135,7 @@ class Qwen3DeploymentTests(unittest.TestCase):
                         decode_column_block=decode_block,
                         prefill_rows=prefill_rows,
                         direct=direct,
+                        linear_bits=linear_bits,
                     )
                     result = subprocess.run([str(binary), str(package), "cmodel"],
                                             check=True, capture_output=True, text=True,

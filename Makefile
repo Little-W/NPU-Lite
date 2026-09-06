@@ -14,7 +14,7 @@ export TEMP := $(TEMP_ROOT)
 
 .PHONY: test compiler-test cmodel-test driver-test relocation-test \
 	rtl-lint rtl-test million-transformer-test tvm-aot-test \
-	qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
+	qwen3-int4-test qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
 	qwen3-chat-rtl-build qwen3-rtl-sim-test \
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force clean
@@ -22,6 +22,7 @@ export TEMP := $(TEMP_ROOT)
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
 QWEN3_DEPLOY_ARGS ?=
+QWEN3_LINEAR_BITS ?= 4
 QWEN3_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int8/qwen3.npu
 QWEN3_CHAT_ARGS ?= --backend cmodel --max-new-tokens 1 --max-context-tokens 16
 QWEN3_RTL_BENCH_ARGS ?= --rows 32 --inner 1024 --columns 384 --column-block 256
@@ -89,7 +90,15 @@ qwen3-int8-test:
 		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		python -S compiler/examples/qwen3_int8/run.py \
-			--model "$(QWEN3_MODEL)" --backend cmodel $(QWEN3_ARGS)
+			--model "$(QWEN3_MODEL)" --backend cmodel --linear-bits 8 $(QWEN3_ARGS)
+
+qwen3-int4-test:
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S compiler/examples/qwen3_int8/run.py \
+			--model "$(QWEN3_MODEL)" --backend cmodel --linear-bits 4 $(QWEN3_ARGS)
 
 qwen3-deploy-package:
 	conda run -n tf_2_18 env \
@@ -97,7 +106,8 @@ qwen3-deploy-package:
 		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		python -S compiler/examples/qwen3_int8/export_deployment.py \
-			--model "$(QWEN3_MODEL)" --output "$(QWEN3_PACKAGE)" $(QWEN3_DEPLOY_ARGS)
+			--model "$(QWEN3_MODEL)" --output "$(QWEN3_PACKAGE)" \
+			--linear-bits "$(QWEN3_LINEAR_BITS)" $(QWEN3_DEPLOY_ARGS)
 
 $(QWEN3_CHAT_CMODEL_LIB): $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN3_CHAT_BIN))"

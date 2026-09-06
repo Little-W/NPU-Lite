@@ -1,9 +1,10 @@
-"""Run one Qwen3-0.6B next-token step with INT8 NPU linear layers.
+"""Run one Qwen3-0.6B next-token step with packed INT4/INT8 NPU linear layers.
 
 The host keeps model-control work that is outside the NPU instruction set:
 tokenization, embedding lookup, RoPE, causal attention, RMSNorm and sampling.
-Every dense projection dynamically quantizes its activation to symmetric INT8.
-The weight is quantized to symmetric INT8, packed in Matrix-B layout and either
+Every dense projection dynamically quantizes its activation to the selected
+symmetric integer width.  The weight uses the same width, is packed in
+Matrix-B layout and is either
 executed by the driver/CModel path or by an exact NumPy INT32 reference.
 """
 
@@ -135,6 +136,18 @@ def symmetric_int8(values: np.ndarray) -> tuple[np.ndarray, float]:
     return np.ascontiguousarray(quantized), scale
 
 
+def symmetric_int4(values: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return zero-point-zero INT4 values in an INT8 logical array."""
+
+    array = np.asarray(values, dtype=np.float32)
+    if array.size == 0 or not np.all(np.isfinite(array)):
+        raise QwenInt8Error("quantized tensors must be finite and non-empty")
+    maximum = float(np.max(np.abs(array)))
+    scale = maximum / 7.0 if maximum != 0.0 else 1.0
+    quantized = np.clip(np.rint(array / scale), -7, 7).astype(np.int8)
+    return np.ascontiguousarray(quantized), scale
+
+
 def symmetric_int8_per_row(
     values: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -167,21 +180,62 @@ def symmetric_int8_per_output(
     return np.ascontiguousarray(quantized), scales
 
 
-def pack_matrix_b(values: np.ndarray, kt: int = 16, nt: int = 8) -> bytes:
-    """Pack a KxN INT8 matrix into the compiler's Matrix-B tile order."""
+def symmetric_int4_per_row(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize each row to symmetric INT4 across its complete K axis."""
+
+    matrix = np.asarray(values, dtype=np.float32)
+    if matrix.ndim != 2 or matrix.size == 0 or not np.all(np.isfinite(matrix)):
+        raise QwenInt8Error("linear activations must be a finite rank-2 tensor")
+    maximum = np.max(np.abs(matrix), axis=1)
+    scales = np.where(maximum == 0.0, 1.0, maximum / 7.0).astype(np.float32)
+    quantized = np.clip(np.rint(matrix / scales[:, None]), -7, 7).astype(np.int8)
+    return np.ascontiguousarray(quantized), scales
+
+
+def symmetric_int4_per_output(
+    weight: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize an [output, input] weight matrix to per-output INT4."""
+
+    return symmetric_int4_per_row(weight)
+
+
+def pack_int4_rows(values: np.ndarray) -> np.ndarray:
+    """Pack the final axis low-nibble first and zero the odd high-nibble tail."""
 
     matrix = np.asarray(values)
-    if matrix.ndim != 2 or matrix.dtype != np.int8:
-        raise QwenInt8Error("Matrix-B input must be a rank-2 INT8 array")
+    if matrix.ndim < 1 or matrix.dtype != np.int8 or np.any(matrix < -8) or np.any(matrix > 7):
+        raise QwenInt8Error("INT4 packing requires a signed INT8 logical array in -8..7")
+    row_elements = int(matrix.shape[-1])
+    flat_rows = np.ascontiguousarray(matrix).reshape(-1, row_elements)
+    packed = np.zeros((flat_rows.shape[0], (row_elements + 1) // 2), dtype=np.uint8)
+    packed[:, : row_elements // 2] = (
+        (flat_rows[:, 0 : row_elements - 1 : 2].astype(np.uint8) & 0x0F)
+        | ((flat_rows[:, 1:row_elements:2].astype(np.uint8) & 0x0F) << 4)
+    )
+    if row_elements & 1:
+        packed[:, -1] = flat_rows[:, -1].astype(np.uint8) & 0x0F
+    return packed.reshape((*matrix.shape[:-1], (row_elements + 1) // 2))
+
+
+def pack_matrix_b(
+    values: np.ndarray, kt: int = 16, nt: int = 8, *, dtype: str = "int8"
+) -> bytes:
+    """Pack a logical KxN matrix into the compiler's Matrix-B tile order."""
+
+    matrix = np.asarray(values)
+    if matrix.ndim != 2 or matrix.dtype != np.int8 or dtype not in ("int4", "int8"):
+        raise QwenInt8Error("Matrix-B input must be a rank-2 signed INT4/INT8 array")
+    if dtype == "int4" and (np.any(matrix < -8) or np.any(matrix > 7)):
+        raise QwenInt8Error("Matrix-B INT4 value is outside -8..7")
     rows, columns = (int(item) for item in matrix.shape)
-    padded_rows = (rows + kt - 1) // kt * kt
-    padded_columns = (columns + nt - 1) // nt * nt
-    padded = np.zeros((padded_rows, padded_columns), dtype=np.int8)
-    padded[:rows, :columns] = matrix
-    tiled = padded.reshape(
-        padded_rows // kt, kt, padded_columns // nt, nt
-    ).transpose(0, 2, 1, 3)
-    return np.ascontiguousarray(tiled).tobytes()
+    return npu_model_compiler.pack_matrix_b_values(
+        [int(item) for item in matrix.reshape(-1)],
+        rows,
+        columns,
+        dtype,
+        npu_model_compiler.TargetConfig(kt=kt, nt=nt),
+    )
 
 
 def direct_int8_l1_working_set_bytes(
@@ -203,6 +257,23 @@ def direct_int8_l1_working_set_bytes(
         (l1_base + 255) // 256 * 256
         + constant_bytes
         + npu_model_compiler.direct_panel_a_bytes(rows, inner, "int8")
+        + npu_model_compiler.direct_panel_c_bytes(rows, columns)
+    )
+
+
+def direct_int4_l1_working_set_bytes(
+    rows: int, inner: int, columns: int, *, l1_base: int = 0x1000
+) -> int:
+    """Return the exact static-L1 footprint of one Direct INT4 MatMul."""
+
+    if not 1 <= rows <= 64 or inner <= 0 or not 1 <= columns <= 4096:
+        raise QwenInt8Error("Direct INT4 dimensions are outside the hardware range")
+    packed_b = npu_model_compiler.direct_panel_b_bytes(columns, inner, "int4")
+    constant_bytes = (packed_b + 8 + 63) // 64 * 64
+    return (
+        (l1_base + 255) // 256 * 256
+        + constant_bytes
+        + npu_model_compiler.direct_panel_a_bytes(rows, inner, "int4")
         + npu_model_compiler.direct_panel_c_bytes(rows, columns)
     )
 
@@ -239,6 +310,36 @@ def select_direct_int8_column_block(
         ):
             return block
     raise QwenInt8Error("no Direct INT8 column block fits in L1")
+
+
+def select_direct_int4_column_block(
+    shapes: Sequence[tuple[int, int]],
+    rows: int,
+    *,
+    l1_bytes: int = 1 << 20,
+    l1_base: int = 0x1000,
+    maximum: int = 4096,
+) -> int:
+    """Choose the widest 16-column INT4 block that fits in L1."""
+
+    normalized = tuple((int(inner), int(columns)) for inner, columns in shapes)
+    if (
+        not normalized or not 1 <= rows <= 64 or l1_bytes <= l1_base
+        or maximum < 16 or maximum > 4096 or maximum % 16
+        or any(inner <= 0 or columns <= 0 for inner, columns in normalized)
+    ):
+        raise QwenInt8Error("cannot select a Direct INT4 column block")
+    widest_shape = max(columns for _inner, columns in normalized)
+    candidate = min(maximum, max(16, (widest_shape + 15) // 16 * 16))
+    for block in range(candidate, 15, -16):
+        if all(
+            direct_int4_l1_working_set_bytes(
+                rows, inner, min(columns, block), l1_base=l1_base
+            ) <= l1_bytes
+            for inner, columns in normalized
+        ):
+            return block
+    raise QwenInt8Error("no Direct INT4 column block fits in L1")
 
 
 class _Binding(ctypes.Structure):
@@ -348,7 +449,7 @@ class _DLTensor(ctypes.Structure):
     ]
 
 
-_DTYPE_CODE = {"int8": 1, "int32": 2, "int16": 3}
+_DTYPE_CODE = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
 _NUMPY_DTYPE = {"int8": np.int8, "int16": np.int16, "int32": np.int32}
 
 
@@ -403,6 +504,7 @@ class MatmulTemplate:
     rows: int
     inner: int
     columns: int
+    dtype: str = "int8"
 
     def constant_image(self, packed_weight: bytes) -> bytes:
         if self.result.runtime.get("direct_panels"):
@@ -410,14 +512,23 @@ class MatmulTemplate:
             # Only the current Prefill column block is converted to Direct B.
             k_tiles = (self.inner + 15) // 16
             n_tiles = (self.columns + 7) // 8
-            if len(packed_weight) != k_tiles * n_tiles * 128:
+            tile_bytes = 64 if self.dtype == "int4" else 128
+            if len(packed_weight) != k_tiles * n_tiles * tile_bytes:
                 raise QwenInt8Error("packed Matrix-B weight size is invalid")
-            weight = np.frombuffer(packed_weight, dtype=np.int8).reshape(
-                k_tiles, n_tiles, 16, 8
-            ).transpose(0, 2, 1, 3).reshape(k_tiles * 16, n_tiles * 8)
+            weight = np.zeros((k_tiles * 16, n_tiles * 8), dtype=np.int8)
+            for k in range(self.inner):
+                for n in range(self.columns):
+                    scalar = (((k // 16) * n_tiles + n // 8) * 16 + k % 16) * 8 + n % 8
+                    if self.dtype == "int4":
+                        nibble = (packed_weight[scalar // 2] >> (4 * (scalar & 1))) & 0xF
+                        weight[k, n] = nibble - 16 if nibble & 8 else nibble
+                    else:
+                        weight[k, n] = np.frombuffer(
+                            packed_weight[scalar : scalar + 1], dtype=np.int8
+                        )[0]
             packed_weight = npu_model_compiler.pack_direct_panel_b_values(
                 weight[:self.inner, :self.columns].reshape(-1).tolist(),
-                self.inner, self.columns, "int8",
+                self.inner, self.columns, self.dtype,
             )
         if len(packed_weight) != self.weight_bytes:
             raise QwenInt8Error(
@@ -432,22 +543,48 @@ class MatmulTemplate:
 
 
 class RelaxMatmulTemplates:
-    """Compile and cache static INT8 MatMul command templates through Relax."""
+    """Compile and cache static INT4/INT8 MatMul command templates."""
 
-    def __init__(self, *, direct_array_enable: bool = True) -> None:
+    def __init__(self, *, direct_array_enable: bool = True, dtype: str = "int8") -> None:
+        if dtype not in ("int4", "int8"):
+            raise QwenInt8Error("Qwen MatMul templates require int4 or int8")
         self._cache: dict[tuple[int, int, int], MatmulTemplate] = {}
         self.direct_array_enable = direct_array_enable
+        self.dtype = dtype
 
     def get(self, rows: int, inner: int, columns: int) -> MatmulTemplate:
         key = (rows, inner, columns)
         if key not in self._cache:
             self._cache[key] = self._compile(
-                *key, direct_array_enable=self.direct_array_enable
+                *key, direct_array_enable=self.direct_array_enable,
+                dtype=self.dtype,
             )
         return self._cache[key]
 
     @staticmethod
-    def _description(rows: int, inner: int, columns: int) -> dict[str, Any]:
+    def _description(
+        rows: int, inner: int, columns: int, dtype: str = "int8"
+    ) -> dict[str, Any]:
+        if dtype == "int4":
+            symbol = "fused_relax_matmul_transformer_npu"
+            return {
+                "schema_version": 1,
+                "codegen": "transformer_npu",
+                "attrs": {"Codegen": "transformer_npu", "global_symbol": symbol},
+                "global_symbol": symbol,
+                "inputs": [{"name": "input", "shape": [rows, inner], "dtype": dtype}],
+                "constants": [{
+                    "name": "const_0", "shape": [inner, columns],
+                    "dtype": dtype, "data": [0] * (inner * columns),
+                }],
+                "nodes": [{
+                    "name": "gv", "op": "relax.matmul",
+                    "inputs": ["input", "const_0"],
+                    "outputs": [{"name": "gv", "shape": [rows, columns], "dtype": "int32"}],
+                    "attrs": {"out_dtype": "int32"},
+                }],
+                "outputs": ["gv"],
+            }
         try:
             from tvm import relax
             from tvm.relax.backend.contrib.transformer_npu import (
@@ -481,8 +618,9 @@ class RelaxMatmulTemplates:
 
     @staticmethod
     def _compile(rows: int, inner: int, columns: int, *,
-                 direct_array_enable: bool = True) -> MatmulTemplate:
-        description = RelaxMatmulTemplates._description(rows, inner, columns)
+                 direct_array_enable: bool = True,
+                 dtype: str = "int8") -> MatmulTemplate:
+        description = RelaxMatmulTemplates._description(rows, inner, columns, dtype)
         result = tvm_relax_backend.compile_relax_function(
             description,
             npu_model_compiler.TargetConfig(
@@ -519,6 +657,7 @@ class RelaxMatmulTemplates:
             rows=rows,
             inner=inner,
             columns=columns,
+            dtype=dtype,
         )
 
 class CModelRuntime:
@@ -599,14 +738,25 @@ class CModelRuntime:
         return bindings
 
     @staticmethod
-    def _dl_tensor(array: np.ndarray, refs: list[Any]) -> _DLTensor:
-        shape = (ctypes.c_int64 * array.ndim)(*array.shape)
+    def _dl_tensor(
+        array: np.ndarray,
+        refs: list[Any],
+        *,
+        logical_shape: Sequence[int] | None = None,
+        bits: int | None = None,
+    ) -> _DLTensor:
+        dimensions = tuple(
+            int(item) for item in (
+                array.shape if logical_shape is None else logical_shape
+            )
+        )
+        shape = (ctypes.c_int64 * len(dimensions))(*dimensions)
         refs.append(shape)
         return _DLTensor(
             array.ctypes.data,
             _DLDevice(1, 0),
-            array.ndim,
-            _DLDataType(0, array.dtype.itemsize * 8, 1),
+            len(dimensions),
+            _DLDataType(0, array.dtype.itemsize * 8 if bits is None else bits, 1),
             shape,
             None,
             0,
@@ -639,10 +789,14 @@ class CModelRuntime:
         input_arrays = []
         for source, expected_input in zip(sources, inputs):
             input_array = np.ascontiguousarray(source)
-            if (
-                str(input_array.dtype) != expected_input["dtype"]
-                or list(input_array.shape) != expected_input["shape"]
-            ):
+            logical_shape = [int(item) for item in expected_input["shape"]]
+            expected_shape = (
+                [*logical_shape[:-1], (logical_shape[-1] + 1) // 2]
+                if expected_input["dtype"] == "int4"
+                else logical_shape
+            )
+            expected_dtype = "uint8" if expected_input["dtype"] == "int4" else expected_input["dtype"]
+            if str(input_array.dtype) != expected_dtype or list(input_array.shape) != expected_shape:
                 raise QwenInt8Error(
                     "runtime input does not match the MatMul template"
                 )
@@ -728,7 +882,15 @@ class CModelRuntime:
         ):
             setattr(model, field, int(runtime[field]))
 
-        input_tensors = [self._dl_tensor(array, refs) for array in input_arrays]
+        input_tensors = [
+            self._dl_tensor(
+                array,
+                refs,
+                logical_shape=row["shape"],
+                bits=4 if row["dtype"] == "int4" else None,
+            )
+            for array, row in zip(input_arrays, inputs)
+        ]
         output_tensors = [self._dl_tensor(array, refs) for array in output_arrays]
         input_pointers = (ctypes.POINTER(_DLTensor) * len(input_tensors))(
             *(ctypes.pointer(tensor) for tensor in input_tensors)
@@ -773,9 +935,11 @@ class FloatLinear:
 
 
 class NumpyInt8Linear:
-    name = "numpy-int8"
-
-    def __init__(self) -> None:
+    def __init__(self, *, bits: int = 8) -> None:
+        if bits not in (4, 8):
+            raise QwenInt8Error("linear quantization width must be 4 or 8")
+        self.bits = bits
+        self.name = f"numpy-int{bits}"
         self.linear_calls = 0
         self.matrix_invocations = 0
         self.weight_bytes = 0
@@ -788,11 +952,13 @@ class NumpyInt8Linear:
         if source_f32.shape[1] != weight_f32.shape[1]:
             raise QwenInt8Error("linear input and weight dimensions do not match")
         self.linear_calls += 1
-        qsource, source_scale = symmetric_int8_per_row(source_f32)
-        qweight, weight_scale = symmetric_int8_per_output(weight_f32)
+        quantize_rows = symmetric_int4_per_row if self.bits == 4 else symmetric_int8_per_row
+        quantize_weight = symmetric_int4_per_output if self.bits == 4 else symmetric_int8_per_output
+        qsource, source_scale = quantize_rows(source_f32)
+        qweight, weight_scale = quantize_weight(weight_f32)
         accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
         self.matrix_invocations += 1
-        self.weight_bytes += qweight.nbytes
+        self.weight_bytes += (qweight.size * self.bits + 7) // 8
         return accumulator.astype(np.float32) * (
             source_scale[:, None] * weight_scale[None, :]
         )
@@ -804,15 +970,18 @@ class NumpyInt8Linear:
             "matrix_invocations": self.matrix_invocations,
             "activation_scale_scope": "per_token_complete_k_axis",
             "weight_scale_scope": "per_output_channel",
-            "int8_weight_bytes": self.weight_bytes,
+            "linear_bits": self.bits,
+            "packed_weight_bytes": self.weight_bytes,
         }
 
 
 class CModelInt8Linear:
-    name = "npu-cmodel-int8"
-
-    def __init__(self, *, verify: bool = False) -> None:
-        self.templates = RelaxMatmulTemplates()
+    def __init__(self, *, verify: bool = False, bits: int = 8) -> None:
+        if bits not in (4, 8):
+            raise QwenInt8Error("linear quantization width must be 4 or 8")
+        self.bits = bits
+        self.name = f"npu-cmodel-int{bits}"
+        self.templates = RelaxMatmulTemplates(dtype=f"int{bits}")
         self.runtime = CModelRuntime()
         self.verify = verify
         self.linear_calls = 0
@@ -839,19 +1008,26 @@ class CModelInt8Linear:
         if inner != weight_inner:
             raise QwenInt8Error("linear input and weight dimensions do not match")
         self.linear_calls += 1
-        qsource, source_scale = symmetric_int8_per_row(source_f32)
-        qweight, weight_scale = symmetric_int8_per_output(weight_f32)
-        self.weight_bytes += qweight.nbytes
+        quantize_rows = symmetric_int4_per_row if self.bits == 4 else symmetric_int8_per_row
+        quantize_weight = symmetric_int4_per_output if self.bits == 4 else symmetric_int8_per_output
+        qsource, source_scale = quantize_rows(source_f32)
+        qweight, weight_scale = quantize_weight(weight_f32)
+        self.weight_bytes += (qweight.size * self.bits + 7) // 8
         column_block = (
-            select_direct_int8_column_block([(inner, columns)], rows)
+            (select_direct_int4_column_block if self.bits == 4 else select_direct_int8_column_block)(
+                [(inner, columns)], rows
+            )
             if rows <= 64 else columns
         )
         blocks = []
         for start in range(0, columns, column_block):
             block_weight = qweight[start:start + column_block]
             template = self.templates.get(rows, inner, block_weight.shape[0])
-            constants = template.constant_image(pack_matrix_b(block_weight.T))
-            blocks.append(self.runtime.invoke(template, constants, qsource))
+            constants = template.constant_image(
+                pack_matrix_b(block_weight.T, dtype=f"int{self.bits}")
+            )
+            runtime_source = pack_int4_rows(qsource) if self.bits == 4 else qsource
+            blocks.append(self.runtime.invoke(template, constants, runtime_source))
             self.matrix_invocations += 1
             self.command_count += len(template.result.command_image) // 16
         accumulator = np.concatenate(blocks, axis=1)
@@ -875,7 +1051,8 @@ class CModelInt8Linear:
             "runtime_invocations": self.matrix_invocations,
             "activation_scale_scope": "per_token_complete_k_axis",
             "weight_scale_scope": "per_output_channel",
-            "int8_weight_bytes": self.weight_bytes,
+            "linear_bits": self.bits,
+            "packed_weight_bytes": self.weight_bytes,
             "submitted_commands": self.command_count,
             **self.runtime.counters(),
         }
@@ -1182,6 +1359,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--backend", choices=("numpy", "cmodel"), default="cmodel")
+    parser.add_argument("--linear-bits", type=int, choices=(4, 8), default=4,
+                        help="quantize both linear activations and weights; default: 4")
     input_group = parser.add_mutually_exclusive_group()
     input_group.add_argument("--prompt")
     input_group.add_argument("--token-ids")
@@ -1218,10 +1397,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         backend: Any
         if args.backend == "numpy":
-            backend = NumpyInt8Linear()
+            backend = NumpyInt8Linear(bits=args.linear_bits)
         else:
             backend = CModelInt8Linear(
                 verify=args.verify_matmul,
+                bits=args.linear_bits,
             )
         try:
             int8_logits = Qwen3Runner(
@@ -1248,7 +1428,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary["comparison"] = comparison
         if args.require_top1_match and not comparison["top1_match"]:
             raise QwenInt8Error(
-                "INT8 and float32 next-token results differ: "
+                f"INT{args.linear_bits} and float32 next-token results differ: "
                 f"{comparison['int8_token']} != {comparison['reference_token']}"
             )
     rendered = json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False)
@@ -1263,4 +1443,4 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (OSError, subprocess.CalledProcessError, QwenInt8Error) as error:
-        raise SystemExit(f"Qwen3 INT8 inference failed: {error}") from error
+        raise SystemExit(f"Qwen3 quantized inference failed: {error}") from error
