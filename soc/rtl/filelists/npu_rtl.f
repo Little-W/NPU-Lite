@@ -22,7 +22,6 @@ rtl/control/scheduler/npu_task_cmd_sync_mem.sv
 rtl/control/scheduler/npu_scheduler_status_ram.sv
 rtl/control/scheduler/npu_scheduler_result_ram.sv
 rtl/control/scheduler/npu_scheduler_result_store.sv
-rtl/control/scheduler/npu_scheduler_vector_dispatch_decode.sv
 rtl/control/scheduler/npu_task_scheduler.sv
 rtl/control/system/npu_lsc.sv
 rtl/control/system/npu_crg.sv

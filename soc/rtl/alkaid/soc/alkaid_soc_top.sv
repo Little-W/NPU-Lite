@@ -1165,6 +1165,8 @@ module alkaid_soc_top #(
     ) u_axi_interconnect (
         .clk  (clk),
         .rst_n(rst_n),
+        .OM3_AXI_ACLK(),
+        .OM3_AXI_ARESETN(),
 
         // M0 AXI4-Full instruction-read channel
         .M2_AXI_AWID(npu_dma_AWID),

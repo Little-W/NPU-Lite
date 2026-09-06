@@ -99,6 +99,17 @@ module ddr_sim_axi_controller #(
     localparam int unsigned ROW_SHIFT = $clog2(ROW_BYTES);
     localparam logic [63:0] MAX_MEMORY_BYTES = 64'd16 * 1024 * 1024 * 1024;
 
+`ifdef NPU_SOC_DDR_DPI
+    // Large deployment images stay mmap-backed in the Verilator host.  AXI
+    // transactions still cross the complete SoC interconnect and this target;
+    // DPI only replaces the sparse byte store behind the controller.
+    import "DPI-C" function longint unsigned npu_soc_ddr_read_word(
+        input longint unsigned byte_offset);
+    import "DPI-C" function void npu_soc_ddr_write_word(
+        input longint unsigned byte_offset,
+        input longint unsigned data);
+`endif
+
     // An integral-key associative array is deliberately kept out of synthesis.
     // Vivado still elaborates the AXI protocol shell when this source is packed,
     // while RTL simulators obtain a genuinely sparse 2 GiB backing store.
@@ -261,8 +272,13 @@ module ddr_sim_axi_controller #(
                 memory_read = '0;
             end else begin
 `ifndef SYNTHESIS
+`ifdef NPU_SOC_DDR_DPI
+                memory_read = npu_soc_ddr_read_word(
+                    address_offset(addr) & ~(64'(BYTE_LANES - 1)));
+`else
                 key = word_key(addr);
                 memory_read = sparse_mem.exists(key) ? sparse_mem[key] : '0;
+`endif
 `else
                 // This target is simulation-only.  Retain a deterministic
                 // zero-read stub for synthesis and IP-packaging elaboration.
@@ -379,8 +395,15 @@ module ddr_sim_axi_controller #(
 `ifndef SYNTHESIS
                 if (address_in_range(w_addr_q)) begin
                     write_old_word = memory_read(w_addr_q);
+`ifdef NPU_SOC_DDR_DPI
+                    npu_soc_ddr_write_word(
+                        address_offset(w_addr_q) & ~(64'(BYTE_LANES - 1)),
+                        merge_wstrb(write_old_word, S_AXI_WDATA,
+                                    S_AXI_WSTRB));
+`else
                     sparse_mem[word_key(w_addr_q)] = merge_wstrb(
                         write_old_word, S_AXI_WDATA, S_AXI_WSTRB);
+`endif
                 end
 `endif
                 if (w_last_expected) begin

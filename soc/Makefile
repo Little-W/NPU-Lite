@@ -15,6 +15,11 @@ SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
 SOC_SMOKE_TB := soc/sim/verilator/tb_npu_rv64_soc.sv
 SOC_SMOKE_CPP := soc/sim/verilator/tb_npu_rv64_soc.cpp
 SOC_SMOKE_APP := soc/sw/apps/tiny_aot
+SOC_LLM_OBJ := $(PROJECT_ROOT)/.work/soc_npu_llm_obj
+SOC_LLM_TB := soc/sim/verilator/tb_npu_rv64_soc_llm.sv
+SOC_LLM_CPP := soc/sim/verilator/tb_npu_rv64_soc_llm.cpp
+SOC_LLM_APP := soc/sw/apps/qwen3_checkpoint
+NPU_SOC_QWEN_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_int4/qwen3_mixed_group32.npu
 
 LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
 	-Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL \
@@ -23,7 +28,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 
 .PHONY: all check manifest-check filelist-check npu-source-guard \
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
-	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke
+	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
+	llm-software lint-llm sim-llm-package
 
 all: check
 
@@ -96,6 +102,27 @@ sim-smoke: smoke-software
 		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
 		-CFLAGS "-O1"
 	cd $(PROJECT_ROOT) && $(SOC_SMOKE_OBJ)/Vtb_npu_rv64_soc
+
+llm-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_LLM_APP) all
+
+lint-llm: llm-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_llm \
+		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB)
+
+sim-llm-package: llm-software
+	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
+	@mkdir -p $(SOC_LLM_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI -j 2 \
+		--top-module tb_npu_rv64_soc_llm --Mdir $(SOC_LLM_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB) $(SOC_LLM_CPP) \
+		-CFLAGS "-O2"
+	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
+		$(SOC_LLM_OBJ)/Vtb_npu_rv64_soc_llm
 
 lint-alkaid:
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \

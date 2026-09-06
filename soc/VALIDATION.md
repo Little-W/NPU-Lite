@@ -1,9 +1,10 @@
 # RV64 bare-metal NPU smoke validation
 
 Validation was run in the isolated worktree on 2026-09-06 with Verilator 5.040
-and the offline `riscv64-unknown-elf-gcc` 15.1.0 toolchain. `TMPDIR` and all
-build outputs were kept below the worktree `.work/` directory. No Vivado
-command was run.
+and the Alkaid offline `riscv64-unknown-elf-gcc` toolchain under
+`/media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open/`. `TMPDIR`
+and all build outputs were kept below the worktree `.work/` directory. No
+Vivado command was run.
 
 ## Executable result
 
@@ -28,6 +29,38 @@ The application runs a generated `16x16x16` packed INT4 Direct MatMul and
 compares every element of the 16×16 INT32 result after the final DMA writeback.
 UART PASS alone is insufficient: the C++ harness also checks the command and
 engine handshake counts above.
+
+## Qwen3 mixed-precision package in simulated DDR
+
+The Qwen checkpoint target maps the real 822,013,568-byte deployment package
+into the simulation-only DDR backing store. The RV64 application then reads it
+through the CPU data AXI port and the complete SoC interconnect; the DPI layer
+only supplies the bytes behind the DDR controller. Run it with:
+
+```sh
+make -C soc sim-llm-package \
+  NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_int4/qwen3_mixed_group32.npu"
+```
+
+The checked run completed in 1,923,130 cycles and 12,562 DDR word reads. It
+validated all 582 tensor records, the 114 BF16 / 84 INT8 / 234 FP32 / 150 INT4
+kind distribution, and these independent payload checkpoints:
+
+```text
+SOC_QWEN_CHECKPOINT:HEADER_FNV1A:170BC826
+SOC_QWEN_CHECKPOINT:TENSOR_TABLE_FNV1A:1268F563
+SOC_QWEN_CHECKPOINT:EMBED_TOKEN_151643_FNV1A:11D8A38F
+SOC_QWEN_CHECKPOINT:LAYER0_INPUT_NORM_FNV1A:C599CFE3
+SOC_QWEN_CHECKPOINT:LAYER0_Q_INT4_HEAD_FNV1A:6E3BA92D
+SOC_QWEN_CHECKPOINT:LAYER0_Q_SCALE_HEAD_FNV1A:C663119D
+SOC_QWEN_CHECKPOINT:LAYER0_GATE_INT8_HEAD_FNV1A:5063330E
+SOC_QWEN_PACKAGE_PASS
+VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=1923130 ddr_reads=12562
+```
+
+This proves that the high 64 GiB physical window, large package mapping,
+mixed-precision metadata, and selected high-offset payloads agree with the
+host-side CModel package. It does not yet claim a complete Qwen layer result.
 
 ## DTCM write-controller regression
 
@@ -80,5 +113,5 @@ smoke elaborates and runs despite these warnings; they remain visible through
 
 ## Scope remaining
 
-PLIC delivery of the three NPU interrupts, external-memory DMA, RT-Thread Nano,
-and full Qwen deployment remain future milestones.
+PLIC delivery of the three NPU interrupts, direct NPU DMA access to external
+memory, RT-Thread Nano, and full Qwen layer execution remain future milestones.

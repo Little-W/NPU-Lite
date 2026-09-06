@@ -6,6 +6,7 @@
 module npu_rv64_soc_top #(
     parameter int PIPELINE_STAGES = 5,
     parameter bit ENABLE_DDR_SIM = 1'b0,
+    parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
     parameter bit INIT_ITCM = 1'b0,
     parameter string ITCM_INIT_FILE = "main_itcm.mem",
     parameter bit INIT_DTCM = 1'b0,
@@ -137,6 +138,7 @@ module npu_rv64_soc_top #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
+        .DDR_SIM_ENABLE_TIMING(DDR_SIM_ENABLE_TIMING),
         .INIT_ITCM(INIT_ITCM),
         .ITCM_INIT_FILE(ITCM_INIT_FILE),
         .INIT_DTCM(INIT_DTCM),
