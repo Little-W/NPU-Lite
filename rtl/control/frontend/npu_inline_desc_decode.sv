@@ -717,8 +717,8 @@ module npu_inline_desc_decode (
         valid_o = valid_o &&
           (matrix_mul_input_dtype_valid(src_dtype) ||
            src_dtype == NPU_DTYPE_INT4) &&
-          direct_m == 32'd16 &&
-          direct_n == 32'd16 &&
+          direct_m >= 32'd1 && direct_m <= 32'd16 &&
+          direct_n >= 32'd1 && direct_n <= 32'd16 &&
           direct_k != 0 &&
           ((src_dtype == NPU_DTYPE_INT4 && direct_k <= 32'd511) ||
            (src_dtype != NPU_DTYPE_INT4 && direct_k <= 32'd16384)) &&

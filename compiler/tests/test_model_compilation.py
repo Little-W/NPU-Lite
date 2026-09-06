@@ -468,7 +468,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     planning["base_multiplier_count"],
-                    4,
+                    16,
                 )
 
                 low_operation = next(
@@ -673,7 +673,7 @@ class EndToEndCompilerTests(unittest.TestCase):
                 )
                 for operation in matrix_operations
             ],
-            [(16, 16), (16, 3), (1, 16), (1, 3)],
+            [(16, 16), (1, 16), (16, 3), (1, 3)],
         )
         panel = result.runtime["direct_panels"][0]
         self.assertEqual(panel["packed_a_bytes"], 768)
@@ -2649,8 +2649,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "arithmetic_group_rows": 4,
                 "arithmetic_group_columns": 2,
                 "arithmetic_group_count": 8,
-                "outer_pe_count": 128,
-                "outer_base_multiplier_count": 512,
+                "outer_pe_count": 16,
+                "outer_base_multiplier_count": 256,
                 "task_entries": 10,
             }
             for name, value in expected.items():
@@ -2696,8 +2696,8 @@ class EndToEndCompilerTests(unittest.TestCase):
                 "#define MODEL_MODEL_BASE_MUL_ROWS 16u",
                 "#define MODEL_MODEL_BASE_MUL_COLS 8u",
                 "#define MODEL_MODEL_ARITHMETIC_GROUP_COUNT 8u",
-                "#define MODEL_MODEL_OUTER_PE_COUNT 128u",
-                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 512u",
+                "#define MODEL_MODEL_OUTER_PE_COUNT 16u",
+                "#define MODEL_MODEL_OUTER_BASE_MULTIPLIER_COUNT 256u",
                 "#define MODEL_MODEL_TASK_ENTRIES 10u",
             ):
                 self.assertIn(text, header)
@@ -2714,10 +2714,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             self.assertEqual(
                 manifest["target_config"]["arithmetic_group_count"], 8
             )
-            self.assertEqual(manifest["target_config"]["outer_pe_count"], 128)
+            self.assertEqual(manifest["target_config"]["outer_pe_count"], 16)
             self.assertEqual(
                 manifest["target_config"]["outer_base_multiplier_count"],
-                512,
+                256,
             )
             self.assertEqual(
                 manifest["target_config"]["ddr_bytes"], 0x300000

@@ -133,11 +133,16 @@ class TargetConfig:
 
     @property
     def outer_pe_count(self) -> int:
-        return self.base_mul_rows * self.base_mul_cols
+        # Matrix and Vector now share sixteen physical full-rate PEs.  A
+        # logical 16x16 Direct tile is visited as sixteen 4x4 contexts; the
+        # logical tile dimensions no longer describe replicated PE count.
+        return 16
 
     @property
     def outer_base_multiplier_count(self) -> int:
-        return self.outer_pe_count * 4
+        # Each PE contains sixteen signed 4x4 leaves.  Those leaves compose
+        # 16/4/1 INT4/INT8/INT16 MACs per PE and cycle.
+        return self.outer_pe_count * 16
 
     @property
     def l1_words_per_bank(self) -> int:
@@ -1229,14 +1234,17 @@ def matrix_constant_requirements(
 
 DIRECT_PANEL_TILE = 16
 DIRECT_GEMM_MAX_K = 16384
+DIRECT_GEMM_INT4_MAX_K = 511
 
 
 def direct_panel_group_count(k: int, dtype: str) -> int:
+    if dtype == "int4":
+        return (k + 15) // 16
     if dtype == "int8":
         return (k + 3) // 4
     if dtype == "int16":
         return k
-    raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
+    raise ValueError("DIRECT_GEMM accepts int4, int8 or int16 operands")
 
 
 def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
@@ -1244,7 +1252,10 @@ def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
 
     if k <= 0:
         raise ValueError("DIRECT_GEMM K must be positive")
-    if dtype == "int8":
+    if dtype == "int4":
+        maximum = DIRECT_GEMM_INT4_MAX_K
+        alignment = 16
+    elif dtype == "int8":
         maximum = DIRECT_GEMM_MAX_K
         alignment = 4
     elif dtype == "int16":
@@ -1254,10 +1265,10 @@ def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
         maximum = DIRECT_GEMM_MAX_K
         alignment = 2
     else:
-        raise ValueError("DIRECT_GEMM accepts int8 or int16 operands")
+        raise ValueError("DIRECT_GEMM accepts int4, int8 or int16 operands")
     result: list[tuple[int, int]] = []
     start = 0
-    while k - start > DIRECT_GEMM_MAX_K:
+    while k - start > maximum:
         size = maximum - (maximum % alignment)
         result.append((start, size))
         start += size
@@ -1272,7 +1283,7 @@ def direct_panel_a_bytes(m: int, k: int, dtype: str) -> int:
 
 
 def direct_panel_b_tile_bytes(k: int, dtype: str) -> int:
-    group_bytes = 64 if dtype == "int8" else 32
+    group_bytes = {"int4": 128, "int8": 64, "int16": 32}[dtype]
     return align_up(
         direct_panel_group_count(k, dtype) * group_bytes,
         64,
@@ -1281,7 +1292,7 @@ def direct_panel_b_tile_bytes(k: int, dtype: str) -> int:
 
 def direct_panel_b_bytes(n: int, k: int, dtype: str) -> int:
     tile_count = (n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
-    group_bytes = 64 if dtype == "int8" else 32
+    group_bytes = {"int4": 128, "int8": 64, "int16": 32}[dtype]
     last_tile_bytes = direct_panel_group_count(k, dtype) * group_bytes
     return (
         (tile_count - 1) * direct_panel_b_tile_bytes(k, dtype)
@@ -1305,15 +1316,15 @@ def pack_direct_panel_b_values(
 ) -> bytes:
     """Pack a static row-major B[K,N] into the Direct Array panel order."""
 
-    if dtype not in ("int8", "int16"):
-        raise ValueError("DIRECT_GEMM B must use int8 or int16")
+    if dtype not in ("int4", "int8", "int16"):
+        raise ValueError("DIRECT_GEMM B must use int4, int8 or int16")
     if len(values) != rows * columns:
         raise ValueError("Direct B value count does not match shape")
     if rows <= 0 or columns < 1 or columns > 4096:
         raise ValueError("Direct B dimensions are outside the Direct Array range")
     groups = direct_panel_group_count(rows, dtype)
-    element_width = element_bytes(dtype)
-    group_bytes = 64 if dtype == "int8" else 32
+    element_width = 0 if dtype == "int4" else element_bytes(dtype)
+    group_bytes = {"int4": 128, "int8": 64, "int16": 32}[dtype]
     tile_bytes = direct_panel_b_tile_bytes(rows, dtype)
     packed = bytearray(direct_panel_b_bytes(columns, rows, dtype))
     for tile_column in range(
@@ -1321,7 +1332,7 @@ def pack_direct_panel_b_values(
     ):
         tile_base = tile_column * tile_bytes
         for group in range(groups):
-            lanes = 4 if dtype == "int8" else 1
+            lanes = {"int4": 16, "int8": 4, "int16": 1}[dtype]
             for lane in range(lanes):
                 source_row = group * lanes + lane
                 if source_row >= rows:
@@ -1330,7 +1341,18 @@ def pack_direct_panel_b_values(
                     source_column = tile_column * DIRECT_PANEL_TILE + column
                     if source_column >= columns:
                         continue
-                    if dtype == "int8":
+                    if dtype == "int4":
+                        offset = (
+                            tile_base
+                            + group * group_bytes
+                            + column * 8
+                            + lane // 2
+                        )
+                        shift = 4 * (lane & 1)
+                        packed[offset] |= (
+                            values[source_row * columns + source_column] & 0xF
+                        ) << shift
+                    elif dtype == "int8":
                         offset = (
                             tile_base
                             + group * group_bytes
@@ -1387,7 +1409,7 @@ def direct_gemm_plans(
             or destination.kind != "output"
             or len(source.shape) != 2
             or len(weight.shape) != 2
-            or source.dtype not in ("int8", "int16")
+            or source.dtype not in ("int4", "int8", "int16")
             or weight.dtype != source.dtype
             or destination.dtype != "int32"
         ):
@@ -2105,9 +2127,9 @@ def _matrix_parallel_planning(
             else "ordinary_gemm_uses_scalar_shared_mac"
         ),
         **array_planning,
-        "base_multiplier_bits": 8,
-        "base_multipliers_per_pe": 4,
-        "base_multiplier_count": 4,
+        "base_multiplier_bits": 4,
+        "base_multipliers_per_pe": 16,
+        "base_multiplier_count": 16,
         "pe_count": 1,
         "partial_sum_bits": 64,
     }
@@ -2278,12 +2300,12 @@ def make_direct_matrix_tasks(
     work_items = tuple(
         (row_tile, column_tile, k_start, k_size)
         for k_start, k_size in chunks
-        for row_tile in range(row_tiles)
         for column_tile in range(column_tiles)
+        for row_tile in range(row_tiles)
     )
     full_groups = direct_panel_group_count(plan.k, plan.dtype)
-    group_lanes = 4 if plan.dtype == "int8" else 1
-    b_group_bytes = 64 if plan.dtype == "int8" else 32
+    group_lanes = {"int4": 16, "int8": 4, "int16": 1}[plan.dtype]
+    b_group_bytes = {"int4": 128, "int8": 64, "int16": 32}[plan.dtype]
     b_tile_bytes = direct_panel_b_tile_bytes(plan.k, plan.dtype)
     tasks: list[VirtualTask] = []
     for row_tile, column_tile, k_start, k_size in work_items:
@@ -2302,8 +2324,19 @@ def make_direct_matrix_tasks(
             row_tile * column_tiles
             + column_tile
         ) * 1024
-        command_m = DIRECT_PANEL_TILE
-        command_n = DIRECT_PANEL_TILE
+        command_m = min(
+            DIRECT_PANEL_TILE,
+            plan.m - row_tile * DIRECT_PANEL_TILE,
+        )
+        command_n = min(
+            DIRECT_PANEL_TILE,
+            plan.n - column_tile * DIRECT_PANEL_TILE,
+        )
+        topology = (
+            "1x16" if command_m == 1
+            else "2x8" if command_m == 2
+            else "4x4"
+        )
         task_name = (
             plan.operator_name
             if len(work_items) == 1
@@ -2362,22 +2395,21 @@ def make_direct_matrix_tasks(
                         else "aligned_integer_gemm_uses_direct_array"
                     )
                 ),
-                "pe_count": 256,
-                "base_multipliers_per_pe": 4,
-                "base_multiplier_count": 1024,
+                "topology": topology,
+                "physical_pe_count": 16,
+                "pe_count": 16,
+                "int4_multipliers_per_pe": 16,
+                "base_multipliers_per_pe": 16,
+                "base_multiplier_count": 256,
+                "task_order": "k_block_n_tile_m_tile",
+                "weight_reuse_scope": "complete_logical_m_n_tile",
                 "matrix_shape": [plan.m, plan.k, plan.n],
                 "tile_origin": [
                     row_tile * DIRECT_PANEL_TILE,
                     column_tile * DIRECT_PANEL_TILE,
                 ],
-                "logical_m": min(
-                    DIRECT_PANEL_TILE,
-                    plan.m - row_tile * DIRECT_PANEL_TILE,
-                ),
-                "logical_n": min(
-                    DIRECT_PANEL_TILE,
-                    plan.n - column_tile * DIRECT_PANEL_TILE,
-                ),
+                "logical_m": command_m,
+                "logical_n": command_n,
                 "k_start": k_start,
                 "m": command_m,
                 "n": command_n,

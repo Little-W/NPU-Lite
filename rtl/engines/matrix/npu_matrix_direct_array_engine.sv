@@ -72,8 +72,14 @@ module npu_matrix_direct_array_engine (
   logic compute_step;
   logic compute_step_ready;
   logic [3:0] compute_context;
+  logic [3:0] compute_a_group;
+  logic [1:0] compute_b_group;
+  logic compute_last_context;
   logic compute_capture_result;
   logic [1:0] dtype;
+  logic [1:0] topology;
+  logic [4:0] logical_m;
+  logic [4:0] logical_n;
   logic operand_load_valid;
   logic operand_load_ready;
   logic [32*64-1:0] operand_panel_data;
@@ -130,8 +136,14 @@ module npu_matrix_direct_array_engine (
     .compute_step_o(compute_step),
     .compute_step_ready_i(compute_step_ready),
     .compute_context_o(compute_context),
+    .compute_a_group_o(compute_a_group),
+    .compute_b_group_o(compute_b_group),
+    .compute_last_context_o(compute_last_context),
     .compute_capture_result_o(compute_capture_result),
     .dtype_o(dtype),
+    .topology_o(topology),
+    .logical_m_o(logical_m),
+    .logical_n_o(logical_n),
     .output_pair_select_o(output_pair_select),
     .output_prepare_o(output_prepare),
     .output_prepare_done_i(output_prepare_done),
@@ -162,8 +174,14 @@ module npu_matrix_direct_array_engine (
     .compute_step_i(compute_step),
     .compute_step_ready_o(compute_step_ready),
     .compute_context_i(compute_context),
+    .compute_a_group_i(compute_a_group),
+    .compute_b_group_i(compute_b_group),
+    .compute_last_context_i(compute_last_context),
     .compute_capture_result_i(compute_capture_result),
     .dtype_i(dtype),
+    .topology_i(topology),
+    .logical_m_i(logical_m),
+    .logical_n_i(logical_n),
     .operand_load_valid_i(operand_load_valid),
     .operand_load_ready_o(operand_load_ready),
     .operand_panel_data_i(operand_panel_data),

@@ -401,6 +401,7 @@ module tb_npu_matrix_direct_array_engine;
     integer a_tile_stride;
     integer b_tile_stride;
     integer expected_groups;
+    integer expected_contexts;
     begin
       if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
         a_tile_stride = ((k_size + 15) / 16) * 128;
@@ -415,6 +416,12 @@ module tb_npu_matrix_direct_array_engine;
         b_tile_stride = k_size * 32;
         expected_groups = k_size;
       end
+      if (m_size == 1)
+        expected_contexts = (n_size + 15) / 16;
+      else if (m_size == 2)
+        expected_contexts = (n_size + 7) / 8;
+      else
+        expected_contexts = ((m_size + 3) / 4) * ((n_size + 3) / 4);
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
       for (integer row = 0; row < m_size; row++)
@@ -527,13 +534,14 @@ module tb_npu_matrix_direct_array_engine;
                done_fault_addr);
       if (done_progress != m_size * n_size)
         $fatal(1, "%s progress=%0d", label, done_progress);
-      if (compute_cycles != expected_groups * 16)
+      if (compute_cycles != expected_groups * expected_contexts)
         $fatal(1, "%s physical PE steps=%0d expected=%0d",
-               label, compute_cycles, expected_groups * 16);
-      if (dut.u_datapath.active_step_cycles_o != expected_groups * 16)
+               label, compute_cycles, expected_groups * expected_contexts);
+      if (dut.u_datapath.active_step_cycles_o !=
+          expected_groups * expected_contexts)
         $fatal(1, "%s accepted PE steps=%0d expected=%0d",
                label, dut.u_datapath.active_step_cycles_o,
-               expected_groups * 16);
+               expected_groups * expected_contexts);
       if (dut.u_datapath.compute_window_cycles_o !=
           dut.u_datapath.active_step_cycles_o)
         $fatal(1, "%s PE compute window stalled active=%0d window=%0d",
@@ -725,6 +733,14 @@ module tb_npu_matrix_direct_array_engine;
 
     run_array_uop_mask_case();
     run_array_uop_int16_case();
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0,
+             "int4_decode_m1_1x16");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 17, -12345,
+             "int4_decode_m1_accumulate");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 33, 0,
+             "int8_m2_2x8");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 9, 12345,
+             "int8_m2_accumulate");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 1, 0,
              "int4_tail_k1");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 15, 0,

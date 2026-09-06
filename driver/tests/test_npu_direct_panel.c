@@ -13,6 +13,62 @@
     } \
 } while (0)
 
+static void set_int4(uint8_t *row, uint32_t index, int value)
+{
+    unsigned shift = 4u * (index & 1u);
+    row[index / 2u] = (uint8_t)((row[index / 2u] & ~(0x0fu << shift)) |
+        (((unsigned)value & 0x0fu) << shift));
+}
+
+static int test_int4_packed_layout(void)
+{
+    enum { m = 1, n = 16, k = 17, a_stride = 9, b_stride = 8 };
+    npu_direct_panel_shape_t shape = {
+        m, n, k, NPU_DRV_DTYPE_INT4
+    };
+    uint8_t a[m][a_stride];
+    uint8_t b[k][b_stride];
+    uint8_t packed_a[256];
+    uint8_t packed_b[256];
+    uint32_t inner;
+    uint32_t column;
+
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    CHECK(npu_direct_panel_validate(&shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_a_bytes(&shape) == sizeof(packed_a));
+    CHECK(npu_direct_panel_b_bytes(&shape) == sizeof(packed_b));
+    for (inner = 0u; inner < k; inner++) {
+        set_int4(a[0], inner, (int)(inner & 15u) - 8);
+        for (column = 0u; column < n; column++)
+            set_int4(b[inner], column,
+                     (int)((inner * 3u + column) & 15u) - 8);
+    }
+    CHECK(npu_direct_panel_pack_a(
+              packed_a, sizeof(packed_a), a, sizeof(a), a_stride,
+              &shape) == NPU_DRV_OK);
+    CHECK(npu_direct_panel_pack_b(
+              packed_b, sizeof(packed_b), b, sizeof(b), b_stride,
+              &shape) == NPU_DRV_OK);
+    for (inner = 0u; inner < k; inner++) {
+        size_t a_offset = (size_t)(inner / 16u) * 128u +
+            (inner % 16u) / 2u;
+        unsigned a_shift = 4u * (inner & 1u);
+        CHECK(((packed_a[a_offset] >> a_shift) & 0x0fu) ==
+              ((inner + 8u) & 15u));
+        for (column = 0u; column < n; column++) {
+            size_t b_offset = (size_t)(inner / 16u) * 128u +
+                (size_t)column * 8u + (inner % 16u) / 2u;
+            unsigned b_shift = 4u * (inner & 1u);
+            CHECK(((packed_b[b_offset] >> b_shift) & 0x0fu) ==
+                  ((inner * 3u + column + 8u) & 15u));
+        }
+    }
+    CHECK((packed_a[128] & 0xf0u) == 0u);
+    CHECK(packed_a[8] == 0u);
+    return 0;
+}
+
 static int test_int8_layout(void)
 {
     enum { m = 32, n = 32, k = 5 };
@@ -320,6 +376,7 @@ static int test_int16_mn_tail_layout(void)
 
 int main(void)
 {
+    CHECK(test_int4_packed_layout() == 0);
     CHECK(test_decode_m1_and_tail_columns() == 0);
     CHECK(test_int16_mn_tail_layout() == 0);
     CHECK(test_int8_layout() == 0);

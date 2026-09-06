@@ -1,10 +1,10 @@
 /*
  * Datapath for a logical 16x16 Direct GEMM tile on sixteen physical PEs.
  *
- * A complete A/B panel is buffered once.  The controller then issues its
- * sixteen 4x4 spatial subtiles in consecutive cycles.  The context number
- * is {row_group,column_group}; all sixteen contexts remain live across K
- * groups, so the panel never needs to be reread for another spatial tile.
+ * A complete A/B panel is buffered once.  The controller selects 1x16 for a
+ * decode row, 2x8 for two rows, and 4x4 for larger tiles.  Up to sixteen
+ * accumulator contexts remain live across K groups, so every accepted panel
+ * is reused across the complete logical MxN tile.
  */
 module npu_matrix_direct_array_datapath (
   input  logic          clk_i,
@@ -21,8 +21,14 @@ module npu_matrix_direct_array_datapath (
   input  logic          compute_step_i,
   output logic          compute_step_ready_o,
   input  logic [3:0]    compute_context_i,
+  input  logic [3:0]    compute_a_group_i,
+  input  logic [1:0]    compute_b_group_i,
+  input  logic          compute_last_context_i,
   input  logic          compute_capture_result_i,
   input  logic [1:0]    dtype_i,
+  input  logic [1:0]    topology_i,
+  input  logic [4:0]    logical_m_i,
+  input  logic [4:0]    logical_n_i,
   input  logic          operand_load_valid_i,
   output logic          operand_load_ready_o,
   input  logic [32*64-1:0] operand_panel_data_i,
@@ -54,6 +60,8 @@ module npu_matrix_direct_array_datapath (
   import npu_engine_pkg::*;
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
+  localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
+  localparam logic [1:0] TOPOLOGY_1X16 = 2'd2;
   localparam logic [1:0] TOPOLOGY_ELEMENTWISE = 2'd3;
 
   typedef enum logic [2:0] {
@@ -113,7 +121,12 @@ module npu_matrix_direct_array_datapath (
 
   logic [1:0] result_capture_valid_q;
   logic [3:0] result_capture_context_q [0:1];
+  logic [3:0] result_capture_a_group_q [0:1];
+  logic [1:0] result_capture_b_group_q [0:1];
   logic signed [47:0] result_tile_q [0:255];
+
+  logic [1:0] accum_load_last_a_group;
+  logic [4:0] active_pe_count;
 
   wire uop_dtype_supported =
     array_uop_dtype_i == NPU_DTYPE_INT4 ||
@@ -186,8 +199,21 @@ module npu_matrix_direct_array_datapath (
   end
 
   always @* begin
+    case (topology_i)
+      TOPOLOGY_4X4:
+        accum_load_last_a_group = 2'((logical_m_i - 1'b1) >> 2);
+      TOPOLOGY_2X8:
+        accum_load_last_a_group = 2'((logical_m_i - 1'b1) >> 1);
+      TOPOLOGY_1X16:
+        accum_load_last_a_group = 2'(logical_m_i - 1'b1);
+      default:
+        accum_load_last_a_group = 2'd0;
+    endcase
+  end
+
+  always @* begin
     array_config_valid = accum_clear_i;
-    array_config_topology = TOPOLOGY_4X4;
+    array_config_topology = topology_i;
     array_config_dtype = dtype_i;
     array_operand_clear = accum_clear_i;
     array_accum_clear = accum_clear_i;
@@ -197,44 +223,134 @@ module npu_matrix_direct_array_datapath (
     array_b_roots = panel_b_roots;
     array_step_valid = compute_step_i;
     array_step_context = compute_context_i;
-    array_a_group = {2'd0, compute_context_i[3:2]};
-    array_b_group = compute_context_i[1:0];
-    array_a_advance = compute_context_i == 4'd15;
-    array_b_advance = compute_context_i == 4'd15;
-    array_pe_enable = 16'hffff;
+    array_a_group = compute_a_group_i;
+    array_b_group = compute_b_group_i;
+    array_a_advance = compute_last_context_i;
+    array_b_advance = compute_last_context_i;
+    array_pe_enable = 16'd0;
     array_accum_load_valid = accum_load_active_q;
-    array_accum_control_context = {
-      accum_load_row_group_q, accum_load_pair_q[2:1]
-    };
+    array_accum_control_context = 4'd0;
     array_accum_read_context = result_capture_context_q[1];
     array_accum_load_mask = 16'd0;
     array_accum_load_data = '0;
 
-    for (integer local_row = 0; local_row < 4; local_row++) begin
-      for (integer local_col = 0; local_col < 4; local_col++) begin
-        if (local_col[1] == accum_load_pair_q[0]) begin
-          array_accum_load_mask[local_row*4+local_col] = 1'b1;
-          if (local_col[0] == 1'b0)
-            array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
-              {16{accum_load_data_q[
-                (accum_load_row_group_q*4+local_row)*64+31
-              ]}},
-              accum_load_data_q[
-                (accum_load_row_group_q*4+local_row)*64 +: 32
-              ]
-            };
-          else
-            array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
-              {16{accum_load_data_q[
-                (accum_load_row_group_q*4+local_row)*64+63
-              ]}},
-              accum_load_data_q[
-                (accum_load_row_group_q*4+local_row)*64+32 +: 32
-              ]
-            };
+    case (topology_i)
+      TOPOLOGY_4X4: begin
+        array_accum_control_context =
+          {accum_load_row_group_q, 2'b00} +
+          {2'b00, accum_load_pair_q[2:1]};
+        for (integer local_row = 0; local_row < 4; local_row++) begin
+          for (integer local_col = 0; local_col < 4; local_col++) begin
+            if (local_col[1] == accum_load_pair_q[0] &&
+                accum_load_row_group_q*4+local_row < logical_m_i &&
+                {1'b0, accum_load_pair_q, local_col[0]} < logical_n_i) begin
+              array_accum_load_mask[local_row*4+local_col] = 1'b1;
+              if (local_col[0] == 1'b0)
+                array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
+                  {16{accum_load_data_q[
+                    (accum_load_row_group_q*4+local_row)*64+31
+                  ]}},
+                  accum_load_data_q[
+                    (accum_load_row_group_q*4+local_row)*64 +: 32
+                  ]
+                };
+              else
+                array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
+                  {16{accum_load_data_q[
+                    (accum_load_row_group_q*4+local_row)*64+63
+                  ]}},
+                  accum_load_data_q[
+                    (accum_load_row_group_q*4+local_row)*64+32 +: 32
+                  ]
+                };
+            end
+          end
         end
       end
-    end
+      TOPOLOGY_2X8: begin
+        array_accum_control_context =
+          {1'b0, accum_load_row_group_q, accum_load_pair_q[2]};
+        for (integer local_row = 0; local_row < 2; local_row++) begin
+          for (integer local_col = 0; local_col < 8; local_col++) begin
+            if (local_col[2:1] == accum_load_pair_q[1:0] &&
+                accum_load_row_group_q*2+local_row < logical_m_i &&
+                {1'b0, accum_load_pair_q, local_col[0]} < logical_n_i) begin
+              array_accum_load_mask[local_row*8+local_col] = 1'b1;
+              if (local_col[0] == 1'b0)
+                array_accum_load_data[(local_row*8+local_col)*48 +: 48] = {
+                  {16{accum_load_data_q[
+                    (accum_load_row_group_q*2+local_row)*64+31
+                  ]}},
+                  accum_load_data_q[
+                    (accum_load_row_group_q*2+local_row)*64 +: 32
+                  ]
+                };
+              else
+                array_accum_load_data[(local_row*8+local_col)*48 +: 48] = {
+                  {16{accum_load_data_q[
+                    (accum_load_row_group_q*2+local_row)*64+63
+                  ]}},
+                  accum_load_data_q[
+                    (accum_load_row_group_q*2+local_row)*64+32 +: 32
+                  ]
+                };
+            end
+          end
+        end
+      end
+      TOPOLOGY_1X16: begin
+        array_accum_control_context = {2'b00, accum_load_row_group_q};
+        for (integer local_col = 0; local_col < 16; local_col++) begin
+          if (local_col[3:1] == accum_load_pair_q &&
+              {3'b000, accum_load_row_group_q} < logical_m_i &&
+              local_col < logical_n_i) begin
+            array_accum_load_mask[local_col] = 1'b1;
+            if (local_col[0] == 1'b0)
+              array_accum_load_data[local_col*48 +: 48] = {
+                {16{accum_load_data_q[accum_load_row_group_q*64+31]}},
+                accum_load_data_q[accum_load_row_group_q*64 +: 32]
+              };
+            else
+              array_accum_load_data[local_col*48 +: 48] = {
+                {16{accum_load_data_q[accum_load_row_group_q*64+63]}},
+                accum_load_data_q[accum_load_row_group_q*64+32 +: 32]
+              };
+          end
+        end
+      end
+      default: begin
+        array_accum_control_context = 4'd0;
+      end
+    endcase
+
+    case (topology_i)
+      TOPOLOGY_4X4: begin
+        for (integer local_row = 0; local_row < 4; local_row++) begin
+          for (integer local_col = 0; local_col < 4; local_col++) begin
+            array_pe_enable[local_row*4+local_col] =
+              compute_a_group_i*4+local_row < logical_m_i &&
+              compute_b_group_i*4+local_col < logical_n_i;
+          end
+        end
+      end
+      TOPOLOGY_2X8: begin
+        for (integer local_row = 0; local_row < 2; local_row++) begin
+          for (integer local_col = 0; local_col < 8; local_col++) begin
+            array_pe_enable[local_row*8+local_col] =
+              compute_a_group_i*2+local_row < logical_m_i &&
+              compute_b_group_i*8+local_col < logical_n_i;
+          end
+        end
+      end
+      TOPOLOGY_1X16: begin
+        for (integer local_col = 0; local_col < 16; local_col++) begin
+          array_pe_enable[local_col] =
+            {1'b0, compute_a_group_i} < logical_m_i &&
+            local_col < logical_n_i;
+        end
+      end
+      default: array_pe_enable = 16'd0;
+    endcase
 
     if (uop_state_q != UOP_IDLE) begin
       array_config_valid = uop_state_q == UOP_CLEAR;
@@ -380,7 +496,7 @@ module npu_matrix_direct_array_datapath (
         accum_load_pair_q <= accum_load_pair_i;
         accum_load_data_q <= accum_load_data_i;
       end else if (accum_load_active_q) begin
-        if (accum_load_row_group_q == 2'd3)
+        if (accum_load_row_group_q == accum_load_last_a_group)
           accum_load_active_q <= 1'b0;
         else
           accum_load_row_group_q <= accum_load_row_group_q + 1'b1;
@@ -390,30 +506,68 @@ module npu_matrix_direct_array_datapath (
     end
   end
 
+  always @* begin
+    active_pe_count = 5'd0;
+    for (integer pe = 0; pe < 16; pe++)
+      active_pe_count = active_pe_count + {4'd0, array_pe_enable[pe]};
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       result_capture_valid_q <= 2'b00;
       result_capture_context_q[0] <= 4'd0;
       result_capture_context_q[1] <= 4'd0;
+      result_capture_a_group_q[0] <= 4'd0;
+      result_capture_a_group_q[1] <= 4'd0;
+      result_capture_b_group_q[0] <= 2'd0;
+      result_capture_b_group_q[1] <= 2'd0;
       for (integer element = 0; element < 256; element++)
         result_tile_q[element] <= 48'sd0;
     end else begin
       result_capture_valid_q[0] <=
         direct_step_accept && compute_capture_result_i;
       result_capture_valid_q[1] <= result_capture_valid_q[0];
-      if (direct_step_accept && compute_capture_result_i)
+      if (direct_step_accept && compute_capture_result_i) begin
         result_capture_context_q[0] <= compute_context_i;
-      if (result_capture_valid_q[0])
+        result_capture_a_group_q[0] <= compute_a_group_i;
+        result_capture_b_group_q[0] <= compute_b_group_i;
+      end
+      if (result_capture_valid_q[0]) begin
         result_capture_context_q[1] <= result_capture_context_q[0];
+        result_capture_a_group_q[1] <= result_capture_a_group_q[0];
+        result_capture_b_group_q[1] <= result_capture_b_group_q[0];
+      end
       if (result_capture_valid_q[1]) begin
-        for (integer local_row = 0; local_row < 4; local_row++) begin
-          for (integer local_col = 0; local_col < 4; local_col++) begin
-            result_tile_q[
-              (result_capture_context_q[1][3:2]*4+local_row)*16+
-              result_capture_context_q[1][1:0]*4+local_col
-            ] <= array_accums[(local_row*4+local_col)*48 +: 48];
+        case (topology_i)
+          TOPOLOGY_4X4: begin
+            for (integer local_row = 0; local_row < 4; local_row++) begin
+              for (integer local_col = 0; local_col < 4; local_col++) begin
+                result_tile_q[
+                  (result_capture_a_group_q[1]*4+local_row)*16+
+                  result_capture_b_group_q[1]*4+local_col
+                ] <= array_accums[(local_row*4+local_col)*48 +: 48];
+              end
+            end
           end
-        end
+          TOPOLOGY_2X8: begin
+            for (integer local_row = 0; local_row < 2; local_row++) begin
+              for (integer local_col = 0; local_col < 8; local_col++) begin
+                result_tile_q[
+                  (result_capture_a_group_q[1]*2+local_row)*16+
+                  result_capture_b_group_q[1]*8+local_col
+                ] <= array_accums[(local_row*8+local_col)*48 +: 48];
+              end
+            end
+          end
+          TOPOLOGY_1X16: begin
+            for (integer local_col = 0; local_col < 16; local_col++) begin
+              result_tile_q[result_capture_a_group_q[1]*16+local_col] <=
+                array_accums[local_col*48 +: 48];
+            end
+          end
+          default: begin
+          end
+        endcase
       end
       if (accum_clear_i)
         result_capture_valid_q <= 2'b00;
@@ -480,7 +634,7 @@ module npu_matrix_direct_array_datapath (
       available_pe_slots_o <= available_pe_slots_o + 64'd16;
       if (direct_step_accept) begin
         active_step_cycles_o <= active_step_cycles_o + 1'b1;
-        active_pe_slots_o <= active_pe_slots_o + 64'd16;
+        active_pe_slots_o <= active_pe_slots_o + {59'd0, active_pe_count};
       end
     end
   end

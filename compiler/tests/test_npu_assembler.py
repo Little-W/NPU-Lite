@@ -190,14 +190,14 @@ class AssemblerTests(unittest.TestCase):
         _low, high = struct.unpack("<QQ", operation.command)
         self.assertEqual((high >> 58) & 0x3F, 35)
 
-    def test_direct_gemm_rejects_unaligned_tiles_and_requantization(self) -> None:
+    def test_direct_gemm_rejects_oversized_tiles_and_requantization(self) -> None:
         tensors = {
             "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
             "b": {"addr": 0x80, "space": "l1", "dtype": "int8"},
             "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
         }
         common = {"src0": "a", "src1": "b", "dst": "c"}
-        with self.assertRaisesRegex(npu_assembler.CompileError, "16..16"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..16"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM", common, {"m": 17, "n": 16, "k": 1},
                 tensors, "direct"
@@ -219,6 +219,31 @@ class AssemblerTests(unittest.TestCase):
                 "direct",
             )
 
+    def test_direct_gemm_encodes_reconfigurable_m1_shape(self) -> None:
+        tensors = {
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int4"},
+            "b": {"addr": 0x80, "space": "l1", "dtype": "int4"},
+            "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
+        }
+        payload, dtype = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            {"src0": "a", "src1": "b", "dst": "c"},
+            {"m": 1, "n": 16, "k": 511},
+            tensors,
+            "direct",
+        )
+        self.assertEqual(dtype, 0)
+        self.assertEqual((payload >> 32) & 0x3F, 0)
+        self.assertEqual((payload >> 26) & 0x3F, 15)
+        self.assertEqual((payload >> 12) & 0x3FFF, 510)
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..511"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                {"src0": "a", "src1": "b", "dst": "c"},
+                {"m": 1, "n": 16, "k": 512},
+                tensors,
+                "direct",
+            )
     def test_l1_aref_rejects_addresses_above_the_20_bit_l1_space(self) -> None:
         target = {"axi_addr_bits": 40}
         self.assertEqual(

@@ -287,3 +287,13 @@ Icarus 对 `always_comb` 中的固定或可变 part-select 会打印 `sorry: con
 本项是功能整合和代码清理，**不计为面积正向优化**，也没有用删除源码行数代替综合网表面积。Verilator 全核 lint 零告警；Matrix、Matrix/Vector 联调、L1 双端口、系统、模块引擎与 Matrix stream 回归通过。Direct 回归覆盖 INT4 K=1/15/16/17/511、INT8 K=5/1024、INT16 K=3/5，长 K=511/1024 的端到端 PE 时间利用率分别为 97.1%/99.6%，有效计算窗口和空间利用率均为 100%。同 bank 的长期平均供数仍受单 bank 单读口限制，不能把双缓冲描述成无限持续的 100% 利用率。
 
 编译器尚未完成对应的调度收口：Direct packer 仍固定按 16×16 tile 生成任务，只支持 INT8/INT16；普通 GEMM 的规划元数据仍写成 `scalar_shared_mac` 和单 PE，Direct 任务元数据仍残留 256 PE/1,024 base multiplier。下一步需要把这些字段替换为 16 个物理 PE、4×4/2×8/1×16 拓扑和 packed INT4 K-group，并根据 M/N 形状选择拓扑、对 A/B 做 bank coloring、跨相邻 N tile 保留 A 或跨 M tile 保留 B。只有编译器输出与系统仿真计数同时证明稳态每拍发射，才能宣称新阵列调度达到 95% 利用率。
+
+### 2026-09-06：形状自适应 Direct 外积调度与 INT4 软件闭环
+
+生产 Direct 控制器不再把所有尾块强制执行为 16 个 4×4 context。每条命令携带该 tile 的真实 M/N：M=1 选择 1×16，一个 context 同时计算 16 个输出列；M=2 选择 2×8，N=16 时以两个 context 覆盖 2×16；M≥3 选择 4×4，只遍历 `ceil(M/4)×ceil(N/4)` 个 context。A/B panel 在这些 context 之间保持不动，到最后一个 context 才同时推进，因此每个 K group 只从 L1 接收一次，随后在物理 PE 上完成整个逻辑 M×N tile。尾部 PE mask、`accumulate_c` 的 C seed 到 accumulator context 映射、最终结果回填和完成进度均按真实 M/N 更新。
+
+Direct 编译器同步支持 packed INT4：每个 K group 为 16 个半字节，A/B group 均为 128 B；奇数尾部高半字节填零。单条 INT4 命令仍遵守局部 16-bit lane 的 K≤511 安全界限，较长 K 按 496 的 16-lane 对齐块切分，最后一块可到 511，并用 `accumulate_c` 续算。任务顺序改为 `K block → N tile → M tile`，让同一 packed B tile 的全部 M tile 连续执行；B 常量镜像只装入 L1 一次，避免随 M tile 重复走外部 MIF。当前阵列仍会在不同 M tile 的命令之间重新读取 L1 内的 B panel，尚未实现跨命令的片上 B cache，不能把任务相邻误报为 L1 读流量已经消失。
+
+功能结果中，INT4 M=1、N=16、K=511 从固定 4×4 调度的 512 个发射周期降到 32 个，减少 16 倍；32 个发射周期全部接受，且每拍 16 个 PE 全部有效。INT8 M=2、N=16、K=33 以 18 个发射周期完成，对应 9 个 K group×2 个 2×8 context，计算窗口同样没有气泡。M=1/M=2 的非零 C seed 续算、既有 M=N=16 的三种 dtype、INT4 K 尾部/K 上限、INT8 K=1024 和系统回归均通过；Verilator 全核 lint 为零告警。host `npu_direct_panel` 已能把每行两个 INT4 打包值转换为 Direct A/B 布局，编译器测试覆盖 K=600 被切成 496+104、每个 N tile 内连续遍历三个 M tile，以及最后一行使用 1×16。
+
+这项修改提高小 M 的有效吞吐并补齐 INT4 软件链路，未运行新的 Vivado 面积配对，**不计为面积正向优化**。理想 panel 模型下，M=1、K=511 的计算窗口为 32 拍且 100% 连续，但完整命令仍需 47 拍，固定启动和 8 个 C pair 回写使端到端 PE 时间占比为 68.0%。真实 L1 的 INT4 panel 仍分 A/B 两相读取，M=1 每个 group 只消费一个 context，长期供数会成为下一瓶颈。下一步应给 1×16 路径增加紧凑 A 预取并让 B phase 单拍流入，或实现等价的片上 A cache；随后用真实 L1 而非理想 panel testbench 验证稳态发射率。跨 M tile 的 B cache 只在权重块能以规范 RAM 保存且节省量大于 C seed/控制开销时采用。

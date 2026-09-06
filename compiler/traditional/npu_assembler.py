@@ -973,10 +973,12 @@ def encode_matrix_payload(
     )
     b_dtype = tensor_dtype(b, common.get("src1_dtype", a_dtype), f"{location}.src1")
     c_dtype = tensor_dtype(c, common.get("dst_dtype", a_dtype), f"{location}.dst")
-    if a_dtype not in ("int8", "int16"):
+    if a_dtype not in ("int8", "int16") and not (
+        opcode_name == "DIRECT_GEMM" and a_dtype == "int4"
+    ):
         raise fail(
             f"{location}.src0.dtype",
-            "matrix input A must use int8 or int16",
+            "matrix input A must use int8 or int16; DIRECT_GEMM also accepts int4",
         )
     if b_dtype != a_dtype:
         raise fail(
@@ -1017,9 +1019,10 @@ def encode_matrix_payload(
             raise fail(f"{location}.aux0", "DIRECT_GEMM has no bias input")
         if c_dtype != "int32":
             raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
-        m = parse_int(fields.get("m"), f"{location}.m", 16, 16)
-        n = parse_int(fields.get("n"), f"{location}.n", 16, 16)
-        k = parse_int(fields.get("k"), f"{location}.k", 1, 16384)
+        m = parse_int(fields.get("m"), f"{location}.m", 1, 16)
+        n = parse_int(fields.get("n"), f"{location}.n", 1, 16)
+        maximum_k = 511 if a_dtype == "int4" else 16384
+        k = parse_int(fields.get("k"), f"{location}.k", 1, maximum_k)
         shift = requant_shift(fields, common, location)
         if shift != 0:
             raise fail(f"{location}.requant_shift", "DIRECT_GEMM requires shift 0")

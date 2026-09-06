@@ -60,12 +60,18 @@ module npu_matrix_direct_array_controller (
   output logic          compute_step_o,
   input  logic          compute_step_ready_i,
   output logic [3:0]    compute_context_o,
+  output logic [3:0]    compute_a_group_o,
+  output logic [1:0]    compute_b_group_o,
+  output logic          compute_last_context_o,
   output logic          compute_capture_result_o,
   output logic          output_shift_o,
   output logic [2:0]    output_pair_select_o,
   output logic          output_prepare_o,
   input  logic          output_prepare_done_i,
   output logic [1:0]    dtype_o,
+  output logic [1:0]    topology_o,
+  output logic [4:0]    logical_m_o,
+  output logic [4:0]    logical_n_o,
   output logic          operand_load_valid_o,
   input  logic          operand_load_ready_i,
   output logic [32*64-1:0] operand_panel_data_o,
@@ -96,11 +102,18 @@ module npu_matrix_direct_array_controller (
   logic [63:0] progress_q;
 
   logic [1:0] dtype_q;
+  logic [1:0] topology_q;
+  logic [4:0] logical_m_q;
+  logic [4:0] logical_n_q;
   logic accumulate_c_q;
   logic [14:0] group_count_q;
   logic [14:0] request_group_q;
   logic [14:0] compute_group_q;
   logic [3:0] spatial_context_q;
+  logic [3:0] spatial_a_group_q;
+  logic [1:0] spatial_b_group_q;
+  logic [3:0] last_a_group_q;
+  logic [1:0] last_b_group_q;
   logic [19:0] a_tile_base_q;
   logic [19:0] b_tile_base_q;
   logic [19:0] c_tile_base_q;
@@ -109,10 +122,19 @@ module npu_matrix_direct_array_controller (
   logic [3:0] accum_request_count_q;
   logic [3:0] accum_response_count_q;
 
+  localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
+  localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
+  localparam logic [1:0] TOPOLOGY_1X16 = 2'd2;
+
+  wire [31:0] incoming_m = desc_i[16'h40 * 8 +: 32];
+  wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
   logic [14:0] incoming_group_count;
+  logic [1:0] incoming_topology;
+  logic [3:0] incoming_last_a_group;
+  logic [1:0] incoming_last_b_group;
   always @* begin
     case (incoming_a_dtype)
       NPU_DTYPE_INT4:
@@ -122,6 +144,19 @@ module npu_matrix_direct_array_controller (
       default:
         incoming_group_count = incoming_k[14:0];
     endcase
+    if (incoming_m == 32'd1) begin
+      incoming_topology = TOPOLOGY_1X16;
+      incoming_last_a_group = 4'd0;
+      incoming_last_b_group = 2'd0;
+    end else if (incoming_m == 32'd2) begin
+      incoming_topology = TOPOLOGY_2X8;
+      incoming_last_a_group = 4'd0;
+      incoming_last_b_group = 2'((incoming_n - 1'b1) >> 3);
+    end else begin
+      incoming_topology = TOPOLOGY_4X4;
+      incoming_last_a_group = 4'((incoming_m - 1'b1) >> 2);
+      incoming_last_b_group = 2'((incoming_n - 1'b1) >> 2);
+    end
   end
   /*
    * All Matrix tasks originate in npu_inline_desc_decode.  Its DIRECT_GEMM
@@ -138,7 +173,11 @@ module npu_matrix_direct_array_controller (
    * rather than silently overflowing an internal lane. */
   wire incoming_k_supported = incoming_a_dtype != NPU_DTYPE_INT4 ||
                               incoming_k <= 32'd511;
-  wire incoming_direct_valid = incoming_direct_opcode && incoming_k_supported;
+  wire incoming_dimensions_supported =
+    incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
+    incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
+  wire incoming_direct_valid = incoming_direct_opcode &&
+    incoming_dimensions_supported && incoming_k_supported;
 
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
@@ -152,6 +191,9 @@ module npu_matrix_direct_array_controller (
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
   assign dtype_o = dtype_q;
+  assign topology_o = topology_q;
+  assign logical_m_o = logical_m_q;
+  assign logical_n_o = logical_n_q;
   assign accum_clear_o = state_q == ST_TILE_SETUP;
   assign accum_load_valid_o =
     state_q == ST_ACCUM_LOAD && panel_rsp_valid_i && panel_rsp_ready_o &&
@@ -160,6 +202,11 @@ module npu_matrix_direct_array_controller (
   assign accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
   assign compute_step_o = state_q == ST_COMPUTE;
   assign compute_context_o = spatial_context_q;
+  assign compute_a_group_o = spatial_a_group_q;
+  assign compute_b_group_o = spatial_b_group_q;
+  assign compute_last_context_o =
+    spatial_a_group_q == last_a_group_q &&
+    spatial_b_group_q == last_b_group_q;
   assign compute_capture_result_o =
     state_q == ST_COMPUTE && compute_group_q + 1'b1 >= group_count_q;
   /*
@@ -242,11 +289,18 @@ module npu_matrix_direct_array_controller (
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
       dtype_q <= NPU_DTYPE_INT8;
+      topology_q <= TOPOLOGY_4X4;
+      logical_m_q <= 5'd16;
+      logical_n_q <= 5'd16;
       accumulate_c_q <= 1'b0;
       group_count_q <= 15'd0;
       request_group_q <= 15'd0;
       compute_group_q <= 15'd0;
       spatial_context_q <= 4'd0;
+      spatial_a_group_q <= 4'd0;
+      spatial_b_group_q <= 2'd0;
+      last_a_group_q <= 4'd3;
+      last_b_group_q <= 2'd3;
       a_tile_base_q <= 20'd0;
       b_tile_base_q <= 20'd0;
       c_tile_base_q <= 20'd0;
@@ -266,6 +320,11 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_DONE;
             end else begin
               dtype_q <= incoming_a_dtype;
+              topology_q <= incoming_topology;
+              logical_m_q <= incoming_m[4:0];
+              logical_n_q <= incoming_n[4:0];
+              last_a_group_q <= incoming_last_a_group;
+              last_b_group_q <= incoming_last_b_group;
               accumulate_c_q <= incoming_accumulate_c;
               group_count_q <= incoming_group_count[14:0];
               a_tile_base_q <= desc_i[64 +: 20];
@@ -274,6 +333,8 @@ module npu_matrix_direct_array_controller (
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
               spatial_context_q <= 4'd0;
+              spatial_a_group_q <= 4'd0;
+              spatial_b_group_q <= 2'd0;
               accum_request_count_q <= 4'd0;
               accum_response_count_q <= 4'd0;
               state_q <= ST_TILE_SETUP;
@@ -283,6 +344,8 @@ module npu_matrix_direct_array_controller (
         ST_TILE_SETUP: begin
           compute_group_q <= 15'd0;
           spatial_context_q <= 4'd0;
+          spatial_a_group_q <= 4'd0;
+          spatial_b_group_q <= 2'd0;
           accum_request_count_q <= 4'd0;
           accum_response_count_q <= 4'd0;
           /* A continuing K block seeds the PE accumulators from the
@@ -331,6 +394,8 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_DONE;
             end else begin
               spatial_context_q <= 4'd0;
+              spatial_a_group_q <= 4'd0;
+              spatial_b_group_q <= 2'd0;
               state_q <= ST_COMPUTE;
             end
           end
@@ -343,13 +408,21 @@ module npu_matrix_direct_array_controller (
             fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
             state_q <= ST_DONE;
           end else if (compute_step_ready_i) begin
-            if (spatial_context_q == 4'd15) begin
+            if (compute_last_context_o) begin
               spatial_context_q <= 4'd0;
+              spatial_a_group_q <= 4'd0;
+              spatial_b_group_q <= 2'd0;
               compute_group_q <= compute_group_q + 1'b1;
               if (compute_group_q + 1'b1 >= group_count_q)
                 state_q <= ST_COMPUTE_DRAIN;
             end else begin
               spatial_context_q <= spatial_context_q + 1'b1;
+              if (spatial_b_group_q == last_b_group_q) begin
+                spatial_b_group_q <= 2'd0;
+                spatial_a_group_q <= spatial_a_group_q + 1'b1;
+              end else begin
+                spatial_b_group_q <= spatial_b_group_q + 1'b1;
+              end
             end
           end
         end
@@ -390,7 +463,7 @@ module npu_matrix_direct_array_controller (
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
               state_q <= ST_DONE;
             end else if (output_response_count_q == 4'd7) begin
-              progress_q <= 64'd256;
+              progress_q <= logical_m_q * logical_n_q;
               state_q <= ST_DONE;
             end else begin
               output_response_count_q <= output_response_count_q + 1'b1;
