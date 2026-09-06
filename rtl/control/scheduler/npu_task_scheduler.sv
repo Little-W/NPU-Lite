@@ -1250,6 +1250,7 @@ module npu_task_scheduler #(
     end
   end
 
+  /* verilator lint_off SYNCASYNCNET */
   always_ff @(negedge clk_i) begin
     if (reset_n && !abort_i) begin
       assert ({event_query_found_o, event_query_state_o,
@@ -1259,6 +1260,7 @@ module npu_task_scheduler #(
         else $fatal(1, "Event query forwarding shortcut diverged");
     end
   end
+  /* verilator lint_on SYNCASYNCNET */
 `endif
 
   always_ff @(posedge clk_i or negedge reset_n) begin

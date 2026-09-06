@@ -24,6 +24,17 @@ module npu_vector_controller #(
   output logic          l1_rsp_ready_o,
   input  logic [2:0]    l1_rsp_status_i,
 
+  output logic          fast_pair_req_valid_o,
+  input  logic          fast_pair_req_ready_i,
+  output logic [19:0]   fast_pair_src0_addr_o,
+  output logic [19:0]   fast_pair_src1_addr_o,
+  input  logic          fast_pair_src0_rsp_valid_i,
+  output logic          fast_pair_src0_rsp_ready_o,
+  input  logic [2:0]    fast_pair_src0_rsp_status_i,
+  input  logic          fast_pair_src1_rsp_valid_i,
+  output logic          fast_pair_src1_rsp_ready_o,
+  input  logic [2:0]    fast_pair_src1_rsp_status_i,
+
   input  logic          pe_req_ready_i,
   input  logic          pe_rsp_valid_i,
   input  logic [7:0]    dp_mask_rsp_byte_i,
@@ -88,10 +99,10 @@ module npu_vector_controller #(
     ST_EXEC,
     ST_MUL,
     ST_MUL_POST,
-    ST_FAST_SRC0_REQ,
-    ST_FAST_SRC0_RSP,
-    ST_FAST_SRC1_REQ,
-    ST_FAST_SRC1_RSP,
+    ST_FAST_PAIR_REQ,
+    ST_FAST_PAIR_RSP,
+    ST_FAST_SRC1_REQ_UNUSED,
+    ST_FAST_SRC1_RSP_UNUSED,
     ST_FAST_MUL_REQ,
     ST_FAST_MUL_WAIT,
     ST_FAST_WRITE_PREP,
@@ -164,6 +175,8 @@ module npu_vector_controller #(
   logic [1:0] fast_write_action_q;
   logic [1:0] fast_write_progress_q;
   logic fast_write_addr_valid_q;
+  logic fast_src0_rsp_done_q;
+  logic fast_src1_rsp_done_q;
 
   localparam logic [1:0] FAST_WRITE_NEXT_PAIR = 2'd0;
   localparam logic [1:0] FAST_WRITE_NEXT_BEAT = 2'd1;
@@ -175,8 +188,6 @@ module npu_vector_controller #(
   localparam logic [3:0] CAPTURE_SRC1      = 4'd3;
   localparam logic [3:0] CAPTURE_SRC2      = 4'd4;
   localparam logic [3:0] CAPTURE_KEEP      = 4'd5;
-  localparam logic [3:0] CAPTURE_FAST_SRC0 = 4'd6;
-  localparam logic [3:0] CAPTURE_FAST_SRC1 = 4'd7;
   localparam logic [1:0] PE_ISSUE_NONE     = 2'd0;
   localparam logic [1:0] PE_ISSUE_SCALAR   = 2'd1;
   localparam logic [1:0] PE_ISSUE_FAST     = 2'd2;
@@ -356,11 +367,9 @@ module npu_vector_controller #(
     fast_write_index_plus_one < fast_beat_element_count;
   wire fast_write_has_next_pair =
     fast_write_index_plus_two < fast_beat_element_count;
-  wire fast_mul_last_group =
-    (src0_dtype == NPU_DTYPE_INT4) ?
-    fast_mul_group_q == 2'd0 :
-    ((src0_dtype == NPU_DTYPE_INT8) ?
-     fast_mul_group_q == 2'd1 : fast_mul_group_q == 2'd3);
+  /* The unified array maps a complete 64-bit input beat over its sixteen
+   * physical PEs, so all supported dtypes complete in one PE request. */
+  wire fast_mul_last_group = 1'b1;
 
   wire src0_row_advance = !broadcast_mode[0];
   wire src1_row_advance = !broadcast_mode[2];
@@ -515,6 +524,16 @@ module npu_vector_controller #(
     l1_req_addr_o = 20'd0;
     l1_rsp_ready_o = 1'b0;
 
+    fast_pair_req_valid_o =
+      state_q == ST_FAST_PAIR_REQ && fast_path_active_q &&
+      fast_src0_addr_valid_q && fast_src1_addr_valid_q;
+    fast_pair_src0_addr_o = element_src0_addr_q[19:0];
+    fast_pair_src1_addr_o = element_src1_addr_q[19:0];
+    fast_pair_src0_rsp_ready_o =
+      state_q == ST_FAST_PAIR_RSP && !fast_src0_rsp_done_q;
+    fast_pair_src1_rsp_ready_o =
+      state_q == ST_FAST_PAIR_RSP && !fast_src1_rsp_done_q;
+
     dp_l1_capture_select_o = CAPTURE_NONE;
     dp_l1_capture_valid_o = 1'b0;
     dp_mask_default_o = state_q == ST_ADDR_CHECK;
@@ -571,16 +590,6 @@ module npu_vector_controller #(
         l1_req_valid_o = element_src2_addr_valid_q;
         l1_req_addr_o = {element_src2_addr_q[19:3], 3'b000};
       end
-      ST_FAST_SRC0_REQ: begin
-        l1_req_valid_o =
-          fast_path_active_q && fast_src0_addr_valid_q;
-        l1_req_addr_o = element_src0_addr_q[19:0];
-      end
-      ST_FAST_SRC1_REQ: begin
-        l1_req_valid_o =
-          fast_path_active_q && fast_src1_addr_valid_q;
-        l1_req_addr_o = element_src1_addr_q[19:0];
-      end
       ST_FAST_WRITE_REQ: begin
         l1_req_valid_o =
           fast_path_active_q && fast_write_addr_valid_q;
@@ -604,8 +613,6 @@ module npu_vector_controller #(
       ST_SRC0_RSP,
       ST_SRC1_RSP,
       ST_SRC2_RSP,
-      ST_FAST_SRC0_RSP,
-      ST_FAST_SRC1_RSP,
       ST_FAST_WRITE_RSP,
       ST_KEEP_RSP,
       ST_WRITE_RSP: l1_rsp_ready_o = 1'b1;
@@ -650,14 +657,6 @@ module npu_vector_controller #(
           dp_l1_capture_select_o = CAPTURE_KEEP;
           dp_l1_capture_valid_o = 1'b1;
         end
-        ST_FAST_SRC0_RSP: begin
-          dp_l1_capture_select_o = CAPTURE_FAST_SRC0;
-          dp_l1_capture_valid_o = 1'b1;
-        end
-        ST_FAST_SRC1_RSP: begin
-          dp_l1_capture_select_o = CAPTURE_FAST_SRC1;
-          dp_l1_capture_valid_o = 1'b1;
-        end
         default: begin end
       endcase
     end
@@ -685,6 +684,8 @@ module npu_vector_controller #(
       element_src2_addr_valid_q <= 1'b0;
       element_dst_addr_valid_q <= 1'b0;
       element_mask_addr_valid_q <= 1'b0;
+      fast_src0_rsp_done_q <= 1'b0;
+      fast_src1_rsp_done_q <= 1'b0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -817,7 +818,7 @@ module npu_vector_controller #(
           fast_src1_addr_valid_q <=
             (element_src1_addr_q[32:20] == 13'd0) &&
             (element_src1_addr_q[2:0] == 3'd0);
-          state_q <= ST_FAST_SRC0_REQ;
+          state_q <= ST_FAST_PAIR_REQ;
         end
 
         ST_MASK_REQ:
@@ -905,37 +906,44 @@ module npu_vector_controller #(
             end
           end
 
-        ST_FAST_SRC0_REQ:
+        ST_FAST_PAIR_REQ:
           if (!fast_src0_addr_valid_q)
             fail_task(NPU_STATUS_ADDR_FAULT, fast_src0_fault_addr);
-          else if (l1_req_ready_i)
-            state_q <= ST_FAST_SRC0_RSP;
-
-        ST_FAST_SRC0_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        fast_src0_fault_addr);
-            else
-              state_q <= ST_FAST_SRC1_REQ;
+          else if (!fast_src1_addr_valid_q)
+            fail_task(NPU_STATUS_ADDR_FAULT, fast_src1_fault_addr);
+          else if (fast_pair_req_ready_i) begin
+            fast_src0_rsp_done_q <= 1'b0;
+            fast_src1_rsp_done_q <= 1'b0;
+            state_q <= ST_FAST_PAIR_RSP;
           end
 
-        ST_FAST_SRC1_REQ:
-          if (!fast_src1_addr_valid_q)
-            fail_task(NPU_STATUS_ADDR_FAULT, fast_src1_fault_addr);
-          else if (l1_req_ready_i)
-            state_q <= ST_FAST_SRC1_RSP;
-
-        ST_FAST_SRC1_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        fast_src1_fault_addr);
-            else begin
+        ST_FAST_PAIR_RSP: begin
+          if (fast_pair_src0_rsp_valid_i &&
+              fast_pair_src0_rsp_status_i != 0)
+            fail_task(
+              memory_status_to_task(fast_pair_src0_rsp_status_i),
+              fast_src0_fault_addr
+            );
+          else if (fast_pair_src1_rsp_valid_i &&
+                   fast_pair_src1_rsp_status_i != 0)
+            fail_task(
+              memory_status_to_task(fast_pair_src1_rsp_status_i),
+              fast_src1_fault_addr
+            );
+          else begin
+            if (fast_pair_src0_rsp_valid_i)
+              fast_src0_rsp_done_q <= 1'b1;
+            if (fast_pair_src1_rsp_valid_i)
+              fast_src1_rsp_done_q <= 1'b1;
+            if ((fast_src0_rsp_done_q ||
+                 fast_pair_src0_rsp_valid_i) &&
+                (fast_src1_rsp_done_q ||
+                 fast_pair_src1_rsp_valid_i)) begin
               fast_mul_group_q <= 2'd0;
               state_q <= ST_FAST_MUL_REQ;
             end
           end
+        end
 
         ST_FAST_MUL_REQ:
           if (pe_req_ready_i) begin

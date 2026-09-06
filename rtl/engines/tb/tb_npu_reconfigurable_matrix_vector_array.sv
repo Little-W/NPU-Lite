@@ -19,20 +19,27 @@ module tb_npu_reconfigurable_matrix_vector_array;
   logic b_valid;
   logic b_ready;
   logic b_empty_after;
-  logic [4*64-1:0] a_roots;
+  logic [16*64-1:0] a_roots;
   logic [16*64-1:0] b_roots;
   logic accum_clear;
   logic accum_load_valid;
+  logic [3:0] accum_control_context;
+  logic [3:0] accum_read_context;
   logic [15:0] accum_load_mask;
   logic [16*48-1:0] accum_load_data;
   logic step_valid;
   logic step_ready;
+  logic [3:0] step_context;
+  logic [3:0] a_group;
+  logic [1:0] b_group;
   logic a_advance;
+  logic b_advance;
   logic [15:0] pe_enable;
   logic [16*48-1:0] accums;
   logic pipeline_pending;
 
   longint signed expected [0:15];
+  longint signed expected_context [0:15][0:15];
 
   npu_reconfigurable_matrix_vector_array dut (
     .clk_i(clk),
@@ -51,11 +58,17 @@ module tb_npu_reconfigurable_matrix_vector_array;
     .b_root_operands_i(b_roots),
     .accum_clear_i(accum_clear),
     .accum_load_valid_i(accum_load_valid),
+    .accum_control_context_i(accum_control_context),
+    .accum_read_context_i(accum_read_context),
     .accum_load_mask_i(accum_load_mask),
     .accum_load_data_i(accum_load_data),
     .step_valid_i(step_valid),
     .step_ready_o(step_ready),
+    .step_context_i(step_context),
+    .a_group_i(a_group),
+    .b_group_i(b_group),
     .a_advance_i(a_advance),
+    .b_advance_i(b_advance),
     .pe_enable_i(pe_enable),
     .accums_o(accums),
     .pipeline_pending_o(pipeline_pending)
@@ -100,13 +113,120 @@ module tb_npu_reconfigurable_matrix_vector_array;
 
   task automatic fill_a_roots(input integer seed);
     begin
-      for (integer row = 0; row < 4; row++)
+      for (integer row = 0; row < 16; row++)
         a_roots[row*64 +: 64] = {
           16'(seed + row*11 + 3),
           16'(seed - row*7 - 9),
           16'(seed + row*5 + 13),
           16'(seed - row*3 - 17)
         };
+    end
+  endtask
+
+  task automatic run_full_tile_contexts(input logic [1:0] selected_dtype);
+    logic [16*64-1:0] active_a;
+    logic [16*64-1:0] active_b;
+    longint signed observed;
+    integer a_index;
+    integer b_index;
+    begin
+      @(negedge clk);
+      topology = TOPOLOGY_4X4;
+      dtype = selected_dtype;
+      config_valid = 1'b1;
+      accum_clear = 1'b1;
+      operand_clear = 1'b1;
+      accum_load_valid = 1'b0;
+      a_valid = 1'b0;
+      b_valid = 1'b0;
+      step_valid = 1'b0;
+      pe_enable = 16'hffff;
+      for (integer context_index = 0; context_index < 16; context_index++)
+        for (integer pe = 0; pe < 16; pe++)
+          expected_context[context_index][pe] = 0;
+      @(posedge clk);
+      #1;
+      config_valid = 1'b0;
+      accum_clear = 1'b0;
+      operand_clear = 1'b0;
+
+      @(negedge clk);
+      fill_roots(701 + selected_dtype * 43);
+      active_a = a_roots;
+      active_b = b_roots;
+      a_valid = 1'b1;
+      b_valid = 1'b1;
+      @(posedge clk);
+      #1;
+      a_valid = 1'b0;
+      b_valid = 1'b0;
+
+      /* Two K panels, sixteen spatial contexts each.  The second panel is
+       * inserted on the same edge that consumes the first, so every one of
+       * the 32 compute cycles must be accepted without an intervening gap. */
+      for (integer panel = 0; panel < 2; panel++) begin
+        for (integer context_index = 0;
+             context_index < 16; context_index++) begin
+          @(negedge clk);
+          if (!step_ready)
+            $fatal(1,
+              "full tile underrun dtype=%0d panel=%0d context=%0d",
+              selected_dtype, panel, context_index);
+          step_valid = 1'b1;
+          step_context = context_index[3:0];
+          a_group = context_index / 4;
+          b_group = context_index % 4;
+          a_advance = context_index == 15;
+          b_advance = context_index == 15;
+          for (integer pe = 0; pe < 16; pe++) begin
+            a_index = (context_index / 4) * 4 + pe / 4;
+            b_index = (context_index % 4) * 4 + pe % 4;
+            expected_context[context_index][pe] += dot_value(
+              selected_dtype,
+              active_a[a_index*64 +: 64],
+              active_b[b_index*64 +: 64]
+            );
+          end
+          if (panel == 0 && context_index == 15) begin
+            fill_roots(991 + selected_dtype * 61);
+            a_valid = 1'b1;
+            b_valid = 1'b1;
+          end
+          @(posedge clk);
+          #1;
+          if (a_valid) begin
+            if (!a_ready || !b_ready)
+              $fatal(1, "full tile replacement was not accepted");
+            active_a = a_roots;
+            active_b = b_roots;
+            a_valid = 1'b0;
+            b_valid = 1'b0;
+          end
+        end
+      end
+
+      @(negedge clk);
+      step_valid = 1'b0;
+      @(posedge clk);
+      #1;
+      if (pipeline_pending)
+        $fatal(1, "full tile context pipeline did not drain");
+
+      for (integer context_index = 0;
+           context_index < 16; context_index++) begin
+        @(negedge clk);
+        accum_read_context = context_index[3:0];
+        #1;
+        for (integer pe = 0; pe < 16; pe++) begin
+          observed = $signed({{16{accums[pe*48+47]}},
+                              accums[pe*48 +: 48]});
+          if (observed !== expected_context[context_index][pe])
+            $fatal(1,
+              "context mismatch dtype=%0d context=%0d pe=%0d got=%0d expected=%0d",
+              selected_dtype, context_index, pe, observed,
+              expected_context[context_index][pe]);
+        end
+      end
     end
   endtask
 
@@ -136,15 +256,15 @@ module tb_npu_reconfigurable_matrix_vector_array;
       for (integer pe = 0; pe < 16; pe++) begin
         case (topology)
           TOPOLOGY_4X4: begin
-            a_index = pe / 4;
-            b_index = pe % 4;
+            a_index = a_group[1:0] * 4 + pe / 4;
+            b_index = b_group * 4 + pe % 4;
           end
           TOPOLOGY_2X8: begin
-            a_index = pe / 8;
-            b_index = pe % 8;
+            a_index = a_group[2:0] * 2 + pe / 8;
+            b_index = b_group[0] * 8 + pe % 8;
           end
           default: begin
-            a_index = 0;
+            a_index = a_group;
             b_index = pe;
           end
         endcase
@@ -180,6 +300,11 @@ module tb_npu_reconfigurable_matrix_vector_array;
       topology = selected_topology;
       dtype = selected_dtype;
       config_valid = 1'b1;
+      accum_control_context = 4'd0;
+      accum_read_context = 4'd0;
+      step_context = 4'd0;
+      a_group = 4'd0;
+      b_group = 2'd0;
       accum_clear = 1'b1;
       operand_clear = 1'b1;
       a_valid = 1'b0;
@@ -208,6 +333,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
                  selected_topology, step);
         step_valid = 1'b1;
         a_advance = selected_topology != TOPOLOGY_1X16 || step == 11;
+        b_advance = 1'b1;
         add_expected();
         if (step != 11) begin
           if (selected_topology == TOPOLOGY_1X16) begin
@@ -240,8 +366,8 @@ module tb_npu_reconfigurable_matrix_vector_array;
   endtask
 
   task automatic run_arbitrated_prefill;
-    logic [4*64-1:0] first_a;
-    logic [4*64-1:0] second_a;
+    logic [16*64-1:0] first_a;
+    logic [16*64-1:0] second_a;
     logic [16*64-1:0] first_b;
     logic [16*64-1:0] second_b;
     begin
@@ -255,6 +381,11 @@ module tb_npu_reconfigurable_matrix_vector_array;
       a_valid = 1'b0;
       b_valid = 1'b0;
       pe_enable = 16'hffff;
+      accum_control_context = 4'd0;
+      accum_read_context = 4'd0;
+      step_context = 4'd0;
+      a_group = 4'd0;
+      b_group = 2'd0;
       for (integer pe = 0; pe < 16; pe++) expected[pe] = 0;
       @(posedge clk);
       #1;
@@ -308,6 +439,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
       a_roots = first_a;
       b_roots = first_b;
       a_advance = 1'b1;
+      b_advance = 1'b1;
       step_valid = 1'b1;
       add_expected();
       @(posedge clk);
@@ -343,10 +475,16 @@ module tb_npu_reconfigurable_matrix_vector_array;
     b_roots = '0;
     accum_clear = 1'b0;
     accum_load_valid = 1'b0;
+    accum_control_context = 4'd0;
+    accum_read_context = 4'd0;
     accum_load_mask = '0;
     accum_load_data = '0;
     step_valid = 1'b0;
+    step_context = 4'd0;
+    a_group = 4'd0;
+    b_group = 2'd0;
     a_advance = 1'b1;
+    b_advance = 1'b1;
     pe_enable = 16'hffff;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
@@ -360,6 +498,10 @@ module tb_npu_reconfigurable_matrix_vector_array;
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT4);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT8);
     run_mode(TOPOLOGY_1X16, NPU_DTYPE_INT16);
+
+    run_full_tile_contexts(NPU_DTYPE_INT4);
+    run_full_tile_contexts(NPU_DTYPE_INT8);
+    run_full_tile_contexts(NPU_DTYPE_INT16);
 
     pe_enable = 16'h7bde;
     run_mode(TOPOLOGY_2X8, NPU_DTYPE_INT4);

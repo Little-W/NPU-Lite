@@ -288,6 +288,10 @@ module npu_single_core_top #(
     logic [63:0] complex_l1_rsp_rdata;
     logic [2:0] complex_l1_rsp_status;
 
+    logic [L1_CLIENTS-1:0] unused_l1_write_pending;
+    logic panel_write_pending;
+    logic complex_write_intent;
+    logic [19:0] complex_write_intent_addr;
     logic [L1_CLIENTS-1:0] l1_req_valid;
     logic [L1_CLIENTS-1:0] l1_req_ready;
     logic [L1_CLIENTS-1:0] l1_req_write;
@@ -404,7 +408,7 @@ module npu_single_core_top #(
     always_comb begin
         logic [2:0] write_candidates;
         write_candidates = {
-            complex_l1_req_valid && complex_l1_req_write,
+            complex_write_intent,
             dma_l1_req_valid && dma_l1_req_write,
             fe_l1_req_valid && fe_l1_req_write
         };
@@ -422,7 +426,7 @@ module npu_single_core_top #(
             mv_external_write_hazard_addr = dma_l1_req_addr;
         end else if (write_candidates[2]) begin
             mv_external_write_hazard_valid = 1'b1;
-            mv_external_write_hazard_addr = complex_l1_req_addr;
+            mv_external_write_hazard_addr = complex_write_intent_addr;
         end
     end
 
@@ -1004,6 +1008,12 @@ module npu_single_core_top #(
     );
 
     npu_complex_engine u_complex_engine (
+        .write_intent_o(complex_write_intent),
+        .write_intent_addr_o(complex_write_intent_addr),
+        .external_write_hazard_i((|unused_l1_write_pending[3:0]) || panel_write_pending
+            || (fe_l1_req_valid && fe_l1_req_write)
+            || (dma_l1_req_valid && dma_l1_req_write)
+            || (|(mv_l1_req_valid & mv_l1_req_write))),
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
         .task_valid_i(complex_task_valid),
@@ -1116,6 +1126,8 @@ module npu_single_core_top #(
         .panel_rsp_ready_i(mv_panel_rsp_ready),
         .panel_rsp_rdata_o(mv_panel_rsp_rdata),
         .panel_rsp_status_o(mv_panel_rsp_status),
+        .write_pending_o(unused_l1_write_pending),
+        .panel_write_pending_o(panel_write_pending),
         .l1_idle_o(l1_idle)
     );
 

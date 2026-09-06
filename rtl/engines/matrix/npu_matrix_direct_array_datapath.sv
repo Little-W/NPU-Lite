@@ -1,36 +1,32 @@
 /*
- * Datapath for the packed direct 16x16 Matrix Array path.
+ * Datapath for a logical 16x16 Direct GEMM tile on sixteen physical PEs.
  *
- * One panel response writes all A and B operand registers together.  The PE
- * array samples the previous register contents at the same active edge, so a
- * response for K(i+1) can refill this bank while the array executes K(i).
+ * A complete A/B panel is buffered once.  The controller then issues its
+ * sixteen 4x4 spatial subtiles in consecutive cycles.  The context number
+ * is {row_group,column_group}; all sixteen contexts remain live across K
+ * groups, so the panel never needs to be reread for another spatial tile.
  */
 module npu_matrix_direct_array_datapath (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          accum_clear_i,
   input  logic          accum_load_valid_i,
+  output logic          accum_load_ready_o,
   input  logic [2:0]    accum_load_pair_i,
   input  logic [16*64-1:0] accum_load_data_i,
   input  logic          output_shift_i,
   input  logic [2:0]    output_pair_select_i,
+  input  logic          output_prepare_i,
+  output logic          output_prepare_done_o,
   input  logic          compute_step_i,
+  output logic          compute_step_ready_o,
+  input  logic [3:0]    compute_context_i,
+  input  logic          compute_capture_result_i,
   input  logic [1:0]    dtype_i,
   input  logic          operand_load_valid_i,
+  output logic          operand_load_ready_o,
   input  logic [32*64-1:0] operand_panel_data_i,
 
-  /*
-   * General array micro-op port.  A request supplies all row/column
-   * operands and active masks for one outer-product step.  start clears the
-   * array before that step; intermediate requests may keep accumulating;
-   * last returns the selected result pair after the product pipeline drains.
-   * Mode 0 is the integer outer-product operation implemented today.  The
-   * explicit mode field leaves room for later GEMV/edge-tile scheduling
-   * without changing this physical-array boundary.
-   *
-   * The first client is Scalar fallback and activates only row 0/column 0.
-   * Its signed64 accumulator and epilogue remain outside this port.
-   */
   input  logic          array_uop_valid_i,
   output logic          array_uop_ready_o,
   input  logic [1:0]    array_uop_mode_i,
@@ -57,240 +53,440 @@ module npu_matrix_direct_array_datapath (
 
   import npu_engine_pkg::*;
 
-  logic [63:0] row_operand_q [0:15];
-  logic [63:0] col_operand_q [0:15];
-  logic [16*64-1:0] row_operands;
-  logic [16*64-1:0] col_operands;
-  logic [16*48-1:0] row_col0_accums;
-  logic [16*48-1:0] row_col1_accums;
-  logic [15:0] row_enable;
-  logic [15:0] col_enable;
-  logic pipeline_pending;
+  localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
+  localparam logic [1:0] TOPOLOGY_ELEMENTWISE = 2'd3;
 
-  typedef enum logic [1:0] {
-    ARRAY_UOP_IDLE,
-    ARRAY_UOP_ISSUE,
-    ARRAY_UOP_DRAIN,
-    ARRAY_UOP_RESPONSE
-  } array_uop_state_t;
+  typedef enum logic [2:0] {
+    UOP_IDLE,
+    UOP_CLEAR,
+    UOP_LOAD,
+    UOP_ISSUE,
+    UOP_DRAIN,
+    UOP_RESPONSE
+  } uop_state_t;
 
-  array_uop_state_t array_uop_state_q;
-  logic array_uop_last_q;
-  logic [1:0] array_uop_dtype_q;
-  logic [15:0] array_uop_row_mask_q;
-  logic [15:0] array_uop_col_mask_q;
-  logic [2:0] array_uop_result_pair_q;
-  logic [2:0] array_output_pair_select;
+  uop_state_t uop_state_q;
+  logic [1:0] uop_mode_q;
+  logic [1:0] uop_dtype_q;
+  logic [15:0] uop_row_mask_q;
+  logic [15:0] uop_col_mask_q;
+  logic [16*32-1:0] uop_row_operands_q;
+  logic [16*32-1:0] uop_col_operands_q;
 
-  wire array_uop_dtype_supported =
+  logic [16*64-1:0] panel_a_roots;
+  logic [16*64-1:0] panel_b_roots;
+  logic [16*64-1:0] uop_a_roots;
+  logic [16*64-1:0] uop_b_roots;
+  logic [16*64-1:0] array_a_roots;
+  logic [16*64-1:0] array_b_roots;
+  logic array_a_valid;
+  logic array_a_ready;
+  logic array_b_valid;
+  logic array_b_ready;
+  logic array_step_valid;
+  logic array_step_ready;
+  logic [3:0] array_step_context;
+  logic [3:0] array_a_group;
+  logic [1:0] array_b_group;
+  logic array_a_advance;
+  logic array_b_advance;
+  logic [15:0] array_pe_enable;
+  logic array_operand_clear;
+  logic array_config_valid;
+  logic [1:0] array_config_topology;
+  logic [1:0] array_config_dtype;
+  logic array_accum_clear;
+  logic array_accum_load_valid;
+  logic [3:0] array_accum_control_context;
+  logic [3:0] array_accum_read_context;
+  logic [15:0] array_accum_load_mask;
+  logic [16*48-1:0] array_accum_load_data;
+  logic [16*48-1:0] array_accums;
+  logic array_pipeline_pending;
+  logic unused_a_empty_after;
+  logic unused_b_empty_after;
+
+  logic accum_load_active_q;
+  logic [1:0] accum_load_row_group_q;
+  logic [2:0] accum_load_pair_q;
+  logic [16*64-1:0] accum_load_data_q;
+
+  logic [1:0] result_capture_valid_q;
+  logic [3:0] result_capture_context_q [0:1];
+  logic signed [47:0] result_tile_q [0:255];
+
+  wire uop_dtype_supported =
     array_uop_dtype_i == NPU_DTYPE_INT4 ||
     array_uop_dtype_i == NPU_DTYPE_INT8 ||
     array_uop_dtype_i == NPU_DTYPE_INT16;
-  wire array_uop_request_supported =
+  wire uop_outer_request_supported =
     array_uop_mode_i == 2'd0 &&
-    array_uop_dtype_supported &&
-    array_uop_row_mask_i != 16'd0 &&
-    array_uop_col_mask_i != 16'd0;
-  wire array_uop_accept = array_uop_valid_i && array_uop_ready_o;
-  wire array_uop_issue = array_uop_state_q == ARRAY_UOP_ISSUE;
+    uop_dtype_supported &&
+    array_uop_start_i && array_uop_last_i &&
+    array_uop_result_pair_i == 3'd0 &&
+    array_uop_row_mask_i[3:0] != 4'd0 &&
+    array_uop_col_mask_i[3:0] != 4'd0 &&
+    array_uop_row_mask_i[15:4] == 12'd0 &&
+    array_uop_col_mask_i[15:4] == 12'd0;
+  wire uop_elementwise_request_supported =
+    array_uop_mode_i == 2'd1 &&
+    uop_dtype_supported &&
+    array_uop_start_i && array_uop_last_i &&
+    array_uop_result_pair_i == 3'd0 &&
+    array_uop_row_mask_i != 16'd0;
+  wire uop_request_supported =
+    uop_outer_request_supported || uop_elementwise_request_supported;
+  wire uop_accept = array_uop_valid_i && array_uop_ready_o;
+  wire direct_step_accept = compute_step_i && compute_step_ready_o;
 
-  assign array_uop_ready_o =
-    array_uop_state_q == ARRAY_UOP_IDLE &&
-    array_uop_request_supported;
-  assign array_uop_rsp_valid_o =
-    array_uop_state_q == ARRAY_UOP_RESPONSE;
-  assign array_uop_rsp_low_o = row_col0_accums;
-  assign array_uop_rsp_high_o = row_col1_accums;
-  assign row_enable = array_uop_issue
-    ? array_uop_row_mask_q : 16'hffff;
-  assign col_enable = array_uop_issue
-    ? array_uop_col_mask_q : 16'hffff;
-  assign array_output_pair_select =
-    array_uop_state_q != ARRAY_UOP_IDLE
-      ? array_uop_result_pair_q : output_pair_select_i;
-
-  always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n) begin
-      array_uop_state_q <= ARRAY_UOP_IDLE;
-      array_uop_last_q <= 1'b0;
-      array_uop_dtype_q <= NPU_DTYPE_INT16;
-      array_uop_row_mask_q <= 16'd0;
-      array_uop_col_mask_q <= 16'd0;
-      array_uop_result_pair_q <= 3'd0;
-    end else begin
-      case (array_uop_state_q)
-        ARRAY_UOP_IDLE: begin
-          if (array_uop_accept) begin
-            array_uop_last_q <= array_uop_last_i;
-            array_uop_dtype_q <= array_uop_dtype_i;
-            array_uop_row_mask_q <= array_uop_row_mask_i;
-            array_uop_col_mask_q <= array_uop_col_mask_i;
-            array_uop_result_pair_q <= array_uop_result_pair_i;
-            array_uop_state_q <= ARRAY_UOP_ISSUE;
-          end
-        end
-        ARRAY_UOP_ISSUE:
-          array_uop_state_q <= ARRAY_UOP_DRAIN;
-        ARRAY_UOP_DRAIN: begin
-          /* The one-stage product pipeline commits on this edge; RESPONSE
-           * observes the updated accumulators immediately afterward. */
-          if (array_uop_last_q)
-            array_uop_state_q <= ARRAY_UOP_RESPONSE;
-          else if (!array_uop_last_q)
-            array_uop_state_q <= ARRAY_UOP_IDLE;
-        end
-        ARRAY_UOP_RESPONSE:
-          array_uop_state_q <= ARRAY_UOP_IDLE;
-        default:
-          array_uop_state_q <= ARRAY_UOP_IDLE;
-      endcase
-    end
-  end
-
-  always_ff @(posedge clk_i) begin
-    if (operand_load_valid_i) begin
-      if (dtype_i == NPU_DTYPE_INT4) begin
-        for (integer row = 0; row < 16; row++)
-          row_operand_q[row] <= operand_panel_data_i[row*64 +: 64];
-        for (integer col = 0; col < 16; col++)
-          col_operand_q[col] <= operand_panel_data_i[(16+col)*64 +: 64];
-      end else if (dtype_i == NPU_DTYPE_INT8) begin
-        for (integer row = 0; row < 16; row++) begin
-          row_operand_q[row] <= {
-            32'd0, operand_panel_data_i[row*64 +: 32]
-          };
-        end
-        for (integer k = 0; k < 4; k++) begin
-          for (integer col = 0; col < 16; col++) begin
-            col_operand_q[col][k*8 +: 8] <=
-              operand_panel_data_i[(16 + k*2 + col/8)*64 +
-                                   (col%8)*8 +: 8];
-          end
-        end
-        for (integer col = 0; col < 16; col++)
-          col_operand_q[col][63:32] <= 32'd0;
-      end else if (dtype_i == NPU_DTYPE_INT16) begin
-        for (integer row = 0; row < 16; row++) begin
-          row_operand_q[row] <= {
-            48'd0, operand_panel_data_i[row*64 +: 16]
-          };
-        end
+  always @* begin
+    panel_a_roots = '0;
+    panel_b_roots = '0;
+    if (dtype_i == NPU_DTYPE_INT4) begin
+      for (integer row = 0; row < 16; row++)
+        panel_a_roots[row*64 +: 64] =
+          operand_panel_data_i[row*64 +: 64];
+      for (integer col = 0; col < 16; col++)
+        panel_b_roots[col*64 +: 64] =
+          operand_panel_data_i[(16+col)*64 +: 64];
+    end else if (dtype_i == NPU_DTYPE_INT8) begin
+      for (integer row = 0; row < 16; row++)
+        panel_a_roots[row*64 +: 64] = {
+          32'd0, operand_panel_data_i[row*64 +: 32]
+        };
+      for (integer k = 0; k < 4; k++) begin
         for (integer col = 0; col < 16; col++) begin
-          col_operand_q[col] <= {
-            48'd0,
-            operand_panel_data_i[(16 + col/4)*64 + (col%4)*16 +: 16]
-          };
+          panel_b_roots[col*64+k*8 +: 8] =
+            operand_panel_data_i[(16+k*2+col/8)*64+
+                                 (col%8)*8 +: 8];
         end
       end
-    end else if (array_uop_accept) begin
-      /* Reuse the panel operand registers.  The 0x46 data path remains a
-       * direct register-to-PE connection with no new wide operand mux. */
+    end else begin
       for (integer row = 0; row < 16; row++)
-        row_operand_q[row] <= {
-          32'd0, array_uop_row_operands_i[row*32 +: 32]
+        panel_a_roots[row*64 +: 64] = {
+          48'd0, operand_panel_data_i[row*64 +: 16]
         };
       for (integer col = 0; col < 16; col++)
-        col_operand_q[col] <= {
-          32'd0, array_uop_col_operands_i[col*32 +: 32]
+        panel_b_roots[col*64 +: 64] = {
+          48'd0,
+          operand_panel_data_i[(16+col/4)*64+(col%4)*16 +: 16]
         };
+    end
+
+    uop_a_roots = '0;
+    uop_b_roots = '0;
+    for (integer row = 0; row < 16; row++)
+      uop_a_roots[row*64 +: 64] = {
+        32'd0, uop_row_operands_q[row*32 +: 32]
+      };
+    for (integer col = 0; col < 16; col++)
+      uop_b_roots[col*64 +: 64] = {
+        32'd0, uop_col_operands_q[col*32 +: 32]
+      };
+  end
+
+  always @* begin
+    array_config_valid = accum_clear_i;
+    array_config_topology = TOPOLOGY_4X4;
+    array_config_dtype = dtype_i;
+    array_operand_clear = accum_clear_i;
+    array_accum_clear = accum_clear_i;
+    array_a_valid = operand_load_valid_i && operand_load_ready_o;
+    array_b_valid = operand_load_valid_i && operand_load_ready_o;
+    array_a_roots = panel_a_roots;
+    array_b_roots = panel_b_roots;
+    array_step_valid = compute_step_i;
+    array_step_context = compute_context_i;
+    array_a_group = {2'd0, compute_context_i[3:2]};
+    array_b_group = compute_context_i[1:0];
+    array_a_advance = compute_context_i == 4'd15;
+    array_b_advance = compute_context_i == 4'd15;
+    array_pe_enable = 16'hffff;
+    array_accum_load_valid = accum_load_active_q;
+    array_accum_control_context = {
+      accum_load_row_group_q, accum_load_pair_q[2:1]
+    };
+    array_accum_read_context = result_capture_context_q[1];
+    array_accum_load_mask = 16'd0;
+    array_accum_load_data = '0;
+
+    for (integer local_row = 0; local_row < 4; local_row++) begin
+      for (integer local_col = 0; local_col < 4; local_col++) begin
+        if (local_col[1] == accum_load_pair_q[0]) begin
+          array_accum_load_mask[local_row*4+local_col] = 1'b1;
+          if (local_col[0] == 1'b0)
+            array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
+              {16{accum_load_data_q[
+                (accum_load_row_group_q*4+local_row)*64+31
+              ]}},
+              accum_load_data_q[
+                (accum_load_row_group_q*4+local_row)*64 +: 32
+              ]
+            };
+          else
+            array_accum_load_data[(local_row*4+local_col)*48 +: 48] = {
+              {16{accum_load_data_q[
+                (accum_load_row_group_q*4+local_row)*64+63
+              ]}},
+              accum_load_data_q[
+                (accum_load_row_group_q*4+local_row)*64+32 +: 32
+              ]
+            };
+        end
+      end
+    end
+
+    if (uop_state_q != UOP_IDLE) begin
+      array_config_valid = uop_state_q == UOP_CLEAR;
+      array_config_topology = uop_mode_q == 2'd1 ?
+        TOPOLOGY_ELEMENTWISE : TOPOLOGY_4X4;
+      array_config_dtype = uop_dtype_q;
+      array_operand_clear = uop_state_q == UOP_CLEAR;
+      array_accum_clear = uop_state_q == UOP_CLEAR;
+      array_accum_load_valid = 1'b0;
+      array_a_valid = uop_state_q == UOP_LOAD;
+      array_b_valid = uop_state_q == UOP_LOAD;
+      array_a_roots = uop_a_roots;
+      array_b_roots = uop_b_roots;
+      array_step_valid = uop_state_q == UOP_ISSUE;
+      array_step_context = 4'd0;
+      array_a_group = 4'd0;
+      array_b_group = 2'd0;
+      array_a_advance = 1'b1;
+      array_b_advance = 1'b1;
+      if (uop_mode_q == 2'd1) begin
+        array_pe_enable = uop_row_mask_q;
+      end else begin
+        array_pe_enable = 16'd0;
+        for (integer row = 0; row < 4; row++) begin
+          for (integer col = 0; col < 4; col++) begin
+            array_pe_enable[row*4+col] =
+              uop_row_mask_q[row] && uop_col_mask_q[col];
+          end
+        end
+      end
+      array_accum_read_context = 4'd0;
     end
   end
 
-  for (genvar row = 0; row < 16; row++) begin : g_row_operand
-    assign row_operands[row*64 +: 64] = row_operand_q[row];
-  end
-  for (genvar col = 0; col < 16; col++) begin : g_col_operand
-    assign col_operands[col*64 +: 64] = col_operand_q[col];
-  end
+  assign operand_load_ready_o =
+    uop_state_q == UOP_IDLE && !accum_load_active_q &&
+    array_a_ready && array_b_ready;
+  assign accum_load_ready_o =
+    uop_state_q == UOP_IDLE && !accum_load_active_q;
+  assign compute_step_ready_o =
+    uop_state_q == UOP_IDLE && !accum_load_active_q && array_step_ready;
+  assign output_prepare_done_o = output_prepare_i &&
+    !(|result_capture_valid_q) && !array_pipeline_pending;
+  assign compute_pipeline_pending_o = array_pipeline_pending;
+  assign array_uop_ready_o =
+    uop_state_q == UOP_IDLE && uop_request_supported &&
+    !accum_clear_i && !accum_load_active_q && !output_prepare_i &&
+    !compute_step_i && !operand_load_valid_i;
+  assign array_uop_rsp_valid_o = uop_state_q == UOP_RESPONSE;
 
-  /* These optional statistics are retained for the standalone PE-array test.
-   * The synthesized Direct datapath does not export them. */
-  /* verilator lint_off PINCONNECTEMPTY */
-  npu_matrix_outer_pe_array #(
-    .PE_ROWS(16),
-    .PE_COLS(16),
-    .PIPELINED_PRODUCT(1'b1),
-    /*
-     * Results remain in their owning PE until the tile has been written.
-     * The result readout selects the required two-column pair instead of
-     * moving all 256 accumulator registers after every store.  This removes
-     * the 48-bit transfer mux from each PE; only the sixteen result rows
-     * need a pair selector during the output phase.
-     */
-    .ENABLE_OUTPUT_SHIFT(1'b0),
-    .PERF_COUNTERS_ENABLE(1'b0)
-  ) u_pe_array (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .accum_clear_i(
-      accum_clear_i || (array_uop_accept && array_uop_start_i)
-    ),
-    .accum_load_valid_i(accum_load_valid_i),
-    .accum_load_pair_i(accum_load_pair_i),
-    .accum_load_data_i(accum_load_data_i),
-    .output_shift_i(output_shift_i),
-    .output_pair_select_i(array_output_pair_select),
-    .step_valid_i(compute_step_i || array_uop_issue),
-    .window_close_i(1'b0),
-    .dtype_i(
-      array_uop_accept ? array_uop_dtype_i :
-      array_uop_issue ? array_uop_dtype_q : dtype_i
-    ),
-    .row_enable_i(row_enable),
-    .col_enable_i(col_enable),
-    .row_operands_i(row_operands),
-    .col_operands_i(col_operands),
-    .accums_o(),
-    .row_col0_accums_o(row_col0_accums),
-    .row_col1_accums_o(row_col1_accums),
-    .int8_accums_o(),
-    .int16_accums_o(),
-    .pipeline_pending_o(pipeline_pending),
-    .compute_window_cycles_o(compute_window_cycles_o),
-    .active_step_cycles_o(active_step_cycles_o),
-    .active_pe_slots_o(active_pe_slots_o),
-    .available_pe_slots_o(available_pe_slots_o),
-    .active_pe_count_o()
-  );
-  /* verilator lint_on PINCONNECTEMPTY */
+  always @* begin
+    array_uop_rsp_low_o = '0;
+    array_uop_rsp_high_o = '0;
+    if (uop_mode_q == 2'd1) begin
+      array_uop_rsp_low_o = array_accums;
+    end else begin
+      for (integer row = 0; row < 4; row++) begin
+        array_uop_rsp_low_o[row*48 +: 48] =
+          array_accums[(row*4)*48 +: 48];
+        array_uop_rsp_high_o[row*48 +: 48] =
+          array_accums[(row*4+1)*48 +: 48];
+      end
+    end
+  end
 
   always @* begin
     output_low_o = '0;
     output_high_o = '0;
     for (integer row = 0; row < 16; row++) begin
-      /* A signed 48-bit value fits in INT32 exactly when bits [47:31]
-       * are all copies of its sign bit.  Reduction checks implement that
-       * test directly, avoiding a pair of wide signed constant compares on
-       * every result lane. */
-      if (row_col0_accums[row*48 + 47]) begin
-        if (&row_col0_accums[row*48 + 47 -: 17])
+      if (result_tile_q[row*16+output_pair_select_i*2][47]) begin
+        if (&result_tile_q[row*16+output_pair_select_i*2][47:31])
           output_low_o[row*32 +: 32] =
-            row_col0_accums[row*48 +: 32];
+            result_tile_q[row*16+output_pair_select_i*2][31:0];
         else
           output_low_o[row*32 +: 32] = 32'h8000_0000;
       end else begin
-        if (~|row_col0_accums[row*48 + 47 -: 17])
+        if (~|result_tile_q[row*16+output_pair_select_i*2][47:31])
           output_low_o[row*32 +: 32] =
-            row_col0_accums[row*48 +: 32];
+            result_tile_q[row*16+output_pair_select_i*2][31:0];
         else
           output_low_o[row*32 +: 32] = 32'h7fff_ffff;
       end
-      if (row_col1_accums[row*48 + 47]) begin
-        if (&row_col1_accums[row*48 + 47 -: 17])
+
+      if (result_tile_q[row*16+output_pair_select_i*2+1][47]) begin
+        if (&result_tile_q[row*16+output_pair_select_i*2+1][47:31])
           output_high_o[row*32 +: 32] =
-            row_col1_accums[row*48 +: 32];
+            result_tile_q[row*16+output_pair_select_i*2+1][31:0];
         else
           output_high_o[row*32 +: 32] = 32'h8000_0000;
       end else begin
-        if (~|row_col1_accums[row*48 + 47 -: 17])
+        if (~|result_tile_q[row*16+output_pair_select_i*2+1][47:31])
           output_high_o[row*32 +: 32] =
-            row_col1_accums[row*48 +: 32];
+            result_tile_q[row*16+output_pair_select_i*2+1][31:0];
         else
           output_high_o[row*32 +: 32] = 32'h7fff_ffff;
       end
     end
   end
 
-  assign compute_pipeline_pending_o = pipeline_pending;
+  npu_reconfigurable_matrix_vector_array u_array (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .config_valid_i(array_config_valid),
+    .topology_i(array_config_topology),
+    .dtype_i(array_config_dtype),
+    .operand_clear_i(array_operand_clear),
+    .a_valid_i(array_a_valid),
+    .a_ready_o(array_a_ready),
+    .a_empty_after_o(unused_a_empty_after),
+    .b_valid_i(array_b_valid),
+    .b_ready_o(array_b_ready),
+    .b_empty_after_o(unused_b_empty_after),
+    .a_root_operands_i(array_a_roots),
+    .b_root_operands_i(array_b_roots),
+    .accum_clear_i(array_accum_clear),
+    .accum_load_valid_i(array_accum_load_valid),
+    .accum_control_context_i(array_accum_control_context),
+    .accum_read_context_i(array_accum_read_context),
+    .accum_load_mask_i(array_accum_load_mask),
+    .accum_load_data_i(array_accum_load_data),
+    .step_valid_i(array_step_valid),
+    .step_ready_o(array_step_ready),
+    .step_context_i(array_step_context),
+    .a_group_i(array_a_group),
+    .b_group_i(array_b_group),
+    .a_advance_i(array_a_advance),
+    .b_advance_i(array_b_advance),
+    .pe_enable_i(array_pe_enable),
+    .accums_o(array_accums),
+    .pipeline_pending_o(array_pipeline_pending)
+  );
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      accum_load_active_q <= 1'b0;
+      accum_load_row_group_q <= 2'd0;
+      accum_load_pair_q <= 3'd0;
+      accum_load_data_q <= '0;
+    end else begin
+      if (accum_load_valid_i && accum_load_ready_o) begin
+        accum_load_active_q <= 1'b1;
+        accum_load_row_group_q <= 2'd0;
+        accum_load_pair_q <= accum_load_pair_i;
+        accum_load_data_q <= accum_load_data_i;
+      end else if (accum_load_active_q) begin
+        if (accum_load_row_group_q == 2'd3)
+          accum_load_active_q <= 1'b0;
+        else
+          accum_load_row_group_q <= accum_load_row_group_q + 1'b1;
+      end
+      if (accum_clear_i)
+        accum_load_active_q <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      result_capture_valid_q <= 2'b00;
+      result_capture_context_q[0] <= 4'd0;
+      result_capture_context_q[1] <= 4'd0;
+      for (integer element = 0; element < 256; element++)
+        result_tile_q[element] <= 48'sd0;
+    end else begin
+      result_capture_valid_q[0] <=
+        direct_step_accept && compute_capture_result_i;
+      result_capture_valid_q[1] <= result_capture_valid_q[0];
+      if (direct_step_accept && compute_capture_result_i)
+        result_capture_context_q[0] <= compute_context_i;
+      if (result_capture_valid_q[0])
+        result_capture_context_q[1] <= result_capture_context_q[0];
+      if (result_capture_valid_q[1]) begin
+        for (integer local_row = 0; local_row < 4; local_row++) begin
+          for (integer local_col = 0; local_col < 4; local_col++) begin
+            result_tile_q[
+              (result_capture_context_q[1][3:2]*4+local_row)*16+
+              result_capture_context_q[1][1:0]*4+local_col
+            ] <= array_accums[(local_row*4+local_col)*48 +: 48];
+          end
+        end
+      end
+      if (accum_clear_i)
+        result_capture_valid_q <= 2'b00;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      uop_state_q <= UOP_IDLE;
+      uop_mode_q <= 2'd0;
+      uop_dtype_q <= NPU_DTYPE_INT8;
+      uop_row_mask_q <= 16'd0;
+      uop_col_mask_q <= 16'd0;
+      uop_row_operands_q <= '0;
+      uop_col_operands_q <= '0;
+    end else begin
+      case (uop_state_q)
+        UOP_IDLE: begin
+          if (uop_accept) begin
+            uop_mode_q <= array_uop_mode_i;
+            uop_dtype_q <= array_uop_dtype_i;
+            uop_row_mask_q <= array_uop_row_mask_i;
+            uop_col_mask_q <= array_uop_col_mask_i;
+            uop_row_operands_q <= array_uop_row_operands_i;
+            uop_col_operands_q <= array_uop_col_operands_i;
+            uop_state_q <= UOP_CLEAR;
+          end
+        end
+        UOP_CLEAR:
+          uop_state_q <= UOP_LOAD;
+        UOP_LOAD: begin
+          if (array_a_ready && array_b_ready)
+            uop_state_q <= UOP_ISSUE;
+        end
+        UOP_ISSUE: begin
+          if (array_step_ready)
+            uop_state_q <= UOP_DRAIN;
+        end
+        UOP_DRAIN: begin
+          if (!array_pipeline_pending)
+            uop_state_q <= UOP_RESPONSE;
+        end
+        UOP_RESPONSE:
+          uop_state_q <= UOP_IDLE;
+        default:
+          uop_state_q <= UOP_IDLE;
+      endcase
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      compute_window_cycles_o <= 64'd0;
+      active_step_cycles_o <= 64'd0;
+      active_pe_slots_o <= 64'd0;
+      available_pe_slots_o <= 64'd0;
+    end else if (accum_clear_i) begin
+      compute_window_cycles_o <= 64'd0;
+      active_step_cycles_o <= 64'd0;
+      active_pe_slots_o <= 64'd0;
+      available_pe_slots_o <= 64'd0;
+    end else if (compute_step_i) begin
+      compute_window_cycles_o <= compute_window_cycles_o + 1'b1;
+      available_pe_slots_o <= available_pe_slots_o + 64'd16;
+      if (direct_step_accept) begin
+        active_step_cycles_o <= active_step_cycles_o + 1'b1;
+        active_pe_slots_o <= active_pe_slots_o + 64'd16;
+      end
+    end
+  end
+
+  wire unused_output_shift = ^{
+    output_shift_i, unused_a_empty_after, unused_b_empty_after
+  };
 
 endmodule

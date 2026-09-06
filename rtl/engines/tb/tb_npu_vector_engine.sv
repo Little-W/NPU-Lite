@@ -29,6 +29,18 @@ module tb_npu_vector_engine #(
   logic l1_mem_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
+  logic fast_pair_req_valid;
+  logic fast_pair_req_ready;
+  logic [19:0] fast_pair_src0_addr;
+  logic [19:0] fast_pair_src1_addr;
+  logic fast_pair_src0_rsp_valid;
+  logic fast_pair_src0_rsp_ready;
+  logic [63:0] fast_pair_src0_rsp_rdata;
+  logic [2:0] fast_pair_src0_rsp_status;
+  logic fast_pair_src1_rsp_valid;
+  logic fast_pair_src1_rsp_ready;
+  logic [63:0] fast_pair_src1_rsp_rdata;
+  logic [2:0] fast_pair_src1_rsp_status;
   logic l1_pause_enable;
   logic [15:0] l1_pause_lfsr_q;
   logic pe_req_valid;
@@ -103,6 +115,18 @@ module tb_npu_vector_engine #(
     .l1_rsp_ready_o(l1_rsp_ready),
     .l1_rsp_rdata_i(l1_rsp_rdata),
     .l1_rsp_status_i(l1_rsp_status),
+    .fast_pair_req_valid_o(fast_pair_req_valid),
+    .fast_pair_req_ready_i(fast_pair_req_ready),
+    .fast_pair_src0_addr_o(fast_pair_src0_addr),
+    .fast_pair_src1_addr_o(fast_pair_src1_addr),
+    .fast_pair_src0_rsp_valid_i(fast_pair_src0_rsp_valid),
+    .fast_pair_src0_rsp_ready_o(fast_pair_src0_rsp_ready),
+    .fast_pair_src0_rsp_rdata_i(fast_pair_src0_rsp_rdata),
+    .fast_pair_src0_rsp_status_i(fast_pair_src0_rsp_status),
+    .fast_pair_src1_rsp_valid_i(fast_pair_src1_rsp_valid),
+    .fast_pair_src1_rsp_ready_o(fast_pair_src1_rsp_ready),
+    .fast_pair_src1_rsp_rdata_i(fast_pair_src1_rsp_rdata),
+    .fast_pair_src1_rsp_status_i(fast_pair_src1_rsp_status),
     .pe_req_valid_o(pe_req_valid),
     .pe_req_ready_i(pe_req_ready),
     .pe_req_local_tag_o(pe_req_local_tag),
@@ -139,8 +163,13 @@ module tb_npu_vector_engine #(
   assign l1_mem_rsp_ready =
     l1_rsp_ready &&
     (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
+  assign fast_pair_req_ready =
+    !fast_pair_src0_rsp_valid && !fast_pair_src1_rsp_valid &&
+    (!l1_pause_enable || l1_pause_lfsr_q[1:0] != 2'd0);
+  assign fast_pair_src0_rsp_status = 3'd0;
+  assign fast_pair_src1_rsp_status = 3'd0;
 
-  npu_vector_local_mul pe_array (
+  tb_npu_vector_pe_model pe_array (
     .clk_i(clk),
     .reset_n(reset_n),
     .req_valid_i(pe_array_req_valid),
@@ -184,6 +213,34 @@ module tb_npu_vector_engine #(
     .rsp_status_o(l1_rsp_status)
   );
 
+  function automatic logic [63:0] read_l1_beat(
+    input logic [19:0] address
+  );
+    for (integer byte_lane = 0; byte_lane < 8; byte_lane++)
+      read_l1_beat[byte_lane*8 +: 8] =
+        l1.mem[int'(address) + byte_lane];
+  endfunction
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      fast_pair_src0_rsp_valid <= 1'b0;
+      fast_pair_src1_rsp_valid <= 1'b0;
+      fast_pair_src0_rsp_rdata <= 64'd0;
+      fast_pair_src1_rsp_rdata <= 64'd0;
+    end else begin
+      if (fast_pair_src0_rsp_valid && fast_pair_src0_rsp_ready)
+        fast_pair_src0_rsp_valid <= 1'b0;
+      if (fast_pair_src1_rsp_valid && fast_pair_src1_rsp_ready)
+        fast_pair_src1_rsp_valid <= 1'b0;
+      if (fast_pair_req_valid && fast_pair_req_ready) begin
+        fast_pair_src0_rsp_valid <= 1'b1;
+        fast_pair_src1_rsp_valid <= 1'b1;
+        fast_pair_src0_rsp_rdata <= read_l1_beat(fast_pair_src0_addr);
+        fast_pair_src1_rsp_rdata <= read_l1_beat(fast_pair_src1_addr);
+      end
+    end
+  end
+
   always #5 clk = ~clk;
 
   always_ff @(posedge clk or negedge reset_n) begin
@@ -200,8 +257,12 @@ module tb_npu_vector_engine #(
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n)
       l1_request_count <= 0;
-    else if (l1_req_valid && l1_req_ready)
-      l1_request_count <= l1_request_count + 1;
+    else begin
+      if (l1_req_valid && l1_req_ready)
+        l1_request_count <= l1_request_count + 1;
+      if (fast_pair_req_valid && fast_pair_req_ready)
+        l1_request_count <= l1_request_count + 2;
+    end
   end
 
   always_ff @(posedge clk or negedge reset_n) begin
@@ -1033,7 +1094,8 @@ module tb_npu_vector_engine #(
         submit_and_expect(NPU_STATUS_SUCCESS);
       end
     join
-    if (pe_request_count - pe_request_before != 4)
+    if (pe_request_count - pe_request_before !=
+        (FAST_MUL_ENABLE ? 1 : 4))
       $fatal(1, "INT16 MUL request count mismatch");
     if (pe_backpressure_cycles - pe_backpressure_before < 3)
       $fatal(1, "Vector PE request backpressure was not exercised");
@@ -1108,7 +1170,7 @@ module tb_npu_vector_engine #(
     pe_request_before = pe_request_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (pe_request_count - pe_request_before !=
-        (FAST_MUL_ENABLE ? 2 : 8))
+        (FAST_MUL_ENABLE ? 1 : 8))
       $fatal(1, "INT8 MUL request count mismatch");
     for (integer lane = 0; lane < 8; lane++) begin
       if (read_s32('h8c0 + lane * 4) !=
@@ -1131,7 +1193,7 @@ module tb_npu_vector_engine #(
     pe_request_before = pe_request_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (pe_request_count - pe_request_before !=
-        (FAST_MUL_ENABLE ? 2 : 7))
+        (FAST_MUL_ENABLE ? 1 : 7))
       $fatal(1, "odd INT8 MUL request count mismatch");
     for (integer lane = 0; lane < 7; lane++) begin
       if (read_s32('h1240 + lane * 4) !=

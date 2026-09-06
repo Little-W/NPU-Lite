@@ -100,10 +100,16 @@ module tb_qwen3_rtl_sim_vcs;
             if (dut.dut.u_task_scheduler.matrix_active_q)
                 matrix_cycles <= matrix_cycles + 1;
             if (dut.dut.u_matrix_vector_engine.u_matrix_engine.g_outer_engine
-                .u_multi_dtype_outer_engine.compute_step)
+                .u_multi_dtype_outer_engine.compute_step &&
+                dut.dut.u_matrix_vector_engine.u_matrix_engine.g_outer_engine
+                .u_multi_dtype_outer_engine.compute_step_ready)
                 direct_compute_cycles <= direct_compute_cycles + 1;
-            if (dut.dut.u_matrix_vector_engine.matrix_pe_req_valid &&
-                dut.dut.u_matrix_vector_engine.matrix_pe_req_ready)
+            if (dut.dut.u_matrix_vector_engine.u_matrix_engine
+                    .scalar_pe_req_valid &&
+                dut.dut.u_matrix_vector_engine.u_matrix_engine
+                    .multi_dtype_outer_array_uop_ready &&
+                dut.dut.u_matrix_vector_engine.u_matrix_engine
+                    .active_path_q == 3'd1)
                 scalar_issue_cycles <= scalar_issue_cycles + 1;
         end
     end

@@ -3,7 +3,8 @@ module tb_l1_bank_parallel;
   localparam int C = 5;
   localparam int BYTES = 4096;
   localparam int N = 128;
-  logic clk = 0;
+  logic clk;
+  initial clk = 0;
   always #5 clk = !clk;
   logic reset_n = 0;
   logic [C-1:0] req_valid, req_ready, req_write, rsp_valid, rsp_ready;
@@ -11,7 +12,12 @@ module tb_l1_bank_parallel;
   logic [C*64-1:0] req_wdata, rsp_rdata;
   logic [C*8-1:0] req_wstrb;
   logic [C*3-1:0] rsp_status;
+  wire unused_panel_ready, unused_panel_rsp_valid;
+  wire [1535:0] unused_panel_rdata;
+  wire [2:0] unused_panel_status;
   logic idle;
+  logic [C-1:0] write_pending;
+  wire unused_panel_write_pending;
   logic [63:0] shadow [BYTES/8];
   logic [63:0] expected [C][512];
   logic [2:0] expected_status [C][512];
@@ -24,17 +30,17 @@ module tb_l1_bank_parallel;
     .req_addr_i(req_addr), .req_wdata_i(req_wdata), .req_wstrb_i(req_wstrb),
     .rsp_valid_o(rsp_valid), .rsp_ready_i(rsp_ready),
     .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status),
-    .panel_req_valid_i(1'b0), .panel_req_ready_o(), .panel_req_write_i(1'b0),
+    .panel_req_valid_i(1'b0), .panel_req_ready_o(unused_panel_ready), .panel_req_write_i(1'b0),
     .panel_req_dtype_i(NPU_DTYPE_INT8), .panel_req_a_base_i(20'd0),
     .panel_req_b_base_i(20'd0), .panel_req_c_base_i(20'd0),
     .panel_req_group_i(15'd0), .panel_req_pair_i(3'd0), .panel_req_wdata_i('0),
-    .panel_rsp_valid_o(), .panel_rsp_ready_i(1'b1), .panel_rsp_rdata_o(),
-    .panel_rsp_status_o(), .l1_idle_o(idle)
+    .panel_rsp_valid_o(unused_panel_rsp_valid), .panel_rsp_ready_i(1'b1), .panel_rsp_rdata_o(unused_panel_rdata),
+    .panel_rsp_status_o(unused_panel_status), .write_pending_o(write_pending), .panel_write_pending_o(unused_panel_write_pending), .l1_idle_o(idle)
   );
 
 `ifndef L1_SERIAL_BASELINE
   for (genvar b = 0; b < 16; b++) begin : g_check_bank
-    always @(posedge clk)
+    always @(posedge clk or negedge reset_n)
       if (reset_n && dut.bank_read_enable[b] && dut.bank_write_enable[b]
           && dut.bank_read_row[b] == dut.bank_write_row[b])
         $fatal(1, "same-address 1R1W collision on bank %0d", b);
@@ -53,7 +59,7 @@ module tb_l1_bank_parallel;
     @(negedge clk);
   endtask
 
-  task automatic stream(input string label, input int a0, input int a1,
+  task automatic stream(input string label, input logic [19:0] a0, input logic [19:0] a1,
                         input logic [1:0] writes, output int cycles);
     @(negedge clk);
     for (int c=0;c<C;c++) begin sent[c]=0;received[c]=0; end
@@ -118,7 +124,7 @@ module tb_l1_bank_parallel;
           $fatal(1,"response changed under backpressure client=%0d",c);
         if(accepted[c]) begin
           address=int'(req_addr[c*20+:20]);
-          expected_status[c][sent[c]]=address%8 ? NPU_L1_PROTOCOL_ERROR
+          expected_status[c][sent[c]]=address%8 != 0 ? NPU_L1_PROTOCOL_ERROR
               : address>=BYTES ? NPU_L1_ADDR_FAULT : NPU_L1_OK;
           expected[c][sent[c]]=0;
           if(expected_status[c][sent[c]]==NPU_L1_OK) begin
@@ -148,6 +154,39 @@ module tb_l1_bank_parallel;
     $display("L1_BANK_RANDOM requests=%0d cycles=%0d",C*N,cycle);
   endtask
 
+  task automatic queued_write_hazard;
+    int responses;
+    // Exhaust response credits, then place a write behind a blocked read.
+    // Neither the upstream request nor the FIFO head identifies that write.
+    @(negedge clk); rsp_ready = '0; req_addr = '0; req_write = '0;
+    for (int request = 0; request < 5; request++) begin
+      req_valid = 1; req_write[0] = request == 4;
+      req_wdata[63:0] = 64'h2468; req_wstrb = '1;
+      do @(posedge clk); while (!req_ready[0]);
+      @(negedge clk); req_valid = '0;
+      if (request == 2) repeat (6) @(negedge clk);
+    end
+    repeat (6) begin
+      @(negedge clk);
+      if (!write_pending[0]) $fatal(1, "queued write behind read lost hazard");
+    end
+    rsp_ready = '1; responses = 0;
+    while (responses < 5) begin
+      @(posedge clk);
+      if (rsp_valid[0]) responses++;
+      @(negedge clk);
+    end
+    repeat (3) @(negedge clk);
+    if (!idle || (|write_pending)) $fatal(1, "write hazard did not drain");
+    req_valid = 1; req_write = 0;
+    do @(posedge clk); while (!req_ready[0]);
+    @(negedge clk); req_valid = 0;
+    do @(posedge clk); while (!rsp_valid[0]);
+    if (rsp_rdata[63:0] != 64'h2468) $fatal(1, "queued write did not commit");
+    @(negedge clk);
+    $display("PASS: L1 FIFO-tail and committed-write hazard lifetime");
+  endtask
+
   initial begin
     req_valid='0; req_write='0;req_addr='0;req_wdata='0;req_wstrb='0;rsp_ready='1;
     random_seed=$urandom(random_seed);
@@ -164,6 +203,7 @@ module tb_l1_bank_parallel;
     if(ww_cycles<2*N || alias_cycles<2*N) $fatal(1,"conflicting requests were not serialized");
 `endif
     randomized();
+    queued_write_hazard();
     $display("PASS: bank arbitration, 1R1W hazards, byte writes, ordered responses and backpressure");
     $finish;
   end

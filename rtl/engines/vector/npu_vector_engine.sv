@@ -27,6 +27,19 @@ module npu_vector_engine #(
   input  logic [63:0]   l1_rsp_rdata_i,
   input  logic [2:0]    l1_rsp_status_i,
 
+  output logic          fast_pair_req_valid_o,
+  input  logic          fast_pair_req_ready_i,
+  output logic [19:0]   fast_pair_src0_addr_o,
+  output logic [19:0]   fast_pair_src1_addr_o,
+  input  logic          fast_pair_src0_rsp_valid_i,
+  output logic          fast_pair_src0_rsp_ready_o,
+  input  logic [63:0]   fast_pair_src0_rsp_rdata_i,
+  input  logic [2:0]    fast_pair_src0_rsp_status_i,
+  input  logic          fast_pair_src1_rsp_valid_i,
+  output logic          fast_pair_src1_rsp_ready_o,
+  input  logic [63:0]   fast_pair_src1_rsp_rdata_i,
+  input  logic [2:0]    fast_pair_src1_rsp_status_i,
+
   output logic          pe_req_valid_o,
   input  logic          pe_req_ready_i,
   output logic [10:0]   pe_req_local_tag_o,
@@ -124,6 +137,16 @@ module npu_vector_engine #(
     .l1_rsp_valid_i(l1_rsp_valid_i),
     .l1_rsp_ready_o(ctrl_l1_rsp_ready),
     .l1_rsp_status_i(l1_rsp_status_i),
+    .fast_pair_req_valid_o(fast_pair_req_valid_o),
+    .fast_pair_req_ready_i(fast_pair_req_ready_i),
+    .fast_pair_src0_addr_o(fast_pair_src0_addr_o),
+    .fast_pair_src1_addr_o(fast_pair_src1_addr_o),
+    .fast_pair_src0_rsp_valid_i(fast_pair_src0_rsp_valid_i),
+    .fast_pair_src0_rsp_ready_o(fast_pair_src0_rsp_ready_o),
+    .fast_pair_src0_rsp_status_i(fast_pair_src0_rsp_status_i),
+    .fast_pair_src1_rsp_valid_i(fast_pair_src1_rsp_valid_i),
+    .fast_pair_src1_rsp_ready_o(fast_pair_src1_rsp_ready_o),
+    .fast_pair_src1_rsp_status_i(fast_pair_src1_rsp_status_i),
     .pe_req_ready_i(pe_req_ready_i),
     .pe_rsp_valid_i(pe_rsp_valid_i),
     .dp_mask_rsp_byte_i(dp_mask_rsp_byte),
@@ -206,6 +229,16 @@ module npu_vector_engine #(
     .src2_nibble_high_i(dp_src2_nibble_high),
     .dst_nibble_high_i(dp_dst_nibble_high),
     .int4_capture_low_i(dp_int4_capture_low),
+    .fast_src0_capture_valid_i(
+      fast_pair_src0_rsp_valid_i && fast_pair_src0_rsp_ready_o &&
+      fast_pair_src0_rsp_status_i == 3'd0
+    ),
+    .fast_src0_capture_data_i(fast_pair_src0_rsp_rdata_i),
+    .fast_src1_capture_valid_i(
+      fast_pair_src1_rsp_valid_i && fast_pair_src1_rsp_ready_o &&
+      fast_pair_src1_rsp_status_i == 3'd0
+    ),
+    .fast_src1_capture_data_i(fast_pair_src1_rsp_rdata_i),
     .mask_rsp_byte_o(dp_mask_rsp_byte),
     .exec_valid_o(dp_exec_valid),
     .exec_fault_o(dp_exec_fault),

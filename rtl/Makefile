@@ -110,6 +110,7 @@ CONTROL_SYSTEM_SRCS := \
 	control/system/npu_wdt.sv
 CONTROL_SRCS := $(CONTROL_CMD_FRONTEND_SRCS) \
 	$(CONTROL_SCHEDULER_SRCS) $(CONTROL_SYSTEM_SRCS)
+COMMON_SRCS := $(wildcard common/*.sv)
 MEMORY_SRCS  := $(filter-out memory/tb_%.sv,$(wildcard memory/*.sv))
 # Keep the source tree grouped by function.  The complete design and all
 # top-level checks use these canonical subdirectories directly.
@@ -118,12 +119,11 @@ ENGINE_SRCS  := \
 	$(wildcard engines/dma/*.sv) \
 	$(wildcard engines/matrix/*.sv) \
 	$(wildcard engines/context/*.sv) \
-	$(wildcard engines/shared_mac/*.sv) \
 	$(wildcard engines/vector/*.sv)
 TOP_SRCS     := $(wildcard top/*.sv)
 
 RTL_SRCS := $(PKG_SRCS) \
-	$(CONTROL_SRCS) $(MEMORY_SRCS) $(ENGINE_SRCS) $(TOP_SRCS)
+	$(COMMON_SRCS) $(CONTROL_SRCS) $(MEMORY_SRCS) $(ENGINE_SRCS) $(TOP_SRCS)
 
 VERILATOR_COMMON := \
 	--sv \
@@ -134,6 +134,7 @@ VERILATOR_COMMON := \
 	-Wno-DECLFILENAME \
 	-Wno-TIMESCALEMOD \
 	-I. \
+	-Icommon \
 	-Icontrol \
 	-Icontrol/frontend \
 	-Icontrol/scheduler \
@@ -402,7 +403,7 @@ l1-bank-test:
 	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
 		--top-module tb_l1_bank_parallel \
 		-Mdir $(BUILD_DIR)/l1_bank_parallel \
-		-CFLAGS "-O2" -MAKEFLAGS "OBJCACHE=" \
+		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
 		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_bank_parallel.sv
 	$(BUILD_DIR)/l1_bank_parallel/Vtb_l1_bank_parallel
 
@@ -410,10 +411,9 @@ mv-bank-test:
 	mkdir -p $(BUILD_DIR)/mv_bank_parallel
 	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
 		--top-module tb_mv_bank_parallel -Mdir $(BUILD_DIR)/mv_bank_parallel \
-		-CFLAGS "-O2" -MAKEFLAGS "OBJCACHE=" \
+		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
 		npu_rtl_pkg.sv memory/npu_l1buf.sv \
 		engines/context/npu_mv_bypass_cache.sv \
-		engines/context/npu_mv_l1_arbiter.sv \
 		engines/context/npu_mv_l1_request_fifo.sv \
 		engines/context/npu_mv_memory_path.sv engines/tb/tb_mv_bank_parallel.sv
 	$(BUILD_DIR)/mv_bank_parallel/Vtb_mv_bank_parallel
@@ -426,6 +426,8 @@ math-reference-test:
 		--Mdir $(GEN_DIR)/math_reference \
 		-o Vtb_npu_math_reference \
 		engines/npu_engine_pkg.sv \
+		common/npu_sync_sdp_ram.sv \
+		common/npu_sync_fifo.sv \
 		engines/complex/npu_fp32_alu_seq.sv \
 		engines/complex/npu_complex_math_seq.sv \
 		tb/tb_npu_math_reference.sv
@@ -463,6 +465,8 @@ engine-test:
 		memory/npu_l1buf.sv \
 		engines/complex/npu_fp32_alu_seq.sv \
 		engines/complex/npu_complex_math_seq.sv \
+		common/npu_sync_sdp_ram.sv \
+		common/npu_sync_fifo.sv \
 		engines/dma/npu_dma_datapath.sv \
 		engines/dma/npu_dma_system_to_l1_stream.sv \
 		engines/dma/npu_dma_controller.sv \
@@ -471,36 +475,12 @@ engine-test:
 		engines/matrix/npu_matrix_scalar_datapath.sv \
 		engines/matrix/npu_matrix_scalar_engine.sv \
 		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_psum_pipeline.sv \
-		engines/matrix/npu_matrix_outer_accum_bank.sv \
-		engines/matrix/npu_matrix_outer_address_gen.sv \
-		engines/matrix/npu_matrix_outer_local_psum_ram.sv \
-		engines/matrix/npu_matrix_outer_psum_ram.sv \
-		engines/matrix/npu_matrix_outer_operand_buffer.sv \
-		engines/matrix/npu_matrix_outer_operand_packer.sv \
-		engines/matrix/npu_matrix_outer_operand_array_packer.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_matrix_outer_pe_array.sv \
-		engines/matrix/npu_matrix_outer_output_stage.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_datapath.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_controller.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_engine.sv \
+		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
-		engines/matrix/npu_matrix_outer_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
-		engines/matrix/npu_matrix_base_mul8.sv \
-		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
-		engines/shared_mac/npu_shared_mac_precision_compose.sv \
-		engines/shared_mac/npu_shared_mac_matrix_sum_tree.sv \
-		engines/shared_mac/npu_shared_mac_vector_product_pack.sv \
-		engines/shared_mac/npu_shared_mac_result_register.sv \
-		engines/shared_mac/npu_shared_mac_group.sv \
-		engines/shared_mac/npu_shared_mac_pe_array.sv \
-		engines/shared_mac/npu_mv_shared_mac_controller.sv \
-		engines/shared_mac/npu_mv_shared_mac_datapath.sv \
-		engines/shared_mac/npu_mv_shared_mac.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		engines/vector/npu_vector_engine.sv \
 		engines/vector/npu_vector_exec_pipeline.sv \
@@ -518,25 +498,9 @@ engine-test:
 	$(BUILD_DIR)/module_engines/Vtb_npu_engines
 
 outer-pe-test:
-	mkdir -p $(GEN_DIR)/outer_pe
-	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
-		-Wno-UNUSEDPARAM \
-		--top-module tb_npu_matrix_outer_pe_array \
-		-Mdir $(GEN_DIR)/outer_pe \
-		-o Vtb_npu_matrix_outer_pe_array \
-		engines/npu_engine_pkg.sv \
-		engines/matrix/npu_matrix_base_mul4.sv \
-		engines/matrix/npu_matrix_base_mul8.sv \
-		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_matrix_outer_pe_array.sv \
-		engines/tb/tb_npu_matrix_outer_pe_array.sv
-	mkdir -p $(BUILD_DIR)/outer_pe
-	cp -a $(GEN_DIR)/outer_pe/. $(BUILD_DIR)/outer_pe/
-	$(MAKE) -C $(BUILD_DIR)/outer_pe \
-		-f Vtb_npu_matrix_outer_pe_array.mk -j1 \
-		$(VERILATOR_MAKE_FLAGS)
-	$(BUILD_DIR)/outer_pe/Vtb_npu_matrix_outer_pe_array
+	$(MAKE) -C engines -j1 \
+		OBJ_ROOT=$(abspath $(GEN_DIR)/outer_pe/engines) \
+		outer-pe-packed
 
 direct-array-test:
 	mkdir -p $(GEN_DIR)/direct_array
@@ -546,11 +510,12 @@ direct-array-test:
 		-Mdir $(GEN_DIR)/direct_array \
 		-o Vtb_npu_matrix_direct_array_engine \
 		engines/npu_engine_pkg.sv \
+		common/npu_sync_sdp_ram.sv \
+		common/npu_sync_fifo.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
-		engines/matrix/npu_matrix_base_mul8.sv \
 		engines/matrix/npu_matrix_segmented_adder64.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_matrix_outer_pe_array.sv \
+		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
@@ -580,33 +545,12 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_scalar_datapath.sv \
 		engines/matrix/npu_matrix_scalar_engine.sv \
 		engines/matrix/npu_matrix_segmented_adder64.sv \
-		engines/matrix/npu_matrix_psum_pipeline.sv \
-		engines/matrix/npu_matrix_outer_accum_bank.sv \
-		engines/matrix/npu_matrix_outer_address_gen.sv \
-		engines/matrix/npu_matrix_outer_local_psum_ram.sv \
-		engines/matrix/npu_matrix_outer_psum_ram.sv \
-		engines/matrix/npu_matrix_outer_operand_buffer.sv \
-		engines/matrix/npu_matrix_outer_operand_packer.sv \
-		engines/matrix/npu_matrix_outer_operand_array_packer.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
-		engines/matrix/npu_matrix_outer_pe_array.sv \
-		engines/matrix/npu_matrix_outer_output_stage.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_datapath.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_controller.sv \
-		engines/matrix/npu_matrix_multi_dtype_outer_engine.sv \
+		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
-		engines/matrix/npu_matrix_outer_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
-		engines/matrix/npu_matrix_base_mul8.sv \
-		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
-		engines/shared_mac/npu_shared_mac_precision_compose.sv \
-		engines/shared_mac/npu_shared_mac_matrix_sum_tree.sv \
-		engines/shared_mac/npu_shared_mac_vector_product_pack.sv \
-		engines/shared_mac/npu_shared_mac_result_register.sv \
-		engines/shared_mac/npu_shared_mac_group.sv \
-	engines/shared_mac/npu_shared_mac_pe_array.sv \
 		engines/matrix/npu_matrix_engine.sv \
 		tb/tb_npu_matrix_stream.sv
 	mkdir -p $(BUILD_DIR)/matrix_stream

@@ -27,17 +27,17 @@ module tb_npu_matrix_vector_engine;
   logic [47:0] vector_done_fault_addr;
   logic [63:0] vector_done_progress;
 
-  logic l1_req_valid;
-  logic l1_req_ready;
-  logic l1_req_write;
-  logic [19:0] l1_req_addr;
-  logic [63:0] l1_req_wdata;
-  logic [7:0] l1_req_wstrb;
-  logic l1_rsp_valid;
-  logic l1_rsp_ready;
-  logic [63:0] l1_rsp_rdata;
-  logic [2:0] l1_rsp_status;
-  logic memory_req_ready;
+  logic [1:0] l1_req_valid;
+  logic [1:0] l1_req_ready;
+  logic [1:0] l1_req_write;
+  logic [39:0] l1_req_addr;
+  logic [127:0] l1_req_wdata;
+  logic [15:0] l1_req_wstrb;
+  logic [1:0] l1_rsp_valid;
+  logic [1:0] l1_rsp_ready;
+  logic [127:0] l1_rsp_rdata;
+  logic [5:0] l1_rsp_status;
+  logic [1:0] memory_req_ready;
   logic request_stall;
 
   logic panel_req_valid;
@@ -53,7 +53,7 @@ module tb_npu_matrix_vector_engine;
 
   logic [31:0] bypass_hit_count;
   logic [31:0] vector_l1_count;
-  logic [3:0] l1_outstanding;
+  logic [4:0] l1_outstanding;
   logic [3:0] bypass_occupancy;
   logic protocol_error;
   logic [31:0] matrix_pe_grant_count;
@@ -70,9 +70,14 @@ module tb_npu_matrix_vector_engine;
   logic [7:0] vector_last_status;
   logic [63:0] matrix_last_progress;
   logic [63:0] vector_last_progress;
+  integer fast_pair_issue_count;
+  integer fast_pair_src0_rsp_count;
+  integer fast_pair_src1_rsp_count;
+  integer l1_read_accept_count;
+  integer serialized_pair_response_cycles;
 
   npu_matrix_vector_engine #(
-    .L1_PORTS(1),
+    .L1_PORTS(2),
     .RESPONSE_TAG_DEPTH(8),
     .BYPASS_ENTRIES(8),
     .PE_ISSUE_INTERVAL(32)
@@ -149,26 +154,25 @@ module tb_npu_matrix_vector_engine;
     .pe_idle_cycle_count_o(pe_idle_cycle_count)
   );
 
-  npu_single_beat_memory_model #(
+  npu_two_port_banked_memory_model #(
     .ADDR_W(20),
     .MEM_BYTES(8192)
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
-    .req_valid_i(l1_req_valid && !request_stall),
+    .req_valid_i(l1_req_valid & {2{!request_stall}}),
     .req_ready_o(memory_req_ready),
     .req_write_i(l1_req_write),
     .req_addr_i(l1_req_addr),
     .req_wdata_i(l1_req_wdata),
     .req_wstrb_i(l1_req_wstrb),
-    .req_burst_len_i(8'd0),
     .rsp_valid_o(l1_rsp_valid),
     .rsp_ready_i(l1_rsp_ready),
     .rsp_rdata_o(l1_rsp_rdata),
     .rsp_status_o(l1_rsp_status)
   );
 
-  assign l1_req_ready = memory_req_ready && !request_stall;
+  assign l1_req_ready = memory_req_ready & {2{!request_stall}};
 
   wire unused_panel_outputs = ^{
     panel_req_valid, panel_req_write, panel_req_dtype,
@@ -264,27 +268,47 @@ module tb_npu_matrix_vector_engine;
     end
   endfunction
 
-  function automatic logic [2047:0] build_vector_int4_mul_desc;
+  function automatic logic [2047:0] build_vector_packed_mul_desc(
+    input logic [1:0] dtype,
+    input logic [19:0] src0_base,
+    input logic [19:0] src1_base,
+    input logic [19:0] dst_base,
+    input logic [31:0] length
+  );
     logic [2047:0] value;
+    logic [31:0] packed_byte_count;
+    logic [31:0] element_stride;
     begin
+      if (dtype == NPU_DTYPE_INT4) begin
+        packed_byte_count = (length + 1'b1) >> 1;
+        element_stride = 32'd1;
+      end else if (dtype == NPU_DTYPE_INT8) begin
+        packed_byte_count = length;
+        element_stride = 32'd1;
+      end else begin
+        packed_byte_count = length << 1;
+        element_stride = 32'd2;
+      end
       value = '0;
       value[8'h00 * 8 +: 8] = 8'h01;
       value[8'h01 * 8 +: 8] = 8'h03;
       value[8'h02 * 8 +: 16] = 16'd192;
-      value[8'h08 * 8 +: 64] = 64'h900;
-      value[8'h10 * 8 +: 64] = 64'h920;
-      value[8'h20 * 8 +: 64] = 64'h940;
-      value[8'h38 * 8 +: 32] = 32'h0000_00a0;
+      value[8'h08 * 8 +: 64] = {44'd0, src0_base};
+      value[8'h10 * 8 +: 64] = {44'd0, src1_base};
+      value[8'h20 * 8 +: 64] = {44'd0, dst_base};
+      value[8'h38 * 8 +: 32] = {
+        24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32, dtype, dtype
+      };
       value[8'h40 * 8 +: 32] = 32'd1;
-      value[8'h44 * 8 +: 32] = 32'd16;
-      value[8'h48 * 8 +: 32] = 32'd16;
-      value[8'h50 * 8 +: 32] = 32'd1;
-      value[8'h54 * 8 +: 32] = 32'd8;
-      value[8'h58 * 8 +: 32] = 32'd1;
-      value[8'h5c * 8 +: 32] = 32'd8;
+      value[8'h44 * 8 +: 32] = length;
+      value[8'h48 * 8 +: 32] = length;
+      value[8'h50 * 8 +: 32] = element_stride;
+      value[8'h54 * 8 +: 32] = packed_byte_count;
+      value[8'h58 * 8 +: 32] = element_stride;
+      value[8'h5c * 8 +: 32] = packed_byte_count;
       value[8'h68 * 8 +: 32] = 32'd4;
-      value[8'h6c * 8 +: 32] = 32'd64;
-      build_vector_int4_mul_desc = value;
+      value[8'h6c * 8 +: 32] = length << 2;
+      build_vector_packed_mul_desc = value;
     end
   endfunction
 
@@ -320,8 +344,25 @@ module tb_npu_matrix_vector_engine;
       vector_last_status <= NPU_STATUS_SUCCESS;
       matrix_last_progress <= 64'd0;
       vector_last_progress <= 64'd0;
+      fast_pair_issue_count <= 0;
+      fast_pair_src0_rsp_count <= 0;
+      fast_pair_src1_rsp_count <= 0;
+      l1_read_accept_count <= 0;
+      serialized_pair_response_cycles <= 0;
     end else begin
       cycle_count <= cycle_count + 1'b1;
+      if (dut.vector_pair_issue)
+        fast_pair_issue_count <= fast_pair_issue_count + 1;
+      if (dut.vector_pair_src0_accept)
+        fast_pair_src0_rsp_count <= fast_pair_src0_rsp_count + 1;
+      if (dut.vector_pair_src1_accept)
+        fast_pair_src1_rsp_count <= fast_pair_src1_rsp_count + 1;
+      l1_read_accept_count <= l1_read_accept_count +
+        32'(l1_req_valid[0] && l1_req_ready[0] && !l1_req_write[0]) +
+        32'(l1_req_valid[1] && l1_req_ready[1] && !l1_req_write[1]);
+      if (dut.vector_pair_src0_accept != dut.vector_pair_src1_accept)
+        serialized_pair_response_cycles <=
+          serialized_pair_response_cycles + 1;
       if (matrix_done_valid && matrix_done_ready) begin
         if (matrix_done_command_id != 12'h101)
           $fatal(
@@ -346,6 +387,13 @@ module tb_npu_matrix_vector_engine;
     logic [31:0] bypass_hits_before;
     logic [63:0] concurrent_start_cycle;
     logic [63:0] concurrent_elapsed_cycles;
+    integer pair_issue_before;
+    integer pair_src0_before;
+    integer pair_src1_before;
+    integer l1_reads_before;
+    integer lane;
+    integer serialized_rsp_before;
+    logic [31:0] vector_grants_before;
 
     clk = 1'b0;
     reset_n = 1'b0;
@@ -405,8 +453,8 @@ module tb_npu_matrix_vector_engine;
     timeout = 0;
     while (
       !(
-        l1_req_valid &&
-        l1_req_write &&
+        l1_req_valid[0] &&
+        l1_req_write[0] &&
         l1_req_addr[19:3] == 17'(20'h00300 >> 3)
       ) &&
       timeout < 20000
@@ -540,20 +588,32 @@ module tb_npu_matrix_vector_engine;
         read_i32('h484)
       );
 
-    // Exercise the complete Vector -> arbiter -> shared PE -> Vector return
-    // route with sixteen packed signed INT4 products in one PE request.
-    for (integer lane = 0; lane < 16; lane++) begin
+    // Exercise the complete Vector -> paired L1 buffers -> shared PE ->
+    // Vector return route.  The two sources are 128 bytes apart, hence map
+    // to the same one of sixteen L1 banks.  This one-port testbench forces
+    // their physical responses to serialize while the atomic pair request
+    // and input holding registers keep that serialization out of the PE
+    // request/response path.
+    for (lane = 0; lane < 16; lane++) begin
       if (lane[0]) begin
         l1.mem['h900 + lane / 2][7:4] = 4'(lane - 8);
-        l1.mem['h920 + lane / 2][7:4] = 4'((lane % 5) - 2);
+        l1.mem['h980 + lane / 2][7:4] = 4'((lane % 5) - 2);
       end else begin
         l1.mem['h900 + lane / 2][3:0] = 4'(lane - 8);
-        l1.mem['h920 + lane / 2][3:0] = 4'((lane % 5) - 2);
+        l1.mem['h980 + lane / 2][3:0] = 4'((lane % 5) - 2);
       end
     end
     vector_opcode = NPU_VECTOR_MUL;
     vector_command_id = 12'h203;
-    vector_desc = build_vector_int4_mul_desc();
+    vector_desc = build_vector_packed_mul_desc(
+      NPU_DTYPE_INT4, 20'h00900, 20'h00980, 20'h00a00, 32'd16
+    );
+    pair_issue_before = fast_pair_issue_count;
+    pair_src0_before = fast_pair_src0_rsp_count;
+    pair_src1_before = fast_pair_src1_rsp_count;
+    l1_reads_before = l1_read_accept_count;
+    vector_grants_before = vector_pe_grant_count;
+    serialized_rsp_before = serialized_pair_response_cycles;
     timeout = 0;
     while (!vector_task_ready && timeout < 100) begin
       @(posedge clk);
@@ -574,11 +634,100 @@ module tb_npu_matrix_vector_engine;
         vector_last_status != NPU_STATUS_SUCCESS ||
         vector_last_progress != 16)
       $fatal(1, "Packed INT4 Vector context completion mismatch");
-    for (integer lane = 0; lane < 16; lane++) begin
-      if (read_i32('h940 + lane * 4) !=
+    for (lane = 0; lane < 16; lane++) begin
+      if (read_i32('ha00 + lane * 4) !=
           (lane - 8) * ((lane % 5) - 2))
         $fatal(1, "Packed INT4 Vector context lane %0d mismatch", lane);
     end
+    if (fast_pair_issue_count - pair_issue_before != 1 ||
+        fast_pair_src0_rsp_count - pair_src0_before != 1 ||
+        fast_pair_src1_rsp_count - pair_src1_before != 1 ||
+        l1_read_accept_count - l1_reads_before != 2 ||
+        vector_pe_grant_count - vector_grants_before != 1)
+      $fatal(1, "INT4 full-beat shared-PE transaction count mismatch");
+    if (serialized_pair_response_cycles - serialized_rsp_before != 2)
+      $fatal(1, "same-bank A/B responses were not serialized by the bank");
+
+    // INT8 consumes eight lanes and INT16 consumes four lanes from the same
+    // sixteen physical PEs.  Each complete 64-bit beat must still take one
+    // paired read and one shared-array issue.
+    for (lane = 0; lane < 8; lane++) begin
+      l1.mem['hb00 + lane] = 8'(lane - 4);
+      l1.mem['hb80 + lane] = 8'(lane + 2);
+    end
+    vector_command_id = 12'h204;
+    vector_desc = build_vector_packed_mul_desc(
+      NPU_DTYPE_INT8, 20'h00b00, 20'h00b80, 20'h00c00, 32'd8
+    );
+    pair_issue_before = fast_pair_issue_count;
+    pair_src0_before = fast_pair_src0_rsp_count;
+    pair_src1_before = fast_pair_src1_rsp_count;
+    l1_reads_before = l1_read_accept_count;
+    vector_grants_before = vector_pe_grant_count;
+    while (!vector_task_ready) @(posedge clk);
+    @(negedge clk);
+    vector_task_valid = 1'b1;
+    @(negedge clk);
+    vector_task_valid = 1'b0;
+    timeout = 0;
+    while (vector_done_count < 4 && timeout < 2000) begin
+      @(posedge clk);
+      timeout++;
+    end
+    if (vector_done_count != 4 || vector_last_status != NPU_STATUS_SUCCESS ||
+        vector_last_progress != 8)
+      $fatal(1,
+        "Packed INT8 completion mismatch count=%0d status=%02x progress=%0d",
+        vector_done_count, vector_last_status, vector_last_progress);
+    for (lane = 0; lane < 8; lane++)
+      if (read_i32('hc00 + lane * 4) != (lane - 4) * (lane + 2))
+        $fatal(1, "Packed INT8 Vector context lane %0d mismatch", lane);
+    if (fast_pair_issue_count - pair_issue_before != 1 ||
+        fast_pair_src0_rsp_count - pair_src0_before != 1 ||
+        fast_pair_src1_rsp_count - pair_src1_before != 1 ||
+        l1_read_accept_count - l1_reads_before != 2 ||
+        vector_pe_grant_count - vector_grants_before != 1)
+      $fatal(1, "INT8 full-beat shared-PE transaction count mismatch");
+
+    for (lane = 0; lane < 4; lane++) begin
+      l1.mem['hd00 + lane*2 + 0] = 8'(lane + 1);
+      l1.mem['hd00 + lane*2 + 1] = 8'd0;
+      l1.mem['hd80 + lane*2 + 0] = 8'(lane + 3);
+      l1.mem['hd80 + lane*2 + 1] = 8'd0;
+    end
+    vector_command_id = 12'h205;
+    vector_desc = build_vector_packed_mul_desc(
+      NPU_DTYPE_INT16, 20'h00d00, 20'h00d80, 20'h00e00, 32'd4
+    );
+    pair_issue_before = fast_pair_issue_count;
+    pair_src0_before = fast_pair_src0_rsp_count;
+    pair_src1_before = fast_pair_src1_rsp_count;
+    l1_reads_before = l1_read_accept_count;
+    vector_grants_before = vector_pe_grant_count;
+    while (!vector_task_ready) @(posedge clk);
+    @(negedge clk);
+    vector_task_valid = 1'b1;
+    @(negedge clk);
+    vector_task_valid = 1'b0;
+    timeout = 0;
+    while (vector_done_count < 5 && timeout < 2000) begin
+      @(posedge clk);
+      timeout++;
+    end
+    if (vector_done_count != 5 || vector_last_status != NPU_STATUS_SUCCESS ||
+        vector_last_progress != 4)
+      $fatal(1,
+        "Packed INT16 completion mismatch count=%0d status=%02x progress=%0d",
+        vector_done_count, vector_last_status, vector_last_progress);
+    for (lane = 0; lane < 4; lane++)
+      if (read_i32('he00 + lane * 4) != (lane + 1) * (lane + 3))
+        $fatal(1, "Packed INT16 Vector context lane %0d mismatch", lane);
+    if (fast_pair_issue_count - pair_issue_before != 1 ||
+        fast_pair_src0_rsp_count - pair_src0_before != 1 ||
+        fast_pair_src1_rsp_count - pair_src1_before != 1 ||
+        l1_read_accept_count - l1_reads_before != 2 ||
+        vector_pe_grant_count - vector_grants_before != 1)
+      $fatal(1, "INT16 full-beat shared-PE transaction count mismatch");
     if (protocol_error)
       $fatal(1, "merged memory path protocol error");
     if (l1_outstanding != 0)
@@ -602,9 +751,10 @@ module tb_npu_matrix_vector_engine;
       vector_pe_wait_cycle_count
     );
     $display(
-      "MV engine PASS independent_grants=%0d/%0d conflicts=%0d bypass=%0d",
+      "MV engine PASS shared_array_grants=%0d/%0d pair_issues=%0d conflicts=%0d bypass=%0d",
       matrix_pe_grant_count,
       vector_pe_grant_count,
+      fast_pair_issue_count,
       pe_conflict_cycle_count,
       bypass_hit_count
     );

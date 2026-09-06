@@ -13,6 +13,7 @@ module npu_matrix_direct_array_engine (
   output logic          task_supported_o,
   output logic          direct_array_candidate_o,
   output logic          local_psum_valid_o,
+  output logic          matrix_array_issue_o,
 
   input  logic          array_uop_valid_i,
   output logic          array_uop_ready_o,
@@ -63,17 +64,24 @@ module npu_matrix_direct_array_engine (
 
   logic accum_clear;
   logic accum_load_valid;
+  logic accum_load_ready;
   logic [2:0] accum_load_pair;
   logic [16*64-1:0] accum_load_data;
   logic output_shift;
   logic [2:0] output_pair_select;
   logic compute_step;
+  logic compute_step_ready;
+  logic [3:0] compute_context;
+  logic compute_capture_result;
   logic [1:0] dtype;
   logic operand_load_valid;
+  logic operand_load_ready;
   logic [32*64-1:0] operand_panel_data;
   logic [16*32-1:0] output_low;
   logic [16*32-1:0] output_high;
   logic compute_pipeline_pending;
+  logic output_prepare;
+  logic output_prepare_done;
   logic array_datapath_uop_ready;
 
   npu_matrix_direct_array_controller u_controller (
@@ -116,12 +124,19 @@ module npu_matrix_direct_array_engine (
     .panel_rsp_status_i(panel_rsp_status_i),
     .accum_clear_o(accum_clear),
     .accum_load_valid_o(accum_load_valid),
+    .accum_load_ready_i(accum_load_ready),
     .accum_load_pair_o(accum_load_pair),
     .accum_load_data_o(accum_load_data),
     .compute_step_o(compute_step),
+    .compute_step_ready_i(compute_step_ready),
+    .compute_context_o(compute_context),
+    .compute_capture_result_o(compute_capture_result),
     .dtype_o(dtype),
     .output_pair_select_o(output_pair_select),
+    .output_prepare_o(output_prepare),
+    .output_prepare_done_i(output_prepare_done),
     .operand_load_valid_o(operand_load_valid),
+    .operand_load_ready_i(operand_load_ready),
     .operand_panel_data_o(operand_panel_data),
     .compute_pipeline_pending_i(compute_pipeline_pending),
     .output_shift_o(output_shift),
@@ -137,13 +152,20 @@ module npu_matrix_direct_array_engine (
     .reset_n(reset_n),
     .accum_clear_i(accum_clear),
     .accum_load_valid_i(accum_load_valid),
+    .accum_load_ready_o(accum_load_ready),
     .accum_load_pair_i(accum_load_pair),
     .accum_load_data_i(accum_load_data),
     .output_shift_i(output_shift),
     .output_pair_select_i(output_pair_select),
+    .output_prepare_i(output_prepare),
+    .output_prepare_done_o(output_prepare_done),
     .compute_step_i(compute_step),
+    .compute_step_ready_o(compute_step_ready),
+    .compute_context_i(compute_context),
+    .compute_capture_result_i(compute_capture_result),
     .dtype_i(dtype),
     .operand_load_valid_i(operand_load_valid),
+    .operand_load_ready_o(operand_load_ready),
     .operand_panel_data_i(operand_panel_data),
     .array_uop_valid_i(array_uop_valid_i && task_ready_o),
     .array_uop_ready_o(array_datapath_uop_ready),
@@ -171,5 +193,6 @@ module npu_matrix_direct_array_engine (
 
   assign direct_array_candidate_o = task_supported_o;
   assign local_psum_valid_o = 1'b0;
+  assign matrix_array_issue_o = compute_step && compute_step_ready;
   assign array_uop_ready_o = task_ready_o && array_datapath_uop_ready;
 endmodule

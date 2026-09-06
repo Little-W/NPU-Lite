@@ -271,47 +271,6 @@ module npu_mv_memory_path #(
     end
   end
 
-  if (L1_PORTS == 1) begin : g_serial_l1
-  npu_mv_l1_arbiter #(
-    .TAG_DEPTH(RESPONSE_TAG_DEPTH)
-  ) u_l1_arbiter (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .protocol_error_clear_i(protocol_error_clear_i),
-    .matrix_req_valid_i(matrix_hold_valid_q),
-    .matrix_req_ready_o(matrix_path_req_ready),
-    .matrix_req_write_i(matrix_hold_write_q),
-    .matrix_req_addr_i(matrix_hold_addr_q),
-    .matrix_req_wdata_i(matrix_hold_wdata_q),
-    .matrix_req_wstrb_i(matrix_hold_wstrb_q),
-    .matrix_rsp_valid_o(matrix_rsp_valid_o),
-    .matrix_rsp_ready_i(matrix_rsp_ready_i),
-    .matrix_rsp_rdata_o(matrix_rsp_rdata_o),
-    .matrix_rsp_status_o(matrix_rsp_status_o),
-    .vector_req_valid_i(arb_vector_req_valid),
-    .vector_req_ready_o(arb_vector_req_ready),
-    .vector_req_write_i(vector_hold_write_q),
-    .vector_req_addr_i(vector_hold_addr_q),
-    .vector_req_wdata_i(vector_hold_wdata_q),
-    .vector_req_wstrb_i(vector_hold_wstrb_q),
-    .vector_rsp_valid_o(arb_vector_rsp_valid),
-    .vector_rsp_ready_i(arb_vector_rsp_ready),
-    .vector_rsp_rdata_o(arb_vector_rsp_rdata),
-    .vector_rsp_status_o(arb_vector_rsp_status),
-    .l1_req_valid_o(l1_req_valid_o),
-    .l1_req_ready_i(l1_req_ready_i),
-    .l1_req_write_o(l1_req_write_o),
-    .l1_req_addr_o(l1_req_addr_o),
-    .l1_req_wdata_o(l1_req_wdata_o),
-    .l1_req_wstrb_o(l1_req_wstrb_o),
-    .l1_rsp_valid_i(l1_rsp_valid_i),
-    .l1_rsp_ready_o(l1_rsp_ready_o),
-    .l1_rsp_rdata_i(l1_rsp_rdata_i),
-    .l1_rsp_status_i(l1_rsp_status_i),
-    .outstanding_o(outstanding_o),
-    .protocol_error_o(arb_protocol_error)
-  );
-  end else begin : g_parallel_l1
     wire matrix_credit = matrix_meta_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
                          || matrix_response_accept;
     wire vector_credit = vector_forward_count_q < TAG_COUNT_W'(RESPONSE_TAG_DEPTH)
@@ -333,7 +292,6 @@ module npu_mv_memory_path #(
     assign l1_rsp_ready_o = {arb_vector_rsp_ready, matrix_rsp_ready_i};
     assign outstanding_o = matrix_meta_count_q + vector_forward_count_q;
     assign arb_protocol_error = 1'b0;
-  end
 
   assign matrix_request_accept =
     matrix_hold_valid_q && matrix_path_req_ready;
@@ -539,8 +497,8 @@ module npu_mv_memory_path #(
     ^external_write_hazard_addr_i[2:0];
 
   initial begin
-    if (L1_PORTS != 1 && L1_PORTS != 2)
-      $error("L1_PORTS must be one or two");
+    if (L1_PORTS != 2)
+      $error("L1_PORTS must be two for parallel Matrix/Vector reads");
     if (RESPONSE_TAG_DEPTH < 2)
       $error("RESPONSE_TAG_DEPTH must be at least two");
     if (BYPASS_ENTRIES < 2)

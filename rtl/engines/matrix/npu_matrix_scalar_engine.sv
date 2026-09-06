@@ -459,23 +459,6 @@ module npu_matrix_scalar_engine (
     .epilogue_value_o(epilogue_value_q)
   );
 
-  task automatic fail_task(
-    input logic [7:0] fail_status,
-    input logic [47:0] fail_addr
-  );
-    begin
-      status_q <= fail_status;
-      fault_addr_q <= fail_addr;
-      if (
-        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
-        local_psum_dirty_q
-      ) begin
-        local_psum_valid_q <= 1'b0;
-        local_psum_has_data_q <= 1'b0;
-      end
-      state_q <= ST_DONE;
-    end
-  endtask
 
   always_comb begin
     task_ready_o = (state_q == ST_IDLE);
@@ -550,6 +533,1030 @@ module npu_matrix_scalar_engine (
     endcase
   end
 
+  state_t state_d;
+  logic [$bits(status_q)-1:0] status_d;
+  logic [$bits(fault_addr_q)-1:0] fault_addr_d;
+  logic [$bits(progress_q)-1:0] progress_d;
+  logic [$bits(a_batch_base_cursor_q)-1:0] a_batch_base_cursor_d;
+  logic [$bits(b_batch_base_cursor_q)-1:0] b_batch_base_cursor_d;
+  logic [$bits(c_batch_base_cursor_q)-1:0] c_batch_base_cursor_d;
+  logic [$bits(src2_batch_base_cursor_q)-1:0] src2_batch_base_cursor_d;
+  logic [$bits(a_row_start_q)-1:0] a_row_start_d;
+  logic [$bits(b_col_start_q)-1:0] b_col_start_d;
+  logic [$bits(c_row_start_q)-1:0] c_row_start_d;
+  logic [$bits(src2_row_start_q)-1:0] src2_row_start_d;
+  logic [$bits(a_addr_q)-1:0] a_addr_d;
+  logic [$bits(b_addr_q)-1:0] b_addr_d;
+  logic [$bits(c_addr_q)-1:0] c_addr_d;
+  logic [$bits(src2_addr_q)-1:0] src2_addr_d;
+  logic [$bits(bias_addr_q)-1:0] bias_addr_d;
+  logic [$bits(requant_addr_q)-1:0] requant_addr_d;
+  logic [$bits(mac_use_local_psum_q)-1:0] mac_use_local_psum_d;
+  logic [$bits(local_psum_valid_q)-1:0] local_psum_valid_d;
+  logic [$bits(local_psum_has_data_q)-1:0] local_psum_has_data_d;
+  logic [$bits(local_psum_dirty_q)-1:0] local_psum_dirty_d;
+  logic [$bits(local_psum_m_q)-1:0] local_psum_m_d;
+  logic [$bits(local_psum_n_q)-1:0] local_psum_n_d;
+  logic [$bits(local_psum_ldc_q)-1:0] local_psum_ldc_d;
+  logic [$bits(local_psum_c_base_q)-1:0] local_psum_c_base_d;
+  logic [$bits(desc_q)-1:0] desc_d;
+  logic [$bits(opcode_q)-1:0] opcode_d;
+  logic [$bits(batch_q)-1:0] batch_d;
+  logic [$bits(row_q)-1:0] row_d;
+  logic [$bits(col_q)-1:0] col_d;
+  logic [$bits(k_q)-1:0] k_d;
+  logic [$bits(b_n_tiles_q)-1:0] b_n_tiles_d;
+  logic [$bits(mac_last_q)-1:0] mac_last_d;
+  logic [$bits(mac_use_src2_q)-1:0] mac_use_src2_d;
+  logic [$bits(mac_bias_enable_q)-1:0] mac_bias_enable_d;
+  logic [$bits(mac_requant_enable_q)-1:0] mac_requant_enable_d;
+
+  // A single combinational owner preserves state transitions and priority.
+  // Valid/state registers reset asynchronously; their payload remains local
+  // and reset-free, with no additional execution cycle.
+  always_comb begin
+    state_d = state_q;
+    status_d = status_q;
+    fault_addr_d = fault_addr_q;
+    progress_d = progress_q;
+    a_batch_base_cursor_d = a_batch_base_cursor_q;
+    b_batch_base_cursor_d = b_batch_base_cursor_q;
+    c_batch_base_cursor_d = c_batch_base_cursor_q;
+    src2_batch_base_cursor_d = src2_batch_base_cursor_q;
+    a_row_start_d = a_row_start_q;
+    b_col_start_d = b_col_start_q;
+    c_row_start_d = c_row_start_q;
+    src2_row_start_d = src2_row_start_q;
+    a_addr_d = a_addr_q;
+    b_addr_d = b_addr_q;
+    c_addr_d = c_addr_q;
+    src2_addr_d = src2_addr_q;
+    bias_addr_d = bias_addr_q;
+    requant_addr_d = requant_addr_q;
+    mac_use_local_psum_d = mac_use_local_psum_q;
+    local_psum_valid_d = local_psum_valid_q;
+    local_psum_has_data_d = local_psum_has_data_q;
+    local_psum_dirty_d = local_psum_dirty_q;
+    local_psum_m_d = local_psum_m_q;
+    local_psum_n_d = local_psum_n_q;
+    local_psum_ldc_d = local_psum_ldc_q;
+    local_psum_c_base_d = local_psum_c_base_q;
+    desc_d = desc_q;
+    opcode_d = opcode_q;
+    batch_d = batch_q;
+    row_d = row_q;
+    col_d = col_q;
+    k_d = k_q;
+    b_n_tiles_d = b_n_tiles_q;
+    mac_last_d = mac_last_q;
+    mac_use_src2_d = mac_use_src2_q;
+    mac_bias_enable_d = mac_bias_enable_q;
+    mac_requant_enable_d = mac_requant_enable_q;
+
+      case (state_q)
+        ST_IDLE: begin
+          status_d = NPU_STATUS_SUCCESS;
+          fault_addr_d = 48'd0;
+          progress_d = 64'd0;
+          if (task_valid_i) begin
+            desc_d = desc_i;
+            opcode_d = opcode_i;
+            local_psum_dirty_d = 1'b0;
+            state_d = ST_CHECK;
+          end
+        end
+
+        ST_CHECK: begin
+          if (!opcode_known(opcode_q))
+            begin
+      status_d = (NPU_STATUS_ILLEGAL_OPCODE);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (desc_version != 8'h01 || desc_type != 8'h02 ||
+                   desc_bytes != 16'd256)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q == NPU_MATRIX_GEMM_ZERO_LOCAL) begin
+            if (!zero_local_desc_valid)
+              begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              local_psum_valid_d = 1'b1;
+              local_psum_has_data_d = 1'b0;
+              local_psum_m_d = matrix_m;
+              local_psum_n_d = matrix_n;
+              local_psum_ldc_d = ldc_bytes;
+              local_psum_c_base_d = c_base;
+              progress_d = {50'd0, zero_local_progress};
+              status_d = NPU_STATUS_SUCCESS;
+              state_d = ST_DONE;
+            end
+          end
+          else if (!dtype_valid(a_dtype) || !dtype_valid(b_dtype) ||
+                   !dtype_valid(c_dtype) ||
+                   ((accum_from_src2 || residual_enable) &&
+                    !dtype_valid(src2_dtype)) ||
+                   numeric_cfg[9:8] != 2'd0 ||
+                   numeric_cfg[31:17] != 15'd0)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (a_pack_format > 8'd6 || b_pack_format > 8'd6 ||
+                   c_pack_format > 8'd6 || pack_version != 0 ||
+                   overflow_mode > 2 || activation_mode > 1 ||
+                   matrix_flags[31:8] != 0 ||
+                   residual_mode > 1 ||
+                   desc_q[16'ha7 * 8 +: 8] != 0 ||
+                   desc_q[16'hac * 8 +: 32] != 0)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (a_base[63:20] != 0 || b_base[63:20] != 0 ||
+                   c_base[63:20] != 0 ||
+                   ((accum_from_src2 || residual_enable) &&
+                    src2_base[63:20] != 0) ||
+                   (bias_enable && bias_base[63:20] != 0) ||
+                   (requant_enable && !inline_requant &&
+                    requant_base[63:20] != 0))
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (desc_q[16'hb0 * 8 + 7 -: 7] != 0 ||
+                   (inline_requant &&
+                    (!requant_enable || requant_mode != 1 ||
+                     requant_count != 1)))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (batch_count == 0 ||
+                   (opcode_q == NPU_MATRIX_GEMM && batch_count != 1) ||
+                   (opcode_q == NPU_MATRIX_BMM && batch_count < 1) ||
+                   (
+                     (
+                       opcode_q == NPU_MATRIX_GEMM_ACCUM ||
+                       opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+                     ) &&
+                     batch_count != 1
+                   ))
+            begin
+      status_d = (NPU_STATUS_BAD_SHAPE);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (last_valid_m != expected_tail(matrix_m, MATRIX_MT) ||
+                   last_valid_n != expected_tail(matrix_n, MATRIX_NT) ||
+                   last_valid_k != expected_tail(matrix_k, MATRIX_KT))
+            begin
+      status_d = (NPU_STATUS_BAD_SHAPE);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (
+                   (
+                     opcode_q == NPU_MATRIX_GEMM_ACCUM ||
+                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+                   ) &&
+                   local_psum_valid_q &&
+                   matrix_k == 0
+                 )
+            begin
+      status_d = (NPU_STATUS_BAD_SHAPE);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
+                   !(((a_dtype == NPU_DTYPE_INT8) &&
+                      (b_dtype == NPU_DTYPE_INT8)) ||
+                     ((a_dtype == NPU_DTYPE_INT16) &&
+                      (b_dtype == NPU_DTYPE_INT16))))
+            begin
+      status_d = (NPU_STATUS_DTYPE_UNSUPPORTED);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
+                   !((a_dtype == NPU_DTYPE_INT8 &&
+                      a_pack_format == 8'd0) ||
+                     (a_dtype == NPU_DTYPE_INT16 &&
+                      a_pack_format == 8'd5)))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
+                   !((b_dtype == NPU_DTYPE_INT8 &&
+                      (b_pack_format == 8'd0 ||
+                       b_pack_format == 8'd2)) ||
+                     (b_dtype == NPU_DTYPE_INT16 &&
+                      (b_pack_format == 8'd5 ||
+                       b_pack_format == 8'd6))))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (!((c_dtype == NPU_DTYPE_INT8 &&
+                      c_pack_format == 8'd0) ||
+                     (c_dtype == NPU_DTYPE_INT32 &&
+                      c_pack_format == 8'd4) ||
+                     (c_dtype == NPU_DTYPE_INT16 &&
+                      c_pack_format == 8'd5)))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (b_is_tiled && transpose_b)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (output_zero_point != 0)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (residual_enable && accum_from_src2)
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (
+                   (
+                     opcode_q == NPU_MATRIX_GEMM_ACCUM ||
+                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+                   ) &&
+                   (!accum_from_src2 || final_output ||
+                    bias_enable || residual_enable || relu_enable ||
+                    requant_enable || c_dtype != NPU_DTYPE_INT32))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (
+                   (
+                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD ||
+                     (
+                       opcode_q == NPU_MATRIX_GEMM_ACCUM &&
+                       local_psum_valid_q
+                     )
+                   ) &&
+                   !local_psum_match
+                 )
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q == NPU_MATRIX_GEMM_ZERO &&
+                   (c_dtype != NPU_DTYPE_INT32 ||
+                    bias_enable || residual_enable || accum_from_src2 ||
+                    requant_enable || relu_enable))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (!final_output && opcode_q != NPU_MATRIX_GEMM_ZERO &&
+                   (c_dtype != NPU_DTYPE_INT32 ||
+                    bias_enable || residual_enable || relu_enable ||
+                    requant_enable))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (final_output && c_dtype != NPU_DTYPE_INT32 &&
+                   (!requant_enable ||
+                    !(requant_mode == 1 || requant_mode == 2) ||
+                    requant_entry_bytes != 8 ||
+                    !((requant_mode == 1 && requant_count == 1) ||
+                      (requant_mode == 2 &&
+                       requant_count == matrix_n)) ||
+                    requant_region_bytes < requant_count * 8))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (c_dtype == NPU_DTYPE_INT32 &&
+                   (requant_enable || requant_count != 0 ||
+                    requant_mode != 0))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if ((bias_enable &&
+                    (bias_count != matrix_n ||
+                     bias_stride_bytes < 4 ||
+                     bias_stride_bytes[1:0] != 0)) ||
+                   (!bias_enable && bias_count != 0))
+            begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (matrix_m == 0 || matrix_n == 0) begin
+            status_d = NPU_STATUS_SUCCESS;
+            state_d = ST_DONE;
+          end else begin
+            batch_d = 0;
+            row_d = 0;
+            col_d = 0;
+            k_d = 0;
+            b_n_tiles_d =
+              32'(({1'b0, matrix_n} + 33'd7) >> 3);
+            a_batch_base_cursor_d = a_base;
+            b_batch_base_cursor_d = b_base;
+            c_batch_base_cursor_d = c_base;
+            src2_batch_base_cursor_d = src2_base;
+            a_row_start_d = a_base;
+            b_col_start_d = b_base;
+            c_row_start_d = c_base;
+            src2_row_start_d = src2_base;
+            c_addr_d = c_base;
+            src2_addr_d = src2_base;
+            bias_addr_d = bias_base;
+            requant_addr_d = requant_base[47:0];
+            state_d = ST_START_OUTPUT;
+          end
+        end
+
+        ST_START_OUTPUT: begin
+          k_d = 32'd0;
+          a_addr_d = a_row_start_q;
+          b_addr_d = b_col_start_q;
+          state_d = ST_OUTPUT_CHECK;
+        end
+
+        ST_OUTPUT_CHECK: begin
+          if (!c_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (c_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (opcode_q == NPU_MATRIX_GEMM_ZERO ||
+                   matrix_k == 0) begin
+            if (opcode_q == NPU_MATRIX_GEMM_ZERO)
+              state_d = ST_EPILOGUE;
+            else if (accum_from_src2 || residual_enable)
+              state_d = ST_SRC2_REQ;
+            else if (bias_enable)
+              state_d = ST_BIAS_REQ;
+            else if (requant_enable)
+              state_d = ST_REQUANT_REQ;
+            else
+              state_d = ST_EPILOGUE;
+          end else
+            state_d = ST_A_REQ;
+        end
+
+        ST_A_REQ: begin
+          if (!a_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (a_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (l1_req_ready_i)
+            state_d = ST_A_RSP;
+        end
+
+        ST_A_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (a_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              state_d = ST_B_REQ;
+            end
+          end
+
+        ST_B_REQ:
+          if (!b_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (b_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (l1_req_ready_i)
+            state_d = ST_B_RSP;
+
+        ST_B_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (b_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              state_d = ST_MAC_MUL;
+            end
+          end
+
+        ST_MAC_MUL:
+          if (pe_req_ready_i) begin
+            mac_last_d = k_q + 1 >= matrix_k;
+            mac_use_local_psum_d = local_psum_opcode;
+            mac_use_src2_d =
+              (accum_from_src2 || residual_enable) &&
+              !local_psum_opcode;
+            mac_bias_enable_d = bias_enable;
+            mac_requant_enable_d = requant_enable;
+            state_d = ST_MAC_ACC;
+          end
+
+        ST_MAC_ACC: begin
+          if (pe_rsp_valid_i) begin
+            if (!pe_rsp_protocol_ok)
+              begin
+      status_d = (NPU_STATUS_NUMERIC_EXCEPTION);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              if (!mac_last_q) begin
+                k_d = k_q + 1;
+                a_addr_d = a_addr_q + a_k_delta;
+                b_addr_d = b_addr_q + b_k_delta;
+                state_d = ST_A_REQ;
+              end else if (
+                mac_use_local_psum_q &&
+                local_psum_has_data_q
+              )
+                state_d = ST_LOCAL_PSUM_READ;
+              else if (
+                opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
+              )
+                state_d = ST_LOCAL_PSUM_WRITE;
+              else if (mac_use_src2_q)
+                state_d = ST_SRC2_REQ;
+              else if (mac_bias_enable_q)
+                state_d = ST_BIAS_REQ;
+              else if (mac_requant_enable_q)
+                state_d = ST_REQUANT_REQ;
+              else
+                state_d = ST_EPILOGUE;
+            end
+          end
+        end
+
+        ST_LOCAL_PSUM_READ:
+          state_d = ST_LOCAL_PSUM_USE;
+
+        ST_LOCAL_PSUM_USE: begin
+          if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
+            state_d = ST_LOCAL_PSUM_WRITE;
+          else
+            state_d = ST_EPILOGUE;
+        end
+
+        ST_SRC2_REQ:
+          if (!src2_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (src2_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (l1_req_ready_i)
+            state_d = ST_SRC2_RSP;
+
+        ST_SRC2_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (src2_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              state_d = bias_enable ? ST_BIAS_REQ :
+                         (requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE);
+            end
+          end
+
+        ST_BIAS_REQ:
+          if (!bias_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (bias_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (l1_req_ready_i)
+            state_d = ST_BIAS_RSP;
+
+        ST_BIAS_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (bias_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              state_d = requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE;
+            end
+          end
+
+        ST_REQUANT_REQ:
+          if (inline_requant) begin
+            state_d = ST_EPILOGUE;
+          end else if (!requant_addr_valid) begin
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (requant_addr_q);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          end else if (l1_req_ready_i)
+            state_d = ST_REQUANT_RSP;
+
+        ST_REQUANT_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (requant_addr_q);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else if (l1_rsp_rdata_i[63:40] != 0)
+              begin
+      status_d = (NPU_STATUS_BAD_DESC);
+      fault_addr_d = (requant_addr_q);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              state_d = ST_EPILOGUE;
+            end
+          end
+
+        ST_EPILOGUE:
+          state_d = requant_enable ? ST_EP_MUL : ST_EP_CLIP;
+
+        ST_EP_MUL:
+          if (requant_mul_phase_q)
+            state_d = ST_EP_ABS;
+
+        ST_EP_ABS:
+          state_d = ST_EP_SHIFT;
+
+        ST_EP_SHIFT:
+          state_d = dp_requant_shift_positive ?
+            ST_EP_ROUND : ST_EP_NARROW;
+
+        ST_EP_ROUND:
+          state_d = ST_EP_INCREMENT;
+
+        ST_EP_INCREMENT:
+          state_d = ST_EP_SIGN;
+
+        ST_EP_SIGN:
+          state_d = ST_EP_NARROW;
+
+        ST_EP_NARROW:
+          state_d = ST_EP_ZERO_POINT;
+
+        ST_EP_ZERO_POINT:
+          state_d = ST_EP_CLIP;
+
+        ST_EP_CLIP: begin
+          if (dp_epilogue_clip_overflow && overflow_mode == 1)
+            begin
+      status_d = (NPU_STATUS_NUMERIC_EXCEPTION);
+      fault_addr_d = (c_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else
+            state_d = ST_WRITE_REQ;
+        end
+
+        ST_WRITE_REQ:
+          if (!c_addr_valid)
+            begin
+      status_d = (NPU_STATUS_ADDR_FAULT);
+      fault_addr_d = (c_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else if (l1_req_ready_i)
+            state_d = ST_WRITE_RSP;
+
+        ST_WRITE_RSP:
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              begin
+      status_d = (memory_status_to_task(l1_rsp_status_i));
+      fault_addr_d = (c_addr_q[47:0]);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+            else begin
+              progress_d = progress_q + 1;
+              state_d = ST_ADVANCE_OUTPUT;
+            end
+          end
+
+        ST_LOCAL_PSUM_WRITE: begin
+          if (dp_local_psum_overflow && overflow_mode == 8'd1)
+            begin
+      status_d = (NPU_STATUS_NUMERIC_EXCEPTION);
+      fault_addr_d = (48'd0);
+      if (
+        opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD &&
+        local_psum_dirty_q
+      ) begin
+        local_psum_valid_d = 1'b0;
+        local_psum_has_data_d = 1'b0;
+      end
+      state_d = ST_DONE;
+    end
+          else begin
+            local_psum_dirty_d = 1'b1;
+            progress_d = progress_q + 1'b1;
+            state_d = ST_ADVANCE_OUTPUT;
+          end
+        end
+
+        ST_ADVANCE_OUTPUT: begin
+          if (col_q + 1 < matrix_n) begin
+            col_d = col_q + 1'b1;
+            b_col_start_d = b_col_start_q + b_col_delta;
+            c_addr_d =
+              c_addr_q + {61'd0, dtype_bytes(c_dtype)};
+            src2_addr_d = src2_addr_q + 64'd4;
+            bias_addr_d =
+              bias_addr_q + {32'd0, bias_stride_bytes};
+            if (requant_mode == 8'd2)
+              requant_addr_d = requant_addr_q + 48'd8;
+            state_d = ST_START_OUTPUT;
+          end else if (row_q + 1 < matrix_m) begin
+            row_d = row_q + 1'b1;
+            col_d = 32'd0;
+            a_row_start_d = a_row_start_q + a_row_delta;
+            b_col_start_d = b_batch_base_cursor_q;
+            c_row_start_d =
+              c_row_start_q + {32'd0, ldc_bytes};
+            src2_row_start_d =
+              src2_row_start_q + {32'd0, ldc_bytes};
+            c_addr_d = c_row_start_q + {32'd0, ldc_bytes};
+            src2_addr_d =
+              src2_row_start_q + {32'd0, ldc_bytes};
+            bias_addr_d = bias_base;
+            requant_addr_d = requant_base[47:0];
+            state_d = ST_START_OUTPUT;
+          end else if (batch_q + 1 < batch_count) begin
+            batch_d = batch_q + 1'b1;
+            row_d = 32'd0;
+            col_d = 32'd0;
+            a_batch_base_cursor_d =
+              a_batch_base_cursor_q + a_batch_stride;
+            b_batch_base_cursor_d =
+              b_batch_base_cursor_q + b_batch_stride;
+            c_batch_base_cursor_d =
+              c_batch_base_cursor_q + c_batch_stride;
+            src2_batch_base_cursor_d =
+              src2_batch_base_cursor_q + src2_batch_stride;
+            a_row_start_d =
+              a_batch_base_cursor_q + a_batch_stride;
+            b_col_start_d =
+              b_batch_base_cursor_q + b_batch_stride;
+            c_row_start_d =
+              c_batch_base_cursor_q + c_batch_stride;
+            src2_row_start_d =
+              src2_batch_base_cursor_q + src2_batch_stride;
+            c_addr_d =
+              c_batch_base_cursor_q + c_batch_stride;
+            src2_addr_d =
+              src2_batch_base_cursor_q + src2_batch_stride;
+            bias_addr_d = bias_base;
+            requant_addr_d = requant_base[47:0];
+            state_d = ST_START_OUTPUT;
+          end else begin
+            if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
+              local_psum_has_data_d = 1'b1;
+            if (
+              opcode_q == NPU_MATRIX_GEMM_ACCUM &&
+              local_psum_valid_q
+            ) begin
+              local_psum_valid_d = 1'b0;
+              local_psum_has_data_d = 1'b0;
+            end
+            status_d = NPU_STATUS_SUCCESS;
+            state_d = ST_DONE;
+          end
+        end
+
+        ST_DONE:
+          if (done_ready_i)
+            state_d = ST_IDLE;
+
+        default: state_d = ST_IDLE;
+      endcase
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q <= ST_IDLE;
@@ -579,506 +1586,47 @@ module npu_matrix_scalar_engine (
       local_psum_ldc_q <= 32'd0;
       local_psum_c_base_q <= 64'd0;
     end else begin
-      case (state_q)
-        ST_IDLE: begin
-          status_q <= NPU_STATUS_SUCCESS;
-          fault_addr_q <= 48'd0;
-          progress_q <= 64'd0;
-          if (task_valid_i) begin
-            desc_q <= desc_i;
-            opcode_q <= opcode_i;
-            local_psum_dirty_q <= 1'b0;
-            state_q <= ST_CHECK;
-          end
-        end
-
-        ST_CHECK: begin
-          if (!opcode_known(opcode_q))
-            fail_task(NPU_STATUS_ILLEGAL_OPCODE, 48'd0);
-          else if (desc_version != 8'h01 || desc_type != 8'h02 ||
-                   desc_bytes != 16'd256)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q == NPU_MATRIX_GEMM_ZERO_LOCAL) begin
-            if (!zero_local_desc_valid)
-              fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-            else begin
-              local_psum_valid_q <= 1'b1;
-              local_psum_has_data_q <= 1'b0;
-              local_psum_m_q <= matrix_m;
-              local_psum_n_q <= matrix_n;
-              local_psum_ldc_q <= ldc_bytes;
-              local_psum_c_base_q <= c_base;
-              progress_q <= {50'd0, zero_local_progress};
-              status_q <= NPU_STATUS_SUCCESS;
-              state_q <= ST_DONE;
-            end
-          end
-          else if (!dtype_valid(a_dtype) || !dtype_valid(b_dtype) ||
-                   !dtype_valid(c_dtype) ||
-                   ((accum_from_src2 || residual_enable) &&
-                    !dtype_valid(src2_dtype)) ||
-                   numeric_cfg[9:8] != 2'd0 ||
-                   numeric_cfg[31:17] != 15'd0)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (a_pack_format > 8'd6 || b_pack_format > 8'd6 ||
-                   c_pack_format > 8'd6 || pack_version != 0 ||
-                   overflow_mode > 2 || activation_mode > 1 ||
-                   matrix_flags[31:8] != 0 ||
-                   residual_mode > 1 ||
-                   desc_q[16'ha7 * 8 +: 8] != 0 ||
-                   desc_q[16'hac * 8 +: 32] != 0)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (a_base[63:20] != 0 || b_base[63:20] != 0 ||
-                   c_base[63:20] != 0 ||
-                   ((accum_from_src2 || residual_enable) &&
-                    src2_base[63:20] != 0) ||
-                   (bias_enable && bias_base[63:20] != 0) ||
-                   (requant_enable && !inline_requant &&
-                    requant_base[63:20] != 0))
-            fail_task(NPU_STATUS_ADDR_FAULT, 48'd0);
-          else if (desc_q[16'hb0 * 8 + 7 -: 7] != 0 ||
-                   (inline_requant &&
-                    (!requant_enable || requant_mode != 1 ||
-                     requant_count != 1)))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (batch_count == 0 ||
-                   (opcode_q == NPU_MATRIX_GEMM && batch_count != 1) ||
-                   (opcode_q == NPU_MATRIX_BMM && batch_count < 1) ||
-                   (
-                     (
-                       opcode_q == NPU_MATRIX_GEMM_ACCUM ||
-                       opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
-                     ) &&
-                     batch_count != 1
-                   ))
-            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
-          else if (last_valid_m != expected_tail(matrix_m, MATRIX_MT) ||
-                   last_valid_n != expected_tail(matrix_n, MATRIX_NT) ||
-                   last_valid_k != expected_tail(matrix_k, MATRIX_KT))
-            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
-          else if (
-                   (
-                     opcode_q == NPU_MATRIX_GEMM_ACCUM ||
-                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
-                   ) &&
-                   local_psum_valid_q &&
-                   matrix_k == 0
-                 )
-            fail_task(NPU_STATUS_BAD_SHAPE, 48'd0);
-          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !(((a_dtype == NPU_DTYPE_INT8) &&
-                      (b_dtype == NPU_DTYPE_INT8)) ||
-                     ((a_dtype == NPU_DTYPE_INT16) &&
-                      (b_dtype == NPU_DTYPE_INT16))))
-            fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
-          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !((a_dtype == NPU_DTYPE_INT8 &&
-                      a_pack_format == 8'd0) ||
-                     (a_dtype == NPU_DTYPE_INT16 &&
-                      a_pack_format == 8'd5)))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   !((b_dtype == NPU_DTYPE_INT8 &&
-                      (b_pack_format == 8'd0 ||
-                       b_pack_format == 8'd2)) ||
-                     (b_dtype == NPU_DTYPE_INT16 &&
-                      (b_pack_format == 8'd5 ||
-                       b_pack_format == 8'd6))))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (!((c_dtype == NPU_DTYPE_INT8 &&
-                      c_pack_format == 8'd0) ||
-                     (c_dtype == NPU_DTYPE_INT32 &&
-                      c_pack_format == 8'd4) ||
-                     (c_dtype == NPU_DTYPE_INT16 &&
-                      c_pack_format == 8'd5)))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (b_is_tiled && transpose_b)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (output_zero_point != 0)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (residual_enable && accum_from_src2)
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (
-                   (
-                     opcode_q == NPU_MATRIX_GEMM_ACCUM ||
-                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
-                   ) &&
-                   (!accum_from_src2 || final_output ||
-                    bias_enable || residual_enable || relu_enable ||
-                    requant_enable || c_dtype != NPU_DTYPE_INT32))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (
-                   (
-                     opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD ||
-                     (
-                       opcode_q == NPU_MATRIX_GEMM_ACCUM &&
-                       local_psum_valid_q
-                     )
-                   ) &&
-                   !local_psum_match
-                 )
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (opcode_q == NPU_MATRIX_GEMM_ZERO &&
-                   (c_dtype != NPU_DTYPE_INT32 ||
-                    bias_enable || residual_enable || accum_from_src2 ||
-                    requant_enable || relu_enable))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (!final_output && opcode_q != NPU_MATRIX_GEMM_ZERO &&
-                   (c_dtype != NPU_DTYPE_INT32 ||
-                    bias_enable || residual_enable || relu_enable ||
-                    requant_enable))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (final_output && c_dtype != NPU_DTYPE_INT32 &&
-                   (!requant_enable ||
-                    !(requant_mode == 1 || requant_mode == 2) ||
-                    requant_entry_bytes != 8 ||
-                    !((requant_mode == 1 && requant_count == 1) ||
-                      (requant_mode == 2 &&
-                       requant_count == matrix_n)) ||
-                    requant_region_bytes < requant_count * 8))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (c_dtype == NPU_DTYPE_INT32 &&
-                   (requant_enable || requant_count != 0 ||
-                    requant_mode != 0))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if ((bias_enable &&
-                    (bias_count != matrix_n ||
-                     bias_stride_bytes < 4 ||
-                     bias_stride_bytes[1:0] != 0)) ||
-                   (!bias_enable && bias_count != 0))
-            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (matrix_m == 0 || matrix_n == 0) begin
-            status_q <= NPU_STATUS_SUCCESS;
-            state_q <= ST_DONE;
-          end else begin
-            batch_q <= 0;
-            row_q <= 0;
-            col_q <= 0;
-            k_q <= 0;
-            b_n_tiles_q <=
-              32'(({1'b0, matrix_n} + 33'd7) >> 3);
-            a_batch_base_cursor_q <= a_base;
-            b_batch_base_cursor_q <= b_base;
-            c_batch_base_cursor_q <= c_base;
-            src2_batch_base_cursor_q <= src2_base;
-            a_row_start_q <= a_base;
-            b_col_start_q <= b_base;
-            c_row_start_q <= c_base;
-            src2_row_start_q <= src2_base;
-            c_addr_q <= c_base;
-            src2_addr_q <= src2_base;
-            bias_addr_q <= bias_base;
-            requant_addr_q <= requant_base[47:0];
-            state_q <= ST_START_OUTPUT;
-          end
-        end
-
-        ST_START_OUTPUT: begin
-          k_q <= 32'd0;
-          a_addr_q <= a_row_start_q;
-          b_addr_q <= b_col_start_q;
-          state_q <= ST_OUTPUT_CHECK;
-        end
-
-        ST_OUTPUT_CHECK: begin
-          if (!c_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, c_addr_q[47:0]);
-          else if (opcode_q == NPU_MATRIX_GEMM_ZERO ||
-                   matrix_k == 0) begin
-            if (opcode_q == NPU_MATRIX_GEMM_ZERO)
-              state_q <= ST_EPILOGUE;
-            else if (accum_from_src2 || residual_enable)
-              state_q <= ST_SRC2_REQ;
-            else if (bias_enable)
-              state_q <= ST_BIAS_REQ;
-            else if (requant_enable)
-              state_q <= ST_REQUANT_REQ;
-            else
-              state_q <= ST_EPILOGUE;
-          end else
-            state_q <= ST_A_REQ;
-        end
-
-        ST_A_REQ: begin
-          if (!a_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, a_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_A_RSP;
-        end
-
-        ST_A_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        a_addr_q[47:0]);
-            else begin
-              state_q <= ST_B_REQ;
-            end
-          end
-
-        ST_B_REQ:
-          if (!b_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, b_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_B_RSP;
-
-        ST_B_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        b_addr_q[47:0]);
-            else begin
-              state_q <= ST_MAC_MUL;
-            end
-          end
-
-        ST_MAC_MUL:
-          if (pe_req_ready_i) begin
-            mac_last_q <= k_q + 1 >= matrix_k;
-            mac_use_local_psum_q <= local_psum_opcode;
-            mac_use_src2_q <=
-              (accum_from_src2 || residual_enable) &&
-              !local_psum_opcode;
-            mac_bias_enable_q <= bias_enable;
-            mac_requant_enable_q <= requant_enable;
-            state_q <= ST_MAC_ACC;
-          end
-
-        ST_MAC_ACC: begin
-          if (pe_rsp_valid_i) begin
-            if (!pe_rsp_protocol_ok)
-              fail_task(
-                NPU_STATUS_NUMERIC_EXCEPTION, 48'd0
-              );
-            else begin
-              if (!mac_last_q) begin
-                k_q <= k_q + 1;
-                a_addr_q <= a_addr_q + a_k_delta;
-                b_addr_q <= b_addr_q + b_k_delta;
-                state_q <= ST_A_REQ;
-              end else if (
-                mac_use_local_psum_q &&
-                local_psum_has_data_q
-              )
-                state_q <= ST_LOCAL_PSUM_READ;
-              else if (
-                opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD
-              )
-                state_q <= ST_LOCAL_PSUM_WRITE;
-              else if (mac_use_src2_q)
-                state_q <= ST_SRC2_REQ;
-              else if (mac_bias_enable_q)
-                state_q <= ST_BIAS_REQ;
-              else if (mac_requant_enable_q)
-                state_q <= ST_REQUANT_REQ;
-              else
-                state_q <= ST_EPILOGUE;
-            end
-          end
-        end
-
-        ST_LOCAL_PSUM_READ:
-          state_q <= ST_LOCAL_PSUM_USE;
-
-        ST_LOCAL_PSUM_USE: begin
-          if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
-            state_q <= ST_LOCAL_PSUM_WRITE;
-          else
-            state_q <= ST_EPILOGUE;
-        end
-
-        ST_SRC2_REQ:
-          if (!src2_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, src2_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_SRC2_RSP;
-
-        ST_SRC2_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        src2_addr_q[47:0]);
-            else begin
-              state_q <= bias_enable ? ST_BIAS_REQ :
-                         (requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE);
-            end
-          end
-
-        ST_BIAS_REQ:
-          if (!bias_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, bias_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_BIAS_RSP;
-
-        ST_BIAS_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        bias_addr_q[47:0]);
-            else begin
-              state_q <= requant_enable ? ST_REQUANT_REQ : ST_EPILOGUE;
-            end
-          end
-
-        ST_REQUANT_REQ:
-          if (inline_requant) begin
-            state_q <= ST_EPILOGUE;
-          end else if (!requant_addr_valid) begin
-            fail_task(NPU_STATUS_ADDR_FAULT, requant_addr_q);
-          end else if (l1_req_ready_i)
-            state_q <= ST_REQUANT_RSP;
-
-        ST_REQUANT_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        requant_addr_q);
-            else if (l1_rsp_rdata_i[63:40] != 0)
-              fail_task(NPU_STATUS_BAD_DESC, requant_addr_q);
-            else begin
-              state_q <= ST_EPILOGUE;
-            end
-          end
-
-        ST_EPILOGUE:
-          state_q <= requant_enable ? ST_EP_MUL : ST_EP_CLIP;
-
-        ST_EP_MUL:
-          if (requant_mul_phase_q)
-            state_q <= ST_EP_ABS;
-
-        ST_EP_ABS:
-          state_q <= ST_EP_SHIFT;
-
-        ST_EP_SHIFT:
-          state_q <= dp_requant_shift_positive ?
-            ST_EP_ROUND : ST_EP_NARROW;
-
-        ST_EP_ROUND:
-          state_q <= ST_EP_INCREMENT;
-
-        ST_EP_INCREMENT:
-          state_q <= ST_EP_SIGN;
-
-        ST_EP_SIGN:
-          state_q <= ST_EP_NARROW;
-
-        ST_EP_NARROW:
-          state_q <= ST_EP_ZERO_POINT;
-
-        ST_EP_ZERO_POINT:
-          state_q <= ST_EP_CLIP;
-
-        ST_EP_CLIP: begin
-          if (dp_epilogue_clip_overflow && overflow_mode == 1)
-            fail_task(NPU_STATUS_NUMERIC_EXCEPTION, c_addr_q[47:0]);
-          else
-            state_q <= ST_WRITE_REQ;
-        end
-
-        ST_WRITE_REQ:
-          if (!c_addr_valid)
-            fail_task(NPU_STATUS_ADDR_FAULT, c_addr_q[47:0]);
-          else if (l1_req_ready_i)
-            state_q <= ST_WRITE_RSP;
-
-        ST_WRITE_RSP:
-          if (l1_rsp_valid_i) begin
-            if (l1_rsp_status_i != 0)
-              fail_task(memory_status_to_task(l1_rsp_status_i),
-                        c_addr_q[47:0]);
-            else begin
-              progress_q <= progress_q + 1;
-              state_q <= ST_ADVANCE_OUTPUT;
-            end
-          end
-
-        ST_LOCAL_PSUM_WRITE: begin
-          if (dp_local_psum_overflow && overflow_mode == 8'd1)
-            fail_task(NPU_STATUS_NUMERIC_EXCEPTION, 48'd0);
-          else begin
-            local_psum_dirty_q <= 1'b1;
-            progress_q <= progress_q + 1'b1;
-            state_q <= ST_ADVANCE_OUTPUT;
-          end
-        end
-
-        ST_ADVANCE_OUTPUT: begin
-          if (col_q + 1 < matrix_n) begin
-            col_q <= col_q + 1'b1;
-            b_col_start_q <= b_col_start_q + b_col_delta;
-            c_addr_q <=
-              c_addr_q + {61'd0, dtype_bytes(c_dtype)};
-            src2_addr_q <= src2_addr_q + 64'd4;
-            bias_addr_q <=
-              bias_addr_q + {32'd0, bias_stride_bytes};
-            if (requant_mode == 8'd2)
-              requant_addr_q <= requant_addr_q + 48'd8;
-            state_q <= ST_START_OUTPUT;
-          end else if (row_q + 1 < matrix_m) begin
-            row_q <= row_q + 1'b1;
-            col_q <= 32'd0;
-            a_row_start_q <= a_row_start_q + a_row_delta;
-            b_col_start_q <= b_batch_base_cursor_q;
-            c_row_start_q <=
-              c_row_start_q + {32'd0, ldc_bytes};
-            src2_row_start_q <=
-              src2_row_start_q + {32'd0, ldc_bytes};
-            c_addr_q <= c_row_start_q + {32'd0, ldc_bytes};
-            src2_addr_q <=
-              src2_row_start_q + {32'd0, ldc_bytes};
-            bias_addr_q <= bias_base;
-            requant_addr_q <= requant_base[47:0];
-            state_q <= ST_START_OUTPUT;
-          end else if (batch_q + 1 < batch_count) begin
-            batch_q <= batch_q + 1'b1;
-            row_q <= 32'd0;
-            col_q <= 32'd0;
-            a_batch_base_cursor_q <=
-              a_batch_base_cursor_q + a_batch_stride;
-            b_batch_base_cursor_q <=
-              b_batch_base_cursor_q + b_batch_stride;
-            c_batch_base_cursor_q <=
-              c_batch_base_cursor_q + c_batch_stride;
-            src2_batch_base_cursor_q <=
-              src2_batch_base_cursor_q + src2_batch_stride;
-            a_row_start_q <=
-              a_batch_base_cursor_q + a_batch_stride;
-            b_col_start_q <=
-              b_batch_base_cursor_q + b_batch_stride;
-            c_row_start_q <=
-              c_batch_base_cursor_q + c_batch_stride;
-            src2_row_start_q <=
-              src2_batch_base_cursor_q + src2_batch_stride;
-            c_addr_q <=
-              c_batch_base_cursor_q + c_batch_stride;
-            src2_addr_q <=
-              src2_batch_base_cursor_q + src2_batch_stride;
-            bias_addr_q <= bias_base;
-            requant_addr_q <= requant_base[47:0];
-            state_q <= ST_START_OUTPUT;
-          end else begin
-            if (opcode_q == NPU_MATRIX_GEMM_ACCUM_HOLD)
-              local_psum_has_data_q <= 1'b1;
-            if (
-              opcode_q == NPU_MATRIX_GEMM_ACCUM &&
-              local_psum_valid_q
-            ) begin
-              local_psum_valid_q <= 1'b0;
-              local_psum_has_data_q <= 1'b0;
-            end
-            status_q <= NPU_STATUS_SUCCESS;
-            state_q <= ST_DONE;
-          end
-        end
-
-        ST_DONE:
-          if (done_ready_i)
-            state_q <= ST_IDLE;
-
-        default: state_q <= ST_IDLE;
-      endcase
+      state_q <= state_d;
+      status_q <= status_d;
+      fault_addr_q <= fault_addr_d;
+      progress_q <= progress_d;
+      a_batch_base_cursor_q <= a_batch_base_cursor_d;
+      b_batch_base_cursor_q <= b_batch_base_cursor_d;
+      c_batch_base_cursor_q <= c_batch_base_cursor_d;
+      src2_batch_base_cursor_q <= src2_batch_base_cursor_d;
+      a_row_start_q <= a_row_start_d;
+      b_col_start_q <= b_col_start_d;
+      c_row_start_q <= c_row_start_d;
+      src2_row_start_q <= src2_row_start_d;
+      a_addr_q <= a_addr_d;
+      b_addr_q <= b_addr_d;
+      c_addr_q <= c_addr_d;
+      src2_addr_q <= src2_addr_d;
+      bias_addr_q <= bias_addr_d;
+      requant_addr_q <= requant_addr_d;
+      mac_use_local_psum_q <= mac_use_local_psum_d;
+      local_psum_valid_q <= local_psum_valid_d;
+      local_psum_has_data_q <= local_psum_has_data_d;
+      local_psum_dirty_q <= local_psum_dirty_d;
+      local_psum_m_q <= local_psum_m_d;
+      local_psum_n_q <= local_psum_n_d;
+      local_psum_ldc_q <= local_psum_ldc_d;
+      local_psum_c_base_q <= local_psum_c_base_d;
     end
+  end
+
+  always_ff @(posedge clk_i) begin
+      desc_q <= desc_d;
+      opcode_q <= opcode_d;
+      batch_q <= batch_d;
+      row_q <= row_d;
+      col_q <= col_d;
+      k_q <= k_d;
+      b_n_tiles_q <= b_n_tiles_d;
+      mac_last_q <= mac_last_d;
+      mac_use_src2_q <= mac_use_src2_d;
+      mac_bias_enable_q <= mac_bias_enable_d;
+      mac_requant_enable_q <= mac_requant_enable_d;
   end
 
 endmodule

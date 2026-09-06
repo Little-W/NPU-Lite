@@ -88,8 +88,8 @@ module npu_matrix_scalar_datapath (
   logic [1:0] requant_round_q;
   logic [127:0] requant_magnitude_q;
   logic [127:0] requant_quotient_q;
-  logic [127:0] requant_remainder_q;
-  logic [127:0] requant_halfway_q;
+  logic requant_guard_q;
+  logic requant_sticky_q;
   logic requant_increment_q;
   logic [127:0] requant_rounded_magnitude_q;
   logic signed [127:0] requant_shifted_q;
@@ -109,6 +109,44 @@ module npu_matrix_scalar_datapath (
   wire epilogue_clip_overflow =
     epilogue_value_q < dtype_min(c_dtype_i) ||
     epilogue_value_q > dtype_max(c_dtype_i);
+
+  // A single bidirectional shifter retains quotient, guard and sticky bits.
+  // Positive shifts use magnitude for rounding; negative shifts reverse the
+  // signed product before and after the same right-shift network. Shift 128
+  // has the original 128-bit wrap-to-zero behavior.
+  function automatic logic [127:0] reverse_bits(input logic [127:0] value);
+    for (integer bit_index = 0; bit_index < 128; bit_index = bit_index + 1)
+      reverse_bits[bit_index] = value[127-bit_index];
+  endfunction
+
+  function automatic logic [129:0] shift_right_jam(
+    input logic [127:0] value,
+    input logic [6:0] amount
+  );
+    logic [128:0] shifted;
+    logic sticky;
+    begin
+      shifted = {value, 1'b0};
+      sticky = 1'b0;
+      for (integer stage = 0; stage < 7; stage = stage + 1) begin
+        if (amount[stage]) begin
+          // Constant stage masks infer only the bits discarded at this stage.
+          sticky = sticky || (|(shifted & ((129'd1 << (1 << stage))-129'd1)));
+          shifted = shifted >> (1 << stage);
+        end
+      end
+      return {shifted, sticky};
+    end
+  endfunction
+
+  wire [7:0] requant_shift_amount = requant_shift_q[7] ?
+    (~$unsigned(requant_shift_q) + 8'd1) : $unsigned(requant_shift_q);
+  wire [127:0] requant_shift_operand = requant_shift_q <= 0 ?
+    reverse_bits($unsigned(requant_product_q)) : requant_magnitude_q;
+  wire [129:0] requant_shift_jam =
+    shift_right_jam(requant_shift_operand, requant_shift_amount[6:0]);
+  wire [127:0] requant_shift_left_result = requant_shift_amount[7] ?
+    128'd0 : reverse_bits(requant_shift_jam[129:2]);
 
   function automatic logic signed [31:0] local_psum_result(
     input logic signed [63:0] value,
@@ -158,156 +196,226 @@ module npu_matrix_scalar_datapath (
   assign requant_product_o = requant_product_q;
   assign epilogue_value_o = epilogue_value_q;
 
-  always_ff @(posedge clk_i or negedge reset_n) begin
+  logic signed [$bits(requant_high_product_q)-1:0] requant_high_product_d;
+  logic [$bits(requant_low_product_q)-1:0] requant_low_product_d;
+  logic [$bits(requant_mul_phase_q)-1:0] requant_mul_phase_d;
+  logic signed [$bits(accum_q)-1:0] accum_d;
+  logic [$bits(rmw_beat_q)-1:0] rmw_beat_d;
+  logic signed [$bits(a_value_q)-1:0] a_value_d;
+  logic signed [$bits(b_value_q)-1:0] b_value_d;
+  logic [$bits(requant_entry_q)-1:0] requant_entry_d;
+  logic signed [$bits(epilogue_input_q)-1:0] epilogue_input_d;
+  logic signed [$bits(epilogue_value_q)-1:0] epilogue_value_d;
+  logic signed [$bits(requant_product_q)-1:0] requant_product_d;
+  logic [$bits(requant_negative_q)-1:0] requant_negative_d;
+  logic signed [$bits(requant_shift_q)-1:0] requant_shift_d;
+  logic [$bits(requant_round_q)-1:0] requant_round_d;
+  logic [$bits(requant_magnitude_q)-1:0] requant_magnitude_d;
+  logic signed [$bits(requant_shifted_q)-1:0] requant_shifted_d;
+  logic [$bits(requant_quotient_q)-1:0] requant_quotient_d;
+  logic requant_guard_d;
+  logic requant_sticky_d;
+  logic [$bits(requant_increment_q)-1:0] requant_increment_d;
+  logic [$bits(requant_rounded_magnitude_q)-1:0] requant_rounded_magnitude_d;
+  logic signed [$bits(requant_narrow_q)-1:0] requant_narrow_d;
+  logic signed [$bits(result_q)-1:0] result_d;
+
+  // A single combinational owner preserves state transitions and priority.
+  // Valid/state registers reset asynchronously; their payload remains local
+  // and reset-free, with no additional execution cycle.
+  always_comb begin
     logic signed [63:0] epilogue_value;
-    integer shift_amount;
-    if (!reset_n) begin
-      requant_high_product_q <= 65'sd0;
-      requant_low_product_q <= 64'd0;
-      requant_mul_phase_q <= 1'b0;
-    end else begin
+    requant_high_product_d = requant_high_product_q;
+    requant_low_product_d = requant_low_product_q;
+    requant_mul_phase_d = requant_mul_phase_q;
+    accum_d = accum_q;
+    rmw_beat_d = rmw_beat_q;
+    a_value_d = a_value_q;
+    b_value_d = b_value_q;
+    requant_entry_d = requant_entry_q;
+    epilogue_input_d = epilogue_input_q;
+    epilogue_value_d = epilogue_value_q;
+    requant_product_d = requant_product_q;
+    requant_negative_d = requant_negative_q;
+    requant_shift_d = requant_shift_q;
+    requant_round_d = requant_round_q;
+    requant_magnitude_d = requant_magnitude_q;
+    requant_shifted_d = requant_shifted_q;
+    requant_quotient_d = requant_quotient_q;
+    requant_guard_d = requant_guard_q;
+    requant_sticky_d = requant_sticky_q;
+    requant_increment_d = requant_increment_q;
+    requant_rounded_magnitude_d = requant_rounded_magnitude_q;
+    requant_narrow_d = requant_narrow_q;
+    result_d = result_q;
+    epilogue_value = '0;
       if (start_output_i) begin
-        accum_q <= 64'sd0;
-        rmw_beat_q <= 64'd0;
+        accum_d = 64'sd0;
+        rmw_beat_d = 64'd0;
       end
 
       if (capture_a_i)
-        a_value_q <= 16'(load_element(
+        a_value_d = 16'(load_element(
           l1_rdata_i, a_byte_offset_i, a_dtype_i
         ));
 
       if (capture_b_i)
-        b_value_q <= 16'(load_element(
+        b_value_d = 16'(load_element(
           l1_rdata_i, b_byte_offset_i, b_dtype_i
         ));
 
       if (mac_accumulate_i)
-        accum_q <= accum_q + {{32{pe_rsp_elements_i[31]}},
+        accum_d = accum_q + {{32{pe_rsp_elements_i[31]}},
                               pe_rsp_elements_i[31:0]};
 
       if (local_psum_use_i)
-        accum_q <= accum_q + {{32{local_psum_read_q[31]}},
+        accum_d = accum_q + {{32{local_psum_read_q[31]}},
                               local_psum_read_q};
 
       if (add_src2_i)
-        accum_q <= accum_q + load_element(
+        accum_d = accum_q + load_element(
           l1_rdata_i, src2_byte_offset_i, NPU_DTYPE_INT32
         );
 
       if (add_bias_i)
-        accum_q <= accum_q + load_element(
+        accum_d = accum_q + load_element(
           l1_rdata_i, bias_byte_offset_i, NPU_DTYPE_INT32
         );
 
       if (capture_requant_i)
-        requant_entry_q <= requant_entry_i;
+        requant_entry_d = requant_entry_i;
 
       if (epilogue_start_i) begin
         epilogue_value = opcode_i == NPU_MATRIX_GEMM_ZERO ?
           64'sd0 : accum_q;
         if (relu_enable_i && epilogue_value < 0)
           epilogue_value = 64'sd0;
-        epilogue_input_q <= epilogue_value;
+        epilogue_input_d = epilogue_value;
         if (requant_enable_i)
-          requant_mul_phase_q <= 1'b0;
+          requant_mul_phase_d = 1'b0;
         else
-          epilogue_value_q <= epilogue_value;
+          epilogue_value_d = epilogue_value;
       end
 
       if (requant_mul_i) begin
         if (!requant_mul_phase_q) begin
-          requant_high_product_q <=
+          requant_high_product_d =
             $signed(epilogue_input_q[63:32]) *
             $signed({1'b0, requant_entry_q[31:0]});
-          requant_low_product_q <=
+          requant_low_product_d =
             $unsigned(epilogue_input_q[31:0]) *
             $unsigned(requant_entry_q[31:0]);
-          requant_mul_phase_q <= 1'b1;
+          requant_mul_phase_d = 1'b1;
         end else begin
-          requant_product_q <= {
+          requant_product_d = {
             {31{requant_product_high[64]}},
             requant_product_high,
             requant_low_product_q[31:0]
           };
-          requant_mul_phase_q <= 1'b0;
+          requant_mul_phase_d = 1'b0;
         end
       end
 
       if (requant_abs_i) begin
-        requant_negative_q <= requant_product_q < 0;
-        requant_shift_q <= $signed(requant_entry_q[39:32]);
-        requant_round_q <= round_mode_i;
-        requant_magnitude_q <= requant_product_q < 0 ?
+        requant_negative_d = requant_product_q < 0;
+        requant_shift_d = $signed(requant_entry_q[39:32]);
+        requant_round_d = round_mode_i;
+        requant_magnitude_d = requant_product_q < 0 ?
           $unsigned(-requant_product_q) : $unsigned(requant_product_q);
       end
 
       if (requant_shift_i) begin
-        if (requant_shift_q < 0) begin
-          shift_amount =
-            -$signed({{24{requant_shift_q[7]}}, requant_shift_q});
-          requant_shifted_q <= requant_product_q <<< shift_amount;
-        end else if (requant_shift_q == 0) begin
-          requant_shifted_q <= requant_product_q;
-        end else begin
-          shift_amount =
-            $signed({{24{requant_shift_q[7]}}, requant_shift_q});
-          requant_quotient_q <= requant_magnitude_q >> shift_amount;
-          requant_remainder_q <=
-            requant_magnitude_q & ((128'd1 << shift_amount) - 128'd1);
-          requant_halfway_q <= 128'd1 << (shift_amount - 1);
+        if (requant_shift_q <= 0)
+          requant_shifted_d = $signed(requant_shift_left_result);
+        else begin
+          requant_quotient_d = requant_shift_jam[129:2];
+          requant_guard_d = requant_shift_jam[1];
+          requant_sticky_d = requant_shift_jam[0];
         end
       end
 
       if (requant_round_i) begin
         case (requant_round_q)
           2'd0:
-            requant_increment_q <=
-              requant_remainder_q > requant_halfway_q ||
-              (requant_remainder_q == requant_halfway_q &&
-               requant_quotient_q[0]);
+            requant_increment_d =
+              requant_guard_q && (requant_sticky_q || requant_quotient_q[0]);
           2'd2:
-            requant_increment_q <=
-              !requant_negative_q && requant_remainder_q != 0;
+            requant_increment_d =
+              !requant_negative_q && (requant_guard_q || requant_sticky_q);
           2'd3:
-            requant_increment_q <=
-              requant_negative_q && requant_remainder_q != 0;
-          default: requant_increment_q <= 1'b0;
+            requant_increment_d =
+              requant_negative_q && (requant_guard_q || requant_sticky_q);
+          default: requant_increment_d = 1'b0;
         endcase
       end
 
       if (requant_increment_i)
-        requant_rounded_magnitude_q <=
+        requant_rounded_magnitude_d =
           requant_quotient_q + {{127{1'b0}}, requant_increment_q};
 
       if (requant_sign_i)
-        requant_shifted_q <= requant_negative_q ?
+        requant_shifted_d = requant_negative_q ?
           -$signed(requant_rounded_magnitude_q) :
           $signed(requant_rounded_magnitude_q);
 
       if (requant_narrow_i) begin
         if (requant_shifted_q[127:64] !=
             {64{requant_shifted_q[63]}})
-          requant_narrow_q <= requant_shifted_q[127] ?
+          requant_narrow_d = requant_shifted_q[127] ?
             64'sh8000_0000_0000_0000 :
             64'sh7fff_ffff_ffff_ffff;
         else
-          requant_narrow_q <= requant_shifted_q[63:0];
+          requant_narrow_d = requant_shifted_q[63:0];
       end
 
       if (requant_zero_point_i)
-        epilogue_value_q <= requant_narrow_q +
+        epilogue_value_d = requant_narrow_q +
           {{32{output_zero_point_i[31]}}, output_zero_point_i};
 
       if (epilogue_clip_i) begin
         if (overflow_mode_i == 8'd2)
-          result_q <= 32'(
+          result_d = 32'(
             wrap_to_dtype(epilogue_value_q[31:0], c_dtype_i)
           );
         else
-          result_q <= 32'(clip_to_dtype(epilogue_value_q, c_dtype_i));
-        rmw_beat_q <= 64'd0;
+          result_d = 32'(clip_to_dtype(epilogue_value_q, c_dtype_i));
+        rmw_beat_d = 64'd0;
       end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      requant_high_product_q <= 65'sd0;
+      requant_low_product_q <= 64'd0;
+      requant_mul_phase_q <= 1'b0;
+    end else begin
+      requant_high_product_q <= requant_high_product_d;
+      requant_low_product_q <= requant_low_product_d;
+      requant_mul_phase_q <= requant_mul_phase_d;
     end
+  end
+
+  always_ff @(posedge clk_i) begin
+      accum_q <= accum_d;
+      rmw_beat_q <= rmw_beat_d;
+      a_value_q <= a_value_d;
+      b_value_q <= b_value_d;
+      requant_entry_q <= requant_entry_d;
+      epilogue_input_q <= epilogue_input_d;
+      epilogue_value_q <= epilogue_value_d;
+      requant_product_q <= requant_product_d;
+      requant_negative_q <= requant_negative_d;
+      requant_shift_q <= requant_shift_d;
+      requant_round_q <= requant_round_d;
+      requant_magnitude_q <= requant_magnitude_d;
+      requant_shifted_q <= requant_shifted_d;
+      requant_quotient_q <= requant_quotient_d;
+      requant_guard_q <= requant_guard_d;
+      requant_sticky_q <= requant_sticky_d;
+      requant_increment_q <= requant_increment_d;
+      requant_rounded_magnitude_q <= requant_rounded_magnitude_d;
+      requant_narrow_q <= requant_narrow_d;
+      result_q <= result_d;
   end
 
 endmodule

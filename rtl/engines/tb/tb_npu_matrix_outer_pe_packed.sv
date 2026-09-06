@@ -33,6 +33,8 @@ module tb_npu_matrix_outer_pe_packed;
     .reset_n(reset_n),
     .accum_clear_i(accum_clear),
     .accum_load_i(accum_load),
+    .accum_control_context_i(1'b0),
+    .accum_read_context_i(1'b0),
     .accum_load_value_i(accum_load_value),
     .output_shift_i(output_shift),
     .output_shift_value_i(output_shift_value),

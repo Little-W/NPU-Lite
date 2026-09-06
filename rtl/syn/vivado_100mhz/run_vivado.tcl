@@ -348,7 +348,7 @@ if {$run_mode eq "post_synth_resume"} {
       [file join $rtl_root memory npu_*.sv]]] {
     lappend rtl_candidates $rtl_file
   }
-  foreach engine_subdir {complex context dma matrix shared_mac vector} {
+  foreach engine_subdir {complex context dma matrix vector} {
     foreach rtl_file [lsort [glob -nocomplain \
         [file join $rtl_root engines $engine_subdir npu_*.sv]]] {
       lappend rtl_candidates $rtl_file

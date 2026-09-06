@@ -26,7 +26,6 @@ sync:
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/dma"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/matrix"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/context"
-	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/shared_mac"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/engines/vector"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/memory"
 	mkdir -p "$(NPU_SYN_DIR)/rtl_snapshot/top"
@@ -38,7 +37,7 @@ sync:
 	done
 	cp -a "$(SOURCE_RTL)"/engines/npu_engine_pkg.sv \
 		"$(NPU_SYN_DIR)/rtl_snapshot/engines/"
-	for group in complex dma matrix context shared_mac vector; do \
+	for group in complex dma matrix context vector; do \
 		cp -a "$(SOURCE_RTL)"/engines/"$$group"/*.sv \
 			"$(NPU_SYN_DIR)/rtl_snapshot/engines/""$$group""/"; \
 	done

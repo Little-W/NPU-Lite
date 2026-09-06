@@ -1,6 +1,7 @@
 module tb_mv_bank_parallel;
   import npu_rtl_pkg::*;
-  logic clk=0, reset_n=0;
+  logic clk, reset_n=0;
+  initial clk=0;
   always #5 clk=!clk;
   logic [1:0] source_valid, source_ready, source_write, source_rsp_valid, source_rsp_ready;
   logic [39:0] source_addr;
@@ -15,19 +16,25 @@ module tb_mv_bank_parallel;
   logic [15:0] req_wstrb;
   logic [5:0] rsp_status;
   logic [31:0] bypass_hits;
-  logic [1:0] output_hazard;
+  logic [1:0] unused_output_hazard;
   logic [1:0] buffered_valid, buffered_ready, buffered_write;
   logic [39:0] buffered_addr;
   logic [127:0] buffered_wdata;
   logic [15:0] buffered_wstrb;
   logic idle;
-  int parallel_count=0;
+  int parallel_count;
+  wire [31:0] unused_vector_count;
+  wire [3:0] unused_bypass_occupancy;
+  wire [1:0] unused_l1_write_pending;
+  wire unused_panel_ready, unused_panel_rsp_valid, unused_panel_write_pending;
+  wire [2047:0] unused_panel_rdata;
+  wire [2:0] unused_panel_status;
   npu_mv_memory_path #(.RESPONSE_TAG_DEPTH(2), .L1_PORTS(2)) path (
     .clk_i(clk), .reset_n(reset_n), .protocol_error_clear_i(1'b0),
     .matrix_req_valid_i(source_valid[0]), .matrix_req_ready_o(source_ready[0]),
     .matrix_req_write_i(source_write[0]), .matrix_req_addr_i(source_addr[19:0]),
     .matrix_req_wdata_i(source_wdata[63:0]), .matrix_req_wstrb_i(source_wstrb[7:0]),
-    .matrix_pending_write_hazard_i(output_hazard[0]),
+    .matrix_pending_write_hazard_i(unused_output_hazard[0]),
     .matrix_rsp_valid_o(source_rsp_valid[0]), .matrix_rsp_ready_i(source_rsp_ready[0]),
     .matrix_rsp_rdata_o(source_rdata[63:0]), .matrix_rsp_status_o(source_status[2:0]),
     .vector_req_valid_i(source_valid[1]), .vector_req_ready_o(source_ready[1]),
@@ -43,7 +50,7 @@ module tb_mv_bank_parallel;
     .external_write_addr_i(20'd0), .external_write_byte_mask_i(8'd0),
     .external_write_hazard_valid_i(1'b0), .external_write_hazard_addr_i(20'd0),
     .external_write_hazard_all_i(1'b0), .bypass_hit_count_o(bypass_hits),
-    .vector_l1_count_o(), .outstanding_o(outstanding), .bypass_occupancy_o(),
+    .vector_l1_count_o(unused_vector_count), .outstanding_o(outstanding), .bypass_occupancy_o(unused_bypass_occupancy),
     .protocol_error_o(protocol_error)
   );
   for(genvar c=0;c<2;c++) begin : g_fifo
@@ -55,7 +62,7 @@ module tb_mv_bank_parallel;
       .m_write_o(buffered_write[c]), .m_addr_o(buffered_addr[c*20+:20]),
       .m_wdata_o(buffered_wdata[c*64+:64]), .m_wstrb_o(buffered_wstrb[c*8+:8]),
       .pending_write_query_valid_i(source_valid[1]),
-      .pending_write_query_addr_i(source_addr[39:20]), .pending_write_hazard_o(output_hazard[c])
+      .pending_write_query_addr_i(source_addr[39:20]), .pending_write_hazard_o(unused_output_hazard[c])
     );
   end
   npu_l1buf #(.CLIENTS(2), .L1_BYTES(4096)) l1 (
@@ -63,18 +70,18 @@ module tb_mv_bank_parallel;
     .req_ready_o(buffered_ready), .req_write_i(buffered_write), .req_addr_i(buffered_addr),
     .req_wdata_i(buffered_wdata), .req_wstrb_i(buffered_wstrb), .rsp_valid_o(rsp_valid),
     .rsp_ready_i(rsp_ready), .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status),
-    .panel_req_valid_i(1'b0), .panel_req_ready_o(), .panel_req_write_i(1'b0),
+    .panel_req_valid_i(1'b0), .panel_req_ready_o(unused_panel_ready), .panel_req_write_i(1'b0),
     .panel_req_dtype_i(NPU_DTYPE_INT8), .panel_req_a_base_i(20'd0),
     .panel_req_b_base_i(20'd0), .panel_req_c_base_i(20'd0), .panel_req_group_i(15'd0),
-    .panel_req_pair_i(3'd0), .panel_req_wdata_i('0), .panel_rsp_valid_o(),
-    .panel_rsp_ready_i(1'b1), .panel_rsp_rdata_o(), .panel_rsp_status_o(), .l1_idle_o(idle)
+    .panel_req_pair_i(3'd0), .panel_req_wdata_i('0), .panel_rsp_valid_o(unused_panel_rsp_valid),
+    .panel_rsp_ready_i(1'b1), .panel_rsp_rdata_o(unused_panel_rdata), .panel_rsp_status_o(unused_panel_status), .write_pending_o(unused_l1_write_pending), .panel_write_pending_o(unused_panel_write_pending), .l1_idle_o(idle)
   );
-  always @(posedge clk) if(reset_n) begin
+  always @(posedge clk or negedge reset_n) if(!reset_n) parallel_count <= 0; else begin
     if(protocol_error) $fatal(1,"memory path protocol error");
-    if(&(buffered_valid & buffered_ready)) parallel_count++;
+    if(&(buffered_valid & buffered_ready)) parallel_count <= parallel_count + 1;
   end
   task automatic send(input int client, input bit write_access,
-                      input int address, input logic [63:0] data);
+                      input logic [19:0] address, input logic [63:0] data);
     @(negedge clk);
     source_valid[client]=1;source_write[client]=write_access;
     source_addr[client*20+:20]=20'(address); source_wdata[client*64+:64]=data;
@@ -88,7 +95,7 @@ module tb_mv_bank_parallel;
       $fatal(1,"response mismatch client=%0d expected=%h actual=%h",client,data,source_rdata[client*64+:64]);
     @(negedge clk);
   endtask
-  task automatic initialize_word(input int address,input logic[63:0] data);
+  task automatic initialize_word(input logic [19:0] address,input logic[63:0] data);
     send(0,1,address,data);response(0,0);
   endtask
   initial begin

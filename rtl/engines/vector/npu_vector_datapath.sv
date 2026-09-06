@@ -37,6 +37,10 @@ module npu_vector_datapath (
   input  logic          src2_nibble_high_i,
   input  logic          dst_nibble_high_i,
   input  logic          int4_capture_low_i,
+  input  logic          fast_src0_capture_valid_i,
+  input  logic [63:0]   fast_src0_capture_data_i,
+  input  logic          fast_src1_capture_valid_i,
+  input  logic [63:0]   fast_src1_capture_data_i,
 
   output logic [7:0]    mask_rsp_byte_o,
   output logic          exec_valid_o,
@@ -159,29 +163,17 @@ module npu_vector_datapath (
 
   function automatic logic [255:0] pack_fast_pe_operand(
     input logic [63:0] beat,
-    input logic [1:0] dtype,
-    input logic [1:0] group
+    input logic [1:0] dtype
   );
     logic [255:0] packed_operand;
     begin
       packed_operand = 256'd0;
-      case (dtype)
-        NPU_DTYPE_INT4: begin
-          if (group == 2'd0)
-            packed_operand[63:0] = beat;
-        end
-        NPU_DTYPE_INT16: begin
-          case (group)
-            2'd0: packed_operand[15:0] = beat[15:0];
-            2'd1: packed_operand[15:0] = beat[31:16];
-            2'd2: packed_operand[15:0] = beat[47:32];
-            default: packed_operand[15:0] = beat[63:48];
-          endcase
-        end
-        NPU_DTYPE_INT8: packed_operand[31:0] =
-          group == 2'd0 ? beat[31:0] : beat[63:32];
-        default: begin end
-      endcase
+      /* The shared sixteen-PE array consumes a complete 64-bit Vector beat
+       * in one request: 16 INT4, 8 INT8, or 4 INT16 elements. */
+      if (dtype == NPU_DTYPE_INT4 ||
+          dtype == NPU_DTYPE_INT8 ||
+          dtype == NPU_DTYPE_INT16)
+        packed_operand[63:0] = beat;
       return packed_operand;
     end
   endfunction
@@ -353,10 +345,10 @@ module npu_vector_datapath (
         pe_req_dtype_a_o = src0_dtype_i;
         pe_req_dtype_b_o = src1_dtype_i;
         pe_req_operand_a_o = pack_fast_pe_operand(
-          fast_src0_beat_q, src0_dtype_i, fast_mul_group_i
+          fast_src0_beat_q, src0_dtype_i
         );
         pe_req_operand_b_o = pack_fast_pe_operand(
-          fast_src1_beat_q, src1_dtype_i, fast_mul_group_i
+          fast_src1_beat_q, src1_dtype_i
         );
       end
       default: begin end
@@ -374,9 +366,9 @@ module npu_vector_datapath (
       pe_rsp_group_enable_i != 4'b0001 ||
       !pe_rsp_pair_valid_i || pe_rsp_error_i ||
       pe_rsp_element_count_i !=
-        (mul_scalar_mode_q ? 5'd1 :
+        (mul_scalar_mode_q ? 5'd4 :
          (src0_dtype_i == NPU_DTYPE_INT4 ? 5'd16 :
-          (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1)));
+          (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd8 : 5'd4)));
     mul_continue_o = mul_scalar_mode_q && mul_scalar_step_q != 2'd2;
     mul_numeric_fault_o = mul_overflow && mul_overflow_mode_q == 2'd1;
     fast_protocol_error_o =
@@ -388,7 +380,7 @@ module npu_vector_datapath (
       !pe_rsp_pair_valid_i || pe_rsp_error_i ||
       pe_rsp_element_count_i !=
         (src0_dtype_i == NPU_DTYPE_INT4 ? 5'd16 :
-         (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1));
+         (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd8 : 5'd4));
 
     case (dst_dtype_i)
       NPU_DTYPE_INT4,
@@ -455,6 +447,10 @@ module npu_vector_datapath (
           default: begin end
         endcase
       end
+      if (fast_src0_capture_valid_i)
+        fast_src0_beat_q <= fast_src0_capture_data_i;
+      if (fast_src1_capture_valid_i)
+        fast_src1_beat_q <= fast_src1_capture_data_i;
       if (exec_pipe_valid)
         result_q <= exec_pipe_result;
       if (int4_capture_low_i)
@@ -483,21 +479,11 @@ module npu_vector_datapath (
           for (integer lane = 0; lane < 16; lane = lane + 1)
             fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
         end else if (src0_dtype_i == NPU_DTYPE_INT8) begin
-          if (fast_mul_group_i == 2'd0) begin
-            for (integer lane = 0; lane < 4; lane = lane + 1)
-              fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
-          end else begin
-            for (integer lane = 0; lane < 4; lane = lane + 1)
-              fast_products_q[lane + 4] <=
-                pe_rsp_elements_i[lane * 32 +: 32];
-          end
+          for (integer lane = 0; lane < 8; lane = lane + 1)
+            fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
         end else begin
-          case (fast_mul_group_i)
-            2'd0: fast_products_q[0] <= pe_rsp_elements_i[31:0];
-            2'd1: fast_products_q[1] <= pe_rsp_elements_i[31:0];
-            2'd2: fast_products_q[2] <= pe_rsp_elements_i[31:0];
-            default: fast_products_q[3] <= pe_rsp_elements_i[31:0];
-          endcase
+          for (integer lane = 0; lane < 4; lane = lane + 1)
+            fast_products_q[lane] <= pe_rsp_elements_i[lane * 32 +: 32];
         end
       end
     end
@@ -505,5 +491,7 @@ module npu_vector_datapath (
 
   assign exec_valid_o = exec_pipe_valid;
   assign exec_fault_o = exec_pipe_fault;
+
+  wire unused_fast_mul_group = ^fast_mul_group_i;
 
 endmodule

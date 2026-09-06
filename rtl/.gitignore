@@ -1,3 +1,5 @@
 /build_npu_rtl_verilator_gen/
+/build/
+/ucli.key
 /build_top_*/
 /engines/build_rtl_engines_fp32/

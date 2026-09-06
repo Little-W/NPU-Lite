@@ -19,11 +19,8 @@ module tb_npu_matrix_stream;
    */
   localparam int unsigned BASE_MUL_ROWS = 16;
   localparam int unsigned BASE_MUL_COLS = 16;
-  localparam int unsigned GROUP_COUNT =
-    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4);
-  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64;
   /* Eight direct-array GEMM tasks and four scalar accumulation tasks. */
-  localparam longint unsigned EXECUTION_WINDOW_LIMIT = 64'd900_000;
+  localparam longint unsigned EXECUTION_WINDOW_LIMIT = 64'd1_010_000;
   localparam int unsigned DIRECT_A_BASE = 'h1000;
   localparam int unsigned DIRECT_B_BASE = 'h2000;
   localparam int unsigned SCALAR_A_BASE = 'h3000;
@@ -63,26 +60,7 @@ module tb_npu_matrix_stream;
   logic matrix_l1_rsp_ready;
   logic [63:0] matrix_l1_rsp_rdata;
   logic [2:0] matrix_l1_rsp_status;
-  logic matrix_pe_req_valid;
-  logic matrix_pe_req_ready;
-  logic [10:0] matrix_pe_req_tag;
-  logic matrix_pe_req_elementwise;
-  logic [1:0] matrix_pe_req_dtype_a;
-  logic [1:0] matrix_pe_req_dtype_b;
-  logic [GROUP_COUNT-1:0] matrix_pe_req_group_enable;
-  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_a;
-  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_b;
-  logic matrix_pe_rsp_valid;
-  logic [11:0] matrix_pe_rsp_tag;
-  logic matrix_pe_rsp_elementwise;
-  logic [1:0] matrix_pe_rsp_dtype_a;
-  logic [1:0] matrix_pe_rsp_dtype_b;
-  logic [GROUP_COUNT-1:0] matrix_pe_rsp_group_enable;
-  logic matrix_pe_rsp_pair_valid;
-  logic matrix_pe_rsp_error;
-  logic [GROUP_OPERAND_W-1:0] matrix_pe_rsp_dot_contributions;
-  logic [4:0] matrix_pe_rsp_element_count;
-  logic [511:0] matrix_pe_rsp_elements;
+  logic matrix_pe_issue;
 
   logic bfm_req_valid;
   logic bfm_req_ready;
@@ -548,28 +526,29 @@ module tb_npu_matrix_stream;
     .desc_i(matrix_task_desc),
     .task_outer_supported_o(matrix_outer_supported),
     .local_psum_valid_o(matrix_local_psum_valid_unused),
-    .pe_req_valid_o(matrix_pe_req_valid),
-    .pe_req_ready_i(matrix_pe_req_ready),
-    .pe_req_local_tag_o(matrix_pe_req_tag),
-    .pe_req_elementwise_o(matrix_pe_req_elementwise),
-    .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
-    .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
-    .pe_req_group_enable_o(matrix_pe_req_group_enable),
-    .pe_req_operand_a_o(matrix_pe_req_operand_a),
-    .pe_req_operand_b_o(matrix_pe_req_operand_b),
-    .pe_rsp_valid_i(matrix_pe_rsp_valid),
-    .pe_rsp_local_tag_i(matrix_pe_rsp_tag[10:0]),
-    .pe_rsp_elementwise_i(matrix_pe_rsp_elementwise),
-    .pe_rsp_dtype_a_i(matrix_pe_rsp_dtype_a),
-    .pe_rsp_dtype_b_i(matrix_pe_rsp_dtype_b),
-    .pe_rsp_group_enable_i(matrix_pe_rsp_group_enable),
-    .pe_rsp_pair_valid_i(matrix_pe_rsp_pair_valid),
-    .pe_rsp_error_i(matrix_pe_rsp_error),
-    .pe_rsp_dot_contributions_i(
-      matrix_pe_rsp_dot_contributions
-    ),
-    .pe_rsp_element_count_i(matrix_pe_rsp_element_count),
-    .pe_rsp_elements_i(matrix_pe_rsp_elements),
+    .matrix_pe_issue_o(matrix_pe_issue),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .shared_pe_req_valid_i(1'b0),
+    .shared_pe_req_ready_o(),
+    .shared_pe_req_local_tag_i(11'd0),
+    .shared_pe_req_elementwise_i(1'b1),
+    .shared_pe_req_dtype_a_i(NPU_DTYPE_INT8),
+    .shared_pe_req_dtype_b_i(NPU_DTYPE_INT8),
+    .shared_pe_req_group_enable_i(4'b0001),
+    .shared_pe_req_operand_a_i(256'd0),
+    .shared_pe_req_operand_b_i(256'd0),
+    .shared_pe_rsp_valid_o(),
+    .shared_pe_rsp_local_tag_o(),
+    .shared_pe_rsp_elementwise_o(),
+    .shared_pe_rsp_dtype_a_o(),
+    .shared_pe_rsp_dtype_b_o(),
+    .shared_pe_rsp_group_enable_o(),
+    .shared_pe_rsp_pair_valid_o(),
+    .shared_pe_rsp_error_o(),
+    .shared_pe_rsp_dot_contributions_o(),
+    .shared_pe_rsp_element_count_o(),
+    .shared_pe_rsp_elements_o(),
+    /* verilator lint_on PINCONNECTEMPTY */
     .done_valid_o(matrix_done_valid),
     .done_ready_i(matrix_done_ready),
     .done_status_o(matrix_done_status),
@@ -599,36 +578,6 @@ module tb_npu_matrix_stream;
     .panel_rsp_ready_o(panel_rsp_ready),
     .panel_rsp_rdata_i(panel_rsp_rdata),
     .panel_rsp_status_i(panel_rsp_status)
-  );
-
-  npu_shared_mac_pe_array #(
-    .BASE_MUL_ROWS(BASE_MUL_ROWS),
-    .BASE_MUL_COLS(BASE_MUL_COLS)
-  ) u_matrix_pe (
-    .clk_i(clk),
-    .reset_n(reset_n),
-    .req_valid_i(matrix_pe_req_valid),
-    .req_ready_o(matrix_pe_req_ready),
-    .req_client_tag_i({1'b0, matrix_pe_req_tag}),
-    .req_elementwise_i(matrix_pe_req_elementwise),
-    .req_dtype_a_i(matrix_pe_req_dtype_a),
-    .req_dtype_b_i(matrix_pe_req_dtype_b),
-    .req_group_enable_i(matrix_pe_req_group_enable),
-    .req_operand_a_i(matrix_pe_req_operand_a),
-    .req_operand_b_i(matrix_pe_req_operand_b),
-    .rsp_valid_o(matrix_pe_rsp_valid),
-    .rsp_client_tag_o(matrix_pe_rsp_tag),
-    .rsp_elementwise_o(matrix_pe_rsp_elementwise),
-    .rsp_dtype_a_o(matrix_pe_rsp_dtype_a),
-    .rsp_dtype_b_o(matrix_pe_rsp_dtype_b),
-    .rsp_group_enable_o(matrix_pe_rsp_group_enable),
-    .rsp_pair_valid_o(matrix_pe_rsp_pair_valid),
-    .rsp_error_o(matrix_pe_rsp_error),
-    .rsp_dot_contributions_o(
-      matrix_pe_rsp_dot_contributions
-    ),
-    .rsp_element_count_o(matrix_pe_rsp_element_count),
-    .rsp_elements_o(matrix_pe_rsp_elements)
   );
 
   /* verilator lint_off PINCONNECTEMPTY */
@@ -831,15 +780,15 @@ module tb_npu_matrix_stream;
 
       if (panel_req_valid && panel_req_ready &&
           matrix_active_command_id_q >= 1 &&
-          matrix_active_command_id_q <= GEMM_TASKS) begin
+          int'(matrix_active_command_id_q) <= GEMM_TASKS) begin
         if (!panel_req_write) begin
-          if (panel_req_group >= (MATRIX_K + 3) / 4)
+          if (int'(panel_req_group) >= (MATRIX_K + 3) / 4)
             $fatal(
               1,
               "Direct panel group=%0d exceeds expected INT8 groups=%0d",
               panel_req_group, (MATRIX_K + 3) / 4
             );
-          if (panel_req_a_base + panel_req_group * 128 + 128 >
+          if (int'(panel_req_a_base) + int'(panel_req_group) * 128 + 128 >
               L1_BYTES)
             $fatal(
               1,
@@ -848,7 +797,7 @@ module tb_npu_matrix_stream;
               panel_req_a_base + panel_req_group * 128,
               panel_req_a_base + panel_req_group * 128 + 127
             );
-          if (panel_req_b_base + panel_req_group * 64 + 64 >
+          if (int'(panel_req_b_base) + int'(panel_req_group) * 64 + 64 >
               L1_BYTES)
             $fatal(
               1,
@@ -857,7 +806,7 @@ module tb_npu_matrix_stream;
               panel_req_b_base + panel_req_group * 64,
               panel_req_b_base + panel_req_group * 64 + 63
             );
-        end else if (panel_req_c_base + panel_req_pair * 128 + 128 >
+        end else if (int'(panel_req_c_base) + int'(panel_req_pair) * 128 + 128 >
                      L1_BYTES) begin
           $fatal(
             1,
@@ -977,7 +926,9 @@ module tb_npu_matrix_stream;
       if (matrix_l1_req_valid && !matrix_l1_req_ready)
         l1_wait_cycles <= l1_wait_cycles + 1;
 
-      if (matrix_pe_req_valid && matrix_pe_req_ready)
+      if (u_matrix.scalar_pe_req_valid &&
+          u_matrix.multi_dtype_outer_array_uop_ready &&
+          u_matrix.active_path_q == 3'd1)
         mac_cycles <= mac_cycles + 1;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
@@ -1071,9 +1022,9 @@ module tb_npu_matrix_stream;
         u_matrix.g_scalar_engine.u_scalar_engine.state_q,
         dispatch_cycle[9],
         done_cycle[8],
-        matrix_pe_req_valid,
-        matrix_pe_req_ready,
-        matrix_pe_rsp_valid,
+        matrix_pe_issue,
+        1'b1,
+        1'b0,
         panel_req_valid,
         panel_req_ready,
         matrix_l1_req_valid,
@@ -1140,13 +1091,15 @@ module tb_npu_matrix_stream;
         64'(ACCUM_TASKS) * 64'(MATRIX_M) * 64'(MATRIX_N) *
         64'(MATRIX_K)
       );
+    /* One logical 16x16 tile is covered by sixteen consecutive 4x4
+     * physical-PE contexts for every packed INT8 K group. */
     if (array_core_cycles !=
-        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4)
+        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4 * 64'd16)
       $fatal(
         1,
         "outer array core cycle count=%0d expected=%0d",
         array_core_cycles,
-        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4
+        64'(GEMM_TASKS) * 64'(MATRIX_K) / 64'd4 * 64'd16
       );
     if (matrix_prefetch_hit_count != TOTAL_TASKS - 1)
       $fatal(

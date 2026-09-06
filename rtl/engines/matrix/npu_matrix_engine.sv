@@ -5,8 +5,7 @@ module npu_matrix_engine #(
   parameter int unsigned BASE_MUL_ROWS = 16,
   parameter int unsigned BASE_MUL_COLS = 16,
   localparam int unsigned GROUP_COUNT =
-    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
-  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64
+    (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4)
 ) (
   input  logic          clk_i,
   input  logic          reset_n,
@@ -18,28 +17,31 @@ module npu_matrix_engine #(
   input  logic [2047:0] desc_i,
   output logic          task_outer_supported_o,
   output logic          local_psum_valid_o,
+  output logic          matrix_pe_issue_o,
 
-  output logic          pe_req_valid_o,
-  input  logic          pe_req_ready_i,
-  output logic [10:0]   pe_req_local_tag_o,
-  output logic          pe_req_elementwise_o,
-  output logic [1:0]    pe_req_dtype_a_o,
-  output logic [1:0]    pe_req_dtype_b_o,
-  output logic [GROUP_COUNT-1:0] pe_req_group_enable_o,
-  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_a_o,
-  output logic [GROUP_OPERAND_W-1:0] pe_req_operand_b_o,
-  input  logic          pe_rsp_valid_i,
-  input  logic [10:0]   pe_rsp_local_tag_i,
-  input  logic          pe_rsp_elementwise_i,
-  input  logic [1:0]    pe_rsp_dtype_a_i,
-  input  logic [1:0]    pe_rsp_dtype_b_i,
-  input  logic [GROUP_COUNT-1:0] pe_rsp_group_enable_i,
-  input  logic          pe_rsp_pair_valid_i,
-  input  logic          pe_rsp_error_i,
-  input  logic [GROUP_OPERAND_W-1:0]
-                       pe_rsp_dot_contributions_i,
-  input  logic [4:0]    pe_rsp_element_count_i,
-  input  logic [511:0]  pe_rsp_elements_i,
+  /* Shared Vector elementwise client.  MUL/FMA reuse the Direct array's
+   * sixteen physical PEs; the Vector engine keeps its lightweight ALU for
+   * add/compare/max/select operations. */
+  input  logic          shared_pe_req_valid_i,
+  output logic          shared_pe_req_ready_o,
+  input  logic [10:0]   shared_pe_req_local_tag_i,
+  input  logic          shared_pe_req_elementwise_i,
+  input  logic [1:0]    shared_pe_req_dtype_a_i,
+  input  logic [1:0]    shared_pe_req_dtype_b_i,
+  input  logic [3:0]    shared_pe_req_group_enable_i,
+  input  logic [255:0]  shared_pe_req_operand_a_i,
+  input  logic [255:0]  shared_pe_req_operand_b_i,
+  output logic          shared_pe_rsp_valid_o,
+  output logic [10:0]   shared_pe_rsp_local_tag_o,
+  output logic          shared_pe_rsp_elementwise_o,
+  output logic [1:0]    shared_pe_rsp_dtype_a_o,
+  output logic [1:0]    shared_pe_rsp_dtype_b_o,
+  output logic [3:0]    shared_pe_rsp_group_enable_o,
+  output logic          shared_pe_rsp_pair_valid_o,
+  output logic          shared_pe_rsp_error_o,
+  output logic [255:0]  shared_pe_rsp_dot_contributions_o,
+  output logic [4:0]    shared_pe_rsp_element_count_o,
+  output logic [511:0]  shared_pe_rsp_elements_o,
 
   output logic          done_valid_o,
   input  logic          done_ready_i,
@@ -139,13 +141,27 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_task_supported;
   logic multi_dtype_outer_direct_array_candidate;
   logic multi_dtype_outer_local_psum_valid;
+  logic multi_dtype_outer_array_issue;
   logic multi_dtype_outer_array_uop_ready;
   logic multi_dtype_outer_array_uop_rsp_valid;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_low;
   logic [16*48-1:0] multi_dtype_outer_array_uop_rsp_high;
   logic [16*32-1:0] scalar_array_uop_row_operands;
   logic [16*32-1:0] scalar_array_uop_col_operands;
+  logic [16*32-1:0] shared_array_uop_row_operands;
+  logic [16*32-1:0] shared_array_uop_col_operands;
   logic [511:0] scalar_array_rsp_elements;
+  logic shared_pe_busy_q;
+  logic [10:0] shared_pe_local_tag_q;
+  logic shared_pe_elementwise_q;
+  logic [1:0] shared_pe_dtype_a_q;
+  logic [1:0] shared_pe_dtype_b_q;
+  logic [3:0] shared_pe_group_enable_q;
+  logic [4:0] shared_pe_element_count_q;
+  logic shared_pe_request_supported;
+  logic shared_pe_accept;
+  logic [4:0] shared_pe_element_count;
+  logic [15:0] shared_pe_lane_mask;
 
   wire scalar_array_narrow_pair =
     (scalar_pe_req_dtype_a == NPU_DTYPE_INT4 ||
@@ -181,35 +197,111 @@ module npu_matrix_engine #(
     scalar_array_rsp_elements = '0;
     scalar_array_rsp_elements[31:0] =
       multi_dtype_outer_array_uop_rsp_low[31:0];
+
+    shared_array_uop_row_operands = '0;
+    shared_array_uop_col_operands = '0;
+    case (shared_pe_req_dtype_a_i)
+      NPU_DTYPE_INT4: begin
+        for (integer lane = 0; lane < 16; lane++) begin
+          shared_array_uop_row_operands[lane*32 +: 4] =
+            shared_pe_req_operand_a_i[lane*4 +: 4];
+          shared_array_uop_col_operands[lane*32 +: 4] =
+            shared_pe_req_operand_b_i[lane*4 +: 4];
+        end
+      end
+      NPU_DTYPE_INT8: begin
+        for (integer lane = 0; lane < 8; lane++) begin
+          shared_array_uop_row_operands[lane*32 +: 8] =
+            shared_pe_req_operand_a_i[lane*8 +: 8];
+          shared_array_uop_col_operands[lane*32 +: 8] =
+            shared_pe_req_operand_b_i[lane*8 +: 8];
+        end
+      end
+      default: begin
+        for (integer lane = 0; lane < 4; lane++) begin
+          shared_array_uop_row_operands[lane*32 +: 16] =
+            shared_pe_req_operand_a_i[lane*16 +: 16];
+          shared_array_uop_col_operands[lane*32 +: 16] =
+            shared_pe_req_operand_b_i[lane*16 +: 16];
+        end
+      end
+    endcase
   end
+
+  always_comb begin
+    case (shared_pe_req_dtype_a_i)
+      NPU_DTYPE_INT4: begin
+        shared_pe_element_count = 5'd16;
+        shared_pe_lane_mask = 16'hffff;
+      end
+      NPU_DTYPE_INT8: begin
+        shared_pe_element_count = 5'd8;
+        shared_pe_lane_mask = 16'h00ff;
+      end
+      NPU_DTYPE_INT16: begin
+        shared_pe_element_count = 5'd4;
+        shared_pe_lane_mask = 16'h000f;
+      end
+      default: begin
+        shared_pe_element_count = 5'd0;
+        shared_pe_lane_mask = 16'h0000;
+      end
+    endcase
+  end
+
+  assign shared_pe_request_supported =
+    shared_pe_req_elementwise_i &&
+    shared_pe_req_dtype_a_i == shared_pe_req_dtype_b_i &&
+    shared_pe_req_group_enable_i == 4'b0001 &&
+    shared_pe_element_count != 5'd0;
 
   wire choose_outer =
     multi_dtype_outer_task_supported &&
     multi_dtype_outer_direct_array_candidate;
-  wire idle_path = active_path_q == PATH_IDLE;
+  wire idle_path = active_path_q == PATH_IDLE && !shared_pe_busy_q;
   wire accept_scalar = idle_path && !choose_outer && SCALAR_ENABLE;
   wire accept_outer = idle_path && choose_outer;
   wire accept_reject = idle_path && !choose_outer && !SCALAR_ENABLE;
   wire task_fire = task_valid_i && task_ready_o;
-  /* Scalar arithmetic responses now come from the unified Direct array.
-   * Keep the retired external Matrix-MAC response port and optional panel
-   * configurations lint-clean while the request port remains observable
-   * for the existing performance counters. */
+  assign shared_pe_req_ready_o =
+    active_path_q == PATH_IDLE && !shared_pe_busy_q &&
+    !task_valid_i && multi_dtype_outer_array_uop_ready;
+  assign shared_pe_accept =
+    shared_pe_req_valid_i && shared_pe_req_ready_o;
+
+  assign shared_pe_rsp_valid_o =
+    shared_pe_busy_q && multi_dtype_outer_array_uop_rsp_valid;
+  assign shared_pe_rsp_local_tag_o = shared_pe_local_tag_q;
+  assign shared_pe_rsp_elementwise_o = shared_pe_elementwise_q;
+  assign shared_pe_rsp_dtype_a_o = shared_pe_dtype_a_q;
+  assign shared_pe_rsp_dtype_b_o = shared_pe_dtype_b_q;
+  assign shared_pe_rsp_group_enable_o = shared_pe_group_enable_q;
+  assign shared_pe_rsp_pair_valid_o = shared_pe_rsp_valid_o;
+  assign shared_pe_rsp_error_o = 1'b0;
+  assign shared_pe_rsp_dot_contributions_o = 256'd0;
+  assign shared_pe_rsp_element_count_o = shared_pe_element_count_q;
+  always_comb begin
+    shared_pe_rsp_elements_o = '0;
+    for (integer lane = 0; lane < 16; lane++)
+      shared_pe_rsp_elements_o[lane*32 +: 32] =
+        multi_dtype_outer_array_uop_rsp_low[lane*48 +: 32];
+  end
+  assign matrix_pe_issue_o =
+    (active_path_q == PATH_OUTER && multi_dtype_outer_array_issue) ||
+    (active_path_q == PATH_SCALAR && scalar_pe_req_valid &&
+     multi_dtype_outer_array_uop_ready);
+
+  /* Keep optional panel configurations lint-clean. */
+  wire unused_scalar_request_fields = ^{
+    scalar_pe_req_elementwise,
+    scalar_pe_req_group_enable,
+    scalar_pe_req_operand_a[255:16],
+    scalar_pe_req_operand_b[255:16]
+  };
   wire unused_outer_panel_inputs = ^{
     LOCAL_PSUM_ENABLE,
     multi_dtype_outer_task_valid,
-    pe_req_ready_i,
-    pe_rsp_valid_i,
-    pe_rsp_local_tag_i,
-    pe_rsp_elementwise_i,
-    pe_rsp_dtype_a_i,
-    pe_rsp_dtype_b_i,
-    pe_rsp_group_enable_i,
-    pe_rsp_pair_valid_i,
-    pe_rsp_error_i,
-    pe_rsp_dot_contributions_i,
-    pe_rsp_element_count_i,
-    pe_rsp_elements_i,
+    unused_scalar_request_fields,
     scalar_array_narrow_pair,
     multi_dtype_outer_array_uop_rsp_low[16*48-1:32],
     multi_dtype_outer_array_uop_rsp_high,
@@ -340,18 +432,38 @@ module npu_matrix_engine #(
           multi_dtype_outer_direct_array_candidate
         ),
         .local_psum_valid_o(multi_dtype_outer_local_psum_valid),
+        .matrix_array_issue_o(multi_dtype_outer_array_issue),
         .array_uop_valid_i(
-          scalar_pe_req_valid && active_path_q == PATH_SCALAR
+          (scalar_pe_req_valid && active_path_q == PATH_SCALAR) ||
+          (shared_pe_req_valid_i && active_path_q == PATH_IDLE &&
+           !shared_pe_busy_q && !task_valid_i &&
+           shared_pe_request_supported)
         ),
         .array_uop_ready_o(multi_dtype_outer_array_uop_ready),
-        .array_uop_mode_i(2'd0),
+        .array_uop_mode_i(
+          active_path_q == PATH_SCALAR ? 2'd0 : 2'd1
+        ),
         .array_uop_start_i(1'b1),
         .array_uop_last_i(1'b1),
-        .array_uop_dtype_i(scalar_array_exec_dtype),
-        .array_uop_row_mask_i(16'h0001),
-        .array_uop_col_mask_i(16'h0001),
-        .array_uop_row_operands_i(scalar_array_uop_row_operands),
-        .array_uop_col_operands_i(scalar_array_uop_col_operands),
+        .array_uop_dtype_i(
+          active_path_q == PATH_SCALAR ? scalar_array_exec_dtype :
+          shared_pe_req_dtype_a_i
+        ),
+        .array_uop_row_mask_i(
+          active_path_q == PATH_SCALAR ? 16'h0001 :
+          shared_pe_lane_mask
+        ),
+        .array_uop_col_mask_i(
+          active_path_q == PATH_SCALAR ? 16'h0001 : 16'hffff
+        ),
+        .array_uop_row_operands_i(
+          active_path_q == PATH_SCALAR ?
+          scalar_array_uop_row_operands : shared_array_uop_row_operands
+        ),
+        .array_uop_col_operands_i(
+          active_path_q == PATH_SCALAR ?
+          scalar_array_uop_col_operands : shared_array_uop_col_operands
+        ),
         .array_uop_result_pair_i(3'd0),
         .array_uop_rsp_valid_o(
           multi_dtype_outer_array_uop_rsp_valid
@@ -424,6 +536,7 @@ module npu_matrix_engine #(
         multi_dtype_outer_task_supported = 1'b0;
         multi_dtype_outer_direct_array_candidate = 1'b0;
         multi_dtype_outer_local_psum_valid = 1'b0;
+        multi_dtype_outer_array_issue = 1'b0;
         multi_dtype_outer_array_uop_ready = 1'b0;
         multi_dtype_outer_array_uop_rsp_valid = 1'b0;
         multi_dtype_outer_array_uop_rsp_low = '0;
@@ -452,15 +565,6 @@ module npu_matrix_engine #(
     panel_req_group_o = '0;
     panel_req_pair_o = '0;
     panel_rsp_ready_o = 1'b0;
-    pe_req_valid_o = 1'b0;
-    pe_req_local_tag_o = 11'd0;
-    pe_req_elementwise_o = 1'b0;
-    pe_req_dtype_a_o = NPU_DTYPE_INT16;
-    pe_req_dtype_b_o = NPU_DTYPE_INT16;
-    pe_req_group_enable_o = '0;
-    pe_req_operand_a_o = '0;
-    pe_req_operand_b_o = '0;
-
     case (active_path_q)
       PATH_SCALAR: begin
         done_valid_o = scalar_done_valid;
@@ -473,15 +577,6 @@ module npu_matrix_engine #(
         l1_req_wdata_o = scalar_l1_req_wdata;
         l1_req_wstrb_o = scalar_l1_req_wstrb;
         l1_rsp_ready_o = scalar_l1_rsp_ready;
-        pe_req_valid_o = scalar_pe_req_valid;
-        pe_req_local_tag_o = scalar_pe_req_local_tag;
-        pe_req_elementwise_o = scalar_pe_req_elementwise;
-        pe_req_dtype_a_o = scalar_pe_req_dtype_a;
-        pe_req_dtype_b_o = scalar_pe_req_dtype_b;
-        pe_req_group_enable_o[3:0] =
-          scalar_pe_req_group_enable;
-        pe_req_operand_a_o[255:0] = scalar_pe_req_operand_a;
-        pe_req_operand_b_o[255:0] = scalar_pe_req_operand_b;
       end
 
       PATH_OUTER: begin
@@ -528,7 +623,25 @@ module npu_matrix_engine #(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       active_path_q <= PATH_IDLE;
+      shared_pe_busy_q <= 1'b0;
+      shared_pe_local_tag_q <= 11'd0;
+      shared_pe_elementwise_q <= 1'b0;
+      shared_pe_dtype_a_q <= NPU_DTYPE_INT16;
+      shared_pe_dtype_b_q <= NPU_DTYPE_INT16;
+      shared_pe_group_enable_q <= 4'd0;
+      shared_pe_element_count_q <= 5'd0;
     end else begin
+      if (shared_pe_accept) begin
+        shared_pe_busy_q <= 1'b1;
+        shared_pe_local_tag_q <= shared_pe_req_local_tag_i;
+        shared_pe_elementwise_q <= shared_pe_req_elementwise_i;
+        shared_pe_dtype_a_q <= shared_pe_req_dtype_a_i;
+        shared_pe_dtype_b_q <= shared_pe_req_dtype_b_i;
+        shared_pe_group_enable_q <= shared_pe_req_group_enable_i;
+        shared_pe_element_count_q <= shared_pe_element_count;
+      end else if (shared_pe_rsp_valid_o) begin
+        shared_pe_busy_q <= 1'b0;
+      end
       if (task_fire) begin
         if (choose_outer)
           active_path_q <= PATH_OUTER;

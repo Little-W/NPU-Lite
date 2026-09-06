@@ -277,3 +277,13 @@ Icarus 对 `always_comb` 中的固定或可变 part-select 会打印 `sorry: con
 最终 OOC 为 18,182 Slice LUT、6,506 FF、2,496 CARRY4、0 BRAM/LUTRAM/DSP，WNS +1.555 ns、TNS 0、WHS +0.086 ns。相对同一拓扑未缓冲的 17,660 LUT/5,222 FF/WNS +1.555 ns，双缓冲增加 522 LUT（2.96%）和 1,284 FF，最差 setup 余量不变；距离 25,000 LUT 计算域预算尚有 6,818 LUT，但该余量还要容纳生产控制、Vector 轻量 ALU、L1 compact panel 和结果写回。本项新增性能隔离能力并增加面积，**不计为面积正向优化**。21 条综合 warning 为 16 条既有 PE product 寄存器 `Synth 8-7137`、4 条固定符号端口裁剪 `Synth 8-7129` 和 1 条并行综合条件提示，无 error/critical warning；OOC DRC 仅有 wrapper 配置电压提示。冻结报告、源码与哈希见 `docs/performance/npu_reconfigurable_array_double_buffer_20260906.json`。
 
 深度 2 只保证已预取窗口不观察 L1 握手，不能修复长期平均带宽不足。如果共 bank 布局持续每两拍才提供一组 A/B，而阵列每拍消耗一组，任何有限缓冲最终都会耗尽；持续峰值仍要求编译器优先错 bank、跨 step 复用 A/B，或让 L1 前端平均每拍提供一组完整逻辑操作数。当前新阵列尚未接管生产 Matrix controller、L1 panel 和 Vector 乘法调度；旧 16×16 Direct 仍是生产路径，因此本提交是可综合的计算边界和集成门槛，不能宣称全核已经切换或达到持续 II=1。
+
+### 2026-09-06：统一计算域接管与退役 RTL 清理
+
+生产 Matrix Direct 已改为在 16 个全吞吐物理 PE 上依次执行一个逻辑 16×16 输出块的 16 个 4×4 context；Matrix Scalar 的非规则任务和 Vector MUL/FMA/DOT 也进入同一个 `npu_reconfigurable_matrix_vector_array`，不再例化第二套乘法阵列。Vector 快速乘法可经 Matrix/Vector 两个逻辑 L1 端口同时读取两个 64-bit 源操作数；底层 16-bank L1 在地址落入不同 bank 时并行接受，落入同一 bank 时串行返回，计算边界的 A/B 深度 2 队列隔离已经预取的数据与 L1 握手抖动。该结构保持 16/4/1 INT4/INT8/INT16 MAC/PE/cycle，未改变 51.2/12.8/3.2 GOPS 的 100 MHz 峰值定义。
+
+随生产层次收口，删除 57 个不可达的 RTL、旧测试和综合探针，并把 2 个旧 Vector 乘法文件改名、移入 `engines/tb` 作为行为参考模型；合计从生产树清除 19,207 行旧实现。清理对象包括旧 multi-dtype Outer 链、旧 Matrix dual-context/PE/L1 router、独立 `shared_mac` 层次、单端口 Matrix/Vector L1 arbiter、未接管生产的 stream P0 和 `rtl/unused`。`npu_matrix_engine` 同时移除已经没有消费者的大宽度外接 PE 接口，只保留 `matrix_pe_issue_o` 性能事件。RTL、SoC、VCS 和综合文件列表均只引用当前生产层次，目录说明同步更新。
+
+本项是功能整合和代码清理，**不计为面积正向优化**，也没有用删除源码行数代替综合网表面积。Verilator 全核 lint 零告警；Matrix、Matrix/Vector 联调、L1 双端口、系统、模块引擎与 Matrix stream 回归通过。Direct 回归覆盖 INT4 K=1/15/16/17/511、INT8 K=5/1024、INT16 K=3/5，长 K=511/1024 的端到端 PE 时间利用率分别为 97.1%/99.6%，有效计算窗口和空间利用率均为 100%。同 bank 的长期平均供数仍受单 bank 单读口限制，不能把双缓冲描述成无限持续的 100% 利用率。
+
+编译器尚未完成对应的调度收口：Direct packer 仍固定按 16×16 tile 生成任务，只支持 INT8/INT16；普通 GEMM 的规划元数据仍写成 `scalar_shared_mac` 和单 PE，Direct 任务元数据仍残留 256 PE/1,024 base multiplier。下一步需要把这些字段替换为 16 个物理 PE、4×4/2×8/1×16 拓扑和 packed INT4 K-group，并根据 M/N 形状选择拓扑、对 A/B 做 bank coloring、跨相邻 N tile 保留 A 或跨 M tile 保留 B。只有编译器输出与系统仿真计数同时证明稳态每拍发射，才能宣称新阵列调度达到 95% 利用率。

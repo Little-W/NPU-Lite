@@ -54,13 +54,20 @@ module npu_matrix_direct_array_controller (
 
   output logic          accum_clear_o,
   output logic          accum_load_valid_o,
+  input  logic          accum_load_ready_i,
   output logic [2:0]    accum_load_pair_o,
   output logic [16*64-1:0] accum_load_data_o,
   output logic          compute_step_o,
+  input  logic          compute_step_ready_i,
+  output logic [3:0]    compute_context_o,
+  output logic          compute_capture_result_o,
   output logic          output_shift_o,
   output logic [2:0]    output_pair_select_o,
+  output logic          output_prepare_o,
+  input  logic          output_prepare_done_i,
   output logic [1:0]    dtype_o,
   output logic          operand_load_valid_o,
+  input  logic          operand_load_ready_i,
   output logic [32*64-1:0] operand_panel_data_o,
   input  logic          compute_pipeline_pending_i,
   input  logic [16*32-1:0] output_low_i,
@@ -93,6 +100,7 @@ module npu_matrix_direct_array_controller (
   logic [14:0] group_count_q;
   logic [14:0] request_group_q;
   logic [14:0] compute_group_q;
+  logic [3:0] spatial_context_q;
   logic [19:0] a_tile_base_q;
   logic [19:0] b_tile_base_q;
   logic [19:0] c_tile_base_q;
@@ -151,6 +159,9 @@ module npu_matrix_direct_array_controller (
   assign accum_load_pair_o = accum_response_count_q[2:0];
   assign accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
   assign compute_step_o = state_q == ST_COMPUTE;
+  assign compute_context_o = spatial_context_q;
+  assign compute_capture_result_o =
+    state_q == ST_COMPUTE && compute_group_q + 1'b1 >= group_count_q;
   /*
    * Output selection is performed at the PE-array result interface.  The
    * accumulator registers are not moved while result pairs are written,
@@ -158,6 +169,7 @@ module npu_matrix_direct_array_controller (
    * to each PE.  Accumulation has already drained in ST_OUT_STORE.
    */
   assign output_shift_o = 1'b0;
+  assign output_prepare_o = state_q == ST_OUT_PREP;
   /* L1 captures panel write data on the request handshake.  Hold the PE
    * selector at the current pair while back-pressured and drive that capture
    * boundary directly, avoiding a duplicate 1024-bit holding register. */
@@ -199,19 +211,11 @@ module npu_matrix_direct_array_controller (
         panel_req_dtype_o = NPU_DTYPE_INT32;
         panel_req_pair_o = accum_request_count_q[2:0];
       end
-      panel_rsp_ready_o = panel_rsp_valid_i;
+      panel_rsp_ready_o = accum_load_ready_i;
     end
 
     if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) begin
-      if (panel_rsp_valid_i) begin
-        /*
-         * A response is always consumed in this clock.  The L1 panel port
-         * may then accept the next request in the same clock, but response
-         * acceptance must not depend on its ready signal: that dependency
-         * would create a ready/valid combinational loop through L1.
-         */
-        panel_rsp_ready_o = 1'b1;
-      end
+      panel_rsp_ready_o = operand_load_ready_i;
       operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o;
     end
 
@@ -242,6 +246,7 @@ module npu_matrix_direct_array_controller (
       group_count_q <= 15'd0;
       request_group_q <= 15'd0;
       compute_group_q <= 15'd0;
+      spatial_context_q <= 4'd0;
       a_tile_base_q <= 20'd0;
       b_tile_base_q <= 20'd0;
       c_tile_base_q <= 20'd0;
@@ -268,6 +273,7 @@ module npu_matrix_direct_array_controller (
               c_tile_base_q <= desc_i[256 +: 20];
               request_group_q <= 15'd0;
               compute_group_q <= 15'd0;
+              spatial_context_q <= 4'd0;
               accum_request_count_q <= 4'd0;
               accum_response_count_q <= 4'd0;
               state_q <= ST_TILE_SETUP;
@@ -276,6 +282,7 @@ module npu_matrix_direct_array_controller (
         end
         ST_TILE_SETUP: begin
           compute_group_q <= 15'd0;
+          spatial_context_q <= 4'd0;
           accum_request_count_q <= 4'd0;
           accum_response_count_q <= 4'd0;
           /* A continuing K block seeds the PE accumulators from the
@@ -323,6 +330,7 @@ module npu_matrix_direct_array_controller (
               fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
               state_q <= ST_DONE;
             end else begin
+              spatial_context_q <= 4'd0;
               state_q <= ST_COMPUTE;
             end
           end
@@ -334,13 +342,15 @@ module npu_matrix_direct_array_controller (
             status_q <= NPU_STATUS_BUS_SLVERR;
             fault_addr_q <= {28'd0, a_tile_base_q[19:0]};
             state_q <= ST_DONE;
-          end else if (compute_group_q + 1'b1 >= group_count_q) begin
-            compute_group_q <= compute_group_q + 1'b1;
-            state_q <= ST_COMPUTE_DRAIN;
-          end else begin
-            compute_group_q <= compute_group_q + 1'b1;
-            if (!(panel_rsp_valid_i && panel_rsp_ready_o))
-              state_q <= ST_PANEL_WAIT;
+          end else if (compute_step_ready_i) begin
+            if (spatial_context_q == 4'd15) begin
+              spatial_context_q <= 4'd0;
+              compute_group_q <= compute_group_q + 1'b1;
+              if (compute_group_q + 1'b1 >= group_count_q)
+                state_q <= ST_COMPUTE_DRAIN;
+            end else begin
+              spatial_context_q <= spatial_context_q + 1'b1;
+            end
           end
         end
         ST_COMPUTE_DRAIN: begin
@@ -350,8 +360,11 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_OUT_PREP: begin
-          output_response_count_q <= 4'd0;
-          state_q <= ST_OUT_STORE;
+          if (output_prepare_done_i) begin
+            output_response_count_q <= 4'd0;
+            output_pair_q <= 3'd0;
+            state_q <= ST_OUT_STORE;
+          end
         end
         ST_OUT_STORE: begin
           if (panel_rsp_valid_i && panel_rsp_ready_o &&

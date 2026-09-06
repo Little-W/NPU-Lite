@@ -23,6 +23,15 @@ module tb_npu_engines;
     logic [CLIENTS*64-1:0] l1_rsp_rdata;
     logic [CLIENTS*3-1:0] l1_rsp_status;
     logic l1_idle;
+    logic unused_panel_req_ready;
+    logic unused_panel_rsp_valid;
+    logic [2047:0] unused_panel_rsp_rdata;
+    logic [2:0] unused_panel_rsp_status;
+    logic unused_fast_pair_req_valid;
+    logic [19:0] unused_fast_pair_src0_addr;
+    logic [19:0] unused_fast_pair_src1_addr;
+    logic unused_fast_pair_src0_rsp_ready;
+    logic unused_fast_pair_src1_rsp_ready;
 
     logic bfm_req_valid;
     logic bfm_req_ready;
@@ -87,26 +96,7 @@ module tb_npu_engines;
     logic matrix_l1_rsp_ready;
     logic [63:0] matrix_l1_rsp_rdata;
     logic [2:0] matrix_l1_rsp_status;
-    logic matrix_pe_req_valid;
-    logic matrix_pe_req_ready;
-    logic [10:0] matrix_pe_req_tag;
-    logic matrix_pe_req_elementwise;
-    logic [1:0] matrix_pe_req_dtype_a;
-    logic [1:0] matrix_pe_req_dtype_b;
-    logic [3:0] matrix_pe_req_group_enable;
-    logic [255:0] matrix_pe_req_operand_a;
-    logic [255:0] matrix_pe_req_operand_b;
-    logic matrix_pe_rsp_valid;
-    logic [10:0] matrix_pe_rsp_tag;
-    logic matrix_pe_rsp_elementwise;
-    logic [1:0] matrix_pe_rsp_dtype_a;
-    logic [1:0] matrix_pe_rsp_dtype_b;
-    logic [3:0] matrix_pe_rsp_group_enable;
-    logic matrix_pe_rsp_pair_valid;
-    logic matrix_pe_rsp_error;
-    logic [255:0] matrix_pe_rsp_dot_contributions;
-    logic [4:0] matrix_pe_rsp_element_count;
-    logic [511:0] matrix_pe_rsp_elements;
+    logic matrix_pe_issue;
 
     logic vector_task_valid;
     logic vector_task_ready;
@@ -147,12 +137,6 @@ module tb_npu_engines;
     logic [255:0] vector_pe_rsp_dot_contributions;
     logic [4:0] vector_pe_rsp_element_count;
     logic [511:0] vector_pe_rsp_elements;
-    logic [31:0] matrix_pe_grant_count;
-    logic [31:0] vector_pe_grant_count;
-    logic [31:0] matrix_pe_wait_count;
-    logic [31:0] vector_pe_wait_count;
-    logic [31:0] pe_conflict_count;
-    logic [31:0] pe_idle_count;
 
     logic complex_task_valid;
     logic complex_task_ready;
@@ -239,14 +223,18 @@ module tb_npu_engines;
     assign unused_shared_pe_status = ^{
         matrix_outer_supported,
         matrix_local_psum_valid,
-        matrix_pe_grant_count,
-        vector_pe_grant_count,
-        matrix_pe_wait_count,
-        vector_pe_wait_count,
-        pe_conflict_count,
-        pe_idle_count
+        matrix_pe_issue
+    };
+    wire unused_new_interface_outputs = ^{
+        unused_panel_req_ready, unused_panel_rsp_valid,
+        unused_panel_rsp_rdata, unused_panel_rsp_status,
+        unused_fast_pair_req_valid, unused_fast_pair_src0_addr,
+        unused_fast_pair_src1_addr, unused_fast_pair_src0_rsp_ready,
+        unused_fast_pair_src1_rsp_ready
     };
 
+    wire [CLIENTS-1:0] unused_l1_write_pending;
+    wire panel_write_pending;
     npu_l1buf #(
         .CLIENTS(CLIENTS),
         .L1_BYTES(1 << 20),
@@ -265,7 +253,7 @@ module tb_npu_engines;
         .rsp_rdata_o(l1_rsp_rdata),
         .rsp_status_o(l1_rsp_status),
         .panel_req_valid_i(1'b0),
-        .panel_req_ready_o(),
+        .panel_req_ready_o(unused_panel_req_ready),
         .panel_req_write_i(1'b0),
         .panel_req_dtype_i('0),
         .panel_req_a_base_i('0),
@@ -274,10 +262,12 @@ module tb_npu_engines;
         .panel_req_group_i('0),
         .panel_req_pair_i('0),
         .panel_req_wdata_i('0),
-        .panel_rsp_valid_o(),
+        .panel_rsp_valid_o(unused_panel_rsp_valid),
         .panel_rsp_ready_i(1'b0),
-        .panel_rsp_rdata_o(),
-        .panel_rsp_status_o(),
+        .panel_rsp_rdata_o(unused_panel_rsp_rdata),
+        .panel_rsp_status_o(unused_panel_rsp_status),
+        .write_pending_o(unused_l1_write_pending),
+        .panel_write_pending_o(panel_write_pending),
         .l1_idle_o(l1_idle)
     );
 
@@ -317,6 +307,9 @@ module tb_npu_engines;
         .mif_rsp_status_i(dma_mif_rsp_status)
     );
 
+    // This bench exercises the ordinary Matrix/PE interface. The direct
+    // panel interface is covered by the dedicated Direct Array tests.
+    wire [1106:0] unused_matrix_panel_outputs;
     npu_matrix_engine #(
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
@@ -330,28 +323,27 @@ module tb_npu_engines;
         .desc_i(matrix_desc),
         .task_outer_supported_o(matrix_outer_supported),
         .local_psum_valid_o(matrix_local_psum_valid),
-        .pe_req_valid_o(matrix_pe_req_valid),
-        .pe_req_ready_i(matrix_pe_req_ready),
-        .pe_req_local_tag_o(matrix_pe_req_tag),
-        .pe_req_elementwise_o(matrix_pe_req_elementwise),
-        .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
-        .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
-        .pe_req_group_enable_o(matrix_pe_req_group_enable),
-        .pe_req_operand_a_o(matrix_pe_req_operand_a),
-        .pe_req_operand_b_o(matrix_pe_req_operand_b),
-        .pe_rsp_valid_i(matrix_pe_rsp_valid),
-        .pe_rsp_local_tag_i(matrix_pe_rsp_tag),
-        .pe_rsp_elementwise_i(matrix_pe_rsp_elementwise),
-        .pe_rsp_dtype_a_i(matrix_pe_rsp_dtype_a),
-        .pe_rsp_dtype_b_i(matrix_pe_rsp_dtype_b),
-        .pe_rsp_group_enable_i(matrix_pe_rsp_group_enable),
-        .pe_rsp_pair_valid_i(matrix_pe_rsp_pair_valid),
-        .pe_rsp_error_i(matrix_pe_rsp_error),
-        .pe_rsp_dot_contributions_i(
-            matrix_pe_rsp_dot_contributions
-        ),
-        .pe_rsp_element_count_i(matrix_pe_rsp_element_count),
-        .pe_rsp_elements_i(matrix_pe_rsp_elements),
+        .matrix_pe_issue_o(matrix_pe_issue),
+        .shared_pe_req_valid_i(vector_pe_req_valid),
+        .shared_pe_req_ready_o(vector_pe_req_ready),
+        .shared_pe_req_local_tag_i(vector_pe_req_tag),
+        .shared_pe_req_elementwise_i(vector_pe_req_elementwise),
+        .shared_pe_req_dtype_a_i(vector_pe_req_dtype_a),
+        .shared_pe_req_dtype_b_i(vector_pe_req_dtype_b),
+        .shared_pe_req_group_enable_i(vector_pe_req_group_enable),
+        .shared_pe_req_operand_a_i(vector_pe_req_operand_a),
+        .shared_pe_req_operand_b_i(vector_pe_req_operand_b),
+        .shared_pe_rsp_valid_o(vector_pe_rsp_valid),
+        .shared_pe_rsp_local_tag_o(vector_pe_rsp_tag),
+        .shared_pe_rsp_elementwise_o(vector_pe_rsp_elementwise),
+        .shared_pe_rsp_dtype_a_o(vector_pe_rsp_dtype_a),
+        .shared_pe_rsp_dtype_b_o(vector_pe_rsp_dtype_b),
+        .shared_pe_rsp_group_enable_o(vector_pe_rsp_group_enable),
+        .shared_pe_rsp_pair_valid_o(vector_pe_rsp_pair_valid),
+        .shared_pe_rsp_error_o(vector_pe_rsp_error),
+        .shared_pe_rsp_dot_contributions_o(vector_pe_rsp_dot_contributions),
+        .shared_pe_rsp_element_count_o(vector_pe_rsp_element_count),
+        .shared_pe_rsp_elements_o(vector_pe_rsp_elements),
         .done_valid_o(matrix_done_valid),
         .done_ready_i(1'b1),
         .done_status_o(matrix_done_status),
@@ -366,10 +358,28 @@ module tb_npu_engines;
         .l1_rsp_valid_i(matrix_l1_rsp_valid),
         .l1_rsp_ready_o(matrix_l1_rsp_ready),
         .l1_rsp_rdata_i(matrix_l1_rsp_rdata),
-        .l1_rsp_status_i(matrix_l1_rsp_status)
+        .l1_rsp_status_i(matrix_l1_rsp_status),
+        .panel_req_valid_o(unused_matrix_panel_outputs[0]),
+        .panel_req_ready_i(1'b0),
+        .panel_req_write_o(unused_matrix_panel_outputs[1]),
+        .panel_req_dtype_o(unused_matrix_panel_outputs[3:2]),
+        .panel_req_a_base_o(unused_matrix_panel_outputs[23:4]),
+        .panel_req_b_base_o(unused_matrix_panel_outputs[43:24]),
+        .panel_req_c_base_o(unused_matrix_panel_outputs[63:44]),
+        .panel_req_group_o(unused_matrix_panel_outputs[78:64]),
+        .panel_req_pair_o(unused_matrix_panel_outputs[81:79]),
+        .panel_req_wdata_o(unused_matrix_panel_outputs[1105:82]),
+        .panel_rsp_valid_i(1'b0),
+        .panel_rsp_ready_o(unused_matrix_panel_outputs[1106]),
+        .panel_rsp_rdata_i(2048'd0),
+        .panel_rsp_status_i(3'd0)
     );
 
-    npu_vector_engine u_vector (
+    npu_vector_engine #(
+        /* This legacy isolated-engine bench has one Vector L1 client.  The
+         * production two-port fast path is covered by the MV-engine bench. */
+        .FAST_MUL_ENABLE(1'b0)
+    ) u_vector (
         .clk_i,
         .reset_n,
         .task_valid_i(vector_task_valid),
@@ -392,6 +402,18 @@ module tb_npu_engines;
         .l1_rsp_ready_o(vector_l1_rsp_ready),
         .l1_rsp_rdata_i(vector_l1_rsp_rdata),
         .l1_rsp_status_i(vector_l1_rsp_status),
+        .fast_pair_req_valid_o(unused_fast_pair_req_valid),
+        .fast_pair_req_ready_i(1'b0),
+        .fast_pair_src0_addr_o(unused_fast_pair_src0_addr),
+        .fast_pair_src1_addr_o(unused_fast_pair_src1_addr),
+        .fast_pair_src0_rsp_valid_i(1'b0),
+        .fast_pair_src0_rsp_ready_o(unused_fast_pair_src0_rsp_ready),
+        .fast_pair_src0_rsp_rdata_i(64'd0),
+        .fast_pair_src0_rsp_status_i(3'd0),
+        .fast_pair_src1_rsp_valid_i(1'b0),
+        .fast_pair_src1_rsp_ready_o(unused_fast_pair_src1_rsp_ready),
+        .fast_pair_src1_rsp_rdata_i(64'd0),
+        .fast_pair_src1_rsp_status_i(3'd0),
         .pe_req_valid_o(vector_pe_req_valid),
         .pe_req_ready_i(vector_pe_req_ready),
         .pe_req_local_tag_o(vector_pe_req_tag),
@@ -416,65 +438,13 @@ module tb_npu_engines;
         .pe_rsp_elements_i(vector_pe_rsp_elements)
     );
 
-    npu_mv_shared_mac #(
-        .BASE_MUL_ROWS(BASE_MUL_ROWS),
-        .BASE_MUL_COLS(BASE_MUL_COLS)
-    ) u_shared_mac (
-        .clk_i,
-        .reset_n,
-        .matrix_req_valid_i(matrix_pe_req_valid),
-        .matrix_req_ready_o(matrix_pe_req_ready),
-        .matrix_req_tag_i(matrix_pe_req_tag),
-        .matrix_req_elementwise_i(matrix_pe_req_elementwise),
-        .matrix_req_dtype_a_i(matrix_pe_req_dtype_a),
-        .matrix_req_dtype_b_i(matrix_pe_req_dtype_b),
-        .matrix_req_group_enable_i(matrix_pe_req_group_enable),
-        .matrix_req_operand_a_i(matrix_pe_req_operand_a),
-        .matrix_req_operand_b_i(matrix_pe_req_operand_b),
-        .matrix_rsp_valid_o(matrix_pe_rsp_valid),
-        .matrix_rsp_tag_o(matrix_pe_rsp_tag),
-        .matrix_rsp_elementwise_o(matrix_pe_rsp_elementwise),
-        .matrix_rsp_dtype_a_o(matrix_pe_rsp_dtype_a),
-        .matrix_rsp_dtype_b_o(matrix_pe_rsp_dtype_b),
-        .matrix_rsp_group_enable_o(matrix_pe_rsp_group_enable),
-        .matrix_rsp_pair_valid_o(matrix_pe_rsp_pair_valid),
-        .matrix_rsp_error_o(matrix_pe_rsp_error),
-        .matrix_rsp_dot_contributions_o(
-            matrix_pe_rsp_dot_contributions
-        ),
-        .matrix_rsp_element_count_o(matrix_pe_rsp_element_count),
-        .matrix_rsp_elements_o(matrix_pe_rsp_elements),
-        .vector_req_valid_i(vector_pe_req_valid),
-        .vector_req_ready_o(vector_pe_req_ready),
-        .vector_req_tag_i(vector_pe_req_tag),
-        .vector_req_elementwise_i(vector_pe_req_elementwise),
-        .vector_req_dtype_a_i(vector_pe_req_dtype_a),
-        .vector_req_dtype_b_i(vector_pe_req_dtype_b),
-        .vector_req_group_enable_i(vector_pe_req_group_enable),
-        .vector_req_operand_a_i(vector_pe_req_operand_a),
-        .vector_req_operand_b_i(vector_pe_req_operand_b),
-        .vector_rsp_valid_o(vector_pe_rsp_valid),
-        .vector_rsp_tag_o(vector_pe_rsp_tag),
-        .vector_rsp_elementwise_o(vector_pe_rsp_elementwise),
-        .vector_rsp_dtype_a_o(vector_pe_rsp_dtype_a),
-        .vector_rsp_dtype_b_o(vector_pe_rsp_dtype_b),
-        .vector_rsp_group_enable_o(vector_pe_rsp_group_enable),
-        .vector_rsp_pair_valid_o(vector_pe_rsp_pair_valid),
-        .vector_rsp_error_o(vector_pe_rsp_error),
-        .vector_rsp_dot_contributions_o(
-            vector_pe_rsp_dot_contributions
-        ),
-        .vector_rsp_element_count_o(vector_pe_rsp_element_count),
-        .vector_rsp_elements_o(vector_pe_rsp_elements),
-        .matrix_grant_count_o(matrix_pe_grant_count),
-        .vector_grant_count_o(vector_pe_grant_count),
-        .matrix_wait_cycle_count_o(matrix_pe_wait_count),
-        .vector_wait_cycle_count_o(vector_pe_wait_count),
-        .request_conflict_cycle_count_o(pe_conflict_count),
-        .pe_idle_cycle_count_o(pe_idle_count)
-    );
-
-    npu_complex_engine u_complex (
+    wire unused_complex_write_intent;
+  wire [19:0] unused_complex_write_intent_addr;
+  npu_complex_engine u_complex (
+    .write_intent_o(unused_complex_write_intent),
+    .write_intent_addr_o(unused_complex_write_intent_addr),
+        .external_write_hazard_i((|unused_l1_write_pending[3:0]) || unused_l1_write_pending[5] || panel_write_pending
+            || (|(l1_req_valid[3:0] & l1_req_write[3:0]))),
         .clk_i,
         .reset_n,
         .task_valid_i(complex_task_valid),

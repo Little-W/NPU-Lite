@@ -73,6 +73,7 @@ module tb_npu_matrix_direct_array_engine;
   logic [32*64+3-1:0] panel_rsp_payload_q;
   integer panel_req_backpressure_cycles;
   integer cycle_count;
+  logic matrix_array_issue;
 
   wire [1104:0] panel_req_payload = {
     panel_req_write,
@@ -89,7 +90,10 @@ module tb_npu_matrix_direct_array_engine;
     panel_rsp_rdata
   };
 
-  wire unused_task_outputs = ^{task_ready, local_psum_valid};
+  wire unused_task_outputs = ^{
+    task_ready, local_psum_valid, matrix_array_issue,
+    array_uop_rsp_high[16*48-1:3*48]
+  };
 
   npu_matrix_direct_array_engine dut (
     .clk_i(clk),
@@ -102,6 +106,7 @@ module tb_npu_matrix_direct_array_engine;
     .task_supported_o(task_supported),
     .direct_array_candidate_o(direct_array_candidate),
     .local_psum_valid_o(local_psum_valid),
+    .matrix_array_issue_o(matrix_array_issue),
     .array_uop_valid_i(array_uop_valid),
     .array_uop_ready_o(array_uop_ready),
     .array_uop_mode_i(array_uop_mode),
@@ -191,7 +196,7 @@ module tb_npu_matrix_direct_array_engine;
     end
   endfunction
 
-  function automatic logic [19:0] panel_lane_address(input integer lane);
+  function automatic integer unsigned panel_lane_address(input integer lane);
     logic [20:0] address;
     begin
       if (panel_req_write || panel_req_dtype == NPU_DTYPE_INT32) begin
@@ -207,7 +212,7 @@ module tb_npu_matrix_direct_array_engine;
              (panel_req_dtype == NPU_DTYPE_INT8 ? 6 : 5))) +
           21'((lane - 16) << 3);
       end
-      panel_lane_address = address[19:0];
+      panel_lane_address = 32'(address);
     end
   endfunction
 
@@ -342,9 +347,11 @@ module tb_npu_matrix_direct_array_engine;
   task automatic write_int4(
     input integer address,
     input integer k,
-    input logic signed [15:0] value
+    input logic signed [3:0] value
   );
     begin
+      if (address < 0 || address >= MEM_BYTES)
+        $fatal(1, "INT4 test write address out of range: %0d", address);
       if ((k & 1) == 0)
         l1.mem[address][3:0] = value[3:0];
       else
@@ -391,12 +398,10 @@ module tb_npu_matrix_direct_array_engine;
     longint signed expected;
     integer timeout;
     integer compute_cycles;
-    integer element_bytes;
     integer a_tile_stride;
     integer b_tile_stride;
     integer expected_groups;
     begin
-      element_bytes = dtype == npu_engine_pkg::NPU_DTYPE_INT16 ? 2 : 1;
       if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
         a_tile_stride = ((k_size + 15) / 16) * 128;
         b_tile_stride = ((k_size + 15) / 16) * 128;
@@ -417,7 +422,7 @@ module tb_npu_matrix_direct_array_engine;
           if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
             address = A_BASE + (row / 16) * a_tile_stride +
               (k / 16) * 128 + (row % 16) * 8 + (k % 16) / 2;
-            write_int4(address, k, 16'(a_value(dtype, row, k)));
+            write_int4(address, k, 4'(a_value(dtype, row, k)));
           end else begin
             address = A_BASE + (row / 16) * a_tile_stride +
               (dtype == npu_engine_pkg::NPU_DTYPE_INT8
@@ -431,7 +436,7 @@ module tb_npu_matrix_direct_array_engine;
           if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
             address = B_BASE + (col / 16) * b_tile_stride +
               (k / 16) * 128 + (col % 16) * 8 + (k % 16) / 2;
-            write_int4(address, k, 16'(b_value(dtype, k, col)));
+            write_int4(address, k, 4'(b_value(dtype, k, col)));
           end else begin
             address = B_BASE + (col / 16) * b_tile_stride +
               (dtype == npu_engine_pkg::NPU_DTYPE_INT8
@@ -440,7 +445,7 @@ module tb_npu_matrix_direct_array_engine;
             write_value(address, dtype, 16'(b_value(dtype, k, col)));
           end
         end
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && (k_size & 1)) begin
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && k_size[0]) begin
         for (integer row = 0; row < m_size; row++) begin
           address = A_BASE + (row / 16) * a_tile_stride +
             ((k_size - 1) / 16) * 128 + (row % 16) * 8 +
@@ -522,12 +527,24 @@ module tb_npu_matrix_direct_array_engine;
                done_fault_addr);
       if (done_progress != m_size * n_size)
         $fatal(1, "%s progress=%0d", label, done_progress);
-      if (compute_cycles != expected_groups)
-        $fatal(1, "%s compute groups=%0d expected=%0d",
-               label, compute_cycles, expected_groups);
+      if (compute_cycles != expected_groups * 16)
+        $fatal(1, "%s physical PE steps=%0d expected=%0d",
+               label, compute_cycles, expected_groups * 16);
+      if (dut.u_datapath.active_step_cycles_o != expected_groups * 16)
+        $fatal(1, "%s accepted PE steps=%0d expected=%0d",
+               label, dut.u_datapath.active_step_cycles_o,
+               expected_groups * 16);
+      if (dut.u_datapath.compute_window_cycles_o !=
+          dut.u_datapath.active_step_cycles_o)
+        $fatal(1, "%s PE compute window stalled active=%0d window=%0d",
+               label, dut.u_datapath.active_step_cycles_o,
+               dut.u_datapath.compute_window_cycles_o);
+      if (dut.u_datapath.active_pe_slots_o !=
+          dut.u_datapath.available_pe_slots_o)
+        $fatal(1, "%s PE spatial slots were not fully occupied", label);
       for (integer row = 0; row < m_size; row++)
         for (integer col = 0; col < n_size; col++) begin
-          expected = c_seed;
+          expected = 64'(c_seed);
           for (integer k = 0; k < k_size; k++)
             expected += a_value(dtype, row, k) * b_value(dtype, k, col);
           if (expected > 64'sd2147483647)
@@ -538,11 +555,11 @@ module tb_npu_matrix_direct_array_engine;
             ((row / 16) * (n_size / 16) + (col / 16)) * 1024 +
             ((col % 16) / 2) * 16 * 8 + (row % 16) * 8 +
             ((col % 2) * 4);
-          if (read_s32(address) != expected)
+          if (read_s32(address) != $signed(expected[31:0]))
             $fatal(1, "%s row=%0d col=%0d got=%0d expected=%0d",
                    label, row, col, read_s32(address), expected);
         end
-      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_space_x1000=1000",
+      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
                label, m_size, n_size, k_size, timeout, compute_cycles,
                (compute_cycles * 1000) / timeout);
       @(negedge clk);
@@ -603,10 +620,10 @@ module tb_npu_matrix_direct_array_engine;
       end
       if (!array_uop_rsp_valid)
         $fatal(1, "array micro-op response timeout");
-      if (cycle_count - accept_cycle != 2)
+      if (cycle_count - accept_cycle != 5)
         $fatal(
           1,
-          "array micro-op latency=%0d expected 2 cycles",
+          "array micro-op latency=%0d expected 5 cycles",
           cycle_count - accept_cycle
         );
     end
@@ -741,7 +758,9 @@ module tb_npu_matrix_direct_array_engine;
     $finish;
   end
 
-  always @(posedge clk)
-    if (reset_n)
+  always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n)
+      cycle_count <= 0;
+    else
       cycle_count <= cycle_count + 1;
 endmodule

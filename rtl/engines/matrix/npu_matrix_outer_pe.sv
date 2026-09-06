@@ -1,10 +1,15 @@
 module npu_matrix_outer_pe #(
-  parameter bit PIPELINED_PRODUCT = 1'b0
+  parameter bit PIPELINED_PRODUCT = 1'b0,
+  parameter int unsigned ACCUM_CONTEXTS = 1,
+  localparam int unsigned ACCUM_CONTEXT_W =
+    (ACCUM_CONTEXTS <= 1) ? 1 : $clog2(ACCUM_CONTEXTS)
 ) (
   input  logic         clk_i,
   input  logic         reset_n,
   input  logic         accum_clear_i,
   input  logic         accum_load_i,
+  input  logic [ACCUM_CONTEXT_W-1:0] accum_control_context_i,
+  input  logic [ACCUM_CONTEXT_W-1:0] accum_read_context_i,
   input  logic signed [47:0] accum_load_value_i,
   input  logic         output_shift_i,
   input  logic signed [47:0] output_shift_value_i,
@@ -36,6 +41,7 @@ module npu_matrix_outer_pe #(
   logic [7:0] product_q [0:15];
   logic [7:0] active_product [0:15];
   logic [1:0] product_dtype_q;
+  logic [ACCUM_CONTEXT_W-1:0] product_context_q;
   logic [1:0] product_tree_dtype;
   logic product_valid_q;
 
@@ -46,12 +52,16 @@ module npu_matrix_outer_pe #(
   logic signed [33:0] int16_product_comb;
   logic [63:0] contribution_comb;
 
-  logic [63:0] lane_accum_q;
+  logic [63:0] lane_accum_q [0:ACCUM_CONTEXTS-1];
+  logic signed [47:0] seed_q [0:ACCUM_CONTEXTS-1];
+  logic [63:0] active_lane_accum;
+  logic [63:0] read_lane_accum;
+  logic signed [47:0] read_seed;
   logic [63:0] lane_accum_sum;
   logic [63:0] active_contribution;
   logic [1:0] active_dtype;
   logic accumulation_step;
-  logic signed [47:0] seed_q;
+  logic [ACCUM_CONTEXT_W-1:0] active_context;
 
   logic signed [16:0] int4_pair01;
   logic signed [16:0] int4_pair23;
@@ -242,17 +252,25 @@ module npu_matrix_outer_pe #(
     if (PIPELINED_PRODUCT) begin
       active_contribution = contribution_comb;
       active_dtype = product_dtype_q;
+      active_context = product_context_q;
       accumulation_step = product_valid_q;
     end else begin
       active_contribution = contribution_comb;
       active_dtype = dtype_i;
+      active_context = accum_control_context_i;
       accumulation_step = step_valid_i;
     end
   end
 
+  always @* begin
+    active_lane_accum = lane_accum_q[active_context];
+    read_lane_accum = lane_accum_q[accum_read_context_i];
+    read_seed = seed_q[accum_read_context_i];
+  end
+
   npu_matrix_segmented_adder64 u_accum_adder (
     .dtype_i(active_dtype),
-    .a_i(lane_accum_q),
+    .a_i(active_lane_accum),
     .b_i(active_contribution),
     .sum_o(lane_accum_sum)
   );
@@ -262,28 +280,28 @@ module npu_matrix_outer_pe #(
    * not consume or overflow an INT4 signed16 lane. */
   always @* begin
     int4_pair01 =
-      $signed({lane_accum_q[15], lane_accum_q[15:0]}) +
-      $signed({lane_accum_q[31], lane_accum_q[31:16]});
+      $signed({read_lane_accum[15], read_lane_accum[15:0]}) +
+      $signed({read_lane_accum[31], read_lane_accum[31:16]});
     int4_pair23 =
-      $signed({lane_accum_q[47], lane_accum_q[47:32]}) +
-      $signed({lane_accum_q[63], lane_accum_q[63:48]});
+      $signed({read_lane_accum[47], read_lane_accum[47:32]}) +
+      $signed({read_lane_accum[63], read_lane_accum[63:48]});
     int4_total =
       $signed({int4_pair01[16], int4_pair01}) +
       $signed({int4_pair23[16], int4_pair23});
     int8_total =
-      $signed({lane_accum_q[31], lane_accum_q[31:0]}) +
-      $signed({lane_accum_q[63], lane_accum_q[63:32]});
+      $signed({read_lane_accum[31], read_lane_accum[31:0]}) +
+      $signed({read_lane_accum[63], read_lane_accum[63:32]});
 
-    normalized_value = seed_q;
+    normalized_value = read_seed;
     case (dtype_i)
       NPU_DTYPE_INT4:
-        normalized_value = seed_q +
+        normalized_value = read_seed +
           {{30{int4_total[17]}}, int4_total};
       NPU_DTYPE_INT8:
-        normalized_value = seed_q +
+        normalized_value = read_seed +
           {{15{int8_total[32]}}, int8_total};
       default:
-        normalized_value = seed_q + lane_accum_q[47:0];
+        normalized_value = read_seed + read_lane_accum[47:0];
     endcase
 
     accum_o = normalized_value[47:0];
@@ -293,21 +311,26 @@ module npu_matrix_outer_pe #(
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      lane_accum_q <= 64'd0;
-      seed_q <= 48'sd0;
+      for (integer ctx = 0; ctx < ACCUM_CONTEXTS; ctx++) begin
+        lane_accum_q[ctx] <= 64'd0;
+        seed_q[ctx] <= 48'sd0;
+      end
       product_dtype_q <= NPU_DTYPE_INT8;
+      product_context_q <= '0;
       product_valid_q <= 1'b0;
     end else if (accum_clear_i) begin
-      lane_accum_q <= 64'd0;
-      seed_q <= 48'sd0;
+      for (integer ctx = 0; ctx < ACCUM_CONTEXTS; ctx++) begin
+        lane_accum_q[ctx] <= 64'd0;
+        seed_q[ctx] <= 48'sd0;
+      end
       product_valid_q <= 1'b0;
     end else if (accum_load_i) begin
-      lane_accum_q <= 64'd0;
-      seed_q <= accum_load_value_i;
+      lane_accum_q[accum_control_context_i] <= 64'd0;
+      seed_q[accum_control_context_i] <= accum_load_value_i;
       product_valid_q <= 1'b0;
     end else if (output_shift_i) begin
-      lane_accum_q <= 64'd0;
-      seed_q <= output_shift_value_i;
+      lane_accum_q[accum_control_context_i] <= 64'd0;
+      seed_q[accum_control_context_i] <= output_shift_value_i;
       product_valid_q <= 1'b0;
     end else begin
       if (PIPELINED_PRODUCT) begin
@@ -316,13 +339,14 @@ module npu_matrix_outer_pe #(
           for (integer index = 0; index < 16; index++)
             product_q[index] <= product_comb[index];
           product_dtype_q <= dtype_i;
+          product_context_q <= accum_control_context_i;
         end
       end else begin
         product_valid_q <= 1'b0;
       end
 
       if (accumulation_step)
-        lane_accum_q <= lane_accum_sum;
+        lane_accum_q[active_context] <= lane_accum_sum;
     end
   end
 

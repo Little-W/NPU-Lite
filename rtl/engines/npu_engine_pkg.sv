@@ -251,8 +251,8 @@ package npu_engine_pkg;
    * arithmetic is integer/bit based and therefore synthesizable.  Normal
    * finite values use round-to-nearest-even after every operation.  Subnormal
    * results are flushed to signed zero; NaN inputs produce a canonical quiet
-   * NaN.  The separate npu_complex_math_core module is the intended FP IP
-   * replacement point for a production implementation.
+   * NaN.  The sequential Complex datapath is the FP IP replacement point for
+   * a production implementation.
    */
   function automatic logic fp32_is_nan(input logic [31:0] bits);
     logic unused_sign;

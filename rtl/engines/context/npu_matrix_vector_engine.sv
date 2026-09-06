@@ -7,7 +7,6 @@ module npu_matrix_vector_engine #(
   parameter int unsigned BASE_MUL_COLS = 16,
   localparam int unsigned GROUP_COUNT =
     (BASE_MUL_ROWS / 4) * (BASE_MUL_COLS / 4),
-  localparam int unsigned GROUP_OPERAND_W = GROUP_COUNT * 64,
   localparam int unsigned TAG_COUNT_W =
     (RESPONSE_TAG_DEPTH <= 1) ? 1 :
     $clog2(L1_PORTS * RESPONSE_TAG_DEPTH + 1),
@@ -110,15 +109,41 @@ module npu_matrix_vector_engine #(
   logic vector_l1_rsp_ready;
   logic [63:0] vector_l1_rsp_rdata;
   logic [2:0] vector_l1_rsp_status;
+  logic vector_fast_pair_req_valid;
+  logic vector_fast_pair_req_ready;
+  logic [19:0] vector_fast_pair_src0_addr;
+  logic [19:0] vector_fast_pair_src1_addr;
+  logic vector_fast_pair_src0_rsp_valid;
+  logic vector_fast_pair_src0_rsp_ready;
+  logic [63:0] vector_fast_pair_src0_rsp_rdata;
+  logic [2:0] vector_fast_pair_src0_rsp_status;
+  logic vector_fast_pair_src1_rsp_valid;
+  logic vector_fast_pair_src1_rsp_ready;
+  logic [63:0] vector_fast_pair_src1_rsp_rdata;
+  logic [2:0] vector_fast_pair_src1_rsp_status;
 
-  logic matrix_pe_req_valid;
-  logic [10:0] matrix_pe_req_tag;
-  logic matrix_pe_req_elementwise;
-  logic [1:0] matrix_pe_req_dtype_a;
-  logic [1:0] matrix_pe_req_dtype_b;
-  logic [GROUP_COUNT-1:0] matrix_pe_req_group_enable;
-  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_a;
-  logic [GROUP_OPERAND_W-1:0] matrix_pe_req_operand_b;
+  logic matrix_engine_task_valid;
+  logic matrix_engine_task_ready;
+  logic vector_engine_task_valid;
+  logic vector_engine_task_ready;
+  logic matrix_task_inflight_q;
+
+  logic memory_matrix_rsp_valid;
+  logic memory_matrix_rsp_ready;
+  logic [63:0] memory_matrix_rsp_rdata;
+  logic [2:0] memory_matrix_rsp_status;
+  logic memory_vector_rsp_valid;
+  logic memory_vector_rsp_ready;
+  logic [63:0] memory_vector_rsp_rdata;
+  logic [2:0] memory_vector_rsp_status;
+  logic vector_pair_outstanding_q;
+  logic vector_pair_src0_done_q;
+  logic vector_pair_src1_done_q;
+  logic vector_pair_issue;
+  logic vector_pair_src0_accept;
+  logic vector_pair_src1_accept;
+
+  logic matrix_pe_issue;
 
   logic vector_pe_req_valid;
   logic vector_pe_req_ready;
@@ -167,6 +192,14 @@ module npu_matrix_vector_engine #(
   end
 
   assign matrix_done_command_id_o = matrix_active_command_id_q;
+  assign matrix_engine_task_valid =
+    matrix_task_valid_i && !vector_pair_outstanding_q &&
+    !vector_fast_pair_req_valid;
+  assign vector_engine_task_valid = vector_task_valid_i;
+  assign matrix_task_ready_o =
+    !vector_pair_outstanding_q && !vector_fast_pair_req_valid &&
+    matrix_engine_task_ready;
+  assign vector_task_ready_o = vector_engine_task_ready;
 
   npu_matrix_engine #(
     .OUTER_ENABLE(1'b1),
@@ -175,33 +208,36 @@ module npu_matrix_vector_engine #(
   ) u_matrix_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(matrix_task_valid_i),
-    .task_ready_o(matrix_task_ready_o),
+    .task_valid_i(matrix_engine_task_valid),
+    .task_ready_o(matrix_engine_task_ready),
     .opcode_i(matrix_opcode_i),
     .command_id_i(matrix_command_id_i),
     .desc_i(matrix_desc_i),
     .task_outer_supported_o(matrix_task_outer_supported),
     .local_psum_valid_o(matrix_local_psum_valid),
-    .pe_req_valid_o(matrix_pe_req_valid),
-    .pe_req_ready_i(1'b1),
-    .pe_req_local_tag_o(matrix_pe_req_tag),
-    .pe_req_elementwise_o(matrix_pe_req_elementwise),
-    .pe_req_dtype_a_o(matrix_pe_req_dtype_a),
-    .pe_req_dtype_b_o(matrix_pe_req_dtype_b),
-    .pe_req_group_enable_o(matrix_pe_req_group_enable),
-    .pe_req_operand_a_o(matrix_pe_req_operand_a),
-    .pe_req_operand_b_o(matrix_pe_req_operand_b),
-    .pe_rsp_valid_i(1'b0),
-    .pe_rsp_local_tag_i(11'd0),
-    .pe_rsp_elementwise_i(1'b0),
-    .pe_rsp_dtype_a_i(2'd0),
-    .pe_rsp_dtype_b_i(2'd0),
-    .pe_rsp_group_enable_i('0),
-    .pe_rsp_pair_valid_i(1'b0),
-    .pe_rsp_error_i(1'b0),
-    .pe_rsp_dot_contributions_i('0),
-    .pe_rsp_element_count_i(5'd0),
-    .pe_rsp_elements_i('0),
+    .matrix_pe_issue_o(matrix_pe_issue),
+    .shared_pe_req_valid_i(vector_pe_req_valid),
+    .shared_pe_req_ready_o(vector_pe_req_ready),
+    .shared_pe_req_local_tag_i(vector_pe_req_tag),
+    .shared_pe_req_elementwise_i(vector_pe_req_elementwise),
+    .shared_pe_req_dtype_a_i(vector_pe_req_dtype_a),
+    .shared_pe_req_dtype_b_i(vector_pe_req_dtype_b),
+    .shared_pe_req_group_enable_i(vector_pe_req_group_enable),
+    .shared_pe_req_operand_a_i(vector_pe_req_operand_a),
+    .shared_pe_req_operand_b_i(vector_pe_req_operand_b),
+    .shared_pe_rsp_valid_o(vector_pe_rsp_valid),
+    .shared_pe_rsp_local_tag_o(vector_pe_rsp_tag),
+    .shared_pe_rsp_elementwise_o(vector_pe_rsp_elementwise),
+    .shared_pe_rsp_dtype_a_o(vector_pe_rsp_dtype_a),
+    .shared_pe_rsp_dtype_b_o(vector_pe_rsp_dtype_b),
+    .shared_pe_rsp_group_enable_o(vector_pe_rsp_group_enable),
+    .shared_pe_rsp_pair_valid_o(vector_pe_rsp_pair_valid),
+    .shared_pe_rsp_error_o(vector_pe_rsp_error),
+    .shared_pe_rsp_dot_contributions_o(
+      vector_pe_rsp_dot_contributions
+    ),
+    .shared_pe_rsp_element_count_o(vector_pe_rsp_element_count),
+    .shared_pe_rsp_elements_o(vector_pe_rsp_elements),
     .done_valid_o(matrix_done_valid_o),
     .done_ready_i(matrix_done_ready_i),
     .done_status_o(matrix_done_status_o),
@@ -233,33 +269,6 @@ module npu_matrix_vector_engine #(
     .panel_rsp_status_i(panel_rsp_status_i)
   );
 
-  npu_vector_local_mul #(
-    .ISSUE_INTERVAL(PE_ISSUE_INTERVAL)
-  ) u_vector_multiply_unit (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .req_valid_i(vector_pe_req_valid),
-    .req_ready_o(vector_pe_req_ready),
-    .req_local_tag_i(vector_pe_req_tag),
-    .req_elementwise_i(vector_pe_req_elementwise),
-    .req_dtype_a_i(vector_pe_req_dtype_a),
-    .req_dtype_b_i(vector_pe_req_dtype_b),
-    .req_group_enable_i(vector_pe_req_group_enable),
-    .req_operand_a_i(vector_pe_req_operand_a),
-    .req_operand_b_i(vector_pe_req_operand_b),
-    .rsp_valid_o(vector_pe_rsp_valid),
-    .rsp_local_tag_o(vector_pe_rsp_tag),
-    .rsp_elementwise_o(vector_pe_rsp_elementwise),
-    .rsp_dtype_a_o(vector_pe_rsp_dtype_a),
-    .rsp_dtype_b_o(vector_pe_rsp_dtype_b),
-    .rsp_group_enable_o(vector_pe_rsp_group_enable),
-    .rsp_pair_valid_o(vector_pe_rsp_pair_valid),
-    .rsp_error_o(vector_pe_rsp_error),
-    .rsp_dot_contributions_o(vector_pe_rsp_dot_contributions),
-    .rsp_element_count_o(vector_pe_rsp_element_count),
-    .rsp_elements_o(vector_pe_rsp_elements)
-  );
-
   assign pe_conflict_cycle_count_o = 32'd0;
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -270,7 +279,7 @@ module npu_matrix_vector_engine #(
       vector_pe_wait_cycle_count_o <= 32'd0;
       pe_idle_cycle_count_o <= 32'd0;
     end else begin
-      if (matrix_pe_req_valid)
+      if (matrix_pe_issue)
         matrix_pe_grant_count_o <= matrix_pe_grant_count_o + 1'b1;
       if (vector_pe_req_valid && vector_pe_req_ready)
         vector_pe_grant_count_o <= vector_pe_grant_count_o + 1'b1;
@@ -278,7 +287,7 @@ module npu_matrix_vector_engine #(
         vector_pe_wait_cycle_count_o <=
           vector_pe_wait_cycle_count_o + 1'b1;
       if (!(
-        matrix_pe_req_valid ||
+        matrix_pe_issue ||
         (vector_pe_req_valid && vector_pe_req_ready)
       ))
         pe_idle_cycle_count_o <= pe_idle_cycle_count_o + 1'b1;
@@ -288,8 +297,8 @@ module npu_matrix_vector_engine #(
   npu_vector_engine u_vector_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(vector_task_valid_i),
-    .task_ready_o(vector_task_ready_o),
+    .task_valid_i(vector_engine_task_valid),
+    .task_ready_o(vector_engine_task_ready),
     .opcode_i(vector_opcode_i),
     .command_id_i(vector_command_id_i),
     .desc_i(vector_desc_i),
@@ -308,6 +317,18 @@ module npu_matrix_vector_engine #(
     .l1_rsp_ready_o(vector_l1_rsp_ready),
     .l1_rsp_rdata_i(vector_l1_rsp_rdata),
     .l1_rsp_status_i(vector_l1_rsp_status),
+    .fast_pair_req_valid_o(vector_fast_pair_req_valid),
+    .fast_pair_req_ready_i(vector_fast_pair_req_ready),
+    .fast_pair_src0_addr_o(vector_fast_pair_src0_addr),
+    .fast_pair_src1_addr_o(vector_fast_pair_src1_addr),
+    .fast_pair_src0_rsp_valid_i(vector_fast_pair_src0_rsp_valid),
+    .fast_pair_src0_rsp_ready_o(vector_fast_pair_src0_rsp_ready),
+    .fast_pair_src0_rsp_rdata_i(vector_fast_pair_src0_rsp_rdata),
+    .fast_pair_src0_rsp_status_i(vector_fast_pair_src0_rsp_status),
+    .fast_pair_src1_rsp_valid_i(vector_fast_pair_src1_rsp_valid),
+    .fast_pair_src1_rsp_ready_o(vector_fast_pair_src1_rsp_ready),
+    .fast_pair_src1_rsp_rdata_i(vector_fast_pair_src1_rsp_rdata),
+    .fast_pair_src1_rsp_status_i(vector_fast_pair_src1_rsp_status),
     .pe_req_valid_o(vector_pe_req_valid),
     .pe_req_ready_i(vector_pe_req_ready),
     .pe_req_local_tag_o(vector_pe_req_tag),
@@ -330,6 +351,46 @@ module npu_matrix_vector_engine #(
     .pe_rsp_elements_i(vector_pe_rsp_elements)
   );
 
+  /* Fast Vector MUL reads both source beats atomically into the two
+   * registered memory-path request holders.  Port 0 temporarily uses the
+   * Matrix client lane after any live Matrix task has completed, so response
+   * ownership remains unambiguous.  The downstream
+   * per-bank L1 arbiters may still serialize same-bank addresses, while the
+   * two response channels retain the completed beats until both are ready. */
+  assign vector_fast_pair_req_ready =
+    !matrix_task_inflight_q && !vector_pair_outstanding_q &&
+    matrix_l1_req_ready && vector_l1_req_ready;
+  assign vector_pair_issue =
+    vector_fast_pair_req_valid && vector_fast_pair_req_ready;
+
+  assign vector_fast_pair_src0_rsp_valid =
+    vector_pair_outstanding_q && !vector_pair_src0_done_q &&
+    memory_matrix_rsp_valid;
+  assign vector_fast_pair_src0_rsp_rdata = memory_matrix_rsp_rdata;
+  assign vector_fast_pair_src0_rsp_status = memory_matrix_rsp_status;
+  assign vector_fast_pair_src1_rsp_valid =
+    vector_pair_outstanding_q && !vector_pair_src1_done_q &&
+    memory_vector_rsp_valid;
+  assign vector_fast_pair_src1_rsp_rdata = memory_vector_rsp_rdata;
+  assign vector_fast_pair_src1_rsp_status = memory_vector_rsp_status;
+  assign vector_pair_src0_accept =
+    vector_fast_pair_src0_rsp_valid && vector_fast_pair_src0_rsp_ready;
+  assign vector_pair_src1_accept =
+    vector_fast_pair_src1_rsp_valid && vector_fast_pair_src1_rsp_ready;
+
+  assign matrix_l1_rsp_valid =
+    !vector_pair_outstanding_q && memory_matrix_rsp_valid;
+  assign matrix_l1_rsp_rdata = memory_matrix_rsp_rdata;
+  assign matrix_l1_rsp_status = memory_matrix_rsp_status;
+  assign vector_l1_rsp_valid =
+    !vector_pair_outstanding_q && memory_vector_rsp_valid;
+  assign vector_l1_rsp_rdata = memory_vector_rsp_rdata;
+  assign vector_l1_rsp_status = memory_vector_rsp_status;
+  assign memory_matrix_rsp_ready = vector_pair_outstanding_q ?
+    vector_fast_pair_src0_rsp_ready : matrix_l1_rsp_ready;
+  assign memory_vector_rsp_ready = vector_pair_outstanding_q ?
+    vector_fast_pair_src1_rsp_ready : vector_l1_rsp_ready;
+
   npu_mv_memory_path #(
     .RESPONSE_TAG_DEPTH(RESPONSE_TAG_DEPTH),
     .L1_PORTS(L1_PORTS),
@@ -338,29 +399,51 @@ module npu_matrix_vector_engine #(
     .clk_i(clk_i),
     .reset_n(reset_n),
     .protocol_error_clear_i(protocol_error_clear_i),
-    .matrix_req_valid_i(matrix_l1_req_valid),
+    .matrix_req_valid_i(
+      vector_pair_issue ? 1'b1 : matrix_l1_req_valid
+    ),
     .matrix_req_ready_o(matrix_l1_req_ready),
-    .matrix_req_write_i(matrix_l1_req_write),
-    .matrix_req_addr_i(matrix_l1_req_addr),
-    .matrix_req_wdata_i(matrix_l1_req_wdata),
-    .matrix_req_wstrb_i(matrix_l1_req_wstrb),
+    .matrix_req_write_i(
+      vector_pair_issue ? 1'b0 : matrix_l1_req_write
+    ),
+    .matrix_req_addr_i(
+      vector_pair_issue ? vector_fast_pair_src0_addr :
+      matrix_l1_req_addr
+    ),
+    .matrix_req_wdata_i(
+      vector_pair_issue ? 64'd0 : matrix_l1_req_wdata
+    ),
+    .matrix_req_wstrb_i(
+      vector_pair_issue ? 8'd0 : matrix_l1_req_wstrb
+    ),
     .matrix_pending_write_hazard_i(
       output_fifo_pending_write_hazard
     ),
-    .matrix_rsp_valid_o(matrix_l1_rsp_valid),
-    .matrix_rsp_ready_i(matrix_l1_rsp_ready),
-    .matrix_rsp_rdata_o(matrix_l1_rsp_rdata),
-    .matrix_rsp_status_o(matrix_l1_rsp_status),
-    .vector_req_valid_i(vector_l1_req_valid),
+    .matrix_rsp_valid_o(memory_matrix_rsp_valid),
+    .matrix_rsp_ready_i(memory_matrix_rsp_ready),
+    .matrix_rsp_rdata_o(memory_matrix_rsp_rdata),
+    .matrix_rsp_status_o(memory_matrix_rsp_status),
+    .vector_req_valid_i(
+      vector_pair_issue ? 1'b1 : vector_l1_req_valid
+    ),
     .vector_req_ready_o(vector_l1_req_ready),
-    .vector_req_write_i(vector_l1_req_write),
-    .vector_req_addr_i(vector_l1_req_addr),
-    .vector_req_wdata_i(vector_l1_req_wdata),
-    .vector_req_wstrb_i(vector_l1_req_wstrb),
-    .vector_rsp_valid_o(vector_l1_rsp_valid),
-    .vector_rsp_ready_i(vector_l1_rsp_ready),
-    .vector_rsp_rdata_o(vector_l1_rsp_rdata),
-    .vector_rsp_status_o(vector_l1_rsp_status),
+    .vector_req_write_i(
+      vector_pair_issue ? 1'b0 : vector_l1_req_write
+    ),
+    .vector_req_addr_i(
+      vector_pair_issue ? vector_fast_pair_src1_addr :
+      vector_l1_req_addr
+    ),
+    .vector_req_wdata_i(
+      vector_pair_issue ? 64'd0 : vector_l1_req_wdata
+    ),
+    .vector_req_wstrb_i(
+      vector_pair_issue ? 8'd0 : vector_l1_req_wstrb
+    ),
+    .vector_rsp_valid_o(memory_vector_rsp_valid),
+    .vector_rsp_ready_i(memory_vector_rsp_ready),
+    .vector_rsp_rdata_o(memory_vector_rsp_rdata),
+    .vector_rsp_status_o(memory_vector_rsp_status),
     .l1_req_valid_o(mv_l1_req_valid),
     .l1_req_ready_i(mv_l1_req_ready),
     .l1_req_write_o(mv_l1_req_write),
@@ -418,17 +501,39 @@ module npu_matrix_vector_engine #(
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n)
+    if (!reset_n) begin
       matrix_active_command_id_q <= 12'd0;
-    else if (matrix_task_valid_i && matrix_task_ready_o)
-      matrix_active_command_id_q <= matrix_command_id_i;
+      matrix_task_inflight_q <= 1'b0;
+      vector_pair_outstanding_q <= 1'b0;
+      vector_pair_src0_done_q <= 1'b0;
+      vector_pair_src1_done_q <= 1'b0;
+    end else begin
+      if (matrix_task_valid_i && matrix_task_ready_o) begin
+        matrix_active_command_id_q <= matrix_command_id_i;
+        matrix_task_inflight_q <= 1'b1;
+      end else if (matrix_done_valid_o && matrix_done_ready_i) begin
+        matrix_task_inflight_q <= 1'b0;
+      end
+
+      if (vector_pair_issue) begin
+        vector_pair_outstanding_q <= 1'b1;
+        vector_pair_src0_done_q <= 1'b0;
+        vector_pair_src1_done_q <= 1'b0;
+      end else if (
+        (vector_pair_src0_done_q || vector_pair_src0_accept) &&
+        (vector_pair_src1_done_q || vector_pair_src1_accept)
+      ) begin
+        vector_pair_outstanding_q <= 1'b0;
+      end
+      if (vector_pair_src0_accept)
+        vector_pair_src0_done_q <= 1'b1;
+      if (vector_pair_src1_accept)
+        vector_pair_src1_done_q <= 1'b1;
+    end
   end
 
   wire unused_compatibility_parameters = ^{
-    matrix_pe_req_tag, matrix_pe_req_elementwise,
-    matrix_pe_req_dtype_a, matrix_pe_req_dtype_b,
-    matrix_pe_req_group_enable, matrix_pe_req_operand_a,
-    matrix_pe_req_operand_b,
+    PE_ISSUE_INTERVAL,
     fifo_write_hazard, matrix_task_outer_supported,
     matrix_local_psum_valid
   };

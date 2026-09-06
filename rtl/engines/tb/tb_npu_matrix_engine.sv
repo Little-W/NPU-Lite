@@ -28,14 +28,7 @@ module tb_npu_matrix_engine;
   logic l1_rsp_ready;
   logic [63:0] l1_rsp_rdata;
   logic [2:0] l1_rsp_status;
-  logic pe_req_valid;
-  logic [10:0] pe_req_local_tag;
-  logic pe_req_elementwise;
-  logic [1:0] pe_req_dtype_a;
-  logic [1:0] pe_req_dtype_b;
-  logic [3:0] pe_req_group_enable;
-  logic [255:0] pe_req_operand_a;
-  logic [255:0] pe_req_operand_b;
+  logic matrix_pe_issue;
   logic task_outer_supported;
   logic local_psum_valid;
   logic panel_req_valid;
@@ -98,28 +91,29 @@ module tb_npu_matrix_engine;
     .desc_i(desc),
     .task_outer_supported_o(task_outer_supported),
     .local_psum_valid_o(local_psum_valid),
-    .pe_req_valid_o(pe_req_valid),
-    /* The retired external Matrix-MAC interface is deliberately stalled;
-     * Scalar arithmetic must complete through the internal Direct array. */
-    .pe_req_ready_i(1'b0),
-    .pe_req_local_tag_o(pe_req_local_tag),
-    .pe_req_elementwise_o(pe_req_elementwise),
-    .pe_req_dtype_a_o(pe_req_dtype_a),
-    .pe_req_dtype_b_o(pe_req_dtype_b),
-    .pe_req_group_enable_o(pe_req_group_enable),
-    .pe_req_operand_a_o(pe_req_operand_a),
-    .pe_req_operand_b_o(pe_req_operand_b),
-    .pe_rsp_valid_i(1'b0),
-    .pe_rsp_local_tag_i(11'd0),
-    .pe_rsp_elementwise_i(1'b0),
-    .pe_rsp_dtype_a_i(2'd0),
-    .pe_rsp_dtype_b_i(2'd0),
-    .pe_rsp_group_enable_i(4'd0),
-    .pe_rsp_pair_valid_i(1'b0),
-    .pe_rsp_error_i(1'b0),
-    .pe_rsp_dot_contributions_i(256'd0),
-    .pe_rsp_element_count_i(5'd0),
-    .pe_rsp_elements_i(512'd0),
+    .matrix_pe_issue_o(matrix_pe_issue),
+    /* verilator lint_off PINCONNECTEMPTY */
+    .shared_pe_req_valid_i(1'b0),
+    .shared_pe_req_ready_o(),
+    .shared_pe_req_local_tag_i(11'd0),
+    .shared_pe_req_elementwise_i(1'b1),
+    .shared_pe_req_dtype_a_i(NPU_DTYPE_INT8),
+    .shared_pe_req_dtype_b_i(NPU_DTYPE_INT8),
+    .shared_pe_req_group_enable_i(4'b0001),
+    .shared_pe_req_operand_a_i(256'd0),
+    .shared_pe_req_operand_b_i(256'd0),
+    .shared_pe_rsp_valid_o(),
+    .shared_pe_rsp_local_tag_o(),
+    .shared_pe_rsp_elementwise_o(),
+    .shared_pe_rsp_dtype_a_o(),
+    .shared_pe_rsp_dtype_b_o(),
+    .shared_pe_rsp_group_enable_o(),
+    .shared_pe_rsp_pair_valid_o(),
+    .shared_pe_rsp_error_o(),
+    .shared_pe_rsp_dot_contributions_o(),
+    .shared_pe_rsp_element_count_o(),
+    .shared_pe_rsp_elements_o(),
+    /* verilator lint_on PINCONNECTEMPTY */
     .done_valid_o(done_valid),
     .done_ready_i(done_ready),
     .done_status_o(done_status),
@@ -154,10 +148,7 @@ module tb_npu_matrix_engine;
   wire unused_matrix_status = ^{
     task_outer_supported,
     local_psum_valid,
-    pe_req_local_tag,
-    pe_req_group_enable,
-    pe_req_operand_a,
-    pe_req_operand_b,
+    matrix_pe_issue,
     panel_req_valid,
     panel_req_write,
     panel_req_dtype,
@@ -201,10 +192,12 @@ module tb_npu_matrix_engine;
       saw_outer_int8 <= 1'b0;
       c_access_count <= 0;
     end else begin
-      if (pe_req_valid) begin
+      if (dut.scalar_pe_req_valid &&
+          dut.multi_dtype_outer_array_uop_ready &&
+          dut.active_path_q == 3'd1) begin
         pe_request_count <= pe_request_count + 1;
-        if (pe_req_elementwise) begin
-          case ({pe_req_dtype_a, pe_req_dtype_b})
+        if (dut.scalar_pe_req_elementwise) begin
+          case ({dut.scalar_pe_req_dtype_a, dut.scalar_pe_req_dtype_b})
             {NPU_DTYPE_INT16, NPU_DTYPE_INT16}:
               saw_scalar_int16 <= 1'b1;
             {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
@@ -212,7 +205,7 @@ module tb_npu_matrix_engine;
             default: begin end
           endcase
         end else begin
-          case (pe_req_dtype_a)
+          case (dut.scalar_pe_req_dtype_a)
             NPU_DTYPE_INT16: saw_outer_int16 <= 1'b1;
             NPU_DTYPE_INT8:  saw_outer_int8 <= 1'b1;
             default: begin end

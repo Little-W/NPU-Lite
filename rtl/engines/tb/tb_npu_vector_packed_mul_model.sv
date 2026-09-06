@@ -1,4 +1,4 @@
-module npu_vector_packed_mul (
+module tb_npu_vector_packed_mul_model (
   input  logic          clk_i,
   input  logic          reset_n,
 
@@ -37,16 +37,17 @@ module npu_vector_packed_mul (
       end
 
       NPU_DTYPE_INT8: begin
-        for (integer lane = 0; lane < 4; lane++)
+        for (integer lane = 0; lane < 8; lane++)
           product_comb[lane] =
-            $signed(src0_beat_i[group_i * 32 + lane * 8 +: 8]) *
-            $signed(src1_beat_i[group_i * 32 + lane * 8 +: 8]);
+            $signed(src0_beat_i[lane * 8 +: 8]) *
+            $signed(src1_beat_i[lane * 8 +: 8]);
       end
 
       NPU_DTYPE_INT16: begin
-        product_comb[0] =
-          $signed(src0_beat_i[group_i * 16 +: 16]) *
-          $signed(src1_beat_i[group_i * 16 +: 16]);
+        for (integer lane = 0; lane < 4; lane++)
+          product_comb[lane] =
+            $signed(src0_beat_i[lane * 16 +: 16]) *
+            $signed(src1_beat_i[lane * 16 +: 16]);
       end
 
       default: begin end
@@ -54,9 +55,10 @@ module npu_vector_packed_mul (
   end
 
   assign request_supported =
-    (dtype_i == NPU_DTYPE_INT4 && group_i == 0) ||
-    (dtype_i == NPU_DTYPE_INT8 && group_i < 2) ||
-    dtype_i == NPU_DTYPE_INT16;
+    group_i == 0 &&
+    (dtype_i == NPU_DTYPE_INT4 ||
+     dtype_i == NPU_DTYPE_INT8 ||
+     dtype_i == NPU_DTYPE_INT16);
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n)
@@ -86,13 +88,14 @@ module npu_vector_packed_mul (
           rsp_products_o[lane * 32 +: 32] = product_q[lane];
       end
       NPU_DTYPE_INT8: begin
-        rsp_count_o = 5'd4;
-        for (integer lane = 0; lane < 4; lane++)
+        rsp_count_o = 5'd8;
+        for (integer lane = 0; lane < 8; lane++)
           rsp_products_o[lane * 32 +: 32] = product_q[lane];
       end
       NPU_DTYPE_INT16: begin
-        rsp_count_o = 5'd1;
-        rsp_products_o[31:0] = product_q[0];
+        rsp_count_o = 5'd4;
+        for (integer lane = 0; lane < 4; lane++)
+          rsp_products_o[lane * 32 +: 32] = product_q[lane];
       end
       default: rsp_count_o = 5'd0;
     endcase
