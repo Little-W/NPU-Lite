@@ -1230,6 +1230,123 @@ static int inline_test_complex(npu_model_t *model,
                 &request.desc.complex, &progress),
             NPU_STATUS_BAD_DESC);
     }
+    {
+        static const uint8_t roles[6] = {
+            NPU_COMPLEX_SLICE_REDUCE0_PARTIAL,
+            NPU_COMPLEX_SLICE_REDUCE0_FINAL,
+            NPU_COMPLEX_SLICE_REDUCE1_PARTIAL,
+            NPU_COMPLEX_SLICE_REDUCE1_FINAL,
+            NPU_COMPLEX_SLICE_OUTPUT_PARTIAL,
+            NPU_COMPLEX_SLICE_OUTPUT_FINAL,
+        };
+        npu_qsoftmax_params_t params = {
+            .magic = NPU_QSOFTMAX_PARAMS_MAGIC,
+            .input_scale_bits = UINT32_C(0x3f800000),
+            .output_scale_bits = UINT32_C(0x3c000000),
+        };
+        uint32_t stage;
+
+        memcpy(&inline_l1[0x1900u], &params, sizeof(params));
+        memset(&inline_l1[0x1a00u], 0, 16u);
+        memset(&inline_l1[0x1a10u], 0, 16u);
+        memset(&inline_l1[0x1b00u], 0, 16u);
+        memset(&inline_l1[0x1b10u], 0, 16u);
+        for (stage = 0u; stage < 6u; stage++) {
+            uint32_t half = stage & 1u;
+            uint32_t qsoftmax_meta =
+                (UINT32_C(0x0190) << 3u) |
+                ((uint32_t)roles[stage] << 1u) | 1u;
+
+            memset(payload, 0, sizeof(payload));
+            inline_payload_set(payload, 64u, 16u, 0x1a0u + half);
+            inline_payload_set(payload, 32u, 16u, 0x1b0u + half);
+            inline_payload_set(payload, 19u, 8u, 15u);
+            inline_payload_set(payload, 0u, 19u, qsoftmax_meta);
+            cmd = inline_command(
+                payload, (uint16_t)(20u + stage), NPU_ENGINE_COMPLEX,
+                NPU_COMPLEX_SOFTMAX, NPU_DTYPE_INT8);
+            inline_wire(&cmd, wire, &low, &high);
+            TEST_CHECK_STATUS(
+                npu_wire_decode_task(
+                    wire, sizeof(wire), (const uint8_t *)0, 0u,
+                    limits, &request, &meta),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(request.desc.complex.slice_role == roles[stage]);
+            TEST_CHECK(request.desc.complex.quant_params_addr == 0x1900u);
+            TEST_CHECK_STATUS(
+                npu_complex_execute(
+                    model, request.cmd.opcode,
+                    &request.desc.complex, &progress),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(progress == (stage >= 4u ? 16u : 0u));
+        }
+        for (stage = 0u; stage < 32u; stage++) {
+            uint32_t address = stage < 16u
+                ? 0x1b00u + stage : 0x1b10u + stage - 16u;
+            TEST_CHECK((int8_t)inline_l1[address] == 4);
+        }
+        TEST_CHECK(model->cme_slice_active == 0u);
+    }
+    {
+        static const uint8_t roles[4] = {
+            NPU_COMPLEX_SLICE_REDUCE0_PARTIAL,
+            NPU_COMPLEX_SLICE_REDUCE0_FINAL,
+            NPU_COMPLEX_SLICE_OUTPUT_PARTIAL,
+            NPU_COMPLEX_SLICE_OUTPUT_FINAL,
+        };
+        npu_qnorm_params_t params = {
+            .magic = NPU_QNORM_PARAMS_MAGIC,
+            .input_scale_bits = UINT32_C(0x3f800000),
+            .gamma_scale_bits = UINT32_C(0x3f800000),
+            .beta_scale_bits = 0u,
+            .output_scale_bits = UINT32_C(0x3e800000),
+            .epsilon_bits = UINT32_C(0x358637bd),
+        };
+        uint32_t stage;
+
+        memcpy(&inline_l1[0x1940u], &params, sizeof(params));
+        memset(&inline_l1[0x1c00u], 1, 16u);
+        memset(&inline_l1[0x1c10u], 2, 16u);
+        memset(&inline_l1[0x1d00u], 1, 16u);
+        memset(&inline_l1[0x1d10u], 1, 16u);
+        memset(&inline_l1[0x1e00u], 0, 16u);
+        memset(&inline_l1[0x1e10u], 0, 16u);
+        for (stage = 0u; stage < 4u; stage++) {
+            uint32_t half = stage & 1u;
+            uint32_t qnorm_meta = (UINT32_C(1) << 18u) |
+                (UINT32_C(0x0194) << 2u) |
+                ((uint32_t)roles[stage] << 1u) | 1u;
+
+            memset(payload, 0, sizeof(payload));
+            inline_payload_set(payload, 64u, 16u, 0x1c0u + half);
+            inline_payload_set(payload, 48u, 16u, 0x1d0u + half);
+            inline_payload_set(payload, 32u, 16u, 0x1e0u + half);
+            inline_payload_set(payload, 19u, 8u, 15u);
+            inline_payload_set(payload, 0u, 19u, qnorm_meta);
+            cmd = inline_command(
+                payload, (uint16_t)(30u + stage), NPU_ENGINE_COMPLEX,
+                NPU_COMPLEX_NORM, NPU_DTYPE_INT8);
+            inline_wire(&cmd, wire, &low, &high);
+            TEST_CHECK_STATUS(
+                npu_wire_decode_task(
+                    wire, sizeof(wire), (const uint8_t *)0, 0u,
+                    limits, &request, &meta),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(request.desc.complex.slice_role == roles[stage]);
+            TEST_CHECK(request.desc.complex.quant_params_addr == 0x1940u);
+            TEST_CHECK_STATUS(
+                npu_complex_execute(
+                    model, request.cmd.opcode,
+                    &request.desc.complex, &progress),
+                NPU_STATUS_SUCCESS);
+            TEST_CHECK(progress == (stage >= 2u ? 16u : 0u));
+        }
+        for (stage = 0u; stage < 16u; stage++) {
+            TEST_CHECK((int8_t)inline_l1[0x1e00u + stage] == 3);
+            TEST_CHECK((int8_t)inline_l1[0x1e10u + stage] == 5);
+        }
+        TEST_CHECK(model->cme_slice_active == 0u);
+    }
     return 0;
 }
 

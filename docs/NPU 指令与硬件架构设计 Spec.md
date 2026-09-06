@@ -1038,10 +1038,10 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `24` | `0x68` | `VECTOR_CLAMP` | IVE | 有效 | `src0`、signed16 下限、signed16 上限、`dst`、rows、length | 把每个元素限制在给定最小值和最大值之间。 |
 | `25` | `0x69` | `VECTOR_RELU` | IVE | 有效 | `src0`、`dst`、rows、length | 计算 `max(src0,0)`，未使用输入字段必须为 0。 |
 | `26` | `0x80` | `COMPLEX_ACT` | CME | 有效 | `src0`、`dst`、rows、length、函数、scale 指数与 profile，或数值参数引用 | 执行 Sigmoid、Tanh、GELU 或 SiLU，内部计算使用 FP32；数值参数模式支持任意有限正 scale 和非零 zero point。 |
-| `27` | `0x81` | `COMPLEX_SOFTMAX` | CME | 有效 | `src0`、可选 `aux`、`dst`、rows、length、mask 模式、scale 指数、目标 dtype，或数值参数引用 | 逐行 Softmax，支持 boolean mask 和 valid length；数值参数模式支持任意有限正 scale 和非零 zero point；causal 模式返回 `BAD_DESC`。 |
-| `28` | `0x82` | `COMPLEX_NORM` | CME | 有效 | `src0`、gamma/beta 参数区、`dst`、rows、length、Norm 类型、epsilon、scale 指数、目标 dtype，或数值参数引用 | 执行 LayerNorm 或 RMSNorm；数值参数模式支持任意有限正 scale、epsilon 和非零 zero point。 |
+| `27` | `0x81` | `COMPLEX_SOFTMAX` | CME | 有效 | `src0`、可选 `aux`、`dst`、rows、length、mask 模式、scale 指数、目标 dtype，或数值参数引用与分片角色 | 逐行 Softmax；数值参数模式支持多条指令分片完成全局 max、全局指数和与输出重放。 |
+| `28` | `0x82` | `COMPLEX_NORM` | CME | 有效 | `src0`、gamma/beta 参数区、`dst`、rows、length、Norm 类型、epsilon、scale 指数、目标 dtype，或数值参数引用与分片角色 | 执行 LayerNorm 或 RMSNorm；数值参数模式支持跨指令保存归约状态并分片输出。 |
 | `29` | `0x83` | `COMPLEX_ROPE` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不得启动 CME 或写目标张量。 |
-| `30` | `0x84` | `COMPLEX_STAT` | CME | 有效 | `src0`、`dst`、rows、length、统计方式 | 按行计算 SUM、MAX 或 SUMSQ，每行写一个 INT32。 |
+| `30` | `0x84` | `COMPLEX_STAT` | CME | 有效 | `src0`、`dst`、rows、length、统计方式与分片角色 | 按行或跨多条分片指令计算 SUM、MAX 或 SUMSQ，最终指令写一个 INT32。 |
 | `31` | `0x85` | `COMPLEX_RECIP` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不得启动 CME 或写目标张量。 |
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
@@ -1230,10 +1230,10 @@ CME 公共 payload：
 | `COMPLEX_ACT`，幂指数模式 | `[18:17] function`，`[16:13] src_scale_exp`，`[12:9] dst_scale_exp`，`[8:7] dst_dtype`，`[6:5] clip_profile`，`[4:1]=0`，`[0]=0` |
 | `COMPLEX_ACT`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1] function`，`[0]=1` |
 | `COMPLEX_SOFTMAX`，幂指数模式 | `[18:17] mask_mode`，`[16] all_mask_mode`，`[15:12] src_scale_exp`，`[11:8] dst_scale_exp`，`[7:6] dst_dtype`，`[5:1]=0`，`[0]=0` |
-| `COMPLEX_SOFTMAX`，数值参数模式 | `[18:3] qparams` 的 `LREF16`，`[2:1]=0`，`[0]=1` |
+| `COMPLEX_SOFTMAX`，数值参数模式 | `[18:5] qparams_lref[15:2]`，`[4]=0`，`[3:1] slice_role`，`[0]=1` |
 | `COMPLEX_NORM`，幂指数模式 | `[18] norm_type`，`[17:16] epsilon_profile`，`[15:12] src_scale_exp`，`[11:8] parameter_scale_exp`，`[7:4] dst_scale_exp`，`[3:2] dst_dtype`，`[1:0]=0` |
-| `COMPLEX_NORM`，数值参数模式 | `[18] norm_type`，`[17:2] qparams` 的 `LREF16`，`[1]=0`，`[0]=1` |
-| `COMPLEX_STAT` | `[18:17] stat_mode`，`[16:0]=0` |
+| `COMPLEX_NORM`，数值参数模式 | `[18] norm_type`，`[17:4] qparams_lref[15:2]`，`[3:1] slice_role`，`[0]=1` |
+| `COMPLEX_STAT` | `[18:17] stat_mode`，`[16:14] slice_role`，`[13:0]=0` |
 | `COMPLEX_ADD_RESCALE`，幂指数模式 | `[18:15] src0_scale_exp`，`[14:11] src1_scale_exp`，`[10:7] dst_scale_exp`，`[6:5] dst_dtype`，`[4:1]=0`，`[0]=0` |
 | `COMPLEX_ADD_RESCALE`，整数定点模式 | `[18:3] qparams`的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
 | `COMPLEX_MUL_RESCALE` | `[18:3] qparams` 的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
@@ -1241,11 +1241,25 @@ CME 公共 payload：
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
-SOFTMAX 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式；`mask_mode` 为 0、1、2、3 时分别表示无 mask、boolean mask、causal mask、每行有效长度。causal 模式不开放给公开指令，编码 2 返回 `BAD_DESC`。boolean mask 的 `aux` 指向同形状 INT8 数据；每行有效长度模式的 `aux` 指向每行一个 INT32 长度值。编码 1 表示数值参数模式，源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 和 `[2:1]` 必须为 0，且不得同时选择 mask；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Softmax 数值参数记录。
+SOFTMAX 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式；`mask_mode` 为 0、1、2、3 时分别表示无 mask、boolean mask、causal mask、每行有效长度。causal 模式不开放给公开指令，编码 2 返回 `BAD_DESC`。boolean mask 的 `aux` 指向同形状 INT8 数据；每行有效长度模式的 `aux` 指向每行一个 INT32 长度值。编码 1 表示数值参数模式，源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，且不得同时选择 mask；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Softmax 数值参数记录。64-byte 对齐使 `qparams_lref[1:0]` 恒为 0，因此这两位不进入 payload，空出的位用于 `slice_role`。
 
-NORM 的 `[0]` 选择数值参数来源，`norm_type=0` 表示 LayerNorm，`norm_type=1` 表示 RMSNorm。编码 0 表示幂指数模式；`epsilon_profile` 为 0、1、2、3 时分别选择 $10^{-5}$、$10^{-6}$、$10^{-3}$、$10^{-4}$。编码 1 表示数值参数模式；源、gamma、beta 和目标必须使用相同 INT8 或 INT16 数据格式，`[1]` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Norm 数值参数记录。两种模式下的 `aux` 都指向 gamma；LayerNorm 的 beta 紧随对齐后的 gamma 区域，RMSNorm 不读取 beta。
+NORM 的 `[0]` 选择数值参数来源，`norm_type=0` 表示 LayerNorm，`norm_type=1` 表示 RMSNorm。编码 0 表示幂指数模式；`epsilon_profile` 为 0、1、2、3 时分别选择 $10^{-5}$、$10^{-6}$、$10^{-3}$、$10^{-4}$。编码 1 表示数值参数模式；源、gamma、beta 和目标必须使用相同 INT8 或 INT16 数据格式，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的 Norm 数值参数记录。两种模式下的 `aux` 都指向 gamma；LayerNorm 的 beta 紧随对齐后的 gamma 区域，RMSNorm 不读取 beta。
 
 STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 非法。每行写一个 INT32 结果。
+
+`slice_role` 的编码和事务含义如下：
+
+| 编码 | 名称 | 当前指令作用 |
+| ---: | --- | --- |
+| 0 | `SINGLE` | 一条指令完成原有的全部扫描与输出 |
+| 1 | `REDUCE0_PARTIAL` | 执行第一归约阶段并暂存部分结果，后面还有同阶段分片 |
+| 2 | `REDUCE0_FINAL` | 完成第一归约阶段；Softmax/LayerNorm 转入第二归约，RMSNorm 转入输出 |
+| 3 | `REDUCE1_PARTIAL` | 执行第二归约阶段并暂存部分结果 |
+| 4 | `REDUCE1_FINAL` | 完成第二归约并形成全局倒数或倒平方根，转入输出 |
+| 5 | `OUTPUT_PARTIAL` | 使用已保存的全局参数输出当前分片，后面还有输出分片 |
+| 6 | `OUTPUT_FINAL` | 输出最后一片并释放分片事务 |
+
+分片指令的 `length` 表示当前片元素数，仍为 1～256；同一事务累计元素数最多 4096。分片模式固定 `rows=1`，只开放给无 mask 的数值参数 Softmax、数值参数 Norm 和 STAT。Softmax 的顺序为一组 `REDUCE0_*` 求全局最大值、一组 `REDUCE1_*` 求全局指数和、再用一组 `OUTPUT_*` 重放输入并输出。LayerNorm 用两组归约分别求均值和方差；RMSNorm 不允许 `REDUCE1_*`；STAT 只允许 `REDUCE0_PARTIAL/FINAL`，且只在 FINAL 写结果。操作码、函数、四路 dtype 和参数记录地址在事务内必须一致；阶段乱序、累计数不相等、输出不足或越界均返回 `BAD_DESC` 或 `BAD_SHAPE` 并丢弃暂存状态。
 
 `COMPLEX_ADD_RESCALE` 的 `[0]` 选择数值路径。编码 0 表示幂指数模式，必须使用上表中的三个 signed4 scale 指数，两个输入 dtype 必须相同，目标 dtype 可独立选择 INT8、INT16 或 INT32。编码 1 表示整数定点模式，三个张量必须使用同一 INT8 或 INT16 数据格式；`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的定点数值参数记录。`src1_broadcast` 沿用 Integer Vector 广播编码：0 为 `[rows][length]`，1 为标量，2 为 `[rows][1]`，3 为 `[1][length]`。第一输入和目标张量始终为 `[rows][length]`。
 
@@ -3597,7 +3611,7 @@ CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂�
 
 ### 13.3 指令展开得到的 CME Task Context
 
-CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskScheduler 保存发射窄快照；共享发射解码器读取该任务保存的指令和提交时基地址快照，把第 6.7.5 节的指令位域展开为以下内部字段，并在解码周期末写入 CME 发射暂存。任务表不保存这些 2048 bit 展开字段。正常指令的 `rows` 范围为 1～32，`length` 范围为 1～256，`valid_length` 固定等于 `length`。
+CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskScheduler 保存发射窄快照；共享发射解码器读取该任务保存的指令和提交时基地址快照，把第 6.7.5 节的指令位域展开为以下内部字段，并在解码周期末写入 CME 发射暂存。任务表不保存这些 2048 bit 展开字段。正常指令的 `rows` 范围为 1～32，`length` 范围为 1～256，`valid_length` 固定等于 `length`；分片指令固定 `rows=1`。
 
 | Byte Offset | 内部字段 | 位宽 | 作用 |
 | ---: | --- | ---: | --- |
@@ -3632,6 +3646,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
 | `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
+| `0xAC` | `slice_role` | 8 | 低 3 bit 使用第 6.7.5 节分片角色编码，高 5 bit 为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
@@ -3862,6 +3877,8 @@ Softmax 每行使用三个阶段：
 2. `PH_SOFT_SUM` 重新读取有效元素，计算 $e_i$，按列号低 2 bit 分配到四个 FP32 部分和寄存器，行末两两相加后求 $1/S$。
 3. `PH_SOFT_OUT` 第三次读取有效元素，重新计算 $e_i$，乘 $1/S$，转换成整数并写回；无效位置直接写整数 0。
 
+当 `slice_role!=SINGLE` 时，每条指令只执行角色指定的一个阶段和一个不超过 256 元素的片段。CME 跨任务只保存全局最大值、四个 FP32 部分和、倒数、阶段与累计计数，不保存整行元素。每个归约片段的 `done_progress=0`；OUTPUT 片段的进度等于本片成功写入的元素数。编译器必须为三个阶段重放相同的逻辑输入分片，并在每阶段的最后一片使用对应 FINAL 角色。
+
 四个部分和寄存器只是降低串行相加依赖，不表示四个元素并行。每一时刻仍只有一个元素向共享数学单元发请求。
 
 若一行没有有效元素，`all_mask_mode=0` 时该行全部写 0；`all_mask_mode=1` 时在写该行之前返回 `NUMERIC_EXCEPTION`。boolean mask 在三个阶段中都逐元素重读；每行有效长度只在该行开始时读取一次。
@@ -3898,6 +3915,8 @@ y_j=g_jx_j\frac{1}{\sqrt{u+\epsilon}}.
 $$
 
 它在 `PH_NORM_ACC` 扫描平方和，在 `PH_NORM_OUT` 重读主输入和 gamma；不读取 beta。LayerNorm 和 RMSNorm 都使用四个按 `j mod 4` 交错的 FP32 部分和寄存器，行末通过三次 FP32 加法合成总和。最终实数结果按 $q_y=\operatorname{roundEven}(y/s_y)+z_y$ 转换并饱和写回目标整数格式。
+
+分片 Norm 沿用这些 phase，但 phase 边界由多条指令显式给出。部分和的 lane 选择使用“本阶段已处理元素数加当前片内列号”的低 2 bit，因而分片边界不要求 4 元素对齐。`REDUCE0_FINAL` 后，RMSNorm 已得到全局倒平方根并等待 OUTPUT；LayerNorm 得到均值并等待 `REDUCE1_*`，第二阶段 FINAL 后再等待 OUTPUT。gamma、beta 和目标地址可以随输出分片递增，数值参数记录地址必须保持不变。
 
 NORM 数值参数模式从 L1BUF 读取一条 64-byte 小端记录。该记录是归一化计算所需的只读常量，不是任务描述符。其 16 个 32-bit word 必须按下表排列：
 
@@ -4087,10 +4106,10 @@ CME 外层状态机如下：
 | 状态 | 动作 |
 | --- | --- |
 | `ST_IDLE` | 等待任务，与 CME 发射暂存握手后锁存操作码与 Task Context |
-| `ST_CHECK` | 检查操作、内部字段、dtype、shape、scale、mask、地址和函数组合 |
+| `ST_CHECK` | 检查操作、内部字段、dtype、shape、scale、mask、地址和函数组合；分片任务还检查事务配置、阶段顺序和累计元素数 |
 | `ST_QPARAM_REQ/RSP` | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 按 32-bit word 顺序读取 64-byte 参数记录 |
 | `ST_QPARAM_CHECK` | 按操作检查记录标识、scale、zero point、限制区间，或 offset、Q31 乘数、移位、数据格式限幅范围；同时检查保留 word |
-| `ST_ROW_INIT` | 清零当前行的统计寄存器，寄存 causal query 位置，并选择初始 phase；STAT 目的地址已在任务检查结束时保存，后续在每行写成功后增加 stride |
+| `ST_ROW_INIT` | 普通任务清零当前行统计寄存器；分片任务只在新归约阶段清零对应累加器，其余状态跨任务保留；随后选择角色对应的 phase |
 | `ST_VLEN_CHECK` | 每行有效长度模式下，检查当前 INT32 长度元素是否跨越 8B beat；通过后才能发出读取请求 |
 | `ST_VLEN_REQ/RSP` | Softmax 读取当前行有效长度 |
 | `ST_ELEMENT_BEGIN` | 保存当前 src0、src1、src2、dst、mask 地址和派生 mask 结果 |
@@ -4110,7 +4129,7 @@ CME 外层状态机如下：
 | `ST_F2I_FINISH` | 检查目标数据格式范围，形成裁剪后的写回值和对应字节写使能 |
 | `ST_ADVANCE` | 推进列、合成行统计量或切换 phase |
 | `ST_WRITE_REQ/RSP` | 写一个输出元素并等待完成状态 |
-| `ST_DONE` | 保持完成状态直到 TaskScheduler 接收 |
+| `ST_DONE` | 保持完成状态直到 TaskScheduler 接收；失败任务同时清除未完成的分片事务 |
 
 外层 phase 的用途如下：
 

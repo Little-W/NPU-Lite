@@ -145,6 +145,22 @@ typedef enum {
 } npu_drv_norm_t;
 
 typedef enum {
+    NPU_DRV_COMPLEX_SLICE_SINGLE = 0,
+    NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL = 1,
+    NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL = 2,
+    NPU_DRV_COMPLEX_SLICE_REDUCE1_PARTIAL = 3,
+    NPU_DRV_COMPLEX_SLICE_REDUCE1_FINAL = 4,
+    NPU_DRV_COMPLEX_SLICE_OUTPUT_PARTIAL = 5,
+    NPU_DRV_COMPLEX_SLICE_OUTPUT_FINAL = 6
+} npu_drv_complex_slice_role_t;
+
+typedef enum {
+    NPU_DRV_STAT_SUM = 0,
+    NPU_DRV_STAT_MAX = 1,
+    NPU_DRV_STAT_SUMSQ = 2
+} npu_drv_stat_t;
+
+typedef enum {
     NPU_DRV_OPCODE_NOP = 0,
     NPU_DRV_OPCODE_EVENT_SIGNAL = 1,
     NPU_DRV_OPCODE_EVENT_REARM = 2,
@@ -462,6 +478,14 @@ int npu_drv_complex_qsoftmax_payload_encode(
     uint8_t rows,
     uint16_t length,
     npu_drv_payload80_t *payload);
+int npu_drv_complex_qsoftmax_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_qnorm_payload_encode(
     uint16_t source_ref,
     uint16_t gamma_ref,
@@ -470,6 +494,31 @@ int npu_drv_complex_qnorm_payload_encode(
     uint8_t rows,
     uint16_t length,
     npu_drv_norm_t function,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_qnorm_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t gamma_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_norm_t function,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_stat_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_stat_t function,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_stat_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_stat_t function,
+    npu_drv_complex_slice_role_t slice_role,
     npu_drv_payload80_t *payload);
 int npu_drv_matrix_gemm_payload_encode(
     uint16_t a_ref,

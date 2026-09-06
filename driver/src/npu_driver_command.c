@@ -322,15 +322,32 @@ int npu_drv_complex_qsoftmax_payload_encode(
     uint16_t length,
     npu_drv_payload80_t *payload)
 {
+    return npu_drv_complex_qsoftmax_slice_payload_encode(
+        source_ref, destination_ref, params_ref, rows, length,
+        NPU_DRV_COMPLEX_SLICE_SINGLE, payload);
+}
+
+int npu_drv_complex_qsoftmax_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload)
+{
     uint32_t metadata;
 
     if (payload == (npu_drv_payload80_t *)0 ||
         rows == 0u || rows > 32u ||
         length == 0u || length > 256u ||
+        slice_role > NPU_DRV_COMPLEX_SLICE_OUTPUT_FINAL ||
+        (slice_role != NPU_DRV_COMPLEX_SLICE_SINGLE && rows != 1u) ||
         (params_ref & 3u) != 0u) {
         return NPU_DRV_EINVAL;
     }
-    metadata = ((uint32_t)params_ref << 3u) | 1u;
+    metadata = ((uint32_t)params_ref << 3u) |
+               ((uint32_t)slice_role << 1u) | 1u;
     memset(payload, 0, sizeof(*payload));
     if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
             NPU_DRV_OK ||
@@ -358,21 +375,95 @@ int npu_drv_complex_qnorm_payload_encode(
     npu_drv_norm_t function,
     npu_drv_payload80_t *payload)
 {
+    return npu_drv_complex_qnorm_slice_payload_encode(
+        source_ref, gamma_ref, destination_ref, params_ref, rows, length,
+        function, NPU_DRV_COMPLEX_SLICE_SINGLE, payload);
+}
+
+int npu_drv_complex_qnorm_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t gamma_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_norm_t function,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload)
+{
     uint32_t metadata;
 
     if (payload == (npu_drv_payload80_t *)0 ||
         rows == 0u || rows > 32u ||
         length == 0u || length > 256u ||
         function > NPU_DRV_NORM_RMSNORM ||
+        slice_role > NPU_DRV_COMPLEX_SLICE_OUTPUT_FINAL ||
+        (slice_role != NPU_DRV_COMPLEX_SLICE_SINGLE && rows != 1u) ||
+        (function == NPU_DRV_NORM_RMSNORM &&
+         (slice_role == NPU_DRV_COMPLEX_SLICE_REDUCE1_PARTIAL ||
+          slice_role == NPU_DRV_COMPLEX_SLICE_REDUCE1_FINAL)) ||
         (params_ref & 3u) != 0u) {
         return NPU_DRV_EINVAL;
     }
     metadata = ((uint32_t)function << 18u) |
-               ((uint32_t)params_ref << 2u) | 1u;
+               ((uint32_t)params_ref << 2u) |
+               ((uint32_t)slice_role << 1u) | 1u;
     memset(payload, 0, sizeof(*payload));
     if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 48u, 16u, gamma_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 27u, 5u, rows - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 19u, 8u, length - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 0u, 19u, metadata) !=
+            NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
+int npu_drv_complex_stat_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_stat_t function,
+    npu_drv_payload80_t *payload)
+{
+    return npu_drv_complex_stat_slice_payload_encode(
+        source_ref, destination_ref, rows, length, function,
+        NPU_DRV_COMPLEX_SLICE_SINGLE, payload);
+}
+
+int npu_drv_complex_stat_slice_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_stat_t function,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload)
+{
+    uint32_t metadata;
+
+    if (payload == (npu_drv_payload80_t *)0 ||
+        rows == 0u || rows > 32u || length == 0u || length > 256u ||
+        function > NPU_DRV_STAT_SUMSQ ||
+        (slice_role != NPU_DRV_COMPLEX_SLICE_SINGLE &&
+         slice_role != NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+         slice_role != NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL) ||
+        (slice_role != NPU_DRV_COMPLEX_SLICE_SINGLE && rows != 1u)) {
+        return NPU_DRV_EINVAL;
+    }
+    metadata = ((uint32_t)function << 17u) |
+               ((uint32_t)slice_role << 14u);
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) !=
             NPU_DRV_OK ||

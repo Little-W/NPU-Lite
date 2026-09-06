@@ -880,11 +880,45 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->quantized_activation > 1u ||
         desc->quantized_softmax > 1u ||
         desc->quantized_norm > 1u ||
+        desc->slice_role > NPU_COMPLEX_SLICE_OUTPUT_FINAL ||
         desc->quantized_add + desc->quantized_mul +
             desc->quantized_requant +
             desc->quantized_activation + desc->quantized_softmax +
             desc->quantized_norm > 1) {
         return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE) {
+        if (desc->rows != 1u || desc->length == 0u ||
+            desc->length > 256u || desc->valid_length != desc->length) {
+            return NPU_STATUS_BAD_SHAPE;
+        }
+        if (desc->function == NPU_FUNC_SOFTMAX) {
+            if (desc->quantized_softmax == 0u ||
+                desc->mask_mode != NPU_MASK_NONE) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->function == NPU_FUNC_LAYERNORM ||
+                   desc->function == NPU_FUNC_RMSNORM) {
+            if (desc->quantized_norm == 0u ||
+                (desc->function == NPU_FUNC_RMSNORM &&
+                 (desc->slice_role ==
+                      NPU_COMPLEX_SLICE_REDUCE1_PARTIAL ||
+                  desc->slice_role ==
+                      NPU_COMPLEX_SLICE_REDUCE1_FINAL))) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->function == NPU_FUNC_STAT_SUM ||
+                   desc->function == NPU_FUNC_STAT_MAX ||
+                   desc->function == NPU_FUNC_STAT_SUMSQ) {
+            if (desc->slice_role !=
+                    NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+                desc->slice_role !=
+                    NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else {
+            return NPU_STATUS_BAD_DESC;
+        }
     }
     if (desc->quantized_add != 0u &&
         desc->function != NPU_FUNC_ADD_RESCALE) {
@@ -1832,6 +1866,383 @@ static npu_status_t npu_complex_norm(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static void npu_complex_slice_reset(npu_model_t *model,
+                                    uint8_t opcode,
+                                    const npu_complex_desc_t *desc)
+{
+    uint32_t lane;
+
+    for (lane = 0u; lane < NPU_REF_CME_LANES; lane++) {
+        model->cme_slice_lane_sum[lane] = 0.0f;
+    }
+    model->cme_slice_max = 0.0f;
+    model->cme_slice_mean = 0.0f;
+    model->cme_slice_inverse = 0.0f;
+    model->cme_slice_integer = 0;
+    model->cme_slice_sumsq = 0u;
+    model->cme_slice_total_count = 0u;
+    model->cme_slice_phase_count = 0u;
+    model->cme_slice_output_count = 0u;
+    model->cme_slice_any_valid = 0u;
+    model->cme_slice_sumsq_overflow = 0u;
+    model->cme_slice_active = 1u;
+    model->cme_slice_opcode = opcode;
+    model->cme_slice_function = (uint8_t)desc->function;
+    model->cme_slice_dtype = (uint8_t)desc->src0.dtype;
+    model->cme_slice_qparams_addr = desc->quant_params_addr;
+    model->cme_slice_expected_role =
+        NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
+}
+
+static npu_status_t npu_complex_slice_check(
+    npu_model_t *model,
+    uint8_t opcode,
+    const npu_complex_desc_t *desc)
+{
+    uint8_t role = desc->slice_role;
+
+    if (model->cme_slice_active == 0u) {
+        if (role != NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+            role != NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        npu_complex_slice_reset(model, opcode, desc);
+    } else if (model->cme_slice_opcode != opcode ||
+               model->cme_slice_function != (uint8_t)desc->function ||
+               model->cme_slice_dtype != (uint8_t)desc->src0.dtype ||
+               model->cme_slice_qparams_addr != desc->quant_params_addr ||
+               (role != model->cme_slice_expected_role &&
+                role != model->cme_slice_expected_role + 1u)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static float npu_complex_slice_lane_total(npu_model_t *model)
+{
+    return npu_fp32_add_saturating(
+        model,
+        npu_fp32_add_saturating(
+            model, model->cme_slice_lane_sum[0],
+            model->cme_slice_lane_sum[1]),
+        npu_fp32_add_saturating(
+            model, model->cme_slice_lane_sum[2],
+            model->cme_slice_lane_sum[3]));
+}
+
+static void npu_complex_slice_clear_lanes(npu_model_t *model)
+{
+    uint32_t lane;
+    for (lane = 0u; lane < NPU_REF_CME_LANES; lane++) {
+        model->cme_slice_lane_sum[lane] = 0.0f;
+    }
+    model->cme_slice_phase_count = 0u;
+}
+
+static npu_status_t npu_complex_softmax_slice(
+    npu_model_t *model,
+    uint8_t opcode,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t element;
+    uint32_t count;
+    uint32_t lane;
+    float x;
+    float difference;
+    float exponential;
+    npu_status_t status;
+
+    status = npu_complex_slice_check(model, opcode, desc);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL ||
+        desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+        count = model->cme_slice_total_count;
+        if (count > 4096u - desc->length ||
+            (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+             count + desc->length >= 4096u)) {
+            return NPU_STATUS_BAD_SHAPE;
+        }
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_complex_i2f(
+                model, &desc->src0, 0u, element, desc->src0_scale,
+                desc->src0_zero_point, &x);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            if (model->cme_slice_any_valid == 0u ||
+                x > model->cme_slice_max) {
+                model->cme_slice_max = x;
+            }
+            model->cme_slice_any_valid = 1u;
+        }
+        model->cme_slice_total_count = count + desc->length;
+        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+            npu_complex_slice_clear_lanes(model);
+            model->cme_slice_expected_role =
+                NPU_COMPLEX_SLICE_REDUCE1_PARTIAL;
+        }
+        return NPU_STATUS_SUCCESS;
+    }
+    if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_PARTIAL ||
+        desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_FINAL) {
+        count = model->cme_slice_phase_count;
+        if (desc->length > model->cme_slice_total_count ||
+            count > model->cme_slice_total_count - desc->length ||
+            (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_PARTIAL &&
+             count + desc->length >= model->cme_slice_total_count)) {
+            return NPU_STATUS_BAD_SHAPE;
+        }
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_complex_i2f(
+                model, &desc->src0, 0u, element, desc->src0_scale,
+                desc->src0_zero_point, &x);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            difference = npu_fp32_sub_saturating(
+                model, x, model->cme_slice_max);
+            if (difference < desc->input_clip_min) {
+                difference = desc->input_clip_min;
+            }
+            if (difference > 0.0f) {
+                difference = 0.0f;
+            }
+            lane = (count + element) & (NPU_REF_CME_LANES - 1u);
+            model->cme_slice_lane_sum[lane] =
+                npu_fp32_add_saturating(
+                    model, model->cme_slice_lane_sum[lane],
+                    npu_exp_approx(difference));
+        }
+        model->cme_slice_phase_count = count + desc->length;
+        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_FINAL) {
+            if (model->cme_slice_phase_count !=
+                model->cme_slice_total_count) {
+                return NPU_STATUS_BAD_SHAPE;
+            }
+            model->cme_slice_inverse = npu_complex_reciprocal(
+                model, npu_complex_slice_lane_total(model));
+            model->cme_slice_output_count = 0u;
+            model->cme_slice_expected_role =
+                NPU_COMPLEX_SLICE_OUTPUT_PARTIAL;
+        }
+        return NPU_STATUS_SUCCESS;
+    }
+
+    count = model->cme_slice_output_count;
+    if (desc->length > model->cme_slice_total_count ||
+        count > model->cme_slice_total_count - desc->length ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_FINAL &&
+         count + desc->length != model->cme_slice_total_count) ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_PARTIAL &&
+         count + desc->length >= model->cme_slice_total_count)) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    for (element = 0u; element < desc->length; element++) {
+        status = npu_complex_i2f(
+            model, &desc->src0, 0u, element, desc->src0_scale,
+            desc->src0_zero_point, &x);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        difference = npu_fp32_sub_saturating(
+            model, x, model->cme_slice_max);
+        if (difference < desc->input_clip_min) {
+            difference = desc->input_clip_min;
+        }
+        exponential = npu_exp_approx(difference);
+        status = npu_complex_f2i(
+            model, &desc->dst, 0u, element,
+            npu_fp32_mul_saturating(
+                model, exponential, model->cme_slice_inverse),
+            desc->dst_scale, desc->dst_zero_point, desc->round_mode,
+            desc->overflow_mode, desc->strict_numeric);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        (*progress)++;
+    }
+    model->cme_slice_output_count = count + desc->length;
+    if (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_FINAL) {
+        model->cme_slice_active = 0u;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_norm_slice(
+    npu_model_t *model,
+    uint8_t opcode,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t element;
+    uint32_t count;
+    uint32_t lane;
+    float x;
+    float gamma;
+    float beta;
+    float term;
+    npu_status_t status;
+
+    status = npu_complex_slice_check(model, opcode, desc);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL ||
+        desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+        count = model->cme_slice_total_count;
+        if (count > 4096u - desc->length ||
+            (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+             count + desc->length >= 4096u)) {
+            return NPU_STATUS_BAD_SHAPE;
+        }
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_complex_i2f(
+                model, &desc->src0, 0u, element, desc->src0_scale,
+                desc->src0_zero_point, &x);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            term = desc->function == NPU_FUNC_RMSNORM
+                ? npu_fp32_mul_saturating(model, x, x) : x;
+            lane = (count + element) & (NPU_REF_CME_LANES - 1u);
+            model->cme_slice_lane_sum[lane] =
+                npu_fp32_add_saturating(
+                    model, model->cme_slice_lane_sum[lane], term);
+        }
+        model->cme_slice_total_count = count + desc->length;
+        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL) {
+            term = npu_complex_slice_lane_total(model);
+            if (desc->function == NPU_FUNC_RMSNORM) {
+                model->cme_slice_inverse = npu_complex_rsqrt(
+                    model,
+                    npu_fp32_add_saturating(
+                        model,
+                        npu_fp32_mul_saturating(
+                            model, term,
+                            npu_complex_reciprocal(
+                                model,
+                                (float)model->cme_slice_total_count)),
+                        desc->epsilon));
+                model->cme_slice_output_count = 0u;
+                model->cme_slice_expected_role =
+                    NPU_COMPLEX_SLICE_OUTPUT_PARTIAL;
+            } else {
+                model->cme_slice_mean = npu_fp32_mul_saturating(
+                    model, term,
+                    npu_complex_reciprocal(
+                        model, (float)model->cme_slice_total_count));
+                npu_complex_slice_clear_lanes(model);
+                model->cme_slice_expected_role =
+                    NPU_COMPLEX_SLICE_REDUCE1_PARTIAL;
+            }
+        }
+        return NPU_STATUS_SUCCESS;
+    }
+    if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_PARTIAL ||
+        desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_FINAL) {
+        count = model->cme_slice_phase_count;
+        if (desc->function != NPU_FUNC_LAYERNORM ||
+            desc->length > model->cme_slice_total_count ||
+            count > model->cme_slice_total_count - desc->length ||
+            (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_PARTIAL &&
+             count + desc->length >= model->cme_slice_total_count)) {
+            return NPU_STATUS_BAD_SHAPE;
+        }
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_complex_i2f(
+                model, &desc->src0, 0u, element, desc->src0_scale,
+                desc->src0_zero_point, &x);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            term = npu_fp32_sub_saturating(
+                model, x, model->cme_slice_mean);
+            term = npu_fp32_mul_saturating(model, term, term);
+            lane = (count + element) & (NPU_REF_CME_LANES - 1u);
+            model->cme_slice_lane_sum[lane] =
+                npu_fp32_add_saturating(
+                    model, model->cme_slice_lane_sum[lane], term);
+        }
+        model->cme_slice_phase_count = count + desc->length;
+        if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE1_FINAL) {
+            if (model->cme_slice_phase_count !=
+                model->cme_slice_total_count) {
+                return NPU_STATUS_BAD_SHAPE;
+            }
+            model->cme_slice_inverse = npu_complex_rsqrt(
+                model,
+                npu_fp32_add_saturating(
+                    model,
+                    npu_fp32_mul_saturating(
+                        model, npu_complex_slice_lane_total(model),
+                        npu_complex_reciprocal(
+                            model, (float)model->cme_slice_total_count)),
+                    desc->epsilon));
+            model->cme_slice_output_count = 0u;
+            model->cme_slice_expected_role =
+                NPU_COMPLEX_SLICE_OUTPUT_PARTIAL;
+        }
+        return NPU_STATUS_SUCCESS;
+    }
+
+    count = model->cme_slice_output_count;
+    if (desc->length > model->cme_slice_total_count ||
+        count > model->cme_slice_total_count - desc->length ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_FINAL &&
+         count + desc->length != model->cme_slice_total_count) ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_PARTIAL &&
+         count + desc->length >= model->cme_slice_total_count)) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    for (element = 0u; element < desc->length; element++) {
+        status = npu_complex_i2f(
+            model, &desc->src0, 0u, element, desc->src0_scale,
+            desc->src0_zero_point, &x);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        status = npu_complex_i2f(
+            model, &desc->src1, 0u, element, desc->src1_scale,
+            desc->src1_zero_point, &gamma);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        beta = 0.0f;
+        if (desc->function == NPU_FUNC_LAYERNORM) {
+            status = npu_complex_i2f(
+                model, &desc->src2, 0u, element, desc->src2_scale,
+                desc->src2_zero_point, &beta);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        term = npu_fp32_mul_saturating(
+            model,
+            npu_fp32_mul_saturating(
+                model, gamma,
+                npu_fp32_sub_saturating(
+                    model, x, model->cme_slice_mean)),
+            model->cme_slice_inverse);
+        status = npu_complex_f2i(
+            model, &desc->dst, 0u, element,
+            npu_fp32_add_saturating(model, term, beta),
+            desc->dst_scale, desc->dst_zero_point, desc->round_mode,
+            desc->overflow_mode, desc->strict_numeric);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        (*progress)++;
+    }
+    model->cme_slice_output_count = count + desc->length;
+    if (desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_FINAL) {
+        model->cme_slice_active = 0u;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_add_rescale(npu_model_t *model,
                                             const npu_complex_desc_t *desc,
                                             uint64_t *progress)
@@ -2160,6 +2571,99 @@ static npu_status_t npu_complex_stat(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_complex_stat_slice(
+    npu_model_t *model,
+    uint8_t opcode,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t element;
+    int32_t input;
+    int32_t output;
+    int64_t term;
+    uint64_t square;
+    uint64_t next_square;
+    npu_status_t status;
+
+    status = npu_complex_slice_check(model, opcode, desc);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    if (model->cme_slice_total_count > 4096u - desc->length ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL &&
+         model->cme_slice_total_count + desc->length >= 4096u)) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    if (model->cme_slice_total_count == 0u &&
+        desc->function == NPU_FUNC_STAT_MAX) {
+        model->cme_slice_integer = INT32_MIN;
+    }
+    for (element = 0u; element < desc->length; element++) {
+        status = npu_tensor_read(
+            model, &desc->src0, 0u, 0u, element, &input);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (desc->function == NPU_FUNC_STAT_MAX) {
+            if (input > model->cme_slice_integer) {
+                model->cme_slice_integer = input;
+            }
+        } else if (desc->function == NPU_FUNC_STAT_SUMSQ) {
+            term = (int64_t)input * input;
+            square = (uint64_t)term;
+            next_square = model->cme_slice_sumsq + square;
+            if (next_square < model->cme_slice_sumsq) {
+                model->cme_slice_sumsq_overflow = 1u;
+            }
+            model->cme_slice_sumsq = next_square;
+        } else {
+            term = input;
+            if (term > 0 && model->cme_slice_integer > INT64_MAX - term) {
+                model->cme_slice_integer = INT64_MAX;
+            } else if (term < 0 &&
+                       model->cme_slice_integer < INT64_MIN - term) {
+                model->cme_slice_integer = INT64_MIN;
+            } else {
+                model->cme_slice_integer += term;
+            }
+        }
+    }
+    model->cme_slice_total_count += desc->length;
+    if (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_PARTIAL) {
+        return NPU_STATUS_SUCCESS;
+    }
+
+    if (desc->function == NPU_FUNC_STAT_SUMSQ &&
+        (model->cme_slice_sumsq_overflow != 0u ||
+         model->cme_slice_sumsq > (uint64_t)INT32_MAX)) {
+        if (desc->overflow_mode == NPU_OVERFLOW_ERROR) {
+            return NPU_STATUS_NUMERIC_EXCEPTION;
+        }
+        if (desc->overflow_mode == NPU_OVERFLOW_WRAP) {
+            output = (int32_t)(uint32_t)model->cme_slice_sumsq;
+        } else {
+            output = INT32_MAX;
+            model->perf.int_saturate_count++;
+        }
+    } else {
+        term = desc->function == NPU_FUNC_STAT_SUMSQ
+            ? (int64_t)model->cme_slice_sumsq
+            : model->cme_slice_integer;
+        status = npu_cast_integer(
+            model, term, NPU_DTYPE_INT32, desc->overflow_mode, &output);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    status = npu_tensor_write(model, &desc->dst, 0u, 0u, 0u, output);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    (*progress)++;
+    model->cme_slice_active = 0u;
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_preflight(
     const npu_model_t *model,
     const npu_complex_desc_t *desc)
@@ -2168,7 +2672,19 @@ static npu_status_t npu_complex_preflight(
     uint32_t element;
     uint32_t row_length;
     int32_t value;
+    int reads_output_operands;
+    int writes_output;
     npu_status_t status;
+
+    reads_output_operands =
+        desc->slice_role == NPU_COMPLEX_SLICE_SINGLE ||
+        desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_PARTIAL ||
+        desc->slice_role == NPU_COMPLEX_SLICE_OUTPUT_FINAL;
+    writes_output = reads_output_operands ||
+        (desc->slice_role == NPU_COMPLEX_SLICE_REDUCE0_FINAL &&
+         (desc->function == NPU_FUNC_STAT_SUM ||
+          desc->function == NPU_FUNC_STAT_MAX ||
+          desc->function == NPU_FUNC_STAT_SUMSQ));
 
     for (row = 0u; row < desc->rows; row++) {
         row_length = npu_complex_row_length(desc, row);
@@ -2201,8 +2717,9 @@ static npu_status_t npu_complex_preflight(
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-            } else if (desc->function == NPU_FUNC_LAYERNORM ||
-                       desc->function == NPU_FUNC_RMSNORM) {
+            } else if ((desc->function == NPU_FUNC_LAYERNORM ||
+                        desc->function == NPU_FUNC_RMSNORM) &&
+                       reads_output_operands) {
                 status = npu_tensor_read(model, &desc->src1, 0u,
                                          0u, element, &value);
                 if (status != NPU_STATUS_SUCCESS) {
@@ -2223,7 +2740,8 @@ static npu_status_t npu_complex_preflight(
                     return status;
                 }
             }
-            if (desc->function != NPU_FUNC_STAT_SUM &&
+            if (writes_output &&
+                desc->function != NPU_FUNC_STAT_SUM &&
                 desc->function != NPU_FUNC_STAT_MAX &&
                 desc->function != NPU_FUNC_STAT_SUMSQ) {
                 status = npu_tensor_read(model, &desc->dst, 0u,
@@ -2233,9 +2751,10 @@ static npu_status_t npu_complex_preflight(
                 }
             }
         }
-        if (desc->function == NPU_FUNC_STAT_SUM ||
-            desc->function == NPU_FUNC_STAT_MAX ||
-            desc->function == NPU_FUNC_STAT_SUMSQ) {
+        if (writes_output &&
+            (desc->function == NPU_FUNC_STAT_SUM ||
+             desc->function == NPU_FUNC_STAT_MAX ||
+             desc->function == NPU_FUNC_STAT_SUMSQ)) {
             status = npu_tensor_read(model, &desc->dst, 0u,
                                      row, 0u, &value);
             if (status != NPU_STATUS_SUCCESS) {
@@ -2362,6 +2881,15 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                 qsoftmax_params.output_zero_point;
             effective_desc.scale_mode = NPU_SCALE_PER_TENSOR;
             effective_desc.quantized_softmax = 0u;
+            if (effective_desc.slice_role !=
+                NPU_COMPLEX_SLICE_SINGLE) {
+                status = npu_complex_softmax_slice(
+                    model, opcode, &effective_desc, progress);
+                if (status != NPU_STATUS_SUCCESS) {
+                    model->cme_slice_active = 0u;
+                }
+                return status;
+            }
             return npu_complex_softmax(model, &effective_desc, progress);
         }
         return npu_complex_softmax(model, desc, progress);
@@ -2396,6 +2924,15 @@ npu_status_t npu_complex_execute(npu_model_t *model,
                 qnorm_params.output_zero_point;
             effective_desc.scale_mode = NPU_SCALE_PER_TENSOR;
             effective_desc.quantized_norm = 0u;
+            if (effective_desc.slice_role !=
+                NPU_COMPLEX_SLICE_SINGLE) {
+                status = npu_complex_norm_slice(
+                    model, opcode, &effective_desc, progress);
+                if (status != NPU_STATUS_SUCCESS) {
+                    model->cme_slice_active = 0u;
+                }
+                return status;
+            }
             return npu_complex_norm(model, &effective_desc, progress);
         }
         return npu_complex_norm(model, desc, progress);
@@ -2408,6 +2945,13 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_REQUANTIZE) {
         return npu_complex_requantize(model, desc, progress);
+    }
+    if (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE) {
+        status = npu_complex_stat_slice(model, opcode, desc, progress);
+        if (status != NPU_STATUS_SUCCESS) {
+            model->cme_slice_active = 0u;
+        }
+        return status;
     }
     return npu_complex_stat(model, desc, progress);
 }

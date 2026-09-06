@@ -210,6 +210,16 @@ typedef enum {
 } npu_function_t;
 
 typedef enum {
+    NPU_COMPLEX_SLICE_SINGLE = 0,
+    NPU_COMPLEX_SLICE_REDUCE0_PARTIAL = 1,
+    NPU_COMPLEX_SLICE_REDUCE0_FINAL = 2,
+    NPU_COMPLEX_SLICE_REDUCE1_PARTIAL = 3,
+    NPU_COMPLEX_SLICE_REDUCE1_FINAL = 4,
+    NPU_COMPLEX_SLICE_OUTPUT_PARTIAL = 5,
+    NPU_COMPLEX_SLICE_OUTPUT_FINAL = 6
+} npu_complex_slice_role_t;
+
+typedef enum {
     NPU_MASK_NONE = 0,
     NPU_MASK_BOOLEAN = 1,
     NPU_MASK_CAUSAL = 2,
@@ -522,6 +532,7 @@ typedef struct {
     uint8_t quantized_activation;
     uint8_t quantized_softmax;
     uint8_t quantized_norm;
+    uint8_t slice_role;
 } npu_complex_desc_t;
 
 typedef union {
@@ -687,6 +698,27 @@ typedef struct {
     uint8_t matrix_psum_valid;
     uint8_t matrix_psum_has_data;
     uint8_t matrix_execution_context;
+
+    /* One serialized CME slice transaction. Static command streams use
+     * phase-specific instructions, while these registers retain only the
+     * small global reduction state between them. */
+    float cme_slice_lane_sum[NPU_REF_CME_LANES];
+    float cme_slice_max;
+    float cme_slice_mean;
+    float cme_slice_inverse;
+    int64_t cme_slice_integer;
+    uint64_t cme_slice_sumsq;
+    uint64_t cme_slice_qparams_addr;
+    uint32_t cme_slice_total_count;
+    uint32_t cme_slice_phase_count;
+    uint32_t cme_slice_output_count;
+    uint8_t cme_slice_active;
+    uint8_t cme_slice_opcode;
+    uint8_t cme_slice_function;
+    uint8_t cme_slice_dtype;
+    uint8_t cme_slice_expected_role;
+    uint8_t cme_slice_any_valid;
+    uint8_t cme_slice_sumsq_overflow;
 
     /*
      * Private, temporary fault recorder used by the cycle adapters. Public

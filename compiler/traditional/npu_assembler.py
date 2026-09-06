@@ -149,6 +149,15 @@ CLIP_PROFILES = {
 }
 ACT_FUNCTION_CODES = {"sigmoid": 0, "tanh": 1, "gelu": 2, "silu": 3}
 STAT_FUNCTION_CODES = {"stat_sum": 0, "stat_max": 1, "stat_sumsq": 2}
+COMPLEX_SLICE_ROLE_CODES = {
+    "single": 0,
+    "reduce0_partial": 1,
+    "reduce0_final": 2,
+    "reduce1_partial": 3,
+    "reduce1_final": 4,
+    "output_partial": 5,
+    "output_final": 6,
+}
 
 
 class CompileError(ValueError):
@@ -1261,6 +1270,13 @@ def encode_complex_payload(
         raise fail(location, "Complex Engine does not support packed INT4 tensors")
     rows = parse_int(fields.get("rows"), f"{location}.rows", 1, 32)
     length = parse_int(fields.get("length"), f"{location}.length", 1, 256)
+    slice_role = enum_value(
+        COMPLEX_SLICE_ROLE_CODES,
+        fields.get("slice_role", "single"),
+        f"{location}.slice_role",
+    )
+    if slice_role != COMPLEX_SLICE_ROLE_CODES["single"] and rows != 1:
+        raise fail(location, "sliced Complex instructions require rows=1")
     src_ref = encode_lref(src0, 4, 16, f"{location}.src0")
     dst_ref = encode_lref(dst, 4, 16, f"{location}.dst")
     aux_ref = 0
@@ -1343,8 +1359,13 @@ def encode_complex_payload(
             qparams_ref = encode_lref(
                 qparams, 4, 16, f"{location}.quant_params"
             )
-            meta = (qparams_ref << 3) | 1
+            meta = (qparams_ref << 3) | (slice_role << 1) | 1
         else:
+            if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+                raise fail(
+                    location,
+                    "sliced Softmax requires a quantized parameter record",
+                )
             mask_mode = enum_value(
                 MASK_CODES, fields.get("mask_mode", "none"), f"{location}.mask_mode"
             )
@@ -1415,12 +1436,23 @@ def encode_complex_payload(
             qparams_ref = encode_lref(
                 qparams, 4, 16, f"{location}.quant_params"
             )
+            if function == "rmsnorm" and slice_role in (
+                COMPLEX_SLICE_ROLE_CODES["reduce1_partial"],
+                COMPLEX_SLICE_ROLE_CODES["reduce1_final"],
+            ):
+                raise fail(location, "RMSNorm has no REDUCE1 slice phase")
             meta = (
                 ((1 if function == "rmsnorm" else 0) << 18)
                 | (qparams_ref << 2)
+                | (slice_role << 1)
                 | 1
             )
         else:
+            if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+                raise fail(
+                    location,
+                    "sliced normalization requires a quantized parameter record",
+                )
             meta = (
                 ((1 if function == "rmsnorm" else 0) << 18)
                 | (epsilon_profile(fields.get("epsilon", 1.0e-5), f"{location}.epsilon") << 16)
@@ -1448,8 +1480,16 @@ def encode_complex_payload(
         )
         if destination_dtype != "int32":
             raise fail(f"{location}.dst.dtype", "STAT output must be int32")
-        meta = function << 17
+        if slice_role not in (
+            COMPLEX_SLICE_ROLE_CODES["single"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_partial"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_final"],
+        ):
+            raise fail(location, "STAT supports only REDUCE0 slice roles")
+        meta = (function << 17) | (slice_role << 14)
     elif opcode_name in ("ADD_RESCALE", "MUL_RESCALE"):
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, f"{opcode_name} does not retain slice state")
         src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
         if tensor_dtype(src1, source_dtype, f"{location}.src1") != source_dtype:
@@ -1495,6 +1535,8 @@ def encode_complex_payload(
                 | (DTYPE_CODES[destination_dtype] << 5)
             )
     elif opcode_name == "REQUANTIZE":
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, "REQUANTIZE does not retain slice state")
         if source_dtype != "int32" or destination_dtype not in (
             "int8",
             "int16",
@@ -1516,6 +1558,8 @@ def encode_complex_payload(
             )
         qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
         meta = (qparams_ref << 3) | (DTYPE_CODES[destination_dtype] << 1) | 1
+    if opcode_name in ("ACT", "ROPE", "RECIP") and slice_role != 0:
+        raise fail(location, f"{opcode_name} does not retain reduction state")
     payload = 0
     for value, lsb, width, name in (
         (src_ref, 64, 16, "src0"),

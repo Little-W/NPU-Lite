@@ -55,6 +55,18 @@ module npu_complex_controller (
   localparam logic [3:0] PH_STAT_OUT  = 4'd7;
   localparam logic [3:0] PH_NORM_VAR  = 4'd8;
 
+  localparam logic [2:0] SLICE_SINGLE          = 3'd0;
+  localparam logic [2:0] SLICE_REDUCE0_PARTIAL = 3'd1;
+  localparam logic [2:0] SLICE_REDUCE0_FINAL   = 3'd2;
+  localparam logic [2:0] SLICE_REDUCE1_PARTIAL = 3'd3;
+  localparam logic [2:0] SLICE_REDUCE1_FINAL   = 3'd4;
+  localparam logic [2:0] SLICE_OUTPUT_PARTIAL  = 3'd5;
+  localparam logic [2:0] SLICE_OUTPUT_FINAL    = 3'd6;
+
+  localparam logic [1:0] SLICE_PHASE_REDUCE0 = 2'd0;
+  localparam logic [1:0] SLICE_PHASE_REDUCE1 = 2'd1;
+  localparam logic [1:0] SLICE_PHASE_OUTPUT  = 2'd2;
+
   localparam logic [2:0] MEM_REQ_VLEN  = 3'd0;
   localparam logic [2:0] MEM_REQ_MASK  = 3'd1;
   localparam logic [2:0] MEM_REQ_SRC0  = 3'd2;
@@ -175,6 +187,15 @@ module npu_complex_controller (
   logic [31:0] fp_row_mean_q;
   logic [31:0] fp_row_invstd_q;
   logic [31:0] fp_row_inverse_q;
+  logic slice_active_q;
+  logic [7:0] slice_opcode_q;
+  logic [31:0] slice_function_q;
+  logic [7:0] slice_dtype_tuple_q;
+  logic [19:0] slice_qparams_addr_q;
+  logic [1:0] slice_phase_q;
+  logic [31:0] slice_total_count_q;
+  logic [31:0] slice_phase_count_q;
+  logic [31:0] slice_output_count_q;
   logic signed [63:0] result_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
@@ -224,7 +245,7 @@ module npu_complex_controller (
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
     desc_q[1407:1392],
-    desc_q[1383:1344],
+    desc_q[1375:1344],
     desc_q[511:480],
     desc_q[403:384],
     desc_q[339:320],
@@ -285,6 +306,18 @@ module npu_complex_controller (
     desc_q[16'hc0 * 8 +: 64];
   wire [31:0] valid_length_stride =
     desc_q[16'hc8 * 8 +: 32];
+  wire [2:0] slice_role = desc_q[16'hac * 8 +: 3];
+  wire slice_role_partial = slice_role == SLICE_REDUCE0_PARTIAL ||
+                            slice_role == SLICE_REDUCE1_PARTIAL ||
+                            slice_role == SLICE_OUTPUT_PARTIAL;
+  wire [1:0] slice_role_phase =
+    slice_role <= SLICE_REDUCE0_FINAL ? SLICE_PHASE_REDUCE0 :
+    slice_role <= SLICE_REDUCE1_FINAL ? SLICE_PHASE_REDUCE1 :
+                                        SLICE_PHASE_OUTPUT;
+  wire slice_role_final = slice_role == SLICE_REDUCE0_FINAL ||
+                          slice_role == SLICE_REDUCE1_FINAL ||
+                          slice_role == SLICE_OUTPUT_FINAL;
+  wire slice_mode = slice_role_partial || slice_role_final;
   wire [31:0] active_src0_scale_bits =
     (qact_mode || qsoftmax_mode || qnorm_mode) ?
       qparam_q[1] : src0_scale_bits;
@@ -550,9 +583,15 @@ module npu_complex_controller (
     {{32{src0_value_q[31]}}, src0_value_q};
   wire signed [31:0] stat_square_operand =
     src0_value_q;
+  wire [1:0] slice_lane_index = col_q[1:0] +
+    (slice_mode ?
+      (slice_role_phase == SLICE_PHASE_REDUCE0 ?
+        slice_total_count_q[1:0] : slice_phase_count_q[1:0]) : 2'd0);
+  wire [31:0] normalization_count =
+    slice_mode ? slice_total_count_q : active_columns;
 
   always_comb begin
-    case (col_q[1:0])
+    case (slice_lane_index)
       2'd0: fp_lane_selected = fp_lane_sum_q[0];
       2'd1: fp_lane_selected = fp_lane_sum_q[1];
       2'd2: fp_lane_selected = fp_lane_sum_q[2];
@@ -706,7 +745,7 @@ module npu_complex_controller (
       end
       MA_COUNT_FP: begin
         math_operation = MATH_I2F_MUL;
-        math_operand0 = active_columns;
+        math_operand0 = normalization_count;
         math_operand1 = 32'h3f80_0000;
       end
       MA_MEAN_DONE: begin
@@ -789,6 +828,15 @@ module npu_complex_controller (
   logic [$bits(fp_row_mean_q)-1:0] fp_row_mean_d;
   logic [$bits(fp_row_invstd_q)-1:0] fp_row_invstd_d;
   logic [$bits(fp_row_inverse_q)-1:0] fp_row_inverse_d;
+  logic slice_active_d;
+  logic [7:0] slice_opcode_d;
+  logic [31:0] slice_function_d;
+  logic [7:0] slice_dtype_tuple_d;
+  logic [19:0] slice_qparams_addr_d;
+  logic [1:0] slice_phase_d;
+  logic [31:0] slice_total_count_d;
+  logic [31:0] slice_phase_count_d;
+  logic [31:0] slice_output_count_d;
   logic [$bits(fp_src0_q)-1:0] fp_src0_d;
   logic [$bits(fp_src1_q)-1:0] fp_src1_d;
   logic [$bits(fp_src2_q)-1:0] fp_src2_d;
@@ -985,6 +1033,15 @@ module npu_complex_controller (
     fp_row_mean_d = fp_row_mean_q;
     fp_row_invstd_d = fp_row_invstd_q;
     fp_row_inverse_d = fp_row_inverse_q;
+    slice_active_d = slice_active_q;
+    slice_opcode_d = slice_opcode_q;
+    slice_function_d = slice_function_q;
+    slice_dtype_tuple_d = slice_dtype_tuple_q;
+    slice_qparams_addr_d = slice_qparams_addr_q;
+    slice_phase_d = slice_phase_q;
+    slice_total_count_d = slice_total_count_q;
+    slice_phase_count_d = slice_phase_count_q;
+    slice_output_count_d = slice_output_count_q;
     fp_src0_d = fp_src0_q;
     fp_src1_d = fp_src1_q;
     fp_src2_d = fp_src2_q;
@@ -1281,15 +1338,79 @@ module npu_complex_controller (
           else if (opcode_q == NPU_COMPLEX_NORM &&
                    function_mode == 6 && src2_base != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (desc_q[16'hac * 8 + 3 +: 5] != 0 ||
+                   slice_role > SLICE_OUTPUT_FINAL ||
+                   (slice_mode && rows != 1) ||
+                   (slice_mode &&
+                    opcode_q != NPU_COMPLEX_SOFTMAX &&
+                    opcode_q != NPU_COMPLEX_NORM &&
+                    opcode_q != NPU_COMPLEX_STAT) ||
+                   (slice_mode &&
+                    (opcode_q == NPU_COMPLEX_SOFTMAX ||
+                     opcode_q == NPU_COMPLEX_NORM) && !qparam_mode) ||
+                   (opcode_q == NPU_COMPLEX_STAT &&
+                    slice_role > SLICE_REDUCE0_FINAL) ||
+                   (opcode_q == NPU_COMPLEX_NORM &&
+                    function_mode == 6 &&
+                    (slice_role == SLICE_REDUCE1_PARTIAL ||
+                     slice_role == SLICE_REDUCE1_FINAL)))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if ((slice_role == SLICE_SINGLE && slice_active_q) ||
+                   (slice_mode && slice_active_q &&
+                    (slice_opcode_q != opcode_q ||
+                     slice_function_q != function_mode ||
+                     slice_dtype_tuple_q !=
+                       {src0_dtype, src1_dtype, src2_dtype, dst_dtype} ||
+                     slice_qparams_addr_q != qparams_base[19:0] ||
+                     slice_role_phase != slice_phase_q)) ||
+                   (slice_mode && !slice_active_q &&
+                    slice_role_phase != SLICE_PHASE_REDUCE0))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (slice_mode && slice_role_phase == SLICE_PHASE_REDUCE0 &&
+                   ((slice_active_q ? slice_total_count_q : 32'd0) >
+                      32'd4096 - length ||
+                    (!slice_role_final &&
+                     (slice_active_q ? slice_total_count_q : 32'd0) +
+                       length >= 32'd4096)))
+            begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (slice_mode && slice_role_phase == SLICE_PHASE_REDUCE1 &&
+                   (slice_phase_count_q > slice_total_count_q ||
+                    length > slice_total_count_q - slice_phase_count_q ||
+                    (slice_role_final &&
+                     slice_phase_count_q + length != slice_total_count_q) ||
+                    (!slice_role_final &&
+                     slice_phase_count_q + length >= slice_total_count_q)))
+            begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (slice_mode && slice_role_phase == SLICE_PHASE_OUTPUT &&
+                   (slice_output_count_q > slice_total_count_q ||
+                    length > slice_total_count_q - slice_output_count_q ||
+                    (slice_role_final &&
+                     slice_output_count_q + length != slice_total_count_q) ||
+                    (!slice_role_final &&
+                     slice_output_count_q + length >= slice_total_count_q)))
+            begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (rows == 0 || length == 0) begin
             status_d = NPU_STATUS_SUCCESS;
             state_d = ST_DONE;
-          end else if (qparam_mode) begin
-            qparam_index_d = 0;
-            qparam_addr_d = {1'b0, qparams_base[19:0]};
-            state_d = ST_QPARAM_REQ;
           end else begin
-            begin row_d = 0;
+            if (slice_mode && !slice_active_q) begin
+              slice_active_d = 1'b1;
+              slice_opcode_d = opcode_q;
+              slice_function_d = function_mode;
+              slice_dtype_tuple_d =
+                {src0_dtype, src1_dtype, src2_dtype, dst_dtype};
+              slice_qparams_addr_d = qparams_base[19:0];
+              slice_phase_d = SLICE_PHASE_REDUCE0;
+              slice_total_count_d = 32'd0;
+              slice_phase_count_d = 32'd0;
+              slice_output_count_d = 32'd0;
+            end
+            if (qparam_mode) begin
+              qparam_index_d = 0;
+              qparam_addr_d = {1'b0, qparams_base[19:0]};
+              state_d = ST_QPARAM_REQ;
+            end else begin
+              row_d = 0;
       col_d = 0;
       src0_row_addr_d = {1'b0, src0_base[19:0]};
       src1_row_addr_d = {1'b0, src1_base[19:0]};
@@ -1299,7 +1420,8 @@ module npu_complex_controller (
       valid_length_row_addr_d = {1'b0, valid_length_base[19:0]};
       causal_query_position_d = query_position_base;
       stat_dst_addr_d = {1'b0, dst_base[19:0]};
-      state_d = ST_ROW_INIT; end
+      state_d = ST_ROW_INIT;
+            end
           end
         end
 
@@ -1497,36 +1619,75 @@ module npu_complex_controller (
           col_d = 0;
           current_valid_length_addr_d =
             valid_length_row_addr_q;
-          valid_seen_d = 1'b0;
-          stat_sum_d = 64'sd0;
-          stat_sumsq_d = 64'sd0;
-          stat_max_d = -64'sh3fff_ffff_ffff_ffff;
-          stat_sumsq_overflow_d = 1'b0;
-          fp_row_sum_d = 32'd0;
-          fp_row_sumsq_d = 32'd0;
-          fp_lane_sum_d[0] = 32'd0;
-          fp_lane_sum_d[1] = 32'd0;
-          fp_lane_sum_d[2] = 32'd0;
-          fp_lane_sum_d[3] = 32'd0;
-          fp_row_max_d = 32'hff80_0000;
-          fp_row_mean_d = 32'd0;
-          fp_row_invstd_d = 32'd0;
-          fp_row_inverse_d = 32'd0;
           fp_src0_d = 32'd0;
           fp_src1_d = 32'd0;
           fp_src2_d = 32'd0;
-          fp_active_inverse_d = 32'd0;
           fp_tmp0_d = 32'd0;
           fp_tmp1_d = 32'd0;
           fp_tmp2_d = 32'd0;
-          if (opcode_q == NPU_COMPLEX_SOFTMAX)
-            phase_d = PH_SOFT_MAX;
-          else if (opcode_q == NPU_COMPLEX_NORM)
-            phase_d = PH_NORM_ACC;
-          else if (opcode_q == NPU_COMPLEX_STAT)
-            phase_d = PH_STAT_ACC;
-          else
-            phase_d = PH_ELEMENT;
+          if (!slice_mode) begin
+            valid_seen_d = 1'b0;
+            stat_sum_d = 64'sd0;
+            stat_sumsq_d = 64'sd0;
+            stat_max_d = -64'sh3fff_ffff_ffff_ffff;
+            stat_sumsq_overflow_d = 1'b0;
+            fp_row_sum_d = 32'd0;
+            fp_row_sumsq_d = 32'd0;
+            fp_lane_sum_d[0] = 32'd0;
+            fp_lane_sum_d[1] = 32'd0;
+            fp_lane_sum_d[2] = 32'd0;
+            fp_lane_sum_d[3] = 32'd0;
+            fp_row_max_d = 32'hff80_0000;
+            fp_row_mean_d = 32'd0;
+            fp_row_invstd_d = 32'd0;
+            fp_row_inverse_d = 32'd0;
+            fp_active_inverse_d = 32'd0;
+            if (opcode_q == NPU_COMPLEX_SOFTMAX)
+              phase_d = PH_SOFT_MAX;
+            else if (opcode_q == NPU_COMPLEX_NORM)
+              phase_d = PH_NORM_ACC;
+            else if (opcode_q == NPU_COMPLEX_STAT)
+              phase_d = PH_STAT_ACC;
+            else
+              phase_d = PH_ELEMENT;
+          end else if (slice_role_phase == SLICE_PHASE_REDUCE0) begin
+            if (slice_total_count_q == 0) begin
+              valid_seen_d = 1'b0;
+              stat_sum_d = 64'sd0;
+              stat_sumsq_d = 64'sd0;
+              stat_max_d = -64'sh3fff_ffff_ffff_ffff;
+              stat_sumsq_overflow_d = 1'b0;
+              fp_row_sum_d = 32'd0;
+              fp_row_sumsq_d = 32'd0;
+              fp_lane_sum_d[0] = 32'd0;
+              fp_lane_sum_d[1] = 32'd0;
+              fp_lane_sum_d[2] = 32'd0;
+              fp_lane_sum_d[3] = 32'd0;
+              fp_row_max_d = 32'hff80_0000;
+              fp_row_mean_d = 32'd0;
+              fp_row_invstd_d = 32'd0;
+              fp_row_inverse_d = 32'd0;
+              fp_active_inverse_d = 32'd0;
+            end
+            if (opcode_q == NPU_COMPLEX_SOFTMAX)
+              phase_d = PH_SOFT_MAX;
+            else if (opcode_q == NPU_COMPLEX_NORM)
+              phase_d = PH_NORM_ACC;
+            else
+              phase_d = PH_STAT_ACC;
+          end else if (slice_role_phase == SLICE_PHASE_REDUCE1) begin
+            if (slice_phase_count_q == 0) begin
+              fp_lane_sum_d[0] = 32'd0;
+              fp_lane_sum_d[1] = 32'd0;
+              fp_lane_sum_d[2] = 32'd0;
+              fp_lane_sum_d[3] = 32'd0;
+            end
+            phase_d = opcode_q == NPU_COMPLEX_SOFTMAX ?
+                      PH_SOFT_SUM : PH_NORM_VAR;
+          end else begin
+            phase_d = opcode_q == NPU_COMPLEX_SOFTMAX ?
+                      PH_SOFT_OUT : PH_NORM_OUT;
+          end
 
           if (opcode_q == NPU_COMPLEX_SOFTMAX &&
               mask_mode == 3) begin
@@ -1705,7 +1866,9 @@ module npu_complex_controller (
                 next_stat = stat_sum_q + src0_stat_value;
               else
                 next_stat =
-                  col_q == 0 || src0_stat_value > stat_max_q ?
+                  ((!slice_mode && col_q == 0) ||
+                   (slice_mode && slice_total_count_q == 0 && col_q == 0) ||
+                   src0_stat_value > stat_max_q) ?
                   src0_stat_value : stat_max_q;
               if (function_mode == 7)
                 stat_sum_d = next_stat;
@@ -1713,10 +1876,16 @@ module npu_complex_controller (
                 stat_max_d = next_stat;
 
               if (col_q + 1 == active_columns) begin
+                if (slice_mode)
+                  slice_total_count_d =
+                    slice_total_count_q + active_columns;
                 output_overflow =
                   next_stat < dtype_min(NPU_DTYPE_INT32) ||
                   next_stat > dtype_max(NPU_DTYPE_INT32);
-                if (output_overflow && overflow_mode == 1)
+                if (slice_mode && !slice_role_final) begin
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end else if (output_overflow && overflow_mode == 1)
                   begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
                 else begin
                   result_d = overflow_mode == 2 ?
@@ -1817,7 +1986,13 @@ module npu_complex_controller (
             stat_sumsq_overflow_q || |next_stat[63:31];
           stat_sumsq_overflow_d = output_overflow;
           if (stat_square_last_q) begin
-            if (output_overflow &&
+            if (slice_mode)
+              slice_total_count_d =
+                slice_total_count_q + active_columns;
+            if (slice_mode && !slice_role_final) begin
+              status_d = NPU_STATUS_SUCCESS;
+              state_d = ST_DONE;
+            end else if (output_overflow &&
                 stat_square_overflow_mode_q == 1)
               begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
             else begin
@@ -1948,7 +2123,7 @@ module npu_complex_controller (
               end
 
               MA_LANE_ADD: begin
-                case (col_q[1:0])
+                case (slice_lane_index)
                   2'd0: fp_lane_sum_d[0] = math_rsp_result;
                   2'd1: fp_lane_sum_d[1] = math_rsp_result;
                   2'd2: fp_lane_sum_d[2] = math_rsp_result;
@@ -2032,8 +2207,15 @@ module npu_complex_controller (
               MA_COUNT_INV: begin
                 if (phase_q == PH_SOFT_SUM) begin
                   fp_row_inverse_d = math_rsp_result;
-                  phase_d = PH_SOFT_OUT;
-                  state_d = ST_ELEMENT_BEGIN;
+                  if (slice_mode) begin
+                    slice_phase_d = SLICE_PHASE_OUTPUT;
+                    slice_output_count_d = 32'd0;
+                    status_d = NPU_STATUS_SUCCESS;
+                    state_d = ST_DONE;
+                  end else begin
+                    phase_d = PH_SOFT_OUT;
+                    state_d = ST_ELEMENT_BEGIN;
+                  end
                 end else begin
                   fp_active_inverse_d = math_rsp_result;
                   if (function_mode == 5 && stats_mode == 0)
@@ -2051,7 +2233,13 @@ module npu_complex_controller (
                 fp_lane_sum_d[3] = 32'd0;
                 phase_d = PH_NORM_VAR;
                 col_d = 32'd0;
-                state_d = ST_ELEMENT_BEGIN;
+                if (slice_mode) begin
+                  slice_phase_d = SLICE_PHASE_REDUCE1;
+                  slice_phase_count_d = 32'd0;
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end else
+                  state_d = ST_ELEMENT_BEGIN;
               end
 
               MA_VARIANCE: begin
@@ -2064,9 +2252,16 @@ module npu_complex_controller (
 
               MA_INVSTD: begin
                 fp_row_invstd_d = math_rsp_result;
-                phase_d = PH_NORM_OUT;
-                col_d = 32'd0;
-                state_d = ST_ELEMENT_BEGIN;
+                if (slice_mode) begin
+                  slice_phase_d = SLICE_PHASE_OUTPUT;
+                  slice_output_count_d = 32'd0;
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end else begin
+                  phase_d = PH_NORM_OUT;
+                  col_d = 32'd0;
+                  state_d = ST_ELEMENT_BEGIN;
+                end
               end
 
               MA_F2I: begin
@@ -2256,6 +2451,21 @@ module npu_complex_controller (
               PH_SOFT_MAX: begin
                 if (!valid_seen_q && all_mask_mode == 1)
                   begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = dst_base[47:0]; state_d = ST_DONE; end
+                else if (slice_mode) begin
+                  slice_total_count_d =
+                    slice_total_count_q + active_columns;
+                  if (slice_role_final) begin
+                    slice_phase_d = SLICE_PHASE_REDUCE1;
+                    slice_phase_count_d = 32'd0;
+                    fp_row_sum_d = 32'd0;
+                    fp_lane_sum_d[0] = 32'd0;
+                    fp_lane_sum_d[1] = 32'd0;
+                    fp_lane_sum_d[2] = 32'd0;
+                    fp_lane_sum_d[3] = 32'd0;
+                  end
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end
                 else begin
                   fp_row_sum_d = 32'd0;
                   fp_lane_sum_d[0] = 32'd0;
@@ -2268,17 +2478,46 @@ module npu_complex_controller (
                 end
               end
               PH_SOFT_SUM: begin
-                begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                if (slice_mode) begin
+                  slice_phase_count_d =
+                    slice_phase_count_q + active_columns;
+                  if (slice_role_final)
+                    begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                  else begin
+                    status_d = NPU_STATUS_SUCCESS;
+                    state_d = ST_DONE;
+                  end
+                end else
+                  begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
               end
               PH_NORM_ACC: begin
-                if (function_mode == 5 && stats_mode == 1) begin
+                if (slice_mode) begin
+                  slice_total_count_d =
+                    slice_total_count_q + active_columns;
+                  if (slice_role_final)
+                    begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                  else begin
+                    status_d = NPU_STATUS_SUCCESS;
+                    state_d = ST_DONE;
+                  end
+                end else if (function_mode == 5 && stats_mode == 1) begin
                   fp_tmp2_d = fp_row_sumsq_q;
                   begin math_action_d = MA_COUNT_FP; state_d = ST_MATH_REQ; end
                 end else
                   begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
               end
               PH_NORM_VAR: begin
-                begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                if (slice_mode) begin
+                  slice_phase_count_d =
+                    slice_phase_count_q + active_columns;
+                  if (slice_role_final)
+                    begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
+                  else begin
+                    status_d = NPU_STATUS_SUCCESS;
+                    state_d = ST_DONE;
+                  end
+                end else
+                  begin math_action_d = MA_TOTAL_01; state_d = ST_MATH_REQ; end
               end
               default: state_d = ST_ELEMENT_BEGIN;
             endcase
@@ -2298,7 +2537,11 @@ module npu_complex_controller (
             else begin
               progress_d = progress_q + 1;
               if (phase_q == PH_STAT_OUT) begin
-                if (row_q + 1 < rows) begin
+                if (slice_mode) begin
+                  slice_active_d = 1'b0;
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end else if (row_q + 1 < rows) begin
                   row_d = row_q + 1;
                   src0_row_addr_d =
                     src0_row_addr_q +
@@ -2357,15 +2600,26 @@ module npu_complex_controller (
                   query_position_step;
                 state_d = ST_ROW_INIT;
               end else begin
+                if (slice_mode &&
+                    (phase_q == PH_SOFT_OUT ||
+                     phase_q == PH_NORM_OUT)) begin
+                  slice_output_count_d =
+                    slice_output_count_q + active_columns;
+                  if (slice_role_final)
+                    slice_active_d = 1'b0;
+                end
                 status_d = NPU_STATUS_SUCCESS;
                 state_d = ST_DONE;
               end
             end
           end
 
-        ST_DONE:
+        ST_DONE: begin
+          if (status_q != NPU_STATUS_SUCCESS)
+            slice_active_d = 1'b0;
           if (done_ready_i)
             state_d = ST_IDLE;
+        end
 
         default: state_d = ST_IDLE;
       endcase
@@ -2395,6 +2649,15 @@ module npu_complex_controller (
       mask_addr_q <= 21'd0;
       current_valid_length_addr_q <= 21'd0;
       derived_mask_valid_q <= 1'b0;
+      slice_active_q <= 1'b0;
+      slice_opcode_q <= 8'd0;
+      slice_function_q <= 32'd0;
+      slice_dtype_tuple_q <= 8'd0;
+      slice_qparams_addr_q <= 20'd0;
+      slice_phase_q <= SLICE_PHASE_REDUCE0;
+      slice_total_count_q <= 32'd0;
+      slice_phase_count_q <= 32'd0;
+      slice_output_count_q <= 32'd0;
     end else begin
       state_q <= state_d;
       status_q <= status_d;
@@ -2417,6 +2680,15 @@ module npu_complex_controller (
       mask_addr_q <= mask_addr_d;
       current_valid_length_addr_q <= current_valid_length_addr_d;
       derived_mask_valid_q <= derived_mask_valid_d;
+      slice_active_q <= slice_active_d;
+      slice_opcode_q <= slice_opcode_d;
+      slice_function_q <= slice_function_d;
+      slice_dtype_tuple_q <= slice_dtype_tuple_d;
+      slice_qparams_addr_q <= slice_qparams_addr_d;
+      slice_phase_q <= slice_phase_d;
+      slice_total_count_q <= slice_total_count_d;
+      slice_phase_count_q <= slice_phase_count_d;
+      slice_output_count_q <= slice_output_count_d;
     end
   end
 

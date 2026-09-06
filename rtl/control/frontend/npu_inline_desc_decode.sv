@@ -948,6 +948,9 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
         desc_flat_o[16'h5c * 8 +: 32] =
           storage_bytes(length, dst_dtype);
+        // Byte 0xac carries the Complex multi-command slice role.  A zero
+        // role preserves the original single-command behavior.
+        desc_flat_o[16'hac * 8 +: 8] = 8'd0;
 
         unique case (command_opcode)
           6'd26: begin
@@ -1018,11 +1021,16 @@ module npu_inline_desc_decode (
               numeric_cfg[7:6] = src_dtype;
               numeric_cfg[15] = 1'b1;
               desc_flat_o[16'ha0 * 8 +: 64] =
-                lref16_addr(payload[18:3]);
+                lref16_addr({payload[18:5], 2'b00});
+              desc_flat_o[16'hac * 8 +: 8] =
+                {5'd0, payload[3:1]};
               valid_o = valid_o &&
-                        (payload[18:3] <= 16'hfffc) &&
-                        (payload[4:1] == 4'd0) &&
+                        ({payload[18:5], 2'b00} <= 16'hfffc) &&
+                        (payload[4] == 1'b0) &&
+                        (payload[3:1] <= 3'd6) &&
                         (payload[63:48] == 16'd0) &&
+                        ((payload[3:1] == 3'd0) ||
+                         (rows == 32'd1)) &&
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);
             end else begin
@@ -1073,11 +1081,17 @@ module npu_inline_desc_decode (
               numeric_cfg[7:6] = src_dtype;
               numeric_cfg[15] = 1'b1;
               desc_flat_o[16'ha0 * 8 +: 64] =
-                lref16_addr(payload[17:2]);
+                lref16_addr({payload[17:4], 2'b00});
+              desc_flat_o[16'hac * 8 +: 8] =
+                {5'd0, payload[3:1]};
               valid_o = valid_o &&
-                        (payload[17:2] <= 16'hfffc) &&
-                        (payload[3:2] == 2'd0) &&
-                        (payload[1] == 1'b0) &&
+                        ({payload[17:4], 2'b00} <= 16'hfffc) &&
+                        (payload[3:1] <= 3'd6) &&
+                        ((payload[3:1] == 3'd0) ||
+                         (rows == 32'd1)) &&
+                        (!payload[18] ||
+                         (payload[3:1] != 3'd3 &&
+                          payload[3:1] != 3'd4)) &&
                         (payload[18] || beta_addr[63:20] == 44'd0) &&
                         (src_dtype == NPU_DTYPE_INT8 ||
                          src_dtype == NPU_DTYPE_INT16);
@@ -1111,8 +1125,13 @@ module npu_inline_desc_decode (
             numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
             desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
+            desc_flat_o[16'hac * 8 +: 8] =
+              {5'd0, payload[16:14]};
             valid_o = valid_o && (payload[18:17] <= 2'd2) &&
-                      (payload[16:0] == 17'd0) &&
+                      (payload[13:0] == 14'd0) &&
+                      (payload[16:14] <= 3'd2) &&
+                      ((payload[16:14] == 3'd0) ||
+                       (rows == 32'd1)) &&
                       (payload[63:48] == 16'd0) &&
                       npu_dtype_valid(src_dtype);
           end

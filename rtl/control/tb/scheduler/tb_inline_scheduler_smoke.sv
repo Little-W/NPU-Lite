@@ -541,16 +541,29 @@ module tb_inline_scheduler_smoke;
           decode_desc[448 + 16] != 1'b1 ||
           decode_desc[448 + 14 -: 2] != 2'd0 ||
           decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0880 ||
+          decode_desc[16'hac * 8 +: 8] != 8'd0 ||
           decode_desc[16'h94 * 8 +: 32] != 32'hc180_0000 ||
           decode_desc[16'h98 * 8 +: 32] != 32'h4180_0000)
         $fatal(1, "quantized Softmax instruction expansion is incorrect");
-      qsoftmax_payload[3] = 1'b1;
+      qsoftmax_payload[31:27] = 5'd0;
+      qsoftmax_payload[18:0] =
+        (19'(16'h0088) << 3) | (19'd2 << 1) | 19'd1;
+      decode_cmd = make_command(
+        6'd27, 10'h001, NPU_DTYPE_INT8, qsoftmax_payload
+      );
+      #1;
+      if (!decode_valid ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_0880 ||
+          decode_desc[16'hac * 8 +: 8] != 8'd2)
+        $fatal(1, "quantized Softmax slice role decode is incorrect");
+      qsoftmax_payload[18:0] =
+        (19'(16'h0088) << 3) | (19'd7 << 1) | 19'd1;
       decode_cmd = make_command(
         6'd27, 10'h001, NPU_DTYPE_INT8, qsoftmax_payload
       );
       #1;
       if (decode_valid)
-        $fatal(1, "quantized Softmax accepted a misaligned parameter record");
+        $fatal(1, "quantized Softmax accepted reserved slice role");
     end
 
     begin
@@ -576,17 +589,22 @@ module tb_inline_scheduler_smoke;
           decode_desc[448 + 16] != 1'b1 ||
           decode_desc[448 + 14 -: 2] != 2'd0 ||
           decode_desc[16'ha0 * 8 +: 64] != 64'h0000_08c0 ||
+          decode_desc[16'hac * 8 +: 8] != 8'd0 ||
           decode_desc[128 +: 64] != 64'h0000_0200 ||
           decode_desc[192 +: 64] != 64'h0000_0240 ||
           decode_desc[16'h90 * 8 +: 32] != 32'd0)
         $fatal(1, "quantized normalization instruction expansion is incorrect");
-      qnorm_payload[2] = 1'b1;
+      qnorm_payload[31:27] = 5'd0;
+      qnorm_payload[18:0] =
+        (19'(16'h008c) << 2) | (19'd2 << 1) | 19'd1;
       decode_cmd = make_command(
         6'd28, 10'h001, NPU_DTYPE_INT8, qnorm_payload
       );
       #1;
-      if (decode_valid)
-        $fatal(1, "quantized normalization accepted a misaligned parameter record");
+      if (!decode_valid ||
+          decode_desc[16'ha0 * 8 +: 64] != 64'h0000_08c0 ||
+          decode_desc[16'hac * 8 +: 8] != 8'd2)
+        $fatal(1, "quantized normalization slice role decode is incorrect");
 
       qnorm_meta = (19'd1 << 18) | (19'(16'h008c) << 2) | 19'd1;
       qnorm_payload[63:48] = 16'hffff;
@@ -600,6 +618,15 @@ module tb_inline_scheduler_smoke;
           decode_desc[128 +: 64] != 64'h000f_fff0 ||
           decode_desc[192 +: 64] != 64'd0)
         $fatal(1, "quantized RMSNorm rejected gamma at the L1 upper boundary");
+      qnorm_payload[18:0] =
+        (19'd1 << 18) | (19'(16'h008c) << 2) |
+        (19'd3 << 1) | 19'd1;
+      decode_cmd = make_command(
+        6'd28, 10'h001, NPU_DTYPE_INT8, qnorm_payload
+      );
+      #1;
+      if (decode_valid)
+        $fatal(1, "quantized RMSNorm accepted reduce1 slice role");
     end
 
     decode_cmd = make_command(

@@ -781,6 +781,104 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h562]), $signed(l1.mem['h563])
       );
 
+    // The same four logits are split across six instructions.  Reduction
+    // commands retain only global max/sum state and do not write output.
+    setup_fp_task(
+      NPU_COMPLEX_SOFTMAX, 32'd4,
+      64'h550, 64'd0, 64'd0, 64'h600, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('hb0, 32'd2);
+    put64('ha0, 64'h480);
+    put8('hac, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "complex sliced QSOFTMAX reduce0 partial wrote data");
+
+    setup_fp_task(
+      NPU_COMPLEX_SOFTMAX, 32'd4,
+      64'h552, 64'd0, 64'd0, 64'h600, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('hb0, 32'd2);
+    put64('ha0, 64'h480);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+
+    put64('h08, 64'h550);
+    put8('hac, 8'd3);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h552);
+    put8('hac, 8'd4);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+
+    put64('h08, 64'h550);
+    put64('h20, 64'h600);
+    put8('hac, 8'd5);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 2)
+      $fatal(1, "complex sliced QSOFTMAX output partial progress");
+    put64('h08, 64'h552);
+    put64('h20, 64'h602);
+    put8('hac, 8'd6);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h600]) != -64 ||
+        $signed(l1.mem['h601]) != -64 ||
+        $signed(l1.mem['h602]) != -64 ||
+        $signed(l1.mem['h603]) != -64)
+      $fatal(1, "complex sliced QSOFTMAX global result mismatch");
+
+    // RMSNorm uses one global square-sum pass followed by replayed output
+    // slices. Per-slice normalization would incorrectly produce 4,4,4,4.
+    l1.mem['h610] = 8'sd1;
+    l1.mem['h611] = 8'sd1;
+    l1.mem['h612] = 8'sd2;
+    l1.mem['h613] = 8'sd2;
+    l1.mem['h620] = 8'sd1;
+    l1.mem['h621] = 8'sd1;
+    l1.mem['h622] = 8'sd1;
+    l1.mem['h623] = 8'sd1;
+    l1_put32('h500, 32'h314d_4e51);
+    l1_put32('h504, 32'h3f80_0000);
+    l1_put32('h508, 32'h3f80_0000);
+    l1_put32('h50c, 32'd0);
+    l1_put32('h510, 32'h3e80_0000);
+    l1_put32('h514, 32'h38d1_b717);
+    for (round_index = 6; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('h500 + round_index * 4, 32'd0);
+
+    setup_fp_task(
+      NPU_COMPLEX_NORM, 32'd6,
+      64'h610, 64'h620, 64'd0, 64'h630, 32'd2,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put64('ha0, 64'h500);
+    put8('hac, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h612);
+    put64('h10, 64'h622);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h610);
+    put64('h10, 64'h620);
+    put64('h20, 64'h630);
+    put8('hac, 8'd5);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    put64('h08, 64'h612);
+    put64('h10, 64'h622);
+    put64('h20, 64'h632);
+    put8('hac, 8'd6);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h630]) != 3 ||
+        $signed(l1.mem['h631]) != 3 ||
+        $signed(l1.mem['h632]) != 5 ||
+        $signed(l1.mem['h633]) != 5)
+      $fatal(1, "complex sliced QRMSNORM global result mismatch");
+
     l1.mem['h570] = 8'sd4;
     l1.mem['h571] = 8'sd6;
     l1.mem['h580] = 8'sd4;

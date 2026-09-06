@@ -970,6 +970,53 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "64-byte aligned"):
             npu_assembler.compile_document(document)
 
+    def test_softmax_encodes_explicit_slice_roles(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "x": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
+                "y": {"addr": 0x1200, "space": "l1", "dtype": "int8"},
+                "qparams": {
+                    "addr": 0x1800,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            },
+            "operations": [
+                {
+                    "name": "qsoftmax_reduce_final",
+                    "engine": "complex",
+                    "opcode": "SOFTMAX",
+                    "fields": {
+                        "common": {
+                            "src0": "x",
+                            "dst": "y",
+                            "quant_params": "qparams",
+                        },
+                        "complex": {
+                            "rows": 1,
+                            "length": 16,
+                            "slice_role": "reduce0_final",
+                        },
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & ((1 << 19) - 1)
+        self.assertEqual((meta >> 1) & 0x7, 2)
+        self.assertEqual(((meta >> 3) & 0xFFFF) & ~0x3, 0x180)
+
+        document["operations"][0]["fields"]["complex"]["rows"] = 2
+        with self.assertRaisesRegex(npu_assembler.CompileError, "rows=1"):
+            npu_assembler.compile_document(document)
+
+        document["operations"][0]["fields"]["complex"]["rows"] = 1
+        document["operations"][0]["fields"]["complex"]["slice_role"] = "bogus"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "slice_role"):
+            npu_assembler.compile_document(document)
+
     def test_gather_nd_has_an_inline_p1_payload(self) -> None:
         document = {
             "schema_version": 1,

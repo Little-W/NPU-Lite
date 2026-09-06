@@ -1206,10 +1206,11 @@ static npu_status_t npu_inline_decode_complex(
         desc->input_clip_max = 16.0f;
         if ((meta_bits & 0x01u) != 0u) {
             desc->quantized_softmax = 1u;
+            desc->slice_role = (uint8_t)((meta_bits >> 1u) & 0x07u);
             desc->scale_mode = NPU_SCALE_NONE;
             desc->quant_params_addr =
-                (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
-            if ((meta_bits & 0x06u) != 0u || aux_ref != 0u) {
+                (uint64_t)(((meta_bits >> 3u) & 0xffffu) & ~3u) << 4u;
+            if ((meta_bits & 0x10u) != 0u || aux_ref != 0u) {
                 return NPU_STATUS_BAD_DESC;
             }
             if ((desc->quant_params_addr & 63u) != 0u ||
@@ -1260,13 +1261,11 @@ static npu_status_t npu_inline_decode_complex(
         desc->scratch_request_elems = desc->length;
         if ((meta_bits & 0x01u) != 0u) {
             desc->quantized_norm = 1u;
+            desc->slice_role = (uint8_t)((meta_bits >> 1u) & 0x07u);
             desc->scale_mode = NPU_SCALE_NONE;
             destination_dtype = source_dtype;
             desc->quant_params_addr =
-                (uint64_t)((meta_bits >> 2u) & 0xffffu) << 4u;
-            if ((meta_bits & 0x02u) != 0u) {
-                return NPU_STATUS_BAD_DESC;
-            }
+                (uint64_t)(((meta_bits >> 2u) & 0xffffu) & ~3u) << 4u;
             if ((desc->quant_params_addr & 63u) != 0u ||
                 !npu_inline_address_in_range(
                     NPU_SPACE_L1, desc->quant_params_addr,
@@ -1317,7 +1316,8 @@ static npu_status_t npu_inline_decode_complex(
     } else if (cmd->opcode == NPU_COMPLEX_STAT) {
         uint32_t stats_mode = (meta_bits >> 17u) & 0x03u;
 
-        if ((meta_bits & 0x1ffffu) != 0u || stats_mode > 2u) {
+        desc->slice_role = (uint8_t)((meta_bits >> 14u) & 0x07u);
+        if ((meta_bits & 0x3fffu) != 0u || stats_mode > 2u) {
             return NPU_STATUS_BAD_DESC;
         }
         desc->function =
