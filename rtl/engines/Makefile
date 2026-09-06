@@ -47,13 +47,13 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
-	complex-input-cache complex-rope-pipeline complex-rope-stream mv-infra mv-bypass-cache \
+	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
-	vector vector-serial complex complex-input-cache complex-rope-pipeline complex-rope-stream mv-infra
+	vector vector-serial complex complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -166,6 +166,14 @@ complex-rope-stream:
 		tb/npu_pipelined_memory_model.sv \
 		tb/tb_npu_complex_rope_stream.sv
 	$(OBJ_ROOT)/complex-rope-stream/Vtb_npu_complex_rope_stream
+
+fp32-add-pipeline:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_fp32_add_pipeline \
+		--Mdir $(OBJ_ROOT)/fp32-add-pipeline \
+		$(PKG) complex/npu_fp32_add_pipeline.sv \
+		tb/tb_npu_fp32_add_pipeline.sv
+	$(OBJ_ROOT)/fp32-add-pipeline/Vtb_npu_fp32_add_pipeline
 
 complex:
 	mkdir -p $(OBJ_ROOT)
