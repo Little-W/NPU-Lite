@@ -11,6 +11,9 @@ COMPILER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPILER / "tvm_backend"))
 sys.path.insert(0, str(COMPILER / "traditional"))
 
+import npu_model_compiler
+import tvm_relax_backend
+
 try:
     import tvm
     from tvm import relax
@@ -155,14 +158,8 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         assert quantize_float_for_transformer_npu is not None
         assert partition_for_transformer_npu is not None
         builder = relax.BlockBuilder()
-        source = relax.Var("source", relax.TensorType((2, 4), "float32"))
-        weight = relax.const(
-            np.asarray(
-                [[1.0, 2.0, 3.0], [4.0, -5.0, 6.0],
-                 [7.0, 8.0, 9.0], [-10.0, 11.0, 12.0]],
-                dtype=np.float32,
-            )
-        )
+        source = relax.Var("source", relax.TensorType((64, 16), "float32"))
+        weight = relax.const(np.ones((16, 16), dtype=np.float32))
         with builder.function("main", [source]):
             with builder.dataflow():
                 projection = builder.emit(
@@ -182,16 +179,44 @@ class TvmRelaxPartitionTests(unittest.TestCase):
                 "format_version": 1,
                 "tensors": {
                     "source": {"min": -4.0, "max": 4.0},
-                    "projection": {"min": -64.0, "max": 64.0},
+                    "projection": {"min": -256.0, "max": 256.0},
                 },
             },
         )
         partitioned = partition_for_transformer_npu(quantized)
         external = self._external_functions(partitioned)
-        self.assertEqual(len(external), 2)
+        self.assertEqual(len(external), 1)
         external_text = "\n".join(str(function) for function in external)
         self.assertIn("transformer_npu.qmatmul", external_text)
         self.assertIn("transformer_npu.qsigmoid", external_text)
+        descriptions = extract_partition_descriptions(partitioned)
+        self.assertEqual(len(descriptions), 1)
+        self.assertEqual(
+            [node["composite"] for node in descriptions[0]["nodes"]],
+            [
+                "transformer_npu.matmul",
+                "transformer_npu.qrequant",
+                "transformer_npu.qsigmoid",
+            ],
+        )
+        result = tvm_relax_backend.compile_relax_function(
+            descriptions[0],
+            npu_model_compiler.TargetConfig(direct_array_enable=False),
+        )
+        pipeline = [
+            operation.engine
+            for operation in result.assembled_operations
+            if operation.engine in ("matrix", "complex")
+        ]
+        self.assertEqual(
+            pipeline,
+            ["matrix", "complex", "complex", "matrix", "complex", "complex"],
+        )
+        self.assertEqual(
+            result.runtime["instruction_schedule"]
+            ["matrix_complex_dependency_edges"],
+            2,
+        )
 
     def test_float_quantization_requires_calibrated_runtime_values(self) -> None:
         assert relax is not None

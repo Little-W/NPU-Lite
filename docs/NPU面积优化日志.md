@@ -379,3 +379,9 @@ CModel 性能计数新增 `matrix_complex_overlap_cycles`，仅在 Matrix 的 MA
 新增 `dma_active_cycles` 与 `dma_compute_overlap_cycles` CModel 计数，并把预取块数、运行时搬运数和潜在 DMA/计算重叠数写入 `runtime.json`。两个独立 64×64 INT8 投影按 `输入搬运、权重0搬运、Matrix0、权重1搬运、Matrix1` 的计算相关顺序准入；结果与 NumPy 参考逐元素一致，实际观测到 6,198 个 DMA 与计算同时活跃周期。69 项模型编译/流水测试、31 项 TVM backend/Direct 端到端测试和 CModel 全部 43 组测试通过。本项属于编译器功能和吞吐调度优化，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
 
 随后针对最小 Task Table 窗口修正准入优先级。有状态 Complex 分片和 Matrix→Complex 等跨引擎计算消费者继续优先；已经就绪的下一权重预取则排在仍需等待计算完成的输出 DMA 之前。`task_entries=2` 的相同双投影基线 `4e3e64b` 顺序为 `Matrix0、输出写回0、权重1预取`，CModel 总计 27,544 周期且 DMA/计算重叠为 0；候选顺序为 `Matrix0、权重1预取、Matrix1`，总计 25,978 周期，减少 1,566 周期（5.69%），并形成 1,567 个实际重叠周期。输出逐元素一致，70 项模型编译/流水测试与 31 项可执行的 TVM/Direct 测试通过。本项只改变静态准入顺序，未执行 Vivado 综合，不计入面积或时序结果。
+
+### 2026-09-07：TVM 相连子图合并与 Matrix→Complex 指令组合
+
+TVM Relax 分区从“每个复合算子立即标记为独立 Codegen 函数”改为先识别复合算子，再把数据流相连的 NPU 复合函数合并成一个外部函数。序列化器按 TVM SSA 变量对象解析局部函数参数、调用结果和最终返回值，并为外层同名提示生成唯一张量名；这修复了多个复合函数都使用 `gv/lv` 名称时节点重名、把中间节点误列为主机输出的问题。外部函数现在只导出 Relax 的真实返回张量，中间 Matrix 累加、requantize 和激活结果保持在 L1BUF，静态 AOT 不再在相邻 NPU 算子间插入函数边界和 CPU 同步。
+
+64×16 FP32 `MatMul → Sigmoid` 经静态校准后形成一个含 `Matrix → requantize → Sigmoid` 的 INT8 NPU 分区。实际编译的引擎准入顺序为 `Matrix0、requantize0、Sigmoid0、Matrix1、requantize1、Sigmoid1`，`runtime.json` 记录两条 Matrix→Complex 区间依赖；前一行块进入 Complex 后，后一 Matrix 块可继续推进。普通编译器、CModel 流水和模型编译共 100 项测试通过；TVM 真实分区与 RunCodegen 共 15 项通过，1 项因环境缺少 TFLite Python 包跳过。本项属于编译器功能和调度优化，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。

@@ -507,6 +507,8 @@ RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间
 
 高层编译器按 L1 字节区间建立 RAW、WAR 和 WAW 依赖。未提供精确区间的旧 lowering 仍按整个张量保守处理；Matrix 与 Complex 的独立行块则只等待实际覆盖自身输入的生产者。Matrix 结果直接被 Complex 使用时，普通 Matrix 输出按 32 行切块，结果保留在 L1BUF，并生成逐块事件边。准入顺序采用 `dependency_ready_engine_interleave`：一个生产块之后优先放入已经拓扑就绪的其他引擎消费者，再放入下一生产块。例如 64 行 Matrix→SiLU 会形成 `Matrix[0:32]、SiLU[0:32]、Matrix[32:64]、SiLU[32:64]`，前一 SiLU 不等待后一 Matrix。这样有限 Task Table 中同时存在 Matrix 与 Complex 工作，硬件可在两个引擎间形成流水。`runtime.json` 的 `instruction_schedule` 记录跨引擎依赖数、Matrix→Complex 边数和相邻流水对数。
 
+TVM Relax 分区器会把数据流相连且均由 NPU 支持的复合算子合并为一个外部函数，再统一交给上述低层调度器。以量化后的 `MatMul → requantize → Sigmoid` 为例，Matrix 累加结果和 requantize 结果均作为同一函数内的 L1BUF 中间张量，不生成函数间主机写回；64×16 图生成 `Matrix、requantize、Sigmoid、Matrix、requantize、Sigmoid` 的分块准入顺序，并保留两条 Matrix→Complex 逐块事件边。分区序列化按 SSA 对象跟踪局部复合函数参数和返回值，重复的 Relax 名称提示不会造成节点重名或错误输出。
+
 CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重叠，而不是仅检查命令排列。64×16 INT8 Matrix→SiLU 回归中，流水版本与两个独立 32 行参考调用逐元素一致；单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 个周期与 Complex 同时活跃。
 
 常量镜像不再由一条覆盖整个 arena 的 DMA 命令统一搬入。编译器只为实际被计算任务读取的常量生成独立 `__load_constant_N`，按首次使用顺序排列，并与输入和 Direct panel 搬运组成一条显式 DMA 链。这样第一块权重到达后即可启动 Matrix，后续权重可在前一 Matrix 执行期间预取；依赖归约仍保证每条计算命令只在自身输入和权重可见后启动。`runtime.json` 的 `instruction_schedule` 记录 `constant_prefetch_blocks`、`runtime_load_count` 和 `dma_compute_overlap_candidates`。两个独立 64×64 INT8 投影的 CModel 回归逐元素正确，并观测到 6,198 个 DMA/计算重叠周期；`dma_compute_overlap_cycles` 只统计 DMA 与 Matrix、Vector 或 Complex 实际同时活跃的周期。

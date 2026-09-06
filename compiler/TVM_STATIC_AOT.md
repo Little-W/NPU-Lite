@@ -100,6 +100,8 @@ conda run -n tf_2_18 env \
 
 本仓库的 TVM 源码包含 `transformer_npu` 后端。该后端自动分区固定形状的整数 MatMul、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm，并将生成的模型 C 文件与 TVM 的 C 源模块一起导出。模型编译生成的 Add 使用饱和处理。
 
+相连的受支持复合算子会合并成同一个 NPU 外部函数。外部函数只把真实图输出暴露给静态 AOT 调度器，Matrix、requantize 和后续 Complex 算子之间的张量保持在 L1BUF；低层编译器按 32 行块建立事件依赖并交错准入不同引擎的命令。64×16 的校准 `MatMul → Sigmoid` 回归生成 `Matrix、requantize、Sigmoid、Matrix、requantize、Sigmoid`，其中两条 Matrix→Complex 边只等待各自覆盖的结果区间。这样前一块进入 Complex 时，后一块 Matrix 可以继续计算，不需要 CPU 在两个算子之间同步或搬运中间结果。
+
 静态 AOT 默认把可支持的 FP32 调用转换为 INT8 QDQ 图。编译器自动读取与输入同目录的 `<Relax 文件主名>.calibration.json`，也可使用 `--calibration-profile` 指定文件。校准文件的 `tensors` 对象必须按 Relax 张量名称给出 `min`、`max`，或直接给出 `scale`、`zero_point`。常量由编译器依据其数值范围转换；运行时张量缺少校准记录时停止导出。已有 QDQ 图保持原有参数，不会再次转换。`--preserve-float` 仅用于明确要求保留 CPU 浮点计算的对照构建。
 
 逐元素 Complex 工作若超过单条指令的行列上限，后端会生成串行依赖的多条硬件任务。传统模型 lowering 已能为带静态量化参数的无 mask Softmax 和 RMSNorm 生成数学等价的多阶段归约程序，最大宽度为 4096；Softmax 使用全局 MAX、全局指数和、输出重放三阶段，RMSNorm 使用全局平方和、输出重放两阶段。同一分片事务在 Complex 准入顺序中保持连续。宽 LayerNorm 仍需要专用的分片 gamma/beta 参数布局，暂不由高层接口生成。
