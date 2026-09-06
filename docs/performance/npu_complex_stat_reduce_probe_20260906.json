@@ -113,10 +113,67 @@
       }
     }
   },
+  "eight_lane_full_int8_word_screen": {
+    "semantics": "Consume all eight signed INT8 elements of one 64-bit word per cycle and produce the same {count,sum,sumsq,max} row record.",
+    "combinational_reduce_to_accumulator": {
+      "source": ".work/complex_stat_reduce_screen/npu_stat_stream_reduce_probe8_comb.sv",
+      "source_sha256": "8705f13c8521433f8aab9d751f62c3e9e535baed9fb0f1a380a5208362437b08",
+      "lut": 550,
+      "ff": 273,
+      "carry4": 96,
+      "dsp": 8,
+      "wns_ns": -0.681,
+      "tns_ns": -20.598,
+      "setup_failing_endpoints": 60,
+      "whs_ns": 0.109,
+      "decision": "reject_timing_failure",
+      "worst_path": {
+        "source": "in_data_i[55]",
+        "destination": "u_probe/out_sumsq_q_reg[63]/D",
+        "logic_levels": 24,
+        "cell_mix": "17 CARRY4, 1 DSP48E1, 5 LUT",
+        "data_path_delay_ns": 10.114
+      }
+    },
+    "elastic_beat_pipeline": {
+      "source": ".work/complex_stat_reduce_screen/npu_stat_stream_reduce_probe8.sv",
+      "source_sha256": "1806ca3f64e85f63acd08d281f21655f95a9a95f390d40f4078336a830cb3d69",
+      "pipeline": "one ready/valid beat register between the balanced lane tree and row accumulator",
+      "initiation_interval": 1,
+      "added_task_latency_cycles": 1,
+      "lut": 547,
+      "ff": 321,
+      "carry4": 96,
+      "dsp": 8,
+      "wns_ns": 1.492,
+      "tns_ns": 0.0,
+      "setup_failing_endpoints": 0,
+      "whs_ns": 0.064,
+      "ths_ns": 0.0,
+      "hold_failing_endpoints": 0,
+      "validation": {
+        "passed": true,
+        "rows": 1000,
+        "elements": 66083,
+        "continuous_beats_within_rows": true,
+        "result_backpressure_cycles_per_row_range": [0, 3],
+        "verilator_warnings": 0
+      },
+      "decision": "positive_full_word_probe_with_positive_100mhz_timing"
+    },
+    "delta_pipelined_eight_lane_vs_four_lane": {
+      "lut": 146,
+      "ff": 48,
+      "carry4": 20,
+      "dsp": 4,
+      "wns_ns": 0.221
+    },
+    "integration_tradeoff": "The elastic eight-lane pipeline reaches full 64-bit INT8 word rate, but uses eight DSP blocks. This is four more than the preferred four-lane probe and four more than the current shared 32x32 qfull multiplier budget."
+  },
   "interpretation": {
     "preferred_p0": "Use the narrow balanced tree for a fixed four-lane production configuration. If a two-lane area option is retained, elaborate the wide-expression variant for that parameter value.",
     "dsp_budget": "The four-lane INT8 square tree uses four DSP blocks, equal to the current shared 32x32 qfull multiplier count. It can replace that resource after QADD/QMUL/REQUANTIZE migration rather than add four DSP blocks.",
-    "throughput_limit": "Four INT8 elements per cycle is half of one 64-bit input word. Full sustained word throughput still requires a later eight-lane screen or two four-lane units.",
+    "throughput_limit": "Four INT8 elements per cycle is half of one 64-bit input word. The pipelined eight-lane probe reaches full word rate with positive 100 MHz timing, at the cost of four additional DSP blocks.",
     "integration_gaps": [
       "L1 word cache and bank request protocol",
       "causal and explicit mask handling",
@@ -134,7 +191,14 @@
     "reference_lane_4_timing": "a8e2641196b342e1f4e6c5d65b90eb648427a7329d4fa08aaa732abce091cd91",
     "candidate_lane_4_utilization": "b5ca8cabc67abe79800c2f1fdf719d08f90e7b3b44670ec7c697c6fb2719faf8",
     "candidate_lane_4_timing": "f21d7d8a23b8f62491a23371d85bbc20cbaf1289b025738e74b600bb55be7ae3",
-    "candidate_lane_4_checkpoint": "ee3ba6df2ffe6506e8f0817b664d70a544ac53a90a3fed0cd18fa9258ccf75f8"
+    "candidate_lane_4_checkpoint": "ee3ba6df2ffe6506e8f0817b664d70a544ac53a90a3fed0cd18fa9258ccf75f8",
+    "eight_lane_testbench": "2ec8b29caab38b8cbdfc439586c8257dec01d21cb588472781cf8b7f7270fbc7",
+    "eight_lane_pipeline_sim_log": "9cd28d247d420d3f413369234427c0f2ae65a834cb830810990b0b85fdb2e7e1",
+    "eight_lane_combinational_utilization": "c693789190f9224a399eebbbb3cc221b65175a1dc58a9cfb883982a309b46606",
+    "eight_lane_combinational_timing": "17c95794374dc80bb54f523f27d6397fefc16825fe7c2c2cb85e7e37007313dc",
+    "eight_lane_pipeline_utilization": "6b68286dca7ca5fca72c7f76124ea79eb78e668a063d150cc134b24706f6014a",
+    "eight_lane_pipeline_timing": "a2357bc8a9236b35d259f986555400cff2801bddd3b1c799faef0a6512d493fd",
+    "eight_lane_pipeline_checkpoint": "46d446b40f7e707d312d0d100ba371147bf847674b3d1fa096d7000401987af6"
   },
-  "decision": "positive_isolated_four_lane_screen_not_ready_for_production_integration"
+  "decision": "positive_isolated_four_lane_and_pipelined_eight_lane_screens_not_ready_for_production_integration"
 }

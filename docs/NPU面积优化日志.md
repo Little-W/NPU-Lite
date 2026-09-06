@@ -61,6 +61,8 @@
 
 该 4-lane 结果只通过了数据通路探针门槛，尚未替换生产 RTL。它每周期只处理 4 个 INT8，即 64-bit 输入字的一半；尚未包含 L1 word cache、bank 请求、因果/显式 mask、INT16/INT32 lane、描述符控制和分段 finalize，也没有完整 Complex A/B，因此不能宣称已经达到 64-bit INT8 满带宽或全引擎面积下降。4 个平方 DSP 与当前 controller 内共享 32×32 `qfull_product` 的 4 DSP 数量相同；只有在量化 ADD/MUL/REQUANT 迁出并证明完整复用关系后，才可能在不增加 Complex DSP 预算的情况下替换。结构化结果和证据哈希见 `docs/performance/npu_complex_stat_reduce_probe_20260906.json`；生产集成前继续补 8-lane 同口径筛选，并完成 mask、dtype、L1 和完整引擎回归。
 
+8-lane 补充探针直接接收一个 64-bit word 的 8 个 signed INT8 元素。未加流水的平衡树虽然只有 550 LUT、273 FF、96 CARRY4 和 8 DSP，但输入平方依次经过 DSP、三级窄归约与 64-bit 行累加，形成 24 级逻辑路径；WNS -0.681 ns、TNS -20.598 ns、60 个 setup 失败端点，按时序门槛淘汰。在平衡树与行累加器之间加入一项可停顿 ready/valid beat 寄存后，连续输入仍保持 II=1，只增加一拍任务延迟；1,000 个随机行、66,083 个元素和结果背压验证通过，Verilator `-Wall` 零告警。相同 OOC 下为 547 LUT、321 FF、96 CARRY4、8 DSP、WNS +1.492 ns、WHS +0.064 ns，setup/hold 的 TNS/THS 和失败端点均为 0。相对 4-lane 正向探针增加 146 LUT、48 FF、20 CARRY4 和 4 DSP，WNS 增加 0.221 ns，并达到 64-bit INT8 满字 datapath 速率。8 个 DSP 比现有共享 32×32 `qfull_product` 多 4 个，因此最终选择必须在完整 Complex 和全核 DSP 预算中比较“4-lane 复用现有 4 DSP”和“8-lane 满字吞吐”；两个探针都未覆盖 L1/mask/INT16/INT32/controller，当前仍不进入生产 RTL。Vivado 到此停止。
+
 ## 功能恢复与微架构筛选
 
 | 日期 | 提交/快照 | 综合范围 | LUT | FF | CARRY4 | WNS/ns | 结论 |
