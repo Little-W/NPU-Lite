@@ -419,3 +419,11 @@ Qwen 部署导出器新增 operation kind 7 的 RoPE 模板和 `rope.coefficient
 修复后使用本地 Qwen3-0.6B checkpoint 成功导出 `linear_bits=4`、`quant_group_size=32` 的完整包，大小为 822,304,448 byte，SHA-256 为 `7ce12e1aab3345e23792c6c8ab1958508042a90b57b06e78431d5948d17ab5e3`。包内有 583 个张量和 56 个静态指令模板：30 个 Matrix 模板，以及 statistic、residual、SwiGLU、RMSNorm、因果 Softmax、RoPE 和 RMSNorm→RoPE 共 26 个 Complex/组合模板。编译器自有的 RoPE 系数表追加在历史 checkpoint 张量之后，保持裸机小型解析器依赖的旧张量索引稳定。
 
 流水执行门禁继续观测到 Matrix MAC 的 290 个活跃周期中有 162 拍与 Complex 同时活跃；下一权重 DMA 与计算有 1,567 拍重叠。Qwen Complex 原生回归 8 项通过，包含完整 RMSNorm、因果 Softmax、RoPE 和 RMSNorm→RoPE 数值比较。本项属于编译器调度、部署格式兼容和功能正确性修改，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-07：Qwen 裸机 Complex 接入与 NPU DDR 主通路修复
+
+RV64 裸机 Qwen 程序加入通用静态 Complex 模板解析器，并把完整 RMSNorm、残差加法、SwiGLU、因果 Softmax 和 Head RMSNorm→RoPE 映射到部署包中的 NPU 程序。Runtime 直接复用包内 cmd128、批次、事件依赖、常量 patch、归约切片和编译期 RoPE Q1.15 系数；CPU 不再执行 `sqrt/exp/sin/cos`。当前输入输出仍以 float 工作张量衔接，裸机在调用边界执行 INT16 量化、反量化和动态 scale 计算；Attention QK/PV 也仍为 CPU 标量循环，因此尚未达到“软件只调度且所有数值参数静态化”的最终目标。
+
+首次系统门禁发现 NPU AXI 主口虽已启用，但 Alkaid 互连的 M2 只译码 DTCM，指向高 DDR arena 的首条 DMA 永远得不到 `ARREADY/AWREADY`。现为 M2 增加 DDR 地址译码、独立读/写所有权、与 CPU M1 的同目标互斥仲裁，以及完整 AR/R、AW/W/B 返回路由；CPU 与 NPU 可共享模拟 DDR，同时不会把响应送给错误主端。SoC 文件清单也补入生产 Complex 使用的 `npu_complex_fp32_sum_stream.sv`。
+
+修复后的 RV64+NPU+DDR Verilator 门禁使用 822,304,448-byte Qwen3-0.6B INT4/INT8 包，实际完成完整 1024 元素 RMSNorm 模板和一个 INT4 Matrix 模板。仿真在 3,528,175 个 SoC 周期后输出 `SOC_QWEN_CHAT_TEMPLATE_SMOKE_PASS` 与 `VERILATOR_SOC_QWEN_CHAT_PASS`，计数为 61 条命令、7 个 DMA 完成、24 个 Matrix 完成和 8 个 Complex 完成；运行前的失败基线在 5,000,000 周期仍为 8 条命令、0 个 DMA 完成、0 个 Matrix 完成。顶层 `lint-chat` 通过。该修改属于 SoC 功能集成与软件卸载，不计入 NPU 面积或 100 MHz 时序结果。

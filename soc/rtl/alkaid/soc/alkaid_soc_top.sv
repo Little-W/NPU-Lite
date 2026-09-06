@@ -250,8 +250,8 @@ module alkaid_soc_top #(
     assign NPU_CTRL_AXI_ARID = 8'(npu_ctrl_ARID);
 
     // Keep NPU DMA traffic outside the CPU DCache.  This attachment is
-    // noncoherent: software must not DMA-write CPU-cached DTCM data.  Only
-    // the DTCM aperture is routed; other DMA destinations are unsupported.
+    // noncoherent: software must synchronize shared DDR/DTCM buffers before
+    // changing ownership. DTCM and the configured DDR aperture are routed.
     // M2 grants only one read and one write at a time.  Retain each native
     // NPU ID until the last R beat / B response; the narrow CPU fabric sees
     // ID zero, and no NPU ID bits are discarded at the external boundary.
