@@ -397,3 +397,9 @@ Qwen `--integer-host-ops` 部署包新增完整 RMSNorm 模板。宽度 1024 和
 Qwen 部署包新增 operation kind 6 的因果 Softmax 模板。导出阶段预编译 16、32、64、128、256、512、1024、2048 和 4096 元素九种宽度；Runtime 按当前 score 宽度选择最小可容纳模板，不在运行时构造指令。量化合同固定为输入 Q7.8、输出 Q0.15，未来 token 和桶尾统一写成 INT16 最小值，Complex 依次完成 `REDUCE0(MAX)`、`REDUCE1(EXP-SUM)` 和 `OUTPUT`。输出回到 Host 后只反量化可见范围，mask 区域保持精确零。旧包或超过 4096 元素时保留 Host 兼容路径。
 
 1024 宽模板生成 12 条 Softmax 指令：4 条最大值归约、4 条指数和归约和 4 条输出分片；量化常量和所有命令字段均写入部署包，不包含 Runtime 参数段。原生 C++/CModel 回归以总宽 1031、可见长度 513 验证模板自动选择、跨片状态和因果 mask，归一化输出通过误差门限且 518 个被屏蔽位置全部为精确零；完整 RMSNorm、残差和 SwiGLU 回归同时通过。Attention 的 QK 点积、PV 加权和及 RoPE 尚未由该模板接管。本项属于功能与静态指令调度更新，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-07：Qwen RoPE 编译期系数与静态 Complex 模板
+
+Qwen 部署导出器新增 operation kind 7 的 RoPE 模板和 `rope.coefficients` INT16 张量。导出阶段根据模型 `rope_theta` 和 `head_dim` 计算 split-half cos/sin，并以最近偶数舍入、饱和的 signed Q1.15 表写入部署包；默认覆盖 4096 个 position，也可由 `--rope-positions` 在 1～4096 范围内配置。目标 Runtime 不再执行 `pow/sin/cos`，只按绝对 position 选择已映射系数行、量化输入并提交固定 `COMPLEX_ROPE` 命令。旧包、CPU 参考后端或 position 超出表范围时保留原 Host 兼容路径。
+
+输入量化上限固定为 23169，给两路 Q1.15 旋转和保留 `sqrt(2)` 的无饱和余量。原生 C++/CModel 以两行、每行两头、宽度 128、起始 position 3 验证实际部署包与静态模板，最大归一化误差为 `5.85113e-5`；模板没有 Runtime 参数段，position 0 的系数严格为 64 个 32767 和 64 个 0。完整 Softmax、RMSNorm、残差和 SwiGLU 回归同时通过。当前激活量化仍在 Runtime 扫描动态范围，且每个 head 独立调用模板；后续需要用校准 scale 和多 head 广播/批处理合同消除量化扫描与逐 head 提交开销。本项属于功能和静态指令更新，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。

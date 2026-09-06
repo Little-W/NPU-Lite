@@ -55,6 +55,7 @@ constexpr std::uint32_t kBfloat16 = 1;
 constexpr std::uint32_t kPackedInt8 = 2;
 constexpr std::uint32_t kFloat32 = 3;
 constexpr std::uint32_t kPackedInt4 = 4;
+constexpr std::uint32_t kInt16 = 5;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -295,6 +296,11 @@ public:
     return iterator->second;
   }
 
+  bool has_tensor(const std::string &name, std::uint32_t kind) const {
+    const auto iterator = tensors_.find(name);
+    return iterator != tensors_.end() && iterator->second.kind == kind;
+  }
+
   TemplateView &matrix_template(std::uint32_t rows, std::uint32_t inner,
                                 std::uint32_t columns,
                                 std::uint32_t linear_bits) {
@@ -524,7 +530,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 6U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 7U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -533,8 +539,10 @@ private:
       if (value.operation_kind != 0) {
         const bool statistic = value.operation_kind == 1;
         const bool softmax = value.operation_kind == 6;
+        const bool rope = value.operation_kind == 7;
         const std::size_t expected_segments =
-            (statistic || softmax) ? 0 : (value.operation_kind == 4 ? 2 : 1);
+            (statistic || softmax || rope) ? 0 :
+            (value.operation_kind == 4 ? 2 : 1);
         if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
             value.inputs.size() != ((statistic || softmax) ? 1U : 2U) ||
@@ -1234,6 +1242,46 @@ public:
     std::fill(scores.begin() + visible, scores.end(), 0.0F);
   }
 
+  bool rope(std::vector<float> &values, std::size_t rows,
+            std::size_t heads, std::size_t width,
+            std::size_t first_position) {
+    if (rows == 0U || heads == 0U || width < 2U || width > 256U ||
+        (width & 1U) != 0U || values.size() != rows * heads * width) {
+      fail("invalid RoPE dimensions");
+    }
+    if (!use_npu_ || !package_.has_host_template(7, width) ||
+        !package_.has_tensor("rope.coefficients", kInt16)) {
+      return false;
+    }
+    const TensorView &table = package_.tensor("rope.coefficients", kInt16);
+    if (table.rank != 2U || table.shape[1] != width ||
+        table.bytes != static_cast<std::size_t>(table.shape[0]) * width * 2U) {
+      fail("invalid compiled RoPE coefficient table");
+    }
+    if (first_position > table.shape[0] ||
+        rows > table.shape[0] - first_position) {
+      return false;
+    }
+    constexpr int kRoPEInputLimit = 23169;
+    for (std::size_t row = 0; row < rows; ++row) {
+      const auto *coefficients = reinterpret_cast<const std::int16_t *>(
+          table.data + (first_position + row) * width * 2U);
+      for (std::size_t head = 0; head < heads; ++head) {
+        const std::size_t start = (row * heads + head) * width;
+        auto input = quantize_host(values.data() + start, width,
+                                   kRoPEInputLimit);
+        std::vector<std::int16_t> output(width);
+        execute_host(7, width, {input.values.data(), coefficients}, {},
+                     output.data());
+        for (std::size_t item = 0; item < width; ++item) {
+          values[start + item] =
+              static_cast<float>(output[item] * input.scale);
+        }
+      }
+    }
+    return true;
+  }
+
 private:
   using QParams = std::array<std::int32_t, 16>;
   struct HostQuantized {
@@ -1733,6 +1781,9 @@ private:
       fail("attention head norm has the wrong width");
     }
     linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
+    if (linear_.rope(values, rows, heads, dimension, position_)) {
+      return;
+    }
     for (std::size_t row = 0; row < rows; ++row) {
       for (std::size_t head = 0; head < heads; ++head) {
         float *vector = values.data() + (row * heads + head) * dimension;

@@ -39,6 +39,32 @@ int main(int argc, char **argv) {
     qwen3::Package package(argv[1]);
     qwen3::LinearEngine engine(package, argv[2]);
     {
+      constexpr std::size_t rows = 2, heads = 2, width = 128, first_position = 3;
+      std::vector<float> values(rows * heads * width);
+      for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = (static_cast<int>(i % 73) - 36) / 9.0F;
+      auto reference = values;
+      for (std::size_t row = 0; row < rows; ++row) {
+        for (std::size_t head = 0; head < heads; ++head) {
+          float *vector = reference.data() + (row * heads + head) * width;
+          for (std::size_t item = 0; item < width / 2; ++item) {
+            const double exponent = static_cast<double>(2 * item) / width;
+            const double phase = static_cast<double>(first_position + row) /
+                                 std::pow(1.0e6, exponent);
+            const float cosine = static_cast<float>(std::cos(phase));
+            const float sine = static_cast<float>(std::sin(phase));
+            const float first = vector[item];
+            const float second = vector[item + width / 2];
+            vector[item] = first * cosine - second * sine;
+            vector[item + width / 2] = second * cosine + first * sine;
+          }
+        }
+      }
+      if (!engine.rope(values, rows, heads, width, first_position))
+        throw std::runtime_error("compiled RoPE path not enabled");
+      compare(values, reference, "RoPE", 0.0003);
+    }
+    {
       std::vector<float> scores(1031, std::numeric_limits<float>::quiet_NaN());
       for (std::size_t i = 0; i < 513; ++i)
         scores[i] = static_cast<float>(i) / 71 - 9;

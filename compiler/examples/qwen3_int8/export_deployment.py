@@ -69,6 +69,7 @@ TENSOR_BFLOAT16 = 1
 TENSOR_PACKED_INT8 = 2
 TENSOR_FLOAT32 = 3
 TENSOR_PACKED_INT4 = 4
+TENSOR_INT16 = 5
 
 
 def align(value: int, alignment: int = ALIGNMENT) -> int:
@@ -108,6 +109,20 @@ def float32_to_bfloat16(values: np.ndarray) -> np.ndarray:
     bits = source.view(np.uint32)
     rounded = bits + np.uint32(0x7FFF) + ((bits >> 16) & np.uint32(1))
     return np.ascontiguousarray((rounded >> 16).astype("<u2"))
+
+
+def rope_coefficients(position_count: int, head_dim: int, theta: float) -> np.ndarray:
+    """Compile Qwen split-half RoPE coefficients into signed Q1.15."""
+    if position_count <= 0 or head_dim < 2 or head_dim > 256 or head_dim % 2:
+        raise QwenInt8Error("RoPE table dimensions are outside the hardware range")
+    if not math.isfinite(theta) or theta <= 1.0:
+        raise QwenInt8Error("RoPE theta must be finite and greater than one")
+    item = np.arange(head_dim // 2, dtype=np.float64)
+    inverse_frequency = np.power(theta, -(2.0 * item / head_dim))
+    phase = np.arange(position_count, dtype=np.float64)[:, None] * inverse_frequency
+    values = np.concatenate((np.cos(phase), np.sin(phase)), axis=1)
+    quantized = np.clip(np.rint(values * 32768.0), -32768, 32767)
+    return np.ascontiguousarray(quantized, dtype="<i2")
 
 
 def byte_encoder() -> dict[int, str]:
@@ -521,11 +536,13 @@ def export_package(args: argparse.Namespace) -> None:
             compile_host_template(6, width)
             for width in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
         )
+        templates.append(compile_host_template(7, config.head_dim))
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))
         + 2 * sum(1 for _ in linear_names(config.num_hidden_layers))
         + 2 * math.ceil(config.vocab_size / args.vocab_chunk)
+        + int(getattr(args, "integer_host_ops", False))
     )
     writer = PackageWriter(args.output)
     tensor_records: list[bytes] = []
@@ -561,6 +578,25 @@ def export_package(args: argparse.Namespace) -> None:
             writer.stream.write(token)
             flags = 1 if token_id in special_ids else 0
             vocab_offsets.append(struct.pack("<QII", offset, len(token), flags))
+
+        if getattr(args, "integer_host_ops", False):
+            writer.pad()
+            rope_offset = writer.tell()
+            rope_values = rope_coefficients(
+                getattr(args, "rope_positions", 4096),
+                config.head_dim,
+                config.rope_theta,
+            )
+            writer.stream.write(rope_values.tobytes())
+            tensor_records.append(
+                tensor_record(
+                    "rope.coefficients",
+                    TENSOR_INT16,
+                    rope_values.shape,
+                    rope_offset,
+                    rope_values.nbytes,
+                )
+            )
 
         with QwenCheckpoint(model_dir) as checkpoint:
             writer.pad()
@@ -761,7 +797,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--decode-columns", type=int, default=0,
                         help="M=1 Decode column block: 0 selects its independent widest L1-safe Direct block")
     parser.add_argument("--integer-host-ops", action="store_true",
-                        help="Embed experimental INT16 RMS statistics, residual and SwiGLU kernels")
+                        help="Embed INT16 RMSNorm, residual, SwiGLU, Softmax and RoPE kernels")
+    parser.add_argument("--rope-positions", type=int, default=4096,
+                        help="Compile this many Q1.15 RoPE coefficient rows; default: 4096")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
     if args.prefill_rows < 1 or args.prefill_rows > 64:
@@ -775,6 +813,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if (args.quant_group_size < 16 or args.quant_group_size > 4096 or
             args.quant_group_size % 16):
         parser.error("--quant-group-size must be a multiple of 16 in 16..4096")
+    if args.rope_positions < 1 or args.rope_positions > 4096:
+        parser.error("--rope-positions must be in 1..4096")
     return args
 
 

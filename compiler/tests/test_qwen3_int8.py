@@ -180,6 +180,7 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         self.assertEqual(args.decode_columns, 0)
         self.assertEqual(args.linear_bits, 4)
         self.assertEqual(args.quant_group_size, 32)
+        self.assertEqual(args.rope_positions, 4096)
 
     def test_int4_policy_keeps_swiglu_at_int8(self) -> None:
         self.assertEqual(

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from compiler.examples.qwen3_int8.export_deployment import (
-    MAGIC, PackageWriter, tensor_record, write_template,
+    MAGIC, PackageWriter, rope_coefficients, tensor_record, write_template,
 )
 from compiler.examples.qwen3_int8.run import (
     RelaxMatmulTemplates, _build_cmodel_library, pack_matrix_b,
@@ -31,6 +31,7 @@ def write_linear_fixture(
     linear_bits: int = 4,
     quant_group_size: int = 0,
     host_widths=(),
+    rope_positions: int = 0,
     include_linear=True,
 ) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
@@ -66,10 +67,13 @@ def write_linear_fixture(
     from compiler.examples.qwen3_int8.host_kernels import compile_host_template
     for width in host_widths:
         programs.extend(compile_host_template(kind, width) for kind in range(1, 7))
+    if rope_positions:
+        programs.append(compile_host_template(7, 128))
     writer = PackageWriter(path)
     try:
         writer.reserve(192)
-        tensors = writer.reserve(2 * 112)
+        tensor_count = 2 + int(rope_positions != 0)
+        tensors = writer.reserve(tensor_count * 112)
         vocab = writer.reserve(151936 * 16)
         indexes = writer.reserve(len(programs) * 32)
         byte_ids = writer.reserve(256 * 4)
@@ -95,10 +99,22 @@ def write_linear_fixture(
             scale_shape = scale_values.shape
         scales = np.ascontiguousarray(scale_values, dtype="<f4").tobytes()
         writer.stream.write(scales)
-        writer.write_at(tensors, tensor_record("test.weight", 4 if linear_bits == 4 else 2, (columns, inner),
-                                              weight_offset, len(packed)) +
-                        tensor_record("test.weight:scale", 3, scale_shape,
-                                      scale_offset, len(scales)))
+        tensor_rows = [
+            tensor_record("test.weight", 4 if linear_bits == 4 else 2,
+                          (columns, inner), weight_offset, len(packed)),
+            tensor_record("test.weight:scale", 3, scale_shape,
+                          scale_offset, len(scales)),
+        ]
+        if rope_positions:
+            writer.pad()
+            rope_offset = writer.tell()
+            coefficients = rope_coefficients(rope_positions, 128, 1e6)
+            writer.stream.write(coefficients.tobytes())
+            tensor_rows.append(
+                tensor_record("rope.coefficients", 5, coefficients.shape,
+                              rope_offset, coefficients.nbytes)
+            )
+        writer.write_at(tensors, b"".join(tensor_rows))
         writer.write_at(indexes, b"".join(index_rows))
         header = bytearray(192)
         header[:8] = MAGIC
@@ -108,7 +124,7 @@ def write_linear_fixture(
         struct.pack_into("<f", header, 64, 1e-6)
         struct.pack_into("<d", header, 72, 1e6)
         struct.pack_into("<8I", header, 80, 151643, 151645, 151644, 151645,
-                         2, 151936, 0, len(programs))
+                         tensor_count, 151936, 0, len(programs))
         struct.pack_into("<5Q", header, 112, tensors, vocab, 0, indexes, byte_ids)
         struct.pack_into("<I", header, 152, column_block)
         struct.pack_into("<I", header, 156, decode_column_block)

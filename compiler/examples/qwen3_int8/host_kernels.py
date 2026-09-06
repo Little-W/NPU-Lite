@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import npu_model_compiler as compiler
 import integer_requant as quant
 
-SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM, SOFTMAX = 1, 2, 3, 4, 5, 6
+SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM, SOFTMAX, ROPE = range(1, 8)
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,9 @@ def compile_host_template(
                 "dtype": "int16",
             }
         )
-        if kind == RMSNORM:
+        if kind == ROPE:
+            op("rope", "RoPE", ["x", "y"], "out", {})
+        elif kind == RMSNORM:
             params(
                 "qnorm",
                 quant.prepare_qnorm_parameters(

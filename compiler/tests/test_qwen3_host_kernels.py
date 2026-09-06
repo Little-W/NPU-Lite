@@ -11,11 +11,13 @@ import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
     RMSNORM,
+    ROPE,
     SOFTMAX,
     causal_segment_lengths,
     compile_host_template,
     rms_integer_limit,
 )
+from compiler.examples.qwen3_int8.export_deployment import rope_coefficients
 from compiler.examples.qwen3_int8.run import CModelRuntime, _build_cmodel_library
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,6 +59,20 @@ class QwenHostKernelTests(unittest.TestCase):
              if operation.opcode == "SOFTMAX"],
             ["reduce0"] * 4 + ["reduce1"] * 4 + ["output"] * 4,
         )
+
+    def test_rope_template_and_compiled_q15_table(self):
+        table = rope_coefficients(8, 128, 1.0e6)
+        self.assertEqual(table.shape, (8, 128))
+        np.testing.assert_array_equal(table[0, :64], 32767)
+        np.testing.assert_array_equal(table[0, 64:], 0)
+        template = compile_host_template(ROPE, 128)
+        self.assertEqual(template.parameter_segments, ())
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine_opcode == 0x83
+        ]
+        self.assertEqual(len(operations), 1)
 
     def test_integer_stat_tail_negative_max_and_bound(self):
         with CModelRuntime() as runtime:
@@ -129,7 +145,14 @@ class QwenHostKernelTests(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             package = directory / "host.npu"
-            write_linear_fixture(package, column_block=128, direct=True, host_widths=(1024, 3072), include_linear=False)
+            write_linear_fixture(
+                package,
+                column_block=128,
+                direct=True,
+                host_widths=(1024, 3072),
+                rope_positions=8,
+                include_linear=False,
+            )
             result = subprocess.run([str(binary), str(package), "cmodel", "edges"],
                                     capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

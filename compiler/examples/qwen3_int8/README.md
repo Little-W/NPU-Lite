@@ -4,7 +4,7 @@
 
 当前 Qwen3-0.6B checkpoint 以输入 token `151643` 进行整模回归时，CModel 与 FP32 的首 token 均为 `14582`，logits 余弦相似度为 0.92338；该过程执行 10,176 次 Matrix 调用并逐次核对 INT32 结果。由同一配置导出的部署包在纯 C++ CPU 与 driver/CModel 两个后端上，对提示“你好”均生成“你好”。
 
-Host 负责 tokenizer、Embedding Gather、RoPE、Attention 点积与加权和、KV Head 复用、采样和词表分块。启用 `--integer-host-ops` 后，完整 RMSNorm、残差、SwiGLU 和带因果 mask 的 Softmax 由静态 Complex 模板执行；隐藏宽度超过单条指令的 256 元素上限时，编译器生成带 PARTIAL/FINAL 语义的连续分片。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
+Host 负责 tokenizer、Embedding Gather、Attention 点积与加权和、KV Head 复用、采样和词表分块。启用 `--integer-host-ops` 后，完整 RMSNorm、RoPE、残差、SwiGLU 和带因果 mask 的 Softmax 由静态 Complex 模板执行；隐藏宽度超过单条指令的 256 元素上限时，编译器生成带 PARTIAL/FINAL 语义的连续分片。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 
 ## 两种终端对话程序
 
@@ -83,7 +83,7 @@ make qwen3-rtl-sim-test
 
 `make qwen3-rtl-sim-benchmark` 默认测量 `32×1024×384` 的 256 列 Direct 分块。用 `QWEN3_RTL_BENCH_ARGS='--rows 32 --inner 1024 --columns 384 --column-block 0 --scalar'` 测量历史 Scalar 基线；用 `--rows 1 --inner 1024 --columns 384 --column-block 256` 测量 Decode 的 Direct 尾块路径。附加 `--legacy-control` 比较通信开销，`--output /path/report.json` 保存周期、DMA、计算占比与数值核对结果。基准只测一个矩阵，完整 token 还包含其他矩阵及 Host 操作。
 
-`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。默认包只为各线性层生成 Matrix 命令。导出时使用 `--integer-host-ops` 可加入完整 RMSNorm、残差、SwiGLU 和因果 Softmax 的整数 Complex 子图。Softmax 预编译 16～4096 元素的二次幂模板，输入固定为 Q7.8、输出固定为 Q0.15；Runtime 选择能够容纳当前序列的最小模板，以 INT16 最小值填充未来 token，并在输出端保持 mask 为精确零。超过 4096 token 或读取不含这些模板的旧包时回退到 Host。RoPE、Attention 点积和 Attention 加权和当前仍保留在 Host。
+`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。默认包只为各线性层生成 Matrix 命令。导出时使用 `--integer-host-ops` 可加入完整 RMSNorm、RoPE、残差、SwiGLU 和因果 Softmax 的整数 Complex 子图。Softmax 预编译 16～4096 元素的二次幂模板，输入固定为 Q7.8、输出固定为 Q0.15；Runtime 选择能够容纳当前序列的最小模板，以 INT16 最小值填充未来 token，并在输出端保持 mask 为精确零。RoPE 的 cos/sin 在导出阶段按 position 生成 Q1.15 表，默认覆盖 4096 个位置，可用 `--rope-positions` 缩短；Runtime 不再计算 `pow/sin/cos`。超出静态模板或系数表范围以及读取旧包时回退到 Host。Attention 点积和 Attention 加权和当前仍保留在 Host。
 
 纯 C++ 程序仍保留 `--backend cpu`，用于把 Host C++ 模型计算与 CModel 仿真耗时分离：
 
@@ -99,7 +99,7 @@ CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连
 
 纯 C++ Runtime 在连续对话轮次间保留每层 KV Cache，并验证新聊天模板是否以已经执行的 token 为前缀。第二轮起只对回答边界、新用户消息和新的 assistant 前缀执行 Prefill，不再重复计算完整历史。当 `/clear`、异常恢复或上下文上限裁掉早期轮次使前缀失配时，Runtime 自动重建会话缓存，保证绝对 RoPE 位置与保留的上下文一致。
 
-Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、残差、SwiGLU 与因果 Softmax 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。Softmax 的最大值、指数和、归一化与跨片状态也由 Complex 执行，Host 只量化可见 score 并设置静态 mask 填充值。RoPE、Attention 点积和 Attention 加权和仍保留在 Host。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
+Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、RoPE、残差、SwiGLU 与因果 Softmax 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。Softmax 的最大值、指数和、归一化与跨片状态也由 Complex 执行，Host 只量化可见 score 并设置静态 mask 填充值。RoPE 的角度与三角函数在模型导出阶段固化，Runtime 只选择 position 对应的系数行并提交 Complex 指令。Attention 点积和 Attention 加权和仍保留在 Host。当前激活量化边界仍会扫描输入动态范围，后续需由校准结果给出固定 scale，才能让 Runtime 完全只做搬运与提交。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 
@@ -136,4 +136,4 @@ conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
 
 官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W4A4/W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称转换。`--linear-bits 4` 会按文首策略保留 MLP W8A8，而不是强制所有权重为 INT4。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。需要回归全模型 INT8 时使用 `make qwen3-int8-test`。
 
-整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段统计、明确 scale 的 QADD 残差加法、同一子图内的 SiLU→Mul 驻留，以及固定 Q7.8/Q0.15 的分片因果 Softmax；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。
+整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段统计、明确 scale 的 QADD 残差加法、同一子图内的 SiLU→Mul 驻留、固定 Q7.8/Q0.15 的分片因果 Softmax，以及编译期 Q1.15 RoPE 系数表；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。
