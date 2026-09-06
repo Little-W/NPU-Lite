@@ -101,6 +101,8 @@ CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连
 
 Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、RoPE、残差、SwiGLU 与因果 Softmax 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。紧随 head RMSNorm 的 RoPE 与它编译成同一指令程序，Event 直接连接两个 Complex 操作并保持中间数据驻留。Softmax 的最大值、指数和、归一化与跨片状态也由 Complex 执行，Host 只量化可见 score 并设置静态 mask 填充值。RoPE 的角度与三角函数在模型导出阶段固化，Runtime 只选择 position 对应的系数行并提交 Complex 指令。Attention 点积和 Attention 加权和仍保留在 Host。当前激活量化边界仍会扫描输入动态范围，后续需由校准结果给出固定 scale，才能让 Runtime 完全只做搬运与提交。
 
+部署导出器按量化 K-group 和 16 列块直接生成 Direct Array 的 B Panel 布局。每个 Matrix 调用需要的权重是模型包中的一个连续区间，Runtime 通过 `memcpy` 装入模板常量区，不再逐元素解开旧 16×8 Scalar B tile 后重新排列。Tensor kind 6/7 分别表示 Direct INT8/INT4；Runtime 仍可读取 kind 2/4 的旧包。在裸机 Qwen 模板 smoke 中，该布局把总周期从 3,528,175 降到 2,790,481，DDR 读次数从 63,179 降到 27,851。
+
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 
 运行完整的 INT4 主路径混合精度驱动/CModel 测试：

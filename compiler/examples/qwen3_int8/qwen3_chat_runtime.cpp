@@ -56,6 +56,8 @@ constexpr std::uint32_t kPackedInt8 = 2;
 constexpr std::uint32_t kFloat32 = 3;
 constexpr std::uint32_t kPackedInt4 = 4;
 constexpr std::uint32_t kInt16 = 5;
+constexpr std::uint32_t kDirectInt8 = 6;
+constexpr std::uint32_t kDirectInt4 = 7;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
@@ -1004,8 +1006,12 @@ public:
                             const std::string &weight_name) {
     const TensorView &weight = package_.tensor(weight_name);
     const TensorView &scale = package_.tensor(weight_name + ":scale", kFloat32);
-    const std::size_t bits = weight.kind == kPackedInt4
-        ? 4U : weight.kind == kPackedInt8 ? 8U : 0U;
+    const std::size_t bits =
+        (weight.kind == kPackedInt4 || weight.kind == kDirectInt4)
+            ? 4U
+            : (weight.kind == kPackedInt8 || weight.kind == kDirectInt8)
+                  ? 8U
+                  : 0U;
     const std::size_t columns = weight.shape[0];
     const std::size_t inner = weight.shape[1];
     const std::size_t group_size = package_.config().quant_group_size == 0U
@@ -1014,8 +1020,7 @@ public:
     const bool legacy_scale = package_.config().quant_group_size == 0U;
     if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
         bits == 0U ||
-        weight.bytes != ((inner + 15U) / 16U) * ((columns + 7U) / 8U) *
-                            (bits == 4U ? 64U : 128U) ||
+        weight.bytes != packed_weight_bytes(weight, group_size, bits) ||
         (legacy_scale
              ? scale.rank != 1U || scale.shape[0] != columns
              : scale.rank != 2U || scale.shape[0] != group_count ||
@@ -1475,9 +1480,70 @@ private:
     }
   }
 
-  std::int8_t packed_value(const std::uint8_t *packed,
-                           std::size_t columns, std::size_t k,
+  static std::size_t direct_group_bytes(std::size_t inner,
+                                        std::size_t columns,
+                                        std::size_t bits) {
+    const std::size_t groups = bits == 4U
+        ? (inner + 15U) / 16U : (inner + 3U) / 4U;
+    const std::size_t group_bytes = bits == 4U ? 128U : 64U;
+    return ((columns + 15U) / 16U) * groups * group_bytes;
+  }
+
+  static std::size_t packed_weight_bytes(const TensorView &weight,
+                                         std::size_t group_size,
+                                         std::size_t bits) {
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    if (weight.kind != kDirectInt4 && weight.kind != kDirectInt8) {
+      return ((inner + 15U) / 16U) * ((columns + 7U) / 8U) *
+             (bits == 4U ? 64U : 128U);
+    }
+    if (group_size == 0U) {
+      return 0U;
+    }
+    std::size_t bytes = 0;
+    for (std::size_t start = 0; start < inner; start += group_size) {
+      bytes += direct_group_bytes(
+          std::min(group_size, inner - start), columns, bits);
+    }
+    return bytes;
+  }
+
+  std::int8_t packed_value(const TensorView &weight, std::size_t k,
                            std::size_t n, std::size_t bits) const {
+    const std::uint8_t *packed = weight.data;
+    const std::size_t columns = weight.shape[0];
+    if (weight.kind == kDirectInt4 || weight.kind == kDirectInt8) {
+      const std::size_t group_size = package_.config().quant_group_size;
+      const std::size_t group_index = k / group_size;
+      const std::size_t local_k = k % group_size;
+      const std::size_t group_width = std::min(
+          group_size, static_cast<std::size_t>(weight.shape[1]) -
+                          group_index * group_size);
+      const std::size_t group_offset = group_index *
+          direct_group_bytes(group_size, columns, bits);
+      const std::size_t groups = bits == 4U
+          ? (group_width + 15U) / 16U : (group_width + 3U) / 4U;
+      const std::size_t group_bytes = bits == 4U ? 128U : 64U;
+      const std::size_t tile_bytes = groups * group_bytes;
+      std::size_t offset;
+      unsigned int shift = 0;
+      if (bits == 4U) {
+        offset = group_offset + (n / 16U) * tile_bytes +
+                 (local_k / 16U) * 128U + (n % 16U) * 8U +
+                 (local_k % 16U) / 2U;
+        shift = static_cast<unsigned int>(4U * (local_k & 1U));
+      } else {
+        offset = group_offset + (n / 16U) * tile_bytes +
+                 (local_k / 4U) * 64U + (local_k % 4U) * 16U + n % 16U;
+      }
+      if (bits == 4U) {
+        const std::uint8_t nibble = (packed[offset] >> shift) & 0x0FU;
+        return static_cast<std::int8_t>(
+            nibble & 8U ? nibble | 0xF0U : nibble);
+      }
+      return static_cast<std::int8_t>(packed[offset]);
+    }
     const std::size_t column_tiles = (columns + 7U) / 8U;
     const std::size_t scalar =
         (((k / 16U) * column_tiles + n / 8U) * 16U + k % 16U) * 8U + n % 8U;
@@ -1525,7 +1591,7 @@ private:
       const std::size_t column = static_cast<std::size_t>(column_signed);
       for (std::size_t item = 0; item < inner; ++item) {
         unpacked.values[column * inner + item] =
-            packed_value(weight.data, columns, item, column, bits);
+            packed_value(weight, item, column, bits);
       }
     }
     auto inserted = cpu_weights_.emplace(name, std::move(unpacked));
@@ -1591,6 +1657,8 @@ private:
     }
     const bool direct = !program.direct_panels.empty();
     const bool int4 = bits == 4U;
+    const bool direct_weight =
+        weight.kind == kDirectInt4 || weight.kind == kDirectInt8;
     const std::size_t expected_bytes = direct
         ? (int4
                ? ((program.inner + 15ULL) / 16ULL) *
@@ -1602,7 +1670,34 @@ private:
     if (segment.bytes != expected_bytes) {
       fail("NPU weight segment does not match its execution layout");
     }
-    if (!direct && column_start == 0 && program.columns == weight.shape[0] &&
+    const std::size_t configured_group = package_.config().quant_group_size;
+    const std::size_t direct_groups = int4
+        ? (program.inner + 15ULL) / 16ULL
+        : (program.inner + 3ULL) / 4ULL;
+    const std::size_t direct_tile_bytes =
+        direct_groups * (int4 ? 128ULL : 64ULL);
+    const bool direct_contiguous =
+        direct && direct_weight && configured_group != 0U &&
+        group_start % configured_group == 0U &&
+        program.inner == std::min<std::size_t>(
+            configured_group, weight.shape[1] - group_start) &&
+        column_start % 16U == 0U && program.columns % 16U == 0U &&
+        segment.bytes == (program.columns / 16U) * direct_tile_bytes;
+    if (direct_contiguous) {
+      const std::size_t source_offset =
+          (group_start / configured_group) *
+              direct_group_bytes(configured_group, weight.shape[0], bits) +
+          (column_start / 16U) * direct_tile_bytes;
+      if (source_offset > weight.bytes ||
+          segment.bytes > weight.bytes - source_offset) {
+        fail("Direct grouped weight range is outside the tensor");
+      }
+      std::memcpy(
+          constants.data() + segment.offset,
+          weight.data + source_offset,
+          segment.bytes);
+    } else if (!direct && column_start == 0 &&
+        program.columns == weight.shape[0] &&
         segment.bytes == weight.bytes) {
       std::memcpy(constants.data() + segment.offset, weight.data, segment.bytes);
     } else {
@@ -1627,8 +1722,7 @@ private:
             shift = int4 ? static_cast<unsigned int>(4ULL * (scalar & 1ULL)) : 0U;
           }
           const std::uint8_t value = static_cast<std::uint8_t>(
-              packed_value(weight.data, weight.shape[0], group_start + k,
-                           column_start + n, bits));
+              packed_value(weight, group_start + k, column_start + n, bits));
           if (int4) {
             constants[segment.offset + offset] |=
                 static_cast<std::uint8_t>((value & 0x0FU) << shift);

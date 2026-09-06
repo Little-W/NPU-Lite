@@ -9,6 +9,11 @@ head RMSNorm/RoPE path use compiler-generated Complex templates. Attention QK
 dot products and probability/value accumulation remain on RV64 in this
 validation program.
 
+The package stores linear weights in compiler-generated K-group/16-column
+Direct B Panel order. The bare-metal runtime copies each weight window as one
+contiguous range. Legacy Scalar-tile packages remain readable through the
+slower element-wise conversion path.
+
 The command streams, RoPE coefficients, reduction slices and template
 parameters reside in the deployment package. The current validation runtime
 still derives activation quantization scales from each live tensor before it

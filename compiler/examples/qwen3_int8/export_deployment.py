@@ -28,9 +28,9 @@ try:
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        npu_model_compiler,
         direct_int4_l1_working_set_bytes,
         direct_int8_l1_working_set_bytes,
-        pack_matrix_b,
         qwen_linear_bits,
         resolve_model,
         select_direct_int4_column_block,
@@ -46,9 +46,9 @@ except ImportError:
         Qwen3Config,
         QwenCheckpoint,
         QwenInt8Error,
+        npu_model_compiler,
         direct_int4_l1_working_set_bytes,
         direct_int8_l1_working_set_bytes,
-        pack_matrix_b,
         qwen_linear_bits,
         resolve_model,
         select_direct_int4_column_block,
@@ -70,6 +70,8 @@ TENSOR_PACKED_INT8 = 2
 TENSOR_FLOAT32 = 3
 TENSOR_PACKED_INT4 = 4
 TENSOR_INT16 = 5
+TENSOR_DIRECT_INT8 = 6
+TENSOR_DIRECT_INT4 = 7
 
 
 def align(value: int, alignment: int = ALIGNMENT) -> int:
@@ -123,6 +125,46 @@ def rope_coefficients(position_count: int, head_dim: int, theta: float) -> np.nd
     values = np.concatenate((np.cos(phase), np.sin(phase)), axis=1)
     quantized = np.clip(np.rint(values * 32768.0), -32768, 32767)
     return np.ascontiguousarray(quantized, dtype="<i2")
+
+
+def pack_direct_grouped_matrix_b(
+    values: np.ndarray, group_size: int, *, dtype: str
+) -> bytes:
+    """Pack KxN weights as independently addressable Direct Array K groups.
+
+    Every group begins at a 64-byte boundary and contains complete 16-column
+    tiles. A runtime can therefore select one K group and one aligned column
+    interval with one contiguous byte range, without unpacking scalar Matrix-B
+    tiles or rebuilding the Direct panel.
+    """
+
+    matrix = np.asarray(values)
+    if (
+        matrix.ndim != 2
+        or matrix.dtype != np.int8
+        or dtype not in ("int4", "int8")
+        or group_size < 16
+        or group_size % 16
+    ):
+        raise QwenInt8Error(
+            "Direct grouped Matrix-B input must be rank-2 INT4/INT8 with "
+            "a 16-element-aligned group size"
+        )
+    if dtype == "int4" and (np.any(matrix < -8) or np.any(matrix > 7)):
+        raise QwenInt8Error("Direct grouped Matrix-B INT4 value is outside -8..7")
+    rows, columns = (int(item) for item in matrix.shape)
+    packed = bytearray()
+    for start in range(0, rows, group_size):
+        group = np.ascontiguousarray(matrix[start : start + group_size])
+        packed.extend(
+            npu_model_compiler.pack_direct_panel_b_values(
+                group.reshape(-1).tolist(),
+                int(group.shape[0]),
+                columns,
+                dtype,
+            )
+        )
+    return bytes(packed)
 
 
 def byte_encoder() -> dict[int, str]:
@@ -629,7 +671,9 @@ def export_package(args: argparse.Namespace) -> None:
                     group, scale = quantize_weight(values[:, start:stop])
                     quantized[:, start:stop] = group
                     scales.append(scale)
-                packed = pack_matrix_b(quantized.T, dtype=dtype)
+                packed = pack_direct_grouped_matrix_b(
+                    quantized.T, args.quant_group_size, dtype=dtype
+                )
                 writer.pad()
                 packed_offset = writer.tell()
                 writer.stream.write(packed)
@@ -637,7 +681,7 @@ def export_package(args: argparse.Namespace) -> None:
                 tensor_records.append(
                     tensor_record(
                         name,
-                        TENSOR_PACKED_INT4 if bits == 4 else TENSOR_PACKED_INT8,
+                        TENSOR_DIRECT_INT4 if bits == 4 else TENSOR_DIRECT_INT8,
                         (output_count, input_count),
                         packed_offset,
                         packed_bytes,
@@ -681,7 +725,9 @@ def export_package(args: argparse.Namespace) -> None:
                     )
                     quantized[:, group_start:group_stop] = group
                     scales.append(scale)
-                packed = pack_matrix_b(quantized.T, dtype=dtype)
+                packed = pack_direct_grouped_matrix_b(
+                    quantized.T, args.quant_group_size, dtype=dtype
+                )
                 writer.pad()
                 packed_offset = writer.tell()
                 writer.stream.write(packed)
@@ -689,7 +735,7 @@ def export_package(args: argparse.Namespace) -> None:
                 tensor_records.append(
                     tensor_record(
                         name,
-                        TENSOR_PACKED_INT4 if bits == 4 else TENSOR_PACKED_INT8,
+                        TENSOR_DIRECT_INT4 if bits == 4 else TENSOR_DIRECT_INT8,
                         (stop - start, config.hidden_size),
                         packed_offset,
                         packed_bytes,
@@ -785,7 +831,8 @@ def export_package(args: argparse.Namespace) -> None:
     print(
         f"wrote {args.output} ({file_bytes} bytes, "
         f"INT{args.linear_bits} validated mixed policy, K-group "
-        f"{args.quant_group_size}, Direct Prefill/Decode column blocks "
+        f"{args.quant_group_size}, grouped Direct weights, "
+        f"Direct Prefill/Decode column blocks "
         f"{prefill_columns}/{decode_columns})"
     )
 

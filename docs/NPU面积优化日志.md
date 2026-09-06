@@ -427,3 +427,9 @@ RV64 裸机 Qwen 程序加入通用静态 Complex 模板解析器，并把完整
 首次系统门禁发现 NPU AXI 主口虽已启用，但 Alkaid 互连的 M2 只译码 DTCM，指向高 DDR arena 的首条 DMA 永远得不到 `ARREADY/AWREADY`。现为 M2 增加 DDR 地址译码、独立读/写所有权、与 CPU M1 的同目标互斥仲裁，以及完整 AR/R、AW/W/B 返回路由；CPU 与 NPU 可共享模拟 DDR，同时不会把响应送给错误主端。SoC 文件清单也补入生产 Complex 使用的 `npu_complex_fp32_sum_stream.sv`。
 
 修复后的 RV64+NPU+DDR Verilator 门禁使用 822,304,448-byte Qwen3-0.6B INT4/INT8 包，实际完成完整 1024 元素 RMSNorm 模板和一个 INT4 Matrix 模板。仿真在 3,528,175 个 SoC 周期后输出 `SOC_QWEN_CHAT_TEMPLATE_SMOKE_PASS` 与 `VERILATOR_SOC_QWEN_CHAT_PASS`，计数为 61 条命令、7 个 DMA 完成、24 个 Matrix 完成和 8 个 Complex 完成；运行前的失败基线在 5,000,000 周期仍为 8 条命令、0 个 DMA 完成、0 个 Matrix 完成。顶层 `lint-chat` 通过。该修改属于 SoC 功能集成与软件卸载，不计入 NPU 面积或 100 MHz 时序结果。
+
+### 2026-09-07：Qwen 权重改为编译期 Direct 分组布局
+
+部署导出器新增 K-group-major Direct B Panel 格式，Tensor kind 6/7 对应 Direct INT8/INT4。权重按量化 K-group 和 16 列块组织，因此任一 Direct Matrix 模板所需的权重均为模型包中的连续字节区间。C++ CModel Runtime 和 RV64 裸机 Runtime 直接拷贝该区间，旧 kind 2/4 Scalar tile 包继续走兼容转换路径。小型 INT4/INT8 用例覆盖 K 尾块、列尾块、CPU 参考和 CModel 执行，结果一致。
+
+在同一个 822,304,448-byte Qwen3-0.6B 包和同一裸机模板 smoke 上，旧布局为 3,528,175 个 SoC 周期、63,179 次 DDR 读；新布局为 2,790,481 个 SoC 周期、27,851 次 DDR 读，周期减少 737,694（20.91%），端到端加速 1.264 倍。两次运行均完成 61 条命令、7 个 DMA、24 个 Matrix 和 8 个 Complex 任务。新包 SHA256 为 `edf4fe0e02bb379e668ff93f1981e0aaf6cbeac7f206516d4dcb04ed48138f41`。该修改减少软件准备开销，不改变 NPU RTL 面积和时序。

@@ -46,6 +46,11 @@
 #define MAX_NEW_TOKENS 8u
 #define TEMPLATE_CACHE_COUNT 12u
 
+#define TENSOR_PACKED_INT8 2u
+#define TENSOR_PACKED_INT4 4u
+#define TENSOR_DIRECT_INT8 6u
+#define TENSOR_DIRECT_INT4 7u
+
 #define VALUES ((float *)(uintptr_t)(WORK_BASE + UINT64_C(0x00000)))
 #define NORMALIZED ((float *)(uintptr_t)(WORK_BASE + UINT64_C(0x10000)))
 #define QUERY ((float *)(uintptr_t)(WORK_BASE + UINT64_C(0x20000)))
@@ -686,6 +691,15 @@ static int8_t packed_weight_value(const tensor_view_t *weight,
     return (int8_t)package_u8(weight->data_offset + scalar);
 }
 
+static uint64_t direct_group_bytes(uint32_t inner, uint32_t columns,
+                                   uint32_t bits)
+{
+    const uint64_t groups = bits == 4u ? (inner + 15u) / 16u :
+        (inner + 3u) / 4u;
+    return ((uint64_t)columns + 15u) / 16u * groups *
+        (bits == 4u ? 128u : 64u);
+}
+
 static void build_constant_image(matrix_program_t *program, uint8_t *constants,
                                  const tensor_view_t *weight,
                                  uint32_t group_start,
@@ -696,24 +710,46 @@ static void build_constant_image(matrix_program_t *program, uint8_t *constants,
     uint32_t k;
 
     memset(constants, 0, program->constant_bytes);
-    for (k = 0u; k < program->inner; ++k) {
-        uint32_t n;
-        for (n = 0u; n < program->columns; ++n) {
-            const uint8_t value = (uint8_t)packed_weight_value(
-                weight, group_start + k, column_start + n, bits);
-            uint64_t offset;
-            if (bits == 4u) {
-                const uint32_t shift = 4u * (k & 1u);
-                offset = (uint64_t)(n / 16u) * groups * 128u +
-                    (uint64_t)(k / 16u) * 128u + (uint64_t)(n % 16u) * 8u +
-                    (k % 16u) / 2u;
-                constants[program->weight_segment.offset + offset] |=
-                    (uint8_t)((value & 15u) << shift);
-            } else {
-                offset = ((uint64_t)(n / 16u) *
-                    ((program->inner + 3u) / 4u) + k / 4u) * 64u +
-                    (uint64_t)(k % 4u) * 16u + n % 16u;
-                constants[program->weight_segment.offset + offset] = value;
+    if (weight->kind == TENSOR_DIRECT_INT4 ||
+        weight->kind == TENSOR_DIRECT_INT8) {
+        const uint64_t tile_bytes = bits == 4u ?
+            (uint64_t)groups * 128u :
+            (uint64_t)((program->inner + 3u) / 4u) * 64u;
+        const uint64_t source_offset =
+            (uint64_t)(group_start / GROUP_SIZE) *
+                direct_group_bytes(GROUP_SIZE, weight->shape[0], bits) +
+            (uint64_t)(column_start / 16u) * tile_bytes;
+        if (group_start % GROUP_SIZE != 0u || column_start % 16u != 0u ||
+            program->inner != GROUP_SIZE || program->columns % 16u != 0u ||
+            program->weight_segment.bytes !=
+                (uint64_t)(program->columns / 16u) * tile_bytes ||
+            source_offset > weight->bytes ||
+            program->weight_segment.bytes > weight->bytes - source_offset) {
+            fail(15u);
+        }
+        memcpy(constants + program->weight_segment.offset,
+               package_pointer(weight->data_offset + source_offset),
+               program->weight_segment.bytes);
+    } else {
+        for (k = 0u; k < program->inner; ++k) {
+            uint32_t n;
+            for (n = 0u; n < program->columns; ++n) {
+                const uint8_t value = (uint8_t)packed_weight_value(
+                    weight, group_start + k, column_start + n, bits);
+                uint64_t offset;
+                if (bits == 4u) {
+                    const uint32_t shift = 4u * (k & 1u);
+                    offset = (uint64_t)(n / 16u) * groups * 128u +
+                        (uint64_t)(k / 16u) * 128u +
+                        (uint64_t)(n % 16u) * 8u + (k % 16u) / 2u;
+                    constants[program->weight_segment.offset + offset] |=
+                        (uint8_t)((value & 15u) << shift);
+                } else {
+                    offset = ((uint64_t)(n / 16u) *
+                        ((program->inner + 3u) / 4u) + k / 4u) * 64u +
+                        (uint64_t)(k % 4u) * 16u + n % 16u;
+                    constants[program->weight_segment.offset + offset] = value;
+                }
             }
         }
     }
@@ -896,8 +932,11 @@ static void linear(const float *source, uint32_t rows,
     const tensor_view_t scale = tensor(weight_index + 1u);
     const uint32_t columns = weight.shape[0];
     const uint32_t inner = weight.shape[1];
-    const uint32_t bits = weight.kind == 4u ? 4u :
-        (weight.kind == 2u ? 8u : 0u);
+    const uint32_t bits =
+        (weight.kind == TENSOR_PACKED_INT4 ||
+         weight.kind == TENSOR_DIRECT_INT4) ? 4u :
+        ((weight.kind == TENSOR_PACKED_INT8 ||
+          weight.kind == TENSOR_DIRECT_INT8) ? 8u : 0u);
     const uint32_t template_rows = rows == 1u ? 1u :
         ((rows + 15u) / 16u) * 16u;
     uint32_t group_start;

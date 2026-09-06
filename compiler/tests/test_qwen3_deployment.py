@@ -11,14 +11,45 @@ from pathlib import Path
 import numpy as np
 
 from compiler.examples.qwen3_int8.export_deployment import (
-    MAGIC, PackageWriter, rope_coefficients, tensor_record, write_template,
+    MAGIC, TENSOR_DIRECT_INT4, TENSOR_DIRECT_INT8, PackageWriter,
+    pack_direct_grouped_matrix_b, rope_coefficients, tensor_record,
+    write_template,
 )
 from compiler.examples.qwen3_int8.run import (
-    RelaxMatmulTemplates, _build_cmodel_library, pack_matrix_b,
+    RelaxMatmulTemplates, _build_cmodel_library, npu_model_compiler,
+    pack_matrix_b,
 )
 from compiler.tests.test_qwen3_int8 import TVM_IMPORT_ERROR
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class Qwen3DirectWeightLayoutTests(unittest.TestCase):
+    def test_k_groups_and_column_tiles_are_contiguous(self) -> None:
+        rows, columns, group_size = 48, 48, 32
+        for dtype in ("int4", "int8"):
+            limit = 7 if dtype == "int4" else 127
+            matrix = (
+                np.arange(rows * columns, dtype=np.int32) % (2 * limit + 1)
+                - limit
+            ).astype(np.int8).reshape(rows, columns)
+            packed = pack_direct_grouped_matrix_b(
+                matrix, group_size, dtype=dtype
+            )
+            cursor = 0
+            for start in range(0, rows, group_size):
+                group = matrix[start : start + group_size]
+                expected = npu_model_compiler.pack_direct_panel_b_values(
+                    group.reshape(-1).tolist(),
+                    group.shape[0],
+                    columns,
+                    dtype,
+                )
+                self.assertEqual(
+                    packed[cursor : cursor + len(expected)], expected
+                )
+                cursor += len(expected)
+            self.assertEqual(cursor, len(packed))
 
 
 def write_linear_fixture(
@@ -33,6 +64,7 @@ def write_linear_fixture(
     host_widths=(),
     rope_positions: int = 0,
     include_linear=True,
+    direct_weights=False,
 ) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
     inner, columns = 19, 136
@@ -87,7 +119,13 @@ def write_linear_fixture(
         weight_offset = writer.tell()
         limit = 7 if linear_bits == 4 else 11
         weight = (np.arange(inner * columns) % (2 * limit + 1) - limit).astype(np.int8).reshape(inner, columns)
-        packed = pack_matrix_b(weight, dtype=dtype)
+        packed = (
+            pack_direct_grouped_matrix_b(
+                weight, quant_group_size or inner, dtype=dtype
+            )
+            if direct_weights
+            else pack_matrix_b(weight, dtype=dtype)
+        )
         writer.stream.write(packed)
         writer.pad()
         scale_offset = writer.tell()
@@ -101,7 +139,12 @@ def write_linear_fixture(
         scales = np.ascontiguousarray(scale_values, dtype="<f4").tobytes()
         writer.stream.write(scales)
         tensor_rows = [
-            tensor_record("test.weight", 4 if linear_bits == 4 else 2,
+            tensor_record("test.weight", (
+                              TENSOR_DIRECT_INT4 if linear_bits == 4
+                              else TENSOR_DIRECT_INT8
+                          ) if direct_weights else (
+                              4 if linear_bits == 4 else 2
+                          ),
                           (columns, inner), weight_offset, len(packed)),
             tensor_record("test.weight:scale", 3, scale_shape,
                           scale_offset, len(scales)),
@@ -151,13 +194,15 @@ class Qwen3DeploymentTests(unittest.TestCase):
                 str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
             ], check=True, capture_output=True, text=True)
             cases = (
-                (4, 128, 64, 64, True, 0),
-                (4, 64, 0, 32, True, 16),
-                (8, 64, 0, 32, True, 0),
-                (8, 0, 0, 32, False, 0),
+                (4, 128, 64, 64, True, 0, False),
+                (4, 64, 0, 32, True, 16, False),
+                (4, 128, 64, 32, True, 16, True),
+                (8, 64, 0, 32, True, 16, True),
+                (8, 64, 0, 32, True, 0, False),
+                (8, 0, 0, 32, False, 0, False),
             )
             for (linear_bits, column_block, decode_block, prefill_rows,
-                 direct, quant_group_size) in cases:
+                 direct, quant_group_size, direct_weights) in cases:
                 with self.subTest(
                     linear_bits=linear_bits,
                     column_block=column_block,
@@ -174,10 +219,16 @@ class Qwen3DeploymentTests(unittest.TestCase):
                         direct=direct,
                         linear_bits=linear_bits,
                         quant_group_size=quant_group_size,
+                        direct_weights=direct_weights,
                     )
-                    result = subprocess.run([str(binary), str(package), "cmodel"],
-                                            check=True, capture_output=True, text=True,
-                                            timeout=90, env={**os.environ, "OMP_NUM_THREADS": "1"})
+                    result = subprocess.run(
+                        [str(binary), str(package), "cmodel"],
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                        env={**os.environ, "OMP_NUM_THREADS": "1"},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("QWEN3_NATIVE_LINEAR PASS", result.stdout)
 
 

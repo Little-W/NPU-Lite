@@ -7,8 +7,7 @@ int main(int argc, char **argv) {
   try {
     if (argc != 3) return 2;
     qwen3::Package package(argv[1]);
-    const auto &weight = package.tensor(
-        "test.weight", package.config().linear_bits == 4U ? 4U : 2U);
+    const auto &weight = package.tensor("test.weight");
     for (std::size_t rows : {1U, 7U, 16U, 33U}) {
       std::vector<float> source(rows * weight.shape[1]);
       for (std::size_t i = 0; i < source.size(); ++i)
