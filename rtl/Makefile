@@ -539,6 +539,30 @@ direct-array-test:
 	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine
 	$(BUILD_DIR)/direct_array/Vtb_npu_matrix_direct_array_engine +panel_gaps
 
+.PHONY: direct-l1-test
+direct-l1-test:
+	mkdir -p $(BUILD_DIR)/direct_l1
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--output-split 10000 --output-split-cfuncs 5000 \
+		--top-module tb_npu_matrix_direct_l1 \
+		--Mdir $(BUILD_DIR)/direct_l1 \
+		-o Vtb_npu_matrix_direct_l1 \
+		npu_rtl_pkg.sv \
+		engines/npu_engine_pkg.sv \
+		common/npu_sync_sdp_ram.sv \
+		common/npu_sync_fifo.sv \
+		memory/npu_l1buf.sv \
+		engines/matrix/npu_matrix_base_mul4.sv \
+		engines/matrix/npu_matrix_segmented_adder64.sv \
+		engines/matrix/npu_matrix_outer_pe.sv \
+		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
+		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_direct_array_controller.sv \
+		engines/matrix/npu_matrix_direct_array_engine.sv \
+		engines/tb/tb_npu_matrix_direct_l1.sv
+	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
+
 matrix-stream-test:
 	mkdir -p $(GEN_DIR)/matrix_stream
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \

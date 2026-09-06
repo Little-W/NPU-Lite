@@ -148,9 +148,7 @@ module npu_l1buf #(
   logic [2:0] panel_capture_status_q;
   logic [16*64-1:0] panel_gather_q;
   logic [PANEL_LANES*64-1:0] panel_capture_data;
-  logic panel_pending_q;
-  logic [PANEL_LANES*64-1:0] panel_rsp_data_q;
-  logic [2:0] panel_rsp_status_q;
+  logic panel_capture_pop, panel_capture_ready, panel_capture_read_stall;
 
   // Report accepted ordinary writes while queued or committing to RAM.
   // Consumers also include their external upstream write-valid signals.
@@ -365,14 +363,22 @@ module npu_l1buf #(
 
   assign panel_last = panel_phase_q || panel_stage_b_only_q || panel_stage_write_q
       || panel_stage_dtype_q == NPU_DTYPE_INT32 || panel_request_status != NPU_L1_OK;
-  assign panel_request_execute = panel_stage_valid_q
-      && (!panel_pending_q || panel_rsp_ready_i)
-      && !(panel_last && panel_capture_valid_q && panel_capture_last_q);
+  /* The synchronous RAM outputs are the panel response register.  A final
+   * capture may be replaced by the next capture on the same edge that the
+   * consumer accepts it, so single-phase B-only requests sustain one group
+   * per cycle without a second 2048-bit response register.  A first A phase
+   * is consumed internally into panel_gather_q. */
+  assign panel_capture_pop = panel_capture_valid_q &&
+      (!panel_capture_last_q || panel_rsp_ready_i);
+  assign panel_capture_ready = !panel_capture_valid_q || panel_capture_pop;
+  assign panel_capture_read_stall = panel_capture_valid_q &&
+      panel_capture_last_q && panel_capture_read_q && !panel_rsp_ready_i;
+  assign panel_request_execute = panel_stage_valid_q && panel_capture_ready;
   assign panel_stage_ready = !panel_stage_valid_q || (panel_request_execute && panel_last);
   assign panel_req_ready_o = panel_stage_ready;
-  assign panel_rsp_valid_o = panel_pending_q;
-  assign panel_rsp_rdata_o = panel_rsp_data_q;
-  assign panel_rsp_status_o = panel_rsp_status_q;
+  assign panel_rsp_valid_o = panel_capture_valid_q && panel_capture_last_q;
+  assign panel_rsp_rdata_o = panel_capture_data;
+  assign panel_rsp_status_o = panel_capture_status_q;
 
   always_comb begin
     normal_bank_read = '0;
@@ -390,6 +396,7 @@ module npu_l1buf #(
           read_eligible[client] = request_valid_q[client] && !request_write_q[client]
               && request_credit[client] && request_status[client] == NPU_L1_OK
               && request_bank[client] == BANK_W'(bank)
+              && !panel_capture_read_stall
               && !(panel_request_execute && panel_bank_enable[bank] &&
                    (!panel_stage_write_q || panel_bank_row[bank] == request_row[client]));
           write_eligible[client] = request_valid_q[client] && request_write_q[client]
@@ -496,9 +503,6 @@ module npu_l1buf #(
       panel_capture_lanes_q <= '0;
       panel_capture_status_q <= NPU_L1_OK;
       panel_capture_start_bank_q <= '0;
-      panel_pending_q <= 1'b0;
-      panel_rsp_data_q <= '0;
-      panel_rsp_status_q <= NPU_L1_OK;
       panel_gather_q <= '0;
     end else begin
       if (panel_stage_ready) begin
@@ -515,7 +519,12 @@ module npu_l1buf #(
         end
       end else if (panel_request_execute) panel_phase_q <= 1'b1;
 
-      panel_capture_valid_q <= panel_request_execute;
+      case ({panel_request_execute, panel_capture_pop})
+        2'b10: panel_capture_valid_q <= 1'b1;
+        2'b01: panel_capture_valid_q <= 1'b0;
+        2'b11: panel_capture_valid_q <= 1'b1;
+        default: begin end
+      endcase
       if (panel_request_execute) begin
         panel_capture_last_q <= panel_last;
         panel_capture_phase_q <= panel_phase_q || panel_stage_b_only_q;
@@ -531,22 +540,16 @@ module npu_l1buf #(
                   (panel_stage_narrow && lane < 24) || lane < 20))
               : lane < 16;
       end
-      if (panel_pending_q && panel_rsp_ready_i) panel_pending_q <= 1'b0;
-      if (panel_capture_valid_q) begin
+      if (panel_capture_pop) begin
         if (!panel_capture_phase_q)
           panel_gather_q <= panel_capture_data[16*64-1:0];
-        if (panel_capture_last_q) begin
-          panel_rsp_data_q <= panel_capture_data;
-          panel_rsp_status_q <= panel_capture_status_q;
-          panel_pending_q <= 1'b1;
-        end
       end
     end
   end
 
   always_comb begin
     l1_idle_o = !(|request_valid_q) && !(|completion_valid_q)
-        && !panel_stage_valid_q && !panel_capture_valid_q && !panel_pending_q;
+        && !panel_stage_valid_q && !panel_capture_valid_q;
     for (int client = 0; client < CLIENTS; client++)
       if (rsp_count_q[client] != 0) l1_idle_o = 1'b0;
   end

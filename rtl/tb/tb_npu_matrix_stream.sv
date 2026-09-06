@@ -933,10 +933,12 @@ module tb_npu_matrix_stream;
           u_matrix.multi_dtype_outer_array_uop_ready &&
           u_matrix.active_path_q == 3'd1)
         mac_cycles <= mac_cycles + 1;
-      if (
-        u_matrix.g_outer_engine.u_multi_dtype_outer_engine
-          .u_controller.state_q == 4'd5
-      )
+      /* Count the architectural array-issue handshake.  State encodings are
+       * private to the Direct controller and change when pipeline stages are
+       * inserted; using them here silently broke this performance gate when
+       * the compact-A cache stage was added. */
+      if (matrix_pe_issue && matrix_active_command_id_q >= 1 &&
+          int'(matrix_active_command_id_q) <= GEMM_TASKS)
         array_core_cycles <= array_core_cycles + 1;
       if (
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine

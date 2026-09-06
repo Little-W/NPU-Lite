@@ -307,3 +307,11 @@ A cache 是同步读 RAM。每个已接受的 B-only 请求同时发起对应 gr
 Direct 回归新增了 A 普通读次数和 B-only panel 次数门禁。M=1、N=16、K=511 恰好执行 32 次 64-bit A 预取、32 次单相 16×64-bit B panel 读取和 32 个计算 step；计算窗口 32/32 拍全部接受，每拍 16 个 PE 全部有效，结果逐元素正确。完整命令为 82 拍，增加的是计算前一次性 A 预取和固定结果回写，稳态计算段利用率为 100%。K=17 的 `accumulate_c`、M=2 的 2×8、M=16 的三种 dtype、INT4 K 尾部与上限、INT8 K=1024、Matrix、Matrix/Vector context 和全核系统回归均通过。真实 L1 memory smoke 验证 B-only 只返回 B 半区且不泄漏旧 A 数据；16 个起始 bank 的 INT4/INT8/INT16 panel 旋转与 INT32 C 读写测试也通过。全核 Verilator lint 和 Direct Icarus 编译均无 warning/error，也没有 fixed-select `sorry` 提示。
 
 这项修改完成了同 bank 退化场景下的内部 A/B 并行供数，不改变 16/4/1 MAC/PE/cycle 和 51.2/12.8/3.2 GOPS 峰值，未运行新的 Vivado 面积配对，**不计为面积正向优化**。深度 2 只能吸收有限握手抖动；若 L1 长期不能平均每拍提供一个 B group，有限 FIFO 仍会耗尽。当前真实 L1 的 B-only phase 具有 panel 优先级并可每拍启动，满足 M=1 稳态需求。跨命令 B 权重块继续由编译器按 `K block → N tile → M tile` 排序并在 L1 驻留，避免重复外部 DMA；消除跨 M tile 的 L1 内部 B 重读还需要新增编译器可见的 cache reuse/失效合同，不能只按相同地址推断数据未被 DMA 覆盖。
+
+### 2026-09-06：L1 panel 零复制响应流水与真实 L1 连续发射
+
+L1BUF 的同步 BRAM 读出级现在直接作为 panel 响应寄存器，删除原先重复保存完整 2,048-bit panel 的 `panel_rsp_data_q` 及其 valid/status 状态。最终响应被下游接受的同一拍可以装入下一次 BRAM 捕获结果；A/B 双相请求仍把第一相 A 暂存在 `panel_gather_q`，M=1 INT4 的 B-only 请求则保持每拍一个 group。若最终读响应遭遇反压，普通读暂缓，避免覆盖承载 panel 响应的 BRAM 输出；普通写仍可执行。Direct 控制器的 M=1 A-cache 窗口相应从两项扩为三项：两项位于阵列 A/B FIFO，一项位于同步 L1/A-cache 返回流水，满 FIFO 在消费 head 的同拍接收 replacement，不改变 FIFO 深度。
+
+在 `xc7a200tfbg484-3`、100 MHz、OOC、`flatten_hierarchy=rebuilt` 和 `general.maxThreads=2` 的严格 L1BUF 配对综合中，基线为 17,636 Slice LUT、5,975 FF、256 RAMB36、WNS -0.164 ns、TNS -3.422 ns；候选为 17,524 Slice LUT、3,916 FF、256 RAMB36、WNS +0.070 ns、TNS 0。候选减少 112 LUT（0.64%）和 2,059 FF（34.46%），WNS 改善 0.234 ns，并使综合后 100 MHz 估算时序由负转正。两侧均精确映射为 256 RAMB36、0 RAMB18、0 LUTRAM、0 名为 memory 的 FF；本结果是 OOC 综合后估算，不代替全核布局布线验收。
+
+新增真实 `npu_l1buf + npu_matrix_direct_array_engine` 联调门禁。M=1、N=16、K=511 的 packed INT4 命令执行 32 次 A 预取、32 次 B-only panel 请求/响应和 32 次阵列发射；首尾发射窗口恰为 32 拍，稳态时间利用率 100%，每拍 16 个 PE 全部有效，16 个输出逐项正确。完整命令耗时 117 拍，其中包含命令前的 A 预取和命令后的 C 回写，所以全命令 PE 时间占比为 27.3%；该数字不能代替稳态吞吐。panel 反压下 BRAM 输出保持、普通读恢复、全部 Direct dtype/K 边界、Matrix stream、全核 system 和目标 lint 回归均通过。结构化证据见 `docs/performance/npu_l1buf_panel_pipeline_area_20260906.json`，综合网表位于 `.work/l1_panel_pipeline_20260906/`。

@@ -194,13 +194,14 @@ module npu_matrix_direct_array_controller (
   wire panel_response_error = panel_rsp_status_i != 3'd0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      dtype_q == NPU_DTYPE_INT4;
-  /* The operand FIFOs each hold two K groups.  A cache reads complete one
-   * cycle after a B-only request, so do not issue a third group until the
-   * array has consumed one of the first two. */
-  wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd2 ||
+  /* Two groups may reside in the operand FIFOs and one more may occupy the
+   * synchronous L1/cached-A response pipeline.  Keeping three requests ahead
+   * fills that latency without exceeding either FIFO: a full FIFO accepts
+   * its replacement on the same edge that the array consumes its head. */
+  wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd3 ||
       (state_q == ST_COMPUTE && compute_step_ready_i &&
        compute_last_context_o &&
-       request_group_q == compute_group_q + 15'd2);
+       request_group_q == compute_group_q + 15'd3);
 
   /* Keep the opcode routed to this controller so an out-of-range INT4 K
    * completes with BAD_DESC instead of falling through to another engine. */

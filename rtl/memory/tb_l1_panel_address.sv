@@ -66,6 +66,56 @@ module tb_l1_panel_address;
     @(negedge clk);
   endtask
 
+  task automatic check_panel_backpressure_holds_ram_output;
+    logic [2047:0] held_panel_data;
+    logic [2:0] held_status;
+    begin
+      write_access = 0;
+      b_only = 1;
+      dtype = NPU_DTYPE_INT4;
+      b_base = 20'h4000;
+      group_index = 15'd1;
+      rsp_ready = 0;
+      @(negedge clk);
+      valid = 1;
+      do @(posedge clk); while (!ready);
+      @(negedge clk);
+      valid = 0;
+      while (!rsp_valid) @(negedge clk);
+      held_panel_data = panel_rdata;
+      held_status = status;
+
+      // Queue an ordinary read while the panel consumer is stalled.  The
+      // request may enter its two-entry queue, but it must not overwrite the
+      // BRAM output registers that currently carry the panel response.
+      normal_valid = 1;
+      normal_write = 0;
+      normal_addr = 20'h2000;
+      normal_wdata = 0;
+      do @(posedge clk); while (!normal_ready);
+      @(negedge clk);
+      normal_valid = 0;
+      repeat (3) begin
+        if (!rsp_valid || panel_rdata !== held_panel_data ||
+            status !== held_status)
+          $fatal(1, "panel response changed under backpressure");
+        if (normal_rsp_valid)
+          $fatal(1, "ordinary read overwrote a stalled panel response");
+        @(negedge clk);
+      end
+
+      rsp_ready = 1;
+      @(posedge clk);
+      @(negedge clk);
+      rsp_ready = 0;
+      while (!normal_rsp_valid) @(negedge clk);
+      if (normal_status != NPU_L1_OK ||
+          normal_rdata !== pattern(20'h2000))
+        $fatal(1, "ordinary read did not resume after panel response");
+      b_only = 0;
+    end
+  endtask
+
   initial begin
     valid = 0; rsp_ready = 0; write_access = 0; b_only = 0;
     normal_valid = 0; normal_write = 0; normal_addr = 0; normal_wdata = 0; panel_wdata = 0;
@@ -94,6 +144,7 @@ module tb_l1_panel_address;
       normal_access(1, 20'h2000 + 20'(word_index*8), pattern(20'h2000 + 20'(word_index*8)));
       normal_access(1, 20'h4000 + 20'(word_index*8), pattern(20'h4000 + 20'(word_index*8)));
     end
+    check_panel_backpressure_holds_ram_output();
     for (int start_bank = 0; start_bank < 16; start_bank++) begin
       for (int mode = 0; mode < 3; mode++) begin
         write_access = 0;

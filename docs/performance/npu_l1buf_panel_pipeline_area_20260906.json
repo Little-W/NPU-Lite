@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "production_npu_l1buf_ooc",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "mode": "out_of_context_post_synthesis",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 2,
+    "input_output_delay_constraints": false,
+    "placement_and_routing": false
+  },
+  "baseline": {
+    "directory": ".work/l1_panel_pipeline_20260906/baseline/rtl/memory/run",
+    "slice_lut": 17636,
+    "ff": 5975,
+    "ramb36": 256,
+    "ramb18": 0,
+    "lutram": 0,
+    "memory_named_ff": 0,
+    "wns_ns": -0.164,
+    "tns_ns": -3.422,
+    "setup_failing_endpoints": 33,
+    "source_sha256": "2f61620984fd534757d8a8c80c01610fc19667418490844e68022516dccf2621",
+    "dcp_sha256": "f589a23de915a8a046ac003258ffafd010af84aff92b772dacb58eb0b5094095"
+  },
+  "candidate": {
+    "directory": ".work/l1_panel_pipeline_20260906/candidate/rtl/memory/run",
+    "slice_lut": 17524,
+    "ff": 3916,
+    "ramb36": 256,
+    "ramb18": 0,
+    "lutram": 0,
+    "memory_named_ff": 0,
+    "wns_ns": 0.070,
+    "tns_ns": 0.0,
+    "setup_failing_endpoints": 0,
+    "source_sha256": "e98aa3059aaeb1a374f6f96f3e17a0105ea1375689f26c7aa80315a7f3ec4938",
+    "dcp_sha256": "cab86867689baa777c7e86c7619aa50fb600ec25f090ca2fb219bd0b2871f982"
+  },
+  "delta": {
+    "slice_lut": -112,
+    "slice_lut_percent": -0.64,
+    "ff": -2059,
+    "ff_percent": -34.46,
+    "ramb36": 0,
+    "wns_ns": 0.234,
+    "setup_failing_endpoints": -33
+  },
+  "change": {
+    "description": "Use the synchronous BRAM readout/capture stage as the panel response register and allow consume-plus-replace in one cycle.",
+    "removed_wide_response_register_bits": 2048,
+    "direct_m1_outstanding_group_credit_before": 2,
+    "direct_m1_outstanding_group_credit_after": 3,
+    "fifo_depth_change": 0
+  },
+  "performance_validation": {
+    "test": "tb_npu_matrix_direct_l1",
+    "dtype": "packed_int4",
+    "m": 1,
+    "n": 16,
+    "k": 511,
+    "k_groups": 32,
+    "command_cycles": 117,
+    "a_prefetch_reads": 32,
+    "b_only_panel_requests": 32,
+    "b_only_panel_responses": 32,
+    "array_issues": 32,
+    "array_issue_window_cycles": 32,
+    "steady_state_time_utilization": 1.0,
+    "spatial_utilization": 1.0,
+    "full_command_pe_time_fraction": 0.273,
+    "result_pass": true
+  },
+  "validation": {
+    "l1_panel_all_start_banks_and_dtypes_pass": true,
+    "l1_panel_backpressure_hold_pass": true,
+    "direct_array_regression_pass": true,
+    "matrix_stream_regression_pass": true,
+    "system_regression_pass": true,
+    "target_verilator_lint_warnings": 0,
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0
+  },
+  "decision": "accept_and_commit"
+}
