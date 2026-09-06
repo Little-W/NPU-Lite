@@ -1,0 +1,69 @@
+{
+  "date": "2026-09-06",
+  "classification": "historical throughput-incompatible reference; not a production area improvement",
+  "historical_source": {
+    "commit": "66db0b4a54a86d73aba73d323e1a1aaf650fcf22",
+    "top": "dip_gemm_core",
+    "array_n": 16,
+    "source_sha256": {
+      "dip_data_preprocess.sv": "5d9c8a6900407a784da6ded0c300bd243d6ed54a0a4b3cfc11db9afcf582952c",
+      "dip_pe.sv": "86d5ce22ff180bf01de63bb463890eba40602a4d3e25f14301e9f67cd3289183",
+      "dip_systolic_array.sv": "5adfe4b19f19de4b9471a5a33e0f9e5568c3e5b9f709f471e194ae8bec97285d",
+      "dip_gemm_core.sv": "c0bd2ef0446973983f2c4bf8cda3965b03e2b28407824dcbe622e3f7354b2f1e"
+    },
+    "history_audit": {
+      "ccd88be_integrated_core_array_n": 4,
+      "ccd88be_readme_37096_lut_is_folded_4x4": true,
+      "int4_supported": false,
+      "int8_lane_unpack_in_instantiated_pe": false,
+      "physical_mac_per_pe_per_cycle": 1,
+      "multiplier": "one signed 16x16 multiply per PE",
+      "accumulator_bits": 48,
+      "psum_transport_bits": 64,
+      "current_16_4_1_contract_met": false
+    }
+  },
+  "vivado": {
+    "version": "2024.2.1",
+    "part": "xc7a200tfbg484-3",
+    "mode": "out_of_context",
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_output_delay_ns": 1.0,
+    "synth_directive": "AreaOptimized_high",
+    "opt_directive": "ExploreArea",
+    "general_max_threads": 2,
+    "session_seconds": 109,
+    "result": {
+      "slice_lut": 5584,
+      "ff": 12391,
+      "carry4": 0,
+      "dsp": 256,
+      "bram36": 0,
+      "wns_ns": 5.449,
+      "tns_ns": 0.0,
+      "whs_ns": 0.064,
+      "ths_ns": 0.0
+    },
+    "hierarchy": {
+      "dip_data_preprocess": {"lut": 1331, "ff": 4136, "dsp": 0},
+      "dip_systolic_array": {"lut": 4253, "ff": 8210, "dsp": 256},
+      "typical_pe": {"lut": "16-17", "ff": 32, "dsp": 1}
+    },
+    "diagnostics": {
+      "errors": 0,
+      "critical_warnings": 0,
+      "synth_unloaded_port_warnings": 35,
+      "parallel_synthesis_criteria_warnings": 1,
+      "drc": {"CFGBVS-1": 1, "DPOP-2": 16},
+      "ooc_connectivity_report_warnings": 3
+    },
+    "report_sha256": {
+      "utilization.rpt": "ef03657db7197e359a3854b8af17b761e0ce93c7d63b8b1e47e9b17d874557bd",
+      "utilization_hier.rpt": "25de15c4bc8a57c46f22d52e6007172fa6d92f23955eb70c72a58c544072ab57",
+      "timing_summary.rpt": "619902f4b540c6e86e1ae80210a6ef31bb60c019699cd18ba910513e2fa30e77",
+      "drc.rpt": "748f128219dd351a68375ca71680c8001c86b5842f0fc5e5529981aee504d65a"
+    }
+  },
+  "decision": "Reject as a production replacement. The small LUT count is purchased with 256 DSPs and, more importantly, a different low-throughput arithmetic contract with no packed INT4 support."
+}

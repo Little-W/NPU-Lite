@@ -66,6 +66,7 @@
 | 日期 | 提交/快照 | 综合范围 | LUT | FF | CARRY4 | WNS/ns | 结论 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
 | 2026-09-06 | `247d206` | 16 个 64-bit 分段加法器 OOC | 1,072 | 3,104 | 256 | +6.331 | 为共享 64-bit 进位链加入 INT4 的 4×16-bit 分段；INT8 为 2×32-bit，INT16 为 1×64-bit。相同正式 RTL 基线为 1,072 LUT、3,104 FF、256 CARRY4、WNS +6.275 ns，因此恢复 INT4 没有增加 LUT/FF/CARRY4，WNS 改善 0.056 ns。40 万组随机向量及边界向量通过。显式三套分片表达式为 4,096 LUT、WNS +6.254 ns；逐 4-bit 手工串联为 1,584 LUT、WNS -4.352 ns，均淘汰。证据位于 `.work/matrix_segmented_adder_eval_20260906/`。该结果是算术构件筛选，尚未表示 Direct PE 已迁移到四个 INT4 累加 lane。 |
+| 2026-09-06 | 历史源码 `66db0b4` | 原生 16×16 DiP `dip_gemm_core` OOC | 5,584 | 12,391 | 0 | +5.449 | 对删除前的真正 16×16 历史 DiP 源码做隔离重综合：使用 256 DSP，WHS +0.064 ns；其中预处理为 1,331 LUT/4,136 FF，阵列为 4,253 LUT/8,210 FF/256 DSP。该提交实际实例化的 PE 每拍只有一个 signed 16×16 MAC 和 48-bit 累加，不支持 INT4，INT8 也没有拆分 lane，因而不满足当前 16/4/1 MAC/PE/cycle 合同，不能用 5,584 LUT 数字替代生产 packed Matrix。结构化证据见 `docs/performance/npu_matrix_historical_dip16_ooc_20260906.json`。 |
 
 ### Matrix 多位宽算术组织方式对比（2026-09-06）
 
