@@ -213,6 +213,14 @@ Compiler 已能生成 INT4 常量、模型 artifact、运行时输入/输出和 
 
 ## 方案与证据口径更新
 
+### 2026-09-06：Scheduler 命令匹配与 Event 查询转发缩短
+
+Scheduler 原先在 16 个任务槽上用源码顺序优先链完成 task query、AXI control query 和 ACK 的 command ID 选择，并让 Event 查询的 response-cycle forwarding 经过公共写地址、19-bit 写数据和整项返回 mux。候选利用存活 command ID 唯一性，把三组选择器改为 one-hot 匹配后的平衡 OR 编码；Event read4 关闭通用 response forwarding，在查询响应拍按 rearm、publish、command reservation 的既有优先级直接生成 found、state 和 producer 字段。查询延迟仍为一拍，II 仍为 1；仿真中保留原始通用转发规则作为逐字段断言，并新增“命令 reservation 与 Event query 同拍接收”的定向测试。
+
+严格生产绑定 OOC 新增可复现 wrapper 和 Tcl。wrapper 对齐 `npu_single_core_top` 当前连接：Event direct query、task direct query 和 task ACK 均绑零，同时保留命令提交与 command-id lookup、AXI WAIT/QUERY/FENCE、四类引擎 dispatch/done、completion 和状态端口。两侧使用同一 `xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、`BUFGCTRL_X0Y0`、default synth、`flatten_hierarchy=rebuilt`、`opt_design` 和 `general.maxThreads=2`。HEAD 基线为 8,520 LUT、4,480 FF、4 RAMB18、2 RAMB36、4 DSP、WNS +0.137 ns；候选为 8,230 LUT、4,481 FF、相同 RAM/DSP、WNS +0.136 ns。LUT 减少 290（-3.40%），TNS/THS 和 setup/hold 失败端点均为 0，100 MHz 继续通过。
+
+`make -C rtl -j4 control-test` 和 lint 均通过。候选综合比基线多一条同类别 `Synth 8-6014`，内容是关闭 read4 通用 forwarding 后对应地址寄存器被移除；优化网表中没有保留该寄存器，也没有新增告警类别、error、critical warning 或 DRC rule。完整调试接口边界仍需如实保留为负向诊断：候选为 8,106 LUT、WNS -2.178 ns，不能作为时序闭合结果。生产 Scheduler 仍有 8,230 LUT，距离 3,000 LUT 目标较远；统一 compute 迁移时移除独立 Vector dispatch/result bank 是下一项架构压缩入口。证据位于 `.work/candidate_d_actual/ooc_exact_baseline/`、`.work/candidate_d_actual/ooc_exact_candidate/`，结构化记录见 `docs/performance/npu_scheduler_balanced_lookup_area_20260906.json`。
+
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。
 
 同日补入真实 16×16 PE 共享前基线 `.work/complex_area_p1_ooc/run_true_baseline/`：Matrix/Vector 142,035 LUT、38,734 FF、4 RAMB36、9 DSP；其中 PE 阵列层次 120,938 LUT、0 DSP，旧独立 Matrix MAC 242 LUT。OOC WNS -1.363 ns、TNS -63.166 ns、127 setup 违例端点，且存在器件 LUT 超限 DRC `UTLZ-1`。共享候选 `.work/complex_area_p1_ooc/run_candidate/` 为 141,586 LUT、38,465 FF、4 RAMB36、9 DSP，WNS -1.363 ns、TNS -56.750 ns；PE 阵列仍占 120,944 LUT，因此这次 449 LUT 净减只证明计算后端统一本身为正向修改，不能解决新的 45,000 LUT 全核目标。两次运行均无全核 I/O delay，不是全核验收。仅恢复旧 context 导致 MAC 无负载裁剪的早期试跑已作废。

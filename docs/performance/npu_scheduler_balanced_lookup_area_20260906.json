@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_task_scheduler_actual_wrapper",
+  "scope": "scheduler_production_binding_ooc",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synth_directive": "default",
+    "opt_design": true,
+    "max_threads": 2,
+    "paired_script": "rtl/syn/vivado_100mhz/probe_scheduler_actual.tcl",
+    "wrapper": "rtl/syn/vivado_100mhz/npu_task_scheduler_actual_wrapper.sv"
+  },
+  "production_binding": {
+    "reference": "rtl/top/npu_single_core_top.sv:771 and 799-802",
+    "constant_inactive_interfaces": [
+      "event_query",
+      "task_query",
+      "task_ack"
+    ],
+    "retained_interfaces": [
+      "command submission and command-id lookup",
+      "AXI control WAIT/QUERY/FENCE",
+      "DMA, Matrix, Vector, and Complex dispatch and completion",
+      "completion queue and scheduler status"
+    ]
+  },
+  "source_sha256": {
+    "baseline_npu_task_scheduler.sv": "8894cb1191c87d2406d83bbc16407c8aed9476d8ebb69120c363c99efaf15e48",
+    "candidate_npu_task_scheduler.sv": "9ffa130ba4a7c36892adb13fea212aa0977ba78ab0d21e3454100bac1e3d3e6b",
+    "npu_task_scheduler_actual_wrapper.sv": "c086e7af0ecedd3f732f4b160a8b6656ec776db0423f3b4916a7ed9474a762e4",
+    "baseline_manifest": "5dac9ac816895aa99b3cf5c577807168b483c1a9ec6001ae4585777f03e806d3",
+    "candidate_manifest": "2eb2cd896d4d2c0d24d771813a05cd5d2b8088a79680d0fbd48b32e918368bb4"
+  },
+  "baseline": {
+    "git_commit": "223f31072bcedc69717ba6f1925e4d828d06fb10",
+    "build_dir": ".work/candidate_d_actual/ooc_exact_baseline",
+    "total_lut": 8520,
+    "logic_lut": 7864,
+    "lutram": 656,
+    "ff": 4480,
+    "ramb36": 2,
+    "ramb18": 4,
+    "dsp": 4,
+    "wns_ns": 0.137,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "process_exit_status": 0,
+    "util_report_sha256": "c0454ba800c8b83ad73a2dc83df6c3dd316ef6455dd473e2fa491febf140dc52",
+    "timing_report_sha256": "4f7b7d010bcee340dece9fafd6d4bc14a96657596f01e2f8667bcbd56cbeed2a"
+  },
+  "candidate": {
+    "build_dir": ".work/candidate_d_actual/ooc_exact_candidate",
+    "total_lut": 8230,
+    "logic_lut": 7574,
+    "lutram": 656,
+    "ff": 4481,
+    "ramb36": 2,
+    "ramb18": 4,
+    "dsp": 4,
+    "wns_ns": 0.136,
+    "tns_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "process_exit_status": 0,
+    "util_report_sha256": "5c3bdbd354cbd6ea1159ea3ec1386e2d15681438e393b596537ffb5488ee122d",
+    "timing_report_sha256": "2dd3482498864d27641ff1ac1f5a2493c98406046dc3fb7ea593e0a776ec2817"
+  },
+  "delta": {
+    "total_lut": -290,
+    "total_lut_percent": -3.4,
+    "logic_lut": -290,
+    "logic_lut_percent": -3.69,
+    "lutram": 0,
+    "ff": 1,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 0,
+    "wns_ns": -0.001,
+    "whs_ns": 0.0
+  },
+  "change": [
+    "Encode the unique live command-id match as balanced one-hot OR cones for task query, AXI control query, and acknowledgement selection.",
+    "Disable the generic Event read-port-4 response-cycle data mux and reproduce its exact reservation, publish, and rearm forwarding at decoded query fields.",
+    "Return the already matched command ID directly where uniqueness makes the selected command-id memory read redundant."
+  ],
+  "validation": {
+    "control_regression": {
+      "command": "make -C rtl -j4 control-test",
+      "passed": true,
+      "log": ".work/scheduler_candidate_d_final_control_test.log",
+      "log_sha256": "87a4d0387d3a48aafbc3bacd3b302ca5ddb824e06d20e0a668b46f66c00825d7",
+      "directed_coverage": "A command reservation and Event query accepted on the same edge return PENDING and the new producer at the original one-cycle query latency."
+    },
+    "event_forwarding_equivalence": {
+      "passed": true,
+      "mechanism": "Simulation-only field-for-field assertion against the original generic response forwarding rule."
+    },
+    "lint": {
+      "command": "make -C rtl -j4 lint",
+      "passed": true,
+      "log": ".work/scheduler_candidate_d_final_lint.log",
+      "log_sha256": "3fcb48df8bd85c28e81483f95f8908b1a8f52a4d70fa4b46cb16d1f7288e19fc",
+      "note": "Only pre-existing top-level missing-pin and reset-use warnings remain."
+    }
+  },
+  "warnings": {
+    "baseline_synthesis_warnings": 147,
+    "candidate_synthesis_warnings": 148,
+    "baseline_errors": 0,
+    "candidate_errors": 0,
+    "baseline_critical_warnings": 0,
+    "candidate_critical_warnings": 0,
+    "new_warning_categories": [],
+    "count_change": "One additional Synth 8-6014 message reports that read4_addr_q was removed after response forwarding was disabled; the register is intentionally unused and absent from the optimized netlist.",
+    "drc_changed_from_baseline": false,
+    "drc_rules": {
+      "CFGBVS-1": 1,
+      "CHECK-3": 2,
+      "DPIP-1": 9,
+      "DPOP-1": 4,
+      "DPOP-2": 4,
+      "RBOR-1": 2,
+      "REQP-1839": 20,
+      "REQP-1840": 20
+    }
+  },
+  "full_debug_interface_diagnostic": {
+    "result": "not_timing_closed",
+    "candidate_build": "/media/6/Projects/Transformer_NPU_scheduler_area_20260906/.work/scheduler_area_20260906/strict_pair_area_high/candidate_d_run1",
+    "total_lut": 8106,
+    "ff": 4519,
+    "ramb36": 2,
+    "ramb18": 5,
+    "dsp": 6,
+    "wns_ns": -2.178,
+    "tns_ns": -191.606,
+    "failing_setup_endpoints": 294,
+    "note": "This boundary keeps standalone direct-query ports live and is retained as a diagnostic only; it is not the production acceptance result."
+  },
+  "decision": "positive_for_current_production_binding",
+  "integration_note": "The production Scheduler remains 8,230 LUT, well above the 3,000-LUT target. Removing the obsolete Vector dispatch/result banks during unified-compute migration is the next architectural reduction; final acceptance still requires full-core place-and-route."
+}

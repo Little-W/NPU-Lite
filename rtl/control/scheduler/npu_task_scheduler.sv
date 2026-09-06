@@ -355,6 +355,9 @@ module npu_task_scheduler #(
   logic [TASK_IDX_W-1:0] ctl_query_select;
   logic ack_found;
   logic [TASK_IDX_W-1:0] ack_select;
+  logic [TASK_SLOTS-1:0] query_match;
+  logic [TASK_SLOTS-1:0] ctl_query_match;
+  logic [TASK_SLOTS-1:0] ack_match;
 
   logic control_select_found;
   logic [TASK_SLOTS-1:0] completion_eligible_mask;
@@ -506,7 +509,14 @@ module npu_task_scheduler #(
   logic [11:0] event_read3_ref_q;
   logic [TASK_IDX_W-1:0] event_read3_rearm_slot_q;
   logic [11:0] event_read3_rearm_command_id_q;
-  logic [3:0] event_query_generation_q;
+  logic [11:0] event_query_ref_q;
+  logic event_query_cmd_capture_match_q;
+`ifndef SYNTHESIS
+  logic [18:0] event_query_reference_data;
+  logic event_query_reference_found;
+  logic [2:0] event_query_reference_state;
+  logic [11:0] event_query_reference_producer;
+`endif
 
   assign cmd_command_id   = npu_cmd_command_id(cfe_cmd_i);
   assign cmd_engine       = inline_engine;
@@ -553,7 +563,7 @@ module npu_task_scheduler #(
     .READ1_RESPONSE_FORWARD(1'b0),
     .READ2_RESPONSE_FORWARD(1'b0),
     .READ3_RESPONSE_FORWARD(1'b1),
-    .READ4_RESPONSE_FORWARD(1'b1)
+    .READ4_RESPONSE_FORWARD(1'b0)
   ) u_event_table (
     .clk_i(clk_i),
     .reset_n(reset_n),
@@ -752,11 +762,59 @@ module npu_task_scheduler #(
     event_query_state_o = NPU_EVENT_FREE;
     event_query_producer_command_id_o = 12'd0;
     if (event_read4_rsp_valid
-        && (event_read4_data[6:3] == event_query_generation_q)
+        && (event_read4_data[6:3] == event_query_ref_q[11:8])
         && (event_read4_data[2:0] != NPU_EVENT_FREE)) begin
       event_query_found_o = 1'b1;
       event_query_state_o = event_read4_data[2:0];
       event_query_producer_command_id_o = event_read4_data[18:7];
+    end
+
+    /*
+     * Port 4 keeps request-cycle forwarding inside the Event RAM.  Handle a
+     * write that is selected during the following response cycle here, at
+     * the decoded query fields.  This avoids routing the command-admission
+     * validity cone through the common write-address mux, a second address
+     * compare, a 19-bit forwarding mux, and then the query decoder.
+     *
+     * The three grants are mutually exclusive and retain the Event write
+     * priority.  A matching rearm deliberately leaves the default FREE
+     * result.  A generation mismatch likewise reports not-found, exactly as
+     * decoding the forwarded 19-bit entry would.
+     */
+    if (event_read4_rsp_valid && event_write_rearm_grant &&
+        (event_query_ref_q[7:0] == control_rearm_eval_ref_q[7:0])) begin
+      event_query_found_o = 1'b0;
+      event_query_state_o = NPU_EVENT_FREE;
+      event_query_producer_command_id_o = 12'd0;
+    end else if (event_read4_rsp_valid && event_write_publish_grant &&
+                 (event_query_ref_q[7:0] ==
+                  task_signal_q[event_publish_pending_slot_q][7:0])) begin
+      if (event_query_ref_q[11:8] ==
+          task_signal_q[event_publish_pending_slot_q][11:8]) begin
+        event_query_found_o = 1'b1;
+        event_query_state_o =
+          (task_state_q[event_publish_pending_slot_q] == NPU_TASK_SUCCESS)
+            ? NPU_EVENT_SUCCESS : NPU_EVENT_ERROR;
+        event_query_producer_command_id_o =
+          task_command_id_q[event_publish_pending_slot_q];
+      end else begin
+        event_query_found_o = 1'b0;
+        event_query_state_o = NPU_EVENT_FREE;
+        event_query_producer_command_id_o = 12'd0;
+      end
+    end else if (event_read4_rsp_valid && event_write_valid &&
+                 !event_write_rearm_grant && !event_write_publish_grant &&
+                 event_query_cmd_capture_match_q) begin
+      if (event_query_ref_q[11:8] ==
+          cmd_admit_signal_resolved[11:8]) begin
+        event_query_found_o = 1'b1;
+        event_query_state_o = NPU_EVENT_PENDING;
+        event_query_producer_command_id_o = cmd_admit_command_id_q;
+      end else begin
+        event_query_found_o = 1'b0;
+        event_query_state_o = NPU_EVENT_FREE;
+        event_query_producer_command_id_o = 12'd0;
+      end
     end
   end
 
@@ -999,7 +1057,8 @@ module npu_task_scheduler #(
       ctl_event_eval_kind_q <= EVENT_READ3_NONE;
       ctl_event_eval_ref_q <= NPU_EVENT_NONE;
       ctl_event_eval_data_q <= EVENT_RESET_ENTRY;
-      event_query_generation_q <= 4'd0;
+      event_query_ref_q <= NPU_EVENT_NONE;
+      event_query_cmd_capture_match_q <= 1'b0;
     end else if (abort_i) begin
       event_read3_kind_q <= EVENT_READ3_NONE;
       event_read3_ref_q <= NPU_EVENT_NONE;
@@ -1007,7 +1066,8 @@ module npu_task_scheduler #(
       ctl_event_eval_kind_q <= EVENT_READ3_NONE;
       ctl_event_eval_ref_q <= NPU_EVENT_NONE;
       ctl_event_eval_data_q <= EVENT_RESET_ENTRY;
-      event_query_generation_q <= 4'd0;
+      event_query_ref_q <= NPU_EVENT_NONE;
+      event_query_cmd_capture_match_q <= 1'b0;
     end else begin
       event_read3_kind_q <= event_read3_valid
                           ? event_read3_kind_d : EVENT_READ3_NONE;
@@ -1029,8 +1089,12 @@ module npu_task_scheduler #(
         event_read3_rearm_command_id_q <=
           task_command_id_q[control_exec_slot_q];
       end
-      if (event_read4_valid)
-        event_query_generation_q <= event_query_ref_i[11:8];
+      event_query_cmd_capture_match_q <= 1'b0;
+      if (event_read4_valid) begin
+        event_query_ref_q <= event_query_ref_i;
+        event_query_cmd_capture_match_q <= cmd_capture &&
+          (event_query_ref_i[7:0] == cmd_signal[7:0]);
+      end
     end
   end
 
@@ -1158,6 +1222,44 @@ module npu_task_scheduler #(
       event_write_publish_grant = 1'b1;
     end
   end
+
+`ifndef SYNTHESIS
+  /*
+   * Keep an executable reference for the original generic response-cycle
+   * forwarding rule.  The assertion proves that the shortened query path
+   * remains field-for-field equivalent for every simulated arbitration
+   * combination, including writes to a different Event index.
+   */
+  always_comb begin
+    event_query_reference_data = event_read4_data;
+    if (event_read4_rsp_valid && event_write_valid &&
+        (event_query_ref_q[7:0] == event_write_addr)) begin
+      event_query_reference_data = event_write_data;
+    end
+
+    event_query_reference_found = 1'b0;
+    event_query_reference_state = NPU_EVENT_FREE;
+    event_query_reference_producer = 12'd0;
+    if (event_read4_rsp_valid &&
+        (event_query_reference_data[6:3] ==
+         event_query_ref_q[11:8]) &&
+        (event_query_reference_data[2:0] != NPU_EVENT_FREE)) begin
+      event_query_reference_found = 1'b1;
+      event_query_reference_state = event_query_reference_data[2:0];
+      event_query_reference_producer = event_query_reference_data[18:7];
+    end
+  end
+
+  always_ff @(negedge clk_i) begin
+    if (reset_n && !abort_i) begin
+      assert ({event_query_found_o, event_query_state_o,
+               event_query_producer_command_id_o} ===
+              {event_query_reference_found, event_query_reference_state,
+               event_query_reference_producer})
+        else $fatal(1, "Event query forwarding shortcut diverged");
+    end
+  end
+`endif
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n || abort_i) begin
@@ -1492,28 +1594,42 @@ module npu_task_scheduler #(
   end
 
   always_comb begin
-    query_found  = 1'b0;
-    query_select = '0;
-    ctl_query_found  = 1'b0;
-    ctl_query_select = '0;
-    ack_found    = 1'b0;
-    ack_select   = '0;
+    query_match = '0;
+    ctl_query_match = '0;
+    ack_match = '0;
     for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-      if ((task_state_q[slot] != NPU_TASK_FREE) &&
-          (task_command_id_q[slot] == task_query_command_id_i)) begin
-        query_found  = 1'b1;
-        query_select = TASK_IDX_W'(slot);
-      end
-      if ((task_state_q[slot] != NPU_TASK_FREE) &&
-          (task_command_id_q[slot] == axi_ctl_arg0_i[11:0])) begin
-        ctl_query_found  = 1'b1;
-        ctl_query_select = TASK_IDX_W'(slot);
-      end
-      if (terminal_state(task_state_q[slot]) && !task_notify_q[slot] &&
-          !ctl_fence_target_q[slot] &&
-          (task_command_id_q[slot] == task_ack_command_id_i)) begin
-        ack_found  = 1'b1;
-        ack_select = TASK_IDX_W'(slot);
+      query_match[slot] =
+        (task_state_q[slot] != NPU_TASK_FREE) &&
+        (task_command_id_q[slot] == task_query_command_id_i);
+      ctl_query_match[slot] =
+        (task_state_q[slot] != NPU_TASK_FREE) &&
+        (task_command_id_q[slot] == axi_ctl_arg0_i[11:0]);
+      ack_match[slot] =
+        terminal_state(task_state_q[slot]) && !task_notify_q[slot] &&
+        !ctl_fence_target_q[slot] &&
+        (task_command_id_q[slot] == task_ack_command_id_i);
+    end
+
+    query_found = |query_match;
+    ctl_query_found = |ctl_query_match;
+    ack_found = |ack_match;
+    query_select = '0;
+    ctl_query_select = '0;
+    ack_select = '0;
+    /*
+     * Live command IDs are unique. Encode the one-hot match with balanced
+     * OR cones instead of a source-order priority chain through all slots.
+     * This keeps QUERY and ACK combinational latency unchanged while
+     * shortening the command-ID-to-response path.
+     */
+    for (int unsigned bit_index = 0;
+         bit_index < TASK_IDX_W; bit_index++) begin
+      for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
+        if (((slot >> bit_index) & 1) != 0) begin
+          query_select[bit_index] |= query_match[slot];
+          ctl_query_select[bit_index] |= ctl_query_match[slot];
+          ack_select[bit_index] |= ack_match[slot];
+        end
       end
     end
   end
@@ -1899,7 +2015,7 @@ module npu_task_scheduler #(
     task_query_result[TASK_RESULT_FAULT_MSB:64];
   assign task_query_progress_o   = task_query_result[63:0];
   assign task_query_user_tag_o   = {
-    22'd0, task_command_id_q[query_select][9:0]
+    22'd0, task_query_command_id_i[9:0]
   };
   assign task_query_signal_event_o = task_signal_q[query_select];
   assign task_query_error_info_o =
@@ -2192,7 +2308,7 @@ module npu_task_scheduler #(
                 3'd0: begin
                   ctl_rsp_data_q <= ctl_query_found
                     ? {40'd0,
-                       task_command_id_q[ctl_query_select],
+                       axi_ctl_arg0_i[11:0],
                        ctl_query_status_value,
                        software_task_state(task_state_q[ctl_query_select])}
                     : {40'd0, axi_ctl_arg0_i[11:0],
@@ -2202,7 +2318,7 @@ module npu_task_scheduler #(
                   ctl_rsp_data_q <= ctl_query_found
                     ? {20'd0, task_signal_q[ctl_query_select],
                        22'd0,
-                       task_command_id_q[ctl_query_select][9:0]}
+                       axi_ctl_arg0_i[9:0]}
                     : 64'd0;
                 end
                 3'd2: begin

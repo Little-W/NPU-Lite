@@ -27,7 +27,18 @@ read_verilog -sv $snapshots
 synth_design -top npu_task_scheduler -part xc7a200tfbg484-3 \
     -mode out_of_context -flatten_hierarchy rebuilt
 create_clock -name core_clk -period 10 [get_ports clk_i]
+set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_i]
 set_clock_uncertainty 0.2 [get_clocks core_clk]
+set data_inputs [get_ports -quiet -filter {
+  DIRECTION == IN && NAME != clk_i && NAME != reset_n
+}]
+if {[llength $data_inputs] > 0} {
+  set_input_delay 1.0 -clock core_clk $data_inputs
+}
+set data_outputs [get_ports -quiet -filter {DIRECTION == OUT}]
+if {[llength $data_outputs] > 0} {
+  set_output_delay 1.0 -clock core_clk $data_outputs
+}
 opt_design
 report_utilization -hierarchical -file $out/scheduler_util.rpt
 report_utilization -file $out/scheduler_util_flat.rpt

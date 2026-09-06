@@ -576,6 +576,42 @@ module tb_scheduler_ctl_smoke;
       $fatal(1, "standalone Event table did not finish initialization");
 
     /*
+     * A query request may share the command-capture edge that starts an
+     * Event reservation.  The reservation is selected in the query response
+     * cycle, so the decoded forwarding shortcut must expose PENDING and the
+     * new producer without adding a response cycle.
+     */
+    @(negedge clk);
+    cfe_cmd = make_command(
+      6'd1, 10'h3e0, NPU_DTYPE_INT8, 80'd0, 8'h09);
+    cfe_cmd_valid = 1'b1;
+    event_query_ref = 12'h009;
+    event_query_valid = 1'b1;
+    #1;
+    if (!cfe_cmd_ready)
+      $fatal(1, "Event-query forwarding test command was not ready");
+    @(posedge clk);
+    @(negedge clk);
+    cfe_cmd_valid = 1'b0;
+    cfe_cmd = 128'd0;
+    event_query_valid = 1'b0;
+    #1;
+    if (!event_query_found ||
+        (event_query_state != NPU_EVENT_PENDING) ||
+        (event_query_producer_command_id != 12'h3e0)) begin
+      $fatal(1, "response-cycle command reservation was not decoded");
+    end
+    event_query_ref = 12'd0;
+
+    /* Restore the original test's empty scheduler and completion count. */
+    reset_n = 1'b0;
+    repeat (2) @(posedge clk);
+    @(negedge clk);
+    reset_n = 1'b1;
+    wait (u_scheduler.event_table_init_done && event_table_test_init_done);
+    @(negedge clk);
+
+    /*
      * A write accepted with a read request must replace the old block-RAM
      * value in that request's registered response.
      */
