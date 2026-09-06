@@ -1,0 +1,151 @@
+{
+  "schema": "npu.matrix.recursive_fusion_probe.v1",
+  "date": "2026-09-06",
+  "base_commit": "972e9b8ac94662b248c42498a38682cc79182220",
+  "decision": "rejected",
+  "reason": "candidate LUT increased and 100 MHz setup WNS remained negative",
+  "scope": "strict 4x4 production-array OOC probe",
+  "architecture": {
+    "physical_leaves_per_pe": 16,
+    "leaf_type": "fixed unsigned 4x4",
+    "one_bit_partial_products_per_pe": 256,
+    "dtype_mac_per_pe_per_cycle": {
+      "int4": 16,
+      "int8": 4,
+      "int16": 1
+    },
+    "pipeline_ii": 1,
+    "fusion": "two-level recursive 2x2 macro CSA, shared final signed correction and one CPA",
+    "signed_identity": "D_w=sum(Ua*Ub)-2^w*sum(sa*Ub+sb*Ua)+2^(2w)*sum(sa*sb)"
+  },
+  "functional": {
+    "asymmetric_12x20_pack_exhaustive": {
+      "cases": 65536,
+      "status": "pass"
+    },
+    "recursive_dot": {
+      "cases": 1266512,
+      "random_cases": 1000000,
+      "status": "pass",
+      "coverage": [
+        "all signed INT4 pairs at every leaf",
+        "all signed INT8 pairs at every byte macro",
+        "signed INT16 extrema",
+        "packed INT4 tail lengths 1 through 16 with zero high-nibble padding"
+      ]
+    },
+    "production_4x4_cycle_equivalence": {
+      "cycles": 1000000,
+      "status": "pass",
+      "clear": 32259,
+      "accumulate_c_load_pair0": 32259,
+      "accumulate_c_load_pair1": 32257,
+      "output_shift": 3514,
+      "valid": 821460,
+      "bubble": 78236,
+      "consecutive_valid": 687427,
+      "idle_hold": 40657,
+      "reset": 15,
+      "tasks_per_dtype": 10753
+    }
+  },
+  "constraints": {
+    "part": "xc7a200tfbg484-3",
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "synth_directive": "AreaOptimized_high",
+    "opt_directive": "ExploreArea",
+    "flatten_hierarchy": "rebuilt",
+    "hd_clk_src": "BUFGCTRL_X0Y0",
+    "general_max_threads": 1,
+    "source_manifest_equal": true,
+    "constraint_manifest_equal": true
+  },
+  "reference": {
+    "slice_lut": 16679,
+    "ff": 2789,
+    "carry4": 2496,
+    "dsp": 0,
+    "wns_ns": -1.184,
+    "tns_ns": -579.363,
+    "whs_ns": 0.129,
+    "ths_ns": 0.0,
+    "runtime_seconds": 347,
+    "pe_lut": 16035,
+    "driver_warnings": 11,
+    "errors": 0,
+    "critical_warnings": 0
+  },
+  "candidate": {
+    "slice_lut": 18740,
+    "ff": 1986,
+    "carry4": 1584,
+    "dsp": 0,
+    "wns_ns": -1.355,
+    "tns_ns": -258.791,
+    "whs_ns": 0.152,
+    "ths_ns": 0.0,
+    "runtime_seconds": 114,
+    "pe_lut": 12826,
+    "recursive_dot_lut": 9479,
+    "unsigned_leaf_lut": 8280,
+    "recursive_dot_self_lut": 1199,
+    "above_pe_lut": 5914,
+    "driver_warnings": 9,
+    "errors": 0,
+    "critical_warnings": 0
+  },
+  "delta_candidate_minus_reference": {
+    "slice_lut": 2061,
+    "slice_lut_percent": 12.36,
+    "ff": -803,
+    "carry4": -912,
+    "dsp": 0,
+    "wns_ns": -0.171,
+    "tns_ns": 320.572,
+    "whs_ns": 0.023,
+    "pe_lut": -3209,
+    "above_pe_lut": 5270
+  },
+  "worst_path": {
+    "source": "u_array/row_dtype_q_reg[0][1]",
+    "destination": "u_array/g_row[0].g_col[0].u_pe/contribution_q_reg[28]",
+    "logic_levels": 24,
+    "carry4": 9,
+    "lut_levels": 15,
+    "data_path_delay_ns": 11.048,
+    "logic_delay_ns": 4.811,
+    "route_delay_ns": 6.237,
+    "path_class": "dtype decode through signed correction and final carry propagation"
+  },
+  "drc": {
+    "reference_errors": 0,
+    "candidate_errors": 0,
+    "reference_warnings": 1,
+    "candidate_warnings": 1,
+    "common_warning": "OOC connectivity DRC coverage limitation"
+  },
+  "evidence_sha256": {
+    "reference_utilization": "e402675a1e06785bc23b403d8f3d31e22c0e4368b6add255e0e80c450776a151",
+    "reference_hierarchy": "1f5e2eb2d40987026bd926bb6c145514006b2572b2d1562be3e507c8827d330a",
+    "reference_timing": "54bcf53018dd5f0de0b957dccf73854173546ebbd4b0388a6a6a9b5e6bf81bd2",
+    "reference_drc": "53401d2152fefc768de53b9afa051970cb844fb95cb4dcc7a617f8cda39e0d67",
+    "candidate_utilization": "d583e2406bcf0c09ed9a873436e1e1d28e5a39966118988f8f86d5bf70484b86",
+    "candidate_hierarchy": "79f5dd471018f001d49f3e382d135f0844e44a6b7e22cfdc33825e2e313798e1",
+    "candidate_timing": "96d74ccdd074cab8e897d8ff63e1a4c97b0ea8d389a2e6eca6013ac01e121963",
+    "candidate_drc": "2c0a21b4d500467cc2e5b12f62c342181aca87607223bcc0bcfee0346b68b80d"
+  },
+  "packed_multiply_capacity_probe": {
+    "identity": "(a0+(a1<<8))*(b0+(b1<<16))",
+    "result_slots": [0, 8, 16, 24],
+    "spatial_mapping": "one K lane over a 2-row by 2-column PE group",
+    "packed_multipliers_per_full_array_lane": 64,
+    "all_16_lanes": 1024,
+    "capacity_candidates": [
+      {"packed_lanes": 10, "lut_lanes": 6, "blocks": 640},
+      {"packed_lanes": 11, "lut_lanes": 5, "blocks": 704}
+    ]
+  }
+}

@@ -199,6 +199,18 @@ Compiler 已能生成 INT4 常量、模型 artifact、运行时输入/输出和 
 
 这组结果只证明 packed INT4 的端到端功能和完整阵列资源数量级，**不计为面积正向优化，也没有通过 100 MHz 时序验收**。PE array 占 Matrix LUT 的 91.5%，外围控制压缩无法把 277,521 LUT 降到约 25,000 LUT。下一轮必须在至少 4×4 真实生产阵列上筛选能同时减少基础乘法、动态符号选择和多位宽重组的结构；任何候选只有在完整阵列 LUT 净降且 WNS 为正后才允许替换生产 RTL。
 
+#### 固定 unsigned 4×4 递归 fusion 探针（淘汰）
+
+本探针保留每 PE 恰好 16 个固定 unsigned 4×4 leaf，即三种 dtype 均只有 256 个 1-bit partial product，不复制 INT4、INT8、INT16 三套乘法通路。INT4 把 16 个 leaf 作为独立 K lane；INT8 以四个 2×2 leaf macro 重组四个 byte product；INT16 再把四个 macro 做第二级递归重组。每个 macro 用两级 3:2 CSA 保留两条冗余行，四组 macro 的同权重行再压到两行，最终只使用一次 CPA。符号修正统一使用 `D_w=sum(Ua*Ub)-2^w*sum(sa*Ub+sb*Ua)+2^(2w)*sum(sa*sb)`，并把负修正的反码与常数进位作为独立 CSA 行加入同一压缩网络。
+
+功能门禁通过：组合 dot 共检查 1,266,512 组，包括 1,000,000 组确定性随机、每个 INT4 leaf 的全部有符号输入对、每个 INT8 macro 的全部 65,536 输入对、INT16 正负极值，以及 INT4 tail=1..16 时未用高半字节清零；生产 PE reference 与候选 4×4 阵列完成 1,000,000 周期逐拍等价，覆盖 32,259 次 clear、32,259/32,257 次两个 result pair 的旧 C seed 装载、3,514 次 shift、821,460 个 valid、78,236 个 bubble、687,427 个连续 valid、40,657 个 idle hold 和 15 次 reset，三种 dtype 各 10,753 个合法任务。
+
+严格 OOC 两侧使用同一七文件 SHA256 manifest 和同一约束：`xc7a200tfbg484-3`、10 ns、0.2 ns uncertainty、1 ns I/O delay、`AreaOptimized_high`、`ExploreArea`、`HD.CLK_SRC=BUFGCTRL_X0Y0` 和 rebuilt flatten。生产 reference 为 16,679 LUT、2,789 FF、2,496 CARRY4、0 DSP，WNS -1.184 ns、TNS -579.363 ns、WHS +0.129 ns；递归候选为 18,740 LUT、1,986 FF、1,584 CARRY4、0 DSP，WNS -1.355 ns、TNS -258.791 ns、WHS +0.152 ns。候选减少 803 FF 和 912 CARRY4，但增加 2,061 LUT（+12.36%），WNS 再退化 0.171 ns，因此面积和 setup 两项门禁都失败，不进入生产 RTL或 16×16 扩展。
+
+层次报告说明失败并非 leaf 数量增加：16 个 reference PE 合计 16,035 LUT，候选 PE 合计 12,826 LUT，PE 内局部减少 3,209 LUT；候选 recursive dot 为 9,479 LUT，其中 256 个固定 unsigned leaf 合计 8,280 LUT，dot 自身的两级 fusion、CSA 与符号修正约 1,199 LUT。但 Vivado 跨层优化后，PE 以上归属从约 644 增至 5,914 LUT，dtype/operand 选择和符号修正的共享/提升逻辑抵消了 PE 内收益。候选最差路径从 `row_dtype_q[0][1]` 到 `contribution_q[28]`，经过 dtype 选择、符号修正和末级进位，共 24 级（9 CARRY4、15 LUT），数据延迟 11.048 ns，其中布线 6.237 ns。两侧均无 error/critical warning，DRC 都只有同一项 OOC connectivity 提示。结构化数据和报告 SHA256 见 `docs/performance/npu_matrix_recursive_fusion_probe_20260906.json`。
+
+独立 12×20 非重叠乘法探针还穷举证明 `X=a0+(a1<<8)`、`Y=b0+(b1<<16)` 的乘积可在 bit 0/8/16/24 精确抽取四个 unsigned 4×4 product。空间映射应跨同一 K lane 的 2 行×2 列 PE；16×16 阵列每个 packed lane 需要 64 个乘法块。全部 16 lane 需要 1,024 块，超过器件 740 块；后续只评估 10 packed+6 LUT lane（640 块）或 11 packed+5 LUT lane（704 块）的混合方案，并以完整阵列布局布线结果决定，不把数学恒等式直接记作面积收益。
+
 ## 方案与证据口径更新
 
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。
