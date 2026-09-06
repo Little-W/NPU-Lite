@@ -59,6 +59,7 @@ module npu_l1buf #(
   input  logic                     panel_req_valid_i,
   output logic                     panel_req_ready_o,
   input  logic                     panel_req_write_i,
+  input  logic                     panel_req_b_only_i,
   input  logic [1:0]               panel_req_dtype_i,
   input  logic [19:0]              panel_req_a_base_i,
   input  logic [19:0]              panel_req_b_base_i,
@@ -118,7 +119,8 @@ module npu_l1buf #(
   // A/C uses all 16 banks.  B follows on the next cycle using sixteen banks
   // for packed INT4, eight for INT8, or four for INT16. Ordinary clients may
   // use every bank not reserved by the current panel phase.
-  logic panel_stage_valid_q, panel_stage_write_q, panel_phase_q;
+  logic panel_stage_valid_q, panel_stage_write_q, panel_stage_b_only_q;
+  logic panel_phase_q;
   logic [1:0] panel_stage_dtype_q;
   wire panel_input_narrow = panel_req_dtype_i == NPU_DTYPE_INT4 ||
                             panel_req_dtype_i == NPU_DTYPE_INT8;
@@ -141,7 +143,7 @@ module npu_l1buf #(
   logic [ROW_W-1:0] panel_bank_row [BANKS];
   logic [63:0] panel_bank_wdata [BANKS];
   logic panel_capture_valid_q, panel_capture_last_q;
-  logic panel_capture_phase_q, panel_capture_read_q;
+  logic panel_capture_phase_q, panel_capture_b_only_q, panel_capture_read_q;
   logic [PANEL_LANES-1:0] panel_capture_lanes_q;
   logic [2:0] panel_capture_status_q;
   logic [16*64-1:0] panel_gather_q;
@@ -272,6 +274,13 @@ module npu_l1buf #(
         panel_input_status = NPU_L1_ADDR_FAULT;
       if (panel_input_c_start[2:0] != 0)
         panel_input_status = NPU_L1_PROTOCOL_ERROR;
+    end else if (panel_req_b_only_i) begin
+      if (panel_input_b_start +
+            (panel_input_int4 ? 23'd128 :
+             (panel_input_narrow ? 23'd64 : 23'd32)) > 23'(L1_BYTES))
+        panel_input_status = NPU_L1_ADDR_FAULT;
+      if (panel_input_b_start[2:0] != 0)
+        panel_input_status = NPU_L1_PROTOCOL_ERROR;
     end else begin
       if (panel_input_a_start + 23'd128 > 23'(L1_BYTES) ||
           panel_input_b_start +
@@ -287,9 +296,12 @@ module npu_l1buf #(
       panel_input_status = NPU_L1_PROTOCOL_ERROR;
   end
 
-  assign panel_input_main_start = panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32
-      ? panel_input_c_start : panel_input_a_start;
-  assign panel_phase_start_bank = panel_phase_q ? panel_b_start_bank_q : panel_main_start_bank_q;
+  assign panel_input_main_start =
+      panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32
+      ? panel_input_c_start
+      : (panel_req_b_only_i ? panel_input_b_start : panel_input_a_start);
+  assign panel_phase_start_bank = panel_phase_q || panel_stage_b_only_q
+      ? panel_b_start_bank_q : panel_main_start_bank_q;
   assign panel_request_status = panel_stage_status_q;
 
   // A/C are exactly one bank-width of consecutive words. B is a shorter
@@ -307,7 +319,8 @@ module npu_l1buf #(
               (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
     end
     assign panel_bank_enable[bank] = panel_request_status == NPU_L1_OK
-        && (!panel_phase_q || panel_b_bank_enable_q[bank]);
+        && (!(panel_phase_q || panel_stage_b_only_q) ||
+            panel_b_bank_enable_q[bank]);
     logic [ROW_W-1:0] main_row_q, b_row_q;
     if (bank == BANKS - 1) begin : g_last_bank
       always_ff @(posedge clk_i) begin
@@ -326,7 +339,8 @@ module npu_l1buf #(
         end
       end
     end
-    assign panel_bank_row[bank] = panel_phase_q ? b_row_q : main_row_q;
+    assign panel_bank_row[bank] = panel_phase_q || panel_stage_b_only_q
+        ? b_row_q : main_row_q;
     assign panel_bank_wdata[bank] = g_panel_rotate[BANK_W].write_data[bank];
   end
   // A shared circular permutation preserves all bank lanes with four mux
@@ -349,7 +363,7 @@ module npu_l1buf #(
     end
   end
 
-  assign panel_last = panel_phase_q || panel_stage_write_q
+  assign panel_last = panel_phase_q || panel_stage_b_only_q || panel_stage_write_q
       || panel_stage_dtype_q == NPU_DTYPE_INT32 || panel_request_status != NPU_L1_OK;
   assign panel_request_execute = panel_stage_valid_q
       && (!panel_pending_q || panel_rsp_ready_i)
@@ -456,7 +470,7 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    panel_capture_data = panel_capture_phase_q
+    panel_capture_data = panel_capture_phase_q && !panel_capture_b_only_q
         ? {{(PANEL_LANES-16)*64{1'b0}}, panel_gather_q} : '0;
     for (int lane = 0; lane < PANEL_LANES; lane++)
       if (panel_capture_read_q && panel_capture_lanes_q[lane])
@@ -467,6 +481,7 @@ module npu_l1buf #(
     if (!reset_n) begin
       panel_stage_valid_q <= 1'b0;
       panel_stage_write_q <= 1'b0;
+      panel_stage_b_only_q <= 1'b0;
       panel_stage_dtype_q <= NPU_DTYPE_INT8;
       panel_main_start_bank_q <= '0;
       panel_b_start_bank_q <= '0;
@@ -476,6 +491,7 @@ module npu_l1buf #(
       panel_capture_valid_q <= 1'b0;
       panel_capture_last_q <= 1'b0;
       panel_capture_phase_q <= 1'b0;
+      panel_capture_b_only_q <= 1'b0;
       panel_capture_read_q <= 1'b0;
       panel_capture_lanes_q <= '0;
       panel_capture_status_q <= NPU_L1_OK;
@@ -490,6 +506,7 @@ module npu_l1buf #(
         panel_phase_q <= 1'b0;
         if (panel_req_valid_i) begin
           panel_stage_write_q <= panel_req_write_i;
+          panel_stage_b_only_q <= panel_req_b_only_i;
           panel_stage_dtype_q <= panel_req_dtype_i;
           panel_main_start_bank_q <= panel_input_main_start[3 +: BANK_W];
           panel_b_start_bank_q <= panel_input_b_start[3 +: BANK_W];
@@ -501,12 +518,14 @@ module npu_l1buf #(
       panel_capture_valid_q <= panel_request_execute;
       if (panel_request_execute) begin
         panel_capture_last_q <= panel_last;
-        panel_capture_phase_q <= panel_phase_q;
+        panel_capture_phase_q <= panel_phase_q || panel_stage_b_only_q;
+        panel_capture_b_only_q <= panel_stage_b_only_q;
         panel_capture_read_q <= !panel_stage_write_q && panel_request_status == NPU_L1_OK;
         panel_capture_status_q <= panel_request_status;
         panel_capture_start_bank_q <= panel_phase_start_bank;
         for (int lane = 0; lane < PANEL_LANES; lane++)
-          panel_capture_lanes_q[lane] <= panel_phase_q
+          panel_capture_lanes_q[lane] <=
+              (panel_phase_q || panel_stage_b_only_q)
               ? (lane >= 16 &&
                  (panel_stage_int4 ||
                   (panel_stage_narrow && lane < 24) || lane < 20))

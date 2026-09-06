@@ -29,6 +29,12 @@ module npu_matrix_direct_array_datapath (
   input  logic [1:0]    topology_i,
   input  logic [4:0]    logical_m_i,
   input  logic [4:0]    logical_n_i,
+  input  logic          a_cache_write_valid_i,
+  input  logic [4:0]    a_cache_write_index_i,
+  input  logic [63:0]   a_cache_write_data_i,
+  input  logic          a_cache_read_valid_i,
+  input  logic [4:0]    a_cache_read_index_i,
+  input  logic          use_a_cache_i,
   input  logic          operand_load_valid_i,
   output logic          operand_load_ready_o,
   input  logic [32*64-1:0] operand_panel_data_i,
@@ -127,6 +133,8 @@ module npu_matrix_direct_array_datapath (
 
   logic [1:0] accum_load_last_a_group;
   logic [4:0] active_pe_count;
+  logic [63:0] a_cache_read_data;
+  logic a_cache_read_pending_q;
 
   wire uop_dtype_supported =
     array_uop_dtype_i == NPU_DTYPE_INT4 ||
@@ -185,6 +193,10 @@ module npu_matrix_direct_array_datapath (
           operand_panel_data_i[(16+col/4)*64+(col%4)*16 +: 16]
         };
     end
+    if (use_a_cache_i) begin
+      panel_a_roots = '0;
+      panel_a_roots[63:0] = a_cache_read_data;
+    end
 
     uop_a_roots = '0;
     uop_b_roots = '0;
@@ -197,6 +209,19 @@ module npu_matrix_direct_array_datapath (
         32'd0, uop_col_operands_q[col*32 +: 32]
       };
   end
+
+  npu_sync_sdp_ram #(
+    .WIDTH(64),
+    .DEPTH(32)
+  ) u_a_root_cache (
+    .clk_i(clk_i),
+    .write_valid_i(a_cache_write_valid_i),
+    .write_addr_i(a_cache_write_index_i),
+    .write_data_i(a_cache_write_data_i),
+    .read_valid_i(a_cache_read_valid_i),
+    .read_addr_i(a_cache_read_index_i),
+    .read_data_o(a_cache_read_data)
+  );
 
   always @* begin
     case (topology_i)
@@ -217,7 +242,9 @@ module npu_matrix_direct_array_datapath (
     array_config_dtype = dtype_i;
     array_operand_clear = accum_clear_i;
     array_accum_clear = accum_clear_i;
-    array_a_valid = operand_load_valid_i && operand_load_ready_o;
+    array_a_valid = use_a_cache_i
+        ? a_cache_read_pending_q
+        : operand_load_valid_i && operand_load_ready_o;
     array_b_valid = operand_load_valid_i && operand_load_ready_o;
     array_a_roots = panel_a_roots;
     array_b_roots = panel_b_roots;
@@ -387,7 +414,7 @@ module npu_matrix_direct_array_datapath (
 
   assign operand_load_ready_o =
     uop_state_q == UOP_IDLE && !accum_load_active_q &&
-    array_a_ready && array_b_ready;
+    array_b_ready && (use_a_cache_i || array_a_ready);
   assign accum_load_ready_o =
     uop_state_q == UOP_IDLE && !accum_load_active_q;
   assign compute_step_ready_o =
@@ -482,6 +509,25 @@ module npu_matrix_direct_array_datapath (
     .accums_o(array_accums),
     .pipeline_pending_o(array_pipeline_pending)
   );
+
+  /* The cache RAM is synchronous.  The cycle after an accepted B-only
+   * request, enqueue the matching A root independently of the B response.
+   * The controller limits unconsumed cache reads to the array FIFO depth. */
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n)
+      a_cache_read_pending_q <= 1'b0;
+    else if (accum_clear_i)
+      a_cache_read_pending_q <= 1'b0;
+    else
+      a_cache_read_pending_q <= a_cache_read_valid_i;
+  end
+
+`ifndef SYNTHESIS
+  always @(posedge clk_i) begin
+    if (a_cache_read_pending_q && !array_a_ready)
+      $fatal(1, "Direct A-cache read exceeded the two-entry array FIFO");
+  end
+`endif
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin

@@ -36,6 +36,7 @@ module tb_npu_matrix_direct_array_engine;
   logic panel_req_valid;
   logic panel_req_ready;
   logic panel_req_write;
+  logic panel_req_b_only;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -68,15 +69,18 @@ module tb_npu_matrix_direct_array_engine;
   logic [32*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
   logic panel_req_stalled_q;
-  logic [1104:0] panel_req_payload_q;
+  logic [1105:0] panel_req_payload_q;
   logic panel_rsp_stalled_q;
   logic [32*64+3-1:0] panel_rsp_payload_q;
   integer panel_req_backpressure_cycles;
   integer cycle_count;
+  integer l1_read_request_count;
+  integer b_only_request_count;
   logic matrix_array_issue;
 
-  wire [1104:0] panel_req_payload = {
+  wire [1105:0] panel_req_payload = {
     panel_req_write,
+    panel_req_b_only,
     panel_req_dtype,
     panel_req_a_base,
     panel_req_b_base,
@@ -139,6 +143,7 @@ module tb_npu_matrix_direct_array_engine;
     .panel_req_valid_o(panel_req_valid),
     .panel_req_ready_i(panel_req_ready),
     .panel_req_write_o(panel_req_write),
+    .panel_req_b_only_o(panel_req_b_only),
     .panel_req_dtype_o(panel_req_dtype),
     .panel_req_a_base_o(panel_req_a_base),
     .panel_req_b_base_o(panel_req_b_base),
@@ -185,6 +190,8 @@ module tb_npu_matrix_direct_array_engine;
     begin
       if (panel_req_write || panel_req_dtype == NPU_DTYPE_INT32)
         panel_lane_enabled = lane < 16;
+      else if (panel_req_b_only)
+        panel_lane_enabled = lane >= 16 && lane < 32;
       else if (lane < 16)
         panel_lane_enabled = 1'b1;
       else if (panel_req_dtype == NPU_DTYPE_INT4)
@@ -216,7 +223,7 @@ module tb_npu_matrix_direct_array_engine;
     end
   endfunction
 
-  always_ff @(posedge clk or negedge reset_n) begin
+  always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
       panel_pending_q <= 1'b0;
       panel_delay_q <= 0;
@@ -228,6 +235,7 @@ module tb_npu_matrix_direct_array_engine;
       panel_rsp_stalled_q <= 1'b0;
       panel_rsp_payload_q <= '0;
       panel_req_backpressure_cycles <= 0;
+      b_only_request_count <= 0;
     end else begin
       if (panel_req_stalled_q &&
           (!panel_req_valid || panel_req_payload !== panel_req_payload_q))
@@ -247,6 +255,8 @@ module tb_npu_matrix_direct_array_engine;
       if (panel_rsp_valid && panel_rsp_ready)
         panel_pending_q <= 1'b0;
       if (panel_req_valid && panel_req_ready) begin
+        if (panel_req_b_only && !panel_req_write)
+          b_only_request_count <= b_only_request_count + 1;
         panel_pending_q <= 1'b1;
         panel_delay_q <= panel_gaps ? panel_sequence_q % 4 : 0;
         panel_sequence_q <= panel_sequence_q + 1;
@@ -277,6 +287,13 @@ module tb_npu_matrix_direct_array_engine;
         panel_status_q <= 3'd0;
       end
     end
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n)
+      l1_read_request_count <= 0;
+    else if (l1_req_valid && l1_req_ready && !l1_req_write)
+      l1_read_request_count <= l1_read_request_count + 1;
   end
 
   always #5 clk = ~clk;
@@ -402,6 +419,8 @@ module tb_npu_matrix_direct_array_engine;
     integer b_tile_stride;
     integer expected_groups;
     integer expected_contexts;
+    integer l1_read_count_before;
+    integer b_only_count_before;
     begin
       if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
         a_tile_stride = ((k_size + 15) / 16) * 128;
@@ -424,6 +443,8 @@ module tb_npu_matrix_direct_array_engine;
         expected_contexts = ((m_size + 3) / 4) * ((n_size + 3) / 4);
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
+      l1_read_count_before = l1_read_request_count;
+      b_only_count_before = b_only_request_count;
       for (integer row = 0; row < m_size; row++)
         for (integer k = 0; k < k_size; k++) begin
           if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
@@ -550,6 +571,16 @@ module tb_npu_matrix_direct_array_engine;
       if (dut.u_datapath.active_pe_slots_o !=
           dut.u_datapath.available_pe_slots_o)
         $fatal(1, "%s PE spatial slots were not fully occupied", label);
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && m_size == 1) begin
+        if (l1_read_request_count - l1_read_count_before != expected_groups)
+          $fatal(1, "%s compact A preload count=%0d expected=%0d", label,
+                 l1_read_request_count - l1_read_count_before,
+                 expected_groups);
+        if (b_only_request_count - b_only_count_before != expected_groups)
+          $fatal(1, "%s B-only panel count=%0d expected=%0d", label,
+                 b_only_request_count - b_only_count_before,
+                 expected_groups);
+      end
       for (integer row = 0; row < m_size; row++)
         for (integer col = 0; col < n_size; col++) begin
           expected = 64'(c_seed);

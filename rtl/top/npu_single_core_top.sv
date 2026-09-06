@@ -248,6 +248,7 @@ module npu_single_core_top #(
     logic mv_panel_req_valid;
     logic mv_panel_req_ready;
     logic mv_panel_req_write;
+    logic mv_panel_req_b_only;
     logic [1:0] mv_panel_req_dtype;
     logic [19:0] mv_panel_req_a_base;
     logic [19:0] mv_panel_req_b_base;
@@ -963,6 +964,7 @@ module npu_single_core_top #(
         .panel_req_valid_o(mv_panel_req_valid),
         .panel_req_ready_i(mv_panel_req_ready),
         .panel_req_write_o(mv_panel_req_write),
+        .panel_req_b_only_o(mv_panel_req_b_only),
         .panel_req_dtype_o(mv_panel_req_dtype),
         .panel_req_a_base_o(mv_panel_req_a_base),
         .panel_req_b_base_o(mv_panel_req_b_base),
@@ -1115,6 +1117,7 @@ module npu_single_core_top #(
         .panel_req_valid_i(mv_panel_req_valid),
         .panel_req_ready_o(mv_panel_req_ready),
         .panel_req_write_i(mv_panel_req_write),
+        .panel_req_b_only_i(mv_panel_req_b_only),
         .panel_req_dtype_i(mv_panel_req_dtype),
         .panel_req_a_base_i(mv_panel_req_a_base),
         .panel_req_b_base_i(mv_panel_req_b_base),

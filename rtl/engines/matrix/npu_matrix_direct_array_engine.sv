@@ -49,6 +49,7 @@ module npu_matrix_direct_array_engine (
   output logic          panel_req_valid_o,
   input  logic          panel_req_ready_i,
   output logic          panel_req_write_o,
+  output logic          panel_req_b_only_o,
   output logic [1:0]    panel_req_dtype_o,
   output logic [19:0]   panel_req_a_base_o,
   output logic [19:0]   panel_req_b_base_o,
@@ -80,6 +81,12 @@ module npu_matrix_direct_array_engine (
   logic [1:0] topology;
   logic [4:0] logical_m;
   logic [4:0] logical_n;
+  logic a_cache_write_valid;
+  logic [4:0] a_cache_write_index;
+  logic [63:0] a_cache_write_data;
+  logic a_cache_read_valid;
+  logic [4:0] a_cache_read_index;
+  logic use_a_cache;
   logic operand_load_valid;
   logic operand_load_ready;
   logic [32*64-1:0] operand_panel_data;
@@ -117,6 +124,7 @@ module npu_matrix_direct_array_engine (
     .panel_req_valid_o(panel_req_valid_o),
     .panel_req_ready_i(panel_req_ready_i),
     .panel_req_write_o(panel_req_write_o),
+    .panel_req_b_only_o(panel_req_b_only_o),
     .panel_req_dtype_o(panel_req_dtype_o),
     .panel_req_a_base_o(panel_req_a_base_o),
     .panel_req_b_base_o(panel_req_b_base_o),
@@ -150,6 +158,12 @@ module npu_matrix_direct_array_engine (
     .operand_load_valid_o(operand_load_valid),
     .operand_load_ready_i(operand_load_ready),
     .operand_panel_data_o(operand_panel_data),
+    .a_cache_write_valid_o(a_cache_write_valid),
+    .a_cache_write_index_o(a_cache_write_index),
+    .a_cache_write_data_o(a_cache_write_data),
+    .a_cache_read_valid_o(a_cache_read_valid),
+    .a_cache_read_index_o(a_cache_read_index),
+    .use_a_cache_o(use_a_cache),
     .compute_pipeline_pending_i(compute_pipeline_pending),
     .output_shift_o(output_shift),
     .output_low_i(output_low),
@@ -182,6 +196,12 @@ module npu_matrix_direct_array_engine (
     .topology_i(topology),
     .logical_m_i(logical_m),
     .logical_n_i(logical_n),
+    .a_cache_write_valid_i(a_cache_write_valid),
+    .a_cache_write_index_i(a_cache_write_index),
+    .a_cache_write_data_i(a_cache_write_data),
+    .a_cache_read_valid_i(a_cache_read_valid),
+    .a_cache_read_index_i(a_cache_read_index),
+    .use_a_cache_i(use_a_cache),
     .operand_load_valid_i(operand_load_valid),
     .operand_load_ready_o(operand_load_ready),
     .operand_panel_data_i(operand_panel_data),

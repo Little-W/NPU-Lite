@@ -398,7 +398,7 @@ memory-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/memory_smoke/Vtb_memory_smoke
 
-l1-bank-test:
+l1-bank-test: l1-panel-address-test
 	mkdir -p $(BUILD_DIR)/l1_bank_parallel
 	$(VERILATOR) --binary -j 4 $(VERILATOR_SIM) \
 		--top-module tb_l1_bank_parallel \
@@ -406,6 +406,16 @@ l1-bank-test:
 		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
 		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_bank_parallel.sv
 	$(BUILD_DIR)/l1_bank_parallel/Vtb_l1_bank_parallel
+
+.PHONY: l1-panel-address-test
+l1-panel-address-test:
+	mkdir -p $(BUILD_DIR)/l1_panel_address
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		--top-module tb_l1_panel_address \
+		--Mdir $(BUILD_DIR)/l1_panel_address \
+		-MAKEFLAGS "OBJCACHE= OPT_FAST=-O2 OPT_SLOW=-O0" \
+		npu_rtl_pkg.sv memory/npu_l1buf.sv memory/tb_l1_panel_address.sv
+	$(BUILD_DIR)/l1_panel_address/Vtb_l1_panel_address
 
 mv-bank-test:
 	mkdir -p $(BUILD_DIR)/mv_bank_parallel

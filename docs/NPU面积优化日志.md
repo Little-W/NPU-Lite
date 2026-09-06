@@ -297,3 +297,13 @@ Direct 编译器同步支持 packed INT4：每个 K group 为 16 个半字节，
 功能结果中，INT4 M=1、N=16、K=511 从固定 4×4 调度的 512 个发射周期降到 32 个，减少 16 倍；32 个发射周期全部接受，且每拍 16 个 PE 全部有效。INT8 M=2、N=16、K=33 以 18 个发射周期完成，对应 9 个 K group×2 个 2×8 context，计算窗口同样没有气泡。M=1/M=2 的非零 C seed 续算、既有 M=N=16 的三种 dtype、INT4 K 尾部/K 上限、INT8 K=1024 和系统回归均通过；Verilator 全核 lint 为零告警。host `npu_direct_panel` 已能把每行两个 INT4 打包值转换为 Direct A/B 布局，编译器测试覆盖 K=600 被切成 496+104、每个 N tile 内连续遍历三个 M tile，以及最后一行使用 1×16。
 
 这项修改提高小 M 的有效吞吐并补齐 INT4 软件链路，未运行新的 Vivado 面积配对，**不计为面积正向优化**。理想 panel 模型下，M=1、K=511 的计算窗口为 32 拍且 100% 连续，但完整命令仍需 47 拍，固定启动和 8 个 C pair 回写使端到端 PE 时间占比为 68.0%。真实 L1 的 INT4 panel 仍分 A/B 两相读取，M=1 每个 group 只消费一个 context，长期供数会成为下一瓶颈。下一步应给 1×16 路径增加紧凑 A 预取并让 B phase 单拍流入，或实现等价的片上 A cache；随后用真实 L1 而非理想 panel testbench 验证稳态发射率。跨 M tile 的 B cache 只在权重块能以规范 RAM 保存且节省量大于 C seed/控制开销时采用。
+
+### 2026-09-06：M=1 INT4 紧凑 A 预取与 B 单相供数
+
+1×16 INT4 路径现在先通过 Matrix 的普通 L1 客户端把每个 K-group 的一个 64-bit A root 预取到标准 `npu_sync_sdp_ram`。单条命令最多 32 个 group，因此缓存为 32×64 bit；缓存只保存实际使用的 A 行，不复制 16 行完整 panel。预取完成后，Direct panel 请求携带 `B-only` 属性，L1BUF 直接从 B 起始地址执行一次 bank 读取并把 16 个 word 返回到响应的 B 半区，A 半区明确清零。一般 4×4/2×8/1×16 非 INT4 路径仍保持原两相 A/B panel 语义。
+
+A cache 是同步读 RAM。每个已接受的 B-only 请求同时发起对应 group 的 A cache 读，下一拍把 A 独立压入阵列 A FIFO；B 在 L1 响应到达时压入 B FIFO。控制器把未消费的 cache 请求限制在两项，并允许在消费当前 group 的同一拍补入下一项，从而既不溢出两个深度为 2 的 FIFO，也不人为引入隔拍气泡。A、B 依据相同的请求顺序在两个 FIFO 头部重新配对；仿真断言检查同步 RAM 返回时 A FIFO 必须有接收空间。L1 读故障地址按实际响应 group 计算，避免流水请求下报告下一地址。
+
+Direct 回归新增了 A 普通读次数和 B-only panel 次数门禁。M=1、N=16、K=511 恰好执行 32 次 64-bit A 预取、32 次单相 16×64-bit B panel 读取和 32 个计算 step；计算窗口 32/32 拍全部接受，每拍 16 个 PE 全部有效，结果逐元素正确。完整命令为 82 拍，增加的是计算前一次性 A 预取和固定结果回写，稳态计算段利用率为 100%。K=17 的 `accumulate_c`、M=2 的 2×8、M=16 的三种 dtype、INT4 K 尾部与上限、INT8 K=1024、Matrix、Matrix/Vector context 和全核系统回归均通过。真实 L1 memory smoke 验证 B-only 只返回 B 半区且不泄漏旧 A 数据；16 个起始 bank 的 INT4/INT8/INT16 panel 旋转与 INT32 C 读写测试也通过。全核 Verilator lint 和 Direct Icarus 编译均无 warning/error，也没有 fixed-select `sorry` 提示。
+
+这项修改完成了同 bank 退化场景下的内部 A/B 并行供数，不改变 16/4/1 MAC/PE/cycle 和 51.2/12.8/3.2 GOPS 峰值，未运行新的 Vivado 面积配对，**不计为面积正向优化**。深度 2 只能吸收有限握手抖动；若 L1 长期不能平均每拍提供一个 B group，有限 FIFO 仍会耗尽。当前真实 L1 的 B-only phase 具有 panel 优先级并可每拍启动，满足 M=1 稳态需求。跨命令 B 权重块继续由编译器按 `K block → N tile → M tile` 排序并在 L1 驻留，避免重复外部 DMA；消除跨 M tile 的 L1 内部 B 重读还需要新增编译器可见的 cache reuse/失效合同，不能只按相同地址推断数据未被 DMA 覆盖。

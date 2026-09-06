@@ -6,9 +6,10 @@
  * 4 B words.  Each word is 64 bit.  The next panel is requested while the
  * current panel is consumed by the PE array. A missing next response returns
  * the controller to PANEL_WAIT; each accepted panel is computed exactly once.
- * With 1R1W banks, A and B arrive as one response after two read phases.
- * Result pairs use the same panel
- * port, writing one 64-bit word for every output row in parallel.
+ * With 1R1W banks, general tiles gather A and B in two read phases.  A
+ * decode-row INT4 tile first caches its compact A stream, then each panel
+ * request uses one B-only phase.  Result pairs use the same panel port,
+ * writing one 64-bit word for every output row in parallel.
  */
 module npu_matrix_direct_array_controller (
   input  logic          clk_i,
@@ -40,6 +41,7 @@ module npu_matrix_direct_array_controller (
   output logic          panel_req_valid_o,
   input  logic          panel_req_ready_i,
   output logic          panel_req_write_o,
+  output logic          panel_req_b_only_o,
   output logic [1:0]    panel_req_dtype_o,
   output logic [19:0]   panel_req_a_base_o,
   output logic [19:0]   panel_req_b_base_o,
@@ -75,6 +77,12 @@ module npu_matrix_direct_array_controller (
   output logic          operand_load_valid_o,
   input  logic          operand_load_ready_i,
   output logic [32*64-1:0] operand_panel_data_o,
+  output logic          a_cache_write_valid_o,
+  output logic [4:0]    a_cache_write_index_o,
+  output logic [63:0]   a_cache_write_data_o,
+  output logic          a_cache_read_valid_o,
+  output logic [4:0]    a_cache_read_index_o,
+  output logic          use_a_cache_o,
   input  logic          compute_pipeline_pending_i,
   input  logic [16*32-1:0] output_low_i,
   input  logic [16*32-1:0] output_high_i
@@ -86,6 +94,7 @@ module npu_matrix_direct_array_controller (
     ST_IDLE,
     ST_TILE_SETUP,
     ST_ACCUM_LOAD,
+    ST_A_CACHE_REQ,
     ST_PANEL_PRIME,
     ST_PANEL_WAIT,
     ST_COMPUTE,
@@ -121,6 +130,8 @@ module npu_matrix_direct_array_controller (
   logic [3:0] output_response_count_q;
   logic [3:0] accum_request_count_q;
   logic [3:0] accum_response_count_q;
+  logic [5:0] a_cache_request_count_q;
+  logic [5:0] a_cache_response_count_q;
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
@@ -181,6 +192,15 @@ module npu_matrix_direct_array_controller (
 
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
+  wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
+                     dtype_q == NPU_DTYPE_INT4;
+  /* The operand FIFOs each hold two K groups.  A cache reads complete one
+   * cycle after a B-only request, so do not issue a third group until the
+   * array has consumed one of the first two. */
+  wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd2 ||
+      (state_q == ST_COMPUTE && compute_step_ready_i &&
+       compute_last_context_o &&
+       request_group_q == compute_group_q + 15'd2);
 
   /* Keep the opcode routed to this controller so an out-of-range INT4 K
    * completes with BAD_DESC instead of falling through to another engine. */
@@ -194,6 +214,7 @@ module npu_matrix_direct_array_controller (
   assign topology_o = topology_q;
   assign logical_m_o = logical_m_q;
   assign logical_n_o = logical_n_q;
+  assign use_a_cache_o = use_a_cache;
   assign accum_clear_o = state_q == ST_TILE_SETUP;
   assign accum_load_valid_o =
     state_q == ST_ACCUM_LOAD && panel_rsp_valid_i && panel_rsp_ready_o &&
@@ -233,6 +254,7 @@ module npu_matrix_direct_array_controller (
   always @* begin
     panel_req_valid_o = 1'b0;
     panel_req_write_o = 1'b0;
+    panel_req_b_only_o = 1'b0;
     panel_req_dtype_o = dtype_q;
     panel_req_a_base_o = a_tile_base_q[19:0];
     panel_req_b_base_o = b_tile_base_q[19:0];
@@ -246,10 +268,12 @@ module npu_matrix_direct_array_controller (
       panel_req_valid_o = 1'b1;
       panel_req_dtype_o = NPU_DTYPE_INT32;
       panel_req_pair_o = 3'd0;
-    end else if (state_q == ST_TILE_SETUP || state_q == ST_PANEL_PRIME ||
+    end else if ((state_q == ST_TILE_SETUP && !use_a_cache) ||
+        state_q == ST_PANEL_PRIME ||
         ((state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) &&
-         request_more_panel)) begin
+         request_more_panel && (!use_a_cache || a_cache_panel_credit))) begin
       panel_req_valid_o = 1'b1;
+      panel_req_b_only_o = use_a_cache;
     end
 
     if (state_q == ST_ACCUM_LOAD) begin
@@ -263,7 +287,8 @@ module npu_matrix_direct_array_controller (
 
     if (state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) begin
       panel_rsp_ready_o = operand_load_ready_i;
-      operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o;
+      operand_load_valid_o = panel_rsp_valid_i && panel_rsp_ready_o &&
+                             !panel_response_error;
     end
 
     if (state_q == ST_OUT_STORE) begin
@@ -275,12 +300,21 @@ module npu_matrix_direct_array_controller (
     end
   end
 
-  assign l1_req_valid_o = 1'b0;
+  assign l1_req_valid_o = state_q == ST_A_CACHE_REQ &&
+                          {9'd0, a_cache_request_count_q} < group_count_q;
   assign l1_req_write_o = 1'b0;
-  assign l1_req_addr_o = 20'd0;
+  assign l1_req_addr_o = a_tile_base_q +
+                         {7'd0, a_cache_request_count_q, 7'd0};
   assign l1_req_wdata_o = 64'd0;
   assign l1_req_wstrb_o = 8'd0;
-  assign l1_rsp_ready_o = 1'b0;
+  assign l1_rsp_ready_o = state_q == ST_A_CACHE_REQ;
+  assign a_cache_write_valid_o = state_q == ST_A_CACHE_REQ &&
+    l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0;
+  assign a_cache_write_index_o = a_cache_response_count_q[4:0];
+  assign a_cache_write_data_o = l1_rsp_rdata_i;
+  assign a_cache_read_valid_o = panel_req_valid_o && panel_req_ready_i &&
+    panel_req_b_only_o && !panel_req_write_o;
+  assign a_cache_read_index_o = request_group_q[4:0];
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -308,6 +342,8 @@ module npu_matrix_direct_array_controller (
       output_response_count_q <= 4'd0;
       accum_request_count_q <= 4'd0;
       accum_response_count_q <= 4'd0;
+      a_cache_request_count_q <= 6'd0;
+      a_cache_response_count_q <= 6'd0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -337,6 +373,8 @@ module npu_matrix_direct_array_controller (
               spatial_b_group_q <= 2'd0;
               accum_request_count_q <= 4'd0;
               accum_response_count_q <= 4'd0;
+              a_cache_request_count_q <= 6'd0;
+              a_cache_response_count_q <= 6'd0;
               state_q <= ST_TILE_SETUP;
             end
           end
@@ -356,6 +394,10 @@ module npu_matrix_direct_array_controller (
               accum_request_count_q <= 4'd1;
               state_q <= ST_ACCUM_LOAD;
             end
+          end else if (use_a_cache) begin
+            a_cache_request_count_q <= 6'd0;
+            a_cache_response_count_q <= 6'd0;
+            state_q <= ST_A_CACHE_REQ;
           end else if (panel_req_ready_i) begin
             request_group_q <= 15'd1;
             state_q <= ST_PANEL_WAIT;
@@ -372,9 +414,35 @@ module npu_matrix_direct_array_controller (
             end else if (accum_response_count_q == 4'd7) begin
               accum_response_count_q <= 4'd8;
               request_group_q <= 15'd0;
-              state_q <= ST_PANEL_PRIME;
+              if (use_a_cache) begin
+                a_cache_request_count_q <= 6'd0;
+                a_cache_response_count_q <= 6'd0;
+                state_q <= ST_A_CACHE_REQ;
+              end else begin
+                state_q <= ST_PANEL_PRIME;
+              end
             end else begin
               accum_response_count_q <= accum_response_count_q + 1'b1;
+            end
+          end
+        end
+        ST_A_CACHE_REQ: begin
+          if (l1_req_valid_o && l1_req_ready_i)
+            a_cache_request_count_q <= a_cache_request_count_q + 1'b1;
+          if (l1_rsp_valid_i && l1_rsp_ready_o) begin
+            if (l1_rsp_status_i != 3'd0) begin
+              status_q <= NPU_STATUS_BUS_SLVERR;
+              fault_addr_q <= {28'd0, a_tile_base_q} +
+                  {35'd0, a_cache_response_count_q, 7'd0};
+              state_q <= ST_DONE;
+            end else if ({9'd0, a_cache_response_count_q} + 1'b1 >=
+                         group_count_q) begin
+              a_cache_request_count_q <= 6'd0;
+              a_cache_response_count_q <= 6'd0;
+              request_group_q <= 15'd0;
+              state_q <= ST_PANEL_PRIME;
+            end else begin
+              a_cache_response_count_q <= a_cache_response_count_q + 1'b1;
             end
           end
         end

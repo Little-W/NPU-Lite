@@ -76,6 +76,7 @@ module tb_npu_matrix_stream;
   logic panel_req_valid;
   logic panel_req_ready;
   logic panel_req_write;
+  logic panel_req_b_only;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -497,6 +498,7 @@ module tb_npu_matrix_stream;
     .panel_req_valid_i(panel_req_valid),
     .panel_req_ready_o(panel_req_ready),
     .panel_req_write_i(panel_req_write),
+    .panel_req_b_only_i(panel_req_b_only),
     .panel_req_dtype_i(panel_req_dtype),
     .panel_req_a_base_i(panel_req_a_base),
     .panel_req_b_base_i(panel_req_b_base),
@@ -567,6 +569,7 @@ module tb_npu_matrix_stream;
     .panel_req_valid_o(panel_req_valid),
     .panel_req_ready_i(panel_req_ready),
     .panel_req_write_o(panel_req_write),
+    .panel_req_b_only_o(panel_req_b_only),
     .panel_req_dtype_o(panel_req_dtype),
     .panel_req_a_base_o(panel_req_a_base),
     .panel_req_b_base_o(panel_req_b_base),

@@ -23,6 +23,7 @@ module tb_memory_smoke;
   logic panel_req_valid;
   logic panel_req_ready;
   logic panel_req_write;
+  logic panel_req_b_only;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -118,6 +119,7 @@ module tb_memory_smoke;
     .panel_req_valid_i(panel_req_valid),
     .panel_req_ready_o(panel_req_ready),
     .panel_req_write_i(panel_req_write),
+    .panel_req_b_only_i(panel_req_b_only),
     .panel_req_dtype_i(panel_req_dtype),
     .panel_req_a_base_i(panel_req_a_base),
     .panel_req_b_base_i(panel_req_b_base),
@@ -610,6 +612,7 @@ module tb_memory_smoke;
        */
       @(negedge clk);
       panel_req_write = write_access;
+      panel_req_b_only = 1'b0;
       panel_req_dtype = access_dtype;
       panel_req_a_base = base_address;
       panel_req_b_base = base_address;
@@ -669,6 +672,52 @@ module tb_memory_smoke;
       if (panel_rsp_valid) begin
         $fatal(1, "L1 panel response did not clear after handshake");
       end
+    end
+  endtask
+
+  task automatic panel_b_only_access(
+    input logic [19:0] base_address,
+    input logic [63:0] data_seed,
+    input logic [14:0] access_group
+  );
+    integer response_wait_cycles;
+    begin
+      @(negedge clk);
+      panel_req_write = 1'b0;
+      panel_req_b_only = 1'b1;
+      panel_req_dtype = NPU_DTYPE_INT4;
+      panel_req_a_base = 20'd0;
+      panel_req_b_base = base_address;
+      panel_req_c_base = 20'd0;
+      panel_req_group = access_group;
+      panel_req_pair = 3'd0;
+      panel_req_valid = 1'b1;
+      @(posedge clk);
+      if (!panel_req_ready)
+        $fatal(1, "L1 B-only panel request was not accepted");
+      @(negedge clk);
+      panel_req_valid = 1'b0;
+      panel_rsp_ready = 1'b0;
+      response_wait_cycles = 0;
+      while (!panel_rsp_valid && response_wait_cycles < 4) begin
+        @(posedge clk);
+        @(negedge clk);
+        response_wait_cycles++;
+      end
+      if (!panel_rsp_valid || panel_rsp_status != NPU_L1_OK)
+        $fatal(1, "L1 B-only panel response failed");
+      for (int unsigned lane = 0; lane < 16; lane++) begin
+        if (panel_rsp_rdata[lane*64 +: 64] !== 64'd0)
+          $fatal(1, "L1 B-only response leaked A lane %0d", lane);
+        if (panel_rsp_rdata[(16+lane)*64 +: 64] !==
+            data_seed + 64'(lane))
+          $fatal(1, "L1 B-only data mismatch at lane %0d", lane);
+      end
+      panel_rsp_ready = 1'b1;
+      @(posedge clk);
+      @(negedge clk);
+      panel_rsp_ready = 1'b0;
+      panel_req_b_only = 1'b0;
     end
   endtask
 
@@ -732,6 +781,7 @@ module tb_memory_smoke;
     l1_rsp_ready     = '1;
     panel_req_valid  = 1'b0;
     panel_req_write  = 1'b0;
+    panel_req_b_only = 1'b0;
     panel_req_dtype  = NPU_DTYPE_INT8;
     panel_req_a_base = '0;
     panel_req_b_base = '0;
@@ -791,6 +841,7 @@ module tb_memory_smoke;
                  NPU_DTYPE_INT4, 15'd0);
     panel_access(1'b0, 20'h00280, 64'h8800_0000_0000_0000,
                  NPU_DTYPE_INT4, 15'd1);
+    panel_b_only_access(20'h00280, 64'h8800_0000_0000_0000, 15'd1);
 
     l1_same_client_pipeline_check(0, 20'h00060);
 
