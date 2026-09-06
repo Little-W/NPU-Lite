@@ -507,6 +507,8 @@ RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间
 
 高层编译器按 L1 字节区间建立 RAW、WAR 和 WAW 依赖。未提供精确区间的旧 lowering 仍按整个张量保守处理；Matrix 与 Complex 的独立行块则只等待实际覆盖自身输入的生产者。Matrix 结果直接被 Complex 使用时，普通 Matrix 输出按 32 行切块，结果保留在 L1BUF，并生成逐块事件边。准入顺序采用 `dependency_ready_engine_interleave`：一个生产块之后优先放入已经拓扑就绪的其他引擎消费者，再放入下一生产块。例如 64 行 Matrix→SiLU 会形成 `Matrix[0:32]、SiLU[0:32]、Matrix[32:64]、SiLU[32:64]`，前一 SiLU 不等待后一 Matrix。这样有限 Task Table 中同时存在 Matrix 与 Complex 工作，硬件可在两个引擎间形成流水。`runtime.json` 的 `instruction_schedule` 记录跨引擎依赖数、Matrix→Complex 边数和相邻流水对数。
 
+CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重叠，而不是仅检查命令排列。64×16 INT8 Matrix→SiLU 回归中，流水版本与两个独立 32 行参考调用逐元素一致；单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 个周期与 Complex 同时活跃。
+
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
 
 当前 Direct Array 的 C 结果采用 16×16 tile-major panel 布局，不能直接伪装成 Complex 所需的普通行主序张量。因此上述零 DDR 流水组合先覆盖普通 Matrix 路径；Direct Matrix→Complex 需要硬件 panel-to-linear 流式出口或 Complex 的 panel 输入模式，编译器不会通过错误解释布局来换取表面上的并行。

@@ -1929,6 +1929,28 @@ NPU_TVM_EXTERN_C int32_t {entry_symbol}(
         outputs,
         num_outputs);
 }}
+
+NPU_TVM_EXTERN_C int32_t {entry_symbol}_with_weights(
+    DLTensor *const *inputs,
+    int32_t num_inputs,
+    DLTensor *const *outputs,
+    int32_t num_outputs,
+    const uint8_t *weights,
+    uint32_t weight_bytes)
+{{
+    npu_tvm_runtime_model_t model = {view_symbol};
+
+    if (weights == NULL || weight_bytes != model.weight_bytes) {{
+        return -1;
+    }}
+    model.weights = weights;
+    return npu_tvm_runtime_invoke(
+        &model,
+        inputs,
+        num_inputs,
+        outputs,
+        num_outputs);
+}}
 """
     return content.lstrip().encode("ascii")
 

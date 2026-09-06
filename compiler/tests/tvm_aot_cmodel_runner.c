@@ -29,6 +29,20 @@ extern int32_t TEST_ENTRY_SYMBOL(
     DLTensor *const *outputs,
     int32_t num_outputs);
 
+#if defined(TEST_WEIGHT_ENTRY_SYMBOL)
+#if !defined(TEST_MODEL_WEIGHT_SYMBOL) || !defined(TEST_MODEL_WEIGHT_BYTES)
+#error "weight override tests require the generated weight symbol and size"
+#endif
+extern int32_t TEST_WEIGHT_ENTRY_SYMBOL(
+    DLTensor *const *inputs,
+    int32_t num_inputs,
+    DLTensor *const *outputs,
+    int32_t num_outputs,
+    const uint8_t *weights,
+    uint32_t weight_bytes);
+extern const uint8_t TEST_MODEL_WEIGHT_SYMBOL[];
+#endif
+
 typedef struct {
     uint8_t *memory;
     size_t memory_bytes;
@@ -385,11 +399,32 @@ int main(void)
     output_tensor.shape = output_shape;
     output_tensor.strides = output_strides;
 
+#if defined(TEST_WEIGHT_ENTRY_SYMBOL)
+    status = TEST_WEIGHT_ENTRY_SYMBOL(
+#if defined(TEST_QADD) || defined(TEST_QMUL)
+        input_tensors, 2, output_tensors, 1,
+#else
+        input_tensors, 1, output_tensors, 1,
+#endif
+        TEST_MODEL_WEIGHT_SYMBOL, TEST_MODEL_WEIGHT_BYTES - 1u);
+    if (status != NPU_DRV_EINVAL) {
+        (void)fprintf(stderr, "weight override accepted the wrong size\n");
+        return 1;
+    }
+    status = TEST_WEIGHT_ENTRY_SYMBOL(
+#if defined(TEST_QADD) || defined(TEST_QMUL)
+        input_tensors, 2, output_tensors, 1,
+#else
+        input_tensors, 1, output_tensors, 1,
+#endif
+        TEST_MODEL_WEIGHT_SYMBOL, TEST_MODEL_WEIGHT_BYTES);
+#else
     status = TEST_ENTRY_SYMBOL(
 #if defined(TEST_QADD) || defined(TEST_QMUL)
         input_tensors, 2, output_tensors, 1);
 #else
         input_tensors, 1, output_tensors, 1);
+#endif
 #endif
     npu_tvm_runtime_unregister_platform();
     if (status != NPU_DRV_OK) {

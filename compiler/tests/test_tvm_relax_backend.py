@@ -191,10 +191,66 @@ class TvmRelaxBackendTests(unittest.TestCase):
         self.assertTrue(result.command_image)
         self.assertTrue(result.constant_image)
 
+    def test_matrix_to_complex_is_tiled_and_admitted_as_a_pipeline(self) -> None:
+        rows = 64
+        width = 16
+        description = external_function(
+            symbol="fused_matrix_silu_pipeline",
+            inputs=[tensor("x", [rows, width], "int8")],
+            constants=[
+                {
+                    **tensor("weight", [width, width], "int8"),
+                    "data": [1] * (width * width),
+                }
+            ],
+            nodes=[
+                {
+                    "name": "projection",
+                    "composite": "transformer_npu.matmul",
+                    "op": "relax.matmul",
+                    "inputs": ["x", "weight"],
+                    "outputs": [tensor("hidden", [rows, width], "int8")],
+                    "attrs": {"out_dtype": "int8", "output_shift": 4},
+                },
+                {
+                    "name": "activation",
+                    "composite": "transformer_npu.silu",
+                    "op": "relax.nn.silu",
+                    "inputs": ["hidden"],
+                    "outputs": [tensor("y", [rows, width], "int8")],
+                },
+            ],
+            outputs=["y"],
+        )
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        pipeline = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine in ("matrix", "complex")
+        ]
+        self.assertEqual(
+            [operation.engine for operation in pipeline],
+            ["matrix", "complex", "matrix", "complex"],
+        )
+        first_matrix, first_complex, second_matrix, second_complex = pipeline
+        self.assertIn(first_matrix.signal_event, first_complex.wait_events)
+        self.assertNotIn(second_matrix.signal_event, first_complex.wait_events)
+        self.assertIn(second_matrix.signal_event, second_complex.wait_events)
+        self.assertEqual(
+            result.runtime["instruction_schedule"]["policy"],
+            "dependency_ready_engine_interleave",
+        )
+        self.assertEqual(
+            result.runtime["instruction_schedule"]
+            ["matrix_complex_dependency_edges"],
+            2,
+        )
+
     def test_int4_external_tensor_is_rejected(self) -> None:
         with self.assertRaisesRegex(
             tvm_relax_backend.RelaxBackendError,
-            "supports int8, int16",
+            "int8 or int16",
         ):
             tvm_relax_backend.compile_relax_function(
                 matmul_add_relu_description("int4")
@@ -654,6 +710,10 @@ class TvmRelaxBackendTests(unittest.TestCase):
                 entry_source,
             )
             self.assertIn("npu_tvm_runtime_invoke", entry_source)
+            self.assertIn(
+                f"{first['entry_symbol']}_with_weights",
+                entry_source,
+            )
             self.assertNotIn(
                 f"const {package}_cmd128_t {package}_commands",
                 entry_source,

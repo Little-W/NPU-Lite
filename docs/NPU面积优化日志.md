@@ -365,3 +365,9 @@ CModel、Driver 和传统汇编器同步实现相同 ABI。CModel 按 RTL 规则
 传统编译器、汇编器、CModel、Driver、RTL 与文档已经使用同一 opcode、位域、分片和 raw binary32 容器语义。95 项编译器测试、43 组 CModel 测试、Driver 回归、Complex 回归、完整 Control 回归以及全核 Verilator lint 通过。本项属于功能和吞吐结构更新，尚未执行 Vivado 面积与 100 MHz 配对综合，不计入面积最优记录。
 
 随后高层编译器开始实际使用已有的 Complex 分片 ABI。带编译期量化参数的无 mask Softmax 在宽度 257～4096 时生成 `REDUCE0(MAX) → REDUCE1(EXP-SUM) → OUTPUT`，RMSNorm 生成 `REDUCE0(SUMSQ) → OUTPUT`；每阶段按最多 256 个元素切片，并按行串联。准入调度把同一 `complex_slice_group` 视为连续事务，防止其他 Matrix 消费者对应的 Complex 指令插入有状态分片之间，同时不阻止 Matrix、DMA 等不同引擎运行。高层 `RoPE` 也已接入 INT16/Q1.15 静态系数路径，超过 32 行时同步偏移输入、系数和输出。编译器与汇编器共 99 项回归通过。本项只更新功能与静态调度，未运行 Vivado 综合，不计入面积结果。
+
+TVM serialized Relax backend 已增加独立的 Matrix→SiLU 流水回归。64×16 的图经 TVM 模型文档转换后生成 `Matrix[0:32]、Complex[0:32]、Matrix[32:64]、Complex[32:64]`；每个 Complex 块只等待对应 Matrix 块，`runtime.json` 同步记录两条 Matrix→Complex 边。Runtime 入口同时支持用外部静态权重镜像覆盖内嵌常量，并严格检查字节数，便于部署包复用同一指令模板。30 项 TVM backend 单元测试和 Direct Array CModel 端到端测试通过。
+
+检查 INT4 全链时确认：工作集 Matrix staging 的 DMA 必须使用 INT8 字节视图，编译器已修正 PACK/SPLIT/COPY 的端点类型和传输计数，避免把半字节元素直接提交给 DMA。该修复没有被误记为 INT4 Matrix→Complex 已完成；普通 GEMM 指令仍只接受 INT8/INT16，而 Direct C 使用 16×16 tile-major、列对交织布局。若直接把该地址作为线性 Complex 输入会产生错误结果。后续需要增加硬件可识别的 Direct tile 流式后处理或等价的布局出口，再让 Qwen W4A4 模板使用这条跨引擎流水。本项是编译器正确性准备，未运行 Vivado 综合，不计入面积结果。
+
+CModel 性能计数新增 `matrix_complex_overlap_cycles`，仅在 Matrix 的 MAC/累加活动与 Complex 任务同拍执行时增加。端到端回归通过 Driver 和完整 CModel 执行 64×16 INT8 Matrix→SiLU 流水，再与两个独立 32 行调用逐元素比较，输出一致。单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 拍与 Complex 重叠。CModel 全部 43 组测试以及编译器相关 99 项测试通过；该结果证明任务实际并发，不代表 Direct INT4 布局问题已经解决，也不是 Vivado 面积或时序结果。

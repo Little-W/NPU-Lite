@@ -688,6 +688,7 @@ class CModelRuntime:
             "cycles",
             "core_active_cycles",
             "matrix_mac_active_cycles",
+            "matrix_complex_overlap_cycles",
         ):
             function = getattr(self._library, f"tvm_npu_test_{name}")
             function.argtypes = []
@@ -717,6 +718,7 @@ class CModelRuntime:
                 "cycles",
                 "core_active_cycles",
                 "matrix_mac_active_cycles",
+                "matrix_complex_overlap_cycles",
             )
         }
 

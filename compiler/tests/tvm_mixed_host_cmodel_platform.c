@@ -238,6 +238,11 @@ uint64_t tvm_npu_test_matrix_overlap_cycles(void)
     return test_backend.model.perf.matrix_overlap_cycles;
 }
 
+uint64_t tvm_npu_test_matrix_complex_overlap_cycles(void)
+{
+    return test_backend.model.perf.matrix_complex_overlap_cycles;
+}
+
 uint64_t tvm_npu_test_matrix_hazard_stall_cycles(void)
 {
     return test_backend.model.perf.matrix_hazard_stall_cycles;

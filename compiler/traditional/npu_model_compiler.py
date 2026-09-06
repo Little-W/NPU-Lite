@@ -2941,9 +2941,20 @@ def _matrix_row_transfer_tasks(
     destination_ref = _tensor_ref_with_byte_offset(
         destination, destination_byte_offset
     )
+    dma_element_bytes = DTYPE_BITS[dtype] // 8
+    dma_row_count = row_elements
+    if dtype == "int4":
+        # DMA has no nibble-addressed element mode.  Matrix staging still
+        # moves the exact packed bytes, so expose both endpoints as INT8 and
+        # express COPY counts in bytes.  PACK/SPLIT already encode their
+        # segment sizes and strides in bytes.
+        source_ref["dtype"] = "int8"
+        destination_ref["dtype"] = "int8"
+        dma_element_bytes = 1
+        dma_row_count = row_bytes
     if (
         rows <= 64
-        and row_bytes <= 64 * (DTYPE_BITS[dtype] // 8)
+        and row_bytes <= 64 * dma_element_bytes
         and spaced_stride <= 4096
         and int(source_ref["addr"]) % 8 == 0
         and int(destination_ref["addr"]) % 8 == 0
@@ -3005,7 +3016,7 @@ def _matrix_row_transfer_tasks(
                     },
                     "dma": {
                         "rank": 1,
-                        "shape": [row_elements],
+                        "shape": [dma_row_count],
                         "src_stride_bytes": [0],
                         "dst_stride_bytes": [0],
                     },
@@ -3077,6 +3088,11 @@ def _stage_matrix_b_tasks(
         )
         source_ref = _tensor_ref_with_byte_offset(weight, source_offset)
         destination_ref = _tensor_ref_with_byte_offset(stage, 0)
+        copy_count = local_k_tiles * copy_elements
+        if weight.dtype == "int4":
+            source_ref["dtype"] = "int8"
+            destination_ref["dtype"] = "int8"
+            copy_count = logical_tensor_bytes((copy_count,), weight.dtype)
         if int(source_ref["addr"]) % 8 or int(destination_ref["addr"]) % 8:
             raise fail(
                 f"operator {operator.name}",
@@ -3093,7 +3109,7 @@ def _stage_matrix_b_tasks(
                     "common": {"src0": source_ref, "dst": destination_ref},
                     "dma": {
                         "rank": 1,
-                        "shape": [local_k_tiles * copy_elements],
+                        "shape": [copy_count],
                         "src_stride_bytes": [0],
                         "dst_stride_bytes": [0],
                     },
@@ -3129,6 +3145,13 @@ def _stage_matrix_b_tasks(
                         destination_element, stage.dtype
                     ),
                 )
+                copy_count = column.size
+                if weight.dtype == "int4":
+                    source_ref["dtype"] = "int8"
+                    destination_ref["dtype"] = "int8"
+                    copy_count = logical_tensor_bytes(
+                        (column.size,), weight.dtype
+                    )
                 if (
                     int(source_ref["addr"]) % 8
                     or int(destination_ref["addr"]) % 8
@@ -3155,7 +3178,7 @@ def _stage_matrix_b_tasks(
                             },
                             "dma": {
                                 "rank": 1,
-                                "shape": [column.size],
+                                "shape": [copy_count],
                                 "src_stride_bytes": [0],
                                 "dst_stride_bytes": [0],
                             },
@@ -3174,6 +3197,11 @@ def _stage_matrix_b_tasks(
         destination_ref = _tensor_ref_with_byte_offset(
             stage, destination_offset
         )
+        copy_count = copy_elements
+        if weight.dtype == "int4":
+            source_ref["dtype"] = "int8"
+            destination_ref["dtype"] = "int8"
+            copy_count = logical_tensor_bytes((copy_count,), weight.dtype)
         if (
             int(source_ref["addr"]) % 8
             or int(destination_ref["addr"]) % 8
@@ -3199,7 +3227,7 @@ def _stage_matrix_b_tasks(
                     },
                     "dma": {
                         "rank": 1,
-                        "shape": [copy_elements],
+                        "shape": [copy_count],
                         "src_stride_bytes": [0],
                         "dst_stride_bytes": [0],
                     },

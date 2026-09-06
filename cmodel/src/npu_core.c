@@ -25,6 +25,7 @@ static void npu_perf_reset(npu_perf_t *perf)
     perf->matrix_mac_active_cycles = 0u;
     perf->matrix_accum_active_cycles = 0u;
     perf->matrix_overlap_cycles = 0u;
+    perf->matrix_complex_overlap_cycles = 0u;
     perf->matrix_hazard_stall_cycles = 0u;
     perf->matrix_operand_stall_cycles = 0u;
     perf->ive_active_cycles = 0u;
@@ -1923,6 +1924,8 @@ static void npu_update_engine_perf(npu_model_t *model)
     int matrix_mac_active = 0;
     int matrix_accum_active =
         model->matrix_accum_slot >= 0;
+    int complex_active =
+        model->active_slot[NPU_ENGINE_COMPLEX] >= 0;
 
     for (context = 0u;
          context < NPU_MATRIX_CONTEXT_COUNT;
@@ -1948,10 +1951,13 @@ static void npu_update_engine_perf(npu_model_t *model)
     if (matrix_mac_active && matrix_accum_active) {
         model->perf.matrix_overlap_cycles++;
     }
+    if ((matrix_mac_active || matrix_accum_active) && complex_active) {
+        model->perf.matrix_complex_overlap_cycles++;
+    }
     if (model->active_slot[NPU_ENGINE_VECTOR] >= 0) {
         model->perf.ive_active_cycles++;
     }
-    if (model->active_slot[NPU_ENGINE_COMPLEX] >= 0) {
+    if (complex_active) {
         model->perf.cme_fp_active_cycles++;
     }
 }

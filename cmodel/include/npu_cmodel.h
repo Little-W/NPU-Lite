@@ -617,6 +617,7 @@ typedef struct {
     uint64_t matrix_mac_active_cycles;
     uint64_t matrix_accum_active_cycles;
     uint64_t matrix_overlap_cycles;
+    uint64_t matrix_complex_overlap_cycles;
     uint64_t matrix_hazard_stall_cycles;
     uint64_t matrix_operand_stall_cycles;
     uint64_t ive_active_cycles;

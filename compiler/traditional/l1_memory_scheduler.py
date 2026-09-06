@@ -1063,8 +1063,9 @@ def _rewrite_dma_for_working_set(
     for key in REFERENCE_KEYS:
         if key not in common:
             continue
+        original_reference = common[key]
         tensor, byte_offset = _reference_tensor(
-            common[key],
+            original_reference,
             tensors,
             location=f"task {task.name}.{key}",
         )
@@ -1095,6 +1096,13 @@ def _rewrite_dma_for_working_set(
                 layout=tensor.layout,
             )
             common[key] = _system_reference(tensor, segment)
+        if (
+            isinstance(original_reference, Mapping)
+            and "dtype" in original_reference
+        ):
+            # Preserve an explicit transport view.  Packed INT4 staging uses
+            # INT8 byte references because DMA does not address nibbles.
+            common[key]["dtype"] = original_reference["dtype"]
     descriptor["common"] = common
     return (
         replace(

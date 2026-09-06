@@ -20,6 +20,7 @@ TRADITIONAL = ROOT / "traditional"
 sys.path.insert(0, str(TRADITIONAL))
 
 import npu_assembler
+import l1_memory_scheduler
 import npu_model_compiler as compiler
 import model_artifacts
 from frontends import options_from_namespace
@@ -492,6 +493,60 @@ class TaskDependencyReductionTests(unittest.TestCase):
 
 
 class EndToEndCompilerTests(unittest.TestCase):
+    def test_packed_int4_matrix_staging_uses_dma_byte_views(self) -> None:
+        source = compiler.TensorInfo(
+            "source", (4, 16), "int4", "input",
+            storage_bytes=32, l1_addr=0x1000,
+            ddr_region="input", ddr_offset=0,
+        )
+        stage = compiler.TensorInfo(
+            "stage", (4, 16), "int4", "internal",
+            storage_bytes=32, l1_addr=0x1100,
+        )
+        tasks = compiler._matrix_row_transfer_tasks(
+            "stage_a",
+            source,
+            stage,
+            source_byte_offset=0,
+            destination_byte_offset=0,
+            rows=4,
+            row_elements=16,
+            source_row_bytes=8,
+            destination_row_bytes=8,
+            pack=True,
+            high_level_node="projection",
+        )
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0].opcode, "PACK")
+        self.assertEqual(tasks[0].descriptor["common"]["src0"]["dtype"], "int8")
+        self.assertEqual(tasks[0].descriptor["common"]["dst"]["dtype"], "int8")
+
+        resident = {
+            "stage": l1_memory_scheduler.ResidentAllocation(
+                l1_memory_scheduler.LogicalSegment(
+                    "stage", 0, 32, "int4", "linear"
+                ),
+                0x1200,
+                0,
+                0,
+            )
+        }
+        rewritten, _uses_l1 = (
+            l1_memory_scheduler._rewrite_dma_for_working_set(
+                tasks[0],
+                {"source": source, "stage": stage},
+                resident,
+                previous=None,
+                ordered_serial=False,
+            )
+        )
+        self.assertEqual(
+            rewritten.descriptor["common"]["src0"]["dtype"], "int8"
+        )
+        self.assertEqual(
+            rewritten.descriptor["common"]["dst"]["dtype"], "int8"
+        )
+
     def test_default_target_matches_l1_and_array_hardware_defaults(
         self,
     ) -> None:
