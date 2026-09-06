@@ -55,7 +55,7 @@ module npu_matrix_outer_pe_array #(
   /* One registered dtype copy per PE row limits the control fanout of the
    * task descriptor before it reaches product-sign and accumulation logic. */
   logic [1:0] row_dtype_q [0:PE_ROWS-1];
-  wire unused_output_pair_select = ^output_pair_select_i;
+  wire unused_optional_observation = ^{output_pair_select_i, window_close_i};
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -80,15 +80,15 @@ module npu_matrix_outer_pe_array #(
         accum_load_valid_i &&
         accum_load_pair_i == OUTPUT_PAIR_W'(col / 2);
       if ((col % 2) == 0) begin : g_load_low
-        always_comb accum_load_value32 = $signed(
+        assign accum_load_value32 = $signed(
           accum_load_data_i[row * 64 +: 32]
         );
       end else begin : g_load_high
-        always_comb accum_load_value32 = $signed(
+        assign accum_load_value32 = $signed(
           accum_load_data_i[row * 64 + 32 +: 32]
         );
       end
-      always_comb accum_load_value = {
+      assign accum_load_value = {
         {16{accum_load_value32[31]}}, accum_load_value32
       };
       if ((col + 2) < PE_COLS) begin : g_shift_source

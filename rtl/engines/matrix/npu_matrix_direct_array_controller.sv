@@ -105,7 +105,7 @@ module npu_matrix_direct_array_controller (
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
   logic [14:0] incoming_group_count;
-  always_comb begin
+  always @* begin
     case (incoming_a_dtype)
       NPU_DTYPE_INT4:
         incoming_group_count = 15'((incoming_k + 32'd15) >> 4);

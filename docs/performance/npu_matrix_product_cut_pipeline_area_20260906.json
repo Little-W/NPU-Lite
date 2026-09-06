@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "production_npu_matrix_outer_pe_array_4x4_full_width_ooc",
+  "architecture_contract": {
+    "physical_pe_count": 16,
+    "supported_topologies": ["4x4", "2x8", "1x16"],
+    "mac_per_pe_per_cycle": {
+      "int4": 16,
+      "int8": 4,
+      "int16": 1
+    },
+    "peak_gops_at_100mhz": {
+      "int4": 51.2,
+      "int8": 12.8,
+      "int16": 3.2
+    },
+    "operations_per_mac": 2,
+    "initiation_interval": 1
+  },
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 2,
+    "row_operand_port_bits": 256,
+    "column_operand_port_bits": 256,
+    "accumulator_output_bits": 768,
+    "segmented_adder_in_source_list": true,
+    "automatic_dsp_mapping": true
+  },
+  "baseline": {
+    "directory": ".work/matrix_reconfig16_fullrate_20260906/run_baseline",
+    "slice_lut": 17049,
+    "logical_lut_cells": 19161,
+    "ff": 2738,
+    "carry4": 2496,
+    "dsp48e1": 0,
+    "wns_ns": -0.332,
+    "tns_ns": -151.481,
+    "setup_failing_endpoints": 592,
+    "pe_source_sha256": "5d756498683dc9e46104b0e432ff0934882210c72517934810aa6f7b0545494e",
+    "dcp_sha256": "fa60531866bc6022fe71d529a9e26f2f253bed402cb2a42687f18fb2be2f1730"
+  },
+  "candidate": {
+    "directory": ".work/matrix_reconfig16_fullrate_20260906/run_main_product_cut_atstar",
+    "slice_lut": 16107,
+    "logical_lut_cells": 18503,
+    "ff": 3794,
+    "carry4": 2496,
+    "dsp48e1": 0,
+    "wns_ns": 1.555,
+    "tns_ns": 0.0,
+    "setup_failing_endpoints": 0,
+    "whs_ns": 0.115,
+    "pe_source_sha256": "ee5fd831e21b1809d10e54a87d1c5c4fbaebca1d0e2456f19220641e16de5ad6",
+    "dcp_sha256": "cb9cd841e78bb7ac772490600b93eec145b60f331697dfb38d92af4ba909db9d"
+  },
+  "delta": {
+    "slice_lut": -942,
+    "slice_lut_percent": -5.52,
+    "logical_lut_cells": -658,
+    "ff": 1056,
+    "carry4": 0,
+    "dsp48e1": 0,
+    "wns_ns": 1.887,
+    "setup_failing_endpoints": -592
+  },
+  "change": {
+    "description": "Move the existing one-cycle pipeline boundary from the fully reduced 64-bit contribution to the sixteen shared 4x4 leaf products.",
+    "latency_change_cycles": 0,
+    "throughput_change": "none",
+    "asic_structure": "sixteen physical 4x4 multipliers per PE remain shared across INT4, INT8 and INT16; no DSP-specific wrapper or primitive"
+  },
+  "validation": {
+    "packed_pe_random_cycles": 400000,
+    "packed_pe_pass": true,
+    "array_4x4_pass": true,
+    "direct_array_pass": true,
+    "direct_int4_k_cases": [1, 15, 16, 17, 511],
+    "direct_int8_k1024_pass": true,
+    "direct_int16_pass": true,
+    "icarus_constant_select_messages_after_fix": 0,
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0
+  },
+  "l1_panel_observation": {
+    "current_a_b_read_mode": "two serial bank-read phases",
+    "current_panel_initiation_interval_cycles": 2,
+    "current_integrated_array_issue_upper_bound": 0.5,
+    "new_topology_one_cycle_unique_words": {
+      "4x4": {"a": 4, "b": 4, "total": 8},
+      "2x8": {"a": 2, "b": 8, "total": 10},
+      "1x16": {"resident_a": 1, "streamed_b": 16}
+    }
+  },
+  "decision": "accept_product_cut_pipeline_and_remove_icarus_constant_select_messages"
+}

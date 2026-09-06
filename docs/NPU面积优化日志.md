@@ -249,3 +249,15 @@ Scheduler 原先在 16 个任务槽上用源码顺序优先链完成 task query�
 M=2/4/8的完整前端严格OOC分别为2,669/5,439/10,227 LUT，965/1,797/3,473 FF，234/458/906 CARRY4，均为0 DSP。M=2的WNS/WHS为+0.633/+0.055 ns；M=4为−0.144/+0.055 ns并有11个setup失败端点；M=8为+0.274/+0.055 ns。独立ALU OOC分别为2,081/4,199/8,087 LUT和224/448/896 CARRY4，组合单拍WNS为−0.618/−0.811/−1.392 ns，说明当前语义冻结版将窄值统一扩成32 bit的写法面积近似随lane线性增长，且需要明确流水边界或分段ALU重写。完整前端的层次归属受rebuilt跨层吸收影响，因此只使用顶层总量，ALU单体数字不能与前端总量相加。
 
 M=2/4/8/16四组仿真均通过完整token INT4/INT8/INT16/INT32 ADD、packed INT4奇数尾和跨byte、三拍写反压稳定、Matrix source/phase透传。完整token的元素数为`16M/8M/4M/2M`，算术拍固定为8/4/2/1；第二源接受到结果有效为10/6/4/3拍。旧独立Vector与本地乘法器参考合计为3,743 LUT、5 DSP；P0尚不含Matrix PE、adapter、router、L1地址生成和生产scheduler，因此本节**不计为整合净面积节省，也不作为生产替代验收**。结构化源码、报告哈希和周期证据见`docs/performance/npu_unified_stream_frontend_probe_20260906.json`，详细合同见[统一矩阵与逐元素流式前端设计](统一矩阵与逐元素流式前端设计.md)。下一版围绕可重构16个物理PE的4×4/2×8/1×16模式，只保留轻量ALU/router/packer，乘法继续复用Matrix PE。
+
+### 2026-09-06：完整吞吐 PE 乘积级流水前移
+
+可重构阵列的硬约束修正为 16 个物理 PE，拓扑只在 `4×4`、`2×8`、`1×16` 之间改变；每个 PE 始终保留 INT4/INT8/INT16 为 16/4/1 MAC/周期。因此 100 MHz、每 MAC 计乘加两次操作时，最低峰值为 51.2/12.8/3.2 GOPS。此前把单 PE 降成 4/2/1 MAC/周期的实验实现已由 `f503829` 撤销，不作为候选或面积收益。FPGA 的 DSP 自动映射只用于观察，最终结构仍按 ASIC 的共享 4×4 leaf、部分积重组和分段累加评估。
+
+本轮首先修复旧 4×4 探针口径：4 行、4 列的 64-bit 操作数端口必须各为 256 bit，全部 16 个 48-bit accumulator 必须保持可观察，source list 必须包含 `npu_matrix_segmented_adder64.sv`。完整口径基线为 17,049 Slice LUT、2,738 FF、2,496 CARRY4、0 DSP，WNS -0.332 ns、TNS -151.481 ns、592 个 setup 失败端点。旧的 128-bit 端口或缺少分段累加器的结果会把输入和累加逻辑常量化，后续不再引用为 16 PE 面积基线。
+
+正向候选不改变 16 个 4×4 基乘法器、精度重组、64-bit 分段累加器和外部一级流水延迟，只把原来位于完整 64-bit contribution 之后的寄存边界前移到 16 个 8-bit leaf product 之后。这样第一拍完成 digit/sign 选择和基础乘法，第二拍完成四项归约、多位宽重组及分段累加；连续 `step_valid` 仍可每拍接受，`pipeline_pending` 仍只表示一个待提交 step。严格同口径结果为 16,107 Slice LUT、3,794 FF、2,496 CARRY4、0 DSP，WNS +1.555 ns、TNS 0、setup 失败端点 0、WHS +0.115 ns。相对基线减少 942 LUT（-5.52%），增加 1,056 FF，WNS 改善 1.887 ns，同时从负时序转为通过 100 MHz。DSP 数始终为 0，收益来自流水切分后 LUT 网络的重新映射，不依赖 FPGA 专用乘法资源。
+
+功能门禁包括单 PE 400,000 周期随机逐拍比较、4×4 阵列三种 dtype、mask 和利用率计数，以及 Direct INT4 K=1/15/16/17/511、K 上限拒绝、INT8 K=1024、旧 C 累加和 INT16。全部通过。Icarus 对 `always_comb` 内固定数组切片打印的 `sorry: constant selects in always_* processes...` 已通过改用等价 `always @*` 清除，修改后的 Direct 编译输出为 0 条该提示；测试平台自身在 `always_ff` 内调用 `$fatal` 的两条 warning 与生产 RTL 无关。结构化证据见 `docs/performance/npu_matrix_product_cut_pipeline_area_20260906.json`，综合目录为 `.work/matrix_reconfig16_fullrate_20260906/`。
+
+供数审计同时确认当前 L1 panel 并未并行读 A/B：16 个 1R1W bank 的唯一读口先读 16 个 A word，下一相位再读 16/8/4 个 B word，连续 panel 的启动间隔为两拍。控制器预取只能隐藏固定读延迟，不能把真实 L1 的持续启动间隔降到一拍；Direct Engine 单测使用可每拍接受请求的理想 panel model，因此其中 94.4% 的长 K 时间利用率不能代表 L1 集成上限。新 16 PE 拓扑必须使用编译器 bank 分配和单拍 panel：`4×4` 每拍 4A+4B、`2×8` 每拍 2A+8B，A/B 放到互不冲突的 bank；`1×16` 先把 1 个 A word 驻留在入口寄存器，随后每拍流入 16B。只有完成这一改造，持续阵列发射才能达到每拍一次并兑现上述峰值。
