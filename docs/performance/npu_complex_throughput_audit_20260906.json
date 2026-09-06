@@ -1,0 +1,326 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "scope": "complex_engine_cycle_and_qwen_partition_audit",
+  "rtl_commit": "92258cb9f343fcb274eab825806641ad44dba494",
+  "production_rtl_modified": false,
+  "methodology": {
+    "simulator": "Verilator 5.040",
+    "l1_model": "single-beat scalar request model with no inserted backpressure",
+    "cycle_definition": "task accept through completion valid",
+    "interpretation": "engine-side lower-bound microcase latency; not a full-system latency estimate",
+    "task_bench": ".work/complex_throughput_audit/tb_npu_complex_engine_cycles.sv",
+    "task_bench_sha256": "2ad63898ed1f55a75c4f886363353ad23cd98695d3992af1a58aa0287c595c96",
+    "task_trace": ".work/complex_throughput_audit/states_run.log",
+    "task_trace_sha256": "8ada676ab1ad896d9d031546184d1cc4bbb2a007e5925ef329f15b2b16340649",
+    "math_bench": ".work/complex_throughput_audit/tb_npu_math_reference_cycles.sv",
+    "math_bench_sha256": "af5120b456245db74b8e27d800762d22ca93e1bb33113403fbde6e7bf6aa6e5c",
+    "math_trace": ".work/complex_throughput_audit/math_run.log",
+    "math_trace_sha256": "349a155a79106aab49981c2846b3b5db1f21a773199ebde32b4a2e8b910aae96"
+  },
+  "validation": {
+    "complex_engine_functional_regression_passed": true,
+    "complex_engine_trace_finish_time_ns": 180,
+    "math_reference_passed": true,
+    "math_reference_checked_transactions": 87,
+    "math_trace_finish_time_ns": 103
+  },
+  "accepted_area_timing_context": {
+    "source": "docs/performance/npu_complex_fp_threshold_area_20260906.json",
+    "source_sha256": "b3545663fcf56a5b0806ff553a8765472c0bed97622158a70c0f9f9db37040a1",
+    "part": "xc7a200tfbg484-3",
+    "clock_period_ns": 10.0,
+    "lut": 8774,
+    "ff": 5508,
+    "ramb36": 0,
+    "ramb18": 0,
+    "dsp": 6,
+    "wns_ns": 0.356,
+    "hierarchy": {
+      "controller": {
+        "lut": 5553,
+        "ff": 3930,
+        "dsp": 4,
+        "lut_percent_of_engine": 63.29
+      },
+      "datapath": {
+        "lut": 3270,
+        "ff": 1578,
+        "dsp": 2
+      },
+      "math_seq": {
+        "lut": 2856,
+        "ff": 1206,
+        "dsp": 2,
+        "lut_percent_of_engine": 32.55,
+        "local_logic_lut": 1911,
+        "fp32_alu_lut": 945,
+        "fp32_alu_ff": 445
+      }
+    },
+    "worst_path": {
+      "source": "u_controller/state_q_reg[4]_rep__0/C",
+      "destination": "u_controller/stat_square_q_reg[61]/D",
+      "logic_levels": 18,
+      "slack_ns": 0.356
+    }
+  },
+  "measured_task_microcases": [
+    {
+      "family": "ACT",
+      "variant": "sigmoid",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 3,
+      "elements": 3,
+      "cycles": 1275,
+      "cycles_per_element": 425.0,
+      "math_request_response_cycles": 1238,
+      "math_cycle_percent": 97.1
+    },
+    {
+      "family": "ACT",
+      "variant": "tanh",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 3,
+      "elements": 3,
+      "cycles": 1147,
+      "cycles_per_element": 382.333,
+      "math_request_response_cycles": 1110,
+      "math_cycle_percent": 96.8
+    },
+    {
+      "family": "ACT",
+      "variant": "sigmoid",
+      "dtype": "INT16",
+      "rows": 1,
+      "length": 2,
+      "elements": 2,
+      "cycles": 922,
+      "cycles_per_element": 461.0,
+      "math_request_response_cycles": 896,
+      "math_cycle_percent": 97.2
+    },
+    {
+      "family": "ACT",
+      "variant": "quantized_sigmoid",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 5,
+      "elements": 5,
+      "cycles": 2226,
+      "cycles_per_element": 445.2,
+      "math_request_response_cycles": 2134,
+      "math_cycle_percent": 95.9
+    },
+    {
+      "family": "SOFTMAX",
+      "variant": "plain",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 2,
+      "elements": 2,
+      "cycles": 854,
+      "cycles_per_element": 427.0,
+      "cycles_per_row": 854.0,
+      "math_request_response_cycles": 808,
+      "math_cycle_percent": 94.6
+    },
+    {
+      "family": "SOFTMAX",
+      "variant": "causal",
+      "dtype": "INT8",
+      "rows": 2,
+      "length": 3,
+      "elements": 6,
+      "cycles": 1376,
+      "cycles_per_element": 229.333,
+      "cycles_per_row": 688.0,
+      "math_request_response_cycles": 1277,
+      "math_cycle_percent": 92.8
+    },
+    {
+      "family": "SOFTMAX",
+      "variant": "quantized",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 4,
+      "elements": 4,
+      "cycles": 1607,
+      "cycles_per_element": 401.75,
+      "cycles_per_row": 1607.0,
+      "math_request_response_cycles": 1486,
+      "math_cycle_percent": 92.5
+    },
+    {
+      "family": "NORM",
+      "variant": "layernorm",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 2,
+      "elements": 2,
+      "cycles": 911,
+      "cycles_per_element": 455.5,
+      "cycles_per_row": 911.0,
+      "math_request_response_cycles": 859,
+      "math_cycle_percent": 94.3
+    },
+    {
+      "family": "NORM",
+      "variant": "quantized_layernorm",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 2,
+      "elements": 2,
+      "cycles": 944,
+      "cycles_per_element": 472.0,
+      "cycles_per_row": 944.0,
+      "math_request_response_cycles": 859,
+      "math_cycle_percent": 91.0
+    },
+    {
+      "family": "STAT",
+      "variant": "sum",
+      "dtype": "INT8",
+      "rows": 2,
+      "length": 3,
+      "elements": 6,
+      "cycles": 38,
+      "cycles_per_element": 6.333,
+      "cycles_per_row": 19.0,
+      "math_request_response_cycles": 0
+    },
+    {
+      "family": "ADD_RESCALE",
+      "variant": "legacy_fp",
+      "dtype": "INT8",
+      "rows": 1,
+      "length": 2,
+      "elements": 2,
+      "cycles": 373,
+      "cycles_per_element": 186.5
+    },
+    {
+      "family": "ADD_RESCALE",
+      "variant": "quantized",
+      "dtype": "INT8",
+      "rows": 2,
+      "length": 4,
+      "elements": 8,
+      "cycles": 175,
+      "cycles_per_element": 21.875,
+      "memory_state_cycles": 66,
+      "quantized_arithmetic_state_cycles": 80,
+      "loop_state_cycles": 26
+    },
+    {
+      "family": "MUL_RESCALE",
+      "variant": "quantized",
+      "dtype": "INT8",
+      "rows": 2,
+      "length": 4,
+      "elements": 8,
+      "cycles": 132,
+      "cycles_per_element": 16.5,
+      "memory_state_cycles": 66,
+      "quantized_arithmetic_state_cycles": 37,
+      "loop_state_cycles": 26
+    },
+    {
+      "family": "REQUANTIZE",
+      "variant": "Q31_shift_sweep",
+      "source_dtype": "INT32",
+      "destination_dtype": "INT8_or_INT16",
+      "rows": 1,
+      "length": 8,
+      "elements": 8,
+      "cycle_range": [118, 120],
+      "cycles_per_element_range": [14.75, 15.0],
+      "memory_state_cycles": 60,
+      "quantized_arithmetic_state_cycle_range": [30, 32],
+      "loop_state_cycles": 25
+    }
+  ],
+  "measured_math_latency_cycles": {
+    "interpretation": "normal finite values only; special-value and clipping fast exits can be 3 cycles",
+    "exp": [143, 183],
+    "reciprocal": [118, 161],
+    "sigmoid": [204, 320],
+    "tanh_branch_dependent": [32, 326],
+    "gelu": [400, 411],
+    "silu": [220, 332],
+    "rsqrt": [134, 178]
+  },
+  "current_qwen_measured_partition": {
+    "classification": "measured_current_deployment",
+    "source": "/media/proj_tmp/Transformer_NPU/.work/qwen_host_optimization/prefill_384.json",
+    "source_sha256": "80caf1964cec01d8b44926ac30a6ea3293c163eaaf56967dacb74c0224a2cb0c",
+    "shape_mkn": [32, 1024, 384],
+    "total_commands": 51,
+    "direct_matrix_commands": 48,
+    "dma_commands": 3,
+    "complex_commands": 0,
+    "complex_command_share": 0.0,
+    "total_cycles": 378276,
+    "matrix_busy_cycles": 25920,
+    "dma_busy_cycles": 350357,
+    "complex_rtl_cycles": 0,
+    "complex_rtl_cycle_share": 0.0,
+    "host_partition": [
+      "RMSNorm",
+      "RoPE",
+      "causal attention and Softmax",
+      "residual add",
+      "SwiGLU elementwise"
+    ],
+    "partition_source": "compiler/examples/qwen3_int8/README.md",
+    "partition_source_sha256": "0383f66deacbaf8f726babb2fabb2a6691ed7db808d33572417ab232b1c6e383",
+    "warning": "Host-side work is not included in RTL engine cycle counters."
+  },
+  "future_qwen_semantic_projection": {
+    "classification": "inferred_future_workload_not_emitted_commands_and_not_measured_rtl_cycles",
+    "model": {
+      "layers": 28,
+      "hidden_width": 1024,
+      "intermediate_width": 3072,
+      "query_heads": 16,
+      "kv_heads": 8,
+      "head_dimension": 128,
+      "prefill_length": 32
+    },
+    "assumption": "one descriptor can span each logical tensor after segmented reduction and apply semantics are added",
+    "logical_calls": {
+      "norm": 113,
+      "residual_add": 56,
+      "causal_softmax": 28,
+      "silu_act": 28,
+      "gate_mul": 28,
+      "total": 253
+    },
+    "element_visits": {
+      "norm": 4620288,
+      "norm_share_percent": 37.88,
+      "residual_add": 1835008,
+      "residual_add_share_percent": 15.05,
+      "silu_act": 2752512,
+      "silu_act_share_percent": 22.57,
+      "gate_mul": 2752512,
+      "gate_mul_share_percent": 22.57,
+      "causal_softmax": 236544,
+      "causal_softmax_share_percent": 1.94,
+      "total": 12196864
+    },
+    "current_encoding_limit": "The 256-element descriptor limit cannot directly encode width-1024 NORM or width-3072 ACT/MUL; segmented reduction/finalize/apply semantics are required."
+  },
+  "architecture_recommendation": {
+    "quantized_elementwise": "Move QADD, QMUL and REQUANTIZE to the unified 64-bit streaming compute path. Target 8 INT8, 4 INT16, or 2 INT32-source lanes per cycle. Reuse a Matrix PE subset for MUL and retain two DSP-capable Q31 requant lanes.",
+    "stat": "Use a balanced 8/4/2-lane reduction tree for INT8/INT16/INT32 and a row accumulator. Persist {count,sum,sumsq,max} partial records for segmented reductions and apply causal masking before max and exponential-sum reduction.",
+    "activation": "Implement quantized SiLU first as a LUT or piecewise-polynomial pipeline with initiation interval one; screen 1, 2 and 4 lanes independently.",
+    "norm": "Use wide integer sum/sumsq, one reciprocal square root per row, then a wide affine/output pass.",
+    "softmax": "Use max, exp-plus-sum, and normalize/write phases with one or two pipelined EXP lanes as the principal area knob.",
+    "controller": "Capture a compact validated task context, move qparams to a small RAM/register file, and decouple word reads, compute and writes with shallow parameterized FIFOs. Keep bank issue in the compute/L1 fabric rather than the scheduler.",
+    "rejected_direction": "Do not replicate the complete 2856-LUT sequential FP math state machine."
+  },
+  "decision": "proceed_to_isolated_1_2_4_lane_fixed_point_silu_or_stat_reduction_screening"
+}

@@ -47,6 +47,16 @@
 
 上表中 2026-09-05 的 Direct PE 和 Direct Array INT4 回归沿用了当时“每个 INT4 占一个符号扩展字节”的实现，只能证明对应提交没有破坏当时语义，不能证明当前要求的 packed INT4 或 819.2 GOPS 峰值。恢复后的规范为低半字节保存偶数下标、高半字节保存奇数下标；奇数元素个数只在最后一个字节补齐未用半字节，不增加半字节起始地址字段。
 
+### Complex 吞吐与 Qwen 调用占比审计（2026-09-06）
+
+本轮只增加周期观测测试与结构化记录，没有修改生产 RTL。测试使用无额外背压的单拍 L1 模型，从任务接受计数到完成有效，因此结果是当前 Complex 引擎自身的微例下界，不是全系统延迟预测。完整 Complex 功能检查和 87 笔独立数学参考检查均通过。INT8 Sigmoid ACT 为 425.0 cycles/element，Tanh ACT 为 382.3 cycles/element，量化 Sigmoid ACT 为 445.2 cycles/element；INT8 Softmax 为 427.0 cycles/element，2×3 因果 Softmax 为 229.3 cycles/element、688 cycles/row，量化 Softmax 为 401.8 cycles/element；NORM 与量化 NORM 分别为 455.5 和 472.0 cycles/element。这些用例有 91.0%～97.2% 的周期停留在数学请求/响应状态。独立数学单元对正常有限值的延迟范围为：EXP 143～183、倒数 118～161、Sigmoid 204～320、Tanh 32～326、GELU 400～411、SiLU 220～332、RSQRT 134～178 cycles；特殊值或钳位快速返回的 3 cycles 不代表持续吞吐。
+
+整数路径也受标量状态机限制：STAT SUM 为 6.33 cycles/element，量化 ADD、MUL、REQUANT 分别为 21.875、16.5 和 14.75～15.0 cycles/element。当前已接受的 Complex OOC 为 8,774 LUT、5,508 FF、0 BRAM、6 DSP、WNS +0.356 ns；其中 controller 归属 5,553 LUT/3,930 FF/4 DSP，占全引擎 LUT 的 63.29%，`math_seq` 为 2,856 LUT/1,206 FF/2 DSP，占 32.55%。最差路径仍是 18 级 controller 状态到统计平方寄存器的数据路径。直接复制整套 `math_seq` 会按份增加约 2,856 LUT，而且不能消除当前 controller 关键路径，因此不作为并行化方案。
+
+必须区分当前实测调用与未来卸载规划。当前 Qwen 部署包只生成 Matrix 命令；现有 Prefill 32×1024×384 记录共 51 条命令，其中 48 条 Direct Matrix、3 条 DMA，Complex 为 **0 条、0% 调用占比和 0 RTL cycles**。RMSNorm、RoPE、因果 Attention/Softmax、残差和 SwiGLU 仍由 Host C++ 执行，其耗时没有进入 RTL 引擎周期计数。若未来增加分段归约/完成/应用语义，并假设一个描述符覆盖一个逻辑张量，则 28 层单次 forward 可投影为 253 个 Complex 等价调用：113 个 NORM、56 个残差 ADD，以及各 28 个因果 Softmax、SiLU 和 gate MUL。Prefill 长度 32 时对应 12,196,864 次 element visit，NORM、ADD、SiLU、MUL、Softmax 分别占 37.88%、15.05%、22.57%、22.57%、1.94%。该组数字是未来语义工作量投影，**不是当前已经发出的命令或实测 RTL 周期**；现有单条 256 元素上限不能直接表示宽度 1,024 的 NORM 和宽度 3,072 的 ACT/MUL。
+
+下一步按操作族拆分：量化 ADD/MUL/REQUANT 迁入统一 64-bit 流式 compute 通路，目标 INT8/INT16 分别为 8/4 lanes、INT32 输入 requant 为 2 lanes，MUL 复用 Matrix PE 子集；STAT 使用 8/4/2-lane 平衡归约树和行累加器，跨段保存 `{count,sum,sumsq,max}` 并显式 finalize，因果 mask 在 max 与指数和归约前生效；Qwen 首先筛选 II=1 的定点或分段 LUT SiLU，分别综合 1/2/4 lane；NORM 使用宽整数 sum/sumsq、每行一次 RSQRT 和宽仿射应用；Softmax 采用 max、exp+sum、normalize/write 三阶段，以 1～2 条 EXP 流水作为面积调节项。controller 只保存校验后的紧凑上下文，qparams 放入独立小 RAM/寄存器文件，读、算、写用浅 FIFO 解耦，bank 级发射留在 compute/L1 层而不放入 Scheduler。完整周期、状态占用、面积层次、来源哈希及当前/未来分类见 `docs/performance/npu_complex_throughput_audit_20260906.json`。
+
 ## 功能恢复与微架构筛选
 
 | 日期 | 提交/快照 | 综合范围 | LUT | FF | CARRY4 | WNS/ns | 结论 |
