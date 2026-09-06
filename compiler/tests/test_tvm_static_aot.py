@@ -86,6 +86,36 @@ def _bias_bytes() -> bytes:
 
 
 class TvmStaticAotTests(unittest.TestCase):
+    def test_int4_plan_uses_byte_aligned_rows(self) -> None:
+        document = {
+            "format_version": 1,
+            "model_name": "int4_copy",
+            "entry_symbol": "int4_copy_run",
+            "tensors": [
+                {
+                    "id": "input",
+                    "shape": [2, 3],
+                    "dtype": "int4",
+                    "storage": "input",
+                    "index": 0,
+                },
+                {
+                    "id": "output",
+                    "shape": [2, 3],
+                    "dtype": "int4",
+                    "storage": "output",
+                    "index": 0,
+                },
+            ],
+            "steps": [{"kind": "copy", "inputs": ["input"], "outputs": ["output"]}],
+        }
+        plan = tvm_static_aot_compiler.validate_static_plan(document)
+        self.assertEqual(plan.inputs[0].byte_count, 4)
+        source = tvm_static_aot_compiler.build_static_aot_source(
+            "int4_copy", plan
+        ).decode("ascii")
+        self.assertIn("memcpy(outputs[0u].data, inputs[0u].data, 4u)", source)
+
     def test_plan_validation_and_source(self) -> None:
         document = {
             "format_version": 1,

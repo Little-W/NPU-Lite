@@ -1,0 +1,37 @@
+{
+  "constant_data_hex_byte_order": "little",
+  "entry_symbol": "tvm_static_model_run",
+  "excluded_target_components": [
+    "Relax VM",
+    "libtvm_runtime",
+    "tvm-ffi",
+    "Python",
+    "model compiler"
+  ],
+  "execution_mode": "fixed_shape_straight_line_c",
+  "files": {
+    "tvm_static_model.static_plan.json": {
+      "bytes": 770,
+      "sha256": "51f0113a3027b480244f1891fd94028796307364872c2b432333882eb376bd61"
+    },
+    "tvm_static_model_static_aot.c": {
+      "bytes": 2015,
+      "sha256": "2783745440fe1a0e46b718316bdde28a691c5d13067181d158942be3910ce6d4"
+    },
+    "tvm_static_model_static_aot.h": {
+      "bytes": 746,
+      "sha256": "c86df15133b136bcfdfcc59c5ee35e76002b3737e1aa8649d743b21208825061"
+    }
+  },
+  "format_version": 1,
+  "input_count": 1,
+  "model_name": "tvm_static_model",
+  "output_count": 1,
+  "target_runtime": [
+    "C runtime",
+    "NPU driver and npu_tvm_runtime",
+    "platform MMIO, DMA memory, and cache callbacks"
+  ],
+  "workspace_alignment": 64,
+  "workspace_bytes": 0
+}

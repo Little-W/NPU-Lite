@@ -1,0 +1,45 @@
+{
+  "entry_symbol": "tvm_static_model_run",
+  "format_version": 1,
+  "model_name": "tvm_static_model",
+  "steps": [
+    {
+      "inputs": [
+        "input"
+      ],
+      "kind": "npu",
+      "outputs": [
+        "projected"
+      ],
+      "symbol": "tvm_soc_int4_matmul_6b8e054a1d77_entry"
+    }
+  ],
+  "tensors": [
+    {
+      "bytes": 128,
+      "dtype": "int4",
+      "id": "input",
+      "index": 0,
+      "name": "input",
+      "shape": [
+        16,
+        16
+      ],
+      "storage": "input"
+    },
+    {
+      "bytes": 1024,
+      "dtype": "int32",
+      "id": "projected",
+      "index": 0,
+      "name": "projected",
+      "shape": [
+        16,
+        16
+      ],
+      "storage": "output"
+    }
+  ],
+  "workspace_alignment": 64,
+  "workspace_bytes": 0
+}

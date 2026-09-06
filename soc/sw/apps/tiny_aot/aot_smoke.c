@@ -1,0 +1,182 @@
+#include "npu_soc.h"
+#include "npu_soc_platform.h"
+#include "tvm_static_model_static_aot.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define UART0_BASE_ADDR ((uintptr_t)UINT64_C(0x84004000))
+#define UART_THR_OFFSET 0u
+#define UART_DLL_OFFSET 0u
+#define UART_DLM_OFFSET 4u
+#define UART_LCR_OFFSET 12u
+#define UART_LSR_OFFSET 20u
+#define NPU_DMA_ARENA_BYTES (32u * 1024u)
+
+extern unsigned char __npu_dma_start[];
+extern unsigned char __npu_dma_end[];
+
+static uint8_t npu_dma_arena[NPU_DMA_ARENA_BYTES]
+    __attribute__((section(".npu_dma.runtime"), aligned(256)));
+static uint8_t model_input[16][8];
+static int32_t model_output[16][16];
+
+void *memset(void *destination, int value, size_t bytes)
+{
+    uint8_t *output = (uint8_t *)destination;
+    size_t index;
+
+    for (index = 0u; index < bytes; index++) {
+        output[index] = (uint8_t)value;
+    }
+    return destination;
+}
+
+void *memcpy(void *destination, const void *source, size_t bytes)
+{
+    uint8_t *output = (uint8_t *)destination;
+    const uint8_t *input = (const uint8_t *)source;
+    size_t index;
+
+    for (index = 0u; index < bytes; index++) {
+        output[index] = input[index];
+    }
+    return destination;
+}
+
+static volatile uint32_t *uart_reg(uint32_t offset)
+{
+    return (volatile uint32_t *)(UART0_BASE_ADDR + offset);
+}
+
+static void uart_init(void)
+{
+    *uart_reg(UART_LCR_OFFSET) = UINT32_C(0x80);
+    *uart_reg(UART_DLM_OFFSET) = 0u;
+    *uart_reg(UART_DLL_OFFSET) = 7u;
+    *uart_reg(8u) = UINT32_C(0xc6);
+    *uart_reg(UART_LCR_OFFSET) = UINT32_C(0x03);
+}
+
+static void uart_putc(char character)
+{
+    while ((*uart_reg(UART_LSR_OFFSET) & UINT32_C(0x20)) == 0u) {
+        __asm__ volatile ("nop");
+    }
+    *uart_reg(UART_THR_OFFSET) = (uint8_t)character;
+}
+
+static void uart_puts(const char *message)
+{
+    while (*message != '\0') {
+        uart_putc(*message++);
+    }
+}
+
+static void uart_hex_nibble(unsigned int value)
+{
+    uart_putc((char)(value < 10u ? '0' + value : 'A' + value - 10u));
+}
+
+static void fail(unsigned int code)
+{
+    uart_puts("SOC_NPU_SMOKE_FAIL:");
+    uart_hex_nibble((code >> 4u) & 15u);
+    uart_hex_nibble(code & 15u);
+    uart_putc('\n');
+    for (;;) {
+        __asm__ volatile ("wfi");
+    }
+}
+
+void npu_smoke_trap(uint64_t cause, uint64_t pc)
+{
+    (void)pc;
+    uart_puts("SOC_NPU_SMOKE_FAIL:TRAP:");
+    uart_hex_nibble((unsigned int)(cause >> 4u) & 15u);
+    uart_hex_nibble((unsigned int)cause & 15u);
+    uart_putc('\n');
+    for (;;) {
+        __asm__ volatile ("wfi");
+    }
+}
+
+static int8_t model_weight(unsigned int inner, unsigned int column)
+{
+    return (int8_t)((int)((inner * 5u + column * 3u) % 15u) - 7);
+}
+
+static int8_t model_input_value(unsigned int row, unsigned int inner)
+{
+    uint8_t packed = model_input[row][inner / 2u];
+    uint8_t nibble = (uint8_t)((packed >> (4u * (inner & 1u))) & 0x0fu);
+
+    return (int8_t)((nibble & 8u) != 0u ? nibble | 0xf0u : nibble);
+}
+
+int main(void)
+{
+    npu_soc_platform_t platform;
+    npu_driver_t driver;
+    npu_static_aot_tensor_t inputs[TVM_STATIC_MODEL_INPUT_COUNT];
+    npu_static_aot_tensor_t outputs[TVM_STATIC_MODEL_OUTPUT_COUNT];
+    unsigned int row;
+    unsigned int column;
+    unsigned int inner;
+    int32_t status;
+
+    uart_init();
+    uart_puts("SOC_NPU_AOT_BOOT\n");
+    if ((uintptr_t)__npu_dma_start != (uintptr_t)npu_dma_arena ||
+        (uintptr_t)__npu_dma_end - (uintptr_t)__npu_dma_start !=
+            NPU_DMA_ARENA_BYTES ||
+        ((uintptr_t)npu_dma_arena & 255u) != 0u) {
+        fail(0x01u);
+    }
+    for (row = 0u; row < 16u; row++) {
+        for (inner = 0u; inner < 16u; inner++) {
+            int8_t value =
+                (int8_t)((int)((row + inner) % 15u) - 7);
+            model_input[row][inner / 2u] |=
+                (uint8_t)(value & 0x0f) << (4u * (inner & 1u));
+        }
+    }
+    memset(model_output, 0xa5, sizeof(model_output));
+
+    npu_soc_platform_init(&platform, &driver, UINT32_C(1000000));
+    if (npu_soc_tvm_runtime_register(
+            &platform, &driver, npu_dma_arena,
+            sizeof(npu_dma_arena)) != NPU_DRV_OK) {
+        fail(0x02u);
+    }
+    inputs[0].data = model_input;
+    inputs[0].bytes = sizeof(model_input);
+    outputs[0].data = model_output;
+    outputs[0].bytes = sizeof(model_output);
+    status = tvm_static_model_run(
+        inputs, TVM_STATIC_MODEL_INPUT_COUNT,
+        outputs, TVM_STATIC_MODEL_OUTPUT_COUNT,
+        (void *)0, 0u);
+    npu_soc_tvm_runtime_unregister(&platform);
+    if (status != 0) {
+        fail(0x10u + ((unsigned int)(-status) & 15u));
+    }
+
+    for (row = 0u; row < 16u; row++) {
+        for (column = 0u; column < 16u; column++) {
+            int32_t expected = 0;
+            for (inner = 0u; inner < 16u; inner++) {
+                expected += (int32_t)model_input_value(row, inner) *
+                            (int32_t)model_weight(inner, column);
+            }
+            if (model_output[row][column] != expected) {
+                fail(0x30u);
+            }
+        }
+    }
+    uart_puts("SOC_NPU_AOT_PASS\n");
+    uart_puts("SOC_NPU_SMOKE_PASS\n");
+    for (;;) {
+        __asm__ volatile ("wfi");
+    }
+}

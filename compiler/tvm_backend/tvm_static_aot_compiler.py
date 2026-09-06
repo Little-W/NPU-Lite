@@ -35,6 +35,7 @@ if str(_TRADITIONAL) not in sys.path:
 
 import model_artifacts
 import npu_assembler
+import npu_model_compiler
 import tvm_relax_backend
 
 
