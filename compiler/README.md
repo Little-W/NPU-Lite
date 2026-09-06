@@ -517,7 +517,7 @@ CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重�
 
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
 
-当前 Direct Array 的 C 结果采用 16×16 tile-major panel 布局，不能直接伪装成 Complex 所需的普通行主序张量。因此上述零 DDR 流水组合先覆盖普通 Matrix 路径；Direct Matrix→Complex 需要硬件 panel-to-linear 流式出口或 Complex 的 panel 输入模式，编译器不会通过错误解释布局来换取表面上的并行。
+Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器现在只对布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒一条 256 元素 Complex 指令，后一 Matrix tile 可与前一 Complex tile 同时运行，最终由 Runtime 一次还原为行主序输出。归约、RoPE、转置以及作为下一次 Matrix A 输入的结果仍需明确的 panel-to-linear/Direct-A 转换，编译器不会错误解释这些布局。32×32×16 INT8 Direct MatMul→SiLU 回归的输出与普通 Matrix 路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期。
 
 这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。`SYSTEM_MEMORY_BYTES` 的默认值给出输入、权重、工作区、输出和 KV 存储区合计需要的最少系统内存字节数，CModel runner 可以按编译结果分配系统内存；C 工程也可以在 memory config header 中把它改为更大的物理内存窗口容量。
 

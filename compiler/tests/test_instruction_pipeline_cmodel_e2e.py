@@ -70,6 +70,51 @@ def _matrix_silu_description(rows: int) -> dict:
     }
 
 
+def _direct_matrix_silu_description(
+    rows: int,
+    inner: int = 32,
+    columns: int = 16,
+) -> dict:
+    return {
+        "schema_version": 1,
+        "model": {"name": f"direct_matrix_silu_pipeline_{rows}"},
+        "inputs": [
+            {"name": "x", "shape": [rows, inner], "dtype": "int8"}
+        ],
+        "constants": [
+            {
+                "name": "weight",
+                "shape": [inner, columns],
+                "dtype": "int8",
+                "data": [
+                    ((index * 5) % 7) - 3
+                    for index in range(inner * columns)
+                ],
+            }
+        ],
+        "operators": [
+            {
+                "name": "projection",
+                "type": "MatMul",
+                "inputs": ["x", "weight"],
+                "outputs": ["hidden"],
+                "attributes": {"output_dtype": "int32"},
+            },
+            {
+                "name": "activation",
+                "type": "SiLU",
+                "inputs": ["hidden"],
+                "outputs": ["y"],
+                "attributes": {
+                    "input_scale": 0.0078125,
+                    "output_scale": 0.015625,
+                },
+            },
+        ],
+        "outputs": ["y"],
+    }
+
+
 class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
     def test_next_weight_prefetch_overlaps_matrix_execution(self) -> None:
         rows = 64
@@ -223,6 +268,110 @@ class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
             "MATRIX_COMPLEX_PIPELINE "
             f"matrix_mac_cycles={matrix_cycles} "
             f"overlap_cycles={overlap_cycles}"
+        )
+
+    def test_direct_matrix_panel_streams_into_complex(self) -> None:
+        rows = 32
+        inner = 32
+        description = _direct_matrix_silu_description(rows)
+        direct = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=True),
+        )
+        reference = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=False),
+        )
+        source = ((np.arange(rows * inner) * 3) % 9 - 4).astype(np.int8)
+        source = source.reshape(rows, inner)
+
+        direct_operations = [
+            operation
+            for operation in direct.runtime["operations"]
+            if operation["engine"] in ("matrix", "complex")
+        ]
+        self.assertEqual(
+            [operation["engine"] for operation in direct_operations],
+            ["matrix", "complex", "matrix", "complex"],
+        )
+        self.assertEqual(len(direct.runtime["direct_panels"]), 1)
+        self.assertEqual(
+            {
+                operation.get("planning", {}).get("pipeline_storage")
+                for operation in direct_operations
+                if operation["engine"] == "complex"
+            },
+            {"direct_panel_c_in_place"},
+        )
+
+        with CModelRuntime() as runtime:
+            counters_before = runtime.counters()
+            direct_output = runtime.invoke_many(
+                direct,
+                direct.constant_image,
+                [source],
+            )[0]
+            counters_after = runtime.counters()
+            reference_output = runtime.invoke_many(
+                reference,
+                reference.constant_image,
+                [source],
+            )[0]
+
+        np.testing.assert_array_equal(direct_output, reference_output)
+        overlap_cycles = (
+            counters_after["matrix_complex_overlap_cycles"]
+            - counters_before["matrix_complex_overlap_cycles"]
+        )
+        self.assertGreater(
+            overlap_cycles,
+            0,
+            "the second Direct Matrix tile must overlap the first packed-panel Complex tile",
+        )
+        print(f"DIRECT_MATRIX_COMPLEX_PIPELINE overlap_cycles={overlap_cycles}")
+
+    def test_direct_matrix_panel_tail_activation_matches_linear_layout(self) -> None:
+        rows = 17
+        inner = 19
+        columns = 19
+        description = _direct_matrix_silu_description(rows, inner, columns)
+        direct = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=True),
+        )
+        reference = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=False),
+        )
+        source = ((np.arange(rows * inner) * 3) % 9 - 4).astype(np.int8)
+        source = source.reshape(rows, inner)
+
+        with CModelRuntime() as runtime:
+            direct_output = runtime.invoke_many(
+                direct,
+                direct.constant_image,
+                [source],
+            )[0]
+            reference_output = runtime.invoke_many(
+                reference,
+                reference.constant_image,
+                [source],
+            )[0]
+
+        np.testing.assert_array_equal(direct_output, reference_output)
+        panel_operations = [
+            operation
+            for operation in direct.runtime["operations"]
+            if operation["engine"] == "complex"
+        ]
+        self.assertEqual(len(panel_operations), 4)
+        self.assertEqual(
+            [operation["planning"]["logical_m"] for operation in panel_operations],
+            [16, 1, 16, 1],
+        )
+        self.assertEqual(
+            [operation["planning"]["logical_n"] for operation in panel_operations],
+            [16, 16, 3, 3],
         )
 
 

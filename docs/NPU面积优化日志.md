@@ -433,3 +433,9 @@ RV64 裸机 Qwen 程序加入通用静态 Complex 模板解析器，并把完整
 部署导出器新增 K-group-major Direct B Panel 格式，Tensor kind 6/7 对应 Direct INT8/INT4。权重按量化 K-group 和 16 列块组织，因此任一 Direct Matrix 模板所需的权重均为模型包中的连续字节区间。C++ CModel Runtime 和 RV64 裸机 Runtime 直接拷贝该区间，旧 kind 2/4 Scalar tile 包继续走兼容转换路径。小型 INT4/INT8 用例覆盖 K 尾块、列尾块、CPU 参考和 CModel 执行，结果一致。
 
 在同一个 822,304,448-byte Qwen3-0.6B 包和同一裸机模板 smoke 上，旧布局为 3,528,175 个 SoC 周期、63,179 次 DDR 读；新布局为 2,790,481 个 SoC 周期、27,851 次 DDR 读，周期减少 737,694（20.91%），端到端加速 1.264 倍。两次运行均完成 61 条命令、7 个 DMA、24 个 Matrix 和 8 个 Complex 任务。新包 SHA256 为 `edf4fe0e02bb379e668ff93f1981e0aaf6cbeac7f206516d4dcb04ed48138f41`。该修改减少软件准备开销，不改变 NPU RTL 面积和时序。
+
+### 2026-09-07：Direct C Panel 原地 Matrix→Complex 流水
+
+编译器不再把所有 Direct Matrix 中间结果一律退回 Host。对于 `SiLU/GELU/Sigmoid/Tanh` 这四类元素排列无关的单输入后缀，Direct C 的 16×16 tile 虽为列对交织顺序，但逐元素函数在该顺序上计算后再还原，数学结果与先还原行主序再计算完全相同。编译器因此让 Complex 直接在每个 1,024-byte、256 个 INT32 元素的 C panel 上原地执行，并把最终 panel 绑定到后处理算子的真实模型输出。归约、RoPE、转置和下一层 Direct A 输入没有采用这一规则，避免把 tile-major 数据错误解释为行主序。
+
+依赖分析按每个 C tile 的精确字节范围建立 RAW/WAW Event。32×32×16 INT8 Direct MatMul→SiLU 的准入顺序为 `Matrix(tile0)、Complex(tile0)、Matrix(tile1)、Complex(tile1)`；后一 Matrix tile 与前一 Complex tile 实际并行 26 拍。CModel 输出与关闭 Direct 后的普通 Matrix→SiLU 路径逐元素一致；17×19×19 的 M/N 尾块也逐元素一致，证明补零 panel 不会污染逻辑输出。四项流水 CModel 门禁通过，原有模型编译和 TVM backend 共 99 项测试通过。本项属于编译器功能与吞吐调度优化，未修改 RTL，也未执行面积或 100 MHz 时序综合。

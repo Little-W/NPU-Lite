@@ -205,6 +205,9 @@ class DirectGemmPlan:
     n: int
     k: int
     dtype: str
+    matrix_destination_name: str
+    post_op_name: str | None = None
+    post_op_type: str | None = None
 
 
 @dataclass
@@ -1433,9 +1436,10 @@ def direct_gemm_plans(
     """Select static NPU partitions that can use packed Direct Array I/O.
 
     A Direct Array task consumes its A panel before command submission and
-    restores its C panel after task completion.  Restricting the first path to
-    model inputs and final model outputs keeps those CPU-side conversions
-    ordered with respect to TVM's surrounding AOT code.
+    restores its C panel after task completion.  A layout-invariant unary
+    activation may consume the packed C panel in place before the final
+    restore.  This keeps Matrix-to-Complex traffic in L1 and lets successive
+    Matrix tiles overlap the preceding Complex tile.
     """
 
     if not target.direct_array_enable:
@@ -1448,7 +1452,38 @@ def direct_gemm_plans(
             continue
         source = tensors[operator.inputs[0]]
         weight = tensors[operator.inputs[1]]
-        destination = tensors[operator.outputs[0]]
+        matrix_destination = tensors[operator.outputs[0]]
+        destination = matrix_destination
+        post_op: OperatorInfo | None = None
+        if (
+            matrix_destination.kind == "intermediate"
+            and len(matrix_destination.consumers) == 1
+        ):
+            consumer_name = matrix_destination.consumers[0]
+            candidate = next(
+                (
+                    item
+                    for item in operators
+                    if item.name == consumer_name
+                ),
+                None,
+            )
+            if (
+                candidate is not None
+                and candidate.op_type.lower()
+                in ("gelu", "sigmoid", "tanh", "silu")
+                and candidate.inputs == (matrix_destination.name,)
+                and len(candidate.outputs) == 1
+            ):
+                candidate_destination = tensors[candidate.outputs[0]]
+                if (
+                    candidate_destination.kind == "output"
+                    and not candidate_destination.consumers
+                    and candidate_destination.dtype
+                    == matrix_destination.dtype
+                ):
+                    post_op = candidate
+                    destination = candidate_destination
         if (
             source.kind != "input"
             or weight.kind != "constant"
@@ -1458,8 +1493,17 @@ def direct_gemm_plans(
             or len(weight.shape) != 2
             or source.dtype not in ("int4", "int8", "int16")
             or weight.dtype != source.dtype
+            or matrix_destination.dtype != "int32"
             or destination.dtype != "int32"
             or destination.consumers
+            or (
+                matrix_destination is not destination
+                and post_op is None
+            )
+            or (
+                matrix_destination is destination
+                and matrix_destination.consumers
+            )
         ):
             continue
         m, k = source.shape
@@ -1493,6 +1537,9 @@ def direct_gemm_plans(
             n=n,
             k=k,
             dtype=source.dtype,
+            matrix_destination_name=matrix_destination.name,
+            post_op_name=None if post_op is None else post_op.name,
+            post_op_type=None if post_op is None else post_op.op_type.lower(),
         )
     return plans
 
@@ -2475,6 +2522,144 @@ def make_direct_matrix_tasks(
             write_spans=((destination.name, c_offset, 1024),),
             high_level_node=plan.operator_name,
         ))
+    return tasks
+
+
+def make_direct_pointwise_tasks(
+    plan: DirectGemmPlan,
+    operator: OperatorInfo,
+    tensors: Mapping[str, TensorInfo],
+) -> list[VirtualTask]:
+    """Run a layout-invariant Complex activation on packed Direct C tiles."""
+
+    if plan.post_op_name != operator.name or plan.post_op_type is None:
+        raise fail(
+            "lowering",
+            f"Direct post operation {operator.name!r} does not match its plan",
+        )
+    kind = plan.post_op_type
+    if kind not in ("gelu", "sigmoid", "tanh", "silu"):
+        raise fail(
+            f"operator {operator.name}",
+            f"{operator.op_type} is not layout-invariant on a Direct C panel",
+        )
+    panel = tensors[plan.packed_c_name]
+    quant_params_name = operator.attributes.get("quant_params")
+    quant_params: TensorInfo | None = None
+    if quant_params_name is not None:
+        if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
+            raise fail(
+                f"operator {operator.name}.quant_params",
+                "must name a fixed 16-element INT32 constant",
+            )
+        quant_params = tensors[quant_params_name]
+        if (
+            quant_params.kind != "constant"
+            or quant_params.dtype != "int32"
+            or quant_params.shape != (16,)
+        ):
+            raise fail(
+                f"operator {operator.name}.quant_params",
+                "must be a 16-element INT32 constant",
+            )
+
+    row_tiles = (plan.m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
+    column_tiles = (plan.n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
+    tile_count = row_tiles * column_tiles
+    tasks: list[VirtualTask] = []
+    for row_tile in range(row_tiles):
+        for column_tile in range(column_tiles):
+            tile_index = row_tile * column_tiles + column_tile
+            tile_offset = tile_index * 1024
+            panel_ref = _direct_subregion_reference(panel, tile_offset, 1024)
+            common: dict[str, Any] = {
+                "src0": panel_ref,
+                "dst": dict(panel_ref),
+                "round_mode": "nearest_even",
+                "saturate_enable": True,
+                "scale_mode": "per_tensor",
+                "internal_fp32_enable": True,
+            }
+            reads = [panel.name]
+            if quant_params is not None:
+                common["quant_params"] = quant_params.name
+                common["scale_mode"] = "none"
+                reads.append(quant_params.name)
+            name = (
+                operator.name
+                if tile_count == 1
+                else (
+                    f"{operator.name}_m{row_tile * DIRECT_PANEL_TILE}"
+                    f"_n{column_tile * DIRECT_PANEL_TILE}"
+                )
+            )
+            tasks.append(VirtualTask(
+                name=name,
+                engine="complex",
+                opcode="ACT",
+                reads=tuple(reads),
+                writes=(panel.name,),
+                descriptor={
+                    "common": common,
+                    "complex": {
+                        "rows": 1,
+                        "length": 256,
+                        "valid_length": 256,
+                        "function": kind,
+                        "src0_row_stride_bytes": 1024,
+                        "src1_row_stride_bytes": 0,
+                        "src2_row_stride_bytes": 0,
+                        "dst_row_stride_bytes": 1024,
+                        "src0_scale": parse_float(
+                            0.0 if quant_params is not None else
+                            operator.attributes.get("input_scale", 1.0),
+                            f"operator {operator.name}.input_scale",
+                        ),
+                        "src1_scale": 0.0,
+                        "src2_scale": 0.0,
+                        "dst_scale": parse_float(
+                            0.0 if quant_params is not None else
+                            operator.attributes.get("output_scale", 1.0),
+                            f"operator {operator.name}.output_scale",
+                        ),
+                        "epsilon": 0.0,
+                        "input_clip_min": (
+                            0.0 if quant_params is not None else parse_float(
+                                operator.attributes.get("clip_min", -16.0),
+                                f"operator {operator.name}.clip_min",
+                            )
+                        ),
+                        "input_clip_max": (
+                            0.0 if quant_params is not None else parse_float(
+                                operator.attributes.get("clip_max", 16.0),
+                                f"operator {operator.name}.clip_max",
+                            )
+                        ),
+                        "scratch_request_elems": 0,
+                    },
+                },
+                planning={
+                    "pipeline_storage": "direct_panel_c_in_place",
+                    "pipeline_producer_engine": "matrix",
+                    "pipeline_consumer_engine": "complex",
+                    "pipeline_tile_elements": 256,
+                    "tile_origin": [
+                        row_tile * DIRECT_PANEL_TILE,
+                        column_tile * DIRECT_PANEL_TILE,
+                    ],
+                    "logical_m": min(
+                        DIRECT_PANEL_TILE,
+                        plan.m - row_tile * DIRECT_PANEL_TILE,
+                    ),
+                    "logical_n": min(
+                        DIRECT_PANEL_TILE,
+                        plan.n - column_tile * DIRECT_PANEL_TILE,
+                    ),
+                },
+                read_spans=((panel.name, tile_offset, 1024),),
+                write_spans=((panel.name, tile_offset, 1024),),
+                high_level_node=operator.name,
+            ))
     return tasks
 
 
@@ -5762,6 +5947,11 @@ def lower_model_tasks(
     direct_plans: Mapping[str, DirectGemmPlan] | None = None,
 ) -> list[VirtualTask]:
     selected_direct = dict(direct_plans or {})
+    direct_post_operators = {
+        plan.post_op_name: plan
+        for plan in selected_direct.values()
+        if plan.post_op_name is not None
+    }
     if selected_direct and not include_runtime_transfers:
         raise fail(
             "lowering",
@@ -5880,9 +6070,20 @@ def lower_model_tasks(
             )
     runtime_load_count = len(tasks)
     for operator in operators:
+        if operator.name in direct_post_operators:
+            continue
         plan = selected_direct.get(operator.name)
         if plan is not None:
             tasks.extend(make_direct_matrix_tasks(plan, tensors))
+            if plan.post_op_name is not None:
+                post_operator = next(
+                    item
+                    for item in operators
+                    if item.name == plan.post_op_name
+                )
+                tasks.extend(
+                    make_direct_pointwise_tasks(plan, post_operator, tensors)
+                )
         else:
             tasks.extend(
                 lower_simple_operator(
@@ -6036,13 +6237,22 @@ def annotate_cross_engine_pipelines(
             result.append(task)
             continue
         planning = dict(task.planning)
-        planning.update(
-            {
-                "pipeline_consumer_engine": "complex",
-                "pipeline_row_tile": 32,
-                "pipeline_storage": "l1_resident",
-            }
-        )
+        if task.opcode == "DIRECT_GEMM":
+            planning.update(
+                {
+                    "pipeline_consumer_engine": "complex",
+                    "pipeline_tile_elements": 256,
+                    "pipeline_storage": "direct_panel_c_in_place",
+                }
+            )
+        else:
+            planning.update(
+                {
+                    "pipeline_consumer_engine": "complex",
+                    "pipeline_row_tile": 32,
+                    "pipeline_storage": "l1_resident",
+                }
+            )
         result.append(replace(task, planning=planning))
     return result
 
@@ -7855,6 +8065,9 @@ def _compile_model_document_mode(
     }
     direct_only_l1_names.update(
         plan.destination_name for plan in selected_direct.values()
+    )
+    direct_only_l1_names.update(
+        plan.matrix_destination_name for plan in selected_direct.values()
     )
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target, selected_direct
