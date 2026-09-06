@@ -111,11 +111,6 @@ module npu_vector_controller #(
   logic [7:0] opcode_q;
   logic descriptor_bad_q;
   logic base_high_error_q;
-  logic [19:0] src0_base_q;
-  logic [19:0] src1_base_q;
-  logic [19:0] src2_base_q;
-  logic [19:0] dst_base_q;
-  logic [19:0] mask_base_q;
   logic [7:0] numeric_cfg_q;
   logic [31:0] rows_q;
   logic [31:0] length_q;
@@ -250,11 +245,6 @@ module npu_vector_controller #(
          !desc_i[16'h4c * 8 + 3] &&
          |desc_i[255:212]) ||
         (desc_i[16'h4c * 8] && |desc_i[383:340]);
-      src0_base_q <= desc_i[64 +: 20];
-      src1_base_q <= desc_i[128 +: 20];
-      src2_base_q <= desc_i[192 +: 20];
-      dst_base_q <= desc_i[256 +: 20];
-      mask_base_q <= desc_i[320 +: 20];
       numeric_cfg_q <= desc_i[448 +: 8];
       rows_q <= desc_i[16'h40 * 8 +: 32];
       length_q <= desc_i[16'h44 * 8 +: 32];
@@ -345,9 +335,9 @@ module npu_vector_controller #(
     (src0_elem_stride == fast_expected_elem_stride) &&
     (src1_elem_stride == src0_elem_stride) &&
     (dst_elem_stride == 32'd4) &&
-    (src0_base_q[2:0] == 3'd0) &&
-    (src1_base_q[2:0] == 3'd0) &&
-    (dst_base_q[2:0] == 3'd0) &&
+    (element_src0_addr_q[2:0] == 3'd0) &&
+    (element_src1_addr_q[2:0] == 3'd0) &&
+    (element_dst_addr_q[2:0] == 3'd0) &&
     fast_multirow_layout_ok;
 
   wire [31:0] fast_remaining_elements =
@@ -703,6 +693,16 @@ module npu_vector_controller #(
           progress_q <= 64'd0;
           fast_path_active_q <= 1'b0;
           if (task_valid_i) begin
+            element_src0_row_base_q <= {13'd0, desc_i[64 +: 20]};
+            element_src1_row_base_q <= {13'd0, desc_i[128 +: 20]};
+            element_src2_row_base_q <= {13'd0, desc_i[192 +: 20]};
+            element_dst_row_base_q <= {13'd0, desc_i[256 +: 20]};
+            element_mask_row_base_q <= {13'd0, desc_i[320 +: 20]};
+            element_src0_addr_q <= {13'd0, desc_i[64 +: 20]};
+            element_src1_addr_q <= {13'd0, desc_i[128 +: 20]};
+            element_src2_addr_q <= {13'd0, desc_i[192 +: 20]};
+            element_dst_addr_q <= {13'd0, desc_i[256 +: 20]};
+            element_mask_addr_q <= {13'd0, desc_i[320 +: 20]};
             state_q <= ST_CHECK;
           end
         end
@@ -770,16 +770,6 @@ module npu_vector_controller #(
           end else begin
             row_q <= 32'd0;
             col_q <= 32'd0;
-            element_src0_row_base_q <= {13'd0, src0_base_q};
-            element_src1_row_base_q <= {13'd0, src1_base_q};
-            element_src2_row_base_q <= {13'd0, src2_base_q};
-            element_dst_row_base_q <= {13'd0, dst_base_q};
-            element_mask_row_base_q <= {13'd0, mask_base_q};
-            element_src0_addr_q <= {13'd0, src0_base_q};
-            element_src1_addr_q <= {13'd0, src1_base_q};
-            element_src2_addr_q <= {13'd0, src2_base_q};
-            element_dst_addr_q <= {13'd0, dst_base_q};
-            element_mask_addr_q <= {13'd0, mask_base_q};
             fast_path_active_q <= fast_path_eligible;
             fast_src0_addr_valid_q <= 1'b0;
             fast_src1_addr_valid_q <= 1'b0;

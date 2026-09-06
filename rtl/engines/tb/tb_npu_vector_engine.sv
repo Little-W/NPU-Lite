@@ -502,11 +502,10 @@ module tb_npu_vector_engine #(
       if (done_fault_addr !== expected_fault_addr)
         $fatal(
           1,
-          "vector fault address %012x expected %012x dst=%09x base=%05x high=%0b",
+          "vector fault address %012x expected %012x dst=%09x high=%0b",
           done_fault_addr,
           expected_fault_addr,
           dut.u_controller.element_dst_addr_q,
-          dut.u_controller.dst_base_q,
           |desc[319:276]
         );
     end

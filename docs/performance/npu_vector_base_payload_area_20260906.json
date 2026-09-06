@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_vector_engine",
+  "scope": "vector_base_payload_elimination_ooc",
+  "measurement_baseline_commit": "4014b57e9907d8abb3152c53b8fcf4f377a77e83",
+  "integration_parent": "af5f68d",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synthesis_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 1,
+    "paired_script": ".work/vector_ooc_20260906/run_ooc.tcl",
+    "paired_script_sha256": "9c65dc169813a9682bc784acde66e0793835108366fd86b5337dd0368b66fa89"
+  },
+  "source_sha256": {
+    "baseline_npu_vector_controller.sv": "3edffd42ea4bf7c95c57dadbde0c970a508ab7c7da872636bce61851149f6b6b",
+    "candidate_npu_vector_controller.sv": "3cdaaac02159cd076083bde85a5fbdfe3b7f7c827dfc112eceb55b27630edd93",
+    "npu_engine_pkg.sv": "ba823854a57bcef27e0963ce0b9c0430514f0b3209f3a248020e2f660ffa843a",
+    "npu_vector_exec_pipeline.sv": "db8a271521d87dcf408db74e7383a393fa500dbfaf6703a5d49bb82be032e70c",
+    "npu_vector_datapath.sv": "1e62cb944a6981d95371c2a2fa767a304a4f47211f772a7e30523cd9976a296a",
+    "npu_vector_engine.sv": "77cd6dde8e5ab099788ded66353b3c4248e670fa695692ad55be73d6db3b9908",
+    "ooc_common_sources_unchanged_between_4014b57_and_af5f68d": true
+  },
+  "controller_probe": {
+    "baseline": {
+      "lut": 1484,
+      "ff": 1168,
+      "carry4": 213,
+      "dsp": 0,
+      "wns_ns": 2.314,
+      "tns_ns": 0.0,
+      "whs_ns": 0.065,
+      "ths_ns": 0.0
+    },
+    "candidate": {
+      "lut": 1445,
+      "ff": 1070,
+      "carry4": 213,
+      "dsp": 0,
+      "wns_ns": 2.314,
+      "tns_ns": 0.0,
+      "whs_ns": 0.068,
+      "ths_ns": 0.0
+    },
+    "delta": {
+      "lut": -39,
+      "ff": -98,
+      "carry4": 0,
+      "dsp": 0,
+      "wns_ns": 0.0,
+      "whs_ns": 0.003
+    },
+    "warnings_each": 148,
+    "critical_warnings_each": 0,
+    "errors_each": 0
+  },
+  "baseline": {
+    "build_dir": ".work/vector_ooc_20260906/candidate_address_microop",
+    "total_lut": 3194,
+    "logic_lut": 3194,
+    "ff": 2211,
+    "carry4": 305,
+    "dsp": 0,
+    "wns_ns": 1.035,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "failing_hold_endpoints": 0,
+    "timing_endpoints": 4779,
+    "controller_lut": 2351,
+    "controller_ff": 1171,
+    "datapath_lut": 843,
+    "datapath_ff": 1040,
+    "exec_pipeline_lut": 387,
+    "exec_pipeline_ff": 179,
+    "process_exit_status": 0
+  },
+  "candidate": {
+    "build_dir": ".work/vector_ooc_20260906/candidate_base_payload_elim_full_20260906",
+    "total_lut": 3184,
+    "logic_lut": 3184,
+    "ff": 2113,
+    "carry4": 305,
+    "dsp": 0,
+    "wns_ns": 1.04,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "failing_hold_endpoints": 0,
+    "timing_endpoints": 4583,
+    "controller_lut": 2307,
+    "controller_ff": 1071,
+    "datapath_lut": 877,
+    "datapath_ff": 1042,
+    "exec_pipeline_lut": 387,
+    "exec_pipeline_ff": 179,
+    "process_exit_status": 0
+  },
+  "delta": {
+    "total_lut": -10,
+    "total_lut_percent": -0.31,
+    "ff": -98,
+    "ff_percent": -4.43,
+    "carry4": 0,
+    "dsp": 0,
+    "wns_ns": 0.005,
+    "tns_ns": 0.0,
+    "whs_ns": 0.0,
+    "ths_ns": 0.0,
+    "controller_lut": -44,
+    "controller_ff": -100,
+    "datapath_lut": 34,
+    "datapath_ff": 2
+  },
+  "hierarchy_note": "flatten_hierarchy rebuilt can move shared combinational ownership across controller/datapath boundaries; total LUT/FF and primitive deltas are authoritative.",
+  "change": {
+    "removed_registers": [
+      "src0_base_q[19:0]",
+      "src1_base_q[19:0]",
+      "src2_base_q[19:0]",
+      "dst_base_q[19:0]",
+      "mask_base_q[19:0]"
+    ],
+    "description": "Capture descriptor base addresses directly into the existing current-address and row-base registers on task acceptance instead of staging them for one ST_CHECK cycle.",
+    "preserved_boundaries": [
+      "ST_CHECK",
+      "ST_ADDR_CHECK",
+      "ST_FAST_ADDR_CHECK",
+      "fast write action register",
+      "fast write progress register"
+    ],
+    "observable_fault_behavior": "BAD_DESC, unsupported dtype, and zero-shape tasks still issue no L1 request and report the same status/fault/progress. Address registers are overwritten by every accepted task before any validation-dependent request, so invalid-task payload is not externally observable or reused by the next task."
+  },
+  "validation": {
+    "targeted_lint": {
+      "passed": true,
+      "warnings": 0,
+      "errors": 0,
+      "log": ".work/vector_base_payload_commit_lint.log",
+      "log_sha256": "bd04094b2c3485d894bf1d2c7717a3d1e3cb383c3667db4868fb25fee49517a8"
+    },
+    "vector_fast": {
+      "passed": true,
+      "pe_requests": 54,
+      "log": ".work/vector_base_payload_commit_fast_run.log",
+      "log_sha256": "31b9d8bfd9423d2a047528138192596be2f366771575d596a9583f009856ab7c"
+    },
+    "vector_serial": {
+      "passed": true,
+      "pe_requests": 98,
+      "log": ".work/vector_base_payload_commit_serial_run.log",
+      "log_sha256": "99f8e7f6c885eab75bf97be351cade89d82506e03b0d38d3fe957990ef5ee03f"
+    },
+    "context": {
+      "passed": true,
+      "cycles": 553,
+      "matrix_grants": 32,
+      "vector_grants": 17,
+      "conflicts": 0,
+      "matrix_wait": 0,
+      "vector_wait": 240,
+      "log": ".work/vector_base_payload_commit_context_run.log",
+      "log_sha256": "81786f3c4a71c8da4b0fa491ef3e96a99852e45799b77db5d4311ccc02f79608"
+    },
+    "cycle_equivalence": {
+      "passed": true,
+      "fast": {
+        "baseline_cycles": 1388,
+        "candidate_cycles": 1388,
+        "tasks_with_l1_request": 31,
+        "accept_to_first_request_cycles": 3,
+        "tasks_without_l1_request": 4,
+        "fast_tasks": 7,
+        "serial_tasks": 24,
+        "fast_to_serial_switches": 2,
+        "serial_to_fast_switches": 3
+      },
+      "serial": {
+        "baseline_cycles": 1784,
+        "candidate_cycles": 1784,
+        "tasks_with_l1_request": 31,
+        "accept_to_first_request_cycles": 3,
+        "tasks_without_l1_request": 4
+      },
+      "logs": {
+        "baseline_fast_v1": ".work/vector_base_payload_elim_cycle_equiv/baseline_fast_v1.run.log",
+        "candidate_fast_v1": ".work/vector_base_payload_elim_cycle_equiv/candidate_fast_v1.run.log",
+        "baseline_serial_v1": ".work/vector_base_payload_elim_cycle_equiv/baseline_serial_v1.run.log",
+        "candidate_serial_v1": ".work/vector_base_payload_elim_cycle_equiv/candidate_serial_v1.run.log"
+      },
+      "log_sha256": {
+        "baseline_fast_v1": "207e00e5d50216412386641c42e7964fb4edc43844223fbb06c4add92f55f2cb",
+        "candidate_fast_v1": "f7beb5909953cac703cee28674b33f78eddf9a2e0fb0d5a98c34279c6f27fa7d",
+        "baseline_serial_v1": "12977af519021c50baacab4580ca00d44563a6572f9852f3f2c6a80f2ec49d38",
+        "candidate_serial_v1": "8dbc93e2a3f1cfe481674ca60bc6584247dba3643708be2090ed4f1ec2e5ec61"
+      }
+    },
+    "rebase": {
+      "integration_parent": "af5f68d",
+      "candidate_source_sha256_matches_measured_input": true,
+      "common_ooc_source_hashes_unchanged": true,
+      "non_vivado_regression_replayed": true,
+      "git_diff_check_passed": true
+    }
+  },
+  "warnings": {
+    "printed_each": 141,
+    "normalized_multiset_equal": true,
+    "critical_warnings_each": 0,
+    "errors_each": 0,
+    "timing_38_242_each": 0,
+    "printed_categories_each": {
+      "Synth_8_7129_unused_descriptor_ports": 100,
+      "Synth_8_7137_set_reset_same_priority": 38,
+      "Synth_8_7080_parallel_criteria": 1,
+      "DRC_23_814_ooc_connectivity": 2
+    },
+    "report_drc_each": {
+      "rules": {
+        "CFGBVS_1": 1
+      },
+      "error": 0,
+      "critical": 0,
+      "warning": 1
+    },
+    "new_candidate_warnings": 0
+  },
+  "report_sha256": {
+    "baseline_post_opt_dcp": "6fbdb0422ff4187512bfa50b95c7df2a0bdaa7b838efbd74879deca216b6268c",
+    "baseline_utilization": "e067cc6bb5523e662cf8e813dca37175b77bb645258c7b0f6671f65dde7b86b9",
+    "baseline_hierarchical_utilization": "a4f0b840b21c2bc16b42f009dcfa54722ca4736b74913ac2cbcb4d98e87f7767",
+    "baseline_timing_summary": "fb85f5032afe32d57f72d081d0c51caf2c41109aa81c913046a4b60986eb2ad9",
+    "baseline_timing_setup": "eb6db0da28c30003e73aacb8df418ffca8ffe2f7a4cb69810adddbbdcd964c17",
+    "baseline_drc": "46b19b5d6c31920d5322b32f10eaa110ee822249472235c9b6cdcf2733fbce33",
+    "baseline_console": "019acf2c170545dd21b6ef8bb59690f98c44469852f82e51d6f3c2e9f7f5d6e1",
+    "candidate_post_opt_dcp": "310a62225fd6b496dd4aa54a10ba5daaf943d1ef76d3d2c7d442852eafb0c0bf",
+    "candidate_utilization": "fe758c1f1806e413a10e14c9fea29814593fea5de2ded105aaadcce4b3a1fb66",
+    "candidate_hierarchical_utilization": "251586910b3a5a0a990a8ec4a812f02b1d6fdc8d5401f0f7262dc5db482ad952",
+    "candidate_timing_summary": "b456f62f9b5e63742b3d53fd447d8bb775defa0d6e869aa3af942684d5268d46",
+    "candidate_timing_setup": "32df441d404e87acb53871771d5b6af43596c6176123dbf3f0eec47b9cacaa56",
+    "candidate_drc": "530daf2e1e7b1c010353217c57db44c1a75f07eca2340c8bdd0fcb7152b7d93e",
+    "candidate_console": "32ccc0a8dd1ee7193d158f4a1b530b6b2ee95629825aa64efd89ce21b98db46e"
+  },
+  "decision": "positive_area_and_100mhz_ooc_setup_hold_met",
+  "integration_note": "Full Vector is 3184 LUT, still 184 LUT above the 3000-LUT stage target. Final full-core synthesis remains required."
+}
