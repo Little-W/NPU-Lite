@@ -386,6 +386,26 @@ static int test_references_and_payload(void)
               1u,
               7u,
               &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_complex_fp32_add_payload_encode(
+              0x100u,
+              0x110u,
+              0x120u,
+              2u,
+              255u,
+              &payload) == NPU_DRV_OK);
+    CHECK(payload.hi == UINT16_C(0x0100));
+    CHECK(((payload.lo >> 48u) & 0xffffu) == 0x110u);
+    CHECK(((payload.lo >> 32u) & 0xffffu) == 0x120u);
+    CHECK(((payload.lo >> 27u) & 0x1fu) == 1u);
+    CHECK(((payload.lo >> 19u) & 0xffu) == 254u);
+    CHECK((payload.lo & 0x7ffffu) == 0u);
+    CHECK(npu_drv_complex_fp32_add_payload_encode(
+              0x100u,
+              0x110u,
+              0x120u,
+              1u,
+              257u,
+              &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_complex_qsoftmax_payload_encode(
               0x100u,
               0x120u,
@@ -717,6 +737,12 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_REQUANTIZE);
 
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_FP32_ADD;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 38u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_ADD);
+
     fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
@@ -724,7 +750,7 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)38;
+    fields.opcode = (npu_drv_opcode_t)39;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

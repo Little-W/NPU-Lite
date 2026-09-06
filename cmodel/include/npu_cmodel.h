@@ -165,7 +165,8 @@ typedef enum {
     NPU_COMPLEX_RECIP = 0x85,
     NPU_COMPLEX_ADD_RESCALE = 0x86,
     NPU_COMPLEX_MUL_RESCALE = 0x87,
-    NPU_COMPLEX_REQUANTIZE = 0x88
+    NPU_COMPLEX_REQUANTIZE = 0x88,
+    NPU_COMPLEX_FP32_ADD = 0x89
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -207,7 +208,8 @@ typedef enum {
     NPU_FUNC_ADD_RESCALE = 12,
     NPU_FUNC_MUL_RESCALE = 13,
     NPU_FUNC_REQUANTIZE = 14,
-    NPU_FUNC_ROPE = 15
+    NPU_FUNC_ROPE = 15,
+    NPU_FUNC_FP32_ADD = 16
 } npu_function_t;
 
 typedef enum {

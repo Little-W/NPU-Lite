@@ -79,6 +79,7 @@ OPCODES = {
         "ADD_RESCALE": 0x86,
         "MUL_RESCALE": 0x87,
         "REQUANTIZE": 0x88,
+        "FP32_ADD": 0x89,
     },
 }
 
@@ -121,6 +122,7 @@ _OPCODE_NAMES = (
     ("matrix", "DIRECT_GEMM"),
     ("complex", "MUL_RESCALE"),
     ("complex", "REQUANTIZE"),
+    ("complex", "FP32_ADD"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -337,7 +339,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x25)
+    opcode = parse_int(opcode, "opcode", 0, 0x26)
     dtype = parse_int(dtype, "dtype", 0, 3)
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
@@ -1485,6 +1487,33 @@ def encode_complex_payload(
                 "ROPE metadata is reserved and must be zero",
             )
         meta = 0
+    elif opcode_name == "FP32_ADD":
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, "FP32_ADD does not retain slice state")
+        if source_dtype != "int32" or destination_dtype != "int32":
+            raise fail(
+                location,
+                "FP32_ADD uses INT32 tensors as raw binary32 bit containers",
+            )
+        src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
+            raise fail(
+                f"{location}.src1.dtype",
+                "must be int32 raw binary32 bits",
+            )
+        if common.get("src2") is not None or common.get("aux0") is not None:
+            raise fail(location, "FP32_ADD accepts exactly src0, src1, and dst")
+        if common.get("quant_params") is not None:
+            raise fail(location, "FP32_ADD does not use quantization parameters")
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != 0:
+            raise fail(
+                f"{location}.p1_meta",
+                "FP32_ADD metadata is reserved and must be zero",
+            )
+        aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
+        meta = 0
     elif opcode_name == "RECIP":
         aux_value = common.get("src1", common.get("aux0"))
         if aux_value is not None:
@@ -1582,7 +1611,7 @@ def encode_complex_payload(
             )
         qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
         meta = (qparams_ref << 3) | (DTYPE_CODES[destination_dtype] << 1) | 1
-    if opcode_name in ("ACT", "ROPE", "RECIP") and slice_role != 0:
+    if opcode_name in ("ACT", "ROPE", "RECIP", "FP32_ADD") and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")
     payload = 0
     for value, lsb, width, name in (

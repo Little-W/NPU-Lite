@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～37；其中 11、31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～38；其中 11、31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1049,8 +1049,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、C 累加使能 | 共享 16×16 PE 的直接矩阵控制路径。A/B 为同类型 INT4、INT8 或 INT16，C 为 INT32；M、N 固定为 16，INT4 K 为 1～511，INT8/INT16 RTL K 为 1～16384；可选择从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 把 Matrix 的 INT32 累加结果按 Q31 乘数、移位和输出 zero point 重量化为 INT8 或 INT16，并执行目标限幅。 |
+| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、五级加法流水和写回重叠执行。 |
 
-数值 38～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 39～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 ### 6.7 操作专有 payload 位域
 
@@ -1239,6 +1240,7 @@ CME 公共 payload：
 | `COMPLEX_ADD_RESCALE`，整数定点模式 | `[18:3] qparams`的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
 | `COMPLEX_MUL_RESCALE` | `[18:3] qparams` 的 `LREF16`，`[2:1] src1_broadcast`，`[0]=1` |
 | `COMPLEX_REQUANTIZE` | `[18:3] qparams` 的 `LREF16`，`[2:1] dst_dtype`，`[0]=1` |
+| `COMPLEX_FP32_ADD` | `[18:0]=0`；`aux` 字段作为第二个输入 `src1` |
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
@@ -1269,6 +1271,10 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 `COMPLEX_MUL_RESCALE` 只使用整数定点模式，`[0]` 必须为 1；三个张量必须使用同一 INT8 或 INT16 数据格式。`qparams` 的地址和 `src1_broadcast` 编码与 `COMPLEX_ADD_RESCALE` 整数定点模式相同。该指令不得选择幂指数模式或软件可见 FP32 张量。
 
 `COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT32，`dst_dtype` 必须为 INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
+
+`COMPLEX_FP32_ADD` 的三路张量均使用命令头 INT32 编码保存原始 IEEE-754 binary32 位型；这只是存储和指令编码约定，不表示执行整数加法。三路基址按 16 byte 对齐，元素步长固定为 4 byte；每行步长固定为 `ceil(length/2) × 8` byte。奇数长度行的最后一个高 32-bit lane 由编译器填充，硬件只对目标 beat 的低四字节置写使能。两路输入不得发生危险重叠，目标允许与任一输入完全同址就地更新。该指令不接受广播、量化参数或分片角色。
+
+CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 
 ### 6.8 字段检查和错误处理
 
@@ -1441,9 +1447,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～37` 中已经启用的值可以继续处理；
+- `opcode=0～38` 中已经启用的值可以继续处理；
 - 未启用的 11、31 返回 `ILLEGAL_OPCODE`；
-- `opcode=38～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=39～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 

@@ -342,6 +342,35 @@ module tb_npu_complex_engine;
                round_index);
     end
 
+    // Raw FP32 residual add uses two arithmetic lanes and padded 64-bit rows.
+    l1_put32('h900, 32'h3f80_0000);
+    l1_put32('h904, 32'h3f00_0000);
+    l1_put32('h908, 32'h7f80_0000);
+    l1_put32('h940, 32'h4000_0000);
+    l1_put32('h944, 32'hbe80_0000);
+    l1_put32('h948, 32'hff80_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_ADD, 32'd16,
+      64'h900, 64'h940, 64'd0, 64'h980, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_108a);
+    put32('h50, 32'd16);
+    put32('h54, 32'd16);
+    put32('h5c, 32'd16);
+    #1;
+    if (!dut.fp32_desc_valid)
+      $fatal(1, "valid FP32_ADD descriptor was rejected");
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        {l1.mem['h983], l1.mem['h982], l1.mem['h981], l1.mem['h980]} !=
+            32'h4040_0000 ||
+        {l1.mem['h987], l1.mem['h986], l1.mem['h985], l1.mem['h984]} !=
+            32'h3e80_0000 ||
+        {l1.mem['h98b], l1.mem['h98a], l1.mem['h989], l1.mem['h988]} !=
+            32'h7fc0_0000)
+      $fatal(1, "complex FP32_ADD result mismatch");
+
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;
     l1.mem['h102] = 8'h02;

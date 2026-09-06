@@ -43,7 +43,8 @@ enum {
     NPU_CMD_OPCODE_MATRIX_GEMM_ACCUM_HOLD = 34,
     NPU_CMD_OPCODE_MATRIX_DIRECT_GEMM = 35,
     NPU_CMD_OPCODE_COMPLEX_MUL_RESCALE = 36,
-    NPU_CMD_OPCODE_COMPLEX_REQUANTIZE = 37
+    NPU_CMD_OPCODE_COMPLEX_REQUANTIZE = 37,
+    NPU_CMD_OPCODE_COMPLEX_FP32_ADD = 38
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -1121,6 +1122,27 @@ static npu_status_t npu_inline_complex_tensor(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_inline_complex_fp32_tensor(
+    npu_tensor_t *tensor,
+    uint32_t reference,
+    uint32_t rows,
+    uint32_t length,
+    const npu_wire_limits_t *limits)
+{
+    uint64_t address = (uint64_t)reference << 4u;
+    uint32_t row_bytes = ((length + 1u) / 2u) * 8u;
+    uint64_t region_bytes = (uint64_t)rows * row_bytes;
+
+    if (!npu_inline_address_in_range(
+            NPU_SPACE_L1, address, region_bytes, limits)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    npu_inline_tensor_init(
+        tensor, NPU_SPACE_L1, NPU_DTYPE_INT32, address, region_bytes,
+        row_bytes, 4u, 0u);
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_inline_decode_complex(
     const npu_cmd_t *cmd,
     const npu_wire_limits_t *limits,
@@ -1152,9 +1174,12 @@ static npu_status_t npu_inline_decode_complex(
     desc->scale_mode = NPU_SCALE_PER_TENSOR;
     desc->strict_numeric =
         (uint8_t)((cmd->header_flags >> 2u) & 0x01u);
-    status = npu_inline_complex_tensor(
-        &desc->src0, src_ref, source_dtype, desc->rows,
-        desc->length, NPU_BROADCAST_NONE, limits);
+    status = cmd->opcode == NPU_COMPLEX_FP32_ADD
+        ? npu_inline_complex_fp32_tensor(
+              &desc->src0, src_ref, desc->rows, desc->length, limits)
+        : npu_inline_complex_tensor(
+              &desc->src0, src_ref, source_dtype, desc->rows,
+              desc->length, NPU_BROADCAST_NONE, limits);
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
@@ -1357,6 +1382,18 @@ static npu_status_t npu_inline_decode_complex(
                 NPU_QREQUANT_PARAMS_BYTES, limits)) {
             return NPU_STATUS_BAD_DESC;
         }
+    } else if (cmd->opcode == NPU_COMPLEX_FP32_ADD) {
+        if (source_dtype != NPU_DTYPE_INT32 || meta_bits != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        desc->function = NPU_FUNC_FP32_ADD;
+        desc->scale_mode = NPU_SCALE_NONE;
+        destination_dtype = NPU_DTYPE_INT32;
+        status = npu_inline_complex_fp32_tensor(
+            &desc->src1, aux_ref, desc->rows, desc->length, limits);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
     } else if (cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
                cmd->opcode == NPU_COMPLEX_MUL_RESCALE) {
         desc->function = cmd->opcode == NPU_COMPLEX_ADD_RESCALE
@@ -1410,10 +1447,13 @@ static npu_status_t npu_inline_decode_complex(
     if (!npu_inline_dtype_valid(destination_dtype)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
-    status = npu_inline_complex_tensor(
-        &desc->dst, dst_ref, destination_dtype, desc->rows,
-        cmd->opcode == NPU_COMPLEX_STAT ? 1u : desc->length,
-        NPU_BROADCAST_NONE, limits);
+    status = cmd->opcode == NPU_COMPLEX_FP32_ADD
+        ? npu_inline_complex_fp32_tensor(
+              &desc->dst, dst_ref, desc->rows, desc->length, limits)
+        : npu_inline_complex_tensor(
+              &desc->dst, dst_ref, destination_dtype, desc->rows,
+              cmd->opcode == NPU_COMPLEX_STAT ? 1u : desc->length,
+              NPU_BROADCAST_NONE, limits);
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
@@ -1436,7 +1476,7 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_REQUANTIZE) {
+        opcode_field > NPU_CMD_OPCODE_COMPLEX_FP32_ADD) {
         return 0;
     }
     if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
@@ -1472,6 +1512,9 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
     } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_REQUANTIZE) {
         *engine = NPU_ENGINE_COMPLEX;
         *opcode = NPU_COMPLEX_REQUANTIZE;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_ADD) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_FP32_ADD;
     } else if (opcode_field <= NPU_CMD_OPCODE_VECTOR_RELU) {
         *engine = NPU_ENGINE_VECTOR;
         *opcode =
@@ -1585,6 +1628,10 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         }
         if (opcode == NPU_COMPLEX_REQUANTIZE) {
             *opcode_field = NPU_CMD_OPCODE_COMPLEX_REQUANTIZE;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_FP32_ADD) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_FP32_ADD;
             return 1;
         }
     }

@@ -49,7 +49,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
                        opcode == NPU_COMPLEX_STAT ||
                        opcode == NPU_COMPLEX_ADD_RESCALE ||
                        opcode == NPU_COMPLEX_MUL_RESCALE ||
-                       opcode == NPU_COMPLEX_REQUANTIZE
+                       opcode == NPU_COMPLEX_REQUANTIZE ||
+                       opcode == NPU_COMPLEX_FP32_ADD
                    ? 1u
                    : 0u;
     }

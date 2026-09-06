@@ -74,14 +74,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 37, 1, 0, 0, "none", "none", "none"
+                    0, 1, 38, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..37"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..38"):
             npu_assembler.encode_command128(
-                0, 1, 38, 1, 0, 0, "none", "none", "none"
+                0, 1, 39, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -693,6 +693,45 @@ class AssemblerTests(unittest.TestCase):
         ):
             npu_assembler.compile_document(document)
 
+    def test_fp32_add_uses_raw_int32_tensors_and_zero_metadata(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "a": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "b": {"addr": 0x2400, "space": "l1", "dtype": "int32"},
+                "c": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "fp32_add",
+                    "engine": "complex",
+                    "opcode": "FP32_ADD",
+                    "fields": {
+                        "common": {"src0": "a", "src1": "b", "dst": "c"},
+                        "complex": {"rows": 3, "length": 255},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        payload = operation.payload
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x89)
+        self.assertEqual((high >> 58) & 0x3F, 38)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual((payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((payload >> 48) & 0xFFFF, 0x240)
+        self.assertEqual((payload >> 32) & 0xFFFF, 0x280)
+        self.assertEqual((payload >> 27) & 0x1F, 2)
+        self.assertEqual((payload >> 19) & 0xFF, 254)
+        self.assertEqual(payload & 0x7FFFF, 0)
+
+        document["tensors"]["b"]["dtype"] = "int16"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "raw binary32"):
+            npu_assembler.compile_document(document)
+
     def test_norm_layout_and_size_limits_are_checked(self) -> None:
         document = {
             "schema_version": 1,
@@ -724,8 +763,8 @@ class AssemblerTests(unittest.TestCase):
                             "src1_scale": 1.0,
                             "dst_scale": 1.0,
                         },
-                    },
-                }
+            },
+        }
             ],
         }
         operations, _commands = npu_assembler.compile_document(document)
