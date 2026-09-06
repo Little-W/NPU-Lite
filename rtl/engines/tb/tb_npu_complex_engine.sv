@@ -144,6 +144,16 @@ module tb_npu_complex_engine;
     end
   endtask
 
+  task automatic l1_put16(
+    input integer address,
+    input logic [15:0] value
+  );
+    begin
+      l1.mem[address] = value[7:0];
+      l1.mem[address + 1] = value[15:8];
+    end
+  endtask
+
   task automatic submit_and_expect(input logic [7:0] expected_status);
     integer timeout;
     begin
@@ -268,6 +278,66 @@ module tb_npu_complex_engine;
     desc = '0;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
+
+    // Qwen split-half RoPE.  The coefficient row stores cos[H/2]
+    // followed by sin[H/2], all in signed Q1.15.
+    l1_put16('h080, 16'(1000));
+    l1_put16('h082, 16'(2000));
+    l1_put16('h084, 16'(3000));
+    l1_put16('h086, 16'(4000));
+    l1_put16('h0a0, 16'h7fff);
+    l1_put16('h0a2, 16'd0);
+    l1_put16('h0a4, 16'd0);
+    l1_put16('h0a6, 16'h7fff);
+    setup_fp_task(
+      NPU_COMPLEX_ROPE, 32'd15,
+      64'h080, 64'h0a0, 64'd0, 64'h0c0, 32'd4,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd8);
+    put32('h54, 32'd8);
+    put32('h5c, 32'd8);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 4 ||
+        $signed({l1.mem['h0c1], l1.mem['h0c0]}) != 1000 ||
+        $signed({l1.mem['h0c3], l1.mem['h0c2]}) != -4000 ||
+        $signed({l1.mem['h0c5], l1.mem['h0c4]}) != 3000 ||
+        $signed({l1.mem['h0c7], l1.mem['h0c6]}) != 2000)
+      $fatal(1, "complex RoPE Q1.15 result mismatch");
+
+    // Four pairs exceed the two elastic pipeline stages.  Identity
+    // coefficients verify that the controller drains an old result and then
+    // retries the already captured pair without losing or reordering data.
+    for (round_index = 0; round_index < 8;
+         round_index = round_index + 1) begin
+      l1_put16('h800 + round_index * 2, 16'(round_index * 257 - 700));
+      l1_put16(
+        'h820 + round_index * 2,
+        round_index < 4 ? 16'h7fff : 16'd0
+      );
+    end
+    setup_fp_task(
+      NPU_COMPLEX_ROPE, 32'd15,
+      64'h800, 64'h820, 64'd0, 64'h840, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10cf);
+    put32('h50, 32'd16);
+    put32('h54, 32'd16);
+    put32('h5c, 32'd16);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 8)
+      $fatal(1, "complex pipelined RoPE progress %0d expected 8",
+             done_progress);
+    for (round_index = 0; round_index < 8;
+         round_index = round_index + 1) begin
+      if ($signed({l1.mem['h841 + round_index * 2],
+                   l1.mem['h840 + round_index * 2]}) !=
+          $signed(16'(round_index * 257 - 700)))
+        $fatal(1, "complex pipelined RoPE result %0d mismatch",
+               round_index);
+    end
 
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;

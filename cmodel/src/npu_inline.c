@@ -1313,6 +1313,19 @@ static npu_status_t npu_inline_decode_complex(
                 npu_inline_dtype_bytes(source_dtype), 0u);
             desc->beta_enable = 1u;
         }
+    } else if (cmd->opcode == NPU_COMPLEX_ROPE) {
+        if (source_dtype != NPU_DTYPE_INT16 ||
+            (desc->length & 1u) != 0u || meta_bits != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        desc->function = NPU_FUNC_ROPE;
+        desc->scale_mode = NPU_SCALE_NONE;
+        status = npu_inline_complex_tensor(
+            &desc->src1, aux_ref, NPU_DTYPE_INT16, desc->rows,
+            desc->length, NPU_BROADCAST_NONE, limits);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
     } else if (cmd->opcode == NPU_COMPLEX_STAT) {
         uint32_t stats_mode = (meta_bits >> 17u) & 0x03u;
 
@@ -1409,6 +1422,7 @@ static npu_status_t npu_inline_decode_complex(
     meta->cme_stats_mode = desc->stats_mode;
     meta->internal_fp32_enable =
         (uint8_t)(cmd->opcode != NPU_COMPLEX_STAT &&
+                  cmd->opcode != NPU_COMPLEX_ROPE &&
                   desc->quantized_add == 0u &&
                   desc->quantized_mul == 0u &&
                   desc->quantized_requant == 0u);

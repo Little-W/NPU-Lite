@@ -1444,6 +1444,46 @@ int test_complex(void)
                       NPU_STATUS_SUCCESS);
     TEST_CHECK(test_complex_vector(&desc, rms_expected, 4u));
 
+    {
+        npu_complex_desc_t rope = {0};
+        static const int32_t rope_input[4] = {1000, 2000, 3000, 4000};
+        static const int32_t rope_coefficients[4] = {
+            32767, 0, 0, 32767
+        };
+        static const int32_t rope_expected[4] = {
+            1000, -4000, 3000, 2000
+        };
+
+        rope.rows = 1u;
+        rope.length = 4u;
+        rope.valid_length = 4u;
+        rope.function = NPU_FUNC_ROPE;
+        rope.src0 = test_tensor(NPU_DTYPE_INT16, 0x3900u, 8u, 8u);
+        rope.src1 = test_tensor(NPU_DTYPE_INT16, 0x3a00u, 8u, 8u);
+        rope.dst = test_tensor(NPU_DTYPE_INT16, 0x3b00u, 8u, 8u);
+        rope.round_mode = NPU_ROUND_NEAREST_EVEN;
+        rope.overflow_mode = NPU_OVERFLOW_SATURATE;
+        rope.scale_mode = NPU_SCALE_NONE;
+        for (index = 0u; index < 4u; index++) {
+            TEST_CHECK(test_write_tensor(&rope.src0, 0u, index,
+                                         rope_input[index]));
+            TEST_CHECK(test_write_tensor(&rope.src1, 0u, index,
+                                         rope_coefficients[index]));
+        }
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ROPE,
+                              &rope, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 4u);
+        TEST_CHECK(test_complex_vector(&rope, rope_expected, 4u));
+        rope.length = 3u;
+        rope.valid_length = 3u;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ROPE,
+                              &rope, &progress),
+                          NPU_STATUS_BAD_SHAPE);
+    }
+
     desc.function = NPU_FUNC_STAT_SUM;
     desc.dst = test_tensor(NPU_DTYPE_INT32, 0x3600u, 4u, 4u);
     desc.scale_mode = NPU_SCALE_NONE;

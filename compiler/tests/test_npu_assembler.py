@@ -759,14 +759,14 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..256"):
             npu_assembler.compile_document(document)
 
-    def test_p1_opcode_slots_and_add_rescale_slot_are_preserved(self) -> None:
+    def test_rope_recip_and_add_rescale_slots_are_preserved(self) -> None:
         document = {
             "schema_version": 1,
             "target": {"command_format": npu_assembler.COMMAND_FORMAT},
             "tensors": {
-                "x": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
-                "aux": {"addr": 0x1100, "space": "l1", "dtype": "int8"},
-                "y": {"addr": 0x1200, "space": "l1", "dtype": "int8"},
+                "x": {"addr": 0x1000, "space": "l1", "dtype": "int16"},
+                "aux": {"addr": 0x1100, "space": "l1", "dtype": "int16"},
+                "y": {"addr": 0x1200, "space": "l1", "dtype": "int16"},
             },
             "operations": [
                 {
@@ -778,7 +778,6 @@ class AssemblerTests(unittest.TestCase):
                         "complex": {
                             "rows": 1,
                             "length": 8,
-                            "p1_meta": 0x12345,
                         },
                     },
                 },
@@ -820,6 +819,10 @@ class AssemblerTests(unittest.TestCase):
         for operation, expected in zip(operations, (29, 31, 32)):
             _low, high = struct.unpack("<QQ", operation.command)
             self.assertEqual((high >> 58) & 0x3F, expected)
+        self.assertEqual(operations[0].payload & ((1 << 19) - 1), 0)
+        document["operations"][0]["fields"]["complex"]["length"] = 7
+        with self.assertRaisesRegex(npu_assembler.CompileError, "must be even"):
+            npu_assembler.compile_document(document)
 
     def test_add_rescale_encodes_integer_parameter_record(self) -> None:
         document = {

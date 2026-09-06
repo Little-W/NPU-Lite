@@ -1461,7 +1461,31 @@ def encode_complex_payload(
                 | (power2_exponent(fields.get("dst_scale", 1.0), f"{location}.dst_scale") << 4)
                 | (DTYPE_CODES[destination_dtype] << 2)
             )
-    elif opcode_name in ("ROPE", "RECIP"):
+    elif opcode_name == "ROPE":
+        if source_dtype != "int16" or destination_dtype != "int16":
+            raise fail(location, "ROPE requires INT16 input and output")
+        if length % 2:
+            raise fail(f"{location}.length", "ROPE head width must be even")
+        aux = resolve_tensor(
+            common.get("src1", common.get("aux0")),
+            tensors,
+            f"{location}.src1",
+        )
+        if tensor_dtype(aux, source_dtype, f"{location}.src1") != "int16":
+            raise fail(
+                f"{location}.src1.dtype",
+                "ROPE coefficients must be INT16 Q1.15",
+            )
+        aux_ref = encode_lref(aux, 4, 16, f"{location}.src1")
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != 0:
+            raise fail(
+                f"{location}.p1_meta",
+                "ROPE metadata is reserved and must be zero",
+            )
+        meta = 0
+    elif opcode_name == "RECIP":
         aux_value = common.get("src1", common.get("aux0"))
         if aux_value is not None:
             aux = resolve_tensor(aux_value, tensors, f"{location}.aux")

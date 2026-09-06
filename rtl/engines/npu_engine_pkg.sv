@@ -40,6 +40,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_ACT         = 8'h80;
   localparam logic [7:0] NPU_COMPLEX_SOFTMAX     = 8'h81;
   localparam logic [7:0] NPU_COMPLEX_NORM        = 8'h82;
+  localparam logic [7:0] NPU_COMPLEX_ROPE        = 8'h83;
   localparam logic [7:0] NPU_COMPLEX_STAT        = 8'h84;
   localparam logic [7:0] NPU_COMPLEX_ADD_RESCALE = 8'h86;
   localparam logic [7:0] NPU_COMPLEX_MUL_RESCALE = 8'h87;

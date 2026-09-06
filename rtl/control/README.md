@@ -93,8 +93,8 @@ The six-bit opcode has the following decode. Values 35 through 63 are illegal.
 | 26–32 | Complex | ACT, SOFTMAX, NORM, ROPE, STAT, RECIP, ADD_RESCALE |
 | 33–34 | Matrix | GEMM_ZERO_LOCAL, GEMM_ACCUM_HOLD |
 
-GATHER_ND, ROPE, and RECIP have assigned values, while their capability bits
-are disabled in this configuration. Opcodes 11, 29, and 31 therefore return
+GATHER_ND and RECIP have assigned values, while their capability bits
+are disabled in this configuration. Opcodes 11 and 31 therefore return
 `ILLEGAL_OPCODE`.
 
 ## Inline payload expansion
@@ -267,7 +267,7 @@ distinct memory status values.
 
 ## Implemented limits
 
-- The RTL capability register disables GATHER_ND, ROPE, and RECIP.
+- The RTL capability register advertises `VROPE_I`; GATHER_ND and RECIP remain disabled.
 - Instruction shape fields limit Matrix `M`, `N`, `K`, and BMM batch values to 1 through
   64 per instruction. The compiler splits larger work.
 - Vector length is 1 through 32 and rows are 1 through 32 per instruction.
@@ -291,7 +291,7 @@ make clean
 The regression includes:
 
 - atomic command-pair assembly and partial-command timeout;
-- command ID `10'h3ff`, disabled opcode values 11, 29, and 31, and illegal
+- command ID `10'h3ff`, disabled opcode values 11 and 31, and illegal
   opcode values 35 through 63;
 - 128-bit instruction decode for all engine classes;
 - zero Descriptor Fetch Unit requests during inline task submission;

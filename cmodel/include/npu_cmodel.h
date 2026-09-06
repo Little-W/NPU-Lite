@@ -206,7 +206,8 @@ typedef enum {
     NPU_FUNC_RECIPROCAL_SQRT = 11,
     NPU_FUNC_ADD_RESCALE = 12,
     NPU_FUNC_MUL_RESCALE = 13,
-    NPU_FUNC_REQUANTIZE = 14
+    NPU_FUNC_REQUANTIZE = 14,
+    NPU_FUNC_ROPE = 15
 } npu_function_t;
 
 typedef enum {

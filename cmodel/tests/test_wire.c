@@ -119,6 +119,7 @@ static int wire_descriptor_opcode_valid(npu_engine_t engine,
         return opcode == NPU_COMPLEX_ACT ||
                opcode == NPU_COMPLEX_SOFTMAX ||
                opcode == NPU_COMPLEX_NORM ||
+               opcode == NPU_COMPLEX_ROPE ||
                opcode == NPU_COMPLEX_STAT ||
                opcode == NPU_COMPLEX_ADD_RESCALE;
     }
@@ -895,6 +896,42 @@ static int wire_test_complex(const npu_wire_limits_t *limits)
     TEST_CHECK(meta.allow_partial_dest == 1u);
 
     wire_put_u32(desc_wire, 0x04u, 1u << 7);
+    TEST_CHECK_STATUS(wire_decode_descriptor_task(
+                          cmd_wire, sizeof(cmd_wire),
+                          desc_wire, sizeof(desc_wire),
+                          limits, &request, &meta),
+                      NPU_STATUS_BAD_DESC);
+
+    numeric = wire_numeric(
+        NPU_DTYPE_INT16, NPU_DTYPE_INT16, NPU_DTYPE_RESERVED,
+        NPU_DTYPE_INT16, NPU_ROUND_NEAREST_EVEN,
+        1u, 0u, 0u, 0u);
+    wire_make_cmd(cmd_wire, 0x1400u, 5u,
+                  NPU_ENGINE_COMPLEX, NPU_COMPLEX_ROPE,
+                  0u, WIRE_NONE, WIRE_NONE, WIRE_NONE);
+    wire_make_common(desc_wire, sizeof(desc_wire),
+                     NPU_ENGINE_COMPLEX, 0u,
+                     0x1000u, 0x1200u, 0u, 0x1400u,
+                     0u, 0u, numeric, 0u);
+    wire_put_u32(desc_wire, 0x40u, 2u);
+    wire_put_u32(desc_wire, 0x44u, 4u);
+    wire_put_u32(desc_wire, 0x48u, 4u);
+    wire_put_u32(desc_wire, 0x4cu, NPU_FUNC_ROPE);
+    wire_put_u32(desc_wire, 0x50u, 8u);
+    wire_put_u32(desc_wire, 0x54u, 8u);
+    wire_put_u32(desc_wire, 0x5cu, 8u);
+    desc_wire[0x9du] = NPU_OVERFLOW_SATURATE;
+    TEST_CHECK_STATUS(wire_decode_descriptor_task(
+                          cmd_wire, sizeof(cmd_wire),
+                          desc_wire, sizeof(desc_wire),
+                          limits, &request, &meta),
+                      NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.complex.function == NPU_FUNC_ROPE);
+    TEST_CHECK(request.desc.complex.src0.dtype == NPU_DTYPE_INT16);
+    TEST_CHECK(request.desc.complex.src1.dtype == NPU_DTYPE_INT16);
+    TEST_CHECK(request.desc.complex.dst.dtype == NPU_DTYPE_INT16);
+    wire_put_u32(desc_wire, 0x44u, 3u);
+    wire_put_u32(desc_wire, 0x48u, 3u);
     TEST_CHECK_STATUS(wire_decode_descriptor_task(
                           cmd_wire, sizeof(cmd_wire),
                           desc_wire, sizeof(desc_wire),

@@ -193,6 +193,10 @@ module tb_inline_scheduler_smoke;
             1'b0, 2'd0, 4'd0, 4'd0, 4'd0,
             NPU_DTYPE_INT8, 2'd0
           };
+        6'd29:
+          result = {
+            16'h0010, 16'h0040, 16'h0020, 5'd0, 8'd1, 19'd0
+          };
         6'd30:
           result = {
             16'h0010, 16'h0000, 16'h0020, 5'd0, 8'd0,
@@ -395,7 +399,8 @@ module tb_inline_scheduler_smoke;
     for (int unsigned opcode_index = 0; opcode_index <= 37; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff,
-        opcode_index == 37 ? NPU_DTYPE_INT32 : NPU_DTYPE_INT8,
+        opcode_index == 37 ? NPU_DTYPE_INT32 :
+        opcode_index == 29 ? NPU_DTYPE_INT16 : NPU_DTYPE_INT8,
         payload_for_opcode(6'(opcode_index))
       );
       if (opcode_index == 1 || opcode_index == 2) begin
@@ -406,8 +411,7 @@ module tb_inline_scheduler_smoke;
         decode_cmd[95:88] = 8'h03;
       end
       #1;
-      if ((opcode_index == 11) || (opcode_index == 29) ||
-          (opcode_index == 31)) begin
+      if ((opcode_index == 11) || (opcode_index == 31)) begin
         if (decode_valid ||
             npu_cmd_engine_from_opcode(6'(opcode_index)) != 4'hf ||
             npu_cmd_expanded_opcode(6'(opcode_index)) != 8'hff) begin

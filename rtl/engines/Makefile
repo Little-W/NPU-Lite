@@ -47,13 +47,13 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
-	complex-input-cache mv-infra mv-bypass-cache \
+	complex-input-cache complex-rope-pipeline mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
-	vector vector-serial complex complex-input-cache mv-infra
+	vector vector-serial complex complex-input-cache complex-rope-pipeline mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -148,12 +148,21 @@ complex-input-cache:
 		complex/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
 	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
+complex-rope-pipeline:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_rope_pipeline \
+		--Mdir $(OBJ_ROOT)/complex-rope-pipeline \
+		complex/npu_complex_rope_pipeline.sv \
+		tb/tb_npu_complex_rope_pipeline.sv
+	$(OBJ_ROOT)/complex-rope-pipeline/Vtb_npu_complex_rope_pipeline
+
 complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
 		$(PKG) complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv \
+		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv \
 		$(MEM) tb/tb_npu_complex_engine.sv
@@ -210,7 +219,8 @@ lint: mv-infra-lint
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_complex_engine $(PKG) \
 		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
-		complex/npu_complex_datapath.sv complex/npu_complex_controller.sv \
+		complex/npu_complex_datapath.sv complex/npu_complex_rope_pipeline.sv \
+		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv
 
 clean:

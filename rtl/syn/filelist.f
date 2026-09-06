@@ -43,6 +43,7 @@ rtl_snapshot/engines/context/npu_matrix_vector_engine.sv
 rtl_snapshot/engines/complex/npu_fp32_alu_seq.sv
 rtl_snapshot/engines/complex/npu_complex_math_seq.sv
 rtl_snapshot/engines/complex/npu_complex_datapath.sv
+rtl_snapshot/engines/complex/npu_complex_rope_pipeline.sv
 rtl_snapshot/engines/complex/npu_complex_controller.sv
 rtl_snapshot/engines/complex/npu_complex_engine.sv
 

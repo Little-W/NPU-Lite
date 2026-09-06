@@ -11,7 +11,7 @@
 > | 非矩阵计算 | Integer Vector 执行加、减、最大/最小、比较、选择、裁剪、ReLU 与乘法；Complex Math Engine 在内部 FP32 通路上执行 Softmax、Norm、激活和统计 |
 > | 数据移动 | DMA 支持连续 Copy、受限的 Copy ND、格式转换、Fill、二维 Transpose、Pack/Split；L1BUF 为 1 MiB、16 个 bank，连接 4 个普通客户端 |
 > | 调度 | Command Fetch Engine 将两个 64-bit 命令拼为一条 128-bit 命令；Task Scheduler 维护 8 个任务槽，在依赖与执行资源均满足的任务中选择提交序号最小的一项发射 |
-> | 接口边界 | 指令操作码为 6 bit；`DIRECT_GEMM` 为 opcode 35，整数定点 `MUL_RESCALE` 和 `REQUANTIZE` 分别为 opcode 36、37。RoPE、倒数、通用 Gather、专用 Attention 和循环宏任务没有硬件操作码，软件必须分解为已支持任务或由 CPU 处理 |
+> | 接口边界 | 指令操作码为 6 bit；`COMPLEX_ROPE`、`DIRECT_GEMM`、整数定点 `MUL_RESCALE` 和 `REQUANTIZE` 分别为 opcode 29、35、36、37。倒数、通用 Gather、专用 Attention 和循环宏任务没有可用硬件操作码，软件必须分解为已支持任务或由 CPU 处理 |
 > | 软件职责 | tokenizer、采样、复杂搜索、页表管理和任务专用后处理由 CPU 或 Runtime 执行 |
 
 > [!important] 文档范围与设计约束
@@ -472,10 +472,10 @@ GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小�
 | --- | --- | --- | --- | --- | --- |
 | Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | 每条 Direct 命令固定处理 16×16 输出块；不提供通用浮点、bias 或激活 Epilogue |
 | Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 使用独立 Vector Multiply Unit；没有通用逐维 Reduce 指令 |
-| Complex | `ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Softmax、Norm、激活、量化逐元素乘和矩阵累加结果重量化 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
+| Complex | `ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Softmax、Norm、RoPE、激活、量化逐元素乘和矩阵累加结果重量化 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 软件可见张量为整数；RoPE 使用编译期 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
 | DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 为连续范围搬运，不是任意 rank/stride 搬运 |
 | 控制 | `FENCE`、事件等待/信号、完成记录与错误返回 | 算子间依赖 | 时间步间依赖 | Task Scheduler | 顶层 8 个任务槽、每周期单发射，不含硬件循环宏任务 |
-| CPU / Runtime | tokenizer、Embedding Gather、RoPE、通用 Gather、Top-k、Sampling、KV 块表与复杂控制流 | 模型前后处理和 NPU 不支持的操作 | 模型导入、循环展开和序列管理 | CPU / Runtime | NPU 不解析模型图或页管理策略 |
+| CPU / Runtime | tokenizer、Embedding Gather、通用 Gather、Top-k、Sampling、KV 块表与复杂控制流 | 模型前后处理和 NPU 不支持的操作 | 模型导入、循环展开和序列管理 | CPU / Runtime | NPU 不解析模型图或页管理策略；RoPE 参数由模型编译器预生成 |
 
 ### 3.2 GEMM、Batched MatMul 与线性层
 
@@ -742,7 +742,7 @@ L1BUF 容量为 1 MiB，分为 16 个 bank，每个 bank 使用一读一写的 6
 ## 5. Transformer 的专门优化
 
 > [!important] 设计约束
-> 本章的 QKV、Attention、KV Cache 与 RoPE 内容说明模型分解和软件侧的数据组织，不表示 NPU 具有 Transformer 专用状态机。NPU 没有 Fused Attention、KV Cache Gather、RoPE 或专用 Decoder Pipeline；`DMA_COPY_ND` 也不是通用 rank/stride 搬运。编译器只能把其中能够表示为连续 DMA、整数 Matrix、Integer Vector 和 Complex Task 的部分下发，其余布局解释、因果掩码、块表管理和未支持操作在 CPU/Runtime 完成。
+> 本章的 QKV、Attention、KV Cache 与 RoPE 内容说明模型分解和软件侧的数据组织，不表示 NPU 具有 Transformer 专用宏状态机。NPU 没有 Fused Attention、KV Cache Gather 或专用 Decoder Pipeline；RoPE 由通用 Complex 任务使用静态系数表执行。`DMA_COPY_ND` 也不是通用 rank/stride 搬运。编译器只能把其中能够表示为连续 DMA、整数 Matrix、Integer Vector 和 Complex Task 的部分下发，其余布局解释、因果掩码、块表管理和未支持操作在 CPU/Runtime 完成。
 
 ### 5.1 QKV 与 FFN 融合
 
@@ -925,10 +925,10 @@ $$
 
 其中 $i=0,\ldots,D/2-1$ 是特征对编号，$x_{2i}$ 和 $x_{2i+1}$ 是单个注意力头中相邻的两个输入元素，$\theta_i$ 是该 token 位置和该特征对使用的旋转角度，$\cos\theta_i$、$\sin\theta_i$ 是对应的余弦和正弦值，带撇号的 $x'$ 表示旋转后的输出。这个 $2\times2$ 矩阵只做四次乘法和两次加减法。
 
-NPU 没有 RoPE 的可提交指令。正余弦表生成、元素对读取、乘加、舍入和输出排布由 CPU/Runtime 完成；所得 Q/K 张量再作为普通 Matrix 或 DMA 任务的输入。
+NPU 通过 `COMPLEX_ROPE` 执行 Qwen split-half 位置旋转。模型编译器把当前位置和频率对应的正余弦预先量化为 signed Q1.15 表，CPU/Runtime 只搬运表并提交静态命令；四个乘积、蝶形加减、最近偶数舍入和 INT16 饱和均由 Complex 流水完成。
 
 > [!note] RoPE 的应用对象
-> RoPE 通常应用于 $Q$ 和 $K$，而不是 $V$。旋转角度依赖 token 位置与频率索引；CPU/Runtime 根据模型公式生成相应表项并完成旋转，不向 NPU 提交保留操作码。
+> RoPE 通常应用于 $Q$ 和 $K$，而不是 $V$。旋转角度依赖 token 位置与频率索引；模型编译器生成表项，Runtime 按位置选择静态表并提交 NPU 命令。
 
 ---
 
@@ -1207,11 +1207,11 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 | 5～10 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | Copy ND 为连续范围复制；二维转置不含行步长字段 |
 | 12～15、33、34 | Matrix | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | 公开 Matrix 操作走 Scalar 路径，输入只接受 INT8/INT16 |
 | 16～25 | Integer Vector | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU | 不提供通用浮点、倒数或逐维 Reduce 指令 |
-| 26～28、30、32、36、37 | Complex | ACT、SOFTMAX、NORM、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
+| 26～30、32、36、37 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE | 软件可见张量为整数；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
 | 35 | Direct Matrix | `DIRECT_GEMM` | M/N 固定为 16，K 为 1～16384，A/B 为 INT8/INT16、C 为 INT32；可选择载入旧 C 后续算 |
-| 11、29、31、38～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
+| 11、31、38～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
 
-指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm 和 Softmax 由编译器在上述操作的约束内拆分。RoPE、通用 Gather、专用 Attention、硬件循环模板和 KV 块表解析没有对应的可提交指令。
+指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm、Softmax 和 RoPE 由编译器在上述操作的约束内拆分。通用 Gather、专用 Attention、硬件循环模板和 KV 块表解析没有对应的可提交指令。
 
 ### 9.2 指令执行模型
 
@@ -1303,7 +1303,7 @@ Integer Vector 使用 L1BUF 中的连续二维向量段，命令字段给出源�
 | `VECTOR_MAX`、`VECTOR_MIN`、`VECTOR_CLAMP`、`VECTOR_RELU` | 整数向量 | 最大/最小、立即数范围裁剪或 `max(x,0)` |
 | `VECTOR_CMP`、`VECTOR_SELECT` | 两输入和可选 INT8 mask | 比较类型为 EQ、NE、LT、LE、GT、GE；SELECT 按 mask 选输入 |
 
-Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_STAT`、`COMPLEX_ADD_RESCALE`、`COMPLEX_MUL_RESCALE` 和 `COMPLEX_REQUANTIZE`。它从 L1BUF 读整数；激活、Softmax、Norm 和加法幂指数模式使用内部 FP32 数学序列，整数定点加法、乘法与 INT32 累加结果重量化使用 offset、Q31 乘数和二进制移位，再饱和写回 INT8、INT16 或 INT32。ACT 支持 Sigmoid、Tanh、GELU 和 SiLU；Exp 只作为 CME 内部操作供 Softmax 和复合函数调用。STAT 对每行输出 SUM、MAX 或 SUMSQ 的 INT32 结果；NORM 支持 LayerNorm 和 RMSNorm。`COMPLEX_ROPE` 和 `COMPLEX_RECIP` 为非法操作码，提交时返回 `ILLEGAL_OPCODE`。
+Complex Math Engine 以独立任务处理 `COMPLEX_ACT`、`COMPLEX_SOFTMAX`、`COMPLEX_NORM`、`COMPLEX_ROPE`、`COMPLEX_STAT`、`COMPLEX_ADD_RESCALE`、`COMPLEX_MUL_RESCALE` 和 `COMPLEX_REQUANTIZE`。它从 L1BUF 读整数；激活、Softmax、Norm 和加法幂指数模式使用内部 FP32 数学序列，RoPE 使用 INT16 两级弹性流水，整数定点加法、乘法与 INT32 累加结果重量化使用 offset、Q31 乘数和二进制移位，再饱和写回 INT8、INT16 或 INT32。ACT 支持 Sigmoid、Tanh、GELU 和 SiLU；Exp 只作为 CME 内部操作供 Softmax 和复合函数调用。STAT 对每行输出 SUM、MAX 或 SUMSQ 的 INT32 结果；NORM 支持 LayerNorm 和 RMSNorm。`COMPLEX_RECIP` 仍为非法操作码。
 
 ### 9.8 控制、同步和异常处理
 
@@ -1381,9 +1381,9 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 | 5～10 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | DMA | 受限连续搬运与布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
 | 12～15、33、34 | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | INT8/INT16 输入；公开 Matrix 操作走 Scalar 路径，可使用 INT32 bias 或局部部分和流程 |
 | 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 使用独立 Vector Multiply Unit |
-| 26～28、30、32、36、37 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Complex | 软件可见张量为整数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；`SOFTMAX` 的 causal 模式返回 `BAD_DESC` |
+| 26～30、32、36、37 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE` | Complex | 软件可见张量为整数；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；`SOFTMAX` 的 causal 模式返回 `BAD_DESC` |
 | 35 | `DIRECT_GEMM` | Direct Matrix Array | 专用 16×16 阵列；只接受指定的对齐 INT8/INT16 GEMM |
-| 11、29、31 | `DMA_GATHER_ND`、`COMPLEX_ROPE`、`COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
+| 11、31 | `DMA_GATHER_ND`、`COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
 
 #### 9.11.2 地址引用、DMA 与 L1BUF
 

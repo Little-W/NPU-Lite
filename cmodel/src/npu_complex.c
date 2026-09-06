@@ -826,6 +826,9 @@ static int npu_complex_opcode_matches(uint8_t opcode,
         return function == NPU_FUNC_LAYERNORM ||
                function == NPU_FUNC_RMSNORM;
     }
+    if (opcode == NPU_COMPLEX_ROPE) {
+        return function == NPU_FUNC_ROPE;
+    }
     if (opcode == NPU_COMPLEX_STAT) {
         return function == NPU_FUNC_STAT_SUM ||
                function == NPU_FUNC_STAT_MAX ||
@@ -841,6 +844,53 @@ static int npu_complex_opcode_matches(uint8_t opcode,
         return function == NPU_FUNC_REQUANTIZE;
     }
     return 0;
+}
+
+static npu_status_t npu_complex_rope_validate(
+    const npu_complex_desc_t *desc)
+{
+    if (desc->rows == 0u || desc->rows > 32u ||
+        desc->length == 0u || desc->length > 256u ||
+        (desc->length & 1u) != 0u ||
+        desc->valid_length != desc->length) {
+        return NPU_STATUS_BAD_SHAPE;
+    }
+    if (desc->src0.space != NPU_SPACE_L1 ||
+        desc->src1.space != NPU_SPACE_L1 ||
+        desc->dst.space != NPU_SPACE_L1 ||
+        desc->src0.dtype != NPU_DTYPE_INT16 ||
+        desc->src1.dtype != NPU_DTYPE_INT16 ||
+        desc->dst.dtype != NPU_DTYPE_INT16) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+        desc->overflow_mode != NPU_OVERFLOW_SATURATE ||
+        desc->scale_mode != NPU_SCALE_NONE ||
+        desc->mask_mode != NPU_MASK_NONE ||
+        desc->all_mask_mode != NPU_ALL_MASK_WRITE_ZERO ||
+        desc->src1_broadcast != NPU_BROADCAST_NONE ||
+        desc->slice_role != NPU_COMPLEX_SLICE_SINGLE ||
+        desc->scratch_request_elems != 0u ||
+        desc->approx_mode != 0u || desc->stats_mode != 0u ||
+        desc->beta_enable != 0u || desc->strict_numeric > 1u ||
+        desc->quantized_add != 0u || desc->quantized_mul != 0u ||
+        desc->quantized_requant != 0u ||
+        desc->quantized_activation != 0u ||
+        desc->quantized_softmax != 0u || desc->quantized_norm != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->src0_scale != 0.0f || desc->src1_scale != 0.0f ||
+        desc->src2_scale != 0.0f || desc->dst_scale != 0.0f ||
+        desc->src0_zero_point != 0 || desc->src1_zero_point != 0 ||
+        desc->src2_zero_point != 0 || desc->dst_zero_point != 0 ||
+        desc->epsilon != 0.0f || desc->input_clip_min != 0.0f ||
+        desc->input_clip_max != 0.0f ||
+        desc->src0_scale_table_addr != 0u ||
+        desc->dst_scale_table_addr != 0u ||
+        desc->quant_params_addr != 0u || desc->src2.addr != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
 }
 
 static npu_status_t npu_complex_validate(const npu_model_t *model,
@@ -859,11 +909,13 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     npu_status_t status;
 
     if (!npu_complex_opcode_matches(opcode, desc->function)) {
-        if (opcode == NPU_COMPLEX_ROPE ||
-            opcode == NPU_COMPLEX_RECIP) {
+        if (opcode == NPU_COMPLEX_RECIP) {
             return NPU_STATUS_ILLEGAL_OPCODE;
         }
         return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->function == NPU_FUNC_ROPE) {
+        return npu_complex_rope_validate(desc);
     }
     if (desc->round_mode > NPU_ROUND_TO_NEG_INF ||
         desc->overflow_mode > NPU_OVERFLOW_WRAP ||
@@ -2704,7 +2756,13 @@ static npu_status_t npu_complex_preflight(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
-            if (desc->function == NPU_FUNC_ADD_RESCALE ||
+            if (desc->function == NPU_FUNC_ROPE) {
+                status = npu_tensor_read(model, &desc->src1, 0u,
+                                         row, element, &value);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+            } else if (desc->function == NPU_FUNC_ADD_RESCALE ||
                 desc->function == NPU_FUNC_MUL_RESCALE) {
                 uint32_t source_row;
                 uint32_t source_element;
@@ -2760,6 +2818,100 @@ static npu_status_t npu_complex_preflight(
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static int32_t npu_complex_rope_round_q15(int64_t value)
+{
+    uint64_t magnitude;
+    uint64_t quotient;
+    uint64_t remainder;
+
+    magnitude = value < 0
+        ? (uint64_t)(-(value + 1)) + 1u
+        : (uint64_t)value;
+    quotient = magnitude >> 15u;
+    remainder = magnitude & UINT64_C(0x7fff);
+    if (remainder > UINT64_C(0x4000) ||
+        (remainder == UINT64_C(0x4000) && (quotient & 1u) != 0u)) {
+        quotient++;
+    }
+    return value < 0 ? -(int32_t)quotient : (int32_t)quotient;
+}
+
+static int32_t npu_complex_rope_saturate(npu_model_t *model,
+                                         int32_t value)
+{
+    if (value < INT16_MIN) {
+        model->perf.int_saturate_count++;
+        return INT16_MIN;
+    }
+    if (value > INT16_MAX) {
+        model->perf.int_saturate_count++;
+        return INT16_MAX;
+    }
+    return value;
+}
+
+static npu_status_t npu_complex_rope(npu_model_t *model,
+                                     const npu_complex_desc_t *desc,
+                                     uint64_t *progress)
+{
+    uint32_t row;
+    uint32_t pair;
+    uint32_t half = desc->length / 2u;
+    int32_t x0;
+    int32_t x1;
+    int32_t cosine;
+    int32_t sine;
+    int32_t output0;
+    int32_t output1;
+    npu_status_t status;
+
+    for (row = 0u; row < desc->rows; row++) {
+        for (pair = 0u; pair < half; pair++) {
+            status = npu_tensor_read(model, &desc->src0, 0u,
+                                     row, pair, &x0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_tensor_read(model, &desc->src0, 0u,
+                                     row, pair + half, &x1);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_tensor_read(model, &desc->src1, 0u,
+                                     row, pair, &cosine);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_tensor_read(model, &desc->src1, 0u,
+                                     row, pair + half, &sine);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            output0 = npu_complex_rope_saturate(
+                model,
+                npu_complex_rope_round_q15(
+                    (int64_t)x0 * cosine - (int64_t)x1 * sine));
+            output1 = npu_complex_rope_saturate(
+                model,
+                npu_complex_rope_round_q15(
+                    (int64_t)x1 * cosine + (int64_t)x0 * sine));
+            status = npu_tensor_write(model, &desc->dst, 0u,
+                                      row, pair, output0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+            status = npu_tensor_write(model, &desc->dst, 0u,
+                                      row, pair + half, output1);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
         }
     }
     return NPU_STATUS_SUCCESS;
@@ -2830,6 +2982,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
         model, read_capture);
     if (status != NPU_STATUS_SUCCESS) {
         return status;
+    }
+    if (desc->function == NPU_FUNC_ROPE) {
+        return npu_complex_rope(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_SIGMOID ||
         desc->function == NPU_FUNC_TANH ||

@@ -314,6 +314,36 @@ int npu_drv_complex_qactivation_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_rope_payload_encode(
+    uint16_t source_ref,
+    uint16_t coefficient_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        rows == 0u || rows > 32u ||
+        length == 0u || length > 256u || (length & 1u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 48u, 16u, coefficient_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 27u, 5u, rows - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 19u, 8u, length - 1u) !=
+            NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_complex_qsoftmax_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

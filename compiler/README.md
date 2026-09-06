@@ -181,7 +181,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 26 | VACT | P0 |
 | 27 | VSOFTMAX | P0 |
 | 28 | VNORM | P0 |
-| 29 | VROPE | P1，功能位关闭 |
+| 29 | VROPE | P0，INT16 split-half，静态 Q1.15 系数表 |
 | 30 | VSTAT | P0 |
 | 31 | VRECIP | P1，功能位关闭 |
 | 32 | VADD_RESCALE | P0 |
@@ -191,7 +191,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 36 | VMUL_RESCALE | P0 |
 | 37 | VREQUANTIZE | P0 |
 
-P1 功能位关闭时，DMA_GATHER_ND、VROPE 和 VRECIP 可以被编码和提交，但设备
+P1 功能位关闭时，DMA_GATHER_ND 和 VRECIP 可以被编码和提交，但设备
 返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、
 L1 索引表、L1 目标地址、块数和每块字节数，不使用外部任务参数块。
 

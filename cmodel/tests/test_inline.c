@@ -909,6 +909,60 @@ static int inline_test_complex(npu_model_t *model,
         NPU_STATUS_SUCCESS);
     TEST_CHECK(progress == 4u);
 
+    memset(payload, 0, sizeof(payload));
+    inline_payload_set(payload, 64u, 16u, 0x1b0u);
+    inline_payload_set(payload, 48u, 16u, 0x1b4u);
+    inline_payload_set(payload, 32u, 16u, 0x1b8u);
+    inline_payload_set(payload, 27u, 5u, 0u);
+    inline_payload_set(payload, 19u, 8u, 3u);
+    cmd = inline_command(
+        payload, 4u, NPU_ENGINE_COMPLEX,
+        NPU_COMPLEX_ROPE, NPU_DTYPE_INT16);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.complex.function == NPU_FUNC_ROPE);
+    TEST_CHECK(request.desc.complex.src1.addr == 0x1b40u);
+    inline_l1[0x1b00u] = 0xe8u;
+    inline_l1[0x1b01u] = 0x03u;
+    inline_l1[0x1b02u] = 0xd0u;
+    inline_l1[0x1b03u] = 0x07u;
+    inline_l1[0x1b04u] = 0xb8u;
+    inline_l1[0x1b05u] = 0x0bu;
+    inline_l1[0x1b06u] = 0xa0u;
+    inline_l1[0x1b07u] = 0x0fu;
+    inline_l1[0x1b40u] = 0xffu;
+    inline_l1[0x1b41u] = 0x7fu;
+    inline_l1[0x1b42u] = 0u;
+    inline_l1[0x1b43u] = 0u;
+    inline_l1[0x1b44u] = 0u;
+    inline_l1[0x1b45u] = 0u;
+    inline_l1[0x1b46u] = 0xffu;
+    inline_l1[0x1b47u] = 0x7fu;
+    TEST_CHECK_STATUS(
+        npu_complex_execute(
+            model, request.cmd.opcode,
+            &request.desc.complex, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 4u);
+    TEST_CHECK((int16_t)((uint16_t)inline_l1[0x1b80u] |
+                         ((uint16_t)inline_l1[0x1b81u] << 8u)) == 1000);
+    TEST_CHECK((int16_t)((uint16_t)inline_l1[0x1b82u] |
+                         ((uint16_t)inline_l1[0x1b83u] << 8u)) == -4000);
+    payload[0] = 1u;
+    cmd = inline_command(
+        payload, 4u, NPU_ENGINE_COMPLEX,
+        NPU_COMPLEX_ROPE, NPU_DTYPE_INT16);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_BAD_DESC);
+
     {
         npu_qadd_params_t params = {
             .magic = NPU_QADD_PARAMS_MAGIC,

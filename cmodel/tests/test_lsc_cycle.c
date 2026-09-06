@@ -368,7 +368,7 @@ int test_lsc_cycle(void)
                         &value) == NPU_LSC_REG_OKAY);
     TEST_CHECK(value == config.isa_feature);
     TEST_CHECK((value & ~NPU_LSC_ISA_OPTIONAL_MASK) == 0u);
-    TEST_CHECK(value == 0u);
+    TEST_CHECK(value == NPU_LSC_ISA_VROPE_I);
 
     inputs.reg_req_valid = 1u;
     inputs.reg_req_write = 0u;

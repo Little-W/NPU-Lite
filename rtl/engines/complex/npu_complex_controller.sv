@@ -40,7 +40,22 @@ module npu_complex_controller (
   output logic [31:0]   math_operand1_o,
   input  logic          math_rsp_valid_i,
   output logic          math_rsp_ready_o,
-  input  logic [31:0]   math_rsp_result_i
+  input  logic [31:0]   math_rsp_result_i,
+
+  output logic               rope_req_valid_o,
+  input  logic               rope_req_ready_i,
+  output logic signed [15:0] rope_x0_o,
+  output logic signed [15:0] rope_x1_o,
+  output logic signed [15:0] rope_cos_o,
+  output logic signed [15:0] rope_sin_o,
+  output logic [19:0]        rope_dst0_addr_o,
+  output logic [19:0]        rope_dst1_addr_o,
+  input  logic               rope_rsp_valid_i,
+  output logic               rope_rsp_ready_o,
+  input  logic signed [15:0] rope_y0_i,
+  input  logic signed [15:0] rope_y1_i,
+  input  logic [19:0]        rope_rsp_dst0_addr_i,
+  input  logic [19:0]        rope_rsp_dst1_addr_i
 );
 
   import npu_engine_pkg::*;
@@ -95,6 +110,9 @@ module npu_complex_controller (
     ST_SRC1_RSP,
     ST_SRC2_REQ,
     ST_SRC2_RSP,
+    ST_ROPE_CAPTURE,
+    ST_ROPE_ENQUEUE,
+    ST_ROPE_RESULT,
     ST_COMPUTE,
     ST_QPREP,
     ST_QMULT,
@@ -197,6 +215,18 @@ module npu_complex_controller (
   logic [31:0] slice_phase_count_q;
   logic [31:0] slice_output_count_q;
   logic signed [63:0] result_q;
+  logic [1:0] rope_read_step_q;
+  logic rope_write_second_q;
+  logic rope_loading_done_q;
+  logic rope_enqueue_pending_q;
+  logic [31:0] rope_submitted_q;
+  logic [31:0] rope_completed_q;
+  logic signed [31:0] rope_x0_q;
+  logic signed [31:0] rope_x1_q;
+  logic signed [31:0] rope_cos_q;
+  logic signed [31:0] rope_sin_q;
+  logic signed [31:0] rope_output1_q;
+  logic [19:0] rope_output1_addr_q;
   logic [7:0] status_q;
   logic [47:0] fault_addr_q;
   logic [63:0] progress_q;
@@ -351,6 +381,7 @@ module npu_complex_controller (
     return opcode == NPU_COMPLEX_ACT ||
            opcode == NPU_COMPLEX_SOFTMAX ||
            opcode == NPU_COMPLEX_NORM ||
+           opcode == NPU_COMPLEX_ROPE ||
            opcode == NPU_COMPLEX_STAT ||
            opcode == NPU_COMPLEX_ADD_RESCALE ||
            opcode == NPU_COMPLEX_MUL_RESCALE ||
@@ -368,6 +399,8 @@ module npu_complex_controller (
         return function_value == 4;
       NPU_COMPLEX_NORM:
         return function_value == 5 || function_value == 6;
+      NPU_COMPLEX_ROPE:
+        return function_value == 15;
       NPU_COMPLEX_STAT:
         return function_value >= 7 && function_value <= 9;
       NPU_COMPLEX_ADD_RESCALE:
@@ -446,6 +479,25 @@ module npu_complex_controller (
     stat_dst_addr_q : normal_dst_addr;
   wire [20:0] mask_addr =
     mask_row_addr_q + {1'b0, col_q[19:0]};
+  wire [19:0] rope_half = length[20:1];
+  wire [20:0] rope_src0_first_addr = element_addr(
+    src0_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+  );
+  wire [20:0] rope_src0_second_addr = element_addr(
+    src0_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+  );
+  wire [20:0] rope_cos_addr = element_addr(
+    src1_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+  );
+  wire [20:0] rope_sin_addr = element_addr(
+    src1_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+  );
+  wire [20:0] rope_dst_first_addr = element_addr(
+    dst_row_addr_q, col_q[19:0], NPU_DTYPE_INT16
+  );
+  wire [20:0] rope_dst_second_addr = element_addr(
+    dst_row_addr_q, col_q[19:0] + rope_half, NPU_DTYPE_INT16
+  );
 
   wire causal_valid =
     key_position_base + col_q <=
@@ -787,6 +839,16 @@ module npu_complex_controller (
   assign math_operand1_o = math_operand1;
   assign math_rsp_ready_o = state_q == ST_MATH_RSP;
 
+  assign rope_req_valid_o = state_q == ST_ROPE_ENQUEUE;
+  assign rope_x0_o = rope_x0_q[15:0];
+  assign rope_x1_o = rope_x1_q[15:0];
+  assign rope_cos_o = rope_cos_q[15:0];
+  assign rope_sin_o = rope_sin_q[15:0];
+  assign rope_dst0_addr_o = rope_dst_first_addr[19:0];
+  assign rope_dst1_addr_o = rope_dst_second_addr[19:0];
+  assign rope_rsp_ready_o = state_q == ST_ROPE_RESULT &&
+                            rope_rsp_valid_i;
+
   math_action_t math_action_d;
   state_t state_d;
   logic [$bits(math_force_zero_q)-1:0] math_force_zero_d;
@@ -846,6 +908,18 @@ module npu_complex_controller (
   logic [$bits(fp_tmp2_q)-1:0] fp_tmp2_d;
   logic [$bits(row_key_length_q)-1:0] row_key_length_d;
   logic signed [$bits(result_q)-1:0] result_d;
+  logic [$bits(rope_read_step_q)-1:0] rope_read_step_d;
+  logic [$bits(rope_write_second_q)-1:0] rope_write_second_d;
+  logic rope_loading_done_d;
+  logic rope_enqueue_pending_d;
+  logic [31:0] rope_submitted_d;
+  logic [31:0] rope_completed_d;
+  logic signed [$bits(rope_x0_q)-1:0] rope_x0_d;
+  logic signed [$bits(rope_x1_q)-1:0] rope_x1_d;
+  logic signed [$bits(rope_cos_q)-1:0] rope_cos_d;
+  logic signed [$bits(rope_sin_q)-1:0] rope_sin_d;
+  logic signed [$bits(rope_output1_q)-1:0] rope_output1_d;
+  logic [19:0] rope_output1_addr_d;
   logic [$bits(qvalue0_q)-1:0] qvalue0_d;
   logic [$bits(qvalue1_q)-1:0] qvalue1_d;
   logic [$bits(qstep_q)-1:0] qstep_d;
@@ -1051,6 +1125,18 @@ module npu_complex_controller (
     fp_tmp2_d = fp_tmp2_q;
     row_key_length_d = row_key_length_q;
     result_d = result_q;
+    rope_read_step_d = rope_read_step_q;
+    rope_write_second_d = rope_write_second_q;
+    rope_loading_done_d = rope_loading_done_q;
+    rope_enqueue_pending_d = rope_enqueue_pending_q;
+    rope_submitted_d = rope_submitted_q;
+    rope_completed_d = rope_completed_q;
+    rope_x0_d = rope_x0_q;
+    rope_x1_d = rope_x1_q;
+    rope_cos_d = rope_cos_q;
+    rope_sin_d = rope_sin_q;
+    rope_output1_d = rope_output1_q;
+    rope_output1_addr_d = rope_output1_addr_q;
     qvalue0_d = qvalue0_q;
     qvalue1_d = qvalue1_q;
     qstep_d = qstep_q;
@@ -1124,7 +1210,8 @@ module npu_complex_controller (
           else if (!dtype_valid(src0_dtype) ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                      opcode_q == NPU_COMPLEX_MUL_RESCALE ||
-                     opcode_q == NPU_COMPLEX_NORM) &&
+                     opcode_q == NPU_COMPLEX_NORM ||
+                     opcode_q == NPU_COMPLEX_ROPE) &&
                     !dtype_valid(src1_dtype)) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 5 &&
@@ -1155,7 +1242,8 @@ module npu_complex_controller (
           else if (src0_base[63:20] != 0 || dst_base[63:20] != 0 ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                      opcode_q == NPU_COMPLEX_MUL_RESCALE ||
-                     opcode_q == NPU_COMPLEX_NORM) &&
+                     opcode_q == NPU_COMPLEX_NORM ||
+                     opcode_q == NPU_COMPLEX_ROPE) &&
                     src1_base[63:20] != 0) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 5 && src2_base[63:20] != 0) ||
@@ -1176,7 +1264,8 @@ module npu_complex_controller (
                    dst_row_stride_high ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                      opcode_q == NPU_COMPLEX_MUL_RESCALE ||
-                     opcode_q == NPU_COMPLEX_NORM) &&
+                     opcode_q == NPU_COMPLEX_NORM ||
+                     opcode_q == NPU_COMPLEX_ROPE) &&
                     src1_row_stride_high) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 5 &&
@@ -1192,7 +1281,8 @@ module npu_complex_controller (
                    !length_fits_l1(length, dst_dtype) ||
                    ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                      opcode_q == NPU_COMPLEX_MUL_RESCALE ||
-                     opcode_q == NPU_COMPLEX_NORM) &&
+                     opcode_q == NPU_COMPLEX_NORM ||
+                     opcode_q == NPU_COMPLEX_ROPE) &&
                     !length_fits_l1(length, src1_dtype)) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 5 &&
@@ -1217,6 +1307,25 @@ module npu_complex_controller (
                    (scale_mode != 0 || internal_fp32_enable ||
                     zero_point_enable ||
                     saturate_enable != (overflow_mode == 0)))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (opcode_q == NPU_COMPLEX_ROPE &&
+                   (src0_dtype != NPU_DTYPE_INT16 ||
+                    src1_dtype != NPU_DTYPE_INT16 ||
+                    src2_dtype != NPU_DTYPE_INT4 ||
+                    dst_dtype != NPU_DTYPE_INT16 ||
+                    rows == 0 || rows > 32 ||
+                    length < 2 || length > 256 ||
+                    valid_length != length ||
+                    src0_row_stride != {10'd0, length[8:0], 1'b0} ||
+                    src1_row_stride != {10'd0, length[8:0], 1'b0} ||
+                    dst_row_stride != {10'd0, length[8:0], 1'b0} ||
+                    scale_mode != 0 || internal_fp32_enable ||
+                    zero_point_enable || !saturate_enable ||
+                    overflow_mode != 0 || round_mode != 0 ||
+                    scratch_request_elems != 0 || length[0] ||
+                    src2_base != 0 || src0_scale_bits != 0 ||
+                    src1_scale_bits != 0 || src2_scale_bits != 0 ||
+                    dst_scale_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (qadd_mode &&
                    (scale_mode != 0 || internal_fp32_enable ||
@@ -1273,7 +1382,8 @@ module npu_complex_controller (
                      src0_dtype != NPU_DTYPE_INT8 &&
                      src0_dtype != NPU_DTYPE_INT16)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_STAT && !qparam_mode &&
+          else if (opcode_q != NPU_COMPLEX_STAT &&
+                   opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (scale_mode != 1 || !internal_fp32_enable ||
                     zero_point_enable || !saturate_enable ||
                     overflow_mode != 0))
@@ -1282,7 +1392,8 @@ module npu_complex_controller (
                    (src0_scale_bits != 0 || src1_scale_bits != 0 ||
                     src2_scale_bits != 0 || dst_scale_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q != NPU_COMPLEX_STAT && !qparam_mode &&
+          else if (opcode_q != NPU_COMPLEX_STAT &&
+                   opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (!fp32_finite_positive(src0_scale_bits) ||
                     !fp32_finite_positive(dst_scale_bits) ||
                     ((opcode_q == NPU_COMPLEX_ADD_RESCALE ||
@@ -1393,6 +1504,12 @@ module npu_complex_controller (
             status_d = NPU_STATUS_SUCCESS;
             state_d = ST_DONE;
           end else begin
+            if (opcode_q == NPU_COMPLEX_ROPE) begin
+              rope_loading_done_d = 1'b0;
+              rope_enqueue_pending_d = 1'b0;
+              rope_submitted_d = 32'd0;
+              rope_completed_d = 32'd0;
+            end
             if (slice_mode && !slice_active_q) begin
               slice_active_d = 1'b1;
               slice_opcode_d = opcode_q;
@@ -1727,10 +1844,18 @@ module npu_complex_controller (
           end
 
         ST_ELEMENT_BEGIN: begin
-          src0_addr_d = src0_addr;
-          src1_addr_d = src1_addr;
+          if (opcode_q == NPU_COMPLEX_ROPE) begin
+            src0_addr_d = rope_src0_first_addr;
+            src1_addr_d = rope_cos_addr;
+            current_dst_addr_d = rope_dst_first_addr;
+            rope_read_step_d = 2'd0;
+            rope_write_second_d = 1'b0;
+          end else begin
+            src0_addr_d = src0_addr;
+            src1_addr_d = src1_addr;
+            current_dst_addr_d = current_dst_addr;
+          end
           src2_addr_d = src2_addr;
-          current_dst_addr_d = current_dst_addr;
           mask_addr_d = mask_addr;
           derived_mask_valid_d = derived_mask_valid;
           state_d = ST_ADDR_PREP;
@@ -1794,7 +1919,9 @@ module npu_complex_controller (
             if (mem_rsp_status_i != 0)
               begin status_d = memory_status_to_task(mem_rsp_status_i); fault_addr_d = {27'd0, src0_addr_q}; state_d = ST_DONE; end
             else begin
-              if (opcode_q == NPU_COMPLEX_ADD_RESCALE ||
+              if (opcode_q == NPU_COMPLEX_ROPE) begin
+                state_d = ST_ROPE_CAPTURE;
+              end else if (opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                   opcode_q == NPU_COMPLEX_MUL_RESCALE ||
                   phase_q == PH_NORM_OUT) begin
                 if (src1_addr_q[20])
@@ -1821,7 +1948,9 @@ module npu_complex_controller (
             if (mem_rsp_status_i != 0)
               begin status_d = memory_status_to_task(mem_rsp_status_i); fault_addr_d = {27'd0, src1_addr_q}; state_d = ST_DONE; end
             else begin
-              if (phase_q == PH_NORM_OUT && function_mode == 5) begin
+              if (opcode_q == NPU_COMPLEX_ROPE) begin
+                state_d = ST_ROPE_CAPTURE;
+              end else if (phase_q == PH_NORM_OUT && function_mode == 5) begin
                 if (src2_addr_q[20])
                   begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, src2_addr_q}; state_d = ST_DONE; end
                 else if (crosses_beat(src2_addr_q[2:0],
@@ -1846,6 +1975,101 @@ module npu_complex_controller (
               state_d = ST_COMPUTE;
             end
           end
+
+        ST_ROPE_CAPTURE: begin
+          unique case (rope_read_step_q)
+            2'd0: begin
+              rope_x0_d = src0_value_q;
+              src0_addr_d = rope_src0_second_addr;
+              rope_read_step_d = 2'd1;
+              if (rope_src0_second_addr[20] ||
+                  crosses_beat(rope_src0_second_addr[2:0],
+                               NPU_DTYPE_INT16)) begin
+                status_d = NPU_STATUS_ADDR_FAULT;
+                fault_addr_d = {27'd0, rope_src0_second_addr};
+                state_d = ST_DONE;
+              end else
+                state_d = ST_SRC0_REQ;
+            end
+            2'd1: begin
+              rope_x1_d = src0_value_q;
+              src1_addr_d = rope_cos_addr;
+              rope_read_step_d = 2'd2;
+              if (rope_cos_addr[20] ||
+                  crosses_beat(rope_cos_addr[2:0], NPU_DTYPE_INT16)) begin
+                status_d = NPU_STATUS_ADDR_FAULT;
+                fault_addr_d = {27'd0, rope_cos_addr};
+                state_d = ST_DONE;
+              end else
+                state_d = ST_SRC1_REQ;
+            end
+            2'd2: begin
+              rope_cos_d = src1_value_q;
+              src1_addr_d = rope_sin_addr;
+              rope_read_step_d = 2'd3;
+              if (rope_sin_addr[20] ||
+                  crosses_beat(rope_sin_addr[2:0], NPU_DTYPE_INT16)) begin
+                status_d = NPU_STATUS_ADDR_FAULT;
+                fault_addr_d = {27'd0, rope_sin_addr};
+                state_d = ST_DONE;
+              end else
+                state_d = ST_SRC1_REQ;
+            end
+            default: begin
+              rope_sin_d = src1_value_q;
+              if (rope_dst_first_addr[20] || rope_dst_second_addr[20]) begin
+                status_d = NPU_STATUS_ADDR_FAULT;
+                fault_addr_d = rope_dst_first_addr[20]
+                  ? {27'd0, rope_dst_first_addr}
+                  : {27'd0, rope_dst_second_addr};
+                state_d = ST_DONE;
+              end else
+                state_d = ST_ROPE_ENQUEUE;
+            end
+          endcase
+        end
+
+        ST_ROPE_ENQUEUE: begin
+          if (rope_req_ready_i) begin
+            rope_enqueue_pending_d = 1'b0;
+            rope_submitted_d = rope_submitted_q + 1'b1;
+            if (col_q + 1 < {12'd0, rope_half}) begin
+              col_d = col_q + 1'b1;
+              state_d = ST_ELEMENT_BEGIN;
+            end else if (row_q + 1 < rows) begin
+              row_d = row_q + 1'b1;
+              col_d = 32'd0;
+              src0_row_addr_d =
+                src0_row_addr_q + {1'b0, src0_row_stride};
+              src1_row_addr_d =
+                src1_row_addr_q + {1'b0, src1_row_stride};
+              dst_row_addr_d =
+                dst_row_addr_q + {1'b0, dst_row_stride};
+              state_d = ST_ELEMENT_BEGIN;
+            end else begin
+              rope_loading_done_d = 1'b1;
+              state_d = ST_ROPE_RESULT;
+            end
+          end else if (rope_rsp_valid_i) begin
+            // The two elastic compute stages are full. Drain one completed
+            // pair, then retry this already-captured operand tuple.
+            rope_enqueue_pending_d = 1'b1;
+            state_d = ST_ROPE_RESULT;
+          end
+        end
+
+        ST_ROPE_RESULT: begin
+          if (rope_rsp_valid_i) begin
+            result_d = {{48{rope_y0_i[15]}}, rope_y0_i};
+            rope_output1_d = {{16{rope_y1_i[15]}}, rope_y1_i};
+            current_dst_addr_d = {1'b0, rope_rsp_dst0_addr_i};
+            rope_output1_addr_d = rope_rsp_dst1_addr_i;
+            rope_write_second_d = 1'b0;
+            state_d = ST_WRITE_REQ;
+          end else if (!rope_loading_done_q && !rope_enqueue_pending_q) begin
+            state_d = ST_ELEMENT_BEGIN;
+          end
+        end
 
         ST_COMPUTE: begin
           if (qadd_mode || qmul_mode || qrequant_mode) begin
@@ -2572,6 +2796,25 @@ module npu_complex_controller (
                   status_d = NPU_STATUS_SUCCESS;
                   state_d = ST_DONE;
                 end
+              end else if (opcode_q == NPU_COMPLEX_ROPE &&
+                           !rope_write_second_q) begin
+                rope_write_second_d = 1'b1;
+                current_dst_addr_d = {1'b0, rope_output1_addr_q};
+                result_d = {{32{rope_output1_q[31]}}, rope_output1_q};
+                state_d = ST_WRITE_REQ;
+              end else if (opcode_q == NPU_COMPLEX_ROPE) begin
+                rope_write_second_d = 1'b0;
+                rope_completed_d = rope_completed_q + 1'b1;
+                if (rope_loading_done_q &&
+                    rope_completed_q + 1'b1 == rope_submitted_q) begin
+                  status_d = NPU_STATUS_SUCCESS;
+                  state_d = ST_DONE;
+                end else if (rope_enqueue_pending_q)
+                  state_d = ST_ROPE_ENQUEUE;
+                else if (rope_rsp_valid_i || rope_loading_done_q)
+                  state_d = ST_ROPE_RESULT;
+                else
+                  state_d = ST_ELEMENT_BEGIN;
               end else if (col_q + 1 < active_columns) begin
                 col_d = col_q + 1;
                 state_d = ST_ELEMENT_BEGIN;
@@ -2658,6 +2901,12 @@ module npu_complex_controller (
       slice_total_count_q <= 32'd0;
       slice_phase_count_q <= 32'd0;
       slice_output_count_q <= 32'd0;
+      rope_read_step_q <= 2'd0;
+      rope_write_second_q <= 1'b0;
+      rope_loading_done_q <= 1'b0;
+      rope_enqueue_pending_q <= 1'b0;
+      rope_submitted_q <= 32'd0;
+      rope_completed_q <= 32'd0;
     end else begin
       state_q <= state_d;
       status_q <= status_d;
@@ -2689,6 +2938,12 @@ module npu_complex_controller (
       slice_total_count_q <= slice_total_count_d;
       slice_phase_count_q <= slice_phase_count_d;
       slice_output_count_q <= slice_output_count_d;
+      rope_read_step_q <= rope_read_step_d;
+      rope_write_second_q <= rope_write_second_d;
+      rope_loading_done_q <= rope_loading_done_d;
+      rope_enqueue_pending_q <= rope_enqueue_pending_d;
+      rope_submitted_q <= rope_submitted_d;
+      rope_completed_q <= rope_completed_d;
     end
   end
 
@@ -2723,6 +2978,12 @@ module npu_complex_controller (
       fp_tmp2_q <= fp_tmp2_d;
       row_key_length_q <= row_key_length_d;
       result_q <= result_d;
+      rope_x0_q <= rope_x0_d;
+      rope_x1_q <= rope_x1_d;
+      rope_cos_q <= rope_cos_d;
+      rope_sin_q <= rope_sin_d;
+      rope_output1_q <= rope_output1_d;
+      rope_output1_addr_q <= rope_output1_addr_d;
       qvalue0_q <= qvalue0_d;
       qvalue1_q <= qvalue1_d;
       qstep_q <= qstep_d;

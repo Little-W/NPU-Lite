@@ -137,7 +137,6 @@ package npu_rtl_pkg;
   );
     return opcode_field <= 6'd37 &&
            opcode_field != 6'd11 &&
-           opcode_field != 6'd29 &&
            opcode_field != 6'd31;
   endfunction
 

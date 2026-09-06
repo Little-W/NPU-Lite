@@ -53,6 +53,20 @@ module npu_complex_engine (
   logic                 math_rsp_valid;
   logic                 math_rsp_ready;
   logic [31:0]          math_rsp_result;
+  logic                 rope_req_valid;
+  logic                 rope_req_ready;
+  logic signed [15:0]   rope_x0;
+  logic signed [15:0]   rope_x1;
+  logic signed [15:0]   rope_cos;
+  logic signed [15:0]   rope_sin;
+  logic [19:0]          rope_dst0_addr;
+  logic [19:0]          rope_dst1_addr;
+  logic                 rope_rsp_valid;
+  logic                 rope_rsp_ready;
+  logic signed [15:0]   rope_y0;
+  logic signed [15:0]   rope_y1;
+  logic [19:0]          rope_rsp_dst0_addr;
+  logic [19:0]          rope_rsp_dst1_addr;
 
   logic [50:0] input_word;
   logic [31:0] metadata_rsp_value;
@@ -103,7 +117,41 @@ module npu_complex_engine (
     .math_operand1_o(math_operand1),
     .math_rsp_valid_i(math_rsp_valid),
     .math_rsp_ready_o(math_rsp_ready),
-    .math_rsp_result_i(math_rsp_result)
+    .math_rsp_result_i(math_rsp_result),
+    .rope_req_valid_o(rope_req_valid),
+    .rope_req_ready_i(rope_req_ready),
+    .rope_x0_o(rope_x0),
+    .rope_x1_o(rope_x1),
+    .rope_cos_o(rope_cos),
+    .rope_sin_o(rope_sin),
+    .rope_dst0_addr_o(rope_dst0_addr),
+    .rope_dst1_addr_o(rope_dst1_addr),
+    .rope_rsp_valid_i(rope_rsp_valid),
+    .rope_rsp_ready_o(rope_rsp_ready),
+    .rope_y0_i(rope_y0),
+    .rope_y1_i(rope_y1),
+    .rope_rsp_dst0_addr_i(rope_rsp_dst0_addr),
+    .rope_rsp_dst1_addr_i(rope_rsp_dst1_addr)
+  );
+
+  npu_complex_rope_pipeline u_rope_pipeline (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .clear_i(task_valid_i && task_ready_o),
+    .s_valid_i(rope_req_valid),
+    .s_ready_o(rope_req_ready),
+    .s_x0_i(rope_x0),
+    .s_x1_i(rope_x1),
+    .s_cos_i(rope_cos),
+    .s_sin_i(rope_sin),
+    .s_dst0_addr_i(rope_dst0_addr),
+    .s_dst1_addr_i(rope_dst1_addr),
+    .m_valid_o(rope_rsp_valid),
+    .m_ready_i(rope_rsp_ready),
+    .m_y0_o(rope_y0),
+    .m_y1_o(rope_y1),
+    .m_dst0_addr_o(rope_rsp_dst0_addr),
+    .m_dst1_addr_o(rope_rsp_dst1_addr)
   );
 
   npu_complex_datapath u_datapath (

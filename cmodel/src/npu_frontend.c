@@ -48,6 +48,7 @@ static int npu_frontend_descriptor_opcode_valid(
         return opcode == NPU_COMPLEX_ACT ||
                opcode == NPU_COMPLEX_SOFTMAX ||
                opcode == NPU_COMPLEX_NORM ||
+               opcode == NPU_COMPLEX_ROPE ||
                opcode == NPU_COMPLEX_STAT ||
                opcode == NPU_COMPLEX_ADD_RESCALE ||
                opcode == NPU_COMPLEX_MUL_RESCALE ||

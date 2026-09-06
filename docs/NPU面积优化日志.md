@@ -321,3 +321,11 @@ L1BUF 的同步 BRAM 读出级现在直接作为 panel 响应寄存器，删除�
 为压缩 Vector 发射队列，候选把阻塞期间保存的 1,128-bit 展开描述符替换为原始 128-bit 命令，并在发射端组合恢复 2,048-bit 描述符。逐位等价测试先发现草稿把 packed INT4 行跨度误写成每元素一字节；修正为 `ceil(elements/2)` 后，opcode 16–25、四种 dtype 共 40,960 组随机命令均与共享 inline decoder 的描述符一致，顶层 Verilator lint 通过。面积门禁失败后停止其余长回归，没有把未完成回归表述为通过。
 
 同一 `3faa4e0` 源码基底、生产端口绑定 wrapper、`xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、rebuilt flatten、`opt_design` 和 `general.maxThreads=2` 下，基线为 8,189 Slice LUT、4,489 FF、2 RAMB36、4 RAMB18、4 DSP、WNS +0.136 ns；候选为 8,405 Slice LUT、4,121 FF、相同 RAM/DSP、WNS +0.141 ns。候选虽减少 368 FF（8.20%）并保持正时序，却增加 216 LUT（2.64%）；组合重解码逻辑超过宽寄存器被综合优化后的成本，因此按 LUT 门禁淘汰，不进入生产 RTL。结构化数据与报告哈希见 `docs/performance/npu_scheduler_vector_command_redecode_area_20260906.json`。
+
+### 2026-09-06：静态 RoPE 指令与 Complex 弹性流水
+
+公开 opcode 29 已启用为 `COMPLEX_ROPE`，LSC 的 `ISA_FEATURE.VROPE_I` 固定置 1。指令采用 Qwen split-half 语义：输入和输出为 INT16，每行长度为 2～256 的偶数；第二输入每行依次保存 `H/2` 个 cos 和 `H/2` 个 sin，系数为 signed Q1.15。角度、sin/cos 和量化系数由模型编译器预先生成，Runtime 只提交静态命令。CModel、外部描述符解码、inline 解码、assembler 和 driver 使用同一 dtype、地址、舍入、饱和及保留位合同。
+
+RoPE 不再用控制器连续四拍复用 32×32 乘法器。新增两级 ready/valid 数据流水：乘积级每拍并行形成四个 signed 16×16 乘积，结果级完成两路蝶形加减、Q1.15 最近偶数舍入和 INT16 饱和，两个目标地址随数据一起传递。结果级受阻时保持全部输出，乘积级可额外缓存一对；两级满时读取控制器先排空最早结果，再恢复尚未入队的操作数。集成后下一对的 L1 读取可以和上一对的乘法、蝶形及结果保持重叠，计算也能在更早结果等待写响应时推进。独立流水门禁验证连续八拍输入均被接受、填满后每拍输出一对，并验证满流水反压期间结果稳定；Complex 完整回归覆盖数值、地址和其余指令无回归。
+
+本项优先建立功能和吞吐结构，尚未运行 Vivado 面积与 100 MHz 配对综合，**不计为面积正向优化**。四个 INT16 乘法器替代一只跨四拍共享乘法器会增加算术资源，后续必须结合 Complex 整体吞吐目标评估 LUT/DSP 映射和 ASIC 门级面积。ACT、Softmax、Norm 仍使用共享顺序 FP32 微状态机；本次没有把 RoPE 的 II=1 算术接口误报为整个 CME 已达到每拍一个 FP32 元素。

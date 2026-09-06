@@ -471,6 +471,13 @@ int npu_drv_complex_qactivation_payload_encode(
     uint16_t length,
     npu_drv_activation_t function,
     npu_drv_payload80_t *payload);
+int npu_drv_complex_rope_payload_encode(
+    uint16_t source_ref,
+    uint16_t coefficient_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_qsoftmax_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,
