@@ -29,6 +29,8 @@ module npu_complex_engine (
   input  logic [2:0]    l1_rsp_status_i
 );
 
+  import npu_engine_pkg::*;
+
   logic                 mem_req_valid;
   logic                 mem_req_ready;
   logic                 mem_req_write;
@@ -68,37 +70,183 @@ module npu_complex_engine (
   logic [19:0]          rope_rsp_dst0_addr;
   logic [19:0]          rope_rsp_dst1_addr;
 
+  logic                 slow_task_ready;
+  logic                 slow_done_valid;
+  logic [7:0]           slow_done_status;
+  logic [47:0]          slow_done_fault_addr;
+  logic [63:0]          slow_done_progress;
+  logic                 slow_l1_req_valid;
+  logic                 slow_l1_req_ready;
+  logic                 slow_l1_req_write;
+  logic [19:0]          slow_l1_req_addr;
+  logic [63:0]          slow_l1_req_wdata;
+  logic [7:0]           slow_l1_req_wstrb;
+  logic                 slow_l1_rsp_valid;
+  logic                 slow_l1_rsp_ready;
+  logic [63:0]          slow_l1_rsp_rdata;
+  logic [2:0]           slow_l1_rsp_status;
+  logic                 slow_write_intent;
+  logic [19:0]          slow_write_intent_addr;
+
+  logic                 stream_task_ready;
+  logic                 stream_done_valid;
+  logic [7:0]           stream_done_status;
+  logic [47:0]          stream_done_fault_addr;
+  logic [63:0]          stream_done_progress;
+  logic                 stream_l1_req_valid;
+  logic                 stream_l1_req_ready;
+  logic                 stream_l1_req_write;
+  logic [19:0]          stream_l1_req_addr;
+  logic [63:0]          stream_l1_req_wdata;
+  logic [7:0]           stream_l1_req_wstrb;
+  logic                 stream_l1_rsp_valid;
+  logic                 stream_l1_rsp_ready;
+  logic [63:0]          stream_l1_rsp_rdata;
+  logic [2:0]           stream_l1_rsp_status;
+  logic                 stream_write_intent;
+  logic [19:0]          stream_write_intent_addr;
+
+  logic                 task_active_q;
+  logic                 stream_selected_q;
+
   logic [50:0] input_word;
   logic [31:0] metadata_rsp_value;
   wire [63:0] unused_source_response_element;
   wire unused_command_id = ^command_id_i;
   wire unused_desc_tail = ^desc_i[2047:1632];
   assign mem_rsp_element = {{32{metadata_rsp_value[31]}}, metadata_rsp_value};
-  // Write is asserted only in ST_WRITE_REQ. Expose intent and the registered
-  // destination independently of the input lookup for other engines' RAW
-  // checks. A malformed write may conservatively block a lookup, but cannot
-  // issue a memory request.
-  assign write_intent_o = mem_req_write;
+
+  wire [63:0] route_src0_base = desc_i[64 +: 64];
+  wire [63:0] route_src1_base = desc_i[128 +: 64];
+  wire [63:0] route_src2_base = desc_i[192 +: 64];
+  wire [63:0] route_dst_base = desc_i[256 +: 64];
+  wire [31:0] route_numeric_cfg = desc_i[448 +: 32];
+  wire [31:0] route_rows = desc_i[16'h40 * 8 +: 32];
+  wire [31:0] route_length = desc_i[16'h44 * 8 +: 32];
+  wire [31:0] route_valid_length = desc_i[16'h48 * 8 +: 32];
+  wire [31:0] route_function = desc_i[16'h4c * 8 +: 32];
+  wire [31:0] route_src0_stride = desc_i[16'h50 * 8 +: 32];
+  wire [31:0] route_src1_stride = desc_i[16'h54 * 8 +: 32];
+  wire [31:0] route_dst_stride = desc_i[16'h5c * 8 +: 32];
+  wire [24:0] route_tensor_bytes =
+      25'(route_rows[5:0]) * 25'(route_src0_stride[19:0]);
+  wire [24:0] route_src0_end = {5'd0, route_src0_base[19:0]} +
+                               route_tensor_bytes;
+  wire [24:0] route_src1_end = {5'd0, route_src1_base[19:0]} +
+                               route_tensor_bytes;
+  wire [24:0] route_dst_end = {5'd0, route_dst_base[19:0]} +
+                              route_tensor_bytes;
+  wire route_dst_src0_safe = route_dst_base == route_src0_base ||
+      route_dst_end <= {5'd0, route_src0_base[19:0]} ||
+      route_src0_end <= {5'd0, route_dst_base[19:0]};
+  wire route_dst_src1_safe =
+      route_dst_end <= {5'd0, route_src1_base[19:0]} ||
+      route_src1_end <= {5'd0, route_dst_base[19:0]};
+
+  /*
+   * Compiler-generated Qwen RoPE rows are 64-bit aligned and contain an
+   * integral number of four-pair blocks.  Those commands use the beat stream;
+   * short, unaligned, or otherwise unusual legal commands keep the compatible
+   * element controller below.
+   */
+  wire stream_eligible = opcode_i == NPU_COMPLEX_ROPE &&
+      desc_i[7:0] == 8'h01 && desc_i[15:8] == 8'h04 &&
+      desc_i[31:16] == 16'd256 && desc_i[63:32] == 0 &&
+      route_numeric_cfg == 32'h0000_10cf && route_function == 32'd15 &&
+      route_rows >= 1 && route_rows <= 32 &&
+      route_length >= 8 && route_length <= 256 &&
+      route_length[2:0] == 0 && route_valid_length == route_length &&
+      route_src0_stride == {22'd0, route_length[8:0], 1'b0} &&
+      route_src1_stride == {22'd0, route_length[8:0], 1'b0} &&
+      route_dst_stride == {22'd0, route_length[8:0], 1'b0} &&
+      desc_i[16'h58 * 8 +: 32] == 0 &&
+      route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
+      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
+      route_dst_base[2:0] == 0 &&
+      route_src0_end <= 25'h10_0000 &&
+      route_src1_end <= 25'h10_0000 && route_dst_end <= 25'h10_0000 &&
+      route_dst_src0_safe && route_dst_src1_safe &&
+      desc_i[340 +: 44] == 0 && desc_i[404 +: 44] == 0 &&
+      desc_i[16'h60 * 8 +: 108*8] == 0;
+
+  wire selected_done_valid = stream_selected_q
+      ? stream_done_valid : slow_done_valid;
+  wire selected_done_ready = selected_done_valid && done_ready_i;
+  wire slow_task_valid = task_valid_i && !task_active_q && !stream_eligible;
+  wire stream_task_valid = task_valid_i && !task_active_q && stream_eligible;
+  wire slow_task_start = slow_task_valid && slow_task_ready;
+
+  assign task_ready_o = !task_active_q &&
+      (stream_eligible ? stream_task_ready : slow_task_ready);
+  assign done_valid_o = task_active_q && selected_done_valid;
+  assign done_status_o = stream_selected_q
+      ? stream_done_status : slow_done_status;
+  assign done_fault_addr_o = stream_selected_q
+      ? stream_done_fault_addr : slow_done_fault_addr;
+  assign done_progress_o = stream_selected_q
+      ? stream_done_progress : slow_done_progress;
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      task_active_q <= 1'b0;
+      stream_selected_q <= 1'b0;
+    end else begin
+      if (task_valid_i && task_ready_o) begin
+        task_active_q <= 1'b1;
+        stream_selected_q <= stream_eligible;
+      end else if (task_active_q && selected_done_ready) begin
+        task_active_q <= 1'b0;
+        stream_selected_q <= 1'b0;
+      end
+    end
+  end
+
+  assign write_intent_o = stream_selected_q
+      ? stream_write_intent : slow_write_intent;
+  assign write_intent_addr_o = stream_selected_q
+      ? stream_write_intent_addr : slow_write_intent_addr;
+
+  assign l1_req_valid_o = stream_selected_q
+      ? stream_l1_req_valid : slow_l1_req_valid;
+  assign l1_req_write_o = stream_selected_q
+      ? stream_l1_req_write : slow_l1_req_write;
+  assign l1_req_addr_o = stream_selected_q
+      ? stream_l1_req_addr : slow_l1_req_addr;
+  assign l1_req_wdata_o = stream_selected_q
+      ? stream_l1_req_wdata : slow_l1_req_wdata;
+  assign l1_req_wstrb_o = stream_selected_q
+      ? stream_l1_req_wstrb : slow_l1_req_wstrb;
+  assign slow_l1_req_ready = !stream_selected_q && l1_req_ready_i;
+  assign stream_l1_req_ready = stream_selected_q && l1_req_ready_i;
+  assign slow_l1_rsp_valid = !stream_selected_q && l1_rsp_valid_i;
+  assign stream_l1_rsp_valid = stream_selected_q && l1_rsp_valid_i;
+  assign slow_l1_rsp_rdata = l1_rsp_rdata_i;
+  assign stream_l1_rsp_rdata = l1_rsp_rdata_i;
+  assign slow_l1_rsp_status = l1_rsp_status_i;
+  assign stream_l1_rsp_status = l1_rsp_status_i;
+  assign l1_rsp_ready_o = stream_selected_q
+      ? stream_l1_rsp_ready : slow_l1_rsp_ready;
 
   npu_complex_controller u_controller (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_valid_i(task_valid_i),
-    .task_ready_o(task_ready_o),
+    .task_valid_i(slow_task_valid),
+    .task_ready_o(slow_task_ready),
     .opcode_i(opcode_i),
     .desc_i(desc_i[1631:0]),
-    .done_valid_o(done_valid_o),
-    .done_ready_i(done_ready_i),
-    .done_status_o(done_status_o),
-    .done_fault_addr_o(done_fault_addr_o),
-    .done_progress_o(done_progress_o),
+    .done_valid_o(slow_done_valid),
+    .done_ready_i(task_active_q && !stream_selected_q && done_ready_i),
+    .done_status_o(slow_done_status),
+    .done_fault_addr_o(slow_done_fault_addr),
+    .done_progress_o(slow_done_progress),
     .mem_req_valid_o(mem_req_valid),
     .mem_req_ready_i(mem_req_ready),
     .mem_req_write_o(mem_req_write),
     .mem_req_kind_o(mem_req_kind),
     .mem_req_addr_o(mem_req_addr),
     .input_word_o(input_word),
-    .write_intent_addr_o(write_intent_addr_o),
+    .write_intent_addr_o(slow_write_intent_addr),
     .mem_req_dtype_o(mem_req_dtype),
     .mem_req_value_o(mem_req_value),
     .mem_rsp_valid_i(mem_rsp_valid),
@@ -137,7 +285,7 @@ module npu_complex_engine (
   npu_complex_rope_pipeline u_rope_pipeline (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .clear_i(task_valid_i && task_ready_o),
+    .clear_i(slow_task_start),
     .s_valid_i(rope_req_valid),
     .s_ready_o(rope_req_ready),
     .s_x0_i(rope_x0),
@@ -157,7 +305,7 @@ module npu_complex_engine (
   npu_complex_datapath u_datapath (
     .clk_i(clk_i),
     .reset_n(reset_n),
-    .task_start_i(task_valid_i && task_ready_o),
+    .task_start_i(slow_task_start),
     .external_write_hazard_i(external_write_hazard_i),
     .mem_req_valid_i(mem_req_valid),
     .mem_req_ready_o(mem_req_ready),
@@ -185,16 +333,48 @@ module npu_complex_engine (
     .math_rsp_valid_o(math_rsp_valid),
     .math_rsp_ready_i(math_rsp_ready),
     .math_rsp_result_o(math_rsp_result),
-    .l1_req_valid_o(l1_req_valid_o),
-    .l1_req_ready_i(l1_req_ready_i),
-    .l1_req_write_o(l1_req_write_o),
-    .l1_req_addr_o(l1_req_addr_o),
-    .l1_req_wdata_o(l1_req_wdata_o),
-    .l1_req_wstrb_o(l1_req_wstrb_o),
-    .l1_rsp_valid_i(l1_rsp_valid_i),
-    .l1_rsp_ready_o(l1_rsp_ready_o),
-    .l1_rsp_rdata_i(l1_rsp_rdata_i),
-    .l1_rsp_status_i(l1_rsp_status_i)
+    .l1_req_valid_o(slow_l1_req_valid),
+    .l1_req_ready_i(slow_l1_req_ready),
+    .l1_req_write_o(slow_l1_req_write),
+    .l1_req_addr_o(slow_l1_req_addr),
+    .l1_req_wdata_o(slow_l1_req_wdata),
+    .l1_req_wstrb_o(slow_l1_req_wstrb),
+    .l1_rsp_valid_i(slow_l1_rsp_valid),
+    .l1_rsp_ready_o(slow_l1_rsp_ready),
+    .l1_rsp_rdata_i(slow_l1_rsp_rdata),
+    .l1_rsp_status_i(slow_l1_rsp_status)
+  );
+
+  assign slow_write_intent = mem_req_write;
+
+  npu_complex_rope_stream u_rope_stream (
+    .clk_i(clk_i),
+    .reset_n(reset_n),
+    .task_valid_i(stream_task_valid),
+    .task_ready_o(stream_task_ready),
+    .src0_base_i(route_src0_base[19:0]),
+    .src1_base_i(route_src1_base[19:0]),
+    .dst_base_i(route_dst_base[19:0]),
+    .row_stride_i(route_src0_stride[19:0]),
+    .length_i(route_length[8:0]),
+    .rows_i(route_rows[5:0]),
+    .done_valid_o(stream_done_valid),
+    .done_ready_i(task_active_q && stream_selected_q && done_ready_i),
+    .done_status_o(stream_done_status),
+    .done_fault_addr_o(stream_done_fault_addr),
+    .done_progress_o(stream_done_progress),
+    .write_intent_o(stream_write_intent),
+    .write_intent_addr_o(stream_write_intent_addr),
+    .l1_req_valid_o(stream_l1_req_valid),
+    .l1_req_ready_i(stream_l1_req_ready),
+    .l1_req_write_o(stream_l1_req_write),
+    .l1_req_addr_o(stream_l1_req_addr),
+    .l1_req_wdata_o(stream_l1_req_wdata),
+    .l1_req_wstrb_o(stream_l1_req_wstrb),
+    .l1_rsp_valid_i(stream_l1_rsp_valid),
+    .l1_rsp_ready_o(stream_l1_rsp_ready),
+    .l1_rsp_rdata_i(stream_l1_rsp_rdata),
+    .l1_rsp_status_i(stream_l1_rsp_status)
   );
 
 endmodule

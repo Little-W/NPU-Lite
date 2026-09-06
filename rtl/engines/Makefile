@@ -47,13 +47,13 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
-	complex-input-cache complex-rope-pipeline mv-infra mv-bypass-cache \
+	complex-input-cache complex-rope-pipeline complex-rope-stream mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
-	vector vector-serial complex complex-input-cache complex-rope-pipeline mv-infra
+	vector vector-serial complex complex-input-cache complex-rope-pipeline complex-rope-stream mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -156,13 +156,26 @@ complex-rope-pipeline:
 		tb/tb_npu_complex_rope_pipeline.sv
 	$(OBJ_ROOT)/complex-rope-pipeline/Vtb_npu_complex_rope_pipeline
 
+complex-rope-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_rope_stream \
+		--Mdir $(OBJ_ROOT)/complex-rope-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_complex_rope_pipeline.sv \
+		complex/npu_complex_rope_stream.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_complex_rope_stream.sv
+	$(OBJ_ROOT)/complex-rope-stream/Vtb_npu_complex_rope_stream
+
 complex:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
-		$(PKG) complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv \
 		complex/npu_complex_rope_pipeline.sv \
+		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv \
 		$(MEM) tb/tb_npu_complex_engine.sv
@@ -218,8 +231,10 @@ lint: mv-infra-lint
 		vector/npu_vector_controller.sv vector/npu_vector_engine.sv
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_complex_engine $(PKG) \
+		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
 		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv complex/npu_complex_rope_pipeline.sv \
+		complex/npu_complex_rope_stream.sv \
 		complex/npu_complex_controller.sv \
 		complex/npu_complex_engine.sv
 

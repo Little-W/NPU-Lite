@@ -326,6 +326,9 @@ module tb_npu_complex_engine;
     put32('h50, 32'd16);
     put32('h54, 32'd16);
     put32('h5c, 32'd16);
+    #1;
+    if (!dut.stream_eligible)
+      $fatal(1, "aligned length-8 RoPE did not select beat stream");
     submit_and_expect(NPU_STATUS_SUCCESS);
     if (done_progress != 8)
       $fatal(1, "complex pipelined RoPE progress %0d expected 8",

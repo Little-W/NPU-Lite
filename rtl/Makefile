@@ -498,6 +498,7 @@ engine-test:
 		engines/vector/npu_vector_controller.sv \
 		engines/complex/npu_complex_datapath.sv \
 		engines/complex/npu_complex_rope_pipeline.sv \
+		engines/complex/npu_complex_rope_stream.sv \
 		engines/complex/npu_complex_controller.sv \
 		engines/complex/npu_complex_engine.sv \
 		tb/tb_npu_engines.sv

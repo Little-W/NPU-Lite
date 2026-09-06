@@ -31,6 +31,7 @@ rtl/memory/npu_l1buf.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
 rtl/engines/complex/npu_complex_rope_pipeline.sv
+rtl/engines/complex/npu_complex_rope_stream.sv
 rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
 rtl/engines/complex/npu_fp32_alu_seq.sv
