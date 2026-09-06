@@ -179,6 +179,34 @@ def tokenizer_tables(
     return vocab, byte_ids, merges, special_ids
 
 
+def deployment_generation_token_ids(
+    vocab: Sequence[bytes],
+    special_ids: set[int],
+    declared_stop_ids: Sequence[int],
+) -> tuple[tuple[int, int], int, int]:
+    """Resolve chat boundary tokens and keep im_end in the package EOS slots."""
+
+    def required_special_id(text: bytes) -> int:
+        matches = [index for index, value in enumerate(vocab) if value == text]
+        if len(matches) != 1 or matches[0] not in special_ids:
+            raise QwenInt8Error(
+                f"tokenizer must define exactly one special {text.decode('ascii')} token"
+            )
+        return matches[0]
+
+    im_start = required_special_id(b"<|im_start|>")
+    im_end = required_special_id(b"<|im_end|>")
+    normalized = [im_end]
+    for token_id in declared_stop_ids:
+        if token_id < 0 or token_id >= len(vocab):
+            raise QwenInt8Error("generation EOS token is outside model vocabulary")
+        if token_id not in normalized:
+            normalized.append(token_id)
+    while len(normalized) < 2:
+        normalized.append(im_end)
+    return (normalized[0], normalized[1]), im_start, im_end
+
+
 def tensor_record(
     name: str,
     kind: int,
@@ -397,12 +425,12 @@ def export_package(args: argparse.Namespace) -> None:
     )
     generation_path = model_dir / "generation_config.json"
     generation = json.loads(generation_path.read_text(encoding="utf-8"))
-    stop_ids = generation.get("eos_token_id", [151643, 151645])
-    if isinstance(stop_ids, int):
-        stop_ids = [stop_ids]
-    stop_ids = [int(item) for item in stop_ids]
-    while len(stop_ids) < 2:
-        stop_ids.append(stop_ids[0])
+    declared_stop_ids = generation.get("eos_token_id", [151643, 151645])
+    if isinstance(declared_stop_ids, int):
+        declared_stop_ids = [declared_stop_ids]
+    stop_ids, im_start, im_end = deployment_generation_token_ids(
+        vocab, special_ids, [int(item) for item in declared_stop_ids]
+    )
 
     specs = template_specs(config, args.vocab_chunk, args.linear_bits)
     grouped_shapes = {
@@ -671,7 +699,7 @@ def export_package(args: argparse.Namespace) -> None:
         struct.pack_into("<d", header, 72, config.rope_theta)
         struct.pack_into(
             "<8I", header, 80,
-            stop_ids[0], stop_ids[1], 151644, 151645,
+            stop_ids[0], stop_ids[1], im_start, im_end,
             tensor_count, len(vocab), len(merges), len(templates),
         )
         struct.pack_into(

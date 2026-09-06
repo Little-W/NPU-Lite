@@ -76,6 +76,8 @@ class Qwen3ChatFrontendTests(unittest.TestCase):
                     "unused-in-native-test.npu",
                     "--backend",
                     "cpu",
+                    "--max-new-tokens",
+                    "512",
                 ],
                 input="你好\n/clear\n再见\n/exit\n",
                 check=False,

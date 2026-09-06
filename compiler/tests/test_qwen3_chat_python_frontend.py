@@ -47,6 +47,8 @@ class Qwen3ChatPythonFrontendTests(unittest.TestCase):
                     sys.executable,
                     "--worker",
                     str(FAKE_WORKER),
+                    "--max-new-tokens",
+                    "512",
                 ],
                 input="你好\n/clear\n再见\n/exit\n",
                 check=False,

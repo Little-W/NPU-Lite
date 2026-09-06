@@ -80,8 +80,8 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
       options.backend != "rtl_sim") {
     fail("--backend must be cmodel, cpu, or rtl_sim");
   }
-  if (options.max_new_tokens < 1 || options.max_new_tokens > 128) {
-    fail("--max-new-tokens must be in 1..128");
+  if (options.max_new_tokens < 1 || options.max_new_tokens > 4096) {
+    fail("--max-new-tokens must be in 1..4096");
   }
   if (options.max_context_tokens < 1 || options.max_context_tokens > 4096) {
     fail("--max-context-tokens must be in 1..4096");

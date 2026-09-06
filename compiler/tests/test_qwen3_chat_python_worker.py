@@ -14,6 +14,7 @@ from compiler.examples.qwen3_int8.chat_python_worker import (
     ChatProtocolError,
     CudaConversationEngine,
     generation_stop_tokens,
+    parse_args,
     read_frame,
     write_frame,
 )
@@ -68,6 +69,10 @@ class _FakeModel:
 
 
 class Qwen3ChatPythonWorkerTests(unittest.TestCase):
+    def test_thinking_generation_limit_can_exceed_128_tokens(self) -> None:
+        options = parse_args(["--max-new-tokens", "512"])
+        self.assertEqual(options.max_new_tokens, 512)
+
     def test_utf8_frame_round_trip(self) -> None:
         stream = io.BytesIO()
         write_frame(stream, "CHAT", "你好，NPU")

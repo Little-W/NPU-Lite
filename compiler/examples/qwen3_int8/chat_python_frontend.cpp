@@ -199,8 +199,8 @@ Options parse_options(int argc, char **argv) {
       parse_size(options.max_new_tokens, "--max-new-tokens");
   const std::size_t context_tokens =
       parse_size(options.max_context_tokens, "--max-context-tokens");
-  if (new_tokens < 1 || new_tokens > 128) {
-    fail("--max-new-tokens must be in 1..128");
+  if (new_tokens < 1 || new_tokens > 4096) {
+    fail("--max-new-tokens must be in 1..4096");
   }
   if (context_tokens < 1 || context_tokens > 4096) {
     fail("--max-context-tokens must be in 1..4096");

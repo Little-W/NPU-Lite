@@ -1820,8 +1820,8 @@ public:
             static_cast<std::uint32_t>(std::distance(logits.begin(), maximum));
         if (detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
-                package_.config().stop_ids[1], think_start, think_end,
-                options_.enable_thinking)) {
+                package_.config().stop_ids[1], package_.config().im_end,
+                think_start, think_end, options_.enable_thinking)) {
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);

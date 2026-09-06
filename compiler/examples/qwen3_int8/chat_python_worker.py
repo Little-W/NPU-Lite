@@ -232,8 +232,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
-    if not 1 <= args.max_new_tokens <= 128:
-        parser.error("--max-new-tokens must be in 1..128")
+    if not 1 <= args.max_new_tokens <= 4096:
+        parser.error("--max-new-tokens must be in 1..4096")
     if not 1 <= args.max_context_tokens <= 4096:
         parser.error("--max-context-tokens must be in 1..4096")
     return args
