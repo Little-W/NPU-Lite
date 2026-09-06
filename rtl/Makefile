@@ -160,7 +160,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	scheduler-param-test \
 	scheduler-result-store-test \
 	scheduler-dual-matrix-test \
-	memory-test l1-bank-test mv-bank-test math-reference-test frontend-test \
+	memory-test l1-bank-test mv-bank-test math-reference-test complex-input-cache-test frontend-test \
 	engine-test outer-pe-test direct-array-test module-test system-test transformer-e2e \
 	matrix-stream-test \
 	large-transformer-e2e large-transformer-finite-l1-e2e \
@@ -594,7 +594,10 @@ matrix-stream-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/matrix_stream/Vtb_npu_matrix_stream
 
-module-test: control-test memory-test l1-bank-test mv-bank-test math-reference-test frontend-test engine-test \
+complex-input-cache-test:
+	$(MAKE) -C engines complex-input-cache
+
+module-test: control-test memory-test l1-bank-test mv-bank-test math-reference-test complex-input-cache-test frontend-test engine-test \
 	outer-pe-test direct-array-test
 
 system-test:
