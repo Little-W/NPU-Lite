@@ -345,6 +345,10 @@ if {$run_mode eq "post_synth_resume"} {
     }
   }
   foreach rtl_file [lsort [glob -nocomplain \
+      [file join $rtl_root common npu_*.sv]]] {
+    lappend rtl_candidates $rtl_file
+  }
+  foreach rtl_file [lsort [glob -nocomplain \
       [file join $rtl_root memory npu_*.sv]]] {
     lappend rtl_candidates $rtl_file
   }
