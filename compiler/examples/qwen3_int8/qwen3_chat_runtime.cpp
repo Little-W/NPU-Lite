@@ -524,7 +524,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 5U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 6U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -532,11 +532,12 @@ private:
       }
       if (value.operation_kind != 0) {
         const bool statistic = value.operation_kind == 1;
+        const bool softmax = value.operation_kind == 6;
         const std::size_t expected_segments =
-            statistic ? 0 : (value.operation_kind == 4 ? 2 : 1);
+            (statistic || softmax) ? 0 : (value.operation_kind == 4 ? 2 : 1);
         if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
-            value.inputs.size() != (statistic ? 1U : 2U) ||
+            value.inputs.size() != ((statistic || softmax) ? 1U : 2U) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
         for (std::size_t input_index = 0;
@@ -948,6 +949,8 @@ private:
 void rms_norm_in_place(std::vector<float> &, std::size_t, std::size_t,
                        const std::vector<float> &, float);
 void add_in_place(std::vector<float> &, const std::vector<float> &);
+void causal_softmax_in_place(
+    std::vector<float> &, std::int64_t, std::size_t);
 
 class LinearEngine {
 public:
@@ -1180,6 +1183,55 @@ public:
       for (std::size_t i = 0; i < width; ++i)
         gate[start+i] = static_cast<float>(output[i] * output_scale);
     }
+  }
+
+  void causal_softmax(
+      std::vector<float> &scores,
+      std::int64_t query_position,
+      std::size_t valid_length) {
+    if (query_position < -1 || valid_length > scores.size()) {
+      fail("invalid causal Softmax bounds");
+    }
+    const std::size_t visible = query_position < 0
+        ? 0
+        : std::min<std::uint64_t>(
+              valid_length,
+              static_cast<std::uint64_t>(query_position) + 1U);
+    if (visible == 0U) {
+      std::fill(scores.begin(), scores.end(), 0.0F);
+      return;
+    }
+    std::size_t bucket = 0;
+    for (const std::size_t candidate :
+         {16U, 32U, 64U, 128U, 256U, 512U, 1024U, 2048U, 4096U}) {
+      if (candidate >= scores.size() &&
+          package_.has_host_template(6, candidate)) {
+        bucket = candidate;
+        break;
+      }
+    }
+    if (!use_npu_ || bucket == 0U) {
+      causal_softmax_in_place(scores, query_position, valid_length);
+      return;
+    }
+    constexpr float input_scale = 1.0F / 256.0F;
+    constexpr float output_scale = 1.0F / 32767.0F;
+    std::vector<std::int16_t> input(
+        bucket, std::numeric_limits<std::int16_t>::min());
+    for (std::size_t index = 0; index < visible; ++index) {
+      if (!std::isfinite(scores[index])) {
+        fail("non-finite unmasked Softmax input");
+      }
+      const float scaled = std::nearbyint(scores[index] / input_scale);
+      input[index] = static_cast<std::int16_t>(std::max(
+          -32767.0F, std::min(32767.0F, scaled)));
+    }
+    std::vector<std::int16_t> output(bucket);
+    execute_host(6, bucket, {input.data()}, {}, output.data());
+    for (std::size_t index = 0; index < visible; ++index) {
+      scores[index] = static_cast<float>(output[index]) * output_scale;
+    }
+    std::fill(scores.begin() + visible, scores.end(), 0.0F);
   }
 
 private:
@@ -1739,7 +1791,10 @@ private:
           }
           scores[token] = dot * factor;
         }
-        causal_softmax_in_place(scores, static_cast<std::int64_t>(old_tokens + row), cache.tokens);
+        linear_.causal_softmax(
+            scores,
+            static_cast<std::int64_t>(old_tokens + row),
+            cache.tokens);
         float *destination =
             context.data() + (row * config.head_count + head) * dimension;
         for (std::size_t token = 0; token < visible; ++token) {

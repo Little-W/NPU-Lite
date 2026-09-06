@@ -10,7 +10,11 @@ import unittest
 import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
-    RMSNORM, causal_segment_lengths, compile_host_template, rms_integer_limit,
+    RMSNORM,
+    SOFTMAX,
+    causal_segment_lengths,
+    compile_host_template,
+    rms_integer_limit,
 )
 from compiler.examples.qwen3_int8.run import CModelRuntime, _build_cmodel_library
 
@@ -37,6 +41,22 @@ class QwenHostKernelTests(unittest.TestCase):
                 [values, gamma],
             )[0]
         np.testing.assert_array_equal(actual, values)
+
+    def test_softmax_template_uses_static_three_phase_slices(self):
+        template = compile_host_template(SOFTMAX, 1024)
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine_opcode == 0x81
+        ]
+        self.assertEqual(len(operations), 12)
+        self.assertEqual(template.parameter_segments, ())
+        self.assertEqual(
+            [operation.planning["complex_slice_phase"]
+             for operation in template.result.tasks
+             if operation.opcode == "SOFTMAX"],
+            ["reduce0"] * 4 + ["reduce1"] * 4 + ["output"] * 4,
+        )
 
     def test_integer_stat_tail_negative_max_and_bound(self):
         with CModelRuntime() as runtime:

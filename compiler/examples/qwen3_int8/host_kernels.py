@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import npu_model_compiler as compiler
 import integer_requant as quant
 
-SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM = 1, 2, 3, 4, 5
+SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM, SOFTMAX = 1, 2, 3, 4, 5, 6
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,30 @@ def compile_host_template(
 
     if kind == SUMSQ:
         op("sum_squares", "ReduceSumSquare", ["x"], "out", {"input_abs_max": limit})
+    elif kind == SOFTMAX:
+        document["constants"].append(
+            {
+                "name": "qsoftmax",
+                "shape": [16],
+                "dtype": "int32",
+                "data": list(
+                    quant.prepare_qsoftmax_parameters(
+                        1.0 / 256.0,
+                        0,
+                        1.0 / 32767.0,
+                        0,
+                        "int16",
+                    ).words()
+                ),
+            }
+        )
+        op(
+            "softmax",
+            "Softmax",
+            ["x"],
+            "out",
+            {"quant_params": "qsoftmax"},
+        )
     else:
         document["inputs"].append(
             {

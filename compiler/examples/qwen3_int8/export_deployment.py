@@ -517,6 +517,10 @@ def export_package(args: argparse.Namespace) -> None:
                 )
                 for kind in range(1, 6)
             )
+        templates.extend(
+            compile_host_template(6, width)
+            for width in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
+        )
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))

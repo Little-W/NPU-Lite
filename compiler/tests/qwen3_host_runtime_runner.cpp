@@ -38,6 +38,17 @@ int main(int argc, char **argv) {
     std::puts("CAUSAL_SOFTMAX_MASK_AND_SEGMENTS PASS");
     qwen3::Package package(argv[1]);
     qwen3::LinearEngine engine(package, argv[2]);
+    {
+      std::vector<float> scores(1031, std::numeric_limits<float>::quiet_NaN());
+      for (std::size_t i = 0; i < 513; ++i)
+        scores[i] = static_cast<float>(i) / 71 - 9;
+      auto reference = scores;
+      qwen3::causal_softmax_in_place(reference, 512, scores.size());
+      engine.causal_softmax(scores, 512, scores.size());
+      compare(scores, reference, "Softmax", 0.0001);
+      for (std::size_t i = 513; i < scores.size(); ++i)
+        if (scores[i] != 0.0F) throw std::runtime_error("masked Softmax output");
+    }
     for (std::size_t width : {1024U, 3072U}) {
       if (!engine.integer_host_ops(width)) throw std::runtime_error("Host kernels not enabled");
       std::vector<float> x(width), y(width), gamma(width);
