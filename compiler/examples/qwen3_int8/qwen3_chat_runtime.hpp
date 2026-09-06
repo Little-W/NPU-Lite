@@ -35,6 +35,7 @@ public:
 
   virtual ~ChatRuntime() = default;
   virtual std::string backend_name() const = 0;
+  virtual std::uint32_t linear_bits() const = 0;
   virtual std::string ask(const std::string &text,
                           const TokenCallback &on_token = {}) = 0;
   virtual void clear() = 0;

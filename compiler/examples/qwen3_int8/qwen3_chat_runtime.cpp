@@ -1731,7 +1731,11 @@ public:
     if (options_.backend == "rtl_sim") {
       return "VCS RTL NPU + Host C++";
     }
-    return "C++ INT8 reference";
+    return "C++ integer reference";
+  }
+
+  std::uint32_t linear_bits() const override {
+    return package_.config().linear_bits;
   }
 
   std::string ask(const std::string &text,

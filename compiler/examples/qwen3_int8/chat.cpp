@@ -39,7 +39,7 @@ void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --package PATH             离线生成的 Qwen3 NPU 部署包\n"
          << "  --backend cmodel|cpu|rtl_sim\n"
-         << "                             INT8 线性层执行后端\n"
+         << "                             量化线性层执行后端\n"
          << "  --max-new-tokens N         每轮最多生成 token 数\n"
          << "  --max-context-tokens N     聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT       可选 system 消息\n"
@@ -102,7 +102,8 @@ int main(int argc, char **argv) {
     const qwen3::RuntimeOptions options = parse_options(argc, argv);
     std::unique_ptr<qwen3::ChatRuntime> runtime =
         qwen3::create_chat_runtime(options);
-    std::cout << "Qwen3 INT8 终端对话已就绪（" << runtime->backend_name()
+    std::cout << "Qwen3 INT" << runtime->linear_bits()
+              << " 终端对话已就绪（" << runtime->backend_name()
               << "，纯 C++ Runtime）。\n"
               << "输入 /help 查看命令。\n";
     std::string input;

@@ -1,6 +1,6 @@
-# Qwen3-0.6B INT8 推理测试
+# Qwen3-0.6B INT4/INT8 推理测试
 
-该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。每个完整线性层共用一个覆盖全部 K 轴的对称激活 scale，模型权重按输出通道分别使用对称 scale 转换为 INT8。TVM Relax 为整个静态 MatMul 生成一个 NPU Linear 计划，模型编译器再在计划内部按 M、N、K 分块并复用 L1BUF 数据，C11 驱动将命令提交给 CModel。Matrix 输出为 INT32，Host 按激活 scale 与各输出通道权重 scale 的乘积恢复为 FP32，供后续尚未进入 NPU 子图的步骤使用。
+该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。`--linear-bits 4` 选择 W4A4，`--linear-bits 8` 选择 W8A8；默认使用 INT4。每个完整线性层共用一个覆盖全部 K 轴的对称激活 scale，模型权重按输出通道分别量化。TVM Relax 为整个静态 MatMul 生成一个 NPU Linear 计划，模型编译器再在计划内部按 M、N、K 分块并复用 L1BUF 数据，C11 驱动将命令提交给 CModel。Matrix 输出为 INT32，Host 按激活 scale 与各输出通道权重 scale 的乘积恢复为 FP32，供后续尚未进入 NPU 子图的步骤使用。
 
 Host 负责 tokenizer、Embedding Gather、RMSNorm、RoPE、因果 Attention、KV Head 复用、采样和词表分块。Qwen3-0.6B 的隐藏宽度为 1024，超过单条 NORM 的 256 元素上限，因此该测试不得把 RMSNorm 标记为 NPU 任务。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 
@@ -30,10 +30,11 @@ make qwen3-chat-python \
 ```bash
 make qwen3-deploy-package \
   QWEN3_MODEL=/path/to/Qwen3-0.6B \
-  QWEN3_PACKAGE=/path/to/qwen3.npu
+  QWEN3_PACKAGE=/path/to/qwen3.npu \
+  QWEN3_LINEAR_BITS=4
 ```
 
-离线步骤把模型配置、tokenizer、预排的 INT8 线性层权重、scale 和静态 NPU 命令模板写入部署包。生成结果可复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
+离线步骤把模型配置、tokenizer、预排的 packed INT4 或 INT8 线性层权重、scale 和静态 NPU 命令模板写入部署包。位宽写入包头，`qwen3-chat` 无需再次指定；生成结果可复制到目标设备，不再依赖 Python、TVM、Transformers 或 Safetensors。
 
 Prefill 默认以 64 行为一个权重复用组，并根据 1 MiB L1 容量选择最宽的 16 列对齐静态模板；Qwen3-0.6B 在最坏 `K=3072` 下选择 192 列。导出器同时生成 16/32/48/64 行模板，行尾块只补到相邻模板大小。Decode 的 `M=1` 独立选择 288 列，物理 A 面板补齐到 16 行，只有第 0 行有效，输出只还原逻辑行。这样 Prefill 的 B 列块可跨最多 64 个 token 复用，Decode 不受 64 行 A/C 容量约束。M/N 尾块和 K 末组由面板补零处理。Direct 专用的逻辑输入和输出只保留 DDR 绑定；L1 用于常量 B、打包 A 和打包 C。列块输出按原通道的 scale 恢复。更新模板需要重新导出包；旧包的 Decode 列宽字段为零，加载器会继续使用 Prefill 列宽。导出器的 `--prefill-columns 0` 与 `--decode-columns 0` 分别执行容量规划，显式给出超过容量的列块会报错。
 
@@ -98,22 +99,22 @@ Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 
-运行完整的驱动/CModel 测试：
+运行完整的 INT4 驱动/CModel 测试：
 
 ```bash
-make qwen3-int8-test
+make qwen3-int4-test
 ```
 
 模型默认从 `Qwen/Qwen3-0.6B` 获取，也可使用已经下载的目录：
 
 ```bash
-make qwen3-int8-test QWEN3_MODEL=/path/to/Qwen3-0.6B
+make qwen3-int4-test QWEN3_MODEL=/path/to/Qwen3-0.6B
 ```
 
-默认输入为一个 `151643` token，并同时运行 FP32 参考路径，要求 INT8 与 FP32 的 next-token 结果一致。可通过 `QWEN3_ARGS` 传入其他参数，例如：
+默认输入为一个 `151643` token。可通过 `QWEN3_ARGS` 传入其他参数，例如：
 
 ```bash
-make qwen3-int8-test \
+make qwen3-int4-test \
   QWEN3_MODEL=/path/to/Qwen3-0.6B \
   QWEN3_ARGS='--prompt "你好" --max-input-tokens 8 --compare-float'
 ```
@@ -124,10 +125,11 @@ make qwen3-int8-test \
 conda run -n tf_2_18 python compiler/examples/qwen3_int8/run.py \
   --model /path/to/Qwen3-0.6B \
   --backend numpy \
+  --linear-bits 4 \
   --token-ids 151643 \
   --compare-float
 ```
 
-官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称 INT8 转换。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。
+官方 GPTQ checkpoint 使用 group-wise GPTQ 参数，不等同于本 NPU 的稠密 W4A4/W8A8 输入，本测试因此要求原始 dense checkpoint 并执行明确的对称转换。完整 CModel 路径会提交 Qwen 全部线性层和分块词表投影，属于长时间测试，不纳入普通 `make test`。需要回归 INT8 时使用 `make qwen3-int8-test`。
 
 整数 Host 算子卸载通过 `QWEN3_DEPLOY_ARGS='--integer-host-ops'` 显式启用。它使用 INT16 对称量化、受限整数范围的分段 STAT，明确 scale 的 QADD 残差加法，以及同一子图内的 SiLU→Mul 驻留；不表示完整模型质量已验证。参数、包格式和限制见模型编译与部署文档的 7.7 节。
