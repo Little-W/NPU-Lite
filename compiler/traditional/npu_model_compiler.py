@@ -6215,7 +6215,7 @@ def schedule_parallel_admission(
     previous_name: str | None = None
     previous_engine: str | None = None
     while ready:
-        def priority(name: str) -> tuple[int, int, int, int]:
+        def priority(name: str) -> tuple[int, int, int, int, int, int]:
             task = by_name[name]
             previous_group = (
                 by_name[previous_name].planning.get("complex_slice_group")
@@ -6231,11 +6231,24 @@ def schedule_parallel_admission(
                 and previous_name in dependencies[name]
                 and task.engine != previous_engine
             )
+            direct_compute_consumer = (
+                direct_cross_engine
+                and task.engine in ("matrix", "vector", "complex")
+            )
+            ready_prefetch = (
+                task.engine == "dma"
+                and task.planning.get("runtime_load_chain") is True
+                and int(
+                    task.planning.get("prefetch_first_compute_use", 0)
+                ) > 0
+            )
             different_engine = task.engine != previous_engine
             return (
                 0 if same_atomic_group else 1,
-                0 if direct_cross_engine else 1,
+                0 if direct_compute_consumer else 1,
+                0 if ready_prefetch else 1,
                 0 if different_engine else 1,
+                0 if direct_cross_engine else 1,
                 original_index[name],
             )
 

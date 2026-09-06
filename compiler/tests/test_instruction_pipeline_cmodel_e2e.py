@@ -106,7 +106,10 @@ class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
         }
         result = npu_model_compiler.compile_model_document(
             document,
-            npu_model_compiler.TargetConfig(direct_array_enable=False),
+            npu_model_compiler.TargetConfig(
+                direct_array_enable=False,
+                task_entries=2,
+            ),
         )
         relevant = [
             operation.name

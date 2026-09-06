@@ -377,3 +377,5 @@ CModel 性能计数新增 `matrix_complex_overlap_cycles`，仅在 Matrix 的 MA
 模型编译器删除了启动阶段覆盖整个常量 arena 的单条 `__load_constants`。每个实际被计算任务读取的常量块现在拥有独立 DMA 命令；未被选中指令引用的通用辅助常量不会搬入 L1BUF。输入、权重和 Direct A panel 的运行时搬运按首次计算使用排序，并按唯一 DMA 引擎的物理执行顺序建立显式链。依赖归约后，第一块权重到达即可启动其 Matrix 消费者，下一块权重能够在前一个 Matrix 运行时进入 L1BUF，不再要求全部模型常量先完成搬运。地址、长度和常量布局仍完全由编译期确定，Runtime 只提交 cmd128 和事件关系。
 
 新增 `dma_active_cycles` 与 `dma_compute_overlap_cycles` CModel 计数，并把预取块数、运行时搬运数和潜在 DMA/计算重叠数写入 `runtime.json`。两个独立 64×64 INT8 投影按 `输入搬运、权重0搬运、Matrix0、权重1搬运、Matrix1` 的计算相关顺序准入；结果与 NumPy 参考逐元素一致，实际观测到 6,198 个 DMA 与计算同时活跃周期。69 项模型编译/流水测试、31 项 TVM backend/Direct 端到端测试和 CModel 全部 43 组测试通过。本项属于编译器功能和吞吐调度优化，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
+
+随后针对最小 Task Table 窗口修正准入优先级。有状态 Complex 分片和 Matrix→Complex 等跨引擎计算消费者继续优先；已经就绪的下一权重预取则排在仍需等待计算完成的输出 DMA 之前。`task_entries=2` 的相同双投影基线 `4e3e64b` 顺序为 `Matrix0、输出写回0、权重1预取`，CModel 总计 27,544 周期且 DMA/计算重叠为 0；候选顺序为 `Matrix0、权重1预取、Matrix1`，总计 25,978 周期，减少 1,566 周期（5.69%），并形成 1,567 个实际重叠周期。输出逐元素一致，70 项模型编译/流水测试与 31 项可执行的 TVM/Direct 测试通过。本项只改变静态准入顺序，未执行 Vivado 综合，不计入面积或时序结果。

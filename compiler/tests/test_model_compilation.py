@@ -491,6 +491,48 @@ class TaskDependencyReductionTests(unittest.TestCase):
         self.assertEqual(names[:3], ["producer", "slice0", "slice1"])
         self.assertEqual(names[3:], ["other_matrix", "other_complex"])
 
+    def test_ready_prefetch_precedes_blocked_output_store(self) -> None:
+        load0 = replace(
+            self.task("load0"),
+            engine="dma",
+            planning={
+                "runtime_load_chain": True,
+                "prefetch_first_compute_use": 0,
+            },
+        )
+        load1 = replace(
+            self.task("load1", extra_after=("load0",)),
+            engine="dma",
+            planning={
+                "runtime_load_chain": True,
+                "prefetch_first_compute_use": 1,
+            },
+        )
+        matrix0 = replace(
+            self.task("matrix0", extra_after=("load0",)),
+            engine="matrix",
+        )
+        matrix1 = replace(
+            self.task("matrix1", extra_after=("load1",)),
+            engine="matrix",
+        )
+        store0 = replace(
+            self.task("store0", extra_after=("matrix0",)),
+            engine="dma",
+        )
+        tasks = [load0, load1, matrix0, matrix1, store0]
+        dependencies = {
+            task.name: task.extra_after
+            for task in tasks
+        }
+
+        ordered = compiler.schedule_parallel_admission(tasks, dependencies)
+
+        self.assertEqual(
+            [task.name for task in ordered],
+            ["load0", "matrix0", "load1", "matrix1", "store0"],
+        )
+
 
 class EndToEndCompilerTests(unittest.TestCase):
     def test_packed_int4_matrix_staging_uses_dma_byte_views(self) -> None:

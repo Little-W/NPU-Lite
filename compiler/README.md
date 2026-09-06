@@ -511,6 +511,8 @@ CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重�
 
 常量镜像不再由一条覆盖整个 arena 的 DMA 命令统一搬入。编译器只为实际被计算任务读取的常量生成独立 `__load_constant_N`，按首次使用顺序排列，并与输入和 Direct panel 搬运组成一条显式 DMA 链。这样第一块权重到达后即可启动 Matrix，后续权重可在前一 Matrix 执行期间预取；依赖归约仍保证每条计算命令只在自身输入和权重可见后启动。`runtime.json` 的 `instruction_schedule` 记录 `constant_prefetch_blocks`、`runtime_load_count` 和 `dma_compute_overlap_candidates`。两个独立 64×64 INT8 投影的 CModel 回归逐元素正确，并观测到 6,198 个 DMA/计算重叠周期；`dma_compute_overlap_cycles` 只统计 DMA 与 Matrix、Vector 或 Complex 实际同时活跃的周期。
 
+有限 Task Table 下，准入器依次优先保持有状态 Complex 分片连续、接入已就绪的跨引擎计算消费者、提交下一块权重预取，最后才提交仍需等待计算结果的输出 DMA。该顺序防止输出写回命令占住小窗口并阻挡已就绪的预取。两个 64×64 INT8 投影在 `task_entries=2` 时由 27,544 周期降为 25,978 周期，DMA/计算实际重叠由 0 增至 1,567 周期；任务依赖、命令内容和输出数值不变。
+
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
 
 当前 Direct Array 的 C 结果采用 16×16 tile-major panel 布局，不能直接伪装成 Complex 所需的普通行主序张量。因此上述零 DDR 流水组合先覆盖普通 Matrix 路径；Direct Matrix→Complex 需要硬件 panel-to-linear 流式出口或 Complex 的 panel 输入模式，编译器不会通过错误解释布局来换取表面上的并行。
