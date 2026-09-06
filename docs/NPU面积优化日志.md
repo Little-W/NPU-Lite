@@ -403,3 +403,9 @@ Qwen 部署包新增 operation kind 6 的因果 Softmax 模板。导出阶段预
 Qwen 部署导出器新增 operation kind 7 的 RoPE 模板和 `rope.coefficients` INT16 张量。导出阶段根据模型 `rope_theta` 和 `head_dim` 计算 split-half cos/sin，并以最近偶数舍入、饱和的 signed Q1.15 表写入部署包；默认覆盖 4096 个 position，也可由 `--rope-positions` 在 1～4096 范围内配置。目标 Runtime 不再执行 `pow/sin/cos`，只按绝对 position 选择已映射系数行、量化输入并提交固定 `COMPLEX_ROPE` 命令。旧包、CPU 参考后端或 position 超出表范围时保留原 Host 兼容路径。
 
 输入量化上限固定为 23169，给两路 Q1.15 旋转和保留 `sqrt(2)` 的无饱和余量。原生 C++/CModel 以两行、每行两头、宽度 128、起始 position 3 验证实际部署包与静态模板，最大归一化误差为 `5.85113e-5`；模板没有 Runtime 参数段，position 0 的系数严格为 64 个 32767 和 64 个 0。完整 Softmax、RMSNorm、残差和 SwiGLU 回归同时通过。当前激活量化仍在 Runtime 扫描动态范围，且每个 head 独立调用模板；后续需要用校准 scale 和多 head 广播/批处理合同消除量化扫描与逐 head 提交开销。本项属于功能和静态指令更新，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-07：Qwen Head RMSNorm→RoPE 连续指令组合
+
+部署包新增 operation kind 8，把 Attention head 的 RMSNorm 与 RoPE 编译为同一个静态 NPU 程序。RMSNorm 的结果张量 `normalized` 只分配 L1BUF 地址，不出现在 Runtime 输出绑定中；RoPE 通过 RAW Event 直接等待 RMSNorm 写回可见。Runtime 对每个 head 只调用一次程序，删除了两个独立程序之间的反量化、Host 暂存和第二次量化。为容纳 RoPE 两路蝶形叠加，RMSNorm 输出 scale 在原有 `gamma_scale×sqrt(head_dim)` 上预留固定 `sqrt(2)` 余量。
+
+宽度 128 的组合模板实际生成一条 RMSNorm 和一条 RoPE Complex 指令，后者直接等待前者事件。原生 C++/CModel 以两行、每行两头、起始 position 3 做整条组合数值比较，最大归一化误差为 `0.000351524`，低于 0.002 门限；独立 RoPE、Softmax、宽 RMSNorm、残差和 SwiGLU 回归同时通过。该优化减少了 Host 边界和一次量化，但当前仍按 head 分别提交；Matrix 输出也仍因逐 K-group 动态 activation/weight scale 的 FP32 合并而返回 Host，尚不能把 Qwen 的 Matrix→RMSNorm 直接连成同一模板。下一步需以校准所得固定 activation scale 替换动态扫描，并把跨 K-group 缩放累加放入 NPU，才能安全接通这一级流水。本项未运行 Vivado 综合，不计入面积或时序结果。

@@ -12,7 +12,16 @@ from dataclasses import dataclass
 import npu_model_compiler as compiler
 import integer_requant as quant
 
-SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM, SOFTMAX, ROPE = range(1, 8)
+(
+    SUMSQ,
+    RESIDUAL,
+    MULTIPLY,
+    SWIGLU,
+    RMSNORM,
+    SOFTMAX,
+    ROPE,
+    HEAD_NORM_ROPE,
+) = range(1, 9)
 
 
 @dataclass(frozen=True)
@@ -84,13 +93,17 @@ def compile_host_template(
         document["inputs"].append(
             {
                 "name": "y",
-                "shape": [width] if kind == RMSNORM else [1, width],
+                "shape": (
+                    [width]
+                    if kind in (RMSNORM, HEAD_NORM_ROPE)
+                    else [1, width]
+                ),
                 "dtype": "int16",
             }
         )
         if kind == ROPE:
             op("rope", "RoPE", ["x", "y"], "out", {})
-        elif kind == RMSNORM:
+        elif kind in (RMSNORM, HEAD_NORM_ROPE):
             params(
                 "qnorm",
                 quant.prepare_qnorm_parameters(
@@ -108,9 +121,24 @@ def compile_host_template(
                 "rmsnorm",
                 "RMSNorm",
                 ["x", "y"],
-                "out",
+                "out" if kind == RMSNORM else "normalized",
                 {"epsilon": epsilon, "quant_params": "qnorm"},
             )
+            if kind == HEAD_NORM_ROPE:
+                document["inputs"].append(
+                    {
+                        "name": "coefficients",
+                        "shape": [1, width],
+                        "dtype": "int16",
+                    }
+                )
+                op(
+                    "rope",
+                    "RoPE",
+                    ["normalized", "coefficients"],
+                    "out",
+                    {},
+                )
         elif kind == RESIDUAL:
             params("qadd", quant.prepare_qadd_parameters(1., 0, 1., 0, 2., 0, "int16").words())
             op("residual", "Add", ["x", "y"], "out", {"quant_params": "qadd"})

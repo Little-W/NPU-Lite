@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
+    HEAD_NORM_ROPE,
     RMSNORM,
     ROPE,
     SOFTMAX,
@@ -73,6 +74,31 @@ class QwenHostKernelTests(unittest.TestCase):
             if operation.engine_opcode == 0x83
         ]
         self.assertEqual(len(operations), 1)
+
+    def test_head_norm_rope_keeps_intermediate_in_l1(self):
+        template = compile_host_template(HEAD_NORM_ROPE, 128)
+        self.assertEqual(len(template.parameter_segments), 1)
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine == "complex"
+        ]
+        self.assertEqual(
+            [operation.engine_opcode for operation in operations],
+            [0x82, 0x83],
+        )
+        self.assertIn(operations[0].signal_event, operations[1].wait_events)
+        normalized = next(
+            row
+            for row in template.result.runtime["memory_plan"]
+            if row["name"] == "normalized"
+        )
+        self.assertIsNone(normalized["ddr_region"])
+        self.assertIsNotNone(normalized["l1_addr"])
+        self.assertNotIn(
+            "normalized",
+            [row["name"] for row in template.result.runtime["outputs"]],
+        )
 
     def test_integer_stat_tail_negative_max_and_bound(self):
         with CModelRuntime() as runtime:

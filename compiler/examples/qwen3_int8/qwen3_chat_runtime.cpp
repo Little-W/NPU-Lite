@@ -530,7 +530,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 7U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 8U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -540,19 +540,22 @@ private:
         const bool statistic = value.operation_kind == 1;
         const bool softmax = value.operation_kind == 6;
         const bool rope = value.operation_kind == 7;
+        const bool head_norm_rope = value.operation_kind == 8;
         const std::size_t expected_segments =
             (statistic || softmax || rope) ? 0 :
             (value.operation_kind == 4 ? 2 : 1);
         if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
-            value.inputs.size() != ((statistic || softmax) ? 1U : 2U) ||
+            value.inputs.size() != ((statistic || softmax) ? 1U :
+                                    (head_norm_rope ? 3U : 2U)) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
         for (std::size_t input_index = 0;
              input_index < value.inputs.size(); ++input_index) {
           const auto &binding = value.inputs[input_index];
           const bool rms_gamma =
-              value.operation_kind == 5U && input_index == 1U;
+              (value.operation_kind == 5U || head_norm_rope) &&
+              input_index == 1U;
           if ((!rms_gamma &&
                (binding.rank != 2 || binding.shape[0] != 1 ||
                 binding.shape[1] != value.inner)) ||
@@ -1282,6 +1285,64 @@ public:
     return true;
   }
 
+  bool rms_norm_rope(std::vector<float> &values, std::size_t rows,
+                     std::size_t heads, std::size_t width,
+                     const std::vector<float> &gamma, float epsilon,
+                     std::size_t first_position) {
+    if (rows == 0U || heads == 0U || width < 2U || width > 256U ||
+        (width & 1U) != 0U || values.size() != rows * heads * width ||
+        gamma.size() != width || !std::isfinite(epsilon) || epsilon <= 0) {
+      fail("invalid fused RMSNorm/RoPE dimensions");
+    }
+    if (!use_npu_ || !package_.has_host_template(8, width) ||
+        !package_.has_tensor("rope.coefficients", kInt16)) {
+      return false;
+    }
+    const TensorView &table = package_.tensor("rope.coefficients", kInt16);
+    if (table.rank != 2U || table.shape[1] != width ||
+        table.bytes != static_cast<std::size_t>(table.shape[0]) * width * 2U) {
+      fail("invalid compiled RoPE coefficient table");
+    }
+    if (first_position > table.shape[0] ||
+        rows > table.shape[0] - first_position) {
+      return false;
+    }
+    const int limit = std::min(
+        32767,
+        static_cast<int>(std::sqrt(2147483647ULL / width)));
+    const auto g = quantize_host(gamma.data(), width);
+    const double output_scale = std::max(
+        1e-30,
+        g.scale * std::sqrt(static_cast<double>(width)) *
+            1.4142135623730951);
+    for (std::size_t row = 0; row < rows; ++row) {
+      const auto *coefficients = reinterpret_cast<const std::int16_t *>(
+          table.data + (first_position + row) * width * 2U);
+      for (std::size_t head = 0; head < heads; ++head) {
+        const std::size_t start = (row * heads + head) * width;
+        auto input = quantize_host(values.data() + start, width, limit);
+        QParams params{};
+        params[0] = 0x314d4e51;
+        params[1] = float_word(static_cast<float>(input.scale));
+        params[2] = float_word(static_cast<float>(g.scale));
+        params[4] = float_word(static_cast<float>(output_scale));
+        params[5] = float_word(epsilon);
+        std::vector<std::int16_t> output(width);
+        execute_host(
+            8,
+            width,
+            {input.values.data(), g.values.data(), coefficients},
+            {params},
+            output.data());
+        for (std::size_t item = 0; item < width; ++item) {
+          values[start + item] =
+              static_cast<float>(output[item] * output_scale);
+        }
+      }
+    }
+    return true;
+  }
+
 private:
   using QParams = std::array<std::int32_t, 16>;
   struct HostQuantized {
@@ -1359,7 +1420,7 @@ private:
     std::vector<DLTensor> tensors(sources.size());
     std::vector<DLTensor *> pointers(sources.size());
     for (std::size_t i = 0; i < sources.size(); ++i) {
-      const bool rms_gamma = kind == 5U && i == 1U;
+      const bool rms_gamma = (kind == 5U || kind == 8U) && i == 1U;
       tensors[i] = make_tensor(
           const_cast<std::int16_t *>(sources[i]),
           input_shape.data() + (rms_gamma ? 1 : 0),
@@ -1779,6 +1840,11 @@ private:
     const std::size_t dimension = config.head_dim;
     if (norm.size() != dimension) {
       fail("attention head norm has the wrong width");
+    }
+    if (linear_.rms_norm_rope(
+            values, rows, heads, dimension, norm, config.epsilon,
+            position_)) {
+      return;
     }
     linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
     if (linear_.rope(values, rows, heads, dimension, position_)) {

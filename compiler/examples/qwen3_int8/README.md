@@ -83,7 +83,7 @@ make qwen3-rtl-sim-test
 
 `make qwen3-rtl-sim-benchmark` 默认测量 `32×1024×384` 的 256 列 Direct 分块。用 `QWEN3_RTL_BENCH_ARGS='--rows 32 --inner 1024 --columns 384 --column-block 0 --scalar'` 测量历史 Scalar 基线；用 `--rows 1 --inner 1024 --columns 384 --column-block 256` 测量 Decode 的 Direct 尾块路径。附加 `--legacy-control` 比较通信开销，`--output /path/report.json` 保存周期、DMA、计算占比与数值核对结果。基准只测一个矩阵，完整 token 还包含其他矩阵及 Host 操作。
 
-`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。默认包只为各线性层生成 Matrix 命令。导出时使用 `--integer-host-ops` 可加入完整 RMSNorm、RoPE、残差、SwiGLU 和因果 Softmax 的整数 Complex 子图。Softmax 预编译 16～4096 元素的二次幂模板，输入固定为 Q7.8、输出固定为 Q0.15；Runtime 选择能够容纳当前序列的最小模板，以 INT16 最小值填充未来 token，并在输出端保持 mask 为精确零。RoPE 的 cos/sin 在导出阶段按 position 生成 Q1.15 表，默认覆盖 4096 个位置，可用 `--rope-positions` 缩短；Runtime 不再计算 `pow/sin/cos`。超出静态模板或系数表范围以及读取旧包时回退到 Host。Attention 点积和 Attention 加权和当前仍保留在 Host。
+`rtl_sim` 执行部署包内已经生成的 NPU 命令，不会在运行时重新划分 TVM 图。默认包只为各线性层生成 Matrix 命令。导出时使用 `--integer-host-ops` 可加入完整 RMSNorm、RoPE、残差、SwiGLU 和因果 Softmax 的整数 Complex 子图。Attention head 的 `RMSNorm → RoPE` 使用同一个静态模板，归一化中间张量只驻留 L1BUF，不经过 Host 反量化和再次量化。Softmax 预编译 16～4096 元素的二次幂模板，输入固定为 Q7.8、输出固定为 Q0.15；Runtime 选择能够容纳当前序列的最小模板，以 INT16 最小值填充未来 token，并在输出端保持 mask 为精确零。RoPE 的 cos/sin 在导出阶段按 position 生成 Q1.15 表，默认覆盖 4096 个位置，可用 `--rope-positions` 缩短；Runtime 不再计算 `pow/sin/cos`。超出静态模板或系数表范围以及读取旧包时回退到 Host。Attention 点积和 Attention 加权和当前仍保留在 Host。
 
 纯 C++ 程序仍保留 `--backend cpu`，用于把 Host C++ 模型计算与 CModel 仿真耗时分离：
 
@@ -99,7 +99,7 @@ CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连
 
 纯 C++ Runtime 在连续对话轮次间保留每层 KV Cache，并验证新聊天模板是否以已经执行的 token 为前缀。第二轮起只对回答边界、新用户消息和新的 assistant 前缀执行 Prefill，不再重复计算完整历史。当 `/clear`、异常恢复或上下文上限裁掉早期轮次使前缀失配时，Runtime 自动重建会话缓存，保证绝对 RoPE 位置与保留的上下文一致。
 
-Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、RoPE、残差、SwiGLU 与因果 Softmax 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。Softmax 的最大值、指数和、归一化与跨片状态也由 Complex 执行，Host 只量化可见 score 并设置静态 mask 填充值。RoPE 的角度与三角函数在模型导出阶段固化，Runtime 只选择 position 对应的系数行并提交 Complex 指令。Attention 点积和 Attention 加权和仍保留在 Host。当前激活量化边界仍会扫描输入动态范围，后续需由校准结果给出固定 scale，才能让 Runtime 完全只做搬运与提交。
+Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、RoPE、残差、SwiGLU 与因果 Softmax 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。紧随 head RMSNorm 的 RoPE 与它编译成同一指令程序，Event 直接连接两个 Complex 操作并保持中间数据驻留。Softmax 的最大值、指数和、归一化与跨片状态也由 Complex 执行，Host 只量化可见 score 并设置静态 mask 填充值。RoPE 的角度与三角函数在模型导出阶段固化，Runtime 只选择 position 对应的系数行并提交 Complex 指令。Attention 点积和 Attention 加权和仍保留在 Host。当前激活量化边界仍会扫描输入动态范围，后续需由校准结果给出固定 scale，才能让 Runtime 完全只做搬运与提交。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 

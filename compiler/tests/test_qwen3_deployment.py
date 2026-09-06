@@ -69,6 +69,7 @@ def write_linear_fixture(
         programs.extend(compile_host_template(kind, width) for kind in range(1, 7))
     if rope_positions:
         programs.append(compile_host_template(7, 128))
+        programs.append(compile_host_template(8, 128))
     writer = PackageWriter(path)
     try:
         writer.reserve(192)

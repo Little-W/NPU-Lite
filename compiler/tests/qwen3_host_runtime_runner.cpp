@@ -63,6 +63,36 @@ int main(int argc, char **argv) {
       if (!engine.rope(values, rows, heads, width, first_position))
         throw std::runtime_error("compiled RoPE path not enabled");
       compare(values, reference, "RoPE", 0.0003);
+
+      std::vector<float> gamma(width);
+      for (std::size_t item = 0; item < width; ++item)
+        gamma[item] = (static_cast<int>(item % 29) - 14) / 11.0F;
+      for (std::size_t i = 0; i < values.size(); ++i)
+        values[i] = (static_cast<int>(i % 73) - 36) / 9.0F;
+      reference = values;
+      qwen3::rms_norm_in_place(
+          reference, rows * heads, width, gamma, 1e-6F);
+      for (std::size_t row = 0; row < rows; ++row) {
+        for (std::size_t head = 0; head < heads; ++head) {
+          float *vector = reference.data() + (row * heads + head) * width;
+          for (std::size_t item = 0; item < width / 2; ++item) {
+            const double exponent = static_cast<double>(2 * item) / width;
+            const double phase = static_cast<double>(first_position + row) /
+                                 std::pow(1.0e6, exponent);
+            const float cosine = static_cast<float>(std::cos(phase));
+            const float sine = static_cast<float>(std::sin(phase));
+            const float first = vector[item];
+            const float second = vector[item + width / 2];
+            vector[item] = first * cosine - second * sine;
+            vector[item + width / 2] = second * cosine + first * sine;
+          }
+        }
+      }
+      if (!engine.rms_norm_rope(
+              values, rows, heads, width, gamma, 1e-6F,
+              first_position))
+        throw std::runtime_error("connected RMSNorm/RoPE path not enabled");
+      compare(values, reference, "RMSNorm/RoPE", 0.002);
     }
     {
       std::vector<float> scores(1031, std::numeric_limits<float>::quiet_NaN());
