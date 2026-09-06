@@ -417,6 +417,50 @@ class TaskDependencyReductionTests(unittest.TestCase):
             {("right", "independent", "left")},
         )
 
+    def test_disjoint_tensor_spans_form_independent_dependencies(self) -> None:
+        tensor = compiler.TensorInfo(
+            name="value",
+            shape=(256,),
+            dtype="int8",
+            kind="activation",
+            storage_bytes=256,
+            l1_addr=0x1000,
+            storage_id="value",
+        )
+        tasks = [
+            replace(
+                self.task("matrix_0", writes=("value",)),
+                engine="matrix",
+                write_spans=(("value", 0, 128),),
+            ),
+            replace(
+                self.task("matrix_1", writes=("value",)),
+                engine="matrix",
+                write_spans=(("value", 128, 128),),
+            ),
+            replace(
+                self.task("complex_0", reads=("value",)),
+                engine="complex",
+                read_spans=(("value", 0, 128),),
+            ),
+            replace(
+                self.task("complex_1", reads=("value",)),
+                engine="complex",
+                read_spans=(("value", 128, 128),),
+            ),
+        ]
+
+        dependencies = compiler.task_dependencies(tasks, {"value": tensor})
+        ordered = compiler.schedule_parallel_admission(tasks, dependencies)
+
+        self.assertEqual(dependencies["matrix_1"], ())
+        self.assertEqual(dependencies["complex_0"], ("matrix_0",))
+        self.assertEqual(dependencies["complex_1"], ("matrix_1",))
+        self.assertEqual(
+            [task.name for task in ordered],
+            ["matrix_0", "complex_0", "matrix_1", "complex_1"],
+        )
+
 
 class EndToEndCompilerTests(unittest.TestCase):
     def test_default_target_matches_l1_and_array_hardware_defaults(
@@ -481,6 +525,83 @@ class EndToEndCompilerTests(unittest.TestCase):
                     result.low_ir["target"]["arithmetic_group_count"],
                     group_count,
                 )
+
+    def test_matrix_complex_chunks_are_admitted_as_a_pipeline(self) -> None:
+        rows = 64
+        width = 16
+        document = {
+            "schema_version": 1,
+            "model": {"name": "matrix_complex_pipeline"},
+            "inputs": [
+                {"name": "x", "shape": [rows, width], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [width, width],
+                    "dtype": "int8",
+                    "data": [1] * (width * width),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["hidden"],
+                    "attributes": {
+                        "output_dtype": "int8",
+                        "output_shift": 4,
+                    },
+                },
+                {
+                    "name": "activation",
+                    "type": "SiLU",
+                    "inputs": ["hidden"],
+                    "outputs": ["y"],
+                },
+            ],
+            "outputs": ["y"],
+        }
+
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        pipeline = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine in ("matrix", "complex")
+        ]
+
+        self.assertEqual(
+            [operation.engine for operation in pipeline],
+            ["matrix", "complex", "matrix", "complex"],
+        )
+        first_matrix, first_complex, second_matrix, second_complex = pipeline
+        self.assertIn(first_matrix.signal_event, first_complex.wait_events)
+        self.assertNotIn(second_matrix.signal_event, first_complex.wait_events)
+        self.assertIn(second_matrix.signal_event, second_complex.wait_events)
+        matrix_runtime = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(
+            [operation["planning"]["pipeline_row_tile"]
+             for operation in matrix_runtime],
+            [32, 32],
+        )
+        self.assertEqual(
+            {operation["planning"]["pipeline_storage"]
+             for operation in matrix_runtime},
+            {"l1_resident"},
+        )
+        schedule = result.runtime["instruction_schedule"]
+        self.assertEqual(
+            schedule["policy"], "dependency_ready_engine_interleave"
+        )
+        self.assertEqual(schedule["matrix_complex_dependency_edges"], 2)
+        self.assertGreaterEqual(schedule["adjacent_cross_engine_pairs"], 2)
 
     def test_aligned_int32_matmul_automatically_uses_direct_array(
         self,

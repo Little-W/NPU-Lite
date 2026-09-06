@@ -182,6 +182,12 @@ class VirtualTask:
     planning: dict[str, Any] = field(default_factory=dict)
     extra_after: tuple[str, ...] = ()
     high_level_node: str = ""
+    # Optional byte ranges relative to a logical tensor.  A missing tensor in
+    # these lists keeps the conservative whole-tensor dependency used by old
+    # lowering paths.  Inline Matrix/Complex chunks populate the ranges so a
+    # consumer may start as soon as its own producer chunk completes.
+    read_spans: tuple[tuple[str, int, int], ...] = ()
+    write_spans: tuple[tuple[str, int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2425,6 +2431,7 @@ def make_direct_matrix_tasks(
                 "dtype": plan.dtype,
                 "accumulate_c": accumulate_c,
             },
+            write_spans=((destination.name, c_offset, 1024),),
             high_level_node=plan.operator_name,
         ))
     return tasks
@@ -5769,6 +5776,39 @@ def lower_model_tasks(
     return tasks
 
 
+def annotate_cross_engine_pipelines(
+    tasks: Sequence[VirtualTask],
+) -> list[VirtualTask]:
+    """Mark L1-resident Matrix results consumed by the Complex engine.
+
+    The marker changes inline tiling and admission order. Tensor data remains
+    in its allocated L1 region, and event dependencies still provide the
+    producer/consumer visibility boundary.
+    """
+
+    complex_reads = {
+        name
+        for task in tasks
+        if task.engine == "complex"
+        for name in task.reads
+    }
+    result: list[VirtualTask] = []
+    for task in tasks:
+        if task.engine != "matrix" or not (set(task.writes) & complex_reads):
+            result.append(task)
+            continue
+        planning = dict(task.planning)
+        planning.update(
+            {
+                "pipeline_consumer_engine": "complex",
+                "pipeline_row_tile": 32,
+                "pipeline_storage": "l1_resident",
+            }
+        )
+        result.append(replace(task, planning=planning))
+    return result
+
+
 def storage_root(name: str, tensors: Mapping[str, TensorInfo]) -> str:
     visited: set[str] = set()
     current = name
@@ -5790,8 +5830,72 @@ def task_dependencies(
 ) -> dict[str, tuple[str, ...]]:
     names: set[str] = set()
     dependencies: dict[str, tuple[str, ...]] = {}
-    last_writer: dict[str, str] = {}
-    readers: dict[str, set[str]] = {}
+    last_writers: dict[str, list[tuple[int, int, str]]] = {}
+    readers: dict[str, list[tuple[int, int, str]]] = {}
+
+    def accesses(
+        task: VirtualTask,
+        *,
+        write: bool,
+    ) -> list[tuple[str, int, int]]:
+        task_names = task.writes if write else task.reads
+        explicit = task.write_spans if write else task.read_spans
+        by_name: dict[str, list[tuple[int, int]]] = {}
+        for name, byte_offset, byte_count in explicit:
+            if name not in task_names:
+                raise fail(
+                    f"task {task.name}",
+                    f"access span names undeclared tensor {name!r}",
+                )
+            if byte_offset < 0 or byte_count <= 0:
+                raise fail(
+                    f"task {task.name}",
+                    f"invalid access span for {name!r}",
+                )
+            tensor = tensors.get(name)
+            if (
+                tensor is not None
+                and byte_offset + byte_count > tensor.storage_bytes
+            ):
+                raise fail(
+                    f"task {task.name}",
+                    f"access span exceeds tensor {name!r}",
+                )
+            by_name.setdefault(name, []).append(
+                (byte_offset, byte_offset + byte_count)
+            )
+
+        result: list[tuple[str, int, int]] = []
+        for name in task_names:
+            root = storage_root(name, tensors)
+            tensor = tensors.get(name)
+            base = (
+                int(tensor.l1_addr)
+                if tensor is not None and tensor.l1_addr is not None
+                else 0
+            )
+            spans = by_name.get(name)
+            if spans is None:
+                size = (
+                    int(tensor.storage_bytes)
+                    if tensor is not None and tensor.storage_bytes > 0
+                    else 1 << 62
+                )
+                spans = [(0, size)]
+            result.extend(
+                (root, base + start, base + end)
+                for start, end in spans
+            )
+        return result
+
+    def overlaps(
+        left_start: int,
+        left_end: int,
+        right_start: int,
+        right_end: int,
+    ) -> bool:
+        return left_start < right_end and right_start < left_end
+
     for task in tasks:
         if task.name in names:
             raise fail("lowering", f"duplicate task name {task.name!r}")
@@ -5809,28 +5913,97 @@ def task_dependencies(
                     f"extra dependency {name!r} is not an earlier task",
                 )
             add_dependency(name)
-        read_roots = {
-            storage_root(name, tensors) for name in task.reads
-        }
-        write_roots = {
-            storage_root(name, tensors) for name in task.writes
-        }
-        # Tensor names are converted to storage identifiers above.  Iterating a
-        # set directly would make dependency order depend on Python's hash seed,
-        # which in turn changes EVENT_JOIN placement and the emitted binaries.
-        for root in sorted(read_roots | write_roots):
-            add_dependency(last_writer.get(root))
-        for root in sorted(write_roots):
-            for reader in sorted(readers.get(root, set())):
-                add_dependency(reader)
+        read_accesses = accesses(task, write=False)
+        write_accesses = accesses(task, write=True)
+        for root, start, end in sorted(read_accesses + write_accesses):
+            for old_start, old_end, writer in last_writers.get(root, ()):
+                if overlaps(start, end, old_start, old_end):
+                    add_dependency(writer)
+        for root, start, end in sorted(write_accesses):
+            for old_start, old_end, reader in readers.get(root, ()):
+                if overlaps(start, end, old_start, old_end):
+                    add_dependency(reader)
 
         dependencies[task.name] = tuple(ordered)
-        for root in sorted(write_roots):
-            last_writer[root] = task.name
-            readers[root] = set()
-        for root in sorted(read_roots - write_roots):
-            readers.setdefault(root, set()).add(task.name)
+        for root, start, end in sorted(write_accesses):
+            retained_writers = [
+                entry
+                for entry in last_writers.get(root, ())
+                if not overlaps(start, end, entry[0], entry[1])
+            ]
+            retained_writers.append((start, end, task.name))
+            last_writers[root] = retained_writers
+            readers[root] = [
+                entry
+                for entry in readers.get(root, ())
+                if not overlaps(start, end, entry[0], entry[1])
+            ]
+        for root, start, end in sorted(read_accesses):
+            if any(
+                write_root == root
+                and overlaps(start, end, write_start, write_end)
+                for write_root, write_start, write_end in write_accesses
+            ):
+                continue
+            readers.setdefault(root, []).append((start, end, task.name))
     return dependencies
+
+
+def schedule_parallel_admission(
+    tasks: Sequence[VirtualTask],
+    dependencies: Mapping[str, tuple[str, ...]],
+) -> list[VirtualTask]:
+    """Topologically interleave ready work from different engines.
+
+    A newly available successor on another engine is admitted immediately.
+    Events still gate execution on producer completion; this ordering simply
+    ensures both sides of a pipeline coexist in the finite Task Table window.
+    """
+
+    by_name = {task.name: task for task in tasks}
+    original_index = {task.name: index for index, task in enumerate(tasks)}
+    successors: dict[str, list[str]] = {task.name: [] for task in tasks}
+    remaining = {task.name: len(dependencies[task.name]) for task in tasks}
+    for name, values in dependencies.items():
+        for dependency in values:
+            if dependency not in successors:
+                raise fail(
+                    f"task {name}",
+                    f"dependency {dependency!r} is absent from the schedule",
+                )
+            successors[dependency].append(name)
+    ready = [task.name for task in tasks if remaining[task.name] == 0]
+    result: list[VirtualTask] = []
+    previous_name: str | None = None
+    previous_engine: str | None = None
+    while ready:
+        def priority(name: str) -> tuple[int, int, int]:
+            task = by_name[name]
+            direct_cross_engine = (
+                previous_name is not None
+                and previous_name in dependencies[name]
+                and task.engine != previous_engine
+            )
+            different_engine = task.engine != previous_engine
+            return (
+                0 if direct_cross_engine else 1,
+                0 if different_engine else 1,
+                original_index[name],
+            )
+
+        selected = min(ready, key=priority)
+        ready.remove(selected)
+        selected_task = by_name[selected]
+        result.append(selected_task)
+        previous_name = selected
+        previous_engine = selected_task.engine
+        for successor in successors[selected]:
+            remaining[successor] -= 1
+            if remaining[successor] == 0:
+                ready.append(successor)
+    if len(result) != len(tasks):
+        raise fail("scheduler", "task dependency graph contains a cycle")
+    return result
 
 
 def remove_redundant_task_dependencies(
@@ -6263,7 +6436,6 @@ def expand_inline_complex_task(
         feature_ranges = [(0, length)]
 
     result: list[VirtualTask] = []
-    previous: str | None = None
     for row_start, row_count in row_ranges:
         for feature_start, feature_count in feature_ranges:
             chunk_common = dict(common)
@@ -6336,6 +6508,31 @@ def expand_inline_complex_task(
                 feature_ranges[-1][0],
                 feature_ranges[-1][1],
             )
+            source_name = task.reads[0]
+            destination_name = task.writes[0]
+            source_dtype = tensors[source_name].dtype
+            destination_dtype = tensors[destination_name].dtype
+            read_span = (
+                source_name,
+                element_byte_offset(source_offset, source_dtype),
+                logical_tensor_bytes(
+                    (row_count, feature_count), source_dtype
+                ),
+            )
+            if task.opcode == "STAT":
+                write_span = (
+                    destination_name,
+                    element_byte_offset(row_start, destination_dtype),
+                    logical_tensor_bytes((row_count,), destination_dtype),
+                )
+            else:
+                write_span = (
+                    destination_name,
+                    element_byte_offset(source_offset, destination_dtype),
+                    logical_tensor_bytes(
+                        (row_count, feature_count), destination_dtype
+                    ),
+                )
             result.append(
                 VirtualTask(
                     name=name,
@@ -6348,13 +6545,12 @@ def expand_inline_complex_task(
                         "complex": chunk_fields,
                     },
                     flags=task.flags if is_last else {},
-                    extra_after=(
-                        task.extra_after if previous is None else (previous,)
-                    ),
+                    extra_after=task.extra_after,
                     high_level_node=task.high_level_node,
+                    read_spans=(read_span,),
+                    write_spans=(write_span,),
                 )
             )
-            previous = name
     return result
 
 
@@ -6405,7 +6601,12 @@ def expand_inline_matrix_task(
             f"Matrix {dimension}={value} exceeds 64; the inline command has "
             "no packed-B stride field, so this axis cannot be split safely",
         )
-    if m <= 64 and batch_count <= 64:
+    row_limit = (
+        32
+        if task.planning.get("pipeline_consumer_engine") == "complex"
+        else 64
+    )
+    if m <= row_limit and batch_count <= 64:
         return [task]
     common = dict(
         as_object(task.descriptor.get("common", {}), f"task {task.name}.common")
@@ -6418,7 +6619,7 @@ def expand_inline_matrix_task(
     if destination is None:
         raise fail(f"task {task.name}.dst", "Matrix destination is required")
 
-    if batch_count > 1 and m <= 64:
+    if batch_count > 1 and m <= row_limit:
         batch_ranges = [
             (batch, min(64, batch_count - batch))
             for batch in range(0, batch_count, 64)
@@ -6427,19 +6628,18 @@ def expand_inline_matrix_task(
     elif batch_count > 1:
         batch_ranges = [(batch, 1) for batch in range(batch_count)]
         row_ranges = [
-            (row, min(64, m - row))
-            for row in range(0, m, 64)
+            (row, min(row_limit, m - row))
+            for row in range(0, m, row_limit)
         ]
     else:
         batch_ranges = [(0, 1)]
         row_ranges = [
-            (row, min(64, m - row))
-            for row in range(0, m, 64)
+            (row, min(row_limit, m - row))
+            for row in range(0, m, row_limit)
         ]
 
     b_batch_elements = _matrix_b_batch_elements(k, n, target)
     result: list[VirtualTask] = []
-    previous: str | None = None
     for batch_start, batch_chunk in batch_ranges:
         for row_start, row_count in row_ranges:
             chunk_common = dict(common)
@@ -6500,13 +6700,48 @@ def expand_inline_matrix_task(
                     },
                     flags=task.flags if is_last else {},
                     planning=dict(task.planning),
-                    extra_after=(
-                        task.extra_after if previous is None else (previous,)
+                    extra_after=task.extra_after,
+                    read_spans=(
+                        tuple(
+                            (
+                                task.reads[0],
+                                element_byte_offset(
+                                    batch * m * k + row_start * k,
+                                    tensors[task.reads[0]].dtype,
+                                ),
+                                logical_tensor_bytes(
+                                    (row_count, k),
+                                    tensors[task.reads[0]].dtype,
+                                ),
+                            )
+                            for batch in range(
+                                batch_start,
+                                batch_start + batch_chunk,
+                            )
+                        )
+                        if source is not None and task.reads
+                        else ()
+                    ),
+                    write_spans=tuple(
+                        (
+                            task.writes[0],
+                            element_byte_offset(
+                                batch * m * n + row_start * n,
+                                tensors[task.writes[0]].dtype,
+                            ),
+                            logical_tensor_bytes(
+                                (row_count, n),
+                                tensors[task.writes[0]].dtype,
+                            ),
+                        )
+                        for batch in range(
+                            batch_start,
+                            batch_start + batch_chunk,
+                        )
                     ),
                     high_level_node=task.high_level_node,
                 )
             )
-            previous = name
     return result
 
 
@@ -6609,6 +6844,26 @@ def build_low_ir(
         base_dependencies = remove_redundant_task_dependencies(
             inline_tasks, base_dependencies
         )
+        inline_tasks = schedule_parallel_admission(
+            inline_tasks, base_dependencies
+        )
+    base_task_by_name = {task.name: task for task in inline_tasks}
+    cross_engine_edges = sum(
+        base_task_by_name[dependency].engine != task.engine
+        for task in inline_tasks
+        for dependency in base_dependencies[task.name]
+    )
+    matrix_complex_edges = sum(
+        base_task_by_name[dependency].engine == "matrix"
+        and task.engine == "complex"
+        for task in inline_tasks
+        for dependency in base_dependencies[task.name]
+    )
+    adjacent_cross_engine_pairs = sum(
+        previous.name in base_dependencies[current.name]
+        and previous.engine != current.engine
+        for previous, current in zip(inline_tasks, inline_tasks[1:])
+    )
     expanded, dependencies = expand_dependency_joins(
         inline_tasks, base_dependencies
     )
@@ -6778,6 +7033,16 @@ def build_low_ir(
             ),
             "task_entries": target.task_entries,
             "compiler_managed_command_id_reuse": command_id_reuse,
+            "instruction_schedule": {
+                "policy": (
+                    "ordered_serial"
+                    if ordered_serial
+                    else "dependency_ready_engine_interleave"
+                ),
+                "cross_engine_dependency_edges": cross_engine_edges,
+                "matrix_complex_dependency_edges": matrix_complex_edges,
+                "adjacent_cross_engine_pairs": adjacent_cross_engine_pairs,
+            },
         },
         "tensors": low_tensors,
         "operations": operations,
@@ -7090,6 +7355,7 @@ def _compile_model_document_mode(
         include_runtime_transfers=not streaming,
         direct_plans=selected_direct,
     )
+    tasks = annotate_cross_engine_pipelines(tasks)
     if not streaming and any(
         task.planning.get("block_method") == "block_outer_product"
         for task in tasks
@@ -7137,6 +7403,9 @@ def _compile_model_document_mode(
         constant_image,
         memory_schedule,
         selected_direct,
+    )
+    runtime["instruction_schedule"] = dict(
+        low_ir["target"]["instruction_schedule"]
     )
     runtime["axi_addr_bits"] = target.axi_addr_bits
     runtime["ddr_region_capacity_bytes"] = target.ddr_bytes

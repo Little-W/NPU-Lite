@@ -147,7 +147,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～37；38～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～38；39～63 尚未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -502,6 +502,10 @@ INT4 模式下，一个 Direct Matrix PE 在一个计算周期读取 16 个 K �
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 
 `task_entries` 直接限制单次 AXI burst 的命令数。编译器同时受固定 burst 最多 8 条指令的限制，因此每次提交不超过 `min(task_entries, 8)`。普通批次之间不要求清空 Task Table：Runtime 先提交最多 8 条命令，随后每确认一个最早完成的任务便补交一条命令，形成滚动 outstanding 窗口。只有 `host_sync_before`、`host_sync_after` 或 `EVENT_REARM` 要求同步时，Runtime 才等待并确认规定范围内的全部任务。一个输出块组可跨越多次提交；其仍被引用的 L1BUF 数据必须保持有效。
+
+高层编译器按 L1 字节区间建立 RAW、WAR 和 WAW 依赖。未提供精确区间的旧 lowering 仍按整个张量保守处理；Matrix 与 Complex 的独立行块则只等待实际覆盖自身输入的生产者。Matrix 结果直接被 Complex 使用时，普通 Matrix 输出按 32 行切块，结果保留在 L1BUF，并生成逐块事件边。准入顺序采用 `dependency_ready_engine_interleave`：一个生产块之后优先放入已经拓扑就绪的其他引擎消费者，再放入下一生产块。例如 64 行 Matrix→SiLU 会形成 `Matrix[0:32]、SiLU[0:32]、Matrix[32:64]、SiLU[32:64]`，前一 SiLU 不等待后一 Matrix。这样有限 Task Table 中同时存在 Matrix 与 Complex 工作，硬件可在两个引擎间形成流水。`runtime.json` 的 `instruction_schedule` 记录跨引擎依赖数、Matrix→Complex 边数和相邻流水对数。
+
+当前 Direct Array 的 C 结果采用 16×16 tile-major panel 布局，不能直接伪装成 Complex 所需的普通行主序张量。因此上述零 DDR 流水组合先覆盖普通 Matrix 路径；Direct Matrix→Complex 需要硬件 panel-to-linear 流式出口或 Complex 的 panel 输入模式，编译器不会通过错误解释布局来换取表面上的并行。
 
 这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。`SYSTEM_MEMORY_BYTES` 的默认值给出输入、权重、工作区、输出和 KV 存储区合计需要的最少系统内存字节数，CModel runner 可以按编译结果分配系统内存；C 工程也可以在 memory config header 中把它改为更大的物理内存窗口容量。
 
