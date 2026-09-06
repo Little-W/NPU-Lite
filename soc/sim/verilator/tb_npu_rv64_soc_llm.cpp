@@ -12,6 +12,10 @@
 #include <unordered_map>
 #include <unistd.h>
 
+#ifndef NPU_SOC_VERILATOR_THREADS
+#define NPU_SOC_VERILATOR_THREADS 1
+#endif
+
 namespace {
 
 constexpr std::uint64_t kDefaultMaxCycles = 10000000;
@@ -135,6 +139,7 @@ int main(int argc, char **argv)
 
     VerilatedContext context;
     context.commandArgs(argc, argv);
+    context.threads(NPU_SOC_VERILATOR_THREADS);
     Vtb_npu_rv64_soc_llm top{&context};
     UartDecoder uart;
     const std::uint64_t max_cycles = max_cycles_from_environment();
@@ -158,9 +163,29 @@ int main(int argc, char **argv)
         advance_half_cycle();
         if (top.reset_n_i) uart.observe(cycle, top.uart0_txd_o != 0);
         if (uart.passed()) {
+            if (top.npu_command_accept_count_o != 4 ||
+                top.npu_dma_done_count_o != 3 ||
+                top.npu_matrix_done_count_o != 1) {
+                std::cerr << "VERILATOR_SOC_QWEN_PROTOCOL_FAIL"
+                          << " accepted="
+                          << static_cast<unsigned int>(
+                                 top.npu_command_accept_count_o)
+                          << " dma_done="
+                          << static_cast<unsigned int>(
+                                 top.npu_dma_done_count_o)
+                          << " matrix_done="
+                          << static_cast<unsigned int>(
+                                 top.npu_matrix_done_count_o)
+                          << '\n';
+                top.final();
+                ::munmap(const_cast<std::uint8_t *>(package_data),
+                         package_bytes);
+                return 1;
+            }
             std::cout << uart.transcript();
             std::cout << "VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=" << cycle
-                      << " ddr_reads=" << ddr_reads << '\n';
+                      << " ddr_reads=" << ddr_reads
+                      << " accepted=4 dma_done=3 matrix_done=1\n";
             top.final();
             ::munmap(const_cast<std::uint8_t *>(package_data), package_bytes);
             return 0;

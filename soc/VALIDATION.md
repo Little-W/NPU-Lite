@@ -15,6 +15,25 @@ export TMPDIR="$PWD/.work/tmp"
 make -C soc sim-smoke
 ```
 
+The full SoC build used `-O3 -march=native` and 12 build jobs. Separate models
+were generated and launched with 1, 2, 4, 8, and 12 simulation threads. All
+produced the same cycle count and protocol result. The measured smoke runtime
+on the 8-core/16-thread i7-11800H host was:
+
+| Verilator threads | Wall time | Host CPU time |
+| ---: | ---: | ---: |
+| 1 | 5.03 s median | 5.01--5.04 s |
+| 2 | 4.88 s median | 9.75--10.13 s |
+| 4 | 5.78 s | 23.11 s |
+| 8 | 6.99 s | 55.85 s |
+| 12 | 11.35 s | 130.24 s |
+
+Two simulation threads are therefore the default. Twelve jobs remain the
+build default, where they reduce compile latency without introducing an
+`eval()` synchronization barrier on every simulated time slot. A 12-thread
+model remains available explicitly with `VERILATOR_THREADS=12` for later
+partitioning or profile-guided experiments.
+
 It built RV64 `rv64im_zicsr/lp64` software, loaded the ITCM/DTCM images, and
 completed with:
 
@@ -22,7 +41,7 @@ completed with:
 SOC_NPU_AOT_BOOT
 SOC_NPU_AOT_PASS
 SOC_NPU_SMOKE_PASS
-VERILATOR_SOC_SMOKE_PASS cycles=523655 accepted=4 dma_done=3 matrix_done=1
+VERILATOR_SOC_SMOKE_PASS cycles=295740 accepted=4 dma_done=3 matrix_done=1
 ```
 
 The application runs a generated `16x16x16` packed INT4 Direct MatMul and
@@ -42,9 +61,13 @@ make -C soc sim-llm-package \
   NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_int4/qwen3_mixed_group32.npu"
 ```
 
-The checked run completed in 3,480,124 cycles and 13,074 DDR word reads. It
+The checked run completed in 1,531,117 cycles and 13,074 DDR word reads. It
 validated all 582 tensor records, the 114 BF16 / 84 INT8 / 234 FP32 / 150 INT4
-kind distribution, and these independent payload checkpoints:
+kind distribution, calculated the first embedding RMSNorm, quantized its first
+32 activations to packed INT4, and executed the first real layer-0 Q-projection
+tile on the NPU. The hardware tile is `1×32 INT4 × 32×16 INT4 -> 1×16 INT32`;
+the harness also requires four command accepts, three DMA completions, and one
+matrix completion. Its independent checkpoints are:
 
 ```text
 SOC_QWEN_CHECKPOINT:HEADER_FNV1A:170BC826
@@ -56,14 +79,17 @@ SOC_QWEN_CHECKPOINT:LAYER0_Q_SCALE_HEAD_FNV1A:C663119D
 SOC_QWEN_CHECKPOINT:LAYER0_GATE_INT8_HEAD_FNV1A:5063330E
 SOC_QWEN_CHECKPOINT:LAYER0_RMS_INVERSE_BITS:41FFC018
 SOC_QWEN_CHECKPOINT:LAYER0_RMS_OUTPUT_FNV1A:C4A8B0E2
+SOC_QWEN_CHECKPOINT:LAYER0_Q_G0_A_SCALE_BITS:3DEA1A13
+SOC_QWEN_CHECKPOINT:LAYER0_Q_G0_INT32_FNV1A:F9E87BBD
 SOC_QWEN_PACKAGE_PASS
-VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=3480124 ddr_reads=13074
+VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=1531117 ddr_reads=13074 accepted=4 dma_done=3 matrix_done=1
 ```
 
 This proves that the high 64 GiB physical window, large package mapping,
-mixed-precision metadata, selected high-offset payloads, and the first
-embedding-to-RMSNorm calculation agree bit for bit with the host-side C++
-reference. It does not yet claim a complete Qwen layer result.
+mixed-precision metadata, selected high-offset payloads, embedding-to-RMSNorm
+calculation, W4 activation packing, generated command stream, and first NPU
+projection tile agree bit for bit with the host-side C++ reference. It does
+not yet claim a complete Qwen layer result.
 
 ## DTCM write-controller regression
 

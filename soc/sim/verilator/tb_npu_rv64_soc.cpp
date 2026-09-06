@@ -6,6 +6,10 @@
 #include <iostream>
 #include <string>
 
+#ifndef NPU_SOC_VERILATOR_THREADS
+#define NPU_SOC_VERILATOR_THREADS 1
+#endif
+
 namespace {
 
 constexpr std::uint64_t kDefaultMaxCycles = 2000000;
@@ -87,6 +91,7 @@ int main(int argc, char **argv)
 {
     VerilatedContext context;
     context.commandArgs(argc, argv);
+    context.threads(NPU_SOC_VERILATOR_THREADS);
     Vtb_npu_rv64_soc top{&context};
     UartDecoder uart;
     const std::uint64_t max_cycles = max_cycles_from_environment();

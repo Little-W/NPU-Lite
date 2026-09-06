@@ -1,0 +1,37 @@
+{
+  "constant_data_hex_byte_order": "little",
+  "entry_symbol": "qwen3_q_checkpoint_run",
+  "excluded_target_components": [
+    "Relax VM",
+    "libtvm_runtime",
+    "tvm-ffi",
+    "Python",
+    "model compiler"
+  ],
+  "execution_mode": "fixed_shape_straight_line_c",
+  "files": {
+    "qwen3_q_checkpoint.static_plan.json": {
+      "bytes": 778,
+      "sha256": "6875b7cf04d53f04eba016dda43505bc201f67ccf930a37ac89e9bb06ab5ad7b"
+    },
+    "qwen3_q_checkpoint_model_static_aot.c": {
+      "bytes": 2046,
+      "sha256": "503c2496a3b69391cc09774e26230492449975c972c79cb5956e16f9b3f5c94d"
+    },
+    "qwen3_q_checkpoint_model_static_aot.h": {
+      "bytes": 760,
+      "sha256": "28af65c12d895bceae3ac9782ac9b03e9a7e1756d7e658f527d7764322331d09"
+    }
+  },
+  "format_version": 1,
+  "input_count": 1,
+  "model_name": "qwen3_q_checkpoint",
+  "output_count": 1,
+  "target_runtime": [
+    "C runtime",
+    "NPU driver and npu_tvm_runtime",
+    "platform MMIO, DMA memory, and cache callbacks"
+  ],
+  "workspace_alignment": 64,
+  "workspace_bytes": 0
+}

@@ -1,6 +1,6 @@
 // CPU XLEN配置，可通过仿真参数 +define+XLEN=32/64 覆盖
 `ifndef XLEN
-`define XLEN 32
+`define XLEN 64
 `endif
 
 `define IS_RV64 (`XLEN == 64)
@@ -10,9 +10,12 @@
 `ifndef PIPELINE_STAGES
 `define PIPELINE_STAGES 5
 `endif
+`ifndef PIPELINE_TARGET_CLK_MHZ
+`define PIPELINE_TARGET_CLK_MHZ 100
+`endif
 
 `ifndef ENABLE_ZBA
-`define ENABLE_ZBA 0
+`define ENABLE_ZBA 1
 `endif
 `ifdef ALKAID_ENABLE_ZBA
 `define HAS_ZBA 1
@@ -22,7 +25,7 @@
 `define HAS_ZBA_RV64 (`IS_RV64 && `HAS_ZBA)
 
 `ifndef ENABLE_ZBB
-`define ENABLE_ZBB 0
+`define ENABLE_ZBB 1
 `endif
 `ifdef ALKAID_ENABLE_ZBB
 `define HAS_ZBB 1
@@ -32,7 +35,7 @@
 `define HAS_ZBB_RV64 (`IS_RV64 && `HAS_ZBB)
 
 `ifndef ENABLE_ZBS
-`define ENABLE_ZBS 0
+`define ENABLE_ZBS 1
 `endif
 `ifdef ALKAID_ENABLE_ZBS
 `define HAS_ZBS 1
@@ -41,7 +44,7 @@
 `endif
 
 `ifndef ENABLE_ZBC
-`define ENABLE_ZBC 0
+`define ENABLE_ZBC 1
 `endif
 `ifdef ALKAID_ENABLE_ZBC
 `define HAS_ZBC 1
@@ -69,7 +72,7 @@
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
 `ifndef ENABLE_MISALIGNED_DATA
-`define ENABLE_MISALIGNED_DATA 0
+`define ENABLE_MISALIGNED_DATA 1
 `endif
 `ifdef ALKAID_ENABLE_MISALIGNED_DATA
 `define HAS_MISALIGNED_DATA 1
@@ -78,10 +81,10 @@
 `endif
 
 `ifndef ENABLE_LSU_HOT_CACHE
-`define ENABLE_LSU_HOT_CACHE 0
+`define ENABLE_LSU_HOT_CACHE 1
 `endif
 `ifndef LSU_HOT_CACHE_DEPTH
-`define LSU_HOT_CACHE_DEPTH 2
+`define LSU_HOT_CACHE_DEPTH 64
 `endif
 `ifndef LSU_HOT_CACHE_WAYS
 `define LSU_HOT_CACHE_WAYS 1
@@ -90,52 +93,52 @@
 // ENABLE_CSR_READ_PREDECODE 控制 CSR 读地址的预译码
 // 该功能与分支预测、缓存和流水级配置独立，启用前需确认额外逻辑满足目标时序和面积限制
 `ifndef ENABLE_CSR_READ_PREDECODE
-`define ENABLE_CSR_READ_PREDECODE 0
+`define ENABLE_CSR_READ_PREDECODE 1
 `endif
 
 // 以下参数控制 crossbar 两侧的 AXI4-Full 乒乓 FIFO，与 LSU 热缓存独立。
 // 每个值都是准确 FIFO 深度：0 为直通，1/2 为一项/两项注册 FIFO。每个
-// 启用的边界同时包含 AW、W、B、AR 和 R 五个通道。
+// 启用的边界同时包含 AW、W、B、AR 和 R 五个通道；集成默认各使用一级。
 `ifndef AXI_PINGPONG_MASTER_STAGES
-`define AXI_PINGPONG_MASTER_STAGES 0
+`define AXI_PINGPONG_MASTER_STAGES 1
 `endif
 `ifndef AXI_PINGPONG_SLAVE_STAGES
-`define AXI_PINGPONG_SLAVE_STAGES 0
+`define AXI_PINGPONG_SLAVE_STAGES 1
 `endif
 // External NPU ports are optional and require the RV64 physical-address fabric.
 `ifndef ENABLE_NPU_AXI
-`define ENABLE_NPU_AXI 0
+`define ENABLE_NPU_AXI 1
 `endif
 
 `ifndef ENABLE_ICACHE
-`define ENABLE_ICACHE 0
+`define ENABLE_ICACHE 1
 `endif
 `ifndef ICACHE_ENTRIES
-`define ICACHE_ENTRIES 64
+`define ICACHE_ENTRIES 2048
 `endif
 `ifndef ICACHE_WAYS
-`define ICACHE_WAYS 1
+`define ICACHE_WAYS 2
 `endif
 `ifndef ICACHE_OUTSTANDING_DEPTH
-`define ICACHE_OUTSTANDING_DEPTH 2
+`define ICACHE_OUTSTANDING_DEPTH 4
 `endif
 `ifndef ICACHE_PREFETCH
-`define ICACHE_PREFETCH 1
+`define ICACHE_PREFETCH 0
 `endif
 `ifndef ENABLE_DCACHE
-`define ENABLE_DCACHE 0
+`define ENABLE_DCACHE 1
 `endif
 `ifndef DCACHE_ENTRIES
-`define DCACHE_ENTRIES 64
+`define DCACHE_ENTRIES 4096
 `endif
 `ifndef DCACHE_WAYS
 `define DCACHE_WAYS 2
 `endif
 `ifndef DCACHE_OUTSTANDING_DEPTH
-`define DCACHE_OUTSTANDING_DEPTH 2
+`define DCACHE_OUTSTANDING_DEPTH 4
 `endif
 `ifndef DCACHE_PREFETCH
-`define DCACHE_PREFETCH 0
+`define DCACHE_PREFETCH 1
 `endif
 
 `ifndef BPU_BHT_ENTRIES

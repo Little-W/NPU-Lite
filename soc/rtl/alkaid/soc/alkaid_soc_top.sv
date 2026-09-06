@@ -27,8 +27,8 @@
 // Alkaid 片上系统顶层
 //
 // 本模块将处理器核、片上存储、AXI-Lite 互连、APB 外设和中断控制器组合为一个单时钟域系统
-// 外部缓存和乒乓缓冲由参数控制，默认配置不生成这些部件，使基础配置保持原有面积和访问时延
-// 启用相关参数后，缓存和缓冲只位于处理器核外部
+// 外部缓存和乒乓缓冲由参数控制；RV64 NPU 默认配置启用两级缓存和一级边界缓冲。
+// 缓存和缓冲只位于处理器核外部。
 module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
     parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,

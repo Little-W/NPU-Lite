@@ -419,7 +419,7 @@ module axi_lite_rw_cache_ctrl #(
          CACHE_BASE_ADDR[C_AXI_ADDR_WIDTH-1:CACHE_ADDR_WIDTH]) &&
         (S_AXI_AWADDR[BYTE_BITS+INDEX_WIDTH-1:BYTE_BITS] ==
          cache_fill_index_q) &&
-        (S_AXI_AWADDR[C_AXI_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH] ==
+        (S_AXI_AWADDR[CACHE_ADDR_WIDTH-1:BYTE_BITS+INDEX_WIDTH] ==
          cache_fill_tag_q);
     wire cache_fill = cache_fill_pending_q && !aw_cache_fill_conflict &&
                       !cache_fill_invalidated_q && cache_operational;

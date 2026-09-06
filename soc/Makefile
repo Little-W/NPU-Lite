@@ -2,6 +2,12 @@ PROJECT_ROOT := $(abspath ..)
 VERILATOR ?= verilator
 PYTHON ?= python3
 CC ?= cc
+PIPELINE_TARGET_CLK_MHZ ?= 100
+VERILATOR_BUILD_JOBS ?= 12
+VERILATOR_THREADS ?= 2
+VERILATOR_CFLAGS ?= -O3 -march=native \
+	-DNPU_SOC_VERILATOR_THREADS=$(VERILATOR_THREADS)
+VERILATOR_LDFLAGS ?= -O3 -march=native
 
 ALKAID_FILELIST := soc/rtl/filelists/alkaid_rtl.f
 NPU_FILELIST := soc/rtl/filelists/npu_rtl.f
@@ -97,10 +103,11 @@ sim-smoke: smoke-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
-		--error-limit 50 $(ALKAID_DEFINES) -j 2 \
+		--error-limit 50 $(ALKAID_DEFINES) \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc --Mdir $(SOC_SMOKE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
-		-CFLAGS "-O1"
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)"
 	cd $(PROJECT_ROOT) && $(SOC_SMOKE_OBJ)/Vtb_npu_rv64_soc
 
 llm-software:
@@ -117,10 +124,11 @@ sim-llm-package: llm-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
-		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI -j 2 \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_llm --Mdir $(SOC_LLM_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB) $(SOC_LLM_CPP) \
-		-CFLAGS "-O2"
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)"
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_LLM_OBJ)/Vtb_npu_rv64_soc_llm
 

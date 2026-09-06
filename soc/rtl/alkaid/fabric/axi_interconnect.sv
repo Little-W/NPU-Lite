@@ -885,7 +885,11 @@ module axi_interconnect #(
         end
     endgenerate
 
-    // M1 的 DCache 固定为读写直写模式，写响应成功后才更新本地数据
+    // M1 的 DCache 固定为读写直写模式，写响应成功后才更新本地数据。
+    // NPU DMA 写响应说明外部主设备已经修改共享存储；在响应握手时清空
+    // DCache，避免 CPU 在等待命令完成后命中 DMA 写回前的旧缓存行。
+    wire m1_dcache_invalidate =
+        ENABLE_NPU_AXI && M2_AXI_BVALID && M2_AXI_BREADY;
     axi_lite_cache #(
         .ENABLE_CACHE      (ENABLE_DCACHE),
         .READ_ONLY         (1'b0),
@@ -901,7 +905,7 @@ module axi_interconnect #(
     ) u_m1_axi_dcache (
         .clk          (clk),
         .rst_n        (rst_n),
-        .invalidate_i (1'b0),
+        .invalidate_i (m1_dcache_invalidate),
         .S_AXI_AWID(M1_AXI_AWID), .S_AXI_AWADDR(M1_AXI_AWADDR),
         .S_AXI_AWLEN(M1_AXI_AWLEN), .S_AXI_AWSIZE(M1_AXI_AWSIZE),
         .S_AXI_AWBURST(M1_AXI_AWBURST), .S_AXI_AWLOCK(M1_AXI_AWLOCK),

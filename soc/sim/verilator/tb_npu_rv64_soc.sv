@@ -32,6 +32,7 @@ module tb_npu_rv64_soc (
     output logic [3:0] cpu_axi_state_o
 );
     npu_rv64_soc_top #(
+        .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b0),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(

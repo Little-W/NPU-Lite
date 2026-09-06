@@ -34,8 +34,27 @@ Python on the target.
 | `0x9000_0000`–`0x90ff_ffff` | NPU control aperture |
 
 The derived linker script enforces the three DTCM regions with link-time
-`ASSERT`s. CPU caches are disabled, and platform cache callbacks issue fences.
-The NPU DMA master currently reaches only the DTCM window.
+`ASSERT`s. The DCache is write-through for CPU stores. Every completed NPU DMA
+write invalidates its tags before the waiting CPU resumes, so NPU result
+writeback cannot leave stale CPU cache lines. Platform cache callbacks also
+issue ordering fences. The NPU DMA master currently reaches only the DTCM
+window.
+
+## Default SoC profile
+
+The integrated top defaults to the following 100 MHz RV64 profile. NPU AXI is
+enabled because this repository instantiates the NPU; behavioural DDR remains
+disabled unless a simulation testbench explicitly enables it.
+
+| Group | Defaults |
+| --- | --- |
+| Core | `XLEN=64`, `PIPELINE_STAGES=5`, `PIPELINE_TARGET_CLK_MHZ=100` |
+| ISA | `Zba/Zbb/Zbs/Zbc=1`, `C=0`, `A=0`, misaligned data access enabled |
+| Core data path | LSU hot cache `64×1`, CSR read predecode enabled |
+| AXI | master stages `1`, slave stages `1`, NPU AXI enabled |
+| ICache | enabled, 2048 entries, 2 ways, 4 outstanding, prefetch disabled |
+| DCache | enabled, 4096 entries, 2 ways, 4 outstanding, prefetch enabled |
+| Memory | unregistered DTCM read data, behavioural DDR disabled |
 
 ## RV64 command adaptation
 
@@ -97,6 +116,14 @@ NPU_SOC_MAX_CYCLES=300000 make -C soc sim-smoke
 make -C soc sim-pdram
 make -C soc check
 ```
+
+The full SoC `sim-smoke` and `sim-llm-package` targets compile generated
+Verilator code and their C++ harnesses with `-O3 -march=native`. They default
+to 12 parallel build jobs and a 2-thread Verilated model. The simulation
+thread count is based on measured runtime for this RTL; requesting 4--12
+threads adds more synchronization cost than useful parallel work. Override
+`VERILATOR_BUILD_JOBS` and `VERILATOR_THREADS` on the make command line when a
+different host or design partition measures better with another setting.
 
 `make -C soc check` runs provenance, file-list and duplicate-source guards,
 adapter lint/simulation, the PDRAM regression, header checking, and Alkaid plus
