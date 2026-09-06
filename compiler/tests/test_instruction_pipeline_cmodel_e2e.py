@@ -11,7 +11,7 @@ COMPILER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPILER / "tvm_backend"))
 
 from compiler.examples.qwen3_int8.run import CModelRuntime  # noqa: E402
-from compiler.traditional import npu_model_compiler  # noqa: E402
+from compiler.traditional import integer_requant, npu_model_compiler  # noqa: E402
 import tvm_relax_backend  # noqa: E402
 
 
@@ -109,6 +109,74 @@ def _direct_matrix_silu_description(
                     "input_scale": 0.0078125,
                     "output_scale": 0.015625,
                 },
+            },
+        ],
+        "outputs": ["y"],
+    }
+
+
+def _direct_matrix_requant_silu_description(rows: int) -> dict:
+    inner = 32
+    columns = 16
+    requant = integer_requant.prepare_qrequant_parameters(
+        0.00390625, 0.015625, -3, "int8"
+    )
+    activation = integer_requant.prepare_qactivation_parameters(
+        0.015625, -3, 0.015625, -3, "int8"
+    )
+    return {
+        "schema_version": 1,
+        "model": {"name": f"direct_matrix_requant_silu_{rows}"},
+        "inputs": [
+            {"name": "x", "shape": [rows, inner], "dtype": "int8"}
+        ],
+        "constants": [
+            {
+                "name": "weight",
+                "shape": [inner, columns],
+                "dtype": "int8",
+                "data": [
+                    ((index * 11) % 9) - 4
+                    for index in range(inner * columns)
+                ],
+            },
+            {
+                "name": "requant_params",
+                "shape": [16],
+                "dtype": "int32",
+                "data": list(requant.words()),
+            },
+            {
+                "name": "activation_params",
+                "shape": [16],
+                "dtype": "int32",
+                "data": list(activation.words()),
+            },
+        ],
+        "operators": [
+            {
+                "name": "projection",
+                "type": "MatMul",
+                "inputs": ["x", "weight"],
+                "outputs": ["accumulator"],
+                "attributes": {"output_dtype": "int32"},
+            },
+            {
+                "name": "requantize",
+                "type": "Requantize",
+                "inputs": ["accumulator"],
+                "outputs": ["quantized"],
+                "attributes": {
+                    "output_dtype": "int8",
+                    "quant_params": "requant_params",
+                },
+            },
+            {
+                "name": "activation",
+                "type": "SiLU",
+                "inputs": ["quantized"],
+                "outputs": ["y"],
+                "attributes": {"quant_params": "activation_params"},
             },
         ],
         "outputs": ["y"],
@@ -372,6 +440,66 @@ class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
         self.assertEqual(
             [operation["planning"]["logical_n"] for operation in panel_operations],
             [16, 16, 3, 3],
+        )
+
+    def test_direct_matrix_requantize_activation_pipeline(self) -> None:
+        rows = 32
+        description = _direct_matrix_requant_silu_description(rows)
+        direct = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=True),
+        )
+        reference = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=False),
+        )
+        source = ((np.arange(rows * 32) * 7) % 17 - 8).astype(np.int8)
+        source = source.reshape(rows, 32)
+
+        operations = [
+            operation
+            for operation in direct.runtime["operations"]
+            if operation["engine"] in ("matrix", "complex")
+        ]
+        self.assertEqual(
+            [(operation["engine"], operation["opcode"])
+             for operation in operations[:4]],
+            [
+                ("matrix", "DIRECT_GEMM"),
+                ("complex", "REQUANTIZE"),
+                ("complex", "ACT"),
+                ("matrix", "DIRECT_GEMM"),
+            ],
+        )
+        self.assertEqual(direct.runtime["direct_panels"][0]["output_dtype"], "int8")
+        self.assertEqual(
+            [
+                operation["planning"]["pipeline_stage"]
+                for operation in operations
+                if operation["engine"] == "complex"
+            ],
+            [0, 1, 0, 1],
+        )
+
+        with CModelRuntime() as runtime:
+            counters_before = runtime.counters()
+            direct_output = runtime.invoke_many(
+                direct, direct.constant_image, [source]
+            )[0]
+            counters_after = runtime.counters()
+            reference_output = runtime.invoke_many(
+                reference, reference.constant_image, [source]
+            )[0]
+
+        np.testing.assert_array_equal(direct_output, reference_output)
+        overlap_cycles = (
+            counters_after["matrix_complex_overlap_cycles"]
+            - counters_before["matrix_complex_overlap_cycles"]
+        )
+        self.assertGreater(overlap_cycles, 0)
+        print(
+            "DIRECT_MATRIX_REQUANT_ACT_PIPELINE "
+            f"overlap_cycles={overlap_cycles}"
         )
 
 

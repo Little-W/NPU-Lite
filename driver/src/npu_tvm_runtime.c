@@ -226,11 +226,12 @@ static int npu_tvm_direct_panel_validate(
     uint64_t packed_a_end;
     uint64_t packed_c_end;
     size_t element_bytes;
+    size_t output_element_bytes;
+    npu_drv_dtype_t output_dtype;
 
     if (model == (const npu_tvm_runtime_model_t *)0 ||
         panel == (const npu_tvm_runtime_direct_panel_t *)0 ||
         panel->reserved[0] != 0u || panel->reserved[1] != 0u ||
-        panel->reserved[2] != 0u ||
         panel->source_base_select != NPU_TVM_RUNTIME_INPUT_REGION ||
         panel->destination_base_select != NPU_TVM_RUNTIME_OUTPUT_REGION ||
         panel->packed_a_base_select == 0u ||
@@ -246,12 +247,24 @@ static int npu_tvm_direct_panel_validate(
     if (npu_direct_panel_validate(&shape) != NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
+    output_dtype = panel->output_dtype == 0u
+        ? NPU_DRV_DTYPE_INT32
+        : (npu_drv_dtype_t)panel->output_dtype;
+    if (output_dtype == NPU_DRV_DTYPE_INT8) {
+        output_element_bytes = 1u;
+    } else if (output_dtype == NPU_DRV_DTYPE_INT16) {
+        output_element_bytes = 2u;
+    } else if (output_dtype == NPU_DRV_DTYPE_INT32) {
+        output_element_bytes = 4u;
+    } else {
+        return NPU_DRV_EINVAL;
+    }
     element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
     if ((shape.dtype == NPU_DRV_DTYPE_INT4
              ? (uint64_t)shape.m * (((uint64_t)shape.k + 1u) / 2u)
              : (uint64_t)shape.m * shape.k * element_bytes) !=
             panel->source_bytes ||
-        (uint64_t)shape.m * shape.n * sizeof(int32_t) !=
+        (uint64_t)shape.m * shape.n * output_element_bytes !=
             panel->destination_bytes ||
         npu_direct_panel_a_bytes(&shape) != panel->packed_a_bytes ||
         npu_direct_panel_c_bytes(&shape) != panel->packed_c_bytes) {
@@ -592,6 +605,8 @@ static int npu_tvm_restore_direct_panels(
         const npu_tvm_runtime_direct_panel_t *panel =
             &model->direct_panels[index];
         npu_direct_panel_shape_t shape;
+        npu_drv_dtype_t output_dtype;
+        size_t output_element_bytes;
         uint8_t *packed_c;
         uint8_t *destination;
         int result;
@@ -600,6 +615,11 @@ static int npu_tvm_restore_direct_panels(
         shape.n = panel->n;
         shape.k = panel->k;
         shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        output_dtype = panel->output_dtype == 0u
+            ? NPU_DRV_DTYPE_INT32
+            : (npu_drv_dtype_t)panel->output_dtype;
+        output_element_bytes = output_dtype == NPU_DRV_DTYPE_INT8
+            ? 1u : output_dtype == NPU_DRV_DTYPE_INT16 ? 2u : 4u;
         packed_c = (uint8_t *)arena->cpu_address +
             layout->region_offset[panel->packed_c_base_select] +
             panel->packed_c_region_offset;
@@ -611,12 +631,13 @@ static int npu_tvm_restore_direct_panels(
         if (result != NPU_DRV_OK) {
             return result;
         }
-        result = npu_direct_panel_unpack_c_int32(
+        result = npu_direct_panel_unpack_c(
             destination,
             panel->destination_bytes,
-            (size_t)shape.n * sizeof(int32_t),
+            (size_t)shape.n * output_element_bytes,
             packed_c,
             panel->packed_c_bytes,
+            output_dtype,
             &shape);
         if (result != NPU_DRV_OK) {
             return result;

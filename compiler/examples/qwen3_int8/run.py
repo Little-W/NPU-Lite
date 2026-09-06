@@ -365,7 +365,8 @@ class _DirectPanel(ctypes.Structure):
         ("destination_base_select", ctypes.c_uint8),
         ("packed_a_base_select", ctypes.c_uint8),
         ("packed_c_base_select", ctypes.c_uint8),
-        ("reserved", ctypes.c_uint8 * 3),
+        ("output_dtype", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 2),
         ("source_region_offset", ctypes.c_uint32),
         ("source_bytes", ctypes.c_uint32),
         ("destination_region_offset", ctypes.c_uint32),
@@ -867,7 +868,8 @@ class CModelRuntime:
             for field, _ctype in _DirectPanel._fields_:
                 if field != "reserved":
                     setattr(panels[index], field,
-                            _DTYPE_CODE[row[field]] if field == "dtype"
+                            _DTYPE_CODE[row[field]]
+                            if field in ("dtype", "output_dtype")
                             else int(row[field]))
         refs.append(panels)
         model.direct_panels = panels

@@ -206,8 +206,7 @@ class DirectGemmPlan:
     k: int
     dtype: str
     matrix_destination_name: str
-    post_op_name: str | None = None
-    post_op_type: str | None = None
+    post_op_names: tuple[str, ...] = ()
 
 
 @dataclass
@@ -1436,10 +1435,10 @@ def direct_gemm_plans(
     """Select static NPU partitions that can use packed Direct Array I/O.
 
     A Direct Array task consumes its A panel before command submission and
-    restores its C panel after task completion.  A layout-invariant unary
-    activation may consume the packed C panel in place before the final
-    restore.  This keeps Matrix-to-Complex traffic in L1 and lets successive
-    Matrix tiles overlap the preceding Complex tile.
+    restores its C panel after task completion.  Requantize and a following
+    layout-invariant unary activation may consume the packed C panel in place
+    before the final restore.  This keeps Matrix-to-Complex traffic in L1 and
+    lets successive Matrix tiles overlap the preceding Complex tile.
     """
 
     if not target.direct_array_enable:
@@ -1454,36 +1453,42 @@ def direct_gemm_plans(
         weight = tensors[operator.inputs[1]]
         matrix_destination = tensors[operator.outputs[0]]
         destination = matrix_destination
-        post_op: OperatorInfo | None = None
-        if (
-            matrix_destination.kind == "intermediate"
-            and len(matrix_destination.consumers) == 1
+        post_ops: list[OperatorInfo] = []
+        while (
+            destination.kind == "intermediate"
+            and len(destination.consumers) == 1
+            and len(post_ops) < 2
         ):
-            consumer_name = matrix_destination.consumers[0]
+            consumer_name = destination.consumers[0]
             candidate = next(
-                (
-                    item
-                    for item in operators
-                    if item.name == consumer_name
-                ),
+                (item for item in operators if item.name == consumer_name),
                 None,
             )
             if (
-                candidate is not None
-                and candidate.op_type.lower()
-                in ("gelu", "sigmoid", "tanh", "silu")
-                and candidate.inputs == (matrix_destination.name,)
-                and len(candidate.outputs) == 1
+                candidate is None
+                or candidate.inputs != (destination.name,)
+                or len(candidate.outputs) != 1
             ):
-                candidate_destination = tensors[candidate.outputs[0]]
+                break
+            kind = candidate.op_type.lower()
+            candidate_destination = tensors[candidate.outputs[0]]
+            if not post_ops and kind == "requantize":
                 if (
-                    candidate_destination.kind == "output"
-                    and not candidate_destination.consumers
-                    and candidate_destination.dtype
-                    == matrix_destination.dtype
+                    destination.dtype != "int32"
+                    or candidate_destination.dtype not in ("int8", "int16")
                 ):
-                    post_op = candidate
-                    destination = candidate_destination
+                    break
+            elif (
+                kind in ("gelu", "sigmoid", "tanh", "silu")
+                and candidate_destination.dtype == destination.dtype
+            ):
+                pass
+            else:
+                break
+            post_ops.append(candidate)
+            destination = candidate_destination
+            if kind != "requantize":
+                break
         if (
             source.kind != "input"
             or weight.kind != "constant"
@@ -1494,11 +1499,11 @@ def direct_gemm_plans(
             or source.dtype not in ("int4", "int8", "int16")
             or weight.dtype != source.dtype
             or matrix_destination.dtype != "int32"
-            or destination.dtype != "int32"
+            or destination.dtype not in ("int8", "int16", "int32")
             or destination.consumers
             or (
                 matrix_destination is not destination
-                and post_op is None
+                and not post_ops
             )
             or (
                 matrix_destination is destination
@@ -1538,8 +1543,7 @@ def direct_gemm_plans(
             k=k,
             dtype=source.dtype,
             matrix_destination_name=matrix_destination.name,
-            post_op_name=None if post_op is None else post_op.name,
-            post_op_type=None if post_op is None else post_op.op_type.lower(),
+            post_op_names=tuple(item.name for item in post_ops),
         )
     return plans
 
@@ -2510,6 +2514,9 @@ def make_direct_matrix_tasks(
                     row_tile * DIRECT_PANEL_TILE,
                     column_tile * DIRECT_PANEL_TILE,
                 ],
+                "admission_pipeline_group": (
+                    f"direct:{plan.operator_name}:{row_tile}:{column_tile}"
+                ),
                 "logical_m": command_m,
                 "logical_n": command_n,
                 "k_start": k_start,
@@ -2525,27 +2532,45 @@ def make_direct_matrix_tasks(
     return tasks
 
 
-def make_direct_pointwise_tasks(
+def make_direct_complex_tasks(
     plan: DirectGemmPlan,
     operator: OperatorInfo,
     tensors: Mapping[str, TensorInfo],
 ) -> list[VirtualTask]:
-    """Run a layout-invariant Complex activation on packed Direct C tiles."""
+    """Run one in-place Complex stage on packed Direct C tiles."""
 
-    if plan.post_op_name != operator.name or plan.post_op_type is None:
+    if operator.name not in plan.post_op_names:
         raise fail(
             "lowering",
             f"Direct post operation {operator.name!r} does not match its plan",
         )
-    kind = plan.post_op_type
-    if kind not in ("gelu", "sigmoid", "tanh", "silu"):
+    kind = operator.op_type.lower()
+    if kind not in ("requantize", "gelu", "sigmoid", "tanh", "silu"):
         raise fail(
             f"operator {operator.name}",
-            f"{operator.op_type} is not layout-invariant on a Direct C panel",
+            f"{operator.op_type} cannot run on a Direct C panel",
         )
     panel = tensors[plan.packed_c_name]
+    source = tensors[operator.inputs[0]]
+    destination = tensors[operator.outputs[0]]
+    if kind == "requantize":
+        if source.dtype != "int32" or destination.dtype not in ("int8", "int16"):
+            raise fail(
+                f"operator {operator.name}",
+                "Direct Requantize requires INT32 input and INT8/INT16 output",
+            )
+    elif source.dtype != destination.dtype:
+        raise fail(
+            f"operator {operator.name}",
+            "Direct activation must preserve its element type",
+        )
     quant_params_name = operator.attributes.get("quant_params")
     quant_params: TensorInfo | None = None
+    if kind == "requantize" and quant_params_name is None:
+        raise fail(
+            f"operator {operator.name}.quant_params",
+            "Direct Requantize requires a fixed 16-element INT32 constant",
+        )
     if quant_params_name is not None:
         if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
             raise fail(
@@ -2571,20 +2596,30 @@ def make_direct_pointwise_tasks(
         for column_tile in range(column_tiles):
             tile_index = row_tile * column_tiles + column_tile
             tile_offset = tile_index * 1024
-            panel_ref = _direct_subregion_reference(panel, tile_offset, 1024)
+            source_bytes = 256 * element_bytes(source.dtype)
+            destination_bytes = 256 * element_bytes(destination.dtype)
+            source_ref = _direct_subregion_reference(
+                panel, tile_offset, source_bytes
+            )
+            source_ref["dtype"] = source.dtype
+            destination_ref = _direct_subregion_reference(
+                panel, tile_offset, destination_bytes
+            )
+            destination_ref["dtype"] = destination.dtype
             common: dict[str, Any] = {
-                "src0": panel_ref,
-                "dst": dict(panel_ref),
+                "src0": source_ref,
+                "dst": destination_ref,
                 "round_mode": "nearest_even",
                 "saturate_enable": True,
-                "scale_mode": "per_tensor",
-                "internal_fp32_enable": True,
             }
             reads = [panel.name]
             if quant_params is not None:
                 common["quant_params"] = quant_params.name
                 common["scale_mode"] = "none"
                 reads.append(quant_params.name)
+            elif kind != "requantize":
+                common["scale_mode"] = "per_tensor"
+                common["internal_fp32_enable"] = True
             name = (
                 operator.name
                 if tile_count == 1
@@ -2596,7 +2631,7 @@ def make_direct_pointwise_tasks(
             tasks.append(VirtualTask(
                 name=name,
                 engine="complex",
-                opcode="ACT",
+                opcode="REQUANTIZE" if kind == "requantize" else "ACT",
                 reads=tuple(reads),
                 writes=(panel.name,),
                 descriptor={
@@ -2606,31 +2641,31 @@ def make_direct_pointwise_tasks(
                         "length": 256,
                         "valid_length": 256,
                         "function": kind,
-                        "src0_row_stride_bytes": 1024,
+                        "src0_row_stride_bytes": source_bytes,
                         "src1_row_stride_bytes": 0,
                         "src2_row_stride_bytes": 0,
-                        "dst_row_stride_bytes": 1024,
+                        "dst_row_stride_bytes": destination_bytes,
                         "src0_scale": parse_float(
-                            0.0 if quant_params is not None else
+                            0.0 if quant_params is not None or kind == "requantize" else
                             operator.attributes.get("input_scale", 1.0),
                             f"operator {operator.name}.input_scale",
                         ),
                         "src1_scale": 0.0,
                         "src2_scale": 0.0,
                         "dst_scale": parse_float(
-                            0.0 if quant_params is not None else
+                            0.0 if quant_params is not None or kind == "requantize" else
                             operator.attributes.get("output_scale", 1.0),
                             f"operator {operator.name}.output_scale",
                         ),
                         "epsilon": 0.0,
                         "input_clip_min": (
-                            0.0 if quant_params is not None else parse_float(
+                            0.0 if quant_params is not None or kind == "requantize" else parse_float(
                                 operator.attributes.get("clip_min", -16.0),
                                 f"operator {operator.name}.clip_min",
                             )
                         ),
                         "input_clip_max": (
-                            0.0 if quant_params is not None else parse_float(
+                            0.0 if quant_params is not None or kind == "requantize" else parse_float(
                                 operator.attributes.get("clip_max", 16.0),
                                 f"operator {operator.name}.clip_max",
                             )
@@ -2643,6 +2678,12 @@ def make_direct_pointwise_tasks(
                     "pipeline_producer_engine": "matrix",
                     "pipeline_consumer_engine": "complex",
                     "pipeline_tile_elements": 256,
+                    "pipeline_stage": plan.post_op_names.index(operator.name),
+                    "pipeline_source_dtype": source.dtype,
+                    "pipeline_destination_dtype": destination.dtype,
+                    "admission_pipeline_group": (
+                        f"direct:{plan.operator_name}:{row_tile}:{column_tile}"
+                    ),
                     "tile_origin": [
                         row_tile * DIRECT_PANEL_TILE,
                         column_tile * DIRECT_PANEL_TILE,
@@ -2656,8 +2697,8 @@ def make_direct_pointwise_tasks(
                         plan.n - column_tile * DIRECT_PANEL_TILE,
                     ),
                 },
-                read_spans=((panel.name, tile_offset, 1024),),
-                write_spans=((panel.name, tile_offset, 1024),),
+                read_spans=((panel.name, tile_offset, source_bytes),),
+                write_spans=((panel.name, tile_offset, destination_bytes),),
                 high_level_node=operator.name,
             ))
     return tasks
@@ -5948,9 +5989,9 @@ def lower_model_tasks(
 ) -> list[VirtualTask]:
     selected_direct = dict(direct_plans or {})
     direct_post_operators = {
-        plan.post_op_name: plan
+        name: plan
         for plan in selected_direct.values()
-        if plan.post_op_name is not None
+        for name in plan.post_op_names
     }
     if selected_direct and not include_runtime_transfers:
         raise fail(
@@ -6075,14 +6116,12 @@ def lower_model_tasks(
         plan = selected_direct.get(operator.name)
         if plan is not None:
             tasks.extend(make_direct_matrix_tasks(plan, tensors))
-            if plan.post_op_name is not None:
+            for post_name in plan.post_op_names:
                 post_operator = next(
-                    item
-                    for item in operators
-                    if item.name == plan.post_op_name
+                    item for item in operators if item.name == post_name
                 )
                 tasks.extend(
-                    make_direct_pointwise_tasks(plan, post_operator, tensors)
+                    make_direct_complex_tasks(plan, post_operator, tensors)
                 )
         else:
             tasks.extend(
@@ -6097,6 +6136,34 @@ def lower_model_tasks(
         for compute_index, task in enumerate(compute_tasks):
             for name in task.reads:
                 first_compute_use.setdefault(name, compute_index)
+
+        # A fused Direct panel must be admitted as a Matrix/Complex pipeline.
+        # Preload its small static Complex parameter records with the Matrix
+        # operands, so a later parameter DMA cannot split a ready panel chain
+        # and leave either compute engine idle.
+        for plan in selected_direct.values():
+            matrix_index = next(
+                (
+                    index
+                    for index, task in enumerate(compute_tasks)
+                    if task.high_level_node == plan.operator_name
+                    and task.engine == "matrix"
+                ),
+                None,
+            )
+            if matrix_index is None:
+                continue
+            post_names = set(plan.post_op_names)
+            for task in compute_tasks:
+                if task.high_level_node not in post_names:
+                    continue
+                for name in task.reads:
+                    tensor = tensors.get(name)
+                    if tensor is not None and tensor.kind == "constant":
+                        first_compute_use[name] = min(
+                            first_compute_use.get(name, matrix_index),
+                            matrix_index,
+                        )
 
         # An arena may contain a generic helper parameter that no selected
         # instruction references.  Per-block loading lets us leave those
@@ -6424,17 +6491,26 @@ def schedule_parallel_admission(
     result: list[VirtualTask] = []
     previous_name: str | None = None
     previous_engine: str | None = None
+    previous_compute_engine: str | None = None
     while ready:
-        def priority(name: str) -> tuple[int, int, int, int, int, int]:
+        def priority(name: str) -> tuple[int, int, int, int, int, int, int]:
             task = by_name[name]
-            previous_group = (
-                by_name[previous_name].planning.get("complex_slice_group")
+            previous_planning = (
+                by_name[previous_name].planning
                 if previous_name is not None
-                else None
+                else {}
+            )
+            previous_group = previous_planning.get(
+                "complex_slice_group",
+                previous_planning.get("admission_pipeline_group"),
+            )
+            task_group = task.planning.get(
+                "complex_slice_group",
+                task.planning.get("admission_pipeline_group"),
             )
             same_atomic_group = (
                 previous_group is not None
-                and task.planning.get("complex_slice_group") == previous_group
+                and task_group == previous_group
             )
             direct_cross_engine = (
                 previous_name is not None
@@ -6453,8 +6529,13 @@ def schedule_parallel_admission(
                 ) > 0
             )
             different_engine = task.engine != previous_engine
+            different_compute_engine = (
+                task.engine in ("matrix", "vector", "complex")
+                and task.engine != previous_compute_engine
+            )
             return (
                 0 if same_atomic_group else 1,
+                0 if different_compute_engine else 1,
                 0 if direct_compute_consumer else 1,
                 0 if ready_prefetch else 1,
                 0 if different_engine else 1,
@@ -6468,6 +6549,8 @@ def schedule_parallel_admission(
         result.append(selected_task)
         previous_name = selected
         previous_engine = selected_task.engine
+        if selected_task.engine in ("matrix", "vector", "complex"):
+            previous_compute_engine = selected_task.engine
         for successor in successors[selected]:
             remaining[successor] -= 1
             if remaining[successor] == 0:
@@ -8020,6 +8103,7 @@ def runtime_metadata(
                 "n": plan.n,
                 "k": plan.k,
                 "dtype": plan.dtype,
+                "output_dtype": destination.dtype,
                 "source_base_select": DDR_REGION_SELECTORS[source.ddr_region],
                 "source_region_offset": source.ddr_offset,
                 "source_bytes": source.storage_bytes,
@@ -8068,6 +8152,17 @@ def _compile_model_document_mode(
     )
     direct_only_l1_names.update(
         plan.matrix_destination_name for plan in selected_direct.values()
+    )
+    direct_post_names = {
+        name
+        for plan in selected_direct.values()
+        for name in plan.post_op_names
+    }
+    direct_only_l1_names.update(
+        output
+        for operator in operators
+        if operator.name in direct_post_names
+        for output in operator.outputs
     )
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target, selected_direct

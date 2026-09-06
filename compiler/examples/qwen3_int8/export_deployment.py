@@ -304,12 +304,14 @@ def binding_record(row: dict[str, object]) -> bytes:
 
 def direct_panel_record(row: dict[str, object]) -> bytes:
     return struct.pack(
-        "<3I5B3x8I",
+        "<3I6B2x8I",
         *(int(row[key]) for key in ("m", "n", "k")),
         {"int4": 0, "int8": 1, "int16": 3}[str(row["dtype"])],
         *(int(row[key]) for key in (
             "source_base_select", "destination_base_select",
-            "packed_a_base_select", "packed_c_base_select",
+            "packed_a_base_select", "packed_c_base_select")),
+        {"int8": 1, "int32": 2, "int16": 3}[str(row["output_dtype"])],
+        *(int(row[key]) for key in (
             "source_region_offset", "source_bytes",
             "destination_region_offset", "destination_bytes",
             "packed_a_region_offset", "packed_a_bytes",

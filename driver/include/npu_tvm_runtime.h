@@ -79,7 +79,9 @@ typedef struct {
 /*
  * Host-side conversion records for a packed MATRIX_DIRECT_GEMM.  TVM tensors
  * remain ordinary row-major matrices; the runtime converts A before NPU
- * execution and converts packed INT32 C after the corresponding task.
+ * execution and converts the packed C result after the corresponding task.
+ * output_dtype is zero for legacy INT32 records; new records use an explicit
+ * INT8, INT16, or INT32 npu_drv_dtype_t code.
  */
 typedef struct {
     uint32_t m;
@@ -90,7 +92,8 @@ typedef struct {
     uint8_t destination_base_select;
     uint8_t packed_a_base_select;
     uint8_t packed_c_base_select;
-    uint8_t reserved[3];
+    uint8_t output_dtype;
+    uint8_t reserved[2];
     uint32_t source_region_offset;
     uint32_t source_bytes;
     uint32_t destination_region_offset;

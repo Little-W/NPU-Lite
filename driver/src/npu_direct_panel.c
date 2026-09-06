@@ -34,6 +34,10 @@ static int npu_direct_panel_element_bytes(npu_drv_dtype_t dtype,
         *element_bytes = 2u;
         return NPU_DRV_OK;
     }
+    if (dtype == NPU_DRV_DTYPE_INT32) {
+        *element_bytes = 4u;
+        return NPU_DRV_OK;
+    }
     return NPU_DRV_ENOTSUP;
 }
 
@@ -396,27 +400,31 @@ int npu_direct_panel_pack_b(void *packed,
     return NPU_DRV_OK;
 }
 
-int npu_direct_panel_unpack_c_int32(void *destination,
-                                    size_t destination_bytes,
-                                    size_t destination_row_stride_bytes,
-                                    const void *packed,
-                                    size_t packed_bytes,
-                                    const npu_direct_panel_shape_t *shape)
+int npu_direct_panel_unpack_c(void *destination,
+                              size_t destination_bytes,
+                              size_t destination_row_stride_bytes,
+                              const void *packed,
+                              size_t packed_bytes,
+                              npu_drv_dtype_t output_dtype,
+                              const npu_direct_panel_shape_t *shape)
 {
     size_t packed_required;
+    size_t element_bytes;
     uint8_t *output;
     const uint8_t *input;
     uint32_t tile_row;
     uint32_t tile_column;
 
     if (destination == (void *)0 || packed == (const void *)0 ||
-        npu_direct_panel_validate(shape) != NPU_DRV_OK) {
+        npu_direct_panel_validate(shape) != NPU_DRV_OK ||
+        npu_direct_panel_element_bytes(output_dtype, &element_bytes) !=
+            NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
     packed_required = npu_direct_panel_c_bytes(shape);
     if (packed_required == 0u || packed_bytes < packed_required ||
         npu_direct_panel_matrix_bytes(
-            shape->m, shape->n, NPU_DRV_DTYPE_INT32,
+            shape->m, shape->n, output_dtype,
             destination_row_stride_bytes, destination_bytes) != NPU_DRV_OK) {
         return NPU_DRV_ERANGE;
     }
@@ -436,9 +444,9 @@ int npu_direct_panel_unpack_c_int32(void *destination,
                 uint32_t column;
                 for (column = 0u; column < NPU_DIRECT_PANEL_TILE; column++) {
                     size_t source_offset = tile_base +
-                        (size_t)(column / 2u) * 128u +
-                        (size_t)row * 8u +
-                        (size_t)(column % 2u) * sizeof(int32_t);
+                        ((size_t)(column / 2u) * 32u +
+                         (size_t)row * 2u +
+                         (size_t)(column % 2u)) * element_bytes;
                     uint32_t destination_row =
                         tile_row * NPU_DIRECT_PANEL_TILE + row;
                     uint32_t destination_column =
@@ -446,15 +454,27 @@ int npu_direct_panel_unpack_c_int32(void *destination,
                     size_t destination_offset =
                         (size_t)destination_row *
                         destination_row_stride_bytes +
-                        (size_t)destination_column * sizeof(int32_t);
+                        (size_t)destination_column * element_bytes;
                     if (destination_row < shape->m &&
                         destination_column < shape->n) {
                         memcpy(output + destination_offset,
-                               input + source_offset, sizeof(int32_t));
+                               input + source_offset, element_bytes);
                     }
                 }
             }
         }
     }
     return NPU_DRV_OK;
+}
+
+int npu_direct_panel_unpack_c_int32(void *destination,
+                                    size_t destination_bytes,
+                                    size_t destination_row_stride_bytes,
+                                    const void *packed,
+                                    size_t packed_bytes,
+                                    const npu_direct_panel_shape_t *shape)
+{
+    return npu_direct_panel_unpack_c(
+        destination, destination_bytes, destination_row_stride_bytes,
+        packed, packed_bytes, NPU_DRV_DTYPE_INT32, shape);
 }

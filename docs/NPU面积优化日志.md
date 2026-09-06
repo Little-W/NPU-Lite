@@ -439,3 +439,9 @@ RV64 裸机 Qwen 程序加入通用静态 Complex 模板解析器，并把完整
 编译器不再把所有 Direct Matrix 中间结果一律退回 Host。对于 `SiLU/GELU/Sigmoid/Tanh` 这四类元素排列无关的单输入后缀，Direct C 的 16×16 tile 虽为列对交织顺序，但逐元素函数在该顺序上计算后再还原，数学结果与先还原行主序再计算完全相同。编译器因此让 Complex 直接在每个 1,024-byte、256 个 INT32 元素的 C panel 上原地执行，并把最终 panel 绑定到后处理算子的真实模型输出。归约、RoPE、转置和下一层 Direct A 输入没有采用这一规则，避免把 tile-major 数据错误解释为行主序。
 
 依赖分析按每个 C tile 的精确字节范围建立 RAW/WAW Event。32×32×16 INT8 Direct MatMul→SiLU 的准入顺序为 `Matrix(tile0)、Complex(tile0)、Matrix(tile1)、Complex(tile1)`；后一 Matrix tile 与前一 Complex tile 实际并行 26 拍。CModel 输出与关闭 Direct 后的普通 Matrix→SiLU 路径逐元素一致；17×19×19 的 M/N 尾块也逐元素一致，证明补零 panel 不会污染逻辑输出。四项流水 CModel 门禁通过，原有模型编译和 TVM backend 共 99 项测试通过。本项属于编译器功能与吞吐调度优化，未修改 RTL，也未执行面积或 100 MHz 时序综合。
+
+### 2026-09-07：Direct Matrix→Requantize→Complex 窄位宽流水
+
+Direct panel 原地流水扩展到量化模型实际使用的 `MatMul(INT32 accumulator)→Requantize(INT8/INT16)→SiLU/GELU/Sigmoid/Tanh`。编译器沿单消费者链识别最多两个 Complex 后缀，不为中间 accumulator 和 requantized tensor 分配重复 L1BUF；每个 16×16 panel 用精确的 1,024-byte INT32 读取区间和 256/512-byte 窄位宽写入区间建立 RAW/WAW Event。重量化及激活的 64-byte 静态参数记录随 Matrix 操作数预取，同一 panel 的 Matrix、Requantize 和激活连续准入，下一 panel 的 Matrix 可在前一 panel 的 Complex 仍运行时推进。
+
+Runtime Direct panel ABI 在不改变 52-byte 记录尺寸的情况下把一个保留字节定义为最终输出 dtype；值 0 仍按旧版 INT32 解释，新记录可显式表示 INT8、INT16 或 INT32。物理 C tile 继续占 1,024 byte，Complex 把窄结果紧凑写在各 tile 起始位置，驱动按列对交织的标量顺序恢复为行主序。17×19 尾块的 INT8/INT16 驱动解包回归通过；32×16×32 INT8 Direct `MatMul→Requantize→SiLU` 与普通路径逐元素一致，准入顺序为 `Matrix0、Requantize0、SiLU0、Matrix1、Requantize1、SiLU1`，CModel 实测 Matrix/Complex 重叠 26 周期。驱动在 `-Wall -Wextra -Werror` 下全套通过；编译器全套 283 项通过，41 项因可选 TVM/TensorFlow/RTL 环境缺失跳过。全套门禁同时修正静态 AOT 的 float32 Host 张量字节数计算，避免调用只接受 NPU 整数类型的布局函数。本项属于编译器、Runtime 和部署格式的功能与吞吐优化，未修改 RTL，也未执行面积或 100 MHz 时序综合。

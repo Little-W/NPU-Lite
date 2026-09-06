@@ -108,7 +108,9 @@ def _dtype_bits(dtype: str) -> int:
 
 
 def _tensor_bytes(shape: Sequence[int], dtype: str) -> int:
-    _dtype_bits(dtype)
+    bits = _dtype_bits(dtype)
+    if dtype == "float32":
+        return (math.prod(shape) * bits + 7) // 8
     return npu_model_compiler.logical_tensor_bytes(tuple(shape), dtype)
 
 

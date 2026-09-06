@@ -54,10 +54,17 @@ int npu_direct_panel_pack_b(
     size_t source_row_stride_bytes,
     const npu_direct_panel_shape_t *shape);
 
-/*
- * Convert packed Direct-Array C tiles into a row-major INT32 C[M,N] matrix.
- * destination_row_stride_bytes may include trailing storage.
- */
+/* Convert packed Direct-Array C tiles into a row-major C[M,N] matrix. */
+int npu_direct_panel_unpack_c(
+    void *destination,
+    size_t destination_bytes,
+    size_t destination_row_stride_bytes,
+    const void *packed,
+    size_t packed_bytes,
+    npu_drv_dtype_t output_dtype,
+    const npu_direct_panel_shape_t *shape);
+
+/* Backward-compatible INT32 unpacking entry point. */
 int npu_direct_panel_unpack_c_int32(
     void *destination,
     size_t destination_bytes,
