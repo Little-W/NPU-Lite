@@ -119,6 +119,9 @@ module npu_vector_datapath (
   logic [4:0]           fast_write_index_plus_one;
   logic                 fast_write_has_second;
   logic [7:0]           int4_write_byte;
+  logic [7:0]           serial_write_byte;
+  logic [15:0]          serial_write_half;
+  logic [31:0]          serial_write_word;
 
   function automatic logic signed [31:0] load_vector_element(
     input logic [63:0] beat,
@@ -278,6 +281,22 @@ module npu_vector_datapath (
     int4_write_byte = dst_nibble_high_i ?
       {result_q[3:0], int4_low_result_q} :
       {4'd0, result_q[3:0]};
+
+    serial_write_byte = result_q[7:0];
+    if (dst_dtype_i == NPU_DTYPE_INT4)
+      serial_write_byte = int4_write_byte;
+
+    if (dst_byte_offset_i[0])
+      serial_write_half = {result_q[7:0], result_q[15:8]};
+    else
+      serial_write_half = result_q[15:0];
+
+    case (dst_byte_offset_i[1:0])
+      2'd0: serial_write_word = result_q;
+      2'd1: serial_write_word = {result_q[23:0], result_q[31:24]};
+      2'd2: serial_write_word = {result_q[15:0], result_q[31:16]};
+      default: serial_write_word = {result_q[7:0], result_q[31:8]};
+    endcase
   end
 
   npu_vector_exec_pipeline u_exec_pipeline (
@@ -371,17 +390,18 @@ module npu_vector_datapath (
         (src0_dtype_i == NPU_DTYPE_INT4 ? 5'd16 :
          (src0_dtype_i == NPU_DTYPE_INT8 ? 5'd4 : 5'd1));
 
-    if (dst_dtype_i == NPU_DTYPE_INT4) begin
-      write_wdata_o = store_element_data(
-        64'd0, 32'(int4_write_byte), dst_byte_offset_i, NPU_DTYPE_INT8
-      );
+    case (dst_dtype_i)
+      NPU_DTYPE_INT4,
+      NPU_DTYPE_INT8: write_wdata_o = {8{serial_write_byte}};
+      NPU_DTYPE_INT16: write_wdata_o = {4{serial_write_half}};
+      NPU_DTYPE_INT32: write_wdata_o = {2{serial_write_word}};
+      default: write_wdata_o = 64'd0;
+    endcase
+    if (dst_dtype_i == NPU_DTYPE_INT4)
       write_wstrb_o = store_element_strb(
         dst_byte_offset_i, NPU_DTYPE_INT8
       );
-    end else begin
-      write_wdata_o = store_element_data(
-        64'd0, result_q, dst_byte_offset_i, dst_dtype_i
-      );
+    else begin
       write_wstrb_o = store_element_strb(dst_byte_offset_i, dst_dtype_i);
     end
     fast_write_wdata_o = fast_write_has_second ?

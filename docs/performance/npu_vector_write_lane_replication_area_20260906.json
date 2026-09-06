@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_vector_engine",
+  "scope": "vector_serial_write_lane_replication_ooc",
+  "measurement_baseline_commit": "223f31072bcedc69717ba6f1925e4d828d06fb10",
+  "integration_parent": "3db2106c17e76a6fb7a539dde1675b7af0ba8817",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synthesis_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 1,
+    "serialization_lock": "/tmp/transformer_npu_vivado.lock",
+    "paired_script": ".work/vector_ooc_20260906/run_ooc.tcl",
+    "paired_script_sha256": "9c65dc169813a9682bc784acde66e0793835108366fd86b5337dd0368b66fa89"
+  },
+  "source_sha256": {
+    "baseline_npu_vector_datapath.sv": "1e62cb944a6981d95371c2a2fa767a304a4f47211f772a7e30523cd9976a296a",
+    "candidate_npu_vector_datapath.sv": "baa12d4f09ae572fb8f053275cddab6729ac1c957bf52d8838954fb170ca55a5",
+    "npu_engine_pkg.sv": "ba823854a57bcef27e0963ce0b9c0430514f0b3209f3a248020e2f660ffa843a",
+    "npu_vector_exec_pipeline.sv": "db8a271521d87dcf408db74e7383a393fa500dbfaf6703a5d49bb82be032e70c",
+    "npu_vector_controller.sv": "3cdaaac02159cd076083bde85a5fbdfe3b7f7c827dfc112eceb55b27630edd93",
+    "npu_vector_engine.sv": "77cd6dde8e5ab099788ded66353b3c4248e670fa695692ad55be73d6db3b9908",
+    "common_ooc_sources_unchanged_between_measurement_and_integration_parent": true
+  },
+  "baseline": {
+    "build_dir": ".work/vector_ooc_20260906/candidate_base_payload_elim_full_20260906",
+    "total_lut": 3184,
+    "logic_lut": 3184,
+    "ff": 2113,
+    "carry4": 305,
+    "dsp": 0,
+    "wns_ns": 1.040,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "failing_hold_endpoints": 0,
+    "controller_lut": 2307,
+    "controller_ff": 1071,
+    "datapath_lut": 877,
+    "datapath_ff": 1042,
+    "exec_pipeline_lut": 387,
+    "exec_pipeline_ff": 179,
+    "process_exit_status": 0
+  },
+  "candidate": {
+    "build_dir": ".work/vector_ooc_20260906/write_lane_candidate_full_20260906",
+    "total_lut": 3143,
+    "logic_lut": 3143,
+    "ff": 2113,
+    "carry4": 305,
+    "dsp": 0,
+    "wns_ns": 1.107,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055,
+    "ths_ns": 0.0,
+    "failing_setup_endpoints": 0,
+    "failing_hold_endpoints": 0,
+    "controller_lut": 2288,
+    "controller_ff": 1071,
+    "datapath_lut": 855,
+    "datapath_ff": 1042,
+    "exec_pipeline_lut": 386,
+    "exec_pipeline_ff": 179,
+    "process_exit_status": 0
+  },
+  "delta": {
+    "total_lut": -41,
+    "total_lut_percent": -1.29,
+    "ff": 0,
+    "carry4": 0,
+    "dsp": 0,
+    "wns_ns": 0.067,
+    "tns_ns": 0.0,
+    "whs_ns": 0.0,
+    "ths_ns": 0.0,
+    "controller_lut": -19,
+    "controller_ff": 0,
+    "datapath_lut": -22,
+    "datapath_ff": 0
+  },
+  "hierarchy_note": "flatten_hierarchy rebuilt can move shared combinational ownership across controller/datapath boundaries; the complete npu_vector_engine total is authoritative.",
+  "change": {
+    "description": "Replace the serial variable-lane zero-filled insertion network with byte replication for INT4/INT8, halfword replication plus one-byte rotation for INT16, and word replication plus byte rotation for INT32. Existing byte strobes select only the destination bytes, so disabled write-data lanes remain unobservable.",
+    "preserved_behavior": [
+      "packed INT4 low/high nibble merge and odd tail zero fill",
+      "INT8, INT16, and INT32 output byte order at every legal byte lane",
+      "write strobes and resulting 64-bit memory beat",
+      "fast-path write packing",
+      "task, L1, PE, completion, and backpressure cycle behavior"
+    ]
+  },
+  "validation": {
+    "write_lane_equivalence": {
+      "passed": true,
+      "cases": 970016,
+      "coverage": "Exhaustive INT4 nibble/merge/lane, exhaustive INT8 byte/lane, exhaustive INT16 value/legal lane, independent INT32 byte wiring plus 500000 deterministic random words.",
+      "log": ".work/vector_write_lane_final_regression_20260906/write_lane_equivalence.log",
+      "log_sha256": "78cf6f545b3a212be0b283d4635281e2246aeaaacb8ad4aec51c3498341aecaa"
+    },
+    "targeted_lint": {
+      "passed": true,
+      "warnings": 0,
+      "errors": 0,
+      "log": ".work/vector_write_lane_final_regression_20260906/lint.log",
+      "log_sha256": "f18c4ca475777a77828be6d9f0d0826b0c0630144b80de498b3802a73c2be3a3"
+    },
+    "vector_fast": {
+      "passed": true,
+      "pe_requests": 54,
+      "log": ".work/vector_write_lane_final_regression_20260906/vector_fast.log",
+      "log_sha256": "31b9319a942f99b64fd8d510aaecd16dda0bc5699e4be54f33000172f384a130"
+    },
+    "vector_serial": {
+      "passed": true,
+      "pe_requests": 98,
+      "log": ".work/vector_write_lane_final_regression_20260906/vector_serial.log",
+      "log_sha256": "8435484c2d9971bcb0d13bc4425455541a5a7495b23bcadd4c2738e38d4e7614"
+    },
+    "context": {
+      "passed": true,
+      "cycles": 553,
+      "matrix_grants": 32,
+      "vector_grants": 17,
+      "conflicts": 0,
+      "matrix_wait": 0,
+      "vector_wait": 240,
+      "log": ".work/vector_write_lane_final_regression_20260906/context.log",
+      "log_sha256": "6c4ba87e199f62621aae16b998b79722cdff5a142b3db0ce70c1de6a712bb7b6"
+    },
+    "cycle_trace_equivalence": {
+      "passed": true,
+      "fast_cycles": 1389,
+      "serial_cycles": 1785,
+      "fast_normalized_sha256": "be8181887eadacb70af587d7aad69dd4e80b3e6d4b33d42c55ad1078edba352a",
+      "serial_normalized_sha256": "48777ab821448f0d509e1ad70606f235731b557667bf647ad197733ec2db2bc5",
+      "compared_signals": "task/done, L1 valid-ready-write-address-strobe-effective-data, L1 response, and PE request handshake/meta on every cycle"
+    },
+    "rebase": {
+      "integration_parent": "3db2106c17e76a6fb7a539dde1675b7af0ba8817",
+      "candidate_source_sha256_matches_measured_input": true,
+      "common_ooc_source_hashes_unchanged": true,
+      "fresh_non_vivado_regression_replayed": true,
+      "git_diff_check_passed": true
+    }
+  },
+  "warnings": {
+    "printed_each": 141,
+    "normalized_multiset_equal": true,
+    "critical_warnings_each": 0,
+    "errors_each": 0,
+    "timing_38_242_each": 0,
+    "printed_categories_each": {
+      "Synth_8_7129_unused_descriptor_ports": 100,
+      "Synth_8_7137_set_reset_same_priority": 38,
+      "Synth_8_7080_parallel_criteria": 1,
+      "DRC_23_814_ooc_connectivity": 2
+    },
+    "report_drc_each": {
+      "rules": {
+        "CFGBVS_1": 1
+      },
+      "error": 0,
+      "critical": 0,
+      "warning": 1
+    },
+    "new_candidate_warnings": 0
+  },
+  "report_sha256": {
+    "baseline_post_opt_dcp": "310a62225fd6b496dd4aa54a10ba5daaf943d1ef76d3d2c7d442852eafb0c0bf",
+    "baseline_utilization": "fe758c1f1806e413a10e14c9fea29814593fea5de2ded105aaadcce4b3a1fb66",
+    "baseline_hierarchical_utilization": "251586910b3a5a0a990a8ec4a812f02b1d6fdc8d5401f0f7262dc5db482ad952",
+    "baseline_timing_summary": "b456f62f9b5e63742b3d53fd447d8bb775defa0d6e869aa3af942684d5268d46",
+    "baseline_timing_setup": "32df441d404e87acb53871771d5b6af43596c6176123dbf3f0eec47b9cacaa56",
+    "baseline_drc": "530daf2e1e7b1c010353217c57db44c1a75f07eca2340c8bdd0fcb7152b7d93e",
+    "baseline_console": "32ccc0a8dd1ee7193d158f4a1b530b6b2ee95629825aa64efd89ce21b98db46e",
+    "candidate_post_opt_dcp": "35352d486047970b5a72a1a0bc14944f695e4a9f0ddb0ac17f2e88b058ebdc0a",
+    "candidate_utilization": "c6872b549be82860f2137a814057d9e755740bbc11a9163c4bb9cc1a96f7ec75",
+    "candidate_hierarchical_utilization": "25d6114876bf742f810a2e2b78d00167a3a65f72df92d6df616f1eb20e67c7e8",
+    "candidate_timing_summary": "8fc17de8a7de7f89e4ff3704fefc02bce5afdaf0e111c6aec1cdc2ebd3ba023b",
+    "candidate_timing_setup": "b6fef4aeeb2478ae5f81cfc94b838bd3641fdad3f8fe1226be81a24348d2ba80",
+    "candidate_drc": "0fee86310ac64930884beb6a2fec01a0c41d5cab2d1afb2104a047c724cfc483",
+    "candidate_console": "80cccb5bc1cec4d8749bd67f319dc09deffcff9d8c3383563414cdfcda090767"
+  },
+  "decision": "positive_area_and_100mhz_ooc_setup_hold_met",
+  "integration_note": "Full Vector is 3143 LUT, still 143 LUT above the 3000-LUT stage target. Final full-core synthesis remains required."
+}
