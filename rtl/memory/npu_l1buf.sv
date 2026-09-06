@@ -34,7 +34,7 @@ module npu_l1buf #(
   parameter int unsigned CLIENTS   = 6,
   parameter int unsigned L1_BYTES  = 1 << 20,
   parameter int unsigned BANKS     = 16,
-  parameter int unsigned PANEL_LANES = 24,
+  parameter int unsigned PANEL_LANES = 32,
   localparam int unsigned CLIENT_W = (CLIENTS <= 1) ? 1 : $clog2(CLIENTS),
   localparam int unsigned WORDS    = L1_BYTES / 8,
   localparam int unsigned ROWS     = WORDS / BANKS,
@@ -115,8 +115,8 @@ module npu_l1buf #(
   logic [7:0] bank_wstrb [BANKS];
   logic [63:0] bank_rdata [BANKS];
 
-  // Keep the established panel ABI. A/C uses all 16 banks; the B portion
-  // follows on the next cycle using four/eight banks. Ordinary clients may
+  // A/C uses all 16 banks.  B follows on the next cycle using sixteen banks
+  // for packed INT4, eight for INT8, or four for INT16. Ordinary clients may
   // use every bank not reserved by the current panel phase.
   logic panel_stage_valid_q, panel_stage_write_q, panel_phase_q;
   logic [1:0] panel_stage_dtype_q;
@@ -124,6 +124,8 @@ module npu_l1buf #(
                             panel_req_dtype_i == NPU_DTYPE_INT8;
   wire panel_stage_narrow = panel_stage_dtype_q == NPU_DTYPE_INT4 ||
                             panel_stage_dtype_q == NPU_DTYPE_INT8;
+  wire panel_input_int4 = panel_req_dtype_i == NPU_DTYPE_INT4;
+  wire panel_stage_int4 = panel_stage_dtype_q == NPU_DTYPE_INT4;
   // Form group starts at request capture, outside the bank-arbitration path.
   // Keep all carry bits: a malformed 15-bit group can exceed 4 MiB.
   logic [BANK_W-1:0] panel_main_start_bank_q, panel_b_start_bank_q, panel_phase_start_bank;
@@ -261,7 +263,8 @@ module npu_l1buf #(
   always_comb begin
     panel_input_a_start = {3'b0, panel_req_a_base_i} + (23'(panel_req_group_i) << 7);
     panel_input_b_start = {3'b0, panel_req_b_base_i} +
-        (23'(panel_req_group_i) << (panel_input_narrow ? 6 : 5));
+        (23'(panel_req_group_i) <<
+          (panel_input_int4 ? 7 : (panel_input_narrow ? 6 : 5)));
     panel_input_c_start = {3'b0, panel_req_c_base_i} + (23'(panel_req_pair_i) << 7);
     panel_input_status = NPU_L1_OK;
     if (panel_req_write_i || panel_req_dtype_i == NPU_DTYPE_INT32) begin
@@ -271,7 +274,9 @@ module npu_l1buf #(
         panel_input_status = NPU_L1_PROTOCOL_ERROR;
     end else begin
       if (panel_input_a_start + 23'd128 > 23'(L1_BYTES) ||
-          panel_input_b_start + (panel_input_narrow ? 23'd64 : 23'd32) > 23'(L1_BYTES))
+          panel_input_b_start +
+            (panel_input_int4 ? 23'd128 :
+             (panel_input_narrow ? 23'd64 : 23'd32)) > 23'(L1_BYTES))
         panel_input_status = NPU_L1_ADDR_FAULT;
       if (panel_input_a_start[2:0] != 0 || panel_input_b_start[2:0] != 0)
         panel_input_status = NPU_L1_PROTOCOL_ERROR;
@@ -297,8 +302,9 @@ module npu_l1buf #(
     // and range compare ahead of round-robin and same-row collision logic.
     always_ff @(posedge clk_i) begin
       if (panel_stage_ready && panel_req_valid_i)
-        panel_b_bank_enable_q[bank] <= input_b_lane <
-            (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
+        panel_b_bank_enable_q[bank] <= panel_input_int4 ||
+            input_b_lane <
+              (panel_input_narrow ? BANK_W'(8) : BANK_W'(4));
     end
     assign panel_bank_enable[bank] = panel_request_status == NPU_L1_OK
         && (!panel_phase_q || panel_b_bank_enable_q[bank]);
@@ -501,7 +507,9 @@ module npu_l1buf #(
         panel_capture_start_bank_q <= panel_phase_start_bank;
         for (int lane = 0; lane < PANEL_LANES; lane++)
           panel_capture_lanes_q[lane] <= panel_phase_q
-              ? (lane >= 16 && (panel_stage_narrow || lane < 20))
+              ? (lane >= 16 &&
+                 (panel_stage_int4 ||
+                  (panel_stage_narrow && lane < 24) || lane < 20))
               : lane < 16;
       end
       if (panel_pending_q && panel_rsp_ready_i) panel_pending_q <= 1'b0;
@@ -526,7 +534,7 @@ module npu_l1buf #(
 
   initial begin
     if (CLIENTS < 1 || L1_BYTES < 128 || L1_BYTES > (1 << 20)
-        || L1_BYTES % (BANKS * 8) != 0 || BANKS != 16 || PANEL_LANES != 24)
-      $error("L1BUF requires 16 1R1W banks, 24 panel lanes and an integral bank depth");
+        || L1_BYTES % (BANKS * 8) != 0 || BANKS != 16 || PANEL_LANES != 32)
+      $error("L1BUF requires 16 1R1W banks, 32 panel lanes and an integral bank depth");
   end
 endmodule

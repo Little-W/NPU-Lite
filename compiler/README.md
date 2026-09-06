@@ -116,7 +116,7 @@ conda run -n tf_2_18 env \
 
 `transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
-带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；Softmax 和 Norm 的归约长度仍不得超过 256。最后一维的整数 ReduceSum、ReduceMax 和 ReduceSumSquare 接受 INT8、INT16 或 INT32 输入并输出 INT32；宽度超过 256 时只接受单行、最多 16384 个元素，并生成带依赖的分段 STAT 与最终归约。求和类归约必须用 `input_abs_max` 证明 INT32 中间结果不会溢出。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见整数张量允许 INT4、INT8、INT16 或 INT32；INT4 采用每行独立补齐的双半字节存储，目前用于 Integer Vector，Matrix 和 Complex 前端仍拒绝 INT4。完整规则见 [Packed INT4 存储 ABI](../docs/INT4存储ABI.md)。FP32 不作为模型张量格式。
+带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；Softmax 和 Norm 的归约长度仍不得超过 256。最后一维的整数 ReduceSum、ReduceMax 和 ReduceSumSquare 接受 INT8、INT16 或 INT32 输入并输出 INT32；宽度超过 256 时只接受单行、最多 16384 个元素，并生成带依赖的分段 STAT 与最终归约。求和类归约必须用 `input_abs_max` 证明 INT32 中间结果不会溢出。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见整数张量允许 INT4、INT8、INT16 或 INT32；INT4 采用每行独立补齐的双半字节存储，目前用于 Integer Vector，并由 Matrix `DIRECT_GEMM` 硬件路径接受；普通 Matrix 和 Complex 前端仍拒绝 INT4。完整规则见 [Packed INT4 存储 ABI](../docs/INT4存储ABI.md)。FP32 不作为模型张量格式。
 
 使用 TVM Relax 进行实际 CModel 验证时，运行 `make tvm-aot-test`。该目标同时执行静态 AOT 检查和 `test_tvm_mixed_host_cmodel_e2e`：后者调用 Relax 分区、`RunCodegen`、TVM `c` 目标导出、NPU 模型 C 文件生成、驱动及 CModel，检查 INT32 输出和提交、响应、Cache 同步计数。测试所需的 TVM FFI Python 扩展位于 `.work/tvm_ffi_runtime`，首次构建步骤见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
@@ -312,12 +312,14 @@ PACK/SPLIT 写入 tile。这样，每个有效元素和尾部填充位置都有�
 不会依赖 L1 SRAM 的上电内容。CModel 新建内存时恰好为零，不代表硬件 L1
 在复位后自动清零。
 
-A、B 必须使用相同的数据类型，并且只能为 INT8 或 INT16。GEMM 和 BMM
+A、B 必须使用相同的数据类型。普通 GEMM/BMM 只能为 INT8 或 INT16；
+packed INT4 只允许由 `DIRECT_GEMM` 使用。GEMM 和 BMM
 中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
 
-`DIRECT_GEMM` 每条命令固定计算一个 16×16 输出块，K 为 1～16384。逻辑
-M、N 大于 16 时，编译器为每个输出块生成独立命令；逻辑 K 大于 16384 时，
+`DIRECT_GEMM` 每条命令固定计算一个物理 16×16 输出块。INT4 K 为 1～511；
+INT8/INT16 的 RTL 字段允许 1～16384，当前软件统一按 K 不超过 511 分段。逻辑
+M、N 尾块由 Host 补零到 16×16 并只还原逻辑范围；逻辑 K 超过单段上限时，
 第一段设置 `accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一
 C 面板。Direct 路径不带 bias、重定标或激活后处理。
 
@@ -484,18 +486,18 @@ conda run -n tf_2_18 python compiler/traditional/npu_model_compiler.py \
 
 `kt` 和 `nt` 同时决定编译器生成的 Matrix-B 数据排列方式，也决定 RTL 读取 B 数据时的地址步长。当前硬件按 `16×8` 的小块读取，因此编译器会拒绝其他 `kt` 或 `nt` 值，避免生成能够通过编译但会被硬件按错误地址读取的模型。`mt` 只影响模型在 M 方向的任务拆分，可以按目标实例配置。
 
-外积阵列的每个 PE 含 4 个直接 INT8×INT8 乘法器。设 PE 阵列尺寸为 $R_\mathrm{pe}\times C_\mathrm{pe}$，则 PE 数与直接乘法器数为：
+外积阵列的每个 PE 含 16 个 4×4 基础乘法器。设 PE 阵列尺寸为 $R_\mathrm{pe}\times C_\mathrm{pe}$，则 PE 数与基础乘法器数为：
 
 $$
 P=R_\mathrm{pe}C_\mathrm{pe},\qquad
-M=4P.
+M=16P.
 $$
 
-其中，$P$ 是 PE 数，$M$ 是直接 INT8×INT8 乘法器数。默认的 `16×16` 阵列有 256 个 PE 与 1024 个直接乘法器。
+其中，$P$ 是 PE 数，$M$ 是 4×4 基础乘法器数。默认的 `16×16` 阵列有 256 个 PE 与 4096 个基础乘法器。
 
-INT8 模式下，一个 Direct Matrix PE 在一个计算周期读取 4 个 K 方向元素，产生四个 INT8×INT8 乘积并写入 INT48 局部部分和。INT16 模式下，同一组四个基础乘法器组合为一个 INT16×INT16 乘法，结果同样写入 INT48 局部部分和。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局和唯一的 Direct Matrix Array。
+INT4 模式下，一个 Direct Matrix PE 在一个计算周期读取 16 个 K 方向元素；每个字节的低半字节为偶数元素，高半字节为奇数元素，尾部奇数个元素时最后一个高半字节补零。INT8 模式每周期读取 4 个 K 元素，INT16 模式每周期读取 1 个 K 元素。16 个 4×4 基础乘法器在三种格式下分别组合为 16、4、1 个乘积，并进入相应的分段局部累加器。阵列中的 A 数据按行广播，B 数据按列广播；每个有效 PE 计算一个输出位置的本次 K 方向贡献。只有显式 `DIRECT_GEMM` 使用专用 Panel 布局；所有 Matrix 乘法共享这一套 16×16 物理 PE 阵列。
 
-普通 Matrix 指令使用独立 Scalar Matrix MAC。BMM、带 bias 或不满足 Direct 条件的任务由标量矩阵控制器执行；满足 Direct 条件的 `M=1` 和 M/N 尾块统一走 16×16 Direct 阵列，Host 将物理 panel 的无效行列补零并只还原逻辑结果范围。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，不与 Scalar Matrix 争用乘法发射口。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定 Direct Matrix Array 的阵列尺寸；Scalar Matrix MAC 固定使用 4 个计算组，Vector Multiply Unit 使用一个四路有符号乘法组。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
+普通 Matrix 指令仍由 Scalar 控制器负责逐元素地址生成、局部部分和、bias 和后处理，但乘法请求转换为 `array_uop`，交给同一套 16×16 PE 阵列执行。BMM 和带 bias 的任务使用这条控制路径；满足 Direct 条件的 `M=1` 和 M/N 尾块优先生成 `DIRECT_GEMM`，Host 将物理 panel 的无效行列补零并只还原逻辑结果范围。当前 packed INT4 Matrix 只对 `DIRECT_GEMM` 开放，普通 Scalar 控制路径继续拒绝 INT4。Vector `MUL/FMA` 使用独立 Vector Multiply Unit，可与 Matrix PE 阵列并行。`base_mul_rows` 和 `base_mul_cols` 必须是正整数且能被 4 整除，用于确定共享 Matrix PE 阵列的尺寸。大矩阵的输出块组尺寸按 L1 工作集和 A/B 复用收益选择；Task Table 容量只决定组内命令需要分为多少轮准入。模型显式指定 `block_group_rows`、`block_group_columns` 时，编译器优先采用模型给出的数值，并继续检查 L1 是否能够容纳所需暂存区。
 
 RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间，不能在保持地址不变的同时另外选择 bank。低层 JSON IR、`runtime.json` 和 `manifest.json` 的 `l1_bank_statistics` 会明确写出 `bank_count`、`word_bytes`、`words_per_bank`、`bank_select_source` 和 `compiler_selects_bank=false`。生成的 C 头文件也提供 `L1_WORD_BYTES`、`L1_WORDS_PER_BANK` 和 `L1_COMPILER_SELECTS_BANK` 宏，避免把 `l1_banks` 误解成一个尚未实现的编译器选址开关。
 

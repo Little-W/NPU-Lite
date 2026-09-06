@@ -1,10 +1,11 @@
 `timescale 1ns/1ps
 
-module tb_npu_matrix_outer_pe_array;
+module tb_npu_matrix_outer_pe_array #(
+  parameter int PE_ROWS = 16,
+  parameter int PE_COLS = 16
+);
   import npu_engine_pkg::*;
 
-  localparam int PE_ROWS = 16;
-  localparam int PE_COLS = 16;
   localparam int PE_COUNT = PE_ROWS * PE_COLS;
 
   logic clk;
@@ -15,8 +16,8 @@ module tb_npu_matrix_outer_pe_array;
   logic [1:0] dtype;
   logic [PE_ROWS-1:0] row_enable;
   logic [PE_COLS-1:0] col_enable;
-  logic [PE_ROWS*32-1:0] row_operands;
-  logic [PE_COLS*32-1:0] col_operands;
+  logic [PE_ROWS*64-1:0] row_operands;
+  logic [PE_COLS*64-1:0] col_operands;
   logic [PE_COUNT*48-1:0] accums;
   logic [PE_ROWS*48-1:0] row_col0_accums;
   logic [PE_ROWS*48-1:0] row_col1_accums;
@@ -43,7 +44,7 @@ module tb_npu_matrix_outer_pe_array;
     .accum_load_pair_i('0),
     .accum_load_data_i('0),
     .output_shift_i(1'b0),
-    .output_pair_select_i(3'd0),
+    .output_pair_select_i('0),
     .step_valid_i(step_valid),
     .window_close_i(window_close),
     .dtype_i(dtype),
@@ -89,13 +90,13 @@ module tb_npu_matrix_outer_pe_array;
       for (row = 0; row < PE_ROWS; row++) begin
         for (lane = 0; lane < 4; lane++) begin
           a_value = ((row * 5 + lane * 3 + step_index * 7) % 31) - 15;
-          row_operands[row * 32 + lane * 8 +: 8] = a_value[7:0];
+          row_operands[row * 64 + lane * 8 +: 8] = a_value[7:0];
         end
       end
       for (col = 0; col < PE_COLS; col++) begin
         for (lane = 0; lane < 4; lane++) begin
           b_value = ((col * 11 - lane * 5 + step_index * 9) % 29) - 14;
-          col_operands[col * 32 + lane * 8 +: 8] = b_value[7:0];
+          col_operands[col * 64 + lane * 8 +: 8] = b_value[7:0];
         end
       end
       for (row = 0; row < PE_ROWS; row++) begin
@@ -125,20 +126,20 @@ module tb_npu_matrix_outer_pe_array;
       row_operands = '0;
       col_operands = '0;
       for (row = 0; row < PE_ROWS; row++) begin
-        for (lane = 0; lane < 4; lane++) begin
+        for (lane = 0; lane < 16; lane++) begin
           a_value = ((row * 5 + lane * 3 + step_index * 7) % 16) - 8;
-          row_operands[row * 32 + lane * 8 +: 8] = a_value[7:0];
+          row_operands[row * 64 + lane * 4 +: 4] = a_value[3:0];
         end
       end
       for (col = 0; col < PE_COLS; col++) begin
-        for (lane = 0; lane < 4; lane++) begin
+        for (lane = 0; lane < 16; lane++) begin
           b_value = ((col * 11 + lane * 5 + step_index * 9) % 16) - 8;
-          col_operands[col * 32 + lane * 8 +: 8] = b_value[7:0];
+          col_operands[col * 64 + lane * 4 +: 4] = b_value[3:0];
         end
       end
       for (row = 0; row < PE_ROWS; row++) begin
         for (col = 0; col < PE_COLS; col++) begin
-          for (lane = 0; lane < 4; lane++) begin
+          for (lane = 0; lane < 16; lane++) begin
             a_value = ((row * 5 + lane * 3 + step_index * 7) % 16) - 8;
             b_value = ((col * 11 + lane * 5 + step_index * 9) % 16) - 8;
             expected_int8[row][col] = expected_int8[row][col] +
@@ -163,11 +164,11 @@ module tb_npu_matrix_outer_pe_array;
       col_operands = '0;
       for (row = 0; row < PE_ROWS; row++) begin
         a_value = ((row * 29 + step_index * 17) % 511) - 255;
-        row_operands[row * 32 +: 16] = a_value[15:0];
+        row_operands[row * 64 +: 16] = a_value[15:0];
       end
       for (col = 0; col < PE_COLS; col++) begin
         b_value = ((col * 37 - step_index * 13) % 509) - 254;
-        col_operands[col * 32 +: 16] = b_value[15:0];
+        col_operands[col * 64 +: 16] = b_value[15:0];
       end
       for (row = 0; row < PE_ROWS; row++) begin
         for (col = 0; col < PE_COLS; col++) begin
@@ -327,8 +328,10 @@ module tb_npu_matrix_outer_pe_array;
 
     dtype = NPU_DTYPE_INT8;
     clear_array();
-    row_enable = 16'h1fff;
-    col_enable = 16'h03ff;
+    row_enable = '1;
+    col_enable = '1;
+    row_enable[PE_ROWS-1] = 1'b0;
+    col_enable[PE_COLS-1] = 1'b0;
     for (row = 0; row < PE_ROWS; row++) begin
       for (col = 0; col < PE_COLS; col++)
         expected_int8[row][col] = 0;
@@ -338,7 +341,9 @@ module tb_npu_matrix_outer_pe_array;
     @(posedge clk);
     #1;
     window_close = 1'b0;
-    if (active_pe_count != 13 * 10 || active_pe_slots != 13 * 10 ||
+    if (int'(active_pe_count) != (PE_ROWS-1) * (PE_COLS-1) ||
+        active_pe_slots != (64'(PE_ROWS) - 64'd1) *
+                           (64'(PE_COLS) - 64'd1) ||
         available_pe_slots != 64'(PE_COUNT))
       $fatal(1, "tail spatial utilization counters mismatch");
     if (pipeline_pending)

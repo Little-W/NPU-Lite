@@ -10,8 +10,8 @@ module npu_matrix_outer_operand_array_packer #(
   input  logic [1:0] dtype_i,
   input  logic [A_LOCAL_W-1:0] a_local_i,
   input  logic [B_LOCAL_W-1:0] b_local_i,
-  output logic [PE_ROWS*32-1:0] row_operands_o,
-  output logic [PE_COLS*32-1:0] col_operands_o
+  output logic [PE_ROWS*64-1:0] row_operands_o,
+  output logic [PE_COLS*64-1:0] col_operands_o
 );
 
   import npu_engine_pkg::*;
@@ -32,12 +32,13 @@ module npu_matrix_outer_operand_array_packer #(
   for (genvar row = 0; row < PE_ROWS; row++) begin : g_row
     always_comb begin
       if (dtype_i == NPU_DTYPE_INT16)
-        row_operands_o[row * 32 +: 32] = {
-          16'd0,
+        row_operands_o[row * 64 +: 64] = {
+          48'd0,
           a_local_i[(row * 4 + 0) * 16 +: 16]
         };
       else
-        row_operands_o[row * 32 +: 32] = {
+        row_operands_o[row * 64 +: 64] = {
+          32'd0,
           a_local_i[(row * 4 + 3) * 16 +: 8],
           a_local_i[(row * 4 + 2) * 16 +: 8],
           a_local_i[(row * 4 + 1) * 16 +: 8],
@@ -49,12 +50,13 @@ module npu_matrix_outer_operand_array_packer #(
   for (genvar col = 0; col < PE_COLS; col++) begin : g_col
     always_comb begin
       if (dtype_i == NPU_DTYPE_INT16)
-        col_operands_o[col * 32 +: 32] = {
-          16'd0,
+        col_operands_o[col * 64 +: 64] = {
+          48'd0,
           b_local_i[(0 * B_COL_COUNT + col) * 16 +: 16]
         };
       else
-        col_operands_o[col * 32 +: 32] = {
+        col_operands_o[col * 64 +: 64] = {
+          32'd0,
           b_local_i[(3 * B_COL_COUNT + col) * 16 +: 8],
           b_local_i[(2 * B_COL_COUNT + col) * 16 +: 8],
           b_local_i[(1 * B_COL_COUNT + col) * 16 +: 8],

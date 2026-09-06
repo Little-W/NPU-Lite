@@ -23,12 +23,16 @@ module npu_matrix_outer_pe_array #(
   input  logic                         output_shift_i,
   input  logic [OUTPUT_PAIR_W-1:0]     output_pair_select_i,
   input  logic                         step_valid_i,
+  /* Kept in the stable array interface; the direct controller drains the
+   * product pipeline explicitly and no longer needs an in-array close pulse. */
+  /* verilator lint_off UNUSEDSIGNAL */
   input  logic                         window_close_i,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [1:0]                   dtype_i,
   input  logic [PE_ROWS-1:0]           row_enable_i,
   input  logic [PE_COLS-1:0]           col_enable_i,
-  input  logic [PE_ROWS*32-1:0]        row_operands_i,
-  input  logic [PE_COLS*32-1:0]        col_operands_i,
+  input  logic [PE_ROWS*64-1:0]        row_operands_i,
+  input  logic [PE_COLS*64-1:0]        col_operands_i,
   output logic [PE_COUNT*48-1:0]       accums_o,
   /* The direct-store path consumes shifted columns 0 and 1.  Exporting
    * those columns removes its wide, variable packed-array selection. */
@@ -109,8 +113,8 @@ module npu_matrix_outer_pe_array #(
           step_valid_i && row_enable_i[row] && col_enable_i[col]
         ),
         .dtype_i(row_dtype_q[row]),
-        .operand_a_i(row_operands_i[row * 32 +: 32]),
-        .operand_b_i(col_operands_i[col * 32 +: 32]),
+        .operand_a_i(row_operands_i[row * 64 +: 64]),
+        .operand_b_i(col_operands_i[col * 64 +: 64]),
         .accum_o(accum),
         .int8_accum_o(int8_accum),
         .int16_accum_o(int16_accum),

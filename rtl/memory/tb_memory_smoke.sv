@@ -17,6 +17,8 @@ module tb_memory_smoke;
   logic [L1_CLIENTS*64-1:0] l1_rsp_rdata;
   logic [L1_CLIENTS*3-1:0] l1_rsp_status;
   logic l1_idle;
+  logic [L1_CLIENTS-1:0] l1_write_pending_unused;
+  logic l1_panel_write_pending_unused;
 
   logic panel_req_valid;
   logic panel_req_ready;
@@ -30,7 +32,7 @@ module tb_memory_smoke;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
   logic panel_rsp_ready;
-  logic [24*64-1:0] panel_rsp_rdata;
+  logic [32*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
 
   logic mif_req_valid;
@@ -127,7 +129,9 @@ module tb_memory_smoke;
     .panel_rsp_ready_i(panel_rsp_ready),
     .panel_rsp_rdata_o(panel_rsp_rdata),
     .panel_rsp_status_o(panel_rsp_status),
-    .l1_idle_o(l1_idle)
+    .l1_idle_o(l1_idle),
+    .write_pending_o(l1_write_pending_unused),
+    .panel_write_pending_o(l1_panel_write_pending_unused)
   );
 
   npu_axi_mif_master u_mif (
@@ -592,10 +596,12 @@ module tb_memory_smoke;
   task automatic panel_access(
     input logic write_access,
     input logic [19:0] base_address,
-    input logic [63:0] data_seed
+    input logic [63:0] data_seed,
+    input logic [1:0] access_dtype,
+    input logic [14:0] access_group
   );
     logic [63:0] expected_data;
-    logic [24*64-1:0] held_panel_data;
+    logic [32*64-1:0] held_panel_data;
     integer response_wait_cycles;
     begin
       /*
@@ -604,11 +610,11 @@ module tb_memory_smoke;
        */
       @(negedge clk);
       panel_req_write = write_access;
-      panel_req_dtype = NPU_DTYPE_INT8;
+      panel_req_dtype = access_dtype;
       panel_req_a_base = base_address;
       panel_req_b_base = base_address;
       panel_req_c_base = base_address;
-      panel_req_group = 15'd0;
+      panel_req_group = access_group;
       panel_req_pair = 3'd0;
       for (int unsigned lane = 0; lane < 16; lane++) begin
         panel_req_wdata[lane*64 +: 64] = data_seed + 64'(lane);
@@ -634,17 +640,23 @@ module tb_memory_smoke;
         $fatal(1, "L1 panel response reports an unexpected error");
       end
       if (!write_access) begin
-        for (int unsigned lane = 0; lane < 24; lane++) begin
+        for (int unsigned lane = 0; lane < 32; lane++) begin
           expected_data = data_seed +
             {32'd0, (lane < 16 ? lane : lane - 16)};
-          if (panel_rsp_rdata[lane*64 +: 64] !== expected_data) begin
+          if ((lane < 16 ||
+               (access_dtype == NPU_DTYPE_INT4 && lane < 32) ||
+               (access_dtype == NPU_DTYPE_INT8 && lane < 24) ||
+               (access_dtype == NPU_DTYPE_INT16 && lane < 20)) &&
+              panel_rsp_rdata[lane*64 +: 64] !== expected_data) begin
             $fatal(1, "L1 panel read data mismatch at lane %0d", lane);
           end
         end
       end
       // Backpressure must hold the gathered panel, not reserve RAM outputs.
       held_panel_data = panel_rsp_rdata;
-      l1_access(0, 1'b0, base_address + 20'd8, 64'd0, 8'd0);
+      l1_access(0, 1'b0,
+                base_address + (20'(access_group) << 7) + 20'd8,
+                64'd0, 8'd0);
       expect_l1_response(0, NPU_L1_OK, data_seed + 64'd1);
       consume_l1_responses();
       if (!panel_rsp_valid || panel_rsp_status != NPU_L1_OK ||
@@ -762,12 +774,23 @@ module tb_memory_smoke;
       consume_l1_responses();
     end
 
-    panel_access(1'b1, 20'h00100, 64'h6600_0000_0000_0000);
-    panel_access(1'b0, 20'h00100, 64'h6600_0000_0000_0000);
+    panel_access(1'b1, 20'h00100, 64'h6600_0000_0000_0000,
+                 NPU_DTYPE_INT8, 15'd0);
+    panel_access(1'b0, 20'h00100, 64'h6600_0000_0000_0000,
+                 NPU_DTYPE_INT8, 15'd0);
     /* A/C bases are encoded in 64-byte units.  Exercise the legal bank-8
      * starting position as well as the bank-0 position above. */
-    panel_access(1'b1, 20'h00140, 64'h7700_0000_0000_0000);
-    panel_access(1'b0, 20'h00140, 64'h7700_0000_0000_0000);
+    panel_access(1'b1, 20'h00140, 64'h7700_0000_0000_0000,
+                 NPU_DTYPE_INT8, 15'd0);
+    panel_access(1'b0, 20'h00140, 64'h7700_0000_0000_0000,
+                 NPU_DTYPE_INT8, 15'd0);
+
+    /* Packed INT4 consumes sixteen A and sixteen B words.  Reading group 1
+     * from bases 0x280 verifies the common 128-byte stride for both panels. */
+    panel_access(1'b1, 20'h00300, 64'h8800_0000_0000_0000,
+                 NPU_DTYPE_INT4, 15'd0);
+    panel_access(1'b0, 20'h00280, 64'h8800_0000_0000_0000,
+                 NPU_DTYPE_INT4, 15'd1);
 
     l1_same_client_pipeline_check(0, 20'h00060);
 

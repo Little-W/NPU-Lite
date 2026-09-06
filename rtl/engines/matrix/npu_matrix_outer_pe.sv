@@ -10,8 +10,8 @@ module npu_matrix_outer_pe #(
   input  logic signed [47:0] output_shift_value_i,
   input  logic         step_valid_i,
   input  logic [1:0]   dtype_i,
-  input  logic [31:0]  operand_a_i,
-  input  logic [31:0]  operand_b_i,
+  input  logic [63:0]  operand_a_i,
+  input  logic [63:0]  operand_b_i,
   output logic signed [47:0] accum_o,
   output logic signed [23:0] int8_accum_o,
   output logic signed [47:0] int16_accum_o,
@@ -20,174 +20,294 @@ module npu_matrix_outer_pe #(
 
   import npu_engine_pkg::*;
 
-  logic [7:0] base_a [0:3];
-  logic [7:0] base_b [0:3];
-  logic [15:0] base_product [0:3];
-  logic [15:0] pipeline_product_q [0:3];
-  logic signed [47:0] active_step_value;
-  logic signed [47:0] accum_q;
-  logic [1:0] pipeline_dtype_q;
-  logic pipeline_valid_q;
-  logic [15:0] active_product [0:3];
+  /*
+   * Sixteen physical 4x4 multipliers are shared by every dtype:
+   *   INT4  : sixteen independent signed nibble products;
+   *   INT8  : four signed byte products, four base cells per byte;
+   *   INT16 : one signed half-word product, four byte quadrants.
+   * This preserves 16/4/1 MAC per PE per cycle without parallel dtype
+   * multiplier paths.
+   */
+  logic [3:0] mul_a [0:15];
+  logic [3:0] mul_b [0:15];
+  logic       mul_a_signed [0:15];
+  logic       mul_b_signed [0:15];
+  logic [7:0] product_comb [0:15];
+
+  logic signed [16:0] group_term_comb [0:3][0:3];
+  logic signed [16:0] group_sum_comb [0:3];
+  logic signed [17:0] int8_lane_sum_comb [0:1];
+  logic signed [17:0] int16_cross_sum_comb;
+  logic signed [33:0] int16_product_comb;
+  logic [63:0] contribution_comb;
+  logic [63:0] contribution_q;
+  logic [1:0] contribution_dtype_q;
+  logic contribution_valid_q;
+
+  logic [63:0] lane_accum_q;
+  logic [63:0] lane_accum_sum;
+  logic [63:0] active_contribution;
   logic [1:0] active_dtype;
   logic accumulation_step;
-  wire narrow_mode =
-    dtype_i == NPU_DTYPE_INT4 || dtype_i == NPU_DTYPE_INT8;
-  wire supported_dtype = narrow_mode || dtype_i == NPU_DTYPE_INT16;
+  logic signed [47:0] seed_q;
 
-  /*
-   * The direct 16x16 array stores the four byte products for one Matrix
-   * step before adding them into the PE accumulator.  The register divides
-   * operand selection and multiplication from the wide accumulation path.
-   * The generic PE-array user keeps this parameter disabled and retains its
-   * original one-cycle request/response timing.
-   */
+  logic signed [16:0] int4_pair01;
+  logic signed [16:0] int4_pair23;
+  logic signed [17:0] int4_total;
+  logic signed [32:0] int8_total;
+  logic signed [47:0] normalized_value;
 
-  for (genvar lane = 0; lane < 4; lane++) begin : g_mul8
-    localparam int unsigned LANE = lane;
-    /*
-     * Each byte multiplier is composed from four LUT 4x4 multipliers. INT4
-     * values use the same byte lanes with a canonical sign-extended stored
-     * byte. INT8 and INT16 keep their existing four-products-per-step and
-     * one-product-per-step schedules.
-     */
-    npu_matrix_base_mul8 #(
-      /* Lane 1 always has a signed B byte and lane 2 always has a signed
-       * A byte.  The other lanes retain the input-controlled form: the
-       * existing Vivado OOC result keeps more byte multipliers in DSP48E1
-       * cells with this structure than with a lane-3 fixed-sign form. */
-      .A_SIGN_MODE((LANE == 2) ? 1 : -1),
-      .B_SIGN_MODE((LANE == 1) ? 1 : -1)
-    ) u_mul8 (
-      .a_i(base_a[LANE]),
-      .b_i(base_b[LANE]),
-      /*
-       * The sign convention is determined by the byte position.  Wiring it
-       * directly avoids four per-PE sign-control arrays and their repeated
-       * default assignments.  The other byte lanes retain their run-time
-       * input so that the multiplier structure used by the measured build
-       * is preserved.
-      */
-      .a_signed_i(
-        (LANE == 0 || LANE == 1) ? narrow_mode : supported_dtype
-      ),
-      .b_signed_i(
-        (LANE == 0 || LANE == 2) ? narrow_mode : supported_dtype
-      ),
-      .product_o(base_product[LANE])
-    );
+  always_comb begin
+    for (integer index = 0; index < 16; index++) begin
+      mul_a[index] = 4'd0;
+      mul_b[index] = 4'd0;
+      mul_a_signed[index] = 1'b0;
+      mul_b_signed[index] = 1'b0;
+    end
+
+    case (dtype_i)
+      NPU_DTYPE_INT4: begin
+        for (integer group = 0; group < 4; group++) begin
+          for (integer digit = 0; digit < 4; digit++) begin
+            mul_a[group*4+digit] =
+              operand_a_i[(group*4+digit)*4 +: 4];
+            mul_b[group*4+digit] =
+              operand_b_i[(group*4+digit)*4 +: 4];
+            mul_a_signed[group*4+digit] = 1'b1;
+            mul_b_signed[group*4+digit] = 1'b1;
+          end
+        end
+      end
+
+      NPU_DTYPE_INT8: begin
+        for (integer group = 0; group < 4; group++) begin
+          for (integer digit = 0; digit < 4; digit++) begin
+            mul_a[group*4+digit] =
+              operand_a_i[group*8+(digit/2)*4 +: 4];
+            mul_b[group*4+digit] =
+              operand_b_i[group*8+(digit%2)*4 +: 4];
+            mul_a_signed[group*4+digit] = (digit/2) == 1;
+            mul_b_signed[group*4+digit] = (digit%2) == 1;
+          end
+        end
+      end
+
+      default: begin
+        for (integer group = 0; group < 4; group++) begin
+          for (integer digit = 0; digit < 4; digit++) begin
+            mul_a[group*4+digit] = operand_a_i[
+              (group/2)*8+(digit/2)*4 +: 4
+            ];
+            mul_b[group*4+digit] = operand_b_i[
+              (group%2)*8+(digit%2)*4 +: 4
+            ];
+            mul_a_signed[group*4+digit] =
+              ((group/2) == 1) && ((digit/2) == 1);
+            mul_b_signed[group*4+digit] =
+              ((group%2) == 1) && ((digit%2) == 1);
+          end
+        end
+      end
+    endcase
   end
 
-  always @* begin : select_operands_and_combine
-    logic signed [16:0] cross_sum;
-    logic signed [23:0] mode_outer_sum;
-    logic signed [23:0] combined_sum;
-    logic signed [31:0] int16_sum;
+  for (genvar group = 0; group < 4; group++) begin : g_group
+    for (genvar digit = 0; digit < 4; digit++) begin : g_digit
+      localparam integer INDEX = group*4+digit;
+      localparam integer A_FIXED_SIGNED =
+        ((group >= 2) && (digit >= 2)) ? 1 : -1;
+      localparam integer B_FIXED_SIGNED =
+        (((group & 1) == 1) && ((digit & 1) == 1)) ? 1 : -1;
+      npu_matrix_base_mul4 #(
+        .A_SIGN_MODE(A_FIXED_SIGNED),
+        .B_SIGN_MODE(B_FIXED_SIGNED)
+      ) u_mul4 (
+        .a_i(mul_a[INDEX]),
+        .b_i(mul_b[INDEX]),
+        .a_signed_i(mul_a_signed[INDEX]),
+        .b_signed_i(mul_b_signed[INDEX]),
+        .product_o(product_comb[INDEX])
+      );
+    end
+  end
 
-    for (integer index = 0; index < 4; index++) begin
-      base_a[index] = 8'd0;
-      base_b[index] = 8'd0;
+  /* Each four-cell group is either one INT4 dot4 or one byte product. */
+  always_comb begin
+    for (integer group = 0; group < 4; group++) begin
+      for (integer digit = 0; digit < 4; digit++)
+        group_term_comb[group][digit] = 17'sd0;
+      group_sum_comb[group] = 17'sd0;
     end
 
-    if (dtype_i == NPU_DTYPE_INT4 || dtype_i == NPU_DTYPE_INT8) begin
-      for (integer index = 0; index < 4; index++) begin
-        base_a[index] = operand_a_i[index * 8 +: 8];
-        base_b[index] = operand_b_i[index * 8 +: 8];
+    for (integer group = 0; group < 4; group++) begin
+      if (dtype_i == NPU_DTYPE_INT4) begin
+        for (integer digit = 0; digit < 4; digit++)
+          group_term_comb[group][digit] =
+            $signed({{9{product_comb[group*4+digit][7]}},
+                     product_comb[group*4+digit]});
+      end else begin
+        group_term_comb[group][0] =
+          $signed({9'd0, product_comb[group*4]});
+        if ((dtype_i == NPU_DTYPE_INT8) || ((group & 1) == 1))
+          group_term_comb[group][1] =
+            $signed({{5{product_comb[group*4+1][7]}},
+                     product_comb[group*4+1], 4'd0});
+        else
+          group_term_comb[group][1] =
+            $signed({5'd0, product_comb[group*4+1], 4'd0});
+        if ((dtype_i == NPU_DTYPE_INT8) || (group >= 2))
+          group_term_comb[group][2] =
+            $signed({{5{product_comb[group*4+2][7]}},
+                     product_comb[group*4+2], 4'd0});
+        else
+          group_term_comb[group][2] =
+            $signed({5'd0, product_comb[group*4+2], 4'd0});
+        if ((dtype_i == NPU_DTYPE_INT8) ||
+            (group >= 2) || ((group & 1) == 1))
+          group_term_comb[group][3] =
+            $signed({product_comb[group*4+3][7],
+                     product_comb[group*4+3], 8'd0});
+        else
+          group_term_comb[group][3] =
+            $signed({1'b0, product_comb[group*4+3], 8'd0});
       end
-    end else if (dtype_i == NPU_DTYPE_INT16) begin
-      base_a[0] = operand_a_i[7:0];
-      base_b[0] = operand_b_i[7:0];
-      base_a[1] = operand_a_i[7:0];
-      base_b[1] = operand_b_i[15:8];
-      base_a[2] = operand_a_i[15:8];
-      base_b[2] = operand_b_i[7:0];
-      base_a[3] = operand_a_i[15:8];
-      base_b[3] = operand_b_i[15:8];
+      group_sum_comb[group] =
+        (group_term_comb[group][0] + group_term_comb[group][1]) +
+        (group_term_comb[group][2] + group_term_comb[group][3]);
     end
+  end
 
-    for (integer index = 0; index < 4; index++) begin
-      if (PIPELINED_PRODUCT)
-        active_product[index] = pipeline_product_q[index];
-      else
-        active_product[index] = base_product[index];
-    end
+  /* Pack the per-cycle contribution in the same 64-bit physical lanes used
+   * by the accumulator: four signed16, two signed32, or one signed64. */
+  always_comb begin
+    int8_lane_sum_comb[0] = 18'sd0;
+    int8_lane_sum_comb[1] = 18'sd0;
+    int16_cross_sum_comb = 18'sd0;
+    int16_product_comb = 34'sd0;
+    contribution_comb = 64'd0;
+
+    case (dtype_i)
+      NPU_DTYPE_INT4: begin
+        for (integer lane = 0; lane < 4; lane++)
+          contribution_comb[lane*16 +: 16] =
+            group_sum_comb[lane][15:0];
+      end
+      NPU_DTYPE_INT8: begin
+        int8_lane_sum_comb[0] =
+          $signed({group_sum_comb[0][16], group_sum_comb[0]}) +
+          $signed({group_sum_comb[1][16], group_sum_comb[1]});
+        int8_lane_sum_comb[1] =
+          $signed({group_sum_comb[2][16], group_sum_comb[2]}) +
+          $signed({group_sum_comb[3][16], group_sum_comb[3]});
+        contribution_comb[31:0] =
+          {{14{int8_lane_sum_comb[0][17]}}, int8_lane_sum_comb[0]};
+        contribution_comb[63:32] =
+          {{14{int8_lane_sum_comb[1][17]}}, int8_lane_sum_comb[1]};
+      end
+      default: begin
+        int16_cross_sum_comb =
+          $signed({group_sum_comb[1][16], group_sum_comb[1]}) +
+          $signed({group_sum_comb[2][16], group_sum_comb[2]});
+        int16_product_comb =
+          $signed({17'd0, group_sum_comb[0]}) +
+          ($signed({{16{int16_cross_sum_comb[17]}},
+                    int16_cross_sum_comb}) <<< 8) +
+          ($signed({{17{group_sum_comb[3][16]}},
+                    group_sum_comb[3]}) <<< 16);
+        contribution_comb =
+          {{30{int16_product_comb[33]}}, int16_product_comb};
+      end
+    endcase
+  end
+
+  always_comb begin
     if (PIPELINED_PRODUCT) begin
-      active_dtype = pipeline_dtype_q;
-      accumulation_step = pipeline_valid_q;
+      active_contribution = contribution_q;
+      active_dtype = contribution_dtype_q;
+      accumulation_step = contribution_valid_q;
     end else begin
+      active_contribution = contribution_comb;
       active_dtype = dtype_i;
       accumulation_step = step_valid_i;
     end
-
-    // Preserve four byte products per step.  The cross-product pair and its
-    // final adder are shared by narrow dot products and INT16 composition;
-    // only the two outer-product terms change with dtype.  INT16's low byte
-    // bypasses the upper sum before sign extension to signed48.
-    cross_sum = $signed({active_product[1][15], active_product[1]})
-              + $signed({active_product[2][15], active_product[2]});
-    if (active_dtype == NPU_DTYPE_INT4 ||
-        active_dtype == NPU_DTYPE_INT8)
-      mode_outer_sum =
-          $signed({{8{active_product[0][15]}}, active_product[0]})
-        + $signed({{8{active_product[3][15]}}, active_product[3]});
-    else
-      mode_outer_sum = $signed({16'd0, active_product[0][15:8]})
-                     + $signed({active_product[3], 8'd0});
-    combined_sum = $signed({{7{cross_sum[16]}}, cross_sum})
-                 + mode_outer_sum;
-    int16_sum = {combined_sum, active_product[0][7:0]};
-    active_step_value = 48'sd0;
-    if (active_dtype == NPU_DTYPE_INT4 ||
-        active_dtype == NPU_DTYPE_INT8)
-      active_step_value = {{24{combined_sum[23]}}, combined_sum};
-    else if (active_dtype == NPU_DTYPE_INT16)
-      active_step_value = {{16{int16_sum[31]}}, int16_sum};
   end
 
-  /* INT8 and INT16 share one physical signed48 accumulator register. */
-  always @* begin
-    accum_o = accum_q;
-    int8_accum_o = accum_q[23:0];
-    int16_accum_o = accum_q;
+  npu_matrix_segmented_adder64 u_accum_adder (
+    .dtype_i(active_dtype),
+    .a_i(lane_accum_q),
+    .b_i(active_contribution),
+    .sum_o(lane_accum_sum)
+  );
+
+  /* Normalize the private segmented state only at the result boundary, then
+   * add the independent old-C seed.  An arbitrary INT32 seed therefore does
+   * not consume or overflow an INT4 signed16 lane. */
+  always_comb begin
+    int4_pair01 =
+      $signed({lane_accum_q[15], lane_accum_q[15:0]}) +
+      $signed({lane_accum_q[31], lane_accum_q[31:16]});
+    int4_pair23 =
+      $signed({lane_accum_q[47], lane_accum_q[47:32]}) +
+      $signed({lane_accum_q[63], lane_accum_q[63:48]});
+    int4_total =
+      $signed({int4_pair01[16], int4_pair01}) +
+      $signed({int4_pair23[16], int4_pair23});
+    int8_total =
+      $signed({lane_accum_q[31], lane_accum_q[31:0]}) +
+      $signed({lane_accum_q[63], lane_accum_q[63:32]});
+
+    normalized_value = seed_q;
+    case (dtype_i)
+      NPU_DTYPE_INT4:
+        normalized_value = seed_q +
+          {{30{int4_total[17]}}, int4_total};
+      NPU_DTYPE_INT8:
+        normalized_value = seed_q +
+          {{15{int8_total[32]}}, int8_total};
+      default:
+        normalized_value = seed_q + lane_accum_q[47:0];
+    endcase
+
+    accum_o = normalized_value[47:0];
+    int8_accum_o = normalized_value[23:0];
+    int16_accum_o = normalized_value[47:0];
   end
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
-      accum_q <= '0;
-      pipeline_valid_q <= 1'b0;
-      pipeline_dtype_q <= NPU_DTYPE_INT8;
-      for (integer index = 0; index < 4; index++)
-        pipeline_product_q[index] <= 16'd0;
+      lane_accum_q <= 64'd0;
+      seed_q <= 48'sd0;
+      contribution_q <= 64'd0;
+      contribution_dtype_q <= NPU_DTYPE_INT8;
+      contribution_valid_q <= 1'b0;
     end else if (accum_clear_i) begin
-      accum_q <= '0;
-      pipeline_valid_q <= 1'b0;
+      lane_accum_q <= 64'd0;
+      seed_q <= 48'sd0;
+      contribution_valid_q <= 1'b0;
     end else if (accum_load_i) begin
-      accum_q <= accum_load_value_i;
-      pipeline_valid_q <= 1'b0;
+      lane_accum_q <= 64'd0;
+      seed_q <= accum_load_value_i;
+      contribution_valid_q <= 1'b0;
     end else if (output_shift_i) begin
-      accum_q <= output_shift_value_i;
-      pipeline_valid_q <= 1'b0;
+      lane_accum_q <= 64'd0;
+      seed_q <= output_shift_value_i;
+      contribution_valid_q <= 1'b0;
     end else begin
       if (PIPELINED_PRODUCT) begin
-        pipeline_valid_q <= step_valid_i;
+        contribution_valid_q <= step_valid_i;
         if (step_valid_i) begin
-          pipeline_dtype_q <= dtype_i;
-          for (integer index = 0; index < 4; index++)
-            pipeline_product_q[index] <= base_product[index];
+          contribution_q <= contribution_comb;
+          contribution_dtype_q <= dtype_i;
         end
       end else begin
-        pipeline_valid_q <= 1'b0;
+        contribution_valid_q <= 1'b0;
       end
 
-      if (accumulation_step &&
-          (active_dtype == NPU_DTYPE_INT4 ||
-           active_dtype == NPU_DTYPE_INT8 ||
-           active_dtype == NPU_DTYPE_INT16))
-        accum_q <= accum_q + active_step_value;
+      if (accumulation_step)
+        lane_accum_q <= lane_accum_sum;
     end
   end
 
-  assign pipeline_pending_o =
-    PIPELINED_PRODUCT && pipeline_valid_q;
+  assign pipeline_pending_o = PIPELINED_PRODUCT && contribution_valid_q;
 
 endmodule

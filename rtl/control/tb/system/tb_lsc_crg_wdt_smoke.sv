@@ -253,6 +253,12 @@ module tb_lsc_crg_wdt_smoke;
     end
     dvfs_req = 1'b0;
 
+    csr_access(1'b0, 16'h0020, 64'd0, read_data, response_status);
+    if ((response_status != 2'b00)
+        || (read_data != {36'd0, 4'b1011, 8'd8, 8'd16, 8'd8})) begin
+      $fatal(1, "LSC Matrix dtype capability mask is incorrect");
+    end
+
     s_axi_idle = 1'b0;
     csr_access(1'b1, 16'h0058, 64'h0000_0000_0000_1000,
                read_data, response_status);

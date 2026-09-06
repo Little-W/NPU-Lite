@@ -45,7 +45,7 @@ module tb_npu_matrix_direct_array_engine;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
   logic panel_rsp_ready;
-  logic [24*64-1:0] panel_rsp_rdata;
+  logic [32*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
   logic array_uop_valid;
   logic array_uop_ready;
@@ -65,15 +65,31 @@ module tb_npu_matrix_direct_array_engine;
   int unsigned panel_delay_q;
   int unsigned panel_sequence_q;
   wire panel_gaps = $test$plusargs("panel_gaps");
-  logic [24*64-1:0] panel_data_q;
+  logic [32*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
+  logic panel_req_stalled_q;
+  logic [1104:0] panel_req_payload_q;
+  logic panel_rsp_stalled_q;
+  logic [32*64+3-1:0] panel_rsp_payload_q;
+  integer panel_req_backpressure_cycles;
   integer cycle_count;
 
-  wire unused_task_outputs = ^{task_ready, local_psum_valid};
+  wire [1104:0] panel_req_payload = {
+    panel_req_write,
+    panel_req_dtype,
+    panel_req_a_base,
+    panel_req_b_base,
+    panel_req_c_base,
+    panel_req_group,
+    panel_req_pair,
+    panel_req_write ? panel_req_wdata : 1024'd0
+  };
+  wire [32*64+3-1:0] panel_rsp_payload = {
+    panel_rsp_status,
+    panel_rsp_rdata
+  };
 
-  function automatic logic is_narrow(input logic [1:0] dtype);
-    is_narrow = dtype == NPU_DTYPE_INT4 || dtype == NPU_DTYPE_INT8;
-  endfunction
+  wire unused_task_outputs = ^{task_ready, local_psum_valid};
 
   npu_matrix_direct_array_engine dut (
     .clk_i(clk),
@@ -152,7 +168,10 @@ module tb_npu_matrix_direct_array_engine;
     .rsp_status_o(l1_rsp_status)
   );
 
-  assign panel_req_ready = !panel_pending_q || (panel_rsp_valid && panel_rsp_ready);
+  wire panel_slot_ready =
+    !panel_pending_q || (panel_rsp_valid && panel_rsp_ready);
+  assign panel_req_ready = panel_slot_ready &&
+    (!panel_gaps || cycle_count[1:0] != 2'd0);
   assign panel_rsp_valid = panel_pending_q && panel_delay_q == 0;
   assign panel_rsp_rdata = panel_data_q;
   assign panel_rsp_status = panel_status_q;
@@ -163,9 +182,12 @@ module tb_npu_matrix_direct_array_engine;
         panel_lane_enabled = lane < 16;
       else if (lane < 16)
         panel_lane_enabled = 1'b1;
+      else if (panel_req_dtype == NPU_DTYPE_INT4)
+        panel_lane_enabled = lane < 32;
+      else if (panel_req_dtype == NPU_DTYPE_INT8)
+        panel_lane_enabled = lane < 24;
       else
-        panel_lane_enabled =
-          is_narrow(panel_req_dtype) || lane < 20;
+        panel_lane_enabled = lane < 20;
     end
   endfunction
 
@@ -181,7 +203,8 @@ module tb_npu_matrix_direct_array_engine;
       end else begin
         address = {1'b0, panel_req_b_base} +
           ({6'd0, panel_req_group} <<
-            (is_narrow(panel_req_dtype) ? 6 : 5)) +
+            (panel_req_dtype == NPU_DTYPE_INT4 ? 7 :
+             (panel_req_dtype == NPU_DTYPE_INT8 ? 6 : 5))) +
           21'((lane - 16) << 3);
       end
       panel_lane_address = address[19:0];
@@ -195,7 +218,26 @@ module tb_npu_matrix_direct_array_engine;
       panel_sequence_q <= 0;
       panel_data_q <= '0;
       panel_status_q <= '0;
+      panel_req_stalled_q <= 1'b0;
+      panel_req_payload_q <= '0;
+      panel_rsp_stalled_q <= 1'b0;
+      panel_rsp_payload_q <= '0;
+      panel_req_backpressure_cycles <= 0;
     end else begin
+      if (panel_req_stalled_q &&
+          (!panel_req_valid || panel_req_payload !== panel_req_payload_q))
+        $fatal(1, "panel request changed while backpressured");
+      if (panel_rsp_stalled_q &&
+          (!panel_rsp_valid || panel_rsp_payload !== panel_rsp_payload_q))
+        $fatal(1, "panel response changed while backpressured");
+      panel_req_stalled_q <= panel_req_valid && !panel_req_ready;
+      panel_rsp_stalled_q <= panel_rsp_valid && !panel_rsp_ready;
+      if (panel_req_valid && !panel_req_ready) begin
+        panel_req_payload_q <= panel_req_payload;
+        panel_req_backpressure_cycles <= panel_req_backpressure_cycles + 1;
+      end
+      if (panel_rsp_valid && !panel_rsp_ready)
+        panel_rsp_payload_q <= panel_rsp_payload;
       if (panel_delay_q != 0) panel_delay_q <= panel_delay_q - 1;
       if (panel_rsp_valid && panel_rsp_ready)
         panel_pending_q <= 1'b0;
@@ -203,7 +245,7 @@ module tb_npu_matrix_direct_array_engine;
         panel_pending_q <= 1'b1;
         panel_delay_q <= panel_gaps ? panel_sequence_q % 4 : 0;
         panel_sequence_q <= panel_sequence_q + 1;
-        for (integer lane = 0; lane < 24; lane++) begin
+        for (integer lane = 0; lane < 32; lane++) begin
           if (panel_lane_enabled(lane)) begin
             if (panel_req_write) begin
               for (integer byte_idx = 0; byte_idx < 8; byte_idx++) begin
@@ -297,6 +339,19 @@ module tb_npu_matrix_direct_array_engine;
     end
   endtask
 
+  task automatic write_int4(
+    input integer address,
+    input integer k,
+    input logic signed [15:0] value
+  );
+    begin
+      if ((k & 1) == 0)
+        l1.mem[address][3:0] = value[3:0];
+      else
+        l1.mem[address][7:4] = value[3:0];
+    end
+  endtask
+
   function automatic integer read_s32(input integer address);
     logic signed [31:0] value;
     begin
@@ -339,32 +394,68 @@ module tb_npu_matrix_direct_array_engine;
     integer element_bytes;
     integer a_tile_stride;
     integer b_tile_stride;
+    integer expected_groups;
     begin
       element_bytes = dtype == npu_engine_pkg::NPU_DTYPE_INT16 ? 2 : 1;
-      a_tile_stride = is_narrow(dtype)
-        ? ((k_size + 3) / 4) * 128 : k_size * 128;
-      b_tile_stride = is_narrow(dtype)
-        ? ((k_size + 3) / 4) * 64 : k_size * 32;
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
+        a_tile_stride = ((k_size + 15) / 16) * 128;
+        b_tile_stride = ((k_size + 15) / 16) * 128;
+        expected_groups = (k_size + 15) / 16;
+      end else if (dtype == npu_engine_pkg::NPU_DTYPE_INT8) begin
+        a_tile_stride = ((k_size + 3) / 4) * 128;
+        b_tile_stride = ((k_size + 3) / 4) * 64;
+        expected_groups = (k_size + 3) / 4;
+      end else begin
+        a_tile_stride = k_size * 128;
+        b_tile_stride = k_size * 32;
+        expected_groups = k_size;
+      end
       for (integer index = 0; index < MEM_BYTES; index++)
         l1.mem[index] = 8'd0;
       for (integer row = 0; row < m_size; row++)
         for (integer k = 0; k < k_size; k++) begin
-          address = A_BASE + (row / 16) * a_tile_stride +
-            (is_narrow(dtype) ? (k / 4) * 128 :
-             k * 128) + (row % 16) * 8 +
-            (is_narrow(dtype) ? (k % 4) : 0) *
-              element_bytes;
-          write_value(address, dtype, 16'(a_value(dtype, row, k)));
+          if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
+            address = A_BASE + (row / 16) * a_tile_stride +
+              (k / 16) * 128 + (row % 16) * 8 + (k % 16) / 2;
+            write_int4(address, k, 16'(a_value(dtype, row, k)));
+          end else begin
+            address = A_BASE + (row / 16) * a_tile_stride +
+              (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                ? (k / 4) * 128 + (row % 16) * 8 + (k % 4)
+                : k * 128 + (row % 16) * 8);
+            write_value(address, dtype, 16'(a_value(dtype, row, k)));
+          end
         end
       for (integer k = 0; k < k_size; k++)
         for (integer col = 0; col < n_size; col++) begin
-          address = B_BASE + (col / 16) * b_tile_stride +
-            (is_narrow(dtype) ? (k / 4) * 64 :
-             k * 32) +
-            (is_narrow(dtype) ?
-             ((k % 4) * 16 + (col % 16)) : (col % 16) * 2);
-          write_value(address, dtype, 16'(b_value(dtype, k, col)));
+          if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
+            address = B_BASE + (col / 16) * b_tile_stride +
+              (k / 16) * 128 + (col % 16) * 8 + (k % 16) / 2;
+            write_int4(address, k, 16'(b_value(dtype, k, col)));
+          end else begin
+            address = B_BASE + (col / 16) * b_tile_stride +
+              (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                ? (k / 4) * 64 + (k % 4) * 16 + (col % 16)
+                : k * 32 + (col % 16) * 2);
+            write_value(address, dtype, 16'(b_value(dtype, k, col)));
+          end
         end
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && (k_size & 1)) begin
+        for (integer row = 0; row < m_size; row++) begin
+          address = A_BASE + (row / 16) * a_tile_stride +
+            ((k_size - 1) / 16) * 128 + (row % 16) * 8 +
+            ((k_size - 1) % 16) / 2;
+          if (l1.mem[address][7:4] != 4'd0)
+            $fatal(1, "%s A odd-tail padding is nonzero", label);
+        end
+        for (integer col = 0; col < n_size; col++) begin
+          address = B_BASE + (col / 16) * b_tile_stride +
+            ((k_size - 1) / 16) * 128 + (col % 16) * 8 +
+            ((k_size - 1) % 16) / 2;
+          if (l1.mem[address][7:4] != 4'd0)
+            $fatal(1, "%s B odd-tail padding is nonzero", label);
+        end
+      end
       if (c_seed != 0) begin
         for (integer row = 0; row < m_size; row++) begin
           for (integer col = 0; col < n_size; col++) begin
@@ -431,6 +522,9 @@ module tb_npu_matrix_direct_array_engine;
                done_fault_addr);
       if (done_progress != m_size * n_size)
         $fatal(1, "%s progress=%0d", label, done_progress);
+      if (compute_cycles != expected_groups)
+        $fatal(1, "%s compute groups=%0d expected=%0d",
+               label, compute_cycles, expected_groups);
       for (integer row = 0; row < m_size; row++)
         for (integer col = 0; col < n_size; col++) begin
           expected = c_seed;
@@ -451,6 +545,35 @@ module tb_npu_matrix_direct_array_engine;
       $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_space_x1000=1000",
                label, m_size, n_size, k_size, timeout, compute_cycles,
                (compute_cycles * 1000) / timeout);
+      @(negedge clk);
+    end
+  endtask
+
+  task automatic run_int4_k_limit_reject;
+    integer timeout;
+    begin
+      desc = '0;
+      opcode = npu_engine_pkg::NPU_MATRIX_DIRECT_GEMM;
+      set_word('h38, {24'd0, npu_engine_pkg::NPU_DTYPE_INT32,
+                      npu_engine_pkg::NPU_DTYPE_INT32,
+                      npu_engine_pkg::NPU_DTYPE_INT4,
+                      npu_engine_pkg::NPU_DTYPE_INT4});
+      set_word('h48, 32'd512);
+      #1;
+      if (!task_supported)
+        $fatal(1, "INT4 K limit descriptor escaped Direct routing");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 20) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != npu_engine_pkg::NPU_STATUS_BAD_DESC)
+        $fatal(1, "INT4 K=512 was not rejected status=%0d", done_status);
+      $display("DIRECT_ARRAY_INT4_K_LIMIT_PASS");
       @(negedge clk);
     end
   endtask
@@ -585,8 +708,17 @@ module tb_npu_matrix_direct_array_engine;
 
     run_array_uop_mask_case();
     run_array_uop_int16_case();
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 7, 0,
-             "int4_byte_aligned_tail_k");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 1, 0,
+             "int4_tail_k1");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 15, 0,
+             "int4_tail_k15");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 16, 0,
+             "int4_full_group_k16");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 17, -123456789,
+             "int4_accumulate_tail_k17");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 511, 0,
+             "int4_max_k511");
+    run_int4_k_limit_reject();
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0,
              "int8_single_tile_tail_k");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37,
@@ -600,6 +732,11 @@ module tb_npu_matrix_direct_array_engine;
              "int16_second_tile_sequence");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 8, 0,
              "int8_second_tile_sequence");
+    if (panel_gaps && panel_req_backpressure_cycles == 0)
+      $fatal(1, "panel_gaps did not exercise request backpressure");
+    if (panel_gaps)
+      $display("DIRECT_ARRAY_BACKPRESSURE_PASS cycles=%0d",
+               panel_req_backpressure_cycles);
     $display("TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS");
     $finish;
   end

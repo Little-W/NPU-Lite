@@ -107,7 +107,7 @@ module tb_npu_matrix_stream;
   logic [16*64-1:0] panel_req_wdata;
   logic panel_rsp_valid;
   logic panel_rsp_ready;
-  logic [24*64-1:0] panel_rsp_rdata;
+  logic [32*64-1:0] panel_rsp_rdata;
   logic [2:0] panel_rsp_status;
 
   logic [CLIENTS-1:0] l1_req_valid;
@@ -118,6 +118,8 @@ module tb_npu_matrix_stream;
   logic [CLIENTS*8-1:0] l1_req_wstrb;
   logic [CLIENTS-1:0] l1_rsp_valid;
   logic [CLIENTS-1:0] l1_rsp_ready;
+  logic [CLIENTS-1:0] l1_write_pending_unused;
+  logic l1_panel_write_pending_unused;
   logic [CLIENTS*64-1:0] l1_rsp_rdata;
   logic [CLIENTS*3-1:0] l1_rsp_status;
   logic l1_idle;
@@ -236,8 +238,9 @@ module tb_npu_matrix_stream;
           c_ref,
           6'(MATRIX_M - 1),
           6'(MATRIX_N - 1),
-          9'(MATRIX_K - 1),
-          16'd0,
+          /* Direct K occupies the full cmd[25:12] field. */
+          14'(MATRIX_K - 1),
+          11'd0,
           1'b0
         };
         return make_command(
@@ -527,7 +530,9 @@ module tb_npu_matrix_stream;
     .panel_rsp_ready_i(panel_rsp_ready),
     .panel_rsp_rdata_o(panel_rsp_rdata),
     .panel_rsp_status_o(panel_rsp_status),
-    .l1_idle_o(l1_idle)
+    .l1_idle_o(l1_idle),
+    .write_pending_o(l1_write_pending_unused),
+    .panel_write_pending_o(l1_panel_write_pending_unused)
   );
 
   npu_matrix_engine #(
@@ -824,6 +829,46 @@ module tb_npu_matrix_stream;
         dispatch_count <= dispatch_count + 1;
       end
 
+      if (panel_req_valid && panel_req_ready &&
+          matrix_active_command_id_q >= 1 &&
+          matrix_active_command_id_q <= GEMM_TASKS) begin
+        if (!panel_req_write) begin
+          if (panel_req_group >= (MATRIX_K + 3) / 4)
+            $fatal(
+              1,
+              "Direct panel group=%0d exceeds expected INT8 groups=%0d",
+              panel_req_group, (MATRIX_K + 3) / 4
+            );
+          if (panel_req_a_base + panel_req_group * 128 + 128 >
+              L1_BYTES)
+            $fatal(
+              1,
+              "Direct A panel out of range group=%0d first=%05x end=%05x",
+              panel_req_group,
+              panel_req_a_base + panel_req_group * 128,
+              panel_req_a_base + panel_req_group * 128 + 127
+            );
+          if (panel_req_b_base + panel_req_group * 64 + 64 >
+              L1_BYTES)
+            $fatal(
+              1,
+              "Direct B panel out of range group=%0d first=%05x end=%05x",
+              panel_req_group,
+              panel_req_b_base + panel_req_group * 64,
+              panel_req_b_base + panel_req_group * 64 + 63
+            );
+        end else if (panel_req_c_base + panel_req_pair * 128 + 128 >
+                     L1_BYTES) begin
+          $fatal(
+            1,
+            "Direct C panel out of range pair=%0d first=%05x end=%05x",
+            panel_req_pair,
+            panel_req_c_base + panel_req_pair * 128,
+            panel_req_c_base + panel_req_pair * 128 + 127
+          );
+        end
+      end
+
       if (matrix_done_valid && matrix_done_ready) begin
         if (done_count >= TOTAL_TASKS)
           $fatal(1, "unexpected extra Matrix completion");
@@ -1015,12 +1060,12 @@ module tb_npu_matrix_stream;
     end
     if (done_count != TOTAL_TASKS) begin
       $display(
-        "Matrix stream state: cycle=%0d path=%0d child_issued=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b panel_req=%0b panel_ready=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_completeq=%0b l1_rspq=%b bfm_rsp=%0b",
+        "Matrix stream state: cycle=%0d path=%0d task_valid=%0b task_opcode=%02x task_id=%0d outer=%0d scalar=%0d dispatched_at=%0d previous_done_at=%0d pe_req=%0b pe_ready=%0b pe_rsp=%0b panel_req=%0b panel_ready=%0b l1_req=%0b l1_ready=%0b l1_rsp=%0b l1_rsp_ready=%0b addr=%05x idle=%0b l1_reqq=%0b l1_completeq=%0b l1_rspq=%b bfm_rsp=%0b",
         cycle_count,
         u_matrix.active_path_q,
-        u_matrix.child_issued_q,
-        u_matrix.task_opcode_q,
-        u_matrix.task_command_id_q,
+        matrix_task_valid,
+        matrix_task_opcode,
+        matrix_task_command_id,
         u_matrix.g_outer_engine.u_multi_dtype_outer_engine
           .u_controller.state_q,
         u_matrix.g_scalar_engine.u_scalar_engine.state_q,

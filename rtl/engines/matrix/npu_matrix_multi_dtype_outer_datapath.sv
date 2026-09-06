@@ -178,8 +178,8 @@ module npu_matrix_multi_dtype_outer_datapath #(
   logic signed [63:0] legacy_output_accum_value;
   logic signed [63:0] array_output_accum_value;
   logic signed [63:0] output_accum_value;
-  logic [BASE_MUL_ROWS*32-1:0] array_row_operands;
-  logic [BASE_MUL_COLS*32-1:0] array_col_operands;
+  logic [BASE_MUL_ROWS*64-1:0] array_row_operands;
+  logic [BASE_MUL_COLS*64-1:0] array_col_operands;
   logic [BASE_MUL_ROWS-1:0] array_row_enable;
   logic [BASE_MUL_COLS-1:0] array_col_enable;
   logic [OUTER_PE_COUNT*48-1:0] array_accums;

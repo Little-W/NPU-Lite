@@ -57,7 +57,7 @@ module npu_matrix_direct_array_engine (
   output logic [16*64-1:0] panel_req_wdata_o,
   input  logic          panel_rsp_valid_i,
   output logic          panel_rsp_ready_o,
-  input  logic [24*64-1:0] panel_rsp_rdata_i,
+  input  logic [32*64-1:0] panel_rsp_rdata_i,
   input  logic [2:0]    panel_rsp_status_i
 );
 
@@ -70,7 +70,7 @@ module npu_matrix_direct_array_engine (
   logic compute_step;
   logic [1:0] dtype;
   logic operand_load_valid;
-  logic [24*64-1:0] operand_panel_data;
+  logic [32*64-1:0] operand_panel_data;
   logic [16*32-1:0] output_low;
   logic [16*32-1:0] output_high;
   logic compute_pipeline_pending;

@@ -56,6 +56,7 @@ SHARED_MAC_SRCS := \
 OUTER_PE_SRCS := \
 	matrix/npu_matrix_base_mul4.sv \
 	matrix/npu_matrix_base_mul8.sv \
+	matrix/npu_matrix_segmented_adder64.sv \
 	matrix/npu_matrix_outer_pe.sv \
 	matrix/npu_matrix_outer_pe_array.sv
 DUAL_MATRIX_SRCS := \
@@ -87,7 +88,7 @@ MV_ENGINE_SRCS := \
 	matrix-multi-dtype-outer matrix-multi-dtype-outer-8x8 \
 	matrix-multi-dtype-outer-8x16 matrix-direct-array matrix-dual-context \
 	matrix-context-l1-stage \
-	shared-mac outer-pe \
+	shared-mac outer-pe outer-pe-4x4 outer-pe-packed \
 	vector vector-fast vector-serial complex mv-infra \
 	mv-l1-arbiter mv-bypass-cache mv-memory-path mv-l1-request-fifo \
 	mv-shared-mac \
@@ -97,7 +98,8 @@ all: test
 
 test: dma matrix matrix-outer-address \
 	matrix-multi-dtype-outer \
-	matrix-context-l1-stage matrix-dual-context shared-mac outer-pe vector \
+	matrix-context-l1-stage matrix-dual-context shared-mac outer-pe \
+	outer-pe-4x4 outer-pe-packed vector \
 	vector-serial complex mv-infra
 
 dma:
@@ -223,6 +225,7 @@ matrix-multi-dtype-outer: matrix-psum-pipeline matrix-outer-accum \
 		matrix/npu_matrix_outer_operand_buffer.sv \
 		matrix/npu_matrix_outer_operand_packer.sv \
 		matrix/npu_matrix_outer_operand_array_packer.sv \
+		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv \
 		matrix/npu_matrix_outer_pe_array.sv \
 		matrix/npu_matrix_outer_output_stage.sv \
@@ -292,6 +295,7 @@ matrix-direct-array:
 		matrix/npu_matrix_base_mul8.sv \
 		matrix/npu_matrix_outer_operand_buffer.sv \
 		matrix/npu_matrix_outer_operand_array_packer.sv \
+		matrix/npu_matrix_segmented_adder64.sv \
 		matrix/npu_matrix_outer_pe.sv \
 		matrix/npu_matrix_outer_pe_array.sv \
 		matrix/npu_matrix_direct_array_datapath.sv \
@@ -332,6 +336,25 @@ outer-pe:
 		$(PKG) $(OUTER_PE_SRCS) \
 		tb/tb_npu_matrix_outer_pe_array.sv
 	$(OBJ_ROOT)/outer-pe/Vtb_npu_matrix_outer_pe_array
+
+outer-pe-4x4:
+	mkdir -p $(OBJ_ROOT)/outer-pe-4x4
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_outer_pe_array \
+		-GPE_ROWS=4 -GPE_COLS=4 \
+		--Mdir $(OBJ_ROOT)/outer-pe-4x4 \
+		$(PKG) $(OUTER_PE_SRCS) \
+		tb/tb_npu_matrix_outer_pe_array.sv
+	$(OBJ_ROOT)/outer-pe-4x4/Vtb_npu_matrix_outer_pe_array
+
+outer-pe-packed:
+	mkdir -p $(OBJ_ROOT)/outer-pe-packed
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_matrix_outer_pe_packed \
+		--Mdir $(OBJ_ROOT)/outer-pe-packed \
+		$(PKG) matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_segmented_adder64.sv \
+		matrix/npu_matrix_outer_pe.sv \
+		tb/tb_npu_matrix_outer_pe_packed.sv
+	$(OBJ_ROOT)/outer-pe-packed/Vtb_npu_matrix_outer_pe_packed
 
 base-mul:
 	mkdir -p $(OBJ_ROOT)/base-mul

@@ -257,7 +257,7 @@ module npu_single_core_top #(
     logic [16*64-1:0] mv_panel_req_wdata;
     logic mv_panel_rsp_valid;
     logic mv_panel_rsp_ready;
-    logic [24*64-1:0] mv_panel_rsp_rdata;
+    logic [32*64-1:0] mv_panel_rsp_rdata;
     logic [2:0] mv_panel_rsp_status;
     logic [31:0] mv_bypass_hit_count;
     logic [31:0] mv_vector_l1_count;

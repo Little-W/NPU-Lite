@@ -50,7 +50,7 @@ module tb_npu_matrix_engine;
   logic panel_rsp_ready;
   wire panel_req_ready = 1'b0;
   wire panel_rsp_valid = 1'b0;
-  wire [24*64-1:0] panel_rsp_rdata = '0;
+  wire [32*64-1:0] panel_rsp_rdata = '0;
   wire [2:0] panel_rsp_status = '0;
   integer pe_request_count;
   integer pe_response_count;
@@ -58,7 +58,6 @@ module tb_npu_matrix_engine;
   integer last_requant_cycles;
   logic saw_scalar_int16;
   logic saw_scalar_int8;
-  logic saw_scalar_int4_mixed;
   logic saw_outer_int16;
   logic saw_outer_int8;
   logic monitor_c_access;
@@ -198,7 +197,6 @@ module tb_npu_matrix_engine;
       pe_response_count <= 0;
       saw_scalar_int16 <= 1'b0;
       saw_scalar_int8 <= 1'b0;
-      saw_scalar_int4_mixed <= 1'b0;
       saw_outer_int16 <= 1'b0;
       saw_outer_int8 <= 1'b0;
       c_access_count <= 0;
@@ -211,9 +209,6 @@ module tb_npu_matrix_engine;
               saw_scalar_int16 <= 1'b1;
             {NPU_DTYPE_INT8, NPU_DTYPE_INT8}:
               saw_scalar_int8 <= 1'b1;
-            {NPU_DTYPE_INT4, NPU_DTYPE_INT8},
-            {NPU_DTYPE_INT8, NPU_DTYPE_INT4}:
-              saw_scalar_int4_mixed <= 1'b1;
             default: begin end
           endcase
         end else begin
@@ -1182,7 +1177,7 @@ module tb_npu_matrix_engine;
     end
   endtask
 
-  task automatic run_scalar_reserved_dtype_case;
+  task automatic run_scalar_int4_unsupported_case;
     begin
       desc = '0;
       opcode = NPU_MATRIX_GEMM;
@@ -1207,7 +1202,10 @@ module tb_npu_matrix_engine;
       put8('h90, 8'd0);
       put8('h91, 8'd0);
       put8('h92, 8'd4);
-      submit_and_expect(NPU_STATUS_BAD_DESC);
+      /* Packed INT4 Matrix commands use opcode 0x46 and the common Direct
+       * array.  The ordinary scalar controller deliberately has no separate
+       * byte/nibble addressing path. */
+      submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
     end
   endtask
 
@@ -1268,18 +1266,26 @@ module tb_npu_matrix_engine;
         b_dtype == NPU_DTYPE_INT16 ? 8'd5 : 8'd0
       );
       put8('h92, 8'd4);
-      submit_and_expect(NPU_STATUS_SUCCESS);
-      expected = $signed(a_value) * $signed(b_value);
-      if (read_s32('h380) != expected)
-        $fatal(
-          1,
-          "%s dtype=%0d/%0d got=%0d expected=%0d",
-          case_name, a_dtype, b_dtype, read_s32('h380), expected
+      if (a_dtype == NPU_DTYPE_INT4 || b_dtype == NPU_DTYPE_INT4) begin
+        submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
+        $display(
+          "SCALAR_INT4_DIRECT_ONLY_PASS %s dtype=%0d/%0d",
+          case_name, a_dtype, b_dtype
         );
-      $display(
-        "SCALAR_TASK_CYCLES %s dtype=%0d/%0d cycles=%0d",
-        case_name, a_dtype, b_dtype, last_submit_cycles
-      );
+      end else begin
+        submit_and_expect(NPU_STATUS_SUCCESS);
+        expected = $signed(a_value) * $signed(b_value);
+        if (read_s32('h380) != expected)
+          $fatal(
+            1,
+            "%s dtype=%0d/%0d got=%0d expected=%0d",
+            case_name, a_dtype, b_dtype, read_s32('h380), expected
+          );
+        $display(
+          "SCALAR_TASK_CYCLES %s dtype=%0d/%0d cycles=%0d",
+          case_name, a_dtype, b_dtype, last_submit_cycles
+        );
+      end
     end
   endtask
 
@@ -1550,6 +1556,65 @@ module tb_npu_matrix_engine;
     end
   endtask
 
+  task automatic run_inline_direct_int4_decode_case;
+    logic [79:0] payload;
+    begin
+      payload = {
+        14'h004, 14'h008, 14'h00c,
+        6'd15, 6'd15, 14'd16, 11'd0, 1'b1
+      };
+      inline_cmd = 128'd0;
+      inline_cmd[127:122] = 6'd35;
+      inline_cmd[121:112] = 10'h331;
+      inline_cmd[111:88] = 24'hff_ffff;
+      inline_cmd[81:80] = NPU_DTYPE_INT4;
+      inline_cmd[79:0] = payload;
+      #1;
+      if (!inline_decode_valid ||
+          inline_decode_engine != 4'd2 ||
+          inline_decode_opcode != NPU_MATRIX_DIRECT_GEMM)
+        $fatal(1, "inline packed INT4 Direct decode failed");
+      if (inline_decode_desc[448 +: 2] != NPU_DTYPE_INT4 ||
+          inline_decode_desc[16'h48 * 8 +: 32] != 32'd17 ||
+          inline_decode_desc[16'h58 * 8 +: 32] != 32'd16 ||
+          inline_decode_desc[16'h60 * 8 +: 32] != 32'd256 ||
+          inline_decode_desc[16'h64 * 8 +: 32] != 32'd256 ||
+          inline_decode_desc[16'h90 * 8 +: 8] != 8'd7 ||
+          inline_decode_desc[16'h91 * 8 +: 8] != 8'd8 ||
+          inline_decode_desc[16'h92 * 8 +: 8] != 8'd11 ||
+          !inline_decode_desc[16'h5c * 8 + 6])
+        $fatal(1, "inline packed INT4 Direct descriptor fields invalid");
+
+      /* INT4 K=511 is the largest safe four-lane accumulation, while K=512
+       * must be split in software and chained through accumulate_c. */
+      inline_cmd[25:12] = 14'd510;
+      #1;
+      if (!inline_decode_valid)
+        $fatal(1, "inline packed INT4 Direct K=511 rejected");
+      inline_cmd[25:12] = 14'd511;
+      #1;
+      if (inline_decode_valid)
+        $fatal(1, "inline packed INT4 Direct K=512 accepted");
+
+      /* The ordinary Matrix instruction remains INT8/INT16 only. */
+      payload = {
+        14'h004, 14'h008, 14'h00c, 12'd0,
+        6'd0, 6'd0, 6'd0,
+        1'b0, NPU_DTYPE_INT32, 5'd0
+      };
+      inline_cmd = 128'd0;
+      inline_cmd[127:122] = 6'd14;
+      inline_cmd[121:112] = 10'h332;
+      inline_cmd[111:88] = 24'hff_ffff;
+      inline_cmd[81:80] = NPU_DTYPE_INT4;
+      inline_cmd[79:0] = payload;
+      #1;
+      if (inline_decode_valid)
+        $fatal(1, "ordinary inline Matrix unexpectedly accepted INT4");
+      $display("inline packed INT4 Direct-only decode boundary PASS");
+    end
+  endtask
+
   task automatic run_inline_zero_case;
     integer pe_request_before;
     logic [2047:0] saved_desc;
@@ -1637,6 +1702,7 @@ module tb_npu_matrix_engine;
     if (task_outer_supported)
       $fatal(1, "ordinary GEMM incorrectly advertised the 0x46 route");
 
+    run_inline_direct_int4_decode_case();
     run_inline_zero_case();
 
     l1.mem['h100] = 8'd1;
@@ -1691,7 +1757,7 @@ module tb_npu_matrix_engine;
     put8('h90, 8'd7);
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
-    run_scalar_reserved_dtype_case();
+    run_scalar_int4_unsupported_case();
     run_scalar_single_product_case(
       NPU_DTYPE_INT8, NPU_DTYPE_INT8,
       -16'sd6, 16'sd7, "m1_int8"
@@ -1708,7 +1774,7 @@ module tb_npu_matrix_engine;
       NPU_DTYPE_INT8, NPU_DTYPE_INT4,
       -16'sd6, -16'sd2, "m1_int8_int4"
     );
-    $display("scalar mixed INT4/INT8 unified-array path PASS");
+    $display("scalar INT4 Direct-only boundary PASS");
     run_scalar_tiled_b_case();
     run_scalar_tiled_rollover_case(
       NPU_DTYPE_INT8, 8'd0, 8'd2
@@ -1839,13 +1905,12 @@ module tb_npu_matrix_engine;
         "matrix PE traffic mismatch requests=%0d responses=%0d",
         pe_request_count, pe_response_count
       );
-    if (!(saw_scalar_int16 && saw_scalar_int8 &&
-          saw_scalar_int4_mixed) ||
+    if (!(saw_scalar_int16 && saw_scalar_int8) ||
         saw_outer_int16 || saw_outer_int8)
       $fatal(
         1,
-        "matrix PE coverage scalar=%b%b%b disabled_outer=%b%b",
-        saw_scalar_int16, saw_scalar_int8, saw_scalar_int4_mixed,
+        "matrix PE coverage scalar=%b%b disabled_outer=%b%b",
+        saw_scalar_int16, saw_scalar_int8,
         saw_outer_int16, saw_outer_int8
       );
 

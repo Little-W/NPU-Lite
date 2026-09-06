@@ -17,7 +17,7 @@ module npu_matrix_direct_array_datapath (
   input  logic          compute_step_i,
   input  logic [1:0]    dtype_i,
   input  logic          operand_load_valid_i,
-  input  logic [24*64-1:0] operand_panel_data_i,
+  input  logic [32*64-1:0] operand_panel_data_i,
 
   /*
    * General array micro-op port.  A request supplies all row/column
@@ -57,10 +57,10 @@ module npu_matrix_direct_array_datapath (
 
   import npu_engine_pkg::*;
 
-  logic [31:0] row_operand_q [0:15];
-  logic [31:0] col_operand_q [0:15];
-  logic [16*32-1:0] row_operands;
-  logic [16*32-1:0] col_operands;
+  logic [63:0] row_operand_q [0:15];
+  logic [63:0] col_operand_q [0:15];
+  logic [16*64-1:0] row_operands;
+  logic [16*64-1:0] col_operands;
   logic [16*48-1:0] row_col0_accums;
   logic [16*48-1:0] row_col1_accums;
   logic [15:0] row_enable;
@@ -132,9 +132,11 @@ module npu_matrix_direct_array_datapath (
         ARRAY_UOP_ISSUE:
           array_uop_state_q <= ARRAY_UOP_DRAIN;
         ARRAY_UOP_DRAIN: begin
+          /* The one-stage product pipeline commits on this edge; RESPONSE
+           * observes the updated accumulators immediately afterward. */
           if (array_uop_last_q)
             array_uop_state_q <= ARRAY_UOP_RESPONSE;
-          else
+          else if (!array_uop_last_q)
             array_uop_state_q <= ARRAY_UOP_IDLE;
         end
         ARRAY_UOP_RESPONSE:
@@ -148,25 +150,15 @@ module npu_matrix_direct_array_datapath (
   always_ff @(posedge clk_i) begin
     if (operand_load_valid_i) begin
       if (dtype_i == NPU_DTYPE_INT4) begin
-        for (integer row = 0; row < 16; row++) begin
-          for (integer lane = 0; lane < 4; lane++) begin
-            row_operand_q[row][lane*8 +: 8] <= {{4{
-              operand_panel_data_i[row*64 + lane*8 + 3]}},
-              operand_panel_data_i[row*64 + lane*8 +: 4]};
-          end
-        end
-        for (integer k = 0; k < 4; k++) begin
-          for (integer col = 0; col < 16; col++) begin
-            col_operand_q[col][k*8 +: 8] <= {{4{
-              operand_panel_data_i[(16 + k*2 + col/8)*64 +
-                                   (col%8)*8 + 3]}},
-              operand_panel_data_i[(16 + k*2 + col/8)*64 +
-                                   (col%8)*8 +: 4]};
-          end
-        end
+        for (integer row = 0; row < 16; row++)
+          row_operand_q[row] <= operand_panel_data_i[row*64 +: 64];
+        for (integer col = 0; col < 16; col++)
+          col_operand_q[col] <= operand_panel_data_i[(16+col)*64 +: 64];
       end else if (dtype_i == NPU_DTYPE_INT8) begin
         for (integer row = 0; row < 16; row++) begin
-          row_operand_q[row] <= operand_panel_data_i[row*64 +: 32];
+          row_operand_q[row] <= {
+            32'd0, operand_panel_data_i[row*64 +: 32]
+          };
         end
         for (integer k = 0; k < 4; k++) begin
           for (integer col = 0; col < 16; col++) begin
@@ -175,15 +167,17 @@ module npu_matrix_direct_array_datapath (
                                    (col%8)*8 +: 8];
           end
         end
+        for (integer col = 0; col < 16; col++)
+          col_operand_q[col][63:32] <= 32'd0;
       end else if (dtype_i == NPU_DTYPE_INT16) begin
         for (integer row = 0; row < 16; row++) begin
           row_operand_q[row] <= {
-            16'd0, operand_panel_data_i[row*64 +: 16]
+            48'd0, operand_panel_data_i[row*64 +: 16]
           };
         end
         for (integer col = 0; col < 16; col++) begin
           col_operand_q[col] <= {
-            16'd0,
+            48'd0,
             operand_panel_data_i[(16 + col/4)*64 + (col%4)*16 +: 16]
           };
         end
@@ -192,19 +186,21 @@ module npu_matrix_direct_array_datapath (
       /* Reuse the panel operand registers.  The 0x46 data path remains a
        * direct register-to-PE connection with no new wide operand mux. */
       for (integer row = 0; row < 16; row++)
-        row_operand_q[row] <=
-          array_uop_row_operands_i[row*32 +: 32];
+        row_operand_q[row] <= {
+          32'd0, array_uop_row_operands_i[row*32 +: 32]
+        };
       for (integer col = 0; col < 16; col++)
-        col_operand_q[col] <=
-          array_uop_col_operands_i[col*32 +: 32];
+        col_operand_q[col] <= {
+          32'd0, array_uop_col_operands_i[col*32 +: 32]
+        };
     end
   end
 
   for (genvar row = 0; row < 16; row++) begin : g_row_operand
-    assign row_operands[row*32 +: 32] = row_operand_q[row];
+    assign row_operands[row*64 +: 64] = row_operand_q[row];
   end
   for (genvar col = 0; col < 16; col++) begin : g_col_operand
-    assign col_operands[col*32 +: 32] = col_operand_q[col];
+    assign col_operands[col*64 +: 64] = col_operand_q[col];
   end
 
   /* These optional statistics are retained for the standalone PE-array test.

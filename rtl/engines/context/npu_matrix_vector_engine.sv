@@ -63,7 +63,7 @@ module npu_matrix_vector_engine #(
   output logic [16*64-1:0]           panel_req_wdata_o,
   input  logic                       panel_rsp_valid_i,
   output logic                       panel_rsp_ready_o,
-  input  logic [24*64-1:0]           panel_rsp_rdata_i,
+  input  logic [32*64-1:0]           panel_rsp_rdata_i,
   input  logic [2:0]                 panel_rsp_status_i,
 
   input  logic                       protocol_error_clear_i,

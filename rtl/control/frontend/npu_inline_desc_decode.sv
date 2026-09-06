@@ -259,10 +259,14 @@ module npu_inline_desc_decode (
     direct_m = {26'd0, cmd_i[37:32]} + 1'b1;
     direct_n = {26'd0, cmd_i[31:26]} + 1'b1;
     direct_k = {18'd0, cmd_i[25:12]} + 1'b1;
-    direct_group_count =
-      cmd_i[81:80] == NPU_DTYPE_INT8
-        ? (direct_k + 32'd3) >> 2
-        : direct_k;
+    unique case (cmd_i[81:80])
+      NPU_DTYPE_INT4:
+        direct_group_count = (direct_k + 32'd15) >> 4;
+      NPU_DTYPE_INT8:
+        direct_group_count = (direct_k + 32'd3) >> 2;
+      default:
+        direct_group_count = direct_k;
+    endcase
 
     matrix_src_dtype = cmd_i[81:80];
     if (cmd_i[127:122] == 6'd13) begin
@@ -707,11 +711,17 @@ module npu_inline_desc_decode (
         numeric_cfg[7:6] = dst_dtype;
         numeric_cfg[12] = 1'b1;
 
+        /* Packed INT4 is a Direct-array-only Matrix contract.  Ordinary
+         * Matrix opcodes continue to use matrix_mul_input_dtype_valid(),
+         * which deliberately accepts only INT8 and INT16. */
         valid_o = valid_o &&
-          matrix_mul_input_dtype_valid(src_dtype) &&
+          (matrix_mul_input_dtype_valid(src_dtype) ||
+           src_dtype == NPU_DTYPE_INT4) &&
           direct_m == 32'd16 &&
           direct_n == 32'd16 &&
-          direct_k != 0 && direct_k <= 32'd16384 &&
+          direct_k != 0 &&
+          ((src_dtype == NPU_DTYPE_INT4 && direct_k <= 32'd511) ||
+           (src_dtype != NPU_DTYPE_INT4 && direct_k <= 32'd16384)) &&
           payload[11:1] == 11'd0;
 
         desc_flat_o[39:32] = 8'd0;
@@ -725,22 +735,32 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h4c * 8 +: 32] = 32'd1;
         desc_flat_o[16'h50 * 8 +: 32] = 32'd16;
         desc_flat_o[16'h54 * 8 +: 32] = 32'd16;
-        desc_flat_o[16'h58 * 8 +: 32] =
-          src_dtype == NPU_DTYPE_INT8 ? 32'd4 : 32'd1;
+        unique case (src_dtype)
+          NPU_DTYPE_INT4:
+            desc_flat_o[16'h58 * 8 +: 32] = 32'd16;
+          NPU_DTYPE_INT8:
+            desc_flat_o[16'h58 * 8 +: 32] = 32'd4;
+          default:
+            desc_flat_o[16'h58 * 8 +: 32] = 32'd1;
+        endcase
         matrix_flags = 32'h0000_0080;
         matrix_flags[6] = payload[0];
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
-        desc_flat_o[16'h64 * 8 +: 32] =
-          src_dtype == NPU_DTYPE_INT8
-            ? (direct_group_count << 6)
-            : (direct_group_count << 5);
+        unique case (src_dtype)
+          NPU_DTYPE_INT4:
+            desc_flat_o[16'h64 * 8 +: 32] = direct_group_count << 7;
+          NPU_DTYPE_INT8:
+            desc_flat_o[16'h64 * 8 +: 32] = direct_group_count << 6;
+          default:
+            desc_flat_o[16'h64 * 8 +: 32] = direct_group_count << 5;
+        endcase
         desc_flat_o[16'h68 * 8 +: 32] = 32'd1024;
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
         desc_flat_o[16'h90 * 8 +: 8] =
-          src_dtype == NPU_DTYPE_INT8 ? 8'd7 : 8'd9;
+          src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7;
         desc_flat_o[16'h91 * 8 +: 8] =
-          src_dtype == NPU_DTYPE_INT8 ? 8'd8 : 8'd10;
+          src_dtype == NPU_DTYPE_INT16 ? 8'd10 : 8'd8;
         desc_flat_o[16'h92 * 8 +: 8] = 8'd11;
       end
 

@@ -126,7 +126,7 @@ Candidate 的 logical LUT primitive 为 25,248，最终 Slice LUT 为 18,864；r
 
 针对行广播再筛选“一个公共 4-bit A 乘六个 B”的 6 路 packed 乘法：把六个 B 拼成 24 bit 做一次乘法，再按 base-16 长乘法进位恢复六个独立 8-bit 无符号乘积。100 万组随机事务和覆盖全部 2²⁸ 输入位型的 SAT 均证明恢复结果等价。六个原生 4×4 乘法基线为 96 LUT、48 FF、12 CARRY4、0 DSP、WNS +7.082 ns；自动映射 packed 候选为 188 LUT、48 FF、18 CARRY4、0 DSP、WNS +2.294 ns。只在隔离探针中要求 24×4 主乘法使用块乘法资源后，候选为 119 LUT、48 FF、12 CARRY4、1 DSP、WNS +1.856 ns，仍比基线多 23 LUT。逐字段高半乘积和进位恢复抵消了 packed 主乘法的收益，因此该方案淘汰，属性探针不进入生产 RTL。
 
-Direct 广播阵列按上述 lane 数扩展逻辑 N 维：INT4 为 16×64、INT8 为 16×32、INT16 为 16×16。一个面板中，INT4 的 A 为 16 行×16 bit、B 为 16 列×64 bit，共 4+16=20 个 64-bit 字；INT8 为 4+8=12 个字；INT16 为 4+4=8 个字，均不超过现有 24-word 面板容量。INT4 的两个元素仍打包在一个字节中，偶数下标放低半字节、奇数下标放高半字节；奇数元素尾部只填充最后一个未用半字节。
+Direct 广播阵列按数据格式固定每拍 K 展开：INT4/INT8/INT16 分别为 16/4/1。L1BUF 的物理面板响应扩为 32 个 64-bit word：INT4 的 A 为 16 行×64 bit、B 为 16 列×64 bit，共 16+16=32 word；INT8 的 A 为 16 行×32 bit、B 为 16 列×32 bit，共占 16+8=24 个有效 word；INT16 的 A 为 16 行×16 bit、B 为 16 列×16 bit，共占 16+4=20 个有效 word。INT4 的两个元素仍打包在一个字节中，偶数下标放低半字节、奇数下标放高半字节；奇数元素尾部的未用高半字节填零。
 
 动态有符号、集中符号修正、阵列共享预解码、分组字节重组和 Booth 部分积等完整 PE 候选均已完成逐周期仿真和同口径 OOC。实验分组 PE 中的最小 4×4 候选为 Booth 基乘法配合原乘积寄存边界的 12,719 LUT，相对分组基线减少 896 LUT 并保持 +2.353 ns WNS；但把相同基乘法替换放入正式 `npu_matrix_outer_pe` 后，4×4 阵列从 8,092 增至 8,586 LUT，因此生产 RTL 保持原生乘法表达式。组结果寄存在原生乘法基线中能减少 26 LUT 和 960 FF，但与 Booth 组合后反而比 Booth 乘积寄存版本增加 874 LUT；显式阵列共享 digit/sign 解码也在单 PE 核心报告中看似节省 187 LUT，却在 4×4 实阵列中增加 188 LUT。后续不依据拆分核心线性外推，也不默认把两项局部正向修改叠加；所有跨 PE 共享和流水边界组合必须用至少 4×4 成对综合筛选，候选还必须在生产 PE 层级复验。当前结果只作为微架构筛选结果，尚未替换正式 packed PE。进入正式 RTL 前还需同时验证多 lane 的 `accumulate_c` 装载、结果写回、非规则 N 尾部屏蔽和 K 分块续算。INT4 的 16-bit 局部累加 lane 对最坏正乘积采用 K≤511 的安全块长，块间符号扩展为 INT32 后续加，避免局部溢出。只接受功能、16/4/1 MAC 吞吐和正 WNS 都不退化的实现。
 
@@ -163,6 +163,16 @@ packed INT4 功能提交 `1fbcbc8` 的完整 `npu_vector_engine` 严格 OOC 基�
 Compiler 已能生成 INT4 常量、模型 artifact、运行时输入/输出和 Vector 任务；无量化参数的 INT4 MUL 按宽化语义写 INT32。DMA 没有半字节转换路径，编译器统一使用 INT8 原始 byte 视图并以物理存储字节数传输。Driver 增加按行 pack/unpack API，CModel 增加半字节寻址、符号扩展、读改写以及奇数尾部清零。Complex 继续拒绝 INT4；在生产 Matrix packed 数据路径与面板合同合入前，assembler、inline decode 和 CModel 继续拒绝 Matrix INT4，防止软件提前生成不可执行命令。
 
 验证结果：compiler 全量 235 项通过、39 项因环境条件跳过；compiler 生成的 INT4/INT8/INT16 widening MUL 指令经 inline decode 后在真实 CModel 执行通过；CModel 43 项全部通过；Driver 全部回归及 packed `[-8,-1,0,3,7] -> f8 30 07` 边界通过；真实 Vector Engine 回归通过，报告 `pe_requests=54`；Inline Scheduler 独立重编译通过全部 128-bit 指令展开检查，包括 INT4 Vector 合法组合和 DMA/Matrix INT4 拒绝边界。该提交没有综合面积数据，不改变 LUT 统计。
+
+### 2026-09-06：Matrix packed INT4 生产功能恢复基线
+
+本轮把 `DIRECT_GEMM` 的 INT4 从历史的一元素一字节占位语义恢复为每字节两个 signed INT4，并在同一套 16×16 物理 PE 中实现 INT4/INT8/INT16 的 16/4/1 MAC/PE/cycle。INT4 的低、高半字节分别保存偶数、奇数 K 元素；每个 PE 每拍并行使用 16 个 4×4 基础乘法器，四组 signed16 局部 lane 在全部 K 组完成后归一化，再独立加入 signed48 的旧 INT32 C seed。INT4 A、B 面板各为 16×64 bit，L1BUF 面板响应因此扩为 32 个 64-bit word；INT8 和 INT16 仍只使用前 24 和 20 个 word。Direct INT4 的硬件 K 上限为 511，超出时返回 `BAD_DESC`，软件用 `accumulate_c` 分段续算。普通 Scalar Matrix 的 INT4 仍拒绝；Scalar INT8/INT16 控制器只通过 `array_uop` 复用上述唯一 Matrix PE 阵列，没有恢复独立乘法器。
+
+功能回归覆盖 4×4/8×8 基乘法穷举、单 PE 400,000 周期逐拍比较、4×4 与 16×16 阵列、Direct 的 K=1/15/16/17/511 尾组和 K=512 拒绝、旧 C 累加、强制背压、flush、INT8/INT16 回归、Matrix Engine 的 Direct-only INT4 解码以及完整 Matrix stream。stream 共完成 12/12 项任务、800,228 个观察周期和 133,120 次 L1 请求，全部地址边界断言通过；普通 Scalar INT4 和混合 dtype 返回 `DTYPE_UNSUPPORTED`。L1BUF memory smoke、LSC capability CSR 精确值和全 RTL Verilator lint 也通过。
+
+该生产功能候选在 `4014b57` 基底上使用 `xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、`AreaOptimized_high` 加 `ExploreArea` 和 `general.maxThreads=1` 完成完整 `npu_matrix_engine` OOC。结果为 277,521 Slice LUT、51,600 FF、40,616 CARRY4、4 RAMB36、9 DSP；WNS -1.552 ns、TNS -17,063.947 ns、14,656 个 setup 失败端点，WHS +0.065 ns、THS 0。层次归属为 Direct Engine 272,023 LUT，其中 PE array 253,896 LUT、Direct controller 18,120 LUT；Scalar Engine 5,498 LUT。最差路径从阵列行级 `row_dtype_q` 出发，经过动态符号 4×4 乘法、组内归约和多位宽 contribution 重组，到 PE 的 `contribution_q`，共 25 级逻辑、11.245 ns 数据路径。综合和 `opt_design` 为 0 error、0 critical warning，Vivado 打印 334 条综合 warning；DRC 有 2 项 `UTLZ-1` Error，分别为 LUT 和 CARRY4 超出器件容量，另有 104 项 OOC、DSP/BRAM 异步控制相关 Warning。运行耗时 775 s，证据位于 `.work/matrix_packed_int4_recovery_20260906/run_candidate_4014b57/`。
+
+这组结果只证明 packed INT4 的端到端功能和完整阵列资源数量级，**不计为面积正向优化，也没有通过 100 MHz 时序验收**。PE array 占 Matrix LUT 的 91.5%，外围控制压缩无法把 277,521 LUT 降到约 25,000 LUT。下一轮必须在至少 4×4 真实生产阵列上筛选能同时减少基础乘法、动态符号选择和多位宽重组的结构；任何候选只有在完整阵列 LUT 净降且 WNS 为正后才允许替换生产 RTL。
 
 ## 方案与证据口径更新
 

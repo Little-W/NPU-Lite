@@ -49,7 +49,7 @@ module npu_matrix_direct_array_controller (
   output logic [16*64-1:0] panel_req_wdata_o,
   input  logic          panel_rsp_valid_i,
   output logic          panel_rsp_ready_o,
-  input  logic [24*64-1:0] panel_rsp_rdata_i,
+  input  logic [32*64-1:0] panel_rsp_rdata_i,
   input  logic [2:0]    panel_rsp_status_i,
 
   output logic          accum_clear_o,
@@ -61,7 +61,7 @@ module npu_matrix_direct_array_controller (
   output logic [2:0]    output_pair_select_o,
   output logic [1:0]    dtype_o,
   output logic          operand_load_valid_o,
-  output logic [24*64-1:0] operand_panel_data_o,
+  output logic [32*64-1:0] operand_panel_data_o,
   input  logic          compute_pipeline_pending_i,
   input  logic [16*32-1:0] output_low_i,
   input  logic [16*32-1:0] output_high_i
@@ -104,10 +104,17 @@ module npu_matrix_direct_array_controller (
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
-  wire incoming_narrow = incoming_a_dtype == NPU_DTYPE_INT4 ||
-                         incoming_a_dtype == NPU_DTYPE_INT8;
-  wire [14:0] incoming_group_count = incoming_narrow
-    ? 15'((incoming_k + 32'd3) >> 2) : incoming_k[14:0];
+  logic [14:0] incoming_group_count;
+  always_comb begin
+    case (incoming_a_dtype)
+      NPU_DTYPE_INT4:
+        incoming_group_count = 15'((incoming_k + 32'd15) >> 4);
+      NPU_DTYPE_INT8:
+        incoming_group_count = 15'((incoming_k + 32'd3) >> 2);
+      default:
+        incoming_group_count = incoming_k[14:0];
+    endcase
+  end
   /*
    * All Matrix tasks originate in npu_inline_desc_decode.  Its DIRECT_GEMM
    * branch checks opcode, data types, dimensions, alignment, reserved bits
@@ -117,12 +124,20 @@ module npu_matrix_direct_array_controller (
    * controller therefore uses the decoder's valid-task contract and only
    * classifies the already-decoded direct opcode.
    */
-  wire incoming_direct_valid = opcode_i == NPU_MATRIX_DIRECT_GEMM;
+  wire incoming_direct_opcode = opcode_i == NPU_MATRIX_DIRECT_GEMM;
+  /* Four signed16 INT4 lanes hold at most 128 products apiece.  Commands
+   * with larger K must be split by software and chained with accumulate_c,
+   * rather than silently overflowing an internal lane. */
+  wire incoming_k_supported = incoming_a_dtype != NPU_DTYPE_INT4 ||
+                              incoming_k <= 32'd511;
+  wire incoming_direct_valid = incoming_direct_opcode && incoming_k_supported;
 
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
 
-  assign task_supported_o = incoming_direct_valid;
+  /* Keep the opcode routed to this controller so an out-of-range INT4 K
+   * completes with BAD_DESC instead of falling through to another engine. */
+  assign task_supported_o = incoming_direct_opcode;
   assign task_ready_o = state_q == ST_IDLE;
   assign done_valid_o = state_q == ST_DONE;
   assign done_status_o = status_q;

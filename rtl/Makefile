@@ -489,6 +489,7 @@ engine-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_outer_engine.sv \
+		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_base_mul8.sv \
 		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
 		engines/shared_mac/npu_shared_mac_precision_compose.sv \
@@ -524,7 +525,9 @@ outer-pe-test:
 		-Mdir $(GEN_DIR)/outer_pe \
 		-o Vtb_npu_matrix_outer_pe_array \
 		engines/npu_engine_pkg.sv \
+		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/matrix/npu_matrix_segmented_adder64.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_matrix_outer_pe_array.sv \
 		engines/tb/tb_npu_matrix_outer_pe_array.sv
@@ -543,7 +546,9 @@ direct-array-test:
 		-Mdir $(GEN_DIR)/direct_array \
 		-o Vtb_npu_matrix_direct_array_engine \
 		engines/npu_engine_pkg.sv \
+		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_base_mul8.sv \
+		engines/matrix/npu_matrix_segmented_adder64.sv \
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_matrix_outer_pe_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
@@ -593,6 +598,7 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_outer_engine.sv \
+		engines/matrix/npu_matrix_base_mul4.sv \
 		engines/matrix/npu_matrix_base_mul8.sv \
 		engines/shared_mac/npu_shared_mac_base_mul_stage.sv \
 		engines/shared_mac/npu_shared_mac_precision_compose.sv \
