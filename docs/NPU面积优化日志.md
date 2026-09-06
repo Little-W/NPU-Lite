@@ -1,5 +1,21 @@
 # NPU 面积优化日志
 
+### 2026-09-06：转向 16 个物理 PE 的可重构 Matrix/Vector 阵列
+
+受全核 `<45,000 LUT` 约束，生产候选从 256 个物理 PE 的固定
+`16×16` 阵列改为 16 个物理 PE，在任务级静态配置为 `4×4`、`2×8`
+或 `1×16`。矩阵乘法、GEMV、DOT 和 Vector MUL/FMA 复用这些 PE；
+MAX、CMP、SELECT、CLAMP、RELU 等操作使用同一流接口旁的轻量 SIMD
+ALU。此前 256-PE 的面积与算力数据继续作为历史基线，不再是必须保持的
+生产规模。
+
+首个面积优先 PE 把一个 16-bit 输入字解释为 `4×INT4`、`2×INT8` 或
+`1×INT16`，分别输出独立 32-bit 乘积；Matrix 模式把有效 lane 归约到
+一个 48-bit 局部累加器，Vector 模式直接使用 lane 乘积。四个 signed
+`4×4` 乘法与两条宽乘法互斥使用，宽乘法由 Vivado 自动映射，不含
+`use_dsp` 属性、器件原语或资源命名包装。乘积、contribution 和累加器
+之间设置明确流水边界，保持连续输入 `II=1`。
+
 ### 2026-09-06：多位宽共享乘法网络文献调研与下一版 Matrix 结构
 
 完成精确多位宽 MAC、bit-group unrolling、Sum-Together、BitFusion、BitBlade、DVAFS、bit-serial、DSP packing 和 FPGA multiplier tiling 的论文及公开 RTL 调研；通过电子科技大学 WebVPN 的正常入口核对 IEEE Xplore 与 ACM Digital Library 原文，详细结论见 [多位宽共享乘法网络调研](多位宽共享乘法网络调研.md)。本项只更新设计依据，**没有新增面积收益，不计作面积正向优化**。
@@ -10,7 +26,7 @@
 
 ## 记录规则
 
-全核验收器件为 `xc7a200tfbg484-3`，时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。2026-09-05 按最新目标改为 Slice LUT < 45,000；Matrix 独立阶段目标约 25,000 LUT，Vector 独立统计，二者只在最终集成时与共享存储通路一起综合。保留 16×16 物理 PE、INT4/INT8/INT16 的 16/4/1 MAC/PE/cycle 吞吐、每字节两个 INT4 的字节对齐存储、1 MiB 16-bank 1R1W L1BUF 和全部指令功能；Matrix、Vector 和 Complex 乘法均允许 Vivado 自动映射 DSP，但全核 DSP 不得超过器件容量。INT4 不要求必须映射 DSP，也不允许因映射困难而删减功能或吞吐。矩阵乘法共用 PE，非矩阵额外操作可使用专用硬件。
+全核验收器件为 `xc7a200tfbg484-3`，时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。Slice LUT 必须低于 45,000。最新生产规模为 16 个物理 PE，可配置为 `4×4`、`2×8` 或 `1×16`；独立 Vector 乘法器退出生产方案，矩阵与向量乘法共用 PE。面积优先 PE 的阶段合同为 INT4/INT8/INT16 每 PE 每周期 `4/2/1 MAC`，阵列在 100 MHz 下对应 `12.8/6.4/3.2 GOPS`。保留每字节两个 INT4 的字节对齐存储、1 MiB 16-bank 1R1W L1BUF 和现有指令语义；Matrix/Vector 和 Complex 乘法允许 Vivado 自动映射 DSP，但全核 DSP 不得超过器件容量。非乘法向量操作可以使用专用轻量硬件。
 
 每项面积修改先运行功能回归，再以修改前后的同一顶层、同一参数、同一约束和同一 Vivado 版本做 OOC 或全核综合。只有 LUT 减少、功能与性能约束不退化的修改才记为正向优化并单独提交。日志记录提交、源码清单、综合目录、LUT/FF/BRAM/DSP、WNS、周期检查和警告变化；OOC 结果不能代替全核结果。
 
@@ -24,6 +40,7 @@
 
 | 日期 | 提交/快照 | 综合范围 | 修改前 LUT | 修改后 LUT | LUT 变化 | FF | DSP | WNS/ns | 验证与说明 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2026-09-06 | 本提交 | 统一 Matrix/Vector 单 PE OOC | 1,041 | 636 | -405 (-38.90%) | 137 | 2 | +3.492 | 面积优先 PE 采用 `4×INT4/2×INT8/1×INT16` lane 合同，代替旧 `16/4/1` 高吞吐 PE；INT16 吞吐不变，INT4/INT8 吞吐分别降为 1/4 和 1/2。两级算术流水保持 `II=1`，raw product 供 Vector，lane sum 供 Matrix。20,000 个随机任务覆盖三 dtype、负数极值、随机 lane mask、C seed、连续输入、气泡及逐 lane 原始乘积，严格 Verilator lint 零告警。相同器件和约束下旧 PE 为 1,041 LUT/179 FF/0 DSP、WNS -0.979 ns；以主仓库最终模块名和源码重跑的新 PE 为 636 LUT/137 FF/2 DSP、WNS +3.492 ns、WHS +0.119 ns。该结果是单 PE 正向候选，最终净收益仍须由 16-PE 三拓扑阵列和完整引擎复核；结构化记录见 `docs/performance/npu_matrix_vector_pe_pareto_20260906.json`。 |
 | 2026-09-05 | `439af9f` | 单个流水线 Direct PE OOC | 660 | 635 | -25 (-3.79%) | 115 | 0 | +4.288 | 把 4×4 绝对值移位加法改为无符号 LUT 乘法核加二补码符号修正；`base-mul` 穷举 4×4/8×8、`outer-pe` 16×16 阵列及 Vector fast/serial 回归通过；目录 `.work/outer_pe_probe_unsigned4_correction_20260905_1`。INT4/INT8 每 PE 每步仍完成 4 个乘积，INT16 每 PE 每步完成 1 个乘积。 |
 | 2026-09-05 | `2a60d4b` | 单个流水线 Direct PE OOC | 635 | 624 | -11 (-1.73%) | 115 | 0 | +4.288 | 4 位操作数按符号模式扩展为 5 位后直接进入 LUT 乘法器，消除每个 4×4 单元的两条显式二补码修正链；`base-mul` 穷举 4×4/8×8、`outer-pe` 256 PE 阵列、Direct Array INT4/INT8/INT16 回归通过，K=1024 仍为 256 个计算周期；目录 `.work/outer_pe_probe_signed5_mul_20260905_1`。 |
 | 2026-09-05 | `442bae5` | 单个流水线 Direct PE OOC | 624 | 608 | -16 (-2.56%) | 115 | 0 | +4.288 | 固定 unsigned×unsigned 和 signed×signed 的 4×4 实例分别使用原生 4 位表达式，混合或运行时符号模式继续使用 5 位扩展，避免常量符号位仍扩大乘法器；4×4/8×8 穷举、256 PE 阵列及 Direct Array 三种 dtype 回归通过；目录 `.work/outer_pe_probe_specialized_mul4_20260905_1`。 |
