@@ -525,6 +525,8 @@ class EndToEndCompilerTests(unittest.TestCase):
             "aligned_integer_gemm_uses_direct_array",
         )
         self.assertEqual(len(result.runtime["direct_panels"]), 1)
+        self.assertIsNone(result.tensors["x"].l1_addr)
+        self.assertIsNone(result.tensors["y"].l1_addr)
 
         finite_l1 = compiler.compile_model_document(
             document,
@@ -623,6 +625,46 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(panel["n"], 17)
         self.assertEqual(panel["packed_a_bytes"], 640)
         self.assertEqual(panel["packed_c_bytes"], 2048)
+
+    def test_direct_only_io_does_not_limit_qwen_column_reuse(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "qwen_wide_direct_matmul"},
+            "inputs": [
+                {"name": "x", "shape": [32, 3072], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [3072, 256],
+                    "dtype": "int8",
+                    "data": [1] * (3072 * 256),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        self.assertEqual(len(result.runtime["direct_panels"]), 1)
+        self.assertTrue(
+            all(
+                operation["opcode"] == "DIRECT_GEMM"
+                for operation in result.runtime["operations"]
+                if operation["engine"] == "matrix"
+            )
+        )
+        self.assertIsNone(result.tensors["x"].l1_addr)
+        self.assertIsNone(result.tensors["y"].l1_addr)
 
     def test_int16_mn_tails_use_padded_direct_array(self) -> None:
         document = {

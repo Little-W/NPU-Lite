@@ -1412,6 +1412,7 @@ def direct_gemm_plans(
             or source.dtype not in ("int4", "int8", "int16")
             or weight.dtype != source.dtype
             or destination.dtype != "int32"
+            or destination.consumers
         ):
             continue
         m, k = source.shape
@@ -1742,7 +1743,9 @@ def _allocate_high_level_l1(
     reuse: bool = True,
     banks: int = 16,
     bank_coloring: bool = True,
+    excluded_names: set[str] | None = None,
 ) -> None:
+    excluded = excluded_names or set()
     readers: dict[str, set[str]] = {}
     for operator in operators:
         kind = operator.op_type.lower()
@@ -1756,7 +1759,7 @@ def _allocate_high_level_l1(
     }
     candidates: list[TensorInfo] = []
     for tensor in tensors.values():
-        if tensor.kind == "constant":
+        if tensor.kind == "constant" or tensor.name in excluded:
             continue
         tensor.storage_bytes = logical_tensor_bytes(
             tensor.shape, tensor.dtype
@@ -1843,7 +1846,8 @@ def _allocate_high_level_l1(
 
 def allocate_high_level_l1(tensors: dict[str, TensorInfo], operators: Sequence[OperatorInfo],
                            allocator: AddressAllocator, *, reuse: bool = True,
-                           banks: int = 16, bank_coloring: bool = True) -> None:
+                           banks: int = 16, bank_coloring: bool = True,
+                           excluded_names: set[str] | None = None) -> None:
     # Bank padding must never turn a previously fitting model into a spill.
     start = allocator.cursor
     fields = ("l1_addr", "storage_id", "allocation_bytes", "reused_from")
@@ -1851,7 +1855,8 @@ def allocate_high_level_l1(tensors: dict[str, TensorInfo], operators: Sequence[O
              for name, tensor in tensors.items()}
     try:
         _allocate_high_level_l1(tensors, operators, allocator, reuse=reuse,
-                                banks=banks, bank_coloring=bank_coloring)
+                                banks=banks, bank_coloring=bank_coloring,
+                                excluded_names=excluded_names)
     except L1CapacityError:
         if not bank_coloring:
             raise
@@ -1860,7 +1865,8 @@ def allocate_high_level_l1(tensors: dict[str, TensorInfo], operators: Sequence[O
             for field, value in zip(fields, values):
                 setattr(tensors[name], field, value)
         _allocate_high_level_l1(tensors, operators, allocator, reuse=reuse,
-                                banks=banks, bank_coloring=False)
+                                banks=banks, bank_coloring=False,
+                                excluded_names=excluded_names)
 
 
 def allocate_model_storage(
@@ -1871,6 +1877,7 @@ def allocate_model_storage(
     arena: ConstantArena,
     *,
     streaming: bool = False,
+    l1_excluded_names: set[str] | None = None,
 ) -> tuple[AddressAllocator, dict[str, AddressAllocator], bytes]:
     constant_image = arena.finalize()
     l1_limit = (1 << 48) if streaming else target.l1_bytes
@@ -1918,6 +1925,7 @@ def allocate_model_storage(
         reuse=not streaming,
         banks=target.l1_banks,
         bank_coloring=target.l1_bank_coloring,
+        excluded_names=l1_excluded_names,
     )
     for tensor in list(tensors.values()):
         if tensor.kind == "input":
@@ -7043,6 +7051,18 @@ def _compile_model_document_mode(
     selected_direct = (
         {} if streaming else direct_gemm_plans(tensors, operators, target)
     )
+    direct_operator_names = set(selected_direct)
+    direct_only_l1_names = {
+        plan.source_name
+        for plan in selected_direct.values()
+        if all(
+            consumer in direct_operator_names
+            for consumer in tensors[plan.source_name].consumers
+        )
+    }
+    direct_only_l1_names.update(
+        plan.destination_name for plan in selected_direct.values()
+    )
     arena, requant_by_shift = prepare_constant_arena(
         tensors, operators, target, selected_direct
     )
@@ -7053,6 +7073,7 @@ def _compile_model_document_mode(
         target,
         arena,
         streaming=streaming,
+        l1_excluded_names=direct_only_l1_names,
     )
     allocate_direct_panel_tensors(
         tensors, allocator, ddr_allocators, selected_direct

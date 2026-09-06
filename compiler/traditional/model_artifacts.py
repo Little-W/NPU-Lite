@@ -245,6 +245,8 @@ def _binding_rows(
             if code == selector
         )
         offset = int(value["region_offset"])
+        l1_addr = value.get("l1_addr")
+        l1_value = 0 if l1_addr is None else int(l1_addr)
         rows.append(
             "    {"
             + f"{c_string(str(value['name']))}, "
@@ -252,7 +254,7 @@ def _binding_rows(
             + f"UINT32_C(0x{offset:x}), "
             + f"{upper}_{selector_name.upper()}_BASE + "
             + f"UINT64_C(0x{offset:x}), "
-            + f"UINT64_C(0x{int(value['l1_addr']):x}), "
+            + f"UINT64_C(0x{l1_value:x}), "
             + f"{int(value['bytes'])}u, "
             + f"{npu_assembler.DTYPE_CODES[str(value['dtype'])]}u, "
             + f"{len(value_shape)}u, "
