@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "unified_matrix_elementwise_stream_frontend_p0_risk_probe",
+  "measurement_parent": "b0959451e855e53d8e8065bde43934cf51a8210d",
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "synthesis_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "max_threads": 2,
+    "front_end_script": ".work/matrix_elementwise_stream_p0_20260906/run_scaled_frontend_ooc.tcl",
+    "front_end_script_sha256": "d0783e805b453dd54febc49f990511252e79c10e5eadcf4157104bb8a49a15fb",
+    "alu_script": ".work/matrix_elementwise_stream_p0_20260906/run_scaled_alu_ooc.tcl",
+    "alu_script_sha256": "8ef2ba6859aaff2d2063dd55890a399a81ef70f5a3eba0600dd4398ad01e367c"
+  },
+  "source_sha256": {
+    "npu_stream_elementwise_alu.sv": "1df4113f3da4e5efb5568d919e147a6b665676318b36d8982fdeba10583ac6ba",
+    "npu_matrix_elementwise_stream_frontend.sv": "3774b6ad47fdf6fd3435a63963b5c1d2b234552aec1044abe48d952a4812af86",
+    "tb_npu_matrix_elementwise_stream_frontend.sv": "3e8ee486db9b56a0b316135e2e90050d388d8537c4dac61d36c0492c9bc5c78a"
+  },
+  "configuration_contract": {
+    "matrix_columns": 16,
+    "token_width_bits": "MATRIX_ROWS * 64",
+    "simd_lanes": "MATRIX_ROWS * 2",
+    "b_panel_width_bits": 1024,
+    "b_panel_adapter_phases": "ceil(16 / MATRIX_ROWS)",
+    "note": "B remains a logical 16x64-bit panel. Narrow stream tokens are phased by the Matrix adapter and do not create a PE-local operand bus."
+  },
+  "front_end_ooc": [
+    {
+      "matrix_rows": 2,
+      "token_bits": 128,
+      "simd_lanes": 4,
+      "lut": 2669,
+      "ff": 965,
+      "carry4": 234,
+      "dsp": 0,
+      "wns_ns": 0.633,
+      "tns_ns": 0.0,
+      "setup_failing_endpoints": 0,
+      "whs_ns": 0.055,
+      "ths_ns": 0.0,
+      "build_dir": ".work/matrix_elementwise_stream_p0_20260906/scaled_rows2_ooc_v3",
+      "report_sha256": {
+        "utilization": "ea22fa22f24ba0f1f286f31efe67c23bdf2a5d4d12a726b2dd914aa4f7d72b40",
+        "hierarchical_utilization": "54a978d3132b89cdcdc96c5c92ea3b88b8b0686a82b37451a85aae69bfef489c",
+        "timing_summary": "ba55202380508e01a0bf919201d94f5c4c9428ef73e802e9e93853f5c6074618",
+        "post_opt_dcp": "9facbee06d102eaee397b1e3af02a2ec0043924aec01e639237f709317d738b8"
+      }
+    },
+    {
+      "matrix_rows": 4,
+      "token_bits": 256,
+      "simd_lanes": 8,
+      "lut": 5439,
+      "ff": 1797,
+      "carry4": 458,
+      "dsp": 0,
+      "wns_ns": -0.144,
+      "tns_ns": -1.489,
+      "setup_failing_endpoints": 11,
+      "whs_ns": 0.055,
+      "ths_ns": 0.0,
+      "build_dir": ".work/matrix_elementwise_stream_p0_20260906/scaled_rows4_ooc_v1",
+      "report_sha256": {
+        "utilization": "264cce2e37f3ae2b168b32243f7bc31c858444d02f7c4b18d4d14c386b61b443",
+        "hierarchical_utilization": "5f36bb66ea8b7d169408c2a026fe110d98d9e1296819eadf3bf71161332da5ec",
+        "timing_summary": "be9ea8cd9cd3216e292d16d8d7b484f34a4fcaba32ef3307d297d64cc5f8cbc6",
+        "post_opt_dcp": "851a83f6d90ff74eb444909c5774927c94accace3bb765557013b51078048f91"
+      }
+    },
+    {
+      "matrix_rows": 8,
+      "token_bits": 512,
+      "simd_lanes": 16,
+      "lut": 10227,
+      "ff": 3473,
+      "carry4": 906,
+      "dsp": 0,
+      "wns_ns": 0.274,
+      "tns_ns": 0.0,
+      "setup_failing_endpoints": 0,
+      "whs_ns": 0.055,
+      "ths_ns": 0.0,
+      "build_dir": ".work/matrix_elementwise_stream_p0_20260906/scaled_rows8_ooc_v1",
+      "report_sha256": {
+        "utilization": "704635f8913ce0dcfd0062a5f9d0fa06b2620cf083bfb3bee3a668c0a7f472e2",
+        "hierarchical_utilization": "21eed10111b2208e2e13859262351458e0a2a5df88b88381e67d071ae740ece3",
+        "timing_summary": "25b6d5e4bbf6cf891199d9ab79ed7b29e07093adca3645baf129130679d56c46",
+        "post_opt_dcp": "bb1d01c345ad0fd2a6beae53eec660ea952c6e0c0a404a848328ef0ba96ec929"
+      }
+    }
+  ],
+  "standalone_alu_ooc": [
+    {"matrix_rows": 2, "simd_lanes": 4, "lut": 2081, "ff": 0, "carry4": 224, "dsp": 0, "wns_ns": -0.618, "tns_ns": -13.900, "setup_failing_endpoints": 54},
+    {"matrix_rows": 4, "simd_lanes": 8, "lut": 4199, "ff": 0, "carry4": 448, "dsp": 0, "wns_ns": -0.811, "tns_ns": -32.700, "setup_failing_endpoints": 105},
+    {"matrix_rows": 8, "simd_lanes": 16, "lut": 8087, "ff": 0, "carry4": 896, "dsp": 0, "wns_ns": -1.392, "tns_ns": -249.191, "setup_failing_endpoints": 481}
+  ],
+  "cycle_contract": {
+    "full_token_elements_int4_int8_int16_int32": "16M / 8M / 4M / 2M",
+    "compute_cycles_per_token_int4_int8_int16_int32": [8, 4, 2, 1],
+    "binary_second_source_accept_to_output_valid": [10, 6, 4, 3],
+    "binary_first_source_accept_to_output_valid": [12, 8, 6, 5]
+  },
+  "validation": {
+    "matrix_rows_tested": [2, 4, 8, 16],
+    "operations": "full-token ADD for INT4/INT8/INT16/INT32, packed INT4 odd tail and cross-byte packing, three-cycle output backpressure stability, Matrix source_id/phase forwarding",
+    "passed": true,
+    "verilator_warnings": 0,
+    "verilator_errors": 0,
+    "log": ".work/stream_cleanup_tb_20260906cleanup.log",
+    "log_sha256": "8b2fc96f6bf92e7c971e5fce1b88fdffbd65e2240bed05648b25e1b51a7fe6a1"
+  },
+  "warnings": {
+    "synth_8_7137": 0,
+    "timing_38_242": 0,
+    "expected_each_frontend_run": ["Synth 8-7080", "DRC 23-814"]
+  },
+  "legacy_reference": {
+    "npu_vector_engine_lut": 3143,
+    "npu_vector_local_mul_lut": 600,
+    "combined_lut": 3743,
+    "combined_dsp": 5,
+    "comparison_limit": "The P0 probe excludes Matrix PE, adapter, router, L1 address generation, and production scheduler integration, so it is not an integrated net-area saving."
+  },
+  "source_cleanup": {
+    "change": "Removed two unused FIFO empty_after nets and constant-false busy_o loads; empty_after_o is intentionally left open.",
+    "ooc_frontend_sha256": "4f60807ba43c6f843eccf4609dda025bd2daf41987075e608ed1a5a10b5bdaca",
+    "netlist_effect": "The removed loads were ANDed with constant zero. Existing OOC reports describe the preceding source and are retained as an area-risk probe; post-cleanup M2/M4/M8/M16 lint and cycle regression were rerun without Vivado."
+  },
+  "decision": "protocol_and_scaling_model_only",
+  "next_step": "Replace the full 32-bit-per-lane combinational ALU with a lightweight segmented ALU/router/packer around the reconfigurable 16-PE Matrix backend; keep MUL/FMA/DOT on Matrix PE and add a fixed timing boundary without reducing steady-state lane throughput."
+}

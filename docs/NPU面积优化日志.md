@@ -241,3 +241,11 @@ Scheduler 原先在 16 个任务槽上用源码顺序优先链完成 task query�
 2026-09-05 更新 [资源面积分析与压缩](资源面积分析与压缩.md) 及对应 JSON：最新模块预算为 Matrix/Vector 25,000、L1 外围 4,000、Complex 5,000、Scheduler 3,000、DMA 3,000、AXI/互连 1,500、Command/系统控制 1,000 LUT，合计 42,500 LUT；另列 2,000 LUT 整合余量，计划总量 44,500 LUT。Matrix/Vector 取消强制无 DSP 属性，允许综合器自动映射；预算和历史全核、当前候选的局部实测分别标识，这次目标更新不代表新增面积收益。后续 SoC 集成与部署测试仍以全核面积和时序先通过为前置条件。
 
 同日补入真实 16×16 PE 共享前基线 `.work/complex_area_p1_ooc/run_true_baseline/`：Matrix/Vector 142,035 LUT、38,734 FF、4 RAMB36、9 DSP；其中 PE 阵列层次 120,938 LUT、0 DSP，旧独立 Matrix MAC 242 LUT。OOC WNS -1.363 ns、TNS -63.166 ns、127 setup 违例端点，且存在器件 LUT 超限 DRC `UTLZ-1`。共享候选 `.work/complex_area_p1_ooc/run_candidate/` 为 141,586 LUT、38,465 FF、4 RAMB36、9 DSP，WNS -1.363 ns、TNS -56.750 ns；PE 阵列仍占 120,944 LUT，因此这次 449 LUT 净减只证明计算后端统一本身为正向修改，不能解决新的 45,000 LUT 全核目标。两次运行均无全核 I/O delay，不是全核验收。仅恢复旧 context 导致 MAC 无负载裁剪的早期试跑已作废。
+
+### 2026-09-06：统一 Matrix/逐元素流式前端 P0 风险探针
+
+根据废除独立Vector Engine、让乘法类操作复用Matrix PE的方向，新增未接管生产调度的可仿真P0。前端以`TOKEN_W=MATRIX_ROWS×64`和`SIMD_LANES=2×MATRIX_ROWS`缩放；本地二元操作通过独立完整token收集SRC0/SRC1，SELECT再收集bit-packed PRED，MUL/FMA/DOT只把带`source_id/phase`的token转给Matrix adapter。B panel的逻辑宽度仍是16×64 bit，M小于16时由adapter分phase收集，未增加PE-local宽操作数端口。输入与输出各使用一个单项弹性缓冲；宽payload不复位，只由valid/state控制可见性，Vivado `Synth 8-7137` 已消除。
+
+M=2/4/8的完整前端严格OOC分别为2,669/5,439/10,227 LUT，965/1,797/3,473 FF，234/458/906 CARRY4，均为0 DSP。M=2的WNS/WHS为+0.633/+0.055 ns；M=4为−0.144/+0.055 ns并有11个setup失败端点；M=8为+0.274/+0.055 ns。独立ALU OOC分别为2,081/4,199/8,087 LUT和224/448/896 CARRY4，组合单拍WNS为−0.618/−0.811/−1.392 ns，说明当前语义冻结版将窄值统一扩成32 bit的写法面积近似随lane线性增长，且需要明确流水边界或分段ALU重写。完整前端的层次归属受rebuilt跨层吸收影响，因此只使用顶层总量，ALU单体数字不能与前端总量相加。
+
+M=2/4/8/16四组仿真均通过完整token INT4/INT8/INT16/INT32 ADD、packed INT4奇数尾和跨byte、三拍写反压稳定、Matrix source/phase透传。完整token的元素数为`16M/8M/4M/2M`，算术拍固定为8/4/2/1；第二源接受到结果有效为10/6/4/3拍。旧独立Vector与本地乘法器参考合计为3,743 LUT、5 DSP；P0尚不含Matrix PE、adapter、router、L1地址生成和生产scheduler，因此本节**不计为整合净面积节省，也不作为生产替代验收**。结构化源码、报告哈希和周期证据见`docs/performance/npu_unified_stream_frontend_probe_20260906.json`，详细合同见[统一矩阵与逐元素流式前端设计](统一矩阵与逐元素流式前端设计.md)。下一版围绕可重构16个物理PE的4×4/2×8/1×16模式，只保留轻量ALU/router/packer，乘法继续复用Matrix PE。
