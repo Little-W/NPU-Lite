@@ -568,7 +568,7 @@ module tb_npu_single_core;
                         dut.u_complex_engine.u_controller.state_q
                     ] + 1'b1;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
-                    .active_path_q == 3'd3) begin
+                    .active_path_q == 3'd2) begin
                     perf_matrix_outer_cycles_q <=
                         perf_matrix_outer_cycles_q + 1'b1;
                     perf_outer_state_cycles_q[
@@ -584,7 +584,10 @@ module tb_npu_single_core;
                     ] + 1'b1;
                     if (dut.u_matrix_vector_engine.u_matrix_engine
                         .g_outer_engine
-                        .u_multi_dtype_outer_engine.compute_step)
+                        .u_multi_dtype_outer_engine.compute_step &&
+                        dut.u_matrix_vector_engine.u_matrix_engine
+                        .g_outer_engine
+                        .u_multi_dtype_outer_engine.compute_step_ready)
                         perf_outer_mac_cycles_q <=
                             perf_outer_mac_cycles_q + 1'b1;
                     perf_direct_array_task_cycles_q <=
@@ -593,12 +596,16 @@ module tb_npu_single_core;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
                     .g_outer_engine.u_multi_dtype_outer_engine
                     .compute_step) begin
-                    perf_direct_array_compute_cycles_q <=
-                        perf_direct_array_compute_cycles_q + 1'b1;
-                    perf_direct_array_active_pe_slots_q <=
-                        perf_direct_array_active_pe_slots_q + 64'd256;
                     perf_direct_array_available_pe_slots_q <=
-                        perf_direct_array_available_pe_slots_q + 64'd256;
+                        perf_direct_array_available_pe_slots_q + 64'd16;
+                    if (dut.u_matrix_vector_engine.u_matrix_engine
+                        .g_outer_engine.u_multi_dtype_outer_engine
+                        .compute_step_ready) begin
+                        perf_direct_array_compute_cycles_q <=
+                            perf_direct_array_compute_cycles_q + 1'b1;
+                        perf_direct_array_active_pe_slots_q <=
+                            perf_direct_array_active_pe_slots_q + 64'd16;
+                    end
                 end
                 if (dut.matrix_task_valid && dut.matrix_task_ready &&
                     dut.u_matrix_vector_engine.u_matrix_engine
@@ -606,7 +613,7 @@ module tb_npu_single_core;
                     perf_direct_array_dispatches_q <=
                         perf_direct_array_dispatches_q + 1'b1;
                 if (dut.u_matrix_vector_engine.u_matrix_engine
-                    .active_path_q == 3'd2)
+                    .active_path_q == 3'd1)
                     perf_scalar_state_cycles_q[
                         5'(dut.u_matrix_vector_engine
                             .u_matrix_engine.g_scalar_engine

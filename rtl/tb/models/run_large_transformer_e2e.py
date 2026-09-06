@@ -894,7 +894,7 @@ def build_performance_report(
                 pe_array["compute_cycles"], cycles
             ),
             "pe_active_slots_of_complete_e2e_capacity": safe_ratio(
-                pe_array["active_pe_slots"], cycles * 256
+                pe_array["active_pe_slots"], cycles * 16
             ),
             "pe_compute_of_direct_matrix_task": safe_ratio(
                 pe_array["compute_cycles"], pe_array["task_cycles"]
