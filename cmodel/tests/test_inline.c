@@ -763,6 +763,110 @@ static int inline_test_direct_matrix(npu_model_t *model,
     return 0;
 }
 
+static int inline_test_direct_matrix_int4_tail(
+    npu_model_t *model,
+    npu_wire_limits_t *limits)
+{
+    enum {
+        direct_m = 1u,
+        direct_n = 3u,
+        direct_k = 17u,
+        direct_a_addr = 0x30000u,
+        direct_b_addr = 0x31000u,
+        direct_c_addr = 0x32000u
+    };
+    uint8_t payload[10] = {0};
+    uint8_t wire[NPU_WIRE_CMD_BYTES];
+    npu_cmd_t cmd;
+    npu_task_request_t request;
+    npu_wire_meta_t meta;
+    uint64_t low;
+    uint64_t high;
+    uint64_t progress;
+    uint32_t col;
+    uint32_t k;
+
+    (void)memset(&inline_l1[direct_a_addr], 0, 256u);
+    (void)memset(&inline_l1[direct_b_addr], 0, 256u);
+    (void)memset(&inline_l1[direct_c_addr], 0, 1024u);
+    inline_payload_set(payload, 66u, 14u, direct_a_addr >> 6u);
+    inline_payload_set(payload, 52u, 14u, direct_b_addr >> 6u);
+    inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
+    inline_payload_set(payload, 32u, 6u, direct_m - 1u);
+    inline_payload_set(payload, 26u, 6u, direct_n - 1u);
+    inline_payload_set(payload, 12u, 14u, direct_k - 1u);
+    cmd = inline_command(
+        payload, 34u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.m == direct_m);
+    TEST_CHECK(request.desc.matrix.n == direct_n);
+    TEST_CHECK(request.desc.matrix.k == direct_k);
+    TEST_CHECK(request.desc.matrix.a.dtype == NPU_DTYPE_INT4);
+
+    for (k = 0u; k < direct_k; k++) {
+        int32_t value = (int32_t)((k * 3u + 1u) % 15u) - 7;
+        uint32_t address = direct_a_addr + (k / 16u) * 128u +
+            (k % 16u) / 2u;
+        uint8_t nibble = (uint8_t)value & 0x0fu;
+
+        if ((k & 1u) == 0u) {
+            inline_l1[address] =
+                (uint8_t)((inline_l1[address] & 0xf0u) | nibble);
+        } else {
+            inline_l1[address] =
+                (uint8_t)((inline_l1[address] & 0x0fu) | (nibble << 4u));
+        }
+    }
+    for (k = 0u; k < direct_k; k++) {
+        for (col = 0u; col < direct_n; col++) {
+            int32_t value =
+                (int32_t)((k * 5u + col * 2u + 3u) % 15u) - 7;
+            uint32_t address = direct_b_addr + (k / 16u) * 128u +
+                col * 8u + (k % 16u) / 2u;
+            uint8_t nibble = (uint8_t)value & 0x0fu;
+
+            if ((k & 1u) == 0u) {
+                inline_l1[address] =
+                    (uint8_t)((inline_l1[address] & 0xf0u) | nibble);
+            } else {
+                inline_l1[address] =
+                    (uint8_t)((inline_l1[address] & 0x0fu) | (nibble << 4u));
+            }
+        }
+    }
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            model, request.cmd.opcode, &request.desc.matrix, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == (uint64_t)direct_m * direct_n);
+    for (col = 0u; col < direct_n; col++) {
+        int32_t expected = 0;
+        uint32_t address;
+        uint32_t raw;
+
+        for (k = 0u; k < direct_k; k++) {
+            int32_t a = (int32_t)((k * 3u + 1u) % 15u) - 7;
+            int32_t b =
+                (int32_t)((k * 5u + col * 2u + 3u) % 15u) - 7;
+            expected += a * b;
+        }
+        address = direct_c_addr + (col / 2u) * 128u +
+            (col % 2u) * 4u;
+        raw = (uint32_t)inline_l1[address] |
+            ((uint32_t)inline_l1[address + 1u] << 8u) |
+            ((uint32_t)inline_l1[address + 2u] << 16u) |
+            ((uint32_t)inline_l1[address + 3u] << 24u);
+        TEST_CHECK((int32_t)raw == expected);
+    }
+    return 0;
+}
+
 static int inline_test_complex(npu_model_t *model,
                                npu_wire_limits_t *limits)
 {
@@ -1343,6 +1447,10 @@ int test_inline(void)
         return line;
     }
     line = inline_test_direct_matrix(&model, &limits);
+    if (line != 0) {
+        return line;
+    }
+    line = inline_test_direct_matrix_int4_tail(&model, &limits);
     if (line != 0) {
         return line;
     }
