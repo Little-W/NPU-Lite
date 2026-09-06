@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "scope": "isolated_int8_stat_stream_reduction_screen",
+  "production_rtl_modified": false,
+  "semantics": {
+    "input": "1, 2, or 4 signed INT8 lanes with per-lane validity and first/last row markers",
+    "output": "one backpressured {count,sum,sumsq,max} record per row",
+    "initiation_interval": 1,
+    "accumulator_widths": {
+      "count": 16,
+      "sum": 48,
+      "sumsq": 64,
+      "max": 8
+    }
+  },
+  "validation": {
+    "tool": "Verilator 5.040",
+    "warnings_each": 0,
+    "rows_each": 1000,
+    "elements_each": 33254,
+    "result_backpressure_cycles_per_row_range": [0, 3],
+    "lane_1_passed": true,
+    "lane_2_passed": true,
+    "lane_4_passed": true
+  },
+  "vivado": {
+    "tool": "Vivado 2024.2.1",
+    "part": "xc7a200tfbg484-3",
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "clock_source": "BUFGCTRL_X0Y0",
+    "synth_directive": "AreaOptimized_high",
+    "opt_design_directive": "ExploreArea",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 2,
+    "errors_each": 0,
+    "critical_warnings_each": 0,
+    "warnings_each": [
+      "Synth 8-7080: parallel synthesis criteria is not met",
+      "DRC 23-814: out-of-context connectivity DRC limitation"
+    ],
+    "tcl": ".work/complex_stat_reduce_screen/run_probe_ooc.tcl",
+    "tcl_sha256": "bdec4aa9d796fbfb2757fa13c86ad1dad15ad4f58e709765dac983b0b0207a8d"
+  },
+  "wide_accumulation_expression_reference": {
+    "source": ".work/complex_stat_reduce_screen/npu_stat_stream_reduce_probe_reference_wide.sv",
+    "source_sha256": "42525a055f92c9094f51f398ee7083f2d557e2452095a83be98c0fd16c105588",
+    "results": {
+      "lane_1": {
+        "lut": 277,
+        "ff": 273,
+        "carry4": 65,
+        "dsp": 1,
+        "wns_ns": 3.260,
+        "whs_ns": 0.072
+      },
+      "lane_2": {
+        "lut": 231,
+        "ff": 273,
+        "carry4": 34,
+        "dsp": 2,
+        "wns_ns": 2.248,
+        "whs_ns": 0.062
+      },
+      "lane_4": {
+        "lut": 413,
+        "ff": 273,
+        "carry4": 80,
+        "dsp": 4,
+        "wns_ns": 0.685,
+        "whs_ns": 0.212
+      }
+    }
+  },
+  "narrow_balanced_tree_candidate": {
+    "source": ".work/complex_stat_reduce_screen/npu_stat_stream_reduce_probe.sv",
+    "source_sha256": "de5d51239da8ce63f2ff7ece8f49cdac372e71b30765280f725022d099cb390d",
+    "results": {
+      "lane_1": {
+        "lut": 277,
+        "ff": 273,
+        "carry4": 65,
+        "dsp": 1,
+        "wns_ns": 3.260,
+        "whs_ns": 0.072,
+        "delta_lut": 0,
+        "delta_wns_ns": 0.0
+      },
+      "lane_2": {
+        "lut": 310,
+        "ff": 273,
+        "carry4": 74,
+        "dsp": 2,
+        "wns_ns": 2.115,
+        "whs_ns": 0.115,
+        "delta_lut": 79,
+        "delta_wns_ns": -0.133,
+        "decision": "reject_balanced_encoding_for_two_lane_variant"
+      },
+      "lane_4": {
+        "lut": 401,
+        "ff": 273,
+        "carry4": 76,
+        "dsp": 4,
+        "wns_ns": 1.271,
+        "whs_ns": 0.109,
+        "delta_lut": -12,
+        "delta_wns_ns": 0.586,
+        "decision": "preferred_four_lane_datapath_candidate"
+      }
+    }
+  },
+  "interpretation": {
+    "preferred_p0": "Use the narrow balanced tree for a fixed four-lane production configuration. If a two-lane area option is retained, elaborate the wide-expression variant for that parameter value.",
+    "dsp_budget": "The four-lane INT8 square tree uses four DSP blocks, equal to the current shared 32x32 qfull multiplier count. It can replace that resource after QADD/QMUL/REQUANTIZE migration rather than add four DSP blocks.",
+    "throughput_limit": "Four INT8 elements per cycle is half of one 64-bit input word. Full sustained word throughput still requires a later eight-lane screen or two four-lane units.",
+    "integration_gaps": [
+      "L1 word cache and bank request protocol",
+      "causal and explicit mask handling",
+      "INT16 and INT32 lane mappings",
+      "descriptor validation and segmented reduction/finalize semantics",
+      "full Complex engine area and timing A/B"
+    ]
+  },
+  "evidence_sha256": {
+    "testbench": "e6a3e82b7e2bcdb06213719baa94c484c8b67dc08937334bc4486a92f9917ef4",
+    "lane_1_sim_log": "ae30f2a2d91b1c274c139482d9f561174f6fe2937276b1652d9bce24e120d4c1",
+    "lane_2_sim_log": "7af30bd5d39f04001a3fd78853880e69376971d893367dd19657c22977c084f1",
+    "lane_4_sim_log": "ca7118ab5131ded2321debf12086abfa2530cadeb72002feb8cf18f661d7106a",
+    "reference_lane_4_utilization": "04f3611f54f907e114ca4a4a0086d87fab31b5380de7ee64abbda9f287d39014",
+    "reference_lane_4_timing": "a8e2641196b342e1f4e6c5d65b90eb648427a7329d4fa08aaa732abce091cd91",
+    "candidate_lane_4_utilization": "b5ca8cabc67abe79800c2f1fdf719d08f90e7b3b44670ec7c697c6fb2719faf8",
+    "candidate_lane_4_timing": "f21d7d8a23b8f62491a23371d85bbc20cbaf1289b025738e74b600bb55be7ae3",
+    "candidate_lane_4_checkpoint": "ee3ba6df2ffe6506e8f0817b664d70a544ac53a90a3fed0cd18fa9258ccf75f8"
+  },
+  "decision": "positive_isolated_four_lane_screen_not_ready_for_production_integration"
+}

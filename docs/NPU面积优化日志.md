@@ -57,6 +57,10 @@
 
 下一步按操作族拆分：量化 ADD/MUL/REQUANT 迁入统一 64-bit 流式 compute 通路，目标 INT8/INT16 分别为 8/4 lanes、INT32 输入 requant 为 2 lanes，MUL 复用 Matrix PE 子集；STAT 使用 8/4/2-lane 平衡归约树和行累加器，跨段保存 `{count,sum,sumsq,max}` 并显式 finalize，因果 mask 在 max 与指数和归约前生效；Qwen 首先筛选 II=1 的定点或分段 LUT SiLU，分别综合 1/2/4 lane；NORM 使用宽整数 sum/sumsq、每行一次 RSQRT 和宽仿射应用；Softmax 采用 max、exp+sum、normalize/write 三阶段，以 1～2 条 EXP 流水作为面积调节项。controller 只保存校验后的紧凑上下文，qparams 放入独立小 RAM/寄存器文件，读、算、写用浅 FIFO 解耦，bank 级发射留在 compute/L1 层而不放入 Scheduler。完整周期、状态占用、面积层次、来源哈希及当前/未来分类见 `docs/performance/npu_complex_throughput_audit_20260906.json`。
 
+首轮隔离 STAT 探针为每拍 1/2/4 个 signed INT8 lane 同时生成 `{count,sum,sumsq,max}`，跨拍保持行累加，并在结果端支持 ready/valid 背压；每个配置均通过 1,000 个随机行、33,254 个元素和每行 0～3 拍结果背压，Verilator `-Wall` 为零告警。相同 `xc7a200tfbg484-3`、10 ns、0.2 ns uncertainty、1 ns I/O delay、`AreaOptimized_high/ExploreArea`、`flatten_hierarchy=rebuilt` 和 `general.maxThreads=2` 下，宽累加表达式的 1/2/4-lane 结果分别为 277/231/413 LUT、273 FF、1/2/4 DSP、WNS +3.260/+2.248/+0.685 ns。显式窄位宽平衡树在 4-lane 下为 401 LUT、273 FF、76 CARRY4、4 DSP、WNS +1.271 ns、WHS +0.109 ns，相对同宽参考减少 12 LUT 和 4 CARRY4，WNS 改善 0.586 ns；2-lane 平衡写法却从 231 增至 310 LUT，故淘汰该参数下的编码。两组全部 setup/hold 的 TNS/THS 和失败端点均为 0，只有相同的并行综合条件及 OOC DRC 提示。
+
+该 4-lane 结果只通过了数据通路探针门槛，尚未替换生产 RTL。它每周期只处理 4 个 INT8，即 64-bit 输入字的一半；尚未包含 L1 word cache、bank 请求、因果/显式 mask、INT16/INT32 lane、描述符控制和分段 finalize，也没有完整 Complex A/B，因此不能宣称已经达到 64-bit INT8 满带宽或全引擎面积下降。4 个平方 DSP 与当前 controller 内共享 32×32 `qfull_product` 的 4 DSP 数量相同；只有在量化 ADD/MUL/REQUANT 迁出并证明完整复用关系后，才可能在不增加 Complex DSP 预算的情况下替换。结构化结果和证据哈希见 `docs/performance/npu_complex_stat_reduce_probe_20260906.json`；生产集成前继续补 8-lane 同口径筛选，并完成 mask、dtype、L1 和完整引擎回归。
+
 ## 功能恢复与微架构筛选
 
 | 日期 | 提交/快照 | 综合范围 | LUT | FF | CARRY4 | WNS/ns | 结论 |
