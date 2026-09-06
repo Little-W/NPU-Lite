@@ -102,7 +102,9 @@ int main(int argc, char **argv) {
     const qwen3::RuntimeOptions options = parse_options(argc, argv);
     std::unique_ptr<qwen3::ChatRuntime> runtime =
         qwen3::create_chat_runtime(options);
-    std::cout << "Qwen3 INT" << runtime->linear_bits()
+    const std::uint32_t linear_bits = runtime->linear_bits();
+    std::cout << (linear_bits == 4U ? "Qwen3 INT4/INT8 混合精度"
+                                    : "Qwen3 INT8")
               << " 终端对话已就绪（" << runtime->backend_name()
               << "，纯 C++ Runtime）。\n"
               << "输入 /help 查看命令。\n";

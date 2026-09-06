@@ -934,60 +934,106 @@ class FloatLinear:
         }
 
 
+def qwen_linear_bits(requested_bits: int, weight_name: str) -> int:
+    """Return the validated Qwen precision for one projection.
+
+    Qwen3-0.6B does not tolerate naive W4A4 quantization in its SwiGLU MLP.
+    Keep those three projections at INT8 until a calibrated INT4 transform is
+    available.  Attention and the tied vocabulary projection retain W4A4.
+    An empty name is used by isolated MatMul tests and means exactly the
+    requested width.
+    """
+
+    if requested_bits == 4 and weight_name and ".mlp." in weight_name:
+        return 8
+    return requested_bits
+
+
 class NumpyInt8Linear:
-    def __init__(self, *, bits: int = 8) -> None:
+    def __init__(self, *, bits: int = 8, group_size: int = 32) -> None:
         if bits not in (4, 8):
             raise QwenInt8Error("linear quantization width must be 4 or 8")
+        if group_size <= 0:
+            raise QwenInt8Error("quantization group size must be positive")
         self.bits = bits
-        self.name = f"numpy-int{bits}"
+        self.group_size = group_size
+        self.name = f"numpy-int{bits}-group{group_size}"
         self.linear_calls = 0
         self.matrix_invocations = 0
         self.weight_bytes = 0
+        self.calls_by_bits = {4: 0, 8: 0}
 
     def linear(self, source: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        return self.linear_named(source, weight, "")
+
+    def linear_named(
+        self, source: np.ndarray, weight: np.ndarray, weight_name: str
+    ) -> np.ndarray:
         source_f32 = np.asarray(source, dtype=np.float32)
         weight_f32 = np.asarray(weight, dtype=np.float32)
         if source_f32.ndim != 2 or weight_f32.ndim != 2:
             raise QwenInt8Error("linear tensors must be rank two")
         if source_f32.shape[1] != weight_f32.shape[1]:
             raise QwenInt8Error("linear input and weight dimensions do not match")
+        bits = qwen_linear_bits(self.bits, weight_name)
+        quantize_rows = symmetric_int4_per_row if bits == 4 else symmetric_int8_per_row
+        quantize_weight = symmetric_int4_per_output if bits == 4 else symmetric_int8_per_output
+        output = np.zeros((source_f32.shape[0], weight_f32.shape[0]), dtype=np.float32)
         self.linear_calls += 1
-        quantize_rows = symmetric_int4_per_row if self.bits == 4 else symmetric_int8_per_row
-        quantize_weight = symmetric_int4_per_output if self.bits == 4 else symmetric_int8_per_output
-        qsource, source_scale = quantize_rows(source_f32)
-        qweight, weight_scale = quantize_weight(weight_f32)
-        accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
-        self.matrix_invocations += 1
-        self.weight_bytes += (qweight.size * self.bits + 7) // 8
-        return accumulator.astype(np.float32) * (
-            source_scale[:, None] * weight_scale[None, :]
-        )
+        self.calls_by_bits[bits] += 1
+        for start in range(0, source_f32.shape[1], self.group_size):
+            stop = min(start + self.group_size, source_f32.shape[1])
+            qsource, source_scale = quantize_rows(source_f32[:, start:stop])
+            qweight, weight_scale = quantize_weight(weight_f32[:, start:stop])
+            accumulator = qsource.astype(np.int32) @ qweight.astype(np.int32).T
+            output += accumulator.astype(np.float32) * (
+                source_scale[:, None] * weight_scale[None, :]
+            )
+            self.matrix_invocations += 1
+            self.weight_bytes += (qweight.size * bits + 7) // 8
+        return output
 
     def metrics(self) -> dict[str, Any]:
         return {
             "backend": self.name,
             "linear_calls": self.linear_calls,
             "matrix_invocations": self.matrix_invocations,
-            "activation_scale_scope": "per_token_complete_k_axis",
-            "weight_scale_scope": "per_output_channel",
+            "activation_scale_scope": "per_token_k_group",
+            "weight_scale_scope": "per_output_channel_k_group",
             "linear_bits": self.bits,
+            "quant_group_size": self.group_size,
+            "linear_calls_by_bits": self.calls_by_bits,
+            "precision_policy": (
+                "w4a4_attention_and_lm_head_w8a8_mlp"
+                if self.bits == 4 else "w8a8"
+            ),
             "packed_weight_bytes": self.weight_bytes,
         }
 
 
 class CModelInt8Linear:
-    def __init__(self, *, verify: bool = False, bits: int = 8) -> None:
+    def __init__(
+        self, *, verify: bool = False, bits: int = 8, group_size: int = 32
+    ) -> None:
         if bits not in (4, 8):
             raise QwenInt8Error("linear quantization width must be 4 or 8")
+        if group_size <= 0:
+            raise QwenInt8Error("quantization group size must be positive")
         self.bits = bits
-        self.name = f"npu-cmodel-int{bits}"
-        self.templates = RelaxMatmulTemplates(dtype=f"int{bits}")
+        self.group_size = group_size
+        self.name = f"npu-cmodel-int{bits}-group{group_size}"
+        self._templates_by_bits = {
+            4: RelaxMatmulTemplates(dtype="int4"),
+            8: RelaxMatmulTemplates(dtype="int8"),
+        }
+        self.templates = self._templates_by_bits[bits]
         self.runtime = CModelRuntime()
         self.verify = verify
         self.linear_calls = 0
         self.matrix_invocations = 0
         self.weight_bytes = 0
         self.command_count = 0
+        self.calls_by_bits = {4: 0, 8: 0}
 
     def close(self) -> None:
         self.runtime.close()
@@ -999,6 +1045,11 @@ class CModelInt8Linear:
         self.close()
 
     def linear(self, source: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        return self.linear_named(source, weight, "")
+
+    def linear_named(
+        self, source: np.ndarray, weight: np.ndarray, weight_name: str
+    ) -> np.ndarray:
         source_f32 = np.asarray(source, dtype=np.float32)
         weight_f32 = np.asarray(weight, dtype=np.float32)
         if source_f32.ndim != 2 or weight_f32.ndim != 2:
@@ -1007,41 +1058,62 @@ class CModelInt8Linear:
         columns, weight_inner = weight_f32.shape
         if inner != weight_inner:
             raise QwenInt8Error("linear input and weight dimensions do not match")
+        bits = qwen_linear_bits(self.bits, weight_name)
+        dtype = f"int{bits}"
+        quantize_rows = symmetric_int4_per_row if bits == 4 else symmetric_int8_per_row
+        quantize_weight = symmetric_int4_per_output if bits == 4 else symmetric_int8_per_output
+        select_columns = select_direct_int4_column_block if bits == 4 else select_direct_int8_column_block
+        output = np.zeros((rows, columns), dtype=np.float32)
         self.linear_calls += 1
-        quantize_rows = symmetric_int4_per_row if self.bits == 4 else symmetric_int8_per_row
-        quantize_weight = symmetric_int4_per_output if self.bits == 4 else symmetric_int8_per_output
-        qsource, source_scale = quantize_rows(source_f32)
-        qweight, weight_scale = quantize_weight(weight_f32)
-        self.weight_bytes += (qweight.size * self.bits + 7) // 8
-        column_block = (
-            (select_direct_int4_column_block if self.bits == 4 else select_direct_int8_column_block)(
-                [(inner, columns)], rows
+        self.calls_by_bits[bits] += 1
+        for group_start in range(0, inner, self.group_size):
+            group_stop = min(group_start + self.group_size, inner)
+            group_width = group_stop - group_start
+            qsource, source_scale = quantize_rows(
+                source_f32[:, group_start:group_stop]
             )
-            if rows <= 64 else columns
-        )
-        blocks = []
-        for start in range(0, columns, column_block):
-            block_weight = qweight[start:start + column_block]
-            template = self.templates.get(rows, inner, block_weight.shape[0])
-            constants = template.constant_image(
-                pack_matrix_b(block_weight.T, dtype=f"int{self.bits}")
+            qweight, weight_scale = quantize_weight(
+                weight_f32[:, group_start:group_stop]
             )
-            runtime_source = pack_int4_rows(qsource) if self.bits == 4 else qsource
-            blocks.append(self.runtime.invoke(template, constants, runtime_source))
-            self.matrix_invocations += 1
-            self.command_count += len(template.result.command_image) // 16
-        accumulator = np.concatenate(blocks, axis=1)
-        if self.verify:
-            expected = qsource.astype(np.int32) @ qweight.astype(np.int32).T
-            if not np.array_equal(accumulator, expected):
-                mismatch = int(np.count_nonzero(accumulator != expected))
-                raise QwenInt8Error(
-                    "NPU MatMul differs from INT32 reference at "
-                    f"{mismatch} elements"
+            self.weight_bytes += (qweight.size * bits + 7) // 8
+            column_block = (
+                select_columns([(group_width, columns)], rows)
+                if rows <= 64 else columns
+            )
+            runtime_source = pack_int4_rows(qsource) if bits == 4 else qsource
+            for column_start in range(0, columns, column_block):
+                column_stop = min(column_start + column_block, columns)
+                block_weight = qweight[column_start:column_stop]
+                template = self._templates_by_bits[bits].get(
+                    rows, group_width, block_weight.shape[0]
                 )
-        return accumulator.astype(np.float32) * (
-            source_scale[:, None] * weight_scale[None, :]
-        )
+                constants = template.constant_image(
+                    pack_matrix_b(block_weight.T, dtype=dtype)
+                )
+                accumulator = self.runtime.invoke(
+                    template, constants, runtime_source
+                )
+                if self.verify:
+                    expected = (
+                        qsource.astype(np.int32)
+                        @ block_weight.astype(np.int32).T
+                    )
+                    if not np.array_equal(accumulator, expected):
+                        mismatch = int(np.count_nonzero(accumulator != expected))
+                        raise QwenInt8Error(
+                            "NPU MatMul differs from INT32 reference at "
+                            f"{mismatch} elements"
+                        )
+                output[:, column_start:column_stop] += (
+                    accumulator.astype(np.float32)
+                    * (
+                        source_scale[:, None]
+                        * weight_scale[None, column_start:column_stop]
+                    )
+                )
+                self.matrix_invocations += 1
+                self.command_count += len(template.result.command_image) // 16
+        return output
 
     def metrics(self) -> dict[str, Any]:
         return {
@@ -1049,9 +1121,15 @@ class CModelInt8Linear:
             "linear_calls": self.linear_calls,
             "matrix_invocations": self.matrix_invocations,
             "runtime_invocations": self.matrix_invocations,
-            "activation_scale_scope": "per_token_complete_k_axis",
-            "weight_scale_scope": "per_output_channel",
+            "activation_scale_scope": "per_token_k_group",
+            "weight_scale_scope": "per_output_channel_k_group",
             "linear_bits": self.bits,
+            "quant_group_size": self.group_size,
+            "linear_calls_by_bits": self.calls_by_bits,
+            "precision_policy": (
+                "w4a4_attention_and_lm_head_w8a8_mlp"
+                if self.bits == 4 else "w8a8"
+            ),
             "packed_weight_bytes": self.weight_bytes,
             "submitted_commands": self.command_count,
             **self.runtime.counters(),
@@ -1164,6 +1242,9 @@ class Qwen3Runner:
         return np.concatenate(rows, axis=0)
 
     def _linear(self, values: np.ndarray, name: str) -> np.ndarray:
+        named = getattr(self.linear_backend, "linear_named", None)
+        if named is not None:
+            return named(values, self._weight(name), name)
         return self.linear_backend.linear(values, self._weight(name))
 
     def _attention(self, values: np.ndarray, layer: int) -> np.ndarray:
@@ -1217,7 +1298,13 @@ class Qwen3Runner:
         for start in range(0, self.config.vocab_size, self.vocab_chunk):
             stop = min(start + self.vocab_chunk, self.config.vocab_size)
             weight = self.checkpoint.tensor(embedding_name, (start, stop))
-            chunks.append(self.linear_backend.linear(last, weight).reshape(-1))
+            named = getattr(self.linear_backend, "linear_named", None)
+            chunk = (
+                named(last, weight, "lm_head")
+                if named is not None
+                else self.linear_backend.linear(last, weight)
+            )
+            chunks.append(chunk.reshape(-1))
         return np.concatenate(chunks)
 
     def forward(self, token_ids: Sequence[int]) -> np.ndarray:
@@ -1360,7 +1447,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--backend", choices=("numpy", "cmodel"), default="cmodel")
     parser.add_argument("--linear-bits", type=int, choices=(4, 8), default=4,
-                        help="quantize both linear activations and weights; default: 4")
+                        help="use validated INT4 mixed precision or uniform INT8; default: 4")
+    parser.add_argument("--quant-group-size", type=int, default=32,
+                        help="K-axis scale group size; default: 32")
     input_group = parser.add_mutually_exclusive_group()
     input_group.add_argument("--prompt")
     input_group.add_argument("--token-ids")
@@ -1397,11 +1486,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         backend: Any
         if args.backend == "numpy":
-            backend = NumpyInt8Linear(bits=args.linear_bits)
+            backend = NumpyInt8Linear(
+                bits=args.linear_bits, group_size=args.quant_group_size
+            )
         else:
             backend = CModelInt8Linear(
                 verify=args.verify_matmul,
                 bits=args.linear_bits,
+                group_size=args.quant_group_size,
             )
         try:
             int8_logits = Qwen3Runner(

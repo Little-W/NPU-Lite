@@ -23,6 +23,7 @@ from compiler.examples.qwen3_int8.run import (
     main,
     pack_matrix_b,
     pack_int4_rows,
+    qwen_linear_bits,
     select_direct_int4_column_block,
     select_direct_int8_column_block,
     symmetric_int4,
@@ -178,6 +179,18 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         self.assertEqual(args.prefill_columns, 0)
         self.assertEqual(args.decode_columns, 0)
         self.assertEqual(args.linear_bits, 4)
+        self.assertEqual(args.quant_group_size, 32)
+
+    def test_int4_policy_keeps_swiglu_at_int8(self) -> None:
+        self.assertEqual(
+            qwen_linear_bits(4, "model.layers.0.self_attn.q_proj.weight"), 4
+        )
+        self.assertEqual(qwen_linear_bits(4, "lm_head"), 4)
+        self.assertEqual(
+            qwen_linear_bits(4, "model.layers.0.mlp.gate_proj.weight"), 8
+        )
+        self.assertEqual(qwen_linear_bits(4, ""), 4)
+        self.assertEqual(qwen_linear_bits(8, "model.layers.0.mlp.up_proj.weight"), 8)
 
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
@@ -288,6 +301,17 @@ class Qwen3Int8CModelTests(unittest.TestCase):
         self.assertEqual(metrics["linear_calls"], 1)
         self.assertEqual(metrics["matrix_invocations"], 1)
         self.assertEqual(metrics["runtime_invocations"], 1)
+
+    def test_linear_k_groups_preserve_cmodel_reference(self) -> None:
+        source = np.linspace(-3.0, 2.0, 2 * 48, dtype=np.float32).reshape(2, 48)
+        weight = np.linspace(-2.0, 4.0, 48 * 8, dtype=np.float32).reshape(8, 48)
+        expected = NumpyInt8Linear(bits=4, group_size=16).linear(source, weight)
+        with CModelInt8Linear(bits=4, group_size=16, verify=True) as backend:
+            actual = backend.linear(source, weight)
+            metrics = backend.metrics()
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(metrics["matrix_invocations"], 3)
+        self.assertEqual(metrics["quant_group_size"], 16)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ def write_linear_fixture(
     decode_column_block: int = 0,
     prefill_rows: int = 32,
     linear_bits: int = 4,
+    quant_group_size: int = 0,
     host_widths=(),
     include_linear=True,
 ) -> None:
@@ -36,11 +37,20 @@ def write_linear_fixture(
     inner, columns = 19, 136
     dtype = f"int{linear_bits}"
     templates = RelaxMatmulTemplates(direct_array_enable=direct, dtype=dtype)
+    group_widths = (
+        {inner}
+        if quant_group_size == 0
+        else {
+            min(quant_group_size, inner - start)
+            for start in range(0, inner, quant_group_size)
+        }
+    )
     keys = set()
     decode_block = decode_column_block or column_block or columns
     for start in range(0, columns, decode_block):
         width = min(decode_block, columns - start)
-        keys.add((1, inner, width))
+        for group_width in group_widths:
+            keys.add((1, group_width, width))
     for start in range(0, columns, column_block or columns):
         width = min(column_block or columns, columns - start)
         row_counts = (
@@ -50,7 +60,8 @@ def write_linear_fixture(
         for template_rows in row_counts:
             if template_rows == 1:
                 continue
-            keys.add((template_rows, inner, width))
+            for group_width in group_widths:
+                keys.add((template_rows, group_width, width))
     programs = [templates.get(*key) for key in sorted(keys)] if include_linear else []
     from compiler.examples.qwen3_int8.host_kernels import compile_host_template
     for width in host_widths:
@@ -75,11 +86,18 @@ def write_linear_fixture(
         writer.stream.write(packed)
         writer.pad()
         scale_offset = writer.tell()
-        scales = np.linspace(0.01, 0.5, columns, dtype="<f4").tobytes()
+        scale_values = np.linspace(0.01, 0.5, columns, dtype="<f4")
+        scale_shape = (columns,)
+        if quant_group_size:
+            scale_values = np.tile(
+                scale_values, ((inner + quant_group_size - 1) // quant_group_size, 1)
+            )
+            scale_shape = scale_values.shape
+        scales = np.ascontiguousarray(scale_values, dtype="<f4").tobytes()
         writer.stream.write(scales)
         writer.write_at(tensors, tensor_record("test.weight", 4 if linear_bits == 4 else 2, (columns, inner),
                                               weight_offset, len(packed)) +
-                        tensor_record("test.weight:scale", 3, (columns,),
+                        tensor_record("test.weight:scale", 3, scale_shape,
                                       scale_offset, len(scales)))
         writer.write_at(indexes, b"".join(index_rows))
         header = bytearray(192)
@@ -94,6 +112,7 @@ def write_linear_fixture(
         struct.pack_into("<5Q", header, 112, tensors, vocab, 0, indexes, byte_ids)
         struct.pack_into("<I", header, 152, column_block)
         struct.pack_into("<I", header, 156, decode_column_block)
+        struct.pack_into("<I", header, 160, quant_group_size)
         writer.write_at(0, header)
     finally:
         writer.close()
@@ -115,12 +134,13 @@ class Qwen3DeploymentTests(unittest.TestCase):
                 str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
             ], check=True, capture_output=True, text=True)
             cases = (
-                (4, 128, 64, 64, True),
-                (4, 64, 0, 32, True),
-                (8, 64, 0, 32, True),
-                (8, 0, 0, 32, False),
+                (4, 128, 64, 64, True, 0),
+                (4, 64, 0, 32, True, 16),
+                (8, 64, 0, 32, True, 0),
+                (8, 0, 0, 32, False, 0),
             )
-            for linear_bits, column_block, decode_block, prefill_rows, direct in cases:
+            for (linear_bits, column_block, decode_block, prefill_rows,
+                 direct, quant_group_size) in cases:
                 with self.subTest(
                     linear_bits=linear_bits,
                     column_block=column_block,
@@ -136,6 +156,7 @@ class Qwen3DeploymentTests(unittest.TestCase):
                         prefill_rows=prefill_rows,
                         direct=direct,
                         linear_bits=linear_bits,
+                        quant_group_size=quant_group_size,
                     )
                     result = subprocess.run([str(binary), str(package), "cmodel"],
                                             check=True, capture_output=True, text=True,

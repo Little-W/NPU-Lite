@@ -14,6 +14,7 @@ public:
       : report_performance_(report_performance) {}
 
   std::string backend_name() const override { return "native-test"; }
+  std::uint32_t linear_bits() const override { return 8U; }
   std::string ask(const std::string &text,
                   const TokenCallback &on_token) override {
     const std::string prefix = history_.empty() ? "回声：" : "续聊：";
