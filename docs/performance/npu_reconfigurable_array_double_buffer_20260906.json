@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "scope": "reconfigurable_16_pe_matrix_vector_array_with_independent_a_b_double_buffers_ooc",
+  "architecture_contract": {
+    "physical_pe_count": 16,
+    "supported_topologies": ["4x4", "2x8", "1x16"],
+    "mac_per_pe_per_cycle": {
+      "int4": 16,
+      "int8": 4,
+      "int16": 1
+    },
+    "peak_gops_at_100mhz": {
+      "int4": 51.2,
+      "int8": 12.8,
+      "int16": 3.2
+    },
+    "operations_per_mac": 2,
+    "compute_initiation_interval_when_fed": 1
+  },
+  "buffer_contract": {
+    "a_fifo": {
+      "depth": 2,
+      "entry_bits": 256,
+      "payload": "four 64-bit A roots"
+    },
+    "b_fifo": {
+      "depth": 2,
+      "entry_bits": 1024,
+      "payload": "sixteen 64-bit B roots"
+    },
+    "independent_ready_valid_inputs": true,
+    "registered_compute_heads": true,
+    "simultaneous_pop_push_at_full": true,
+    "a_head_hold_for_reuse": true,
+    "pe_step_enable_source": "registered A-valid AND registered B-valid",
+    "combinational_l1_handshake_to_pe_path": false,
+    "bounded_decoupling_window_steps_after_full_prefill": 2
+  },
+  "methodology": {
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_delay_ns": 1.0,
+    "output_delay_ns": 1.0,
+    "mode": "out_of_context",
+    "flatten_hierarchy": "rebuilt",
+    "max_threads": 2,
+    "automatic_dsp_mapping": true
+  },
+  "unbuffered_topology_baseline": {
+    "directory": ".work/matrix_reconfig16_fullrate_20260906/run_reconfig_production_v3",
+    "slice_lut": 17660,
+    "ff": 5222,
+    "carry4": 2496,
+    "dsp48e1": 0,
+    "wns_ns": 1.555,
+    "tns_ns": 0.0,
+    "whs_ns": 0.115,
+    "setup_failing_endpoints": 0,
+    "array_source_sha256": "60dbf5e19c261cc3ec539d5fe4b227791a3f078df6806a3e7565ecdfe766e3bb",
+    "dcp_sha256": "d182a20dfeedafb4fecd556e590f723566a078f57fbadc3e3c453c9b675bd325"
+  },
+  "double_buffer_candidate": {
+    "directory": ".work/matrix_reconfig16_fullrate_20260906/run_reconfig_double_buffer_v3",
+    "slice_lut": 18182,
+    "ff": 6506,
+    "carry4": 2496,
+    "dsp48e1": 0,
+    "ramb36": 0,
+    "ramb18": 0,
+    "lutram": 0,
+    "wns_ns": 1.555,
+    "tns_ns": 0.0,
+    "setup_failing_endpoints": 0,
+    "whs_ns": 0.086,
+    "ths_ns": 0.0,
+    "array_source_sha256": "6d240c7e4d7f6464b0424dcf33213271ee309d7bbcc5ee499e0a529aa913971b",
+    "probe_source_sha256": "4e707158f1e68e7a13ced8568cb9f00300443424d9dcd88c1fa42b4f6ee05bec",
+    "source_manifest_sha256": "77b3abd10281d81df7b56a1ca97d57cc04bee6e9c8136fbf5e9921e98ebb045f",
+    "dcp_sha256": "49fb95b73e7893172274efa6e5e4fe403258adaa8bfb2fbd4c3f060d30637e87",
+    "utilization_report_sha256": "376bca2802af4e3589b247d2b5e1763b0f78e87f96e036a093c98fee6ed6816f",
+    "timing_report_sha256": "ab3e434cdd92c3171997b64df68662252f79d69eed2e50fef327c61d87a362c5"
+  },
+  "buffer_delta": {
+    "slice_lut": 522,
+    "slice_lut_percent": 2.96,
+    "ff": 1284,
+    "carry4": 0,
+    "dsp48e1": 0,
+    "wns_ns": 0.0,
+    "whs_ns": -0.029
+  },
+  "budget_check": {
+    "matrix_vector_compute_domain_lut_budget": 25000,
+    "remaining_lut_before_controller_vector_alu_and_writeback": 6818,
+    "ooc_array_is_below_budget": true
+  },
+  "validation": {
+    "topology_dtype_cases": 9,
+    "continuous_steps_per_topology_dtype_case": 12,
+    "same_cycle_full_pop_push_pass": true,
+    "pe_enable_mask_pass": true,
+    "one_by_sixteen_a_hold_b_stream_pass": true,
+    "same_bank_serial_prefill_sequence": ["A0", "B0", "A1", "B1"],
+    "consecutive_compute_steps_without_l1_input": 2,
+    "same_bank_serial_prefill_pass": true,
+    "testbench_source_sha256": "60bac3bdb4f6df3d5195ac9aac24d71a97465b8cd9adeab4096c2c8ffe9741da",
+    "configurable_fifo_regression_depths": [1, 2, 3, 5, 16, 255, 512],
+    "icarus_constant_select_messages": 0,
+    "verilator_lint_warnings_excluding_unused_package_parameters": 0,
+    "synthesis_warnings": {
+      "Synth_8_7137_existing_pe_product_registers": 16,
+      "Synth_8_7129_constant_sign_ports": 4,
+      "Synth_8_7080_parallel_synthesis_hint": 1
+    },
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0,
+    "drc_errors": 0,
+    "drc_ooc_wrapper_warning": "CFGBVS-1"
+  },
+  "bandwidth_limit": {
+    "statement": "A finite depth-two buffer removes direct handshake and timing dependence and absorbs a two-step arbitration gap, but cannot turn a permanent one-panel-per-two-cycles supply into one-panel-per-cycle consumption.",
+    "sustained_peak_requirements": [
+      "compiler places simultaneously consumed A and B roots in disjoint banks when capacity permits",
+      "A or B roots are reused across steps",
+      "or the L1 producer otherwise supplies one complete logical operand pair per cycle on average"
+    ]
+  },
+  "integration_status": {
+    "production_matrix_controller_connected": false,
+    "production_l1_compact_panel_connected": false,
+    "current_production_direct_array": "legacy 16x16 physical array with a two-phase combined A/B panel response",
+    "next_step": "connect the compact L1 panel scheduler to the independent A/B FIFOs, then replace the legacy Direct and Vector multiply paths"
+  },
+  "decision": "accept_as_the_buffered_compute_boundary_for_the_new_16_pe_architecture"
+}

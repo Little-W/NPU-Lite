@@ -10,7 +10,7 @@
 
 ## 记录规则
 
-全核验收器件为 `xc7a200tfbg484-3`，时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。2026-09-05 按最新目标改为 Slice LUT < 45,000；Matrix 独立阶段目标约 25,000 LUT，Vector 独立统计，二者只在最终集成时与共享存储通路一起综合。保留 16×16 物理 PE、INT4/INT8/INT16 的 16/4/1 MAC/PE/cycle 吞吐、每字节两个 INT4 的字节对齐存储、1 MiB 16-bank 1R1W L1BUF 和全部指令功能；Matrix、Vector 和 Complex 乘法均允许 Vivado 自动映射 DSP，但全核 DSP 不得超过器件容量。INT4 不要求必须映射 DSP，也不允许因映射困难而删减功能或吞吐。矩阵乘法共用 PE，非矩阵额外操作可使用专用硬件。
+全核验收器件为 `xc7a200tfbg484-3`，时钟周期 10 ns，clock uncertainty 0.2 ns，I/O delay 1 ns。2026-09-05 按最新目标改为 Slice LUT < 45,000；统一 Matrix/Vector 计算域阶段目标约 25,000 LUT。物理阵列为 16 个 PE，可配置成 4×4、2×8 或 1×16；每个 PE 保留 INT4/INT8/INT16 的 16/4/1 MAC/PE/cycle 吞吐。每字节两个 INT4 的字节对齐存储、1 MiB 16-bank 1R1W L1BUF 和全部指令功能继续保留；Matrix、Vector 和 Complex 乘法均允许 Vivado 自动映射 DSP，但全核 DSP 不得超过器件容量。INT4 不要求必须映射 DSP，也不允许因映射困难而删减功能或吞吐。矩阵和 Vector 乘法共用 PE，MAX/CMP/SELECT 等操作可使用专用轻量硬件。
 
 每项面积修改先运行功能回归，再以修改前后的同一顶层、同一参数、同一约束和同一 Vivado 版本做 OOC 或全核综合。只有 LUT 减少、功能与性能约束不退化的修改才记为正向优化并单独提交。日志记录提交、源码清单、综合目录、LUT/FF/BRAM/DSP、WNS、周期检查和警告变化；OOC 结果不能代替全核结果。
 
@@ -267,3 +267,13 @@ M=2/4/8/16四组仿真均通过完整token INT4/INT8/INT16/INT32 ADD、packed IN
 Icarus 对 `always_comb` 中的固定或可变 part-select 会打印 `sorry: constant selects in always_* processes are not fully supported`，并把敏感列表保守扩大到完整向量。相关 Matrix 累加、地址、控制、输出、数据通路及仍参与旧回归的 Shared MAC 组合过程已改成语义等价的 `always @*`。这不改变组合逻辑、状态、接口或流水拍数。
 
 清理后的 Matrix accumulator、address、8×8 multi-dtype outer、Direct array 和新 16-PE 可变阵列回归全部通过，三个 Icarus 编译日志中上述 `sorry` 提示均为 0。曾同时实验把 16 个 8-bit leaf product payload 拆到无复位进程，以消除 Vivado `Synth 8-7137`；严格 16-PE OOC 的 LUT 从 16,107 增至 16,281（+174），WNS 仍为 +1.555 ns，因此按面积门禁淘汰，没有进入生产 RTL。固定切片兼容性修复保留原有寄存器组织和 16,107 LUT 基线；其余 Vivado 提示后续按不增加面积的原则逐类处理。
+
+### 2026-09-06：可变阵列 A/B 独立双缓冲
+
+在新的 16 PE 可变阵列计算边界加入两个独立的标准 `npu_sync_fifo`：A 队列每项为 4×64 bit root，B 队列每项为 16×64 bit root，深度都为 2。两项分别作为 active/inactive panel；满队列允许同拍消费当前 head 并接收下一项。A 和 B 使用独立 ready/valid，阵列只在两个寄存 head 都有效时接受 step，`step_ready` 不经过 L1 ready/valid 组合路径；`a_advance` 可让 1×16/GEMV 场景保留 A head 并只推进 B。`operand_clear` 同拍关闭 step，避免清空队列时消费旧 head。
+
+同 bank 定向测试让上游严格按 `A0→B0→A1→B1` 每拍只送一侧，预填完成后撤掉全部 L1 输入，阵列连续两拍完成两组计算。4×4、2×8、1×16 与 INT4/INT8/INT16 的 9 种组合各执行 12 个连续 step；满队列同拍 pop/push、PE mask 和 1×16 的 A 驻留/B 连续流入均通过。通用 FIFO 的 1/2/3/5/16/255/512 深度随机回归通过；目标 Verilator lint 为零告警，Icarus 的 constant-select `sorry` 提示为零。
+
+最终 OOC 为 18,182 Slice LUT、6,506 FF、2,496 CARRY4、0 BRAM/LUTRAM/DSP，WNS +1.555 ns、TNS 0、WHS +0.086 ns。相对同一拓扑未缓冲的 17,660 LUT/5,222 FF/WNS +1.555 ns，双缓冲增加 522 LUT（2.96%）和 1,284 FF，最差 setup 余量不变；距离 25,000 LUT 计算域预算尚有 6,818 LUT，但该余量还要容纳生产控制、Vector 轻量 ALU、L1 compact panel 和结果写回。本项新增性能隔离能力并增加面积，**不计为面积正向优化**。21 条综合 warning 为 16 条既有 PE product 寄存器 `Synth 8-7137`、4 条固定符号端口裁剪 `Synth 8-7129` 和 1 条并行综合条件提示，无 error/critical warning；OOC DRC 仅有 wrapper 配置电压提示。冻结报告、源码与哈希见 `docs/performance/npu_reconfigurable_array_double_buffer_20260906.json`。
+
+深度 2 只保证已预取窗口不观察 L1 握手，不能修复长期平均带宽不足。如果共 bank 布局持续每两拍才提供一组 A/B，而阵列每拍消耗一组，任何有限缓冲最终都会耗尽；持续峰值仍要求编译器优先错 bank、跨 step 复用 A/B，或让 L1 前端平均每拍提供一组完整逻辑操作数。当前新阵列尚未接管生产 Matrix controller、L1 panel 和 Vector 乘法调度；旧 16×16 Direct 仍是生产路径，因此本提交是可综合的计算边界和集成门槛，不能宣称全核已经切换或达到持续 II=1。
