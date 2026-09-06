@@ -42,7 +42,7 @@ make -C soc sim-llm-package \
   NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_int4/qwen3_mixed_group32.npu"
 ```
 
-The checked run completed in 1,923,130 cycles and 12,562 DDR word reads. It
+The checked run completed in 3,480,124 cycles and 13,074 DDR word reads. It
 validated all 582 tensor records, the 114 BF16 / 84 INT8 / 234 FP32 / 150 INT4
 kind distribution, and these independent payload checkpoints:
 
@@ -54,13 +54,16 @@ SOC_QWEN_CHECKPOINT:LAYER0_INPUT_NORM_FNV1A:C599CFE3
 SOC_QWEN_CHECKPOINT:LAYER0_Q_INT4_HEAD_FNV1A:6E3BA92D
 SOC_QWEN_CHECKPOINT:LAYER0_Q_SCALE_HEAD_FNV1A:C663119D
 SOC_QWEN_CHECKPOINT:LAYER0_GATE_INT8_HEAD_FNV1A:5063330E
+SOC_QWEN_CHECKPOINT:LAYER0_RMS_INVERSE_BITS:41FFC018
+SOC_QWEN_CHECKPOINT:LAYER0_RMS_OUTPUT_FNV1A:C4A8B0E2
 SOC_QWEN_PACKAGE_PASS
-VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=1923130 ddr_reads=12562
+VERILATOR_SOC_QWEN_PACKAGE_PASS cycles=3480124 ddr_reads=13074
 ```
 
 This proves that the high 64 GiB physical window, large package mapping,
-mixed-precision metadata, and selected high-offset payloads agree with the
-host-side CModel package. It does not yet claim a complete Qwen layer result.
+mixed-precision metadata, selected high-offset payloads, and the first
+embedding-to-RMSNorm calculation agree bit for bit with the host-side C++
+reference. It does not yet claim a complete Qwen layer result.
 
 ## DTCM write-controller regression
 

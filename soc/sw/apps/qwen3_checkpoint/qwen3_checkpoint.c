@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+#include <math.h>
 
 #define UART0_BASE_ADDR UINT64_C(0x84004000)
 #define UART_THR_OFFSET 0u
@@ -13,6 +14,18 @@
 #define QWEN_TENSOR_RECORD_BYTES 112u
 #define FNV1A_OFFSET UINT32_C(2166136261)
 #define FNV1A_PRIME UINT32_C(16777619)
+#define QWEN_HIDDEN_SIZE 1024u
+
+static float layer_values[QWEN_HIDDEN_SIZE];
+static float layer_norm_weight[QWEN_HIDDEN_SIZE];
+static int baremetal_errno;
+
+/* Newlib libm references this hook even though valid RMSNorm inputs cannot
+ * raise a domain error.  Keep the freestanding image independent of libc. */
+int *__errno(void)
+{
+    return &baremetal_errno;
+}
 
 static volatile uint32_t *uart_reg(uint32_t offset)
 {
@@ -109,6 +122,75 @@ static uint32_t fnv1a_range(uint64_t offset, uint64_t bytes)
     return hash;
 }
 
+static float bfloat16_to_float(uint16_t value)
+{
+    union {
+        uint32_t bits;
+        float value;
+    } decoded;
+
+    decoded.bits = (uint32_t)value << 16u;
+    return decoded.value;
+}
+
+static uint32_t float_bits(float value)
+{
+    union {
+        float value;
+        uint32_t bits;
+    } encoded;
+
+    encoded.value = value;
+    return encoded.bits;
+}
+
+static uint32_t fnv1a_float_array(const float *values, uint32_t count)
+{
+    uint32_t hash = FNV1A_OFFSET;
+    uint32_t index;
+
+    for (index = 0u; index < count; index++) {
+        uint32_t bits = float_bits(values[index]);
+        unsigned int lane;
+        for (lane = 0u; lane < 4u; lane++) {
+            hash ^= (uint8_t)(bits >> (lane * 8u));
+            hash *= FNV1A_PRIME;
+        }
+    }
+    return hash;
+}
+
+static float layer0_input_rmsnorm(void)
+{
+    const uint64_t embedding_offset = UINT64_C(316671616);
+    const uint64_t norm_offset = UINT64_C(317271680);
+    double sum = 0.0;
+    uint32_t index;
+    float inverse;
+
+    for (index = 0u; index < QWEN_HIDDEN_SIZE; index += 4u) {
+        uint64_t embedding_word = package_u64(
+            embedding_offset + (uint64_t)index * 2u);
+        uint64_t norm_word = package_u64(
+            norm_offset + (uint64_t)index * 2u);
+        unsigned int lane;
+        for (lane = 0u; lane < 4u; lane++) {
+            float value = bfloat16_to_float(
+                (uint16_t)(embedding_word >> (lane * 16u)));
+            layer_values[index + lane] = value;
+            layer_norm_weight[index + lane] = bfloat16_to_float(
+                (uint16_t)(norm_word >> (lane * 16u)));
+            sum += (double)value * (double)value;
+        }
+    }
+    inverse = 1.0f / sqrtf(
+        (float)(sum / (double)QWEN_HIDDEN_SIZE) + 1.0e-6f);
+    for (index = 0u; index < QWEN_HIDDEN_SIZE; index++) {
+        layer_values[index] *= inverse * layer_norm_weight[index];
+    }
+    return inverse;
+}
+
 static void checkpoint(const char *name, uint32_t value)
 {
     uart_puts("SOC_QWEN_CHECKPOINT:");
@@ -131,6 +213,8 @@ int main(void)
     uint32_t q_weight_hash;
     uint32_t q_scale_hash;
     uint32_t gate_weight_hash;
+    uint32_t rms_hash;
+    float rms_inverse;
     uint32_t index;
 
     uart_init();
@@ -186,6 +270,8 @@ int main(void)
     q_weight_hash = fnv1a_range(UINT64_C(317402752), UINT64_C(4096));
     q_scale_hash = fnv1a_range(UINT64_C(318451328), UINT64_C(4096));
     gate_weight_hash = fnv1a_range(UINT64_C(321334912), UINT64_C(4096));
+    rms_inverse = layer0_input_rmsnorm();
+    rms_hash = fnv1a_float_array(layer_values, QWEN_HIDDEN_SIZE);
 
     checkpoint("HEADER_FNV1A", header_hash);
     checkpoint("TENSOR_TABLE_FNV1A", tensor_table_hash);
@@ -194,6 +280,8 @@ int main(void)
     checkpoint("LAYER0_Q_INT4_HEAD_FNV1A", q_weight_hash);
     checkpoint("LAYER0_Q_SCALE_HEAD_FNV1A", q_scale_hash);
     checkpoint("LAYER0_GATE_INT8_HEAD_FNV1A", gate_weight_hash);
+    checkpoint("LAYER0_RMS_INVERSE_BITS", float_bits(rms_inverse));
+    checkpoint("LAYER0_RMS_OUTPUT_FNV1A", rms_hash);
 
     if (header_hash != UINT32_C(0x170bc826) ||
         tensor_table_hash != UINT32_C(0x1268f563) ||
@@ -201,7 +289,9 @@ int main(void)
         input_norm_hash != UINT32_C(0xc599cfe3) ||
         q_weight_hash != UINT32_C(0x6e3ba92d) ||
         q_scale_hash != UINT32_C(0xc663119d) ||
-        gate_weight_hash != UINT32_C(0x5063330e)) {
+        gate_weight_hash != UINT32_C(0x5063330e) ||
+        float_bits(rms_inverse) != UINT32_C(0x41ffc018) ||
+        rms_hash != UINT32_C(0xc4a8b0e2)) {
         fail(UINT32_C(0x05));
     }
 

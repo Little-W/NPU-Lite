@@ -23,7 +23,7 @@ CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
 LDFLAGS := -nostartfiles -nostdlib -static \
 	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld \
 	-Wl,--gc-sections,-Map,$(MAP)
-LIBS := -lgcc
+LIBS := -lm -lgcc
 
 SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
