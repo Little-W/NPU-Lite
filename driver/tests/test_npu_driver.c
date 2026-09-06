@@ -492,6 +492,19 @@ static int test_references_and_payload(void)
               32u, 16u, 5u, 0u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_payload_encode(
               0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
+              16u, 16u, 16384u, 0u, &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 12u) & 0x3fffu) == 16383u);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
+              16u, 16u, 16385u, 0u, &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT16,
+              16u, 16u, 16384u, 0u, &payload) == NPU_DRV_OK);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT4,
+              16u, 16u, 511u, 0u, &payload) == NPU_DRV_OK);
+    CHECK(npu_drv_matrix_direct_gemm_payload_encode(
+              0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT4,
               16u, 16u, 512u, 0u, &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_payload_encode(
               0x40u, 0x80u, 0xc0u, NPU_DRV_DTYPE_INT8,
