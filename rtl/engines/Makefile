@@ -47,13 +47,15 @@ MV_ENGINE_SRCS := \
 
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
-	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline mv-infra mv-bypass-cache \
+	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
+	complex-fp32-add-stream mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
-	vector vector-serial complex complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline mv-infra
+	vector vector-serial complex complex-input-cache complex-rope-pipeline \
+	complex-rope-stream fp32-add-pipeline complex-fp32-add-stream mv-infra
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -174,6 +176,17 @@ fp32-add-pipeline:
 		$(PKG) complex/npu_fp32_add_pipeline.sv \
 		tb/tb_npu_fp32_add_pipeline.sv
 	$(OBJ_ROOT)/fp32-add-pipeline/Vtb_npu_fp32_add_pipeline
+
+complex-fp32-add-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_add_stream \
+		--Mdir $(OBJ_ROOT)/complex-fp32-add-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_fp32_add_pipeline.sv \
+		complex/npu_complex_fp32_add_stream.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_complex_fp32_add_stream.sv
+	$(OBJ_ROOT)/complex-fp32-add-stream/Vtb_npu_complex_fp32_add_stream
 
 complex:
 	mkdir -p $(OBJ_ROOT)
