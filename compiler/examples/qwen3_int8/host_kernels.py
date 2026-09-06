@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import npu_model_compiler as compiler
 import integer_requant as quant
 
-SUMSQ, RESIDUAL, MULTIPLY, SWIGLU = 1, 2, 3, 4
+SUMSQ, RESIDUAL, MULTIPLY, SWIGLU, RMSNORM = 1, 2, 3, 4, 5
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,9 @@ def rms_integer_limit(width: int) -> int:
     return min(32767, math.isqrt(((1 << 31) - 1) // width))
 
 
-def compile_host_template(kind: int, width: int) -> HostTemplate:
+def compile_host_template(
+    kind: int, width: int, *, epsilon: float = 1.0e-6
+) -> HostTemplate:
     limit = rms_integer_limit(width)
     document = {
         "schema_version": 1, "model": {"name": f"qwen_host_{kind}_{width}"},
@@ -55,8 +57,35 @@ def compile_host_template(kind: int, width: int) -> HostTemplate:
     if kind == SUMSQ:
         op("sum_squares", "ReduceSumSquare", ["x"], "out", {"input_abs_max": limit})
     else:
-        document["inputs"].append({"name": "y", "shape": [1, width], "dtype": "int16"})
-        if kind == RESIDUAL:
+        document["inputs"].append(
+            {
+                "name": "y",
+                "shape": [width] if kind == RMSNORM else [1, width],
+                "dtype": "int16",
+            }
+        )
+        if kind == RMSNORM:
+            params(
+                "qnorm",
+                quant.prepare_qnorm_parameters(
+                    1.0,
+                    0,
+                    1.0,
+                    0,
+                    1.0,
+                    0,
+                    "int16",
+                    epsilon=epsilon,
+                ).words(),
+            )
+            op(
+                "rmsnorm",
+                "RMSNorm",
+                ["x", "y"],
+                "out",
+                {"epsilon": epsilon, "quant_params": "qnorm"},
+            )
+        elif kind == RESIDUAL:
             params("qadd", quant.prepare_qadd_parameters(1., 0, 1., 0, 2., 0, "int16").words())
             op("residual", "Add", ["x", "y"], "out", {"quant_params": "qadd"})
         elif kind in (MULTIPLY, SWIGLU):

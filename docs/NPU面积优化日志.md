@@ -385,3 +385,9 @@ CModel 性能计数新增 `matrix_complex_overlap_cycles`，仅在 Matrix 的 MA
 TVM Relax 分区从“每个复合算子立即标记为独立 Codegen 函数”改为先识别复合算子，再把数据流相连的 NPU 复合函数合并成一个外部函数。序列化器按 TVM SSA 变量对象解析局部函数参数、调用结果和最终返回值，并为外层同名提示生成唯一张量名；这修复了多个复合函数都使用 `gv/lv` 名称时节点重名、把中间节点误列为主机输出的问题。外部函数现在只导出 Relax 的真实返回张量，中间 Matrix 累加、requantize 和激活结果保持在 L1BUF，静态 AOT 不再在相邻 NPU 算子间插入函数边界和 CPU 同步。
 
 64×16 FP32 `MatMul → Sigmoid` 经静态校准后形成一个含 `Matrix → requantize → Sigmoid` 的 INT8 NPU 分区。实际编译的引擎准入顺序为 `Matrix0、requantize0、Sigmoid0、Matrix1、requantize1、Sigmoid1`，`runtime.json` 记录两条 Matrix→Complex 区间依赖；前一行块进入 Complex 后，后一 Matrix 块可继续推进。普通编译器、CModel 流水和模型编译共 100 项测试通过；TVM 真实分区与 RunCodegen 共 15 项通过，1 项因环境缺少 TFLite Python 包跳过。本项属于编译器功能和调度优化，未执行 Vivado 综合，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-07：Qwen 完整 RMSNorm 卸载到分片 Complex
+
+Qwen `--integer-host-ops` 部署包新增完整 RMSNorm 模板。宽度 1024 和 3072 的命令、L1 地址、归约片段和 epsilon 在导出阶段生成；Runtime 为每行提供量化后的激活、gamma 和量化参数后直接调用同一静态模板。Complex 完成全宽平方和、跨片状态、倒平方根、归一化及 gamma 乘法，Host 不再读取平方和并调用 `sqrt`。旧部署包若没有完整模板仍可走原平方和兼容路径。
+
+1024 宽模板生成 4 条 `REDUCE0` 与 4 条 `OUTPUT` RMSNorm 指令，中间统计状态只保留在 Complex。CModel 的单位输入/gamma 得到逐元素精确单位输出；Qwen 原生 Runtime 的 1024/3072 宽回归相对最大误差分别为 0.000610 和 0.001003，均低于 0.002 门限，残差和 SwiGLU 回归同时通过。当前量化边界仍由 Runtime 计算，后续需要用校准所得固定 scale 替换动态范围扫描，才能满足软件只提交完全静态数值参数的最终目标。本项未运行 Vivado 综合，不计入面积或时序结果。

@@ -65,7 +65,7 @@ def write_linear_fixture(
     programs = [templates.get(*key) for key in sorted(keys)] if include_linear else []
     from compiler.examples.qwen3_int8.host_kernels import compile_host_template
     for width in host_widths:
-        programs.extend(compile_host_template(kind, width) for kind in range(1, 5))
+        programs.extend(compile_host_template(kind, width) for kind in range(1, 6))
     writer = PackageWriter(path)
     try:
         writer.reserve(192)

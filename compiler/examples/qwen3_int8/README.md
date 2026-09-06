@@ -99,7 +99,7 @@ CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连
 
 纯 C++ Runtime 在连续对话轮次间保留每层 KV Cache，并验证新聊天模板是否以已经执行的 token 为前缀。第二轮起只对回答边界、新用户消息和新的 assistant 前缀执行 Prefill，不再重复计算完整历史。当 `/clear`、异常恢复或上下文上限裁掉早期轮次使前缀失配时，Runtime 自动重建会话缓存，保证绝对 RoPE 位置与保留的上下文一致。
 
-Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的 RMS、残差与 SwiGLU 子图。RoPE 和带因果 mask 的 Attention/Softmax 保留在 Host。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
+Qwen 专用部署包中的矩阵模板由 TVM Relax NPU 后端生成，并通过统一 Runtime 和 C11 驱动执行。该对话程序不是通用 TVM AOT 整图入口：默认只有 MatMul 进入 CModel；`--integer-host-ops` 包还包含明确量化的完整 RMSNorm、残差与 SwiGLU 子图。完整 RMSNorm 的平方和、分片状态、倒平方根和 gamma 乘法均由 Complex 执行，Host 只负责量化边界和提交静态模板，不再逐行调用 `sqrt`。RoPE 和带因果 mask 的 Attention/Softmax 仍保留在 Host。将这些部分继续卸载时必须先确定整数 scale、zero point 和静态形状；不得把 Host 浮点中间值直接作为 NPU 张量。
 
 更完整的模型导出、算子范围、目标端集成和 SoC 移植说明见 [模型编译与部署](../../../docs/模型编译与部署.md)。
 

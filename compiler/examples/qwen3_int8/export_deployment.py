@@ -508,8 +508,15 @@ def export_package(args: argparse.Namespace) -> None:
         for bits, rows, inner, columns in sorted(keys)
     ]
     if getattr(args, "integer_host_ops", False):
-        for width in sorted({config.hidden_size, config.intermediate_size, config.head_dim}):
-            templates.extend(compile_host_template(kind, width) for kind in range(1, 5))
+        for width in sorted(
+            {config.hidden_size, config.intermediate_size, config.head_dim}
+        ):
+            templates.extend(
+                compile_host_template(
+                    kind, width, epsilon=config.rms_norm_eps
+                )
+                for kind in range(1, 6)
+            )
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))

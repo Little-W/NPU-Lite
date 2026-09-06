@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
-    causal_segment_lengths, compile_host_template, rms_integer_limit,
+    RMSNORM, causal_segment_lengths, compile_host_template, rms_integer_limit,
 )
 from compiler.examples.qwen3_int8.run import CModelRuntime, _build_cmodel_library
 
@@ -18,6 +18,26 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QwenHostKernelTests(unittest.TestCase):
+    def test_complete_rmsnorm_uses_static_sliced_npu_program(self):
+        width = 1024
+        template = compile_host_template(RMSNORM, width)
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine_opcode == 0x82
+        ]
+        self.assertEqual(len(operations), 8)
+        self.assertEqual(len(template.parameter_segments), 1)
+        with CModelRuntime() as runtime:
+            values = np.ones((1, width), dtype=np.int16)
+            gamma = np.ones((width,), dtype=np.int16)
+            actual = runtime.invoke_many(
+                template.result,
+                template.result.constant_image,
+                [values, gamma],
+            )[0]
+        np.testing.assert_array_equal(actual, values)
+
     def test_integer_stat_tail_negative_max_and_bound(self):
         with CModelRuntime() as runtime:
             for width in (257, 1031, 3072):

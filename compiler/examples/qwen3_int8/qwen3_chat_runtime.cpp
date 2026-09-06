@@ -524,7 +524,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 4U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 5U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -532,15 +532,24 @@ private:
       }
       if (value.operation_kind != 0) {
         const bool statistic = value.operation_kind == 1;
-        const std::size_t expected_segments = statistic ? 0 : (value.operation_kind == 4 ? 2 : 1);
+        const std::size_t expected_segments =
+            statistic ? 0 : (value.operation_kind == 4 ? 2 : 1);
         if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
             value.inputs.size() != (statistic ? 1U : 2U) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
-        for (const auto &binding : value.inputs) {
-          if (binding.rank != 2 || binding.shape[0] != 1 ||
-              binding.shape[1] != value.inner || binding.dtype != NPU_DRV_DTYPE_INT16)
+        for (std::size_t input_index = 0;
+             input_index < value.inputs.size(); ++input_index) {
+          const auto &binding = value.inputs[input_index];
+          const bool rms_gamma =
+              value.operation_kind == 5U && input_index == 1U;
+          if ((!rms_gamma &&
+               (binding.rank != 2 || binding.shape[0] != 1 ||
+                binding.shape[1] != value.inner)) ||
+              (rms_gamma &&
+               (binding.rank != 1 || binding.shape[0] != value.inner)) ||
+              binding.dtype != NPU_DRV_DTYPE_INT16)
             fail("invalid integer Host input binding");
         }
         const auto &output = value.outputs.front();
@@ -1073,6 +1082,28 @@ public:
     const auto g = quantize_host(gamma.data(), width);
     for (std::size_t row = 0; row < rows; ++row) {
       auto x = quantize_host(values.data() + row * width, width, limit);
+      if (package_.has_host_template(5, width)) {
+        const double output_scale = std::max(
+            1e-30, g.scale * std::sqrt(static_cast<double>(width)));
+        QParams params{};
+        params[0] = 0x314d4e51;
+        params[1] = float_word(static_cast<float>(x.scale));
+        params[2] = float_word(static_cast<float>(g.scale));
+        params[4] = float_word(static_cast<float>(output_scale));
+        params[5] = float_word(epsilon);
+        std::vector<std::int16_t> output(width);
+        execute_host(
+            5,
+            width,
+            {x.values.data(), g.values.data()},
+            {params},
+            output.data());
+        for (std::size_t i = 0; i < width; ++i) {
+          values[row * width + i] =
+              static_cast<float>(output[i] * output_scale);
+        }
+        continue;
+      }
       std::int32_t squares = 0;
       execute_host(1, width, {x.values.data()}, {}, &squares);
       if (squares < 0) fail("integer RMS sum of squares overflow");
@@ -1228,7 +1259,12 @@ private:
     std::vector<DLTensor> tensors(sources.size());
     std::vector<DLTensor *> pointers(sources.size());
     for (std::size_t i = 0; i < sources.size(); ++i) {
-      tensors[i] = make_tensor(const_cast<std::int16_t *>(sources[i]), input_shape.data(), 2, 16);
+      const bool rms_gamma = kind == 5U && i == 1U;
+      tensors[i] = make_tensor(
+          const_cast<std::int16_t *>(sources[i]),
+          input_shape.data() + (rms_gamma ? 1 : 0),
+          rms_gamma ? 1 : 2,
+          16);
       pointers[i] = &tensors[i];
     }
     DLTensor out = make_tensor(output, output_shape.data(), 2, kind == 1 ? 32 : 16);
