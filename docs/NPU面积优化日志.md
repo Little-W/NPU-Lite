@@ -315,3 +315,9 @@ L1BUF 的同步 BRAM 读出级现在直接作为 panel 响应寄存器，删除�
 在 `xc7a200tfbg484-3`、100 MHz、OOC、`flatten_hierarchy=rebuilt` 和 `general.maxThreads=2` 的严格 L1BUF 配对综合中，基线为 17,636 Slice LUT、5,975 FF、256 RAMB36、WNS -0.164 ns、TNS -3.422 ns；候选为 17,524 Slice LUT、3,916 FF、256 RAMB36、WNS +0.070 ns、TNS 0。候选减少 112 LUT（0.64%）和 2,059 FF（34.46%），WNS 改善 0.234 ns，并使综合后 100 MHz 估算时序由负转正。两侧均精确映射为 256 RAMB36、0 RAMB18、0 LUTRAM、0 名为 memory 的 FF；本结果是 OOC 综合后估算，不代替全核布局布线验收。
 
 新增真实 `npu_l1buf + npu_matrix_direct_array_engine` 联调门禁。M=1、N=16、K=511 的 packed INT4 命令执行 32 次 A 预取、32 次 B-only panel 请求/响应和 32 次阵列发射；首尾发射窗口恰为 32 拍，稳态时间利用率 100%，每拍 16 个 PE 全部有效，16 个输出逐项正确。完整命令耗时 117 拍，其中包含命令前的 A 预取和命令后的 C 回写，所以全命令 PE 时间占比为 27.3%；该数字不能代替稳态吞吐。panel 反压下 BRAM 输出保持、普通读恢复、全部 Direct dtype/K 边界、Matrix stream、全核 system 和目标 lint 回归均通过。结构化证据见 `docs/performance/npu_l1buf_panel_pipeline_area_20260906.json`，综合网表位于 `.work/l1_panel_pipeline_20260906/`。
+
+### 2026-09-06：Scheduler Vector 命令重解码实验（淘汰）
+
+为压缩 Vector 发射队列，候选把阻塞期间保存的 1,128-bit 展开描述符替换为原始 128-bit 命令，并在发射端组合恢复 2,048-bit 描述符。逐位等价测试先发现草稿把 packed INT4 行跨度误写成每元素一字节；修正为 `ceil(elements/2)` 后，opcode 16–25、四种 dtype 共 40,960 组随机命令均与共享 inline decoder 的描述符一致，顶层 Verilator lint 通过。面积门禁失败后停止其余长回归，没有把未完成回归表述为通过。
+
+同一 `3faa4e0` 源码基底、生产端口绑定 wrapper、`xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、rebuilt flatten、`opt_design` 和 `general.maxThreads=2` 下，基线为 8,189 Slice LUT、4,489 FF、2 RAMB36、4 RAMB18、4 DSP、WNS +0.136 ns；候选为 8,405 Slice LUT、4,121 FF、相同 RAM/DSP、WNS +0.141 ns。候选虽减少 368 FF（8.20%）并保持正时序，却增加 216 LUT（2.64%）；组合重解码逻辑超过宽寄存器被综合优化后的成本，因此按 LUT 门禁淘汰，不进入生产 RTL。结构化数据与报告哈希见 `docs/performance/npu_scheduler_vector_command_redecode_area_20260906.json`。

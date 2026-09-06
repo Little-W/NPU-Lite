@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-06",
+  "decision": "rejected",
+  "reason": "Slice LUT count increased despite lower FF count and positive timing",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "top": "npu_task_scheduler_actual_wrapper",
+  "scope": "scheduler production-bound OOC",
+  "configuration": {
+    "task_slots": 16,
+    "events": 255,
+    "clock_period_ns": 10.0,
+    "clock_uncertainty_ns": 0.2,
+    "input_output_delay_ns": 1.0,
+    "flatten_hierarchy": "rebuilt",
+    "opt_design": true,
+    "general_max_threads": 2
+  },
+  "change": {
+    "description": "Store the original 128-bit Vector command while dispatch is backpressured and reconstruct its 2048-bit descriptor combinationally, instead of storing a 1128-bit compact expanded descriptor.",
+    "removed_vector_dispatch_register_bits": 1128,
+    "added_vector_command_register_bits": 128,
+    "functional_issue_found_and_fixed": "INT4 storage row bytes must be ceil(elements/2), not elements."
+  },
+  "baseline": {
+    "git_commit": "3faa4e0",
+    "build_dir": ".work/scheduler_vector_cmd_baseline_20260906/.work/ooc_scheduler_vector_cmd_baseline",
+    "slice_lut": 8189,
+    "lut_logic": 7533,
+    "lut_memory": 656,
+    "ff": 4489,
+    "ramb36": 2,
+    "ramb18": 4,
+    "dsp": 4,
+    "wns_ns": 0.136,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055
+  },
+  "candidate": {
+    "build_dir": ".work/scheduler_vector_cmd_clean_20260906/.work/ooc_scheduler_vector_cmd_candidate",
+    "slice_lut": 8405,
+    "lut_logic": 7749,
+    "lut_memory": 656,
+    "ff": 4121,
+    "ramb36": 2,
+    "ramb18": 4,
+    "dsp": 4,
+    "wns_ns": 0.141,
+    "tns_ns": 0.0,
+    "whs_ns": 0.055
+  },
+  "delta": {
+    "slice_lut": 216,
+    "slice_lut_percent": 2.6377,
+    "ff": -368,
+    "ff_percent": -8.1978,
+    "wns_ns": 0.005
+  },
+  "validation": {
+    "vector_descriptor_equivalence_cases": 40960,
+    "vector_descriptor_equivalence_passed": true,
+    "top_verilator_lint_passed": true,
+    "full_control_regression": "stopped after area gate failed",
+    "synthesis_errors": 0,
+    "synthesis_critical_warnings": 0
+  },
+  "sha256": {
+    "baseline_manifest": "1df10bb3248f967d8f1d4509cb8e00f81ee4c59f9d0c9cb41647ab1c88822cd8",
+    "baseline_utilization": "38760d68ae3af48c8e764864bf66201fb8ff9ae65fb0f02550e6a3406468b72b",
+    "baseline_timing": "ee42753ec51fe489d9dcad1241b0204436b52bec8a4da7a891fc8be43986a74f",
+    "candidate_manifest": "0512330e03baab784a10990f6e583c6cd8e3bcba005f9bfbe9d711fc9c09e73b",
+    "candidate_utilization": "7f99bf3c38b06eff98149c95f01a66c1c5dbc73c294e4adad6688a8f4feb57f8",
+    "candidate_timing": "f897d28ec3683deac1f8f8d7ff4e4d60e028abb5fcc2dc9684a5870a7fea090b",
+    "candidate_vector_decode_source": "e62f29b51e09a97a3c37c92af8189d9d8a6537583431e6e214707e3b24d3a503",
+    "candidate_scheduler_source": "c3ad6030f69257070ece32a61229b9aaaa5a5098f2b37b10e9ed654e4ea74a92"
+  }
+}
