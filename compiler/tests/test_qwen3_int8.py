@@ -118,12 +118,28 @@ class Qwen3Int8HelperTests(unittest.TestCase):
             (1024, 384),
         ]
         self.assertEqual(select_direct_int8_column_block(shapes, 32), 256)
+        self.assertEqual(select_direct_int8_column_block(shapes, 64), 192)
+        self.assertEqual(select_direct_int8_column_block(shapes, 1), 288)
         self.assertLessEqual(
             direct_int8_l1_working_set_bytes(32, 3072, 256), 1 << 20
         )
         self.assertGreater(
             direct_int8_l1_working_set_bytes(32, 3072, 272), 1 << 20
         )
+        self.assertLessEqual(
+            direct_int8_l1_working_set_bytes(64, 3072, 192), 1 << 20
+        )
+        self.assertGreater(
+            direct_int8_l1_working_set_bytes(64, 3072, 208), 1 << 20
+        )
+
+    def test_deployment_defaults_separate_prefill_and_decode_shapes(self) -> None:
+        from compiler.examples.qwen3_int8.export_deployment import parse_args
+
+        args = parse_args(["--output", "qwen3.npu"])
+        self.assertEqual(args.prefill_rows, 64)
+        self.assertEqual(args.prefill_columns, 0)
+        self.assertEqual(args.decode_columns, 0)
 
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)

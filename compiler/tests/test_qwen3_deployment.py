@@ -21,15 +21,33 @@ from compiler.tests.test_qwen3_int8 import TVM_IMPORT_ERROR
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def write_linear_fixture(path: Path, *, column_block: int, direct: bool, host_widths=(), include_linear=True) -> None:
+def write_linear_fixture(
+    path: Path,
+    *,
+    column_block: int,
+    direct: bool,
+    decode_column_block: int = 0,
+    prefill_rows: int = 32,
+    host_widths=(),
+    include_linear=True,
+) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
-    inner, columns, rows = 19, 136, 32
+    inner, columns = 19, 136
     templates = RelaxMatmulTemplates(direct_array_enable=direct)
     keys = set()
+    decode_block = decode_column_block or column_block or columns
+    for start in range(0, columns, decode_block):
+        width = min(decode_block, columns - start)
+        keys.add((1, inner, width))
     for start in range(0, columns, column_block or columns):
         width = min(column_block or columns, columns - start)
-        keys.add((1, inner, width))
-        for template_rows in ((16, rows) if column_block else (rows,)):
+        row_counts = (
+            {*range(16, prefill_rows, 16), prefill_rows}
+            if column_block else {prefill_rows}
+        )
+        for template_rows in row_counts:
+            if template_rows == 1:
+                continue
             keys.add((template_rows, inner, width))
     programs = [templates.get(*key) for key in sorted(keys)] if include_linear else []
     from compiler.examples.qwen3_int8.host_kernels import compile_host_template
@@ -65,13 +83,14 @@ def write_linear_fixture(path: Path, *, column_block: int, direct: bool, host_wi
         header[:8] = MAGIC
         struct.pack_into("<IIQ", header, 8, 192, 64, writer.tell())
         struct.pack_into("<10I", header, 24, 1024, 3072, 28, 16, 8, 128,
-                         151936, 0, 4096, rows)
+                         151936, 0, 4096, prefill_rows)
         struct.pack_into("<f", header, 64, 1e-6)
         struct.pack_into("<d", header, 72, 1e6)
         struct.pack_into("<8I", header, 80, 151643, 151645, 151644, 151645,
                          2, 151936, 0, len(programs))
         struct.pack_into("<5Q", header, 112, tensors, vocab, 0, indexes, byte_ids)
         struct.pack_into("<I", header, 152, column_block)
+        struct.pack_into("<I", header, 156, decode_column_block)
         writer.write_at(0, header)
     finally:
         writer.close()
@@ -92,10 +111,27 @@ class Qwen3DeploymentTests(unittest.TestCase):
                 str(Path(__file__).with_name("qwen3_linear_runtime_runner.cpp")),
                 str(library), "-lpcre2-8", "-licuuc", "-ldl", "-o", str(binary),
             ], check=True, capture_output=True, text=True)
-            for column_block, direct in ((128, True), (64, True), (64, False), (0, False)):
-                with self.subTest(column_block=column_block, direct=direct):
+            cases = (
+                (128, 64, 64, True),
+                (64, 0, 32, True),
+                (64, 0, 32, False),
+                (0, 0, 32, False),
+            )
+            for column_block, decode_block, prefill_rows, direct in cases:
+                with self.subTest(
+                    column_block=column_block,
+                    decode_block=decode_block,
+                    prefill_rows=prefill_rows,
+                    direct=direct,
+                ):
                     package = directory / "fixture.npu"
-                    write_linear_fixture(package, column_block=column_block, direct=direct)
+                    write_linear_fixture(
+                        package,
+                        column_block=column_block,
+                        decode_column_block=decode_block,
+                        prefill_rows=prefill_rows,
+                        direct=direct,
+                    )
                     result = subprocess.run([str(binary), str(package), "cmodel"],
                                             check=True, capture_output=True, text=True,
                                             timeout=90, env={**os.environ, "OMP_NUM_THREADS": "1"})

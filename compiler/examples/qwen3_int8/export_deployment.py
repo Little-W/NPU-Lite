@@ -367,34 +367,44 @@ def export_package(args: argparse.Namespace) -> None:
     prefill_columns = args.prefill_columns or select_direct_int8_column_block(
         shapes, args.prefill_rows
     )
-    oversized = [
-        (inner, min(columns, prefill_columns))
-        for inner, columns in shapes
-        if direct_int8_l1_working_set_bytes(
-            args.prefill_rows, inner, min(columns, prefill_columns)
-        ) > 1 << 20
-    ]
-    if oversized:
-        automatic = select_direct_int8_column_block(shapes, args.prefill_rows)
-        raise QwenInt8Error(
-            f"--prefill-columns {prefill_columns} exceeds the 1 MiB L1 "
-            f"working set; use {automatic} or less"
-        )
+    decode_columns = args.decode_columns or select_direct_int8_column_block(
+        shapes, 1
+    )
+    for option, block, rows in (
+        ("--prefill-columns", prefill_columns, args.prefill_rows),
+        ("--decode-columns", decode_columns, 1),
+    ):
+        oversized = [
+            (inner, min(columns, block))
+            for inner, columns in shapes
+            if direct_int8_l1_working_set_bytes(
+                rows, inner, min(columns, block)
+            ) > 1 << 20
+        ]
+        if oversized:
+            automatic = select_direct_int8_column_block(shapes, rows)
+            raise QwenInt8Error(
+                f"{option} {block} exceeds the 1 MiB L1 working set; "
+                f"use {automatic} or less"
+            )
     template_cache = RelaxMatmulTemplates()
     # Decode and Prefill use the same bounded Direct panels.  M=1 remains a
     # logical Decode specialization, while its physical A/C panels are padded
     # to one 16-row tile by the common Direct layout.
     keys: set[tuple[int, int, int]] = set()
-    prefill_row_counts = {args.prefill_rows}
-    if prefill_columns and args.prefill_rows == 32:
-        prefill_row_counts.add(16)
+    prefill_row_counts = {
+        *range(16, args.prefill_rows, 16),
+        args.prefill_rows,
+    }
     for inner, columns in shapes:
-        column_block = prefill_columns
-        for start in range(0, columns, column_block):
-            width = min(column_block, columns - start)
+        for start in range(0, columns, decode_columns):
+            width = min(decode_columns, columns - start)
             keys.add((1, inner, width))
+        for start in range(0, columns, prefill_columns):
+            width = min(prefill_columns, columns - start)
             for rows in prefill_row_counts:
-                keys.add((rows, inner, width))
+                if rows != 1:
+                    keys.add((rows, inner, width))
     templates = [template_cache.get(*key) for key in sorted(keys)]
     if getattr(args, "integer_host_ops", False):
         for width in sorted({config.hidden_size, config.intermediate_size, config.head_dim}):
@@ -570,7 +580,7 @@ def export_package(args: argparse.Namespace) -> None:
             template_table_offset,
             byte_tokens_offset,
         )
-        struct.pack_into("<I", header, 152, prefill_columns)
+        struct.pack_into("<II", header, 152, prefill_columns, decode_columns)
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(tensor_records))
         writer.write_at(vocab_table_offset, b"".join(vocab_offsets))
@@ -588,7 +598,8 @@ def export_package(args: argparse.Namespace) -> None:
     writer.close()
     print(
         f"wrote {args.output} ({file_bytes} bytes, "
-        f"Direct column block {prefill_columns})"
+        f"Direct Prefill/Decode column blocks "
+        f"{prefill_columns}/{decode_columns})"
     )
 
 
@@ -597,17 +608,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--vocab-chunk", type=int, default=4096)
-    parser.add_argument("--prefill-rows", type=int, default=32)
+    parser.add_argument("--prefill-rows", type=int, default=64)
     parser.add_argument("--prefill-columns", type=int, default=0,
                         help="Matrix column block: 0 selects the widest L1-safe Direct block; explicit values are multiples of 16 through 4096")
+    parser.add_argument("--decode-columns", type=int, default=0,
+                        help="M=1 Decode column block: 0 selects its independent widest L1-safe Direct block")
     parser.add_argument("--integer-host-ops", action="store_true",
                         help="Embed experimental INT16 RMS statistics, residual and SwiGLU kernels")
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args(argv)
-    if args.prefill_rows < 1 or args.prefill_rows > 32:
-        parser.error("--prefill-rows must be in 1..32")
+    if args.prefill_rows < 1 or args.prefill_rows > 64:
+        parser.error("--prefill-rows must be in 1..64")
     if args.prefill_columns < 0 or args.prefill_columns > 4096 or args.prefill_columns % 16:
         parser.error("--prefill-columns must be 0 or a multiple of 16 in 16..4096")
+    if args.decode_columns < 0 or args.decode_columns > 4096 or args.decode_columns % 16:
+        parser.error("--decode-columns must be 0 or a multiple of 16 in 16..4096")
     if args.vocab_chunk < 8 or args.vocab_chunk > 4096 or args.vocab_chunk % 8:
         parser.error("--vocab-chunk must be an 8-element multiple in 8..4096")
     return args

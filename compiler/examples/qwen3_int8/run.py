@@ -872,7 +872,7 @@ class CModelInt8Linear:
             "backend": self.name,
             "linear_calls": self.linear_calls,
             "matrix_invocations": self.matrix_invocations,
-            "runtime_invocations": self.linear_calls,
+            "runtime_invocations": self.matrix_invocations,
             "activation_scale_scope": "per_token_complete_k_axis",
             "weight_scale_scope": "per_output_channel",
             "int8_weight_bytes": self.weight_bytes,

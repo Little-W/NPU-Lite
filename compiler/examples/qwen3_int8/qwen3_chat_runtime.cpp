@@ -139,6 +139,7 @@ struct Config {
   std::uint32_t vocab_chunk = 0;
   std::uint32_t prefill_rows = 0;
   std::uint32_t prefill_columns = 0;
+  std::uint32_t decode_columns = 0;
   float epsilon = 0.0F;
   double rope_theta = 0.0;
   std::array<std::uint32_t, 2> stop_ids{};
@@ -216,6 +217,7 @@ public:
     config_.vocab_chunk = u32(header, 56);
     config_.prefill_rows = u32(header, 60);
     config_.prefill_columns = u32(header, 152);
+    config_.decode_columns = u32(header, 156);
     config_.epsilon = load_scalar<float>(header + 64);
     config_.rope_theta = load_scalar<double>(header + 72);
     config_.stop_ids = {u32(header, 80), u32(header, 84)};
@@ -321,7 +323,8 @@ private:
         config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
         reserved_linear_quantization != 0U || config_.prefill_rows == 0 ||
         (config_.prefill_columns > 4096 || config_.prefill_columns % 16 != 0) ||
-        config_.prefill_rows > 32 || !(config_.epsilon > 0.0F) ||
+        (config_.decode_columns > 4096 || config_.decode_columns % 16 != 0) ||
+        config_.prefill_rows > 64 || !(config_.epsilon > 0.0F) ||
         !(config_.rope_theta > 1.0)) {
       fail("deployment package does not match the supported Qwen3 profile");
     }
@@ -961,21 +964,25 @@ public:
           remaining == 1 ? 1
                          : std::min<std::size_t>(
                                remaining, package_.config().prefill_rows);
-      std::size_t template_rows =
-          active_rows == 1 ? 1 : package_.config().prefill_rows;
-      if (active_rows > 1 && active_rows <= 16 &&
-          package_.config().prefill_columns != 0 && template_rows == 32) {
-        template_rows = 16;
-      }
+      const std::size_t template_rows = active_rows == 1
+          ? 1
+          : package_.config().prefill_columns == 0
+                ? package_.config().prefill_rows
+                : std::min<std::size_t>(
+                      package_.config().prefill_rows,
+                      ((active_rows + 15U) / 16U) * 16U);
       std::vector<std::int8_t> quantized;
       std::vector<float> activation_scales;
       quantize_source(source, rows, row_start, active_rows, inner,
                       template_rows, quantized, activation_scales);
       if (use_npu_) {
-        const std::size_t column_block =
-            package_.config().prefill_columns != 0
-                ? package_.config().prefill_columns
-                : std::min<std::size_t>(columns, 4096U);
+        const std::size_t configured_columns = active_rows == 1 &&
+                package_.config().decode_columns != 0
+            ? package_.config().decode_columns
+            : package_.config().prefill_columns;
+        const std::size_t column_block = configured_columns != 0
+            ? configured_columns
+            : std::min<std::size_t>(columns, 4096U);
         for (std::size_t column_start = 0; column_start < columns;
              column_start += column_block) {
           TemplateView &program = package_.matrix_template(
