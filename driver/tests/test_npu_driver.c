@@ -943,6 +943,7 @@ static int test_driver(void)
     npu_drv_event_result_t event_result;
     npu_drv_event_t event;
     npu_drv_global_address_config_t address_config;
+    npu_drv_program_status_t program_status;
     uint64_t raw;
     uint64_t irq_status;
 
@@ -1026,6 +1027,43 @@ static int test_driver(void)
     CHECK(npu_drv_irq_status(&driver, &irq_status) == NPU_DRV_OK);
     CHECK(irq_status == (NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR));
     CHECK(npu_drv_start(&driver) == NPU_DRV_OK);
+    CHECK(npu_drv_program_launch(
+              &driver, UINT64_C(0x00150000), 12u) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_ADDR / 8u] ==
+          UINT64_C(0x00150000));
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_COMMAND_COUNT / 8u] == 12u);
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_CONTROL / 8u] ==
+          NPU_DRV_PROGRAM_START);
+    CHECK(npu_drv_program_launch(
+              &driver, UINT64_C(0x00150008), 1u) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_program_launch(
+              &driver, NPU_DRV_PHYS_ADDR_MASK - 15u, 2u) ==
+          NPU_DRV_ERANGE);
+    fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] =
+        NPU_DRV_PROGRAM_STATUS_DONE |
+        (UINT64_C(0x05) << 8u);
+    fake.registers[NPU_DRV_REG_PROGRAM_SUBMITTED / 8u] = 12u;
+    fake.registers[NPU_DRV_REG_PROGRAM_COMPLETED / 8u] = 12u;
+    CHECK(npu_drv_program_status(&driver, &program_status) == NPU_DRV_OK);
+    CHECK(program_status.done == 1u && program_status.busy == 0u &&
+          program_status.error == 0u &&
+          program_status.error_status == 0x05u &&
+          program_status.submitted_count == 12u &&
+          program_status.completed_count == 12u);
+    CHECK(npu_drv_program_wait(
+              &driver, 1u, &program_status) == NPU_DRV_OK);
+    fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] =
+        NPU_DRV_PROGRAM_STATUS_DONE | NPU_DRV_PROGRAM_STATUS_ERROR |
+        (UINT64_C(0x06) << 8u);
+    CHECK(npu_drv_program_wait(
+              &driver, 1u, &program_status) == NPU_DRV_EDEVICE);
+    fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] =
+        NPU_DRV_PROGRAM_STATUS_BUSY;
+    CHECK(npu_drv_program_wait(
+              &driver, 2u, &program_status) == NPU_DRV_ETIMEOUT);
+    CHECK(npu_drv_program_clear(&driver) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_PROGRAM_CONTROL / 8u] ==
+          NPU_DRV_PROGRAM_CLEAR);
 
     command = make_command(0x123u, UINT64_C(0x55aa));
     CHECK(npu_drv_submit(&driver, &command, &submit) == NPU_DRV_OK);
@@ -1036,16 +1074,16 @@ static int test_driver(void)
     CHECK(npu_drv_wait_task(
               &driver, 0x123u, 4u, &task) == NPU_DRV_OK);
     CHECK(task.state == NPU_DRV_TASK_TERMINAL);
-    CHECK(fake.relax_count == 2u);
+    CHECK(fake.relax_count == 3u);
     CHECK(npu_drv_ack_task(&driver, 0x123u) == NPU_DRV_OK);
     fake.ack_busy_remaining = 2u;
     CHECK(npu_drv_ack_task_wait(
               &driver, 0x123u, 3u) == NPU_DRV_OK);
-    CHECK(fake.relax_count == 4u);
+    CHECK(fake.relax_count == 5u);
     fake.ack_busy_remaining = 2u;
     CHECK(npu_drv_ack_task_wait(
               &driver, 0x123u, 2u) == NPU_DRV_ETIMEOUT);
-    CHECK(fake.relax_count == 5u);
+    CHECK(fake.relax_count == 6u);
     fake.ack_busy_remaining = 0u;
     fake.ack_result = 2u;
     CHECK(npu_drv_ack_task(&driver, 0x123u) == NPU_DRV_EINVAL);
@@ -1077,7 +1115,7 @@ static int test_driver(void)
     fake.registers[NPU_DRV_REG_CORE_STATUS / 8u] =
         NPU_DRV_CORE_STATUS_SOFT_RESET_BUSY;
     CHECK(npu_drv_soft_reset_wait(&driver, 2u) == NPU_DRV_ETIMEOUT);
-    CHECK(fake.relax_count == 7u);
+    CHECK(fake.relax_count == 8u);
     CHECK(npu_drv_irq_ack(&driver, NPU_DRV_IRQ_ALL) == NPU_DRV_OK);
     CHECK(npu_drv_fault_clear(&driver) == NPU_DRV_OK);
     return 0;

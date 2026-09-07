@@ -284,3 +284,8 @@ NOP 同时驻留 scheduler，观测到 4/4 条提交、4/4 条完成、任务表
 和 ACK 同时就绪，导致任务虽全部进入 SUCCESS 却无法释放。现在 sequencer 保存一级
 已接收 completion ID，下一拍独立 ACK，并支持“上一条 ACK 与下一条 completion”
 同拍交叠。12 命令/4 窗口单元回归和完整 `npu_single_core_top` 系统回归均通过。
+
+驱动已同步提供 `npu_drv_program_launch/status/wait/clear`。launch 检查 16-byte 对齐、
+非零命令数、40-bit 物理地址和整个命令映像的末地址，依次配置程序地址、命令数并
+写 doorbell；wait 返回 sticky 完成状态、首错码以及 submitted/completed 计数。
+因此编译器生成代码不需要了解 LSC 寄存器位域，也不需要再逐任务 QUERY/ACK。

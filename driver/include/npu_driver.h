@@ -71,6 +71,12 @@ extern "C" {
 #define NPU_DRV_REG_PERF_BASE UINT32_C(0x0100)
 #define NPU_DRV_REG_PERF_CONTROL UINT32_C(0x0180)
 #define NPU_DRV_REG_TIMEOUT_BASE UINT32_C(0x0200)
+#define NPU_DRV_REG_PROGRAM_ADDR UINT32_C(0x0300)
+#define NPU_DRV_REG_PROGRAM_COMMAND_COUNT UINT32_C(0x0308)
+#define NPU_DRV_REG_PROGRAM_CONTROL UINT32_C(0x0310)
+#define NPU_DRV_REG_PROGRAM_STATUS UINT32_C(0x0318)
+#define NPU_DRV_REG_PROGRAM_SUBMITTED UINT32_C(0x0320)
+#define NPU_DRV_REG_PROGRAM_COMPLETED UINT32_C(0x0328)
 
 #define NPU_DRV_CORE_START UINT64_C(0x1)
 #define NPU_DRV_CORE_STOP UINT64_C(0x2)
@@ -81,6 +87,13 @@ extern "C" {
 #define NPU_DRV_IRQ_EXCEPTION UINT64_C(0x2)
 #define NPU_DRV_IRQ_ERROR UINT64_C(0x4)
 #define NPU_DRV_IRQ_ALL UINT64_C(0x7)
+
+#define NPU_DRV_PROGRAM_START UINT64_C(0x1)
+#define NPU_DRV_PROGRAM_CLEAR UINT64_C(0x2)
+#define NPU_DRV_PROGRAM_STATUS_BUSY UINT64_C(0x1)
+#define NPU_DRV_PROGRAM_STATUS_DONE UINT64_C(0x2)
+#define NPU_DRV_PROGRAM_STATUS_ERROR UINT64_C(0x4)
+#define NPU_DRV_PROGRAM_COMPLETION_ID UINT16_C(0xffff)
 
 #define NPU_DRV_CTL_WAIT UINT8_C(0x01)
 #define NPU_DRV_CTL_QUERY UINT8_C(0x02)
@@ -387,6 +400,16 @@ typedef struct {
     uint64_t raw;
 } npu_drv_event_result_t;
 
+typedef struct {
+    uint8_t busy;
+    uint8_t done;
+    uint8_t error;
+    uint8_t error_status;
+    uint32_t submitted_count;
+    uint32_t completed_count;
+    uint64_t raw;
+} npu_drv_program_status_t;
+
 /*
  * The external host CPU is the AXI Master. Command FIFO, control registers,
  * and L1BUF are AXI Slave targets. Each command uses two adjacent 64-bit
@@ -674,6 +697,15 @@ int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask);
 int npu_drv_irq_status(npu_driver_t *driver, uint64_t *status);
 int npu_drv_irq_ack(npu_driver_t *driver, uint64_t mask);
 int npu_drv_fault_clear(npu_driver_t *driver);
+int npu_drv_program_launch(npu_driver_t *driver,
+                           uint64_t program_physical_address,
+                           uint32_t command_count);
+int npu_drv_program_status(npu_driver_t *driver,
+                           npu_drv_program_status_t *status);
+int npu_drv_program_wait(npu_driver_t *driver,
+                         uint32_t poll_limit,
+                         npu_drv_program_status_t *status);
+int npu_drv_program_clear(npu_driver_t *driver);
 int npu_drv_sync_for_device(npu_driver_t *driver,
                             const void *address,
                             size_t bytes);

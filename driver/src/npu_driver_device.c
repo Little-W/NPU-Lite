@@ -283,3 +283,108 @@ int npu_drv_fault_clear(npu_driver_t *driver)
 {
     return npu_drv_reg_write(driver, NPU_DRV_REG_FAULT_CLEAR, 1u);
 }
+
+int npu_drv_program_launch(npu_driver_t *driver,
+                           uint64_t program_physical_address,
+                           uint32_t command_count)
+{
+    uint64_t program_bytes;
+    int result;
+
+    if (driver == (npu_driver_t *)0 || command_count == 0u ||
+        (program_physical_address & UINT64_C(0xf)) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    program_bytes = (uint64_t)command_count * NPU_DRV_CMD128_BYTES;
+    if ((program_physical_address & ~NPU_DRV_PHYS_ADDR_MASK) != 0u ||
+        program_bytes - 1u >
+            NPU_DRV_PHYS_ADDR_MASK - program_physical_address) {
+        return NPU_DRV_ERANGE;
+    }
+    result = npu_drv_reg_write(
+        driver, NPU_DRV_REG_PROGRAM_ADDR, program_physical_address);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    result = npu_drv_reg_write(
+        driver, NPU_DRV_REG_PROGRAM_COMMAND_COUNT, command_count);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    if (driver->ops.write_barrier != (void *)0) {
+        driver->ops.write_barrier(driver->ops.context);
+    }
+    return npu_drv_reg_write(
+        driver, NPU_DRV_REG_PROGRAM_CONTROL, NPU_DRV_PROGRAM_START);
+}
+
+int npu_drv_program_status(npu_driver_t *driver,
+                           npu_drv_program_status_t *status)
+{
+    uint64_t submitted;
+    uint64_t completed;
+    int result;
+
+    if (driver == (npu_driver_t *)0 ||
+        status == (npu_drv_program_status_t *)0) {
+        return NPU_DRV_EINVAL;
+    }
+    result = npu_drv_reg_read(
+        driver, NPU_DRV_REG_PROGRAM_STATUS, &status->raw);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    result = npu_drv_reg_read(
+        driver, NPU_DRV_REG_PROGRAM_SUBMITTED, &submitted);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    result = npu_drv_reg_read(
+        driver, NPU_DRV_REG_PROGRAM_COMPLETED, &completed);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    status->busy = (uint8_t)(status->raw & 1u);
+    status->done = (uint8_t)((status->raw >> 1u) & 1u);
+    status->error = (uint8_t)((status->raw >> 2u) & 1u);
+    status->error_status = (uint8_t)((status->raw >> 8u) & 0xffu);
+    status->submitted_count = (uint32_t)submitted;
+    status->completed_count = (uint32_t)completed;
+    return NPU_DRV_OK;
+}
+
+int npu_drv_program_wait(npu_driver_t *driver,
+                         uint32_t poll_limit,
+                         npu_drv_program_status_t *status)
+{
+    uint32_t poll;
+
+    if (driver == (npu_driver_t *)0 ||
+        status == (npu_drv_program_status_t *)0 || poll_limit == 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    for (poll = 0u; poll < poll_limit; poll++) {
+        int result = npu_drv_program_status(driver, status);
+
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        if (status->done != 0u) {
+            if (driver->ops.read_barrier != (void *)0) {
+                driver->ops.read_barrier(driver->ops.context);
+            }
+            return status->error == 0u ? NPU_DRV_OK : NPU_DRV_EDEVICE;
+        }
+        if (poll + 1u < poll_limit &&
+            driver->ops.relax != (void *)0) {
+            driver->ops.relax(driver->ops.context);
+        }
+    }
+    return NPU_DRV_ETIMEOUT;
+}
+
+int npu_drv_program_clear(npu_driver_t *driver)
+{
+    return npu_drv_reg_write(
+        driver, NPU_DRV_REG_PROGRAM_CONTROL, NPU_DRV_PROGRAM_CLEAR);
+}
