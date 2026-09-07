@@ -47,5 +47,28 @@ cycles, target execution time at 100 MHz, and target token/s.  The C++ harness
 also reports the actual Verilator wall time and host token/s.  A valid run ends
 with both `SOC_QWEN_CHAT_PASS` and `VERILATOR_SOC_QWEN_CHAT_PASS`.
 
+The same complete RV64 SoC can be compiled with VCS Fine-Grained Parallelism
+(FGP).  `VCS_BUILD_JOBS` controls parallel compilation only;
+`VCS_FGP_CORES` controls the total runtime core allocation, including the VCS
+main thread:
+
+```sh
+make -C soc sim-chat-vcs-build \
+  NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_static_complex/qwen3_mixed_group32_complex.npu" \
+  VCS_BUILD_JOBS=12
+
+make -C soc sim-chat-vcs \
+  NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_static_complex/qwen3_mixed_group32_complex.npu" \
+  VCS_FGP_CORES=3
+```
+
+The VCS testbench uses the same TCM images, 64-bit DDR DPI package mapping,
+UART completion markers and Matrix/Complex/DMA counters as the Verilator run.
+On the current host, a one-million-cycle whole-SoC test took 58.46, 57.01,
+56.81 and 61.19 seconds with 2, 3, 4 and 8 FGP cores respectively.  The same
+interval took 17.96 seconds with the two-thread Verilator model.  FGP therefore
+does not speed up this SoC as currently partitioned; the event chain remains
+effectively serial and additional FGP barriers reduce throughput.
+
 This first version fixes the prompt at build time so the full model and NPU
 data path can be validated before adding an interrupt-driven UART RX tokenizer.

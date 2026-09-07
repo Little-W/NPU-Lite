@@ -201,7 +201,7 @@ int main(int argc, char **argv)
                       << " matrix_done=" << top.npu_matrix_done_count_o
                       << " complex_done=" << top.npu_complex_done_count_o
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
-                      << '\n';
+                      << '\n' << std::flush;
         }
         if (uart.passed()) {
             const double wall_seconds = std::chrono::duration<double>(

@@ -5,9 +5,27 @@ CC ?= cc
 PIPELINE_TARGET_CLK_MHZ ?= 100
 VERILATOR_BUILD_JOBS ?= 12
 VERILATOR_THREADS ?= 2
-VERILATOR_CFLAGS ?= -O3 -march=native \
+VERILATOR_OPT_FLAGS ?= -O3 --output-split 20000 \
+	--output-split-cfuncs 10000
+VERILATOR_ARCH_FLAGS ?= -march=native -mtune=native
+VERILATOR_CFLAGS ?= -O3 $(VERILATOR_ARCH_FLAGS) -flto=auto \
+	-fuse-linker-plugin -DNDEBUG \
 	-DNPU_SOC_VERILATOR_THREADS=$(VERILATOR_THREADS)
-VERILATOR_LDFLAGS ?= -O3 -march=native
+VERILATOR_LDFLAGS ?= -O3 $(VERILATOR_ARCH_FLAGS) -flto=auto \
+	-fuse-linker-plugin
+VERILATOR_MAKE_FLAGS ?= OPT_FAST=-O3 OPT_GLOBAL=-O3
+VCS ?= vcs
+VCS_BUILD_JOBS ?= 12
+VCS_FGP_CORES ?= 3
+VCS_OPT_FLAGS ?= -O4 +rad -mcg
+VCS_ARCH_FLAGS ?= -march=native -mtune=native
+VCS_CFLAGS ?= -std=c++17 -O3 $(VCS_ARCH_FLAGS) \
+	-flto=auto -fuse-linker-plugin -DNDEBUG
+VCS_LDFLAGS ?= -O3 -flto=auto -fuse-linker-plugin -pthread
+VCS_LXC_CONTAINER ?= almalinux8
+VCS_LXC_USER ?= yusen
+VCS_SOC_MAX_CYCLES ?= 1000000000000
+VCS_SOC_PROGRESS_CYCLES ?= 1000000
 
 ALKAID_FILELIST := soc/rtl/filelists/alkaid_rtl.f
 NPU_FILELIST := soc/rtl/filelists/npu_rtl.f
@@ -29,6 +47,12 @@ SOC_CHAT_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_obj
 SOC_CHAT_TB := soc/sim/verilator/tb_npu_rv64_soc_chat.sv
 SOC_CHAT_CPP := soc/sim/verilator/tb_npu_rv64_soc_chat.cpp
 SOC_CHAT_APP := soc/sw/apps/qwen3_chat
+SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
+SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
+SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
+SOC_CHAT_VCS_FGP_SIMV := $(SOC_CHAT_VCS_FGP_DIR)/simv
+SOC_CHAT_VCS_TB := soc/sim/vcs/tb_npu_rv64_soc_chat_vcs.sv
+SOC_CHAT_VCS_DPI := soc/sim/vcs/npu_soc_qwen_ddr_dpi.cpp
 NPU_SOC_QWEN_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_static_complex/qwen3_mixed_group32_complex.npu
 
 LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
@@ -40,7 +64,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
 	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
 	llm-software lint-llm sim-llm-package chat-software lint-chat \
-	sim-chat-build sim-chat
+	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
+	sim-chat-vcs-fgp-build sim-chat-vcs-fgp
 
 all: check
 
@@ -73,21 +98,27 @@ lint-write-adapter:
 sim-write-adapter:
 	@mkdir -p $(WRITE_ADAPTER_OBJ)
 	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		$(VERILATOR_OPT_FLAGS) \
 		--top-module tb_npu_soc_write_adapter \
 		--Mdir $(WRITE_ADAPTER_OBJ) \
-		$(WRITE_ADAPTER_RTL) $(WRITE_ADAPTER_TB)
+		$(WRITE_ADAPTER_RTL) $(WRITE_ADAPTER_TB) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	$(WRITE_ADAPTER_OBJ)/Vtb_npu_soc_write_adapter
 
 sim-pdram:
 	@mkdir -p $(PDRAM_OBJ)
 	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		$(VERILATOR_OPT_FLAGS) \
 		-Wno-fatal -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY \
 		-Wno-UNUSEDSIGNAL \
 		-Isoc/rtl/alkaid/cpu --top-module tb_pdram_axi_controller \
 		--Mdir $(PDRAM_OBJ) \
 		soc/rtl/alkaid/memory/pdram_axi_controller.sv \
 		soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual.sv \
-		soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv $(PDRAM_TB)
+		soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv $(PDRAM_TB) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	$(PDRAM_OBJ)/Vtb_pdram_axi_controller
 
 npu-header-check:
@@ -106,13 +137,15 @@ lint-smoke: smoke-software
 sim-smoke: smoke-software
 	@mkdir -p $(SOC_SMOKE_OBJ)
 	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc --Mdir $(SOC_SMOKE_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_SMOKE_TB) $(SOC_SMOKE_CPP) \
-		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)"
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	cd $(PROJECT_ROOT) && $(SOC_SMOKE_OBJ)/Vtb_npu_rv64_soc
 
 llm-software:
@@ -127,13 +160,15 @@ sim-llm-package: llm-software
 	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
 	@mkdir -p $(SOC_LLM_OBJ)
 	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_llm --Mdir $(SOC_LLM_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_LLM_TB) $(SOC_LLM_CPP) \
-		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)"
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_LLM_OBJ)/Vtb_npu_rv64_soc_llm
 
@@ -149,17 +184,74 @@ sim-chat-build: chat-software
 	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
 	@mkdir -p $(SOC_CHAT_OBJ)
 	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_CHAT_OBJ) \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
-		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)"
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 
 sim-chat: sim-chat-build
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_CHAT_OBJ)/Vtb_npu_rv64_soc_chat
+
+sim-chat-vcs-build: chat-software
+	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
+	@mkdir -p $(SOC_CHAT_VCS_DIR)/csrc
+	cd $(PROJECT_ROOT) && $(VCS) -full64 -sverilog $(VCS_OPT_FLAGS) -Mupdate \
+		-j$(VCS_BUILD_JOBS) -timescale=1ns/1ps \
+		+vcs+initreg+random \
+		+define+XLEN=64 +define+ALKAID_RV64=1 \
+		+define+NPU_SOC_DDR_DPI \
+		-Mdir=$(SOC_CHAT_VCS_DIR)/csrc \
+		-top tb_npu_rv64_soc_chat_vcs \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_VCS_TB) \
+		$(SOC_CHAT_VCS_DPI) \
+		-CFLAGS "$(VCS_CFLAGS)" \
+		-LDFLAGS "$(VCS_LDFLAGS)" -o $(SOC_CHAT_VCS_SIMV)
+
+sim-chat-vcs: sim-chat-vcs-build
+	@if [ "$$(sudo lxc-info -n $(VCS_LXC_CONTAINER) -sH)" != "RUNNING" ]; then \
+		sudo lxc-start -n $(VCS_LXC_CONTAINER) -d; \
+	fi
+	cd $(PROJECT_ROOT) && sudo lxc-attach -n $(VCS_LXC_CONTAINER) \
+		--clear-env \
+		--set-var NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" -- \
+		/usr/sbin/runuser -u $(VCS_LXC_USER) -- \
+		$(SOC_CHAT_VCS_SIMV) +vcs+lic+wait +vcs+initreg+0 \
+		+NPU_SOC_MAX_CYCLES=$(VCS_SOC_MAX_CYCLES) \
+		+NPU_SOC_PROGRESS_CYCLES=$(VCS_SOC_PROGRESS_CYCLES)
+
+sim-chat-vcs-fgp-build: chat-software
+	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
+	@mkdir -p $(SOC_CHAT_VCS_FGP_DIR)/csrc
+	cd $(PROJECT_ROOT) && $(VCS) -full64 -sverilog $(VCS_OPT_FLAGS) -Mupdate \
+		-j$(VCS_BUILD_JOBS) -timescale=1ns/1ps \
+		+vcs+initreg+random -fgp \
+		+define+XLEN=64 +define+ALKAID_RV64=1 \
+		+define+NPU_SOC_DDR_DPI \
+		-Mdir=$(SOC_CHAT_VCS_FGP_DIR)/csrc \
+		-top tb_npu_rv64_soc_chat_vcs \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_VCS_TB) \
+		$(SOC_CHAT_VCS_DPI) \
+		-CFLAGS "$(VCS_CFLAGS)" \
+		-LDFLAGS "$(VCS_LDFLAGS)" -o $(SOC_CHAT_VCS_FGP_SIMV)
+
+sim-chat-vcs-fgp: sim-chat-vcs-fgp-build
+	@if [ "$$(sudo lxc-info -n $(VCS_LXC_CONTAINER) -sH)" != "RUNNING" ]; then \
+		sudo lxc-start -n $(VCS_LXC_CONTAINER) -d; \
+	fi
+	cd $(PROJECT_ROOT) && sudo lxc-attach -n $(VCS_LXC_CONTAINER) \
+		--clear-env \
+		--set-var NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" -- \
+		/usr/sbin/runuser -u $(VCS_LXC_USER) -- \
+		$(SOC_CHAT_VCS_FGP_SIMV) +vcs+lic+wait +vcs+initreg+0 \
+		-fgp=single_socket_mode,num_cores:$(VCS_FGP_CORES) \
+		+NPU_SOC_MAX_CYCLES=$(VCS_SOC_MAX_CYCLES) \
+		+NPU_SOC_PROGRESS_CYCLES=$(VCS_SOC_PROGRESS_CYCLES)
 
 lint-alkaid:
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \

@@ -133,6 +133,32 @@ make -C soc check                PASS
 git diff --check                PASS
 ```
 
+## Whole-SoC VCS FGP experiment
+
+The Qwen chat firmware was also run through a VCS build of the complete RV64
+SoC, including CPU, caches, AXI fabric, simulated DDR and the NPU.  The VCS
+testbench uses the same TCM images and mmap-backed 822,304,448-byte deployment
+package as the Verilator test.  It decodes the physical UART stream, checks
+firmware PASS/FAIL markers, and reports command, DMA, Matrix and Complex
+counters.  VCS compilation used `-j12`; runtime parallelism used an FGP build
+and `-fgp=single_socket_mode,num_cores:N`.
+
+All measured variants reached the same one-million-cycle PC and DDR read count:
+
+| Simulator | Runtime allocation | Wall time / 1M cycles | Host CPU |
+| --- | ---: | ---: | ---: |
+| Verilator | 2 threads | 17.96 s | about 199% |
+| VCS FGP | 2 cores | 58.46 s | 94% |
+| VCS FGP | 3 cores | 57.01 s | 95% |
+| VCS FGP | 4 cores | 56.81 s | 95% |
+| VCS FGP | 8 cores | 61.19 s | 91% |
+
+The current FGP partition does not expose useful whole-SoC parallelism.  Four
+cores were only 2.8% faster than two, while eight cores regressed.  The
+two-thread Verilator model remains about 3.16 times faster for this workload.
+VCS FGP remains available as an independent simulator cross-check, but is not
+the preferred long-running Qwen backend without a new manual partition.
+
 Integrated lint still reports nonfatal warnings inherited from the pinned
 Alkaid snapshot and canonical NPU base, including unnamed generate blocks,
 RV64 width extensions/truncations, two unused interconnect clock/reset outputs,
