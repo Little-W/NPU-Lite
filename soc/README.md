@@ -6,7 +6,7 @@ pinned at commit `de2d866be6fce3e865a9d776f969efb4e35fb57f`.
 ## Executable milestone
 
 The active Verilator smoke now boots RV64 code from ITCM, initializes UART,
-uses the canonical C driver and static-AOT runtime to submit four 128-bit
+uses the canonical C driver and generated static-AOT entry to submit four 128-bit
 commands, and checks a real `16×16×16` packed INT4 GEMM:
 
 1. DMA packed A from DTCM to L1BUF;
@@ -19,8 +19,9 @@ The testbench accepts success only after UART emits `SOC_NPU_AOT_PASS` and
 `SOC_NPU_SMOKE_PASS`, and it
 has observed four command accepts, three DMA completions and one matrix
 completion. The command image, constants, bindings and straight-line C wrapper
-are generated through the TVM external-codegen backend and run without TVM or
-Python on the target.
+are generated through the TVM external-codegen backend and run without TVM,
+Python or `npu_tvm_runtime` on the target. Arena initialization and
+weight/input/output staging use the SoC general DMA through platform callbacks.
 
 ## Memory and MMIO map
 
@@ -41,9 +42,10 @@ writeback cannot leave stale CPU cache lines. Platform cache callbacks also
 issue ordering fences. NPU DMA 直接连接互连 M2，通用 DMA 直接连接 M3；两者均可
 访问 DTCM，启用行为级 DDR 时也可访问对应的高地址窗口。
 
-通用 DMA 的 `CONTROL`、`STATUS`、源地址、目的地址、长度、已传输字节和错误码
+通用 DMA 的 `CONTROL`、`STATUS`、源地址、目的地址、长度、已传输字节、错误码和填充值
 寄存器位于槽位 8。对齐搬运每次使用 64 bit；任一端未对齐或尾部不足 8 byte 时
-自动退化为 32/16/8 bit。它只负责内存到内存搬运；互连在 DMA 写响应完成时自动
+自动退化为 32/16/8 bit。`CONTROL.FILL` 可跳过读通道，用一个字节填充值初始化
+任意地址和长度的区域。互连在 DMA 写响应完成时自动
 使 CPU DCache 失效，软件在所有权切换前后执行顺序栅栏。
 
 PLIC 源 11 为通用 DMA，源 12 为单路 NPU 中断。NPU 内部的完成、数值异常和

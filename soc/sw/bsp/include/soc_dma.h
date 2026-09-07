@@ -11,6 +11,7 @@ extern "C" {
 
 #define SOC_DMA_CONTROL_START      UINT32_C(0x00000001)
 #define SOC_DMA_CONTROL_IRQ_ENABLE UINT32_C(0x00000002)
+#define SOC_DMA_CONTROL_FILL       UINT32_C(0x00000004)
 
 #define SOC_DMA_STATUS_BUSY  UINT32_C(0x00000001)
 #define SOC_DMA_STATUS_DONE  UINT32_C(0x00000002)
@@ -31,6 +32,7 @@ typedef struct {
     volatile uint32_t length;
     volatile uint32_t transferred;
     volatile uint32_t error_code;
+    volatile uint32_t fill_value;
 } soc_dma_registers_t;
 
 #define SOC_DMA ((soc_dma_registers_t *)(uintptr_t)SOC_DMA_BASE)
@@ -42,6 +44,10 @@ int soc_dma_start(uint64_t source,
 int soc_dma_wait(uint32_t max_poll_count);
 int soc_dma_copy(uint64_t source,
                  uint64_t destination,
+                 uint32_t bytes,
+                 uint32_t max_poll_count);
+int soc_dma_fill(uint64_t destination,
+                 uint8_t value,
                  uint32_t bytes,
                  uint32_t max_poll_count);
 uint32_t soc_dma_status(void);

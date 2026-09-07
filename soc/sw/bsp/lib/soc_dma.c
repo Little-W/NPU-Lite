@@ -75,3 +75,21 @@ int soc_dma_copy(uint64_t source,
     }
     return soc_dma_wait(max_poll_count);
 }
+
+int soc_dma_fill(uint64_t destination,
+                 uint8_t value,
+                 uint32_t bytes,
+                 uint32_t max_poll_count)
+{
+    if ((SOC_DMA->status & SOC_DMA_STATUS_BUSY) != 0u) {
+        return -1;
+    }
+    soc_dma_irq_ack(SOC_DMA_STATUS_DONE | SOC_DMA_STATUS_ERROR);
+    SOC_DMA->destination_lo = (uint32_t)destination;
+    SOC_DMA->destination_hi = (uint32_t)(destination >> 32u);
+    SOC_DMA->length = bytes;
+    SOC_DMA->fill_value = value;
+    soc_dma_memory_fence();
+    SOC_DMA->control = SOC_DMA_CONTROL_START | SOC_DMA_CONTROL_FILL;
+    return soc_dma_wait(max_poll_count);
+}

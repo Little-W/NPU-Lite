@@ -166,13 +166,21 @@ PLIC 源也同步收敛：源 11 对应通用 DMA，源 12 对应整个 NPU。NP
 本阶段验证结果为：通用 DMA 非对齐 37 byte 搬运及中断清除通过；裸机完整 SoC
 测试又通过 APB→M3→DTCM 路径搬运 37 byte，并继续完成 NPU INT4 MatMul，输出
 `SOC_GENERAL_DMA_PASS` 和 `SOC_NPU_SMOKE_PASS`。Alkaid 顶层和 NPU 集成顶层
-Verilator lint 无错误，驱动测试通过。尚未把 TVM 的 copy step 全部改写为该 DMA，
-也未取得新增逻辑后的 Vivado 面积和 100 MHz 时序数据。
+Verilator lint 无错误，驱动测试通过。此时尚未取得新增逻辑后的 Vivado 面积和
+100 MHz 时序数据。
 ## 13. 编译器生成模型的 DMA 搬运接口
 
 生成式静态 AOT 路径通过 `npu_generated_model_platform_t` 的
 `copy_memory` 和 `fill_memory` 回调描述内存搬运与初始化。模型专属 NPU
 入口中的权重、输入、输出 staging，arena 清零，以及整模型调度中的 copy
 step 均不再内联 CPU `memcpy`/`memset`。CModel 的回调执行等价主机内存操作并
-统计调用次数；RV64 SoC 平台随后把回调绑定到通用 DMA，从而使编译器生成代码与
-具体 APB/AXI 地址解耦。
+统计调用次数；RV64 SoC 平台已把回调绑定到通用 DMA，从而使编译器生成代码与
+具体 APB/AXI 地址解耦。通用 DMA 同时增加固定字节填充模式，arena 清零时直接
+产生 AXI 写，不读取零源缓冲区。
+
+裸机 tiny-AOT smoke 已从兼容 `npu_tvm_runtime` 入口切换为生成式整模型入口，链接
+结果不包含该 Runtime。模型权重由链接脚本放入 M3 可访问的 DTCM 段，arena 清零、
+权重、输入和输出 staging 都经通用 DMA 完成，NPU 自身的 L1BUF 搬运仍经 M2。
+完整 SoC 仿真输出 `SOC_NPU_AOT_PASS` 与 `SOC_NPU_SMOKE_PASS`，总周期从先前的
+313,982 降至 270,349，减少 43,633 周期（13.90%）。这个数字是小型单算子 smoke
+的端到端结果，主要证明接口闭环，不能直接外推 Qwen token/s。

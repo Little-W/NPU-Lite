@@ -120,6 +120,7 @@ static int8_t model_input_value(unsigned int row, unsigned int inner)
 int main(void)
 {
     npu_soc_platform_t platform;
+    npu_generated_model_platform_t generated_platform;
     npu_driver_t driver;
     npu_static_aot_tensor_t inputs[TVM_STATIC_MODEL_INPUT_COUNT];
     npu_static_aot_tensor_t outputs[TVM_STATIC_MODEL_OUTPUT_COUNT];
@@ -165,20 +166,20 @@ int main(void)
     memset(model_output, 0xa5, sizeof(model_output));
 
     npu_soc_platform_init(&platform, &driver, UINT32_C(1000000));
-    if (npu_soc_tvm_runtime_register(
-            &platform, &driver, npu_dma_arena,
-            sizeof(npu_dma_arena)) != NPU_DRV_OK) {
+    if (npu_soc_generated_model_bind(
+            &platform, &driver, &generated_platform,
+            npu_dma_arena) != NPU_DRV_OK) {
         fail(0x02u);
     }
     inputs[0].data = model_input;
     inputs[0].bytes = sizeof(model_input);
     outputs[0].data = model_output;
     outputs[0].bytes = sizeof(model_output);
-    status = tvm_static_model_run(
+    status = tvm_static_model_run_generated(
+        &generated_platform,
         inputs, TVM_STATIC_MODEL_INPUT_COUNT,
         outputs, TVM_STATIC_MODEL_OUTPUT_COUNT,
-        (void *)0, 0u);
-    npu_soc_tvm_runtime_unregister(&platform);
+        npu_dma_arena, sizeof(npu_dma_arena));
     if (status != 0) {
         fail(0x10u + ((unsigned int)(-status) & 15u));
     }

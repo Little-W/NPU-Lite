@@ -40,7 +40,9 @@ typedef struct {
     uint8_t destination_base_select;
     uint8_t packed_a_base_select;
     uint8_t packed_c_base_select;
-    uint8_t reserved[3];
+    uint8_t output_dtype;
+    uint8_t compact_a;
+    uint8_t reserved;
     uint32_t source_region_offset;
     uint32_t source_bytes;
     uint32_t destination_region_offset;
@@ -119,7 +121,7 @@ tvm_soc_int4_matmul_6b8e054a1d77_runtime_outputs[1] = {
 
 static const npu_tvm_runtime_direct_panel_t
 tvm_soc_int4_matmul_6b8e054a1d77_runtime_direct_panels[1] = {
-    {16u, 16u, 16u, 0u, 1u, 4u, 3u, 3u, {0u, 0u, 0u}, UINT32_C(0x0), 128u, UINT32_C(0x0), 1024u, UINT32_C(0x0), 128u, UINT32_C(0x80), 1024u},
+    {16u, 16u, 16u, 0u, 1u, 4u, 3u, 3u, 2u, 1u, 0u, UINT32_C(0x0), 128u, UINT32_C(0x0), 1024u, UINT32_C(0x0), 128u, UINT32_C(0x80), 1024u},
 };
 
 static const npu_tvm_runtime_batch_t
@@ -169,6 +171,28 @@ NPU_TVM_EXTERN_C int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry(
 {
     return npu_tvm_runtime_invoke(
         &tvm_soc_int4_matmul_6b8e054a1d77_runtime_view,
+        inputs,
+        num_inputs,
+        outputs,
+        num_outputs);
+}
+
+NPU_TVM_EXTERN_C int32_t tvm_soc_int4_matmul_6b8e054a1d77_entry_with_weights(
+    DLTensor *const *inputs,
+    int32_t num_inputs,
+    DLTensor *const *outputs,
+    int32_t num_outputs,
+    const uint8_t *weights,
+    uint32_t weight_bytes)
+{
+    npu_tvm_runtime_model_t model = tvm_soc_int4_matmul_6b8e054a1d77_runtime_view;
+
+    if (weights == NULL || weight_bytes != model.weight_bytes) {
+        return -1;
+    }
+    model.weights = weights;
+    return npu_tvm_runtime_invoke(
+        &model,
         inputs,
         num_inputs,
         outputs,

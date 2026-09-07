@@ -4,10 +4,13 @@
   "model_name": "tvm_static_model",
   "steps": [
     {
+      "generated_symbol": "tvm_soc_int4_matmul_6b8e054a1d77_generated_entry",
       "inputs": [
         "input"
       ],
       "kind": "npu",
+      "npu_workspace_bytes": 3072,
+      "npu_workspace_offset": 0,
       "outputs": [
         "projected"
       ],
@@ -40,6 +43,6 @@
       "storage": "output"
     }
   ],
-  "workspace_alignment": 64,
-  "workspace_bytes": 0
+  "workspace_alignment": 256,
+  "workspace_bytes": 3072
 }

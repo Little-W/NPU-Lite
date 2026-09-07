@@ -57,6 +57,8 @@ module tb_apb_soc_dma;
     logic [1:0] write_id_q;
     integer index;
     integer cycle;
+    integer read_transactions;
+    integer reads_before_fill;
 
     always #5 clk = ~clk;
     assign active_write_address = awvalid ? awaddr : write_address_q;
@@ -111,13 +113,15 @@ module tb_apb_soc_dma;
             bvalid <= 1'b0;
             write_address_q <= 64'd0;
             write_id_q <= 2'd0;
+            read_transactions <= 0;
         end else begin
             if (rvalid && rready)
                 rvalid <= 1'b0;
             if (arvalid && arready) begin
+                read_transactions <= read_transactions + 1;
                 for (index = 0; index < 8; index = index + 1)
                     rdata[index*8 +: 8] <=
-                        memory[{araddr[7:3], 3'b000} + index];
+                        memory[{24'd0, araddr[7:3], 3'b000} + index];
                 rid <= arid;
                 rresp <= 2'b00;
                 rlast <= 1'b1;
@@ -130,7 +134,7 @@ module tb_apb_soc_dma;
             if (wvalid && wready) begin
                 for (index = 0; index < 8; index = index + 1)
                     if (wstrb[index])
-                        memory[{active_write_address[7:3], 3'b000} +
+                        memory[{24'd0, active_write_address[7:3], 3'b000} +
                                index] <= wdata[index*8 +: 8];
                 bid <= awvalid ? awid : write_id_q;
                 bresp <= wlast ? 2'b00 : 2'b10;
@@ -164,14 +168,31 @@ module tb_apb_soc_dma;
         if (!irq)
             $fatal(1, "SoC DMA did not complete");
         for (index = 0; index < 37; index = index + 1)
-            if (memory[8'h85 + index] !== 8'((8'h13 + index) ^ 8'h5a))
+            if (memory[32'h85 + index] !== 8'((32'h13 + index) ^ 8'h5a))
                 $fatal(1, "SoC DMA data mismatch at byte %0d", index);
         if (dut.transferred_q != 32'd37 || !dut.done_q || dut.error_q)
             $fatal(1, "SoC DMA completion status mismatch");
         apb_write(8'h04, 32'h0000_0002);
         if (irq)
             $fatal(1, "SoC DMA interrupt did not clear");
-        $display("SOC_GENERAL_DMA_PASS bytes=37");
+
+        reads_before_fill = read_transactions;
+        apb_write(8'h10, 32'h0000_00c3);
+        apb_write(8'h14, 32'd0);
+        apb_write(8'h18, 32'd29);
+        apb_write(8'h24, 32'h0000_00a7);
+        apb_write(8'h00, 32'h0000_0005);
+        for (cycle = 0; cycle < 1000 && !dut.done_q; cycle = cycle + 1)
+            @(posedge clk);
+        if (!dut.done_q || dut.error_q ||
+            read_transactions != reads_before_fill)
+            $fatal(1, "SoC DMA fill did not complete without reads");
+        for (index = 0; index < 29; index = index + 1)
+            if (memory[32'hc3 + index] !== 8'ha7)
+                $fatal(1, "SoC DMA fill mismatch at byte %0d", index);
+        if (dut.transferred_q != 32'd29)
+            $fatal(1, "SoC DMA fill transferred count mismatch");
+        $display("SOC_GENERAL_DMA_PASS copy_bytes=37 fill_bytes=29");
         $finish;
     end
 

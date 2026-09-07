@@ -34,8 +34,8 @@ int32_t tvm_static_model_run(
     void *workspace,
     size_t workspace_bytes)
 {
-    (void)workspace;
-    (void)workspace_bytes;
+    uint8_t *workspace_bytes_base = (uint8_t *)workspace;
+    (void)workspace_bytes_base;
     if (inputs == NULL || outputs == NULL ||
         input_count != 1u ||
         output_count != 1u) {
@@ -47,7 +47,12 @@ int32_t tvm_static_model_run(
     if (outputs[0u].data == NULL || outputs[0u].bytes < 1024u) {
         return NPU_STATIC_AOT_INVALID_TENSOR;
     }
-
+    if (workspace == NULL || workspace_bytes < 3072u) {
+        return NPU_STATIC_AOT_WORKSPACE_TOO_SMALL;
+    }
+    if (((uintptr_t)workspace % 64u) != 0u) {
+        return NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR;
+    }
     DLTensor step_0_input_0 = {
         inputs[0u].data,
         {kDLCPU, 0},

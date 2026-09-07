@@ -2,6 +2,7 @@
 #define NPU_SOC_PLATFORM_H
 
 #include "npu_driver.h"
+#include "npu_generated_model.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -23,5 +24,11 @@ int npu_soc_tvm_runtime_register(npu_soc_platform_t *platform,
                                  void *dma_arena,
                                  size_t dma_arena_bytes);
 void npu_soc_tvm_runtime_unregister(npu_soc_platform_t *platform);
+
+int npu_soc_generated_model_bind(
+    npu_soc_platform_t *platform,
+    npu_driver_t *driver,
+    npu_generated_model_platform_t *generated,
+    void *workspace);
 
 #endif /* NPU_SOC_PLATFORM_H */

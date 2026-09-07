@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <npu_generated_model.h>
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,10 +20,19 @@ typedef struct {
 
 #define TVM_STATIC_MODEL_INPUT_COUNT 1u
 #define TVM_STATIC_MODEL_OUTPUT_COUNT 1u
-#define TVM_STATIC_MODEL_WORKSPACE_BYTES 0u
-#define TVM_STATIC_MODEL_WORKSPACE_ALIGNMENT 64u
+#define TVM_STATIC_MODEL_WORKSPACE_BYTES 3072u
+#define TVM_STATIC_MODEL_WORKSPACE_ALIGNMENT 256u
 
 int32_t tvm_static_model_run(
+    const npu_static_aot_tensor_t *inputs,
+    uint32_t input_count,
+    npu_static_aot_tensor_t *outputs,
+    uint32_t output_count,
+    void *workspace,
+    size_t workspace_bytes);
+
+int32_t tvm_static_model_run_generated(
+    const npu_generated_model_platform_t *platform,
     const npu_static_aot_tensor_t *inputs,
     uint32_t input_count,
     npu_static_aot_tensor_t *outputs,

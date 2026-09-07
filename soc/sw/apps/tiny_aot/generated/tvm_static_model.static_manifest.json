@@ -6,32 +6,39 @@
     "libtvm_runtime",
     "tvm-ffi",
     "Python",
-    "model compiler"
+    "model compiler",
+    "npu_tvm_runtime for the generated entry"
   ],
   "execution_mode": "fixed_shape_straight_line_c",
   "files": {
     "tvm_static_model.static_plan.json": {
-      "bytes": 770,
-      "sha256": "51f0113a3027b480244f1891fd94028796307364872c2b432333882eb376bd61"
+      "bytes": 920,
+      "sha256": "983f62e5b7aa572e01b38eeb6bca54ec58cc0e82712ed3210366ccd0118fc006"
+    },
+    "tvm_static_model_generated.c": {
+      "bytes": 2505,
+      "sha256": "9794d959bdfa9e275dba3a5831d39cd2a881e62cbd55f0ed6bc725bd7bd08e25"
     },
     "tvm_static_model_static_aot.c": {
-      "bytes": 2015,
-      "sha256": "2783745440fe1a0e46b718316bdde28a691c5d13067181d158942be3910ce6d4"
+      "bytes": 2278,
+      "sha256": "01326afc3133bde897adb4929d42a4f3b8aa3207be319e693386cb30a7c997f0"
     },
     "tvm_static_model_static_aot.h": {
-      "bytes": 746,
-      "sha256": "c86df15133b136bcfdfcc59c5ee35e76002b3737e1aa8649d743b21208825061"
+      "bytes": 1061,
+      "sha256": "595cb1c3f0b45a229e2fd43cce5c5173d7e41d106326934e4430fd37cc6c85b9"
     }
   },
   "format_version": 1,
+  "generated_entry_symbol": "tvm_static_model_run_generated",
+  "generated_npu_workspace_bytes": 3072,
   "input_count": 1,
   "model_name": "tvm_static_model",
   "output_count": 1,
   "target_runtime": [
     "C runtime",
-    "NPU driver and npu_tvm_runtime",
+    "NPU thin driver and generated model sequence",
     "platform MMIO, DMA memory, and cache callbacks"
   ],
-  "workspace_alignment": 64,
-  "workspace_bytes": 0
+  "workspace_alignment": 256,
+  "workspace_bytes": 3072
 }

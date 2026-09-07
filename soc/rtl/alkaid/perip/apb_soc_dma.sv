@@ -71,6 +71,7 @@ module apb_soc_dma #(
     localparam logic [7:0] REG_LENGTH      = 8'h18;
     localparam logic [7:0] REG_TRANSFERRED = 8'h1c;
     localparam logic [7:0] REG_ERROR       = 8'h20;
+    localparam logic [7:0] REG_FILL_VALUE  = 8'h24;
 
     localparam logic [31:0] ERROR_NONE       = 32'd0;
     localparam logic [31:0] ERROR_READ_RESP  = 32'd1;
@@ -98,6 +99,8 @@ module apb_soc_dma #(
     logic done_q;
     logic error_q;
     logic irq_enable_q;
+    logic fill_mode_q;
+    logic [7:0] fill_value_q;
     logic aw_sent_q;
     logic w_sent_q;
 
@@ -119,17 +122,20 @@ module apb_soc_dma #(
     assign chunk_bytes_count = {28'd0, chunk_bytes};
 
     always_comb begin
-        if (remaining_q >= 8 && current_source_q[2:0] == 3'd0 &&
+        if (remaining_q >= 8 &&
+            (fill_mode_q || current_source_q[2:0] == 3'd0) &&
             current_destination_q[2:0] == 3'd0) begin
             chunk_bytes = 4'd8;
             chunk_size = 3'd3;
             base_strobe = 8'hff;
-        end else if (remaining_q >= 4 && current_source_q[1:0] == 2'd0 &&
+        end else if (remaining_q >= 4 &&
+                     (fill_mode_q || current_source_q[1:0] == 2'd0) &&
                      current_destination_q[1:0] == 2'd0) begin
             chunk_bytes = 4'd4;
             chunk_size = 3'd2;
             base_strobe = 8'h0f;
-        end else if (remaining_q >= 2 && current_source_q[0] == 1'b0 &&
+        end else if (remaining_q >= 2 &&
+                     (fill_mode_q || current_source_q[0] == 1'b0) &&
                      current_destination_q[0] == 1'b0) begin
             chunk_bytes = 4'd2;
             chunk_size = 3'd1;
@@ -143,7 +149,9 @@ module apb_soc_dma #(
 
     always_comb begin
         unique case (paddr_i[7:0])
-            REG_CONTROL: prdata_o = {29'd0, 1'b0, irq_enable_q, 1'b0};
+            REG_CONTROL: prdata_o = {
+                29'd0, fill_mode_q, irq_enable_q, 1'b0
+            };
             REG_STATUS: prdata_o = {
                 28'd0, irq_o, error_q, done_q, busy_q
             };
@@ -154,6 +162,7 @@ module apb_soc_dma #(
             REG_LENGTH: prdata_o = length_q;
             REG_TRANSFERRED: prdata_o = transferred_q;
             REG_ERROR: prdata_o = error_code_q;
+            REG_FILL_VALUE: prdata_o = {24'd0, fill_value_q};
             default: prdata_o = 32'd0;
         endcase
     end
@@ -205,6 +214,8 @@ module apb_soc_dma #(
             done_q <= 1'b0;
             error_q <= 1'b0;
             irq_enable_q <= 1'b0;
+            fill_mode_q <= 1'b0;
+            fill_value_q <= 8'd0;
             aw_sent_q <= 1'b0;
             w_sent_q <= 1'b0;
         end else begin
@@ -224,6 +235,7 @@ module apb_soc_dma #(
                     REG_DEST_LO: destination_q[31:0] <= pwdata_i;
                     REG_DEST_HI: destination_q[63:32] <= pwdata_i;
                     REG_LENGTH: length_q <= pwdata_i;
+                    REG_FILL_VALUE: fill_value_q <= pwdata_i[7:0];
                     default: begin end
                 endcase
             end
@@ -233,6 +245,7 @@ module apb_soc_dma #(
                         aw_sent_q <= 1'b0;
                         w_sent_q <= 1'b0;
                         if (start_write) begin
+                            fill_mode_q <= pwdata_i[2];
                             current_source_q <= source_q;
                             current_destination_q <= destination_q;
                             remaining_q <= length_q;
@@ -245,7 +258,12 @@ module apb_soc_dma #(
                             end else begin
                                 busy_q <= 1'b1;
                                 done_q <= 1'b0;
-                                state_q <= DMA_READ_ADDRESS;
+                                if (pwdata_i[2]) begin
+                                    read_data_q <= {8{fill_value_q}};
+                                    state_q <= DMA_WRITE_ADDRESS_DATA;
+                                end else begin
+                                    state_q <= DMA_READ_ADDRESS;
+                                end
                             end
                         end
                 end
@@ -294,8 +312,9 @@ module apb_soc_dma #(
                                 error_code_q <= ERROR_WRITE_RESP;
                             end else if (remaining_q == chunk_bytes_count) begin
                                 state_q <= DMA_IDLE;
-                                current_source_q <=
-                                    current_source_q + chunk_bytes_addr;
+                                if (!fill_mode_q)
+                                    current_source_q <=
+                                        current_source_q + chunk_bytes_addr;
                                 current_destination_q <=
                                     current_destination_q + chunk_bytes_addr;
                                 remaining_q <= 32'd0;
@@ -304,15 +323,18 @@ module apb_soc_dma #(
                                 busy_q <= 1'b0;
                                 done_q <= 1'b1;
                             end else begin
-                                current_source_q <=
-                                    current_source_q + chunk_bytes_addr;
+                                if (!fill_mode_q)
+                                    current_source_q <=
+                                        current_source_q + chunk_bytes_addr;
                                 current_destination_q <=
                                     current_destination_q + chunk_bytes_addr;
                                 remaining_q <=
                                     remaining_q - chunk_bytes_count;
                                 transferred_q <=
                                     transferred_q + chunk_bytes_count;
-                                state_q <= DMA_READ_ADDRESS;
+                                state_q <= fill_mode_q
+                                    ? DMA_WRITE_ADDRESS_DATA
+                                    : DMA_READ_ADDRESS;
                             end
                         end
                 end

@@ -109,6 +109,10 @@ def generate(output: Path) -> None:
             {
                 "kind": "npu",
                 "symbol": artifact["entry_symbol"],
+                "generated_symbol": artifact["generated_entry_symbol"],
+                "npu_workspace_bytes": artifact[
+                    "generated_workspace_bytes"
+                ],
                 "inputs": ["input"],
                 "outputs": ["projected"],
             }

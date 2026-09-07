@@ -1,6 +1,7 @@
 #include "npu_soc_platform.h"
 
 #include "npu_soc.h"
+#include "soc_dma.h"
 #include "npu_tvm_runtime.h"
 
 #include <stddef.h>
@@ -170,6 +171,48 @@ static void npu_soc_relax(void *context)
     __asm__ volatile ("nop");
 }
 
+static int npu_soc_generated_copy_memory(void *context,
+                                         void *destination,
+                                         const void *source,
+                                         size_t bytes)
+{
+    npu_soc_platform_t *platform = (npu_soc_platform_t *)context;
+
+    if (platform == (npu_soc_platform_t *)0 || destination == (void *)0 ||
+        source == (const void *)0 || bytes > UINT32_MAX) {
+        return -1;
+    }
+    if (bytes == 0u) {
+        return 0;
+    }
+    return soc_dma_copy(
+        (uint64_t)(uintptr_t)source,
+        (uint64_t)(uintptr_t)destination,
+        (uint32_t)bytes,
+        platform->poll_limit);
+}
+
+static int npu_soc_generated_fill_memory(void *context,
+                                         void *destination,
+                                         uint8_t value,
+                                         size_t bytes)
+{
+    npu_soc_platform_t *platform = (npu_soc_platform_t *)context;
+
+    if (platform == (npu_soc_platform_t *)0 || destination == (void *)0 ||
+        bytes > UINT32_MAX) {
+        return -1;
+    }
+    if (bytes == 0u) {
+        return 0;
+    }
+    return soc_dma_fill(
+        (uint64_t)(uintptr_t)destination,
+        value,
+        (uint32_t)bytes,
+        platform->poll_limit);
+}
+
 static int npu_soc_arena_alloc(void *context,
                                size_t minimum_bytes,
                                size_t alignment,
@@ -271,4 +314,35 @@ void npu_soc_tvm_runtime_unregister(npu_soc_platform_t *platform)
         platform->dma_arena_bytes = 0u;
         platform->dma_arena_in_use = 0u;
     }
+}
+
+int npu_soc_generated_model_bind(
+    npu_soc_platform_t *platform,
+    npu_driver_t *driver,
+    npu_generated_model_platform_t *generated,
+    void *workspace)
+{
+    unsigned int index;
+
+    if (platform == (npu_soc_platform_t *)0 ||
+        driver == (npu_driver_t *)0 ||
+        generated == (npu_generated_model_platform_t *)0 ||
+        workspace == (void *)0 ||
+        ((uintptr_t)workspace & 255u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    generated->driver = driver;
+    generated->workspace_physical_address = (uint64_t)(uintptr_t)workspace;
+    generated->interrupt_context = (void *)0;
+    generated->wait_for_interrupt = (npu_generated_wait_interrupt_fn)0;
+    generated->memory_context = platform;
+    generated->copy_memory = npu_soc_generated_copy_memory;
+    generated->fill_memory = npu_soc_generated_fill_memory;
+    generated->task_poll_limit = platform->poll_limit;
+    generated->fence_max_cycles = platform->poll_limit;
+    generated->wait_mode = NPU_GENERATED_WAIT_POLL;
+    for (index = 0u; index < sizeof(generated->reserved); index++) {
+        generated->reserved[index] = 0u;
+    }
+    return NPU_DRV_OK;
 }

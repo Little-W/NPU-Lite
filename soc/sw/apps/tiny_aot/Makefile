@@ -9,9 +9,9 @@ READELF := $(CROSS_COMPILE)readelf
 PYTHON ?= python3
 GENERATED_DIR := $(CURDIR)/generated
 GENERATED_SOURCES := \
-	$(GENERATED_DIR)/tvm_static_model_static_aot.c \
+	$(GENERATED_DIR)/tvm_static_model_generated.c \
 	$(wildcard $(GENERATED_DIR)/npu/*_model.c) \
-	$(wildcard $(GENERATED_DIR)/npu/*.tvm_entry.c)
+	$(wildcard $(GENERATED_DIR)/npu/*.generated_entry.c)
 
 TARGET := $(BUILD_DIR)/npu_soc_smoke
 ELF := $(TARGET).elf
@@ -45,8 +45,7 @@ SOURCES := \
 	$(PROJECT_ROOT)/driver/src/npu_driver_memory.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_runtime.c \
 	$(PROJECT_ROOT)/driver/src/npu_direct_panel.c \
-	$(PROJECT_ROOT)/driver/src/npu_packed_int4.c \
-	$(PROJECT_ROOT)/driver/src/npu_tvm_runtime.c
+	$(PROJECT_ROOT)/driver/src/npu_packed_int4.c
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
 
@@ -54,9 +53,9 @@ OBJECTS := $(OBJECTS:.S=.o)
 all: generated-check $(ITCM_IMAGE) $(DTCM_IMAGE) layout-check
 
 generated-check:
-	@test -f $(GENERATED_DIR)/tvm_static_model_static_aot.c
+	@test -f $(GENERATED_DIR)/tvm_static_model_generated.c
 	@test -n "$(wildcard $(GENERATED_DIR)/npu/*_model.c)"
-	@test -n "$(wildcard $(GENERATED_DIR)/npu/*.tvm_entry.c)"
+	@test -n "$(wildcard $(GENERATED_DIR)/npu/*.generated_entry.c)"
 
 generate:
 	$(PYTHON) $(CURDIR)/generate_model.py $(GENERATED_DIR)

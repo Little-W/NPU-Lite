@@ -11,7 +11,9 @@ Build it with the offline RV64 toolchain extracted at `.work/toolchain`:
 make -C soc/sw/apps/tiny_aot
 ```
 
-The target does not link TVM, a Relax VM or Python.  Regenerate the checked-in
+The target calls the generated whole-model entry and does not link TVM, a Relax
+VM, Python, or `npu_tvm_runtime`. Its generated memory callbacks use the M3
+general DMA for arena fill and all weight/input/output staging. Regenerate the checked-in
 C package after compiler changes with:
 
 ```sh

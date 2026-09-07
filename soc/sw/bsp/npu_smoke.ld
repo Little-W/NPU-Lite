@@ -36,6 +36,7 @@ SECTIONS
   .data : ALIGN(8)
   {
     __data_start = .;
+    *(.npu_model_weights)
     *(.data .data.*)
     . = ALIGN(8);
     PROVIDE(__global_pointer$ = . + 0x800);

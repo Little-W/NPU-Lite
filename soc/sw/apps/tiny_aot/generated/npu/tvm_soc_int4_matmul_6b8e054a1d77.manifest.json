@@ -1,17 +1,21 @@
 {
   "artifact_version": 4,
   "artifacts": {
+    "tvm_soc_int4_matmul_6b8e054a1d77.generated_entry.c": {
+      "bytes": 11173,
+      "sha256": "513d4300b24be7e216e3fdb8bbe989ce6b54572cf05f4247c3c09ce9e82293ca"
+    },
     "tvm_soc_int4_matmul_6b8e054a1d77.relax.json": {
       "bytes": 3813,
       "sha256": "da89fb0af3483f18c5becc26780bbcc92d5fc3f84ee5292bf2fdecc525506128"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77.tvm_entry.c": {
-      "bytes": 4873,
-      "sha256": "fe392246ebb684d4e4b17c0a39b85985a1f4bc6e01b45667c38933fc4fe122fb"
+      "bytes": 5492,
+      "sha256": "f13908c6027fec7d1b58d96d33e3fd9d3e2ab02de6ed9ae792c63cb957870fe3"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77_model.c": {
-      "bytes": 6361,
-      "sha256": "113bb6041581a3e7b049665b149db97b1c81009476e7492157b05b650dea7bb2"
+      "bytes": 6551,
+      "sha256": "8eb7807422577b937bf2b1efd65a6d1415280c600b114653f2a5cfe0670bae38"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77_model.h": {
       "bytes": 9289,
@@ -103,15 +107,29 @@
       "command_id": 0,
       "engine": "dma",
       "high_level_node": "__runtime",
-      "name": "__load_constants",
-      "opcode": "COPY_1D"
+      "name": "__load_constant_0",
+      "opcode": "COPY_1D",
+      "planning": {
+        "constant_bytes": 128,
+        "constant_layout": "direct_panel_b",
+        "constant_name": "__direct_projected_b",
+        "constant_offset": 0,
+        "prefetch_first_compute_use": 0,
+        "prefetch_order": 0,
+        "runtime_load_chain": true
+      }
     },
     {
       "command_id": 1,
       "engine": "dma",
       "high_level_node": "__runtime",
       "name": "__direct_load_projected_a",
-      "opcode": "COPY_1D"
+      "opcode": "COPY_1D",
+      "planning": {
+        "prefetch_first_compute_use": 0,
+        "prefetch_order": 1,
+        "runtime_load_chain": true
+      }
     },
     {
       "command_id": 2,
@@ -121,8 +139,10 @@
       "opcode": "DIRECT_GEMM",
       "planning": {
         "accumulate_c": false,
+        "admission_pipeline_group": "direct:projected:0:0",
         "base_multiplier_count": 256,
         "base_multipliers_per_pe": 16,
+        "compact_a": true,
         "dtype": "int4",
         "element_method": "direct_outer_product_array",
         "int4_multipliers_per_pe": 16,
@@ -139,7 +159,7 @@
         "n": 16,
         "pe_count": 16,
         "physical_pe_count": 16,
-        "selection_reason": "aligned_integer_gemm_uses_direct_array",
+        "selection_reason": "aligned_integer_gemm_uses_compact_direct_array",
         "task_order": "k_block_n_tile_m_tile",
         "tile_origin": [
           0,
