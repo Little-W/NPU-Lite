@@ -255,7 +255,8 @@ int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask)
     if ((mask & ~NPU_DRV_IRQ_ALL) != 0u) {
         return NPU_DRV_EINVAL;
     }
-    return npu_drv_reg_write(driver, NPU_DRV_REG_IRQ_MASK, mask);
+    return npu_drv_reg_write(
+        driver, NPU_DRV_REG_IRQ_MASK, NPU_DRV_IRQ_ALL & ~mask);
 }
 
 int npu_drv_irq_ack(npu_driver_t *driver, uint64_t mask)

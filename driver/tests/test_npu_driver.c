@@ -973,6 +973,8 @@ static int test_driver(void)
     CHECK(npu_drv_irq_enable(
               &driver, NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR) ==
           NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_IRQ_MASK / 8u] ==
+          NPU_DRV_IRQ_EXCEPTION);
     CHECK(npu_drv_start(&driver) == NPU_DRV_OK);
 
     command = make_command(0x123u, UINT64_C(0x55aa));

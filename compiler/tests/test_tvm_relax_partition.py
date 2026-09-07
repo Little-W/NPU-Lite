@@ -210,7 +210,7 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         ]
         self.assertEqual(
             pipeline,
-            ["matrix", "complex", "complex", "matrix", "complex", "complex"],
+            ["matrix", "complex", "matrix", "complex", "complex", "complex"],
         )
         self.assertEqual(
             result.runtime["instruction_schedule"]

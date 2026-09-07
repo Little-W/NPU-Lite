@@ -25,7 +25,7 @@ SOURCES := \
 	src/npu_packed_int4.c \
 	src/npu_tvm_runtime.c
 OBJECTS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
-PUBLIC_HEADERS := include/npu_driver.h include/npu_direct_panel.h include/npu_packed_int4.h include/npu_tvm_runtime.h
+PUBLIC_HEADERS := include/npu_driver.h include/npu_direct_panel.h include/npu_generated_model.h include/npu_packed_int4.h include/npu_tvm_runtime.h
 PRIVATE_HEADERS := src/npu_driver_internal.h
 TEST := $(BUILD_DIR)/test_npu_driver
 TVM_RUNTIME_TEST := $(BUILD_DIR)/test_npu_tvm_runtime

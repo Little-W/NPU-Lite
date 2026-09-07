@@ -62,10 +62,11 @@
 
 TVM 接入后的模型专属文件由两部分组成：
 
-- TVM 为未交给 NPU 的算子生成 CPU C 函数，静态调度器按模型次序调用这些函数；
-- NPU 后端按硬件子图生成配置、128-bit 指令数组、权重数组、输入输出信息和 C 调用入口。
+- TVM 负责整图常量折叠、公共子表达式消除、死代码消除、量化改写、算子融合和 CPU/NPU 分区，并为未交给 NPU 的算子生成 CPU C 函数；
+- 本项目 Python 后端把每个 NPU 子图降级为分块、面板布局、L1/DDR 地址、事件依赖、批量准入、128-bit 指令和编译期权重镜像；
+- 静态 AOT 生成器按整图次序连接 CPU C 函数与 NPU 子图，生成一个可直接调用的模型入口。
 
-最终工程把这两部分与 NPU 驱动、`npu_tvm_runtime` 及平台代码共同编译，不需要把模型再制作为独立二进制文件。模型构建只在开发主机执行一次。目标设备不运行 Python、TVM 编译器或 NPU 编译器，不读取 Relax、ONNX、Keras、PyTorch 模型文件，也不在程序启动后生成 NPU 指令。
+推荐的生成入口直接调用薄 NPU 驱动，只要求调用方提供连续、256-byte 对齐且 NPU 可见的工作区，以及轮询或中断等待回调。兼容入口仍可与 `npu_tvm_runtime` 共同编译。模型构建只在开发主机执行一次；目标设备不运行 Python、TVM 编译器或 NPU 编译器，不读取 Relax、ONNX、Keras、PyTorch 模型文件，也不在程序启动后生成 NPU 指令或计算模型参数。
 
 `tvm_aot_compiler.py` 导出的固定形状模型使用普通 C 静态入口，不需要 Relax VM、`libtvm_runtime`、`tvm-ffi` 或 C++ 运行库。另有一个直接调用 Relax `RunCodegen` 的测试，用 TVM `c` 目标生成主机侧模块并与 CModel 联合运行；该测试用到的 TVM 运行库只用于主机验证，不会进入静态固件包。详细的文件说明、模型入口及联合编译命令见 [TVM_STATIC_AOT.md](TVM_STATIC_AOT.md)。
 
@@ -95,7 +96,8 @@ conda run -n tf_2_18 env \
 |---|---|
 | `tvm_static_model.cpu_kernels.c` | TVM 生成的 CPU C 函数 |
 | `tvm_static_model_static_aot.h` | 模型入口、输入输出数量和工作区要求 |
-| `tvm_static_model_static_aot.c` | CPU 与 NPU 步骤的顺序调度代码 |
+| `tvm_static_model_generated.c` | 直接连接 CPU C 与模型专属 NPU 驱动序列的整模型入口 |
+| `tvm_static_model_static_aot.c` | 使用旧 TVM ABI NPU 入口的兼容调度代码 |
 | `tvm_static_model.static_plan.json` | 张量、工作区偏移和执行步骤 |
 | `tvm_static_model.static_manifest.json` | 文件摘要和运行组件要求 |
 | `tvm_npu_static_build.json` | 整个导出结果的摘要 |
@@ -110,6 +112,7 @@ conda run -n tf_2_18 env \
 | `<key>_model.h` | 模型类型、数组声明和尺寸宏 |
 | `<key>_model.c` | 指令、权重、配置和批次数组 |
 | `<key>.tvm_entry.c` | TVM 外部函数调用入口及运行信息 |
+| `<key>.generated_entry.c` | 直接配置地址、提交批次并轮询或等待中断的模型专属入口 |
 | `<key>.manifest.json` | 源描述摘要、目标参数和文件摘要 |
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
@@ -511,7 +514,7 @@ RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间
 
 高层编译器按 L1 字节区间建立 RAW、WAR 和 WAW 依赖。未提供精确区间的旧 lowering 仍按整个张量保守处理；Matrix 与 Complex 的独立行块则只等待实际覆盖自身输入的生产者。Matrix 结果直接被 Complex 使用时，普通 Matrix 输出按 32 行切块，结果保留在 L1BUF，并生成逐块事件边。准入顺序采用 `dependency_ready_engine_interleave`：一个生产块之后优先放入已经拓扑就绪的其他引擎消费者，再放入下一生产块。例如 64 行 Matrix→SiLU 会形成 `Matrix[0:32]、SiLU[0:32]、Matrix[32:64]、SiLU[32:64]`，前一 SiLU 不等待后一 Matrix。这样有限 Task Table 中同时存在 Matrix 与 Complex 工作，硬件可在两个引擎间形成流水。`runtime.json` 的 `instruction_schedule` 记录跨引擎依赖数、Matrix→Complex 边数和相邻流水对数。
 
-TVM Relax 分区器会把数据流相连且均由 NPU 支持的复合算子合并为一个外部函数，再统一交给上述低层调度器。以量化后的 `MatMul → requantize → Sigmoid` 为例，Matrix 累加结果和 requantize 结果均作为同一函数内的 L1BUF 中间张量，不生成函数间主机写回；64×16 图生成 `Matrix、requantize、Sigmoid、Matrix、requantize、Sigmoid` 的分块准入顺序，并保留两条 Matrix→Complex 逐块事件边。分区序列化按 SSA 对象跟踪局部复合函数参数和返回值，重复的 Relax 名称提示不会造成节点重名或错误输出。
+TVM Relax 分区器会把数据流相连且均由 NPU 支持的复合算子合并为一个外部函数，再统一交给上述低层调度器。以量化后的 `MatMul → requantize → Sigmoid` 为例，Matrix 累加结果和 requantize 结果均作为同一函数内的 L1BUF 中间张量，不生成函数间主机写回；64×16 图在延迟常量装载策略下生成 `Matrix、requantize、Matrix、requantize、Sigmoid、Sigmoid` 的准入顺序，并保留两条 Matrix→Complex 逐块事件边。命令准入顺序不构成全局串行屏障，各引擎仍由事件依赖独立推进。分区序列化按 SSA 对象跟踪局部复合函数参数和返回值，重复的 Relax 名称提示不会造成节点重名或错误输出。
 
 CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重叠，而不是仅检查命令排列。64×16 INT8 Matrix→SiLU 回归中，流水版本与两个独立 32 行参考调用逐元素一致；单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 个周期与 Complex 同时活跃。
 

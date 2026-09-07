@@ -26,6 +26,8 @@ typedef struct {
     uint64_t gaddr_bases[NPU_DRV_GADDR_BASE_COUNT];
     uint64_t m_axi_addr_base;
     uint64_t m_axi_addr_limit;
+    uint64_t irq_status;
+    uint64_t irq_mask;
 } npu_example_cmodel_backend_t;
 
 int npu_example_cmodel_backend_init(

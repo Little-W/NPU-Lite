@@ -15,6 +15,7 @@
 | `src/npu_driver_runtime.c` | 查询、等待、确认任务和 engine fence |
 | `include/npu_direct_panel.h` | Direct Array 的 A/B 面板打包、INT32 C tile 还原和尺寸检查 |
 | `src/npu_direct_panel.c` | Direct Array 面板存储辅助函数 |
+| `include/npu_generated_model.h` | 编译器生成模型使用的薄平台 ABI、轮询/中断模式和 DMA 工作区物理地址 |
 | `include/npu_tvm_runtime.h` | TVM 外部函数入口使用的模型记录、DMA arena 和平台注册接口 |
 | `src/npu_tvm_runtime.c` | 输入与权重搬运、寄存器配置、指令提交、等待、输出复制和错误清理 |
 
@@ -52,6 +53,8 @@ int rc = npu_drv_submit_batch(
 - 等待并检查 AXI 写响应。
 
 驱动在发送命令前调用 `write_barrier`，但不会清理 Descriptor cache。权重和输入仍需在 CPU 修改后调用 `npu_drv_sync_for_device()`；输出由 NPU 写回后，CPU 读取前调用 `npu_drv_sync_for_cpu()`。
+
+`npu_drv_irq_enable(driver, sources)` 的 `sources` 使用软件正逻辑：置 1 表示允许对应中断。驱动写入硬件 `IRQ_MASK` 时会自动取反；传入 `NPU_DRV_IRQ_ALL` 允许全部三类中断，传入 0 屏蔽全部中断。`npu_drv_irq_ack()` 直接使用 W1C 状态位，不取反。
 
 ### 2.1 物理地址寄存器
 

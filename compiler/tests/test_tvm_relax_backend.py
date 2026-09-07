@@ -687,6 +687,7 @@ class TvmRelaxBackendTests(unittest.TestCase):
                 f"{package}.h",
                 f"{package}.c",
                 f"{key}.tvm_entry.c",
+                f"{key}.generated_entry.c",
                 f"{key}.model.json",
                 f"{key}.npuasm.json",
                 f"{key}.cmd.bin",
@@ -701,6 +702,9 @@ class TvmRelaxBackendTests(unittest.TestCase):
             entry_source = (
                 output_dir / f"{key}.tvm_entry.c"
             ).read_text(encoding="ascii")
+            generated_entry_source = (
+                output_dir / f"{key}.generated_entry.c"
+            ).read_text(encoding="ascii")
             model_source = (
                 output_dir / f"{package}.c"
             ).read_text(encoding="ascii")
@@ -713,6 +717,20 @@ class TvmRelaxBackendTests(unittest.TestCase):
             self.assertIn(
                 f"{first['entry_symbol']}_with_weights",
                 entry_source,
+            )
+            self.assertEqual(
+                first["generated_entry_symbol"],
+                f"{key}_generated_entry",
+            )
+            self.assertGreater(first["generated_workspace_bytes"], 0)
+            self.assertIn("npu_drv_submit_batch", generated_entry_source)
+            self.assertIn("npu_drv_wait_task", generated_entry_source)
+            self.assertIn("wait_for_interrupt", generated_entry_source)
+            self.assertNotIn(
+                "npu_tvm_runtime_invoke", generated_entry_source
+            )
+            self.assertNotIn(
+                "npu_tvm_runtime.h", generated_entry_source
             )
             self.assertNotIn(
                 f"const {package}_cmd128_t {package}_commands",
@@ -735,6 +753,7 @@ class TvmRelaxBackendTests(unittest.TestCase):
                 for source_name in (
                     f"{package}.c",
                     f"{key}.tvm_entry.c",
+                    f"{key}.generated_entry.c",
                 ):
                     subprocess.run(
                         [

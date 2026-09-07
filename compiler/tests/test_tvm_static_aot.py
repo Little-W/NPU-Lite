@@ -86,6 +86,67 @@ def _bias_bytes() -> bytes:
 
 
 class TvmStaticAotTests(unittest.TestCase):
+    def test_generated_npu_steps_share_one_aligned_arena(self) -> None:
+        document = {
+            "format_version": 1,
+            "model_name": "generated_chain",
+            "entry_symbol": "generated_chain_run",
+            "tensors": [
+                {
+                    "id": "input",
+                    "shape": [1],
+                    "dtype": "int8",
+                    "storage": "input",
+                    "index": 0,
+                },
+                {
+                    "id": "intermediate",
+                    "shape": [1],
+                    "dtype": "int8",
+                    "storage": "workspace",
+                },
+                {
+                    "id": "output",
+                    "shape": [1],
+                    "dtype": "int8",
+                    "storage": "output",
+                    "index": 0,
+                },
+            ],
+            "steps": [
+                {
+                    "kind": "npu",
+                    "symbol": "legacy_segment_0",
+                    "generated_symbol": "generated_segment_0",
+                    "npu_workspace_bytes": 1024,
+                    "inputs": ["input"],
+                    "outputs": ["intermediate"],
+                },
+                {
+                    "kind": "npu",
+                    "symbol": "legacy_segment_1",
+                    "generated_symbol": "generated_segment_1",
+                    "npu_workspace_bytes": 2048,
+                    "inputs": ["intermediate"],
+                    "outputs": ["output"],
+                },
+            ],
+        }
+        plan = tvm_static_aot_compiler.validate_static_plan(document)
+        self.assertTrue(plan.has_generated_npu)
+        self.assertEqual(plan.workspace_alignment, 256)
+        self.assertEqual(plan.steps[0].npu_workspace_offset, 256)
+        self.assertEqual(plan.steps[1].npu_workspace_offset, 256)
+        self.assertEqual(plan.workspace_bytes, 2304)
+        source = tvm_static_aot_compiler.build_generated_static_aot_source(
+            "generated_chain", plan
+        ).decode("ascii")
+        self.assertIn("generated_chain_run_generated", source)
+        self.assertIn("generated_segment_0", source)
+        self.assertIn("generated_segment_1", source)
+        self.assertNotIn("DLTensor", source)
+        self.assertNotIn("npu_tvm_runtime", source)
+
     def test_int4_plan_uses_byte_aligned_rows(self) -> None:
         document = {
             "format_version": 1,
@@ -486,6 +547,12 @@ class TvmStaticAotTests(unittest.TestCase):
                     {
                         "kind": "npu",
                         "symbol": artifact["entry_symbol"],
+                        "generated_symbol": artifact[
+                            "generated_entry_symbol"
+                        ],
+                        "npu_workspace_bytes": artifact[
+                            "generated_workspace_bytes"
+                        ],
                         "inputs": ["input"],
                         "outputs": ["projected"],
                     },
@@ -527,7 +594,17 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 "libtvm_runtime",
                 manifest["excluded_target_components"],
             )
-            self.assertEqual(manifest["workspace_bytes"], 64)
+            self.assertGreater(manifest["workspace_bytes"], 64)
+            self.assertEqual(manifest["workspace_bytes"] % 256, 0)
+            self.assertEqual(manifest["workspace_alignment"], 256)
+            self.assertEqual(
+                manifest["generated_entry_symbol"],
+                "mixed_static_run_generated",
+            )
+            self.assertIn(
+                "npu_tvm_runtime for the generated entry",
+                manifest["excluded_target_components"],
+            )
             plan_document = json.loads(
                 (
                     output_dir / "mixed_static.static_plan.json"
@@ -606,6 +683,75 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 self.assertNotIn("TVM", undefined)
                 self.assertNotIn("tvm_ffi", undefined)
 
+            generated_runner = output_dir / "generated_static_aot_runner"
+            generated_sources = [
+                COMPILER / "tests" / "tvm_mixed_generated_aot_runner.c",
+                output_dir / "mixed_static_generated.c",
+                output_dir / "mixed_static.cpu_kernels.c",
+                npu_dir / f"{artifact_key}_model.c",
+                npu_dir / f"{artifact_key}.generated_entry.c",
+                common / "cmodel_driver_backend.c",
+                COMPILER / "tests" / "tvm_generated_cmodel_platform.c",
+            ]
+            generated_command = [
+                c_compiler,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wpedantic",
+                "-fno-fast-math",
+                "-ffp-contract=off",
+                "-fexcess-precision=standard",
+                "-I",
+                str(output_dir),
+                "-I",
+                str(npu_dir),
+                "-I",
+                str(driver / "include"),
+                "-I",
+                str(cmodel / "include"),
+                "-I",
+                str(common),
+                *(str(source) for source in generated_sources),
+                str(driver / "build" / "libnpu_driver.a"),
+                str(cmodel / "build" / "libnpu_cmodel.a"),
+                "-lm",
+                "-o",
+                str(generated_runner),
+            ]
+            subprocess.run(
+                generated_command,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            generated_completed = subprocess.run(
+                [str(generated_runner)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                generated_completed.returncode,
+                0,
+                generated_completed.stdout + generated_completed.stderr,
+            )
+            self.assertIn(
+                "8/8 generated CPU and NPU outputs correct",
+                generated_completed.stdout,
+            )
+            if nm is not None:
+                generated_undefined = subprocess.run(
+                    [nm, "-u", str(generated_runner)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertNotIn("npu_tvm_runtime", generated_undefined)
+                self.assertNotIn("TVM", generated_undefined)
+                self.assertNotIn("tvm_ffi", generated_undefined)
+
 
 @unittest.skipIf(
     tvm is None,
@@ -663,7 +809,7 @@ class TvmRealStaticAotTests(unittest.TestCase):
                 input_path, output_dir
             )
 
-            self.assertEqual(len(summary["npu_manifests"]), 2)
+            self.assertEqual(len(summary["npu_manifests"]), 1)
             self.assertTrue(summary["float_quantization"]["enabled"])
             self.assertEqual(
                 summary["float_quantization"]["profile"],
@@ -673,7 +819,7 @@ class TvmRealStaticAotTests(unittest.TestCase):
                 (output_dir / "tvm_static_model.static_plan.json").read_text()
             )
             self.assertEqual(
-                [step["kind"] for step in plan["steps"]].count("npu"), 2
+                [step["kind"] for step in plan["steps"]].count("npu"), 1
             )
 
     def test_large_softmax_and_rms_norm_externalize_cpu_temporaries(
@@ -884,8 +1030,12 @@ class TvmRealStaticAotTests(unittest.TestCase):
             npu_dir = output_dir / "npu"
             model_sources = list(npu_dir.glob("*_model.c"))
             entry_sources = list(npu_dir.glob("*.tvm_entry.c"))
+            generated_entry_sources = list(
+                npu_dir.glob("*.generated_entry.c")
+            )
             self.assertEqual(len(model_sources), 1)
             self.assertEqual(len(entry_sources), 1)
+            self.assertEqual(len(generated_entry_sources), 1)
             runner = temporary_dir / "real_static_aot_runner"
             command = [
                 c_compiler,
@@ -961,6 +1111,80 @@ class TvmRealStaticAotTests(unittest.TestCase):
                 ).stdout
                 self.assertNotIn("TVM", undefined)
                 self.assertNotIn("tvm_ffi", undefined)
+
+            generated_runner = temporary_dir / "real_generated_aot_runner"
+            generated_command = [
+                c_compiler,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wpedantic",
+                "-fno-fast-math",
+                "-ffp-contract=off",
+                "-fexcess-precision=standard",
+                "-I",
+                str(output_dir),
+                "-I",
+                str(npu_dir),
+                "-I",
+                str(driver / "include"),
+                "-I",
+                str(cmodel / "include"),
+                "-I",
+                str(common),
+                str(
+                    COMPILER
+                    / "tests"
+                    / "tvm_real_generated_aot_runner.c"
+                ),
+                str(output_dir / "tvm_static_model_generated.c"),
+                str(output_dir / "tvm_static_model.cpu_kernels.c"),
+                str(model_sources[0]),
+                str(generated_entry_sources[0]),
+                str(common / "cmodel_driver_backend.c"),
+                str(
+                    COMPILER
+                    / "tests"
+                    / "tvm_generated_cmodel_platform.c"
+                ),
+                str(driver / "build" / "libnpu_driver.a"),
+                str(cmodel / "build" / "libnpu_cmodel.a"),
+                "-lm",
+                "-o",
+                str(generated_runner),
+            ]
+            subprocess.run(
+                generated_command,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            generated_completed = subprocess.run(
+                [str(generated_runner)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                generated_completed.returncode,
+                0,
+                generated_completed.stdout + generated_completed.stderr,
+            )
+            self.assertIn(
+                "8/8 mixed outputs correct",
+                generated_completed.stdout,
+            )
+            if nm is not None:
+                generated_undefined = subprocess.run(
+                    [nm, "-u", str(generated_runner)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                self.assertNotIn("npu_tvm_runtime", generated_undefined)
+                self.assertNotIn("TVM", generated_undefined)
+                self.assertNotIn("tvm_ffi", generated_undefined)
 
 
 if __name__ == "__main__":

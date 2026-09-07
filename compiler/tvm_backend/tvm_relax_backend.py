@@ -31,6 +31,7 @@ import integer_requant
 import model_artifacts
 import npu_assembler
 import npu_model_compiler
+import tvm_generated_npu_runner
 
 
 RELAX_DESCRIPTION_VERSION = 1
@@ -2013,12 +2014,13 @@ def make_artifact_callback(
 ):
     """Create the callback consumed by TVM's Transformer NPU code generator.
 
-    The generated translation unit contains the CPU-callable AOT entry, NPU
-    instruction words, weights, tensor bindings, and execution batches.  The
-    entry delegates device access to ``npu_tvm_runtime_invoke``.  Set
-    ``embed_artifacts`` for JIT tests.  A bare-metal build can disable it,
-    compile the files in ``artifact_dir`` beside TVM's CPU C output, and link
-    the platform runtime once.
+    The generated files contain NPU instruction words, weights, tensor
+    bindings, execution batches, and two CPU-callable entries.  The legacy
+    TVM ABI entry delegates device access to ``npu_tvm_runtime_invoke``.  The
+    model-specific generated entry calls the thin driver directly and needs
+    only a caller-owned DMA arena plus polling or interrupt platform hooks.
+    Set ``embed_artifacts`` for JIT tests.  A bare-metal build can disable it
+    and compile the files in ``artifact_dir`` beside TVM's CPU C output.
     """
 
     output_directory = (
@@ -2060,6 +2062,9 @@ def make_artifact_callback(
             f"tvm_{global_symbol}_{digest}"
         )
         entry_symbol = model_artifacts.c_identifier(f"{key}_entry")
+        generated_entry_symbol = model_artifacts.c_identifier(
+            f"{key}_generated_entry"
+        )
         translation_unit = build_tvm_aot_translation_unit(
             key,
             result,
@@ -2086,6 +2091,13 @@ def make_artifact_callback(
                     key,
                     result,
                     entry_symbol,
+                ),
+                f"{key}.generated_entry.c": (
+                    tvm_generated_npu_runner.build_generated_npu_source(
+                        key,
+                        result,
+                        generated_entry_symbol,
+                    )
                 ),
             }
             if emit_raw:
@@ -2125,6 +2137,10 @@ def make_artifact_callback(
 
         return {
             "entry_symbol": entry_symbol,
+            "generated_entry_symbol": generated_entry_symbol,
+            "generated_workspace_bytes": (
+                tvm_generated_npu_runner.generated_arena_layout(result)[1]
+            ),
             "c_source": (
                 translation_unit.decode("ascii")
                 if embed_artifacts

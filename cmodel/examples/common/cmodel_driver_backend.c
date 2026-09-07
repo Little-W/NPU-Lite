@@ -54,6 +54,12 @@ static int backend_mmio_read64(
     case NPU_DRV_REG_M_AXI_ADDR_LIMIT:
         *value = backend->m_axi_addr_limit;
         return 0;
+    case NPU_DRV_REG_IRQ_STATUS:
+        *value = backend->irq_status;
+        return 0;
+    case NPU_DRV_REG_IRQ_MASK:
+        *value = backend->irq_mask;
+        return 0;
     default:
         return -1;
     }
@@ -85,6 +91,20 @@ static int backend_mmio_write64(
     }
     if (offset == NPU_DRV_REG_FAULT_CLEAR) {
         return value == 1u ? 0 : -1;
+    }
+    if (offset == NPU_DRV_REG_IRQ_STATUS) {
+        if ((value & ~NPU_DRV_IRQ_ALL) != 0u) {
+            return -1;
+        }
+        backend->irq_status &= ~value;
+        return 0;
+    }
+    if (offset == NPU_DRV_REG_IRQ_MASK) {
+        if ((value & ~NPU_DRV_IRQ_ALL) != 0u) {
+            return -1;
+        }
+        backend->irq_mask = value;
+        return 0;
     }
     if ((value & 7u) != 0u ||
         (value & ~NPU_DRV_PHYS_ADDR_MASK) != 0u) {
@@ -457,6 +477,7 @@ int npu_example_cmodel_backend_init(
     backend->m_axi_addr_base = 0u;
     backend->m_axi_addr_limit =
         ((uint64_t)system_memory_bytes - 8u) & ~UINT64_C(7);
+    backend->irq_mask = NPU_DRV_IRQ_ALL;
     return backend_apply_global_addresses(backend);
 }
 

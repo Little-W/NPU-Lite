@@ -45,6 +45,7 @@ class StaticAotError(ValueError):
 
 _C_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WORKSPACE_ALIGNMENT = 64
+_NPU_WORKSPACE_ALIGNMENT = 256
 _C_TYPES = {
     "int4": "uint8_t",
     "int8": "int8_t",
@@ -71,6 +72,7 @@ _STATIC_ROOT_OUTPUT_NAMES = (
     "tvm_static_model.static_manifest.json",
     "tvm_static_model.static_plan.json",
     "tvm_static_model_static_aot.c",
+    "tvm_static_model_generated.c",
     "tvm_static_model_static_aot.h",
 )
 
@@ -209,8 +211,11 @@ class StaticStep:
 
     kind: str
     symbol: str | None
+    generated_symbol: str | None
     inputs: tuple[str, ...]
     outputs: tuple[str, ...]
+    npu_workspace_offset: int | None = None
+    npu_workspace_bytes: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -248,6 +253,21 @@ class StaticPlan:
                 (tensor for tensor in self.tensors if tensor.storage == "output"),
                 key=lambda tensor: int(tensor.index),
             )
+        )
+
+    @property
+    def has_generated_npu(self) -> bool:
+        return any(
+            step.kind == "npu" and step.generated_symbol is not None
+            for step in self.steps
+        )
+
+    @property
+    def workspace_alignment(self) -> int:
+        return (
+            _NPU_WORKSPACE_ALIGNMENT
+            if self.has_generated_npu
+            else _WORKSPACE_ALIGNMENT
         )
 
 
@@ -376,6 +396,8 @@ def validate_static_plan(document: Mapping[str, Any]) -> StaticPlan:
         if kind not in {"cpu", "npu", "copy"}:
             raise StaticAotError(f"{location}.kind must be cpu, npu, or copy")
         symbol = None
+        generated_symbol = None
+        npu_workspace_bytes = 0
         if kind != "copy":
             symbol = _require_identifier(
                 row.get("symbol"), f"{location}.symbol"
@@ -389,8 +411,26 @@ def validate_static_plan(document: Mapping[str, Any]) -> StaticPlan:
                 raise StaticAotError(
                     f"symbol {symbol!r} is used by both CPU and NPU steps"
                 )
+            if kind == "npu" and row.get("generated_symbol") is not None:
+                generated_symbol = _require_identifier(
+                    row.get("generated_symbol"),
+                    f"{location}.generated_symbol",
+                )
+                npu_workspace_bytes = _require_int(
+                    row.get("npu_workspace_bytes"),
+                    f"{location}.npu_workspace_bytes",
+                    minimum=1,
+                )
+            elif row.get("npu_workspace_bytes") is not None:
+                raise StaticAotError(
+                    f"{location}.npu_workspace_bytes requires generated_symbol"
+                )
         elif row.get("symbol") is not None:
             raise StaticAotError(f"{location}.symbol does not apply to a copy")
+        if kind != "npu" and row.get("generated_symbol") is not None:
+            raise StaticAotError(
+                f"{location}.generated_symbol applies only to an NPU step"
+            )
 
         def tensor_refs(field: str) -> tuple[str, ...]:
             value = row.get(field)
@@ -453,8 +493,10 @@ def validate_static_plan(document: Mapping[str, Any]) -> StaticPlan:
             StaticStep(
                 kind=kind,
                 symbol=symbol,
+                generated_symbol=generated_symbol,
                 inputs=inputs,
                 outputs=outputs,
+                npu_workspace_bytes=npu_workspace_bytes,
             )
         )
 
@@ -463,8 +505,31 @@ def validate_static_plan(document: Mapping[str, Any]) -> StaticPlan:
             raise StaticAotError(
                 f"output tensor {tensor.tensor_id!r} is never produced"
             )
+    generated_workspace_bytes = max(
+        (step.npu_workspace_bytes for step in steps),
+        default=0,
+    )
+    if generated_workspace_bytes != 0:
+        generated_workspace_offset = _align_up(
+            next_workspace_offset, _NPU_WORKSPACE_ALIGNMENT
+        )
+        steps = [
+            dataclasses.replace(
+                step,
+                npu_workspace_offset=generated_workspace_offset,
+            )
+            if step.generated_symbol is not None
+            else step
+            for step in steps
+        ]
+        next_workspace_offset = (
+            generated_workspace_offset + generated_workspace_bytes
+        )
     workspace_bytes = _align_up(
-        next_workspace_offset, _WORKSPACE_ALIGNMENT
+        next_workspace_offset,
+        _NPU_WORKSPACE_ALIGNMENT
+        if generated_workspace_bytes != 0
+        else _WORKSPACE_ALIGNMENT,
     )
     return StaticPlan(
         model_name=model_name,
@@ -484,12 +549,28 @@ def build_static_aot_header(stem: str, plan: StaticPlan) -> bytes:
 
     guard = _header_guard(stem)
     prefix = model_artifacts.c_identifier(stem).upper()
+    generated_include = (
+        "#include <npu_generated_model.h>\n" if plan.has_generated_npu else ""
+    )
+    generated_declaration = ""
+    if plan.has_generated_npu:
+        generated_declaration = f"""\
+
+int32_t {plan.entry_symbol}_generated(
+    const npu_generated_model_platform_t *platform,
+    const npu_static_aot_tensor_t *inputs,
+    uint32_t input_count,
+    npu_static_aot_tensor_t *outputs,
+    uint32_t output_count,
+    void *workspace,
+    size_t workspace_bytes);"""
     content = f"""\
 #ifndef {guard}
 #define {guard}
 
 #include <stddef.h>
 #include <stdint.h>
+{generated_include}
 
 #ifdef __cplusplus
 extern "C" {{
@@ -506,7 +587,7 @@ typedef struct {{
 #define {prefix}_INPUT_COUNT {len(plan.inputs)}u
 #define {prefix}_OUTPUT_COUNT {len(plan.outputs)}u
 #define {prefix}_WORKSPACE_BYTES {plan.workspace_bytes}u
-#define {prefix}_WORKSPACE_ALIGNMENT {_WORKSPACE_ALIGNMENT}u
+#define {prefix}_WORKSPACE_ALIGNMENT {plan.workspace_alignment}u
 
 int32_t {plan.entry_symbol}(
     const npu_static_aot_tensor_t *inputs,
@@ -515,6 +596,7 @@ int32_t {plan.entry_symbol}(
     uint32_t output_count,
     void *workspace,
     size_t workspace_bytes);
+{generated_declaration}
 
 #ifdef __cplusplus
 }}
@@ -776,6 +858,209 @@ int32_t {plan.entry_symbol}(
     return content.encode("ascii")
 
 
+def build_generated_static_aot_source(stem: str, plan: StaticPlan) -> bytes:
+    """Build a whole-model scheduler that calls generated driver sequences."""
+
+    if not plan.has_generated_npu:
+        raise StaticAotError("generated NPU source requires an NPU step")
+    package_stem = model_artifacts.c_package_stem(stem)
+    tensor_lookup = {tensor.tensor_id: tensor for tensor in plan.tensors}
+    constants: list[str] = []
+    for tensor in plan.tensors:
+        if tensor.storage != "constant":
+            continue
+        symbol = model_artifacts.c_identifier(
+            f"{stem}_constant_{tensor.tensor_id}"
+        )
+        c_type = _C_TYPES[tensor.dtype]
+        scalar_count = (
+            tensor.byte_count
+            if tensor.dtype == "int4"
+            else math.prod(tensor.shape)
+        )
+        constants.append(
+            f"_Alignas({_WORKSPACE_ALIGNMENT}) static const {c_type} "
+            f"{symbol}[{scalar_count}u] = {{\n"
+            f"{_constant_c_rows(tensor)}\n"
+            "};"
+        )
+
+    cpu_symbols: dict[str, tuple[str, ...]] = {}
+    npu_symbols: set[str] = set()
+    for step in plan.steps:
+        if step.kind == "cpu":
+            assert step.symbol is not None
+            argument_types = tuple(
+                _C_TYPES[tensor_lookup[tensor_id].dtype]
+                for tensor_id in (*step.inputs, *step.outputs)
+            )
+            previous = cpu_symbols.setdefault(step.symbol, argument_types)
+            if previous != argument_types:
+                raise StaticAotError(
+                    f"CPU symbol {step.symbol!r} is used with incompatible types"
+                )
+        elif step.kind == "npu":
+            if step.generated_symbol is None:
+                raise StaticAotError(
+                    f"NPU step {step.symbol!r} has no generated driver entry"
+                )
+            npu_symbols.add(step.generated_symbol)
+    declarations = []
+    for symbol, argument_types in sorted(cpu_symbols.items()):
+        parameters = ", ".join(
+            f"{c_type} *argument_{index}"
+            for index, c_type in enumerate(argument_types)
+        )
+        declarations.append(f"extern void {symbol}({parameters});")
+    for symbol in sorted(npu_symbols):
+        declarations.append(
+            f"""\
+extern int32_t {symbol}(
+    const npu_generated_model_platform_t *platform,
+    uint8_t *arena_cpu,
+    uint64_t arena_physical,
+    size_t arena_bytes,
+    const void *const *inputs,
+    uint32_t input_count,
+    void *const *outputs,
+    uint32_t output_count);"""
+        )
+
+    validation_rows: list[str] = []
+    for tensor in plan.inputs:
+        validation_rows.append(
+            f"    if (inputs[{tensor.index}u].data == NULL || "
+            f"inputs[{tensor.index}u].bytes < {tensor.byte_count}u) {{\n"
+            "        return NPU_STATIC_AOT_INVALID_TENSOR;\n"
+            "    }"
+        )
+    for tensor in plan.outputs:
+        validation_rows.append(
+            f"    if (outputs[{tensor.index}u].data == NULL || "
+            f"outputs[{tensor.index}u].bytes < {tensor.byte_count}u) {{\n"
+            "        return NPU_STATIC_AOT_INVALID_TENSOR;\n"
+            "    }"
+        )
+
+    execution_rows: list[str] = []
+    for step_index, step in enumerate(plan.steps):
+        if step.kind == "copy":
+            source = tensor_lookup[step.inputs[0]]
+            destination = tensor_lookup[step.outputs[0]]
+            execution_rows.append(
+                "    (void)memcpy("
+                + _tensor_pointer_expression(stem, destination)
+                + ", "
+                + _tensor_pointer_expression(stem, source)
+                + f", {source.byte_count}u);"
+            )
+            continue
+        if step.kind == "cpu":
+            assert step.symbol is not None
+            arguments = [
+                _tensor_pointer_expression(stem, tensor_lookup[tensor_id])
+                for tensor_id in (*step.inputs, *step.outputs)
+            ]
+            execution_rows.append(
+                f"    {step.symbol}(\n        "
+                + ",\n        ".join(arguments)
+                + ");"
+            )
+            continue
+
+        assert step.generated_symbol is not None
+        assert step.npu_workspace_offset is not None
+        input_values = ", ".join(
+            _tensor_pointer_expression(stem, tensor_lookup[tensor_id])
+            for tensor_id in step.inputs
+        )
+        output_values = ", ".join(
+            _tensor_pointer_expression(stem, tensor_lookup[tensor_id])
+            for tensor_id in step.outputs
+        )
+        execution_rows.append(
+            f"    const void *step_{step_index}_inputs["
+            f"{max(1, len(step.inputs))}u] = "
+            "{"
+            + (input_values if input_values else "NULL")
+            + "};\n"
+            f"    void *step_{step_index}_outputs["
+            f"{max(1, len(step.outputs))}u] = "
+            "{"
+            + (output_values if output_values else "NULL")
+            + "};\n"
+            f"    if ({step.generated_symbol}(\n"
+            "            platform,\n"
+            f"            workspace_bytes_base + {step.npu_workspace_offset}u,\n"
+            "            platform->workspace_physical_address + "
+            f"{step.npu_workspace_offset}u,\n"
+            f"            {step.npu_workspace_bytes}u,\n"
+            f"            step_{step_index}_inputs, {len(step.inputs)}u,\n"
+            f"            step_{step_index}_outputs, {len(step.outputs)}u) "
+            "!= NPU_DRV_OK) {\n"
+            "        return NPU_STATIC_AOT_NPU_FAILURE;\n"
+            "    }"
+        )
+
+    content = f"""\
+#include "{package_stem}_static_aot.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+enum {{
+    NPU_STATIC_AOT_OK = 0,
+    NPU_STATIC_AOT_INVALID_ARGUMENT = -1,
+    NPU_STATIC_AOT_INVALID_TENSOR = -2,
+    NPU_STATIC_AOT_WORKSPACE_TOO_SMALL = -3,
+    NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR = -4,
+    NPU_STATIC_AOT_NPU_FAILURE = -5
+}};
+
+{chr(10).join(declarations)}
+
+{chr(10).join(constants)}
+
+int32_t {plan.entry_symbol}_generated(
+    const npu_generated_model_platform_t *platform,
+    const npu_static_aot_tensor_t *inputs,
+    uint32_t input_count,
+    npu_static_aot_tensor_t *outputs,
+    uint32_t output_count,
+    void *workspace,
+    size_t workspace_bytes)
+{{
+    uint8_t *workspace_bytes_base = (uint8_t *)workspace;
+
+    if (platform == NULL || platform->driver == NULL ||
+        inputs == NULL || outputs == NULL ||
+        input_count != {len(plan.inputs)}u ||
+        output_count != {len(plan.outputs)}u) {{
+        return NPU_STATIC_AOT_INVALID_ARGUMENT;
+    }}
+{chr(10).join(validation_rows)}
+    if (workspace == NULL || workspace_bytes < {plan.workspace_bytes}u) {{
+        return NPU_STATIC_AOT_WORKSPACE_TOO_SMALL;
+    }}
+    if (((uintptr_t)workspace % {plan.workspace_alignment}u) != 0u ||
+        (platform->workspace_physical_address %
+         {plan.workspace_alignment}u) != 0u) {{
+        return NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR;
+    }}
+    if (platform->workspace_physical_address > NPU_DRV_PHYS_ADDR_MASK ||
+        {plan.workspace_bytes - 1}u >
+            NPU_DRV_PHYS_ADDR_MASK -
+                platform->workspace_physical_address) {{
+        return NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR;
+    }}
+{chr(10).join(execution_rows)}
+    return NPU_STATIC_AOT_OK;
+}}
+"""
+    return content.encode("ascii")
+
+
 def _plan_as_document(plan: StaticPlan) -> dict[str, Any]:
     tensors: list[dict[str, Any]] = []
     for tensor in plan.tensors:
@@ -798,13 +1083,22 @@ def _plan_as_document(plan: StaticPlan) -> dict[str, Any]:
         "format_version": 1,
         "model_name": plan.model_name,
         "entry_symbol": plan.entry_symbol,
-        "workspace_alignment": _WORKSPACE_ALIGNMENT,
+        "workspace_alignment": plan.workspace_alignment,
         "workspace_bytes": plan.workspace_bytes,
         "tensors": tensors,
         "steps": [
             {
                 "kind": step.kind,
                 **({"symbol": step.symbol} if step.symbol is not None else {}),
+                **(
+                    {
+                        "generated_symbol": step.generated_symbol,
+                        "npu_workspace_offset": step.npu_workspace_offset,
+                        "npu_workspace_bytes": step.npu_workspace_bytes,
+                    }
+                    if step.generated_symbol is not None
+                    else {}
+                ),
                 "inputs": list(step.inputs),
                 "outputs": list(step.outputs),
             }
@@ -837,6 +1131,10 @@ def emit_static_aot_package(
             _plan_as_document(plan)
         ),
     }
+    if plan.has_generated_npu:
+        files[f"{stem}_generated.c"] = build_generated_static_aot_source(
+            stem, plan
+        )
     if cpu_kernel_source is not None:
         if isinstance(cpu_kernel_source, str):
             try:
@@ -872,12 +1170,25 @@ def emit_static_aot_package(
         "input_count": len(plan.inputs),
         "output_count": len(plan.outputs),
         "workspace_bytes": plan.workspace_bytes,
-        "workspace_alignment": _WORKSPACE_ALIGNMENT,
+        "workspace_alignment": plan.workspace_alignment,
+        "generated_entry_symbol": (
+            f"{plan.entry_symbol}_generated"
+            if plan.has_generated_npu
+            else None
+        ),
+        "generated_npu_workspace_bytes": max(
+            (step.npu_workspace_bytes for step in plan.steps),
+            default=0,
+        ),
         "constant_data_hex_byte_order": "little",
         "files": manifest_files,
         "target_runtime": [
             "C runtime",
-            "NPU driver and npu_tvm_runtime",
+            (
+                "NPU thin driver and generated model sequence"
+                if plan.has_generated_npu
+                else "NPU driver and npu_tvm_runtime"
+            ),
             "platform MMIO, DMA memory, and cache callbacks",
         ],
         "excluded_target_components": [
@@ -886,6 +1197,11 @@ def emit_static_aot_package(
             "tvm-ffi",
             "Python",
             "model compiler",
+            *(
+                ["npu_tvm_runtime for the generated entry"]
+                if plan.has_generated_npu
+                else []
+            ),
         ],
     }
     files[f"{stem}.static_manifest.json"] = model_artifacts.canonical_json(
@@ -1289,10 +1605,33 @@ def _extract_static_plan(
                     f"NPU call {global_symbol!r} has fewer arguments than its "
                     "runtime interface"
                 )
+            generated_symbol = artifact.get("generated_entry_symbol")
+            generated_workspace_bytes = artifact.get(
+                "generated_workspace_bytes"
+            )
+            if (
+                not isinstance(generated_symbol, str)
+                or _C_IDENTIFIER.fullmatch(generated_symbol) is None
+            ):
+                raise StaticAotError(
+                    f"NPU artifact for {global_symbol!r} has no valid "
+                    "generated entry symbol"
+                )
+            if (
+                isinstance(generated_workspace_bytes, bool)
+                or not isinstance(generated_workspace_bytes, int)
+                or generated_workspace_bytes <= 0
+            ):
+                raise StaticAotError(
+                    f"NPU artifact for {global_symbol!r} has no valid "
+                    "generated workspace size"
+                )
             steps.append(
                 {
                     "kind": "npu",
                     "symbol": str(artifact["entry_symbol"]),
+                    "generated_symbol": generated_symbol,
+                    "npu_workspace_bytes": generated_workspace_bytes,
                     "inputs": [
                         tensor_ref(argument)
                         for argument in value.args[:runtime_input_count]
@@ -1558,6 +1897,9 @@ def compile_relax_static_aot(
             ),
         },
         "workspace_bytes": manifest["workspace_bytes"],
+        "workspace_alignment": manifest["workspace_alignment"],
+        "generated_entry_symbol": manifest["generated_entry_symbol"],
+        "generated_entry_uses_npu_tvm_runtime": False,
         "target_uses_relax_vm": False,
         "target_uses_libtvm_runtime": False,
     }
@@ -1632,6 +1974,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(
         f"static_entry=tvm_static_model_run "
+        f"generated_entry={summary['generated_entry_symbol']} "
         f"npu_subgraphs={len(summary['npu_manifests'])} "
         f"workspace_bytes={summary['workspace_bytes']}"
     )
