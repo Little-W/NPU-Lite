@@ -148,7 +148,7 @@ NPU 子系统必须满足以下要求：
 模型整数采用有符号二进制补码。INT4 的偶数逻辑元素保存在低半字节，奇数逻辑元素保存在高半字节；每行独立补齐到字节边界，奇数长度行的最后一个高半字节必须为 0。INT16 和 INT32 均按小端字节次序保存。例如，INT16 数值 `0x1234` 在较低地址保存 `0x34`，在下一地址保存 `0x12`。完整 packed 规则见 [Packed INT4 存储 ABI](./INT4存储ABI.md)。
 
 > [!important] 数据格式编码 0 的处理
-> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 和 Matrix `DIRECT_GEMM` 接受 packed INT4，普通 Matrix Scalar 路径和 Complex 拒绝 INT4；DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
+> 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 和 Matrix `DIRECT_GEMM` 接受 packed INT4；Complex 的普通算术路径不读取 packed INT4，但 `COMPLEX_REQUANTIZE` 和 `COMPLEX_FP32_REQUANTIZE` 可直接写 packed INT4；普通 Matrix Scalar 路径仍拒绝 INT4。DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
 
 > [!important] FP 不是模型张量格式
 > 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE 和 raw-binary32 ARGMAX 可以通过 INT32 dtype 容器在 L1BUF 保存或消费 binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
@@ -1048,11 +1048,11 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、紧凑 A、C 累加使能 | 共享可重构 PE 的直接矩阵控制路径。A/B 为同类型 INT4、INT8 或 INT16，C 为 INT32；M、N 为 1～16，INT4 K 为 1～511，INT8/INT16 K 为 1～16384；可选择紧凑 A，并可从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
-| `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 把 Matrix 的 INT32 累加结果按 Q31 乘数、移位和输出 zero point 重量化为 INT8 或 INT16，并执行目标限幅。 |
+| `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
-| `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
+| `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 
 数值 43～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
@@ -1066,7 +1066,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 | `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已实现 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数或 raw binary32 输入执行带索引的分片最大值归约 | 已实现 |
 
-`COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期确定的正有限 `output_scale`、输出 zero point、激活最小值和激活最大值。现行实现支持 1～32 行、每行 1～256 个元素以及普通连续 INT8/INT16 输出；逐元素计算 `clamp(round_to_nearest_even(src0/output_scale)+zero_point)`。它复用 CME 已有除法近似和 FP32→整数路径，不实例化新的浮点算术单元。INT4 打包和直接生成 `DIRECT_A` 面板仍属于后续扩展；Qwen 当前静态计划的中间结果为 INT16，M=1 且 K 对齐时可将普通连续行直接别名为紧凑 A。
+`COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期确定的正有限 `output_scale`、输出 zero point、激活最小值和激活最大值。现行实现支持 1～32 行、每行 1～256 个元素以及 INT4/INT8/INT16 输出；逐元素计算 `clamp(round_to_nearest_even(src0/output_scale)+zero_point)`。INT4 输出在每行内按低半字节、再高半字节成对写回，奇数长度行的末字节高半字节固定为 0，可直接作为 M=1 `DIRECT_GEMM` 的紧凑 A。它复用 CME 已有除法近似和 FP32→整数路径，不实例化新的浮点算术单元。
 
 `COMPLEX_ARGMAX` 的整数模式复用统计路径的 signed INT32 比较器；raw-binary32 模式复用 CME 既有 FP32 比较逻辑，并拒绝 NaN 和无穷值。两种模式都额外保存当前首个最大值的 32-bit 全局索引。`PARTIAL` 保存当前值、索引和累计元素数，`FINAL` 只写出一个 INT32 全局索引；分片基址由 CME 按已处理元素数累加，不需要软件动态计算。相等时保留较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
 
@@ -1075,6 +1075,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 | 宏描述符 | 硬件展开 |
 | --- | --- |
 | `GROUPED_LINEAR` | 固定 scale 量化和 A 面板生成、两块权重窗口 ping-pong DMA、`DIRECT_GEMM`、`COMPLEX_FP32_MAC`、最终 `COMPLEX_FP32_REQUANTIZE` |
+| `PACK_ACTIVATION` | 使用编译期 64-byte 参数记录执行 `COMPLEX_REQUANTIZE`，直接生成后继 Matrix 所需的 INT4/INT8 输入；一个结果被多个线性层使用时只生成一次 |
 | `HEAD_NORM_ROPE` | 分片 `COMPLEX_NORM` 后直接执行 `COMPLEX_ROPE` |
 | `QK_MATMUL` / `PV_MATMUL` | 复用 Matrix PE，按有效上下文和 GQA head 映射循环；KV 保持 Matrix 面板就绪布局 |
 | `CAUSAL_SOFTMAX` | `valid_context` mask 加分片 `COMPLEX_SOFTMAX` |
@@ -1313,7 +1314,7 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 
 `COMPLEX_MUL_RESCALE` 只使用整数定点模式，`[0]` 必须为 1；三个张量必须使用同一 INT8 或 INT16 数据格式。`qparams` 的地址和 `src1_broadcast` 编码与 `COMPLEX_ADD_RESCALE` 整数定点模式相同。该指令不得选择幂指数模式或软件可见 FP32 张量。
 
-`COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT32，`dst_dtype` 必须为 INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
+`COMPLEX_REQUANTIZE` 只使用整数定点模式，命令头 `dtype` 必须为 INT8、INT16 或 INT32，`dst_dtype` 必须为 INT4、INT8 或 INT16，`[0]` 必须为 1。`src0` 和目标张量均为 `[rows][length]`；`aux` 必须为 0。INT4 只允许作为目标格式，每行独立按两个元素一字节打包，奇数长度行的末字节高半字节写 0。`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的重量化参数记录。该指令不得选择广播、幂指数模式或软件可见 FP32 张量。
 
 `COMPLEX_FP32_ADD` 的三路张量均使用命令头 INT32 编码保存原始 IEEE-754 binary32 位型；这只是存储和指令编码约定，不表示执行整数加法。三路基址按 16 byte 对齐，元素步长固定为 4 byte；每行步长固定为 `ceil(length/2) × 8` byte。奇数长度行的最后一个高 32-bit lane 由编译器填充，硬件只对目标 beat 的低四字节置写使能。两路输入不得发生危险重叠，目标允许与任一输入完全同址就地更新。该指令不接受广播、量化参数或分片角色。
 
@@ -3629,7 +3630,7 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，FP32_REQUANTIZE 使用编译期参数把该结果转回 INT8/INT16；软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
+Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，FP32_REQUANTIZE 使用编译期参数把该结果转回 INT4/INT8/INT16；软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
 
 CME 只实例化两条 FP32 加法流水和两条 FP32 乘法流水。Complex 每次只运行一个任务，因此 FP32_ADD 使用两条加法 lane，FP32_SUM 使用 lane0 完成输入对归约并使用 lane1 完成交错部分和累加，FP32_MAC 使用两条乘法 lane 后接两条加法 lane；通用复合函数通过微状态使用 lane0。SUB 在发给加法流水前翻转第二操作数符号。该组织不复制每个 opcode 的浮点运算器，也不降低各流式路径原有的发射率。
 
@@ -3682,7 +3683,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x40` | `rows` | 32 | 行数 |
 | `0x44` | `length` | 32 | 每行元素数 |
 | `0x48` | `valid_length` | 32 | 公开指令固定等于 `length` |
-| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC、19 FP32_REQUANTIZE、20 ARGMAX |
+| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 整数定点重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC、19 FP32_REQUANTIZE、20 ARGMAX |
 | `0x50` | `src0_row_stride` | 32 | 主输入连续一行的字节数 |
 | `0x54` | `src1_row_stride` | 32 | ADD_RESCALE、MUL_RESCALE 为连续一行字节数；Norm 参数为 0 |
 | `0x58` | `src2_row_stride` | 32 | 公开指令固定为 0 |
@@ -3726,7 +3727,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | ADD_RESCALE 幂指数模式 | 公共 dtype | 第二输入也使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src0、src1、dst 各一个 signed4 指数 |
 | ADD_RESCALE 整数定点模式 | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 定点数值参数记录 |
 | MUL_RESCALE | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 乘法定点数值参数记录 |
-| REQUANTIZE | INT32 | 无 | INT8 或 INT16 | 64-byte L1BUF 重量化定点参数记录 |
+| REQUANTIZE | INT8、INT16 或 INT32 | 无 | INT4、INT8 或 INT16 | 64-byte L1BUF 重量化定点参数记录 |
 
 signed4 指数 $e\in[-8,7]$ 展开成精确 FP32 幂
 
@@ -4139,7 +4140,7 @@ $$
 
 左移后的 $p$ 必须可由 signed32 表示；编译器不得为可能超过该范围的量化参数生成 MUL_RESCALE。参数记录必须在首个元素读取前完整装入并检查；记录、地址或 L1BUF 读取状态不合法时，任务不得写任何输出元素。
 
-REQUANTIZE 把 Matrix 产生的 INT32 累加张量转换到目标整数张量。它使用独立的 64-byte 小端数值参数记录；16 个 32-bit word 必须按下表排列：
+REQUANTIZE 把 INT8、INT16 或 Matrix 产生的 INT32 累加张量转换到目标整数张量。目标可为 INT4、INT8 或 INT16；INT4 采用每字节两个元素的紧凑布局，奇数行尾的高半字节写零。它使用独立的 64-byte 小端数值参数记录；16 个 32-bit word 必须按下表排列：
 
 | Word | 字段 | 要求 |
 | ---: | --- | --- |
@@ -4190,7 +4191,7 @@ CME 外层状态机如下：
 | `ST_ROPE_CAPTURE` | 依次收集一个 split-half 旋转对的 x0、x1、cos 和 sin |
 | `ST_ROPE_ENQUEUE` | 在弹性乘法级有空间时提交旋转对；流水已满时转去写回最早结果 |
 | `ST_ROPE_RESULT` | 接收按序完成的两个 INT16 结果及其目标地址 |
-| `ST_COMPUTE` | 整数定点 ADD_RESCALE 执行 offset、左移、Q31 乘法、加法和限幅；MUL_RESCALE 执行 offset、整数乘法、Q31 重量化、输出 offset 和限幅；REQUANTIZE 对 INT32 输入执行 Q31 重量化、输出 offset 和限幅；STAT SUM/MAX 更新 signed64 统计值；SUMSQ 转到平方状态；其他操作发起 I2F 请求 |
+| `ST_COMPUTE` | 整数定点 ADD_RESCALE 执行 offset、左移、Q31 乘法、加法和限幅；MUL_RESCALE 执行 offset、整数乘法、Q31 重量化、输出 offset 和限幅；REQUANTIZE 对 INT8/INT16/INT32 输入执行 Q31 重量化、输出 offset 和限幅；STAT SUM/MAX 更新 signed64 统计值；SUMSQ 转到平方状态；其他操作发起 I2F 请求 |
 | `ST_STAT_SQUARE` | 对当前 signed32 输入执行平方，保存 signed64 乘积、行末标志和溢出方式 |
 | `ST_STAT_ACCUM` | 把平方加入 signed64 平方和，推进元素或形成当前行的 INT32 统计输出 |
 | `ST_MATH_REQ/RSP` | 与共享数学单元完成一次请求和响应握手；`MA_F2I` 响应在此拆解 FP32，并保存商、余数、中点、正负号、特殊值标志和输出控制字段 |

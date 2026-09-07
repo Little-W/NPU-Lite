@@ -384,7 +384,10 @@ static int npu_qrequant_params_valid(
             return 0;
         }
     }
-    if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT4) {
+        value_min = -8;
+        value_max = 7;
+    } else if (dtype == NPU_DTYPE_INT8) {
         value_min = INT8_MIN;
         value_max = INT8_MAX;
     } else if (dtype == NPU_DTYPE_INT16) {
@@ -418,7 +421,10 @@ static int npu_qfp32_requant_params_valid(
             return 0;
         }
     }
-    if (dtype == NPU_DTYPE_INT8) {
+    if (dtype == NPU_DTYPE_INT4) {
+        value_min = -8;
+        value_max = 7;
+    } else if (dtype == NPU_DTYPE_INT8) {
         value_min = INT8_MIN;
         value_max = INT8_MAX;
     } else if (dtype == NPU_DTYPE_INT16) {
@@ -1093,8 +1099,10 @@ static npu_status_t npu_complex_fp32_requant_validate(
     npu_status_t status;
 
     padded_source_row_bytes = ((desc->length + 1u) / 2u) * 8u;
-    destination_row_bytes = desc->length *
-        (desc->dst.dtype == NPU_DTYPE_INT16 ? 2u : 1u);
+    destination_row_bytes = desc->dst.dtype == NPU_DTYPE_INT4
+        ? (desc->length + 1u) / 2u
+        : desc->length *
+          (desc->dst.dtype == NPU_DTYPE_INT16 ? 2u : 1u);
     if (desc->rows == 0u || desc->rows > 32u ||
         desc->length == 0u || desc->length > 256u ||
         desc->valid_length != desc->length) {
@@ -1103,7 +1111,8 @@ static npu_status_t npu_complex_fp32_requant_validate(
     if (desc->src0.space != NPU_SPACE_L1 ||
         desc->dst.space != NPU_SPACE_L1 ||
         desc->src0.dtype != NPU_DTYPE_INT32 ||
-        (desc->dst.dtype != NPU_DTYPE_INT8 &&
+        (desc->dst.dtype != NPU_DTYPE_INT4 &&
+         desc->dst.dtype != NPU_DTYPE_INT8 &&
          desc->dst.dtype != NPU_DTYPE_INT16) ||
         desc->src0.row_stride_bytes != padded_source_row_bytes ||
         desc->dst.row_stride_bytes != destination_row_bytes ||
@@ -1439,8 +1448,11 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         } else if (desc->quantized_requant != 0u) {
             if (desc->scale_mode != NPU_SCALE_NONE ||
                 desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
-                desc->src0.dtype != NPU_DTYPE_INT32 ||
-                (desc->dst.dtype != NPU_DTYPE_INT8 &&
+                (desc->src0.dtype != NPU_DTYPE_INT8 &&
+                 desc->src0.dtype != NPU_DTYPE_INT16 &&
+                 desc->src0.dtype != NPU_DTYPE_INT32) ||
+                (desc->dst.dtype != NPU_DTYPE_INT4 &&
+                 desc->dst.dtype != NPU_DTYPE_INT8 &&
                  desc->dst.dtype != NPU_DTYPE_INT16) ||
                 desc->src0_scale != 0.0f ||
                 desc->src1_scale != 0.0f ||
@@ -2861,6 +2873,14 @@ static npu_status_t npu_complex_requantize(
             }
             (*progress)++;
         }
+        if (desc->dst.dtype == NPU_DTYPE_INT4 &&
+            (row_length & 1u) != 0u) {
+            status = npu_tensor_write(
+                model, &desc->dst, 0u, row, row_length, 0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
     }
     return NPU_STATUS_SUCCESS;
 }
@@ -3738,6 +3758,14 @@ static npu_status_t npu_complex_fp32_requantize(
                 return status;
             }
             (*progress)++;
+        }
+        if (desc->dst.dtype == NPU_DTYPE_INT4 &&
+            (desc->length & 1u) != 0u) {
+            status = npu_tensor_write(
+                model, &desc->dst, 0u, row, desc->length, 0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
         }
     }
     return NPU_STATUS_SUCCESS;

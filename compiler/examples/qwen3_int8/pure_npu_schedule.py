@@ -86,6 +86,36 @@ def _linear(
     )
 
 
+def _pack_activation(
+    op_id: str,
+    source: str,
+    destination: str,
+    length: int,
+    bits: int,
+    qparams: str,
+) -> ProgramOp:
+    if bits not in (4, 8):
+        raise ValueError("packed Matrix activations must be INT4 or INT8")
+    return ProgramOp(
+        id=op_id,
+        macro="PACK_ACTIVATION",
+        engine="complex",
+        inputs=(source, qparams),
+        outputs=(destination,),
+        parameters={
+            "rows": 1,
+            "length": length,
+            "source_dtype": "int16",
+            "destination_dtype": f"int{bits}",
+            "opcode": "COMPLEX_REQUANTIZE",
+            "layout": "packed_nibbles_low_first" if bits == 4 else "row_major",
+            "odd_int4_high_nibble": "zero",
+            "compile_time_parameters": True,
+            "cpu_panel_conversion": False,
+        },
+    )
+
+
 def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
     """Return a complete static program for one Qwen3-0.6B decode token."""
 
@@ -127,14 +157,22 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                 "scales": f"calibration.{prefix}.input_norm",
             },
         ))
+        ops.append(_pack_activation(
+            f"{prefix}.input_pack_w4",
+            f"{prefix}.normalized",
+            f"{prefix}.normalized.int4",
+            HIDDEN_SIZE,
+            4,
+            f"calibration.{prefix}.input_pack_w4",
+        ))
         ops.extend((
-            _linear(f"{prefix}.q", f"{prefix}.normalized", f"{prefix}.q_raw",
+            _linear(f"{prefix}.q", f"{prefix}.normalized.int4", f"{prefix}.q_raw",
                     _linear_tensor_index(layer, 0), 1, HIDDEN_SIZE,
                     QUERY_WIDTH, 4),
-            _linear(f"{prefix}.k", f"{prefix}.normalized", f"{prefix}.k_raw",
+            _linear(f"{prefix}.k", f"{prefix}.normalized.int4", f"{prefix}.k_raw",
                     _linear_tensor_index(layer, 1), 1, HIDDEN_SIZE,
                     KV_WIDTH, 4),
-            _linear(f"{prefix}.v", f"{prefix}.normalized", f"{prefix}.v",
+            _linear(f"{prefix}.v", f"{prefix}.normalized.int4", f"{prefix}.v",
                     _linear_tensor_index(layer, 2), 1, HIDDEN_SIZE,
                     KV_WIDTH, 4),
         ))
@@ -226,7 +264,15 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                     "matrix_opcode": "DIRECT_GEMM",
                 },
             ),
-            _linear(f"{prefix}.o", f"{prefix}.context", f"{prefix}.attention",
+            _pack_activation(
+                f"{prefix}.context_pack_w4",
+                f"{prefix}.context",
+                f"{prefix}.context.int4",
+                QUERY_WIDTH,
+                4,
+                f"calibration.{prefix}.context_pack_w4",
+            ),
+            _linear(f"{prefix}.o", f"{prefix}.context.int4", f"{prefix}.attention",
                     _linear_tensor_index(layer, 3), 1, QUERY_WIDTH,
                     HIDDEN_SIZE, 4),
             ProgramOp(
@@ -256,10 +302,18 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                     "scales": f"calibration.{prefix}.post_norm",
                 },
             ),
-            _linear(f"{prefix}.gate", f"{prefix}.post_normalized",
+            _pack_activation(
+                f"{prefix}.post_norm_pack_w8",
+                f"{prefix}.post_normalized",
+                f"{prefix}.post_normalized.int8",
+                HIDDEN_SIZE,
+                8,
+                f"calibration.{prefix}.post_norm_pack_w8",
+            ),
+            _linear(f"{prefix}.gate", f"{prefix}.post_normalized.int8",
                     f"{prefix}.gate_raw", _linear_tensor_index(layer, 4),
                     1, HIDDEN_SIZE, INTERMEDIATE_SIZE, 8),
-            _linear(f"{prefix}.up", f"{prefix}.post_normalized",
+            _linear(f"{prefix}.up", f"{prefix}.post_normalized.int8",
                     f"{prefix}.up", _linear_tensor_index(layer, 5),
                     1, HIDDEN_SIZE, INTERMEDIATE_SIZE, 8),
             ProgramOp(
@@ -276,7 +330,15 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                     "scales": f"calibration.{prefix}.swiglu",
                 },
             ),
-            _linear(f"{prefix}.down", f"{prefix}.gate",
+            _pack_activation(
+                f"{prefix}.gate_pack_w8",
+                f"{prefix}.gate",
+                f"{prefix}.gate.int8",
+                INTERMEDIATE_SIZE,
+                8,
+                f"calibration.{prefix}.gate_pack_w8",
+            ),
+            _linear(f"{prefix}.down", f"{prefix}.gate.int8",
                     f"{prefix}.mlp", _linear_tensor_index(layer, 6),
                     1, INTERMEDIATE_SIZE, HIDDEN_SIZE, 8),
             ProgramOp(
@@ -308,12 +370,20 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
             "scales": "calibration.final_norm",
         },
     ))
+    ops.append(_pack_activation(
+        "final_norm_pack_w4",
+        "final_hidden",
+        "final_hidden.int4",
+        HIDDEN_SIZE,
+        4,
+        "calibration.final_norm_pack_w4",
+    ))
 
     vocab_chunks = (VOCAB_SIZE + VOCAB_CHUNK - 1) // VOCAB_CHUNK
     for chunk in range(vocab_chunks):
         columns = min(VOCAB_CHUNK, VOCAB_SIZE - chunk * VOCAB_CHUNK)
         ops.append(_linear(
-            f"lm_head.{chunk}", "final_hidden", f"logits_chunk[{chunk}]",
+            f"lm_head.{chunk}", "final_hidden.int4", f"logits_chunk[{chunk}]",
             506 + chunk * 2, 1, HIDDEN_SIZE, columns, 4,
         ))
         ops.append(ProgramOp(
@@ -369,6 +439,7 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                 "DMA_COPY_1D", "DIRECT_GEMM", "COMPLEX_NORM",
                 "COMPLEX_ROPE", "COMPLEX_SOFTMAX", "COMPLEX_ACT",
                 "COMPLEX_ADD_RESCALE", "COMPLEX_MUL_RESCALE",
+                "COMPLEX_REQUANTIZE packed INT4 destination",
                 "COMPLEX_FP32_MAC", "COMPLEX_FP32_REQUANTIZE",
                 "COMPLEX_ARGMAX", "DMA_GATHER_ND", "PROGRAM_EXEC",
                 "Matrix compact-A input mode",

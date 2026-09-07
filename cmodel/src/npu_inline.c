@@ -1164,7 +1164,13 @@ static npu_status_t npu_inline_complex_tensor(
     } else {
         elements = (uint64_t)rows * length;
     }
-    if (!npu_inline_storage_bytes(dtype, elements, &region_bytes) ||
+    if (broadcast == NPU_BROADCAST_NONE &&
+        dtype == NPU_DTYPE_INT4) {
+        region_bytes = (uint64_t)rows * row_bytes;
+    } else if (!npu_inline_storage_bytes(dtype, elements, &region_bytes)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    if (
         !npu_inline_address_in_range(
             NPU_SPACE_L1, address, region_bytes, limits)) {
         return NPU_STATUS_ADDR_FAULT;
@@ -1462,8 +1468,11 @@ static npu_status_t npu_inline_decode_complex(
         desc->quant_params_addr =
             (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
         if ((meta_bits & 0x01u) == 0u ||
-            source_dtype != NPU_DTYPE_INT32 ||
-            (destination_dtype != NPU_DTYPE_INT8 &&
+            (source_dtype != NPU_DTYPE_INT8 &&
+             source_dtype != NPU_DTYPE_INT16 &&
+             source_dtype != NPU_DTYPE_INT32) ||
+            (destination_dtype != NPU_DTYPE_INT4 &&
+             destination_dtype != NPU_DTYPE_INT8 &&
              destination_dtype != NPU_DTYPE_INT16) ||
             aux_ref != 0u ||
             (desc->quant_params_addr & 63u) != 0u ||
@@ -1546,7 +1555,8 @@ static npu_status_t npu_inline_decode_complex(
             (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
         if ((meta_bits & 0x01u) == 0u ||
             source_dtype != NPU_DTYPE_INT32 ||
-            (destination_dtype != NPU_DTYPE_INT8 &&
+            (destination_dtype != NPU_DTYPE_INT4 &&
+             destination_dtype != NPU_DTYPE_INT8 &&
              destination_dtype != NPU_DTYPE_INT16) ||
             aux_ref != 0u ||
             (desc->quant_params_addr & 63u) != 0u ||

@@ -543,6 +543,34 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'ha0 * 8 +: 64] != 64'hc00)
       $fatal(1, "FP32_REQUANTIZE instruction expansion is incorrect");
 
+    requant_payload = payload_for_opcode(6'd37);
+    requant_payload[26:19] = 8'd4;
+    requant_payload[2:1] = NPU_DTYPE_INT4;
+    decode_cmd = make_command(
+      6'd37, 10'h02a, NPU_DTYPE_INT16, requant_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_REQUANTIZE_I ||
+        decode_desc[448 +: 32] != 32'h0000_9003 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd10 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd3)
+      $fatal(1, "INT16 to packed INT4 REQUANTIZE expansion is incorrect");
+
+    requant_payload = payload_for_opcode(6'd41);
+    requant_payload[26:19] = 8'd4;
+    requant_payload[2:1] = NPU_DTYPE_INT4;
+    decode_cmd = make_command(
+      6'd41, 10'h02b, NPU_DTYPE_INT32, requant_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_FP32_REQUANT_I ||
+        decode_desc[448 +: 32] != 32'h0001_9002 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd24 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd3)
+      $fatal(1, "FP32 to packed INT4 REQUANTIZE expansion is incorrect");
+
     decode_cmd = make_command(
       6'd42, 10'h029, NPU_DTYPE_INT8, payload_for_opcode(6'd42)
     );

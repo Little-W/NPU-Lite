@@ -1257,8 +1257,11 @@ module npu_inline_desc_decode (
                       (payload[18:3] <= 16'hfffc) &&
                       (payload[4:3] == 2'd0) &&
                       (payload[63:48] == 16'd0) &&
-                      (src_dtype == NPU_DTYPE_INT32) &&
-                      (dst_dtype == NPU_DTYPE_INT8 ||
+                      (src_dtype == NPU_DTYPE_INT8 ||
+                       src_dtype == NPU_DTYPE_INT16 ||
+                       src_dtype == NPU_DTYPE_INT32) &&
+                      (dst_dtype == NPU_DTYPE_INT4 ||
+                       dst_dtype == NPU_DTYPE_INT8 ||
                        dst_dtype == NPU_DTYPE_INT16);
           end
 
@@ -1375,7 +1378,8 @@ module npu_inline_desc_decode (
                       (payload[4:3] == 2'd0) &&
                       (payload[63:48] == 16'd0) &&
                       (header_dtype == NPU_DTYPE_INT32) &&
-                      (dst_dtype == NPU_DTYPE_INT8 ||
+                      (dst_dtype == NPU_DTYPE_INT4 ||
+                       dst_dtype == NPU_DTYPE_INT8 ||
                        dst_dtype == NPU_DTYPE_INT16);
           end
 

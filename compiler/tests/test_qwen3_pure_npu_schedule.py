@@ -19,6 +19,10 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
         self.assertIn("PROGRAM_EXEC", hardware["existing"])
         self.assertNotIn("PROGRAM_EXEC", hardware["to_implement"])
         self.assertIn("Matrix compact-A input mode", hardware["existing"])
+        self.assertIn(
+            "COMPLEX_REQUANTIZE packed INT4 destination",
+            hardware["existing"],
+        )
 
     def test_complete_decode_graph_has_no_host_operator(self) -> None:
         schedule = build_decode_schedule()
@@ -41,6 +45,28 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
             sum(op["macro"] == "PV_MATMUL" for op in operations),
             LAYER_COUNT,
         )
+        self.assertEqual(
+            sum(op["macro"] == "PACK_ACTIVATION" for op in operations),
+            LAYER_COUNT * 4 + 1,
+        )
+
+    def test_matrix_inputs_are_prepacked_once_and_reused(self) -> None:
+        operations = build_decode_schedule()["operations"]
+        by_id = {op["id"]: op for op in operations}
+        for layer in range(LAYER_COUNT):
+            prefix = f"layer{layer}"
+            packed = by_id[f"{prefix}.input_pack_w4"]["outputs"][0]
+            self.assertEqual(by_id[f"{prefix}.q"]["inputs"][0], packed)
+            self.assertEqual(by_id[f"{prefix}.k"]["inputs"][0], packed)
+            self.assertEqual(by_id[f"{prefix}.v"]["inputs"][0], packed)
+            pack_params = by_id[f"{prefix}.input_pack_w4"]["parameters"]
+            self.assertEqual(pack_params["opcode"], "COMPLEX_REQUANTIZE")
+            self.assertFalse(pack_params["cpu_panel_conversion"])
+        final_packed = by_id["final_norm_pack_w4"]["outputs"][0]
+        for op in operations:
+            if (op["id"].startswith("lm_head.") and
+                    op["macro"] == "GROUPED_LINEAR"):
+                self.assertEqual(op["inputs"][0], final_packed)
 
     def test_every_grouped_linear_is_static_and_fused(self) -> None:
         for op in build_decode_schedule()["operations"]:

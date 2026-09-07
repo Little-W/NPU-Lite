@@ -877,10 +877,50 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(operation.payload & 0x1, 1)
 
         document["tensors"]["output"]["dtype"] = "int4"
-        with self.assertRaisesRegex(
-            npu_assembler.CompileError, "does not support packed INT4"
-        ):
-            npu_assembler.compile_document(document)
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual((operations[0].payload >> 1) & 0x3, 0)
+
+    def test_requantize_encodes_int16_to_packed_int4(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "activation": {
+                    "addr": 0x2000,
+                    "space": "l1",
+                    "dtype": "int16",
+                },
+                "packed": {"addr": 0x2400, "space": "l1", "dtype": "int4"},
+                "qparams": {
+                    "addr": 0x2800,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            },
+            "operations": [
+                {
+                    "name": "pack_activation",
+                    "engine": "complex",
+                    "opcode": "REQUANTIZE",
+                    "fields": {
+                        "common": {
+                            "src0": "activation",
+                            "dst": "packed",
+                            "quant_params": "qparams",
+                        },
+                        "complex": {"rows": 2, "length": 5},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x88)
+        self.assertEqual((high >> 58) & 0x3F, 37)
+        self.assertEqual((high >> 16) & 0x3, 3)
+        self.assertEqual((operation.payload >> 1) & 0x3, 0)
+        self.assertEqual((operation.payload >> 3) & 0xFFFF, 0x280)
 
     def test_argmax_encodes_integer_reduction_slice(self) -> None:
         document = {

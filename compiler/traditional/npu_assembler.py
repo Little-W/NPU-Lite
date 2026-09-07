@@ -1290,8 +1290,16 @@ def encode_complex_payload(
     destination_dtype = tensor_dtype(
         dst, common.get("dst_dtype", source_dtype), f"{location}.dst"
     )
-    if source_dtype == "int4" or destination_dtype == "int4":
-        raise fail(location, "Complex Engine does not support packed INT4 tensors")
+    if source_dtype == "int4":
+        raise fail(location, "Complex Engine does not support packed INT4 sources")
+    if destination_dtype == "int4" and opcode_name not in (
+        "REQUANTIZE",
+        "FP32_REQUANTIZE",
+    ):
+        raise fail(
+            location,
+            "only Complex requantization instructions support packed INT4 destinations",
+        )
     rows = parse_int(fields.get("rows"), f"{location}.rows", 1, 32)
     length = parse_int(fields.get("length"), f"{location}.length", 1, 256)
     slice_role = enum_value(
@@ -1625,13 +1633,14 @@ def encode_complex_payload(
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_REQUANTIZE does not retain slice state")
         if source_dtype != "int32" or destination_dtype not in (
+            "int4",
             "int8",
             "int16",
         ):
             raise fail(
                 location,
                 "FP32_REQUANTIZE requires raw binary32 in an INT32 source "
-                "and an INT8 or INT16 destination",
+                "and an INT4, INT8, or INT16 destination",
             )
         if (
             common.get("src1") is not None
@@ -1778,13 +1787,15 @@ def encode_complex_payload(
     elif opcode_name == "REQUANTIZE":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "REQUANTIZE does not retain slice state")
-        if source_dtype != "int32" or destination_dtype not in (
+        if source_dtype not in ("int8", "int16", "int32") or destination_dtype not in (
+            "int4",
             "int8",
             "int16",
         ):
             raise fail(
                 location,
-                "REQUANTIZE requires an INT32 source and an INT8 or INT16 destination",
+                "REQUANTIZE requires an INT8, INT16, or INT32 source and an "
+                "INT4, INT8, or INT16 destination",
             )
         if common.get("src1") is not None or common.get("src2") is not None:
             raise fail(location, "REQUANTIZE accepts only src0")

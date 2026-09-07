@@ -483,3 +483,11 @@ CModel 43 项、驱动全套、编译器 303 项、裸机 RV64 `-O3 -Wall -Wextr
 编译器生成式入口取消 1,024 条静态 program 上限，改用 LSC 和 sequencer 已有的 32-bit 命令计数。事件复用导致的 host-sync 现在可由上述硬件屏障完成，其他无法由 `EVENT_REARM` 表达的 Host 边界仍拒绝单次 program 执行。独立 Verilator 回归连续执行 1,032 条命令，覆盖一次 10-bit command ID 回绕、四任务在途窗口和屏障前后隔离；1,032 条全部提交、完成并 ACK，最大在途数保持 4。TVM backend 与 Qwen 静态图共 41 项测试通过，静态能力表同时把已完成的 `PROGRAM_EXEC` 和 Matrix compact-A 更正为 existing。
 
 本项直接解除 Qwen 整层静态展开受命令数和事件代际限制的问题，使后续 grouped linear 可以先用长 cmd128 program 消除 CPU 逐组 MMIO，再评估专用微序列器是否值得增加面积。尚未执行 Vivado 面积与 100 MHz 配对综合，不计入面积正向记录。
+
+### 2026-09-08：Complex 直接生成紧凑 INT4 激活与 Qwen 打包复用
+
+`COMPLEX_REQUANTIZE` 现接受 INT8、INT16 或 INT32 源，`COMPLEX_REQUANTIZE` 与 `COMPLEX_FP32_REQUANTIZE` 均可直接写 packed INT4。RTL 对同一行的偶数元素暂存低半字节，奇数元素到达后合并为一次 INT8 字节写；奇数长度行的最后一个元素单独写低半字节，并把高半字节清零。地址按 `row_base + floor(col/2)` 计算，行步长为 `ceil(length/2)`，逻辑 progress 仍按元素计数。该写回只用于两条 Requantize 指令，没有改变其他 Complex 指令的输入语义，也没有新增乘法器、加法器或 L1 端口。
+
+Qwen 纯 NPU 静态调度新增 `PACK_ACTIVATION` 宏。每层 InputNorm 的 INT16 输出只打包一次并由 Q/K/V 三个 W4 线性层复用；PV Context 在 O 投影前打包为 W4；PostNorm 只打包一次并由 Gate/Up 两个 W8 线性层复用；SwiGLU 输出在 Down 投影前打包为 W8；最终 Norm 只打包一次并供全部 38 个 LM Head 块复用。一个 decode token 共新增 113 条显式 NPU 打包宏，CPU panel conversion 保持为 0，打包结果留在 L1BUF 并直接作为 M=1 `DIRECT_GEMM` 紧凑 A，消除了此前“调度声明 activation_bits=4、实际中间结果仍为 INT16”的格式缺口。
+
+验证覆盖 RTL 两行、每行 5 个 INT16 元素到 INT4 的 Q31 重定标，检查跨行 3-byte 步长、低/高半字节顺序、两个奇数行尾填零和 10 个逻辑元素 progress；CModel 同时覆盖 INT16→INT4 与 raw-binary32→INT4，43 项全套回归通过；传统汇编器和 Qwen 静态调度 43 项测试通过；RTL Engine 集成回归通过。该修改以功能与数据驻留正确性为目标，尚未执行新的 Vivado 面积和 100 MHz 时序配对，不计为面积正向优化。

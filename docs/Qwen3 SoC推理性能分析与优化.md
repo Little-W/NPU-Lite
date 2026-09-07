@@ -177,7 +177,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 从该图到可执行纯 NPU 程序按以下依赖顺序实现：
 
 1. `GROUPED_LINEAR` 硬件微序列器把一整个线性层的 K-group/N-tile 循环合并成一次任务；静态权重直接从部署包 DMA，Matrix C 与 FP32MAC accumulator 留在 L1，两块权重窗口交替预取。
-2. `COMPLEX_FP32_REQUANTIZE` 已在 RTL、CModel、驱动和传统汇编器中实现，使用编译期校准 scale 将 FP32MAC 最终结果转为连续 INT8/INT16，层间无需返回 CPU float 张量。当前 Qwen 静态图使用 INT16；INT4 打包和非 M=1 的 Direct Matrix A 面板生成仍需继续实现。
+2. `COMPLEX_REQUANTIZE` 与 `COMPLEX_FP32_REQUANTIZE` 已能使用编译期校准参数直接生成 INT4/INT8/INT16。INT4 在每行内按低半字节、再高半字节写入，奇数长度高半字节填零；M=1 输出可直接作为紧凑 Direct A，不经过 CPU pack 或 DDR 中转。
 3. `DMA_GATHER_ND` 已在 RTL、CModel、驱动和传统汇编器中激活，可直接读取编译期预量化的 embedding；下一步让 KV append 直接保存 Matrix QK/PV 可消费的布局，QK/PV 复用现有 PE 阵列。
 4. `COMPLEX_ARGMAX` 已在 RTL、CModel、驱动、传统编译器和 TVM Relax 后端实现。纯 NPU 静态图中的 38 个 LM Head 宏共覆盖 151,936 个整数 logits；Qwen 兼容部署包另生成一个覆盖全部 raw-binary32 logits 的 594 片模板。C++ 与裸机 Runtime 已切换到该模板并只读取 4-byte token ID；相等值固定选择首个索引。当前仍需把整幅 logits 经 DDR 重新装入 L1BUF，LM Head 融合后才能删除该往返。
 5. 增加 AOT Program Sequencer，从 DDR 读取静态宏描述符并自主保持 TaskScheduler 队列有任务；每 token 的 CPU MMIO 从约 286 万条 cmd128 降为一次 doorbell。
@@ -186,7 +186,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 
 ### 9.1 全模型 Direct 紧凑面板
 
-所有传统编译器和 TVM 前端生成的 `DIRECT_GEMM` 计划现统一设置 `compact_a=1`。INT4、INT8、INT16 每个 K group 的 A 占用分别从固定 128 byte 降为 `8M`、`8ceil(M/2)`、`8ceil(M/4)` byte；每个 16 行 tile 起始地址仍为 64 byte 对齐。Qwen 的 `M=1` packed INT4 激活在 K 为 16 的倍数且单条命令可覆盖时可直接作为紧凑 A，删除 CPU 面板整理和对应 work 区。其他行主序动态输入暂由 Runtime 转换，后续应让前一 NPU 算子直接产生紧凑 A，以满足纯 NPU 门禁中的 CPU panel pack 为 0。
+所有传统编译器和 TVM 前端生成的 `DIRECT_GEMM` 计划现统一设置 `compact_a=1`。INT4、INT8、INT16 每个 K group 的 A 占用分别从固定 128 byte 降为 `8M`、`8ceil(M/2)`、`8ceil(M/4)` byte；每个 16 行 tile 起始地址仍为 64 byte 对齐。Qwen 静态调度在 Norm、PV 和 SwiGLU 的 INT16 结果后显式生成 `PACK_ACTIVATION`，由 Complex `REQUANTIZE` 写出 INT4/INT8；Q/K/V 共用一次 W4 打包，Gate/Up 共用一次 W8 打包，全部 LM Head 块共用一次最终 W4 打包。由此把纯 NPU 路径的 CPU panel pack 降为 0。
 
 常量 B 的补零和重排已完全移到模型编译或部署包导出阶段。目标 Runtime 直接搬运 K-group-major、N-tile-major 的连续权重区间，不再动态扫描或重排权重。该变化不减少每 token 必须读取的模型权重字节，但减少 A 的 L1/DDR 流量、CPU 准备和 L1 工作集：同一 Qwen shape 集合下，INT8 列块容量由 M=1 的 288 提高到 320、M=32 的 256 提高到 288、M=64 的 192 提高到 240。更大的列块减少模板数量、任务完成事件和固定启动开销，为后续整层 `GROUPED_LINEAR` 微序列器提供更大的连续工作粒度。
 

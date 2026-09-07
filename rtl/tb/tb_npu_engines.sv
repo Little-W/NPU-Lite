@@ -1195,6 +1195,46 @@ module tb_npu_engines;
         check(read_word == 64'h0501_04fd_f20d_f807,
               "Complex two-row LayerNorm row reset mismatch");
 
+        // Requantize INT16 activations directly into the packed INT4 panel
+        // format consumed by the shared Matrix/Vector array.  The second row
+        // starts immediately after three bytes, and each odd tail must clear
+        // the unused high nibble.
+        l1_write_word(20'h01a00, 64'hfffa_0006_fffe_0002, 8'hff);
+        l1_write_word(20'h01a08, 64'h0008_fffc_0004_000e, 8'hff);
+        l1_write_word(20'h01a10, 64'h0000_0000_0010_fff8, 8'h0f);
+        l1_write_word(20'h01b00, 64'h0000_0000_3151_5251, 8'hff);
+        l1_write_word(20'h01b08, 64'h0000_0000_4000_0000, 8'hff);
+        l1_write_word(20'h01b10, 64'h0000_0007_ffff_fff8, 8'hff);
+        l1_write_word(20'h01b18, 64'd0, 8'hff);
+        l1_write_word(20'h01b20, 64'd0, 8'hff);
+        l1_write_word(20'h01b28, 64'd0, 8'hff);
+        l1_write_word(20'h01b30, 64'd0, 8'hff);
+        l1_write_word(20'h01b38, 64'd0, 8'hff);
+        l1_write_word(20'h01c00, 64'hffff_ffff_ffff_ffff, 8'hff);
+        init_common(
+            complex_desc, 8'h04, 16'd256,
+            64'h1a00, 64'd0, 64'd0, 64'h1c00, 32'h0000_9003
+        );
+        put_u32(complex_desc, 16'h40, 32'd2);
+        put_u32(complex_desc, 16'h44, 32'd5);
+        put_u32(complex_desc, 16'h48, 32'd5);
+        put_u32(complex_desc, 16'h4c, 32'd14);
+        put_u32(complex_desc, 16'h50, 32'd10);
+        put_u32(complex_desc, 16'h54, 32'd0);
+        put_u32(complex_desc, 16'h58, 32'd0);
+        put_u32(complex_desc, 16'h5c, 32'd3);
+        put_u64(complex_desc, 16'ha0, 64'h1b00);
+        complex_opcode = 8'h88;
+        start_complex();
+        do @(posedge clk_i); while (!complex_done_valid);
+        check(complex_done_status == 8'h00,
+              "Complex packed INT4 requantize returned a failure status");
+        check(complex_done_progress == 10,
+              "Complex packed INT4 requantize progress mismatch");
+        l1_read_word(20'h01c00, read_word);
+        check(read_word == 64'hffff_07c4_e207_d3f1,
+              "Complex packed INT4 requantize layout mismatch");
+
         // A nonzero accumulator encoding is invalid for this Vector command.
         handshakes_before_bad_numeric = l1_engine_handshakes_q;
         put_u32(vector_desc, 16'h38, 32'h0000_0155);

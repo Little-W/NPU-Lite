@@ -217,6 +217,7 @@ module npu_complex_controller (
   logic [31:0] slice_phase_count_q;
   logic [31:0] slice_output_count_q;
   logic signed [63:0] result_q;
+  logic [3:0] int4_low_result_q;
   logic [1:0] rope_read_step_q;
   logic rope_write_second_q;
   logic rope_loading_done_q;
@@ -274,6 +275,9 @@ module npu_complex_controller (
                     zero_point_enable;
   wire qfp32_requant_mode =
     opcode_q == NPU_COMPLEX_FP32_REQUANTIZE && zero_point_enable;
+  wire packed_int4_dst =
+    dst_dtype == NPU_DTYPE_INT4 &&
+    (qrequant_mode || qfp32_requant_mode);
   wire qparam_mode = qadd_mode || qmul_mode || qrequant_mode || qact_mode ||
                      qsoftmax_mode || qnorm_mode || qfp32_requant_mode;
   wire unused_result_upper = ^result_q[63:32];
@@ -469,6 +473,8 @@ module npu_complex_controller (
 
   wire [31:0] active_columns =
     (row_q + 1 == rows) ? valid_length : length;
+  wire packed_int4_defer_write =
+    packed_int4_dst && !col_q[0] && col_q + 1 < active_columns;
   wire [20:0] src0_addr = element_addr(
     src0_row_addr_q, col_q[19:0], src0_dtype
   );
@@ -487,9 +493,9 @@ module npu_complex_controller (
     {1'b0, src2_base[19:0]} : src2_row_addr_q,
     col_q[19:0], src2_dtype
   );
-  wire [20:0] normal_dst_addr = element_addr(
-    dst_row_addr_q, col_q[19:0], dst_dtype
-  );
+  wire [20:0] normal_dst_addr = packed_int4_dst
+    ? dst_row_addr_q + {2'd0, col_q[19:1]}
+    : element_addr(dst_row_addr_q, col_q[19:0], dst_dtype);
   wire [20:0] current_dst_addr =
     phase_q == PH_STAT_OUT ?
     stat_dst_addr_q : normal_dst_addr;
@@ -927,6 +933,7 @@ module npu_complex_controller (
   logic [$bits(fp_tmp2_q)-1:0] fp_tmp2_d;
   logic [$bits(row_key_length_q)-1:0] row_key_length_d;
   logic signed [$bits(result_q)-1:0] result_d;
+  logic [$bits(int4_low_result_q)-1:0] int4_low_result_d;
   logic [$bits(rope_read_step_q)-1:0] rope_read_step_d;
   logic [$bits(rope_write_second_q)-1:0] rope_write_second_d;
   logic rope_loading_done_d;
@@ -1038,12 +1045,18 @@ module npu_complex_controller (
         mem_req_dtype_o = src2_dtype;
       end
       ST_WRITE_REQ: begin
-        mem_req_valid_o = !current_dst_addr_q[20];
+        mem_req_valid_o =
+          !current_dst_addr_q[20] && !packed_int4_defer_write;
         mem_req_write_o = 1'b1;
         mem_req_kind_o = MEM_REQ_WRITE;
         mem_req_addr_o = current_dst_addr_q[19:0];
-        mem_req_dtype_o = dst_dtype;
-        mem_req_value_o = result_q[31:0];
+        mem_req_dtype_o = packed_int4_dst ? NPU_DTYPE_INT8 : dst_dtype;
+        if (packed_int4_dst)
+          mem_req_value_o = col_q[0]
+            ? {24'd0, result_q[3:0], int4_low_result_q}
+            : {24'd0, 4'd0, result_q[3:0]};
+        else
+          mem_req_value_o = result_q[31:0];
       end
       ST_VLEN_RSP,
       ST_QPARAM_RSP,
@@ -1146,6 +1159,7 @@ module npu_complex_controller (
     fp_tmp2_d = fp_tmp2_q;
     row_key_length_d = row_key_length_q;
     result_d = result_q;
+    int4_low_result_d = int4_low_result_q;
     rope_read_step_d = rope_read_step_q;
     rope_write_second_d = rope_write_second_q;
     rope_loading_done_d = rope_loading_done_q;
@@ -1378,7 +1392,9 @@ module npu_complex_controller (
           else if (qrequant_mode &&
                    (scale_mode != 0 || internal_fp32_enable ||
                     !saturate_enable || overflow_mode != 0 ||
-                    src0_dtype != NPU_DTYPE_INT32 ||
+                    (src0_dtype != NPU_DTYPE_INT8 &&
+                     src0_dtype != NPU_DTYPE_INT16 &&
+                     src0_dtype != NPU_DTYPE_INT32) ||
                     (dst_dtype != NPU_DTYPE_INT4 &&
                      dst_dtype != NPU_DTYPE_INT8 &&
                      dst_dtype != NPU_DTYPE_INT16)))
@@ -1390,7 +1406,8 @@ module npu_complex_controller (
                     src0_dtype != NPU_DTYPE_INT32 ||
                     src1_dtype != NPU_DTYPE_RESERVED ||
                     src2_dtype != NPU_DTYPE_RESERVED ||
-                    (dst_dtype != NPU_DTYPE_INT8 &&
+                    (dst_dtype != NPU_DTYPE_INT4 &&
+                     dst_dtype != NPU_DTYPE_INT8 &&
                      dst_dtype != NPU_DTYPE_INT16) ||
                     rows == 0 || rows > 32 ||
                     length == 0 || length > 256 ||
@@ -1399,9 +1416,12 @@ module npu_complex_controller (
                       ({9'd0, length[8:1], 3'b000} +
                        (length[0] ? 20'd8 : 20'd0)) ||
                     dst_row_stride !=
-                      (dst_dtype == NPU_DTYPE_INT16
-                         ? {10'd0, length[8:0], 1'b0}
-                         : {11'd0, length[8:0]}) ||
+                      (dst_dtype == NPU_DTYPE_INT4
+                         ? ({12'd0, length[8:1]} +
+                            (length[0] ? 20'd1 : 20'd0))
+                         : dst_dtype == NPU_DTYPE_INT16
+                           ? {10'd0, length[8:0], 1'b0}
+                           : {11'd0, length[8:0]}) ||
                     src1_base != 0 || src2_base != 0 ||
                     src1_row_stride != 0 || src2_row_stride != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
@@ -2881,6 +2901,10 @@ module npu_complex_controller (
         ST_WRITE_REQ:
           if (current_dst_addr_q[20])
             begin status_d = NPU_STATUS_ADDR_FAULT; fault_addr_d = {27'd0, current_dst_addr_q}; state_d = ST_DONE; end
+          else if (packed_int4_defer_write) begin
+            int4_low_result_d = result_q[3:0];
+            state_d = ST_ADVANCE;
+          end
           else if (mem_req_ready_i)
             state_d = ST_WRITE_RSP;
 
@@ -2889,7 +2913,8 @@ module npu_complex_controller (
             if (mem_rsp_status_i != 0)
               begin status_d = memory_status_to_task(mem_rsp_status_i); fault_addr_d = {27'd0, current_dst_addr_q}; state_d = ST_DONE; end
             else begin
-              progress_d = progress_q + 1;
+              progress_d = progress_q +
+                ((packed_int4_dst && col_q[0]) ? 2 : 1);
               if (phase_q == PH_STAT_OUT) begin
                 if (slice_mode) begin
                   slice_active_d = 1'b0;
@@ -3038,6 +3063,7 @@ module npu_complex_controller (
       rope_enqueue_pending_q <= 1'b0;
       rope_submitted_q <= 32'd0;
       rope_completed_q <= 32'd0;
+      int4_low_result_q <= 4'd0;
     end else begin
       state_q <= state_d;
       status_q <= status_d;
@@ -3076,6 +3102,7 @@ module npu_complex_controller (
       rope_enqueue_pending_q <= rope_enqueue_pending_d;
       rope_submitted_q <= rope_submitted_d;
       rope_completed_q <= rope_completed_d;
+      int4_low_result_q <= int4_low_result_d;
     end
   end
 
