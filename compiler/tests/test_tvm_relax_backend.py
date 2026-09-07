@@ -135,6 +135,64 @@ def matmul_add_relu_description(dtype: str = "int8") -> dict:
 
 
 class TvmRelaxBackendTests(unittest.TestCase):
+    def test_static_program_supports_event_rearm_and_command_id_wrap(
+        self,
+    ) -> None:
+        result = types.SimpleNamespace(
+            command_image=bytes(1025 * 16),
+            runtime={
+                "batch_execution": [
+                    {
+                        "host_sync_before": False,
+                        "host_sync_after": True,
+                        "contains_event_rearm": False,
+                    },
+                    {
+                        "host_sync_before": True,
+                        "host_sync_after": True,
+                        "contains_event_rearm": True,
+                    },
+                    {
+                        "host_sync_before": True,
+                        "host_sync_after": True,
+                        "contains_event_rearm": False,
+                    },
+                ],
+            },
+        )
+
+        self.assertTrue(tvm_generated_npu_runner._uses_static_program(result))
+        self.assertTrue(
+            tvm_generated_npu_runner._requires_host_synchronization(result)
+        )
+        self.assertFalse(
+            tvm_generated_npu_runner
+            ._requires_unsupported_program_synchronization(result)
+        )
+
+    def test_static_program_rejects_unimplemented_host_sync_boundary(
+        self,
+    ) -> None:
+        result = types.SimpleNamespace(
+            command_image=bytes(16),
+            runtime={
+                "batch_execution": [
+                    {
+                        "host_sync_before": False,
+                        "host_sync_after": True,
+                        "contains_event_rearm": False,
+                    },
+                    {
+                        "host_sync_before": True,
+                        "host_sync_after": True,
+                        "contains_event_rearm": False,
+                    },
+                ],
+            },
+        )
+
+        self.assertFalse(tvm_generated_npu_runner._uses_static_program(result))
+
     def test_generated_runner_prefills_all_scheduler_slots(self) -> None:
         result = types.SimpleNamespace(
             runtime={

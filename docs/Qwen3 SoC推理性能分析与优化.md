@@ -252,8 +252,11 @@ mock-driver 的 16 槽、18 命令回归确认首个状态查询前已经提交�
 task ACK。CPU 的控制职责由逐命令写入、查询和回收，缩减为设置程序地址/命令数并
 触发一次 doorbell，程序完成后读取一次状态或等待一次中断。
 
-独立 RTL 回归使用 12 条命令和 4 个在途槽验证：在禁止任务完成时，取指和提交恰好
-停在 4 条；释放完成后，12 条命令全部提交、完成并 ACK，最大在途数始终为 4。
+独立 RTL 回归最初使用 12 条命令和 4 个在途槽验证窗口流动；随后扩展为 1,032 条
+命令，覆盖一次 10-bit command ID 回绕和一条 `EVENT_REARM`。在禁止任务完成时，
+取指和提交恰好停在 4 条；释放完成后，全部命令均提交、完成并 ACK，最大在途数
+始终为 4。`EVENT_REARM` 提交前旧任务已全部完成并 ACK，重置命令自身完成并 ACK
+后才允许后续命令进入，因此编译器原先依赖 Host 的事件代际隔离现在可由硬件完成。
 回归同时覆盖未对齐程序地址、首个 MIF beat 总线错误、命令入口拒绝和任务终态错误；
 总线错误路径会先接收并丢弃 burst 的第二个 beat，再结束程序，避免破坏共享 MIF 的
 响应边界；受控 abort 同样先排空已经发出的 MIF burst，再进入任务排空状态，防止软
@@ -292,13 +295,14 @@ NOP 同时驻留 scheduler，观测到 4/4 条提交、4/4 条完成、任务表
 等待循环每次只读取 `PROGRAM_STATUS`；submitted/completed 计数器仅在完成后读取，
 避免长程序轮询期间把 CPU 和 AXI 控制访问放大为三倍。
 
-编译器生成式入口现已真正接通上述 doorbell。对于不含 `EVENT_REARM` 或 host-sync
-边界、且命令数不超过 1024 的子图，生成器在连续 DMA arena 尾部为 cmd128 镜像
+编译器生成式入口现已真正接通上述 doorbell。对于只含 `EVENT_REARM` 隔离边界、
+且命令数可由 32-bit program 计数表示的子图，生成器在连续 DMA arena 尾部为 cmd128 镜像
 预留 256-byte 对齐区域；SoC 平台通过 M3 通用 DMA 把编译期命令表复制到该区域，
 随后只调用一次 `npu_drv_program_launch` 并等待程序级完成。程序取指、scheduler
-窗口补充和逐任务 ACK 全部由 NPU 完成，不再由 RV64 执行逐命令 MMIO 循环。含同步
-边界的图继续使用原有分批提交，防止跨越事件重置点。平台能力字段保留 host-submit
-兼容模式，因此 CModel 和尚未实现 program CSR 的目标仍能执行同一份生成代码。
+窗口补充、事件代际隔离和逐任务 ACK 全部由 NPU 完成，不再由 RV64 执行逐命令
+MMIO 循环。无法由 `EVENT_REARM` 表达的显式 Host 同步边界仍使用分批提交。平台
+能力字段保留 host-submit 兼容模式，因此 CModel 和尚未实现 program CSR 的目标
+仍能执行同一份生成代码；该回退路径继续在 `EVENT_REARM` 前后由软件排空任务。
 
 首次 SoC 回归发现命令常量默认位于 ITCM，而 M3 只访问 DTCM/DDR，导致命令镜像
 DMA 永久等待。模型产物现分别把命令表和权重标记到 `.npu_model_commands` 与
@@ -309,3 +313,17 @@ tiny-AOT 通过完整 RV64+M3+M2+NPU 仿真，输出 `SOC_NPU_AOT_PASS` 和
 总周期为 265,579，相对上一版生成式入口的 270,349 减少 4,770 周期（1.76%）。
 该用例只有 4 条命令，主要用于证明一次 doorbell 的系统闭环；命令规模增大后，
 节省的 CPU MMIO、状态查询和 ACK 次数才会按命令数增长。
+
+### 9.5 长静态程序与事件代际隔离
+
+Program Sequencer 现把 `EVENT_REARM` 作为硬件程序屏障。它可以预取屏障命令，但在
+提交前等待已有任务和待发 ACK 全部排空；屏障任务完成并 ACK 后才恢复后续取指。
+该行为与传统 Runtime 的 host-sync 合同一致，同时不唤醒 CPU。普通任务仍保持
+`MAX_OUTSTANDING` 窗口，不因支持屏障而退化成逐条串行。
+
+编译器取消了静态 program 的 1,024 条人为上限，使用硬件已有的 32-bit 命令计数。
+10-bit command ID 可在最多 32 个在途槽之外安全复用；1,032 条 RTL 回归已经验证
+第一次回绕。Qwen 分组线性层因此可以先展开为长 cmd128 序列并由一次 doorbell
+执行，不必等待新的 grouped-linear opcode 才能消除 CPU 逐 K-group 提交。后续仍需
+把权重双缓冲、Matrix C 和 FP32MAC accumulator 的地址规划落到低层命令，才能减少
+DDR staging 并达到每 token 50M cycle 门限。

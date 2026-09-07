@@ -3,8 +3,9 @@
 module tb_program_sequencer;
   import npu_rtl_pkg::*;
 
-  localparam int unsigned PROGRAM_COMMANDS = 12;
+  localparam int unsigned PROGRAM_COMMANDS = 1032;
   localparam int unsigned WINDOW = 4;
+  localparam int unsigned REARM_INDEX = 4;
   localparam logic [47:0] PROGRAM_BASE = 48'h0000_0001_0000;
 
   logic clk;
@@ -53,9 +54,9 @@ module tb_program_sequencer;
   logic [127:0] command_memory [0:PROGRAM_COMMANDS-1];
   logic memory_pending_q;
   logic memory_beat_q;
-  logic [3:0] memory_command_q;
+  logic [10:0] memory_command_q;
   logic [31:0] memory_request_count_q;
-  logic [3:0] memory_error_command;
+  logic [10:0] memory_error_command;
   logic memory_error_enable;
 
   logic [63:0] captured_low_q;
@@ -67,8 +68,8 @@ module tb_program_sequencer;
   logic response_error_enable;
 
   logic [11:0] accepted_ids [0:31];
-  logic [5:0] accepted_write_q;
-  logic [5:0] completed_read_q;
+  logic [31:0] accepted_write_q;
+  logic [31:0] completed_read_q;
   logic release_completions;
   logic completion_pending_q;
   logic completion_error_enable;
@@ -87,6 +88,18 @@ module tb_program_sequencer;
       value[111:104] = 8'hff;
       value[103:96] = 8'hff;
       value[95:88] = 8'hff;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_event_rearm(
+    input logic [9:0] id
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = 6'd2;
+      value[95:88] = 8'd0;
       return value;
     end
   endfunction
@@ -144,7 +157,7 @@ module tb_program_sequencer;
     if (!reset_n) begin
       memory_pending_q <= 1'b0;
       memory_beat_q <= 1'b0;
-      memory_command_q <= 4'd0;
+      memory_command_q <= 11'd0;
       memory_request_count_q <= 32'd0;
       mif_rsp_valid <= 1'b0;
       mif_rsp_rdata <= 64'd0;
@@ -168,16 +181,16 @@ module tb_program_sequencer;
             (mif_req_addr[3:0] != 0)) begin
           $fatal(1, "invalid program MIF request");
         end
-        memory_command_q <= mif_req_addr[7:4] - PROGRAM_BASE[7:4];
+        memory_command_q <= 11'((mif_req_addr - PROGRAM_BASE) >> 4);
         memory_request_count_q <= memory_request_count_q + 1'b1;
         memory_pending_q <= 1'b1;
         memory_beat_q <= 1'b0;
         mif_rsp_valid <= 1'b1;
         mif_rsp_rdata <=
-          command_memory[mif_req_addr[7:4] - PROGRAM_BASE[7:4]][63:0];
+          command_memory[11'((mif_req_addr - PROGRAM_BASE) >> 4)][63:0];
         mif_rsp_status <=
           memory_error_enable &&
-          ((mif_req_addr[7:4] - PROGRAM_BASE[7:4]) == memory_error_command)
+          (11'((mif_req_addr - PROGRAM_BASE) >> 4) == memory_error_command)
             ? NPU_MEM_SLVERR : NPU_MEM_OK;
       end
     end
@@ -192,7 +205,7 @@ module tb_program_sequencer;
       accepted_count_q <= 32'd0;
       cmd_rsp_valid <= 1'b0;
       cmd_rsp_data <= 64'd0;
-      accepted_write_q <= 6'd0;
+      accepted_write_q <= 32'd0;
     end else begin
       if (cmd_rsp_valid && cmd_rsp_ready) begin
         cmd_rsp_valid <= 1'b0;
@@ -208,6 +221,14 @@ module tb_program_sequencer;
         if (cmd_first && !cmd_last) begin
           captured_low_q <= cmd_data;
         end else if (!cmd_first && cmd_last && !response_pending_q) begin
+          if ((response_index_q == REARM_INDEX) &&
+              (ack_count_q != REARM_INDEX)) begin
+            $fatal(1, "EVENT_REARM was submitted before older tasks drained");
+          end
+          if ((response_index_q > REARM_INDEX) &&
+              (ack_count_q <= REARM_INDEX)) begin
+            $fatal(1, "command crossed an incomplete EVENT_REARM barrier");
+          end
           if (captured_low_q !=
               command_memory[response_index_q][63:0] ||
               cmd_data != command_memory[response_index_q][127:64]) begin
@@ -232,7 +253,7 @@ module tb_program_sequencer;
 
   always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
-      completed_read_q <= 6'd0;
+      completed_read_q <= 32'd0;
       completion_pending_q <= 1'b0;
       completion_valid <= 1'b0;
       completion_command_id <= 12'd0;
@@ -300,7 +321,7 @@ module tb_program_sequencer;
     program_addr = PROGRAM_BASE;
     command_count = PROGRAM_COMMANDS;
     memory_error_enable = 1'b0;
-    memory_error_command = 4'd0;
+    memory_error_command = 11'd0;
     response_error_enable = 1'b0;
     response_error_command = 32'd0;
     release_completions = 1'b0;
@@ -308,6 +329,7 @@ module tb_program_sequencer;
     for (int unsigned index = 0; index < PROGRAM_COMMANDS; index++) begin
       command_memory[index] = make_nop(10'(index + 1));
     end
+    command_memory[REARM_INDEX] = make_event_rearm(10'(REARM_INDEX + 1));
 
     pulse_reset();
     launch(PROGRAM_BASE, PROGRAM_COMMANDS);
@@ -316,7 +338,10 @@ module tb_program_sequencer;
     if (!busy || done || error || completed_count != 0 ||
         submitted_count != WINDOW || memory_request_count_q != WINDOW ||
         max_outstanding_q != WINDOW) begin
-      $fatal(1, "sequencer did not hold a full outstanding window");
+      $fatal(1,
+        "sequencer window mismatch busy=%0d done=%0d error=%0d completed=%0d submitted=%0d requests=%0d max=%0d state=%0d",
+        busy, done, error, completed_count, submitted_count,
+        memory_request_count_q, max_outstanding_q, dut.state_q);
     end
     release_completions = 1'b1;
     wait (done);
@@ -391,14 +416,14 @@ module tb_program_sequencer;
     end
 
     $display(
-      "PASS: program sequencer window=%0d commands=%0d",
-      WINDOW, PROGRAM_COMMANDS
+      "PASS: program sequencer window=%0d commands=%0d id_wraps=%0d",
+      WINDOW, PROGRAM_COMMANDS, PROGRAM_COMMANDS / 1024
     );
     $finish;
   end
 
   initial begin
-    #200000;
+    #1000000;
     $fatal(1, "program sequencer test timeout");
   end
 

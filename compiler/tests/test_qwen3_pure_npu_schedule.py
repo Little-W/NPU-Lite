@@ -16,6 +16,9 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
         self.assertNotIn("COMPLEX_FP32_REQUANTIZE", hardware["to_implement"])
         self.assertIn("COMPLEX_ARGMAX", hardware["existing"])
         self.assertNotIn("COMPLEX_ARGMAX", hardware["to_implement"])
+        self.assertIn("PROGRAM_EXEC", hardware["existing"])
+        self.assertNotIn("PROGRAM_EXEC", hardware["to_implement"])
+        self.assertIn("Matrix compact-A input mode", hardware["existing"])
 
     def test_complete_decode_graph_has_no_host_operator(self) -> None:
         schedule = build_decode_schedule()

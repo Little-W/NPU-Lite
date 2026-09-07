@@ -475,3 +475,11 @@ RTL 在命令 payload bit 1 和 Matrix descriptor bit 8 传递 `compact_a`。L1B
 Qwen 部署导出器在 `--integer-host-ops` 下新增 operation kind 10，为 151,936 维词表预生成 594 条 Argmax 分片和 936 条总低层指令。C++ 对话 Runtime 与 RV64 裸机程序都在词表投影结束后调用该模板，只读取 4-byte token ID，不再由 CPU 执行 151,936 次浮点比较。模板在 1 MiB L1BUF 下仍有 436,668 byte 余量。当前版本仍把 607,744 byte FP32 logits 写入 DDR 并通过独立 Runtime 调用重新装入 L1BUF；后续应把 LM Head FP32MAC 与 Argmax 合并成一个静态程序，按词表块直接更新部分最大值，从而删除这次 DDR 往返。
 
 CModel 43 项、驱动全套、编译器 303 项、裸机 RV64 `-O3 -Wall -Wextra -Werror` 构建、全核 RTL lint、独立 Complex RTL 数据回归以及原生 C++/CModel Host 算子回归均通过。该修改复用已有比较器，只增加模式和 32-bit 位型状态控制；尚未执行 Vivado 配对综合，不计为面积正向优化。
+
+### 2026-09-08：长静态程序与 EVENT_REARM 硬件屏障
+
+`npu_program_sequencer` 新增 `EVENT_REARM` 屏障识别。屏障命令允许提前取入本地命令寄存器，但提交前必须等待既有任务和 completion ACK 全部排空；屏障自身完成并 ACK 后才恢复后续命令取指。普通命令继续维持原有在途窗口，Host/CModel 回退继续采用原有分批同步，因此没有改变既有软件执行语义。
+
+编译器生成式入口取消 1,024 条静态 program 上限，改用 LSC 和 sequencer 已有的 32-bit 命令计数。事件复用导致的 host-sync 现在可由上述硬件屏障完成，其他无法由 `EVENT_REARM` 表达的 Host 边界仍拒绝单次 program 执行。独立 Verilator 回归连续执行 1,032 条命令，覆盖一次 10-bit command ID 回绕、四任务在途窗口和屏障前后隔离；1,032 条全部提交、完成并 ACK，最大在途数保持 4。TVM backend 与 Qwen 静态图共 41 项测试通过，静态能力表同时把已完成的 `PROGRAM_EXEC` 和 Matrix compact-A 更正为 existing。
+
+本项直接解除 Qwen 整层静态展开受命令数和事件代际限制的问题，使后续 grouped linear 可以先用长 cmd128 program 消除 CPU 逐组 MMIO，再评估专用微序列器是否值得增加面积。尚未执行 Vivado 面积与 100 MHz 配对综合，不计入面积正向记录。

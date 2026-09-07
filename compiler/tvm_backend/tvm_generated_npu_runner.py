@@ -11,7 +11,7 @@ import npu_assembler
 
 ARENA_ALIGNMENT = 256
 REGION_COUNT = 6
-MAX_STATIC_PROGRAM_COMMANDS = 1024
+MAX_STATIC_PROGRAM_COMMANDS = (1 << 32) - 1
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -35,11 +35,28 @@ def _requires_host_synchronization(result: Any) -> bool:
     )
 
 
+def _requires_unsupported_program_synchronization(result: Any) -> bool:
+    execution = list(result.runtime["batch_execution"])
+    for index, metadata in enumerate(execution[:-1]):
+        following = execution[index + 1]
+        if not (
+            bool(metadata.get("host_sync_after", False))
+            or bool(following.get("host_sync_before", False))
+        ):
+            continue
+        if not (
+            bool(metadata.get("contains_event_rearm", False))
+            or bool(following.get("contains_event_rearm", False))
+        ):
+            return True
+    return False
+
+
 def _uses_static_program(result: Any) -> bool:
     command_count = len(result.command_image) // 16
     return (
         0 < command_count <= MAX_STATIC_PROGRAM_COMMANDS
-        and not _requires_host_synchronization(result)
+        and not _requires_unsupported_program_synchronization(result)
     )
 
 

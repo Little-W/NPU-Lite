@@ -69,6 +69,8 @@ module npu_program_sequencer #(
     SEQ_SEND_HIGH,
     SEQ_WAIT_RESPONSE,
     SEQ_WAIT_SLOT,
+    SEQ_WAIT_BARRIER_BEFORE,
+    SEQ_WAIT_BARRIER_AFTER,
     SEQ_WAIT_DRAIN
   } sequencer_state_e;
 
@@ -84,6 +86,7 @@ module npu_program_sequencer #(
   logic [OUTSTANDING_W-1:0] outstanding_q;
   logic [63:0] command_low_q;
   logic [63:0] command_high_q;
+  logic barrier_command_q;
   logic halted_q;
   logic ack_pending_q;
   logic [11:0] ack_command_id_q;
@@ -197,6 +200,7 @@ module npu_program_sequencer #(
       outstanding_q <= '0;
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
+      barrier_command_q <= 1'b0;
       halted_q <= 1'b0;
       ack_pending_q <= 1'b0;
       ack_command_id_q <= 12'd0;
@@ -218,6 +222,7 @@ module npu_program_sequencer #(
         outstanding_q <= '0;
         halted_q <= 1'b0;
         ack_pending_q <= 1'b0;
+        barrier_command_q <= 1'b0;
         if (command_count_i == 0) begin
           busy_q <= 1'b0;
           done_q <= 1'b1;
@@ -320,7 +325,21 @@ module npu_program_sequencer #(
                 state_q <= SEQ_WAIT_DRAIN;
               end else begin
                 command_high_q <= mif_rsp_rdata_i;
-                state_q <= SEQ_SEND_LOW;
+                barrier_command_q <=
+                  (npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
+                   NPU_ENGINE_CONTROL) &&
+                  (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                   NPU_OPCODE_EVENT_REARM);
+                if ((npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
+                     NPU_ENGINE_CONTROL) &&
+                    (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                     NPU_OPCODE_EVENT_REARM) &&
+                    ((outstanding_after_events != 0) ||
+                     ack_pending_after_events)) begin
+                  state_q <= SEQ_WAIT_BARRIER_BEFORE;
+                end else begin
+                  state_q <= SEQ_SEND_LOW;
+                end
               end
             end
           end
@@ -334,6 +353,15 @@ module npu_program_sequencer #(
           SEQ_ABORT_DRAIN_LOW: begin
             if (mif_rsp_valid_i && mif_rsp_ready_o) begin
               state_q <= SEQ_FETCH_DISCARD_HIGH;
+            end
+          end
+
+          SEQ_WAIT_BARRIER_BEFORE: begin
+            if (halted_q) begin
+              state_q <= SEQ_WAIT_DRAIN;
+            end else if ((outstanding_after_events == 0) &&
+                         !ack_pending_after_events) begin
+              state_q <= SEQ_SEND_LOW;
             end
           end
 
@@ -363,7 +391,9 @@ module npu_program_sequencer #(
               end else begin
                 submitted_count_q <= submitted_count_q + 1'b1;
                 cursor_q <= cursor_q + 48'd16;
-                if (submitted_count_q + 1'b1 == total_count_q) begin
+                if (barrier_command_q) begin
+                  state_q <= SEQ_WAIT_BARRIER_AFTER;
+                end else if (submitted_count_q + 1'b1 == total_count_q) begin
                   state_q <= SEQ_WAIT_DRAIN;
                 end else if (outstanding_after_events >=
                              (OUTSTANDING_W + 1)'(MAX_OUTSTANDING)) begin
@@ -381,6 +411,21 @@ module npu_program_sequencer #(
             end else if (outstanding_after_events <
                          (OUTSTANDING_W + 1)'(MAX_OUTSTANDING)) begin
               state_q <= SEQ_FETCH_REQUEST;
+            end
+          end
+
+          SEQ_WAIT_BARRIER_AFTER: begin
+            if (halted_q) begin
+              state_q <= SEQ_WAIT_DRAIN;
+            end else if ((outstanding_after_events == 0) &&
+                         !ack_pending_after_events) begin
+              if (submitted_count_q == total_count_q) begin
+                state_q <= SEQ_IDLE;
+                busy_q <= 1'b0;
+                done_q <= 1'b1;
+              end else begin
+                state_q <= SEQ_FETCH_REQUEST;
+              end
             end
           end
 

@@ -1070,7 +1070,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 
 `COMPLEX_ARGMAX` 的整数模式复用统计路径的 signed INT32 比较器；raw-binary32 模式复用 CME 既有 FP32 比较逻辑，并拒绝 NaN 和无穷值。两种模式都额外保存当前首个最大值的 32-bit 全局索引。`PARTIAL` 保存当前值、索引和累计元素数，`FINAL` 只写出一个 INT32 全局索引；分片基址由 CME 按已处理元素数累加，不需要软件动态计算。相等时保留较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
 
-纯 NPU 后端还需要一个不占用 6-bit 算术 opcode 的 AOT Program Sequencer。软件通过一次 doorbell 提供静态程序物理地址、记录数以及 `token_id/position/valid_context` 三个运行时标量。Sequencer 从 MIF 读取编译期生成的宏描述符，并展开为现有 DMA、Matrix、IVE 和 CME 任务。至少支持以下宏描述符：
+纯 NPU 后端已经实现不占用 6-bit 算术 opcode 的 AOT Program Sequencer。软件通过一次 doorbell 提供静态 cmd128 程序物理地址和记录数；`token_id/position/valid_context` 作为编译器分配的数据区标量由普通 DMA/Complex/Matrix 指令读取。Sequencer 从 MIF 连续读取 cmd128，并送入现有 CFE 和 TaskScheduler，因此不复制指令译码或执行通路。下列名称是编译器宏操作，最终展开为现有指令：
 
 | 宏描述符 | 硬件展开 |
 | --- | --- |
@@ -1082,7 +1082,9 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 | `RESIDUAL_ADD` | 使用编译期 scale 参数的 `COMPLEX_ADD_RESCALE` |
 | `ARGMAX_SLICE` | 连续的 `COMPLEX_ARGMAX PARTIAL/FINAL` |
 
-`GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。Sequencer 只递增预定义地址并执行有界循环，不计算浮点参数，也不包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
+`GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。现阶段编译器可把它展开成长 cmd128 程序；未来若增加循环描述符，也只能递增预定义地址和执行有界循环，不得计算浮点参数或包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
+
+静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；重置任务自身完成并 ACK 后才恢复后续取指。这一硬件屏障保持事件 generation 语义，CPU 无需在事件复用点介入。无法用 `EVENT_REARM` 表达的外部同步仍必须分段启动。
 
 CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
 
@@ -4636,6 +4638,11 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 入口暂停接收，任务终态仍进入既有 LSC fault/IRQ 通路。整个程序成功时设置
 `IRQ_STATUS.DONE`，程序取指、接收或任务错误时设置 `IRQ_STATUS.ERROR`，PLIC 仍只需
 接收 SoC 顶层合并后的一路 NPU 中断。
+
+`PROGRAM_COMMAND_COUNT` 是 32-bit 数量。cmd128 中的 10-bit command ID 可在旧任务
+完成并 ACK 后回绕；Sequencer 保证同一时刻最多只有 `MAX_OUTSTANDING` 个 ID 在途。
+静态程序中的 `EVENT_REARM` 自动形成全窗口屏障，重置命令前后的任务不会同时驻留
+TaskScheduler。
 
 `NPU_VERSION` 位域固定如下：
 
