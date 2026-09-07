@@ -176,7 +176,9 @@ int32_t tvm_static_model_run_generated(
 
 `platform` 提供已初始化的 `npu_driver_t`、与 `workspace` 首字节对应的物理地址、等待上限以及可选的中断等待回调。整个工作区必须连续、NPU 可见并按头文件中的 `TVM_STATIC_MODEL_WORKSPACE_ALIGNMENT` 对齐；包含 NPU 子图时当前值为 256 byte。生成器为 CPU 中间张量静态分配区域，并让各 NPU 子图时分复用一个按最大需求分配的 DMA arena，避免按子图累加内存。
 
-模型专属 NPU 入口直接复制运行时输入和编译期权重、整理动态 Direct A、配置五类全局基址、批量提交固定指令并等待任务完成。`NPU_GENERATED_WAIT_POLL` 使用驱动轮询；`NPU_GENERATED_WAIT_INTERRUPT` 调用平台等待回调，并在完成后查询、确认任务和清除中断。两种模式使用同一份静态指令数组。
+模型专属 NPU 入口直接复制运行时输入和编译期权重、整理动态 Direct A，并配置五类全局基址。平台设置 `NPU_GENERATED_PROGRAM_SEQUENCER` 后，无 host-sync 边界且不超过 1024 条命令的子图通过通用 DMA 把 cmd128 镜像放入 NPU 可见的连续工作区，只写一次 program doorbell；NPU 自主取指、维持 scheduler 窗口并回收完成任务。尚未提供 program CSR 的平台可设置 `NPU_GENERATED_PROGRAM_HOST_SUBMIT`，继续使用批量 host-submit 兼容路径。`NPU_GENERATED_WAIT_POLL` 使用驱动轮询；`NPU_GENERATED_WAIT_INTERRUPT` 调用平台等待回调，程序级中断的回调 command ID 固定为 `NPU_DRV_PROGRAM_COMPLETION_ID`。两种模式使用同一份静态指令数组。
+
+生成的命令表和权重分别位于 `.npu_model_commands` 与 `.npu_model_weights` section。裸机链接脚本必须把两个 section 放进通用 DMA 与 NPU M2 均可读取的物理内存；小型 SoC 可放 DTCM，大模型部署通常放 DDR。把命令表留在仅 CPU 取指可见的 ITCM 会使 program 镜像 DMA 无法完成。
 
 兼容入口形式如下：
 

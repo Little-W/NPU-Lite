@@ -36,6 +36,7 @@ SECTIONS
   .data : ALIGN(8)
   {
     __data_start = .;
+    *(.npu_model_commands)
     *(.npu_model_weights)
     *(.data .data.*)
     . = ALIGN(8);

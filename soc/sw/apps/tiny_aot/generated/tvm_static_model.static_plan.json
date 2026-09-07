@@ -9,7 +9,7 @@
         "input"
       ],
       "kind": "npu",
-      "npu_workspace_bytes": 3072,
+      "npu_workspace_bytes": 3328,
       "npu_workspace_offset": 0,
       "outputs": [
         "projected"
@@ -44,5 +44,5 @@
     }
   ],
   "workspace_alignment": 256,
-  "workspace_bytes": 3072
+  "workspace_bytes": 3328
 }

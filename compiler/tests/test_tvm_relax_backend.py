@@ -907,6 +907,11 @@ class TvmRelaxBackendTests(unittest.TestCase):
                 f"{key}_generated_entry",
             )
             self.assertGreater(first["generated_workspace_bytes"], 0)
+            self.assertIn("npu_drv_program_launch", generated_entry_source)
+            self.assertIn("npu_drv_program_wait", generated_entry_source)
+            self.assertIn(
+                "NPU_DRV_PROGRAM_COMPLETION_ID", generated_entry_source
+            )
             self.assertIn("npu_drv_submit_batch", generated_entry_source)
             self.assertIn("_submit_range(", generated_entry_source)
             self.assertIn("npu_drv_wait_task", generated_entry_source)

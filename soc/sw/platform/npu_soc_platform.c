@@ -341,6 +341,7 @@ int npu_soc_generated_model_bind(
     generated->task_poll_limit = platform->poll_limit;
     generated->fence_max_cycles = platform->poll_limit;
     generated->wait_mode = NPU_GENERATED_WAIT_POLL;
+    generated->program_mode = NPU_GENERATED_PROGRAM_SEQUENCER;
     for (index = 0u; index < sizeof(generated->reserved); index++) {
         generated->reserved[index] = 0u;
     }

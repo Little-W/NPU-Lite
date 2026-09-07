@@ -49,7 +49,7 @@ int32_t tvm_static_model_run_generated(
     if (outputs[0u].data == NULL || outputs[0u].bytes < 1024u) {
         return NPU_STATIC_AOT_INVALID_TENSOR;
     }
-    if (workspace == NULL || workspace_bytes < 3072u) {
+    if (workspace == NULL || workspace_bytes < 3328u) {
         return NPU_STATIC_AOT_WORKSPACE_TOO_SMALL;
     }
     if (((uintptr_t)workspace % 256u) != 0u ||
@@ -58,7 +58,7 @@ int32_t tvm_static_model_run_generated(
         return NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR;
     }
     if (platform->workspace_physical_address > NPU_DRV_PHYS_ADDR_MASK ||
-        3071u >
+        3327u >
             NPU_DRV_PHYS_ADDR_MASK -
                 platform->workspace_physical_address) {
         return NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR;
@@ -69,7 +69,7 @@ int32_t tvm_static_model_run_generated(
             platform,
             workspace_bytes_base + 0u,
             platform->workspace_physical_address + 0u,
-            3072u,
+            3328u,
             step_0_inputs, 1u,
             step_0_outputs, 1u) != NPU_DRV_OK) {
         return NPU_STATIC_AOT_NPU_FAILURE;

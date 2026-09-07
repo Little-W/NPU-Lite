@@ -2,8 +2,8 @@
   "artifact_version": 4,
   "artifacts": {
     "tvm_soc_int4_matmul_6b8e054a1d77.generated_entry.c": {
-      "bytes": 11899,
-      "sha256": "9f6e8badb310646782bd813e5ad25d1eb1aee399a7a8f9e1efe61d1d0f7df925"
+      "bytes": 13972,
+      "sha256": "07d850cfb85fca3d2f9ac25cb6ed806a2ed71d2a3abecaf14f90dfad1ba51380"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77.relax.json": {
       "bytes": 3813,
@@ -14,8 +14,8 @@
       "sha256": "f13908c6027fec7d1b58d96d33e3fd9d3e2ab02de6ed9ae792c63cb957870fe3"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77_model.c": {
-      "bytes": 6551,
-      "sha256": "8eb7807422577b937bf2b1efd65a6d1415280c600b114653f2a5cfe0670bae38"
+      "bytes": 6681,
+      "sha256": "49cf286e4ea51934831fb2ed3cb21f2974ef610c9b9e6189a982ad3b3583d295"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77_model.h": {
       "bytes": 9289,

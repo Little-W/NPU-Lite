@@ -117,6 +117,7 @@ int tvm_npu_test_generated_platform(
     platform->task_poll_limit = UINT32_C(1000000);
     platform->fence_max_cycles = UINT32_C(1000000);
     platform->wait_mode = NPU_GENERATED_WAIT_POLL;
+    platform->program_mode = NPU_GENERATED_PROGRAM_HOST_SUBMIT;
     *workspace = test_system_memory;
     *workspace_bytes = sizeof(test_system_memory);
     return 0;

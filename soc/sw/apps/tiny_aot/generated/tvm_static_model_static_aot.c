@@ -47,7 +47,7 @@ int32_t tvm_static_model_run(
     if (outputs[0u].data == NULL || outputs[0u].bytes < 1024u) {
         return NPU_STATIC_AOT_INVALID_TENSOR;
     }
-    if (workspace == NULL || workspace_bytes < 3072u) {
+    if (workspace == NULL || workspace_bytes < 3328u) {
         return NPU_STATIC_AOT_WORKSPACE_TOO_SMALL;
     }
     if (((uintptr_t)workspace % 64u) != 0u) {

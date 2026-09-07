@@ -291,3 +291,21 @@ NOP 同时驻留 scheduler，观测到 4/4 条提交、4/4 条完成、任务表
 因此编译器生成代码不需要了解 LSC 寄存器位域，也不需要再逐任务 QUERY/ACK。
 等待循环每次只读取 `PROGRAM_STATUS`；submitted/completed 计数器仅在完成后读取，
 避免长程序轮询期间把 CPU 和 AXI 控制访问放大为三倍。
+
+编译器生成式入口现已真正接通上述 doorbell。对于不含 `EVENT_REARM` 或 host-sync
+边界、且命令数不超过 1024 的子图，生成器在连续 DMA arena 尾部为 cmd128 镜像
+预留 256-byte 对齐区域；SoC 平台通过 M3 通用 DMA 把编译期命令表复制到该区域，
+随后只调用一次 `npu_drv_program_launch` 并等待程序级完成。程序取指、scheduler
+窗口补充和逐任务 ACK 全部由 NPU 完成，不再由 RV64 执行逐命令 MMIO 循环。含同步
+边界的图继续使用原有分批提交，防止跨越事件重置点。平台能力字段保留 host-submit
+兼容模式，因此 CModel 和尚未实现 program CSR 的目标仍能执行同一份生成代码。
+
+首次 SoC 回归发现命令常量默认位于 ITCM，而 M3 只访问 DTCM/DDR，导致命令镜像
+DMA 永久等待。模型产物现分别把命令表和权重标记到 `.npu_model_commands` 与
+`.npu_model_weights` DMA 可访问段，由裸机链接脚本放入 DTCM；大模型平台可把这两
+个 section 放入 DDR。更新后的 4 命令 INT4
+tiny-AOT 通过完整 RV64+M3+M2+NPU 仿真，输出 `SOC_NPU_AOT_PASS` 和
+`SOC_NPU_SMOKE_PASS`，NPU 接受 4 条命令并完成 3 个 DMA、1 个 Matrix 任务。
+总周期为 265,579，相对上一版生成式入口的 270,349 减少 4,770 周期（1.76%）。
+该用例只有 4 条命令，主要用于证明一次 doorbell 的系统闭环；命令规模增大后，
+节省的 CPU MMIO、状态查询和 ACK 次数才会按命令数增长。

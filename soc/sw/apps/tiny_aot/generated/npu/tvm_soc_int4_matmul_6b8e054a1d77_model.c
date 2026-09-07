@@ -8,12 +8,14 @@
 #define NPU_MODEL_ALIGN(bytes) _Alignas(bytes)
 #endif
 #if defined(__GNUC__) || defined(__clang__)
+#define NPU_MODEL_DMA_COMMAND __attribute__((section(".npu_model_commands")))
 #define NPU_MODEL_DMA_CONSTANT __attribute__((section(".npu_model_weights")))
 #else
+#define NPU_MODEL_DMA_COMMAND
 #define NPU_MODEL_DMA_CONSTANT
 #endif
 
-NPU_MODEL_ALIGN(16) const tvm_soc_int4_matmul_6b8e054a1d77_model_cmd128_t tvm_soc_int4_matmul_6b8e054a1d77_model_commands[TVM_SOC_INT4_MATMUL_6B8E054A1D77_MODEL_COMMAND_STORAGE_COUNT] = {
+NPU_MODEL_ALIGN(16) NPU_MODEL_DMA_COMMAND const tvm_soc_int4_matmul_6b8e054a1d77_model_cmd128_t tvm_soc_int4_matmul_6b8e054a1d77_model_commands[TVM_SOC_INT4_MATMUL_6B8E054A1D77_MODEL_COMMAND_STORAGE_COUNT] = {
     {UINT64_C(0x0000001000000804), UINT64_C(0x1400ffff0001a000)},
     {UINT64_C(0x00000010c0000804), UINT64_C(0x140100ff0101b000)},
     {UINT64_C(0x0400114f3c00f002), UINT64_C(0x8c0201ff0200010c)},

@@ -15,6 +15,11 @@ typedef enum {
     NPU_GENERATED_WAIT_INTERRUPT = 1
 } npu_generated_wait_mode_t;
 
+typedef enum {
+    NPU_GENERATED_PROGRAM_HOST_SUBMIT = 0,
+    NPU_GENERATED_PROGRAM_SEQUENCER = 1
+} npu_generated_program_mode_t;
+
 /*
  * Platform state consumed by compiler-generated model C code.
  *
@@ -22,8 +27,8 @@ typedef enum {
  * workspace pointer passed to the generated model entry.  The complete
  * workspace must be physically contiguous and visible to the NPU master.
  * wait_for_interrupt is required only in interrupt mode.  It returns after
- * an NPU interrupt or a platform error; generated code then reads and
- * acknowledges the task through the normal driver interface.
+ * an NPU interrupt or a platform error; command_id is either a task ID or
+ * NPU_DRV_PROGRAM_COMPLETION_ID for one complete static program.
  */
 typedef int (*npu_generated_wait_interrupt_fn)(
     void *context,
@@ -58,7 +63,8 @@ typedef struct {
     uint32_t task_poll_limit;
     uint32_t fence_max_cycles;
     uint8_t wait_mode;
-    uint8_t reserved[7];
+    uint8_t program_mode;
+    uint8_t reserved[6];
 } npu_generated_model_platform_t;
 
 #define NPU_GENERATED_DEFAULT_POLL_LIMIT UINT32_C(1000000)

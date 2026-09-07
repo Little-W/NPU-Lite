@@ -1518,6 +1518,12 @@ class EndToEndCompilerTests(unittest.TestCase):
             "int16_matmul", result
         ).decode("ascii")
         self.assertIn("4u, 3u", package)
+        self.assertIn(
+            "NPU_MODEL_ALIGN(16) NPU_MODEL_DMA_COMMAND "
+            "const int16_matmul_model_cmd128_t "
+            "int16_matmul_model_commands",
+            package,
+        )
 
     def test_high_level_add_reaches_cmd128(self) -> None:
         result = compiler.compile_model_document(

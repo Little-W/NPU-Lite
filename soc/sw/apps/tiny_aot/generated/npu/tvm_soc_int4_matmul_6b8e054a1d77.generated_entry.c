@@ -4,6 +4,10 @@
 
 #include <stddef.h>
 #include <stdint.h>
+_Static_assert(
+    sizeof(tvm_soc_int4_matmul_6b8e054a1d77_model_cmd128_t) == NPU_DRV_CMD128_BYTES,
+    "generated command record must be 16 bytes");
+
 static const uint16_t tvm_soc_int4_matmul_6b8e054a1d77_generated_command_ids[4u] = {
     0u, 1u, 2u, 3u
 };
@@ -55,6 +59,37 @@ static int tvm_soc_int4_matmul_6b8e054a1d77_generated_clear_addresses(npu_driver
         }
     }
     return result;
+}
+
+static int tvm_soc_int4_matmul_6b8e054a1d77_generated_wait_program(
+    const npu_generated_model_platform_t *platform)
+{
+    npu_drv_program_status_t status;
+    uint32_t poll_limit = platform->task_poll_limit == 0u
+        ? NPU_GENERATED_DEFAULT_POLL_LIMIT : platform->task_poll_limit;
+    uint32_t poll;
+    int result;
+
+    if (platform->wait_mode == NPU_GENERATED_WAIT_POLL) {
+        return npu_drv_program_wait(
+            platform->driver, poll_limit, &status);
+    }
+    for (poll = 0u; poll < poll_limit; poll++) {
+        result = npu_drv_program_wait(platform->driver, 1u, &status);
+        if (result != NPU_DRV_ETIMEOUT) {
+            return result;
+        }
+        if (platform->wait_for_interrupt(
+                platform->interrupt_context,
+                NPU_DRV_PROGRAM_COMPLETION_ID) != 0) {
+            return NPU_DRV_EIO;
+        }
+        result = npu_drv_irq_ack(platform->driver, NPU_DRV_IRQ_ALL);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    return npu_drv_program_wait(platform->driver, 1u, &status);
 }
 
 static int tvm_soc_int4_matmul_6b8e054a1d77_generated_wait_and_ack(
@@ -176,7 +211,7 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         {UINT64_C(0), arena_physical + 0u, arena_physical + 256u, arena_physical + 512u, arena_physical + 1792u, arena_physical + 2816u},
         {0u, 128u, 192u, 1152u, 1024u, 0u},
         arena_physical,
-        arena_physical + 3064u
+        arena_physical + 3320u
     };
     uint32_t command_index = 0u;
     uint32_t next_command = 0u;
@@ -190,18 +225,18 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
 
     if (platform == NULL || platform->driver == NULL ||
         platform->copy_memory == NULL || platform->fill_memory == NULL ||
-        arena_cpu == NULL || arena_bytes < 3072u ||
+        arena_cpu == NULL || arena_bytes < 3328u ||
         inputs == NULL || outputs == NULL ||
         input_count != 1u || output_count != 1u ||
         ((uintptr_t)arena_cpu & 255u) != 0u ||
         (arena_physical & 255u) != 0u ||
         arena_physical > NPU_DRV_PHYS_ADDR_MASK ||
-        3071u > NPU_DRV_PHYS_ADDR_MASK - arena_physical ||
+        3327u > NPU_DRV_PHYS_ADDR_MASK - arena_physical ||
         platform->wait_mode > NPU_GENERATED_WAIT_INTERRUPT ||
+        platform->program_mode > NPU_GENERATED_PROGRAM_SEQUENCER ||
         platform->reserved[0] != 0u || platform->reserved[1] != 0u ||
         platform->reserved[2] != 0u || platform->reserved[3] != 0u ||
         platform->reserved[4] != 0u || platform->reserved[5] != 0u ||
-        platform->reserved[6] != 0u ||
         (platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT &&
          platform->wait_for_interrupt == NULL)) {
         return NPU_DRV_EINVAL;
@@ -210,7 +245,7 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         return NPU_DRV_EINVAL;
     }
     result = tvm_soc_int4_matmul_6b8e054a1d77_generated_fill_memory(
-        platform, arena_cpu, UINT8_C(0), 3072u);
+        platform, arena_cpu, UINT8_C(0), 3328u);
     if (result != NPU_DRV_OK) {
         return result;
     }
@@ -240,8 +275,16 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
     if (result != NPU_DRV_OK) {
         return result;
     }
+    if (platform->program_mode == NPU_GENERATED_PROGRAM_SEQUENCER) {
+        result = tvm_soc_int4_matmul_6b8e054a1d77_generated_copy_memory(
+            platform, arena_cpu + 3072u,
+            tvm_soc_int4_matmul_6b8e054a1d77_model_commands, 64u);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
     result = npu_drv_sync_for_device(
-        platform->driver, arena_cpu, 3072u);
+        platform->driver, arena_cpu, 3328u);
     if (result != NPU_DRV_OK) {
         return result;
     }
@@ -275,6 +318,19 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         goto cleanup;
     }
     core_started = 1;
+    if (platform->program_mode == NPU_GENERATED_PROGRAM_SEQUENCER) {
+        result = npu_drv_program_launch(
+            platform->driver,
+            arena_physical + 3072u,
+            4u);
+        if (result != NPU_DRV_OK) {
+            goto cleanup;
+        }
+        result = tvm_soc_int4_matmul_6b8e054a1d77_generated_wait_program(platform);
+        if (result != NPU_DRV_OK) {
+            goto cleanup;
+        }
+    } else {
     result = tvm_soc_int4_matmul_6b8e054a1d77_generated_submit_range(platform, 0u, 4u);
     if (result != NPU_DRV_OK) {
         goto cleanup;
@@ -296,17 +352,18 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
             next_command++;
         }
     }
-    {
-        uint64_t fence_result;
-        result = npu_drv_fence(
-            platform->driver,
-            platform->fence_max_cycles == 0u
-                ? NPU_GENERATED_DEFAULT_FENCE_CYCLES
-                : platform->fence_max_cycles,
-            &fence_result);
-    }
-    if (result != NPU_DRV_OK) {
-        goto cleanup;
+        {
+            uint64_t fence_result;
+            result = npu_drv_fence(
+                platform->driver,
+                platform->fence_max_cycles == 0u
+                    ? NPU_GENERATED_DEFAULT_FENCE_CYCLES
+                    : platform->fence_max_cycles,
+                &fence_result);
+        }
+        if (result != NPU_DRV_OK) {
+            goto cleanup;
+        }
     }
     const npu_direct_panel_shape_t restore_shape_0 = {
         16u, 16u, 16u, (npu_drv_dtype_t)0u

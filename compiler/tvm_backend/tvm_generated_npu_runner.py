@@ -11,14 +11,42 @@ import npu_assembler
 
 ARENA_ALIGNMENT = 256
 REGION_COUNT = 6
+MAX_STATIC_PROGRAM_COMMANDS = 1024
 
 
 def _align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
 
 
-def generated_arena_layout(result: Any) -> tuple[tuple[int, ...], int]:
-    """Return fixed region offsets and required bytes for one NPU segment."""
+def _requires_host_synchronization(result: Any) -> bool:
+    execution = list(result.runtime["batch_execution"])
+    return any(
+        bool(metadata.get("contains_event_rearm", False))
+        or (
+            index + 1 < len(execution)
+            and (
+                bool(metadata.get("host_sync_after", False))
+                or bool(
+                    execution[index + 1].get("host_sync_before", False)
+                )
+            )
+        )
+        for index, metadata in enumerate(execution)
+    )
+
+
+def _uses_static_program(result: Any) -> bool:
+    command_count = len(result.command_image) // 16
+    return (
+        0 < command_count <= MAX_STATIC_PROGRAM_COMMANDS
+        and not _requires_host_synchronization(result)
+    )
+
+
+def _generated_arena_layout(
+    result: Any,
+) -> tuple[tuple[int, ...], int | None, int]:
+    """Return region offsets, optional command offset, and arena bytes."""
 
     model_artifacts.validate_model_global_addresses(result)
     region_bytes = [0] * REGION_COUNT
@@ -30,7 +58,20 @@ def generated_arena_layout(result: Any) -> tuple[tuple[int, ...], int]:
         cursor = _align_up(cursor, ARENA_ALIGNMENT)
         offsets[selector] = cursor
         cursor += _align_up(max(1, region_bytes[selector]), ARENA_ALIGNMENT)
-    return tuple(offsets), cursor
+    program_offset = None
+    if _uses_static_program(result):
+        program_offset = _align_up(cursor, ARENA_ALIGNMENT)
+        cursor = program_offset + _align_up(
+            len(result.command_image), ARENA_ALIGNMENT
+        )
+    return tuple(offsets), program_offset, cursor
+
+
+def generated_arena_layout(result: Any) -> tuple[tuple[int, ...], int]:
+    """Return fixed region offsets and required bytes for one NPU segment."""
+
+    offsets, _program_offset, arena_bytes = _generated_arena_layout(result)
+    return offsets, arena_bytes
 
 
 def _pointer(offsets: Sequence[int], selector: int, offset: int) -> str:
@@ -146,18 +187,7 @@ def _output_is_direct(
 def _execution_rows(result: Any, prefix: str, command_count: int) -> str:
     batches = list(result.runtime["batches"])
     execution = list(result.runtime["batch_execution"])
-    synchronized = any(
-        bool(meta.get("contains_event_rearm", False))
-        or (
-            index + 1 < len(execution)
-            and (
-                bool(meta.get("host_sync_after", False))
-                or bool(execution[index + 1].get("host_sync_before", False))
-            )
-        )
-        for index, meta in enumerate(execution)
-    )
-    if synchronized:
+    if _requires_host_synchronization(result):
         rows: list[str] = []
         command_offset = 0
         id_offset = 0
@@ -220,7 +250,7 @@ def build_generated_npu_source(
     package_stem = model_artifacts.c_package_stem(stem)
     package_symbol = model_artifacts.c_identifier(package_stem)
     prefix = model_artifacts.c_identifier(f"{stem}_generated")
-    offsets, arena_bytes = generated_arena_layout(result)
+    offsets, program_offset, arena_bytes = _generated_arena_layout(result)
     regions = [0] * REGION_COUNT
     for region in result.runtime["ddr_regions"].values():
         regions[int(region["selector"])] = int(region["bytes"])
@@ -303,7 +333,100 @@ def build_generated_npu_source(
         )
     direct_prepare = _direct_prepare_rows(panels, offsets)
     direct_restore = _direct_restore_rows(panels, offsets)
-    execute = _execution_rows(result, prefix, commands)
+    legacy_execute = _execution_rows(result, prefix, commands)
+    use_static_program = program_offset is not None
+    program_copy = ""
+    program_wait_helper = ""
+    program_execute = ""
+    program_mode_validation = (
+        "platform->program_mode > NPU_GENERATED_PROGRAM_SEQUENCER"
+    )
+    if use_static_program:
+        program_copy = f"""\
+    if (platform->program_mode == NPU_GENERATED_PROGRAM_SEQUENCER) {{
+        result = {prefix}_copy_memory(
+            platform, arena_cpu + {program_offset}u,
+            {package_symbol}_commands, {commands * 16}u);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+    }}"""
+        program_wait_helper = f"""\
+static int {prefix}_wait_program(
+    const npu_generated_model_platform_t *platform)
+{{
+    npu_drv_program_status_t status;
+    uint32_t poll_limit = platform->task_poll_limit == 0u
+        ? NPU_GENERATED_DEFAULT_POLL_LIMIT : platform->task_poll_limit;
+    uint32_t poll;
+    int result;
+
+    if (platform->wait_mode == NPU_GENERATED_WAIT_POLL) {{
+        return npu_drv_program_wait(
+            platform->driver, poll_limit, &status);
+    }}
+    for (poll = 0u; poll < poll_limit; poll++) {{
+        result = npu_drv_program_wait(platform->driver, 1u, &status);
+        if (result != NPU_DRV_ETIMEOUT) {{
+            return result;
+        }}
+        if (platform->wait_for_interrupt(
+                platform->interrupt_context,
+                NPU_DRV_PROGRAM_COMPLETION_ID) != 0) {{
+            return NPU_DRV_EIO;
+        }}
+        result = npu_drv_irq_ack(platform->driver, NPU_DRV_IRQ_ALL);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+    }}
+    return npu_drv_program_wait(platform->driver, 1u, &status);
+}}
+
+"""
+        program_execute = f"""\
+    if (platform->program_mode == NPU_GENERATED_PROGRAM_SEQUENCER) {{
+        result = npu_drv_program_launch(
+            platform->driver,
+            arena_physical + {program_offset}u,
+            {commands}u);
+        if (result != NPU_DRV_OK) {{
+            goto cleanup;
+        }}
+        result = {prefix}_wait_program(platform);
+        if (result != NPU_DRV_OK) {{
+            goto cleanup;
+        }}
+    }} else {{
+{legacy_execute}
+        {{
+            uint64_t fence_result;
+            result = npu_drv_fence(
+                platform->driver,
+                platform->fence_max_cycles == 0u
+                    ? NPU_GENERATED_DEFAULT_FENCE_CYCLES
+                    : platform->fence_max_cycles,
+                &fence_result);
+        }}
+        if (result != NPU_DRV_OK) {{
+            goto cleanup;
+        }}
+    }}"""
+    else:
+        program_execute = f"""\
+{legacy_execute}
+    {{
+        uint64_t fence_result;
+        result = npu_drv_fence(
+            platform->driver,
+            platform->fence_max_cycles == 0u
+                ? NPU_GENERATED_DEFAULT_FENCE_CYCLES
+                : platform->fence_max_cycles,
+            &fence_result);
+    }}
+    if (result != NPU_DRV_OK) {{
+        goto cleanup;
+    }}"""
     input_source = "\n".join(input_rows)
     output_source = "\n".join(output_rows)
     content = f"""\
@@ -313,6 +436,10 @@ def build_generated_npu_source(
 
 #include <stddef.h>
 #include <stdint.h>
+_Static_assert(
+    sizeof({package_symbol}_cmd128_t) == NPU_DRV_CMD128_BYTES,
+    "generated command record must be 16 bytes");
+
 static const uint16_t {prefix}_command_ids[{max(1, len(command_ids))}u] = {{
     {ids_source if ids_source else '0u'}
 }};
@@ -366,7 +493,7 @@ static int {prefix}_clear_addresses(npu_driver_t *driver)
     return result;
 }}
 
-static int {prefix}_wait_and_ack(
+{program_wait_helper}static int {prefix}_wait_and_ack(
     const npu_generated_model_platform_t *platform,
     uint16_t command_id)
 {{
@@ -507,10 +634,10 @@ int32_t {entry_symbol}(
         arena_physical > NPU_DRV_PHYS_ADDR_MASK ||
         {arena_bytes - 1}u > NPU_DRV_PHYS_ADDR_MASK - arena_physical ||
         platform->wait_mode > NPU_GENERATED_WAIT_INTERRUPT ||
+        {program_mode_validation} ||
         platform->reserved[0] != 0u || platform->reserved[1] != 0u ||
         platform->reserved[2] != 0u || platform->reserved[3] != 0u ||
         platform->reserved[4] != 0u || platform->reserved[5] != 0u ||
-        platform->reserved[6] != 0u ||
         (platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT &&
          platform->wait_for_interrupt == NULL)) {{
         return NPU_DRV_EINVAL;
@@ -524,6 +651,7 @@ int32_t {entry_symbol}(
 {weight_copy}
 {input_source}
 {direct_prepare}
+{program_copy}
     result = npu_drv_sync_for_device(
         platform->driver, arena_cpu, {arena_bytes}u);
     if (result != NPU_DRV_OK) {{
@@ -559,19 +687,7 @@ int32_t {entry_symbol}(
         goto cleanup;
     }}
     core_started = 1;
-{execute}
-    {{
-        uint64_t fence_result;
-        result = npu_drv_fence(
-            platform->driver,
-            platform->fence_max_cycles == 0u
-                ? NPU_GENERATED_DEFAULT_FENCE_CYCLES
-                : platform->fence_max_cycles,
-            &fence_result);
-    }}
-    if (result != NPU_DRV_OK) {{
-        goto cleanup;
-    }}
+{program_execute}
 {direct_restore}
 {output_source}
 
