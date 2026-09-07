@@ -193,6 +193,7 @@ module npu_complex_controller (
   logic signed [63:0] stat_sum_q;
   logic signed [63:0] stat_sumsq_q;
   logic signed [63:0] stat_max_q;
+  logic [31:0] stat_argmax_index_q;
   logic signed [63:0] stat_square_q;
   logic stat_sumsq_overflow_q;
   logic stat_square_last_q;
@@ -391,6 +392,7 @@ module npu_complex_controller (
            opcode == NPU_COMPLEX_NORM ||
            opcode == NPU_COMPLEX_ROPE ||
            opcode == NPU_COMPLEX_STAT ||
+           opcode == NPU_COMPLEX_ARGMAX ||
            opcode == NPU_COMPLEX_ADD_RESCALE ||
            opcode == NPU_COMPLEX_MUL_RESCALE ||
            opcode == NPU_COMPLEX_REQUANTIZE ||
@@ -412,6 +414,8 @@ module npu_complex_controller (
         return function_value == 15;
       NPU_COMPLEX_STAT:
         return function_value >= 7 && function_value <= 9;
+      NPU_COMPLEX_ARGMAX:
+        return function_value == 20;
       NPU_COMPLEX_ADD_RESCALE:
         return function_value == 12;
       NPU_COMPLEX_MUL_RESCALE:
@@ -894,6 +898,7 @@ module npu_complex_controller (
   logic signed [$bits(stat_sum_q)-1:0] stat_sum_d;
   logic signed [$bits(stat_sumsq_q)-1:0] stat_sumsq_d;
   logic signed [$bits(stat_max_q)-1:0] stat_max_d;
+  logic [$bits(stat_argmax_index_q)-1:0] stat_argmax_index_d;
   logic [$bits(stat_sumsq_overflow_q)-1:0] stat_sumsq_overflow_d;
   logic [$bits(fp_row_sum_q)-1:0] fp_row_sum_d;
   logic [$bits(fp_row_sumsq_q)-1:0] fp_row_sumsq_d;
@@ -1111,6 +1116,7 @@ module npu_complex_controller (
     stat_sum_d = stat_sum_q;
     stat_sumsq_d = stat_sumsq_q;
     stat_max_d = stat_max_q;
+    stat_argmax_index_d = stat_argmax_index_q;
     stat_sumsq_overflow_d = stat_sumsq_overflow_q;
     fp_row_sum_d = fp_row_sum_q;
     fp_row_sumsq_d = fp_row_sumsq_q;
@@ -1314,10 +1320,12 @@ module npu_complex_controller (
                      opcode_q == NPU_COMPLEX_REQUANTIZE ||
                      opcode_q == NPU_COMPLEX_FP32_REQUANTIZE))
             begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q == NPU_COMPLEX_STAT &&
+          else if ((opcode_q == NPU_COMPLEX_STAT ||
+                    opcode_q == NPU_COMPLEX_ARGMAX) &&
                    dst_dtype != NPU_DTYPE_INT32)
             begin status_d = NPU_STATUS_DTYPE_UNSUPPORTED; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if (opcode_q == NPU_COMPLEX_STAT &&
+          else if ((opcode_q == NPU_COMPLEX_STAT ||
+                    opcode_q == NPU_COMPLEX_ARGMAX) &&
                    (scale_mode != 0 || internal_fp32_enable ||
                     zero_point_enable ||
                     saturate_enable != (overflow_mode == 0)))
@@ -1419,6 +1427,7 @@ module npu_complex_controller (
                      src0_dtype != NPU_DTYPE_INT16)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q != NPU_COMPLEX_STAT &&
+                   opcode_q != NPU_COMPLEX_ARGMAX &&
                    opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (scale_mode != 1 || !internal_fp32_enable ||
                     zero_point_enable || !saturate_enable ||
@@ -1429,6 +1438,7 @@ module npu_complex_controller (
                     src2_scale_bits != 0 || dst_scale_bits != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q != NPU_COMPLEX_STAT &&
+                   opcode_q != NPU_COMPLEX_ARGMAX &&
                    opcode_q != NPU_COMPLEX_ROPE && !qparam_mode &&
                    (!fp32_finite_positive(src0_scale_bits) ||
                     !fp32_finite_positive(dst_scale_bits) ||
@@ -1489,13 +1499,15 @@ module npu_complex_controller (
                    slice_role > SLICE_OUTPUT_FINAL ||
                    (slice_mode && rows != 1) ||
                    (slice_mode &&
-                    opcode_q != NPU_COMPLEX_SOFTMAX &&
-                    opcode_q != NPU_COMPLEX_NORM &&
-                    opcode_q != NPU_COMPLEX_STAT) ||
+                   opcode_q != NPU_COMPLEX_SOFTMAX &&
+                   opcode_q != NPU_COMPLEX_NORM &&
+                    opcode_q != NPU_COMPLEX_STAT &&
+                    opcode_q != NPU_COMPLEX_ARGMAX) ||
                    (slice_mode &&
                     (opcode_q == NPU_COMPLEX_SOFTMAX ||
                      opcode_q == NPU_COMPLEX_NORM) && !qparam_mode) ||
-                   (opcode_q == NPU_COMPLEX_STAT &&
+                   ((opcode_q == NPU_COMPLEX_STAT ||
+                     opcode_q == NPU_COMPLEX_ARGMAX) &&
                     slice_role > SLICE_REDUCE0_FINAL) ||
                    (opcode_q == NPU_COMPLEX_NORM &&
                     function_mode == 6 &&
@@ -1514,6 +1526,7 @@ module npu_complex_controller (
                     slice_role_phase != SLICE_PHASE_REDUCE0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (slice_mode && slice_role_phase == SLICE_PHASE_REDUCE0 &&
+                   opcode_q != NPU_COMPLEX_ARGMAX &&
                    ((slice_active_q ? slice_total_count_q : 32'd0) >
                       32'd4096 - length ||
                     (!slice_role_final &&
@@ -1811,6 +1824,7 @@ module npu_complex_controller (
             stat_sum_d = 64'sd0;
             stat_sumsq_d = 64'sd0;
             stat_max_d = -64'sh3fff_ffff_ffff_ffff;
+            stat_argmax_index_d = 32'd0;
             stat_sumsq_overflow_d = 1'b0;
             fp_row_sum_d = 32'd0;
             fp_row_sumsq_d = 32'd0;
@@ -1827,7 +1841,8 @@ module npu_complex_controller (
               phase_d = PH_SOFT_MAX;
             else if (opcode_q == NPU_COMPLEX_NORM)
               phase_d = PH_NORM_ACC;
-            else if (opcode_q == NPU_COMPLEX_STAT)
+            else if (opcode_q == NPU_COMPLEX_STAT ||
+                     opcode_q == NPU_COMPLEX_ARGMAX)
               phase_d = PH_STAT_ACC;
             else
               phase_d = PH_ELEMENT;
@@ -1837,6 +1852,7 @@ module npu_complex_controller (
               stat_sum_d = 64'sd0;
               stat_sumsq_d = 64'sd0;
               stat_max_d = -64'sh3fff_ffff_ffff_ffff;
+              stat_argmax_index_d = 32'd0;
               stat_sumsq_overflow_d = 1'b0;
               fp_row_sum_d = 32'd0;
               fp_row_sumsq_d = 32'd0;
@@ -2165,8 +2181,15 @@ module npu_complex_controller (
                   src0_stat_value : stat_max_q;
               if (function_mode == 7)
                 stat_sum_d = next_stat;
-              else
+              else begin
                 stat_max_d = next_stat;
+                if (function_mode == 20 &&
+                    ((!slice_mode && col_q == 0) ||
+                     (slice_mode && slice_total_count_q == 0 && col_q == 0) ||
+                     src0_stat_value > stat_max_q))
+                  stat_argmax_index_d =
+                    (slice_mode ? slice_total_count_q : 32'd0) + col_q;
+              end
 
               if (col_q + 1 == active_columns) begin
                 if (slice_mode)
@@ -2181,11 +2204,14 @@ module npu_complex_controller (
                 end else if (output_overflow && overflow_mode == 1)
                   begin status_d = NPU_STATUS_NUMERIC_EXCEPTION; fault_addr_d = {27'd0, stat_dst_addr_q}; state_d = ST_DONE; end
                 else begin
-                  result_d = overflow_mode == 2 ?
-                    wrap_to_dtype(
-                      next_stat[31:0], NPU_DTYPE_INT32
-                    ) :
-                    clip_to_dtype(next_stat, NPU_DTYPE_INT32);
+                  if (function_mode == 20)
+                    result_d = {32'd0, stat_argmax_index_d};
+                  else
+                    result_d = overflow_mode == 2 ?
+                      wrap_to_dtype(
+                        next_stat[31:0], NPU_DTYPE_INT32
+                      ) :
+                      clip_to_dtype(next_stat, NPU_DTYPE_INT32);
                   phase_d = PH_STAT_OUT;
                   current_dst_addr_d = stat_dst_addr_q;
                   if (crosses_beat(
@@ -3036,6 +3062,7 @@ module npu_complex_controller (
       stat_sum_q <= stat_sum_d;
       stat_sumsq_q <= stat_sumsq_d;
       stat_max_q <= stat_max_d;
+      stat_argmax_index_q <= stat_argmax_index_d;
       stat_sumsq_overflow_q <= stat_sumsq_overflow_d;
       fp_row_sum_q <= fp_row_sum_d;
       fp_row_sumsq_q <= fp_row_sumsq_d;

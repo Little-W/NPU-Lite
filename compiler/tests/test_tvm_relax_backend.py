@@ -249,6 +249,44 @@ class TvmRelaxBackendTests(unittest.TestCase):
         self.assertEqual(command.opcode, 11)
         self.assertEqual(command.engine_opcode, 0x28)
 
+    def test_argmax_lowers_to_sliced_complex_reduction(self) -> None:
+        description = external_function(
+            symbol="vocab_argmax",
+            inputs=[tensor("logits", [1, 600], "int8")],
+            constants=[],
+            nodes=[
+                {
+                    "name": "select_token",
+                    "op": "relax.argmax",
+                    "inputs": ["logits"],
+                    "outputs": [tensor("token_id", [1], "int32")],
+                    "attrs": {
+                        "axis": -1,
+                        "keepdims": False,
+                        "select_last_index": False,
+                    },
+                }
+            ],
+            outputs=["token_id"],
+        )
+
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        self.assertEqual(document["operators"][0]["type"], "ArgMax")
+        result = tvm_relax_backend.compile_relax_function(description)
+        reductions = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x8D
+        ]
+        self.assertEqual(len(reductions), 3)
+        self.assertEqual(
+            [(operation.payload >> 14) & 0x7 for operation in reductions],
+            [1, 1, 2],
+        )
+        self.assertEqual(result.tensors["token_id"].shape, (1,))
+
     def test_gather_survives_finite_l1_streaming(self) -> None:
         constants = []
         nodes = []

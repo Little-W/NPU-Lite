@@ -222,7 +222,7 @@ dtype 编码 0 只允许出现在未使用且保持为零的操作数字段中�
 Event ID 0xff 表示 none。Event 字段只携带 ID；TS 在接收命令时从 Event
 Table 取得 generation 并写入内部 Task Context。
 
-`opcode` 字段宽度为 6 bit。当前定义的数值 0～41 依次为：
+`opcode` 字段宽度为 6 bit。当前定义的数值 0～42 依次为：
 
 ```text
 NOP SIGNAL REARM JOIN FENCE
@@ -231,11 +231,15 @@ GEMM BMM ACCUM ZERO
 ADD SUB MUL FMA MAX MIN CMP SELECT CLAMP RELU
 ACT SOFTMAX NORM ROPE STAT RECIP ADD_RESCALE
 GEMM_ZERO_LOCAL GEMM_ACCUM_HOLD DIRECT_GEMM
-MUL_RESCALE REQUANTIZE FP32_ADD FP32_SUM FP32_MAC FP32_REQUANTIZE
+MUL_RESCALE REQUANTIZE FP32_ADD FP32_SUM FP32_MAC FP32_REQUANTIZE ARGMAX
 ```
 
-数值 42～63 尚未定义；RECIP 的数值 31 已分配但功能位为 0。上述操作解码时
+数值 43～63 尚未定义；RECIP 的数值 31 已分配但功能位为 0。上述操作解码时
 返回 `NPU_STATUS_ILLEGAL_OPCODE`。
+
+ARGMAX 接受 L1BUF 中的 INT8、INT16 或 INT32 输入并输出 INT32 索引。单条指令
+可逐行处理最多 256 个元素；更长的一行由连续的 `REDUCE0_PARTIAL/FINAL`
+指令归约，CME 在分片间保存最大值、首个最大值的全局索引和累计元素数。
 
 GATHER_ND 的功能位为 1。它从 L1 UINT32 索引表取非负记录号，在 DDR 中按
 `src + index[i] * block_bytes` 读取 1～4096 byte 的记录，并连续写入 L1。

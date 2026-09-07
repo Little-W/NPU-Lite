@@ -990,7 +990,7 @@ module npu_inline_desc_decode (
       end
 
       6'd26, 6'd27, 6'd28, 6'd29, 6'd30, 6'd32, 6'd36, 6'd37,
-      6'd38, 6'd39, 6'd40, 6'd41: begin
+      6'd38, 6'd39, 6'd40, 6'd41, 6'd42: begin
         rows = {27'd0, payload[31:27]} + 1'b1;
         length = {24'd0, payload[26:19]} + 1'b1;
         src_dtype = header_dtype;
@@ -1215,6 +1215,30 @@ module npu_inline_desc_decode (
                       npu_dtype_valid(src_dtype);
           end
 
+          6'd42: begin
+            // ARGMAX reuses the STAT comparison path but writes the
+            // zero-based index of the first maximum.  Across a PARTIAL/FINAL
+            // chain the index is relative to the concatenated slices.
+            function_mode = 32'd20;
+            dst_dtype = NPU_DTYPE_INT32;
+            numeric_cfg[1:0] = src_dtype;
+            numeric_cfg[3:2] = src_dtype;
+            numeric_cfg[5:4] = src_dtype;
+            numeric_cfg[7:6] = dst_dtype;
+            numeric_cfg[12] = 1'b1;
+            desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
+            desc_flat_o[16'hac * 8 +: 8] =
+              {5'd0, payload[16:14]};
+            valid_o = valid_o &&
+                      (payload[18:17] == 2'd0) &&
+                      (payload[13:0] == 14'd0) &&
+                      (payload[16:14] <= 3'd2) &&
+                      ((payload[16:14] == 3'd0) ||
+                       (rows == 32'd1)) &&
+                      (payload[63:48] == 16'd0) &&
+                      npu_dtype_valid(src_dtype);
+          end
+
           6'd37: begin
             function_mode = 32'd14;
             dst_dtype = payload[2:1];
@@ -1399,7 +1423,7 @@ module npu_inline_desc_decode (
         endcase
         desc_flat_o[448 +: 32] = numeric_cfg;
         desc_flat_o[16'h4c * 8 +: 32] = function_mode;
-        if (command_opcode == 6'd30)
+        if (command_opcode == 6'd30 || command_opcode == 6'd42)
           desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
         else if (command_opcode != 6'd38 && command_opcode != 6'd39 &&
                  command_opcode != 6'd40 && command_opcode != 6'd41)

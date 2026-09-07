@@ -83,6 +83,7 @@ OPCODES = {
         "FP32_SUM": 0x8A,
         "FP32_MAC": 0x8B,
         "FP32_REQUANTIZE": 0x8C,
+        "ARGMAX": 0x8D,
     },
 }
 
@@ -129,6 +130,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_SUM"),
     ("complex", "FP32_MAC"),
     ("complex", "FP32_REQUANTIZE"),
+    ("complex", "ARGMAX"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -1693,6 +1695,30 @@ def encode_complex_payload(
         ):
             raise fail(location, "STAT supports only REDUCE0 slice roles")
         meta = (function << 17) | (slice_role << 14)
+    elif opcode_name == "ARGMAX":
+        if destination_dtype != "int32":
+            raise fail(f"{location}.dst.dtype", "ARGMAX output must be int32")
+        if (
+            common.get("src1") is not None
+            or common.get("src2") is not None
+            or common.get("aux0") is not None
+            or common.get("quant_params") is not None
+        ):
+            raise fail(location, "ARGMAX accepts exactly src0 and dst")
+        if slice_role not in (
+            COMPLEX_SLICE_ROLE_CODES["single"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_partial"],
+            COMPLEX_SLICE_ROLE_CODES["reduce0_final"],
+        ):
+            raise fail(location, "ARGMAX supports only REDUCE0 slice roles")
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != (slice_role << 14):
+            raise fail(
+                f"{location}.p1_meta",
+                "ARGMAX metadata is derived from slice_role",
+            )
+        meta = slice_role << 14
     elif opcode_name in ("ADD_RESCALE", "MUL_RESCALE"):
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, f"{opcode_name} does not retain slice state")

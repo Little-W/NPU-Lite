@@ -245,6 +245,7 @@ _OP_ALIASES = {
     "gather": "Gather",
     "gather_nd": "Gather",
     "take": "Gather",
+    "argmax": "ArgMax",
 }
 
 _ACTIVATION_OPS = frozenset(("GELU", "SiLU", "Tanh", "Sigmoid"))
@@ -518,6 +519,7 @@ def _node_attributes(
             "output_zero_point",
         },
         "Gather": {"axis", "batch_dims"},
+        "ArgMax": {"axis", "keepdims", "select_last_index"},
     }[op_type]
     unknown = sorted(set(attrs) - allowed)
     if unknown:
@@ -582,6 +584,22 @@ def _node_attributes(
             )
         attrs["axis"] = 0
         attrs["batch_dims"] = 0
+    elif op_type == "ArgMax":
+        attrs["axis"] = _last_axis(
+            attrs.get("axis", -1),
+            len(source[0].shape),
+            f"{location}.attrs.axis",
+        )
+        for field in ("keepdims", "select_last_index"):
+            value = attrs.get(field, False)
+            if not isinstance(value, bool):
+                raise _error(f"{location}.attrs.{field}", "must be a boolean")
+            attrs[field] = value
+        if attrs["select_last_index"]:
+            raise _error(
+                f"{location}.attrs.select_last_index",
+                "must be false because hardware keeps the first maximum",
+            )
     elif op_type == "Requantize":
         attrs["output_dtype"] = destination.dtype
         for field in ("accumulator_scale", "output_scale"):
@@ -1037,6 +1055,7 @@ def _validate_node(
         "RMSNorm": 2,
         "Requantize": 1,
         "Gather": 2,
+        "ArgMax": 1,
     }[op_type]
     if len(source) != expected_inputs:
         raise _error(
@@ -1086,6 +1105,26 @@ def _validate_node(
             raise _error(
                 f"{location}.outputs[0]",
                 f"must use shape {list(expected_shape)} and dtype {table.dtype}",
+            )
+        return
+
+    if op_type == "ArgMax":
+        source_tensor = source[0]
+        if source_tensor.dtype not in ("int8", "int16", "int32"):
+            raise _error(
+                f"{location}.inputs[0]",
+                "ArgMax input requires int8, int16 or int32",
+            )
+        rows = _product(source_tensor.shape[:-1]) if source_tensor.shape[:-1] else 1
+        if source_tensor.shape[-1] > 256 and rows != 1:
+            raise _error(
+                location,
+                "sliced ArgMax supports exactly one row",
+            )
+        if destination.dtype != "int32" or _product(destination.shape) != rows:
+            raise _error(
+                f"{location}.outputs[0]",
+                f"must contain {rows} int32 index value(s)",
             )
         return
 

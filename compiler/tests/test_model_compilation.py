@@ -803,6 +803,48 @@ class EndToEndCompilerTests(unittest.TestCase):
         ):
             compiler.compile_model_document(document, compiler.TargetConfig())
 
+    def test_argmax_uses_static_sliced_reduction_commands(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "argmax_slices"},
+            "inputs": [
+                {"name": "logits", "shape": [1, 600], "dtype": "int8"}
+            ],
+            "operators": [
+                {
+                    "name": "token",
+                    "type": "ArgMax",
+                    "inputs": ["logits"],
+                    "outputs": ["token_id"],
+                    "attributes": {"axis": -1},
+                }
+            ],
+            "outputs": ["token_id"],
+        }
+
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        reductions = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x8D
+        ]
+        self.assertEqual(len(reductions), 3)
+        self.assertEqual(
+            [(operation.payload >> 14) & 0x7 for operation in reductions],
+            [1, 1, 2],
+        )
+        self.assertEqual(
+            [((operation.payload >> 19) & 0xFF) + 1
+             for operation in reductions],
+            [256, 256, 88],
+        )
+        self.assertIn(reductions[0].signal_event, reductions[1].wait_events)
+        self.assertIn(reductions[1].signal_event, reductions[2].wait_events)
+        self.assertEqual(result.tensors["token_id"].shape, (1,))
+        self.assertEqual(result.tensors["token_id"].dtype, "int32")
+
     def test_aligned_int32_matmul_automatically_uses_direct_array(
         self,
     ) -> None:

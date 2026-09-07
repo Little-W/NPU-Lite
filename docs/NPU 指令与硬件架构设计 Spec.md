@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～41；其中 31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～42；其中 31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1053,21 +1053,22 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
+| `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`、INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 
-数值 42～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 43～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
-#### 6.6.1 Qwen 纯 NPU 执行扩展（冻结中的接口）
+#### 6.6.1 Qwen 纯 NPU 执行扩展
 
-现行 RTL、CModel 和默认编译后端仍只接受上表中标记为有效的操作码。本节冻结纯 NPU 后端所需的下一组接口，供 RTL、CModel、驱动和编译器按同一顺序实现；在对应实现与回归同时合入前，默认后端不得发出这些编码。
+RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据准备与末端归约操作：
 
 | 暂定软件 opcode | 暂定内部操作码 | 名称 | 作用 | 实现状态 |
 | ---: | ---: | --- | --- | --- |
-| `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已保留编码，待实现 |
-| `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数或 raw binary32 输入执行带索引的分片最大值归约 | 待实现 |
+| `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已实现 |
+| `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数输入执行带索引的分片最大值归约 | 已实现 |
 
 `COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期确定的正有限 `output_scale`、输出 zero point、激活最小值和激活最大值。现行实现支持 1～32 行、每行 1～256 个元素以及普通连续 INT8/INT16 输出；逐元素计算 `clamp(round_to_nearest_even(src0/output_scale)+zero_point)`。它复用 CME 已有除法近似和 FP32→整数路径，不实例化新的浮点算术单元。INT4 打包和直接生成 `DIRECT_A` 面板仍属于后续扩展；Qwen 当前静态计划的中间结果为 INT16，M=1 且 K 对齐时可将普通连续行直接别名为紧凑 A。
 
-`COMPLEX_ARGMAX` 的输出记录包含最大值和全局 INT32 索引。`PARTIAL` 保存当前值、索引和下一分片的静态 `index_base`，`FINAL` 写出全局结果；相等时选择较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的 38 个词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
+`COMPLEX_ARGMAX` 复用统计路径的 signed INT32 比较器，并额外保存当前首个最大值的 32-bit 全局索引。`PARTIAL` 保存当前值、索引和累计元素数，`FINAL` 只写出一个 INT32 全局索引；分片基址由 CME 按已处理元素数累加，不需要软件动态计算。相等时保留较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
 
 纯 NPU 后端还需要一个不占用 6-bit 算术 opcode 的 AOT Program Sequencer。软件通过一次 doorbell 提供静态程序物理地址、记录数以及 `token_id/position/valid_context` 三个运行时标量。Sequencer 从 MIF 读取编译期生成的宏描述符，并展开为现有 DMA、Matrix、IVE 和 CME 任务。至少支持以下宏描述符：
 
@@ -1490,9 +1491,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～41` 中已经启用的值可以继续处理；
+- `opcode=0～42` 中已经启用的值可以继续处理；
 - 未启用的 31 返回 `ILLEGAL_OPCODE`；
-- `opcode=42～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=43～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -3678,7 +3679,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x40` | `rows` | 32 | 行数 |
 | `0x44` | `length` | 32 | 每行元素数 |
 | `0x48` | `valid_length` | 32 | 公开指令固定等于 `length` |
-| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC、19 FP32_REQUANTIZE |
+| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC、19 FP32_REQUANTIZE、20 ARGMAX |
 | `0x50` | `src0_row_stride` | 32 | 主输入连续一行的字节数 |
 | `0x54` | `src1_row_stride` | 32 | ADD_RESCALE、MUL_RESCALE 为连续一行字节数；Norm 参数为 0 |
 | `0x58` | `src2_row_stride` | 32 | 公开指令固定为 0 |
@@ -3698,7 +3699,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
 | `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式，整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE，或 FP32_REQUANTIZE 的 64-byte L1BUF 参数记录首地址；其他指令固定为 0 |
-| `0xAC` | `stream_mode` | 8 | FP32_SUM 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 `src0_i32`、bit 1 `row_scale_enable`、bit 2 `src1_feature_broadcast`；其他位按操作固定为 0 |
+| `0xAC` | `stream_mode` | 8 | FP32_SUM 和 ARGMAX 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 `src0_i32`、bit 1 `row_scale_enable`、bit 2 `src1_feature_broadcast`；其他位按操作固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
@@ -3718,6 +3719,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | NORM 幂指数模式 | 公共 dtype | gamma 与可选 beta 都使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src、参数、dst 各一个 signed4 指数；epsilon 使用 profile |
 | NORM 数值参数模式 | INT8 或 INT16 | gamma 与可选 beta 都使用 src0 dtype | 与 src0 相同 | 64-byte L1BUF Norm 数值参数记录 |
 | STAT | 公共 dtype | 无 | INT32，每行一个 | 不使用 FP32 scale |
+| ARGMAX | INT8、INT16 或 INT32 | 无 | INT32，每行一个首个最大值索引 | 不使用 FP32 scale；分片时索引基址在 CME 内累计 |
 | ADD_RESCALE 幂指数模式 | 公共 dtype | 第二输入也使用公共 dtype | 指令选择 INT8、INT16 或 INT32 | src0、src1、dst 各一个 signed4 指数 |
 | ADD_RESCALE 整数定点模式 | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 定点数值参数记录 |
 | MUL_RESCALE | INT8 或 INT16 | 与 src0 相同，可广播 | 与 src0 相同 | 64-byte L1BUF 乘法定点数值参数记录 |

@@ -461,3 +461,9 @@ Complex 原有流式和通用数学路径分别实例化浮点运算器：FP32_A
 紧凑 A 对小 M 的节省最明显：M=1、K=32 的 INT4 A 从 256 byte 降到 16 byte，减少 93.75%；M=1、K=19 的 INT8 A 从 640 byte 降到 40 byte，同为 16 倍压缩；M=17、K=3 的 INT16 A 从 768 byte 降到 152 byte，减少 80.21%。即使 M=16，INT8 和 INT16 A 仍分别缩小 2 倍和 4 倍。Qwen 的 `M=1`、K 为 16 的倍数且无需 K 分段的 packed INT4 行可直接别名为紧凑 A，删除 CPU pack 和 work 区；其他动态行主序 A 仍由 Runtime 转换。Qwen INT8 L1 列块容量随之从 M=1 的 288 增至 320、M=32 的 256 增至 288、M=64 的 192 增至 240。
 
 RTL 在命令 payload bit 1 和 Matrix descriptor bit 8 传递 `compact_a`。L1BUF 按控制器给出的紧凑 A group 地址读取，数据通路将一个 64-bit word 还原为两个 INT8 row root 或四个 INT16 row root；INT4 保持每行一个 64-bit root。INT4 尾 M tile 会改变组宽，编译器据此调整大 K 的分段对齐，例如 M=33、K=600 由 496+104 改为 384+216，使所有 A 段地址继续满足 64 byte 对齐。无 L1 间隙的 Direct 回归在三种数据类型和 M/N/K 尾块上保持逐元素正确，稳态 `pe_steady_x1000=1000`；物理 PE 数、每拍算术量和 100 MHz 目标均未改变。本项属于功能、带宽与利用率优化，尚未执行新的 Vivado 面积和全核时序配对，不计为面积正向优化。
+
+### 2026-09-08：Complex 分片整数 Argmax 与编译器自动 lowering
+
+新增公开 opcode 42、内部 opcode `0x8d` 和 Complex `function_mode=20`。输入支持 L1BUF INT8、INT16、INT32，单条指令处理 1～32 行、每行最多 256 个元素并输出每行首个最大值的 INT32 索引；超过 256 的一行由 `REDUCE0_PARTIAL/FINAL` 静态分片，CME 在指令间保存最大值、全局索引和累计元素数。相等比较只在严格大于时更新，因此跨分片也稳定选择最小索引。实现复用既有 STAT signed INT32 比较器和扫描状态，只增加 32-bit 索引状态及少量选择控制，没有实例化新的比较阵列。
+
+传统模型编译器和 TVM Relax 后端现可识别最后一维整数 `ArgMax`，验证输出为 INT32、拒绝 `select_last_index=true`，并自动生成最多 256 元素的连续分片。Qwen3-0.6B 纯 NPU 静态图的 38 个 LM Head Argmax 宏覆盖 151,936 个 logits，可展开为 594 条低层指令并最终只写一个 4-byte token ID；现有 Qwen C++/裸机兼容 Runtime 仍扫描 float logits，后续在 LM Head 固定量化输出和部署模板接入后切换。CModel 43 项、驱动回归、传统汇编器 36 项、模型编译 72 项、TVM Relax 后端 33 项、RTL 控制回归和引擎集成回归均通过；独立 Complex Engine 数据回归另行覆盖 2×256 分片、全局索引 300 和首值平局规则。本项属于功能与 CPU 卸载基础设施，尚未执行 Vivado 面积和时序配对，不计为面积正向优化。

@@ -136,7 +136,7 @@ Direct Matrix 当前一条任务只计算最多 16 个输出列。为 decode 增
 
 ### P4：保持 Transformer block 中间值在 NPU
 
-Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，避免 DDR 与 CPU float 边界。RMSNorm/RoPE 按最多 32 行或多个 head 批处理。QK 和 PV 使用共享矩阵阵列的 1×16 模式或批量 dot 任务；KV 保持量化格式。增加 `ARGMAX` 或“带索引 MAX”归约，使 LM Head 的 logits 分块产生局部最大值后在 Complex 内继续归约，不把完整 logits 送回 CPU。
+Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，避免 DDR 与 CPU float 边界。RMSNorm/RoPE 按最多 32 行或多个 head 批处理。QK 和 PV 使用共享矩阵阵列的 1×16 模式或批量 dot 任务；KV 保持量化格式。`COMPLEX_ARGMAX` 已实现分片整数归约，使 LM Head 的 logits 分块产生局部最大值后在 Complex 内继续归约，不把完整 logits 送回 CPU。
 
 ## 8. 验收计数
 
@@ -177,7 +177,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 1. `GROUPED_LINEAR` 硬件微序列器把一整个线性层的 K-group/N-tile 循环合并成一次任务；静态权重直接从部署包 DMA，Matrix C 与 FP32MAC accumulator 留在 L1，两块权重窗口交替预取。
 2. `COMPLEX_FP32_REQUANTIZE` 已在 RTL、CModel、驱动和传统汇编器中实现，使用编译期校准 scale 将 FP32MAC 最终结果转为连续 INT8/INT16，层间无需返回 CPU float 张量。当前 Qwen 静态图使用 INT16；INT4 打包和非 M=1 的 Direct Matrix A 面板生成仍需继续实现。
 3. `DMA_GATHER_ND` 已在 RTL、CModel、驱动和传统汇编器中激活，可直接读取编译期预量化的 embedding；下一步让 KV append 直接保存 Matrix QK/PV 可消费的布局，QK/PV 复用现有 PE 阵列。
-4. 增加支持 `PARTIAL/FINAL` 的 `COMPLEX_ARGMAX`，使 38 个 LM Head 分块只输出一个 token ID。
+4. `COMPLEX_ARGMAX` 已在 RTL、CModel、驱动、传统编译器和 TVM Relax 后端实现。纯 NPU 静态图中的 38 个 LM Head 宏共覆盖 151,936 个整数 logits，可展开为 594 条最多 256 元素的 `PARTIAL/FINAL` 指令，最终只向 CPU 暴露 4-byte token ID；相等值固定选择首个索引。现有 Qwen C++/裸机兼容 Runtime 仍扫描 float logits，待 LM Head 固定量化输出和部署模板接入后切换到该路径。
 5. 增加 AOT Program Sequencer，从 DDR 读取静态宏描述符并自主保持 TaskScheduler 队列有任务；每 token 的 CPU MMIO 从约 286 万条 cmd128 降为一次 doorbell。
 
 纯 NPU 收敛验收不再只检查最终 token。单层 RTL 必须同时满足 CPU 软件浮点调用为 0、CPU panel pack/unpack 为 0、每个 Transformer layer 的 Runtime 启停为 0、Matrix→Complex 中间 DDR 字节为 0；整模则要求每 token 仅一次程序启动和一次完成通知。数值回归继续要求首 token、长生成终止 token 和 CModel/RTL 检查点一致。

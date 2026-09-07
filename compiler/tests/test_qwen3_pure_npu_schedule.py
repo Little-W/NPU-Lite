@@ -14,6 +14,8 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
         hardware = schedule["required_hardware"]
         self.assertIn("COMPLEX_FP32_REQUANTIZE", hardware["existing"])
         self.assertNotIn("COMPLEX_FP32_REQUANTIZE", hardware["to_implement"])
+        self.assertIn("COMPLEX_ARGMAX", hardware["existing"])
+        self.assertNotIn("COMPLEX_ARGMAX", hardware["to_implement"])
 
     def test_complete_decode_graph_has_no_host_operator(self) -> None:
         schedule = build_decode_schedule()
@@ -63,6 +65,10 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
         self.assertEqual(argmax[-1]["parameters"]["slice_role"], "final")
         self.assertEqual(
             sum(op["parameters"]["length"] for op in argmax), VOCAB_SIZE
+        )
+        self.assertEqual(
+            sum(op["parameters"]["instruction_count"] for op in argmax),
+            (VOCAB_SIZE + 255) // 256,
         )
 
     def test_invalid_context_is_rejected(self) -> None:

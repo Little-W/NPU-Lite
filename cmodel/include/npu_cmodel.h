@@ -169,7 +169,8 @@ typedef enum {
     NPU_COMPLEX_FP32_ADD = 0x89,
     NPU_COMPLEX_FP32_SUM = 0x8a,
     NPU_COMPLEX_FP32_MAC = 0x8b,
-    NPU_COMPLEX_FP32_REQUANTIZE = 0x8c
+    NPU_COMPLEX_FP32_REQUANTIZE = 0x8c,
+    NPU_COMPLEX_ARGMAX = 0x8d
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -215,7 +216,8 @@ typedef enum {
     NPU_FUNC_FP32_ADD = 16,
     NPU_FUNC_FP32_SUM = 17,
     NPU_FUNC_FP32_MAC = 18,
-    NPU_FUNC_FP32_REQUANTIZE = 19
+    NPU_FUNC_FP32_REQUANTIZE = 19,
+    NPU_FUNC_ARGMAX = 20
 } npu_function_t;
 
 typedef enum {
@@ -744,6 +746,7 @@ typedef struct {
     int64_t cme_slice_integer;
     uint64_t cme_slice_sumsq;
     uint32_t cme_slice_fp32_sum_bits;
+    uint32_t cme_slice_argmax_index;
     uint64_t cme_slice_qparams_addr;
     uint32_t cme_slice_total_count;
     uint32_t cme_slice_phase_count;

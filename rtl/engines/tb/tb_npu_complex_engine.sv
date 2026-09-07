@@ -638,6 +638,42 @@ module tb_npu_complex_engine;
         }) != 32'sd1)
       $fatal(1, "complex stat row address mismatch");
 
+    // Integer ARGMAX keeps the first maximum and carries its global index
+    // across independently addressed 256-element vocabulary slices.
+    for (round_index = 0; round_index < 512;
+         round_index = round_index + 1)
+      l1.mem['h1000 + round_index] = 8'hfb;
+    l1.mem['h1000 + 100] = 8'd126;
+    l1.mem['h1100 + 44] = 8'd127;
+    l1.mem['h1100 + 45] = 8'd127;
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h1000, 64'd0, 64'd0, 64'h1200, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1095);
+    put32('h50, 32'd256);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "partial ARGMAX unexpectedly produced progress");
+
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h1100, 64'd0, 64'd0, 64'h1200, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_1095);
+    put32('h50, 32'd256);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 ||
+        {l1.mem['h1203], l1.mem['h1202],
+         l1.mem['h1201], l1.mem['h1200]} != 32'd300)
+      $fatal(1, "sliced ARGMAX result mismatch");
+
     setup_fp_task(
       NPU_COMPLEX_ACT, 32'd0,
       64'h100, 64'd0, 64'd0, 64'h1c0, 32'd3,

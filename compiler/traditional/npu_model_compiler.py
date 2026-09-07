@@ -830,6 +830,42 @@ def infer_graph(
                 )
             output_dtype = "int32"
             output_shapes = [source.shape[:-1] + (1,)]
+        elif kind == "argmax":
+            require_count(operator, 1)
+            source = inputs[0]
+            width = source.shape[-1]
+            if source.dtype not in ("int8", "int16", "int32"):
+                raise fail(
+                    location,
+                    "ArgMax input requires INT8, INT16 or INT32",
+                )
+            if normalize_axis(
+                operator.attributes.get("axis", -1),
+                len(source.shape),
+                f"{location}.axis",
+            ) != len(source.shape) - 1:
+                raise fail(location, "ArgMax supports only the last axis")
+            rows = product(source.shape[:-1]) if source.shape[:-1] else 1
+            if width > 256 and rows != 1:
+                raise fail(
+                    location,
+                    "sliced ArgMax supports exactly one row",
+                )
+            keepdims = operator.attributes.get("keepdims", False)
+            select_last = operator.attributes.get("select_last_index", False)
+            if not isinstance(keepdims, bool):
+                raise fail(f"{location}.keepdims", "must be true or false")
+            if select_last is not False:
+                raise fail(
+                    f"{location}.select_last_index",
+                    "must be false because hardware keeps the first maximum",
+                )
+            output_dtype = "int32"
+            output_shapes = [
+                source.shape[:-1] + (1,)
+                if keepdims
+                else (source.shape[:-1] or (1,))
+            ]
         elif kind in ("reducesum", "reducemax", "reducesumsquare"):
             require_count(operator, 1)
             source = inputs[0]
@@ -2043,7 +2079,7 @@ def _allocate_high_level_l1(
     for operator in operators:
         kind = operator.op_type.lower()
         engine = ("matrix" if kind in ("matmul", "linear", "gemm", "bmm", "conv", "conv2d")
-                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "fp32mac", "fp32sum", "reducesum", "reducemax", "reducesumsquare")
+                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "fp32mac", "fp32sum", "argmax", "reducesum", "reducemax", "reducesumsquare")
                   else "vector")
         for name in operator.inputs:
             readers.setdefault(name, set()).add(engine)
@@ -5535,6 +5571,63 @@ def lower_simple_operator(
             tasks.append(task)
         return tasks
 
+    if kind == "argmax":
+        source = sources[0]
+        rows, width = vector_dimensions(source.shape)
+        segments = (width + 255) // 256
+        tasks: list[VirtualTask] = []
+        for segment in range(segments):
+            start = segment * 256
+            count = min(256, width - start)
+            source_ref = _offset_inline_reference(
+                source.name,
+                tensors,
+                element_offset=start,
+                alignment=16,
+                location=operator.name,
+            )
+            role = (
+                "single"
+                if segments == 1
+                else "reduce0_final"
+                if segment + 1 == segments
+                else "reduce0_partial"
+            )
+            task = VirtualTask(
+                name=(
+                    operator.name
+                    if segments == 1
+                    else f"{operator.name}_segment_{segment}"
+                ),
+                engine="complex",
+                opcode="ARGMAX",
+                reads=(source.name,),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {"src0": source_ref, "dst": destination.name},
+                    "complex": {
+                        "rows": rows,
+                        "length": count,
+                        "valid_length": count,
+                        "slice_role": role,
+                    },
+                },
+                extra_after=(tasks[-1].name,) if tasks else (),
+                high_level_node=operator.name,
+                read_spans=((
+                    source.name,
+                    element_byte_offset(start, source.dtype),
+                    logical_tensor_bytes((count,), source.dtype),
+                ),),
+                write_spans=((
+                    destination.name,
+                    0,
+                    logical_tensor_bytes((rows,), destination.dtype),
+                ),),
+            )
+            tasks.append(task)
+        return tasks
+
     if kind in ("reducesum", "reducemax", "reducesumsquare"):
         source = sources[0]
         rows, width = vector_dimensions(source.shape)
@@ -7625,7 +7718,7 @@ def expand_inline_complex_task(
                     alignment=16,
                     location=f"task {task.name}.aux0",
                 )
-            if task.opcode in ("STAT", "FP32_SUM") and "dst" in common:
+            if task.opcode in ("STAT", "FP32_SUM", "ARGMAX") and "dst" in common:
                 chunk_common["dst"] = _offset_inline_reference(
                     common["dst"],
                     tensors,
@@ -7680,7 +7773,7 @@ def expand_inline_complex_task(
                     (row_count, feature_count), source_dtype
                 ),
             )
-            if task.opcode in ("STAT", "FP32_SUM"):
+            if task.opcode in ("STAT", "FP32_SUM", "ARGMAX"):
                 write_span = (
                     destination_name,
                     base_write_offset +

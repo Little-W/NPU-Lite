@@ -74,14 +74,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 41, 1, 0, 0, "none", "none", "none"
+                    0, 1, 42, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..41"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..42"):
             npu_assembler.encode_command128(
-                0, 1, 42, 1, 0, 0, "none", "none", "none"
+                0, 1, 43, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -880,6 +880,45 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "does not support packed INT4"
         ):
+            npu_assembler.compile_document(document)
+
+    def test_argmax_encodes_integer_reduction_slice(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "logits": {"addr": 0x2000, "space": "l1", "dtype": "int8"},
+                "token": {"addr": 0x3000, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "vocab_argmax",
+                    "engine": "complex",
+                    "opcode": "ARGMAX",
+                    "fields": {
+                        "common": {"src0": "logits", "dst": "token"},
+                        "complex": {
+                            "rows": 1,
+                            "length": 256,
+                            "slice_role": "reduce0_final",
+                        },
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x8D)
+        self.assertEqual((high >> 58) & 0x3F, 42)
+        self.assertEqual((high >> 16) & 0x3, 1)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x300)
+        self.assertEqual((operation.payload >> 14) & 0x7, 2)
+
+        document["operations"][0]["fields"]["common"]["src1"] = "logits"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "exactly src0 and dst"):
             npu_assembler.compile_document(document)
 
     def test_norm_layout_and_size_limits_are_checked(self) -> None:

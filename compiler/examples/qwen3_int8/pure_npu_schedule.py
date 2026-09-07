@@ -324,6 +324,8 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
             outputs=("next_token",),
             parameters={
                 "length": columns,
+                "instruction_slice_length": 256,
+                "instruction_count": (columns + 255) // 256,
                 "index_base": chunk * VOCAB_CHUNK,
                 "opcode": "COMPLEX_ARGMAX",
                 "slice_role": "final" if chunk + 1 == vocab_chunks else "partial",
@@ -368,12 +370,11 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                 "COMPLEX_ROPE", "COMPLEX_SOFTMAX", "COMPLEX_ACT",
                 "COMPLEX_ADD_RESCALE", "COMPLEX_MUL_RESCALE",
                 "COMPLEX_FP32_MAC", "COMPLEX_FP32_REQUANTIZE",
-                "DMA_GATHER_ND",
+                "COMPLEX_ARGMAX", "DMA_GATHER_ND",
             ],
             "to_implement": [
                 "PROGRAM_EXEC",
                 "GROUPED_LINEAR sequencer",
-                "COMPLEX_ARGMAX",
                 "Matrix compact-A input mode",
                 "KV matrix-panel-ready layout",
             ],
