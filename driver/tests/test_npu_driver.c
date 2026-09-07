@@ -25,6 +25,7 @@ typedef struct {
     uint32_t fixed_burst_count;
     int fixed_burst_result;
     uint32_t query_count;
+    uint32_t mmio_read_count;
     uint32_t ack_busy_remaining;
     uint64_t ack_result;
     uint32_t cache_clean_count;
@@ -44,6 +45,7 @@ static int fake_read64(void *context, uint32_t offset, uint64_t *value)
         return -1;
     }
     *value = fake->registers[offset / 8u];
+    fake->mmio_read_count++;
     return 0;
 }
 
@@ -946,6 +948,7 @@ static int test_driver(void)
     npu_drv_program_status_t program_status;
     uint64_t raw;
     uint64_t irq_status;
+    uint32_t mmio_reads_before;
 
     fake_platform_reset(&fake);
     operations = fake_operations(&fake);
@@ -1059,8 +1062,10 @@ static int test_driver(void)
               &driver, 1u, &program_status) == NPU_DRV_EDEVICE);
     fake.registers[NPU_DRV_REG_PROGRAM_STATUS / 8u] =
         NPU_DRV_PROGRAM_STATUS_BUSY;
+    mmio_reads_before = fake.mmio_read_count;
     CHECK(npu_drv_program_wait(
               &driver, 2u, &program_status) == NPU_DRV_ETIMEOUT);
+    CHECK(fake.mmio_read_count - mmio_reads_before == 2u);
     CHECK(npu_drv_program_clear(&driver) == NPU_DRV_OK);
     CHECK(fake.registers[NPU_DRV_REG_PROGRAM_CONTROL / 8u] ==
           NPU_DRV_PROGRAM_CLEAR);

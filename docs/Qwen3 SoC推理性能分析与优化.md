@@ -289,3 +289,5 @@ NOP 同时驻留 scheduler，观测到 4/4 条提交、4/4 条完成、任务表
 非零命令数、40-bit 物理地址和整个命令映像的末地址，依次配置程序地址、命令数并
 写 doorbell；wait 返回 sticky 完成状态、首错码以及 submitted/completed 计数。
 因此编译器生成代码不需要了解 LSC 寄存器位域，也不需要再逐任务 QUERY/ACK。
+等待循环每次只读取 `PROGRAM_STATUS`；submitted/completed 计数器仅在完成后读取，
+避免长程序轮询期间把 CPU 和 AXI 控制访问放大为三倍。

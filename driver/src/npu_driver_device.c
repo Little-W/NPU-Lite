@@ -363,13 +363,26 @@ int npu_drv_program_wait(npu_driver_t *driver,
         status == (npu_drv_program_status_t *)0 || poll_limit == 0u) {
         return NPU_DRV_EINVAL;
     }
+    status->submitted_count = 0u;
+    status->completed_count = 0u;
     for (poll = 0u; poll < poll_limit; poll++) {
-        int result = npu_drv_program_status(driver, status);
+        uint64_t raw;
+        int result = npu_drv_reg_read(
+            driver, NPU_DRV_REG_PROGRAM_STATUS, &raw);
 
         if (result != NPU_DRV_OK) {
             return result;
         }
-        if (status->done != 0u) {
+        status->raw = raw;
+        status->busy = (uint8_t)(raw & 1u);
+        status->done = (uint8_t)((raw >> 1u) & 1u);
+        status->error = (uint8_t)((raw >> 2u) & 1u);
+        status->error_status = (uint8_t)((raw >> 8u) & 0xffu);
+        if ((raw & NPU_DRV_PROGRAM_STATUS_DONE) != 0u) {
+            result = npu_drv_program_status(driver, status);
+            if (result != NPU_DRV_OK) {
+                return result;
+            }
             if (driver->ops.read_barrier != (void *)0) {
                 driver->ops.read_barrier(driver->ops.context);
             }
