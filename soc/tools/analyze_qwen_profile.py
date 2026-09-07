@@ -188,7 +188,9 @@ def main() -> int:
         "npu_axi_read_bytes", "npu_axi_write_bytes",
         "cpu_ddr_read_bytes", "cpu_ddr_write_bytes", "pe_issues",
         "panel_stalls", "matrix_l1_stalls", "complex_l1_stalls",
-        "dma_l1_stalls", "cpu_instructions",
+        "dma_l1_stalls", "cpu_instructions", "soc_dma_copy_bytes",
+        "soc_dma_fill_bytes", "cpu_copy_bytes", "cpu_fill_bytes",
+        "dma_large_fallbacks",
     )
     print("\ncounter total per_layer")
     for key in counter_keys:

@@ -30,6 +30,7 @@ LIBS := -lm -lgcc
 
 SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
+	$(PROJECT_ROOT)/soc/sw/bsp/lib/soc_dma.c \
 	$(PROJECT_ROOT)/soc/sw/platform/npu_soc_platform.c \
 	$(PROJECT_ROOT)/soc/sw/apps/qwen3_chat/qwen3_chat.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_command.c \
@@ -58,6 +59,9 @@ $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/apps/qwen3_chat/%.c | $(BUILD_DIR) chec
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/platform/%.c | $(BUILD_DIR) check-toolchain
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/bsp/lib/%.c | $(BUILD_DIR) check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/driver/src/%.c | $(BUILD_DIR) check-toolchain

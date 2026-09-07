@@ -14,6 +14,12 @@ Direct B Panel order. The bare-metal runtime copies each weight window as one
 contiguous range. Legacy Scalar-tile packages remain readable through the
 slower element-wise conversion path.
 
+Memory copies and fills of at least 256 bytes are issued through the SoC
+general DMA M3 AXI master when both endpoints are in DTCM or simulated DDR.
+Short metadata operations stay on the CPU. The firmware reports the exact
+DMA/CPU byte split and the number of large requests that had to fall back to
+the CPU; a valid performance run should keep `dma_large_fallbacks=0`.
+
 The command streams, RoPE coefficients, reduction slices and template
 parameters reside in the deployment package. Matrix INT32 group results are
 combined by a four-input Complex FP32MAC template with feature and row scale
@@ -72,7 +78,8 @@ python3 soc/tools/analyze_qwen_package.py \
 
 The profile reports CPU retired instructions, DMA/Matrix/Complex active
 cycles, NPU session and control-gap cycles, AXI traffic, PE issues, and L1
-stalls. `QWEN_CHAT_PROFILE_ROWS` defaults to 1; override it while building a
+stalls. It also reports SoC DMA copy/fill bytes and residual CPU small-copy
+bytes. `QWEN_CHAT_PROFILE_ROWS` defaults to 1; override it while building a
 separate profile image to measure multi-token Prefill.
 
 The same complete RV64 SoC can be compiled with VCS Fine-Grained Parallelism

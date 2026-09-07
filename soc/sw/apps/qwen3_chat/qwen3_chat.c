@@ -1,6 +1,7 @@
 #include "npu_soc.h"
 #include "npu_soc_platform.h"
 #include "npu_tvm_runtime.h"
+#include "soc_dma.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -17,6 +18,12 @@
 #define RAW_OUTPUT_BASE UINT64_C(0x0000001040101000)
 #define WORK_BASE UINT64_C(0x0000001040200000)
 #define KV_BASE UINT64_C(0x0000001041000000)
+
+#define SOC_DTCM_BASE UINT64_C(0x0000000080100000)
+#define SOC_DTCM_LIMIT UINT64_C(0x0000000080110000)
+#define SOC_DDR_BASE UINT64_C(0x0000001000000000)
+#define SOC_DDR_LIMIT UINT64_C(0x0000001080000000)
+#define SOC_DMA_MEMORY_MIN_BYTES 256u
 
 #define UART0_BASE_ADDR UINT64_C(0x84004000)
 #define UART_THR_OFFSET 0u
@@ -131,6 +138,12 @@ static int32_t activation_scale_records[PREFILL_ROWS][4];
 static float attention_scores[MAX_CONTEXT_TOKENS];
 static uint32_t model_position;
 static int baremetal_errno;
+static uint32_t dma_memory_enabled;
+static uint64_t soc_dma_copy_bytes;
+static uint64_t soc_dma_fill_bytes;
+static uint64_t cpu_copy_bytes;
+static uint64_t cpu_fill_bytes;
+static uint64_t dma_large_fallbacks;
 
 #ifdef QWEN_CHAT_PROFILE_LAYERS
 typedef struct {
@@ -156,11 +169,28 @@ int *__errno(void)
     return &baremetal_errno;
 }
 
+static int dma_memory_range_valid(const void *address, size_t bytes)
+{
+    const uint64_t first = (uint64_t)(uintptr_t)address;
+    uint64_t last;
+
+    if (bytes == 0u) {
+        return 1;
+    }
+    if ((uint64_t)(bytes - 1u) > UINT64_MAX - first) {
+        return 0;
+    }
+    last = first + (uint64_t)(bytes - 1u);
+    return (first >= SOC_DTCM_BASE && last < SOC_DTCM_LIMIT) ||
+           (first >= SOC_DDR_BASE && last < SOC_DDR_LIMIT);
+}
+
 void *memset(void *destination, int value, size_t bytes)
 {
     uint8_t *out = (uint8_t *)destination;
     const uint8_t byte = (uint8_t)value;
     const uint64_t word = UINT64_C(0x0101010101010101) * byte;
+    const size_t total_bytes = bytes;
 
     /* Matrix templates overwrite every live input, weight, packed-A,
      * packed-C and output byte.  Avoid clearing the complete 0.5-MiB arena
@@ -168,6 +198,17 @@ void *memset(void *destination, int value, size_t bytes)
     if ((uintptr_t)destination == (uintptr_t)NPU_ARENA_BASE &&
         value == 0 && bytes > 4096u) {
         return destination;
+    }
+
+    if (dma_memory_enabled != 0u &&
+        bytes >= SOC_DMA_MEMORY_MIN_BYTES && bytes <= UINT32_MAX &&
+        dma_memory_range_valid(destination, bytes)) {
+        if (soc_dma_fill((uint64_t)(uintptr_t)destination, byte,
+                         (uint32_t)bytes, npu_platform.poll_limit) == 0) {
+            soc_dma_fill_bytes += bytes;
+            return destination;
+        }
+        ++dma_large_fallbacks;
     }
 
     while (bytes != 0u && ((uintptr_t)out & 7u) != 0u) {
@@ -182,6 +223,7 @@ void *memset(void *destination, int value, size_t bytes)
     while (bytes-- != 0u) {
         *out++ = byte;
     }
+    cpu_fill_bytes += total_bytes;
     return destination;
 }
 
@@ -189,9 +231,23 @@ void *memcpy(void *destination, const void *source, size_t bytes)
 {
     uint8_t *out = (uint8_t *)destination;
     const uint8_t *in = (const uint8_t *)source;
+    const size_t total_bytes = bytes;
 
     if (destination == source) {
         return destination;
+    }
+
+    if (dma_memory_enabled != 0u &&
+        bytes >= SOC_DMA_MEMORY_MIN_BYTES && bytes <= UINT32_MAX &&
+        dma_memory_range_valid(destination, bytes) &&
+        dma_memory_range_valid(source, bytes)) {
+        if (soc_dma_copy((uint64_t)(uintptr_t)source,
+                         (uint64_t)(uintptr_t)destination,
+                         (uint32_t)bytes, npu_platform.poll_limit) == 0) {
+            soc_dma_copy_bytes += bytes;
+            return destination;
+        }
+        ++dma_large_fallbacks;
     }
 
     if ((((uintptr_t)out | (uintptr_t)in) & 7u) == 0u) {
@@ -205,6 +261,7 @@ void *memcpy(void *destination, const void *source, size_t bytes)
     while (bytes-- != 0u) {
         *out++ = *in++;
     }
+    cpu_copy_bytes += total_bytes;
     return destination;
 }
 
@@ -1433,7 +1490,12 @@ static void feed_forward(uint32_t layer, uint32_t rows)
 #ifdef QWEN_CHAT_PROFILE_LAYERS
 static void emit_layer_profile(uint32_t layer, uint32_t rows, uint64_t total,
                                uint64_t input_norm, uint64_t residual1,
-                               uint64_t post_norm, uint64_t residual2)
+                               uint64_t post_norm, uint64_t residual2,
+                               uint64_t layer_dma_copy_bytes,
+                               uint64_t layer_dma_fill_bytes,
+                               uint64_t layer_cpu_copy_bytes,
+                               uint64_t layer_cpu_fill_bytes,
+                               uint64_t layer_dma_fallbacks)
 {
     uart_puts("SOC_QWEN_LAYER_PROFILE:layer=");
     uart_u64(layer);
@@ -1473,9 +1535,34 @@ static void emit_layer_profile(uint32_t layer, uint32_t rows, uint64_t total,
     uart_u64(layer_profile.down_projection);
     uart_puts(" residual2=");
     uart_u64(residual2);
+    uart_puts(" soc_dma_copy_bytes=");
+    uart_u64(layer_dma_copy_bytes);
+    uart_puts(" soc_dma_fill_bytes=");
+    uart_u64(layer_dma_fill_bytes);
+    uart_puts(" cpu_copy_bytes=");
+    uart_u64(layer_cpu_copy_bytes);
+    uart_puts(" cpu_fill_bytes=");
+    uart_u64(layer_cpu_fill_bytes);
+    uart_puts(" dma_large_fallbacks=");
+    uart_u64(layer_dma_fallbacks);
     uart_putc('\n');
 }
 #endif
+
+static void report_memory_profile(void)
+{
+    uart_puts("SOC_QWEN_MEMORY_PROFILE:soc_dma_copy_bytes=");
+    uart_u64(soc_dma_copy_bytes);
+    uart_puts(" soc_dma_fill_bytes=");
+    uart_u64(soc_dma_fill_bytes);
+    uart_puts(" cpu_copy_bytes=");
+    uart_u64(cpu_copy_bytes);
+    uart_puts(" cpu_fill_bytes=");
+    uart_u64(cpu_fill_bytes);
+    uart_puts(" dma_large_fallbacks=");
+    uart_u64(dma_large_fallbacks);
+    uart_putc('\n');
+}
 
 static void transformer_layers(uint32_t rows, uint32_t layer_limit)
 {
@@ -1494,7 +1581,17 @@ static void transformer_layers(uint32_t rows, uint32_t layer_limit)
         uint64_t residual1;
         uint64_t post_norm;
         uint64_t residual2;
+        uint64_t layer_dma_copy_start;
+        uint64_t layer_dma_fill_start;
+        uint64_t layer_cpu_copy_start;
+        uint64_t layer_cpu_fill_start;
+        uint64_t layer_dma_fallback_start;
         memset(&layer_profile, 0, sizeof(layer_profile));
+        layer_dma_copy_start = soc_dma_copy_bytes;
+        layer_dma_fill_start = soc_dma_fill_bytes;
+        layer_cpu_copy_start = cpu_copy_bytes;
+        layer_cpu_fill_start = cpu_fill_bytes;
+        layer_dma_fallback_start = dma_large_fallbacks;
         layer_start = read_cycle();
         stage_start = layer_start;
 #endif
@@ -1527,7 +1624,12 @@ static void transformer_layers(uint32_t rows, uint32_t layer_limit)
             layer_profile.gate_projection - layer_profile.up_projection -
             layer_profile.swiglu - layer_profile.down_projection;
         emit_layer_profile(layer, rows, read_cycle() - layer_start,
-                           input_norm, residual1, post_norm, residual2);
+                           input_norm, residual1, post_norm, residual2,
+                           soc_dma_copy_bytes - layer_dma_copy_start,
+                           soc_dma_fill_bytes - layer_dma_fill_start,
+                           cpu_copy_bytes - layer_cpu_copy_start,
+                           cpu_fill_bytes - layer_cpu_fill_start,
+                           dma_large_fallbacks - layer_dma_fallback_start);
 #endif
     }
 }
@@ -1640,6 +1742,7 @@ static void run_template_smoke(void)
     if (raw_output_hash(384u) != UINT32_C(0xc2e89e2b)) {
         fail(200u);
     }
+    report_memory_profile();
     uart_puts("SOC_QWEN_CHAT_TEMPLATE_SMOKE_PASS\n");
     uart_puts("SOC_QWEN_CHAT_PASS\n");
     for (;;) {
@@ -1688,6 +1791,7 @@ int main(void)
         current_tokens[index] = prompt_tokens[index];
     }
     npu_soc_platform_init(&npu_platform, &npu_driver, UINT32_C(100000000));
+    dma_memory_enabled = 1u;
     if (npu_soc_tvm_runtime_register(
             &npu_platform, &npu_driver,
             (void *)(uintptr_t)NPU_ARENA_BASE,
@@ -1709,6 +1813,7 @@ int main(void)
     current_rows = QWEN_CHAT_PROFILE_ROWS;
     embedding(current_tokens, current_rows);
     transformer_layers(current_rows, QWEN_CHAT_PROFILE_LAYER_LIMIT);
+    report_memory_profile();
     uart_puts("SOC_QWEN_CHAT_PROFILE_PASS\n");
     uart_puts("SOC_QWEN_CHAT_PASS\n");
     for (;;) {
@@ -1734,6 +1839,7 @@ int main(void)
     cycle_end = read_cycle();
     uart_putc('\n');
     report_performance(cycle_end - cycle_start, generated_tokens);
+    report_memory_profile();
     npu_soc_tvm_runtime_unregister(&npu_platform);
     uart_puts("SOC_QWEN_CHAT_PASS\n");
     for (;;) {

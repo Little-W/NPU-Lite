@@ -191,3 +191,35 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 常量 B 的补零和重排已完全移到模型编译或部署包导出阶段。目标 Runtime 直接搬运 K-group-major、N-tile-major 的连续权重区间，不再动态扫描或重排权重。该变化不减少每 token 必须读取的模型权重字节，但减少 A 的 L1/DDR 流量、CPU 准备和 L1 工作集：同一 Qwen shape 集合下，INT8 列块容量由 M=1 的 288 提高到 320、M=32 的 256 提高到 288、M=64 的 192 提高到 240。更大的列块减少模板数量、任务完成事件和固定启动开销，为后续整层 `GROUPED_LINEAR` 微序列器提供更大的连续工作粒度。
 
 紧凑布局不会改变 16 个物理 PE 的 `16/4/1 MAC/PE/cycle` 算术峰值。其性能验收重点是：Direct 算术逐元素一致、无面板等待时 PE 稳态发射率为 100%、A/B backpressure 下无数据丢失，以及所有 K 分段的 A/B 命令地址保持 64 byte 对齐。INT4 尾 M tile 的组宽可能不是 64 byte 的整数倍，编译器因此根据尾块 M 调整 K 分段边界；例如 M=33、K=600 从 496+104 改为 384+216，保证第二段所有 A tile 地址合法。
+
+### 9.2 裸机 Qwen 大块内存操作转交 SoC DMA
+
+兼容 Qwen 裸机程序原先自带逐字节/逐 64-bit 的 `memcpy` 和 `memset`，因此 Direct
+权重窗口、FP32 结果缓冲、Complex 常量区和 KV 搬运即使不需要 CPU 计算，也仍由
+RV64 执行循环。现在对不小于 256 byte 且完整位于 DTCM 或 DDR 可达区间的请求，
+统一调用 SoC 通用 DMA 的 M3 AXI 主口；短结构体、命令数组和参数记录保留 CPU
+处理，以免 APB doorbell 与轮询开销超过实际复制开销。地址范围在发起 DMA 前进行
+溢出和窗口检查，DMA 错误时保留 CPU 回退并计数。
+
+真实 823,384,832-byte Qwen INT4/INT8 包的模板级完整 SoC 验证通过 RMSNorm、INT4
+Matrix 和 FP32MAC，结果如下：
+
+| 项目 | 实测值 |
+| --- | ---: |
+| SoC 周期 | 2,686,574 |
+| NPU 接受命令 | 69 |
+| NPU DMA / Matrix / Complex 完成 | 13 / 24 / 10 |
+| M3 通用 DMA copy byte | 19,968 |
+| M3 通用 DMA fill byte | 9,184 |
+| CPU 小块 copy / fill byte | 4,032 / 9,544 |
+| 大块 DMA 回退次数 | 0 |
+
+该测试输出 `SOC_QWEN_CHAT_TEMPLATE_SMOKE_PASS`，并保持既有 raw Matrix 结果哈希
+一致。由于历史模板 smoke 使用的部署包和命令数不同，不能把两个周期值的差直接
+作为严格加速比。逐层 profile 现在把 `soc_dma_copy_bytes`、`soc_dma_fill_bytes`、
+`cpu_copy_bytes`、`cpu_fill_bytes` 和 `dma_large_fallbacks` 一并交给分析脚本，后续
+可以直接核对“CPU 不执行大块搬运”门禁。
+
+这个改动仍属于兼容 Runtime 的过渡优化。它消除了 RV64 搬运循环，却没有消除
+DDR staging 本身，也没有减少每 K group 的 Runtime 启停；P1 的静态程序和
+Matrix→FP32MAC L1 直连仍是把单 token 收敛到 50M cycle 的必要条件。
