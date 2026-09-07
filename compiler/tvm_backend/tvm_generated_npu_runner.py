@@ -246,8 +246,12 @@ def build_generated_npu_source(
             f"    if (inputs[{index}u] == NULL) {{\n"
             "        return NPU_DRV_EINVAL;\n"
             "    }\n"
-            f"    (void)memcpy({_pointer(offsets, selector, offset)}, "
-            f"inputs[{index}u], {byte_count}u);"
+            f"    result = {prefix}_copy_memory(\n"
+            f"        platform, {_pointer(offsets, selector, offset)},\n"
+            f"        inputs[{index}u], {byte_count}u);\n"
+            "    if (result != NPU_DRV_OK) {\n"
+            "        return result;\n"
+            "    }"
         )
     output_validation = "\n".join(
         f"    if (outputs[{index}u] == NULL) {{\n"
@@ -272,8 +276,12 @@ def build_generated_npu_source(
             )
         output_rows.append(
             sync
-            + f"    (void)memcpy(outputs[{index}u], "
-            f"{_pointer(offsets, selector, offset)}, {byte_count}u);"
+            + f"    result = {prefix}_copy_memory(\n"
+            f"        platform, outputs[{index}u],\n"
+            f"        {_pointer(offsets, selector, offset)}, {byte_count}u);\n"
+            "    if (result != NPU_DRV_OK) {\n"
+            "        goto cleanup;\n"
+            "    }"
         )
     address_bases = ", ".join(
         "UINT64_C(0)" if selector == 0
@@ -287,8 +295,12 @@ def build_generated_npu_source(
         weight_selector = int(result.runtime["constant_base_select"])
         weight_offset = int(result.runtime["constant_region_offset"])
         weight_copy = (
-            f"    (void)memcpy({_pointer(offsets, weight_selector, weight_offset)},\n"
-            f"        {package_symbol}_weights, {weight_bytes}u);"
+            f"    result = {prefix}_copy_memory(\n"
+            f"        platform, {_pointer(offsets, weight_selector, weight_offset)},\n"
+            f"        {package_symbol}_weights, {weight_bytes}u);\n"
+            "    if (result != NPU_DRV_OK) {\n"
+            "        return result;\n"
+            "    }"
         )
     direct_prepare = _direct_prepare_rows(panels, offsets)
     direct_restore = _direct_restore_rows(panels, offsets)
@@ -302,11 +314,37 @@ def build_generated_npu_source(
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
-
 static const uint16_t {prefix}_command_ids[{max(1, len(command_ids))}u] = {{
     {ids_source if ids_source else '0u'}
 }};
+
+static int {prefix}_copy_memory(
+    const npu_generated_model_platform_t *platform,
+    void *destination,
+    const void *source,
+    size_t bytes)
+{{
+    if (platform->copy_memory == NULL ||
+        platform->copy_memory(
+            platform->memory_context, destination, source, bytes) != 0) {{
+        return NPU_DRV_EIO;
+    }}
+    return NPU_DRV_OK;
+}}
+
+static int {prefix}_fill_memory(
+    const npu_generated_model_platform_t *platform,
+    void *destination,
+    uint8_t value,
+    size_t bytes)
+{{
+    if (platform->fill_memory == NULL ||
+        platform->fill_memory(
+            platform->memory_context, destination, value, bytes) != 0) {{
+        return NPU_DRV_EIO;
+    }}
+    return NPU_DRV_OK;
+}}
 
 static int {prefix}_clear_addresses(npu_driver_t *driver)
 {{
@@ -438,6 +476,7 @@ int32_t {entry_symbol}(
     (void)next_command;
 
     if (platform == NULL || platform->driver == NULL ||
+        platform->copy_memory == NULL || platform->fill_memory == NULL ||
         arena_cpu == NULL || arena_bytes < {arena_bytes}u ||
         inputs == NULL || outputs == NULL ||
         input_count != {len(inputs)}u || output_count != {len(outputs)}u ||
@@ -455,7 +494,11 @@ int32_t {entry_symbol}(
         return NPU_DRV_EINVAL;
     }}
 {output_validation}
-    (void)memset(arena_cpu, 0, {arena_bytes}u);
+    result = {prefix}_fill_memory(
+        platform, arena_cpu, UINT8_C(0), {arena_bytes}u);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
 {weight_copy}
 {input_source}
 {direct_prepare}

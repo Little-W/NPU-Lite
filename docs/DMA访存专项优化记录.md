@@ -168,3 +168,11 @@ PLIC 源也同步收敛：源 11 对应通用 DMA，源 12 对应整个 NPU。NP
 `SOC_GENERAL_DMA_PASS` 和 `SOC_NPU_SMOKE_PASS`。Alkaid 顶层和 NPU 集成顶层
 Verilator lint 无错误，驱动测试通过。尚未把 TVM 的 copy step 全部改写为该 DMA，
 也未取得新增逻辑后的 Vivado 面积和 100 MHz 时序数据。
+## 13. 编译器生成模型的 DMA 搬运接口
+
+生成式静态 AOT 路径通过 `npu_generated_model_platform_t` 的
+`copy_memory` 和 `fill_memory` 回调描述内存搬运与初始化。模型专属 NPU
+入口中的权重、输入、输出 staging，arena 清零，以及整模型调度中的 copy
+step 均不再内联 CPU `memcpy`/`memset`。CModel 的回调执行等价主机内存操作并
+统计调用次数；RV64 SoC 平台随后把回调绑定到通用 DMA，从而使编译器生成代码与
+具体 APB/AXI 地址解耦。

@@ -147,6 +147,57 @@ class TvmStaticAotTests(unittest.TestCase):
         self.assertNotIn("DLTensor", source)
         self.assertNotIn("npu_tvm_runtime", source)
 
+    def test_generated_copy_step_uses_platform_memory_operation(self) -> None:
+        document = {
+            "format_version": 1,
+            "model_name": "generated_copy",
+            "entry_symbol": "generated_copy_run",
+            "tensors": [
+                {
+                    "id": "input",
+                    "shape": [16],
+                    "dtype": "int8",
+                    "storage": "input",
+                    "index": 0,
+                },
+                {
+                    "id": "staged",
+                    "shape": [16],
+                    "dtype": "int8",
+                    "storage": "workspace",
+                },
+                {
+                    "id": "output",
+                    "shape": [16],
+                    "dtype": "int8",
+                    "storage": "output",
+                    "index": 0,
+                },
+            ],
+            "steps": [
+                {
+                    "kind": "copy",
+                    "inputs": ["input"],
+                    "outputs": ["staged"],
+                },
+                {
+                    "kind": "npu",
+                    "symbol": "legacy_segment",
+                    "generated_symbol": "generated_segment",
+                    "npu_workspace_bytes": 256,
+                    "inputs": ["staged"],
+                    "outputs": ["output"],
+                },
+            ],
+        }
+        plan = tvm_static_aot_compiler.validate_static_plan(document)
+        source = tvm_static_aot_compiler.build_generated_static_aot_source(
+            "generated_copy", plan
+        ).decode("ascii")
+        self.assertIn("platform->copy_memory(", source)
+        self.assertIn("platform->memory_context", source)
+        self.assertNotIn("memcpy", source)
+
     def test_int4_plan_uses_byte_aligned_rows(self) -> None:
         document = {
             "format_version": 1,

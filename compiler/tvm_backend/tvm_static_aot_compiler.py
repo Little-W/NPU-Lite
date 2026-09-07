@@ -948,11 +948,14 @@ extern int32_t {symbol}(
             source = tensor_lookup[step.inputs[0]]
             destination = tensor_lookup[step.outputs[0]]
             execution_rows.append(
-                "    (void)memcpy("
+                "    if (platform->copy_memory(\n"
+                "            platform->memory_context, "
                 + _tensor_pointer_expression(stem, destination)
                 + ", "
                 + _tensor_pointer_expression(stem, source)
-                + f", {source.byte_count}u);"
+                + f", {source.byte_count}u) != 0) {{\n"
+                "        return NPU_STATIC_AOT_MEMORY_FAILURE;\n"
+                "    }"
             )
             continue
         if step.kind == "cpu":
@@ -1007,7 +1010,6 @@ extern int32_t {symbol}(
 
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 enum {{
     NPU_STATIC_AOT_OK = 0,
@@ -1015,7 +1017,8 @@ enum {{
     NPU_STATIC_AOT_INVALID_TENSOR = -2,
     NPU_STATIC_AOT_WORKSPACE_TOO_SMALL = -3,
     NPU_STATIC_AOT_WORKSPACE_ALIGNMENT_ERROR = -4,
-    NPU_STATIC_AOT_NPU_FAILURE = -5
+    NPU_STATIC_AOT_NPU_FAILURE = -5,
+    NPU_STATIC_AOT_MEMORY_FAILURE = -6
 }};
 
 {chr(10).join(declarations)}
@@ -1034,6 +1037,7 @@ int32_t {plan.entry_symbol}_generated(
     uint8_t *workspace_bytes_base = (uint8_t *)workspace;
 
     if (platform == NULL || platform->driver == NULL ||
+        platform->copy_memory == NULL ||
         inputs == NULL || outputs == NULL ||
         input_count != {len(plan.inputs)}u ||
         output_count != {len(plan.outputs)}u) {{

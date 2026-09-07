@@ -15,6 +15,40 @@ static _Alignas(256) uint8_t test_system_memory[TEST_SYSTEM_MEMORY_BYTES];
 static npu_example_cmodel_backend_t test_backend;
 static npu_driver_t test_driver;
 static uint8_t test_initialized;
+static uint64_t test_copy_operations;
+static uint64_t test_copy_bytes;
+static uint64_t test_fill_operations;
+static uint64_t test_fill_bytes;
+
+static int test_copy_memory(void *context,
+                            void *destination,
+                            const void *source,
+                            size_t bytes)
+{
+    (void)context;
+    if (destination == (void *)0 || source == (const void *)0) {
+        return -1;
+    }
+    (void)memmove(destination, source, bytes);
+    test_copy_operations++;
+    test_copy_bytes += bytes;
+    return 0;
+}
+
+static int test_fill_memory(void *context,
+                            void *destination,
+                            uint8_t value,
+                            size_t bytes)
+{
+    (void)context;
+    if (destination == (void *)0) {
+        return -1;
+    }
+    (void)memset(destination, (int)value, bytes);
+    test_fill_operations++;
+    test_fill_bytes += bytes;
+    return 0;
+}
 
 static int test_wait_interrupt(void *context, uint16_t command_id)
 {
@@ -37,6 +71,10 @@ int tvm_npu_test_platform_init(void)
     }
     (void)memset(test_l1, 0, sizeof(test_l1));
     (void)memset(test_system_memory, 0, sizeof(test_system_memory));
+    test_copy_operations = 0u;
+    test_copy_bytes = 0u;
+    test_fill_operations = 0u;
+    test_fill_bytes = 0u;
     if (npu_example_cmodel_backend_init(
             &test_backend,
             test_l1,
@@ -73,6 +111,9 @@ int tvm_npu_test_generated_platform(
     platform->workspace_physical_address = UINT64_C(0);
     platform->interrupt_context = &test_driver;
     platform->wait_for_interrupt = test_wait_interrupt;
+    platform->memory_context = (void *)0;
+    platform->copy_memory = test_copy_memory;
+    platform->fill_memory = test_fill_memory;
     platform->task_poll_limit = UINT32_C(1000000);
     platform->fence_max_cycles = UINT32_C(1000000);
     platform->wait_mode = NPU_GENERATED_WAIT_POLL;
@@ -84,4 +125,24 @@ int tvm_npu_test_generated_platform(
 uint64_t tvm_npu_test_submitted_bursts(void)
 {
     return test_backend.submitted_bursts;
+}
+
+uint64_t tvm_npu_test_copy_operations(void)
+{
+    return test_copy_operations;
+}
+
+uint64_t tvm_npu_test_copy_bytes(void)
+{
+    return test_copy_bytes;
+}
+
+uint64_t tvm_npu_test_fill_operations(void)
+{
+    return test_fill_operations;
+}
+
+uint64_t tvm_npu_test_fill_bytes(void)
+{
+    return test_fill_bytes;
 }

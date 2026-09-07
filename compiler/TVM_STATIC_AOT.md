@@ -196,7 +196,7 @@ int32_t tvm_static_model_run(
 
 1. 生成入口把张量裸指针和共享 DMA arena 交给模型专属 NPU 序列；兼容入口把张量组成 `DLTensor` 后调用旧子图入口；
 2. CPU 步骤直接调用 TVM 生成的 C 函数，输入参数在前，输出参数在后；
-3. 若模型直接返回输入或常量，调度器使用 `memcpy` 写入调用方提供的输出区；
+3. 若模型直接返回输入或常量，生成入口通过平台的 `copy_memory` 回调搬运，裸机平台可直接映射到通用 DMA；
 4. 任一 NPU 步骤返回错误时，模型入口立即返回错误码。
 
 工作区中的 CPU 中间张量从 64 字节对齐地址开始，NPU arena 从 256 字节对齐地址开始。Softmax、RMSNorm 等 CPU 函数所需的内部临时数组也会成为工作区中的独立区域，并作为额外指针传给 TVM 生成的 C 函数。这样，大尺寸临时数组不会依赖 TVM 的目标端内存申请函数，也不会大量占用 CPU 栈。当前实现为各 CPU 中间张量和临时数组分配独立区域，便于检查生成结果；各 NPU 子图共享一块 arena。后续可根据张量最后一次使用的位置进一步复用 CPU 区域。
@@ -240,7 +240,7 @@ cc -std=c11 -O2 \
   -lm -o application.elf
 ```
 
-`platform_npu.c` 初始化 `npu_driver_t`，为 `npu_generated_model_platform_t` 填入工作区物理地址、等待上限和可选中断等待函数。模型 C 文件不保存 SoC 寄存器基址；MMIO 地址和 Cache 操作仍由驱动平台回调实现。若使用轮询模式，将 `wait_mode` 设为 `NPU_GENERATED_WAIT_POLL`；若使用中断模式，将其设为 `NPU_GENERATED_WAIT_INTERRUPT` 并提供 `wait_for_interrupt`。
+`platform_npu.c` 初始化 `npu_driver_t`，为 `npu_generated_model_platform_t` 填入工作区物理地址、等待上限、`copy_memory`、`fill_memory` 和可选中断等待函数。模型专属入口的权重/输入/输出搬运、arena 清零以及整模型 copy step 都通过这两个内存回调完成，生成代码不再直接执行大块 `memcpy`/`memset`。CModel 可用主机内存实现这两个回调来表达 DMA 完成；SoC 裸机平台应把它们映射到通用 DMA。模型 C 文件不保存 SoC 寄存器基址；MMIO 地址和 Cache 操作仍由驱动平台回调实现。若使用轮询模式，将 `wait_mode` 设为 `NPU_GENERATED_WAIT_POLL`；若使用中断模式，将其设为 `NPU_GENERATED_WAIT_INTERRUPT` 并提供 `wait_for_interrupt`。
 
 ## 7. 当前接受的 Relax 模型范围
 

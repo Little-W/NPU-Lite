@@ -11,6 +11,10 @@ int tvm_npu_test_generated_platform(
     void **workspace,
     size_t *workspace_bytes);
 uint64_t tvm_npu_test_submitted_bursts(void);
+uint64_t tvm_npu_test_copy_operations(void);
+uint64_t tvm_npu_test_copy_bytes(void);
+uint64_t tvm_npu_test_fill_operations(void);
+uint64_t tvm_npu_test_fill_bytes(void);
 
 static const int8_t test_input[6] = {
     7, -3, 2,
@@ -71,6 +75,14 @@ int main(void)
     }
     if (tvm_npu_test_submitted_bursts() == 0u) {
         (void)fprintf(stderr, "no NPU instruction burst was submitted\n");
+        tvm_npu_test_platform_shutdown();
+        return 1;
+    }
+    if (tvm_npu_test_copy_operations() < 3u ||
+        tvm_npu_test_copy_bytes() == 0u ||
+        tvm_npu_test_fill_operations() == 0u ||
+        tvm_npu_test_fill_bytes() == 0u) {
+        (void)fprintf(stderr, "generated memory callbacks were not used\n");
         tvm_npu_test_platform_shutdown();
         return 1;
     }
