@@ -95,7 +95,8 @@ PKG_SRCS := \
 
 CONTROL_CMD_FRONTEND_SRCS := \
 	control/frontend/npu_cmd_fifo_payload_ram.sv \
-	control/frontend/npu_cmd_frontend.sv
+	control/frontend/npu_cmd_frontend.sv \
+	control/frontend/npu_program_sequencer.sv
 CONTROL_SCHEDULER_SRCS := \
 	control/frontend/npu_inline_desc_decode.sv \
 	control/scheduler/npu_event_table_sync.sv \
@@ -156,6 +157,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 	-Wno-UNUSEDPARAM
 
 .PHONY: all lint ram-attribute-check fixture-generator-test control-test \
+	program-sequencer-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-result-store-test \
@@ -234,7 +236,7 @@ lint: ram-attribute-check
 fixture-generator-test:
 	python3 -m unittest discover -s tb/models -p 'test_*.py'
 
-control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
+control-test: program-sequencer-test scheduler-dispatch-prefetch-test scheduler-param-test \
 	scheduler-result-store-test \
 	scheduler-dual-matrix-test
 	mkdir -p $(GEN_DIR)/control_cmd_frontend
@@ -313,6 +315,16 @@ control-test: scheduler-dispatch-prefetch-test scheduler-param-test \
 		-f Vtb_inline_scheduler_smoke.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_inline_scheduler/Vtb_inline_scheduler_smoke
+
+program-sequencer-test:
+	mkdir -p $(BUILD_DIR)/control_program_sequencer
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		--top-module tb_program_sequencer \
+		--Mdir $(BUILD_DIR)/control_program_sequencer \
+		npu_rtl_pkg.sv \
+		control/frontend/npu_program_sequencer.sv \
+		control/tb/frontend/tb_program_sequencer.sv
+	$(BUILD_DIR)/control_program_sequencer/Vtb_program_sequencer
 
 scheduler-dispatch-prefetch-test:
 	mkdir -p $(GEN_DIR)/control_scheduler_dispatch_prefetch

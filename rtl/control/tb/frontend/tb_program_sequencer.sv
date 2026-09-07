@@ -1,0 +1,384 @@
+`timescale 1ns/1ps
+
+module tb_program_sequencer;
+  import npu_rtl_pkg::*;
+
+  localparam int unsigned PROGRAM_COMMANDS = 12;
+  localparam int unsigned WINDOW = 4;
+  localparam logic [47:0] PROGRAM_BASE = 48'h0000_0001_0000;
+
+  logic clk;
+  logic reset_n;
+  logic abort;
+  logic start;
+  logic clear;
+  logic [47:0] program_addr;
+  logic [31:0] command_count;
+  logic busy;
+  logic done;
+  logic error;
+  logic [7:0] error_status;
+  logic [31:0] submitted_count;
+  logic [31:0] completed_count;
+
+  logic mif_req_valid;
+  logic mif_req_ready;
+  logic mif_req_write;
+  logic [47:0] mif_req_addr;
+  logic [63:0] mif_req_wdata;
+  logic [7:0] mif_req_wstrb;
+  logic [7:0] mif_req_burst_len;
+  logic mif_rsp_valid;
+  logic mif_rsp_ready;
+  logic [63:0] mif_rsp_rdata;
+  logic [2:0] mif_rsp_status;
+
+  logic cmd_valid;
+  logic cmd_ready;
+  logic [63:0] cmd_data;
+  logic cmd_first;
+  logic cmd_last;
+  logic cmd_rsp_valid;
+  logic cmd_rsp_ready;
+  logic [63:0] cmd_rsp_data;
+
+  logic completion_valid;
+  logic completion_ready;
+  logic [11:0] completion_command_id;
+  logic [7:0] completion_status;
+  logic task_ack_valid;
+  logic [11:0] task_ack_command_id;
+  logic task_ack_ready;
+
+  logic [127:0] command_memory [0:PROGRAM_COMMANDS-1];
+  logic memory_pending_q;
+  logic memory_beat_q;
+  logic [3:0] memory_command_q;
+  logic [31:0] memory_request_count_q;
+  logic [3:0] memory_error_command;
+  logic memory_error_enable;
+
+  logic [63:0] captured_low_q;
+  logic response_pending_q;
+  logic [11:0] response_id_q;
+  logic [31:0] response_index_q;
+  logic [31:0] accepted_count_q;
+  logic [31:0] response_error_command;
+  logic response_error_enable;
+
+  logic [11:0] accepted_ids [0:31];
+  logic [5:0] accepted_write_q;
+  logic [5:0] completed_read_q;
+  logic release_completions;
+  logic completion_pending_q;
+  logic completion_error_enable;
+  logic [31:0] ack_count_q;
+  logic [31:0] max_outstanding_q;
+
+  always #5 clk = ~clk;
+
+  function automatic logic [127:0] make_nop(input logic [9:0] id);
+    logic [127:0] value;
+    begin
+      value = 128'd0;
+      value[127:122] = 6'd0;
+      value[121:112] = id;
+      value[111:104] = 8'hff;
+      value[103:96] = 8'hff;
+      value[95:88] = 8'hff;
+      return value;
+    end
+  endfunction
+
+  npu_program_sequencer #(
+    .MAX_OUTSTANDING(WINDOW),
+    .CMD_FIFO_DEPTH(8)
+  ) dut (
+    .clk_i(clk),
+    .reset_n(reset_n),
+    .abort_i(abort),
+    .start_i(start),
+    .clear_i(clear),
+    .program_addr_i(program_addr),
+    .command_count_i(command_count),
+    .busy_o(busy),
+    .done_o(done),
+    .error_o(error),
+    .error_status_o(error_status),
+    .submitted_count_o(submitted_count),
+    .completed_count_o(completed_count),
+    .mif_req_valid_o(mif_req_valid),
+    .mif_req_ready_i(mif_req_ready),
+    .mif_req_write_o(mif_req_write),
+    .mif_req_addr_o(mif_req_addr),
+    .mif_req_wdata_o(mif_req_wdata),
+    .mif_req_wstrb_o(mif_req_wstrb),
+    .mif_req_burst_len_o(mif_req_burst_len),
+    .mif_rsp_valid_i(mif_rsp_valid),
+    .mif_rsp_ready_o(mif_rsp_ready),
+    .mif_rsp_rdata_i(mif_rsp_rdata),
+    .mif_rsp_status_i(mif_rsp_status),
+    .cmd_valid_o(cmd_valid),
+    .cmd_ready_i(cmd_ready),
+    .cmd_data_o(cmd_data),
+    .cmd_first_o(cmd_first),
+    .cmd_last_o(cmd_last),
+    .cmd_rsp_valid_i(cmd_rsp_valid),
+    .cmd_rsp_ready_o(cmd_rsp_ready),
+    .cmd_rsp_data_i(cmd_rsp_data),
+    .completion_valid_i(completion_valid),
+    .completion_ready_o(completion_ready),
+    .completion_command_id_i(completion_command_id),
+    .completion_status_i(completion_status),
+    .task_ack_valid_o(task_ack_valid),
+    .task_ack_command_id_o(task_ack_command_id),
+    .task_ack_ready_i(task_ack_ready)
+  );
+
+  assign mif_req_ready = !memory_pending_q;
+  assign cmd_ready = 1'b1;
+  assign task_ack_ready = 1'b1;
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      memory_pending_q <= 1'b0;
+      memory_beat_q <= 1'b0;
+      memory_command_q <= 4'd0;
+      memory_request_count_q <= 32'd0;
+      mif_rsp_valid <= 1'b0;
+      mif_rsp_rdata <= 64'd0;
+      mif_rsp_status <= NPU_MEM_OK;
+    end else begin
+      if (mif_rsp_valid && mif_rsp_ready) begin
+        if (!memory_beat_q) begin
+          memory_beat_q <= 1'b1;
+          mif_rsp_rdata <= command_memory[memory_command_q][127:64];
+          mif_rsp_status <= NPU_MEM_OK;
+        end else begin
+          mif_rsp_valid <= 1'b0;
+          memory_pending_q <= 1'b0;
+          memory_beat_q <= 1'b0;
+        end
+      end
+      if (mif_req_valid && mif_req_ready) begin
+        if (mif_req_write || (mif_req_wdata != 0) ||
+            (mif_req_wstrb != 0) || (mif_req_burst_len != 1) ||
+            (mif_req_addr < PROGRAM_BASE) ||
+            (mif_req_addr[3:0] != 0)) begin
+          $fatal(1, "invalid program MIF request");
+        end
+        memory_command_q <= mif_req_addr[7:4] - PROGRAM_BASE[7:4];
+        memory_request_count_q <= memory_request_count_q + 1'b1;
+        memory_pending_q <= 1'b1;
+        memory_beat_q <= 1'b0;
+        mif_rsp_valid <= 1'b1;
+        mif_rsp_rdata <=
+          command_memory[mif_req_addr[7:4] - PROGRAM_BASE[7:4]][63:0];
+        mif_rsp_status <=
+          memory_error_enable &&
+          ((mif_req_addr[7:4] - PROGRAM_BASE[7:4]) == memory_error_command)
+            ? NPU_MEM_SLVERR : NPU_MEM_OK;
+      end
+    end
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      captured_low_q <= 64'd0;
+      response_pending_q <= 1'b0;
+      response_id_q <= 12'd0;
+      response_index_q <= 32'd0;
+      accepted_count_q <= 32'd0;
+      cmd_rsp_valid <= 1'b0;
+      cmd_rsp_data <= 64'd0;
+      accepted_write_q <= 6'd0;
+    end else begin
+      if (cmd_rsp_valid && cmd_rsp_ready) begin
+        cmd_rsp_valid <= 1'b0;
+        response_pending_q <= 1'b0;
+        response_index_q <= response_index_q + 1'b1;
+        if (cmd_rsp_data[19:12] == NPU_STATUS_SUCCESS) begin
+          accepted_ids[accepted_write_q[4:0]] <= response_id_q;
+          accepted_write_q <= accepted_write_q + 1'b1;
+          accepted_count_q <= accepted_count_q + 1'b1;
+        end
+      end
+      if (cmd_valid && cmd_ready) begin
+        if (cmd_first && !cmd_last) begin
+          captured_low_q <= cmd_data;
+        end else if (!cmd_first && cmd_last && !response_pending_q) begin
+          if (captured_low_q !=
+              command_memory[response_index_q][63:0] ||
+              cmd_data != command_memory[response_index_q][127:64]) begin
+            $fatal(1, "sequencer changed a fetched command");
+          end
+          response_pending_q <= 1'b1;
+          response_id_q <= {2'd0, cmd_data[57:48]};
+          cmd_rsp_valid <= 1'b1;
+          cmd_rsp_data <= 64'd0;
+          cmd_rsp_data[11:0] <= {2'd0, cmd_data[57:48]};
+          cmd_rsp_data[19:12] <=
+            response_error_enable &&
+            (response_index_q == response_error_command)
+              ? NPU_STATUS_BAD_DESC : NPU_STATUS_SUCCESS;
+          cmd_rsp_data[27:20] <= 8'd7;
+        end else begin
+          $fatal(1, "invalid command beat framing");
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      completed_read_q <= 6'd0;
+      completion_pending_q <= 1'b0;
+      completion_valid <= 1'b0;
+      completion_command_id <= 12'd0;
+      completion_status <= NPU_STATUS_SUCCESS;
+      ack_count_q <= 32'd0;
+      max_outstanding_q <= 32'd0;
+    end else begin
+      if (32'(dut.outstanding_q) > max_outstanding_q) begin
+        max_outstanding_q <= 32'(dut.outstanding_q);
+      end
+      if (task_ack_valid && task_ack_ready) begin
+        if (!completion_valid ||
+            task_ack_command_id != completion_command_id) begin
+          $fatal(1, "completion ACK did not match the task");
+        end
+        ack_count_q <= ack_count_q + 1'b1;
+      end
+      if (completion_valid && completion_ready) begin
+        completion_valid <= 1'b0;
+        completion_pending_q <= 1'b0;
+        completed_read_q <= completed_read_q + 1'b1;
+      end
+      if (!completion_pending_q && release_completions &&
+          (completed_read_q < accepted_write_q)) begin
+        completion_pending_q <= 1'b1;
+        completion_valid <= 1'b1;
+        completion_command_id <= accepted_ids[completed_read_q[4:0]];
+        completion_status <=
+          completion_error_enable && (completed_read_q == 0)
+            ? NPU_STATUS_BUS_DECERR : NPU_STATUS_SUCCESS;
+      end
+    end
+  end
+
+  task automatic pulse_reset;
+    begin
+      reset_n = 1'b0;
+      repeat (4) @(posedge clk);
+      @(negedge clk);
+      reset_n = 1'b1;
+    end
+  endtask
+
+  task automatic launch(
+    input logic [47:0] address,
+    input logic [31:0] count
+  );
+    begin
+      @(negedge clk);
+      program_addr = address;
+      command_count = count;
+      start = 1'b1;
+      @(negedge clk);
+      start = 1'b0;
+    end
+  endtask
+
+  initial begin
+    clk = 1'b0;
+    reset_n = 1'b0;
+    abort = 1'b0;
+    start = 1'b0;
+    clear = 1'b0;
+    program_addr = PROGRAM_BASE;
+    command_count = PROGRAM_COMMANDS;
+    memory_error_enable = 1'b0;
+    memory_error_command = 4'd0;
+    response_error_enable = 1'b0;
+    response_error_command = 32'd0;
+    release_completions = 1'b0;
+    completion_error_enable = 1'b0;
+    for (int unsigned index = 0; index < PROGRAM_COMMANDS; index++) begin
+      command_memory[index] = make_nop(10'(index + 1));
+    end
+
+    pulse_reset();
+    launch(PROGRAM_BASE, PROGRAM_COMMANDS);
+    wait (submitted_count == WINDOW);
+    repeat (20) @(posedge clk);
+    if (!busy || done || error || completed_count != 0 ||
+        submitted_count != WINDOW || memory_request_count_q != WINDOW ||
+        max_outstanding_q != WINDOW) begin
+      $fatal(1, "sequencer did not hold a full outstanding window");
+    end
+    release_completions = 1'b1;
+    wait (done);
+    if (busy || error || (submitted_count != PROGRAM_COMMANDS) ||
+        (completed_count != PROGRAM_COMMANDS) ||
+        (accepted_count_q != PROGRAM_COMMANDS) ||
+        (ack_count_q != PROGRAM_COMMANDS) ||
+        (memory_request_count_q != PROGRAM_COMMANDS)) begin
+      $fatal(1, "successful program counters/status are incorrect");
+    end
+    @(negedge clk);
+    clear = 1'b1;
+    @(negedge clk);
+    clear = 1'b0;
+    if (done || error) begin
+      $fatal(1, "clear did not reset sticky program status");
+    end
+
+    pulse_reset();
+    launch(PROGRAM_BASE + 48'd8, 1);
+    if (!done || !error || error_status != NPU_STATUS_ADDR_FAULT || busy) begin
+      $fatal(1, "unaligned program was not rejected");
+    end
+
+    pulse_reset();
+    memory_error_enable = 1'b1;
+    launch(PROGRAM_BASE, 1);
+    wait (done);
+    if (!error || error_status != NPU_STATUS_BUS_SLVERR ||
+        submitted_count != 0 || memory_pending_q) begin
+      $fatal(1, "MIF failure was not drained and reported");
+    end
+    memory_error_enable = 1'b0;
+
+    pulse_reset();
+    response_error_enable = 1'b1;
+    launch(PROGRAM_BASE, 1);
+    wait (done);
+    if (!error || error_status != NPU_STATUS_BAD_DESC ||
+        submitted_count != 0) begin
+      $fatal(1, "command admission failure was not reported");
+    end
+    response_error_enable = 1'b0;
+
+    pulse_reset();
+    completion_error_enable = 1'b1;
+    release_completions = 1'b1;
+    launch(PROGRAM_BASE, 1);
+    wait (done);
+    if (!error || error_status != NPU_STATUS_BUS_DECERR ||
+        submitted_count != 1 || completed_count != 1 || ack_count_q != 1) begin
+      $fatal(1, "task completion failure was not ACKed and reported");
+    end
+
+    $display(
+      "PASS: program sequencer window=%0d commands=%0d",
+      WINDOW, PROGRAM_COMMANDS
+    );
+    $finish;
+  end
+
+  initial begin
+    #200000;
+    $fatal(1, "program sequencer test timeout");
+  end
+
+endmodule
