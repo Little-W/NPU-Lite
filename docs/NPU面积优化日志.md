@@ -467,3 +467,11 @@ RTL 在命令 payload bit 1 和 Matrix descriptor bit 8 传递 `compact_a`。L1B
 新增公开 opcode 42、内部 opcode `0x8d` 和 Complex `function_mode=20`。输入支持 L1BUF INT8、INT16、INT32，单条指令处理 1～32 行、每行最多 256 个元素并输出每行首个最大值的 INT32 索引；超过 256 的一行由 `REDUCE0_PARTIAL/FINAL` 静态分片，CME 在指令间保存最大值、全局索引和累计元素数。相等比较只在严格大于时更新，因此跨分片也稳定选择最小索引。实现复用既有 STAT signed INT32 比较器和扫描状态，只增加 32-bit 索引状态及少量选择控制，没有实例化新的比较阵列。
 
 传统模型编译器和 TVM Relax 后端现可识别最后一维整数 `ArgMax`，验证输出为 INT32、拒绝 `select_last_index=true`，并自动生成最多 256 元素的连续分片。Qwen3-0.6B 纯 NPU 静态图的 38 个 LM Head Argmax 宏覆盖 151,936 个 logits，可展开为 594 条低层指令并最终只写一个 4-byte token ID；现有 Qwen C++/裸机兼容 Runtime 仍扫描 float logits，后续在 LM Head 固定量化输出和部署模板接入后切换。CModel 43 项、驱动回归、传统汇编器 36 项、模型编译 72 项、TVM Relax 后端 33 项、RTL 控制回归和引擎集成回归均通过；独立 Complex Engine 数据回归另行覆盖 2×256 分片、全局索引 300 和首值平局规则。本项属于功能与 CPU 卸载基础设施，尚未执行 Vivado 面积和时序配对，不计为面积正向优化。
+
+### 2026-09-08：Qwen 全词表 raw-binary32 Argmax 卸载
+
+`COMPLEX_ARGMAX` 的 payload bit 13 新增 `fp32_input` 模式。命令头仍使用 INT32 dtype 作为 raw IEEE-754 binary32 位型容器，不增加公开浮点 dtype；CME 复用现有 FP32 比较逻辑，跨 `REDUCE0_PARTIAL/FINAL` 保存最大值位型、首个全局索引和累计元素数。NaN 或无穷输入返回 `NUMERIC_EXCEPTION`，相等值不更新索引。整数模式保持原编码和行为。
+
+Qwen 部署导出器在 `--integer-host-ops` 下新增 operation kind 10，为 151,936 维词表预生成 594 条 Argmax 分片和 936 条总低层指令。C++ 对话 Runtime 与 RV64 裸机程序都在词表投影结束后调用该模板，只读取 4-byte token ID，不再由 CPU 执行 151,936 次浮点比较。模板在 1 MiB L1BUF 下仍有 436,668 byte 余量。当前版本仍把 607,744 byte FP32 logits 写入 DDR 并通过独立 Runtime 调用重新装入 L1BUF；后续应把 LM Head FP32MAC 与 Argmax 合并成一个静态程序，按词表块直接更新部分最大值，从而删除这次 DDR 往返。
+
+CModel 43 项、驱动全套、编译器 303 项、裸机 RV64 `-O3 -Wall -Wextra -Werror` 构建、全核 RTL lint、独立 Complex RTL 数据回归以及原生 C++/CModel Host 算子回归均通过。该修改复用已有比较器，只增加模式和 32-bit 位型状态控制；尚未执行 Vivado 配对综合，不计为面积正向优化。

@@ -595,6 +595,10 @@ def export_package(args: argparse.Namespace) -> None:
             for rows in (1, 16)
             for width in (384, 1024, 2048, 3072, 4096)
         )
+        # One static raw-binary32 Argmax program covers the entire tied
+        # vocabulary projection.  It lowers to 256-element slices and emits
+        # only the final INT32 token index.
+        templates.append(compile_host_template(10, config.vocab_size))
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))

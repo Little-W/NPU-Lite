@@ -845,6 +845,20 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(result.tensors["token_id"].shape, (1,))
         self.assertEqual(result.tensors["token_id"].dtype, "int32")
 
+        document["inputs"][0]["dtype"] = "int32"
+        document["operators"][0]["attributes"]["fp32_input"] = True
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        reductions = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x8D
+        ]
+        self.assertEqual(len(reductions), 3)
+        self.assertTrue(all((operation.payload >> 13) & 1
+                            for operation in reductions))
+
     def test_aligned_int32_matmul_automatically_uses_direct_array(
         self,
     ) -> None:

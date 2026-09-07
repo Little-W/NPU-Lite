@@ -95,7 +95,7 @@ RV64 配置没有 FPU，乘、加、除、整数与 FP32 转换进入 `__mulsf3`
 - Matrix INT32 结果恢复到 DDR 后，再通过一个独立 FP32MAC Runtime 调用读回；weight scale、activation scale、FP32 accumulator 和最终输出也在每个 K group 往返 DDR。
 - 单个 decode token 含 11,360 次 Matrix K-group/列块调用，并紧接 11,360 次独立 FP32MAC 调用，共 22,720 次 Runtime 启停。现有模板还使用 EVENT_JOIN 归约 tile 完成事件，精确命令数为 2,865,152 条/token。即使两拍提交一条 cmd128，命令入口本身也占至少 5.73M cycle。
 - RMSNorm、残差、SwiGLU、RoPE 和 Softmax 已调用 Complex，但固件仍在每个调用边界动态扫描 float 张量、量化、反量化，并为单行或单 head 重复启动 Runtime。
-- Attention 的 QK 点积和 PV 加权和仍是 CPU FP32 循环；最终 151,936 维 logits 的 argmax 也由 CPU 扫描。
+- Attention 的 QK 点积和 PV 加权和仍是 CPU FP32 循环。2026-09-08 起最终 151,936 维 logits 改由 Complex raw-binary32 Argmax 扫描，CPU 只读取一个 INT32 token ID；当前实现仍把完整 logits 写入 DDR，再经 Runtime 搬到 L1BUF，因此尚有一次额外的约 594 KiB 数据往返。
 
 `analyze_qwen_package.py` 同时解析每个 Matrix/FP32MAC 模板的精确 `region_bytes`。按当前两段 Runtime 实现统计，一个 decode token 的线性层至少产生下表流量；CPU 与 NPU AXI 最终共享同一外部存储带宽：
 
@@ -109,6 +109,8 @@ RV64 配置没有 FPU，乘、加、除、整数与 FP32 转换进入 `__mulsf3`
 这仍未计入非线性算子、KV Cache、命令 MMIO 和突发空拍。即使所有访问都达到 64-bit、100 MHz 接口的 800 MB/s 峰值，当前软件组织的上限也只有 0.152 token/s。把 CPU 逐元素乘加替换成单独的 FP32MAC 指令能修复软浮点热点，但无法达到性能目标；Matrix 与 FP32MAC 必须在同一个静态程序中通过 L1BUF 直接衔接，Runtime 也不能逐 K group 清空整个 arena。
 
 本地 M=1 RTL 单层剖析在 16M cycle 样本时已完成首层 Q 投影的 12/32 个 K group。累计 CPU 退休 9,788,235 条指令；NPU 引擎并集活跃 4,197,071 cycle（26.23%），NPU 会话活跃 5,623,726 cycle（35.15%），会话内控制空洞 8.92%，调用之间的 CPU 阶段占 64.85%。其中 DMA 活跃 23.89%，Matrix 活跃仅 0.27%；3,072 次 PE issue 除以 43,008 个 Matrix active cycle，阵列发射利用率为 7.14%。稳定的单个 Q K-group+FP32MAC 约需 1.14M cycle，而其静态外存流量下限只对应约 61.5k cycle，说明当前主要损失来自 CPU staging、Runtime 启停、动态量化和细粒度任务控制。
+
+全词表 raw-binary32 Argmax 模板包含 594 条 `COMPLEX_ARGMAX` 和 936 条总低层指令，1 MiB L1BUF 仍有 436,668 byte 余量。它消除了 RV64 对 151,936 个浮点值的软件比较以及每项循环控制，只写回 4 byte 索引。当前模板作为独立 Runtime 调用仍会复制 607,744 byte logits 并重新启动 NPU；最终收敛方案应把 LM Head 的 FP32MAC 输出与 Argmax 放入同一个静态程序，使每个词表块生成后直接更新 CME 的部分最大值，删除完整 logits 张量及其 DDR 往返。
 
 ## 7. 优化顺序
 
@@ -136,7 +138,7 @@ Direct Matrix 当前一条任务只计算最多 16 个输出列。为 decode 增
 
 ### P4：保持 Transformer block 中间值在 NPU
 
-Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，避免 DDR 与 CPU float 边界。RMSNorm/RoPE 按最多 32 行或多个 head 批处理。QK 和 PV 使用共享矩阵阵列的 1×16 模式或批量 dot 任务；KV 保持量化格式。`COMPLEX_ARGMAX` 已实现分片整数归约，使 LM Head 的 logits 分块产生局部最大值后在 Complex 内继续归约，不把完整 logits 送回 CPU。
+Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，避免 DDR 与 CPU float 边界。RMSNorm/RoPE 按最多 32 行或多个 head 批处理。QK 和 PV 使用共享矩阵阵列的 1×16 模式或批量 dot 任务；KV 保持量化格式。`COMPLEX_ARGMAX` 已实现分片整数和 raw-binary32 归约。当前 Qwen C++ 与裸机路径会在所有词表块完成后提交一个 151,936 元素模板，CPU 不再扫描 logits；下一步把每个 LM Head 块的 FP32MAC 输出直接接入同一归约事务，删除完整 logits 的 DDR 暂存。
 
 ## 8. 验收计数
 
@@ -177,7 +179,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 1. `GROUPED_LINEAR` 硬件微序列器把一整个线性层的 K-group/N-tile 循环合并成一次任务；静态权重直接从部署包 DMA，Matrix C 与 FP32MAC accumulator 留在 L1，两块权重窗口交替预取。
 2. `COMPLEX_FP32_REQUANTIZE` 已在 RTL、CModel、驱动和传统汇编器中实现，使用编译期校准 scale 将 FP32MAC 最终结果转为连续 INT8/INT16，层间无需返回 CPU float 张量。当前 Qwen 静态图使用 INT16；INT4 打包和非 M=1 的 Direct Matrix A 面板生成仍需继续实现。
 3. `DMA_GATHER_ND` 已在 RTL、CModel、驱动和传统汇编器中激活，可直接读取编译期预量化的 embedding；下一步让 KV append 直接保存 Matrix QK/PV 可消费的布局，QK/PV 复用现有 PE 阵列。
-4. `COMPLEX_ARGMAX` 已在 RTL、CModel、驱动、传统编译器和 TVM Relax 后端实现。纯 NPU 静态图中的 38 个 LM Head 宏共覆盖 151,936 个整数 logits，可展开为 594 条最多 256 元素的 `PARTIAL/FINAL` 指令，最终只向 CPU 暴露 4-byte token ID；相等值固定选择首个索引。现有 Qwen C++/裸机兼容 Runtime 仍扫描 float logits，待 LM Head 固定量化输出和部署模板接入后切换到该路径。
+4. `COMPLEX_ARGMAX` 已在 RTL、CModel、驱动、传统编译器和 TVM Relax 后端实现。纯 NPU 静态图中的 38 个 LM Head 宏共覆盖 151,936 个整数 logits；Qwen 兼容部署包另生成一个覆盖全部 raw-binary32 logits 的 594 片模板。C++ 与裸机 Runtime 已切换到该模板并只读取 4-byte token ID；相等值固定选择首个索引。当前仍需把整幅 logits 经 DDR 重新装入 L1BUF，LM Head 融合后才能删除该往返。
 5. 增加 AOT Program Sequencer，从 DDR 读取静态宏描述符并自主保持 TaskScheduler 队列有任务；每 token 的 CPU MMIO 从约 286 万条 cmd128 降为一次 doorbell。
 
 纯 NPU 收敛验收不再只检查最终 token。单层 RTL 必须同时满足 CPU 软件浮点调用为 0、CPU panel pack/unpack 为 0、每个 Transformer layer 的 Runtime 启停为 0、Matrix→Complex 中间 DDR 字节为 0；整模则要求每 token 仅一次程序启动和一次完成通知。数值回归继续要求首 token、长生成终止 token 和 CModel/RTL 检查点一致。

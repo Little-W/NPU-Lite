@@ -4,10 +4,10 @@ This application runs one fixed Qwen3 conversation entirely from the RV64
 bare-metal image.  The prompt is `你好` with Qwen3 thinking disabled.  The
 mixed INT4/INT8 package, NPU runtime arena, activations and KV
 cache live in simulated DDR. Every quantized linear layer is submitted to the
-integrated NPU. RMSNorm, residual addition, SwiGLU, causal Softmax and the fused
-head RMSNorm/RoPE path use compiler-generated Complex templates. Attention QK
-dot products and probability/value accumulation remain on RV64 in this
-validation program.
+integrated NPU. RMSNorm, residual addition, SwiGLU, causal Softmax, the fused
+head RMSNorm/RoPE path, and the final raw-binary32 vocabulary Argmax use
+compiler-generated Complex templates. Attention QK dot products and
+probability/value accumulation remain on RV64 in this validation program.
 
 The package stores linear weights in compiler-generated K-group/16-column
 Direct B Panel order. The bare-metal runtime copies each weight window as one
@@ -17,7 +17,9 @@ slower element-wise conversion path.
 The command streams, RoPE coefficients, reduction slices and template
 parameters reside in the deployment package. Matrix INT32 group results are
 combined by a four-input Complex FP32MAC template with feature and row scale
-broadcast. The current validation runtime still derives activation
+broadcast. The vocabulary program reduces all 151,936 FP32 logits to one
+INT32 token ID inside Complex; the CPU no longer compares them. The current
+validation runtime still materializes the logits in DDR and derives activation
 quantization scales from each live tensor before it submits a template.
 Removing that scan requires calibrated activation scales or NPU-side
 quantization, and Matrix/FP32MAC must be fused into one static command program

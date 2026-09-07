@@ -210,6 +210,7 @@ module npu_complex_controller (
   logic [7:0] slice_opcode_q;
   logic [31:0] slice_function_q;
   logic [7:0] slice_dtype_tuple_q;
+  logic slice_argmax_fp32_q;
   logic [19:0] slice_qparams_addr_q;
   logic [1:0] slice_phase_q;
   logic [31:0] slice_total_count_q;
@@ -911,6 +912,7 @@ module npu_complex_controller (
   logic [7:0] slice_opcode_d;
   logic [31:0] slice_function_d;
   logic [7:0] slice_dtype_tuple_d;
+  logic slice_argmax_fp32_d;
   logic [19:0] slice_qparams_addr_d;
   logic [1:0] slice_phase_d;
   logic [31:0] slice_total_count_d;
@@ -1129,6 +1131,7 @@ module npu_complex_controller (
     slice_opcode_d = slice_opcode_q;
     slice_function_d = slice_function_q;
     slice_dtype_tuple_d = slice_dtype_tuple_q;
+    slice_argmax_fp32_d = slice_argmax_fp32_q;
     slice_qparams_addr_d = slice_qparams_addr_q;
     slice_phase_d = slice_phase_q;
     slice_total_count_d = slice_total_count_q;
@@ -1324,11 +1327,16 @@ module npu_complex_controller (
                     opcode_q == NPU_COMPLEX_ARGMAX) &&
                    dst_dtype != NPU_DTYPE_INT32)
             begin status_d = NPU_STATUS_DTYPE_UNSUPPORTED; fault_addr_d = 48'd0; state_d = ST_DONE; end
-          else if ((opcode_q == NPU_COMPLEX_STAT ||
-                    opcode_q == NPU_COMPLEX_ARGMAX) &&
+          else if (opcode_q == NPU_COMPLEX_STAT &&
                    (scale_mode != 0 || internal_fp32_enable ||
                     zero_point_enable ||
                     saturate_enable != (overflow_mode == 0)))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (opcode_q == NPU_COMPLEX_ARGMAX &&
+                   (scale_mode != 0 || zero_point_enable ||
+                    saturate_enable != (overflow_mode == 0) ||
+                    (internal_fp32_enable &&
+                     src0_dtype != NPU_DTYPE_INT32)))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q == NPU_COMPLEX_ROPE &&
                    (src0_dtype != NPU_DTYPE_INT16 ||
@@ -1520,6 +1528,7 @@ module npu_complex_controller (
                      slice_function_q != function_mode ||
                      slice_dtype_tuple_q !=
                        {src0_dtype, src1_dtype, src2_dtype, dst_dtype} ||
+                     slice_argmax_fp32_q != internal_fp32_enable ||
                      slice_qparams_addr_q != qparams_base[19:0] ||
                      slice_role_phase != slice_phase_q)) ||
                    (slice_mode && !slice_active_q &&
@@ -1565,6 +1574,7 @@ module npu_complex_controller (
               slice_function_d = function_mode;
               slice_dtype_tuple_d =
                 {src0_dtype, src1_dtype, src2_dtype, dst_dtype};
+              slice_argmax_fp32_d = internal_fp32_enable;
               slice_qparams_addr_d = qparams_base[19:0];
               slice_phase_d = SLICE_PHASE_REDUCE0;
               slice_total_count_d = 32'd0;
@@ -2173,6 +2183,8 @@ module npu_complex_controller (
             else begin
               if (function_mode == 7)
                 next_stat = stat_sum_q + src0_stat_value;
+              else if (function_mode == 20 && internal_fp32_enable)
+                next_stat = stat_max_q;
               else
                 next_stat =
                   ((!slice_mode && col_q == 0) ||
@@ -2182,8 +2194,25 @@ module npu_complex_controller (
               if (function_mode == 7)
                 stat_sum_d = next_stat;
               else begin
-                stat_max_d = next_stat;
+                if (function_mode == 20 && internal_fp32_enable) begin
+                  if (fp32_is_nan(src0_value_q[31:0]) ||
+                      fp32_is_inf(src0_value_q[31:0])) begin
+                    status_d = NPU_STATUS_NUMERIC_EXCEPTION;
+                    fault_addr_d = {27'd0, src0_addr_q};
+                    state_d = ST_DONE;
+                  end else if ((!slice_mode && col_q == 0) ||
+                               (slice_mode &&
+                                slice_total_count_q == 0 && col_q == 0) ||
+                               fp32_less_than(
+                                 fp_row_max_q, src0_value_q[31:0])) begin
+                    fp_row_max_d = src0_value_q[31:0];
+                    stat_argmax_index_d =
+                      (slice_mode ? slice_total_count_q : 32'd0) + col_q;
+                  end
+                end else
+                  stat_max_d = next_stat;
                 if (function_mode == 20 &&
+                    !internal_fp32_enable &&
                     ((!slice_mode && col_q == 0) ||
                      (slice_mode && slice_total_count_q == 0 && col_q == 0) ||
                      src0_stat_value > stat_max_q))
@@ -2191,11 +2220,11 @@ module npu_complex_controller (
                     (slice_mode ? slice_total_count_q : 32'd0) + col_q;
               end
 
-              if (col_q + 1 == active_columns) begin
+              if (state_d != ST_DONE && col_q + 1 == active_columns) begin
                 if (slice_mode)
                   slice_total_count_d =
                     slice_total_count_q + active_columns;
-                output_overflow =
+                output_overflow = function_mode == 20 ? 1'b0 :
                   next_stat < dtype_min(NPU_DTYPE_INT32) ||
                   next_stat > dtype_max(NPU_DTYPE_INT32);
                 if (slice_mode && !slice_role_final) begin
@@ -2997,6 +3026,7 @@ module npu_complex_controller (
       slice_opcode_q <= 8'd0;
       slice_function_q <= 32'd0;
       slice_dtype_tuple_q <= 8'd0;
+      slice_argmax_fp32_q <= 1'b0;
       slice_qparams_addr_q <= 20'd0;
       slice_phase_q <= SLICE_PHASE_REDUCE0;
       slice_total_count_q <= 32'd0;
@@ -3034,6 +3064,7 @@ module npu_complex_controller (
       slice_opcode_q <= slice_opcode_d;
       slice_function_q <= slice_function_d;
       slice_dtype_tuple_q <= slice_dtype_tuple_d;
+      slice_argmax_fp32_q <= slice_argmax_fp32_d;
       slice_qparams_addr_q <= slice_qparams_addr_d;
       slice_phase_q <= slice_phase_d;
       slice_total_count_q <= slice_total_count_d;

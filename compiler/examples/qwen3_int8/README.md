@@ -4,7 +4,7 @@
 
 当前 Qwen3-0.6B checkpoint 以输入 token `151643` 进行整模回归时，CModel 与 FP32 的首 token 均为 `14582`，logits 余弦相似度为 0.92338。当前 3072 列分块配置对每个 decode token 执行 11,360 次 Matrix K-group/列块调用；启用缩放累加卸载时另有同样数量的 FP32MAC 调用。由同一配置导出的部署包在纯 C++ CPU 与 driver/CModel 两个后端上，对提示“你好”均生成“你好”。
 
-Host 负责 tokenizer、Embedding Gather、Attention 点积与加权和、KV Head 复用、采样和词表分块。启用 `--integer-host-ops` 后，完整 RMSNorm、RoPE、残差、SwiGLU 和带因果 mask 的 Softmax 由静态 Complex 模板执行；隐藏宽度超过单条指令的 256 元素上限时，编译器生成带 PARTIAL/FINAL 语义的连续分片。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
+Host 负责 tokenizer、Embedding Gather、Attention 点积与加权和、KV Head 复用和词表分块。启用 `--integer-host-ops` 后，完整 RMSNorm、RoPE、残差、SwiGLU、带因果 mask 的 Softmax 和全词表 raw-binary32 Argmax 由静态 Complex 模板执行；隐藏宽度超过单条指令的 256 元素上限时，编译器生成带 PARTIAL/FINAL 语义的连续分片。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内，最终 Argmax 只向 Host 返回一个 INT32 token ID。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 
 ## 两种终端对话程序
 

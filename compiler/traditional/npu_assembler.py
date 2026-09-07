@@ -1698,6 +1698,14 @@ def encode_complex_payload(
     elif opcode_name == "ARGMAX":
         if destination_dtype != "int32":
             raise fail(f"{location}.dst.dtype", "ARGMAX output must be int32")
+        fp32_input = fields.get("fp32_input", False)
+        if not isinstance(fp32_input, bool):
+            raise fail(f"{location}.fp32_input", "must be true or false")
+        if fp32_input and source_dtype != "int32":
+            raise fail(
+                f"{location}.src0.dtype",
+                "raw binary32 ARGMAX requires an int32 container",
+            )
         if (
             common.get("src1") is not None
             or common.get("src2") is not None
@@ -1711,14 +1719,15 @@ def encode_complex_payload(
             COMPLEX_SLICE_ROLE_CODES["reduce0_final"],
         ):
             raise fail(location, "ARGMAX supports only REDUCE0 slice roles")
+        expected_meta = (slice_role << 14) | (int(fp32_input) << 13)
         if "p1_meta" in fields and parse_int(
             fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
-        ) != (slice_role << 14):
+        ) != expected_meta:
             raise fail(
                 f"{location}.p1_meta",
                 "ARGMAX metadata is derived from slice_role",
             )
-        meta = slice_role << 14
+        meta = expected_meta
     elif opcode_name in ("ADD_RESCALE", "MUL_RESCALE"):
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, f"{opcode_name} does not retain slice state")

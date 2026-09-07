@@ -39,6 +39,16 @@ int main(int argc, char **argv) {
     qwen3::Package package(argv[1]);
     qwen3::LinearEngine engine(package, argv[2]);
     {
+      std::vector<float> logits(1024);
+      for (std::size_t i = 0; i < logits.size(); ++i)
+        logits[i] = static_cast<float>(static_cast<int>(i % 61) - 30);
+      logits[700] = 123.0F;
+      logits[701] = 123.0F;
+      if (engine.argmax(logits) != 700U)
+        throw std::runtime_error("raw binary32 Argmax mismatch");
+      std::puts("RAW_BINARY32_ARGMAX PASS");
+    }
+    {
       constexpr std::size_t rows = 2, heads = 2, width = 128, first_position = 3;
       std::vector<float> values(rows * heads * width);
       for (std::size_t i = 0; i < values.size(); ++i)

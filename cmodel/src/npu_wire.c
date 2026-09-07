@@ -2389,6 +2389,9 @@ static npu_status_t npu_wire_decode_complex(
     desc->fp32_src0_i32 = cmd->opcode == NPU_COMPLEX_FP32_MAC
                               ? (uint8_t)(pair_mode & 1u)
                               : 0u;
+    desc->fp32_argmax_input =
+        cmd->opcode == NPU_COMPLEX_ARGMAX
+            ? common->internal_fp32_enable : 0u;
     desc->fp32_row_scale_enable =
         cmd->opcode == NPU_COMPLEX_FP32_MAC
             ? (uint8_t)((pair_mode >> 1u) & 1u) : 0u;
@@ -2480,12 +2483,17 @@ static npu_status_t npu_wire_decode_complex(
           common->scale_mode == 2u ||
           overflow_mode != NPU_OVERFLOW_SATURATE)) ||
         ((cmd->opcode == NPU_COMPLEX_STAT ||
-          cmd->opcode == NPU_COMPLEX_ARGMAX ||
           cmd->opcode == NPU_COMPLEX_ROPE) &&
          (common->internal_fp32_enable != 0u ||
           common->scale_mode != 0u ||
           common->saturate_enable !=
-              (overflow_mode == NPU_OVERFLOW_SATURATE)))) {
+              (overflow_mode == NPU_OVERFLOW_SATURATE))) ||
+        (cmd->opcode == NPU_COMPLEX_ARGMAX &&
+         (common->scale_mode != 0u ||
+          common->saturate_enable !=
+              (overflow_mode == NPU_OVERFLOW_SATURATE) ||
+          (common->internal_fp32_enable != 0u &&
+           common->src0_dtype != NPU_DTYPE_INT32)))) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->src0_zero_point != 0 ||

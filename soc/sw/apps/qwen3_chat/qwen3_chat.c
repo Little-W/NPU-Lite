@@ -76,6 +76,7 @@
 #define COMPLEX_OUTPUT ((int16_t *)(uintptr_t)(WORK_BASE + UINT64_C(0x106000)))
 #define COMPLEX_CONSTANTS ((uint8_t *)(uintptr_t)(WORK_BASE + UINT64_C(0x108000)))
 #define COMPLEX_CONSTANT_CAPACITY (128u * 1024u)
+#define LOGITS ((float *)(uintptr_t)(WORK_BASE + UINT64_C(0x130000)))
 
 typedef struct {
     uint32_t kind;
@@ -539,7 +540,7 @@ static void load_complex_template(uint32_t template_index,
     batch_count = package_u32(block + 44u);
     program->segment_count = package_u32(block + 48u);
     program->patch_count = package_u32(block + 52u);
-    if (program->kind == 0u || program->kind > 9u ||
+    if (program->kind == 0u || program->kind > 10u ||
         program->rows == 0u || program->rows > PREFILL_ROWS ||
         (program->kind != 9u && program->rows != 1u) ||
         package_u32(block + 8u) != program->width ||
@@ -1534,8 +1535,7 @@ static void transformer_layers(uint32_t rows, uint32_t layer_limit)
 #ifndef QWEN_CHAT_PROFILE_ONLY
 static uint32_t forward_argmax(const uint32_t *tokens, uint32_t rows)
 {
-    float maximum = -3.402823466e+38f;
-    uint32_t maximum_token = 0u;
+    uint32_t maximum_token;
     uint32_t chunk;
 
     if (rows == 0u || rows > PREFILL_ROWS ||
@@ -1551,16 +1551,12 @@ static uint32_t forward_argmax(const uint32_t *tokens, uint32_t rows)
     for (chunk = 0u; chunk < (VOCAB_SIZE + VOCAB_CHUNK - 1u) / VOCAB_CHUNK;
          ++chunk) {
         const uint32_t start = chunk * VOCAB_CHUNK;
-        const uint32_t columns = start + VOCAB_CHUNK <= VOCAB_SIZE ?
-            VOCAB_CHUNK : VOCAB_SIZE - start;
-        uint32_t column;
-        linear(NORMALIZED, 1u, 506u + chunk * 2u, GATE);
-        for (column = 0u; column < columns; ++column) {
-            if (GATE[column] > maximum) {
-                maximum = GATE[column];
-                maximum_token = start + column;
-            }
-        }
+        linear(NORMALIZED, 1u, 506u + chunk * 2u, LOGITS + start);
+    }
+    {
+        const void *sources[1] = {LOGITS};
+        execute_complex(10u, VOCAB_SIZE, sources, 1u,
+                        (const int32_t *)0, 0u, &maximum_token);
     }
     return maximum_token;
 }

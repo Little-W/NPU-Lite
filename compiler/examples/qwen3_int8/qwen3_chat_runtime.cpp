@@ -546,7 +546,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 9U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 10U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -558,16 +558,19 @@ private:
         const bool rope = value.operation_kind == 7;
         const bool head_norm_rope = value.operation_kind == 8;
         const bool fp32_mac = value.operation_kind == 9;
+        const bool argmax = value.operation_kind == 10;
         const std::size_t expected_segments =
-            (statistic || softmax || rope || fp32_mac) ? 0 :
+            (statistic || softmax || rope || fp32_mac || argmax) ? 0 :
             (value.operation_kind == 4 ? 2 : 1);
         if ((fp32_mac ? value.rows == 0 || value.rows > 64
                       : value.rows != 1) ||
-            value.inner == 0 || value.inner > 16384 ||
+            value.inner == 0 ||
+            (argmax ? value.inner > (1U << 18U)
+                    : value.inner > 16384U) ||
             value.columns != value.inner || panel_count != 0 ||
             (fp32_mac ?
                  (value.inputs.size() != 3U && value.inputs.size() != 4U) :
-                 value.inputs.size() != ((statistic || softmax) ? 1U :
+                 value.inputs.size() != ((statistic || softmax || argmax) ? 1U :
                                          (head_norm_rope ? 3U : 2U))) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
@@ -577,15 +580,17 @@ private:
           const bool rms_gamma =
               (value.operation_kind == 5U || head_norm_rope) &&
               input_index == 1U;
-          if (fp32_mac) {
+          if (fp32_mac || argmax) {
             const bool feature_scale = input_index == 1U;
             const bool row_scale = value.inputs.size() == 4U &&
                 input_index == 2U;
             if (binding.rank != 2 ||
-                binding.shape[0] != (feature_scale ? 1U : value.rows) ||
-                binding.shape[1] != (row_scale ? 4U : value.inner) ||
+                binding.shape[0] !=
+                    (argmax || feature_scale ? 1U : value.rows) ||
+                binding.shape[1] !=
+                    (argmax ? value.inner : (row_scale ? 4U : value.inner)) ||
                 binding.dtype != NPU_DRV_DTYPE_INT32)
-              fail("invalid FP32 MAC Host input binding");
+              fail("invalid binary32 Host input binding");
           } else if ((!rms_gamma &&
                       (binding.rank != 2 || binding.shape[0] != 1 ||
                        binding.shape[1] != value.inner)) ||
@@ -599,8 +604,8 @@ private:
         const auto &output = value.outputs.front();
         if (output.rank != 2 ||
             output.shape[0] != (fp32_mac ? value.rows : 1U) ||
-            output.shape[1] != (statistic ? 1U : value.inner) ||
-            output.dtype != ((statistic || fp32_mac) ?
+            output.shape[1] != ((statistic || argmax) ? 1U : value.inner) ||
+            output.dtype != ((statistic || fp32_mac || argmax) ?
                               NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
           fail("invalid integer Host output binding");
         for (const auto &segment : value.segments) {
@@ -1127,6 +1132,51 @@ public:
     return use_npu_ && package_.has_host_template(1, width) &&
            package_.has_host_template(2, width) &&
            package_.has_host_template(3, width) && package_.has_host_template(4, width);
+  }
+
+  std::uint32_t argmax(const std::vector<float> &values) {
+    if (values.empty()) fail("Argmax input must not be empty");
+    if (!use_npu_ ||
+        !package_.has_host_template(10, values.size())) {
+      return static_cast<std::uint32_t>(std::distance(
+          values.begin(), std::max_element(values.begin(), values.end())));
+    }
+    auto &program = package_.host_template(10, values.size());
+    if (program.inputs.size() != 1U || program.outputs.size() != 1U ||
+        program.segments.size() != 0U || program.rows != 1U ||
+        program.inner != values.size() || program.columns != values.size()) {
+      fail("raw binary32 Argmax template does not match its input");
+    }
+    std::vector<std::uint8_t> constants(program.constant_bytes, 0);
+    for (const auto &patch : program.patches) {
+      if (patch.offset >= constants.size()) {
+        fail("Argmax constant patch is out of bounds");
+      }
+      constants[patch.offset] = patch.value;
+    }
+    std::array<std::int64_t, 2> input_shape{
+        1, static_cast<std::int64_t>(values.size())};
+    std::array<std::int64_t, 2> output_shape{1, 1};
+    DLTensor input = make_tensor(
+        const_cast<float *>(values.data()), input_shape.data(), 2, 32);
+    DLTensor *input_pointer = &input;
+    std::int32_t output = 0;
+    DLTensor result = make_tensor(
+        &output, output_shape.data(), 2, 32);
+    DLTensor *result_pointer = &result;
+    program.model.weights = constants.data();
+    const int status = npu_tvm_runtime_invoke(
+        &program.model, &input_pointer, 1, &result_pointer, 1);
+    program.model.weights = nullptr;
+    if (status != 0) {
+      fail("raw binary32 Argmax failed: " + std::to_string(status) +
+           (rtl_platform_ == nullptr ? std::string()
+                                     : rtl_platform_->failure_detail()));
+    }
+    if (output < 0 || static_cast<std::size_t>(output) >= values.size()) {
+      fail("raw binary32 Argmax produced an invalid index");
+    }
+    return static_cast<std::uint32_t>(output);
   }
 
   void rms_norm(std::vector<float> &values, std::size_t rows, std::size_t width,
@@ -2309,9 +2359,7 @@ public:
       const std::uint32_t think_start = package_.token_id("<think>");
       const std::uint32_t think_end = package_.token_id("</think>");
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
-        const auto maximum = std::max_element(logits.begin(), logits.end());
-        const std::uint32_t token =
-            static_cast<std::uint32_t>(std::distance(logits.begin(), maximum));
+        const std::uint32_t token = linear_.argmax(logits);
         if (detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
                 package_.config().stop_ids[1], package_.config().im_end,

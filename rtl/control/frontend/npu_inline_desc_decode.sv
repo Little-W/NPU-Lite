@@ -1226,15 +1226,18 @@ module npu_inline_desc_decode (
             numeric_cfg[5:4] = src_dtype;
             numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
+            numeric_cfg[16] = payload[13];
             desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
             desc_flat_o[16'hac * 8 +: 8] =
               {5'd0, payload[16:14]};
             valid_o = valid_o &&
                       (payload[18:17] == 2'd0) &&
-                      (payload[13:0] == 14'd0) &&
+                      (payload[12:0] == 13'd0) &&
                       (payload[16:14] <= 3'd2) &&
                       ((payload[16:14] == 3'd0) ||
                        (rows == 32'd1)) &&
+                      (!payload[13] ||
+                       src_dtype == NPU_DTYPE_INT32) &&
                       (payload[63:48] == 16'd0) &&
                       npu_dtype_valid(src_dtype);
           end

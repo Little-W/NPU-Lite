@@ -538,6 +538,13 @@ int npu_drv_complex_argmax_payload_encode(
     uint16_t length,
     npu_drv_complex_slice_role_t slice_role,
     npu_drv_payload80_t *payload);
+int npu_drv_complex_fp32_argmax_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_complex_slice_role_t slice_role,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_qsoftmax_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

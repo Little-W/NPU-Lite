@@ -1324,6 +1324,11 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
         desc->function != NPU_FUNC_RMSNORM) {
         return NPU_STATUS_BAD_DESC;
     }
+    if (desc->fp32_argmax_input != 0u &&
+        (desc->function != NPU_FUNC_ARGMAX ||
+         desc->src0.dtype != NPU_DTYPE_INT32)) {
+        return NPU_STATUS_BAD_DESC;
+    }
     if (desc->quantized_add == 0u &&
         desc->quantized_mul == 0u &&
         desc->quantized_requant == 0u &&
@@ -2262,6 +2267,7 @@ static void npu_complex_slice_reset(npu_model_t *model,
     model->cme_slice_sumsq = 0u;
     model->cme_slice_fp32_sum_bits = 0u;
     model->cme_slice_argmax_index = 0u;
+    model->cme_slice_argmax_value_bits = 0u;
     model->cme_slice_total_count = 0u;
     model->cme_slice_phase_count = 0u;
     model->cme_slice_output_count = 0u;
@@ -2271,6 +2277,7 @@ static void npu_complex_slice_reset(npu_model_t *model,
     model->cme_slice_opcode = opcode;
     model->cme_slice_function = (uint8_t)desc->function;
     model->cme_slice_dtype = (uint8_t)desc->src0.dtype;
+    model->cme_slice_argmax_fp32 = desc->fp32_argmax_input;
     model->cme_slice_qparams_addr = desc->quant_params_addr;
     model->cme_slice_expected_role =
         NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
@@ -2292,6 +2299,7 @@ static npu_status_t npu_complex_slice_check(
     } else if (model->cme_slice_opcode != opcode ||
                model->cme_slice_function != (uint8_t)desc->function ||
                model->cme_slice_dtype != (uint8_t)desc->src0.dtype ||
+               model->cme_slice_argmax_fp32 != desc->fp32_argmax_input ||
                model->cme_slice_qparams_addr != desc->quant_params_addr ||
                (role != model->cme_slice_expected_role &&
                 role != model->cme_slice_expected_role + 1u)) {
@@ -2867,6 +2875,8 @@ static npu_status_t npu_complex_stat(npu_model_t *model,
     int32_t input;
     int32_t maximum;
     uint32_t maximum_index;
+    npu_complex_float_bits_t input_fp;
+    npu_complex_float_bits_t maximum_fp;
     int32_t output;
     int64_t accumulator;
     int64_t term;
@@ -2883,6 +2893,7 @@ static npu_status_t npu_complex_stat(npu_model_t *model,
         square_accumulator.high = 0u;
         maximum = INT32_MIN;
         maximum_index = 0u;
+        maximum_fp.bits = 0u;
         for (element = 0u; element < row_length; element++) {
             status = npu_tensor_read(model, &desc->src0, 0u,
                                      row, element, &input);
@@ -2891,8 +2902,19 @@ static npu_status_t npu_complex_stat(npu_model_t *model,
             }
             if (desc->function == NPU_FUNC_STAT_MAX ||
                 desc->function == NPU_FUNC_ARGMAX) {
-                if (input > maximum) {
+                input_fp.bits = (uint32_t)input;
+                if (desc->function == NPU_FUNC_ARGMAX &&
+                    desc->fp32_argmax_input != 0u &&
+                    !npu_float_is_finite(input_fp.value)) {
+                    return NPU_STATUS_NUMERIC_EXCEPTION;
+                }
+                if ((desc->function == NPU_FUNC_ARGMAX &&
+                     desc->fp32_argmax_input != 0u)
+                        ? (element == 0u ||
+                           input_fp.value > maximum_fp.value)
+                        : input > maximum) {
                     maximum = input;
+                    maximum_fp = input_fp;
                     maximum_index = element;
                 }
             } else if (desc->function == NPU_FUNC_STAT_SUMSQ) {
@@ -2971,6 +2993,8 @@ static npu_status_t npu_complex_stat_slice(
     int64_t term;
     uint64_t square;
     uint64_t next_square;
+    npu_complex_float_bits_t input_fp;
+    npu_complex_float_bits_t maximum_fp;
     npu_status_t status;
 
     status = npu_complex_slice_check(model, opcode, desc);
@@ -2988,6 +3012,7 @@ static npu_status_t npu_complex_stat_slice(
          desc->function == NPU_FUNC_ARGMAX)) {
         model->cme_slice_integer = INT32_MIN;
         model->cme_slice_argmax_index = 0u;
+        model->cme_slice_argmax_value_bits = 0u;
     }
     for (element = 0u; element < desc->length; element++) {
         status = npu_tensor_read(
@@ -2997,11 +3022,23 @@ static npu_status_t npu_complex_stat_slice(
         }
         if (desc->function == NPU_FUNC_STAT_MAX ||
             desc->function == NPU_FUNC_ARGMAX) {
-            if (input > model->cme_slice_integer) {
+            input_fp.bits = (uint32_t)input;
+            maximum_fp.bits = model->cme_slice_argmax_value_bits;
+            if (desc->function == NPU_FUNC_ARGMAX &&
+                desc->fp32_argmax_input != 0u &&
+                !npu_float_is_finite(input_fp.value)) {
+                return NPU_STATUS_NUMERIC_EXCEPTION;
+            }
+            if ((desc->function == NPU_FUNC_ARGMAX &&
+                 desc->fp32_argmax_input != 0u)
+                    ? (model->cme_slice_total_count + element == 0u ||
+                       input_fp.value > maximum_fp.value)
+                    : input > model->cme_slice_integer) {
                 model->cme_slice_integer = input;
                 if (desc->function == NPU_FUNC_ARGMAX) {
                     model->cme_slice_argmax_index =
                         model->cme_slice_total_count + element;
+                    model->cme_slice_argmax_value_bits = (uint32_t)input;
                 }
             }
         } else if (desc->function == NPU_FUNC_STAT_SUMSQ) {

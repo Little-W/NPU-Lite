@@ -674,6 +674,42 @@ module tb_npu_complex_engine;
          l1.mem['h1201], l1.mem['h1200]} != 32'd300)
       $fatal(1, "sliced ARGMAX result mismatch");
 
+    // The same sliced reduction compares raw IEEE-754 binary32 words when
+    // internal_fp32_enable is set. Equal maxima still select the first index.
+    l1_put32('h1240, 32'h3f80_0000);
+    l1_put32('h1244, 32'h4110_0000);
+    l1_put32('h1248, 32'hc000_0000);
+    l1_put32('h1260, 32'h4100_0000);
+    l1_put32('h1264, 32'h4110_0000);
+    l1_put32('h1268, 32'h40e0_0000);
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h1240, 64'd0, 64'd0, 64'h1280, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_10aa);
+    put32('h50, 32'd12);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd1);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 0)
+      $fatal(1, "partial binary32 ARGMAX unexpectedly produced progress");
+
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h1260, 64'd0, 64'd0, 64'h1280, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_10aa);
+    put32('h50, 32'd12);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd2);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 ||
+        {l1.mem['h1283], l1.mem['h1282],
+         l1.mem['h1281], l1.mem['h1280]} != 32'd1)
+      $fatal(1, "sliced binary32 ARGMAX result mismatch");
+
     setup_fp_task(
       NPU_COMPLEX_ACT, 32'd0,
       64'h100, 64'd0, 64'd0, 64'h1c0, 32'd3,

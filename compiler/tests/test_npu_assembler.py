@@ -916,6 +916,14 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((operation.payload >> 48) & 0xFFFF, 0)
         self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x300)
         self.assertEqual((operation.payload >> 14) & 0x7, 2)
+        self.assertEqual((operation.payload >> 13) & 0x1, 0)
+
+        document["tensors"]["logits"]["dtype"] = "int32"
+        document["operations"][0]["fields"]["complex"][
+            "fp32_input"
+        ] = True
+        operations, _commands = npu_assembler.compile_document(document)
+        self.assertEqual((operations[0].payload >> 13) & 0x1, 1)
 
         document["operations"][0]["fields"]["common"]["src1"] = "logits"
         with self.assertRaisesRegex(npu_assembler.CompileError, "exactly src0 and dst"):

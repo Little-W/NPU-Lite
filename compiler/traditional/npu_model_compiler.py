@@ -834,10 +834,19 @@ def infer_graph(
             require_count(operator, 1)
             source = inputs[0]
             width = source.shape[-1]
+            fp32_input = operator.attributes.get("fp32_input", False)
+            if not isinstance(fp32_input, bool):
+                raise fail(f"{location}.fp32_input", "must be true or false")
+            operator.attributes["fp32_input"] = fp32_input
             if source.dtype not in ("int8", "int16", "int32"):
                 raise fail(
                     location,
                     "ArgMax input requires INT8, INT16 or INT32",
+                )
+            if fp32_input and source.dtype != "int32":
+                raise fail(
+                    location,
+                    "raw binary32 ArgMax requires an INT32 container",
                 )
             if normalize_axis(
                 operator.attributes.get("axis", -1),
@@ -5610,6 +5619,7 @@ def lower_simple_operator(
                         "length": count,
                         "valid_length": count,
                         "slice_role": role,
+                        "fp32_input": operator.attributes["fp32_input"],
                     },
                 },
                 extra_after=(tasks[-1].name,) if tasks else (),

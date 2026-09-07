@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
+    ARGMAX,
     FP32_MAC,
     HEAD_NORM_ROPE,
     RMSNORM,
@@ -26,6 +27,37 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QwenHostKernelTests(unittest.TestCase):
+    def test_raw_binary32_argmax_uses_static_slices_and_first_maximum(self):
+        width = 600
+        template = compile_host_template(ARGMAX, width)
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine_opcode == 0x8D
+        ]
+        self.assertEqual(len(operations), 3)
+        self.assertTrue(all((operation.payload >> 13) & 1
+                            for operation in operations))
+        values = np.linspace(-3.0, 2.0, width, dtype=np.float32)
+        values[500] = np.float32(9.0)
+        values[501] = np.float32(9.0)
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke_many(
+                template.result,
+                template.result.constant_image,
+                [values.view(np.int32).reshape(1, width)],
+            )[0]
+        self.assertEqual(actual.item(), 500)
+
+        vocabulary = compile_host_template(ARGMAX, 151936)
+        vocabulary_operations = [
+            operation
+            for operation in vocabulary.result.assembled_operations
+            if operation.engine_opcode == 0x8D
+        ]
+        self.assertEqual(len(vocabulary_operations), 594)
+        self.assertGreater(vocabulary.result.runtime["l1_headroom_bytes"], 0)
+
     def test_fp32_mac_template_accumulates_matrix_int32_results(self):
         width = 257
         template = compile_host_template(FP32_MAC, width)

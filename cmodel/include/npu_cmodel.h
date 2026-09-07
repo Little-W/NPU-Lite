@@ -567,6 +567,7 @@ typedef struct {
     uint8_t slice_role;
     uint8_t fp32_src0_i32;
     uint8_t fp32_row_scale_enable;
+    uint8_t fp32_argmax_input;
 } npu_complex_desc_t;
 
 typedef union {
@@ -747,6 +748,7 @@ typedef struct {
     uint64_t cme_slice_sumsq;
     uint32_t cme_slice_fp32_sum_bits;
     uint32_t cme_slice_argmax_index;
+    uint32_t cme_slice_argmax_value_bits;
     uint64_t cme_slice_qparams_addr;
     uint32_t cme_slice_total_count;
     uint32_t cme_slice_phase_count;
@@ -755,6 +757,7 @@ typedef struct {
     uint8_t cme_slice_opcode;
     uint8_t cme_slice_function;
     uint8_t cme_slice_dtype;
+    uint8_t cme_slice_argmax_fp32;
     uint8_t cme_slice_expected_role;
     uint8_t cme_slice_any_valid;
     uint8_t cme_slice_sumsq_overflow;

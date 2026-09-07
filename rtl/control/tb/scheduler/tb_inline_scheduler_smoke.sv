@@ -557,6 +557,18 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'hac * 8 +: 8] != 8'd0)
       $fatal(1, "ARGMAX instruction expansion is incorrect");
 
+    vector_payload = payload_for_opcode(6'd42);
+    vector_payload[13] = 1'b1;
+    decode_cmd = make_command(
+      6'd42, 10'h02a, NPU_DTYPE_INT32, vector_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_ARGMAX_I ||
+        decode_desc[448 +: 32] != 32'h0001_10aa ||
+        decode_desc[16'h4c * 8 +: 32] != 32'd20)
+      $fatal(1, "binary32 ARGMAX instruction expansion is incorrect");
+
     vector_payload = 80'd0;
     vector_payload[79:64] = 16'h0010;
     vector_payload[63:48] = 16'h0040;

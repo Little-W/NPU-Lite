@@ -100,6 +100,7 @@ def write_linear_fixture(
     for width in host_widths:
         programs.extend(compile_host_template(kind, width) for kind in range(1, 7))
         programs.append(compile_host_template(9, width))
+        programs.append(compile_host_template(10, width))
     if rope_positions:
         programs.append(compile_host_template(7, 128))
         programs.append(compile_host_template(8, 128))

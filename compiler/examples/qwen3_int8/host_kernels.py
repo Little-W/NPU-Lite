@@ -1,8 +1,10 @@
-"""Integer Complex kernels for optional Qwen Host-operator offload.
+"""Complex kernels for optional Qwen Host-operator offload.
 
 All tensor boundaries use symmetric INT16 (zero point 0). RMS statistics
 use a reduced integer range so the *global* sum of squares fits INT32.
 No wide normalization or Softmax is split into independent normalizations.
+Raw binary32 Argmax uses an INT32 tensor container so the CPU does not scan
+the full vocabulary logits.
 """
 from __future__ import annotations
 
@@ -22,7 +24,8 @@ import integer_requant as quant
     ROPE,
     HEAD_NORM_ROPE,
     FP32_MAC,
-) = range(1, 10)
+    ARGMAX,
+) = range(1, 11)
 
 
 @dataclass(frozen=True)
@@ -51,7 +54,12 @@ def compile_host_template(
         raise ValueError("only FP32_MAC Host templates support multiple rows")
     if not 1 <= rows <= 64:
         raise ValueError("Host template rows must be in 1..64")
-    limit = rms_integer_limit(width)
+    if kind == ARGMAX:
+        if not 1 <= width <= (1 << 18):
+            raise ValueError("raw binary32 Argmax width must be in 1..262144")
+        limit = 0
+    else:
+        limit = rms_integer_limit(width)
     document = {
         "schema_version": 1, "model": {"name": f"qwen_host_{kind}_{width}"},
         "inputs": [{"name": "x", "shape": [1, width], "dtype": "int16"}],
@@ -89,6 +97,17 @@ def compile_host_template(
             ["x", "scale", "row_scale", "accumulator"],
             "out",
             {"src0_i32": True},
+        )
+    elif kind == ARGMAX:
+        document["inputs"] = [
+            {"name": "x", "shape": [1, width], "dtype": "int32"},
+        ]
+        op(
+            "argmax",
+            "ArgMax",
+            ["x"],
+            "out",
+            {"axis": -1, "keepdims": True, "fp32_input": True},
         )
     elif kind == SUMSQ:
         op("sum_squares", "ReduceSumSquare", ["x"], "out", {"input_abs_max": limit})

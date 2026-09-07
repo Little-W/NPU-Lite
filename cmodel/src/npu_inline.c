@@ -1441,10 +1441,13 @@ static npu_status_t npu_inline_decode_complex(
         destination_dtype = NPU_DTYPE_INT32;
     } else if (cmd->opcode == NPU_COMPLEX_ARGMAX) {
         desc->slice_role = (uint8_t)((meta_bits >> 14u) & 0x07u);
-        if (aux_ref != 0u || (meta_bits & 0x63fffu) != 0u ||
+        desc->fp32_argmax_input = (uint8_t)((meta_bits >> 13u) & 1u);
+        if (aux_ref != 0u || (meta_bits & 0x61fffu) != 0u ||
             desc->slice_role > NPU_COMPLEX_SLICE_REDUCE0_FINAL ||
             (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE &&
-             desc->rows != 1u)) {
+             desc->rows != 1u) ||
+            (desc->fp32_argmax_input != 0u &&
+             source_dtype != NPU_DTYPE_INT32)) {
             return NPU_STATUS_BAD_DESC;
         }
         desc->function = NPU_FUNC_ARGMAX;
@@ -1627,7 +1630,8 @@ static npu_status_t npu_inline_decode_complex(
     meta->cme_stats_mode = desc->stats_mode;
     meta->internal_fp32_enable =
         (uint8_t)(cmd->opcode != NPU_COMPLEX_STAT &&
-                  cmd->opcode != NPU_COMPLEX_ARGMAX &&
+                  (cmd->opcode != NPU_COMPLEX_ARGMAX ||
+                   desc->fp32_argmax_input != 0u) &&
                   cmd->opcode != NPU_COMPLEX_ROPE &&
                   desc->quantized_add == 0u &&
                   desc->quantized_mul == 0u &&

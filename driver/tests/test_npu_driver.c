@@ -572,6 +572,23 @@ static int test_references_and_payload(void)
               256u,
               NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL,
               &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_complex_fp32_argmax_payload_encode(
+              0x100u,
+              0x120u,
+              1u,
+              256u,
+              NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL,
+              &payload) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 13u) & 1u) == 1u);
+    CHECK(((payload.lo >> 14u) & 0x07u) ==
+          NPU_DRV_COMPLEX_SLICE_REDUCE0_FINAL);
+    CHECK(npu_drv_complex_fp32_argmax_payload_encode(
+              0x100u,
+              0x120u,
+              2u,
+              256u,
+              NPU_DRV_COMPLEX_SLICE_REDUCE0_PARTIAL,
+              &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_dma_gather_nd_payload_encode(
               UINT32_C(0x0a000100),
               0x100u,
