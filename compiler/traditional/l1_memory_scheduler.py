@@ -149,10 +149,21 @@ def _task_reference_element_count(task: Any, key: str) -> int | None:
 
 
 def _task_dma_reference_byte_count(task: Any, key: str) -> int | None:
-    if task.engine != "dma" or key not in ("src0", "dst"):
+    if task.engine != "dma" or key not in ("src0", "dst", "aux0"):
         return None
     fields = task.descriptor.get("dma", {})
     if not isinstance(fields, Mapping):
+        return None
+    if task.opcode == "GATHER_ND":
+        count = _positive_descriptor_integer(fields.get("block_count"))
+        block_bytes = _positive_descriptor_integer(fields.get("block_bytes"))
+        if count is None or block_bytes is None:
+            return None
+        if key == "aux0":
+            return count * 4
+        if key == "dst":
+            return count * block_bytes
+        # Indexed accesses do not form one contiguous source segment.
         return None
     if task.opcode in ("PACK", "SPLIT"):
         count = _positive_descriptor_integer(fields.get("segment_count"))
@@ -268,6 +279,13 @@ def _task_segment_uses(
     uses: dict[LogicalSegment, SegmentUse] = {}
     for key in REFERENCE_KEYS:
         if key not in common:
+            continue
+        if (
+            task.engine == "dma"
+            and task.opcode == "GATHER_ND"
+            and key == "src0"
+        ):
+            # Gather deliberately keeps its sparse record source in DDR.
             continue
         tensor, reference_offset = _reference_tensor(
             common[key],
@@ -600,7 +618,7 @@ def _allocate_working_set_impl(
             lifetime[0] = min(lifetime[0], task_index)
             lifetime[1] = max(lifetime[1], task_index)
 
-        if task.engine == "dma":
+        if task.engine == "dma" and task.opcode != "GATHER_ND":
             continue
         raw_uses, key_segments = _task_segment_uses(task, tensors)
         scratch_raw_uses = {
@@ -1053,7 +1071,7 @@ def _rewrite_dma_for_working_set(
     previous: str | None,
     ordered_serial: bool = True,
 ) -> tuple[Any, bool]:
-    if task.opcode in ("GATHER_ND", "SCATTER_ND"):
+    if task.opcode == "SCATTER_ND":
         raise L1MemoryScheduleError(
             f"DMA opcode {task.opcode!r} requires an L1 index operand"
         )
@@ -1197,7 +1215,7 @@ def schedule_finite_l1(
     resident_dma_count = 0
 
     for task_index, task in enumerate(prepared_tasks):
-        if task.engine == "dma":
+        if task.engine == "dma" and task.opcode != "GATHER_ND":
             rewritten_dma, uses_l1 = _rewrite_dma_for_working_set(
                 task,
                 tensors,
@@ -1284,6 +1302,8 @@ def schedule_finite_l1(
         )
         scheduled.append(rewritten)
         previous = rewritten.name
+        if task.engine == "dma":
+            resident_dma_count += 1
 
         for transfer_index, use in enumerate(
             sorted(uses.values(), key=lambda item: item.l1_addr)

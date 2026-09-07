@@ -242,6 +242,9 @@ _OP_ALIASES = {
     "rms_norm": "RMSNorm",
     "rmsnorm": "RMSNorm",
     "qrmsnorm": "RMSNorm",
+    "gather": "Gather",
+    "gather_nd": "Gather",
+    "take": "Gather",
 }
 
 _ACTIVATION_OPS = frozenset(("GELU", "SiLU", "Tanh", "Sigmoid"))
@@ -514,6 +517,7 @@ def _node_attributes(
             "gamma_zero_point",
             "output_zero_point",
         },
+        "Gather": {"axis", "batch_dims"},
     }[op_type]
     unknown = sorted(set(attrs) - allowed)
     if unknown:
@@ -551,7 +555,34 @@ def _node_attributes(
                 f"is {parsed}, but output tensor uses {destination.dtype}",
             )
 
-    if op_type == "Requantize":
+    if op_type == "Gather":
+        rank = len(source[0].shape)
+        axis = _integer(
+            attrs.get("axis", 0),
+            f"{location}.attrs.axis",
+            -rank,
+            rank - 1,
+        )
+        if axis < 0:
+            axis += rank
+        if axis != 0:
+            raise _error(
+                f"{location}.attrs.axis",
+                "fixed-record Gather requires axis 0",
+            )
+        batch_dims = _integer(
+            attrs.get("batch_dims", 0),
+            f"{location}.attrs.batch_dims",
+            0,
+        )
+        if batch_dims != 0:
+            raise _error(
+                f"{location}.attrs.batch_dims",
+                "fixed-record Gather requires batch_dims 0",
+            )
+        attrs["axis"] = 0
+        attrs["batch_dims"] = 0
+    elif op_type == "Requantize":
         attrs["output_dtype"] = destination.dtype
         for field in ("accumulator_scale", "output_scale"):
             attrs[field] = _float(attrs.get(field), f"{location}.attrs.{field}")
@@ -1005,12 +1036,58 @@ def _validate_node(
         "LayerNorm": 3,
         "RMSNorm": 2,
         "Requantize": 1,
+        "Gather": 2,
     }[op_type]
     if len(source) != expected_inputs:
         raise _error(
             f"{location}.inputs",
             f"{op_type} requires {expected_inputs} inputs",
         )
+
+    if op_type == "Gather":
+        table, indices = source
+        if table.name not in constants:
+            raise _error(
+                f"{location}.inputs[0]",
+                "Gather table must be a serialized constant",
+            )
+        if len(table.shape) != 2:
+            raise _error(
+                f"{location}.inputs[0]",
+                "fixed-record Gather table must be rank 2",
+            )
+        if table.dtype not in SUPPORTED_DATA_DTYPES:
+            raise _error(
+                f"{location}.inputs[0]",
+                "Gather table must use int4, int8 or int16",
+            )
+        if indices.dtype != "int32" or len(indices.shape) != 1:
+            raise _error(
+                f"{location}.inputs[1]",
+                "Gather indices must be a rank-1 int32 tensor",
+            )
+        if _product(indices.shape) > 256:
+            raise _error(
+                f"{location}.inputs[1]",
+                "one Gather call supports at most 256 indices",
+            )
+        block_bytes = (
+            table.shape[1]
+            * {"int4": 4, "int8": 8, "int16": 16}[table.dtype]
+            + 7
+        ) // 8
+        if block_bytes > 4096:
+            raise _error(
+                f"{location}.inputs[0]",
+                "one Gather record must not exceed 4096 bytes",
+            )
+        expected_shape = (*indices.shape, table.shape[1])
+        if destination.shape != expected_shape or destination.dtype != table.dtype:
+            raise _error(
+                f"{location}.outputs[0]",
+                f"must use shape {list(expected_shape)} and dtype {table.dtype}",
+            )
+        return
 
     if op_type == "Requantize":
         if source[0].dtype != "int32":
@@ -1151,9 +1228,9 @@ def relax_function_to_model_document(
       ``transformer_npu.mul`` denotes widening INT8/INT16 multiplication with
       an INT32 result. ``transformer_npu.qmul`` denotes same-dtype quantized
       multiplication with explicit input and output quantization parameters.
-      The supported calls cover Matrix, Vector and Complex operations:
+      The supported calls cover Matrix, Vector, Complex and DMA operations:
       MatMul, Add, Mul, ReLU, Sigmoid, Tanh, GELU, SiLU, Softmax,
-      LayerNorm and RMSNorm.
+      LayerNorm, RMSNorm and fixed-record Gather/Take.
     * ``outputs`` names the function result tensors.
     """
 
@@ -1211,10 +1288,10 @@ def relax_function_to_model_document(
 
     for index, record in enumerate(inputs_raw):
         spec = _tensor_spec(record, f"inputs[{index}]")
-        if spec.dtype not in SUPPORTED_DATA_DTYPES:
+        if spec.dtype not in SUPPORTED_VALUE_DTYPES:
             raise _error(
                 f"inputs[{index}].dtype",
-                "external inputs must use int4, int8 or int16",
+                "external inputs must use int4, int8, int16 or int32",
             )
         register(spec, f"inputs[{index}].name")
         input_specs.append(spec)

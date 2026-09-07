@@ -519,6 +519,13 @@ RTL 根据 64-bit 字地址选择 L1 bank，编译器只分配连续字节区间
 
 TVM Relax 分区器会把数据流相连且均由 NPU 支持的复合算子合并为一个外部函数，再统一交给上述低层调度器。以量化后的 `MatMul → requantize → Sigmoid` 为例，Matrix 累加结果和 requantize 结果均作为同一函数内的 L1BUF 中间张量，不生成函数间主机写回；64×16 图在延迟常量装载策略下生成 `Matrix、requantize、Matrix、requantize、Sigmoid、Sigmoid` 的准入顺序，并保留两条 Matrix→Complex 逐块事件边。命令准入顺序不构成全局串行屏障，各引擎仍由事件依赖独立推进。分区序列化按 SSA 对象跟踪局部复合函数参数和返回值，重复的 Relax 名称提示不会造成节点重名或错误输出。
 
+TVM 的 `relax.take`、`gather` 和 `gather_nd` 在 `axis=0、batch_dims=0`、rank-2
+常量表和 rank-1 INT32 索引条件下统一 lower 为 `DMA_GATHER_ND`。记录宽度由
+常量表末维和 dtype 在编译期计算；一次指令支持 1～256 个索引、每条记录
+1～4096 byte。仅由 Gather 读取的常量保留在 weight DDR 镜像中，不分配 L1
+副本，也不生成 `__load_constant_N`；有限 L1 调度只装入索引并为结果分配 L1，
+随后直接从 DDR 取记录。packed INT4 的每一行独立补齐到字节边界。
+
 CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重叠，而不是仅检查命令排列。64×16 INT8 Matrix→SiLU 回归中，流水版本与两个独立 32 行参考调用逐元素一致；单次流水调用观测到 290 个 Matrix MAC 活跃周期，其中 162 个周期与 Complex 同时活跃。
 
 常量镜像不再由一条覆盖整个 arena 的 DMA 命令统一搬入。编译器只为实际被计算任务读取的常量生成独立 `__load_constant_N`，按首次使用顺序排列，并与输入和 Direct panel 搬运组成一条显式 DMA 链。这样第一块权重到达后即可启动 Matrix，后续权重可在前一 Matrix 执行期间预取；依赖归约仍保证每条计算命令只在自身输入和权重可见后启动。`runtime.json` 的 `instruction_schedule` 记录 `constant_prefetch_blocks`、`runtime_load_count` 和 `dma_compute_overlap_candidates`。两个独立 64×64 INT8 投影的 CModel 回归逐元素正确，并观测到 6,198 个 DMA/计算重叠周期；`dma_compute_overlap_cycles` 只统计 DMA 与 Matrix、Vector 或 Complex 实际同时活跃的周期。
@@ -591,6 +598,6 @@ conda run -n tf_2_18 python -m unittest discover \
   -s compiler/tests -v
 ```
 
-测试包含 packed INT4、INT8、INT16、INT32 张量检查、操作专有数据类型约束和保留位检查、各 payload 位段逐位检查、事件 ID、P1 操作码保留、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
+测试包含 packed INT4、INT8、INT16、INT32 张量检查、操作专有数据类型约束和保留位检查、各 payload 位段逐位检查、事件 ID、功能位操作码、COPY_ND 拆分、生成 C 文件编译、文件稳定性和真实框架模型导入。
 
 普通 L1BUF 的每个 Bank 使用 1R1W 伪双端 RAM，Matrix 与 Vector 独立提交请求。基址满足 `bank=(address//8)%16`；64B 对齐允许 Bank 0/8 两种起点，Matrix-B 的 256B 对齐和 Direct Panel 排布保持原定义。该策略降低并行读冲突，不保证任意运行时访问都不冲突。可在 `--target-config` JSON 中设置 `"l1_bank_coloring": false` 做对照。

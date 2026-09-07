@@ -649,6 +649,48 @@ def infer_graph(
                 f"{location}.output_dtype",
             )
             output_shapes = [(left.shape[0], right.shape[1])]
+        elif kind in ("gather", "take"):
+            require_count(operator, 2)
+            table, indices = inputs
+            if table.kind != "constant" or len(table.shape) != 2:
+                raise fail(
+                    location,
+                    "fixed-record Gather requires a rank-2 constant table",
+                )
+            if table.dtype not in ("int4", "int8", "int16"):
+                raise fail(
+                    location,
+                    "Gather table must use INT4, INT8 or INT16",
+                )
+            if indices.dtype != "int32" or len(indices.shape) != 1:
+                raise fail(
+                    location,
+                    "Gather indices must be a rank-1 INT32 tensor",
+                )
+            block_count = product(indices.shape)
+            block_bytes = logical_tensor_bytes((table.shape[1],), table.dtype)
+            if block_count > 256:
+                raise fail(location, "one Gather supports at most 256 indices")
+            if block_bytes > 4096:
+                raise fail(location, "one Gather record must not exceed 4096 bytes")
+            axis = normalize_axis(
+                operator.attributes.get("axis", 0),
+                len(table.shape),
+                f"{location}.axis",
+            )
+            if axis != 0:
+                raise fail(location, "fixed-record Gather requires axis 0")
+            batch_dims = parse_int(
+                operator.attributes.get("batch_dims", 0),
+                f"{location}.batch_dims",
+                0,
+            )
+            if batch_dims != 0:
+                raise fail(location, "fixed-record Gather requires batch_dims 0")
+            operator.attributes["_block_count"] = block_count
+            operator.attributes["_block_bytes"] = block_bytes
+            output_dtype = table.dtype
+            output_shapes = [indices.shape + (table.shape[1],)]
         elif kind in ("add", "mul"):
             require_count(operator, 2)
             left, right = inputs
@@ -1808,6 +1850,28 @@ def validate_target(target: TargetConfig) -> None:
         raise fail("target.direct_array_enable", "must be a boolean")
 
 
+def gather_source_constant_names(
+    tensors: Mapping[str, TensorInfo],
+    operators: Sequence[OperatorInfo],
+) -> set[str]:
+    """Return constants used exclusively as fixed-record Gather tables."""
+
+    operators_by_name = {operator.name: operator for operator in operators}
+    result: set[str] = set()
+    for tensor in tensors.values():
+        if tensor.kind != "constant" or not tensor.consumers:
+            continue
+        if all(
+            consumer in operators_by_name
+            and operators_by_name[consumer].op_type.lower()
+            in ("gather", "take")
+            and operators_by_name[consumer].inputs[0] == tensor.name
+            for consumer in tensor.consumers
+        ):
+            result.add(tensor.name)
+    return result
+
+
 def prepare_constant_arena(
     tensors: dict[str, TensorInfo],
     operators: Sequence[OperatorInfo],
@@ -1820,6 +1884,7 @@ def prepare_constant_arena(
     direct_weight_names = {
         plan.weight_name for plan in selected_direct.values()
     }
+    ddr_only_constants = gather_source_constant_names(tensors, operators)
     norm_beta_by_gamma: dict[str, str] = {}
     norm_gamma_by_beta: dict[str, str] = {}
     for operator in operators:
@@ -1871,6 +1936,8 @@ def prepare_constant_arena(
 
     for tensor in tensors.values():
         if tensor.kind != "constant":
+            continue
+        if tensor.name in ddr_only_constants:
             continue
         if tensor.name in paired_names:
             continue
@@ -1944,6 +2011,12 @@ def prepare_constant_arena(
             )
     for shift in shifts:
         requant_by_shift[shift] = arena.add_requant(shift)
+    # Keep Gather tables in DDR and append them after the L1-resident prefix.
+    # The runtime can load ordinary constants without mirroring a large
+    # embedding table into L1.
+    for tensor in tensors.values():
+        if tensor.name in ddr_only_constants:
+            add_constant(tensor)
     return arena, requant_by_shift
 
 
@@ -2100,6 +2173,16 @@ def allocate_model_storage(
     l1_excluded_names: set[str] | None = None,
 ) -> tuple[AddressAllocator, dict[str, AddressAllocator], bytes]:
     constant_image = arena.finalize()
+    ddr_only_constants = gather_source_constant_names(tensors, operators)
+    resident_constant_bytes = max(
+        (
+            offset + size
+            for name, (offset, size, _dtype, _layout)
+            in arena.entries.items()
+            if name not in ddr_only_constants
+        ),
+        default=0,
+    )
     l1_limit = (1 << 48) if streaming else target.l1_bytes
     l1_location = "logical L1 layout" if streaming else "L1 allocation"
     l1_allocator = AddressAllocator(
@@ -2113,7 +2196,11 @@ def allocate_model_storage(
         )
         for name in DDR_REGION_SELECTORS
     }
-    constant_l1_base = l1_allocator.allocate(len(constant_image), 256)
+    constant_l1_base = align_up(target.l1_base, 256)
+    if resident_constant_bytes:
+        constant_l1_base = l1_allocator.allocate(
+            resident_constant_bytes, 256
+        )
     constant_ddr_offset = ddr_allocators["weight"].allocate(
         len(constant_image), 256
     )
@@ -2130,12 +2217,22 @@ def allocate_model_storage(
                 storage_bytes=size,
             )
             tensors[name] = tensor
-        tensor.l1_addr = constant_l1_base + offset
+        tensor.l1_addr = (
+            None
+            if name in ddr_only_constants
+            else constant_l1_base + offset
+        )
         tensor.ddr_region = "weight"
         tensor.ddr_offset = constant_ddr_offset + offset
         tensor.storage_bytes = size
-        tensor.allocation_bytes = size
-        tensor.storage_id = f"constant:{name}"
+        tensor.allocation_bytes = (
+            0 if name in ddr_only_constants else size
+        )
+        tensor.storage_id = (
+            f"constant-ddr:{name}"
+            if name in ddr_only_constants
+            else f"constant:{name}"
+        )
         tensor.layout = layout
 
     allocate_high_level_l1(
@@ -5309,6 +5406,34 @@ def lower_simple_operator(
     sources = [tensors[name] for name in operator.inputs]
     destination = tensors[operator.outputs[0]]
 
+    if kind in ("gather", "take"):
+        table, indices = sources
+        return [
+            VirtualTask(
+                name=operator.name,
+                engine="dma",
+                opcode="GATHER_ND",
+                reads=(table.name, indices.name),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {
+                        "src0": tensor_reference(table, "ddr"),
+                        "aux0": indices.name,
+                        "dst": destination.name,
+                    },
+                    "dma": {
+                        "block_count": operator.attributes["_block_count"],
+                        "block_bytes": operator.attributes["_block_bytes"],
+                    },
+                },
+                planning={
+                    "ddr_resident_source": True,
+                    "fixed_record_bytes": operator.attributes["_block_bytes"],
+                },
+                high_level_node=operator.name,
+            )
+        ]
+
     if kind == "fp32mac":
         source = sources[0]
         scale = sources[1]
@@ -6176,11 +6301,26 @@ def constant_block_bases(
     tensors: Mapping[str, TensorInfo],
     arena: ConstantArena,
 ) -> tuple[int, int]:
+    l1_base: int | None = None
+    ddr_base: int | None = None
     for name, (offset, _size, _dtype, _layout) in arena.entries.items():
         tensor = tensors[name]
-        assert tensor.l1_addr is not None and tensor.ddr_offset is not None
-        return tensor.l1_addr - offset, tensor.ddr_offset - offset
-    raise fail("constants", "constant arena has no entries")
+        if tensor.ddr_offset is None:
+            raise fail("constants", f"constant {name!r} has no DDR address")
+        candidate_ddr = tensor.ddr_offset - offset
+        if ddr_base is None:
+            ddr_base = candidate_ddr
+        elif ddr_base != candidate_ddr:
+            raise fail("constants", "constant DDR image is not contiguous")
+        if tensor.l1_addr is not None:
+            candidate_l1 = tensor.l1_addr - offset
+            if l1_base is None:
+                l1_base = candidate_l1
+            elif l1_base != candidate_l1:
+                raise fail("constants", "constant L1 image is not contiguous")
+    if ddr_base is None:
+        raise fail("constants", "constant arena has no entries")
+    return 0 if l1_base is None else l1_base, ddr_base
 
 
 def lower_model_tasks(
@@ -6266,6 +6406,8 @@ def lower_model_tasks(
         # intentionally not transferred.
         for index, (name, entry) in enumerate(arena.entries.items()):
             offset, byte_count, _dtype, layout = entry
+            if tensors[name].l1_addr is None:
+                continue
             tasks.append(
                 VirtualTask(
                     name=f"__load_constant_{index}",

@@ -191,6 +191,111 @@ class TvmRelaxBackendTests(unittest.TestCase):
         self.assertTrue(result.command_image)
         self.assertTrue(result.constant_image)
 
+    def test_take_lowers_to_ddr_resident_int4_gather(self) -> None:
+        description = external_function(
+            symbol="embedding_lookup_int4",
+            inputs=[tensor("token_ids", [2], "int32")],
+            constants=[
+                {
+                    **tensor("embedding", [4, 8], "int4"),
+                    "data": [(index % 16) - 8 for index in range(32)],
+                }
+            ],
+            nodes=[
+                {
+                    "name": "lookup",
+                    "op": "relax.take",
+                    "inputs": ["embedding", "token_ids"],
+                    "outputs": [tensor("hidden", [2, 8], "int4")],
+                    "attrs": {"axis": 0},
+                }
+            ],
+            outputs=["hidden"],
+        )
+
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        self.assertEqual(document["operators"][0]["type"], "Gather")
+        self.assertEqual(
+            document["operators"][0]["attributes"],
+            {"axis": 0, "batch_dims": 0},
+        )
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        gather = next(task for task in result.tasks if task.name == "lookup")
+        self.assertEqual((gather.engine, gather.opcode), ("dma", "GATHER_ND"))
+        self.assertEqual(gather.descriptor["dma"]["block_count"], 2)
+        self.assertEqual(gather.descriptor["dma"]["block_bytes"], 4)
+        self.assertEqual(gather.descriptor["common"]["src0"]["space"], "ddr")
+        self.assertEqual(gather.descriptor["common"]["src0"]["dtype"], "int4")
+        self.assertIsNone(result.tensors["embedding"].l1_addr)
+        self.assertEqual(
+            result.tensors["embedding"].storage_id,
+            "constant-ddr:embedding",
+        )
+        self.assertFalse(
+            any(
+                task.name.startswith("__load_constant_")
+                and "embedding" in task.writes
+                for task in result.tasks
+            )
+        )
+        command = next(
+            operation
+            for operation in result.assembled_operations
+            if operation.name == "lookup"
+        )
+        self.assertEqual(command.opcode, 11)
+        self.assertEqual(command.engine_opcode, 0x28)
+
+    def test_gather_survives_finite_l1_streaming(self) -> None:
+        constants = []
+        nodes = []
+        outputs = []
+        for index in range(3):
+            table_name = f"table{index}"
+            output_name = f"out{index}"
+            constants.append(
+                {
+                    **tensor(table_name, [1, 4000], "int8"),
+                    "data": [index] * 4000,
+                }
+            )
+            nodes.append(
+                {
+                    "name": f"gather{index}",
+                    "op": "relax.take",
+                    "inputs": [table_name, "indices"],
+                    "outputs": [tensor(output_name, [100, 4000], "int8")],
+                    "attrs": {"axis": 0},
+                }
+            )
+            outputs.append(output_name)
+        description = external_function(
+            symbol="streamed_gathers",
+            inputs=[tensor("indices", [100], "int32")],
+            constants=constants,
+            nodes=nodes,
+            outputs=outputs,
+        )
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        self.assertEqual(
+            result.runtime["memory_schedule"]["mode"],
+            "working_set_streaming",
+        )
+        gathers = [task for task in result.tasks if task.opcode == "GATHER_ND"]
+        self.assertEqual(len(gathers), 3)
+        for task in gathers:
+            self.assertEqual(task.descriptor["common"]["src0"]["space"], "ddr")
+            self.assertEqual(task.descriptor["common"]["aux0"]["space"], "l1")
+            self.assertEqual(task.descriptor["common"]["dst"]["space"], "l1")
+        self.assertEqual(
+            result.runtime["memory_schedule"]["load_task_count"],
+            1,
+        )
+
     def test_matrix_to_complex_is_tiled_and_admitted_as_a_pipeline(self) -> None:
         rows = 64
         width = 16

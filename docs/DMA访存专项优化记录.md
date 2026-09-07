@@ -204,5 +204,22 @@ L1 读取一次。每条记录独立检查 DDR 地址范围，目标按记录宽
 `ISA_FEATURE[0]` 置 1，当前功能值为 `0x3`。验证包括 CModel 43 项完整回归、
 RTL control 回归、RTL lint，以及 DMA 引擎中两条索引按 `[2, 0]` 顺序读取记录的
 功能测试。上述验证均通过。Gather 消除了单次查表中的 CPU 地址计算和大块搬运，
-整模型 token 周期收益仍需在 TVM Gather lowering、DDR 常量驻留和 Qwen 裸机程序
-接通后测量。
+整模型 token 周期收益仍需在 Qwen 裸机程序接通后测量。
+
+## 15. TVM Gather lowering 与 DDR 常量驻留
+
+TVM 序列化后端现在识别 `relax.take`、`gather` 和 `gather_nd`，并在
+`axis=0、batch_dims=0`、rank-2 常量表、rank-1 INT32 索引的受限语义下生成
+高层 `Gather`。模型编译器根据表的末维和 dtype 静态计算 `block_bytes`，再生成
+`DMA_GATHER_ND`；运行时只提供索引值，不计算地址、记录宽度或量化参数。
+
+仅由 Gather 使用的常量被标为 DDR-only。常量仍保留在统一部署镜像中，但不占用
+L1 地址，也不会生成整表 `__load_constant_N`。非流式调度先把输入索引搬入 L1；
+有限 L1 调度则把 Gather 作为具有 DDR 源、L1 索引和 L1 目标的特殊 DMA 任务，
+可复用已经装入的索引，并在结果最后一次使用后复用 L1 空间。INT4 表按行分别补齐，
+因此奇数末维也不会导致下一条记录从半字节地址开始。
+
+新增回归覆盖两项场景：2 个索引访问 packed INT4 表时生成 opcode 11，且表没有
+L1 副本；三个 400,000-byte Gather 输出迫使编译器进入有限 L1 模式，三个任务仍
+保持 DDR→L1 方向并只装入一次共享索引。TVM 后端 32 项测试和传统汇编器/Direct
+调度 37 项测试均通过。
