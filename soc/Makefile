@@ -34,7 +34,8 @@ WRITE_ADAPTER_RTL := soc/rtl/integration/npu_soc_write_adapter.sv
 WRITE_ADAPTER_TB := soc/sim/verilator/tb_npu_soc_write_adapter.sv
 WRITE_ADAPTER_OBJ := $(PROJECT_ROOT)/.work/soc_write_adapter_obj_make
 SOC_DMA_OBJ := $(PROJECT_ROOT)/.work/soc_dma_obj_make
-SOC_DMA_RTL := soc/rtl/alkaid/perip/apb_soc_dma.sv
+SOC_DMA_RTL := soc/rtl/alkaid/memory/soc_dma_burst_buffer.sv \
+	soc/rtl/alkaid/perip/apb_soc_dma.sv
 SOC_DMA_TB := soc/sim/verilator/tb_apb_soc_dma.sv
 PDRAM_OBJ := $(PROJECT_ROOT)/.work/soc_pdram_obj_make
 PDRAM_TB := soc/sim/verilator/tb_pdram_axi_controller.sv

@@ -223,3 +223,41 @@ L1 地址，也不会生成整表 `__load_constant_N`。非流式调度先把输
 L1 副本；三个 400,000-byte Gather 输出迫使编译器进入有限 L1 模式，三个任务仍
 保持 DDR→L1 方向并只装入一次共享索引。TVM 后端 32 项测试和传统汇编器/Direct
 调度 37 项测试均通过。
+
+## 16. SoC 通用 DMA 的 AXI 突发化
+
+初版通用 DMA 虽然已经把大块搬运从 CPU 循环中移出，但对齐路径仍按每 8 byte
+分别发出一次 AXI 读地址和一次 AXI 写地址。数据总量不变时，这会让地址握手、
+写响应和互连仲裁开销随数据量线性增长，无法充分利用 64-bit 数据通路。
+
+当前实现把自然 8-byte 对齐的 copy 和 fill 合并为最多 16 beat、128 byte 的
+AXI INCR burst，并在源或目的 4 KiB 边界处自动截断 burst。非对齐首尾仍使用
+1/2/4/8 byte 单次传输，因此 APB 寄存器 ABI、任意 byte 地址和任意长度语义均
+保持不变。copy 路径先把一个读 burst 放入 16×64-bit 同步简单双端口 RAM，再发出
+对应写 burst；RAM 数据不复位并显式采用 distributed RAM，避免综合成 1024 个
+带复位的数据触发器。fill 路径直接生成重复字节，无需读取源缓冲区。
+
+专项 RTL 测试得到以下结果：
+
+| 场景 | 读 burst | 写 burst | 结果 |
+| --- | ---: | ---: | --- |
+| 37 byte 非对齐 copy | 保持自动拆分 | 保持自动拆分 | 逐 byte 一致 |
+| 29 byte fill | 0 | 自动拆分 | 逐 byte 一致 |
+| 256 byte 对齐 copy | 2 | 2 | 逐 byte 一致 |
+| 256 byte copy，源地址跨 4 KiB | 3 | 3 | backpressure 下逐 byte 一致 |
+
+其中 256 byte 对齐搬运原来需要 16 次读地址和 16 次写地址事务，现在只需 2 次读
+和 2 次写，地址事务总数从 32 降到 4，减少 87.5%。跨界用例从源地址
+`0x0fc0` 开始，按 8、16、8 beat 拆成三个 burst，没有产生越过 4 KiB 的 AXI
+事务。
+
+完整 RV64 SoC smoke 同时通过通用 DMA、生成式 INT4 AOT 和 NPU Matrix 路径，
+输出 `SOC_GENERAL_DMA_PASS`、`SOC_NPU_AOT_PASS` 与 `SOC_NPU_SMOKE_PASS`。
+Alkaid 和集成顶层 lint 没有新增来自 DMA 的告警；日志中仍有 CPU 原代码的位宽、
+匿名 generate 和 reset 同步属性告警，需要另行收敛。
+
+该优化减少的是事务控制与仲裁开销，不会降低模型必须读取的权重 byte 数。当前
+copy 采用“完整读入一个 burst，再完整写出”的保守流水，读写阶段尚未重叠；若后续
+测量显示通用搬运仍占显著比例，可以用两个同规格 RAM bank 做 ping-pong，在不改变
+软件 ABI 的情况下重叠第 N 个 burst 的写和第 N+1 个 burst 的读。Qwen 达到
+2 token/s 仍需要继续消除整层 staging、实现跨算子地址直连，并降低 INT8 权重流量。

@@ -79,6 +79,7 @@ soc/rtl/alkaid/memory/gnrl_ram_pseudo_dual_axi.sv
 soc/rtl/alkaid/memory/pdram_axi_controller.sv
 soc/rtl/alkaid/memory/reg_wb_fifo.sv
 soc/rtl/alkaid/memory/simple_axi_ram.sv
+soc/rtl/alkaid/memory/soc_dma_burst_buffer.sv
 soc/rtl/alkaid/perip/apb_adv_timer/adv_timer_apb_if.v
 soc/rtl/alkaid/perip/apb_adv_timer/apb_adv_timer.v
 soc/rtl/alkaid/perip/apb_adv_timer/comparator.v

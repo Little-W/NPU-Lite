@@ -1,11 +1,11 @@
 `timescale 1ns/1ps
 
-// Small software-controlled memory-to-memory DMA for the RV64 SoC.
+// Software-controlled memory DMA for the RV64 SoC.
 //
-// The engine deliberately keeps only one read and one write outstanding.  It
-// moves the widest naturally aligned item supported by both addresses, so the
-// common aligned path transfers eight bytes per AXI read/write pair while
-// still accepting arbitrary byte addresses and lengths.
+// Aligned traffic is grouped into at most sixteen 64-bit AXI beats. One
+// synchronous simple-dual-port RAM holds a complete read burst before it is
+// written, so read and write backpressure cannot lose data. Misaligned heads
+// and tails retain the 1/2/4/8-byte transfer path.
 module apb_soc_dma #(
     parameter int ADDR_WIDTH = 64,
     parameter int ID_WIDTH = 2
@@ -62,26 +62,29 @@ module apb_soc_dma #(
     output logic                  m_axi_rready_o
 );
 
-    localparam logic [7:0] REG_CONTROL     = 8'h00;
-    localparam logic [7:0] REG_STATUS      = 8'h04;
-    localparam logic [7:0] REG_SOURCE_LO   = 8'h08;
-    localparam logic [7:0] REG_SOURCE_HI   = 8'h0c;
-    localparam logic [7:0] REG_DEST_LO     = 8'h10;
-    localparam logic [7:0] REG_DEST_HI     = 8'h14;
-    localparam logic [7:0] REG_LENGTH      = 8'h18;
-    localparam logic [7:0] REG_TRANSFERRED = 8'h1c;
-    localparam logic [7:0] REG_ERROR       = 8'h20;
-    localparam logic [7:0] REG_FILL_VALUE  = 8'h24;
+    localparam logic [11:0] REG_CONTROL     = 12'h000;
+    localparam logic [11:0] REG_STATUS      = 12'h004;
+    localparam logic [11:0] REG_SOURCE_LO   = 12'h008;
+    localparam logic [11:0] REG_SOURCE_HI   = 12'h00c;
+    localparam logic [11:0] REG_DEST_LO     = 12'h010;
+    localparam logic [11:0] REG_DEST_HI     = 12'h014;
+    localparam logic [11:0] REG_LENGTH      = 12'h018;
+    localparam logic [11:0] REG_TRANSFERRED = 12'h01c;
+    localparam logic [11:0] REG_ERROR       = 12'h020;
+    localparam logic [11:0] REG_FILL_VALUE  = 12'h024;
 
     localparam logic [31:0] ERROR_NONE       = 32'd0;
     localparam logic [31:0] ERROR_READ_RESP  = 32'd1;
     localparam logic [31:0] ERROR_WRITE_RESP = 32'd2;
+    localparam int unsigned MAX_BURST_BEATS  = 16;
 
     typedef enum logic [2:0] {
         DMA_IDLE,
+        DMA_PREPARE,
         DMA_READ_ADDRESS,
         DMA_READ_DATA,
-        DMA_WRITE_ADDRESS_DATA,
+        DMA_WRITE_ADDRESS,
+        DMA_WRITE_DATA,
         DMA_WRITE_RESPONSE
     } dma_state_t;
 
@@ -93,7 +96,6 @@ module apb_soc_dma #(
     logic [ADDR_WIDTH-1:0] current_destination_q;
     logic [31:0] remaining_q;
     logic [31:0] transferred_q;
-    logic [63:0] read_data_q;
     logic [31:0] error_code_q;
     logic busy_q;
     logic done_q;
@@ -101,54 +103,88 @@ module apb_soc_dma #(
     logic irq_enable_q;
     logic fill_mode_q;
     logic [7:0] fill_value_q;
-    logic aw_sent_q;
-    logic w_sent_q;
 
-    logic [3:0] chunk_bytes;
-    logic [ADDR_WIDTH-1:0] chunk_bytes_addr;
-    logic [31:0] chunk_bytes_count;
-    logic [2:0] chunk_size;
+    logic [2:0] beat_size_q;
+    logic [4:0] burst_beats_q;
+    logic [8:0] transfer_bytes_q;
+    logic [4:0] read_index_q;
+    logic [4:0] write_index_q;
+
+    logic [2:0] planned_beat_size;
+    logic [3:0] planned_beat_bytes;
+    logic [4:0] planned_burst_beats;
+    logic [8:0] planned_transfer_bytes;
+    logic [9:0] source_boundary_beats;
+    logic [9:0] destination_boundary_beats;
+    logic [31:0] remaining_full_beats;
     logic [7:0] base_strobe;
     logic apb_write;
     logic start_write;
+    logic read_beat_accept;
+    logic write_beat_accept;
+    logic expected_read_last;
+    logic buffer_write_valid;
+    logic [3:0] buffer_write_addr;
+    logic [63:0] buffer_write_data;
+    logic buffer_read_valid;
+    logic [3:0] buffer_read_addr;
+    logic [63:0] buffer_read_data;
 
     assign apb_write = psel_i && penable_i && pwrite_i;
-    assign start_write = apb_write && paddr_i[7:0] == REG_CONTROL &&
+    assign start_write = apb_write && paddr_i == REG_CONTROL &&
                          pwdata_i[0];
     assign pready_o = 1'b1;
     assign pslverr_o = 1'b0;
     assign irq_o = irq_enable_q && (done_q || error_q);
-    assign chunk_bytes_addr = {{(ADDR_WIDTH-4){1'b0}}, chunk_bytes};
-    assign chunk_bytes_count = {28'd0, chunk_bytes};
+
+    assign remaining_full_beats = remaining_q >> 3;
+    assign source_boundary_beats = 10'(
+        (13'h1000 - {1'b0, current_source_q[11:0]}) >> 3);
+    assign destination_boundary_beats = 10'(
+        (13'h1000 - {1'b0, current_destination_q[11:0]}) >> 3);
 
     always_comb begin
         if (remaining_q >= 8 &&
             (fill_mode_q || current_source_q[2:0] == 3'd0) &&
             current_destination_q[2:0] == 3'd0) begin
-            chunk_bytes = 4'd8;
-            chunk_size = 3'd3;
+            planned_beat_bytes = 4'd8;
+            planned_beat_size = 3'd3;
             base_strobe = 8'hff;
         end else if (remaining_q >= 4 &&
                      (fill_mode_q || current_source_q[1:0] == 2'd0) &&
                      current_destination_q[1:0] == 2'd0) begin
-            chunk_bytes = 4'd4;
-            chunk_size = 3'd2;
+            planned_beat_bytes = 4'd4;
+            planned_beat_size = 3'd2;
             base_strobe = 8'h0f;
         end else if (remaining_q >= 2 &&
                      (fill_mode_q || current_source_q[0] == 1'b0) &&
                      current_destination_q[0] == 1'b0) begin
-            chunk_bytes = 4'd2;
-            chunk_size = 3'd1;
+            planned_beat_bytes = 4'd2;
+            planned_beat_size = 3'd1;
             base_strobe = 8'h03;
         end else begin
-            chunk_bytes = 4'd1;
-            chunk_size = 3'd0;
+            planned_beat_bytes = 4'd1;
+            planned_beat_size = 3'd0;
             base_strobe = 8'h01;
         end
+
+        planned_burst_beats = 5'd1;
+        if (planned_beat_size == 3'd3) begin
+            planned_burst_beats = 5'(MAX_BURST_BEATS);
+            if (remaining_full_beats < MAX_BURST_BEATS)
+                planned_burst_beats = remaining_full_beats[4:0];
+            if (!fill_mode_q &&
+                source_boundary_beats < 10'(planned_burst_beats))
+                planned_burst_beats = source_boundary_beats[4:0];
+            if (destination_boundary_beats < 10'(planned_burst_beats))
+                planned_burst_beats = destination_boundary_beats[4:0];
+        end
+        planned_transfer_bytes =
+            9'(planned_beat_bytes) * 9'(planned_burst_beats);
     end
 
     always_comb begin
-        unique case (paddr_i[7:0])
+        unique case (paddr_i)
             REG_CONTROL: prdata_o = {
                 29'd0, fill_mode_q, irq_enable_q, 1'b0
             };
@@ -167,28 +203,57 @@ module apb_soc_dma #(
         endcase
     end
 
+    assign read_beat_accept =
+        state_q == DMA_READ_DATA && m_axi_rvalid_i && m_axi_rready_o;
+    assign write_beat_accept =
+        state_q == DMA_WRITE_DATA && m_axi_wvalid_o && m_axi_wready_i;
+    assign expected_read_last = read_index_q + 5'd1 == burst_beats_q;
+    assign buffer_write_valid = read_beat_accept;
+    assign buffer_write_addr = read_index_q[3:0];
+    assign buffer_write_data = m_axi_rdata_i >>
+        {current_source_q[2:0], 3'b000};
+    assign buffer_read_valid =
+        state_q == DMA_WRITE_ADDRESS ||
+        (write_beat_accept && write_index_q + 5'd1 < burst_beats_q);
+    assign buffer_read_addr = state_q == DMA_WRITE_ADDRESS
+        ? 4'd0 : write_index_q[3:0] + 4'd1;
+
+    soc_dma_burst_buffer #(
+        .DATA_WIDTH(64),
+        .DEPTH(MAX_BURST_BEATS)
+    ) u_burst_buffer (
+        .clk_i(clk_i),
+        .write_valid_i(buffer_write_valid),
+        .write_addr_i(buffer_write_addr),
+        .write_data_i(buffer_write_data),
+        .read_valid_i(buffer_read_valid),
+        .read_addr_i(buffer_read_addr),
+        .read_data_o(buffer_read_data)
+    );
+
     always_comb begin
         m_axi_awid_o = {ID_WIDTH{1'b1}};
         m_axi_awaddr_o = current_destination_q;
-        m_axi_awlen_o = 8'd0;
-        m_axi_awsize_o = chunk_size;
+        m_axi_awlen_o = 8'(burst_beats_q - 5'd1);
+        m_axi_awsize_o = beat_size_q;
         m_axi_awburst_o = 2'b01;
         m_axi_awlock_o = 1'b0;
         m_axi_awcache_o = 4'b0011;
         m_axi_awprot_o = 3'b000;
         m_axi_awqos_o = 4'd0;
-        m_axi_awvalid_o = state_q == DMA_WRITE_ADDRESS_DATA && !aw_sent_q;
-        m_axi_wdata_o = read_data_q <<
+        m_axi_awvalid_o = state_q == DMA_WRITE_ADDRESS;
+        m_axi_wdata_o = (fill_mode_q ? {8{fill_value_q}} :
+                         buffer_read_data) <<
             {current_destination_q[2:0], 3'b000};
         m_axi_wstrb_o = base_strobe << current_destination_q[2:0];
-        m_axi_wlast_o = 1'b1;
-        m_axi_wvalid_o = state_q == DMA_WRITE_ADDRESS_DATA && !w_sent_q;
+        m_axi_wlast_o = write_index_q + 5'd1 == burst_beats_q;
+        m_axi_wvalid_o = state_q == DMA_WRITE_DATA;
         m_axi_bready_o = state_q == DMA_WRITE_RESPONSE;
 
         m_axi_arid_o = {ID_WIDTH{1'b1}};
         m_axi_araddr_o = current_source_q;
-        m_axi_arlen_o = 8'd0;
-        m_axi_arsize_o = chunk_size;
+        m_axi_arlen_o = 8'(burst_beats_q - 5'd1);
+        m_axi_arsize_o = beat_size_q;
         m_axi_arburst_o = 2'b01;
         m_axi_arlock_o = 1'b0;
         m_axi_arcache_o = 4'b0011;
@@ -208,7 +273,6 @@ module apb_soc_dma #(
             current_destination_q <= '0;
             remaining_q <= 32'd0;
             transferred_q <= 32'd0;
-            read_data_q <= 64'd0;
             error_code_q <= ERROR_NONE;
             busy_q <= 1'b0;
             done_q <= 1'b0;
@@ -216,12 +280,15 @@ module apb_soc_dma #(
             irq_enable_q <= 1'b0;
             fill_mode_q <= 1'b0;
             fill_value_q <= 8'd0;
-            aw_sent_q <= 1'b0;
-            w_sent_q <= 1'b0;
+            beat_size_q <= 3'd0;
+            burst_beats_q <= 5'd1;
+            transfer_bytes_q <= 9'd1;
+            read_index_q <= 5'd0;
+            write_index_q <= 5'd0;
         end else begin
-            if (apb_write && paddr_i[7:0] == REG_CONTROL)
+            if (apb_write && paddr_i == REG_CONTROL)
                 irq_enable_q <= pwdata_i[1];
-            if (apb_write && paddr_i[7:0] == REG_STATUS) begin
+            if (apb_write && paddr_i == REG_STATUS) begin
                 if (pwdata_i[1]) done_q <= 1'b0;
                 if (pwdata_i[2]) begin
                     error_q <= 1'b0;
@@ -229,7 +296,7 @@ module apb_soc_dma #(
                 end
             end
             if (!busy_q && apb_write) begin
-                unique case (paddr_i[7:0])
+                unique case (paddr_i)
                     REG_SOURCE_LO: source_q[31:0] <= pwdata_i;
                     REG_SOURCE_HI: source_q[63:32] <= pwdata_i;
                     REG_DEST_LO: destination_q[31:0] <= pwdata_i;
@@ -242,102 +309,109 @@ module apb_soc_dma #(
 
             unique case (state_q)
                 DMA_IDLE: begin
-                        aw_sent_q <= 1'b0;
-                        w_sent_q <= 1'b0;
-                        if (start_write) begin
-                            fill_mode_q <= pwdata_i[2];
-                            current_source_q <= source_q;
-                            current_destination_q <= destination_q;
-                            remaining_q <= length_q;
-                            transferred_q <= 32'd0;
-                            error_code_q <= ERROR_NONE;
-                            error_q <= 1'b0;
-                            if (length_q == 0) begin
-                                busy_q <= 1'b0;
-                                done_q <= 1'b1;
-                            end else begin
-                                busy_q <= 1'b1;
-                                done_q <= 1'b0;
-                                if (pwdata_i[2]) begin
-                                    read_data_q <= {8{fill_value_q}};
-                                    state_q <= DMA_WRITE_ADDRESS_DATA;
-                                end else begin
-                                    state_q <= DMA_READ_ADDRESS;
-                                end
-                            end
+                    if (start_write) begin
+                        fill_mode_q <= pwdata_i[2];
+                        current_source_q <= source_q;
+                        current_destination_q <= destination_q;
+                        remaining_q <= length_q;
+                        transferred_q <= 32'd0;
+                        error_code_q <= ERROR_NONE;
+                        error_q <= 1'b0;
+                        read_index_q <= 5'd0;
+                        write_index_q <= 5'd0;
+                        if (length_q == 0) begin
+                            busy_q <= 1'b0;
+                            done_q <= 1'b1;
+                        end else begin
+                            busy_q <= 1'b1;
+                            done_q <= 1'b0;
+                            state_q <= DMA_PREPARE;
                         end
+                    end
                 end
+
+                DMA_PREPARE: begin
+                    beat_size_q <= planned_beat_size;
+                    burst_beats_q <= planned_burst_beats;
+                    transfer_bytes_q <= planned_transfer_bytes;
+                    read_index_q <= 5'd0;
+                    write_index_q <= 5'd0;
+                    state_q <= fill_mode_q
+                        ? DMA_WRITE_ADDRESS : DMA_READ_ADDRESS;
+                end
+
                 DMA_READ_ADDRESS: begin
-                        if (m_axi_arvalid_o && m_axi_arready_i)
-                            state_q <= DMA_READ_DATA;
+                    if (m_axi_arvalid_o && m_axi_arready_i)
+                        state_q <= DMA_READ_DATA;
                 end
+
                 DMA_READ_DATA: begin
-                        if (m_axi_rvalid_i && m_axi_rready_o) begin
-                            if (m_axi_rresp_i != 2'b00 || !m_axi_rlast_i ||
-                                m_axi_rid_i != {ID_WIDTH{1'b1}}) begin
-                                state_q <= DMA_IDLE;
-                                busy_q <= 1'b0;
-                                error_q <= 1'b1;
-                                error_code_q <= ERROR_READ_RESP;
-                            end else begin
-                                read_data_q <= m_axi_rdata_i >>
-                                    {current_source_q[2:0], 3'b000};
-                                aw_sent_q <= 1'b0;
-                                w_sent_q <= 1'b0;
-                                state_q <= DMA_WRITE_ADDRESS_DATA;
-                            end
+                    if (read_beat_accept) begin
+                        if (m_axi_rresp_i != 2'b00 ||
+                            m_axi_rid_i != {ID_WIDTH{1'b1}} ||
+                            m_axi_rlast_i != expected_read_last) begin
+                            state_q <= DMA_IDLE;
+                            busy_q <= 1'b0;
+                            error_q <= 1'b1;
+                            error_code_q <= ERROR_READ_RESP;
+                        end else if (expected_read_last) begin
+                            write_index_q <= 5'd0;
+                            state_q <= DMA_WRITE_ADDRESS;
+                        end else begin
+                            read_index_q <= read_index_q + 5'd1;
                         end
+                    end
                 end
-                DMA_WRITE_ADDRESS_DATA: begin
-                        if (m_axi_awvalid_o && m_axi_awready_i)
-                            aw_sent_q <= 1'b1;
-                        if (m_axi_wvalid_o && m_axi_wready_i)
-                            w_sent_q <= 1'b1;
-                        if ((aw_sent_q ||
-                             (m_axi_awvalid_o && m_axi_awready_i)) &&
-                            (w_sent_q ||
-                             (m_axi_wvalid_o && m_axi_wready_i))) begin
+
+                DMA_WRITE_ADDRESS: begin
+                    if (m_axi_awvalid_o && m_axi_awready_i)
+                        state_q <= DMA_WRITE_DATA;
+                end
+
+                DMA_WRITE_DATA: begin
+                    if (write_beat_accept) begin
+                        if (m_axi_wlast_o)
                             state_q <= DMA_WRITE_RESPONSE;
-                        end
+                        else
+                            write_index_q <= write_index_q + 5'd1;
+                    end
                 end
+
                 DMA_WRITE_RESPONSE: begin
-                        if (m_axi_bvalid_i && m_axi_bready_o) begin
-                            aw_sent_q <= 1'b0;
-                            w_sent_q <= 1'b0;
-                            if (m_axi_bresp_i != 2'b00 ||
-                                m_axi_bid_i != {ID_WIDTH{1'b1}}) begin
-                                state_q <= DMA_IDLE;
-                                busy_q <= 1'b0;
-                                error_q <= 1'b1;
-                                error_code_q <= ERROR_WRITE_RESP;
-                            end else if (remaining_q == chunk_bytes_count) begin
-                                state_q <= DMA_IDLE;
-                                if (!fill_mode_q)
-                                    current_source_q <=
-                                        current_source_q + chunk_bytes_addr;
-                                current_destination_q <=
-                                    current_destination_q + chunk_bytes_addr;
-                                remaining_q <= 32'd0;
-                                transferred_q <=
-                                    transferred_q + chunk_bytes_count;
-                                busy_q <= 1'b0;
-                                done_q <= 1'b1;
-                            end else begin
-                                if (!fill_mode_q)
-                                    current_source_q <=
-                                        current_source_q + chunk_bytes_addr;
-                                current_destination_q <=
-                                    current_destination_q + chunk_bytes_addr;
-                                remaining_q <=
-                                    remaining_q - chunk_bytes_count;
-                                transferred_q <=
-                                    transferred_q + chunk_bytes_count;
-                                state_q <= fill_mode_q
-                                    ? DMA_WRITE_ADDRESS_DATA
-                                    : DMA_READ_ADDRESS;
-                            end
+                    if (m_axi_bvalid_i && m_axi_bready_o) begin
+                        if (m_axi_bresp_i != 2'b00 ||
+                            m_axi_bid_i != {ID_WIDTH{1'b1}}) begin
+                            state_q <= DMA_IDLE;
+                            busy_q <= 1'b0;
+                            error_q <= 1'b1;
+                            error_code_q <= ERROR_WRITE_RESP;
+                        end else if (remaining_q == 32'(transfer_bytes_q)) begin
+                            state_q <= DMA_IDLE;
+                            if (!fill_mode_q)
+                                current_source_q <= current_source_q +
+                                    ADDR_WIDTH'(transfer_bytes_q);
+                            current_destination_q <= current_destination_q +
+                                ADDR_WIDTH'(transfer_bytes_q);
+                            remaining_q <= 32'd0;
+                            transferred_q <= transferred_q +
+                                32'(transfer_bytes_q);
+                            busy_q <= 1'b0;
+                            done_q <= 1'b1;
+                        end else begin
+                            if (!fill_mode_q)
+                                current_source_q <= current_source_q +
+                                    ADDR_WIDTH'(transfer_bytes_q);
+                            current_destination_q <= current_destination_q +
+                                ADDR_WIDTH'(transfer_bytes_q);
+                            remaining_q <= remaining_q -
+                                32'(transfer_bytes_q);
+                            transferred_q <= transferred_q +
+                                32'(transfer_bytes_q);
+                            state_q <= DMA_PREPARE;
                         end
+                    end
                 end
+
                 default: state_q <= DMA_IDLE;
             endcase
         end
