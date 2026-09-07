@@ -1055,6 +1055,36 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 
 数值 41～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
+#### 6.6.1 Qwen 纯 NPU 执行扩展（冻结中的接口）
+
+现行 RTL、CModel 和默认编译后端仍只接受上表中标记为有效的操作码。本节冻结纯 NPU 后端所需的下一组接口，供 RTL、CModel、驱动和编译器按同一顺序实现；在对应实现与回归同时合入前，默认后端不得发出这些编码。
+
+| 暂定软件 opcode | 暂定内部操作码 | 名称 | 作用 | 实现状态 |
+| ---: | ---: | --- | --- | --- |
+| `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已保留编码，待实现 |
+| `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | 将 raw binary32 累加结果按编译期固定 scale 转成 INT4/INT8/INT16，可直接写 Matrix A 面板布局 | 待实现 |
+| `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数或 raw binary32 输入执行带索引的分片最大值归约 | 待实现 |
+
+`COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期标定得到的倒数 scale、输出 zero point、最小/最大值和输出布局。普通布局按行连续输出；`DIRECT_A` 布局按第 11.5.7 节直接生成 A 面板，填零物理阵列中超出逻辑 M/K 的位置。INT4 使用对称范围 `[-7,7]`，每字节低半字节保存偶数元素，奇数个元素时最后一个高半字节填零。算术复用 CME 的 FP32 乘法与 FP32→整数转换流水，不增加独立浮点乘法器。
+
+`COMPLEX_ARGMAX` 的输出记录包含最大值和全局 INT32 索引。`PARTIAL` 保存当前值、索引和下一分片的静态 `index_base`，`FINAL` 写出全局结果；相等时选择较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的 38 个词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
+
+纯 NPU 后端还需要一个不占用 6-bit 算术 opcode 的 AOT Program Sequencer。软件通过一次 doorbell 提供静态程序物理地址、记录数以及 `token_id/position/valid_context` 三个运行时标量。Sequencer 从 MIF 读取编译期生成的宏描述符，并展开为现有 DMA、Matrix、IVE 和 CME 任务。至少支持以下宏描述符：
+
+| 宏描述符 | 硬件展开 |
+| --- | --- |
+| `GROUPED_LINEAR` | 固定 scale 量化和 A 面板生成、两块权重窗口 ping-pong DMA、`DIRECT_GEMM`、`COMPLEX_FP32_MAC`、最终 `COMPLEX_FP32_REQUANTIZE` |
+| `HEAD_NORM_ROPE` | 分片 `COMPLEX_NORM` 后直接执行 `COMPLEX_ROPE` |
+| `QK_MATMUL` / `PV_MATMUL` | 复用 Matrix PE，按有效上下文和 GQA head 映射循环；KV 保持 Matrix 面板就绪布局 |
+| `CAUSAL_SOFTMAX` | `valid_context` mask 加分片 `COMPLEX_SOFTMAX` |
+| `SWIGLU` | `COMPLEX_ACT(SiLU)` 与 `COMPLEX_MUL_RESCALE` |
+| `RESIDUAL_ADD` | 使用编译期 scale 参数的 `COMPLEX_ADD_RESCALE` |
+| `ARGMAX_SLICE` | 连续的 `COMPLEX_ARGMAX PARTIAL/FINAL` |
+
+`GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。Sequencer 只递增预定义地址并执行有界循环，不计算浮点参数，也不包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
+
+CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
+
 ### 6.7 操作专有 payload 位域
 
 #### 6.7.1 Control

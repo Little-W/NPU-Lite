@@ -157,3 +157,27 @@ Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，�
 python soc/tools/analyze_qwen_profile.py /path/to/profile.log
 python soc/tools/analyze_qwen_package.py /path/to/qwen3.npu
 ```
+
+## 9. 纯 NPU 执行基线
+
+性能剖析表明，减少 CPU 工作应先于局部 PE 优化。70M cycle 的 M=1 单层样本中，NPU 引擎并集只活跃 27.28%，Matrix 活跃 0.30%，NPU 会话外的 CPU 阶段占 58.41%，Matrix PE issue 利用率保持 7.14%。因此纯 NPU 后端采用一次 doorbell 启动一个静态 decode 程序，CPU 不再逐 K group 调用 Runtime，也不进行浮点、量化、面板整理、张量复制或 logits 扫描。
+
+编译器已提供第一版完整静态图生成器：
+
+```bash
+python compiler/examples/qwen3_int8/pure_npu_schedule.py \
+  --max-context 32 \
+  --output .work/qwen3_pure_npu_decode_schedule.json
+```
+
+当前 Qwen3-0.6B 单 token 静态图共有 582 个 NPU 宏操作：234 个分组线性层任务、28 个 QK、28 个 PV、57 个 RMSNorm、28 个因果 Softmax、28 个 SwiGLU、56 个残差、56 个 head Norm+RoPE、28 个 KV append、1 个 embedding gather 和 38 个分片 Argmax。图中 `host_fallback_count=0`，模型尺寸、权重/scale 索引、精度、K-group、N-tile 和分片界限均为编译期常量；运行时标量只有 `token_id`、`position` 和 `valid_context`。
+
+从该图到可执行纯 NPU 程序按以下依赖顺序实现：
+
+1. `GROUPED_LINEAR` 硬件微序列器把一整个线性层的 K-group/N-tile 循环合并成一次任务；静态权重直接从部署包 DMA，Matrix C 与 FP32MAC accumulator 留在 L1，两块权重窗口交替预取。
+2. 增加 `COMPLEX_FP32_REQUANTIZE`，使用编译期校准 scale 将 FP32MAC 最终结果转为 INT4/INT8/INT16，并可直接产生 Direct Matrix A 布局。这样层间不再返回 CPU float 张量。
+3. 激活 `DMA_GATHER_ND` 读取预量化 embedding，并让 KV append 直接保存 Matrix QK/PV 可消费的布局；QK/PV 复用现有 PE 阵列。
+4. 增加支持 `PARTIAL/FINAL` 的 `COMPLEX_ARGMAX`，使 38 个 LM Head 分块只输出一个 token ID。
+5. 增加 AOT Program Sequencer，从 DDR 读取静态宏描述符并自主保持 TaskScheduler 队列有任务；每 token 的 CPU MMIO 从约 286 万条 cmd128 降为一次 doorbell。
+
+纯 NPU 收敛验收不再只检查最终 token。单层 RTL 必须同时满足 CPU 软件浮点调用为 0、CPU panel pack/unpack 为 0、每个 Transformer layer 的 Runtime 启停为 0、Matrix→Complex 中间 DDR 字节为 0；整模则要求每 token 仅一次程序启动和一次完成通知。数值回归继续要求首 token、长生成终止 token 和 CModel/RTL 检查点一致。

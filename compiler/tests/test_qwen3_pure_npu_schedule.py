@@ -1,0 +1,68 @@
+import unittest
+
+from compiler.examples.qwen3_int8.pure_npu_schedule import (
+    LAYER_COUNT,
+    VOCAB_CHUNK,
+    VOCAB_SIZE,
+    build_decode_schedule,
+)
+
+
+class Qwen3PureNpuScheduleTests(unittest.TestCase):
+    def test_complete_decode_graph_has_no_host_operator(self) -> None:
+        schedule = build_decode_schedule()
+        operations = schedule["operations"]
+
+        self.assertEqual(schedule["host_fallback_count"], 0)
+        self.assertEqual(schedule["runtime_inputs"], [
+            "token_id", "position", "valid_context"
+        ])
+        self.assertFalse(any(op["engine"] == "host" for op in operations))
+        self.assertEqual(
+            sum(op["macro"] == "GROUPED_LINEAR" for op in operations),
+            LAYER_COUNT * 7 + (VOCAB_SIZE + VOCAB_CHUNK - 1) // VOCAB_CHUNK,
+        )
+        self.assertEqual(
+            sum(op["macro"] == "QK_MATMUL" for op in operations),
+            LAYER_COUNT,
+        )
+        self.assertEqual(
+            sum(op["macro"] == "PV_MATMUL" for op in operations),
+            LAYER_COUNT,
+        )
+
+    def test_every_grouped_linear_is_static_and_fused(self) -> None:
+        for op in build_decode_schedule()["operations"]:
+            if op["macro"] != "GROUPED_LINEAR":
+                continue
+            params = op["parameters"]
+            self.assertEqual(params["group_size"], 32)
+            self.assertIn(params["weight_bits"], (4, 8))
+            self.assertEqual(params["matrix_opcode"], "DIRECT_GEMM")
+            self.assertEqual(
+                params["accumulate_opcode"], "COMPLEX_FP32_MAC"
+            )
+            self.assertEqual(
+                params["final_opcode"], "COMPLEX_FP32_REQUANTIZE"
+            )
+            self.assertTrue(params["weight_resident"])
+            self.assertFalse(params["cpu_panel_conversion"])
+
+    def test_argmax_reduction_covers_complete_vocabulary(self) -> None:
+        argmax = [
+            op for op in build_decode_schedule()["operations"]
+            if op["macro"] == "ARGMAX_SLICE"
+        ]
+        self.assertEqual(len(argmax), (VOCAB_SIZE + VOCAB_CHUNK - 1) // VOCAB_CHUNK)
+        self.assertEqual(argmax[-1]["parameters"]["slice_role"], "final")
+        self.assertEqual(
+            sum(op["parameters"]["length"] for op in argmax), VOCAB_SIZE
+        )
+
+    def test_invalid_context_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            build_decode_schedule(0)
+
+
+if __name__ == "__main__":
+    unittest.main()
