@@ -17,6 +17,9 @@ module npu_dma_datapath (
   input  logic          burst_drain_i,
   input  logic          stream_complete_i,
   input  logic          advance_i,
+  input  logic          gather_index_capture_i,
+  input  logic [63:0]   gather_index_data_i,
+  input  logic          gather_mul_step_i,
 
   output logic [7:0]    src_space_o,
   output logic [7:0]    dst_space_o,
@@ -40,7 +43,10 @@ module npu_dma_datapath (
   output logic [63:0]   write_data_o,
   output logic [7:0]    write_strb_o,
   output logic [63:0]   progress_o,
-  output logic [1:0]    advance_action_o
+  output logic [1:0]    advance_action_o,
+  output logic [20:0]   gather_index_addr_o,
+  output logic          gather_index_in_range_o,
+  output logic          gather_mul_last_o
 );
 
   import npu_engine_pkg::*;
@@ -59,10 +65,13 @@ module npu_dma_datapath (
   localparam logic [4:0] ST_BURST_DRAIN  = 5'd16;
   localparam logic [4:0] ST_ADVANCE      = 5'd17;
   localparam logic [4:0] ST_STREAM_WAIT  = 5'd19;
+  localparam logic [4:0] ST_GATHER_INDEX_RSP = 5'd21;
+  localparam logic [4:0] ST_GATHER_MUL   = 5'd22;
 
   localparam logic [1:0] ADVANCE_PREP  = 2'd0;
   localparam logic [1:0] ADVANCE_AGAIN = 2'd1;
   localparam logic [1:0] ADVANCE_DONE  = 2'd2;
+  localparam logic [1:0] ADVANCE_GATHER = 2'd3;
 
   logic signed [31:0] source_value_q;
   logic signed [31:0] result_q;
@@ -96,6 +105,13 @@ module npu_dma_datapath (
   logic [48:0] transpose_src_row_base_q;
   logic [48:0] transpose_dst_inner_base_q;
 
+  logic [8:0] gather_block_index_q;
+  logic [48:0] gather_dst_base_q;
+  logic [48:0] gather_mul_accum_q;
+  logic [48:0] gather_mul_multiplicand_q;
+  logic [12:0] gather_mul_multiplier_q;
+  logic [3:0] gather_mul_bit_q;
+
   logic [95:0] shape_product_q;
   logic [95:0] shape_mul_accum_q;
   logic [95:0] shape_mul_multiplicand_q;
@@ -106,6 +122,7 @@ module npu_dma_datapath (
   logic shape_overflow_q;
 
   wire [63:0] src_base = desc_i[64 +: 64];
+  wire [63:0] index_base = desc_i[128 +: 64];
   wire [63:0] dst_base = desc_i[256 +: 64];
   wire [31:0] numeric_cfg = desc_i[448 +: 32];
   wire [1:0] src_dtype = numeric_cfg[1:0];
@@ -133,7 +150,7 @@ module npu_dma_datapath (
     desc_i[575:552],
     desc_i[511:480],
     desc_i[447:320],
-    desc_i[255:128],
+    desc_i[255:192],
     desc_i[63:0]
   };
   wire unused_addr_high = ^{src_base[63:48], dst_base[63:48]};
@@ -142,10 +159,12 @@ module npu_dma_datapath (
 
   wire byte_mode =
     opcode_i == NPU_DMA_PACK || opcode_i == NPU_DMA_SPLIT;
+  wire gather_mode = opcode_i == NPU_DMA_GATHER_ND;
+  wire opaque_byte_mode = byte_mode || gather_mode;
   wire [1:0] transfer_src_dtype =
-    byte_mode ? NPU_DTYPE_INT8 : src_dtype;
+    opaque_byte_mode ? NPU_DTYPE_INT8 : src_dtype;
   wire [1:0] transfer_dst_dtype =
-    byte_mode ? NPU_DTYPE_INT8 : dst_dtype;
+    opaque_byte_mode ? NPU_DTYPE_INT8 : dst_dtype;
 
   wire [31:0] shape_0 = shape_packed[31:0];
   wire [31:0] shape_1 = shape_packed[63:32];
@@ -178,6 +197,8 @@ module npu_dma_datapath (
   logic [4:0] fast_selected_limit;
   logic [31:0] fast_burst_elements;
   logic [95:0] shape_mul_sum;
+  logic [48:0] gather_mul_sum;
+  logic [20:0] gather_index_addr_wide;
 
   wire [49:0] source_end_addr =
     {1'b0, current_src_addr_q} +
@@ -351,11 +372,23 @@ module npu_dma_datapath (
 
     shape_mul_sum = shape_mul_accum_q +
       (shape_mul_multiplier_q[0] ? shape_mul_multiplicand_q : 96'd0);
+    gather_mul_sum = gather_mul_accum_q +
+      (gather_mul_multiplier_q[0] ? gather_mul_multiplicand_q : 49'd0);
+    gather_index_addr_wide =
+      {1'b0, index_base[19:0]} + {10'd0, gather_block_index_q, 2'd0};
   end
 
   always_comb begin
     advance_action_o = ADVANCE_AGAIN;
     case (opcode_i)
+      NPU_DMA_GATHER_ND: begin
+        if (inner_index_q + 32'd1 < shape_0)
+          advance_action_o = ADVANCE_PREP;
+        else if ({7'd0, gather_block_index_q} + 16'd1 < segment_count)
+          advance_action_o = ADVANCE_GATHER;
+        else
+          advance_action_o = ADVANCE_DONE;
+      end
       NPU_DMA_PACK,
       NPU_DMA_SPLIT: begin
         if (segment_byte_q + 16'd1 < segment_bytes)
@@ -430,7 +463,8 @@ module npu_dma_datapath (
     {1'b0, src_base[47:0]} < dst_region_end &&
     {1'b0, dst_base[47:0]} < src_region_end;
   assign fast_candidate_o =
-    (opcode_i == NPU_DMA_COPY_1D || opcode_i == NPU_DMA_COPY_ND) &&
+    (opcode_i == NPU_DMA_COPY_1D || opcode_i == NPU_DMA_COPY_ND ||
+     opcode_i == NPU_DMA_GATHER_ND) &&
     convert_mode == 8'd0 &&
     transfer_src_dtype == transfer_dst_dtype &&
     current_src_addr_q[2:0] == 3'd0 &&
@@ -449,6 +483,10 @@ module npu_dma_datapath (
     shape_overflow_q || shape_mul_sum[95:64] != 0 ||
     shape_mul_sum[63:0] == 64'hffff_ffff_ffff_ffff;
   assign progress_o = progress_q;
+  assign gather_index_addr_o = gather_index_addr_wide;
+  assign gather_index_in_range_o =
+    index_base[63:20] == 0 && gather_index_addr_wide <= 21'h0f_fffc;
+  assign gather_mul_last_o = gather_mul_bit_q == 4'd12;
 
   always_comb begin
     if (fast_beat_q) begin
@@ -527,6 +565,38 @@ module npu_dma_datapath (
           transpose_col_q <= 32'd0;
           transpose_src_row_base_q <= {1'b0, src_base[47:0]};
           transpose_dst_inner_base_q <= {1'b0, dst_base[47:0]};
+          gather_block_index_q <= 9'd0;
+          gather_dst_base_q <= {1'b0, dst_base[47:0]};
+        end
+
+        ST_GATHER_INDEX_RSP: begin
+          if (gather_index_capture_i) begin
+            gather_mul_accum_q <= 49'd0;
+            gather_mul_multiplicand_q <=
+              gather_index_addr_wide[2]
+                ? {17'd0, gather_index_data_i[63:32]}
+                : {17'd0, gather_index_data_i[31:0]};
+            gather_mul_multiplier_q <= segment_bytes[12:0];
+            gather_mul_bit_q <= 4'd0;
+          end
+        end
+
+        ST_GATHER_MUL: begin
+          if (gather_mul_step_i) begin
+            if (gather_mul_bit_q == 4'd12) begin
+              current_src_addr_q <=
+                {1'b0, src_base[47:0]} + gather_mul_sum;
+              current_dst_addr_q <= gather_dst_base_q;
+              inner_index_q <= 32'd0;
+              advance_dim_q <= 3'd7;
+            end else begin
+              gather_mul_accum_q <= gather_mul_sum;
+              gather_mul_multiplicand_q <=
+                gather_mul_multiplicand_q << 1;
+              gather_mul_multiplier_q <= gather_mul_multiplier_q >> 1;
+              gather_mul_bit_q <= gather_mul_bit_q + 4'd1;
+            end
+          end
         end
 
         ST_PREP: begin
@@ -640,6 +710,14 @@ module npu_dma_datapath (
         ST_ADVANCE: begin
           if (advance_i) begin
             case (opcode_i)
+              NPU_DMA_GATHER_ND: begin
+                if ({7'd0, gather_block_index_q} + 16'd1 <
+                    segment_count) begin
+                  gather_block_index_q <= gather_block_index_q + 9'd1;
+                  gather_dst_base_q <=
+                    gather_dst_base_q + {33'd0, segment_bytes};
+                end
+              end
               NPU_DMA_PACK,
               NPU_DMA_SPLIT: begin
                 if (segment_byte_q + 16'd1 < segment_bytes) begin

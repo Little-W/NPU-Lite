@@ -499,16 +499,21 @@ module tb_cmd_frontend_smoke;
       $fatal(1, "CFE output remained valid after replacement dequeue");
     end
 
-    command[127:122] = 6'd11;
-    command[121:112] = 10'h03b;
-    send_cmd_beat(command[63:0], 1'b1, 1'b0);
-    send_cmd_beat(command[127:64], 1'b0, 1'b1);
-    wait (cmd_rsp_valid);
-    check_cmd_response(12'h03b, NPU_STATUS_ILLEGAL_OPCODE);
-    if (ts_cmd_valid) begin
-      $fatal(1, "disabled opcode reached the scheduler output");
-    end
+    command_payload = {
+      28'h800_0100, 16'h0010, 16'h0020, 8'd0, 12'd15
+    };
+    command = make_command(
+      6'd11, 10'h03b, NPU_DTYPE_INT8, command_payload
+    );
+    submit_command(command, NPU_STATUS_SUCCESS, 8'd7);
+    wait (ts_cmd_valid);
+    if (ts_cmd != command)
+      $fatal(1, "enabled opcode 11 changed before scheduler output");
+    @(negedge clk);
+    ts_cmd_ready = 1'b1;
     @(posedge clk);
+    @(negedge clk);
+    ts_cmd_ready = 1'b0;
 
     command_payload = {
       16'h0010, 16'h0040, 16'h0020, 5'd0, 8'd1, 19'd0
@@ -587,8 +592,8 @@ module tb_cmd_frontend_smoke;
 
     @(negedge clk);
 
-    if (!cfe_idle || (cmd_accepted_count != 19)
-        || (cfe_error_count != 6)) begin
+    if (!cfe_idle || (cmd_accepted_count != 20)
+        || (cfe_error_count != 5)) begin
       $fatal(
         1,
         "CFE state/count error: cfe_idle=%0b accepted=%0d errors=%0d",

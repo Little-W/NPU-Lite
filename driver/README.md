@@ -185,8 +185,9 @@ npu_drv_lref_encode(
 
 `npu_drv_dma_gather_nd_payload_encode()` 把全局源 AREF28、索引表 LREF16、
 目标 LREF16、块数和每块字节数写入 80-bit payload。块数范围为 1～256，
-每块字节数范围为 1～4096。当前 GATHER_ND 功能位为 0，因此该函数用于生成
-格式检查和负向测试命令；设备会返回 `ILLEGAL_OPCODE`。
+每块字节数范围为 1～4096。索引是 little-endian UINT32 记录号；硬件按
+`src + index[i] * block_bytes` 读取 DDR，并把记录连续写入 L1。源与目标 dtype
+必须一致，packed INT4 作为原始字节搬运。
 
 ### 5.6 FP32 归约 payload
 
@@ -350,9 +351,9 @@ npu_tvm_runtime_unregister_platform();
 
 注册函数复制平台记录，但不接管 `npu_driver_t`、`context` 或 DMA 内存的所有权。应用必须保证这些对象在 NPU 调用期间持续有效。
 
-## 8. P1 操作码
+## 8. 功能位操作码
 
-驱动枚举保留以下 P1 编码：
+驱动枚举包含以下带功能位的编码：
 
 ```c
 NPU_DRV_OPCODE_DMA_GATHER_ND  /* 11 */
@@ -360,8 +361,9 @@ NPU_DRV_OPCODE_COMPLEX_ROPE   /* 29 */
 NPU_DRV_OPCODE_COMPLEX_RECIP  /* 31 */
 ```
 
-P1 功能位关闭时，设备会对这三类指令返回 `ILLEGAL_OPCODE`。驱动仍能编码、
-解码并提交它们。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`，`VREQUANTIZE=37`。
+当前设备开启 `DMA_GATHER_ND` 和 `COMPLEX_ROPE`，只关闭
+`COMPLEX_RECIP`；提交关闭的操作码会返回 `ILLEGAL_OPCODE`。驱动仍能编码、
+解码并提交这些指令。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`，`VREQUANTIZE=37`。
 
 ## 9. 构建与测试
 

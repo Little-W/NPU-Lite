@@ -402,8 +402,7 @@ static npu_status_t npu_inline_decode_dma(
     npu_status_t status;
 
     memset(desc, 0, sizeof(*desc));
-    if (!npu_inline_dtype_valid(source_dtype) ||
-        source_dtype == NPU_DTYPE_INT4) {
+    if (!npu_inline_dtype_valid(source_dtype)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
     desc->rank = 1u;
@@ -420,7 +419,45 @@ static npu_status_t npu_inline_decode_dma(
     meta->dma_burst_beats = desc->burst_beats;
 
     if (cmd->opcode == NPU_DMA_GATHER_ND) {
-        return NPU_STATUS_ILLEGAL_OPCODE;
+        uint32_t index_ref =
+            (uint32_t)npu_inline_bits(cmd, 36u, 16u);
+        uint32_t destination_lref =
+            (uint32_t)npu_inline_bits(cmd, 20u, 16u);
+
+        source_ref = (uint32_t)npu_inline_bits(cmd, 52u, 28u);
+        if ((source_ref & UINT32_C(0x08000000)) == 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        status = npu_inline_resolve_aref(
+            source_ref, limits, &desc->src_space, &desc->src_addr);
+        if (status != NPU_STATUS_SUCCESS ||
+            desc->src_space != NPU_SPACE_DDR) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        desc->dst_space = NPU_SPACE_L1;
+        desc->index_addr = (uint64_t)index_ref << 4u;
+        desc->dst_addr = (uint64_t)destination_lref << 4u;
+        desc->block_count =
+            (uint32_t)npu_inline_bits(cmd, 12u, 8u) + 1u;
+        desc->block_bytes =
+            (uint32_t)npu_inline_bits(cmd, 0u, 12u) + 1u;
+        desc->shape[0] = desc->block_bytes;
+        if (!npu_inline_mul_u64(desc->block_count,
+                                desc->block_bytes,
+                                &destination_bytes) ||
+            desc->index_addr > limits->l1_bytes ||
+            (uint64_t)desc->block_count * 4u >
+                limits->l1_bytes - desc->index_addr ||
+            desc->dst_addr > limits->l1_bytes ||
+            destination_bytes > limits->l1_bytes - desc->dst_addr) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        desc->src_region_bytes = limits->gaddr_limit - desc->src_addr;
+        desc->dst_region_bytes = destination_bytes;
+        return NPU_STATUS_SUCCESS;
+    }
+    if (source_dtype == NPU_DTYPE_INT4) {
+        return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
 
     if (cmd->opcode == NPU_DMA_FILL) {

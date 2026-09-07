@@ -184,3 +184,25 @@ step 均不再内联 CPU `memcpy`/`memset`。CModel 的回调执行等价主机�
 完整 SoC 仿真输出 `SOC_NPU_AOT_PASS` 与 `SOC_NPU_SMOKE_PASS`，总周期从先前的
 313,982 降至 270,349，减少 43,633 周期（13.90%）。这个数字是小型单算子 smoke
 的端到端结果，主要证明接口闭环，不能直接外推 Qwen token/s。
+
+## 14. 固定记录 Gather 硬件化
+
+Embedding 查表原先需要 CPU 读取 token 索引、计算权重地址并搬运一整行，既增加
+CPU 指令，也使数据在 DDR 与 L1BUF 之间多走一遍。现已激活软件 opcode 11
+`DMA_GATHER_ND`，内部 DMA opcode 为 `0x28`。128-bit 命令直接携带全局源
+`AREF28`、L1 UINT32 索引表 `LREF16`、L1 连续目标 `LREF16`、1～256 的块数和
+1～4096 byte 的记录宽度，不需要外部描述符。
+
+硬件对每个索引执行 `src + index[i] * block_bytes`，随后沿用 DMA 已有的 64-bit
+MIF→L1 快速通路。地址乘法由 13 拍移位加法完成，没有引入通用乘法器；索引只从
+L1 读取一次。每条记录独立检查 DDR 地址范围，目标按记录宽度连续推进。数据内容
+采用同 dtype 原始字节复制，因此可以直接搬运 packed INT4；记录含奇数个 INT4
+元素时，由模型编译器在末尾补齐到完整字节。Qwen 静态计划把 embedding 在编译期
+预量化为 INT16，运行时 Gather 不再执行 BF16→INT16 动态转换。
+
+一致性实现覆盖 RTL、CModel、驱动既有 payload 编码器和传统汇编器；
+`ISA_FEATURE[0]` 置 1，当前功能值为 `0x3`。验证包括 CModel 43 项完整回归、
+RTL control 回归、RTL lint，以及 DMA 引擎中两条索引按 `[2, 0]` 顺序读取记录的
+功能测试。上述验证均通过。Gather 消除了单次查表中的 CPU 地址计算和大块搬运，
+整模型 token 周期收益仍需在 TVM Gather lowering、DDR 常量驻留和 Qwen 裸机程序
+接通后测量。

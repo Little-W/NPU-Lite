@@ -52,6 +52,9 @@ module npu_dma_controller (
   output logic          dp_burst_drain_o,
   output logic          dp_stream_complete_o,
   output logic          dp_advance_o,
+  output logic          dp_gather_index_capture_o,
+  output logic [63:0]   dp_gather_index_data_o,
+  output logic          dp_gather_mul_step_o,
 
   output logic          stream_start_o,
   input  logic          stream_done_i,
@@ -80,7 +83,10 @@ module npu_dma_controller (
   input  logic          dp_shape_overflow_i,
   input  logic [63:0]   dp_write_data_i,
   input  logic [7:0]    dp_write_strb_i,
-  input  logic [1:0]    dp_advance_action_i
+  input  logic [1:0]    dp_advance_action_i,
+  input  logic [20:0]   dp_gather_index_addr_i,
+  input  logic          dp_gather_index_in_range_i,
+  input  logic          dp_gather_mul_last_i
 );
 
   import npu_engine_pkg::*;
@@ -105,11 +111,15 @@ module npu_dma_controller (
     ST_BURST_DRAIN,
     ST_ADVANCE,
     ST_DONE,
-    ST_STREAM_WAIT
+    ST_STREAM_WAIT,
+    ST_GATHER_INDEX_REQ,
+    ST_GATHER_INDEX_RSP,
+    ST_GATHER_MUL
   } state_t;
 
   localparam logic [1:0] ADVANCE_PREP  = 2'd0;
   localparam logic [1:0] ADVANCE_DONE  = 2'd2;
+  localparam logic [1:0] ADVANCE_GATHER = 2'd3;
 
   state_t state_q;
   logic [2047:0] desc_q;
@@ -121,6 +131,7 @@ module npu_dma_controller (
   wire [7:0] desc_type = desc_q[15:8];
   wire [15:0] desc_bytes = desc_q[31:16];
   wire [63:0] src_base = desc_q[64 +: 64];
+  wire [63:0] index_base = desc_q[128 +: 64];
   wire [63:0] dst_base = desc_q[256 +: 64];
   wire [31:0] numeric_cfg = desc_q[448 +: 32];
   wire [1:0] src_dtype = numeric_cfg[1:0];
@@ -143,6 +154,7 @@ module npu_dma_controller (
     numeric_cfg[16:10],
     numeric_cfg[5:2],
     shape_packed[159:32],
+    index_base[19:0],
     dp_current_src_addr_i[48],
     dp_current_dst_addr_i[48]
   };
@@ -153,11 +165,13 @@ module npu_dma_controller (
     opcode_q == NPU_DMA_FILL ||
     opcode_q == NPU_DMA_TRANSPOSE_2D ||
     opcode_q == NPU_DMA_PACK ||
-    opcode_q == NPU_DMA_SPLIT;
+    opcode_q == NPU_DMA_SPLIT ||
+    opcode_q == NPU_DMA_GATHER_ND;
   wire byte_mode =
     opcode_q == NPU_DMA_PACK || opcode_q == NPU_DMA_SPLIT;
+  wire gather_mode = opcode_q == NPU_DMA_GATHER_ND;
   wire dtype_conversion_valid =
-    opcode_q == NPU_DMA_FILL ||
+    opcode_q == NPU_DMA_FILL || gather_mode ||
     ((convert_mode == 0 && src_dtype == dst_dtype) ||
      (convert_mode == 1 &&
       ((src_dtype == NPU_DTYPE_INT8 &&
@@ -194,6 +208,15 @@ module npu_dma_controller (
        segment_count == 0 || segment_bytes == 0 ||
        segment_stride < segment_bytes ||
        shape_packed[31:0] != {16'd0, segment_count})) &&
+    !(gather_mode &&
+      (rank != 1 || src_space != 1 || dst_space != 0 ||
+       index_base[63:20] != 0 || convert_mode != 0 ||
+       src_dtype != dst_dtype || numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
+       segment_count == 0 || segment_count > 16'd256 ||
+       segment_bytes == 0 || segment_bytes > 16'd4096 ||
+       segment_stride != 0 ||
+       shape_packed[31:0] != {16'd0, segment_bytes} ||
+       shape_packed[159:32] != 0)) &&
     !(opcode_q == NPU_DMA_FILL && convert_mode != 0) &&
     dtype_conversion_valid;
 
@@ -249,7 +272,8 @@ module npu_dma_controller (
     dp_opcode_o = opcode_q;
     dp_task_accept_o = state_q == ST_IDLE && task_valid_i;
     dp_shape_start_o =
-      state_q == ST_CHECK && descriptor_check_ok && !byte_mode;
+      state_q == ST_CHECK && descriptor_check_ok && !byte_mode &&
+      !gather_mode;
     dp_prep_fill_o =
       state_q == ST_PREP && dp_destination_in_range_i &&
       opcode_q == NPU_DMA_FILL;
@@ -272,6 +296,11 @@ module npu_dma_controller (
     dp_stream_complete_o = state_q == ST_STREAM_WAIT && stream_done_i &&
       !stream_error_i;
     dp_advance_o = state_q == ST_ADVANCE;
+    dp_gather_index_capture_o =
+      state_q == ST_GATHER_INDEX_RSP && l1_rsp_valid_i &&
+      l1_rsp_status_i == 0;
+    dp_gather_index_data_o = l1_rsp_rdata_i;
+    dp_gather_mul_step_o = state_q == ST_GATHER_MUL;
 
     stream_start_o = state_q == ST_READ_REQ && dp_fast_beat_i &&
       dp_src_space_i == 1 && dp_dst_space_i == 0 && mif_req_ready_i;
@@ -290,6 +319,14 @@ module npu_dma_controller (
     mif_req_wstrb_o = 8'd0;
     mif_req_burst_len_o = 8'd0;
     mif_rsp_ready_o = 1'b0;
+
+    if (state_q == ST_GATHER_INDEX_REQ) begin
+      l1_req_valid_o = dp_gather_index_in_range_i;
+      l1_req_addr_o = {dp_gather_index_addr_i[19:3], 3'b000};
+    end
+
+    if (state_q == ST_GATHER_INDEX_RSP)
+      l1_rsp_ready_o = 1'b1;
 
     if (state_q == ST_READ_REQ) begin
       if (dp_src_space_i == 0) begin
@@ -413,11 +450,22 @@ module npu_dma_controller (
                     segment_stride < segment_bytes ||
                     shape_packed[31:0] != {16'd0, segment_count}))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
+          else if (gather_mode &&
+                   (rank != 1 || src_space != 1 || dst_space != 0 ||
+                    index_base[63:20] != 0 || convert_mode != 0 ||
+                    src_dtype != dst_dtype ||
+                    numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
+                    segment_count == 0 || segment_count > 16'd256 ||
+                    segment_bytes == 0 || segment_bytes > 16'd4096 ||
+                    segment_stride != 0 ||
+                    shape_packed[31:0] != {16'd0, segment_bytes} ||
+                    shape_packed[159:32] != 0))
+            fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (opcode_q == NPU_DMA_FILL && convert_mode != 0)
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (!dtype_conversion_valid)
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
-          else if (byte_mode)
+          else if (byte_mode || gather_mode)
             state_q <= ST_REGION_CHECK;
           else
             state_q <= ST_SHAPE_LOAD;
@@ -449,7 +497,29 @@ module npu_dma_controller (
         end
 
         ST_CURSOR_INIT:
-          state_q <= ST_PREP;
+          state_q <= gather_mode ? ST_GATHER_INDEX_REQ : ST_PREP;
+
+        ST_GATHER_INDEX_REQ: begin
+          if (!dp_gather_index_in_range_i)
+            fail_task(NPU_STATUS_ADDR_FAULT,
+                      {27'd0, dp_gather_index_addr_i});
+          else if (l1_req_ready_i)
+            state_q <= ST_GATHER_INDEX_RSP;
+        end
+
+        ST_GATHER_INDEX_RSP: begin
+          if (l1_rsp_valid_i) begin
+            if (l1_rsp_status_i != 0)
+              fail_task(memory_status_to_task(l1_rsp_status_i),
+                        {27'd0, dp_gather_index_addr_i});
+            else
+              state_q <= ST_GATHER_MUL;
+          end
+        end
+
+        ST_GATHER_MUL:
+          if (dp_gather_mul_last_i)
+            state_q <= ST_PREP;
 
         ST_PREP: begin
           if (!dp_destination_in_range_i)
@@ -572,6 +642,7 @@ module npu_dma_controller (
           case (dp_advance_action_i)
             ADVANCE_PREP: state_q <= ST_PREP;
             ADVANCE_DONE: finish_task();
+            ADVANCE_GATHER: state_q <= ST_GATHER_INDEX_REQ;
             default: state_q <= ST_ADVANCE;
           endcase
         end

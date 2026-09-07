@@ -389,6 +389,80 @@ static npu_status_t npu_dma_segment_copy(npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_dma_gather_index(npu_model_t *model,
+                                         const npu_dma_desc_t *desc,
+                                         uint32_t block,
+                                         uint32_t *value)
+{
+    uint64_t address = desc->index_addr + (uint64_t)block * 4u;
+    uint32_t byte;
+    uint8_t part;
+    npu_status_t status;
+
+    *value = 0u;
+    for (byte = 0u; byte < 4u; byte++) {
+        status = npu_memory_read_u8(
+            model, NPU_SPACE_L1, address + byte, &part);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        *value |= (uint32_t)part << (byte * 8u);
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_dma_gather(npu_model_t *model,
+                                   const npu_dma_desc_t *desc,
+                                   uint64_t *progress)
+{
+    uint32_t block;
+    uint32_t byte;
+    uint32_t table_index;
+    uint64_t source_offset;
+    uint64_t source;
+    uint64_t destination;
+    uint8_t value;
+    npu_status_t status;
+
+    for (block = 0u; block < desc->block_count; block++) {
+        status = npu_dma_gather_index(model, desc, block, &table_index);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (table_index != 0u &&
+            desc->block_bytes > UINT64_MAX / table_index) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        source_offset = (uint64_t)table_index * desc->block_bytes;
+        if (source_offset > desc->src_region_bytes ||
+            desc->block_bytes > desc->src_region_bytes - source_offset ||
+            UINT64_MAX - desc->src_addr < source_offset) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        source = desc->src_addr + source_offset;
+        destination = desc->dst_addr +
+                      (uint64_t)block * desc->block_bytes;
+        if (!npu_memory_range_valid(model, NPU_SPACE_DDR,
+                                    source, desc->block_bytes)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        for (byte = 0u; byte < desc->block_bytes; byte++) {
+            status = npu_memory_read_u8(
+                model, NPU_SPACE_DDR, source + byte, &value);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_memory_write_u8(
+                model, NPU_SPACE_L1, destination + byte, value);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_dma_payload_bytes(
     const npu_dma_desc_t *desc,
     uint8_t opcode,
@@ -404,6 +478,14 @@ static npu_status_t npu_dma_payload_bytes(
 
     if (opcode == NPU_DMA_FILL && source != 0) {
         *bytes = 0u;
+        return NPU_STATUS_SUCCESS;
+    }
+    if (opcode == NPU_DMA_GATHER_ND) {
+        if (desc->block_count != 0u &&
+            desc->block_bytes > UINT64_MAX / desc->block_count) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        *bytes = (uint64_t)desc->block_count * desc->block_bytes;
         return NPU_STATUS_SUCCESS;
     }
     if (opcode == NPU_DMA_PACK || opcode == NPU_DMA_SPLIT) {
@@ -457,6 +539,61 @@ static npu_status_t npu_dma_validate(const npu_model_t *model,
         desc->rank == 0u ||
         desc->rank > NPU_MAX_DMA_RANK) {
         return NPU_STATUS_BAD_DESC;
+    }
+    if (opcode == NPU_DMA_GATHER_ND) {
+        uint64_t destination_bytes;
+        uint64_t index_bytes;
+
+        if (desc->rank != 1u ||
+            desc->src_space != NPU_SPACE_DDR ||
+            desc->dst_space != NPU_SPACE_L1 ||
+            desc->convert_mode != NPU_DMA_CONVERT_NONE ||
+            !npu_dtype_valid(desc->src_dtype) ||
+            desc->src_dtype != desc->dst_dtype ||
+            desc->block_count == 0u || desc->block_count > 256u ||
+            desc->block_bytes == 0u || desc->block_bytes > 4096u ||
+            desc->shape[0] != desc->block_bytes ||
+            desc->segment_count != 0u ||
+            desc->segment_bytes != 0u ||
+            desc->segment_stride != 0u ||
+            desc->fill_value != 0u ||
+            desc->burst_beats == 0u ||
+            desc->burst_beats > model->config.dma_max_burst_beats ||
+            desc->max_outstanding == 0u ||
+            desc->max_outstanding > model->config.dma_outstanding) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        for (d = 0u; d < NPU_MAX_DMA_RANK; d++) {
+            if (desc->src_stride_bytes[d] != 0u ||
+                desc->dst_stride_bytes[d] != 0u ||
+                (d != 0u && desc->shape[d] != 0u)) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        }
+        destination_bytes =
+            (uint64_t)desc->block_count * desc->block_bytes;
+        index_bytes = (uint64_t)desc->block_count * 4u;
+        if (destination_bytes > desc->dst_region_bytes ||
+            !npu_memory_range_valid(model, NPU_SPACE_L1,
+                                    desc->dst_addr,
+                                    destination_bytes) ||
+            !npu_memory_range_valid(model, NPU_SPACE_L1,
+                                    desc->index_addr, index_bytes)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        /*
+         * Check index values while each record executes.  This follows the
+         * RTL's single-pass index stream, avoids duplicate L1 reads in the
+         * cycle model, and preserves partial-destination fault reporting.
+         */
+        *src_span = 0u;
+        *dst_span = destination_bytes;
+        if (desc->src_region_bytes < desc->block_bytes ||
+            !npu_memory_range_valid(model, NPU_SPACE_DDR,
+                                    desc->src_addr, 1u)) {
+            return NPU_STATUS_ADDR_FAULT;
+        }
+        return NPU_STATUS_SUCCESS;
     }
     if (opcode == NPU_DMA_COPY_1D && desc->rank != 1u) {
         return NPU_STATUS_BAD_SHAPE;
@@ -640,7 +777,8 @@ npu_status_t npu_dma_execute(npu_model_t *model,
         opcode != NPU_DMA_FILL &&
         opcode != NPU_DMA_TRANSPOSE_2D &&
         opcode != NPU_DMA_PACK &&
-        opcode != NPU_DMA_SPLIT) {
+        opcode != NPU_DMA_SPLIT &&
+        opcode != NPU_DMA_GATHER_ND) {
         return NPU_STATUS_ILLEGAL_OPCODE;
     }
 
@@ -653,7 +791,9 @@ npu_status_t npu_dma_execute(npu_model_t *model,
     if (status != NPU_STATUS_SUCCESS) {
         return status;
     }
-    if (opcode == NPU_DMA_FILL) {
+    if (opcode == NPU_DMA_GATHER_ND) {
+        status = npu_dma_gather(model, desc, progress);
+    } else if (opcode == NPU_DMA_FILL) {
         status = npu_dma_fill_elements(model, desc, progress);
     } else if (opcode == NPU_DMA_TRANSPOSE_2D) {
         status = npu_dma_transpose(model, desc, progress);

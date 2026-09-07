@@ -93,9 +93,8 @@ The six-bit opcode has the following decode. Values 35 through 63 are illegal.
 | 26–32 | Complex | ACT, SOFTMAX, NORM, ROPE, STAT, RECIP, ADD_RESCALE |
 | 33–34 | Matrix | GEMM_ZERO_LOCAL, GEMM_ACCUM_HOLD |
 
-GATHER_ND and RECIP have assigned values, while their capability bits
-are disabled in this configuration. Opcodes 11 and 31 therefore return
-`ILLEGAL_OPCODE`.
+GATHER_ND is enabled and expands its inline payload into a DMA descriptor.
+RECIP remains disabled, so opcode 31 returns `ILLEGAL_OPCODE`.
 
 ## Inline payload expansion
 
@@ -267,7 +266,7 @@ distinct memory status values.
 
 ## Implemented limits
 
-- The RTL capability register advertises `VROPE_I`; GATHER_ND and RECIP remain disabled.
+- The RTL capability register advertises `DMA_GATHER_ND` and `VROPE_I`; RECIP remains disabled.
 - Instruction shape fields limit Matrix `M`, `N`, `K`, and BMM batch values to 1 through
   64 per instruction. The compiler splits larger work.
 - Vector length is 1 through 32 and rows are 1 through 32 per instruction.

@@ -54,6 +54,9 @@ module npu_dma_engine (
   logic dp_burst_drain;
   logic dp_stream_complete;
   logic dp_advance;
+  logic dp_gather_index_capture;
+  logic [63:0] dp_gather_index_data;
+  logic dp_gather_mul_step;
 
   logic stream_start;
   logic stream_active;
@@ -85,6 +88,9 @@ module npu_dma_engine (
   logic [7:0] dp_write_strb;
   logic [63:0] dp_progress;
   logic [1:0] dp_advance_action;
+  logic [20:0] dp_gather_index_addr;
+  logic dp_gather_index_in_range;
+  logic dp_gather_mul_last;
 
   logic ctrl_l1_req_valid;
   logic ctrl_l1_req_write;
@@ -156,6 +162,9 @@ module npu_dma_engine (
     .dp_burst_drain_o(dp_burst_drain),
     .dp_stream_complete_o(dp_stream_complete),
     .dp_advance_o(dp_advance),
+    .dp_gather_index_capture_o(dp_gather_index_capture),
+    .dp_gather_index_data_o(dp_gather_index_data),
+    .dp_gather_mul_step_o(dp_gather_mul_step),
     .stream_start_o(stream_start),
     .stream_done_i(stream_done),
     .stream_error_i(stream_error),
@@ -182,7 +191,10 @@ module npu_dma_engine (
     .dp_shape_overflow_i(dp_shape_overflow),
     .dp_write_data_i(dp_write_data),
     .dp_write_strb_i(dp_write_strb),
-    .dp_advance_action_i(dp_advance_action)
+    .dp_advance_action_i(dp_advance_action),
+    .dp_gather_index_addr_i(dp_gather_index_addr),
+    .dp_gather_index_in_range_i(dp_gather_index_in_range),
+    .dp_gather_mul_last_i(dp_gather_mul_last)
   );
 
   npu_dma_datapath u_datapath (
@@ -203,6 +215,9 @@ module npu_dma_engine (
     .burst_drain_i(dp_burst_drain),
     .stream_complete_i(dp_stream_complete),
     .advance_i(dp_advance),
+    .gather_index_capture_i(dp_gather_index_capture),
+    .gather_index_data_i(dp_gather_index_data),
+    .gather_mul_step_i(dp_gather_mul_step),
     .src_space_o(dp_src_space),
     .dst_space_o(dp_dst_space),
     .current_src_addr_o(dp_current_src_addr),
@@ -225,7 +240,10 @@ module npu_dma_engine (
     .write_data_o(dp_write_data),
     .write_strb_o(dp_write_strb),
     .progress_o(dp_progress),
-    .advance_action_o(dp_advance_action)
+    .advance_action_o(dp_advance_action),
+    .gather_index_addr_o(dp_gather_index_addr),
+    .gather_index_in_range_o(dp_gather_index_in_range),
+    .gather_mul_last_o(dp_gather_mul_last)
   );
 
   npu_dma_system_to_l1_stream u_system_to_l1_stream (

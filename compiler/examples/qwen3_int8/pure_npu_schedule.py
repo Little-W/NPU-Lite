@@ -102,10 +102,11 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
             parameters={
                 "rows": 1,
                 "width": HIDDEN_SIZE,
-                "source_dtype": "bfloat16",
+                "source_dtype": "int16",
                 "destination_dtype": "int16",
                 "opcode": "DMA_GATHER_ND",
                 "output_scale": "calibration.embedding_output_scale",
+                "compile_time_prequantized": True,
             },
         )
     ]
@@ -367,12 +368,12 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                 "COMPLEX_ROPE", "COMPLEX_SOFTMAX", "COMPLEX_ACT",
                 "COMPLEX_ADD_RESCALE", "COMPLEX_MUL_RESCALE",
                 "COMPLEX_FP32_MAC", "COMPLEX_FP32_REQUANTIZE",
+                "DMA_GATHER_ND",
             ],
             "to_implement": [
                 "PROGRAM_EXEC",
                 "GROUPED_LINEAR sequencer",
                 "COMPLEX_ARGMAX",
-                "DMA_GATHER_ND",
                 "Matrix compact-A input mode",
                 "KV matrix-panel-ready layout",
             ],

@@ -538,6 +538,30 @@ static int inline_test_dma(npu_model_t *model,
         NPU_STATUS_BAD_DESC);
 
     (void)memset(payload, 0, sizeof(payload));
+    source_ref = UINT32_C(0x08000000) |
+                 UINT32_C(0x01000000) |
+                 UINT32_C(0x100);
+    inline_l1[0x400u] = 1u;
+    inline_l1[0x401u] = 0u;
+    inline_l1[0x402u] = 0u;
+    inline_l1[0x403u] = 0u;
+    inline_l1[0x404u] = 0u;
+    inline_l1[0x405u] = 0u;
+    inline_l1[0x406u] = 0u;
+    inline_l1[0x407u] = 0u;
+    inline_ddr[0x1100u] = 0xa0u;
+    inline_ddr[0x1101u] = 0xa1u;
+    inline_ddr[0x1102u] = 0xa2u;
+    inline_ddr[0x1103u] = 0xa3u;
+    inline_ddr[0x1104u] = 0xb0u;
+    inline_ddr[0x1105u] = 0xb1u;
+    inline_ddr[0x1106u] = 0xb2u;
+    inline_ddr[0x1107u] = 0xb3u;
+    inline_payload_set(payload, 52u, 28u, source_ref);
+    inline_payload_set(payload, 36u, 16u, 0x40u);
+    inline_payload_set(payload, 20u, 16u, 0x50u);
+    inline_payload_set(payload, 12u, 8u, 1u);
+    inline_payload_set(payload, 0u, 12u, 3u);
     cmd = inline_command(
         payload, 11u, NPU_ENGINE_DMA,
         NPU_DMA_GATHER_ND, NPU_DTYPE_INT8);
@@ -546,7 +570,21 @@ static int inline_test_dma(npu_model_t *model,
         npu_wire_decode_task(
             wire, sizeof(wire), (const uint8_t *)0, 0u,
             limits, &request, &meta),
-        NPU_STATUS_ILLEGAL_OPCODE);
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.dma.index_addr == 0x400u);
+    TEST_CHECK(request.desc.dma.dst_addr == 0x500u);
+    TEST_CHECK(request.desc.dma.block_count == 2u);
+    TEST_CHECK(request.desc.dma.block_bytes == 4u);
+    TEST_CHECK_STATUS(
+        npu_dma_execute(
+            model, request.cmd.opcode,
+            &request.desc.dma, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 8u);
+    TEST_CHECK(inline_l1[0x500u] == 0xb0u);
+    TEST_CHECK(inline_l1[0x503u] == 0xb3u);
+    TEST_CHECK(inline_l1[0x504u] == 0xa0u);
+    TEST_CHECK(inline_l1[0x507u] == 0xa3u);
 
     limits->gaddr_base[1] = 0u;
     return 0;

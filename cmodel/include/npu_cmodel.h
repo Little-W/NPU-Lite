@@ -436,6 +436,7 @@ typedef struct {
     npu_dtype_t dst_dtype;
     npu_dma_convert_t convert_mode;
     uint64_t src_addr;
+    uint64_t index_addr;
     uint64_t dst_addr;
     uint64_t src_region_bytes;
     uint64_t dst_region_bytes;
@@ -446,6 +447,8 @@ typedef struct {
     uint32_t segment_count;
     uint32_t segment_bytes;
     uint32_t segment_stride;
+    uint32_t block_count;
+    uint32_t block_bytes;
     uint8_t burst_beats;
     uint8_t max_outstanding;
 } npu_dma_desc_t;

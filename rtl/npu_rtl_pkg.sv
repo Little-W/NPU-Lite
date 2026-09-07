@@ -100,11 +100,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_DMA_TRANSPOSE_2D = 8'h23;
   localparam logic [7:0] NPU_OPCODE_DMA_PACK         = 8'h24;
   localparam logic [7:0] NPU_OPCODE_DMA_SPLIT        = 8'h25;
-  // Internal execution-unit value reserved for GATHER_ND. CMD opcode 11 is
-  // rejected before task dispatch while its capability bit is disabled.
-  /* verilator lint_off UNUSEDPARAM */
   localparam logic [7:0] NPU_OPCODE_DMA_GATHER_ND    = 8'h28;
-  /* verilator lint_on UNUSEDPARAM */
   localparam logic [7:0] NPU_OPCODE_GEMM             = 8'h40;
   localparam logic [7:0] NPU_OPCODE_BMM              = 8'h41;
   localparam logic [7:0] NPU_OPCODE_GEMM_ACCUM       = 8'h42;
@@ -139,9 +135,7 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd41 &&
-           opcode_field != 6'd11 &&
-           opcode_field != 6'd31;
+    return opcode_field <= 6'd41 && opcode_field != 6'd31;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -153,7 +147,7 @@ package npu_rtl_pkg;
       return NPU_ENGINE_MATRIX;
     if (opcode_field <= 6'd4)
       return NPU_ENGINE_CONTROL;
-    if (opcode_field <= 6'd10)
+    if (opcode_field <= 6'd11)
       return NPU_ENGINE_DMA;
     if (opcode_field <= 6'd15)
       return NPU_ENGINE_MATRIX;
@@ -172,6 +166,8 @@ package npu_rtl_pkg;
     if (opcode_field <= 6'd10)
       return NPU_OPCODE_DMA_COPY_1D
            + 8'(opcode_field - 6'd5);
+    if (opcode_field == 6'd11)
+      return NPU_OPCODE_DMA_GATHER_ND;
     if (opcode_field <= 6'd15)
       return NPU_OPCODE_GEMM
            + 8'(opcode_field - 6'd12);
@@ -308,7 +304,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_DMA_FILL,
             NPU_OPCODE_DMA_TRANSPOSE_2D,
             NPU_OPCODE_DMA_PACK,
-            NPU_OPCODE_DMA_SPLIT
+            NPU_OPCODE_DMA_SPLIT,
+            NPU_OPCODE_DMA_GATHER_ND
           };
         end
         NPU_ENGINE_MATRIX: begin

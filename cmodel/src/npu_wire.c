@@ -229,7 +229,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_DMA_FILL ||
                opcode == NPU_DMA_TRANSPOSE_2D ||
                opcode == NPU_DMA_PACK ||
-               opcode == NPU_DMA_SPLIT;
+               opcode == NPU_DMA_SPLIT ||
+               opcode == NPU_DMA_GATHER_ND;
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return opcode == NPU_MATRIX_GEMM ||

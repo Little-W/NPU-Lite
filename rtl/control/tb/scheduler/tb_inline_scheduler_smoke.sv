@@ -124,6 +124,10 @@ module tb_inline_scheduler_smoke;
           result = {
             28'h000_0100, 28'h000_0200, 8'd2, 8'd4, 8'd8
           };
+        6'd11:
+          result = {
+            28'h800_0100, 16'h0010, 16'h0020, 8'd0, 12'd15
+          };
         6'd12, 6'd14, 6'd34:
           result = {
             14'h004, 14'h008, 14'h00c, 12'd0,
@@ -448,7 +452,7 @@ module tb_inline_scheduler_smoke;
         decode_cmd[95:88] = 8'h03;
       end
       #1;
-      if ((opcode_index == 11) || (opcode_index == 31)) begin
+      if (opcode_index == 31) begin
         if (decode_valid ||
             npu_cmd_engine_from_opcode(6'(opcode_index)) != 4'hf ||
             npu_cmd_expanded_opcode(6'(opcode_index)) != 8'hff) begin

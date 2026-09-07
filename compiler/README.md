@@ -166,7 +166,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 8 | DMA_TRANSPOSE_2D | P0 |
 | 9 | DMA_PACK | P0 |
 | 10 | DMA_SPLIT | P0 |
-| 11 | DMA_GATHER_ND | P1，功能位关闭 |
+| 11 | DMA_GATHER_ND | P0，功能位开启 |
 | 12 | GEMM | P0 |
 | 13 | BMM | P0 |
 | 14 | GEMM_ACCUM | P0 |
@@ -198,9 +198,11 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
 | 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 INT8/INT16 |
 
-P1 功能位关闭时，DMA_GATHER_ND 和 VRECIP 可以被编码和提交，但设备
-返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、
-L1 索引表、L1 目标地址、块数和每块字节数，不使用外部任务参数块。
+DMA_GATHER_ND 的 payload 直接保存全局源地址引用、L1 UINT32 索引表、L1
+目标地址、块数和每块字节数，不使用外部任务参数块。它按
+`src + index[i] * block_bytes` 读取每条记录并连续写入 L1；源和目标 dtype 必须
+一致，packed INT4 也按原始字节复制。VRECIP 的功能位仍关闭，提交后返回
+`ILLEGAL_OPCODE`。
 
 ## 4. 地址压缩
 

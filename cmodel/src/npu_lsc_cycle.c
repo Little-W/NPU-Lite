@@ -865,7 +865,7 @@ void npu_lsc_cycle_config_reference(npu_lsc_cycle_config_t *config)
      * The base feature set implements every P0 operation. Optional P1
      * operations and descriptor CRC are disabled in the reference build.
      */
-    config->isa_feature = NPU_LSC_ISA_VROPE_I;
+    config->isa_feature = NPU_LSC_IMPLEMENTED_ISA_FEATURES;
     config->bus_config =
         (UINT64_C(64) << NPU_LSC_BUS_DATA_BITS_SHIFT) |
         (UINT64_C(48) << NPU_LSC_BUS_GADDR_BITS_SHIFT) |

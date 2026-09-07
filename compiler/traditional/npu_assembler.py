@@ -698,7 +698,8 @@ def encode_dma_payload(
         common.get("dst_dtype", source_dtype),
         f"{location}.dst",
     )
-    if source_dtype == "int4" or destination_dtype == "int4":
+    if (source_dtype == "int4" or destination_dtype == "int4") and \
+            opcode_name != "GATHER_ND":
         raise fail(
             location,
             "DMA has no packed-element mode; copy packed INT4 storage through INT8 byte views",

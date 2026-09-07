@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～41；其中 11、31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～41；其中 31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1022,7 +1022,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `8` | `0x23` | `DMA_TRANSPOSE_2D` | DMA | 有效 | `src_aref`、`dst_aref`、`rows`、`columns`、dtype、两个必须为 0 的保留位 | 转置连续行优先二维数组，不包含行步长字段。 |
 | `9` | `0x24` | `DMA_PACK` | DMA | 有效 | `src_aref`、`dst_aref`、`segment_count`、`segment_bytes`、`segment_stride` | 从等间隔数据段读取并连续写入。 |
 | `10` | `0x25` | `DMA_SPLIT` | DMA | 有效 | 与 PACK 相同 | 从连续数据区读取并按固定间隔写入。 |
-| `11` | `0x28` | `DMA_GATHER_ND` | — | 非法操作码 | — | 返回 `ILLEGAL_OPCODE`，不读取地址或访问目标数据。 |
+| `11` | `0x28` | `DMA_GATHER_ND` | DMA | 有效 | 全局源 `AREF28`、L1 UINT32 索引表、L1 目标、块数、每块字节数 | 按索引从 DDR 读取固定大小记录并连续写入 L1；同 dtype 原始字节复制，支持 packed INT4。 |
 | `12` | `0x40` | `GEMM` | Matrix | 有效 | A/B/C `LREF14`、bias `LREF12`、M/N/K、保留位、C dtype、右移位数 | 矩阵乘法后可加 INT32 bias；B 使用 `KT×NT` tile 存储，保留位必须为 0。 |
 | `13` | `0x41` | `BMM` | Matrix | 有效 | A/B/C `LREF14`、batch、M/N/K、保留位、C dtype、右移位数 | 连续保存的多组矩阵乘法，不带 bias，保留位必须为 0。 |
 | `14` | `0x42` | `GEMM_ACCUM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、保留位 | 把新的乘加结果加入原 C；C 必须为 INT32，bias、保留位和右移位数必须为 0。 |
@@ -1054,7 +1054,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 
-数值 42～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 42～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展（冻结中的接口）
 
@@ -1161,7 +1161,11 @@ CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`
 | `[19:12]` | `block_count - 1`，实际范围 1～256 |
 | `[11:0]` | `block_bytes - 1`，实际范围 1～4096 |
 
-该操作的位域为保留编码，功能固定关闭。收到该操作码时必须返回 `ILLEGAL_OPCODE`，不能读取索引表或修改 L1BUF。
+索引按 little-endian UINT32 解释，且必须是非负记录号。第 `i` 个目标记录为
+`dst + i * block_bytes`，源记录为 `src + index[i] * block_bytes`。源必须位于
+DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该操作不解释记录
+内部元素，因此 packed INT4 可按原始字节搬运；奇数个 INT4 元素由编译器在记录
+末尾补齐到完整字节。
 
 #### 6.7.3 Matrix
 
@@ -1487,7 +1491,7 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 固定字段检查使用第 6 章的指令定义：
 
 - `opcode=0～41` 中已经启用的值可以继续处理；
-- 未启用的 11、31 返回 `ILLEGAL_OPCODE`；
+- 未启用的 31 返回 `ILLEGAL_OPCODE`；
 - `opcode=42～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
@@ -4580,7 +4584,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x2`；支持 `VROPE_I` |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x3`；支持 `DMA_GATHER_ND` 和 `VROPE_I` |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4628,7 +4632,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x2`，表示 `VROPE_I=1`。其余可选功能位保持 0：
+`ISA_FEATURE` 固定读 `0x3`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |

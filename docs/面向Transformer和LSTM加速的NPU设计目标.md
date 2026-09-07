@@ -1204,14 +1204,14 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 | opcode | 指令类别 | 有效操作 | 主要限制 |
 | ---: | --- | --- | --- |
 | 0～4 | Control | `NOP`、`EVENT_SIGNAL`、`EVENT_REARM`、`EVENT_JOIN`、`GLOBAL_FENCE` | 只操作任务和 Event 状态，不读写模型张量 |
-| 5～10 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | Copy ND 为连续范围复制；二维转置不含行步长字段 |
+| 5～11 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT`、`DMA_GATHER_ND` | Gather 从 DDR 读取固定大小记录；其他 ND 访问由编译器拆分 |
 | 12～15、33、34 | Matrix | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | 公开 Matrix 操作走 Scalar 路径，输入只接受 INT8/INT16 |
 | 16～25 | Integer Vector | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU | 不提供通用浮点、倒数或逐维 Reduce 指令 |
 | 26～30、32、36～41 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE、FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE | 常规张量为整数；FP32 指令使用 INT32 容器承载 raw binary32 位型或 Matrix 累加值；FP32_SUM 支持编译期静态分片；FP32_MAC 使用静态 scale 向量；FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
 | 35 | Direct Matrix | `DIRECT_GEMM` | M/N 固定为 16，K 为 1～16384，A/B 为 INT8/INT16、C 为 INT32；可选择载入旧 C 后续算 |
-| 11、31、42～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
+| 31、42～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
 
-指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm、Softmax 和 RoPE 由编译器在上述操作的约束内拆分。通用 Gather、专用 Attention、硬件循环模板和 KV 块表解析没有对应的可提交指令。
+指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm、Softmax 和 RoPE 由编译器在上述操作的约束内拆分。固定记录宽度的 Gather 已可提交；专用 Attention、硬件循环模板和通用 KV 块表解析仍没有对应指令。
 
 ### 9.2 指令执行模型
 
@@ -1270,8 +1270,9 @@ DMA 在全局地址空间与 L1BUF 之间搬运数据；它是唯一能够经 MI
 | `DMA_TRANSPOSE_2D` | 源/目的 `AREF28`、rows、columns、目标格式 | 转置连续行优先二维数组；rows/columns 为 1～255，源和目的格式必须相同 |
 | `DMA_PACK` | 源/目的 `AREF28`、段数、段字节数、段间隔 | 从等间隔源区取段并连续写入目的区 |
 | `DMA_SPLIT` | 与 PACK 相同 | 从连续源区读段并写到等间隔目的区 |
+| `DMA_GATHER_ND` | 全局源 `AREF28`、L1 索引/目标 `LREF16`、块数、每块字节数 | 按 L1 UINT32 索引从 DDR 读取固定大小记录并连续写入 L1 |
 
-软件将任意 rank/stride 的张量访问展开为连续 COPY、二维转置或 PACK/SPLIT 序列，并显式建立这些命令与消费者之间的 Event 依赖。`DMA_GATHER_ND` 是非法操作码并返回 `ILLEGAL_OPCODE`，因此 KV 块表、Embedding 查表和通用索引访问不能提交给 DMA。DMA 不提供广播、Cache hint 或模型布局解释。
+软件将任意 rank/stride 的张量访问展开为连续 COPY、二维转置或 PACK/SPLIT 序列，并显式建立这些命令与消费者之间的 Event 依赖。`DMA_GATHER_ND` 支持每条指令 1～256 个 UINT32 索引和 1～4096 byte 固定记录，可用于预量化 Embedding 查表；记录内部按原始字节复制，不执行 dtype 转换。任意形状索引和 KV 块表的布局解释仍由编译器展开。DMA 不提供广播或 Cache hint。
 
 > [!warning] 地址范围和重叠
 > DMA 在发起读写前检查全局和 L1 地址范围。源与目的地址范围重叠时，任务以 `ADDR_OVERLAP` 结束，不修改目标数据。软件需要重叠复制时必须使用临时 L1BUF 或全局缓冲。L1BUF 的 bank 冲突通过握手反压处理，任务不得依靠固定的 bank 服务周期安排后续访问。
@@ -1378,18 +1379,18 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 | opcode | 指令 | 执行部分 | 要点 |
 | ---: | --- | --- | --- |
 | 0～4 | `NOP`、`EVENT_SIGNAL`、`EVENT_REARM`、`EVENT_JOIN`、`GLOBAL_FENCE` | Control | 创建占位/事件任务或等待指定执行单元中更早提交的任务；不是 CPU 自定义指令 |
-| 5～10 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | DMA | 受限连续搬运与布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
+| 5～11 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT`、`DMA_GATHER_ND` | DMA | 受限连续搬运、固定记录索引和布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
 | 12～15、33、34 | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | INT8/INT16 输入；公开 Matrix 操作走 Scalar 路径，可使用 INT32 bias 或局部部分和流程 |
 | 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 使用独立 Vector Multiply Unit |
 | 26～30、32、36～41 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC`、`FP32_REQUANTIZE` | Complex | 常规张量为整数；FP32 指令使用 INT32 位型容器，MAC 可直接转换 Matrix INT32 累加值并使用编译期 scale，FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数 |
 | 35 | `DIRECT_GEMM` | Direct Matrix Array | 专用 16×16 阵列；只接受指定的对齐 INT8/INT16 GEMM |
-| 11、31 | `DMA_GATHER_ND`、`COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
+| 31 | `COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
 
 #### 9.11.2 地址引用、DMA 与 L1BUF
 
 CMD 中的地址引用由提交时保存的全局和 L1 基地址扩展；软件不可把绝对 48-bit 物理地址或外部描述符地址写入 80-bit 操作专有位域。DMA 是唯一能通过 MIF 访问外部 AXI4 存储器的执行单元。DMA 一次只有一项存储请求未完成；MIF 同样一次只处理一项 AXI 事务。公开指令的读突发支持 1～8 beat，写请求为 1 beat。
 
-`DMA_COPY_1D` 与 `DMA_COPY_ND` 的位域均为源地址引用、目的地址引用、20-bit 元素数量、目标格式和两个保留位。`DMA_COPY_ND` 与连续 Copy 具有相同的地址行为；多维非连续访问必须由编译器拆成多条连续 Copy，或组合 `DMA_PACK`、`DMA_SPLIT`、`DMA_TRANSPOSE_2D`。格式相同则原样复制，目标更宽时符号扩展，缩窄到 INT8/INT16 时饱和。`DMA_TRANSPOSE_2D` 只处理连续行优先二维数组，行、列均为 1～255，源和目的格式必须一致。
+`DMA_COPY_1D` 与 `DMA_COPY_ND` 的位域均为源地址引用、目的地址引用、20-bit 元素数量、目标格式和两个保留位。`DMA_COPY_ND` 与连续 Copy 具有相同的地址行为；多维非连续访问必须由编译器拆成多条连续 Copy，或组合 `DMA_PACK`、`DMA_SPLIT`、`DMA_TRANSPOSE_2D`。格式相同则原样复制，目标更宽时符号扩展，缩窄到 INT8/INT16 时饱和。`DMA_TRANSPOSE_2D` 只处理连续行优先二维数组，行、列均为 1～255，源和目的格式必须一致。`DMA_GATHER_ND` 的源为 DDR、索引和目标为 L1；索引按 little-endian UINT32 解释，源与目标 dtype 一致，记录内部作为原始字节复制。
 
 所有执行单元的工作数据位于 1 MiB、16 bank 的 L1BUF。普通客户端每个请求仅访问一个 64-bit beat；AXI Slave Frontend、DMA、Scalar Matrix、Vector 和 Complex 分别使用五个普通客户端槽。Direct Matrix Array 另用 24-lane 面板端口，一项面板请求中每个 lane 对应一个对齐 64-bit 读或写。L1BUF 不含形状解释、ECC、Cache 一致性或循环状态专用区。
 

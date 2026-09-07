@@ -968,6 +968,41 @@ module tb_npu_engines;
         check(mif_handshakes_q == 1,
               "DMA did not issue one full-width read");
 
+        // DMA_GATHER_ND reads UINT32 L1 indices and fetches opaque records.
+        system_mem[13'h1200] = 64'h0706_0504_0302_0100;
+        system_mem[13'h1201] = 64'h1716_1514_1312_1110;
+        system_mem[13'h1202] = 64'h2726_2524_2322_2120;
+        l1_write_word(20'h00340, 64'h0000_0000_0000_0002, 8'hff);
+        init_common(
+            dma_desc, 8'h01, 16'd256,
+            64'h9000, 64'h0340, 64'd0, 64'h0380, 32'h0000_0049
+        );
+        put_u8(dma_desc, 16'h40, 8'd1);
+        put_u8(dma_desc, 16'h41, 8'd1);
+        put_u8(dma_desc, 16'h42, 8'd0);
+        put_u8(dma_desc, 16'h43, 8'd0);
+        put_u8(dma_desc, 16'h44, 8'd15);
+        put_u8(dma_desc, 16'h45, 8'd1);
+        put_u32(dma_desc, 16'h48, 32'd8);
+        put_u64(dma_desc, 16'h98, 64'd24);
+        put_u64(dma_desc, 16'ha0, 64'd16);
+        put_u16(dma_desc, 16'ha8, 16'd2);
+        put_u16(dma_desc, 16'haa, 16'd8);
+        dma_opcode = 8'h28;
+        start_dma();
+        do @(posedge clk_i); while (!dma_done_valid);
+        check(dma_done_status == 8'h00,
+              "DMA_GATHER_ND returned a failure status");
+        check(dma_done_progress == 16,
+              "DMA_GATHER_ND progress byte count mismatch");
+        l1_read_word(20'h00380, read_word);
+        check(read_word == 64'h2726_2524_2322_2120,
+              "DMA_GATHER_ND first record mismatch");
+        l1_read_word(20'h00388, read_word);
+        check(read_word == 64'h0706_0504_0302_0100,
+              "DMA_GATHER_ND second record mismatch");
+        dma_opcode = 8'h20;
+
         // GEMM 2x3 by 3x2 produces four exact INT32 outputs.
         l1_write_word(20'h00100, 64'h0000_0204_ff03_0201, 8'h3f);
         l1_write_word(20'h00200, 64'h0000_04fe_0103_ff02, 8'h3f);
