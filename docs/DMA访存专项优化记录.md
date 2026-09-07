@@ -139,3 +139,32 @@ make -C rtl -j2 direct-array-test memory-test matrix-stream-test
 ```
 
 以上命令验证软件格式、参考模型、驱动 ABI 和 RTL 数据通路。Vivado 面积与全核 100 MHz 时序由独立综合任务复核；本次访存修改在取得新的综合结果前不计入面积优化结论。
+
+## 12. SoC 通用 DMA 与中断收敛
+
+为禁止 CPU 执行大规模内存搬运，SoC 在 `0x8400_8000` 新增 APB 槽位 8。
+通用 DMA 接受 64 bit 源/目的地址和 32 bit 长度，常规对齐路径每次搬运 8 byte，
+未对齐首尾自动使用 4/2/1 byte 传输。NPU DMA 直接使用 Alkaid 互连 M2，通用
+DMA 直接使用 M3，在 DTCM/DDR 目标端按 CPU、NPU、通用 DMA 的固定优先级仲裁；
+这避免在 NPU M2 前增加一级仲裁与握手逻辑。NPU 原有控制口和 L1BUF 搬运语义
+不变。当前硬件允许任意 byte 地址和长度，但不提供重叠区间的 `memmove` 语义。
+
+CPU 仅写入 DMA 描述寄存器并等待完成。CPU DCache 为 write-through，互连在任一
+DMA 的写响应握手时自动使其失效；编译器和平台层仍在缓冲区所有权切换前后发出
+顺序栅栏。后续整模型代码生成按以下次序选择搬运方式：
+
+1. 相邻 NPU 算子能够复用同一地址时直接零拷贝；
+2. 涉及 L1BUF 的搬运使用 NPU DMA；
+3. 普通系统内存到系统内存的大块搬运使用 SoC 通用 DMA；
+4. CPU 只允许初始化寄存器、短标量参数和无法摊销 DMA 启动成本的小块数据。
+
+PLIC 源也同步收敛：源 11 对应通用 DMA，源 12 对应整个 NPU。NPU 的三类原因
+不再分别占用 PLIC 输入；统一 ISR 调用 `npu_drv_irq_status()` 读取
+`IRQ_STATUS[2:0]`，完成处理后调用 `npu_drv_irq_ack()` 按位 W1C。这样保持错误
+分类信息，同时减少 SoC 顶层中断端口和 PLIC 仲裁项。
+
+本阶段验证结果为：通用 DMA 非对齐 37 byte 搬运及中断清除通过；裸机完整 SoC
+测试又通过 APB→M3→DTCM 路径搬运 37 byte，并继续完成 NPU INT4 MatMul，输出
+`SOC_GENERAL_DMA_PASS` 和 `SOC_NPU_SMOKE_PASS`。Alkaid 顶层和 NPU 集成顶层
+Verilator lint 无错误，驱动测试通过。尚未把 TVM 的 copy step 全部改写为该 DMA，
+也未取得新增逻辑后的 Vivado 面积和 100 MHz 时序数据。

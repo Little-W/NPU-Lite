@@ -354,6 +354,9 @@
 `define APB_DEV6_ADDR_LOW  20'h07000 // GPIO1
 `define APB_DEV6_ADDR_HIGH 20'h07FFF // GPIO1，4KB地址空间
 
-`define APB_DEV_COUNT 8    // 外设数量
+`define APB_DEV8_ADDR_LOW  20'h08000 // 通用 DMA
+`define APB_DEV8_ADDR_HIGH 20'h08FFF // 通用 DMA，4KB地址空间
+
+`define APB_DEV_COUNT 9    // 外设数量
 
 `define FPGA_SOURCE 1 // FPGA源代码标志

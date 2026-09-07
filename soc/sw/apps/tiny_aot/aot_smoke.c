@@ -1,5 +1,6 @@
 #include "npu_soc.h"
 #include "npu_soc_platform.h"
+#include "soc_dma.h"
 #include "tvm_static_model_static_aot.h"
 
 #include <stddef.h>
@@ -20,6 +21,8 @@ static uint8_t npu_dma_arena[NPU_DMA_ARENA_BYTES]
     __attribute__((section(".npu_dma.runtime"), aligned(256)));
 static uint8_t model_input[16][8];
 static int32_t model_output[16][16];
+static uint8_t soc_dma_source[48] __attribute__((aligned(8)));
+static uint8_t soc_dma_destination[48] __attribute__((aligned(8)));
 
 void *memset(void *destination, int value, size_t bytes)
 {
@@ -123,6 +126,7 @@ int main(void)
     unsigned int row;
     unsigned int column;
     unsigned int inner;
+    unsigned int byte_index;
     int32_t status;
 
     uart_init();
@@ -133,6 +137,23 @@ int main(void)
         ((uintptr_t)npu_dma_arena & 255u) != 0u) {
         fail(0x01u);
     }
+    for (byte_index = 0u; byte_index < sizeof(soc_dma_source); byte_index++) {
+        soc_dma_source[byte_index] = (uint8_t)(byte_index * 13u + 7u);
+        soc_dma_destination[byte_index] = UINT8_C(0xa5);
+    }
+    if (soc_dma_copy(
+            (uint64_t)(uintptr_t)&soc_dma_source[3],
+            (uint64_t)(uintptr_t)&soc_dma_destination[5],
+            37u, UINT32_C(10000)) != 0) {
+        fail(0x03u);
+    }
+    for (byte_index = 0u; byte_index < 37u; byte_index++) {
+        if (soc_dma_destination[byte_index + 5u] !=
+            soc_dma_source[byte_index + 3u]) {
+            fail(0x04u);
+        }
+    }
+    uart_puts("SOC_GENERAL_DMA_PASS\n");
     for (row = 0u; row < 16u; row++) {
         for (inner = 0u; inner < 16u; inner++) {
             int8_t value =

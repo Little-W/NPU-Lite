@@ -33,6 +33,9 @@ INTEGRATION_FILELIST := soc/rtl/filelists/integration_rtl.f
 WRITE_ADAPTER_RTL := soc/rtl/integration/npu_soc_write_adapter.sv
 WRITE_ADAPTER_TB := soc/sim/verilator/tb_npu_soc_write_adapter.sv
 WRITE_ADAPTER_OBJ := $(PROJECT_ROOT)/.work/soc_write_adapter_obj_make
+SOC_DMA_OBJ := $(PROJECT_ROOT)/.work/soc_dma_obj_make
+SOC_DMA_RTL := soc/rtl/alkaid/perip/apb_soc_dma.sv
+SOC_DMA_TB := soc/sim/verilator/tb_apb_soc_dma.sv
 PDRAM_OBJ := $(PROJECT_ROOT)/.work/soc_pdram_obj_make
 PDRAM_TB := soc/sim/verilator/tb_pdram_axi_controller.sv
 SOC_SMOKE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_smoke_obj
@@ -63,7 +66,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 
 .PHONY: all check manifest-check filelist-check npu-source-guard \
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
-	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
+	sim-soc-dma sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
 	llm-software lint-llm sim-llm-package chat-software lint-chat \
 	chat-profile-software lint-chat-profile sim-chat-profile-build \
 	sim-chat-profile \
@@ -73,7 +76,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 all: check
 
 check: manifest-check filelist-check npu-source-guard lint-write-adapter \
-	sim-write-adapter sim-pdram npu-header-check lint-alkaid lint-integration
+	sim-write-adapter sim-soc-dma sim-pdram npu-header-check lint-alkaid \
+	lint-integration
 
 manifest-check:
 	cd $(PROJECT_ROOT) && sha256sum --check soc/SOURCE_SHA256SUMS
@@ -108,6 +112,17 @@ sim-write-adapter:
 		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
 		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
 	$(WRITE_ADAPTER_OBJ)/Vtb_npu_soc_write_adapter
+
+sim-soc-dma:
+	@mkdir -p $(SOC_DMA_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --binary --sv --timing -Wall -j 1 \
+		$(VERILATOR_OPT_FLAGS) -Wno-fatal -Wno-UNUSEDSIGNAL \
+		-Wno-PROCASSINIT -Wno-SYNCASYNCNET \
+		--top-module tb_apb_soc_dma --Mdir $(SOC_DMA_OBJ) \
+		$(SOC_DMA_RTL) $(SOC_DMA_TB) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+	$(SOC_DMA_OBJ)/Vtb_apb_soc_dma
 
 sim-pdram:
 	@mkdir -p $(PDRAM_OBJ)

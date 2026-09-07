@@ -4,7 +4,7 @@
 // 写地址与写数据可以按 AXI-Lite 规则独立到达，桥在二者齐备后启动 APB 两拍访问
 // 读写共享 APB 主状态机，因此一类 APB 访问完成后才允许另一类访问开始
 // 状态寄存器保持 PSEL、PENABLE 和 PADDR 稳定，避免外设选择和返回数据跨越多个组合层级
-// 地址高位选择八个固定 APB 外设窗口
+// 地址高位选择九个固定 APB 外设窗口
 module axi2apb #(
     parameter integer C_S_AXI_ID_WIDTH   = 2,
     parameter integer C_S_AXI_DATA_WIDTH = 32,
@@ -173,21 +173,23 @@ module axi2apb #(
     // 地址译码只产生独热 PSEL；未命中窗口返回全零，外层可据此报告错误
     function [`APB_DEV_COUNT-1:0] addr_decode;
         input [C_APB_ADDR_WIDTH-1:0] addr;
-        reg [2:0] dev_idx;
+        reg [3:0] dev_idx;
         begin
             addr_decode = 0;
-            // 地址位 [14:12] 选择 APB 外设编号；每个编号对应一个 4 KiB 的软件可见窗口
+            // 地址位 [15:12] 选择 APB 外设编号；每个编号对应一个 4 KiB 的软件可见窗口
             // 初始零值也定义了地址位含 X/Z 时的安全行为：不选择任何外设
-            dev_idx = addr[14:12];
+            dev_idx = addr[15:12];
             case (dev_idx)
-                3'd0: addr_decode[0] = 1'b1;  // 编号零选择定时器 APB 槽位
-                3'd1: addr_decode[1] = 1'b1;  // 编号一选择 SPI APB 槽位
-                3'd2: addr_decode[2] = 1'b1;  // 编号二选择第一路 I2C APB 槽位
-                3'd3: addr_decode[3] = 1'b1;  // 编号三选择第二路 I2C APB 槽位
-                3'd4: addr_decode[4] = 1'b1;  // 编号四选择第一路 UART APB 槽位
-                3'd5: addr_decode[5] = 1'b1;  // 编号五选择第二路 UART APB 槽位
-                3'd6: addr_decode[6] = 1'b1;  // 编号六选择第一组 GPIO APB 槽位
-                3'd7: addr_decode[7] = 1'b1;  // 编号七选择第二组 GPIO APB 槽位
+                4'd0: addr_decode[0] = 1'b1;  // 编号零选择定时器 APB 槽位
+                4'd1: addr_decode[1] = 1'b1;  // 编号一选择 SPI APB 槽位
+                4'd2: addr_decode[2] = 1'b1;  // 编号二选择第一路 I2C APB 槽位
+                4'd3: addr_decode[3] = 1'b1;  // 编号三选择第二路 I2C APB 槽位
+                4'd4: addr_decode[4] = 1'b1;  // 编号四选择第一路 UART APB 槽位
+                4'd5: addr_decode[5] = 1'b1;  // 编号五选择第二路 UART APB 槽位
+                4'd6: addr_decode[6] = 1'b1;  // 编号六选择第一组 GPIO APB 槽位
+                4'd7: addr_decode[7] = 1'b1;  // 编号七选择第二组 GPIO APB 槽位
+                4'd8: addr_decode[8] = 1'b1;  // 编号八选择通用 DMA APB 槽位
+                default: addr_decode = '0;
             endcase
         end
     endfunction

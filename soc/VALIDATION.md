@@ -39,9 +39,10 @@ completed with:
 
 ```text
 SOC_NPU_AOT_BOOT
+SOC_GENERAL_DMA_PASS
 SOC_NPU_AOT_PASS
 SOC_NPU_SMOKE_PASS
-VERILATOR_SOC_SMOKE_PASS cycles=295740 accepted=4 dma_done=3 matrix_done=1
+VERILATOR_SOC_SMOKE_PASS cycles=313982 accepted=4 dma_done=3 matrix_done=1
 ```
 
 The application runs a generated `16x16x16` packed INT4 Direct MatMul and
@@ -133,6 +134,26 @@ make -C soc check                PASS
 git diff --check                PASS
 ```
 
+## SoC DMA and NPU interrupt integration
+
+2026-09-08 增加 APB 槽位 8 的通用内存搬运 DMA，并把聚合后的 NPU 中断接到
+PLIC。中断编号固定为通用 DMA 11、NPU 12；NPU ISR 通过控制口读取
+`IRQ_STATUS[2:0]` 区分 done、exception 和 error，再按位 W1C 清除。
+
+DMA 定向测试从非对齐源地址 `0x13` 向非对齐目的地址 `0x85` 搬运 37 byte，
+覆盖 8/4/2/1 byte 自动降宽、完成中断和 W1C 清除：
+
+```text
+make -C soc sim-soc-dma        PASS (SOC_GENERAL_DMA_PASS bytes=37)
+make -C soc filelist-check     PASS
+make -C soc lint-alkaid        PASS (no Verilator errors)
+make -C soc lint-integration   PASS (no Verilator errors)
+```
+
+通用 DMA 直接连接 `axi_interconnect` 的 M3，NPU DMA 保持独立 M2。裸机 smoke
+通过 APB 编程 M3 在 DTCM 内执行另一组非对齐 37 byte 搬运，CPU 校验结果后继续
+完成 NPU INT4 MatMul，证明 APB、M3、DTCM、DCache 失效和 NPU M2 可以连续工作。
+
 ## Whole-SoC VCS FGP experiment
 
 The Qwen chat firmware was also run through a VCS build of the complete RV64
@@ -168,5 +189,6 @@ smoke elaborates and runs despite these warnings; they remain visible through
 
 ## Scope remaining
 
-PLIC delivery of the three NPU interrupts, direct NPU DMA access to external
-memory, RT-Thread Nano, and full Qwen layer execution remain future milestones.
+Compiler-generated use of the general DMA, physical external-memory-controller
+integration, RT-Thread Nano, and full Qwen layer execution remain future
+milestones.

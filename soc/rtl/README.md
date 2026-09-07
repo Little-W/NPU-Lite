@@ -21,4 +21,7 @@ read is accepted before an alias SUBMIT becomes visible downstream, the adapter
 holds its generated AW/W until that read completes. If generated AW is already
 pending, the NPU blocks the read.
 
-NPU IRQ-to-PLIC wiring remains for a later stage.
+`alkaid_soc_top` 的 PLIC 源 12 接收聚合后的单路 NPU 中断。完成、数值异常和
+硬件错误仍保存在 NPU `IRQ_STATUS[2:0]`，由同一个 ISR 读取并清除。PLIC 源 11
+连接 APB 槽位 8 的通用内存搬运 DMA。NPU DMA 使用互连 M2，通用 DMA 使用 M3，
+两者在 DTCM/DDR 目标端按 CPU、NPU、通用 DMA 的顺序仲裁并保持事务所有权。

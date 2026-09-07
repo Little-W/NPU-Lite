@@ -29,6 +29,7 @@ module npu_rv64_soc_top #(
     parameter bit DCACHE_PREFETCH = 1'b1,
     parameter bit DTCM_REGISTER_RDATA = 1'b0,
     parameter bit ENABLE_NPU_AXI = 1'b1,
+    parameter bit ENABLE_SOC_DMA = 1'b1,
     parameter bit ENABLE_DDR_SIM = 1'b0,
     parameter bit DDR_SIM_ENABLE_TIMING = 1'b1,
     parameter bit INIT_ITCM = 1'b0,
@@ -45,9 +46,7 @@ module npu_rv64_soc_top #(
     output logic npu_accept_new_cmd_o,
     output logic npu_core_idle_o,
     output logic npu_wdt_reset_req_o,
-    output logic npu_irq_done_o,
-    output logic npu_irq_exception_o,
-    output logic npu_irq_error_o
+    output logic npu_irq_o
 );
 
     logic [31:0] unused_gpio0_out;
@@ -156,6 +155,11 @@ module npu_rv64_soc_top #(
     logic        dma_rlast;
     logic        dma_rvalid;
     logic        dma_rready;
+    logic        npu_irq_done;
+    logic        npu_irq_exception;
+    logic        npu_irq_error;
+
+    assign npu_irq_o = npu_irq_done || npu_irq_exception || npu_irq_error;
 
     alkaid_soc_top #(
         .ENABLE_RV64(1'b1),
@@ -190,6 +194,7 @@ module npu_rv64_soc_top #(
         .DCACHE_OUTSTANDING_DEPTH(DCACHE_OUTSTANDING_DEPTH),
         .DCACHE_PREFETCH(DCACHE_PREFETCH),
         .DTCM_REGISTER_RDATA(DTCM_REGISTER_RDATA),
+        .ENABLE_SOC_DMA(ENABLE_SOC_DMA),
         .ENABLE_PERIP_TIMER(1'b0),
         .ENABLE_PERIP_SPI(1'b0),
         .ENABLE_PERIP_I2C0(1'b0),
@@ -286,6 +291,7 @@ module npu_rv64_soc_top #(
         .gpio1_in_i(32'd0),
         .gpio1_out_o(unused_gpio1_out),
         .gpio1_dir_o(unused_gpio1_dir),
+        .npu_irq_i(npu_irq_o),
         .low_speed_clk_i(low_speed_clk_i)
     );
 
@@ -351,9 +357,9 @@ module npu_rv64_soc_top #(
         .core_idle_o(npu_core_idle_o),
         .module_clk_active_o(unused_module_clk_active),
         .wdt_reset_req_o(npu_wdt_reset_req_o),
-        .irq_done_o(npu_irq_done_o),
-        .irq_exception_o(npu_irq_exception_o),
-        .irq_error_o(npu_irq_error_o),
+        .irq_done_o(npu_irq_done),
+        .irq_exception_o(npu_irq_exception),
+        .irq_error_o(npu_irq_error),
 
         .s_axi_awid_i(npu_awid),
         .s_axi_awaddr_i(npu_awaddr[23:0]),

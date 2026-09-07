@@ -31,14 +31,24 @@ Python on the target.
 | `0x8010_6000`–`0x8010_dfff` | 32 KiB NPU DMA arena, 256-byte aligned |
 | `0x8010_e000`–`0x8010_ffff` | 8 KiB stack |
 | `0x8400_4000` | UART0 |
+| `0x8400_8000`–`0x8400_8fff` | SoC 通用 DMA 控制寄存器 |
 | `0x9000_0000`–`0x90ff_ffff` | NPU control aperture |
 
 The derived linker script enforces the three DTCM regions with link-time
-`ASSERT`s. The DCache is write-through for CPU stores. Every completed NPU DMA
-write invalidates its tags before the waiting CPU resumes, so NPU result
+`ASSERT`s. The DCache is write-through for CPU stores. Every completed NPU or
+general-DMA write invalidates its tags before the waiting CPU resumes, so DMA
 writeback cannot leave stale CPU cache lines. Platform cache callbacks also
-issue ordering fences. The NPU DMA master currently reaches only the DTCM
-window.
+issue ordering fences. NPU DMA 直接连接互连 M2，通用 DMA 直接连接 M3；两者均可
+访问 DTCM，启用行为级 DDR 时也可访问对应的高地址窗口。
+
+通用 DMA 的 `CONTROL`、`STATUS`、源地址、目的地址、长度、已传输字节和错误码
+寄存器位于槽位 8。对齐搬运每次使用 64 bit；任一端未对齐或尾部不足 8 byte 时
+自动退化为 32/16/8 bit。它只负责内存到内存搬运；互连在 DMA 写响应完成时自动
+使 CPU DCache 失效，软件在所有权切换前后执行顺序栅栏。
+
+PLIC 源 11 为通用 DMA，源 12 为单路 NPU 中断。NPU 内部的完成、数值异常和
+硬件错误保持为 `IRQ_STATUS[2:0]` 原因位，处理函数读取该寄存器后按 W1C 清除，
+不再为三类原因占用三个 PLIC 源。
 
 ## Default SoC profile
 
@@ -114,6 +124,7 @@ make -C soc smoke-software
 make -C soc lint-smoke
 NPU_SOC_MAX_CYCLES=300000 make -C soc sim-smoke
 make -C soc sim-pdram
+make -C soc sim-soc-dma
 make -C soc check
 ```
 
@@ -130,6 +141,6 @@ adapter lint/simulation, the PDRAM regression, header checking, and Alkaid plus
 integrated lint. `sim-smoke` is separate because compiling the full timed model
 is substantially more expensive.
 
-Outstanding system work includes NPU IRQ integration into the PLIC, DMA access
-to external memory, RT-Thread Nano, and full Qwen deployment. No Vivado flow is
-part of this milestone.
+Outstanding system work includes connecting the general DMA to the compiler's
+generated copy steps, RT-Thread Nano, and full Qwen deployment. No Vivado flow
+is part of this milestone.

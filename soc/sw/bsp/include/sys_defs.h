@@ -40,6 +40,7 @@ extern "C"
 #define UART1_BASE (ALKAID_PERIPH_BASE + 0x05000) /*!< (UART1) Base Address */
 #define GPIO0_BASE (ALKAID_PERIPH_BASE + 0x06000) /*!< (GPIO0) Base Address */
 #define GPIO1_BASE (ALKAID_PERIPH_BASE + 0x07000) /*!< (GPIO1) Base Address */
+#define SOC_DMA_BASE (ALKAID_PERIPH_BASE + 0x08000) /*!< General DMA Base */
 
     /**
      * @brief GPIO

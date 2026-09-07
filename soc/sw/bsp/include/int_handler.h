@@ -25,7 +25,9 @@ extern "C"
         UART0_IRQn = 7,      /*!< UART0 interrupt */
         UART1_IRQn = 8,      /*!< UART1 interrupt */
         GPIO0_IRQn = 9,      /*!< GPIO0 interrupt */
-        GPIO1_IRQn = 10      /*!< GPIO1 interrupt */
+        GPIO1_IRQn = 10,     /*!< GPIO1 interrupt */
+        SOC_DMA_IRQn = 11,   /*!< General DMA completion/error */
+        NPU_IRQn = 12        /*!< NPU; read IRQ_STATUS for cause */
     } PLIC_IRQn_Type;
 
     void timer0_event_handler(void);

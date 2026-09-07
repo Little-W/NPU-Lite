@@ -109,7 +109,9 @@ module alkaid_soc_top #(
     parameter bit ENABLE_PERIP_UART0     = `ENABLE_PERIP_UART0,
     parameter bit ENABLE_PERIP_UART1     = `ENABLE_PERIP_UART1,
     parameter bit ENABLE_PERIP_GPIO0     = `ENABLE_PERIP_GPIO0,
-    parameter bit ENABLE_PERIP_GPIO1     = `ENABLE_PERIP_GPIO1
+    parameter bit ENABLE_PERIP_GPIO1     = `ENABLE_PERIP_GPIO1,
+    // The general DMA occupies APB slot 8 and connects directly to fabric M3.
+    parameter bit ENABLE_SOC_DMA         = 1'b0
 ) (
     input wire clk,
     input wire rst_n,
@@ -204,6 +206,10 @@ module alkaid_soc_top #(
     output wire [31:0] gpio1_out_o,
     output wire [31:0] gpio1_dir_o,
 
+    // NPU interrupt causes remain in the NPU IRQ_STATUS register.  The PLIC
+    // therefore needs only one level-sensitive source.
+    input wire npu_irq_i,
+
     // low_speed_clk_i 作为外设定时器的可选低速时钟输入
     input wire low_speed_clk_i
 );
@@ -245,6 +251,43 @@ module alkaid_soc_top #(
     wire npu_dma_RLAST;
     wire npu_dma_RVALID;
     wire npu_dma_RREADY;
+    wire [`BUS_ID_WIDTH-1:0] soc_dma_AWID;
+    wire [63:0] soc_dma_AWADDR;
+    wire [7:0] soc_dma_AWLEN;
+    wire [2:0] soc_dma_AWSIZE;
+    wire [1:0] soc_dma_AWBURST;
+    wire soc_dma_AWLOCK;
+    wire [3:0] soc_dma_AWCACHE;
+    wire [2:0] soc_dma_AWPROT;
+    wire [3:0] soc_dma_AWQOS;
+    wire soc_dma_AWVALID;
+    wire soc_dma_AWREADY;
+    wire [63:0] soc_dma_WDATA;
+    wire [7:0] soc_dma_WSTRB;
+    wire soc_dma_WLAST;
+    wire soc_dma_WVALID;
+    wire soc_dma_WREADY;
+    wire [`BUS_ID_WIDTH-1:0] soc_dma_BID;
+    wire [1:0] soc_dma_BRESP;
+    wire soc_dma_BVALID;
+    wire soc_dma_BREADY;
+    wire [`BUS_ID_WIDTH-1:0] soc_dma_ARID;
+    wire [63:0] soc_dma_ARADDR;
+    wire [7:0] soc_dma_ARLEN;
+    wire [2:0] soc_dma_ARSIZE;
+    wire [1:0] soc_dma_ARBURST;
+    wire soc_dma_ARLOCK;
+    wire [3:0] soc_dma_ARCACHE;
+    wire [2:0] soc_dma_ARPROT;
+    wire [3:0] soc_dma_ARQOS;
+    wire soc_dma_ARVALID;
+    wire soc_dma_ARREADY;
+    wire [`BUS_ID_WIDTH-1:0] soc_dma_RID;
+    wire [63:0] soc_dma_RDATA;
+    wire [1:0] soc_dma_RRESP;
+    wire soc_dma_RLAST;
+    wire soc_dma_RVALID;
+    wire soc_dma_RREADY;
     wire [`BUS_ID_WIDTH-1:0] npu_ctrl_AWID, npu_ctrl_ARID;
     assign NPU_CTRL_AXI_AWID = 8'(npu_ctrl_AWID);
     assign NPU_CTRL_AXI_ARID = 8'(npu_ctrl_ARID);
@@ -392,6 +435,9 @@ module alkaid_soc_top #(
     wire [                  31:0] PRDATA        [`APB_DEV_COUNT];
     wire [     `APB_DEV_COUNT-1:0] PREADY;
     wire [     `APB_DEV_COUNT-1:0] PSLVERR;
+    wire [31:0] soc_dma_prdata;
+    wire soc_dma_pready;
+    wire soc_dma_pslverr;
 
     // S_AXI_* 连接 AXI2APB 桥，是互连访问 APB 外设窗口时使用的 AXI4-Full 从端接口
     wire [`BUS_ID_WIDTH-1:0] S_AXI_AWID;
@@ -441,11 +487,14 @@ module alkaid_soc_top #(
     wire spi_events;
     wire i2c0_interrupt, i2c1_interrupt;
     wire gpio0_interrupt, gpio1_interrupt;
+    wire soc_dma_interrupt;
     wire [ 3:0] timer_events;
 
     // 中断向量按固定槽位送入 CLINT/PLIC；外设关闭时对应位由 perip_top 置零
-    wire [10:0] irq_vec;
+    wire [12:0] irq_vec;
     assign irq_vec = {
+        npu_irq_i,            // [12]
+        ENABLE_SOC_DMA && soc_dma_interrupt,  // [11]
         gpio1_interrupt,  // [10]
         gpio0_interrupt,  // [9]
         uart1_event,  // [8]
@@ -1042,6 +1091,66 @@ module alkaid_soc_top #(
     );
 
 `ifdef JYD_PLATFORM
+    wire soc_dma_apb_select = 1'b0;
+`else
+    wire soc_dma_apb_select = ENABLE_SOC_DMA && PSEL[8];
+`endif
+
+    apb_soc_dma #(
+        .ADDR_WIDTH(64),
+        .ID_WIDTH(`BUS_ID_WIDTH)
+    ) u_soc_dma (
+        .clk_i(PCLK),
+        .reset_n_i(PRESETn),
+        .paddr_i(PADDR[11:0]),
+        .pwdata_i(PWDATA),
+        .pwrite_i(PWRITE),
+        .psel_i(soc_dma_apb_select),
+        .penable_i(PENABLE),
+        .prdata_o(soc_dma_prdata),
+        .pready_o(soc_dma_pready),
+        .pslverr_o(soc_dma_pslverr),
+        .irq_o(soc_dma_interrupt),
+        .m_axi_awid_o(soc_dma_AWID),
+        .m_axi_awaddr_o(soc_dma_AWADDR),
+        .m_axi_awlen_o(soc_dma_AWLEN),
+        .m_axi_awsize_o(soc_dma_AWSIZE),
+        .m_axi_awburst_o(soc_dma_AWBURST),
+        .m_axi_awlock_o(soc_dma_AWLOCK),
+        .m_axi_awcache_o(soc_dma_AWCACHE),
+        .m_axi_awprot_o(soc_dma_AWPROT),
+        .m_axi_awqos_o(soc_dma_AWQOS),
+        .m_axi_awvalid_o(soc_dma_AWVALID),
+        .m_axi_awready_i(soc_dma_AWREADY),
+        .m_axi_wdata_o(soc_dma_WDATA),
+        .m_axi_wstrb_o(soc_dma_WSTRB),
+        .m_axi_wlast_o(soc_dma_WLAST),
+        .m_axi_wvalid_o(soc_dma_WVALID),
+        .m_axi_wready_i(soc_dma_WREADY),
+        .m_axi_bid_i(soc_dma_BID),
+        .m_axi_bresp_i(soc_dma_BRESP),
+        .m_axi_bvalid_i(soc_dma_BVALID),
+        .m_axi_bready_o(soc_dma_BREADY),
+        .m_axi_arid_o(soc_dma_ARID),
+        .m_axi_araddr_o(soc_dma_ARADDR),
+        .m_axi_arlen_o(soc_dma_ARLEN),
+        .m_axi_arsize_o(soc_dma_ARSIZE),
+        .m_axi_arburst_o(soc_dma_ARBURST),
+        .m_axi_arlock_o(soc_dma_ARLOCK),
+        .m_axi_arcache_o(soc_dma_ARCACHE),
+        .m_axi_arprot_o(soc_dma_ARPROT),
+        .m_axi_arqos_o(soc_dma_ARQOS),
+        .m_axi_arvalid_o(soc_dma_ARVALID),
+        .m_axi_arready_i(soc_dma_ARREADY),
+        .m_axi_rid_i(soc_dma_RID),
+        .m_axi_rdata_i(soc_dma_RDATA),
+        .m_axi_rresp_i(soc_dma_RRESP),
+        .m_axi_rlast_i(soc_dma_RLAST),
+        .m_axi_rvalid_i(soc_dma_RVALID),
+        .m_axi_rready_o(soc_dma_RREADY)
+    );
+
+`ifdef JYD_PLATFORM
     wire [39:0] jyd_virtual_seg;
     wire [31:0] jyd_seg_raw;
     wire [31:0] jyd_counter_ms;
@@ -1104,6 +1213,9 @@ module alkaid_soc_top #(
         .PRDATA           (PRDATA),
         .PREADY           (PREADY),
         .PSLVERR          (PSLVERR),
+        .external_slot8_prdata_i(soc_dma_prdata),
+        .external_slot8_pready_i(soc_dma_pready),
+        .external_slot8_pslverr_i(soc_dma_pslverr),
         // UART0 使用顶层的专用收发引脚和事件信号
         .uart0_rxd_i      (uart0_rxd_i),
         .uart0_txd_o      (uart0_txd_o),
@@ -1135,10 +1247,11 @@ module alkaid_soc_top #(
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
 
-    // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
+    // u_axi_interconnect 对 CPU、NPU DMA 和通用 DMA 请求进行地址选择和目标级仲裁。
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
         .ENABLE_NPU_AXI(ENABLE_NPU_AXI),
+        .ENABLE_SOC_DMA(ENABLE_SOC_DMA),
         .NPU_BASE_ADDR(NPU_BASE_ADDR), .NPU_ADDR_WIDTH(NPU_ADDR_WIDTH),
         .ENABLE_DDR_SIM(ENABLE_DDR_SIM),
         .DDR_SIM_BASE_ADDR(DDR_SIM_BASE_ADDR),
@@ -1206,6 +1319,43 @@ module alkaid_soc_top #(
         .M2_AXI_RLAST(npu_dma_RLAST),
         .M2_AXI_RVALID(npu_dma_RVALID),
         .M2_AXI_RREADY(npu_dma_RREADY),
+        .M3_AXI_AWID(soc_dma_AWID),
+        .M3_AXI_AWADDR(soc_dma_AWADDR),
+        .M3_AXI_AWLEN(soc_dma_AWLEN),
+        .M3_AXI_AWSIZE(soc_dma_AWSIZE),
+        .M3_AXI_AWBURST(soc_dma_AWBURST),
+        .M3_AXI_AWLOCK(soc_dma_AWLOCK),
+        .M3_AXI_AWCACHE(soc_dma_AWCACHE),
+        .M3_AXI_AWPROT(soc_dma_AWPROT),
+        .M3_AXI_AWQOS(soc_dma_AWQOS),
+        .M3_AXI_AWVALID(soc_dma_AWVALID),
+        .M3_AXI_AWREADY(soc_dma_AWREADY),
+        .M3_AXI_WDATA(soc_dma_WDATA),
+        .M3_AXI_WSTRB(soc_dma_WSTRB),
+        .M3_AXI_WLAST(soc_dma_WLAST),
+        .M3_AXI_WVALID(soc_dma_WVALID),
+        .M3_AXI_WREADY(soc_dma_WREADY),
+        .M3_AXI_BID(soc_dma_BID),
+        .M3_AXI_BRESP(soc_dma_BRESP),
+        .M3_AXI_BVALID(soc_dma_BVALID),
+        .M3_AXI_BREADY(soc_dma_BREADY),
+        .M3_AXI_ARID(soc_dma_ARID),
+        .M3_AXI_ARADDR(soc_dma_ARADDR),
+        .M3_AXI_ARLEN(soc_dma_ARLEN),
+        .M3_AXI_ARSIZE(soc_dma_ARSIZE),
+        .M3_AXI_ARBURST(soc_dma_ARBURST),
+        .M3_AXI_ARLOCK(soc_dma_ARLOCK),
+        .M3_AXI_ARCACHE(soc_dma_ARCACHE),
+        .M3_AXI_ARPROT(soc_dma_ARPROT),
+        .M3_AXI_ARQOS(soc_dma_ARQOS),
+        .M3_AXI_ARVALID(soc_dma_ARVALID),
+        .M3_AXI_ARREADY(soc_dma_ARREADY),
+        .M3_AXI_RID(soc_dma_RID),
+        .M3_AXI_RDATA(soc_dma_RDATA),
+        .M3_AXI_RRESP(soc_dma_RRESP),
+        .M3_AXI_RLAST(soc_dma_RLAST),
+        .M3_AXI_RVALID(soc_dma_RVALID),
+        .M3_AXI_RREADY(soc_dma_RREADY),
         .OM3_AXI_AWID(npu_ctrl_AWID),
         .OM3_AXI_AWADDR(NPU_CTRL_AXI_AWADDR),
         .OM3_AXI_AWLEN(NPU_CTRL_AXI_AWLEN),

@@ -36,6 +36,7 @@ LIBS := -lgcc
 
 SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
+	$(PROJECT_ROOT)/soc/sw/bsp/lib/soc_dma.c \
 	$(PROJECT_ROOT)/soc/sw/platform/npu_soc_platform.c \
 	$(PROJECT_ROOT)/soc/sw/apps/tiny_aot/aot_smoke.c \
 	$(GENERATED_SOURCES) \
@@ -74,6 +75,9 @@ $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/bsp/%.S | $(BUILD_DIR) check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/platform/%.c | $(BUILD_DIR) check-toolchain
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/bsp/lib/%.c | $(BUILD_DIR) check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/soc/sw/apps/tiny_aot/%.c | $(BUILD_DIR) check-toolchain

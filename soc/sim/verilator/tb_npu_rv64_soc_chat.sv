@@ -58,9 +58,7 @@ module tb_npu_rv64_soc_chat (
         .npu_accept_new_cmd_o(),
         .npu_core_idle_o(npu_core_idle),
         .npu_wdt_reset_req_o(),
-        .npu_irq_done_o(),
-        .npu_irq_exception_o(),
-        .npu_irq_error_o()
+        .npu_irq_o()
     );
 
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;

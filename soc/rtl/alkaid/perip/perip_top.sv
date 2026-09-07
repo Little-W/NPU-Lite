@@ -6,7 +6,7 @@
 // 综合会删除未启用外设的全部功能逻辑GPIO 复用选择集中在文件末尾，方便
 // 软件寄存器控制与 PWM、UART、I2C、SPI 专用功能共存
 module perip_top #(
-    parameter APB_DEV_COUNT        = 8,
+    parameter APB_DEV_COUNT        = 9,
     parameter APB_SLAVE_ADDR_WIDTH = 12,
     parameter BUS_DATA_WIDTH       = 32,
     parameter bit ENABLE_PERIP_TIMER = `ENABLE_PERIP_TIMER,
@@ -28,6 +28,10 @@ module perip_top #(
     output wire [                    31:0] PRDATA [APB_DEV_COUNT],
     output wire [       APB_DEV_COUNT-1:0] PREADY,
     output wire [       APB_DEV_COUNT-1:0] PSLVERR,
+
+    input  wire [31:0] external_slot8_prdata_i,
+    input  wire        external_slot8_pready_i,
+    input  wire        external_slot8_pslverr_i,
 
     // UART0 使用独立的接收、发送和事件端口，不参与 GPIO 复用选择
     input  wire uart0_rxd_i,
@@ -409,6 +413,12 @@ module perip_top #(
             assign gpio1_interrupt_o = 1'b0;
         end
     endgenerate
+
+    // APB slot 8 is owned by the SoC-level general DMA.  Keeping the DMA
+    // outside this pin-oriented block leaves its AXI master beside the fabric.
+    assign PRDATA[8] = external_slot8_prdata_i;
+    assign PREADY[8] = external_slot8_pready_i;
+    assign PSLVERR[8] = external_slot8_pslverr_i;
 
     // 引脚复用逻辑：iof=1 时选择专用外设，否则使用软件写入的 GPIO 数据
     // GPIO0[0:30] 承载 PWM、串口、I2C 和 SPI；GPIO0[31] 始终为普通 GPIO

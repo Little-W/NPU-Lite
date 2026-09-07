@@ -15,9 +15,7 @@ module tb_npu_rv64_soc_chat_vcs;
     logic npu_accept_new_cmd;
     logic npu_core_idle;
     logic npu_wdt_reset_req;
-    logic npu_irq_done;
-    logic npu_irq_exception;
-    logic npu_irq_error;
+    logic npu_irq;
 
     longint unsigned cycle_count;
     longint unsigned max_cycles;
@@ -59,9 +57,7 @@ module tb_npu_rv64_soc_chat_vcs;
         .npu_accept_new_cmd_o(npu_accept_new_cmd),
         .npu_core_idle_o(npu_core_idle),
         .npu_wdt_reset_req_o(npu_wdt_reset_req),
-        .npu_irq_done_o(npu_irq_done),
-        .npu_irq_exception_o(npu_irq_exception),
-        .npu_irq_error_o(npu_irq_error)
+        .npu_irq_o(npu_irq)
     );
 
     initial begin

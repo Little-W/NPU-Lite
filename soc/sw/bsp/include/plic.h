@@ -11,7 +11,7 @@
 #define PLIC_INT_VECTABLE_ADDR  0x2000
 #define PLIC_INT_OBJS_ADDR      0x3000
 
-#define PLIC_NUM_SOURCES        11
+#define PLIC_NUM_SOURCES        13
 
 typedef struct {
     volatile uint32_t int_en;                          // 0x0000

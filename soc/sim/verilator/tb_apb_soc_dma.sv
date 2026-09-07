@@ -1,0 +1,178 @@
+`timescale 1ns/1ps
+
+module tb_apb_soc_dma;
+    logic clk = 1'b0;
+    logic reset_n = 1'b0;
+    logic [11:0] paddr;
+    logic [31:0] pwdata;
+    logic pwrite;
+    logic psel;
+    logic penable;
+    logic [31:0] prdata;
+    logic pready;
+    logic pslverr;
+    logic irq;
+
+    logic [1:0] awid;
+    logic [63:0] awaddr;
+    logic [7:0] awlen;
+    logic [2:0] awsize;
+    logic [1:0] awburst;
+    logic awlock;
+    logic [3:0] awcache;
+    logic [2:0] awprot;
+    logic [3:0] awqos;
+    logic awvalid;
+    logic awready = 1'b1;
+    logic [63:0] wdata;
+    logic [7:0] wstrb;
+    logic wlast;
+    logic wvalid;
+    logic wready = 1'b1;
+    logic [1:0] bid = 2'd0;
+    logic [1:0] bresp = 2'd0;
+    logic bvalid = 1'b0;
+    logic bready;
+    logic [1:0] arid;
+    logic [63:0] araddr;
+    logic [7:0] arlen;
+    logic [2:0] arsize;
+    logic [1:0] arburst;
+    logic arlock;
+    logic [3:0] arcache;
+    logic [2:0] arprot;
+    logic [3:0] arqos;
+    logic arvalid;
+    logic arready = 1'b1;
+    logic [1:0] rid = 2'd0;
+    logic [63:0] rdata = 64'd0;
+    logic [1:0] rresp = 2'd0;
+    logic rlast = 1'b1;
+    logic rvalid = 1'b0;
+    logic rready;
+
+    logic [7:0] memory [0:255];
+    logic [63:0] write_address_q;
+    logic [63:0] active_write_address;
+    logic [1:0] write_id_q;
+    integer index;
+    integer cycle;
+
+    always #5 clk = ~clk;
+    assign active_write_address = awvalid ? awaddr : write_address_q;
+
+    apb_soc_dma dut (
+        .clk_i(clk), .reset_n_i(reset_n),
+        .paddr_i(paddr), .pwdata_i(pwdata), .pwrite_i(pwrite),
+        .psel_i(psel), .penable_i(penable), .prdata_o(prdata),
+        .pready_o(pready), .pslverr_o(pslverr), .irq_o(irq),
+        .m_axi_awid_o(awid), .m_axi_awaddr_o(awaddr),
+        .m_axi_awlen_o(awlen), .m_axi_awsize_o(awsize),
+        .m_axi_awburst_o(awburst), .m_axi_awlock_o(awlock),
+        .m_axi_awcache_o(awcache), .m_axi_awprot_o(awprot),
+        .m_axi_awqos_o(awqos), .m_axi_awvalid_o(awvalid),
+        .m_axi_awready_i(awready), .m_axi_wdata_o(wdata),
+        .m_axi_wstrb_o(wstrb), .m_axi_wlast_o(wlast),
+        .m_axi_wvalid_o(wvalid), .m_axi_wready_i(wready),
+        .m_axi_bid_i(bid), .m_axi_bresp_i(bresp),
+        .m_axi_bvalid_i(bvalid), .m_axi_bready_o(bready),
+        .m_axi_arid_o(arid), .m_axi_araddr_o(araddr),
+        .m_axi_arlen_o(arlen), .m_axi_arsize_o(arsize),
+        .m_axi_arburst_o(arburst), .m_axi_arlock_o(arlock),
+        .m_axi_arcache_o(arcache), .m_axi_arprot_o(arprot),
+        .m_axi_arqos_o(arqos), .m_axi_arvalid_o(arvalid),
+        .m_axi_arready_i(arready), .m_axi_rid_i(rid),
+        .m_axi_rdata_i(rdata), .m_axi_rresp_i(rresp),
+        .m_axi_rlast_i(rlast), .m_axi_rvalid_i(rvalid),
+        .m_axi_rready_o(rready)
+    );
+
+    task automatic apb_write(input logic [7:0] address,
+                             input logic [31:0] value);
+        begin
+            @(negedge clk);
+            paddr = {4'd0, address};
+            pwdata = value;
+            pwrite = 1'b1;
+            psel = 1'b1;
+            penable = 1'b0;
+            @(negedge clk);
+            penable = 1'b1;
+            @(negedge clk);
+            psel = 1'b0;
+            penable = 1'b0;
+            pwrite = 1'b0;
+        end
+    endtask
+
+    always_ff @(posedge clk) begin
+        if (!reset_n) begin
+            rvalid <= 1'b0;
+            bvalid <= 1'b0;
+            write_address_q <= 64'd0;
+            write_id_q <= 2'd0;
+        end else begin
+            if (rvalid && rready)
+                rvalid <= 1'b0;
+            if (arvalid && arready) begin
+                for (index = 0; index < 8; index = index + 1)
+                    rdata[index*8 +: 8] <=
+                        memory[{araddr[7:3], 3'b000} + index];
+                rid <= arid;
+                rresp <= 2'b00;
+                rlast <= 1'b1;
+                rvalid <= 1'b1;
+            end
+            if (awvalid && awready) begin
+                write_address_q <= awaddr;
+                write_id_q <= awid;
+            end
+            if (wvalid && wready) begin
+                for (index = 0; index < 8; index = index + 1)
+                    if (wstrb[index])
+                        memory[{active_write_address[7:3], 3'b000} +
+                               index] <= wdata[index*8 +: 8];
+                bid <= awvalid ? awid : write_id_q;
+                bresp <= wlast ? 2'b00 : 2'b10;
+                bvalid <= 1'b1;
+            end
+            if (bvalid && bready)
+                bvalid <= 1'b0;
+        end
+    end
+
+    initial begin
+        paddr = 12'd0;
+        pwdata = 32'd0;
+        pwrite = 1'b0;
+        psel = 1'b0;
+        penable = 1'b0;
+        for (index = 0; index < 256; index = index + 1)
+            memory[index] = 8'(index ^ 8'h5a);
+        repeat (4) @(posedge clk);
+        reset_n = 1'b1;
+
+        apb_write(8'h08, 32'h0000_0013);
+        apb_write(8'h0c, 32'd0);
+        apb_write(8'h10, 32'h0000_0085);
+        apb_write(8'h14, 32'd0);
+        apb_write(8'h18, 32'd37);
+        apb_write(8'h00, 32'h0000_0003);
+
+        for (cycle = 0; cycle < 1000 && !irq; cycle = cycle + 1)
+            @(posedge clk);
+        if (!irq)
+            $fatal(1, "SoC DMA did not complete");
+        for (index = 0; index < 37; index = index + 1)
+            if (memory[8'h85 + index] !== 8'((8'h13 + index) ^ 8'h5a))
+                $fatal(1, "SoC DMA data mismatch at byte %0d", index);
+        if (dut.transferred_q != 32'd37 || !dut.done_q || dut.error_q)
+            $fatal(1, "SoC DMA completion status mismatch");
+        apb_write(8'h04, 32'h0000_0002);
+        if (irq)
+            $fatal(1, "SoC DMA interrupt did not clear");
+        $display("SOC_GENERAL_DMA_PASS bytes=37");
+        $finish;
+    end
+
+endmodule

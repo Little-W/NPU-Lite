@@ -159,10 +159,7 @@ int main(int argc, char **argv)
               << " accept=" << static_cast<unsigned int>(top.npu_accept_new_cmd_o)
               << " idle=" << static_cast<unsigned int>(top.npu_core_idle_o)
               << " wdt=" << static_cast<unsigned int>(top.npu_wdt_reset_req_o)
-              << " irq_done=" << static_cast<unsigned int>(top.npu_irq_done_o)
-              << " irq_exception="
-              << static_cast<unsigned int>(top.npu_irq_exception_o)
-              << " irq_error=" << static_cast<unsigned int>(top.npu_irq_error_o)
+              << " npu_irq=" << static_cast<unsigned int>(top.npu_irq_o)
               << " if_pc=0x" << std::hex << top.cpu_if_pc_o
               << " dispatch_pc=0x" << top.cpu_dispatch_pc_o
               << " if_inst=0x" << top.cpu_if_inst_o

@@ -104,6 +104,7 @@ soc/rtl/alkaid/perip/apb_uart/io_generic_fifo.v
 soc/rtl/alkaid/perip/apb_uart/uart_interrupt.v
 soc/rtl/alkaid/perip/apb_uart/uart_rx.v
 soc/rtl/alkaid/perip/apb_uart/uart_tx.v
+soc/rtl/alkaid/perip/apb_soc_dma.sv
 soc/rtl/alkaid/perip/jyd_perip_apb.sv
 soc/rtl/alkaid/perip/perip_top.sv
 soc/rtl/alkaid/soc/alkaid_soc_top.sv
