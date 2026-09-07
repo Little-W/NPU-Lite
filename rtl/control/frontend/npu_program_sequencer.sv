@@ -85,12 +85,16 @@ module npu_program_sequencer #(
   logic [63:0] command_low_q;
   logic [63:0] command_high_q;
   logic halted_q;
+  logic ack_pending_q;
+  logic [11:0] ack_command_id_q;
 
   logic [48:0] program_last_byte;
   logic program_range_overflow;
   logic command_response_fire;
   logic command_response_success;
   logic completion_fire;
+  logic task_ack_fire;
+  logic ack_pending_after_events;
   logic [OUTSTANDING_W:0] outstanding_after_events;
 
   assign program_last_byte =
@@ -146,13 +150,27 @@ module npu_program_sequencer #(
     && (cmd_rsp_data_i[27:20] <= 8'(CMD_FIFO_DEPTH))
     && (cmd_rsp_data_i[63:28] == 0);
 
-  assign task_ack_valid_o = busy_q && completion_valid_i
-                          && !(abort_i && !halted_q);
-  assign task_ack_command_id_o = completion_command_id_i;
-  assign completion_ready_o = !busy_q
-                            || (task_ack_ready_i
-                                && !(abort_i && !halted_q));
+  /*
+   * Scheduler ACK becomes legal one cycle after the terminal completion is
+   * consumed: completion_ready clears the task's notify bit, and only then
+   * task_ack_ready may assert.  Keep one completion ID locally to separate
+   * those handshakes and permit one completion per cycle once the pipe is
+   * full.
+   */
+  assign task_ack_valid_o = busy_q && ack_pending_q;
+  assign task_ack_command_id_o = ack_command_id_q;
+  assign task_ack_fire = task_ack_valid_o && task_ack_ready_i;
+  assign completion_ready_o = !busy_q ||
+                            ((!abort_i || halted_q) &&
+                             (!ack_pending_q || task_ack_ready_i));
   assign completion_fire = completion_valid_i && completion_ready_o;
+
+  always_comb begin
+    ack_pending_after_events = ack_pending_q && !task_ack_fire;
+    if (completion_fire && busy_q) begin
+      ack_pending_after_events = 1'b1;
+    end
+  end
 
   always_comb begin
     outstanding_after_events = {1'b0, outstanding_q};
@@ -180,6 +198,8 @@ module npu_program_sequencer #(
       command_low_q <= 64'd0;
       command_high_q <= 64'd0;
       halted_q <= 1'b0;
+      ack_pending_q <= 1'b0;
+      ack_command_id_q <= 12'd0;
     end else begin
       if (clear_i && !busy_q) begin
         done_q <= 1'b0;
@@ -197,6 +217,7 @@ module npu_program_sequencer #(
         completed_count_q <= 32'd0;
         outstanding_q <= '0;
         halted_q <= 1'b0;
+        ack_pending_q <= 1'b0;
         if (command_count_i == 0) begin
           busy_q <= 1'b0;
           done_q <= 1'b1;
@@ -216,7 +237,9 @@ module npu_program_sequencer #(
         end
       end else if (abort_i && busy_q && !halted_q) begin
         error_q <= 1'b1;
-        error_status_q <= NPU_STATUS_ABORTED;
+        if (!error_q) begin
+          error_status_q <= NPU_STATUS_ABORTED;
+        end
         halted_q <= 1'b1;
         unique case (state_q)
           SEQ_FETCH_LOW: begin
@@ -231,6 +254,11 @@ module npu_program_sequencer #(
         endcase
       end else if (busy_q) begin
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
+        ack_pending_q <= ack_pending_after_events;
+
+        if (completion_fire) begin
+          ack_command_id_q <= completion_command_id_i;
+        end
 
         if (completion_fire) begin
           if ((outstanding_q == 0) && !command_response_success) begin
@@ -357,7 +385,8 @@ module npu_program_sequencer #(
           end
 
           SEQ_WAIT_DRAIN: begin
-            if (outstanding_after_events == 0) begin
+            if ((outstanding_after_events == 0) &&
+                !ack_pending_after_events) begin
               state_q <= SEQ_IDLE;
               busy_q <= 1'b0;
               done_q <= 1'b1;

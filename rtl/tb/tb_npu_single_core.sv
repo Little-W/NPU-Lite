@@ -94,6 +94,12 @@ module tb_npu_single_core;
     localparam logic [23:0] CSR_M_AXI_ADDR_LIMIT = 24'h000088;
 `endif
     localparam logic [23:0] CSR_L1_HOST_ACCESS_CONTROL = 24'h0000f0;
+    localparam logic [23:0] CSR_PROGRAM_ADDR = 24'h000300;
+    localparam logic [23:0] CSR_PROGRAM_COMMAND_COUNT = 24'h000308;
+    localparam logic [23:0] CSR_PROGRAM_CONTROL = 24'h000310;
+    localparam logic [23:0] CSR_PROGRAM_STATUS = 24'h000318;
+    localparam logic [23:0] CSR_PROGRAM_SUBMITTED = 24'h000320;
+    localparam logic [23:0] CSR_PROGRAM_COMPLETED = 24'h000328;
     localparam logic [23:0] CMD_FIFO_DATA = 24'h020000;
     localparam logic [23:0] CMD_RSP_FIFO = 24'h020008;
     localparam logic [23:0] CTL_ARG0 = 24'h020020;
@@ -789,18 +795,20 @@ module tb_npu_single_core;
                 $fatal(1, "dependent Vector task started before Matrix event");
             end
 
-            if (dut.cmd_valid && dut.cmd_ready) begin
+            if (dut.frontend_cmd_valid && dut.frontend_cmd_ready) begin
                 if (!cfe_expect_high_q) begin
-                    if (!dut.cmd_first || dut.cmd_last) begin
+                    if (!dut.frontend_cmd_first || dut.frontend_cmd_last) begin
                         $fatal(1, "CFE low word markers are incorrect");
                     end
                     cfe_low_word_count_q <= cfe_low_word_count_q + 1'b1;
                     cfe_expect_high_q <= 1'b1;
                 end else begin
-                    if (dut.cmd_first || !dut.cmd_last) begin
+                    if (dut.frontend_cmd_first || !dut.frontend_cmd_last) begin
                         $fatal(1, "CFE high word markers are incorrect");
                     end
-                    if (!npu_cmd_opcode_valid(dut.cmd_data[63:58])) begin
+                    if (!npu_cmd_opcode_valid(
+                        dut.frontend_cmd_data[63:58]
+                    )) begin
                         $fatal(1, "CFE opcode is invalid");
                     end
                     cfe_high_word_count_q <= cfe_high_word_count_q + 1'b1;
@@ -2692,6 +2700,71 @@ module tb_npu_single_core;
               "L1-to-system DMA ACK did not release its task slot");
         system_dma_write_check_q = 1'b0;
 
+        /*
+         * Execute four commands directly from system memory.  Command zero
+         * starts a DMA while the sequencer fetches the remaining NOPs, so
+         * this also exercises transaction-level sharing of the NPU M2 port.
+         */
+        command_payload = {
+            28'h800_3000, 28'h000_0f00, 20'd8,
+            NPU_DTYPE_INT8, 1'b0, 1'b0
+        };
+        command_words[0] = make_command(
+            6'd5, 10'h120, NPU_DTYPE_INT8, command_payload,
+            8'hff, 8'hff, 8'hff
+        );
+        for (int unsigned index = 1; index < 4; index++) begin
+            command_words[index] = make_command(
+                6'd0, 10'(10'h120 + index), NPU_DTYPE_INT8, 80'd0,
+                8'hff, 8'hff, 8'hff
+            );
+        end
+        for (int unsigned index = 0; index < 4; index++) begin
+            u_system_memory.write_u64(
+                64'h3800 + 64'(index * 16), command_words[index][63:0]
+            );
+            u_system_memory.write_u64(
+                64'h3808 + 64'(index * 16), command_words[index][127:64]
+            );
+        end
+        axi_write_single(CSR_PROGRAM_ADDR, 64'h3800, 8'hff);
+        axi_write_single(CSR_PROGRAM_COMMAND_COUNT, 64'd4, 8'hff);
+        axi_write_single(CSR_PROGRAM_CONTROL, 64'd1, 8'hff);
+        for (reset_wait_cycles = 0;
+             reset_wait_cycles < 5000;
+             reset_wait_cycles = reset_wait_cycles + 1) begin
+            @(posedge core_clk_i);
+            if (dut.program_done) begin
+                break;
+            end
+        end
+        $display(
+            "TB_STATIC_PROGRAM state=%0d busy=%0b done=%0b error=%0b status=%0h submitted=%0d completed=%0d outstanding=%0d occupancy=%0d mif_state=%0d",
+            dut.u_program_sequencer.state_q,
+            dut.program_busy, dut.program_done, dut.program_error,
+            dut.program_error_status, dut.program_submitted_count,
+            dut.program_completed_count,
+            dut.u_program_sequencer.outstanding_q,
+            dut.task_occupancy, dut.u_axi_mif_master.state_q
+        );
+        check(dut.program_done && !dut.program_busy && !dut.program_error,
+              "static program did not finish successfully");
+        axi_read_single(CSR_PROGRAM_STATUS, control_status);
+        check(control_status[2:0] == 3'b010,
+              "static program status is incorrect");
+        axi_read_single(CSR_PROGRAM_SUBMITTED, control_status);
+        check(control_status[31:0] == 32'd4,
+              "static program submitted count is incorrect");
+        axi_read_single(CSR_PROGRAM_COMPLETED, control_status);
+        check(control_status[31:0] == 32'd4,
+              "static program completed count is incorrect");
+        check(dut.task_occupancy == 16'd0,
+              "static program did not automatically ACK its tasks");
+        l1_read_word(20'h00f00, read_data);
+        check(read_data == 64'h0a07_0301_00ff_fcf8,
+              "static program DMA result is incorrect");
+        axi_write_single(CSR_PROGRAM_CONTROL, 64'd2, 8'hff);
+
         // Complex ACT demonstrates INT to internal math to INT.
         l1_write_word(20'h00700, 64'h0000_0000_0400_fffc, 8'h0f);
         command_payload = {
@@ -2869,16 +2942,16 @@ module tb_npu_single_core;
             system_bus_read_handshakes,
             system_bus_write_handshakes
         );
-        check(system_bus_read_handshakes == 32'd1,
-              "system-bus read count does not include the DMA read beat");
+        check(system_bus_read_handshakes == 32'd10,
+              "system-bus read count does not include program and DMA beats");
         check(system_bus_write_handshakes == 32'd1,
               "system-bus write count does not include the DMA write beat");
         check(!system_bus_protocol_error,
               "system-bus AXI model detected a protocol error");
-        check(cfe_low_word_count_q == 32'd9,
-              "CFE did not receive nine command low words");
-        check(cfe_high_word_count_q == 32'd9,
-              "CFE did not receive nine command high words");
+        check(cfe_low_word_count_q == 32'd13,
+              "CFE did not receive thirteen command low words");
+        check(cfe_high_word_count_q == 32'd13,
+              "CFE did not receive thirteen command high words");
         check(!cfe_expect_high_q, "CFE ended with an unmatched low word");
         check(!wdt_reset_req_o, "watchdog unexpectedly requested reset");
         check(!(irq_done_o || irq_exception_o || irq_error_o),

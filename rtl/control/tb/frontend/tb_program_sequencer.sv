@@ -74,6 +74,7 @@ module tb_program_sequencer;
   logic completion_error_enable;
   logic [31:0] ack_count_q;
   logic [31:0] max_outstanding_q;
+  logic [11:0] consumed_completion_id_q;
 
   always #5 clk = ~clk;
 
@@ -238,18 +239,19 @@ module tb_program_sequencer;
       completion_status <= NPU_STATUS_SUCCESS;
       ack_count_q <= 32'd0;
       max_outstanding_q <= 32'd0;
+      consumed_completion_id_q <= 12'd0;
     end else begin
       if (32'(dut.outstanding_q) > max_outstanding_q) begin
         max_outstanding_q <= 32'(dut.outstanding_q);
       end
       if (task_ack_valid && task_ack_ready) begin
-        if (!completion_valid ||
-            task_ack_command_id != completion_command_id) begin
+        if (task_ack_command_id != consumed_completion_id_q) begin
           $fatal(1, "completion ACK did not match the task");
         end
         ack_count_q <= ack_count_q + 1'b1;
       end
       if (completion_valid && completion_ready) begin
+        consumed_completion_id_q <= completion_command_id;
         completion_valid <= 1'b0;
         completion_pending_q <= 1'b0;
         completed_read_q <= completed_read_q + 1'b1;

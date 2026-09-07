@@ -270,3 +270,17 @@ LSC 已为该路径实现 `0x0300～0x0328` 的 program 地址、命令数、控
 程序物理范围；程序 busy 计入 Core idle/正常 stop 条件，成功和失败分别复用现有
 done/error IRQ 状态。因此 SoC 的 PLIC 接线仍维持单一 NPU 中断源，中断处理函数通过
 `IRQ_STATUS` 和 `PROGRAM_STATUS` 判断原因。
+
+顶层现已完成命令入口和 MIF 的实际整合。program busy 时静态程序独占现有 CFE
+入口，CPU 命令口获得 backpressure；空闲时保持原 MMIO 命令路径。程序取指与任务
+DMA 在 NPU 内部合并到原有 M2 AXI master，SoC 互连中的 M3 继续专供通用 DMA，
+避免为同一个 NPU额外铺设第二套 AXI 主口。四命令系统回归让首条 DMA 与后续三个
+NOP 同时驻留 scheduler，观测到 4/4 条提交、4/4 条完成、任务表最终占用为 0，DMA
+结果与直接命令路径一致；总线共完成 8 个程序取指 beat 和 1 个 DMA burst 的 2 个
+读 beat。
+
+整合时发现并修复了 completion 与 ACK 的时序死锁。scheduler 在 completion 被接收
+后才清除 notify，并从下一拍开始接受 task ACK；sequencer 原先要求同拍 completion
+和 ACK 同时就绪，导致任务虽全部进入 SUCCESS 却无法释放。现在 sequencer 保存一级
+已接收 completion ID，下一拍独立 ACK，并支持“上一条 ACK 与下一条 completion”
+同拍交叠。12 命令/4 窗口单元回归和完整 `npu_single_core_top` 系统回归均通过。

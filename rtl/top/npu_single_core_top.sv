@@ -131,6 +131,14 @@ module npu_single_core_top #(
     logic cmd_rsp_valid;
     logic cmd_rsp_ready;
     logic [63:0] cmd_rsp_data;
+    logic frontend_cmd_valid;
+    logic frontend_cmd_ready;
+    logic [63:0] frontend_cmd_data;
+    logic frontend_cmd_first;
+    logic frontend_cmd_last;
+    logic frontend_cmd_rsp_valid;
+    logic frontend_cmd_rsp_ready;
+    logic [63:0] frontend_cmd_rsp_data;
     logic cmd_ingress_idle;
     logic s_axi_idle;
     logic protocol_error;
@@ -318,6 +326,51 @@ module npu_single_core_top #(
     logic [63:0] dma_mem_rsp_rdata;
     logic [2:0] dma_mem_rsp_status;
 
+    logic program_start_pulse;
+    logic program_clear_pulse;
+    logic [47:0] program_addr;
+    logic [31:0] program_command_count;
+    logic program_busy;
+    logic program_done;
+    logic program_error;
+    logic [7:0] program_error_status;
+    logic [31:0] program_submitted_count;
+    logic [31:0] program_completed_count;
+    logic program_cmd_valid;
+    logic program_cmd_ready;
+    logic [63:0] program_cmd_data;
+    logic program_cmd_first;
+    logic program_cmd_last;
+    logic program_cmd_rsp_valid;
+    logic program_cmd_rsp_ready;
+    logic [63:0] program_cmd_rsp_data;
+    logic program_completion_ready;
+    logic program_task_ack_valid;
+    logic [11:0] program_task_ack_command_id;
+    logic program_mem_req_valid;
+    logic program_mem_req_ready;
+    logic program_mem_req_write;
+    logic [47:0] program_mem_req_addr;
+    logic [63:0] program_mem_req_wdata;
+    logic [7:0] program_mem_req_wstrb;
+    logic [7:0] program_mem_req_burst_len;
+    logic program_mem_rsp_valid;
+    logic program_mem_rsp_ready;
+    logic [63:0] program_mem_rsp_rdata;
+    logic [2:0] program_mem_rsp_status;
+
+    logic mif_req_valid;
+    logic mif_req_ready;
+    logic mif_req_write;
+    logic [47:0] mif_req_addr;
+    logic [63:0] mif_req_wdata;
+    logic [7:0] mif_req_wstrb;
+    logic [7:0] mif_req_burst_len;
+    logic mif_rsp_valid;
+    logic mif_rsp_ready;
+    logic [63:0] mif_rsp_rdata;
+    logic [2:0] mif_rsp_status;
+
     logic mif_idle;
     logic mif_error_valid;
     logic [47:0] mif_error_addr;
@@ -336,6 +389,7 @@ module npu_single_core_top #(
     logic [63:0] completion_progress;
     logic completion_irq_success;
     logic completion_irq_error;
+    logic lsc_completion_ready;
 
     logic ctl_req_valid;
     logic ctl_req_ready;
@@ -392,7 +446,7 @@ module npu_single_core_top #(
                                 !internal_soft_reset_pulse;
 
     assign module_idle = {
-        mif_idle,
+        (mif_idle && !program_busy),
         l1_idle,
         engine_quiescent,
         scheduler_idle,
@@ -402,8 +456,8 @@ module npu_single_core_top #(
     assign core_progress =
         cmd_accepted ||
         (completion_valid && completion_ready) ||
-        (dma_mem_req_valid && dma_mem_req_ready) ||
-        (dma_mem_rsp_valid && dma_mem_rsp_ready) ||
+        (mif_req_valid && mif_req_ready) ||
+        (mif_rsp_valid && mif_rsp_ready) ||
         (mv_panel_req_valid && mv_panel_req_ready) ||
         (|(l1_req_valid & l1_req_ready));
 
@@ -667,14 +721,14 @@ module npu_single_core_top #(
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
         .quiesce_i(cfe_quiesce),
-        .axi_cmd_valid_i(cmd_valid),
-        .axi_cmd_ready_o(cmd_ready),
-        .axi_cmd_data_i(cmd_data),
-        .axi_cmd_first_i(cmd_first),
-        .axi_cmd_last_i(cmd_last),
-        .axi_cmd_rsp_valid_o(cmd_rsp_valid),
-        .axi_cmd_rsp_ready_i(cmd_rsp_ready),
-        .axi_cmd_rsp_data_o(cmd_rsp_data),
+        .axi_cmd_valid_i(frontend_cmd_valid),
+        .axi_cmd_ready_o(frontend_cmd_ready),
+        .axi_cmd_data_i(frontend_cmd_data),
+        .axi_cmd_first_i(frontend_cmd_first),
+        .axi_cmd_last_i(frontend_cmd_last),
+        .axi_cmd_rsp_valid_o(frontend_cmd_rsp_valid),
+        .axi_cmd_rsp_ready_i(frontend_cmd_rsp_ready),
+        .axi_cmd_rsp_data_o(frontend_cmd_rsp_data),
         .ts_cmd_valid_o(cfe_ts_cmd_valid),
         .ts_cmd_ready_i(cfe_ts_cmd_ready),
         .ts_cmd_o(cfe_ts_cmd),
@@ -696,7 +750,7 @@ module npu_single_core_top #(
         .reset_n(functional_reset_n),
         .enable_i(accept_new_cmd_o || !cfe_idle),
         .quiesce_i(ts_quiesce),
-        .abort_i(|eng_abort),
+        .abort_i((|eng_abort) || (program_busy && program_error)),
         .cfe_cmd_valid_i(cfe_ts_cmd_valid),
         .cfe_cmd_ready_o(cfe_ts_cmd_ready),
         .cfe_cmd_i(cfe_ts_cmd),
@@ -804,8 +858,66 @@ module npu_single_core_top #(
 
     assign task_query_valid = 1'b0;
     assign task_query_command_id = 12'd0;
-    assign task_ack_valid = 1'b0;
-    assign task_ack_command_id = 12'd0;
+    assign task_ack_valid = program_task_ack_valid;
+    assign task_ack_command_id = program_task_ack_command_id;
+
+    assign frontend_cmd_valid = program_busy ? program_cmd_valid : cmd_valid;
+    assign frontend_cmd_data = program_busy ? program_cmd_data : cmd_data;
+    assign frontend_cmd_first = program_busy ? program_cmd_first : cmd_first;
+    assign frontend_cmd_last = program_busy ? program_cmd_last : cmd_last;
+    assign cmd_ready = !program_busy && frontend_cmd_ready;
+    assign program_cmd_ready = program_busy && frontend_cmd_ready;
+    assign cmd_rsp_valid = !program_busy && frontend_cmd_rsp_valid;
+    assign cmd_rsp_data = frontend_cmd_rsp_data;
+    assign program_cmd_rsp_valid = program_busy && frontend_cmd_rsp_valid;
+    assign program_cmd_rsp_data = frontend_cmd_rsp_data;
+    assign frontend_cmd_rsp_ready = program_busy
+                                  ? program_cmd_rsp_ready : cmd_rsp_ready;
+
+    npu_program_sequencer #(
+        .MAX_OUTSTANDING(TASK_SLOTS),
+        .CMD_FIFO_DEPTH(8)
+    ) u_program_sequencer (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .abort_i((|eng_abort) || (program_busy && program_error)),
+        .start_i(program_start_pulse),
+        .clear_i(program_clear_pulse),
+        .program_addr_i(program_addr),
+        .command_count_i(program_command_count),
+        .busy_o(program_busy),
+        .done_o(program_done),
+        .error_o(program_error),
+        .error_status_o(program_error_status),
+        .submitted_count_o(program_submitted_count),
+        .completed_count_o(program_completed_count),
+        .mif_req_valid_o(program_mem_req_valid),
+        .mif_req_ready_i(program_mem_req_ready),
+        .mif_req_write_o(program_mem_req_write),
+        .mif_req_addr_o(program_mem_req_addr),
+        .mif_req_wdata_o(program_mem_req_wdata),
+        .mif_req_wstrb_o(program_mem_req_wstrb),
+        .mif_req_burst_len_o(program_mem_req_burst_len),
+        .mif_rsp_valid_i(program_mem_rsp_valid),
+        .mif_rsp_ready_o(program_mem_rsp_ready),
+        .mif_rsp_rdata_i(program_mem_rsp_rdata),
+        .mif_rsp_status_i(program_mem_rsp_status),
+        .cmd_valid_o(program_cmd_valid),
+        .cmd_ready_i(program_cmd_ready),
+        .cmd_data_o(program_cmd_data),
+        .cmd_first_o(program_cmd_first),
+        .cmd_last_o(program_cmd_last),
+        .cmd_rsp_valid_i(program_cmd_rsp_valid),
+        .cmd_rsp_ready_o(program_cmd_rsp_ready),
+        .cmd_rsp_data_i(program_cmd_rsp_data),
+        .completion_valid_i(completion_valid),
+        .completion_ready_o(program_completion_ready),
+        .completion_command_id_i(completion_command_id),
+        .completion_status_i(completion_status),
+        .task_ack_valid_o(program_task_ack_valid),
+        .task_ack_command_id_o(program_task_ack_command_id),
+        .task_ack_ready_i(task_ack_ready)
+    );
 
     npu_lsc u_lsc (
         .clk_i(core_clk_i),
@@ -830,6 +942,13 @@ module npu_single_core_top #(
         .l1_write_idle_i(l1_idle),
         .mif_idle_i(mif_idle),
         .s_axi_idle_i(s_axi_idle),
+        .program_idle_i(!program_busy),
+        .program_busy_i(program_busy),
+        .program_done_i(program_done),
+        .program_error_i(program_error),
+        .program_error_status_i(program_error_status),
+        .program_submitted_count_i(program_submitted_count),
+        .program_completed_count_i(program_completed_count),
         .soft_reset_req_i(soft_reset_req_i),
         .internal_soft_reset_done_i(internal_soft_reset_done_q),
         .power_down_req_i(power_down_req_i),
@@ -842,8 +961,12 @@ module npu_single_core_top #(
         .single_step_pulse_o(single_step_pulse),
         .internal_soft_reset_pulse_o(internal_soft_reset_pulse),
         .core_idle_o(core_idle_o),
+        .program_start_pulse_o(program_start_pulse),
+        .program_clear_pulse_o(program_clear_pulse),
+        .program_addr_o(program_addr),
+        .program_command_count_o(program_command_count),
         .task_terminal_valid_i(completion_valid),
-        .task_terminal_ready_o(completion_ready),
+        .task_terminal_ready_o(lsc_completion_ready),
         .task_command_id_i(completion_command_id),
         .task_engine_i(completion_engine),
         .task_opcode_i(completion_opcode),
@@ -875,6 +998,9 @@ module npu_single_core_top #(
         .l1_host_access_enable_o(l1_host_access_enable),
         .module_clk_enable_o(module_clk_enable)
     );
+
+    assign completion_ready = lsc_completion_ready
+                            && program_completion_ready;
 
     npu_wdt u_wdt (
         .clk_i(core_clk_i),
@@ -1137,23 +1263,61 @@ module npu_single_core_top #(
         .l1_idle_o(l1_idle)
     );
 
+    npu_mif_arbiter u_mif_arbiter (
+        .clk_i(core_clk_i),
+        .reset_n(functional_reset_n),
+        .client0_req_valid_i(dma_mem_req_valid),
+        .client0_req_ready_o(dma_mem_req_ready),
+        .client0_req_write_i(dma_mem_req_write),
+        .client0_req_addr_i(dma_mem_req_addr),
+        .client0_req_wdata_i(dma_mem_req_wdata),
+        .client0_req_wstrb_i(dma_mem_req_wstrb),
+        .client0_req_burst_len_i(dma_mem_req_burst_len),
+        .client0_rsp_valid_o(dma_mem_rsp_valid),
+        .client0_rsp_ready_i(dma_mem_rsp_ready),
+        .client0_rsp_rdata_o(dma_mem_rsp_rdata),
+        .client0_rsp_status_o(dma_mem_rsp_status),
+        .client1_req_valid_i(program_mem_req_valid),
+        .client1_req_ready_o(program_mem_req_ready),
+        .client1_req_write_i(program_mem_req_write),
+        .client1_req_addr_i(program_mem_req_addr),
+        .client1_req_wdata_i(program_mem_req_wdata),
+        .client1_req_wstrb_i(program_mem_req_wstrb),
+        .client1_req_burst_len_i(program_mem_req_burst_len),
+        .client1_rsp_valid_o(program_mem_rsp_valid),
+        .client1_rsp_ready_i(program_mem_rsp_ready),
+        .client1_rsp_rdata_o(program_mem_rsp_rdata),
+        .client1_rsp_status_o(program_mem_rsp_status),
+        .mif_req_valid_o(mif_req_valid),
+        .mif_req_ready_i(mif_req_ready),
+        .mif_req_write_o(mif_req_write),
+        .mif_req_addr_o(mif_req_addr),
+        .mif_req_wdata_o(mif_req_wdata),
+        .mif_req_wstrb_o(mif_req_wstrb),
+        .mif_req_burst_len_o(mif_req_burst_len),
+        .mif_rsp_valid_i(mif_rsp_valid),
+        .mif_rsp_ready_o(mif_rsp_ready),
+        .mif_rsp_rdata_i(mif_rsp_rdata),
+        .mif_rsp_status_i(mif_rsp_status)
+    );
+
     npu_axi_mif_master #(
         .AXI_ADDR_W(AXI_M_ADDR_W),
         .AXI_ID_W(AXI_M_ID_W)
     ) u_axi_mif_master (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
-        .req_valid_i(dma_mem_req_valid),
-        .req_ready_o(dma_mem_req_ready),
-        .req_write_i(dma_mem_req_write),
-        .req_addr_i(dma_mem_req_addr),
-        .req_wdata_i(dma_mem_req_wdata),
-        .req_wstrb_i(dma_mem_req_wstrb),
-        .req_burst_len_i(dma_mem_req_burst_len),
-        .rsp_valid_o(dma_mem_rsp_valid),
-        .rsp_ready_i(dma_mem_rsp_ready),
-        .rsp_rdata_o(dma_mem_rsp_rdata),
-        .rsp_status_o(dma_mem_rsp_status),
+        .req_valid_i(mif_req_valid),
+        .req_ready_o(mif_req_ready),
+        .req_write_i(mif_req_write),
+        .req_addr_i(mif_req_addr),
+        .req_wdata_i(mif_req_wdata),
+        .req_wstrb_i(mif_req_wstrb),
+        .req_burst_len_i(mif_req_burst_len),
+        .rsp_valid_o(mif_rsp_valid),
+        .rsp_ready_i(mif_rsp_ready),
+        .rsp_rdata_o(mif_rsp_rdata),
+        .rsp_status_o(mif_rsp_status),
         .addr_base_i(m_axi_addr_base),
         .addr_limit_i(m_axi_addr_limit),
         .m_axi_awid_o(m_axi_awid_o),
