@@ -48,14 +48,24 @@ MV_ENGINE_SRCS := \
 .PHONY: all test lint dma matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
-	complex-fp32-add-stream mv-infra mv-bypass-cache \
+	fp32-mul-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
+	mv-infra mv-bypass-cache \
 	mv-l1-request-fifo mv-engine mv-infra-lint clean
 
 all: test
 
 test: dma matrix matrix-direct-array base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
-	complex-rope-stream fp32-add-pipeline complex-fp32-add-stream mv-infra
+	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline \
+	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
+
+fp32-mul-pipeline:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_fp32_mul_pipeline \
+		--Mdir $(OBJ_ROOT)/fp32-mul-pipeline \
+		$(PKG) complex/npu_fp32_mul_pipeline.sv \
+		tb/tb_npu_fp32_mul_pipeline.sv
+	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 
 dma:
 	mkdir -p $(OBJ_ROOT)
@@ -146,7 +156,7 @@ complex-input-cache:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --assert --top-module tb_npu_complex_input_cache \
 		--Mdir $(OBJ_ROOT)/complex-input-cache \
-		$(PKG) complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
+		$(PKG) complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv tb/tb_npu_complex_input_cache.sv
 	$(OBJ_ROOT)/complex-input-cache/Vtb_npu_complex_input_cache
 
@@ -188,6 +198,18 @@ complex-fp32-add-stream:
 		tb/tb_npu_complex_fp32_add_stream.sv
 	$(OBJ_ROOT)/complex-fp32-add-stream/Vtb_npu_complex_fp32_add_stream
 
+complex-fp32-mac-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_mac_stream \
+		--Mdir $(OBJ_ROOT)/complex-fp32-mac-stream \
+		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
+		complex/npu_fp32_add_pipeline.sv \
+		complex/npu_fp32_mul_pipeline.sv \
+		complex/npu_complex_fp32_mac_stream.sv \
+		tb/npu_pipelined_memory_model.sv \
+		tb/tb_npu_complex_fp32_mac_stream.sv
+	$(OBJ_ROOT)/complex-fp32-mac-stream/Vtb_npu_complex_fp32_mac_stream
+
 complex-fp32-sum-stream:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_fp32_sum_stream \
@@ -204,10 +226,12 @@ complex:
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_complex_engine \
 		--Mdir $(OBJ_ROOT)/complex \
 		$(PKG) ../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
+		complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv \
 		complex/npu_fp32_add_pipeline.sv \
+		complex/npu_fp32_mul_pipeline.sv \
 		complex/npu_complex_fp32_add_stream.sv \
+		complex/npu_complex_fp32_mac_stream.sv \
 		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \
@@ -267,9 +291,11 @@ lint: mv-infra-lint
 	$(VERILATOR) --lint-only -Wall --Wno-fatal --Wno-UNUSEDPARAM \
 		--top-module npu_complex_engine $(PKG) \
 		../common/npu_sync_sdp_ram.sv ../common/npu_sync_fifo.sv \
-		complex/npu_fp32_alu_seq.sv complex/npu_complex_math_seq.sv \
+		complex/npu_complex_math_seq.sv \
 		complex/npu_complex_datapath.sv complex/npu_fp32_add_pipeline.sv \
+		complex/npu_fp32_mul_pipeline.sv \
 		complex/npu_complex_fp32_add_stream.sv \
+		complex/npu_complex_fp32_mac_stream.sv \
 		complex/npu_complex_fp32_sum_stream.sv \
 		complex/npu_complex_rope_pipeline.sv \
 		complex/npu_complex_rope_stream.sv \

@@ -13,6 +13,17 @@ module tb_npu_math_reference;
   logic [3:0] operation_q;
   logic [31:0] operand_q;
   logic [31:0] result;
+  logic alu_req_valid, alu_req_ready;
+  logic [1:0] alu_operation;
+  logic [31:0] alu_operand0, alu_operand1;
+  logic alu_rsp_valid, alu_rsp_ready;
+  logic [31:0] alu_rsp_result;
+  logic add_s_ready, add_m_valid, add_m_ready;
+  logic [31:0] add_m_result;
+  logic mul_s_ready, mul_m_valid, mul_m_ready;
+  logic [31:0] mul_m_result;
+  logic unused_add_tag, unused_mul_tag;
+  wire use_mul = alu_operation == 2'd2;
 
   npu_complex_math_seq u_dut (
     .clk_i(clk_q),
@@ -24,7 +35,38 @@ module tb_npu_math_reference;
     .operand1_i(32'd0),
     .rsp_valid_o(rsp_valid),
     .rsp_ready_i(rsp_ready),
-    .result_o(result)
+    .result_o(result),
+    .alu_req_valid_o(alu_req_valid),
+    .alu_req_ready_i(alu_req_ready),
+    .alu_operation_o(alu_operation),
+    .alu_operand0_o(alu_operand0),
+    .alu_operand1_o(alu_operand1),
+    .alu_rsp_valid_i(alu_rsp_valid),
+    .alu_rsp_ready_o(alu_rsp_ready),
+    .alu_rsp_result_i(alu_rsp_result)
+  );
+
+  assign alu_req_ready = use_mul ? mul_s_ready : add_s_ready;
+  assign alu_rsp_valid = add_m_valid || mul_m_valid;
+  assign alu_rsp_result = mul_m_valid ? mul_m_result : add_m_result;
+  assign add_m_ready = alu_rsp_ready;
+  assign mul_m_ready = alu_rsp_ready;
+
+  npu_fp32_add_pipeline #(.TAG_WIDTH(1)) add_pipe (
+    .clk_i(clk_q), .reset_n(reset_n), .clear_i(1'b0),
+    .s_valid_i(alu_req_valid && !use_mul), .s_ready_o(add_s_ready),
+    .s_lhs_i(alu_operand0),
+    .s_rhs_i(alu_operation == 2'd1
+             ? {~alu_operand1[31], alu_operand1[30:0]} : alu_operand1),
+    .s_tag_i(1'b0), .m_valid_o(add_m_valid), .m_ready_i(add_m_ready),
+    .m_result_o(add_m_result), .m_tag_o(unused_add_tag)
+  );
+  npu_fp32_mul_pipeline #(.TAG_WIDTH(1)) mul_pipe (
+    .clk_i(clk_q), .reset_n(reset_n), .clear_i(1'b0),
+    .s_valid_i(alu_req_valid && use_mul), .s_ready_o(mul_s_ready),
+    .s_lhs_i(alu_operand0), .s_rhs_i(alu_operand1), .s_lhs_i32_i(1'b0),
+    .s_tag_i(1'b0), .m_valid_o(mul_m_valid), .m_ready_i(mul_m_ready),
+    .m_result_o(mul_m_result), .m_tag_o(unused_mul_tag)
   );
 
   always #5 clk_q = ~clk_q;

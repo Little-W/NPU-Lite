@@ -374,6 +374,40 @@ int npu_drv_complex_fp32_add_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_fp32_mac_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t source0_is_int32,
+    npu_drv_payload80_t *payload)
+{
+    if (payload == (npu_drv_payload80_t *)0 ||
+        rows == 0u || rows > 32u ||
+        length == 0u || length > 256u ||
+        source0_is_int32 > 1u) {
+        return NPU_DRV_EINVAL;
+    }
+    memset(payload, 0, sizeof(*payload));
+    if (npu_drv_payload_field_set(payload, 64u, 16u, source0_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 48u, 16u, source1_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 32u, 16u, destination_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 27u, 5u, rows - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 19u, 8u, length - 1u) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 0u, 1u,
+                                  source0_is_int32) != NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_complex_fp32_sum_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,
@@ -768,7 +802,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_COMPLEX_FP32_SUM ||
+        fields->opcode > NPU_DRV_OPCODE_COMPLEX_FP32_MAC ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -821,7 +855,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_COMPLEX_FP32_SUM ||
+    if (fields->opcode > NPU_DRV_OPCODE_COMPLEX_FP32_MAC ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

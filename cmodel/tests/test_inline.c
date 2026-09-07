@@ -89,7 +89,7 @@ static void inline_wire(const npu_cmd_t *cmd,
 
 static int inline_test_opcode_table(void)
 {
-    static const uint8_t opcode[40] = {
+    static const uint8_t opcode[41] = {
         NPU_CTRL_NOP,
         NPU_CTRL_EVENT_SIGNAL,
         NPU_CTRL_EVENT_REARM,
@@ -129,9 +129,10 @@ static int inline_test_opcode_table(void)
         NPU_COMPLEX_MUL_RESCALE,
         NPU_COMPLEX_REQUANTIZE,
         NPU_COMPLEX_FP32_ADD,
-        NPU_COMPLEX_FP32_SUM
+        NPU_COMPLEX_FP32_SUM,
+        NPU_COMPLEX_FP32_MAC
     };
-    static const npu_engine_t engine[40] = {
+    static const npu_engine_t engine[41] = {
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
@@ -168,6 +169,7 @@ static int inline_test_opcode_table(void)
         NPU_ENGINE_MATRIX,
         NPU_ENGINE_MATRIX,
         NPU_ENGINE_MATRIX,
+        NPU_ENGINE_COMPLEX,
         NPU_ENGINE_COMPLEX,
         NPU_ENGINE_COMPLEX,
         NPU_ENGINE_COMPLEX,
@@ -175,7 +177,7 @@ static int inline_test_opcode_table(void)
     };
     uint32_t index;
 
-    for (index = 0u; index < 40u; index++) {
+    for (index = 0u; index < 41u; index++) {
         npu_engine_t decoded_engine = NPU_ENGINE_CONTROL;
         uint8_t decoded_opcode = 0u;
         uint8_t encoded_opcode = 0xffu;
@@ -253,7 +255,7 @@ static int inline_test_vector_and_header(npu_model_t *model,
         npu_cmd_decode(
             low,
             (high & ~(UINT64_C(0x3f) << 58u)) |
-                (UINT64_C(40) << 58u),
+                (UINT64_C(41) << 58u),
             &decoded),
         NPU_STATUS_ILLEGAL_OPCODE);
 
@@ -1527,6 +1529,58 @@ static int inline_test_complex(npu_model_t *model,
         TEST_CHECK(progress == 1u);
         memcpy(&value, &inline_l1[0x2500u], sizeof(value));
         TEST_CHECK(value == UINT32_C(0x43800000));
+    }
+    {
+        static const int32_t lhs[4] = {-2, 4, 7, 0};
+        static const uint32_t scale[4] = {
+            UINT32_C(0x3f000000), UINT32_C(0x3f000000),
+            UINT32_C(0x3f000000), UINT32_C(0)
+        };
+        static const uint32_t accumulator[4] = {
+            UINT32_C(0x3f800000), UINT32_C(0x3f800000),
+            UINT32_C(0x3f800000), UINT32_C(0)
+        };
+        static const uint32_t expected[3] = {
+            UINT32_C(0), UINT32_C(0x40400000), UINT32_C(0x40900000)
+        };
+        uint32_t value;
+        uint32_t element;
+
+        memset(payload, 0, sizeof(payload));
+        inline_payload_set(payload, 64u, 16u, 0x260u);
+        inline_payload_set(payload, 48u, 16u, 0x264u);
+        inline_payload_set(payload, 32u, 16u, 0x268u);
+        inline_payload_set(payload, 27u, 5u, 0u);
+        inline_payload_set(payload, 19u, 8u, 2u);
+        inline_payload_set(payload, 0u, 1u, 1u);
+        cmd = inline_command(
+            payload, 8u, NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_FP32_MAC, NPU_DTYPE_INT32);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.function == NPU_FUNC_FP32_MAC);
+        TEST_CHECK(request.desc.complex.fp32_src0_i32 == 1u);
+        TEST_CHECK(request.desc.complex.src0.row_stride_bytes == 16u);
+        TEST_CHECK(request.desc.complex.src1.row_stride_bytes == 16u);
+        TEST_CHECK(request.desc.complex.dst.row_stride_bytes == 16u);
+        memcpy(&inline_l1[0x2600u], lhs, sizeof(lhs));
+        memcpy(&inline_l1[0x2640u], scale, sizeof(scale));
+        memcpy(&inline_l1[0x2680u], accumulator, sizeof(accumulator));
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 3u);
+        for (element = 0u; element < 3u; element++) {
+            memcpy(&value, &inline_l1[0x2680u + element * 4u],
+                   sizeof(value));
+            TEST_CHECK(value == expected[element]);
+        }
     }
     return 0;
 }

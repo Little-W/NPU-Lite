@@ -145,24 +145,27 @@ module npu_fp32_add_pipeline #(
     end
   end
 
-  logic [27:0] work_ext2_d;
+  logic [26:0] work_ext2_d;
   logic [8:0] exp2_d;
   logic zero2_d;
   always_comb begin
     logic sticky;
+    logic [27:0] sum_ext;
     exp2_d = exp1_q;
     zero2_d = 1'b0;
     sticky = 1'b0;
+    sum_ext = 28'd0;
     if (large_sign1_q == small_sign1_q) begin
-      work_ext2_d = large_ext1_q + aligned_small1_q;
-      if (work_ext2_d[27]) begin
-        sticky = work_ext2_d[0];
-        work_ext2_d = work_ext2_d >> 1;
+      sum_ext = large_ext1_q + aligned_small1_q;
+      if (sum_ext[27]) begin
+        sticky = sum_ext[0];
+        work_ext2_d = sum_ext[27:1];
         work_ext2_d[0] = work_ext2_d[0] | sticky;
         exp2_d = exp1_q + 1'b1;
-      end
+      end else
+        work_ext2_d = sum_ext[26:0];
     end else begin
-      work_ext2_d = large_ext1_q - aligned_small1_q;
+      work_ext2_d = large_ext1_q[26:0] - aligned_small1_q[26:0];
       zero2_d = work_ext2_d == 0;
     end
   end
@@ -170,15 +173,54 @@ module npu_fp32_add_pipeline #(
   logic [26:0] work_ext3_d;
   logic [8:0] exp3_d;
   always_comb begin
+    logic [4:0] leading_zeros;
+    logic [4:0] shift_amount;
+    logic [8:0] available_shift;
+
     work_ext3_d = work_ext2_q;
     exp3_d = exp2_q;
+    leading_zeros = 5'd0;
+    shift_amount = 5'd0;
+    available_shift = exp2_q > 1 ? exp2_q - 1'b1 : 9'd0;
+
+    // Encode the leading-zero count and shift once.  A repeated procedural
+    // shift synthesizes as a long dependent LUT chain and cannot meet the
+    // 100 MHz full-core timing target.
+    casez (work_ext2_q)
+      27'b1??????????????????????????: leading_zeros = 5'd0;
+      27'b01?????????????????????????: leading_zeros = 5'd1;
+      27'b001????????????????????????: leading_zeros = 5'd2;
+      27'b0001???????????????????????: leading_zeros = 5'd3;
+      27'b00001??????????????????????: leading_zeros = 5'd4;
+      27'b000001?????????????????????: leading_zeros = 5'd5;
+      27'b0000001????????????????????: leading_zeros = 5'd6;
+      27'b00000001???????????????????: leading_zeros = 5'd7;
+      27'b000000001??????????????????: leading_zeros = 5'd8;
+      27'b0000000001?????????????????: leading_zeros = 5'd9;
+      27'b00000000001????????????????: leading_zeros = 5'd10;
+      27'b000000000001???????????????: leading_zeros = 5'd11;
+      27'b0000000000001??????????????: leading_zeros = 5'd12;
+      27'b00000000000001?????????????: leading_zeros = 5'd13;
+      27'b000000000000001????????????: leading_zeros = 5'd14;
+      27'b0000000000000001???????????: leading_zeros = 5'd15;
+      27'b00000000000000001??????????: leading_zeros = 5'd16;
+      27'b000000000000000001?????????: leading_zeros = 5'd17;
+      27'b0000000000000000001????????: leading_zeros = 5'd18;
+      27'b00000000000000000001???????: leading_zeros = 5'd19;
+      27'b000000000000000000001??????: leading_zeros = 5'd20;
+      27'b0000000000000000000001?????: leading_zeros = 5'd21;
+      27'b00000000000000000000001????: leading_zeros = 5'd22;
+      27'b000000000000000000000001???: leading_zeros = 5'd23;
+      27'b0000000000000000000000001??: leading_zeros = 5'd24;
+      27'b00000000000000000000000001?: leading_zeros = 5'd25;
+      27'b000000000000000000000000001: leading_zeros = 5'd26;
+      default: leading_zeros = 5'd0;
+    endcase
     if (!special2_q && !zero2_q) begin
-      for (int shift_index = 0; shift_index < 26; shift_index++) begin
-        if (!work_ext3_d[26] && exp3_d > 1) begin
-          work_ext3_d = work_ext3_d << 1;
-          exp3_d = exp3_d - 1'b1;
-        end
-      end
+      shift_amount = available_shift < {4'd0, leading_zeros}
+          ? available_shift[4:0] : leading_zeros;
+      work_ext3_d = work_ext2_q << shift_amount;
+      exp3_d = exp2_q - {4'd0, shift_amount};
     end
   end
 
@@ -268,7 +310,7 @@ module npu_fp32_add_pipeline #(
         special2_q <= special1_q;
         special_result2_q <= special_result1_q;
         exp2_q <= exp2_d;
-        work_ext2_q <= work_ext2_d[26:0];
+        work_ext2_q <= work_ext2_d;
         zero2_q <= zero2_d;
         result_sign2_q <= large_sign1_q;
         tag2_q <= tag1_q;

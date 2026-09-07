@@ -133,11 +133,12 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_REQUANTIZE_I     = 8'h88;
   localparam logic [7:0] NPU_OPCODE_FP32_ADD_I       = 8'h89;
   localparam logic [7:0] NPU_OPCODE_FP32_SUM_I       = 8'h8a;
+  localparam logic [7:0] NPU_OPCODE_FP32_MAC_I       = 8'h8b;
 
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd39 &&
+    return opcode_field <= 6'd40 &&
            opcode_field != 6'd11 &&
            opcode_field != 6'd31;
   endfunction
@@ -191,6 +192,7 @@ package npu_rtl_pkg;
       6'd37: return NPU_OPCODE_REQUANTIZE_I;
       6'd38: return NPU_OPCODE_FP32_ADD_I;
       6'd39: return NPU_OPCODE_FP32_SUM_I;
+      6'd40: return NPU_OPCODE_FP32_MAC_I;
       default: return 8'hff;
     endcase
   endfunction
@@ -343,7 +345,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_VMUL_RESCALE_I,
             NPU_OPCODE_REQUANTIZE_I,
             NPU_OPCODE_FP32_ADD_I,
-            NPU_OPCODE_FP32_SUM_I
+            NPU_OPCODE_FP32_SUM_I,
+            NPU_OPCODE_FP32_MAC_I
           };
         end
         default: return 1'b0;

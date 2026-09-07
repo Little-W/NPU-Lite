@@ -19,6 +19,11 @@ module tb_npu_complex_fp32_add_stream;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status;
+  logic add0_req_valid, add0_req_ready, add0_rsp_valid, add0_rsp_ready;
+  logic add1_req_valid, add1_req_ready, add1_rsp_valid, add1_rsp_ready;
+  logic [31:0] add0_req_lhs, add0_req_rhs, add0_rsp_result;
+  logic [31:0] add1_req_lhs, add1_req_rhs, add1_rsp_result;
+  logic [21:0] add0_req_tag, add0_rsp_tag, add1_req_tag, add1_rsp_tag;
   integer index, row, request_streak, max_request_streak;
   integer request_count, first_request_cycle, last_request_cycle, cycle_count;
   logic [31:0] expected [0:29];
@@ -39,7 +44,32 @@ module tb_npu_complex_fp32_add_stream;
     .l1_req_write_o(req_write), .l1_req_addr_o(req_addr),
     .l1_req_wdata_o(req_wdata), .l1_req_wstrb_o(req_wstrb),
     .l1_rsp_valid_i(rsp_valid), .l1_rsp_ready_o(rsp_ready),
-    .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status)
+    .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status),
+    .add0_req_valid_o(add0_req_valid), .add0_req_ready_i(add0_req_ready),
+    .add0_req_lhs_o(add0_req_lhs), .add0_req_rhs_o(add0_req_rhs),
+    .add0_req_tag_o(add0_req_tag), .add0_rsp_valid_i(add0_rsp_valid),
+    .add0_rsp_ready_o(add0_rsp_ready),
+    .add0_rsp_result_i(add0_rsp_result), .add0_rsp_tag_i(add0_rsp_tag),
+    .add1_req_valid_o(add1_req_valid), .add1_req_ready_i(add1_req_ready),
+    .add1_req_lhs_o(add1_req_lhs), .add1_req_rhs_o(add1_req_rhs),
+    .add1_req_tag_o(add1_req_tag), .add1_rsp_valid_i(add1_rsp_valid),
+    .add1_rsp_ready_o(add1_rsp_ready),
+    .add1_rsp_result_i(add1_rsp_result), .add1_rsp_tag_i(add1_rsp_tag)
+  );
+
+  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) add_lane0 (
+    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
+    .s_valid_i(add0_req_valid), .s_ready_o(add0_req_ready),
+    .s_lhs_i(add0_req_lhs), .s_rhs_i(add0_req_rhs), .s_tag_i(add0_req_tag),
+    .m_valid_o(add0_rsp_valid), .m_ready_i(add0_rsp_ready),
+    .m_result_o(add0_rsp_result), .m_tag_o(add0_rsp_tag)
+  );
+  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) add_lane1 (
+    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
+    .s_valid_i(add1_req_valid), .s_ready_o(add1_req_ready),
+    .s_lhs_i(add1_req_lhs), .s_rhs_i(add1_req_rhs), .s_tag_i(add1_req_tag),
+    .m_valid_o(add1_rsp_valid), .m_ready_i(add1_rsp_ready),
+    .m_result_o(add1_rsp_result), .m_tag_o(add1_rsp_tag)
   );
 
   npu_pipelined_memory_model #(
@@ -91,7 +121,7 @@ module tb_npu_complex_fp32_add_stream;
     if (write_intent && (!req_valid || !req_write ||
                          write_intent_addr != req_addr))
       $fatal(1, "write-intent does not match issued write");
-    if (dut.add_m_valid0 != dut.add_m_valid1)
+    if (add0_rsp_valid != add1_rsp_valid)
       $fatal(1, "FP add lanes lost lockstep");
   end
 

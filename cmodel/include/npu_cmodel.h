@@ -167,7 +167,8 @@ typedef enum {
     NPU_COMPLEX_MUL_RESCALE = 0x87,
     NPU_COMPLEX_REQUANTIZE = 0x88,
     NPU_COMPLEX_FP32_ADD = 0x89,
-    NPU_COMPLEX_FP32_SUM = 0x8a
+    NPU_COMPLEX_FP32_SUM = 0x8a,
+    NPU_COMPLEX_FP32_MAC = 0x8b
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -211,7 +212,8 @@ typedef enum {
     NPU_FUNC_REQUANTIZE = 14,
     NPU_FUNC_ROPE = 15,
     NPU_FUNC_FP32_ADD = 16,
-    NPU_FUNC_FP32_SUM = 17
+    NPU_FUNC_FP32_SUM = 17,
+    NPU_FUNC_FP32_MAC = 18
 } npu_function_t;
 
 typedef enum {
@@ -538,6 +540,7 @@ typedef struct {
     uint8_t quantized_softmax;
     uint8_t quantized_norm;
     uint8_t slice_role;
+    uint8_t fp32_src0_i32;
 } npu_complex_desc_t;
 
 typedef union {

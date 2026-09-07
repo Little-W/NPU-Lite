@@ -39,7 +39,27 @@ module npu_complex_fp32_add_stream (
   input  logic          l1_rsp_valid_i,
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          add0_req_valid_o,
+  input  logic          add0_req_ready_i,
+  output logic [31:0]   add0_req_lhs_o,
+  output logic [31:0]   add0_req_rhs_o,
+  output logic [21:0]   add0_req_tag_o,
+  input  logic          add0_rsp_valid_i,
+  output logic          add0_rsp_ready_o,
+  input  logic [31:0]   add0_rsp_result_i,
+  input  logic [21:0]   add0_rsp_tag_i,
+
+  output logic          add1_req_valid_o,
+  input  logic          add1_req_ready_i,
+  output logic [31:0]   add1_req_lhs_o,
+  output logic [31:0]   add1_req_rhs_o,
+  output logic [21:0]   add1_req_tag_o,
+  input  logic          add1_rsp_valid_i,
+  output logic          add1_rsp_ready_o,
+  input  logic [31:0]   add1_rsp_result_i,
+  input  logic [21:0]   add1_rsp_tag_i
 );
   import npu_engine_pkg::*;
 
@@ -191,10 +211,6 @@ module npu_complex_fp32_add_stream (
   assign tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
   wire response_fire = tag_m_ready;
 
-  logic add_s_valid, add_s_ready0, add_s_ready1;
-  logic add_m_valid0, add_m_valid1, add_m_ready;
-  logic [31:0] add_result0, add_result1;
-  logic [21:0] add_tag0, add_tag1;
   logic ready_slot_valid;
   logic [1:0] ready_slot;
   always_comb begin
@@ -207,44 +223,36 @@ module npu_complex_fp32_add_stream (
       end
     end
   end
-  assign add_s_valid = state_q == ST_RUN && !error_q && ready_slot_valid;
+  wire add_source_valid = state_q == ST_RUN && !error_q && ready_slot_valid;
+  wire add_pair_ready = add0_req_ready_i && add1_req_ready_i;
   wire [21:0] add_s_tag = {
     slot_count_q[ready_slot], slot_dst_q[ready_slot]
   };
+  assign add0_req_valid_o = add_source_valid && add_pair_ready;
+  assign add1_req_valid_o = add_source_valid && add_pair_ready;
+  assign add0_req_lhs_o = slot_data_q[ready_slot][0][31:0];
+  assign add0_req_rhs_o = slot_data_q[ready_slot][1][31:0];
+  assign add1_req_lhs_o = slot_data_q[ready_slot][0][63:32];
+  assign add1_req_rhs_o = slot_data_q[ready_slot][1][63:32];
+  assign add0_req_tag_o = add_s_tag;
+  assign add1_req_tag_o = add_s_tag;
 
-  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) u_add_lane0 (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
-    .s_valid_i(add_s_valid), .s_ready_o(add_s_ready0),
-    .s_lhs_i(slot_data_q[ready_slot][0][31:0]),
-    .s_rhs_i(slot_data_q[ready_slot][1][31:0]),
-    .s_tag_i(add_s_tag),
-    .m_valid_o(add_m_valid0), .m_ready_i(add_m_ready),
-    .m_result_o(add_result0), .m_tag_o(add_tag0)
-  );
-
-  npu_fp32_add_pipeline #(.TAG_WIDTH(22)) u_add_lane1 (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
-    .s_valid_i(add_s_valid), .s_ready_o(add_s_ready1),
-    .s_lhs_i(slot_data_q[ready_slot][0][63:32]),
-    .s_rhs_i(slot_data_q[ready_slot][1][63:32]),
-    .s_tag_i(add_s_tag),
-    .m_valid_o(add_m_valid1), .m_ready_i(add_m_ready),
-    .m_result_o(add_result1), .m_tag_o(add_tag1)
-  );
-
-  wire add_input_fire = add_s_valid && add_s_ready0 && add_s_ready1;
-  wire add_output_valid = add_m_valid0 && add_m_valid1;
-  wire add_tags_match = add_tag0 == add_tag1;
+  wire add_input_fire = add0_req_valid_o;
+  wire add_output_valid = add0_rsp_valid_i && add1_rsp_valid_i;
+  wire add_tags_match = add0_rsp_tag_i == add1_rsp_tag_i;
   assign out_s_valid = add_output_valid && add_tags_match && !error_q;
   assign out_s_data = {
-    add_tag0[21:20],
-    add_tag0[19:0],
-    add_tag0[21:20] == 2'd2 ? 8'hff : 8'h0f,
-    add_result1,
-    add_result0
+    add0_rsp_tag_i[21:20],
+    add0_rsp_tag_i[19:0],
+    add0_rsp_tag_i[21:20] == 2'd2 ? 8'hff : 8'h0f,
+    add1_rsp_result_i,
+    add0_rsp_result_i
   };
-  assign add_m_ready = error_q || !add_tags_match || out_s_ready;
-  wire add_output_fire = add_output_valid && add_m_ready;
+  wire add_rsp_pair_ready = error_q ||
+      (add_output_valid && (!add_tags_match || out_s_ready));
+  assign add0_rsp_ready_o = add_rsp_pair_ready;
+  assign add1_rsp_ready_o = add_rsp_pair_ready;
+  wire add_output_fire = add_output_valid && add_rsp_pair_ready;
 
   logic [3:0] compute_inflight_q;
   wire all_slots_idle =
@@ -377,7 +385,7 @@ module npu_complex_fp32_add_stream (
         if (add_output_fire && !add_tags_match && !error_q) begin
           error_q <= 1'b1;
           status_q <= NPU_STATUS_BAD_DESC;
-          fault_addr_q <= {28'd0, add_tag0[19:0]};
+          fault_addr_q <= {28'd0, add0_rsp_tag_i[19:0]};
         end
 
         if (state_q == ST_RUN && error_q && !tag_m_valid &&

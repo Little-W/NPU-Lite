@@ -31,13 +31,14 @@ rtl/memory/npu_l1buf.sv
 rtl/engines/complex/npu_complex_controller.sv
 rtl/engines/complex/npu_complex_datapath.sv
 rtl/engines/complex/npu_fp32_add_pipeline.sv
+rtl/engines/complex/npu_fp32_mul_pipeline.sv
 rtl/engines/complex/npu_complex_fp32_add_stream.sv
+rtl/engines/complex/npu_complex_fp32_mac_stream.sv
 rtl/engines/complex/npu_complex_fp32_sum_stream.sv
 rtl/engines/complex/npu_complex_rope_pipeline.sv
 rtl/engines/complex/npu_complex_rope_stream.sv
 rtl/engines/complex/npu_complex_engine.sv
 rtl/engines/complex/npu_complex_math_seq.sv
-rtl/engines/complex/npu_fp32_alu_seq.sv
 rtl/engines/dma/npu_dma_controller.sv
 rtl/engines/dma/npu_dma_datapath.sv
 rtl/engines/dma/npu_dma_engine.sv

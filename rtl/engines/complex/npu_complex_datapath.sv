@@ -33,6 +33,15 @@ module npu_complex_datapath (
   input  logic                 math_rsp_ready_i,
   output logic [31:0]          math_rsp_result_o,
 
+  output logic                 fp_alu_req_valid_o,
+  input  logic                 fp_alu_req_ready_i,
+  output logic [1:0]           fp_alu_operation_o,
+  output logic [31:0]          fp_alu_operand0_o,
+  output logic [31:0]          fp_alu_operand1_o,
+  input  logic                 fp_alu_rsp_valid_i,
+  output logic                 fp_alu_rsp_ready_o,
+  input  logic [31:0]          fp_alu_rsp_result_i,
+
   output logic                 l1_req_valid_o,
   input  logic                 l1_req_ready_i,
   output logic                 l1_req_write_o,
@@ -196,7 +205,15 @@ module npu_complex_datapath (
     .operand1_i(math_operand1_i),
     .rsp_valid_o(math_rsp_valid_o),
     .rsp_ready_i(math_rsp_ready_i),
-    .result_o(math_rsp_result_o)
+    .result_o(math_rsp_result_o),
+    .alu_req_valid_o(fp_alu_req_valid_o),
+    .alu_req_ready_i(fp_alu_req_ready_i),
+    .alu_operation_o(fp_alu_operation_o),
+    .alu_operand0_o(fp_alu_operand0_o),
+    .alu_operand1_o(fp_alu_operand1_o),
+    .alu_rsp_valid_i(fp_alu_rsp_valid_i),
+    .alu_rsp_ready_o(fp_alu_rsp_ready_o),
+    .alu_rsp_result_i(fp_alu_rsp_result_i)
   );
 
 endmodule

@@ -445,3 +445,11 @@ RV64 裸机 Qwen 程序加入通用静态 Complex 模板解析器，并把完整
 Direct panel 原地流水扩展到量化模型实际使用的 `MatMul(INT32 accumulator)→Requantize(INT8/INT16)→SiLU/GELU/Sigmoid/Tanh`。编译器沿单消费者链识别最多两个 Complex 后缀，不为中间 accumulator 和 requantized tensor 分配重复 L1BUF；每个 16×16 panel 用精确的 1,024-byte INT32 读取区间和 256/512-byte 窄位宽写入区间建立 RAW/WAW Event。重量化及激活的 64-byte 静态参数记录随 Matrix 操作数预取，同一 panel 的 Matrix、Requantize 和激活连续准入，下一 panel 的 Matrix 可在前一 panel 的 Complex 仍运行时推进。
 
 Runtime Direct panel ABI 在不改变 52-byte 记录尺寸的情况下把一个保留字节定义为最终输出 dtype；值 0 仍按旧版 INT32 解释，新记录可显式表示 INT8、INT16 或 INT32。物理 C tile 继续占 1,024 byte，Complex 把窄结果紧凑写在各 tile 起始位置，驱动按列对交织的标量顺序恢复为行主序。17×19 尾块的 INT8/INT16 驱动解包回归通过；32×16×32 INT8 Direct `MatMul→Requantize→SiLU` 与普通路径逐元素一致，准入顺序为 `Matrix0、Requantize0、SiLU0、Matrix1、Requantize1、SiLU1`，CModel 实测 Matrix/Complex 重叠 26 周期。驱动在 `-Wall -Wextra -Werror` 下全套通过；编译器全套 283 项通过，41 项因可选 TVM/TensorFlow/RTL 环境缺失跳过。全套门禁同时修正静态 AOT 的 float32 Host 张量字节数计算，避免调用只接受 NPU 整数类型的布局函数。本项属于编译器、Runtime 和部署格式的功能与吞吐优化，未修改 RTL，也未执行面积或 100 MHz 时序综合。
+
+### 2026-09-07：Complex FP32 算术流水统一复用
+
+Complex 原有流式和通用数学路径分别实例化浮点运算器：FP32_ADD 有两条加法流水，FP32_SUM 另有两条加法流水，FP32_MAC 有两条乘法与两条加法流水，微状态复合函数还保留一套顺序加减乘 ALU。现由 `npu_complex_engine` 集中实例化两条五级 FP32 加法流水和两条八级 FP32 乘法流水。FP32_ADD 使用两条加法 lane；FP32_SUM 使用 lane0 做输入 pair 归约、lane1 做交错部分和累加；FP32_MAC 使用两条乘法 lane 后接两条加法 lane；ACT、Softmax、Norm、SiLU 等通用微状态函数使用 lane0，减法在进入加法流水前翻转第二操作数符号。Complex 同一时刻只运行一个任务，因此该仲裁保持各流式路径原有发射率。旧的 `npu_fp32_alu_seq` 已删除，RoPE 的 INT16 Q1.15 流水不经过 FP32 算术 lane。
+
+同一 `xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、`flatten_hierarchy=rebuilt` 的全核 post-synth 配对中，未共享基线为 114,973 LUT、75,976 FF、264 RAMB36、4 RAMB18、33 DSP；共享候选为 111,264 LUT、74,597 FF、相同 BRAM、31 DSP。全核减少 3,709 LUT（3.226%）、1,379 FF（1.815%）和 2 DSP。Complex 层级由 20,443 LUT、13,827 FF、21 DSP 降至 16,983 LUT、12,459 FF、19 DSP，分别减少 3,460 LUT（16.925%）、1,368 FF（9.894%）和 2 DSP。独立 FP32 乘法流水 OOC 为 948 LUT、604 FF、2 DSP，WNS +3.330 ns，证明八级实现本身满足 100 MHz。
+
+全核 WNS 从 -3.883 ns 改善到 -3.395 ns，TNS 从 -5484.619 ns 改善到 -2294.180 ns，setup failing endpoints 从 3,075 降到 3,004；共享浮点入口已不在最差 200 条 setup 路径中。当前最差路径位于 Matrix/Vector 跨模块控制，数据路径 12.911 ns、30 级逻辑，因此本项没有用面积换取更差时序，但仍**不满足全核 100 MHz 验收**。Complex 端到端、87 项数学参考、FP32 乘法 20,000 组随机逐位检查和全核 Verilator lint 均通过。结构化证据及报告哈希见 `docs/performance/npu_complex_fp32_shared_arithmetic_area_20260907.json`。

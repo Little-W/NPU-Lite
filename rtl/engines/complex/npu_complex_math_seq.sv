@@ -2,7 +2,8 @@
  * Shared sequential FP32 math engine for the NPU Complex Engine.
  *
  * A request executes one elementary or composite operation.  Composite
- * functions use micro-operations and the shared npu_fp32_alu_seq instance.
+ * functions use micro-operations issued to the Complex Engine's shared FP32
+ * add and multiply pipelines.
  * The response is held until accepted.
  */
 module npu_complex_math_seq (
@@ -17,7 +18,16 @@ module npu_complex_math_seq (
 
   output logic        rsp_valid_o,
   input  logic        rsp_ready_i,
-  output logic [31:0] result_o
+  output logic [31:0] result_o,
+
+  output logic        alu_req_valid_o,
+  input  logic        alu_req_ready_i,
+  output logic [1:0]  alu_operation_o,
+  output logic [31:0] alu_operand0_o,
+  output logic [31:0] alu_operand1_o,
+  input  logic        alu_rsp_valid_i,
+  output logic        alu_rsp_ready_o,
+  input  logic [31:0] alu_rsp_result_i
 );
 
   import npu_engine_pkg::*;
@@ -204,12 +214,6 @@ module npu_complex_math_seq (
   logic [1:0] alu_operation_q;
   logic [31:0] alu_operand0_q;
   logic [31:0] alu_operand1_q;
-  logic alu_req_valid;
-  logic alu_req_ready;
-  logic alu_rsp_valid;
-  logic alu_rsp_ready;
-  logic [31:0] alu_result;
-
   function automatic logic [31:0] exp_coefficient(
     input logic [2:0] index
   );
@@ -317,21 +321,11 @@ module npu_complex_math_seq (
   assign rsp_valid_o = state_q == ST_RESPONSE;
   assign result_o = result_q;
 
-  assign alu_req_valid = state_q == ST_ALU_REQ;
-  assign alu_rsp_ready = state_q == ST_ALU_RSP;
-
-  npu_fp32_alu_seq u_fp32_alu (
-    .clk_i(clk_i),
-    .reset_n(reset_n),
-    .req_valid_i(alu_req_valid),
-    .req_ready_o(alu_req_ready),
-    .operation_i(alu_operation_q),
-    .operand0_i(alu_operand0_q),
-    .operand1_i(alu_operand1_q),
-    .rsp_valid_o(alu_rsp_valid),
-    .rsp_ready_i(alu_rsp_ready),
-    .result_o(alu_result)
-  );
+  assign alu_req_valid_o = state_q == ST_ALU_REQ;
+  assign alu_operation_o = alu_operation_q;
+  assign alu_operand0_o = alu_operand0_q;
+  assign alu_operand1_o = alu_operand1_q;
+  assign alu_rsp_ready_o = state_q == ST_ALU_RSP;
 
   // Combinational helpers have no storage or reset semantics.
   wire signed [10:0] staged_exponent = round_sign_q ?
@@ -487,12 +481,12 @@ module npu_complex_math_seq (
         end
 
         ST_ALU_REQ:
-          if (alu_req_ready)
+          if (alu_req_ready_i)
             state_q <= ST_ALU_RSP;
 
         ST_ALU_RSP:
-          if (alu_rsp_valid) begin
-            temp_q <= alu_result;
+          if (alu_rsp_valid_i) begin
+            temp_q <= alu_rsp_result_i;
             state_q <= alu_resume_q;
         end
 

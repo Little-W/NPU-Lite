@@ -116,7 +116,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～39；40～63 会返回 `NPU_DRV_EINVAL`。`COMPLEX_FP32_ADD` 和 `COMPLEX_FP32_SUM` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型，软件不执行浮点计算。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～40；41～63 会返回 `NPU_DRV_EINVAL`。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM` 和 `COMPLEX_FP32_MAC` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。
 
 ## 4. 事件
 
@@ -188,6 +188,10 @@ npu_drv_lref_encode(
 ### 5.6 FP32 归约 payload
 
 `npu_drv_complex_fp32_sum_payload_encode()` 编码 raw binary32 输入、标量输出、行数、当前片长度和 `slice_role`。`SINGLE` 可一次处理最多 32 行，每行最多 256 个元素；`REDUCE0_PARTIAL` 和 `REDUCE0_FINAL` 只接受单行，并由编译器为最多 4096 个元素生成有序事件链。部分片不写 L1 结果，最终片合并 CME 内的暂存和并写一个 binary32 位型。模型程序应直接提交编译期生成的 payload，无需在 CPU 上读取或合并部分和。
+
+### 5.7 FP32 乘加 payload
+
+`npu_drv_complex_fp32_mac_payload_encode()` 编码 `src0`、静态 binary32 scale 向量 `src1`、binary32 累加目标 `dst`、行数、长度和 `src0_i32`。该标志为 1 时，CME 先把 Matrix 的 signed INT32 累加值转换为 binary32；为 0 时，`src0` 直接保存 raw binary32。运算顺序固定为先乘后加，各执行一次 IEEE-754 最近偶数舍入。三路地址和所有 scale 由模型编译器确定，驱动只提交 payload。
 
 ## 6. GEMM 构造示例
 

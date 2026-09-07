@@ -20,6 +20,9 @@ module tb_npu_complex_input_cache;
   wire [31:0] unused_src0, unused_src1, unused_src2;
   wire unused_mask_value;
   wire [31:0] unused_metadata_value;
+  wire unused_fp_alu_req_valid, unused_fp_alu_rsp_ready;
+  wire [1:0] unused_fp_alu_operation;
+  wire [31:0] unused_fp_alu_operand0, unused_fp_alu_operand1;
 
   npu_complex_datapath dut (
     .clk_i(clk_i), .reset_n(reset_n), .task_start_i(task_start),
@@ -32,6 +35,12 @@ module tb_npu_complex_input_cache;
     .mask_value_o(unused_mask_value), .math_req_valid_i(1'b0), .math_req_ready_o(unused_math_ready),
     .math_operation_i(4'd0), .math_operand0_i(32'd0), .math_operand1_i(32'd0),
     .math_rsp_valid_o(unused_math_valid), .math_rsp_ready_i(1'b1), .math_rsp_result_o(unused_math_result),
+    .fp_alu_req_valid_o(unused_fp_alu_req_valid), .fp_alu_req_ready_i(1'b1),
+    .fp_alu_operation_o(unused_fp_alu_operation),
+    .fp_alu_operand0_o(unused_fp_alu_operand0),
+    .fp_alu_operand1_o(unused_fp_alu_operand1),
+    .fp_alu_rsp_valid_i(1'b0), .fp_alu_rsp_ready_o(unused_fp_alu_rsp_ready),
+    .fp_alu_rsp_result_i(32'd0),
     .l1_req_valid_o(l1_valid), .l1_req_ready_i(l1_ready), .l1_req_write_o(l1_write),
     .l1_req_addr_o(l1_address), .l1_req_wdata_o(l1_wdata), .l1_req_wstrb_o(l1_wstrb),
     .l1_rsp_valid_i(l1_rsp_valid), .l1_rsp_ready_o(l1_rsp_ready),

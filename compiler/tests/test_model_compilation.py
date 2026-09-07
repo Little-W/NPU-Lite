@@ -2106,6 +2106,78 @@ class EndToEndCompilerTests(unittest.TestCase):
             [256, 44],
         )
 
+    def test_fp32_mac_split_offsets_all_three_streams(self) -> None:
+        shape = (2, 300)
+        storage_bytes = shape[0] * shape[1] * 4
+        bases = {
+            "matrix_accum": 0x1000,
+            "weight_scale": 0x3000,
+            "fp32_accum": 0x5000,
+        }
+        tensors = {
+            name: compiler.TensorInfo(
+                name=name,
+                shape=shape,
+                dtype="int32",
+                kind="internal",
+                storage_bytes=storage_bytes,
+                l1_addr=base,
+            )
+            for name, base in bases.items()
+        }
+
+        def reference(name: str) -> dict:
+            return {
+                "addr": bases[name],
+                "space": "l1",
+                "dtype": "int32",
+                "region_bytes": storage_bytes,
+            }
+
+        task = compiler.VirtualTask(
+            name="dequant_accumulate",
+            engine="complex",
+            opcode="FP32_MAC",
+            reads=("matrix_accum", "weight_scale", "fp32_accum"),
+            writes=("fp32_accum",),
+            descriptor={
+                "common": {
+                    "src0": reference("matrix_accum"),
+                    "src1": reference("weight_scale"),
+                    "dst": reference("fp32_accum"),
+                },
+                "complex": {
+                    "rows": shape[0],
+                    "length": shape[1],
+                    "valid_length": shape[1],
+                    "src0_i32": True,
+                },
+            },
+        )
+        chunks = compiler.expand_inline_complex_task(task, tensors)
+        self.assertEqual(len(chunks), 4)
+        offsets = [0, 256 * 4, 300 * 4, (300 + 256) * 4]
+        stream_tensors = {
+            "src0": "matrix_accum",
+            "src1": "weight_scale",
+            "dst": "fp32_accum",
+        }
+        for stream in ("src0", "src1", "dst"):
+            self.assertEqual(
+                [
+                    chunk.descriptor["common"][stream]["addr"]
+                    for chunk in chunks
+                ],
+                [bases[stream_tensors[stream]] + offset for offset in offsets],
+            )
+        self.assertEqual(
+            [chunk.descriptor["complex"]["length"] for chunk in chunks],
+            [256, 44, 256, 44],
+        )
+        self.assertTrue(
+            all(chunk.descriptor["complex"]["src0_i32"] for chunk in chunks)
+        )
+
     def test_softmax_feature_length_over_256_is_rejected(self) -> None:
         document = {
             "schema_version": 1,

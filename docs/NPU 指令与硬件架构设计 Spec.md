@@ -151,7 +151,7 @@ NPU 子系统必须满足以下要求：
 > 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 和 Matrix `DIRECT_GEMM` 接受 packed INT4，普通 Matrix Scalar 路径和 Complex 拒绝 INT4；DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
 
 > [!important] FP 不是模型张量格式
-> FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区，但不能被选择为模型输入、权重、中间张量、KV Cache 或模型输出的数据格式。指令中的张量 dtype 不得选择任何浮点格式。
+> 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC 指令可以通过 INT32 dtype 容器在 L1BUF 保存 raw binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
 
 #### 2.3.2 整数值所表示的实数
 
@@ -365,10 +365,10 @@ $$
 | Vector 控制器            | Vector Task Context、L1 请求/返回状态、Vector Multiply Unit ready/valid | 数据通路控制信号、完成消息 | 锁存并检查任务字段，推进读源、计算、写回和完成状态；保存元素游标与 L1 地址游标 |
 | Vector 数据通路          | 控制器操作信号、L1 读数据、Vector Multiply Unit 返回 | 乘法请求、L1 写数据与写 strobe、计算状态 | 保存源操作数、mask、结果、快速 MUL beat 和乘法累加值；接收逐元素流水级结果，形成 MUL/FMA 返回处理和写回数据 |
 | Vector 整数流水级        | 操作码、源操作数、标量与数据格式 | 逐元素整数结果与数值错误标志 | ADD、SUB、MAX、MIN、CMP、SELECT、CLAMP 和 ReLU 使用两级寄存流水；MUL/FMA 的乘法部分送入 Vector Multiply Unit |
-| Complex 顶层          | Complex Task Context、L1 返回 | L1 请求、完成消息 | 复杂数学执行单元只连接 Complex 控制器和数据通路；顶层不保存行级源值、函数中间值或 FP32 数学状态 |
+| Complex 顶层          | Complex Task Context、L1 返回 | L1 请求、完成消息 | 复杂数学执行单元连接控制器、数据通路和流式前端，并集中实例化两条共享 FP32 加法流水与两条共享 FP32 乘法流水；顶层不保存行级源值或复合函数中间值 |
 | Complex 控制器        | Complex Task Context、L1 请求/返回状态、数学单元 ready/valid | 数据通路控制信号、完成消息 | 复杂数学控制器锁存并检查任务字段，推进按行统计、读源、数学操作、写回和完成状态；保存行列游标、统计控制值和数学动作编号 |
 | Complex 数据通路      | 控制器访存和数学动作信号、L1 读数据 | L1 写数据与写 strobe、数学请求/返回、源操作数 | 复杂数学数据通路格式化 L1BUF 访问，保存源操作数和 mask，解析读返回，并连接 顺序数学单元的请求和返回接口 |
-| CME 数学序列与算术单元 | 数据通路给出的 FP32 标量请求 | 函数结果 | 顺序数学单元与 顺序 FP32 算术单元只由 Complex 数据通路使用，顺序执行 Exp、Reciprocal、ReciprocalSqrt、Sigmoid、Tanh、GELU、SiLU；Exp 用五个状态完成范围整数舍入 |
+| CME 数学序列与共享算术流水 | 数据通路或流式前端给出的 FP32 请求 | 函数或流式结果 | 两条五级 FP32 加法流水和两条八级 FP32 乘法流水由 ADD、SUM、MAC 与复合函数互斥复用；复合函数的微状态顺序执行 Exp、Reciprocal、ReciprocalSqrt、Sigmoid、Tanh、GELU、SiLU |
 | DMA 顶层                 | DMA Task Context、L1BUF/AXI 返回 | L1BUF/AXI 请求、完成消息 | DMA 与布局转换单元只连接 DMA 控制器和数据通路；顶层不保存传输游标、读返回值或写数据 |
 | DMA 控制器               | DMA Task Context、L1BUF/AXI ready/valid 与返回状态 | 数据通路操作信号、存储请求、完成消息 | DMA 控制器锁存并检查任务字段，推进形状检查、读写请求、响应、错误处理和完成状态；它控制 L1BUF 与 AXI 的 valid/ready 握手和请求次序 |
 | DMA 数据通路             | 控制器操作信号、读返回数据与 Task Context | 当前地址、区域检查结果、写数据与写 strobe、进度 | DMA 数据通路保存形状和地址游标，执行形状位串计算、类型转换、RMW 数据合并和快速传输计数；L1BUF/AXI 访问的地址、写数据和 byte strobe 在此处形成 |
@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～39；其中 11、31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～40；其中 11、31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1049,10 +1049,11 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、C 累加使能 | 共享 16×16 PE 的直接矩阵控制路径。A/B 为同类型 INT4、INT8 或 INT16，C 为 INT32；M、N 固定为 16，INT4 K 为 1～511，INT8/INT16 RTL K 为 1～16384；可选择从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 把 Matrix 的 INT32 累加结果按 Q31 乘数、移位和输出 zero point 重量化为 INT8 或 INT16，并执行目标限幅。 |
-| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、五级加法流水和写回重叠执行。 |
+| `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
+| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、rows、length、源模式 | 逐元素执行 `dst=src0×src1+dst`；可直接转换 Matrix signed INT32 累加值，使用共享八级乘法流水和共享五级加法流水。 |
 
-数值 40～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 41～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 ### 6.7 操作专有 payload 位域
 
@@ -1243,6 +1244,7 @@ CME 公共 payload：
 | `COMPLEX_REQUANTIZE` | `[18:3] qparams` 的 `LREF16`，`[2:1] dst_dtype`，`[0]=1` |
 | `COMPLEX_FP32_ADD` | `[18:0]=0`；`aux` 字段作为第二个输入 `src1` |
 | `COMPLEX_FP32_SUM` | `[18:17]=0`，`[16:14] slice_role`，`[13:0]=0`；`aux=0` |
+| `COMPLEX_FP32_MAC` | `[18:1]=0`，`[0] src0_i32`；`aux` 字段作为 binary32 scale 输入 `src1` |
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
@@ -1278,7 +1280,9 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 
 `COMPLEX_FP32_SUM` 使用相同的 INT32 容器保存 binary32 位型，输入基址按 16 byte 对齐，输入行步长为 `ceil(length/2) × 8` byte，目标行步长固定为 8 byte且只写低 32 bit。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行。扫描阶段先对一个 L1 beat 内的两项求和，再轮转写入八路部分和，以覆盖五级 FP32 加法延迟；扫描结束后复用加法器完成 8→4→2→1 归并。PARTIAL 把结果保存在 CME 内并报告零个输出，FINAL 合并暂存结果后写回。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
 
-CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
+`COMPLEX_FP32_MAC` 的 `src1` 和 `dst` 使用 INT32 容器保存 raw binary32。`src0_i32=0` 时 `src0` 同样保存 raw binary32；`src0_i32=1` 时 `src0` 保存 Matrix 产生的 signed INT32 累加值，CME 在乘法前完成最近偶数的 INT32→FP32 转换。每个元素按 `FP32_ADD(FP32_MUL(src0, src1), dst)` 运算，乘法和加法各舍入一次，因此不等同于单次舍入 fused FMA。三路基址按 16 byte 对齐，行步长均为 `ceil(length/2) × 8` byte，目标不得与任一输入区间重叠；奇数长度只写最后一个 beat 的低 32 bit。该指令不保留跨指令状态；超过 256 个元素由编译器拆成互相独立的片，并同步推进三路地址。`src1` scale 向量、`dst` 初值、地址和命令在模型编译阶段确定，CPU 不生成浮点中间值。
+
+CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 
 ### 6.8 字段检查和错误处理
 
@@ -1451,9 +1455,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～39` 中已经启用的值可以继续处理；
+- `opcode=0～40` 中已经启用的值可以继续处理；
 - 未启用的 11、31 返回 `ILLEGAL_OPCODE`；
-- `opcode=40～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=41～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -3586,13 +3590,13 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。结果均写回 INT8、INT16 或 INT32，其中 FP32 只存在于 CME 寄存器和共享数学单元内，不写成软件可见张量。
+Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，软件只复制和提交这些原始位型，不在 CPU 上执行浮点运算。
 
-CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂数学执行单元逐元素控制 L1 访问；顺序数学单元一次只接受一个数学请求；其中所有 FP32 加、减、乘共用一个顺序 FP32 算术单元。复合函数由显式微状态依次调用 Exp、Reciprocal、ReciprocalSqrt 和基础 ALU 运算。
+CME 只实例化两条 FP32 加法流水和两条 FP32 乘法流水。Complex 每次只运行一个任务，因此 FP32_ADD 使用两条加法 lane，FP32_SUM 使用 lane0 完成输入对归约并使用 lane1 完成交错部分和累加，FP32_MAC 使用两条乘法 lane 后接两条加法 lane；通用复合函数通过微状态使用 lane0。SUB 在发给加法流水前翻转第二操作数符号。该组织不复制每个 opcode 的浮点运算器，也不降低各流式路径原有的发射率。
 
+加法流水固定五级，按分类和幅值排序、尾数对齐、加减、规格化、舍入与打包分段；乘法流水固定八级，包含请求捕获、可选 signed INT32 转换准备与舍入、输入分类和次正规规格化、尾数乘法、乘积尺度选择、乘积舍入准备以及结果打包。两类流水都是弹性 ready/valid 结构，在输出无反压时每拍可接受一项 lane 运算。乘法允许综合器在 FPGA 上自动映射 DSP，但 RTL 不依赖 DSP 专用 wrapper，ASIC 实现可替换为标准单元乘法网络。
 
-
-将基础 FP32 运算拆成寄存器状态后，加减对消后的规格化和次正规乘数的规格化都按每周期左移 1 bit 进行，避免在一个周期内形成过深的前导零处理逻辑。请求延迟随输入位模式变化，且不能每周期接收新元素。
+RoPE、FP32_ADD、FP32_SUM 和 FP32_MAC 使用各自的流式访存前端；请求槽、地址标签 FIFO、共享算术流水与写回 FIFO 允许 L1 访问、计算和写回重叠。FP32_MAC 每拍最多向共享算术核提交一个包含两个元素的计算块，其端到端吞吐仍由单个共享 L1 端口决定。
 
 ### 13.2 模块级信号
 
@@ -3602,7 +3606,7 @@ CME 采用单元素顺序发射结构，不提供四 lane 连续发射。复杂�
 | --- | --- | ---: | --- |
 | `clk_i`、`reset_n` | Input | 各 1 | Core 时钟与低有效异步复位 |
 | `task_valid_i`、`task_ready_o` | Input/Output | 各 1 | 任务握手；ready 仅在 `ST_IDLE` 为 1 |
-| `opcode_i` | Input | 8 | `0x80`、`0x81`、`0x82`、`0x84`、`0x86`、`0x87` 或 `0x88` |
+| `opcode_i` | Input | 8 | `0x80`～`0x84`、`0x86`～`0x8b` 中已经启用的 CME 操作码 |
 | `command_id_i` | Input | 12 | 内部任务编号 |
 | `desc_i` | Input | 2048 | CME 发射暂存提供的当前任务 Task Context |
 | `done_valid_o`、`done_ready_i` | Output/Input | 各 1 | 完成握手 |
@@ -3639,7 +3643,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x40` | `rows` | 32 | 行数 |
 | `0x44` | `length` | 32 | 每行元素数 |
 | `0x48` | `valid_length` | 32 | 公开指令固定等于 `length` |
-| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化 |
+| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC |
 | `0x50` | `src0_row_stride` | 32 | 主输入连续一行的字节数 |
 | `0x54` | `src1_row_stride` | 32 | ADD_RESCALE、MUL_RESCALE 为连续一行字节数；Norm 参数为 0 |
 | `0x58` | `src2_row_stride` | 32 | 公开指令固定为 0 |
@@ -3659,7 +3663,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
 | `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
-| `0xAC` | `slice_role` | 8 | 低 3 bit 使用第 6.7.5 节分片角色编码，高 5 bit 为 0 |
+| `0xAC` | `stream_mode` | 8 | FP32_SUM 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 保存 `src0_i32`；其他位按操作固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
@@ -4188,16 +4192,7 @@ CME 外层状态机如下：
 | `ST_SIG_*`、`ST_TANH_*`、`ST_GELU_*`、`ST_SILU_*` | 复合激活函数 |
 | `ST_SCALE_*` | 用一个或多个 $2^k$ 乘法处理较大指数调整 |
 
-共享 FP32 ALU 状态为：
-
-| 操作 | 状态次序 |
-| --- | --- |
-| ADD/SUB | `ST_IDLE → ST_ADD_PREPARE → ST_ADD_ALIGN → ST_ADD_COMBINE → ST_ADD_NORMALIZE* → ST_ADD_ROUND → ST_RESPONSE` |
-| MUL | `ST_IDLE → ST_MUL_NORMALIZE* → ST_MUL_PRODUCT → ST_MUL_ROUND → ST_RESPONSE` |
-
-星号状态可重复。ADD/SUB 在相减后每个周期最多左移 1 bit；MUL 对两个次正规输入的尾数也每周期最多左移 1 bit。因此基础运算不是固定单周期，复合函数总周期又等于其顺序调用的基础运算周期与微状态周期之和。
-
-顺序 FP32 算术单元的异步复位只把状态置为 `ST_IDLE`，因此复位后请求端 ready 为 1、响应 valid 为 0。结果寄存器和 ADD/SUB/MUL 中间寄存器不清零；它们只在相应状态有效时使用，并在每次新请求的处理过程中重新赋值。响应进入 `ST_RESPONSE` 后保持稳定，直到调用方完成响应握手。
+数学序列的 `ST_ALU_REQ` 和 `ST_ALU_RSP` 是共享流水的请求与响应状态。ADD/SUB 固定经过五个算术寄存级，MUL 固定经过八个算术寄存级；复合函数总周期由依次发出的基础运算数量和微状态周期决定。共享流水复位或新任务接受时只清 valid 链，数据寄存器在对应 valid 为 0 时无语义。输出反压时每一级都保持数据和 tag，直至下游恢复接收。
 
 输出 F2I 不再把 FP32 拆解、舍入、符号恢复、zero point 相加和目标格式裁剪放在一个周期。`MA_F2I` 的数学响应握手先保存本次输出所需的中间值和控制字段，然后依次执行五个寄存状态：
 
@@ -4212,7 +4207,7 @@ CME 外层状态机如下：
 
 ![复杂数学元素计算与写回时序](./_assets/npu_complex_element_timing.svg)
 
-该图对多遍 FP32 操作按 phase 重复读取。当前 ACT、Softmax、Norm 和 FP32 缩放路径在等待数学响应时不发起下一元素读取，在等待 L1 返回时也不推进数学微状态，所以这些路径的 L1、I2F、函数运算和 F2I 尚未构成跨元素重叠流水。对齐 RoPE 采用前述 beat-stream、ping-pong 输入槽和独立弹性算术流水，能够跨块重叠读取、计算和写回；非对齐 RoPE 保留逐元素兼容通路。
+该图对通用多遍 FP32 操作按 phase 重复读取。ACT、Softmax、Norm 和幂指数缩放路径在等待数学响应时不发起下一元素读取，在等待 L1 返回时也不推进数学微状态，所以这些路径的 L1、I2F、函数运算和 F2I 尚未构成跨元素重叠流水。对齐 RoPE、FP32_ADD、FP32_SUM 和 FP32_MAC 采用 beat-stream 输入槽和独立弹性算术流水，能够跨块重叠读取、计算和写回；它们由 Complex 顶层直接选择，不经过本节所列的通用逐元素状态序列。
 
 无 mask 时，各操作每个输出位置的主数据读取次数为：
 

@@ -41,7 +41,27 @@ module npu_complex_fp32_sum_stream (
   input  logic          l1_rsp_valid_i,
   output logic          l1_rsp_ready_o,
   input  logic [63:0]   l1_rsp_rdata_i,
-  input  logic [2:0]    l1_rsp_status_i
+  input  logic [2:0]    l1_rsp_status_i,
+
+  output logic          pair_add_req_valid_o,
+  input  logic          pair_add_req_ready_i,
+  output logic [31:0]   pair_add_req_lhs_o,
+  output logic [31:0]   pair_add_req_rhs_o,
+  output logic [4:0]    pair_add_req_tag_o,
+  input  logic          pair_add_rsp_valid_i,
+  output logic          pair_add_rsp_ready_o,
+  input  logic [31:0]   pair_add_rsp_result_i,
+  input  logic [4:0]    pair_add_rsp_tag_i,
+
+  output logic          accum_add_req_valid_o,
+  input  logic          accum_add_req_ready_i,
+  output logic [31:0]   accum_add_req_lhs_o,
+  output logic [31:0]   accum_add_req_rhs_o,
+  output logic [2:0]    accum_add_req_tag_o,
+  input  logic          accum_add_rsp_valid_i,
+  output logic          accum_add_rsp_ready_o,
+  input  logic [31:0]   accum_add_rsp_result_i,
+  input  logic [2:0]    accum_add_rsp_tag_i
 );
   import npu_engine_pkg::*;
 
@@ -141,16 +161,9 @@ module npu_complex_fp32_sum_stream (
   assign write_intent_o = l1_req_valid_o && l1_req_write_o;
   assign write_intent_addr_o = l1_req_addr_o;
 
-  logic pair_s_valid, pair_s_ready, pair_m_valid, pair_m_ready;
-  logic [31:0] pair_lhs, pair_rhs, pair_result;
-  logic [4:0] pair_s_tag, pair_m_tag;
-  wire pair_output_scan = pair_m_tag[4:3] == PAIR_SCAN;
-  wire pair_output_reduce = pair_m_tag[4:3] == PAIR_REDUCE;
-  wire pair_output_merge = pair_m_tag[4:3] == PAIR_MERGE;
-
-  logic accum_s_valid, accum_s_ready, accum_m_valid;
-  logic [31:0] accum_result;
-  logic [2:0] accum_tag;
+  wire pair_output_scan = pair_add_rsp_tag_i[4:3] == PAIR_SCAN;
+  wire pair_output_reduce = pair_add_rsp_tag_i[4:3] == PAIR_REDUCE;
+  wire pair_output_merge = pair_add_rsp_tag_i[4:3] == PAIR_MERGE;
 
   wire successful_read_response = l1_rsp_valid_i && tag_m_valid &&
       !tag_is_write && l1_rsp_status_i == 0 &&
@@ -161,59 +174,47 @@ module npu_complex_fp32_sum_stream (
   wire merge_pair_valid = state_q == ST_MERGE;
 
   always_comb begin
-    pair_s_valid = 1'b0;
-    pair_lhs = 32'd0;
-    pair_rhs = 32'd0;
-    pair_s_tag = 5'd0;
+    pair_add_req_valid_o = 1'b0;
+    pair_add_req_lhs_o = 32'd0;
+    pair_add_req_rhs_o = 32'd0;
+    pair_add_req_tag_o = 5'd0;
     if (scan_pair_valid) begin
-      pair_s_valid = 1'b1;
-      pair_lhs = l1_rsp_rdata_i[31:0];
-      pair_rhs = length_q[0] && response_beat_q + 1'b1 == beats_per_row_q
+      pair_add_req_valid_o = 1'b1;
+      pair_add_req_lhs_o = l1_rsp_rdata_i[31:0];
+      pair_add_req_rhs_o = length_q[0] && response_beat_q + 1'b1 == beats_per_row_q
           ? 32'd0 : l1_rsp_rdata_i[63:32];
-      pair_s_tag = {PAIR_SCAN, response_beat_q[2:0]};
+      pair_add_req_tag_o = {PAIR_SCAN, response_beat_q[2:0]};
     end else if (reduce_pair_valid) begin
-      pair_s_valid = 1'b1;
-      pair_lhs = work_q[{reduce_issue_q[1:0], 1'b0}];
-      pair_rhs = work_q[{reduce_issue_q[1:0], 1'b0} + 3'd1];
-      pair_s_tag = {PAIR_REDUCE, reduce_issue_q[2:0]};
+      pair_add_req_valid_o = 1'b1;
+      pair_add_req_lhs_o = work_q[{reduce_issue_q[1:0], 1'b0}];
+      pair_add_req_rhs_o = work_q[{reduce_issue_q[1:0], 1'b0} + 3'd1];
+      pair_add_req_tag_o = {PAIR_REDUCE, reduce_issue_q[2:0]};
     end else if (merge_pair_valid) begin
-      pair_s_valid = 1'b1;
-      pair_lhs = slice_sum_q;
-      pair_rhs = row_sum_q;
-      pair_s_tag = {PAIR_MERGE, 3'd0};
+      pair_add_req_valid_o = 1'b1;
+      pair_add_req_lhs_o = slice_sum_q;
+      pair_add_req_rhs_o = row_sum_q;
+      pair_add_req_tag_o = {PAIR_MERGE, 3'd0};
     end
   end
 
-  npu_fp32_add_pipeline #(.TAG_WIDTH(5)) u_pair_add (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
-    .s_valid_i(pair_s_valid), .s_ready_o(pair_s_ready),
-    .s_lhs_i(pair_lhs), .s_rhs_i(pair_rhs), .s_tag_i(pair_s_tag),
-    .m_valid_o(pair_m_valid), .m_ready_i(pair_m_ready),
-    .m_result_o(pair_result), .m_tag_o(pair_m_tag)
-  );
-
-  assign accum_s_valid = pair_m_valid && pair_output_scan &&
+  assign accum_add_req_valid_o = pair_add_rsp_valid_i && pair_output_scan &&
       state_q != ST_ERROR_DRAIN;
-  npu_fp32_add_pipeline #(.TAG_WIDTH(3)) u_accum_add (
-    .clk_i(clk_i), .reset_n(reset_n), .clear_i(task_start),
-    .s_valid_i(accum_s_valid), .s_ready_o(accum_s_ready),
-    .s_lhs_i(accum_q[pair_m_tag[2:0]]), .s_rhs_i(pair_result),
-    .s_tag_i(pair_m_tag[2:0]),
-    .m_valid_o(accum_m_valid), .m_ready_i(1'b1),
-    .m_result_o(accum_result), .m_tag_o(accum_tag)
-  );
-  assign pair_m_ready = state_q == ST_ERROR_DRAIN ||
-      !pair_output_scan || accum_s_ready;
+  assign accum_add_req_lhs_o = accum_q[pair_add_rsp_tag_i[2:0]];
+  assign accum_add_req_rhs_o = pair_add_rsp_result_i;
+  assign accum_add_req_tag_o = pair_add_rsp_tag_i[2:0];
+  assign pair_add_rsp_ready_o = state_q == ST_ERROR_DRAIN ||
+      !pair_output_scan || accum_add_req_ready_i;
+  assign accum_add_rsp_ready_o = 1'b1;
 
   assign l1_rsp_ready_o = tag_m_valid &&
       (tag_is_write || state_q == ST_ERROR_DRAIN ||
-       l1_rsp_status_i != 0 || pair_s_ready);
+       l1_rsp_status_i != 0 || pair_add_req_ready_i);
   assign tag_m_ready = l1_rsp_valid_i && l1_rsp_ready_o;
   wire response_fire = tag_m_ready;
-  wire pair_input_fire = pair_s_valid && pair_s_ready;
-  wire pair_output_fire = pair_m_valid && pair_m_ready;
-  wire accum_input_fire = accum_s_valid && accum_s_ready;
-  wire accum_output_fire = accum_m_valid;
+  wire pair_input_fire = pair_add_req_valid_o && pair_add_req_ready_i;
+  wire pair_output_fire = pair_add_rsp_valid_i && pair_add_rsp_ready_o;
+  wire accum_input_fire = accum_add_req_valid_o && accum_add_req_ready_i;
+  wire accum_output_fire = accum_add_rsp_valid_i;
   wire scan_drained = response_beat_q == beats_per_row_q &&
       accum_results_q == beats_per_row_q &&
       pair_inflight_q == 0 && accum_inflight_q == 0;
@@ -327,7 +328,7 @@ module npu_complex_fp32_sum_stream (
         end
 
         if (accum_output_fire) begin
-          accum_q[accum_tag] <= accum_result;
+          accum_q[accum_add_rsp_tag_i] <= accum_add_rsp_result_i;
           accum_results_q <= accum_results_q + 1'b1;
         end
 
@@ -358,20 +359,20 @@ module npu_complex_fp32_sum_stream (
           reduce_issue_q <= reduce_issue_q + 1'b1;
 
         if (pair_output_fire && pair_output_reduce) begin
-          work_q[pair_m_tag[2:0]] <= pair_result;
+          work_q[pair_add_rsp_tag_i[2:0]] <= pair_add_rsp_result_i;
           if (reduce_receive_q + 1'b1 ==
               {1'b0, reduce_count_q[3:1]}) begin
             reduce_issue_q <= 4'd0;
             reduce_receive_q <= 4'd0;
             if (reduce_count_q == 4'd2) begin
-              row_sum_q <= pair_result;
+              row_sum_q <= pair_add_rsp_result_i;
               if (slice_role_q == SLICE_SINGLE) begin
-                write_sum_q <= pair_result;
+                write_sum_q <= pair_add_rsp_result_i;
                 state_q <= ST_WRITE_REQ;
               end else if (slice_role_q == SLICE_REDUCE0_PARTIAL &&
                            !slice_active_q) begin
                 slice_active_q <= 1'b1;
-                slice_sum_q <= pair_result;
+                slice_sum_q <= pair_add_rsp_result_i;
                 slice_elements_q <= {4'd0, length_q};
                 state_q <= ST_DONE;
               end else begin
@@ -390,11 +391,11 @@ module npu_complex_fp32_sum_stream (
         if (pair_output_fire && pair_output_merge) begin
           if (slice_role_q == SLICE_REDUCE0_PARTIAL) begin
             slice_active_q <= 1'b1;
-            slice_sum_q <= pair_result;
+            slice_sum_q <= pair_add_rsp_result_i;
             slice_elements_q <= slice_elements_q + {4'd0, length_q};
             state_q <= ST_DONE;
           end else begin
-            write_sum_q <= pair_result;
+            write_sum_q <= pair_add_rsp_result_i;
             state_q <= ST_WRITE_REQ;
           end
         end

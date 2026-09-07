@@ -239,6 +239,15 @@ module tb_inline_scheduler_smoke;
           result[16:14] = 3'd0;
           result[13:0] = 14'd0;
         end
+        6'd40: begin
+          result[79:64] = 16'h0010;
+          result[63:48] = 16'h0040;
+          result[47:32] = 16'h0080;
+          result[31:27] = 5'd1;
+          result[26:19] = 8'd14;
+          result[18:1] = 18'd0;
+          result[0] = 1'b1;
+        end
         default: begin
         end
       endcase
@@ -414,7 +423,7 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 39; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 40; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff,
         (opcode_index >= 37) ? NPU_DTYPE_INT32 :
@@ -480,6 +489,20 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'h5c * 8 +: 32] != 32'd8 ||
         decode_desc[16'hac * 8 +: 8] != 8'd0)
       $fatal(1, "raw FP32_SUM instruction expansion is incorrect");
+
+    decode_cmd = make_command(
+      6'd40, 10'h027, NPU_DTYPE_INT32, payload_for_opcode(6'd40)
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_FP32_MAC_I ||
+        decode_desc[448 +: 32] != 32'h0000_108a ||
+        decode_desc[16'h4c * 8 +: 32] != 32'd18 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd64 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd64 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd64 ||
+        decode_desc[16'hac * 8 +: 8] != 8'd1)
+      $fatal(1, "FP32_MAC instruction expansion is incorrect");
 
     vector_payload = {
       16'h0010, 16'h0020, 16'h0000, 16'h0030,
@@ -679,13 +702,13 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd40, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd41, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );
     #1;
     if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd40) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd40) != 8'hff) begin
-      $fatal(1, "opcode 40 did not produce invalid decode values");
+        npu_cmd_engine_from_opcode(6'd41) != 4'hf ||
+        npu_cmd_expanded_opcode(6'd41) != 8'hff) begin
+      $fatal(1, "opcode 41 did not produce invalid decode values");
     end
 
     begin

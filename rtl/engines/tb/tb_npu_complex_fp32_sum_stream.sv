@@ -20,6 +20,12 @@ module tb_npu_complex_fp32_sum_stream;
   logic rsp_valid, rsp_ready;
   logic [63:0] rsp_rdata;
   logic [2:0] rsp_status;
+  logic pair_req_valid, pair_req_ready, pair_rsp_valid, pair_rsp_ready;
+  logic [31:0] pair_req_lhs, pair_req_rhs, pair_rsp_result;
+  logic [4:0] pair_req_tag, pair_rsp_tag;
+  logic accum_req_valid, accum_req_ready, accum_rsp_valid, accum_rsp_ready;
+  logic [31:0] accum_req_lhs, accum_req_rhs, accum_rsp_result;
+  logic [2:0] accum_req_tag, accum_rsp_tag;
   integer cycle_count, read_count, read_streak, max_read_streak;
 
   npu_complex_fp32_sum_stream dut (
@@ -38,7 +44,36 @@ module tb_npu_complex_fp32_sum_stream;
     .l1_req_write_o(req_write), .l1_req_addr_o(req_addr),
     .l1_req_wdata_o(req_wdata), .l1_req_wstrb_o(req_wstrb),
     .l1_rsp_valid_i(rsp_valid), .l1_rsp_ready_o(rsp_ready),
-    .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status)
+    .l1_rsp_rdata_i(rsp_rdata), .l1_rsp_status_i(rsp_status),
+    .pair_add_req_valid_o(pair_req_valid),
+    .pair_add_req_ready_i(pair_req_ready),
+    .pair_add_req_lhs_o(pair_req_lhs), .pair_add_req_rhs_o(pair_req_rhs),
+    .pair_add_req_tag_o(pair_req_tag), .pair_add_rsp_valid_i(pair_rsp_valid),
+    .pair_add_rsp_ready_o(pair_rsp_ready),
+    .pair_add_rsp_result_i(pair_rsp_result), .pair_add_rsp_tag_i(pair_rsp_tag),
+    .accum_add_req_valid_o(accum_req_valid),
+    .accum_add_req_ready_i(accum_req_ready),
+    .accum_add_req_lhs_o(accum_req_lhs), .accum_add_req_rhs_o(accum_req_rhs),
+    .accum_add_req_tag_o(accum_req_tag),
+    .accum_add_rsp_valid_i(accum_rsp_valid),
+    .accum_add_rsp_ready_o(accum_rsp_ready),
+    .accum_add_rsp_result_i(accum_rsp_result),
+    .accum_add_rsp_tag_i(accum_rsp_tag)
+  );
+
+  npu_fp32_add_pipeline #(.TAG_WIDTH(5)) pair_add (
+    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
+    .s_valid_i(pair_req_valid), .s_ready_o(pair_req_ready),
+    .s_lhs_i(pair_req_lhs), .s_rhs_i(pair_req_rhs), .s_tag_i(pair_req_tag),
+    .m_valid_o(pair_rsp_valid), .m_ready_i(pair_rsp_ready),
+    .m_result_o(pair_rsp_result), .m_tag_o(pair_rsp_tag)
+  );
+  npu_fp32_add_pipeline #(.TAG_WIDTH(3)) accum_add (
+    .clk_i(clk), .reset_n(reset_n), .clear_i(task_valid && task_ready),
+    .s_valid_i(accum_req_valid), .s_ready_o(accum_req_ready),
+    .s_lhs_i(accum_req_lhs), .s_rhs_i(accum_req_rhs), .s_tag_i(accum_req_tag),
+    .m_valid_o(accum_rsp_valid), .m_ready_i(accum_rsp_ready),
+    .m_result_o(accum_rsp_result), .m_tag_o(accum_rsp_tag)
   );
 
   npu_pipelined_memory_model #(

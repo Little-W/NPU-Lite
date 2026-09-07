@@ -200,7 +200,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_MUL_RESCALE = 36,
     NPU_DRV_OPCODE_COMPLEX_REQUANTIZE = 37,
     NPU_DRV_OPCODE_COMPLEX_FP32_ADD = 38,
-    NPU_DRV_OPCODE_COMPLEX_FP32_SUM = 39
+    NPU_DRV_OPCODE_COMPLEX_FP32_SUM = 39,
+    NPU_DRV_OPCODE_COMPLEX_FP32_MAC = 40
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -486,6 +487,14 @@ int npu_drv_complex_fp32_add_payload_encode(
     uint16_t destination_ref,
     uint8_t rows,
     uint16_t length,
+    npu_drv_payload80_t *payload);
+int npu_drv_complex_fp32_mac_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t source0_is_int32,
     npu_drv_payload80_t *payload);
 int npu_drv_complex_fp32_sum_payload_encode(
     uint16_t source_ref,

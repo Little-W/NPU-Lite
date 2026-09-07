@@ -436,9 +436,8 @@ math-reference-test:
 		--Mdir $(GEN_DIR)/math_reference \
 		-o Vtb_npu_math_reference \
 		engines/npu_engine_pkg.sv \
-		common/npu_sync_sdp_ram.sv \
-		common/npu_sync_fifo.sv \
-		engines/complex/npu_fp32_alu_seq.sv \
+		engines/complex/npu_fp32_add_pipeline.sv \
+		engines/complex/npu_fp32_mul_pipeline.sv \
 		engines/complex/npu_complex_math_seq.sv \
 		tb/tb_npu_math_reference.sv
 	mkdir -p $(BUILD_DIR)/math_reference
@@ -473,7 +472,6 @@ engine-test:
 		npu_rtl_pkg.sv \
 		engines/npu_engine_pkg.sv \
 		memory/npu_l1buf.sv \
-		engines/complex/npu_fp32_alu_seq.sv \
 		engines/complex/npu_complex_math_seq.sv \
 		common/npu_sync_sdp_ram.sv \
 		common/npu_sync_fifo.sv \
@@ -498,7 +496,9 @@ engine-test:
 		engines/vector/npu_vector_controller.sv \
 		engines/complex/npu_complex_datapath.sv \
 		engines/complex/npu_fp32_add_pipeline.sv \
+		engines/complex/npu_fp32_mul_pipeline.sv \
 		engines/complex/npu_complex_fp32_add_stream.sv \
+		engines/complex/npu_complex_fp32_mac_stream.sv \
 		engines/complex/npu_complex_fp32_sum_stream.sv \
 		engines/complex/npu_complex_rope_pipeline.sv \
 		engines/complex/npu_complex_rope_stream.sv \

@@ -371,6 +371,40 @@ module tb_npu_complex_engine;
             32'h7fc0_0000)
       $fatal(1, "complex FP32_ADD result mismatch");
 
+    // Matrix INT32 accumulators are converted, scaled and accumulated without
+    // a CPU floating-point loop.
+    l1_put32('hb00, 32'hffff_fffe);
+    l1_put32('hb04, 32'd4);
+    l1_put32('hb08, 32'd7);
+    l1_put32('hb40, 32'h3f00_0000);
+    l1_put32('hb44, 32'h3f00_0000);
+    l1_put32('hb48, 32'h3f00_0000);
+    l1_put32('hb80, 32'h3f80_0000);
+    l1_put32('hb84, 32'h3f80_0000);
+    l1_put32('hb88, 32'h3f80_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_MAC, 32'd18,
+      64'hb00, 64'hb40, 64'd0, 64'hb80, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_108a);
+    put32('h50, 32'd16);
+    put32('h54, 32'd16);
+    put32('h5c, 32'd16);
+    put8('hac, 8'd1);
+    #1;
+    if (!dut.mac_desc_valid)
+      $fatal(1, "valid FP32_MAC descriptor was rejected");
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        {l1.mem['hb83], l1.mem['hb82], l1.mem['hb81], l1.mem['hb80]} !=
+            32'h0000_0000 ||
+        {l1.mem['hb87], l1.mem['hb86], l1.mem['hb85], l1.mem['hb84]} !=
+            32'h4040_0000 ||
+        {l1.mem['hb8b], l1.mem['hb8a], l1.mem['hb89], l1.mem['hb88]} !=
+            32'h4090_0000)
+      $fatal(1, "complex FP32_MAC result mismatch");
+
     // Raw FP32 reduction takes one packed two-element beat per scan cycle.
     for (round_index = 0; round_index < 16;
          round_index = round_index + 1)

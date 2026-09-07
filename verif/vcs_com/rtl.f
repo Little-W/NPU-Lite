@@ -22,7 +22,9 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_math_seq.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_datapath.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_fp32_add_pipeline.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_fp32_mul_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp32_add_stream.sv
+/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_fp32_mac_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_pipeline.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_rope_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_complex_controller.sv
@@ -33,7 +35,6 @@
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_system_to_l1_stream.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_controller.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/dma/npu_dma_engine.sv
-/home/etc/FPGA/Transformer_NPU/rtl/engines/complex/npu_fp32_alu_seq.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_base_mul4.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_matrix_outer_pe.sv
 /home/etc/FPGA/Transformer_NPU/rtl/engines/matrix/npu_reconfigurable_matrix_vector_array.sv

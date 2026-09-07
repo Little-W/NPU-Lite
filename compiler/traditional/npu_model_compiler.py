@@ -6994,6 +6994,8 @@ def expand_inline_complex_task(
         "ADD_RESCALE",
         "MUL_RESCALE",
         "REQUANTIZE",
+        "FP32_ADD",
+        "FP32_MAC",
         "SOFTMAX",
         "NORM",
     ):
@@ -7223,6 +7225,14 @@ def expand_inline_complex_task(
                     common["src1"],
                     tensors,
                     element_offset=source1_offset,
+                    alignment=16,
+                    location=f"task {task.name}.src1",
+                )
+            elif task.opcode in ("FP32_ADD", "FP32_MAC") and "src1" in common:
+                chunk_common["src1"] = _offset_inline_reference(
+                    common["src1"],
+                    tensors,
+                    element_offset=source_offset,
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )

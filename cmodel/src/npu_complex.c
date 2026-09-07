@@ -849,6 +849,9 @@ static int npu_complex_opcode_matches(uint8_t opcode,
     if (opcode == NPU_COMPLEX_FP32_SUM) {
         return function == NPU_FUNC_FP32_SUM;
     }
+    if (opcode == NPU_COMPLEX_FP32_MAC) {
+        return function == NPU_FUNC_FP32_MAC;
+    }
     return 0;
 }
 
@@ -887,6 +890,7 @@ static npu_status_t npu_complex_fp32_add_validate(
         desc->scratch_request_elems != 0u ||
         desc->approx_mode != 0u || desc->stats_mode != 0u ||
         desc->beta_enable != 0u || desc->strict_numeric != 0u ||
+        desc->fp32_src0_i32 != 0u ||
         desc->quantized_add != 0u || desc->quantized_mul != 0u ||
         desc->quantized_requant != 0u ||
         desc->quantized_activation != 0u ||
@@ -940,6 +944,7 @@ static npu_status_t npu_complex_fp32_sum_validate(
         desc->scratch_request_elems != 0u ||
         desc->approx_mode != 0u || desc->stats_mode != 0u ||
         desc->beta_enable != 0u || desc->strict_numeric != 0u ||
+        desc->fp32_src0_i32 != 0u ||
         desc->quantized_add != 0u || desc->quantized_mul != 0u ||
         desc->quantized_requant != 0u ||
         desc->quantized_activation != 0u ||
@@ -959,6 +964,19 @@ static npu_status_t npu_complex_fp32_sum_validate(
         return NPU_STATUS_BAD_DESC;
     }
     return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_fp32_mac_validate(
+    const npu_complex_desc_t *desc)
+{
+    npu_complex_desc_t fp32_desc;
+
+    if (desc->fp32_src0_i32 > 1u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    fp32_desc = *desc;
+    fp32_desc.fp32_src0_i32 = 0u;
+    return npu_complex_fp32_add_validate(&fp32_desc);
 }
 
 static npu_status_t npu_complex_rope_validate(
@@ -988,6 +1006,7 @@ static npu_status_t npu_complex_rope_validate(
         desc->scratch_request_elems != 0u ||
         desc->approx_mode != 0u || desc->stats_mode != 0u ||
         desc->beta_enable != 0u || desc->strict_numeric > 1u ||
+        desc->fp32_src0_i32 != 0u ||
         desc->quantized_add != 0u || desc->quantized_mul != 0u ||
         desc->quantized_requant != 0u ||
         desc->quantized_activation != 0u ||
@@ -1037,6 +1056,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_FP32_SUM) {
         return npu_complex_fp32_sum_validate(desc);
+    }
+    if (desc->function == NPU_FUNC_FP32_MAC) {
+        return npu_complex_fp32_mac_validate(desc);
+    }
+    if (desc->fp32_src0_i32 != 0u) {
+        return NPU_STATUS_BAD_DESC;
     }
     if (desc->round_mode > NPU_ROUND_TO_NEG_INF ||
         desc->overflow_mode > NPU_OVERFLOW_WRAP ||
@@ -2885,7 +2910,8 @@ static npu_status_t npu_complex_preflight(
                 if (status != NPU_STATUS_SUCCESS) {
                     return status;
                 }
-            } else if (desc->function == NPU_FUNC_FP32_ADD) {
+            } else if (desc->function == NPU_FUNC_FP32_ADD ||
+                       desc->function == NPU_FUNC_FP32_MAC) {
                 status = npu_tensor_read(model, &desc->src1, 0u,
                                          row, element, &value);
                 if (status != NPU_STATUS_SUCCESS) {
@@ -3098,6 +3124,62 @@ static uint32_t npu_complex_fp32_add_bits(uint32_t lhs_bits,
     return result.bits;
 }
 
+static uint32_t npu_complex_i32_to_fp32_bits(int32_t value)
+{
+    npu_complex_float_bits_t result;
+    volatile float rounded = (float)value;
+
+    result.value = rounded;
+    return result.bits;
+}
+
+static uint32_t npu_complex_fp32_mul_bits(uint32_t lhs_bits,
+                                          uint32_t rhs_bits)
+{
+    npu_complex_float_bits_t lhs;
+    npu_complex_float_bits_t rhs;
+    npu_complex_float_bits_t result;
+    volatile float rounded;
+    int lhs_nan;
+    int rhs_nan;
+    int lhs_inf;
+    int rhs_inf;
+
+    lhs_nan = (lhs_bits & UINT32_C(0x7f800000)) ==
+                  UINT32_C(0x7f800000) &&
+              (lhs_bits & UINT32_C(0x007fffff)) != 0u;
+    rhs_nan = (rhs_bits & UINT32_C(0x7f800000)) ==
+                  UINT32_C(0x7f800000) &&
+              (rhs_bits & UINT32_C(0x007fffff)) != 0u;
+    lhs_inf = (lhs_bits & UINT32_C(0x7fffffff)) ==
+              UINT32_C(0x7f800000);
+    rhs_inf = (rhs_bits & UINT32_C(0x7fffffff)) ==
+              UINT32_C(0x7f800000);
+    if (lhs_nan || rhs_nan ||
+        (lhs_inf && (rhs_bits & UINT32_C(0x7fffffff)) == 0u) ||
+        (rhs_inf && (lhs_bits & UINT32_C(0x7fffffff)) == 0u)) {
+        return UINT32_C(0x7fc00000);
+    }
+    if (lhs_inf || rhs_inf) {
+        return ((lhs_bits ^ rhs_bits) & UINT32_C(0x80000000)) |
+               UINT32_C(0x7f800000);
+    }
+    if ((lhs_bits & UINT32_C(0x7fffffff)) == 0u ||
+        (rhs_bits & UINT32_C(0x7fffffff)) == 0u) {
+        return (lhs_bits ^ rhs_bits) & UINT32_C(0x80000000);
+    }
+    lhs.bits = lhs_bits;
+    rhs.bits = rhs_bits;
+    rounded = lhs.value * rhs.value;
+    result.value = rounded;
+    if ((result.bits & UINT32_C(0x7f800000)) ==
+            UINT32_C(0x7f800000) &&
+        (result.bits & UINT32_C(0x007fffff)) != 0u) {
+        return UINT32_C(0x7fc00000);
+    }
+    return result.bits;
+}
+
 static npu_status_t npu_complex_fp32_add(
     npu_model_t *model,
     const npu_complex_desc_t *desc,
@@ -3126,6 +3208,57 @@ static npu_status_t npu_complex_fp32_add(
                 (uint32_t)lhs, (uint32_t)rhs);
             status = npu_tensor_write(model, &desc->dst, 0u,
                                       row, element, (int32_t)result);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_complex_fp32_mac(
+    npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t row;
+    uint32_t element;
+    int32_t src0;
+    int32_t src1;
+    int32_t accumulator;
+    uint32_t lhs_bits;
+    uint32_t product_bits;
+    uint32_t result_bits;
+    npu_status_t status;
+
+    for (row = 0u; row < desc->rows; row++) {
+        for (element = 0u; element < desc->length; element++) {
+            status = npu_tensor_read(model, &desc->src0, 0u,
+                                     row, element, &src0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_tensor_read(model, &desc->src1, 0u,
+                                     row, element, &src1);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            status = npu_tensor_read(model, &desc->dst, 0u,
+                                     row, element, &accumulator);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            lhs_bits = desc->fp32_src0_i32 != 0u
+                ? npu_complex_i32_to_fp32_bits(src0)
+                : (uint32_t)src0;
+            product_bits = npu_complex_fp32_mul_bits(
+                lhs_bits, (uint32_t)src1);
+            result_bits = npu_complex_fp32_add_bits(
+                product_bits, (uint32_t)accumulator);
+            status = npu_tensor_write(model, &desc->dst, 0u,
+                                      row, element,
+                                      (int32_t)result_bits);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -3319,6 +3452,9 @@ npu_status_t npu_complex_execute(npu_model_t *model,
     }
     if (desc->function == NPU_FUNC_FP32_ADD) {
         return npu_complex_fp32_add(model, desc, progress);
+    }
+    if (desc->function == NPU_FUNC_FP32_MAC) {
+        return npu_complex_fp32_mac(model, desc, progress);
     }
     if (desc->function == NPU_FUNC_FP32_SUM) {
         status = npu_complex_fp32_sum(model, opcode, desc, progress);

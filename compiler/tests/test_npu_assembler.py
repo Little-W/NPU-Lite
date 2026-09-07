@@ -74,14 +74,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 39, 1, 0, 0, "none", "none", "none"
+                    0, 1, 40, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..39"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..40"):
             npu_assembler.encode_command128(
-                0, 1, 40, 1, 0, 0, "none", "none", "none"
+                0, 1, 41, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -768,6 +768,49 @@ class AssemblerTests(unittest.TestCase):
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "sliced Complex.*rows=1"
         ):
+            npu_assembler.compile_document(document)
+
+    def test_fp32_mac_encodes_int32_source_mode(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "matrix_acc": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "scale": {"addr": 0x2400, "space": "l1", "dtype": "int32"},
+                "acc": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "fp32_mac",
+                    "engine": "complex",
+                    "opcode": "FP32_MAC",
+                    "fields": {
+                        "common": {
+                            "src0": "matrix_acc",
+                            "src1": "scale",
+                            "dst": "acc",
+                        },
+                        "complex": {
+                            "rows": 3,
+                            "length": 255,
+                            "src0_i32": True,
+                        },
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x8B)
+        self.assertEqual((high >> 58) & 0x3F, 40)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0x240)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
+        self.assertEqual(operation.payload & 0x7FFFF, 1)
+
+        document["operations"][0]["fields"]["complex"]["src0_i32"] = "yes"
+        with self.assertRaisesRegex(npu_assembler.CompileError, "true or false"):
             npu_assembler.compile_document(document)
 
     def test_norm_layout_and_size_limits_are_checked(self) -> None:

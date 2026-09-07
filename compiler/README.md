@@ -126,7 +126,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～37 |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～40 |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -147,7 +147,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～39；40～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～40；41～63 尚未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -192,6 +192,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 37 | VREQUANTIZE | P0 |
 | 38 | VFP32_ADD | P0，INT32 容器承载 raw binary32 位型 |
 | 39 | VFP32_SUM | P0，支持编译期静态分片归约 |
+| 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
 
 P1 功能位关闭时，DMA_GATHER_ND 和 VRECIP 可以被编码和提交，但设备
 返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、
@@ -516,6 +517,8 @@ CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重�
 有限 Task Table 下，准入器依次优先保持有状态 Complex 分片连续、接入已就绪的跨引擎计算消费者、提交下一块权重预取，最后才提交仍需等待计算结果的输出 DMA。该顺序防止输出写回命令占住小窗口并阻挡已就绪的预取。两个 64×64 INT8 投影在 `task_entries=2` 时由 27,544 周期降为 25,978 周期，DMA/计算实际重叠由 0 增至 1,567 周期；任务依赖、命令内容和输出数值不变。
 
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
+
+`FP32_MAC` 计算 `dst[i] = FP32_ADD(FP32_MUL(src0[i], src1[i]), dst[i])`。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。该指令采用乘法、加法各一次最近偶数舍入，不等同于单次舍入的 fused FMA。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进三路地址。
 
 Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器对 `Requantize` 以及布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒 INT32→INT8/INT16 重量化和后续 Complex 指令；静态量化参数随 Matrix 操作数预取，同一 panel 的指令连续准入，后一 Matrix tile 可与前一 Complex tile 同时运行。Runtime panel 记录保存最终输出 dtype，在保持 1,024-byte 物理 tile 步长的同时将窄位宽结果恢复为普通行主序输出；旧记录的保留值 0 继续解释为 INT32。归约、RoPE、转置以及作为下一次 Matrix A 输入的结果仍需明确的 panel-to-linear/Direct-A 转换，编译器不会错误解释这些布局。32×16×32 INT8 `Direct MatMul→Requantize→SiLU` 回归与普通路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期。
 

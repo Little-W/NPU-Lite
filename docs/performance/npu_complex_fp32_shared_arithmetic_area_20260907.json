@@ -1,0 +1,115 @@
+{
+  "experiment": "complex_fp32_shared_arithmetic",
+  "date": "2026-09-07",
+  "tool": "Vivado 2024.2.1",
+  "part": "xc7a200tfbg484-3",
+  "stage": "post_synth",
+  "target_period_ns": 10.0,
+  "clock_uncertainty_ns": 0.2,
+  "io_delay_ns": 1.0,
+  "flatten_hierarchy": "rebuilt",
+  "baseline": {
+    "build": ".work/vivado_fp32_mac_lzc_final2_20260907",
+    "full": {
+      "total_lut": 114973,
+      "ff": 75976,
+      "ramb36": 264,
+      "ramb18": 4,
+      "dsp": 33,
+      "wns_ns": -3.883,
+      "tns_ns": -5484.619,
+      "setup_failing_endpoints": 3075
+    },
+    "complex": {
+      "total_lut": 20443,
+      "ff": 13827,
+      "dsp": 21
+    },
+    "report_sha256": {
+      "summary_post_synth.txt": "8be12621cd439e38915e09c12f10048433992b995304a7341217c343ec8d48f1",
+      "utilization_hierarchical_post_synth.rpt": "d7df644232e4659e4ab39e2c93558e9bed49c64b6cdbf44a110ba7687c59c275"
+    }
+  },
+  "candidate": {
+    "build": ".work/vivado_fp32_shared_idle_clear_final2_20260907",
+    "topology": {
+      "fp32_add_lanes": 2,
+      "fp32_mul_lanes": 2,
+      "users": [
+        "FP32_ADD",
+        "FP32_SUM",
+        "FP32_MAC",
+        "microcoded composite functions"
+      ],
+      "add_pipeline_stages": 5,
+      "mul_pipeline_stages": 8
+    },
+    "full": {
+      "total_lut": 111264,
+      "logic_lut": 110044,
+      "lutram": 892,
+      "srl": 328,
+      "ff": 74597,
+      "ramb36": 264,
+      "ramb18": 4,
+      "dsp": 31,
+      "wns_ns": -3.395,
+      "tns_ns": -2294.180,
+      "setup_failing_endpoints": 3004,
+      "worst_setup_logic_levels": 30,
+      "worst_setup_datapath_delay_ns": 12.911,
+      "worst_setup_domain": "Matrix/Vector"
+    },
+    "complex": {
+      "total_lut": 16983,
+      "logic_lut": 16671,
+      "lutram": 312,
+      "ff": 12459,
+      "dsp": 19
+    },
+    "source_sha256": {
+      "npu_complex_engine.sv": "16416eaa36b4c90769387d4d6c892f2dfc2739e0883d0557d4409c4aac9ec52c",
+      "npu_fp32_add_pipeline.sv": "914d904e31c9afb2a5680fa57fafbbab6a7825a74c627c7c675c68bc90a45f56",
+      "npu_fp32_mul_pipeline.sv": "e5c8c7394eb2253118523c479a1f751d24d91e04be176e2802752906c4c9d31e"
+    },
+    "report_sha256": {
+      "summary_post_synth.txt": "ac2b6d60f107f05295299d04a60812bd6679b7baae94d68bb6ed1b04e4aeadd7",
+      "utilization_hierarchical_post_synth.rpt": "a3e1dd8d0a4c810ed288c69ab0780cb729b3125393f89e04ecdb274d55821978"
+    }
+  },
+  "delta_candidate_minus_baseline": {
+    "full_total_lut": -3709,
+    "full_total_lut_percent": -3.226,
+    "full_ff": -1379,
+    "full_ff_percent": -1.815,
+    "full_dsp": -2,
+    "complex_total_lut": -3460,
+    "complex_total_lut_percent": -16.925,
+    "complex_ff": -1368,
+    "complex_ff_percent": -9.894,
+    "complex_dsp": -2,
+    "wns_ns": 0.488,
+    "tns_ns": 3190.439,
+    "setup_failing_endpoints": -71
+  },
+  "fp32_multiplier_ooc": {
+    "build": ".work/fp32_mul_scale_ooc_20260907",
+    "total_lut": 948,
+    "ff": 604,
+    "dsp": 2,
+    "wns_ns": 3.330,
+    "tns_ns": 0.0,
+    "report_sha256": {
+      "timing.rpt": "79f973afc39d128ee8a90fefaa8d276c2568a0c6930defcbe973650de19fcc24",
+      "utilization.rpt": "cf0c313c92d99579177a467b840bf8b4217bfdf364d1697ff93a4626b0e37bbd"
+    }
+  },
+  "validation": {
+    "complex_end_to_end": "pass",
+    "math_reference_checks": 87,
+    "fp32_multiplier_random_checks": 20000,
+    "full_rtl_lint": "pass",
+    "timing_acceptance_100mhz": "fail",
+    "timing_note": "Shared FP arithmetic endpoints are absent from the worst 200 setup paths; the full-core worst path is in Matrix/Vector."
+  }
+}
