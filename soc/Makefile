@@ -44,6 +44,7 @@ SOC_LLM_TB := soc/sim/verilator/tb_npu_rv64_soc_llm.sv
 SOC_LLM_CPP := soc/sim/verilator/tb_npu_rv64_soc_llm.cpp
 SOC_LLM_APP := soc/sw/apps/qwen3_checkpoint
 SOC_CHAT_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_obj
+SOC_CHAT_PROFILE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_profile_obj
 SOC_CHAT_TB := soc/sim/verilator/tb_npu_rv64_soc_chat.sv
 SOC_CHAT_CPP := soc/sim/verilator/tb_npu_rv64_soc_chat.cpp
 SOC_CHAT_APP := soc/sw/apps/qwen3_chat
@@ -64,6 +65,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	lint lint-alkaid lint-integration lint-write-adapter sim-write-adapter \
 	sim-pdram npu-header-check smoke-software lint-smoke sim-smoke \
 	llm-software lint-llm sim-llm-package chat-software lint-chat \
+	chat-profile-software lint-chat-profile sim-chat-profile-build \
+	sim-chat-profile \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp
 
@@ -175,9 +178,21 @@ sim-llm-package: llm-software
 chat-software:
 	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_CHAT_APP) all
 
+chat-profile-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_CHAT_APP) \
+		BUILD_DIR=$(PROJECT_ROOT)/$(SOC_CHAT_APP)/build_profile \
+		EXTRA_CFLAGS="-DQWEN_CHAT_PROFILE_LAYERS \
+		-DQWEN_CHAT_PROFILE_ONLY -DQWEN_CHAT_PROFILE_LAYER_LIMIT=1" all
+
 lint-chat: chat-software
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
 		-DNPU_SOC_DDR_DPI --top-module tb_npu_rv64_soc_chat \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
+
+lint-chat-profile: chat-profile-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN_PROFILE \
+		--top-module tb_npu_rv64_soc_chat \
 		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
 
 sim-chat-build: chat-software
@@ -197,6 +212,25 @@ sim-chat-build: chat-software
 sim-chat: sim-chat-build
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_CHAT_OBJ)/Vtb_npu_rv64_soc_chat
+
+sim-chat-profile-build: chat-profile-software
+	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
+	@mkdir -p $(SOC_CHAT_PROFILE_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN_PROFILE \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_CHAT_PROFILE_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-chat-profile: sim-chat-profile-build
+	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
+		$(SOC_CHAT_PROFILE_OBJ)/Vtb_npu_rv64_soc_chat
 
 sim-chat-vcs-build: chat-software
 	@test -f "$(NPU_SOC_QWEN_PACKAGE)"

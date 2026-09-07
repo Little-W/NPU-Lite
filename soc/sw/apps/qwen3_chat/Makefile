@@ -1,5 +1,5 @@
 PROJECT_ROOT := $(abspath ../../../..)
-BUILD_DIR := $(CURDIR)/build
+BUILD_DIR ?= $(CURDIR)/build
 TOOLCHAIN_ROOT ?= /media/proj_tmp/alkaid_simulator/deps/software-level/bin/gcc_open
 CROSS_COMPILE ?= $(TOOLCHAIN_ROOT)/bin/riscv64-unknown-elf-
 CC := $(CROSS_COMPILE)gcc

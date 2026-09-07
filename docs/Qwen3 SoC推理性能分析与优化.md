@@ -2,13 +2,13 @@
 
 ## 1. 分析对象
 
-本记录分析 2026-09-07 在远端运行的 RV64 裸机 Qwen3-0.6B RTL 仿真。模型包为 822,304,448 byte 的 K=32 分组 INT4/INT8 混合精度包；Attention Q/K/V/O 和 LM Head 使用 INT4，MLP gate/up/down 使用 INT8。NPU 工作频率目标为 100 MHz，外部 AXI 主口数据宽度为 64 bit。远端 Verilator 进程使用两个 Host 核，进度样本如下：
+本记录分析 2026-09-07 在远端运行的 RV64 裸机 Qwen3-0.6B RTL 仿真。模型包为 822,304,448 byte 的 K=32 分组 INT4/INT8 混合精度包；Attention Q/K/V/O 和 LM Head 使用 INT4，MLP gate/up/down 使用 INT8。NPU 工作频率目标为 100 MHz，外部 AXI 主口数据宽度为 64 bit。远端 Verilator 进程使用两个 Host 核。重启后的最新进度样本如下：
 
 ```text
-VERILATOR_SOC_QWEN_CHAT_PROGRESS sim_cycles=528000000 host_wall_seconds=17259.646 accepted=7380 dma_done=136 matrix_done=3584 complex_done=104 pc=0x8000c2c0
+VERILATOR_SOC_QWEN_CHAT_PROGRESS sim_cycles=737000000 host_wall_seconds=24153.645 accepted=10347 dma_done=193 matrix_done=5056 complex_done=104 pc=0x80009e9c
 ```
 
-该行对应的平均 RTL 仿真速度为 30,591.6 cycle/s。`pc=0x8000c2c0` 位于 RV64 libgcc 的 `__mulsf3`，表示无 FPU CPU 正在执行软件 FP32 乘法，不是 NPU 或 Verilator 死锁。
+该行对应的平均 RTL 仿真速度为 30,512 cycle/s。相邻采样中的 PC 多次落在 RV64 libgcc 的 `__mulsf3` 等软浮点例程，表示无 FPU CPU 正在执行软件 FP32 运算，不是 NPU 或 Verilator 死锁。
 
 ## 2. 为什么还没有首 token
 
@@ -19,11 +19,24 @@ VERILATOR_SOC_QWEN_CHAT_PROGRESS sim_cycles=528000000 host_wall_seconds=17259.64
 1. 宽度 1024 的单行 RMSNorm 模板含 12 条命令，其中 4 个 DMA、8 个 Complex 任务。13 个 prompt token 因而产生 156 条命令、52 个 DMA 和 104 个 Complex 完成；远端在约 20M cycle 到达该点。
 2. 16 行、K=32、N=2048 的 Matrix 模板含 258 条命令、3 个 DMA 和 128 个 Matrix tile。
 3. 从 20M cycle 到当前样本，计数增量为 7,224 条命令、84 个 DMA 和 3,584 个 Matrix 完成，分别严格等于 `28×258`、`28×3` 和 `28×128`。
-4. Q 投影的 K=1024 按 32 分组，共需 32 个 K group。当前只完成第 0 层 Q 投影的 28/32，尚未执行本层 K、V、O、Attention、MLP，更没有进入最终 LM Head。
+4. Q 投影的 K=1024 按 32 分组，共需 32 个 K group；每组产生 128 个 Matrix 完成。K 投影每组产生 64 个 Matrix 完成。最新样本的计数严格满足 `156 + 32×258 + 15×129 = 10,347` 条命令、`52 + 32×3 + 15×3 = 193` 个 DMA，以及 `32×128 + 15×64 = 5,056` 个 Matrix 完成。因此当前刚完成第 0 层 Q 投影和 K 投影的 15/32，尚未执行 V、O、Attention、MLP，更没有进入后续层或最终 LM Head。
 
-按 20M～514M cycle 内完成 28 个 K group 计算，当前平均每组约 17.64M cycle。余下四组仍需约 70.6M target cycle。这个局部进度不能外推为“即将产生 token”，因为 Q 投影只是第 0 层七个线性投影中的第一个。
+Q 投影期间平均每组约 17.6M cycle。1M cycle 粒度的日志显示，一组的 128 个 Matrix 完成事件集中在同一个采样间隔内，之后连续约 16～17 个采样间隔没有新的 NPU 完成事件。因此旧路径每个 Q 分组至少约 94% 的周期位于 CPU 侧软浮点与搬运，Matrix 执行占比不超过约 6%。K 投影的输出减半后约每 9M cycle 完成一组，结论一致。这个局部进度不能外推为“即将产生 token”，因为当前仍在第 0 层七个线性投影中的第二个。
 
-## 3. 当前软件浮点路径的成本
+## 3. CPU 参考后端逐层实测
+
+本机使用 `-O3 -march=native`、OpenMP 12 线程和同一混合精度包运行 13-token Prefill，随后在同一会话执行一次 `M=1` Decode。进程平均使用 957% CPU，峰值 RSS 1.105 GB。该结果用于判断算子构成和冷/热权重差异；它是 x86 Host 墙钟时间，不能替代 RV64 100 MHz 周期。
+
+| 阶段 | 13-token Prefill，28 层 | 占层时间 | M=1 Decode，28 层 | 占层时间 |
+| --- | ---: | ---: | ---: | ---: |
+| Attention（含 Q/K/V/O） | 4,791.104 ms | 47.74% | 82.988 ms | 57.62% |
+| MLP（含 gate/up/down） | 5,242.197 ms | 52.23% | 60.767 ms | 42.19% |
+| 两次 Norm、两次残差 | 2.552 ms | 0.03% | 0.204 ms | 0.14% |
+| 28 层合计 | 10,035.922 ms | 100% | 144.025 ms | 100% |
+
+Prefill 首次接触每层权重时还会建立 CPU 点积布局，因此单层为 120.6～1,105.8 ms，受冷页、并行调度和权重转换影响很大。同一进程中的 Decode 复用该布局，平均 5.144 ms/层。CPU 参考结果反过来证明：旧 RTL SoC 的百亿级周期并非模型数学量本身导致，而是裸机 RV64 的软浮点逐组合并和运行时数据往返。
+
+## 4. 当前软件浮点路径的成本
 
 每个 K=32 Matrix group 完成后，固件在 CPU 上对每个输出执行：
 
@@ -46,9 +59,22 @@ RV64 配置没有 FPU，乘、加、除、整数与 FP32 转换进入 `__mulsf3`
 
 稳态 decode 每 token 仍需约 18,624,512 次逐组输出更新，对应约 12.34B cycle、123.4 s/token，只有约 0.0081 token/s。与 2 token/s 的 50M cycle/token 预算相差约 247 倍。因此继续等待当前远端程序无法形成有意义的完整性能验收。
 
-## 4. 计算与带宽下限
+## 5. 计算与带宽下限
 
-部署包的 Matrix 张量包含 264,241,152 个 INT8 权重和 331,743,232 个 INT4 权重，合计每 token 需要 595,984,384 次 MAC。当前 INT4 峰值为 256 MAC/cycle，即 25.6 GMAC/s 或 51.2 GOPS；纯计算下限为 2,328,064 cycle、23.28 ms/token，理论上限约 42.95 token/s。PE 算力不是 2 token/s 的首要限制。
+部署包的 Matrix 张量包含 264,241,152 个 INT8 权重和 331,743,232 个 INT4 权重，合计每 token 需要 595,984,384 次 MAC。当前 INT4 峰值为 256 MAC/cycle，即 25.6 GMAC/s 或 51.2 GOPS；INT8 峰值为 64 MAC/cycle，即 6.4 GMAC/s 或 12.8 GOPS。按包内真实混合精度分别计算，Matrix 纯计算下限为 5,424,640 cycle、54.246 ms/token，理论上限约 18.43 token/s。若全部线性层均为 INT4，下限才是 2,328,064 cycle、23.28 ms/token 和约 42.95 token/s。两者都明显高于 2 token/s 要求，因此 PE 峰值不是首要限制。
+
+实际包中每个 Transformer 层的线性工作量如下，数据由 `soc/tools/analyze_qwen_package.py` 直接解析包内 tensor record 得到：
+
+| 线性算子 | 精度 | MAC/层 | 权重+FP32 scale | 理想 Matrix cycle |
+| --- | --- | ---: | ---: | ---: |
+| Q | INT4 | 2,097,152 | 1,310,720 B | 8,192 |
+| K | INT4 | 1,048,576 | 655,360 B | 4,096 |
+| V | INT4 | 1,048,576 | 655,360 B | 4,096 |
+| O | INT4 | 2,097,152 | 1,310,720 B | 8,192 |
+| Gate | INT8 | 3,145,728 | 3,538,944 B | 49,152 |
+| Up | INT8 | 3,145,728 | 3,538,944 B | 49,152 |
+| Down | INT8 | 3,145,728 | 3,538,944 B | 49,152 |
+| 合计 | 混合 | 15,728,640 | 14,548,992 B | 172,032 |
 
 当前混合精度权重占 430,112,768 byte，FP32 group scale 占 74,498,048 byte。即使每项只从 DDR 读取一次，64-bit、100 MHz AXI 的理论峰值 800 MB/s 也只能得到：
 
@@ -60,26 +86,39 @@ RV64 配置没有 FPU，乘、加、除、整数与 FP32 转换进入 `__mulsf3`
 
 该表尚未计入激活、KV Cache、输出、命令和突发空拍。当前混合精度数据格式即使消除全部计算开销，也无法在 64-bit、100 MHz 外部接口上达到 2 token/s。全 INT4 加 16-bit scale 需要约 83.8% 的持续有效总线利用率，仍然很紧，但可以作为现有端口下的收敛方向。若精度要求必须保留 MLP INT8，则需要提高有效外部带宽；单纯增加 PE 不会提高 token/s。
 
-## 5. 当前实现的额外流量与调度损失
+## 6. 当前实现的额外流量与调度损失
 
 当前裸机程序还没有达到上一节的“一次读取”下限：
 
 - `build_constant_image()` 先由 CPU 把 package 权重复制到运行时 arena，NPU DMA 再从 arena 搬到 L1BUF，形成 package 读、arena 写和 NPU 再读。
 - 每个 K=32 group 单独调用一次 `npu_tvm_runtime_invoke()`；Runtime 每次 soft reset、重新配置地址、提交命令并等待整个模板结束，无法跨 group 预取下一块权重。
-- Matrix INT32 结果恢复到 DDR 后由 CPU 读取；CPU 同时读取 FP32 weight scale，并对 FP32 accumulator 做读改写。原始 C、scale 和 accumulator 流量随 K group 重复。
-- 单个 decode token 含约 1,164,032 个 16 列 Matrix tile。现有模板还使用 EVENT_JOIN 归约 tile 完成事件，接受的总命令数约 2.72M/token。即使两拍提交一条 cmd128，命令入口本身也占至少约 5.45M cycle。
+- Matrix INT32 结果恢复到 DDR 后，再通过一个独立 FP32MAC Runtime 调用读回；weight scale、activation scale、FP32 accumulator 和最终输出也在每个 K group 往返 DDR。
+- 单个 decode token 含 11,360 次 Matrix K-group/列块调用，并紧接 11,360 次独立 FP32MAC 调用，共 22,720 次 Runtime 启停。现有模板还使用 EVENT_JOIN 归约 tile 完成事件，精确命令数为 2,865,152 条/token。即使两拍提交一条 cmd128，命令入口本身也占至少 5.73M cycle。
 - RMSNorm、残差、SwiGLU、RoPE 和 Softmax 已调用 Complex，但固件仍在每个调用边界动态扫描 float 张量、量化、反量化，并为单行或单 head 重复启动 Runtime。
 - Attention 的 QK 点积和 PV 加权和仍是 CPU FP32 循环；最终 151,936 维 logits 的 argmax 也由 CPU 扫描。
 
-## 6. 优化顺序
+`analyze_qwen_package.py` 同时解析每个 Matrix/FP32MAC 模板的精确 `region_bytes`。按当前两段 Runtime 实现统计，一个 decode token 的线性层至少产生下表流量；CPU 与 NPU AXI 最终共享同一外部存储带宽：
+
+| 来源 | 每 token 字节数 |
+| --- | ---: |
+| NPU DMA：Matrix + 独立 FP32MAC | 803,038,208 B |
+| CPU：package、临时常量、输入/输出 staging memcpy | 2,466,301,952 B |
+| CPU：每次 Runtime 的 arena 清零 | 2,006,009,856 B |
+| 外部存储总计 | 5,275,350,016 B |
+
+这仍未计入非线性算子、KV Cache、命令 MMIO 和突发空拍。即使所有访问都达到 64-bit、100 MHz 接口的 800 MB/s 峰值，当前软件组织的上限也只有 0.152 token/s。把 CPU 逐元素乘加替换成单独的 FP32MAC 指令能修复软浮点热点，但无法达到性能目标；Matrix 与 FP32MAC 必须在同一个静态程序中通过 L1BUF 直接衔接，Runtime 也不能逐 K group 清空整个 arena。
+
+本地 M=1 RTL 单层剖析在 16M cycle 样本时已完成首层 Q 投影的 12/32 个 K group。累计 CPU 退休 9,788,235 条指令；NPU 引擎并集活跃 4,197,071 cycle（26.23%），NPU 会话活跃 5,623,726 cycle（35.15%），会话内控制空洞 8.92%，调用之间的 CPU 阶段占 64.85%。其中 DMA 活跃 23.89%，Matrix 活跃仅 0.27%；3,072 次 PE issue 除以 43,008 个 Matrix active cycle，阵列发射利用率为 7.14%。稳定的单个 Q K-group+FP32MAC 约需 1.14M cycle，而其静态外存流量下限只对应约 61.5k cycle，说明当前主要损失来自 CPU staging、Runtime 启停、动态量化和细粒度任务控制。
+
+## 7. 优化顺序
 
 ### P0：消除 CPU 逐组 FP32 合并
 
-使用已实现的 `COMPLEX_FP32_MAC` 完成 `INT32 C × scale + FP32 accumulator`。Matrix C、scale 和 FP32 accumulator 保持在 L1BUF；超过 256 元素由编译器静态分片。FP32_MAC 与其他 Complex 指令复用两条 FP32 乘法和两条 FP32 加法流水，不新增独立浮点核。
+使用已实现的 `COMPLEX_FP32_MAC` 完成 `INT32 C × scale + FP32 accumulator`。超过 256 元素由编译器静态分片。FP32_MAC 与其他 Complex 指令复用两条 FP32 乘法和两条 FP32 加法流水，不新增独立浮点核。
 
 2026-09-07 已完成行缩放编译与硬件链路：高层四输入 `FP32Mac` 接收 Matrix INT32 结果、单行 weight-scale 向量、每行 activation-scale 记录和 FP32 累加初值，编译器生成按 256 元素自动分片的 `COMPLEX_FP32_MAC`。CME 复用已有两条 FP32 乘法流水，先算 `INT32 C × weight_scale`，再算 `× activation_scale[row]`，最后进入共享加法流水；没有新增浮点乘法器或加法器。单元测试覆盖两行、512 特征、广播和跨片地址推进，并与逐级 binary32 舍入结果逐位相等。
 
-这一步消除了 CPU 扩展 scale 向量和逐元素软浮点的必要条件，但当前 Qwen 裸机程序尚需切换到四输入模板。仅在每个 K group 后单独调用 operation kind 9 仍会产生逐组 Runtime 启动和累加器往返 DDR，因此下一步同时把一个 N tile 的全部 K group 合并为一次静态提交；完成前不能宣称达到 2 token/s。
+Qwen C++ Runtime 和裸机程序现已切换到四输入模板，并增加 1/16 行模板与多行切片。16×4096 模板所需的 Runtime region 总量超过旧 512 KiB，裸机 DMA arena 已扩展到 1 MiB 并重新排布高 DDR 工作区。当前版本仍在每个 K group 后单独调用 operation kind 9，P0 只完成了数值运算卸载；下一步必须把一个 N tile 的全部 K group 合并为一次静态提交，并让 Matrix C、scale 和 accumulator 留在 L1BUF。完成前不能宣称达到 2 token/s。
 
 ### P1：把 K group 循环编译为一个静态 NPU 程序
 
@@ -99,7 +138,7 @@ Direct Matrix 当前一条任务只计算最多 16 个输出列。为 decode 增
 
 Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，避免 DDR 与 CPU float 边界。RMSNorm/RoPE 按最多 32 行或多个 head 批处理。QK 和 PV 使用共享矩阵阵列的 1×16 模式或批量 dot 任务；KV 保持量化格式。增加 `ARGMAX` 或“带索引 MAX”归约，使 LM Head 的 logits 分块产生局部最大值后在 Complex 内继续归约，不把完整 logits 送回 CPU。
 
-## 7. 验收计数
+## 8. 验收计数
 
 2 token/s 对应每个稳态 decode token 不超过 50M cycle。后续系统仿真必须至少报告：
 
@@ -111,3 +150,10 @@ Matrix 输出直接进入 RMSNorm、残差、SwiGLU 和下一 Matrix 输入，�
 - 每 token 的 DMA、Matrix、Complex、Control 和总命令数。
 
 在 P0/P1 完成前，完整 RTL 对话仿真不应作为日常回归；先用单层、单 token 和完整 CModel 验证数值，再用 RTL 跑一个 Transformer block，确认周期模型后才启动整模后台任务。
+
+本地单层剖析固件和 Verilator 计数器进一步区分 NPU core 会话周期、DMA/Matrix/Complex 活跃周期的并集、会话内无引擎工作的控制空洞、CPU `minstret`、CPU/NPU DDR byte、Matrix PE issue 以及各 L1 停顿。运行后用以下命令生成逐层表：
+
+```bash
+python soc/tools/analyze_qwen_profile.py /path/to/profile.log
+python soc/tools/analyze_qwen_package.py /path/to/qwen3.npu
+```

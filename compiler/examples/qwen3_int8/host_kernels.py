@@ -45,8 +45,12 @@ def rms_integer_limit(width: int) -> int:
 
 
 def compile_host_template(
-    kind: int, width: int, *, epsilon: float = 1.0e-6
+    kind: int, width: int, *, epsilon: float = 1.0e-6, rows: int = 1
 ) -> HostTemplate:
+    if rows != 1 and kind != FP32_MAC:
+        raise ValueError("only FP32_MAC Host templates support multiple rows")
+    if not 1 <= rows <= 64:
+        raise ValueError("Host template rows must be in 1..64")
     limit = rms_integer_limit(width)
     document = {
         "schema_version": 1, "model": {"name": f"qwen_host_{kind}_{width}"},
@@ -66,18 +70,23 @@ def compile_host_template(
 
     if kind == FP32_MAC:
         document["inputs"] = [
-            {"name": "x", "shape": [1, width], "dtype": "int32"},
+            {"name": "x", "shape": [rows, width], "dtype": "int32"},
             {"name": "scale", "shape": [1, width], "dtype": "int32"},
             {
+                "name": "row_scale",
+                "shape": [rows, 4],
+                "dtype": "int32",
+            },
+            {
                 "name": "accumulator",
-                "shape": [1, width],
+                "shape": [rows, width],
                 "dtype": "int32",
             },
         ]
         op(
             "fp32_mac",
             "FP32Mac",
-            ["x", "scale", "accumulator"],
+            ["x", "scale", "row_scale", "accumulator"],
             "out",
             {"src0_i32": True},
         )
@@ -175,7 +184,7 @@ def compile_host_template(
     entries = {row["name"]: row for row in result.runtime["memory_plan"]}
     base = result.runtime["constant_region_offset"]
     segments = tuple((int(entries[name]["region_offset"]) - base, 64) for name in parameter_names)
-    return HostTemplate(result, kind, width, segments)
+    return HostTemplate(result, kind, width, segments, rows=rows)
 
 
 def causal_segment_lengths(key_count: int, query_position: int,

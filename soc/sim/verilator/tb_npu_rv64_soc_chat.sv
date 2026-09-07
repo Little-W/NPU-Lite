@@ -8,19 +8,47 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_dma_done_count_o,
     output logic [63:0] npu_matrix_done_count_o,
     output logic [63:0] npu_complex_done_count_o,
+    output logic [63:0] npu_dma_active_cycle_count_o,
+    output logic [63:0] npu_matrix_active_cycle_count_o,
+    output logic [63:0] npu_complex_active_cycle_count_o,
+    output logic [63:0] npu_any_active_cycle_count_o,
+    output logic [63:0] npu_session_active_cycle_count_o,
+    output logic [63:0] npu_axi_read_request_count_o,
+    output logic [63:0] npu_axi_read_beat_count_o,
+    output logic [63:0] npu_axi_write_request_count_o,
+    output logic [63:0] npu_axi_write_beat_count_o,
+    output logic [63:0] npu_matrix_pe_issue_count_o,
+    output logic [63:0] npu_matrix_panel_stall_cycle_count_o,
+    output logic [63:0] npu_matrix_l1_stall_count_o,
+    output logic [63:0] npu_complex_l1_stall_count_o,
+    output logic [63:0] npu_dma_l1_stall_count_o,
+    output logic [63:0] cpu_instret_o,
     output logic [63:0] cpu_if_pc_o,
     output logic [63:0] cpu_mcause_o
 );
+    logic dma_active_q;
+    logic matrix_active_q;
+    logic complex_active_q;
+    logic npu_core_idle;
+
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
         .DDR_SIM_ENABLE_TIMING(1'b0),
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
+`ifdef NPU_SOC_QWEN_PROFILE
+            "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_itcm.mem"),
+`else
             "soc/sw/apps/qwen3_chat/build/qwen3_chat_itcm.mem"),
+`endif
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
+`ifdef NPU_SOC_QWEN_PROFILE
+            "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_dtcm.mem")
+`else
             "soc/sw/apps/qwen3_chat/build/qwen3_chat_dtcm.mem")
+`endif
     ) u_dut (
         .clk_i(clk_i),
         .reset_n_i(reset_n_i),
@@ -28,7 +56,7 @@ module tb_npu_rv64_soc_chat (
         .uart0_rxd_i(1'b1),
         .uart0_txd_o(uart0_txd_o),
         .npu_accept_new_cmd_o(),
-        .npu_core_idle_o(),
+        .npu_core_idle_o(npu_core_idle),
         .npu_wdt_reset_req_o(),
         .npu_irq_done_o(),
         .npu_irq_exception_o(),
@@ -37,6 +65,7 @@ module tb_npu_rv64_soc_chat (
 
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
+    assign cpu_instret_o = u_dut.u_soc.u_core.u_csr.minstret;
 
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
@@ -44,6 +73,23 @@ module tb_npu_rv64_soc_chat (
             npu_dma_done_count_o <= 64'd0;
             npu_matrix_done_count_o <= 64'd0;
             npu_complex_done_count_o <= 64'd0;
+            npu_dma_active_cycle_count_o <= 64'd0;
+            npu_matrix_active_cycle_count_o <= 64'd0;
+            npu_complex_active_cycle_count_o <= 64'd0;
+            npu_any_active_cycle_count_o <= 64'd0;
+            npu_session_active_cycle_count_o <= 64'd0;
+            npu_axi_read_request_count_o <= 64'd0;
+            npu_axi_read_beat_count_o <= 64'd0;
+            npu_axi_write_request_count_o <= 64'd0;
+            npu_axi_write_beat_count_o <= 64'd0;
+            npu_matrix_pe_issue_count_o <= 64'd0;
+            npu_matrix_panel_stall_cycle_count_o <= 64'd0;
+            npu_matrix_l1_stall_count_o <= 64'd0;
+            npu_complex_l1_stall_count_o <= 64'd0;
+            npu_dma_l1_stall_count_o <= 64'd0;
+            dma_active_q <= 1'b0;
+            matrix_active_q <= 1'b0;
+            complex_active_q <= 1'b0;
         end else begin
             if (u_dut.u_npu.cmd_accepted)
                 npu_command_accept_count_o <=
@@ -57,6 +103,84 @@ module tb_npu_rv64_soc_chat (
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;
+
+            if (dma_active_q)
+                npu_dma_active_cycle_count_o <=
+                    npu_dma_active_cycle_count_o + 1'b1;
+            if (matrix_active_q)
+                npu_matrix_active_cycle_count_o <=
+                    npu_matrix_active_cycle_count_o + 1'b1;
+            if (complex_active_q)
+                npu_complex_active_cycle_count_o <=
+                    npu_complex_active_cycle_count_o + 1'b1;
+            if (dma_active_q || matrix_active_q || complex_active_q)
+                npu_any_active_cycle_count_o <=
+                    npu_any_active_cycle_count_o + 1'b1;
+            if (!npu_core_idle)
+                npu_session_active_cycle_count_o <=
+                    npu_session_active_cycle_count_o + 1'b1;
+
+            case ({u_dut.u_npu.dma_task_valid && u_dut.u_npu.dma_task_ready,
+                   u_dut.u_npu.dma_done_valid && u_dut.u_npu.dma_done_ready})
+                2'b10: dma_active_q <= 1'b1;
+                2'b01: dma_active_q <= 1'b0;
+                default: dma_active_q <= dma_active_q;
+            endcase
+            case ({u_dut.u_npu.matrix_task_valid &&
+                   u_dut.u_npu.matrix_task_ready,
+                   u_dut.u_npu.matrix_done_valid &&
+                   u_dut.u_npu.matrix_done_ready})
+                2'b10: matrix_active_q <= 1'b1;
+                2'b01: matrix_active_q <= 1'b0;
+                default: matrix_active_q <= matrix_active_q;
+            endcase
+            case ({u_dut.u_npu.complex_task_valid &&
+                   u_dut.u_npu.complex_task_ready,
+                   u_dut.u_npu.complex_done_valid &&
+                   u_dut.u_npu.complex_done_ready})
+                2'b10: complex_active_q <= 1'b1;
+                2'b01: complex_active_q <= 1'b0;
+                default: complex_active_q <= complex_active_q;
+            endcase
+
+            if (u_dut.dma_arvalid && u_dut.dma_arready)
+                npu_axi_read_request_count_o <=
+                    npu_axi_read_request_count_o + 1'b1;
+            if (u_dut.dma_rvalid && u_dut.dma_rready)
+                npu_axi_read_beat_count_o <= npu_axi_read_beat_count_o + 1'b1;
+            if (u_dut.dma_awvalid && u_dut.dma_awready)
+                npu_axi_write_request_count_o <=
+                    npu_axi_write_request_count_o + 1'b1;
+            if (u_dut.dma_wvalid && u_dut.dma_wready)
+                npu_axi_write_beat_count_o <=
+                    npu_axi_write_beat_count_o + 1'b1;
+            if (u_dut.u_npu.u_matrix_vector_engine.matrix_pe_issue)
+                npu_matrix_pe_issue_count_o <=
+                    npu_matrix_pe_issue_count_o + 1'b1;
+            if (u_dut.u_npu.mv_panel_req_valid &&
+                !u_dut.u_npu.mv_panel_req_ready)
+                npu_matrix_panel_stall_cycle_count_o <=
+                    npu_matrix_panel_stall_cycle_count_o + 1'b1;
+            case (u_dut.u_npu.mv_l1_req_valid &
+                  ~u_dut.u_npu.mv_l1_req_ready)
+                2'b01, 2'b10:
+                    npu_matrix_l1_stall_count_o <=
+                        npu_matrix_l1_stall_count_o + 64'd1;
+                2'b11:
+                    npu_matrix_l1_stall_count_o <=
+                        npu_matrix_l1_stall_count_o + 64'd2;
+                default:
+                    npu_matrix_l1_stall_count_o <=
+                        npu_matrix_l1_stall_count_o;
+            endcase
+            if (u_dut.u_npu.complex_l1_req_valid &&
+                !u_dut.u_npu.complex_l1_req_ready)
+                npu_complex_l1_stall_count_o <=
+                    npu_complex_l1_stall_count_o + 1'b1;
+            if (u_dut.u_npu.dma_l1_req_valid &&
+                !u_dut.u_npu.dma_l1_req_ready)
+                npu_dma_l1_stall_count_o <=
+                    npu_dma_l1_stall_count_o + 1'b1;
         end
     end
 endmodule

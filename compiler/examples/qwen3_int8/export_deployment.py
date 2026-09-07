@@ -587,7 +587,11 @@ def export_package(args: argparse.Namespace) -> None:
             )
         )
         templates.extend(
-            compile_host_template(9, width)
+            compile_host_template(9, width, rows=rows)
+            # Wide FP32 accumulation is row-sliced to stay within the 1 MiB
+            # L1 working set. Matrix templates may use up to 64 rows, while
+            # Complex consumes them as independent 16-row slices.
+            for rows in (1, 16)
             for width in (384, 1024, 2048, 3072, 4096)
         )
     tensor_count = (

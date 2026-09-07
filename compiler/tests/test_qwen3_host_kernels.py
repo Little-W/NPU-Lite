@@ -36,24 +36,36 @@ class QwenHostKernelTests(unittest.TestCase):
         ]
         self.assertEqual(len(operations), 2)
         self.assertEqual(template.parameter_segments, ())
-        self.assertEqual(len(template.result.runtime["inputs"]), 3)
+        self.assertEqual(len(template.result.runtime["inputs"]), 4)
         source = np.resize(
             np.asarray([1, 2, -3, 4], dtype=np.int32), width
         ).reshape(1, width)
         scale_values = np.full((1, width), 0.5, dtype=np.float32)
+        row_scale = np.zeros((1, 4), dtype=np.int32)
+        row_scale[0, 0] = np.float32(2.0).view(np.int32)
         accumulator_values = np.ones((1, width), dtype=np.float32)
         with CModelRuntime() as runtime:
             actual = runtime.invoke_many(
                 template.result,
                 template.result.constant_image,
                 [
-                    source,
-                    scale_values.view(np.int32),
+                    source, scale_values.view(np.int32), row_scale,
                     accumulator_values.view(np.int32),
                 ],
             )[0]
-        expected = source.astype(np.float32) * scale_values + accumulator_values
+        expected = (
+            source.astype(np.float32) * scale_values * np.float32(2.0)
+            + accumulator_values
+        )
         np.testing.assert_array_equal(actual.view(np.float32), expected)
+
+    def test_fp32_mac_template_supports_prefill_rows(self):
+        template = compile_host_template(FP32_MAC, 1024, rows=16)
+        self.assertEqual(template.rows, 16)
+        self.assertEqual(
+            [entry["shape"] for entry in template.result.runtime["inputs"]],
+            [[16, 1024], [1, 1024], [16, 4], [16, 1024]],
+        )
 
     def test_fp32_mac_broadcasts_feature_and_per_row_scales(self):
         rows, width = 2, 512

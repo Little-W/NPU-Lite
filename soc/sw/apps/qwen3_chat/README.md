@@ -2,7 +2,7 @@
 
 This application runs one fixed Qwen3 conversation entirely from the RV64
 bare-metal image.  The prompt is `你好` with Qwen3 thinking disabled.  The
-822,304,448-byte mixed INT4/INT8 package, NPU runtime arena, activations and KV
+mixed INT4/INT8 package, NPU runtime arena, activations and KV
 cache live in simulated DDR. Every quantized linear layer is submitted to the
 integrated NPU. RMSNorm, residual addition, SwiGLU, causal Softmax and the fused
 head RMSNorm/RoPE path use compiler-generated Complex templates. Attention QK
@@ -15,10 +15,13 @@ contiguous range. Legacy Scalar-tile packages remain readable through the
 slower element-wise conversion path.
 
 The command streams, RoPE coefficients, reduction slices and template
-parameters reside in the deployment package. The current validation runtime
-still derives activation quantization scales from each live tensor before it
-submits a template. Removing that scan requires calibrated activation scales
-and an NPU-side scaled accumulation path for INT4 K groups.
+parameters reside in the deployment package. Matrix INT32 group results are
+combined by a four-input Complex FP32MAC template with feature and row scale
+broadcast. The current validation runtime still derives activation
+quantization scales from each live tensor before it submits a template.
+Removing that scan requires calibrated activation scales or NPU-side
+quantization, and Matrix/FP32MAC must be fused into one static command program
+to keep the accumulator in L1BUF.
 
 Build the software and the Verilator model with 12 compile jobs, `-O3`, and the
 measured two-thread simulation setting:
@@ -46,6 +49,29 @@ At the end of the turn the firmware reports emitted tokens, complete RV64 SoC
 cycles, target execution time at 100 MHz, and target token/s.  The C++ harness
 also reports the actual Verilator wall time and host token/s.  A valid run ends
 with both `SOC_QWEN_CHAT_PASS` and `VERILATOR_SOC_QWEN_CHAT_PASS`.
+
+For performance diagnosis, build the `M=1`, one-layer profile image and run it
+through the whole SoC before starting another full-model simulation:
+
+```sh
+make -C soc sim-chat-profile-build \
+  NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_static_complex/qwen3_mixed_group32_profile.npu"
+env \
+  NPU_SOC_QWEN_PACKAGE="$PWD/.work/qwen3_static_complex/qwen3_mixed_group32_profile.npu" \
+  NPU_SOC_MAX_CYCLES=1000000000 \
+  NPU_SOC_PROGRESS_CYCLES=1000000 \
+  "$PWD/.work/soc_npu_chat_profile_obj/Vtb_npu_rv64_soc_chat" \
+  | tee "$PWD/.work/logs/soc_qwen3_decode_one_layer_profile.log"
+python3 soc/tools/analyze_qwen_profile.py \
+  .work/logs/soc_qwen3_decode_one_layer_profile.log
+python3 soc/tools/analyze_qwen_package.py \
+  .work/qwen3_static_complex/qwen3_mixed_group32_profile.npu
+```
+
+The profile reports CPU retired instructions, DMA/Matrix/Complex active
+cycles, NPU session and control-gap cycles, AXI traffic, PE issues, and L1
+stalls. `QWEN_CHAT_PROFILE_ROWS` defaults to 1; override it while building a
+separate profile image to measure multi-token Prefill.
 
 The same complete RV64 SoC can be compiled with VCS Fine-Grained Parallelism
 (FGP).  `VCS_BUILD_JOBS` controls parallel compilation only;

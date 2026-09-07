@@ -5,16 +5,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Fixed high-DDR map.  The package occupies [0x1000000000, 0x1031035ec0),
- * while all mutable state starts at the next 1-GiB boundary. */
+/* Fixed high-DDR map. The package may use up to the next 1-GiB boundary;
+ * mutable state starts at that boundary. */
 #define QWEN_PACKAGE_BASE UINT64_C(0x0000001000000000)
-#define QWEN_PACKAGE_BYTES UINT64_C(822304448)
+#define QWEN_PACKAGE_MAX_BYTES UINT64_C(0x40000000)
+#define QWEN_PACKAGE_BYTES QWEN_PACKAGE_MAX_BYTES
 #define NPU_ARENA_BASE UINT64_C(0x0000001040000000)
-#define NPU_ARENA_BYTES (512u * 1024u)
+#define NPU_ARENA_BYTES (1024u * 1024u)
 #define CONSTANT_BYTES (128u * 1024u)
-#define QUANT_BASE UINT64_C(0x00000010400a0000)
-#define RAW_OUTPUT_BASE UINT64_C(0x00000010400a1000)
-#define WORK_BASE UINT64_C(0x0000001040100000)
+#define QUANT_BASE UINT64_C(0x0000001040100000)
+#define RAW_OUTPUT_BASE UINT64_C(0x0000001040101000)
+#define WORK_BASE UINT64_C(0x0000001040200000)
 #define KV_BASE UINT64_C(0x0000001041000000)
 
 #define UART0_BASE_ADDR UINT64_C(0x84004000)
@@ -45,6 +46,14 @@
 #define MAX_CONTEXT_TOKENS 32u
 #define MAX_NEW_TOKENS 8u
 #define TEMPLATE_CACHE_COUNT 12u
+
+#ifndef QWEN_CHAT_PROFILE_LAYER_LIMIT
+#define QWEN_CHAT_PROFILE_LAYER_LIMIT 1u
+#endif
+
+#ifndef QWEN_CHAT_PROFILE_ROWS
+#define QWEN_CHAT_PROFILE_ROWS 1u
+#endif
 
 #define TENSOR_PACKED_INT8 2u
 #define TENSOR_PACKED_INT4 4u
@@ -97,6 +106,7 @@ typedef struct {
 
 typedef struct {
     uint32_t kind;
+    uint32_t rows;
     uint32_t width;
     uint32_t constant_bytes;
     uint32_t segment_count;
@@ -104,21 +114,41 @@ typedef struct {
     uint32_t patch_count;
     uint64_t patch_offset;
     uint32_t input_count;
-    npu_tvm_runtime_binding_t inputs[3];
+    npu_tvm_runtime_binding_t inputs[4];
     npu_tvm_runtime_binding_t output;
     npu_tvm_runtime_model_t model;
 } complex_program_t;
 
 static matrix_program_t template_cache[TEMPLATE_CACHE_COUNT];
 static uint32_t template_cache_size;
-static complex_program_t complex_cache[16];
+static complex_program_t complex_cache[32];
 static uint32_t complex_cache_size;
 static npu_soc_platform_t npu_platform;
 static npu_driver_t npu_driver;
 static float activation_scales[PREFILL_ROWS];
+static int32_t activation_scale_records[PREFILL_ROWS][4];
 static float attention_scores[MAX_CONTEXT_TOKENS];
 static uint32_t model_position;
 static int baremetal_errno;
+
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+typedef struct {
+    uint64_t q_projection;
+    uint64_t k_projection;
+    uint64_t v_projection;
+    uint64_t q_norm_rope;
+    uint64_t k_norm_rope;
+    uint64_t kv_store;
+    uint64_t attention_core;
+    uint64_t o_projection;
+    uint64_t gate_projection;
+    uint64_t up_projection;
+    uint64_t swiglu;
+    uint64_t down_projection;
+} layer_profile_t;
+
+static layer_profile_t layer_profile;
+#endif
 
 int *__errno(void)
 {
@@ -220,6 +250,7 @@ static void uart_u64(uint64_t value)
     }
 }
 
+#ifndef QWEN_CHAT_PROFILE_ONLY
 static void uart_fixed6(uint64_t millionths)
 {
     uint64_t divisor = 100000u;
@@ -228,6 +259,7 @@ static void uart_fixed6(uint64_t millionths)
         divisor /= 10u;
     }
 }
+#endif
 
 static void fail(uint32_t code)
 {
@@ -295,16 +327,6 @@ static uint8_t package_u8(uint64_t offset)
     const uint64_t aligned = offset & ~UINT64_C(7);
     const uint32_t shift = (uint32_t)(offset & 7u) * 8u;
     return (uint8_t)(package_u64(aligned) >> shift);
-}
-
-static float package_f32(uint64_t offset)
-{
-    union {
-        uint32_t bits;
-        float value;
-    } decoded;
-    decoded.bits = package_u32(offset);
-    return decoded.value;
 }
 
 static float package_bfloat16(uint64_t offset)
@@ -507,6 +529,7 @@ static void load_complex_template(uint32_t template_index,
     uint32_t index;
 
     memset(program, 0, sizeof(*program));
+    program->rows = package_u32(block);
     program->width = package_u32(block + 4u);
     program->kind = package_u32(block + 12u);
     program->constant_bytes = package_u32(block + 16u);
@@ -517,16 +540,19 @@ static void load_complex_template(uint32_t template_index,
     program->segment_count = package_u32(block + 48u);
     program->patch_count = package_u32(block + 52u);
     if (program->kind == 0u || program->kind > 9u ||
-        package_u32(block) != 1u ||
+        program->rows == 0u || program->rows > PREFILL_ROWS ||
+        (program->kind != 9u && program->rows != 1u) ||
         package_u32(block + 8u) != program->width ||
         package_u32(block + 40u) != 1u ||
         package_u32(block + 120u) != 0u ||
         package_u32(block + 124u) != 0u ||
         command_count == 0u || command_count != id_count ||
-        program->input_count == 0u || program->input_count > 3u ||
+        program->input_count == 0u || program->input_count > 4u ||
+        (program->kind == 9u && program->input_count != 4u) ||
+        (program->kind != 9u && program->input_count > 3u) ||
         program->segment_count > 2u ||
         program->constant_bytes > COMPLEX_CONSTANT_CAPACITY ||
-        package_u32(entry) != 1u ||
+        package_u32(entry) != program->rows ||
         package_u32(entry + 4u) != program->width ||
         package_u32(entry + 8u) != program->width ||
         package_u32(entry + 12u) != program->kind) {
@@ -597,7 +623,8 @@ static void load_complex_template(uint32_t template_index,
     program->model.base_mul_cols = (uint8_t)package_u32(block + 92u);
 }
 
-static complex_program_t *complex_template(uint32_t kind, uint32_t width)
+static complex_program_t *complex_template(uint32_t kind, uint32_t width,
+                                           uint32_t rows)
 {
     const uint32_t template_count = package_u32(108u);
     const uint64_t table = package_u64(136u);
@@ -605,13 +632,14 @@ static complex_program_t *complex_template(uint32_t kind, uint32_t width)
 
     for (index = 0u; index < complex_cache_size; ++index) {
         if (complex_cache[index].kind == kind &&
-            complex_cache[index].width == width) {
+            complex_cache[index].width == width &&
+            complex_cache[index].rows == rows) {
             return &complex_cache[index];
         }
     }
     for (index = 0u; index < template_count; ++index) {
         const uint64_t entry = table + (uint64_t)index * TEMPLATE_INDEX_BYTES;
-        if (package_u32(entry) == 1u &&
+        if (package_u32(entry) == rows &&
             package_u32(entry + 4u) == width &&
             package_u32(entry + 8u) == width &&
             package_u32(entry + 12u) == kind) {
@@ -638,6 +666,8 @@ static int32_t round_nearest_even(float value)
     return value < 0.0f ? -rounded : rounded;
 }
 
+static uint32_t float_word(float value);
+
 static void quantize_group(const float *source, uint32_t rows,
                            uint32_t source_inner, uint32_t group_start,
                            uint32_t bits, uint32_t template_rows)
@@ -648,6 +678,7 @@ static void quantize_group(const float *source, uint32_t rows,
     uint32_t row;
 
     memset(quantized, 0, (size_t)template_rows * row_bytes);
+    memset(activation_scale_records, 0, sizeof(activation_scale_records));
     for (row = 0u; row < rows; ++row) {
         float maximum = 0.0f;
         uint32_t item;
@@ -659,6 +690,8 @@ static void quantize_group(const float *source, uint32_t rows,
             }
         }
         activation_scales[row] = maximum == 0.0f ? 1.0f : maximum / limit;
+        activation_scale_records[row][0] =
+            (int32_t)float_word(activation_scales[row]);
         for (item = 0u; item < GROUP_SIZE; ++item) {
             const float scaled = source[(size_t)row * source_inner +
                 group_start + item] / activation_scales[row];
@@ -813,17 +846,17 @@ static float quantize_complex_input(const float *source, uint32_t width,
     return scale;
 }
 
-static void execute_complex(uint32_t kind, uint32_t width,
-                            const void *const *sources,
-                            uint32_t source_count,
-                            const int32_t *parameters,
-                            uint32_t parameter_count,
-                            void *output)
+static void execute_complex_rows(uint32_t kind, uint32_t width, uint32_t rows,
+                                 const void *const *sources,
+                                 uint32_t source_count,
+                                 const int32_t *parameters,
+                                 uint32_t parameter_count,
+                                 void *output)
 {
-    complex_program_t *program = complex_template(kind, width);
-    DLTensor input_tensors[3];
-    DLTensor *input_pointers[3];
-    int64_t input_shapes[3][NPU_TVM_RUNTIME_MAX_RANK];
+    complex_program_t *program = complex_template(kind, width, rows);
+    DLTensor input_tensors[4];
+    DLTensor *input_pointers[4];
+    int64_t input_shapes[4][NPU_TVM_RUNTIME_MAX_RANK];
     DLTensor output_tensor;
     DLTensor *output_pointer = &output_tensor;
     int64_t output_shape[NPU_TVM_RUNTIME_MAX_RANK];
@@ -873,6 +906,17 @@ static void execute_complex(uint32_t kind, uint32_t width,
     }
 }
 
+static void execute_complex(uint32_t kind, uint32_t width,
+                            const void *const *sources,
+                            uint32_t source_count,
+                            const int32_t *parameters,
+                            uint32_t parameter_count,
+                            void *output)
+{
+    execute_complex_rows(kind, width, 1u, sources, source_count,
+                         parameters, parameter_count, output);
+}
+
 static void execute_matrix_group(matrix_program_t *program,
                                  const tensor_view_t *weight,
                                  const tensor_view_t *scale,
@@ -902,7 +946,8 @@ static void execute_matrix_group(matrix_program_t *program,
         ~(uint64_t)(NPU_TVM_RUNTIME_ARENA_ALIGNMENT - 1u);
     uint8_t *constants = (uint8_t *)(uintptr_t)
         (NPU_ARENA_BASE + weight_arena_offset);
-    uint32_t row;
+    const void *scaled_sources[4];
+    const void *weight_scales;
     int32_t status;
 
     build_constant_image(
@@ -913,17 +958,21 @@ static void execute_matrix_group(matrix_program_t *program,
     if (status != NPU_DRV_OK) {
         fail(100u + (uint32_t)(-status));
     }
-    for (row = 0u; row < rows; ++row) {
-        uint32_t column;
-        for (column = 0u; column < program->columns; ++column) {
-            const float weight_scale = package_f32(scale->data_offset +
-                ((uint64_t)group_index * result_columns +
-                 column_start + column) * 4u);
-            result[(size_t)row * result_columns + column_start + column] +=
-                (float)raw[(size_t)row * program->columns + column] *
-                activation_scales[row] * weight_scale;
-        }
+    if (rows == 0u || rows > program->rows ||
+        (program->rows > 1u &&
+         (program->columns != result_columns || column_start != 0u))) {
+        fail(20u);
     }
+    weight_scales = package_pointer(
+        scale->data_offset +
+        ((uint64_t)group_index * result_columns + column_start) * 4u);
+    scaled_sources[0] = raw;
+    scaled_sources[1] = weight_scales;
+    scaled_sources[2] = activation_scale_records;
+    scaled_sources[3] = result + column_start;
+    execute_complex_rows(9u, program->columns, program->rows,
+                         scaled_sources, 4u, (const int32_t *)0, 0u,
+                         result + column_start);
 }
 
 static void linear(const float *source, uint32_t rows,
@@ -948,7 +997,7 @@ static void linear(const float *source, uint32_t rows,
         scale.shape[1] != columns) {
         fail(16u);
     }
-    memset(result, 0, (size_t)rows * columns * sizeof(float));
+    memset(result, 0, (size_t)template_rows * columns * sizeof(float));
     for (group_start = 0u; group_start < inner; group_start += GROUP_SIZE) {
         uint32_t column_start;
         quantize_group(source, rows, inner, group_start, bits, template_rows);
@@ -1231,14 +1280,37 @@ static void attention(uint32_t layer, uint32_t rows)
     const uint32_t cache_tokens = model_position + rows;
     const float factor = 0.08838834764831845f;
     uint32_t row;
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    uint64_t profile_start = read_cycle();
+#endif
 
     linear(NORMALIZED, rows, layer_linear_index(layer, 0u), QUERY);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.q_projection = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     linear(NORMALIZED, rows, layer_linear_index(layer, 1u), KEY);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.k_projection = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     linear(NORMALIZED, rows, layer_linear_index(layer, 2u), VALUE);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.v_projection = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     head_norm_and_rope(
         QUERY, rows, HEAD_COUNT, layer_norm_index(layer, 2u));
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.q_norm_rope = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     head_norm_and_rope(
         KEY, rows, KV_HEAD_COUNT, layer_norm_index(layer, 3u));
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.k_norm_rope = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
 
     for (row = 0u; row < rows; ++row) {
         memcpy(kv_pointer(layer, 0u, model_position + row),
@@ -1248,6 +1320,10 @@ static void attention(uint32_t layer, uint32_t rows)
                VALUE + (size_t)row * KV_WIDTH,
                KV_WIDTH * sizeof(float));
     }
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.kv_store = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     memset(CONTEXT, 0, (size_t)rows * QUERY_WIDTH * sizeof(float));
     for (row = 0u; row < rows; ++row) {
         const uint32_t visible = model_position + row + 1u;
@@ -1281,16 +1357,34 @@ static void attention(uint32_t layer, uint32_t rows)
             }
         }
     }
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.attention_core = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     (void)cache_tokens;
     linear(CONTEXT, rows, layer_linear_index(layer, 3u), PROJECTION);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.o_projection = read_cycle() - profile_start;
+#endif
 }
 
 static void feed_forward(uint32_t layer, uint32_t rows)
 {
     const void *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
     uint32_t row;
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    uint64_t profile_start = read_cycle();
+#endif
     linear(NORMALIZED, rows, layer_linear_index(layer, 4u), GATE);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.gate_projection = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     linear(NORMALIZED, rows, layer_linear_index(layer, 5u), UP);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.up_projection = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     for (row = 0u; row < rows; ++row) {
         int32_t parameters[32];
         int32_t multiplier;
@@ -1325,14 +1419,123 @@ static void feed_forward(uint32_t layer, uint32_t rows)
                 (float)COMPLEX_OUTPUT[index] * output_scale;
         }
     }
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.swiglu = read_cycle() - profile_start;
+    profile_start = read_cycle();
+#endif
     linear(GATE, rows, layer_linear_index(layer, 6u), PROJECTION);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    layer_profile.down_projection = read_cycle() - profile_start;
+#endif
 }
 
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+static void emit_layer_profile(uint32_t layer, uint32_t rows, uint64_t total,
+                               uint64_t input_norm, uint64_t residual1,
+                               uint64_t post_norm, uint64_t residual2)
+{
+    uart_puts("SOC_QWEN_LAYER_PROFILE:layer=");
+    uart_u64(layer);
+    uart_puts(" rows=");
+    uart_u64(rows);
+    uart_puts(" total=");
+    uart_u64(total);
+    uart_puts(" input_norm=");
+    uart_u64(input_norm);
+    uart_puts(" q=");
+    uart_u64(layer_profile.q_projection);
+    uart_puts(" k=");
+    uart_u64(layer_profile.k_projection);
+    uart_puts(" v=");
+    uart_u64(layer_profile.v_projection);
+    uart_puts(" q_norm_rope=");
+    uart_u64(layer_profile.q_norm_rope);
+    uart_puts(" k_norm_rope=");
+    uart_u64(layer_profile.k_norm_rope);
+    uart_puts(" kv_store=");
+    uart_u64(layer_profile.kv_store);
+    uart_puts(" attention_core=");
+    uart_u64(layer_profile.attention_core);
+    uart_puts(" o=");
+    uart_u64(layer_profile.o_projection);
+    uart_puts(" residual1=");
+    uart_u64(residual1);
+    uart_puts(" post_norm=");
+    uart_u64(post_norm);
+    uart_puts(" gate=");
+    uart_u64(layer_profile.gate_projection);
+    uart_puts(" up=");
+    uart_u64(layer_profile.up_projection);
+    uart_puts(" swiglu=");
+    uart_u64(layer_profile.swiglu);
+    uart_puts(" down=");
+    uart_u64(layer_profile.down_projection);
+    uart_puts(" residual2=");
+    uart_u64(residual2);
+    uart_putc('\n');
+}
+#endif
+
+static void transformer_layers(uint32_t rows, uint32_t layer_limit)
+{
+    uint32_t layer;
+
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+    uart_puts("SOC_QWEN_PROFILE_BEGIN:rows=");
+    uart_u64(rows);
+    uart_putc('\n');
+#endif
+    for (layer = 0u; layer < layer_limit; ++layer) {
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+        uint64_t stage_start;
+        uint64_t layer_start;
+        uint64_t input_norm;
+        uint64_t residual1;
+        uint64_t post_norm;
+        uint64_t residual2;
+        memset(&layer_profile, 0, sizeof(layer_profile));
+        layer_start = read_cycle();
+        stage_start = layer_start;
+#endif
+        rms_norm(VALUES, NORMALIZED, rows, HIDDEN_SIZE,
+                 layer_norm_index(layer, 0u));
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+        input_norm = read_cycle() - stage_start;
+        stage_start = read_cycle();
+#endif
+        attention(layer, rows);
+        add_in_place(VALUES, PROJECTION, rows * HIDDEN_SIZE);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+        residual1 = read_cycle() - stage_start -
+            layer_profile.q_projection - layer_profile.k_projection -
+            layer_profile.v_projection - layer_profile.q_norm_rope -
+            layer_profile.k_norm_rope - layer_profile.kv_store -
+            layer_profile.attention_core - layer_profile.o_projection;
+        stage_start = read_cycle();
+#endif
+        rms_norm(VALUES, NORMALIZED, rows, HIDDEN_SIZE,
+                 layer_norm_index(layer, 1u));
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+        post_norm = read_cycle() - stage_start;
+        stage_start = read_cycle();
+#endif
+        feed_forward(layer, rows);
+        add_in_place(VALUES, PROJECTION, rows * HIDDEN_SIZE);
+#ifdef QWEN_CHAT_PROFILE_LAYERS
+        residual2 = read_cycle() - stage_start -
+            layer_profile.gate_projection - layer_profile.up_projection -
+            layer_profile.swiglu - layer_profile.down_projection;
+        emit_layer_profile(layer, rows, read_cycle() - layer_start,
+                           input_norm, residual1, post_norm, residual2);
+#endif
+    }
+}
+
+#ifndef QWEN_CHAT_PROFILE_ONLY
 static uint32_t forward_argmax(const uint32_t *tokens, uint32_t rows)
 {
     float maximum = -3.402823466e+38f;
     uint32_t maximum_token = 0u;
-    uint32_t layer;
     uint32_t chunk;
 
     if (rows == 0u || rows > PREFILL_ROWS ||
@@ -1340,16 +1543,7 @@ static uint32_t forward_argmax(const uint32_t *tokens, uint32_t rows)
         fail(20u);
     }
     embedding(tokens, rows);
-    for (layer = 0u; layer < LAYER_COUNT; ++layer) {
-        rms_norm(VALUES, NORMALIZED, rows, HIDDEN_SIZE,
-                 layer_norm_index(layer, 0u));
-        attention(layer, rows);
-        add_in_place(VALUES, PROJECTION, rows * HIDDEN_SIZE);
-        rms_norm(VALUES, NORMALIZED, rows, HIDDEN_SIZE,
-                 layer_norm_index(layer, 1u));
-        feed_forward(layer, rows);
-        add_in_place(VALUES, PROJECTION, rows * HIDDEN_SIZE);
-    }
+    transformer_layers(rows, LAYER_COUNT);
     rms_norm(VALUES + (size_t)(rows - 1u) * HIDDEN_SIZE,
              NORMALIZED, 1u, HIDDEN_SIZE, 113u);
     model_position += rows;
@@ -1415,6 +1609,7 @@ static void report_performance(uint64_t cycles, uint32_t tokens)
     uart_fixed6(rate_millionths % UINT64_C(1000000));
     uart_putc('\n');
 }
+#endif
 
 #ifdef QWEN_CHAT_TEMPLATE_SMOKE
 static uint32_t raw_output_hash(uint32_t count)
@@ -1467,16 +1662,21 @@ int main(void)
     uint32_t current_tokens[PREFILL_ROWS];
     uint32_t current_rows =
         (uint32_t)(sizeof(prompt_tokens) / sizeof(prompt_tokens[0]));
+#ifndef QWEN_CHAT_PROFILE_ONLY
     uint32_t generated_tokens = 0u;
+#endif
     uint32_t index;
+#ifndef QWEN_CHAT_PROFILE_ONLY
     uint64_t cycle_start;
     uint64_t cycle_end;
+#endif
 
     uart_init();
     uart_puts("SOC_QWEN_CHAT_BOOT\n");
     if (package_u64(0u) != expected_magic ||
         package_u32(8u) != HEADER_BYTES ||
-        package_u64(16u) != QWEN_PACKAGE_BYTES ||
+        package_u64(16u) < HEADER_BYTES ||
+        package_u64(16u) > QWEN_PACKAGE_MAX_BYTES ||
         package_u32(24u) != HIDDEN_SIZE ||
         package_u32(28u) != INTERMEDIATE_SIZE ||
         package_u32(32u) != LAYER_COUNT ||
@@ -1503,6 +1703,22 @@ int main(void)
     run_template_smoke();
 #endif
 
+#ifdef QWEN_CHAT_PROFILE_ONLY
+    if (QWEN_CHAT_PROFILE_ROWS == 0u ||
+        QWEN_CHAT_PROFILE_ROWS > current_rows ||
+        QWEN_CHAT_PROFILE_LAYER_LIMIT == 0u ||
+        QWEN_CHAT_PROFILE_LAYER_LIMIT > LAYER_COUNT) {
+        fail(201u);
+    }
+    current_rows = QWEN_CHAT_PROFILE_ROWS;
+    embedding(current_tokens, current_rows);
+    transformer_layers(current_rows, QWEN_CHAT_PROFILE_LAYER_LIMIT);
+    uart_puts("SOC_QWEN_CHAT_PROFILE_PASS\n");
+    uart_puts("SOC_QWEN_CHAT_PASS\n");
+    for (;;) {
+        __asm__ volatile ("wfi");
+    }
+#else
     uart_puts("User: 你好\nSOC_QWEN_CHAT_PROGRESS:prefill\n");
     cycle_start = read_cycle();
     for (index = 0u; index < MAX_NEW_TOKENS; ++index) {
@@ -1527,4 +1743,5 @@ int main(void)
     for (;;) {
         __asm__ volatile ("wfi");
     }
+#endif
 }

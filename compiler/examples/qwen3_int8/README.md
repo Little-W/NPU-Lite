@@ -1,8 +1,8 @@
 # Qwen3-0.6B INT4/INT8 推理测试
 
-该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。`--linear-bits 4` 选择经过整模数值验证的混合方案：Attention 的 Q/K/V/O 与 LM Head 使用 W4A4，SwiGLU 的 gate/up/down 保留 W8A8；`--linear-bits 8` 使用全模型 W8A8。两种方案均沿 K 轴按 32 个元素分组，每个 token、每个权重输出通道和每个 K 组使用独立对称 scale。Matrix 输出为 INT32，Host 在逐组反量化后累加 FP32 结果，供后续尚未进入 NPU 子图的步骤使用。未经校准的全层 W4A4 与整 K 单 scale 会产生错误首 token，因此不再作为默认部署路径。
+该测试执行 Qwen3-0.6B 的一次 next-token 推理，并使用实际模型配置、权重和词表。`--linear-bits 4` 选择经过整模数值验证的混合方案：Attention 的 Q/K/V/O 与 LM Head 使用 W4A4，SwiGLU 的 gate/up/down 保留 W8A8；`--linear-bits 8` 使用全模型 W8A8。两种方案均沿 K 轴按 32 个元素分组，每个 token、每个权重输出通道和每个 K 组使用独立对称 scale。Matrix 输出为 INT32；NPU 后端使用四输入 Complex FP32MAC 完成逐组反量化与 FP32 累加，CPU 参考后端执行等价 Host 运算。未经校准的全层 W4A4 与整 K 单 scale 会产生错误首 token，因此不再作为默认部署路径。
 
-当前 Qwen3-0.6B checkpoint 以输入 token `151643` 进行整模回归时，CModel 与 FP32 的首 token 均为 `14582`，logits 余弦相似度为 0.92338；该过程执行 10,176 次 Matrix 调用并逐次核对 INT32 结果。由同一配置导出的部署包在纯 C++ CPU 与 driver/CModel 两个后端上，对提示“你好”均生成“你好”。
+当前 Qwen3-0.6B checkpoint 以输入 token `151643` 进行整模回归时，CModel 与 FP32 的首 token 均为 `14582`，logits 余弦相似度为 0.92338。当前 3072 列分块配置对每个 decode token 执行 11,360 次 Matrix K-group/列块调用；启用缩放累加卸载时另有同样数量的 FP32MAC 调用。由同一配置导出的部署包在纯 C++ CPU 与 driver/CModel 两个后端上，对提示“你好”均生成“你好”。
 
 Host 负责 tokenizer、Embedding Gather、Attention 点积与加权和、KV Head 复用、采样和词表分块。启用 `--integer-host-ops` 后，完整 RMSNorm、RoPE、残差、SwiGLU 和带因果 mask 的 Softmax 由静态 Complex 模板执行；隐藏宽度超过单条指令的 256 元素上限时，编译器生成带 PARTIAL/FINAL 语义的连续分片。词表投影按列分块，使每个权重窗口均落在 24-bit 区域内。单次 next-token 测试采用静态 Prefill 计算；终端对话进程在每轮内保存各 Decoder Layer 的 K/V 张量，用于后续 token 的增量解码。
 
@@ -94,6 +94,18 @@ make qwen3-chat \
 ```
 
 CPU 参考后端会在首次使用各线性层时将 Matrix-B 排列转换为连续的输出通道点积布局，并在后续 token 和对话轮次中复用。主机构建默认使用本机指令集；交叉构建或生成可移植二进制时必须通过 `QWEN3_CHAT_ARCH_FLAGS` 指定目标架构参数，或将其置空。
+
+设置 `QWEN3_PROFILE_LAYERS=1` 可输出每层 Host 墙钟时间和 RTL 周期。CPU 冷启动与同一会话的热态 decode 应分开观察：
+
+```bash
+QWEN3_PROFILE_LAYERS=1 OMP_NUM_THREADS=12 \
+  .work/qwen3_int8/qwen3_chat \
+  --package /path/to/qwen3.npu \
+  --backend cpu --max-new-tokens 2 --max-context-tokens 16 \
+  2>&1 | tee .work/logs/qwen3_cpu_per_layer.log
+python3 soc/tools/analyze_qwen_profile.py \
+  .work/logs/qwen3_cpu_per_layer.log
+```
 
 两个程序均支持 `/clear`、`/help` 和 `/exit`。`--max-context-tokens` 控制聊天模板长度，`--system-prompt` 设置 system 消息。默认关闭 thinking，并在 assistant 前缀中写入 tokenizer 定义的 `<think>\n\n</think>\n\n` token 序列；如果量化模型随后错误地产生 `<think>` 或 `</think>`，Runtime 会把它归一化为本轮 `<|im_end|>` 边界，不显示标记及其后的内容。指定 `--enable-thinking` 后，模型生成的 `<think>`、推理正文和 `</think>` 会随其他 token 一同流式显示。Thinking 通常超过 128 token，应同时指定足够的生成和上下文长度，例如 `--enable-thinking --max-new-tokens 512 --max-context-tokens 1024`。部署包导出器从 tokenizer 解析 `<|im_start|>` 和 `<|im_end|>`，并强制把 `<|im_end|>` 写入终止 token 集合；终止 token 作为协议边界被 Runtime 消费，不会显示在回答正文中。
 

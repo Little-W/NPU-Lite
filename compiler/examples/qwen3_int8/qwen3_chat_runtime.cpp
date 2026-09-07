@@ -21,10 +21,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -203,6 +205,12 @@ std::uint64_t pair_key(std::uint32_t left, std::uint32_t right) {
   return (static_cast<std::uint64_t>(left) << 32U) | right;
 }
 
+std::uint64_t host_template_key(std::uint32_t kind, std::uint32_t width,
+                                std::uint32_t rows) {
+  return (static_cast<std::uint64_t>(kind) << 48U) |
+         (static_cast<std::uint64_t>(rows) << 32U) | width;
+}
+
 class Package {
 public:
   explicit Package(const std::string &path) : file_(path) {
@@ -316,12 +324,16 @@ public:
     return templates_[iterator->second];
   }
 
-  bool has_host_template(std::uint32_t kind, std::uint32_t width) const {
-    return host_by_kind_width_.count(pair_key(kind, width)) != 0;
+  bool has_host_template(std::uint32_t kind, std::uint32_t width,
+                         std::uint32_t rows = 1) const {
+    return host_by_kind_width_.count(
+        host_template_key(kind, width, rows)) != 0;
   }
 
-  TemplateView &host_template(std::uint32_t kind, std::uint32_t width) {
-    const auto found = host_by_kind_width_.find(pair_key(kind, width));
+  TemplateView &host_template(std::uint32_t kind, std::uint32_t width,
+                              std::uint32_t rows = 1) {
+    const auto found = host_by_kind_width_.find(
+        host_template_key(kind, width, rows));
     if (found == host_by_kind_width_.end()) fail("missing integer Host kernel");
     return templates_[found->second];
   }
@@ -548,11 +560,14 @@ private:
         const std::size_t expected_segments =
             (statistic || softmax || rope || fp32_mac) ? 0 :
             (value.operation_kind == 4 ? 2 : 1);
-        if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
+        if ((fp32_mac ? value.rows == 0 || value.rows > 64
+                      : value.rows != 1) ||
+            value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
-            value.inputs.size() != (fp32_mac ? 3U :
-                                    ((statistic || softmax) ? 1U :
-                                     (head_norm_rope ? 3U : 2U))) ||
+            (fp32_mac ?
+                 (value.inputs.size() != 3U && value.inputs.size() != 4U) :
+                 value.inputs.size() != ((statistic || softmax) ? 1U :
+                                         (head_norm_rope ? 3U : 2U))) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
         for (std::size_t input_index = 0;
@@ -561,17 +576,28 @@ private:
           const bool rms_gamma =
               (value.operation_kind == 5U || head_norm_rope) &&
               input_index == 1U;
-          if ((!rms_gamma &&
-               (binding.rank != 2 || binding.shape[0] != 1 ||
-                binding.shape[1] != value.inner)) ||
-              (rms_gamma &&
-               (binding.rank != 1 || binding.shape[0] != value.inner)) ||
-              binding.dtype != (fp32_mac ? NPU_DRV_DTYPE_INT32 :
-                                           NPU_DRV_DTYPE_INT16))
+          if (fp32_mac) {
+            const bool feature_scale = input_index == 1U;
+            const bool row_scale = value.inputs.size() == 4U &&
+                input_index == 2U;
+            if (binding.rank != 2 ||
+                binding.shape[0] != (feature_scale ? 1U : value.rows) ||
+                binding.shape[1] != (row_scale ? 4U : value.inner) ||
+                binding.dtype != NPU_DRV_DTYPE_INT32)
+              fail("invalid FP32 MAC Host input binding");
+          } else if ((!rms_gamma &&
+                      (binding.rank != 2 || binding.shape[0] != 1 ||
+                       binding.shape[1] != value.inner)) ||
+                     (rms_gamma &&
+                      (binding.rank != 1 ||
+                       binding.shape[0] != value.inner)) ||
+                     binding.dtype != NPU_DRV_DTYPE_INT16) {
             fail("invalid integer Host input binding");
+          }
         }
         const auto &output = value.outputs.front();
-        if (output.rank != 2 || output.shape[0] != 1 ||
+        if (output.rank != 2 ||
+            output.shape[0] != (fp32_mac ? value.rows : 1U) ||
             output.shape[1] != (statistic ? 1U : value.inner) ||
             output.dtype != ((statistic || fp32_mac) ?
                               NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
@@ -627,7 +653,10 @@ private:
           value.rows, value.inner, value.columns, value.linear_bits);
       const bool inserted = value.operation_kind == 0
           ? template_by_shape_.emplace(key, templates_.size()).second
-          : host_by_kind_width_.emplace(pair_key(value.operation_kind, value.inner), templates_.size()).second;
+          : host_by_kind_width_.emplace(
+                host_template_key(value.operation_kind, value.inner,
+                                  value.rows),
+                templates_.size()).second;
       if (!inserted) {
         fail("deployment package contains a duplicate NPU template");
       }
@@ -1005,6 +1034,11 @@ public:
   std::uint64_t rtl_eval_nanoseconds() const {
     return rtl_platform_ == nullptr ? 0U
                                     : rtl_platform_->eval_nanoseconds();
+  }
+
+  const char *profile_backend_name() const {
+    if (!use_npu_) return "cpu";
+    return rtl_platform_ == nullptr ? "cmodel" : "rtl_sim";
   }
 
   std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
@@ -1447,6 +1481,60 @@ private:
                          (rtl_platform_ == nullptr ? std::string() : rtl_platform_->failure_detail()));
   }
 
+  void execute_fp32_mac(std::size_t rows, std::size_t width,
+                        const std::vector<std::int32_t> &matrix_output,
+                        const float *weight_scales,
+                        const std::vector<float> &activation_scales,
+                        std::vector<float> &accumulator) {
+    auto &program = package_.host_template(9, width, rows);
+    if (matrix_output.size() != rows * width ||
+        activation_scales.size() > rows || accumulator.size() != rows * width ||
+        program.inputs.size() != 4U || program.outputs.size() != 1U) {
+      fail("FP32 MAC Host kernel argument mismatch");
+    }
+    std::vector<std::int32_t> feature_scale(width);
+    std::vector<std::int32_t> row_scale(rows * 4U, 0);
+    std::vector<std::int32_t> accumulator_words(rows * width);
+    std::vector<std::int32_t> output(rows * width);
+    std::memcpy(feature_scale.data(), weight_scales,
+                width * sizeof(std::int32_t));
+    std::memcpy(accumulator_words.data(), accumulator.data(),
+                accumulator_words.size() * sizeof(std::int32_t));
+    for (std::size_t row = 0; row < activation_scales.size(); ++row) {
+      row_scale[row * 4U] = float_word(activation_scales[row]);
+    }
+    for (std::size_t row = activation_scales.size(); row < rows; ++row) {
+      row_scale[row * 4U] = float_word(1.0F);
+    }
+
+    std::array<std::int64_t, 2> matrix_shape{
+        static_cast<std::int64_t>(rows), static_cast<std::int64_t>(width)};
+    std::array<std::int64_t, 2> feature_shape{
+        1, static_cast<std::int64_t>(width)};
+    std::array<std::int64_t, 2> row_shape{
+        static_cast<std::int64_t>(rows), 4};
+    std::array<DLTensor, 4> tensors{
+        make_tensor(const_cast<std::int32_t *>(matrix_output.data()),
+                    matrix_shape.data(), 2, 32),
+        make_tensor(feature_scale.data(), feature_shape.data(), 2, 32),
+        make_tensor(row_scale.data(), row_shape.data(), 2, 32),
+        make_tensor(accumulator_words.data(), matrix_shape.data(), 2, 32)};
+    std::array<DLTensor *, 4> pointers{
+        &tensors[0], &tensors[1], &tensors[2], &tensors[3]};
+    DLTensor result = make_tensor(output.data(), matrix_shape.data(), 2, 32);
+    DLTensor *result_pointer = &result;
+    program.model.weights = nullptr;
+    const int status = npu_tvm_runtime_invoke(
+        &program.model, pointers.data(), pointers.size(), &result_pointer, 1);
+    if (status != 0) {
+      fail("FP32 MAC Host kernel failed: " + std::to_string(status) +
+           (rtl_platform_ == nullptr ? std::string()
+                                     : rtl_platform_->failure_detail()));
+    }
+    std::memcpy(accumulator.data(), output.data(),
+                output.size() * sizeof(std::int32_t));
+  }
+
   void quantize_source(const std::vector<float> &source,
                        std::size_t row_start, std::size_t active_rows,
                        std::size_t source_inner, std::size_t group_start,
@@ -1773,14 +1861,47 @@ private:
                                      : rtl_platform_->failure_detail()));
     }
     const std::size_t columns = weight.shape[0];
-    const float *weight_scales = reinterpret_cast<const float *>(scale.data);
+    const float *weight_scales = reinterpret_cast<const float *>(scale.data) +
+        group_index * columns + column_start;
+    std::vector<float> accumulator(program.rows * program.columns, 0.0F);
     for (std::size_t row = 0; row < active_rows; ++row) {
-      for (std::size_t column = 0; column < program.columns; ++column) {
-        result[(result_row + row) * columns + column_start + column] +=
-            static_cast<float>(output[row * program.columns + column]) *
-            activation_scales[row] *
-            weight_scales[group_index * columns + column_start + column];
+      std::memcpy(
+          accumulator.data() + row * program.columns,
+          result.data() + (result_row + row) * columns + column_start,
+          program.columns * sizeof(float));
+    }
+    const std::size_t fp32_rows = program.rows == 1U ? 1U : 16U;
+    for (std::size_t fp32_row_start = 0; fp32_row_start < program.rows;
+         fp32_row_start += fp32_rows) {
+      const std::size_t chunk_rows =
+          std::min(fp32_rows, program.rows - fp32_row_start);
+      std::vector<std::int32_t> output_chunk(chunk_rows * program.columns);
+      std::vector<float> accumulator_chunk(chunk_rows * program.columns);
+      std::vector<float> scale_chunk;
+      std::memcpy(output_chunk.data(),
+                  output.data() + fp32_row_start * program.columns,
+                  output_chunk.size() * sizeof(std::int32_t));
+      std::memcpy(accumulator_chunk.data(),
+                  accumulator.data() + fp32_row_start * program.columns,
+                  accumulator_chunk.size() * sizeof(float));
+      if (fp32_row_start < activation_scales.size()) {
+        const std::size_t active_chunk_rows = std::min(
+            chunk_rows, activation_scales.size() - fp32_row_start);
+        scale_chunk.assign(
+            activation_scales.begin() + fp32_row_start,
+            activation_scales.begin() + fp32_row_start + active_chunk_rows);
       }
+      execute_fp32_mac(chunk_rows, program.columns, output_chunk,
+                       weight_scales, scale_chunk, accumulator_chunk);
+      std::memcpy(accumulator.data() + fp32_row_start * program.columns,
+                  accumulator_chunk.data(),
+                  accumulator_chunk.size() * sizeof(float));
+    }
+    for (std::size_t row = 0; row < active_rows; ++row) {
+      std::memcpy(
+          result.data() + (result_row + row) * columns + column_start,
+          accumulator.data() + row * program.columns,
+          program.columns * sizeof(float));
     }
   }
 
@@ -1884,18 +2005,72 @@ public:
     const Config &config = package_.config();
     const std::size_t rows = token_ids.size();
     std::vector<float> values = embedding(token_ids);
+    const char *profile_setting = std::getenv("QWEN3_PROFILE_LAYERS");
+    const bool profile_layers = profile_setting != nullptr &&
+        profile_setting[0] != '\0' && profile_setting[0] != '0';
     for (std::size_t layer = 0; layer < config.layer_count; ++layer) {
+      const auto layer_start = std::chrono::steady_clock::now();
+      const std::uint64_t layer_cycle_start = linear_.rtl_cycles();
       const std::string prefix = "model.layers." + std::to_string(layer);
       std::vector<float> normalized = values;
       linear_.rms_norm(normalized, rows, config.hidden_size,
                         weight(prefix + ".input_layernorm.weight"),
                         config.epsilon);
-      linear_.residual(values, attention(normalized, rows, layer), config.hidden_size);
+      const auto input_norm_stop = std::chrono::steady_clock::now();
+      const std::uint64_t input_norm_cycles = linear_.rtl_cycles();
+      std::vector<float> attention_result = attention(normalized, rows, layer);
+      const auto attention_stop = std::chrono::steady_clock::now();
+      const std::uint64_t attention_cycles = linear_.rtl_cycles();
+      linear_.residual(values, attention_result, config.hidden_size);
+      const auto attention_residual_stop = std::chrono::steady_clock::now();
+      const std::uint64_t attention_residual_cycles = linear_.rtl_cycles();
       normalized = values;
       linear_.rms_norm(normalized, rows, config.hidden_size,
                         weight(prefix + ".post_attention_layernorm.weight"),
                         config.epsilon);
-      linear_.residual(values, feed_forward(normalized, rows, layer), config.hidden_size);
+      const auto post_norm_stop = std::chrono::steady_clock::now();
+      const std::uint64_t post_norm_cycles = linear_.rtl_cycles();
+      std::vector<float> feed_forward_result =
+          feed_forward(normalized, rows, layer);
+      const auto feed_forward_stop = std::chrono::steady_clock::now();
+      const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
+      linear_.residual(values, feed_forward_result, config.hidden_size);
+      const auto layer_stop = std::chrono::steady_clock::now();
+      const std::uint64_t layer_cycles = linear_.rtl_cycles();
+      if (profile_layers) {
+        const auto microseconds = [](auto start, auto stop) {
+          return std::chrono::duration_cast<std::chrono::microseconds>(
+              stop - start).count();
+        };
+        std::cerr
+            << "QWEN3_LAYER_PROFILE backend="
+            << linear_.profile_backend_name()
+            << " layer=" << layer << " rows=" << rows
+            << " total_us=" << microseconds(layer_start, layer_stop)
+            << " input_norm_us="
+            << microseconds(layer_start, input_norm_stop)
+            << " attention_us="
+            << microseconds(input_norm_stop, attention_stop)
+            << " residual1_us="
+            << microseconds(attention_stop, attention_residual_stop)
+            << " post_norm_us="
+            << microseconds(attention_residual_stop, post_norm_stop)
+            << " mlp_us="
+            << microseconds(post_norm_stop, feed_forward_stop)
+            << " residual2_us="
+            << microseconds(feed_forward_stop, layer_stop)
+            << " rtl_cycles=" << layer_cycles - layer_cycle_start
+            << " input_norm_rtl="
+            << input_norm_cycles - layer_cycle_start
+            << " attention_rtl=" << attention_cycles - input_norm_cycles
+            << " residual1_rtl="
+            << attention_residual_cycles - attention_cycles
+            << " post_norm_rtl="
+            << post_norm_cycles - attention_residual_cycles
+            << " mlp_rtl=" << feed_forward_cycles - post_norm_cycles
+            << " residual2_rtl=" << layer_cycles - feed_forward_cycles
+            << '\n';
+      }
     }
     linear_.rms_norm(values, rows, config.hidden_size,
                       weight("model.norm.weight"), config.epsilon);
