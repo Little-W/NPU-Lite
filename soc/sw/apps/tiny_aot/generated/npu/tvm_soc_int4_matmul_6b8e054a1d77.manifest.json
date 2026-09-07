@@ -2,8 +2,8 @@
   "artifact_version": 4,
   "artifacts": {
     "tvm_soc_int4_matmul_6b8e054a1d77.generated_entry.c": {
-      "bytes": 11173,
-      "sha256": "513d4300b24be7e216e3fdb8bbe989ce6b54572cf05f4247c3c09ce9e82293ca"
+      "bytes": 11899,
+      "sha256": "9f6e8badb310646782bd813e5ad25d1eb1aee399a7a8f9e1efe61d1d0f7df925"
     },
     "tvm_soc_int4_matmul_6b8e054a1d77.relax.json": {
       "bytes": 3813,

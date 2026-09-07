@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tvm_backend"))
 sys.path.insert(0, str(ROOT / "traditional"))
 
 import npu_model_compiler
+import tvm_generated_npu_runner
 import tvm_relax_backend
 
 
@@ -133,6 +135,45 @@ def matmul_add_relu_description(dtype: str = "int8") -> dict:
 
 
 class TvmRelaxBackendTests(unittest.TestCase):
+    def test_generated_runner_prefills_all_scheduler_slots(self) -> None:
+        result = types.SimpleNamespace(
+            runtime={
+                "task_entries": 16,
+                "batches": [
+                    list(range(8)),
+                    list(range(8, 16)),
+                    list(range(16, 18)),
+                ],
+                "batch_execution": [
+                    {
+                        "host_sync_before": False,
+                        "host_sync_after": False,
+                        "contains_event_rearm": False,
+                    },
+                    {
+                        "host_sync_before": False,
+                        "host_sync_after": False,
+                        "contains_event_rearm": False,
+                    },
+                    {
+                        "host_sync_before": False,
+                        "host_sync_after": True,
+                        "contains_event_rearm": False,
+                    },
+                ],
+            }
+        )
+
+        source = tvm_generated_npu_runner._execution_rows(
+            result, "test_model", 18
+        )
+
+        self.assertIn(
+            "test_model_submit_range(platform, 0u, 16u)", source
+        )
+        self.assertIn("next_command = 16u", source)
+        self.assertNotIn("test_model_submit(platform, 0u, 8u)", source)
+
     def test_matmul_add_relu_becomes_existing_model_document(self) -> None:
         description = matmul_add_relu_description()
         document = tvm_relax_backend.relax_function_to_model_document(
@@ -867,6 +908,7 @@ class TvmRelaxBackendTests(unittest.TestCase):
             )
             self.assertGreater(first["generated_workspace_bytes"], 0)
             self.assertIn("npu_drv_submit_batch", generated_entry_source)
+            self.assertIn("_submit_range(", generated_entry_source)
             self.assertIn("npu_drv_wait_task", generated_entry_source)
             self.assertIn("wait_for_interrupt", generated_entry_source)
             self.assertNotIn(

@@ -700,6 +700,30 @@ static int npu_tvm_submit_commands(
         &summary);
 }
 
+static int npu_tvm_submit_command_range(
+    const npu_tvm_runtime_platform_t *platform,
+    const npu_tvm_runtime_model_t *model,
+    uint32_t command_offset,
+    uint32_t command_count)
+{
+    while (command_count != 0u) {
+        uint32_t burst_count = command_count;
+        int result;
+
+        if (burst_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {
+            burst_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
+        }
+        result = npu_tvm_submit_commands(
+            platform, model, command_offset, burst_count);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        command_offset += burst_count;
+        command_count -= burst_count;
+    }
+    return NPU_DRV_OK;
+}
+
 static int npu_tvm_wait_and_ack(
     const npu_tvm_runtime_platform_t *platform,
     uint16_t command_id)
@@ -796,10 +820,7 @@ static int npu_tvm_execute(
         if (initial_count > model->task_entries) {
             initial_count = model->task_entries;
         }
-        if (initial_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {
-            initial_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
-        }
-        result = npu_tvm_submit_commands(
+        result = npu_tvm_submit_command_range(
             platform, model, 0u, initial_count);
         if (result != NPU_DRV_OK) {
             return result;

@@ -33,6 +33,7 @@ typedef struct {
     uint32_t clean_count;
     uint32_t invalidate_count;
     uint32_t submit_count;
+    uint32_t submit_count_at_first_status_query;
     uint32_t status_query_count;
     uint32_t ack_count;
     uint32_t ack_busy_remaining;
@@ -187,6 +188,10 @@ static int fake_control(void *context,
     }
     if (operation == NPU_DRV_CTL_QUERY &&
         rs2 == NPU_DRV_QUERY_STATUS) {
+        if (fake->status_query_count == 0u) {
+            fake->submit_count_at_first_status_query =
+                fake->submit_count;
+        }
         fake->status_query_count++;
         *rd = NPU_DRV_TASK_TERMINAL |
               ((uint64_t)fake->terminal_status << 4u) |
@@ -579,7 +584,7 @@ static int test_success_and_validation(void)
     return 0;
 }
 
-static int test_sliding_outstanding_window(void)
+static int test_multi_burst_sliding_outstanding_window(void)
 {
     static const uint8_t weights[] = {5u, 6u, 7u, 8u};
     uint8_t input_storage[] = {99u, 1u, 2u, 3u, 4u};
@@ -591,11 +596,11 @@ static int test_sliding_outstanding_window(void)
     npu_drv_platform_ops_t operations;
     npu_tvm_runtime_platform_t platform;
     npu_driver_t driver;
-    npu_drv_cmd128_t commands[10];
-    uint16_t command_ids[10];
+    npu_drv_cmd128_t commands[18];
+    uint16_t command_ids[18];
     npu_tvm_runtime_binding_t input_binding;
     npu_tvm_runtime_binding_t output_binding;
-    npu_tvm_runtime_batch_t batches[2];
+    npu_tvm_runtime_batch_t batches[3];
     npu_tvm_runtime_model_t model;
     DLTensor input;
     DLTensor output;
@@ -608,16 +613,19 @@ static int test_sliding_outstanding_window(void)
     CHECK(npu_drv_init(&driver, &operations) == NPU_DRV_OK);
     platform = fake_runtime_platform(&fake, &driver);
     make_bindings(&input_binding, &output_binding);
-    for (index = 0u; index < 10u; index++) {
+    for (index = 0u; index < 18u; index++) {
         command_ids[index] = (uint16_t)(32u + index);
         commands[index] = make_command(command_ids[index]);
     }
     memset(batches, 0, sizeof(batches));
     batches[0].command_count = 8u;
     batches[1].command_offset = 8u;
-    batches[1].command_count = 2u;
+    batches[1].command_count = 8u;
     batches[1].command_id_offset = 8u;
-    batches[1].host_sync_after = 1u;
+    batches[2].command_offset = 16u;
+    batches[2].command_count = 2u;
+    batches[2].command_id_offset = 16u;
+    batches[2].host_sync_after = 1u;
     model = make_model(
         commands,
         command_ids,
@@ -625,10 +633,10 @@ static int test_sliding_outstanding_window(void)
         &input_binding,
         &output_binding,
         batches);
-    model.command_count = 10u;
-    model.command_id_count = 10u;
-    model.batch_count = 2u;
-    model.task_entries = 8u;
+    model.command_count = 18u;
+    model.command_id_count = 18u;
+    model.batch_count = 3u;
+    model.task_entries = 16u;
     make_tensors(
         &input,
         &output,
@@ -641,9 +649,10 @@ static int test_sliding_outstanding_window(void)
     CHECK(npu_tvm_runtime_register_platform(&platform) == NPU_DRV_OK);
     CHECK(npu_tvm_runtime_invoke(
               &model, inputs, 1, outputs, 1) == NPU_DRV_OK);
-    CHECK(fake.submit_count == 3u);
-    CHECK(fake.status_query_count == 10u);
-    CHECK(fake.ack_count == 10u);
+    CHECK(fake.submit_count_at_first_status_query == 2u);
+    CHECK(fake.submit_count == 4u);
+    CHECK(fake.status_query_count == 18u);
+    CHECK(fake.ack_count == 18u);
     CHECK(fake.fence_count == 1u);
     CHECK(output_storage[0] == TEST_OUTPUT_VALUE);
     npu_tvm_runtime_unregister_platform();
@@ -762,7 +771,7 @@ int main(void)
 {
     CHECK(test_platform_registration() == 0);
     CHECK(test_success_and_validation() == 0);
-    CHECK(test_sliding_outstanding_window() == 0);
+    CHECK(test_multi_burst_sliding_outstanding_window() == 0);
     CHECK(test_error_cleanup() == 0);
     puts("npu_tvm_runtime mock-driver tests: PASS");
     return 0;

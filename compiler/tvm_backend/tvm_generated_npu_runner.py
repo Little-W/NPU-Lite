@@ -185,10 +185,9 @@ def _execution_rows(result: Any, prefix: str, command_count: int) -> str:
     initial = min(
         command_count,
         int(result.runtime["task_entries"]),
-        8,
     )
     return f"""\
-    result = {prefix}_submit(platform, 0u, {initial}u);
+    result = {prefix}_submit_range(platform, 0u, {initial}u);
     if (result != NPU_DRV_OK) {{
         goto cleanup;
     }}
@@ -447,6 +446,29 @@ static int {prefix}_submit(
     }}
     return npu_drv_submit_batch(
         platform->driver, commands, command_count, responses, &summary);
+}}
+
+static int {prefix}_submit_range(
+    const npu_generated_model_platform_t *platform,
+    uint32_t command_offset,
+    uint32_t command_count)
+{{
+    while (command_count != 0u) {{
+        uint32_t burst_count = command_count;
+        int result;
+
+        if (burst_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {{
+            burst_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
+        }}
+        result = {prefix}_submit(
+            platform, command_offset, burst_count);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+        command_offset += burst_count;
+        command_count -= burst_count;
+    }}
+    return NPU_DRV_OK;
 }}
 
 int32_t {entry_symbol}(

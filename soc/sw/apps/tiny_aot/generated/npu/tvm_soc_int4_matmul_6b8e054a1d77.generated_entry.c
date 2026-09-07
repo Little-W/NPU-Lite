@@ -139,6 +139,29 @@ static int tvm_soc_int4_matmul_6b8e054a1d77_generated_submit(
         platform->driver, commands, command_count, responses, &summary);
 }
 
+static int tvm_soc_int4_matmul_6b8e054a1d77_generated_submit_range(
+    const npu_generated_model_platform_t *platform,
+    uint32_t command_offset,
+    uint32_t command_count)
+{
+    while (command_count != 0u) {
+        uint32_t burst_count = command_count;
+        int result;
+
+        if (burst_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {
+            burst_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
+        }
+        result = tvm_soc_int4_matmul_6b8e054a1d77_generated_submit(
+            platform, command_offset, burst_count);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        command_offset += burst_count;
+        command_count -= burst_count;
+    }
+    return NPU_DRV_OK;
+}
+
 int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
     const npu_generated_model_platform_t *platform,
     uint8_t *arena_cpu,
@@ -252,7 +275,7 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         goto cleanup;
     }
     core_started = 1;
-    result = tvm_soc_int4_matmul_6b8e054a1d77_generated_submit(platform, 0u, 4u);
+    result = tvm_soc_int4_matmul_6b8e054a1d77_generated_submit_range(platform, 0u, 4u);
     if (result != NPU_DRV_OK) {
         goto cleanup;
     }
