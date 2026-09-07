@@ -23,6 +23,13 @@ module npu_lsc (
   input  logic        l1_write_idle_i,
   input  logic        mif_idle_i,
   input  logic        s_axi_idle_i,
+  input  logic        program_idle_i,
+  input  logic        program_busy_i,
+  input  logic        program_done_i,
+  input  logic        program_error_i,
+  input  logic [7:0]  program_error_status_i,
+  input  logic [31:0] program_submitted_count_i,
+  input  logic [31:0] program_completed_count_i,
 
   input  logic        soft_reset_req_i,
   input  logic        internal_soft_reset_done_i,
@@ -36,6 +43,10 @@ module npu_lsc (
   output logic        single_step_pulse_o,
   output logic        internal_soft_reset_pulse_o,
   output logic        core_idle_o,
+  output logic        program_start_pulse_o,
+  output logic        program_clear_pulse_o,
+  output logic [47:0] program_addr_o,
+  output logic [31:0] program_command_count_o,
 
   input  logic        task_terminal_valid_i,
   output logic        task_terminal_ready_o,
@@ -112,6 +123,9 @@ module npu_lsc (
   logic [7:0] module_clk_enable_q;
   logic wdt_enable_q;
   logic [31:0] wdt_timeout_cycles_q;
+  logic [47:0] program_addr_q;
+  logic [31:0] program_command_count_q;
+  logic program_done_d_q;
   reset_state_e reset_state_q;
   logic csr_soft_reset_req_q;
 
@@ -119,6 +133,8 @@ module npu_lsc (
   logic config_idle;
   logic all_drain_idle;
   logic reset_requested;
+  logic [48:0] program_last_beat_addr;
+  logic program_range_valid;
 
   function automatic logic [63:0] write_mask(input logic [7:0] strobe);
     logic [63:0] mask;
@@ -171,12 +187,14 @@ module npu_lsc (
                      && ts_idle_i
                      && (&eng_quiescent_i)
                      && l1_idle_i
-                     && mif_idle_i;
+                     && mif_idle_i
+                     && program_idle_i;
   assign core_idle_o = config_idle && s_axi_idle_i;
   assign all_drain_idle = ts_quiescent_i
                         && (&eng_quiescent_i)
                         && l1_idle_i
                         && mif_idle_i
+                        && program_idle_i
                         && s_axi_idle_i;
   assign reset_requested = soft_reset_req_i || csr_soft_reset_req_q;
 
@@ -185,10 +203,11 @@ module npu_lsc (
                           && !power_down_req_i;
   assign cfe_quiesce_o = (reset_state_q != RESET_IDLE)
                        || ((power_down_req_i || stop_q)
-                           && cmd_ingress_idle_i);
+                           && cmd_ingress_idle_i && program_idle_i);
   assign ts_quiesce_o  = (reset_state_q != RESET_IDLE)
                        || ((power_down_req_i || stop_q)
-                           && cmd_ingress_idle_i && cfe_idle_i);
+                           && cmd_ingress_idle_i && program_idle_i
+                           && cfe_idle_i);
   assign eng_abort_o   = {4{reset_state_q == RESET_DRAIN}};
   assign soft_reset_done_o = reset_state_q == RESET_DONE;
   assign power_down_ack_o = power_down_req_i && core_idle_o && stop_q;
@@ -212,6 +231,15 @@ module npu_lsc (
   assign module_clk_enable_o   = module_clk_enable_q;
   assign wdt_enable_o          = wdt_enable_q;
   assign wdt_timeout_cycles_o  = wdt_timeout_cycles_q;
+  assign program_addr_o = program_addr_q;
+  assign program_command_count_o = program_command_count_q;
+
+  assign program_last_beat_addr = {1'b0, program_addr_q}
+    + ({17'd0, program_command_count_q} << 4) - 49'd8;
+  assign program_range_valid = (program_command_count_q != 0)
+    && !program_last_beat_addr[48]
+    && (program_addr_q >= m_axi_addr_base_q)
+    && (program_last_beat_addr[47:0] <= m_axi_addr_limit_q);
 
   always_comb begin
     csr_read_data = 64'd0;
@@ -264,6 +292,15 @@ module npu_lsc (
         16'h02c0: csr_read_data = {63'd0, wdt_enable_q};
         16'h02c8: csr_read_data = {32'd0, wdt_timeout_cycles_q};
         16'h02d0: csr_read_data = {56'd0, module_clk_enable_q};
+        16'h0300: csr_read_data = {16'd0, program_addr_q};
+        16'h0308: csr_read_data = {32'd0, program_command_count_q};
+        16'h0310: csr_read_data = 64'd0;
+        16'h0318: csr_read_data = {
+          48'd0, program_error_status_i, 5'd0,
+          program_error_i, program_done_i, program_busy_i
+        };
+        16'h0320: csr_read_data = {32'd0, program_submitted_count_i};
+        16'h0328: csr_read_data = {32'd0, program_completed_count_i};
         default:  csr_read_data = 64'd0;
       endcase
     end
@@ -299,17 +336,25 @@ module npu_lsc (
       module_clk_enable_q          <= 8'hff;
       wdt_enable_q                 <= 1'b0;
       wdt_timeout_cycles_q         <= 32'd0;
+      program_addr_q               <= 48'd0;
+      program_command_count_q      <= 32'd0;
+      program_done_d_q             <= 1'b0;
       reset_state_q                <= RESET_IDLE;
       csr_soft_reset_req_q         <= 1'b0;
       single_step_pulse_o          <= 1'b0;
       internal_soft_reset_pulse_o  <= 1'b0;
       interface_error_clear_o      <= 1'b0;
       wdt_kick_o                   <= 1'b0;
+      program_start_pulse_o        <= 1'b0;
+      program_clear_pulse_o        <= 1'b0;
     end else begin
       single_step_pulse_o         <= 1'b0;
       internal_soft_reset_pulse_o <= 1'b0;
       interface_error_clear_o     <= 1'b0;
       wdt_kick_o                  <= 1'b0;
+      program_start_pulse_o       <= 1'b0;
+      program_clear_pulse_o       <= 1'b0;
+      program_done_d_q            <= program_done_i;
 
       if (rsp_valid_q && reg_rsp_ready_i) begin
         rsp_valid_q <= 1'b0;
@@ -496,9 +541,59 @@ module npu_lsc (
                 module_clk_enable_q <= reg_req_wdata_i[7:0];
               end
             end
+            16'h0300: begin
+              if (!config_idle || (|reg_req_wdata_i[63:40])
+                  || (|reg_req_wdata_i[3:0])) begin
+                rsp_status_q <= 2'b10;
+              end else begin
+                program_addr_q <= merge_write48(
+                  program_addr_q, reg_req_wdata_i[47:0],
+                  reg_req_wstrb_i[5:0]
+                );
+              end
+            end
+            16'h0308: begin
+              if (!config_idle || (|reg_req_wdata_i[63:32])) begin
+                rsp_status_q <= 2'b10;
+              end else begin
+                if (reg_req_wstrb_i[0])
+                  program_command_count_q[7:0] <= reg_req_wdata_i[7:0];
+                if (reg_req_wstrb_i[1])
+                  program_command_count_q[15:8] <= reg_req_wdata_i[15:8];
+                if (reg_req_wstrb_i[2])
+                  program_command_count_q[23:16] <= reg_req_wdata_i[23:16];
+                if (reg_req_wstrb_i[3])
+                  program_command_count_q[31:24] <= reg_req_wdata_i[31:24];
+              end
+            end
+            16'h0310: begin
+              if ((|reg_req_wdata_i[63:2])
+                  || (reg_req_wdata_i[0] && reg_req_wdata_i[1])
+                  || (reg_req_wdata_i[0]
+                      && (!config_idle || !accept_new_cmd_o
+                          || !program_range_valid))
+                  || (reg_req_wdata_i[1] && !program_idle_i)) begin
+                rsp_status_q <= 2'b10;
+              end else begin
+                if (reg_req_wdata_i[0] && reg_req_wstrb_i[0]) begin
+                  program_start_pulse_o <= 1'b1;
+                end
+                if (reg_req_wdata_i[1] && reg_req_wstrb_i[0]) begin
+                  program_clear_pulse_o <= 1'b1;
+                end
+              end
+            end
             default: begin
             end
           endcase
+        end
+      end
+
+      if (program_done_i && !program_done_d_q) begin
+        if (program_error_i) begin
+          irq_status_q[2] <= 1'b1;
+        end else begin
+          irq_status_q[0] <= 1'b1;
         end
       end
 
@@ -531,6 +626,15 @@ module npu_lsc (
         fault_status_q     <= interface_error_status_i;
         fault_addr_q       <= interface_error_addr_i;
         irq_status_q[2]    <= 1'b1;
+      end else if (program_done_i && !program_done_d_q
+                   && program_error_i && !fault_valid_q) begin
+        fault_valid_q      <= 1'b1;
+        fault_command_id_q <= 12'hfff;
+        fault_engine_q     <= 4'd0;
+        fault_opcode_q     <= 8'd0;
+        fault_status_q     <= program_error_status_i;
+        fault_addr_q       <= program_addr_q
+                            + {12'd0, program_submitted_count_i, 4'd0};
       end else if (wdt_timeout_i && !fault_valid_q) begin
         fault_valid_q      <= 1'b1;
         fault_command_id_q <= 12'hfff;

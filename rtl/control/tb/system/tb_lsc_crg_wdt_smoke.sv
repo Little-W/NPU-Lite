@@ -56,6 +56,18 @@ module tb_lsc_crg_wdt_smoke;
   logic s_axi_idle;
   logic cmd_ingress_idle;
   logic cfe_idle;
+  logic program_idle;
+  logic program_busy;
+  logic program_done;
+  logic program_error;
+  logic [7:0] program_error_status;
+  logic [31:0] program_submitted_count;
+  logic [31:0] program_completed_count;
+  logic program_start_pulse;
+  logic program_clear_pulse;
+  logic [47:0] program_addr;
+  logic [31:0] program_command_count;
+  logic saw_program_start;
 
   logic wdt_enable;
   logic [31:0] wdt_timeout_cycles;
@@ -101,6 +113,13 @@ module tb_lsc_crg_wdt_smoke;
     .l1_write_idle_i(1'b1),
     .mif_idle_i(1'b1),
     .s_axi_idle_i(s_axi_idle),
+    .program_idle_i(program_idle),
+    .program_busy_i(program_busy),
+    .program_done_i(program_done),
+    .program_error_i(program_error),
+    .program_error_status_i(program_error_status),
+    .program_submitted_count_i(program_submitted_count),
+    .program_completed_count_i(program_completed_count),
     .soft_reset_req_i(soft_reset_req),
     .internal_soft_reset_done_i(internal_soft_reset_done),
     .power_down_req_i(1'b0),
@@ -113,6 +132,10 @@ module tb_lsc_crg_wdt_smoke;
     .single_step_pulse_o(single_step_pulse),
     .internal_soft_reset_pulse_o(internal_soft_reset_pulse),
     .core_idle_o(lsc_core_idle),
+    .program_start_pulse_o(program_start_pulse),
+    .program_clear_pulse_o(program_clear_pulse),
+    .program_addr_o(program_addr),
+    .program_command_count_o(program_command_count),
     .task_terminal_valid_i(task_terminal_valid),
     .task_terminal_ready_o(task_terminal_ready),
     .task_command_id_i(task_command_id),
@@ -204,6 +227,14 @@ module tb_lsc_crg_wdt_smoke;
     end
   endtask
 
+  always_ff @(posedge clk) begin
+    if (!sync_reset_n) begin
+      saw_program_start <= 1'b0;
+    end else if (program_start_pulse) begin
+      saw_program_start <= 1'b1;
+    end
+  end
+
   initial begin
     logic [63:0] read_data;
     logic [1:0] response_status;
@@ -236,6 +267,13 @@ module tb_lsc_crg_wdt_smoke;
     s_axi_idle               = 1'b1;
     cmd_ingress_idle         = 1'b1;
     cfe_idle                 = 1'b1;
+    program_idle             = 1'b1;
+    program_busy             = 1'b0;
+    program_done             = 1'b0;
+    program_error            = 1'b0;
+    program_error_status     = NPU_STATUS_SUCCESS;
+    program_submitted_count  = 32'd0;
+    program_completed_count  = 32'd0;
 
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
@@ -319,6 +357,43 @@ module tb_lsc_crg_wdt_smoke;
       $fatal(1, "LSC restart after graceful stop failed");
     end
     csr_access(1'b1, 16'h00a8, 64'h0, read_data, response_status);
+
+    csr_access(1'b1, 16'h0300, 64'h0000_0000_0000_4000,
+               read_data, response_status);
+    csr_access(1'b1, 16'h0308, 64'd3, read_data, response_status);
+    csr_access(1'b1, 16'h0310, 64'd1, read_data, response_status);
+    if ((response_status != 2'b00) || !saw_program_start ||
+        (program_addr != 48'h4000) || (program_command_count != 32'd3)) begin
+      $fatal(1, "LSC did not launch a valid static program");
+    end
+    program_idle = 1'b0;
+    program_busy = 1'b1;
+    #1;
+    if (lsc_core_idle || cfe_quiesce || ts_quiesce) begin
+      $fatal(1, "active static program was reported idle or quiesced");
+    end
+    program_submitted_count = 32'd3;
+    program_completed_count = 32'd3;
+    program_busy = 1'b0;
+    program_idle = 1'b1;
+    program_done = 1'b1;
+    @(posedge clk);
+    #1;
+    if (!irq_done) begin
+      $fatal(1, "static program completion did not raise done interrupt");
+    end
+    csr_access(1'b1, 16'h00a0, 64'd1,
+               read_data, response_status);
+    program_done = 1'b0;
+    csr_access(1'b1, 16'h0310, 64'd2, read_data, response_status);
+    if ((response_status != 2'b00) || program_done || program_error) begin
+      $fatal(1, "LSC static program clear failed");
+    end
+    csr_access(1'b1, 16'h0300, 64'h0000_0000_0000_4008,
+               read_data, response_status);
+    if ((response_status != 2'b10) || (program_addr != 48'h4000)) begin
+      $fatal(1, "LSC accepted an unaligned static program address");
+    end
 
     @(negedge clk);
     task_command_id     = 12'h033;
@@ -407,6 +482,10 @@ module tb_lsc_crg_wdt_smoke;
         m_axi_addr_base, m_axi_addr_limit,
         param_l1_base, param_l1_limit, param_lock,
         l1_host_access_enable, lsc_module_clk_enable,
+        program_idle, program_busy, program_done, program_error,
+        program_error_status, program_submitted_count,
+        program_completed_count, program_start_pulse,
+        program_clear_pulse, program_addr, program_command_count,
         wdt_reset_req, core_clk_gated, noc_clk_gated
       }
     );

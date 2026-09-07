@@ -264,3 +264,9 @@ task ACK。CPU 的控制职责由逐命令写入、查询和回收，缩减为�
 interconnect master。仲裁器按完整 MIF transaction 锁定响应归属，多 beat 读期间不
 切换客户端；两端同时请求时按 transaction 轮转。独立回归覆盖 2-beat 读、单 beat
 读和 MIF 地址检查只返回一个内部错误响应的情况，确认错误返回也会正确释放归属。
+
+LSC 已为该路径实现 `0x0300～0x0328` 的 program 地址、命令数、控制、状态和计数器
+寄存器。doorbell 只在 Core 已启动且 NPU 内部完全空闲时接受，并在启动前验证整个
+程序物理范围；程序 busy 计入 Core idle/正常 stop 条件，成功和失败分别复用现有
+done/error IRQ 状态。因此 SoC 的 PLIC 接线仍维持单一 NPU 中断源，中断处理函数通过
+`IRQ_STATUS` 和 `PROGRAM_STATUS` 判断原因。

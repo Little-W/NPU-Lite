@@ -4619,9 +4619,23 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | `0x02C0` | `WDT_CONTROL` | RW | bit 0 使能 WDT，bit 1 写 1 产生喂狗脉冲 |
 | `0x02C8` | `WDT_TIMEOUT_CYCLES` | RW | WDT 的 32-bit 超时周期数 |
 | `0x02D0` | `MODULE_CLK_ENABLE` | RW | 低 8 bit 控制八个模块的时钟使能 |
+| `0x0300` | `PROGRAM_ADDR` | RW idle-only | 静态 cmd128 程序物理首地址，16B 对齐 |
+| `0x0308` | `PROGRAM_COMMAND_COUNT` | RW idle-only | 静态程序的 cmd128 数量 |
+| `0x0310` | `PROGRAM_CONTROL` | WO | bit 0 启动，bit 1 清除粘滞完成状态 |
+| `0x0318` | `PROGRAM_STATUS` | RO | busy、done、error 和首个程序错误 status |
+| `0x0320` | `PROGRAM_SUBMITTED` | RO | 已被 CFE 接受的命令数 |
+| `0x0328` | `PROGRAM_COMPLETED` | RO | 已完成并由 sequencer ACK 的任务数 |
 
 `idle-only` 寄存器在命令入口、CFE、TS、执行单元、L1BUF 或 MIF 忙时写入必须返回 `SLVERR`，原值保持不变。检查该属性时不计入正在处理本次寄存器访问的 AXI Slave 事务，否则每次配置写入都会被自身造成的 `s_axi_idle_i=0` 拒绝。用于复位、断电和状态查询的 `core_idle_o` 仍包含 `s_axi_idle_i`，必须等 AXI Slave 的外部读写事务以及 B/R response 处理完毕后才能置 1；命令响应 FIFO 是否为空要由软件另外确认。
 复位后 `M_AXI_ADDR_BASE=0`，`M_AXI_ADDR_LIMIT=0x00FF_FFFF_FFF8`，对应 40-bit 物理地址空间中最后一个 8B 对齐的 beat 起始地址。软件可在启动 NPU 前缩小该允许访问范围。
+
+`PROGRAM_CONTROL.START` 只在 Core 已启动且命令入口、CFE、TaskScheduler、执行单元、
+L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉冲前检查命令数
+非零、`PROGRAM_ADDR` 为 16B 对齐，以及程序最后一个 64-bit beat 位于
+`M_AXI_ADDR_BASE/LIMIT` 内；失败的控制写返回 `SLVERR`。程序运行期间普通 CMD
+入口暂停接收，任务终态仍进入既有 LSC fault/IRQ 通路。整个程序成功时设置
+`IRQ_STATUS.DONE`，程序取指、接收或任务错误时设置 `IRQ_STATUS.ERROR`，PLIC 仍只需
+接收 SoC 顶层合并后的一路 NPU 中断。
 
 `NPU_VERSION` 位域固定如下：
 
