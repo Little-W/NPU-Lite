@@ -1234,26 +1234,32 @@ module npu_inline_desc_decode (
             function_mode = 32'd18;
             src_dtype = NPU_DTYPE_INT32;
             src1_dtype = NPU_DTYPE_INT32;
-            src2_dtype = NPU_DTYPE_RESERVED;
+            src2_dtype = payload[1] ? NPU_DTYPE_INT32 : NPU_DTYPE_RESERVED;
             dst_dtype = NPU_DTYPE_INT32;
             numeric_cfg[1:0] = NPU_DTYPE_INT32;
             numeric_cfg[3:2] = NPU_DTYPE_INT32;
-            numeric_cfg[5:4] = NPU_DTYPE_RESERVED;
+            numeric_cfg[5:4] = src2_dtype;
             numeric_cfg[7:6] = NPU_DTYPE_INT32;
             numeric_cfg[12] = 1'b1;
             desc_flat_o[128 +: 64] = aux_addr;
+            desc_flat_o[192 +: 64] = payload[1]
+              ? lref16_addr(payload[18:3]) : 64'd0;
             row_bytes_src =
                 {21'd0, length[8:1], 3'b000} +
                 (length[0] ? 32'd8 : 32'd0);
             desc_flat_o[16'h50 * 8 +: 32] = row_bytes_src;
-            desc_flat_o[16'h54 * 8 +: 32] = row_bytes_src;
+            desc_flat_o[16'h54 * 8 +: 32] = payload[2]
+              ? 32'd0 : row_bytes_src;
+            desc_flat_o[16'h58 * 8 +: 32] = payload[1]
+              ? 32'd16 : 32'd0;
             desc_flat_o[16'h5c * 8 +: 32] = row_bytes_src;
-            // Byte 0xac selects raw FP32 (0) or signed INT32 conversion (1)
-            // for src0. src1 and the in-place destination are binary32.
-            desc_flat_o[16'hac * 8 +: 8] = {7'd0, payload[0]};
+            // Byte 0xac selects src0 conversion, optional row-scale input,
+            // and feature broadcast for the static weight-scale vector.
+            desc_flat_o[16'hac * 8 +: 8] = {5'd0, payload[2:0]};
             valid_o = valid_o &&
                       (header_dtype == NPU_DTYPE_INT32) &&
-                      (payload[18:1] == 18'd0);
+                      (!payload[1] ? payload[18:3] == 16'd0 :
+                       payload[18:3] <= 16'hfffc);
           end
 
           default: begin

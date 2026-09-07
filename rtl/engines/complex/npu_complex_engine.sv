@@ -261,6 +261,7 @@ module npu_complex_engine (
   wire [31:0] route_function = desc_i[16'h4c * 8 +: 32];
   wire [31:0] route_src0_stride = desc_i[16'h50 * 8 +: 32];
   wire [31:0] route_src1_stride = desc_i[16'h54 * 8 +: 32];
+  wire [31:0] route_src2_stride = desc_i[16'h58 * 8 +: 32];
   wire [31:0] route_dst_stride = desc_i[16'h5c * 8 +: 32];
   wire [24:0] route_tensor_bytes =
       25'(route_rows[5:0]) * 25'(route_src0_stride[19:0]);
@@ -281,6 +282,12 @@ module npu_complex_engine (
   wire [19:0] route_fp32_stride = {8'd0, route_fp32_beats, 3'b000};
   wire [2:0] route_slice_role = desc_i[16'hac * 8 +: 3];
   wire route_fp32_mac_i32 = desc_i[16'hac * 8];
+  wire route_fp32_mac_row_scale = desc_i[16'hac * 8 + 1];
+  wire route_fp32_mac_src1_feature = desc_i[16'hac * 8 + 2];
+  wire [24:0] route_row_scale_bytes =
+      {15'd0, route_rows[5:0], 4'b0000};
+  wire [24:0] route_src2_end = {5'd0, route_src2_base[19:0]} +
+                               route_row_scale_bytes;
   wire [24:0] route_sum_dst_bytes = {16'd0, route_rows[5:0], 3'b000};
   wire [24:0] route_sum_dst_end =
       {5'd0, route_dst_base[19:0]} + route_sum_dst_bytes;
@@ -364,24 +371,31 @@ module npu_complex_engine (
   wire mac_desc_valid =
       desc_i[7:0] == 8'h01 && desc_i[15:8] == 8'h04 &&
       desc_i[31:16] == 16'd256 && desc_i[63:32] == 0 &&
-      route_numeric_cfg == 32'h0000_108a && route_function == 32'd18 &&
+      route_numeric_cfg == (route_fp32_mac_row_scale
+          ? 32'h0000_10aa : 32'h0000_108a) &&
+      route_function == 32'd18 &&
       route_rows >= 1 && route_rows <= 32 &&
       route_length >= 1 && route_length <= 256 &&
       route_valid_length == route_length &&
       route_src0_stride == {12'd0, route_fp32_stride} &&
-      route_src1_stride == {12'd0, route_fp32_stride} &&
+      route_src1_stride == (route_fp32_mac_src1_feature
+          ? 32'd0 : {12'd0, route_fp32_stride}) &&
       route_dst_stride == {12'd0, route_fp32_stride} &&
-      desc_i[16'h58 * 8 +: 32] == 0 &&
+      route_src2_stride == (route_fp32_mac_row_scale ? 32'd16 : 32'd0) &&
       route_src0_base[63:20] == 0 && route_src1_base[63:20] == 0 &&
-      route_dst_base[63:20] == 0 && route_src2_base == 0 &&
+      route_dst_base[63:20] == 0 &&
+      (route_fp32_mac_row_scale
+          ? route_src2_base[63:20] == 0 : route_src2_base == 0) &&
       route_src0_base[2:0] == 0 && route_src1_base[2:0] == 0 &&
       route_dst_base[2:0] == 0 &&
+      (!route_fp32_mac_row_scale || route_src2_base[3:0] == 0) &&
       route_src0_end <= 25'h10_0000 &&
       route_src1_end <= 25'h10_0000 && route_dst_end <= 25'h10_0000 &&
+      (!route_fp32_mac_row_scale || route_src2_end <= 25'h10_0000) &&
       route_dst_base != route_src0_base &&
       route_dst_base != route_src1_base &&
       route_dst_src0_safe && route_dst_src1_safe &&
-      desc_i[16'hac * 8 + 1 +: 7] == 0 &&
+      desc_i[16'hac * 8 + 3 +: 5] == 0 &&
       desc_i[340 +: 44] == 0 && desc_i[404 +: 44] == 0 &&
       desc_i[16'h60 * 8 +: 76*8] == 0 &&
       desc_i[16'had * 8 +: 31*8] == 0;
@@ -867,11 +881,14 @@ module npu_complex_engine (
     .desc_valid_i(mac_desc_valid),
     .src0_base_i(route_src0_base[19:0]),
     .src1_base_i(route_src1_base[19:0]),
+    .row_scale_base_i(route_src2_base[19:0]),
     .dst_base_i(route_dst_base[19:0]),
     .row_stride_i(route_fp32_stride),
+    .src1_row_stride_i(route_src1_stride[19:0]),
     .length_i(route_length[8:0]),
     .rows_i(route_rows[5:0]),
     .src0_i32_i(route_fp32_mac_i32),
+    .row_scale_enable_i(route_fp32_mac_row_scale),
     .done_valid_o(mac_done_valid),
     .done_ready_i(task_active_q && mac_selected_q && done_ready_i),
     .done_status_o(mac_done_status),

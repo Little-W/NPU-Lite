@@ -405,6 +405,56 @@ module tb_npu_complex_engine;
             32'h4090_0000)
       $fatal(1, "complex FP32_MAC result mismatch");
 
+    // Per-row activation scale and feature-broadcast weight scales reuse the
+    // same two multiplier lanes in two successive pipeline passes.
+    l1_put32('hb00, 32'hffff_fffe);
+    l1_put32('hb04, 32'd4);
+    l1_put32('hb08, 32'd7);
+    l1_put32('hb10, 32'd2);
+    l1_put32('hb14, 32'hffff_fffc);
+    l1_put32('hb18, 32'd1);
+    l1_put32('hb40, 32'h3f00_0000);
+    l1_put32('hb44, 32'h3f00_0000);
+    l1_put32('hb48, 32'h3f00_0000);
+    l1_put32('hb80, 32'h3f80_0000);
+    l1_put32('hb84, 32'h3f80_0000);
+    l1_put32('hb88, 32'h3f80_0000);
+    l1_put32('hb90, 32'h3f80_0000);
+    l1_put32('hb94, 32'h3f80_0000);
+    l1_put32('hb98, 32'h3f80_0000);
+    l1_put32('hbc0, 32'h3e80_0000);
+    l1_put32('hbd0, 32'h4000_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_MAC, 32'd18,
+      64'hb00, 64'hb40, 64'hbc0, 64'hb80, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_10aa);
+    put32('h40, 32'd2);
+    put32('h50, 32'd16);
+    put32('h54, 32'd0);
+    put32('h58, 32'd16);
+    put32('h5c, 32'd16);
+    put8('hac, 8'd7);
+    #1;
+    if (!dut.mac_desc_valid)
+      $fatal(1, "valid row-scaled FP32_MAC descriptor was rejected");
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 6 ||
+        {l1.mem['hb83], l1.mem['hb82], l1.mem['hb81], l1.mem['hb80]} !=
+            32'h3f40_0000 ||
+        {l1.mem['hb87], l1.mem['hb86], l1.mem['hb85], l1.mem['hb84]} !=
+            32'h3fc0_0000 ||
+        {l1.mem['hb8b], l1.mem['hb8a], l1.mem['hb89], l1.mem['hb88]} !=
+            32'h3ff0_0000 ||
+        {l1.mem['hb93], l1.mem['hb92], l1.mem['hb91], l1.mem['hb90]} !=
+            32'h4040_0000 ||
+        {l1.mem['hb97], l1.mem['hb96], l1.mem['hb95], l1.mem['hb94]} !=
+            32'hc040_0000 ||
+        {l1.mem['hb9b], l1.mem['hb9a], l1.mem['hb99], l1.mem['hb98]} !=
+            32'h4000_0000)
+      $fatal(1, "complex row-scaled FP32_MAC result mismatch");
+
     // Raw FP32 reduction takes one packed two-element beat per scan cycle.
     for (round_index = 0; round_index < 16;
          round_index = round_index + 1)

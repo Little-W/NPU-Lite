@@ -1431,18 +1431,44 @@ static npu_status_t npu_inline_decode_complex(
         desc->scale_mode = NPU_SCALE_NONE;
         destination_dtype = NPU_DTYPE_INT32;
     } else if (cmd->opcode == NPU_COMPLEX_FP32_MAC) {
+        const uint32_t row_scale_ref = (meta_bits >> 3u) & 0xffffu;
+        const uint8_t source1_feature_broadcast =
+            (uint8_t)((meta_bits >> 2u) & 1u);
+        const uint8_t row_scale_enable =
+            (uint8_t)((meta_bits >> 1u) & 1u);
         if (source_dtype != NPU_DTYPE_INT32 ||
-            (meta_bits & ~UINT32_C(1)) != 0u) {
+            (row_scale_enable == 0u && row_scale_ref != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
         desc->function = NPU_FUNC_FP32_MAC;
         desc->scale_mode = NPU_SCALE_NONE;
         desc->fp32_src0_i32 = (uint8_t)(meta_bits & 1u);
+        desc->fp32_row_scale_enable = row_scale_enable;
         destination_dtype = NPU_DTYPE_INT32;
-        status = npu_inline_complex_fp32_tensor(
-            &desc->src1, aux_ref, desc->rows, desc->length, limits);
+        desc->src1_broadcast = source1_feature_broadcast != 0u
+            ? NPU_BROADCAST_FEATURE : NPU_BROADCAST_NONE;
+        status = source1_feature_broadcast != 0u
+            ? npu_inline_complex_tensor(
+                  &desc->src1, aux_ref, NPU_DTYPE_INT32, desc->rows,
+                  desc->length, NPU_BROADCAST_FEATURE, limits)
+            : npu_inline_complex_fp32_tensor(
+                  &desc->src1, aux_ref, desc->rows, desc->length, limits);
         if (status != NPU_STATUS_SUCCESS) {
             return status;
+        }
+        if (row_scale_enable != 0u) {
+            const uint64_t row_scale_addr =
+                (uint64_t)row_scale_ref << 4u;
+            const uint64_t row_scale_bytes =
+                (uint64_t)desc->rows * 16u;
+            if (!npu_inline_address_in_range(
+                    NPU_SPACE_L1, row_scale_addr,
+                    row_scale_bytes, limits)) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
+            npu_inline_tensor_init(
+                &desc->src2, NPU_SPACE_L1, NPU_DTYPE_INT32,
+                row_scale_addr, row_scale_bytes, 16u, 4u, 0u);
         }
     } else if (cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
                cmd->opcode == NPU_COMPLEX_MUL_RESCALE) {

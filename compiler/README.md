@@ -518,7 +518,7 @@ CModel 的 `matrix_complex_overlap_cycles` 计数器用于验证实际执行重�
 
 Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事务。编译器在准入排序中保持同一 `complex_slice_group` 连续，其他引擎仍可并行执行，但另一条 Complex 指令不能插入 PARTIAL 与 FINAL 之间。各片的源地址、参数地址和输出地址均在编译期确定，运行时只提交生成的 cmd128 和事件关系。
 
-`FP32_MAC` 计算 `dst[i] = FP32_ADD(FP32_MUL(src0[i], src1[i]), dst[i])`。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。该指令采用乘法、加法各一次最近偶数舍入，不等同于单次舍入的 fused FMA。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进三路地址。
+`FP32_MAC` 的基本形式计算 `dst[row,i] = FP32_ADD(FP32_MUL(src0[row,i], src1[row,i]), dst[row,i])`。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。四输入形式增加 `src2[row,0]` 作为每行 activation scale，并允许 `src1[0,i]` 沿行广播，计算顺序变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2), dst)`。`src2` 每行占一个 16-byte 记录，只有第一个 raw binary32 word 有效。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。每级运算独立执行最近偶数舍入，不等同于 fused FMA。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进相关地址；特征广播的 `src1` 只沿特征轴推进，`src2` 只沿行推进。
 
 Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器对 `Requantize` 以及布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒 INT32→INT8/INT16 重量化和后续 Complex 指令；静态量化参数随 Matrix 操作数预取，同一 panel 的指令连续准入，后一 Matrix tile 可与前一 Complex tile 同时运行。Runtime panel 记录保存最终输出 dtype，在保持 1,024-byte 物理 tile 步长的同时将窄位宽结果恢复为普通行主序输出；旧记录的保留值 0 继续解释为 INT32。归约、RoPE、转置以及作为下一次 Matrix A 输入的结果仍需明确的 panel-to-linear/Direct-A 转换，编译器不会错误解释这些布局。32×16×32 INT8 `Direct MatMul→Requantize→SiLU` 回归与普通路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期。
 

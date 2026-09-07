@@ -714,17 +714,51 @@ def infer_graph(
                 output_dtype = left.dtype
             output_shapes = [shape]
         elif kind == "fp32mac":
-            require_count(operator, 3)
-            source, scale, accumulator = inputs
+            if len(inputs) not in (3, 4) or len(operator.outputs) != 1:
+                raise fail(
+                    location,
+                    "FP32Mac requires source, scale, optional row scale, and accumulator",
+                )
+            source = inputs[0]
+            scale = inputs[1]
+            row_scale = inputs[2] if len(inputs) == 4 else None
+            accumulator = inputs[-1]
             if any(tensor.dtype != "int32" for tensor in inputs):
                 raise fail(
                     location,
                     "FP32Mac uses INT32 tensors as numeric INT32 or raw binary32 containers",
                 )
-            if source.shape != scale.shape or source.shape != accumulator.shape:
-                raise fail(location, "FP32Mac inputs must have identical shapes")
+            if source.shape != accumulator.shape:
+                raise fail(
+                    location,
+                    "FP32Mac source and accumulator must have identical shapes",
+                )
             if len(source.shape) < 2:
                 raise fail(location, "FP32Mac requires rank-2 or higher tensors")
+            rows, width = vector_dimensions(source.shape)
+            if rows > 1 and width % 4:
+                raise fail(
+                    location,
+                    "multi-row FP32Mac requires a feature width divisible by 4",
+                )
+            if scale.shape == source.shape:
+                operator.attributes["src1_broadcast"] = "none"
+            elif product(scale.shape) == width and scale.shape[-1] == width:
+                operator.attributes["src1_broadcast"] = "feature"
+            else:
+                raise fail(
+                    location,
+                    "FP32Mac scale must match the source or contain one feature row",
+                )
+            if row_scale is not None and (
+                len(row_scale.shape) < 2
+                or product(row_scale.shape[:-1]) != rows
+                or row_scale.shape[-1] != 4
+            ):
+                raise fail(
+                    location,
+                    "FP32Mac row scale must use one 16-byte record per row",
+                )
             source0_is_int32 = operator.attributes.get("src0_i32", True)
             if not isinstance(source0_is_int32, bool):
                 raise fail(f"{location}.src0_i32", "must be true or false")
@@ -5163,7 +5197,10 @@ def lower_simple_operator(
     destination = tensors[operator.outputs[0]]
 
     if kind == "fp32mac":
-        source, scale, accumulator = sources
+        source = sources[0]
+        scale = sources[1]
+        row_scale = sources[2] if len(sources) == 4 else None
+        accumulator = sources[-1]
         rows, width = vector_dimensions(source.shape)
         initialize = make_dma_copy_task(
             f"{operator.name}_initialize",
@@ -5171,23 +5208,31 @@ def lower_simple_operator(
             destination,
             high_level_node=operator.name,
         )
+        common = {
+            "src0": source.name,
+            "src1": scale.name,
+            "dst": destination.name,
+        }
+        if row_scale is not None:
+            common["src2"] = row_scale.name
         mac = VirtualTask(
             name=operator.name,
             engine="complex",
             opcode="FP32_MAC",
-            reads=(source.name, scale.name, destination.name),
+            reads=tuple(
+                [source.name, scale.name]
+                + ([] if row_scale is None else [row_scale.name])
+                + [destination.name]
+            ),
             writes=(destination.name,),
             descriptor={
-                "common": {
-                    "src0": source.name,
-                    "src1": scale.name,
-                    "dst": destination.name,
-                },
+                "common": common,
                 "complex": {
                     "rows": rows,
                     "length": width,
                     "valid_length": width,
                     "src0_i32": operator.attributes["src0_i32"],
+                    "src1_broadcast": operator.attributes["src1_broadcast"],
                 },
             },
             extra_after=(initialize.name,),
@@ -7280,13 +7325,28 @@ def expand_inline_complex_task(
                     location=f"task {task.name}.src1",
                 )
             elif task.opcode in ("FP32_ADD", "FP32_MAC") and "src1" in common:
+                source1_offset = (
+                    feature_start
+                    if task.opcode == "FP32_MAC"
+                    and str(fields.get("src1_broadcast", "none")).lower()
+                    == "feature"
+                    else source_offset
+                )
                 chunk_common["src1"] = _offset_inline_reference(
                     common["src1"],
                     tensors,
-                    element_offset=source_offset,
+                    element_offset=source1_offset,
                     alignment=16,
                     location=f"task {task.name}.src1",
                 )
+                if task.opcode == "FP32_MAC" and "src2" in common:
+                    chunk_common["src2"] = _offset_inline_reference(
+                        common["src2"],
+                        tensors,
+                        element_offset=row_start * 4,
+                        alignment=16,
+                        location=f"task {task.name}.src2",
+                    )
             elif task.opcode == "ROPE" and "src1" in common:
                 chunk_common["src1"] = _offset_inline_reference(
                     common["src1"],

@@ -408,6 +408,39 @@ int npu_drv_complex_fp32_mac_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_complex_fp32_mac_row_scaled_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t row_scale_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t source0_is_int32,
+    uint8_t source1_feature_broadcast,
+    npu_drv_payload80_t *payload)
+{
+    int status;
+
+    if (source1_feature_broadcast > 1u) {
+        return NPU_DRV_EINVAL;
+    }
+    status = npu_drv_complex_fp32_mac_payload_encode(
+        source0_ref, source1_ref, destination_ref, rows, length,
+        source0_is_int32, payload);
+    if (status != NPU_DRV_OK) {
+        return status;
+    }
+    if (npu_drv_payload_field_set(payload, 3u, 16u, row_scale_ref) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            payload, 2u, 1u, source1_feature_broadcast) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 1u, 1u, 1u) != NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_complex_fp32_sum_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

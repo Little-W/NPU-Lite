@@ -16,11 +16,14 @@ module npu_complex_fp32_mac_stream (
   input  logic          desc_valid_i,
   input  logic [19:0]   src0_base_i,
   input  logic [19:0]   src1_base_i,
+  input  logic [19:0]   row_scale_base_i,
   input  logic [19:0]   dst_base_i,
   input  logic [19:0]   row_stride_i,
+  input  logic [19:0]   src1_row_stride_i,
   input  logic [8:0]    length_i,
   input  logic [5:0]    rows_i,
   input  logic          src0_i32_i,
+  input  logic          row_scale_enable_i,
 
   output logic          done_valid_o,
   input  logic          done_ready_i,
@@ -86,9 +89,11 @@ module npu_complex_fp32_mac_stream (
 );
   import npu_engine_pkg::*;
 
-  localparam logic [1:0] SLOT_FREE  = 2'd0;
-  localparam logic [1:0] SLOT_FILL  = 2'd1;
-  localparam logic [1:0] SLOT_READY = 2'd2;
+  localparam logic [2:0] SLOT_FREE       = 3'd0;
+  localparam logic [2:0] SLOT_FILL       = 3'd1;
+  localparam logic [2:0] SLOT_READY      = 3'd2;
+  localparam logic [2:0] SLOT_MUL1_WAIT  = 3'd3;
+  localparam logic [2:0] SLOT_MUL2_READY = 3'd4;
 
   typedef enum logic [1:0] {
     ST_IDLE,
@@ -97,8 +102,9 @@ module npu_complex_fp32_mac_stream (
   } state_t;
 
   state_t state_q;
-  logic [19:0] src0_row_base_q, src1_row_base_q, dst_row_base_q;
-  logic [19:0] row_stride_q;
+  logic [19:0] src0_row_base_q, src1_row_base_q;
+  logic [19:0] row_scale_row_base_q, dst_row_base_q;
+  logic [19:0] row_stride_q, src1_row_stride_q;
   logic length_odd_q;
   logic [5:0] rows_q;
   logic [7:0] blocks_per_row_q;
@@ -111,12 +117,14 @@ module npu_complex_fp32_mac_stream (
   logic [47:0] fault_addr_q;
   logic error_q;
   logic src0_i32_q;
+  logic row_scale_enable_q;
 
-  logic [1:0] slot_state_q [0:3];
-  logic [1:0] slot_issue_q [0:3];
-  logic [2:0] slot_received_q [0:3];
-  logic [63:0] slot_data_q [0:3][0:2];
-  logic [19:0] slot_addr_q [0:3][0:2];
+  logic [2:0] slot_state_q [0:3];
+  logic [2:0] slot_issue_q [0:3];
+  logic [3:0] slot_received_q [0:3];
+  logic [63:0] slot_data_q [0:3][0:3];
+  logic [19:0] slot_addr_q [0:3][0:3];
+  logic [63:0] slot_product_q [0:3];
   logic [19:0] slot_dst_q [0:3];
   logic [1:0] slot_count_q [0:3];
 
@@ -155,11 +163,11 @@ module npu_complex_fp32_mac_stream (
     read_addr = 20'd0;
     for (int unsigned slot = 0; slot < 4; slot++) begin
       if (!read_valid && slot_state_q[slot] == SLOT_FILL &&
-          slot_issue_q[slot] < 3) begin
+          slot_issue_q[slot] < (row_scale_enable_q ? 4 : 3)) begin
         read_valid = 1'b1;
         read_slot = 2'(slot);
-        read_stream = slot_issue_q[slot];
-        read_addr = slot_addr_q[slot][slot_issue_q[slot]];
+        read_stream = slot_issue_q[slot][1:0];
+        read_addr = slot_addr_q[slot][slot_issue_q[slot][1:0]];
       end
     end
   end
@@ -237,9 +245,19 @@ module npu_complex_fp32_mac_stream (
 
   logic ready_slot_valid;
   logic [1:0] ready_slot;
+  logic ready_slot_is_second;
   always_comb begin
     ready_slot_valid = 1'b0;
     ready_slot = 2'd0;
+    ready_slot_is_second = 1'b0;
+    for (int unsigned slot = 0; slot < 4; slot++) begin
+      if (!ready_slot_valid &&
+          slot_state_q[slot] == SLOT_MUL2_READY) begin
+        ready_slot_valid = 1'b1;
+        ready_slot = 2'(slot);
+        ready_slot_is_second = 1'b1;
+      end
+    end
     for (int unsigned slot = 0; slot < 4; slot++) begin
       if (!ready_slot_valid && slot_state_q[slot] == SLOT_READY) begin
         ready_slot_valid = 1'b1;
@@ -254,30 +272,63 @@ module npu_complex_fp32_mac_stream (
   wire [21:0] common_s_tag = {
     slot_count_q[ready_slot], slot_dst_q[ready_slot]
   };
-  assign mul0_req_lhs_o = slot_data_q[ready_slot][0][31:0];
-  assign mul0_req_rhs_o = slot_data_q[ready_slot][1][31:0];
-  assign mul0_req_lhs_i32_o = src0_i32_q;
-  assign mul0_req_tag_o = {slot_data_q[ready_slot][2][31:0], common_s_tag};
-  assign mul1_req_lhs_o = slot_data_q[ready_slot][0][63:32];
-  assign mul1_req_rhs_o = slot_data_q[ready_slot][1][63:32];
-  assign mul1_req_lhs_i32_o = src0_i32_q;
-  assign mul1_req_tag_o = {slot_data_q[ready_slot][2][63:32], common_s_tag};
+  wire [53:0] second0_tag = {
+    2'd0, slot_data_q[ready_slot][2][31:0],
+    slot_count_q[ready_slot], slot_dst_q[ready_slot][19:3], 1'b1
+  };
+  wire [53:0] second1_tag = {
+    2'd0, slot_data_q[ready_slot][2][63:32],
+    slot_count_q[ready_slot], slot_dst_q[ready_slot][19:3], 1'b1
+  };
+  assign mul0_req_lhs_o = ready_slot_is_second
+      ? slot_product_q[ready_slot][31:0]
+      : slot_data_q[ready_slot][0][31:0];
+  assign mul0_req_rhs_o = ready_slot_is_second
+      ? slot_data_q[ready_slot][3][31:0]
+      : slot_data_q[ready_slot][1][31:0];
+  assign mul0_req_lhs_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
+  assign mul0_req_tag_o = row_scale_enable_q
+      ? (ready_slot_is_second ? second0_tag : {51'd0, ready_slot, 1'b0})
+      : {slot_data_q[ready_slot][2][31:0], common_s_tag};
+  assign mul1_req_lhs_o = ready_slot_is_second
+      ? slot_product_q[ready_slot][63:32]
+      : slot_data_q[ready_slot][0][63:32];
+  assign mul1_req_rhs_o = ready_slot_is_second
+      ? slot_data_q[ready_slot][3][63:32]
+      : slot_data_q[ready_slot][1][63:32];
+  assign mul1_req_lhs_i32_o = ready_slot_is_second ? 1'b0 : src0_i32_q;
+  assign mul1_req_tag_o = row_scale_enable_q
+      ? (ready_slot_is_second ? second1_tag : {51'd0, ready_slot, 1'b0})
+      : {slot_data_q[ready_slot][2][63:32], common_s_tag};
 
   wire mul_input_fire = mul0_req_valid_o;
+  wire mul_first_input_fire = mul_input_fire && !ready_slot_is_second;
+  wire mul_second_input_fire = mul_input_fire && ready_slot_is_second;
   wire mul_output_valid = mul0_rsp_valid_i && mul1_rsp_valid_i;
-  wire mul_tags_match = mul0_rsp_tag_i[21:0] == mul1_rsp_tag_i[21:0];
+  wire mul_tags_match = row_scale_enable_q
+      ? mul0_rsp_tag_i[19:0] == mul1_rsp_tag_i[19:0]
+      : mul0_rsp_tag_i[21:0] == mul1_rsp_tag_i[21:0];
+  wire mul_output_is_second = row_scale_enable_q && mul0_rsp_tag_i[0];
   wire add_pair_ready = add0_req_ready_i && add1_req_ready_i;
   assign add0_req_valid_o = mul_output_valid && mul_tags_match && !error_q &&
+                            (!row_scale_enable_q || mul_output_is_second) &&
                             add_pair_ready;
   assign add1_req_valid_o = add0_req_valid_o;
   assign add0_req_lhs_o = mul0_rsp_result_i;
-  assign add0_req_rhs_o = mul0_rsp_tag_i[53:22];
-  assign add0_req_tag_o = mul0_rsp_tag_i[21:0];
+  assign add0_req_rhs_o = row_scale_enable_q
+      ? mul0_rsp_tag_i[51:20] : mul0_rsp_tag_i[53:22];
+  assign add0_req_tag_o = row_scale_enable_q
+      ? {mul0_rsp_tag_i[19:18], mul0_rsp_tag_i[17:1], 3'b000}
+      : mul0_rsp_tag_i[21:0];
   assign add1_req_lhs_o = mul1_rsp_result_i;
-  assign add1_req_rhs_o = mul1_rsp_tag_i[53:22];
-  assign add1_req_tag_o = mul1_rsp_tag_i[21:0];
+  assign add1_req_rhs_o = row_scale_enable_q
+      ? mul1_rsp_tag_i[51:20] : mul1_rsp_tag_i[53:22];
+  assign add1_req_tag_o = row_scale_enable_q
+      ? {mul1_rsp_tag_i[19:18], mul1_rsp_tag_i[17:1], 3'b000}
+      : mul1_rsp_tag_i[21:0];
   wire mul_rsp_pair_ready = error_q ||
-      (mul_output_valid && (!mul_tags_match || add_pair_ready));
+      (mul_output_valid && (!mul_tags_match ||
+       (row_scale_enable_q && !mul_output_is_second) || add_pair_ready));
   assign mul0_rsp_ready_o = mul_rsp_pair_ready;
   assign mul1_rsp_ready_o = mul_rsp_pair_ready;
 
@@ -312,8 +363,10 @@ module npu_complex_fp32_mac_stream (
       state_q <= ST_IDLE;
       src0_row_base_q <= '0;
       src1_row_base_q <= '0;
+      row_scale_row_base_q <= '0;
       dst_row_base_q <= '0;
       row_stride_q <= '0;
+      src1_row_stride_q <= '0;
       length_odd_q <= 1'b0;
       rows_q <= '0;
       blocks_per_row_q <= '0;
@@ -327,20 +380,24 @@ module npu_complex_fp32_mac_stream (
       fault_addr_q <= '0;
       error_q <= 1'b0;
       src0_i32_q <= 1'b0;
+      row_scale_enable_q <= 1'b0;
       prefer_write_q <= 1'b0;
       compute_inflight_q <= '0;
       for (slot_index = 0; slot_index < 4; slot_index++) begin
         slot_state_q[slot_index] <= SLOT_FREE;
-        slot_issue_q[slot_index] <= 2'd0;
-        slot_received_q[slot_index] <= 3'd0;
+        slot_issue_q[slot_index] <= 3'd0;
+        slot_received_q[slot_index] <= 4'd0;
+        slot_product_q[slot_index] <= 64'd0;
       end
     end else begin
       if (task_start) begin
         state_q <= desc_valid_i ? ST_RUN : ST_DONE;
         src0_row_base_q <= src0_base_i;
         src1_row_base_q <= src1_base_i;
+        row_scale_row_base_q <= row_scale_base_i;
         dst_row_base_q <= dst_base_i;
         row_stride_q <= row_stride_i;
+        src1_row_stride_q <= src1_row_stride_i;
         length_odd_q <= length_i[0];
         rows_q <= rows_i;
         blocks_per_row_q <= input_blocks_per_row;
@@ -354,12 +411,14 @@ module npu_complex_fp32_mac_stream (
         fault_addr_q <= 48'd0;
         error_q <= 1'b0;
         src0_i32_q <= src0_i32_i;
+        row_scale_enable_q <= row_scale_enable_i;
         prefer_write_q <= 1'b0;
         compute_inflight_q <= 4'd0;
         for (slot_index = 0; slot_index < 4; slot_index++) begin
           slot_state_q[slot_index] <= SLOT_FREE;
-          slot_issue_q[slot_index] <= 2'd0;
-          slot_received_q[slot_index] <= 3'd0;
+          slot_issue_q[slot_index] <= 3'd0;
+          slot_received_q[slot_index] <= 4'd0;
+          slot_product_q[slot_index] <= 64'd0;
         end
       end else begin
         if (state_q == ST_DONE && done_ready_i)
@@ -367,14 +426,15 @@ module npu_complex_fp32_mac_stream (
 
         if (allocate_slot) begin
           slot_state_q[free_slot] <= SLOT_FILL;
-          slot_issue_q[free_slot] <= 2'd0;
-          slot_received_q[free_slot] <= 3'd0;
+          slot_issue_q[free_slot] <= 3'd0;
+          slot_received_q[free_slot] <= 4'd0;
           slot_addr_q[free_slot][0] <= src0_row_base_q +
               {9'd0, alloc_block_q, 3'b000};
           slot_addr_q[free_slot][1] <= src1_row_base_q +
               {9'd0, alloc_block_q, 3'b000};
           slot_addr_q[free_slot][2] <= dst_row_base_q +
               {9'd0, alloc_block_q, 3'b000};
+          slot_addr_q[free_slot][3] <= row_scale_row_base_q;
           slot_dst_q[free_slot] <= dst_row_base_q +
               {9'd0, alloc_block_q, 3'b000};
           slot_count_q[free_slot] <=
@@ -387,7 +447,8 @@ module npu_complex_fp32_mac_stream (
             else begin
               alloc_row_q <= alloc_row_q + 1'b1;
               src0_row_base_q <= src0_row_base_q + row_stride_q;
-              src1_row_base_q <= src1_row_base_q + row_stride_q;
+              src1_row_base_q <= src1_row_base_q + src1_row_stride_q;
+              row_scale_row_base_q <= row_scale_row_base_q + 20'd16;
               dst_row_base_q <= dst_row_base_q + row_stride_q;
             end
           end else
@@ -411,19 +472,33 @@ module npu_complex_fp32_mac_stream (
               write_responses_q <= write_responses_q + 1'b1;
               progress_q <= progress_q + {62'd0, tag_count};
             end else begin
-              slot_data_q[tag_slot][tag_stream] <= l1_rsp_rdata_i;
+              slot_data_q[tag_slot][tag_stream] <=
+                  tag_stream == 2'd3
+                    ? {2{l1_rsp_rdata_i[31:0]}} : l1_rsp_rdata_i;
               slot_received_q[tag_slot][tag_stream] <= 1'b1;
               if ((slot_received_q[tag_slot] |
-                   (3'b001 << tag_stream)) == 3'b111)
+                   (4'b0001 << tag_stream)) ==
+                  (row_scale_enable_q ? 4'b1111 : 4'b0111))
                 slot_state_q[tag_slot] <= SLOT_READY;
             end
           end
         end
 
-        if (mul_input_fire)
+        if (mul_first_input_fire)
+          slot_state_q[ready_slot] <= row_scale_enable_q
+              ? SLOT_MUL1_WAIT : SLOT_FREE;
+        if (mul_second_input_fire)
           slot_state_q[ready_slot] <= SLOT_FREE;
 
-        unique case ({mul_input_fire, add_output_fire})
+        if (mul_output_valid && mul_rsp_pair_ready && mul_tags_match &&
+            row_scale_enable_q && !mul_output_is_second) begin
+          slot_product_q[mul0_rsp_tag_i[2:1]] <= {
+            mul1_rsp_result_i, mul0_rsp_result_i
+          };
+          slot_state_q[mul0_rsp_tag_i[2:1]] <= SLOT_MUL2_READY;
+        end
+
+        unique case ({mul_first_input_fire, add_output_fire})
           2'b10: compute_inflight_q <= compute_inflight_q + 1'b1;
           2'b01: compute_inflight_q <= compute_inflight_q - 1'b1;
           default: begin end

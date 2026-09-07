@@ -504,6 +504,30 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'hac * 8 +: 8] != 8'd1)
       $fatal(1, "FP32_MAC instruction expansion is incorrect");
 
+    vector_payload = 80'd0;
+    vector_payload[79:64] = 16'h0010;
+    vector_payload[63:48] = 16'h0040;
+    vector_payload[47:32] = 16'h0030;
+    vector_payload[31:27] = 5'd1;
+    vector_payload[26:19] = 8'd7;
+    vector_payload[18:3] = 16'h0080;
+    vector_payload[2:0] = 3'b111;
+    decode_cmd = make_command(
+      6'd40, 10'h028, NPU_DTYPE_INT32, vector_payload
+    );
+    #1;
+    if (!decode_valid || decode_engine != NPU_ENGINE_COMPLEX ||
+        decode_opcode != NPU_OPCODE_FP32_MAC_I ||
+        decode_desc[448 +: 32] != 32'h0000_10aa ||
+        decode_desc[16'h18 * 8 +: 64] != 64'h0000_0000_0000_0800 ||
+        decode_desc[16'h40 * 8 +: 32] != 32'd2 ||
+        decode_desc[16'h50 * 8 +: 32] != 32'd32 ||
+        decode_desc[16'h54 * 8 +: 32] != 32'd0 ||
+        decode_desc[16'h58 * 8 +: 32] != 32'd16 ||
+        decode_desc[16'h5c * 8 +: 32] != 32'd32 ||
+        decode_desc[16'hac * 8 +: 8] != 8'd7)
+      $fatal(1, "row-scaled FP32_MAC instruction expansion is incorrect");
+
     vector_payload = {
       16'h0010, 16'h0020, 16'h0000, 16'h0030,
       5'd1, 5'd4, 2'd0, 2'd0, 2'd0

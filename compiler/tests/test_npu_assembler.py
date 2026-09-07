@@ -809,6 +809,19 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
         self.assertEqual(operation.payload & 0x7FFFF, 1)
 
+        document["tensors"]["row_scale"] = {
+            "addr": 0x2c00, "space": "l1", "dtype": "int32"
+        }
+        common = document["operations"][0]["fields"]["common"]
+        common["src2"] = "row_scale"
+        document["operations"][0]["fields"]["complex"][
+            "src1_broadcast"
+        ] = "feature"
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & 0x7FFFF
+        self.assertEqual((meta >> 3) & 0xFFFF, 0x2c0)
+        self.assertEqual(meta & 0x7, 0x7)
+
         document["operations"][0]["fields"]["complex"]["src0_i32"] = "yes"
         with self.assertRaisesRegex(npu_assembler.CompileError, "true or false"):
             npu_assembler.compile_document(document)

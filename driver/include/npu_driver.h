@@ -496,6 +496,16 @@ int npu_drv_complex_fp32_mac_payload_encode(
     uint16_t length,
     uint8_t source0_is_int32,
     npu_drv_payload80_t *payload);
+int npu_drv_complex_fp32_mac_row_scaled_payload_encode(
+    uint16_t source0_ref,
+    uint16_t source1_ref,
+    uint16_t row_scale_ref,
+    uint16_t destination_ref,
+    uint8_t rows,
+    uint16_t length,
+    uint8_t source0_is_int32,
+    uint8_t source1_feature_broadcast,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_fp32_sum_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

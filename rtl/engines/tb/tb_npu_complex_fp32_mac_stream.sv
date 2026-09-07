@@ -2,8 +2,9 @@ module tb_npu_complex_fp32_mac_stream;
   import npu_engine_pkg::*;
 
   logic clk, reset_n;
-  logic task_valid, task_ready, desc_valid, src0_i32;
-  logic [19:0] src0_base, src1_base, dst_base, row_stride;
+  logic task_valid, task_ready, desc_valid, src0_i32, row_scale_enable;
+  logic [19:0] src0_base, src1_base, row_scale_base, dst_base;
+  logic [19:0] row_stride, src1_row_stride;
   logic [8:0] length;
   logic [5:0] rows;
   logic done_valid, done_ready;
@@ -72,8 +73,11 @@ module tb_npu_complex_fp32_mac_stream;
     .task_valid_i(task_valid), .task_ready_o(task_ready),
     .desc_valid_i(desc_valid),
     .src0_base_i(src0_base), .src1_base_i(src1_base),
+    .row_scale_base_i(row_scale_base),
     .dst_base_i(dst_base), .row_stride_i(row_stride),
+    .src1_row_stride_i(src1_row_stride),
     .length_i(length), .rows_i(rows), .src0_i32_i(src0_i32),
+    .row_scale_enable_i(row_scale_enable),
     .done_valid_o(done_valid), .done_ready_i(done_ready),
     .done_status_o(done_status), .done_fault_addr_o(done_fault_addr),
     .done_progress_o(done_progress),
@@ -164,13 +168,18 @@ module tb_npu_complex_fp32_mac_stream;
             l1.mem[addr + 1], l1.mem[addr]};
   endfunction
 
-  task automatic run_case(input logic use_i32);
-    logic [31:0] lhs_value, scale_value, accumulator_value, lhs_fp;
+  task automatic run_case(input logic use_i32, input logic use_row_scale);
+    logic [31:0] lhs_value, scale_value, row_scale_value;
+    logic [31:0] accumulator_value, lhs_fp, product;
     begin
       wait (task_ready);
       src0_i32 = use_i32;
+      row_scale_enable = use_row_scale;
+      src1_row_stride = use_row_scale ? 20'd0 : 20'd64;
       request_count = 0;
       for (row = 0; row < 2; row++) begin
+        row_scale_value = row == 0 ? 32'h3f00_0000 : 32'h4000_0000;
+        put32('h700 + row * 16, row_scale_value);
         for (index = 0; index < 16; index++) begin
           if (use_i32)
             lhs_value = 32'(row * 41 + index * 7 - 53);
@@ -182,9 +191,13 @@ module tb_npu_complex_fp32_mac_stream;
           put32('h100 + row * 64 + index * 4, lhs_value);
           put32('h300 + row * 64 + index * 4, scale_value);
           put32('h500 + row * 64 + index * 4, accumulator_value);
-          if (index < 15)
+          if (index < 15) begin
+            product = fp32_mul(lhs_fp, scale_value);
+            if (use_row_scale)
+              product = fp32_mul(product, row_scale_value);
             expected[row * 15 + index] = fp32_add(
-                fp32_mul(lhs_fp, scale_value), accumulator_value);
+                product, accumulator_value);
+          end
         end
       end
       @(negedge clk);
@@ -206,9 +219,9 @@ module tb_npu_complex_fp32_mac_stream;
                    expected[row * 15 + index]);
         end
       end
-      if (request_count != 64)
-        $fatal(1, "FP32 MAC expected 48 reads plus 16 writes, got %0d",
-               request_count);
+      if (request_count != (use_row_scale ? 80 : 64))
+        $fatal(1, "FP32 MAC request count mismatch scaled=%0d got=%0d",
+               use_row_scale, request_count);
       @(posedge clk);
     end
   endtask
@@ -232,10 +245,13 @@ module tb_npu_complex_fp32_mac_stream;
     done_ready = 1'b1;
     desc_valid = 1'b1;
     src0_i32 = 1'b0;
+    row_scale_enable = 1'b0;
     src0_base = 20'h100;
     src1_base = 20'h300;
+    row_scale_base = 20'h700;
     dst_base = 20'h500;
     row_stride = 20'd64;
+    src1_row_stride = 20'd64;
     length = 9'd15;
     rows = 6'd2;
     request_count = 0;
@@ -243,8 +259,9 @@ module tb_npu_complex_fp32_mac_stream;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
-    run_case(1'b0);
-    run_case(1'b1);
+    run_case(1'b0, 1'b0);
+    run_case(1'b1, 1'b0);
+    run_case(1'b1, 1'b1);
     $display("tb_npu_complex_fp32_mac_stream PASS cycles=%0d", cycle_count);
 
     wait (task_ready);

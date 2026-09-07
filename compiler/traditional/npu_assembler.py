@@ -1556,14 +1556,44 @@ def encode_complex_payload(
         src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
         if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
             raise fail(f"{location}.src1.dtype", "must contain raw binary32 scales")
-        if common.get("src2") is not None or common.get("aux0") is not None:
-            raise fail(location, "FP32_MAC accepts exactly src0, src1, and dst")
+        if common.get("aux0") is not None:
+            raise fail(location, "FP32_MAC does not use aux0")
         if common.get("quant_params") is not None:
             raise fail(location, "FP32_MAC does not use quantization parameters")
         source0_is_int32 = fields.get("src0_i32", False)
         if not isinstance(source0_is_int32, bool):
             raise fail(f"{location}.src0_i32", "must be true or false")
-        expected_meta = 1 if source0_is_int32 else 0
+        source1_broadcast = str(
+            fields.get("src1_broadcast", "none")
+        ).lower()
+        if source1_broadcast not in ("none", "feature"):
+            raise fail(
+                f"{location}.src1_broadcast",
+                "FP32_MAC supports only none or feature broadcast",
+            )
+        row_scale_value = common.get("src2")
+        row_scale_ref = 0
+        row_scale_enable = row_scale_value is not None
+        if row_scale_enable:
+            row_scale = resolve_tensor(
+                row_scale_value, tensors, f"{location}.src2"
+            )
+            if tensor_dtype(
+                row_scale, source_dtype, f"{location}.src2"
+            ) != "int32":
+                raise fail(
+                    f"{location}.src2.dtype",
+                    "must contain raw binary32 row scales",
+                )
+            row_scale_ref = encode_lref(
+                row_scale, 4, 16, f"{location}.src2"
+            )
+        expected_meta = (
+            (row_scale_ref << 3)
+            | ((1 if source1_broadcast == "feature" else 0) << 2)
+            | ((1 if row_scale_enable else 0) << 1)
+            | (1 if source0_is_int32 else 0)
+        )
         if "p1_meta" in fields and parse_int(
             fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
         ) != expected_meta:

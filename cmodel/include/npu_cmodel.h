@@ -541,6 +541,7 @@ typedef struct {
     uint8_t quantized_norm;
     uint8_t slice_role;
     uint8_t fp32_src0_i32;
+    uint8_t fp32_row_scale_enable;
 } npu_complex_desc_t;
 
 typedef union {

@@ -55,6 +55,52 @@ class QwenHostKernelTests(unittest.TestCase):
         expected = source.astype(np.float32) * scale_values + accumulator_values
         np.testing.assert_array_equal(actual.view(np.float32), expected)
 
+    def test_fp32_mac_broadcasts_feature_and_per_row_scales(self):
+        rows, width = 2, 512
+        document = {
+            "schema_version": 1,
+            "model": {"name": "fp32_group_dequant"},
+            "inputs": [
+                {"name": "x", "shape": [rows, width], "dtype": "int32"},
+                {"name": "weight_scale", "shape": [1, width], "dtype": "int32"},
+                {"name": "row_scale", "shape": [rows, 4], "dtype": "int32"},
+                {"name": "acc", "shape": [rows, width], "dtype": "int32"},
+            ],
+            "operators": [{
+                "name": "scaled_mac",
+                "type": "FP32Mac",
+                "inputs": ["x", "weight_scale", "row_scale", "acc"],
+                "outputs": ["out"],
+                "attributes": {"src0_i32": True},
+            }],
+            "outputs": ["out"],
+        }
+        program = compiler.compile_model_document(
+            document, compiler.TargetConfig(ddr_bytes=1 << 24)
+        )
+        source = np.resize(
+            np.asarray([1, 2, -3, 4], dtype=np.int32), rows * width
+        ).reshape(rows, width)
+        weight_scale = np.linspace(
+            0.25, 0.5, width, dtype=np.float32
+        ).reshape(1, width)
+        row_scale_values = np.asarray([0.5, 2.0], dtype=np.float32)
+        row_scale = np.zeros((rows, 4), dtype=np.int32)
+        row_scale[:, 0] = row_scale_values.view(np.int32)
+        accumulator = np.ones((rows, width), dtype=np.float32)
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke_many(
+                program,
+                program.constant_image,
+                [source, weight_scale.view(np.int32), row_scale,
+                 accumulator.view(np.int32)],
+            )[0].view(np.float32)
+        expected = (
+            source.astype(np.float32) * weight_scale * row_scale_values[:, None]
+            + accumulator
+        )
+        np.testing.assert_array_equal(actual, expected)
+
     def test_complete_rmsnorm_uses_static_sliced_npu_program(self):
         width = 1024
         template = compile_host_template(RMSNORM, width)

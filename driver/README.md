@@ -191,7 +191,7 @@ npu_drv_lref_encode(
 
 ### 5.7 FP32 乘加 payload
 
-`npu_drv_complex_fp32_mac_payload_encode()` 编码 `src0`、静态 binary32 scale 向量 `src1`、binary32 累加目标 `dst`、行数、长度和 `src0_i32`。该标志为 1 时，CME 先把 Matrix 的 signed INT32 累加值转换为 binary32；为 0 时，`src0` 直接保存 raw binary32。运算顺序固定为先乘后加，各执行一次 IEEE-754 最近偶数舍入。三路地址和所有 scale 由模型编译器确定，驱动只提交 payload。
+`npu_drv_complex_fp32_mac_payload_encode()` 编码 `src0`、静态 binary32 scale 向量 `src1`、binary32 累加目标 `dst`、行数、长度和 `src0_i32`。该标志为 1 时，CME 先把 Matrix 的 signed INT32 累加值转换为 binary32；为 0 时，`src0` 直接保存 raw binary32。`npu_drv_complex_fp32_mac_row_scaled_payload_encode()` 进一步编码每行 16-byte activation-scale 记录 `src2`，并可让 `src1` 作为单行特征向量沿行广播。计算顺序为 `((src0 × src1) × src2) + dst`，每一级执行一次 IEEE-754 最近偶数舍入。地址和所有 scale 由模型编译器确定，驱动只提交 payload。
 
 ## 6. GEMM 构造示例
 

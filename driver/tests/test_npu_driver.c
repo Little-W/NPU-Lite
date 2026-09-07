@@ -426,6 +426,25 @@ static int test_references_and_payload(void)
     CHECK(npu_drv_complex_fp32_mac_payload_encode(
               0x100u, 0x110u, 0x120u, 1u, 1u, 2u,
               &payload) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_complex_fp32_mac_row_scaled_payload_encode(
+              0x100u,
+              0x110u,
+              0x130u,
+              0x120u,
+              2u,
+              255u,
+              1u,
+              1u,
+              &payload) == NPU_DRV_OK);
+    CHECK(payload.hi == UINT16_C(0x0100));
+    CHECK(((payload.lo >> 48u) & 0xffffu) == 0x110u);
+    CHECK(((payload.lo >> 32u) & 0xffffu) == 0x120u);
+    CHECK(((payload.lo >> 27u) & 0x1fu) == 1u);
+    CHECK(((payload.lo >> 19u) & 0xffu) == 254u);
+    CHECK((payload.lo & 0x7ffffu) == ((UINT64_C(0x130) << 3u) | 7u));
+    CHECK(npu_drv_complex_fp32_mac_row_scaled_payload_encode(
+              0x100u, 0x110u, 0x130u, 0x120u, 1u, 1u, 1u, 2u,
+              &payload) == NPU_DRV_EINVAL);
     CHECK(npu_drv_complex_fp32_sum_payload_encode(
               0x100u,
               0x120u,

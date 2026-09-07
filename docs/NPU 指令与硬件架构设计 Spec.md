@@ -1051,7 +1051,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 把 Matrix 的 INT32 累加结果按 Q31 乘数、移位和输出 zero point 重量化为 INT8 或 INT16，并执行目标限幅。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
-| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、rows、length、源模式 | 逐元素执行 `dst=src0×src1+dst`；可直接转换 Matrix signed INT32 累加值，使用共享八级乘法流水和共享五级加法流水。 |
+| `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
 
 数值 41～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
@@ -1244,7 +1244,7 @@ CME 公共 payload：
 | `COMPLEX_REQUANTIZE` | `[18:3] qparams` 的 `LREF16`，`[2:1] dst_dtype`，`[0]=1` |
 | `COMPLEX_FP32_ADD` | `[18:0]=0`；`aux` 字段作为第二个输入 `src1` |
 | `COMPLEX_FP32_SUM` | `[18:17]=0`，`[16:14] slice_role`，`[13:0]=0`；`aux=0` |
-| `COMPLEX_FP32_MAC` | `[18:1]=0`，`[0] src0_i32`；`aux` 字段作为 binary32 scale 输入 `src1` |
+| `COMPLEX_FP32_MAC` | `[18:3] row_scale_lref16`、`[2] src1_feature_broadcast`、`[1] row_scale_enable`、`[0] src0_i32`；`aux` 字段作为 binary32 weight-scale 输入 `src1` |
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
@@ -1280,7 +1280,7 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 
 `COMPLEX_FP32_SUM` 使用相同的 INT32 容器保存 binary32 位型，输入基址按 16 byte 对齐，输入行步长为 `ceil(length/2) × 8` byte，目标行步长固定为 8 byte且只写低 32 bit。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行。扫描阶段先对一个 L1 beat 内的两项求和，再轮转写入八路部分和，以覆盖五级 FP32 加法延迟；扫描结束后复用加法器完成 8→4→2→1 归并。PARTIAL 把结果保存在 CME 内并报告零个输出，FINAL 合并暂存结果后写回。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
 
-`COMPLEX_FP32_MAC` 的 `src1` 和 `dst` 使用 INT32 容器保存 raw binary32。`src0_i32=0` 时 `src0` 同样保存 raw binary32；`src0_i32=1` 时 `src0` 保存 Matrix 产生的 signed INT32 累加值，CME 在乘法前完成最近偶数的 INT32→FP32 转换。每个元素按 `FP32_ADD(FP32_MUL(src0, src1), dst)` 运算，乘法和加法各舍入一次，因此不等同于单次舍入 fused FMA。三路基址按 16 byte 对齐，行步长均为 `ceil(length/2) × 8` byte，目标不得与任一输入区间重叠；奇数长度只写最后一个 beat 的低 32 bit。该指令不保留跨指令状态；超过 256 个元素由编译器拆成互相独立的片，并同步推进三路地址。`src1` scale 向量、`dst` 初值、地址和命令在模型编译阶段确定，CPU 不生成浮点中间值。
+`COMPLEX_FP32_MAC` 的 `src1` 和 `dst` 使用 INT32 容器保存 raw binary32。`src0_i32=0` 时 `src0` 同样保存 raw binary32；`src0_i32=1` 时 `src0` 保存 Matrix 产生的 signed INT32 累加值，CME 在乘法前完成最近偶数的 INT32→FP32 转换。基本形式按 `FP32_ADD(FP32_MUL(src0, src1), dst)` 运算。`row_scale_enable=1` 时，`src2` 指向逐行 activation scale：每行记录为 16 byte，首个 raw binary32 word 有效；运算变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2[row]), dst)`。`src1_feature_broadcast=1` 时，单行 `src1` weight-scale 向量沿所有行广播。实现把同一组两条 FP32 乘法流水先后用于两次乘法，不例化第二组运算器。每级运算独立舍入，因此不等同于 fused FMA。数据基址按 16 byte 对齐，普通行步长为 `ceil(length/2) × 8` byte，目标不得与任一输入区间重叠；奇数长度只写最后一个 beat 的低 32 bit。该指令不保留跨指令状态；超过 256 个元素由编译器沿行和特征轴拆分，广播 `src1` 只推进特征地址，`src2` 只推进逐行记录地址。所有 scale、初值、地址和命令在模型编译阶段确定，CPU 不生成浮点中间值。
 
 CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 
@@ -3663,7 +3663,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
 | `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
-| `0xAC` | `stream_mode` | 8 | FP32_SUM 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 保存 `src0_i32`；其他位按操作固定为 0 |
+| `0xAC` | `stream_mode` | 8 | FP32_SUM 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 `src0_i32`、bit 1 `row_scale_enable`、bit 2 `src1_feature_broadcast`；其他位按操作固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
 | `0xB4` | `query_position_base` | 32 | 引擎内部 causal Softmax 的首行 query 位置；正常指令入口不启用 causal |
