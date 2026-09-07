@@ -64,6 +64,7 @@ module npu_matrix_engine #(
   input  logic          panel_req_ready_i,
   output logic          panel_req_write_o,
   output logic          panel_req_b_only_o,
+  output logic          panel_req_compact_a_o,
   output logic [1:0]    panel_req_dtype_o,
   output logic [19:0]   panel_req_a_base_o,
   output logic [19:0]   panel_req_b_base_o,
@@ -132,6 +133,7 @@ module npu_matrix_engine #(
   logic multi_dtype_outer_panel_req_valid;
   logic multi_dtype_outer_panel_req_write;
   logic multi_dtype_outer_panel_req_b_only;
+  logic multi_dtype_outer_panel_req_compact_a;
   logic [1:0] multi_dtype_outer_panel_req_dtype;
   logic [19:0] multi_dtype_outer_panel_req_a_base;
   logic [19:0] multi_dtype_outer_panel_req_b_base;
@@ -499,6 +501,7 @@ module npu_matrix_engine #(
         ),
         .panel_req_write_o(multi_dtype_outer_panel_req_write),
         .panel_req_b_only_o(multi_dtype_outer_panel_req_b_only),
+        .panel_req_compact_a_o(multi_dtype_outer_panel_req_compact_a),
         .panel_req_dtype_o(multi_dtype_outer_panel_req_dtype),
         .panel_req_a_base_o(multi_dtype_outer_panel_req_a_base),
         .panel_req_b_base_o(multi_dtype_outer_panel_req_b_base),
@@ -529,6 +532,7 @@ module npu_matrix_engine #(
         multi_dtype_outer_panel_req_valid = 1'b0;
         multi_dtype_outer_panel_req_write = 1'b0;
         multi_dtype_outer_panel_req_b_only = 1'b0;
+        multi_dtype_outer_panel_req_compact_a = 1'b0;
         multi_dtype_outer_panel_req_dtype = '0;
         multi_dtype_outer_panel_req_a_base = '0;
         multi_dtype_outer_panel_req_b_base = '0;
@@ -563,6 +567,7 @@ module npu_matrix_engine #(
     panel_req_valid_o = 1'b0;
     panel_req_write_o = 1'b0;
     panel_req_b_only_o = 1'b0;
+    panel_req_compact_a_o = 1'b0;
     panel_req_dtype_o = '0;
     panel_req_a_base_o = '0;
     panel_req_b_base_o = '0;
@@ -598,6 +603,7 @@ module npu_matrix_engine #(
         panel_req_valid_o = multi_dtype_outer_panel_req_valid;
         panel_req_write_o = multi_dtype_outer_panel_req_write;
         panel_req_b_only_o = multi_dtype_outer_panel_req_b_only;
+        panel_req_compact_a_o = multi_dtype_outer_panel_req_compact_a;
         panel_req_dtype_o = multi_dtype_outer_panel_req_dtype;
         panel_req_a_base_o = multi_dtype_outer_panel_req_a_base;
         panel_req_b_base_o = multi_dtype_outer_panel_req_b_base;

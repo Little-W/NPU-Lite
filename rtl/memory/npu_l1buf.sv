@@ -60,6 +60,7 @@ module npu_l1buf #(
   output logic                     panel_req_ready_o,
   input  logic                     panel_req_write_i,
   input  logic                     panel_req_b_only_i,
+  input  logic                     panel_req_compact_a_i,
   input  logic [1:0]               panel_req_dtype_i,
   input  logic [19:0]              panel_req_a_base_i,
   input  logic [19:0]              panel_req_b_base_i,
@@ -261,7 +262,8 @@ module npu_l1buf #(
   end
 
   always_comb begin
-    panel_input_a_start = {3'b0, panel_req_a_base_i} + (23'(panel_req_group_i) << 7);
+    panel_input_a_start = {3'b0, panel_req_a_base_i} +
+        (panel_req_compact_a_i ? 23'd0 : (23'(panel_req_group_i) << 7));
     panel_input_b_start = {3'b0, panel_req_b_base_i} +
         (23'(panel_req_group_i) <<
           (panel_input_int4 ? 7 : (panel_input_narrow ? 6 : 5)));

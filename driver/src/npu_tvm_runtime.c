@@ -231,7 +231,7 @@ static int npu_tvm_direct_panel_validate(
 
     if (model == (const npu_tvm_runtime_model_t *)0 ||
         panel == (const npu_tvm_runtime_direct_panel_t *)0 ||
-        panel->reserved[0] != 0u || panel->reserved[1] != 0u ||
+        panel->compact_a > 1u || panel->reserved != 0u ||
         panel->source_base_select != NPU_TVM_RUNTIME_INPUT_REGION ||
         panel->destination_base_select != NPU_TVM_RUNTIME_OUTPUT_REGION ||
         panel->packed_a_base_select == 0u ||
@@ -266,7 +266,9 @@ static int npu_tvm_direct_panel_validate(
             panel->source_bytes ||
         (uint64_t)shape.m * shape.n * output_element_bytes !=
             panel->destination_bytes ||
-        npu_direct_panel_a_bytes(&shape) != panel->packed_a_bytes ||
+        (panel->compact_a != 0u
+             ? npu_direct_panel_compact_a_bytes(&shape)
+             : npu_direct_panel_a_bytes(&shape)) != panel->packed_a_bytes ||
         npu_direct_panel_c_bytes(&shape) != panel->packed_c_bytes) {
         return NPU_DRV_EINVAL;
     }
@@ -569,6 +571,12 @@ static int npu_tvm_prepare_direct_panels(
         shape.n = panel->n;
         shape.k = panel->k;
         shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        if (panel->compact_a != 0u &&
+            panel->packed_a_base_select == panel->source_base_select &&
+            panel->packed_a_region_offset == panel->source_region_offset &&
+            panel->packed_a_bytes == panel->source_bytes) {
+            continue;
+        }
         element_bytes = shape.dtype == NPU_DRV_DTYPE_INT8 ? 1u : 2u;
         source_stride = shape.dtype == NPU_DRV_DTYPE_INT4
             ? ((size_t)shape.k + 1u) / 2u
@@ -579,13 +587,21 @@ static int npu_tvm_prepare_direct_panels(
         packed_a = (uint8_t *)arena->cpu_address +
             layout->region_offset[panel->packed_a_base_select] +
             panel->packed_a_region_offset;
-        result = npu_direct_panel_pack_a(
-            packed_a,
-            panel->packed_a_bytes,
-            source,
-            panel->source_bytes,
-            source_stride,
-            &shape);
+        result = panel->compact_a != 0u
+            ? npu_direct_panel_pack_compact_a(
+                packed_a,
+                panel->packed_a_bytes,
+                source,
+                panel->source_bytes,
+                source_stride,
+                &shape)
+            : npu_direct_panel_pack_a(
+                packed_a,
+                panel->packed_a_bytes,
+                source,
+                panel->source_bytes,
+                source_stride,
+                &shape);
         if (result != NPU_DRV_OK) {
             return result;
         }

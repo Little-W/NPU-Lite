@@ -23,6 +23,7 @@ module tb_l1_panel_address;
     .rsp_valid_o(normal_rsp_valid), .rsp_ready_i(1'b1), .rsp_rdata_o(normal_rdata), .rsp_status_o(normal_status),
     .panel_req_valid_i(valid), .panel_req_ready_o(ready), .panel_req_write_i(write_access),
     .panel_req_b_only_i(b_only),
+    .panel_req_compact_a_i(1'b0),
     .panel_req_dtype_i(dtype), .panel_req_a_base_i(a_base), .panel_req_b_base_i(b_base),
     .panel_req_c_base_i(c_base), .panel_req_group_i(group_index), .panel_req_pair_i(3'd0),
     .panel_req_wdata_i(panel_wdata), .panel_rsp_valid_o(rsp_valid), .panel_rsp_ready_i(rsp_ready),

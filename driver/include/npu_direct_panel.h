@@ -29,6 +29,8 @@ int npu_direct_panel_validate(const npu_direct_panel_shape_t *shape);
 
 /* Return exact packed storage sizes, or zero for an invalid shape. */
 size_t npu_direct_panel_a_bytes(const npu_direct_panel_shape_t *shape);
+size_t npu_direct_panel_compact_a_bytes(
+    const npu_direct_panel_shape_t *shape);
 size_t npu_direct_panel_b_bytes(const npu_direct_panel_shape_t *shape);
 size_t npu_direct_panel_c_bytes(const npu_direct_panel_shape_t *shape);
 
@@ -39,6 +41,14 @@ size_t npu_direct_panel_c_bytes(const npu_direct_panel_shape_t *shape);
  * INT16 source elements use native little-endian int16_t storage.
  */
 int npu_direct_panel_pack_a(
+    void *packed,
+    size_t packed_bytes,
+    const void *source,
+    size_t source_bytes,
+    size_t source_row_stride_bytes,
+    const npu_direct_panel_shape_t *shape);
+
+int npu_direct_panel_pack_compact_a(
     void *packed,
     size_t packed_bytes,
     const void *source,

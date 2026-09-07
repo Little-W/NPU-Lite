@@ -34,6 +34,7 @@ module tb_npu_matrix_engine;
   logic panel_req_valid;
   logic panel_req_write;
   logic panel_req_b_only;
+  logic panel_req_compact_a;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -134,6 +135,7 @@ module tb_npu_matrix_engine;
     .panel_req_ready_i(panel_req_ready),
     .panel_req_write_o(panel_req_write),
     .panel_req_b_only_o(panel_req_b_only),
+    .panel_req_compact_a_o(panel_req_compact_a),
     .panel_req_dtype_o(panel_req_dtype),
     .panel_req_a_base_o(panel_req_a_base),
     .panel_req_b_base_o(panel_req_b_base),
@@ -154,6 +156,7 @@ module tb_npu_matrix_engine;
     panel_req_valid,
     panel_req_write,
     panel_req_b_only,
+    panel_req_compact_a,
     panel_req_dtype,
     panel_req_a_base,
     panel_req_b_base,
@@ -1580,6 +1583,23 @@ module tb_npu_matrix_engine;
           inline_decode_desc[16'h92 * 8 +: 8] != 8'd11 ||
           !inline_decode_desc[16'h5c * 8 + 6])
         $fatal(1, "inline packed INT4 Direct descriptor fields invalid");
+
+      inline_cmd[37:32] = 6'd0;
+      inline_cmd[25:12] = 14'd31;
+      inline_cmd[1] = 1'b1;
+      inline_cmd[0] = 1'b0;
+      #1;
+      if (!inline_decode_valid ||
+          !inline_decode_desc[16'h5c * 8 + 8] ||
+          inline_decode_desc[16'h60 * 8 +: 32] != 32'd8)
+        $fatal(1, "inline compact-A INT4 Direct decode failed");
+      inline_cmd[25:12] = 14'd16;
+      #1;
+      if (!inline_decode_valid ||
+          inline_decode_desc[16'h48 * 8 +: 32] != 32'd17 ||
+          inline_decode_desc[16'h60 * 8 +: 32] != 32'd8)
+        $fatal(1, "inline compact-A INT4 tail group decode failed");
+      inline_cmd[1] = 1'b0;
 
       /* INT4 K=511 is the largest safe four-lane accumulation, while K=512
        * must be split in software and chained through accumulate_c. */

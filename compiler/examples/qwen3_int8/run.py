@@ -256,7 +256,7 @@ def direct_int8_l1_working_set_bytes(
     return (
         (l1_base + 255) // 256 * 256
         + constant_bytes
-        + npu_model_compiler.direct_panel_a_bytes(rows, inner, "int8")
+        + npu_model_compiler.direct_compact_a_bytes(rows, inner, "int8")
         + npu_model_compiler.direct_panel_c_bytes(rows, columns)
     )
 
@@ -273,7 +273,7 @@ def direct_int4_l1_working_set_bytes(
     return (
         (l1_base + 255) // 256 * 256
         + constant_bytes
-        + npu_model_compiler.direct_panel_a_bytes(rows, inner, "int4")
+        + npu_model_compiler.direct_compact_a_bytes(rows, inner, "int4")
         + npu_model_compiler.direct_panel_c_bytes(rows, columns)
     )
 
@@ -366,7 +366,8 @@ class _DirectPanel(ctypes.Structure):
         ("packed_a_base_select", ctypes.c_uint8),
         ("packed_c_base_select", ctypes.c_uint8),
         ("output_dtype", ctypes.c_uint8),
-        ("reserved", ctypes.c_uint8 * 2),
+        ("compact_a", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8),
         ("source_region_offset", ctypes.c_uint32),
         ("source_bytes", ctypes.c_uint32),
         ("destination_region_offset", ctypes.c_uint32),
@@ -870,7 +871,7 @@ class CModelRuntime:
                     setattr(panels[index], field,
                             _DTYPE_CODE[row[field]]
                             if field in ("dtype", "output_dtype")
-                            else int(row[field]))
+                            else int(row.get(field, 0)))
         refs.append(panels)
         model.direct_panels = panels
         model.direct_panel_count = len(panel_rows)

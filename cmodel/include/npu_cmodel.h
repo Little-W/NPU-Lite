@@ -450,6 +450,7 @@ typedef struct {
     uint8_t b_tiled;
     uint8_t direct_panel_layout;
     uint8_t direct_accumulate_c;
+    uint8_t direct_compact_a;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;

@@ -212,6 +212,85 @@ static int test_int16_layout_and_rejection(void)
     return 0;
 }
 
+static int test_compact_a_layouts(void)
+{
+    {
+        enum { m = 4, n = 16, k = 17, stride = 9 };
+        npu_direct_panel_shape_t shape = {m, n, k, NPU_DRV_DTYPE_INT4};
+        uint8_t source[m][stride];
+        uint8_t packed[64];
+        uint32_t row;
+        uint32_t inner;
+        memset(source, 0, sizeof(source));
+        CHECK(npu_direct_panel_compact_a_bytes(&shape) == sizeof(packed));
+        for (row = 0u; row < m; row++)
+            for (inner = 0u; inner < k; inner++)
+                set_int4(source[row], inner, (int)(row + inner) - 8);
+        CHECK(npu_direct_panel_pack_compact_a(
+                  packed, sizeof(packed), source, sizeof(source), stride,
+                  &shape) == NPU_DRV_OK);
+        for (row = 0u; row < m; row++) {
+            for (inner = 0u; inner < k; inner++) {
+                size_t offset = (size_t)(inner / 16u) * 32u +
+                    (size_t)row * 8u + (inner % 16u) / 2u;
+                unsigned shift = 4u * (inner & 1u);
+                CHECK(((packed[offset] >> shift) & 0x0fu) ==
+                      ((row + inner + 8u) & 0x0fu));
+            }
+        }
+    }
+    {
+        enum { m = 17, n = 16, k = 5 };
+        npu_direct_panel_shape_t shape = {m, n, k, NPU_DRV_DTYPE_INT8};
+        int8_t source[m][k];
+        uint8_t packed[144];
+        uint32_t row;
+        uint32_t inner;
+        CHECK(npu_direct_panel_compact_a_bytes(&shape) == sizeof(packed));
+        for (row = 0u; row < m; row++)
+            for (inner = 0u; inner < k; inner++)
+                source[row][inner] = (int8_t)(row * 7u + inner - 64u);
+        CHECK(npu_direct_panel_pack_compact_a(
+                  packed, sizeof(packed), source, sizeof(source),
+                  sizeof(source[0]), &shape) == NPU_DRV_OK);
+        for (row = 0u; row < m; row++) {
+            size_t tile_base = row < 16u ? 0u : 128u;
+            size_t tile_row = row % 16u;
+            size_t group_bytes = row < 16u ? 64u : 8u;
+            for (inner = 0u; inner < k; inner++) {
+                size_t offset = tile_base +
+                    (size_t)(inner / 4u) * group_bytes +
+                    tile_row * 4u + inner % 4u;
+                CHECK((int8_t)packed[offset] == source[row][inner]);
+            }
+        }
+    }
+    {
+        enum { m = 5, n = 16, k = 3 };
+        npu_direct_panel_shape_t shape = {m, n, k, NPU_DRV_DTYPE_INT16};
+        int16_t source[m][k];
+        uint8_t packed[48];
+        uint32_t row;
+        uint32_t inner;
+        CHECK(npu_direct_panel_compact_a_bytes(&shape) == sizeof(packed));
+        for (row = 0u; row < m; row++)
+            for (inner = 0u; inner < k; inner++)
+                source[row][inner] = (int16_t)(row * 257u + inner * 11u);
+        CHECK(npu_direct_panel_pack_compact_a(
+                  packed, sizeof(packed), source, sizeof(source),
+                  sizeof(source[0]), &shape) == NPU_DRV_OK);
+        for (row = 0u; row < m; row++) {
+            for (inner = 0u; inner < k; inner++) {
+                int16_t actual;
+                size_t offset = (size_t)inner * 16u + row * 2u;
+                memcpy(&actual, packed + offset, sizeof(actual));
+                CHECK(actual == source[row][inner]);
+            }
+        }
+    }
+    return 0;
+}
+
 static int test_decode_m1_and_tail_columns(void)
 {
     enum { m = 1, n = 19, k = 5 };
@@ -443,6 +522,7 @@ int main(void)
     CHECK(test_narrow_c_unpack() == 0);
     CHECK(test_int8_layout() == 0);
     CHECK(test_int16_layout_and_rejection() == 0);
+    CHECK(test_compact_a_layouts() == 0);
     puts("npu_direct_panel tests: PASS");
     return 0;
 }

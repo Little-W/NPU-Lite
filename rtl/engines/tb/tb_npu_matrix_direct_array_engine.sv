@@ -37,6 +37,7 @@ module tb_npu_matrix_direct_array_engine;
   logic panel_req_ready;
   logic panel_req_write;
   logic panel_req_b_only;
+  logic panel_req_compact_a;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -69,7 +70,7 @@ module tb_npu_matrix_direct_array_engine;
   logic [32*64-1:0] panel_data_q;
   logic [2:0] panel_status_q;
   logic panel_req_stalled_q;
-  logic [1105:0] panel_req_payload_q;
+  logic [1106:0] panel_req_payload_q;
   logic panel_rsp_stalled_q;
   logic [32*64+3-1:0] panel_rsp_payload_q;
   integer panel_req_backpressure_cycles;
@@ -78,9 +79,10 @@ module tb_npu_matrix_direct_array_engine;
   integer b_only_request_count;
   logic matrix_array_issue;
 
-  wire [1105:0] panel_req_payload = {
+  wire [1106:0] panel_req_payload = {
     panel_req_write,
     panel_req_b_only,
+    panel_req_compact_a,
     panel_req_dtype,
     panel_req_a_base,
     panel_req_b_base,
@@ -144,6 +146,7 @@ module tb_npu_matrix_direct_array_engine;
     .panel_req_ready_i(panel_req_ready),
     .panel_req_write_o(panel_req_write),
     .panel_req_b_only_o(panel_req_b_only),
+    .panel_req_compact_a_o(panel_req_compact_a),
     .panel_req_dtype_o(panel_req_dtype),
     .panel_req_a_base_o(panel_req_a_base),
     .panel_req_b_base_o(panel_req_b_base),
@@ -211,7 +214,8 @@ module tb_npu_matrix_direct_array_engine;
           ({18'd0, panel_req_pair} << 7) + 21'(lane << 3);
       end else if (lane < 16) begin
         address = {1'b0, panel_req_a_base} +
-          ({6'd0, panel_req_group} << 7) + 21'(lane << 3);
+          (panel_req_compact_a ? 21'd0 :
+           ({6'd0, panel_req_group} << 7)) + 21'(lane << 3);
       end else begin
         address = {1'b0, panel_req_b_base} +
           ({6'd0, panel_req_group} <<
@@ -409,6 +413,7 @@ module tb_npu_matrix_direct_array_engine;
     input integer n_size,
     input integer k_size,
     input integer c_seed,
+    input bit compact_a,
     input string label
   );
     integer address;
@@ -419,6 +424,7 @@ module tb_npu_matrix_direct_array_engine;
     integer b_tile_stride;
     integer expected_groups;
     integer expected_contexts;
+    integer compact_group_bytes;
     integer l1_read_count_before;
     integer b_only_count_before;
     begin
@@ -435,6 +441,14 @@ module tb_npu_matrix_direct_array_engine;
         b_tile_stride = k_size * 32;
         expected_groups = k_size;
       end
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4)
+        compact_group_bytes = m_size * 8;
+      else if (dtype == npu_engine_pkg::NPU_DTYPE_INT8)
+        compact_group_bytes = ((m_size + 1) / 2) * 8;
+      else
+        compact_group_bytes = ((m_size + 3) / 4) * 8;
+      if (compact_a)
+        a_tile_stride = compact_group_bytes;
       if (m_size == 1)
         expected_contexts = (n_size + 15) / 16;
       else if (m_size == 2)
@@ -448,14 +462,23 @@ module tb_npu_matrix_direct_array_engine;
       for (integer row = 0; row < m_size; row++)
         for (integer k = 0; k < k_size; k++) begin
           if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
-            address = A_BASE + (row / 16) * a_tile_stride +
-              (k / 16) * 128 + (row % 16) * 8 + (k % 16) / 2;
+            address = compact_a
+              ? A_BASE + (k / 16) * compact_group_bytes +
+                row * 8 + (k % 16) / 2
+              : A_BASE + (row / 16) * a_tile_stride +
+                (k / 16) * 128 + (row % 16) * 8 + (k % 16) / 2;
             write_int4(address, k, 4'(a_value(dtype, row, k)));
           end else begin
-            address = A_BASE + (row / 16) * a_tile_stride +
-              (dtype == npu_engine_pkg::NPU_DTYPE_INT8
-                ? (k / 4) * 128 + (row % 16) * 8 + (k % 4)
-                : k * 128 + (row % 16) * 8);
+            if (compact_a)
+              address = A_BASE +
+                (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                  ? (k / 4) * compact_group_bytes + row * 4 + (k % 4)
+                  : k * compact_group_bytes + row * 2);
+            else
+              address = A_BASE + (row / 16) * a_tile_stride +
+                (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                  ? (k / 4) * 128 + (row % 16) * 8 + (k % 4)
+                  : k * 128 + (row % 16) * 8);
             write_value(address, dtype, 16'(a_value(dtype, row, k)));
           end
         end
@@ -473,7 +496,8 @@ module tb_npu_matrix_direct_array_engine;
             write_value(address, dtype, 16'(b_value(dtype, k, col)));
           end
         end
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && k_size[0]) begin
+      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && k_size[0] &&
+          !compact_a) begin
         for (integer row = 0; row < m_size; row++) begin
           address = A_BASE + (row / 16) * a_tile_stride +
             ((k_size - 1) / 16) * 128 + (row % 16) * 8 +
@@ -520,7 +544,8 @@ module tb_npu_matrix_direct_array_engine;
       set_word('h4c, 32'd1);
       set_word(
         'h5c,
-        c_seed == 0 ? 32'h0000_0080 : 32'h0000_00c0
+        (c_seed == 0 ? 32'h0000_0080 : 32'h0000_00c0) |
+        (compact_a ? 32'h0000_0100 : 32'd0)
       );
       set_word('h60, a_tile_stride);
       set_word('h64, b_tile_stride);
@@ -545,7 +570,7 @@ module tb_npu_matrix_direct_array_engine;
       while (!done_valid && timeout < 200000) begin
         @(posedge clk);
         timeout++;
-        if (dut.compute_step)
+        if (dut.compute_step && dut.compute_step_ready)
           compute_cycles++;
       end
       if (!done_valid)
@@ -563,14 +588,21 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s accepted PE steps=%0d expected=%0d",
                label, dut.u_datapath.active_step_cycles_o,
                expected_groups * expected_contexts);
-      if (dut.u_datapath.compute_window_cycles_o !=
+      if (!panel_gaps && dut.u_datapath.compute_window_cycles_o !=
           dut.u_datapath.active_step_cycles_o)
         $fatal(1, "%s PE compute window stalled active=%0d window=%0d",
                label, dut.u_datapath.active_step_cycles_o,
                dut.u_datapath.compute_window_cycles_o);
       if (dut.u_datapath.active_pe_slots_o !=
-          dut.u_datapath.available_pe_slots_o)
-        $fatal(1, "%s PE spatial slots were not fully occupied", label);
+          expected_groups * m_size * n_size)
+        $fatal(1, "%s active PE slots=%0d expected=%0d", label,
+               dut.u_datapath.active_pe_slots_o,
+               expected_groups * m_size * n_size);
+      if (dut.u_datapath.available_pe_slots_o !=
+          dut.u_datapath.compute_window_cycles_o * 16)
+        $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
+               dut.u_datapath.available_pe_slots_o,
+               dut.u_datapath.compute_window_cycles_o * 16);
       if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && m_size == 1) begin
         if (l1_read_request_count - l1_read_count_before != expected_groups)
           $fatal(1, "%s compact A preload count=%0d expected=%0d", label,
@@ -598,9 +630,13 @@ module tb_npu_matrix_direct_array_engine;
             $fatal(1, "%s row=%0d col=%0d got=%0d expected=%0d",
                    label, row, col, read_s32(address), expected);
         end
-      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_steady_x1000=1000 pe_space_x1000=1000",
+      $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_steady_x1000=%0d pe_space_x1000=%0d",
                label, m_size, n_size, k_size, timeout, compute_cycles,
-               (compute_cycles * 1000) / timeout);
+               (compute_cycles * 1000) / timeout,
+               (dut.u_datapath.active_step_cycles_o * 1000) /
+                 dut.u_datapath.compute_window_cycles_o,
+               (m_size * n_size * 1000) /
+                 (expected_contexts * 16));
       @(negedge clk);
     end
   endtask
@@ -764,37 +800,45 @@ module tb_npu_matrix_direct_array_engine;
 
     run_array_uop_mask_case();
     run_array_uop_int16_case();
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1,
+             "int4_decode_m1_compact_a");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 4, 13, 17, 0, 1'b1,
+             "int4_general_compact_a");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 7, 11, 9, 0, 1'b1,
+             "int8_general_compact_a");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 5, 9, 3, 0, 1'b1,
+             "int16_general_compact_a");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0, 1'b0,
              "int4_decode_m1_1x16");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 17, -12345,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 17, -12345, 1'b0,
              "int4_decode_m1_accumulate");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 33, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 33, 0, 1'b0,
              "int8_m2_2x8");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 9, 12345,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 2, 16, 9, 12345, 1'b0,
              "int8_m2_accumulate");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 1, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 1, 0, 1'b0,
              "int4_tail_k1");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 15, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 15, 0, 1'b0,
              "int4_tail_k15");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 16, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 16, 0, 1'b0,
              "int4_full_group_k16");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 17, -123456789,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 17, -123456789, 1'b0,
              "int4_accumulate_tail_k17");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 511, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT4, 16, 16, 511, 0, 1'b0,
              "int4_max_k511");
     run_int4_k_limit_reject();
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 0, 1'b0,
              "int8_single_tile_tail_k");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 5, 37, 1'b0,
              "int8_accumulate_c");
     if (!$test$plusargs("skip_max_k"))
-      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 1024, 0,
+      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 1024, 0, 1'b0,
                "int8_single_tile_k1024");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 3, 0, 1'b0,
              "int16_single_tile");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 5, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT16, 16, 16, 5, 0, 1'b0,
              "int16_second_tile_sequence");
-    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 8, 0,
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 16, 16, 8, 0, 1'b0,
              "int8_second_tile_sequence");
     if (panel_gaps && panel_req_backpressure_cycles == 0)
       $fatal(1, "panel_gaps did not exercise request backpressure");

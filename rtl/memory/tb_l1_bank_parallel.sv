@@ -32,6 +32,7 @@ module tb_l1_bank_parallel;
     .rsp_rdata_o(rsp_rdata), .rsp_status_o(rsp_status),
     .panel_req_valid_i(1'b0), .panel_req_ready_o(unused_panel_ready), .panel_req_write_i(1'b0),
     .panel_req_b_only_i(1'b0),
+    .panel_req_compact_a_i(1'b0),
     .panel_req_dtype_i(NPU_DTYPE_INT8), .panel_req_a_base_i(20'd0),
     .panel_req_b_base_i(20'd0), .panel_req_c_base_i(20'd0),
     .panel_req_group_i(15'd0), .panel_req_pair_i(3'd0), .panel_req_wdata_i('0),

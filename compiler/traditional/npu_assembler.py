@@ -1047,6 +1047,12 @@ def encode_matrix_payload(
                 f"{location}.accumulate_c",
                 "must be true or false",
             )
+        compact_a = fields.get("compact_a", False)
+        if not isinstance(compact_a, bool):
+            raise fail(
+                f"{location}.compact_a",
+                "must be true or false",
+            )
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
@@ -1059,6 +1065,13 @@ def encode_matrix_payload(
             0,
             1,
             f"{location}.accumulate_c",
+        )
+        payload = pack_field(
+            payload,
+            int(compact_a),
+            1,
+            1,
+            f"{location}.compact_a",
         )
     elif opcode_name == "BMM":
         if bias:

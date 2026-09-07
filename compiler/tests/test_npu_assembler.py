@@ -228,14 +228,15 @@ class AssemblerTests(unittest.TestCase):
         payload, dtype = npu_assembler.encode_matrix_payload(
             "DIRECT_GEMM",
             {"src0": "a", "src1": "b", "dst": "c"},
-            {"m": 1, "n": 16, "k": 511},
+            {"m": 1, "n": 16, "k": 496, "compact_a": True},
             tensors,
             "direct",
         )
         self.assertEqual(dtype, 0)
         self.assertEqual((payload >> 32) & 0x3F, 0)
         self.assertEqual((payload >> 26) & 0x3F, 15)
-        self.assertEqual((payload >> 12) & 0x3FFF, 510)
+        self.assertEqual((payload >> 12) & 0x3FFF, 495)
+        self.assertEqual((payload >> 1) & 0x1, 1)
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..511"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM",
@@ -244,6 +245,14 @@ class AssemblerTests(unittest.TestCase):
                 tensors,
                 "direct",
             )
+        tail_payload, _ = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            {"src0": "a", "src1": "b", "dst": "c"},
+            {"m": 1, "n": 16, "k": 17, "compact_a": True},
+            tensors,
+            "direct",
+        )
+        self.assertEqual((tail_payload >> 1) & 0x1, 1)
     def test_l1_aref_rejects_addresses_above_the_20_bit_l1_space(self) -> None:
         target = {"axi_addr_bits": 40}
         self.assertEqual(

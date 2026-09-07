@@ -638,7 +638,9 @@ static npu_status_t npu_inline_decode_matrix(
         a_dtype = cmd->inline_dtype;
         b_dtype = a_dtype;
         c_dtype = NPU_DTYPE_INT32;
-        if (npu_inline_bits(cmd, 1u, 11u) != 0u ||
+        desc->direct_compact_a =
+            (uint8_t)npu_inline_bits(cmd, 1u, 1u);
+        if (npu_inline_bits(cmd, 2u, 10u) != 0u ||
             !((a_dtype == NPU_DTYPE_INT4) ||
               (a_dtype == NPU_DTYPE_INT8) ||
               (a_dtype == NPU_DTYPE_INT16)) ||
@@ -655,7 +657,17 @@ static npu_status_t npu_inline_decode_matrix(
         a_tiles = ((uint64_t)desc->m + 15u) / 16u;
         b_tiles = ((uint64_t)desc->n + 15u) / 16u;
         c_tiles = a_tiles * b_tiles;
-        a_tile_bytes = (uint64_t)group_count * 128u;
+        if (desc->direct_compact_a == 0u) {
+            a_tile_bytes = (uint64_t)group_count * 128u;
+        } else if (a_dtype == NPU_DTYPE_INT4) {
+            a_tile_bytes = (uint64_t)group_count * desc->m * 8u;
+        } else if (a_dtype == NPU_DTYPE_INT8) {
+            a_tile_bytes = (uint64_t)group_count *
+                (((uint64_t)desc->m + 1u) / 2u) * 8u;
+        } else {
+            a_tile_bytes = (uint64_t)group_count *
+                (((uint64_t)desc->m + 3u) / 4u) * 8u;
+        }
         b_tile_bytes = (uint64_t)group_count *
             (a_dtype == NPU_DTYPE_INT4
                  ? 128u : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u));

@@ -256,6 +256,7 @@ module tb_npu_engines;
         .panel_req_ready_o(unused_panel_req_ready),
         .panel_req_write_i(1'b0),
         .panel_req_b_only_i(1'b0),
+        .panel_req_compact_a_i(1'b0),
         .panel_req_dtype_i('0),
         .panel_req_a_base_i('0),
         .panel_req_b_base_i('0),
@@ -310,7 +311,7 @@ module tb_npu_engines;
 
     // This bench exercises the ordinary Matrix/PE interface. The direct
     // panel interface is covered by the dedicated Direct Array tests.
-    wire [1107:0] unused_matrix_panel_outputs;
+    wire [1108:0] unused_matrix_panel_outputs;
     npu_matrix_engine #(
         .BASE_MUL_ROWS(BASE_MUL_ROWS),
         .BASE_MUL_COLS(BASE_MUL_COLS)
@@ -364,6 +365,7 @@ module tb_npu_engines;
         .panel_req_ready_i(1'b0),
         .panel_req_write_o(unused_matrix_panel_outputs[1]),
         .panel_req_b_only_o(unused_matrix_panel_outputs[1107]),
+        .panel_req_compact_a_o(unused_matrix_panel_outputs[1108]),
         .panel_req_dtype_o(unused_matrix_panel_outputs[3:2]),
         .panel_req_a_base_o(unused_matrix_panel_outputs[23:4]),
         .panel_req_b_base_o(unused_matrix_panel_outputs[43:24]),

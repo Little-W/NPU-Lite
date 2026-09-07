@@ -150,20 +150,20 @@ class Qwen3Int8HelperTests(unittest.TestCase):
             (1024, 4096),
             (1024, 384),
         ]
-        self.assertEqual(select_direct_int8_column_block(shapes, 32), 256)
-        self.assertEqual(select_direct_int8_column_block(shapes, 64), 192)
-        self.assertEqual(select_direct_int8_column_block(shapes, 1), 288)
+        self.assertEqual(select_direct_int8_column_block(shapes, 32), 288)
+        self.assertEqual(select_direct_int8_column_block(shapes, 64), 240)
+        self.assertEqual(select_direct_int8_column_block(shapes, 1), 320)
         self.assertLessEqual(
-            direct_int8_l1_working_set_bytes(32, 3072, 256), 1 << 20
+            direct_int8_l1_working_set_bytes(32, 3072, 288), 1 << 20
         )
         self.assertGreater(
-            direct_int8_l1_working_set_bytes(32, 3072, 272), 1 << 20
+            direct_int8_l1_working_set_bytes(32, 3072, 304), 1 << 20
         )
         self.assertLessEqual(
-            direct_int8_l1_working_set_bytes(64, 3072, 192), 1 << 20
+            direct_int8_l1_working_set_bytes(64, 3072, 240), 1 << 20
         )
         self.assertGreater(
-            direct_int8_l1_working_set_bytes(64, 3072, 208), 1 << 20
+            direct_int8_l1_working_set_bytes(64, 3072, 256), 1 << 20
         )
         int4_block = select_direct_int4_column_block(shapes, 64)
         self.assertGreaterEqual(int4_block, 192)

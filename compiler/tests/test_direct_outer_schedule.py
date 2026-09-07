@@ -76,18 +76,25 @@ class DirectOuterScheduleTests(unittest.TestCase):
                 (0, [0, 16], "4x4", 16, 16),
                 (0, [16, 16], "4x4", 16, 16),
                 (0, [32, 16], "1x16", 1, 16),
-                (496, [0, 0], "4x4", 16, 16),
-                (496, [16, 0], "4x4", 16, 16),
-                (496, [32, 0], "1x16", 1, 16),
-                (496, [0, 16], "4x4", 16, 16),
-                (496, [16, 16], "4x4", 16, 16),
-                (496, [32, 16], "1x16", 1, 16),
+                (384, [0, 0], "4x4", 16, 16),
+                (384, [16, 0], "4x4", 16, 16),
+                (384, [32, 0], "1x16", 1, 16),
+                (384, [0, 16], "4x4", 16, 16),
+                (384, [16, 16], "4x4", 16, 16),
+                (384, [32, 16], "1x16", 1, 16),
             ],
         )
         self.assertEqual(
             [operation["planning"]["k"] for operation in operations],
-            [496] * 6 + [104] * 6,
+            [384] * 6 + [216] * 6,
         )
+        direct_tasks = [
+            task for task in result.tasks if task.opcode == "DIRECT_GEMM"
+        ]
+        self.assertTrue(all(
+            task.descriptor["common"]["src0"]["addr"] % 64 == 0
+            for task in direct_tasks
+        ))
         self.assertTrue(all(
             operation["planning"]["physical_pe_count"] == 16
             and operation["planning"]["base_multiplier_count"] == 256

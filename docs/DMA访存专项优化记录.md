@@ -1,0 +1,134 @@
+# NPU DMA 访存专项优化记录
+
+## 1. 记录范围
+
+本记录说明 Direct Matrix 数据进入 NPU 前的编排方式及其访存影响，覆盖编译器、部署包、CModel、驱动、L1BUF 和 Matrix RTL。当前阶段处理两类开销：常量 B 权重在目标端重复整理，以及逻辑 M 小于 16 时 A 面板保存大量无效行。设计保持 16 个物理 PE、三种整数数据格式的每拍乘加数量和 100 MHz 频率目标不变。
+
+本次修改适用于传统模型编译器、TVM 前端及 Qwen 部署导出器生成的全部 `DIRECT_GEMM`。手工编写的旧指令仍可使用原 128 byte A group，以免既有程序在未修改数据格式时产生错误结果。
+
+## 2. 修改前的数据组织
+
+Direct Matrix 每条指令计算一个不超过 16×16 的逻辑输出 tile。修改前，每个 K group 的 A 区固定占 128 byte，相当于为 16 个输出行各保留一个 64-bit root。该方式在 M=16 时结构直接，但 M=1、M=2 等解码形状会保存 15 行或 14 行无效数据。
+
+旧目标程序还可能接收普通行主序 B。Runtime 需要扫描权重、补齐 K/N 尾部并生成 Direct B panel，造成以下开销：
+
+- CPU 读取原始权重并写入临时区；
+- NPU DMA 再从临时区读取相同权重；
+- 每次启动重复执行可在模型编译阶段确定的工作；
+- 临时区扩大工作集，减少单次可驻留的 N tile 数量。
+
+## 3. 编译期 B 权重编排
+
+常量 B 现于模型编译或部署包导出阶段完成以下操作：
+
+1. 按数据格式确定每个 K group 的元素数，INT4、INT8、INT16 分别为 16、4、1；
+2. 对 K 末组和 N 末 tile 的无效元素填零；
+3. 按 K group-major、N tile-major 顺序保存 Direct B panel；
+4. 为每个 Matrix 模板记录连续权重区间及其字节数；
+5. 目标 Runtime 直接把连续区间交给 DMA，不再扫描或重排常量权重。
+
+Qwen3-0.6B 的部署包以 tensor kind 6/7 保存 Direct INT8/INT4 权重。兼容的旧 tensor kind 2/4 仍可由现有程序读取，但新导出包不依赖目标 CPU 完成权重编排。
+
+## 4. 紧凑 A 面板
+
+编译器为全部新生成的 Direct 计划设置 `compact_a=1`。设当前命令的逻辑行数为 $M_t$，则每个 K group 的 A 字节数为：
+
+$$
+S_A=\begin{cases}
+8M_t, & \text{INT4},\\
+8\lceil M_t/2\rceil, & \text{INT8},\\
+8\lceil M_t/4\rceil, & \text{INT16}.
+\end{cases}
+$$
+
+INT4 每行保存一个 64-bit root。INT8 将相邻两行的两个 32-bit root 放入一个 64-bit word。INT16 将相邻四行的四个 16-bit root 放入一个 64-bit word。每个 16 行 tile 的首地址仍按 64 byte 对齐，L1BUF 保持 64-bit 字地址和现有 bank 选择规则，无需增加半字节寻址或真多端口 RAM。
+
+RTL 通过命令 payload bit 1 和 Matrix descriptor bit 8 传递 `compact_a`。L1BUF 使用控制器给出的 A group 地址；Matrix 数据通路在接收面板后恢复各行 root。`compact_a=0` 时仍按旧的 128 byte group 工作。
+
+## 5. 小 M 直接复用输入
+
+packed INT4 的一行数据每 16 个 K 元素正好占 8 byte，与 M=1 的紧凑 A group 相同。当 `M=1`、K 为 16 的倍数、K 不超过单条 INT4 Direct 指令上限且输入区字节数完全一致时，编译器令紧凑 A 直接引用源输入，不再分配 work 区，也不调用 CPU pack。
+
+其他动态行主序 A 仍由生成程序或兼容 Runtime 转换。后续 TVM 整模型代码生成应让前一个 NPU 算子直接写出紧凑 A，使模型内部的 Matrix 间衔接不经过 CPU。
+
+## 6. 地址对齐与 K 分段
+
+Direct 命令的 A、B、C 起始地址必须为 64 byte 的整数倍。紧凑 A 的 group 宽度随尾 M tile 改变，因此 INT4 的 K 分段不能固定使用 496 个元素。编译器按尾 tile 的有效行数计算可用分段对齐：
+
+$$
+G_{\mathrm{align}}=\frac{8}{\gcd(M_{\mathrm{tail}},8)},\qquad
+K_{\mathrm{align}}=16G_{\mathrm{align}}.
+$$
+
+例如 M=33、K=600 时，最后一个 tile 只有一行。若按 496+104 分段，第二段 A 地址相对 tile 首地址偏移 248 byte，不满足要求。新编译器改用 384+216，三个 M tile 的第二段地址均保持 64 byte 对齐。该调整不增加 Direct 命令数量。
+
+## 7. 存储量变化
+
+表 1 给出三组代表性 A 面板尺寸。旧尺寸包括所有 16 行物理位置，新尺寸只保存当前逻辑行。
+
+表 1  紧凑 A 面板存储量
+
+| 数据格式与形状 | 旧尺寸 | 紧凑尺寸 | 减少比例 |
+| --- | ---: | ---: | ---: |
+| INT4，M=1，K=32 | 256 byte | 16 byte | 93.75% |
+| INT8，M=1，K=19 | 640 byte | 40 byte | 93.75% |
+| INT16，M=17，K=3 | 768 byte | 152 byte | 80.21% |
+
+M=16 时，INT4 尺寸不变；INT8 和 INT16 分别缩小为旧尺寸的 1/2 和 1/4。Qwen 使用的一组 INT8 shape 在 1 MiB L1BUF 中可选择的最大列块随之变化：M=1 从 288 列增至 320 列，M=32 从 256 列增至 288 列，M=64 从 192 列增至 240 列。更大的列块可减少模板数、命令数和固定启动周期。
+
+## 8. 已测结果
+
+编译期 B 编排已在同一个 822,304,448-byte Qwen3-0.6B 模型包和同一裸机模板 smoke 上完成前后比较。结果见表 2。
+
+表 2  Qwen 模板 smoke 的 B 权重编排结果
+
+| 项目 | 旧 B 格式 | 编译期 Direct B | 变化 |
+| --- | ---: | ---: | ---: |
+| SoC 周期 | 3,528,175 | 2,790,481 | -20.91% |
+| DDR 读次数 | 63,179 | 27,851 | -55.92% |
+| 完成命令 | 61 | 61 | 不变 |
+| DMA 完成 | 7 | 7 | 不变 |
+| Matrix 完成 | 24 | 24 | 不变 |
+| Complex 完成 | 8 | 8 | 不变 |
+
+紧凑 A 修改完成了以下验证：
+
+- 编译器全套 293 项通过，41 项因可选环境缺失跳过；
+- CModel 43 项通过；
+- 驱动的命令编码、TVM 调用、Direct panel 和 packed INT4 测试通过；
+- Direct RTL 覆盖三种数据格式、M/N/K 尾块、C 续算和面板 backpressure；
+- 无人为访存间隙时，各 Direct 用例的 `pe_steady_x1000=1000`；
+- A/B backpressure 测试保持逐元素结果一致且无请求丢失。
+
+紧凑 A 尚未取得新的整 SoC 周期和 DDR 计数，因此表 2 的 20.91% 周期减少只归因于编译期 B 编排，不能作为紧凑 A 的实测加速结果。紧凑 A 的整模收益需在 TVM 生成的完整模型程序完成后重新测量。
+
+## 9. 与 TVM 整模型代码生成的关系
+
+TVM 将整图分为 NPU 子图和 CPU `call_tir`。新的生成方式应为每个 NPU 子图直接写出固定地址、cache 操作、命令 burst 和完成等待代码，并在同一个模型入口中调用 TVM 生成的 CPU C 函数。轮询方式使用 `npu_drv_wait_task()`；中断方式由平台中断服务程序记录完成状态，生成代码等待通知后执行 `npu_drv_ack_task_wait()`。
+
+紧凑 A 和编译期 B 使生成代码不再包含权重整理循环。若 NPU 子图的输出紧接下一个 Direct Matrix，编译器应把前一输出地址直接指定为下一条指令的紧凑 A 地址。只有无法由现有 NPU 指令处理的算子才生成 CPU C 调用，并在该位置插入必要的 cache 同步和任务完成等待。
+
+## 10. 后续测量
+
+后续整模型测试应分别记录：
+
+- 每 token 的 DDR 读写 byte 和有效 burst beat；
+- A、B、C 的 DMA byte；
+- CPU 权重整理和 A pack 的调用次数；
+- 每个 Direct tile 的 panel 等待周期和 PE 发射周期；
+- 每层的命令数、Runtime 启停次数及 CPU 等待周期；
+- 轮询和中断两种方式的 CPU 退休指令数；
+- 100 MHz 下的 TTFT、单 token 周期和 token/s。
+
+验收时，常量 B 整理次数应为 0；纯 NPU 相邻算子之间的 A pack 次数应为 0；无外部访存停顿的 Direct 计算窗口内，PE 稳态发射率应保持 100%。
+
+## 11. 复核命令
+
+```bash
+python3 -m unittest discover -s compiler/tests -t .
+make -C cmodel test
+make -C driver test
+make -C rtl -j2 direct-array-test memory-test matrix-stream-test
+```
+
+以上命令验证软件格式、参考模型、驱动 ABI 和 RTL 数据通路。Vivado 面积与全核 100 MHz 时序由独立综合任务复核；本次访存修改在取得新的综合结果前不计入面积优化结论。

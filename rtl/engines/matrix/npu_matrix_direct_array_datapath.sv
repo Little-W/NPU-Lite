@@ -29,6 +29,7 @@ module npu_matrix_direct_array_datapath (
   input  logic [1:0]    topology_i,
   input  logic [4:0]    logical_m_i,
   input  logic [4:0]    logical_n_i,
+  input  logic          compact_a_i,
   input  logic          a_cache_write_valid_i,
   input  logic [4:0]    a_cache_write_index_i,
   input  logic [63:0]   a_cache_write_data_i,
@@ -173,7 +174,10 @@ module npu_matrix_direct_array_datapath (
     end else if (dtype_i == NPU_DTYPE_INT8) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] = {
-          32'd0, operand_panel_data_i[row*64 +: 32]
+          32'd0,
+          compact_a_i
+            ? operand_panel_data_i[(row/2)*64+(row%2)*32 +: 32]
+            : operand_panel_data_i[row*64 +: 32]
         };
       for (integer k = 0; k < 4; k++) begin
         for (integer col = 0; col < 16; col++) begin
@@ -185,7 +189,10 @@ module npu_matrix_direct_array_datapath (
     end else begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] = {
-          48'd0, operand_panel_data_i[row*64 +: 16]
+          48'd0,
+          compact_a_i
+            ? operand_panel_data_i[(row/4)*64+(row%4)*16 +: 16]
+            : operand_panel_data_i[row*64 +: 16]
         };
       for (integer col = 0; col < 16; col++)
         panel_b_roots[col*64 +: 64] = {

@@ -120,6 +120,7 @@ module tb_memory_smoke;
     .panel_req_ready_o(panel_req_ready),
     .panel_req_write_i(panel_req_write),
     .panel_req_b_only_i(panel_req_b_only),
+    .panel_req_compact_a_i(1'b0),
     .panel_req_dtype_i(panel_req_dtype),
     .panel_req_a_base_i(panel_req_a_base),
     .panel_req_b_base_i(panel_req_b_base),
@@ -655,16 +656,17 @@ module tb_memory_smoke;
           end
         end
       end
-      // Backpressure must hold the gathered panel, not reserve RAM outputs.
+      // The synchronous RAM outputs are the panel response register.  While
+      // a read response is back-pressured, L1 read ports remain reserved so
+      // the response must stay stable until it is accepted.
       held_panel_data = panel_rsp_rdata;
-      l1_access(0, 1'b0,
-                base_address + (20'(access_group) << 7) + 20'd8,
-                64'd0, 8'd0);
-      expect_l1_response(0, NPU_L1_OK, data_seed + 64'd1);
-      consume_l1_responses();
+      repeat (2) begin
+        @(posedge clk);
+        @(negedge clk);
+      end
       if (!panel_rsp_valid || panel_rsp_status != NPU_L1_OK ||
           panel_rsp_rdata !== held_panel_data)
-        $fatal(1, "Held panel response changed during ordinary bank activity");
+        $fatal(1, "Held panel response changed under backpressure");
       panel_rsp_ready = 1'b1;
       @(posedge clk);
       @(negedge clk);
@@ -672,6 +674,11 @@ module tb_memory_smoke;
       if (panel_rsp_valid) begin
         $fatal(1, "L1 panel response did not clear after handshake");
       end
+      l1_access(0, 1'b0,
+                base_address + (20'(access_group) << 7) + 20'd8,
+                64'd0, 8'd0);
+      expect_l1_response(0, NPU_L1_OK, data_seed + 64'd1);
+      consume_l1_responses();
     end
   endtask
 

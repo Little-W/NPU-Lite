@@ -525,6 +525,7 @@ private:
         panel.packed_a_base_select = row[15];
         panel.packed_c_base_select = row[16];
         panel.output_dtype = row[17];
+        panel.compact_a = row[18];
         panel.source_region_offset = u32(row, 20);
         panel.source_bytes = u32(row, 24);
         panel.destination_region_offset = u32(row, 28);

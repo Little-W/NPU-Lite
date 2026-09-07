@@ -43,6 +43,7 @@ module tb_npu_matrix_vector_engine;
   logic panel_req_valid;
   logic panel_req_write;
   logic panel_req_b_only;
+  logic panel_req_compact_a;
   logic [1:0] panel_req_dtype;
   logic [19:0] panel_req_a_base;
   logic [19:0] panel_req_b_base;
@@ -120,6 +121,7 @@ module tb_npu_matrix_vector_engine;
     .panel_req_ready_i(1'b0),
     .panel_req_write_o(panel_req_write),
     .panel_req_b_only_o(panel_req_b_only),
+    .panel_req_compact_a_o(panel_req_compact_a),
     .panel_req_dtype_o(panel_req_dtype),
     .panel_req_a_base_o(panel_req_a_base),
     .panel_req_b_base_o(panel_req_b_base),
@@ -177,7 +179,8 @@ module tb_npu_matrix_vector_engine;
   assign l1_req_ready = memory_req_ready & {2{!request_stall}};
 
   wire unused_panel_outputs = ^{
-    panel_req_valid, panel_req_write, panel_req_b_only, panel_req_dtype,
+    panel_req_valid, panel_req_write, panel_req_b_only, panel_req_compact_a,
+    panel_req_dtype,
     panel_req_a_base, panel_req_b_base, panel_req_c_base,
     panel_req_group, panel_req_pair, panel_req_wdata,
     panel_rsp_ready

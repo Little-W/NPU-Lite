@@ -843,7 +843,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertEqual(matrix_operations[0]["opcode"], "DIRECT_GEMM")
         self.assertEqual(
             matrix_operations[0]["planning"]["selection_reason"],
-            "aligned_integer_gemm_uses_direct_array",
+            "aligned_integer_gemm_uses_compact_direct_array",
         )
         self.assertEqual(len(result.runtime["direct_panels"]), 1)
         self.assertIsNone(result.tensors["x"].l1_addr)
@@ -853,13 +853,10 @@ class EndToEndCompilerTests(unittest.TestCase):
             document,
             compiler.TargetConfig(l1_bytes=0x2000),
         )
-        self.assertEqual(
-            finite_l1.runtime["memory_schedule"]["mode"],
-            "working_set_streaming",
-        )
+        self.assertNotIn("memory_schedule", finite_l1.runtime)
         self.assertTrue(
             all(
-                operation["opcode"] != "DIRECT_GEMM"
+                operation["opcode"] == "DIRECT_GEMM"
                 for operation in finite_l1.runtime["operations"]
                 if operation["engine"] == "matrix"
             )
@@ -930,7 +927,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertTrue(
             all(
                 operation["planning"]["selection_reason"]
-                == "decode_m1_uses_padded_direct_array"
+                == "decode_m1_uses_compact_direct_array"
                 for operation in matrix_operations
             )
         )
@@ -944,8 +941,67 @@ class EndToEndCompilerTests(unittest.TestCase):
         panel = result.runtime["direct_panels"][0]
         self.assertEqual(panel["m"], 1)
         self.assertEqual(panel["n"], 17)
-        self.assertEqual(panel["packed_a_bytes"], 640)
+        self.assertEqual(panel["packed_a_bytes"], 40)
+        self.assertTrue(panel["compact_a"])
         self.assertEqual(panel["packed_c_bytes"], 2048)
+
+    def test_decode_m1_int4_consumes_compact_a_without_host_panel(self) -> None:
+        document = {
+            "schema_version": 1,
+            "model": {"name": "decode_m1_int4_compact_a"},
+            "inputs": [
+                {"name": "x", "shape": [1, 32], "dtype": "int4"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [32, 17],
+                    "dtype": "int4",
+                    "data": [1] * (32 * 17),
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(len(matrix_operations), 2)
+        self.assertTrue(all(
+            operation["planning"]["selection_reason"]
+            == "decode_m1_int4_uses_compact_a"
+            for operation in matrix_operations
+        ))
+        self.assertTrue(all(
+            operation["planning"]["compact_a"]
+            for operation in matrix_operations
+        ))
+        panel = result.runtime["direct_panels"][0]
+        self.assertTrue(panel["compact_a"])
+        self.assertEqual(panel["packed_a_base_select"],
+                         panel["source_base_select"])
+        self.assertEqual(panel["packed_a_region_offset"],
+                         panel["source_region_offset"])
+        self.assertEqual(panel["source_bytes"], 16)
+        self.assertEqual(panel["packed_a_bytes"], 16)
+        compact = result.tensors["__direct_projection_a"]
+        self.assertEqual(compact.layout, "direct_compact_a")
+        self.assertEqual(compact.storage_bytes, 16)
+        self.assertEqual(compact.ddr_region, result.tensors["x"].ddr_region)
+        self.assertEqual(compact.ddr_offset, result.tensors["x"].ddr_offset)
 
     def test_direct_only_io_does_not_limit_qwen_column_reuse(self) -> None:
         document = {
@@ -987,7 +1043,7 @@ class EndToEndCompilerTests(unittest.TestCase):
         self.assertIsNone(result.tensors["x"].l1_addr)
         self.assertIsNone(result.tensors["y"].l1_addr)
 
-    def test_int16_mn_tails_use_padded_direct_array(self) -> None:
+    def test_int16_mn_tails_use_compact_direct_array(self) -> None:
         document = {
             "schema_version": 1,
             "model": {"name": "int16_tail_direct_matmul"},
@@ -1039,7 +1095,8 @@ class EndToEndCompilerTests(unittest.TestCase):
             [(16, 16), (1, 16), (16, 3), (1, 3)],
         )
         panel = result.runtime["direct_panels"][0]
-        self.assertEqual(panel["packed_a_bytes"], 768)
+        self.assertEqual(panel["packed_a_bytes"], 152)
+        self.assertTrue(panel["compact_a"])
         self.assertEqual(panel["packed_c_bytes"], 4096)
 
     def test_large_matrix_working_group_spans_task_table_waves(

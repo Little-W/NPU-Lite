@@ -453,3 +453,11 @@ Complex 原有流式和通用数学路径分别实例化浮点运算器：FP32_A
 同一 `xc7a200tfbg484-3`、10 ns 时钟、0.2 ns uncertainty、1 ns I/O delay、`flatten_hierarchy=rebuilt` 的全核 post-synth 配对中，未共享基线为 114,973 LUT、75,976 FF、264 RAMB36、4 RAMB18、33 DSP；共享候选为 111,264 LUT、74,597 FF、相同 BRAM、31 DSP。全核减少 3,709 LUT（3.226%）、1,379 FF（1.815%）和 2 DSP。Complex 层级由 20,443 LUT、13,827 FF、21 DSP 降至 16,983 LUT、12,459 FF、19 DSP，分别减少 3,460 LUT（16.925%）、1,368 FF（9.894%）和 2 DSP。独立 FP32 乘法流水 OOC 为 948 LUT、604 FF、2 DSP，WNS +3.330 ns，证明八级实现本身满足 100 MHz。
 
 全核 WNS 从 -3.883 ns 改善到 -3.395 ns，TNS 从 -5484.619 ns 改善到 -2294.180 ns，setup failing endpoints 从 3,075 降到 3,004；共享浮点入口已不在最差 200 条 setup 路径中。当前最差路径位于 Matrix/Vector 跨模块控制，数据路径 12.911 ns、30 级逻辑，因此本项没有用面积换取更差时序，但仍**不满足全核 100 MHz 验收**。Complex 端到端、87 项数学参考、FP32 乘法 20,000 组随机逐位检查和全核 Verilator lint 均通过。结构化证据及报告哈希见 `docs/performance/npu_complex_fp32_shared_arithmetic_area_20260907.json`。
+
+### 2026-09-07：所有 Direct 模型启用紧凑 A 与编译期 B 重排
+
+传统模型编译器、TVM 后端和 Qwen 部署导出器统一把所有符合条件的 INT4、INT8、INT16 `DIRECT_GEMM` 计划编码为 `compact_a=1`。每个 K group 的 A 空间从固定 128 byte 改为 INT4 的 `8M` byte、INT8 的 `8ceil(M/2)` byte、INT16 的 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。旧 `compact_a=0` 编码和驱动接口继续保留，避免既有手写面板静默改变语义。常量 B 在编译或模型包导出阶段完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 格式；目标 Runtime 只搬运已经排好的连续区间，不再组织权重。
+
+紧凑 A 对小 M 的节省最明显：M=1、K=32 的 INT4 A 从 256 byte 降到 16 byte，减少 93.75%；M=1、K=19 的 INT8 A 从 640 byte 降到 40 byte，同为 16 倍压缩；M=17、K=3 的 INT16 A 从 768 byte 降到 152 byte，减少 80.21%。即使 M=16，INT8 和 INT16 A 仍分别缩小 2 倍和 4 倍。Qwen 的 `M=1`、K 为 16 的倍数且无需 K 分段的 packed INT4 行可直接别名为紧凑 A，删除 CPU pack 和 work 区；其他动态行主序 A 仍由 Runtime 转换。Qwen INT8 L1 列块容量随之从 M=1 的 288 增至 320、M=32 的 256 增至 288、M=64 的 192 增至 240。
+
+RTL 在命令 payload bit 1 和 Matrix descriptor bit 8 传递 `compact_a`。L1BUF 按控制器给出的紧凑 A group 地址读取，数据通路将一个 64-bit word 还原为两个 INT8 row root 或四个 INT16 row root；INT4 保持每行一个 64-bit root。INT4 尾 M tile 会改变组宽，编译器据此调整大 K 的分段对齐，例如 M=33、K=600 由 496+104 改为 384+216，使所有 A 段地址继续满足 64 byte 对齐。无 L1 间隙的 Direct 回归在三种数据类型和 M/N/K 尾块上保持逐元素正确，稳态 `pe_steady_x1000=1000`；物理 PE 数、每拍算术量和 100 MHz 目标均未改变。本项属于功能、带宽与利用率优化，尚未执行新的 Vivado 面积和全核时序配对，不计为面积正向优化。

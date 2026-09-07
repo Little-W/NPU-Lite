@@ -192,7 +192,7 @@ class VirtualTask:
 
 @dataclass(frozen=True)
 class DirectGemmPlan:
-    """One host-packed Direct Array GEMM with static matrix dimensions."""
+    """One Direct Array GEMM with static matrix dimensions and layouts."""
 
     operator_name: str
     source_name: str
@@ -205,6 +205,7 @@ class DirectGemmPlan:
     n: int
     k: int
     dtype: str
+    compact_a: bool
     matrix_destination_name: str
     post_op_names: tuple[str, ...] = ()
 
@@ -1348,14 +1349,29 @@ def direct_panel_group_count(k: int, dtype: str) -> int:
     raise ValueError("DIRECT_GEMM accepts int4, int8 or int16 operands")
 
 
-def direct_gemm_k_chunks(k: int, dtype: str) -> tuple[tuple[int, int], ...]:
-    """Return address-aligned K chunks accepted by one Direct instruction."""
+def direct_gemm_k_chunks(
+    k: int,
+    dtype: str,
+    compact_m: int | None = None,
+) -> tuple[tuple[int, int], ...]:
+    """Return address-aligned K chunks accepted by one Direct instruction.
+
+    A compact INT4 row group occupies ``tile_m * 8`` bytes.  If the logical
+    M has a partial final tile, each noninitial K chunk must begin on a group
+    whose byte offset is still 64-byte aligned for that shortest tile.
+    """
 
     if k <= 0:
         raise ValueError("DIRECT_GEMM K must be positive")
     if dtype == "int4":
         maximum = DIRECT_GEMM_INT4_MAX_K
         alignment = 16
+        if compact_m is not None:
+            if compact_m < 1:
+                raise ValueError("compact Direct M must be positive")
+            tail_m = compact_m % DIRECT_PANEL_TILE or DIRECT_PANEL_TILE
+            group_alignment = 8 // math.gcd(tail_m, 8)
+            alignment *= group_alignment
     elif dtype == "int8":
         maximum = DIRECT_GEMM_MAX_K
         alignment = 4
@@ -1381,6 +1397,54 @@ def direct_panel_a_bytes(m: int, k: int, dtype: str) -> int:
     return (
         (m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     ) * direct_panel_group_count(k, dtype) * 128
+
+
+def direct_compact_a_group_bytes(m: int, dtype: str) -> int:
+    """Bytes consumed by one compact A K-group for a Direct tile.
+
+    The L1 panel port is word addressed.  INT4 therefore stores one 64-bit
+    root per row, while INT8 and INT16 pack two or four row roots per word.
+    A group remains 64-bit aligned so every tile and K slice can be addressed
+    without nibble or byte addressing in the command format.
+    """
+
+    if m < 1 or m > DIRECT_PANEL_TILE:
+        raise ValueError("compact Direct A tile M must be in 1..16")
+    root_bytes = {"int4": 8, "int8": 4, "int16": 2}.get(dtype)
+    if root_bytes is None:
+        raise ValueError("compact Direct A accepts int4, int8 or int16")
+    return align_up(m * root_bytes, 8)
+
+
+def direct_compact_a_tile_offsets(
+    m: int,
+    k: int,
+    dtype: str,
+) -> tuple[int, ...]:
+    """Return 64-byte-aligned compact-A offsets for all 16-row tiles."""
+
+    if m < 1 or k < 1:
+        raise ValueError("compact Direct A dimensions must be positive")
+    groups = direct_panel_group_count(k, dtype)
+    offsets: list[int] = []
+    cursor = 0
+    for tile_start in range(0, m, DIRECT_PANEL_TILE):
+        cursor = align_up(cursor, 64)
+        offsets.append(cursor)
+        tile_m = min(DIRECT_PANEL_TILE, m - tile_start)
+        cursor += groups * direct_compact_a_group_bytes(tile_m, dtype)
+    return tuple(offsets)
+
+
+def direct_compact_a_bytes(m: int, k: int, dtype: str) -> int:
+    offsets = direct_compact_a_tile_offsets(m, k, dtype)
+    final_tile_start = (len(offsets) - 1) * DIRECT_PANEL_TILE
+    final_tile_m = min(DIRECT_PANEL_TILE, m - final_tile_start)
+    return (
+        offsets[-1]
+        + direct_panel_group_count(k, dtype)
+        * direct_compact_a_group_bytes(final_tile_m, dtype)
+    )
 
 
 def direct_panel_b_tile_bytes(k: int, dtype: str) -> int:
@@ -1582,6 +1646,11 @@ def direct_gemm_plans(
         )
         if shift != 0:
             continue
+        # Compact A is the default Direct layout for every supported model.
+        # Static B weights are already padded and reordered below.  A natural
+        # M=1 INT4 row may alias the input; other shapes use the compact pack
+        # record until their producer writes this layout directly in L1.
+        compact_a = True
         plans[operator.name] = DirectGemmPlan(
             operator_name=operator.name,
             source_name=source.name,
@@ -1594,6 +1663,7 @@ def direct_gemm_plans(
             n=n,
             k=k,
             dtype=source.dtype,
+            compact_a=compact_a,
             matrix_destination_name=matrix_destination.name,
             post_op_names=tuple(item.name for item in post_ops),
         )
@@ -2190,7 +2260,12 @@ def allocate_direct_panel_tensors(
     """Reserve L1 and relocatable DDR storage for host-converted panels."""
 
     for plan in plans.values():
-        a_bytes = direct_panel_a_bytes(plan.m, plan.k, plan.dtype)
+        source = tensors[plan.source_name]
+        a_bytes = (
+            direct_compact_a_bytes(plan.m, plan.k, plan.dtype)
+            if plan.compact_a
+            else direct_panel_a_bytes(plan.m, plan.k, plan.dtype)
+        )
         c_bytes = direct_panel_c_bytes(plan.m, plan.n)
         packed_a = add_internal_tensor(
             tensors,
@@ -2200,7 +2275,7 @@ def allocate_direct_panel_tensors(
             plan.dtype,
             storage_bytes=a_bytes,
             alignment=64,
-            layout="direct_panel_a",
+            layout=("direct_compact_a" if plan.compact_a else "direct_panel_a"),
         )
         packed_c = add_internal_tensor(
             tensors,
@@ -2212,8 +2287,22 @@ def allocate_direct_panel_tensors(
             alignment=64,
             layout="direct_panel_c",
         )
-        packed_a.ddr_region = "work"
-        packed_a.ddr_offset = ddr_allocators["work"].allocate(a_bytes, 64)
+        compact_alias = (
+            plan.compact_a
+            and plan.m == 1
+            and plan.dtype == "int4"
+            and plan.k <= DIRECT_GEMM_INT4_MAX_K
+            and plan.k % 16 == 0
+            and a_bytes == source.storage_bytes
+        )
+        if compact_alias:
+            packed_a.ddr_region = source.ddr_region
+            packed_a.ddr_offset = source.ddr_offset
+            packed_a.alias_of = source.name
+            packed_a.storage_id = source.storage_id
+        else:
+            packed_a.ddr_region = "work"
+            packed_a.ddr_offset = ddr_allocators["work"].allocate(a_bytes, 64)
         packed_c.ddr_region = "work"
         packed_c.ddr_offset = ddr_allocators["work"].allocate(c_bytes, 64)
 
@@ -2452,7 +2541,11 @@ def make_direct_matrix_tasks(
     destination = tensors[plan.packed_c_name]
     if destination.dtype != "int32":
         raise fail("lowering", f"{plan.operator_name} Direct C must be int32")
-    chunks = direct_gemm_k_chunks(plan.k, plan.dtype)
+    chunks = direct_gemm_k_chunks(
+        plan.k,
+        plan.dtype,
+        plan.m if plan.compact_a else None,
+    )
     row_tiles = (plan.m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     column_tiles = (plan.n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     work_items = tuple(
@@ -2462,6 +2555,9 @@ def make_direct_matrix_tasks(
         for row_tile in range(row_tiles)
     )
     full_groups = direct_panel_group_count(plan.k, plan.dtype)
+    compact_tile_offsets = direct_compact_a_tile_offsets(
+        plan.m, plan.k, plan.dtype
+    ) if plan.compact_a else ()
     group_lanes = {"int4": 16, "int8": 4, "int16": 1}[plan.dtype]
     b_group_bytes = {"int4": 128, "int8": 64, "int16": 32}[plan.dtype]
     b_tile_bytes = direct_panel_b_tile_bytes(plan.k, plan.dtype)
@@ -2470,10 +2566,21 @@ def make_direct_matrix_tasks(
         group_start = k_start // group_lanes
         chunk_groups = direct_panel_group_count(k_size, plan.dtype)
         accumulate_c = k_start != 0
-        a_offset = (
-            row_tile * full_groups * 128
-            + group_start * 128
+        command_m = min(
+            DIRECT_PANEL_TILE,
+            plan.m - row_tile * DIRECT_PANEL_TILE,
         )
+        compact_group_bytes = (
+            direct_compact_a_group_bytes(command_m, plan.dtype)
+            if plan.compact_a else 128
+        )
+        a_offset = (
+            compact_tile_offsets[row_tile]
+            + group_start * compact_group_bytes
+            if plan.compact_a
+            else row_tile * full_groups * 128 + group_start * 128
+        )
+        a_region_bytes = chunk_groups * compact_group_bytes
         b_offset = (
             column_tile * b_tile_bytes
             + group_start * b_group_bytes
@@ -2482,10 +2589,6 @@ def make_direct_matrix_tasks(
             row_tile * column_tiles
             + column_tile
         ) * 1024
-        command_m = min(
-            DIRECT_PANEL_TILE,
-            plan.m - row_tile * DIRECT_PANEL_TILE,
-        )
         command_n = min(
             DIRECT_PANEL_TILE,
             plan.n - column_tile * DIRECT_PANEL_TILE,
@@ -2517,7 +2620,7 @@ def make_direct_matrix_tasks(
             descriptor={
                 "common": {
                     "src0": _direct_subregion_reference(
-                        source, a_offset, chunk_groups * 128
+                        source, a_offset, a_region_bytes
                     ),
                     "src1": _direct_subregion_reference(
                         weight,
@@ -2537,6 +2640,7 @@ def make_direct_matrix_tasks(
                     "batch_count": 1,
                     "requant_shift": 0,
                     "accumulate_c": accumulate_c,
+                    "compact_a": plan.compact_a,
                     "final_output": True,
                     "overflow_mode": "saturate",
                 },
@@ -2544,8 +2648,16 @@ def make_direct_matrix_tasks(
             planning={
                 "element_method": "direct_outer_product_array",
                 "selection_reason": (
-                    "decode_m1_uses_padded_direct_array"
-                    if plan.m == 1
+                    "decode_m1_int4_uses_compact_a"
+                    if plan.compact_a and plan.m == 1 and plan.dtype == "int4"
+                    else "decode_m1_uses_compact_direct_array"
+                    if plan.compact_a and plan.m == 1
+                    else "aligned_integer_gemm_uses_compact_direct_array"
+                    if plan.compact_a and plan.m % DIRECT_PANEL_TILE == 0
+                    and plan.n % DIRECT_PANEL_TILE == 0
+                    else "integer_gemm_uses_compact_direct_array"
+                    if plan.compact_a
+                    else "decode_m1_uses_padded_direct_array" if plan.m == 1
                     else (
                         "integer_gemm_uses_padded_direct_array"
                         if plan.m % DIRECT_PANEL_TILE
@@ -2577,6 +2689,7 @@ def make_direct_matrix_tasks(
                 "k": k_size,
                 "dtype": plan.dtype,
                 "accumulate_c": accumulate_c,
+                "compact_a": plan.compact_a,
             },
             write_spans=((destination.name, c_offset, 1024),),
             high_level_node=plan.operator_name,
@@ -8225,6 +8338,7 @@ def runtime_metadata(
                 "k": plan.k,
                 "dtype": plan.dtype,
                 "output_dtype": destination.dtype,
+                "compact_a": plan.compact_a,
                 "source_base_select": DDR_REGION_SELECTORS[source.ddr_region],
                 "source_region_offset": source.ddr_offset,
                 "source_bytes": source.storage_bytes,

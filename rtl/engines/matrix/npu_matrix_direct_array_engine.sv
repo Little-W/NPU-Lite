@@ -50,6 +50,7 @@ module npu_matrix_direct_array_engine (
   input  logic          panel_req_ready_i,
   output logic          panel_req_write_o,
   output logic          panel_req_b_only_o,
+  output logic          panel_req_compact_a_o,
   output logic [1:0]    panel_req_dtype_o,
   output logic [19:0]   panel_req_a_base_o,
   output logic [19:0]   panel_req_b_base_o,
@@ -81,6 +82,7 @@ module npu_matrix_direct_array_engine (
   logic [1:0] topology;
   logic [4:0] logical_m;
   logic [4:0] logical_n;
+  logic compact_a;
   logic a_cache_write_valid;
   logic [4:0] a_cache_write_index;
   logic [63:0] a_cache_write_data;
@@ -125,6 +127,7 @@ module npu_matrix_direct_array_engine (
     .panel_req_ready_i(panel_req_ready_i),
     .panel_req_write_o(panel_req_write_o),
     .panel_req_b_only_o(panel_req_b_only_o),
+    .panel_req_compact_a_o(panel_req_compact_a_o),
     .panel_req_dtype_o(panel_req_dtype_o),
     .panel_req_a_base_o(panel_req_a_base_o),
     .panel_req_b_base_o(panel_req_b_base_o),
@@ -152,6 +155,7 @@ module npu_matrix_direct_array_engine (
     .topology_o(topology),
     .logical_m_o(logical_m),
     .logical_n_o(logical_n),
+    .compact_a_o(compact_a),
     .output_pair_select_o(output_pair_select),
     .output_prepare_o(output_prepare),
     .output_prepare_done_i(output_prepare_done),
@@ -196,6 +200,7 @@ module npu_matrix_direct_array_engine (
     .topology_i(topology),
     .logical_m_i(logical_m),
     .logical_n_i(logical_n),
+    .compact_a_i(compact_a),
     .a_cache_write_valid_i(a_cache_write_valid),
     .a_cache_write_index_i(a_cache_write_index),
     .a_cache_write_data_i(a_cache_write_data),
