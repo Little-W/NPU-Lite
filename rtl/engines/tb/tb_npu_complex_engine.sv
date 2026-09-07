@@ -477,6 +477,40 @@ module tb_npu_complex_engine;
             32'h4180_0000)
       $fatal(1, "complex FP32_SUM result mismatch");
 
+    // A compiled output scale converts raw FP32 accumulators directly into
+    // the next integer activation without a CPU floating-point boundary.
+    l1_put32('he00, 32'h3f80_0000);
+    l1_put32('he04, 32'hbf80_0000);
+    l1_put32('he08, 32'h4040_0000);
+    l1_put32('he40, 32'h3152_4651);
+    l1_put32('he44, 32'h3f00_0000);
+    l1_put32('he48, 32'd1);
+    l1_put32('he4c, 32'hffff_fffe);
+    l1_put32('he50, 32'd4);
+    for (round_index = 5; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('he40 + round_index * 4, 32'd0);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_REQUANTIZE, 32'd19,
+      64'he00, 64'd0, 64'd0, 64'he80, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9042);
+    put32('h50, 32'd16);
+    put32('h54, 32'd0);
+    put32('h58, 32'd0);
+    put32('h5c, 32'd3);
+    put64('ha0, 64'he40);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        $signed(l1.mem['he80]) != 3 ||
+        $signed(l1.mem['he81]) != -1 ||
+        $signed(l1.mem['he82]) != 4)
+      $fatal(1, "complex FP32_REQUANTIZE result mismatch: %0d %0d %0d",
+             $signed(l1.mem['he80]),
+             $signed(l1.mem['he81]),
+             $signed(l1.mem['he82]));
+
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;
     l1.mem['h102] = 8'h02;

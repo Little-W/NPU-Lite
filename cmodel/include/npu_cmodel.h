@@ -168,7 +168,8 @@ typedef enum {
     NPU_COMPLEX_REQUANTIZE = 0x88,
     NPU_COMPLEX_FP32_ADD = 0x89,
     NPU_COMPLEX_FP32_SUM = 0x8a,
-    NPU_COMPLEX_FP32_MAC = 0x8b
+    NPU_COMPLEX_FP32_MAC = 0x8b,
+    NPU_COMPLEX_FP32_REQUANTIZE = 0x8c
 } npu_complex_opcode_t;
 
 typedef enum {
@@ -213,7 +214,8 @@ typedef enum {
     NPU_FUNC_ROPE = 15,
     NPU_FUNC_FP32_ADD = 16,
     NPU_FUNC_FP32_SUM = 17,
-    NPU_FUNC_FP32_MAC = 18
+    NPU_FUNC_FP32_MAC = 18,
+    NPU_FUNC_FP32_REQUANTIZE = 19
 } npu_function_t;
 
 typedef enum {
@@ -257,6 +259,8 @@ typedef enum {
 #define NPU_QSOFTMAX_PARAMS_BYTES 64u
 #define NPU_QNORM_PARAMS_MAGIC UINT32_C(0x314d4e51)
 #define NPU_QNORM_PARAMS_BYTES 64u
+#define NPU_QFP32_REQUANT_PARAMS_MAGIC UINT32_C(0x31524651)
+#define NPU_QFP32_REQUANT_PARAMS_BYTES 64u
 
 typedef struct {
     uint32_t magic;
@@ -348,6 +352,20 @@ typedef struct {
 
 _Static_assert(sizeof(npu_qnorm_params_t) == NPU_QNORM_PARAMS_BYTES,
                "npu_qnorm_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t output_scale_bits;
+    int32_t output_zero_point;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t output_layout;
+    uint32_t reserved[10];
+} npu_qfp32_requant_params_t;
+
+_Static_assert(sizeof(npu_qfp32_requant_params_t) ==
+                   NPU_QFP32_REQUANT_PARAMS_BYTES,
+               "npu_qfp32_requant_params_t must occupy one 64-byte record");
 
 typedef enum {
     NPU_EVENT_FREE = 0,
@@ -540,6 +558,7 @@ typedef struct {
     uint8_t quantized_activation;
     uint8_t quantized_softmax;
     uint8_t quantized_norm;
+    uint8_t quantized_fp32_requant;
     uint8_t slice_role;
     uint8_t fp32_src0_i32;
     uint8_t fp32_row_scale_enable;

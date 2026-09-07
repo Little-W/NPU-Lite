@@ -259,6 +259,18 @@ int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask)
         driver, NPU_DRV_REG_IRQ_MASK, NPU_DRV_IRQ_ALL & ~mask);
 }
 
+int npu_drv_irq_status(npu_driver_t *driver, uint64_t *status)
+{
+    int result;
+
+    result = npu_drv_reg_read(driver, NPU_DRV_REG_IRQ_STATUS, status);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    *status &= NPU_DRV_IRQ_ALL;
+    return NPU_DRV_OK;
+}
+
 int npu_drv_irq_ack(npu_driver_t *driver, uint64_t mask)
 {
     if ((mask & ~NPU_DRV_IRQ_ALL) != 0u) {

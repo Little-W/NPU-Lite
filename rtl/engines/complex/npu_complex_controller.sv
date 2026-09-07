@@ -270,8 +270,10 @@ module npu_complex_controller (
                        zero_point_enable;
   wire qnorm_mode = opcode_q == NPU_COMPLEX_NORM &&
                     zero_point_enable;
+  wire qfp32_requant_mode =
+    opcode_q == NPU_COMPLEX_FP32_REQUANTIZE && zero_point_enable;
   wire qparam_mode = qadd_mode || qmul_mode || qrequant_mode || qact_mode ||
-                     qsoftmax_mode || qnorm_mode;
+                     qsoftmax_mode || qnorm_mode || qfp32_requant_mode;
   wire unused_result_upper = ^result_q[63:32];
   wire unused_desc_fields = ^{
     desc_q[1407:1392],
@@ -356,8 +358,9 @@ module npu_complex_controller (
   wire [31:0] active_src2_scale_bits =
     qnorm_mode ? qparam_q[3] : src2_scale_bits;
   wire [31:0] active_dst_scale_bits =
-    qnorm_mode ? qparam_q[4] :
-    ((qact_mode || qsoftmax_mode) ? qparam_q[2] : dst_scale_bits);
+    qfp32_requant_mode ? qparam_q[1] :
+    (qnorm_mode ? qparam_q[4] :
+    ((qact_mode || qsoftmax_mode) ? qparam_q[2] : dst_scale_bits));
   wire signed [31:0] active_src0_zero_point =
     qnorm_mode ? $signed(qparam_q[6]) :
     ((qact_mode || qsoftmax_mode) ?
@@ -367,9 +370,14 @@ module npu_complex_controller (
   wire signed [31:0] active_src2_zero_point =
     qnorm_mode ? $signed(qparam_q[8]) : src2_zero_point;
   wire signed [31:0] active_dst_zero_point =
-    qnorm_mode ? $signed(qparam_q[9]) :
+    qfp32_requant_mode ? $signed(qparam_q[2]) :
+    (qnorm_mode ? $signed(qparam_q[9]) :
     ((qact_mode || qsoftmax_mode) ?
-      $signed(qparam_q[4]) : dst_zero_point);
+      $signed(qparam_q[4]) : dst_zero_point));
+  wire signed [33:0] qfp32_activation_min =
+    {{2{qparam_q[3][31]}}, qparam_q[3]};
+  wire signed [33:0] qfp32_activation_max =
+    {{2{qparam_q[4][31]}}, qparam_q[4]};
   wire [31:0] active_epsilon_bits =
     qnorm_mode ? qparam_q[5] : epsilon_bits;
   wire [31:0] active_input_clip_min_bits =
@@ -385,7 +393,8 @@ module npu_complex_controller (
            opcode == NPU_COMPLEX_STAT ||
            opcode == NPU_COMPLEX_ADD_RESCALE ||
            opcode == NPU_COMPLEX_MUL_RESCALE ||
-           opcode == NPU_COMPLEX_REQUANTIZE;
+           opcode == NPU_COMPLEX_REQUANTIZE ||
+           opcode == NPU_COMPLEX_FP32_REQUANTIZE;
   endfunction
 
   function automatic logic function_matches(
@@ -409,6 +418,8 @@ module npu_complex_controller (
         return function_value == 13;
       NPU_COMPLEX_REQUANTIZE:
         return function_value == 14;
+      NPU_COMPLEX_FP32_REQUANTIZE:
+        return function_value == 19;
       default:
         return 1'b0;
     endcase
@@ -826,7 +837,8 @@ module npu_complex_controller (
       MA_F2I: begin
         math_operation = MATH_DIV_APRX;
         math_operand0 =
-          math_force_zero_q ? 32'd0 : math_rsp_result;
+          math_force_zero_q ? 32'd0 :
+          (qfp32_requant_mode ? fp_tmp0_q : math_rsp_result);
         math_operand1 = active_dst_scale_bits;
       end
       default: begin end
@@ -1229,6 +1241,7 @@ module npu_complex_controller (
                     opcode_q != NPU_COMPLEX_ADD_RESCALE &&
                     opcode_q != NPU_COMPLEX_MUL_RESCALE &&
                     opcode_q != NPU_COMPLEX_REQUANTIZE &&
+                    opcode_q != NPU_COMPLEX_FP32_REQUANTIZE &&
                     opcode_q != NPU_COMPLEX_ACT &&
                     opcode_q != NPU_COMPLEX_SOFTMAX &&
                     opcode_q != NPU_COMPLEX_NORM) ||
@@ -1298,7 +1311,8 @@ module npu_complex_controller (
                    !(opcode_q == NPU_COMPLEX_ACT ||
                      opcode_q == NPU_COMPLEX_ADD_RESCALE ||
                      opcode_q == NPU_COMPLEX_MUL_RESCALE ||
-                     opcode_q == NPU_COMPLEX_REQUANTIZE))
+                     opcode_q == NPU_COMPLEX_REQUANTIZE ||
+                     opcode_q == NPU_COMPLEX_FP32_REQUANTIZE))
             begin status_d = NPU_STATUS_BAD_SHAPE; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q == NPU_COMPLEX_STAT &&
                    dst_dtype != NPU_DTYPE_INT32)
@@ -1352,6 +1366,28 @@ module npu_complex_controller (
                     (dst_dtype != NPU_DTYPE_INT4 &&
                      dst_dtype != NPU_DTYPE_INT8 &&
                      dst_dtype != NPU_DTYPE_INT16)))
+            begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
+          else if (qfp32_requant_mode &&
+                   (scale_mode != 0 || !internal_fp32_enable ||
+                    !saturate_enable || overflow_mode != 0 ||
+                    round_mode != 0 ||
+                    src0_dtype != NPU_DTYPE_INT32 ||
+                    src1_dtype != NPU_DTYPE_RESERVED ||
+                    src2_dtype != NPU_DTYPE_RESERVED ||
+                    (dst_dtype != NPU_DTYPE_INT8 &&
+                     dst_dtype != NPU_DTYPE_INT16) ||
+                    rows == 0 || rows > 32 ||
+                    length == 0 || length > 256 ||
+                    valid_length != length ||
+                    src0_row_stride !=
+                      ({9'd0, length[8:1], 3'b000} +
+                       (length[0] ? 20'd8 : 20'd0)) ||
+                    dst_row_stride !=
+                      (dst_dtype == NPU_DTYPE_INT16
+                         ? {10'd0, length[8:0], 1'b0}
+                         : {11'd0, length[8:0]}) ||
+                    src1_base != 0 || src2_base != 0 ||
+                    src1_row_stride != 0 || src2_row_stride != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (qact_mode &&
                    (scale_mode != 0 || !internal_fp32_enable ||
@@ -1665,6 +1701,34 @@ module npu_complex_controller (
       causal_query_position_d = query_position_base;
       stat_dst_addr_d = {1'b0, dst_base[19:0]};
       state_d = ST_ROW_INIT; end
+          end else if (qfp32_requant_mode) begin
+            if (qparam_q[0] != 32'h3152_4651 ||
+                !fp32_finite_positive(qparam_q[1]) ||
+                qparam_q[5] != 0 || qparam_q[6] != 0 ||
+                qparam_q[7] != 0 || qparam_q[8] != 0 ||
+                qparam_q[9] != 0 || qparam_q[10] != 0 ||
+                qparam_q[11] != 0 || qparam_q[12] != 0 ||
+                qparam_q[13] != 0 || qparam_q[14] != 0 ||
+                qparam_q[15] != 0 ||
+                !fits_signed_dtype(qparam_q[2], dst_dtype) ||
+                !fits_signed_dtype(qparam_q[3], dst_dtype) ||
+                !fits_signed_dtype(qparam_q[4], dst_dtype) ||
+                $signed(qparam_q[3]) > $signed(qparam_q[4]))
+              begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = {28'd0, qparams_base[19:0]}; state_d = ST_DONE; end
+            else begin
+              row_d = 0;
+              col_d = 0;
+              src0_row_addr_d = {1'b0, src0_base[19:0]};
+              src1_row_addr_d = {1'b0, src1_base[19:0]};
+              src2_row_addr_d = {1'b0, src2_base[19:0]};
+              dst_row_addr_d = {1'b0, dst_base[19:0]};
+              mask_row_addr_d = {1'b0, mask_base[19:0]};
+              valid_length_row_addr_d =
+                {1'b0, valid_length_base[19:0]};
+              causal_query_position_d = query_position_base;
+              stat_dst_addr_d = {1'b0, dst_base[19:0]};
+              state_d = ST_ROW_INIT;
+            end
           end else if (qact_mode &&
                        (qparam_q[0] != 32'h3154_4151 ||
                        qparam_q[7] != 0 || qparam_q[8] != 0 ||
@@ -2072,7 +2136,12 @@ module npu_complex_controller (
         end
 
         ST_COMPUTE: begin
-          if (qadd_mode || qmul_mode || qrequant_mode) begin
+          if (qfp32_requant_mode) begin
+            fp_tmp0_d = src0_value_q[31:0];
+            math_force_zero_d = src0_value_q[30:0] == 31'd0;
+            math_action_d = MA_F2I;
+            state_d = ST_MATH_REQ;
+          end else if (qadd_mode || qmul_mode || qrequant_mode) begin
             qvalue0_d = $signed(src0_value_q[31:0]) +
               (qrequant_mode ? 32'sd0 : qparam_q[1]);
             qvalue1_d = $signed(src1_value_q[31:0]) + qparam_q[2];
@@ -2653,6 +2722,12 @@ module npu_complex_controller (
                    f2i_output_integer_q};
             end
           endcase
+          if (qfp32_requant_mode) begin
+            if (f2i_output_integer_q < qfp32_activation_min)
+              result_d = {{32{qparam_q[3][31]}}, qparam_q[3]};
+            else if (f2i_output_integer_q > qfp32_activation_max)
+              result_d = {{32{qparam_q[4][31]}}, qparam_q[4]};
+          end
           if (f2i_phase_q == PH_ELEMENT &&
               (output_overflow || f2i_exceptional_q) &&
               f2i_overflow_mode_q == 1)

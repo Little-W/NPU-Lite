@@ -201,7 +201,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_REQUANTIZE = 37,
     NPU_DRV_OPCODE_COMPLEX_FP32_ADD = 38,
     NPU_DRV_OPCODE_COMPLEX_FP32_SUM = 39,
-    NPU_DRV_OPCODE_COMPLEX_FP32_MAC = 40
+    NPU_DRV_OPCODE_COMPLEX_FP32_MAC = 40,
+    NPU_DRV_OPCODE_COMPLEX_FP32_REQUANTIZE = 41
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -231,6 +232,8 @@ typedef struct {
 #define NPU_DRV_QMUL_PARAMS_BYTES 64u
 #define NPU_DRV_QREQUANT_PARAMS_MAGIC UINT32_C(0x31515251)
 #define NPU_DRV_QREQUANT_PARAMS_BYTES 64u
+#define NPU_DRV_QFP32_REQUANT_PARAMS_MAGIC UINT32_C(0x31524651)
+#define NPU_DRV_QFP32_REQUANT_PARAMS_BYTES 64u
 #define NPU_DRV_QACT_PARAMS_MAGIC UINT32_C(0x31544151)
 #define NPU_DRV_QACT_PARAMS_BYTES 64u
 #define NPU_DRV_QSOFTMAX_PARAMS_MAGIC UINT32_C(0x314d5351)
@@ -286,6 +289,20 @@ typedef struct {
 _Static_assert(sizeof(npu_drv_qrequant_params_t) ==
                    NPU_DRV_QREQUANT_PARAMS_BYTES,
                "npu_drv_qrequant_params_t must occupy one 64-byte record");
+
+typedef struct {
+    uint32_t magic;
+    uint32_t output_scale_bits;
+    int32_t output_zero_point;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t output_layout;
+    uint32_t reserved[10];
+} npu_drv_qfp32_requant_params_t;
+
+_Static_assert(sizeof(npu_drv_qfp32_requant_params_t) ==
+                   NPU_DRV_QFP32_REQUANT_PARAMS_BYTES,
+               "npu_drv_qfp32_requant_params_t must occupy one 64-byte record");
 
 typedef struct {
     uint32_t magic;
@@ -639,6 +656,7 @@ int npu_drv_soft_reset(npu_driver_t *driver);
 int npu_drv_soft_reset_wait(npu_driver_t *driver,
                             uint32_t max_poll_count);
 int npu_drv_irq_enable(npu_driver_t *driver, uint64_t mask);
+int npu_drv_irq_status(npu_driver_t *driver, uint64_t *status);
 int npu_drv_irq_ack(npu_driver_t *driver, uint64_t mask);
 int npu_drv_fault_clear(npu_driver_t *driver);
 int npu_drv_sync_for_device(npu_driver_t *driver,

@@ -9,6 +9,12 @@ from compiler.examples.qwen3_int8.pure_npu_schedule import (
 
 
 class Qwen3PureNpuScheduleTests(unittest.TestCase):
+    def test_fp32_requantize_is_an_existing_hardware_primitive(self) -> None:
+        schedule = build_decode_schedule(max_context=32)
+        hardware = schedule["required_hardware"]
+        self.assertIn("COMPLEX_FP32_REQUANTIZE", hardware["existing"])
+        self.assertNotIn("COMPLEX_FP32_REQUANTIZE", hardware["to_implement"])
+
     def test_complete_decode_graph_has_no_host_operator(self) -> None:
         schedule = build_decode_schedule()
         operations = schedule["operations"]

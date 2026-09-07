@@ -824,6 +824,12 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_MAC);
 
+    fields.opcode = NPU_DRV_OPCODE_COMPLEX_FP32_REQUANTIZE;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 41u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_REQUANTIZE);
+
     fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
@@ -831,7 +837,7 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)41;
+    fields.opcode = (npu_drv_opcode_t)42;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
@@ -899,6 +905,7 @@ static int test_driver(void)
     npu_drv_event_t event;
     npu_drv_global_address_config_t address_config;
     uint64_t raw;
+    uint64_t irq_status;
 
     fake_platform_reset(&fake);
     operations = fake_operations(&fake);
@@ -975,6 +982,10 @@ static int test_driver(void)
           NPU_DRV_OK);
     CHECK(fake.registers[NPU_DRV_REG_IRQ_MASK / 8u] ==
           NPU_DRV_IRQ_EXCEPTION);
+    fake.registers[NPU_DRV_REG_IRQ_STATUS / 8u] =
+        NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR | UINT64_C(0x80);
+    CHECK(npu_drv_irq_status(&driver, &irq_status) == NPU_DRV_OK);
+    CHECK(irq_status == (NPU_DRV_IRQ_DONE | NPU_DRV_IRQ_ERROR));
     CHECK(npu_drv_start(&driver) == NPU_DRV_OK);
 
     command = make_command(0x123u, UINT64_C(0x55aa));

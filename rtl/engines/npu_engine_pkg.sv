@@ -48,6 +48,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_COMPLEX_FP32_ADD     = 8'h89;
   localparam logic [7:0] NPU_COMPLEX_FP32_SUM     = 8'h8a;
   localparam logic [7:0] NPU_COMPLEX_FP32_MAC     = 8'h8b;
+  localparam logic [7:0] NPU_COMPLEX_FP32_REQUANTIZE = 8'h8c;
 
   localparam logic [1:0] NPU_DTYPE_INT4  = 2'd0;
   // Descriptor fields are only two bits wide.  Opcodes that do not consume

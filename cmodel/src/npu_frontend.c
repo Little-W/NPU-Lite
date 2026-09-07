@@ -55,7 +55,8 @@ static int npu_frontend_descriptor_opcode_valid(
                opcode == NPU_COMPLEX_REQUANTIZE ||
                opcode == NPU_COMPLEX_FP32_ADD ||
                opcode == NPU_COMPLEX_FP32_SUM ||
-               opcode == NPU_COMPLEX_FP32_MAC;
+               opcode == NPU_COMPLEX_FP32_MAC ||
+               opcode == NPU_COMPLEX_FP32_REQUANTIZE;
     }
     return 0;
 }

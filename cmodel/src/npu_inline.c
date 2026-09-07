@@ -46,7 +46,8 @@ enum {
     NPU_CMD_OPCODE_COMPLEX_REQUANTIZE = 37,
     NPU_CMD_OPCODE_COMPLEX_FP32_ADD = 38,
     NPU_CMD_OPCODE_COMPLEX_FP32_SUM = 39,
-    NPU_CMD_OPCODE_COMPLEX_FP32_MAC = 40
+    NPU_CMD_OPCODE_COMPLEX_FP32_MAC = 40,
+    NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE = 41
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -1209,7 +1210,8 @@ static npu_status_t npu_inline_decode_complex(
         (uint8_t)((cmd->header_flags >> 2u) & 0x01u);
     status = (cmd->opcode == NPU_COMPLEX_FP32_ADD ||
               cmd->opcode == NPU_COMPLEX_FP32_SUM ||
-              cmd->opcode == NPU_COMPLEX_FP32_MAC)
+              cmd->opcode == NPU_COMPLEX_FP32_MAC ||
+              cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE)
         ? npu_inline_complex_fp32_tensor(
               &desc->src0, src_ref, desc->rows, desc->length, limits)
         : npu_inline_complex_tensor(
@@ -1482,6 +1484,24 @@ static npu_status_t npu_inline_decode_complex(
                 &desc->src2, NPU_SPACE_L1, NPU_DTYPE_INT32,
                 row_scale_addr, row_scale_bytes, 16u, 4u, 0u);
         }
+    } else if (cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE) {
+        desc->function = NPU_FUNC_FP32_REQUANTIZE;
+        desc->quantized_fp32_requant = 1u;
+        desc->scale_mode = NPU_SCALE_NONE;
+        destination_dtype = (npu_dtype_t)((meta_bits >> 1u) & 0x03u);
+        desc->quant_params_addr =
+            (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
+        if ((meta_bits & 0x01u) == 0u ||
+            source_dtype != NPU_DTYPE_INT32 ||
+            (destination_dtype != NPU_DTYPE_INT8 &&
+             destination_dtype != NPU_DTYPE_INT16) ||
+            aux_ref != 0u ||
+            (desc->quant_params_addr & 63u) != 0u ||
+            !npu_inline_address_in_range(
+                NPU_SPACE_L1, desc->quant_params_addr,
+                NPU_QFP32_REQUANT_PARAMS_BYTES, limits)) {
+            return NPU_STATUS_BAD_DESC;
+        }
     } else if (cmd->opcode == NPU_COMPLEX_ADD_RESCALE ||
                cmd->opcode == NPU_COMPLEX_MUL_RESCALE) {
         desc->function = cmd->opcode == NPU_COMPLEX_ADD_RESCALE
@@ -1570,7 +1590,7 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_FP32_MAC) {
+        opcode_field > NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE) {
         return 0;
     }
     if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
@@ -1615,6 +1635,9 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
     } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_MAC) {
         *engine = NPU_ENGINE_COMPLEX;
         *opcode = NPU_COMPLEX_FP32_MAC;
+    } else if (opcode_field == NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE) {
+        *engine = NPU_ENGINE_COMPLEX;
+        *opcode = NPU_COMPLEX_FP32_REQUANTIZE;
     } else if (opcode_field <= NPU_CMD_OPCODE_VECTOR_RELU) {
         *engine = NPU_ENGINE_VECTOR;
         *opcode =
@@ -1740,6 +1763,10 @@ int npu_inline_opcode_encode(npu_engine_t engine,
         }
         if (opcode == NPU_COMPLEX_FP32_MAC) {
             *opcode_field = NPU_CMD_OPCODE_COMPLEX_FP32_MAC;
+            return 1;
+        }
+        if (opcode == NPU_COMPLEX_FP32_REQUANTIZE) {
+            *opcode_field = NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE;
             return 1;
         }
     }

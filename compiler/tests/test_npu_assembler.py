@@ -74,14 +74,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(
             len(
                 npu_assembler.encode_command128(
-                    0, 1, 40, 1, 0, 0, "none", "none", "none"
+                    0, 1, 41, 1, 0, 0, "none", "none", "none"
                 )
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..40"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..41"):
             npu_assembler.encode_command128(
-                0, 1, 41, 1, 0, 0, "none", "none", "none"
+                0, 1, 42, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -833,6 +833,53 @@ class AssemblerTests(unittest.TestCase):
 
         document["operations"][0]["fields"]["complex"]["src0_i32"] = "yes"
         with self.assertRaisesRegex(npu_assembler.CompileError, "true or false"):
+            npu_assembler.compile_document(document)
+
+    def test_fp32_requantize_encodes_parameter_record_and_output_dtype(
+        self,
+    ) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "acc": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "output": {"addr": 0x2400, "space": "l1", "dtype": "int16"},
+                "qparams": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "fp32_requantize",
+                    "engine": "complex",
+                    "opcode": "FP32_REQUANTIZE",
+                    "fields": {
+                        "common": {
+                            "src0": "acc",
+                            "dst": "output",
+                            "quant_params": "qparams",
+                        },
+                        "complex": {"rows": 2, "length": 127},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x8C)
+        self.assertEqual((high >> 58) & 0x3F, 41)
+        self.assertEqual((high >> 16) & 0x3, 2)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x240)
+        self.assertEqual((operation.payload >> 27) & 0x1F, 1)
+        self.assertEqual((operation.payload >> 19) & 0xFF, 126)
+        self.assertEqual((operation.payload >> 3) & 0xFFFF, 0x280)
+        self.assertEqual((operation.payload >> 1) & 0x3, 3)
+        self.assertEqual(operation.payload & 0x1, 1)
+
+        document["tensors"]["output"]["dtype"] = "int4"
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "does not support packed INT4"
+        ):
             npu_assembler.compile_document(document)
 
     def test_norm_layout_and_size_limits_are_checked(self) -> None:

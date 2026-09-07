@@ -129,7 +129,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～40 |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～41 |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -150,7 +150,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～40；41～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～41；42～63 尚未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -196,6 +196,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 38 | VFP32_ADD | P0，INT32 容器承载 raw binary32 位型 |
 | 39 | VFP32_SUM | P0，支持编译期静态分片归约 |
 | 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
+| 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 INT8/INT16 |
 
 P1 功能位关闭时，DMA_GATHER_ND 和 VRECIP 可以被编码和提交，但设备
 返回 `ILLEGAL_OPCODE`。DMA_GATHER_ND 的 payload 直接保存全局源地址引用、

@@ -82,6 +82,7 @@ OPCODES = {
         "FP32_ADD": 0x89,
         "FP32_SUM": 0x8A,
         "FP32_MAC": 0x8B,
+        "FP32_REQUANTIZE": 0x8C,
     },
 }
 
@@ -127,6 +128,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_ADD"),
     ("complex", "FP32_SUM"),
     ("complex", "FP32_MAC"),
+    ("complex", "FP32_REQUANTIZE"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -343,7 +345,7 @@ def encode_command128(
 ) -> bytes:
     payload = parse_int(payload, "payload", 0, (1 << PAYLOAD_BITS) - 1)
     command_id = parse_int(command_id, "command_id", 0, MAX_COMMAND_ID)
-    opcode = parse_int(opcode, "opcode", 0, 0x28)
+    opcode = parse_int(opcode, "opcode", 0, len(_OPCODE_NAMES) - 1)
     dtype = parse_int(dtype, "dtype", 0, 3)
     flags = parse_int(flags, "flags", 0, 0xF)
     timeout_class = parse_int(timeout_class, "timeout_class", 0, 3)
@@ -1615,6 +1617,54 @@ def encode_complex_payload(
                 "FP32_MAC metadata is derived from src0_i32",
             )
         aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
+        meta = expected_meta
+    elif opcode_name == "FP32_REQUANTIZE":
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, "FP32_REQUANTIZE does not retain slice state")
+        if source_dtype != "int32" or destination_dtype not in (
+            "int8",
+            "int16",
+        ):
+            raise fail(
+                location,
+                "FP32_REQUANTIZE requires raw binary32 in an INT32 source "
+                "and an INT8 or INT16 destination",
+            )
+        if (
+            common.get("src1") is not None
+            or common.get("src2") is not None
+            or common.get("aux0") is not None
+        ):
+            raise fail(location, "FP32_REQUANTIZE accepts only src0")
+        qparams = resolve_tensor(
+            common.get("quant_params"), tensors, f"{location}.quant_params"
+        )
+        qparams_addr = tensor_addr(qparams, f"{location}.quant_params")
+        if qparams_addr % 64:
+            raise fail(
+                f"{location}.quant_params.addr",
+                "FP32 requantization parameters must be 64-byte aligned",
+            )
+        if tensor_dtype(qparams, "int32", f"{location}.quant_params") != "int32":
+            raise fail(
+                f"{location}.quant_params.dtype",
+                "must be a 16-word INT32 parameter record",
+            )
+        qparams_ref = encode_lref(
+            qparams, 4, 16, f"{location}.quant_params"
+        )
+        expected_meta = (
+            (qparams_ref << 3)
+            | (DTYPE_CODES[destination_dtype] << 1)
+            | 1
+        )
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != expected_meta:
+            raise fail(
+                f"{location}.p1_meta",
+                "FP32_REQUANTIZE metadata is derived from quant_params and dst",
+            )
         meta = expected_meta
     elif opcode_name == "RECIP":
         aux_value = common.get("src1", common.get("aux0"))

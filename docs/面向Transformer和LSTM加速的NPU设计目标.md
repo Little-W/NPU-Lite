@@ -472,7 +472,7 @@ GRU 只有 $h_t$，不像 LSTM 还要保留 $c_t$；因此状态存储量较小�
 | --- | --- | --- | --- | --- | --- |
 | Matrix | `DIRECT_GEMM`、`GEMM`、`BMM`、`GEMM_ZERO`、`GEMM_ACCUM` 及其局部部分和变体 | QKV、投影、FFN 与对齐的矩阵乘 | 门控仿射项与普通 RNN 仿射项 | Matrix/Vector Engine | 每条 Direct 命令固定处理 16×16 输出块；不提供通用浮点、bias 或激活 Epilogue |
 | Integer Vector | 加、减、最大/最小、比较、选择、裁剪、ReLU、乘法和 FMA | 残差、缩放、整数后处理 | 门控组合与状态更新中的基本逐元素计算 | Matrix/Vector Engine | MUL/FMA 使用独立 Vector Multiply Unit；没有通用逐维 Reduce 指令 |
-| Complex | `ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC` | Softmax、Norm、RoPE、激活、量化逐元素乘、矩阵累加结果重量化和显式 FP32 归约/乘加 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 常规张量为整数；显式 FP32 指令借用 INT32 容器保存 binary32 位型；RoPE 使用编译期 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
+| Complex | `ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC`、`FP32_REQUANTIZE` | Softmax、Norm、RoPE、激活、量化逐元素乘、矩阵累加结果重量化和显式 FP32 归约/乘加 | Sigmoid、Tanh 与重缩放 | Complex Math Engine | 常规张量为整数；显式 FP32 指令借用 INT32 容器保存 binary32 位型；RoPE 使用编译期 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 描述符不被接受 |
 | DMA | Copy 1D、受限 Copy ND、格式转换、Fill、Transpose 2D、Pack/Split | 输入、权重、连续 KV 块和布局整理 | 输入、权重、$h_t$、$c_t$ 的搬运 | DMA Engine | Copy ND 为连续范围搬运，不是任意 rank/stride 搬运 |
 | 控制 | `FENCE`、事件等待/信号、完成记录与错误返回 | 算子间依赖 | 时间步间依赖 | Task Scheduler | 顶层 8 个任务槽、每周期单发射，不含硬件循环宏任务 |
 | CPU / Runtime | tokenizer、Embedding Gather、通用 Gather、Top-k、Sampling、KV 块表与复杂控制流 | 模型前后处理和 NPU 不支持的操作 | 模型导入、循环展开和序列管理 | CPU / Runtime | NPU 不解析模型图或页管理策略；RoPE 参数由模型编译器预生成 |
@@ -1207,9 +1207,9 @@ Complex Math Engine 支持 Exp、Sigmoid、Tanh、GELU、SiLU、Softmax 与 Norm
 | 5～10 | DMA | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | Copy ND 为连续范围复制；二维转置不含行步长字段 |
 | 12～15、33、34 | Matrix | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | 公开 Matrix 操作走 Scalar 路径，输入只接受 INT8/INT16 |
 | 16～25 | Integer Vector | ADD、SUB、MUL、FMA、MAX、MIN、CMP、SELECT、CLAMP、RELU | 不提供通用浮点、倒数或逐维 Reduce 指令 |
-| 26～30、32、36～40 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE、FP32_ADD、FP32_SUM、FP32_MAC | 常规张量为整数；FP32 流式指令使用 INT32 容器承载 raw binary32 位型或 Matrix 累加值；FP32_SUM 支持编译期静态分片；FP32_MAC 使用静态 scale 向量；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
+| 26～30、32、36～41 | Complex | ACT、SOFTMAX、NORM、ROPE、STAT、ADD_RESCALE、MUL_RESCALE、REQUANTIZE、FP32_ADD、FP32_SUM、FP32_MAC、FP32_REQUANTIZE | 常规张量为整数；FP32 指令使用 INT32 容器承载 raw binary32 位型或 Matrix 累加值；FP32_SUM 支持编译期静态分片；FP32_MAC 使用静态 scale 向量；FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数；MUL_RESCALE 与 REQUANTIZE 使用整数定点路径；因果 Softmax 返回 `BAD_DESC` |
 | 35 | Direct Matrix | `DIRECT_GEMM` | M/N 固定为 16，K 为 1～16384，A/B 为 INT8/INT16、C 为 INT32；可选择载入旧 C 后续算 |
-| 11、31、41～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
+| 11、31、42～63 | 保留或关闭 | — | 返回 `ILLEGAL_OPCODE`，不得发起数据访问 |
 
 指令选择执行部分，而非选择模型类型。QKV、FFN、循环门控、残差、Norm、Softmax 和 RoPE 由编译器在上述操作的约束内拆分。通用 Gather、专用 Attention、硬件循环模板和 KV 块表解析没有对应的可提交指令。
 
@@ -1361,7 +1361,7 @@ Event 依赖由 `wait0`、`wait1` 和 `signal` 表达。下面给出一个无因
 
 | CMD 位域 | 字段 | 设计规定 |
 | ---: | --- | --- |
-| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～40 中只有表内有效值可提交，41～63 返回 `ILLEGAL_OPCODE` |
+| `[127:122]` | `opcode` | 软件可见 6-bit 操作码；0～41 中只有表内有效值可提交，42～63 返回 `ILLEGAL_OPCODE` |
 | `[121:112]` | `command_id` | 10-bit 命令编号；从接收成功起占用，直到软件 ACK 终态任务后才能复用 |
 | `[111:104]`、`[103:96]` | `wait0`、`wait1` | 两个等待 Event ID；`8'hff` 表示不用 |
 | `[95:88]` | `signal` | 任务终态时更新的 Event ID；`8'hff` 表示不用 |
@@ -1381,7 +1381,7 @@ Task Scheduler 在 CMD 被接收时读取 Event Table 的当前代次，把事�
 | 5～10 | `DMA_COPY_1D`、`DMA_COPY_ND`、`DMA_FILL`、`DMA_TRANSPOSE_2D`、`DMA_PACK`、`DMA_SPLIT` | DMA | 受限连续搬运与布局整理；`DMA_COPY_ND` 不带 rank、shape 或 stride |
 | 12～15、33、34 | `GEMM`、`BMM`、`GEMM_ACCUM`、`GEMM_ZERO`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | INT8/INT16 输入；公开 Matrix 操作走 Scalar 路径，可使用 INT32 bias 或局部部分和流程 |
 | 16～25 | `VECTOR_ADD`、`SUB`、`MUL`、`FMA`、`MAX`、`MIN`、`CMP`、`SELECT`、`CLAMP`、`RELU` | Integer Vector | 基本整数逐元素操作；MUL/FMA 使用独立 Vector Multiply Unit |
-| 26～30、32、36～40 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC` | Complex | 常规张量为整数；FP32 流式指令使用 INT32 位型容器，MAC 可直接转换 Matrix INT32 累加值并使用编译期 scale；RoPE 使用 INT16 与静态 Q1.15 系数 |
+| 26～30、32、36～41 | `COMPLEX_ACT`、`SOFTMAX`、`NORM`、`ROPE`、`STAT`、`ADD_RESCALE`、`MUL_RESCALE`、`REQUANTIZE`、`FP32_ADD`、`FP32_SUM`、`FP32_MAC`、`FP32_REQUANTIZE` | Complex | 常规张量为整数；FP32 指令使用 INT32 位型容器，MAC 可直接转换 Matrix INT32 累加值并使用编译期 scale，FP32_REQUANTIZE 直接生成连续 INT8/INT16；RoPE 使用 INT16 与静态 Q1.15 系数 |
 | 35 | `DIRECT_GEMM` | Direct Matrix Array | 专用 16×16 阵列；只接受指定的对齐 INT8/INT16 GEMM |
 | 11、31 | `DMA_GATHER_ND`、`COMPLEX_RECIP` | — | 非法操作码，必须返回 `ILLEGAL_OPCODE`，且不得访问目标数据 |
 

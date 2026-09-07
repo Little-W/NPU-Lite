@@ -175,7 +175,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 从该图到可执行纯 NPU 程序按以下依赖顺序实现：
 
 1. `GROUPED_LINEAR` 硬件微序列器把一整个线性层的 K-group/N-tile 循环合并成一次任务；静态权重直接从部署包 DMA，Matrix C 与 FP32MAC accumulator 留在 L1，两块权重窗口交替预取。
-2. 增加 `COMPLEX_FP32_REQUANTIZE`，使用编译期校准 scale 将 FP32MAC 最终结果转为 INT4/INT8/INT16，并可直接产生 Direct Matrix A 布局。这样层间不再返回 CPU float 张量。
+2. `COMPLEX_FP32_REQUANTIZE` 已在 RTL、CModel、驱动和传统汇编器中实现，使用编译期校准 scale 将 FP32MAC 最终结果转为连续 INT8/INT16，层间无需返回 CPU float 张量。当前 Qwen 静态图使用 INT16；INT4 打包和非 M=1 的 Direct Matrix A 面板生成仍需继续实现。
 3. 激活 `DMA_GATHER_ND` 读取预量化 embedding，并让 KV append 直接保存 Matrix QK/PV 可消费的布局；QK/PV 复用现有 PE 阵列。
 4. 增加支持 `PARTIAL/FINAL` 的 `COMPLEX_ARGMAX`，使 38 个 LM Head 分块只输出一个 token ID。
 5. 增加 AOT Program Sequencer，从 DDR 读取静态宏描述符并自主保持 TaskScheduler 队列有任务；每 token 的 CPU MMIO 从约 286 万条 cmd128 降为一次 doorbell。

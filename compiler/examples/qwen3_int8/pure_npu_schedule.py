@@ -366,12 +366,11 @@ def build_decode_schedule(max_context: int = 32) -> dict[str, Any]:
                 "DMA_COPY_1D", "DIRECT_GEMM", "COMPLEX_NORM",
                 "COMPLEX_ROPE", "COMPLEX_SOFTMAX", "COMPLEX_ACT",
                 "COMPLEX_ADD_RESCALE", "COMPLEX_MUL_RESCALE",
-                "COMPLEX_FP32_MAC",
+                "COMPLEX_FP32_MAC", "COMPLEX_FP32_REQUANTIZE",
             ],
             "to_implement": [
                 "PROGRAM_EXEC",
                 "GROUPED_LINEAR sequencer",
-                "COMPLEX_FP32_REQUANTIZE",
                 "COMPLEX_ARGMAX",
                 "DMA_GATHER_ND",
                 "Matrix compact-A input mode",

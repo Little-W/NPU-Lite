@@ -151,7 +151,7 @@ NPU 子系统必须满足以下要求：
 > 指令中的 2-bit 数据格式编码为 `0=INT4`、`1=INT8`、`2=INT32`、`3=INT16`。编码 0 不再是全局保留值；接收端必须按 opcode 检查能力。当前 Integer Vector 和 Matrix `DIRECT_GEMM` 接受 packed INT4，普通 Matrix Scalar 路径和 Complex 拒绝 INT4；DMA 只按 INT8 原始字节视图搬运 packed 缓冲区。
 
 > [!important] FP 不是模型张量格式
-> 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC 指令可以通过 INT32 dtype 容器在 L1BUF 保存 raw binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
+> 通用量化指令的 FP32 中间结果只允许存在于 Complex Engine 的状态寄存器和每行统计寄存器。FP32 scale、$\epsilon$、函数系数和查找表可以由指令中的字段确定，或保存在任务指定的 L1BUF 参数区。显式 FP32_ADD、FP32_SUM、FP32_MAC 和 FP32_REQUANTIZE 指令可以通过 INT32 dtype 容器在 L1BUF 保存或消费 raw binary32 位型；这不会新增浮点 dtype 编码，CPU 也不得把这些位型交给软件浮点运算。
 
 #### 2.3.2 整数值所表示的实数
 
@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～40；其中 11、31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～41；其中 11、31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1052,8 +1052,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
 | `39` | `0x8a` | `COMPLEX_FP32_SUM` | CME | 有效 | raw binary32 `src0`、`dst`、rows、length、分片角色 | 逐行 FP32 求和；每个 64-bit L1 beat 含两个元素，读扫描可连续一拍一 beat，长行由分片指令在 CME 内保留部分和。 |
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
+| `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 
-数值 41～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 42～63 未定义，必须返回 `ILLEGAL_OPCODE`。`DMA_GATHER_ND` 和 `COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展（冻结中的接口）
 
@@ -1062,10 +1063,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | 暂定软件 opcode | 暂定内部操作码 | 名称 | 作用 | 实现状态 |
 | ---: | ---: | --- | --- | --- |
 | `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已保留编码，待实现 |
-| `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | 将 raw binary32 累加结果按编译期固定 scale 转成 INT4/INT8/INT16，可直接写 Matrix A 面板布局 | 待实现 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数或 raw binary32 输入执行带索引的分片最大值归约 | 待实现 |
 
-`COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期标定得到的倒数 scale、输出 zero point、最小/最大值和输出布局。普通布局按行连续输出；`DIRECT_A` 布局按第 11.5.7 节直接生成 A 面板，填零物理阵列中超出逻辑 M/K 的位置。INT4 使用对称范围 `[-7,7]`，每字节低半字节保存偶数元素，奇数个元素时最后一个高半字节填零。算术复用 CME 的 FP32 乘法与 FP32→整数转换流水，不增加独立浮点乘法器。
+`COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期确定的正有限 `output_scale`、输出 zero point、激活最小值和激活最大值。现行实现支持 1～32 行、每行 1～256 个元素以及普通连续 INT8/INT16 输出；逐元素计算 `clamp(round_to_nearest_even(src0/output_scale)+zero_point)`。它复用 CME 已有除法近似和 FP32→整数路径，不实例化新的浮点算术单元。INT4 打包和直接生成 `DIRECT_A` 面板仍属于后续扩展；Qwen 当前静态计划的中间结果为 INT16，M=1 且 K 对齐时可将普通连续行直接别名为紧凑 A。
 
 `COMPLEX_ARGMAX` 的输出记录包含最大值和全局 INT32 索引。`PARTIAL` 保存当前值、索引和下一分片的静态 `index_base`，`FINAL` 写出全局结果；相等时选择较小索引，使 CModel、RTL 和软件参考结果确定。LM Head 的 38 个词表块必须在 CME 内连续归约，CPU 不读取或扫描 logits。
 
@@ -1486,9 +1486,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～40` 中已经启用的值可以继续处理；
+- `opcode=0～41` 中已经启用的值可以继续处理；
 - 未启用的 11、31 返回 `ILLEGAL_OPCODE`；
-- `opcode=41～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=42～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -3621,7 +3621,7 @@ Matrix 成功写回的 64-bit beat 会在 Matrix-Vector 存储路径中保存写
 
 ![Complex Math Engine 子模块连接](./_assets/npu_complex_submodules.svg)
 
-Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，软件只复制和提交这些原始位型，不在 CPU 上执行浮点运算。
+Complex Math Engine（CME）接收整数张量或使用 INT32 dtype 编码的 binary32 位型容器。激活函数、Softmax、Norm 和 ADD_RESCALE 幂指数模式，以及激活函数、Softmax 和 Norm 数值参数模式，把元素转换成内部 IEEE 754 binary32 后计算；整数定点 ADD_RESCALE、MUL_RESCALE 和 REQUANTIZE 则使用 offset、Q31 乘数和二进制移位计算。FP32_ADD、FP32_SUM 和 FP32_MAC 允许把 binary32 结果写入 INT32 容器，FP32_REQUANTIZE 使用编译期参数把该结果转回 INT8/INT16；软件只复制和提交原始位型，不在 CPU 上执行浮点运算。
 
 CME 只实例化两条 FP32 加法流水和两条 FP32 乘法流水。Complex 每次只运行一个任务，因此 FP32_ADD 使用两条加法 lane，FP32_SUM 使用 lane0 完成输入对归约并使用 lane1 完成交错部分和累加，FP32_MAC 使用两条乘法 lane 后接两条加法 lane；通用复合函数通过微状态使用 lane0。SUB 在发给加法流水前翻转第二操作数符号。该组织不复制每个 opcode 的浮点运算器，也不降低各流式路径原有的发射率。
 
@@ -3674,7 +3674,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x40` | `rows` | 32 | 行数 |
 | `0x44` | `length` | 32 | 每行元素数 |
 | `0x48` | `valid_length` | 32 | 公开指令固定等于 `length` |
-| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC |
+| `0x4C` | `function_mode` | 32 | 0～3 激活、4 Softmax、5 LayerNorm、6 RMSNorm、7～9 统计、12 不同 scale 加法、13 定点重量化乘法、14 INT32 重量化、16 FP32_ADD、17 FP32_SUM、18 FP32_MAC、19 FP32_REQUANTIZE |
 | `0x50` | `src0_row_stride` | 32 | 主输入连续一行的字节数 |
 | `0x54` | `src1_row_stride` | 32 | ADD_RESCALE、MUL_RESCALE 为连续一行字节数；Norm 参数为 0 |
 | `0x58` | `src2_row_stride` | 32 | 公开指令固定为 0 |
@@ -3693,7 +3693,7 @@ CME READY 任务在逐槽扫描中获胜并通过结束时复查后，TaskSchedu
 | `0x9D` | `overflow_mode` | 8 | 普通 CME 指令与统计指令均固定为 0 |
 | `0x9E` | `all_mask_mode` | 8 | Softmax 全无效行写 0 或报数值错误 |
 | `0x9F` | `stats_mode` | 8 | 公开指令固定为 0，即 LayerNorm 两次统计扫描 |
-| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式或整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE 的 L1BUF 参数记录首地址；其他指令固定为 0 |
+| `0xA0` | `qparams_base` | 64 | ACT、SOFTMAX、NORM 数值参数模式，整数定点 ADD_RESCALE、MUL_RESCALE、REQUANTIZE，或 FP32_REQUANTIZE 的 64-byte L1BUF 参数记录首地址；其他指令固定为 0 |
 | `0xAC` | `stream_mode` | 8 | FP32_SUM 使用低 3 bit 保存第 6.7.5 节的 `slice_role`；FP32_MAC 使用 bit 0 `src0_i32`、bit 1 `row_scale_enable`、bit 2 `src1_feature_broadcast`；其他位按操作固定为 0 |
 | `0xAD` | `src1_broadcast` | 8 | 整数定点 ADD_RESCALE、MUL_RESCALE 的第二输入广播方式；其他指令固定为 0 |
 | `0xB0` | `scratch_request_elems` | 32 | Softmax 和 Norm 为 `length`；其他为 0 |
