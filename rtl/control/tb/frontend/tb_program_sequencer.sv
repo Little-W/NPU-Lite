@@ -340,6 +340,25 @@ module tb_program_sequencer;
     end
 
     pulse_reset();
+    fork
+      begin
+        launch(PROGRAM_BASE, 1);
+      end
+      begin
+        wait (mif_req_valid && mif_req_ready);
+        @(negedge clk);
+        abort = 1'b1;
+        @(negedge clk);
+        abort = 1'b0;
+      end
+    join
+    wait (done);
+    if (!error || error_status != NPU_STATUS_ABORTED || busy ||
+        memory_pending_q) begin
+      $fatal(1, "abort did not drain an in-flight MIF burst");
+    end
+
+    pulse_reset();
     memory_error_enable = 1'b1;
     launch(PROGRAM_BASE, 1);
     wait (done);

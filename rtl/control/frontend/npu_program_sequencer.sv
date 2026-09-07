@@ -63,6 +63,7 @@ module npu_program_sequencer #(
     SEQ_FETCH_REQUEST,
     SEQ_FETCH_LOW,
     SEQ_FETCH_HIGH,
+    SEQ_ABORT_DRAIN_LOW,
     SEQ_FETCH_DISCARD_HIGH,
     SEQ_SEND_LOW,
     SEQ_SEND_HIGH,
@@ -106,6 +107,7 @@ module npu_program_sequencer #(
   assign completed_count_o = completed_count_q;
 
   assign mif_req_valid_o = busy_q && !halted_q
+                         && !abort_i
                          && (state_q == SEQ_FETCH_REQUEST)
                          && (submitted_count_q < total_count_q)
                          && (outstanding_q < OUTSTANDING_W'(MAX_OUTSTANDING));
@@ -115,7 +117,8 @@ module npu_program_sequencer #(
   assign mif_req_wstrb_o = 8'd0;
   assign mif_req_burst_len_o = 8'd1;
   assign mif_rsp_ready_o = busy_q && (state_q inside {
-    SEQ_FETCH_LOW, SEQ_FETCH_HIGH, SEQ_FETCH_DISCARD_HIGH
+    SEQ_FETCH_LOW, SEQ_FETCH_HIGH, SEQ_ABORT_DRAIN_LOW,
+    SEQ_FETCH_DISCARD_HIGH
   });
 
   always_comb begin
@@ -123,18 +126,19 @@ module npu_program_sequencer #(
     cmd_data_o = 64'd0;
     cmd_first_o = 1'b0;
     cmd_last_o = 1'b0;
-    if (busy_q && (state_q == SEQ_SEND_LOW)) begin
+    if (busy_q && !abort_i && (state_q == SEQ_SEND_LOW)) begin
       cmd_valid_o = 1'b1;
       cmd_data_o = command_low_q;
       cmd_first_o = 1'b1;
-    end else if (busy_q && (state_q == SEQ_SEND_HIGH)) begin
+    end else if (busy_q && !abort_i && (state_q == SEQ_SEND_HIGH)) begin
       cmd_valid_o = 1'b1;
       cmd_data_o = command_high_q;
       cmd_last_o = 1'b1;
     end
   end
 
-  assign cmd_rsp_ready_o = busy_q && (state_q == SEQ_WAIT_RESPONSE);
+  assign cmd_rsp_ready_o = busy_q && !abort_i
+                         && (state_q == SEQ_WAIT_RESPONSE);
   assign command_response_fire = cmd_rsp_valid_i && cmd_rsp_ready_o;
   assign command_response_success = command_response_fire
     && (cmd_rsp_data_i[19:12] == NPU_STATUS_SUCCESS)
@@ -142,9 +146,12 @@ module npu_program_sequencer #(
     && (cmd_rsp_data_i[27:20] <= 8'(CMD_FIFO_DEPTH))
     && (cmd_rsp_data_i[63:28] == 0);
 
-  assign task_ack_valid_o = busy_q && completion_valid_i;
+  assign task_ack_valid_o = busy_q && completion_valid_i
+                          && !(abort_i && !halted_q);
   assign task_ack_command_id_o = completion_command_id_i;
-  assign completion_ready_o = !busy_q || task_ack_ready_i;
+  assign completion_ready_o = !busy_q
+                            || (task_ack_ready_i
+                                && !(abort_i && !halted_q));
   assign completion_fire = completion_valid_i && completion_ready_o;
 
   always_comb begin
@@ -207,14 +214,21 @@ module npu_program_sequencer #(
           busy_q <= 1'b1;
           state_q <= SEQ_FETCH_REQUEST;
         end
-      end else if (abort_i && busy_q) begin
-        state_q <= SEQ_IDLE;
-        busy_q <= 1'b0;
-        done_q <= 1'b1;
+      end else if (abort_i && busy_q && !halted_q) begin
         error_q <= 1'b1;
         error_status_q <= NPU_STATUS_ABORTED;
-        outstanding_q <= '0;
         halted_q <= 1'b1;
+        unique case (state_q)
+          SEQ_FETCH_LOW: begin
+            state_q <= (mif_rsp_valid_i && mif_rsp_ready_o)
+              ? SEQ_FETCH_DISCARD_HIGH : SEQ_ABORT_DRAIN_LOW;
+          end
+          SEQ_FETCH_HIGH, SEQ_FETCH_DISCARD_HIGH: begin
+            state_q <= (mif_rsp_valid_i && mif_rsp_ready_o)
+              ? SEQ_WAIT_DRAIN : SEQ_FETCH_DISCARD_HIGH;
+          end
+          default: state_q <= SEQ_WAIT_DRAIN;
+        endcase
       end else if (busy_q) begin
         outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
 
@@ -286,6 +300,12 @@ module npu_program_sequencer #(
           SEQ_FETCH_DISCARD_HIGH: begin
             if (mif_rsp_valid_i && mif_rsp_ready_o) begin
               state_q <= SEQ_WAIT_DRAIN;
+            end
+          end
+
+          SEQ_ABORT_DRAIN_LOW: begin
+            if (mif_rsp_valid_i && mif_rsp_ready_o) begin
+              state_q <= SEQ_FETCH_DISCARD_HIGH;
             end
           end
 
