@@ -21,7 +21,8 @@ import integer_requant as quant
     SOFTMAX,
     ROPE,
     HEAD_NORM_ROPE,
-) = range(1, 9)
+    FP32_MAC,
+) = range(1, 10)
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,24 @@ def compile_host_template(
         document["operators"].append({"name": name, "type": kind, "inputs": inputs,
                                       "outputs": [out], "attributes": attrs})
 
-    if kind == SUMSQ:
+    if kind == FP32_MAC:
+        document["inputs"] = [
+            {"name": "x", "shape": [1, width], "dtype": "int32"},
+            {"name": "scale", "shape": [1, width], "dtype": "int32"},
+            {
+                "name": "accumulator",
+                "shape": [1, width],
+                "dtype": "int32",
+            },
+        ]
+        op(
+            "fp32_mac",
+            "FP32Mac",
+            ["x", "scale", "accumulator"],
+            "out",
+            {"src0_i32": True},
+        )
+    elif kind == SUMSQ:
         op("sum_squares", "ReduceSumSquare", ["x"], "out", {"input_abs_max": limit})
     elif kind == SOFTMAX:
         document["constants"].append(

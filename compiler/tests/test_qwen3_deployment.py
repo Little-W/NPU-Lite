@@ -99,6 +99,7 @@ def write_linear_fixture(
     from compiler.examples.qwen3_int8.host_kernels import compile_host_template
     for width in host_widths:
         programs.extend(compile_host_template(kind, width) for kind in range(1, 7))
+        programs.append(compile_host_template(9, width))
     if rope_positions:
         programs.append(compile_host_template(7, 128))
         programs.append(compile_host_template(8, 128))

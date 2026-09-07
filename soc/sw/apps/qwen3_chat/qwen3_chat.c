@@ -111,7 +111,7 @@ typedef struct {
 
 static matrix_program_t template_cache[TEMPLATE_CACHE_COUNT];
 static uint32_t template_cache_size;
-static complex_program_t complex_cache[8];
+static complex_program_t complex_cache[16];
 static uint32_t complex_cache_size;
 static npu_soc_platform_t npu_platform;
 static npu_driver_t npu_driver;
@@ -516,7 +516,7 @@ static void load_complex_template(uint32_t template_index,
     batch_count = package_u32(block + 44u);
     program->segment_count = package_u32(block + 48u);
     program->patch_count = package_u32(block + 52u);
-    if (program->kind == 0u || program->kind > 8u ||
+    if (program->kind == 0u || program->kind > 9u ||
         package_u32(block) != 1u ||
         package_u32(block + 8u) != program->width ||
         package_u32(block + 40u) != 1u ||
@@ -814,7 +814,7 @@ static float quantize_complex_input(const float *source, uint32_t width,
 }
 
 static void execute_complex(uint32_t kind, uint32_t width,
-                            const int16_t *const *sources,
+                            const void *const *sources,
                             uint32_t source_count,
                             const int32_t *parameters,
                             uint32_t parameter_count,
@@ -853,7 +853,8 @@ static void execute_complex(uint32_t kind, uint32_t width,
         }
         input_tensors[index] = make_tensor(
             (void *)(uintptr_t)sources[index], input_shapes[index],
-            program->inputs[index].rank, 16u);
+            program->inputs[index].rank,
+            program->inputs[index].dtype == NPU_DRV_DTYPE_INT32 ? 32u : 16u);
         input_pointers[index] = &input_tensors[index];
     }
     for (index = 0u; index < program->output.rank; ++index) {
@@ -861,7 +862,7 @@ static void execute_complex(uint32_t kind, uint32_t width,
     }
     output_tensor = make_tensor(
         output, output_shape, program->output.rank,
-        kind == 1u ? 32u : 16u);
+        program->output.dtype == NPU_DRV_DTYPE_INT32 ? 32u : 16u);
     program->model.weights = COMPLEX_CONSTANTS;
     status = npu_tvm_runtime_invoke(
         &program->model, input_pointers, (int32_t)source_count,
@@ -980,7 +981,7 @@ static void rms_norm(const float *source, float *destination,
     const int32_t limit = width == 1024u ? 1448 :
         (width == 3072u ? 836 : (width == 128u ? 4095 : 0));
     int32_t parameters[16];
-    const int16_t *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
+    const void *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
     float gamma_scale;
     float root_width;
     int gamma_zero;
@@ -1060,7 +1061,7 @@ static void q31_from_float(float value, int32_t *multiplier, int32_t *shift)
 static void add_in_place(float *destination, const float *source,
                          uint32_t count)
 {
-    const int16_t *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
+    const void *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
     uint32_t start;
     if (count == 0u || count % HIDDEN_SIZE != 0u) fail(29u);
     for (start = 0u; start < count; start += HIDDEN_SIZE) {
@@ -1138,7 +1139,7 @@ static void head_norm_and_rope(float *values, uint32_t rows,
 {
     const tensor_view_t weight = tensor(norm_index);
     const tensor_view_t coefficients = tensor(package_u32(96u) - 1u);
-    const int16_t *sources[3] = {
+    const void *sources[3] = {
         COMPLEX_INPUT0, COMPLEX_INPUT1, COMPLEX_INPUT2
     };
     int gamma_zero;
@@ -1203,7 +1204,7 @@ static float *kv_pointer(uint32_t layer, uint32_t value_select,
 
 static void causal_softmax(uint32_t visible)
 {
-    const int16_t *sources[1] = {COMPLEX_INPUT0};
+    const void *sources[1] = {COMPLEX_INPUT0};
     const uint32_t bucket = visible <= 16u ? 16u : 32u;
     uint32_t index;
 
@@ -1286,7 +1287,7 @@ static void attention(uint32_t layer, uint32_t rows)
 
 static void feed_forward(uint32_t layer, uint32_t rows)
 {
-    const int16_t *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
+    const void *sources[2] = {COMPLEX_INPUT0, COMPLEX_INPUT1};
     uint32_t row;
     linear(NORMALIZED, rows, layer_linear_index(layer, 4u), GATE);
     linear(NORMALIZED, rows, layer_linear_index(layer, 5u), UP);

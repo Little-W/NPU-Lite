@@ -77,6 +77,8 @@ RV64 配置没有 FPU，乘、加、除、整数与 FP32 转换进入 `__mulsf3`
 
 使用已实现的 `COMPLEX_FP32_MAC` 完成 `INT32 C × scale + FP32 accumulator`。Matrix C、scale 和 FP32 accumulator 保持在 L1BUF；超过 256 元素由编译器静态分片。FP32_MAC 与其他 Complex 指令复用两条 FP32 乘法和两条 FP32 加法流水，不新增独立浮点核。
 
+2026-09-07 已完成第一步编译链路：高层 `FP32Mac` 算子会先复制 FP32 累加初值，再生成按 256 元素自动分片的 `COMPLEX_FP32_MAC`；部署包新增 operation kind 9，C++ reference 与 RV64 裸机 loader 都按模板 binding 的真实 INT32/INT16 dtype 建立张量。该步骤已经消除“硬件有指令但模型编译器无法表达”的断点。下一步需要把动态 activation scale 作为每行广播输入，并把一个 N tile 的全部 K group 合并为一次静态提交；在此之前不能把 operation kind 9 单独插入当前逐 group runtime 并宣称达到性能目标，因为那会继续产生逐组启动和累加器往返 DDR。
+
 动态 activation scale 不能由 CPU 扩展成完整 FP32 scale 向量。近期兼容方案是在 Complex 中复用同一乘法流水，先做 weight scale 向量与单个 activation scale 的广播乘法，再执行 FP32_MAC；最终方案使用校准得到的编译期 activation scale，把乘积 scale 直接固化到部署包。
 
 ### P1：把 K group 循环编译为一个静态 NPU 程序

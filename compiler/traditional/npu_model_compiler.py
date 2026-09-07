@@ -713,6 +713,24 @@ def infer_graph(
             else:
                 output_dtype = left.dtype
             output_shapes = [shape]
+        elif kind == "fp32mac":
+            require_count(operator, 3)
+            source, scale, accumulator = inputs
+            if any(tensor.dtype != "int32" for tensor in inputs):
+                raise fail(
+                    location,
+                    "FP32Mac uses INT32 tensors as numeric INT32 or raw binary32 containers",
+                )
+            if source.shape != scale.shape or source.shape != accumulator.shape:
+                raise fail(location, "FP32Mac inputs must have identical shapes")
+            if len(source.shape) < 2:
+                raise fail(location, "FP32Mac requires rank-2 or higher tensors")
+            source0_is_int32 = operator.attributes.get("src0_i32", True)
+            if not isinstance(source0_is_int32, bool):
+                raise fail(f"{location}.src0_i32", "must be true or false")
+            operator.attributes["src0_i32"] = source0_is_int32
+            output_dtype = "int32"
+            output_shapes = [source.shape]
         elif kind == "fp32sum":
             require_count(operator, 1)
             source = inputs[0]
@@ -1848,7 +1866,7 @@ def _allocate_high_level_l1(
     for operator in operators:
         kind = operator.op_type.lower()
         engine = ("matrix" if kind in ("matmul", "linear", "gemm", "bmm", "conv", "conv2d")
-                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "fp32sum", "reducesum", "reducemax", "reducesumsquare")
+                  else "complex" if kind in ("sigmoid", "tanh", "gelu", "silu", "softmax", "layernorm", "rmsnorm", "fp32mac", "fp32sum", "reducesum", "reducemax", "reducesumsquare")
                   else "vector")
         for name in operator.inputs:
             readers.setdefault(name, set()).add(engine)
@@ -5143,6 +5161,39 @@ def lower_simple_operator(
     kind = operator.op_type.lower()
     sources = [tensors[name] for name in operator.inputs]
     destination = tensors[operator.outputs[0]]
+
+    if kind == "fp32mac":
+        source, scale, accumulator = sources
+        rows, width = vector_dimensions(source.shape)
+        initialize = make_dma_copy_task(
+            f"{operator.name}_initialize",
+            accumulator,
+            destination,
+            high_level_node=operator.name,
+        )
+        mac = VirtualTask(
+            name=operator.name,
+            engine="complex",
+            opcode="FP32_MAC",
+            reads=(source.name, scale.name, destination.name),
+            writes=(destination.name,),
+            descriptor={
+                "common": {
+                    "src0": source.name,
+                    "src1": scale.name,
+                    "dst": destination.name,
+                },
+                "complex": {
+                    "rows": rows,
+                    "length": width,
+                    "valid_length": width,
+                    "src0_i32": operator.attributes["src0_i32"],
+                },
+            },
+            extra_after=(initialize.name,),
+            high_level_node=operator.name,
+        )
+        return [initialize, mac]
 
     if kind == "fp32sum":
         source = sources[0]

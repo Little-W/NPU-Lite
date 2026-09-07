@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 import npu_model_compiler as compiler
 from compiler.examples.qwen3_int8.host_kernels import (
+    FP32_MAC,
     HEAD_NORM_ROPE,
     RMSNORM,
     ROPE,
@@ -25,6 +26,35 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class QwenHostKernelTests(unittest.TestCase):
+    def test_fp32_mac_template_accumulates_matrix_int32_results(self):
+        width = 257
+        template = compile_host_template(FP32_MAC, width)
+        operations = [
+            operation
+            for operation in template.result.assembled_operations
+            if operation.engine_opcode == 0x8B
+        ]
+        self.assertEqual(len(operations), 2)
+        self.assertEqual(template.parameter_segments, ())
+        self.assertEqual(len(template.result.runtime["inputs"]), 3)
+        source = np.resize(
+            np.asarray([1, 2, -3, 4], dtype=np.int32), width
+        ).reshape(1, width)
+        scale_values = np.full((1, width), 0.5, dtype=np.float32)
+        accumulator_values = np.ones((1, width), dtype=np.float32)
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke_many(
+                template.result,
+                template.result.constant_image,
+                [
+                    source,
+                    scale_values.view(np.int32),
+                    accumulator_values.view(np.int32),
+                ],
+            )[0]
+        expected = source.astype(np.float32) * scale_values + accumulator_values
+        np.testing.assert_array_equal(actual.view(np.float32), expected)
+
     def test_complete_rmsnorm_uses_static_sliced_npu_program(self):
         width = 1024
         template = compile_host_template(RMSNORM, width)

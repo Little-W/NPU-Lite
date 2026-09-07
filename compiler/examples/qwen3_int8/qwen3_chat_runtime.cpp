@@ -533,7 +533,7 @@ private:
       }
       cursor = aligned(cursor + panel_count * 52ULL);
       if (cursor > block_offset + block_bytes ||
-          value.operation_kind > 8U || u32(header, 124) != 0U || panel_count > 1U ||
+          value.operation_kind > 9U || u32(header, 124) != 0U || panel_count > 1U ||
           value.outputs.size() != 1U ||
           (value.operation_kind == 0U &&
            (value.inputs.size() != 1U || value.segments.size() != 1U))) {
@@ -544,13 +544,15 @@ private:
         const bool softmax = value.operation_kind == 6;
         const bool rope = value.operation_kind == 7;
         const bool head_norm_rope = value.operation_kind == 8;
+        const bool fp32_mac = value.operation_kind == 9;
         const std::size_t expected_segments =
-            (statistic || softmax || rope) ? 0 :
+            (statistic || softmax || rope || fp32_mac) ? 0 :
             (value.operation_kind == 4 ? 2 : 1);
         if (value.rows != 1 || value.inner == 0 || value.inner > 16384 ||
             value.columns != value.inner || panel_count != 0 ||
-            value.inputs.size() != ((statistic || softmax) ? 1U :
-                                    (head_norm_rope ? 3U : 2U)) ||
+            value.inputs.size() != (fp32_mac ? 3U :
+                                    ((statistic || softmax) ? 1U :
+                                     (head_norm_rope ? 3U : 2U))) ||
             value.segments.size() != expected_segments)
           fail("invalid integer Host kernel layout");
         for (std::size_t input_index = 0;
@@ -564,13 +566,15 @@ private:
                 binding.shape[1] != value.inner)) ||
               (rms_gamma &&
                (binding.rank != 1 || binding.shape[0] != value.inner)) ||
-              binding.dtype != NPU_DRV_DTYPE_INT16)
+              binding.dtype != (fp32_mac ? NPU_DRV_DTYPE_INT32 :
+                                           NPU_DRV_DTYPE_INT16))
             fail("invalid integer Host input binding");
         }
         const auto &output = value.outputs.front();
         if (output.rank != 2 || output.shape[0] != 1 ||
             output.shape[1] != (statistic ? 1U : value.inner) ||
-            output.dtype != (statistic ? NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
+            output.dtype != ((statistic || fp32_mac) ?
+                              NPU_DRV_DTYPE_INT32 : NPU_DRV_DTYPE_INT16))
           fail("invalid integer Host output binding");
         for (const auto &segment : value.segments) {
           if (segment.bytes != 64 || segment.offset % 64 != 0 ||

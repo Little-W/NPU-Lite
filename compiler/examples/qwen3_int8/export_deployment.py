@@ -586,6 +586,10 @@ def export_package(args: argparse.Namespace) -> None:
                 8, config.head_dim, epsilon=config.rms_norm_eps
             )
         )
+        templates.extend(
+            compile_host_template(9, width)
+            for width in (384, 1024, 2048, 3072, 4096)
+        )
     tensor_count = (
         1
         + sum(1 for _ in norm_names(config.num_hidden_layers))
