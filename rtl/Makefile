@@ -158,6 +158,7 @@ VERILATOR_TRANSFORMER := $(VERILATOR_SIM) \
 
 .PHONY: all lint ram-attribute-check fixture-generator-test control-test \
 	program-sequencer-test \
+	mif-arbiter-test \
 	scheduler-dispatch-prefetch-test \
 	scheduler-param-test \
 	scheduler-result-store-test \
@@ -393,7 +394,7 @@ scheduler-dual-matrix-test:
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/control_scheduler_dual_matrix/Vtb_scheduler_dual_matrix
 
-memory-test:
+memory-test: mif-arbiter-test
 	mkdir -p $(GEN_DIR)/memory_smoke
 	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
 		--top-module tb_memory_smoke \
@@ -409,6 +410,15 @@ memory-test:
 		-f Vtb_memory_smoke.mk -j1 \
 		$(VERILATOR_MAKE_FLAGS)
 	$(BUILD_DIR)/memory_smoke/Vtb_memory_smoke
+
+mif-arbiter-test:
+	mkdir -p $(BUILD_DIR)/mif_arbiter
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+		--top-module tb_npu_mif_arbiter \
+		--Mdir $(BUILD_DIR)/mif_arbiter \
+		npu_rtl_pkg.sv memory/npu_mif_arbiter.sv \
+		memory/tb_npu_mif_arbiter.sv
+	$(BUILD_DIR)/mif_arbiter/Vtb_npu_mif_arbiter
 
 l1-bank-test: l1-panel-address-test
 	mkdir -p $(BUILD_DIR)/l1_bank_parallel

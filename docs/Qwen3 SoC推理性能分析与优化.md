@@ -259,3 +259,8 @@ task ACK。CPU 的控制职责由逐命令写入、查询和回收，缩减为�
 响应边界；受控 abort 同样先排空已经发出的 MIF burst，再进入任务排空状态，防止软
 复位因残留响应永久等待。该阶段只验证 sequencer 本体；接入 LSC doorbell、NPU MIF 仲裁和顶层命令
 选择后，才计入整机 CPU 周期及 token 性能收益。
+
+程序取指与任务 DMA 通过 `npu_mif_arbiter` 共享 NPU 原有 M2 AXI 主口，不增加 SoC
+interconnect master。仲裁器按完整 MIF transaction 锁定响应归属，多 beat 读期间不
+切换客户端；两端同时请求时按 transaction 轮转。独立回归覆盖 2-beat 读、单 beat
+读和 MIF 地址检查只返回一个内部错误响应的情况，确认错误返回也会正确释放归属。
