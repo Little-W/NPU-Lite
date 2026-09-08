@@ -12,6 +12,7 @@
 
 static uint8_t test_l1[SHORTCONV_MODEL_L1_BYTES];
 static uint8_t test_memory[SHORTCONV_MODEL_SYSTEM_MEMORY_BYTES];
+static uint8_t expected_conv[TEST_TILES * TEST_WIDTH * 4u];
 static npu_model_t test_model;
 
 static const shortconv_model_binding_t *find_binding(
@@ -148,7 +149,7 @@ static void populate_inputs(
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     const shortconv_model_binding_t *state = find_binding(
         shortconv_model_inputs, SHORTCONV_MODEL_INPUT_COUNT, "state");
@@ -174,6 +175,28 @@ int main(void)
     uint32_t tile;
     uint32_t row;
     uint32_t column;
+
+    if (argc < 1 || argc > 2) {
+        return 1;
+    }
+    if (argc == 2) {
+        FILE *stream = fopen(argv[1], "rb");
+        int extra;
+
+        if (stream == NULL ||
+            fread(expected_conv, 1u, sizeof(expected_conv), stream) !=
+                sizeof(expected_conv)) {
+            if (stream != NULL) {
+                fclose(stream);
+            }
+            return 1;
+        }
+        extra = fgetc(stream);
+        fclose(stream);
+        if (extra != EOF) {
+            return 1;
+        }
+    }
 
     if (state == NULL || b_gate == NULL || c_gate == NULL ||
         x_gate == NULL || next_state == NULL ||
@@ -242,21 +265,24 @@ int main(void)
             int32_t expected = (int32_t)(
                 20u + 2u * tile + 2u * (column % 16u));
             uint32_t element = tile * TEST_WIDTH + column;
+            uint32_t expected_bits = argc == 2
+                ? load_u32(&expected_conv[element * 4u])
+                : float_bits((float)expected);
             uint32_t actual_bits = load_u32(
                 &test_memory[conv_fp32->ddr_addr + element * 4u]);
             int8_t quantized = (int8_t)test_memory[
                 output_int8->ddr_addr + element];
 
-            if (actual_bits != float_bits((float)expected) ||
-                quantized != (int8_t)(expected / 2)) {
+            if (actual_bits != expected_bits ||
+                (argc == 1 && quantized != (int8_t)(expected / 2))) {
                 fprintf(
                     stderr,
-                    "conv[%" PRIu32 "][%" PRIu32
-                    "]: expected=%" PRId32 " bits=0x%08" PRIx32
-                    " quant=%" PRId8 "\n",
+                    "conv[%" PRIu32 "][%" PRIu32 "]: expected_bits=0x%08"
+                    PRIx32 " actual_bits=0x%08" PRIx32 " quant=%" PRId8
+                    "\n",
                     tile,
                     column,
-                    expected,
+                    expected_bits,
                     actual_bits,
                     quantized);
                 return 1;
@@ -265,8 +291,11 @@ int main(void)
     }
 
     printf(
-        "LFM2 full ShortConv core: %u/%u channels correct; commands=%u "
-        "cycles=%" PRIu64 "\n",
+        argc == 2
+            ? "LFM2 real ShortConv core: %u/%u channels correct; commands=%u "
+              "cycles=%" PRIu64 "\n"
+            : "LFM2 full ShortConv core: %u/%u channels correct; commands=%u "
+              "cycles=%" PRIu64 "\n",
         TEST_TILES * TEST_WIDTH,
         TEST_TILES * TEST_WIDTH,
         SHORTCONV_MODEL_COMMAND_COUNT,

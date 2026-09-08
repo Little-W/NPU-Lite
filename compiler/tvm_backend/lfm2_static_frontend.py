@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import struct
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -1173,6 +1174,155 @@ def build_native_q6_embedding_kernel_document(
     }
 
 
+def build_real_shortconv_core_description(
+    source: str | Path,
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    conv_output_scale: float = 1.0,
+    gated_accumulator_scale: float = 0.5,
+    output_scale: float = 1.0,
+) -> dict[str, Any]:
+    """Build a model-specific Relax description for one ShortConv core.
+
+    GGUF stores the three taps adjacent for every channel.  The existing
+    ``FP32_REDUCE_MAC`` path consumes four 256-channel tiles with three
+    contiguous history rows per tile, so this function performs the required
+    transpose at compile time.  Runtime software never rearranges weights.
+    """
+
+    for name, value in (
+        ("conv_output_scale", conv_output_scale),
+        ("gated_accumulator_scale", gated_accumulator_scale),
+        ("output_scale", output_scale),
+    ):
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise LFM2FrontendError(f"{name} must be positive and finite")
+    layers = plan.get("layers")
+    if not isinstance(layers, Sequence) or isinstance(layers, (str, bytes)):
+        raise LFM2FrontendError("export plan has no layer topology")
+    if not isinstance(layer_index, int) or isinstance(layer_index, bool):
+        raise LFM2FrontendError("ShortConv layer index must be an integer")
+    if layer_index < 0 or layer_index >= len(layers):
+        raise LFM2FrontendError("ShortConv layer index is outside the model")
+    layer = layers[layer_index]
+    if not isinstance(layer, Mapping) or layer.get("kind") != "shortconv":
+        raise LFM2FrontendError(f"layer {layer_index} is not a ShortConv layer")
+
+    hidden = int(plan["model"]["hidden"])
+    tile_width = 256
+    if hidden % tile_width:
+        raise LFM2FrontendError(
+            "ShortConv hidden size must divide into 256-wide tiles"
+        )
+    tiles = hidden // tile_width
+    tensor_name = f"blk.{layer_index}.shortconv.conv.weight"
+    model = lfm2_gguf.read_gguf(source)
+    tensor = model.tensor(tensor_name)
+    if tensor.ggml_type != lfm2_gguf.GGML_TYPE_F32 or tensor.dimensions != (
+        SHORTCONV_STATE_ROWS,
+        hidden,
+    ):
+        raise LFM2FrontendError(
+            f"ShortConv tensor {tensor_name!r} must be F32[3,{hidden}]"
+        )
+    raw = lfm2_gguf.read_tensor_bytes(source, model, tensor_name)
+    source_words = struct.unpack(f"<{tensor.element_count}I", raw)
+    reordered_words: list[int] = []
+    for tile in range(tiles):
+        for tap in range(SHORTCONV_STATE_ROWS):
+            for column in range(tile_width):
+                channel = tile * tile_width + column
+                word = source_words[channel * SHORTCONV_STATE_ROWS + tap]
+                reordered_words.append(
+                    word if word < (1 << 31) else word - (1 << 32)
+                )
+
+    def tensor_spec(name: str, shape: list[int], dtype: str) -> dict[str, Any]:
+        return {"name": name, "shape": shape, "dtype": dtype}
+
+    tiled = [tiles, tile_width]
+    state_shape = [tiles, SHORTCONV_STATE_ROWS, tile_width]
+    return {
+        "schema_version": 1,
+        "attrs": {
+            "Codegen": "transformer_npu",
+            "global_symbol": f"lfm2_shortconv_layer_{layer_index}_core",
+        },
+        "inputs": [
+            tensor_spec("state", state_shape, "int32"),
+            tensor_spec("b_gate", tiled, "int8"),
+            tensor_spec("c_gate", tiled, "int8"),
+            tensor_spec("x_gate", tiled, "int8"),
+        ],
+        "constants": [
+            {
+                **tensor_spec("conv_scales", state_shape, "int32"),
+                "data": reordered_words,
+            }
+        ],
+        "nodes": [
+            {
+                "name": "input_gate_mul",
+                "op": "relax.multiply",
+                "inputs": ["b_gate", "x_gate"],
+                "outputs": [tensor_spec("new_values", tiled, "int32")],
+            },
+            {
+                "name": "update_state",
+                "op": "transformer_npu.shortconv_state_update",
+                "inputs": ["state", "new_values"],
+                "outputs": [tensor_spec("next_state", state_shape, "int32")],
+            },
+            {
+                "name": "depthwise_conv",
+                "op": "transformer_npu.fp32_reduce_mac",
+                "inputs": ["next_state", "conv_scales"],
+                "outputs": [tensor_spec("conv_fp32", tiled, "int32")],
+            },
+            {
+                "name": "quantize_conv",
+                "op": "transformer_npu.fp32_requantize",
+                "inputs": ["conv_fp32"],
+                "outputs": [tensor_spec("conv_int8", tiled, "int8")],
+                "attrs": {
+                    "output_scale": float(conv_output_scale),
+                    "output_zero_point": 0,
+                },
+            },
+            {
+                "name": "output_gate_mul",
+                "op": "relax.multiply",
+                "inputs": ["c_gate", "conv_int8"],
+                "outputs": [tensor_spec("gated_output", tiled, "int32")],
+            },
+            {
+                "name": "quantize_output",
+                "op": "transformer_npu.requantize",
+                "inputs": ["gated_output"],
+                "outputs": [tensor_spec("output_int8", tiled, "int8")],
+                "attrs": {
+                    "accumulator_scale": float(gated_accumulator_scale),
+                    "output_scale": float(output_scale),
+                    "output_zero_point": 0,
+                },
+            },
+        ],
+        "outputs": ["next_state", "conv_fp32", "output_int8"],
+        "metadata": {
+            "source_tensor": tensor_name,
+            "source_layout": "channel_major_three_adjacent_taps",
+            "npu_layout": "tile_history_row_channel",
+            "runtime_weight_reorder": False,
+        },
+    }
+
+
 def _assign_kv_cache_layout(
     layers: Sequence[dict[str, Any]], context_length: int
 ) -> dict[str, Any]:
@@ -1510,6 +1660,7 @@ def _layer_plan(
                     "complex",
                     weights=[conv],
                     state=[state_name],
+                    lowering_status="real_gguf_kernel_builder_available",
                 ),
                 _operation(
                     f"layer_{layer}_shortconv_conv_requantize",
@@ -1994,6 +2145,7 @@ def build_export_plan(
             "whole_model_topology_exported": True,
             "native_linear_schedules_exported": True,
             "shortconv_kernel_lowering_available": True,
+            "real_shortconv_weight_layout_available": True,
             "rmsnorm_lowering_available": True,
             "persistent_generated_session_available": True,
             "external_constant_codegen_connected": False,
@@ -2119,6 +2271,7 @@ __all__ = [
     "build_export_plan",
     "build_native_linear_kernel_document",
     "build_native_q6_embedding_kernel_document",
+    "build_real_shortconv_core_description",
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",

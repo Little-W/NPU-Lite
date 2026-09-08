@@ -40,6 +40,13 @@ ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层
 
 每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并用 12 条 L1 `COPY_1D` 更新 `[4片,3行,256通道]` 状态。真实尺寸 CModel 门禁验证了 93 条编译器生成命令和 1024 个通道，实测 20454 cycle/layer，即 204540 cycle/token；低于 300000-cycle ShortConv 预算。剩余工作是连接完整 LFM `in_proj/out_proj` 并使状态跨 token 常驻 L1。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
 
+真实 GGUF 卷积权重也已接入同一生成链。源文件把每个通道的三个 FP32 tap 连续保存，
+编译器在导出期重排为硬件使用的 `[4 tile,3 history row,256 channel]`，目标端不执行
+权重转置。`blk.0.shortconv.conv.weight` 的 3,072 个真实 FP32 系数生成 12,480-byte
+常量区和相同的 93 条命令；CModel 使用确定性 gate/state 输入逐位核对全部 1,024 个
+卷积输出，仍为 20,454 cycle。输出重量化 scale 保留为编译期参数，待逐层校准结果
+确定后固化；这项门禁只证明真实卷积权重和布局已经接通，不代表完整 token 已可执行。
+
 ### 2.2 整模型静态导出规划与逐 token 串口输出
 
 `compiler/tvm_backend/lfm2_static_frontend.py` 现可直接读取实际 GGUF，校验 16 层、

@@ -11,8 +11,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tvm_backend"))
+sys.path.insert(0, str(ROOT / "traditional"))
 
 import lfm2_static_frontend
+import npu_model_compiler
+import tvm_relax_backend
 
 MODEL = (
     ROOT.parent
@@ -222,6 +225,110 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
 
 @unittest.skipUnless(MODEL.exists(), "local LFM2.5 GGUF is unavailable")
 class LFM2StaticFrontendTests(unittest.TestCase):
+    def test_real_shortconv_weights_run_in_generated_cmodel_kernel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        description = (
+            lfm2_static_frontend.build_real_shortconv_core_description(
+                MODEL, plan, 0
+            )
+        )
+        self.assertEqual(
+            description["metadata"]["source_tensor"],
+            "blk.0.shortconv.conv.weight",
+        )
+        self.assertFalse(description["metadata"]["runtime_weight_reorder"])
+
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+            MODEL, model, "blk.0.shortconv.conv.weight"
+        )
+        weights = struct.unpack("<3072f", raw)
+
+        def f32(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        expected = bytearray()
+        for channel in range(1024):
+            tile = channel // 256
+            column = channel % 256
+            offset = tile + column % 16
+            accumulator = f32(0.0)
+            for tap, value in enumerate((10 + offset, 20 + offset, 30 + offset)):
+                product = f32(float(value) * weights[channel * 3 + tap])
+                accumulator = f32(accumulator + product)
+            expected.extend(struct.pack("<f", accumulator))
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            source_path = case / "shortconv.json"
+            source_path.write_text(json.dumps(description), encoding="utf-8")
+            files, result = tvm_relax_backend.output_artifacts(
+                source_path,
+                npu_model_compiler.TargetConfig(),
+                False,
+            )
+            for name, content in files.items():
+                (case / name).write_bytes(content)
+            self.assertEqual(len(result.tasks), 93)
+
+            expected_path = case / "expected.bin"
+            expected_path.write_bytes(expected)
+            runner = case / "shortconv_runner"
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-fno-fast-math",
+                    "-ffp-contract=off",
+                    "-fexcess-precision=standard",
+                    "-I",
+                    str(cmodel / "include"),
+                    "-I",
+                    str(case),
+                    str(ROOT / "tests" / "lfm2_shortconv_cmodel_runner.c"),
+                    str(case / "shortconv_model.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [str(runner), str(expected_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "LFM2 real ShortConv core: 1024/1024 channels correct",
+                completed.stdout,
+            )
+            self.assertIn("commands=93", completed.stdout)
+            self.assertIn("cycles=20454", completed.stdout)
+
     def test_real_q6_embedding_kernel_matches_cmodel(self) -> None:
         c_compiler = shutil.which("cc")
         make = shutil.which("make")

@@ -735,3 +735,17 @@ V Scatter 和 `SET_KV_WINDOW(0)`。运行时仍只写 4-byte position；K/V 共 
 计划与 CModel 内容比对；Assembler 43 项、Driver、CModel 43 项以及 RTL control
 回归通过后提交。本项是功能与 CPU 卸载进展，不宣称新的 Vivado 面积或 100 MHz
 时序结果。
+
+### 2026-09-09：真实 LFM2 ShortConv 系数接入静态 NPU 内核
+
+LFM2 静态前端新增模型专属 ShortConv core 描述生成器。GGUF 的 F32 卷积张量采用
+每通道三个 tap 相邻的布局；编译器在导出期把它转为
+`[4 tile,3 history row,256 channel]`，目标 CPU 不执行权重转置或搬运。生成内核继续
+复用共享 Matrix/Vector PE、DMA 状态更新和 Complex `FP32_REDUCE_MAC`，没有增加
+模型专用算术硬件；卷积后及输出重量化 scale 均作为编译期参数固化。
+
+真实 `blk.0.shortconv.conv.weight` 的 3,072 个 FP32 系数生成 12,480-byte 常量区和
+93 条 cmd128。CModel 使用确定性 gate/state 输入逐位验证 1,024/1,024 个卷积输出，
+周期仍为 20,454。原人工 `1/2/-1` 系数回归也保持通过。该项关闭真实 ShortConv
+权重布局接入缺口，但 `in_proj/out_proj`、校准 scale 和跨 token 常驻状态尚未拼成
+完整 layer program，因此仍不宣称整 token 可执行，也不计作面积或时序优化。
