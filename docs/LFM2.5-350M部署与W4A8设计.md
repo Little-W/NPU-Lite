@@ -132,7 +132,18 @@ FP16 有效数的尾数与 INT8 整数相乘最多需要 18 个有效二进制�
 
 Assembler、Driver、CModel、Inline Decode、Direct Controller、共享 PE 与随机数值门禁使用同一编码。Direct 命令的紧凑 A/C 标志、A/B/C L1 引用、K、tile stride 和 region size 构成软件调度合同；同一份 RTL 可执行不同模型与不同 K 分段。性能门禁同时要求计算窗口 `pe_steady_x1000=1000` 和空间利用率 `pe_space_x1000=1000`，保证 PE 活跃期间不因 A/B 握手产生气泡。命令前 A 装载和部分和写回仍是 Matrix→Complex 流水及跨 N tile A 驻留需要优化的对象。
 
-输入 embedding 可以保留原生行主序 Q6_K 表并由后续 native Gather-dequant 指令读取；在决定是否同时存放 LM Head Direct 布局前，需要按目标板 DDR 容量评估重复存储。
+输入 embedding 已生成独立的 token-indexed Q6 视图。每个词条占 2,048 byte：
+前 1,024 byte 保存 signed Q6 code，后 1,024 byte 保存 64 个按 16 byte 对齐的
+FP32 effective-scale slot。完整镜像为 134,217,728 byte，SHA-256 为
+`ceb337cf247e76e7a11c14b3ae07c6c3954163fc96aab3fd459419478f6b41f1`，常驻
+input 全局地址区；绑定 LM Head 的 80 MiB Direct 视图仍位于 weight 区。运行期
+软件只写 4-byte token ID，`DMA_GATHER_ND` 直接读取对应 2,048-byte 记录，DMA
+把 code 符号扩展为 INT32，两条 32×16 `FP32_MAC` 复用 Complex 的两路共享乘法器
+应用 64 个 subgroup scale，输出 1,024 个 raw-binary32 embedding。真实 GGUF 第
+一个词条的 CModel 门禁验证 1,024/1,024 个输出一致，整个内核只有 6 条静态命令，
+功能模型计数为 2,527 cycle。
+该方案以 128 MiB 常驻 DDR 空间换取每 token 2 KiB 的顺序读取和零 CPU 向量计算；
+后续若 DDR 容量紧张，可在不改变命令 ABI 的前提下压缩 scale slot。
 
 ## 6. 原生分块执行现状与后续流水
 
@@ -145,7 +156,9 @@ Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和�
 3. Matrix 与 Complex 之间加入两块小型 ping-pong partial buffer；Matrix 处理下一个 block 时 Complex 缩放并累加上一个 block，避免每组都停机写回 L1。
 4. 在不改变原生 Q4_0 舍入次序的前提下评估目标行前递或片上累加缓存，减少 `FP32_REDUCE_MAC` 行间读取旧目标的流量。
 5. N tile 完成后直接连接 Requantize、RMSNorm、激活或 Argmax，避免写回 DDR 后再次装入。
-6. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 增加 native Gather-dequant，LM Head 接入已生成的 W6A8、scale 归约及分块 Argmax 计划。完成前不得把实验性 Q4 权重作为精度基准。
+6. 原生 Q6_K embedding 的 Gather、符号扩展与 scale-MAC 已接通；下一步把其
+   FP32 输出接入首层 RMSNorm/投影，并把 LM Head 的 W6A8、scale 归约与分块
+   Argmax 接成同一程序。完成前不得把实验性 Q4 权重作为精度基准。
 
 ## 7. 精度与性能门禁
 

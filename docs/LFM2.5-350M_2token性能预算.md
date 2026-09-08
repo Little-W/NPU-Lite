@@ -77,6 +77,11 @@ python3 -m unittest compiler.tests.test_lfm2_decode_budget -v
 | LM Head | 5,787,648 | 4,731,138 | 12,337,152 |
 | 合计 | 18,207,872 | 14,895,962 | 38,747,392 |
 
+输入 embedding 的 6 条静态命令已用真实 GGUF 首行完成独立 CModel 数值门禁：
+1,024/1,024 个 FP32 元素一致，计数为 2,527 cycle。该值占 50,000,000-cycle/token
+目标的 0.0051%，但仍需在整 token program 中复测真实 DMA 仲裁；表 3 的线性周期
+不包含这项一次性查表前导。
+
 当前 planner 若用于完整模型，会产生 3,293,184 个 Matrix group、823,296 个 16-lane partial row 和 13,172,736 个 scale MAC 元素。完整 LFM lowerer 尚不存在，因此不能把这些命令称为已经生成的整模型程序。
 
 ## 5. ShortConv 是否已经硬件化
@@ -155,9 +160,9 @@ Complex 局部实测为：16-row `FP32_REDUCE_MAC` 需要 754 cycle 和 512 次 
 
 系统流量下限采用以下公式：
 
-`byte_token = fixed_weight + 840 + 6,144L + 6,144 + 1,335,296`
+`byte_token = fixed_weight + 2,048 + 6,144L + 6,144 + 1,335,296`
 
-其中 840 byte 是共享 Q6_K tensor 的单行 embedding gather，`6,144L` 是 6 层 INT8 KV 读取，6,144 byte 是 KV 追加，1,335,296 byte 是 83,456 条线性计划命令。该公式尚未计入 Attention、ShortConv 静态宏和非线性函数的额外命令，也未计入错误的数据回写，因此属于系统下限。
+其中 2,048 byte 是共享 Q6_K tensor 的编译期重排 embedding 记录，`6,144L` 是 6 层 INT8 KV 读取，6,144 byte 是 KV 追加，1,335,296 byte 是 83,456 条线性计划命令。该公式尚未计入 Attention、ShortConv 静态宏和非线性函数的额外命令，也未计入错误的数据回写，因此属于系统下限。
 
 | context | 存储格式 | byte/token | 800 MB/s 周期 | 640 MB/s 周期 | 达到 2 token/s 的最低带宽 |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -220,7 +225,9 @@ Direct payload bit 6 和内部 Matrix flag bit 12 当前未占用，可用于 `r
 ### 10.5 P4：原生权重和 LFM 必需算子
 
 - Q4_0：DMA/L1 入口读取 packed nibble 与 FP16 scale，保持原生 block 数值规则；
-- Q6_K embedding：`DMA_GATHER_ND` 读取 840-byte 行，新增 Q6 解码并生成 1024 个激活；
+- Q6_K embedding：已生成 128 MiB token-indexed 常驻镜像；`DMA_GATHER_ND`
+  每 token 读取一条 2,048-byte 记录，DMA 符号扩展后由两条 32×16
+  `FP32_MAC` 复用共享浮点乘法流水生成 1,024 个激活，CPU 只写 4-byte token ID；
 - KV：新增 `DMA_SCATTER_ND`，position 对应表由编译器预生成，CPU 不计算大块地址也不搬运 KV；
 - Attention：QK/PV 使用共享 Matrix，GQA 的一个 KV head 广播给两个 query head，禁止复制完整 KV；
 - Softmax：增加分片 valid-length 输入，未来位置不得参与 max、sum 和 normalize；

@@ -152,7 +152,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   .work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf \
   build/lfm2/lfm2.static_export_plan.json \
   --context-length 4096 \
-  --weight-output build/lfm2/lfm2.weights.bin
+  --weight-output build/lfm2/lfm2.weights.bin \
+  --embedding-output build/lfm2/lfm2.embedding.bin
 ```
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
@@ -168,6 +169,16 @@ Matrix 分段的 code 与 scale 同窗交织，完整线性路径只需 16 次�
 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4 内核的 769 条命令已通过 CModel，
 3,072 个 FP32 输出逐位一致。当前 741,510-cycle 结果采用保守 ordered 调度，后续仍需
 通过 DMA/Matrix/Complex 双缓冲流水压缩周期。
+
+`--embedding-output` 为绑定的 `token_embd.weight` 生成 token-indexed Q6
+embedding 视图。每个 2,048-byte 定长记录包含 1,024 个 signed Q6 code 和
+64 个 16-byte FP32 scale slot；完整 65,536 词表镜像为 134,217,728 byte。
+运行期 CPU 只把一个 4-byte token ID 写入 L1，静态 `DMA_GATHER_ND` 读取对应
+记录，DMA 完成 INT8→INT32 符号扩展，两条 32×16 `FP32_MAC` 复用 Complex
+共享乘法流水生成 1,024 个 FP32 embedding。CPU 不解量化、不执行向量乘法，也
+不搬运 embedding 行。Direct 布局继续供绑定的 LM Head 使用；两个视图分别放在
+input 和 weight 地址区。
+
 JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
 逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
 

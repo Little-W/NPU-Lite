@@ -680,3 +680,9 @@ LFM2 静态前端新增单线性内核生成器，把真实 GGUF 导出计划中
 embedding/LM Head 计划也成功汇编为 20,488 条命令并包含 7 次窗口控制。当前周期是
 串行功能基线，下一步需用双缓冲及事件依赖重叠 DMA、Matrix 和 Complex。本项不修改
 RTL，不含 Vivado 面积或 100 MHz 时序结果。
+
+### 2026-09-09：LFM2.5 原生 Q6 embedding 静态 Gather 与即时输出衔接
+
+共享 `token_embd.weight` 的输入 embedding 不再保留为待实现的 Host 解量化。编译器新增 token-indexed Q6 视图：每个 2,048-byte 记录保存 1,024 个 signed Q6 code 和 64 个按 16 byte 对齐的 FP32 effective-scale slot。完整 65,536 词表镜像为 134,217,728 byte，SHA-256 为 `ceb337cf247e76e7a11c14b3ae07c6c3954163fc96aab3fd459419478f6b41f1`，放在独立 input 地址区；既有 80 MiB Direct Q6 视图继续供绑定 LM Head 使用。
+
+每轮软件只向 L1 写一个 4-byte token ID。6 条静态 cmd128 依次执行单记录 `DMA_GATHER_ND`、1,024 项 INT8→INT32 DMA 符号扩展、FP32 one 向量与输出清零，以及两条 32×16 `FP32_MAC`。后两条命令复用 Complex 已有的两路 FP32 乘法/加法流水，不增加模型专用浮点单元；CPU 不搬运 embedding 行、不解量化、不执行向量乘法。真实 GGUF 第一个词条经 CModel 验证 1,024/1,024 个 FP32 输出一致，功能模型计数为 2,527 cycle。完整 embedding 镜像离线生成耗时 11.48 秒。该提交是功能与 CPU 卸载进展，未改变 RTL，不计入面积或 100 MHz 时序结果。下一步把 embedding 输出直接连接首层算子，并将整图合并为单个可重放 NPU program。

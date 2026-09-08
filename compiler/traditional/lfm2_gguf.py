@@ -159,6 +159,27 @@ class Q6DirectW6A8:
 
 
 @dataclass(frozen=True)
+class Q6EmbeddingRows:
+    """Native Q6_K embedding rows prepared for one-index DMA gather.
+
+    Each fixed-size record contains signed INT8 code bytes followed by one
+    16-byte scale slot for every native 16-K subgroup.  The scale is stored as
+    binary32 in the first word of its slot.  The padding matches the existing
+    row-scaled FP32_MAC input contract, so embedding lookup reuses the shared
+    Complex multiply pipelines without a model-specific arithmetic block.
+    """
+
+    k: int
+    n: int
+    row_bytes: int
+    code_bytes: int
+    scale_byte_offset: int
+    scale_slot_bytes: int
+    image: bytes
+    quantization_origin: str = QUANTIZATION_ORIGIN_NATIVE_Q6_K
+
+
+@dataclass(frozen=True)
 class NativeQ4LinearSegment:
     """One long Matrix task and its following batched scale reduction."""
 
@@ -655,6 +676,57 @@ def pack_q6_k_direct_w6a8(raw: bytes, k: int, n: int) -> Q6DirectW6A8:
                 )
                 struct.pack_into("<f", scale_bytes, record + tile_column * 4, scale)
     return Q6DirectW6A8(k, n, bytes(weight_bytes), bytes(scale_bytes))
+
+
+def pack_q6_k_embedding_rows(raw: bytes, k: int, n: int) -> Q6EmbeddingRows:
+    """Rearrange native Q6_K rows for runtime token-indexed lookup.
+
+    The transformation is lossless: codes remain signed six-bit integers in
+    signed-byte containers and every effective ``FP16 delta * INT8 scale`` is
+    represented exactly as binary32.  A record is deliberately fixed-size so
+    one ``DMA_GATHER_ND`` command can select it with the runtime token ID.
+    """
+
+    if k <= 0 or n <= 0 or k % 256:
+        raise GGUFError(
+            "Q6_K embedding rows require positive N and K divisible by 256"
+        )
+    blocks_per_row = k // 256
+    expected = n * blocks_per_row * 210
+    if len(raw) != expected:
+        raise GGUFError(
+            f"Q6_K tensor has {len(raw)} bytes; expected {expected} for [{k},{n}]"
+        )
+
+    scale_groups = k // 16
+    scale_slot_bytes = 16
+    scale_byte_offset = k
+    row_bytes = scale_byte_offset + scale_groups * scale_slot_bytes
+    image = bytearray(n * row_bytes)
+    for row in range(n):
+        row_base = row * row_bytes
+        code_cursor = row_base
+        scale_cursor = row_base + scale_byte_offset
+        for block in range(blocks_per_row):
+            source = (row * blocks_per_row + block) * 210
+            delta, scales, values = decode_q6_k_block_components(
+                raw[source : source + 210]
+            )
+            for value in values:
+                image[code_cursor] = value & 0xFF
+                code_cursor += 1
+            for scale in scales:
+                struct.pack_into("<f", image, scale_cursor, delta * scale)
+                scale_cursor += scale_slot_bytes
+    return Q6EmbeddingRows(
+        k=k,
+        n=n,
+        row_bytes=row_bytes,
+        code_bytes=k,
+        scale_byte_offset=scale_byte_offset,
+        scale_slot_bytes=scale_slot_bytes,
+        image=bytes(image),
+    )
 
 
 def encode_q4_0_block(values: Sequence[float]) -> bytes:

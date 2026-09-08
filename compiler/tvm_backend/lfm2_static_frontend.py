@@ -46,6 +46,11 @@ LINEAR_B_L1 = 0x10000
 LINEAR_PARTIAL_L1 = 0x20000
 LINEAR_SCALE_L1 = 0x30000
 LINEAR_ACC_L1 = 0x40000
+EMBED_INDEX_L1 = 0x00000
+EMBED_RECORD_L1 = 0x00040
+EMBED_CODE_I32_L1 = 0x01000
+EMBED_ONES_L1 = 0x02000
+EMBED_OUTPUT_L1 = 0x03000
 
 
 class LFM2FrontendError(ValueError):
@@ -708,6 +713,61 @@ def write_external_weight_image(
     return artifact
 
 
+def write_native_q6_embedding_image(
+    source: str | Path,
+    model: lfm2_gguf.GGUFModel,
+    plan: dict[str, Any],
+    output: str | Path,
+) -> dict[str, Any]:
+    """Write the token-indexed Q6 embedding view into its DDR input region."""
+
+    embedding = plan.get("embedding_lookup")
+    if not isinstance(embedding, Mapping):
+        raise LFM2FrontendError("export plan has no native Q6 embedding lookup")
+    tensor_name = str(embedding["tensor"])
+    tensor = model.tensor(tensor_name)
+    if tensor.ggml_type != lfm2_gguf.GGML_TYPE_Q6_K:
+        raise LFM2FrontendError("embedding lookup requires a native Q6_K tensor")
+    raw = lfm2_gguf.read_tensor_bytes(source, model, tensor_name)
+    k, n = tensor.dimensions
+    packed = lfm2_gguf.pack_q6_k_embedding_rows(raw, k, n)
+    expected_bytes = int(embedding["image_bytes"])
+    if len(packed.image) != expected_bytes:
+        raise LFM2FrontendError(
+            f"embedding image produced {len(packed.image)} bytes, "
+            f"expected {expected_bytes}"
+        )
+
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(packed.image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    artifact = {
+        "format": "lfm2_native_q6_embedding_rows_v1",
+        "file": destination.name,
+        "bytes": expected_bytes,
+        "sha256": _sha256(destination),
+        "record_bytes": packed.row_bytes,
+        "record_count": packed.n,
+        "gaddr_base_select": "input",
+        "cpu_runtime_copy_required": False,
+        "cpu_runtime_index_bytes_per_token": 4,
+    }
+    plan["embedding_lookup"]["artifact"] = artifact
+    plan["capability_gates"]["native_embedding_image_codegen_connected"] = True
+    plan["integration_gaps"] = [
+        gap
+        for gap in plan["integration_gaps"]
+        if gap != "emit native Q6 embedding input-region artifact"
+    ]
+    return artifact
+
+
 def build_native_linear_kernel_document(
     plan: Mapping[str, Any],
     tensor_name: str,
@@ -937,6 +997,177 @@ def build_native_linear_kernel_document(
         },
     }
 
+
+
+def build_native_q6_embedding_kernel_document(
+    plan: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Lower the tied native-Q6 embedding lookup to executable cmd128 IR.
+
+    Runtime software writes only one UINT32 token ID at ``EMBED_INDEX_L1``.
+    GATHER_ND selects the complete fixed-size record from the compiler-created
+    input-region image. DMA performs signed INT8-to-INT32 expansion and the
+    shared Complex FP32_MAC pipelines apply the native subgroup scales.
+    """
+
+    embedding = plan.get("embedding_lookup")
+    if not isinstance(embedding, Mapping):
+        raise LFM2FrontendError("export plan has no native Q6 embedding lookup")
+    hidden = int(embedding["hidden"])
+    if hidden <= 0 or hidden % 16 or hidden > 4096:
+        raise LFM2FrontendError(
+            "native Q6 embedding hidden size must be divisible by 16 and <= 4096"
+        )
+    row_bytes = int(embedding["record_bytes"])
+    scale_offset = int(embedding["scale_byte_offset"])
+    scale_groups = hidden // 16
+    if row_bytes > 4096 or scale_offset != hidden:
+        raise LFM2FrontendError("native Q6 embedding record does not fit GATHER_ND")
+
+    tensors = {
+        "embedding_index": {
+            "addr": EMBED_INDEX_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "embedding_record": {
+            "addr": EMBED_RECORD_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        "embedding_codes_i32": {
+            "addr": EMBED_CODE_I32_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "embedding_ones": {
+            "addr": EMBED_ONES_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "embedding_output": {
+            "addr": EMBED_OUTPUT_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+    }
+    operations: list[dict[str, Any]] = []
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        index = len(operations)
+        operations.append(
+            {
+                "name": f"token_embd.weight.embedding.{index}",
+                "command_id": index,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    append(
+        "dma",
+        "GATHER_ND",
+        {
+            "common": {
+                "src0": {
+                    "addr": 0,
+                    "space": "ddr",
+                    "base_select": "input",
+                    "dtype": "int8",
+                },
+                "aux0": "embedding_index",
+                "dst": "embedding_record",
+            },
+            "dma": {"block_count": 1, "block_bytes": row_bytes},
+        },
+    )
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": "embedding_record",
+                "dst": "embedding_codes_i32",
+            },
+            "dma": {"shape": [hidden], "count": hidden},
+        },
+    )
+    append(
+        "dma",
+        "FILL",
+        {
+            "common": {"dst": "embedding_ones", "dst_dtype": "int32"},
+            "dma": {"shape": [16], "count": 16, "fill_value": 0x3F800000},
+        },
+    )
+    append(
+        "dma",
+        "FILL",
+        {
+            "common": {"dst": "embedding_output", "dst_dtype": "int32"},
+            "dma": {"shape": [hidden], "count": hidden, "fill_value": 0},
+        },
+    )
+    for group_start in range(0, scale_groups, 32):
+        rows = min(32, scale_groups - group_start)
+        element_start = group_start * 16
+        append(
+            "complex",
+            "FP32_MAC",
+            {
+                "common": {
+                    "src0": {
+                        "addr": EMBED_CODE_I32_L1 + element_start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "src1": "embedding_ones",
+                    "src2": {
+                        "addr": (
+                            EMBED_RECORD_L1
+                            + scale_offset
+                            + group_start * 16
+                        ),
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": EMBED_OUTPUT_L1 + element_start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                },
+                "complex": {
+                    "rows": rows,
+                    "length": 16,
+                    "src0_i32": True,
+                    "src1_broadcast": "feature",
+                },
+            },
+        )
+
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "native_q6_embedding_kernel_cmd128",
+            "tensor": str(embedding["tensor"]),
+            "token_id_l1_addr": EMBED_INDEX_L1,
+            "output_l1_addr": EMBED_OUTPUT_L1,
+            "output_elements": hidden,
+            "record_bytes": row_bytes,
+            "runtime_cpu_bytes_per_token": 4,
+            "runtime_cpu_vector_math": False,
+        },
+    }
 
 def _layer_plan(
     layer: int,
@@ -1367,6 +1598,24 @@ def build_export_plan(
         for state in layer["persistent_state"]
     )
     operation_count = sum(len(layer["operations"]) for layer in layers) + 4
+    embedding_record_bytes = hidden + hidden // 16 * 16
+    embedding_lookup = {
+        "tensor": token_embedding.name,
+        "quantization": "native_q6_k",
+        "hidden": hidden,
+        "vocabulary": vocab,
+        "code_bytes": hidden,
+        "scale_groups": hidden // 16,
+        "scale_slot_bytes": 16,
+        "scale_byte_offset": hidden,
+        "record_bytes": embedding_record_bytes,
+        "image_bytes": vocab * embedding_record_bytes,
+        "gaddr_base_select": "input",
+        "runtime_index_l1_addr": EMBED_INDEX_L1,
+        "runtime_cpu_bytes_per_token": 4,
+        "runtime_cpu_vector_math": False,
+        "artifact": None,
+    }
 
     final_operations = [
         _operation(
@@ -1374,7 +1623,7 @@ def build_export_plan(
             "NativeQ6EmbeddingGather",
             "dma_complex",
             weights=[token_embedding.name],
-            lowering_status="native_layout_plan_available_codegen_pending",
+            lowering_status="executable_cmd128_kernel_available",
         ),
         _operation(
             "final_norm",
@@ -1462,6 +1711,7 @@ def build_export_plan(
         "layers": layers,
         "final_operations": final_operations[1:],
         "linear_plans": linear_plans,
+        "embedding_lookup": embedding_lookup,
         "external_constants": weight_bindings,
         "persistent_state": {
             "shortconv_bytes": shortconv_state_bytes,
@@ -1485,6 +1735,7 @@ def build_export_plan(
                 int(binding["address_windows"]) for binding in weight_bindings
             ),
             "external_weight_image_bytes": weight_image_bytes,
+            "external_embedding_image_bytes": embedding_lookup["image_bytes"],
             "external_weight_layout_span_bytes": sum(
                 int(binding["export_bytes"]) for binding in weight_bindings
             ),
@@ -1507,6 +1758,8 @@ def build_export_plan(
             "rmsnorm_lowering_available": True,
             "persistent_generated_session_available": True,
             "external_constant_codegen_connected": False,
+            "native_embedding_kernel_available": True,
+            "native_embedding_image_codegen_connected": False,
             "instruction_level_address_rebase_available": True,
             "static_weight_window_layout_available": True,
             "whole_model_npu_program_emitted": False,
@@ -1515,6 +1768,7 @@ def build_export_plan(
         },
         "integration_gaps": [
             "stream native packed weights into external DDR artifacts without CPU copies",
+            "emit native Q6 embedding input-region artifact",
             "lower exported linear schedules and operator topology into layer programs",
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
@@ -1530,6 +1784,7 @@ def write_export_plan(
     context_length: int = DEFAULT_CONTEXT_LENGTH,
     tokenizer_output: str | Path | None = None,
     weight_output: str | Path | None = None,
+    embedding_output: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     destination = Path(output)
@@ -1550,6 +1805,8 @@ def write_export_plan(
         write_external_weight_image(
             path, model, plan, weight_output, progress=weight_progress
         )
+    if embedding_output is not None:
+        write_native_q6_embedding_image(path, model, plan, embedding_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -1571,6 +1828,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--tokenizer-output", type=Path)
     parser.add_argument("--weight-output", type=Path)
+    parser.add_argument("--embedding-output", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
     if arguments.weight_output is not None:
@@ -1588,6 +1846,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         context_length=arguments.context_length,
         tokenizer_output=arguments.tokenizer_output,
         weight_output=arguments.weight_output,
+        embedding_output=arguments.embedding_output,
         weight_progress=weight_progress,
     )
     print(
@@ -1614,9 +1873,11 @@ __all__ = [
     "LFM2FrontendError",
     "build_export_plan",
     "build_native_linear_kernel_document",
+    "build_native_q6_embedding_kernel_document",
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",
     "write_external_weight_image",
+    "write_native_q6_embedding_image",
     "write_export_plan",
 ]

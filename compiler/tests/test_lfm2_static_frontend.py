@@ -21,6 +21,31 @@ MODEL = (
 
 
 class LFM2TokenizerOutputTests(unittest.TestCase):
+    def test_native_q6_embedding_rows_preserve_codes_and_scales(self) -> None:
+        q6_raw = bytearray(210)
+        for index in range(16):
+            q6_raw[192 + index] = (index + 1) & 0x7F
+        struct.pack_into("<e", q6_raw, 208, 0.25)
+        packed = lfm2_static_frontend.lfm2_gguf.pack_q6_k_embedding_rows(
+            bytes(q6_raw), 256, 1
+        )
+        delta, scales, values = (
+            lfm2_static_frontend.lfm2_gguf.decode_q6_k_block_components(
+                bytes(q6_raw)
+            )
+        )
+        self.assertEqual(packed.code_bytes, 256)
+        self.assertEqual(packed.scale_byte_offset, 256)
+        self.assertEqual(packed.row_bytes, 512)
+        self.assertEqual(
+            packed.image[:256], bytes(value & 0xFF for value in values)
+        )
+        for index, scale in enumerate(scales):
+            actual = struct.unpack_from(
+                "<f", packed.image, packed.scale_byte_offset + index * 16
+            )[0]
+            self.assertEqual(actual, delta * scale)
+
     def test_external_weight_image_writes_planned_native_layouts(self) -> None:
         q4_raw = struct.pack("<e", 0.5) + bytes([0x88] * 16)
         q6_raw = bytearray(210)
@@ -65,24 +90,39 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
         plan = {
             "external_constants": bindings,
             "linear_plans": linear_plans,
+            "embedding_lookup": {
+                "tensor": "q6",
+                "image_bytes": 512,
+            },
             "totals": {
                 "external_weight_image_bytes": image_bytes,
                 "weight_window_count": window_count,
             },
-            "capability_gates": {"external_constant_codegen_connected": False},
+            "capability_gates": {
+                "external_constant_codegen_connected": False,
+                "native_embedding_image_codegen_connected": False,
+            },
             "integration_gaps": [
-                "stream native packed weights into external DDR artifacts without CPU copies"
+                "stream native packed weights into external DDR artifacts without CPU copies",
+                "emit native Q6 embedding input-region artifact",
             ],
         }
 
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.bin"
             output = Path(directory) / "weights.bin"
+            embedding_output = Path(directory) / "embedding.bin"
             source.write_bytes(source_image)
             artifact = lfm2_static_frontend.write_external_weight_image(
                 source, model, plan, output
             )
+            embedding_artifact = (
+                lfm2_static_frontend.write_native_q6_embedding_image(
+                    source, model, plan, embedding_output
+                )
+            )
             image = output.read_bytes()
+            embedding_image = embedding_output.read_bytes()
 
         expected_q4 = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
             q4_raw, 32, 1
@@ -101,7 +141,18 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
         self.assertEqual(len(image), image_bytes)
         self.assertEqual(artifact["bytes"], image_bytes)
         self.assertFalse(artifact["cpu_runtime_copy_required"])
+        expected_embedding = (
+            lfm2_static_frontend.lfm2_gguf.pack_q6_k_embedding_rows(
+                bytes(q6_raw), 256, 1
+            )
+        )
+        self.assertEqual(embedding_image, expected_embedding.image)
+        self.assertEqual(embedding_artifact["record_bytes"], 512)
+        self.assertEqual(embedding_artifact["cpu_runtime_index_bytes_per_token"], 4)
         self.assertTrue(plan["capability_gates"]["external_constant_codegen_connected"])
+        self.assertTrue(
+            plan["capability_gates"]["native_embedding_image_codegen_connected"]
+        )
         self.assertEqual(plan["integration_gaps"], [])
 
     def test_synthetic_bytelevel_table_and_generated_c_compile(self) -> None:
@@ -171,6 +222,104 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
 
 @unittest.skipUnless(MODEL.exists(), "local LFM2.5 GGUF is unavailable")
 class LFM2StaticFrontendTests(unittest.TestCase):
+    def test_real_q6_embedding_kernel_matches_cmodel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        plan = lfm2_static_frontend.build_export_plan(MODEL)
+        document = (
+            lfm2_static_frontend.build_native_q6_embedding_kernel_document(
+                plan
+            )
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(operations), 6)
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        tensor = model.tensor("token_embd.weight")
+        row_source_bytes = tensor.byte_count // tensor.dimensions[1]
+        with MODEL.open("rb") as stream:
+            stream.seek(model.data_offset + tensor.offset)
+            raw_rows = stream.read(row_source_bytes * 2)
+        packed = lfm2_static_frontend.lfm2_gguf.pack_q6_k_embedding_rows(
+            raw_rows, tensor.dimensions[0], 2
+        )
+        raw = raw_rows[row_source_bytes:]
+
+        def f32(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        expected = bytearray()
+        for block_start in range(0, len(raw), 210):
+            delta, scales, values = (
+                lfm2_static_frontend.lfm2_gguf.decode_q6_k_block_components(
+                    raw[block_start : block_start + 210]
+                )
+            )
+            for group in range(16):
+                scale = f32(delta * scales[group])
+                for value in values[group * 16 : (group + 1) * 16]:
+                    expected.extend(struct.pack("<f", f32(float(value) * scale)))
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "embedding.cmd.bin"
+            embedding_path = case / "embedding.bin"
+            expected_path = case / "embedding.expected.bin"
+            runner = case / "embedding_runner"
+            command_path.write_bytes(command_image)
+            embedding_path.write_bytes(packed.image)
+            expected_path.write_bytes(expected)
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_native_embedding_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(embedding_path),
+                    str(expected_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("1024/1024 outputs correct", completed.stdout)
+
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:
         c_compiler = shutil.which("cc")
         make = shutil.which("make")
@@ -343,6 +492,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(totals["source_parameter_bytes"], 216_923_136)
         self.assertEqual(totals["export_parameter_bytes"], 263_715_840)
         self.assertEqual(totals["external_weight_image_bytes"], 265_502_720)
+        self.assertEqual(totals["external_embedding_image_bytes"], 134_217_728)
         self.assertEqual(totals["external_weight_layout_span_bytes"], 263_795_712)
         self.assertEqual(totals["weight_window_count"], 16)
         self.assertEqual(totals["weight_binding_alignment"], 32_768)
@@ -350,6 +500,12 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             totals["linear_weight_window_switches_including_restore"], 16
         )
         self.assertEqual(totals["weight_scale_cross_window_segments"], 0)
+
+        embedding = plan["embedding_lookup"]
+        self.assertEqual(embedding["record_bytes"], 2_048)
+        self.assertEqual(embedding["image_bytes"], 134_217_728)
+        self.assertEqual(embedding["runtime_cpu_bytes_per_token"], 4)
+        self.assertFalse(embedding["runtime_cpu_vector_math"])
 
         for linear in plan["linear_plans"].values():
             for segment in linear["segments"]:
@@ -377,6 +533,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertTrue(gates["native_linear_schedules_exported"])
         self.assertTrue(gates["instruction_level_address_rebase_available"])
         self.assertTrue(gates["static_weight_window_layout_available"])
+        self.assertTrue(gates["native_embedding_kernel_available"])
         self.assertFalse(gates["whole_model_npu_program_emitted"])
         self.assertFalse(gates["one_token_cmodel_validated"])
 
