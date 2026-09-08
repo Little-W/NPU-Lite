@@ -248,6 +248,21 @@ int npu_drv_complex_requantize_payload_encode(
     npu_drv_dtype_t destination_dtype,
     npu_drv_payload80_t *payload)
 {
+    return npu_drv_complex_requantize_layout_payload_encode(
+        source_ref, destination_ref, params_ref, rows, length,
+        destination_dtype, 0u, payload);
+}
+
+int npu_drv_complex_requantize_layout_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_dtype_t destination_dtype,
+    uint8_t matrix_compact_a,
+    npu_drv_payload80_t *payload)
+{
     uint32_t metadata;
 
     if (payload == (npu_drv_payload80_t *)0 ||
@@ -255,10 +270,14 @@ int npu_drv_complex_requantize_payload_encode(
         length == 0u || length > 256u ||
         (destination_dtype != NPU_DRV_DTYPE_INT8 &&
          destination_dtype != NPU_DRV_DTYPE_INT16) ||
+        matrix_compact_a > 1u ||
+        (matrix_compact_a != 0u &&
+         (rows != 1u || destination_dtype != NPU_DRV_DTYPE_INT8)) ||
         (params_ref & 3u) != 0u) {
         return NPU_DRV_EINVAL;
     }
     metadata = ((uint32_t)params_ref << 3u) |
+               ((uint32_t)matrix_compact_a << 3u) |
                ((uint32_t)destination_dtype << 1u) | 1u;
     memset(payload, 0, sizeof(*payload));
     if (npu_drv_payload_field_set(payload, 64u, 16u, source_ref) !=

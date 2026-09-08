@@ -108,7 +108,12 @@ def _pack_activation(
             "source_dtype": "int16",
             "destination_dtype": f"int{bits}",
             "opcode": "COMPLEX_REQUANTIZE",
-            "layout": "packed_nibbles_low_first" if bits == 4 else "row_major",
+            "layout": (
+                "packed_nibbles_low_first"
+                if bits == 4
+                else "direct_compact_a_m1"
+            ),
+            "matrix_compact_a": bits == 8,
             "odd_int4_high_nibble": "zero",
             "compile_time_parameters": True,
             "cpu_panel_conversion": False,

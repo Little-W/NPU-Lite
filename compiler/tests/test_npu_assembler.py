@@ -897,6 +897,17 @@ class AssemblerTests(unittest.TestCase):
         operations, _commands = npu_assembler.compile_document(document)
         self.assertEqual((operations[0].payload >> 1) & 0x3, 0)
 
+        document["tensors"]["output"]["dtype"] = "int8"
+        document["operations"][0]["fields"]["complex"] = {
+            "rows": 1,
+            "length": 127,
+            "matrix_compact_a": True,
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & 0x7FFFF
+        self.assertEqual((meta >> 3) & 1, 1)
+        self.assertEqual(((meta >> 3) & 0xFFFF) & ~1, 0x280)
+
     def test_requantize_encodes_int16_to_packed_int4(self) -> None:
         document = {
             "schema_version": 1,
@@ -938,6 +949,23 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((high >> 16) & 0x3, 3)
         self.assertEqual((operation.payload >> 1) & 0x3, 0)
         self.assertEqual((operation.payload >> 3) & 0xFFFF, 0x280)
+
+        document["tensors"]["packed"]["dtype"] = "int8"
+        document["operations"][0]["fields"]["complex"] = {
+            "rows": 1,
+            "length": 5,
+            "matrix_compact_a": True,
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        meta = operations[0].payload & 0x7FFFF
+        self.assertEqual((meta >> 3) & 1, 1)
+        self.assertEqual(((meta >> 3) & 0xFFFF) & ~1, 0x280)
+
+        document["operations"][0]["fields"]["complex"]["rows"] = 2
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "requires rows=1"
+        ):
+            npu_assembler.compile_document(document)
 
     def test_argmax_encodes_integer_reduction_slice(self) -> None:
         document = {

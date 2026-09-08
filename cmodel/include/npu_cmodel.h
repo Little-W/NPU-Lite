@@ -569,6 +569,7 @@ typedef struct {
     uint8_t fp32_src0_i32;
     uint8_t fp32_row_scale_enable;
     uint8_t fp32_argmax_input;
+    uint8_t matrix_compact_a;
 } npu_complex_desc_t;
 
 typedef union {

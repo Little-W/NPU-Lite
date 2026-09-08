@@ -275,7 +275,7 @@ package npu_rtl_pkg;
         & npu_dtype_valid(cfg[5:4])
         & npu_dtype_valid(cfg[7:6]);
       // acc_dtype uses its own encoding: zero denotes an INT32 accumulator.
-      return dtype_fields_valid & (cfg[9:8] == 2'd0) & (cfg[31:17] == 15'd0);
+      return dtype_fields_valid & (cfg[9:8] == 2'd0) & (cfg[31:18] == 14'd0);
     end
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */

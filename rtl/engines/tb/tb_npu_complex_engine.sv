@@ -511,6 +511,31 @@ module tb_npu_complex_engine;
              $signed(l1.mem['he81]),
              $signed(l1.mem['he82]));
 
+    for (round_index = 0; round_index < 8;
+         round_index = round_index + 1)
+      l1.mem['hec0 + round_index] = 8'ha5;
+    setup_fp_task(
+      NPU_COMPLEX_FP32_REQUANTIZE, 32'd19,
+      64'he00, 64'd0, 64'd0, 64'hec0, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0003_9042);
+    put32('h50, 32'd16);
+    put32('h54, 32'd0);
+    put32('h58, 32'd0);
+    put32('h5c, 32'd8);
+    put64('ha0, 64'he40);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 3 ||
+        $signed(l1.mem['hec0]) != 3 ||
+        $signed(l1.mem['hec1]) != -1 ||
+        $signed(l1.mem['hec2]) != 4)
+      $fatal(1, "complex compact-A FP32_REQUANTIZE result mismatch");
+    for (round_index = 3; round_index < 8;
+         round_index = round_index + 1)
+      if (l1.mem['hec0 + round_index] != 8'ha5)
+        $fatal(1, "compact-A FP32_REQUANTIZE overwrote padding");
+
     l1.mem['h100] = 8'hfe;
     l1.mem['h101] = 8'h00;
     l1.mem['h102] = 8'h02;
@@ -1002,6 +1027,35 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h5c4]), $signed(l1.mem['h5c5]),
         $signed(l1.mem['h5c6]), $signed(l1.mem['h5c7])
       );
+
+    for (round_index = 0; round_index < 16;
+         round_index = round_index + 1)
+      l1.mem['h620 + round_index] = 8'ha5;
+    setup_fp_task(
+      NPU_COMPLEX_REQUANTIZE, 32'd14,
+      64'h700, 64'd0, 64'd0, 64'h620, 32'd8,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_9042);
+    put32('h50, 32'd32);
+    put32('h5c, 32'd16);
+    put64('ha0, 64'h640);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if ($signed(l1.mem['h620]) != -10 ||
+        $signed(l1.mem['h621]) != -5 ||
+        $signed(l1.mem['h622]) != -3 ||
+        $signed(l1.mem['h623]) != -3 ||
+        $signed(l1.mem['h628]) != -2 ||
+        $signed(l1.mem['h629]) != 0 ||
+        $signed(l1.mem['h62a]) != 7 ||
+        $signed(l1.mem['h62b]) != 10)
+      $fatal(1, "complex compact-A REQUANTIZE result mismatch");
+    for (round_index = 4; round_index < 8;
+         round_index = round_index + 1) begin
+      if (l1.mem['h620 + round_index] != 8'ha5 ||
+          l1.mem['h628 + round_index] != 8'ha5)
+        $fatal(1, "compact-A REQUANTIZE overwrote padding");
+    end
 
     for (int shift_case = 0; shift_case <= 31; shift_case++) begin
       for (int item = 0; item < 8; item++)

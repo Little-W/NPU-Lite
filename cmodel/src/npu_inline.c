@@ -1207,6 +1207,25 @@ static npu_status_t npu_inline_complex_fp32_tensor(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_inline_complex_matrix_compact_a_tensor(
+    npu_tensor_t *tensor,
+    uint32_t reference,
+    uint32_t length,
+    const npu_wire_limits_t *limits)
+{
+    uint64_t address = (uint64_t)reference << 4u;
+    uint32_t row_bytes = ((length + 3u) / 4u) * 8u;
+
+    if (!npu_inline_address_in_range(
+            NPU_SPACE_L1, address, row_bytes, limits)) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    npu_inline_tensor_init(
+        tensor, NPU_SPACE_L1, NPU_DTYPE_INT8, address, row_bytes,
+        row_bytes, 1u, 0u);
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_inline_complex_fp32_sum_destination(
     npu_tensor_t *tensor,
     uint32_t reference,
@@ -1468,10 +1487,11 @@ static npu_status_t npu_inline_decode_complex(
     } else if (cmd->opcode == NPU_COMPLEX_REQUANTIZE) {
         desc->function = NPU_FUNC_REQUANTIZE;
         desc->quantized_requant = 1u;
+        desc->matrix_compact_a = (uint8_t)((meta_bits >> 3u) & 1u);
         desc->scale_mode = NPU_SCALE_NONE;
         destination_dtype = (npu_dtype_t)((meta_bits >> 1u) & 0x03u);
         desc->quant_params_addr =
-            (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
+            (uint64_t)((meta_bits >> 3u) & 0xfffeu) << 4u;
         if ((meta_bits & 0x01u) == 0u ||
             (source_dtype != NPU_DTYPE_INT8 &&
              source_dtype != NPU_DTYPE_INT16 &&
@@ -1480,6 +1500,10 @@ static npu_status_t npu_inline_decode_complex(
              destination_dtype != NPU_DTYPE_INT8 &&
              destination_dtype != NPU_DTYPE_INT16) ||
             aux_ref != 0u ||
+            (meta_bits & 0x10u) != 0u ||
+            (desc->matrix_compact_a != 0u &&
+             (desc->rows != 1u ||
+              destination_dtype != NPU_DTYPE_INT8)) ||
             (desc->quant_params_addr & 63u) != 0u ||
             !npu_inline_address_in_range(
                 NPU_SPACE_L1, desc->quant_params_addr,
@@ -1554,16 +1578,21 @@ static npu_status_t npu_inline_decode_complex(
     } else if (cmd->opcode == NPU_COMPLEX_FP32_REQUANTIZE) {
         desc->function = NPU_FUNC_FP32_REQUANTIZE;
         desc->quantized_fp32_requant = 1u;
+        desc->matrix_compact_a = (uint8_t)((meta_bits >> 3u) & 1u);
         desc->scale_mode = NPU_SCALE_NONE;
         destination_dtype = (npu_dtype_t)((meta_bits >> 1u) & 0x03u);
         desc->quant_params_addr =
-            (uint64_t)((meta_bits >> 3u) & 0xffffu) << 4u;
+            (uint64_t)((meta_bits >> 3u) & 0xfffeu) << 4u;
         if ((meta_bits & 0x01u) == 0u ||
             source_dtype != NPU_DTYPE_INT32 ||
             (destination_dtype != NPU_DTYPE_INT4 &&
              destination_dtype != NPU_DTYPE_INT8 &&
              destination_dtype != NPU_DTYPE_INT16) ||
             aux_ref != 0u ||
+            (meta_bits & 0x10u) != 0u ||
+            (desc->matrix_compact_a != 0u &&
+             (desc->rows != 1u ||
+              destination_dtype != NPU_DTYPE_INT8)) ||
             (desc->quant_params_addr & 63u) != 0u ||
             !npu_inline_address_in_range(
                 NPU_SPACE_L1, desc->quant_params_addr,
@@ -1623,7 +1652,10 @@ static npu_status_t npu_inline_decode_complex(
     if (!npu_inline_dtype_valid(destination_dtype)) {
         return NPU_STATUS_DTYPE_UNSUPPORTED;
     }
-    if (cmd->opcode == NPU_COMPLEX_FP32_ADD ||
+    if (desc->matrix_compact_a != 0u) {
+        status = npu_inline_complex_matrix_compact_a_tensor(
+            &desc->dst, dst_ref, desc->length, limits);
+    } else if (cmd->opcode == NPU_COMPLEX_FP32_ADD ||
         cmd->opcode == NPU_COMPLEX_FP32_MAC) {
         status = npu_inline_complex_fp32_tensor(
             &desc->dst, dst_ref, desc->rows, desc->length, limits);

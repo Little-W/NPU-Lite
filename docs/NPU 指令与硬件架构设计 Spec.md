@@ -4152,7 +4152,7 @@ $$
 
 左移后的 $p$ 必须可由 signed32 表示；编译器不得为可能超过该范围的量化参数生成 MUL_RESCALE。参数记录必须在首个元素读取前完整装入并检查；记录、地址或 L1BUF 读取状态不合法时，任务不得写任何输出元素。
 
-REQUANTIZE 把 INT8、INT16 或 Matrix 产生的 INT32 累加张量转换到目标整数张量。目标可为 INT4、INT8 或 INT16；INT4 采用每字节两个元素的紧凑布局，奇数行尾的高半字节写零。它使用独立的 64-byte 小端数值参数记录；16 个 32-bit word 必须按下表排列：
+REQUANTIZE 把 INT8、INT16 或 Matrix 产生的 INT32 累加张量转换到目标整数张量。目标可为 INT4、INT8 或 INT16；INT4 采用每字节两个元素的紧凑布局，奇数行尾的高半字节写零。`rows=1` 且目标为 INT8 时，命令可设置 `matrix_compact_a`，使第 $i$ 个结果写到 `dst + 8 floor(i/4) + (i mod 4)`，直接形成 M=1 Direct Matrix A Panel；每组后四个 byte 是填充空间，Complex 不写入。FP32_REQUANTIZE 使用相同的目标布局规则。该标志占用 metadata bit 3，量化参数引用仍按 64 byte 对齐解码。它使用独立的 64-byte 小端数值参数记录；16 个 32-bit word 必须按下表排列：
 
 | Word | 字段 | 要求 |
 | ---: | --- | --- |

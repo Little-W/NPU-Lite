@@ -507,6 +507,15 @@ int npu_drv_complex_requantize_payload_encode(
     uint16_t length,
     npu_drv_dtype_t destination_dtype,
     npu_drv_payload80_t *payload);
+int npu_drv_complex_requantize_layout_payload_encode(
+    uint16_t source_ref,
+    uint16_t destination_ref,
+    uint16_t params_ref,
+    uint8_t rows,
+    uint16_t length,
+    npu_drv_dtype_t destination_dtype,
+    uint8_t matrix_compact_a,
+    npu_drv_payload80_t *payload);
 int npu_drv_complex_qactivation_payload_encode(
     uint16_t source_ref,
     uint16_t destination_ref,

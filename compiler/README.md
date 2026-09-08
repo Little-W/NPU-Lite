@@ -368,7 +368,7 @@ INT4 的 M=1 输入在存储尺寸匹配时直接别名为紧凑 A，并启用�
 [18:0]  function metadata
 ```
 
-行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 与 REQUANTIZE 只使用整数定点参数记录，其中 REQUANTIZE 的公共输入格式固定为 INT32，目标格式为 packed INT4、INT8 或 INT16。INT4 在每行内先写偶数元素的低半字节，再写奇数元素的高半字节；奇数长度行的末字节高半字节为 0。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
+行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 与 REQUANTIZE 只使用整数定点参数记录，其中 REQUANTIZE 接受 INT8、INT16 或 INT32，目标格式为 packed INT4、INT8 或 INT16。INT4 在每行内先写偶数元素的低半字节，再写奇数元素的高半字节；奇数长度行的末字节高半字节为 0。`rows=1` 的 INT8 目标可设置 `matrix_compact_a=true`，让每四个有效 byte 占一个 8-byte group，直接供 M=1 Direct Matrix 使用。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
 
 LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之后的下一个 64-byte 对齐地址。例如 gamma 是 16 个 INT16，共 32 byte，gamma 位于 `0x2000` 时，beta 应位于 `0x2040`。
 

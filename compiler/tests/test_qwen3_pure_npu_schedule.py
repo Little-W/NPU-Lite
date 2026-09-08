@@ -62,6 +62,9 @@ class Qwen3PureNpuScheduleTests(unittest.TestCase):
             pack_params = by_id[f"{prefix}.input_pack_w4"]["parameters"]
             self.assertEqual(pack_params["opcode"], "COMPLEX_REQUANTIZE")
             self.assertFalse(pack_params["cpu_panel_conversion"])
+            w8_pack = by_id[f"{prefix}.post_norm_pack_w8"]["parameters"]
+            self.assertEqual(w8_pack["layout"], "direct_compact_a_m1")
+            self.assertTrue(w8_pack["matrix_compact_a"])
         final_packed = by_id["final_norm_pack_w4"]["outputs"][0]
         for op in operations:
             if (op["id"].startswith("lm_head.") and

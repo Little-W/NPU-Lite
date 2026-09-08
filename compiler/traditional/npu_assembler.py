@@ -1683,8 +1683,19 @@ def encode_complex_payload(
         qparams_ref = encode_lref(
             qparams, 4, 16, f"{location}.quant_params"
         )
+        matrix_compact_a = fields.get("matrix_compact_a", False)
+        if not isinstance(matrix_compact_a, bool):
+            raise fail(
+                f"{location}.matrix_compact_a", "must be true or false"
+            )
+        if matrix_compact_a and (rows != 1 or destination_dtype != "int8"):
+            raise fail(
+                f"{location}.matrix_compact_a",
+                "requires rows=1 and an INT8 destination",
+            )
         expected_meta = (
             (qparams_ref << 3)
+            | (int(matrix_compact_a) << 3)
             | (DTYPE_CODES[destination_dtype] << 1)
             | 1
         )
@@ -1827,7 +1838,30 @@ def encode_complex_payload(
                 "integer requantization parameters must be 64-byte aligned",
             )
         qparams_ref = encode_lref(qparams, 4, 16, f"{location}.quant_params")
-        meta = (qparams_ref << 3) | (DTYPE_CODES[destination_dtype] << 1) | 1
+        matrix_compact_a = fields.get("matrix_compact_a", False)
+        if not isinstance(matrix_compact_a, bool):
+            raise fail(
+                f"{location}.matrix_compact_a", "must be true or false"
+            )
+        if matrix_compact_a and (rows != 1 or destination_dtype != "int8"):
+            raise fail(
+                f"{location}.matrix_compact_a",
+                "requires rows=1 and an INT8 destination",
+            )
+        expected_meta = (
+            (qparams_ref << 3)
+            | (int(matrix_compact_a) << 3)
+            | (DTYPE_CODES[destination_dtype] << 1)
+            | 1
+        )
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != expected_meta:
+            raise fail(
+                f"{location}.p1_meta",
+                "REQUANTIZE metadata is derived from quant_params and dst",
+            )
+        meta = expected_meta
     if opcode_name in (
         "ACT", "ROPE", "RECIP", "FP32_ADD", "FP32_MAC"
     ) and slice_role != 0:

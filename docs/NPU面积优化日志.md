@@ -501,3 +501,9 @@ Qwen 纯 NPU 静态调度新增 `PACK_ACTIVATION` 宏。每层 InputNorm 的 INT
 无 backpressure 的 Direct RTL 回归实测：M=1、N=16、K=32 紧凑 C 为 23 总周期、2 计算周期、稳态发射率 100%；M=1、N=13、K=17 且从紧凑 C 续算为 39 总周期、2 计算周期、稳态发射率 100%、空间利用率 81.2%。M=1、N=16、K=511 decode 为 82 总周期、32 个连续计算周期，命令时间利用率 39.0%；作为对照，M=16、N=16、K=511 满阵列为 527 总周期、512 计算周期，即 97.1%。这表明算术稳态无气泡，但 M=1 仍需用 N-tile/K-group 长任务摊薄准备和写回开销。
 
 本提交通过 Driver 全套、CModel 43 项、编译器/汇编器/流水/Qwen 相关 152 项、全核 Verilator lint、Direct Array 正常与 panel-gap 回归、Engine 集成回归和 Control 全套回归。Matrix→Complex 端到端门禁覆盖奇数 N packed INT4 行尾高半字节清零。该修改属于功能、L1 工作集和 CPU 卸载优化；尚未执行新的 Vivado 面积与 100 MHz 时序配对，也尚未产生新的整层、整 SoC 或 token 周期，不计为面积正向优化。
+
+### 2026-09-08：Complex 直接生成 M=1 Direct 紧凑 INT8 A
+
+`COMPLEX_REQUANTIZE` 与 `COMPLEX_FP32_REQUANTIZE` 的指令 metadata bit 3 新增 `matrix_compact_a` 布局标志。该标志只允许 `rows=1` 且目标为 INT8；输出地址按 `8 floor(i/4) + (i mod 4)` 排列，每四个有效 INT8 元素占一个 64-bit group，后四个 byte 保持为填充空间。因而 Complex 可以把 Matrix、RMSNorm、SwiGLU 等结果直接写成 M=1 Direct 所需的 A Panel，CPU 不再先生成连续 INT8 行、再执行一次 panel 转换。量化参数引用原本要求 64-byte 对齐，其最低两位恒为零，因此复用 metadata bit 3 不减少可寻址范围。
+
+Qwen 静态调度的 W8 `PACK_ACTIVATION` 已改用该布局；W4 继续使用每字节两个 INT4 的自然 packed 行。CModel 端到端门禁用带毒填充字节的紧凑 INT8 A 驱动 Direct GEMM，证明 Matrix 只读取每组前四个有效 byte；RTL Complex 数据回归分别覆盖整数和 raw-binary32 重量化并检查填充空间未被覆盖；Inline Decode 回归同时检查布局标志、16/32-byte 行步长和量化参数地址。Driver、CModel、编译器、Complex RTL 与关键 Control RTL 门禁通过。该修改为后续 INT8 激活、INT4 权重的 W4A8 路径提供输入布局基础；尚未执行 Vivado 配对综合，不计入面积或 100 MHz 时序结果。

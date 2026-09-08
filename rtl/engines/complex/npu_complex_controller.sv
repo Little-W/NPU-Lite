@@ -261,6 +261,7 @@ module npu_complex_controller (
   wire [1:0] scale_mode = numeric_cfg[14:13];
   wire zero_point_enable = numeric_cfg[15];
   wire internal_fp32_enable = numeric_cfg[16];
+  wire matrix_compact_a = numeric_cfg[17];
   wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE &&
                    zero_point_enable;
   wire qmul_mode = opcode_q == NPU_COMPLEX_MUL_RESCALE &&
@@ -278,6 +279,8 @@ module npu_complex_controller (
   wire packed_int4_dst =
     dst_dtype == NPU_DTYPE_INT4 &&
     (qrequant_mode || qfp32_requant_mode);
+  wire matrix_compact_a_dst = matrix_compact_a &&
+    (qrequant_mode || qfp32_requant_mode);
   wire qparam_mode = qadd_mode || qmul_mode || qrequant_mode || qact_mode ||
                      qsoftmax_mode || qnorm_mode || qfp32_requant_mode;
   wire unused_result_upper = ^result_q[63:32];
@@ -292,6 +295,10 @@ module npu_complex_controller (
 
   wire [31:0] rows = desc_q[16'h40 * 8 +: 32];
   wire [31:0] length = desc_q[16'h44 * 8 +: 32];
+  wire [9:0] compact_a_group_count =
+    ({1'b0, length[8:0]} + 10'd3) >> 2;
+  wire [19:0] compact_a_row_bytes =
+    {7'd0, compact_a_group_count, 3'b000};
   wire [31:0] valid_length = desc_q[16'h48 * 8 +: 32];
   wire [31:0] function_mode = desc_q[16'h4c * 8 +: 32];
   wire [19:0] src0_row_stride = desc_q[16'h50 * 8 +: 20];
@@ -495,6 +502,9 @@ module npu_complex_controller (
   );
   wire [20:0] normal_dst_addr = packed_int4_dst
     ? dst_row_addr_q + {2'd0, col_q[19:1]}
+    : matrix_compact_a_dst
+      ? dst_row_addr_q + {col_q[19:2], 3'b000} +
+        {19'd0, col_q[1:0]}
     : element_addr(dst_row_addr_q, col_q[19:0], dst_dtype);
   wire [20:0] current_dst_addr =
     phase_q == PH_STAT_OUT ?
@@ -1253,13 +1263,16 @@ module npu_complex_controller (
                     !dtype_valid(src2_dtype)) ||
                    !dtype_valid(dst_dtype) ||
                    numeric_cfg[9:8] != 0 ||
-                   numeric_cfg[31:17] != 0)
+                   numeric_cfg[31:18] != 0)
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (!function_matches(opcode_q, function_mode) ||
                    approx_mode != 0 || overflow_mode > 2 ||
                    all_mask_mode > 1 || stats_mode > 1 ||
                    mask_mode > 3 || scratch_request_elems > 4096 ||
                    src1_broadcast > 3 ||
+                   (matrix_compact_a &&
+                    opcode_q != NPU_COMPLEX_REQUANTIZE &&
+                    opcode_q != NPU_COMPLEX_FP32_REQUANTIZE) ||
                    (zero_point_enable &&
                     opcode_q != NPU_COMPLEX_ADD_RESCALE &&
                     opcode_q != NPU_COMPLEX_MUL_RESCALE &&
@@ -1397,7 +1410,10 @@ module npu_complex_controller (
                      src0_dtype != NPU_DTYPE_INT32) ||
                     (dst_dtype != NPU_DTYPE_INT4 &&
                      dst_dtype != NPU_DTYPE_INT8 &&
-                     dst_dtype != NPU_DTYPE_INT16)))
+                     dst_dtype != NPU_DTYPE_INT16) ||
+                    (matrix_compact_a &&
+                     (rows != 1 || dst_dtype != NPU_DTYPE_INT8 ||
+                      dst_row_stride != compact_a_row_bytes))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (qfp32_requant_mode &&
                    (scale_mode != 0 || !internal_fp32_enable ||
@@ -1416,12 +1432,16 @@ module npu_complex_controller (
                       ({9'd0, length[8:1], 3'b000} +
                        (length[0] ? 20'd8 : 20'd0)) ||
                     dst_row_stride !=
-                      (dst_dtype == NPU_DTYPE_INT4
+                      (matrix_compact_a
+                         ? compact_a_row_bytes
+                         : dst_dtype == NPU_DTYPE_INT4
                          ? ({12'd0, length[8:1]} +
                             (length[0] ? 20'd1 : 20'd0))
                          : dst_dtype == NPU_DTYPE_INT16
                            ? {10'd0, length[8:0], 1'b0}
                            : {11'd0, length[8:0]}) ||
+                    (matrix_compact_a &&
+                     (rows != 1 || dst_dtype != NPU_DTYPE_INT8)) ||
                     src1_base != 0 || src2_base != 0 ||
                     src1_row_stride != 0 || src2_row_stride != 0))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
