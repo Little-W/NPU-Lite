@@ -74,6 +74,8 @@ FIRST_FFN_UP_INT8_L1 = 0x5E400
 FIRST_FFN_PRODUCT_I32_L1 = 0x5F600
 FIRST_FFN_PRODUCT_INT8_L1 = 0x63E00
 FIRST_FFN_RESIDUAL_FP32_L1 = 0x65000
+SHORTCONV_STATE_L1_BASE = 0x80000
+SHORTCONV_STATE_BYTES = 3 * 1024 * 4
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -4229,6 +4231,545 @@ def build_ffn_layer_kernel_document(
     }
 
 
+def build_shortconv_mixer_layer_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    input_residual_fp32_l1_addr: int,
+    input_residual_int8_l1_addr: int,
+    output_residual_fp32_l1_addr: int,
+    output_residual_int8_l1_addr: int,
+    persistent_state_l1_addr: int,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = False,
+    norm_output_l1_addr: int = FIRST_NORM_OUTPUT_L1,
+    norm_gamma_l1_addr: int = FIRST_NORM_GAMMA_L1,
+    norm_params_l1_addr: int = FIRST_NORM_PARAMS_L1,
+    core_l1_base: int = FIRST_SHORTCONV_CORE_L1,
+    core_params_l1_addr: int = FIRST_SHORTCONV_REQUANT_PARAMS_L1,
+    residual_params_l1_addr: int = FIRST_MIXER_REQUANT_PARAMS_L1,
+) -> dict[str, Any]:
+    """Lower one calibrated ShortConv mixer with persistent L1 state."""
+
+    layers = plan.get("layers")
+    rms_parameters = plan.get("rmsnorm_static_parameters")
+    shortconv_parameters = plan.get("shortconv_static_parameters")
+    if not isinstance(layers, Sequence) or isinstance(layers, (str, bytes)):
+        raise LFM2FrontendError("ShortConv lowering requires model layer topology")
+    if (
+        not isinstance(layer_index, int)
+        or isinstance(layer_index, bool)
+        or layer_index < 0
+        or layer_index >= len(layers)
+        or layers[layer_index].get("kind") != "shortconv"
+    ):
+        raise LFM2FrontendError("ShortConv layer index does not name a ShortConv layer")
+    if not isinstance(rms_parameters, Mapping) or not isinstance(
+        shortconv_parameters, Mapping
+    ):
+        raise LFM2FrontendError(
+            "ShortConv lowering requires calibrated static parameters"
+        )
+    norm_name = f"layer_{layer_index}_mixer_norm"
+    norm_entry = rms_parameters["entries"].get(norm_name)
+    shortconv_entry = shortconv_parameters["entries"].get(str(layer_index))
+    if not isinstance(norm_entry, Mapping) or not isinstance(
+        shortconv_entry, Mapping
+    ):
+        raise LFM2FrontendError(
+            f"layer {layer_index} has no static ShortConv parameters"
+        )
+    norm_description = build_real_rmsnorm_description(
+        str(plan["model"]["source"]), plan, norm_name
+    )
+    norm_metadata = norm_description["metadata"]
+    if list(norm_metadata["shape"]) != [1, 1024]:
+        raise LFM2FrontendError(
+            f"layer {layer_index} mixer Norm must have shape [1,1024]"
+        )
+    if float(norm_metadata["output_scale"]) != float(
+        plan["linear_plans"][f"blk.{layer_index}.shortconv.in_proj.weight"][
+            "activation_scale"
+        ]
+    ):
+        raise LFM2FrontendError(
+            f"layer {layer_index} mixer Norm scale does not match in-proj"
+        )
+    for name, address, size, alignment in (
+        ("input_residual_fp32_l1_addr", input_residual_fp32_l1_addr, 4096, 16),
+        ("input_residual_int8_l1_addr", input_residual_int8_l1_addr, 1024, 16),
+        ("output_residual_fp32_l1_addr", output_residual_fp32_l1_addr, 4096, 16),
+        ("output_residual_int8_l1_addr", output_residual_int8_l1_addr, 1024, 16),
+        ("persistent_state_l1_addr", persistent_state_l1_addr, SHORTCONV_STATE_BYTES, 256),
+        ("norm_output_l1_addr", norm_output_l1_addr, 1024, 16),
+        ("norm_gamma_l1_addr", norm_gamma_l1_addr, 1024, 16),
+        ("norm_params_l1_addr", norm_params_l1_addr, 64, 16),
+        ("core_l1_base", core_l1_base, 1, 256),
+        ("core_params_l1_addr", core_params_l1_addr, 64, 16),
+        ("residual_params_l1_addr", residual_params_l1_addr, 64, 16),
+    ):
+        if (
+            not isinstance(address, int)
+            or isinstance(address, bool)
+            or address < 0
+            or address % alignment
+            or address + size > L1_BYTES
+        ):
+            raise LFM2FrontendError(f"{name} is outside aligned L1 storage")
+    if (
+        not isinstance(initial_weight_window, int)
+        or isinstance(initial_weight_window, bool)
+        or initial_weight_window < 0
+        or initial_weight_window >= MAX_WEIGHT_WINDOWS
+    ):
+        raise LFM2FrontendError("initial mixer weight window is outside 0..15")
+
+    prefix = f"layer{layer_index}.shortconv_mixer"
+    tensor_prefix = f"layer_{layer_index}_shortconv_mixer"
+    tensors: dict[str, dict[str, Any]] = {
+        f"{tensor_prefix}_input_residual_fp32": {
+            "addr": input_residual_fp32_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_input_residual_int8": {
+            "addr": input_residual_int8_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_norm_gamma": {
+            "addr": norm_gamma_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_norm_params": {
+            "addr": norm_params_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_norm_output": {
+            "addr": norm_output_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_in_proj_requant_params": {
+            "addr": core_params_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_residual_requant_params": {
+            "addr": residual_params_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"layer_{layer_index}_shortconv_state": {
+            "addr": persistent_state_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+            "region_bytes": SHORTCONV_STATE_BYTES,
+        },
+        f"{tensor_prefix}_output_residual_fp32": {
+            "addr": output_residual_fp32_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_output_residual_int8": {
+            "addr": output_residual_int8_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+    }
+    operations: list[dict[str, Any]] = []
+    current_window = initial_weight_window
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"{prefix}.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    def select_window(window: int) -> None:
+        nonlocal current_window
+        if window == current_window:
+            return
+        append(
+            "control",
+            "SET_WEIGHT_WINDOW",
+            {"control": {"weight_window": window}},
+        )
+        current_window = window
+
+    select_window(int(norm_entry["weight_window"]))
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(norm_entry["gamma_codes_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int8",
+                },
+                "dst": f"{tensor_prefix}_norm_gamma",
+            },
+            "dma": {"shape": [1024], "count": 1024},
+        },
+    )
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(norm_entry["qnorm_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": f"{tensor_prefix}_norm_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    phases = (
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_final",
+        "output_partial",
+        "output_partial",
+        "output_partial",
+        "output_final",
+    )
+    for phase_index, slice_role in enumerate(phases):
+        start = (phase_index % 4) * 256
+        append(
+            "complex",
+            "NORM",
+            {
+                "common": {
+                    "src0": {
+                        "addr": input_residual_int8_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": norm_gamma_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": norm_output_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_norm_params",
+                },
+                "complex": {
+                    "rows": 1,
+                    "length": 256,
+                    "function": "rmsnorm",
+                    "slice_role": slice_role,
+                },
+            },
+        )
+
+    def append_linear(tensor_name: str, activation_addr: int) -> None:
+        nonlocal current_window
+        linear = build_native_linear_kernel_document(
+            plan,
+            tensor_name,
+            initial_weight_window=current_window,
+            restore_weight_window=False,
+            activation_l1_addr=activation_addr,
+            accumulator_l1_addr=LINEAR_ACC_L1,
+        )
+        for name, tensor in linear["tensors"].items():
+            if name in tensors and tensors[name] != tensor:
+                raise AssertionError(
+                    f"layer {layer_index} ShortConv tensor {name!r} changed"
+                )
+            tensors[name] = tensor
+        operations.extend(copy.deepcopy(linear["operations"]))
+        current_window = int(linear["metadata"]["final_weight_window"])
+
+    append_linear(
+        f"blk.{layer_index}.shortconv.in_proj.weight", norm_output_l1_addr
+    )
+    select_window(int(shortconv_entry["weight_window"]))
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(
+                        shortconv_entry["in_proj_requant_window_byte_offset"]
+                    ),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": f"{tensor_prefix}_in_proj_requant_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+
+    core_description = build_real_shortconv_core_description(
+        str(plan["model"]["source"]),
+        plan,
+        layer_index,
+        input_gate_accumulator_scale=float(
+            shortconv_entry["input_gate_accumulator_scale"]
+        ),
+        conv_output_scale=float(shortconv_entry["conv_output_scale"]),
+        gated_accumulator_scale=float(
+            shortconv_entry["output_gate_accumulator_scale"]
+        ),
+        output_scale=float(shortconv_entry["output_scale"]),
+    )
+    core = tvm_relax_backend.compile_relax_function(
+        core_description,
+        npu_model_compiler.TargetConfig(),
+        source_name=f"lfm2_layer{layer_index}_shortconv_core.json",
+    )
+    original_base = int(core.runtime["l1_base"])
+    delta = core_l1_base - original_base
+    relocated_end = int(core.runtime["l1_allocation_end"]) + delta
+    if delta < 0 or relocated_end > L1_BYTES:
+        raise LFM2FrontendError(
+            f"layer {layer_index} ShortConv core exceeds L1 capacity"
+        )
+    if not (
+        persistent_state_l1_addr + SHORTCONV_STATE_BYTES <= core_l1_base
+        or persistent_state_l1_addr >= relocated_end
+    ):
+        raise LFM2FrontendError(
+            f"layer {layer_index} persistent ShortConv state overlaps scratch"
+        )
+    core_tensors = copy.deepcopy(core.low_ir["tensors"])
+    original_state_addr = int(core_tensors["state"]["addr"])
+    for tensor in core_tensors.values():
+        tensor["addr"] = int(tensor["addr"]) + delta
+    scratch_state_addr = original_state_addr + delta
+    core_tensors.pop("state")
+    for name, tensor in core_tensors.items():
+        if name in tensors and tensors[name] != tensor:
+            raise AssertionError(
+                f"layer {layer_index} ShortConv core tensor {name!r} changed"
+            )
+        tensors[name] = tensor
+
+    gate_names = ("b_gate", "c_gate", "x_gate")
+    for gate_index, gate_name in enumerate(gate_names):
+        destination = int(core_tensors[gate_name]["addr"])
+        for tile in range(4):
+            append(
+                "complex",
+                "FP32_REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": LINEAR_ACC_L1
+                            + gate_index * 1024 * 4
+                            + tile * 256 * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": destination + tile * 256,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": f"{tensor_prefix}_in_proj_requant_params",
+                    },
+                    "complex": {"rows": 1, "length": 256},
+                },
+            )
+
+    constant_offsets = {
+        "conv_scales": int(shortconv_entry["conv_window_byte_offset"]),
+        "__qfp32_requant_params_0": int(
+            shortconv_entry["conv_requant_window_byte_offset"]
+        ),
+        "__qrequant_params_1": int(
+            shortconv_entry["output_requant_window_byte_offset"]
+        ),
+    }
+    for source_operation in core.low_ir["operations"]:
+        name = str(source_operation["name"])
+        if name.startswith("__load_input_") or name.startswith("__store_output_"):
+            continue
+        operation = _relocate_l1_value(copy.deepcopy(source_operation), delta)
+        operation["name"] = f"{prefix}.core.{name}"
+        operation.pop("wait_events", None)
+        operation.pop("signal_event", None)
+        operation["flags"] = {"ordered": True}
+        if name.startswith("__load_constant_"):
+            constant_name = str(operation.get("planning", {}).get("constant_name"))
+            if constant_name not in constant_offsets:
+                raise LFM2FrontendError(
+                    f"unmapped layer {layer_index} ShortConv constant "
+                    f"{constant_name!r}"
+                )
+            operation["fields"]["common"]["src0"]["addr"] = (
+                constant_offsets[constant_name]
+            )
+            operation["fields"]["common"]["src0"]["base_select"] = "weight"
+        elif name.startswith("update_state_tile_"):
+            source = operation["fields"]["common"].get("src0")
+            if (
+                isinstance(source, dict)
+                and source.get("space") == "l1"
+                and scratch_state_addr
+                <= int(source["addr"])
+                < scratch_state_addr + SHORTCONV_STATE_BYTES
+            ):
+                source["addr"] = (
+                    persistent_state_l1_addr
+                    + int(source["addr"])
+                    - scratch_state_addr
+                )
+        operations.append(operation)
+
+    next_state_addr = int(core_tensors["next_state"]["addr"])
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": next_state_addr,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+                "dst": {
+                    "addr": persistent_state_l1_addr,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            },
+            "dma": {
+                "shape": [SHORTCONV_STATE_BYTES // 4],
+                "count": SHORTCONV_STATE_BYTES // 4,
+            },
+        },
+    )
+
+    core_output_addr = int(core_tensors["output_int8"]["addr"])
+    append_linear(
+        f"blk.{layer_index}.shortconv.out_proj.weight", core_output_addr
+    )
+    select_window(int(shortconv_entry["weight_window"]))
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(
+                        shortconv_entry[
+                            "mixer_residual_requant_window_byte_offset"
+                        ]
+                    ),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": f"{tensor_prefix}_residual_requant_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_ADD",
+            {
+                "common": {
+                    "src0": {
+                        "addr": input_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "src1": {
+                        "addr": LINEAR_ACC_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": output_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": output_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": output_residual_int8_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_residual_requant_params",
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    if restore_weight_window:
+        select_window(initial_weight_window)
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_shortconv_mixer_layer_kernel_cmd128",
+            "layer": layer_index,
+            "input_residual_fp32_l1_addr": input_residual_fp32_l1_addr,
+            "input_residual_int8_l1_addr": input_residual_int8_l1_addr,
+            "output_residual_fp32_l1_addr": output_residual_fp32_l1_addr,
+            "output_residual_int8_l1_addr": output_residual_int8_l1_addr,
+            "output_residual_int8_scale": float(
+                shortconv_entry["mixer_residual_output_scale"]
+            ),
+            "persistent_state_l1_addr": persistent_state_l1_addr,
+            "persistent_state_bytes": SHORTCONV_STATE_BYTES,
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": current_window,
+            "command_count": len(operations),
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+        },
+    }
+
+
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
     if len(raw) == 0 or len(raw) % 4:
         raise LFM2FrontendError("F32 parameter image must contain complete words")
@@ -5429,6 +5970,7 @@ __all__ = [
     "build_native_q6_embedding_kernel_document",
     "build_real_rmsnorm_description",
     "build_real_shortconv_core_description",
+    "build_shortconv_mixer_layer_kernel_document",
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",

@@ -259,7 +259,8 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             "linear_input_scales": {
                 name: (
                     0.25
-                    if ".shortconv.out_proj.weight" in name
+                    if ".shortconv.in_proj.weight" in name
+                    or ".shortconv.out_proj.weight" in name
                     or ".ffn_gate.weight" in name
                     or ".ffn_up.weight" in name
                     or ".ffn_down.weight" in name
@@ -317,6 +318,41 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             self.assertEqual(
                 ffn_document["metadata"]["intermediate_cpu_copy_bytes"], 0
             )
+        shortconv_layers = [
+            int(layer["index"])
+            for layer in plan["layers"]
+            if layer["kind"] == "shortconv"
+        ]
+        self.assertEqual(len(shortconv_layers), 10)
+        for ordinal, layer_index in enumerate(shortconv_layers):
+            mixer_document = (
+                lfm2_static_frontend.build_shortconv_mixer_layer_kernel_document(
+                    plan,
+                    layer_index,
+                    input_residual_fp32_l1_addr=0x68000,
+                    input_residual_int8_l1_addr=0x6A000,
+                    output_residual_fp32_l1_addr=0x69000,
+                    output_residual_int8_l1_addr=0x6A400,
+                    persistent_state_l1_addr=(
+                        lfm2_static_frontend.SHORTCONV_STATE_L1_BASE
+                        + ordinal * lfm2_static_frontend.SHORTCONV_STATE_BYTES
+                    ),
+                    restore_weight_window=True,
+                )
+            )
+            mixer_operations, _mixer_image = (
+                lfm2_static_frontend.npu_assembler.compile_document(
+                    mixer_document
+                )
+            )
+            self.assertGreaterEqual(len(mixer_operations), 1145)
+            self.assertLessEqual(len(mixer_operations), 1147)
+            self.assertEqual(
+                mixer_document["metadata"]["final_weight_window"], 0
+            )
+            self.assertEqual(
+                mixer_document["metadata"]["intermediate_cpu_copy_bytes"], 0
+            )
         self.assertNotIn(
             "bind complete static W4A8 activation calibration",
             plan["integration_gaps"],
@@ -325,12 +361,12 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             plan["linear_plans"]["blk.0.shortconv.in_proj.weight"][
                 "activation_scale"
             ],
-            0.5,
+            0.25,
         )
         document = lfm2_static_frontend.build_native_linear_kernel_document(
             plan, "blk.0.shortconv.in_proj.weight"
         )
-        self.assertEqual(document["metadata"]["activation_scale"], 0.5)
+        self.assertEqual(document["metadata"]["activation_scale"], 0.25)
         self.assertEqual(
             document["metadata"]["scale_application"],
             "fold_into_native_weight_scale_records_at_export",
@@ -1161,6 +1197,27 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         )
         self.assertEqual(len(ffn_fragment_operations), 3250)
         self.assertEqual(ffn_fragment_document["metadata"]["final_weight_window"], 0)
+        mixer_fragment_document = (
+            lfm2_static_frontend.build_shortconv_mixer_layer_kernel_document(
+                plan,
+                0,
+                input_residual_fp32_l1_addr=0x03000,
+                input_residual_int8_l1_addr=0x05000,
+                output_residual_fp32_l1_addr=0x5B000,
+                output_residual_int8_l1_addr=0x6B000,
+                persistent_state_l1_addr=0x80000,
+                restore_weight_window=True,
+            )
+        )
+        mixer_fragment_operations, mixer_fragment_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(
+                mixer_fragment_document
+            )
+        )
+        self.assertEqual(len(mixer_fragment_operations), 1145)
+        self.assertEqual(
+            mixer_fragment_document["metadata"]["final_weight_window"], 0
+        )
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
         allocation_end = int(shortconv_entry["allocation_end"])
@@ -1840,6 +1897,59 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words "
                 "correct commands=4405 cycles=4346903",
                 complete_layer_completed.stdout,
+            )
+
+            mixer_fragment_command_path = case / "shortconv_mixer_fragment.cmd.bin"
+            mixer_fragment_input_fp32_path = case / "mixer_input_fp32.bin"
+            mixer_fragment_input_int8_path = case / "mixer_input_int8.bin"
+            mixer_fragment_runner = case / "shortconv_mixer_fragment_runner"
+            mixer_fragment_command_path.write_bytes(mixer_fragment_command_image)
+            mixer_fragment_input_fp32_path.write_bytes(embedding_fp32.tobytes())
+            mixer_fragment_input_int8_path.write_bytes(embedding_int8.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_shortconv_mixer_layer_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(mixer_fragment_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            mixer_fragment_completed = subprocess.run(
+                [
+                    str(mixer_fragment_runner),
+                    str(mixer_fragment_command_path),
+                    str(weight_path),
+                    str(mixer_fragment_input_fp32_path),
+                    str(mixer_fragment_input_int8_path),
+                    str(mixer_expected_fp32_path),
+                    str(mixer_expected_int8_path),
+                    str(core_expected_state_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words "
+                "correct commands=1145 cycles=1007739",
+                mixer_fragment_completed.stdout,
             )
 
             ffn_fragment_command_path = case / "ffn_layer_fragment.cmd.bin"

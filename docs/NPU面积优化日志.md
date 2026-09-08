@@ -957,3 +957,19 @@ DMA 1,418、Complex 984、Matrix 704、Vector 144 条，差异只来自 0～3 �
 即 100 MHz 下 33.36321 ms。该项消除了 FFN 只能生成首层的结构性限制；ShortConv 与
 Attention mixer 仍需同样改造成逐层组合器，整 token 门禁尚未关闭。本项未修改 RTL，
 不计作面积或时序优化。
+
+### 2026-09-09：10 个 LFM2 ShortConv mixer 统一生成与状态常驻
+
+新增 `build_shortconv_mixer_layer_kernel_document()`，把 mixer RMSNorm、真实 Q4
+in-proj、B/x gate、三行状态更新、真实三 tap depthwise Conv、C gate、Q4 out-proj
+以及 FP32/INT8 residual 抽象为任意 ShortConv 层片段。10 个 ShortConv 层各占用
+12,288 byte 独立常驻 L1 history，合计 122,880 byte；计算 scratch 由各层复用。
+状态更新命令直接从本层常驻区读取并原址提交下一状态，不需要 CPU 或 DDR 搬运。
+
+10/10 个真实 ShortConv mixer 均成功汇编，每层 1,145～1,147 条 cmd128，固定部分为
+DMA 535、Complex 290、Matrix 256、Vector 64 条，差异来自权重窗口控制。层 0 独立
+片段使用真实 embedding residual、GGUF 权重和静态量化参数通过 CModel：1,024/1,024
+个 FP32 residual、1,024/1,024 个 INT8 residual 和 3,072/3,072 个持久状态字逐字节
+一致；1,145 条命令计数为 1,007,739 cycle，即 100 MHz 下 10.07739 ms。下一步将
+该片段与统一 FFN 片段拼成所有 ShortConv 完整层，再实现 Attention mixer。本项未修改
+RTL，不计作面积或时序优化。

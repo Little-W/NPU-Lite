@@ -247,6 +247,13 @@ residual、1,024 个 INT8 层输出和 3,072 个 ShortConv 状态字，计数为
 汇编，单层为 3,250～3,253 条命令。层 0 独立片段使用真实输入和权重再次通过 CModel，
 1,024 个 FP32 与 INT8 输出逐字节一致，共 3,336,321 cycle；片段 CPU copy 为 0。
 
+ShortConv mixer 同样由 `build_shortconv_mixer_layer_kernel_document()` 按层生成。10 个
+ShortConv 层分别绑定自己的 12,288-byte 常驻 L1 history，计算 scratch 在各层之间复用；
+state update 命令直接读取对应常驻区，token 之间不经过 CPU 或 DDR 回写。生成器同时
+处理 mixer Norm、in-proj、真实三 tap Conv、out-proj 和 residual，并跟踪权重窗口。
+10/10 个真实层均可汇编，每层 1,145～1,147 条命令。层 0 独立片段对真实输入、权重
+和状态的 CModel 门禁全部一致，1,145 条命令计数为 1,007,739 cycle。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的
