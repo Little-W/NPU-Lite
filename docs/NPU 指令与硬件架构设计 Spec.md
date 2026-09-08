@@ -1054,8 +1054,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `40` | `0x8b` | `COMPLEX_FP32_MAC` | CME | 有效 | INT32/raw binary32 `src0`、binary32 `src1`/`dst`、可选逐行 `src2`、rows、length、广播与源模式 | 逐元素执行 `dst=src0×src1+dst` 或 `dst=(src0×src1)×src2[row]+dst`；可直接转换 Matrix signed INT32 累加值，复用共享八级乘法流水和共享五级加法流水。 |
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
+| `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
 
-数值 43～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 44～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展
 
@@ -1065,6 +1066,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 | ---: | ---: | --- | --- | --- |
 | `11` | `0x28` | `DMA_GATHER_ND` | 按 INT32 索引从静态量化 embedding 表或 KV 表读取连续记录 | 已实现 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | 对整数或 raw binary32 输入执行带索引的分片最大值归约 | 已实现 |
+| `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | 批量应用原生 Q4_0 block scale，并把多行部分和累加到一个 FP32 输出行 | 已实现 |
 
 `COMPLEX_FP32_REQUANTIZE` 不执行运行时标定。输入使用 INT32 dtype 容器保存 raw binary32，64-byte 参数记录保存编译期确定的正有限 `output_scale`、输出 zero point、激活最小值和激活最大值。现行实现支持 1～32 行、每行 1～256 个元素以及 INT4/INT8/INT16 输出；逐元素计算 `clamp(round_to_nearest_even(src0/output_scale)+zero_point)`。INT4 输出在每行内按低半字节、再高半字节成对写回，奇数长度行的末字节高半字节固定为 0，可直接作为 M=1 `DIRECT_GEMM` 的紧凑 A。它复用 CME 已有除法近似和 FP32→整数路径，不实例化新的浮点算术单元。
 
@@ -1074,7 +1076,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 
 | 宏描述符 | 硬件展开 |
 | --- | --- |
-| `GROUPED_LINEAR` | 固定 scale 量化和 A 面板生成、两块权重窗口 ping-pong DMA、`DIRECT_GEMM`、`COMPLEX_FP32_MAC`、最终 `COMPLEX_FP32_REQUANTIZE` |
+| `GROUPED_LINEAR` | 固定 scale 量化和 A 面板生成、两块权重窗口 ping-pong DMA、`DIRECT_GEMM`、批量 `COMPLEX_FP32_REDUCE_MAC`、最终 `COMPLEX_FP32_REQUANTIZE` |
 | `PACK_ACTIVATION` | 使用编译期 64-byte 参数记录执行 `COMPLEX_REQUANTIZE`，直接生成后继 Matrix 所需的 INT4/INT8 输入；一个结果被多个线性层使用时只生成一次 |
 | `HEAD_NORM_ROPE` | 分片 `COMPLEX_NORM` 后直接执行 `COMPLEX_ROPE` |
 | `QK_MATMUL` / `PV_MATMUL` | 复用 Matrix PE，按有效上下文和 GQA head 映射循环；KV 保持 Matrix 面板就绪布局 |
@@ -1213,7 +1215,7 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 
 命令头 `dtype` 指定 A 的格式。`b_int4=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重。packed INT4 的低/高半字节分别保存偶/奇元素。C 固定为 INT32。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias、`C_dtype`、`requant_shift` 或激活字段。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有 Direct 计划设置 `compact_a=1`，旧的手写程序仍可用编码 0。普通 `compact_c=1` 时 `M` 必须为 1，C 区域固定为 64B；未使用的 N 尾列写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段必须设置 `accumulate_c=1`，且在前一段写回完成前不得发射。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。
 
-`q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_MAC` 把各行部分和转换为 FP32，乘以同序的 16-lane 原生 block scale 并累加到 FP32 输出。编译器不得先跨 block 合并整数点积再套用单个 scale。
+`q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_REDUCE_MAC` 每条消费最多 32 行部分和与同序的 16-lane 原生 block scale，并累加到一个 FP32 输出行。编译器不得先跨 block 合并整数点积再套用单个 scale。
 
 `BMM`：
 
@@ -1290,6 +1292,7 @@ CME 公共 payload：
 | `COMPLEX_FP32_ADD` | `[18:0]=0`；`aux` 字段作为第二个输入 `src1` |
 | `COMPLEX_FP32_SUM` | `[18:17]=0`，`[16:14] slice_role`，`[13:0]=0`；`aux=0` |
 | `COMPLEX_FP32_MAC` | `[18:3] row_scale_lref16`、`[2] src1_feature_broadcast`、`[1] row_scale_enable`、`[0] src0_i32`；`aux` 字段作为 binary32 weight-scale 输入 `src1` |
+| `COMPLEX_FP32_REDUCE_MAC` | `[18:1]=0`、`[0]=1`，固定把 `src0` 解释为 signed INT32；`aux` 字段作为逐行 binary32 block-scale 输入 `src1` |
 
 ACT 的 `[0]` 选择数值参数来源。编码 0 表示幂指数模式，`function` 为 0、1、2、3 时分别选择 Sigmoid、Tanh、GELU、SiLU；`clip_profile` 为 0、1、2、3 时分别把输入限制到 `[-16,16]`、`[-8,8]`、`[-4,4]`、`[-2,2]`。编码 1 表示数值参数模式，函数编码移至 `[2:1]`；源与目标必须使用相同 INT8 或 INT16 数据格式，`aux` 必须为 0，`qparams` 必须指向一个 64-byte 对齐且完全落在 L1BUF 内的激活数值参数记录。
 
@@ -1326,6 +1329,8 @@ STAT 的 `stat_mode` 为 0、1、2 时分别计算 SUM、MAX、SUMSQ，编码 3 
 `COMPLEX_FP32_SUM` 使用相同的 INT32 容器保存 binary32 位型，输入基址按 16 byte 对齐，输入行步长为 `ceil(length/2) × 8` byte，目标行步长固定为 8 byte且只写低 32 bit。`SINGLE` 可处理 1～32 行；`REDUCE0_PARTIAL/FINAL` 固定单行。扫描阶段先对一个 L1 beat 内的两项求和，再轮转写入八路部分和，以覆盖五级 FP32 加法延迟；扫描结束后复用加法器完成 8→4→2→1 归并。PARTIAL 把结果保存在 CME 内并报告零个输出，FINAL 合并暂存结果后写回。编译器必须让同一分片事务连续占用 CME 的逻辑归约状态，不能在 PARTIAL 与 FINAL 之间插入另一条 CME 事务。
 
 `COMPLEX_FP32_MAC` 的 `src1` 和 `dst` 使用 INT32 容器保存 raw binary32。`src0_i32=0` 时 `src0` 同样保存 raw binary32；`src0_i32=1` 时 `src0` 保存 Matrix 产生的 signed INT32 累加值，CME 在乘法前完成最近偶数的 INT32→FP32 转换。基本形式按 `FP32_ADD(FP32_MUL(src0, src1), dst)` 运算。`row_scale_enable=1` 时，`src2` 指向逐行 activation scale：每行记录为 16 byte，首个 raw binary32 word 有效；运算变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2[row]), dst)`。`src1_feature_broadcast=1` 时，单行 `src1` weight-scale 向量沿所有行广播。实现把同一组两条 FP32 乘法流水先后用于两次乘法，不例化第二组运算器。每级运算独立舍入，因此不等同于 fused FMA。数据基址按 16 byte 对齐，普通行步长为 `ceil(length/2) × 8` byte，目标不得与任一输入区间重叠；奇数长度只写最后一个 beat 的低 32 bit。该指令不保留跨指令状态；超过 256 个元素由编译器沿行和特征轴拆分，广播 `src1` 只推进特征地址，`src2` 只推进逐行记录地址。所有 scale、初值、地址和命令在模型编译阶段确定，CPU 不生成浮点中间值。
+
+`COMPLEX_FP32_REDUCE_MAC` 复用上述 INT32→FP32、两 lane FP32 乘法和两 lane FP32 加法流水。第 `r` 个源行执行 `dst[j] = FP32_ADD(FP32_MUL(fp32(src0[r,j]), src1[r,j]), dst[j])`，所有行使用同一目标行。`src0_i32` 固定为 1，禁止 `src1` 广播、逐行 activation scale、分片状态和量化参数。部分和、scale 与目标的行步长固定为 `max(ceil(length/2) × 8, 64)` byte，以直接匹配 Matrix 的 16-lane、64-byte Q4_0 记录；目标区域只有一行。硬件在开始下一源行前排空当前行的读、算、写请求，保证目标读写依赖精确。单条指令最多处理 32 行，因此 K=4096 的 128 个 Q4_0 block 使用 4 条归约命令，而非 128 条逐块 `FP32_MAC`。跨命令目标地址保持不变，命令与地址均由编译器静态生成。
 
 CME 的流式操作必须把 L1 请求、算术和结果写回解耦，并在下游反压时保持数据与地址标签。单个 64-bit L1 客户端执行双输入逐元素操作时，每个有效双 lane 结果至少需要两拍读和一拍写，因此长期输出上限由 `2 read + 1 write` 的物理流量决定；FP32_MAC 还需读取旧目标，每个双 lane 结果需要 `3 read + 1 write`，长期上限为每四拍两个元素。FP32_SUM 只有一路输入，扫描阶段的目标是每拍接受一个 64-bit 读响应；归并和最终写回发生在扫描之后。实现验收使用必要请求数、请求跨度和计算流水空拍分别度量，不以算术核的局部 II 代替端到端吞吐。
 

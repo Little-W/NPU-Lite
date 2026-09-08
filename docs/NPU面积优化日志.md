@@ -524,3 +524,11 @@ Direct A 缓存从 32 个扩展到 512 个 64-bit root，使 M=1 的单条 W4A8 
 GGUF 导入器的 scale record 改为 N-tile/K-block 顺序，保证同一输出 tile 的 block scale 连续。`plan_native_q4_w4a8_linear()` 按 16 列 N tile 和最长 4096 K 生成 Matrix/scale 链计划；K=4608、N=17 被拆为四个对齐段，A、B、scale 和 partial scratch 偏移均由编译期确定。Assembler、Driver、CModel 和 RTL Inline Decode 使用同一 bit4 合法性合同。
 
 Direct RTL 的 M=1、N=13、K=65 回归得到 65 总周期、9 个计算周期、计算窗口内 `pe_steady_x1000=1000`、空间利用率 81.2%，数值与软件参考逐 block 一致。当前每个 32-K block 仍暂停 PE 并经 L1 写回八个 64-bit beat，因此命令时间利用率只有 13.8%，不能作为最终 95% 利用率实现。下一步需要多行 FP32_MAC 归约和 Matrix→Complex ping-pong partial buffer，使 scale 处理与下一 block 计算重叠。本项建立原生量化数值正确性和长命令基础，尚未执行 Vivado 面积/100 MHz 时序配对，不计为面积正向优化。
+
+### 2026-09-08：原生 Q4_0 多行 FP32 scale 归约
+
+新增软件指令字段 43、Complex 内部 opcode `0x8e`：`COMPLEX_FP32_REDUCE_MAC`。它把最多 32 行 Matrix signed INT32 block partial 转成 FP32，逐元素乘以同序的 LFM2.5 原生 Q4_0 FP32 block scale，并累加到固定的单行 FP32 目标。该指令复用现有 `FP32_MAC` 的两条 INT32→FP32/乘法 lane 和两条加法 lane，没有增加另一组浮点乘法器或加法器。为保持读后写依赖，流控制在每个源行末等待槽位、算术流水、标签 FIFO、写 FIFO 和写响应全部排空，再读取下一行的旧目标。
+
+Matrix partial 与编译器生成的 scale record 均保持 16 lane、64 byte 行布局；短 N tile 的归约行步长因此固定为 `max(ceil(N/2)×8,64)`，N 尾部 scale 为 0。编译器新增 `plan_native_q4_reduction_batches()`：K=4096 的 128 个 Q4_0 block 生成四个 32 行归约命令，取代 128 条逐块 `FP32_MAC`；K=4608 的 4096+512 两段每个 N tile 共生成五条归约命令。地址、行数和 scale 位置全部在模型编译阶段确定，CPU 不读取 partial、不计算 scale，也不执行浮点累加。
+
+验证包括 Matrix W4A8 Q4 block partial→Complex 批量归约的 CModel 数值链、Complex stream 行依赖与 backpressure、Complex Engine 描述符/数值、Inline Decode、Assembler、Driver 以及 LFM2.5 分批规划。CModel 全套 43 项、编译器全套 320 项（41 项依赖跳过）、Complex RTL 数据通路与 Engine 集成、全核 RTL lint、Control 全套、Assembler/LFM2 44 项和 Driver 全套均通过。该项减少命令与 CPU 调度工作，尚未执行新的 Vivado 面积和 100 MHz 时序配对，不计为面积正向优化。下一步仍需 Matrix→Complex ping-pong partial buffer，才能消除 Matrix 每个 32-K block 的 L1 写回停顿。

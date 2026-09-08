@@ -79,9 +79,9 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..42"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..43"):
             npu_assembler.encode_command128(
-                0, 1, 43, 1, 0, 0, "none", "none", "none"
+                0, 1, 44, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -1034,6 +1034,51 @@ class AssemblerTests(unittest.TestCase):
         document["operations"][0]["fields"]["complex"]["rows"] = 2
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "requires rows=1"
+        ):
+            npu_assembler.compile_document(document)
+
+    def test_fp32_reduce_mac_encodes_native_q4_block_reduction(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {
+                "partials": {"addr": 0x2000, "space": "l1", "dtype": "int32"},
+                "scales": {"addr": 0x2400, "space": "l1", "dtype": "int32"},
+                "acc": {"addr": 0x2800, "space": "l1", "dtype": "int32"},
+            },
+            "operations": [
+                {
+                    "name": "native_q4_reduce",
+                    "engine": "complex",
+                    "opcode": "FP32_REDUCE_MAC",
+                    "fields": {
+                        "common": {
+                            "src0": "partials",
+                            "src1": "scales",
+                            "dst": "acc",
+                        },
+                        "complex": {"rows": 32, "length": 16},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        operation = operations[0]
+        _low, high = struct.unpack("<QQ", operation.command)
+        self.assertEqual(operation.engine_opcode, 0x8E)
+        self.assertEqual((high >> 58) & 0x3F, 43)
+        self.assertEqual((operation.payload >> 64) & 0xFFFF, 0x200)
+        self.assertEqual((operation.payload >> 48) & 0xFFFF, 0x240)
+        self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x280)
+        self.assertEqual((operation.payload >> 27) & 0x1F, 31)
+        self.assertEqual((operation.payload >> 19) & 0xFF, 15)
+        self.assertEqual(operation.payload & 0x7FFFF, 1)
+
+        document["operations"][0]["fields"]["complex"]["src1_broadcast"] = (
+            "feature"
+        )
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "one scale row per partial row"
         ):
             npu_assembler.compile_document(document)
 

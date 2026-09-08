@@ -170,7 +170,8 @@ typedef enum {
     NPU_COMPLEX_FP32_SUM = 0x8a,
     NPU_COMPLEX_FP32_MAC = 0x8b,
     NPU_COMPLEX_FP32_REQUANTIZE = 0x8c,
-    NPU_COMPLEX_ARGMAX = 0x8d
+    NPU_COMPLEX_ARGMAX = 0x8d,
+    NPU_COMPLEX_FP32_REDUCE_MAC = 0x8e
 } npu_complex_opcode_t;
 
 typedef enum {

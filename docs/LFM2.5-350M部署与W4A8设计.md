@@ -66,15 +66,16 @@ activation scale 需要时作为第二个编译期参数乘入。不得把一个
 
 ## 5. 原生分块执行现状与后续流水
 
-Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 按 N tile 和不超过 4096 的 K 段生成计划，K=4608、N=17 时生成 4 个 Matrix 段；scale record 按 N-tile/K-block 顺序连续排布。CModel 已通过 Matrix 部分和接 `COMPLEX_FP32_MAC` 的数值链路，使用每个 block 的原生 scale 得到最终 FP32 累加结果。
+Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 按 N tile 和不超过 4096 的 K 段生成计划，K=4608、N=17 时生成 4 个 Matrix 段；scale record 按 N-tile/K-block 顺序连续排布。后继 `COMPLEX_FP32_REDUCE_MAC` 每条连续消费最多 32 行部分和与原生 scale，并归约到同一 FP32 输出行。K=4096 的一个 N tile 从 128 条逐块 scale-MAC 降到 4 条静态命令；K=4608 的 4096+512 两段共使用 5 条归约命令。CModel 已通过 Matrix→批量 scale 归约的端到端数值门禁。
 
 这一实现先建立原生量化正确性基线，还没有达到最终吞吐目标。RTL 的 M=1、N=13、K=65 用例为 65 总周期、9 个计算周期，计算窗口内 `pe_steady_x1000=1000`，但把每个 block 的 64B 部分和写到 L1 时会暂停 PE，命令时间利用率只有 13.8%。长 K 能摊薄任务启动开销，却不能消除逐 block 的 L1 写回开销。因此下一步采用以下流水：
 
 1. Direct Matrix 保持单条长 K 命令和每 32-K 一组的部分和边界。
-2. Complex 增加多行 FP32_MAC 归约语义，一条指令连续消费多个 partial/scale row，减少每 block 一条命令的开销。
+2. 已用 `COMPLEX_FP32_REDUCE_MAC` 实现多行归约并复用现有 FP32 MAC 算术流水，删除逐 block 命令开销；当前行间设置写回排空屏障以保证累加依赖。
 3. Matrix 与 Complex 之间加入两块小型 ping-pong partial buffer；Matrix 处理下一个 block 时 Complex 缩放并累加上一个 block，避免每组都停机写回 L1。
-4. N tile 完成后直接连接 Requantize、RMSNorm、激活或 Argmax，避免写回 DDR 后再次装入。
-5. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 可做行选择与解量化，LM Head 需要流式 Q6_K dot、scale 应用及分块 Argmax。完成前不得把实验性 Q4 权重作为精度基准。
+4. 在不改变原生 Q4_0 舍入次序的前提下评估目标行前递或片上累加缓存，减少 `FP32_REDUCE_MAC` 行间读取旧目标的流量。
+5. N tile 完成后直接连接 Requantize、RMSNorm、激活或 Argmax，避免写回 DDR 后再次装入。
+6. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 可做行选择与解量化，LM Head 需要流式 Q6_K dot、scale 应用及分块 Argmax。完成前不得把实验性 Q4 权重作为精度基准。
 
 ## 6. 精度与性能门禁
 

@@ -24,6 +24,7 @@ module npu_complex_fp32_mac_stream (
   input  logic [5:0]    rows_i,
   input  logic          src0_i32_i,
   input  logic          row_scale_enable_i,
+  input  logic          reduce_rows_i,
 
   output logic          done_valid_o,
   input  logic          done_ready_i,
@@ -118,6 +119,8 @@ module npu_complex_fp32_mac_stream (
   logic error_q;
   logic src0_i32_q;
   logic row_scale_enable_q;
+  logic reduce_rows_q;
+  logic row_wait_q;
 
   logic [2:0] slot_state_q [0:3];
   logic [2:0] slot_issue_q [0:3];
@@ -150,7 +153,7 @@ module npu_complex_fp32_mac_stream (
     end
   end
   wire allocate_slot = state_q == ST_RUN && !error_q &&
-                       !alloc_done_q && free_slot_valid;
+                       !alloc_done_q && !row_wait_q && free_slot_valid;
 
   logic read_valid;
   logic [1:0] read_slot;
@@ -355,6 +358,11 @@ module npu_complex_fp32_mac_stream (
   wire success_complete = alloc_done_q && all_slots_idle &&
       compute_inflight_q == 0 && !out_m_valid && !tag_m_valid &&
       write_responses_q == total_blocks_q;
+  wire [12:0] completed_row_target =
+      (13'(alloc_row_q) + 13'd1) * 13'(blocks_per_row_q);
+  wire reduce_row_complete = reduce_rows_q && row_wait_q &&
+      all_slots_idle && compute_inflight_q == 0 && !out_m_valid &&
+      !tag_m_valid && write_responses_q == completed_row_target;
   wire unused_fifo_lookahead = out_empty_after ^ tag_empty_after;
 
   integer slot_index;
@@ -381,6 +389,8 @@ module npu_complex_fp32_mac_stream (
       error_q <= 1'b0;
       src0_i32_q <= 1'b0;
       row_scale_enable_q <= 1'b0;
+      reduce_rows_q <= 1'b0;
+      row_wait_q <= 1'b0;
       prefer_write_q <= 1'b0;
       compute_inflight_q <= '0;
       for (slot_index = 0; slot_index < 4; slot_index++) begin
@@ -412,6 +422,8 @@ module npu_complex_fp32_mac_stream (
         error_q <= 1'b0;
         src0_i32_q <= src0_i32_i;
         row_scale_enable_q <= row_scale_enable_i;
+        reduce_rows_q <= reduce_rows_i;
+        row_wait_q <= 1'b0;
         prefer_write_q <= 1'b0;
         compute_inflight_q <= 4'd0;
         for (slot_index = 0; slot_index < 4; slot_index++) begin
@@ -442,17 +454,36 @@ module npu_complex_fp32_mac_stream (
               ? 2'd1 : 2'd2;
           if (alloc_block_q + 1'b1 == blocks_per_row_q) begin
             alloc_block_q <= 8'd0;
-            if (alloc_row_q + 1'b1 == rows_q)
-              alloc_done_q <= 1'b1;
-            else begin
-              alloc_row_q <= alloc_row_q + 1'b1;
-              src0_row_base_q <= src0_row_base_q + row_stride_q;
-              src1_row_base_q <= src1_row_base_q + src1_row_stride_q;
-              row_scale_row_base_q <= row_scale_row_base_q + 20'd16;
-              dst_row_base_q <= dst_row_base_q + row_stride_q;
+            if (reduce_rows_q) begin
+              // The next source row reuses the same destination row.  Wait
+              // until every write from this row has returned before reading
+              // that destination again, preserving the FP32 accumulation
+              // dependency without a second accumulator array.
+              row_wait_q <= 1'b1;
+            end else begin
+              if (alloc_row_q + 1'b1 == rows_q)
+                alloc_done_q <= 1'b1;
+              else begin
+                alloc_row_q <= alloc_row_q + 1'b1;
+                src0_row_base_q <= src0_row_base_q + row_stride_q;
+                src1_row_base_q <= src1_row_base_q + src1_row_stride_q;
+                row_scale_row_base_q <= row_scale_row_base_q + 20'd16;
+                dst_row_base_q <= dst_row_base_q + row_stride_q;
+              end
             end
           end else
             alloc_block_q <= alloc_block_q + 1'b1;
+        end
+
+        if (reduce_row_complete) begin
+          row_wait_q <= 1'b0;
+          if (alloc_row_q + 1'b1 == rows_q)
+            alloc_done_q <= 1'b1;
+          else begin
+            alloc_row_q <= alloc_row_q + 1'b1;
+            src0_row_base_q <= src0_row_base_q + row_stride_q;
+            src1_row_base_q <= src1_row_base_q + src1_row_stride_q;
+          end
         end
 
         if (request_fire) begin

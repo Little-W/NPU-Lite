@@ -121,7 +121,7 @@ class Q4DirectW4A8:
 
 @dataclass(frozen=True)
 class NativeQ4LinearSegment:
-    """One long Matrix task and its following scale-MAC chain."""
+    """One long Matrix task and its following batched scale reduction."""
 
     n_start: int
     n_length: int
@@ -132,6 +132,16 @@ class NativeQ4LinearSegment:
     scale_byte_offset: int
     partial_block_count: int
     partial_bytes: int
+
+
+@dataclass(frozen=True)
+class NativeQ4ReductionBatch:
+    """One FP32_REDUCE_MAC command over consecutive Q4_0 block rows."""
+
+    k_block_start: int
+    rows: int
+    partial_byte_offset: int
+    scale_byte_offset: int
 
 
 def plan_native_q4_w4a8_linear(
@@ -180,6 +190,36 @@ def plan_native_q4_w4a8_linear(
                 )
             )
     return tuple(segments)
+
+
+def plan_native_q4_reduction_batches(
+    segment: NativeQ4LinearSegment,
+    *,
+    maximum_rows: int = 32,
+) -> tuple[NativeQ4ReductionBatch, ...]:
+    """Collapse a segment's per-block scale MACs into static row reductions.
+
+    The inline Complex rows field supports at most 32 rows, so a 4096-K
+    Matrix segment (128 native Q4_0 blocks) becomes four commands instead of
+    128 independent FP32_MAC commands.  Partials and scales have identical
+    64-byte row strides and the destination address remains fixed.
+    """
+
+    if maximum_rows <= 0 or maximum_rows > 32:
+        raise GGUFError("FP32_REDUCE_MAC maximum rows must be in 1..32")
+    batches: list[NativeQ4ReductionBatch] = []
+    first_k_block = segment.k_start // 32
+    for row_start in range(0, segment.partial_block_count, maximum_rows):
+        rows = min(maximum_rows, segment.partial_block_count - row_start)
+        batches.append(
+            NativeQ4ReductionBatch(
+                k_block_start=first_k_block + row_start,
+                rows=rows,
+                partial_byte_offset=row_start * 64,
+                scale_byte_offset=segment.scale_byte_offset + row_start * 64,
+            )
+        )
+    return tuple(batches)
 
 
 def _read_exact(stream: BinaryIO, count: int) -> bytes:

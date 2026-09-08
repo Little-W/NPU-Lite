@@ -405,6 +405,54 @@ module tb_npu_complex_engine;
             32'h4090_0000)
       $fatal(1, "complex FP32_MAC result mismatch");
 
+    // Native Q4_0 block partials share one destination row.  The stream
+    // drains each row before starting the next so the accumulator dependency
+    // remains exact while one command replaces one command per Q4 block.
+    l1_put32('hd00, -32'sd2);
+    l1_put32('hd04, 32'd4);
+    l1_put32('hd08, 32'd7);
+    l1_put32('hd40, 32'd6);
+    l1_put32('hd44, -32'sd2);
+    l1_put32('hd48, 32'd1);
+    l1_put32('hd80, 32'd1);
+    l1_put32('hd84, 32'd1);
+    l1_put32('hd88, -32'sd3);
+    l1_put32('hc00, 32'h3f00_0000);
+    l1_put32('hc04, 32'h3f00_0000);
+    l1_put32('hc08, 32'h3f00_0000);
+    l1_put32('hc40, 32'h3f80_0000);
+    l1_put32('hc44, 32'h4000_0000);
+    l1_put32('hc48, 32'h3e80_0000);
+    l1_put32('hc80, 32'h4000_0000);
+    l1_put32('hc84, 32'h3f00_0000);
+    l1_put32('hc88, 32'h3f80_0000);
+    l1_put32('he00, 32'h3f80_0000);
+    l1_put32('he04, 32'h3f80_0000);
+    l1_put32('he08, 32'h3f80_0000);
+    setup_fp_task(
+      NPU_COMPLEX_FP32_REDUCE_MAC, 32'd18,
+      64'hd00, 64'hc00, 64'd0, 64'he00, 32'd3,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0000_108a);
+    put32('h40, 32'd3);
+    put32('h50, 32'd64);
+    put32('h54, 32'd64);
+    put32('h5c, 32'd64);
+    put8('hac, 8'd1);
+    #1;
+    if (!dut.mac_desc_valid)
+      $fatal(1, "valid FP32_REDUCE_MAC descriptor was rejected");
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 9 ||
+        {l1.mem['he03], l1.mem['he02], l1.mem['he01], l1.mem['he00]} !=
+            32'h4100_0000 ||
+        {l1.mem['he07], l1.mem['he06], l1.mem['he05], l1.mem['he04]} !=
+            32'hbf00_0000 ||
+        {l1.mem['he0b], l1.mem['he0a], l1.mem['he09], l1.mem['he08]} !=
+            32'h3fe0_0000)
+      $fatal(1, "complex FP32_REDUCE_MAC result mismatch");
+
     // Per-row activation scale and feature-broadcast weight scales reuse the
     // same two multiplier lanes in two successive pipeline passes.
     l1_put32('hb00, 32'hffff_fffe);

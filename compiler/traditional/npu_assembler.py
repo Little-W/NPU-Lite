@@ -84,6 +84,7 @@ OPCODES = {
         "FP32_MAC": 0x8B,
         "FP32_REQUANTIZE": 0x8C,
         "ARGMAX": 0x8D,
+        "FP32_REDUCE_MAC": 0x8E,
     },
 }
 
@@ -131,6 +132,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_MAC"),
     ("complex", "FP32_REQUANTIZE"),
     ("complex", "ARGMAX"),
+    ("complex", "FP32_REDUCE_MAC"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -1632,6 +1634,45 @@ def encode_complex_payload(
                 "FP32_SUM metadata is derived from slice_role",
             )
         meta = slice_role << 14
+    elif opcode_name == "FP32_REDUCE_MAC":
+        if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
+            raise fail(location, "FP32_REDUCE_MAC does not retain slice state")
+        if source_dtype != "int32" or destination_dtype != "int32":
+            raise fail(
+                location,
+                "FP32_REDUCE_MAC uses INT32 partial sums and raw binary32 scales",
+            )
+        src1 = resolve_tensor(common.get("src1"), tensors, f"{location}.src1")
+        if tensor_dtype(src1, source_dtype, f"{location}.src1") != "int32":
+            raise fail(f"{location}.src1.dtype", "must contain raw binary32 scales")
+        if (
+            common.get("src2") is not None
+            or common.get("aux0") is not None
+            or common.get("quant_params") is not None
+        ):
+            raise fail(
+                location,
+                "FP32_REDUCE_MAC accepts exactly src0, src1, and dst",
+            )
+        if fields.get("src0_i32", True) is not True:
+            raise fail(
+                f"{location}.src0_i32",
+                "FP32_REDUCE_MAC requires numeric INT32 partial sums",
+            )
+        if str(fields.get("src1_broadcast", "none")).lower() != "none":
+            raise fail(
+                f"{location}.src1_broadcast",
+                "FP32_REDUCE_MAC requires one scale row per partial row",
+            )
+        if "p1_meta" in fields and parse_int(
+            fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
+        ) != 1:
+            raise fail(
+                f"{location}.p1_meta",
+                "FP32_REDUCE_MAC metadata is fixed to numeric INT32 source",
+            )
+        aux_ref = encode_lref(src1, 4, 16, f"{location}.src1")
+        meta = 1
     elif opcode_name == "FP32_MAC":
         if slice_role != COMPLEX_SLICE_ROLE_CODES["single"]:
             raise fail(location, "FP32_MAC does not retain slice state")
@@ -1906,7 +1947,8 @@ def encode_complex_payload(
             )
         meta = expected_meta
     if opcode_name in (
-        "ACT", "ROPE", "RECIP", "FP32_ADD", "FP32_MAC"
+        "ACT", "ROPE", "RECIP", "FP32_ADD", "FP32_MAC",
+        "FP32_REDUCE_MAC"
     ) and slice_role != 0:
         raise fail(location, f"{opcode_name} does not retain reduction state")
     payload = 0

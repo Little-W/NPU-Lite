@@ -340,7 +340,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_COMPLEX_FP32_SUM ||
                opcode == NPU_COMPLEX_FP32_MAC ||
                opcode == NPU_COMPLEX_FP32_REQUANTIZE ||
-               opcode == NPU_COMPLEX_ARGMAX;
+               opcode == NPU_COMPLEX_ARGMAX ||
+               opcode == NPU_COMPLEX_FP32_REDUCE_MAC;
     }
     return 0;
 }
