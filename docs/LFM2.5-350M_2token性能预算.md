@@ -191,7 +191,7 @@ Complex 局部实测为：16-row `FP32_REDUCE_MAC` 需要 754 cycle 和 512 次 
 
 新增 `compiler/tvm_backend/lfm2_static_frontend.py`，从 [lfm2_gguf.py](../compiler/traditional/lfm2_gguf.py) 的真实模型描述构造 16 层、M=1、固定形状的 decode 图。先用缩小层数和词表的 fixture 验证，再生成完整模型。
 
-静态 AOT manifest 必须给出 CPU/NPU/copy step 数、NPU program 数、constant staging byte、state byte、每个 C symbol 和软浮点符号。当前 TVM partition 将 1024-wide 定点 RMSNorm 限制在 256，应放宽到下游已经支持的 4096；LFM 每 token 有 33 个 1024 元素 RMSNorm，完成后要求这些节点全部进入 NPU。按 INT8 输入输出计算，可删除 67,584 byte CPU 侧 copy；若两侧都经过 DDR，则删除 135,168 byte DDR 读写。
+静态 AOT manifest 必须给出 CPU/NPU/copy step 数、NPU program 数、constant staging byte、state byte、每个 C symbol 和软浮点符号。TVM partition 已把量化 RMSNorm 的末轴上限从 256 放宽到下游支持的 4096，同时保留普通 LayerNorm 的 256 上限；1024-wide QDQ RMSNorm 可编译为 4 条 `REDUCE0` 和 4 条 `OUTPUT` 分片。LFM 每 token 的 33 个 1024 元素 RMSNorm 因而具备进入 NPU 的分区和命令生成路径。按 INT8 输入输出计算，这可删除 67,584 byte CPU 侧 copy；若两侧原本都经过 DDR，则可删除 135,168 byte DDR 读写。当前机器缺少可导入的完整 TVM 构建，因此真实 Relax 分区测试暂时只完成语法检查；下游 8 分片命令测试已经通过，完整 LFM frontend 接入后仍需由 manifest 证明 33 个节点全部进入 NPU。
 
 ShortConv 内核的独立命令生成与 CModel 门禁已经建立。完整 LFM frontend 必须为 10 层实例化第 5 节的宏和状态区；manifest 需单列 gate MUL、Conv Reduce、状态更新、格式转换命令和周期，并验证不在算子边界回写 DDR，缺少任一项时不得通过性能构建。
 

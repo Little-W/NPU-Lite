@@ -904,6 +904,76 @@ class TvmRelaxPartitionTests(unittest.TestCase):
         self.assertEqual(node["attrs"]["gamma_zero_point"], 3)
         self.assertEqual(node["attrs"]["output_zero_point"], -4)
 
+    def test_lfm_width_qdq_rmsnorm_uses_staged_npu_slices(self) -> None:
+        assert relax is not None
+        assert partition_for_transformer_npu is not None
+        assert extract_partition_descriptions is not None
+        builder = relax.BlockBuilder()
+        source = relax.Var("source", relax.TensorType((1, 1024), "int8"))
+        gamma = relax.const(np.full((1024,), 4, dtype=np.int8))
+        with builder.function("main", [source]):
+            with builder.dataflow():
+                dequantized_source = builder.emit(
+                    relax.op.dequantize(
+                        source,
+                        relax.const(np.float32(0.25)),
+                        relax.const(np.int32(0)),
+                        axis=-1,
+                    )
+                )
+                dequantized_gamma = builder.emit(
+                    relax.op.dequantize(
+                        gamma,
+                        relax.const(np.float32(0.125)),
+                        relax.const(np.int32(0)),
+                        axis=-1,
+                    )
+                )
+                normalized = builder.emit(
+                    relax.op.nn.rms_norm(
+                        dequantized_source,
+                        dequantized_gamma,
+                        axes=-1,
+                        epsilon=1.0e-5,
+                    )
+                )
+                output = builder.emit(
+                    relax.op.quantize(
+                        normalized,
+                        relax.const(np.float32(0.125)),
+                        relax.const(np.int32(0)),
+                        axis=-1,
+                        out_dtype="int8",
+                    )
+                )
+                output = builder.emit_output(output)
+            builder.emit_func_output(output)
+
+        partitioned = partition_for_transformer_npu(builder.get())
+        external = self._external_functions(partitioned)
+        self.assertEqual(len(external), 1)
+        self.assertIn("transformer_npu.qrmsnorm", str(external[0]))
+        descriptions = extract_partition_descriptions(partitioned)
+        self.assertEqual(len(descriptions), 1)
+        result = tvm_relax_backend.compile_relax_function(descriptions[0])
+        norm_slices = [
+            task for task in result.tasks if task.opcode == "NORM"
+        ]
+        self.assertEqual(len(norm_slices), 8)
+        self.assertEqual(
+            [task.descriptor["complex"]["slice_role"] for task in norm_slices],
+            [
+                "reduce0_partial",
+                "reduce0_partial",
+                "reduce0_partial",
+                "reduce0_final",
+                "output_partial",
+                "output_partial",
+                "output_partial",
+                "output_final",
+            ],
+        )
+
     def test_qdq_layernorm_is_selected_as_one_partition(self) -> None:
         assert relax is not None
         assert partition_for_transformer_npu is not None

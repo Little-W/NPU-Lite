@@ -562,3 +562,9 @@ ShortConv 审计修正了旧统计口径：`in_proj/out_proj` 已计入 Matrix�
 传统模型编译器和 TVM Relax 后端新增 `ShortConvStateUpdate`、`FP32ReduceMac`、`FP32Requantize` 三个语义算子。状态布局由编译器按 `[4片,3行,256通道]` 安排；每片使用三条 L1 `COPY_1D` 完成行移位，避免增加专用 Scatter 硬件和运行时状态地址计算。`FP32ReduceMac` 把每片三行 INT32 部分值与 raw-binary32 Conv scale 输入现有 Complex 浮点流水；`FP32Requantize` 使用与硬件 ABI 一致的 64-byte 参数记录输出 INT4/INT8/INT16。
 
 真实 1024 通道测试由 TVM 图自动生成两次 gate MUL、12 条状态 COPY、4 条 `FP32_REDUCE_MAC`、FP32→INT8 和最终整数重量化，共 93 条 NPU 命令。CModel 验证 1024/1024 通道及三行状态完全正确，完整独立内核为 20454 cycle/layer；10 个 ShortConv 层串行上界 204540 cycle/token，低于 300000-cycle 预算并保留 95460 cycle 余量。独立 package 结果包含保守的输入、常量和输出 DMA；整模型下一步需将 `in_proj→ShortConv→out_proj` 直接连接并使三行状态跨 token 常驻 L1。
+
+### 2026-09-08：TVM 放宽 LFM 宽度量化 RMSNorm 分区
+
+TVM Transformer NPU BYOC 的量化 RMSNorm 准入上限由 256 放宽到 4096，普通 LayerNorm 继续限制为 256，避免把下游尚不支持的宽 LayerNorm 错误分区。新增的 LFM 形状门禁构造 `[1,1024]` INT8 QDQ RMSNorm，并要求下游静态编译结果严格为 4 条 `REDUCE0` 与 4 条 `OUTPUT`：前三片分别暂存部分状态，第四片完成归约；输出阶段同样由前三片暂存、第四片结束事务。这样 LFM 每 token 的 33 个 1024 元素 RMSNorm 已具备从 TVM 图进入现有 Complex 分片 ABI 的完整编译路径，不需要 CPU 计算平方和、倒平方根或归一化。
+
+按 INT8 输入输出统计，全部 33 个节点硬件化后可删除 67584 byte/token 的 CPU 边界复制；若原 fallback 两侧均落 DDR，则删除 135168 byte/token 的 DDR 读写。当前环境缺少可导入的完整 `libtvm`，Relax 分区用例记录为依赖跳过；修改已通过 Python 语法检查，下游宽 RMSNorm 8 分片命令测试通过。完整 LFM frontend 生成后仍需检查 manifest 中恰好包含全部 33 个 NPU RMSNorm，并以整 token 计数器替代该静态流量估算。本项不改变 RTL，不计入面积或时序结果。

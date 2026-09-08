@@ -116,3 +116,5 @@ Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和�
 - 单独比较保留 Q6_K 与实验性 Q6_K→Q4_0 的 LM Head 结果。
 
 性能验收使用 100 MHz SoC 周期数，不用主机仿真 wall time 代替。报告需给出 embedding、每层 Norm、QKV/卷积、Attention、O 投影、FFN、LM Head、Argmax、DMA 与 CPU glue 的周期和占比，并至少通过 RTL SoC 仿真输出一个 token。目标为持续解码不低于 2 token/s，即每个 token 不超过 50000000 个 100 MHz 周期。
+
+TVM 的量化 RMSNorm 分区现支持末轴宽度 4096，LFM 的 1024-wide RMSNorm 会生成 4 条归约分片和 4 条输出分片；普通 LayerNorm 仍保持 256 元素上限。完整 LFM frontend 接入后，每 token 的 33 个 RMSNorm 都必须出现在 NPU manifest 中，CPU 端不得保留平方和、开方或逐元素归一化循环。
