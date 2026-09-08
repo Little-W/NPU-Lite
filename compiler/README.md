@@ -166,7 +166,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin \
   --first-shortconv-output build/lfm2/lfm2.first_shortconv.cmd.bin \
   --first-mixer-output build/lfm2/lfm2.first_mixer.cmd.bin \
-  --first-ffn-norm-output build/lfm2/lfm2.first_ffn_norm.cmd.bin
+  --first-ffn-norm-output build/lfm2/lfm2.first_ffn_norm.cmd.bin \
+  --first-complete-layer-output build/lfm2/lfm2.first_complete_layer.cmd.bin
 ```
 
 `lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
@@ -228,6 +229,16 @@ INT8 gamma 和静态 QNorm 参数，并追加 4 个归约分片与 4 个输出�
 residual 直接作为输入，1,024 元素 FFN Norm 输出留在 L1，后续 gate/up 投影可共享；
 新增 10 条命令后整链为 1,165 条、18,640 byte。CModel 验证 Norm 输出、FP32 mixer
 residual 和 ShortConv 状态全部一致，计数为 1,012,798 cycle，即 10.12798 ms。
+
+`--first-complete-layer-output` 继续接入真实 `ffn_gate`、`ffn_up`、SiLU、逐元素乘法、
+`ffn_down` 和最终 FP32 residual。gate/up 共用同一份 L1 Norm 输出，三次 Q4_0 线性
+投影、两次 FP32→INT8、量化 SiLU、INT32→INT8 乘积重量化和残差重量化均使用编译期
+固定参数；目标 CPU 仍只写 4-byte token ID，全部中间激活和状态的 CPU copy 为
+0 byte。完整首层共 4,405 条 cmd128、70,480 byte，DMA/Complex/Matrix/Vector 分别为
+1,957/1,280/960/208 条。真实 GGUF 权重的 CModel 门禁逐字节验证 1,024 个 FP32 层
+residual、1,024 个 INT8 层输出和 3,072 个 ShortConv 状态字，计数为 4,346,903 cycle，
+即 100 MHz 下 43.46903 ms。16 层 FFN 静态参数共 5,120 byte，写入既有对齐空隙，
+权重镜像大小仍为 265,502,720 byte。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce

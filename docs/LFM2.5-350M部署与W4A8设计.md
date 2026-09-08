@@ -141,6 +141,24 @@ CModel 验证 1,024/1,024 个 Norm INT8 输出、1,024/1,024 个 mixer FP32 resi
 3,072/3,072 个状态字一致，共 1,012,798 cycle，即 100 MHz 下 10.12798 ms。命令
 SHA-256 为 `d5d22ee1f649c40529801126a412b219cc5189834913e7c02f2693c3a8411946`。
 
+首层 SwiGLU FFN 也已经接通。`ffn_gate[1024,4608]` 与 `ffn_up[1024,4608]` 共享
+FFN Norm 的 L1 输出，随后执行量化 SiLU、4,608 元素 INT8×INT8→INT32、静态重量化、
+`ffn_down[4608,1024]` 和 FP32 残差相加。最终 residual 同时保留 FP32 结果和供下一层
+使用的校准 INT8 结果。16 层所需 gate/up/SiLU/product/residual 五类静态记录共
+5,120 byte，全部放入既有对齐空隙；裸机不动态计算 scale 或 zero point。
+
+从 token ID 到首层最终 residual 的连续程序为 4,405 条 cmd128、70,480 byte，
+DMA/Complex/Matrix/Vector 分别为 1,957/1,280/960/208 条。真实 GGUF、真实校准配置
+的 CModel 门禁验证 1,024/1,024 个 FP32 residual、1,024/1,024 个 INT8 residual 和
+3,072/3,072 个 ShortConv 状态字逐字节一致，计数为 4,346,903 cycle，即 100 MHz 下
+43.46903 ms。正式命令 SHA-256 为
+`3acbbd0b7fbb69882fe9619178e8f45512216c4b60babe8073961eae7d657730`；包含 FFN 静态
+记录的 265,502,720-byte 权重镜像 SHA-256 为
+`a70cbcdd1c257f088493d6f521732e050649040ffb082e96a641ba6a09cca25a`。这证明第一个
+Transformer 层已经完整静态化，但 15 个后续层、LM Head 和 Argmax 尚未拼成整 token
+程序，因此 `whole_model_npu_program_emitted` 与 `one_token_cmodel_validated` 仍为
+false。
+
 线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
 基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
 重叠；因此 embedding、Norm、ShortConv 三路输出、Attention Q/K/V 和 FFN 分支可以

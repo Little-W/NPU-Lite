@@ -917,3 +917,27 @@ residual 和 3,072/3,072 个 ShortConv 状态字一致，计数为 1,012,798 cyc
 使用 SHA-256 `8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`。
 当前仍未连接 FFN gate/up/SiLU/down，整 token 门禁保持 false。本项未修改 RTL，不计作
 面积或时序优化。
+
+### 2026-09-09：首个完整 LFM2 Transformer 层静态导出并通过 CModel
+
+LFM2 静态前端新增 `--first-complete-layer-output`，在首层 FFN Norm 后继续连接真实
+`blk.0.ffn_gate.weight[1024,4608]`、`blk.0.ffn_up.weight[1024,4608]`、量化 SiLU、
+逐元素 INT8 乘法、`blk.0.ffn_down.weight[4608,1024]` 和最终 FP32 residual。gate/up
+共享同一份 L1 Norm 输出，最终同时保留 FP32 residual 和供下一层消费的校准 INT8
+结果；运行期 CPU 仍只写 4-byte token ID，中间 activation/state 的 CPU copy 为
+0 byte，CPU 不执行模型向量或浮点运算。
+
+编译器为每层生成 gate、up、SiLU、product 和 residual 五条 64-byte 静态量化记录，
+16 层合计 5,120 byte，全部放入既有 32 KiB 对齐空隙。包含新参数的权重镜像仍为
+265,502,720 byte，SHA-256 为
+`a70cbcdd1c257f088493d6f521732e050649040ffb082e96a641ba6a09cca25a`。首个完整层程序
+为 4,405 条 cmd128、70,480 byte，DMA/Complex/Matrix/Vector 分别为
+1,957/1,280/960/208 条，命令 SHA-256 为
+`3acbbd0b7fbb69882fe9619178e8f45512216c4b60babe8073961eae7d657730`。
+
+真实 GGUF 权重和真实校准的 CModel 门禁逐字节验证 1,024/1,024 个最终 FP32
+residual、1,024/1,024 个最终 INT8 residual 和 3,072/3,072 个 ShortConv 状态字；
+计数为 4,346,903 cycle，即 100 MHz 下 43.46903 ms。该结果证明完整首层的数据流、
+静态参数、三次 FFN Q4 投影和状态更新已闭环。全模型其余 15 层、LM Head 与 Argmax
+尚未连接，因此 `whole_model_npu_program_emitted`、`one_token_cmodel_validated` 和
+`one_token_soc_validated` 继续保持 false。本项未修改 RTL，不计作面积或时序优化。

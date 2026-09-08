@@ -67,6 +67,13 @@ FIRST_SHORTCONV_REQUANT_PARAMS_L1 = 0x4F000
 FIRST_MIXER_REQUANT_PARAMS_L1 = 0x4F040
 FIRST_SHORTCONV_CORE_L1 = 0x50000
 FIRST_MIXER_RESIDUAL_FP32_L1 = 0x5B000
+FIRST_FFN_PARAMS_L1 = 0x4E000
+FIRST_FFN_GATE_INT8_L1 = 0x5C000
+FIRST_FFN_SILU_INT8_L1 = 0x5D200
+FIRST_FFN_UP_INT8_L1 = 0x5E400
+FIRST_FFN_PRODUCT_I32_L1 = 0x5F600
+FIRST_FFN_PRODUCT_INT8_L1 = 0x63E00
+FIRST_FFN_RESIDUAL_FP32_L1 = 0x65000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -366,6 +373,129 @@ def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any
     return result
 
 
+def _allocate_ffn_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
+    bindings = sorted(
+        plan["external_constants"], key=lambda item: int(item["export_byte_offset"])
+    )
+    binding_by_name = {str(item["name"]): item for item in bindings}
+    next_offset = {
+        str(binding["name"]): (
+            int(bindings[index + 1]["export_byte_offset"])
+            if index + 1 < len(bindings)
+            else int(plan["totals"]["external_weight_image_bytes"])
+        )
+        for index, binding in enumerate(bindings)
+    }
+    activation_scales = plan["calibration"]["activation_scales"]
+    linear_scales = plan["calibration"]["linear_input_scales"]
+    norm_entries = plan["rmsnorm_static_parameters"]["entries"]
+    entries: dict[str, dict[str, Any]] = {}
+    for layer_index in range(int(plan["model"]["layers"])):
+        prefix = f"layer_{layer_index}_ffn"
+        gamma_name = f"blk.{layer_index}.ffn_norm.weight"
+        gate_name = f"blk.{layer_index}.ffn_gate.weight"
+        up_name = f"blk.{layer_index}.ffn_up.weight"
+        down_name = f"blk.{layer_index}.ffn_down.weight"
+        norm_entry = norm_entries[f"layer_{layer_index}_ffn_norm"]
+        norm_scale = _binary32_scale(
+            activation_scales[f"{prefix}_norm"],
+            f"activation_scales.{prefix}_norm",
+        )
+        for linear_name in (gate_name, up_name):
+            if norm_scale != _binary32_scale(
+                linear_scales[linear_name],
+                f"linear_input_scales.{linear_name}",
+            ):
+                raise LFM2FrontendError(
+                    f"layer {layer_index} FFN Norm scale does not match {linear_name}"
+                )
+        gate_scale = _binary32_scale(
+            activation_scales[f"{prefix}_gate"],
+            f"activation_scales.{prefix}_gate",
+        )
+        up_scale = _binary32_scale(
+            activation_scales[f"{prefix}_up"],
+            f"activation_scales.{prefix}_up",
+        )
+        silu_scale = _binary32_scale(
+            activation_scales[f"{prefix}_silu"],
+            f"activation_scales.{prefix}_silu",
+        )
+        multiply_scale = _binary32_scale(
+            activation_scales[f"{prefix}_multiply"],
+            f"activation_scales.{prefix}_multiply",
+        )
+        if multiply_scale != _binary32_scale(
+            linear_scales[down_name], f"linear_input_scales.{down_name}"
+        ):
+            raise LFM2FrontendError(
+                f"layer {layer_index} FFN product scale does not match down-proj"
+            )
+        residual_scale = _binary32_scale(
+            activation_scales[f"{prefix}_residual"],
+            f"activation_scales.{prefix}_residual",
+        )
+        product_accumulator_scale = _binary32_product(
+            silu_scale, up_scale, f"layer {layer_index} FFN product scale"
+        )
+        parameter_offset = _align_up(int(norm_entry["allocation_end"]), 64)
+        gate_requant_offset = parameter_offset
+        up_requant_offset = gate_requant_offset + 64
+        silu_offset = up_requant_offset + 64
+        multiply_requant_offset = silu_offset + 64
+        residual_requant_offset = multiply_requant_offset + 64
+        end = residual_requant_offset + 64
+        if end > next_offset[gamma_name]:
+            raise LFM2FrontendError(
+                f"FFN parameters for layer {layer_index} do not fit alignment gap"
+            )
+        first_window = int(binding_by_name[gamma_name]["export_byte_offset"]) // (
+            ADDRESS_WINDOW_BYTES
+        )
+        if (end - 1) // ADDRESS_WINDOW_BYTES != first_window:
+            raise LFM2FrontendError("FFN parameters cross a weight window")
+        entries[str(layer_index)] = {
+            "layer": layer_index,
+            "gate_requant_global_byte_offset": gate_requant_offset,
+            "up_requant_global_byte_offset": up_requant_offset,
+            "silu_global_byte_offset": silu_offset,
+            "multiply_requant_global_byte_offset": multiply_requant_offset,
+            "residual_requant_global_byte_offset": residual_requant_offset,
+            "gate_requant_window_byte_offset": gate_requant_offset
+            % ADDRESS_WINDOW_BYTES,
+            "up_requant_window_byte_offset": up_requant_offset
+            % ADDRESS_WINDOW_BYTES,
+            "silu_window_byte_offset": silu_offset % ADDRESS_WINDOW_BYTES,
+            "multiply_requant_window_byte_offset": multiply_requant_offset
+            % ADDRESS_WINDOW_BYTES,
+            "residual_requant_window_byte_offset": residual_requant_offset
+            % ADDRESS_WINDOW_BYTES,
+            "parameter_bytes": 320,
+            "allocation_end": end,
+            "weight_window": first_window,
+            "norm_output_scale": norm_scale,
+            "gate_output_scale": gate_scale,
+            "up_output_scale": up_scale,
+            "silu_output_scale": silu_scale,
+            "product_accumulator_scale": product_accumulator_scale,
+            "multiply_output_scale": multiply_scale,
+            "residual_output_scale": residual_scale,
+        }
+    result = {
+        "format": "lfm2_ffn_static_parameters_v1",
+        "entries": entries,
+        "entry_count": len(entries),
+        "additional_parameter_bytes": sum(
+            int(entry["parameter_bytes"]) for entry in entries.values()
+        ),
+        "occupies_existing_alignment_gaps": True,
+        "runtime_cpu_copy_required": False,
+        "runtime_parameter_math": False,
+    }
+    plan["ffn_static_parameters"] = result
+    return result
+
+
 def apply_static_calibration_profile(
     plan: dict[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -458,6 +588,8 @@ def apply_static_calibration_profile(
     plan["capability_gates"]["static_rmsnorm_parameter_layout_available"] = True
     _allocate_shortconv_static_parameters(plan)
     plan["capability_gates"]["static_shortconv_parameter_layout_available"] = True
+    _allocate_ffn_static_parameters(plan)
+    plan["capability_gates"]["static_ffn_parameter_layout_available"] = True
     for layer in plan["layers"]:
         for operation in layer["operations"]:
             if operation["operator"] == "RMSNorm":
@@ -1120,6 +1252,59 @@ def _shortconv_static_parameter_payloads(
     return result
 
 
+def _ffn_static_parameter_payloads(
+    plan: dict[str, Any],
+) -> list[tuple[int, bytes]]:
+    static_parameters = plan.get("ffn_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        return []
+    result: list[tuple[int, bytes]] = []
+    for entry in static_parameters["entries"].values():
+        payloads = (
+            (
+                "gate_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["gate_output_scale"]), 0, "int8"
+                ).pack(),
+            ),
+            (
+                "up_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["up_output_scale"]), 0, "int8"
+                ).pack(),
+            ),
+            (
+                "silu",
+                integer_requant.prepare_qactivation_parameters(
+                    float(entry["gate_output_scale"]),
+                    0,
+                    float(entry["silu_output_scale"]),
+                    0,
+                    "int8",
+                ).pack(),
+            ),
+            (
+                "multiply_requant",
+                integer_requant.prepare_qrequant_parameters(
+                    float(entry["product_accumulator_scale"]),
+                    float(entry["multiply_output_scale"]),
+                    0,
+                    "int8",
+                ).pack(),
+            ),
+            (
+                "residual_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["residual_output_scale"]), 0, "int8"
+                ).pack(),
+            ),
+        )
+        for name, payload in payloads:
+            entry[f"{name}_sha256"] = hashlib.sha256(payload).hexdigest()
+            result.append((int(entry[f"{name}_global_byte_offset"]), payload))
+    return result
+
+
 def _assign_weight_windows(
     bindings: Sequence[dict[str, Any]],
     linear_plans: Mapping[str, dict[str, Any]],
@@ -1314,6 +1499,9 @@ def write_external_weight_image(
             ):
                 stream.seek(offset)
                 stream.write(payload)
+            for offset, payload in _ffn_static_parameter_payloads(plan):
+                stream.seek(offset)
+                stream.write(payload)
             stream.flush()
         if temporary.stat().st_size != expected_bytes:
             raise LFM2FrontendError("external weight image size changed while writing")
@@ -1340,6 +1528,9 @@ def write_external_weight_image(
         ),
         "shortconv_static_parameters_written": isinstance(
             plan.get("shortconv_static_parameters"), Mapping
+        ),
+        "ffn_static_parameters_written": isinstance(
+            plan.get("ffn_static_parameters"), Mapping
         ),
         "cpu_runtime_copy_required": False,
     }
@@ -3208,6 +3399,341 @@ def write_embedding_first_ffn_norm_image(
     return artifact
 
 
+def build_embedding_first_complete_layer_kernel_document(
+    plan: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Connect the complete first ShortConv mixer and SwiGLU FFN layer."""
+
+    static_parameters = plan.get("ffn_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        raise LFM2FrontendError("first complete layer requires static FFN parameters")
+    entry = static_parameters["entries"].get("0")
+    if not isinstance(entry, Mapping) or int(entry["weight_window"]) != 0:
+        raise LFM2FrontendError("first FFN parameters must use weight window zero")
+    document = build_embedding_first_ffn_norm_kernel_document(plan)
+    norm_output_addr = int(document["metadata"]["ffn_norm_output_l1_addr"])
+    if float(document["metadata"]["ffn_norm_output_scale"]) != float(
+        entry["norm_output_scale"]
+    ):
+        raise LFM2FrontendError("first FFN Norm output scale changed")
+    parameter_names = (
+        "gate_requant",
+        "up_requant",
+        "silu",
+        "multiply_requant",
+        "residual_requant",
+    )
+    parameter_l1 = {
+        name: FIRST_FFN_PARAMS_L1 + index * 64
+        for index, name in enumerate(parameter_names)
+    }
+    document["tensors"].update(
+        {
+            **{
+                f"first_ffn_{name}_params": {
+                    "addr": parameter_l1[name],
+                    "space": "l1",
+                    "dtype": "int32",
+                }
+                for name in parameter_names
+            },
+            "first_ffn_gate_int8": {
+                "addr": FIRST_FFN_GATE_INT8_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_ffn_silu_int8": {
+                "addr": FIRST_FFN_SILU_INT8_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_ffn_up_int8": {
+                "addr": FIRST_FFN_UP_INT8_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_ffn_product_i32": {
+                "addr": FIRST_FFN_PRODUCT_I32_L1,
+                "space": "l1",
+                "dtype": "int32",
+            },
+            "first_ffn_product_int8": {
+                "addr": FIRST_FFN_PRODUCT_INT8_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_ffn_residual_fp32": {
+                "addr": FIRST_FFN_RESIDUAL_FP32_L1,
+                "space": "l1",
+                "dtype": "int32",
+            },
+        }
+    )
+    operations = document["operations"]
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"layer0.ffn_link.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    for name in parameter_names:
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": int(entry[f"{name}_window_byte_offset"]),
+                        "space": "ddr",
+                        "base_select": "weight",
+                        "dtype": "int32",
+                    },
+                    "dst": f"first_ffn_{name}_params",
+                },
+                "dma": {"shape": [16], "count": 16},
+            },
+        )
+
+    def append_linear(tensor_name: str, activation_addr: int) -> None:
+        linear = build_native_linear_kernel_document(
+            plan,
+            tensor_name,
+            initial_weight_window=0,
+            restore_weight_window=False,
+            activation_l1_addr=activation_addr,
+            accumulator_l1_addr=LINEAR_ACC_L1,
+        )
+        if int(linear["metadata"]["final_weight_window"]) != 0:
+            raise LFM2FrontendError(
+                f"first layer linear {tensor_name!r} leaves weight window zero"
+            )
+        for name, tensor in linear["tensors"].items():
+            if name in document["tensors"] and document["tensors"][name] != tensor:
+                raise AssertionError(f"first FFN tensor {name!r} changed allocation")
+            document["tensors"][name] = tensor
+        operations.extend(copy.deepcopy(linear["operations"]))
+
+    def append_fp32_requant(destination: int, params: str, elements: int) -> None:
+        for start in range(0, elements, 256):
+            length = min(256, elements - start)
+            append(
+                "complex",
+                "FP32_REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": LINEAR_ACC_L1 + start * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": destination + start,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": params,
+                    },
+                    "complex": {"rows": 1, "length": length},
+                },
+            )
+
+    append_linear("blk.0.ffn_gate.weight", norm_output_addr)
+    append_fp32_requant(
+        FIRST_FFN_GATE_INT8_L1, "first_ffn_gate_requant_params", 4608
+    )
+    for start in range(0, 4608, 256):
+        append(
+            "complex",
+            "ACT",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FIRST_FFN_GATE_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": FIRST_FFN_SILU_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_ffn_silu_params",
+                },
+                "complex": {"rows": 1, "length": 256, "function": "silu"},
+            },
+        )
+
+    append_linear("blk.0.ffn_up.weight", norm_output_addr)
+    append_fp32_requant(
+        FIRST_FFN_UP_INT8_L1, "first_ffn_up_requant_params", 4608
+    )
+    for start in range(0, 4608, 32):
+        append(
+            "vector",
+            "MUL",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FIRST_FFN_SILU_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": FIRST_FFN_UP_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": FIRST_FFN_PRODUCT_I32_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "saturate_enable": True,
+                    "scale_mode": "per_tensor",
+                },
+                "vector": {
+                    "rows": 1,
+                    "length": 32,
+                    "valid_length": 32,
+                    "src2_scale_bits": 0,
+                },
+            },
+        )
+    for start in range(0, 4608, 256):
+        append(
+            "complex",
+            "REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FIRST_FFN_PRODUCT_I32_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": FIRST_FFN_PRODUCT_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_ffn_multiply_requant_params",
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+
+    append_linear("blk.0.ffn_down.weight", FIRST_FFN_PRODUCT_INT8_L1)
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_ADD",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FIRST_MIXER_RESIDUAL_FP32_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "src1": {
+                        "addr": LINEAR_ACC_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": FIRST_FFN_RESIDUAL_FP32_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": FIRST_FFN_RESIDUAL_FP32_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": FIRST_NORM_OUTPUT_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_ffn_residual_requant_params",
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_complete_layer_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "shortconv_state_l1_addr": int(document["tensors"]["state"]["addr"]),
+        "shortconv_state_bytes": 3 * 1024 * 4,
+        "layer_residual_fp32_l1_addr": FIRST_FFN_RESIDUAL_FP32_L1,
+        "layer_residual_int8_l1_addr": FIRST_NORM_OUTPUT_L1,
+        "layer_residual_int8_scale": float(entry["residual_output_scale"]),
+        "command_count": len(operations),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "weight_window": 0,
+        "whole_token_executable": False,
+    }
+    return document
+
+
+def write_embedding_first_complete_layer_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Persist token lookup through the first complete Transformer layer."""
+
+    document = build_embedding_first_complete_layer_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    artifact = {
+        "format": "lfm2_embedding_first_complete_layer_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "layer_residual_fp32_l1_addr": int(
+            metadata["layer_residual_fp32_l1_addr"]
+        ),
+        "layer_residual_int8_l1_addr": int(
+            metadata["layer_residual_int8_l1_addr"]
+        ),
+        "whole_token_executable": False,
+    }
+    plan["first_complete_layer_artifact"] = artifact
+    plan["capability_gates"]["first_complete_layer_program_emitted"] = True
+    return artifact
+
+
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
     if len(raw) == 0 or len(raw) % 4:
         raise LFM2FrontendError("F32 parameter image must contain complete words")
@@ -4238,10 +4764,12 @@ def build_export_plan(
             "real_rmsnorm_kernel_available": False,
             "static_rmsnorm_parameter_layout_available": False,
             "static_shortconv_parameter_layout_available": False,
+            "static_ffn_parameter_layout_available": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
             "first_ffn_norm_program_emitted": False,
+            "first_complete_layer_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -4273,6 +4801,7 @@ def write_export_plan(
     first_shortconv_output: str | Path | None = None,
     first_mixer_output: str | Path | None = None,
     first_ffn_norm_output: str | Path | None = None,
+    first_complete_layer_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -4308,6 +4837,10 @@ def write_export_plan(
         write_embedding_first_shortconv_mixer_image(plan, first_mixer_output)
     if first_ffn_norm_output is not None:
         write_embedding_first_ffn_norm_image(plan, first_ffn_norm_output)
+    if first_complete_layer_output is not None:
+        write_embedding_first_complete_layer_image(
+            plan, first_complete_layer_output
+        )
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -4335,6 +4868,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--first-shortconv-output", type=Path)
     parser.add_argument("--first-mixer-output", type=Path)
     parser.add_argument("--first-ffn-norm-output", type=Path)
+    parser.add_argument("--first-complete-layer-output", type=Path)
     parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
@@ -4359,6 +4893,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         first_shortconv_output=arguments.first_shortconv_output,
         first_mixer_output=arguments.first_mixer_output,
         first_ffn_norm_output=arguments.first_ffn_norm_output,
+        first_complete_layer_output=arguments.first_complete_layer_output,
         calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
@@ -4388,6 +4923,7 @@ __all__ = [
     "apply_static_calibration_profile",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",
+    "build_embedding_first_complete_layer_kernel_document",
     "build_embedding_first_shortconv_core_kernel_document",
     "build_embedding_first_shortconv_in_proj_kernel_document",
     "build_embedding_first_shortconv_mixer_kernel_document",
@@ -4403,6 +4939,7 @@ __all__ = [
     "load_static_calibration_profile",
     "write_external_weight_image",
     "write_embedding_first_ffn_norm_image",
+    "write_embedding_first_complete_layer_image",
     "write_embedding_first_shortconv_core_image",
     "write_embedding_first_shortconv_in_proj_image",
     "write_embedding_first_shortconv_mixer_image",

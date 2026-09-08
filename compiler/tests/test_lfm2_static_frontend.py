@@ -258,7 +258,12 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             },
             "linear_input_scales": {
                 name: (
-                    0.25 if ".shortconv.out_proj.weight" in name else 0.5
+                    0.25
+                    if ".shortconv.out_proj.weight" in name
+                    or ".ffn_gate.weight" in name
+                    or ".ffn_up.weight" in name
+                    or ".ffn_down.weight" in name
+                    else 0.5
                 )
                 for name in plan["linear_plans"]
             },
@@ -280,6 +285,14 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         )
         self.assertEqual(
             plan["shortconv_static_parameters"]["entry_count"], 10
+        )
+        self.assertTrue(
+            plan["capability_gates"]["static_ffn_parameter_layout_available"]
+        )
+        self.assertEqual(plan["ffn_static_parameters"]["entry_count"], 16)
+        self.assertEqual(
+            plan["ffn_static_parameters"]["additional_parameter_bytes"],
+            5120,
         )
         self.assertNotIn(
             "bind complete static W4A8 activation calibration",
@@ -1077,6 +1090,36 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             ffn_norm_document["metadata"]["ffn_norm_output_l1_addr"],
             0x05000,
         )
+        complete_layer_document = (
+            lfm2_static_frontend.build_embedding_first_complete_layer_kernel_document(
+                plan
+            )
+        )
+        complete_layer_operations, complete_layer_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(
+                complete_layer_document
+            )
+        )
+        self.assertEqual(len(complete_layer_operations), 4405)
+        self.assertEqual(
+            complete_layer_document["metadata"]["runtime_cpu_bytes_per_token"],
+            4,
+        )
+        self.assertEqual(
+            complete_layer_document["metadata"]["intermediate_cpu_copy_bytes"],
+            0,
+        )
+        self.assertFalse(
+            complete_layer_document["metadata"]["runtime_cpu_vector_math"]
+        )
+        self.assertEqual(
+            complete_layer_document["metadata"]["layer_residual_fp32_l1_addr"],
+            0x65000,
+        )
+        self.assertEqual(
+            complete_layer_document["metadata"]["layer_residual_int8_l1_addr"],
+            0x07000,
+        )
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
         allocation_end = int(shortconv_entry["allocation_end"])
@@ -1264,6 +1307,159 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             np.rint(ffn_normalized / ffn_output_scale), -128, 127
         ).astype(np.int8)
 
+        ffn_entry = plan["ffn_static_parameters"]["entries"]["0"]
+        if len(weight_image) < int(ffn_entry["allocation_end"]):
+            weight_image.extend(
+                bytes(int(ffn_entry["allocation_end"]) - len(weight_image))
+            )
+        first_ffn_offsets = {
+            int(ffn_entry[f"{name}_global_byte_offset"])
+            for name in (
+                "gate_requant",
+                "up_requant",
+                "silu",
+                "multiply_requant",
+                "residual_requant",
+            )
+        }
+        for offset, payload in lfm2_static_frontend._ffn_static_parameter_payloads(
+            plan
+        ):
+            if offset in first_ffn_offsets:
+                weight_image[offset : offset + len(payload)] = payload
+
+        def q4_linear_reference(
+            tensor_name: str,
+            input_values: np.ndarray,
+            input_scale: float,
+        ) -> np.ndarray:
+            linear_plan = plan["linear_plans"][tensor_name]
+            k, n = (int(value) for value in linear_plan["shape_k_n"])
+            raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+                MODEL, model, tensor_name
+            )
+            packed = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+                raw, k, n
+            )
+            linear_end = max(
+                int(segment["scale_global_byte_offset"])
+                + int(segment["scale_bytes"])
+                for segment in linear_plan["segments"]
+            )
+            if len(weight_image) < linear_end:
+                weight_image.extend(bytes(linear_end - len(weight_image)))
+            for segment in linear_plan["segments"]:
+                weight_source = int(segment["weight_byte_offset"])
+                weight_bytes = int(segment["weight_bytes"])
+                weight_destination = int(segment["weight_global_byte_offset"])
+                weight_image[
+                    weight_destination : weight_destination + weight_bytes
+                ] = packed.weight_bytes[
+                    weight_source : weight_source + weight_bytes
+                ]
+                scale_source = int(segment["scale_byte_offset"])
+                scale_bytes = int(segment["scale_bytes"])
+                scale_destination = int(segment["scale_global_byte_offset"])
+                weight_image[
+                    scale_destination : scale_destination + scale_bytes
+                ] = lfm2_static_frontend._fold_binary32_scales(
+                    packed.scale_bytes[scale_source : scale_source + scale_bytes],
+                    input_scale,
+                )
+
+            blocks = k // 32
+            record_type = np.dtype(
+                [("scale", "<f2"), ("packed", "u1", (16,))]
+            )
+            records = np.frombuffer(raw, dtype=record_type).reshape(n, blocks)
+            packed_codes = records["packed"]
+            codes = np.concatenate(
+                (packed_codes & 0x0F, packed_codes >> 4), axis=2
+            ).astype(np.int16)
+            codes -= 8
+            inputs = np.asarray(input_values, dtype=np.int16).reshape(blocks, 32)
+            partials = np.sum(
+                codes * inputs[np.newaxis, :, :], axis=2, dtype=np.int32
+            )
+            scales = records["scale"].astype(np.float32)
+            combined_scales = np.float32(
+                scales * np.float32(input_scale)
+            )
+            accumulator = np.zeros(n, dtype=np.float32)
+            for block in range(blocks):
+                term = np.float32(
+                    partials[:, block].astype(np.float32)
+                    * combined_scales[:, block]
+                )
+                accumulator = np.float32(accumulator + term)
+            return accumulator
+
+        expected_gate_fp32 = q4_linear_reference(
+            "blk.0.ffn_gate.weight",
+            expected_ffn_norm,
+            float(ffn_entry["norm_output_scale"]),
+        )
+        expected_gate_int8 = fp32_requant(
+            expected_gate_fp32, float(ffn_entry["gate_output_scale"])
+        )
+        gate_real = np.float32(
+            expected_gate_int8.astype(np.float32)
+            * np.float32(ffn_entry["gate_output_scale"])
+        )
+        silu_real = np.float32(
+            gate_real
+            / np.float32(1.0 + np.exp(-gate_real.astype(np.float64)))
+        )
+        expected_silu_int8 = np.clip(
+            np.rint(silu_real / np.float32(ffn_entry["silu_output_scale"])),
+            -128,
+            127,
+        ).astype(np.int8)
+        expected_up_fp32 = q4_linear_reference(
+            "blk.0.ffn_up.weight",
+            expected_ffn_norm,
+            float(ffn_entry["norm_output_scale"]),
+        )
+        expected_up_int8 = fp32_requant(
+            expected_up_fp32, float(ffn_entry["up_output_scale"])
+        )
+        product_i32 = (
+            expected_silu_int8.astype(np.int32)
+            * expected_up_int8.astype(np.int32)
+        )
+        product_params = (
+            lfm2_static_frontend.integer_requant.prepare_qrequant_parameters(
+                float(ffn_entry["product_accumulator_scale"]),
+                float(ffn_entry["multiply_output_scale"]),
+                0,
+                "int8",
+            )
+        )
+        expected_product_int8 = np.asarray(
+            [
+                lfm2_static_frontend.integer_requant.reference_qrequant(
+                    int(value), product_params
+                )
+                for value in product_i32
+            ],
+            dtype=np.int8,
+        )
+        expected_down_fp32 = q4_linear_reference(
+            "blk.0.ffn_down.weight",
+            expected_product_int8,
+            float(ffn_entry["multiply_output_scale"]),
+        )
+        expected_layer_fp32 = np.asarray(
+            [
+                f32(float(expected_mixer_fp32[index]) + float(value))
+                for index, value in enumerate(expected_down_fp32)
+            ],
+            dtype="<f4",
+        )
+        expected_layer_int8 = fp32_requant(
+            expected_layer_fp32, float(ffn_entry["residual_output_scale"])
+        )
+
         repository = ROOT.parent
         cmodel = repository / "cmodel"
         library = cmodel / "build" / "libnpu_cmodel.a"
@@ -1325,6 +1521,21 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             )
             self.assertTrue(
                 plan["capability_gates"]["first_ffn_norm_program_emitted"]
+            )
+            exported_complete_layer_path = case / "first_complete_layer.cmd.bin"
+            complete_layer_artifact = (
+                lfm2_static_frontend.write_embedding_first_complete_layer_image(
+                    plan, exported_complete_layer_path
+                )
+            )
+            self.assertEqual(complete_layer_artifact["commands"], 4405)
+            self.assertEqual(complete_layer_artifact["bytes"], 4405 * 16)
+            self.assertEqual(
+                exported_complete_layer_path.read_bytes(),
+                complete_layer_command_image,
+            )
+            self.assertTrue(
+                plan["capability_gates"]["first_complete_layer_program_emitted"]
             )
             command_path = case / "embedding_norm_linear.cmd.bin"
             embedding_path = case / "embedding.bin"
@@ -1531,6 +1742,63 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 mixer FP32 and Norm INT8 outputs plus 3072/3072 "
                 "state words correct commands=1165 cycles=1012798",
                 ffn_norm_completed.stdout,
+            )
+
+            complete_layer_command_path = case / "first_complete_layer.cmd.bin"
+            complete_layer_expected_fp32_path = case / "first_layer_fp32.bin"
+            complete_layer_expected_int8_path = case / "first_layer_int8.bin"
+            complete_layer_runner = case / "first_complete_layer_runner"
+            complete_layer_command_path.write_bytes(complete_layer_command_image)
+            complete_layer_expected_fp32_path.write_bytes(
+                expected_layer_fp32.tobytes()
+            )
+            complete_layer_expected_int8_path.write_bytes(
+                expected_layer_int8.tobytes()
+            )
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_first_complete_layer_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(complete_layer_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            complete_layer_completed = subprocess.run(
+                [
+                    str(complete_layer_runner),
+                    str(complete_layer_command_path),
+                    str(embedding_path),
+                    str(weight_path),
+                    str(complete_layer_expected_fp32_path),
+                    str(complete_layer_expected_int8_path),
+                    str(core_expected_state_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words "
+                "correct commands=4405 cycles=4346903",
+                complete_layer_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:
