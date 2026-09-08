@@ -76,6 +76,12 @@ FIRST_FFN_PRODUCT_INT8_L1 = 0x63E00
 FIRST_FFN_RESIDUAL_FP32_L1 = 0x65000
 SHORTCONV_STATE_L1_BASE = 0x80000
 SHORTCONV_STATE_BYTES = 3 * 1024 * 4
+LAYER_RESIDUAL_FP32_A_L1 = 0x68000
+LAYER_RESIDUAL_FP32_B_L1 = 0x69000
+LAYER_RESIDUAL_INT8_A_L1 = 0x6A000
+LAYER_RESIDUAL_INT8_B_L1 = 0x6A400
+LAYER_MIXER_FP32_L1 = 0x6B000
+LAYER_MIXER_INT8_L1 = 0x6C000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -4770,6 +4776,114 @@ def build_shortconv_mixer_layer_kernel_document(
     }
 
 
+def build_shortconv_layer_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    input_residual_fp32_l1_addr: int,
+    input_residual_int8_l1_addr: int,
+    output_residual_fp32_l1_addr: int,
+    output_residual_int8_l1_addr: int,
+    persistent_state_l1_addr: int,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = False,
+    mixer_residual_fp32_l1_addr: int = LAYER_MIXER_FP32_L1,
+    mixer_residual_int8_l1_addr: int = LAYER_MIXER_INT8_L1,
+) -> dict[str, Any]:
+    """Compose one complete ShortConv mixer and SwiGLU FFN layer."""
+
+    mixer = build_shortconv_mixer_layer_kernel_document(
+        plan,
+        layer_index,
+        input_residual_fp32_l1_addr=input_residual_fp32_l1_addr,
+        input_residual_int8_l1_addr=input_residual_int8_l1_addr,
+        output_residual_fp32_l1_addr=mixer_residual_fp32_l1_addr,
+        output_residual_int8_l1_addr=mixer_residual_int8_l1_addr,
+        persistent_state_l1_addr=persistent_state_l1_addr,
+        initial_weight_window=initial_weight_window,
+        restore_weight_window=False,
+    )
+    ffn = build_ffn_layer_kernel_document(
+        plan,
+        layer_index,
+        input_residual_fp32_l1_addr=mixer_residual_fp32_l1_addr,
+        input_residual_int8_l1_addr=mixer_residual_int8_l1_addr,
+        output_residual_fp32_l1_addr=output_residual_fp32_l1_addr,
+        output_residual_int8_l1_addr=output_residual_int8_l1_addr,
+        initial_weight_window=int(mixer["metadata"]["final_weight_window"]),
+        restore_weight_window=False,
+    )
+    expected_ffn_input_scale = float(
+        plan["calibration"]["activation_scales"][
+            f"layer_{layer_index}_mixer_residual"
+        ]
+    )
+    if float(mixer["metadata"]["output_residual_int8_scale"]) != (
+        expected_ffn_input_scale
+    ):
+        raise LFM2FrontendError(
+            f"layer {layer_index} mixer output scale does not match FFN input"
+        )
+    tensors = copy.deepcopy(mixer["tensors"])
+    for name, tensor in ffn["tensors"].items():
+        if name in tensors and tensors[name] != tensor:
+            raise AssertionError(
+                f"layer {layer_index} composed tensor {name!r} changed allocation"
+            )
+        tensors[name] = copy.deepcopy(tensor)
+    operations = copy.deepcopy(mixer["operations"])
+    operations.extend(copy.deepcopy(ffn["operations"]))
+    final_window = int(ffn["metadata"]["final_weight_window"])
+    if restore_weight_window and final_window != initial_weight_window:
+        operations.append(
+            {
+                "name": f"layer{layer_index}.restore_weight_window",
+                "command_id": 0,
+                "engine": "control",
+                "opcode": "SET_WEIGHT_WINDOW",
+                "fields": {
+                    "control": {"weight_window": initial_weight_window}
+                },
+                "flags": {"ordered": True},
+            }
+        )
+        final_window = initial_weight_window
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_complete_shortconv_layer_kernel_cmd128",
+            "layer": layer_index,
+            "input_residual_fp32_l1_addr": input_residual_fp32_l1_addr,
+            "input_residual_int8_l1_addr": input_residual_int8_l1_addr,
+            "mixer_residual_fp32_l1_addr": mixer_residual_fp32_l1_addr,
+            "mixer_residual_int8_l1_addr": mixer_residual_int8_l1_addr,
+            "output_residual_fp32_l1_addr": output_residual_fp32_l1_addr,
+            "output_residual_int8_l1_addr": output_residual_int8_l1_addr,
+            "output_residual_int8_scale": float(
+                ffn["metadata"]["output_residual_int8_scale"]
+            ),
+            "persistent_state_l1_addr": persistent_state_l1_addr,
+            "persistent_state_bytes": SHORTCONV_STATE_BYTES,
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": final_window,
+            "command_count": len(operations),
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+            "whole_token_executable": False,
+        },
+    }
+
+
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
     if len(raw) == 0 or len(raw) % 4:
         raise LFM2FrontendError("F32 parameter image must contain complete words")
@@ -5970,6 +6084,7 @@ __all__ = [
     "build_native_q6_embedding_kernel_document",
     "build_real_rmsnorm_description",
     "build_real_shortconv_core_description",
+    "build_shortconv_layer_kernel_document",
     "build_shortconv_mixer_layer_kernel_document",
     "build_streaming_output_header",
     "build_streaming_output_source",

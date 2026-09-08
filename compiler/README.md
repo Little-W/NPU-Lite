@@ -254,6 +254,12 @@ state update 命令直接读取对应常驻区，token 之间不经过 CPU 或 D
 10/10 个真实层均可汇编，每层 1,145～1,147 条命令。层 0 独立片段对真实输入、权重
 和状态的 CModel 门禁全部一致，1,145 条命令计数为 1,007,739 cycle。
 
+`build_shortconv_layer_kernel_document()` 将上述 mixer 直接接到同层统一 FFN，并允许
+整图分配器提供输入、mixer 暂存和输出 residual 地址。10/10 个完整 ShortConv 层均可
+汇编，每层 4,395～4,398 条命令；层 0 从 embedding residual 到最终层 residual 的
+独立 CModel 门禁验证 FP32、INT8 和持久状态全部一致，计数为 4,344,060 cycle。完整
+层片段不包含 token lookup，所以相对首层端到端程序少 10 条 embedding/重量化命令。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

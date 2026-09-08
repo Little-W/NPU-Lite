@@ -973,3 +973,19 @@ DMA 535、Complex 290、Matrix 256、Vector 64 条，差异来自权重窗口控
 一致；1,145 条命令计数为 1,007,739 cycle，即 100 MHz 下 10.07739 ms。下一步将
 该片段与统一 FFN 片段拼成所有 ShortConv 完整层，再实现 Attention mixer。本项未修改
 RTL，不计作面积或时序优化。
+
+### 2026-09-09：10 个完整 ShortConv Transformer 层可统一生成
+
+新增 `build_shortconv_layer_kernel_document()`，将逐层 ShortConv mixer 与统一 SwiGLU
+FFN 直接拼接，并显式传递 mixer 最终 weight window、residual L1 地址和校准 scale。
+输入 residual、mixer residual、最终 residual 均留在 L1；完整层内部不需要 Host 同步，
+CPU copy 和 CPU vector math 均为 0。
+
+模型的 10/10 个 ShortConv 完整层均成功汇编，每层 4,395～4,398 条 cmd128，固定部分
+为 DMA 1,953、Complex 1,274、Matrix 960、Vector 208 条。层 0 独立片段以真实
+embedding FP32/INT8 residual 为输入，使用真实 GGUF 权重和静态参数，CModel 验证
+1,024/1,024 个最终 FP32 residual、1,024/1,024 个最终 INT8 residual 和
+3,072/3,072 个 ShortConv 状态字逐字节一致；4,395 条命令计数为 4,344,060 cycle，
+即 100 MHz 下 43.44060 ms。该片段比 token-ID 入口版本少 10 条 embedding 及重量化
+命令。当前 ShortConv 完整层生成限制已消除，剩余主路径缺口为 6 个 Attention mixer、
+末级 Norm、LM Head 和 Argmax。本项未修改 RTL，不计作面积或时序优化。

@@ -353,6 +353,34 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             self.assertEqual(
                 mixer_document["metadata"]["intermediate_cpu_copy_bytes"], 0
             )
+            layer_document = (
+                lfm2_static_frontend.build_shortconv_layer_kernel_document(
+                    plan,
+                    layer_index,
+                    input_residual_fp32_l1_addr=0x68000,
+                    input_residual_int8_l1_addr=0x6A000,
+                    output_residual_fp32_l1_addr=0x69000,
+                    output_residual_int8_l1_addr=0x6A400,
+                    persistent_state_l1_addr=(
+                        lfm2_static_frontend.SHORTCONV_STATE_L1_BASE
+                        + ordinal * lfm2_static_frontend.SHORTCONV_STATE_BYTES
+                    ),
+                    restore_weight_window=True,
+                )
+            )
+            layer_operations, _layer_image = (
+                lfm2_static_frontend.npu_assembler.compile_document(
+                    layer_document
+                )
+            )
+            self.assertGreaterEqual(len(layer_operations), 4395)
+            self.assertLessEqual(len(layer_operations), 4398)
+            self.assertEqual(
+                layer_document["metadata"]["final_weight_window"], 0
+            )
+            self.assertEqual(
+                layer_document["metadata"]["intermediate_cpu_copy_bytes"], 0
+            )
         self.assertNotIn(
             "bind complete static W4A8 activation calibration",
             plan["integration_gaps"],
@@ -1218,6 +1246,27 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(
             mixer_fragment_document["metadata"]["final_weight_window"], 0
         )
+        shortconv_layer_document = (
+            lfm2_static_frontend.build_shortconv_layer_kernel_document(
+                plan,
+                0,
+                input_residual_fp32_l1_addr=0x03000,
+                input_residual_int8_l1_addr=0x05000,
+                output_residual_fp32_l1_addr=0x68000,
+                output_residual_int8_l1_addr=0x6A000,
+                persistent_state_l1_addr=0x80000,
+                restore_weight_window=True,
+            )
+        )
+        shortconv_layer_operations, shortconv_layer_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(
+                shortconv_layer_document
+            )
+        )
+        self.assertEqual(len(shortconv_layer_operations), 4395)
+        self.assertEqual(
+            shortconv_layer_document["metadata"]["final_weight_window"], 0
+        )
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
         allocation_end = int(shortconv_entry["allocation_end"])
@@ -2002,6 +2051,55 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 FP32 and INT8 outputs correct commands=3250 "
                 "cycles=3336321",
                 ffn_fragment_completed.stdout,
+            )
+
+            shortconv_layer_command_path = case / "shortconv_layer.cmd.bin"
+            shortconv_layer_runner = case / "shortconv_layer_runner"
+            shortconv_layer_command_path.write_bytes(shortconv_layer_command_image)
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_shortconv_layer_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(shortconv_layer_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            shortconv_layer_completed = subprocess.run(
+                [
+                    str(shortconv_layer_runner),
+                    str(shortconv_layer_command_path),
+                    str(weight_path),
+                    str(mixer_fragment_input_fp32_path),
+                    str(mixer_fragment_input_int8_path),
+                    str(complete_layer_expected_fp32_path),
+                    str(complete_layer_expected_int8_path),
+                    str(core_expected_state_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words "
+                "correct commands=4395 cycles=4344060",
+                shortconv_layer_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:
