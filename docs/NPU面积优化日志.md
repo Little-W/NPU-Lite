@@ -849,3 +849,30 @@ CModel 使用真实 Q6 embedding、真实 gamma 和真实 Q4_0 投影权重，�
 个 FP32 输出逐位一致，计数为 746,569 cycle，即 100 MHz 下 7.46569 ms。该数据是
 ordered 功能基线；尚未接入本层 ShortConv gate、卷积状态和 out-proj，因此
 `whole_token_executable` 保持 false。本项未修改 RTL，不计作面积或时序优化。
+
+### 2026-09-09：首层 ShortConv core、静态量化参数与常驻状态接通
+
+LFM2 静态前端新增 `--first-shortconv-output`，把已验证的 Q6 embedding、首层
+RMSNorm 和真实 Q4_0 `shortconv.in_proj` 继续连接到 B/C/x 三路 FP32→INT8、输入
+门控、三行状态更新、真实 3-tap depthwise Conv、输出门控及最终 INT8 重量化。
+`[4,3,256]` INT32 状态占 12,288 byte，首次 token 前清零一次；每轮末尾由 NPU DMA
+把 `next_state` 写回同一 L1 常驻地址，运行期 CPU 仍只写 4-byte token ID，中间激活
+和状态 CPU copy 均为 0 byte。
+
+修复了此前真实卷积系数接入时未显式处理 gate 累加尺度的问题。编译器现在计算
+`input_gate_accumulator_scale=in_proj_output_scale²`，在导出期乘入 FP32 tap，再把
+GGUF 的逐通道相邻三 tap 重排为 `[4 tile,3 row,256 channel]`。10 个 ShortConv 层
+共变换 122,880 byte 系数，并生成 1,920 byte 的三类重量化参数；新增参数全部写入
+既有 32 KiB 对齐空隙，权重镜像保持 265,502,720 byte。最新镜像 SHA-256 为
+`5ae647b06d25975c9cab8fecd1e81b1c7861087ae169cf80ef428d52564ff7c4`。
+
+实际校准计划的连续程序共 889 条 cmd128、14,224 byte，DMA/Complex/Matrix/Vector
+分别为 409/224/192/64 条，命令 SHA-256 为
+`89e6b44c6a1ec1bdcfe43915eab3a7af58e4b7e7ae0618502d13ca1d8c488913`。CModel 使用
+真实 Q6 embedding、真实 gamma、真实 Q4_0 投影、真实卷积系数和真实校准 scale，
+验证 1,024/1,024 个 ShortConv 输出及 3,072/3,072 个状态字逐字节一致；计数为
+762,775 cycle，即 100 MHz 下 7.62775 ms，比仅到 in-proj 的入口增加 16,206 cycle。
+17 项 LFM 静态前端回归和 3 项校准/ShortConv 回归通过。当前程序仍止于首层
+ShortConv core，`whole_token_executable` 与 `one_token_cmodel_validated` 继续保持
+false；下一步连接 `shortconv.out_proj`、残差和首层 FFN。本项未修改 RTL，不计作
+面积或 100 MHz 时序优化。

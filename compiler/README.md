@@ -163,7 +163,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   --weight-output build/lfm2/lfm2.weights.bin \
   --embedding-output build/lfm2/lfm2.embedding.bin \
   --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin \
-  --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin
+  --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin \
+  --first-shortconv-output build/lfm2/lfm2.first_shortconv.cmd.bin
 ```
 
 `lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
@@ -197,6 +198,20 @@ CModel 验证 1,024/1,024 个结果一致，计数为 5,059 cycle。45 组 INT8 
 cmd128、12,624 byte，运行时 CPU 仍只写 4-byte token ID，中间 CPU copy 为 0 byte；
 CModel 对真实 Q6 embedding、gamma 和 Q4_0 投影验证 3,072/3,072 个 FP32 输出逐位
 一致，共 746,569 cycle。该产物完成首层入口三算子链，尚不是完整 token 程序。
+
+`--first-shortconv-output` 继续把三个 1,024 元素 gate 从 FP32 按校准 scale 转成
+INT8，并连接 `B⊙x`、三行状态移位、真实 3-tap depthwise Conv、`C⊙conv(u)` 和最终
+INT8 重量化。12,288-byte 状态常驻 L1，初始化时清零一次，每次 token 结束由 NPU DMA
+更新，CPU 不搬运状态或中间激活。实际产物为 889 条 cmd128、14,224 byte；真实校准
+scale 与真实 GGUF 权重的 CModel 门禁验证 1,024/1,024 个输出及 3,072/3,072 个状态字
+逐字节一致，共 762,775 cycle，即 100 MHz 下 7.62775 ms。该产物止于首层 ShortConv
+core，仍需连接 `shortconv.out_proj`、残差和后续层后才能生成完整 token。
+
+ShortConv 的 FP32→INT8 与 INT32→INT8 参数均在编译期生成。卷积系数同时乘入
+`in_proj_output_scale²`，再从 GGUF 的逐通道三 tap 布局转为硬件使用的
+`[4 tile,3 row,256 channel]`；10 层新增 1,920 byte 参数，全部占用既有 32 KiB
+对齐空隙。最新 265,502,720-byte 权重镜像 SHA-256 为
+`5ae647b06d25975c9cab8fecd1e81b1c7861087ae169cf80ef428d52564ff7c4`。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce

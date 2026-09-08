@@ -24,6 +24,9 @@ MODEL = (
     ROOT.parent
     / ".work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf"
 )
+CALIBRATION = (
+    ROOT.parent / ".work/lfm2_export_20260909/lfm2.calibration.json"
+)
 
 
 class LFM2TokenizerOutputTests(unittest.TestCase):
@@ -254,7 +257,10 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 name: 0.25 for name in activation_names
             },
             "linear_input_scales": {
-                name: 0.5 for name in plan["linear_plans"]
+                name: (
+                    0.25 if ".shortconv.out_proj.weight" in name else 0.5
+                )
+                for name in plan["linear_plans"]
             },
         }
         bound = lfm2_static_frontend.apply_static_calibration_profile(
@@ -266,6 +272,14 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertTrue(plan["capability_gates"]["activation_calibration_bound"])
         self.assertTrue(
             plan["capability_gates"]["linear_activation_scales_bound"]
+        )
+        self.assertTrue(
+            plan["capability_gates"][
+                "static_shortconv_parameter_layout_available"
+            ]
+        )
+        self.assertEqual(
+            plan["shortconv_static_parameters"]["entry_count"], 10
         )
         self.assertNotIn(
             "bind complete static W4A8 activation calibration",
@@ -844,26 +858,35 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             plan
         )
         linear_name = "blk.0.shortconv.in_proj.weight"
-        profile = {
-            "format": lfm2_static_frontend.CALIBRATION_FORMAT,
-            "format_version": 1,
-            "model": {"source_sha256": plan["model"]["source_sha256"]},
-            "calibration_tokens": [1],
-            "activation_scales": {
-                name: (
-                    embedding_scale
-                    if name == "token_embedding"
-                    else norm_scale
-                    if name == "layer_0_mixer_norm"
-                    else 0.25
-                )
-                for name in activation_names
-            },
-            "linear_input_scales": {
-                name: norm_scale if name == linear_name else 0.25
-                for name in plan["linear_plans"]
-            },
-        }
+        if CALIBRATION.exists():
+            profile = json.loads(CALIBRATION.read_text(encoding="utf-8"))
+            embedding_scale = f32(
+                profile["activation_scales"]["token_embedding"]
+            )
+            norm_scale = f32(
+                profile["activation_scales"]["layer_0_mixer_norm"]
+            )
+        else:
+            profile = {
+                "format": lfm2_static_frontend.CALIBRATION_FORMAT,
+                "format_version": 1,
+                "model": {"source_sha256": plan["model"]["source_sha256"]},
+                "calibration_tokens": [1],
+                "activation_scales": {
+                    name: (
+                        embedding_scale
+                        if name == "token_embedding"
+                        else norm_scale
+                        if name == "layer_0_mixer_norm"
+                        else 0.25
+                    )
+                    for name in activation_names
+                },
+                "linear_input_scales": {
+                    name: norm_scale if name == linear_name else 0.25
+                    for name in plan["linear_plans"]
+                },
+            }
         lfm2_static_frontend.apply_static_calibration_profile(plan, profile)
         builder = lfm2_static_frontend.build_embedding_first_shortconv_in_proj_kernel_document
         document = builder(plan)
@@ -984,6 +1007,102 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 )
             expected.extend(struct.pack("<f", accumulator))
 
+        core_document = (
+            lfm2_static_frontend.build_embedding_first_shortconv_core_kernel_document(
+                plan
+            )
+        )
+        core_operations, core_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(core_document)
+        )
+        self.assertEqual(len(core_operations), 889)
+        self.assertEqual(core_document["metadata"]["runtime_cpu_bytes_per_token"], 4)
+        self.assertEqual(core_document["metadata"]["intermediate_cpu_copy_bytes"], 0)
+        self.assertFalse(core_document["metadata"]["runtime_cpu_vector_math"])
+        self.assertEqual(
+            core_document["metadata"]["shortconv_output_l1_addr"], 0x530C0
+        )
+        self.assertEqual(
+            core_document["metadata"]["shortconv_state_l1_addr"], 0x538C0
+        )
+
+        shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
+        allocation_end = int(shortconv_entry["allocation_end"])
+        if len(weight_image) < allocation_end:
+            weight_image.extend(bytes(allocation_end - len(weight_image)))
+        first_shortconv_offsets = {
+            int(shortconv_entry["conv_global_byte_offset"]),
+            int(shortconv_entry["in_proj_requant_global_byte_offset"]),
+            int(shortconv_entry["conv_requant_global_byte_offset"]),
+            int(shortconv_entry["output_requant_global_byte_offset"]),
+        }
+        for offset, payload in (
+            lfm2_static_frontend._shortconv_static_parameter_payloads(
+                MODEL, model, plan
+            )
+        ):
+            if offset in first_shortconv_offsets:
+                weight_image[offset : offset + len(payload)] = payload
+
+        in_proj_fp32 = np.frombuffer(expected, dtype="<f4").copy()
+
+        def fp32_requant(values: np.ndarray, scale: float) -> np.ndarray:
+            reciprocal = f32(1.0 / f32(scale))
+            scaled = np.asarray(
+                [f32(float(value) * reciprocal) for value in values],
+                dtype=np.float32,
+            )
+            return np.clip(np.rint(scaled), -128, 127).astype(np.int8)
+
+        projected_int8 = fp32_requant(
+            in_proj_fp32, float(shortconv_entry["in_proj_output_scale"])
+        )
+        b_gate = projected_int8[:1024]
+        c_gate = projected_int8[1024:2048]
+        x_gate = projected_int8[2048:]
+        input_gate = b_gate.astype(np.int32) * x_gate.astype(np.int32)
+        expected_state = np.zeros((4, 3, 256), dtype="<i4")
+        expected_state[:, 2, :] = input_gate.reshape(4, 256)
+
+        raw_conv = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+            MODEL, model, "blk.0.shortconv.conv.weight"
+        )
+        conv_weights = np.frombuffer(raw_conv, dtype="<f4").reshape(1024, 3)
+        input_gate_scale = float(
+            shortconv_entry["input_gate_accumulator_scale"]
+        )
+        conv_fp32 = np.asarray(
+            [
+                f32(
+                    float(input_gate[channel])
+                    * f32(float(conv_weights[channel, 2]) * input_gate_scale)
+                )
+                for channel in range(1024)
+            ],
+            dtype=np.float32,
+        )
+        conv_int8 = fp32_requant(
+            conv_fp32, float(shortconv_entry["conv_output_scale"])
+        )
+        output_gate = c_gate.astype(np.int32) * conv_int8.astype(np.int32)
+        output_params = (
+            lfm2_static_frontend.integer_requant.prepare_qrequant_parameters(
+                float(shortconv_entry["output_gate_accumulator_scale"]),
+                float(shortconv_entry["output_scale"]),
+                0,
+                "int8",
+            )
+        )
+        expected_shortconv_output = np.asarray(
+            [
+                lfm2_static_frontend.integer_requant.reference_qrequant(
+                    int(value), output_params
+                )
+                for value in output_gate
+            ],
+            dtype=np.int8,
+        )
+
         repository = ROOT.parent
         cmodel = repository / "cmodel"
         library = cmodel / "build" / "libnpu_cmodel.a"
@@ -1003,6 +1122,18 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             self.assertEqual(exported_command_path.read_bytes(), command_image)
             self.assertTrue(
                 plan["capability_gates"]["first_layer_entry_program_emitted"]
+            )
+            exported_core_path = case / "first_shortconv_core.cmd.bin"
+            core_artifact = (
+                lfm2_static_frontend.write_embedding_first_shortconv_core_image(
+                    plan, exported_core_path
+                )
+            )
+            self.assertEqual(core_artifact["commands"], 889)
+            self.assertEqual(core_artifact["bytes"], 889 * 16)
+            self.assertEqual(exported_core_path.read_bytes(), core_command_image)
+            self.assertTrue(
+                plan["capability_gates"]["first_shortconv_core_program_emitted"]
             )
             command_path = case / "embedding_norm_linear.cmd.bin"
             embedding_path = case / "embedding.bin"
@@ -1055,6 +1186,60 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "3072/3072 outputs correct commands=789 cycles=746569 "
                 "max_error=0",
                 completed.stdout,
+            )
+
+            core_command_path = case / "first_shortconv_core.cmd.bin"
+            core_expected_output_path = case / "first_shortconv_output.bin"
+            core_expected_state_path = case / "first_shortconv_state.bin"
+            core_runner = case / "first_shortconv_core_runner"
+            core_command_path.write_bytes(core_command_image)
+            core_expected_output_path.write_bytes(
+                expected_shortconv_output.tobytes()
+            )
+            core_expected_state_path.write_bytes(expected_state.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_first_shortconv_core_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(core_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            core_completed = subprocess.run(
+                [
+                    str(core_runner),
+                    str(core_command_path),
+                    str(embedding_path),
+                    str(weight_path),
+                    str(core_expected_output_path),
+                    str(core_expected_state_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 outputs and 3072/3072 state words correct "
+                "commands=889 cycles=762775",
+                core_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:

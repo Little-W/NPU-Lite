@@ -11,6 +11,7 @@ planning artifact from being mistaken for an executable whole-model package.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -30,6 +31,8 @@ if str(_TRADITIONAL) not in sys.path:
 import lfm2_gguf
 import integer_requant
 import npu_assembler
+import npu_model_compiler
+import tvm_relax_backend
 
 FORMAT_VERSION = 1
 CALIBRATION_FORMAT = "lfm2_w4a8_static_calibration_v1"
@@ -60,6 +63,8 @@ EMBED_REQUANT_PARAMS_L1 = 0x06000
 FIRST_NORM_GAMMA_L1 = 0x06400
 FIRST_NORM_PARAMS_L1 = 0x06800
 FIRST_NORM_OUTPUT_L1 = 0x07000
+FIRST_SHORTCONV_REQUANT_PARAMS_L1 = 0x4F000
+FIRST_SHORTCONV_CORE_L1 = 0x50000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -219,6 +224,134 @@ def _allocate_rmsnorm_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _binary32_product(left: float, right: float, name: str) -> float:
+    product = float(left) * float(right)
+    try:
+        value = struct.unpack("<f", struct.pack("<f", product))[0]
+    except OverflowError as error:
+        raise LFM2FrontendError(f"{name} overflows binary32") from error
+    if not math.isfinite(value) or value <= 0.0:
+        raise LFM2FrontendError(f"{name} must be positive and finite")
+    return value
+
+
+def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
+    bindings = sorted(
+        plan["external_constants"], key=lambda item: int(item["export_byte_offset"])
+    )
+    binding_by_name = {str(item["name"]): item for item in bindings}
+    next_offset = {
+        str(binding["name"]): (
+            int(bindings[index + 1]["export_byte_offset"])
+            if index + 1 < len(bindings)
+            else int(plan["totals"]["external_weight_image_bytes"])
+        )
+        for index, binding in enumerate(bindings)
+    }
+    activation_scales = plan["calibration"]["activation_scales"]
+    linear_scales = plan["calibration"]["linear_input_scales"]
+    entries: dict[str, dict[str, Any]] = {}
+    for layer_index, layer in enumerate(plan["layers"]):
+        if layer["kind"] != "shortconv":
+            continue
+        prefix = f"layer_{layer_index}_shortconv"
+        tensor_name = f"blk.{layer_index}.shortconv.conv.weight"
+        out_proj_name = f"blk.{layer_index}.shortconv.out_proj.weight"
+        binding = binding_by_name[tensor_name]
+        input_scale = _binary32_scale(
+            activation_scales[f"{prefix}_in_proj"],
+            f"activation_scales.{prefix}_in_proj",
+        )
+        conv_scale = _binary32_scale(
+            activation_scales[f"{prefix}_conv_requantize"],
+            f"activation_scales.{prefix}_conv_requantize",
+        )
+        output_scale = _binary32_scale(
+            activation_scales[f"{prefix}_output_requantize"],
+            f"activation_scales.{prefix}_output_requantize",
+        )
+        out_proj_scale = _binary32_scale(
+            linear_scales[out_proj_name],
+            f"linear_input_scales.{out_proj_name}",
+        )
+        if output_scale != out_proj_scale:
+            raise LFM2FrontendError(
+                f"layer {layer_index} ShortConv output scale does not match "
+                "its out-proj input scale"
+            )
+        input_gate_scale = _binary32_product(
+            input_scale, input_scale, f"layer {layer_index} input gate scale"
+        )
+        output_gate_scale = _binary32_product(
+            input_scale, conv_scale, f"layer {layer_index} output gate scale"
+        )
+        parameter_offset = _align_up(
+            int(binding["export_byte_offset"]) + int(binding["export_bytes"]),
+            64,
+        )
+        in_proj_requant_offset = parameter_offset
+        conv_requant_offset = in_proj_requant_offset + 64
+        output_requant_offset = conv_requant_offset + 64
+        end = output_requant_offset + 64
+        if end > next_offset[tensor_name]:
+            raise LFM2FrontendError(
+                f"ShortConv parameters for layer {layer_index} do not fit "
+                "the compiler-owned alignment gap"
+            )
+        first_window = int(binding["export_byte_offset"]) // ADDRESS_WINDOW_BYTES
+        if (end - 1) // ADDRESS_WINDOW_BYTES != first_window:
+            raise LFM2FrontendError("ShortConv parameters cross a weight window")
+        entries[str(layer_index)] = {
+            "layer": layer_index,
+            "conv_tensor": tensor_name,
+            "conv_global_byte_offset": int(binding["export_byte_offset"]),
+            "conv_bytes": int(binding["export_bytes"]),
+            "in_proj_requant_global_byte_offset": in_proj_requant_offset,
+            "conv_requant_global_byte_offset": conv_requant_offset,
+            "output_requant_global_byte_offset": output_requant_offset,
+            "parameter_bytes": 192,
+            "allocation_end": end,
+            "weight_window": first_window,
+            "conv_window_byte_offset": (
+                int(binding["export_byte_offset"]) % ADDRESS_WINDOW_BYTES
+            ),
+            "in_proj_requant_window_byte_offset": (
+                in_proj_requant_offset % ADDRESS_WINDOW_BYTES
+            ),
+            "conv_requant_window_byte_offset": (
+                conv_requant_offset % ADDRESS_WINDOW_BYTES
+            ),
+            "output_requant_window_byte_offset": (
+                output_requant_offset % ADDRESS_WINDOW_BYTES
+            ),
+            "in_proj_output_scale": input_scale,
+            "input_gate_accumulator_scale": input_gate_scale,
+            "conv_output_scale": conv_scale,
+            "output_gate_accumulator_scale": output_gate_scale,
+            "output_scale": output_scale,
+        }
+    if len(entries) != 10:
+        raise LFM2FrontendError(
+            f"expected 10 LFM2 ShortConv parameter records, got {len(entries)}"
+        )
+    result = {
+        "format": "lfm2_shortconv_static_parameters_v1",
+        "entries": entries,
+        "entry_count": len(entries),
+        "transformed_conv_bytes": sum(
+            int(entry["conv_bytes"]) for entry in entries.values()
+        ),
+        "additional_parameter_bytes": sum(
+            int(entry["parameter_bytes"]) for entry in entries.values()
+        ),
+        "occupies_existing_alignment_gaps": True,
+        "runtime_cpu_copy_required": False,
+        "runtime_parameter_math": False,
+    }
+    plan["shortconv_static_parameters"] = result
+    return result
+
+
 def apply_static_calibration_profile(
     plan: dict[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -309,6 +442,8 @@ def apply_static_calibration_profile(
     plan["capability_gates"]["real_rmsnorm_kernel_available"] = True
     _allocate_rmsnorm_static_parameters(plan)
     plan["capability_gates"]["static_rmsnorm_parameter_layout_available"] = True
+    _allocate_shortconv_static_parameters(plan)
+    plan["capability_gates"]["static_shortconv_parameter_layout_available"] = True
     for layer in plan["layers"]:
         for operation in layer["operations"]:
             if operation["operator"] == "RMSNorm":
@@ -891,6 +1026,74 @@ def _rmsnorm_static_parameter_payloads(
     return result
 
 
+def _shortconv_static_parameter_payloads(
+    source: str | Path,
+    model: lfm2_gguf.GGUFModel,
+    plan: dict[str, Any],
+) -> list[tuple[int, bytes]]:
+    static_parameters = plan.get("shortconv_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        return []
+    result: list[tuple[int, bytes]] = []
+    for entry in static_parameters["entries"].values():
+        tensor_name = str(entry["conv_tensor"])
+        tensor = model.tensor(tensor_name)
+        hidden = int(plan["model"]["hidden"])
+        if tensor.dimensions != (SHORTCONV_STATE_ROWS, hidden):
+            raise LFM2FrontendError(
+                f"ShortConv tensor {tensor_name!r} changed shape"
+            )
+        raw = lfm2_gguf.read_tensor_bytes(source, model, tensor_name)
+        source_values = struct.unpack(f"<{tensor.element_count}f", raw)
+        input_gate_scale = float(entry["input_gate_accumulator_scale"])
+        transformed = bytearray()
+        for tile in range(hidden // 256):
+            for tap in range(SHORTCONV_STATE_ROWS):
+                for column in range(256):
+                    channel = tile * 256 + column
+                    value = source_values[channel * SHORTCONV_STATE_ROWS + tap]
+                    transformed.extend(
+                        struct.pack("<f", float(value) * input_gate_scale)
+                    )
+        if len(transformed) != int(entry["conv_bytes"]):
+            raise LFM2FrontendError("transformed ShortConv size changed")
+        in_proj_requant = integer_requant.prepare_qfp32_requant_parameters(
+            float(entry["in_proj_output_scale"]), 0, "int8"
+        ).pack()
+        conv_requant = integer_requant.prepare_qfp32_requant_parameters(
+            float(entry["conv_output_scale"]), 0, "int8"
+        ).pack()
+        output_requant = integer_requant.prepare_qrequant_parameters(
+            float(entry["output_gate_accumulator_scale"]),
+            float(entry["output_scale"]),
+            0,
+            "int8",
+        ).pack()
+        entry["conv_sha256"] = hashlib.sha256(transformed).hexdigest()
+        entry["in_proj_requant_sha256"] = hashlib.sha256(
+            in_proj_requant
+        ).hexdigest()
+        entry["conv_requant_sha256"] = hashlib.sha256(conv_requant).hexdigest()
+        entry["output_requant_sha256"] = hashlib.sha256(
+            output_requant
+        ).hexdigest()
+        result.extend(
+            [
+                (int(entry["conv_global_byte_offset"]), bytes(transformed)),
+                (
+                    int(entry["in_proj_requant_global_byte_offset"]),
+                    in_proj_requant,
+                ),
+                (int(entry["conv_requant_global_byte_offset"]), conv_requant),
+                (
+                    int(entry["output_requant_global_byte_offset"]),
+                    output_requant,
+                ),
+            ]
+        )
+    return result
+
+
 def _assign_weight_windows(
     bindings: Sequence[dict[str, Any]],
     linear_plans: Mapping[str, dict[str, Any]],
@@ -1080,6 +1283,11 @@ def write_external_weight_image(
             ):
                 stream.seek(offset)
                 stream.write(payload)
+            for offset, payload in _shortconv_static_parameter_payloads(
+                source_path, model, plan
+            ):
+                stream.seek(offset)
+                stream.write(payload)
             stream.flush()
         if temporary.stat().st_size != expected_bytes:
             raise LFM2FrontendError("external weight image size changed while writing")
@@ -1103,6 +1311,9 @@ def write_external_weight_image(
         ),
         "rmsnorm_static_parameters_written": isinstance(
             plan.get("rmsnorm_static_parameters"), Mapping
+        ),
+        "shortconv_static_parameters_written": isinstance(
+            plan.get("shortconv_static_parameters"), Mapping
         ),
         "cpu_runtime_copy_required": False,
     }
@@ -2146,6 +2357,7 @@ def build_real_shortconv_core_description(
     plan: Mapping[str, Any],
     layer_index: int,
     *,
+    input_gate_accumulator_scale: float = 1.0,
     conv_output_scale: float = 1.0,
     gated_accumulator_scale: float = 0.5,
     output_scale: float = 1.0,
@@ -2159,6 +2371,7 @@ def build_real_shortconv_core_description(
     """
 
     for name, value in (
+        ("input_gate_accumulator_scale", input_gate_accumulator_scale),
         ("conv_output_scale", conv_output_scale),
         ("gated_accumulator_scale", gated_accumulator_scale),
         ("output_scale", output_scale),
@@ -2206,8 +2419,15 @@ def build_real_shortconv_core_description(
             for column in range(tile_width):
                 channel = tile * tile_width + column
                 word = source_words[channel * SHORTCONV_STATE_ROWS + tap]
+                value = struct.unpack("<f", struct.pack("<I", word))[0]
+                scaled = value * float(input_gate_accumulator_scale)
+                if not math.isfinite(scaled):
+                    raise LFM2FrontendError(
+                        "scaled ShortConv coefficient is not finite"
+                    )
+                scaled_word = struct.unpack("<i", struct.pack("<f", scaled))[0]
                 reordered_words.append(
-                    word if word < (1 << 31) else word - (1 << 32)
+                    scaled_word
                 )
 
     def tensor_spec(name: str, shape: list[int], dtype: str) -> dict[str, Any]:
@@ -2286,8 +2506,271 @@ def build_real_shortconv_core_description(
             "source_layout": "channel_major_three_adjacent_taps",
             "npu_layout": "tile_history_row_channel",
             "runtime_weight_reorder": False,
+            "input_gate_accumulator_scale": float(
+                input_gate_accumulator_scale
+            ),
         },
     }
+
+
+def _relocate_l1_value(value: Any, delta: int) -> Any:
+    if isinstance(value, dict):
+        result = {
+            key: _relocate_l1_value(item, delta) for key, item in value.items()
+        }
+        if result.get("space") == "l1" and isinstance(result.get("addr"), int):
+            result["addr"] += delta
+        return result
+    if isinstance(value, list):
+        return [_relocate_l1_value(item, delta) for item in value]
+    return value
+
+
+def build_embedding_first_shortconv_core_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    core_l1_base: int = FIRST_SHORTCONV_CORE_L1,
+    requant_params_l1_addr: int = FIRST_SHORTCONV_REQUANT_PARAMS_L1,
+) -> dict[str, Any]:
+    """Connect the first projection to a persistent, entirely NPU ShortConv."""
+
+    static_parameters = plan.get("shortconv_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        raise LFM2FrontendError(
+            "first ShortConv core requires static calibrated parameters"
+        )
+    entry = static_parameters["entries"].get("0")
+    if not isinstance(entry, Mapping) or int(entry["weight_window"]) != 0:
+        raise LFM2FrontendError(
+            "first ShortConv parameters must reside in weight window zero"
+        )
+    description = build_real_shortconv_core_description(
+        str(plan["model"]["source"]),
+        plan,
+        0,
+        input_gate_accumulator_scale=float(
+            entry["input_gate_accumulator_scale"]
+        ),
+        conv_output_scale=float(entry["conv_output_scale"]),
+        gated_accumulator_scale=float(
+            entry["output_gate_accumulator_scale"]
+        ),
+        output_scale=float(entry["output_scale"]),
+    )
+    core = tvm_relax_backend.compile_relax_function(
+        description,
+        npu_model_compiler.TargetConfig(),
+        source_name="lfm2_layer0_shortconv_core.json",
+    )
+    original_base = int(core.runtime["l1_base"])
+    if (
+        not isinstance(core_l1_base, int)
+        or isinstance(core_l1_base, bool)
+        or core_l1_base % 256
+        or core_l1_base < 0
+    ):
+        raise LFM2FrontendError(
+            "first ShortConv core L1 base must be 256-byte aligned"
+        )
+    delta = core_l1_base - original_base
+    relocated_end = int(core.runtime["l1_allocation_end"]) + delta
+    if delta < 0 or relocated_end > L1_BYTES:
+        raise LFM2FrontendError("first ShortConv core exceeds L1 capacity")
+    if (
+        not isinstance(requant_params_l1_addr, int)
+        or isinstance(requant_params_l1_addr, bool)
+        or requant_params_l1_addr % 16
+        or requant_params_l1_addr < 0
+        or requant_params_l1_addr + 64 > core_l1_base
+    ):
+        raise LFM2FrontendError(
+            "first ShortConv requant parameter address overlaps its core"
+        )
+
+    document = build_embedding_first_shortconv_in_proj_kernel_document(plan)
+    core_tensors = copy.deepcopy(core.low_ir["tensors"])
+    for tensor in core_tensors.values():
+        tensor["addr"] = int(tensor["addr"]) + delta
+    collisions = set(document["tensors"]) & set(core_tensors)
+    if collisions:
+        raise AssertionError(
+            "composed ShortConv core has duplicate tensors: "
+            + ", ".join(sorted(collisions))
+        )
+    document["tensors"].update(core_tensors)
+    document["tensors"]["first_shortconv_in_proj_requant_params"] = {
+        "addr": requant_params_l1_addr,
+        "space": "l1",
+        "dtype": "int32",
+    }
+    operations = document["operations"]
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"layer0.shortconv_link.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(entry["in_proj_requant_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": "first_shortconv_in_proj_requant_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    gate_names = ("b_gate", "c_gate", "x_gate")
+    for gate_index, gate_name in enumerate(gate_names):
+        destination = int(core_tensors[gate_name]["addr"])
+        for tile in range(4):
+            append(
+                "complex",
+                "FP32_REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": LINEAR_ACC_L1
+                            + gate_index * 1024 * 4
+                            + tile * 256 * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": destination + tile * 256,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": "first_shortconv_in_proj_requant_params",
+                    },
+                    "complex": {"rows": 1, "length": 256},
+                },
+            )
+
+    constant_offsets = {
+        "conv_scales": int(entry["conv_window_byte_offset"]),
+        "__qfp32_requant_params_0": int(
+            entry["conv_requant_window_byte_offset"]
+        ),
+        "__qrequant_params_1": int(
+            entry["output_requant_window_byte_offset"]
+        ),
+    }
+    for source_operation in core.low_ir["operations"]:
+        name = str(source_operation["name"])
+        if name.startswith("__load_input_") or name.startswith("__store_output_"):
+            continue
+        operation = _relocate_l1_value(copy.deepcopy(source_operation), delta)
+        operation["name"] = f"layer0.shortconv_core.{name}"
+        operation.pop("wait_events", None)
+        operation.pop("signal_event", None)
+        operation["flags"] = {"ordered": True}
+        if name.startswith("__load_constant_"):
+            constant_name = str(operation.get("planning", {}).get("constant_name"))
+            if constant_name not in constant_offsets:
+                raise LFM2FrontendError(
+                    f"unmapped first ShortConv constant {constant_name!r}"
+                )
+            operation["fields"]["common"]["src0"]["addr"] = (
+                constant_offsets[constant_name]
+            )
+            operation["fields"]["common"]["src0"]["base_select"] = "weight"
+        operations.append(operation)
+
+    state_addr = int(core_tensors["state"]["addr"])
+    next_state_addr = int(core_tensors["next_state"]["addr"])
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": next_state_addr,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+                "dst": {
+                    "addr": state_addr,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            },
+            "dma": {"shape": [3 * 1024], "count": 3 * 1024},
+        },
+    )
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_shortconv_core_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "in_proj_output_l1_addr": LINEAR_ACC_L1,
+        "shortconv_output_l1_addr": int(core_tensors["output_int8"]["addr"]),
+        "shortconv_state_l1_addr": state_addr,
+        "shortconv_state_bytes": 3 * 1024 * 4,
+        "shortconv_state_initialization": "zero_once_before_first_token",
+        "shortconv_state_persistence": "l1_across_run_token_calls",
+        "command_count": len(operations),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "weight_window": 0,
+        "whole_token_executable": False,
+    }
+    return document
+
+
+def write_embedding_first_shortconv_core_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Persist token lookup through the first stateful ShortConv core."""
+
+    document = build_embedding_first_shortconv_core_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    artifact = {
+        "format": "lfm2_embedding_first_shortconv_core_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "runtime_cpu_bytes_per_token": int(
+            metadata["runtime_cpu_bytes_per_token"]
+        ),
+        "intermediate_cpu_copy_bytes": int(
+            metadata["intermediate_cpu_copy_bytes"]
+        ),
+        "runtime_cpu_vector_math": bool(metadata["runtime_cpu_vector_math"]),
+        "shortconv_output_l1_addr": int(metadata["shortconv_output_l1_addr"]),
+        "shortconv_state_l1_addr": int(metadata["shortconv_state_l1_addr"]),
+        "shortconv_state_bytes": int(metadata["shortconv_state_bytes"]),
+        "whole_token_executable": False,
+    }
+    plan["first_shortconv_core_artifact"] = artifact
+    plan["capability_gates"]["first_shortconv_core_program_emitted"] = True
+    return artifact
 
 
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
@@ -3319,7 +3802,9 @@ def build_export_plan(
             "linear_activation_scales_bound": False,
             "real_rmsnorm_kernel_available": False,
             "static_rmsnorm_parameter_layout_available": False,
+            "static_shortconv_parameter_layout_available": False,
             "first_layer_entry_program_emitted": False,
+            "first_shortconv_core_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -3348,6 +3833,7 @@ def write_export_plan(
     embedding_output: str | Path | None = None,
     linear_backbone_output: str | Path | None = None,
     first_layer_output: str | Path | None = None,
+    first_shortconv_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -3377,6 +3863,8 @@ def write_export_plan(
         write_linear_backbone_image(plan, linear_backbone_output)
     if first_layer_output is not None:
         write_embedding_first_shortconv_in_proj_image(plan, first_layer_output)
+    if first_shortconv_output is not None:
+        write_embedding_first_shortconv_core_image(plan, first_shortconv_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -3401,6 +3889,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--embedding-output", type=Path)
     parser.add_argument("--linear-backbone-output", type=Path)
     parser.add_argument("--first-layer-output", type=Path)
+    parser.add_argument("--first-shortconv-output", type=Path)
     parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
@@ -3422,6 +3911,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         embedding_output=arguments.embedding_output,
         linear_backbone_output=arguments.linear_backbone_output,
         first_layer_output=arguments.first_layer_output,
+        first_shortconv_output=arguments.first_shortconv_output,
         calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
@@ -3450,6 +3940,7 @@ __all__ = [
     "LFM2FrontendError",
     "apply_static_calibration_profile",
     "build_embedding_first_norm_kernel_document",
+    "build_embedding_first_shortconv_core_kernel_document",
     "build_embedding_first_shortconv_in_proj_kernel_document",
     "build_export_plan",
     "build_linear_backbone_kernel_document",
@@ -3462,6 +3953,7 @@ __all__ = [
     "build_tokenizer_image",
     "load_static_calibration_profile",
     "write_external_weight_image",
+    "write_embedding_first_shortconv_core_image",
     "write_embedding_first_shortconv_in_proj_image",
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",

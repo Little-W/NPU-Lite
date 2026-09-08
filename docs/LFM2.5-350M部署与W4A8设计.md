@@ -38,14 +38,15 @@ sha256 = 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d
 
 ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层 3-tap depthwise Conv 的 122880-byte F32 权重也已计入固定权重流量。TVM 后端现已支持 ShortConv 内核 lowering：`B⊙x`、三行状态更新、3-tap Conv、FP32→INT8、`C⊙conv(u)` 和最终重量化均生成静态 NPU 命令。完整 LFM GGUF 图尚未实例化这套内核，因此整模型周期仍是预算而不是 token 实测。
 
-每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并用 12 条 L1 `COPY_1D` 更新 `[4片,3行,256通道]` 状态。真实尺寸 CModel 门禁验证了 93 条编译器生成命令和 1024 个通道，实测 20454 cycle/layer，即 204540 cycle/token；低于 300000-cycle ShortConv 预算。剩余工作是连接完整 LFM `in_proj/out_proj` 并使状态跨 token 常驻 L1。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
+每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并用 12 条 L1 `COPY_1D` 更新 `[4片,3行,256通道]` 状态。真实尺寸 CModel 门禁验证了 93 条编译器生成命令和 1024 个通道，实测 20454 cycle/layer，即 204540 cycle/token；低于 300000-cycle ShortConv 预算。首层 `in_proj`、gate、卷积和跨 token L1 状态现已连接，剩余工作是连接 `out_proj`、残差及后续层。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
 
 真实 GGUF 卷积权重也已接入同一生成链。源文件把每个通道的三个 FP32 tap 连续保存，
 编译器在导出期重排为硬件使用的 `[4 tile,3 history row,256 channel]`，目标端不执行
 权重转置。`blk.0.shortconv.conv.weight` 的 3,072 个真实 FP32 系数生成 12,480-byte
 常量区和相同的 93 条命令；CModel 使用确定性 gate/state 输入逐位核对全部 1,024 个
-卷积输出，仍为 20,454 cycle。输出重量化 scale 保留为编译期参数，待逐层校准结果
-确定后固化；这项门禁只证明真实卷积权重和布局已经接通，不代表完整 token 已可执行。
+卷积输出，仍为 20,454 cycle。输出重量化 scale 现由逐层校准结果固化；这项单核门禁
+与后续首层连续程序门禁共同覆盖真实卷积权重、布局、scale 和状态，不代表完整 token
+已可执行。
 
 ### 2.2 整模型静态导出规划与逐 token 串口输出
 
@@ -98,8 +99,25 @@ RMSNorm 和 `shortconv.in_proj` 共 789 条命令、12,624 byte。编译器让 N
 Matrix A 使用同一 L1 地址，并在导出时拒绝生产者/消费者 scale 不一致的计划；目标
 CPU 每 token 只写 4-byte token ID，中间张量 CPU 搬运为 0 byte。真实权重 CModel
 验证 3,072/3,072 个 FP32 投影结果逐位一致，总计 746,569 cycle，即 100 MHz 下
-7.46569 ms。这个周期仍是 ordered 功能基线，后续需要将 in-proj 输出接到 ShortConv
-gate/状态核并重叠权重 DMA、Matrix 与 Reduce。
+7.46569 ms。这个周期是 ordered 功能基线；下述后继程序已经接入 ShortConv gate 与
+状态，后续性能工作仍需重叠权重 DMA、Matrix 与 Reduce。
+
+首层入口现已进一步接到完整 ShortConv core。编译器为 B/C/x 三个 gate 生成 12 条
+`FP32_REQUANTIZE`，随后执行输入门控、三行状态移位、真实 3-tap depthwise Conv、
+输出门控与最终重量化；`[4,3,256]` INT32 状态占 12,288 byte，在首次 token 前清零，
+每轮由 NPU DMA 将 `next_state` 写回同一 L1 常驻区。组合程序共 889 条 cmd128、
+14,224 byte，其中 DMA/Complex/Matrix/Vector 分别为 409/224/192/64 条。运行期 CPU
+仍只写 4-byte token ID，中间激活和状态 CPU copy 均为 0 byte。真实校准 scale 与
+真实 GGUF 权重的 CModel 门禁验证 1,024/1,024 个输出和 3,072/3,072 个状态字逐字节
+一致，总计 762,775 cycle，即 100 MHz 下 7.62775 ms；相对 in-proj 入口新增
+16,206 cycle。
+
+卷积的 `input_gate_accumulator_scale=in_proj_output_scale²` 在编译期乘入 FP32 tap，
+避免把 INT32 gate code 当作无尺度实数。10 层共重排 122,880 byte 卷积系数，并生成
+1,920 byte 的 in-proj、conv 和 output-gate 重量化参数；参数全部放入原有对齐空隙，
+完整权重镜像仍为 265,502,720 byte，SHA-256 为
+`5ae647b06d25975c9cab8fecd1e81b1c7861087ae169cf80ef428d52564ff7c4`。对应首层命令
+SHA-256 为 `89e6b44c6a1ec1bdcfe43915eab3a7af58e4b7e7ae0618502d13ca1d8c488913`。
 
 线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
 基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
