@@ -64,7 +64,9 @@ FIRST_NORM_GAMMA_L1 = 0x06400
 FIRST_NORM_PARAMS_L1 = 0x06800
 FIRST_NORM_OUTPUT_L1 = 0x07000
 FIRST_SHORTCONV_REQUANT_PARAMS_L1 = 0x4F000
+FIRST_MIXER_REQUANT_PARAMS_L1 = 0x4F040
 FIRST_SHORTCONV_CORE_L1 = 0x50000
+FIRST_MIXER_RESIDUAL_FP32_L1 = 0x5B000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -270,6 +272,10 @@ def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any
             activation_scales[f"{prefix}_output_requantize"],
             f"activation_scales.{prefix}_output_requantize",
         )
+        mixer_residual_scale = _binary32_scale(
+            activation_scales[f"layer_{layer_index}_mixer_residual"],
+            f"activation_scales.layer_{layer_index}_mixer_residual",
+        )
         out_proj_scale = _binary32_scale(
             linear_scales[out_proj_name],
             f"linear_input_scales.{out_proj_name}",
@@ -292,7 +298,8 @@ def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any
         in_proj_requant_offset = parameter_offset
         conv_requant_offset = in_proj_requant_offset + 64
         output_requant_offset = conv_requant_offset + 64
-        end = output_requant_offset + 64
+        mixer_residual_requant_offset = output_requant_offset + 64
+        end = mixer_residual_requant_offset + 64
         if end > next_offset[tensor_name]:
             raise LFM2FrontendError(
                 f"ShortConv parameters for layer {layer_index} do not fit "
@@ -309,7 +316,10 @@ def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any
             "in_proj_requant_global_byte_offset": in_proj_requant_offset,
             "conv_requant_global_byte_offset": conv_requant_offset,
             "output_requant_global_byte_offset": output_requant_offset,
-            "parameter_bytes": 192,
+            "mixer_residual_requant_global_byte_offset": (
+                mixer_residual_requant_offset
+            ),
+            "parameter_bytes": 256,
             "allocation_end": end,
             "weight_window": first_window,
             "conv_window_byte_offset": (
@@ -324,11 +334,15 @@ def _allocate_shortconv_static_parameters(plan: dict[str, Any]) -> dict[str, Any
             "output_requant_window_byte_offset": (
                 output_requant_offset % ADDRESS_WINDOW_BYTES
             ),
+            "mixer_residual_requant_window_byte_offset": (
+                mixer_residual_requant_offset % ADDRESS_WINDOW_BYTES
+            ),
             "in_proj_output_scale": input_scale,
             "input_gate_accumulator_scale": input_gate_scale,
             "conv_output_scale": conv_scale,
             "output_gate_accumulator_scale": output_gate_scale,
             "output_scale": output_scale,
+            "mixer_residual_output_scale": mixer_residual_scale,
         }
     if len(entries) != 10:
         raise LFM2FrontendError(
@@ -1069,6 +1083,11 @@ def _shortconv_static_parameter_payloads(
             0,
             "int8",
         ).pack()
+        mixer_residual_requant = (
+            integer_requant.prepare_qfp32_requant_parameters(
+                float(entry["mixer_residual_output_scale"]), 0, "int8"
+            ).pack()
+        )
         entry["conv_sha256"] = hashlib.sha256(transformed).hexdigest()
         entry["in_proj_requant_sha256"] = hashlib.sha256(
             in_proj_requant
@@ -1076,6 +1095,9 @@ def _shortconv_static_parameter_payloads(
         entry["conv_requant_sha256"] = hashlib.sha256(conv_requant).hexdigest()
         entry["output_requant_sha256"] = hashlib.sha256(
             output_requant
+        ).hexdigest()
+        entry["mixer_residual_requant_sha256"] = hashlib.sha256(
+            mixer_residual_requant
         ).hexdigest()
         result.extend(
             [
@@ -1088,6 +1110,10 @@ def _shortconv_static_parameter_payloads(
                 (
                     int(entry["output_requant_global_byte_offset"]),
                     output_requant,
+                ),
+                (
+                    int(entry["mixer_residual_requant_global_byte_offset"]),
+                    mixer_residual_requant,
                 ),
             ]
         )
@@ -2721,6 +2747,7 @@ def build_embedding_first_shortconv_core_kernel_document(
         "shortconv_output_l1_addr": int(core_tensors["output_int8"]["addr"]),
         "shortconv_state_l1_addr": state_addr,
         "shortconv_state_bytes": 3 * 1024 * 4,
+        "shortconv_l1_allocation_end": relocated_end,
         "shortconv_state_initialization": "zero_once_before_first_token",
         "shortconv_state_persistence": "l1_across_run_token_calls",
         "command_count": len(operations),
@@ -2770,6 +2797,219 @@ def write_embedding_first_shortconv_core_image(
     }
     plan["first_shortconv_core_artifact"] = artifact
     plan["capability_gates"]["first_shortconv_core_program_emitted"] = True
+    return artifact
+
+
+def build_embedding_first_shortconv_mixer_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    residual_fp32_l1_addr: int = FIRST_MIXER_RESIDUAL_FP32_L1,
+    residual_int8_l1_addr: int = FIRST_NORM_OUTPUT_L1,
+    requant_params_l1_addr: int = FIRST_MIXER_REQUANT_PARAMS_L1,
+) -> dict[str, Any]:
+    """Connect the first ShortConv out-projection and mixer residual."""
+
+    static_parameters = plan.get("shortconv_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        raise LFM2FrontendError("first mixer requires static ShortConv parameters")
+    entry = static_parameters["entries"].get("0")
+    if not isinstance(entry, Mapping) or int(entry["weight_window"]) != 0:
+        raise LFM2FrontendError("first mixer parameters must use weight window zero")
+    for name, address, alignment, size in (
+        ("residual_fp32_l1_addr", residual_fp32_l1_addr, 16, 1024 * 4),
+        ("residual_int8_l1_addr", residual_int8_l1_addr, 16, 1024),
+        ("requant_params_l1_addr", requant_params_l1_addr, 16, 64),
+    ):
+        if (
+            not isinstance(address, int)
+            or isinstance(address, bool)
+            or address < 0
+            or address % alignment
+            or address + size > L1_BYTES
+        ):
+            raise LFM2FrontendError(f"{name} is outside aligned L1 storage")
+
+    document = build_embedding_first_shortconv_core_kernel_document(plan)
+    core_output_addr = int(document["metadata"]["shortconv_output_l1_addr"])
+    core_allocation_end = int(
+        document["metadata"]["shortconv_l1_allocation_end"]
+    )
+    if residual_fp32_l1_addr < core_allocation_end:
+        raise LFM2FrontendError("first mixer residual overlaps ShortConv storage")
+    out_proj_name = "blk.0.shortconv.out_proj.weight"
+    out_proj = build_native_linear_kernel_document(
+        plan,
+        out_proj_name,
+        initial_weight_window=0,
+        restore_weight_window=False,
+        activation_l1_addr=core_output_addr,
+        accumulator_l1_addr=LINEAR_ACC_L1,
+    )
+    if int(out_proj["metadata"]["final_weight_window"]) != 0:
+        raise LFM2FrontendError("first ShortConv out-proj must finish in window zero")
+    for name, tensor in out_proj["tensors"].items():
+        if name in document["tensors"] and document["tensors"][name] != tensor:
+            raise AssertionError(f"first mixer tensor {name!r} changed allocation")
+        document["tensors"][name] = tensor
+    document["tensors"].update(
+        {
+            "first_mixer_residual_fp32": {
+                "addr": residual_fp32_l1_addr,
+                "space": "l1",
+                "dtype": "int32",
+            },
+            "first_mixer_residual_int8": {
+                "addr": residual_int8_l1_addr,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_mixer_requant_params": {
+                "addr": requant_params_l1_addr,
+                "space": "l1",
+                "dtype": "int32",
+            },
+        }
+    )
+    operations = document["operations"]
+    operations.extend(copy.deepcopy(out_proj["operations"]))
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"layer0.mixer_link.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(
+                        entry["mixer_residual_requant_window_byte_offset"]
+                    ),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": "first_mixer_requant_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    for tile in range(4):
+        append(
+            "complex",
+            "FP32_ADD",
+            {
+                "common": {
+                    "src0": {
+                        "addr": EMBED_OUTPUT_L1 + tile * 256 * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "src1": {
+                        "addr": LINEAR_ACC_L1 + tile * 256 * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": residual_fp32_l1_addr + tile * 256 * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for tile in range(4):
+        append(
+            "complex",
+            "FP32_REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": residual_fp32_l1_addr + tile * 256 * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": residual_int8_l1_addr + tile * 256,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_mixer_requant_params",
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_shortconv_mixer_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "shortconv_state_l1_addr": int(
+            document["tensors"]["state"]["addr"]
+        ),
+        "shortconv_state_bytes": 3 * 1024 * 4,
+        "mixer_residual_fp32_l1_addr": residual_fp32_l1_addr,
+        "mixer_residual_int8_l1_addr": residual_int8_l1_addr,
+        "mixer_residual_int8_scale": float(
+            entry["mixer_residual_output_scale"]
+        ),
+        "command_count": len(operations),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "weight_window": 0,
+        "whole_token_executable": False,
+    }
+    return document
+
+
+def write_embedding_first_shortconv_mixer_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Persist token lookup through the first mixer residual."""
+
+    document = build_embedding_first_shortconv_mixer_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    artifact = {
+        "format": "lfm2_embedding_first_shortconv_mixer_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "mixer_residual_fp32_l1_addr": int(
+            metadata["mixer_residual_fp32_l1_addr"]
+        ),
+        "mixer_residual_int8_l1_addr": int(
+            metadata["mixer_residual_int8_l1_addr"]
+        ),
+        "whole_token_executable": False,
+    }
+    plan["first_shortconv_mixer_artifact"] = artifact
+    plan["capability_gates"]["first_shortconv_mixer_program_emitted"] = True
     return artifact
 
 
@@ -3805,6 +4045,7 @@ def build_export_plan(
             "static_shortconv_parameter_layout_available": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
+            "first_shortconv_mixer_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -3834,6 +4075,7 @@ def write_export_plan(
     linear_backbone_output: str | Path | None = None,
     first_layer_output: str | Path | None = None,
     first_shortconv_output: str | Path | None = None,
+    first_mixer_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -3865,6 +4107,8 @@ def write_export_plan(
         write_embedding_first_shortconv_in_proj_image(plan, first_layer_output)
     if first_shortconv_output is not None:
         write_embedding_first_shortconv_core_image(plan, first_shortconv_output)
+    if first_mixer_output is not None:
+        write_embedding_first_shortconv_mixer_image(plan, first_mixer_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -3890,6 +4134,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--linear-backbone-output", type=Path)
     parser.add_argument("--first-layer-output", type=Path)
     parser.add_argument("--first-shortconv-output", type=Path)
+    parser.add_argument("--first-mixer-output", type=Path)
     parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
@@ -3912,6 +4157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         linear_backbone_output=arguments.linear_backbone_output,
         first_layer_output=arguments.first_layer_output,
         first_shortconv_output=arguments.first_shortconv_output,
+        first_mixer_output=arguments.first_mixer_output,
         calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
@@ -3942,6 +4188,7 @@ __all__ = [
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_shortconv_core_kernel_document",
     "build_embedding_first_shortconv_in_proj_kernel_document",
+    "build_embedding_first_shortconv_mixer_kernel_document",
     "build_export_plan",
     "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",
@@ -3955,6 +4202,7 @@ __all__ = [
     "write_external_weight_image",
     "write_embedding_first_shortconv_core_image",
     "write_embedding_first_shortconv_in_proj_image",
+    "write_embedding_first_shortconv_mixer_image",
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",
     "write_export_plan",

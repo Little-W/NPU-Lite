@@ -164,7 +164,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   --embedding-output build/lfm2/lfm2.embedding.bin \
   --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin \
   --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin \
-  --first-shortconv-output build/lfm2/lfm2.first_shortconv.cmd.bin
+  --first-shortconv-output build/lfm2/lfm2.first_shortconv.cmd.bin \
+  --first-mixer-output build/lfm2/lfm2.first_mixer.cmd.bin
 ```
 
 `lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
@@ -210,8 +211,16 @@ core，仍需连接 `shortconv.out_proj`、残差和后续层后才能生成完�
 ShortConv 的 FP32→INT8 与 INT32→INT8 参数均在编译期生成。卷积系数同时乘入
 `in_proj_output_scale²`，再从 GGUF 的逐通道三 tap 布局转为硬件使用的
 `[4 tile,3 row,256 channel]`；10 层新增 1,920 byte 参数，全部占用既有 32 KiB
-对齐空隙。最新 265,502,720-byte 权重镜像 SHA-256 为
-`5ae647b06d25975c9cab8fecd1e81b1c7861087ae169cf80ef428d52564ff7c4`。
+对齐空隙。
+
+`--first-mixer-output` 再接入真实 `shortconv.out_proj`、FP32 residual add 和供 FFN
+Norm 使用的 INT8 重量化。原始 Q6 embedding 的 FP32 输出一直保留在 L1，out-proj
+也输出 FP32，因此残差无需 CPU 解量化。组合程序为 1,155 条 cmd128、18,480 byte；
+CModel 验证 1,024 个 FP32 residual、1,024 个 INT8 residual 和 3,072 个状态字全部
+一致，共 1,010,582 cycle，即 100 MHz 下 10.10582 ms。每个 ShortConv 层再增加一条
+64-byte residual 重量化参数，10 层静态参数合计 2,560 byte；最新权重镜像仍为
+265,502,720 byte，SHA-256 为
+`8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce

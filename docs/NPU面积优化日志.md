@@ -876,3 +876,27 @@ GGUF 的逐通道相邻三 tap 重排为 `[4 tile,3 row,256 channel]`。10 个 S
 ShortConv core，`whole_token_executable` 与 `one_token_cmodel_validated` 继续保持
 false；下一步连接 `shortconv.out_proj`、残差和首层 FFN。本项未修改 RTL，不计作
 面积或 100 MHz 时序优化。
+
+### 2026-09-09：首层 ShortConv out-proj 与 FP32 mixer residual 接通
+
+首层连续程序继续接入真实 `blk.0.shortconv.out_proj.weight[1024,1024]`。ShortConv
+core 的 1,024 元素 INT8 输出直接作为 Matrix A，Q4 out-proj 的 FP32 accumulator 与
+一直保留在 L1 的原始 Q6 embedding FP32 值通过 4 条 `FP32_ADD` 做残差；随后 4 条
+`FP32_REQUANTIZE` 将结果转换到 `layer_0_mixer_residual` 的编译期 INT8 scale，供后续
+FFN Norm 直接读取。CPU 仍只写 4-byte token ID，out-proj、残差及重量化边界的 CPU
+copy 均为 0 byte，且不执行浮点或向量运算。
+
+组合程序为 1,155 条 cmd128、18,480 byte，DMA/Complex/Matrix/Vector 分别为
+539/296/256/64 条。真实校准和真实 GGUF 权重的 CModel 门禁验证 1,024/1,024 个 FP32
+residual、1,024/1,024 个 INT8 residual 以及 3,072/3,072 个 ShortConv 状态字全部
+一致，计数为 1,010,582 cycle，即 100 MHz 下 10.10582 ms；相对止于 ShortConv core
+的程序增加 247,807 cycle。
+
+编译器为 10 个 ShortConv 层各生成一条额外 64-byte mixer residual 重量化记录，全部
+继续占用卷积权重后的对齐空隙。ShortConv 静态参数合计由 1,920 byte 增至 2,560 byte，
+权重镜像仍为 265,502,720 byte；最新 SHA-256 为
+`8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`。正式 mixer
+命令 SHA-256 为 `56ff6191f7fe7fe1ba062d2e26547d3803465b01d5f144904a24327d80d5ce1e`。
+17 项 LFM 前端和 3 项校准/ShortConv 回归通过。当前程序止于首层 mixer residual，
+尚未连接 FFN，故整 token 和单 token CModel 门禁仍为 false。本项未修改 RTL，不计作
+面积或 100 MHz 时序优化。

@@ -1025,6 +1025,26 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(
             core_document["metadata"]["shortconv_state_l1_addr"], 0x538C0
         )
+        mixer_document = (
+            lfm2_static_frontend.build_embedding_first_shortconv_mixer_kernel_document(
+                plan
+            )
+        )
+        mixer_operations, mixer_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(mixer_document)
+        )
+        self.assertEqual(len(mixer_operations), 1155)
+        self.assertEqual(mixer_document["metadata"]["runtime_cpu_bytes_per_token"], 4)
+        self.assertEqual(mixer_document["metadata"]["intermediate_cpu_copy_bytes"], 0)
+        self.assertFalse(mixer_document["metadata"]["runtime_cpu_vector_math"])
+        self.assertEqual(
+            mixer_document["metadata"]["mixer_residual_fp32_l1_addr"],
+            0x5B000,
+        )
+        self.assertEqual(
+            mixer_document["metadata"]["mixer_residual_int8_l1_addr"],
+            0x07000,
+        )
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
         allocation_end = int(shortconv_entry["allocation_end"])
@@ -1035,6 +1055,11 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             int(shortconv_entry["in_proj_requant_global_byte_offset"]),
             int(shortconv_entry["conv_requant_global_byte_offset"]),
             int(shortconv_entry["output_requant_global_byte_offset"]),
+            int(
+                shortconv_entry[
+                    "mixer_residual_requant_global_byte_offset"
+                ]
+            ),
         }
         for offset, payload in (
             lfm2_static_frontend._shortconv_static_parameter_payloads(
@@ -1103,6 +1128,77 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             dtype=np.int8,
         )
 
+        out_proj_name = "blk.0.shortconv.out_proj.weight"
+        raw_out_proj = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+            MODEL, model, out_proj_name
+        )
+        packed_out_proj = (
+            lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+                raw_out_proj, 1024, 1024
+            )
+        )
+        out_proj_segments = plan["linear_plans"][out_proj_name]["segments"]
+        out_proj_weight_end = max(
+            segment["scale_global_byte_offset"] + segment["scale_bytes"]
+            for segment in out_proj_segments
+        )
+        if len(weight_image) < out_proj_weight_end:
+            weight_image.extend(bytes(out_proj_weight_end - len(weight_image)))
+        out_proj_input_scale = float(shortconv_entry["output_scale"])
+        for segment in out_proj_segments:
+            weight_source = int(segment["weight_byte_offset"])
+            weight_bytes = int(segment["weight_bytes"])
+            weight_destination = int(segment["weight_global_byte_offset"])
+            weight_image[
+                weight_destination : weight_destination + weight_bytes
+            ] = packed_out_proj.weight_bytes[
+                weight_source : weight_source + weight_bytes
+            ]
+            scale_source = int(segment["scale_byte_offset"])
+            scale_bytes = int(segment["scale_bytes"])
+            scale_destination = int(segment["scale_global_byte_offset"])
+            weight_image[
+                scale_destination : scale_destination + scale_bytes
+            ] = lfm2_static_frontend._fold_binary32_scales(
+                packed_out_proj.scale_bytes[
+                    scale_source : scale_source + scale_bytes
+                ],
+                out_proj_input_scale,
+            )
+
+        expected_out_proj = np.empty(1024, dtype=np.float32)
+        for column in range(1024):
+            accumulator = f32(0.0)
+            for block in range(blocks_per_column):
+                offset = (column * blocks_per_column + block) * 18
+                scale, values = (
+                    lfm2_static_frontend.lfm2_gguf.decode_q4_0_block(
+                        raw_out_proj[offset : offset + 18]
+                    )
+                )
+                first = block * 32
+                partial = sum(
+                    int(expected_shortconv_output[first + lane])
+                    * values[lane]
+                    for lane in range(32)
+                )
+                combined_scale = f32(f32(scale) * out_proj_input_scale)
+                accumulator = f32(
+                    accumulator + f32(float(partial) * combined_scale)
+                )
+            expected_out_proj[column] = accumulator
+        expected_mixer_fp32 = np.asarray(
+            [
+                f32(float(embedding_fp32.reshape(-1)[index]) + float(value))
+                for index, value in enumerate(expected_out_proj)
+            ],
+            dtype="<f4",
+        )
+        expected_mixer_int8 = fp32_requant(
+            expected_mixer_fp32,
+            float(shortconv_entry["mixer_residual_output_scale"]),
+        )
+
         repository = ROOT.parent
         cmodel = repository / "cmodel"
         library = cmodel / "build" / "libnpu_cmodel.a"
@@ -1134,6 +1230,22 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             self.assertEqual(exported_core_path.read_bytes(), core_command_image)
             self.assertTrue(
                 plan["capability_gates"]["first_shortconv_core_program_emitted"]
+            )
+            exported_mixer_path = case / "first_shortconv_mixer.cmd.bin"
+            mixer_artifact = (
+                lfm2_static_frontend.write_embedding_first_shortconv_mixer_image(
+                    plan, exported_mixer_path
+                )
+            )
+            self.assertEqual(mixer_artifact["commands"], 1155)
+            self.assertEqual(mixer_artifact["bytes"], 1155 * 16)
+            self.assertEqual(
+                exported_mixer_path.read_bytes(), mixer_command_image
+            )
+            self.assertTrue(
+                plan["capability_gates"][
+                    "first_shortconv_mixer_program_emitted"
+                ]
             )
             command_path = case / "embedding_norm_linear.cmd.bin"
             embedding_path = case / "embedding.bin"
@@ -1240,6 +1352,55 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 outputs and 3072/3072 state words correct "
                 "commands=889 cycles=762775",
                 core_completed.stdout,
+            )
+
+            mixer_command_path = case / "first_mixer.cmd.bin"
+            mixer_expected_fp32_path = case / "first_mixer_fp32.bin"
+            mixer_expected_int8_path = case / "first_mixer_int8.bin"
+            mixer_runner = case / "first_mixer_runner"
+            mixer_command_path.write_bytes(mixer_command_image)
+            mixer_expected_fp32_path.write_bytes(expected_mixer_fp32.tobytes())
+            mixer_expected_int8_path.write_bytes(expected_mixer_int8.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_first_mixer_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(mixer_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            mixer_completed = subprocess.run(
+                [
+                    str(mixer_runner),
+                    str(mixer_command_path),
+                    str(embedding_path),
+                    str(weight_path),
+                    str(mixer_expected_fp32_path),
+                    str(mixer_expected_int8_path),
+                    str(core_expected_state_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 FP32 and INT8 outputs plus 3072/3072 state "
+                "words correct commands=1155 cycles=1010582",
+                mixer_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:

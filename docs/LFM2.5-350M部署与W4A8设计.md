@@ -119,6 +119,20 @@ CPU 每 token 只写 4-byte token ID，中间张量 CPU 搬运为 0 byte。真�
 `5ae647b06d25975c9cab8fecd1e81b1c7861087ae169cf80ef428d52564ff7c4`。对应首层命令
 SHA-256 为 `89e6b44c6a1ec1bdcfe43915eab3a7af58e4b7e7ae0618502d13ca1d8c488913`。
 
+首层 mixer 后半段也已接通。ShortConv 的 1,024 元素 INT8 输出直接作为真实
+`blk.0.shortconv.out_proj.weight[1024,1024]` 的 Matrix A；out-proj 的 FP32 结果与
+一直保留在 L1 的原始 Q6 embedding FP32 值通过 4 条 `FP32_ADD` 完成残差，再由 4 条
+`FP32_REQUANTIZE` 转为 `layer_0_mixer_residual` 的校准 INT8 scale，供 FFN Norm 直接
+使用。完整入口至 mixer residual 共 1,155 条 cmd128、18,480 byte，DMA/Complex/
+Matrix/Vector 分别为 539/296/256/64 条。CModel 验证 1,024/1,024 个 FP32 residual、
+1,024/1,024 个 INT8 residual 和 3,072/3,072 个状态字一致，共 1,010,582 cycle，
+即 100 MHz 下 10.10582 ms；相对 ShortConv core 新增 247,807 cycle。
+
+新增的 residual 重量化参数仍放在卷积绑定后的对齐空隙。10 层 ShortConv 静态参数
+由 1,920 byte 增至 2,560 byte，权重镜像总大小不变；最新镜像 SHA-256 为
+`8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`，mixer 命令
+SHA-256 为 `56ff6191f7fe7fe1ba062d2e26547d3803465b01d5f144904a24327d80d5ce1e`。
+
 线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
 基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
 重叠；因此 embedding、Norm、ShortConv 三路输出、Attention Q/K/V 和 FFN 分支可以
