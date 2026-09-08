@@ -40,6 +40,22 @@ ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层
 
 每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并用 12 条 L1 `COPY_1D` 更新 `[4片,3行,256通道]` 状态。真实尺寸 CModel 门禁验证了 93 条编译器生成命令和 1024 个通道，实测 20454 cycle/layer，即 204540 cycle/token；低于 300000-cycle ShortConv 预算。剩余工作是连接完整 LFM `in_proj/out_proj` 并使状态跨 token 常驻 L1。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
 
+### 2.2 整模型静态导出规划与逐 token 串口输出
+
+`compiler/tvm_backend/lfm2_static_frontend.py` 现可直接读取实际 GGUF，校验 16 层、
+148 个张量和 ShortConv/Attention 层序列，并导出完整的逐层算子拓扑、外部权重绑定、
+ShortConv/KV 常驻状态及所有原生 Q4_0/Q6_K 线性分段。实际模型导出值为 93 个线性
+张量、19,072 条 Matrix、26,240 条 Reduce、354,418,688 MAC；这些数值与独立性能
+预算器一致。规划 manifest 明确保留 `whole_model_npu_program_emitted=false`，因为外部
+常量 codegen、24-bit 地址窗口重定位和逐层 program 连接仍待完成。
+
+同一导出过程生成定长 token 记录表和连续字节区。目标端根据 token ID 进行 O(1)
+查表，不运行 Python tokenizer，也不重新解码已生成的历史。生成的无动态内存 C 循环
+在每次 `run_token` 返回后立即把该 token 的 ByteLevel 原始字节送给 UART 回调，完成后
+才进入下一 token 计算；控制 token 不显示，EOS 立即结束。真实 65,536 词表产物为
+1,445,911 byte，其中字节区 397,271 byte。Host 严格 C11 测试已按“你→好→EOS”顺序
+验证输出为 UTF-8 `你好`，且 EOS 前恰好调用三次模型 token 接口。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

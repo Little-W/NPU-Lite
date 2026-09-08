@@ -584,3 +584,21 @@ TVM Transformer NPU BYOC 的量化 RMSNorm 准入上限由 256 放宽到 4096，
 混合 W8A8 Projection→CPU INT32 Bias 的严格 C11 门禁改为中断模式连续执行两轮模型：两轮各 8 个输出全部正确，CPU bias glue 均实际执行；初始化之后 fill 次数和字节不再增长，copy callback 只增加两轮 NPU 动态输入/输出的 76 byte，证明整模型入口没有按 token 重建 arena、权重或 program。Manifest 和顶层构建摘要新增 `generated_persistent_session` 及三个生命周期符号。
 
 多个独立 NPU 分区仍不能同时持有一个物理核的地址根和 core 状态，生成器对这种计划只提供单次兼容入口并把 persistent 标志写为 false。LFM2.5 的主体应由 TVM 合并为一个大 NPU program，tokenizer/采样等边界 C 代码位于该生命周期之外。本项不修改 RTL，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-08：LFM2.5 整模型导出规划与即时 token 串口 ABI
+
+新增 `compiler/tvm_backend/lfm2_static_frontend.py`，直接读取实际 LFM2.5 GGUF 并对
+16 层、148 个权重张量、10 个 ShortConv 层和 6 个 Attention 层做封闭式完整性
+校验。导出计划包含 300 个高层算子节点、93 个原生量化线性张量的全部 K/N 分段、
+外部 DDR 权重绑定、4K context 下 25,288,704 byte 常驻 ShortConv/KV 状态和当前能力
+门禁。实模结果为 354,418,688 MAC、19,072 条 Matrix、26,240 条 Reduce、83,456 条
+线性命令下限、216,923,136 byte 源参数和 263,715,840 byte Direct 导出参数，与独立
+预算器完全一致。产物明确标为不可执行规划；外部常量、地址重定位和整 token program
+未接通前不宣称完成整模型导出。
+
+前端同时从 GGUF 的 65,536 项 ByteLevel 词表生成 1,445,911-byte 定长索引镜像和
+`lfm2_350m_decode_token_stream.c/.h`。生成 C 不分配内存、不缓存整句：每次模型
+`run_token` 返回后先查表并逐字节调用 UART 输出，再开始下一 token；control token
+不显示，EOS 只终止生成。严格 C11 测试用真实词表依次返回“你”“好”和 EOS，确认
+串口字节为 UTF-8 `你好`、输出发生在相邻两次模型调用之间，并且 EOS 不进入正文。
+本项属于编译器导出和交互延迟优化，不修改 RTL，不计入面积或时序结果。

@@ -1,0 +1,1103 @@
+#!/usr/bin/env python3
+"""Export an auditable static decode plan from an LFM2 GGUF checkpoint.
+
+This frontend is deliberately separate from the executable NPU code emitter.
+It turns the source checkpoint into a complete, model-specific description of
+the decoder topology, persistent state, external weight bindings, and native
+Q4_0/Q6_K linear schedules.  The capability gates in the output prevent this
+planning artifact from being mistaken for an executable whole-model package.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import struct
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+
+_HERE = Path(__file__).resolve().parent
+_TRADITIONAL = _HERE.parent / "traditional"
+if str(_TRADITIONAL) not in sys.path:
+    sys.path.insert(0, str(_TRADITIONAL))
+
+import lfm2_gguf
+
+FORMAT_VERSION = 1
+DEFAULT_CONTEXT_LENGTH = 4096
+ADDRESS_WINDOW_BYTES = 1 << 24
+SHORTCONV_STATE_ROWS = 3
+TOKENIZER_MAGIC = b"LFMTOK1\0"
+TOKENIZER_HEADER_BYTES = 64
+TOKENIZER_RECORD_BYTES = 16
+TOKEN_FLAG_CONTROL = 1 << 0
+TOKEN_FLAG_TERMINAL = 1 << 1
+STREAMING_C_STEM = "lfm2_350m_decode_token_stream"
+
+
+class LFM2FrontendError(ValueError):
+    """The checkpoint cannot be represented by the static LFM2 frontend."""
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _byte_encoder() -> dict[int, str]:
+    values = list(range(ord("!"), ord("~") + 1))
+    values += list(range(ord("¡"), ord("¬") + 1))
+    values += list(range(ord("®"), ord("ÿ") + 1))
+    encoded = list(values)
+    extra = 0
+    for value in range(256):
+        if value not in values:
+            values.append(value)
+            encoded.append(256 + extra)
+            extra += 1
+    return {value: chr(codepoint) for value, codepoint in zip(values, encoded)}
+
+
+def build_tokenizer_image(
+    model: lfm2_gguf.GGUFModel,
+) -> tuple[bytes, dict[str, Any]]:
+    """Build an O(1) token-to-byte table for immediate target UART output."""
+
+    tokens = model.metadata.get("tokenizer.ggml.tokens")
+    token_types = model.metadata.get("tokenizer.ggml.token_type")
+    if not isinstance(tokens, list) or not all(
+        isinstance(token, str) for token in tokens
+    ):
+        raise LFM2FrontendError("tokenizer.ggml.tokens must be a string array")
+    if not isinstance(token_types, list) or len(token_types) != len(tokens):
+        raise LFM2FrontendError(
+            "tokenizer.ggml.token_type must match the token array"
+        )
+    eos_token = _metadata_int(
+        model.metadata, "tokenizer.ggml.eos_token_id", minimum=0
+    )
+    if eos_token >= len(tokens):
+        raise LFM2FrontendError("tokenizer EOS token is outside the vocabulary")
+
+    decoder = {
+        character: value for value, character in _byte_encoder().items()
+    }
+    records = bytearray()
+    blob = bytearray()
+    control_count = 0
+    for token_id, (encoded, token_type_value) in enumerate(
+        zip(tokens, token_types)
+    ):
+        if isinstance(token_type_value, bool) or not isinstance(
+            token_type_value, int
+        ):
+            raise LFM2FrontendError("tokenizer token types must be integers")
+        control = token_type_value == 3
+        flags = TOKEN_FLAG_CONTROL if control else 0
+        if token_id == eos_token:
+            flags |= TOKEN_FLAG_TERMINAL
+        if control:
+            piece = b""
+            control_count += 1
+        else:
+            try:
+                piece = bytes(decoder[character] for character in encoded)
+            except KeyError:
+                # User-defined tokens are not necessarily ByteLevel encoded.
+                # They retain their literal UTF-8 spelling in the output table.
+                piece = encoded.encode("utf-8")
+        offset = len(blob)
+        blob.extend(piece)
+        records.extend(struct.pack("<IIII", offset, len(piece), flags, 0))
+
+    records_offset = TOKENIZER_HEADER_BYTES
+    blob_offset = records_offset + len(records)
+    header = struct.pack(
+        "<8sIIIIQQQ16x",
+        TOKENIZER_MAGIC,
+        1,
+        len(tokens),
+        eos_token,
+        TOKENIZER_RECORD_BYTES,
+        records_offset,
+        blob_offset,
+        len(blob),
+    )
+    image = header + bytes(records) + bytes(blob)
+    return image, {
+        "format": "lfm2_token_to_utf8_v1",
+        "vocab_size": len(tokens),
+        "eos_token_id": eos_token,
+        "control_token_count": control_count,
+        "header_bytes": TOKENIZER_HEADER_BYTES,
+        "record_bytes": TOKENIZER_RECORD_BYTES,
+        "blob_bytes": len(blob),
+        "image_bytes": len(image),
+        "image_sha256": hashlib.sha256(image).hexdigest(),
+    }
+
+
+def build_streaming_output_header() -> bytes:
+    """Emit the tiny model-specific ABI used by the bare-metal UART loop."""
+
+    content = """\
+#ifndef LFM2_350M_DECODE_TOKEN_STREAM_H
+#define LFM2_350M_DECODE_TOKEN_STREAM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef int32_t (*lfm2_350m_decode_run_token_fn)(
+    void *context, uint32_t input_token, uint32_t *output_token);
+typedef int32_t (*lfm2_350m_decode_write_byte_fn)(
+    void *context, uint8_t value);
+
+enum {
+    LFM2_350M_STREAM_OK = 0,
+    LFM2_350M_STREAM_EINVAL = -1,
+    LFM2_350M_STREAM_EFORMAT = -2,
+    LFM2_350M_STREAM_EOUTPUT = -3
+};
+
+int32_t lfm2_350m_decode_generate_stream(
+    void *model_context,
+    lfm2_350m_decode_run_token_fn run_token,
+    const uint8_t *tokenizer_image,
+    size_t tokenizer_bytes,
+    void *output_context,
+    lfm2_350m_decode_write_byte_fn write_byte,
+    uint32_t input_token,
+    uint32_t maximum_new_tokens,
+    uint32_t *generated_tokens);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+"""
+    return content.encode("ascii")
+
+
+def build_streaming_output_source() -> bytes:
+    """Emit a no-allocation loop that prints each token before the next run."""
+
+    content = f"""\
+#include \"{STREAMING_C_STEM}.h\"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define LFM_TOKEN_HEADER_BYTES UINT32_C({TOKENIZER_HEADER_BYTES})
+#define LFM_TOKEN_RECORD_BYTES UINT32_C({TOKENIZER_RECORD_BYTES})
+#define LFM_TOKEN_FLAG_CONTROL UINT32_C({TOKEN_FLAG_CONTROL})
+#define LFM_TOKEN_FLAG_TERMINAL UINT32_C({TOKEN_FLAG_TERMINAL})
+
+static uint32_t lfm_token_u32(const uint8_t *source)
+{{
+    return (uint32_t)source[0] |
+        ((uint32_t)source[1] << 8) |
+        ((uint32_t)source[2] << 16) |
+        ((uint32_t)source[3] << 24);
+}}
+
+static uint64_t lfm_token_u64(const uint8_t *source)
+{{
+    return (uint64_t)lfm_token_u32(source) |
+        ((uint64_t)lfm_token_u32(source + 4) << 32);
+}}
+
+static int lfm_token_magic_valid(const uint8_t *image)
+{{
+    static const uint8_t magic[8] = {{
+        UINT8_C(0x4c), UINT8_C(0x46), UINT8_C(0x4d), UINT8_C(0x54),
+        UINT8_C(0x4f), UINT8_C(0x4b), UINT8_C(0x31), UINT8_C(0x00)
+    }};
+    uint32_t index;
+
+    for (index = 0; index < 8u; ++index) {{
+        if (image[index] != magic[index]) {{
+            return 0;
+        }}
+    }}
+    return 1;
+}}
+
+int32_t lfm2_350m_decode_generate_stream(
+    void *model_context,
+    lfm2_350m_decode_run_token_fn run_token,
+    const uint8_t *tokenizer_image,
+    size_t tokenizer_bytes,
+    void *output_context,
+    lfm2_350m_decode_write_byte_fn write_byte,
+    uint32_t input_token,
+    uint32_t maximum_new_tokens,
+    uint32_t *generated_tokens)
+{{
+    uint32_t vocab_size;
+    uint32_t record_bytes;
+    uint64_t records_offset;
+    uint64_t blob_offset;
+    uint64_t blob_bytes;
+    uint32_t count = 0;
+
+    if (run_token == NULL || tokenizer_image == NULL || write_byte == NULL ||
+        generated_tokens == NULL ||
+        tokenizer_bytes < (size_t)LFM_TOKEN_HEADER_BYTES) {{
+        return LFM2_350M_STREAM_EINVAL;
+    }}
+    *generated_tokens = 0;
+    if (!lfm_token_magic_valid(tokenizer_image) ||
+        lfm_token_u32(tokenizer_image + 8) != 1u) {{
+        return LFM2_350M_STREAM_EFORMAT;
+    }}
+    vocab_size = lfm_token_u32(tokenizer_image + 12);
+    record_bytes = lfm_token_u32(tokenizer_image + 20);
+    records_offset = lfm_token_u64(tokenizer_image + 24);
+    blob_offset = lfm_token_u64(tokenizer_image + 32);
+    blob_bytes = lfm_token_u64(tokenizer_image + 40);
+    if (vocab_size == 0u || record_bytes != LFM_TOKEN_RECORD_BYTES ||
+        records_offset < LFM_TOKEN_HEADER_BYTES ||
+        records_offset > tokenizer_bytes || blob_offset < records_offset ||
+        blob_offset > tokenizer_bytes ||
+        (uint64_t)vocab_size * record_bytes > blob_offset - records_offset ||
+        blob_bytes > (uint64_t)tokenizer_bytes - blob_offset) {{
+        return LFM2_350M_STREAM_EFORMAT;
+    }}
+
+    while (count < maximum_new_tokens) {{
+        uint32_t output_token;
+        const uint8_t *record;
+        uint32_t offset;
+        uint32_t bytes;
+        uint32_t flags;
+        uint32_t index;
+        int32_t result = run_token(
+            model_context, input_token, &output_token);
+
+        if (result != 0) {{
+            return result;
+        }}
+        if (output_token >= vocab_size) {{
+            return LFM2_350M_STREAM_EOUTPUT;
+        }}
+        record = tokenizer_image + records_offset +
+            (uint64_t)output_token * record_bytes;
+        offset = lfm_token_u32(record);
+        bytes = lfm_token_u32(record + 4);
+        flags = lfm_token_u32(record + 8);
+        if ((uint64_t)offset + bytes > blob_bytes) {{
+            return LFM2_350M_STREAM_EFORMAT;
+        }}
+        if ((flags & LFM_TOKEN_FLAG_TERMINAL) != 0u) {{
+            *generated_tokens = count;
+            return LFM2_350M_STREAM_OK;
+        }}
+        if ((flags & LFM_TOKEN_FLAG_CONTROL) == 0u) {{
+            const uint8_t *piece = tokenizer_image + blob_offset + offset;
+            for (index = 0; index < bytes; ++index) {{
+                if (write_byte(output_context, piece[index]) != 0) {{
+                    return LFM2_350M_STREAM_EOUTPUT;
+                }}
+            }}
+        }}
+        ++count;
+        *generated_tokens = count;
+        input_token = output_token;
+    }}
+    return LFM2_350M_STREAM_OK;
+}}
+"""
+    return content.encode("ascii")
+
+
+def _metadata_int(
+    metadata: Mapping[str, Any], name: str, *, minimum: int = 1
+) -> int:
+    value = metadata.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise LFM2FrontendError(
+            f"metadata {name!r} must be an integer no smaller than {minimum}"
+        )
+    return value
+
+
+def _tensor_map(
+    model: lfm2_gguf.GGUFModel,
+) -> dict[str, lfm2_gguf.GGUFTensor]:
+    result: dict[str, lfm2_gguf.GGUFTensor] = {}
+    for tensor in model.tensors:
+        if tensor.name in result:
+            raise LFM2FrontendError(f"duplicate GGUF tensor {tensor.name!r}")
+        result[tensor.name] = tensor
+    return result
+
+
+def _require_tensor(
+    tensors: Mapping[str, lfm2_gguf.GGUFTensor],
+    consumed: set[str],
+    name: str,
+    dimensions: Sequence[int],
+    ggml_type: int,
+) -> lfm2_gguf.GGUFTensor:
+    tensor = tensors.get(name)
+    if tensor is None:
+        raise LFM2FrontendError(f"required GGUF tensor {name!r} is missing")
+    expected_dimensions = tuple(dimensions)
+    if tensor.dimensions != expected_dimensions:
+        raise LFM2FrontendError(
+            f"tensor {name!r} has shape {tensor.dimensions}, "
+            f"expected {expected_dimensions}"
+        )
+    if tensor.ggml_type != ggml_type:
+        actual = lfm2_gguf.GGML_TYPE_NAMES.get(
+            tensor.ggml_type, str(tensor.ggml_type)
+        )
+        expected = lfm2_gguf.GGML_TYPE_NAMES.get(ggml_type, str(ggml_type))
+        raise LFM2FrontendError(
+            f"tensor {name!r} uses {actual}, expected {expected}"
+        )
+    consumed.add(name)
+    return tensor
+
+
+def _operation(
+    name: str,
+    operator: str,
+    engine: str,
+    *,
+    weights: Sequence[str] = (),
+    state: Sequence[str] = (),
+    lowering_status: str = "lowering_available_frontend_wiring_pending",
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "operator": operator,
+        "engine": engine,
+        "weights": list(weights),
+        "state": list(state),
+        "lowering_status": lowering_status,
+    }
+
+
+def _linear_plan(tensor: lfm2_gguf.GGUFTensor) -> dict[str, Any]:
+    if len(tensor.dimensions) != 2:
+        raise LFM2FrontendError(
+            f"linear tensor {tensor.name!r} must have rank two"
+        )
+    k, n = tensor.dimensions
+    n_tiles = (n + 15) // 16
+    if tensor.ggml_type == lfm2_gguf.GGML_TYPE_Q4_0:
+        segments = lfm2_gguf.plan_native_q4_w4a8_linear(k, n)
+        quantization = "native_q4_0"
+        matrix_mode = "w4a8_q4_block_partials"
+        packed_weight_bytes = n_tiles * (k // 8) * 64
+        packed_scale_bytes = n_tiles * (k // 32) * 64
+        segment_rows = lambda segment: segment.partial_block_count
+        reductions = lfm2_gguf.plan_native_q4_reduction_batches
+    elif tensor.ggml_type == lfm2_gguf.GGML_TYPE_Q6_K:
+        segments = lfm2_gguf.plan_native_q6_w6a8_linear(k, n)
+        quantization = "native_q6_k"
+        matrix_mode = "w6a8_q6_scale_group_partials"
+        packed_weight_bytes = n_tiles * (k // 4) * 64
+        packed_scale_bytes = n_tiles * (k // 16) * 64
+        segment_rows = lambda segment: segment.partial_group_count
+        reductions = lfm2_gguf.plan_native_q6_reduction_batches
+    else:
+        actual = lfm2_gguf.GGML_TYPE_NAMES.get(
+            tensor.ggml_type, str(tensor.ggml_type)
+        )
+        raise LFM2FrontendError(
+            f"linear tensor {tensor.name!r} uses unsupported {actual}"
+        )
+
+    reduction_counts = [len(reductions(segment)) for segment in segments]
+    partial_rows = sum(segment_rows(segment) for segment in segments)
+    return {
+        "tensor": tensor.name,
+        "shape_k_n": [k, n],
+        "quantization": quantization,
+        "matrix_mode": matrix_mode,
+        "matrix_commands": len(segments),
+        "reduce_commands": sum(reduction_counts),
+        "partial_rows": partial_rows,
+        "mac": k * n,
+        "source_bytes": tensor.byte_count,
+        "packed_weight_bytes": packed_weight_bytes,
+        "packed_scale_bytes": packed_scale_bytes,
+        "packed_total_bytes": packed_weight_bytes + packed_scale_bytes,
+        "segments": [
+            {
+                "n_start": segment.n_start,
+                "n_length": segment.n_length,
+                "k_start": segment.k_start,
+                "k_length": segment.k_length,
+                "activation_byte_offset": segment.activation_byte_offset,
+                "weight_byte_offset": segment.weight_byte_offset,
+                "scale_byte_offset": segment.scale_byte_offset,
+                "partial_rows": segment_rows(segment),
+                "partial_bytes": segment.partial_bytes,
+                "reduce_commands": reduction_count,
+            }
+            for segment, reduction_count in zip(segments, reduction_counts)
+        ],
+    }
+
+
+def _weight_binding(
+    model: lfm2_gguf.GGUFModel,
+    tensor: lfm2_gguf.GGUFTensor,
+    linear_plan: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    result = {
+        "name": tensor.name,
+        "shape": list(tensor.dimensions),
+        "source_format": lfm2_gguf.GGML_TYPE_NAMES.get(
+            tensor.ggml_type, str(tensor.ggml_type)
+        ),
+        "source_file_offset": model.data_offset + tensor.offset,
+        "source_bytes": tensor.byte_count,
+        "storage": "external_ddr_constant",
+    }
+    if linear_plan is None:
+        result.update(
+            {
+                "export_format": "raw_f32",
+                "export_bytes": tensor.byte_count,
+                "repack_required": False,
+            }
+        )
+    else:
+        result.update(
+            {
+                "export_format": linear_plan["matrix_mode"],
+                "export_bytes": linear_plan["packed_total_bytes"],
+                "repack_required": True,
+                "packed_weight_bytes": linear_plan["packed_weight_bytes"],
+                "packed_scale_bytes": linear_plan["packed_scale_bytes"],
+            }
+        )
+    result["address_windows"] = (
+        int(result["export_bytes"]) + ADDRESS_WINDOW_BYTES - 1
+    ) // ADDRESS_WINDOW_BYTES
+    return result
+
+
+def _layer_plan(
+    layer: int,
+    tensors: Mapping[str, lfm2_gguf.GGUFTensor],
+    consumed: set[str],
+    *,
+    hidden: int,
+    ffn: int,
+    head_count: int,
+) -> tuple[dict[str, Any], list[lfm2_gguf.GGUFTensor]]:
+    prefix = f"blk.{layer}"
+    weights: list[lfm2_gguf.GGUFTensor] = []
+
+    def required(suffix: str, shape: Sequence[int], ggml_type: int):
+        tensor = _require_tensor(
+            tensors, consumed, f"{prefix}.{suffix}", shape, ggml_type
+        )
+        weights.append(tensor)
+        return tensor.name
+
+    attn_norm = required("attn_norm.weight", [hidden], lfm2_gguf.GGML_TYPE_F32)
+    ffn_norm = required("ffn_norm.weight", [hidden], lfm2_gguf.GGML_TYPE_F32)
+    ffn_gate = required(
+        "ffn_gate.weight", [hidden, ffn], lfm2_gguf.GGML_TYPE_Q4_0
+    )
+    ffn_up = required(
+        "ffn_up.weight", [hidden, ffn], lfm2_gguf.GGML_TYPE_Q4_0
+    )
+    ffn_down = required(
+        "ffn_down.weight", [ffn, hidden], lfm2_gguf.GGML_TYPE_Q4_0
+    )
+
+    shortconv_name = f"{prefix}.shortconv.conv.weight"
+    attention_name = f"{prefix}.attn_q.weight"
+    if (shortconv_name in tensors) == (attention_name in tensors):
+        raise LFM2FrontendError(
+            f"layer {layer} must contain exactly one ShortConv or Attention mixer"
+        )
+
+    operations = [
+        _operation(
+            f"layer_{layer}_mixer_norm",
+            "RMSNorm",
+            "complex",
+            weights=[attn_norm],
+        )
+    ]
+    state: list[dict[str, Any]] = []
+    if shortconv_name in tensors:
+        kind = "shortconv"
+        conv = required(
+            "shortconv.conv.weight",
+            [SHORTCONV_STATE_ROWS, hidden],
+            lfm2_gguf.GGML_TYPE_F32,
+        )
+        in_proj = required(
+            "shortconv.in_proj.weight",
+            [hidden, hidden * 3],
+            lfm2_gguf.GGML_TYPE_Q4_0,
+        )
+        out_proj = required(
+            "shortconv.out_proj.weight",
+            [hidden, hidden],
+            lfm2_gguf.GGML_TYPE_Q4_0,
+        )
+        state_name = f"layer_{layer}_shortconv_state"
+        state.append(
+            {
+                "name": state_name,
+                "shape": [SHORTCONV_STATE_ROWS, hidden],
+                "dtype": "int32",
+                "bytes": SHORTCONV_STATE_ROWS * hidden * 4,
+                "lifetime": "persistent_across_tokens",
+            }
+        )
+        operations.extend(
+            [
+                _operation(
+                    f"layer_{layer}_shortconv_in_proj",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[in_proj],
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_input_gate",
+                    "Multiply",
+                    "shared_matrix_vector_pe",
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_state_update",
+                    "ShortConvStateUpdate",
+                    "dma_l1",
+                    state=[state_name],
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_depthwise",
+                    "FP32ReduceMac",
+                    "complex",
+                    weights=[conv],
+                    state=[state_name],
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_conv_requantize",
+                    "FP32Requantize",
+                    "complex",
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_output_gate",
+                    "Multiply",
+                    "shared_matrix_vector_pe",
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_output_requantize",
+                    "Requantize",
+                    "complex",
+                ),
+                _operation(
+                    f"layer_{layer}_shortconv_out_proj",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[out_proj],
+                ),
+            ]
+        )
+    else:
+        kind = "attention"
+        q_proj = required(
+            "attn_q.weight", [hidden, hidden], lfm2_gguf.GGML_TYPE_Q4_0
+        )
+        k_tensor = tensors.get(f"{prefix}.attn_k.weight")
+        q_norm_tensor = tensors.get(f"{prefix}.attn_q_norm.weight")
+        if k_tensor is None or q_norm_tensor is None:
+            raise LFM2FrontendError(
+                f"layer {layer} is missing Attention shape-defining tensors"
+            )
+        if len(k_tensor.dimensions) != 2 or len(q_norm_tensor.dimensions) != 1:
+            raise LFM2FrontendError(f"layer {layer} has malformed Attention weights")
+        head_width = q_norm_tensor.dimensions[0]
+        if hidden != head_count * head_width:
+            raise LFM2FrontendError(
+                f"layer {layer} Q head geometry does not match hidden size"
+            )
+        kv_width = k_tensor.dimensions[1]
+        if kv_width % head_width:
+            raise LFM2FrontendError(
+                f"layer {layer} KV width is not divisible by head width"
+            )
+        kv_heads = kv_width // head_width
+        k_proj = required(
+            "attn_k.weight", [hidden, kv_width], lfm2_gguf.GGML_TYPE_Q4_0
+        )
+        v_proj = required(
+            "attn_v.weight", [hidden, kv_width], lfm2_gguf.GGML_TYPE_Q4_0
+        )
+        output_proj = required(
+            "attn_output.weight",
+            [hidden, hidden],
+            lfm2_gguf.GGML_TYPE_Q4_0,
+        )
+        q_norm = required(
+            "attn_q_norm.weight", [head_width], lfm2_gguf.GGML_TYPE_F32
+        )
+        k_norm = required(
+            "attn_k_norm.weight", [head_width], lfm2_gguf.GGML_TYPE_F32
+        )
+        state.extend(
+            [
+                {
+                    "name": f"layer_{layer}_key_cache",
+                    "shape": ["context_length", kv_heads, head_width],
+                    "dtype": "int8",
+                    "bytes_per_context_token": kv_width,
+                    "lifetime": "persistent_across_tokens",
+                },
+                {
+                    "name": f"layer_{layer}_value_cache",
+                    "shape": ["context_length", kv_heads, head_width],
+                    "dtype": "int8",
+                    "bytes_per_context_token": kv_width,
+                    "lifetime": "persistent_across_tokens",
+                },
+            ]
+        )
+        operations.extend(
+            [
+                _operation(
+                    f"layer_{layer}_query_projection",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[q_proj],
+                ),
+                _operation(
+                    f"layer_{layer}_key_projection",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[k_proj],
+                ),
+                _operation(
+                    f"layer_{layer}_value_projection",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[v_proj],
+                ),
+                _operation(
+                    f"layer_{layer}_query_norm",
+                    "RMSNorm",
+                    "complex",
+                    weights=[q_norm],
+                ),
+                _operation(
+                    f"layer_{layer}_key_norm",
+                    "RMSNorm",
+                    "complex",
+                    weights=[k_norm],
+                ),
+                _operation(f"layer_{layer}_query_rope", "RoPE", "complex"),
+                _operation(f"layer_{layer}_key_rope", "RoPE", "complex"),
+                _operation(
+                    f"layer_{layer}_kv_append",
+                    "DMAKVAppend",
+                    "dma",
+                    state=[
+                        f"layer_{layer}_key_cache",
+                        f"layer_{layer}_value_cache",
+                    ],
+                ),
+                _operation(
+                    f"layer_{layer}_attention_scores",
+                    "AttentionQK",
+                    "matrix",
+                    state=[f"layer_{layer}_key_cache"],
+                    lowering_status="rtl_measured_frontend_wiring_pending",
+                ),
+                _operation(
+                    f"layer_{layer}_attention_softmax",
+                    "CausalSoftmax",
+                    "complex",
+                ),
+                _operation(
+                    f"layer_{layer}_attention_values",
+                    "AttentionPV",
+                    "matrix",
+                    state=[f"layer_{layer}_value_cache"],
+                    lowering_status="rtl_measured_frontend_wiring_pending",
+                ),
+                _operation(
+                    f"layer_{layer}_attention_output",
+                    "NativeQ4Linear",
+                    "matrix_complex",
+                    weights=[output_proj],
+                ),
+            ]
+        )
+
+    operations.extend(
+        [
+            _operation(
+                f"layer_{layer}_mixer_residual", "AddRescale", "complex"
+            ),
+            _operation(
+                f"layer_{layer}_ffn_norm",
+                "RMSNorm",
+                "complex",
+                weights=[ffn_norm],
+            ),
+            _operation(
+                f"layer_{layer}_ffn_gate",
+                "NativeQ4Linear",
+                "matrix_complex",
+                weights=[ffn_gate],
+            ),
+            _operation(
+                f"layer_{layer}_ffn_up",
+                "NativeQ4Linear",
+                "matrix_complex",
+                weights=[ffn_up],
+            ),
+            _operation(f"layer_{layer}_ffn_silu", "SiLU", "complex"),
+            _operation(
+                f"layer_{layer}_ffn_multiply",
+                "Multiply",
+                "shared_matrix_vector_pe",
+            ),
+            _operation(
+                f"layer_{layer}_ffn_down",
+                "NativeQ4Linear",
+                "matrix_complex",
+                weights=[ffn_down],
+            ),
+            _operation(
+                f"layer_{layer}_ffn_residual", "AddRescale", "complex"
+            ),
+        ]
+    )
+    return (
+        {
+            "index": layer,
+            "kind": kind,
+            "operations": operations,
+            "persistent_state": state,
+            "weights": [tensor.name for tensor in weights],
+        },
+        weights,
+    )
+
+
+def build_export_plan(
+    path: str | Path,
+    *,
+    context_length: int = DEFAULT_CONTEXT_LENGTH,
+) -> dict[str, Any]:
+    """Build a complete static LFM2 decode topology and weight plan."""
+
+    source = Path(path)
+    model = lfm2_gguf.read_gguf(source)
+    if model.metadata.get("general.architecture") != "lfm2":
+        raise LFM2FrontendError("GGUF general.architecture must be 'lfm2'")
+    maximum_context = _metadata_int(model.metadata, "lfm2.context_length")
+    if context_length < 1 or context_length > maximum_context:
+        raise LFM2FrontendError(
+            f"context length must be in 1..{maximum_context}"
+        )
+
+    hidden = _metadata_int(model.metadata, "lfm2.embedding_length")
+    ffn = _metadata_int(model.metadata, "lfm2.feed_forward_length")
+    layers_count = _metadata_int(model.metadata, "lfm2.block_count")
+    head_count = _metadata_int(model.metadata, "lfm2.attention.head_count")
+    vocab = _metadata_int(model.metadata, "lfm2.vocab_size")
+    tensors = _tensor_map(model)
+    consumed: set[str] = set()
+    _tokenizer_image, tokenizer = build_tokenizer_image(model)
+
+    token_embedding = _require_tensor(
+        tensors,
+        consumed,
+        "token_embd.weight",
+        [hidden, vocab],
+        lfm2_gguf.GGML_TYPE_Q6_K,
+    )
+    final_norm = _require_tensor(
+        tensors,
+        consumed,
+        "token_embd_norm.weight",
+        [hidden],
+        lfm2_gguf.GGML_TYPE_F32,
+    )
+
+    layers: list[dict[str, Any]] = []
+    ordered_weights = [token_embedding, final_norm]
+    for layer in range(layers_count):
+        layer_plan, layer_weights = _layer_plan(
+            layer,
+            tensors,
+            consumed,
+            hidden=hidden,
+            ffn=ffn,
+            head_count=head_count,
+        )
+        layers.append(layer_plan)
+        ordered_weights.extend(layer_weights)
+
+    unconsumed = sorted(set(tensors) - consumed)
+    if unconsumed:
+        raise LFM2FrontendError(
+            "GGUF contains tensors not represented by the static topology: "
+            + ", ".join(unconsumed[:8])
+        )
+
+    linear_plans = {
+        tensor.name: _linear_plan(tensor)
+        for tensor in ordered_weights
+        if tensor.ggml_type
+        in (lfm2_gguf.GGML_TYPE_Q4_0, lfm2_gguf.GGML_TYPE_Q6_K)
+    }
+    weight_bindings = [
+        _weight_binding(model, tensor, linear_plans.get(tensor.name))
+        for tensor in ordered_weights
+    ]
+    matrix_commands = sum(
+        int(plan["matrix_commands"]) for plan in linear_plans.values()
+    )
+    reduce_commands = sum(
+        int(plan["reduce_commands"]) for plan in linear_plans.values()
+    )
+    packed_weight_bytes = sum(
+        int(binding["export_bytes"]) for binding in weight_bindings
+    )
+
+    attention_layers = [
+        layer for layer in layers if layer["kind"] == "attention"
+    ]
+    shortconv_layers = [
+        layer for layer in layers if layer["kind"] == "shortconv"
+    ]
+    kv_bytes = 0
+    for layer in attention_layers:
+        kv_bytes += sum(
+            int(state["bytes_per_context_token"]) * context_length
+            for state in layer["persistent_state"]
+        )
+    shortconv_state_bytes = sum(
+        int(state["bytes"])
+        for layer in shortconv_layers
+        for state in layer["persistent_state"]
+    )
+    operation_count = sum(len(layer["operations"]) for layer in layers) + 4
+
+    final_operations = [
+        _operation(
+            "token_embedding",
+            "NativeQ6EmbeddingGather",
+            "dma_complex",
+            weights=[token_embedding.name],
+            lowering_status="native_layout_plan_available_codegen_pending",
+        ),
+        _operation(
+            "final_norm",
+            "RMSNorm",
+            "complex",
+            weights=[final_norm.name],
+        ),
+        _operation(
+            "language_model_head",
+            "NativeQ6Linear",
+            "matrix_complex",
+            weights=[token_embedding.name],
+        ),
+        _operation("next_token", "Argmax", "complex"),
+    ]
+
+    return {
+        "format_version": FORMAT_VERSION,
+        "frontend": "lfm2_gguf_static_decode",
+        "artifact_kind": "whole_model_export_plan_not_executable_program",
+        "model": {
+            "name": model.metadata.get("general.name"),
+            "architecture": "lfm2",
+            "source": str(source),
+            "source_sha256": _sha256(source),
+            "source_bytes": source.stat().st_size,
+            "tensor_count": len(model.tensors),
+            "layers": layers_count,
+            "hidden": hidden,
+            "ffn": ffn,
+            "vocab": vocab,
+            "attention_heads": head_count,
+            "maximum_context_length": maximum_context,
+        },
+        "target": {
+            "context_length": context_length,
+            "activation_dtype": "int8",
+            "q4_weight_dtype": "native_q4_0",
+            "q6_weight_dtype": "native_q6_k",
+            "address_window_bytes": ADDRESS_WINDOW_BYTES,
+        },
+        "entry": {
+            "session_type": "lfm2_350m_decode_session_t",
+            "init_symbol": "lfm2_350m_decode_init",
+            "run_token_symbol": "lfm2_350m_decode_run_token",
+            "deinit_symbol": "lfm2_350m_decode_deinit",
+            "input": {"name": "token_id", "dtype": "uint32", "shape": [1]},
+            "output": {
+                "name": "next_token_id",
+                "dtype": "uint32",
+                "shape": [1],
+            },
+        },
+        "streaming_output": {
+            "required": True,
+            "tokenizer": tokenizer,
+            "tokenizer_artifact": None,
+            "policy": "emit_each_non_control_token_before_next_run_token",
+            "maximum_buffered_generated_tokens": 1,
+            "history_redecode": False,
+            "target_sink": "uart_byte_write",
+            "terminal_token_ids": [tokenizer["eos_token_id"]],
+            "cpu_scope": "token_table_lookup_and_uart_bytes_only",
+            "generated_c_header": f"{STREAMING_C_STEM}.h",
+            "generated_c_source": f"{STREAMING_C_STEM}.c",
+            "generated_c_symbol": "lfm2_350m_decode_generate_stream",
+        },
+        "initial_operations": [final_operations[0]],
+        "layers": layers,
+        "final_operations": final_operations[1:],
+        "linear_plans": linear_plans,
+        "external_constants": weight_bindings,
+        "persistent_state": {
+            "shortconv_bytes": shortconv_state_bytes,
+            "kv_bytes": kv_bytes,
+            "total_bytes": shortconv_state_bytes + kv_bytes,
+            "shortconv_layers": len(shortconv_layers),
+            "attention_layers": len(attention_layers),
+        },
+        "totals": {
+            "high_level_operations": operation_count,
+            "linear_tensors": len(linear_plans),
+            "linear_mac": sum(int(plan["mac"]) for plan in linear_plans.values()),
+            "matrix_commands": matrix_commands,
+            "reduce_commands": reduce_commands,
+            "linear_program_commands_min": matrix_commands * 3 + reduce_commands,
+            "source_parameter_bytes": sum(
+                tensor.byte_count for tensor in ordered_weights
+            ),
+            "export_parameter_bytes": packed_weight_bytes,
+            "external_address_windows": sum(
+                int(binding["address_windows"]) for binding in weight_bindings
+            ),
+        },
+        "capability_gates": {
+            "gguf_tensor_table_validated": True,
+            "whole_model_topology_exported": True,
+            "native_linear_schedules_exported": True,
+            "shortconv_kernel_lowering_available": True,
+            "rmsnorm_lowering_available": True,
+            "persistent_generated_session_available": True,
+            "external_constant_codegen_connected": False,
+            "instruction_level_address_rebase_available": False,
+            "whole_model_npu_program_emitted": False,
+            "one_token_cmodel_validated": False,
+            "one_token_soc_validated": False,
+        },
+        "integration_gaps": [
+            "stream native packed weights into external DDR artifacts without CPU copies",
+            "lower exported linear schedules and operator topology into layer programs",
+            "rebase 24-bit global-address windows inside the static instruction stream",
+            "bind ShortConv and KV state to the persistent generated session",
+            "validate one complete token in CModel and SoC RTL simulation",
+        ],
+    }
+
+
+def write_export_plan(
+    path: str | Path,
+    output: str | Path,
+    *,
+    context_length: int = DEFAULT_CONTEXT_LENGTH,
+    tokenizer_output: str | Path | None = None,
+) -> dict[str, Any]:
+    destination = Path(output)
+    model = lfm2_gguf.read_gguf(path)
+    tokenizer_image, tokenizer = build_tokenizer_image(model)
+    plan = build_export_plan(path, context_length=context_length)
+    token_destination = (
+        Path(tokenizer_output)
+        if tokenizer_output is not None
+        else destination.with_suffix(".tokenizer.bin")
+    )
+    token_destination.parent.mkdir(parents=True, exist_ok=True)
+    token_destination.write_bytes(tokenizer_image)
+    if tokenizer != plan["streaming_output"]["tokenizer"]:
+        raise AssertionError("tokenizer metadata changed while exporting")
+    plan["streaming_output"]["tokenizer_artifact"] = token_destination.name
+    streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
+    streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
+    streaming_header.write_bytes(build_streaming_output_header())
+    streaming_source.write_bytes(build_streaming_output_source())
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return plan
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--context-length", type=int, default=DEFAULT_CONTEXT_LENGTH
+    )
+    parser.add_argument("--tokenizer-output", type=Path)
+    arguments = parser.parse_args(argv)
+    plan = write_export_plan(
+        arguments.model,
+        arguments.output,
+        context_length=arguments.context_length,
+        tokenizer_output=arguments.tokenizer_output,
+    )
+    print(
+        "LFM2 static export plan: "
+        f"layers={plan['model']['layers']} "
+        f"operators={plan['totals']['high_level_operations']} "
+        f"matrix={plan['totals']['matrix_commands']} "
+        f"reduce={plan['totals']['reduce_commands']} "
+        f"output={arguments.output}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = [
+    "DEFAULT_CONTEXT_LENGTH",
+    "FORMAT_VERSION",
+    "TOKENIZER_HEADER_BYTES",
+    "TOKENIZER_MAGIC",
+    "TOKENIZER_RECORD_BYTES",
+    "LFM2FrontendError",
+    "build_export_plan",
+    "build_streaming_output_header",
+    "build_streaming_output_source",
+    "build_tokenizer_image",
+    "write_export_plan",
+]
