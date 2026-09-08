@@ -930,6 +930,28 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
+      6'd35, 10'h003, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
+    decode_cmd[3] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[16'h58 * 8 +: 32] != 32'd8 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd16384 ||
+        decode_desc[16'h64 * 8 +: 32] != 32'd8192 ||
+        decode_desc[16'h90 * 8 +: 8] != 8'd12 ||
+        decode_desc[16'h91 * 8 +: 8] != 8'd13)
+      $fatal(1, "direct W4A8 instruction expansion is incorrect");
+    decode_cmd = make_command(
+      6'd35, 10'h004, NPU_DTYPE_INT4, payload_for_opcode(6'd35)
+    );
+    decode_cmd[3] = 1'b1;
+    #1;
+    if (decode_valid)
+      $fatal(1, "direct W4A8 accepted non-INT8 activations");
+
+    decode_cmd = make_command(
       6'd24, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd24)
     );
     decode_cmd[2] = 1'b1;

@@ -22,6 +22,7 @@ typedef struct {
     uint32_t n;
     uint32_t k;
     npu_drv_dtype_t dtype;
+    uint8_t b_int4;
 } npu_direct_panel_shape_t;
 
 /* Validate a full packed-panel shape; one instruction may cover a K slice. */

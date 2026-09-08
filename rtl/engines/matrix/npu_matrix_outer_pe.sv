@@ -15,6 +15,7 @@ module npu_matrix_outer_pe #(
   input  logic signed [47:0] output_shift_value_i,
   input  logic         step_valid_i,
   input  logic [1:0]   dtype_i,
+  input  logic         w4a8_i,
   input  logic [63:0]  operand_a_i,
   input  logic [63:0]  operand_b_i,
   output logic signed [47:0] accum_o,
@@ -41,8 +42,10 @@ module npu_matrix_outer_pe #(
   logic [7:0] product_q [0:15];
   logic [7:0] active_product [0:15];
   logic [1:0] product_dtype_q;
+  logic       product_w4a8_q;
   logic [ACCUM_CONTEXT_W-1:0] product_context_q;
   logic [1:0] product_tree_dtype;
+  logic       product_tree_w4a8;
   logic product_valid_q;
 
   logic signed [16:0] group_term_comb [0:3][0:3];
@@ -92,14 +95,39 @@ module npu_matrix_outer_pe #(
       end
 
       NPU_DTYPE_INT8: begin
-        for (integer group = 0; group < 4; group++) begin
-          for (integer digit = 0; digit < 4; digit++) begin
-            mul_a[group*4+digit] =
-              operand_a_i[group*8+(digit/2)*4 +: 4];
-            mul_b[group*4+digit] =
-              operand_b_i[group*8+(digit%2)*4 +: 4];
-            mul_a_signed[group*4+digit] = (digit/2) == 1;
-            mul_b_signed[group*4+digit] = (digit%2) == 1;
+        if (w4a8_i) begin
+          for (integer group = 0; group < 4; group++) begin
+            for (integer digit = 0; digit < 4; digit++) begin
+              if (group < 2) begin
+                mul_a[group*4+digit] = operand_a_i[
+                  (group*2+digit/2)*8+(digit%2)*4 +: 4
+                ];
+                mul_b[group*4+digit] = operand_b_i[
+                  (group*2+digit/2)*4 +: 4
+                ];
+                mul_a_signed[group*4+digit] = (digit%2) == 1;
+              end else begin
+                mul_a[group*4+digit] = operand_a_i[
+                  (group*2+digit%2)*8+(digit/2)*4 +: 4
+                ];
+                mul_b[group*4+digit] = operand_b_i[
+                  (group*2+digit%2)*4 +: 4
+                ];
+                mul_a_signed[group*4+digit] = (digit/2) == 1;
+              end
+              mul_b_signed[group*4+digit] = 1'b1;
+            end
+          end
+        end else begin
+          for (integer group = 0; group < 4; group++) begin
+            for (integer digit = 0; digit < 4; digit++) begin
+              mul_a[group*4+digit] =
+                operand_a_i[group*8+(digit/2)*4 +: 4];
+              mul_b[group*4+digit] =
+                operand_b_i[group*8+(digit%2)*4 +: 4];
+              mul_a_signed[group*4+digit] = (digit/2) == 1;
+              mul_b_signed[group*4+digit] = (digit%2) == 1;
+            end
           end
         end
       end
@@ -150,10 +178,12 @@ module npu_matrix_outer_pe #(
    * visible product latency while splitting that long cone for synthesis. */
   always @* begin
     product_tree_dtype = dtype_i;
+    product_tree_w4a8 = w4a8_i;
     for (integer index = 0; index < 16; index++)
       active_product[index] = product_comb[index];
     if (PIPELINED_PRODUCT) begin
       product_tree_dtype = product_dtype_q;
+      product_tree_w4a8 = product_w4a8_q;
       for (integer index = 0; index < 16; index++)
         active_product[index] = product_q[index];
     end
@@ -173,6 +203,34 @@ module npu_matrix_outer_pe #(
           group_term_comb[group][digit] =
             $signed({{9{active_product[group*4+digit][7]}},
                      active_product[group*4+digit]});
+      end else if (product_tree_w4a8) begin
+        if (group < 2) begin
+          group_term_comb[group][0] =
+            $signed({{9{active_product[group*4][7]}},
+                     active_product[group*4]});
+          group_term_comb[group][1] =
+            $signed({{5{active_product[group*4+1][7]}},
+                     active_product[group*4+1], 4'd0});
+          group_term_comb[group][2] =
+            $signed({{9{active_product[group*4+2][7]}},
+                     active_product[group*4+2]});
+          group_term_comb[group][3] =
+            $signed({{5{active_product[group*4+3][7]}},
+                     active_product[group*4+3], 4'd0});
+        end else begin
+          group_term_comb[group][0] =
+            $signed({{9{active_product[group*4][7]}},
+                     active_product[group*4]});
+          group_term_comb[group][1] =
+            $signed({{9{active_product[group*4+1][7]}},
+                     active_product[group*4+1]});
+          group_term_comb[group][2] =
+            $signed({{5{active_product[group*4+2][7]}},
+                     active_product[group*4+2], 4'd0});
+          group_term_comb[group][3] =
+            $signed({{5{active_product[group*4+3][7]}},
+                     active_product[group*4+3], 4'd0});
+        end
       end else begin
         group_term_comb[group][0] =
           $signed({9'd0, active_product[group*4]});
@@ -316,6 +374,7 @@ module npu_matrix_outer_pe #(
         seed_q[ctx] <= 48'sd0;
       end
       product_dtype_q <= NPU_DTYPE_INT8;
+      product_w4a8_q <= 1'b0;
       product_context_q <= '0;
       product_valid_q <= 1'b0;
     end else if (accum_clear_i) begin
@@ -339,6 +398,7 @@ module npu_matrix_outer_pe #(
           for (integer index = 0; index < 16; index++)
             product_q[index] <= product_comb[index];
           product_dtype_q <= dtype_i;
+          product_w4a8_q <= w4a8_i;
           product_context_q <= accum_control_context_i;
         end
       end else begin

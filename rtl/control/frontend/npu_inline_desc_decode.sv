@@ -268,7 +268,9 @@ module npu_inline_desc_decode (
       NPU_DTYPE_INT4:
         direct_group_count = (direct_k + 32'd15) >> 4;
       NPU_DTYPE_INT8:
-        direct_group_count = (direct_k + 32'd3) >> 2;
+        direct_group_count = cmd_i[3]
+          ? (direct_k + 32'd7) >> 3
+          : (direct_k + 32'd3) >> 2;
       default:
         direct_group_count = direct_k;
     endcase
@@ -745,7 +747,7 @@ module npu_inline_desc_decode (
 
       6'd35: begin
         src_dtype = header_dtype;
-        src1_dtype = header_dtype;
+        src1_dtype = payload[3] ? NPU_DTYPE_INT4 : header_dtype;
         src2_dtype = NPU_DTYPE_INT32;
         dst_dtype = NPU_DTYPE_INT32;
         numeric_cfg[1:0] = src_dtype;
@@ -764,8 +766,12 @@ module npu_inline_desc_decode (
           direct_n >= 32'd1 && direct_n <= 32'd16 &&
           direct_k != 0 &&
           ((src_dtype == NPU_DTYPE_INT4 && direct_k <= 32'd511) ||
-           (src_dtype != NPU_DTYPE_INT4 && direct_k <= 32'd16384)) &&
-          payload[11:3] == 9'd0 &&
+           (src_dtype == NPU_DTYPE_INT8 && payload[3] &&
+            direct_k <= 32'd4096) ||
+           (src_dtype != NPU_DTYPE_INT4 && !payload[3] &&
+            direct_k <= 32'd16384)) &&
+          (!payload[3] || src_dtype == NPU_DTYPE_INT8) &&
+          payload[11:4] == 8'd0 &&
           (!payload[2] || direct_m == 32'd1);
 
         desc_flat_o[39:32] = 8'd0;
@@ -783,7 +789,7 @@ module npu_inline_desc_decode (
           NPU_DTYPE_INT4:
             desc_flat_o[16'h58 * 8 +: 32] = 32'd16;
           NPU_DTYPE_INT8:
-            desc_flat_o[16'h58 * 8 +: 32] = 32'd4;
+            desc_flat_o[16'h58 * 8 +: 32] = payload[3] ? 32'd8 : 32'd4;
           default:
             desc_flat_o[16'h58 * 8 +: 32] = 32'd1;
         endcase
@@ -800,8 +806,9 @@ module npu_inline_desc_decode (
               desc_flat_o[16'h60 * 8 +: 32] =
                 direct_m << 3;
             NPU_DTYPE_INT8:
-              desc_flat_o[16'h60 * 8 +: 32] =
-                ((direct_m + 1'b1) >> 1) << 3;
+              desc_flat_o[16'h60 * 8 +: 32] = payload[3]
+                ? direct_m << 3
+                : ((direct_m + 1'b1) >> 1) << 3;
             default:
               desc_flat_o[16'h60 * 8 +: 32] =
                 ((direct_m + 32'd3) >> 2) << 3;
@@ -818,10 +825,10 @@ module npu_inline_desc_decode (
         desc_flat_o[16'h68 * 8 +: 32] =
           payload[2] ? 32'd64 : 32'd1024;
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
-        desc_flat_o[16'h90 * 8 +: 8] =
-          src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7;
-        desc_flat_o[16'h91 * 8 +: 8] =
-          src_dtype == NPU_DTYPE_INT16 ? 8'd10 : 8'd8;
+        desc_flat_o[16'h90 * 8 +: 8] = payload[3]
+          ? 8'd12 : (src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7);
+        desc_flat_o[16'h91 * 8 +: 8] = payload[3]
+          ? 8'd13 : (src_dtype == NPU_DTYPE_INT16 ? 8'd10 : 8'd8);
         desc_flat_o[16'h92 * 8 +: 8] = 8'd11;
       end
 

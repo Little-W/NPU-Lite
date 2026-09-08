@@ -415,7 +415,8 @@ module tb_npu_matrix_direct_array_engine;
     input integer c_seed,
     input bit compact_a,
     input bit compact_c,
-    input string label
+    input string label,
+    input bit b_int4 = 1'b0
   );
     integer address;
     longint signed expected;
@@ -429,7 +430,11 @@ module tb_npu_matrix_direct_array_engine;
     integer l1_read_count_before;
     integer b_only_count_before;
     begin
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
+      if (b_int4) begin
+        a_tile_stride = ((k_size + 7) / 8) * 128;
+        b_tile_stride = ((k_size + 7) / 8) * 64;
+        expected_groups = (k_size + 7) / 8;
+      end else if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
         a_tile_stride = ((k_size + 15) / 16) * 128;
         b_tile_stride = ((k_size + 15) / 16) * 128;
         expected_groups = (k_size + 15) / 16;
@@ -442,7 +447,7 @@ module tb_npu_matrix_direct_array_engine;
         b_tile_stride = k_size * 32;
         expected_groups = k_size;
       end
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4)
+      if (b_int4 || dtype == npu_engine_pkg::NPU_DTYPE_INT4)
         compact_group_bytes = m_size * 8;
       else if (dtype == npu_engine_pkg::NPU_DTYPE_INT8)
         compact_group_bytes = ((m_size + 1) / 2) * 8;
@@ -472,12 +477,16 @@ module tb_npu_matrix_direct_array_engine;
           end else begin
             if (compact_a)
               address = A_BASE +
-                (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                (b_int4
+                  ? (k / 8) * compact_group_bytes + row * 8 + (k % 8)
+                  : dtype == npu_engine_pkg::NPU_DTYPE_INT8
                   ? (k / 4) * compact_group_bytes + row * 4 + (k % 4)
                   : k * compact_group_bytes + row * 2);
             else
               address = A_BASE + (row / 16) * a_tile_stride +
-                (dtype == npu_engine_pkg::NPU_DTYPE_INT8
+                (b_int4
+                  ? (k / 8) * 128 + (row % 16) * 8 + (k % 8)
+                  : dtype == npu_engine_pkg::NPU_DTYPE_INT8
                   ? (k / 4) * 128 + (row % 16) * 8 + (k % 4)
                   : k * 128 + (row % 16) * 8);
             write_value(address, dtype, 16'(a_value(dtype, row, k)));
@@ -485,7 +494,11 @@ module tb_npu_matrix_direct_array_engine;
         end
       for (integer k = 0; k < k_size; k++)
         for (integer col = 0; col < n_size; col++) begin
-          if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
+          if (b_int4) begin
+            address = B_BASE + (col / 16) * b_tile_stride +
+              (k / 8) * 64 + (k % 8) * 8 + (col % 16) / 2;
+            write_int4(address, col, 4'(b_value(dtype, k, col)));
+          end else if (dtype == npu_engine_pkg::NPU_DTYPE_INT4) begin
             address = B_BASE + (col / 16) * b_tile_stride +
               (k / 16) * 128 + (col % 16) * 8 + (k % 16) / 2;
             write_int4(address, k, 4'(b_value(dtype, k, col)));
@@ -540,7 +553,9 @@ module tb_npu_matrix_direct_array_engine;
       set_dword('h10, 64'(B_BASE));
       set_dword('h20, 64'(C_BASE));
       set_word('h38, {24'd0, npu_engine_pkg::NPU_DTYPE_INT32,
-                      npu_engine_pkg::NPU_DTYPE_INT32, dtype, dtype});
+                      npu_engine_pkg::NPU_DTYPE_INT32,
+                      b_int4 ? npu_engine_pkg::NPU_DTYPE_INT4 : dtype,
+                      dtype});
       set_word('h40, m_size);
       set_word('h44, n_size);
       set_word('h48, k_size);
@@ -554,7 +569,10 @@ module tb_npu_matrix_direct_array_engine;
       set_word('h60, a_tile_stride);
       set_word('h64, b_tile_stride);
       set_word('h68, compact_c ? 32'd64 : 32'd1024);
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT16) begin
+      if (b_int4) begin
+        set_byte('h90, 8'd12);
+        set_byte('h91, 8'd13);
+      end else if (dtype == npu_engine_pkg::NPU_DTYPE_INT16) begin
         set_byte('h90, 8'd9);
         set_byte('h91, 8'd10);
       end else begin
@@ -607,7 +625,8 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
                dut.u_datapath.available_pe_slots_o,
                dut.u_datapath.compute_window_cycles_o * 16);
-      if (dtype == npu_engine_pkg::NPU_DTYPE_INT4 && m_size == 1) begin
+      if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4) &&
+          m_size == 1) begin
         if (l1_read_request_count - l1_read_count_before !=
             expected_groups + ((compact_c && c_seed != 0) ? 8 : 0))
           $fatal(1, "%s L1 read count=%0d expected=%0d", label,
@@ -815,6 +834,10 @@ module tb_npu_matrix_direct_array_engine;
              "int4_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 7, 11, 9, 0, 1'b1, 1'b0,
              "int8_general_compact_a");
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 4, 13, 17, 0, 1'b1, 1'b0,
+             "w4a8_general_compact_a", 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 1024, 0, 1'b1, 1'b1,
+             "w4a8_decode_m1_cached_a", 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT16, 5, 9, 3, 0, 1'b1, 1'b0,
              "int16_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0, 1'b0, 1'b0,

@@ -1000,16 +1000,27 @@ def encode_matrix_payload(
             f"{location}.src0.dtype",
             "matrix input A must use int8 or int16; DIRECT_GEMM also accepts int4",
         )
-    if b_dtype != a_dtype:
+    direct_w4a8 = (
+        opcode_name == "DIRECT_GEMM"
+        and a_dtype == "int8"
+        and b_dtype == "int4"
+    )
+    if b_dtype != a_dtype and not direct_w4a8:
         raise fail(
             f"{location}.src1.dtype",
-            "matrix inputs A and B must use the same dtype",
+            "matrix inputs must use the same dtype, except DIRECT_GEMM W4A8",
         )
+    if "b_int4" in fields and opcode_name != "DIRECT_GEMM":
+        raise fail(f"{location}.b_int4", "is not supported")
     if "b_int4" in fields:
-        raise fail(
-            f"{location}.b_int4",
-            "is not supported",
-        )
+        b_int4 = fields["b_int4"]
+        if not isinstance(b_int4, bool):
+            raise fail(f"{location}.b_int4", "must be true or false")
+        if b_int4 != direct_w4a8:
+            raise fail(
+                f"{location}.b_int4",
+                "must agree with INT8 A and INT4 B tensor dtypes",
+            )
     reserved_dtype_bit = 0
     if bias and tensor_dtype(bias, "int32", f"{location}.aux0") != "int32":
         raise fail(f"{location}.aux0.dtype", "matrix bias must be INT32")
@@ -1041,7 +1052,12 @@ def encode_matrix_payload(
             raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
         m = parse_int(fields.get("m"), f"{location}.m", 1, 16)
         n = parse_int(fields.get("n"), f"{location}.n", 1, 16)
-        maximum_k = 511 if a_dtype == "int4" else 16384
+        if a_dtype == "int4":
+            maximum_k = 511
+        elif direct_w4a8:
+            maximum_k = 4096
+        else:
+            maximum_k = 16384
         k = parse_int(fields.get("k"), f"{location}.k", 1, maximum_k)
         shift = requant_shift(fields, common, location)
         if shift != 0:
@@ -1095,6 +1111,13 @@ def encode_matrix_payload(
             2,
             1,
             f"{location}.compact_c",
+        )
+        payload = pack_field(
+            payload,
+            int(direct_w4a8),
+            3,
+            1,
+            f"{location}.b_int4",
         )
     elif opcode_name == "BMM":
         if bias:

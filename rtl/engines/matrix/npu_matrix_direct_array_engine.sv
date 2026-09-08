@@ -79,15 +79,16 @@ module npu_matrix_direct_array_engine (
   logic compute_last_context;
   logic compute_capture_result;
   logic [1:0] dtype;
+  logic w4a8;
   logic [1:0] topology;
   logic [4:0] logical_m;
   logic [4:0] logical_n;
   logic compact_a;
   logic a_cache_write_valid;
-  logic [4:0] a_cache_write_index;
+  logic [8:0] a_cache_write_index;
   logic [63:0] a_cache_write_data;
   logic a_cache_read_valid;
-  logic [4:0] a_cache_read_index;
+  logic [8:0] a_cache_read_index;
   logic use_a_cache;
   logic operand_load_valid;
   logic operand_load_ready;
@@ -152,6 +153,7 @@ module npu_matrix_direct_array_engine (
     .compute_last_context_o(compute_last_context),
     .compute_capture_result_o(compute_capture_result),
     .dtype_o(dtype),
+    .w4a8_o(w4a8),
     .topology_o(topology),
     .logical_m_o(logical_m),
     .logical_n_o(logical_n),
@@ -197,6 +199,7 @@ module npu_matrix_direct_array_engine (
     .compute_last_context_i(compute_last_context),
     .compute_capture_result_i(compute_capture_result),
     .dtype_i(dtype),
+    .w4a8_i(w4a8),
     .topology_i(topology),
     .logical_m_i(logical_m),
     .logical_n_i(logical_n),

@@ -1789,7 +1789,8 @@ def _runtime_direct_panel_rows(
             + f"{int(panel['packed_a_base_select'])}u, "
             + f"{int(panel['packed_c_base_select'])}u, "
             + f"{npu_assembler.DTYPE_CODES[str(panel['output_dtype'])]}u, "
-            + f"{int(bool(panel.get('compact_a', False)))}u, 0u, "
+            + f"{int(bool(panel.get('compact_a', False)))}u, "
+            + f"{int(bool(panel.get('b_int4', False)))}u, "
             + f"UINT32_C(0x{int(panel['source_region_offset']):x}), "
             + f"{int(panel['source_bytes'])}u, "
             + f"UINT32_C(0x{int(panel['destination_region_offset']):x}), "
@@ -1915,7 +1916,7 @@ typedef struct {{
     uint8_t packed_c_base_select;
     uint8_t output_dtype;
     uint8_t compact_a;
-    uint8_t reserved;
+    uint8_t b_int4;
     uint32_t source_region_offset;
     uint32_t source_bytes;
     uint32_t destination_region_offset;

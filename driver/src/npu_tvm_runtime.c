@@ -231,7 +231,7 @@ static int npu_tvm_direct_panel_validate(
 
     if (model == (const npu_tvm_runtime_model_t *)0 ||
         panel == (const npu_tvm_runtime_direct_panel_t *)0 ||
-        panel->compact_a > 1u || panel->reserved != 0u ||
+        panel->compact_a > 1u || panel->b_int4 > 1u ||
         panel->source_base_select != NPU_TVM_RUNTIME_INPUT_REGION ||
         panel->destination_base_select != NPU_TVM_RUNTIME_OUTPUT_REGION ||
         panel->packed_a_base_select == 0u ||
@@ -244,6 +244,7 @@ static int npu_tvm_direct_panel_validate(
     shape.n = panel->n;
     shape.k = panel->k;
     shape.dtype = (npu_drv_dtype_t)panel->dtype;
+    shape.b_int4 = panel->b_int4;
     if (npu_direct_panel_validate(&shape) != NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
@@ -571,6 +572,7 @@ static int npu_tvm_prepare_direct_panels(
         shape.n = panel->n;
         shape.k = panel->k;
         shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        shape.b_int4 = panel->b_int4;
         if (panel->compact_a != 0u &&
             panel->packed_a_base_select == panel->source_base_select &&
             panel->packed_a_region_offset == panel->source_region_offset &&
@@ -631,6 +633,7 @@ static int npu_tvm_restore_direct_panels(
         shape.n = panel->n;
         shape.k = panel->k;
         shape.dtype = (npu_drv_dtype_t)panel->dtype;
+        shape.b_int4 = panel->b_int4;
         output_dtype = panel->output_dtype == 0u
             ? NPU_DRV_DTYPE_INT32
             : (npu_drv_dtype_t)panel->output_dtype;

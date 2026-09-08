@@ -507,3 +507,8 @@ Qwen 纯 NPU 静态调度新增 `PACK_ACTIVATION` 宏。每层 InputNorm 的 INT
 `COMPLEX_REQUANTIZE` 与 `COMPLEX_FP32_REQUANTIZE` 的指令 metadata bit 3 新增 `matrix_compact_a` 布局标志。该标志只允许 `rows=1` 且目标为 INT8；输出地址按 `8 floor(i/4) + (i mod 4)` 排列，每四个有效 INT8 元素占一个 64-bit group，后四个 byte 保持为填充空间。因而 Complex 可以把 Matrix、RMSNorm、SwiGLU 等结果直接写成 M=1 Direct 所需的 A Panel，CPU 不再先生成连续 INT8 行、再执行一次 panel 转换。量化参数引用原本要求 64-byte 对齐，其最低两位恒为零，因此复用 metadata bit 3 不减少可寻址范围。
 
 Qwen 静态调度的 W8 `PACK_ACTIVATION` 已改用该布局；W4 继续使用每字节两个 INT4 的自然 packed 行。CModel 端到端门禁用带毒填充字节的紧凑 INT8 A 驱动 Direct GEMM，证明 Matrix 只读取每组前四个有效 byte；RTL Complex 数据回归分别覆盖整数和 raw-binary32 重量化并检查填充空间未被覆盖；Inline Decode 回归同时检查布局标志、16/32-byte 行步长和量化参数地址。Driver、CModel、编译器、Complex RTL 与关键 Control RTL 门禁通过。该修改为后续 INT8 激活、INT4 权重的 W4A8 路径提供输入布局基础；尚未执行 Vivado 配对综合，不计入面积或 100 MHz 时序结果。
+### 2026-09-08：Direct W4A8 混合精度计算路径
+
+面向 LFM2.5-350M-QAD，Matrix Direct 新增 A=INT8、B=packed INT4 的 W4A8 模式。`DIRECT_GEMM` payload bit 3 编码 `b_int4`，命令头 dtype 仍描述 INT8 activation；每组处理 8 个 K 元素，紧凑 A 每行每组 8B，B 每组 64B。每个 PE 将 signed INT8 激活分解为无符号低半字节和 signed 高半字节，复用两个现有 4×4 叶乘法器组合一个 8×4 乘积，因此每拍完成 8 个 W4A8 MAC；16 个 PE 的峰值为 128 MAC/cycle，即 100 MHz 下 12.8 GMAC/s 或按乘加各计一次为 25.6 GOPS。原有同类型 INT4、INT8、INT16 路径及 51.2/12.8/3.2 GOPS 峰值保持。
+
+Direct A 缓存从 32 个扩展到 512 个 64-bit root，使 M=1 的单条 W4A8 指令覆盖 K=4096；编译器把 K=4608 静态拆成 4096+512，并对第二段设置 `accumulate_c`。Assembler、CModel、驱动面板工具、TVM 静态元数据和 RTL Inline Decode 使用同一 bit3、8-lane 与 K 上限合同。RTL 的随机 PE 回归覆盖 W4A8 组合乘法，Direct Engine 覆盖 M=4/N=13/K=17 尾部和 M=1/N=16/K=1024 缓存，两项计算窗口均无 PE 空拍；CModel 43 项、驱动 4 个测试程序、Assembler/TVM 74 项及编译器 W4A8 K=4608 分块门禁通过。该提交是功能与吞吐路径更新，未给出 Vivado 面积或 100 MHz 时序结论。

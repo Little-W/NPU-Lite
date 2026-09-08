@@ -82,7 +82,8 @@ typedef struct {
  * NPU execution; compact_a lets an M=1 INT4 task consume that row directly.
  * The runtime converts the packed C result after the corresponding task.
  * output_dtype is zero for legacy INT32 records; new records use an explicit
- * INT8, INT16, or INT32 npu_drv_dtype_t code.
+ * INT8, INT16, or INT32 npu_drv_dtype_t code. b_int4 selects an INT4 B panel
+ * while dtype continues to describe an INT8 A panel.
  */
 typedef struct {
     uint32_t m;
@@ -95,7 +96,7 @@ typedef struct {
     uint8_t packed_c_base_select;
     uint8_t output_dtype;
     uint8_t compact_a;
-    uint8_t reserved;
+    uint8_t b_int4;
     uint32_t source_region_offset;
     uint32_t source_bytes;
     uint32_t destination_region_offset;

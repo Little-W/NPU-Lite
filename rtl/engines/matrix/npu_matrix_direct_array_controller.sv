@@ -72,6 +72,7 @@ module npu_matrix_direct_array_controller (
   output logic          output_prepare_o,
   input  logic          output_prepare_done_i,
   output logic [1:0]    dtype_o,
+  output logic          w4a8_o,
   output logic [1:0]    topology_o,
   output logic [4:0]    logical_m_o,
   output logic [4:0]    logical_n_o,
@@ -80,10 +81,10 @@ module npu_matrix_direct_array_controller (
   input  logic          operand_load_ready_i,
   output logic [32*64-1:0] operand_panel_data_o,
   output logic          a_cache_write_valid_o,
-  output logic [4:0]    a_cache_write_index_o,
+  output logic [8:0]    a_cache_write_index_o,
   output logic [63:0]   a_cache_write_data_o,
   output logic          a_cache_read_valid_o,
-  output logic [4:0]    a_cache_read_index_o,
+  output logic [8:0]    a_cache_read_index_o,
   output logic          use_a_cache_o,
   input  logic          compute_pipeline_pending_i,
   input  logic [16*32-1:0] output_low_i,
@@ -113,6 +114,7 @@ module npu_matrix_direct_array_controller (
   logic [63:0] progress_q;
 
   logic [1:0] dtype_q;
+  logic w4a8_q;
   logic [1:0] topology_q;
   logic [4:0] logical_m_q;
   logic [4:0] logical_n_q;
@@ -136,8 +138,8 @@ module npu_matrix_direct_array_controller (
   logic [3:0] output_response_count_q;
   logic [3:0] accum_request_count_q;
   logic [3:0] accum_response_count_q;
-  logic [5:0] a_cache_request_count_q;
-  logic [5:0] a_cache_response_count_q;
+  logic [9:0] a_cache_request_count_q;
+  logic [9:0] a_cache_response_count_q;
 
   localparam logic [1:0] TOPOLOGY_4X4 = 2'd0;
   localparam logic [1:0] TOPOLOGY_2X8 = 2'd1;
@@ -147,6 +149,9 @@ module npu_matrix_direct_array_controller (
   wire [31:0] incoming_n = desc_i[16'h44 * 8 +: 32];
   wire [31:0] incoming_k = desc_i[16'h48 * 8 +: 32];
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
+  wire [1:0] incoming_b_dtype = desc_i[450 +: 2];
+  wire incoming_w4a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
+                       incoming_b_dtype == NPU_DTYPE_INT4;
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
   wire incoming_compact_a = desc_i[16'h5c * 8 + 8];
   wire incoming_compact_c = desc_i[16'h5c * 8 + 9];
@@ -159,7 +164,9 @@ module npu_matrix_direct_array_controller (
       NPU_DTYPE_INT4:
         incoming_group_count = 15'((incoming_k + 32'd15) >> 4);
       NPU_DTYPE_INT8:
-        incoming_group_count = 15'((incoming_k + 32'd3) >> 2);
+        incoming_group_count = incoming_w4a8
+          ? 15'((incoming_k + 32'd7) >> 3)
+          : 15'((incoming_k + 32'd3) >> 2);
       default:
         incoming_group_count = incoming_k[14:0];
     endcase
@@ -190,8 +197,9 @@ module npu_matrix_direct_array_controller (
   /* Four signed16 INT4 lanes hold at most 128 products apiece.  Commands
    * with larger K must be split by software and chained with accumulate_c,
    * rather than silently overflowing an internal lane. */
-  wire incoming_k_supported = incoming_a_dtype != NPU_DTYPE_INT4 ||
-                              incoming_k <= 32'd511;
+  wire incoming_k_supported = incoming_a_dtype == NPU_DTYPE_INT4
+    ? incoming_k <= 32'd511
+    : (incoming_w4a8 ? incoming_k <= 32'd4096 : 1'b1);
   wire incoming_dimensions_supported =
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
@@ -202,7 +210,7 @@ module npu_matrix_direct_array_controller (
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
-                     dtype_q == NPU_DTYPE_INT4;
+                     (dtype_q == NPU_DTYPE_INT4 || w4a8_q);
   /* Two groups may reside in the operand FIFOs and one more may occupy the
    * synchronous L1/cached-A response pipeline.  Keeping three requests ahead
    * fills that latency without exceeding either FIFO: a full FIFO accepts
@@ -221,6 +229,7 @@ module npu_matrix_direct_array_controller (
   assign done_fault_addr_o = fault_addr_q;
   assign done_progress_o = progress_q;
   assign dtype_o = dtype_q;
+  assign w4a8_o = w4a8_q;
   assign topology_o = topology_q;
   assign logical_m_o = logical_m_q;
   assign logical_n_o = logical_n_q;
@@ -325,14 +334,14 @@ module npu_matrix_direct_array_controller (
   wire compact_c_store_request = compact_c_q && state_q == ST_OUT_STORE;
   assign l1_req_valid_o =
     (state_q == ST_A_CACHE_REQ &&
-     {9'd0, a_cache_request_count_q} < group_count_q) ||
+     {5'd0, a_cache_request_count_q} < group_count_q) ||
     compact_c_load_request || compact_c_store_request;
   assign l1_req_write_o = compact_c_store_request;
   assign l1_req_addr_o = state_q == ST_A_CACHE_REQ
     ? a_tile_base_q +
       (compact_a_q
-        ? {11'd0, a_cache_request_count_q, 3'd0}
-        : {7'd0, a_cache_request_count_q, 7'd0})
+        ? {7'd0, a_cache_request_count_q, 3'd0}
+        : {3'd0, a_cache_request_count_q, 7'd0})
     : c_tile_base_q +
       (compact_c_store_request
         ? {14'd0, output_pair_q, 3'd0}
@@ -348,11 +357,11 @@ module npu_matrix_direct_array_controller (
      (state_q == ST_OUT_STORE || state_q == ST_OUT_WAIT));
   assign a_cache_write_valid_o = state_q == ST_A_CACHE_REQ &&
     l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0;
-  assign a_cache_write_index_o = a_cache_response_count_q[4:0];
+  assign a_cache_write_index_o = a_cache_response_count_q[8:0];
   assign a_cache_write_data_o = l1_rsp_rdata_i;
   assign a_cache_read_valid_o = panel_req_valid_o && panel_req_ready_i &&
     panel_req_b_only_o && !panel_req_write_o;
-  assign a_cache_read_index_o = request_group_q[4:0];
+  assign a_cache_read_index_o = request_group_q[8:0];
 
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
@@ -361,6 +370,7 @@ module npu_matrix_direct_array_controller (
       fault_addr_q <= 48'd0;
       progress_q <= 64'd0;
       dtype_q <= NPU_DTYPE_INT8;
+      w4a8_q <= 1'b0;
       topology_q <= TOPOLOGY_4X4;
       logical_m_q <= 5'd16;
       logical_n_q <= 5'd16;
@@ -384,8 +394,8 @@ module npu_matrix_direct_array_controller (
       output_response_count_q <= 4'd0;
       accum_request_count_q <= 4'd0;
       accum_response_count_q <= 4'd0;
-      a_cache_request_count_q <= 6'd0;
-      a_cache_response_count_q <= 6'd0;
+      a_cache_request_count_q <= 10'd0;
+      a_cache_response_count_q <= 10'd0;
     end else begin
       case (state_q)
         ST_IDLE: begin
@@ -398,6 +408,7 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_DONE;
             end else begin
               dtype_q <= incoming_a_dtype;
+              w4a8_q <= incoming_w4a8;
               topology_q <= incoming_topology;
               logical_m_q <= incoming_m[4:0];
               logical_n_q <= incoming_n[4:0];
@@ -410,8 +421,9 @@ module npu_matrix_direct_array_controller (
                 NPU_DTYPE_INT4:
                   compact_a_group_bytes_q <= {incoming_m[4:0], 3'b000};
                 NPU_DTYPE_INT8:
-                  compact_a_group_bytes_q <=
-                    {(incoming_m[4:0] + 1'b1) >> 1, 3'b000};
+                  compact_a_group_bytes_q <= incoming_w4a8
+                    ? {incoming_m[4:0], 3'b000}
+                    : {(incoming_m[4:0] + 1'b1) >> 1, 3'b000};
                 default:
                   compact_a_group_bytes_q <=
                     {(incoming_m[4:0] + 5'd3) >> 2, 3'b000};
@@ -428,8 +440,8 @@ module npu_matrix_direct_array_controller (
               spatial_b_group_q <= 2'd0;
               accum_request_count_q <= 4'd0;
               accum_response_count_q <= 4'd0;
-              a_cache_request_count_q <= 6'd0;
-              a_cache_response_count_q <= 6'd0;
+              a_cache_request_count_q <= 10'd0;
+              a_cache_response_count_q <= 10'd0;
               state_q <= ST_TILE_SETUP;
             end
           end
@@ -450,8 +462,8 @@ module npu_matrix_direct_array_controller (
               state_q <= ST_ACCUM_LOAD;
             end
           end else if (use_a_cache) begin
-            a_cache_request_count_q <= 6'd0;
-            a_cache_response_count_q <= 6'd0;
+            a_cache_request_count_q <= 10'd0;
+            a_cache_response_count_q <= 10'd0;
             state_q <= ST_A_CACHE_REQ;
           end else if (panel_req_ready_i) begin
             request_group_q <= 15'd1;
@@ -473,8 +485,8 @@ module npu_matrix_direct_array_controller (
               accum_response_count_q <= 4'd8;
               request_group_q <= 15'd0;
               if (use_a_cache) begin
-                a_cache_request_count_q <= 6'd0;
-                a_cache_response_count_q <= 6'd0;
+                a_cache_request_count_q <= 10'd0;
+                a_cache_response_count_q <= 10'd0;
                 state_q <= ST_A_CACHE_REQ;
               end else begin
                 state_q <= ST_PANEL_PRIME;
@@ -492,13 +504,13 @@ module npu_matrix_direct_array_controller (
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, a_tile_base_q} +
                   (compact_a_q
-                    ? {39'd0, a_cache_response_count_q, 3'd0}
-                    : {35'd0, a_cache_response_count_q, 7'd0});
+                    ? {35'd0, a_cache_response_count_q, 3'd0}
+                    : {31'd0, a_cache_response_count_q, 7'd0});
               state_q <= ST_DONE;
-            end else if ({9'd0, a_cache_response_count_q} + 1'b1 >=
+            end else if ({5'd0, a_cache_response_count_q} + 1'b1 >=
                          group_count_q) begin
-              a_cache_request_count_q <= 6'd0;
-              a_cache_response_count_q <= 6'd0;
+              a_cache_request_count_q <= 10'd0;
+              a_cache_response_count_q <= 10'd0;
               request_group_q <= 15'd0;
               state_q <= ST_PANEL_PRIME;
             end else begin

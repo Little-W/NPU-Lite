@@ -219,6 +219,45 @@ class AssemblerTests(unittest.TestCase):
                 "direct",
             )
 
+    def test_direct_gemm_encodes_w4a8_from_operand_dtypes(self) -> None:
+        tensors = {
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
+            "b": {"addr": 0x80, "space": "l1", "dtype": "int4"},
+            "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
+        }
+        payload, dtype = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            {"src0": "a", "src1": "b", "dst": "c"},
+            {
+                "m": 1,
+                "n": 16,
+                "k": 4096,
+                "compact_a": True,
+                "compact_c": True,
+                "b_int4": True,
+            },
+            tensors,
+            "w4a8",
+        )
+        self.assertEqual(dtype, 1)
+        self.assertEqual((payload >> 3) & 1, 1)
+        self.assertEqual((payload >> 12) & 0x3FFF, 4095)
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..4096"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                {"src0": "a", "src1": "b", "dst": "c"},
+                {"m": 1, "n": 16, "k": 4097},
+                tensors,
+                "w4a8",
+            )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "must agree"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                {"src0": "a", "src1": "b", "dst": "c"},
+                {"m": 1, "n": 16, "k": 8, "b_int4": False},
+                tensors,
+                "w4a8",
+            )
     def test_direct_gemm_encodes_reconfigurable_m1_shape(self) -> None:
         tensors = {
             "a": {"addr": 0x40, "space": "l1", "dtype": "int4"},

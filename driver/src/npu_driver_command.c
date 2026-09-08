@@ -895,6 +895,36 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
     return NPU_DRV_OK;
 }
 
+int npu_drv_matrix_direct_gemm_w4a8_payload_encode(
+    uint16_t a_ref,
+    uint16_t b_ref,
+    uint16_t c_ref,
+    uint8_t m,
+    uint8_t n,
+    uint16_t k,
+    uint8_t accumulate_c,
+    uint8_t compact_a,
+    uint8_t compact_c,
+    npu_drv_payload80_t *payload)
+{
+    int result;
+
+    if (k == 0u || k > 4096u) {
+        return NPU_DRV_EINVAL;
+    }
+    result = npu_drv_matrix_direct_gemm_payload_encode_ex(
+        a_ref, b_ref, c_ref, NPU_DRV_DTYPE_INT8,
+        m, n, k, accumulate_c, compact_a, compact_c, payload);
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    if (npu_drv_payload_field_set(payload, 3u, 1u, 1u) != NPU_DRV_OK) {
+        memset(payload, 0, sizeof(*payload));
+        return NPU_DRV_EINVAL;
+    }
+    return NPU_DRV_OK;
+}
+
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command)
 {

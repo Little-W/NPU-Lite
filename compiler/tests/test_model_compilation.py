@@ -937,6 +937,73 @@ class EndToEndCompilerTests(unittest.TestCase):
             )
         )
 
+    def test_w4a8_direct_matmul_packs_weights_and_splits_large_k(
+        self,
+    ) -> None:
+        m, k, n = 2, 4608, 16
+        document = {
+            "schema_version": 1,
+            "model": {"name": "w4a8_direct_matmul"},
+            "inputs": [
+                {"name": "x", "shape": [m, k], "dtype": "int8"}
+            ],
+            "constants": [
+                {
+                    "name": "weight",
+                    "shape": [k, n],
+                    "dtype": "int4",
+                    "data": [((index * 5) & 15) - 8 for index in range(k * n)],
+                }
+            ],
+            "operators": [
+                {
+                    "name": "projection",
+                    "type": "MatMul",
+                    "inputs": ["x", "weight"],
+                    "outputs": ["y"],
+                    "attributes": {"output_dtype": "int32"},
+                }
+            ],
+            "outputs": ["y"],
+        }
+        result = compiler.compile_model_document(
+            document, compiler.TargetConfig()
+        )
+        matrix_operations = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertEqual(
+            [operation["planning"]["k"] for operation in matrix_operations],
+            [4096, 512],
+        )
+        self.assertEqual(
+            [operation["planning"]["accumulate_c"] for operation in matrix_operations],
+            [False, True],
+        )
+        self.assertTrue(all(
+            operation["planning"]["w4a8"]
+            and operation["planning"]["dtype"] == "int8"
+            and operation["planning"]["weight_dtype"] == "int4"
+            and operation["planning"]["logical_macs_per_cycle"] == 128
+            for operation in matrix_operations
+        ))
+        assembled = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine == "matrix"
+        ]
+        self.assertTrue(all((operation.payload >> 3) & 1 for operation in assembled))
+        packed_weight = result.tensors["__direct_projection_b"]
+        self.assertEqual(packed_weight.dtype, "int4")
+        self.assertEqual(packed_weight.layout, "direct_panel_b_w4a8")
+        self.assertEqual(packed_weight.storage_bytes, k * n // 2)
+        panel = result.runtime["direct_panels"][0]
+        self.assertEqual(panel["weight_dtype"], "int4")
+        self.assertTrue(panel["b_int4"])
+        self.assertEqual(panel["packed_a_bytes"], m * k)
+
     def test_decode_m1_and_tail_columns_use_padded_direct_array(
         self,
     ) -> None:

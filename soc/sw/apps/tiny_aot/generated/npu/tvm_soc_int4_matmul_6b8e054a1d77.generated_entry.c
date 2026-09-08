@@ -265,7 +265,7 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         return result;
     }
     const npu_direct_panel_shape_t direct_shape_0 = {
-        16u, 16u, 16u, (npu_drv_dtype_t)0u
+        16u, 16u, 16u, (npu_drv_dtype_t)0u, 0u
     };
     result = npu_direct_panel_pack_compact_a(
         arena_cpu + 512u,
@@ -366,7 +366,7 @@ int32_t tvm_soc_int4_matmul_6b8e054a1d77_generated_entry(
         }
     }
     const npu_direct_panel_shape_t restore_shape_0 = {
-        16u, 16u, 16u, (npu_drv_dtype_t)0u
+        16u, 16u, 16u, (npu_drv_dtype_t)0u, 0u
     };
     result = npu_drv_sync_for_cpu(
         platform->driver, arena_cpu + 640u,

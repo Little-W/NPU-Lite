@@ -26,15 +26,16 @@ module npu_matrix_direct_array_datapath (
   input  logic          compute_last_context_i,
   input  logic          compute_capture_result_i,
   input  logic [1:0]    dtype_i,
+  input  logic          w4a8_i,
   input  logic [1:0]    topology_i,
   input  logic [4:0]    logical_m_i,
   input  logic [4:0]    logical_n_i,
   input  logic          compact_a_i,
   input  logic          a_cache_write_valid_i,
-  input  logic [4:0]    a_cache_write_index_i,
+  input  logic [8:0]    a_cache_write_index_i,
   input  logic [63:0]   a_cache_write_data_i,
   input  logic          a_cache_read_valid_i,
-  input  logic [4:0]    a_cache_read_index_i,
+  input  logic [8:0]    a_cache_read_index_i,
   input  logic          use_a_cache_i,
   input  logic          operand_load_valid_i,
   output logic          operand_load_ready_o,
@@ -110,6 +111,7 @@ module npu_matrix_direct_array_datapath (
   logic array_config_valid;
   logic [1:0] array_config_topology;
   logic [1:0] array_config_dtype;
+  logic array_config_w4a8;
   logic array_accum_clear;
   logic array_accum_load_valid;
   logic [3:0] array_accum_control_context;
@@ -171,6 +173,17 @@ module npu_matrix_direct_array_datapath (
       for (integer col = 0; col < 16; col++)
         panel_b_roots[col*64 +: 64] =
           operand_panel_data_i[(16+col)*64 +: 64];
+    end else if (dtype_i == NPU_DTYPE_INT8 && w4a8_i) begin
+      for (integer row = 0; row < 16; row++)
+        panel_a_roots[row*64 +: 64] =
+          operand_panel_data_i[row*64 +: 64];
+      for (integer k = 0; k < 8; k++) begin
+        for (integer col = 0; col < 16; col++) begin
+          panel_b_roots[col*64+k*4 +: 4] =
+            operand_panel_data_i[(16+k)*64+(col/2)*8+
+                                 (col%2)*4 +: 4];
+        end
+      end
     end else if (dtype_i == NPU_DTYPE_INT8) begin
       for (integer row = 0; row < 16; row++)
         panel_a_roots[row*64 +: 64] = {
@@ -219,7 +232,7 @@ module npu_matrix_direct_array_datapath (
 
   npu_sync_sdp_ram #(
     .WIDTH(64),
-    .DEPTH(32)
+    .DEPTH(512)
   ) u_a_root_cache (
     .clk_i(clk_i),
     .write_valid_i(a_cache_write_valid_i),
@@ -247,6 +260,7 @@ module npu_matrix_direct_array_datapath (
     array_config_valid = accum_clear_i;
     array_config_topology = topology_i;
     array_config_dtype = dtype_i;
+    array_config_w4a8 = w4a8_i;
     array_operand_clear = accum_clear_i;
     array_accum_clear = accum_clear_i;
     array_a_valid = use_a_cache_i
@@ -391,6 +405,7 @@ module npu_matrix_direct_array_datapath (
       array_config_topology = uop_mode_q == 2'd1 ?
         TOPOLOGY_ELEMENTWISE : TOPOLOGY_4X4;
       array_config_dtype = uop_dtype_q;
+      array_config_w4a8 = 1'b0;
       array_operand_clear = uop_state_q == UOP_CLEAR;
       array_accum_clear = uop_state_q == UOP_CLEAR;
       array_accum_load_valid = 1'b0;
@@ -490,6 +505,7 @@ module npu_matrix_direct_array_datapath (
     .config_valid_i(array_config_valid),
     .topology_i(array_config_topology),
     .dtype_i(array_config_dtype),
+    .w4a8_i(array_config_w4a8),
     .operand_clear_i(array_operand_clear),
     .a_valid_i(array_a_valid),
     .a_ready_o(array_a_ready),

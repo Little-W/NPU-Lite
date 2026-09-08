@@ -675,35 +675,44 @@ static npu_status_t npu_inline_decode_matrix(
         desc->n = (uint32_t)npu_inline_bits(cmd, 26u, 6u) + 1u;
         desc->k = (uint32_t)npu_inline_bits(cmd, 12u, 14u) + 1u;
         a_dtype = cmd->inline_dtype;
-        b_dtype = a_dtype;
+        desc->direct_b_int4 =
+            (uint8_t)npu_inline_bits(cmd, 3u, 1u);
+        b_dtype = desc->direct_b_int4 != 0u
+            ? NPU_DTYPE_INT4 : a_dtype;
         c_dtype = NPU_DTYPE_INT32;
         desc->direct_compact_a =
             (uint8_t)npu_inline_bits(cmd, 1u, 1u);
         desc->direct_compact_c =
             (uint8_t)npu_inline_bits(cmd, 2u, 1u);
-        if (npu_inline_bits(cmd, 3u, 9u) != 0u ||
+        if (npu_inline_bits(cmd, 4u, 8u) != 0u ||
+            (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
             !((a_dtype == NPU_DTYPE_INT4) ||
               (a_dtype == NPU_DTYPE_INT8) ||
               (a_dtype == NPU_DTYPE_INT16)) ||
             desc->m == 0u || desc->m > 16u ||
             desc->n == 0u || desc->n > 16u || desc->k == 0u ||
             (a_dtype == NPU_DTYPE_INT4
-                 ? desc->k > 511u : desc->k > 16384u)) {
+                 ? desc->k > 511u
+                 : (desc->direct_b_int4 != 0u
+                        ? desc->k > 4096u : desc->k > 16384u))) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u && desc->m != 1u) {
             return NPU_STATUS_BAD_DESC;
         }
-        group_count = a_dtype == NPU_DTYPE_INT4
+        group_count = desc->direct_b_int4 != 0u
+            ? (desc->k + 7u) / 8u
+            : (a_dtype == NPU_DTYPE_INT4
             ? (desc->k + 15u) / 16u
             : (a_dtype == NPU_DTYPE_INT8
-                   ? (desc->k + 3u) / 4u : desc->k);
+                   ? (desc->k + 3u) / 4u : desc->k));
         a_tiles = ((uint64_t)desc->m + 15u) / 16u;
         b_tiles = ((uint64_t)desc->n + 15u) / 16u;
         c_tiles = a_tiles * b_tiles;
         if (desc->direct_compact_a == 0u) {
             a_tile_bytes = (uint64_t)group_count * 128u;
-        } else if (a_dtype == NPU_DTYPE_INT4) {
+        } else if (desc->direct_b_int4 != 0u ||
+                   a_dtype == NPU_DTYPE_INT4) {
             a_tile_bytes = (uint64_t)group_count * desc->m * 8u;
         } else if (a_dtype == NPU_DTYPE_INT8) {
             a_tile_bytes = (uint64_t)group_count *
@@ -713,8 +722,11 @@ static npu_status_t npu_inline_decode_matrix(
                 (((uint64_t)desc->m + 3u) / 4u) * 8u;
         }
         b_tile_bytes = (uint64_t)group_count *
-            (a_dtype == NPU_DTYPE_INT4
-                 ? 128u : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u));
+            (desc->direct_b_int4 != 0u
+                 ? 64u
+                 : (a_dtype == NPU_DTYPE_INT4
+                        ? 128u
+                        : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u)));
         region_a = a_tiles * a_tile_bytes;
         region_b = b_tiles * b_tile_bytes;
         region_c = desc->direct_compact_c != 0u ? 64u : c_tiles * 1024u;
@@ -743,12 +755,14 @@ static npu_status_t npu_inline_decode_matrix(
         meta->matrix_last_tile_valid_m = 16u;
         meta->matrix_last_tile_valid_n = 16u;
         meta->matrix_last_tile_valid_k =
-            a_dtype == NPU_DTYPE_INT8 ?
-                (desc->k & 3u) == 0u ? 4u : desc->k & 3u : 1u;
-        meta->matrix_a_pack_format =
-            a_dtype == NPU_DTYPE_INT8 ? 7u : 9u;
-        meta->matrix_b_pack_format =
-            a_dtype == NPU_DTYPE_INT8 ? 8u : 10u;
+            desc->direct_b_int4 != 0u ?
+                ((desc->k & 7u) == 0u ? 8u : desc->k & 7u) :
+            (a_dtype == NPU_DTYPE_INT8 ?
+                ((desc->k & 3u) == 0u ? 4u : desc->k & 3u) : 1u);
+        meta->matrix_a_pack_format = desc->direct_b_int4 != 0u
+            ? 12u : (a_dtype == NPU_DTYPE_INT8 ? 7u : 9u);
+        meta->matrix_b_pack_format = desc->direct_b_int4 != 0u
+            ? 13u : (a_dtype == NPU_DTYPE_INT8 ? 8u : 10u);
         meta->matrix_c_pack_format = 11u;
         return NPU_STATUS_SUCCESS;
     }

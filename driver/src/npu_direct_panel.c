@@ -52,6 +52,13 @@ static int npu_direct_panel_group_count(const npu_direct_panel_shape_t *shape,
         *groups = ((size_t)shape->k + 15u) / 16u;
         return NPU_DRV_OK;
     }
+    if (shape->b_int4 != 0u) {
+        if (shape->dtype != NPU_DRV_DTYPE_INT8) {
+            return NPU_DRV_EINVAL;
+        }
+        *groups = ((size_t)shape->k + 7u) / 8u;
+        return NPU_DRV_OK;
+    }
     if (shape->dtype == NPU_DRV_DTYPE_INT8) {
         *groups = ((size_t)shape->k + 3u) / 4u;
         return NPU_DRV_OK;
@@ -74,7 +81,9 @@ static int npu_direct_panel_b_tile_bytes(
         npu_direct_panel_group_count(shape, &groups) != NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
-    if (shape->dtype == NPU_DRV_DTYPE_INT4)
+    if (shape->b_int4 != 0u)
+        group_bytes = NPU_DIRECT_PANEL_B_INT8_GROUP_BYTES;
+    else if (shape->dtype == NPU_DRV_DTYPE_INT4)
         group_bytes = NPU_DIRECT_PANEL_B_INT4_GROUP_BYTES;
     else if (shape->dtype == NPU_DRV_DTYPE_INT8)
         group_bytes = NPU_DIRECT_PANEL_B_INT8_GROUP_BYTES;
@@ -136,6 +145,8 @@ int npu_direct_panel_validate(const npu_direct_panel_shape_t *shape)
     if ((shape->dtype != NPU_DRV_DTYPE_INT4 &&
          shape->dtype != NPU_DRV_DTYPE_INT8 &&
          shape->dtype != NPU_DRV_DTYPE_INT16) ||
+        shape->b_int4 > 1u ||
+        (shape->b_int4 != 0u && shape->dtype != NPU_DRV_DTYPE_INT8) ||
         shape->m < 1u ||
         shape->m > 64u ||
         shape->n < 1u ||
@@ -160,7 +171,9 @@ static size_t npu_direct_panel_bytes(const npu_direct_panel_shape_t *shape,
     }
     if (matrix_kind == 0) {
         tile_count = npu_direct_panel_tile_count(shape->m);
-        if (shape->dtype == NPU_DRV_DTYPE_INT4)
+        if (shape->b_int4 != 0u)
+            group_bytes = NPU_DIRECT_PANEL_A_INT8_GROUP_BYTES;
+        else if (shape->dtype == NPU_DRV_DTYPE_INT4)
             group_bytes = NPU_DIRECT_PANEL_A_INT4_GROUP_BYTES;
         else if (shape->dtype == NPU_DRV_DTYPE_INT8)
             group_bytes = NPU_DIRECT_PANEL_A_INT8_GROUP_BYTES;
@@ -222,7 +235,8 @@ size_t npu_direct_panel_compact_a_bytes(
         npu_direct_panel_group_count(shape, &groups) != NPU_DRV_OK) {
         return 0u;
     }
-    root_bytes = shape->dtype == NPU_DRV_DTYPE_INT4 ? 8u :
+    root_bytes = (shape->b_int4 != 0u ||
+                  shape->dtype == NPU_DRV_DTYPE_INT4) ? 8u :
         (shape->dtype == NPU_DRV_DTYPE_INT8 ? 4u : 2u);
     for (tile_row = 0u;
          tile_row < npu_direct_panel_tile_count(shape->m);
@@ -302,6 +316,8 @@ int npu_direct_panel_pack_a(void *packed,
                 uint32_t source_row = tile_row * NPU_DIRECT_PANEL_TILE + row;
                 uint32_t lane_count = shape->dtype == NPU_DRV_DTYPE_INT4
                     ? 16u : (shape->dtype == NPU_DRV_DTYPE_INT8 ? 4u : 1u);
+                if (shape->b_int4 != 0u)
+                    lane_count = 8u;
                 uint32_t lane;
                 for (lane = 0u; lane < lane_count; lane++) {
                     uint32_t source_k = group * lane_count + lane;
@@ -361,7 +377,8 @@ int npu_direct_panel_pack_compact_a(
             NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
-    root_bytes = shape->dtype == NPU_DRV_DTYPE_INT4 ? 8u : element_bytes *
+    root_bytes = (shape->b_int4 != 0u ||
+                  shape->dtype == NPU_DRV_DTYPE_INT4) ? 8u : element_bytes *
         (shape->dtype == NPU_DRV_DTYPE_INT8 ? 4u : 1u);
     packed_required = npu_direct_panel_compact_a_bytes(shape);
     if (packed_required == 0u || packed_bytes < packed_required ||
@@ -387,6 +404,8 @@ int npu_direct_panel_pack_compact_a(
             uint32_t row;
             uint32_t lane_count = shape->dtype == NPU_DRV_DTYPE_INT4
                 ? 16u : (shape->dtype == NPU_DRV_DTYPE_INT8 ? 4u : 1u);
+            if (shape->b_int4 != 0u)
+                lane_count = 8u;
             for (row = 0u; row < tile_rows; row++) {
                 uint32_t source_row = tile_row * NPU_DIRECT_PANEL_TILE + row;
                 size_t destination_offset = tile_base +
@@ -444,13 +463,15 @@ int npu_direct_panel_pack_b(void *packed,
         return NPU_DRV_EINVAL;
     }
     element_bytes = 0u;
-    if (shape->dtype != NPU_DRV_DTYPE_INT4 &&
+    if (shape->b_int4 == 0u && shape->dtype != NPU_DRV_DTYPE_INT4 &&
         npu_direct_panel_element_bytes(shape->dtype, &element_bytes) !=
             NPU_DRV_OK) {
         return NPU_DRV_EINVAL;
     }
     packed_required = npu_direct_panel_b_bytes(shape);
-    if (shape->dtype == NPU_DRV_DTYPE_INT4)
+    if (shape->b_int4 != 0u)
+        group_bytes = NPU_DIRECT_PANEL_B_INT8_GROUP_BYTES;
+    else if (shape->dtype == NPU_DRV_DTYPE_INT4)
         group_bytes = NPU_DIRECT_PANEL_B_INT4_GROUP_BYTES;
     else if (shape->dtype == NPU_DRV_DTYPE_INT8)
         group_bytes = NPU_DIRECT_PANEL_B_INT8_GROUP_BYTES;
@@ -461,7 +482,9 @@ int npu_direct_panel_pack_b(void *packed,
     }
     if (packed_required == 0u || packed_bytes < packed_required ||
         npu_direct_panel_matrix_bytes(
-            shape->k, shape->n, shape->dtype, source_row_stride_bytes,
+            shape->k, shape->n,
+            shape->b_int4 != 0u ? NPU_DRV_DTYPE_INT4 : shape->dtype,
+            source_row_stride_bytes,
             source_bytes) != NPU_DRV_OK) {
         return NPU_DRV_ERANGE;
     }
@@ -474,6 +497,8 @@ int npu_direct_panel_pack_b(void *packed,
         size_t tile_base = (size_t)tile_column * tile_bytes;
         uint32_t lane_count = shape->dtype == NPU_DRV_DTYPE_INT4
             ? 16u : (shape->dtype == NPU_DRV_DTYPE_INT8 ? 4u : 1u);
+        if (shape->b_int4 != 0u)
+            lane_count = 8u;
         for (group = 0u; group < (uint32_t)groups; group++) {
             uint32_t lane;
             for (lane = 0u; lane < lane_count; lane++) {
@@ -483,7 +508,11 @@ int npu_direct_panel_pack_b(void *packed,
                     uint32_t source_column =
                         tile_column * NPU_DIRECT_PANEL_TILE + column;
                     size_t destination_offset;
-                    if (shape->dtype == NPU_DRV_DTYPE_INT4) {
+                    if (shape->b_int4 != 0u) {
+                        destination_offset = tile_base +
+                            (size_t)group * group_bytes +
+                            (size_t)lane * 8u + column / 2u;
+                    } else if (shape->dtype == NPU_DRV_DTYPE_INT4) {
                         destination_offset = tile_base +
                             (size_t)group * group_bytes +
                             (size_t)column * 8u + lane / 2u;
@@ -498,7 +527,17 @@ int npu_direct_panel_pack_b(void *packed,
                             (size_t)(column % 4u) * element_bytes;
                     }
                     if (source_k < shape->k && source_column < shape->n) {
-                        if (shape->dtype == NPU_DRV_DTYPE_INT4) {
+                        if (shape->b_int4 != 0u) {
+                            uint8_t nibble = input[
+                                (size_t)source_k * source_row_stride_bytes +
+                                source_column / 2u
+                            ];
+                            nibble = (uint8_t)((nibble >>
+                                (4u * (source_column & 1u))) & 0x0fu);
+                            destination[destination_offset] |=
+                                (uint8_t)(nibble <<
+                                    (4u * (column & 1u)));
+                        } else if (shape->dtype == NPU_DRV_DTYPE_INT4) {
                             uint8_t nibble = input[
                                 (size_t)source_k * source_row_stride_bytes +
                                 source_column / 2u

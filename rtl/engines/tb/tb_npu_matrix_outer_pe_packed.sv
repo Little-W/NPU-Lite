@@ -14,6 +14,7 @@ module tb_npu_matrix_outer_pe_packed;
   logic signed [47:0] output_shift_value;
   logic step_valid;
   logic [1:0] dtype;
+  logic w4a8;
   logic [63:0] operand_a;
   logic [63:0] operand_b;
   logic signed [47:0] accum;
@@ -40,6 +41,7 @@ module tb_npu_matrix_outer_pe_packed;
     .output_shift_value_i(output_shift_value),
     .step_valid_i(step_valid),
     .dtype_i(dtype),
+    .w4a8_i(w4a8),
     .operand_a_i(operand_a),
     .operand_b_i(operand_b),
     .accum_o(accum),
@@ -52,6 +54,7 @@ module tb_npu_matrix_outer_pe_packed;
 
   function automatic longint signed dot_value(
     input logic [1:0] mode,
+    input logic mixed_w4a8,
     input logic [63:0] a,
     input logic [63:0] b
   );
@@ -69,9 +72,12 @@ module tb_npu_matrix_outer_pe_packed;
           end
         end
         NPU_DTYPE_INT8: begin
-          for (integer lane = 0; lane < 4; lane++) begin
+          for (integer lane = 0; lane < (mixed_w4a8 ? 8 : 4); lane++) begin
             av = $signed({{24{a[lane*8+7]}}, a[lane*8 +: 8]});
-            bv = $signed({{24{b[lane*8+7]}}, b[lane*8 +: 8]});
+            if (mixed_w4a8)
+              bv = $signed({{28{b[lane*4+3]}}, b[lane*4 +: 4]});
+            else
+              bv = $signed({{24{b[lane*8+7]}}, b[lane*8 +: 8]});
             total = total + av * bv;
           end
         end
@@ -95,6 +101,7 @@ module tb_npu_matrix_outer_pe_packed;
     output_shift_value = 48'sd0;
     step_valid = 1'b0;
     dtype = NPU_DTYPE_INT4;
+    w4a8 = 1'b0;
     operand_a = 64'd0;
     operand_b = 64'd0;
     expected_accum = 0;
@@ -116,9 +123,14 @@ module tb_npu_matrix_outer_pe_packed;
 
       if ((cycle % 127) == 0) begin
         accum_clear = 1'b1;
-        case ((cycle / 127) % 3)
+        w4a8 = 1'b0;
+        case ((cycle / 127) % 4)
           0: dtype = NPU_DTYPE_INT4;
-          1: dtype = NPU_DTYPE_INT8;
+          1: begin
+            dtype = NPU_DTYPE_INT8;
+            w4a8 = 1'b1;
+          end
+          2: dtype = NPU_DTYPE_INT8;
           default: dtype = NPU_DTYPE_INT16;
         endcase
       end else if ((cycle % 127) == 1) begin
@@ -148,15 +160,15 @@ module tb_npu_matrix_outer_pe_packed;
           expected_accum = expected_accum + queued_step;
         model_pending = step_valid;
         if (step_valid)
-          queued_step = dot_value(dtype, operand_a, operand_b);
+          queued_step = dot_value(dtype, w4a8, operand_a, operand_b);
       end
       #1;
       if (pipeline_pending !== model_pending)
         $fatal(1, "pending mismatch cycle=%0d got=%0b expected=%0b",
                cycle, pipeline_pending, model_pending);
       if ($signed({{16{accum[47]}}, accum}) !== expected_accum)
-        $fatal(1, "accum mismatch cycle=%0d dtype=%0d got=%0d expected=%0d",
-               cycle, dtype, $signed(accum), expected_accum);
+        $fatal(1, "accum mismatch cycle=%0d dtype=%0d w4a8=%0b got=%0d expected=%0d",
+               cycle, dtype, w4a8, $signed(accum), expected_accum);
       if (int8_accum !== accum[23:0] || int16_accum !== accum)
         $fatal(1, "compatibility result ports mismatch cycle=%0d", cycle);
     end
