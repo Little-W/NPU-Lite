@@ -74,9 +74,10 @@ KV Cache 已采用编译器控制的 layer-major K/V 布局。2K context 下，6
 16 MiB `KV_BASE` 窗口寻址。编译器为每层生成两条静态 `DMA_SCATTER_ND`，运行时
 只需在 L1 写入 4-byte position；K/V 结果分别按 `cache_base + position * 512`
 落入 DDR。真实计划在 position=37 的 CModel 门禁中验证 1,024/1,024 byte 正确，
-耗时 462 cycle。4K context 总计 25,165,824 byte，会跨两个 KV 窗口；导出计划已
-明确把 `kv_scatter_kernel_available` 置为 false，下一步增加指令级 KV window
-rebase 后才能生成 4K 可执行 Scatter，不能用截断的 24-bit offset 代替。
+耗时 462 cycle。4K context 总计 25,165,824 byte，会跨两个 KV 窗口；硬件、CModel、
+驱动和汇编器现已实现 ordered `SET_KV_WINDOW`。编译器在第二窗口的两条 Scatter 前
+切到窗口 1，随后恢复窗口 0，CModel 已验证跨 16 MiB 边界的 1,024/1,024 byte 写回。
+4K 导出计划的 `kv_scatter_kernel_available` 现为 true。
 
 真实 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4_0 内核生成 769 条命令：1 条
 accumulator 清零、384 条权重/scale DMA、192 条 Direct Matrix 和 192 条

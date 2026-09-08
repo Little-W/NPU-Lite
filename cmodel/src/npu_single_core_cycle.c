@@ -2420,7 +2420,9 @@ void npu_single_core_cycle_core_tick(
         ((uint64_t)top->ts.weight_window << 24u);
     top->ts.wire_limits.gaddr_base[3] = lsc_outputs.work_base;
     top->ts.wire_limits.gaddr_base[4] = lsc_outputs.output_base;
-    top->ts.wire_limits.gaddr_base[5] = lsc_outputs.kv_base;
+    top->ts.wire_limits.gaddr_base[5] =
+        lsc_outputs.kv_base +
+        ((uint64_t)top->ts.kv_window << 24u);
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         uint32_t base;
 

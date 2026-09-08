@@ -6,6 +6,7 @@ module tb_program_sequencer;
   localparam int unsigned PROGRAM_COMMANDS = 1032;
   localparam int unsigned WINDOW = 4;
   localparam int unsigned REARM_INDEX = 4;
+  localparam int unsigned KV_WINDOW_INDEX = 9;
   localparam logic [47:0] PROGRAM_BASE = 48'h0000_0001_0000;
 
   logic clk;
@@ -100,6 +101,19 @@ module tb_program_sequencer;
       value = make_nop(id);
       value[127:122] = 6'd2;
       value[95:88] = 8'd0;
+      return value;
+    end
+  endfunction
+
+  function automatic logic [127:0] make_kv_window(
+    input logic [9:0] id,
+    input logic [3:0] window
+  );
+    logic [127:0] value;
+    begin
+      value = make_nop(id);
+      value[127:122] = 6'd46;
+      value[79:76] = window;
       return value;
     end
   endfunction
@@ -229,6 +243,14 @@ module tb_program_sequencer;
               (ack_count_q <= REARM_INDEX)) begin
             $fatal(1, "command crossed an incomplete EVENT_REARM barrier");
           end
+          if ((response_index_q == KV_WINDOW_INDEX) &&
+              (ack_count_q != KV_WINDOW_INDEX)) begin
+            $fatal(1, "SET_KV_WINDOW was submitted before older tasks drained");
+          end
+          if ((response_index_q > KV_WINDOW_INDEX) &&
+              (ack_count_q <= KV_WINDOW_INDEX)) begin
+            $fatal(1, "command crossed an incomplete SET_KV_WINDOW barrier");
+          end
           if (captured_low_q !=
               command_memory[response_index_q][63:0] ||
               cmd_data != command_memory[response_index_q][127:64]) begin
@@ -330,6 +352,9 @@ module tb_program_sequencer;
       command_memory[index] = make_nop(10'(index + 1));
     end
     command_memory[REARM_INDEX] = make_event_rearm(10'(REARM_INDEX + 1));
+    command_memory[KV_WINDOW_INDEX] = make_kv_window(
+      10'(KV_WINDOW_INDEX + 1), 4'd1
+    );
 
     pulse_reset();
     launch(PROGRAM_BASE, PROGRAM_COMMANDS);

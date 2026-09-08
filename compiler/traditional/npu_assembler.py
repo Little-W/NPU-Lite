@@ -39,6 +39,7 @@ OPCODES = {
         "EVENT_JOIN": 0x03,
         "GLOBAL_FENCE": 0x04,
         "SET_WEIGHT_WINDOW": 0x05,
+        "SET_KV_WINDOW": 0x06,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -137,6 +138,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_REDUCE_MAC"),
     ("control", "SET_WEIGHT_WINDOW"),
     ("dma", "SCATTER_ND"),
+    ("control", "SET_KV_WINDOW"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -670,17 +672,22 @@ def encode_control_payload(
     opcode_name: str, fields: Mapping[str, Any], location: str
 ) -> int:
     payload = 0
-    if opcode_name == "SET_WEIGHT_WINDOW":
-        weight_window = parse_int(
-            fields.get("weight_window", 0),
-            f"{location}.weight_window", 0, 0xF,
+    if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW"):
+        field_name = (
+            "weight_window"
+            if opcode_name == "SET_WEIGHT_WINDOW"
+            else "kv_window"
         )
-        unknown = set(fields) - {"weight_window"}
+        window = parse_int(
+            fields.get(field_name, 0),
+            f"{location}.{field_name}", 0, 0xF,
+        )
+        unknown = set(fields) - {field_name}
         if unknown:
             field = sorted(unknown)[0]
-            raise fail(f"{location}.{field}", "is not used by SET_WEIGHT_WINDOW")
+            raise fail(f"{location}.{field}", f"is not used by {opcode_name}")
         return pack_field(
-            payload, weight_window, 76, 4, f"{location}.weight_window"
+            payload, window, 76, 4, f"{location}.{field_name}"
         )
     engine_mask = parse_int(
         fields.get("engine_mask", 0), f"{location}.engine_mask", 0, 0xF
@@ -2264,12 +2271,12 @@ def compile_document(
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(location, "NOP cannot carry wait or signal events")
-            if opcode_name == "SET_WEIGHT_WINDOW" and (
+            if opcode_name in ("SET_WEIGHT_WINDOW", "SET_KV_WINDOW") and (
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(
                     location,
-                    "SET_WEIGHT_WINDOW cannot carry wait or signal events",
+                    f"{opcode_name} cannot carry wait or signal events",
                 )
             if opcode_name == "EVENT_JOIN" and (
                 wait0 == EVENT_NONE or wait1 == EVENT_NONE or signal == EVENT_NONE

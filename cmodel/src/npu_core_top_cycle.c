@@ -451,7 +451,9 @@ void npu_core_top_cycle_step(
         ((uint64_t)top->ts.weight_window << 24u);
     top->ts.wire_limits.gaddr_base[3] = lsc_control.work_base;
     top->ts.wire_limits.gaddr_base[4] = lsc_control.output_base;
-    top->ts.wire_limits.gaddr_base[5] = lsc_control.kv_base;
+    top->ts.wire_limits.gaddr_base[5] =
+        lsc_control.kv_base +
+        ((uint64_t)top->ts.kv_window << 24u);
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         uint32_t base;
 

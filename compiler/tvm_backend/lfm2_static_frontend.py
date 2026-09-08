@@ -1244,7 +1244,7 @@ def _assign_kv_cache_layout(
             entry for entry in entries if entry["layer"] == int(layer["index"])
         ]
         executable = all(
-            entry["scatter_addressable_without_rebase"]
+            0 <= int(entry["address_window"]) <= 15
             for entry in layer_entries
         )
         append_operation = next(
@@ -1255,7 +1255,7 @@ def _assign_kv_cache_layout(
         append_operation["lowering_status"] = (
             "executable_cmd128_kernel_available"
             if executable
-            else "kv_address_window_rebase_required"
+            else "kv_address_window_out_of_range"
         )
         append_operation["instruction_template"] = (
             "build_kv_scatter_kernel_document"
@@ -1268,7 +1268,10 @@ def _assign_kv_cache_layout(
         "address_window_bytes": ADDRESS_WINDOW_BYTES,
         "required_address_windows": window_count,
         "allocated_bytes": cursor,
-        "scatter_kernel_available": window_count <= 1,
+        "instruction_level_window_rebase": True,
+        "scatter_kernel_available": all(
+            0 <= int(entry["address_window"]) <= 15 for entry in entries
+        ),
         "entries": entries,
     }
 
@@ -1281,7 +1284,12 @@ def build_kv_scatter_kernel_document(
     key_l1_addr: int = KV_KEY_L1,
     value_l1_addr: int = KV_VALUE_L1,
 ) -> dict[str, Any]:
-    """Emit the two static K/V writeback commands for one Attention layer."""
+    """Emit static K/V writeback commands for one Attention layer.
+
+    Window changes are explicit ordered control instructions.  The kernel
+    restores window zero before returning so independently compiled layer
+    programs have a deterministic entry state.
+    """
 
     layout = plan.get("kv_cache_layout")
     if not isinstance(layout, Mapping):
@@ -1298,9 +1306,13 @@ def build_kv_scatter_kernel_document(
         raise LFM2FrontendError(
             f"layer {layer_index} does not have one key and one value cache"
         )
-    if any(int(entry["address_window"]) != 0 for entry in entries):
+    if any(
+        int(entry["address_window"]) < 0 or
+        int(entry["address_window"]) > 15
+        for entry in entries
+    ):
         raise LFM2FrontendError(
-            f"layer {layer_index} requires KV address-window rebasing"
+            f"layer {layer_index} requires a KV address window above 15"
         )
     by_kind = {str(entry["cache_kind"]): entry for entry in entries}
     record_bytes = int(by_kind["key"]["record_bytes"])
@@ -1324,29 +1336,57 @@ def build_kv_scatter_kernel_document(
         },
     }
     operations = []
-    for command_id, kind in enumerate(("key", "value")):
-        entry = by_kind[kind]
+    current_window = 0
+
+    def append(
+        engine: str,
+        opcode: str,
+        fields: dict[str, Any],
+    ) -> None:
+        index = len(operations)
         operations.append(
             {
-                "name": f"layer_{layer_index}_{kind}_cache_scatter",
-                "command_id": command_id,
-                "engine": "dma",
-                "opcode": "SCATTER_ND",
-                "fields": {
-                    "common": {
-                        "src0": f"kv_{kind}",
-                        "aux0": "kv_position",
-                        "dst": {
-                            "addr": int(entry["window_byte_offset"]),
-                            "space": "ddr",
-                            "base_select": "kv",
-                            "dtype": "int8",
-                        },
-                    },
-                    "dma": {"block_count": 1, "block_bytes": record_bytes},
-                },
+                "name": f"layer_{layer_index}_kv.{index}",
+                "command_id": index,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
                 "flags": {"ordered": True},
             }
+        )
+
+    for kind in ("key", "value"):
+        entry = by_kind[kind]
+        window = int(entry["address_window"])
+        if window != current_window:
+            append(
+                "control",
+                "SET_KV_WINDOW",
+                {"control": {"kv_window": window}},
+            )
+            current_window = window
+        append(
+            "dma",
+            "SCATTER_ND",
+            {
+                "common": {
+                    "src0": f"kv_{kind}",
+                    "aux0": "kv_position",
+                    "dst": {
+                        "addr": int(entry["window_byte_offset"]),
+                        "space": "ddr",
+                        "base_select": "kv",
+                        "dtype": "int8",
+                    },
+                },
+                "dma": {"block_count": 1, "block_bytes": record_bytes},
+            },
+        )
+    if current_window != 0:
+        append(
+            "control",
+            "SET_KV_WINDOW",
+            {"control": {"kv_window": 0}},
         )
     return {
         "schema_version": 1,
@@ -1366,6 +1406,8 @@ def build_kv_scatter_kernel_document(
             "record_bytes": record_bytes,
             "runtime_cpu_bytes_per_token": 4,
             "runtime_cpu_kv_copy_bytes": 0,
+            "initial_kv_window": 0,
+            "final_kv_window": 0,
         },
     }
 
@@ -1962,6 +2004,7 @@ def build_export_plan(
             ],
             "native_embedding_image_codegen_connected": False,
             "instruction_level_address_rebase_available": True,
+            "instruction_level_kv_rebase_available": True,
             "static_weight_window_layout_available": True,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
@@ -1974,11 +2017,6 @@ def build_export_plan(
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
             "instantiate the planned KV scatter kernels in the whole-model program",
-            *(
-                ["add instruction-level KV address-window rebasing"]
-                if not kv_cache_layout["scatter_kernel_available"]
-                else []
-            ),
             "validate one complete token in CModel and SoC RTL simulation",
         ],
     }

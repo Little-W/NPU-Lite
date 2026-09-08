@@ -901,7 +901,7 @@ AXI Slave 前端会为每对 beat 产生内部 `first/last` 标志：低 word �
 
 | CMD bit | 字段 | 位宽 | 说明 |
 | ---: | --- | ---: | --- |
-| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～45；其中 31 为已分配但关闭的操作 |
+| `[127:122]` | `opcode` | 6 | 软件可见操作码，已定义 0～46；其中 31 为已分配但关闭的操作 |
 | `[121:112]` | `command_id` | 10 | 命令编号，取值 0～1023 |
 | `[111:104]` | `wait0` | 8 | 第一个等待 Event ID，`8'hff` 表示不用 |
 | `[103:96]` | `wait1` | 8 | 第二个等待 Event ID，`8'hff` 表示不用 |
@@ -1057,8 +1057,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
 | `44` | `0x05` | `SET_WEIGHT_WINDOW` | Control | 有效 | `weight_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续权重 `AREF28` 的地址根切换到 `WEIGHT_BASE + weight_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 | `45` | `0x29` | `DMA_SCATTER_ND` | DMA | 有效 | 全局目标 `AREF28`、L1 UINT32 索引表、L1 连续源、块数、每块字节数 | 从 L1 连续读取固定大小记录，按索引写入 DDR；同 dtype 原始字节复制，支持 packed INT4。 |
+| `46` | `0x06` | `SET_KV_WINDOW` | Control | 有效 | `kv_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续 KV `AREF28` 的地址根切换到 `KV_BASE + kv_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 
-数值 46～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 47～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展
 
@@ -1528,9 +1529,9 @@ CFE 只在 `CFE_IDLE` 接受 `first=1,last=0` 的低 beat。低 beat 握手后�
 
 固定字段检查使用第 6 章的指令定义：
 
-- `opcode=0～45` 中已经启用的值可以继续处理；
+- `opcode=0～46` 中已经启用的值可以继续处理；
 - 未启用的 31 返回 `ILLEGAL_OPCODE`；
-- `opcode=46～63` 返回 `ILLEGAL_OPCODE`；
+- `opcode=47～63` 返回 `ILLEGAL_OPCODE`；
 - `command_id` 只取 CMD bit `[121:112]`，范围为 0～1023；
 - CFE 先检查本地 FIFO 中的相同编号，再通过查询接口检查 TS 中所有未 ACK 的任务以及已经离开 CFE、尚未写入任务表的命令接纳项。该接纳项也占用 `command_id`，因此 FIFO 出队与任务表写入之间不会出现重复编号检查空档。
 
@@ -4670,7 +4671,7 @@ LSC 只保存复位或上次 `FAULT_CLEAR` 之后的第一条错误。优先处�
 | Offset | 名称 | 属性 | 主要字段 |
 | ---: | --- | --- | --- |
 | `0x0000` | `NPU_VERSION` | RO | 主版本、次版本、硬件 build |
-| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x23`；支持 `DMA_GATHER_ND`、`DMA_SCATTER_ND` 和 `VROPE_I` |
+| `0x0008` | `ISA_FEATURE` | RO | 固定读 `0x63`；支持 `DMA_GATHER_ND`、`DMA_SCATTER_ND`、`VROPE_I` 和 `SET_KV_WINDOW` |
 | `0x0010` | `BUS_CONFIG` | RO | `BUS_DATA_W=64`、地址宽度、AXI ID 位宽 |
 | `0x0018` | `L1_CONFIG` | RO | 容量、bank 数、读延迟 |
 | `0x0020` | `MATRIX_CONFIG` | RO | `MT`、`KT`、`NT`、可接受的整数格式 |
@@ -4737,7 +4738,7 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 第 6 章生成对应的指令字段；指令没有独立的命令头版本字段。不接受的设备
 主版本必须在提交任务前由软件报错。
 
-`ISA_FEATURE` 固定读 `0x23`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`DMA_SCATTER_ND=1`。其余可选功能位保持 0：
+`ISA_FEATURE` 固定读 `0x63`，表示 `DMA_GATHER_ND=1`、`VROPE_I=1`、`DMA_SCATTER_ND=1`、`SET_KV_WINDOW=1`。其余可选功能位保持 0：
 
 | Bit | 名称 | 为 1 时的能力 |
 | ---: | --- | --- |
@@ -4747,7 +4748,8 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 | 3 | `CAUSAL_SOFTMAX` | 接受 `VSOFTMAX_I` 的 `mask_mode=CAUSAL` |
 | 4 | `DESCRIPTOR_CRC` | 接受外部描述符 CRC 校验；当前为 0 |
 | 5 | `DMA_SCATTER_ND` | 接受 DMA opcode `0x29` |
-| 63:6 | `RESERVED` | 固定读 0 |
+| 6 | `SET_KV_WINDOW` | 接受 Control opcode `0x06` 和软件命令字段 46 |
+| 63:7 | `RESERVED` | 固定读 0 |
 
 软件可以在 `VROPE_I=1` 时发射 `COMPLEX_ROPE`。功能位为 0 的保留 opcode 返回 `ILLEGAL_OPCODE`。不得用未说明的低 16 bit 全 1 值代替功能表。指令没有外部任务参数 CRC 开关。
 

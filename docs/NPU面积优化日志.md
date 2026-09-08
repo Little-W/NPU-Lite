@@ -719,3 +719,19 @@ byte 数据都由 NPU 写回。
 `kv_scatter_kernel_available=false`，对位于第二窗口的层拒绝生成命令，避免 24-bit
 偏移被静默截断。下一步先把 2K 模板拼入整 token program，再以指令参数实现 KV
 窗口切换并扩展到 4K。本项是编译器功能进展，不改变 RTL，不计作面积或时序优化。
+
+### 2026-09-09：指令级 KV 窗口切换与 4K Cache Scatter
+
+新增软件命令字段 46、内部 Control opcode `0x06` 的 `SET_KV_WINDOW`。80-bit payload
+只保存 4-bit `kv_window`，有效地址根为 `KV_BASE + kv_window × 16 MiB`；命令强制
+ordered，Sequencer 在切换前排空旧窗口任务，并在该命令完成前停止发送后续任务。
+硬件复用 `SET_WEIGHT_WINDOW` 的控制任务、屏障和基址加法结构，只新增独立 4-bit KV
+窗口状态，模型运行时不需要 CPU 改写基址寄存器。`ISA_FEATURE` 相应更新为 `0x63`。
+
+LFM2 静态前端现在对 4K context 的 25,165,824-byte layer-major KV 布局生成可执行
+Scatter：位于第二个窗口的 Attention 层依次发射 `SET_KV_WINDOW(1)`、K Scatter、
+V Scatter 和 `SET_KV_WINDOW(0)`。运行时仍只写 4-byte position；K/V 共 1,024 byte
+由 NPU 直接写回。窗口 0 的 2K 内核和跨 16 MiB 边界的 4K 内核均通过真实 GGUF
+计划与 CModel 内容比对；Assembler 43 项、Driver、CModel 43 项以及 RTL control
+回归通过后提交。本项是功能与 CPU 卸载进展，不宣称新的 Vivado 面积或 100 MHz
+时序结果。

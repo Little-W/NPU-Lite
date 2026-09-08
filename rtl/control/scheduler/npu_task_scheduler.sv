@@ -135,7 +135,7 @@ module npu_task_scheduler #(
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
   logic [3:0]    task_engine_q       [TASK_SLOTS];
   logic [7:0]    task_opcode_q       [TASK_SLOTS];
-  logic [3:0]    task_weight_window_q [TASK_SLOTS];
+  logic [3:0]    task_control_window_q [TASK_SLOTS];
   logic [4:0]    task_header_flags_q [TASK_SLOTS];
   logic [11:0]   task_wait0_q        [TASK_SLOTS];
   logic [11:0]   task_wait1_q        [TASK_SLOTS];
@@ -305,7 +305,9 @@ module npu_task_scheduler #(
   logic [COMPLEX_DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
   logic [127:0] dispatch_decode_cmd;
   logic [3:0] weight_window_q;
+  logic [3:0] kv_window_q;
   logic [47:0] effective_weight_base;
+  logic [47:0] effective_kv_base;
   /*
    * Dispatch uses two registered stages.  The first captures a task command
    * from the task-command RAM; the second captures the decoded descriptor.
@@ -527,7 +529,8 @@ module npu_task_scheduler #(
   assign cmd_header_flags = {
     cfe_cmd_i[84] ||
       ((inline_engine == NPU_ENGINE_CONTROL) &&
-       (inline_opcode == NPU_OPCODE_SET_WEIGHT_WINDOW)),
+       ((inline_opcode == NPU_OPCODE_SET_WEIGHT_WINDOW) ||
+        (inline_opcode == NPU_OPCODE_SET_KV_WINDOW))),
     1'b0, cfe_cmd_i[85], cfe_cmd_i[86], cfe_cmd_i[87]
   };
   assign cmd_wait0        = npu_cmd_wait0(cfe_cmd_i);
@@ -546,6 +549,8 @@ module npu_task_scheduler #(
     decode_build_phase_q ? dispatch_decode_cmd_q : cfe_cmd_i;
   assign effective_weight_base =
     weight_base_i + {20'd0, weight_window_q, 24'd0};
+  assign effective_kv_base =
+    kv_base_i + {20'd0, kv_window_q, 24'd0};
 
   npu_inline_desc_decode u_shared_decode (
     .cmd_i(dispatch_decode_cmd),
@@ -553,7 +558,7 @@ module npu_task_scheduler #(
     .weight_base_i(effective_weight_base),
     .work_base_i(work_base_i),
     .output_base_i(output_base_i),
-    .kv_base_i(kv_base_i),
+    .kv_base_i(effective_kv_base),
     .param_l1_base_i(param_l1_base_i),
     .valid_o(shared_decode_valid),
     .engine_o(shared_decode_engine),
@@ -1105,7 +1110,6 @@ module npu_task_scheduler #(
       end
     end
   end
-
   always_comb begin
     task_live_mask = '0;
     wait_task_found = 1'b0;
@@ -2169,7 +2173,17 @@ module npu_task_scheduler #(
     end else if (control_exec_task_valid &&
                  (task_opcode_q[control_exec_slot_q] ==
                   NPU_OPCODE_SET_WEIGHT_WINDOW)) begin
-      weight_window_q <= task_weight_window_q[control_exec_slot_q];
+      weight_window_q <= task_control_window_q[control_exec_slot_q];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n || abort_i) begin
+      kv_window_q <= 4'd0;
+    end else if (control_exec_task_valid &&
+                 (task_opcode_q[control_exec_slot_q] ==
+                  NPU_OPCODE_SET_KV_WINDOW)) begin
+      kv_window_q <= task_control_window_q[control_exec_slot_q];
     end
   end
 
@@ -2246,7 +2260,7 @@ module npu_task_scheduler #(
         task_command_id_q[slot]   <= 12'd0;
         task_engine_q[slot]       <= 4'd0;
         task_opcode_q[slot]       <= 8'd0;
-        task_weight_window_q[slot] <= 4'd0;
+        task_control_window_q[slot] <= 4'd0;
         task_header_flags_q[slot] <= 5'd0;
         task_wait0_q[slot]        <= NPU_EVENT_NONE;
         task_wait1_q[slot]        <= NPU_EVENT_NONE;
@@ -2566,7 +2580,7 @@ module npu_task_scheduler #(
           cmd_admit_command_id_q;
         task_engine_q[cmd_admit_slot_q] <= cmd_admit_engine_q;
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
-        task_weight_window_q[cmd_admit_slot_q] <=
+        task_control_window_q[cmd_admit_slot_q] <=
           cmd_admit_cmd_q[79:76];
         task_header_flags_q[cmd_admit_slot_q] <=
           cmd_admit_header_flags_q |

@@ -133,6 +133,8 @@ npu_status_t npu_model_init(npu_model_t *model,
     }
     model->weight_base_root = 0u;
     model->weight_window = 0u;
+    model->kv_base_root = 0u;
+    model->kv_window = 0u;
     model->gaddr_addr_base = 0u;
     model->gaddr_addr_limit =
         ddr_size >= 8u ? ((uint64_t)ddr_size - 8u) & ~UINT64_C(7) : 0u;
@@ -172,6 +174,8 @@ npu_status_t npu_model_set_global_address_config(
     }
     model->weight_base_root = gaddr_base[2];
     model->weight_window = 0u;
+    model->kv_base_root = gaddr_base[5];
+    model->kv_window = 0u;
     model->gaddr_addr_base = address_base;
     model->gaddr_addr_limit = address_limit;
     return NPU_STATUS_SUCCESS;
@@ -190,6 +194,8 @@ void npu_model_reset(npu_model_t *model)
     model->next_submit_seq = 0u;
     model->weight_window = 0u;
     model->gaddr_base[2] = model->weight_base_root;
+    model->kv_window = 0u;
+    model->gaddr_base[5] = model->kv_base_root;
     model->cfe.have_low_beat = 0u;
     model->cfe.response_valid = 0u;
     model->cfe.low_beat = 0u;
@@ -317,7 +323,7 @@ static void npu_resolve_inline_event_generations(
 static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_SET_WEIGHT_WINDOW;
+        return opcode <= NPU_CTRL_SET_KV_WINDOW;
     }
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
@@ -411,13 +417,14 @@ static int npu_control_request_valid(
                desc->join_mode == 0u &&
                (desc->engine_mask & 0xf0u) == 0u;
     }
-    if (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
+    if (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW ||
+        cmd->opcode == NPU_CTRL_SET_KV_WINDOW) {
         return npu_event_is_none(cmd->wait_event[0]) &&
                npu_event_is_none(cmd->wait_event[1]) &&
                npu_event_is_none(cmd->signal_event) &&
                desc->join_mode == 0u &&
                desc->engine_mask == 0u &&
-               desc->weight_window <= 15u;
+               desc->address_window <= 15u;
     }
     return 0;
 }
@@ -1298,9 +1305,15 @@ static npu_status_t npu_control_execute(npu_model_t *model,
         return slot->fence_error_status;
     }
     if (opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
-        model->weight_window = desc->weight_window;
+        model->weight_window = desc->address_window;
         model->gaddr_base[2] = model->weight_base_root +
-            ((uint64_t)desc->weight_window << 24u);
+            ((uint64_t)desc->address_window << 24u);
+        return NPU_STATUS_SUCCESS;
+    }
+    if (opcode == NPU_CTRL_SET_KV_WINDOW) {
+        model->kv_window = desc->address_window;
+        model->gaddr_base[5] = model->kv_base_root +
+            ((uint64_t)desc->address_window << 24u);
         return NPU_STATUS_SUCCESS;
     }
     return NPU_STATUS_ILLEGAL_OPCODE;

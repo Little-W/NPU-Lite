@@ -95,6 +95,7 @@ package npu_rtl_pkg;
   localparam logic [7:0] NPU_OPCODE_EVENT_JOIN       = 8'h03;
   localparam logic [7:0] NPU_OPCODE_GLOBAL_FENCE     = 8'h04;
   localparam logic [7:0] NPU_OPCODE_SET_WEIGHT_WINDOW = 8'h05;
+  localparam logic [7:0] NPU_OPCODE_SET_KV_WINDOW     = 8'h06;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_1D      = 8'h20;
   localparam logic [7:0] NPU_OPCODE_DMA_COPY_ND      = 8'h21;
   localparam logic [7:0] NPU_OPCODE_DMA_FILL         = 8'h22;
@@ -139,7 +140,7 @@ package npu_rtl_pkg;
   function automatic logic npu_cmd_opcode_valid(
     input logic [5:0] opcode_field
   );
-    return opcode_field <= 6'd45 && opcode_field != 6'd31;
+    return opcode_field <= 6'd46 && opcode_field != 6'd31;
   endfunction
 
   function automatic logic [3:0] npu_cmd_engine_from_opcode(
@@ -149,7 +150,7 @@ package npu_rtl_pkg;
       return 4'hf;
     if (opcode_field >= 6'd33 && opcode_field <= 6'd35)
       return NPU_ENGINE_MATRIX;
-    if (opcode_field == 6'd44)
+    if (opcode_field == 6'd44 || opcode_field == 6'd46)
       return NPU_ENGINE_CONTROL;
     if (opcode_field == 6'd45)
       return NPU_ENGINE_DMA;
@@ -203,6 +204,7 @@ package npu_rtl_pkg;
       6'd43: return NPU_OPCODE_FP32_REDUCE_MAC_I;
       6'd44: return NPU_OPCODE_SET_WEIGHT_WINDOW;
       6'd45: return NPU_OPCODE_DMA_SCATTER_ND;
+      6'd46: return NPU_OPCODE_SET_KV_WINDOW;
       default: return 8'hff;
     endcase
   endfunction
@@ -307,7 +309,8 @@ package npu_rtl_pkg;
             NPU_OPCODE_EVENT_REARM,
             NPU_OPCODE_EVENT_JOIN,
             NPU_OPCODE_GLOBAL_FENCE,
-            NPU_OPCODE_SET_WEIGHT_WINDOW
+            NPU_OPCODE_SET_WEIGHT_WINDOW,
+            NPU_OPCODE_SET_KV_WINDOW
           };
         end
         NPU_ENGINE_DMA: begin

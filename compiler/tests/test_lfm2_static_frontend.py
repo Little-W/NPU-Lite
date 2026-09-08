@@ -531,8 +531,9 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(kv_layout["required_address_windows"], 2)
         self.assertEqual(kv_layout["allocated_bytes"], 25_165_824)
         self.assertEqual(len(kv_layout["entries"]), 12)
-        self.assertFalse(kv_layout["scatter_kernel_available"])
-        self.assertFalse(plan["capability_gates"]["kv_scatter_kernel_available"])
+        self.assertTrue(kv_layout["scatter_kernel_available"])
+        self.assertTrue(kv_layout["instruction_level_window_rebase"])
+        self.assertTrue(plan["capability_gates"]["kv_scatter_kernel_available"])
         self.assertEqual(
             [
                 next(
@@ -548,8 +549,8 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "executable_cmd128_kernel_available",
                 "executable_cmd128_kernel_available",
                 "executable_cmd128_kernel_available",
-                "kv_address_window_rebase_required",
-                "kv_address_window_rebase_required",
+                "executable_cmd128_kernel_available",
+                "executable_cmd128_kernel_available",
             ],
         )
 
@@ -557,6 +558,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertTrue(gates["whole_model_topology_exported"])
         self.assertTrue(gates["native_linear_schedules_exported"])
         self.assertTrue(gates["instruction_level_address_rebase_available"])
+        self.assertTrue(gates["instruction_level_kv_rebase_available"])
         self.assertTrue(gates["static_weight_window_layout_available"])
         self.assertTrue(gates["native_embedding_kernel_available"])
         self.assertFalse(gates["whole_model_npu_program_emitted"])
@@ -615,36 +617,27 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 [512, 512],
             )
 
-        with self.assertRaisesRegex(
-            lfm2_static_frontend.LFM2FrontendError,
-            "KV address-window rebasing",
-        ):
-            lfm2_static_frontend.build_kv_scatter_kernel_document(
-                lfm2_static_frontend.build_export_plan(
-                    MODEL, context_length=4096
-                ),
-                12,
-            )
+        four_k = lfm2_static_frontend.build_kv_scatter_kernel_document(
+            lfm2_static_frontend.build_export_plan(
+                MODEL, context_length=4096
+            ),
+            12,
+        )
+        operations, image = lfm2_static_frontend.npu_assembler.compile_document(
+            four_k
+        )
+        self.assertEqual(len(image), 64)
+        self.assertEqual([operation.opcode for operation in operations],
+                         [46, 45, 45, 46])
+        self.assertEqual([operation.engine_opcode for operation in operations],
+                         [0x06, 0x29, 0x29, 0x06])
+        self.assertEqual(four_k["metadata"]["final_kv_window"], 0)
 
-    def test_2k_kv_scatter_kernel_matches_cmodel(self) -> None:
+    def test_kv_scatter_window_rebase_matches_cmodel(self) -> None:
         c_compiler = shutil.which("cc")
         make = shutil.which("make")
         if c_compiler is None or make is None:
             self.skipTest("C compiler or make is unavailable")
-        plan = lfm2_static_frontend.build_export_plan(
-            MODEL, context_length=2048
-        )
-        document = lfm2_static_frontend.build_kv_scatter_kernel_document(
-            plan, 2
-        )
-        _operations, command_image = (
-            lfm2_static_frontend.npu_assembler.compile_document(document)
-        )
-        entries = {
-            entry["cache_kind"]: entry
-            for entry in plan["kv_cache_layout"]["entries"]
-            if entry["layer"] == 2
-        }
         repository = ROOT.parent
         cmodel = repository / "cmodel"
         library = cmodel / "build" / "libnpu_cmodel.a"
@@ -656,9 +649,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             case = Path(directory)
-            command_path = case / "kv_scatter.cmd.bin"
             runner = case / "kv_scatter_runner"
-            command_path.write_bytes(command_image)
             subprocess.run(
                 [
                     c_compiler,
@@ -680,20 +671,43 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            completed = subprocess.run(
-                [
-                    str(runner),
-                    str(command_path),
-                    str(plan["kv_cache_layout"]["allocated_bytes"]),
-                    str(entries["key"]["global_byte_offset"]),
-                    str(entries["value"]["global_byte_offset"]),
-                    "37",
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        self.assertIn("1024/1024 bytes correct", completed.stdout)
+            for context_length, layer in ((2048, 2), (4096, 12)):
+                plan = lfm2_static_frontend.build_export_plan(
+                    MODEL, context_length=context_length
+                )
+                document = (
+                    lfm2_static_frontend.build_kv_scatter_kernel_document(
+                        plan, layer
+                    )
+                )
+                _operations, command_image = (
+                    lfm2_static_frontend.npu_assembler.compile_document(
+                        document
+                    )
+                )
+                entries = {
+                    entry["cache_kind"]: entry
+                    for entry in plan["kv_cache_layout"]["entries"]
+                    if entry["layer"] == layer
+                }
+                command_path = case / f"kv_scatter_{context_length}.cmd.bin"
+                command_path.write_bytes(command_image)
+                completed = subprocess.run(
+                    [
+                        str(runner),
+                        str(command_path),
+                        str(plan["kv_cache_layout"]["allocated_bytes"]),
+                        str(entries["key"]["global_byte_offset"]),
+                        str(entries["value"]["global_byte_offset"]),
+                        "37",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn(
+                    "1024/1024 bytes correct", completed.stdout
+                )
 
     def test_cli_writes_machine_readable_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

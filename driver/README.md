@@ -119,7 +119,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～45，其中 31 的功能位关闭；46～63 会返回 `NPU_DRV_EINVAL`。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM`、`COMPLEX_FP32_MAC` 和 `COMPLEX_FP32_REQUANTIZE` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。`npu_drv_complex_argmax_payload_encode()` 编码整数 Argmax 的 L1 引用、行数、分片长度和 `PARTIAL/FINAL` 角色；最终结果为首个最大值的 INT32 全局索引。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～46，其中 31 的功能位关闭；47～63 会返回 `NPU_DRV_EINVAL`。操作码 44 和 46 分别用 4-bit 指令参数切换权重与 KV 的 16 MiB 地址窗口。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM`、`COMPLEX_FP32_MAC` 和 `COMPLEX_FP32_REQUANTIZE` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。`npu_drv_complex_argmax_payload_encode()` 编码整数 Argmax 的 L1 引用、行数、分片长度和 `PARTIAL/FINAL` 角色；最终结果为首个最大值的 INT32 全局索引。
 
 ## 4. 事件
 

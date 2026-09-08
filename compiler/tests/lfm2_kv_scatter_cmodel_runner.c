@@ -70,7 +70,7 @@ int main(int argc, char **argv)
     ddr = (uint8_t *)calloc(1, (size_t)ddr_bytes + 8u);
     l1 = (uint8_t *)calloc(1, TEST_L1_BYTES);
     if (commands == NULL || ddr == NULL || l1 == NULL ||
-        command_bytes != 32u ||
+        command_bytes < 32u || (command_bytes % 16u) != 0u ||
         key_offset + ((uint64_t)position + 1u) * TEST_RECORD_BYTES > ddr_bytes ||
         value_offset + ((uint64_t)position + 1u) * TEST_RECORD_BYTES > ddr_bytes)
         return 3;
@@ -93,11 +93,10 @@ int main(int argc, char **argv)
         const uint8_t *command = commands + index * 16u;
         if (npu_model_submit_wire(
                 &model, load_u64(command), load_u64(command + 8u)) !=
-            NPU_STATUS_SUCCESS)
+                NPU_STATUS_SUCCESS ||
+            npu_model_run(&model, UINT64_C(1000000)) != NPU_STATUS_SUCCESS)
             return 5;
     }
-    if (npu_model_run(&model, UINT64_C(1000000)) != NPU_STATUS_SUCCESS)
-        return 6;
     for (index = 0; index < command_count; ++index) {
         const uint8_t *command = commands + index * 16u;
         const uint16_t command_id =

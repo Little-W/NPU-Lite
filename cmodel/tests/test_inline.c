@@ -89,7 +89,7 @@ static void inline_wire(const npu_cmd_t *cmd,
 
 static int inline_test_opcode_table(void)
 {
-    static const uint8_t opcode[46] = {
+    static const uint8_t opcode[47] = {
         NPU_CTRL_NOP,
         NPU_CTRL_EVENT_SIGNAL,
         NPU_CTRL_EVENT_REARM,
@@ -135,9 +135,10 @@ static int inline_test_opcode_table(void)
         NPU_COMPLEX_ARGMAX,
         NPU_COMPLEX_FP32_REDUCE_MAC,
         NPU_CTRL_SET_WEIGHT_WINDOW,
-        NPU_DMA_SCATTER_ND
+        NPU_DMA_SCATTER_ND,
+        NPU_CTRL_SET_KV_WINDOW
     };
-    static const npu_engine_t engine[46] = {
+    static const npu_engine_t engine[47] = {
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
         NPU_ENGINE_CONTROL,
@@ -183,11 +184,12 @@ static int inline_test_opcode_table(void)
         NPU_ENGINE_COMPLEX,
         NPU_ENGINE_COMPLEX,
         NPU_ENGINE_CONTROL,
-        NPU_ENGINE_DMA
+        NPU_ENGINE_DMA,
+        NPU_ENGINE_CONTROL
     };
     uint32_t index;
 
-    for (index = 0u; index < 46u; index++) {
+    for (index = 0u; index < 47u; index++) {
         npu_engine_t decoded_engine = NPU_ENGINE_CONTROL;
         uint8_t decoded_opcode = 0u;
         uint8_t encoded_opcode = 0xffu;
@@ -265,7 +267,7 @@ static int inline_test_vector_and_header(npu_model_t *model,
         npu_cmd_decode(
             low,
             (high & ~(UINT64_C(0x3f) << 58u)) |
-                (UINT64_C(46) << 58u),
+                (UINT64_C(47) << 58u),
             &decoded),
         NPU_STATUS_ILLEGAL_OPCODE);
 

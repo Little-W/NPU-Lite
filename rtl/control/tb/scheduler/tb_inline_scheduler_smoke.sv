@@ -456,7 +456,7 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 45; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 46; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff,
         (opcode_index >= 37) ? NPU_DTYPE_INT32 :
@@ -507,6 +507,18 @@ module tb_inline_scheduler_smoke;
       6'd44, 10'h3e1, NPU_DTYPE_INT8, 80'd0
     ));
     wait (dut.weight_window_q == 4'd0);
+
+    submit(make_command(
+      6'd46, 10'h3e2, NPU_DTYPE_INT8, {4'd2, 76'd0}
+    ));
+    wait (dut.kv_window_q == 4'd2);
+    #1;
+    if (dut.effective_kv_base != scheduler_kv_base + 48'h0200_0000)
+      $fatal(1, "ordered KV window did not update the decoder base");
+    submit(make_command(
+      6'd46, 10'h3e3, NPU_DTYPE_INT8, 80'd0
+    ));
+    wait (dut.kv_window_q == 4'd0);
 
     decode_cmd = make_command(
       6'd38, 10'h025, NPU_DTYPE_INT32, payload_for_opcode(6'd38)
@@ -883,13 +895,13 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd46, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd47, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );
     #1;
     if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd46) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd46) != 8'hff) begin
-      $fatal(1, "opcode 46 did not produce invalid decode values");
+        npu_cmd_engine_from_opcode(6'd47) != 4'hf ||
+        npu_cmd_expanded_opcode(6'd47) != 8'hff) begin
+      $fatal(1, "opcode 47 did not produce invalid decode values");
     end
 
     begin

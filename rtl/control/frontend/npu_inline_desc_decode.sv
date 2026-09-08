@@ -467,6 +467,14 @@ module npu_inline_desc_decode (
           (payload[75:0] == 76'd0);
       end
 
+      6'd46: begin
+        desc_flat_o[31:16] = 16'd64;
+        desc_flat_o[320 +: 64] = {60'd0, payload[79:76]};
+        valid_o = valid_o &&
+          (cmd_i[111:88] == 24'hff_ffff) &&
+          (payload[75:0] == 76'd0);
+      end
+
       6'd5, 6'd6: begin
         dst_dtype = payload[3:2];
         numeric_cfg[1:0] = src_dtype;

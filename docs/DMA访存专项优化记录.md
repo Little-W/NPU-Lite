@@ -201,7 +201,8 @@ L1 读取一次。每条记录独立检查 DDR 地址范围，目标按记录宽
 预量化为 INT16，运行时 Gather 不再执行 BF16→INT16 动态转换。
 
 一致性实现覆盖 RTL、CModel、驱动既有 payload 编码器和传统汇编器；
-`ISA_FEATURE[0]` 置 1，当前功能值为 `0x3`。验证包括 CModel 43 项完整回归、
+`ISA_FEATURE[0]` 置 1；随着 Scatter 和 KV 窗口指令接入，当前完整功能值为
+`0x63`。验证包括 CModel 43 项完整回归、
 RTL control 回归、RTL lint，以及 DMA 引擎中两条索引按 `[2, 0]` 顺序读取记录的
 功能测试。上述验证均通过。Gather 消除了单次查表中的 CPU 地址计算和大块搬运，
 整模型 token 周期收益仍需在 Qwen 裸机程序接通后测量。

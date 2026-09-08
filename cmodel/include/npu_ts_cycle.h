@@ -376,6 +376,7 @@ typedef struct {
     uint64_t next_submit_seq;
     npu_wire_limits_t wire_limits;
     uint8_t weight_window;
+    uint8_t kv_window;
     uint8_t descriptor_diagnostic_mode;
 
     npu_ts_task_entry_t task[NPU_TS_TASK_COUNT];

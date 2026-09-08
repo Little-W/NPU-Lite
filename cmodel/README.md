@@ -222,7 +222,7 @@ dtype 编码 0 只允许出现在未使用且保持为零的操作数字段中�
 Event ID 0xff 表示 none。Event 字段只携带 ID；TS 在接收命令时从 Event
 Table 取得 generation 并写入内部 Task Context。
 
-`opcode` 字段宽度为 6 bit。当前定义的数值 0～45 依次为：
+`opcode` 字段宽度为 6 bit。当前定义的数值 0～46 依次为：
 
 ```text
 NOP SIGNAL REARM JOIN FENCE
@@ -232,10 +232,10 @@ ADD SUB MUL FMA MAX MIN CMP SELECT CLAMP RELU
 ACT SOFTMAX NORM ROPE STAT RECIP ADD_RESCALE
 GEMM_ZERO_LOCAL GEMM_ACCUM_HOLD DIRECT_GEMM
 MUL_RESCALE REQUANTIZE FP32_ADD FP32_SUM FP32_MAC FP32_REQUANTIZE ARGMAX
-FP32_REDUCE_MAC SET_WEIGHT_WINDOW SCATTER_ND
+FP32_REDUCE_MAC SET_WEIGHT_WINDOW SCATTER_ND SET_KV_WINDOW
 ```
 
-数值 46～63 尚未定义；RECIP 的数值 31 已分配但功能位为 0。上述操作解码时
+数值 47～63 尚未定义；RECIP 的数值 31 已分配但功能位为 0。上述操作解码时
 返回 `NPU_STATUS_ILLEGAL_OPCODE`。
 
 ARGMAX 接受 L1BUF 中的 INT8、INT16 或 INT32 输入并输出 INT32 索引。单条指令
