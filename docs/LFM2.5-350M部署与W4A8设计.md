@@ -69,6 +69,15 @@ DDR 镜像，F32 参数按原始位型写入，布局空隙清零，并把镜像
 1,445,911 byte，其中字节区 397,271 byte。Host 严格 C11 测试已按“你→好→EOS”顺序
 验证输出为 UTF-8 `你好`，且 EOS 前恰好调用三次模型 token 接口。
 
+KV Cache 已采用编译器控制的 layer-major K/V 布局。2K context 下，6 个 Attention
+层的 12 个 cache 区各为 1,048,576 byte，总计 12,582,912 byte，可全部由当前单个
+16 MiB `KV_BASE` 窗口寻址。编译器为每层生成两条静态 `DMA_SCATTER_ND`，运行时
+只需在 L1 写入 4-byte position；K/V 结果分别按 `cache_base + position * 512`
+落入 DDR。真实计划在 position=37 的 CModel 门禁中验证 1,024/1,024 byte 正确，
+耗时 462 cycle。4K context 总计 25,165,824 byte，会跨两个 KV 窗口；导出计划已
+明确把 `kv_scatter_kernel_available` 置为 false，下一步增加指令级 KV window
+rebase 后才能生成 4K 可执行 Scatter，不能用截断的 24-bit offset 代替。
+
 真实 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4_0 内核生成 769 条命令：1 条
 accumulator 清零、384 条权重/scale DMA、192 条 Direct Matrix 和 192 条
 `FP32_REDUCE_MAC`。CModel 使用真实 GGUF 权重和全 1 INT8 输入验证 3,072/3,072 个

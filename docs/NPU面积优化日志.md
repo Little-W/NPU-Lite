@@ -704,3 +704,18 @@ RTL 复用 Gather 已有的索引读取器、13 拍移位加法地址乘法器�
 保守传输，后续若 KV 写回成为实测瓶颈再增加 burst 合并。本项尚无 Vivado 面积和
 100 MHz 时序结果，因此不计作面积优化；下一步把该指令实例化进 LFM2 的分层 KV
 布局和静态 token program。
+
+### 2026-09-09：LFM2 2K KV 静态布局和可执行 Scatter 模板
+
+LFM2 静态前端现在为 6 个 Attention 层分配 layer-major K/V cache。2K context 下
+每个 cache 为 1,048,576 byte，12 个区连续占用 12,582,912 byte，全部落在当前
+`KV_BASE` 的一个 16 MiB 地址窗口中。每层生成两条静态 `DMA_SCATTER_ND`，目标为
+`cache_base + position * 512`；运行时 CPU 只写 4-byte position，K/V 的 1,024
+byte 数据都由 NPU 写回。
+
+使用真实 GGUF 计划、position=37 的 CModel 门禁验证 K/V 共 1,024/1,024 byte 落点
+和内容正确，计数为 462 cycle。4K context 的 KV 总量为 25,165,824 byte，需要两个
+16 MiB 窗口；当前没有 KV window rebase 指令，因此计划明确输出
+`kv_scatter_kernel_available=false`，对位于第二窗口的层拒绝生成命令，避免 24-bit
+偏移被静默截断。下一步先把 2K 模板拼入整 token program，再以指令参数实现 KV
+窗口切换并扩展到 4K。本项是编译器功能进展，不改变 RTL，不计作面积或时序优化。

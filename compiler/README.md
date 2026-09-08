@@ -179,6 +179,15 @@ embedding 视图。每个 2,048-byte 定长记录包含 1,024 个 signed Q6 code
 不搬运 embedding 行。Direct 布局继续供绑定的 LM Head 使用；两个视图分别放在
 input 和 weight 地址区。
 
+LFM2 KV Cache 使用编译器分配的 layer-major K/V 区。context=2048 时，6 个
+Attention 层的 12 个 512-byte/token cache 共 12,582,912 byte，全部位于一个
+16 MiB KV 地址窗口；编译器可为每层直接生成两条 `DMA_SCATTER_ND`，目标地址为
+`cache_base + position * 512`。CModel 已验证 position=37 时 1,024/1,024 byte
+写回正确，计数为 462 cycle。运行时 CPU 只写 4-byte position，不复制 K/V。
+context=4096 的 KV 总量为 25,165,824 byte，需要两个地址窗口；当前计划会把
+`kv_scatter_kernel_available` 置为 false，直到补上指令级 KV 窗口切换，避免生成
+24-bit 基址偏移截断的错误程序。
+
 JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
 逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
 

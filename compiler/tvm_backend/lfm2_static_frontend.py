@@ -51,6 +51,9 @@ EMBED_RECORD_L1 = 0x00040
 EMBED_CODE_I32_L1 = 0x01000
 EMBED_ONES_L1 = 0x02000
 EMBED_OUTPUT_L1 = 0x03000
+KV_POSITION_L1 = 0x00000
+KV_KEY_L1 = 0x01000
+KV_VALUE_L1 = 0x02000
 
 
 class LFM2FrontendError(ValueError):
@@ -1169,6 +1172,203 @@ def build_native_q6_embedding_kernel_document(
         },
     }
 
+
+def _assign_kv_cache_layout(
+    layers: Sequence[dict[str, Any]], context_length: int
+) -> dict[str, Any]:
+    """Assign layer-major K/V arrays to compiler-managed KV windows."""
+
+    cursor = 0
+    entries: list[dict[str, Any]] = []
+    for layer in layers:
+        if layer["kind"] != "attention":
+            continue
+        for state in layer["persistent_state"]:
+            record_bytes = int(state.get("bytes_per_context_token", 0))
+            if record_bytes <= 0 or record_bytes > 4096:
+                raise LFM2FrontendError(
+                    f"state {state['name']!r} has unsupported KV record size"
+                )
+            byte_count = record_bytes * context_length
+            cursor = _align_up(cursor, 64)
+            window_offset = cursor % ADDRESS_WINDOW_BYTES
+            if window_offset and window_offset + byte_count > ADDRESS_WINDOW_BYTES:
+                cursor = _align_up(cursor, ADDRESS_WINDOW_BYTES)
+                window_offset = 0
+            window = cursor // ADDRESS_WINDOW_BYTES
+            if str(state["name"]).endswith("_key_cache"):
+                kind = "key"
+            elif str(state["name"]).endswith("_value_cache"):
+                kind = "value"
+            else:
+                raise LFM2FrontendError(
+                    f"state {state['name']!r} is not a key/value cache"
+                )
+            state.update(
+                {
+                    "bytes": byte_count,
+                    "layer": int(layer["index"]),
+                    "cache_kind": kind,
+                    "gaddr_base_select": "kv",
+                    "global_byte_offset": cursor,
+                    "address_window": window,
+                    "window_byte_offset": window_offset,
+                    "scatter_addressable_without_rebase": window == 0,
+                }
+            )
+            entries.append(
+                {
+                    "name": state["name"],
+                    "layer": int(layer["index"]),
+                    "cache_kind": kind,
+                    "record_bytes": record_bytes,
+                    "records": context_length,
+                    "bytes": byte_count,
+                    "gaddr_base_select": "kv",
+                    "global_byte_offset": cursor,
+                    "address_window": window,
+                    "window_byte_offset": window_offset,
+                    "scatter_addressable_without_rebase": window == 0,
+                }
+            )
+            cursor += byte_count
+    window_count = (
+        0
+        if cursor == 0
+        else (cursor + ADDRESS_WINDOW_BYTES - 1) // ADDRESS_WINDOW_BYTES
+    )
+    for layer in layers:
+        if layer["kind"] != "attention":
+            continue
+        layer_entries = [
+            entry for entry in entries if entry["layer"] == int(layer["index"])
+        ]
+        executable = all(
+            entry["scatter_addressable_without_rebase"]
+            for entry in layer_entries
+        )
+        append_operation = next(
+            operation
+            for operation in layer["operations"]
+            if operation["operator"] == "DMAKVAppend"
+        )
+        append_operation["lowering_status"] = (
+            "executable_cmd128_kernel_available"
+            if executable
+            else "kv_address_window_rebase_required"
+        )
+        append_operation["instruction_template"] = (
+            "build_kv_scatter_kernel_document"
+        )
+    return {
+        "format": "layer_major_key_then_value",
+        "index_dtype": "uint32",
+        "runtime_index_bytes_per_token": 4,
+        "record_alignment": 64,
+        "address_window_bytes": ADDRESS_WINDOW_BYTES,
+        "required_address_windows": window_count,
+        "allocated_bytes": cursor,
+        "scatter_kernel_available": window_count <= 1,
+        "entries": entries,
+    }
+
+
+def build_kv_scatter_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    position_l1_addr: int = KV_POSITION_L1,
+    key_l1_addr: int = KV_KEY_L1,
+    value_l1_addr: int = KV_VALUE_L1,
+) -> dict[str, Any]:
+    """Emit the two static K/V writeback commands for one Attention layer."""
+
+    layout = plan.get("kv_cache_layout")
+    if not isinstance(layout, Mapping):
+        raise LFM2FrontendError("export plan has no KV cache layout")
+    entries = [
+        entry
+        for entry in layout.get("entries", [])
+        if int(entry["layer"]) == layer_index
+    ]
+    if len(entries) != 2 or {entry["cache_kind"] for entry in entries} != {
+        "key",
+        "value",
+    }:
+        raise LFM2FrontendError(
+            f"layer {layer_index} does not have one key and one value cache"
+        )
+    if any(int(entry["address_window"]) != 0 for entry in entries):
+        raise LFM2FrontendError(
+            f"layer {layer_index} requires KV address-window rebasing"
+        )
+    by_kind = {str(entry["cache_kind"]): entry for entry in entries}
+    record_bytes = int(by_kind["key"]["record_bytes"])
+    if int(by_kind["value"]["record_bytes"]) != record_bytes:
+        raise LFM2FrontendError("key and value cache record sizes differ")
+    tensors = {
+        "kv_position": {
+            "addr": position_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "kv_key": {
+            "addr": key_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        "kv_value": {
+            "addr": value_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+    }
+    operations = []
+    for command_id, kind in enumerate(("key", "value")):
+        entry = by_kind[kind]
+        operations.append(
+            {
+                "name": f"layer_{layer_index}_{kind}_cache_scatter",
+                "command_id": command_id,
+                "engine": "dma",
+                "opcode": "SCATTER_ND",
+                "fields": {
+                    "common": {
+                        "src0": f"kv_{kind}",
+                        "aux0": "kv_position",
+                        "dst": {
+                            "addr": int(entry["window_byte_offset"]),
+                            "space": "ddr",
+                            "base_select": "kv",
+                            "dtype": "int8",
+                        },
+                    },
+                    "dma": {"block_count": 1, "block_bytes": record_bytes},
+                },
+                "flags": {"ordered": True},
+            }
+        )
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_kv_scatter_kernel_cmd128",
+            "layer": layer_index,
+            "position_l1_addr": position_l1_addr,
+            "key_l1_addr": key_l1_addr,
+            "value_l1_addr": value_l1_addr,
+            "record_bytes": record_bytes,
+            "runtime_cpu_bytes_per_token": 4,
+            "runtime_cpu_kv_copy_bytes": 0,
+        },
+    }
+
 def _layer_plan(
     layer: int,
     tensors: Mapping[str, lfm2_gguf.GGUFTensor],
@@ -1586,12 +1786,8 @@ def build_export_plan(
     shortconv_layers = [
         layer for layer in layers if layer["kind"] == "shortconv"
     ]
-    kv_bytes = 0
-    for layer in attention_layers:
-        kv_bytes += sum(
-            int(state["bytes_per_context_token"]) * context_length
-            for state in layer["persistent_state"]
-        )
+    kv_cache_layout = _assign_kv_cache_layout(layers, context_length)
+    kv_bytes = int(kv_cache_layout["allocated_bytes"])
     shortconv_state_bytes = sum(
         int(state["bytes"])
         for layer in shortconv_layers
@@ -1712,6 +1908,7 @@ def build_export_plan(
         "final_operations": final_operations[1:],
         "linear_plans": linear_plans,
         "embedding_lookup": embedding_lookup,
+        "kv_cache_layout": kv_cache_layout,
         "external_constants": weight_bindings,
         "persistent_state": {
             "shortconv_bytes": shortconv_state_bytes,
@@ -1759,6 +1956,10 @@ def build_export_plan(
             "persistent_generated_session_available": True,
             "external_constant_codegen_connected": False,
             "native_embedding_kernel_available": True,
+            "kv_cache_layout_available": True,
+            "kv_scatter_kernel_available": kv_cache_layout[
+                "scatter_kernel_available"
+            ],
             "native_embedding_image_codegen_connected": False,
             "instruction_level_address_rebase_available": True,
             "static_weight_window_layout_available": True,
@@ -1772,6 +1973,12 @@ def build_export_plan(
             "lower exported linear schedules and operator topology into layer programs",
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
+            "instantiate the planned KV scatter kernels in the whole-model program",
+            *(
+                ["add instruction-level KV address-window rebasing"]
+                if not kv_cache_layout["scatter_kernel_available"]
+                else []
+            ),
             "validate one complete token in CModel and SoC RTL simulation",
         ],
     }

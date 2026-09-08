@@ -228,7 +228,7 @@ Direct payload bit 6 和内部 Matrix flag bit 12 当前未占用，可用于 `r
 - Q6_K embedding：已生成 128 MiB token-indexed 常驻镜像；`DMA_GATHER_ND`
   每 token 读取一条 2,048-byte 记录，DMA 符号扩展后由两条 32×16
   `FP32_MAC` 复用共享浮点乘法流水生成 1,024 个激活，CPU 只写 4-byte token ID；
-- KV：新增 `DMA_SCATTER_ND`，position 对应表由编译器预生成，CPU 不计算大块地址也不搬运 KV；
+- KV：2K context 已由编译器分配为 12 个 layer-major K/V 区，并为每个 Attention 层生成两条 `DMA_SCATTER_ND`；CPU 只写 4-byte position，不计算大块地址也不搬运 KV。真实计划写回 1,024 byte 的 CModel 门禁为 462 cycle；4K 的 25,165,824-byte KV 跨两个 16 MiB 窗口，必须先补指令级 KV window rebase；
 - Attention：QK/PV 使用共享 Matrix，GQA 的一个 KV head 广播给两个 query head，禁止复制完整 KV；
 - Softmax：增加分片 valid-length 输入，未来位置不得参与 max、sum 和 normalize；
 - ShortConv：沿用已通过 20,454 cycle/layer CModel 门禁的静态宏，接入完整 LFM 图并消除独立 package 边界 DMA；只有整 token 计数器超过 300,000-cycle 目标时再评估专用指令；

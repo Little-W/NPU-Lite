@@ -527,6 +527,31 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(state["shortconv_bytes"], 122_880)
         self.assertEqual(state["kv_bytes"], 25_165_824)
         self.assertEqual(state["total_bytes"], 25_288_704)
+        kv_layout = plan["kv_cache_layout"]
+        self.assertEqual(kv_layout["required_address_windows"], 2)
+        self.assertEqual(kv_layout["allocated_bytes"], 25_165_824)
+        self.assertEqual(len(kv_layout["entries"]), 12)
+        self.assertFalse(kv_layout["scatter_kernel_available"])
+        self.assertFalse(plan["capability_gates"]["kv_scatter_kernel_available"])
+        self.assertEqual(
+            [
+                next(
+                    operation["lowering_status"]
+                    for operation in layer["operations"]
+                    if operation["operator"] == "DMAKVAppend"
+                )
+                for layer in plan["layers"]
+                if layer["kind"] == "attention"
+            ],
+            [
+                "executable_cmd128_kernel_available",
+                "executable_cmd128_kernel_available",
+                "executable_cmd128_kernel_available",
+                "executable_cmd128_kernel_available",
+                "kv_address_window_rebase_required",
+                "kv_address_window_rebase_required",
+            ],
+        )
 
         gates = plan["capability_gates"]
         self.assertTrue(gates["whole_model_topology_exported"])
@@ -552,6 +577,123 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(
             conv["weights"], ["blk.0.shortconv.conv.weight"]
         )
+
+    def test_2k_context_emits_static_kv_scatter_kernels(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        layout = plan["kv_cache_layout"]
+        self.assertEqual(layout["required_address_windows"], 1)
+        self.assertEqual(layout["allocated_bytes"], 12_582_912)
+        self.assertTrue(layout["scatter_kernel_available"])
+        self.assertTrue(plan["capability_gates"]["kv_scatter_kernel_available"])
+        self.assertEqual(
+            [entry["global_byte_offset"] for entry in layout["entries"]],
+            [index * 1_048_576 for index in range(12)],
+        )
+
+        for layer in (2, 5, 8, 10, 12, 14):
+            document = lfm2_static_frontend.build_kv_scatter_kernel_document(
+                plan, layer
+            )
+            operations, image = (
+                lfm2_static_frontend.npu_assembler.compile_document(document)
+            )
+            self.assertEqual(len(operations), 2)
+            self.assertEqual(len(image), 32)
+            self.assertEqual(
+                [operation.engine_opcode for operation in operations],
+                [0x29, 0x29],
+            )
+            self.assertTrue(all(operation.opcode == 45 for operation in operations))
+            self.assertEqual(
+                [(operation.payload >> 12) & 0xFF for operation in operations],
+                [0, 0],
+            )
+            self.assertEqual(
+                [(operation.payload & 0xFFF) + 1 for operation in operations],
+                [512, 512],
+            )
+
+        with self.assertRaisesRegex(
+            lfm2_static_frontend.LFM2FrontendError,
+            "KV address-window rebasing",
+        ):
+            lfm2_static_frontend.build_kv_scatter_kernel_document(
+                lfm2_static_frontend.build_export_plan(
+                    MODEL, context_length=4096
+                ),
+                12,
+            )
+
+    def test_2k_kv_scatter_kernel_matches_cmodel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        document = lfm2_static_frontend.build_kv_scatter_kernel_document(
+            plan, 2
+        )
+        _operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        entries = {
+            entry["cache_kind"]: entry
+            for entry in plan["kv_cache_layout"]["entries"]
+            if entry["layer"] == 2
+        }
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "kv_scatter.cmd.bin"
+            runner = case / "kv_scatter_runner"
+            command_path.write_bytes(command_image)
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_kv_scatter_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(plan["kv_cache_layout"]["allocated_bytes"]),
+                    str(entries["key"]["global_byte_offset"]),
+                    str(entries["value"]["global_byte_offset"]),
+                    "37",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        self.assertIn("1024/1024 bytes correct", completed.stdout)
 
     def test_cli_writes_machine_readable_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
