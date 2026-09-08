@@ -41,7 +41,7 @@ soc/rtl/alkaid/cpu/sbpu.sv	deps/hardware-level/src/alkaid/rtl/core/sbpu.sv	MIT-h
 soc/rtl/alkaid/cpu/wbu.sv	deps/hardware-level/src/alkaid/rtl/core/wbu.sv	MIT-header
 soc/rtl/alkaid/fabric/axi2apb.sv	deps/hardware-level/src/alkaid/rtl/subsys/axi2apb.sv	NO_RECOGNIZED_EXPLICIT_HEADER
 soc/rtl/alkaid/fabric/axi_interconnect.sv	deps/hardware-level/src/alkaid/rtl/subsys/axi_interconnect.sv	MIT-header
-soc/rtl/alkaid/fabric/axi_lite_pingpong.sv	deps/hardware-level/src/alkaid/rtl/subsys/axi_lite_pingpong.sv	NO_RECOGNIZED_EXPLICIT_HEADER
+soc/rtl/alkaid/fabric/axi_full_fifo.sv	deps/hardware-level/src/alkaid/rtl/subsys/axi_full_fifo.sv	NO_RECOGNIZED_EXPLICIT_HEADER
 soc/rtl/alkaid/fabric/bus_trans_cnt.sv	deps/hardware-level/src/alkaid/rtl/subsys/bus_trans_cnt.sv	MIT-header
 soc/rtl/alkaid/fabric/cache/axi_lite_cache.sv	deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache.sv	MIT-header
 soc/rtl/alkaid/fabric/cache/axi_lite_cache_outstanding_fifo.sv	deps/hardware-level/src/alkaid/rtl/subsys/cache/axi_lite_cache_outstanding_fifo.sv	NO_RECOGNIZED_EXPLICIT_HEADER

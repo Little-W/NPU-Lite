@@ -4,16 +4,18 @@
 
 - Source repository: `git@github.com:Little-W/alkaid_simulator.git`
 - Fixed local source: `/media/proj_tmp/alkaid_simulator`
-- Commit: `de2d866be6fce3e865a9d776f969efb4e35fb57f`
-- Commit subject: `feat(sim): add configurable sparse DDR AXI target`
+- Base snapshot commit: `de2d866be6fce3e865a9d776f969efb4e35fb57f`
+- AXI refresh commit: `1cd31d64a8a4284835dd5d33a4a312237b2da372`
+- AXI refresh subject: `fix(axi): define FIFO stages as latency cycles`
 - Extraction method: `git show <commit>:<upstream-path>` for each tracked blob;
   untracked files in the source worktree were excluded.
 
 `SOURCE_MANIFEST.tsv` records the original upstream path, Git blob and SHA-256
-for all 136 extracted files. Of these, 133 remain byte-identical. The three
-necessary local deltas are listed in `LOCAL_PATCHES.tsv`, while
-`SOURCE_SHA256SUMS` checks the current checked-in snapshot. All three modified
-files retain their upstream MIT license header.
+for all 136 extracted files. Most files remain pinned to the base snapshot;
+`axi_full_fifo.sv`, `npu_axi_master_boundary.sv`, and the upstream baseline for
+`axi_interconnect.sv` come from the AXI refresh commit. Local integration
+deltas are listed in `LOCAL_PATCHES.tsv`, while `SOURCE_SHA256SUMS` checks the
+current checked-in snapshot.
 
 ## Local deltas
 
@@ -27,6 +29,15 @@ upstream condition left that descriptor live. A later split AW/W transaction
 then reused its stale address; in the system smoke this allowed an NPU DTCM
 write to overwrite a CPU stack slot. `tb_pdram_axi_controller.sv` preserves the
 minimal reproducer.
+
+The refreshed AXI path names the native five-channel buffer
+`axi_full_fifo.sv`. `STAGES` now denotes registered latency: each stage is a
+head/tail double buffer which breaks READY feedback and still accepts one beat
+per cycle at occupancy one. The NPU boundary admits only one write address
+until the corresponding downstream B response is captured, preventing W beats
+from the next transaction from crossing the active WLAST. The local
+`axi_interconnect.sv` keeps the project-specific M3 general-DMA arbitration on
+top of this upstream baseline.
 
 ## Directory mapping
 

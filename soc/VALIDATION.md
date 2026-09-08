@@ -190,6 +190,30 @@ and five missing NPU top-level hazard/pending-write connections. The active
 smoke elaborates and runs despite these warnings; they remain visible through
 `-Wno-fatal` and are not claimed as resolved here.
 
+## AXI FIFO refresh
+
+2026-09-08 synchronized the AXI changes from Alkaid commits `efbf9584` and
+`1cd31d64`. The old `axi_lite_pingpong.sv` name was replaced by
+`axi_full_fifo.sv`; all five AXI4-Full channels retain their complete metadata.
+`STAGES=1` is one registered head/tail double-buffer stage and `STAGES=2`
+cascades two such stages, so the parameter denotes latency rather than FIFO
+capacity. The NPU boundary now blocks a second AW until the active write's B
+response is captured. The locally added M3 general-DMA path remains in the
+interconnect.
+
+The refreshed RTL passed provenance, file-list and integration checks, then a
+full CPU/NPU SoC smoke:
+
+```text
+make -C soc manifest-check filelist-check lint-alkaid lint-integration  PASS
+make -C soc sim-smoke                                                  PASS
+SOC_NPU_AOT_BOOT
+SOC_GENERAL_DMA_PASS
+SOC_NPU_AOT_PASS
+SOC_NPU_SMOKE_PASS
+VERILATOR_SOC_SMOKE_PASS cycles=265022 accepted=4 dma_done=3 matrix_done=1
+```
+
 ## Scope remaining
 
 Compiler-generated use of the general DMA, physical external-memory-controller

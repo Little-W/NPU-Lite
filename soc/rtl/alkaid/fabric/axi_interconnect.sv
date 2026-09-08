@@ -713,7 +713,7 @@ module axi_interconnect #(
     `ALKAID_DECLARE_AXI_LINK(ddr_sim_AXI)
 
 `define ALKAID_AXI_TARGET_PINGPONG(INST, FABRIC, PORT) \
-    axi_lite_pingpong #( \
+    axi_full_pingpong #( \
         .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH), \
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH), \
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH), \
@@ -857,7 +857,7 @@ module axi_interconnect #(
                 .M_AXI_RREADY (m0_cache_axi_rready)
             );
 
-            axi_lite_read_pingpong #(
+            axi_full_read_fifo #(
                 .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
@@ -892,7 +892,7 @@ module axi_interconnect #(
             );
         end else begin : gen_m0_legacy_ingress
             // 原样保留 ICache 引入前的基础连接
-            axi_lite_read_pingpong #(
+            axi_full_read_fifo #(
                 .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
                 .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
                 .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),
@@ -1004,9 +1004,9 @@ module axi_interconnect #(
         .M_AXI_RREADY (m1_cache_axi_rready)
     );
 
-    // M1 各 AXI-Lite 通道独立缓冲，DCache 和 AXI 主设备各自限制未完成事务数量
-    // pingpong 不记录跨通道事务计数
-    axi_lite_pingpong #(
+    // M1 的各 AXI4-Full 通道独立 FIFO，DCache 和 AXI 主设备各自限制未完成事务数量。
+    // FIFO 不记录跨通道事务计数。
+    axi_full_pingpong #(
         .C_AXI_ID_WIDTH(C_AXI_ID_WIDTH),
         .C_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
         .C_AXI_ADDR_WIDTH(C_AXI_ADDR_WIDTH),

@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 
 // NPU DMA uses native ID8/address64/data64.  The downstream M2 arbiter
-// accepts one read and one write at a time, so two retained IDs preserve
-// response identity without widening every CPU-fabric channel.  The FIFO
-// contains all five AXI4-Full channels and STAGES is its exact depth.
+// accepts one read and one write at a time.  The boundary keeps the native
+// response IDs without widening every CPU-fabric channel.  The FIFO contains
+// all five AXI4-Full channels and STAGES is its registered delay count.
 module npu_axi_master_boundary #(
     parameter int FABRIC_ID_WIDTH = 2,
     parameter int STAGES = 1
@@ -96,6 +96,7 @@ module npu_axi_master_boundary #(
     wire [3:0] fifo_AWQOS;
     wire fifo_AWVALID;
     wire fifo_AWREADY;
+    wire fifo_S_AXI_AWREADY;
     wire [63:0] fifo_WDATA;
     wire [7:0] fifo_WSTRB;
     wire fifo_WLAST;
@@ -122,14 +123,30 @@ module npu_axi_master_boundary #(
     wire fifo_RLAST;
     wire fifo_RVALID;
     wire fifo_RREADY;
+    // M2 owns only one downstream write at a time.  A channel FIFO may hold
+    // two W beats, but it must never let W from a later AW pass the WLAST of
+    // the active transaction before its B has been captured.  Gate *AW
+    // admission* (not the FIFO's data path) until the downstream B handshake;
+    // this preserves the generic FIFO's no-combinational-path property and
+    // keeps the one-entry M2 ownership contract explicit.
+    reg write_admitted_q;
     reg [7:0] read_id_q, write_id_q;
+    wire s_aw_fire = S_AXI_AWVALID && S_AXI_AWREADY;
+    wire m_b_capture = M_AXI_BVALID && M_AXI_BREADY;
+    assign S_AXI_AWREADY = fifo_S_AXI_AWREADY && !write_admitted_q;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             read_id_q <= '0;
             write_id_q <= '0;
+            write_admitted_q <= 1'b0;
         end else begin
             if (M_AXI_ARVALID && M_AXI_ARREADY) read_id_q <= fifo_ARID;
             if (M_AXI_AWVALID && M_AXI_AWREADY) write_id_q <= fifo_AWID;
+            if (s_aw_fire)
+                write_admitted_q <= 1'b1;
+            else if (m_b_capture)
+                write_admitted_q <= 1'b0;
         end
     end
     // A zero-latency target may return its first beat with AR acceptance.
@@ -170,7 +187,7 @@ module npu_axi_master_boundary #(
     assign fifo_RLAST = M_AXI_RLAST;
     assign fifo_RVALID = M_AXI_RVALID;
     assign M_AXI_RREADY = fifo_RREADY;
-    axi_lite_pingpong #(
+    axi_full_pingpong #(
         .C_AXI_ID_WIDTH(8), .C_AXI_ADDR_WIDTH(64), .C_AXI_DATA_WIDTH(64),
         .STAGES(STAGES)
     ) u_fifo (
@@ -193,9 +210,9 @@ module npu_axi_master_boundary #(
         .M_AXI_AWPROT(fifo_AWPROT),
         .S_AXI_AWQOS(S_AXI_AWQOS),
         .M_AXI_AWQOS(fifo_AWQOS),
-        .S_AXI_AWVALID(S_AXI_AWVALID),
+        .S_AXI_AWVALID(S_AXI_AWVALID && !write_admitted_q),
         .M_AXI_AWVALID(fifo_AWVALID),
-        .S_AXI_AWREADY(S_AXI_AWREADY),
+        .S_AXI_AWREADY(fifo_S_AXI_AWREADY),
         .M_AXI_AWREADY(fifo_AWREADY),
         .S_AXI_WDATA(S_AXI_WDATA),
         .M_AXI_WDATA(fifo_WDATA),
