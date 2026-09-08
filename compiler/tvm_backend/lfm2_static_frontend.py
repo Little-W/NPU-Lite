@@ -85,6 +85,27 @@ LAYER_MIXER_INT8_L1 = 0x6C000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
+ATTN_MIXER_NORM_L1 = 0x05000
+ATTN_Q_RAW_L1 = 0x50000
+ATTN_K_RAW_L1 = 0x50400
+ATTN_V_L1 = 0x50600
+ATTN_Q_NORM_L1 = 0x50800
+ATTN_K_NORM_L1 = 0x50C00
+ATTN_Q_I16_L1 = 0x51000
+ATTN_K_I16_L1 = 0x51800
+ATTN_Q_ROPE_I16_L1 = 0x51C00
+ATTN_K_ROPE_I16_L1 = 0x52400
+ATTN_Q_ROPE_I8_L1 = 0x52800
+ATTN_K_ROPE_I8_L1 = 0x52C00
+ATTN_ROPE_COEFF_L1 = 0x52E00
+ATTN_Q_GAMMA_L1 = 0x53000
+ATTN_Q_NORM_PARAMS_L1 = 0x53040
+ATTN_K_GAMMA_L1 = 0x53080
+ATTN_K_NORM_PARAMS_L1 = 0x530C0
+ATTN_MIXER_GAMMA_L1 = 0x53400
+ATTN_MIXER_NORM_PARAMS_L1 = 0x53800
+ATTN_STATIC_PARAMS_L1 = 0x53C00
+ATTN_ROPE_RECORD_BYTES = 64 * 2
 
 
 class LFM2FrontendError(ValueError):
@@ -504,6 +525,232 @@ def _allocate_ffn_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _allocate_attention_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
+    """Place all calibrated Attention scalar records in compiler-owned gaps."""
+
+    bindings = sorted(
+        plan["external_constants"], key=lambda item: int(item["export_byte_offset"])
+    )
+    binding_by_name = {str(item["name"]): item for item in bindings}
+    next_offset = {
+        str(binding["name"]): (
+            int(bindings[index + 1]["export_byte_offset"])
+            if index + 1 < len(bindings)
+            else int(plan["totals"]["external_weight_image_bytes"])
+        )
+        for index, binding in enumerate(bindings)
+    }
+    activation_scales = plan["calibration"]["activation_scales"]
+    linear_scales = plan["calibration"]["linear_input_scales"]
+    norm_entries = plan["rmsnorm_static_parameters"]["entries"]
+    parameter_names = (
+        "query_requant",
+        "key_requant",
+        "value_requant",
+        "score_requant",
+        "softmax",
+        "context_requant",
+        "mixer_residual_requant",
+    )
+    entries: dict[str, dict[str, Any]] = {}
+    for layer_index, layer in enumerate(plan["layers"]):
+        if layer["kind"] != "attention":
+            continue
+        prefix = f"layer_{layer_index}"
+        gamma_name = f"blk.{layer_index}.attn_norm.weight"
+        q_name = f"blk.{layer_index}.attn_q.weight"
+        k_name = f"blk.{layer_index}.attn_k.weight"
+        v_name = f"blk.{layer_index}.attn_v.weight"
+        output_name = f"blk.{layer_index}.attn_output.weight"
+        mixer_scale = _binary32_scale(
+            activation_scales[f"{prefix}_mixer_norm"],
+            f"activation_scales.{prefix}_mixer_norm",
+        )
+        for linear_name in (q_name, k_name, v_name):
+            if mixer_scale != _binary32_scale(
+                linear_scales[linear_name],
+                f"linear_input_scales.{linear_name}",
+            ):
+                raise LFM2FrontendError(
+                    f"layer {layer_index} Attention mixer scale does not match "
+                    f"{linear_name}"
+                )
+        query_projection_scale = _binary32_scale(
+            activation_scales[f"{prefix}_query_projection"],
+            f"activation_scales.{prefix}_query_projection",
+        )
+        key_projection_scale = _binary32_scale(
+            activation_scales[f"{prefix}_key_projection"],
+            f"activation_scales.{prefix}_key_projection",
+        )
+        value_projection_scale = _binary32_scale(
+            activation_scales[f"{prefix}_value_projection"],
+            f"activation_scales.{prefix}_value_projection",
+        )
+        query_norm_scale = _binary32_scale(
+            activation_scales[f"{prefix}_query_norm"],
+            f"activation_scales.{prefix}_query_norm",
+        )
+        key_norm_scale = _binary32_scale(
+            activation_scales[f"{prefix}_key_norm"],
+            f"activation_scales.{prefix}_key_norm",
+        )
+        query_rope_scale = _binary32_scale(
+            activation_scales[f"{prefix}_query_rope"],
+            f"activation_scales.{prefix}_query_rope",
+        )
+        key_rope_scale = _binary32_scale(
+            activation_scales[f"{prefix}_key_rope"],
+            f"activation_scales.{prefix}_key_rope",
+        )
+        score_scale = _binary32_scale(
+            activation_scales[f"{prefix}_attention_scores"],
+            f"activation_scales.{prefix}_attention_scores",
+        )
+        probability_scale = _binary32_scale(
+            activation_scales[f"{prefix}_attention_softmax"],
+            f"activation_scales.{prefix}_attention_softmax",
+        )
+        context_scale = _binary32_scale(
+            activation_scales[f"{prefix}_attention_values"],
+            f"activation_scales.{prefix}_attention_values",
+        )
+        if context_scale != _binary32_scale(
+            linear_scales[output_name], f"linear_input_scales.{output_name}"
+        ):
+            raise LFM2FrontendError(
+                f"layer {layer_index} Attention context scale does not match out-proj"
+            )
+        residual_scale = _binary32_scale(
+            activation_scales[f"{prefix}_mixer_residual"],
+            f"activation_scales.{prefix}_mixer_residual",
+        )
+        head_width = int(plan["model"]["hidden"]) // int(
+            plan["model"]["attention_heads"]
+        )
+        score_accumulator_scale = _binary32_scale(
+            query_rope_scale * key_rope_scale / math.sqrt(head_width),
+            f"layer {layer_index} Attention score accumulator scale",
+        )
+        context_accumulator_scale = _binary32_product(
+            probability_scale,
+            value_projection_scale,
+            f"layer {layer_index} Attention context accumulator scale",
+        )
+        parameter_offset = _align_up(
+            int(norm_entries[f"{prefix}_mixer_norm"]["allocation_end"]), 64
+        )
+        offsets = {
+            name: parameter_offset + index * 64
+            for index, name in enumerate(parameter_names)
+        }
+        end = parameter_offset + len(parameter_names) * 64
+        if end > next_offset[gamma_name]:
+            raise LFM2FrontendError(
+                f"Attention parameters for layer {layer_index} do not fit alignment gap"
+            )
+        window = int(binding_by_name[gamma_name]["export_byte_offset"]) // (
+            ADDRESS_WINDOW_BYTES
+        )
+        if (end - 1) // ADDRESS_WINDOW_BYTES != window:
+            raise LFM2FrontendError("Attention parameters cross a weight window")
+        entry: dict[str, Any] = {
+            "layer": layer_index,
+            "weight_window": window,
+            "parameter_bytes": len(parameter_names) * 64,
+            "allocation_end": end,
+            "mixer_norm_output_scale": mixer_scale,
+            "query_projection_scale": query_projection_scale,
+            "key_projection_scale": key_projection_scale,
+            "value_projection_scale": value_projection_scale,
+            "query_norm_scale": query_norm_scale,
+            "key_norm_scale": key_norm_scale,
+            "query_rope_scale": query_rope_scale,
+            "key_rope_scale": key_rope_scale,
+            "score_accumulator_scale": score_accumulator_scale,
+            "score_output_scale": score_scale,
+            "probability_scale": probability_scale,
+            "context_accumulator_scale": context_accumulator_scale,
+            "context_output_scale": context_scale,
+            "mixer_residual_output_scale": residual_scale,
+        }
+        for name, offset in offsets.items():
+            entry[f"{name}_global_byte_offset"] = offset
+            entry[f"{name}_window_byte_offset"] = offset % ADDRESS_WINDOW_BYTES
+        entries[str(layer_index)] = entry
+    if len(entries) != 6:
+        raise LFM2FrontendError(
+            f"expected 6 LFM2 Attention parameter records, got {len(entries)}"
+        )
+    result = {
+        "format": "lfm2_attention_static_parameters_v1",
+        "entries": entries,
+        "entry_count": len(entries),
+        "additional_parameter_bytes": sum(
+            int(entry["parameter_bytes"]) for entry in entries.values()
+        ),
+        "occupies_existing_alignment_gaps": True,
+        "runtime_cpu_copy_required": False,
+        "runtime_parameter_math": False,
+    }
+    plan["attention_static_parameters"] = result
+    return result
+
+
+def _allocate_rotary_coefficient_layout(plan: dict[str, Any]) -> dict[str, Any]:
+    """Reserve layer-specific compile-time RoPE tables in the KV DDR region."""
+
+    layout = plan["kv_cache_layout"]
+    context = int(plan["target"]["context_length"])
+    cursor = _align_up(int(layout["allocated_bytes"]), 64)
+    entries: list[dict[str, Any]] = []
+    for layer_index, layer in enumerate(plan["layers"]):
+        if layer["kind"] != "attention":
+            continue
+        for kind in ("query", "key"):
+            byte_count = context * ATTN_ROPE_RECORD_BYTES
+            window_offset = cursor % ADDRESS_WINDOW_BYTES
+            if window_offset and window_offset + byte_count > ADDRESS_WINDOW_BYTES:
+                cursor = _align_up(cursor, ADDRESS_WINDOW_BYTES)
+                window_offset = 0
+            entries.append(
+                {
+                    "layer": layer_index,
+                    "kind": kind,
+                    "records": context,
+                    "record_bytes": ATTN_ROPE_RECORD_BYTES,
+                    "bytes": byte_count,
+                    "gaddr_base_select": "kv",
+                    "global_byte_offset": cursor,
+                    "address_window": cursor // ADDRESS_WINDOW_BYTES,
+                    "window_byte_offset": window_offset,
+                }
+            )
+            cursor += byte_count
+    rotary_bytes = sum(int(entry["bytes"]) for entry in entries)
+    result = {
+        "format": "lfm2_layer_specific_q15_rope_v1",
+        "head_width": 64,
+        "record_bytes": ATTN_ROPE_RECORD_BYTES,
+        "entries": entries,
+        "entry_count": len(entries),
+        "bytes": rotary_bytes,
+        "region_bytes": cursor,
+        "runtime_position_bytes_per_token": 4,
+        "runtime_trigonometry": False,
+    }
+    layout["rotary_entries"] = entries
+    layout["rotary_bytes"] = rotary_bytes
+    layout["region_bytes"] = cursor
+    layout["required_address_windows"] = (
+        0 if cursor == 0 else (cursor + ADDRESS_WINDOW_BYTES - 1) // ADDRESS_WINDOW_BYTES
+    )
+    plan["rotary_coefficient_layout"] = result
+    plan["persistent_state"]["rotary_constant_bytes"] = rotary_bytes
+    plan["persistent_state"]["kv_region_bytes"] = cursor
+    return result
+
+
 def apply_static_calibration_profile(
     plan: dict[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -598,7 +845,26 @@ def apply_static_calibration_profile(
     plan["capability_gates"]["static_shortconv_parameter_layout_available"] = True
     _allocate_ffn_static_parameters(plan)
     plan["capability_gates"]["static_ffn_parameter_layout_available"] = True
+    _allocate_attention_static_parameters(plan)
+    plan["capability_gates"]["static_attention_parameter_layout_available"] = True
+    _allocate_rotary_coefficient_layout(plan)
+    plan["capability_gates"]["static_rotary_coefficient_layout_available"] = True
+    plan["capability_gates"]["attention_front_kernel_available"] = True
     for layer in plan["layers"]:
+        attention_front_names = {
+            f"layer_{layer['index']}_{suffix}"
+            for suffix in (
+                "mixer_norm",
+                "query_projection",
+                "key_projection",
+                "value_projection",
+                "query_norm",
+                "key_norm",
+                "query_rope",
+                "key_rope",
+                "kv_append",
+            )
+        }
         for operation in layer["operations"]:
             if operation["operator"] == "RMSNorm":
                 operation["lowering_status"] = (
@@ -606,6 +872,16 @@ def apply_static_calibration_profile(
                 )
                 operation["instruction_template"] = (
                     "build_real_rmsnorm_description"
+                )
+            if (
+                layer["kind"] == "attention"
+                and operation["name"] in attention_front_names
+            ):
+                operation["lowering_status"] = (
+                    "executable_attention_front_cmd128_available"
+                )
+                operation["instruction_template"] = (
+                    "build_attention_front_kernel_document"
                 )
     for operation in plan["final_operations"]:
         if operation["operator"] == "RMSNorm":
@@ -1313,6 +1589,74 @@ def _ffn_static_parameter_payloads(
     return result
 
 
+def _attention_static_parameter_payloads(
+    plan: dict[str, Any],
+) -> list[tuple[int, bytes]]:
+    static_parameters = plan.get("attention_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        return []
+    result: list[tuple[int, bytes]] = []
+    for entry in static_parameters["entries"].values():
+        payloads = (
+            (
+                "query_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["query_projection_scale"]), 0, "int8"
+                ).pack(),
+            ),
+            (
+                "key_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["key_projection_scale"]), 0, "int8"
+                ).pack(),
+            ),
+            (
+                "value_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["value_projection_scale"]), 0, "int8"
+                ).pack(),
+            ),
+            (
+                "score_requant",
+                integer_requant.prepare_qrequant_parameters(
+                    float(entry["score_accumulator_scale"]),
+                    float(entry["score_output_scale"]),
+                    0,
+                    "int8",
+                ).pack(),
+            ),
+            (
+                "softmax",
+                integer_requant.prepare_qsoftmax_parameters(
+                    float(entry["score_output_scale"]),
+                    0,
+                    float(entry["probability_scale"]),
+                    0,
+                    "int8",
+                ).pack(),
+            ),
+            (
+                "context_requant",
+                integer_requant.prepare_qrequant_parameters(
+                    float(entry["context_accumulator_scale"]),
+                    float(entry["context_output_scale"]),
+                    0,
+                    "int8",
+                ).pack(),
+            ),
+            (
+                "mixer_residual_requant",
+                integer_requant.prepare_qfp32_requant_parameters(
+                    float(entry["mixer_residual_output_scale"]), 0, "int8"
+                ).pack(),
+            ),
+        )
+        for name, payload in payloads:
+            entry[f"{name}_sha256"] = hashlib.sha256(payload).hexdigest()
+            result.append((int(entry[f"{name}_global_byte_offset"]), payload))
+    return result
+
+
 def _assign_weight_windows(
     bindings: Sequence[dict[str, Any]],
     linear_plans: Mapping[str, dict[str, Any]],
@@ -1510,6 +1854,9 @@ def write_external_weight_image(
             for offset, payload in _ffn_static_parameter_payloads(plan):
                 stream.seek(offset)
                 stream.write(payload)
+            for offset, payload in _attention_static_parameter_payloads(plan):
+                stream.seek(offset)
+                stream.write(payload)
             stream.flush()
         if temporary.stat().st_size != expected_bytes:
             raise LFM2FrontendError("external weight image size changed while writing")
@@ -1540,6 +1887,9 @@ def write_external_weight_image(
         "ffn_static_parameters_written": isinstance(
             plan.get("ffn_static_parameters"), Mapping
         ),
+        "attention_static_parameters_written": isinstance(
+            plan.get("attention_static_parameters"), Mapping
+        ),
         "cpu_runtime_copy_required": False,
     }
     plan["external_weight_artifact"] = artifact
@@ -1550,6 +1900,98 @@ def write_external_weight_image(
         if gap
         != "stream native packed weights into external DDR artifacts without CPU copies"
     ]
+    return artifact
+
+
+def build_rotary_coefficient_record(
+    plan: Mapping[str, Any], layer_index: int, kind: str, position: int
+) -> bytes:
+    """Build one split-half INT16 Q1.15 RoPE record with scale conversion."""
+
+    if kind not in ("query", "key"):
+        raise LFM2FrontendError("RoPE coefficient kind must be query or key")
+    context = int(plan["target"]["context_length"])
+    if (
+        not isinstance(position, int)
+        or isinstance(position, bool)
+        or position < 0
+        or position >= context
+    ):
+        raise LFM2FrontendError("RoPE position is outside the compiled context")
+    parameters = plan.get("attention_static_parameters")
+    if not isinstance(parameters, Mapping):
+        raise LFM2FrontendError("RoPE coefficients require calibrated Attention parameters")
+    entry = parameters["entries"].get(str(layer_index))
+    if not isinstance(entry, Mapping):
+        raise LFM2FrontendError(f"layer {layer_index} has no Attention parameters")
+    head_width = int(plan["model"]["hidden"]) // int(
+        plan["model"]["attention_heads"]
+    )
+    if head_width != 64:
+        raise LFM2FrontendError("LFM2 RoPE coefficient ABI currently requires head width 64")
+    source_scale = float(entry[f"{kind}_norm_scale"])
+    destination_scale = float(entry[f"{kind}_rope_scale"])
+    scale_ratio = source_scale / destination_scale
+    rope_base = _binary32_scale(
+        plan["model"].get("rope_freq_base"), "model.rope_freq_base"
+    )
+
+    def q15(value: float) -> int:
+        return max(-32768, min(32767, int(round(value * 32768.0))))
+
+    cosine: list[int] = []
+    sine: list[int] = []
+    for pair in range(head_width // 2):
+        frequency = rope_base ** (-(2.0 * pair) / head_width)
+        angle = float(position) * frequency
+        cosine.append(q15(math.cos(angle) * scale_ratio))
+        sine.append(q15(math.sin(angle) * scale_ratio))
+    return struct.pack(f"<{head_width}h", *(cosine + sine))
+
+
+def write_kv_initialization_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Emit zeroed KV caches followed by all compile-time RoPE tables."""
+
+    layout = plan.get("rotary_coefficient_layout")
+    if not isinstance(layout, Mapping):
+        raise LFM2FrontendError(
+            "KV initialization image requires a calibrated RoPE layout"
+        )
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with temporary.open("wb") as stream:
+            stream.truncate(int(layout["region_bytes"]))
+            for entry in layout["entries"]:
+                stream.seek(int(entry["global_byte_offset"]))
+                layer_index = int(entry["layer"])
+                kind = str(entry["kind"])
+                for position in range(int(entry["records"])):
+                    stream.write(
+                        build_rotary_coefficient_record(
+                            plan, layer_index, kind, position
+                        )
+                    )
+            stream.flush()
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    artifact = {
+        "format": "lfm2_kv_zero_and_q15_rope_v1",
+        "file": destination.name,
+        "bytes": destination.stat().st_size,
+        "sha256": _sha256(destination),
+        "kv_cache_bytes": int(plan["kv_cache_layout"]["allocated_bytes"]),
+        "rotary_coefficient_bytes": int(layout["bytes"]),
+        "runtime_trigonometry": False,
+        "cpu_runtime_copy_required": False,
+    }
+    plan["kv_initialization_artifact"] = artifact
+    plan["capability_gates"]["kv_initialization_codegen_connected"] = True
     return artifact
 
 
@@ -4237,6 +4679,580 @@ def build_ffn_layer_kernel_document(
     }
 
 
+def build_attention_front_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    input_residual_int8_l1_addr: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = False,
+) -> dict[str, Any]:
+    """Lower Attention normalization, QKV, RoPE and persistent KV append."""
+
+    layers = plan.get("layers")
+    attention_parameters = plan.get("attention_static_parameters")
+    rms_parameters = plan.get("rmsnorm_static_parameters")
+    rotary_layout = plan.get("rotary_coefficient_layout")
+    if (
+        not isinstance(layers, Sequence)
+        or isinstance(layers, (str, bytes))
+        or not isinstance(layer_index, int)
+        or isinstance(layer_index, bool)
+        or layer_index < 0
+        or layer_index >= len(layers)
+        or layers[layer_index].get("kind") != "attention"
+    ):
+        raise LFM2FrontendError("Attention front requires an Attention layer index")
+    if not isinstance(attention_parameters, Mapping) or not isinstance(
+        rms_parameters, Mapping
+    ) or not isinstance(rotary_layout, Mapping):
+        raise LFM2FrontendError(
+            "Attention front requires calibrated parameters and RoPE layout"
+        )
+    entry = attention_parameters["entries"].get(str(layer_index))
+    if not isinstance(entry, Mapping):
+        raise LFM2FrontendError(f"layer {layer_index} has no Attention parameters")
+    if (
+        not isinstance(initial_weight_window, int)
+        or isinstance(initial_weight_window, bool)
+        or initial_weight_window < 0
+        or initial_weight_window >= MAX_WEIGHT_WINDOWS
+    ):
+        raise LFM2FrontendError("initial Attention weight window is outside 0..15")
+    if (
+        not isinstance(input_residual_int8_l1_addr, int)
+        or isinstance(input_residual_int8_l1_addr, bool)
+        or input_residual_int8_l1_addr < 0
+        or input_residual_int8_l1_addr % 16
+        or input_residual_int8_l1_addr + 1024 > L1_BYTES
+    ):
+        raise LFM2FrontendError("Attention input residual is outside aligned L1")
+    if (
+        not isinstance(position_l1_addr, int)
+        or isinstance(position_l1_addr, bool)
+        or position_l1_addr < 0
+        or position_l1_addr % 16
+        or position_l1_addr + 4 > L1_BYTES
+    ):
+        raise LFM2FrontendError("Attention position is outside aligned L1")
+
+    prefix = f"layer{layer_index}.attention_front"
+    tensor_prefix = f"layer_{layer_index}_attention"
+    tensors: dict[str, dict[str, Any]] = {
+        f"{tensor_prefix}_input": {
+            "addr": input_residual_int8_l1_addr,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_mixer_norm": {
+            "addr": ATTN_MIXER_NORM_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_query_raw": {
+            "addr": ATTN_Q_RAW_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_key_raw": {
+            "addr": ATTN_K_RAW_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_value": {
+            "addr": ATTN_V_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_query_norm": {
+            "addr": ATTN_Q_NORM_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_key_norm": {
+            "addr": ATTN_K_NORM_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_query_i16": {
+            "addr": ATTN_Q_I16_L1,
+            "space": "l1",
+            "dtype": "int16",
+        },
+        f"{tensor_prefix}_key_i16": {
+            "addr": ATTN_K_I16_L1,
+            "space": "l1",
+            "dtype": "int16",
+        },
+        f"{tensor_prefix}_query_rope_i16": {
+            "addr": ATTN_Q_ROPE_I16_L1,
+            "space": "l1",
+            "dtype": "int16",
+        },
+        f"{tensor_prefix}_key_rope_i16": {
+            "addr": ATTN_K_ROPE_I16_L1,
+            "space": "l1",
+            "dtype": "int16",
+        },
+        f"{tensor_prefix}_query_rope": {
+            "addr": ATTN_Q_ROPE_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_key_rope": {
+            "addr": ATTN_K_ROPE_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_rope_coeff": {
+            "addr": ATTN_ROPE_COEFF_L1,
+            "space": "l1",
+            "dtype": "int16",
+        },
+        f"{tensor_prefix}_position": {
+            "addr": position_l1_addr,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_mixer_gamma": {
+            "addr": ATTN_MIXER_GAMMA_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_mixer_norm_params": {
+            "addr": ATTN_MIXER_NORM_PARAMS_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_query_gamma": {
+            "addr": ATTN_Q_GAMMA_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_query_norm_params": {
+            "addr": ATTN_Q_NORM_PARAMS_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_key_gamma": {
+            "addr": ATTN_K_GAMMA_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_key_norm_params": {
+            "addr": ATTN_K_NORM_PARAMS_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+    }
+    parameter_names = ("query_requant", "key_requant", "value_requant")
+    for index, name in enumerate(parameter_names):
+        tensors[f"{tensor_prefix}_{name}_params"] = {
+            "addr": ATTN_STATIC_PARAMS_L1 + index * 64,
+            "space": "l1",
+            "dtype": "int32",
+        }
+    operations: list[dict[str, Any]] = []
+    current_weight_window = initial_weight_window
+    current_kv_window = 0
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"{prefix}.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    def select_weight(window: int) -> None:
+        nonlocal current_weight_window
+        if window != current_weight_window:
+            append(
+                "control",
+                "SET_WEIGHT_WINDOW",
+                {"control": {"weight_window": window}},
+            )
+            current_weight_window = window
+
+    def select_kv(window: int) -> None:
+        nonlocal current_kv_window
+        if window != current_kv_window:
+            append(
+                "control", "SET_KV_WINDOW", {"control": {"kv_window": window}}
+            )
+            current_kv_window = window
+
+    def load_weight_bytes(
+        window: int, offset: int, destination: str, byte_count: int, dtype: str
+    ) -> None:
+        select_weight(window)
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": offset,
+                        "space": "ddr",
+                        "base_select": "weight",
+                        "dtype": dtype,
+                    },
+                    "dst": destination,
+                },
+                "dma": {"shape": [byte_count], "count": byte_count},
+            },
+        )
+
+    norm_entries = rms_parameters["entries"]
+    mixer_norm = norm_entries[f"layer_{layer_index}_mixer_norm"]
+    load_weight_bytes(
+        int(mixer_norm["weight_window"]),
+        int(mixer_norm["gamma_codes_window_byte_offset"]),
+        f"{tensor_prefix}_mixer_gamma",
+        1024,
+        "int8",
+    )
+    load_weight_bytes(
+        int(mixer_norm["weight_window"]),
+        int(mixer_norm["qnorm_window_byte_offset"]),
+        f"{tensor_prefix}_mixer_norm_params",
+        16,
+        "int32",
+    )
+    phases = (
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_final",
+        "output_partial",
+        "output_partial",
+        "output_partial",
+        "output_final",
+    )
+    for phase_index, slice_role in enumerate(phases):
+        start = (phase_index % 4) * 256
+        append(
+            "complex",
+            "NORM",
+            {
+                "common": {
+                    "src0": {
+                        "addr": input_residual_int8_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": ATTN_MIXER_GAMMA_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": ATTN_MIXER_NORM_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_mixer_norm_params",
+                },
+                "complex": {
+                    "rows": 1,
+                    "length": 256,
+                    "function": "rmsnorm",
+                    "slice_role": slice_role,
+                },
+            },
+        )
+
+    for name in parameter_names:
+        load_weight_bytes(
+            int(entry["weight_window"]),
+            int(entry[f"{name}_window_byte_offset"]),
+            f"{tensor_prefix}_{name}_params",
+            16,
+            "int32",
+        )
+
+    def append_linear(tensor_name: str, output_addr: int, elements: int, params: str) -> None:
+        nonlocal current_weight_window
+        linear = build_native_linear_kernel_document(
+            plan,
+            tensor_name,
+            initial_weight_window=current_weight_window,
+            restore_weight_window=False,
+            activation_l1_addr=ATTN_MIXER_NORM_L1,
+            accumulator_l1_addr=LINEAR_ACC_L1,
+        )
+        for name, tensor in linear["tensors"].items():
+            if name in tensors and tensors[name] != tensor:
+                raise AssertionError(
+                    f"layer {layer_index} Attention tensor {name!r} changed"
+                )
+            tensors[name] = tensor
+        operations.extend(copy.deepcopy(linear["operations"]))
+        current_weight_window = int(linear["metadata"]["final_weight_window"])
+        for start in range(0, elements, 256):
+            length = min(256, elements - start)
+            append(
+                "complex",
+                "FP32_REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": LINEAR_ACC_L1 + start * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": output_addr + start,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": params,
+                    },
+                    "complex": {"rows": 1, "length": length},
+                },
+            )
+
+    append_linear(
+        f"blk.{layer_index}.attn_q.weight",
+        ATTN_Q_RAW_L1,
+        1024,
+        f"{tensor_prefix}_query_requant_params",
+    )
+    append_linear(
+        f"blk.{layer_index}.attn_k.weight",
+        ATTN_K_RAW_L1,
+        512,
+        f"{tensor_prefix}_key_requant_params",
+    )
+    append_linear(
+        f"blk.{layer_index}.attn_v.weight",
+        ATTN_V_L1,
+        512,
+        f"{tensor_prefix}_value_requant_params",
+    )
+
+    for kind, raw_addr, output_addr, gamma_addr, params_addr, rows in (
+        (
+            "query",
+            ATTN_Q_RAW_L1,
+            ATTN_Q_NORM_L1,
+            ATTN_Q_GAMMA_L1,
+            ATTN_Q_NORM_PARAMS_L1,
+            16,
+        ),
+        (
+            "key",
+            ATTN_K_RAW_L1,
+            ATTN_K_NORM_L1,
+            ATTN_K_GAMMA_L1,
+            ATTN_K_NORM_PARAMS_L1,
+            8,
+        ),
+    ):
+        norm = norm_entries[f"layer_{layer_index}_{kind}_norm"]
+        load_weight_bytes(
+            int(norm["weight_window"]),
+            int(norm["gamma_codes_window_byte_offset"]),
+            f"{tensor_prefix}_{kind}_gamma",
+            64,
+            "int8",
+        )
+        load_weight_bytes(
+            int(norm["weight_window"]),
+            int(norm["qnorm_window_byte_offset"]),
+            f"{tensor_prefix}_{kind}_norm_params",
+            16,
+            "int32",
+        )
+        append(
+            "complex",
+            "NORM",
+            {
+                "common": {
+                    "src0": {
+                        "addr": raw_addr,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": gamma_addr,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": output_addr,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_{kind}_norm_params",
+                },
+                "complex": {
+                    "rows": rows,
+                    "length": 64,
+                    "function": "rmsnorm",
+                },
+            },
+        )
+
+    rotary_entries = {
+        (int(item["layer"]), str(item["kind"])): item
+        for item in rotary_layout["entries"]
+    }
+    for kind, rows, norm_addr, i16_addr, rope_i16_addr, rope_i8_addr in (
+        (
+            "query",
+            16,
+            ATTN_Q_NORM_L1,
+            ATTN_Q_I16_L1,
+            ATTN_Q_ROPE_I16_L1,
+            ATTN_Q_ROPE_I8_L1,
+        ),
+        (
+            "key",
+            8,
+            ATTN_K_NORM_L1,
+            ATTN_K_I16_L1,
+            ATTN_K_ROPE_I16_L1,
+            ATTN_K_ROPE_I8_L1,
+        ),
+    ):
+        rotary = rotary_entries[(layer_index, kind)]
+        select_kv(int(rotary["address_window"]))
+        append(
+            "dma",
+            "GATHER_ND",
+            {
+                "common": {
+                    "src0": {
+                        "addr": int(rotary["window_byte_offset"]),
+                        "space": "ddr",
+                        "base_select": "kv",
+                        "dtype": "int16",
+                    },
+                    "aux0": f"{tensor_prefix}_position",
+                    "dst": f"{tensor_prefix}_rope_coeff",
+                },
+                "dma": {
+                    "block_count": 1,
+                    "block_bytes": ATTN_ROPE_RECORD_BYTES,
+                },
+            },
+        )
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": norm_addr,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": i16_addr,
+                        "space": "l1",
+                        "dtype": "int16",
+                    },
+                },
+                "dma": {"shape": [rows * 64], "count": rows * 64},
+            },
+        )
+        for head in range(rows):
+            append(
+                "complex",
+                "ROPE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": i16_addr + head * 128,
+                            "space": "l1",
+                            "dtype": "int16",
+                        },
+                        "src1": f"{tensor_prefix}_rope_coeff",
+                        "dst": {
+                            "addr": rope_i16_addr + head * 128,
+                            "space": "l1",
+                            "dtype": "int16",
+                        },
+                    },
+                    "complex": {"rows": 1, "length": 64},
+                },
+            )
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": rope_i16_addr,
+                        "space": "l1",
+                        "dtype": "int16",
+                    },
+                    "dst": {
+                        "addr": rope_i8_addr,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                },
+                "dma": {"shape": [rows * 64], "count": rows * 64},
+            },
+        )
+
+    select_kv(0)
+    scatter = build_kv_scatter_kernel_document(
+        plan,
+        layer_index,
+        position_l1_addr=position_l1_addr,
+        key_l1_addr=ATTN_K_ROPE_I8_L1,
+        value_l1_addr=ATTN_V_L1,
+    )
+    for name, tensor in scatter["tensors"].items():
+        if name in tensors and tensors[name] != tensor:
+            raise AssertionError(
+                f"layer {layer_index} KV tensor {name!r} changed"
+            )
+        tensors[name] = tensor
+    operations.extend(copy.deepcopy(scatter["operations"]))
+    current_kv_window = 0
+    if restore_weight_window:
+        select_weight(initial_weight_window)
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_attention_front_kernel_cmd128",
+            "layer": layer_index,
+            "input_residual_int8_l1_addr": input_residual_int8_l1_addr,
+            "position_l1_addr": position_l1_addr,
+            "query_l1_addr": ATTN_Q_ROPE_I8_L1,
+            "key_l1_addr": ATTN_K_ROPE_I8_L1,
+            "value_l1_addr": ATTN_V_L1,
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": current_weight_window,
+            "final_kv_window": current_kv_window,
+            "command_count": len(operations),
+            "shared_runtime_position_bytes_per_token": 4,
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+            "runtime_trigonometry": False,
+        },
+    }
+
+
 def build_shortconv_mixer_layer_kernel_document(
     plan: Mapping[str, Any],
     layer_index: int,
@@ -5811,6 +6827,10 @@ def build_export_plan(
             "vocab": vocab,
             "attention_heads": head_count,
             "maximum_context_length": maximum_context,
+            "rope_freq_base": _binary32_scale(
+                model.metadata.get("lfm2.rope.freq_base"),
+                "lfm2.rope.freq_base",
+            ),
         },
         "target": {
             "context_length": context_length,
@@ -5915,6 +6935,10 @@ def build_export_plan(
             "static_rmsnorm_parameter_layout_available": False,
             "static_shortconv_parameter_layout_available": False,
             "static_ffn_parameter_layout_available": False,
+            "static_attention_parameter_layout_available": False,
+            "static_rotary_coefficient_layout_available": False,
+            "kv_initialization_codegen_connected": False,
+            "attention_front_kernel_available": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
@@ -5933,6 +6957,7 @@ def build_export_plan(
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
             "instantiate the planned KV scatter kernels in the whole-model program",
+            "lower Attention score, Softmax, value aggregation and output projection",
             "validate one complete token in CModel and SoC RTL simulation",
         ],
     }
@@ -5946,6 +6971,7 @@ def write_export_plan(
     tokenizer_output: str | Path | None = None,
     weight_output: str | Path | None = None,
     embedding_output: str | Path | None = None,
+    kv_initialization_output: str | Path | None = None,
     linear_backbone_output: str | Path | None = None,
     first_layer_output: str | Path | None = None,
     first_shortconv_output: str | Path | None = None,
@@ -5977,6 +7003,8 @@ def write_export_plan(
         )
     if embedding_output is not None:
         write_native_q6_embedding_image(path, model, plan, embedding_output)
+    if kv_initialization_output is not None:
+        write_kv_initialization_image(plan, kv_initialization_output)
     if linear_backbone_output is not None:
         write_linear_backbone_image(plan, linear_backbone_output)
     if first_layer_output is not None:
@@ -6013,6 +7041,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tokenizer-output", type=Path)
     parser.add_argument("--weight-output", type=Path)
     parser.add_argument("--embedding-output", type=Path)
+    parser.add_argument("--kv-initialization-output", type=Path)
     parser.add_argument("--linear-backbone-output", type=Path)
     parser.add_argument("--first-layer-output", type=Path)
     parser.add_argument("--first-shortconv-output", type=Path)
@@ -6038,6 +7067,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tokenizer_output=arguments.tokenizer_output,
         weight_output=arguments.weight_output,
         embedding_output=arguments.embedding_output,
+        kv_initialization_output=arguments.kv_initialization_output,
         linear_backbone_output=arguments.linear_backbone_output,
         first_layer_output=arguments.first_layer_output,
         first_shortconv_output=arguments.first_shortconv_output,
@@ -6071,6 +7101,7 @@ __all__ = [
     "TOKENIZER_RECORD_BYTES",
     "LFM2FrontendError",
     "apply_static_calibration_profile",
+    "build_attention_front_kernel_document",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",
     "build_embedding_first_complete_layer_kernel_document",
@@ -6084,6 +7115,7 @@ __all__ = [
     "build_native_q6_embedding_kernel_document",
     "build_real_rmsnorm_description",
     "build_real_shortconv_core_description",
+    "build_rotary_coefficient_record",
     "build_shortconv_layer_kernel_document",
     "build_shortconv_mixer_layer_kernel_document",
     "build_streaming_output_header",
@@ -6091,6 +7123,7 @@ __all__ = [
     "build_tokenizer_image",
     "load_static_calibration_profile",
     "write_external_weight_image",
+    "write_kv_initialization_image",
     "write_embedding_first_ffn_norm_image",
     "write_embedding_first_complete_layer_image",
     "write_embedding_first_shortconv_core_image",

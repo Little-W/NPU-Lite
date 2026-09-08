@@ -989,3 +989,29 @@ embedding FP32/INT8 residual 为输入，使用真实 GGUF 权重和静态参数
 即 100 MHz 下 43.44060 ms。该片段比 token-ID 入口版本少 10 条 embedding 及重量化
 命令。当前 ShortConv 完整层生成限制已消除，剩余主路径缺口为 6 个 Attention mixer、
 末级 Norm、LM Head 和 Argmax。本项未修改 RTL，不计作面积或时序优化。
+
+### 2026-09-09：6 个 LFM2 Attention 前半段静态化并通过真实 CModel
+
+新增 `build_attention_front_kernel_document()`，将 Attention mixer RMSNorm、Q/K/V
+原生 Q4 投影、Q/K 分 head RMSNorm、RoPE 和 K/V append 组成一条静态 cmd128 流。
+编译器在权重对齐空隙内为每个 Attention 层放置 7 条量化参数记录，6 层共 2,688 byte；
+同时按 layer、Q/K 和 position 预生成 split-half INT16 Q1.15 RoPE 系数。2K context
+下原 K/V cache 为 12,582,912 byte，RoPE 表为 3,145,728 byte，整个 KV 区为
+15,728,640 byte，运行期 CPU 只写共享的 4-byte position，不计算 `sin/cos`，也不
+搬运 Q/K/V。
+
+6/6 个 Attention 层均成功汇编，每层固定 575 条命令，其中 DMA 276、Complex 170、
+Matrix 128、Control 1 条；结束 weight window 依次为 1/3/5/6/8/9。layer 2 使用真实
+GGUF 权重、gamma、校准 scale 和 position=11 通过 CModel：Q=1,024、K/V=512 以及
+两个 DDR KV record 全部逐字节一致，计数为 501,537 cycle，即 100 MHz 下
+5.01537 ms。测试运行器还补上地址窗口控制命令的执行边界，避免在新窗口生效前预解码
+后续 DMA。
+
+生成的模型专属 token 输出循环继续执行逐 token 串口合同：每次 `run_token` 返回后，
+非控制 token 的 ByteLevel 原始字节立即同步写入 UART，写完才启动下一 token；EOS
+立即终止且不显示，最大缓存为一个 token。当前 Attention 片段止于 KV append，QK、
+因果 Softmax、PV、output projection、末级 Norm、LM Head 和 Argmax 仍待接通；
+`whole_model_npu_program_emitted`、`one_token_cmodel_validated` 和
+`one_token_soc_validated` 保持 false。LFM 相关 21 项和编译器全套 356 项回归通过，
+全套因环境缺少 TVM/TensorFlow 或 RTL 动态库跳过 42 项。本项未修改 RTL，不计作面积
+或时序优化。

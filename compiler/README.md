@@ -260,6 +260,16 @@ state update 命令直接读取对应常驻区，token 之间不经过 CPU 或 D
 独立 CModel 门禁验证 FP32、INT8 和持久状态全部一致，计数为 4,344,060 cycle。完整
 层片段不包含 token lookup，所以相对首层端到端程序少 10 条 embedding/重量化命令。
 
+Attention 前半段由 `build_attention_front_kernel_document()` 统一生成：mixer
+RMSNorm、Q/K/V 原生 Q4 投影、Q/K 按 head 的 RMSNorm、编译期 Q1.15 RoPE 以及
+K/V cache append 构成一条连续静态命令流。2K context 的 RoPE 系数按 layer、Q/K、
+position 预生成到 KV DDR 区；裸机只写共享的 4-byte position，DMA Gather 选择记录，
+CPU 不计算 `sin/cos`、不搬运 Q/K/V。6/6 个 Attention 层均可汇编，每层固定 575 条
+cmd128（DMA/Complex/Matrix/Control 为 276/170/128/1）；layer 2 使用真实 GGUF 权重
+和校准参数的 CModel 门禁逐字节验证 Q=1,024、K/V=512 以及 DDR KV 写回，计数为
+501,537 cycle。当前片段止于 KV append，QK、因果 Softmax、PV、output projection
+仍待接通，整 token 能力门禁保持 false。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

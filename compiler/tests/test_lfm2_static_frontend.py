@@ -257,15 +257,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 name: 0.25 for name in activation_names
             },
             "linear_input_scales": {
-                name: (
-                    0.25
-                    if ".shortconv.in_proj.weight" in name
-                    or ".shortconv.out_proj.weight" in name
-                    or ".ffn_gate.weight" in name
-                    or ".ffn_up.weight" in name
-                    or ".ffn_down.weight" in name
-                    else 0.5
-                )
+                name: 0.25
                 for name in plan["linear_plans"]
             },
         }
@@ -295,6 +287,48 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             plan["ffn_static_parameters"]["additional_parameter_bytes"],
             5120,
         )
+        self.assertTrue(
+            plan["capability_gates"]["attention_front_kernel_available"]
+        )
+        self.assertEqual(
+            plan["attention_static_parameters"]["entry_count"], 6
+        )
+        self.assertEqual(
+            plan["attention_static_parameters"]["additional_parameter_bytes"],
+            2688,
+        )
+        self.assertEqual(plan["rotary_coefficient_layout"]["entry_count"], 12)
+        self.assertEqual(
+            plan["rotary_coefficient_layout"]["bytes"], 3_145_728
+        )
+        self.assertEqual(plan["kv_cache_layout"]["region_bytes"], 15_728_640)
+        for layer in plan["layers"]:
+            if layer["kind"] != "attention":
+                continue
+            front_names = {
+                f"layer_{layer['index']}_{suffix}"
+                for suffix in (
+                    "mixer_norm",
+                    "query_projection",
+                    "key_projection",
+                    "value_projection",
+                    "query_norm",
+                    "key_norm",
+                    "query_rope",
+                    "key_rope",
+                    "kv_append",
+                )
+            }
+            for operation in layer["operations"]:
+                if operation["name"] in front_names:
+                    self.assertEqual(
+                        operation["lowering_status"],
+                        "executable_attention_front_cmd128_available",
+                    )
+                    self.assertEqual(
+                        operation["instruction_template"],
+                        "build_attention_front_kernel_document",
+                    )
         for layer_index in range(16):
             ffn_document = lfm2_static_frontend.build_ffn_layer_kernel_document(
                 plan,
@@ -2712,6 +2746,355 @@ int main(int argc, char **argv)
                 text=True,
             )
             self.assertIn("tokens streamed before EOS", streamed.stdout)
+
+    def test_real_attention_front_matches_cmodel_and_appends_kv(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        layer_index = 2
+        position = 11
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=2048)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        document = lfm2_static_frontend.build_attention_front_kernel_document(
+            plan,
+            layer_index,
+            input_residual_int8_l1_addr=(
+                lfm2_static_frontend.LAYER_RESIDUAL_INT8_A_L1
+            ),
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(operations), 575)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+        self.assertEqual(
+            document["metadata"]["shared_runtime_position_bytes_per_token"], 4
+        )
+        self.assertFalse(document["metadata"]["runtime_trigonometry"])
+        self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
+        for candidate in (2, 5, 8, 10, 12, 14):
+            candidate_document = (
+                lfm2_static_frontend.build_attention_front_kernel_document(
+                    plan,
+                    candidate,
+                    input_residual_int8_l1_addr=(
+                        lfm2_static_frontend.LAYER_RESIDUAL_INT8_A_L1
+                    ),
+                )
+            )
+            candidate_operations, _ = (
+                lfm2_static_frontend.npu_assembler.compile_document(
+                    candidate_document
+                )
+            )
+            self.assertEqual(len(candidate_operations), 575)
+
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        attention_entry = plan["attention_static_parameters"]["entries"]["2"]
+        input_scale = float(
+            plan["calibration"]["activation_scales"][
+                "layer_1_ffn_residual"
+            ]
+        )
+        mixer_scale = float(attention_entry["mixer_norm_output_scale"])
+        input_int8 = np.asarray(
+            [((index * 29 + 17) % 255) - 127 for index in range(1024)],
+            dtype=np.int8,
+        )
+
+        def f32(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        def quantized_norm(
+            values: np.ndarray, operation_name: str, rows: int
+        ) -> np.ndarray:
+            description = lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, operation_name
+            )
+            gamma = np.asarray(
+                description["constants"][0]["data"], dtype=np.int8
+            )
+            metadata = description["metadata"]
+            shaped = values.reshape(rows, -1).astype(np.float32)
+            real = np.float32(shaped * np.float32(metadata["input_scale"]))
+            variance = np.mean(
+                np.float32(real * real), axis=-1, keepdims=True, dtype=np.float32
+            )
+            normalized = np.float32(
+                real
+                / np.sqrt(
+                    np.float32(variance + np.float32(metadata["epsilon"])),
+                    dtype=np.float32,
+                )
+            )
+            normalized = np.float32(
+                normalized
+                * gamma.reshape(1, -1).astype(np.float32)
+                * np.float32(metadata["gamma_scale"])
+            )
+            return np.clip(
+                np.rint(
+                    normalized / np.float32(metadata["output_scale"])
+                ),
+                -128,
+                127,
+            ).astype(np.int8).reshape(-1)
+
+        mixer_norm = quantized_norm(input_int8, "layer_2_mixer_norm", 1)
+
+        def q4_linear_reference(name: str, values: np.ndarray) -> np.ndarray:
+            tensor = model.tensor(name)
+            k, n = tensor.dimensions
+            raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+                MODEL, model, name
+            )
+            blocks = k // 32
+            record_type = np.dtype(
+                [("scale", "<f2"), ("packed", "u1", (16,))]
+            )
+            records = np.frombuffer(raw, dtype=record_type).reshape(n, blocks)
+            packed = records["packed"]
+            codes = np.concatenate((packed & 0x0F, packed >> 4), axis=2).astype(
+                np.int16
+            )
+            codes -= 8
+            source = values.astype(np.int16).reshape(blocks, 32)
+            partials = np.sum(
+                codes * source[np.newaxis, :, :], axis=2, dtype=np.int32
+            )
+            scales = np.float32(
+                records["scale"].astype(np.float32) * np.float32(mixer_scale)
+            )
+            accumulator = np.zeros(n, dtype=np.float32)
+            for block in range(blocks):
+                accumulator = np.float32(
+                    accumulator
+                    + np.float32(partials[:, block].astype(np.float32) * scales[:, block])
+                )
+            return accumulator
+
+        def fp32_requant(values: np.ndarray, scale: float) -> np.ndarray:
+            return np.clip(
+                np.rint(values / np.float32(scale)), -128, 127
+            ).astype(np.int8)
+
+        query_raw = fp32_requant(
+            q4_linear_reference("blk.2.attn_q.weight", mixer_norm),
+            float(attention_entry["query_projection_scale"]),
+        )
+        key_raw = fp32_requant(
+            q4_linear_reference("blk.2.attn_k.weight", mixer_norm),
+            float(attention_entry["key_projection_scale"]),
+        )
+        expected_value = fp32_requant(
+            q4_linear_reference("blk.2.attn_v.weight", mixer_norm),
+            float(attention_entry["value_projection_scale"]),
+        )
+        query_norm = quantized_norm(query_raw, "layer_2_query_norm", 16)
+        key_norm = quantized_norm(key_raw, "layer_2_key_norm", 8)
+
+        def rope(values: np.ndarray, kind: str, rows: int) -> np.ndarray:
+            record = lfm2_static_frontend.build_rotary_coefficient_record(
+                plan, layer_index, kind, position
+            )
+            coefficients = np.frombuffer(record, dtype="<i2").astype(np.int64)
+            cosine = coefficients[:32]
+            sine = coefficients[32:]
+
+            def round_q15(value: int) -> int:
+                magnitude = abs(value)
+                quotient = magnitude >> 15
+                remainder = magnitude & 0x7FFF
+                if remainder > 0x4000 or (
+                    remainder == 0x4000 and quotient & 1
+                ):
+                    quotient += 1
+                return -quotient if value < 0 else quotient
+
+            source = values.reshape(rows, 64).astype(np.int64)
+            result = np.empty_like(source)
+            for row in range(rows):
+                for pair in range(32):
+                    x0 = int(source[row, pair])
+                    x1 = int(source[row, pair + 32])
+                    result[row, pair] = max(
+                        -32768,
+                        min(
+                            32767,
+                            round_q15(x0 * int(cosine[pair]) - x1 * int(sine[pair])),
+                        ),
+                    )
+                    result[row, pair + 32] = max(
+                        -32768,
+                        min(
+                            32767,
+                            round_q15(x1 * int(cosine[pair]) + x0 * int(sine[pair])),
+                        ),
+                    )
+            return np.clip(result, -128, 127).astype(np.int8).reshape(-1)
+
+        expected_query = rope(query_norm, "query", 16)
+        expected_key = rope(key_norm, "key", 8)
+
+        required_end = 0
+        linear_names = (
+            "blk.2.attn_q.weight",
+            "blk.2.attn_k.weight",
+            "blk.2.attn_v.weight",
+        )
+        for name in linear_names:
+            for segment in plan["linear_plans"][name]["segments"]:
+                required_end = max(
+                    required_end,
+                    int(segment["weight_global_byte_offset"])
+                    + int(segment["weight_bytes"]),
+                    int(segment["scale_global_byte_offset"])
+                    + int(segment["scale_bytes"]),
+                )
+        relevant_norms = {
+            "layer_2_mixer_norm",
+            "layer_2_query_norm",
+            "layer_2_key_norm",
+        }
+        payloads: list[tuple[int, bytes]] = []
+        for offset, payload in lfm2_static_frontend._rmsnorm_static_parameter_payloads(
+            MODEL, model, plan
+        ):
+            if any(
+                offset
+                in (
+                    int(plan["rmsnorm_static_parameters"]["entries"][name]["gamma_codes_global_byte_offset"]),
+                    int(plan["rmsnorm_static_parameters"]["entries"][name]["qnorm_global_byte_offset"]),
+                )
+                for name in relevant_norms
+            ):
+                payloads.append((offset, payload))
+        attention_offsets = {
+            int(attention_entry[f"{name}_global_byte_offset"])
+            for name in (
+                "query_requant",
+                "key_requant",
+                "value_requant",
+                "score_requant",
+                "softmax",
+                "context_requant",
+                "mixer_residual_requant",
+            )
+        }
+        payloads.extend(
+            (offset, payload)
+            for offset, payload in (
+                lfm2_static_frontend._attention_static_parameter_payloads(plan)
+            )
+            if offset in attention_offsets
+        )
+        for offset, payload in payloads:
+            required_end = max(required_end, offset + len(payload))
+        weight_image = bytearray(required_end + 8)
+        for name in linear_names:
+            tensor = model.tensor(name)
+            raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+                MODEL, model, name
+            )
+            packed = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+                raw, int(tensor.dimensions[0]), int(tensor.dimensions[1])
+            )
+            for segment in plan["linear_plans"][name]["segments"]:
+                source = int(segment["weight_byte_offset"])
+                count = int(segment["weight_bytes"])
+                destination = int(segment["weight_global_byte_offset"])
+                weight_image[destination : destination + count] = (
+                    packed.weight_bytes[source : source + count]
+                )
+                source = int(segment["scale_byte_offset"])
+                count = int(segment["scale_bytes"])
+                destination = int(segment["scale_global_byte_offset"])
+                weight_image[destination : destination + count] = (
+                    lfm2_static_frontend._fold_binary32_scales(
+                        packed.scale_bytes[source : source + count], mixer_scale
+                    )
+                )
+        for offset, payload in payloads:
+            weight_image[offset : offset + len(payload)] = payload
+
+        kv_entries = {
+            str(item["cache_kind"]): item
+            for item in plan["kv_cache_layout"]["entries"]
+            if int(item["layer"]) == layer_index
+        }
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "attention_front.cmd.bin"
+            weight_path = case / "attention_front.weights.bin"
+            kv_path = case / "attention_front.kv.bin"
+            input_path = case / "attention_front.input.bin"
+            expected_query_path = case / "attention_front.query.bin"
+            expected_key_path = case / "attention_front.key.bin"
+            expected_value_path = case / "attention_front.value.bin"
+            runner = case / "attention_front_runner"
+            command_path.write_bytes(command_image)
+            weight_path.write_bytes(weight_image)
+            artifact = lfm2_static_frontend.write_kv_initialization_image(
+                plan, kv_path
+            )
+            self.assertEqual(artifact["bytes"], 15_728_640)
+            input_path.write_bytes(input_int8.tobytes())
+            expected_query_path.write_bytes(expected_query.tobytes())
+            expected_key_path.write_bytes(expected_key.tobytes())
+            expected_value_path.write_bytes(expected_value.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_attention_front_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(weight_path),
+                    str(kv_path),
+                    str(input_path),
+                    str(expected_query_path),
+                    str(expected_key_path),
+                    str(expected_value_path),
+                    str(position),
+                    str(kv_entries["key"]["global_byte_offset"]),
+                    str(kv_entries["value"]["global_byte_offset"]),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "LFM2 Attention front: Q=1024 K/V=512 exact, KV appended",
+                completed.stdout,
+            )
 
 
 if __name__ == "__main__":

@@ -173,6 +173,22 @@ Reduce 基础命令加上每次调用一次 accumulator 清零和 16 次权重�
 插入 activation producer、accumulator consumer 和非线性算子，故 manifest 保持
 `whole_token_executable=false`。
 
+6 个 Attention 层的前半段已统一为可执行静态片段。每个片段连续执行 mixer RMSNorm、
+Q/K/V 原生 Q4 投影、16 个 query head 与 8 个 key head 的 RMSNorm、RoPE 和 K/V
+append。RoPE 不在裸机动态调用 `sin/cos`：编译器按校准后的 norm/rope scale 比例生成
+每 layer、Q/K、position 独立的 split-half INT16 Q1.15 系数记录；运行期共享 4-byte
+position 由 `DMA_GATHER_ND` 选择系数，INT8→INT16、RoPE 和 INT16→INT8 全部在
+NPU 内完成。2K context 下原 K/V cache 为 12,582,912 byte，12 份 RoPE 表增加
+3,145,728 byte，整个 KV 常驻区为 15,728,640 byte，仍处于一个 16 MiB 地址窗口。
+
+每个 Attention front 固定 575 条 cmd128，其中 DMA 276、Complex 170、Matrix 128、
+Control 1 条；6/6 个真实层均成功汇编，结束 weight window 依次为 1/3/5/6/8/9。
+layer 2 使用真实 GGUF Q/K/V、真实 gamma、校准 scale 和 position=11 的 CModel 门禁
+验证 1,024 个 query、512 个 key、512 个 value 以及 key/value DDR append 全部逐字节
+一致，计数为 501,537 cycle，即 100 MHz 下 5.01537 ms。当前验证边界止于 KV
+append，QK、分段因果 Softmax、PV、output projection 与 residual 尚未接通，不能把
+该结果表述为完整 Attention 层或完整 token。
+
 ### 2.3 真实参考图校准和静态 scale 绑定
 
 编译期工具 `compiler/tvm_backend/lfm2_reference_calibrate.py` 已按发布架构直接读取
