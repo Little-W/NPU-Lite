@@ -135,6 +135,20 @@ class IntegerRequantTests(unittest.TestCase):
                 1.0, 0.5, 0, "int8"
             )
 
+    def test_int32_accumulator_requantizes_to_int4_limits(self) -> None:
+        params = integer_requant.prepare_qrequant_parameters(
+            0.25, 1.0, 0, "int4"
+        )
+        self.assertEqual(params.activation_min, -8)
+        self.assertEqual(params.activation_max, 7)
+        self.assertEqual(
+            [
+                integer_requant.reference_qrequant(value, params)
+                for value in (-100, -16, -1, 0, 1, 16, 100)
+            ],
+            [-8, -4, 0, 0, 1, 4, 7],
+        )
+
     def test_mul_rejects_unsafe_or_asymmetric_int16_parameters(self) -> None:
         with self.assertRaisesRegex(
             integer_requant.IntegerRequantError,

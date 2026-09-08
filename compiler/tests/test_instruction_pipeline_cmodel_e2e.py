@@ -10,7 +10,10 @@ import numpy as np
 COMPILER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPILER / "tvm_backend"))
 
-from compiler.examples.qwen3_int8.run import CModelRuntime  # noqa: E402
+from compiler.examples.qwen3_int8.run import (  # noqa: E402
+    CModelRuntime,
+    pack_int4_rows,
+)
 from compiler.traditional import integer_requant, npu_model_compiler  # noqa: E402
 import tvm_relax_backend  # noqa: E402
 
@@ -183,7 +186,107 @@ def _direct_matrix_requant_silu_description(rows: int) -> dict:
     }
 
 
+def _direct_matrix_int4_requant_description() -> tuple[dict, object]:
+    inner = 32
+    columns = 17
+    requant = integer_requant.prepare_qrequant_parameters(
+        0.25, 1.0, 0, "int4"
+    )
+    return ({
+        "schema_version": 1,
+        "model": {"name": "direct_matrix_int4_compact_c"},
+        "inputs": [
+            {"name": "x", "shape": [1, inner], "dtype": "int4"}
+        ],
+        "constants": [
+            {
+                "name": "weight",
+                "shape": [inner, columns],
+                "dtype": "int4",
+                "data": [
+                    ((index * 5) % 15) - 7
+                    for index in range(inner * columns)
+                ],
+            },
+            {
+                "name": "requant_params",
+                "shape": [16],
+                "dtype": "int32",
+                "data": list(requant.words()),
+            },
+        ],
+        "operators": [
+            {
+                "name": "projection",
+                "type": "MatMul",
+                "inputs": ["x", "weight"],
+                "outputs": ["accumulator"],
+                "attributes": {"output_dtype": "int32"},
+            },
+            {
+                "name": "requantize",
+                "type": "Requantize",
+                "inputs": ["accumulator"],
+                "outputs": ["y"],
+                "attributes": {
+                    "output_dtype": "int4",
+                    "quant_params": "requant_params",
+                },
+            },
+        ],
+        "outputs": ["y"],
+    }, requant)
+
+
 class InstructionPipelineCModelEndToEndTests(unittest.TestCase):
+    def test_direct_m1_int4_compact_c_requantizes_without_host_panel(
+        self,
+    ) -> None:
+        description, requant = _direct_matrix_int4_requant_description()
+        result = npu_model_compiler.compile_model_document(
+            description,
+            npu_model_compiler.TargetConfig(direct_array_enable=True),
+        )
+        source = ((np.arange(32) * 3) % 15 - 7).astype(np.int8).reshape(1, 32)
+        weight = np.asarray(
+            description["constants"][0]["data"], dtype=np.int8
+        ).reshape(32, 17)
+        accumulator = source.astype(np.int32) @ weight.astype(np.int32)
+        expected = np.asarray(
+            [
+                integer_requant.reference_qrequant(int(value), requant)
+                for value in accumulator.reshape(-1)
+            ],
+            dtype=np.int8,
+        ).reshape(1, 17)
+
+        with CModelRuntime() as runtime:
+            output = runtime.invoke_many(
+                result,
+                result.constant_image,
+                [pack_int4_rows(source)],
+            )[0]
+
+        np.testing.assert_array_equal(output, pack_int4_rows(expected))
+        self.assertEqual(result.runtime["direct_panels"], [])
+        matrix = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "matrix"
+        ]
+        self.assertTrue(all(op["planning"]["compact_c"] for op in matrix))
+        complex_ops = [
+            operation
+            for operation in result.runtime["operations"]
+            if operation["engine"] == "complex"
+        ]
+        self.assertEqual(len(complex_ops), 1)
+        self.assertEqual(
+            complex_ops[0]["planning"]["pipeline_storage"],
+            "direct_compact_c_to_linear",
+        )
+        self.assertEqual(int(output[0, -1]) & 0xF0, 0)
+
     def test_next_weight_prefetch_overlaps_matrix_execution(self) -> None:
         rows = 64
         width = 64

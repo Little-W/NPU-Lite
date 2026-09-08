@@ -228,7 +228,13 @@ class AssemblerTests(unittest.TestCase):
         payload, dtype = npu_assembler.encode_matrix_payload(
             "DIRECT_GEMM",
             {"src0": "a", "src1": "b", "dst": "c"},
-            {"m": 1, "n": 16, "k": 496, "compact_a": True},
+            {
+                "m": 1,
+                "n": 16,
+                "k": 496,
+                "compact_a": True,
+                "compact_c": True,
+            },
             tensors,
             "direct",
         )
@@ -237,6 +243,17 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((payload >> 26) & 0x3F, 15)
         self.assertEqual((payload >> 12) & 0x3FFF, 495)
         self.assertEqual((payload >> 1) & 0x1, 1)
+        self.assertEqual((payload >> 2) & 0x1, 1)
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "M=1 Direct topology"
+        ):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                {"src0": "a", "src1": "b", "dst": "c"},
+                {"m": 2, "n": 16, "k": 16, "compact_c": True},
+                tensors,
+                "direct",
+            )
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..511"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM",

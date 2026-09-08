@@ -341,7 +341,7 @@ int register_tvm_npu(void *platform_context)
 
 `arena_alloc` 返回 CPU 可访问且物理连续的内存，CPU 地址和物理地址必须指向同一首字节，并满足 256 byte 对齐。运行函数取得可选设备锁后先调用 `npu_drv_soft_reset_wait()`，清除上一次模型入口的任务和 Event 状态；随后在 arena 内依次放置 input、weight、work、output 和 kv 区域，把各区域的物理基地址写入 NPU 寄存器，然后提交编译期已经生成的指令。驱动平台的 `cache_clean` 和 `cache_invalidate` 回调用于非一致性 cache；若 CPU 与 NPU 使用硬件一致性访问，这两个回调可以由平台实现为空操作。
 
-若生成的模型记录包含 Direct Array 面板项，`npu_tvm_runtime_invoke()` 会在 cache clean 前把行主序动态输入 A 打包成紧凑面板。INT4、INT8、INT16 每个 K group 的 A 空间分别为 `8M`、`8ceil(M/2)`、`8ceil(M/4)` byte；可分别通过 `npu_direct_panel_compact_a_bytes()` 和 `npu_direct_panel_pack_compact_a()` 查询并生成。`M=1`、K 为 16 的倍数且单条命令可覆盖的 packed INT4 行会直接别名源输入，跳过转换。常量 B 已经由编译器完成 K/N 补零和 Direct 分组重排，Runtime 直接搬运。`DIRECT_GEMM` 完成且 C 面板回写后，运行函数先同步该面板，再还原为行主序输出，最后复制到 TVM 的 `DLTensor`。应用仍传入普通行主序张量，不应自行修改 work 区域。
+若生成的模型记录包含兼容 Direct Array 面板项，`npu_tvm_runtime_invoke()` 会在 cache clean 前把行主序动态输入 A 打包成紧凑面板。INT4、INT8、INT16 每个 K group 的 A 空间分别为 `8M`、`8ceil(M/2)`、`8ceil(M/4)` byte；可分别通过 `npu_direct_panel_compact_a_bytes()` 和 `npu_direct_panel_pack_compact_a()` 查询并生成。常量 B 已经由编译器完成 K/N 补零和 Direct 分组重排，Runtime 直接搬运。兼容 `DIRECT_GEMM` 完成且 C 面板回写后，运行函数先同步该面板，再还原为行主序输出，最后复制到 TVM 的 `DLTensor`。自然 packed INT4 的 M=1 计划不生成面板记录：输入直接别名为紧凑 A，Matrix 把每个 16 列 C tile 写成连续 64B，后继 Complex 或 NPU DMA 在设备侧消费，无 CPU A pack 或 C restore。应用仍传入普通逻辑张量，不应自行修改 work 区域。
 
 程序退出或设备不再使用时调用：
 

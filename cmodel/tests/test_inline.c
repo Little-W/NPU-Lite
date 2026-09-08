@@ -939,13 +939,14 @@ static int inline_test_direct_matrix_int4_compact_a(
 
     (void)memset(&inline_l1[direct_a_addr], 0x11, direct_k / 2u);
     (void)memset(&inline_l1[direct_b_addr], 0, 256u);
-    (void)memset(&inline_l1[direct_c_addr], 0, 1024u);
+    (void)memset(&inline_l1[direct_c_addr], 0, 64u);
     inline_payload_set(payload, 66u, 14u, direct_a_addr >> 6u);
     inline_payload_set(payload, 52u, 14u, direct_b_addr >> 6u);
     inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
     inline_payload_set(payload, 26u, 6u, direct_n - 1u);
     inline_payload_set(payload, 12u, 14u, direct_k - 1u);
     inline_payload_set(payload, 1u, 1u, 1u);
+    inline_payload_set(payload, 2u, 1u, 1u);
     cmd = inline_command(
         payload, 35u, NPU_ENGINE_MATRIX,
         NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT4);
@@ -956,7 +957,9 @@ static int inline_test_direct_matrix_int4_compact_a(
             limits, &request, &meta),
         NPU_STATUS_SUCCESS);
     TEST_CHECK(request.desc.matrix.direct_compact_a == 1u);
+    TEST_CHECK(request.desc.matrix.direct_compact_c == 1u);
     TEST_CHECK(request.desc.matrix.a.region_bytes == direct_k / 2u);
+    TEST_CHECK(request.desc.matrix.c.region_bytes == 64u);
 
     for (k = 0u; k < direct_k; k++) {
         for (col = 0u; col < direct_n; col++) {
@@ -977,8 +980,7 @@ static int inline_test_direct_matrix_int4_compact_a(
         NPU_STATUS_SUCCESS);
     TEST_CHECK(progress == direct_n);
     for (col = 0u; col < direct_n; col++) {
-        uint32_t address = direct_c_addr + (col / 2u) * 128u +
-            (col % 2u) * 4u;
+        uint32_t address = direct_c_addr + col * 4u;
         uint32_t raw = (uint32_t)inline_l1[address] |
             ((uint32_t)inline_l1[address + 1u] << 8u) |
             ((uint32_t)inline_l1[address + 2u] << 16u) |

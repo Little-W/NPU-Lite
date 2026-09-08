@@ -663,6 +663,7 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
     uint16_t k,
     uint8_t accumulate_c,
     uint8_t compact_a,
+    uint8_t compact_c,
     npu_drv_payload80_t *payload);
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command);

@@ -118,6 +118,7 @@ module npu_matrix_direct_array_controller (
   logic [4:0] logical_n_q;
   logic accumulate_c_q;
   logic compact_a_q;
+  logic compact_c_q;
   logic [7:0] compact_a_group_bytes_q;
   logic [14:0] group_count_q;
   logic [14:0] request_group_q;
@@ -148,6 +149,7 @@ module npu_matrix_direct_array_controller (
   wire [1:0] incoming_a_dtype = desc_i[448 +: 2];
   wire incoming_accumulate_c = desc_i[16'h5c * 8 + 6];
   wire incoming_compact_a = desc_i[16'h5c * 8 + 8];
+  wire incoming_compact_c = desc_i[16'h5c * 8 + 9];
   logic [14:0] incoming_group_count;
   logic [1:0] incoming_topology;
   logic [3:0] incoming_last_a_group;
@@ -194,7 +196,8 @@ module npu_matrix_direct_array_controller (
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
   wire incoming_direct_valid = incoming_direct_opcode &&
-    incoming_dimensions_supported && incoming_k_supported;
+    incoming_dimensions_supported && incoming_k_supported &&
+    (!incoming_compact_c || incoming_m == 32'd1);
 
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
@@ -224,11 +227,18 @@ module npu_matrix_direct_array_controller (
   assign compact_a_o = compact_a_q;
   assign use_a_cache_o = use_a_cache;
   assign accum_clear_o = state_q == ST_TILE_SETUP;
-  assign accum_load_valid_o =
-    state_q == ST_ACCUM_LOAD && panel_rsp_valid_i && panel_rsp_ready_o &&
-    !panel_response_error;
+  assign accum_load_valid_o = state_q == ST_ACCUM_LOAD &&
+    (compact_c_q
+      ? (l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0)
+      : (panel_rsp_valid_i && panel_rsp_ready_o && !panel_response_error));
   assign accum_load_pair_o = accum_response_count_q[2:0];
-  assign accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
+  always @* begin
+    accum_load_data_o = panel_rsp_rdata_i[16*64-1:0];
+    if (compact_c_q) begin
+      accum_load_data_o = '0;
+      accum_load_data_o[63:0] = l1_rsp_rdata_i;
+    end
+  end
   assign compute_step_o = state_q == ST_COMPUTE;
   assign compute_context_o = spatial_context_q;
   assign compute_a_group_o = spatial_a_group_q;
@@ -273,7 +283,7 @@ module npu_matrix_direct_array_controller (
     panel_rsp_ready_o = 1'b0;
     operand_load_valid_o = 1'b0;
 
-    if (state_q == ST_TILE_SETUP && accumulate_c_q) begin
+    if (state_q == ST_TILE_SETUP && accumulate_c_q && !compact_c_q) begin
       panel_req_valid_o = 1'b1;
       panel_req_dtype_o = NPU_DTYPE_INT32;
       panel_req_pair_o = 3'd0;
@@ -285,7 +295,7 @@ module npu_matrix_direct_array_controller (
       panel_req_b_only_o = use_a_cache;
     end
 
-    if (state_q == ST_ACCUM_LOAD) begin
+    if (state_q == ST_ACCUM_LOAD && !compact_c_q) begin
       if (accum_request_count_q < 4'd8) begin
         panel_req_valid_o = 1'b1;
         panel_req_dtype_o = NPU_DTYPE_INT32;
@@ -300,25 +310,42 @@ module npu_matrix_direct_array_controller (
                              !panel_response_error;
     end
 
-    if (state_q == ST_OUT_STORE) begin
+    if (state_q == ST_OUT_STORE && !compact_c_q) begin
       panel_req_valid_o = 1'b1;
       panel_req_write_o = 1'b1;
       panel_rsp_ready_o = panel_rsp_valid_i;
-    end else if (state_q == ST_OUT_WAIT) begin
+    end else if (state_q == ST_OUT_WAIT && !compact_c_q) begin
       panel_rsp_ready_o = panel_rsp_valid_i;
     end
   end
 
-  assign l1_req_valid_o = state_q == ST_A_CACHE_REQ &&
-                          {9'd0, a_cache_request_count_q} < group_count_q;
-  assign l1_req_write_o = 1'b0;
-  assign l1_req_addr_o = a_tile_base_q +
-                         (compact_a_q
-                           ? {11'd0, a_cache_request_count_q, 3'd0}
-                           : {7'd0, a_cache_request_count_q, 7'd0});
-  assign l1_req_wdata_o = 64'd0;
-  assign l1_req_wstrb_o = 8'd0;
-  assign l1_rsp_ready_o = state_q == ST_A_CACHE_REQ;
+  wire compact_c_load_request = compact_c_q &&
+    ((state_q == ST_TILE_SETUP && accumulate_c_q) ||
+     (state_q == ST_ACCUM_LOAD && accum_request_count_q < 4'd8));
+  wire compact_c_store_request = compact_c_q && state_q == ST_OUT_STORE;
+  assign l1_req_valid_o =
+    (state_q == ST_A_CACHE_REQ &&
+     {9'd0, a_cache_request_count_q} < group_count_q) ||
+    compact_c_load_request || compact_c_store_request;
+  assign l1_req_write_o = compact_c_store_request;
+  assign l1_req_addr_o = state_q == ST_A_CACHE_REQ
+    ? a_tile_base_q +
+      (compact_a_q
+        ? {11'd0, a_cache_request_count_q, 3'd0}
+        : {7'd0, a_cache_request_count_q, 7'd0})
+    : c_tile_base_q +
+      (compact_c_store_request
+        ? {14'd0, output_pair_q, 3'd0}
+        : {13'd0, accum_request_count_q, 3'd0});
+  assign l1_req_wdata_o = {
+    output_high_i[31:0], output_low_i[31:0]
+  };
+  assign l1_req_wstrb_o = compact_c_store_request ? 8'hff : 8'd0;
+  assign l1_rsp_ready_o =
+    state_q == ST_A_CACHE_REQ ||
+    (compact_c_q && state_q == ST_ACCUM_LOAD && accum_load_ready_i) ||
+    (compact_c_q &&
+     (state_q == ST_OUT_STORE || state_q == ST_OUT_WAIT));
   assign a_cache_write_valid_o = state_q == ST_A_CACHE_REQ &&
     l1_rsp_valid_i && l1_rsp_ready_o && l1_rsp_status_i == 3'd0;
   assign a_cache_write_index_o = a_cache_response_count_q[4:0];
@@ -339,6 +366,7 @@ module npu_matrix_direct_array_controller (
       logical_n_q <= 5'd16;
       accumulate_c_q <= 1'b0;
       compact_a_q <= 1'b0;
+      compact_c_q <= 1'b0;
       compact_a_group_bytes_q <= 8'd128;
       group_count_q <= 15'd0;
       request_group_q <= 15'd0;
@@ -377,6 +405,7 @@ module npu_matrix_direct_array_controller (
               last_b_group_q <= incoming_last_b_group;
               accumulate_c_q <= incoming_accumulate_c;
               compact_a_q <= incoming_compact_a;
+              compact_c_q <= incoming_compact_c;
               case (incoming_a_dtype)
                 NPU_DTYPE_INT4:
                   compact_a_group_bytes_q <= {incoming_m[4:0], 3'b000};
@@ -416,7 +445,7 @@ module npu_matrix_direct_array_controller (
            * existing C tile.  A first block instead requests its first A/B
            * panel while the accumulator clear is active. */
           if (accumulate_c_q) begin
-            if (panel_req_ready_i) begin
+            if (compact_c_q ? l1_req_ready_i : panel_req_ready_i) begin
               accum_request_count_q <= 4'd1;
               state_q <= ST_ACCUM_LOAD;
             end
@@ -430,10 +459,13 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_ACCUM_LOAD: begin
-          if (panel_req_valid_o && panel_req_ready_i)
+          if ((compact_c_q && l1_req_valid_o && l1_req_ready_i) ||
+              (!compact_c_q && panel_req_valid_o && panel_req_ready_i))
             accum_request_count_q <= accum_request_count_q + 1'b1;
-          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
-            if (panel_response_error) begin
+          if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
+              (!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o)) begin
+            if (compact_c_q ? l1_rsp_status_i != 3'd0
+                            : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
               state_q <= ST_DONE;
@@ -536,15 +568,19 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_OUT_STORE: begin
-          if (panel_rsp_valid_i && panel_rsp_ready_o &&
-              panel_response_error) begin
+          if (((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) &&
+               l1_rsp_status_i != 3'd0) ||
+              ((!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o) &&
+               panel_response_error)) begin
             status_q <= NPU_STATUS_BUS_SLVERR;
             fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
             state_q <= ST_DONE;
           end else begin
-            if (panel_rsp_valid_i && panel_rsp_ready_o)
+            if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
+                (!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o))
               output_response_count_q <= output_response_count_q + 1'b1;
-            if (panel_req_ready_i) begin
+            if ((compact_c_q && l1_req_valid_o && l1_req_ready_i) ||
+                (!compact_c_q && panel_req_valid_o && panel_req_ready_i)) begin
               if (output_pair_q == 3'd7)
                 state_q <= ST_OUT_WAIT;
               else
@@ -553,8 +589,10 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_OUT_WAIT: begin
-          if (panel_rsp_valid_i && panel_rsp_ready_o) begin
-            if (panel_response_error) begin
+          if ((compact_c_q && l1_rsp_valid_i && l1_rsp_ready_o) ||
+              (!compact_c_q && panel_rsp_valid_i && panel_rsp_ready_o)) begin
+            if (compact_c_q ? l1_rsp_status_i != 3'd0
+                            : panel_response_error) begin
               status_q <= NPU_STATUS_BUS_SLVERR;
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
               state_q <= ST_DONE;
@@ -580,8 +618,8 @@ module npu_matrix_direct_array_controller (
     end
   end
 
-  // The common engine interface retains scalar-memory ports and the full
-  // descriptor. Direct Array uses only panel memory and decoded fields.
-  wire unused_common_interface = ^{command_id_i, desc_i,
-    l1_req_ready_i, l1_rsp_valid_i, l1_rsp_rdata_i, l1_rsp_status_i};
+  // The common engine interface retains the full descriptor. Direct Array
+  // uses the panel path for A/B and legacy C, and the scalar L1 path for the
+  // compact M=1 C row.
+  wire unused_common_interface = ^{command_id_i, desc_i};
 endmodule

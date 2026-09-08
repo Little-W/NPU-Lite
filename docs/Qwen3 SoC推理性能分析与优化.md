@@ -172,7 +172,7 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
   --output .work/qwen3_pure_npu_decode_schedule.json
 ```
 
-当前 Qwen3-0.6B 单 token 静态图共有 582 个 NPU 宏操作：234 个分组线性层任务、28 个 QK、28 个 PV、57 个 RMSNorm、28 个因果 Softmax、28 个 SwiGLU、56 个残差、56 个 head Norm+RoPE、28 个 KV append、1 个 embedding gather 和 38 个分片 Argmax。图中 `host_fallback_count=0`，模型尺寸、权重/scale 索引、精度、K-group、N-tile 和分片界限均为编译期常量；运行时标量只有 `token_id`、`position` 和 `valid_context`。
+当前 Qwen3-0.6B 单 token 静态图共有 695 个 NPU 宏操作：234 个分组线性层任务、113 个复用后的激活打包任务、28 个 QK、28 个 PV、57 个 RMSNorm、28 个因果 Softmax、28 个 SwiGLU、56 个残差、56 个 head Norm+RoPE、28 个 KV append、1 个 embedding gather 和 38 个分片 Argmax。图中 `host_fallback_count=0`，模型尺寸、权重/scale 索引、精度、K-group、N-tile 和分片界限均为编译期常量；运行时标量只有 `token_id`、`position` 和 `valid_context`。113 个打包任务在层内按消费者精度复用：Q/K/V 共用 W4 激活，Gate/Up 共用 W8 激活，避免为每个线性层重复打包。
 
 从该图到可执行纯 NPU 程序按以下依赖顺序实现：
 
@@ -191,6 +191,29 @@ python compiler/examples/qwen3_int8/pure_npu_schedule.py \
 常量 B 的补零和重排已完全移到模型编译或部署包导出阶段。目标 Runtime 直接搬运 K-group-major、N-tile-major 的连续权重区间，不再动态扫描或重排权重。该变化不减少每 token 必须读取的模型权重字节，但减少 A 的 L1/DDR 流量、CPU 准备和 L1 工作集：同一 Qwen shape 集合下，INT8 列块容量由 M=1 的 288 提高到 320、M=32 的 256 提高到 288、M=64 的 192 提高到 240。更大的列块减少模板数量、任务完成事件和固定启动开销，为后续整层 `GROUPED_LINEAR` 微序列器提供更大的连续工作粒度。
 
 紧凑布局不会改变 16 个物理 PE 的 `16/4/1 MAC/PE/cycle` 算术峰值。其性能验收重点是：Direct 算术逐元素一致、无面板等待时 PE 稳态发射率为 100%、A/B backpressure 下无数据丢失，以及所有 K 分段的 A/B 命令地址保持 64 byte 对齐。INT4 尾 M tile 的组宽可能不是 64 byte 的整数倍，编译器因此根据尾块 M 调整 K 分段边界；例如 M=33、K=600 从 496+104 改为 384+216，保证第二段所有 A tile 地址合法。
+
+Decode 的自然 packed INT4、M=1 路径进一步启用 `compact_c=1`。旧布局无论
+实际 M/N 都为每个输出 tile 分配和写回 1,024 byte；新布局把 row 0 的 16 个 INT32
+结果写成连续 64 byte，每 tile 减少 93.75% 的 C 工作区和写回跨度。K 分段续算也从
+同一 64-byte 区域读取 seed。若后继是 Requantize，Complex 直接从该区域生成
+packed INT4/INT8/INT16；若 Matrix 结果就是模型张量，NPU DMA 只复制逻辑 `4N`
+byte。两种情况都不生成 Runtime Direct panel 记录，CPU A pack 和 C restore 均为 0。
+
+RTL Direct Array 回归的新增测量如下：
+
+| 用例 | 总周期 | 计算周期 | PE 稳态发射率 | 空间利用率 |
+| --- | ---: | ---: | ---: | ---: |
+| M=1、N=16、K=32，INT4 紧凑 C | 23 | 2 | 100% | 100% |
+| M=1、N=13、K=17，INT4 紧凑 C、C 续算 | 39 | 2 | 100% | 81.2% |
+| M=1、N=16、K=511，INT4 decode | 82 | 32 | 100% | 100% |
+| M=16、N=16、K=511，INT4 满阵列 | 527 | 512 | 100% | 100% |
+
+紧凑 C 已通过 RTL 正常/带 panel gap、CModel、驱动和 Matrix→Complex packed INT4
+端到端回归；奇数 N 的末字节高半字节固定为 0。M=1、K=511 的 32 个计算拍
+连续发射，但固定准备和写回使计算拍只占 82 总周期的 39.0%；满 M 时为
+512/527，即 97.1%。该结果证明局部数据通路和稳态吞吐，也说明必须把多个 N tile
+或 K group 合并为长任务才能摊薄 decode 命令边界。尚未给出新的整层、整 SoC 或
+token 周期，因此不能用局部周期直接外推 2 token/s。
 
 ### 9.2 裸机 Qwen 大块内存操作转交 SoC DMA
 

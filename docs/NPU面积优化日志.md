@@ -491,3 +491,13 @@ CModel 43 项、驱动全套、编译器 303 项、裸机 RV64 `-O3 -Wall -Wextr
 Qwen 纯 NPU 静态调度新增 `PACK_ACTIVATION` 宏。每层 InputNorm 的 INT16 输出只打包一次并由 Q/K/V 三个 W4 线性层复用；PV Context 在 O 投影前打包为 W4；PostNorm 只打包一次并由 Gate/Up 两个 W8 线性层复用；SwiGLU 输出在 Down 投影前打包为 W8；最终 Norm 只打包一次并供全部 38 个 LM Head 块复用。一个 decode token 共新增 113 条显式 NPU 打包宏，CPU panel conversion 保持为 0，打包结果留在 L1BUF 并直接作为 M=1 `DIRECT_GEMM` 紧凑 A，消除了此前“调度声明 activation_bits=4、实际中间结果仍为 INT16”的格式缺口。
 
 验证覆盖 RTL 两行、每行 5 个 INT16 元素到 INT4 的 Q31 重定标，检查跨行 3-byte 步长、低/高半字节顺序、两个奇数行尾填零和 10 个逻辑元素 progress；CModel 同时覆盖 INT16→INT4 与 raw-binary32→INT4，43 项全套回归通过；传统汇编器和 Qwen 静态调度 43 项测试通过；RTL Engine 集成回归通过。该修改以功能与数据驻留正确性为目标，尚未执行新的 Vivado 面积和 100 MHz 时序配对，不计为面积正向优化。
+
+### 2026-09-08：M=1 Direct 紧凑 C 与设备侧 Matrix→Complex 衔接
+
+`DIRECT_GEMM` payload bit 2 新增 `compact_c`，只允许在 M=1 时启用。兼容模式继续把每个逻辑输出 tile 写入 1,024-byte、16×16 列对交织面板；紧凑模式只把 row 0 的 16 个 INT32 结果写成连续八个 64-bit word，即 64 byte，N 尾列写 0。K 分段设置 `accumulate_c=1` 时从同一八个 word 读取旧结果作为 seed。该路径复用 Matrix 已有普通 64-bit L1 端口，没有增加 L1 bank 端口或新的算术单元。
+
+传统模型编译器仅在自然 packed INT4 的 M=1 输入存储与紧凑 A 完全一致时选择紧凑 C。输入张量直接别名为 Direct A；若后继是 Requantize，Complex 从连续 C 行生成 packed INT4、INT8 或 INT16；若 Matrix INT32 本身是模型结果，则插入 NPU DMA，只复制逻辑 `4N` byte。紧凑计划不生成 Runtime Direct panel 元数据，CPU A pack 和 C restore 均为 0。Qwen Python CModel runner 同步按 packed INT4 物理字节分配输出，但保留逻辑 shape 和 4-bit DLTensor 描述。
+
+无 backpressure 的 Direct RTL 回归实测：M=1、N=16、K=32 紧凑 C 为 23 总周期、2 计算周期、稳态发射率 100%；M=1、N=13、K=17 且从紧凑 C 续算为 39 总周期、2 计算周期、稳态发射率 100%、空间利用率 81.2%。M=1、N=16、K=511 decode 为 82 总周期、32 个连续计算周期，命令时间利用率 39.0%；作为对照，M=16、N=16、K=511 满阵列为 527 总周期、512 计算周期，即 97.1%。这表明算术稳态无气泡，但 M=1 仍需用 N-tile/K-group 长任务摊薄准备和写回开销。
+
+本提交通过 Driver 全套、CModel 43 项、编译器/汇编器/流水/Qwen 相关 152 项、全核 Verilator lint、Direct Array 正常与 panel-gap 回归、Engine 集成回归和 Control 全套回归。Matrix→Complex 端到端门禁覆盖奇数 N packed INT4 行尾高半字节清零。该修改属于功能、L1 工作集和 CPU 卸载优化；尚未执行新的 Vivado 面积与 100 MHz 时序配对，也尚未产生新的整层、整 SoC 或 token 周期，不计为面积正向优化。

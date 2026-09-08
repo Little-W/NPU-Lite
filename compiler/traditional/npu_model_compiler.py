@@ -206,6 +206,7 @@ class DirectGemmPlan:
     k: int
     dtype: str
     compact_a: bool
+    compact_c: bool
     matrix_destination_name: str
     post_op_names: tuple[str, ...] = ()
 
@@ -928,10 +929,10 @@ def infer_graph(
                 operator.attributes.get("output_dtype"),
                 f"{location}.output_dtype",
             )
-            if output_dtype not in ("int8", "int16"):
+            if output_dtype not in ("int4", "int8", "int16"):
                 raise fail(
                     location,
-                    "Requantize output must use INT8 or INT16",
+                    "Requantize output must use INT4, INT8 or INT16",
                 )
             output_shapes = [inputs[0].shape]
         elif kind in ("relu", "sigmoid", "tanh", "silu"):
@@ -1560,6 +1561,14 @@ def direct_panel_c_bytes(m: int, n: int) -> int:
     )
 
 
+def direct_compact_c_bytes(n: int) -> int:
+    """Storage for one M=1 Direct result row, padded by 16 columns."""
+
+    if n < 1:
+        raise ValueError("compact Direct C columns must be positive")
+    return ((n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE) * 64
+
+
 def pack_direct_panel_b_values(
     values: Sequence[int],
     rows: int,
@@ -1678,11 +1687,13 @@ def direct_gemm_plans(
             if not post_ops and kind == "requantize":
                 if (
                     destination.dtype != "int32"
-                    or candidate_destination.dtype not in ("int8", "int16")
+                    or candidate_destination.dtype not in
+                    ("int4", "int8", "int16")
                 ):
                     break
             elif (
                 kind in ("gelu", "sigmoid", "tanh", "silu")
+                and candidate_destination.dtype != "int4"
                 and candidate_destination.dtype == destination.dtype
             ):
                 pass
@@ -1702,7 +1713,7 @@ def direct_gemm_plans(
             or source.dtype not in ("int4", "int8", "int16")
             or weight.dtype != source.dtype
             or matrix_destination.dtype != "int32"
-            or destination.dtype not in ("int8", "int16", "int32")
+            or destination.dtype not in ("int4", "int8", "int16", "int32")
             or destination.consumers
             or (
                 matrix_destination is not destination
@@ -1738,6 +1749,14 @@ def direct_gemm_plans(
         # M=1 INT4 row may alias the input; other shapes use the compact pack
         # record until their producer writes this layout directly in L1.
         compact_a = True
+        compact_c = (
+            m == 1
+            and source.dtype == "int4"
+            and direct_compact_a_bytes(m, k, source.dtype)
+            == source.storage_bytes
+        )
+        if destination.dtype == "int4" and not compact_c:
+            continue
         plans[operator.name] = DirectGemmPlan(
             operator_name=operator.name,
             source_name=source.name,
@@ -1751,6 +1770,7 @@ def direct_gemm_plans(
             k=k,
             dtype=source.dtype,
             compact_a=compact_a,
+            compact_c=compact_c,
             matrix_destination_name=matrix_destination.name,
             post_op_names=tuple(item.name for item in post_ops),
         )
@@ -2408,7 +2428,11 @@ def allocate_direct_panel_tensors(
             if plan.compact_a
             else direct_panel_a_bytes(plan.m, plan.k, plan.dtype)
         )
-        c_bytes = direct_panel_c_bytes(plan.m, plan.n)
+        c_bytes = (
+            direct_compact_c_bytes(plan.n)
+            if plan.compact_c
+            else direct_panel_c_bytes(plan.m, plan.n)
+        )
         packed_a = add_internal_tensor(
             tensors,
             allocator,
@@ -2427,14 +2451,11 @@ def allocate_direct_panel_tensors(
             "int32",
             storage_bytes=c_bytes,
             alignment=64,
-            layout="direct_panel_c",
+            layout=("direct_compact_c" if plan.compact_c else "direct_panel_c"),
         )
         compact_alias = (
             plan.compact_a
-            and plan.m == 1
-            and plan.dtype == "int4"
-            and plan.k <= DIRECT_GEMM_INT4_MAX_K
-            and plan.k % 16 == 0
+            and plan.compact_c
             and a_bytes == source.storage_bytes
         )
         if compact_alias:
@@ -2445,8 +2466,9 @@ def allocate_direct_panel_tensors(
         else:
             packed_a.ddr_region = "work"
             packed_a.ddr_offset = ddr_allocators["work"].allocate(a_bytes, 64)
-        packed_c.ddr_region = "work"
-        packed_c.ddr_offset = ddr_allocators["work"].allocate(c_bytes, 64)
+        if not plan.compact_c:
+            packed_c.ddr_region = "work"
+            packed_c.ddr_offset = ddr_allocators["work"].allocate(c_bytes, 64)
 
 
 def tensor_reference(tensor: TensorInfo, space: str = "l1") -> dict[str, Any]:
@@ -2728,9 +2750,11 @@ def make_direct_matrix_tasks(
             + group_start * b_group_bytes
         )
         c_offset = (
-            row_tile * column_tiles
-            + column_tile
-        ) * 1024
+            column_tile * 64
+            if plan.compact_c
+            else (row_tile * column_tiles + column_tile) * 1024
+        )
+        c_region_bytes = 64 if plan.compact_c else 1024
         command_n = min(
             DIRECT_PANEL_TILE,
             plan.n - column_tile * DIRECT_PANEL_TILE,
@@ -2770,7 +2794,7 @@ def make_direct_matrix_tasks(
                         chunk_groups * b_group_bytes,
                     ),
                     "dst": _direct_subregion_reference(
-                        destination, c_offset, 1024
+                        destination, c_offset, c_region_bytes
                     ),
                     "round_mode": "nearest_even",
                     "saturate_enable": False,
@@ -2783,6 +2807,7 @@ def make_direct_matrix_tasks(
                     "requant_shift": 0,
                     "accumulate_c": accumulate_c,
                     "compact_a": plan.compact_a,
+                    "compact_c": plan.compact_c,
                     "final_output": True,
                     "overflow_mode": "saturate",
                 },
@@ -2832,8 +2857,9 @@ def make_direct_matrix_tasks(
                 "dtype": plan.dtype,
                 "accumulate_c": accumulate_c,
                 "compact_a": plan.compact_a,
+                "compact_c": plan.compact_c,
             },
-            write_spans=((destination.name, c_offset, 1024),),
+            write_spans=((destination.name, c_offset, c_region_bytes),),
             high_level_node=plan.operator_name,
         ))
     return tasks
@@ -2861,10 +2887,13 @@ def make_direct_complex_tasks(
     source = tensors[operator.inputs[0]]
     destination = tensors[operator.outputs[0]]
     if kind == "requantize":
-        if source.dtype != "int32" or destination.dtype not in ("int8", "int16"):
+        if source.dtype != "int32" or destination.dtype not in (
+            "int4", "int8", "int16"
+        ):
             raise fail(
                 f"operator {operator.name}",
-                "Direct Requantize requires INT32 input and INT8/INT16 output",
+                "Direct Requantize requires INT32 input and "
+                "INT4/INT8/INT16 output",
             )
     elif source.dtype != destination.dtype:
         raise fail(
@@ -2894,6 +2923,115 @@ def make_direct_complex_tasks(
                 f"operator {operator.name}.quant_params",
                 "must be a 16-element INT32 constant",
             )
+
+    if plan.compact_c:
+        stage = plan.post_op_names.index(operator.name)
+        actual_source = panel if stage == 0 else source
+        tasks: list[VirtualTask] = []
+        for start in range(0, plan.n, 256):
+            chunk_length = min(256, plan.n - start)
+            source_offset = start * 4 if stage == 0 else element_byte_offset(
+                start, source.dtype
+            )
+            destination_offset = element_byte_offset(start, destination.dtype)
+            source_bytes = dtype_storage_bytes(
+                actual_source.dtype, chunk_length
+            )
+            destination_bytes = dtype_storage_bytes(
+                destination.dtype, chunk_length
+            )
+            common = {
+                "src0": _direct_subregion_reference(
+                    actual_source, source_offset, source_bytes
+                ),
+                "dst": _direct_subregion_reference(
+                    destination, destination_offset, destination_bytes
+                ),
+                "round_mode": "nearest_even",
+                "saturate_enable": True,
+            }
+            reads = [actual_source.name]
+            if quant_params is not None:
+                common["quant_params"] = quant_params.name
+                common["scale_mode"] = "none"
+                reads.append(quant_params.name)
+            elif kind != "requantize":
+                common["scale_mode"] = "per_tensor"
+                common["internal_fp32_enable"] = True
+            task_name = (
+                operator.name
+                if plan.n <= 256
+                else f"{operator.name}_n{start}"
+            )
+            tasks.append(VirtualTask(
+                name=task_name,
+                engine="complex",
+                opcode="REQUANTIZE" if kind == "requantize" else "ACT",
+                reads=tuple(reads),
+                writes=(destination.name,),
+                descriptor={
+                    "common": common,
+                    "complex": {
+                        "rows": 1,
+                        "length": chunk_length,
+                        "valid_length": chunk_length,
+                        "function": kind,
+                        "src0_row_stride_bytes": source_bytes,
+                        "src1_row_stride_bytes": 0,
+                        "src2_row_stride_bytes": 0,
+                        "dst_row_stride_bytes": destination_bytes,
+                        "src0_scale": parse_float(
+                            0.0 if quant_params is not None or kind == "requantize"
+                            else operator.attributes.get("input_scale", 1.0),
+                            f"operator {operator.name}.input_scale",
+                        ),
+                        "src1_scale": 0.0,
+                        "src2_scale": 0.0,
+                        "dst_scale": parse_float(
+                            0.0 if quant_params is not None or kind == "requantize"
+                            else operator.attributes.get("output_scale", 1.0),
+                            f"operator {operator.name}.output_scale",
+                        ),
+                        "epsilon": 0.0,
+                        "input_clip_min": (
+                            0.0 if quant_params is not None or kind == "requantize"
+                            else parse_float(
+                                operator.attributes.get("clip_min", -16.0),
+                                f"operator {operator.name}.clip_min",
+                            )
+                        ),
+                        "input_clip_max": (
+                            0.0 if quant_params is not None or kind == "requantize"
+                            else parse_float(
+                                operator.attributes.get("clip_max", 16.0),
+                                f"operator {operator.name}.clip_max",
+                            )
+                        ),
+                        "scratch_request_elems": 0,
+                    },
+                },
+                planning={
+                    "pipeline_storage": "direct_compact_c_to_linear",
+                    "pipeline_producer_engine": "matrix",
+                    "pipeline_consumer_engine": "complex",
+                    "pipeline_tile_elements": chunk_length,
+                    "pipeline_stage": stage,
+                    "pipeline_source_dtype": actual_source.dtype,
+                    "pipeline_destination_dtype": destination.dtype,
+                    "admission_pipeline_group": (
+                        f"direct:{plan.operator_name}:n{start}"
+                    ),
+                    "tile_origin": [0, start],
+                    "logical_m": 1,
+                    "logical_n": chunk_length,
+                },
+                read_spans=((actual_source.name, source_offset, source_bytes),),
+                write_spans=((
+                    destination.name, destination_offset, destination_bytes
+                ),),
+                high_level_node=operator.name,
+            ))
+        return tasks
 
     row_tiles = (plan.m + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
     column_tiles = (plan.n + DIRECT_PANEL_TILE - 1) // DIRECT_PANEL_TILE
@@ -3050,6 +3188,46 @@ def make_direct_panel_dma_task(
             },
         },
         high_level_node=high_level_node,
+    )
+
+
+def make_direct_compact_c_copy_task(
+    plan: DirectGemmPlan,
+    tensors: Mapping[str, TensorInfo],
+) -> VirtualTask:
+    """Copy the logical part of an M=1 compact C row to its tensor."""
+
+    source = tensors[plan.packed_c_name]
+    destination = tensors[plan.destination_name]
+    logical_bytes = plan.n * 4
+    return VirtualTask(
+        name=f"__direct_linearize_{plan.operator_name}_c",
+        engine="dma",
+        opcode="COPY_1D",
+        reads=(source.name,),
+        writes=(destination.name,),
+        descriptor={
+            "common": {
+                "src0": _direct_subregion_reference(
+                    source, 0, logical_bytes
+                ),
+                "dst": _direct_subregion_reference(
+                    destination, 0, logical_bytes
+                ),
+            },
+            "dma": {
+                "rank": 1,
+                "shape": [plan.n],
+                "src_stride_bytes": [0],
+                "dst_stride_bytes": [0],
+                "burst_beats": 16,
+                "max_outstanding": 8,
+            },
+        },
+        planning={"layout_conversion": "direct_compact_c_to_linear"},
+        read_spans=((source.name, 0, logical_bytes),),
+        write_spans=((destination.name, 0, logical_bytes),),
+        high_level_node=plan.operator_name,
     )
 
 
@@ -6577,6 +6755,8 @@ def lower_model_tasks(
                 tasks.extend(
                     make_direct_complex_tasks(plan, post_operator, tensors)
                 )
+            if plan.compact_c and not plan.post_op_names:
+                tasks.append(make_direct_compact_c_copy_task(plan, tensors))
         else:
             tasks.extend(
                 lower_simple_operator(
@@ -6680,9 +6860,13 @@ def lower_model_tasks(
         tasks = [*chained_loads, *compute_tasks]
     if include_runtime_transfers:
         direct_outputs = {
-            plan.destination_name for plan in selected_direct.values()
+            plan.destination_name
+            for plan in selected_direct.values()
+            if not plan.compact_c
         }
         for plan in selected_direct.values():
+            if plan.compact_c:
+                continue
             packed_c = tensors[plan.packed_c_name]
             tasks.append(
                 make_direct_panel_dma_task(
@@ -6759,11 +6943,18 @@ def annotate_cross_engine_pipelines(
             continue
         planning = dict(task.planning)
         if task.opcode == "DIRECT_GEMM":
+            compact_c = bool(planning.get("compact_c", False))
             planning.update(
                 {
                     "pipeline_consumer_engine": "complex",
-                    "pipeline_tile_elements": 256,
-                    "pipeline_storage": "direct_panel_c_in_place",
+                    "pipeline_tile_elements": (
+                        int(planning["logical_n"])
+                        if compact_c else 256
+                    ),
+                    "pipeline_storage": (
+                        "direct_compact_c"
+                        if compact_c else "direct_panel_c_in_place"
+                    ),
                 }
             )
         else:
@@ -8560,6 +8751,8 @@ def runtime_metadata(
     }
     direct_rows: list[dict[str, Any]] = []
     for plan in (direct_plans or {}).values():
+        if plan.compact_c:
+            continue
         source = tensors[plan.source_name]
         destination = tensors[plan.destination_name]
         packed_a = tensors[plan.packed_a_name]
@@ -8628,20 +8821,31 @@ def _compile_model_document_mode(
         )
     }
     direct_only_l1_names.update(
-        plan.destination_name for plan in selected_direct.values()
+        plan.destination_name
+        for plan in selected_direct.values()
+        if not plan.compact_c
     )
     direct_only_l1_names.update(
-        plan.matrix_destination_name for plan in selected_direct.values()
+        plan.matrix_destination_name
+        for plan in selected_direct.values()
+        if not plan.compact_c or plan.post_op_names
     )
     direct_post_names = {
         name
         for plan in selected_direct.values()
         for name in plan.post_op_names
     }
+    compact_direct_post_names = {
+        name
+        for plan in selected_direct.values()
+        if plan.compact_c
+        for name in plan.post_op_names
+    }
     direct_only_l1_names.update(
         output
         for operator in operators
         if operator.name in direct_post_names
+        and operator.name not in compact_direct_post_names
         for output in operator.outputs
     )
     arena, requant_by_shift = prepare_constant_arena(

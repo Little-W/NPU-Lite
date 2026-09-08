@@ -147,8 +147,15 @@ static npu_status_t npu_matrix_direct_c_offset(
         m >= desc->m || n >= desc->n) {
         return NPU_STATUS_BAD_DESC;
     }
-    *offset = (uint64_t)(n / 2u) * 128u +
-        (uint64_t)m * 8u + (uint64_t)(n % 2u) * 4u;
+    if (desc->direct_compact_c != 0u) {
+        if (desc->m != 1u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        *offset = (uint64_t)n * 4u;
+    } else {
+        *offset = (uint64_t)(n / 2u) * 128u +
+            (uint64_t)m * 8u + (uint64_t)(n % 2u) * 4u;
+    }
     return NPU_STATUS_SUCCESS;
 }
 
@@ -530,7 +537,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
     if (desc->round_mode > NPU_ROUND_TO_NEG_INF ||
         desc->overflow_mode > NPU_OVERFLOW_WRAP ||
         desc->direct_accumulate_c > 1u ||
-        desc->direct_compact_a > 1u) {
+        desc->direct_compact_a > 1u ||
+        desc->direct_compact_c > 1u) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->a.dtype != desc->b.dtype ||
@@ -554,9 +562,14 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             desc->requant_enable != 0u || desc->final_output == 0u) {
             return NPU_STATUS_BAD_DESC;
         }
+        if (desc->direct_compact_c != 0u &&
+            (desc->m != 1u || desc->c.region_bytes != 64u)) {
+            return NPU_STATUS_BAD_DESC;
+        }
     } else if (desc->direct_panel_layout != 0u ||
                desc->direct_accumulate_c != 0u ||
-               desc->direct_compact_a != 0u) {
+               desc->direct_compact_a != 0u ||
+               desc->direct_compact_c != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->b_tiled == 0u || desc->transpose_b != 0u) {

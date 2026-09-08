@@ -820,7 +820,8 @@ int npu_drv_matrix_direct_gemm_payload_encode(
     npu_drv_payload80_t *payload)
 {
     return npu_drv_matrix_direct_gemm_payload_encode_ex(
-        a_ref, b_ref, c_ref, dtype, m, n, k, accumulate_c, 0u, payload);
+        a_ref, b_ref, c_ref, dtype, m, n, k, accumulate_c,
+        0u, 0u, payload);
 }
 
 int npu_drv_matrix_direct_gemm_payload_encode_ex(
@@ -833,6 +834,7 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
     uint16_t k,
     uint8_t accumulate_c,
     uint8_t compact_a,
+    uint8_t compact_c,
     npu_drv_payload80_t *payload)
 {
     if (payload == (npu_drv_payload80_t *)0 ||
@@ -845,7 +847,8 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
         m == 0u || m > 16u || n == 0u || n > 16u ||
         k == 0u ||
         (dtype == NPU_DRV_DTYPE_INT4 ? k > 511u : k > 16384u) ||
-        accumulate_c > 1u || compact_a > 1u) {
+        accumulate_c > 1u || compact_a > 1u || compact_c > 1u ||
+        (compact_c != 0u && m != 1u)) {
         return NPU_DRV_EINVAL;
     }
     memset(payload, 0, sizeof(*payload));
@@ -862,6 +865,8 @@ int npu_drv_matrix_direct_gemm_payload_encode_ex(
         npu_drv_payload_field_set(payload, 12u, 14u, k - 1u) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 1u, 1u, compact_a) !=
+            NPU_DRV_OK ||
+        npu_drv_payload_field_set(payload, 2u, 1u, compact_c) !=
             NPU_DRV_OK ||
         npu_drv_payload_field_set(payload, 0u, 1u, accumulate_c) !=
             NPU_DRV_OK) {

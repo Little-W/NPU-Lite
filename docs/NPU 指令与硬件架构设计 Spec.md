@@ -205,7 +205,7 @@ Sigmoid、Tanh、GELU、SiLU、Exp、Reciprocal、ReciprocalSqrt、Softmax、Lay
 
 Matrix 子系统的共享 PE 阵列支持 INT4、INT8 和 INT16 输入，A 与 B 必须使用相同的数据格式。当前 packed INT4 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；INT4 的 `K` 为 1～511，INT8/INT16 的上限为 16384。A、B、C 的 L1 基址均小于 `0x100000`，C 格式为 INT32，且 Direct 任务不包含 bias、缩放或截断。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸或保留位不符合要求的指令；Direct 控制器自身也拒绝 INT4 `K>511`。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
 
-Direct 通路把最多 16×16 的逻辑输出映射到 16 个物理 PE：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。C 仍采用固定 1024B 物理 tile，软件只还原逻辑 M/N 范围。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 续算。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct INT4 每拍形成四个 signed16 局部 K 分组，INT8 每拍形成两个 signed32 分组，INT16 每拍形成一个 signed64 分组；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。先定义不含 bias 的乘累加结果：
+Direct 通路把最多 16×16 的逻辑输出映射到 16 个物理 PE：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。兼容模式的 C 采用固定 1024B 物理 tile；`M=1` 可设置 `compact_c=1`，把 16 个 INT32 结果保存为连续 64B 行，后继 Complex 或 NPU DMA 可直接消费，不需要软件还原面板。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；符合自然 packed INT4 行布局的 `M=1` 计划同时启用紧凑 C。更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 续算。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct INT4 每拍形成四个 signed16 局部 K 分组，INT8 每拍形成两个 signed32 分组，INT16 每拍形成一个 signed64 分组；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。先定义不含 bias 的乘累加结果：
 
 $$
 p_{m,n}
@@ -1046,7 +1046,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
-| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、紧凑 A、C 累加使能 | 共享可重构 PE 的直接矩阵控制路径。A/B 为同类型 INT4、INT8 或 INT16，C 为 INT32；M、N 为 1～16，INT4 K 为 1～511，INT8/INT16 K 为 1～16384；可选择紧凑 A，并可从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
+| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、紧凑 A、M=1 紧凑 C、C 累加使能 | 共享可重构 PE 的直接矩阵控制路径。A/B 为同类型 INT4、INT8 或 INT16，C 为 INT32；M、N 为 1～16，INT4 K 为 1～511，INT8/INT16 K 为 1～16384；可选择紧凑 A，M=1 可把 C 写成连续 64B 行，并可从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
@@ -1204,11 +1204,12 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[37:32]` | `M-1`，M 为 1～16 |
 | `[31:26]` | `N-1`，N 为 1～16 |
 | `[25:12]` | `K-1`，14-bit 字段；INT4 硬件接受 1～511，INT8/INT16 RTL 接受 1～16384 |
-| `[11:2]` | 必须为 0 |
+| `[11:3]` | 必须为 0 |
+| `[2]` | `compact_c`；只允许在 `M=1` 时置 1，表示 C 使用连续 64B INT32 行布局 |
 | `[1]` | `compact_a`；1 表示采用紧凑 A 分组布局，0 表示兼容的 128B A 组布局 |
 | `[0]` | `accumulate_c`；0 表示从零开始，1 表示先读入旧 C 面板再累加 |
 
-命令头 `dtype` 同时指定 A、B 的格式，只允许同类型 INT4、INT8 或 INT16；packed INT4 的低/高半字节分别保存偶/奇元素。C 固定为 INT32。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias、`C_dtype`、`requant_shift` 或激活字段。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有 Direct 计划设置 `compact_a=1`，旧的手写程序仍可用编码 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段必须设置 `accumulate_c=1`，且在前一段写回完成前不得发射。INT4 分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。
+命令头 `dtype` 同时指定 A、B 的格式，只允许同类型 INT4、INT8 或 INT16；packed INT4 的低/高半字节分别保存偶/奇元素。C 固定为 INT32。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias、`C_dtype`、`requant_shift` 或激活字段。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有 Direct 计划设置 `compact_a=1`，旧的手写程序仍可用编码 0。`compact_c=1` 时 `M` 必须为 1，C 区域固定为 64B；未使用的 N 尾列写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段必须设置 `accumulate_c=1`，且在前一段写回完成前不得发射。INT4 分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。
 
 `BMM`：
 
@@ -2860,16 +2861,27 @@ $$
 
 对应的紧凑 A、B 组间距分别为 $8\lceil M_t/4\rceil$ B、32B。旧 `compact_a=0` 模式的 A 组距仍为 128B。数据通路把紧凑 A word 拆回四个 row root；lane 20～31 在 INT16 面板中无效。
 
-一条 `DIRECT_GEMM` 命令处理一个不超过 (16\times16) 的逻辑输出 tile。A、B 基址直接指向该 tile 当前 K 段的面板，C 基址直接指向该输出 tile 的 1024B 物理面板。输出以两个连续列为一组：第 $p$ 组的 16 个 64-bit 写 word 地址为
+一条 `DIRECT_GEMM` 命令处理一个不超过 (16\times16) 的逻辑输出 tile。A、B 基址直接指向该 tile 当前 K 段的面板。兼容 C 布局使用 1024B 物理面板，输出以两个连续列为一组：第 $p$ 组的 16 个 64-bit 写 word 地址为
 
 $$
 \operatorname{Cword}(p,r)=C_{\mathrm{tile}}+128p+8r,
 \quad 0\le p<8,\quad 0\le r<16.
 $$
 
-每个 word 的低、高 32 bit 分别是 $C[r,2p]$、$C[r,2p+1]$。C 物理面板仍写八个列对和 16 个物理行，软件只读取编码 M/N 覆盖的逻辑范围。INT4/INT8 的 K 末组不足 16/4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，编译器拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 面板。INT4 的非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。
+每个 word 的低、高 32 bit 分别是 $C[r,2p]$、$C[r,2p+1]$。兼容 C 物理面板写八个列对和 16 个物理行，软件只读取编码 M/N 覆盖的逻辑范围。
 
-模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；`M=1`、K 为 16 的倍数的 packed INT4 行可直接别名为紧凑 A，不执行转换。后续算子若原生产生紧凑布局，可直接写入该区域，进一步删除 CPU panel pack。C 在模型边界仍按逻辑范围还原；可安全处理物理 panel 的 Complex 后缀允许原地消费。
+`M=1` 时可设置 `compact_c=1`。第 $p$ 个列对直接写入普通 64-bit L1 端口：
+
+$$
+\operatorname{Cword}_{\mathrm{compact}}(p)=C_{\mathrm{tile}}+8p,
+\quad 0\le p<8.
+$$
+
+word 的低、高 32 bit 分别为 $C[0,2p]$、$C[0,2p+1]$；八个 word 构成连续 64B，N 尾部对应的 lane 固定写 0。`accumulate_c=1` 时也通过普通 L1 端口读取同一八个 word，并装入 row 0 的累加 seed，不使用 1,024-bit 面板端口。
+
+INT4/INT8 的 K 末组不足 16/4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，编译器拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 区域。INT4 的非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。
+
+模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：Matrix 输出由 Complex 原地重量化，或由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量，不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
 
 Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 输出；A、B 同为 INT4、INT8 或 INT16，每条命令的 M、N 为 1～16，INT4 K 为 1～511，且 `output_shift=0`。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时生成使用同一 C 面板的续算命令。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A 和 C 面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4。
 
@@ -3236,14 +3248,14 @@ Direct Matrix Array 的主要状态次序为：
 以 INT8 的一个 (16\times16\) 输出 tile 为例，处理次序如下：
 
 1. 矩阵任务控制器把已经通过 Inline Decode 检查的 `DIRECT_GEMM` 交给 Direct Matrix Array。Direct 控制器锁存任务字段，不重复比较整条 Task Context。
-2. `ST_TILE_SETUP` 清零 256 个 PE 的局部累加器，并保存 A、B、C 面板基址。若 `accumulate_c=1`，控制器通过 `ST_ACCUM_LOAD` 连续读取八个 C 列对并装入 PE；随后由 `ST_PANEL_PRIME` 发出第一个 A/B 面板读。若 `accumulate_c=0`，`ST_TILE_SETUP` 直接发出第一个 A/B 面板读。
+2. `ST_TILE_SETUP` 清零 256 个 PE 的局部累加器，并保存 A、B、C 面板基址。若 `accumulate_c=1`，控制器通过 `ST_ACCUM_LOAD` 连续读取八个 C 列对并装入 PE；兼容 C 使用面板端口，`compact_c=1` 使用普通 64-bit L1 端口。随后由 `ST_PANEL_PRIME` 发出第一个 A/B 面板读。若 `accumulate_c=0`，`ST_TILE_SETUP` 直接发出第一个 A/B 面板读。
 3. A word 使用 16 个 bank 的 port0；B word使用相应 bank 的 port1。
 4. 第一个响应到达后，`ST_PANEL_WAIT` 把面板写入寄存器阵列。`ST_COMPUTE` 用该面板发出第一个 K=4 计算步。
 5. 后续每个计算周期，PE 阵列使用已装入的面板进行一次 K=4 计算，同时控制器在接收下一面板响应时发起再下一面板请求。产品寄存器把乘法和局部累加分为相邻两拍；最后一组经过 `ST_COMPUTE_DRAIN` 排空。
-6. `ST_OUT_PREP` 把第 0 个输出列对的 16 个 INT32 行结果组装到 1,024-bit 输出寄存器。随后 `ST_OUT_STORE` 连续执行 8 次面板写：每拍发送已保存的列对；第 0～6 个列对发送时，PE 结果选择器同时转到下一列对，并在拍末装入下一组写数据。因此输出寄存器只增加每条命令的初始填充拍，8 次写请求之间没有控制空拍。
+6. `ST_OUT_PREP` 选择第 0 个输出列对。兼容 C 把 16 个 INT32 行结果组装到 1,024-bit 输出寄存器并连续执行 8 次面板写；`compact_c=1` 只取 row 0 的低、高 INT32，经普通 L1 端口连续写 8 个 64-bit word。第 0～6 个列对发送时，PE 结果选择器同时转到下一列对并在拍末装入下一组数据，因此两种模式的 8 次写请求之间都没有控制空拍。
 7. `ST_OUT_WAIT` 收到最后一次写响应后报告本条命令完成。其他 M/N 输出块和 K 续算段由独立命令处理。
 
-INT16 每个面板对应一个 K 位置：16 个 A word 与 4 个 B word 同时读取，每个 PE 在一个计算步处理一个 INT16 乘积。INT8 的 K 末组不足 4 个元素时，编译器把无效位置写为 0；M、N 必须恰好由完整 16×16 tile 组成。
+INT16 每个面板对应一个 K 位置：16 个 A word 与 4 个 B word 同时读取，每个 PE 在一个计算步处理一个 INT16 乘积。INT8 的 K 末组不足 4 个元素时，编译器把无效位置写为 0；M、N 尾部通过逻辑尺寸和面板补零处理。
 
 #### 11.10.2 标量 GEMM 的一个输出元素
 

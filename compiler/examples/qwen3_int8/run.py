@@ -270,11 +270,19 @@ def direct_int4_l1_working_set_bytes(
         raise QwenInt8Error("Direct INT4 dimensions are outside the hardware range")
     packed_b = npu_model_compiler.direct_panel_b_bytes(columns, inner, "int4")
     constant_bytes = (packed_b + 8 + 63) // 64 * 64
+    natural_a_bytes = (inner + 1) // 2
+    compact_c_bytes = (
+        npu_model_compiler.direct_compact_c_bytes(columns)
+        if rows == 1
+        and npu_model_compiler.direct_compact_a_bytes(rows, inner, "int4")
+        == natural_a_bytes
+        else npu_model_compiler.direct_panel_c_bytes(rows, columns)
+    )
     return (
         (l1_base + 255) // 256 * 256
         + constant_bytes
         + npu_model_compiler.direct_compact_a_bytes(rows, inner, "int4")
-        + npu_model_compiler.direct_panel_c_bytes(rows, columns)
+        + compact_c_bytes
     )
 
 
@@ -809,10 +817,21 @@ class CModelRuntime:
                     "runtime input does not match the MatMul template"
                 )
             input_arrays.append(input_array)
-        output_arrays = [
-            np.empty(row["shape"], dtype=_NUMPY_DTYPE[row["dtype"]])
-            for row in outputs
-        ]
+        output_arrays = []
+        for row in outputs:
+            logical_shape = [int(item) for item in row["shape"]]
+            if row["dtype"] == "int4":
+                physical_shape = [
+                    *logical_shape[:-1],
+                    (logical_shape[-1] + 1) // 2,
+                ]
+                output_arrays.append(
+                    np.empty(physical_shape, dtype=np.uint8)
+                )
+            else:
+                output_arrays.append(
+                    np.empty(logical_shape, dtype=_NUMPY_DTYPE[row["dtype"]])
+                )
         if len(constants) != int(runtime["constant_bytes"]):
             raise QwenInt8Error("constant image size does not match runtime metadata")
 
@@ -900,7 +919,15 @@ class CModelRuntime:
             )
             for array, row in zip(input_arrays, inputs)
         ]
-        output_tensors = [self._dl_tensor(array, refs) for array in output_arrays]
+        output_tensors = [
+            self._dl_tensor(
+                array,
+                refs,
+                logical_shape=row["shape"],
+                bits=4 if row["dtype"] == "int4" else None,
+            )
+            for array, row in zip(output_arrays, outputs)
+        ]
         input_pointers = (ctypes.POINTER(_DLTensor) * len(input_tensors))(
             *(ctypes.pointer(tensor) for tensor in input_tensors)
         )

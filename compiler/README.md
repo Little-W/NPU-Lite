@@ -117,7 +117,7 @@ conda run -n tf_2_18 env \
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。所有被选入 `DIRECT_GEMM` 的模型统一使用紧凑 A 面板；常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。INT4 MatMul 只使用 `DIRECT_GEMM`；所有被选入 Direct 的模型统一使用紧凑 A 面板。自然 packed INT4 的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入 Complex 或 NPU DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT4、INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
 带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；带编译期量化参数的无 mask Softmax 和 RMSNorm 支持一行最多 4096 个元素，分别生成 `REDUCE0/REDUCE1/OUTPUT` 和 `REDUCE0/OUTPUT` 静态分片链。每条分片携带当前元素数和 PARTIAL/FINAL 角色，中间统计量保留在 CME；多行宽归约逐行生成，行首必须保持 16 byte 对齐。最后一维的整数 ReduceSum、ReduceMax 和 ReduceSumSquare 接受 INT8、INT16 或 INT32 输入并输出 INT32；宽度超过 256 时只接受单行、最多 16384 个元素，并生成带依赖的分段 STAT 与最终归约。求和类归约必须用 `input_abs_max` 证明 INT32 中间结果不会溢出。`FP32Sum` 把 INT32 张量视为 raw binary32 位型，只归约最后一维；高层编译器当前接受一行最多 4096 个元素，宽度大于 256 时静态生成 `REDUCE0_PARTIAL/FINAL` 链，中间和留在 CME，CPU 不计算浮点值。高层 `RoPE` 接受形状相同的 INT16 输入和编译期 Q1.15 系数张量，头宽必须为不超过 256 的偶数；超过 32 行时按行块切分并同时推进输入、系数和输出地址。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见整数张量允许 INT4、INT8、INT16 或 INT32；INT4 采用每行独立补齐的双半字节存储，目前用于 Integer Vector，并由 Matrix `DIRECT_GEMM` 硬件路径接受；普通 Matrix 和 Complex 前端仍拒绝 INT4。完整规则见 [Packed INT4 存储 ABI](../docs/INT4存储ABI.md)。FP32 运算的数据通过 INT32 容器保存原始位型，不增加第五种软件数据类型编码。
 
@@ -196,7 +196,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 38 | VFP32_ADD | P0，INT32 容器承载 raw binary32 位型 |
 | 39 | VFP32_SUM | P0，支持编译期静态分片归约 |
 | 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
-| 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 INT8/INT16 |
+| 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 packed INT4、INT8 或 INT16 |
 | 42 | VARGMAX | P0，整数输入的首个最大值索引，支持编译期静态分片归约 |
 
 DMA_GATHER_ND 的 payload 直接保存全局源地址引用、L1 UINT32 索引表、L1
@@ -327,14 +327,17 @@ packed INT4 只允许由 `DIRECT_GEMM` 使用。GEMM 和 BMM
 中的保留位必须写成 0。GEMM_ZERO 的 A、B、bias、K、保留位和
 `requant_shift` 字段均为 0。
 
-`DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N，并使用固定 16×16 物理 C
-面板。INT4 K 为 1～511；INT8/INT16 的 RTL 字段允许 1～16384，当前软件统一按
+`DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N。兼容 C 使用固定 16×16
+物理面板；M=1 可设置 `compact_c=1`，把 16 个 INT32 结果写成连续 64 byte。
+INT4 K 为 1～511；INT8/INT16 的 RTL 字段允许 1～16384，当前软件统一按
 K 不超过 511 分段。编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
 的 A 占用分别为 INT4 的 `8M` byte、INT8 的 `8ceil(M/2)` byte 和 INT16 的
 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。常量 B 的无效
 K/N 元素在编译期补零并按 Direct 格式重排；逻辑 K 超过单段上限时，第一段设置
-`accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一 C 面板。Direct
-路径不带 bias、重定标或激活后处理。
+`accumulate_c=0`，后续段设置 `accumulate_c=1` 并复用同一 C 区域。自然 packed
+INT4 的 M=1 输入在存储尺寸匹配时直接别名为紧凑 A，并启用紧凑 C；Matrix 输出
+由后继 Complex 原地重量化，或由 NPU DMA 复制逻辑 `4N` byte，不生成 CPU 面板
+转换记录。Direct 路径本身不带 bias、重定标或激活后处理。
 
 ### 5.3 向量
 
@@ -365,7 +368,7 @@ K/N 元素在编译期补零并按 Direct 格式重排；逻辑 K 超过单段�
 [18:0]  function metadata
 ```
 
-行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 与 REQUANTIZE 只使用整数定点参数记录，其中 REQUANTIZE 的公共输入格式固定为 INT32，目标格式为 INT8 或 INT16。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
+行数为 1～32，每行元素数为 1～256。ACT、SOFTMAX、NORM 和 ADD_RESCALE 的幂指数模式比例参数必须是 `2^e`，其中 `e` 为 -8～7；相应数值参数模式从 64-byte L1BUF 参数记录取得 scale 和 zero point。MUL_RESCALE 与 REQUANTIZE 只使用整数定点参数记录，其中 REQUANTIZE 的公共输入格式固定为 INT32，目标格式为 packed INT4、INT8 或 INT16。INT4 在每行内先写偶数元素的低半字节，再写奇数元素的高半字节；奇数长度行的末字节高半字节为 0。NORM 幂指数模式的 epsilon 可选 `1e-5`、`1e-6`、`1e-3`、`1e-4`，数值参数模式可使用任意有限正 FP32 epsilon。
 
 LayerNorm 的 gamma 地址按 16 byte 保存。beta 必须位于 gamma 数据之后的下一个 64-byte 对齐地址。例如 gamma 是 16 个 INT16，共 32 byte，gamma 位于 `0x2000` 时，beta 应位于 `0x2040`。
 
@@ -537,7 +540,7 @@ Softmax、RMSNorm 和 FP32_SUM 的分片链属于一个有状态的 Complex 事�
 
 `FP32_MAC` 的基本形式计算 `dst[row,i] = FP32_ADD(FP32_MUL(src0[row,i], src1[row,i]), dst[row,i])`。命令头继续使用 INT32 dtype；`src1` 和 `dst` 保存 raw binary32，`src0_i32=true` 时 `src0` 是 Matrix 产生的 signed INT32 累加值，否则也保存 raw binary32。四输入形式增加 `src2[row,0]` 作为每行 activation scale，并允许 `src1[0,i]` 沿行广播，计算顺序变为 `FP32_ADD(FP32_MUL(FP32_MUL(src0, src1), src2), dst)`。`src2` 每行占一个 16-byte 记录，只有第一个 raw binary32 word 有效。scale 张量、初始累加值、地址和命令均由模型编译阶段生成，CPU 不转换或运算浮点值。每级运算独立执行最近偶数舍入，不等同于 fused FMA。元素长度超过 256 时，编译器沿行和特征轴拆分，并同步推进相关地址；特征广播的 `src1` 只沿特征轴推进，`src2` 只沿行推进。
 
-Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器对 `Requantize` 以及布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒 INT32→INT8/INT16 重量化和后续 Complex 指令；静态量化参数随 Matrix 操作数预取，同一 panel 的指令连续准入，后一 Matrix tile 可与前一 Complex tile 同时运行。Runtime panel 记录保存最终输出 dtype，在保持 1,024-byte 物理 tile 步长的同时将窄位宽结果恢复为普通行主序输出；旧记录的保留值 0 继续解释为 INT32。归约、RoPE、转置以及作为下一次 Matrix A 输入的结果仍需明确的 panel-to-linear/Direct-A 转换，编译器不会错误解释这些布局。32×16×32 INT8 `Direct MatMul→Requantize→SiLU` 回归与普通路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期。
+兼容 Direct Array 的 C 结果采用 16×16 tile-major、列对交织的 panel 布局，不能直接伪装成普通行主序张量。编译器对 `Requantize` 以及布局无关的逐元素后缀 `SiLU/GELU/Sigmoid/Tanh` 建立安全的 panel 原地流水：每个 1,024-byte C tile 完成后由 Event 直接唤醒 INT32→INT4/INT8/INT16 重量化和后续 Complex 指令；静态量化参数随 Matrix 操作数预取，同一 panel 的指令连续准入，后一 Matrix tile 可与前一 Complex tile 同时运行。Runtime panel 记录保存最终输出 dtype，在保持 1,024-byte 物理 tile 步长的同时将窄位宽结果恢复为普通行主序输出；旧记录的保留值 0 继续解释为 INT32。自然 packed INT4 的 M=1 计划使用连续 64-byte 紧凑 C，Complex 或 NPU DMA 直接按行消费，完全跳过 Runtime C restore。归约、RoPE 和转置仍需明确的布局转换，编译器不会错误解释这些布局。32×16×32 INT8 `Direct MatMul→Requantize→SiLU` 回归与普通路径逐元素一致，并观测到 26 个 Matrix/Complex 同时活跃周期；M=1 INT4 紧凑 C 回归同时覆盖 Matrix→INT4 Requantize 和奇数 N 尾部打包。
 
 这些配置值会写入低层 JSON IR 的 `target` 对象、`runtime.json`、`manifest.json` 以及生成的 C config。C 头文件还会生成对应的尺寸宏，驱动和模型程序可在启动前检查模型配置是否与当前 NPU 实例一致。`SYSTEM_MEMORY_BYTES` 的默认值给出输入、权重、工作区、输出和 KV 存储区合计需要的最少系统内存字节数，CModel runner 可以按编译结果分配系统内存；C 工程也可以在 memory config header 中把它改为更大的物理内存窗口容量。
 

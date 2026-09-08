@@ -26,6 +26,10 @@ _DTYPE_LIMITS = {
     "int8": (-(1 << 7), (1 << 7) - 1),
     "int16": (-(1 << 15), (1 << 15) - 1),
 }
+_REQUANT_DTYPE_LIMITS = {
+    "int4": (-(1 << 3), (1 << 3) - 1),
+    **_DTYPE_LIMITS,
+}
 
 
 class IntegerRequantError(ValueError):
@@ -500,9 +504,11 @@ def prepare_qrequant_parameters(
     """Prepare a TFLite-style INT32 accumulator requantization record."""
 
     normalized_dtype = str(dtype).lower()
-    if normalized_dtype not in _DTYPE_LIMITS:
-        raise IntegerRequantError("requantization output supports int8 or int16")
-    value_min, value_max = _DTYPE_LIMITS[normalized_dtype]
+    if normalized_dtype not in _REQUANT_DTYPE_LIMITS:
+        raise IntegerRequantError(
+            "requantization output supports int4, int8 or int16"
+        )
+    value_min, value_max = _REQUANT_DTYPE_LIMITS[normalized_dtype]
     scale_in = _positive_finite(accumulator_scale, "accumulator_scale")
     scale_out = _positive_finite(output_scale, "output_scale")
     zero_out = _integer(output_zero_point, "output_zero_point", value_min, value_max)

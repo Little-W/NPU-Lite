@@ -1058,6 +1058,17 @@ def encode_matrix_payload(
                 f"{location}.compact_a",
                 "must be true or false",
             )
+        compact_c = fields.get("compact_c", False)
+        if not isinstance(compact_c, bool):
+            raise fail(
+                f"{location}.compact_c",
+                "must be true or false",
+            )
+        if compact_c and m != 1:
+            raise fail(
+                f"{location}.compact_c",
+                "requires the M=1 Direct topology",
+            )
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
@@ -1077,6 +1088,13 @@ def encode_matrix_payload(
             1,
             1,
             f"{location}.compact_a",
+        )
+        payload = pack_field(
+            payload,
+            int(compact_c),
+            2,
+            1,
+            f"{location}.compact_c",
         )
     elif opcode_name == "BMM":
         if bias:
