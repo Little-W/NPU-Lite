@@ -1046,7 +1046,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
-| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8、紧凑 A、M=1 紧凑 C、C 累加使能 | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，或 A=INT8/B=INT4，C 为 INT32；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4096，INT8/INT16 K 为 1～16384；可选择紧凑 A，M=1 可把 C 写成连续 64B 行，并可从零开始或读入旧 C 后续算，不支持 bias 和整数右移。 |
+| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8、紧凑 A、M=1 紧凑 C、原生 Q4_0 分块部分和、C 累加使能 | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，或 A=INT8/B=INT4，C 为 INT32；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4096，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，供 Complex 应用原生 Q4_0 block scale；不支持 bias 和整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
@@ -1204,13 +1204,16 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[37:32]` | `M-1`，M 为 1～16 |
 | `[31:26]` | `N-1`，N 为 1～16 |
 | `[25:12]` | `K-1`，14-bit 字段；同类型 INT4 接受 1～511，W4A8 接受 1～4096，同类型 INT8/INT16 接受 1～16384 |
-| `[11:4]` | 必须为 0 |
+| `[11:5]` | 必须为 0 |
+| `[4]` | `q4_block_partials`；只允许 W4A8、`M=1`、`compact_c=1`、`accumulate_c=0`，按每 32 个 K 输出一行 INT32 部分和 |
 | `[3]` | `b_int4`；命令头为 INT8 时置 1，表示 A 为 INT8、B 为 packed INT4；其他命令头格式必须为 0 |
 | `[2]` | `compact_c`；只允许在 `M=1` 时置 1，表示 C 使用连续 64B INT32 行布局 |
 | `[1]` | `compact_a`；1 表示采用紧凑 A 分组布局，0 表示兼容的 128B A 组布局 |
 | `[0]` | `accumulate_c`；0 表示从零开始，1 表示先读入旧 C 面板再累加 |
 
-命令头 `dtype` 指定 A 的格式。`b_int4=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重。packed INT4 的低/高半字节分别保存偶/奇元素。C 固定为 INT32。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias、`C_dtype`、`requant_shift` 或激活字段。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有 Direct 计划设置 `compact_a=1`，旧的手写程序仍可用编码 0。`compact_c=1` 时 `M` 必须为 1，C 区域固定为 64B；未使用的 N 尾列写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段必须设置 `accumulate_c=1`，且在前一段写回完成前不得发射。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。
+命令头 `dtype` 指定 A 的格式。`b_int4=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重。packed INT4 的低/高半字节分别保存偶/奇元素。C 固定为 INT32。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias、`C_dtype`、`requant_shift` 或激活字段。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有 Direct 计划设置 `compact_a=1`，旧的手写程序仍可用编码 0。普通 `compact_c=1` 时 `M` 必须为 1，C 区域固定为 64B；未使用的 N 尾列写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段必须设置 `accumulate_c=1`，且在前一段写回完成前不得发射。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。
+
+`q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_MAC` 把各行部分和转换为 FP32，乘以同序的 16-lane 原生 block scale 并累加到 FP32 输出。编译器不得先跨 block 合并整数点积再套用单个 scale。
 
 `BMM`：
 

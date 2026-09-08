@@ -1085,6 +1085,19 @@ def encode_matrix_payload(
                 f"{location}.compact_c",
                 "requires the M=1 Direct topology",
             )
+        q4_block_partials = fields.get("q4_block_partials", False)
+        if not isinstance(q4_block_partials, bool):
+            raise fail(
+                f"{location}.q4_block_partials",
+                "must be true or false",
+            )
+        if q4_block_partials and (
+            not direct_w4a8 or m != 1 or not compact_c or accumulate_c
+        ):
+            raise fail(
+                f"{location}.q4_block_partials",
+                "requires W4A8, M=1, compact_c=true, and accumulate_c=false",
+            )
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
@@ -1118,6 +1131,13 @@ def encode_matrix_payload(
             3,
             1,
             f"{location}.b_int4",
+        )
+        payload = pack_field(
+            payload,
+            int(q4_block_partials),
+            4,
+            1,
+            f"{location}.q4_block_partials",
         )
     elif opcode_name == "BMM":
         if bias:

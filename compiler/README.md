@@ -331,8 +331,8 @@ packed INT4 只允许由 `DIRECT_GEMM` 使用。GEMM 和 BMM
 
 `DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N。兼容 C 使用固定 16×16
 物理面板；M=1 可设置 `compact_c=1`，把 16 个 INT32 结果写成连续 64 byte。
-INT4 K 为 1～511；INT8/INT16 的 RTL 字段允许 1～16384，当前软件统一按
-K 不超过 511 分段。编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
+同类型 INT4 K 为 1～511，W4A8 K 为 1～4096，INT8/INT16 K 为 1～16384。
+编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
 的 A 占用分别为 INT4 的 `8M` byte、INT8 的 `8ceil(M/2)` byte 和 INT16 的
 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。常量 B 的无效
 K/N 元素在编译期补零并按 Direct 格式重排；逻辑 K 超过单段上限时，第一段设置
@@ -340,6 +340,12 @@ K/N 元素在编译期补零并按 Direct 格式重排；逻辑 K 超过单段�
 INT4 的 M=1 输入在存储尺寸匹配时直接别名为紧凑 A，并启用紧凑 C；Matrix 输出
 由后继 Complex 原地重量化，或由 NPU DMA 复制逻辑 `4N` byte，不生成 CPU 面板
 转换记录。Direct 路径本身不带 bias、重定标或激活后处理。
+
+LFM2.5 原生 Q4_0 使用 `q4_block_partials=true` 的 W4A8 Direct 计划。该模式限于
+M=1、紧凑 C 且禁止旧 C 累加，一条命令按每 32 个 K 输出一行 64-byte、16-lane
+INT32 部分和。`plan_native_q4_w4a8_linear()` 按 N tile 和最长 4096 K 划分静态
+Matrix 段；后继 Complex FP32_MAC 使用同序的原生 block scale 累加 FP32 结果，
+不会把多个 Q4_0 block 的 scale 合并为单个 per-channel scale。
 
 ### 5.3 向量
 

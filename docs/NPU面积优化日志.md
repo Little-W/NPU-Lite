@@ -516,3 +516,11 @@ Direct A 缓存从 32 个扩展到 512 个 64-bit root，使 M=1 的单条 W4A8 
 ### 2026-09-08：LFM2.5 原生量化优先导入策略
 
 新增无第三方依赖的 GGUF v3 解析与 LFM2.5 Q4_0/Q6_K 读取工具。原生 Q4_0 只执行到 Direct W4A8 B panel 的量化码重排，并把每个 32-K block 的 FP16 scale 原值转换为 16-lane FP32 scale record；不把 block scale 合并为单个 per-channel scale。原生 Q6_K 默认保持原格式，导入 W4A8 时会明确拒绝。只有调用方设置 `allow_q6_k_requantization=True` 才执行有损 Q6_K→Q4_0，并在返回对象中标记 `experimental_q6_k_to_q4_0`，避免部署包把实验权重误记为原生量化。若额外重量化造成精度下降、终止 token 异常或 think 模式异常，部署必须回退到 LFM2.5 原生量化并补充 Q6_K lowering。解析、Q4_0 nibble/scale 重排和策略门禁由 4 项单元测试覆盖。本项属于模型导入和精度合同，不涉及 RTL 面积或时序变化。
+
+### 2026-09-08：LFM2.5 原生 Q4_0 分块部分和路径
+
+`DIRECT_GEMM` payload bit 4 新增 `q4_block_partials`。该模式只接受 W4A8、M=1、紧凑 C、禁止旧 C 累加；一条最长 K=4096 的 Matrix 命令连续读取紧凑 INT8 A 和重排后的 packed INT4 B，每完成 32 个 K 就保存一行 16-lane signed INT32 部分和。C 区域大小为 `ceil(K/32) × 64B`，N 尾 lane 写 0。数据通路在 block 边界只清 PE 累加器，保留已预取的 A/B 操作数状态，避免把 32-K block 拆成独立 Matrix 任务。CModel 端到端门禁进一步使用三条静态 `COMPLEX_FP32_MAC`，逐行应用原生 Q4_0 scale 并核对最终 FP32 累加结果。
+
+GGUF 导入器的 scale record 改为 N-tile/K-block 顺序，保证同一输出 tile 的 block scale 连续。`plan_native_q4_w4a8_linear()` 按 16 列 N tile 和最长 4096 K 生成 Matrix/scale 链计划；K=4608、N=17 被拆为四个对齐段，A、B、scale 和 partial scratch 偏移均由编译期确定。Assembler、Driver、CModel 和 RTL Inline Decode 使用同一 bit4 合法性合同。
+
+Direct RTL 的 M=1、N=13、K=65 回归得到 65 总周期、9 个计算周期、计算窗口内 `pe_steady_x1000=1000`、空间利用率 81.2%，数值与软件参考逐 block 一致。当前每个 32-K block 仍暂停 PE 并经 L1 写回八个 64-bit beat，因此命令时间利用率只有 13.8%，不能作为最终 95% 利用率实现。下一步需要多行 FP32_MAC 归约和 Matrix→Complex ping-pong partial buffer，使 scale 处理与下一 block 计算重叠。本项建立原生量化数值正确性和长命令基础，尚未执行 Vivado 面积/100 MHz 时序配对，不计为面积正向优化。

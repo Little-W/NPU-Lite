@@ -10,6 +10,7 @@ module npu_matrix_direct_array_datapath (
   input  logic          clk_i,
   input  logic          reset_n,
   input  logic          accum_clear_i,
+  input  logic          accum_restart_i,
   input  logic          accum_load_valid_i,
   output logic          accum_load_ready_o,
   input  logic [2:0]    accum_load_pair_i,
@@ -262,7 +263,7 @@ module npu_matrix_direct_array_datapath (
     array_config_dtype = dtype_i;
     array_config_w4a8 = w4a8_i;
     array_operand_clear = accum_clear_i;
-    array_accum_clear = accum_clear_i;
+    array_accum_clear = accum_clear_i || accum_restart_i;
     array_a_valid = use_a_cache_i
         ? a_cache_read_pending_q
         : operand_load_valid_i && operand_load_ready_o;

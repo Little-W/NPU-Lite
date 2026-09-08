@@ -90,7 +90,7 @@ class Q4DirectW4A8:
     """Direct B bytes plus block scales for one logical B[K,N] matrix.
 
     ``weight_bytes`` uses the hardware's N-tile/K-group/lane layout.  Scale
-    records use K-block/N-tile order and contain 16 little-endian binary32
+    records use N-tile/K-block order and contain 16 little-endian binary32
     values, so each record is directly usable as an FP32_MAC feature vector.
     """
 
@@ -116,7 +116,70 @@ class Q4DirectW4A8:
             raise IndexError("K block is outside the Q4 tensor")
         if not 0 <= n_tile < self.n_tile_count:
             raise IndexError("N tile is outside the Q4 tensor")
-        return (k_block * self.n_tile_count + n_tile) * 64
+        return (n_tile * self.k_block_count + k_block) * 64
+
+
+@dataclass(frozen=True)
+class NativeQ4LinearSegment:
+    """One long Matrix task and its following scale-MAC chain."""
+
+    n_start: int
+    n_length: int
+    k_start: int
+    k_length: int
+    activation_byte_offset: int
+    weight_byte_offset: int
+    scale_byte_offset: int
+    partial_block_count: int
+    partial_bytes: int
+
+
+def plan_native_q4_w4a8_linear(
+    k: int,
+    n: int,
+    *,
+    maximum_matrix_k: int = 4096,
+) -> tuple[NativeQ4LinearSegment, ...]:
+    """Plan lossless-Q4 block partials for an M=1 W4A8 linear layer.
+
+    Each returned segment maps to one ``DIRECT_GEMM`` command with
+    ``q4_block_partials=true``.  Its output contains one aligned 64-byte row
+    of 16 INT32 partial sums for every 32-K Q4_0 block.  The following static
+    FP32_MAC commands walk those rows and the equally ordered scale records.
+    K segment boundaries remain 64-byte aligned so the encoded L1 references
+    do not require runtime address arithmetic.
+    """
+
+    if k <= 0 or n <= 0 or k % 32:
+        raise GGUFError("native Q4_0 W4A8 planning requires K divisible by 32")
+    if maximum_matrix_k < 32 or maximum_matrix_k > 4096:
+        raise GGUFError("maximum Matrix K must be in 32..4096")
+    maximum_matrix_k -= maximum_matrix_k % 64
+    if maximum_matrix_k == 0:
+        raise GGUFError("maximum Matrix K must contain an aligned 64-K segment")
+
+    group_count = k // 8
+    block_count = k // 32
+    segments: list[NativeQ4LinearSegment] = []
+    for n_start in range(0, n, 16):
+        tile = n_start // 16
+        for k_start in range(0, k, maximum_matrix_k):
+            k_length = min(maximum_matrix_k, k - k_start)
+            segment_blocks = k_length // 32
+            segments.append(
+                NativeQ4LinearSegment(
+                    n_start=n_start,
+                    n_length=min(16, n - n_start),
+                    k_start=k_start,
+                    k_length=k_length,
+                    activation_byte_offset=k_start,
+                    weight_byte_offset=(tile * group_count + k_start // 8) * 64,
+                    scale_byte_offset=(tile * block_count + k_start // 32) * 64,
+                    partial_block_count=segment_blocks,
+                    partial_bytes=segment_blocks * 64,
+                )
+            )
+    return tuple(segments)
 
 
 def _read_exact(stream: BinaryIO, count: int) -> bytes:
@@ -303,9 +366,9 @@ def pack_q4_0_direct_w4a8(raw: bytes, k: int, n: int) -> Q4DirectW4A8:
                     )
 
     scale_bytes = bytearray(blocks_per_row * tile_count * 64)
-    for block_index in range(blocks_per_row):
-        for tile in range(tile_count):
-            offset = (block_index * tile_count + tile) * 64
+    for tile in range(tile_count):
+        for block_index in range(blocks_per_row):
+            offset = (tile * blocks_per_row + block_index) * 64
             for tile_column in range(16):
                 column = tile * 16 + tile_column
                 scale = 0.0 if column >= n else scales[column][block_index]

@@ -139,6 +139,35 @@ class LFM2GGUFTests(unittest.TestCase):
             lfm2_gguf.QUANTIZATION_ORIGIN_EXPERIMENTAL_Q6_K_TO_Q4_0,
         )
 
+    def test_native_q4_linear_plan_keeps_block_and_alignment_boundaries(
+        self,
+    ) -> None:
+        plan = lfm2_gguf.plan_native_q4_w4a8_linear(4608, 17)
+        self.assertEqual(len(plan), 4)
+        self.assertEqual(
+            [(step.n_start, step.k_start, step.k_length) for step in plan],
+            [
+                (0, 0, 4096),
+                (0, 4096, 512),
+                (16, 0, 4096),
+                (16, 4096, 512),
+            ],
+        )
+        self.assertEqual(plan[0].weight_byte_offset, 0)
+        self.assertEqual(plan[1].weight_byte_offset, 4096 * 8)
+        self.assertEqual(plan[2].weight_byte_offset, 4608 * 8)
+        self.assertEqual(plan[3].weight_byte_offset, (4608 + 4096) * 8)
+        self.assertEqual(plan[0].scale_byte_offset, 0)
+        self.assertEqual(plan[1].scale_byte_offset, 128 * 64)
+        self.assertEqual(plan[2].scale_byte_offset, 144 * 64)
+        self.assertEqual(plan[3].scale_byte_offset, (144 + 128) * 64)
+        self.assertEqual(plan[0].partial_bytes, 128 * 64)
+        self.assertEqual(plan[1].partial_bytes, 16 * 64)
+        for step in plan:
+            self.assertEqual(step.activation_byte_offset % 64, 0)
+            self.assertEqual(step.weight_byte_offset % 64, 0)
+            self.assertEqual(step.scale_byte_offset % 64, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

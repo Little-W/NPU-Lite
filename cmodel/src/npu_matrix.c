@@ -542,6 +542,72 @@ static npu_status_t npu_matrix_write_result(npu_model_t *model,
     return npu_tensor_write(model, &desc->c, batch, m, n, output);
 }
 
+static npu_status_t npu_matrix_direct_q4_block_partials(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint64_t *progress)
+{
+    uint32_t block;
+    uint32_t column;
+    uint32_t k;
+    uint32_t k_begin;
+    uint32_t k_end;
+    int32_t a;
+    int32_t b;
+    int32_t output;
+    int64_t sum;
+    uint64_t offset;
+    npu_status_t status;
+
+    for (block = 0u; block < (desc->k + 31u) / 32u; block++) {
+        k_begin = block * 32u;
+        k_end = k_begin + 32u;
+        if (k_end > desc->k) {
+            k_end = desc->k;
+        }
+        for (column = 0u; column < desc->n; column++) {
+            sum = 0;
+            for (k = k_begin; k < k_end; k++) {
+                status = npu_matrix_read_a(model, desc, 0u, 0u, k, &a);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                status = npu_matrix_read_b(model, desc, 0u, k, column, &b);
+                if (status != NPU_STATUS_SUCCESS) {
+                    return status;
+                }
+                sum += (int64_t)a * b;
+            }
+            status = npu_cast_integer(
+                model, sum, NPU_DTYPE_INT32, desc->overflow_mode, &output);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            offset = (uint64_t)block * 64u + (uint64_t)column * 4u;
+            if (offset > desc->c.region_bytes ||
+                4u > desc->c.region_bytes - offset ||
+                UINT64_MAX - desc->c.addr < offset) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
+            status = npu_memory_write_i32(
+                model, desc->c.space, desc->c.addr + offset, output);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+            (*progress)++;
+        }
+        for (column = desc->n; column < 16u; column++) {
+            offset = (uint64_t)block * 64u + (uint64_t)column * 4u;
+            status = npu_memory_write_i32(
+                model, desc->c.space, desc->c.addr + offset, 0);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_validate(const npu_model_t *model,
                                         uint8_t opcode,
                                         const npu_matrix_desc_t *desc)
@@ -560,7 +626,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         desc->direct_accumulate_c > 1u ||
         desc->direct_compact_a > 1u ||
         desc->direct_compact_c > 1u ||
-        desc->direct_b_int4 > 1u) {
+        desc->direct_b_int4 > 1u ||
+        desc->direct_q4_block_partials > 1u) {
         return NPU_STATUS_BAD_DESC;
     }
     if ((desc->a.dtype != desc->b.dtype &&
@@ -591,14 +658,25 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u &&
-            (desc->m != 1u || desc->c.region_bytes != 64u)) {
+            (desc->m != 1u ||
+             (desc->direct_q4_block_partials == 0u &&
+              desc->c.region_bytes != 64u))) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        if (desc->direct_q4_block_partials != 0u &&
+            (desc->direct_b_int4 == 0u ||
+             desc->direct_accumulate_c != 0u ||
+             desc->m != 1u || desc->direct_compact_c == 0u ||
+             desc->c.region_bytes !=
+                 ((uint64_t)desc->k + 31u) / 32u * 64u)) {
             return NPU_STATUS_BAD_DESC;
         }
     } else if (desc->direct_panel_layout != 0u ||
                desc->direct_accumulate_c != 0u ||
                desc->direct_compact_a != 0u ||
                desc->direct_compact_c != 0u ||
-               desc->direct_b_int4 != 0u) {
+               desc->direct_b_int4 != 0u ||
+               desc->direct_q4_block_partials != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->b_tiled == 0u || desc->transpose_b != 0u) {
@@ -1006,6 +1084,10 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }
+    }
+
+    if (desc->direct_q4_block_partials != 0u) {
+        return npu_matrix_direct_q4_block_partials(model, desc, progress);
     }
 
     for (batch = 0u; batch < desc->batch_count; batch++) {

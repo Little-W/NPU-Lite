@@ -65,6 +65,7 @@ module npu_matrix_direct_array_engine (
 );
 
   logic accum_clear;
+  logic accum_restart;
   logic accum_load_valid;
   logic accum_load_ready;
   logic [2:0] accum_load_pair;
@@ -141,6 +142,7 @@ module npu_matrix_direct_array_engine (
     .panel_rsp_rdata_i(panel_rsp_rdata_i),
     .panel_rsp_status_i(panel_rsp_status_i),
     .accum_clear_o(accum_clear),
+    .accum_restart_o(accum_restart),
     .accum_load_valid_o(accum_load_valid),
     .accum_load_ready_i(accum_load_ready),
     .accum_load_pair_o(accum_load_pair),
@@ -183,6 +185,7 @@ module npu_matrix_direct_array_engine (
     .clk_i(clk_i),
     .reset_n(reset_n),
     .accum_clear_i(accum_clear),
+    .accum_restart_i(accum_restart),
     .accum_load_valid_i(accum_load_valid),
     .accum_load_ready_o(accum_load_ready),
     .accum_load_pair_i(accum_load_pair),

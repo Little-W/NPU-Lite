@@ -999,7 +999,9 @@ static int inline_test_direct_matrix_w4a8(
         direct_k = 17u,
         direct_a_addr = 0x30000u,
         direct_b_addr = 0x31000u,
-        direct_c_addr = 0x32000u
+        direct_c_addr = 0x32000u,
+        direct_scale_addr = 0x32400u,
+        direct_acc_addr = 0x32800u
     };
     uint8_t payload[10] = {0};
     uint8_t wire[NPU_WIRE_CMD_BYTES];
@@ -1011,6 +1013,8 @@ static int inline_test_direct_matrix_w4a8(
     uint64_t progress;
     uint32_t col;
     uint32_t k;
+    const float block_scales[3] = {0.25f, 0.5f, 0.125f};
+    float expected_scaled[direct_n] = {0.0f, 0.0f, 0.0f};
 
     (void)memset(&inline_l1[direct_a_addr], 0, 24u);
     (void)memset(&inline_l1[direct_b_addr], 0, 192u);
@@ -1081,6 +1085,132 @@ static int inline_test_direct_matrix_w4a8(
             ((uint32_t)inline_l1[address + 2u] << 16u) |
             ((uint32_t)inline_l1[address + 3u] << 24u);
         TEST_CHECK((int32_t)raw == expected);
+    }
+
+    /* Native Q4_0 scale application needs one INT32 row per 32-K block.
+     * The Matrix command produces all rows in one task; a later Complex
+     * FP32_MAC chain applies the original block scales. */
+    (void)memset(payload, 0, sizeof(payload));
+    (void)memset(&inline_l1[direct_a_addr], 0, 72u);
+    (void)memset(&inline_l1[direct_b_addr], 0, 576u);
+    (void)memset(&inline_l1[direct_c_addr], 0xa5, 192u);
+    inline_payload_set(payload, 66u, 14u, direct_a_addr >> 6u);
+    inline_payload_set(payload, 52u, 14u, direct_b_addr >> 6u);
+    inline_payload_set(payload, 38u, 14u, direct_c_addr >> 6u);
+    inline_payload_set(payload, 26u, 6u, direct_n - 1u);
+    inline_payload_set(payload, 12u, 14u, 65u - 1u);
+    inline_payload_set(payload, 1u, 1u, 1u);
+    inline_payload_set(payload, 2u, 1u, 1u);
+    inline_payload_set(payload, 3u, 1u, 1u);
+    inline_payload_set(payload, 4u, 1u, 1u);
+    cmd = inline_command(
+        payload, 37u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.direct_q4_block_partials == 1u);
+    TEST_CHECK(request.desc.matrix.c.region_bytes == 192u);
+    for (k = 0u; k < 65u; k++) {
+        int32_t value = (int32_t)((k * 29u + 130u) & 0xffu) - 128;
+        inline_l1[direct_a_addr + (k / 8u) * 8u + (k % 8u)] =
+            (uint8_t)value;
+        for (col = 0u; col < direct_n; col++) {
+            int32_t weight =
+                (int32_t)((k * 5u + col * 3u + 1u) & 0x0fu) - 8;
+            uint32_t address = direct_b_addr + (k / 8u) * 64u +
+                (k % 8u) * 8u + col / 2u;
+            uint8_t nibble = (uint8_t)weight & 0x0fu;
+            if ((col & 1u) == 0u) {
+                inline_l1[address] =
+                    (uint8_t)((inline_l1[address] & 0xf0u) | nibble);
+            } else {
+                inline_l1[address] =
+                    (uint8_t)((inline_l1[address] & 0x0fu) | (nibble << 4u));
+            }
+        }
+    }
+    TEST_CHECK_STATUS(
+        npu_matrix_execute(
+            model, request.cmd.opcode, &request.desc.matrix, &progress),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(progress == 3u * direct_n);
+    for (uint32_t block = 0u; block < 3u; block++) {
+        uint32_t begin = block * 32u;
+        uint32_t end = begin + 32u < 65u ? begin + 32u : 65u;
+        for (col = 0u; col < direct_n; col++) {
+            int32_t expected = 0;
+            uint32_t address = direct_c_addr + block * 64u + col * 4u;
+            uint32_t raw;
+            for (k = begin; k < end; k++) {
+                int32_t activation =
+                    (int32_t)((k * 29u + 130u) & 0xffu) - 128;
+                int32_t weight =
+                    (int32_t)((k * 5u + col * 3u + 1u) & 0x0fu) - 8;
+                expected += activation * weight;
+            }
+            raw = (uint32_t)inline_l1[address] |
+                ((uint32_t)inline_l1[address + 1u] << 8u) |
+                ((uint32_t)inline_l1[address + 2u] << 16u) |
+                ((uint32_t)inline_l1[address + 3u] << 24u);
+            TEST_CHECK((int32_t)raw == expected);
+            expected_scaled[col] += (float)expected * block_scales[block];
+        }
+        for (col = direct_n; col < 16u; col++) {
+            uint32_t raw;
+            uint32_t address = direct_c_addr + block * 64u + col * 4u;
+
+            memcpy(&raw, &inline_l1[address], sizeof(raw));
+            TEST_CHECK(raw == 0u);
+        }
+    }
+
+    /* Apply the native FP16-derived Q4_0 block scales through the same
+     * static Complex FP32_MAC instruction used by generated programs. */
+    (void)memset(&inline_l1[direct_scale_addr], 0, 192u);
+    (void)memset(&inline_l1[direct_acc_addr], 0, 64u);
+    for (uint32_t block = 0u; block < 3u; block++) {
+        for (col = 0u; col < direct_n; col++) {
+            memcpy(&inline_l1[direct_scale_addr + block * 64u + col * 4u],
+                   &block_scales[block], sizeof(block_scales[block]));
+        }
+        (void)memset(payload, 0, sizeof(payload));
+        inline_payload_set(
+            payload, 64u, 16u,
+            (direct_c_addr + block * 64u) >> 4u);
+        inline_payload_set(
+            payload, 48u, 16u,
+            (direct_scale_addr + block * 64u) >> 4u);
+        inline_payload_set(payload, 32u, 16u, direct_acc_addr >> 4u);
+        inline_payload_set(payload, 27u, 5u, 0u);
+        inline_payload_set(payload, 19u, 8u, direct_n - 1u);
+        inline_payload_set(payload, 0u, 19u, 1u);
+        cmd = inline_command(
+            payload, (uint16_t)(38u + block), NPU_ENGINE_COMPLEX,
+            NPU_COMPLEX_FP32_MAC, NPU_DTYPE_INT32);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(request.desc.complex.fp32_src0_i32 == 1u);
+        TEST_CHECK_STATUS(
+            npu_complex_execute(
+                model, request.cmd.opcode,
+                &request.desc.complex, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == direct_n);
+    }
+    for (col = 0u; col < direct_n; col++) {
+        float actual;
+
+        memcpy(&actual, &inline_l1[direct_acc_addr + col * 4u],
+               sizeof(actual));
+        TEST_CHECK(actual == expected_scaled[col]);
     }
     return 0;
 }

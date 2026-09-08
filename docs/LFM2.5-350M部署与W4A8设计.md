@@ -43,7 +43,7 @@ logical weight: B[K,N]
 Direct group:   8 K elements
 Direct N tile:  16 output channels
 group bytes:    64
-scale record:   16 × FP32 = 64 bytes for each (K-block,N-tile)
+scale record:   16 × FP32 = 64 bytes for each (N-tile,K-block)
 ```
 
 该变换不改变量化码。尾部 N lane 填零，scale 同步填 0。实现依据 llama.cpp 的 [Q4_0/Q6_K 参考代码](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-quants.c) 和 [公共 block 定义](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h) 校验。
@@ -64,13 +64,15 @@ activation scale 需要时作为第二个编译期参数乘入。不得把一个
 
 若将全部稠密权重按 Q4_0 估算，权重约为 199621632 byte/token。800 MB/s 的有效 DDR 读带宽对应约 4.01 token/s 的裸权重上限；2 token/s 需要约 399.2 MB/s，即原始带宽的 49.9%。这给命令、激活、KV Cache、输出及总线竞争保留约一半带宽，但前提是每个 token 只读取一次主要权重，且 Matrix/Complex 使用 L1 双缓冲连续消费。
 
-## 5. 编译器和硬件后续工作
+## 5. 原生分块执行现状与后续流水
 
-Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。直接为每个 block 生成一条 Matrix 和一条 Complex 指令会产生大量命令与短任务开销。后续采用以下流水：
+Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 按 N tile 和不超过 4096 的 K 段生成计划，K=4608、N=17 时生成 4 个 Matrix 段；scale record 按 N-tile/K-block 顺序连续排布。CModel 已通过 Matrix 部分和接 `COMPLEX_FP32_MAC` 的数值链路，使用每个 block 的原生 scale 得到最终 FP32 累加结果。
 
-1. Direct Matrix 单条命令连续处理较长 K，并按 32-K block 输出 INT32 partial stream。
-2. Complex 复用现有两条 FP32 乘加 lane，消费 partial stream 和编译期 scale stream，更新 L1 中的 FP32 accumulator。
-3. Matrix 与 Complex 使用两块小型 ping-pong FIFO 或 L1 scratch，Matrix 处理下一个 block 时 Complex 缩放并累加上一个 block。
+这一实现先建立原生量化正确性基线，还没有达到最终吞吐目标。RTL 的 M=1、N=13、K=65 用例为 65 总周期、9 个计算周期，计算窗口内 `pe_steady_x1000=1000`，但把每个 block 的 64B 部分和写到 L1 时会暂停 PE，命令时间利用率只有 13.8%。长 K 能摊薄任务启动开销，却不能消除逐 block 的 L1 写回开销。因此下一步采用以下流水：
+
+1. Direct Matrix 保持单条长 K 命令和每 32-K 一组的部分和边界。
+2. Complex 增加多行 FP32_MAC 归约语义，一条指令连续消费多个 partial/scale row，减少每 block 一条命令的开销。
+3. Matrix 与 Complex 之间加入两块小型 ping-pong partial buffer；Matrix 处理下一个 block 时 Complex 缩放并累加上一个 block，避免每组都停机写回 L1。
 4. N tile 完成后直接连接 Requantize、RMSNorm、激活或 Argmax，避免写回 DDR 后再次装入。
 5. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 可做行选择与解量化，LM Head 需要流式 Q6_K dot、scale 应用及分块 Argmax。完成前不得把实验性 Q4 权重作为精度基准。
 

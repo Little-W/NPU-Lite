@@ -242,6 +242,37 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual(dtype, 1)
         self.assertEqual((payload >> 3) & 1, 1)
         self.assertEqual((payload >> 12) & 0x3FFF, 4095)
+        block_payload, _ = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            {"src0": "a", "src1": "b", "dst": "c"},
+            {
+                "m": 1,
+                "n": 16,
+                "k": 65,
+                "compact_a": True,
+                "compact_c": True,
+                "q4_block_partials": True,
+            },
+            tensors,
+            "w4a8_blocks",
+        )
+        self.assertEqual((block_payload >> 4) & 1, 1)
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "requires W4A8"
+        ):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                {"src0": "a", "src1": "b", "dst": "c"},
+                {
+                    "m": 1,
+                    "n": 16,
+                    "k": 65,
+                    "compact_c": False,
+                    "q4_block_partials": True,
+                },
+                tensors,
+                "w4a8_blocks",
+            )
         with self.assertRaisesRegex(npu_assembler.CompileError, "1..4096"):
             npu_assembler.encode_matrix_payload(
                 "DIRECT_GEMM",

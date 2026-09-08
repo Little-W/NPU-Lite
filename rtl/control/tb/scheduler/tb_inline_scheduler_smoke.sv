@@ -943,6 +943,29 @@ module tb_inline_scheduler_smoke;
         decode_desc[16'h90 * 8 +: 8] != 8'd12 ||
         decode_desc[16'h91 * 8 +: 8] != 8'd13)
       $fatal(1, "direct W4A8 instruction expansion is incorrect");
+
+    decode_cmd = make_command(
+      6'd35, 10'h003, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
+    decode_cmd[32 +: 6] = 6'd0;
+    decode_cmd[1] = 1'b1;
+    decode_cmd[2] = 1'b1;
+    decode_cmd[3] = 1'b1;
+    decode_cmd[4] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'h40 * 8 +: 32] != 32'd1 ||
+        decode_desc[16'h5c * 8 + 10] != 1'b1 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd8 ||
+        decode_desc[16'h64 * 8 +: 32] != 32'd8192 ||
+        decode_desc[16'h68 * 8 +: 32] != 32'd2048) begin
+      $fatal(1, "direct native-Q4 block partial expansion is incorrect");
+    end
+    decode_cmd[2] = 1'b0;
+    #1;
+    if (decode_valid)
+      $fatal(1, "direct block partial mode accepted non-compact C");
+
     decode_cmd = make_command(
       6'd35, 10'h004, NPU_DTYPE_INT4, payload_for_opcode(6'd35)
     );

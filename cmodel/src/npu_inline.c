@@ -684,7 +684,9 @@ static npu_status_t npu_inline_decode_matrix(
             (uint8_t)npu_inline_bits(cmd, 1u, 1u);
         desc->direct_compact_c =
             (uint8_t)npu_inline_bits(cmd, 2u, 1u);
-        if (npu_inline_bits(cmd, 4u, 8u) != 0u ||
+        desc->direct_q4_block_partials =
+            (uint8_t)npu_inline_bits(cmd, 4u, 1u);
+        if (npu_inline_bits(cmd, 5u, 7u) != 0u ||
             (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
             !((a_dtype == NPU_DTYPE_INT4) ||
               (a_dtype == NPU_DTYPE_INT8) ||
@@ -698,6 +700,12 @@ static npu_status_t npu_inline_decode_matrix(
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u && desc->m != 1u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        if (desc->direct_q4_block_partials != 0u &&
+            (desc->direct_b_int4 == 0u || desc->m != 1u ||
+             desc->direct_compact_c == 0u ||
+             npu_inline_bits(cmd, 0u, 1u) != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
         group_count = desc->direct_b_int4 != 0u
@@ -729,7 +737,9 @@ static npu_status_t npu_inline_decode_matrix(
                         : (a_dtype == NPU_DTYPE_INT8 ? 64u : 32u)));
         region_a = a_tiles * a_tile_bytes;
         region_b = b_tiles * b_tile_bytes;
-        region_c = desc->direct_compact_c != 0u ? 64u : c_tiles * 1024u;
+        region_c = desc->direct_q4_block_partials != 0u
+            ? ((uint64_t)desc->k + 31u) / 32u * 64u
+            : (desc->direct_compact_c != 0u ? 64u : c_tiles * 1024u);
         status = npu_inline_matrix_tensor(
             &desc->a, a_ref, a_dtype, region_a, 0u, 0u, limits);
         if (status != NPU_STATUS_SUCCESS) {
