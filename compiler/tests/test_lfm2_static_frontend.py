@@ -952,10 +952,23 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         first_norm_entry = plan["rmsnorm_static_parameters"]["entries"][
             "layer_0_mixer_norm"
         ]
+        first_ffn_norm_entry = plan["rmsnorm_static_parameters"]["entries"][
+            "layer_0_ffn_norm"
+        ]
+        required_parameter_bytes = max(
+            int(first_norm_entry["allocation_end"]),
+            int(first_ffn_norm_entry["allocation_end"]),
+        )
+        if len(weight_image) < required_parameter_bytes:
+            weight_image.extend(
+                bytes(required_parameter_bytes - len(weight_image))
+            )
         first_norm_offsets = {
             int(first_norm_entry["gamma_codes_global_byte_offset"]),
             int(first_norm_entry["qnorm_global_byte_offset"]),
             int(first_norm_entry["embedding_requant_global_byte_offset"]),
+            int(first_ffn_norm_entry["gamma_codes_global_byte_offset"]),
+            int(first_ffn_norm_entry["qnorm_global_byte_offset"]),
         }
         for offset, payload in (
             lfm2_static_frontend._rmsnorm_static_parameter_payloads(
@@ -1044,6 +1057,25 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(
             mixer_document["metadata"]["mixer_residual_int8_l1_addr"],
             0x07000,
+        )
+        ffn_norm_document = (
+            lfm2_static_frontend.build_embedding_first_ffn_norm_kernel_document(
+                plan
+            )
+        )
+        ffn_norm_operations, ffn_norm_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(ffn_norm_document)
+        )
+        self.assertEqual(len(ffn_norm_operations), 1165)
+        self.assertEqual(
+            ffn_norm_document["metadata"]["runtime_cpu_bytes_per_token"], 4
+        )
+        self.assertEqual(
+            ffn_norm_document["metadata"]["intermediate_cpu_copy_bytes"], 0
+        )
+        self.assertEqual(
+            ffn_norm_document["metadata"]["ffn_norm_output_l1_addr"],
+            0x05000,
         )
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
@@ -1198,6 +1230,39 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             expected_mixer_fp32,
             float(shortconv_entry["mixer_residual_output_scale"]),
         )
+        ffn_norm_description = (
+            lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, "layer_0_ffn_norm"
+            )
+        )
+        ffn_gamma = np.asarray(
+            ffn_norm_description["constants"][0]["data"], dtype=np.int8
+        )
+        ffn_input_scale = np.float32(
+            ffn_norm_description["metadata"]["input_scale"]
+        )
+        ffn_gamma_scale = np.float32(
+            ffn_norm_description["metadata"]["gamma_scale"]
+        )
+        ffn_output_scale = np.float32(
+            ffn_norm_description["metadata"]["output_scale"]
+        )
+        ffn_real_input = expected_mixer_int8.astype(np.float32) * ffn_input_scale
+        ffn_normalized = (
+            ffn_real_input
+            / np.sqrt(
+                np.mean(
+                    ffn_real_input * ffn_real_input,
+                    dtype=np.float32,
+                )
+                + np.float32(ffn_norm_description["metadata"]["epsilon"])
+            )
+            * ffn_gamma.astype(np.float32)
+            * ffn_gamma_scale
+        )
+        expected_ffn_norm = np.clip(
+            np.rint(ffn_normalized / ffn_output_scale), -128, 127
+        ).astype(np.int8)
 
         repository = ROOT.parent
         cmodel = repository / "cmodel"
@@ -1246,6 +1311,20 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 plan["capability_gates"][
                     "first_shortconv_mixer_program_emitted"
                 ]
+            )
+            exported_ffn_norm_path = case / "first_ffn_norm.cmd.bin"
+            ffn_norm_artifact = (
+                lfm2_static_frontend.write_embedding_first_ffn_norm_image(
+                    plan, exported_ffn_norm_path
+                )
+            )
+            self.assertEqual(ffn_norm_artifact["commands"], 1165)
+            self.assertEqual(ffn_norm_artifact["bytes"], 1165 * 16)
+            self.assertEqual(
+                exported_ffn_norm_path.read_bytes(), ffn_norm_command_image
+            )
+            self.assertTrue(
+                plan["capability_gates"]["first_ffn_norm_program_emitted"]
             )
             command_path = case / "embedding_norm_linear.cmd.bin"
             embedding_path = case / "embedding.bin"
@@ -1401,6 +1480,57 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 FP32 and INT8 outputs plus 3072/3072 state "
                 "words correct commands=1155 cycles=1010582",
                 mixer_completed.stdout,
+            )
+
+            ffn_norm_command_path = case / "first_ffn_norm.cmd.bin"
+            ffn_norm_expected_path = case / "first_ffn_norm_expected.bin"
+            ffn_norm_runner = case / "first_ffn_norm_runner"
+            ffn_norm_command_path.write_bytes(ffn_norm_command_image)
+            ffn_norm_expected_path.write_bytes(expected_ffn_norm.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_first_ffn_norm_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(ffn_norm_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ffn_norm_completed = subprocess.run(
+                [
+                    str(ffn_norm_runner),
+                    str(ffn_norm_command_path),
+                    str(embedding_path),
+                    str(weight_path),
+                    str(mixer_expected_fp32_path),
+                    str(ffn_norm_expected_path),
+                    str(core_expected_state_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 mixer FP32 and Norm INT8 outputs plus 3072/3072 "
+                "state words correct commands=1165 cycles=1012798",
+                ffn_norm_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:

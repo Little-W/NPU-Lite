@@ -133,6 +133,14 @@ Matrix/Vector 分别为 539/296/256/64 条。CModel 验证 1,024/1,024 个 FP32 
 `8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`，mixer 命令
 SHA-256 为 `56ff6191f7fe7fe1ba062d2e26547d3803465b01d5f144904a24327d80d5ce1e`。
 
+首层 FFN Norm 已直接接在 mixer residual 的 INT8 L1 地址之后。编译器从既有权重
+镜像加载真实 `blk.0.ffn_norm.weight` 的 1,024 个 INT8 gamma code 和 64-byte QNorm
+参数，执行四个归约分片和四个输出分片，并把结果写到独立 L1 区供 FFN gate/up 两个
+投影共享。新增 2 条 DMA 和 8 条 NORM 后，整链为 1,165 条 cmd128、18,640 byte；
+CModel 验证 1,024/1,024 个 Norm INT8 输出、1,024/1,024 个 mixer FP32 residual 和
+3,072/3,072 个状态字一致，共 1,012,798 cycle，即 100 MHz 下 10.12798 ms。命令
+SHA-256 为 `d5d22ee1f649c40529801126a412b219cc5189834913e7c02f2693c3a8411946`。
+
 线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
 基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
 重叠；因此 embedding、Norm、ShortConv 三路输出、Attention Q/K/V 和 FFN 分支可以

@@ -165,7 +165,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin \
   --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin \
   --first-shortconv-output build/lfm2/lfm2.first_shortconv.cmd.bin \
-  --first-mixer-output build/lfm2/lfm2.first_mixer.cmd.bin
+  --first-mixer-output build/lfm2/lfm2.first_mixer.cmd.bin \
+  --first-ffn-norm-output build/lfm2/lfm2.first_ffn_norm.cmd.bin
 ```
 
 `lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
@@ -221,6 +222,12 @@ CModel 验证 1,024 个 FP32 residual、1,024 个 INT8 residual 和 3,072 个状
 64-byte residual 重量化参数，10 层静态参数合计 2,560 byte；最新权重镜像仍为
 265,502,720 byte，SHA-256 为
 `8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`。
+
+`--first-ffn-norm-output` 在 mixer residual 后加载真实 `blk.0.ffn_norm.weight` 的
+INT8 gamma 和静态 QNorm 参数，并追加 4 个归约分片与 4 个输出分片。mixer INT8
+residual 直接作为输入，1,024 元素 FFN Norm 输出留在 L1，后续 gate/up 投影可共享；
+新增 10 条命令后整链为 1,165 条、18,640 byte。CModel 验证 Norm 输出、FP32 mixer
+residual 和 ShortConv 状态全部一致，计数为 1,012,798 cycle，即 10.12798 ms。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce

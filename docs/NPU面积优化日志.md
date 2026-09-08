@@ -900,3 +900,20 @@ residual、1,024/1,024 个 INT8 residual 以及 3,072/3,072 个 ShortConv 状态
 17 项 LFM 前端和 3 项校准/ShortConv 回归通过。当前程序止于首层 mixer residual，
 尚未连接 FFN，故整 token 和单 token CModel 门禁仍为 false。本项未修改 RTL，不计作
 面积或 100 MHz 时序优化。
+
+### 2026-09-09：首层 mixer residual 到 FFN Norm 零中转连接
+
+新增 `--first-ffn-norm-output`，把首层 mixer 的校准 INT8 residual 直接送入真实
+`blk.0.ffn_norm.weight` RMSNorm。编译器复用已经写入权重镜像的 1,024-byte INT8
+gamma 和 64-byte QNorm 参数，追加 2 条 DMA、4 条归约 NORM 和 4 条输出 NORM；
+归一化结果保留在独立 L1 地址，后续 FFN gate/up 两个投影可以直接共享。CPU 不搬运
+residual 或 Norm 输出，也不计算 scale。
+
+首层入口至 FFN Norm 共 1,165 条 cmd128、18,640 byte，命令 SHA-256 为
+`d5d22ee1f649c40529801126a412b219cc5189834913e7c02f2693c3a8411946`。真实 GGUF 与真实
+校准 CModel 门禁验证 1,024/1,024 个 FFN Norm INT8 输出、1,024/1,024 个 mixer FP32
+residual 和 3,072/3,072 个 ShortConv 状态字一致，计数为 1,012,798 cycle，即
+100 MHz 下 10.12798 ms；相对 mixer residual 增加 2,216 cycle。权重镜像不变，仍
+使用 SHA-256 `8157e2a2dd181804a680bcded4a63d804993bf7fb6152ad4a7c0681165c1aafe`。
+当前仍未连接 FFN gate/up/SiLU/down，整 token 门禁保持 false。本项未修改 RTL，不计作
+面积或时序优化。

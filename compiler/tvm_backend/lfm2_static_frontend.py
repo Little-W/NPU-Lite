@@ -3013,6 +3013,201 @@ def write_embedding_first_shortconv_mixer_image(
     return artifact
 
 
+def build_embedding_first_ffn_norm_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    output_l1_addr: int = EMBED_INT8_L1,
+) -> dict[str, Any]:
+    """Connect the first mixer residual directly to the first FFN Norm."""
+
+    static_parameters = plan.get("rmsnorm_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        raise LFM2FrontendError("first FFN Norm requires static RMSNorm parameters")
+    entry = static_parameters["entries"].get("layer_0_ffn_norm")
+    if not isinstance(entry, Mapping) or int(entry["weight_window"]) != 0:
+        raise LFM2FrontendError("first FFN Norm parameters must use window zero")
+    description = build_real_rmsnorm_description(
+        str(plan["model"]["source"]), plan, "layer_0_ffn_norm"
+    )
+    metadata = description["metadata"]
+    if list(metadata["shape"]) != [1, 1024]:
+        raise LFM2FrontendError("first FFN Norm must have shape [1,1024]")
+    if (
+        not isinstance(output_l1_addr, int)
+        or isinstance(output_l1_addr, bool)
+        or output_l1_addr < 0
+        or output_l1_addr % 16
+        or output_l1_addr + 1024 > L1_BYTES
+    ):
+        raise LFM2FrontendError("first FFN Norm output is outside aligned L1")
+
+    document = build_embedding_first_shortconv_mixer_kernel_document(plan)
+    input_l1_addr = int(document["metadata"]["mixer_residual_int8_l1_addr"])
+    if float(metadata["input_scale"]) != float(
+        document["metadata"]["mixer_residual_int8_scale"]
+    ):
+        raise LFM2FrontendError("first FFN Norm input scale does not match mixer")
+    document["tensors"].update(
+        {
+            "first_ffn_norm_gamma": {
+                "addr": FIRST_NORM_GAMMA_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_ffn_norm_params": {
+                "addr": FIRST_NORM_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int32",
+            },
+            "first_ffn_norm_output": {
+                "addr": output_l1_addr,
+                "space": "l1",
+                "dtype": "int8",
+            },
+        }
+    )
+    operations = document["operations"]
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"layer0.ffn_norm_link.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(entry["gamma_codes_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int8",
+                },
+                "dst": "first_ffn_norm_gamma",
+            },
+            "dma": {"shape": [1024], "count": 1024},
+        },
+    )
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(entry["qnorm_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": "first_ffn_norm_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    phases = (
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_final",
+        "output_partial",
+        "output_partial",
+        "output_partial",
+        "output_final",
+    )
+    for phase_index, slice_role in enumerate(phases):
+        start = (phase_index % 4) * 256
+        append(
+            "complex",
+            "NORM",
+            {
+                "common": {
+                    "src0": {
+                        "addr": input_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": FIRST_NORM_GAMMA_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": output_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_ffn_norm_params",
+                },
+                "complex": {
+                    "rows": 1,
+                    "length": 256,
+                    "function": "rmsnorm",
+                    "slice_role": slice_role,
+                },
+            },
+        )
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_ffn_norm_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "shortconv_state_l1_addr": int(document["tensors"]["state"]["addr"]),
+        "shortconv_state_bytes": 3 * 1024 * 4,
+        "mixer_residual_fp32_l1_addr": FIRST_MIXER_RESIDUAL_FP32_L1,
+        "ffn_norm_output_l1_addr": output_l1_addr,
+        "ffn_norm_output_scale": float(metadata["output_scale"]),
+        "command_count": len(operations),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "weight_window": 0,
+        "whole_token_executable": False,
+    }
+    return document
+
+
+def write_embedding_first_ffn_norm_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Persist token lookup through the first FFN normalization."""
+
+    document = build_embedding_first_ffn_norm_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    artifact = {
+        "format": "lfm2_embedding_first_ffn_norm_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "ffn_norm_output_l1_addr": int(metadata["ffn_norm_output_l1_addr"]),
+        "whole_token_executable": False,
+    }
+    plan["first_ffn_norm_artifact"] = artifact
+    plan["capability_gates"]["first_ffn_norm_program_emitted"] = True
+    return artifact
+
+
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
     if len(raw) == 0 or len(raw) % 4:
         raise LFM2FrontendError("F32 parameter image must contain complete words")
@@ -4046,6 +4241,7 @@ def build_export_plan(
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
+            "first_ffn_norm_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -4076,6 +4272,7 @@ def write_export_plan(
     first_layer_output: str | Path | None = None,
     first_shortconv_output: str | Path | None = None,
     first_mixer_output: str | Path | None = None,
+    first_ffn_norm_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -4109,6 +4306,8 @@ def write_export_plan(
         write_embedding_first_shortconv_core_image(plan, first_shortconv_output)
     if first_mixer_output is not None:
         write_embedding_first_shortconv_mixer_image(plan, first_mixer_output)
+    if first_ffn_norm_output is not None:
+        write_embedding_first_ffn_norm_image(plan, first_ffn_norm_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -4135,6 +4334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--first-layer-output", type=Path)
     parser.add_argument("--first-shortconv-output", type=Path)
     parser.add_argument("--first-mixer-output", type=Path)
+    parser.add_argument("--first-ffn-norm-output", type=Path)
     parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
@@ -4158,6 +4358,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         first_layer_output=arguments.first_layer_output,
         first_shortconv_output=arguments.first_shortconv_output,
         first_mixer_output=arguments.first_mixer_output,
+        first_ffn_norm_output=arguments.first_ffn_norm_output,
         calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
@@ -4186,6 +4387,7 @@ __all__ = [
     "LFM2FrontendError",
     "apply_static_calibration_profile",
     "build_embedding_first_norm_kernel_document",
+    "build_embedding_first_ffn_norm_kernel_document",
     "build_embedding_first_shortconv_core_kernel_document",
     "build_embedding_first_shortconv_in_proj_kernel_document",
     "build_embedding_first_shortconv_mixer_kernel_document",
@@ -4200,6 +4402,7 @@ __all__ = [
     "build_tokenizer_image",
     "load_static_calibration_profile",
     "write_external_weight_image",
+    "write_embedding_first_ffn_norm_image",
     "write_embedding_first_shortconv_core_image",
     "write_embedding_first_shortconv_in_proj_image",
     "write_embedding_first_shortconv_mixer_image",
