@@ -93,6 +93,12 @@ FP32 输出逐位一致，当前保守 ordered 调度为 741,510 cycle。该周�
 和 Reduce 被串行化的问题，后续整模型接入必须加入双缓冲与跨引擎流水，不能把这一
 功能基线直接外推为最终性能。
 
+线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
+基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
+重叠；因此 embedding、Norm、ShortConv 三路输出、Attention Q/K/V 和 FFN 分支可以
+由整图分配器直接连接，目标 CPU 不需要在固定 `LINEAR_A_L1/LINEAR_ACC_L1` 之间搬运。
+默认地址继续保持原单内核 ABI，已有 Q4/Q6 数值门禁不变。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

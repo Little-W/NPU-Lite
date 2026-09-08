@@ -559,6 +559,52 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             )
             self.assertEqual(document["metadata"]["final_weight_window"], 0)
 
+    def test_native_linear_l1_addresses_are_compiler_selected(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        name = "blk.2.attn_q.weight"
+        document = lfm2_static_frontend.build_native_linear_kernel_document(
+            plan,
+            name,
+            activation_l1_addr=0x08000,
+            accumulator_l1_addr=0x50000,
+        )
+        matrix = next(
+            operation
+            for operation in document["operations"]
+            if operation["opcode"] == "DIRECT_GEMM"
+        )
+        reduction = next(
+            operation
+            for operation in document["operations"]
+            if operation["opcode"] == "FP32_REDUCE_MAC"
+        )
+        self.assertEqual(
+            matrix["fields"]["common"]["src0"]["addr"], 0x08000
+        )
+        self.assertEqual(
+            reduction["fields"]["common"]["dst"]["addr"], 0x50000
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(command_image), len(operations) * 16)
+        with self.assertRaisesRegex(
+            lfm2_static_frontend.LFM2FrontendError,
+            "activation.*weight.*overlap",
+        ):
+            lfm2_static_frontend.build_native_linear_kernel_document(
+                plan, name, activation_l1_addr=0x10000
+            )
+        with self.assertRaisesRegex(
+            lfm2_static_frontend.LFM2FrontendError,
+            "accumulator L1 range exceeds",
+        ):
+            lfm2_static_frontend.build_native_linear_kernel_document(
+                plan, name, accumulator_l1_addr=0xFFFF0
+            )
+
     def test_real_checkpoint_exports_complete_static_topology(self) -> None:
         plan = lfm2_static_frontend.build_export_plan(
             MODEL, context_length=4096

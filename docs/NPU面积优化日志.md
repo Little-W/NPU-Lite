@@ -749,3 +749,16 @@ LFM2 静态前端新增模型专属 ShortConv core 描述生成器。GGUF 的 F3
 周期仍为 20,454。原人工 `1/2/-1` 系数回归也保持通过。该项关闭真实 ShortConv
 权重布局接入缺口，但 `in_proj/out_proj`、校准 scale 和跨 token 常驻状态尚未拼成
 完整 layer program，因此仍不宣称整 token 可执行，也不计作面积或时序优化。
+
+### 2026-09-09：线性内核 L1 地址改由整图编译器分配
+
+原生 Q4/Q6 线性 cmd128 生成器不再把 activation、weight staging、partial、scale 和
+FP32 accumulator 固定到一组函数内部常量。五个基址现在都是编译器构造参数，并在
+生成期检查 16-byte 对齐、1 MiB L1 越界和工作区互相覆盖。默认值维持既有单内核
+测试布局，因此未改变指令 ABI 或硬件参数；整 token 拼接器可把上游输出地址直接作为
+下游 activation 地址，消除目标 CPU 为适配固定内核入口而进行的中间搬运。
+
+真实 `blk.2.attn_q.weight` 已用自定义 `activation=0x08000`、
+`accumulator=0x50000` 汇编通过；测试同时验证 activation 与 weight 重叠以及 accumulator
+越界会在编译期拒绝。真实 Q4/Q6 默认地址汇编门禁保持通过。本项是整图连接能力进展，
+未产生新的周期、Vivado 面积或 100 MHz 时序数据。

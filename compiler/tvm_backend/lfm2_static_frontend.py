@@ -35,6 +35,7 @@ DEFAULT_CONTEXT_LENGTH = 4096
 ADDRESS_WINDOW_BYTES = 1 << 24
 WEIGHT_BINDING_ALIGNMENT = 1 << 15
 MAX_WEIGHT_WINDOWS = 16
+L1_BYTES = 1 << 20
 SHORTCONV_STATE_ROWS = 3
 TOKENIZER_MAGIC = b"LFMTOK1\0"
 TOKENIZER_HEADER_BYTES = 64
@@ -778,8 +779,19 @@ def build_native_linear_kernel_document(
     *,
     initial_weight_window: int = 0,
     restore_weight_window: bool = True,
+    activation_l1_addr: int = LINEAR_A_L1,
+    weight_l1_addr: int = LINEAR_B_L1,
+    partial_l1_addr: int = LINEAR_PARTIAL_L1,
+    scale_l1_addr: int = LINEAR_SCALE_L1,
+    accumulator_l1_addr: int = LINEAR_ACC_L1,
 ) -> dict[str, Any]:
-    """Lower one real native-Q4/Q6 M=1 linear plan to executable cmd128 IR."""
+    """Lower one real native-Q4/Q6 M=1 linear plan to executable cmd128 IR.
+
+    All L1 bases are compiler-selected instruction addresses.  They are
+    parameters of this builder rather than hardware configuration constants,
+    allowing a whole-model scheduler to connect producer and consumer buffers
+    without a target CPU copy.
+    """
 
     linear_plans = plan.get("linear_plans")
     if not isinstance(linear_plans, Mapping) or tensor_name not in linear_plans:
@@ -805,25 +817,67 @@ def build_native_linear_kernel_document(
             f"linear tensor {tensor_name!r} changed segment count"
         )
 
+    accumulator_elements = ((n + 15) // 16) * 16
+    workspace_ranges = [
+        ("activation", activation_l1_addr, k),
+        (
+            "weight",
+            weight_l1_addr,
+            max(int(segment["weight_bytes"]) for segment in exported_segments),
+        ),
+        (
+            "partial",
+            partial_l1_addr,
+            max(int(segment["partial_bytes"]) for segment in exported_segments),
+        ),
+        (
+            "scale",
+            scale_l1_addr,
+            max(int(segment["scale_bytes"]) for segment in exported_segments),
+        ),
+        ("accumulator", accumulator_l1_addr, accumulator_elements * 4),
+    ]
+    for name, address, byte_count in workspace_ranges:
+        if (
+            not isinstance(address, int)
+            or isinstance(address, bool)
+            or address < 0
+            or address % 16
+        ):
+            raise LFM2FrontendError(
+                f"linear {name} L1 address must be a non-negative 16-byte "
+                "aligned integer"
+            )
+        if byte_count < 1 or address > L1_BYTES - byte_count:
+            raise LFM2FrontendError(
+                f"linear {name} L1 range exceeds the {L1_BYTES}-byte L1"
+            )
+    sorted_ranges = sorted(workspace_ranges, key=lambda item: item[1])
+    for left, right in zip(sorted_ranges, sorted_ranges[1:]):
+        if left[1] + left[2] > right[1]:
+            raise LFM2FrontendError(
+                f"linear L1 ranges {left[0]!r} and {right[0]!r} overlap"
+            )
+
     tensors = {
-        "linear_b": {"addr": LINEAR_B_L1, "space": "l1", "dtype": b_dtype},
+        "linear_b": {"addr": weight_l1_addr, "space": "l1", "dtype": b_dtype},
         "linear_b_bytes": {
-            "addr": LINEAR_B_L1,
+            "addr": weight_l1_addr,
             "space": "l1",
             "dtype": "int8",
         },
         "linear_partial": {
-            "addr": LINEAR_PARTIAL_L1,
+            "addr": partial_l1_addr,
             "space": "l1",
             "dtype": "int32",
         },
         "linear_scale": {
-            "addr": LINEAR_SCALE_L1,
+            "addr": scale_l1_addr,
             "space": "l1",
             "dtype": "int32",
         },
         "linear_acc": {
-            "addr": LINEAR_ACC_L1,
+            "addr": accumulator_l1_addr,
             "space": "l1",
             "dtype": "int32",
         },
@@ -849,7 +903,6 @@ def build_native_linear_kernel_document(
             operation["flags"] = {"ordered": True}
         operations.append(operation)
 
-    accumulator_elements = ((n + 15) // 16) * 16
     append(
         "dma",
         "FILL",
@@ -921,7 +974,8 @@ def build_native_linear_kernel_document(
         else:
             matrix_fields["b_q6"] = True
         activation = {
-            "addr": LINEAR_A_L1 + int(exported["activation_byte_offset"]),
+            "addr": activation_l1_addr
+            + int(exported["activation_byte_offset"]),
             "space": "l1",
             "dtype": "int8",
         }
@@ -949,18 +1003,18 @@ def build_native_linear_kernel_document(
                 {
                     "common": {
                         "src0": {
-                            "addr": LINEAR_PARTIAL_L1
+                            "addr": partial_l1_addr
                             + int(reduction.partial_byte_offset),
                             "space": "l1",
                             "dtype": "int32",
                         },
                         "src1": {
-                            "addr": LINEAR_SCALE_L1 + relative_scale_offset,
+                            "addr": scale_l1_addr + relative_scale_offset,
                             "space": "l1",
                             "dtype": "int32",
                         },
                         "dst": {
-                            "addr": LINEAR_ACC_L1
+                            "addr": accumulator_l1_addr
                             + int(exported["n_start"]) * 4,
                             "space": "l1",
                             "dtype": "int32",
@@ -994,7 +1048,11 @@ def build_native_linear_kernel_document(
             "tensor": tensor_name,
             "shape_k_n": [k, n],
             "quantization": quantization,
-            "accumulator_l1_addr": LINEAR_ACC_L1,
+            "activation_l1_addr": activation_l1_addr,
+            "weight_l1_addr": weight_l1_addr,
+            "partial_l1_addr": partial_l1_addr,
+            "scale_l1_addr": scale_l1_addr,
+            "accumulator_l1_addr": accumulator_l1_addr,
             "accumulator_elements": accumulator_elements,
             "initial_weight_window": initial_weight_window,
             "final_weight_window": 0 if restore_weight_window else current_window,
