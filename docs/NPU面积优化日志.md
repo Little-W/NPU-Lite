@@ -548,3 +548,11 @@ Matrix partial 与编译器生成的 scale record 均保持 16 lane、64 byte �
 PE 把 Q6 权重分为 unsigned low4 与 sign-extended high2，把 INT8 activation 分为 unsigned low4 与 signed high4，复用既有 16 个 4×4 叶乘法器组合四个 8×6 乘积，并沿用 INT8 的两条 signed32 累加 lane。每个 PE 每拍完成 4 个 W6A8 MAC，16 PE 合计 64 MAC/cycle，即 100 MHz 下 6.4 GMAC/s；没有增加另一组乘法器或累加器。M=1 A 流水缓存不引入模型相关 RTL 参数：每条命令按 K 和格式动态装载实际 root，A/B/partial 的 L1 地址、stride 与 region size 均由编译器生成。W6A8 单条 K 上限为 2048，超过上限时编译器按 256-K 对齐自动切段；实际 LM Head K=1024 只装载 256 个 A root。
 
 Assembler、Driver、CModel、Inline Decode、Direct Controller 和共享 PE 已使用同一 bit5、K 上限及互斥规则。随机 PE 回归在 400,000 周期内覆盖 W6A8；Direct RTL 边界用例使用 N=16、K=2048、B 高两位带毒填充，逐 lane 对照 signed Q6 软件参考，并检查 `pe_steady_x1000=1000`、`pe_space_x1000=1000`。编译器的 Q6 planner 另以 K=4096 验证自动拆成两个 K=2048 段；Q4/Q6 调度均改为 K segment 外层、N tile 内层，使相同 A 段连续消费，并修正 W6 compact A 每四个 K 占 8 byte 时的物理偏移 `2*k_start`。Inline Decode 的 compact-A `region_a` 同步修正为完整 group 数乘每组字节数，避免边界检查只覆盖首个 8-byte root。后续通过指令级 A 保留和 Matrix→Complex ping-pong partial buffer 消除重复装载与部分和往返。Driver、CModel 43 项、LFM2/Assembler 47 项、Matrix/PE RTL、Control 全套及目标 lint 均通过。本项是原生精度和吞吐路径更新，尚未给出 Vivado 面积或 100 MHz 时序结论，不计为面积正向优化。
+
+### 2026-09-08：LFM2.5 精确周期预算与 ShortConv 缺口审计
+
+新增 `compiler/traditional/lfm2_decode_budget.py` 和模型回归，直接读取 SHA256 为 `3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d` 的实际 GGUF，对每个权重执行现有 Q4/Q6 planner，并把模型精确值、局部 RTL 实测值和待验证设计目标分开输出。线性路径共 354418688 MAC、19072 条 Matrix、26240 条 Reduce；当前无停顿 Matrix 与 Complex 周期分别为 18207872 和 38747392。通过指令级 A 保留可把 Matrix 降至 14895962 cycle，但这些仍是局部周期，不是整 token 仿真结果。
+
+ShortConv 审计修正了旧统计口径：`in_proj/out_proj` 已计入 Matrix，3-tap Conv 的 122880 byte F32 权重已计入 DDR；两次 gate MUL、depthwise Conv、状态更新和格式转换还没有由整图 lowerer 生成命令。10 层共增加 20480 次门控 MUL 和 30720 次 Conv MAC。共享 PE 两次 1024 元素 INT8 MUL 和 Complex 四次 `FP32_REDUCE_MAC(rows=3,length=256)` 的局部 RTL 实测累计为 155560 cycle/token；完整 ShortConv 附加目标定为不超过 300000 cycle/token，并明确需要 `DMA_SCATTER_ND` 维护三行环形状态。
+
+在原生压缩权重、640 MB/s 持续 DDR 带宽、Complex 归约 0.5 element/cycle 和尾部工作 2.4M cycle 的设计条件下，context=4096 预算为 40436132 cycle/token，对应 2.473 token/s。这是设计预测；完整 LFM lowering、实际 DDR 计数器和一 token SoC RTL 仿真完成前，不宣称已达到 2 token/s。本项未修改 RTL，不计入面积或 100 MHz 时序结果。

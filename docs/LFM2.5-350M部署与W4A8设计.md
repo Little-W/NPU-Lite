@@ -34,6 +34,12 @@ sha256 = 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d
 
 模型为 16 层、hidden size 1024、FFN size 4608、16 个 attention head、8 个 KV head、词表 65536、最大 context 128K；10 层为 short convolution，6 层为 attention。架构语义以 Transformers 的 [LFM2 实现](https://github.com/huggingface/transformers/blob/main/src/transformers/models/lfm2/modeling_lfm2.py) 为准。
 
+### 2.1 ShortConv 硬件映射和统计口径
+
+ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层 3-tap depthwise Conv 的 122880-byte F32 权重也已计入固定权重流量。完整 ShortConv 还没有进入 LFM 整图 lowering；旧周期统计没有计入 `B⊙x`、3-tap Conv、`C⊙conv(u)`、环形状态更新和格式转换。
+
+每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。候选静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并由需新增的 `DMA_SCATTER_ND` 维护 INT32 三行环形状态。局部 RTL 已测算术主体为 155560 cycle/token；加上未测的重量化和状态地址更新后，完整附加预算为不超过 300000 cycle/token。在整图 lowerer 生成并执行真实命令前，该项属于可实现设计预算，不属于已完成的硬件加速。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

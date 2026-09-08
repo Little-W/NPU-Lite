@@ -1,154 +1,256 @@
-# LFM2.5-350M 100 MHz 下 2 token/s 性能预算
+# LFM2.5-350M 100 MHz 下 2 token/s 精确性能预算
 
-## 1. 目标与基线
+## 1. 结论与成立条件
 
-本文把稳态 decode 的目标定义为：NPU/SoC 主频 100 MHz，平均每个新 token 不超过 50,000,000 cycle，即至少 2 token/s。prefill 单独计量，不把首 token 延迟混入稳态 decode 指标。
+稳态 decode 的目标是 100 MHz 下每个新 token 不超过 50,000,000 cycle，即至少 2 token/s。prefill 单独计量。
 
-分析基于提交 `40c5e76` 和本地模型：
+当前代码还不能证明已经达到目标。真实 GGUF 权重按现有 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。仓库目前也没有完整的 LFM decode 图及可执行的整 token program，因此这些数字是逐张量展开后的精确计划值和局部 RTL 实测值，不是整 token 实测结果。
+
+可实现方案采用以下五项强制条件：
+
+1. DDR 64-bit 接口在 100 MHz 下持续达到至少 640 MB/s；
+2. Q4_0/Q6_K 权重保持 GGUF 原生压缩存储，由 DMA 或 L1 入口完成解码；
+3. 同一 K 段的 A 只装载一次，并连续服务全部 N tile；
+4. Matrix partial 通过片上双缓冲直接交给 Complex，FP32 目标累加器跨 block 驻留，Complex 归约持续吞吐不低于 0.5 element/cycle；
+5. 一个 token 由一份常驻静态 program 完成，CPU 每 token 只写 token id、position、valid context 并执行一次启动和一次完成处理。
+
+满足上述条件时，context=4096 的设计预算为 40,436,132 cycle/token，对应 2.473 token/s，余量为 9,563,868 cycle。Complex 若只达到 0.4 element/cycle，采用逐层相关关系计算后为 42,320,292 cycle/token，对应 2.363 token/s，仍保留 7,679,708 cycle。当前展开存储在相同条件下只有 2,252,508 cycle 余量，因此正式实现应以原生压缩存储为主。
+
+表 1 给出数字的证据类型。
+
+| 数字 | 类型 | 含义 |
+| --- | --- | --- |
+| tensor 数、形状、byte、MAC | 静态精确值 | 直接读取指定 GGUF |
+| Matrix/Reduce 命令数 | 静态精确值 | 对每张实际权重执行现有 planner |
+| Matrix/Complex 周期 | 局部 RTL 实测值 | 两周期 L1、无停顿、无其他引擎争用 |
+| 640 MB/s、0.5 element/cycle、尾延迟 | 设计目标 | 尚需 RTL/SoC 计数器验证 |
+| 整 token 周期 | 尚未实测 | 完整 LFM lowering 和一 token RTL/SoC 运行尚未完成 |
+
+## 2. 模型与硬件基线
 
 - 模型：`.work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf`
 - SHA256：`3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d`
-- 文件大小：219,312,832 byte；tensor payload 为 216,923,136 byte
-- 结构：16 层、hidden size 1024、FFN 4608、6 个 Attention 层、10 个 ShortConv 层、词表 65536
-- 当前阵列峰值：W4A8 为 128 MAC/cycle，W6A8 为 64 MAC/cycle，INT8 为 64 MAC/cycle
-- 外存接口上限：64 bit × 100 MHz = 800 MB/s
+- 文件大小：219,312,832 byte；tensor 数据为 216,923,136 byte
+- 结构：16 层、hidden size 1024、FFN 4608、16 个 query head、8 个 KV head、head dim 64
+- ShortConv 层：0、1、3、4、6、7、9、11、13、15
+- Attention 层：2、5、8、10、12、14
+- 权重：92 个 Q4_0 tensor、1 个共享 Q6_K embedding/LM Head tensor、55 个 F32 tensor
+- 当前阵列：W4A8 为 128 MAC/cycle，W6A8 和 INT8 为 64 MAC/cycle
+- 理想外存线率：8 byte/cycle，即 800 MB/s
 
-2 token/s 是指定上下文长度下的系统指标。128K 上下文仅 6 层 INT8 KV 读取就约为 786.4 MB/token，已经超过本接口在 500 ms 内可传输的 400 MB，因此首轮验收采用 context ≤ 2048，context=4096 作为带宽利用率达到 80% 后的扩展验收点。
+每个 Attention 层保存 8 个 K head 和 8 个 V head。采用 INT8 KV 且不复制 GQA 数据时，6 层每个上下文 token 需要 6,144 byte 读取，新 token 的 KV 追加需要 6,144 byte。
 
-## 2. 实际模型计算量
+## 3. 可重复的预算生成方法
 
-每个 decode token 的固定线性计算为：
+预算工具为 [lfm2_decode_budget.py](../compiler/traditional/lfm2_decode_budget.py)，对应测试为 [test_lfm2_decode_budget.py](../compiler/tests/test_lfm2_decode_budget.py)。执行命令如下：
 
-| 路径 | MAC/token | 峰值 MAC/cycle | 理想周期 | 理想时间 |
-| --- | ---: | ---: | ---: | ---: |
-| 92 个 Q4_0 线性权重，W4A8 | 287,309,824 | 128 | 2,244,608 | 22.446 ms |
-| Q6_K LM Head，W6A8 | 67,108,864 | 64 | 1,048,576 | 10.486 ms |
-| 固定线性合计 | 354,418,688 | — | 3,293,184 | 32.932 ms |
+```bash
+python3 compiler/traditional/lfm2_decode_budget.py \
+  .work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf \
+  --indent 2 > .work/lfm2_decode_budget.json
 
-Attention 的 QK 与 PV 随上下文长度 `L` 增长，共 `12,288 × L` MAC；若使用 64 MAC/cycle 的 INT8 阵列，需要 `192 × L` cycle。`L=4096` 时为 786,432 cycle。
+python3 -m unittest compiler.tests.test_lfm2_decode_budget -v
+```
 
-因此整 token 的 PE active 比例不可能达到 95%。利用率门禁定义为：A/B 数据就绪的 Matrix 计算窗口内，PE 有效发射周期占比至少 95%；DDR、Complex 和控制等待另行计数。
+脚本校验模型摘要、逐层数据量、planner 命令数、局部 RTL 周期和 2048/4096 两档上下文预算。更换模型文件后，固定数据量不一致会立即报错，防止旧预算被误用于新模型。
 
-## 3. 当前展开布局的流量下限
+## 4. 逐层计算、命令和局部 RTL 周期
 
-当前 Direct 部署布局保留原生数值，但把量化码和 scale 展开为硬件直接消费格式：
+表 2 把 16 个 block 和共享 LM Head 按实际层型汇总。固定数据包括该层线性权重和 F32 参数；最终 4,096-byte norm 权重单列。命令图像下限按每条 Matrix 配置一条 code DMA、一条 scale DMA，再加 Reduce 命令计算。
 
-| 数据 | byte/token |
-| --- | ---: |
-| Q4 code | 143,654,912 |
-| Q4 FP32 block scale | 35,913,728 |
-| Q6 byte-contained code | 67,108,864 |
-| Q6 FP32 effective scale | 16,777,216 |
-| F32 norm/conv 参数 | 261,120 |
-| 固定合计 | 263,715,840 |
+| 阶段 | 数量 | 线性 MAC/token | 展开数据/byte | 原生数据/byte | Matrix 命令 | Reduce 命令 | 命令图像下限/条 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ShortConv block | 10 | 183,500,800 | 114,892,800 | 103,424,000 | 9,600 | 11,520 | 40,320 |
+| Attention block 固定部分 | 6 | 103,809,024 | 64,932,864 | 58,444,800 | 5,376 | 6,528 | 22,656 |
+| Q6_K LM Head | 1 | 67,108,864 | 83,886,080 | 55,050,240 | 4,096 | 8,192 | 20,480 |
+| 最终 norm 参数 | 1 | 0 | 4,096 | 4,096 | 0 | 0 | 0 |
+| 合计 | — | 354,418,688 | 263,715,840 | 216,923,136 | 19,072 | 26,240 | 83,456 |
 
-固定数据在 800 MB/s 理论峰值下需要 32,964,480 cycle，即 329.645 ms。仅这一项的 roofline 是 3.034 token/s，2 token/s 已占理论总线带宽的 65.93%。
+一层 ShortConv 的固定值为 18,350,080 线性 MAC、11,489,280 byte 展开数据、10,342,400 byte 原生数据、960 条 Matrix 和 1,152 条 Reduce。一层 Attention 的固定值为 17,301,504 线性 MAC、10,822,144 byte 展开数据、9,740,800 byte 原生数据、896 条 Matrix 和 1,088 条 Reduce。
 
-6 个 Attention 层若对 GQA 的同一 K/V 只读取一次，INT8 KV 最小流量为 `6,144 × L` byte/token。因此：
+表 3 给出实际权重 planner 在当前 RTL 局部测试结果上的累计周期。
 
-`DDR_byte/token = 263,715,840 + 6,144 × L`
+| 阶段 | Matrix 当前/cycle | Matrix 保留 A/cycle | Complex 当前/cycle |
+| --- | ---: | ---: | ---: |
+| 10 个 ShortConv block | 7,932,800 | 6,491,000 | 16,867,840 |
+| 6 个 Attention block 固定部分 | 4,487,424 | 3,673,824 | 9,542,400 |
+| LM Head | 5,787,648 | 4,731,138 | 12,337,152 |
+| 合计 | 18,207,872 | 14,895,962 | 38,747,392 |
 
-`DDR_cycle_min = 32,964,480 + 768 × L`
+当前 planner 若用于完整模型，会产生 3,293,184 个 Matrix group、823,296 个 16-lane partial row 和 13,172,736 个 scale MAC 元素。完整 LFM lowerer 尚不存在，因此不能把这些命令称为已经生成的整模型程序。
 
-| context | 总流量 | 2 token/s 所需带宽 | 理论总线占用 |
-| ---: | ---: | ---: | ---: |
-| 2048 | 276.30 MB | 552.6 MB/s | 69.1% |
-| 4096 | 288.88 MB | 577.8 MB/s | 72.2% |
-| 8192 | 314.05 MB | 628.1 MB/s | 78.5% |
+## 5. ShortConv 是否已经硬件化
 
-4K 上下文按 80% 有效带宽，即 640 MB/s 计算，需要 45,137,760 cycle，只留下 4,862,240 cycle 给不能被 DMA 覆盖的计算、调度和 CPU 工作。
+结论是：`in_proj` 和 `out_proj` 已能使用 Q4 Matrix 路径，3-tap Conv 权重也已经计入固定数据；ShortConv 的完整算子还没有进入 LFM 编译流程，因此没有已经生成并执行的硬件命令，也没有完整算子实测周期。
 
-## 4. 50M 周期分配
+官方 LFM2 实现的单 token ShortConv 顺序为：`BCx=in_proj(h)`，拆分 B、C、x，计算 `u=B⊙x`，对 u 执行按通道 3-tap causal Conv，再计算 `y=C⊙conv(u)`，最后执行 `out_proj(y)`。参考实现见 [Hugging Face LFM2ShortConv](https://github.com/huggingface/transformers/blob/main/src/transformers/models/lfm2/modeling_lfm2.py)。
 
-4K 上下文的目标分配如下。ShortConv、Attention 和 LM Head 的预算按 80% DDR 效率计入，Matrix 与 Complex 必须尽量隐藏在对应 DMA 窗口内。
+10 层的附加工作为：
 
-| 阶段 | 目标周期/token | 时间 | 约束 |
+| 项目 | 每层 | 全模型/token | 是否已计入旧周期表 |
 | --- | ---: | ---: | --- |
-| 10 个 ShortConv block | 17,952,000 | 179.520 ms | 权重只读一次，状态留在片上 |
-| 6 个 Attention block | 14,077,920 | 140.779 ms | 包含 4K KV；GQA 复用 K/V |
-| LM Head | 13,107,200 | 131.072 ms | W6A8 与 scale reduction 重叠 |
-| embedding 与最终 norm | 1,000 | 0.010 ms | embedding 使用原生 Q6 gather |
-| 非线性、Norm、RoPE、Softmax | 1,500,000 | 15.000 ms | 只计无法被 DMA 覆盖的尾延迟 |
-| program/scheduler/L1 冲突 | 800,000 | 8.000 ms | 整 token 静态 program |
-| CPU doorbell/IRQ | 100,000 | 1.000 ms | 每 token 一次启动、一次完成 |
-| 余量 | 2,461,880 | 24.619 ms | 总线波动及尾部气泡 |
-| 合计 | 50,000,000 | 500.000 ms | 2 token/s |
+| `B⊙x` | 1,024 MUL | 10,240 MUL | 否 |
+| 3-tap depthwise Conv | 3,072 MAC | 30,720 MAC | 只计权重 byte，未计命令周期 |
+| `C⊙conv(u)` | 1,024 MUL | 10,240 MUL | 否 |
+| 合计乘积项 | 5,120 | 51,200 | 否 |
 
-当前布局每 token 约有 19,072 条 Matrix 命令和 26,240 条 `FP32_REDUCE_MAC` 命令。它们必须由常驻 program sequencer 执行，不能逐条回到 CPU，也不能逐条 reset/start/stop Runtime。
+采用 INT32 三行环形状态时，10 层常驻状态为 `10×3×1024×4 = 122,880 byte`，每 token 只追加 40,960 byte 新状态，均留在 L1BUF，不产生 DDR 状态流量。Conv 的 122,880-byte F32 权重已经包含在表 2 的 ShortConv 固定数据中。
 
-## 5. A/B 与 partial 的调度合同
+现有 Matrix/Complex 算术硬件与需新增的 `DMA_SCATTER_ND` 状态写入能力可组成以下静态宏，不需要 CPU 浮点：
 
-A/B 输入、输出和部分和的 L1BUF 基址、stride、region size、生存期与复用关系全部由编译器写入指令。模型大小不生成 `M1_A_CACHE_ROOTS` 一类 RTL 参数，同一份 bitstream 必须运行不同模型。
+1. Matrix 完成 `in_proj`，`FP32_REQUANTIZE` 生成 B、C、x 的 INT8 数据；
+2. 共享 Matrix/Vector PE 执行 INT8 `B⊙x`，直接写 INT32 新状态；
+3. `DMA_SCATTER_ND` 按状态头位置写入三行环形区；
+4. 四条 `FP32_REDUCE_MAC(rows=3,length=256)` 完成 1,024 通道 3-tap Conv，激活尺度在编译期乘入 F32 Conv 权重；
+5. `FP32_REQUANTIZE` 把 Conv 结果变为 INT8；
+6. 共享 PE 执行 INT8 `C⊙conv(u)`，随后 `REQUANTIZE` 直接生成 `out_proj` 所需的紧凑 INT8 A；
+7. Matrix 完成 `out_proj`。
 
-物理流水缓冲只提供固定架构上限；每条命令的实际装载量由 K 和数据格式确定。超过单条指令上限时，编译器静态切 K 段：W4A8 不超过 4096 K，W6A8 不超过 2048 K，并保持 Q4 的 64-K 和 Q6 的 256-K 地址对齐。当前 LFM2.5 LM Head 的 K=1024 只需装载 256 个 64-bit W6 compact-A root。
+局部 RTL 实测中，一次 1,024 元素共享 PE INT8 MUL 为 4,612 cycle；一次 `FP32_REDUCE_MAC(rows=3,length=256)` 为 1,583 cycle。两次 MUL 和四次 Conv Reduce 的已测部分为每层 15,556 cycle，全模型 155,560 cycle。输入、Conv 输出和紧凑 A 的转换以及环形状态地址更新尚未测量，ShortConv 完整附加预算暂定不超过 300,000 cycle/token。完成 lowering 后必须用生成的真实命令替换该目标值；在此之前不得声称 Conv 已完成硬件加速。
 
-编译器必须按 K segment 外层、N tile 内层排列命令，使同一个 A segment 连续服务全部 N tiles，并通过指令标志保留 A。当前逐 N tile 重新装载 A 会产生约 26.35 MB/token 的 L1 读取；按矩阵保留 A 后约为 153.6 KB/token，进一步让 Q/K/V 与 Gate/Up 共享同一量化输入后约为 124.9 KB/token。
+## 6. Matrix 与 Complex 的局部实测
 
-W6 compact A 每四个 K 使用一个 8-byte root，因此多 K 段的物理 A 偏移为 `2 × k_start`；不能直接使用逻辑元素偏移 `k_start`。
+表 4 的 Matrix 周期来自 Direct Engine 两周期 L1、无停顿测试。`compute cycle` 表示 PE 发射窗口，不包括 A 装载、partial 写回和任务切换。
 
-## 6. Complex 与片上数据流门禁
+| 数据路径 | K | 总周期 | compute cycle |
+| --- | ---: | ---: | ---: |
+| Q4 partial | 512 | 357 | 64 |
+| Q4 partial | 1024 | 709 | 128 |
+| Q4 partial | 4096 | 2,821 | 512 |
+| Q6 partial | 1024 | 1,413 | 256 |
+| Q6 partial | 2048 | 2,821 | 512 |
+| 常规 INT8 QK | 64 | 32 | 16 |
+| 常规 INT8 PV | 2048 | 528 | 512 |
+| 常规 INT8 PV | 4096 | 1,040 | 1,024 |
 
-每 token 的 Q4 scale MAC 为 8,978,432 项，Q6 scale MAC 为 4,194,304 项，总计 13,172,736 项。若普通 L1 路径每两项执行三次读和一次写，理论下限已经达到 26,345,472 cycle。
+令 `G` 为命令的 K group 数，`P` 为 partial row 数，当前 Q4/Q6 partial 命令周期满足：
 
-为了把归约隐藏在 DDR 窗口内，`FP32_REDUCE_MAC` 的长期有效吞吐不得低于 0.4 element/cycle。实现应当满足：
+`C_fill = 2G + 14P + 5`
 
-1. Matrix partial 直接进入 Complex ping-pong buffer，不写回 DDR；
-2. 16-lane FP32 目标累加跨 block 驻留，取消每行 old-dst 的 L1 读写；
-3. 下一块 B/scale DMA 与当前 Matrix/Complex 同时运行；
-4. RMSNorm 使用整数 sumsq 与每行一次 rsqrt；SwiGLU 融合 SiLU 和 gate 乘；Softmax 使用分片 max、sum、normalize 三阶段流水；
-5. Complex decode 路径的总不可覆盖尾延迟不超过 1.5M cycle/token。
+保留已装载 A 后为：
 
-## 7. 编译器与硬件实施顺序
+`C_hit = G + 14P + 3`
 
-### P0：整模型静态程序
+每次命中节省 `G + 2` cycle。全模型当前 A 装载为 3,293,184 个 64-bit beat，即 26,345,472 byte；按 tensor/K 段保留后只有 109 次填充、18,963 次命中和 19,200 beat，即 153,600 byte，减少 99.417%，同时节省 3,311,910 Matrix cycle。Q/K/V 和 Gate/Up 进一步共用相同输入时可降至约 124,928 byte，但首个实现以 153,600 byte 为验收值。
 
-- 生成真正可执行的 LFM2.5 整 token program；
-- 模型常量直接绑定 package/DDR 地址，禁止复制到 CPU arena；
-- workspace 与命令常驻，每 token 只更新 token id、position 和 valid context；
-- 每 token 一次 doorbell；出现 CPU 大搬运、CPU 软浮点或未 lower 的大算子时编译失败。
+Complex 局部实测为：16-row `FP32_REDUCE_MAC` 需要 754 cycle 和 512 次 L1 请求；32-row 需要 1,506 cycle 和 1,024 次 L1 请求。当前累计吞吐为 `13,172,736 / 38,747,392 = 0.340 element/cycle`。现有两条 FP 算术 lane 的算术上限为 2 element/cycle，因此 0.5 element/cycle 不要求新增 FP 乘加阵列，主要工作是取消逐行排空、old-dst 往返和 L1 仲裁等待。
 
-### P1：线性层数据流
+## 7. 当前结构不能达到 2 token/s 的原因
 
-- 将原生 Q4/Q6 planner lower 为 DMA 双缓冲、长 K Direct、片上 scale reduction 和下游消费；
-- 用指令表达 A retain/reload，按 K segment 外层排列 N tile；
-- Q/K/V 以及 Gate/Up 共用量化激活；
-- Matrix partial 和 accumulator 不经过 DDR。
+823,296 个 partial row 每行写八个 64-bit word，产生 6,586,368 次 L1 写请求和 52,690,944 byte 片上流量。随后 Complex 每行发出 32 次源、scale 和目标访问，共 26,345,472 次 L1 请求。再加 3,293,184 次 Matrix B group 读取，即使不计 19,200 beat 的保留 A 填充，普通 L1 路径也至少承担 36,225,024 次请求。
 
-### P2：LFM 必需算子
+这些访问和 DDR→L1 DMA 同时争用 bank，会使局部无停顿周期失效。增加 L1 真多端口会放大面积，正确修改是：
 
-- 原生 Q6_K embedding gather/dequant；
-- KV append 的间接目的地址或 `DMA_SCATTER_ND`；
-- `SHORTCONV_STEP`：in projection、B×x、3-tap depthwise state、C×y、out projection；
-- QK/PV 到共享 Matrix 阵列的实际 lowering；
-- LM Head W6A8、scale reduction 与分片 Argmax 直连，禁止落完整 65536 logits。
+1. Matrix partial 进入两个固定深度的 16-lane FIFO；
+2. Complex 从 FIFO 读取 partial，从 scale 流读取尺度值；
+3. 每个 N tile 的 16-lane FP32 accumulator 在 Complex 内保存到最后一个 K block；
+4. 完成一个 tile 后只写一次最终结果；
+5. DMA 在另一组 B/scale 缓冲中预取下一 tile。
 
-### P3：带宽余量
+该修改把归约目标从当前 38,747,392 cycle 降到 0.5 element/cycle 对应的 26,345,472 cycle，并允许它与权重 DMA 和 Matrix 流水重叠。它同时删除 52,690,944 byte partial 写入及其后续读取，是达到 50M cycle 的必要条件。
 
-- Q4 scale 直接消费源 FP16；
-- Q6 直接消费 packed 6-bit code、原生 FP16 delta 与 INT8 subgroup scale；
-- 所有压缩保持原生量化数值语义，并通过逐层 checkpoint 和整 token 文本回归。
+## 8. DDR 流量和可达速度
 
-完全消费原生 GGUF 块时，固定模型流量可从 263.72 MB/token 降到 216.92 MB/token；4K 上下文、80% 总线效率下约需 37.83M cycle，能给 Complex 和控制留下约 12.17M cycle。
+当前展开数据为：Q4 code 143,654,912 byte、Q4 FP32 scale 35,913,728 byte、Q6 byte code 67,108,864 byte、Q6 FP32 effective scale 16,777,216 byte、F32 参数 261,120 byte。原生 GGUF tensor 数据为 216,923,136 byte，比展开数据少 46,792,704 byte；在 640 MB/s 下每 token 节省 7,311,360 cycle。
 
-## 8. 验收计数器
+系统流量下限采用以下公式：
 
-首个完整 token 的 CModel 和 RTL/SoC 验证都应报告：
+`byte_token = fixed_weight + 840 + 6,144L + 6,144 + 1,335,296`
 
-- 总 cycle 及每层 cycle；
-- DDR read/write byte、平均 burst 长度和有效带宽；
+其中 840 byte 是共享 Q6_K tensor 的单行 embedding gather，`6,144L` 是 6 层 INT8 KV 读取，6,144 byte 是 KV 追加，1,335,296 byte 是 83,456 条线性计划命令。该公式尚未计入 Attention、ShortConv 静态宏和非线性函数的额外命令，也未计入错误的数据回写，因此属于系统下限。
+
+| context | 存储格式 | byte/token | 800 MB/s 周期 | 640 MB/s 周期 | 达到 2 token/s 的最低带宽 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2048 | 当前展开 | 277,641,032 | 34,705,129 | 43,381,412 | 555.282 MB/s |
+| 2048 | 原生压缩 | 230,848,328 | 28,856,041 | 36,070,052 | 461.697 MB/s |
+| 4096 | 当前展开 | 290,223,944 | 36,277,993 | 45,347,492 | 580.448 MB/s |
+| 4096 | 原生压缩 | 243,431,240 | 30,428,905 | 38,036,132 | 486.862 MB/s |
+
+[ddr_sim_axi_controller.sv](../soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv) 在 `DDR_T_CCD=2` 且打开时序模型时，连续 beat 上限只有 4 byte/cycle，即 400 MB/s。此时 4K 的展开和原生数据分别至少需要 72,555,986 和 60,857,810 cycle，均无法达到 2 token/s。当前 Verilator 和 VCS chat testbench 把 `DDR_SIM_ENABLE_TIMING` 设为 0，只能证明功能和理想 RAM 情况，不能作为 DDR 性能证据。FPGA 验收必须使用实际 DDR 控制器计数器证明持续带宽，若物理接口低于约 580 MB/s，应提高 DDR 用户接口位宽或频率。
+
+## 9. 50M 周期设计预算
+
+在 0.5 element/cycle 下，各层线性归约均可隐藏在本层原生权重读取时间内；4K Attention 的 QK/PV 局部实测 1,185,792 cycle，也可隐藏在 3,932,160-cycle KV 读取窗口内。尾延迟目标在 2K 为 2,000,000 cycle，在 4K 为 2,400,000 cycle，具体分配为：ShortConv 附加工作不超过 0.3M，其他非线性函数及 Softmax 尾部不超过 0.8M/1.2M，scheduler 和剩余 L1 冲突不超过 0.8M，CPU 不超过 0.1M。
+
+| context | 方案 | 总周期目标 | 预计 token/s | 距 50M 余量 |
+| ---: | --- | ---: | ---: | ---: |
+| 2048 | 当前展开、0.5 element/cycle | 45,381,412 | 2.204 | 4,618,588 |
+| 2048 | 原生压缩、0.5 element/cycle | 38,070,052 | 2.627 | 11,929,948 |
+| 2048 | 原生压缩、0.4 element/cycle | 39,954,212 | 2.503 | 10,045,788 |
+| 4096 | 当前展开、0.5 element/cycle | 47,747,492 | 2.094 | 2,252,508 |
+| 4096 | 原生压缩、0.5 element/cycle | 40,436,132 | 2.473 | 9,563,868 |
+| 4096 | 原生压缩、0.4 element/cycle | 42,320,292 | 2.363 | 7,679,708 |
+
+原生压缩、0.4 element/cycle 的逐层计算比简单的全局 `max(DDR, Complex)` 更保守。LM Head 的 4,194,304 个 scale MAC 在 0.4 element/cycle 下需要 10,485,760 cycle，高于其 8,601,600-cycle 原生权重读取时间，因此额外计入 1,884,160 cycle。0.5 element/cycle 时 LM Head 归约为 8,388,608 cycle，可以完全隐藏。
+
+上述总周期仍是设计预算。新增命令、实际 DDR 效率和剩余片上冲突必须由完整 program 的计数器复核。原生 4K 方案有 9.56M cycle 余量，可吸收约 61.2 MB 的额外 640 MB/s 等效流量；展开方案只有约 14.4 MB 等效余量，不适合作为最终方案。
+
+## 10. 可实现的分阶段方案
+
+### 10.1 P0：生成真实整 token 静态计划
+
+新增 `compiler/tvm_backend/lfm2_static_frontend.py`，从 [lfm2_gguf.py](../compiler/traditional/lfm2_gguf.py) 的真实模型描述构造 16 层、M=1、固定形状的 decode 图。先用缩小层数和词表的 fixture 验证，再生成完整模型。
+
+静态 AOT manifest 必须给出 CPU/NPU/copy step 数、NPU program 数、constant staging byte、state byte、每个 C symbol 和软浮点符号。当前 TVM partition 将 1024-wide 定点 RMSNorm 限制在 256，应放宽到下游已经支持的 4096；LFM 每 token 有 33 个 1024 元素 RMSNorm，完成后要求这些节点全部进入 NPU。按 INT8 输入输出计算，可删除 67,584 byte CPU 侧 copy；若两侧都经过 DDR，则删除 135,168 byte DDR 读写。
+
+ShortConv 必须按第 5 节的宏生成命令和状态区。manifest 需单列 10 层的 gate MUL、Conv Reduce、状态更新、格式转换命令和周期；缺少任一项时不得通过性能构建。
+
+### 10.2 P1：常驻 session 和一次启动
+
+当前 [tvm_generated_npu_runner.py](../compiler/tvm_backend/tvm_generated_npu_runner.py) 对每个 NPU artifact 清 arena、复制常量和 program、soft reset、config、start、wait、stop。生成入口应拆为 `generated_init()` 和 `generated_run_token()`：初始化只执行一次，后续 token 只更新三个小输入并启动常驻 program。
+
+`StaticTensor` 增加跨 token state 和外部模型常量存储类型；多输出改为 tuple 或显式 state 副作用。若当前展开常量每 token 被完整复制，常驻后可删除 263,715,840 byte 复制，即 DDR→DDR 情况下 527,431,680 byte 总事务；这项数字描述现有 runner 行为应用于完整 LFM 后的结果，不是已经测得的 LFM 流量。
+
+### 10.3 P2：解决 16 MiB 指令地址窗口
+
+当前每个地址根的相对偏移只有 24 bit。单层固定数据为 10.82 MB 或 11.49 MB，可逐层安排；83.89 MB 的 LM Head 需要 16 个约 5.24 MB 的词表块。建议新增排空型 `GADDR_REBASE_REL(selector, signed_delta)` 控制指令：前序任务和 ACK 全部完成后更新指定地址根，后续命令使用新根，program 结束前恢复初值。
+
+16 个 layer window 加 16 个 LM Head window 约需 32 次地址根更新。验收要求 83,456 条线性基础命令和其他算子命令只执行一次 `program_launch`，地址越界、未对齐和任务未排空时必须报错。
+
+### 10.4 P3：A 保留和 Matrix→Complex 流水
+
+Direct payload bit 6 和内部 Matrix flag bit 12 当前未占用，可用于 `reuse_a`。缓存签名至少包含 A 基址、K、数据格式、紧凑标志和分段范围；reset、异常或签名不一致时强制重装。该功能的精确收益为 3,311,910 Matrix cycle 和 26,191,872 byte A 读取。
+
+随后增加 Matrix partial 双缓冲和 Complex 16-lane 常驻 accumulator，目标为：partial DDR byte=0、普通 L1 partial 往返=0、Complex 持续吞吐至少 0.5 element/cycle、Matrix 数据就绪窗口 PE issue 不低于 95%。
+
+### 10.5 P4：原生权重和 LFM 必需算子
+
+- Q4_0：DMA/L1 入口读取 packed nibble 与 FP16 scale，保持原生 block 数值规则；
+- Q6_K embedding：`DMA_GATHER_ND` 读取 840-byte 行，新增 Q6 解码并生成 1024 个激活；
+- KV：新增 `DMA_SCATTER_ND`，position 对应表由编译器预生成，CPU 不计算大块地址也不搬运 KV；
+- Attention：QK/PV 使用共享 Matrix，GQA 的一个 KV head 广播给两个 query head，禁止复制完整 KV；
+- Softmax：增加分片 valid-length 输入，未来位置不得参与 max、sum 和 normalize；
+- ShortConv：按第 5 节先用现有算术单元组成静态宏，只有计数器证明 300,000-cycle 目标无法达到时再合并专用指令；
+- LM Head：Q6 Direct、FP32 Reduce 与分片 Argmax 直连，不生成完整 65,536 项 FP32 logits。
+
+Attention 的精确工作量为 `12,288L` MAC/token，INT8 理想发射下限为 `192L` cycle。当前 M=1 计划在 L=2048 时为 12,288 条 QK、384 条 PV、595,968 个局部无停顿周期；L=4096 时为 24,576 条 QK、384 条 PV、1,185,792 个周期。
+
+### 10.6 P5：验证实际 DDR 和整 token
+
+先在 context≤2048 完成一 token，再扩到 4096。DDR 计数必须包含真实控制器的 burst、停顿和读写冲突；不能继续用关闭时序的仿真 RAM 证明 2 token/s。若持续带宽无法达到 640 MB/s，应先修改 DDR 用户接口，继续压缩控制周期不能弥补 400 MB/s 的物理上限。
+
+## 11. 编译器和系统验收项
+
+完整 CModel 与 RTL/SoC 运行均需报告：
+
+- 总 cycle、每层 cycle、首 token 延迟和稳态 token 周期；
+- DDR read/write byte、平均 burst 长度、持续带宽；
 - Matrix compute window、有效 issue cycle、PE 空间利用率；
-- Complex 各 opcode 的 element 数、active cycle 和 element/cycle；
-- A preload byte 与命令次数；
-- Matrix→Complex 的 L1/DDR partial byte；
-- CPU retired cycle、软浮点调用、大块 copy byte；
-- program doorbell 和完成中断次数。
+- Complex 各 opcode 的 element、active cycle 和 element/cycle；
+- A preload byte、填充次数、命中次数；
+- Matrix→Complex partial 的 L1 和 DDR byte；
+- ShortConv gate MUL、Conv Reduce、状态 byte 和完整附加周期；
+- CPU retired cycle、软浮点符号调用和大块 copy byte；
+- program launch、doorbell 和完成中断次数。
 
-硬门禁为：context≤2048 时先达到 50M cycle/token；随后在 DDR 有效率至少 80% 时验证 context=4096。两档都要求 CPU 大搬运为 0、CPU 软浮点为 0、每层 Runtime 启停为 0、每 token doorbell 为 1、Matrix 数据就绪窗口内 PE issue ≥95%。
+硬性条件为：context≤2048 先达到 50,000,000 cycle/token，随后在持续 DDR 带宽至少 640 MB/s 时验证 context=4096。两档都要求 CPU 大搬运为 0、CPU 软浮点为 0、每层 Runtime 启停为 0、每 token 启动为 1、完成中断为 1、Matrix 数据就绪窗口 PE issue 不低于 95%。
 
-## 9. Prefill 边界
+编译器允许为小型、不位于两段 NPU program 之间的工作生成模型专用 C，例如 tokenizer、UART 和采样策略。任何插在两段 NPU 计算之间的大算子 C fallback 都会破坏一次启动完成 token 的目标，性能构建应当直接报告未支持算子并停止。
 
-prefill 长度为 T 时，计算量近似为：
+## 12. Prefill 计算基线
 
-`MAC_prefill = 287,340,544 × T + 6,144 × T × (T+1) + 67,108,864`
+prefill 长度为 `T` 时，乘积项近似为：
 
-当前原生 Q4 partial 只支持 M=1，不能跨 prompt 行复用 B，因而 prefill 会重复读取权重。后续需要支持 M≤16 的原生 Q4 partial、B-major 调度和至少 4 result/cycle 的 scale 应用吞吐。完成这些能力后，T=16 的纯 Matrix 下限约 0.370 s，T=128 约 2.899 s；这些数值作为 TTFT 优化基线，不替代稳态 2 token/s 验收。
+`Product_prefill = 287,361,024T + 6,144T(T+1) + 67,108,864`
+
+其中 287,361,024 包含 Q4 线性层、ShortConv 的 3-tap Conv 和两次 gate MUL。当前原生 Q4 partial 只支持 M=1，不能跨 prompt 行复用 B。后续需要支持 M≤16 的原生 Q4 partial、B-major 调度和至少 4 result/cycle 的 scale 应用吞吐；这些数字只用于首 token 延迟规划，不替代稳态 decode 验收。
