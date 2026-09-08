@@ -124,6 +124,14 @@ cmd128 镜像可以按硬件 generation 语义重复执行。生命周期符号�
 每轮 rearm 事件数记录在 `<key>.manifest.json` 的 `generated_entry` 字段中。原
 `<symbol>()` 保留为单次 `init→run_token→deinit` 兼容入口。
 
+部署包可在创建 BYOC artifact callback 时设置 `external_weights=True`。此模式强制
+使用文件产物，始终输出 `<key>.const.bin`，而 `<key>_model.c` 不再展开权重字节数组；
+生成入口的 workspace 也不包含 weight region。模型加载器预先把该镜像放到
+`platform.weight_region_physical_address + weight_region_offset`，并填写
+`weight_region_bytes`。`init` 只配置对应全局地址根，不复制权重；权重区须在整个
+session 生命周期内保持 NPU 可见。具体 artifact 名、区间大小和偏移记录在子图
+manifest 的 `generated_entry` 字段中。
+
 当整模型静态计划包含一个大型 NPU 分区以及任意数量的编译器生成 CPU/copy
 衔接步骤时，根目录的 `<model>_generated.c` 还会生成模型级
 `<entry>_generated_init/run_token/deinit`。模型级 session 保存该 NPU 子图 session

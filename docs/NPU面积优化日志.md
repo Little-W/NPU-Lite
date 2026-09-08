@@ -602,3 +602,18 @@ TVM Transformer NPU BYOC 的量化 RMSNorm 准入上限由 256 放宽到 4096，
 不显示，EOS 只终止生成。严格 C11 测试用真实词表依次返回“你”“好”和 EOS，确认
 串口字节为 UTF-8 `你好`、输出发生在相邻两次模型调用之间，并且 EOS 不进入正文。
 本项属于编译器导出和交互延迟优化，不修改 RTL，不计入面积或时序结果。
+
+### 2026-09-08：生成程序直接绑定 DDR 常驻权重
+
+TVM 文件产物新增 `external_weights=True` 部署模式。该模式始终生成原始
+`.const.bin`，模型 C 源码不再把整个常量镜像展开为静态字节数组，模型专属 arena
+布局跳过 weight region。平台结构提供权重区物理基址和区间大小；生成的 `init` 把
+权重全局地址根直接指向部署加载器已经放入 DDR 的区域，同时把 AXI 访问窗口扩展到
+动态 arena 与常驻权重的并集。指令内 region offset、权重布局和计算顺序均不改变。
+
+严格 C11 编译和 CModel 端到端测试使用同一个外部权重镜像连续运行两轮 INT8
+MatMul，16 个输出值全部正确；初始化阶段 memory copy callback 为 0 byte，证明没有
+隐藏的 CPU/DMA 整模型复制。普通嵌入权重模式保持兼容。Manifest 记录 raw artifact、
+weight region 大小、offset 和缩小后的 workspace。本项降低固件尺寸、启动流量和 DDR
+工作区需求，不修改 RTL，不计入面积或 100 MHz 时序结果。完整 LFM Direct 镜像仍需
+下一步解决单个全局地址区的 24-bit offset 上限。

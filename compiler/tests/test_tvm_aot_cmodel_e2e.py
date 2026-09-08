@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -437,6 +438,100 @@ class TvmAotCModelEndToEndTests(unittest.TestCase):
             )
             self.assertIn(
                 "TVM AOT INT8 quantized MatMul: 8/8 outputs correct",
+                completed.stdout,
+            )
+
+    def test_external_resident_weights_run_without_init_copy(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+
+        cmodel = REPOSITORY / "cmodel"
+        driver = REPOSITORY / "driver"
+        common = cmodel / "examples" / "common"
+        cmodel_library = cmodel / "build" / "libnpu_cmodel.a"
+        driver_library = driver / "build" / "libnpu_driver.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), "build/libnpu_cmodel.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [make, "-C", str(driver), "build/libnpu_driver.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_directory = Path(temporary)
+            artifact = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=output_directory,
+                embed_artifacts=False,
+                external_weights=True,
+            )(int8_matmul_description(), {})
+            key = artifact["artifact_key"]
+            manifest = json.loads(
+                (output_directory / f"{key}.manifest.json").read_text()
+            )
+            generated = manifest["generated_entry"]
+            runner = output_directory / "external_weight_runner"
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    f"-DTEST_GENERATED_INIT_SYMBOL={artifact['generated_init_symbol']}",
+                    f"-DTEST_GENERATED_RUN_TOKEN_SYMBOL={artifact['generated_run_token_symbol']}",
+                    f"-DTEST_GENERATED_DEINIT_SYMBOL={artifact['generated_deinit_symbol']}",
+                    f"-DTEST_WEIGHT_BYTES={artifact['weight_bytes']}",
+                    f"-DTEST_WEIGHT_REGION_OFFSET={generated['weight_region_offset']}",
+                    f"-DTEST_WEIGHT_REGION_BYTES={generated['weight_region_bytes']}",
+                    "-I",
+                    str(output_directory),
+                    "-I",
+                    str(driver / "include"),
+                    "-I",
+                    str(cmodel / "include"),
+                    "-I",
+                    str(common),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "tvm_external_weight_generated_aot_runner.c"
+                    ),
+                    str(ROOT / "tests" / "tvm_generated_cmodel_platform.c"),
+                    str(common / "cmodel_driver_backend.c"),
+                    str(output_directory / f"{key}_model.c"),
+                    str(output_directory / f"{key}.generated_entry.c"),
+                    str(driver_library),
+                    str(cmodel_library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [str(runner), str(output_directory / f"{key}.const.bin")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                completed.returncode,
+                0,
+                completed.stdout + completed.stderr,
+            )
+            self.assertIn(
+                "2/2 external-resident weight tokens correct",
                 completed.stdout,
             )
 

@@ -1148,6 +1148,93 @@ class TvmRelaxBackendTests(unittest.TestCase):
                         text=True,
                     )
 
+    def test_external_weights_are_raw_and_excluded_from_workspace(self) -> None:
+        description = matmul_add_relu_description()
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            embedded_dir = output_dir / "embedded"
+            external_dir = output_dir / "external"
+            embedded = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=embedded_dir,
+                embed_artifacts=False,
+            )(description, {})
+            external = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=external_dir,
+                embed_artifacts=False,
+                external_weights=True,
+            )(description, {})
+            key = external["artifact_key"]
+            package = f"{key}_model"
+            model_source = (external_dir / f"{package}.c").read_text(
+                encoding="ascii"
+            )
+            model_header = (external_dir / f"{package}.h").read_text(
+                encoding="ascii"
+            )
+            generated_source = (
+                external_dir / f"{key}.generated_entry.c"
+            ).read_text(encoding="ascii")
+            manifest = json.loads(
+                (external_dir / f"{key}.manifest.json").read_text()
+            )
+            raw_weights = (external_dir / f"{key}.const.bin").read_bytes()
+
+            self.assertEqual(
+                external["weight_storage"], "external_ddr_resident"
+            )
+            self.assertEqual(len(raw_weights), external["weight_bytes"])
+            self.assertLess(
+                external["generated_workspace_bytes"],
+                embedded["generated_workspace_bytes"],
+            )
+            self.assertNotIn(
+                f"const uint8_t {package}_weights[", model_source
+            )
+            self.assertNotIn(
+                f"extern const uint8_t {package}_weights[", model_header
+            )
+            self.assertIn(
+                f"#define {package.upper()}_WEIGHTS_EMBEDDED 0u", model_header
+            )
+            self.assertNotIn(f"{package}_weights", generated_source)
+            self.assertIn(
+                "platform->weight_region_physical_address", generated_source
+            )
+            self.assertEqual(
+                manifest["generated_entry"]["weight_storage"],
+                "external_ddr_resident",
+            )
+            self.assertEqual(
+                manifest["generated_entry"]["weight_artifact"],
+                f"{key}.const.bin",
+            )
+
+            compiler = shutil.which("cc")
+            if compiler is not None:
+                for source_name in (
+                    f"{package}.c",
+                    f"{key}.tvm_entry.c",
+                    f"{key}.generated_entry.c",
+                ):
+                    subprocess.run(
+                        [
+                            compiler,
+                            "-std=c11",
+                            "-Wall",
+                            "-Wextra",
+                            "-Werror",
+                            f"-I{external_dir}",
+                            f"-I{ROOT.parent / 'driver' / 'include'}",
+                            "-c",
+                            str(external_dir / source_name),
+                            "-o",
+                            str(external_dir / f"{source_name}.o"),
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+
     def test_callback_translation_unit_compiles_as_cpp(self) -> None:
         compiler = shutil.which("g++")
         if compiler is None:

@@ -170,6 +170,8 @@ static int {prefix}_rearm_for_replay(
 
 def _generated_arena_layout(
     result: Any,
+    *,
+    external_weights: bool = False,
 ) -> tuple[tuple[int, ...], int | None, int]:
     """Return region offsets, optional command offset, and arena bytes."""
 
@@ -179,7 +181,10 @@ def _generated_arena_layout(
         region_bytes[int(region["selector"])] = int(region["bytes"])
     offsets = [0] * REGION_COUNT
     cursor = 0
+    weight_selector = int(result.runtime["constant_base_select"])
     for selector in range(1, REGION_COUNT):
+        if external_weights and selector == weight_selector:
+            continue
         cursor = _align_up(cursor, ARENA_ALIGNMENT)
         offsets[selector] = cursor
         cursor += _align_up(max(1, region_bytes[selector]), ARENA_ALIGNMENT)
@@ -192,10 +197,16 @@ def _generated_arena_layout(
     return tuple(offsets), program_offset, cursor
 
 
-def generated_arena_layout(result: Any) -> tuple[tuple[int, ...], int]:
+def generated_arena_layout(
+    result: Any,
+    *,
+    external_weights: bool = False,
+) -> tuple[tuple[int, ...], int]:
     """Return fixed region offsets and required bytes for one NPU segment."""
 
-    offsets, _program_offset, arena_bytes = _generated_arena_layout(result)
+    offsets, _program_offset, arena_bytes = _generated_arena_layout(
+        result, external_weights=external_weights
+    )
     return offsets, arena_bytes
 
 
@@ -431,13 +442,17 @@ def build_generated_npu_source(
     stem: str,
     result: Any,
     entry_symbol: str,
+    *,
+    external_weights: bool = False,
 ) -> bytes:
     """Generate one fixed NPU segment that calls only the thin C driver."""
 
     package_stem = model_artifacts.c_package_stem(stem)
     package_symbol = model_artifacts.c_identifier(package_stem)
     prefix = model_artifacts.c_identifier(f"{stem}_generated")
-    offsets, program_offset, arena_bytes = _generated_arena_layout(result)
+    offsets, program_offset, arena_bytes = _generated_arena_layout(
+        result, external_weights=external_weights
+    )
     regions = [0] * REGION_COUNT
     for region in result.runtime["ddr_regions"].values():
         regions[int(region["selector"])] = int(region["bytes"])
@@ -499,16 +514,21 @@ def build_generated_npu_source(
             "        goto cleanup;\n"
             "    }"
         )
+    weight_selector = int(result.runtime["constant_base_select"])
     address_bases = ", ".join(
-        "UINT64_C(0)" if selector == 0
-        else f"arena_physical + {offsets[selector]}u"
+        "UINT64_C(0)"
+        if selector == 0
+        else (
+            "platform->weight_region_physical_address"
+            if external_weights and selector == weight_selector
+            else f"arena_physical + {offsets[selector]}u"
+        )
         for selector in range(REGION_COUNT)
     )
     region_sizes = ", ".join(f"{value}u" for value in regions)
     weight_bytes = len(result.constant_image)
     weight_copy = ""
-    if weight_bytes:
-        weight_selector = int(result.runtime["constant_base_select"])
+    if weight_bytes and not external_weights:
         weight_offset = int(result.runtime["constant_region_offset"])
         weight_copy = (
             f"    result = {prefix}_copy_memory(\n"
@@ -629,6 +649,30 @@ static int {prefix}_wait_program(
     }}"""
     input_source = "\n".join(input_rows)
     output_source = "\n".join(output_rows)
+    if external_weights and not weight_bytes:
+        raise ValueError("resident-weight generation requires model weights")
+    weight_region_bytes = regions[weight_selector]
+    weight_validation = ""
+    axi_base = "arena_physical"
+    axi_limit = f"arena_physical + {arena_bytes - 8}u"
+    if external_weights:
+        weight_validation = f"""\
+        platform->weight_region_bytes < {weight_region_bytes}u ||
+        (platform->weight_region_physical_address & {ARENA_ALIGNMENT - 1}u) != 0u ||
+        platform->weight_region_physical_address > NPU_DRV_PHYS_ADDR_MASK ||
+        {weight_region_bytes - 1}u > NPU_DRV_PHYS_ADDR_MASK -
+            platform->weight_region_physical_address ||
+"""
+        axi_base = (
+            "(platform->weight_region_physical_address < arena_physical "
+            "? platform->weight_region_physical_address : arena_physical)"
+        )
+        axi_limit = (
+            f"(platform->weight_region_physical_address + {weight_region_bytes - 8}u "
+            f"> arena_physical + {arena_bytes - 8}u "
+            f"? platform->weight_region_physical_address + {weight_region_bytes - 8}u "
+            f": arena_physical + {arena_bytes - 8}u)"
+        )
     content = f"""\
 #include "{package_stem}.h"
 #include <npu_direct_panel.h>
@@ -857,8 +901,8 @@ int32_t {entry_symbol}_init(
     npu_drv_global_address_config_t address_config = {{
         {{{address_bases}}},
         {{{region_sizes}}},
-        arena_physical,
-        arena_physical + {arena_bytes - 8}u
+        {axi_base},
+        {axi_limit}
     }};
     int result;
 
@@ -876,7 +920,7 @@ int32_t {entry_symbol}_init(
         (arena_physical & {ARENA_ALIGNMENT - 1}u) != 0u ||
         arena_physical > NPU_DRV_PHYS_ADDR_MASK ||
         {arena_bytes - 1}u > NPU_DRV_PHYS_ADDR_MASK - arena_physical ||
-        platform->wait_mode > NPU_GENERATED_WAIT_INTERRUPT ||
+{weight_validation}        platform->wait_mode > NPU_GENERATED_WAIT_INTERRUPT ||
         {program_mode_validation} ||
         platform->reserved[0] != 0u || platform->reserved[1] != 0u ||
         platform->reserved[2] != 0u || platform->reserved[3] != 0u ||

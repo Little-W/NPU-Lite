@@ -147,3 +147,30 @@ uint64_t tvm_npu_test_fill_bytes(void)
 {
     return test_fill_bytes;
 }
+
+int tvm_npu_test_configure_resident_weights(
+    npu_generated_model_platform_t *platform,
+    const uint8_t *image,
+    size_t image_bytes,
+    size_t region_offset,
+    size_t region_bytes)
+{
+    const size_t physical_base = 12u * 1024u * 1024u;
+
+    if (platform == (npu_generated_model_platform_t *)0 ||
+        image == (const uint8_t *)0 || image_bytes == 0u ||
+        region_bytes == 0u || region_offset > region_bytes ||
+        image_bytes > region_bytes - region_offset ||
+        physical_base > sizeof(test_system_memory) ||
+        region_bytes > sizeof(test_system_memory) - physical_base) {
+        return -1;
+    }
+    (void)memset(test_system_memory + physical_base, 0, region_bytes);
+    (void)memcpy(
+        test_system_memory + physical_base + region_offset,
+        image,
+        image_bytes);
+    platform->weight_region_physical_address = (uint64_t)physical_base;
+    platform->weight_region_bytes = region_bytes;
+    return 0;
+}

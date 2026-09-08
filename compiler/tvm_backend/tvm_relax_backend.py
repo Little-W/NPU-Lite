@@ -1964,6 +1964,7 @@ def _runtime_view_source(
     entry_symbol: str,
     *,
     include_dlpack: bool = True,
+    embed_weights: bool = True,
 ) -> bytes:
     package_symbol = model_artifacts.c_identifier(
         model_artifacts.c_package_stem(stem)
@@ -1990,6 +1991,11 @@ def _runtime_view_source(
         "#include <dlpack/dlpack.h>\n"
         if include_dlpack
         else ""
+    )
+    weights_expression = (
+        f"{package_symbol}_weights"
+        if embed_weights
+        else "(const uint8_t *)0"
     )
     content = f"""
 {dlpack_include}\
@@ -2128,7 +2134,7 @@ static const npu_tvm_runtime_model_t {view_symbol} = {{
     {command_count}u,
     {package_symbol}_batch_command_ids,
     {command_id_count}u,
-    {package_symbol}_weights,
+    {weights_expression},
     {len(result.constant_image)}u,
     {int(result.runtime["constant_base_select"])}u,
     {{0u, 0u, 0u}},
@@ -2200,6 +2206,7 @@ def build_tvm_aot_translation_unit(
     entry_symbol: str,
     *,
     runtime_c_source: str | None = None,
+    embed_weights: bool = True,
 ) -> bytes:
     """Generate CPU-side AOT entry code plus NPU instructions and weights."""
 
@@ -2207,8 +2214,11 @@ def build_tvm_aot_translation_unit(
         stem,
         result,
         max_rank=npu_model_compiler.MAX_RANK,
+        embed_weights=embed_weights,
     )
-    source += b"\n" + _runtime_view_source(stem, result, entry_symbol)
+    source += b"\n" + _runtime_view_source(
+        stem, result, entry_symbol, embed_weights=embed_weights
+    )
     if runtime_c_source is not None:
         try:
             runtime_bytes = runtime_c_source.encode("ascii")
@@ -2224,6 +2234,8 @@ def build_tvm_aot_entry_source(
     stem: str,
     result: npu_model_compiler.CompilationResult,
     entry_symbol: str,
+    *,
+    embed_weights: bool = True,
 ) -> bytes:
     """Generate the CPU entry source used beside the model C package."""
 
@@ -2237,6 +2249,7 @@ def build_tvm_aot_entry_source(
         result,
         entry_symbol,
         include_dlpack=False,
+        embed_weights=embed_weights,
     )
 
 
@@ -2246,6 +2259,7 @@ def make_artifact_callback(
     emit_raw: bool = False,
     embed_artifacts: bool | None = None,
     runtime_c_source: str | None = None,
+    external_weights: bool = False,
 ):
     """Create the callback consumed by TVM's Transformer NPU code generator.
 
@@ -2265,6 +2279,8 @@ def make_artifact_callback(
         embed_artifacts = output_directory is None
     if not isinstance(embed_artifacts, bool):
         raise RelaxBackendError("embed_artifacts must be a boolean")
+    if not isinstance(external_weights, bool):
+        raise RelaxBackendError("external_weights must be a boolean")
     if not embed_artifacts and output_directory is None:
         raise RelaxBackendError(
             "artifact_dir is required when embed_artifacts is false"
@@ -2272,6 +2288,10 @@ def make_artifact_callback(
     if not embed_artifacts and runtime_c_source is not None:
         raise RelaxBackendError(
             "runtime_c_source requires embed_artifacts"
+        )
+    if external_weights and embed_artifacts:
+        raise RelaxBackendError(
+            "external_weights requires file-based artifacts"
         )
 
     def callback(
@@ -2300,11 +2320,15 @@ def make_artifact_callback(
         generated_entry_symbol = model_artifacts.c_identifier(
             f"{key}_generated_entry"
         )
-        translation_unit = build_tvm_aot_translation_unit(
-            key,
-            result,
-            entry_symbol,
-            runtime_c_source=runtime_c_source,
+        translation_unit = (
+            build_tvm_aot_translation_unit(
+                key,
+                result,
+                entry_symbol,
+                runtime_c_source=runtime_c_source,
+            )
+            if embed_artifacts
+            else b""
         )
 
         if output_directory is not None:
@@ -2316,25 +2340,31 @@ def make_artifact_callback(
                     key,
                     result,
                     max_rank=npu_model_compiler.MAX_RANK,
+                    embed_weights=not external_weights,
                 ),
                 f"{package_stem}.c": model_artifacts.build_model_c_source(
                     key,
                     result,
                     max_rank=npu_model_compiler.MAX_RANK,
+                    embed_weights=not external_weights,
                 ),
                 f"{key}.tvm_entry.c": build_tvm_aot_entry_source(
                     key,
                     result,
                     entry_symbol,
+                    embed_weights=not external_weights,
                 ),
                 f"{key}.generated_entry.c": (
                     tvm_generated_npu_runner.build_generated_npu_source(
                         key,
                         result,
                         generated_entry_symbol,
+                        external_weights=external_weights,
                     )
                 ),
             }
+            if external_weights:
+                files[f"{key}.const.bin"] = result.constant_image
             if emit_raw:
                 model_document = relax_function_to_model_document(
                     description,
@@ -2356,7 +2386,9 @@ def make_artifact_callback(
                     }
                 )
             generated_workspace_bytes = (
-                tvm_generated_npu_runner.generated_arena_layout(result)[1]
+                tvm_generated_npu_runner.generated_arena_layout(
+                    result, external_weights=external_weights
+                )[1]
             )
             replay_rearm_event_count = (
                 tvm_generated_npu_runner
@@ -2379,6 +2411,19 @@ def make_artifact_callback(
                 "persistent_session": True,
                 "replay_rearm_event_count": replay_rearm_event_count,
             }
+            if external_weights:
+                manifest["generated_entry"]["weight_storage"] = (
+                    "external_ddr_resident"
+                )
+                manifest["generated_entry"]["weight_artifact"] = (
+                    f"{key}.const.bin"
+                )
+                manifest["generated_entry"]["weight_region_bytes"] = int(
+                    result.runtime["ddr_regions"]["weight"]["bytes"]
+                )
+                manifest["generated_entry"]["weight_region_offset"] = int(
+                    result.runtime["constant_region_offset"]
+                )
             files[f"{key}.manifest.json"] = (
                 model_artifacts.canonical_json(manifest)
             )
@@ -2398,7 +2443,9 @@ def make_artifact_callback(
             ),
             "generated_deinit_symbol": f"{generated_entry_symbol}_deinit",
             "generated_workspace_bytes": (
-                tvm_generated_npu_runner.generated_arena_layout(result)[1]
+                tvm_generated_npu_runner.generated_arena_layout(
+                    result, external_weights=external_weights
+                )[1]
             ),
             "replay_rearm_event_count": (
                 tvm_generated_npu_runner
@@ -2415,6 +2462,11 @@ def make_artifact_callback(
             "runtime_output_count": len(result.runtime["outputs"]),
             "command_count": len(result.command_image) // 16,
             "weight_bytes": len(result.constant_image),
+            "weight_storage": (
+                "external_ddr_resident"
+                if external_weights
+                else "embedded_c_array"
+            ),
         }
 
     return callback

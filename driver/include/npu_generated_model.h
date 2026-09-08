@@ -26,6 +26,10 @@ typedef enum {
  * workspace_physical_address must identify the same first byte as the
  * workspace pointer passed to the generated model entry.  The complete
  * workspace must be physically contiguous and visible to the NPU master.
+ * A model generated for resident weights takes the weight-region base from
+ * weight_region_physical_address.  The deployment loader places the raw
+ * constant image at that base plus the generated weight-region offset; the
+ * region remains device-visible for the lifetime of the session.
  * wait_for_interrupt is required only in interrupt mode.  It returns after
  * an NPU interrupt or a platform error; command_id is either a task ID or
  * NPU_DRV_PROGRAM_COMPLETION_ID for one complete static program.
@@ -62,6 +66,8 @@ typedef struct {
     npu_generated_fill_memory_fn fill_memory;
     uint32_t task_poll_limit;
     uint32_t fence_max_cycles;
+    uint64_t weight_region_physical_address;
+    size_t weight_region_bytes;
     uint8_t wait_mode;
     uint8_t program_mode;
     uint8_t reserved[6];

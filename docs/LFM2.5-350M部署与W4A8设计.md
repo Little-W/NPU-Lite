@@ -84,6 +84,12 @@ activation scale 需要时作为第二个编译期参数乘入。不得把一个
 
 当前模型稠密权重约需 354418688 MAC/token，其中普通 Q4_0 投影为 287309824 MAC，绑定 embedding/LM Head 为 67108864 MAC。若全部密集计算都达到 W4A8 峰值，纯计算上限约为 36.1 token/s，因此 2 token/s 的主要限制仍是 DDR 权重流量和任务调度。
 
+TVM 文件产物现已支持外部 DDR 常驻权重：模型 C 文件不展开权重数组，生成入口的
+workspace 排除 weight region，加载器把 `.const.bin` 放到 manifest 指定的 region
+offset 后，`init` 直接配置物理地址根。CModel 连续两轮执行验证了计算结果一致且初始化
+权重复制为 0 byte。该机制解决启动时重复保存和搬运权重的问题；完整模型的 Direct
+权重仍超过单个 24-bit region offset 窗口，必须由后续指令级地址重定位拆成多个窗口。
+
 全部权重额外转成 Q4_0 时，估算流量约为 199621632 byte/token，但这不是原生精度基线。按已实现的 Direct 布局计算，原生 Q4_0 的量化码与 FP32 block-scale record 共 179568640 byte，原生 Q6_K 直连布局为 83886080 byte，加上 F32 参数后约为 263.7 MB/token。800 MB/s 的有效 DDR 读带宽对应约 3.03 token/s 的裸权重上限；2 token/s 需要约 527.4 MB/s，即有效带宽的 65.9%。剩余带宽必须覆盖激活、KV Cache、命令和总线竞争，因此后续仍需压缩 scale 表示并保证每个 token 只读取一次主要权重。
 
 ## 5. 原生 Q6_K 到 NPU 的映射

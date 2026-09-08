@@ -334,6 +334,7 @@ def build_model_c_header(
     result: Any,
     *,
     max_rank: int = MAX_MODEL_RANK,
+    embed_weights: bool = True,
 ) -> bytes:
     validate_model_global_addresses(result)
     package_stem = c_package_stem(stem)
@@ -383,6 +384,12 @@ def build_model_c_header(
         f"({upper}_SYSTEM_MEMORY_BASE + "
         f"UINT64_C(0x{default_total_bytes - 8:x}))\n"
         "#endif\n\n"
+    )
+    weight_declaration = (
+        f"extern const uint8_t {symbol}_weights"
+        f"[{upper}_WEIGHT_STORAGE_BYTES];\n"
+        if embed_weights
+        else ""
     )
     content = (
         f"#ifndef {guard}\n#define {guard}\n\n"
@@ -510,6 +517,7 @@ def build_model_c_header(
         f"#define {upper}_COMMAND_STORAGE_COUNT "
         f"{_storage_count(command_count)}u\n"
         f"#define {upper}_WEIGHT_BYTES {weight_bytes}u\n"
+        f"#define {upper}_WEIGHTS_EMBEDDED {int(embed_weights)}u\n"
         f"#define {upper}_WEIGHT_STORAGE_BYTES "
         f"{_storage_count(weight_bytes)}u\n"
         f"#define {upper}_WEIGHT_REGION_OFFSET "
@@ -535,8 +543,8 @@ def build_model_c_header(
         f"{_storage_count(len(batch_ids))}u\n\n"
         f"extern const {symbol}_cmd128_t {symbol}_commands"
         f"[{upper}_COMMAND_STORAGE_COUNT];\n"
-        f"extern const uint8_t {symbol}_weights"
-        f"[{upper}_WEIGHT_STORAGE_BYTES];\n"
+        + weight_declaration
+        +
         f"extern const {symbol}_binding_t {symbol}_inputs"
         f"[{upper}_INPUT_STORAGE_COUNT];\n"
         f"extern const {symbol}_binding_t {symbol}_outputs"
@@ -560,6 +568,7 @@ def build_model_c_source(
     *,
     max_rank: int = MAX_MODEL_RANK,
     include_header: bool = True,
+    embed_weights: bool = True,
 ) -> bytes:
     validate_model_global_addresses(result)
     package_stem = c_package_stem(stem)
@@ -618,6 +627,20 @@ def build_model_c_source(
         if include_header
         else ""
     )
+    weight_definition = (
+        f"NPU_MODEL_ALIGN(256) NPU_MODEL_DMA_CONSTANT "
+        f"const uint8_t {symbol}_weights"
+        f"[{upper}_WEIGHT_STORAGE_BYTES] = {{\n"
+        + _byte_initializer(result.constant_image)
+        + "\n};\n\n"
+        if embed_weights
+        else ""
+    )
+    weight_pointer = (
+        f"    {symbol}_weights,\n"
+        if embed_weights
+        else "    (const uint8_t *)0,\n"
+    )
     content = (
         header_include
         + "#if defined(_MSC_VER)\n"
@@ -642,11 +665,8 @@ def build_model_c_source(
         f"[{upper}_COMMAND_STORAGE_COUNT] = {{\n"
         + _command_rows(result.command_image)
         + "\n};\n\n"
-        f"NPU_MODEL_ALIGN(256) NPU_MODEL_DMA_CONSTANT "
-        f"const uint8_t {symbol}_weights"
-        f"[{upper}_WEIGHT_STORAGE_BYTES] = {{\n"
-        + _byte_initializer(result.constant_image)
-        + "\n};\n\n"
+        + weight_definition
+        +
         f"const {symbol}_binding_t {symbol}_inputs"
         f"[{upper}_INPUT_STORAGE_COUNT] = {{\n"
         + _binding_rows(inputs, max_rank=max_rank, upper=upper)
@@ -672,7 +692,8 @@ def build_model_c_source(
         f"    {c_string(str(result.runtime['command_format']))},\n"
         f"    {symbol}_commands,\n"
         f"    {upper}_COMMAND_COUNT,\n"
-        f"    {symbol}_weights,\n"
+        + weight_pointer
+        +
         f"    {upper}_WEIGHT_BYTES,\n"
         f"    {upper}_WEIGHT_BASE_SELECT,\n"
         f"    {upper}_WEIGHT_REGION_OFFSET,\n"
@@ -718,6 +739,7 @@ def build_model_c_translation_unit(
     result: Any,
     *,
     max_rank: int = MAX_MODEL_RANK,
+    embed_weights: bool = True,
 ) -> bytes:
     """Return the generated header and definitions as one C source file.
 
@@ -727,12 +749,15 @@ def build_model_c_translation_unit(
     emits the same declarations and definitions without a local ``#include``.
     """
 
-    header = build_model_c_header(stem, result, max_rank=max_rank)
+    header = build_model_c_header(
+        stem, result, max_rank=max_rank, embed_weights=embed_weights
+    )
     source = build_model_c_source(
         stem,
         result,
         max_rank=max_rank,
         include_header=False,
+        embed_weights=embed_weights,
     )
     return header + b"\n" + source
 
