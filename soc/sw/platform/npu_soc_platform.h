@@ -31,4 +31,7 @@ int npu_soc_generated_model_bind(
     npu_generated_model_platform_t *generated,
     void *workspace);
 
+/* Compatible with lfm2_350m_decode_write_byte_fn. */
+int32_t npu_soc_uart_write_byte(void *context, uint8_t value);
+
 #endif /* NPU_SOC_PLATFORM_H */

@@ -284,6 +284,11 @@ Matrix 分段的 code 与 scale 同窗交织，完整线性路径只需 16 次�
 3,072 个 FP32 输出逐位一致。当前 741,510-cycle 结果采用保守 ordered 调度，后续仍需
 通过 DMA/Matrix/Complex 双缓冲流水压缩周期。
 
+Alkaid 裸机入口把 `npu_soc_uart_write_byte` 直接作为
+`lfm2_350m_decode_generate_stream()` 的 `write_byte` 回调。该回调同步等待 UART TX
+可写并发送当前字节；生成循环必须在该 token 的全部 UTF-8 字节写完后才调用下一次
+`run_token`，因此终端不会等整段回答生成完再刷新。
+
 `--linear-backbone-output` 会把整模型 93 次原生 Q4/Q6 线性调用合并为一份可由
 Sequencer 单次启动读取的 cmd128 镜像。当前真实模型产物为 83,565 条命令、
 1,337,040 byte，只包含 16 条 `SET_WEIGHT_WINDOW`；命令 ID 按硬件 1,024 项容量循环

@@ -3,6 +3,7 @@
 #include "npu_soc.h"
 #include "soc_dma.h"
 #include "npu_tvm_runtime.h"
+#include "uart.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -346,4 +347,10 @@ int npu_soc_generated_model_bind(
         generated->reserved[index] = 0u;
     }
     return NPU_DRV_OK;
+}
+
+int32_t npu_soc_uart_write_byte(void *context, uint8_t value)
+{
+    (void)context;
+    return uart_write((UART_TypeDef *)UART0_BASE, value);
 }

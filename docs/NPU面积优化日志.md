@@ -1015,3 +1015,12 @@ GGUF 权重、gamma、校准 scale 和 position=11 通过 CModel：Q=1,024、K/V
 `one_token_soc_validated` 保持 false。LFM 相关 21 项和编译器全套 356 项回归通过，
 全套因环境缺少 TVM/TensorFlow 或 RTL 动态库跳过 42 项。本项未修改 RTL，不计作面积
 或时序优化。
+
+### 2026-09-09：LFM2 逐 token 串口输出接入 SoC platform
+
+SoC platform 新增与生成器 `lfm2_350m_decode_write_byte_fn` 完全兼容的
+`npu_soc_uart_write_byte()`。完整 LFM 裸机入口将其直接传给
+`lfm2_350m_decode_generate_stream()`；每个非控制 token 返回后，生成循环立即查表，
+同步写完该 token 的全部 UTF-8 字节，然后才允许开始下一 token。该路径不缓存整句，
+不重新解码历史 token，EOS 不输出正文。现阶段完整 LFM `run_token` 尚未接通，QK、
+Softmax、PV 和输出投影仍是首 token 仿真的剩余门禁。
