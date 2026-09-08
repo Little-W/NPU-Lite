@@ -240,6 +240,13 @@ residual、1,024 个 INT8 层输出和 3,072 个 ShortConv 状态字，计数为
 即 100 MHz 下 43.46903 ms。16 层 FFN 静态参数共 5,120 byte，写入既有对齐空隙，
 权重镜像大小仍为 265,502,720 byte。
 
+整模型拼接使用 `build_ffn_layer_kernel_document()`，不再依赖首层专用地址或窗口 0。
+调用方显式提供输入/输出 residual 的 L1 地址和入口 weight window；生成器为每层加载
+对应 Norm/FFN 静态记录，在 gate、up、down 权重跨越 16 MiB 边界时插入
+`SET_WEIGHT_WINDOW`，并可在片段末尾恢复入口窗口。16/16 个真实层均完成 cmd128
+汇编，单层为 3,250～3,253 条命令。层 0 独立片段使用真实输入和权重再次通过 CModel，
+1,024 个 FP32 与 INT8 输出逐字节一致，共 3,336,321 cycle；片段 CPU copy 为 0。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

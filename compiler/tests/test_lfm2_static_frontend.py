@@ -294,6 +294,29 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             plan["ffn_static_parameters"]["additional_parameter_bytes"],
             5120,
         )
+        for layer_index in range(16):
+            ffn_document = lfm2_static_frontend.build_ffn_layer_kernel_document(
+                plan,
+                layer_index,
+                input_residual_fp32_l1_addr=0x68000,
+                input_residual_int8_l1_addr=0x6A000,
+                output_residual_fp32_l1_addr=0x69000,
+                output_residual_int8_l1_addr=0x6A400,
+                restore_weight_window=True,
+            )
+            ffn_operations, _ffn_image = (
+                lfm2_static_frontend.npu_assembler.compile_document(
+                    ffn_document
+                )
+            )
+            self.assertGreaterEqual(len(ffn_operations), 3250)
+            self.assertLessEqual(len(ffn_operations), 3253)
+            self.assertEqual(
+                ffn_document["metadata"]["final_weight_window"], 0
+            )
+            self.assertEqual(
+                ffn_document["metadata"]["intermediate_cpu_copy_bytes"], 0
+            )
         self.assertNotIn(
             "bind complete static W4A8 activation calibration",
             plan["integration_gaps"],
@@ -1120,6 +1143,24 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             complete_layer_document["metadata"]["layer_residual_int8_l1_addr"],
             0x07000,
         )
+        ffn_fragment_document = (
+            lfm2_static_frontend.build_ffn_layer_kernel_document(
+                plan,
+                0,
+                input_residual_fp32_l1_addr=0x5B000,
+                input_residual_int8_l1_addr=0x07000,
+                output_residual_fp32_l1_addr=0x65000,
+                output_residual_int8_l1_addr=0x07000,
+                restore_weight_window=True,
+            )
+        )
+        ffn_fragment_operations, ffn_fragment_command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(
+                ffn_fragment_document
+            )
+        )
+        self.assertEqual(len(ffn_fragment_operations), 3250)
+        self.assertEqual(ffn_fragment_document["metadata"]["final_weight_window"], 0)
 
         shortconv_entry = plan["shortconv_static_parameters"]["entries"]["0"]
         allocation_end = int(shortconv_entry["allocation_end"])
@@ -1799,6 +1840,58 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words "
                 "correct commands=4405 cycles=4346903",
                 complete_layer_completed.stdout,
+            )
+
+            ffn_fragment_command_path = case / "ffn_layer_fragment.cmd.bin"
+            ffn_fragment_input_fp32_path = case / "ffn_input_fp32.bin"
+            ffn_fragment_input_int8_path = case / "ffn_input_int8.bin"
+            ffn_fragment_runner = case / "ffn_layer_fragment_runner"
+            ffn_fragment_command_path.write_bytes(ffn_fragment_command_image)
+            ffn_fragment_input_fp32_path.write_bytes(
+                expected_mixer_fp32.tobytes()
+            )
+            ffn_fragment_input_int8_path.write_bytes(
+                expected_mixer_int8.tobytes()
+            )
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_ffn_layer_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(ffn_fragment_runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            ffn_fragment_completed = subprocess.run(
+                [
+                    str(ffn_fragment_runner),
+                    str(ffn_fragment_command_path),
+                    str(weight_path),
+                    str(ffn_fragment_input_fp32_path),
+                    str(ffn_fragment_input_int8_path),
+                    str(complete_layer_expected_fp32_path),
+                    str(complete_layer_expected_int8_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 FP32 and INT8 outputs correct commands=3250 "
+                "cycles=3336321",
+                ffn_fragment_completed.stdout,
             )
 
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:

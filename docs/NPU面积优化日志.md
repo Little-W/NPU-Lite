@@ -941,3 +941,19 @@ residual、1,024/1,024 个最终 INT8 residual 和 3,072/3,072 个 ShortConv 状
 静态参数、三次 FFN Q4 投影和状态更新已闭环。全模型其余 15 层、LM Head 与 Argmax
 尚未连接，因此 `whole_model_npu_program_emitted`、`one_token_cmodel_validated` 和
 `one_token_soc_validated` 继续保持 false。本项未修改 RTL，不计作面积或时序优化。
+
+### 2026-09-09：LFM2 全部 16 层 FFN 统一生成器通过门禁
+
+将首层验证过的 FFN 数据流抽象为 `build_ffn_layer_kernel_document()`。生成器接收层号、
+输入/输出 residual L1 地址和入口 weight window，自动选择该层 FFN Norm、gate、up、
+SiLU、multiply、down 及 residual 的真实静态参数；权重跨 16 MiB 地址窗时显式生成
+`SET_WEIGHT_WINDOW`，片段可恢复入口窗口后供整图继续拼接。运行时不计算 scale，
+不搬运中间张量。
+
+模型 16/16 个 FFN 层均成功汇编：每层 3,250～3,253 条 cmd128，其中固定计算部分为
+DMA 1,418、Complex 984、Matrix 704、Vector 144 条，差异只来自 0～3 条窗口控制命令。
+层 0 的独立 FFN 片段使用真实 mixer residual、GGUF 权重和静态校准参数通过 CModel，
+1,024/1,024 个 FP32 和 INT8 输出逐字节一致；3,250 条命令计数为 3,336,321 cycle，
+即 100 MHz 下 33.36321 ms。该项消除了 FFN 只能生成首层的结构性限制；ShortConv 与
+Attention mixer 仍需同样改造成逐层组合器，整 token 门禁尚未关闭。本项未修改 RTL，
+不计作面积或时序优化。
