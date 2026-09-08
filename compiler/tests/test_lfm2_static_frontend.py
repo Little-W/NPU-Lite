@@ -610,6 +610,189 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             )
             self.assertIn("1024/1024 outputs correct", completed.stdout)
 
+    def test_embedding_requantize_connects_directly_to_first_norm(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        tensor = model.tensor("token_embd.weight")
+        row_source_bytes = tensor.byte_count // tensor.dimensions[1]
+        with MODEL.open("rb") as stream:
+            stream.seek(model.data_offset + tensor.offset)
+            raw_rows = stream.read(row_source_bytes * 2)
+        packed = lfm2_static_frontend.lfm2_gguf.pack_q6_k_embedding_rows(
+            raw_rows, tensor.dimensions[0], 2
+        )
+
+        def f32(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        embedding_values: list[float] = []
+        raw = raw_rows[row_source_bytes:]
+        for block_start in range(0, len(raw), 210):
+            delta, scales, values = (
+                lfm2_static_frontend.lfm2_gguf.decode_q6_k_block_components(
+                    raw[block_start : block_start + 210]
+                )
+            )
+            for group in range(16):
+                scale = f32(delta * scales[group])
+                embedding_values.extend(
+                    f32(float(value) * scale)
+                    for value in values[group * 16 : (group + 1) * 16]
+                )
+        embedding_fp32 = np.asarray(embedding_values, dtype=np.float32).reshape(
+            1, 1024
+        )
+        embedding_scale = f32(
+            float(np.max(np.abs(embedding_fp32))) * 1.05 / 127.0
+        )
+        norm_scale = f32(0.05)
+
+        plan = lfm2_static_frontend.build_export_plan(MODEL)
+        activation_names = lfm2_static_frontend._required_activation_scale_names(
+            plan
+        )
+        profile = {
+            "format": lfm2_static_frontend.CALIBRATION_FORMAT,
+            "format_version": 1,
+            "model": {"source_sha256": plan["model"]["source_sha256"]},
+            "calibration_tokens": [1],
+            "activation_scales": {
+                name: (
+                    embedding_scale
+                    if name == "token_embedding"
+                    else norm_scale
+                    if name == "layer_0_mixer_norm"
+                    else 0.25
+                )
+                for name in activation_names
+            },
+            "linear_input_scales": {
+                name: 0.25 for name in plan["linear_plans"]
+            },
+        }
+        lfm2_static_frontend.apply_static_calibration_profile(plan, profile)
+        document = (
+            lfm2_static_frontend.build_embedding_first_norm_kernel_document(
+                plan
+            )
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(operations), 20)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 4)
+        self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
+
+        entry = plan["rmsnorm_static_parameters"]["entries"][
+            "layer_0_mixer_norm"
+        ]
+        parameter_image = bytearray(int(entry["allocation_end"]))
+        for offset, payload in (
+            lfm2_static_frontend._rmsnorm_static_parameter_payloads(
+                MODEL, model, plan
+            )
+        ):
+            if offset < len(parameter_image):
+                parameter_image[offset : offset + len(payload)] = payload
+        norm_description = lfm2_static_frontend.build_real_rmsnorm_description(
+            MODEL, plan, "layer_0_mixer_norm"
+        )
+        gamma = np.asarray(
+            norm_description["constants"][0]["data"], dtype=np.int8
+        )
+        gamma_scale = np.float32(
+            norm_description["metadata"]["gamma_scale"]
+        )
+        embedding_int8 = np.clip(
+            np.rint(embedding_fp32 / np.float32(embedding_scale)), -128, 127
+        ).astype(np.int8)
+        real_input = embedding_int8.astype(np.float32) * np.float32(
+            embedding_scale
+        )
+        normalized = (
+            real_input
+            / np.sqrt(
+                np.mean(
+                    real_input * real_input,
+                    axis=-1,
+                    keepdims=True,
+                    dtype=np.float32,
+                )
+                + np.float32(norm_description["metadata"]["epsilon"])
+            )
+            * gamma.astype(np.float32)
+            * gamma_scale
+        )
+        expected = np.clip(
+            np.rint(normalized / np.float32(norm_scale)), -128, 127
+        ).astype(np.int8)
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "embedding_norm.cmd.bin"
+            embedding_path = case / "embedding.bin"
+            parameter_path = case / "parameters.bin"
+            expected_path = case / "expected.bin"
+            runner = case / "embedding_norm_runner"
+            command_path.write_bytes(command_image)
+            embedding_path.write_bytes(packed.image)
+            parameter_path.write_bytes(parameter_image)
+            expected_path.write_bytes(expected.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_embedding_norm_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(embedding_path),
+                    str(parameter_path),
+                    str(expected_path),
+                    "1",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "1024/1024 outputs correct commands=20 cycles=5059",
+                completed.stdout,
+            )
+
     def test_real_q4_linear_kernel_matches_cmodel(self) -> None:
         c_compiler = shutil.which("cc")
         make = shutil.which("make")

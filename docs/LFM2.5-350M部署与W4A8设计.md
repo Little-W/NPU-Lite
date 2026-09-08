@@ -157,6 +157,20 @@ GGUF F32 gamma 和对应的编译期输入/输出 scale 生成：33 个主干节
 模型 logit 的影响，若质量门禁不通过，应提高 Norm 参数精度或扩展混合类型指令，而
 不能通过放宽误差阈值接受回归。
 
+embedding 与首层 Norm 的跨算子通路也已接通。静态程序先执行原生 Q6 Gather 和
+FP32 scale-MAC，再用 4 条 256 元素 `FP32_REQUANTIZE` 生成校准 INT8 activation，
+随后直接执行 8 条分片 RMSNorm；中间结果始终留在 L1，CPU 每 token 只写 4-byte
+token ID。真实 Q6 词条与真实 `blk.0.attn_norm.weight` 的端到端 CModel 门禁验证
+1,024/1,024 个输出一致，共 20 条 cmd128、5,059 cycle。
+
+45 组量化 gamma、QNorm 参数以及 embedding 重量化参数共 37,504 byte。编译器把它们
+放入各 F32 gamma 绑定后的 32 KiB 对齐空隙，91 个静态区间与所有 148 个权重 payload
+逐项检查无重叠，因此完整权重镜像仍为 265,502,720 byte。写入这些参数后的镜像
+SHA-256 为 `18081fc9692846f1ad9a7c7b50e5bbbba618476a3ebc4112eafb475c5444a70e`；
+manifest 为每项记录地址窗口、偏移、scale、量化误差和内容 SHA-256。此前
+`a54b19...` 镜像只完成线性 activation-scale 折叠，本镜像是包含 Norm 静态参数的
+后继产物。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

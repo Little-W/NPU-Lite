@@ -182,6 +182,14 @@ Norm，共 276 条 NORM cmd128。1024 宽内核使用四个归约分片和四个
 `blk.0.attn_norm.weight` 的 CModel 门禁核对 1,024/1,024 个 INT8 输出，耗时
 3,045 cycle。该结果验证单个真实算子，整层数据流仍需由整图编译器拼接。
 
+首个跨算子静态程序已把 Q6 embedding 的 FP32 输出直接重量化到校准 INT8 scale，
+再送入 `layer_0_mixer_norm`，CPU 不读取或搬运这 1,024 个元素。该程序包含 20 条
+cmd128，运行时软件只写 4-byte token ID；真实 Q6 词条、真实 gamma 和生成参数经
+CModel 验证 1,024/1,024 个结果一致，计数为 5,059 cycle。45 组 INT8 gamma、Norm
+参数及 embedding 重量化参数共 37,504 byte，写入权重布局原有的 32 KiB 对齐空隙，
+权重镜像仍为 265,502,720 byte。包含这些静态参数的镜像 SHA-256 为
+`18081fc9692846f1ad9a7c7b50e5bbbba618476a3ebc4112eafb475c5444a70e`。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

@@ -28,6 +28,7 @@ if str(_TRADITIONAL) not in sys.path:
     sys.path.insert(0, str(_TRADITIONAL))
 
 import lfm2_gguf
+import integer_requant
 import npu_assembler
 
 FORMAT_VERSION = 1
@@ -54,6 +55,11 @@ EMBED_RECORD_L1 = 0x00040
 EMBED_CODE_I32_L1 = 0x01000
 EMBED_ONES_L1 = 0x02000
 EMBED_OUTPUT_L1 = 0x03000
+EMBED_INT8_L1 = 0x05000
+EMBED_REQUANT_PARAMS_L1 = 0x06000
+FIRST_NORM_GAMMA_L1 = 0x06400
+FIRST_NORM_PARAMS_L1 = 0x06800
+FIRST_NORM_OUTPUT_L1 = 0x07000
 KV_POSITION_L1 = 0x00000
 KV_KEY_L1 = 0x01000
 KV_VALUE_L1 = 0x02000
@@ -118,6 +124,99 @@ def _required_activation_scale_names(plan: Mapping[str, Any]) -> set[str]:
     if len(names) != len(operations) - 1:
         raise LFM2FrontendError("export plan operation names are not unique")
     return names
+
+
+def _all_plan_operations(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for operation in plan["initial_operations"]:
+        result.append(operation)
+    for layer in plan["layers"]:
+        for operation in layer["operations"]:
+            result.append(operation)
+    for operation in plan["final_operations"]:
+        result.append(operation)
+    return result
+
+
+def _allocate_rmsnorm_static_parameters(plan: dict[str, Any]) -> dict[str, Any]:
+    bindings = sorted(
+        plan["external_constants"], key=lambda item: int(item["export_byte_offset"])
+    )
+    binding_by_name = {str(item["name"]): item for item in bindings}
+    next_offset = {
+        str(binding["name"]): (
+            int(bindings[index + 1]["export_byte_offset"])
+            if index + 1 < len(bindings)
+            else int(plan["totals"]["external_weight_image_bytes"])
+        )
+        for index, binding in enumerate(bindings)
+    }
+    entries: dict[str, dict[str, Any]] = {}
+    for operation in _all_plan_operations(plan):
+        if operation["operator"] != "RMSNorm":
+            continue
+        weights = operation.get("weights")
+        if not isinstance(weights, list) or len(weights) != 1:
+            raise LFM2FrontendError("RMSNorm must bind exactly one gamma tensor")
+        gamma_name = str(weights[0])
+        binding = binding_by_name[gamma_name]
+        shape = binding.get("shape")
+        if not isinstance(shape, list) or len(shape) != 1:
+            raise LFM2FrontendError("RMSNorm gamma binding must be rank one")
+        gamma_bytes = int(shape[0])
+        gamma_offset = _align_up(
+            int(binding["export_byte_offset"]) + int(binding["export_bytes"]),
+            64,
+        )
+        qnorm_offset = _align_up(gamma_offset + gamma_bytes, 64)
+        end = qnorm_offset + 64
+        entry = {
+            "operation": str(operation["name"]),
+            "gamma_tensor": gamma_name,
+            "gamma_codes_global_byte_offset": gamma_offset,
+            "gamma_codes_bytes": gamma_bytes,
+            "qnorm_global_byte_offset": qnorm_offset,
+            "qnorm_bytes": 64,
+            "weight_window": gamma_offset // ADDRESS_WINDOW_BYTES,
+            "gamma_codes_window_byte_offset": gamma_offset % ADDRESS_WINDOW_BYTES,
+            "qnorm_window_byte_offset": qnorm_offset % ADDRESS_WINDOW_BYTES,
+        }
+        if operation["name"] == "layer_0_mixer_norm":
+            embedding_offset = _align_up(end, 64)
+            entry["embedding_requant_global_byte_offset"] = embedding_offset
+            entry["embedding_requant_window_byte_offset"] = (
+                embedding_offset % ADDRESS_WINDOW_BYTES
+            )
+            entry["embedding_requant_bytes"] = 64
+            end = embedding_offset + 64
+        if end > next_offset[gamma_name]:
+            raise LFM2FrontendError(
+                f"RMSNorm parameters for {operation['name']!r} do not fit "
+                "the compiler-owned alignment gap"
+            )
+        if end // ADDRESS_WINDOW_BYTES != gamma_offset // ADDRESS_WINDOW_BYTES:
+            raise LFM2FrontendError("RMSNorm parameters cross a weight window")
+        entry["allocation_end"] = end
+        entries[str(operation["name"])] = entry
+    if len(entries) != 45:
+        raise LFM2FrontendError(
+            f"expected 45 LFM2 RMSNorm parameter records, got {len(entries)}"
+        )
+    result = {
+        "format": "lfm2_rmsnorm_static_parameters_v1",
+        "entries": entries,
+        "entry_count": len(entries),
+        "payload_bytes": sum(
+            int(entry["gamma_codes_bytes"])
+            + int(entry["qnorm_bytes"])
+            + int(entry.get("embedding_requant_bytes", 0))
+            for entry in entries.values()
+        ),
+        "occupies_existing_alignment_gaps": True,
+        "runtime_cpu_copy_required": False,
+    }
+    plan["rmsnorm_static_parameters"] = result
+    return result
 
 
 def apply_static_calibration_profile(
@@ -208,6 +307,8 @@ def apply_static_calibration_profile(
     plan["capability_gates"]["activation_calibration_bound"] = True
     plan["capability_gates"]["linear_activation_scales_bound"] = True
     plan["capability_gates"]["real_rmsnorm_kernel_available"] = True
+    _allocate_rmsnorm_static_parameters(plan)
+    plan["capability_gates"]["static_rmsnorm_parameter_layout_available"] = True
     for layer in plan["layers"]:
         for operation in layer["operations"]:
             if operation["operator"] == "RMSNorm":
@@ -719,6 +820,77 @@ def _fold_binary32_scales(content: bytes, activation_scale: float) -> bytes:
     return bytes(result)
 
 
+def _rmsnorm_static_parameter_payloads(
+    source: str | Path,
+    model: lfm2_gguf.GGUFModel,
+    plan: dict[str, Any],
+) -> list[tuple[int, bytes]]:
+    static_parameters = plan.get("rmsnorm_static_parameters")
+    if not isinstance(static_parameters, Mapping):
+        return []
+    activation_scales = plan["calibration"]["activation_scales"]
+    epsilon = _binary32_scale(
+        model.metadata.get("lfm2.attention.layer_norm_rms_epsilon"),
+        "lfm2.attention.layer_norm_rms_epsilon",
+    )
+    result: list[tuple[int, bytes]] = []
+    for operation_name, entry in static_parameters["entries"].items():
+        operation, input_name, _rows = _rmsnorm_operation(plan, operation_name)
+        gamma_name = str(operation["weights"][0])
+        gamma_raw = lfm2_gguf.read_tensor_bytes(source, model, gamma_name)
+        gamma, gamma_scale, gamma_error = _quantize_f32_symmetric_int8(
+            gamma_raw
+        )
+        input_scale = _binary32_scale(
+            activation_scales[input_name], f"activation_scales.{input_name}"
+        )
+        output_scale = _binary32_scale(
+            activation_scales[operation_name],
+            f"activation_scales.{operation_name}",
+        )
+        qnorm = integer_requant.prepare_qnorm_parameters(
+            input_scale,
+            0,
+            gamma_scale,
+            0,
+            output_scale,
+            0,
+            "int8",
+            epsilon=epsilon,
+        ).pack()
+        gamma_image = bytes(value & 0xFF for value in gamma)
+        result.extend(
+            [
+                (int(entry["gamma_codes_global_byte_offset"]), gamma_image),
+                (int(entry["qnorm_global_byte_offset"]), qnorm),
+            ]
+        )
+        entry["input_scale"] = input_scale
+        entry["gamma_scale"] = gamma_scale
+        entry["output_scale"] = output_scale
+        entry["epsilon"] = epsilon
+        entry["gamma_max_abs_error"] = gamma_error
+        entry["gamma_codes_sha256"] = hashlib.sha256(gamma_image).hexdigest()
+        entry["qnorm_sha256"] = hashlib.sha256(qnorm).hexdigest()
+        embedding_offset = entry.get("embedding_requant_global_byte_offset")
+        if embedding_offset is not None:
+            embedding_params = (
+                integer_requant.prepare_qfp32_requant_parameters(
+                    _binary32_scale(
+                        activation_scales["token_embedding"],
+                        "activation_scales.token_embedding",
+                    ),
+                    0,
+                    "int8",
+                ).pack()
+            )
+            result.append((int(embedding_offset), embedding_params))
+            entry["embedding_requant_sha256"] = hashlib.sha256(
+                embedding_params
+            ).hexdigest()
+    return result
+
+
 def _assign_weight_windows(
     bindings: Sequence[dict[str, Any]],
     linear_plans: Mapping[str, dict[str, Any]],
@@ -903,6 +1075,11 @@ def write_external_weight_image(
                     )
                 if progress is not None:
                     progress(index, len(bindings), name)
+            for offset, payload in _rmsnorm_static_parameter_payloads(
+                source_path, model, plan
+            ):
+                stream.seek(offset)
+                stream.write(payload)
             stream.flush()
         if temporary.stat().st_size != expected_bytes:
             raise LFM2FrontendError("external weight image size changed while writing")
@@ -923,6 +1100,9 @@ def write_external_weight_image(
             plan.get("capability_gates", {}).get(
                 "linear_activation_scales_bound", False
             )
+        ),
+        "rmsnorm_static_parameters_written": isinstance(
+            plan.get("rmsnorm_static_parameters"), Mapping
         ),
         "cpu_runtime_copy_required": False,
     }
@@ -1462,6 +1642,8 @@ def write_linear_backbone_image(
 
 def build_native_q6_embedding_kernel_document(
     plan: Mapping[str, Any],
+    *,
+    quantize_output: bool = False,
 ) -> dict[str, Any]:
     """Lower the tied native-Q6 embedding lookup to executable cmd128 IR.
 
@@ -1512,6 +1694,37 @@ def build_native_q6_embedding_kernel_document(
             "dtype": "int32",
         },
     }
+    embedding_parameter: Mapping[str, Any] | None = None
+    if quantize_output:
+        parameters = plan.get("rmsnorm_static_parameters")
+        if not isinstance(parameters, Mapping):
+            raise LFM2FrontendError(
+                "quantized embedding output requires calibrated static parameters"
+            )
+        candidate = parameters["entries"].get("layer_0_mixer_norm")
+        if not isinstance(candidate, Mapping) or "embedding_requant_window_byte_offset" not in candidate:
+            raise LFM2FrontendError(
+                "quantized embedding output has no static parameter allocation"
+            )
+        if int(candidate["weight_window"]) != 0:
+            raise LFM2FrontendError(
+                "embedding requantization parameters must reside in weight window zero"
+            )
+        embedding_parameter = candidate
+        tensors.update(
+            {
+                "embedding_int8": {
+                    "addr": EMBED_INT8_L1,
+                    "space": "l1",
+                    "dtype": "int8",
+                },
+                "embedding_requant_params": {
+                    "addr": EMBED_REQUANT_PARAMS_L1,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+            }
+        )
     operations: list[dict[str, Any]] = []
 
     def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
@@ -1609,6 +1822,50 @@ def build_native_q6_embedding_kernel_document(
             },
         )
 
+    if embedding_parameter is not None:
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": int(
+                            embedding_parameter[
+                                "embedding_requant_window_byte_offset"
+                            ]
+                        ),
+                        "space": "ddr",
+                        "base_select": "weight",
+                        "dtype": "int32",
+                    },
+                    "dst": "embedding_requant_params",
+                },
+                "dma": {"shape": [16], "count": 16},
+            },
+        )
+        for start in range(0, hidden, 256):
+            length = min(256, hidden - start)
+            append(
+                "complex",
+                "FP32_REQUANTIZE",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": EMBED_OUTPUT_L1 + start * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": EMBED_INT8_L1 + start,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "quant_params": "embedding_requant_params",
+                    },
+                    "complex": {"rows": 1, "length": length},
+                },
+            )
+
     return {
         "schema_version": 1,
         "target": {
@@ -1624,11 +1881,145 @@ def build_native_q6_embedding_kernel_document(
             "token_id_l1_addr": EMBED_INDEX_L1,
             "output_l1_addr": EMBED_OUTPUT_L1,
             "output_elements": hidden,
+            "quantized_output": bool(quantize_output),
+            "quantized_output_l1_addr": (
+                EMBED_INT8_L1 if quantize_output else None
+            ),
             "record_bytes": row_bytes,
             "runtime_cpu_bytes_per_token": 4,
             "runtime_cpu_vector_math": False,
         },
     }
+
+
+def build_embedding_first_norm_kernel_document(
+    plan: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Connect native Q6 embedding, INT8 conversion and layer-0 RMSNorm."""
+
+    document = build_native_q6_embedding_kernel_document(
+        plan, quantize_output=True
+    )
+    parameters = plan.get("rmsnorm_static_parameters")
+    if not isinstance(parameters, Mapping):
+        raise LFM2FrontendError("first Norm program requires static parameters")
+    entry = parameters["entries"].get("layer_0_mixer_norm")
+    if not isinstance(entry, Mapping) or int(entry["weight_window"]) != 0:
+        raise LFM2FrontendError(
+            "first Norm static parameters must reside in weight window zero"
+        )
+    gamma_bytes = int(entry["gamma_codes_bytes"])
+    if (
+        gamma_bytes != int(plan["model"]["hidden"])
+        or int(entry["qnorm_global_byte_offset"])
+        != int(entry["gamma_codes_global_byte_offset"]) + gamma_bytes
+    ):
+        raise LFM2FrontendError("first Norm static parameter layout is not contiguous")
+    tensors = document["tensors"]
+    tensors.update(
+        {
+            "first_norm_gamma": {
+                "addr": FIRST_NORM_GAMMA_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+            "first_norm_params": {
+                "addr": FIRST_NORM_PARAMS_L1,
+                "space": "l1",
+                "dtype": "int32",
+            },
+            "first_norm_output": {
+                "addr": FIRST_NORM_OUTPUT_L1,
+                "space": "l1",
+                "dtype": "int8",
+            },
+        }
+    )
+    operations = document["operations"]
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        index = len(operations)
+        operations.append(
+            {
+                "name": f"embedding_first_norm.{index}",
+                "command_id": index,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(entry["gamma_codes_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int8",
+                },
+                "dst": "first_norm_gamma",
+            },
+            "dma": {"shape": [gamma_bytes + 64], "count": gamma_bytes + 64},
+        },
+    )
+    phases = [
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_partial",
+        "reduce0_final",
+        "output_partial",
+        "output_partial",
+        "output_partial",
+        "output_final",
+    ]
+    for phase_index, slice_role in enumerate(phases):
+        start = (phase_index % 4) * 256
+        append(
+            "complex",
+            "NORM",
+            {
+                "common": {
+                    "src0": {
+                        "addr": EMBED_INT8_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "src1": {
+                        "addr": FIRST_NORM_GAMMA_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": {
+                        "addr": FIRST_NORM_OUTPUT_L1 + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": "first_norm_params",
+                },
+                "complex": {
+                    "rows": 1,
+                    "length": 256,
+                    "function": "rmsnorm",
+                    "slice_role": slice_role,
+                },
+            },
+        )
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_norm_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "output_l1_addr": FIRST_NORM_OUTPUT_L1,
+        "output_elements": gamma_bytes,
+        "output_dtype": "int8",
+        "command_count": len(operations),
+        "runtime_cpu_bytes_per_token": 4,
+        "runtime_cpu_vector_math": False,
+        "weight_window": 0,
+    }
+    return document
 
 
 def build_real_shortconv_core_description(
@@ -2808,6 +3199,7 @@ def build_export_plan(
             "activation_calibration_bound": False,
             "linear_activation_scales_bound": False,
             "real_rmsnorm_kernel_available": False,
+            "static_rmsnorm_parameter_layout_available": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -2932,6 +3324,7 @@ __all__ = [
     "TOKENIZER_RECORD_BYTES",
     "LFM2FrontendError",
     "apply_static_calibration_profile",
+    "build_embedding_first_norm_kernel_document",
     "build_export_plan",
     "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",

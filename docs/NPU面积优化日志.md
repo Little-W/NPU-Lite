@@ -816,3 +816,19 @@ REDUCE0 和 4 条 OUTPUT 分片。确定性 INT8 输入经 CModel 验证 1,024/1
 `0.004581227898597717`。该项关闭了真实 Norm 权重与静态 scale 的单算子接入缺口，
 但尚未将 Norm 输出地址与相邻线性/残差算子拼接，也未完成 gamma INT8 对整模型
 logit 的精度门禁。未修改 RTL，不计作面积或 100 MHz 时序优化。
+
+### 2026-09-09：Q6 embedding 到首层 RMSNorm 的零 CPU 中转通路
+
+新增 20 条 cmd128 的首段连续程序：原生 Q6 embedding Gather、两条 FP32 scale-MAC、
+四条 256 元素 FP32→INT8 重量化，以及首层 RMSNorm 的八条分片命令。INT8 embedding
+直接保留在 L1 并作为 Norm 输入，CPU 每 token 只写 4-byte token ID，不读取、不扫描、
+不搬运 1,024 元素中间张量。真实 Q6 词条和 `blk.0.attn_norm.weight` 经 CModel 验证
+1,024/1,024 个最终 INT8 输出一致，总计 5,059 cycle。
+
+45 组编译期量化 gamma、QNorm 参数和 embedding 重量化参数合计 37,504 byte，被分配
+到原权重镜像的 32 KiB 对齐空隙。91 个区间与 148 个权重 payload 全部无重叠，镜像
+大小保持 265,502,720 byte；包含静态参数的新 SHA-256 为
+`18081fc9692846f1ad9a7c7b50e5bbbba618476a3ebc4112eafb475c5444a70e`。manifest 对每
+组参数记录窗口、偏移、scale、gamma 误差和内容哈希，目标端通过 NPU DMA 装载。
+该项首次验证 LFM 实际相邻算子的零 Host 中转，尚未连接首层 ShortConv 投影与状态。
+未修改 RTL，不计作面积或 100 MHz 时序优化。
