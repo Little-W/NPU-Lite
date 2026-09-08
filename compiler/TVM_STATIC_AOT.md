@@ -159,6 +159,18 @@ python3 compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
 - `partitioned_relax.json`：CPU 与 NPU 分工后的 Relax 模块；
 - `npu/<key>.manifest.json`：一个 NPU 子图的文件摘要。
 
+每个 `npu/<key>.generated_entry.c` 除兼容的单次调用入口外，还导出
+`<symbol>_init()`、`<symbol>_run_token()` 和 `<symbol>_deinit()`。裸机连续解码应
+在模型装载时调用一次 `init`，每个 token 调用 `run_token`，卸载模型时再调用
+`deinit`。这样权重、静态命令和 NPU 地址配置不会按 token 重建；`run_token` 只对
+动态输入及编译器生成的紧凑 A 区间执行设备同步。生成的 rearm 尾段在所有模型任务
+完成并 ACK 后成批推进 terminal Event generation，下一 token 仍使用同一 cmd128
+镜像。具体符号和 rearm 数量位于子图 manifest 的 `generated_entry` 字段。
+
+当前整模型 `tvm_static_model_run_generated()` 仍使用单次兼容入口；在整模型常驻
+session 接口生成完成前，应用若要连续重复同一个 NPU 子图，应直接使用上述三段式
+接口。CPU/NPU 多子图的整模型生命周期合并仍由后续静态 AOT 工作完成。
+
 ## 4. 静态调度器如何工作
 
 推荐的导出入口形式如下：

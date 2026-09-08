@@ -568,3 +568,11 @@ ShortConv 审计修正了旧统计口径：`in_proj/out_proj` 已计入 Matrix�
 TVM Transformer NPU BYOC 的量化 RMSNorm 准入上限由 256 放宽到 4096，普通 LayerNorm 继续限制为 256，避免把下游尚不支持的宽 LayerNorm 错误分区。新增的 LFM 形状门禁构造 `[1,1024]` INT8 QDQ RMSNorm，并要求下游静态编译结果严格为 4 条 `REDUCE0` 与 4 条 `OUTPUT`：前三片分别暂存部分状态，第四片完成归约；输出阶段同样由前三片暂存、第四片结束事务。这样 LFM 每 token 的 33 个 1024 元素 RMSNorm 已具备从 TVM 图进入现有 Complex 分片 ABI 的完整编译路径，不需要 CPU 计算平方和、倒平方根或归一化。
 
 按 INT8 输入输出统计，全部 33 个节点硬件化后可删除 67584 byte/token 的 CPU 边界复制；若原 fallback 两侧均落 DDR，则删除 135168 byte/token 的 DDR 读写。当前环境缺少可导入的完整 `libtvm`，Relax 分区用例记录为依赖跳过；修改已通过 Python 语法检查，下游宽 RMSNorm 8 分片命令测试通过。完整 LFM frontend 生成后仍需检查 manifest 中恰好包含全部 33 个 NPU RMSNorm，并以整 token 计数器替代该静态流量估算。本项不改变 RTL，不计入面积或时序结果。
+
+### 2026-09-08：TVM 模型专属 NPU 常驻 session 与可重放事件尾段
+
+模型专属生成入口新增 `init/run_token/deinit` 生命周期。`init` 只执行一次 arena 清零、常量和静态 program 复制、全区设备同步、软复位、全局地址配置、IRQ 配置与 core start；连续 `run_token` 只复制动态输入、准备紧凑 A，并仅同步这些 token 可变区间。常量、工作区以及后续完整 LFM 将使用的跨 token 状态在 session 生命周期内保持驻留。旧的单次入口保留为 `init→run_token→deinit` 兼容包装，现有调用方无需立即修改。
+
+首次双 token CModel 实验发现第二轮返回 `NPU_DRV_EDEVICE`，根因是前一轮完成事件仍为 terminal。cmd128 只编码 8-bit Event ID，Event Table 在命令准入时解析当前 generation，因此生成器现在扫描最终汇编操作，找出程序结束后仍为 terminal 的 Event ID，并编译静态 `EVENT_REARM` 尾段；每批最多按 FIFO 容量提交，全部完成和 ACK 后才返回。修复后同一 W8A8 投影程序连续执行两轮，16 个输出值全部正确。初始化后的第二轮没有 arena fill、权重复制或 program 复制，两轮 memory callback 只增加输入输出共 76 byte。子图 manifest 新增生命周期符号、workspace 和每轮 rearm 事件数，便于整模型生成器链接和审计。
+
+该项消除了模型专属子图按 token 重建静态状态的必要条件，但完整 LFM frontend 和整模型级 session 仍未接入；把 263715840 byte 展开常量或 216923136 byte 原生常量的潜在节省应用到 LFM 仍属于设计推算。验证通过生成 C 的严格编译、两轮 CModel 数值和 memory callback 计数。本项不修改 RTL，不计入面积或 100 MHz 时序结果。

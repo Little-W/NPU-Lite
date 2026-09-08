@@ -60,6 +60,114 @@ def _uses_static_program(result: Any) -> bool:
     )
 
 
+def _replay_rearm_events(result: Any) -> tuple[int, ...]:
+    """Return events left terminal after one complete program execution.
+
+    Inline commands carry only an event ID.  The scheduler resolves the
+    current generation when each command is accepted, so replaying an
+    unchanged command image is legal after every terminal event has been
+    rearmed.  An EVENT_REARM already present in the model leaves its target
+    free; a later producer of the same ID makes it terminal again.
+    """
+
+    terminal: dict[int, bool] = {}
+    rearm_opcode = npu_assembler.OPCODES["control"]["EVENT_REARM"]
+    for operation in result.assembled_operations:
+        event_id = int(operation.signal_event)
+        if event_id == npu_assembler.EVENT_NONE:
+            continue
+        terminal[event_id] = not (
+            operation.engine == "control"
+            and int(operation.engine_opcode) == rearm_opcode
+        )
+    return tuple(sorted(event_id for event_id, live in terminal.items() if live))
+
+
+def _replay_rearm_command_source(
+    event_ids: Sequence[int],
+    prefix: str,
+) -> tuple[str, str, str]:
+    """Build a static event-rearm epilogue and its generated C invocation."""
+
+    if not event_ids:
+        return "", "", ""
+    records: list[str] = []
+    for command_id, event_id in enumerate(event_ids):
+        encoded = npu_assembler.encode_command128(
+            payload=0,
+            command_id=command_id,
+            opcode=npu_assembler.OPCODE_FIELDS[("control", "EVENT_REARM")],
+            dtype=npu_assembler.DTYPE_CODES["int8"],
+            flags=0,
+            timeout_class=0,
+            wait0=npu_assembler.EVENT_NONE,
+            wait1=npu_assembler.EVENT_NONE,
+            signal=event_id,
+        )
+        low = int.from_bytes(encoded[:8], "little")
+        high = int.from_bytes(encoded[8:], "little")
+        records.append(
+            "    { .lo = UINT64_C(0x%016x), "
+            ".hi = UINT64_C(0x%016x) }," % (low, high)
+        )
+    declaration = (
+        f"static const npu_drv_cmd128_t {prefix}_replay_rearm_commands"
+        f"[{len(event_ids)}u] = {{\n"
+        + "\n".join(records)
+        + "\n};\n\n"
+    )
+    helper = f"""\
+static int {prefix}_rearm_for_replay(
+    const npu_generated_model_platform_t *platform)
+{{
+    npu_drv_cmd128_t commands[NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
+    npu_drv_submit_result_t responses[NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
+    npu_drv_submit_batch_result_t summary;
+    uint32_t command_offset = 0u;
+
+    while (command_offset < {len(event_ids)}u) {{
+        uint32_t burst_count = {len(event_ids)}u - command_offset;
+        uint32_t index;
+        int result;
+
+        if (burst_count > NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS) {{
+            burst_count = NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS;
+        }}
+        for (index = 0u; index < burst_count; index++) {{
+            commands[index] =
+                {prefix}_replay_rearm_commands[command_offset + index];
+            if (platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT) {{
+                commands[index].hi |=
+                    (uint64_t)(NPU_DRV_HEADER_IRQ_SUCCESS |
+                               NPU_DRV_HEADER_IRQ_ERROR) << 20u;
+            }}
+        }}
+        result = npu_drv_submit_batch(
+            platform->driver, commands, burst_count, responses, &summary);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+        for (index = 0u; index < burst_count; index++) {{
+            result = {prefix}_wait_and_ack(
+                platform, (uint16_t)(command_offset + index));
+            if (result != NPU_DRV_OK) {{
+                return result;
+            }}
+        }}
+        command_offset += burst_count;
+    }}
+    return NPU_DRV_OK;
+}}
+
+"""
+    invocation = f"""\
+    result = {prefix}_rearm_for_replay(platform);
+    if (result != NPU_DRV_OK) {{
+        goto cleanup;
+    }}"""
+    return declaration, helper, invocation
+
+
 def _generated_arena_layout(
     result: Any,
 ) -> tuple[tuple[int, ...], int | None, int]:
@@ -89,6 +197,12 @@ def generated_arena_layout(result: Any) -> tuple[tuple[int, ...], int]:
 
     offsets, _program_offset, arena_bytes = _generated_arena_layout(result)
     return offsets, arena_bytes
+
+
+def generated_replay_rearm_event_count(result: Any) -> int:
+    """Return the number of event IDs rearmed after each persistent run."""
+
+    return len(_replay_rearm_events(result))
 
 
 def _pointer(offsets: Sequence[int], selector: int, offset: int) -> str:
@@ -182,6 +296,61 @@ def _direct_restore_rows(
             f"        {packed_bytes}u, "
             f"(npu_drv_dtype_t){npu_assembler.DTYPE_CODES[output_dtype]}u,\n"
             f"        &restore_shape_{index});\n"
+            "    if (result != NPU_DRV_OK) {\n"
+            "        goto cleanup;\n"
+            "    }"
+        )
+    return "\n".join(rows)
+
+
+def _device_sync_rows(
+    inputs: Sequence[Mapping[str, Any]],
+    panels: Sequence[Mapping[str, Any]],
+    offsets: Sequence[int],
+) -> str:
+    """Synchronize only token-varying device inputs.
+
+    Constants, command images, work buffers, and persistent state are made
+    visible once by the generated init function.  Re-synchronizing the whole
+    arena for every token would turn a cache-maintenance hook into a full-model
+    memory walk on non-coherent targets.
+    """
+
+    ranges: list[tuple[int, int, int]] = []
+    seen: set[tuple[int, int, int]] = set()
+
+    def add(selector: int, offset: int, byte_count: int) -> None:
+        key = (selector, offset, byte_count)
+        if key not in seen:
+            seen.add(key)
+            ranges.append(key)
+
+    for binding in inputs:
+        add(
+            int(binding["base_select"]),
+            int(binding["region_offset"]),
+            int(binding["bytes"]),
+        )
+    for panel in panels:
+        source_key = (
+            int(panel["source_base_select"]),
+            int(panel["source_region_offset"]),
+            int(panel["source_bytes"]),
+        )
+        packed_key = (
+            int(panel["packed_a_base_select"]),
+            int(panel["packed_a_region_offset"]),
+            int(panel["packed_a_bytes"]),
+        )
+        if packed_key != source_key:
+            add(*packed_key)
+
+    rows = []
+    for selector, offset, byte_count in ranges:
+        rows.append(
+            "    result = npu_drv_sync_for_device(\n"
+            f"        platform->driver, {_pointer(offsets, selector, offset)},\n"
+            f"        {byte_count}u);\n"
             "    if (result != NPU_DRV_OK) {\n"
             "        goto cleanup;\n"
             "    }"
@@ -346,12 +515,19 @@ def build_generated_npu_source(
             f"        platform, {_pointer(offsets, weight_selector, weight_offset)},\n"
             f"        {package_symbol}_weights, {weight_bytes}u);\n"
             "    if (result != NPU_DRV_OK) {\n"
-            "        return result;\n"
+            f"        return {prefix}_shutdown(session, result);\n"
             "    }"
         )
     direct_prepare = _direct_prepare_rows(panels, offsets)
     direct_restore = _direct_restore_rows(panels, offsets)
+    device_sync = _device_sync_rows(inputs, panels, offsets)
     legacy_execute = _execution_rows(result, prefix, commands)
+    replay_event_ids = _replay_rearm_events(result)
+    (
+        replay_rearm_declaration,
+        replay_rearm_helper,
+        replay_rearm_invocation,
+    ) = _replay_rearm_command_source(replay_event_ids, prefix)
     use_static_program = program_offset is not None
     program_copy = ""
     program_wait_helper = ""
@@ -366,7 +542,7 @@ def build_generated_npu_source(
             platform, arena_cpu + {program_offset}u,
             {package_symbol}_commands, {commands * 16}u);
         if (result != NPU_DRV_OK) {{
-            return result;
+            return {prefix}_shutdown(session, result);
         }}
     }}"""
         program_wait_helper = f"""\
@@ -386,7 +562,9 @@ static int {prefix}_wait_program(
     for (poll = 0u; poll < poll_limit; poll++) {{
         result = npu_drv_program_wait(platform->driver, 1u, &status);
         if (result != NPU_DRV_ETIMEOUT) {{
-            return result;
+            int ack_result = npu_drv_irq_ack(
+                platform->driver, NPU_DRV_IRQ_ALL);
+            return result == NPU_DRV_OK ? ack_result : result;
         }}
         if (platform->wait_for_interrupt(
                 platform->interrupt_context,
@@ -398,7 +576,11 @@ static int {prefix}_wait_program(
             return result;
         }}
     }}
-    return npu_drv_program_wait(platform->driver, 1u, &status);
+    result = npu_drv_program_wait(platform->driver, 1u, &status);
+    if (result == NPU_DRV_OK) {{
+        result = npu_drv_irq_ack(platform->driver, NPU_DRV_IRQ_ALL);
+    }}
+    return result;
 }}
 
 """
@@ -454,6 +636,7 @@ static int {prefix}_wait_program(
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 _Static_assert(
     sizeof({package_symbol}_cmd128_t) == NPU_DRV_CMD128_BYTES,
     "generated command record must be 16 bytes");
@@ -462,7 +645,7 @@ static const uint16_t {prefix}_command_ids[{max(1, len(command_ids))}u] = {{
     {ids_source if ids_source else '0u'}
 }};
 
-static int {prefix}_copy_memory(
+{replay_rearm_declaration}static int {prefix}_copy_memory(
     const npu_generated_model_platform_t *platform,
     void *destination,
     const void *source,
@@ -616,15 +799,60 @@ static int {prefix}_submit_range(
     return NPU_DRV_OK;
 }}
 
-int32_t {entry_symbol}(
+{replay_rearm_helper}static int {prefix}_shutdown(
+    npu_generated_model_session_t *session,
+    int result)
+{{
+    const npu_generated_model_platform_t *platform;
+
+    if (session == NULL) {{
+        return result == NPU_DRV_OK ? NPU_DRV_EINVAL : result;
+    }}
+    platform = session->platform;
+    if (platform == NULL || platform->driver == NULL) {{
+        (void)memset(session, 0, sizeof(*session));
+        return result == NPU_DRV_OK ? NPU_DRV_EINVAL : result;
+    }}
+    if (session->core_started != 0u) {{
+        int cleanup_result = npu_drv_stop(platform->driver);
+        if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
+            result = cleanup_result;
+        }}
+    }}
+    if (session->irq_enabled != 0u) {{
+        int cleanup_result = npu_drv_irq_enable(platform->driver, 0u);
+        if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
+            result = cleanup_result;
+        }}
+    }}
+    if (result != NPU_DRV_OK) {{
+        (void)npu_drv_soft_reset(platform->driver);
+        (void)npu_drv_fault_clear(platform->driver);
+    }}
+    if (session->addresses_configured != 0u) {{
+        int cleanup_result = {prefix}_clear_addresses(platform->driver);
+        if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
+            result = cleanup_result;
+        }}
+    }}
+    (void)memset(session, 0, sizeof(*session));
+    return result;
+}}
+
+int32_t {entry_symbol}_deinit(npu_generated_model_session_t *session)
+{{
+    if (session == NULL || session->initialized == 0u) {{
+        return NPU_DRV_EINVAL;
+    }}
+    return {prefix}_shutdown(session, NPU_DRV_OK);
+}}
+
+int32_t {entry_symbol}_init(
+    npu_generated_model_session_t *session,
     const npu_generated_model_platform_t *platform,
     uint8_t *arena_cpu,
     uint64_t arena_physical,
-    size_t arena_bytes,
-    const void *const *inputs,
-    uint32_t input_count,
-    void *const *outputs,
-    uint32_t output_count)
+    size_t supplied_arena_bytes)
 {{
     npu_drv_global_address_config_t address_config = {{
         {{{address_bases}}},
@@ -632,21 +860,18 @@ int32_t {entry_symbol}(
         arena_physical,
         arena_physical + {arena_bytes - 8}u
     }};
-    uint32_t command_index = 0u;
-    uint32_t next_command = 0u;
-    int addresses_configured = 0;
-    int core_started = 0;
-    int irq_enabled = 0;
     int result;
 
-    (void)command_index;
-    (void)next_command;
-
-    if (platform == NULL || platform->driver == NULL ||
-        platform->copy_memory == NULL || platform->fill_memory == NULL ||
-        arena_cpu == NULL || arena_bytes < {arena_bytes}u ||
-        inputs == NULL || outputs == NULL ||
-        input_count != {len(inputs)}u || output_count != {len(outputs)}u ||
+    if (session == NULL || session->platform != NULL ||
+        session->arena_cpu != NULL || session->arena_physical != 0u ||
+        session->arena_bytes != 0u || session->initialized != 0u ||
+        session->core_started != 0u || session->irq_enabled != 0u ||
+        session->addresses_configured != 0u || session->wait_mode != 0u ||
+        session->program_mode != 0u || session->reserved[0] != 0u ||
+        session->reserved[1] != 0u || platform == NULL ||
+        platform->driver == NULL || platform->copy_memory == NULL ||
+        platform->fill_memory == NULL || arena_cpu == NULL ||
+        supplied_arena_bytes < {arena_bytes}u ||
         ((uintptr_t)arena_cpu & {ARENA_ALIGNMENT - 1}u) != 0u ||
         (arena_physical & {ARENA_ALIGNMENT - 1}u) != 0u ||
         arena_physical > NPU_DRV_PHYS_ADDR_MASK ||
@@ -660,20 +885,23 @@ int32_t {entry_symbol}(
          platform->wait_for_interrupt == NULL)) {{
         return NPU_DRV_EINVAL;
     }}
-{output_validation}
+    session->platform = platform;
+    session->arena_cpu = arena_cpu;
+    session->arena_physical = arena_physical;
+    session->arena_bytes = supplied_arena_bytes;
+    session->wait_mode = platform->wait_mode;
+    session->program_mode = platform->program_mode;
     result = {prefix}_fill_memory(
         platform, arena_cpu, UINT8_C(0), {arena_bytes}u);
     if (result != NPU_DRV_OK) {{
-        return result;
+        return {prefix}_shutdown(session, result);
     }}
 {weight_copy}
-{input_source}
-{direct_prepare}
 {program_copy}
     result = npu_drv_sync_for_device(
         platform->driver, arena_cpu, {arena_bytes}u);
     if (result != NPU_DRV_OK) {{
-        return result;
+        return {prefix}_shutdown(session, result);
     }}
     result = npu_drv_soft_reset_wait(
         platform->driver,
@@ -681,53 +909,101 @@ int32_t {entry_symbol}(
             ? NPU_GENERATED_DEFAULT_POLL_LIMIT
             : platform->task_poll_limit);
     if (result != NPU_DRV_OK) {{
-        return result;
+        return {prefix}_shutdown(session, result);
     }}
     result = npu_drv_configure_global_addresses(
         platform->driver, &address_config);
     if (result != NPU_DRV_OK) {{
-        return result;
+        return {prefix}_shutdown(session, result);
     }}
-    addresses_configured = 1;
+    session->addresses_configured = 1u;
     if (platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT) {{
         result = npu_drv_irq_ack(platform->driver, NPU_DRV_IRQ_ALL);
         if (result != NPU_DRV_OK) {{
-            goto cleanup;
+            return {prefix}_shutdown(session, result);
         }}
         result = npu_drv_irq_enable(platform->driver, NPU_DRV_IRQ_ALL);
         if (result != NPU_DRV_OK) {{
-            goto cleanup;
+            return {prefix}_shutdown(session, result);
         }}
-        irq_enabled = 1;
+        session->irq_enabled = 1u;
     }}
     result = npu_drv_start(platform->driver);
     if (result != NPU_DRV_OK) {{
-        goto cleanup;
+        return {prefix}_shutdown(session, result);
     }}
-    core_started = 1;
+    session->core_started = 1u;
+    session->initialized = 1u;
+    return NPU_DRV_OK;
+}}
+
+int32_t {entry_symbol}_run_token(
+    npu_generated_model_session_t *session,
+    const void *const *inputs,
+    uint32_t input_count,
+    void *const *outputs,
+    uint32_t output_count)
+{{
+    const npu_generated_model_platform_t *platform;
+    uint8_t *arena_cpu;
+    uint64_t arena_physical;
+    uint32_t command_index = 0u;
+    uint32_t next_command = 0u;
+    int result = NPU_DRV_OK;
+
+    (void)command_index;
+    (void)next_command;
+
+    if (session == NULL || session->initialized == 0u ||
+        session->platform == NULL || session->arena_cpu == NULL ||
+        session->core_started == 0u ||
+        session->addresses_configured == 0u ||
+        session->wait_mode != session->platform->wait_mode ||
+        session->program_mode != session->platform->program_mode ||
+        inputs == NULL || outputs == NULL ||
+        input_count != {len(inputs)}u || output_count != {len(outputs)}u) {{
+        return NPU_DRV_EINVAL;
+    }}
+    platform = session->platform;
+    arena_cpu = session->arena_cpu;
+    arena_physical = session->arena_physical;
+{output_validation}
+{input_source}
+{direct_prepare}
+{device_sync}
 {program_execute}
+{replay_rearm_invocation}
 {direct_restore}
 {output_source}
 
 cleanup:
-    if (core_started != 0) {{
-        int cleanup_result = npu_drv_stop(platform->driver);
-        if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
-            result = cleanup_result;
-        }}
-    }}
-    if (irq_enabled != 0) {{
-        int cleanup_result = npu_drv_irq_enable(platform->driver, 0u);
-        if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
-            result = cleanup_result;
-        }}
-    }}
     if (result != NPU_DRV_OK) {{
-        (void)npu_drv_soft_reset(platform->driver);
-        (void)npu_drv_fault_clear(platform->driver);
+        return {prefix}_shutdown(session, result);
     }}
-    if (addresses_configured != 0) {{
-        int cleanup_result = {prefix}_clear_addresses(platform->driver);
+    return NPU_DRV_OK;
+}}
+
+int32_t {entry_symbol}(
+    const npu_generated_model_platform_t *platform,
+    uint8_t *arena_cpu,
+    uint64_t arena_physical,
+    size_t supplied_arena_bytes,
+    const void *const *inputs,
+    uint32_t input_count,
+    void *const *outputs,
+    uint32_t output_count)
+{{
+    npu_generated_model_session_t session = {{0}};
+    int result = {entry_symbol}_init(
+        &session, platform, arena_cpu, arena_physical,
+        supplied_arena_bytes);
+
+    if (result == NPU_DRV_OK) {{
+        result = {entry_symbol}_run_token(
+            &session, inputs, input_count, outputs, output_count);
+    }}
+    if (session.initialized != 0u) {{
+        int cleanup_result = {entry_symbol}_deinit(&session);
         if (result == NPU_DRV_OK && cleanup_result != NPU_DRV_OK) {{
             result = cleanup_result;
         }}
@@ -742,4 +1018,5 @@ __all__ = [
     "ARENA_ALIGNMENT",
     "build_generated_npu_source",
     "generated_arena_layout",
+    "generated_replay_rearm_event_count",
 ]

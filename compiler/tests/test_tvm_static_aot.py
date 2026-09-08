@@ -803,6 +803,64 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 self.assertNotIn("TVM", generated_undefined)
                 self.assertNotIn("tvm_ffi", generated_undefined)
 
+            persistent_runner = output_dir / "persistent_generated_aot_runner"
+            persistent_sources = [
+                COMPILER / "tests" / "tvm_persistent_generated_aot_runner.c",
+                npu_dir / f"{artifact_key}_model.c",
+                npu_dir / f"{artifact_key}.generated_entry.c",
+                common / "cmodel_driver_backend.c",
+                COMPILER / "tests" / "tvm_generated_cmodel_platform.c",
+            ]
+            persistent_command = [
+                c_compiler,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wpedantic",
+                "-fno-fast-math",
+                "-ffp-contract=off",
+                "-fexcess-precision=standard",
+                f"-DTEST_GENERATED_INIT_SYMBOL={artifact['generated_init_symbol']}",
+                f"-DTEST_GENERATED_RUN_TOKEN_SYMBOL={artifact['generated_run_token_symbol']}",
+                f"-DTEST_GENERATED_DEINIT_SYMBOL={artifact['generated_deinit_symbol']}",
+                "-I",
+                str(npu_dir),
+                "-I",
+                str(driver / "include"),
+                "-I",
+                str(cmodel / "include"),
+                "-I",
+                str(common),
+                *(str(source) for source in persistent_sources),
+                str(driver / "build" / "libnpu_driver.a"),
+                str(cmodel / "build" / "libnpu_cmodel.a"),
+                "-lm",
+                "-o",
+                str(persistent_runner),
+            ]
+            subprocess.run(
+                persistent_command,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            persistent_completed = subprocess.run(
+                [str(persistent_runner)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                persistent_completed.returncode,
+                0,
+                persistent_completed.stdout + persistent_completed.stderr,
+            )
+            self.assertIn(
+                "2/2 persistent generated NPU tokens correct",
+                persistent_completed.stdout,
+            )
+
 
 @unittest.skipIf(
     tvm is None,

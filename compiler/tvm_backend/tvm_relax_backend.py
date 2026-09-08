@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import math
 import sys
 from dataclasses import dataclass
@@ -2354,13 +2355,32 @@ def make_artifact_callback(
                         ),
                     }
                 )
-            files[f"{key}.manifest.json"] = (
+            generated_workspace_bytes = (
+                tvm_generated_npu_runner.generated_arena_layout(result)[1]
+            )
+            replay_rearm_event_count = (
+                tvm_generated_npu_runner
+                .generated_replay_rearm_event_count(result)
+            )
+            manifest = json.loads(
                 model_artifacts.build_model_manifest_from_source(
                     source_name,
                     normalized_description,
                     result,
                     files,
                 )
+            )
+            manifest["generated_entry"] = {
+                "symbol": generated_entry_symbol,
+                "init_symbol": f"{generated_entry_symbol}_init",
+                "run_token_symbol": f"{generated_entry_symbol}_run_token",
+                "deinit_symbol": f"{generated_entry_symbol}_deinit",
+                "workspace_bytes": generated_workspace_bytes,
+                "persistent_session": True,
+                "replay_rearm_event_count": replay_rearm_event_count,
+            }
+            files[f"{key}.manifest.json"] = (
+                model_artifacts.canonical_json(manifest)
             )
             output_directory.mkdir(parents=True, exist_ok=True)
             for file_name, content in files.items():
@@ -2372,8 +2392,17 @@ def make_artifact_callback(
         return {
             "entry_symbol": entry_symbol,
             "generated_entry_symbol": generated_entry_symbol,
+            "generated_init_symbol": f"{generated_entry_symbol}_init",
+            "generated_run_token_symbol": (
+                f"{generated_entry_symbol}_run_token"
+            ),
+            "generated_deinit_symbol": f"{generated_entry_symbol}_deinit",
             "generated_workspace_bytes": (
                 tvm_generated_npu_runner.generated_arena_layout(result)[1]
+            ),
+            "replay_rearm_event_count": (
+                tvm_generated_npu_runner
+                .generated_replay_rearm_event_count(result)
             ),
             "c_source": (
                 translation_unit.decode("ascii")

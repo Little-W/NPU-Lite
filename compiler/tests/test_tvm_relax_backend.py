@@ -1050,7 +1050,20 @@ class TvmRelaxBackendTests(unittest.TestCase):
                 first["generated_entry_symbol"],
                 f"{key}_generated_entry",
             )
+            self.assertEqual(
+                first["generated_init_symbol"],
+                f"{key}_generated_entry_init",
+            )
+            self.assertEqual(
+                first["generated_run_token_symbol"],
+                f"{key}_generated_entry_run_token",
+            )
+            self.assertEqual(
+                first["generated_deinit_symbol"],
+                f"{key}_generated_entry_deinit",
+            )
             self.assertGreater(first["generated_workspace_bytes"], 0)
+            self.assertGreater(first["replay_rearm_event_count"], 0)
             self.assertIn("npu_drv_program_launch", generated_entry_source)
             self.assertIn("npu_drv_program_wait", generated_entry_source)
             self.assertIn(
@@ -1060,6 +1073,17 @@ class TvmRelaxBackendTests(unittest.TestCase):
             self.assertIn("_submit_range(", generated_entry_source)
             self.assertIn("npu_drv_wait_task", generated_entry_source)
             self.assertIn("wait_for_interrupt", generated_entry_source)
+            self.assertIn(
+                f"{key}_generated_entry_init(", generated_entry_source
+            )
+            self.assertIn(
+                f"{key}_generated_entry_run_token(",
+                generated_entry_source,
+            )
+            self.assertIn(
+                f"{key}_generated_entry_deinit(", generated_entry_source
+            )
+            self.assertIn("_rearm_for_replay(", generated_entry_source)
             self.assertNotIn(
                 "npu_tvm_runtime_invoke", generated_entry_source
             )
@@ -1081,6 +1105,22 @@ class TvmRelaxBackendTests(unittest.TestCase):
             )
             self.assertEqual(manifest["command_count"], first["command_count"])
             self.assertEqual(manifest["weight_bytes"], first["weight_bytes"])
+            self.assertEqual(
+                manifest["generated_entry"],
+                {
+                    "symbol": first["generated_entry_symbol"],
+                    "init_symbol": first["generated_init_symbol"],
+                    "run_token_symbol": first[
+                        "generated_run_token_symbol"
+                    ],
+                    "deinit_symbol": first["generated_deinit_symbol"],
+                    "workspace_bytes": first["generated_workspace_bytes"],
+                    "persistent_session": True,
+                    "replay_rearm_event_count": first[
+                        "replay_rearm_event_count"
+                    ],
+                },
+            )
 
             compiler = shutil.which("cc")
             if compiler is not None:

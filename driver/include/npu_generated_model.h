@@ -67,6 +67,27 @@ typedef struct {
     uint8_t reserved[6];
 } npu_generated_model_platform_t;
 
+/*
+ * Persistent state for a compiler-generated NPU program.  Applications must
+ * zero-initialize this record before the first generated ``*_init`` call.
+ * The generated program owns the NPU from init through deinit; its constant
+ * image, command image, and device-side state remain resident in the arena
+ * while successive ``*_run_token`` calls update only dynamic bindings.
+ */
+typedef struct {
+    const npu_generated_model_platform_t *platform;
+    uint8_t *arena_cpu;
+    uint64_t arena_physical;
+    size_t arena_bytes;
+    uint8_t initialized;
+    uint8_t core_started;
+    uint8_t irq_enabled;
+    uint8_t addresses_configured;
+    uint8_t wait_mode;
+    uint8_t program_mode;
+    uint8_t reserved[2];
+} npu_generated_model_session_t;
+
 #define NPU_GENERATED_DEFAULT_POLL_LIMIT UINT32_C(1000000)
 #define NPU_GENERATED_DEFAULT_FENCE_CYCLES UINT32_C(1000000)
 

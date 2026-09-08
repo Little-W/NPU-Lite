@@ -115,6 +115,15 @@ conda run -n tf_2_18 env \
 | `<key>.generated_entry.c` | 直接配置地址、提交批次并轮询或等待中断的模型专属入口 |
 | `<key>.manifest.json` | 源描述摘要、目标参数和文件摘要 |
 
+每个模型专属直接入口同时生成 `<symbol>_init()`、`<symbol>_run_token()` 和
+`<symbol>_deinit()`。`init` 只执行一次 arena 清零、常量/程序复制、cache clean、
+软复位、地址配置和启动；连续的 `run_token` 只复制本 token 的动态输入，清理动态
+cache 区间并执行同一静态指令图，常量、工作区和跨 token 状态继续驻留。生成器会
+分析程序结束时仍为 terminal 的 Event ID，并生成静态 `EVENT_REARM` 尾段，使同一
+cmd128 镜像可以按硬件 generation 语义重复执行。生命周期符号、workspace 大小和
+每轮 rearm 事件数记录在 `<key>.manifest.json` 的 `generated_entry` 字段中。原
+`<symbol>()` 保留为单次 `init→run_token→deinit` 兼容入口。
+
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
 `transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。INT4 MatMul 只使用 `DIRECT_GEMM`；Direct 还接受 INT8 activation 与 INT4 constant weight 的 W4A8 组合，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。W4A8 每个 PE 用两个 4×4 叶乘法器组合一个 8×4 乘积，每拍完成 8 个 W4A8 MAC，16 个 PE 合计 128 MAC/cycle；W6A8 复用四个叶乘法器组合一个 8×6 乘积，合计 64 MAC/cycle。W4A8/W6A8 的单条 K 上限分别为 4096/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入 Complex 或 NPU DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。静态 AOT 默认根据校准文件把可支持的 FP32 调用改写为 INT8 QDQ 图；同目录的 `<Relax 文件主名>.calibration.json` 会自动读取，也可由 `--calibration-profile` 指定。常量依据自身范围转换，运行时张量缺少校准范围时导出失败。只用于 CPU 浮点对照时可显式使用 `--preserve-float`。普通整数 MatMul 输出 INT32；QDQ MatMul 先生成 INT32 累加结果，再用独立的重量化任务输出 INT4、INT8 或 INT16。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
