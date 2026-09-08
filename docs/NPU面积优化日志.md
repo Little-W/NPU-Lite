@@ -556,3 +556,9 @@ Assembler、Driver、CModel、Inline Decode、Direct Controller 和共享 PE 已
 ShortConv 审计修正了旧统计口径：`in_proj/out_proj` 已计入 Matrix，3-tap Conv 的 122880 byte F32 权重已计入 DDR；两次 gate MUL、depthwise Conv、状态更新和格式转换还没有由整图 lowerer 生成命令。10 层共增加 20480 次门控 MUL 和 30720 次 Conv MAC。共享 PE 两次 1024 元素 INT8 MUL 和 Complex 四次 `FP32_REDUCE_MAC(rows=3,length=256)` 的局部 RTL 实测累计为 155560 cycle/token；完整 ShortConv 附加目标定为不超过 300000 cycle/token，并明确需要 `DMA_SCATTER_ND` 维护三行环形状态。
 
 在原生压缩权重、640 MB/s 持续 DDR 带宽、Complex 归约 0.5 element/cycle 和尾部工作 2.4M cycle 的设计条件下，context=4096 预算为 40436132 cycle/token，对应 2.473 token/s。这是设计预测；完整 LFM lowering、实际 DDR 计数器和一 token SoC RTL 仿真完成前，不宣称已达到 2 token/s。本项未修改 RTL，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-08：TVM 自动生成 LFM2.5 ShortConv 内核
+
+传统模型编译器和 TVM Relax 后端新增 `ShortConvStateUpdate`、`FP32ReduceMac`、`FP32Requantize` 三个语义算子。状态布局由编译器按 `[4片,3行,256通道]` 安排；每片使用三条 L1 `COPY_1D` 完成行移位，避免增加专用 Scatter 硬件和运行时状态地址计算。`FP32ReduceMac` 把每片三行 INT32 部分值与 raw-binary32 Conv scale 输入现有 Complex 浮点流水；`FP32Requantize` 使用与硬件 ABI 一致的 64-byte 参数记录输出 INT4/INT8/INT16。
+
+真实 1024 通道测试由 TVM 图自动生成两次 gate MUL、12 条状态 COPY、4 条 `FP32_REDUCE_MAC`、FP32→INT8 和最终整数重量化，共 93 条 NPU 命令。CModel 验证 1024/1024 通道及三行状态完全正确，完整独立内核为 20454 cycle/layer；10 个 ShortConv 层串行上界 204540 cycle/token，低于 300000-cycle 预算并保留 95460 cycle 余量。独立 package 结果包含保守的输入、常量和输出 DMA；整模型下一步需将 `in_proj→ShortConv→out_proj` 直接连接并使三行状态跨 token 常驻 L1。

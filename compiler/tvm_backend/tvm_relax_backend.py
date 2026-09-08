@@ -225,6 +225,12 @@ _OP_ALIASES = {
     "multiply": "Mul",
     "requantize": "Requantize",
     "qrequant": "Requantize",
+    "fp32_requantize": "FP32Requantize",
+    "fp32requantize": "FP32Requantize",
+    "fp32_reduce_mac": "FP32ReduceMac",
+    "fp32reducemac": "FP32ReduceMac",
+    "shortconv_state_update": "ShortConvStateUpdate",
+    "shortconvstateupdate": "ShortConvStateUpdate",
     "relu": "ReLU",
     "tanh": "Tanh",
     "qtanh": "Tanh",
@@ -452,6 +458,16 @@ def _node_attributes(
             "activation_min",
             "activation_max",
         },
+        "FP32Requantize": {
+            "out_dtype",
+            "output_dtype",
+            "output_scale",
+            "output_zero_point",
+            "activation_min",
+            "activation_max",
+        },
+        "FP32ReduceMac": {"rows"},
+        "ShortConvStateUpdate": set(),
         "ReLU": {"scale"},
         "Softmax": {
             "axis",
@@ -600,17 +616,34 @@ def _node_attributes(
                 f"{location}.attrs.select_last_index",
                 "must be false because hardware keeps the first maximum",
             )
-    elif op_type == "Requantize":
+    elif op_type == "FP32ReduceMac":
+        inferred_rows = source[0].shape[-2]
+        if "rows" in attrs:
+            requested_rows = _integer(
+                attrs["rows"], f"{location}.attrs.rows", 1, 32
+            )
+            if requested_rows != inferred_rows:
+                raise _error(
+                    f"{location}.attrs.rows",
+                    f"must match the source reduction axis ({inferred_rows})",
+                )
+        attrs["rows"] = inferred_rows
+    elif op_type in ("Requantize", "FP32Requantize"):
         attrs["output_dtype"] = destination.dtype
-        for field in ("accumulator_scale", "output_scale"):
+        scale_fields = (
+            ("accumulator_scale", "output_scale")
+            if op_type == "Requantize"
+            else ("output_scale",)
+        )
+        for field in scale_fields:
             attrs[field] = _float(attrs.get(field), f"{location}.attrs.{field}")
             if attrs[field] <= 0.0:
                 raise _error(f"{location}.attrs.{field}", "must be positive")
-        dtype_min, dtype_max = (
-            (-128, 127)
-            if destination.dtype == "int8"
-            else (-32768, 32767)
-        )
+        dtype_min, dtype_max = {
+            "int4": (-8, 7),
+            "int8": (-128, 127),
+            "int16": (-32768, 32767),
+        }[destination.dtype]
         for field in ("output_zero_point", "activation_min", "activation_max"):
             if field in attrs:
                 attrs[field] = _integer(
@@ -1054,6 +1087,9 @@ def _validate_node(
         "LayerNorm": 3,
         "RMSNorm": 2,
         "Requantize": 1,
+        "FP32Requantize": 1,
+        "FP32ReduceMac": 2,
+        "ShortConvStateUpdate": 2,
         "Gather": 2,
         "ArgMax": 1,
     }[op_type]
@@ -1128,9 +1164,14 @@ def _validate_node(
             )
         return
 
-    if op_type == "Requantize":
+    if op_type in ("Requantize", "FP32Requantize"):
         if source[0].dtype != "int32":
-            raise _error(location, "Requantize input must use int32")
+            raise _error(
+                location,
+                f"{op_type} input must use an int32 raw binary32 container"
+                if op_type == "FP32Requantize"
+                else "Requantize input must use int32",
+            )
         if destination.dtype not in SUPPORTED_DATA_DTYPES:
             raise _error(
                 location,
@@ -1140,6 +1181,58 @@ def _validate_node(
             raise _error(
                 f"{location}.outputs[0].shape",
                 "must preserve the input shape",
+            )
+        return
+
+    if op_type == "FP32ReduceMac":
+        partials, scales = source
+        if partials.dtype != "int32" or scales.dtype != "int32":
+            raise _error(
+                location,
+                "FP32ReduceMac inputs must use int32 containers",
+            )
+        if partials.shape != scales.shape or len(partials.shape) != 3:
+            raise _error(
+                location,
+                "FP32ReduceMac inputs must share [tiles, rows, width] shape",
+            )
+        tiles, rows, width = partials.shape
+        if rows > 32 or width > 256 or width % 4:
+            raise _error(
+                location,
+                "FP32ReduceMac requires rows<=32 and aligned width<=256",
+            )
+        if destination.dtype != "int32" or destination.shape != (tiles, width):
+            raise _error(
+                f"{location}.outputs[0]",
+                f"must use shape {[tiles, width]} and dtype int32",
+            )
+        return
+
+    if op_type == "ShortConvStateUpdate":
+        state, new_values = source
+        if state.dtype != "int32" or new_values.dtype != "int32":
+            raise _error(location, "ShortConv state tensors must use int32")
+        if len(state.shape) != 3 or state.shape[1] != 3:
+            raise _error(
+                location,
+                "ShortConv state must use [tiles, 3, width] layout",
+            )
+        expected_new = (state.shape[0], state.shape[2])
+        if new_values.shape != expected_new:
+            raise _error(
+                f"{location}.inputs[1]",
+                f"must use shape {list(expected_new)}",
+            )
+        if state.shape[2] > 256 or state.shape[2] % 4:
+            raise _error(
+                location,
+                "ShortConv state width must be aligned and no greater than 256",
+            )
+        if destination.dtype != "int32" or destination.shape != state.shape:
+            raise _error(
+                f"{location}.outputs[0]",
+                "must preserve the state shape and int32 dtype",
             )
         return
 
@@ -1337,10 +1430,10 @@ def relax_function_to_model_document(
     for index, record in enumerate(constants_raw):
         location = f"constants[{index}]"
         spec = _tensor_spec(record, location)
-        if spec.dtype not in SUPPORTED_DATA_DTYPES:
+        if spec.dtype not in SUPPORTED_VALUE_DTYPES:
             raise _error(
                 f"{location}.dtype",
-                "constants must use int4, int8 or int16",
+                "constants must use int4, int8, int16 or int32",
             )
         if "data" not in record:
             raise _error(f"{location}.data", "is required")
@@ -1490,6 +1583,30 @@ def relax_function_to_model_document(
             try:
                 parameters = integer_requant.prepare_qrequant_parameters(
                     attributes["accumulator_scale"],
+                    attributes["output_scale"],
+                    attributes["output_zero_point"],
+                    destination.dtype,
+                    activation_min=attributes.get("activation_min"),
+                    activation_max=attributes.get("activation_max"),
+                )
+            except integer_requant.IntegerRequantError as error:
+                raise _error(f"{location}.attrs", str(error)) from error
+            generated_constants.append(
+                {
+                    "name": parameter_name,
+                    "shape": [16],
+                    "dtype": "int32",
+                    "data": list(parameters.words()),
+                }
+            )
+            constant_names.add(parameter_name)
+            attributes["quant_params"] = parameter_name
+        elif op_type == "FP32Requantize":
+            parameter_name = f"__qfp32_requant_params_{len(generated_constants)}"
+            while parameter_name in specs or parameter_name in constant_names:
+                parameter_name += "_"
+            try:
+                parameters = integer_requant.prepare_qfp32_requant_parameters(
                     attributes["output_scale"],
                     attributes["output_zero_point"],
                     destination.dtype,

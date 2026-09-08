@@ -56,6 +56,20 @@ class LFM2DecodeBudgetTests(unittest.TestCase):
         self.assertEqual(
             shortconv_math["candidate_known_rtl_cycles"], 155_560
         )
+        self.assertEqual(
+            shortconv_math["mapping_status"],
+            "core_emitted_cmodel_verified_model_integration_pending",
+        )
+        self.assertEqual(shortconv_math["generated_core_commands_per_layer"], 93)
+        self.assertEqual(
+            shortconv_math["generated_core_cmodel_cycles_per_layer"], 20_454
+        )
+        self.assertEqual(
+            shortconv_math["generated_core_cmodel_cycles_per_token"], 204_540
+        )
+        self.assertEqual(
+            shortconv_math["generated_core_budget_headroom_cycles"], 95_460
+        )
         shortconv = report["layers"]["0"]
         self.assertEqual(shortconv["kind"], "shortconv")
         self.assertEqual(shortconv["direct_fixed_bytes"], 11_489_280)

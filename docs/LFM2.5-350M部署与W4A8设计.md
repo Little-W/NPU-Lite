@@ -36,9 +36,9 @@ sha256 = 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d
 
 ### 2.1 ShortConv 硬件映射和统计口径
 
-ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层 3-tap depthwise Conv 的 122880-byte F32 权重也已计入固定权重流量。完整 ShortConv 还没有进入 LFM 整图 lowering；旧周期统计没有计入 `B⊙x`、3-tap Conv、`C⊙conv(u)`、环形状态更新和格式转换。
+ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层 3-tap depthwise Conv 的 122880-byte F32 权重也已计入固定权重流量。TVM 后端现已支持 ShortConv 内核 lowering：`B⊙x`、三行状态更新、3-tap Conv、FP32→INT8、`C⊙conv(u)` 和最终重量化均生成静态 NPU 命令。完整 LFM GGUF 图尚未实例化这套内核，因此整模型周期仍是预算而不是 token 实测。
 
-每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。候选静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并由需新增的 `DMA_SCATTER_ND` 维护 INT32 三行环形状态。局部 RTL 已测算术主体为 155560 cycle/token；加上未测的重量化和状态地址更新后，完整附加预算为不超过 300000 cycle/token。在整图 lowerer 生成并执行真实命令前，该项属于可实现设计预算，不属于已完成的硬件加速。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
+每层需要 2048 次门控 MUL 和 3072 次 Conv MAC，10 层共 51200 个乘积项。静态映射使用共享 Matrix/Vector PE 执行两次 INT8 逐元素乘，使用四条 `FP32_REDUCE_MAC(rows=3,length=256)` 执行 1024 通道 Conv，并用 12 条 L1 `COPY_1D` 更新 `[4片,3行,256通道]` 状态。真实尺寸 CModel 门禁验证了 93 条编译器生成命令和 1024 个通道，实测 20454 cycle/layer，即 204540 cycle/token；低于 300000-cycle ShortConv 预算。剩余工作是连接完整 LFM `in_proj/out_proj` 并使状态跨 token 常驻 L1。详细命令、流量和周期表见 [LFM2.5-350M 2 token/s 精确性能预算](LFM2.5-350M_2token性能预算.md)。
 
 ## 3. 原生 Q4_0 到 NPU 的映射
 

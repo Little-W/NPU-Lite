@@ -14,6 +14,8 @@ QMUL_PARAMS_MAGIC = 0x314C4D51
 QMUL_PARAMS_BYTES = 64
 QREQUANT_PARAMS_MAGIC = 0x31515251
 QREQUANT_PARAMS_BYTES = 64
+QFP32_REQUANT_PARAMS_MAGIC = 0x31524651
+QFP32_REQUANT_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
@@ -150,6 +152,51 @@ class QRequantParameters:
     def pack(self) -> bytes:
         result = struct.pack("<I5i10I", *self.words())
         assert len(result) == QREQUANT_PARAMS_BYTES
+        return result
+
+
+@dataclass(frozen=True)
+class QFP32RequantParameters:
+    """Binary32-to-integer requantization parameters in the public layout."""
+
+    output_scale: float
+    output_zero_point: int
+    activation_min: int
+    activation_max: int
+    output_layout: int = 0
+
+    def _unsigned_words(self) -> tuple[int, ...]:
+        output_scale_bits = struct.unpack(
+            "<I", struct.pack("<f", self.output_scale)
+        )[0]
+        return (
+            QFP32_REQUANT_PARAMS_MAGIC,
+            output_scale_bits,
+            self.output_zero_point & 0xFFFFFFFF,
+            self.activation_min & 0xFFFFFFFF,
+            self.activation_max & 0xFFFFFFFF,
+            self.output_layout,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
+
+    def words(self) -> tuple[int, ...]:
+        return tuple(
+            word if word < (1 << 31) else word - (1 << 32)
+            for word in self._unsigned_words()
+        )
+
+    def pack(self) -> bytes:
+        result = struct.pack("<16I", *self._unsigned_words())
+        assert len(result) == QFP32_REQUANT_PARAMS_BYTES
         return result
 
 
@@ -540,6 +587,51 @@ def prepare_qrequant_parameters(
         output_shift=output_shift,
         activation_min=clamp_min,
         activation_max=clamp_max,
+    )
+
+
+def prepare_qfp32_requant_parameters(
+    output_scale: float,
+    output_zero_point: int,
+    dtype: str,
+    *,
+    activation_min: int | None = None,
+    activation_max: int | None = None,
+    output_layout: int = 0,
+) -> QFP32RequantParameters:
+    """Prepare the 64-byte record consumed by ``FP32_REQUANTIZE``."""
+
+    normalized_dtype = str(dtype).lower()
+    if normalized_dtype not in _REQUANT_DTYPE_LIMITS:
+        raise IntegerRequantError(
+            "FP32 requantization output supports int4, int8 or int16"
+        )
+    value_min, value_max = _REQUANT_DTYPE_LIMITS[normalized_dtype]
+    scale_out = _positive_finite(output_scale, "output_scale")
+    zero_out = _integer(
+        output_zero_point, "output_zero_point", value_min, value_max
+    )
+    clamp_min = _integer(
+        value_min if activation_min is None else activation_min,
+        "activation_min",
+        value_min,
+        value_max,
+    )
+    clamp_max = _integer(
+        value_max if activation_max is None else activation_max,
+        "activation_max",
+        value_min,
+        value_max,
+    )
+    if clamp_min > clamp_max:
+        raise IntegerRequantError("activation_min must not exceed activation_max")
+    layout = _integer(output_layout, "output_layout", 0, 0)
+    return QFP32RequantParameters(
+        output_scale=scale_out,
+        output_zero_point=zero_out,
+        activation_min=clamp_min,
+        activation_max=clamp_max,
+        output_layout=layout,
     )
 
 

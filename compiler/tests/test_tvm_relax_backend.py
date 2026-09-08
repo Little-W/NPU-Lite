@@ -135,6 +135,92 @@ def matmul_add_relu_description(dtype: str = "int8") -> dict:
 
 
 class TvmRelaxBackendTests(unittest.TestCase):
+    def test_shortconv_state_reduce_and_fp32_requantize_compile(self) -> None:
+        float_words = {
+            1.0: 0x3F800000,
+            2.0: 0x40000000,
+            -1.0: -0x40800000,
+        }
+        scales = [
+            float_words[value]
+            for value in (1.0, 2.0, -1.0)
+            for _ in range(16)
+        ]
+        description = external_function(
+            symbol="lfm2_shortconv_core",
+            inputs=[
+                tensor("state", [1, 3, 16], "int32"),
+                tensor("new_values", [1, 16], "int32"),
+            ],
+            constants=[
+                {
+                    **tensor("conv_scales", [1, 3, 16], "int32"),
+                    "data": scales,
+                }
+            ],
+            nodes=[
+                {
+                    "name": "update_state",
+                    "op": "transformer_npu.shortconv_state_update",
+                    "inputs": ["state", "new_values"],
+                    "outputs": [tensor("next_state", [1, 3, 16], "int32")],
+                },
+                {
+                    "name": "depthwise_conv",
+                    "op": "transformer_npu.fp32_reduce_mac",
+                    "inputs": ["next_state", "conv_scales"],
+                    "outputs": [tensor("conv_fp32", [1, 16], "int32")],
+                },
+                {
+                    "name": "quantize_conv",
+                    "op": "transformer_npu.fp32_requantize",
+                    "inputs": ["conv_fp32"],
+                    "outputs": [tensor("conv_int8", [1, 16], "int8")],
+                    "attrs": {
+                        "output_scale": 1.0,
+                        "output_zero_point": 0,
+                    },
+                },
+            ],
+            outputs=["next_state", "conv_fp32", "conv_int8"],
+        )
+
+        document = tvm_relax_backend.relax_function_to_model_document(
+            description
+        )
+        self.assertEqual(
+            [operator["type"] for operator in document["operators"]],
+            ["ShortConvStateUpdate", "FP32ReduceMac", "FP32Requantize"],
+        )
+        qparams = next(
+            constant
+            for constant in document["constants"]
+            if constant["name"].startswith("__qfp32_requant_params_")
+        )
+        self.assertEqual(qparams["data"][0], 0x31524651)
+
+        result = tvm_relax_backend.compile_relax_function(description)
+        state_copies = [
+            task
+            for task in result.tasks
+            if task.high_level_node == "update_state"
+            and task.opcode == "COPY_1D"
+        ]
+        self.assertEqual(len(state_copies), 3)
+        reductions = [
+            task
+            for task in result.tasks
+            if task.high_level_node == "depthwise_conv"
+            and task.opcode == "FP32_REDUCE_MAC"
+        ]
+        self.assertEqual(len(reductions), 1)
+        requant = next(
+            task
+            for task in result.tasks
+            if task.high_level_node == "quantize_conv"
+        )
+        self.assertEqual(requant.opcode, "FP32_REQUANTIZE")
+
     def test_static_program_supports_event_rearm_and_command_id_wrap(
         self,
     ) -> None:

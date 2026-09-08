@@ -149,6 +149,37 @@ class IntegerRequantTests(unittest.TestCase):
             [-8, -4, 0, 0, 1, 4, 7],
         )
 
+    def test_fp32_requant_record_matches_hardware_layout(self) -> None:
+        params = integer_requant.prepare_qfp32_requant_parameters(
+            0.5,
+            1,
+            "int8",
+            activation_min=-2,
+            activation_max=4,
+        )
+        encoded = params.pack()
+        self.assertEqual(len(encoded), 64)
+        self.assertEqual(struct.unpack("<I", encoded[:4])[0], 0x31524651)
+        self.assertEqual(struct.unpack("<f", encoded[4:8])[0], 0.5)
+        self.assertEqual(struct.unpack("<i", encoded[8:12])[0], 1)
+        self.assertEqual(struct.unpack("<i", encoded[12:16])[0], -2)
+        self.assertEqual(struct.unpack("<i", encoded[16:20])[0], 4)
+        self.assertEqual(encoded[20:], bytes(44))
+
+    def test_fp32_requant_uses_int4_limits(self) -> None:
+        params = integer_requant.prepare_qfp32_requant_parameters(
+            1.0, 0, "int4"
+        )
+        self.assertEqual(params.activation_min, -8)
+        self.assertEqual(params.activation_max, 7)
+        with self.assertRaisesRegex(
+            integer_requant.IntegerRequantError,
+            "output_zero_point",
+        ):
+            integer_requant.prepare_qfp32_requant_parameters(
+                1.0, 8, "int4"
+            )
+
     def test_mul_rejects_unsafe_or_asymmetric_int16_parameters(self) -> None:
         with self.assertRaisesRegex(
             integer_requant.IntegerRequantError,

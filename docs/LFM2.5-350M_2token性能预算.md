@@ -81,32 +81,32 @@ python3 -m unittest compiler.tests.test_lfm2_decode_budget -v
 
 ## 5. ShortConv 是否已经硬件化
 
-结论是：`in_proj` 和 `out_proj` 已能使用 Q4 Matrix 路径，3-tap Conv 权重也已经计入固定数据；ShortConv 的完整算子还没有进入 LFM 编译流程，因此没有已经生成并执行的硬件命令，也没有完整算子实测周期。
+结论是：`in_proj` 和 `out_proj` 已能使用 Q4 Matrix 路径，3-tap Conv 权重也已经计入固定数据。TVM 后端现已能为 ShortConv 内核自动生成两次 gate MUL、三行状态更新、四片 Conv Reduce 和两次重量化命令，并通过真实 1,024 通道 CModel 数值与周期验证。该内核尚未接入完整 LFM GGUF 前端，因此“ShortConv 内核已硬件化”和“整模型已经执行 ShortConv”必须继续分开表述。
 
 官方 LFM2 实现的单 token ShortConv 顺序为：`BCx=in_proj(h)`，拆分 B、C、x，计算 `u=B⊙x`，对 u 执行按通道 3-tap causal Conv，再计算 `y=C⊙conv(u)`，最后执行 `out_proj(y)`。参考实现见 [Hugging Face LFM2ShortConv](https://github.com/huggingface/transformers/blob/main/src/transformers/models/lfm2/modeling_lfm2.py)。
 
 10 层的附加工作为：
 
-| 项目 | 每层 | 全模型/token | 是否已计入旧周期表 |
+| 项目 | 每层 | 全模型/token | 当前映射证据 |
 | --- | ---: | ---: | --- |
-| `B⊙x` | 1,024 MUL | 10,240 MUL | 否 |
-| 3-tap depthwise Conv | 3,072 MAC | 30,720 MAC | 只计权重 byte，未计命令周期 |
-| `C⊙conv(u)` | 1,024 MUL | 10,240 MUL | 否 |
-| 合计乘积项 | 5,120 | 51,200 | 否 |
+| `B⊙x` | 1,024 MUL | 10,240 MUL | TVM 自动生成共享 PE MUL |
+| 3-tap depthwise Conv | 3,072 MAC | 30,720 MAC | TVM 自动生成 4 条 `FP32_REDUCE_MAC` |
+| `C⊙conv(u)` | 1,024 MUL | 10,240 MUL | TVM 自动生成共享 PE MUL |
+| 合计乘积项 | 5,120 | 51,200 | CModel 1,024 通道数值通过 |
 
-采用 INT32 三行环形状态时，10 层常驻状态为 `10×3×1024×4 = 122,880 byte`，每 token 只追加 40,960 byte 新状态，均留在 L1BUF，不产生 DDR 状态流量。Conv 的 122,880-byte F32 权重已经包含在表 2 的 ShortConv 固定数据中。
+采用 INT32 三行状态时，10 层常驻状态为 `10×3×1024×4 = 122,880 byte`。当前 lowering 使用编译期固定的 `[4片,3行,256通道]` 布局，每片生成 `row1→row0`、`row2→row1`、`new→row2` 三条 L1 `COPY_1D`，每层共 12 条。每 token 的新状态数据是 40,960 byte，物理 L1 状态读写各为 122,880 byte；状态接入常驻 session 后不产生 DDR 状态流量。Conv 的 122,880-byte F32 权重已经包含在表 2 的 ShortConv 固定数据中。
 
-现有 Matrix/Complex 算术硬件与需新增的 `DMA_SCATTER_ND` 状态写入能力可组成以下静态宏，不需要 CPU 浮点：
+现有 Matrix/Complex/DMA 硬件已能组成以下静态宏，不需要 CPU 浮点，也不依赖运行时计算状态地址：
 
 1. Matrix 完成 `in_proj`，`FP32_REQUANTIZE` 生成 B、C、x 的 INT8 数据；
 2. 共享 Matrix/Vector PE 执行 INT8 `B⊙x`，直接写 INT32 新状态；
-3. `DMA_SCATTER_ND` 按状态头位置写入三行环形区；
+3. 12 条 L1 `COPY_1D` 按编译器安排的固定地址更新三行状态；
 4. 四条 `FP32_REDUCE_MAC(rows=3,length=256)` 完成 1,024 通道 3-tap Conv，激活尺度在编译期乘入 F32 Conv 权重；
 5. `FP32_REQUANTIZE` 把 Conv 结果变为 INT8；
 6. 共享 PE 执行 INT8 `C⊙conv(u)`，随后 `REQUANTIZE` 直接生成 `out_proj` 所需的紧凑 INT8 A；
 7. Matrix 完成 `out_proj`。
 
-局部 RTL 实测中，一次 1,024 元素共享 PE INT8 MUL 为 4,612 cycle；一次 `FP32_REDUCE_MAC(rows=3,length=256)` 为 1,583 cycle。两次 MUL 和四次 Conv Reduce 的已测部分为每层 15,556 cycle，全模型 155,560 cycle。输入、Conv 输出和紧凑 A 的转换以及环形状态地址更新尚未测量，ShortConv 完整附加预算暂定不超过 300,000 cycle/token。完成 lowering 后必须用生成的真实命令替换该目标值；在此之前不得声称 Conv 已完成硬件加速。
+旧的局部 RTL 算术下界为每层 15,556 cycle，全模型 155,560 cycle。现在由 TVM 生成的真实尺寸独立内核包含 93 条命令：两组各 32 条 MUL、12 条状态 COPY、1 条清零、4 条 Conv Reduce、1 条 FP32 重量化和 1 条最终重量化，另含独立 package 边界所需的输入、常量和输出 DMA。CModel 实测为每层 20,454 cycle，1,024/1,024 通道数值正确；10 层串行上界为 204,540 cycle/token，距离 300,000-cycle 预算尚有 95,460 cycle。整模型接入仍需把 `in_proj` 输出直接绑定到该内核、把最终紧凑 INT8 输出直接交给 `out_proj`，并把三行状态标记为跨 token 的 L1 常驻张量。
 
 ## 6. Matrix 与 Complex 的局部实测
 
@@ -193,7 +193,7 @@ Complex 局部实测为：16-row `FP32_REDUCE_MAC` 需要 754 cycle 和 512 次 
 
 静态 AOT manifest 必须给出 CPU/NPU/copy step 数、NPU program 数、constant staging byte、state byte、每个 C symbol 和软浮点符号。当前 TVM partition 将 1024-wide 定点 RMSNorm 限制在 256，应放宽到下游已经支持的 4096；LFM 每 token 有 33 个 1024 元素 RMSNorm，完成后要求这些节点全部进入 NPU。按 INT8 输入输出计算，可删除 67,584 byte CPU 侧 copy；若两侧都经过 DDR，则删除 135,168 byte DDR 读写。
 
-ShortConv 必须按第 5 节的宏生成命令和状态区。manifest 需单列 10 层的 gate MUL、Conv Reduce、状态更新、格式转换命令和周期；缺少任一项时不得通过性能构建。
+ShortConv 内核的独立命令生成与 CModel 门禁已经建立。完整 LFM frontend 必须为 10 层实例化第 5 节的宏和状态区；manifest 需单列 gate MUL、Conv Reduce、状态更新、格式转换命令和周期，并验证不在算子边界回写 DDR，缺少任一项时不得通过性能构建。
 
 ### 10.2 P1：常驻 session 和一次启动
 
@@ -220,7 +220,7 @@ Direct payload bit 6 和内部 Matrix flag bit 12 当前未占用，可用于 `r
 - KV：新增 `DMA_SCATTER_ND`，position 对应表由编译器预生成，CPU 不计算大块地址也不搬运 KV；
 - Attention：QK/PV 使用共享 Matrix，GQA 的一个 KV head 广播给两个 query head，禁止复制完整 KV；
 - Softmax：增加分片 valid-length 输入，未来位置不得参与 max、sum 和 normalize；
-- ShortConv：按第 5 节先用现有算术单元组成静态宏，只有计数器证明 300,000-cycle 目标无法达到时再合并专用指令；
+- ShortConv：沿用已通过 20,454 cycle/layer CModel 门禁的静态宏，接入完整 LFM 图并消除独立 package 边界 DMA；只有整 token 计数器超过 300,000-cycle 目标时再评估专用指令；
 - LM Head：Q6 Direct、FP32 Reduce 与分片 Argmax 直连，不生成完整 65,536 项 FP32 logits。
 
 Attention 的精确工作量为 `12,288L` MAC/token，INT8 理想发射下限为 `192L` cycle。当前 M=1 计划在 L=2048 时为 12,288 条 QK、384 条 PV、595,968 个局部无停顿周期；L=4096 时为 24,576 条 QK、384 条 PV、1,185,792 个周期。

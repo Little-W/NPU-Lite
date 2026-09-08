@@ -37,12 +37,16 @@ SHORTCONV_LAYERS = 10
 SHORTCONV_HIDDEN = 1_024
 SHORTCONV_KERNEL = 3
 
-# Candidate hardware macro measurements.  The compiler does not emit this
-# macro yet: the numbers only prove that the existing shared Matrix/Vector PE
-# path and Complex FP32 lanes can execute its arithmetic without CPU work.
-# Both measurements use two-cycle, no-stall local L1 models.
+# Local RTL measurements retained to explain the arithmetic lower bound.
 RTL_SHARED_VECTOR_MUL_1024_CYCLES = 4_612
 RTL_REDUCE_3X256_CYCLES = 1_583
+
+# A TVM-generated 1,024-channel ShortConv core run in the cycle CModel.  The
+# package contains both gate multiplies, the three-row L1 state update, four
+# FP32_REDUCE_MAC tiles, FP32-to-INT8 conversion, final requantization, and
+# conservative standalone input/constant/output DMA.
+GENERATED_SHORTCONV_CORE_COMMANDS_PER_LAYER = 93
+GENERATED_SHORTCONV_CORE_CMODEL_CYCLES_PER_LAYER = 20_454
 
 # The tied token embedding occupies four native Q6_K blocks for one lookup.
 EMBEDDING_GATHER_BYTES = 840
@@ -409,7 +413,9 @@ def build_budget(path: str | Path) -> dict[str, Any]:
         "layers": layer_records,
         "linear_total": asdict(total),
         "shortconv": {
-            "mapping_status": "candidate_not_emitted",
+            "mapping_status": (
+                "core_emitted_cmodel_verified_model_integration_pending"
+            ),
             "layers": SHORTCONV_LAYERS,
             "hidden": SHORTCONV_HIDDEN,
             "kernel": SHORTCONV_KERNEL,
@@ -429,11 +435,26 @@ def build_budget(path: str | Path) -> dict[str, Any]:
             "candidate_known_rtl_cycles": (
                 shortconv_known_cycles_per_layer * SHORTCONV_LAYERS
             ),
-            "candidate_unmeasured_components": [
+            "generated_core_commands_per_layer": (
+                GENERATED_SHORTCONV_CORE_COMMANDS_PER_LAYER
+            ),
+            "generated_core_cmodel_cycles_per_layer": (
+                GENERATED_SHORTCONV_CORE_CMODEL_CYCLES_PER_LAYER
+            ),
+            "generated_core_cmodel_cycles_per_token": (
+                GENERATED_SHORTCONV_CORE_CMODEL_CYCLES_PER_LAYER
+                * SHORTCONV_LAYERS
+            ),
+            "generated_core_budget_headroom_cycles": (
+                300_000
+                - GENERATED_SHORTCONV_CORE_CMODEL_CYCLES_PER_LAYER
+                * SHORTCONV_LAYERS
+            ),
+            "integration_pending_components": [
                 "input_projection_fp32_requantize",
-                "conv_output_fp32_requantize",
                 "output_projection_compact_requantize",
-                "state_ring_address_update",
+                "persistent_l1_state_binding",
+                "lfm2_full_graph_frontend",
             ],
             "target_extra_cycles_max": 300_000,
         },

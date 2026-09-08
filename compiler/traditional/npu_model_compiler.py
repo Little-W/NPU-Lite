@@ -816,6 +816,75 @@ def infer_graph(
             operator.attributes["src0_i32"] = source0_is_int32
             output_dtype = "int32"
             output_shapes = [source.shape]
+        elif kind == "fp32reducemac":
+            require_count(operator, 2)
+            source, scale = inputs
+            if source.dtype != "int32" or scale.dtype != "int32":
+                raise fail(
+                    location,
+                    "FP32ReduceMac uses numeric INT32 partials and raw binary32 scales",
+                )
+            if source.shape != scale.shape or len(source.shape) not in (2, 3):
+                raise fail(
+                    location,
+                    "FP32ReduceMac inputs must share rank-2 or rank-3 shape",
+                )
+            if len(source.shape) == 3:
+                tiles, rows, width = source.shape
+            else:
+                rows = parse_int(
+                    operator.attributes.get("rows"),
+                    f"{location}.rows",
+                    1,
+                    32,
+                )
+                source_rows, width = source.shape
+                if source_rows % rows:
+                    raise fail(
+                        location,
+                        "FP32ReduceMac flattened rows must divide by rows",
+                    )
+                tiles = source_rows // rows
+            if rows > 32 or width > 256:
+                raise fail(
+                    location,
+                    "FP32ReduceMac requires rows<=32 and width<=256 per tile",
+                )
+            if width % 4:
+                raise fail(
+                    location,
+                    "FP32ReduceMac tile width must be divisible by 4 for aligned slices",
+                )
+            output_dtype = "int32"
+            output_shapes = [(tiles, width)]
+        elif kind == "shortconvstateupdate":
+            require_count(operator, 2)
+            state, new_values = inputs
+            if state.dtype != "int32" or new_values.dtype != "int32":
+                raise fail(location, "ShortConv state and new values must use INT32")
+            if len(state.shape) == 3 and state.shape[1] == 3:
+                tiles, _history_rows, width = state.shape
+            elif len(state.shape) == 2 and state.shape[0] % 3 == 0:
+                tiles = state.shape[0] // 3
+                width = state.shape[1]
+            else:
+                raise fail(
+                    location,
+                    "ShortConv state must use [tiles, 3, width] or [tiles*3, width] layout",
+                )
+            expected_new_shape = (tiles, width)
+            if new_values.shape != expected_new_shape:
+                raise fail(
+                    location,
+                    f"ShortConv new values must use shape {expected_new_shape}",
+                )
+            if width > 256 or width % 4:
+                raise fail(
+                    location,
+                    "ShortConv state tile width must be <=256 and divisible by 4",
+                )
+            output_dtype = "int32"
+            output_shapes = [state.shape]
         elif kind == "fp32sum":
             require_count(operator, 1)
             source = inputs[0]
@@ -940,6 +1009,23 @@ def infer_graph(
                 raise fail(
                     location,
                     "Requantize output must use INT4, INT8 or INT16",
+                )
+            output_shapes = [inputs[0].shape]
+        elif kind == "fp32requantize":
+            require_count(operator, 1)
+            if inputs[0].dtype != "int32":
+                raise fail(
+                    location,
+                    "FP32Requantize input must use an INT32 raw binary32 container",
+                )
+            output_dtype = normalize_dtype(
+                operator.attributes.get("output_dtype"),
+                f"{location}.output_dtype",
+            )
+            if output_dtype not in ("int4", "int8", "int16"):
+                raise fail(
+                    location,
+                    "FP32Requantize output must use INT4, INT8 or INT16",
                 )
             output_shapes = [inputs[0].shape]
         elif kind in ("relu", "sigmoid", "tanh", "silu"):
@@ -5782,6 +5868,199 @@ def lower_simple_operator(
             )
         ]
 
+    if kind == "shortconvstateupdate":
+        state, new_values = sources
+        if len(state.shape) == 3:
+            tiles, _history_rows, width = state.shape
+        else:
+            tiles = state.shape[0] // 3
+            width = state.shape[1]
+        row_bytes = logical_tensor_bytes((width,), state.dtype)
+        tasks: list[VirtualTask] = []
+        for tile in range(tiles):
+            for destination_row, (source_tensor, source_row) in enumerate(
+                ((state, 1), (state, 2), (new_values, 0))
+            ):
+                source_element_offset = (
+                    tile * width
+                    if source_tensor is new_values
+                    else (tile * 3 + source_row) * width
+                )
+                destination_element_offset = (tile * 3 + destination_row) * width
+                source_ref = _offset_inline_reference(
+                    source_tensor.name,
+                    tensors,
+                    element_offset=source_element_offset,
+                    alignment=16,
+                    location=operator.name,
+                )
+                destination_ref = _offset_inline_reference(
+                    destination.name,
+                    tensors,
+                    element_offset=destination_element_offset,
+                    alignment=16,
+                    location=operator.name,
+                )
+                name = f"{operator.name}_tile_{tile}_row_{destination_row}"
+                tasks.append(
+                    VirtualTask(
+                        name=name,
+                        engine="dma",
+                        opcode="COPY_1D",
+                        reads=(source_tensor.name,),
+                        writes=(destination.name,),
+                        descriptor={
+                            "common": {
+                                "src0": source_ref,
+                                "dst": destination_ref,
+                            },
+                            "dma": {
+                                "rank": 1,
+                                "shape": [width],
+                                "src_stride_bytes": [0],
+                                "dst_stride_bytes": [0],
+                                "burst_beats": 16,
+                                "max_outstanding": 8,
+                            },
+                        },
+                        extra_after=(tasks[-1].name,) if tasks else (),
+                        high_level_node=operator.name,
+                        read_spans=((
+                            source_tensor.name,
+                            element_byte_offset(
+                                source_element_offset, source_tensor.dtype
+                            ),
+                            row_bytes,
+                        ),),
+                        write_spans=((
+                            destination.name,
+                            element_byte_offset(
+                                destination_element_offset, destination.dtype
+                            ),
+                            row_bytes,
+                        ),),
+                    )
+                )
+        return tasks
+
+    if kind == "fp32reducemac":
+        source, scale = sources
+        if len(source.shape) == 3:
+            tiles, rows, width = source.shape
+        else:
+            rows = int(operator.attributes["rows"])
+            tiles = source.shape[0] // rows
+            width = source.shape[1]
+        output_row_bytes = logical_tensor_bytes((width,), destination.dtype)
+        input_tile_elements = rows * width
+        tasks = [
+            VirtualTask(
+                name=f"{operator.name}_clear",
+                engine="dma",
+                opcode="FILL",
+                reads=(),
+                writes=(destination.name,),
+                descriptor={
+                    "common": {
+                        "dst": destination.name,
+                        "dst_dtype": "int32",
+                    },
+                    "dma": {
+                        "rank": 1,
+                        "shape": [tiles * width],
+                        "fill_value": 0,
+                    },
+                },
+                high_level_node=operator.name,
+                write_spans=((
+                    destination.name,
+                    0,
+                    tiles * output_row_bytes,
+                ),),
+            )
+        ]
+        for tile in range(tiles):
+            source_element_offset = tile * input_tile_elements
+            destination_element_offset = tile * width
+            source_ref = _offset_inline_reference(
+                source.name,
+                tensors,
+                element_offset=source_element_offset,
+                alignment=16,
+                location=operator.name,
+            )
+            scale_ref = _offset_inline_reference(
+                scale.name,
+                tensors,
+                element_offset=source_element_offset,
+                alignment=16,
+                location=operator.name,
+            )
+            destination_ref = _offset_inline_reference(
+                destination.name,
+                tensors,
+                element_offset=destination_element_offset,
+                alignment=16,
+                location=operator.name,
+            )
+            name = f"{operator.name}_tile_{tile}"
+            tasks.append(
+                VirtualTask(
+                    name=name,
+                    engine="complex",
+                    opcode="FP32_REDUCE_MAC",
+                    reads=(source.name, scale.name, destination.name),
+                    writes=(destination.name,),
+                    descriptor={
+                        "common": {
+                            "src0": source_ref,
+                            "src1": scale_ref,
+                            "dst": destination_ref,
+                        },
+                        "complex": {
+                            "rows": rows,
+                            "length": width,
+                            "valid_length": width,
+                            "src0_i32": True,
+                            "src1_broadcast": "none",
+                        },
+                    },
+                    extra_after=(tasks[-1].name,),
+                    high_level_node=operator.name,
+                    read_spans=(
+                        (
+                            source.name,
+                            element_byte_offset(
+                                source_element_offset, source.dtype
+                            ),
+                            input_tile_elements * 4,
+                        ),
+                        (
+                            scale.name,
+                            element_byte_offset(
+                                source_element_offset, scale.dtype
+                            ),
+                            input_tile_elements * 4,
+                        ),
+                        (
+                            destination.name,
+                            element_byte_offset(
+                                destination_element_offset, destination.dtype
+                            ),
+                            output_row_bytes,
+                        ),
+                    ),
+                    write_spans=((
+                        destination.name,
+                        element_byte_offset(
+                            destination_element_offset, destination.dtype
+                        ),
+                        output_row_bytes,
+                    ),),
+                )
+            )
+        return tasks
+
     if kind == "fp32mac":
         source = sources[0]
         scale = sources[1]
@@ -6305,7 +6584,7 @@ def lower_simple_operator(
             )
         ]
 
-    if kind == "requantize":
+    if kind in ("requantize", "fp32requantize"):
         source = sources[0]
         quant_params_name = operator.attributes.get("quant_params")
         if not isinstance(quant_params_name, str) or quant_params_name not in tensors:
@@ -6328,7 +6607,11 @@ def lower_simple_operator(
             VirtualTask(
                 name=operator.name,
                 engine="complex",
-                opcode="REQUANTIZE",
+                opcode=(
+                    "FP32_REQUANTIZE"
+                    if kind == "fp32requantize"
+                    else "REQUANTIZE"
+                ),
                 reads=(source.name, quant_params.name),
                 writes=(destination.name,),
                 descriptor={
@@ -6341,7 +6624,11 @@ def lower_simple_operator(
                         "rows": rows,
                         "length": length,
                         "valid_length": length,
-                        "function": "requantize",
+                        "function": (
+                            "fp32_requantize"
+                            if kind == "fp32requantize"
+                            else "requantize"
+                        ),
                         "src0_row_stride_bytes": logical_tensor_bytes(
                             (length,), source.dtype
                         ),
