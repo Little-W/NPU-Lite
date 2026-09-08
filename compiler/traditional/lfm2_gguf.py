@@ -32,6 +32,7 @@ GGML_BLOCK_INFO = {
 }
 
 QUANTIZATION_ORIGIN_NATIVE_Q4_0 = "native_q4_0"
+QUANTIZATION_ORIGIN_NATIVE_Q6_K = "native_q6_k"
 QUANTIZATION_ORIGIN_EXPERIMENTAL_Q6_K_TO_Q4_0 = (
     "experimental_q6_k_to_q4_0"
 )
@@ -120,6 +121,44 @@ class Q4DirectW4A8:
 
 
 @dataclass(frozen=True)
+class Q6DirectW6A8:
+    """Losslessly rearranged native Q6_K codes and effective scale records.
+
+    Each signed six-bit code occupies the low six bits of one byte in the
+    Direct panel.  Four K values for sixteen output lanes form one 64-byte
+    hardware group.  ``scale_bytes`` contains one 16-lane binary32 record for
+    every native 16-K Q6_K scale group.  The value is the exact product of the
+    block FP16 delta and its signed INT8 subgroup scale; no weight is rounded
+    or requantized.
+    """
+
+    k: int
+    n: int
+    weight_bytes: bytes
+    scale_bytes: bytes
+    quant_block_k: int = 256
+    scale_group_k: int = 16
+    direct_group_k: int = 4
+    tile_n: int = 16
+    quantization_origin: str = QUANTIZATION_ORIGIN_NATIVE_Q6_K
+
+    @property
+    def scale_group_count(self) -> int:
+        return self.k // self.scale_group_k
+
+    @property
+    def n_tile_count(self) -> int:
+        return (self.n + self.tile_n - 1) // self.tile_n
+
+    def scale_record_offset(self, scale_group: int, n_tile: int) -> int:
+        if not 0 <= scale_group < self.scale_group_count:
+            raise IndexError("K scale group is outside the Q6_K tensor")
+        if not 0 <= n_tile < self.n_tile_count:
+            raise IndexError("N tile is outside the Q6_K tensor")
+        return (n_tile * self.scale_group_count + scale_group) * 64
+
+
+@dataclass(frozen=True)
 class NativeQ4LinearSegment:
     """One long Matrix task and its following batched scale reduction."""
 
@@ -139,6 +178,31 @@ class NativeQ4ReductionBatch:
     """One FP32_REDUCE_MAC command over consecutive Q4_0 block rows."""
 
     k_block_start: int
+    rows: int
+    partial_byte_offset: int
+    scale_byte_offset: int
+
+
+@dataclass(frozen=True)
+class NativeQ6LinearSegment:
+    """One native W6A8 Matrix task and its scale-reduction rows."""
+
+    n_start: int
+    n_length: int
+    k_start: int
+    k_length: int
+    activation_byte_offset: int
+    weight_byte_offset: int
+    scale_byte_offset: int
+    partial_group_count: int
+    partial_bytes: int
+
+
+@dataclass(frozen=True)
+class NativeQ6ReductionBatch:
+    """One batched reduction over native Q6_K 16-K partial rows."""
+
+    scale_group_start: int
     rows: int
     partial_byte_offset: int
     scale_byte_offset: int
@@ -214,6 +278,75 @@ def plan_native_q4_reduction_batches(
         batches.append(
             NativeQ4ReductionBatch(
                 k_block_start=first_k_block + row_start,
+                rows=rows,
+                partial_byte_offset=row_start * 64,
+                scale_byte_offset=segment.scale_byte_offset + row_start * 64,
+            )
+        )
+    return tuple(batches)
+
+
+def plan_native_q6_w6a8_linear(
+    k: int,
+    n: int,
+    *,
+    maximum_matrix_k: int = 4096,
+) -> tuple[NativeQ6LinearSegment, ...]:
+    """Plan a lossless native-Q6_K M=1 vocabulary projection.
+
+    W6A8 consumes four K values per Matrix step.  It emits one aligned INT32
+    partial row per native 16-K scale group so the existing FP32 reduction
+    pipeline can apply the exact Q6_K effective scale.  Segment boundaries
+    preserve 256-K Q6_K blocks and all L1 references remain 64-byte aligned.
+    """
+
+    if k <= 0 or n <= 0 or k % 256:
+        raise GGUFError("native Q6_K W6A8 planning requires K divisible by 256")
+    if maximum_matrix_k < 256 or maximum_matrix_k > 4096:
+        raise GGUFError("maximum Matrix K must be in 256..4096")
+    maximum_matrix_k -= maximum_matrix_k % 256
+    group_count = k // 4
+    scale_group_count = k // 16
+    segments: list[NativeQ6LinearSegment] = []
+    for n_start in range(0, n, 16):
+        tile = n_start // 16
+        for k_start in range(0, k, maximum_matrix_k):
+            k_length = min(maximum_matrix_k, k - k_start)
+            partial_groups = k_length // 16
+            segments.append(
+                NativeQ6LinearSegment(
+                    n_start=n_start,
+                    n_length=min(16, n - n_start),
+                    k_start=k_start,
+                    k_length=k_length,
+                    activation_byte_offset=k_start,
+                    weight_byte_offset=(tile * group_count + k_start // 4) * 64,
+                    scale_byte_offset=(
+                        tile * scale_group_count + k_start // 16
+                    ) * 64,
+                    partial_group_count=partial_groups,
+                    partial_bytes=partial_groups * 64,
+                )
+            )
+    return tuple(segments)
+
+
+def plan_native_q6_reduction_batches(
+    segment: NativeQ6LinearSegment,
+    *,
+    maximum_rows: int = 32,
+) -> tuple[NativeQ6ReductionBatch, ...]:
+    """Batch native Q6_K scale groups for FP32_REDUCE_MAC."""
+
+    if maximum_rows <= 0 or maximum_rows > 32:
+        raise GGUFError("FP32_REDUCE_MAC maximum rows must be in 1..32")
+    batches: list[NativeQ6ReductionBatch] = []
+    first_scale_group = segment.k_start // 16
+    for row_start in range(0, segment.partial_group_count, maximum_rows):
+        rows = min(maximum_rows, segment.partial_group_count - row_start)
+        batches.append(
+            NativeQ6ReductionBatch(
+                scale_group_start=first_scale_group + row_start,
                 rows=rows,
                 partial_byte_offset=row_start * 64,
                 scale_byte_offset=segment.scale_byte_offset + row_start * 64,
@@ -416,8 +549,10 @@ def pack_q4_0_direct_w4a8(raw: bytes, k: int, n: int) -> Q4DirectW4A8:
     return Q4DirectW4A8(k, n, bytes(weight_bytes), bytes(scale_bytes))
 
 
-def decode_q6_k_block(block: bytes) -> tuple[float, ...]:
-    """Decode the llama.cpp 256-value Q6_K reference layout."""
+def decode_q6_k_block_components(
+    block: bytes,
+) -> tuple[float, tuple[int, ...], tuple[int, ...]]:
+    """Return native Q6_K delta, subgroup scales and signed six-bit codes."""
 
     if len(block) != 210:
         raise GGUFError("Q6_K block must contain 210 bytes")
@@ -425,11 +560,10 @@ def decode_q6_k_block(block: bytes) -> tuple[float, ...]:
     qh = block[128:192]
     scales = struct.unpack_from("<16b", block, 192)
     delta = struct.unpack_from("<e", block, 208)[0]
-    result = [0.0] * 256
+    quants = [0] * 256
     for half in range(2):
         ql_base = half * 64
         qh_base = half * 32
-        scale_base = half * 8
         output_base = half * 128
         for index in range(32):
             high = qh[qh_base + index]
@@ -438,11 +572,83 @@ def decode_q6_k_block(block: bytes) -> tuple[float, ...]:
             q2 = (ql[ql_base + index] >> 4) | (((high >> 4) & 0x03) << 4)
             q3 = (ql[ql_base + index + 32] >> 4) | (((high >> 6) & 0x03) << 4)
             for quarter, quant in enumerate((q0, q1, q2, q3)):
-                result[output_base + quarter * 32 + index] = (
-                    delta * scales[scale_base + quarter * 2 + index // 16]
-                    * (quant - 32)
-                )
+                quants[output_base + quarter * 32 + index] = quant - 32
+    return delta, tuple(scales), tuple(quants)
+
+
+def decode_q6_k_block(block: bytes) -> tuple[float, ...]:
+    """Decode the llama.cpp 256-value Q6_K reference layout."""
+
+    delta, scales, quants = decode_q6_k_block_components(block)
+    result = [0.0] * 256
+    for index, quant in enumerate(quants):
+        result[index] = delta * scales[index // 16] * quant
     return tuple(result)
+
+
+def pack_q6_k_direct_w6a8(raw: bytes, k: int, n: int) -> Q6DirectW6A8:
+    """Losslessly rearrange native Q6_K rows for a Direct W6A8 Matrix path.
+
+    The source's signed six-bit integers are preserved exactly in byte
+    containers.  Converting ``FP16 delta * INT8 subgroup scale`` to binary32
+    is exact because their product needs at most 18 significant bits.
+    """
+
+    if k <= 0 or n <= 0 or k % 256:
+        raise GGUFError("Q6_K W6A8 tensor requires positive N and K divisible by 256")
+    blocks_per_row = k // 256
+    expected = n * blocks_per_row * 210
+    if len(raw) != expected:
+        raise GGUFError(
+            f"Q6_K tensor has {len(raw)} bytes; expected {expected} for [{k},{n}]"
+        )
+
+    direct_groups = k // 4
+    scale_groups = k // 16
+    tile_count = (n + 15) // 16
+    weight_bytes = bytearray(tile_count * direct_groups * 64)
+    scale_bytes = bytearray(tile_count * scale_groups * 64)
+    for tile in range(tile_count):
+        tile_quants: list[tuple[int, ...]] = [tuple()] * 16
+        tile_scales: list[tuple[float, ...]] = [tuple()] * 16
+        for tile_column in range(16):
+            column = tile * 16 + tile_column
+            if column >= n:
+                continue
+            column_quants: list[int] = []
+            column_scales: list[float] = []
+            for block_index in range(blocks_per_row):
+                offset = (column * blocks_per_row + block_index) * 210
+                delta, scales, values = decode_q6_k_block_components(
+                    raw[offset : offset + 210]
+                )
+                column_quants.extend(values)
+                column_scales.extend(delta * scale for scale in scales)
+            tile_quants[tile_column] = tuple(column_quants)
+            tile_scales[tile_column] = tuple(column_scales)
+        for group in range(direct_groups):
+            group_base = (tile * direct_groups + group) * 64
+            for k_lane in range(4):
+                k_index = group * 4 + k_lane
+                for tile_column in range(16):
+                    column = tile * 16 + tile_column
+                    value = (
+                        0
+                        if column >= n
+                        else tile_quants[tile_column][k_index]
+                    )
+                    weight_bytes[group_base + k_lane * 16 + tile_column] = value & 0x3F
+        for scale_group in range(scale_groups):
+            record = (tile * scale_groups + scale_group) * 64
+            for tile_column in range(16):
+                column = tile * 16 + tile_column
+                scale = (
+                    0.0
+                    if column >= n
+                    else tile_scales[tile_column][scale_group]
+                )
+                struct.pack_into("<f", scale_bytes, record + tile_column * 4, scale)
+    return Q6DirectW6A8(k, n, bytes(weight_bytes), bytes(scale_bytes))
 
 
 def encode_q4_0_block(values: Sequence[float]) -> bytes:
@@ -558,6 +764,7 @@ def model_summary(path: str | Path) -> dict[str, Any]:
             "default": "preserve_native",
             "q4_0": "repack_codes_preserve_block_scales",
             "q6_k": "preserve_native",
+            "q6_k_direct": "lossless_repack_codes_preserve_subgroup_scales",
             "q6_k_to_q4_0": "explicit_accuracy_gated_experiment",
         },
         "tensor_count": len(model.tensors),

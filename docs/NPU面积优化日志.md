@@ -532,3 +532,11 @@ Direct RTL 的 M=1、N=13、K=65 回归得到 65 总周期、9 个计算周期�
 Matrix partial 与编译器生成的 scale record 均保持 16 lane、64 byte 行布局；短 N tile 的归约行步长因此固定为 `max(ceil(N/2)×8,64)`，N 尾部 scale 为 0。编译器新增 `plan_native_q4_reduction_batches()`：K=4096 的 128 个 Q4_0 block 生成四个 32 行归约命令，取代 128 条逐块 `FP32_MAC`；K=4608 的 4096+512 两段每个 N tile 共生成五条归约命令。地址、行数和 scale 位置全部在模型编译阶段确定，CPU 不读取 partial、不计算 scale，也不执行浮点累加。
 
 验证包括 Matrix W4A8 Q4 block partial→Complex 批量归约的 CModel 数值链、Complex stream 行依赖与 backpressure、Complex Engine 描述符/数值、Inline Decode、Assembler、Driver 以及 LFM2.5 分批规划。CModel 全套 43 项、编译器全套 320 项（41 项依赖跳过）、Complex RTL 数据通路与 Engine 集成、全核 RTL lint、Control 全套、Assembler/LFM2 44 项和 Driver 全套均通过。该项减少命令与 CPU 调度工作，尚未执行新的 Vivado 面积和 100 MHz 时序配对，不计为面积正向优化。下一步仍需 Matrix→Complex ping-pong partial buffer，才能消除 Matrix 每个 32-K block 的 L1 写回停顿。
+
+### 2026-09-08：LFM2.5 原生 Q6_K 无损 W6A8 编译布局
+
+实际 GGUF 中唯一的 Q6_K 张量为共享 `token_embd.weight[65536,1024]`，既是输入 embedding，也是最终 LM Head。编译器新增原生 Q6_K component 解析、`pack_q6_k_direct_w6a8()` 和静态分段规划：signed 6-bit code 保持 -32～31，不进行 Q6_K→Q4_0 重量化；每四个 K、16 个输出 lane 形成 64-byte Direct group；每个原生 16-K 子块生成一条 16-lane FP32 effective-scale record。FP16 超块 delta 与 INT8 子块 scale 的乘积可在 FP32 中精确表示，因而该布局不增加权重量化误差。
+
+整张实际权重重排得到 67108864 byte code 与 16777216 byte scale，SHA256 分别为 `f606d6103c5bb42556005f67007bd3ae9a04fa8df14dcc014d3b6c7295e023df` 和 `0d18cfab90dd098c75b31560edf91afde0c8792fece76f3f2ce6bdcb32780181`；开发主机耗时 16.63 秒、峰值内存 248788 KiB。一个 token 的 LM Head 静态计划包含 4096 个 K=1024/N=16 Matrix tile 和 8192 个 32-row scale 归约命令，CPU 不解量化、不计算 scale。16 PE 复用现有 4×4 叶乘法器时，W6A8 目标吞吐为 64 MAC/cycle，即 100 MHz 下 6.4 GMAC/s，67108864 MAC 的纯计算下限约 10.49 ms；80 MiB 权重与 scale 流量仍是主要限制。
+
+当前提交只完成编译期无损表示和计划，没有宣称 RTL 已支持 W6A8。部署器继续拒绝原生 Q6_K 执行，直到 Direct Matrix 的 Q6 模式、每 16-K partial、CModel/RTL 数值回归及 100 MHz 时序验证完成。Q6_K→Q4_0 仍只能由显式精度实验开关启用。本项不改变 RTL 面积或时序，不计为面积正向优化。

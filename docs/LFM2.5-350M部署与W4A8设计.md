@@ -8,7 +8,7 @@
 
 1. 默认保持 LFM2.5 发布模型的原生量化格式和原生 scale，不执行隐式二次重量化。
 2. 原生 Q4_0 权重只做无损的字节重排。每个 32 元素 block 的 FP16 scale 转成数值等价的 FP32 参数，交给 Complex 浮点流水使用。
-3. 原生 Q6_K 张量默认保持 Q6_K。当前 W4A8 后端不能原生执行 Q6_K 时，编译器应报告缺少 native lowering，不得静默转成 Q4_0。
+3. 原生 Q6_K 张量默认保持 Q6_K。编译器可以把 6-bit 量化码和原生分组 scale 无损重排为 W6A8 布局；在 RTL W6A8 lowering 完成前必须报告缺少硬件路径，不得静默转成 Q4_0。
 4. Q6_K→Q4_0 只允许通过显式实验开关启用，部署产物必须标记为 `experimental_q6_k_to_q4_0`。只有精度门禁与原生实现等价或满足既定阈值后，实验产物才能用于性能验证。
 5. 如果额外量化导致回答质量、困惑度、终止 token 或思考模式异常，直接退回原生量化路径，再补充 Q6_K 硬件 lowering；不得通过放宽精度标准掩盖问题。
 
@@ -29,7 +29,7 @@ sha256 = 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d
 | GGML 类型 | Tensor 数 | 逻辑元素数 | 载荷字节数 | 默认处理 |
 |---|---:|---:|---:|---|
 | Q4_0 | 92 | 287309824 | 161611776 | 保留原始量化码和 block scale，重排为 W4A8 Direct B |
-| Q6_K | 1 | 67108864 | 55050240 | 保留原生格式，等待 Q6_K lowering |
+| Q6_K | 1 | 67108864 | 55050240 | 无损重排为 W6A8 Direct B；RTL lowering 待接入 |
 | F32 | 55 | 65280 | 261120 | 作为 Norm、scale 和其他编译期参数 |
 
 模型为 16 层、hidden size 1024、FFN size 4608、16 个 attention head、8 个 KV head、词表 65536、最大 context 128K；10 层为 short convolution，6 层为 attention。架构语义以 Transformers 的 [LFM2 实现](https://github.com/huggingface/transformers/blob/main/src/transformers/models/lfm2/modeling_lfm2.py) 为准。
@@ -62,9 +62,27 @@ activation scale 需要时作为第二个编译期参数乘入。不得把一个
 
 当前模型稠密权重约需 354418688 MAC/token，其中普通 Q4_0 投影为 287309824 MAC，绑定 embedding/LM Head 为 67108864 MAC。若全部密集计算都达到 W4A8 峰值，纯计算上限约为 36.1 token/s，因此 2 token/s 的主要限制仍是 DDR 权重流量和任务调度。
 
-若将全部稠密权重按 Q4_0 估算，权重约为 199621632 byte/token。800 MB/s 的有效 DDR 读带宽对应约 4.01 token/s 的裸权重上限；2 token/s 需要约 399.2 MB/s，即原始带宽的 49.9%。这给命令、激活、KV Cache、输出及总线竞争保留约一半带宽，但前提是每个 token 只读取一次主要权重，且 Matrix/Complex 使用 L1 双缓冲连续消费。
+全部权重额外转成 Q4_0 时，估算流量约为 199621632 byte/token，但这不是原生精度基线。按已实现的 Direct 布局计算，原生 Q4_0 的量化码与 FP32 block-scale record 共 179568640 byte，原生 Q6_K 直连布局为 83886080 byte，加上 F32 参数后约为 263.7 MB/token。800 MB/s 的有效 DDR 读带宽对应约 3.03 token/s 的裸权重上限；2 token/s 需要约 527.4 MB/s，即有效带宽的 65.9%。剩余带宽必须覆盖激活、KV Cache、命令和总线竞争，因此后续仍需压缩 scale 表示并保证每个 token 只读取一次主要权重。
 
-## 5. 原生分块执行现状与后续流水
+## 5. 原生 Q6_K 到 NPU 的映射
+
+模型中唯一的 Q6_K 张量是共享的 `token_embd.weight[65536,1024]`，同时用于输入 embedding 和最终 LM Head。每个原生 256 元素超块含 128 byte 低四位、64 byte 高两位、16 个 signed INT8 子块 scale 和一个 FP16 delta；每 16 个权重使用一个有效 scale。编译器新增 `pack_q6_k_direct_w6a8()`，只执行以下变换：
+
+```text
+signed Q6 code: 保持 -32..31，不重新量化
+Direct group:  4 K × 16 output channels，每个 code 放在一个 byte 的低六位
+group bytes:   64
+scale record:  16 × FP32 = 64 bytes for each (N-tile,16-K subgroup)
+effective scale = exact_fp32(fp16_delta × int8_subgroup_scale)
+```
+
+FP16 有效数的尾数与 INT8 整数相乘最多需要 18 个有效二进制位，可由 FP32 精确保存，因而 scale 变换不引入额外舍入。W6A8 将 INT8 activation 和 signed Q6 weight 各拆成两个小位宽段，复用每个 PE 的 16 个 4×4 叶乘法器，每拍完成 4 个 W6A8 MAC；16 PE 在 100 MHz 下为 6.4 GMAC/s。单次 67108864-MAC LM Head 的纯计算下限约 10.49 ms，明显低于 80 MiB 直连权重及 scale 的 DDR 读取时间，因此不会成为 2 token/s 的算力瓶颈。
+
+实际模型整表重排得到 67108864 byte 量化码和 16777216 byte scale，SHA256 分别为 `f606d6103c5bb42556005f67007bd3ae9a04fa8df14dcc014d3b6c7295e023df` 与 `0d18cfab90dd098c75b31560edf91afde0c8792fece76f3f2ce6bdcb32780181`。`plan_native_q6_w6a8_linear()` 为一个 token 生成 4096 个 K=1024、N=16 Matrix tile；每个 tile 输出 64 行 16-K INT32 partial，随后由两条 32-row `COMPLEX_FP32_REDUCE_MAC` 完成原生 scale 归约，共 8192 条归约命令。所有地址和命令在模型编译期确定。
+
+当前完成的是 GGUF 解析、无损布局、实际模型重排和静态分段计划。`DIRECT_GEMM` 的 W6A8 模式、每 16-K partial 输出和 RTL 数值门禁尚未实现，因此部署器仍应拒绝执行该张量。输入 embedding 可以保留原生行主序 Q6_K 表并由后续 native Gather-dequant 指令读取；在决定是否同时存放 LM Head Direct 布局前，需要按目标板 DDR 容量评估重复存储。
+
+## 6. 原生分块执行现状与后续流水
 
 Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 按 N tile 和不超过 4096 的 K 段生成计划，K=4608、N=17 时生成 4 个 Matrix 段；scale record 按 N-tile/K-block 顺序连续排布。后继 `COMPLEX_FP32_REDUCE_MAC` 每条连续消费最多 32 行部分和与原生 scale，并归约到同一 FP32 输出行。K=4096 的一个 N tile 从 128 条逐块 scale-MAC 降到 4 条静态命令；K=4608 的 4096+512 两段共使用 5 条归约命令。CModel 已通过 Matrix→批量 scale 归约的端到端数值门禁。
 
@@ -75,9 +93,9 @@ Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和�
 3. Matrix 与 Complex 之间加入两块小型 ping-pong partial buffer；Matrix 处理下一个 block 时 Complex 缩放并累加上一个 block，避免每组都停机写回 L1。
 4. 在不改变原生 Q4_0 舍入次序的前提下评估目标行前递或片上累加缓存，减少 `FP32_REDUCE_MAC` 行间读取旧目标的流量。
 5. N tile 完成后直接连接 Requantize、RMSNorm、激活或 Argmax，避免写回 DDR 后再次装入。
-6. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 可做行选择与解量化，LM Head 需要流式 Q6_K dot、scale 应用及分块 Argmax。完成前不得把实验性 Q4 权重作为精度基准。
+6. 原生 Q6_K 路径优先覆盖绑定 embedding/LM Head：输入 embedding 增加 native Gather-dequant，LM Head 接入已生成的 W6A8、scale 归约及分块 Argmax 计划。完成前不得把实验性 Q4 权重作为精度基准。
 
-## 6. 精度与性能门禁
+## 7. 精度与性能门禁
 
 每个候选部署包必须记录源 GGUF SHA256、每个 tensor 的源类型、转换方式和量化来源。精度检查至少包括：
 

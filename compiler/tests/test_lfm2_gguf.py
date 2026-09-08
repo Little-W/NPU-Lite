@@ -30,6 +30,18 @@ def q4_block(scale: float, values: list[int]) -> bytes:
     return bytes(result)
 
 
+def q6_block(seed: int) -> bytes:
+    result = bytearray(210)
+    for index in range(128):
+        result[index] = (seed * 17 + index * 29) & 0xFF
+    for index in range(64):
+        result[128 + index] = (seed * 23 + index * 11) & 0xFF
+    for index in range(16):
+        result[192 + index] = (seed * 7 + index * 13 + 128) & 0xFF
+    struct.pack_into("<e", result, 208, 0.03125 * (seed + 1))
+    return bytes(result)
+
+
 class LFM2GGUFTests(unittest.TestCase):
     def test_minimal_gguf_v3_tensor_table(self) -> None:
         tensor_data = q4_block(0.5, list(range(-8, 8)) * 2)
@@ -64,6 +76,10 @@ class LFM2GGUFTests(unittest.TestCase):
             self.assertEqual(
                 lfm2_gguf.model_summary(path)["quantization_policy"]["default"],
                 "preserve_native",
+            )
+            self.assertEqual(
+                lfm2_gguf.model_summary(path)["quantization_policy"]["q6_k_direct"],
+                "lossless_repack_codes_preserve_subgroup_scales",
             )
 
     def test_q4_0_transpose_preserves_codes_and_scales(self) -> None:
@@ -179,6 +195,64 @@ class LFM2GGUFTests(unittest.TestCase):
         self.assertEqual(tail_reductions[0].rows, 16)
         self.assertEqual(tail_reductions[0].k_block_start, 128)
         for step in plan:
+            self.assertEqual(step.activation_byte_offset % 64, 0)
+            self.assertEqual(step.weight_byte_offset % 64, 0)
+            self.assertEqual(step.scale_byte_offset % 64, 0)
+
+    def test_q6_k_direct_layout_preserves_codes_and_native_scales(self) -> None:
+        k, n = 256, 17
+        source = [q6_block(column) for column in range(n)]
+        components = [
+            lfm2_gguf.decode_q6_k_block_components(block) for block in source
+        ]
+        packed = lfm2_gguf.pack_q6_k_direct_w6a8(b"".join(source), k, n)
+        self.assertEqual(
+            packed.quantization_origin,
+            lfm2_gguf.QUANTIZATION_ORIGIN_NATIVE_Q6_K,
+        )
+        self.assertEqual(len(packed.weight_bytes), 2 * 64 * 64)
+        self.assertEqual(len(packed.scale_bytes), 2 * 16 * 64)
+        for column in range(n):
+            tile = column // 16
+            tile_column = column % 16
+            delta, scales, quants = components[column]
+            for row in range(k):
+                group = row // 4
+                lane = row % 4
+                offset = (tile * 64 + group) * 64 + lane * 16 + tile_column
+                code = packed.weight_bytes[offset]
+                self.assertEqual(code & 0x3F, quants[row] & 0x3F)
+                self.assertEqual(code & 0xC0, 0)
+            for subgroup in range(16):
+                offset = packed.scale_record_offset(subgroup, tile) + tile_column * 4
+                actual = packed.scale_bytes[offset : offset + 4]
+                expected = struct.pack("<f", delta * scales[subgroup])
+                self.assertEqual(actual, expected)
+        self.assertEqual(packed.weight_bytes[-1], 0)
+        self.assertEqual(struct.unpack_from("<f", packed.scale_bytes, 2044)[0], 0.0)
+
+    def test_native_q6_linear_plan_batches_sixteen_k_scale_groups(self) -> None:
+        plan = lfm2_gguf.plan_native_q6_w6a8_linear(
+            1024, 17, maximum_matrix_k=512
+        )
+        self.assertEqual(
+            [(step.n_start, step.k_start, step.k_length) for step in plan],
+            [(0, 0, 512), (0, 512, 512), (16, 0, 512), (16, 512, 512)],
+        )
+        self.assertEqual(
+            [step.weight_byte_offset for step in plan],
+            [0, 128 * 64, 256 * 64, 384 * 64],
+        )
+        self.assertEqual(
+            [step.scale_byte_offset for step in plan],
+            [0, 32 * 64, 64 * 64, 96 * 64],
+        )
+        for step in plan:
+            self.assertEqual(step.partial_group_count, 32)
+            self.assertEqual(step.partial_bytes, 32 * 64)
+            batches = lfm2_gguf.plan_native_q6_reduction_batches(step)
+            self.assertEqual(len(batches), 1)
+            self.assertEqual(batches[0].rows, 32)
             self.assertEqual(step.activation_byte_offset % 64, 0)
             self.assertEqual(step.weight_byte_offset % 64, 0)
             self.assertEqual(step.scale_byte_offset % 64, 0)
