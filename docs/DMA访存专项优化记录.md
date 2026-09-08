@@ -261,3 +261,18 @@ copy 采用“完整读入一个 burst，再完整写出”的保守流水，读
 测量显示通用搬运仍占显著比例，可以用两个同规格 RAM bank 做 ping-pong，在不改变
 软件 ABI 的情况下重叠第 N 个 burst 的写和第 N+1 个 burst 的读。Qwen 达到
 2 token/s 仍需要继续消除整层 staging、实现跨算子地址直连，并降低 INT8 权重流量。
+
+## 17. KV Cache 索引写回
+
+新增软件字段 45、内部 opcode `0x29` 的 `DMA_SCATTER_ND`，用于把 L1 中连续产生
+的记录写到 DDR 稀疏槽位。其 payload 与 Gather 共用一个全局 `AREF28`、L1 UINT32
+索引 `LREF16`、L1 连续区 `LREF16`、块数和记录宽度。第 `i` 条记录从
+`src + i * block_bytes` 读取，写到 `dst + index[i] * block_bytes`。因此 LLM
+decode 只需更新 4-byte token position，K/V 向量无需 CPU 逐项复制或计算 DDR
+目标地址。
+
+RTL 复用 Gather 的索引读取、13-cycle 移位加法乘法和已有 DMA 数据通路。有限 L1
+编译调度把连续源与索引自动装入 L1，同时保持稀疏目标的 DDR 地址属性。CModel 与
+RTL 都用索引 `[2, 0]` 验证记录落点；Driver、汇编器、CModel、DMA RTL 和完整
+control 回归通过。当前写方向仍采用单个 64-bit beat 的保守 AXI 事务，功能闭环后
+将结合 per-layer 计数决定是否增加 L1→DDR burst 聚合。

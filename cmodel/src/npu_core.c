@@ -322,7 +322,8 @@ static int npu_opcode_valid(npu_engine_t engine, uint8_t opcode)
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
                 opcode <= NPU_DMA_SPLIT) ||
-               opcode == NPU_DMA_GATHER_ND;
+               opcode == NPU_DMA_GATHER_ND ||
+               opcode == NPU_DMA_SCATTER_ND;
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return (opcode >= NPU_MATRIX_GEMM &&
@@ -967,7 +968,8 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
     uint64_t dst_bytes;
     uint64_t cycles = 3u;
 
-    if (opcode == NPU_DMA_GATHER_ND) {
+    if (opcode == NPU_DMA_GATHER_ND ||
+        opcode == NPU_DMA_SCATTER_ND) {
         elements = npu_timing_mul_limit(
             desc->block_count, desc->block_bytes);
         src_bytes = elements;
@@ -979,13 +981,15 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                 desc->block_count,
                 npu_timing_add_limit(
                     model->config.l1_read_latency, 14u)));
-        /* Each indexed record starts an independent DDR read stream. */
+        /* Each indexed record starts an independent DDR transaction stream. */
         if (desc->block_count > 1u) {
             cycles = npu_timing_add_limit(
                 cycles,
                 npu_timing_mul_limit(
                     desc->block_count - 1u,
-                    model->config.ddr_read_latency));
+                    opcode == NPU_DMA_SCATTER_ND
+                        ? model->config.ddr_write_latency
+                        : model->config.ddr_read_latency));
         }
     } else if (opcode == NPU_DMA_PACK || opcode == NPU_DMA_SPLIT) {
         src_bytes = npu_timing_mul_limit(

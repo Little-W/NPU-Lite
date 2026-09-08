@@ -216,6 +216,51 @@ module tb_npu_dma_engine;
         l1.mem['h203] != 8'h55)
       $fatal(1, "DMA COPY_1D data mismatch");
 
+    l1.mem['h300] = 8'h02;
+    l1.mem['h301] = 8'h00;
+    l1.mem['h302] = 8'h00;
+    l1.mem['h303] = 8'h00;
+    l1.mem['h304] = 8'h00;
+    l1.mem['h305] = 8'h00;
+    l1.mem['h306] = 8'h00;
+    l1.mem['h307] = 8'h00;
+    for (int unsigned byte_index = 0;
+         byte_index < 16; byte_index++) begin
+      l1.mem['h380 + byte_index] = 8'hc0 + 8'(byte_index);
+    end
+    desc = '0;
+    opcode = NPU_DMA_SCATTER_ND;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h380);
+    put64('h10, 64'h300);
+    put64('h20, 64'h100);
+    put32('h38, 32'h0000_0049);
+    put8('h40, 8'd1);
+    put8('h41, 8'd0);
+    put8('h42, 8'd1);
+    put8('h43, 8'd0);
+    put8('h44, 8'd15);
+    put8('h45, 8'd1);
+    put32('h48, 32'd8);
+    put64('h98, 64'd16);
+    put64('ha0, 64'd24);
+    put16('ha8, 16'd2);
+    put16('haa, 16'd8);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 16)
+      $fatal(1, "DMA SCATTER_ND progress %0d expected 16", done_progress);
+    for (int unsigned byte_index = 0;
+         byte_index < 8; byte_index++) begin
+      if (mif.mem['h110 + byte_index] !== 8'hc0 + 8'(byte_index))
+        $fatal(1, "DMA SCATTER_ND indexed record mismatch byte=%0d",
+               byte_index);
+      if (mif.mem['h100 + byte_index] !== 8'hc8 + 8'(byte_index))
+        $fatal(1, "DMA SCATTER_ND packed source mismatch byte=%0d",
+               byte_index);
+    end
+
     desc['h38 * 8 + 8 +: 2] = 2'd1;
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
@@ -237,7 +282,7 @@ module tb_npu_dma_engine;
     put32('h48, 32'd1);
     put64('h98, 64'd1);
     put64('ha0, 64'd1);
-    submit_and_expect(NPU_STATUS_BAD_DESC);
+    submit_and_expect(NPU_STATUS_DTYPE_UNSUPPORTED);
 
     put32('h38, 32'h0000_0041);
     put8('h46, 8'd1);

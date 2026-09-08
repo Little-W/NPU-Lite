@@ -119,7 +119,7 @@ NPU_DRV_HEADER_STRICT_NUMERIC
 NPU_DRV_HEADER_ORDERED
 ```
 
-`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～42；43～63 会返回 `NPU_DRV_EINVAL`。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM`、`COMPLEX_FP32_MAC` 和 `COMPLEX_FP32_REQUANTIZE` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。`npu_drv_complex_argmax_payload_encode()` 编码整数 Argmax 的 L1 引用、行数、分片长度和 `PARTIAL/FINAL` 角色；最终结果为首个最大值的 INT32 全局索引。
+`opcode` 字段宽度为 6 bit。`dtype` 编码 0、1、2、3 分别表示 packed INT4、INT8、INT32、INT16。`npu_drv_cmd128_encode()` 检查 command ID、操作码、数据类型、超时组、事件 ID 和 signal/wait 冲突。`npu_drv_cmd128_decode()` 进行反向检查。当前定义的操作码数值为 0～45，其中 31 的功能位关闭；46～63 会返回 `NPU_DRV_EINVAL`。`COMPLEX_FP32_ADD`、`COMPLEX_FP32_SUM`、`COMPLEX_FP32_MAC` 和 `COMPLEX_FP32_REQUANTIZE` 的命令头使用 INT32 编码承载原始 IEEE-754 binary32 位型或 signed INT32 Matrix 累加值，软件不执行浮点计算。`npu_drv_complex_argmax_payload_encode()` 编码整数 Argmax 的 L1 引用、行数、分片长度和 `PARTIAL/FINAL` 角色；最终结果为首个最大值的 INT32 全局索引。
 
 ## 4. 事件
 
@@ -188,6 +188,10 @@ npu_drv_lref_encode(
 每块字节数范围为 1～4096。索引是 little-endian UINT32 记录号；硬件按
 `src + index[i] * block_bytes` 读取 DDR，并把记录连续写入 L1。源与目标 dtype
 必须一致，packed INT4 作为原始字节搬运。
+
+`npu_drv_dma_scatter_nd_payload_encode()` 使用相同字段布局编码全局目标 AREF28、
+索引表 LREF16、连续源 LREF16、块数和每块字节数。硬件从 L1 的第 `i` 个连续记录
+读取，并写到 `dst + index[i] * block_bytes`，用于 KV Cache 和环形状态写回。
 
 ### 5.6 FP32 归约 payload
 
@@ -357,11 +361,12 @@ npu_tvm_runtime_unregister_platform();
 
 ```c
 NPU_DRV_OPCODE_DMA_GATHER_ND  /* 11 */
+NPU_DRV_OPCODE_DMA_SCATTER_ND /* 45 */
 NPU_DRV_OPCODE_COMPLEX_ROPE   /* 29 */
 NPU_DRV_OPCODE_COMPLEX_RECIP  /* 31 */
 ```
 
-当前设备开启 `DMA_GATHER_ND` 和 `COMPLEX_ROPE`，只关闭
+当前设备开启 `DMA_GATHER_ND`、`DMA_SCATTER_ND` 和 `COMPLEX_ROPE`，只关闭
 `COMPLEX_RECIP`；提交关闭的操作码会返回 `ILLEGAL_OPCODE`。驱动仍能编码、
 解码并提交这些指令。`VSTAT=30`，`VADD_RESCALE=32`，`VMUL_RESCALE=36`，`VREQUANTIZE=37`。
 

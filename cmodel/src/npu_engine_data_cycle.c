@@ -525,7 +525,8 @@ static uint8_t npu_engine_data_select_port(
         if (model->engine.opcode == NPU_DMA_FILL) {
             return NPU_BUS_TRACE_IGNORE_PORT;
         }
-        if (model->engine.opcode == NPU_DMA_GATHER_ND &&
+        if ((model->engine.opcode == NPU_DMA_GATHER_ND ||
+             model->engine.opcode == NPU_DMA_SCATTER_ND) &&
             npu_engine_data_range_hits_word(
                 NPU_SPACE_L1, desc->index_addr,
                 npu_engine_data_mul_limit(
@@ -636,7 +637,8 @@ static uint8_t npu_engine_data_raw_dma_param_write(
     if (model->engine.engine != NPU_ENGINE_DMA ||
         (model->engine.opcode != NPU_DMA_COPY_1D &&
          model->engine.opcode != NPU_DMA_COPY_ND &&
-         model->engine.opcode != NPU_DMA_GATHER_ND)) {
+         model->engine.opcode != NPU_DMA_GATHER_ND &&
+         model->engine.opcode != NPU_DMA_SCATTER_ND)) {
         return 0u;
     }
     desc = &model->engine.request.desc.dma;

@@ -124,7 +124,7 @@ module tb_inline_scheduler_smoke;
           result = {
             28'h000_0100, 28'h000_0200, 8'd2, 8'd4, 8'd8
           };
-        6'd11:
+        6'd11, 6'd45:
           result = {
             28'h800_0100, 16'h0010, 16'h0020, 8'd0, 12'd15
           };
@@ -456,7 +456,7 @@ module tb_inline_scheduler_smoke;
     reset_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    for (int unsigned opcode_index = 0; opcode_index <= 44; opcode_index++) begin
+    for (int unsigned opcode_index = 0; opcode_index <= 45; opcode_index++) begin
       decode_cmd = make_command(
         6'(opcode_index), 10'h3ff,
         (opcode_index >= 37) ? NPU_DTYPE_INT32 :
@@ -883,13 +883,13 @@ module tb_inline_scheduler_smoke;
     end
 
     decode_cmd = make_command(
-      6'd45, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
+      6'd46, 10'h001, NPU_DTYPE_INT8, payload_for_opcode(6'd0)
     );
     #1;
     if (decode_valid ||
-        npu_cmd_engine_from_opcode(6'd45) != 4'hf ||
-        npu_cmd_expanded_opcode(6'd45) != 8'hff) begin
-      $fatal(1, "opcode 45 did not produce invalid decode values");
+        npu_cmd_engine_from_opcode(6'd46) != 4'hf ||
+        npu_cmd_expanded_opcode(6'd46) != 8'hff) begin
+      $fatal(1, "opcode 46 did not produce invalid decode values");
     end
 
     begin

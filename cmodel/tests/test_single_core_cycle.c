@@ -1133,7 +1133,7 @@ static int single_test_capability_consistency(
     TEST_CHECK(env->top.core_cycle == preserved_cycle);
     wire.gaddr_limit = SINGLE_TEST_DDR_BYTES;
 
-    lsc.isa_feature = UINT64_C(1) << 5u;
+    lsc.isa_feature = UINT64_C(1) << 6u;
     TEST_CHECK_STATUS(
         npu_single_core_cycle_init(
             &env->top, &env->functional,

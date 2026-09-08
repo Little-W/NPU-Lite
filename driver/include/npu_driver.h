@@ -218,7 +218,8 @@ typedef enum {
     NPU_DRV_OPCODE_COMPLEX_FP32_REQUANTIZE = 41,
     NPU_DRV_OPCODE_COMPLEX_ARGMAX = 42,
     NPU_DRV_OPCODE_COMPLEX_FP32_REDUCE_MAC = 43,
-    NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW = 44
+    NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW = 44,
+    NPU_DRV_OPCODE_DMA_SCATTER_ND = 45
 } npu_drv_opcode_t;
 
 typedef enum {
@@ -470,6 +471,13 @@ int npu_drv_dma_gather_nd_payload_encode(
     uint32_t source_aref,
     uint16_t index_ref,
     uint16_t destination_ref,
+    uint16_t block_count,
+    uint16_t block_bytes,
+    npu_drv_payload80_t *payload);
+int npu_drv_dma_scatter_nd_payload_encode(
+    uint32_t destination_aref,
+    uint16_t index_ref,
+    uint16_t source_ref,
     uint16_t block_count,
     uint16_t block_bytes,
     npu_drv_payload80_t *payload);

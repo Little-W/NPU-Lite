@@ -50,7 +50,8 @@ enum {
     NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE = 41,
     NPU_CMD_OPCODE_COMPLEX_ARGMAX = 42,
     NPU_CMD_OPCODE_COMPLEX_FP32_REDUCE_MAC = 43,
-    NPU_CMD_OPCODE_SET_WEIGHT_WINDOW = 44
+    NPU_CMD_OPCODE_SET_WEIGHT_WINDOW = 44,
+    NPU_CMD_OPCODE_DMA_SCATTER_ND = 45
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -433,25 +434,35 @@ static npu_status_t npu_inline_decode_dma(
             : limits->dma_max_outstanding;
     meta->dma_burst_beats = desc->burst_beats;
 
-    if (cmd->opcode == NPU_DMA_GATHER_ND) {
+    if (cmd->opcode == NPU_DMA_GATHER_ND ||
+        cmd->opcode == NPU_DMA_SCATTER_ND) {
         uint32_t index_ref =
             (uint32_t)npu_inline_bits(cmd, 36u, 16u);
-        uint32_t destination_lref =
+        uint32_t local_lref =
             (uint32_t)npu_inline_bits(cmd, 20u, 16u);
+        uint8_t gather = cmd->opcode == NPU_DMA_GATHER_ND;
 
         source_ref = (uint32_t)npu_inline_bits(cmd, 52u, 28u);
         if ((source_ref & UINT32_C(0x08000000)) == 0u) {
             return NPU_STATUS_BAD_DESC;
         }
         status = npu_inline_resolve_aref(
-            source_ref, limits, &desc->src_space, &desc->src_addr);
+            source_ref, limits,
+            gather != 0u ? &desc->src_space : &desc->dst_space,
+            gather != 0u ? &desc->src_addr : &desc->dst_addr);
         if (status != NPU_STATUS_SUCCESS ||
-            desc->src_space != NPU_SPACE_DDR) {
+            (gather != 0u ? desc->src_space : desc->dst_space) !=
+                NPU_SPACE_DDR) {
             return NPU_STATUS_ADDR_FAULT;
         }
-        desc->dst_space = NPU_SPACE_L1;
+        if (gather != 0u) {
+            desc->dst_space = NPU_SPACE_L1;
+            desc->dst_addr = (uint64_t)local_lref << 4u;
+        } else {
+            desc->src_space = NPU_SPACE_L1;
+            desc->src_addr = (uint64_t)local_lref << 4u;
+        }
         desc->index_addr = (uint64_t)index_ref << 4u;
-        desc->dst_addr = (uint64_t)destination_lref << 4u;
         desc->block_count =
             (uint32_t)npu_inline_bits(cmd, 12u, 8u) + 1u;
         desc->block_bytes =
@@ -463,12 +474,19 @@ static npu_status_t npu_inline_decode_dma(
             desc->index_addr > limits->l1_bytes ||
             (uint64_t)desc->block_count * 4u >
                 limits->l1_bytes - desc->index_addr ||
-            desc->dst_addr > limits->l1_bytes ||
-            destination_bytes > limits->l1_bytes - desc->dst_addr) {
+            (gather != 0u ? desc->dst_addr : desc->src_addr) >
+                limits->l1_bytes ||
+            destination_bytes > limits->l1_bytes -
+                (gather != 0u ? desc->dst_addr : desc->src_addr)) {
             return NPU_STATUS_ADDR_FAULT;
         }
-        desc->src_region_bytes = limits->gaddr_limit - desc->src_addr;
-        desc->dst_region_bytes = destination_bytes;
+        if (gather != 0u) {
+            desc->src_region_bytes = limits->gaddr_limit - desc->src_addr;
+            desc->dst_region_bytes = destination_bytes;
+        } else {
+            desc->src_region_bytes = destination_bytes;
+            desc->dst_region_bytes = limits->gaddr_limit - desc->dst_addr;
+        }
         return NPU_STATUS_SUCCESS;
     }
     if (source_dtype == NPU_DTYPE_INT4) {
@@ -1791,10 +1809,13 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_SET_WEIGHT_WINDOW) {
+        opcode_field > NPU_CMD_OPCODE_DMA_SCATTER_ND) {
         return 0;
     }
-    if (opcode_field == NPU_CMD_OPCODE_SET_WEIGHT_WINDOW) {
+    if (opcode_field == NPU_CMD_OPCODE_DMA_SCATTER_ND) {
+        *engine = NPU_ENGINE_DMA;
+        *opcode = NPU_DMA_SCATTER_ND;
+    } else if (opcode_field == NPU_CMD_OPCODE_SET_WEIGHT_WINDOW) {
         *engine = NPU_ENGINE_CONTROL;
         *opcode = NPU_CTRL_SET_WEIGHT_WINDOW;
     } else if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
@@ -1898,6 +1919,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
     if (engine == NPU_ENGINE_DMA &&
         opcode == NPU_DMA_GATHER_ND) {
         *opcode_field = NPU_CMD_OPCODE_DMA_GATHER_ND;
+        return 1;
+    }
+    if (engine == NPU_ENGINE_DMA &&
+        opcode == NPU_DMA_SCATTER_ND) {
+        *opcode_field = NPU_CMD_OPCODE_DMA_SCATTER_ND;
         return 1;
     }
     if (engine == NPU_ENGINE_MATRIX &&

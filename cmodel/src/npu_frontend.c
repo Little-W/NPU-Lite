@@ -33,8 +33,10 @@ static int npu_frontend_descriptor_opcode_valid(
         return opcode <= NPU_CTRL_SET_WEIGHT_WINDOW;
     }
     if (engine == NPU_ENGINE_DMA) {
-        return opcode >= NPU_DMA_COPY_1D &&
-               opcode <= NPU_DMA_SPLIT;
+        return (opcode >= NPU_DMA_COPY_1D &&
+                opcode <= NPU_DMA_SPLIT) ||
+               opcode == NPU_DMA_GATHER_ND ||
+               opcode == NPU_DMA_SCATTER_ND;
     }
     if (engine == NPU_ENGINE_MATRIX) {
         return opcode >= NPU_MATRIX_GEMM &&

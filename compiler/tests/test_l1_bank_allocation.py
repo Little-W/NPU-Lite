@@ -65,6 +65,57 @@ class BankAllocationTests(unittest.TestCase):
         compiler.allocate_high_level_l1(tensors, operators, allocator)
         self.assertEqual([tensor.l1_addr for tensor in tensors.values()], [0, 256])
 
+    def test_scatter_stages_source_and_index_but_keeps_sparse_dst_in_ddr(self):
+        tensors = {
+            "records": compiler.TensorInfo(
+                "records", (2, 8), "int8", "input",
+                storage_bytes=16, l1_addr=0x4000,
+                ddr_region="input", ddr_offset=0x100,
+            ),
+            "positions": compiler.TensorInfo(
+                "positions", (2,), "int32", "input",
+                storage_bytes=8, l1_addr=0x4100,
+                ddr_region="input", ddr_offset=0x200,
+            ),
+            "kv": compiler.TensorInfo(
+                "kv", (8, 8), "int8", "output",
+                storage_bytes=64, l1_addr=0x4200,
+                ddr_region="kv", ddr_offset=0x300,
+            ),
+        }
+        scatter = compiler.VirtualTask(
+            "scatter", "dma", "SCATTER_ND",
+            ("records", "positions"), ("kv",),
+            {
+                "common": {
+                    "src0": "records",
+                    "aux0": "positions",
+                    "dst": {
+                        "addr": 0x300,
+                        "space": "ddr",
+                        "base_select": "kv",
+                        "dtype": "int8",
+                        "region_bytes": 64,
+                    },
+                },
+                "dma": {"block_count": 2, "block_bytes": 8},
+            },
+        )
+        result = scheduler.schedule_finite_l1(
+            [scatter], tensors,
+            compiler.TargetConfig(l1_base=0x1000, l1_bytes=0x2000),
+            ("kv",),
+        )
+        self.assertEqual(
+            [task.opcode for task in result.tasks],
+            ["COPY_1D", "COPY_1D", "SCATTER_ND"],
+        )
+        common = result.tasks[-1].descriptor["common"]
+        self.assertEqual(common["src0"]["space"], "l1")
+        self.assertEqual(common["aux0"]["space"], "l1")
+        self.assertEqual(common["dst"]["space"], "ddr")
+        self.assertEqual(common["dst"]["base_select"], "kv")
+
 
 if __name__ == "__main__":
     unittest.main()

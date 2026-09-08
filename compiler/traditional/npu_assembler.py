@@ -48,6 +48,7 @@ OPCODES = {
         "PACK": 0x24,
         "SPLIT": 0x25,
         "GATHER_ND": 0x28,
+        "SCATTER_ND": 0x29,
     },
     "matrix": {
         "GEMM": 0x40,
@@ -135,6 +136,7 @@ _OPCODE_NAMES = (
     ("complex", "ARGMAX"),
     ("complex", "FP32_REDUCE_MAC"),
     ("control", "SET_WEIGHT_WINDOW"),
+    ("dma", "SCATTER_ND"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -717,7 +719,7 @@ def encode_dma_payload(
         f"{location}.dst",
     )
     if (source_dtype == "int4" or destination_dtype == "int4") and \
-            opcode_name != "GATHER_ND":
+            opcode_name not in ("GATHER_ND", "SCATTER_ND"):
         raise fail(
             location,
             "DMA has no packed-element mode; copy packed INT4 storage through INT8 byte views",
@@ -742,7 +744,7 @@ def encode_dma_payload(
         payload = pack_field(payload, fill, 0, 32, f"{location}.fill_value")
         return payload, DTYPE_CODES[destination_dtype]
 
-    if opcode_name == "GATHER_ND":
+    if opcode_name in ("GATHER_ND", "SCATTER_ND"):
         index_value = common.get("aux0")
         if index_value is None:
             index_value = common.get("src1")
@@ -753,21 +755,37 @@ def encode_dma_payload(
             raise fail(f"{location}.index", "tensor reference is required")
         if not destination:
             raise fail(f"{location}.dst", "tensor reference is required")
-        if str(source.get("space", "l1")).lower() != "ddr":
-            raise fail(f"{location}.src0.space", "GATHER_ND source must use ddr")
-        if str(destination.get("space", "l1")).lower() != "l1":
-            raise fail(f"{location}.dst.space", "GATHER_ND destination must use l1")
+        gather = opcode_name == "GATHER_ND"
+        expected_source_space = "ddr" if gather else "l1"
+        expected_destination_space = "l1" if gather else "ddr"
+        if str(source.get("space", "l1")).lower() != expected_source_space:
+            raise fail(
+                f"{location}.src0.space",
+                f"{opcode_name} source must use {expected_source_space}",
+            )
+        if str(destination.get("space", "l1")).lower() != expected_destination_space:
+            raise fail(
+                f"{location}.dst.space",
+                f"{opcode_name} destination must use {expected_destination_space}",
+            )
         if tensor_dtype(index, "int32", f"{location}.index") != "int32":
             raise fail(f"{location}.index.dtype", "GATHER_ND index must be int32")
         if destination_dtype != source_dtype:
             raise fail(
                 f"{location}.dst.dtype",
-                "GATHER_ND source and destination dtypes must match",
+                f"{opcode_name} source and destination dtypes must match",
             )
-        source_ref = encode_aref(source, target, f"{location}.src0")
+        address_ref = encode_aref(
+            source if gather else destination,
+            target,
+            f"{location}.{'src0' if gather else 'dst'}",
+        )
         index_ref = encode_lref(index, 4, 16, f"{location}.index")
-        destination_ref = encode_lref(
-            destination, 4, 16, f"{location}.dst"
+        local_ref = encode_lref(
+            destination if gather else source,
+            4,
+            16,
+            f"{location}.{'dst' if gather else 'src0'}",
         )
         block_count = parse_int(
             fields.get("block_count"),
@@ -782,13 +800,21 @@ def encode_dma_payload(
             4096,
         )
         payload = pack_field(
-            payload, source_ref, 52, 28, f"{location}.src0"
+            payload,
+            address_ref,
+            52,
+            28,
+            f"{location}.{'src0' if gather else 'dst'}",
         )
         payload = pack_field(
             payload, index_ref, 36, 16, f"{location}.index"
         )
         payload = pack_field(
-            payload, destination_ref, 20, 16, f"{location}.dst"
+            payload,
+            local_ref,
+            20,
+            16,
+            f"{location}.{'dst' if gather else 'src0'}",
         )
         payload = pack_field(
             payload,

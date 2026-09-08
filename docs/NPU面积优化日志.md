@@ -686,3 +686,21 @@ RTL，不含 Vivado 面积或 100 MHz 时序结果。
 共享 `token_embd.weight` 的输入 embedding 不再保留为待实现的 Host 解量化。编译器新增 token-indexed Q6 视图：每个 2,048-byte 记录保存 1,024 个 signed Q6 code 和 64 个按 16 byte 对齐的 FP32 effective-scale slot。完整 65,536 词表镜像为 134,217,728 byte，SHA-256 为 `ceb337cf247e76e7a11c14b3ae07c6c3954163fc96aab3fd459419478f6b41f1`，放在独立 input 地址区；既有 80 MiB Direct Q6 视图继续供绑定 LM Head 使用。
 
 每轮软件只向 L1 写一个 4-byte token ID。6 条静态 cmd128 依次执行单记录 `DMA_GATHER_ND`、1,024 项 INT8→INT32 DMA 符号扩展、FP32 one 向量与输出清零，以及两条 32×16 `FP32_MAC`。后两条命令复用 Complex 已有的两路 FP32 乘法/加法流水，不增加模型专用浮点单元；CPU 不搬运 embedding 行、不解量化、不执行向量乘法。真实 GGUF 第一个词条经 CModel 验证 1,024/1,024 个 FP32 输出一致，功能模型计数为 2,527 cycle。完整 embedding 镜像离线生成耗时 11.48 秒。该提交是功能与 CPU 卸载进展，未改变 RTL，不计入面积或 100 MHz 时序结果。下一步把 embedding 输出直接连接首层算子，并将整图合并为单个可重放 NPU program。
+
+### 2026-09-09：索引 Scatter 硬件化与 KV Cache 写回基础
+
+新增软件命令字段 45、内部 DMA opcode `0x29` 的 `DMA_SCATTER_ND`。它与
+`DMA_GATHER_ND` 共用 80-bit 紧凑 payload，但反转数据方向：从 L1 连续读取
+`count` 个 `block_bytes` 记录，按 L1 UINT32 索引执行
+`dst + index[i] * block_bytes` 并写入 DDR。packed INT4 记录按原始 byte 搬运，
+运行时无需 CPU 解包或逐元素寻址。有限 L1 调度会把连续源和索引装入片上缓存，
+稀疏目标始终保持为 DDR 引用；这为每个 token 只由软件更新 4-byte position、K/V
+结果由 NPU 自行写入正确 cache slot 提供了指令基础。
+
+RTL 复用 Gather 已有的索引读取器、13 拍移位加法地址乘法器和 DMA 数据通路，
+没有新增通用乘法器或模型专用地址单元。CModel 与 RTL 均以索引 `[2, 0]` 验证两条
+记录按指定槽位写回；Python 汇编器 42 项、有限 L1 调度 5 项、Driver、CModel
+43 项、RTL DMA 和完整 control 回归全部通过。当前 L1→DDR 路径仍按 64-bit beat
+保守传输，后续若 KV 写回成为实测瓶颈再增加 burst 合并。本项尚无 Vivado 面积和
+100 MHz 时序结果，因此不计作面积优化；下一步把该指令实例化进 LFM2 的分层 KV
+布局和静态 token program。

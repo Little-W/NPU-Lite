@@ -18,6 +18,7 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_DMA_PACK         = 8'h24;
   localparam logic [7:0] NPU_DMA_SPLIT        = 8'h25;
   localparam logic [7:0] NPU_DMA_GATHER_ND    = 8'h28;
+  localparam logic [7:0] NPU_DMA_SCATTER_ND   = 8'h29;
 
   localparam logic [7:0] NPU_MATRIX_GEMM       = 8'h40;
   localparam logic [7:0] NPU_MATRIX_BMM        = 8'h41;

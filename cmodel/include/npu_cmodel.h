@@ -131,7 +131,8 @@ typedef enum {
     NPU_DMA_TRANSPOSE_2D = 0x23,
     NPU_DMA_PACK = 0x24,
     NPU_DMA_SPLIT = 0x25,
-    NPU_DMA_GATHER_ND = 0x28
+    NPU_DMA_GATHER_ND = 0x28,
+    NPU_DMA_SCATTER_ND = 0x29
 } npu_dma_opcode_t;
 
 typedef enum {

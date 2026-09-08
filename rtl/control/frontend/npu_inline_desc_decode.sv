@@ -641,6 +641,36 @@ module npu_inline_desc_decode (
         desc_flat_o[16'haa * 8 +: 16] = {3'd0, gather_block_bytes};
       end
 
+      6'd45: begin
+        dst_aref = payload[79:52];
+        dst_addr = aref_addr(dst_aref);
+        numeric_cfg[1:0] = header_dtype;
+        numeric_cfg[3:2] = NPU_DTYPE_INT32;
+        numeric_cfg[5:4] = NPU_DTYPE_INT4;
+        numeric_cfg[7:6] = header_dtype;
+        valid_o = valid_o && dst_aref[27] && aref_valid(dst_aref) &&
+                  npu_dtype_valid(header_dtype) &&
+                  (gather_index_end <= 21'h10_0000) &&
+                  (gather_dst_end <= 21'h10_0000);
+        desc_flat_o[39:32] = 8'h10;
+        desc_flat_o[64 +: 64] = lref16_addr(payload[35:20]);
+        desc_flat_o[128 +: 64] = lref16_addr(payload[51:36]);
+        desc_flat_o[256 +: 64] = dst_addr;
+        desc_flat_o[448 +: 32] = numeric_cfg;
+        desc_flat_o[16'h40 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h41 * 8 +: 8] = 8'd0;
+        desc_flat_o[16'h42 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h43 * 8 +: 8] = 8'd0;
+        desc_flat_o[16'h44 * 8 +: 8] = 8'd15;
+        desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
+        desc_flat_o[16'h48 * 8 +: 32] = {19'd0, gather_block_bytes};
+        desc_flat_o[16'h98 * 8 +: 64] = {43'd0, gather_total_bytes};
+        desc_flat_o[16'ha0 * 8 +: 64] =
+          64'h0001_0000_0000_0000 - dst_addr;
+        desc_flat_o[16'ha8 * 8 +: 16] = {7'd0, gather_block_count};
+        desc_flat_o[16'haa * 8 +: 16] = {3'd0, gather_block_bytes};
+      end
+
       6'd12, 6'd14, 6'd15, 6'd33, 6'd34: begin
         src_dtype = matrix_src_dtype;
         src1_dtype = matrix_src1_dtype;

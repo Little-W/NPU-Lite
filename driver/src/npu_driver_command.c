@@ -141,6 +141,19 @@ int npu_drv_dma_gather_nd_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_dma_scatter_nd_payload_encode(
+    uint32_t destination_aref,
+    uint16_t index_ref,
+    uint16_t source_ref,
+    uint16_t block_count,
+    uint16_t block_bytes,
+    npu_drv_payload80_t *payload)
+{
+    return npu_drv_dma_gather_nd_payload_encode(
+        destination_aref, index_ref, source_ref,
+        block_count, block_bytes, payload);
+}
+
 int npu_drv_vector_add_payload_encode(
     uint16_t source0_ref,
     uint16_t source1_ref,
@@ -997,7 +1010,7 @@ int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
     if (fields == (const npu_drv_cmd_fields_t *)0 ||
         command == (npu_drv_cmd128_t *)0 ||
         fields->command_id > NPU_DRV_MAX_COMMAND_ID ||
-        fields->opcode > NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW ||
+        fields->opcode > NPU_DRV_OPCODE_DMA_SCATTER_ND ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         fields->timeout_class > 3u ||
         (fields->header_flags & (uint8_t)~NPU_DRV_HEADER_FLAGS_MASK) != 0u ||
@@ -1050,7 +1063,7 @@ int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,
     fields->opcode =
         (npu_drv_opcode_t)(
             (command->hi >> 58u) & UINT64_C(0x3f));
-    if (fields->opcode > NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW ||
+    if (fields->opcode > NPU_DRV_OPCODE_DMA_SCATTER_ND ||
         !npu_drv_dtype_is_active(fields->dtype) ||
         npu_drv_event_decode(wait0, &fields->wait_event[0]) != NPU_DRV_OK ||
         npu_drv_event_decode(wait1, &fields->wait_event[1]) != NPU_DRV_OK ||

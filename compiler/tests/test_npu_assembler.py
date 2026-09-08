@@ -79,9 +79,9 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..44"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..45"):
             npu_assembler.encode_command128(
-                0, 1, 45, 1, 0, 0, "none", "none", "none"
+                0, 1, 46, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -1606,6 +1606,68 @@ class AssemblerTests(unittest.TestCase):
         document["tensors"]["source"]["space"] = "l1"
         with self.assertRaisesRegex(
             npu_assembler.CompileError, "source must use ddr"
+        ):
+            npu_assembler.compile_document(document)
+
+    def test_scatter_nd_mirrors_gather_payload_for_indexed_ddr_write(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {
+                "command_format": npu_assembler.COMMAND_FORMAT,
+                "gaddr_bases": {"kv": 0x500000},
+            },
+            "tensors": {
+                "source": {
+                    "addr": 0x2000,
+                    "space": "l1",
+                    "dtype": "int8",
+                },
+                "index": {
+                    "addr": 0x1000,
+                    "space": "l1",
+                    "dtype": "int32",
+                },
+                "destination": {
+                    "addr": 0x500100,
+                    "space": "ddr",
+                    "base_select": "kv",
+                    "dtype": "int8",
+                },
+            },
+            "operations": [
+                {
+                    "name": "scatter",
+                    "engine": "dma",
+                    "opcode": "SCATTER_ND",
+                    "fields": {
+                        "common": {
+                            "src0": "source",
+                            "aux0": "index",
+                            "dst": "destination",
+                        },
+                        "dma": {"block_count": 2, "block_bytes": 128},
+                    },
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        scatter = operations[0]
+        expected_payload = (
+            (0x0D000100 << 52)
+            | (0x100 << 36)
+            | (0x200 << 20)
+            | (1 << 12)
+            | 127
+        )
+        self.assertEqual(scatter.opcode, 45)
+        self.assertEqual(scatter.engine_opcode, 0x29)
+        self.assertEqual(scatter.payload, expected_payload)
+        _low, high = struct.unpack("<QQ", scatter.command)
+        self.assertEqual((high >> 58) & 0x3F, 45)
+
+        document["tensors"]["destination"]["space"] = "l1"
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "destination must use ddr"
         ):
             npu_assembler.compile_document(document)
 

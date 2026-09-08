@@ -192,7 +192,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～44（31 保留为非法） |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～45（31 保留为非法） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -213,7 +213,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～44；31 和 45～63 未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～45；31 和 46～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -263,12 +263,13 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 42 | VARGMAX | P0，整数输入的首个最大值索引，支持编译期静态分片归约 |
 | 43 | VFP32_REDUCE_MAC | P0，批量应用原生 Q4_0/Q6_K scale |
 | 44 | SET_WEIGHT_WINDOW | P0，切换 16 MiB 权重窗口并形成静态程序屏障 |
+| 45 | DMA_SCATTER_ND | P0，功能位开启；按 L1 UINT32 索引把连续记录写入 DDR |
 
-DMA_GATHER_ND 的 payload 直接保存全局源地址引用、L1 UINT32 索引表、L1
-目标地址、块数和每块字节数，不使用外部任务参数块。它按
-`src + index[i] * block_bytes` 读取每条记录并连续写入 L1；源和目标 dtype 必须
-一致，packed INT4 也按原始字节复制。VRECIP 的功能位仍关闭，提交后返回
-`ILLEGAL_OPCODE`。
+DMA_GATHER_ND 和 DMA_SCATTER_ND 共用紧凑 payload：一个全局地址引用、L1
+UINT32 索引表、一个 L1 连续区、块数和每块字节数。Gather 按
+`src + index[i] * block_bytes` 读 DDR，Scatter 按
+`dst + index[i] * block_bytes` 写 DDR；两者都原样复制记录，packed INT4 无需
+解包。VRECIP 的功能位仍关闭，提交后返回 `ILLEGAL_OPCODE`。
 
 ## 4. 地址压缩
 

@@ -25,7 +25,8 @@ static uint8_t npu_engine_opcode_valid(npu_engine_t engine,
     if (engine == NPU_ENGINE_DMA) {
         return (opcode >= NPU_DMA_COPY_1D &&
                 opcode <= NPU_DMA_SPLIT) ||
-                       opcode == NPU_DMA_GATHER_ND
+                       opcode == NPU_DMA_GATHER_ND ||
+                       opcode == NPU_DMA_SCATTER_ND
                    ? 1u
                    : 0u;
     }

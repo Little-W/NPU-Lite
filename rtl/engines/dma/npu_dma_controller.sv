@@ -166,12 +166,15 @@ module npu_dma_controller (
     opcode_q == NPU_DMA_TRANSPOSE_2D ||
     opcode_q == NPU_DMA_PACK ||
     opcode_q == NPU_DMA_SPLIT ||
-    opcode_q == NPU_DMA_GATHER_ND;
+    opcode_q == NPU_DMA_GATHER_ND ||
+    opcode_q == NPU_DMA_SCATTER_ND;
   wire byte_mode =
     opcode_q == NPU_DMA_PACK || opcode_q == NPU_DMA_SPLIT;
   wire gather_mode = opcode_q == NPU_DMA_GATHER_ND;
+  wire scatter_mode = opcode_q == NPU_DMA_SCATTER_ND;
+  wire indexed_mode = gather_mode || scatter_mode;
   wire dtype_conversion_valid =
-    opcode_q == NPU_DMA_FILL || gather_mode ||
+    opcode_q == NPU_DMA_FILL || indexed_mode ||
     ((convert_mode == 0 && src_dtype == dst_dtype) ||
      (convert_mode == 1 &&
       ((src_dtype == NPU_DTYPE_INT8 &&
@@ -208,8 +211,10 @@ module npu_dma_controller (
        segment_count == 0 || segment_bytes == 0 ||
        segment_stride < segment_bytes ||
        shape_packed[31:0] != {16'd0, segment_count})) &&
-    !(gather_mode &&
-      (rank != 1 || src_space != 1 || dst_space != 0 ||
+    !(indexed_mode &&
+      (rank != 1 ||
+       src_space != (scatter_mode ? 8'd0 : 8'd1) ||
+       dst_space != (scatter_mode ? 8'd1 : 8'd0) ||
        index_base[63:20] != 0 || convert_mode != 0 ||
        src_dtype != dst_dtype || numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
        segment_count == 0 || segment_count > 16'd256 ||
@@ -273,7 +278,7 @@ module npu_dma_controller (
     dp_task_accept_o = state_q == ST_IDLE && task_valid_i;
     dp_shape_start_o =
       state_q == ST_CHECK && descriptor_check_ok && !byte_mode &&
-      !gather_mode;
+      !indexed_mode;
     dp_prep_fill_o =
       state_q == ST_PREP && dp_destination_in_range_i &&
       opcode_q == NPU_DMA_FILL;
@@ -450,8 +455,10 @@ module npu_dma_controller (
                     segment_stride < segment_bytes ||
                     shape_packed[31:0] != {16'd0, segment_count}))
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
-          else if (gather_mode &&
-                   (rank != 1 || src_space != 1 || dst_space != 0 ||
+          else if (indexed_mode &&
+                   (rank != 1 ||
+                    src_space != (scatter_mode ? 8'd0 : 8'd1) ||
+                    dst_space != (scatter_mode ? 8'd1 : 8'd0) ||
                     index_base[63:20] != 0 || convert_mode != 0 ||
                     src_dtype != dst_dtype ||
                     numeric_cfg[3:2] != NPU_DTYPE_INT32 ||
@@ -465,7 +472,7 @@ module npu_dma_controller (
             fail_task(NPU_STATUS_BAD_DESC, 48'd0);
           else if (!dtype_conversion_valid)
             fail_task(NPU_STATUS_DTYPE_UNSUPPORTED, 48'd0);
-          else if (byte_mode || gather_mode)
+          else if (byte_mode || indexed_mode)
             state_q <= ST_REGION_CHECK;
           else
             state_q <= ST_SHAPE_LOAD;
@@ -497,7 +504,7 @@ module npu_dma_controller (
         end
 
         ST_CURSOR_INIT:
-          state_q <= gather_mode ? ST_GATHER_INDEX_REQ : ST_PREP;
+          state_q <= indexed_mode ? ST_GATHER_INDEX_REQ : ST_PREP;
 
         ST_GATHER_INDEX_REQ: begin
           if (!dp_gather_index_in_range_i)

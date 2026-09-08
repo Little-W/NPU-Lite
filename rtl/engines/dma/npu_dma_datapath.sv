@@ -106,7 +106,7 @@ module npu_dma_datapath (
   logic [48:0] transpose_dst_inner_base_q;
 
   logic [8:0] gather_block_index_q;
-  logic [48:0] gather_dst_base_q;
+  logic [48:0] indexed_linear_base_q;
   logic [48:0] gather_mul_accum_q;
   logic [48:0] gather_mul_multiplicand_q;
   logic [12:0] gather_mul_multiplier_q;
@@ -160,7 +160,9 @@ module npu_dma_datapath (
   wire byte_mode =
     opcode_i == NPU_DMA_PACK || opcode_i == NPU_DMA_SPLIT;
   wire gather_mode = opcode_i == NPU_DMA_GATHER_ND;
-  wire opaque_byte_mode = byte_mode || gather_mode;
+  wire scatter_mode = opcode_i == NPU_DMA_SCATTER_ND;
+  wire indexed_mode = gather_mode || scatter_mode;
+  wire opaque_byte_mode = byte_mode || indexed_mode;
   wire [1:0] transfer_src_dtype =
     opaque_byte_mode ? NPU_DTYPE_INT8 : src_dtype;
   wire [1:0] transfer_dst_dtype =
@@ -381,7 +383,8 @@ module npu_dma_datapath (
   always_comb begin
     advance_action_o = ADVANCE_AGAIN;
     case (opcode_i)
-      NPU_DMA_GATHER_ND: begin
+      NPU_DMA_GATHER_ND,
+      NPU_DMA_SCATTER_ND: begin
         if (inner_index_q + 32'd1 < shape_0)
           advance_action_o = ADVANCE_PREP;
         else if ({7'd0, gather_block_index_q} + 16'd1 < segment_count)
@@ -464,7 +467,8 @@ module npu_dma_datapath (
     {1'b0, dst_base[47:0]} < src_region_end;
   assign fast_candidate_o =
     (opcode_i == NPU_DMA_COPY_1D || opcode_i == NPU_DMA_COPY_ND ||
-     opcode_i == NPU_DMA_GATHER_ND) &&
+     opcode_i == NPU_DMA_GATHER_ND ||
+     opcode_i == NPU_DMA_SCATTER_ND) &&
     convert_mode == 8'd0 &&
     transfer_src_dtype == transfer_dst_dtype &&
     current_src_addr_q[2:0] == 3'd0 &&
@@ -566,7 +570,9 @@ module npu_dma_datapath (
           transpose_src_row_base_q <= {1'b0, src_base[47:0]};
           transpose_dst_inner_base_q <= {1'b0, dst_base[47:0]};
           gather_block_index_q <= 9'd0;
-          gather_dst_base_q <= {1'b0, dst_base[47:0]};
+          indexed_linear_base_q <= scatter_mode
+            ? {1'b0, src_base[47:0]}
+            : {1'b0, dst_base[47:0]};
         end
 
         ST_GATHER_INDEX_RSP: begin
@@ -584,9 +590,12 @@ module npu_dma_datapath (
         ST_GATHER_MUL: begin
           if (gather_mul_step_i) begin
             if (gather_mul_bit_q == 4'd12) begin
-              current_src_addr_q <=
-                {1'b0, src_base[47:0]} + gather_mul_sum;
-              current_dst_addr_q <= gather_dst_base_q;
+              current_src_addr_q <= scatter_mode
+                ? indexed_linear_base_q
+                : {1'b0, src_base[47:0]} + gather_mul_sum;
+              current_dst_addr_q <= scatter_mode
+                ? {1'b0, dst_base[47:0]} + gather_mul_sum
+                : indexed_linear_base_q;
               inner_index_q <= 32'd0;
               advance_dim_q <= 3'd7;
             end else begin
@@ -710,12 +719,13 @@ module npu_dma_datapath (
         ST_ADVANCE: begin
           if (advance_i) begin
             case (opcode_i)
-              NPU_DMA_GATHER_ND: begin
+              NPU_DMA_GATHER_ND,
+              NPU_DMA_SCATTER_ND: begin
                 if ({7'd0, gather_block_index_q} + 16'd1 <
                     segment_count) begin
                   gather_block_index_q <= gather_block_index_q + 9'd1;
-                  gather_dst_base_q <=
-                    gather_dst_base_q + {33'd0, segment_bytes};
+                  indexed_linear_base_q <=
+                    indexed_linear_base_q + {33'd0, segment_bytes};
                 end
               end
               NPU_DMA_PACK,
