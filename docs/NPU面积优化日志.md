@@ -1024,3 +1024,20 @@ SoC platform 新增与生成器 `lfm2_350m_decode_write_byte_fn` 完全兼容的
 同步写完该 token 的全部 UTF-8 字节，然后才允许开始下一 token。该路径不缓存整句，
 不重新解码历史 token，EOS 不输出正文。现阶段完整 LFM `run_token` 尚未接通，QK、
 Softmax、PV 和输出投影仍是首 token 仿真的剩余门禁。
+
+### 2026-09-09：LFM2 短上下文 GQA QK/Softmax/PV 通过 CModel
+
+新增 `build_attention_short_context_core_kernel_document()`，先对编译期固定的
+1～16 个有效 token 生成完整 QK→量化 Softmax→PV 静态命令链。内核直接读取 KV DDR
+中已经填充的 prefix，不生成因果 mask；每个 512-byte token record 由 DMA 提取 8 个
+KV head，K 转置并排布为 Direct B，两个 Query head 共享同一个 K/V head。Query 与
+概率向量均由 DMA 排成 M=1 紧凑 A，目标 CPU 不搬运张量、不执行向量计算。
+
+6/6 个 Attention 层在 T=12 时均汇编为 230 条 cmd128，其中 DMA 101、Matrix 80、
+Complex 48、Control 1 条。layer 2 使用真实校准得到的 score、Softmax 和 context
+量化参数；测试让每个 token 的 K/V 相同，从而可同时验证 QK 各列相等、16 行量化
+Softmax 概率一致、两个 Query head 正确共享同一 V head，并逐字节核对全部 1,024 个
+INT8 context 输出。CModel 结果为 16,259 cycle，即 100 MHz 下 0.16259 ms。该实现
+明确标记 `short_context_only`，不替代最终 2K/4K 分片设计；长上下文归约、output
+projection 和 residual 未接通前，整 token 能力门禁继续保持 false。本项未修改 RTL，
+不计作面积或时序优化。

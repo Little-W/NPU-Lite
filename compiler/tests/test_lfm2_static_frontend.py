@@ -3096,6 +3096,194 @@ int main(int argc, char **argv)
                 completed.stdout,
             )
 
+    def test_real_attention_short_context_core_matches_cmodel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        layer_index = 2
+        valid_tokens = 12
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        document = (
+            lfm2_static_frontend.build_attention_short_context_core_kernel_document(
+                plan, layer_index, valid_tokens=valid_tokens
+            )
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(operations), 230)
+        self.assertEqual(
+            document["metadata"]["gqa_query_heads_per_kv_head"], 2
+        )
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+        self.assertFalse(document["metadata"]["causal_mask_materialization"])
+        for candidate in (2, 5, 8, 10, 12, 14):
+            candidate_document = (
+                lfm2_static_frontend.build_attention_short_context_core_kernel_document(
+                    plan, candidate, valid_tokens=valid_tokens
+                )
+            )
+            candidate_operations, _ = (
+                lfm2_static_frontend.npu_assembler.compile_document(
+                    candidate_document
+                )
+            )
+            self.assertEqual(len(candidate_operations), 230)
+
+        entry = plan["attention_static_parameters"]["entries"][
+            str(layer_index)
+        ]
+        parameter_names = {"score_requant", "softmax", "context_requant"}
+        parameter_offsets = {
+            int(entry[f"{name}_global_byte_offset"])
+            for name in parameter_names
+        }
+        payloads = [
+            (offset, payload)
+            for offset, payload in (
+                lfm2_static_frontend._attention_static_parameter_payloads(plan)
+            )
+            if offset in parameter_offsets
+        ]
+        required_weight_bytes = max(
+            offset + len(payload) for offset, payload in payloads
+        )
+        weight_image = bytearray(required_weight_bytes + 8)
+        for offset, payload in payloads:
+            weight_image[offset : offset + len(payload)] = payload
+
+        kv_entries = {
+            str(item["cache_kind"]): item
+            for item in plan["kv_cache_layout"]["entries"]
+            if int(item["layer"]) == layer_index
+        }
+        required_kv_bytes = max(
+            int(item["global_byte_offset"]) + valid_tokens * 512
+            for item in kv_entries.values()
+        )
+        kv_image = bytearray(required_kv_bytes + 8)
+        key_record = np.asarray(
+            [
+                ((head * 13 + feature * 7 + 3) % 31) - 15
+                for head in range(8)
+                for feature in range(64)
+            ],
+            dtype=np.int8,
+        )
+        value_record = np.asarray(
+            [
+                ((head * 11 + feature * 5 + 9) % 31) - 15
+                for head in range(8)
+                for feature in range(64)
+            ],
+            dtype=np.int8,
+        )
+        for token in range(valid_tokens):
+            key_offset = (
+                int(kv_entries["key"]["global_byte_offset"]) + token * 512
+            )
+            value_offset = (
+                int(kv_entries["value"]["global_byte_offset"]) + token * 512
+            )
+            kv_image[key_offset : key_offset + 512] = key_record.tobytes()
+            kv_image[value_offset : value_offset + 512] = value_record.tobytes()
+        query = np.asarray(
+            [((index * 17 + 5) % 61) - 30 for index in range(1024)],
+            dtype=np.int8,
+        )
+        expected_probability = int(
+            round(
+                (1.0 / valid_tokens)
+                / float(entry["probability_scale"])
+            )
+        )
+        context_params = (
+            lfm2_static_frontend.integer_requant.prepare_qrequant_parameters(
+                float(entry["context_accumulator_scale"]),
+                float(entry["context_output_scale"]),
+                0,
+                "int8",
+            )
+        )
+        expected_context = bytearray()
+        for query_head in range(16):
+            value_head = value_record[
+                (query_head // 2) * 64 : (query_head // 2 + 1) * 64
+            ]
+            for value in value_head:
+                quantized = (
+                    lfm2_static_frontend.integer_requant.reference_qrequant(
+                        expected_probability * valid_tokens * int(value),
+                        context_params,
+                    )
+                )
+                expected_context.append(quantized & 0xFF)
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "attention_core.cmd.bin"
+            weight_path = case / "attention_core.weights.bin"
+            kv_path = case / "attention_core.kv.bin"
+            query_path = case / "attention_core.query.bin"
+            expected_path = case / "attention_core.expected.bin"
+            runner = case / "attention_core_runner"
+            command_path.write_bytes(command_image)
+            weight_path.write_bytes(weight_image)
+            kv_path.write_bytes(kv_image)
+            query_path.write_bytes(query.tobytes())
+            expected_path.write_bytes(expected_context)
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_attention_core_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(weight_path),
+                    str(kv_path),
+                    str(query_path),
+                    str(expected_path),
+                    str(valid_tokens),
+                    str(expected_probability),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn(
+                "LFM2 Attention core: T=12 GQA QK/Softmax/PV exact",
+                completed.stdout,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

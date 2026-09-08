@@ -189,6 +189,16 @@ layer 2 使用真实 GGUF Q/K/V、真实 gamma、校准 scale 和 position=11 �
 append，QK、分段因果 Softmax、PV、output projection 与 residual 尚未接通，不能把
 该结果表述为完整 Attention 层或完整 token。
 
+固定有效长度不超过 16 token 的 Attention core 已形成独立可执行门禁。编译器仅读取
+已经填充的 KV prefix，因此 decode 行不需要生成因果 mask；8 个 KV head 分别重排为
+Direct B，并被对应的两个 Query head 复用。QK 的 M=1 query 和 PV 的概率向量都由
+DMA 生成紧凑 A，量化 Softmax、score/context requant 参数全部来自模型编译阶段。
+6/6 个 Attention 层均可汇编为 230 条 cmd128（DMA 101、Matrix 80、Complex 48、
+Control 1）；layer 2、T=12 的合成等 K/V 数值门禁验证 QK 各列一致、Softmax 概率
+一致，并逐字节核对 1,024 个 GQA context 输出，CModel 计数为 16,259 cycle，即
+100 MHz 下 0.16259 ms。该结果用于确认数据布局和 GQA 共享关系，下一步仍须把相同
+语义扩展到 2K/4K 分片并与 output projection、residual 连接。
+
 ### 2.3 真实参考图校准和静态 scale 绑定
 
 编译期工具 `compiler/tvm_backend/lfm2_reference_calibrate.py` 已按发布架构直接读取

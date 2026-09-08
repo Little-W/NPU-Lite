@@ -270,6 +270,14 @@ cmd128（DMA/Complex/Matrix/Control 为 276/170/128/1）；layer 2 使用真实 
 501,537 cycle。当前片段止于 KV append，QK、因果 Softmax、PV、output projection
 仍待接通，整 token 能力门禁保持 false。
 
+`build_attention_short_context_core_kernel_document()` 已先关闭固定有效长度不超过
+16 token 的 QK→量化 Softmax→PV 数据链，用于验证 GQA 数据排布和数值语义。编译器
+按 KV prefix、8 个 KV head 和每个 KV head 对应 2 个 Query head 生成 230 条静态
+cmd128；K/V 从 KV DDR 由 NPU DMA 搬入并重排为 Direct B，Q/概率重排为 M=1 紧凑
+A，CPU 搬运为 0。layer 2、T=12 的真实量化参数 CModel 门禁得到 16,259 cycle，
+1,024 个 context 输出逐字节一致。该内核仍标为 `short_context_only`；2K/4K 分片
+归约和 output projection 接通前，整 token 门禁保持 false。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的
