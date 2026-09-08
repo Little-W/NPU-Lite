@@ -48,6 +48,7 @@ module tb_npu_reconfigurable_matrix_vector_array;
     .topology_i(topology),
     .dtype_i(dtype),
     .w4a8_i(1'b0),
+    .w6a8_i(1'b0),
     .operand_clear_i(operand_clear),
     .a_valid_i(a_valid),
     .a_ready_o(a_ready),

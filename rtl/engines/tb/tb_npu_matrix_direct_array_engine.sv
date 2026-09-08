@@ -336,6 +336,15 @@ module tb_npu_matrix_direct_array_engine;
     end
   endfunction
 
+  function automatic integer q6_b_value(
+    input integer k,
+    input integer col
+  );
+    begin
+      q6_b_value = ((k * 13 + col * 11 + 7) % 64) - 32;
+    end
+  endfunction
+
   function automatic integer b_offset(
     input logic [1:0] dtype,
     input integer k,
@@ -417,7 +426,8 @@ module tb_npu_matrix_direct_array_engine;
     input bit compact_c,
     input string label,
     input bit b_int4 = 1'b0,
-    input bit q4_block_partials = 1'b0
+    input bit q4_block_partials = 1'b0,
+    input bit q6_block_partials = 1'b0
   );
     integer address;
     longint signed expected;
@@ -503,6 +513,12 @@ module tb_npu_matrix_direct_array_engine;
             address = B_BASE + (col / 16) * b_tile_stride +
               (k / 16) * 128 + (col % 16) * 8 + (k % 16) / 2;
             write_int4(address, k, 4'(b_value(dtype, k, col)));
+          end else if (q6_block_partials) begin
+            address = B_BASE + (col / 16) * b_tile_stride +
+              (k / 4) * 64 + (k % 4) * 16 + (col % 16);
+            /* Q6 occupies the low six bits.  Set both padding bits so an
+             * accidental INT8 interpretation produces a different value. */
+            l1.mem[address] = 8'hc0 | 8'(q6_b_value(k, col));
           end else begin
             address = B_BASE + (col / 16) * b_tile_stride +
               (dtype == npu_engine_pkg::NPU_DTYPE_INT8
@@ -544,8 +560,10 @@ module tb_npu_matrix_direct_array_engine;
           end
         end
       end
-      if (q4_block_partials) begin
-        for (integer index = 0; index < ((k_size + 31) / 32) * 64; index++)
+      if (q4_block_partials || q6_block_partials) begin
+        for (integer index = 0; index <
+             ((k_size + (q6_block_partials ? 15 : 31)) /
+              (q6_block_partials ? 16 : 32)) * 64; index++)
           l1.mem[C_BASE + index] = 8'ha5;
       end
 
@@ -570,14 +588,16 @@ module tb_npu_matrix_direct_array_engine;
         (c_seed == 0 ? 32'h0000_0080 : 32'h0000_00c0) |
         (compact_a ? 32'h0000_0100 : 32'd0) |
         (compact_c ? 32'h0000_0200 : 32'd0) |
-        (q4_block_partials ? 32'h0000_0400 : 32'd0)
+        (q4_block_partials ? 32'h0000_0400 : 32'd0) |
+        (q6_block_partials ? 32'h0000_0800 : 32'd0)
       );
       set_word('h60, a_tile_stride);
       set_word('h64, b_tile_stride);
       set_word(
         'h68,
-        q4_block_partials ? ((k_size + 31) / 32) * 64
-                          : (compact_c ? 32'd64 : 32'd1024)
+        q6_block_partials ? ((k_size + 15) / 16) * 64 :
+        q4_block_partials ? ((k_size + 31) / 32) * 64 :
+                            (compact_c ? 32'd64 : 32'd1024)
       );
       if (b_int4) begin
         set_byte('h90, 8'd12);
@@ -610,8 +630,10 @@ module tb_npu_matrix_direct_array_engine;
       if (done_status != npu_engine_pkg::NPU_STATUS_SUCCESS)
         $fatal(1, "%s status=%0d fault=%h", label, done_status,
                done_fault_addr);
-      if (done_progress != (q4_block_partials
-          ? ((k_size + 31) / 32) * n_size : m_size * n_size))
+      if (done_progress != (q6_block_partials
+          ? ((k_size + 15) / 16) * n_size
+          : (q4_block_partials
+              ? ((k_size + 31) / 32) * n_size : m_size * n_size)))
         $fatal(1, "%s progress=%0d", label, done_progress);
       if (compute_cycles != expected_groups * expected_contexts)
         $fatal(1, "%s physical PE steps=%0d expected=%0d",
@@ -636,7 +658,8 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
                dut.u_datapath.available_pe_slots_o,
                dut.u_datapath.compute_window_cycles_o * 16);
-      if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4) &&
+      if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
+           q6_block_partials) &&
           m_size == 1) begin
         if (l1_read_request_count - l1_read_count_before !=
             expected_groups + ((compact_c && c_seed != 0) ? 8 : 0))
@@ -648,13 +671,18 @@ module tb_npu_matrix_direct_array_engine;
                  b_only_request_count - b_only_count_before,
                  expected_groups);
       end
-      if (q4_block_partials) begin
-        for (integer block = 0; block < (k_size + 31) / 32; block++) begin
+      if (q4_block_partials || q6_block_partials) begin
+        for (integer block = 0; block <
+             (k_size + (q6_block_partials ? 15 : 31)) /
+             (q6_block_partials ? 16 : 32); block++) begin
           for (integer col = 0; col < n_size; col++) begin
             expected = 64'd0;
-            for (integer k = block * 32;
-                 k < k_size && k < (block + 1) * 32; k++)
-              expected += a_value(dtype, 0, k) * b_value(dtype, k, col);
+            for (integer k = block * (q6_block_partials ? 16 : 32);
+                 k < k_size &&
+                 k < (block + 1) * (q6_block_partials ? 16 : 32); k++)
+              expected += a_value(dtype, 0, k) *
+                (q6_block_partials
+                  ? q6_b_value(k, col) : b_value(dtype, k, col));
             address = C_BASE + block * 64 + col * 4;
             if (read_s32(address) != $signed(expected[31:0]))
               $fatal(1, "%s block=%0d col=%0d got=%0d expected=%0d",
@@ -872,6 +900,8 @@ module tb_npu_matrix_direct_array_engine;
              "w4a8_decode_m1_cached_a", 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 13, 65, 0, 1'b1, 1'b1,
              "w4a8_native_q4_block_partials", 1'b1, 1'b1);
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 2048, 0, 1'b1, 1'b1,
+             "q6_native_w6a8_block_partials", 1'b0, 1'b0, 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT16, 5, 9, 3, 0, 1'b1, 1'b0,
              "int16_general_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 511, 0, 1'b0, 1'b0,

@@ -1007,6 +1007,22 @@ def encode_matrix_payload(
         and a_dtype == "int8"
         and b_dtype == "int4"
     )
+    if "b_q6" in fields and opcode_name != "DIRECT_GEMM":
+        raise fail(f"{location}.b_q6", "is not supported")
+    b_q6 = fields.get("b_q6", False)
+    if not isinstance(b_q6, bool):
+        raise fail(f"{location}.b_q6", "must be true or false")
+    direct_w6a8 = (
+        opcode_name == "DIRECT_GEMM"
+        and a_dtype == "int8"
+        and b_dtype == "int8"
+        and b_q6
+    )
+    if b_q6 and not direct_w6a8:
+        raise fail(
+            f"{location}.b_q6",
+            "requires DIRECT_GEMM with INT8 activation and byte-contained Q6 weight",
+        )
     if b_dtype != a_dtype and not direct_w4a8:
         raise fail(
             f"{location}.src1.dtype",
@@ -1058,6 +1074,8 @@ def encode_matrix_payload(
             maximum_k = 511
         elif direct_w4a8:
             maximum_k = 4096
+        elif direct_w6a8:
+            maximum_k = 2048
         else:
             maximum_k = 16384
         k = parse_int(fields.get("k"), f"{location}.k", 1, maximum_k)
@@ -1100,6 +1118,14 @@ def encode_matrix_payload(
                 f"{location}.q4_block_partials",
                 "requires W4A8, M=1, compact_c=true, and accumulate_c=false",
             )
+        if direct_w6a8 and (
+            m != 1 or not compact_c or accumulate_c or q4_block_partials
+        ):
+            raise fail(
+                f"{location}.b_q6",
+                "requires M=1, compact_c=true, accumulate_c=false, and "
+                "q4_block_partials=false",
+            )
         for value, lsb, width, name in (
             (m - 1, 32, 6, "m"),
             (n - 1, 26, 6, "n"),
@@ -1140,6 +1166,13 @@ def encode_matrix_payload(
             4,
             1,
             f"{location}.q4_block_partials",
+        )
+        payload = pack_field(
+            payload,
+            int(direct_w6a8),
+            5,
+            1,
+            f"{location}.b_q6",
         )
     elif opcode_name == "BMM":
         if bias:

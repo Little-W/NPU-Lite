@@ -289,6 +289,69 @@ class AssemblerTests(unittest.TestCase):
                 tensors,
                 "w4a8",
             )
+
+    def test_direct_gemm_encodes_native_q6_w6a8_partials(self) -> None:
+        tensors = {
+            "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
+            "b": {"addr": 0x80, "space": "l1", "dtype": "int8"},
+            "c": {"addr": 0xC0, "space": "l1", "dtype": "int32"},
+        }
+        common = {"src0": "a", "src1": "b", "dst": "c"}
+        payload, dtype = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            common,
+            {
+                "m": 1,
+                "n": 16,
+                "k": 2048,
+                "compact_a": True,
+                "compact_c": True,
+                "b_q6": True,
+            },
+            tensors,
+            "w6a8",
+        )
+        self.assertEqual(dtype, 1)
+        self.assertEqual((payload >> 5) & 1, 1)
+        self.assertEqual((payload >> 4) & 1, 0)
+        self.assertEqual((payload >> 3) & 1, 0)
+        self.assertEqual((payload >> 2) & 1, 1)
+        self.assertEqual((payload >> 12) & 0x3FFF, 2047)
+
+        for bad_fields, message in (
+            ({"m": 2, "compact_c": True}, "M=1"),
+            ({"m": 1, "compact_c": False}, "M=1"),
+            ({"m": 1, "compact_c": True, "accumulate_c": True}, "M=1"),
+            ({"m": 1, "compact_c": True, "q4_block_partials": True}, "M=1"),
+        ):
+            with self.assertRaisesRegex(npu_assembler.CompileError, message):
+                npu_assembler.encode_matrix_payload(
+                    "DIRECT_GEMM",
+                    common,
+                    {
+                        "n": 16,
+                        "k": 64,
+                        "b_q6": True,
+                        **bad_fields,
+                    },
+                    tensors,
+                    "w6a8",
+                )
+        with self.assertRaisesRegex(npu_assembler.CompileError, "1..2048"):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                common,
+                {
+                    "m": 1,
+                    "n": 16,
+                    "k": 2049,
+                    "compact_c": True,
+                    "b_q6": True,
+                },
+                tensors,
+                "w6a8",
+            )
+
     def test_direct_gemm_encodes_reconfigurable_m1_shape(self) -> None:
         tensors = {
             "a": {"addr": 0x40, "space": "l1", "dtype": "int4"},

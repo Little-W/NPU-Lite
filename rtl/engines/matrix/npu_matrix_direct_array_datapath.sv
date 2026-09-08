@@ -28,6 +28,7 @@ module npu_matrix_direct_array_datapath (
   input  logic          compute_capture_result_i,
   input  logic [1:0]    dtype_i,
   input  logic          w4a8_i,
+  input  logic          w6a8_i,
   input  logic [1:0]    topology_i,
   input  logic [4:0]    logical_m_i,
   input  logic [4:0]    logical_n_i,
@@ -113,6 +114,7 @@ module npu_matrix_direct_array_datapath (
   logic [1:0] array_config_topology;
   logic [1:0] array_config_dtype;
   logic array_config_w4a8;
+  logic array_config_w6a8;
   logic array_accum_clear;
   logic array_accum_load_valid;
   logic [3:0] array_accum_control_context;
@@ -262,6 +264,7 @@ module npu_matrix_direct_array_datapath (
     array_config_topology = topology_i;
     array_config_dtype = dtype_i;
     array_config_w4a8 = w4a8_i;
+    array_config_w6a8 = w6a8_i;
     array_operand_clear = accum_clear_i;
     array_accum_clear = accum_clear_i || accum_restart_i;
     array_a_valid = use_a_cache_i
@@ -407,6 +410,7 @@ module npu_matrix_direct_array_datapath (
         TOPOLOGY_ELEMENTWISE : TOPOLOGY_4X4;
       array_config_dtype = uop_dtype_q;
       array_config_w4a8 = 1'b0;
+      array_config_w6a8 = 1'b0;
       array_operand_clear = uop_state_q == UOP_CLEAR;
       array_accum_clear = uop_state_q == UOP_CLEAR;
       array_accum_load_valid = 1'b0;
@@ -507,6 +511,7 @@ module npu_matrix_direct_array_datapath (
     .topology_i(array_config_topology),
     .dtype_i(array_config_dtype),
     .w4a8_i(array_config_w4a8),
+    .w6a8_i(array_config_w6a8),
     .operand_clear_i(array_operand_clear),
     .a_valid_i(array_a_valid),
     .a_ready_o(array_a_ready),

@@ -235,9 +235,12 @@ def plan_native_q4_w4a8_linear(
     group_count = k // 8
     block_count = k // 32
     segments: list[NativeQ4LinearSegment] = []
-    for n_start in range(0, n, 16):
-        tile = n_start // 16
-        for k_start in range(0, k, maximum_matrix_k):
+    # K segments are outermost so all N tiles that consume the same compact
+    # activation segment remain adjacent.  The command generator can retain
+    # that A segment while it streams successive B tiles.
+    for k_start in range(0, k, maximum_matrix_k):
+        for n_start in range(0, n, 16):
+            tile = n_start // 16
             k_length = min(maximum_matrix_k, k - k_start)
             segment_blocks = k_length // 32
             segments.append(
@@ -290,7 +293,7 @@ def plan_native_q6_w6a8_linear(
     k: int,
     n: int,
     *,
-    maximum_matrix_k: int = 4096,
+    maximum_matrix_k: int = 2048,
 ) -> tuple[NativeQ6LinearSegment, ...]:
     """Plan a lossless native-Q6_K M=1 vocabulary projection.
 
@@ -302,15 +305,18 @@ def plan_native_q6_w6a8_linear(
 
     if k <= 0 or n <= 0 or k % 256:
         raise GGUFError("native Q6_K W6A8 planning requires K divisible by 256")
-    if maximum_matrix_k < 256 or maximum_matrix_k > 4096:
-        raise GGUFError("maximum Matrix K must be in 256..4096")
+    if maximum_matrix_k < 256 or maximum_matrix_k > 2048:
+        raise GGUFError("maximum W6A8 Matrix K must be in 256..2048")
     maximum_matrix_k -= maximum_matrix_k % 256
     group_count = k // 4
     scale_group_count = k // 16
     segments: list[NativeQ6LinearSegment] = []
-    for n_start in range(0, n, 16):
-        tile = n_start // 16
-        for k_start in range(0, k, maximum_matrix_k):
+    # Keep identical A segments adjacent across N tiles.  W6 compact A stores
+    # four activation bytes in each 8-byte root, hence a K offset advances by
+    # twice as many physical bytes.
+    for k_start in range(0, k, maximum_matrix_k):
+        for n_start in range(0, n, 16):
+            tile = n_start // 16
             k_length = min(maximum_matrix_k, k - k_start)
             partial_groups = k_length // 16
             segments.append(
@@ -319,7 +325,7 @@ def plan_native_q6_w6a8_linear(
                     n_length=min(16, n - n_start),
                     k_start=k_start,
                     k_length=k_length,
-                    activation_byte_offset=k_start,
+                    activation_byte_offset=k_start * 2,
                     weight_byte_offset=(tile * group_count + k_start // 4) * 64,
                     scale_byte_offset=(
                         tile * scale_group_count + k_start // 16

@@ -1591,13 +1591,13 @@ module tb_npu_matrix_engine;
       #1;
       if (!inline_decode_valid ||
           !inline_decode_desc[16'h5c * 8 + 8] ||
-          inline_decode_desc[16'h60 * 8 +: 32] != 32'd8)
+          inline_decode_desc[16'h60 * 8 +: 32] != 32'd16)
         $fatal(1, "inline compact-A INT4 Direct decode failed");
       inline_cmd[25:12] = 14'd16;
       #1;
       if (!inline_decode_valid ||
           inline_decode_desc[16'h48 * 8 +: 32] != 32'd17 ||
-          inline_decode_desc[16'h60 * 8 +: 32] != 32'd8)
+          inline_decode_desc[16'h60 * 8 +: 32] != 32'd16)
         $fatal(1, "inline compact-A INT4 tail group decode failed");
       inline_cmd[1] = 1'b0;
 

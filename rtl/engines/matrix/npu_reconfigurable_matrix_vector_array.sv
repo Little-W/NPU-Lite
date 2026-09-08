@@ -21,6 +21,7 @@ module npu_reconfigurable_matrix_vector_array (
   input  logic [1:0]        topology_i,
   input  logic [1:0]        dtype_i,
   input  logic              w4a8_i,
+  input  logic              w6a8_i,
 
   input  logic              operand_clear_i,
   input  logic              a_valid_i,
@@ -60,6 +61,7 @@ module npu_reconfigurable_matrix_vector_array (
   logic [1:0] topology_q;
   logic [1:0] dtype_q;
   logic w4a8_q;
+  logic w6a8_q;
   logic [16*64-1:0] a_buffer_head;
   logic [16*64-1:0] b_buffer_head;
   logic a_buffer_valid;
@@ -72,10 +74,12 @@ module npu_reconfigurable_matrix_vector_array (
       topology_q <= TOPOLOGY_4X4;
       dtype_q <= NPU_DTYPE_INT8;
       w4a8_q <= 1'b0;
+      w6a8_q <= 1'b0;
     end else if (config_valid_i) begin
       topology_q <= topology_i;
       dtype_q <= dtype_i;
       w4a8_q <= w4a8_i;
+      w6a8_q <= w6a8_i;
     end
   end
 
@@ -169,6 +173,7 @@ module npu_reconfigurable_matrix_vector_array (
       .step_valid_i(step_accept && pe_enable_i[pe]),
       .dtype_i(dtype_q),
       .w4a8_i(w4a8_q),
+      .w6a8_i(w6a8_q),
       .operand_a_i(operand_a),
       .operand_b_i(operand_b),
       .accum_o(accum),

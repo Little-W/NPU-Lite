@@ -81,6 +81,7 @@ module npu_matrix_direct_array_engine (
   logic compute_capture_result;
   logic [1:0] dtype;
   logic w4a8;
+  logic w6a8;
   logic [1:0] topology;
   logic [4:0] logical_m;
   logic [4:0] logical_n;
@@ -156,6 +157,7 @@ module npu_matrix_direct_array_engine (
     .compute_capture_result_o(compute_capture_result),
     .dtype_o(dtype),
     .w4a8_o(w4a8),
+    .w6a8_o(w6a8),
     .topology_o(topology),
     .logical_m_o(logical_m),
     .logical_n_o(logical_n),
@@ -203,6 +205,7 @@ module npu_matrix_direct_array_engine (
     .compute_capture_result_i(compute_capture_result),
     .dtype_i(dtype),
     .w4a8_i(w4a8),
+    .w6a8_i(w6a8),
     .topology_i(topology),
     .logical_m_i(logical_m),
     .logical_n_i(logical_n),

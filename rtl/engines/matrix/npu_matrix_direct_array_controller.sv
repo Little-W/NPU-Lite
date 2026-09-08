@@ -74,6 +74,7 @@ module npu_matrix_direct_array_controller (
   input  logic          output_prepare_done_i,
   output logic [1:0]    dtype_o,
   output logic          w4a8_o,
+  output logic          w6a8_o,
   output logic [1:0]    topology_o,
   output logic [4:0]    logical_m_o,
   output logic [4:0]    logical_n_o,
@@ -117,6 +118,7 @@ module npu_matrix_direct_array_controller (
 
   logic [1:0] dtype_q;
   logic w4a8_q;
+  logic w6a8_q;
   logic [1:0] topology_q;
   logic [4:0] logical_m_q;
   logic [4:0] logical_n_q;
@@ -124,6 +126,7 @@ module npu_matrix_direct_array_controller (
   logic compact_a_q;
   logic compact_c_q;
   logic q4_block_partials_q;
+  logic q6_block_partials_q;
   logic [7:0] compact_a_group_bytes_q;
   logic [14:0] group_count_q;
   logic [14:0] request_group_q;
@@ -160,6 +163,10 @@ module npu_matrix_direct_array_controller (
   wire incoming_compact_a = desc_i[16'h5c * 8 + 8];
   wire incoming_compact_c = desc_i[16'h5c * 8 + 9];
   wire incoming_q4_block_partials = desc_i[16'h5c * 8 + 10];
+  wire incoming_q6_block_partials = desc_i[16'h5c * 8 + 11];
+  wire incoming_w6a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
+                       incoming_b_dtype == NPU_DTYPE_INT8 &&
+                       incoming_q6_block_partials;
   logic [14:0] incoming_group_count;
   logic [1:0] incoming_topology;
   logic [3:0] incoming_last_a_group;
@@ -204,7 +211,8 @@ module npu_matrix_direct_array_controller (
    * rather than silently overflowing an internal lane. */
   wire incoming_k_supported = incoming_a_dtype == NPU_DTYPE_INT4
     ? incoming_k <= 32'd511
-    : (incoming_w4a8 ? incoming_k <= 32'd4096 : 1'b1);
+    : (incoming_w4a8 ? incoming_k <= 32'd4096
+                     : (incoming_w6a8 ? incoming_k <= 32'd2048 : 1'b1));
   wire incoming_dimensions_supported =
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
@@ -213,12 +221,16 @@ module npu_matrix_direct_array_controller (
     (!incoming_compact_c || incoming_m == 32'd1) &&
     (!incoming_q4_block_partials ||
      (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
-      !incoming_accumulate_c));
+      !incoming_accumulate_c)) &&
+    (!incoming_q6_block_partials ||
+     (incoming_w6a8 && !incoming_w4a8 && incoming_m == 32'd1 &&
+      incoming_compact_c && !incoming_accumulate_c &&
+      !incoming_q4_block_partials));
 
   wire request_more_panel = request_group_q < group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
-                     (dtype_q == NPU_DTYPE_INT4 || w4a8_q);
+                     (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
   /* Two groups may reside in the operand FIFOs and one more may occupy the
    * synchronous L1/cached-A response pipeline.  Keeping three requests ahead
    * fills that latency without exceeding either FIFO: a full FIFO accepts
@@ -238,6 +250,7 @@ module npu_matrix_direct_array_controller (
   assign done_progress_o = progress_q;
   assign dtype_o = dtype_q;
   assign w4a8_o = w4a8_q;
+  assign w6a8_o = w6a8_q;
   assign topology_o = topology_q;
   assign logical_m_o = logical_m_q;
   assign logical_n_o = logical_n_q;
@@ -266,7 +279,8 @@ module npu_matrix_direct_array_controller (
     spatial_b_group_q == last_b_group_q;
   assign compute_capture_result_o = state_q == ST_COMPUTE &&
     (compute_group_q + 1'b1 >= group_count_q ||
-     (q4_block_partials_q && compute_group_q[1:0] == 2'd3));
+     ((q4_block_partials_q || q6_block_partials_q) &&
+      compute_group_q[1:0] == 2'd3));
   /*
    * Output selection is performed at the PE-array result interface.  The
    * accumulator registers are not moved while result pairs are written,
@@ -353,7 +367,8 @@ module npu_matrix_direct_array_controller (
         ? {7'd0, a_cache_request_count_q, 3'd0}
         : {3'd0, a_cache_request_count_q, 7'd0})
     : c_tile_base_q +
-      (q4_block_partials_q ? {7'd0, partial_block_q, 6'd0} : 20'd0) +
+      ((q4_block_partials_q || q6_block_partials_q)
+        ? {7'd0, partial_block_q, 6'd0} : 20'd0) +
       (compact_c_store_request
         ? {14'd0, output_pair_q, 3'd0}
         : {13'd0, accum_request_count_q, 3'd0});
@@ -382,6 +397,7 @@ module npu_matrix_direct_array_controller (
       progress_q <= 64'd0;
       dtype_q <= NPU_DTYPE_INT8;
       w4a8_q <= 1'b0;
+      w6a8_q <= 1'b0;
       topology_q <= TOPOLOGY_4X4;
       logical_m_q <= 5'd16;
       logical_n_q <= 5'd16;
@@ -389,6 +405,7 @@ module npu_matrix_direct_array_controller (
       compact_a_q <= 1'b0;
       compact_c_q <= 1'b0;
       q4_block_partials_q <= 1'b0;
+      q6_block_partials_q <= 1'b0;
       compact_a_group_bytes_q <= 8'd128;
       group_count_q <= 15'd0;
       request_group_q <= 15'd0;
@@ -422,6 +439,7 @@ module npu_matrix_direct_array_controller (
             end else begin
               dtype_q <= incoming_a_dtype;
               w4a8_q <= incoming_w4a8;
+              w6a8_q <= incoming_w6a8;
               topology_q <= incoming_topology;
               logical_m_q <= incoming_m[4:0];
               logical_n_q <= incoming_n[4:0];
@@ -431,6 +449,7 @@ module npu_matrix_direct_array_controller (
               compact_a_q <= incoming_compact_a;
               compact_c_q <= incoming_compact_c;
               q4_block_partials_q <= incoming_q4_block_partials;
+              q6_block_partials_q <= incoming_q6_block_partials;
               case (incoming_a_dtype)
                 NPU_DTYPE_INT4:
                   compact_a_group_bytes_q <= {incoming_m[4:0], 3'b000};
@@ -569,7 +588,7 @@ module npu_matrix_direct_array_controller (
               spatial_b_group_q <= 2'd0;
               compute_group_q <= compute_group_q + 1'b1;
               if (compute_group_q + 1'b1 >= group_count_q ||
-                  (q4_block_partials_q &&
+                  ((q4_block_partials_q || q6_block_partials_q) &&
                    compute_group_q[1:0] == 2'd3))
                 state_q <= ST_COMPUTE_DRAIN;
             end else begin
@@ -626,7 +645,7 @@ module npu_matrix_direct_array_controller (
               fault_addr_q <= {28'd0, c_tile_base_q[19:0]};
               state_q <= ST_DONE;
             end else if (output_response_count_q == 4'd7) begin
-              if (q4_block_partials_q) begin
+              if (q4_block_partials_q || q6_block_partials_q) begin
                 progress_q <= progress_q + {59'd0, logical_n_q};
                 if (compute_group_q < group_count_q) begin
                   partial_block_q <= partial_block_q + 1'b1;

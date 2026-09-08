@@ -38,6 +38,7 @@ module npu_reconfigurable_matrix_vector_array_probe (
     .topology_i(topology_i),
     .dtype_i(dtype_i),
     .w4a8_i(1'b0),
+    .w6a8_i(1'b0),
     .operand_clear_i(operand_clear_i),
     .a_valid_i(a_valid_i),
     .a_ready_o(a_ready_o),

@@ -16,6 +16,7 @@ module npu_matrix_outer_pe #(
   input  logic         step_valid_i,
   input  logic [1:0]   dtype_i,
   input  logic         w4a8_i,
+  input  logic         w6a8_i,
   input  logic [63:0]  operand_a_i,
   input  logic [63:0]  operand_b_i,
   output logic signed [47:0] accum_o,
@@ -123,8 +124,14 @@ module npu_matrix_outer_pe #(
             for (integer digit = 0; digit < 4; digit++) begin
               mul_a[group*4+digit] =
                 operand_a_i[group*8+(digit/2)*4 +: 4];
-              mul_b[group*4+digit] =
-                operand_b_i[group*8+(digit%2)*4 +: 4];
+              if (w6a8_i && (digit%2) == 1)
+                mul_b[group*4+digit] = {
+                  {2{operand_b_i[group*8+5]}},
+                  operand_b_i[group*8+4 +: 2]
+                };
+              else
+                mul_b[group*4+digit] =
+                  operand_b_i[group*8+(digit%2)*4 +: 4];
               mul_a_signed[group*4+digit] = (digit/2) == 1;
               mul_b_signed[group*4+digit] = (digit%2) == 1;
             end

@@ -540,3 +540,11 @@ Matrix partial 与编译器生成的 scale record 均保持 16 lane、64 byte �
 整张实际权重重排得到 67108864 byte code 与 16777216 byte scale，SHA256 分别为 `f606d6103c5bb42556005f67007bd3ae9a04fa8df14dcc014d3b6c7295e023df` 和 `0d18cfab90dd098c75b31560edf91afde0c8792fece76f3f2ce6bdcb32780181`；开发主机耗时 16.63 秒、峰值内存 248788 KiB。一个 token 的 LM Head 静态计划包含 4096 个 K=1024/N=16 Matrix tile 和 8192 个 32-row scale 归约命令，CPU 不解量化、不计算 scale。16 PE 复用现有 4×4 叶乘法器时，W6A8 目标吞吐为 64 MAC/cycle，即 100 MHz 下 6.4 GMAC/s，67108864 MAC 的纯计算下限约 10.49 ms；80 MiB 权重与 scale 流量仍是主要限制。
 
 当前提交只完成编译期无损表示和计划，没有宣称 RTL 已支持 W6A8。部署器继续拒绝原生 Q6_K 执行，直到 Direct Matrix 的 Q6 模式、每 16-K partial、CModel/RTL 数值回归及 100 MHz 时序验证完成。Q6_K→Q4_0 仍只能由显式精度实验开关启用。本项不改变 RTL 面积或时序，不计为面积正向优化。
+
+### 2026-09-08：Direct 原生 Q6_K W6A8 计算与分块部分和
+
+`DIRECT_GEMM` payload bit 5 新增 `b_q6`。命令头保持 INT8，B 的每个 byte 低 6 bit 保存 signed Q6 二进制补码，bit `[7:6]` 只作填充且被硬件忽略；该模式固定 `M=1`、`compact_a=1`、`compact_c=1`、`accumulate_c=0`，每 16 个 K 输出一行 16-lane signed INT32 部分和。后继 `COMPLEX_FP32_REDUCE_MAC` 按行应用 LFM2.5 原生 `FP16 delta × INT8 subgroup scale`，因此无需把共享 embedding/LM Head 的 Q6_K 重量化为 Q4_0。
+
+PE 把 Q6 权重分为 unsigned low4 与 sign-extended high2，把 INT8 activation 分为 unsigned low4 与 signed high4，复用既有 16 个 4×4 叶乘法器组合四个 8×6 乘积，并沿用 INT8 的两条 signed32 累加 lane。每个 PE 每拍完成 4 个 W6A8 MAC，16 PE 合计 64 MAC/cycle，即 100 MHz 下 6.4 GMAC/s；没有增加另一组乘法器或累加器。M=1 A 流水缓存不引入模型相关 RTL 参数：每条命令按 K 和格式动态装载实际 root，A/B/partial 的 L1 地址、stride 与 region size 均由编译器生成。W6A8 单条 K 上限为 2048，超过上限时编译器按 256-K 对齐自动切段；实际 LM Head K=1024 只装载 256 个 A root。
+
+Assembler、Driver、CModel、Inline Decode、Direct Controller 和共享 PE 已使用同一 bit5、K 上限及互斥规则。随机 PE 回归在 400,000 周期内覆盖 W6A8；Direct RTL 边界用例使用 N=16、K=2048、B 高两位带毒填充，逐 lane 对照 signed Q6 软件参考，并检查 `pe_steady_x1000=1000`、`pe_space_x1000=1000`。编译器的 Q6 planner 另以 K=4096 验证自动拆成两个 K=2048 段；Q4/Q6 调度均改为 K segment 外层、N tile 内层，使相同 A 段连续消费，并修正 W6 compact A 每四个 K 占 8 byte 时的物理偏移 `2*k_start`。Inline Decode 的 compact-A `region_a` 同步修正为完整 group 数乘每组字节数，避免边界检查只覆盖首个 8-byte root。后续通过指令级 A 保留和 Matrix→Complex ping-pong partial buffer 消除重复装载与部分和往返。Driver、CModel 43 项、LFM2/Assembler 47 项、Matrix/PE RTL、Control 全套及目标 lint 均通过。本项是原生精度和吞吐路径更新，尚未给出 Vivado 面积或 100 MHz 时序结论，不计为面积正向优化。

@@ -979,7 +979,7 @@ module tb_inline_scheduler_smoke;
     if (!decode_valid ||
         decode_desc[16'h40 * 8 +: 32] != 32'd1 ||
         decode_desc[16'h5c * 8 + 10] != 1'b1 ||
-        decode_desc[16'h60 * 8 +: 32] != 32'd8 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd1024 ||
         decode_desc[16'h64 * 8 +: 32] != 32'd8192 ||
         decode_desc[16'h68 * 8 +: 32] != 32'd2048) begin
       $fatal(1, "direct native-Q4 block partial expansion is incorrect");
@@ -988,6 +988,45 @@ module tb_inline_scheduler_smoke;
     #1;
     if (decode_valid)
       $fatal(1, "direct block partial mode accepted non-compact C");
+
+    decode_cmd = make_command(
+      6'd35, 10'h004, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
+    decode_cmd[32 +: 6] = 6'd0;
+    decode_cmd[1] = 1'b1;
+    decode_cmd[2] = 1'b1;
+    decode_cmd[5] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[448 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT8 ||
+        decode_desc[16'h40 * 8 +: 32] != 32'd1 ||
+        decode_desc[16'h5c * 8 + 11] != 1'b1 ||
+        decode_desc[16'h60 * 8 +: 32] != 32'd2048 ||
+        decode_desc[16'h64 * 8 +: 32] != 32'd16384 ||
+        decode_desc[16'h68 * 8 +: 32] != 32'd4096 ||
+        decode_desc[16'h90 * 8 +: 8] != 8'd7 ||
+        decode_desc[16'h91 * 8 +: 8] != 8'd8) begin
+      $fatal(1,
+             "direct native-Q6 W6A8 expansion is incorrect valid=%0b a=%0d b=%0d m=%0d flags=%08x ra=%0d rb=%0d rc=%0d pa=%0d pb=%0d",
+             decode_valid, decode_desc[448 +: 2], decode_desc[450 +: 2],
+             decode_desc[16'h40 * 8 +: 32],
+             decode_desc[16'h5c * 8 +: 32],
+             decode_desc[16'h60 * 8 +: 32],
+             decode_desc[16'h64 * 8 +: 32],
+             decode_desc[16'h68 * 8 +: 32],
+             decode_desc[16'h90 * 8 +: 8],
+             decode_desc[16'h91 * 8 +: 8]);
+    end
+    decode_cmd[25:12] = 14'd2048;
+    #1;
+    if (decode_valid)
+      $fatal(1, "direct native-Q6 accepted K=2049");
+    decode_cmd[25:12] = 14'd1023;
+    decode_cmd[3] = 1'b1;
+    #1;
+    if (decode_valid)
+      $fatal(1, "direct native-Q6 accepted simultaneous packed INT4 mode");
 
     decode_cmd = make_command(
       6'd35, 10'h004, NPU_DTYPE_INT4, payload_for_opcode(6'd35)

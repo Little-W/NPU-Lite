@@ -164,21 +164,21 @@ class LFM2GGUFTests(unittest.TestCase):
             [(step.n_start, step.k_start, step.k_length) for step in plan],
             [
                 (0, 0, 4096),
-                (0, 4096, 512),
                 (16, 0, 4096),
+                (0, 4096, 512),
                 (16, 4096, 512),
             ],
         )
         self.assertEqual(plan[0].weight_byte_offset, 0)
-        self.assertEqual(plan[1].weight_byte_offset, 4096 * 8)
-        self.assertEqual(plan[2].weight_byte_offset, 4608 * 8)
+        self.assertEqual(plan[1].weight_byte_offset, 4608 * 8)
+        self.assertEqual(plan[2].weight_byte_offset, 4096 * 8)
         self.assertEqual(plan[3].weight_byte_offset, (4608 + 4096) * 8)
         self.assertEqual(plan[0].scale_byte_offset, 0)
-        self.assertEqual(plan[1].scale_byte_offset, 128 * 64)
-        self.assertEqual(plan[2].scale_byte_offset, 144 * 64)
+        self.assertEqual(plan[1].scale_byte_offset, 144 * 64)
+        self.assertEqual(plan[2].scale_byte_offset, 128 * 64)
         self.assertEqual(plan[3].scale_byte_offset, (144 + 128) * 64)
         self.assertEqual(plan[0].partial_bytes, 128 * 64)
-        self.assertEqual(plan[1].partial_bytes, 16 * 64)
+        self.assertEqual(plan[2].partial_bytes, 16 * 64)
         first_reductions = lfm2_gguf.plan_native_q4_reduction_batches(plan[0])
         self.assertEqual(len(first_reductions), 4)
         self.assertEqual([batch.rows for batch in first_reductions], [32] * 4)
@@ -190,7 +190,7 @@ class LFM2GGUFTests(unittest.TestCase):
             [batch.scale_byte_offset for batch in first_reductions],
             [0, 32 * 64, 64 * 64, 96 * 64],
         )
-        tail_reductions = lfm2_gguf.plan_native_q4_reduction_batches(plan[1])
+        tail_reductions = lfm2_gguf.plan_native_q4_reduction_batches(plan[2])
         self.assertEqual(len(tail_reductions), 1)
         self.assertEqual(tail_reductions[0].rows, 16)
         self.assertEqual(tail_reductions[0].k_block_start, 128)
@@ -237,15 +237,19 @@ class LFM2GGUFTests(unittest.TestCase):
         )
         self.assertEqual(
             [(step.n_start, step.k_start, step.k_length) for step in plan],
-            [(0, 0, 512), (0, 512, 512), (16, 0, 512), (16, 512, 512)],
+            [(0, 0, 512), (16, 0, 512), (0, 512, 512), (16, 512, 512)],
         )
         self.assertEqual(
             [step.weight_byte_offset for step in plan],
-            [0, 128 * 64, 256 * 64, 384 * 64],
+            [0, 256 * 64, 128 * 64, 384 * 64],
         )
         self.assertEqual(
             [step.scale_byte_offset for step in plan],
-            [0, 32 * 64, 64 * 64, 96 * 64],
+            [0, 64 * 64, 32 * 64, 96 * 64],
+        )
+        self.assertEqual(
+            [step.activation_byte_offset for step in plan],
+            [0, 0, 1024, 1024],
         )
         for step in plan:
             self.assertEqual(step.partial_group_count, 32)
@@ -256,6 +260,12 @@ class LFM2GGUFTests(unittest.TestCase):
             self.assertEqual(step.activation_byte_offset % 64, 0)
             self.assertEqual(step.weight_byte_offset % 64, 0)
             self.assertEqual(step.scale_byte_offset % 64, 0)
+
+        automatic = lfm2_gguf.plan_native_q6_w6a8_linear(4096, 16)
+        self.assertEqual(
+            [(step.k_start, step.k_length) for step in automatic],
+            [(0, 2048), (2048, 2048)],
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# LFM2.5-350M 部署与 W4A8 设计
+# LFM2.5-350M 部署与 W4A8/W6A8 设计
 
 ## 1. 目标与量化原则
 
@@ -8,7 +8,7 @@
 
 1. 默认保持 LFM2.5 发布模型的原生量化格式和原生 scale，不执行隐式二次重量化。
 2. 原生 Q4_0 权重只做无损的字节重排。每个 32 元素 block 的 FP16 scale 转成数值等价的 FP32 参数，交给 Complex 浮点流水使用。
-3. 原生 Q6_K 张量默认保持 Q6_K。编译器可以把 6-bit 量化码和原生分组 scale 无损重排为 W6A8 布局；在 RTL W6A8 lowering 完成前必须报告缺少硬件路径，不得静默转成 Q4_0。
+3. 原生 Q6_K 张量默认保持 Q6_K。编译器把 6-bit 量化码和原生分组 scale 无损重排为 W6A8 布局，并由 Direct Matrix 与 Complex 分块归约执行；任何不支持该路径的目标仍必须显式拒绝，不得静默转成 Q4_0。
 4. Q6_K→Q4_0 只允许通过显式实验开关启用，部署产物必须标记为 `experimental_q6_k_to_q4_0`。只有精度门禁与原生实现等价或满足既定阈值后，实验产物才能用于性能验证。
 5. 如果额外量化导致回答质量、困惑度、终止 token 或思考模式异常，直接退回原生量化路径，再补充 Q6_K 硬件 lowering；不得通过放宽精度标准掩盖问题。
 
@@ -29,7 +29,7 @@ sha256 = 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d
 | GGML 类型 | Tensor 数 | 逻辑元素数 | 载荷字节数 | 默认处理 |
 |---|---:|---:|---:|---|
 | Q4_0 | 92 | 287309824 | 161611776 | 保留原始量化码和 block scale，重排为 W4A8 Direct B |
-| Q6_K | 1 | 67108864 | 55050240 | 无损重排为 W6A8 Direct B；RTL lowering 待接入 |
+| Q6_K | 1 | 67108864 | 55050240 | 无损重排为 W6A8 Direct B；Matrix 每 16-K 输出部分和，Complex 应用原生 scale |
 | F32 | 55 | 65280 | 261120 | 作为 Norm、scale 和其他编译期参数 |
 
 模型为 16 层、hidden size 1024、FFN size 4608、16 个 attention head、8 个 KV head、词表 65536、最大 context 128K；10 层为 short convolution，6 层为 attention。架构语义以 Transformers 的 [LFM2 实现](https://github.com/huggingface/transformers/blob/main/src/transformers/models/lfm2/modeling_lfm2.py) 为准。
@@ -80,11 +80,15 @@ FP16 有效数的尾数与 INT8 整数相乘最多需要 18 个有效二进制�
 
 实际模型整表重排得到 67108864 byte 量化码和 16777216 byte scale，SHA256 分别为 `f606d6103c5bb42556005f67007bd3ae9a04fa8df14dcc014d3b6c7295e023df` 与 `0d18cfab90dd098c75b31560edf91afde0c8792fece76f3f2ce6bdcb32780181`。`plan_native_q6_w6a8_linear()` 为一个 token 生成 4096 个 K=1024、N=16 Matrix tile；每个 tile 输出 64 行 16-K INT32 partial，随后由两条 32-row `COMPLEX_FP32_REDUCE_MAC` 完成原生 scale 归约，共 8192 条归约命令。所有地址和命令在模型编译期确定。
 
-当前完成的是 GGUF 解析、无损布局、实际模型重排和静态分段计划。`DIRECT_GEMM` 的 W6A8 模式、每 16-K partial 输出和 RTL 数值门禁尚未实现，因此部署器仍应拒绝执行该张量。输入 embedding 可以保留原生行主序 Q6_K 表并由后续 native Gather-dequant 指令读取；在决定是否同时存放 LM Head Direct 布局前，需要按目标板 DDR 容量评估重复存储。
+`DIRECT_GEMM` payload bit 5 已实现 `b_q6`：命令头保持 INT8，Q6 code 存在每个 B byte 的低 6 bit；该模式固定 M=1、紧凑 A/C、禁止 Matrix 旧 C 累加，并每 16-K 写出一行 16-lane INT32 partial。PE 把 Q6 拆为 unsigned low4 和 signed high2，复用既有 16 个 4×4 叶乘法器以及 INT8 的两条 signed32 累加 lane，没有复制乘法阵列。硬件不提供随模型变化的 A-cache 深度参数；每条命令按 K 和格式装载实际需要的 A root，A/B/partial 的 L1 地址与跨度全部由编译器安排。W6A8 单条 K 上限为 2048，更大的 K 在编译期切成多个 256-K 对齐段；本模型 LM Head 的 K=1024 只装载 256 个 64-bit A root。
+
+Assembler、Driver、CModel、Inline Decode、Direct Controller、共享 PE 与随机数值门禁使用同一编码。Direct 命令的紧凑 A/C 标志、A/B/C L1 引用、K、tile stride 和 region size 构成软件调度合同；同一份 RTL 可执行不同模型与不同 K 分段。性能门禁同时要求计算窗口 `pe_steady_x1000=1000` 和空间利用率 `pe_space_x1000=1000`，保证 PE 活跃期间不因 A/B 握手产生气泡。命令前 A 装载和部分和写回仍是 Matrix→Complex 流水及跨 N tile A 驻留需要优化的对象。
+
+输入 embedding 可以保留原生行主序 Q6_K 表并由后续 native Gather-dequant 指令读取；在决定是否同时存放 LM Head Direct 布局前，需要按目标板 DDR 容量评估重复存储。
 
 ## 6. 原生分块执行现状与后续流水
 
-Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 按 N tile 和不超过 4096 的 K 段生成计划，K=4608、N=17 时生成 4 个 Matrix 段；scale record 按 N-tile/K-block 顺序连续排布。后继 `COMPLEX_FP32_REDUCE_MAC` 每条连续消费最多 32 行部分和与原生 scale，并归约到同一 FP32 输出行。K=4096 的一个 N tile 从 128 条逐块 scale-MAC 降到 4 条静态命令；K=4608 的 4096+512 两段共使用 5 条归约命令。CModel 已通过 Matrix→批量 scale 归约的端到端数值门禁。
+Q4_0 的 block scale 语义要求每 32 个 K 元素形成一次独立部分和。当前已经实现 `DIRECT_GEMM.q4_block_partials`：一条 W4A8 Matrix 命令可连续覆盖最多 4096 个 K，并为每个 32-K block 写出一行 16-lane INT32 部分和。编译器的 `plan_native_q4_w4a8_linear()` 以 K segment 为外层、N tile 为内层生成计划，K=4608、N=17 时生成 4 个 Matrix 段，使同一个 A 段的全部消费者连续排列；scale record 的物理布局仍按 N-tile/K-block 连续排布。后继 `COMPLEX_FP32_REDUCE_MAC` 每条连续消费最多 32 行部分和与原生 scale，并归约到同一 FP32 输出行。K=4096 的一个 N tile 从 128 条逐块 scale-MAC 降到 4 条静态命令；K=4608 的 4096+512 两段共使用 5 条归约命令。Q6 planner 使用同样顺序，并按每四个 K 占一个 8-byte root 计算 compact-A 物理偏移 `2*k_start`。CModel 已通过 Matrix→批量 scale 归约的端到端数值门禁。
 
 这一实现先建立原生量化正确性基线，还没有达到最终吞吐目标。RTL 的 M=1、N=13、K=65 用例为 65 总周期、9 个计算周期，计算窗口内 `pe_steady_x1000=1000`，但把每个 block 的 64B 部分和写到 L1 时会暂停 PE，命令时间利用率只有 13.8%。长 K 能摊薄任务启动开销，却不能消除逐 block 的 L1 写回开销。因此下一步采用以下流水：
 
