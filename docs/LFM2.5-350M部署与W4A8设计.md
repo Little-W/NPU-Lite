@@ -50,8 +50,10 @@ ShortConv/KV 常驻状态及所有原生 Q4_0/Q6_K 线性分段。实际模型�
 使用 16 个 16 MiB 窗口；全部 19,072 个 Matrix 分段的 weight code 和对应 scale
 均被交织放入同一窗口。完整线性序列含恢复窗口 0 只需要 16 次切换。硬件、
 CModel、驱动和汇编器已实现静态 `SET_WEIGHT_WINDOW` 屏障，窗口切换不需要 CPU 改写
-基址寄存器。规划 manifest 仍保留 `whole_model_npu_program_emitted=false`，因为最终
-窗口屏障插入和逐层 program 连接尚未完成。
+基址寄存器。前端已经能够把任一真实 Q4_0/Q6_K 线性计划展开成可汇编的 cmd128，
+按窗口变化插入屏障，并在内核结束时恢复窗口 0。规划 manifest 仍保留
+`whole_model_npu_program_emitted=false`，因为全部线性内核、Norm、ShortConv、Attention
+和跨 token 状态尚未连接成一个整 token program。
 
 前端现提供 `--weight-output`，直接把 GGUF 的 Q4_0/Q6_K 张量离线重排为上述常驻
 DDR 镜像，F32 参数按原始位型写入，布局空隙清零，并把镜像大小、SHA-256、对齐和
@@ -66,6 +68,13 @@ DDR 镜像，F32 参数按原始位型写入，布局空隙清零，并把镜像
 才进入下一 token 计算；控制 token 不显示，EOS 立即结束。真实 65,536 词表产物为
 1,445,911 byte，其中字节区 397,271 byte。Host 严格 C11 测试已按“你→好→EOS”顺序
 验证输出为 UTF-8 `你好`，且 EOS 前恰好调用三次模型 token 接口。
+
+真实 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4_0 内核生成 769 条命令：1 条
+accumulator 清零、384 条权重/scale DMA、192 条 Direct Matrix 和 192 条
+`FP32_REDUCE_MAC`。CModel 使用真实 GGUF 权重和全 1 INT8 输入验证 3,072/3,072 个
+FP32 输出逐位一致，当前保守 ordered 调度为 741,510 cycle。该周期暴露了 DMA、Matrix
+和 Reduce 被串行化的问题，后续整模型接入必须加入双缓冲与跨引擎流水，不能把这一
+功能基线直接外推为最终性能。
 
 ## 3. 原生 Q4_0 到 NPU 的映射
 

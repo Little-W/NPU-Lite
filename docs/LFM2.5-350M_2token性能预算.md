@@ -207,9 +207,9 @@ ShortConv 内核的独立命令生成与 CModel 门禁已经建立。完整 LFM 
 
 每个 `AREF28` 的相对偏移只有 24 bit。现已新增 cmd128 field 44、内部 opcode `0x05` 的 `SET_WEIGHT_WINDOW`：payload `[79:76]` 指定 0～15 号 16 MiB 权重窗口，后续权重物理地址为 `WEIGHT_BASE + (window << 24) + byte_offset`。Sequencer 在窗口切换前排空前序任务与 ACK，窗口命令完成后才提交后继任务；TaskScheduler 也强制设置 ordered，因此窗口切换期间不存在旧、新地址根交叉使用。
 
-实际 GGUF 的 Direct 权重与 scale 已按执行顺序和 32 KiB 对齐完成静态布局：镜像为 265,502,720 byte，占满 16 个窗口，距 256 MiB 上限还剩 2,932,736 byte；19,072 个 Matrix 分段都把 weight code 和对应 scale 放在同一窗口。线性执行序列的窗口切换含末尾恢复共 16 次，较“每个 tensor 先存全部 code、再存全部 scale”的 10,017 次减少 10,001 次。当前剩余工作是把规划中的窗口号转换成整模型程序里的 `SET_WEIGHT_WINDOW` 屏障。验收要求 83,456 条线性基础命令和其他算子命令只执行一次 `program_launch`，程序末尾恢复窗口 0，地址越界、未对齐或分段跨窗口必须在编译期报错。
+实际 GGUF 的 Direct 权重与 scale 已按执行顺序和 32 KiB 对齐完成静态布局：镜像为 265,502,720 byte，占满 16 个窗口，距 256 MiB 上限还剩 2,932,736 byte；19,072 个 Matrix 分段都把 weight code 和对应 scale 放在同一窗口。线性执行序列的窗口切换含末尾恢复共 16 次，较“每个 tensor 先存全部 code、再存全部 scale”的 10,017 次减少 10,001 次。前端已能把单个真实 Q4_0/Q6_K 线性计划转换成 cmd128，在窗口变化时插入 `SET_WEIGHT_WINDOW` 并在结束时恢复窗口 0；Q4 `blk.0.shortconv.in_proj.weight[1024,3072]` 的 769 条命令通过真实权重 CModel 验证，3,072 个 FP32 输出逐位一致。当前保守 ordered 调度耗时 741,510 cycle，说明功能路径已经接通，但 DMA、Matrix 和 Reduce 流水仍是 P3 的必要性能工作。P2 剩余工作是把全部线性内核与其他算子连接成一个 program。验收要求 83,456 条线性基础命令和其他算子命令只执行一次 `program_launch`，程序末尾恢复窗口 0，地址越界、未对齐或分段跨窗口必须在编译期报错。
 
-真实 GGUF 的权重镜像 codegen 已完成并通过全文件 SHA-256 复核。生成器只在模型编译期执行原生 Q4_0/Q6_K 重排，manifest 明确记录 `cpu_runtime_copy_required=false`；目标部署加载器可把产物直接放入 `WEIGHT_BASE` 对应 DDR 区域。当前 P2 剩余项仅为整模型 program 中的窗口屏障插入和执行验证。
+真实 GGUF 的权重镜像 codegen 已完成并通过全文件 SHA-256 复核。生成器只在模型编译期执行原生 Q4_0/Q6_K 重排，manifest 明确记录 `cpu_runtime_copy_required=false`；目标部署加载器可把产物直接放入 `WEIGHT_BASE` 对应 DDR 区域。当前 P2 剩余项为整模型 program 拼接和整体验证。
 
 ### 10.4 P3：A 保留和 Matrix→Complex 流水
 

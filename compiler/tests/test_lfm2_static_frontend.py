@@ -171,6 +171,138 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
 
 @unittest.skipUnless(MODEL.exists(), "local LFM2.5 GGUF is unavailable")
 class LFM2StaticFrontendTests(unittest.TestCase):
+    def test_real_q4_linear_kernel_matches_cmodel(self) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        plan = lfm2_static_frontend.build_export_plan(MODEL)
+        name = "blk.0.shortconv.in_proj.weight"
+        document = lfm2_static_frontend.build_native_linear_kernel_document(
+            plan, name
+        )
+        _operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+            MODEL, model, name
+        )
+        packed = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+            raw, 1024, 3072
+        )
+        segments = plan["linear_plans"][name]["segments"]
+        weight_end = max(
+            segment["scale_global_byte_offset"] + segment["scale_bytes"]
+            for segment in segments
+        )
+        weight_image = bytearray((weight_end + 7) & ~7)
+        for segment in segments:
+            weight_source = segment["weight_byte_offset"]
+            weight_bytes = segment["weight_bytes"]
+            weight_destination = segment["weight_global_byte_offset"]
+            weight_image[
+                weight_destination : weight_destination + weight_bytes
+            ] = packed.weight_bytes[
+                weight_source : weight_source + weight_bytes
+            ]
+            scale_source = segment["scale_byte_offset"]
+            scale_bytes = segment["scale_bytes"]
+            scale_destination = segment["scale_global_byte_offset"]
+            weight_image[
+                scale_destination : scale_destination + scale_bytes
+            ] = packed.scale_bytes[scale_source : scale_source + scale_bytes]
+
+        def f32(value: float) -> float:
+            return struct.unpack("<f", struct.pack("<f", value))[0]
+
+        expected = bytearray()
+        blocks_per_column = 1024 // 32
+        for column in range(3072):
+            accumulator = f32(0.0)
+            for block in range(blocks_per_column):
+                offset = (column * blocks_per_column + block) * 18
+                scale, values = (
+                    lfm2_static_frontend.lfm2_gguf.decode_q4_0_block(
+                        raw[offset : offset + 18]
+                    )
+                )
+                product = f32(float(sum(values)) * f32(scale))
+                accumulator = f32(accumulator + product)
+            expected.extend(struct.pack("<f", accumulator))
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "linear.cmd.bin"
+            weight_path = case / "linear.weights.bin"
+            expected_path = case / "linear.expected.bin"
+            runner = case / "linear_runner"
+            command_path.write_bytes(command_image)
+            weight_path.write_bytes(weight_image)
+            expected_path.write_bytes(expected)
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_native_linear_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [str(runner), str(command_path), str(weight_path), str(expected_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("3072/3072 outputs correct", completed.stdout)
+
+    def test_real_q4_and_q6_linear_kernels_assemble_to_cmd128(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(MODEL)
+        cases = (
+            ("blk.0.shortconv.in_proj.weight", 769, 0),
+            ("token_embd.weight", 20_488, 7),
+        )
+        for name, expected_commands, expected_windows in cases:
+            document = lfm2_static_frontend.build_native_linear_kernel_document(
+                plan, name
+            )
+            operations, command_image = (
+                lfm2_static_frontend.npu_assembler.compile_document(document)
+            )
+            self.assertEqual(len(operations), expected_commands)
+            self.assertEqual(len(command_image), expected_commands * 16)
+            self.assertEqual(
+                sum(
+                    operation.engine == "control"
+                    and operation.engine_opcode == 0x05
+                    for operation in operations
+                ),
+                expected_windows,
+            )
+            self.assertEqual(document["metadata"]["final_weight_window"], 0)
+
     def test_real_checkpoint_exports_complete_static_topology(self) -> None:
         plan = lfm2_static_frontend.build_export_plan(
             MODEL, context_length=4096

@@ -27,6 +27,7 @@ if str(_TRADITIONAL) not in sys.path:
     sys.path.insert(0, str(_TRADITIONAL))
 
 import lfm2_gguf
+import npu_assembler
 
 FORMAT_VERSION = 1
 DEFAULT_CONTEXT_LENGTH = 4096
@@ -40,6 +41,11 @@ TOKENIZER_RECORD_BYTES = 16
 TOKEN_FLAG_CONTROL = 1 << 0
 TOKEN_FLAG_TERMINAL = 1 << 1
 STREAMING_C_STEM = "lfm2_350m_decode_token_stream"
+LINEAR_A_L1 = 0x00000
+LINEAR_B_L1 = 0x10000
+LINEAR_PARTIAL_L1 = 0x20000
+LINEAR_SCALE_L1 = 0x30000
+LINEAR_ACC_L1 = 0x40000
 
 
 class LFM2FrontendError(ValueError):
@@ -700,6 +706,236 @@ def write_external_weight_image(
         != "stream native packed weights into external DDR artifacts without CPU copies"
     ]
     return artifact
+
+
+def build_native_linear_kernel_document(
+    plan: Mapping[str, Any],
+    tensor_name: str,
+    *,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = True,
+) -> dict[str, Any]:
+    """Lower one real native-Q4/Q6 M=1 linear plan to executable cmd128 IR."""
+
+    linear_plans = plan.get("linear_plans")
+    if not isinstance(linear_plans, Mapping) or tensor_name not in linear_plans:
+        raise LFM2FrontendError(f"linear tensor {tensor_name!r} is not in the plan")
+    linear = linear_plans[tensor_name]
+    k, n = (int(value) for value in linear["shape_k_n"])
+    quantization = str(linear["quantization"])
+    if quantization == "native_q4_0":
+        source_segments = lfm2_gguf.plan_native_q4_w4a8_linear(k, n)
+        reduction_planner = lfm2_gguf.plan_native_q4_reduction_batches
+        b_dtype = "int4"
+    elif quantization == "native_q6_k":
+        source_segments = lfm2_gguf.plan_native_q6_w6a8_linear(k, n)
+        reduction_planner = lfm2_gguf.plan_native_q6_reduction_batches
+        b_dtype = "int8"
+    else:
+        raise LFM2FrontendError(
+            f"linear tensor {tensor_name!r} has unsupported {quantization!r}"
+        )
+    exported_segments = linear["segments"]
+    if len(source_segments) != len(exported_segments):
+        raise LFM2FrontendError(
+            f"linear tensor {tensor_name!r} changed segment count"
+        )
+
+    tensors = {
+        "linear_b": {"addr": LINEAR_B_L1, "space": "l1", "dtype": b_dtype},
+        "linear_b_bytes": {
+            "addr": LINEAR_B_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        "linear_partial": {
+            "addr": LINEAR_PARTIAL_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "linear_scale": {
+            "addr": LINEAR_SCALE_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        "linear_acc": {
+            "addr": LINEAR_ACC_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+    }
+    operations: list[dict[str, Any]] = []
+
+    def append(
+        engine: str,
+        opcode: str,
+        fields: dict[str, Any],
+        *,
+        ordered: bool = False,
+    ) -> None:
+        index = len(operations)
+        operation: dict[str, Any] = {
+            "name": f"{tensor_name}.linear.{index}",
+            "command_id": index % (npu_assembler.MAX_COMMAND_ID + 1),
+            "engine": engine,
+            "opcode": opcode,
+            "fields": fields,
+        }
+        if ordered:
+            operation["flags"] = {"ordered": True}
+        operations.append(operation)
+
+    accumulator_elements = ((n + 15) // 16) * 16
+    append(
+        "dma",
+        "FILL",
+        {
+            "common": {"dst": "linear_acc", "dst_dtype": "int32"},
+            "dma": {
+                "shape": [accumulator_elements],
+                "count": accumulator_elements,
+                "fill_value": 0,
+            },
+        },
+        ordered=True,
+    )
+    current_window = initial_weight_window
+    for exported, source_segment in zip(exported_segments, source_segments):
+        weight_window = int(exported["weight_window"])
+        scale_window = int(exported["scale_window"])
+        if weight_window != scale_window:
+            raise LFM2FrontendError(
+                f"linear tensor {tensor_name!r} has a cross-window segment"
+            )
+        if weight_window != current_window:
+            append(
+                "control",
+                "SET_WEIGHT_WINDOW",
+                {"control": {"weight_window": weight_window}},
+            )
+            current_window = weight_window
+
+        weight_bytes = int(exported["weight_bytes"])
+        scale_bytes = int(exported["scale_bytes"])
+        global_weight = {
+            "addr": int(exported["weight_window_byte_offset"]),
+            "space": "ddr",
+            "base_select": "weight",
+            "dtype": "int8",
+        }
+        global_scale = {
+            "addr": int(exported["scale_window_byte_offset"]),
+            "space": "ddr",
+            "base_select": "weight",
+            "dtype": "int32",
+        }
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {"src0": global_weight, "dst": "linear_b_bytes"},
+                "dma": {"shape": [weight_bytes], "count": weight_bytes},
+            },
+        )
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {"src0": global_scale, "dst": "linear_scale"},
+                "dma": {"shape": [scale_bytes // 4], "count": scale_bytes // 4},
+            },
+        )
+        matrix_fields = {
+            "m": 1,
+            "n": int(exported["n_length"]),
+            "k": int(exported["k_length"]),
+            "compact_a": True,
+            "compact_c": True,
+        }
+        if quantization == "native_q4_0":
+            matrix_fields["q4_block_partials"] = True
+        else:
+            matrix_fields["b_q6"] = True
+        activation = {
+            "addr": LINEAR_A_L1 + int(exported["activation_byte_offset"]),
+            "space": "l1",
+            "dtype": "int8",
+        }
+        append(
+            "matrix",
+            "DIRECT_GEMM",
+            {
+                "common": {
+                    "src0": activation,
+                    "src1": "linear_b",
+                    "dst": "linear_partial",
+                },
+                "matrix": matrix_fields,
+            },
+            ordered=True,
+        )
+        for reduction in reduction_planner(source_segment):
+            relative_scale_offset = (
+                int(reduction.scale_byte_offset)
+                - int(source_segment.scale_byte_offset)
+            )
+            append(
+                "complex",
+                "FP32_REDUCE_MAC",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": LINEAR_PARTIAL_L1
+                            + int(reduction.partial_byte_offset),
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "src1": {
+                            "addr": LINEAR_SCALE_L1 + relative_scale_offset,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                        "dst": {
+                            "addr": LINEAR_ACC_L1
+                            + int(exported["n_start"]) * 4,
+                            "space": "l1",
+                            "dtype": "int32",
+                        },
+                    },
+                    "complex": {
+                        "rows": int(reduction.rows),
+                        "length": int(exported["n_length"]),
+                    },
+                },
+                ordered=True,
+            )
+    if restore_weight_window and current_window != 0:
+        append(
+            "control",
+            "SET_WEIGHT_WINDOW",
+            {"control": {"weight_window": 0}},
+        )
+
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "native_linear_kernel_cmd128",
+            "tensor": tensor_name,
+            "shape_k_n": [k, n],
+            "quantization": quantization,
+            "accumulator_l1_addr": LINEAR_ACC_L1,
+            "accumulator_elements": accumulator_elements,
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": 0 if restore_weight_window else current_window,
+        },
+    }
 
 
 def _layer_plan(
@@ -1377,6 +1613,7 @@ __all__ = [
     "TOKENIZER_RECORD_BYTES",
     "LFM2FrontendError",
     "build_export_plan",
+    "build_native_linear_kernel_document",
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",

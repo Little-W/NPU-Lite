@@ -164,6 +164,10 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
 缓存整句或重新解码历史文本，EOS 只结束生成而不显示。`--weight-output` 在编译期
 生成可直接放入 DDR 的原生 Q4_0/Q6_K 常驻镜像，不需要裸机 CPU 重排或复制；每个
 Matrix 分段的 code 与 scale 同窗交织，完整线性路径只需 16 次权重窗口切换。当前
+前端还能把单个真实 Q4_0/Q6_K 线性计划直接展开成 cmd128；真实
+`blk.0.shortconv.in_proj.weight[1024,3072]` Q4 内核的 769 条命令已通过 CModel，
+3,072 个 FP32 输出逐位一致。当前 741,510-cycle 结果采用保守 ordered 调度，后续仍需
+通过 DMA/Matrix/Complex 双缓冲流水压缩周期。
 JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
 逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
 

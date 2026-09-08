@@ -665,3 +665,18 @@ Sequencer 和 TaskScheduler，无法满足持续流水要求。
 `450fbad34e824e7543a96a6093646189576b7107268939df008b3b5c593dbcdf`，独立全文件复核
 一致。离线导出耗时 72.30 秒，峰值 RSS 297,604 KiB。11 项 LFM frontend/GGUF
 测试通过。本项是编译器布局和运行时调度优化，不含新的 Vivado 面积或时序结果。
+
+### 2026-09-09：真实 LFM2 Q4/Q6 线性计划生成 cmd128
+
+LFM2 静态前端新增单线性内核生成器，把真实 GGUF 导出计划中的原生 Q4_0/Q6_K
+分段转换为可执行 cmd128。每个分段从常驻权重窗口 DMA 读取量化码和 FP32 scale，
+由 Direct Matrix 生成 INT32 block partial，再由 `FP32_REDUCE_MAC` 累加到 FP32 输出；
+窗口发生变化时只插入一条 `SET_WEIGHT_WINDOW`，内核结束时恢复窗口 0。命令 ID 由
+编译器按 1,024 项循环复用，当前用 ordered 语义建立保守、数值可靠的跨引擎顺序。
+
+真实 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4_0 内核包含 769 条命令：1 条清零、
+384 条 DMA、192 条 Matrix 和 192 条 Reduce。CModel 使用实际 GGUF 权重与全 1 INT8
+输入，验证 3,072/3,072 个 FP32 输出逐位一致，实测 741,510 cycle。Q6_K 绑定
+embedding/LM Head 计划也成功汇编为 20,488 条命令并包含 7 次窗口控制。当前周期是
+串行功能基线，下一步需用双缓冲及事件依赖重叠 DMA、Matrix 和 Complex。本项不修改
+RTL，不含 Vivado 面积或 100 MHz 时序结果。
