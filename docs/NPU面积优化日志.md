@@ -801,3 +801,18 @@ ShortConv scale 的折叠结果已与产物 binary32 位型一致。线性 cmd12
 当前校准语料只有一个提示，尚未完成代表性语料精度门禁；完整 layer program 和单
 token CModel/SoC 验证也仍未完成。本项是编译器功能进展，未修改 RTL，不计作面积或
 100 MHz 时序优化。
+
+### 2026-09-09：45 个真实 RMSNorm 绑定静态 NPU 内核
+
+LFM2 静态前端新增真实 RMSNorm builder。它从 GGUF 读取每个 F32 gamma，在编译期
+生成 symmetric INT8 常量，并把校准得到的输入、输出 scale 及模型 epsilon 固化到
+64-byte NPU 参数记录。目标端只接收 INT8 activation，不执行浮点参数计算。绑定
+校准后，全模型 45 个 RMSNorm 均成功生成：33 个 `[1,1024]`、6 个 `[16,64]`
+Query Norm 和 6 个 `[8,64]` Key Norm，合计 276 条 NORM cmd128。
+
+真实 `layer_0_mixer_norm` 使用 `blk.0.attn_norm.weight`，1024 宽度自动展开成 4 条
+REDUCE0 和 4 条 OUTPUT 分片。确定性 INT8 输入经 CModel 验证 1,024/1,024 个输出
+与参考量化结果一致，计数为 3,045 cycle；真实 gamma 最大量化绝对误差为
+`0.004581227898597717`。该项关闭了真实 Norm 权重与静态 scale 的单算子接入缺口，
+但尚未将 Norm 输出地址与相邻线性/残差算子拼接，也未完成 gamma INT8 对整模型
+logit 的精度门禁。未修改 RTL，不计作面积或 100 MHz 时序优化。

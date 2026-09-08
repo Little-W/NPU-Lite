@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tvm_backend"))
 sys.path.insert(0, str(ROOT / "traditional"))
@@ -16,6 +18,7 @@ sys.path.insert(0, str(ROOT / "traditional"))
 import lfm2_static_frontend
 import npu_model_compiler
 import tvm_relax_backend
+from compiler.examples.qwen3_int8.run import CModelRuntime
 
 MODEL = (
     ROOT.parent
@@ -293,6 +296,117 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             lfm2_static_frontend.apply_static_calibration_profile(
                 lfm2_static_frontend.build_export_plan(MODEL), invalid
             )
+
+    def test_real_calibrated_rmsnorm_matches_cmodel(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        activation_names = lfm2_static_frontend._required_activation_scale_names(
+            plan
+        )
+        profile = {
+            "format": lfm2_static_frontend.CALIBRATION_FORMAT,
+            "format_version": 1,
+            "model": {"source_sha256": plan["model"]["source_sha256"]},
+            "calibration_tokens": [1],
+            "activation_scales": {
+                name: (0.125 if name == "token_embedding" else 0.25)
+                for name in activation_names
+            },
+            "linear_input_scales": {
+                name: 0.25 for name in plan["linear_plans"]
+            },
+        }
+        with self.assertRaisesRegex(
+            lfm2_static_frontend.LFM2FrontendError,
+            "bound calibration profile",
+        ):
+            lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, "layer_0_mixer_norm"
+            )
+        lfm2_static_frontend.apply_static_calibration_profile(plan, profile)
+        description = lfm2_static_frontend.build_real_rmsnorm_description(
+            MODEL, plan, "layer_0_mixer_norm"
+        )
+        metadata = description["metadata"]
+        self.assertEqual(metadata["gamma_tensor"], "blk.0.attn_norm.weight")
+        self.assertEqual(metadata["shape"], [1, 1024])
+        self.assertEqual(metadata["input_scale"], 0.125)
+        self.assertEqual(metadata["output_scale"], 0.25)
+        self.assertFalse(metadata["runtime_parameter_math"])
+        self.assertTrue(plan["capability_gates"]["real_rmsnorm_kernel_available"])
+        self.assertNotIn(
+            "bind calibrated real RMSNorm kernels", plan["integration_gaps"]
+        )
+        self.assertEqual(
+            lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, "layer_2_query_norm"
+            )["metadata"]["shape"],
+            [16, 64],
+        )
+        self.assertEqual(
+            lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, "layer_2_key_norm"
+            )["metadata"]["shape"],
+            [8, 64],
+        )
+        self.assertEqual(
+            lfm2_static_frontend.build_real_rmsnorm_description(
+                MODEL, plan, "final_norm"
+            )["metadata"]["shape"],
+            [1, 1024],
+        )
+        result = tvm_relax_backend.compile_relax_function(
+            description,
+            npu_model_compiler.TargetConfig(ddr_bytes=1 << 24),
+        )
+        norm_operations = [
+            operation
+            for operation in result.assembled_operations
+            if operation.engine_opcode == 0x82
+        ]
+        self.assertEqual(len(norm_operations), 8)
+        self.assertEqual(
+            [(operation.payload >> 1) & 0x7 for operation in norm_operations],
+            [1, 1, 1, 2, 5, 5, 5, 6],
+        )
+
+        values = np.resize(
+            np.asarray([-127, -63, -5, 0, 3, 47, 126], dtype=np.int8),
+            1024,
+        ).reshape(1, 1024)
+        gamma_codes = np.asarray(
+            description["constants"][0]["data"], dtype=np.int8
+        )
+        input_scale = np.float32(metadata["input_scale"])
+        gamma_scale = np.float32(metadata["gamma_scale"])
+        output_scale = np.float32(metadata["output_scale"])
+        epsilon = np.float32(metadata["epsilon"])
+        real_input = values.astype(np.float32) * input_scale
+        real_gamma = gamma_codes.astype(np.float32) * gamma_scale
+        expected_fp32 = (
+            real_input
+            / np.sqrt(
+                np.mean(
+                    real_input * real_input,
+                    axis=-1,
+                    keepdims=True,
+                    dtype=np.float32,
+                )
+                + epsilon
+            )
+            * real_gamma
+        )
+        expected = np.clip(
+            np.rint(expected_fp32 / output_scale), -128, 127
+        ).astype(np.int8)
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke_many(
+                result, result.constant_image, [values]
+            )[0]
+            cycles = runtime.counters()["cycles"]
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(cycles, 3045)
 
     def test_real_shortconv_weights_run_in_generated_cmodel_kernel(self) -> None:
         c_compiler = shutil.which("cc")

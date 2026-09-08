@@ -142,6 +142,21 @@ scale `0.06800971925258636` 折叠为 `-0.00031262097763828933`，产物逐位�
 false；下一步是把首层真实 RMSNorm、线性输出消费者及 ShortConv/Attention 数据流
 拼成可执行 layer program。
 
+校准后的静态前端现已完成真实 RMSNorm 内核绑定。模型中的 45 个 Norm 全部使用
+GGUF F32 gamma 和对应的编译期输入/输出 scale 生成：33 个主干节点形状为
+`[1,1024]`，6 个 Query Norm 为 `[16,64]`，6 个 Key Norm 为 `[8,64]`。F32 gamma
+只在导出期量化成 symmetric INT8 常量，scale、zero point 和 epsilon 固化在 NPU
+参数记录中，裸机不执行浮点参数计算。全模型合计生成 276 条 NORM cmd128；1024 宽
+节点各使用 4 条 REDUCE0 和 4 条 OUTPUT 分片，64 宽多行节点各使用一条命令。
+
+真实 `layer_0_mixer_norm` 使用输入 scale `0.0015421229181811213`、gamma scale
+`0.00916607677936554`、输出 scale `0.06800971925258636` 和 binary32 epsilon
+`9.999999747378752e-06`。真实 gamma 的最大量化绝对误差为
+`0.004581227898597717`；确定性 INT8 输入经 CModel 验证 1,024/1,024 个输出与参考
+量化结果一致，计数为 3,045 cycle。该门禁尚未比较 F32 gamma 与 INT8 gamma 对完整
+模型 logit 的影响，若质量门禁不通过，应提高 Norm 参数精度或扩展混合类型指令，而
+不能通过放宽误差阈值接受回归。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

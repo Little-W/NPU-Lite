@@ -174,6 +174,14 @@ Q4_0/Q6_K scale record，目标端不估算 scale，也不由 CPU 执行向量�
 计算。单条提示仅用于打通功能链；发布部署应使用代表性语料累计范围并通过逐层误差、
 logit/top-k、困惑度和完整对话门禁。
 
+校准绑定后，`build_real_rmsnorm_description()` 可为每个真实 Norm 节点生成无 Host
+浮点的静态内核。F32 gamma 在编译期按节点量化为对称 INT8 常量，输入、gamma、输出
+scale 和 epsilon 固化在 64-byte 参数记录中。当前模型的 45 个 RMSNorm 均可生成：
+33 个 `[1,1024]` 主干 Norm、6 个 `[16,64]` Query Norm 和 6 个 `[8,64]` Key
+Norm，共 276 条 NORM cmd128。1024 宽内核使用四个归约分片和四个输出分片；真实
+`blk.0.attn_norm.weight` 的 CModel 门禁核对 1,024/1,024 个 INT8 输出，耗时
+3,045 cycle。该结果验证单个真实算子，整层数据流仍需由整图编译器拼接。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

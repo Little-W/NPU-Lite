@@ -207,10 +207,32 @@ def apply_static_calibration_profile(
     plan["calibration"] = bound
     plan["capability_gates"]["activation_calibration_bound"] = True
     plan["capability_gates"]["linear_activation_scales_bound"] = True
+    plan["capability_gates"]["real_rmsnorm_kernel_available"] = True
+    for layer in plan["layers"]:
+        for operation in layer["operations"]:
+            if operation["operator"] == "RMSNorm":
+                operation["lowering_status"] = (
+                    "calibrated_real_gguf_kernel_builder_available"
+                )
+                operation["instruction_template"] = (
+                    "build_real_rmsnorm_description"
+                )
+    for operation in plan["final_operations"]:
+        if operation["operator"] == "RMSNorm":
+            operation["lowering_status"] = (
+                "calibrated_real_gguf_kernel_builder_available"
+            )
+            operation["instruction_template"] = (
+                "build_real_rmsnorm_description"
+            )
     plan["integration_gaps"] = [
         gap
         for gap in plan["integration_gaps"]
-        if gap != "bind complete static W4A8 activation calibration"
+        if gap
+        not in (
+            "bind complete static W4A8 activation calibration",
+            "bind calibrated real RMSNorm kernels",
+        )
     ]
     return bound
 
@@ -1758,6 +1780,194 @@ def build_real_shortconv_core_description(
     }
 
 
+def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
+    if len(raw) == 0 or len(raw) % 4:
+        raise LFM2FrontendError("F32 parameter image must contain complete words")
+    values = struct.unpack(f"<{len(raw) // 4}f", raw)
+    if not all(math.isfinite(value) for value in values):
+        raise LFM2FrontendError("F32 parameter contains NaN or infinity")
+    maximum = max(abs(value) for value in values)
+    scale = _binary32_scale(max(maximum / 127.0, 2.0**-24), "gamma scale")
+    quantized = [
+        max(-127, min(127, int(round(value / scale)))) for value in values
+    ]
+    maximum_error = max(
+        abs(value - code * scale) for value, code in zip(values, quantized)
+    )
+    return quantized, scale, maximum_error
+
+
+def _rmsnorm_operation(
+    plan: Mapping[str, Any], operation_name: str
+) -> tuple[Mapping[str, Any], str, int]:
+    if operation_name == "final_norm":
+        operation = next(
+            (
+                item
+                for item in plan["final_operations"]
+                if item["name"] == operation_name
+            ),
+            None,
+        )
+        input_name = f"layer_{int(plan['model']['layers']) - 1}_ffn_residual"
+        rows = 1
+    else:
+        fields = operation_name.split("_", 2)
+        if len(fields) != 3 or fields[0] != "layer":
+            raise LFM2FrontendError(
+                f"unsupported RMSNorm operation name {operation_name!r}"
+            )
+        try:
+            layer_index = int(fields[1])
+        except ValueError as error:
+            raise LFM2FrontendError(
+                f"unsupported RMSNorm operation name {operation_name!r}"
+            ) from error
+        layers = plan.get("layers")
+        if (
+            not isinstance(layers, Sequence)
+            or isinstance(layers, (str, bytes))
+            or layer_index < 0
+            or layer_index >= len(layers)
+        ):
+            raise LFM2FrontendError("RMSNorm layer index is outside the model")
+        operation = next(
+            (
+                item
+                for item in layers[layer_index]["operations"]
+                if item["name"] == operation_name
+            ),
+            None,
+        )
+        suffix = fields[2]
+        if suffix == "mixer_norm":
+            input_name = (
+                "token_embedding"
+                if layer_index == 0
+                else f"layer_{layer_index - 1}_ffn_residual"
+            )
+            rows = 1
+        elif suffix == "ffn_norm":
+            input_name = f"layer_{layer_index}_mixer_residual"
+            rows = 1
+        elif suffix == "query_norm":
+            input_name = f"layer_{layer_index}_query_projection"
+            rows = int(plan["model"]["attention_heads"])
+        elif suffix == "key_norm":
+            input_name = f"layer_{layer_index}_key_projection"
+            rows = 0
+        else:
+            raise LFM2FrontendError(
+                f"unsupported RMSNorm operation name {operation_name!r}"
+            )
+    if not isinstance(operation, Mapping) or operation.get("operator") != "RMSNorm":
+        raise LFM2FrontendError(f"operation {operation_name!r} is not RMSNorm")
+    return operation, input_name, rows
+
+
+def build_real_rmsnorm_description(
+    source: str | Path,
+    plan: Mapping[str, Any],
+    operation_name: str,
+) -> dict[str, Any]:
+    """Bind one real GGUF RMSNorm to the calibrated static NPU path."""
+
+    calibration = plan.get("calibration")
+    gates = plan.get("capability_gates")
+    if (
+        not isinstance(calibration, Mapping)
+        or not isinstance(gates, Mapping)
+        or not gates.get("activation_calibration_bound", False)
+    ):
+        raise LFM2FrontendError("real RMSNorm requires a bound calibration profile")
+    operation, input_name, rows = _rmsnorm_operation(plan, operation_name)
+    weights = operation.get("weights")
+    if not isinstance(weights, list) or len(weights) != 1:
+        raise LFM2FrontendError("RMSNorm must bind exactly one gamma tensor")
+    gamma_name = str(weights[0])
+    model = lfm2_gguf.read_gguf(source)
+    gamma_tensor = model.tensor(gamma_name)
+    if (
+        gamma_tensor.ggml_type != lfm2_gguf.GGML_TYPE_F32
+        or len(gamma_tensor.dimensions) != 1
+    ):
+        raise LFM2FrontendError("RMSNorm gamma must be a rank-one F32 tensor")
+    width = int(gamma_tensor.dimensions[0])
+    if rows == 0:
+        layer_index = int(operation_name.split("_", 2)[1])
+        key_tensor = model.tensor(f"blk.{layer_index}.attn_k.weight")
+        rows = int(key_tensor.dimensions[1]) // width
+    if rows <= 0 or width <= 0 or rows * width > 4096:
+        raise LFM2FrontendError("RMSNorm geometry is outside the NPU limits")
+    gamma_raw = lfm2_gguf.read_tensor_bytes(source, model, gamma_name)
+    gamma, gamma_scale, gamma_error = _quantize_f32_symmetric_int8(gamma_raw)
+    activation_scales = calibration.get("activation_scales")
+    if not isinstance(activation_scales, Mapping):
+        raise LFM2FrontendError("calibration has no activation scale table")
+    input_scale = _binary32_scale(
+        activation_scales.get(input_name), f"activation_scales.{input_name}"
+    )
+    output_scale = _binary32_scale(
+        activation_scales.get(operation_name),
+        f"activation_scales.{operation_name}",
+    )
+    epsilon = _binary32_scale(
+        model.metadata.get("lfm2.attention.layer_norm_rms_epsilon"),
+        "lfm2.attention.layer_norm_rms_epsilon",
+    )
+
+    def tensor_spec(name: str, shape: list[int], dtype: str) -> dict[str, Any]:
+        return {"name": name, "shape": shape, "dtype": dtype}
+
+    shape = [rows, width]
+    return {
+        "schema_version": 1,
+        "attrs": {
+            "Codegen": "transformer_npu",
+            "global_symbol": f"lfm2_{operation_name}",
+        },
+        "inputs": [tensor_spec("input", shape, "int8")],
+        "constants": [
+            {
+                **tensor_spec("gamma", [width], "int8"),
+                "data": gamma,
+            }
+        ],
+        "nodes": [
+            {
+                "name": operation_name,
+                "op": "relax.nn.rms_norm",
+                "inputs": ["input", "gamma"],
+                "outputs": [tensor_spec("output", shape, "int8")],
+                "attrs": {
+                    "epsilon": epsilon,
+                    "input_scale": input_scale,
+                    "input_zero_point": 0,
+                    "gamma_scale": gamma_scale,
+                    "gamma_zero_point": 0,
+                    "output_scale": output_scale,
+                    "output_zero_point": 0,
+                },
+            }
+        ],
+        "outputs": ["output"],
+        "metadata": {
+            "artifact_kind": "lfm2_calibrated_rmsnorm",
+            "operation": operation_name,
+            "input_activation": input_name,
+            "gamma_tensor": gamma_name,
+            "shape": shape,
+            "input_scale": input_scale,
+            "gamma_scale": gamma_scale,
+            "output_scale": output_scale,
+            "epsilon": epsilon,
+            "gamma_quantization": "compile_time_symmetric_int8",
+            "gamma_max_abs_error": gamma_error,
+            "runtime_parameter_math": False,
+        },
+    }
+
+
 def _assign_kv_cache_layout(
     layers: Sequence[dict[str, Any]], context_length: int
 ) -> dict[str, Any]:
@@ -2597,6 +2807,7 @@ def build_export_plan(
             "linear_backbone_program_emitted": False,
             "activation_calibration_bound": False,
             "linear_activation_scales_bound": False,
+            "real_rmsnorm_kernel_available": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -2605,6 +2816,7 @@ def build_export_plan(
             "stream native packed weights into external DDR artifacts without CPU copies",
             "emit native Q6 embedding input-region artifact",
             "bind complete static W4A8 activation calibration",
+            "bind calibrated real RMSNorm kernels",
             "lower exported linear schedules and operator topology into layer programs",
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
@@ -2724,6 +2936,7 @@ __all__ = [
     "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",
     "build_native_q6_embedding_kernel_document",
+    "build_real_rmsnorm_description",
     "build_real_shortconv_core_description",
     "build_streaming_output_header",
     "build_streaming_output_source",
