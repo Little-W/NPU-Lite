@@ -151,7 +151,8 @@ LFM2.5-350M-QAD 的 GGUF 导入遵循原生量化优先策略：Q4_0 只重排�
 python3 compiler/tvm_backend/lfm2_static_frontend.py \
   .work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf \
   build/lfm2/lfm2.static_export_plan.json \
-  --context-length 4096
+  --context-length 4096 \
+  --weight-output build/lfm2/lfm2.weights.bin
 ```
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
@@ -160,10 +161,11 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
 `lfm2.static_export_plan.tokenizer.bin` 直接查表词表，以及模型专属的
 `lfm2_350m_decode_token_stream.c/.h`。裸机生成循环每取得一个非控制 token 就立即
 把该 token 对应的 ByteLevel 原始字节写入 UART，然后才发起下一次 `run_token`；不会
-缓存整句或重新解码历史文本，EOS 只结束生成而不显示。当前 JSON 的
-`artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：外部常量
-codegen、24-bit 地址窗口指令级重定位和完整逐层 program 尚未接通，不能把该规划产物
-当作已经可执行的整模型固件。
+缓存整句或重新解码历史文本，EOS 只结束生成而不显示。`--weight-output` 在编译期
+生成可直接放入 DDR 的原生 Q4_0/Q6_K 常驻镜像，不需要裸机 CPU 重排或复制；每个
+Matrix 分段的 code 与 scale 同窗交织，完整线性路径只需 16 次权重窗口切换。当前
+JSON 的 `artifact_kind` 明确为 `whole_model_export_plan_not_executable_program`：完整
+逐层 cmd128 program 尚未接通，不能把该规划产物当作已经可执行的整模型固件。
 
 带明确 scale 和 zero point 的 NPU 外部函数描述可生成 MatMul 重量化、Add、Multiply、ReLU、Sigmoid、Tanh、GELU、SiLU、Softmax、LayerNorm 和 RMSNorm 任务。TVM 固定宽度整数 Add 按目的数据格式饱和并生成 `VECTOR_ADD`，无量化参数的 Multiply 生成 INT32 宽化结果；带 scale 和 zero point 的 MatMul、Add、Multiply、Sigmoid、Tanh、GELU、SiLU、无 mask Softmax、LayerNorm 和 RMSNorm 使用 QDQ 复合模式自动分区，并生成各自的数值参数记录。QDQ MatMul 要求输入采用零 zero point、右矩阵为常量且累加 scale 与输出 scale 的比值小于 1，可把紧随其后的 ReLU 或静态 Clip 合入重量化限幅。逐元素 Complex 工作超过单条指令的 32 行或 256 列时会拆成有依赖关系的多条任务；带编译期量化参数的无 mask Softmax 和 RMSNorm 支持一行最多 4096 个元素，分别生成 `REDUCE0/REDUCE1/OUTPUT` 和 `REDUCE0/OUTPUT` 静态分片链。每条分片携带当前元素数和 PARTIAL/FINAL 角色，中间统计量保留在 CME；多行宽归约逐行生成，行首必须保持 16 byte 对齐。最后一维的整数 ReduceSum、ReduceMax 和 ReduceSumSquare 接受 INT8、INT16 或 INT32 输入并输出 INT32；宽度超过 256 时只接受单行、最多 16384 个元素，并生成带依赖的分段 STAT 与最终归约。求和类归约必须用 `input_abs_max` 证明 INT32 中间结果不会溢出。`FP32Sum` 把 INT32 张量视为 raw binary32 位型，只归约最后一维；高层编译器当前接受一行最多 4096 个元素，宽度大于 256 时静态生成 `REDUCE0_PARTIAL/FINAL` 链，中间和留在 CME，CPU 不计算浮点值。高层 `RoPE` 接受形状相同的 INT16 输入和编译期 Q1.15 系数张量，头宽必须为不超过 256 的偶数；超过 32 行时按行块切分并同时推进输入、系数和输出地址。运行时 B 矩阵、注意力主体和卷积前的 `img2col` 处理保留在 CPU。软件可见整数张量允许 INT4、INT8、INT16 或 INT32；INT4 采用每行独立补齐的双半字节存储，目前用于 Integer Vector，并由 Matrix `DIRECT_GEMM` 硬件路径接受；普通 Matrix 和 Complex 前端仍拒绝 INT4。完整规则见 [Packed INT4 存储 ABI](../docs/INT4存储ABI.md)。FP32 运算的数据通过 INT32 容器保存原始位型，不增加第五种软件数据类型编码。
 
@@ -175,7 +177,7 @@ Qwen3-0.6B 的完整 next-token 参考工作可通过 `make qwen3-int8-test` 运
 
 | bit | 字段 | 说明 |
 |---:|---|---|
-| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～42 |
+| 127:122 | `opcode` | 6-bit 操作码字段；定义 0～44（31 保留为非法） |
 | 121:112 | `command_id` | 10-bit，范围 0～1023 |
 | 111:104 | `wait_event0` | 等待事件 ID，`0xFF` 表示不等待 |
 | 103:96 | `wait_event1` | 第二个等待事件 ID |
@@ -196,7 +198,7 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 
 ## 3. 操作码
 
-`opcode` 字段宽度为 6 bit。定义数值 0～42；43～63 尚未定义，汇编器、
+`opcode` 字段宽度为 6 bit。定义数值 0～44；31 和 45～63 未定义，汇编器、
 驱动和硬件均应拒绝。
 
 | 数值 | 名称 | 状态 |
@@ -244,6 +246,8 @@ ID 的新生产者。高层编译器会生成满足这一顺序要求的批次�
 | 40 | VFP32_MAC | P0，Matrix INT32 或 raw binary32 乘静态 scale 后累加 |
 | 41 | VFP32_REQUANTIZE | P0，按编译期 scale 把 raw binary32 转成 packed INT4、INT8 或 INT16 |
 | 42 | VARGMAX | P0，整数输入的首个最大值索引，支持编译期静态分片归约 |
+| 43 | VFP32_REDUCE_MAC | P0，批量应用原生 Q4_0/Q6_K scale |
+| 44 | SET_WEIGHT_WINDOW | P0，切换 16 MiB 权重窗口并形成静态程序屏障 |
 
 DMA_GATHER_ND 的 payload 直接保存全局源地址引用、L1 UINT32 索引表、L1
 目标地址、块数和每块字节数，不使用外部任务参数块。它按

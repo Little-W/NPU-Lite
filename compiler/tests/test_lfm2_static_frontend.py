@@ -64,6 +64,7 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
         )
         plan = {
             "external_constants": bindings,
+            "linear_plans": linear_plans,
             "totals": {
                 "external_weight_image_bytes": image_bytes,
                 "weight_window_count": window_count,
@@ -209,9 +210,14 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(totals["linear_program_commands_min"], 83_456)
         self.assertEqual(totals["source_parameter_bytes"], 216_923_136)
         self.assertEqual(totals["export_parameter_bytes"], 263_715_840)
-        self.assertEqual(totals["external_weight_image_bytes"], 265_256_960)
+        self.assertEqual(totals["external_weight_image_bytes"], 265_502_720)
+        self.assertEqual(totals["external_weight_layout_span_bytes"], 263_795_712)
         self.assertEqual(totals["weight_window_count"], 16)
         self.assertEqual(totals["weight_binding_alignment"], 32_768)
+        self.assertEqual(
+            totals["linear_weight_window_switches_including_restore"], 16
+        )
+        self.assertEqual(totals["weight_scale_cross_window_segments"], 0)
 
         for linear in plan["linear_plans"].values():
             for segment in linear["segments"]:
@@ -223,6 +229,9 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                         segment[f"{kind}_global_byte_offset"] // (1 << 24),
                         segment[f"{kind}_window"],
                     )
+                self.assertEqual(
+                    segment["weight_window"], segment["scale_window"]
+                )
 
         state = plan["persistent_state"]
         self.assertEqual(state["shortconv_layers"], 10)

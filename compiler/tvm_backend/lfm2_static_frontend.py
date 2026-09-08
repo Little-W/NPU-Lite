@@ -478,6 +478,7 @@ def _weight_binding(
             {
                 "export_format": "raw_f32",
                 "export_bytes": tensor.byte_count,
+                "payload_bytes": tensor.byte_count,
                 "repack_required": False,
             }
         )
@@ -486,14 +487,13 @@ def _weight_binding(
             {
                 "export_format": linear_plan["matrix_mode"],
                 "export_bytes": linear_plan["packed_total_bytes"],
+                "payload_bytes": linear_plan["packed_total_bytes"],
                 "repack_required": True,
                 "packed_weight_bytes": linear_plan["packed_weight_bytes"],
                 "packed_scale_bytes": linear_plan["packed_scale_bytes"],
             }
         )
-    result["address_windows"] = (
-        int(result["export_bytes"]) + ADDRESS_WINDOW_BYTES - 1
-    ) // ADDRESS_WINDOW_BYTES
+    result["address_windows"] = 1
     return result
 
 
@@ -510,30 +510,38 @@ def _assign_weight_windows(
     cursor = 0
     for binding in bindings:
         cursor = _align_up(cursor, WEIGHT_BINDING_ALIGNMENT)
-        byte_count = int(binding["export_bytes"])
-        binding["export_byte_offset"] = cursor
-        binding["first_weight_window"] = cursor // ADDRESS_WINDOW_BYTES
-        binding["last_weight_window"] = (
-            (cursor + max(1, byte_count) - 1) // ADDRESS_WINDOW_BYTES
-        )
         plan = linear_plans.get(str(binding["name"]))
         if plan is None:
-            if binding["first_weight_window"] != binding["last_weight_window"]:
+            byte_count = int(binding["payload_bytes"])
+            if cursor % ADDRESS_WINDOW_BYTES + byte_count > ADDRESS_WINDOW_BYTES:
+                cursor = _align_up(cursor, ADDRESS_WINDOW_BYTES)
+            binding_start = cursor
+            if byte_count > ADDRESS_WINDOW_BYTES:
                 raise LFM2FrontendError(
                     f"raw constant {binding['name']!r} crosses a weight window"
                 )
+            cursor += byte_count
         else:
-            plan["export_byte_offset"] = cursor
-            weight_bytes = int(plan["packed_weight_bytes"])
+            binding_start = -1
             q4 = plan["quantization"] == "native_q4_0"
             for segment in plan["segments"]:
                 k_length = int(segment["k_length"])
                 matrix_bytes = k_length // (8 if q4 else 4) * 64
                 scale_bytes = int(segment["partial_rows"]) * 64
-                weight_global = cursor + int(segment["weight_byte_offset"])
-                scale_global = (
-                    cursor + weight_bytes + int(segment["scale_byte_offset"])
-                )
+                record_bytes = matrix_bytes + scale_bytes
+                if record_bytes > ADDRESS_WINDOW_BYTES:
+                    raise LFM2FrontendError(
+                        f"{binding['name']!r} segment exceeds a weight window"
+                    )
+                if (
+                    cursor % ADDRESS_WINDOW_BYTES + record_bytes
+                    > ADDRESS_WINDOW_BYTES
+                ):
+                    cursor = _align_up(cursor, ADDRESS_WINDOW_BYTES)
+                if binding_start < 0:
+                    binding_start = cursor
+                weight_global = cursor
+                scale_global = cursor + matrix_bytes
                 for label, absolute, span in (
                     ("weight", weight_global, matrix_bytes),
                     ("scale", scale_global, scale_bytes),
@@ -551,7 +559,23 @@ def _assign_weight_windows(
                         absolute % ADDRESS_WINDOW_BYTES
                     )
                     segment[f"{label}_bytes"] = span
-        cursor += byte_count
+                cursor += record_bytes
+            if binding_start < 0:
+                raise LFM2FrontendError(
+                    f"linear tensor {binding['name']!r} has no segments"
+                )
+            plan["export_byte_offset"] = binding_start
+        binding["export_byte_offset"] = binding_start
+        binding["export_bytes"] = cursor - binding_start
+        binding["first_weight_window"] = binding_start // ADDRESS_WINDOW_BYTES
+        binding["last_weight_window"] = (
+            (cursor - 1) // ADDRESS_WINDOW_BYTES
+        )
+        binding["address_windows"] = (
+            binding["last_weight_window"]
+            - binding["first_weight_window"]
+            + 1
+        )
     windows = (cursor + ADDRESS_WINDOW_BYTES - 1) // ADDRESS_WINDOW_BYTES
     if windows > MAX_WEIGHT_WINDOWS:
         raise LFM2FrontendError(
@@ -587,27 +611,66 @@ def write_external_weight_image(
                 raw = lfm2_gguf.read_tensor_bytes(source_path, model, name)
                 export_format = str(binding["export_format"])
                 if export_format == "raw_f32":
-                    image = raw
+                    if len(raw) != int(binding["payload_bytes"]):
+                        raise LFM2FrontendError(
+                            f"raw external weight {name!r} changed size"
+                        )
+                    stream.seek(int(binding["export_byte_offset"]))
+                    stream.write(raw)
                 elif export_format == "w4a8_q4_block_partials":
                     k, n = tensor.dimensions
                     packed = lfm2_gguf.pack_q4_0_direct_w4a8(raw, k, n)
-                    image = packed.weight_bytes + packed.scale_bytes
+                    for segment in plan["linear_plans"][name]["segments"]:
+                        weight_offset = int(segment["weight_byte_offset"])
+                        weight_bytes = int(segment["weight_bytes"])
+                        scale_offset = int(segment["scale_byte_offset"])
+                        scale_bytes = int(segment["scale_bytes"])
+                        stream.seek(int(segment["weight_global_byte_offset"]))
+                        stream.write(
+                            packed.weight_bytes[
+                                weight_offset : weight_offset + weight_bytes
+                            ]
+                        )
+                        stream.seek(int(segment["scale_global_byte_offset"]))
+                        stream.write(
+                            packed.scale_bytes[
+                                scale_offset : scale_offset + scale_bytes
+                            ]
+                        )
                 elif export_format == "w6a8_q6_scale_group_partials":
                     k, n = tensor.dimensions
                     packed = lfm2_gguf.pack_q6_k_direct_w6a8(raw, k, n)
-                    image = packed.weight_bytes + packed.scale_bytes
+                    for segment in plan["linear_plans"][name]["segments"]:
+                        weight_offset = int(segment["weight_byte_offset"])
+                        weight_bytes = int(segment["weight_bytes"])
+                        scale_offset = int(segment["scale_byte_offset"])
+                        scale_bytes = int(segment["scale_bytes"])
+                        stream.seek(int(segment["weight_global_byte_offset"]))
+                        stream.write(
+                            packed.weight_bytes[
+                                weight_offset : weight_offset + weight_bytes
+                            ]
+                        )
+                        stream.seek(int(segment["scale_global_byte_offset"]))
+                        stream.write(
+                            packed.scale_bytes[
+                                scale_offset : scale_offset + scale_bytes
+                            ]
+                        )
                 else:
                     raise LFM2FrontendError(
                         f"unsupported external weight format {export_format!r}"
                     )
-                export_bytes = int(binding["export_bytes"])
-                if len(image) != export_bytes:
+                packed_bytes = (
+                    len(raw)
+                    if export_format == "raw_f32"
+                    else len(packed.weight_bytes) + len(packed.scale_bytes)
+                )
+                if packed_bytes != int(binding["payload_bytes"]):
                     raise LFM2FrontendError(
-                        f"external weight {name!r} produced {len(image)} bytes, "
-                        f"expected {export_bytes}"
+                        f"external weight {name!r} produced {packed_bytes} bytes, "
+                        f"expected {binding['payload_bytes']}"
                     )
-                stream.seek(int(binding["export_byte_offset"]))
-                stream.write(image)
                 if progress is not None:
                     progress(index, len(bindings), name)
             stream.flush()
@@ -986,7 +1049,7 @@ def build_export_plan(
     )
 
     layers: list[dict[str, Any]] = []
-    ordered_weights = [token_embedding, final_norm]
+    discovered_weights = [token_embedding, final_norm]
     for layer in range(layers_count):
         layer_plan, layer_weights = _layer_plan(
             layer,
@@ -997,7 +1060,7 @@ def build_export_plan(
             head_count=head_count,
         )
         layers.append(layer_plan)
-        ordered_weights.extend(layer_weights)
+        discovered_weights.extend(layer_weights)
 
     unconsumed = sorted(set(tensors) - consumed)
     if unconsumed:
@@ -1005,6 +1068,27 @@ def build_export_plan(
             "GGUF contains tensors not represented by the static topology: "
             + ", ".join(unconsumed[:8])
         )
+
+    discovered_by_name = {tensor.name: tensor for tensor in discovered_weights}
+    ordered_names: list[str] = []
+    for layer in layers:
+        for operation in layer["operations"]:
+            for name in operation["weights"]:
+                if name not in ordered_names:
+                    ordered_names.append(name)
+    # Final normalization immediately precedes the tied vocabulary projection.
+    # Place both after the layer weights so the decode program walks the large
+    # resident image monotonically instead of bouncing between windows.
+    for name in (final_norm.name, token_embedding.name):
+        if name not in ordered_names:
+            ordered_names.append(name)
+    if set(ordered_names) != set(discovered_by_name):
+        missing = sorted(set(discovered_by_name) - set(ordered_names))
+        raise LFM2FrontendError(
+            "static topology does not consume discovered tensors: "
+            + ", ".join(missing[:8])
+        )
+    ordered_weights = [discovered_by_name[name] for name in ordered_names]
 
     linear_plans = {
         tensor.name: _linear_plan(tensor)
@@ -1026,7 +1110,7 @@ def build_export_plan(
         int(plan["reduce_commands"]) for plan in linear_plans.values()
     )
     packed_weight_bytes = sum(
-        int(binding["export_bytes"]) for binding in weight_bindings
+        int(binding["payload_bytes"]) for binding in weight_bindings
     )
 
     attention_layers = [
@@ -1070,6 +1154,22 @@ def build_export_plan(
         ),
         _operation("next_token", "Argmax", "complex"),
     ]
+    linear_use_order = [
+        str(operation["weights"][0])
+        for layer in layers
+        for operation in layer["operations"]
+        if operation["operator"] in ("NativeQ4Linear", "NativeQ6Linear")
+    ] + [token_embedding.name]
+    current_window = 0
+    linear_window_switches = 0
+    for name in linear_use_order:
+        for segment in linear_plans[name]["segments"]:
+            window = int(segment["weight_window"])
+            if window != current_window:
+                linear_window_switches += 1
+                current_window = window
+    if current_window != 0:
+        linear_window_switches += 1
 
     return {
         "format_version": FORMAT_VERSION,
@@ -1149,8 +1249,19 @@ def build_export_plan(
                 int(binding["address_windows"]) for binding in weight_bindings
             ),
             "external_weight_image_bytes": weight_image_bytes,
+            "external_weight_layout_span_bytes": sum(
+                int(binding["export_bytes"]) for binding in weight_bindings
+            ),
             "weight_window_count": weight_window_count,
             "weight_binding_alignment": WEIGHT_BINDING_ALIGNMENT,
+            "linear_weight_window_switches_including_restore": (
+                linear_window_switches
+            ),
+            "weight_scale_cross_window_segments": sum(
+                int(segment["weight_window"] != segment["scale_window"])
+                for linear in linear_plans.values()
+                for segment in linear["segments"]
+            ),
         },
         "capability_gates": {
             "gguf_tensor_table_validated": True,
