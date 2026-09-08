@@ -116,6 +116,12 @@ ATTN_MATRIX_C_L1 = 0x56D00
 ATTN_SCORE_I8_L1 = 0x56F00
 ATTN_PROBABILITY_I8_L1 = 0x57000
 ATTN_CONTEXT_I8_L1 = 0x57400
+ATTN_LONG_MATRIX_C_L1 = 0x57800
+ATTN_LONG_CONTEXT_ACC_L1 = 0x58000
+ATTN_LONG_QUERY_A_PANELS_L1 = 0x59000
+ATTN_LONG_PROBABILITY_A_PANELS_L1 = 0x5A000
+ATTN_LONG_SCORE_I8_L1 = 0xA0000
+ATTN_LONG_PROBABILITY_I8_L1 = 0xB0000
 
 
 class LFM2FrontendError(ValueError):
@@ -863,6 +869,7 @@ def apply_static_calibration_profile(
     plan["capability_gates"][
         "attention_short_context_core_kernel_available"
     ] = True
+    plan["capability_gates"]["attention_context_core_kernel_available"] = True
     for layer in plan["layers"]:
         attention_front_names = {
             f"layer_{layer['index']}_{suffix}"
@@ -902,10 +909,10 @@ def apply_static_calibration_profile(
                 in ("AttentionQK", "CausalSoftmax", "AttentionPV")
             ):
                 operation["lowering_status"] = (
-                    "executable_short_context_cmd128_available"
+                    "executable_tiled_context_cmd128_available"
                 )
                 operation["instruction_template"] = (
-                    "build_attention_short_context_core_kernel_document"
+                    "build_attention_context_core_kernel_document"
                 )
     for operation in plan["final_operations"]:
         if operation["operator"] == "RMSNorm":
@@ -5822,6 +5829,575 @@ def build_attention_short_context_core_kernel_document(
     }
 
 
+def build_attention_context_core_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    valid_tokens: int,
+    initial_weight_window: int = 0,
+    initial_kv_window: int = 0,
+    restore_weight_window: bool = False,
+    restore_kv_window: bool = True,
+) -> dict[str, Any]:
+    """Lower tiled GQA QK, sliced Softmax, and accumulating PV.
+
+    ``valid_tokens`` is a compile-time decode-prefix length.  K/V records are
+    fetched in contiguous 16-token tiles, then rearranged inside L1.  This
+    preserves full-width DDR bursts while keeping Direct GEMM at its native
+    1x16 decode shape.  Score and probability rows are padded to a 16-byte
+    stride so every sliced-Complex command starts at an encodable L1 address.
+    """
+
+    layers = plan.get("layers")
+    parameters = plan.get("attention_static_parameters")
+    layout = plan.get("kv_cache_layout")
+    if (
+        not isinstance(layers, Sequence)
+        or isinstance(layers, (str, bytes))
+        or not isinstance(layer_index, int)
+        or isinstance(layer_index, bool)
+        or layer_index < 0
+        or layer_index >= len(layers)
+        or layers[layer_index].get("kind") != "attention"
+    ):
+        raise LFM2FrontendError("Attention core requires an Attention layer index")
+    compiled_context = int(plan.get("target", {}).get("context_length", 0))
+    if (
+        not isinstance(valid_tokens, int)
+        or isinstance(valid_tokens, bool)
+        or valid_tokens < 1
+        or valid_tokens > compiled_context
+        or valid_tokens > 4096
+    ):
+        raise LFM2FrontendError(
+            "tiled Attention core requires valid_tokens within the compiled "
+            "context and hardware limit 1..4096"
+        )
+    if not isinstance(parameters, Mapping) or not isinstance(layout, Mapping):
+        raise LFM2FrontendError(
+            "Attention core requires calibrated parameters and a KV layout"
+        )
+    entry = parameters.get("entries", {}).get(str(layer_index))
+    if not isinstance(entry, Mapping):
+        raise LFM2FrontendError(f"layer {layer_index} has no Attention parameters")
+    if any(
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or value < 0
+        or value >= MAX_WEIGHT_WINDOWS
+        for value in (initial_weight_window, initial_kv_window)
+    ):
+        raise LFM2FrontendError("initial Attention address window is outside 0..15")
+    kv_entries = {
+        str(item["cache_kind"]): item
+        for item in layout.get("entries", [])
+        if int(item["layer"]) == layer_index
+    }
+    if set(kv_entries) != {"key", "value"}:
+        raise LFM2FrontendError(
+            f"layer {layer_index} does not have one key and one value cache"
+        )
+    if any(int(item["record_bytes"]) != 512 for item in kv_entries.values()):
+        raise LFM2FrontendError("LFM2 GQA core requires 512-byte KV records")
+    if valid_tokens > int(kv_entries["key"]["records"]):
+        raise LFM2FrontendError("valid_tokens exceeds the compiled KV context")
+
+    row_stride = _align_up(valid_tokens, 16)
+    score_bytes = 16 * row_stride
+    probability_bytes = 16 * row_stride
+    if (
+        ATTN_LONG_SCORE_I8_L1 + score_bytes > ATTN_LONG_PROBABILITY_I8_L1
+        or ATTN_LONG_PROBABILITY_I8_L1 + probability_bytes > L1_BYTES
+    ):
+        raise LFM2FrontendError("tiled Attention score/probability storage exceeds L1")
+
+    prefix = f"layer{layer_index}.attention_core_tiled_t{valid_tokens}"
+    tensor_prefix = f"layer_{layer_index}_attention_core_tiled"
+    tensors: dict[str, dict[str, Any]] = {
+        f"{tensor_prefix}_query": {
+            "addr": ATTN_Q_ROPE_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_kv_tile": {
+            "addr": ATTN_KV_TILE_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_head_stage": {
+            "addr": ATTN_HEAD_STAGE_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_transpose": {
+            "addr": ATTN_TRANSPOSE_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_b_panel": {
+            "addr": ATTN_B_PANEL_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_matrix_c": {
+            "addr": ATTN_LONG_MATRIX_C_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_context_accumulators": {
+            "addr": ATTN_LONG_CONTEXT_ACC_L1,
+            "space": "l1",
+            "dtype": "int32",
+        },
+        f"{tensor_prefix}_query_a_panels": {
+            "addr": ATTN_LONG_QUERY_A_PANELS_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_probability_a_panels": {
+            "addr": ATTN_LONG_PROBABILITY_A_PANELS_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_scores": {
+            "addr": ATTN_LONG_SCORE_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_probabilities": {
+            "addr": ATTN_LONG_PROBABILITY_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+        f"{tensor_prefix}_context": {
+            "addr": ATTN_CONTEXT_I8_L1,
+            "space": "l1",
+            "dtype": "int8",
+        },
+    }
+    for index, name in enumerate(("score_requant", "softmax", "context_requant")):
+        tensors[f"{tensor_prefix}_{name}_params"] = {
+            "addr": ATTN_STATIC_PARAMS_L1 + (index + 3) * 64,
+            "space": "l1",
+            "dtype": "int32",
+        }
+
+    operations: list[dict[str, Any]] = []
+    current_weight_window = initial_weight_window
+    current_kv_window = initial_kv_window
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"{prefix}.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    def select_weight(window: int) -> None:
+        nonlocal current_weight_window
+        if window != current_weight_window:
+            append(
+                "control",
+                "SET_WEIGHT_WINDOW",
+                {"control": {"weight_window": window}},
+            )
+            current_weight_window = window
+
+    def select_kv(window: int) -> None:
+        nonlocal current_kv_window
+        if window != current_kv_window:
+            append(
+                "control", "SET_KV_WINDOW", {"control": {"kv_window": window}}
+            )
+            current_kv_window = window
+
+    parameter_window = int(entry["weight_window"])
+    select_weight(parameter_window)
+    for name in ("score_requant", "softmax", "context_requant"):
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": int(entry[f"{name}_window_byte_offset"]),
+                        "space": "ddr",
+                        "base_select": "weight",
+                        "dtype": "int32",
+                    },
+                    "dst": f"{tensor_prefix}_{name}_params",
+                },
+                "dma": {"shape": [16], "count": 16},
+            },
+        )
+
+    def copy_kv_tile(kind: str, token_start: int, token_count: int) -> None:
+        cache = kv_entries[kind]
+        select_kv(int(cache["address_window"]))
+        append(
+            "dma",
+            "COPY_1D",
+            {
+                "common": {
+                    "src0": {
+                        "addr": int(cache["window_byte_offset"])
+                        + token_start * 512,
+                        "space": "ddr",
+                        "base_select": "kv",
+                        "dtype": "int8",
+                    },
+                    "dst": f"{tensor_prefix}_kv_tile",
+                },
+                "dma": {
+                    "shape": [token_count * 512],
+                    "count": token_count * 512,
+                },
+            },
+        )
+
+    def pack_head_from_kv(kv_head: int, token_count: int) -> None:
+        append(
+            "dma",
+            "PACK",
+            {
+                "common": {
+                    "src0": {
+                        "addr": ATTN_KV_TILE_L1 + kv_head * 64,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "dst": f"{tensor_prefix}_head_stage",
+                },
+                "dma": {
+                    "segment_count": token_count,
+                    "segment_bytes": 64,
+                    "segment_stride": 512,
+                },
+            },
+        )
+
+    def pack_compact_a(source: int, destination: int, count: int) -> None:
+        full_groups = count // 4
+        remainder = count % 4
+        if full_groups:
+            append(
+                "dma",
+                "SPLIT",
+                {
+                    "common": {
+                        "src0": {"addr": source, "space": "l1", "dtype": "int8"},
+                        "dst": {
+                            "addr": destination,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                    },
+                    "dma": {
+                        "segment_count": full_groups,
+                        "segment_bytes": 4,
+                        "segment_stride": 8,
+                    },
+                },
+            )
+        if remainder:
+            append(
+                "dma",
+                "COPY_1D",
+                {
+                    "common": {
+                        "src0": {
+                            "addr": source + full_groups * 4,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                        "dst": {
+                            "addr": destination + full_groups * 8,
+                            "space": "l1",
+                            "dtype": "int8",
+                        },
+                    },
+                    "dma": {"shape": [remainder], "count": remainder},
+                },
+            )
+
+    for query_head in range(16):
+        pack_compact_a(
+            ATTN_Q_ROPE_I8_L1 + query_head * 64,
+            ATTN_LONG_QUERY_A_PANELS_L1 + query_head * 128,
+            64,
+        )
+
+    tile_ranges = [
+        (start, min(16, valid_tokens - start))
+        for start in range(0, valid_tokens, 16)
+    ]
+    for token_start, token_count in tile_ranges:
+        copy_kv_tile("key", token_start, token_count)
+        for kv_head in range(8):
+            pack_head_from_kv(kv_head, token_count)
+            append(
+                "dma",
+                "TRANSPOSE_2D",
+                {
+                    "common": {
+                        "src0": f"{tensor_prefix}_head_stage",
+                        "dst": f"{tensor_prefix}_transpose",
+                    },
+                    "dma": {"shape": [token_count, 64]},
+                },
+            )
+            append(
+                "dma",
+                "SPLIT",
+                {
+                    "common": {
+                        "src0": f"{tensor_prefix}_transpose",
+                        "dst": f"{tensor_prefix}_b_panel",
+                    },
+                    "dma": {
+                        "segment_count": 64,
+                        "segment_bytes": token_count,
+                        "segment_stride": 16,
+                    },
+                },
+            )
+            for query_subhead in range(2):
+                query_head = kv_head * 2 + query_subhead
+                append(
+                    "matrix",
+                    "DIRECT_GEMM",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTN_LONG_QUERY_A_PANELS_L1
+                                + query_head * 128,
+                                "space": "l1",
+                                "dtype": "int8",
+                            },
+                            "src1": f"{tensor_prefix}_b_panel",
+                            "dst": f"{tensor_prefix}_matrix_c",
+                        },
+                        "matrix": {
+                            "m": 1,
+                            "n": token_count,
+                            "k": 64,
+                            "requant_shift": 0,
+                            "accumulate_c": False,
+                            "compact_a": True,
+                            "compact_c": True,
+                            "final_output": True,
+                            "overflow_mode": "saturate",
+                        },
+                    },
+                )
+                append(
+                    "complex",
+                    "REQUANTIZE",
+                    {
+                        "common": {
+                            "src0": f"{tensor_prefix}_matrix_c",
+                            "dst": {
+                                "addr": ATTN_LONG_SCORE_I8_L1
+                                + query_head * row_stride
+                                + token_start,
+                                "space": "l1",
+                                "dtype": "int8",
+                            },
+                            "quant_params": f"{tensor_prefix}_score_requant_params",
+                        },
+                        "complex": {"rows": 1, "length": token_count},
+                    },
+                )
+
+    softmax_chunks = [
+        (start, min(256, valid_tokens - start))
+        for start in range(0, valid_tokens, 256)
+    ]
+    for query_head in range(16):
+        phases = ("single",) if len(softmax_chunks) == 1 else (
+            "reduce0",
+            "reduce1",
+            "output",
+        )
+        for phase in phases:
+            for chunk_index, (start, count) in enumerate(softmax_chunks):
+                if phase == "single":
+                    slice_role = "single"
+                else:
+                    slice_role = (
+                        f"{phase}_"
+                        f"{'final' if chunk_index + 1 == len(softmax_chunks) else 'partial'}"
+                    )
+                append(
+                    "complex",
+                    "SOFTMAX",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTN_LONG_SCORE_I8_L1
+                                + query_head * row_stride
+                                + start,
+                                "space": "l1",
+                                "dtype": "int8",
+                            },
+                            "dst": {
+                                "addr": ATTN_LONG_PROBABILITY_I8_L1
+                                + query_head * row_stride
+                                + start,
+                                "space": "l1",
+                                "dtype": "int8",
+                            },
+                            "quant_params": f"{tensor_prefix}_softmax_params",
+                        },
+                        "complex": {
+                            "rows": 1,
+                            "length": count,
+                            "valid_length": count,
+                            "function": "softmax",
+                            "mask_mode": "none",
+                            "slice_role": slice_role,
+                        },
+                    },
+                )
+
+    for tile_index, (token_start, token_count) in enumerate(tile_ranges):
+        copy_kv_tile("value", token_start, token_count)
+        for query_head in range(16):
+            pack_compact_a(
+                ATTN_LONG_PROBABILITY_I8_L1
+                + query_head * row_stride
+                + token_start,
+                ATTN_LONG_PROBABILITY_A_PANELS_L1 + query_head * 128,
+                token_count,
+            )
+        for kv_head in range(8):
+            pack_head_from_kv(kv_head, token_count)
+            for output_start in range(0, 64, 16):
+                append(
+                    "dma",
+                    "PACK",
+                    {
+                        "common": {
+                            "src0": {
+                                "addr": ATTN_HEAD_STAGE_L1 + output_start,
+                                "space": "l1",
+                                "dtype": "int8",
+                            },
+                            "dst": f"{tensor_prefix}_b_panel",
+                        },
+                        "dma": {
+                            "segment_count": token_count,
+                            "segment_bytes": 16,
+                            "segment_stride": 64,
+                        },
+                    },
+                )
+                for query_subhead in range(2):
+                    query_head = kv_head * 2 + query_subhead
+                    append(
+                        "matrix",
+                        "DIRECT_GEMM",
+                        {
+                            "common": {
+                                "src0": {
+                                    "addr": ATTN_LONG_PROBABILITY_A_PANELS_L1
+                                    + query_head * 128,
+                                    "space": "l1",
+                                    "dtype": "int8",
+                                },
+                                "src1": f"{tensor_prefix}_b_panel",
+                                "dst": {
+                                    "addr": ATTN_LONG_CONTEXT_ACC_L1
+                                    + query_head * 256
+                                    + output_start * 4,
+                                    "space": "l1",
+                                    "dtype": "int32",
+                                },
+                            },
+                            "matrix": {
+                                "m": 1,
+                                "n": 16,
+                                "k": token_count,
+                                "requant_shift": 0,
+                                "accumulate_c": tile_index != 0,
+                                "compact_a": True,
+                                "compact_c": True,
+                                "final_output": True,
+                                "overflow_mode": "saturate",
+                            },
+                        },
+                    )
+
+    for query_head in range(16):
+        append(
+            "complex",
+            "REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": ATTN_LONG_CONTEXT_ACC_L1 + query_head * 256,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": ATTN_CONTEXT_I8_L1 + query_head * 64,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_context_requant_params",
+                },
+                "complex": {"rows": 1, "length": 64},
+            },
+        )
+
+    if restore_kv_window:
+        select_kv(initial_kv_window)
+    if restore_weight_window:
+        select_weight(initial_weight_window)
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_attention_tiled_context_core_cmd128",
+            "layer": layer_index,
+            "valid_tokens": valid_tokens,
+            "token_tile": 16,
+            "softmax_slice": 256,
+            "score_row_stride": row_stride,
+            "query_heads": 16,
+            "kv_heads": 8,
+            "head_width": 64,
+            "gqa_query_heads_per_kv_head": 2,
+            "context_l1_addr": ATTN_CONTEXT_I8_L1,
+            "context_output_scale": float(entry["context_output_scale"]),
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": current_weight_window,
+            "initial_kv_window": initial_kv_window,
+            "final_kv_window": current_kv_window,
+            "command_count": len(operations),
+            "runtime_cpu_bytes_per_token": 0,
+            "runtime_cpu_vector_math": False,
+            "causal_mask_materialization": False,
+            "fixed_valid_prefix": True,
+            "long_context_tiling": True,
+            "pv_accumulates_across_tiles": len(tile_ranges) > 1,
+        },
+    }
+
+
 def build_shortconv_mixer_layer_kernel_document(
     plan: Mapping[str, Any],
     layer_index: int,
@@ -7508,6 +8084,8 @@ def build_export_plan(
             "static_rotary_coefficient_layout_available": False,
             "kv_initialization_codegen_connected": False,
             "attention_front_kernel_available": False,
+            "attention_short_context_core_kernel_available": False,
+            "attention_context_core_kernel_available": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
@@ -7671,6 +8249,7 @@ __all__ = [
     "LFM2FrontendError",
     "apply_static_calibration_profile",
     "build_attention_front_kernel_document",
+    "build_attention_context_core_kernel_document",
     "build_attention_short_context_core_kernel_document",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",

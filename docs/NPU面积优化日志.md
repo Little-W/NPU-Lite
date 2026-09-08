@@ -1041,3 +1041,25 @@ INT8 context 输出。CModel 结果为 16,259 cycle，即 100 MHz 下 0.16259 ms
 明确标记 `short_context_only`，不替代最终 2K/4K 分片设计；长上下文归约、output
 projection 和 residual 未接通前，整 token 能力门禁继续保持 false。本项未修改 RTL，
 不计作面积或时序优化。
+
+### 2026-09-09：LFM2 Attention core 扩展到 4096-token 静态分片
+
+新增 `build_attention_context_core_kernel_document()`，把短上下文验证过的 GQA
+QK→量化 Softmax→PV 扩展到编译期固定的 1～4096 个有效 token。K/V 按连续
+16-token、8,192-byte tile 从 DDR 读取，head 提取和 Direct panel 重排留在 L1；这样
+DDR 读取仍覆盖完整 record，不产生 8 路跨 512-byte 的碎片流。Query 的 16 份紧凑 A
+panel 只生成一次，score/probability 行按 16 byte 对齐。
+
+Softmax 超过 256 元素时，每个 Query head 依次执行 `reduce0` 最大值、`reduce1`
+指数和、`output` 三阶段有状态分片，最后一片由 FINAL 角色关闭状态。PV 为 16 个 Query
+head 各保留 64 个 INT32 accumulator；第一个 K tile 覆盖写，后续 tile 使用 Direct
+`accumulate_c` 继续累加，最终统一重量化为 1,024-byte INT8 context。目标 CPU 搬运
+和向量计算均为 0。
+
+layer 2、T=17 使用真实 score/Softmax/context 量化记录通过 CModel，两个 KV tile 的
+408 条命令计数为 23,233 cycle；均匀 K/V 用例逐字节匹配全部 1,024 个 context 输出，
+证明第二个 tile 确实进入 PV 累加。T=4096 最大门禁成功汇编 46,372 条 cmd128：DMA
+21,011、Matrix 20,480、Complex 4,880、Control 1；每个 head 的 16+16+16 条 Softmax
+分片角色序列完整。当前有效长度仍由编译器选择静态命令变体，output projection、
+mixer residual、同层 FFN 和完整 token 尚待组合。本项未修改 RTL，不计作面积或
+100 MHz 时序优化。

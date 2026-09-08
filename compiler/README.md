@@ -278,6 +278,16 @@ A，CPU 搬运为 0。layer 2、T=12 的真实量化参数 CModel 门禁得到 1
 1,024 个 context 输出逐字节一致。该内核仍标为 `short_context_only`；2K/4K 分片
 归约和 output projection 接通前，整 token 门禁保持 false。
 
+`build_attention_context_core_kernel_document()` 已把同一数值路径扩展到编译期固定的
+1～4096 token。K/V 每次按连续 16-token record 读取，随后只在 L1 内做 head 提取与
+Direct panel 重排；16 个 Query A panel 只准备一次。每个 score/probability head 使用
+16-byte 对齐的独立行，超过 256 token 时按 `reduce0 → reduce1 → output` 三阶段执行
+有状态 Softmax；PV 的 16×64 INT32 context 在所有 K tile 之间通过 `accumulate_c`
+保留。T=17 的真实参数 CModel 门禁专门覆盖两个 token tile，408 条命令在 23,233
+cycle 内得到 1,024/1,024 个精确 context 输出。T=4096 可汇编为 46,372 条 cmd128，
+其中 DMA/Matrix/Complex/Control 为 21,011/20,480/4,880/1；CPU 张量搬运和向量计算
+均为 0。当前有效长度仍由编译器选择静态命令变体。
+
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
 计划、外部 DDR 权重绑定和能力门禁。它同时生成约 1.4 MiB 的

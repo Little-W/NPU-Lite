@@ -199,6 +199,21 @@ Control 1）；layer 2、T=12 的合成等 K/V 数值门禁验证 QK 各列一�
 100 MHz 下 0.16259 ms。该结果用于确认数据布局和 GQA 共享关系，下一步仍须把相同
 语义扩展到 2K/4K 分片并与 output projection、residual 连接。
 
+长上下文实现现已使用相同 Direct 阵列覆盖 1～4096 个编译期固定有效 token。KV DDR
+保持 token-major 512-byte record，DMA 每次顺序读取 16 个完整 record，从而避免按
+head 对 DDR 做跨 512 byte 的碎片读取；head 提取、K 转置和 panel 排布全部在 L1 内
+完成。score 与 probability 按 16 个 head 分行存储，行宽向上补齐到 16 byte；长度
+超过 256 时，每一行独占一条三阶段 Softmax 分片链。PV 为每个 Query head 保留
+64-lane INT32 context，后续 token tile 通过 Direct `accumulate_c` 读回并继续累加。
+
+T=17 的 layer 2 真实校准 CModel 门禁覆盖两个 KV tile：408 条 cmd128、23,233 cycle，
+均匀 K/V 用例的 1,024 个 context 输出全部逐字节匹配独立整数参考。最大 T=4096
+结构门禁生成 46,372 条命令，其中 DMA 21,011、Matrix 20,480、Complex 4,880、
+Control 1；每个 head 包含 16 个 max 分片、16 个 exp-sum 分片和 16 个 output 分片。
+所有长度、地址、分片角色和累加标志均由编译器写死，运行期 CPU 不搬运张量也不参与
+数值运算。剩余 Attention 主路径是 output projection、mixer residual 和同层 FFN 的
+组合。
+
 ### 2.3 真实参考图校准和静态 scale 绑定
 
 编译期工具 `compiler/tvm_backend/lfm2_reference_calibrate.py` 已按发布架构直接读取
