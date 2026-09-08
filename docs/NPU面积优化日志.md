@@ -777,3 +777,27 @@ cmd128，占 1,337,040 byte。完整汇编 SHA-256 为
 由于 activation producer、accumulator consumer、Norm、Attention、ShortConv 状态
 仍未插入，产物同时强制记录 `whole_token_executable=false`；本项只证明整模型线性
 容量、命令编码和窗口遍历，不作为 token 功能或性能结果，也不计作面积及时序优化。
+
+### 2026-09-09：LFM2.5 真实参考图校准与 W4A8 静态 scale 折叠
+
+新增只在开发主机运行的 `lfm2_reference_calibrate.py`。它从原生 GGUF 解码 Q4_0 和
+Q6_K，按发布结构执行 16 层 float32 参考图，覆盖 RMSNorm、ShortConv、带 Q/K
+RMSNorm 与 RoPE 的因果 Attention、SwiGLU、末级 Norm 和绑定 LM Head。以 `你好`
+chat 模板的 11 个 token 校准时，CUDA 实际耗时 2.585 秒，记录 299/299 个具名激活
+边界和 93/93 个线性输入；参考 next-token 为 6400（`好`）。40,853-byte 校准文件
+SHA-256 为 `f8d0ffdb6506a65fcd75a14fd51edcce0abd931bac172a5596f336d9ff76863c`。
+
+静态前端新增严格校准绑定：模型 SHA、格式、299 个激活名和 93 个线性 tensor 名必须
+完全匹配，非法或缺失 binary32 scale 会在导出期拒绝。线性 activation scale 直接
+折叠进原生 Q4_0/Q6_K weight-scale record，目标 CPU 不估算 scale、不执行向量乘法，
+也不为 scale 增加运行时参数计算。校准后 265,502,720-byte 权重镜像 SHA-256 为
+`a54b19f495a19e7290d11a37278fb84394aa9c8de9f0b7aa6217f2e297eae893`；首个真实
+ShortConv scale 的折叠结果已与产物 binary32 位型一致。线性 cmd128 镜像保持
+83,565 条、1,337,040 byte 和原 SHA，说明静态 scale 绑定没有增加运行时命令。
+
+生成的模型专属 C 循环继续强制逐 token 输出：每次 `run_token` 返回后，立即查表并
+逐字节写 UART，全部字节发送完成后才能启动下一 token；控制 token 不显示，EOS 直接
+结束。既有严格调用顺序测试验证“你→好→EOS”期间不存在整句缓存或历史重解码。
+当前校准语料只有一个提示，尚未完成代表性语料精度门禁；完整 layer program 和单
+token CModel/SoC 验证也仍未完成。本项是编译器功能进展，未修改 RTL，不计作面积或
+100 MHz 时序优化。

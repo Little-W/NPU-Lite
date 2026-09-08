@@ -107,6 +107,41 @@ Reduce 基础命令加上每次调用一次 accumulator 清零和 16 次权重�
 插入 activation producer、accumulator consumer 和非线性算子，故 manifest 保持
 `whole_token_executable=false`。
 
+### 2.3 真实参考图校准和静态 scale 绑定
+
+编译期工具 `compiler/tvm_backend/lfm2_reference_calibrate.py` 已按发布架构直接读取
+GGUF，并以 float32 执行 RMSNorm、ShortConv、带 Q/K RMSNorm 与 RoPE 的因果
+Attention、SwiGLU、末级 Norm 和绑定 Q6_K LM Head。Q4_0 与 Q6_K 均使用原生 code
+和 scale 解码，不经过实验性 Q6_K→Q4_0。工具记录完整导出图的 299 个具名激活边界
+和 93 个原生量化线性输入，生成带 5% headroom 的 symmetric INT8 binary32 scale；
+该工具及其 PyTorch、NumPy、`tokenizers` 依赖只存在于开发主机。
+
+以 `你好` chat 模板得到 11 个校准 token 的实测结果如下：
+
+| 项目 | 结果 |
+|---|---:|
+| 主机参考执行时间 | 2.585 s（CUDA） |
+| 激活 scale | 299/299 |
+| 线性输入 scale | 93/93 |
+| 参考 next-token | 6400（`好`） |
+| 校准 JSON | 40,853 byte |
+| 校准文件 SHA-256 | `f8d0ffdb6506a65fcd75a14fd51edcce0abd931bac172a5596f336d9ff76863c` |
+| 校准后权重镜像 | 265,502,720 byte |
+| 校准后权重 SHA-256 | `a54b19f495a19e7290d11a37278fb84394aa9c8de9f0b7aa6217f2e297eae893` |
+
+静态前端会核对校准格式、源模型 SHA-256、全部 299 个激活名和 93 个线性 tensor 名，
+缺项、额外项、非有限 scale 或不可表示的 binary32 数值均导致导出失败。93 个输入
+scale 在权重导出时直接乘入对应原生 weight-scale record；例如
+`blk.0.shortconv.in_proj.weight` 的首个原生 scale `-0.004596710205078125` 与输入
+scale `0.06800971925258636` 折叠为 `-0.00031262097763828933`，产物逐位核对一致。
+因此裸机不估算 scale、不计算模型参数，也不增加逐块 FP32 乘指令。
+
+这次单提示校准证明了参考图、静态参数和权重导出的连接，不是最终精度结论。发布前
+仍需用代表性语料累计范围，完成逐层误差、logit/top-k、困惑度、终止 token 和完整
+对话验证。当前 `whole_model_npu_program_emitted` 与 `one_token_cmodel_validated` 仍为
+false；下一步是把首层真实 RMSNorm、线性输出消费者及 ShortConv/Attention 数据流
+拼成可执行 layer program。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：

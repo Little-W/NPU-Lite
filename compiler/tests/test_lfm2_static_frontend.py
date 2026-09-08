@@ -81,6 +81,8 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
             tensor.name: lfm2_static_frontend._linear_plan(tensor)
             for tensor in tensors[:2]
         }
+        linear_plans["q4"]["activation_scale"] = 0.25
+        linear_plans["q6"]["activation_scale"] = 0.5
         bindings = [
             lfm2_static_frontend._weight_binding(
                 model, tensor, linear_plans.get(tensor.name)
@@ -104,6 +106,7 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
             "capability_gates": {
                 "external_constant_codegen_connected": False,
                 "native_embedding_image_codegen_connected": False,
+                "linear_activation_scales_bound": True,
             },
             "integration_gaps": [
                 "stream native packed weights into external DDR artifacts without CPU copies",
@@ -134,8 +137,14 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
             bytes(q6_raw), 256, 1
         )
         expected = [
-            expected_q4.weight_bytes + expected_q4.scale_bytes,
-            expected_q6.weight_bytes + expected_q6.scale_bytes,
+            expected_q4.weight_bytes
+            + lfm2_static_frontend._fold_binary32_scales(
+                expected_q4.scale_bytes, 0.25
+            ),
+            expected_q6.weight_bytes
+            + lfm2_static_frontend._fold_binary32_scales(
+                expected_q6.scale_bytes, 0.5
+            ),
             f32_raw,
         ]
         for binding, tensor_image in zip(bindings, expected):
@@ -143,6 +152,7 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
             self.assertEqual(image[offset : offset + len(tensor_image)], tensor_image)
         self.assertEqual(len(image), image_bytes)
         self.assertEqual(artifact["bytes"], image_bytes)
+        self.assertTrue(artifact["linear_activation_scales_folded"])
         self.assertFalse(artifact["cpu_runtime_copy_required"])
         expected_embedding = (
             lfm2_static_frontend.lfm2_gguf.pack_q6_k_embedding_rows(
@@ -225,6 +235,65 @@ class LFM2TokenizerOutputTests(unittest.TestCase):
 
 @unittest.skipUnless(MODEL.exists(), "local LFM2.5 GGUF is unavailable")
 class LFM2StaticFrontendTests(unittest.TestCase):
+    def test_complete_static_calibration_binds_all_real_graph_scales(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        activation_names = lfm2_static_frontend._required_activation_scale_names(
+            plan
+        )
+        profile = {
+            "format": lfm2_static_frontend.CALIBRATION_FORMAT,
+            "format_version": 1,
+            "model": {"source_sha256": plan["model"]["source_sha256"]},
+            "calibration_tokens": [1, 6, 7],
+            "activation_scales": {
+                name: 0.25 for name in activation_names
+            },
+            "linear_input_scales": {
+                name: 0.5 for name in plan["linear_plans"]
+            },
+        }
+        bound = lfm2_static_frontend.apply_static_calibration_profile(
+            plan, profile
+        )
+        self.assertEqual(bound["activation_scale_count"], 299)
+        self.assertEqual(bound["linear_input_scale_count"], 93)
+        self.assertFalse(bound["runtime_scale_estimation"])
+        self.assertTrue(plan["capability_gates"]["activation_calibration_bound"])
+        self.assertTrue(
+            plan["capability_gates"]["linear_activation_scales_bound"]
+        )
+        self.assertNotIn(
+            "bind complete static W4A8 activation calibration",
+            plan["integration_gaps"],
+        )
+        self.assertEqual(
+            plan["linear_plans"]["blk.0.shortconv.in_proj.weight"][
+                "activation_scale"
+            ],
+            0.5,
+        )
+        document = lfm2_static_frontend.build_native_linear_kernel_document(
+            plan, "blk.0.shortconv.in_proj.weight"
+        )
+        self.assertEqual(document["metadata"]["activation_scale"], 0.5)
+        self.assertEqual(
+            document["metadata"]["scale_application"],
+            "fold_into_native_weight_scale_records_at_export",
+        )
+
+        invalid = dict(profile)
+        invalid["linear_input_scales"] = dict(profile["linear_input_scales"])
+        invalid["linear_input_scales"].pop("token_embd.weight")
+        with self.assertRaisesRegex(
+            lfm2_static_frontend.LFM2FrontendError,
+            "calibration linear coverage mismatch",
+        ):
+            lfm2_static_frontend.apply_static_calibration_profile(
+                lfm2_static_frontend.build_export_plan(MODEL), invalid
+            )
+
     def test_real_shortconv_weights_run_in_generated_cmodel_kernel(self) -> None:
         c_compiler = shutil.which("cc")
         make = shutil.which("make")

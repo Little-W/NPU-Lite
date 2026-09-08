@@ -31,6 +31,7 @@ import lfm2_gguf
 import npu_assembler
 
 FORMAT_VERSION = 1
+CALIBRATION_FORMAT = "lfm2_w4a8_static_calibration_v1"
 DEFAULT_CONTEXT_LENGTH = 4096
 ADDRESS_WINDOW_BYTES = 1 << 24
 WEIGHT_BINDING_ALIGNMENT = 1 << 15
@@ -68,6 +69,168 @@ def _sha256(path: Path) -> str:
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _canonical_sha256(value: Any) -> str:
+    encoded = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _binary32_scale(value: Any, location: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise LFM2FrontendError(f"{location} must be a positive finite number")
+    result = float(value)
+    if not math.isfinite(result) or result <= 0.0:
+        raise LFM2FrontendError(f"{location} must be a positive finite number")
+    try:
+        result = struct.unpack("<f", struct.pack("<f", result))[0]
+    except OverflowError as error:
+        raise LFM2FrontendError(
+            f"{location} is not representable as binary32"
+        ) from error
+    if not math.isfinite(result) or result <= 0.0:
+        raise LFM2FrontendError(
+            f"{location} is not representable as positive binary32"
+        )
+    return result
+
+
+def _required_activation_scale_names(plan: Mapping[str, Any]) -> set[str]:
+    operations: list[Mapping[str, Any]] = []
+    initial = plan.get("initial_operations")
+    layers = plan.get("layers")
+    final = plan.get("final_operations")
+    if not isinstance(initial, list) or not isinstance(layers, list) or not isinstance(final, list):
+        raise LFM2FrontendError("export plan has no complete operator topology")
+    operations.extend(initial)
+    for layer in layers:
+        if not isinstance(layer, Mapping) or not isinstance(layer.get("operations"), list):
+            raise LFM2FrontendError("export plan layer has no operation topology")
+        operations.extend(layer["operations"])
+    operations.extend(final)
+    names = {
+        str(operation["name"])
+        for operation in operations
+        if operation.get("operator") != "Argmax"
+    }
+    if len(names) != len(operations) - 1:
+        raise LFM2FrontendError("export plan operation names are not unique")
+    return names
+
+
+def apply_static_calibration_profile(
+    plan: dict[str, Any], profile: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Validate and bind all compile-time W4A8 activation scales.
+
+    A profile is accepted only when it covers every non-Argmax graph boundary
+    and every native linear invocation.  This prevents an executable exporter
+    from silently falling back to the former scale=1 assumption.
+    """
+
+    if profile.get("format") != CALIBRATION_FORMAT or profile.get(
+        "format_version"
+    ) != 1:
+        raise LFM2FrontendError(
+            f"calibration profile must use {CALIBRATION_FORMAT!r} version 1"
+        )
+    model = profile.get("model")
+    if not isinstance(model, Mapping) or model.get("source_sha256") != plan[
+        "model"
+    ]["source_sha256"]:
+        raise LFM2FrontendError("calibration profile model SHA256 does not match")
+    activation_raw = profile.get("activation_scales")
+    linear_raw = profile.get("linear_input_scales")
+    if not isinstance(activation_raw, Mapping) or not isinstance(linear_raw, Mapping):
+        raise LFM2FrontendError(
+            "calibration profile requires activation_scales and linear_input_scales"
+        )
+    required_activations = _required_activation_scale_names(plan)
+    required_linears = set(plan["linear_plans"])
+    actual_activations = {str(name) for name in activation_raw}
+    actual_linears = {str(name) for name in linear_raw}
+    if actual_activations != required_activations:
+        missing = sorted(required_activations - actual_activations)
+        extra = sorted(actual_activations - required_activations)
+        raise LFM2FrontendError(
+            "calibration activation coverage mismatch: missing="
+            + ",".join(missing[:4])
+            + " extra="
+            + ",".join(extra[:4])
+        )
+    if actual_linears != required_linears:
+        missing = sorted(required_linears - actual_linears)
+        extra = sorted(actual_linears - required_linears)
+        raise LFM2FrontendError(
+            "calibration linear coverage mismatch: missing="
+            + ",".join(missing[:4])
+            + " extra="
+            + ",".join(extra[:4])
+        )
+    activation_scales = {
+        name: _binary32_scale(activation_raw[name], f"activation_scales.{name}")
+        for name in sorted(required_activations)
+    }
+    linear_scales = {
+        name: _binary32_scale(linear_raw[name], f"linear_input_scales.{name}")
+        for name in sorted(required_linears)
+    }
+    for name, scale in linear_scales.items():
+        plan["linear_plans"][name]["activation_scale"] = scale
+        plan["linear_plans"][name]["scale_application"] = (
+            "fold_into_native_weight_scale_records_at_export"
+        )
+    tokens = profile.get("calibration_tokens")
+    if not isinstance(tokens, list) or not tokens or any(
+        isinstance(value, bool) or not isinstance(value, int) or value < 0
+        for value in tokens
+    ):
+        raise LFM2FrontendError(
+            "calibration_tokens must be a non-empty array of token IDs"
+        )
+    bound = {
+        "format": CALIBRATION_FORMAT,
+        "profile_sha256": _canonical_sha256(profile),
+        "activation_scales": activation_scales,
+        "linear_input_scales": linear_scales,
+        "activation_scale_count": len(activation_scales),
+        "linear_input_scale_count": len(linear_scales),
+        "calibration_token_count": len(tokens),
+        "linear_scale_application": (
+            "activation scale folded into each native weight scale record"
+        ),
+        "runtime_scale_estimation": False,
+        "runtime_cpu_vector_math": False,
+    }
+    plan["calibration"] = bound
+    plan["capability_gates"]["activation_calibration_bound"] = True
+    plan["capability_gates"]["linear_activation_scales_bound"] = True
+    plan["integration_gaps"] = [
+        gap
+        for gap in plan["integration_gaps"]
+        if gap != "bind complete static W4A8 activation calibration"
+    ]
+    return bound
+
+
+def load_static_calibration_profile(
+    plan: dict[str, Any], path: str | Path
+) -> dict[str, Any]:
+    source = Path(path)
+    try:
+        profile = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise LFM2FrontendError(
+            f"cannot read calibration profile {source}: {error}"
+        ) from error
+    if not isinstance(profile, Mapping):
+        raise LFM2FrontendError("calibration profile root must be an object")
+    bound = apply_static_calibration_profile(plan, profile)
+    bound["source"] = str(source)
+    bound["source_file_sha256"] = _sha256(source)
+    return bound
 
 
 def _byte_encoder() -> dict[int, str]:
@@ -517,6 +680,23 @@ def _align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
 
 
+def _fold_binary32_scales(content: bytes, activation_scale: float) -> bytes:
+    if len(content) % 4:
+        raise LFM2FrontendError("native linear scale table is not word aligned")
+    factor = _binary32_scale(activation_scale, "linear activation scale")
+    result = bytearray(len(content))
+    for offset in range(0, len(content), 4):
+        weight_scale = struct.unpack_from("<f", content, offset)[0]
+        combined = weight_scale * factor
+        try:
+            struct.pack_into("<f", result, offset, combined)
+        except OverflowError as error:
+            raise LFM2FrontendError(
+                "combined native weight and activation scale overflows binary32"
+            ) from error
+    return bytes(result)
+
+
 def _assign_weight_windows(
     bindings: Sequence[dict[str, Any]],
     linear_plans: Mapping[str, dict[str, Any]],
@@ -636,6 +816,9 @@ def write_external_weight_image(
                 elif export_format == "w4a8_q4_block_partials":
                     k, n = tensor.dimensions
                     packed = lfm2_gguf.pack_q4_0_direct_w4a8(raw, k, n)
+                    activation_scale = float(
+                        plan["linear_plans"][name].get("activation_scale", 1.0)
+                    )
                     for segment in plan["linear_plans"][name]["segments"]:
                         weight_offset = int(segment["weight_byte_offset"])
                         weight_bytes = int(segment["weight_bytes"])
@@ -649,13 +832,19 @@ def write_external_weight_image(
                         )
                         stream.seek(int(segment["scale_global_byte_offset"]))
                         stream.write(
-                            packed.scale_bytes[
-                                scale_offset : scale_offset + scale_bytes
-                            ]
+                            _fold_binary32_scales(
+                                packed.scale_bytes[
+                                    scale_offset : scale_offset + scale_bytes
+                                ],
+                                activation_scale,
+                            )
                         )
                 elif export_format == "w6a8_q6_scale_group_partials":
                     k, n = tensor.dimensions
                     packed = lfm2_gguf.pack_q6_k_direct_w6a8(raw, k, n)
+                    activation_scale = float(
+                        plan["linear_plans"][name].get("activation_scale", 1.0)
+                    )
                     for segment in plan["linear_plans"][name]["segments"]:
                         weight_offset = int(segment["weight_byte_offset"])
                         weight_bytes = int(segment["weight_bytes"])
@@ -669,9 +858,12 @@ def write_external_weight_image(
                         )
                         stream.seek(int(segment["scale_global_byte_offset"]))
                         stream.write(
-                            packed.scale_bytes[
-                                scale_offset : scale_offset + scale_bytes
-                            ]
+                            _fold_binary32_scales(
+                                packed.scale_bytes[
+                                    scale_offset : scale_offset + scale_bytes
+                                ],
+                                activation_scale,
+                            )
                         )
                 else:
                     raise LFM2FrontendError(
@@ -705,6 +897,11 @@ def write_external_weight_image(
         "alignment": WEIGHT_BINDING_ALIGNMENT,
         "window_bytes": ADDRESS_WINDOW_BYTES,
         "window_count": int(plan["totals"]["weight_window_count"]),
+        "linear_activation_scales_folded": bool(
+            plan.get("capability_gates", {}).get(
+                "linear_activation_scales_bound", False
+            )
+        ),
         "cpu_runtime_copy_required": False,
     }
     plan["external_weight_artifact"] = artifact
@@ -1054,6 +1251,10 @@ def build_native_linear_kernel_document(
             "scale_l1_addr": scale_l1_addr,
             "accumulator_l1_addr": accumulator_l1_addr,
             "accumulator_elements": accumulator_elements,
+            "activation_scale": float(linear.get("activation_scale", 1.0)),
+            "scale_application": str(
+                linear.get("scale_application", "unscaled_integer_activation")
+            ),
             "initial_weight_window": initial_weight_window,
             "final_weight_window": 0 if restore_weight_window else current_window,
         },
@@ -2304,6 +2505,7 @@ def build_export_plan(
             "q6_weight_dtype": "native_q6_k",
             "address_window_bytes": ADDRESS_WINDOW_BYTES,
         },
+        "calibration": None,
         "entry": {
             "session_type": "lfm2_350m_decode_session_t",
             "init_symbol": "lfm2_350m_decode_init",
@@ -2393,6 +2595,8 @@ def build_export_plan(
             "instruction_level_kv_rebase_available": True,
             "static_weight_window_layout_available": True,
             "linear_backbone_program_emitted": False,
+            "activation_calibration_bound": False,
+            "linear_activation_scales_bound": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -2400,6 +2604,7 @@ def build_export_plan(
         "integration_gaps": [
             "stream native packed weights into external DDR artifacts without CPU copies",
             "emit native Q6 embedding input-region artifact",
+            "bind complete static W4A8 activation calibration",
             "lower exported linear schedules and operator topology into layer programs",
             "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
@@ -2418,12 +2623,15 @@ def write_export_plan(
     weight_output: str | Path | None = None,
     embedding_output: str | Path | None = None,
     linear_backbone_output: str | Path | None = None,
+    calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     destination = Path(output)
     model = lfm2_gguf.read_gguf(path)
     tokenizer_image, tokenizer = build_tokenizer_image(model)
     plan = build_export_plan(path, context_length=context_length)
+    if calibration_profile is not None:
+        load_static_calibration_profile(plan, calibration_profile)
     token_destination = (
         Path(tokenizer_output)
         if tokenizer_output is not None
@@ -2465,6 +2673,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--weight-output", type=Path)
     parser.add_argument("--embedding-output", type=Path)
     parser.add_argument("--linear-backbone-output", type=Path)
+    parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
     if arguments.weight_output is not None:
@@ -2484,6 +2693,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         weight_output=arguments.weight_output,
         embedding_output=arguments.embedding_output,
         linear_backbone_output=arguments.linear_backbone_output,
+        calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
     print(
@@ -2503,11 +2713,13 @@ if __name__ == "__main__":
 
 __all__ = [
     "DEFAULT_CONTEXT_LENGTH",
+    "CALIBRATION_FORMAT",
     "FORMAT_VERSION",
     "TOKENIZER_HEADER_BYTES",
     "TOKENIZER_MAGIC",
     "TOKENIZER_RECORD_BYTES",
     "LFM2FrontendError",
+    "apply_static_calibration_profile",
     "build_export_plan",
     "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",
@@ -2516,6 +2728,7 @@ __all__ = [
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",
+    "load_static_calibration_profile",
     "write_external_weight_image",
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",

@@ -148,14 +148,31 @@ LFM2.5-350M-QAD 的 GGUF 导入遵循原生量化优先策略：Q4_0 只重排�
 真实 LFM2.5 GGUF 的整模型静态导出规划入口为：
 
 ```bash
+python3 compiler/tvm_backend/lfm2_reference_calibrate.py \
+  .work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf \
+  build/lfm2/lfm2.calibration.json \
+  --prompt '你好' \
+  --device cuda \
+  --headroom 1.05
+
 python3 compiler/tvm_backend/lfm2_static_frontend.py \
   .work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf \
   build/lfm2/lfm2.static_export_plan.json \
   --context-length 4096 \
+  --calibration-profile build/lfm2/lfm2.calibration.json \
   --weight-output build/lfm2/lfm2.weights.bin \
   --embedding-output build/lfm2/lfm2.embedding.bin \
   --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin
 ```
+
+`lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
+和 `tokenizers`，不会链接到裸机程序。它按 LFM2 发布结构直接执行原生 Q4_0/Q6_K
+参考图，记录全部具名算子边界及 93 个线性输入的范围，并生成固定 binary32 INT8
+scale。静态前端要求校准文件与模型 SHA-256、全部算子名及全部线性 tensor 精确匹配；
+缺少或多出任一项都会拒绝导出。线性输入 scale 在权重镜像导出时乘入每个原生
+Q4_0/Q6_K scale record，目标端不估算 scale，也不由 CPU 执行向量乘法或模型参数
+计算。单条提示仅用于打通功能链；发布部署应使用代表性语料累计范围并通过逐层误差、
+logit/top-k、困惑度和完整对话门禁。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
