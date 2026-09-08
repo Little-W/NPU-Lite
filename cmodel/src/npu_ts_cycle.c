@@ -269,7 +269,7 @@ static void ts_matrix_update_psum_state(
 static int ts_opcode_valid(npu_engine_t engine, uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_GLOBAL_FENCE;
+        return opcode <= NPU_CTRL_SET_WEIGHT_WINDOW;
     }
     if (engine == NPU_ENGINE_DMA) {
         return opcode >= NPU_DMA_COPY_1D &&
@@ -1455,6 +1455,13 @@ static void ts_execute_control_ready(npu_ts_cycle_t *model,
     if (task->cmd.opcode == NPU_CTRL_NOP ||
         task->cmd.opcode == NPU_CTRL_EVENT_SIGNAL ||
         task->cmd.opcode == NPU_CTRL_EVENT_JOIN) {
+        task->start_cycle = model->cycle;
+        ts_mark_commit(model, task_slot, NPU_STATUS_SUCCESS,
+                       0u, 0u, 0u, 0u);
+        return;
+    }
+    if (task->cmd.opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
+        model->weight_window = desc->weight_window;
         task->start_cycle = model->cycle;
         ts_mark_commit(model, task_slot, NPU_STATUS_SUCCESS,
                        0u, 0u, 0u, 0u);

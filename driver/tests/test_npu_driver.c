@@ -935,6 +935,12 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.opcode == NPU_DRV_OPCODE_COMPLEX_FP32_REDUCE_MAC);
 
+    fields.opcode = NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW;
+    CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_OK);
+    CHECK(((command.hi >> 58u) & 0x3fu) == 44u);
+    CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
+    CHECK(decoded.opcode == NPU_DRV_OPCODE_CONTROL_SET_WEIGHT_WINDOW);
+
     fields.dtype = (npu_drv_dtype_t)4;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.dtype = NPU_DRV_DTYPE_INT16;
@@ -942,7 +948,7 @@ static int test_command(void)
     CHECK(npu_drv_cmd128_decode(&command, &decoded) == NPU_DRV_OK);
     CHECK(decoded.dtype == NPU_DRV_DTYPE_INT4);
 
-    fields.opcode = (npu_drv_opcode_t)44;
+    fields.opcode = (npu_drv_opcode_t)45;
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);
     fields.signal_event = fields.wait_event[0];
     CHECK(npu_drv_cmd128_encode(&fields, &command) == NPU_DRV_EINVAL);

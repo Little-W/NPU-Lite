@@ -1055,8 +1055,9 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `41` | `0x8c` | `COMPLEX_FP32_REQUANTIZE` | CME | 有效 | raw binary32 `src0`、INT4/INT8/INT16 `dst`、rows、length、64-byte 编译期量化参数记录 | 逐元素执行最近偶数舍入的 `clamp(round(src0/output_scale)+zero_point)`，把 FP32 累加结果留在 L1BUF 内并直接转换为后继定点算子的输入。 |
 | `42` | `0x8d` | `COMPLEX_ARGMAX` | CME | 有效 | INT8/INT16/INT32 `src0`，或 INT32 容器中的 raw binary32；INT32 `dst`、rows、length、分片角色 | 单条指令逐行返回首个最大值的列索引；多条 `REDUCE0_PARTIAL/FINAL` 指令可对一行连续分片归约并返回全局索引。 |
 | `43` | `0x8e` | `COMPLEX_FP32_REDUCE_MAC` | CME | 有效 | 逐行 INT32 `src0`、逐行 raw binary32 `src1`、单行 raw binary32 `dst`、rows、length | 连续执行 `dst[j] += fp32(src0[r,j]) × src1[r,j]`，把最多 32 行 Matrix Q4_0 部分和及原生 block scale 归约到同一输出行；复用 `FP32_MAC` 的乘法和加法流水。 |
+| `44` | `0x05` | `SET_WEIGHT_WINDOW` | Control | 有效 | `weight_window`；其余 payload 和三个 Event 字段必须为 0/none | 把后续权重 `AREF28` 的地址根切换到 `WEIGHT_BASE + weight_window × 16 MiB`；该命令强制按 ordered 屏障执行。 |
 
-数值 44～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
+数值 45～63 未定义，必须返回 `ILLEGAL_OPCODE`。`COMPLEX_RECIP` 同样返回 `ILLEGAL_OPCODE`。
 
 #### 6.6.1 Qwen 纯 NPU 执行扩展
 
@@ -1087,7 +1088,7 @@ RTL、CModel、驱动和默认编译后端已经统一实现下列纯 NPU 数据
 
 `GROUPED_LINEAR` 的 K-group 数、N-tile 数、权重地址、scale 地址、L1 双缓冲地址和所有 Event 关系均由模型编译器确定。现阶段编译器可把它展开成长 cmd128 程序；未来若增加循环描述符，也只能递增预定义地址和执行有界循环，不得计算浮点参数或包含模型相关分支。Matrix C、FP32 accumulator 和后继 Complex 输入必须留在 L1BUF；禁止恢复到 CPU 可见 DDR 后再重新载入。权重从部署包的最终物理地址直接 DMA 到 L1BUF，禁止 `package→CPU arena→NPU DMA` 的双重搬运。
 
-静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；重置任务自身完成并 ACK 后才恢复后续取指。这一硬件屏障保持事件 generation 语义，CPU 无需在事件复用点介入。无法用 `EVENT_REARM` 表达的外部同步仍必须分段启动。
+静态程序命令数使用 32-bit 计数，不受 10-bit command ID 空间限制。Sequencer 最多只保持 `MAX_OUTSTANDING` 条任务在途，已完成任务会自动 ACK，所以 ID 可在 1,024 条后复用。遇到 `EVENT_REARM` 或 `SET_WEIGHT_WINDOW` 时，Sequencer 允许先完成该 cmd128 的 MIF 读取，但必须在提交前排空旧任务和待发 ACK；屏障任务自身完成并 ACK 后才恢复后续取指。前者保持 Event generation 语义，后者保证旧窗口的全部权重访问完成后才改变地址根，CPU 均无需介入。无法用这两类屏障表达的外部同步仍必须分段启动。
 
 CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`，启动程序，等待完成中断并读取 `next_token`。Embedding gather、激活量化、A/C 面板整理、KV 搬运、QK/PV、归一化、RoPE、Softmax、SwiGLU、残差、LM Head 和 Argmax 都属于 NPU 程序。编译器若发现任一数值算子落到 Host，必须使纯 NPU 构建失败，不能静默插入 C/C++ fallback。
 
@@ -1097,11 +1098,13 @@ CPU 在每个 token 上只允许写入 `token_id`、`position`、`valid_context`
 
 | payload bit | 字段 |
 | ---: | --- |
-| `[79:76]` | `engine_mask` |
+| `[79:76]` | `engine_mask` 或 `weight_window` |
 | `[75]` | `join_mode` |
 | `[74:0]` | 必须为 0 |
 
 `engine_mask[3:0]` 依次选择 DMA、Matrix、IVE 和 CME，只供 `GLOBAL_FENCE` 使用，且至少有一位为 1。`join_mode` 只供 `EVENT_JOIN` 使用：0 表示两个等待事件都成功时 JOIN 才成功；1 表示至少一个等待事件成功时 JOIN 成功，只有两个都失败时 JOIN 才失败。
+
+`weight_window[3:0]` 只供 `SET_WEIGHT_WINDOW` 使用。有效值为 0～15，窗口大小固定为 16 MiB；后续权重引用的物理地址为 `WEIGHT_BASE + (weight_window << 24) + byte_offset`。编译器必须保证单次访问不跨窗口边界，且程序结束前恢复窗口 0。复位和 abort 也恢复窗口 0。该指令不得带 wait、signal 或 join 字段。
 
 `NOP` 要求三个 Event 字段都是 `8'hff`。`EVENT_SIGNAL` 和 `EVENT_REARM` 要求 `signal` 有效。`EVENT_JOIN` 要求 `wait0`、`wait1` 和 `signal` 都有效，且 `wait0` 与 `wait1` 不同。
 
@@ -4702,8 +4705,8 @@ L1BUF、MIF 和 program sequencer 全部空闲时接受。LSC 在产生启动脉
 
 `PROGRAM_COMMAND_COUNT` 是 32-bit 数量。cmd128 中的 10-bit command ID 可在旧任务
 完成并 ACK 后回绕；Sequencer 保证同一时刻最多只有 `MAX_OUTSTANDING` 个 ID 在途。
-静态程序中的 `EVENT_REARM` 自动形成全窗口屏障，重置命令前后的任务不会同时驻留
-TaskScheduler。
+静态程序中的 `EVENT_REARM` 和 `SET_WEIGHT_WINDOW` 自动形成全窗口屏障，屏障命令
+前后的任务不会同时驻留 TaskScheduler。
 
 `NPU_VERSION` 位域固定如下：
 
@@ -5454,11 +5457,11 @@ $$
 | Softmax / Norm | 生成行数、行长度、mask 和参数 | CME 多遍读取并写整数输出 |
 | 任务依赖 | 为写入任务和读取任务分配事件，把引用直接写入 CMD | Event Table 检查成功或失败终态 |
 | Matrix 执行 | 安排 `DIRECT_GEMM`、GEMM、GEMM_ACCUM、GEMM_ACCUM_HOLD 和清零任务的次序与 L1 区域 | Direct 使用面板端口，公开 GEMM、本地部分和序列与不规则形状使用 Scalar 控制/存储/后处理；所有矩阵乘法复用同一套 16×16 PE |
-| 系统内存地址配置 | 模型编译器只分配存储区编号和 24-bit 区内偏移；部署配置给出各存储区物理基址和允许访问范围，驱动写入 LSC | 用提交时保存的基址加区内偏移形成物理地址；MIF 检查范围并发起 AXI 访问 |
+| 系统内存地址配置 | 模型编译器分配存储区编号和 24-bit 区内偏移；超过 16 MiB 的权重镜像由静态 `SET_WEIGHT_WINDOW` 分段；部署配置给出各存储区物理基址和允许访问范围，驱动写入 LSC | 非权重区使用提交时保存的基址加区内偏移；权重区使用 `WEIGHT_BASE + (weight_window << 24) + byte_offset`；MIF 检查范围并发起 AXI 访问 |
 | 错误处理 | 读取错误状态，决定重试、复位或停止 | 停止新请求、排空并报告 |
 
 > [!important] 软件地址要求
-> 模型编译器不得决定 SoC 物理基址。它只把 `base_select` 和 24-bit `byte_offset` 写入指令，并在清单中给出各存储区的已用字节数。部署配置必须提供 `INPUT_BASE`、`WEIGHT_BASE`、`WORK_BASE`、`OUTPUT_BASE`、`KV_BASE`、`M_AXI_ADDR_BASE` 和 `M_AXI_ADDR_LIMIT`。驱动必须检查 8B 对齐、40-bit 地址范围、区间容量和允许访问范围，再写入 LSC；不得把 CPU 普通指针值直接写入 NPU 地址寄存器。
+> 模型编译器不得决定 SoC 物理基址。它把 `base_select` 和 24-bit `byte_offset` 写入数据指令；权重镜像超过 16 MiB 时还要插入静态 `SET_WEIGHT_WINDOW`，并保证任一访问不跨 16 MiB 边界。清单给出各存储区的已用字节数和权重窗口数。部署配置必须提供 `INPUT_BASE`、`WEIGHT_BASE`、`WORK_BASE`、`OUTPUT_BASE`、`KV_BASE`、`M_AXI_ADDR_BASE` 和 `M_AXI_ADDR_LIMIT`。驱动必须检查 8B 对齐、40-bit 地址范围、区间容量和允许访问范围，再写入 LSC；不得把 CPU 普通指针值直接写入 NPU 地址寄存器。
 
 ### 18.1 上层模型编译器与低层汇编器
 

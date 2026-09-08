@@ -30,7 +30,7 @@ static int npu_frontend_descriptor_opcode_valid(
     uint8_t opcode)
 {
     if (engine == NPU_ENGINE_CONTROL) {
-        return opcode <= NPU_CTRL_GLOBAL_FENCE;
+        return opcode <= NPU_CTRL_SET_WEIGHT_WINDOW;
     }
     if (engine == NPU_ENGINE_DMA) {
         return opcode >= NPU_DMA_COPY_1D &&

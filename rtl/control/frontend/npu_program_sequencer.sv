@@ -328,12 +328,16 @@ module npu_program_sequencer #(
                 barrier_command_q <=
                   (npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
                    NPU_ENGINE_CONTROL) &&
-                  (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                   NPU_OPCODE_EVENT_REARM);
+                  ((npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                    NPU_OPCODE_EVENT_REARM) ||
+                   (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                    NPU_OPCODE_SET_WEIGHT_WINDOW));
                 if ((npu_cmd_engine({mif_rsp_rdata_i, command_low_q}) ==
                      NPU_ENGINE_CONTROL) &&
-                    (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
-                     NPU_OPCODE_EVENT_REARM) &&
+                    ((npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                      NPU_OPCODE_EVENT_REARM) ||
+                     (npu_cmd_opcode({mif_rsp_rdata_i, command_low_q}) ==
+                      NPU_OPCODE_SET_WEIGHT_WINDOW)) &&
                     ((outstanding_after_events != 0) ||
                      ack_pending_after_events)) begin
                   state_q <= SEQ_WAIT_BARRIER_BEFORE;

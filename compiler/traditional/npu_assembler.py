@@ -38,6 +38,7 @@ OPCODES = {
         "EVENT_REARM": 0x02,
         "EVENT_JOIN": 0x03,
         "GLOBAL_FENCE": 0x04,
+        "SET_WEIGHT_WINDOW": 0x05,
     },
     "dma": {
         "COPY_1D": 0x20,
@@ -133,6 +134,7 @@ _OPCODE_NAMES = (
     ("complex", "FP32_REQUANTIZE"),
     ("complex", "ARGMAX"),
     ("complex", "FP32_REDUCE_MAC"),
+    ("control", "SET_WEIGHT_WINDOW"),
 )
 OPCODE_FIELDS = {
     pair: opcode for opcode, pair in enumerate(_OPCODE_NAMES)
@@ -666,6 +668,18 @@ def encode_control_payload(
     opcode_name: str, fields: Mapping[str, Any], location: str
 ) -> int:
     payload = 0
+    if opcode_name == "SET_WEIGHT_WINDOW":
+        weight_window = parse_int(
+            fields.get("weight_window", 0),
+            f"{location}.weight_window", 0, 0xF,
+        )
+        unknown = set(fields) - {"weight_window"}
+        if unknown:
+            field = sorted(unknown)[0]
+            raise fail(f"{location}.{field}", "is not used by SET_WEIGHT_WINDOW")
+        return pack_field(
+            payload, weight_window, 76, 4, f"{location}.weight_window"
+        )
     engine_mask = parse_int(
         fields.get("engine_mask", 0), f"{location}.engine_mask", 0, 0xF
     )
@@ -2224,6 +2238,13 @@ def compile_document(
                 wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
             ):
                 raise fail(location, "NOP cannot carry wait or signal events")
+            if opcode_name == "SET_WEIGHT_WINDOW" and (
+                wait0 != EVENT_NONE or wait1 != EVENT_NONE or signal != EVENT_NONE
+            ):
+                raise fail(
+                    location,
+                    "SET_WEIGHT_WINDOW cannot carry wait or signal events",
+                )
             if opcode_name == "EVENT_JOIN" and (
                 wait0 == EVENT_NONE or wait1 == EVENT_NONE or signal == EVENT_NONE
             ):

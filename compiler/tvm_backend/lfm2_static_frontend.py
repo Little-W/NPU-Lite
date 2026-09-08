@@ -31,6 +31,8 @@ import lfm2_gguf
 FORMAT_VERSION = 1
 DEFAULT_CONTEXT_LENGTH = 4096
 ADDRESS_WINDOW_BYTES = 1 << 24
+WEIGHT_BINDING_ALIGNMENT = 1 << 15
+MAX_WEIGHT_WINDOWS = 16
 SHORTCONV_STATE_ROWS = 3
 TOKENIZER_MAGIC = b"LFMTOK1\0"
 TOKENIZER_HEADER_BYTES = 64
@@ -495,6 +497,70 @@ def _weight_binding(
     return result
 
 
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def _assign_weight_windows(
+    bindings: Sequence[dict[str, Any]],
+    linear_plans: Mapping[str, dict[str, Any]],
+) -> tuple[int, int]:
+    """Assign static external offsets and window-local refs to all weights."""
+
+    cursor = 0
+    for binding in bindings:
+        cursor = _align_up(cursor, WEIGHT_BINDING_ALIGNMENT)
+        byte_count = int(binding["export_bytes"])
+        binding["export_byte_offset"] = cursor
+        binding["first_weight_window"] = cursor // ADDRESS_WINDOW_BYTES
+        binding["last_weight_window"] = (
+            (cursor + max(1, byte_count) - 1) // ADDRESS_WINDOW_BYTES
+        )
+        plan = linear_plans.get(str(binding["name"]))
+        if plan is None:
+            if binding["first_weight_window"] != binding["last_weight_window"]:
+                raise LFM2FrontendError(
+                    f"raw constant {binding['name']!r} crosses a weight window"
+                )
+        else:
+            plan["export_byte_offset"] = cursor
+            weight_bytes = int(plan["packed_weight_bytes"])
+            q4 = plan["quantization"] == "native_q4_0"
+            for segment in plan["segments"]:
+                k_length = int(segment["k_length"])
+                matrix_bytes = k_length // (8 if q4 else 4) * 64
+                scale_bytes = int(segment["partial_rows"]) * 64
+                weight_global = cursor + int(segment["weight_byte_offset"])
+                scale_global = (
+                    cursor + weight_bytes + int(segment["scale_byte_offset"])
+                )
+                for label, absolute, span in (
+                    ("weight", weight_global, matrix_bytes),
+                    ("scale", scale_global, scale_bytes),
+                ):
+                    first = absolute // ADDRESS_WINDOW_BYTES
+                    last = (absolute + span - 1) // ADDRESS_WINDOW_BYTES
+                    if first != last:
+                        raise LFM2FrontendError(
+                            f"{binding['name']!r} segment {label} crosses "
+                            "a 16 MiB weight window"
+                        )
+                    segment[f"{label}_global_byte_offset"] = absolute
+                    segment[f"{label}_window"] = first
+                    segment[f"{label}_window_byte_offset"] = (
+                        absolute % ADDRESS_WINDOW_BYTES
+                    )
+                    segment[f"{label}_bytes"] = span
+        cursor += byte_count
+    windows = (cursor + ADDRESS_WINDOW_BYTES - 1) // ADDRESS_WINDOW_BYTES
+    if windows > MAX_WEIGHT_WINDOWS:
+        raise LFM2FrontendError(
+            f"weight image requires {windows} windows, maximum is "
+            f"{MAX_WEIGHT_WINDOWS}"
+        )
+    return cursor, windows
+
+
 def _layer_plan(
     layer: int,
     tensors: Mapping[str, lfm2_gguf.GGUFTensor],
@@ -872,6 +938,9 @@ def build_export_plan(
         _weight_binding(model, tensor, linear_plans.get(tensor.name))
         for tensor in ordered_weights
     ]
+    weight_image_bytes, weight_window_count = _assign_weight_windows(
+        weight_bindings, linear_plans
+    )
     matrix_commands = sum(
         int(plan["matrix_commands"]) for plan in linear_plans.values()
     )
@@ -1001,6 +1070,9 @@ def build_export_plan(
             "external_address_windows": sum(
                 int(binding["address_windows"]) for binding in weight_bindings
             ),
+            "external_weight_image_bytes": weight_image_bytes,
+            "weight_window_count": weight_window_count,
+            "weight_binding_alignment": WEIGHT_BINDING_ALIGNMENT,
         },
         "capability_gates": {
             "gguf_tensor_table_validated": True,
@@ -1010,7 +1082,8 @@ def build_export_plan(
             "rmsnorm_lowering_available": True,
             "persistent_generated_session_available": True,
             "external_constant_codegen_connected": False,
-            "instruction_level_address_rebase_available": False,
+            "instruction_level_address_rebase_available": True,
+            "static_weight_window_layout_available": True,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -1018,7 +1091,7 @@ def build_export_plan(
         "integration_gaps": [
             "stream native packed weights into external DDR artifacts without CPU copies",
             "lower exported linear schedules and operator topology into layer programs",
-            "rebase 24-bit global-address windows inside the static instruction stream",
+            "emit planned SET_WEIGHT_WINDOW barriers in the whole-model program",
             "bind ShortConv and KV state to the persistent generated session",
             "validate one complete token in CModel and SoC RTL simulation",
         ],

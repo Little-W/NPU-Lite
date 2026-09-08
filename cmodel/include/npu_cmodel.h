@@ -120,7 +120,8 @@ typedef enum {
     NPU_CTRL_EVENT_SIGNAL = 0x01,
     NPU_CTRL_EVENT_REARM = 0x02,
     NPU_CTRL_EVENT_JOIN = 0x03,
-    NPU_CTRL_GLOBAL_FENCE = 0x04
+    NPU_CTRL_GLOBAL_FENCE = 0x04,
+    NPU_CTRL_SET_WEIGHT_WINDOW = 0x05
 } npu_control_opcode_t;
 
 typedef enum {
@@ -429,6 +430,7 @@ typedef struct {
     npu_event_ref_t target;
     uint8_t join_mode;
     uint8_t engine_mask;
+    uint8_t weight_window;
 } npu_control_desc_t;
 
 typedef struct {
@@ -714,6 +716,8 @@ typedef struct {
     uint8_t *ddr;
     size_t ddr_size;
     uint64_t gaddr_base[6];
+    uint64_t weight_base_root;
+    uint8_t weight_window;
     uint64_t gaddr_addr_base;
     uint64_t gaddr_addr_limit;
     uint64_t cycle;

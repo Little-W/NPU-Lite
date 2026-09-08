@@ -135,6 +135,7 @@ module npu_task_scheduler #(
   logic [11:0]   task_command_id_q   [TASK_SLOTS];
   logic [3:0]    task_engine_q       [TASK_SLOTS];
   logic [7:0]    task_opcode_q       [TASK_SLOTS];
+  logic [3:0]    task_weight_window_q [TASK_SLOTS];
   logic [4:0]    task_header_flags_q [TASK_SLOTS];
   logic [11:0]   task_wait0_q        [TASK_SLOTS];
   logic [11:0]   task_wait1_q        [TASK_SLOTS];
@@ -303,6 +304,8 @@ module npu_task_scheduler #(
   logic [VECTOR_DISPATCH_DESC_W-1:0] vector_dispatch_desc_q;
   logic [COMPLEX_DISPATCH_DESC_W-1:0] complex_dispatch_desc_q;
   logic [127:0] dispatch_decode_cmd;
+  logic [3:0] weight_window_q;
+  logic [47:0] effective_weight_base;
   /*
    * Dispatch uses two registered stages.  The first captures a task command
    * from the task-command RAM; the second captures the decoded descriptor.
@@ -522,7 +525,10 @@ module npu_task_scheduler #(
   assign cmd_engine       = inline_engine;
   assign cmd_opcode       = inline_opcode;
   assign cmd_header_flags = {
-    cfe_cmd_i[84], 1'b0, cfe_cmd_i[85], cfe_cmd_i[86], cfe_cmd_i[87]
+    cfe_cmd_i[84] ||
+      ((inline_engine == NPU_ENGINE_CONTROL) &&
+       (inline_opcode == NPU_OPCODE_SET_WEIGHT_WINDOW)),
+    1'b0, cfe_cmd_i[85], cfe_cmd_i[86], cfe_cmd_i[87]
   };
   assign cmd_wait0        = npu_cmd_wait0(cfe_cmd_i);
   assign cmd_wait1        = npu_cmd_wait1(cfe_cmd_i);
@@ -538,11 +544,13 @@ module npu_task_scheduler #(
    */
   assign dispatch_decode_cmd =
     decode_build_phase_q ? dispatch_decode_cmd_q : cfe_cmd_i;
+  assign effective_weight_base =
+    weight_base_i + {20'd0, weight_window_q, 24'd0};
 
   npu_inline_desc_decode u_shared_decode (
     .cmd_i(dispatch_decode_cmd),
     .input_base_i(input_base_i),
-    .weight_base_i(weight_base_i),
+    .weight_base_i(effective_weight_base),
     .work_base_i(work_base_i),
     .output_base_i(output_base_i),
     .kv_base_i(kv_base_i),
@@ -2149,6 +2157,22 @@ module npu_task_scheduler #(
       !(dma_active_q || dma_dispatch_valid_q)
   };
 
+  /*
+   * The compiler groups weight references into 16 MiB windows.  Window
+   * changes are ordered control tasks, so every older user of the previous
+   * window has completed before this register changes and every younger task
+   * remains blocked until the change commits.
+   */
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n || abort_i) begin
+      weight_window_q <= 4'd0;
+    end else if (control_exec_task_valid &&
+                 (task_opcode_q[control_exec_slot_q] ==
+                  NPU_OPCODE_SET_WEIGHT_WINDOW)) begin
+      weight_window_q <= task_weight_window_q[control_exec_slot_q];
+    end
+  end
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       dma_active_q               <= 1'b0;
@@ -2222,6 +2246,7 @@ module npu_task_scheduler #(
         task_command_id_q[slot]   <= 12'd0;
         task_engine_q[slot]       <= 4'd0;
         task_opcode_q[slot]       <= 8'd0;
+        task_weight_window_q[slot] <= 4'd0;
         task_header_flags_q[slot] <= 5'd0;
         task_wait0_q[slot]        <= NPU_EVENT_NONE;
         task_wait1_q[slot]        <= NPU_EVENT_NONE;
@@ -2541,6 +2566,8 @@ module npu_task_scheduler #(
           cmd_admit_command_id_q;
         task_engine_q[cmd_admit_slot_q] <= cmd_admit_engine_q;
         task_opcode_q[cmd_admit_slot_q] <= cmd_admit_opcode_q;
+        task_weight_window_q[cmd_admit_slot_q] <=
+          cmd_admit_cmd_q[79:76];
         task_header_flags_q[cmd_admit_slot_q] <=
           cmd_admit_header_flags_q |
           {1'b0, cmd_admit_cmd_q[75], 3'd0};

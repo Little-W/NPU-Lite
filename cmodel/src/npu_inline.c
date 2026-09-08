@@ -49,7 +49,8 @@ enum {
     NPU_CMD_OPCODE_COMPLEX_FP32_MAC = 40,
     NPU_CMD_OPCODE_COMPLEX_FP32_REQUANTIZE = 41,
     NPU_CMD_OPCODE_COMPLEX_ARGMAX = 42,
-    NPU_CMD_OPCODE_COMPLEX_FP32_REDUCE_MAC = 43
+    NPU_CMD_OPCODE_COMPLEX_FP32_REDUCE_MAC = 43,
+    NPU_CMD_OPCODE_SET_WEIGHT_WINDOW = 44
 };
 
 static uint64_t npu_inline_mask(uint32_t width)
@@ -326,7 +327,12 @@ static npu_status_t npu_inline_decode_control(
     request->desc.control.event1 = cmd->wait_event[1];
     request->desc.control.target = cmd->signal_event;
     request->desc.control.join_mode = (uint8_t)join_mode;
-    request->desc.control.engine_mask = (uint8_t)engine_mask;
+    request->desc.control.engine_mask =
+        cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW
+            ? 0u : (uint8_t)engine_mask;
+    request->desc.control.weight_window =
+        cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW
+            ? (uint8_t)engine_mask : 0u;
     meta->control_join_mode = (uint8_t)join_mode;
     meta->control_engine_mask = (uint8_t)engine_mask;
 
@@ -341,6 +347,7 @@ static npu_status_t npu_inline_decode_control(
         npu_inline_bits(cmd, 64u, 11u) != 0u ||
         (cmd->opcode != NPU_CTRL_EVENT_JOIN && join_mode != 0u) ||
         (cmd->opcode != NPU_CTRL_GLOBAL_FENCE &&
+         cmd->opcode != NPU_CTRL_SET_WEIGHT_WINDOW &&
          engine_mask != 0u)) {
         return NPU_STATUS_BAD_DESC;
     }
@@ -363,6 +370,12 @@ static npu_status_t npu_inline_decode_control(
     }
     if (cmd->opcode == NPU_CTRL_GLOBAL_FENCE &&
         (engine_mask == 0u || (engine_mask & ~0x0fu) != 0u)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW &&
+        (cmd->wait_event[0].id != 0xffu ||
+         cmd->wait_event[1].id != 0xffu ||
+         cmd->signal_event.id != 0xffu)) {
         return NPU_STATUS_BAD_DESC;
     }
     return NPU_STATUS_SUCCESS;
@@ -1778,10 +1791,13 @@ int npu_inline_opcode_decode(uint8_t opcode_field,
                              uint8_t *opcode)
 {
     if (engine == (npu_engine_t *)0 || opcode == (uint8_t *)0 ||
-        opcode_field > NPU_CMD_OPCODE_COMPLEX_FP32_REDUCE_MAC) {
+        opcode_field > NPU_CMD_OPCODE_SET_WEIGHT_WINDOW) {
         return 0;
     }
-    if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
+    if (opcode_field == NPU_CMD_OPCODE_SET_WEIGHT_WINDOW) {
+        *engine = NPU_ENGINE_CONTROL;
+        *opcode = NPU_CTRL_SET_WEIGHT_WINDOW;
+    } else if (opcode_field <= NPU_CMD_OPCODE_GLOBAL_FENCE) {
         *engine = NPU_ENGINE_CONTROL;
         *opcode = opcode_field;
     } else if (opcode_field <= NPU_CMD_OPCODE_DMA_SPLIT) {
@@ -1860,6 +1876,11 @@ int npu_inline_opcode_encode(npu_engine_t engine,
 {
     if (opcode_field == (uint8_t *)0) {
         return 0;
+    }
+    if (engine == NPU_ENGINE_CONTROL &&
+        opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
+        *opcode_field = NPU_CMD_OPCODE_SET_WEIGHT_WINDOW;
+        return 1;
     }
     if (engine == NPU_ENGINE_CONTROL &&
         opcode <= NPU_CTRL_GLOBAL_FENCE) {
@@ -1993,6 +2014,10 @@ npu_status_t npu_inline_decode_task(
     memset(request, 0, sizeof(*request));
     memset(meta, 0, sizeof(*meta));
     request->cmd = *cmd;
+    if (cmd->engine == NPU_ENGINE_CONTROL &&
+        cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
+        request->cmd.header_flags |= (uint16_t)(1u << 4u);
+    }
     request->cmd.user_tag = cmd->command_id;
     request->desc_version = NPU_INLINE_DESC_VERSION;
     request->desc_bytes = NPU_WIRE_CMD_BYTES;

@@ -205,9 +205,9 @@ ShortConv 内核的独立命令生成与 CModel 门禁已经建立。完整 LFM 
 
 ### 10.3 P2：解决 16 MiB 指令地址窗口
 
-当前每个地址根的相对偏移只有 24 bit。单层固定数据为 10.82 MB 或 11.49 MB，可逐层安排；83.89 MB 的 LM Head 需要 16 个约 5.24 MB 的词表块。建议新增排空型 `GADDR_REBASE_REL(selector, signed_delta)` 控制指令：前序任务和 ACK 全部完成后更新指定地址根，后续命令使用新根，program 结束前恢复初值。
+每个 `AREF28` 的相对偏移只有 24 bit。现已新增 cmd128 field 44、内部 opcode `0x05` 的 `SET_WEIGHT_WINDOW`：payload `[79:76]` 指定 0～15 号 16 MiB 权重窗口，后续权重物理地址为 `WEIGHT_BASE + (window << 24) + byte_offset`。Sequencer 在窗口切换前排空前序任务与 ACK，窗口命令完成后才提交后继任务；TaskScheduler 也强制设置 ordered，因此窗口切换期间不存在旧、新地址根交叉使用。
 
-16 个 layer window 加 16 个 LM Head window 约需 32 次地址根更新。验收要求 83,456 条线性基础命令和其他算子命令只执行一次 `program_launch`，地址越界、未对齐和任务未排空时必须报错。
+实际 GGUF 的 Direct 权重与 scale 已按 32 KiB 对齐完成静态布局：镜像为 265,256,960 byte，占满 16 个窗口，距 256 MiB 上限还剩 3,178,496 byte；19,072 个 Matrix 分段的权重和 scale 访问均不跨窗口。当前剩余工作是把规划中的窗口号转换成整模型程序里的 `SET_WEIGHT_WINDOW` 屏障，并生成最终权重镜像。验收要求 83,456 条线性基础命令和其他算子命令只执行一次 `program_launch`，程序末尾恢复窗口 0，地址越界、未对齐或分段跨窗口必须在编译期报错。
 
 ### 10.4 P3：A 保留和 Matrix→Complex 流水
 

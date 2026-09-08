@@ -2415,7 +2415,9 @@ void npu_single_core_cycle_core_tick(
     single_eval_lsc(&top->lsc, &lsc_inputs, &lsc_outputs);
     top->ts.wire_limits.gaddr_base[0] = 0u;
     top->ts.wire_limits.gaddr_base[1] = lsc_outputs.input_base;
-    top->ts.wire_limits.gaddr_base[2] = lsc_outputs.weight_base;
+    top->ts.wire_limits.gaddr_base[2] =
+        lsc_outputs.weight_base +
+        ((uint64_t)top->ts.weight_window << 24u);
     top->ts.wire_limits.gaddr_base[3] = lsc_outputs.work_base;
     top->ts.wire_limits.gaddr_base[4] = lsc_outputs.output_base;
     top->ts.wire_limits.gaddr_base[5] = lsc_outputs.kv_base;

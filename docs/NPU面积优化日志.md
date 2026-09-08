@@ -617,3 +617,20 @@ MatMul，16 个输出值全部正确；初始化阶段 memory copy callback 为 
 weight region 大小、offset 和缩小后的 workspace。本项降低固件尺寸、启动流量和 DDR
 工作区需求，不修改 RTL，不计入面积或 100 MHz 时序结果。完整 LFM Direct 镜像仍需
 下一步解决单个全局地址区的 24-bit offset 上限。
+
+### 2026-09-09：LFM2 静态权重窗口和 256 MiB 常驻镜像布局
+
+新增 cmd128 field 44、内部 Control opcode `0x05` 的 `SET_WEIGHT_WINDOW`。payload
+`[79:76]` 选择 0～15 号窗口，后续权重地址使用
+`WEIGHT_BASE + (window << 24) + byte_offset`。Program Sequencer 在窗口命令提交前
+排空前序任务与 completion ACK，窗口命令完成并 ACK 后才恢复取指；TaskScheduler
+同时强制该命令为 ordered，并在 reset/abort 时恢复窗口 0。RTL、CModel、驱动和
+Python 汇编器同步了编码、合法性检查和执行语义。
+
+LFM2 静态前端现在按 32 KiB 对齐给实际 GGUF 的全部外部绑定分配导出位置。最终布局
+为 265,256,960 byte，共 16 个 16 MiB 窗口，距 256 MiB 上限剩 3,178,496 byte；
+19,072 个 Matrix 分段的权重和 scale 访问全部位于单一窗口内，跨窗口访问在编译期
+直接报错。Python 44 项、Driver、CModel 43 项、Program Sequencer 和聚焦的 inline
+scheduler 回归均通过。整模型程序仍需把规划中的窗口号实际展开为屏障并生成最终
+权重镜像，因此本项不宣称完成 LFM token 导出。本项尚无 Vivado 面积或 100 MHz
+时序数据，不计作面积优化结果。

@@ -221,7 +221,8 @@ static int npu_wire_opcode_valid(npu_engine_t engine, uint8_t opcode)
                opcode == NPU_CTRL_EVENT_SIGNAL ||
                opcode == NPU_CTRL_EVENT_REARM ||
                opcode == NPU_CTRL_EVENT_JOIN ||
-               opcode == NPU_CTRL_GLOBAL_FENCE;
+               opcode == NPU_CTRL_GLOBAL_FENCE ||
+               opcode == NPU_CTRL_SET_WEIGHT_WINDOW;
     }
     if (engine == NPU_ENGINE_DMA) {
         return opcode == NPU_DMA_COPY_1D ||
@@ -762,6 +763,18 @@ static npu_status_t npu_wire_decode_control(
             common->dst_addr != 0u ||
             !npu_wire_event_is_none(cmd->wait_event[0]) ||
             !npu_wire_event_is_none(cmd->wait_event[1])) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    } else if (cmd->opcode == NPU_CTRL_SET_WEIGHT_WINDOW) {
+        if (common->op_flags != 0u ||
+            common->src0_addr != 0u || common->src1_addr != 0u ||
+            common->dst_addr != 0u || common->aux0_addr != 0u ||
+            !npu_wire_event_is_none(cmd->wait_event[0]) ||
+            !npu_wire_event_is_none(cmd->wait_event[1]) ||
+            !npu_wire_event_is_none(cmd->signal_event) ||
+            request->desc.control.join_mode != 0u ||
+            request->desc.control.engine_mask != 0u ||
+            request->desc.control.weight_window > 15u) {
             return NPU_STATUS_BAD_DESC;
         }
     } else {

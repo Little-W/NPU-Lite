@@ -79,9 +79,9 @@ class CommandTests(unittest.TestCase):
             ),
             16,
         )
-        with self.assertRaisesRegex(npu_assembler.CompileError, "0..43"):
+        with self.assertRaisesRegex(npu_assembler.CompileError, "0..44"):
             npu_assembler.encode_command128(
-                0, 1, 44, 1, 0, 0, "none", "none", "none"
+                0, 1, 45, 1, 0, 0, "none", "none", "none"
             )
         self.assertEqual(
             len(npu_assembler.encode_command128(
@@ -589,6 +589,31 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((high >> 32) & 0xFFFF, 0xFFFF)
         document["operations"][1]["wait_events"] = [3]
         with self.assertRaisesRegex(npu_assembler.CompileError, "has no waits"):
+            npu_assembler.compile_document(document)
+
+    def test_control_weight_window_encodes_ordered_static_switch(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": "weights_11",
+                    "engine": "control",
+                    "opcode": "SET_WEIGHT_WINDOW",
+                    "fields": {"control": {"weight_window": 11}},
+                }
+            ],
+        }
+        operations, _commands = npu_assembler.compile_document(document)
+        low, high = struct.unpack("<QQ", operations[0].command)
+        self.assertEqual(low, 0)
+        self.assertEqual((high >> 12) & 0xF, 11)
+        self.assertEqual((high >> 58) & 0x3F, 44)
+        document["operations"][0]["wait_events"] = [3]
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "cannot carry wait or signal"
+        ):
             npu_assembler.compile_document(document)
 
     def test_event_id_reuse_requires_rearm(self) -> None:

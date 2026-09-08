@@ -46,8 +46,11 @@ ShortConv 的 `in_proj` 和 `out_proj` 已可由 Q4 Matrix 路径执行，10 层
 148 个张量和 ShortConv/Attention 层序列，并导出完整的逐层算子拓扑、外部权重绑定、
 ShortConv/KV 常驻状态及所有原生 Q4_0/Q6_K 线性分段。实际模型导出值为 93 个线性
 张量、19,072 条 Matrix、26,240 条 Reduce、354,418,688 MAC；这些数值与独立性能
-预算器一致。规划 manifest 明确保留 `whole_model_npu_program_emitted=false`，因为外部
-常量 codegen、24-bit 地址窗口重定位和逐层 program 连接仍待完成。
+预算器一致。外部权重已按 32 KiB 对齐分配为 265,256,960-byte 镜像，共使用 16 个
+16 MiB 窗口；全部 19,072 个 Matrix 分段的权重和 scale 均位于单一窗口内。硬件、
+CModel、驱动和汇编器已实现静态 `SET_WEIGHT_WINDOW` 屏障，窗口切换不需要 CPU 改写
+基址寄存器。规划 manifest 仍保留 `whole_model_npu_program_emitted=false`，因为最终
+权重镜像 codegen、窗口屏障插入和逐层 program 连接尚未完成。
 
 同一导出过程生成定长 token 记录表和连续字节区。目标端根据 token ID 进行 O(1)
 查表，不运行 Python tokenizer，也不重新解码已生成的历史。生成的无动态内存 C 循环

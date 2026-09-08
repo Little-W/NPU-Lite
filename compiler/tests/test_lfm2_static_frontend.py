@@ -127,6 +127,20 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertEqual(totals["linear_program_commands_min"], 83_456)
         self.assertEqual(totals["source_parameter_bytes"], 216_923_136)
         self.assertEqual(totals["export_parameter_bytes"], 263_715_840)
+        self.assertEqual(totals["external_weight_image_bytes"], 265_256_960)
+        self.assertEqual(totals["weight_window_count"], 16)
+        self.assertEqual(totals["weight_binding_alignment"], 32_768)
+
+        for linear in plan["linear_plans"].values():
+            for segment in linear["segments"]:
+                for kind in ("weight", "scale"):
+                    offset = segment[f"{kind}_window_byte_offset"]
+                    byte_count = segment[f"{kind}_bytes"]
+                    self.assertLess(offset + byte_count, (1 << 24) + 1)
+                    self.assertEqual(
+                        segment[f"{kind}_global_byte_offset"] // (1 << 24),
+                        segment[f"{kind}_window"],
+                    )
 
         state = plan["persistent_state"]
         self.assertEqual(state["shortconv_layers"], 10)
@@ -138,6 +152,8 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         gates = plan["capability_gates"]
         self.assertTrue(gates["whole_model_topology_exported"])
         self.assertTrue(gates["native_linear_schedules_exported"])
+        self.assertTrue(gates["instruction_level_address_rebase_available"])
+        self.assertTrue(gates["static_weight_window_layout_available"])
         self.assertFalse(gates["whole_model_npu_program_emitted"])
         self.assertFalse(gates["one_token_cmodel_validated"])
 
