@@ -2022,6 +2022,125 @@ def build_embedding_first_norm_kernel_document(
     return document
 
 
+def build_embedding_first_shortconv_in_proj_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    weight_l1_addr: int = LINEAR_B_L1,
+    partial_l1_addr: int = LINEAR_PARTIAL_L1,
+    scale_l1_addr: int = LINEAR_SCALE_L1,
+    accumulator_l1_addr: int = LINEAR_ACC_L1,
+) -> dict[str, Any]:
+    """Connect token lookup through the first real ShortConv projection.
+
+    The producer and consumer share the compiler-selected
+    ``FIRST_NORM_OUTPUT_L1`` allocation.  Runtime software therefore writes
+    only the scalar token ID; it never reads, requantizes, or copies the
+    1,024-element activation between the Complex and Matrix engines.
+    """
+
+    tensor_name = "blk.0.shortconv.in_proj.weight"
+    calibration = plan.get("calibration")
+    linear_plans = plan.get("linear_plans")
+    if not isinstance(calibration, Mapping) or not isinstance(
+        linear_plans, Mapping
+    ):
+        raise LFM2FrontendError(
+            "first ShortConv projection requires a calibrated linear plan"
+        )
+    activation_scales = calibration.get("activation_scales")
+    linear = linear_plans.get(tensor_name)
+    if not isinstance(activation_scales, Mapping) or not isinstance(
+        linear, Mapping
+    ):
+        raise LFM2FrontendError(
+            "first ShortConv projection has no bound producer scale"
+        )
+    producer_scale = _binary32_scale(
+        activation_scales.get("layer_0_mixer_norm"),
+        "activation_scales.layer_0_mixer_norm",
+    )
+    consumer_scale = _binary32_scale(
+        linear.get("activation_scale"),
+        f"linear_input_scales.{tensor_name}",
+    )
+    if producer_scale != consumer_scale:
+        raise LFM2FrontendError(
+            "first ShortConv projection input scale does not match the "
+            "layer-0 mixer Norm output scale"
+        )
+
+    document = build_embedding_first_norm_kernel_document(plan)
+    linear_document = build_native_linear_kernel_document(
+        plan,
+        tensor_name,
+        activation_l1_addr=FIRST_NORM_OUTPUT_L1,
+        weight_l1_addr=weight_l1_addr,
+        partial_l1_addr=partial_l1_addr,
+        scale_l1_addr=scale_l1_addr,
+        accumulator_l1_addr=accumulator_l1_addr,
+    )
+    collisions = set(document["tensors"]) & set(linear_document["tensors"])
+    if collisions:
+        raise AssertionError(
+            "composed first-layer program has duplicate tensors: "
+            + ", ".join(sorted(collisions))
+        )
+    document["tensors"].update(linear_document["tensors"])
+    document["operations"].extend(linear_document["operations"])
+    for index, operation in enumerate(document["operations"]):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+
+    document["metadata"] = {
+        "artifact_kind": "lfm2_embedding_first_shortconv_in_proj_cmd128",
+        "token_id_l1_addr": EMBED_INDEX_L1,
+        "norm_output_l1_addr": FIRST_NORM_OUTPUT_L1,
+        "output_l1_addr": accumulator_l1_addr,
+        "output_elements": int(linear["shape_k_n"][1]),
+        "output_dtype": "fp32_bits",
+        "command_count": len(document["operations"]),
+        "runtime_cpu_bytes_per_token": 4,
+        "runtime_cpu_vector_math": False,
+        "intermediate_cpu_copy_bytes": 0,
+        "producer_scale": producer_scale,
+        "consumer_scale": consumer_scale,
+        "weight_window": int(linear_document["metadata"]["final_weight_window"]),
+        "whole_token_executable": False,
+    }
+    return document
+
+
+def write_embedding_first_shortconv_in_proj_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Persist the first connected LFM2 entry chain as cmd128."""
+
+    document = build_embedding_first_shortconv_in_proj_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    artifact = {
+        "format": "lfm2_embedding_first_shortconv_in_proj_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "runtime_cpu_bytes_per_token": 4,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "whole_token_executable": False,
+    }
+    plan["first_layer_entry_artifact"] = artifact
+    plan["capability_gates"]["first_layer_entry_program_emitted"] = True
+    return artifact
+
+
 def build_real_shortconv_core_description(
     source: str | Path,
     plan: Mapping[str, Any],
@@ -3200,6 +3319,7 @@ def build_export_plan(
             "linear_activation_scales_bound": False,
             "real_rmsnorm_kernel_available": False,
             "static_rmsnorm_parameter_layout_available": False,
+            "first_layer_entry_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -3227,6 +3347,7 @@ def write_export_plan(
     weight_output: str | Path | None = None,
     embedding_output: str | Path | None = None,
     linear_backbone_output: str | Path | None = None,
+    first_layer_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
@@ -3254,6 +3375,8 @@ def write_export_plan(
         write_native_q6_embedding_image(path, model, plan, embedding_output)
     if linear_backbone_output is not None:
         write_linear_backbone_image(plan, linear_backbone_output)
+    if first_layer_output is not None:
+        write_embedding_first_shortconv_in_proj_image(plan, first_layer_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -3277,6 +3400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--weight-output", type=Path)
     parser.add_argument("--embedding-output", type=Path)
     parser.add_argument("--linear-backbone-output", type=Path)
+    parser.add_argument("--first-layer-output", type=Path)
     parser.add_argument("--calibration-profile", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
@@ -3297,6 +3421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         weight_output=arguments.weight_output,
         embedding_output=arguments.embedding_output,
         linear_backbone_output=arguments.linear_backbone_output,
+        first_layer_output=arguments.first_layer_output,
         calibration_profile=arguments.calibration_profile,
         weight_progress=weight_progress,
     )
@@ -3325,6 +3450,7 @@ __all__ = [
     "LFM2FrontendError",
     "apply_static_calibration_profile",
     "build_embedding_first_norm_kernel_document",
+    "build_embedding_first_shortconv_in_proj_kernel_document",
     "build_export_plan",
     "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",
@@ -3336,6 +3462,7 @@ __all__ = [
     "build_tokenizer_image",
     "load_static_calibration_profile",
     "write_external_weight_image",
+    "write_embedding_first_shortconv_in_proj_image",
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",
     "write_export_plan",

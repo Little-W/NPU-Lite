@@ -93,6 +93,14 @@ FP32 输出逐位一致，当前保守 ordered 调度为 741,510 cycle。该周�
 和 Reduce 被串行化的问题，后续整模型接入必须加入双缓冲与跨引擎流水，不能把这一
 功能基线直接外推为最终性能。
 
+首层入口现已形成可直接导出的连续 cmd128：Q6 embedding、INT8 重量化、首层
+RMSNorm 和 `shortconv.in_proj` 共 789 条命令、12,624 byte。编译器让 Norm 输出和
+Matrix A 使用同一 L1 地址，并在导出时拒绝生产者/消费者 scale 不一致的计划；目标
+CPU 每 token 只写 4-byte token ID，中间张量 CPU 搬运为 0 byte。真实权重 CModel
+验证 3,072/3,072 个 FP32 投影结果逐位一致，总计 746,569 cycle，即 100 MHz 下
+7.46569 ms。这个周期仍是 ordered 功能基线，后续需要将 in-proj 输出接到 ShortConv
+gate/状态核并重叠权重 DMA、Matrix 与 Reduce。
+
 线性内核的 activation、weight staging、partial、scale 和 FP32 accumulator 五个 L1
 基址现均由编译器构造参数给出。生成前会检查 16-byte 对齐、1 MiB L1 边界和五段互不
 重叠；因此 embedding、Norm、ShortConv 三路输出、Attention Q/K/V 和 FFN 分支可以

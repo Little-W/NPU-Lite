@@ -832,3 +832,20 @@ logit 的精度门禁。未修改 RTL，不计作面积或 100 MHz 时序优化�
 组参数记录窗口、偏移、scale、gamma 误差和内容哈希，目标端通过 NPU DMA 装载。
 该项首次验证 LFM 实际相邻算子的零 Host 中转，尚未连接首层 ShortConv 投影与状态。
 未修改 RTL，不计作面积或 100 MHz 时序优化。
+
+### 2026-09-09：首层 Norm 到 ShortConv in-proj 的静态直连
+
+LFM2 静态前端新增首层入口组合器和 `--first-layer-output` 正式导出选项，将已经验证的
+Q6 embedding、INT8 重量化和首层 RMSNorm 直接接到真实
+`blk.0.shortconv.in_proj.weight[1024,3072]`。Norm 输出与 Matrix A 共享编译器分配的
+L1 地址，生成器会校验该输出的 INT8 scale 与 Q4_0 scale record 中折叠的 activation
+scale 完全相同；不匹配时拒绝生成，避免静默数值错误。组合程序重新全局分配 command
+ID，可由 Sequencer 连续执行。
+
+实际校准计划导出 789 条 cmd128、12,624 byte，SHA-256 为
+`32a9de4481b9ff8ce206b04bb2f414e3908ff1ac4e3db53984c521f3a9f5b3dc`。运行时 CPU 只写
+4-byte token ID，两个算子边界的 CPU copy 均为 0 byte，也不执行向量或浮点运算。
+CModel 使用真实 Q6 embedding、真实 gamma 和真实 Q4_0 投影权重，验证 3,072/3,072
+个 FP32 输出逐位一致，计数为 746,569 cycle，即 100 MHz 下 7.46569 ms。该数据是
+ordered 功能基线；尚未接入本层 ShortConv gate、卷积状态和 out-proj，因此
+`whole_token_executable` 保持 false。本项未修改 RTL，不计作面积或时序优化。

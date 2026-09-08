@@ -162,7 +162,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   --calibration-profile build/lfm2/lfm2.calibration.json \
   --weight-output build/lfm2/lfm2.weights.bin \
   --embedding-output build/lfm2/lfm2.embedding.bin \
-  --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin
+  --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin \
+  --first-layer-output build/lfm2/lfm2.first_layer_entry.cmd.bin
 ```
 
 `lfm2_reference_calibrate.py` 是只在开发主机运行的编译期工具，需要 PyTorch、NumPy
@@ -189,6 +190,13 @@ CModel 验证 1,024/1,024 个结果一致，计数为 5,059 cycle。45 组 INT8 
 参数及 embedding 重量化参数共 37,504 byte，写入权重布局原有的 32 KiB 对齐空隙，
 权重镜像仍为 265,502,720 byte。包含这些静态参数的镜像 SHA-256 为
 `18081fc9692846f1ad9a7c7b50e5bbbba618476a3ebc4112eafb475c5444a70e`。
+
+`--first-layer-output` 进一步把这段程序直接接到真实
+`blk.0.shortconv.in_proj.weight`。Norm 的 INT8 输出地址直接作为 Matrix A 地址，生成
+前严格检查生产者 scale 与线性权重中折叠的 activation scale 相同。实际产物为 789 条
+cmd128、12,624 byte，运行时 CPU 仍只写 4-byte token ID，中间 CPU copy 为 0 byte；
+CModel 对真实 Q6 embedding、gamma 和 Q4_0 投影验证 3,072/3,072 个 FP32 输出逐位
+一致，共 746,569 cycle。该产物完成首层入口三算子链，尚不是完整 token 程序。
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
 常驻状态、93 个原生量化线性张量的 19,072 条 Matrix 与 26,240 条 Reduce
