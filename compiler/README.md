@@ -153,7 +153,8 @@ python3 compiler/tvm_backend/lfm2_static_frontend.py \
   build/lfm2/lfm2.static_export_plan.json \
   --context-length 4096 \
   --weight-output build/lfm2/lfm2.weights.bin \
-  --embedding-output build/lfm2/lfm2.embedding.bin
+  --embedding-output build/lfm2/lfm2.embedding.bin \
+  --linear-backbone-output build/lfm2/lfm2.linear_backbone.cmd.bin
 ```
 
 该入口严格检查 16 层拓扑和 148 个权重张量，导出逐层算子顺序、ShortConv/KV
@@ -169,6 +170,13 @@ Matrix 分段的 code 与 scale 同窗交织，完整线性路径只需 16 次�
 `blk.0.shortconv.in_proj.weight[1024,3072]` Q4 内核的 769 条命令已通过 CModel，
 3,072 个 FP32 输出逐位一致。当前 741,510-cycle 结果采用保守 ordered 调度，后续仍需
 通过 DMA/Matrix/Complex 双缓冲流水压缩周期。
+
+`--linear-backbone-output` 会把整模型 93 次原生 Q4/Q6 线性调用合并为一份可由
+Sequencer 单次启动读取的 cmd128 镜像。当前真实模型产物为 83,565 条命令、
+1,337,040 byte，只包含 16 条 `SET_WEIGHT_WINDOW`；命令 ID 按硬件 1,024 项容量循环
+复用。该中间产物用于验证全模型线性命令容量和权重窗口遍历，manifest 明确记录
+`whole_token_executable=false`；非线性算子和激活数据流接入前不得直接启动它作为
+推理程序。
 
 `--embedding-output` 为绑定的 `token_embd.weight` 生成 token-indexed Q6
 embedding 视图。每个 2,048-byte 定长记录包含 1,024 个 signed Q6 code 和

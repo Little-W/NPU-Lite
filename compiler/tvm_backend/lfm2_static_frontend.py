@@ -1060,6 +1060,182 @@ def build_native_linear_kernel_document(
     }
 
 
+def _linear_tensor_use_order(plan: Mapping[str, Any]) -> list[str]:
+    layers = plan.get("layers")
+    final_operations = plan.get("final_operations")
+    if not isinstance(layers, Sequence) or isinstance(layers, (str, bytes)):
+        raise LFM2FrontendError("export plan has no layer topology")
+    if not isinstance(final_operations, Sequence) or isinstance(
+        final_operations, (str, bytes)
+    ):
+        raise LFM2FrontendError("export plan has no final operation topology")
+    order: list[str] = []
+    for layer in layers:
+        if not isinstance(layer, Mapping):
+            raise LFM2FrontendError("export plan layer must be an object")
+        operations = layer.get("operations")
+        if not isinstance(operations, Sequence) or isinstance(
+            operations, (str, bytes)
+        ):
+            raise LFM2FrontendError("export plan layer has no operations")
+        for operation in operations:
+            if not isinstance(operation, Mapping):
+                raise LFM2FrontendError("export plan operation must be an object")
+            if operation.get("operator") not in (
+                "NativeQ4Linear",
+                "NativeQ6Linear",
+            ):
+                continue
+            weights = operation.get("weights")
+            if not isinstance(weights, list) or len(weights) != 1:
+                raise LFM2FrontendError(
+                    "native linear operation must bind exactly one weight"
+                )
+            order.append(str(weights[0]))
+    for operation in final_operations:
+        if not isinstance(operation, Mapping):
+            raise LFM2FrontendError("final operation must be an object")
+        if operation.get("operator") not in (
+            "NativeQ4Linear",
+            "NativeQ6Linear",
+        ):
+            continue
+        weights = operation.get("weights")
+        if not isinstance(weights, list) or len(weights) != 1:
+            raise LFM2FrontendError(
+                "native final linear operation must bind exactly one weight"
+            )
+        order.append(str(weights[0]))
+    return order
+
+
+def build_linear_backbone_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    activation_l1_addr: int = LINEAR_A_L1,
+    weight_l1_addr: int = LINEAR_B_L1,
+    partial_l1_addr: int = LINEAR_PARTIAL_L1,
+    scale_l1_addr: int = LINEAR_SCALE_L1,
+    accumulator_l1_addr: int = LINEAR_ACC_L1,
+) -> dict[str, Any]:
+    """Concatenate every real LFM linear schedule into one cmd128 stream.
+
+    This is a structural whole-program milestone.  It proves command-count,
+    command-ID reuse and window traversal for all model linears, while the
+    metadata deliberately prevents treating the stream as a complete token:
+    producer operators must still populate the shared activation buffer and
+    consume each accumulator before the following linear clears it.
+    """
+
+    tensor_names = _linear_tensor_use_order(plan)
+    if not tensor_names:
+        raise LFM2FrontendError("export plan contains no native linear operations")
+    operations: list[dict[str, Any]] = []
+    current_window = 0
+
+    def materialize(value: Any, tensors: Mapping[str, Any]) -> Any:
+        if isinstance(value, str) and value in tensors:
+            return dict(tensors[value])
+        if isinstance(value, dict):
+            return {key: materialize(item, tensors) for key, item in value.items()}
+        if isinstance(value, list):
+            return [materialize(item, tensors) for item in value]
+        return value
+
+    for tensor_name in tensor_names:
+        document = build_native_linear_kernel_document(
+            plan,
+            tensor_name,
+            initial_weight_window=current_window,
+            restore_weight_window=False,
+            activation_l1_addr=activation_l1_addr,
+            weight_l1_addr=weight_l1_addr,
+            partial_l1_addr=partial_l1_addr,
+            scale_l1_addr=scale_l1_addr,
+            accumulator_l1_addr=accumulator_l1_addr,
+        )
+        tensors = document["tensors"]
+        for source_operation in document["operations"]:
+            operation = materialize(source_operation, tensors)
+            operation["command_id"] = len(operations) % (
+                npu_assembler.MAX_COMMAND_ID + 1
+            )
+            operations.append(operation)
+        current_window = int(document["metadata"]["final_weight_window"])
+    if current_window != 0:
+        operations.append(
+            {
+                "name": "lfm2.linear_backbone.restore_weight_window",
+                "command_id": len(operations)
+                % (npu_assembler.MAX_COMMAND_ID + 1),
+                "engine": "control",
+                "opcode": "SET_WEIGHT_WINDOW",
+                "fields": {"control": {"weight_window": 0}},
+            }
+        )
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": {},
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_linear_backbone_cmd128",
+            "linear_invocations": len(tensor_names),
+            "linear_tensors": tensor_names,
+            "command_count": len(operations),
+            "initial_weight_window": 0,
+            "final_weight_window": 0,
+            "single_sequencer_launch_compatible": True,
+            "whole_token_executable": False,
+            "missing_contract": (
+                "activation producers, accumulator consumers and non-linear "
+                "operators are not yet inserted"
+            ),
+        },
+    }
+
+
+def write_linear_backbone_image(
+    plan: dict[str, Any], output: str | Path
+) -> dict[str, Any]:
+    """Assemble and persist the single-launch real-linear command stream."""
+
+    document = build_linear_backbone_kernel_document(plan)
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    window_commands = sum(
+        operation.engine == "control" and operation.engine_opcode == 0x05
+        for operation in operations
+    )
+    artifact = {
+        "format": "lfm2_linear_backbone_cmd128_v1",
+        "file": destination.name,
+        "commands": len(operations),
+        "bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "linear_invocations": int(document["metadata"]["linear_invocations"]),
+        "weight_window_commands": window_commands,
+        "single_sequencer_launch_compatible": True,
+        "whole_token_executable": False,
+        "runtime_cpu_copy_required": False,
+    }
+    plan["linear_backbone_artifact"] = artifact
+    plan["capability_gates"]["linear_backbone_program_emitted"] = True
+    return artifact
+
+
 
 def build_native_q6_embedding_kernel_document(
     plan: Mapping[str, Any],
@@ -2216,6 +2392,7 @@ def build_export_plan(
             "instruction_level_address_rebase_available": True,
             "instruction_level_kv_rebase_available": True,
             "static_weight_window_layout_available": True,
+            "linear_backbone_program_emitted": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -2240,6 +2417,7 @@ def write_export_plan(
     tokenizer_output: str | Path | None = None,
     weight_output: str | Path | None = None,
     embedding_output: str | Path | None = None,
+    linear_backbone_output: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     destination = Path(output)
@@ -2262,6 +2440,8 @@ def write_export_plan(
         )
     if embedding_output is not None:
         write_native_q6_embedding_image(path, model, plan, embedding_output)
+    if linear_backbone_output is not None:
+        write_linear_backbone_image(plan, linear_backbone_output)
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -2284,6 +2464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tokenizer-output", type=Path)
     parser.add_argument("--weight-output", type=Path)
     parser.add_argument("--embedding-output", type=Path)
+    parser.add_argument("--linear-backbone-output", type=Path)
     arguments = parser.parse_args(argv)
     weight_progress = None
     if arguments.weight_output is not None:
@@ -2302,6 +2483,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tokenizer_output=arguments.tokenizer_output,
         weight_output=arguments.weight_output,
         embedding_output=arguments.embedding_output,
+        linear_backbone_output=arguments.linear_backbone_output,
         weight_progress=weight_progress,
     )
     print(
@@ -2327,6 +2509,7 @@ __all__ = [
     "TOKENIZER_RECORD_BYTES",
     "LFM2FrontendError",
     "build_export_plan",
+    "build_linear_backbone_kernel_document",
     "build_native_linear_kernel_document",
     "build_native_q6_embedding_kernel_document",
     "build_real_shortconv_core_description",
@@ -2334,6 +2517,7 @@ __all__ = [
     "build_streaming_output_source",
     "build_tokenizer_image",
     "write_external_weight_image",
+    "write_linear_backbone_image",
     "write_native_q6_embedding_image",
     "write_export_plan",
 ]

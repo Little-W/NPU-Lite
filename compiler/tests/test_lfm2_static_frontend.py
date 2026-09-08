@@ -605,6 +605,46 @@ class LFM2StaticFrontendTests(unittest.TestCase):
                 plan, name, accumulator_l1_addr=0xFFFF0
             )
 
+    def test_all_real_linears_form_one_sequencer_program(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(
+            MODEL, context_length=2048
+        )
+        document = (
+            lfm2_static_frontend.build_linear_backbone_kernel_document(plan)
+        )
+        self.assertEqual(document["metadata"]["linear_invocations"], 93)
+        self.assertEqual(document["metadata"]["command_count"], 83_565)
+        self.assertFalse(document["metadata"]["whole_token_executable"])
+        self.assertEqual(document["operations"][0]["command_id"], 0)
+        self.assertEqual(document["operations"][1024]["command_id"], 0)
+        self.assertEqual(
+            sum(
+                operation["engine"] == "control"
+                and operation["opcode"] == "SET_WEIGHT_WINDOW"
+                for operation in document["operations"]
+            ),
+            16,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "lfm2.linear_backbone.cmd.bin"
+            artifact = lfm2_static_frontend.write_linear_backbone_image(
+                plan, output
+            )
+            self.assertEqual(artifact["commands"], 83_565)
+            self.assertEqual(artifact["bytes"], 1_337_040)
+            self.assertEqual(artifact["weight_window_commands"], 16)
+            self.assertEqual(
+                artifact["sha256"],
+                "60b317ee5c15f00593766d71987ba99b2d92672a8ed5782c3e1afeac9ca8a404",
+            )
+            self.assertEqual(output.stat().st_size, artifact["bytes"])
+            self.assertTrue(
+                plan["capability_gates"]["linear_backbone_program_emitted"]
+            )
+            self.assertFalse(
+                plan["capability_gates"]["whole_model_npu_program_emitted"]
+            )
+
     def test_real_checkpoint_exports_complete_static_topology(self) -> None:
         plan = lfm2_static_frontend.build_export_plan(
             MODEL, context_length=4096
@@ -714,6 +754,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
         self.assertTrue(gates["instruction_level_kv_rebase_available"])
         self.assertTrue(gates["static_weight_window_layout_available"])
         self.assertTrue(gates["native_embedding_kernel_available"])
+        self.assertFalse(gates["linear_backbone_program_emitted"])
         self.assertFalse(gates["whole_model_npu_program_emitted"])
         self.assertFalse(gates["one_token_cmodel_validated"])
 

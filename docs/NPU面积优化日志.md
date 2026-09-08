@@ -762,3 +762,18 @@ FP32 accumulator 固定到一组函数内部常量。五个基址现在都是编
 `accumulator=0x50000` 汇编通过；测试同时验证 activation 与 weight 重叠以及 accumulator
 越界会在编译期拒绝。真实 Q4/Q6 默认地址汇编门禁保持通过。本项是整图连接能力进展，
 未产生新的周期、Vivado 面积或 100 MHz 时序数据。
+
+### 2026-09-09：93 次真实线性调用合并为单 Sequencer 镜像
+
+LFM2 前端新增全模型线性主干生成器，按 16 层真实算子顺序拼接 93 次 Q4/Q6 线性
+内核。跨内核持续跟踪 weight window，只有实际跨窗时才发出 `SET_WEIGHT_WINDOW`，
+整段末尾恢复窗口 0；命令 ID 按 1,024 项硬件容量全局循环，不依赖目标 CPU 分批提交。
+83,456 条线性基础命令、93 条 accumulator 清零和 16 条窗口控制合计 83,565 条
+cmd128，占 1,337,040 byte。完整汇编 SHA-256 为
+`60b317ee5c15f00593766d71987ba99b2d92672a8ed5782c3e1afeac9ca8a404`。
+
+真实产物已写入 `.work/lfm2_export_20260909/lfm2.linear_backbone.cmd.bin`，计划记录
+`single_sequencer_launch_compatible=true` 和 `runtime_cpu_copy_required=false`。
+由于 activation producer、accumulator consumer、Norm、Attention、ShortConv 状态
+仍未插入，产物同时强制记录 `whole_token_executable=false`；本项只证明整模型线性
+容量、命令编码和窗口遍历，不作为 token 功能或性能结果，也不计作面积及时序优化。

@@ -99,6 +99,14 @@ FP32 输出逐位一致，当前保守 ordered 调度为 741,510 cycle。该周�
 由整图分配器直接连接，目标 CPU 不需要在固定 `LINEAR_A_L1/LINEAR_ACC_L1` 之间搬运。
 默认地址继续保持原单内核 ABI，已有 Q4/Q6 数值门禁不变。
 
+全模型 93 次线性调用现已进一步合并为一份 Sequencer 镜像。83,456 条 Matrix/DMA/
+Reduce 基础命令加上每次调用一次 accumulator 清零和 16 次权重窗口切换，共 83,565
+条 cmd128、1,337,040 byte；完整汇编 SHA-256 为
+`60b317ee5c15f00593766d71987ba99b2d92672a8ed5782c3e1afeac9ca8a404`。命令 ID 每
+1,024 项循环复用，权重窗口跨 93 次调用持续跟踪，最后只恢复一次窗口 0。该镜像尚未
+插入 activation producer、accumulator consumer 和非线性算子，故 manifest 保持
+`whole_token_executable=false`。
+
 ## 3. 原生 Q4_0 到 NPU 的映射
 
 GGML Q4_0 每个 block 含 32 个 signed 4-bit 权重和一个 FP16 scale。量化 nibble 在文件中使用偏移码，逻辑权重为 `q-8`；同一 packed byte 的低半字节对应 block 的 0～15 位置，高半字节对应 16～31 位置。编译器把它变换为 NPU 的 K-group-major、N-tile-major Direct B：
