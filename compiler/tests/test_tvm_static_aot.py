@@ -144,6 +144,7 @@ class TvmStaticAotTests(unittest.TestCase):
         self.assertIn("generated_chain_run_generated", source)
         self.assertIn("generated_segment_0", source)
         self.assertIn("generated_segment_1", source)
+        self.assertNotIn("generated_chain_run_generated_init", source)
         self.assertNotIn("DLTensor", source)
         self.assertNotIn("npu_tvm_runtime", source)
 
@@ -652,6 +653,19 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 manifest["generated_entry_symbol"],
                 "mixed_static_run_generated",
             )
+            self.assertTrue(manifest["generated_persistent_session"])
+            self.assertEqual(
+                manifest["generated_init_symbol"],
+                "mixed_static_run_generated_init",
+            )
+            self.assertEqual(
+                manifest["generated_run_token_symbol"],
+                "mixed_static_run_generated_run_token",
+            )
+            self.assertEqual(
+                manifest["generated_deinit_symbol"],
+                "mixed_static_run_generated_deinit",
+            )
             self.assertIn(
                 "npu_tvm_runtime for the generated entry",
                 manifest["excluded_target_components"],
@@ -789,7 +803,7 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 generated_completed.stdout + generated_completed.stderr,
             )
             self.assertIn(
-                "8/8 generated CPU and NPU outputs correct",
+                "2/2 persistent generated CPU and NPU tokens correct",
                 generated_completed.stdout,
             )
             if nm is not None:

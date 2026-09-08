@@ -31,11 +31,17 @@ static int32_t test_output[8];
 int main(void)
 {
     npu_generated_model_platform_t platform;
+    mixed_static_session_t session = {0};
     npu_static_aot_tensor_t inputs[MIXED_STATIC_INPUT_COUNT];
     npu_static_aot_tensor_t outputs[MIXED_STATIC_OUTPUT_COUNT];
     void *workspace = (void *)0;
     size_t workspace_bytes = 0u;
     uint32_t index;
+    uint32_t iteration;
+    uint64_t init_copy_bytes;
+    uint64_t init_copy_operations;
+    uint64_t init_fill_bytes;
+    uint64_t init_fill_operations;
     int32_t status;
 
     inputs[0].data = (void *)(uintptr_t)(const void *)test_input;
@@ -49,29 +55,45 @@ int main(void)
         return 1;
     }
     platform.wait_mode = NPU_GENERATED_WAIT_INTERRUPT;
-    status = mixed_static_run_generated(
-        &platform,
-        inputs,
-        MIXED_STATIC_INPUT_COUNT,
-        outputs,
-        MIXED_STATIC_OUTPUT_COUNT,
-        workspace,
-        workspace_bytes);
+    status = mixed_static_run_generated_init(
+        &session, &platform, workspace, workspace_bytes);
     if (status != 0) {
-        (void)fprintf(stderr, "generated model returned %d\n", status);
+        (void)fprintf(stderr, "generated model init returned %d\n", status);
         tvm_npu_test_platform_shutdown();
         return 1;
     }
-    for (index = 0u; index < 8u; ++index) {
-        if (test_output[index] != expected_output[index]) {
+    init_copy_bytes = tvm_npu_test_copy_bytes();
+    init_copy_operations = tvm_npu_test_copy_operations();
+    init_fill_bytes = tvm_npu_test_fill_bytes();
+    init_fill_operations = tvm_npu_test_fill_operations();
+    for (iteration = 0u; iteration < 2u; iteration++) {
+        status = mixed_static_run_generated_run_token(
+            &session,
+            inputs,
+            MIXED_STATIC_INPUT_COUNT,
+            outputs,
+            MIXED_STATIC_OUTPUT_COUNT);
+        if (status != 0) {
             (void)fprintf(
-                stderr,
-                "output[%u]=%d expected %d\n",
-                index,
-                test_output[index],
-                expected_output[index]);
+                stderr, "generated token %u returned %d\n",
+                iteration, status);
+            (void)mixed_static_run_generated_deinit(&session);
             tvm_npu_test_platform_shutdown();
             return 1;
+        }
+        for (index = 0u; index < 8u; ++index) {
+            if (test_output[index] != expected_output[index]) {
+                (void)fprintf(
+                    stderr,
+                    "token %u output[%u]=%d expected %d\n",
+                    iteration,
+                    index,
+                    test_output[index],
+                    expected_output[index]);
+                (void)mixed_static_run_generated_deinit(&session);
+                tvm_npu_test_platform_shutdown();
+                return 1;
+            }
         }
     }
     if (tvm_npu_test_submitted_bursts() == 0u) {
@@ -79,16 +101,24 @@ int main(void)
         tvm_npu_test_platform_shutdown();
         return 1;
     }
-    if (tvm_npu_test_copy_operations() < 3u ||
-        tvm_npu_test_copy_bytes() == 0u ||
-        tvm_npu_test_fill_operations() == 0u ||
-        tvm_npu_test_fill_bytes() == 0u) {
-        (void)fprintf(stderr, "generated memory callbacks were not used\n");
+    if (tvm_npu_test_fill_operations() != init_fill_operations ||
+        tvm_npu_test_fill_bytes() != init_fill_bytes ||
+        tvm_npu_test_copy_operations() != init_copy_operations + 4u ||
+        tvm_npu_test_copy_bytes() !=
+            init_copy_bytes + 2u * (sizeof(test_input) + sizeof(test_output))) {
+        (void)fprintf(stderr, "static model state was rebuilt per token\n");
+        (void)mixed_static_run_generated_deinit(&session);
+        tvm_npu_test_platform_shutdown();
+        return 1;
+    }
+    status = mixed_static_run_generated_deinit(&session);
+    if (status != 0 || session.initialized != 0u) {
+        (void)fprintf(stderr, "generated model deinit returned %d\n", status);
         tvm_npu_test_platform_shutdown();
         return 1;
     }
     tvm_npu_test_platform_shutdown();
     (void)printf(
-        "8/8 generated CPU and NPU outputs correct\n");
+        "2/2 persistent generated CPU and NPU tokens correct\n");
     return 0;
 }

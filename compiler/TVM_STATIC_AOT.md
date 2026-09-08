@@ -167,9 +167,13 @@ python3 compiler/tvm_backend/tvm_aot_compiler.py model.relax.json \
 完成并 ACK 后成批推进 terminal Event generation，下一 token 仍使用同一 cmd128
 镜像。具体符号和 rearm 数量位于子图 manifest 的 `generated_entry` 字段。
 
-当前整模型 `tvm_static_model_run_generated()` 仍使用单次兼容入口；在整模型常驻
-session 接口生成完成前，应用若要连续重复同一个 NPU 子图，应直接使用上述三段式
-接口。CPU/NPU 多子图的整模型生命周期合并仍由后续静态 AOT 工作完成。
+当静态计划是一个大型 NPU 分区加 CPU/copy glue 时，整模型还会生成
+`<entry>_generated_init()`、`<entry>_generated_run_token()` 和
+`<entry>_generated_deinit()`。模型级 session 持有子图 session 与共享 workspace，
+因此连续 token 会执行 CPU glue，但不会重新清 arena、复制 NPU 权重/program、软
+复位、配置地址或启停 core。若 TVM 仍把图切成多个 NPU 分区，导出器会在 manifest
+中写出 `generated_persistent_session=false` 并只保留单次兼容入口，因为多个 session
+不能同时占用同一个物理 NPU 和地址根。LFM 性能构建应把主体合并成一个 NPU 分区。
 
 ## 4. 静态调度器如何工作
 

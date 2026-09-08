@@ -575,4 +575,12 @@ TVM Transformer NPU BYOC 的量化 RMSNorm 准入上限由 256 放宽到 4096，
 
 首次双 token CModel 实验发现第二轮返回 `NPU_DRV_EDEVICE`，根因是前一轮完成事件仍为 terminal。cmd128 只编码 8-bit Event ID，Event Table 在命令准入时解析当前 generation，因此生成器现在扫描最终汇编操作，找出程序结束后仍为 terminal 的 Event ID，并编译静态 `EVENT_REARM` 尾段；每批最多按 FIFO 容量提交，全部完成和 ACK 后才返回。修复后同一 W8A8 投影程序连续执行两轮，16 个输出值全部正确。初始化后的第二轮没有 arena fill、权重复制或 program 复制，两轮 memory callback 只增加输入输出共 76 byte。子图 manifest 新增生命周期符号、workspace 和每轮 rearm 事件数，便于整模型生成器链接和审计。
 
-该项消除了模型专属子图按 token 重建静态状态的必要条件，但完整 LFM frontend 和整模型级 session 仍未接入；把 263715840 byte 展开常量或 216923136 byte 原生常量的潜在节省应用到 LFM 仍属于设计推算。验证通过生成 C 的严格编译、两轮 CModel 数值和 memory callback 计数。本项不修改 RTL，不计入面积或 100 MHz 时序结果。
+该项消除了模型专属子图按 token 重建静态状态的必要条件；整模型级 session 见下一项。完整 LFM frontend 仍未接入，把 263715840 byte 展开常量或 216923136 byte 原生常量的潜在节省应用到 LFM 仍属于设计推算。验证通过生成 C 的严格编译、两轮 CModel 数值和 memory callback 计数。本项不修改 RTL，不计入面积或 100 MHz 时序结果。
+
+### 2026-09-08：静态 AOT 整模型常驻生命周期
+
+整模型 C 生成器现在对“一个大型 NPU 分区 + 任意 CPU/copy glue”生成模型级 `init/run_token/deinit`。模型 session 内嵌子图的 `npu_generated_model_session_t` 并保存共享 workspace；初始化只调用一次子图 init，每轮 token 依次执行编译器生成的 CPU/copy 步骤和子图 `run_token`，最后由模型 deinit 释放设备。原 `run_generated` 入口保留为单次生命周期兼容包装。
+
+混合 W8A8 Projection→CPU INT32 Bias 的严格 C11 门禁改为中断模式连续执行两轮模型：两轮各 8 个输出全部正确，CPU bias glue 均实际执行；初始化之后 fill 次数和字节不再增长，copy callback 只增加两轮 NPU 动态输入/输出的 76 byte，证明整模型入口没有按 token 重建 arena、权重或 program。Manifest 和顶层构建摘要新增 `generated_persistent_session` 及三个生命周期符号。
+
+多个独立 NPU 分区仍不能同时持有一个物理核的地址根和 core 状态，生成器对这种计划只提供单次兼容入口并把 persistent 标志写为 false。LFM2.5 的主体应由 TVM 合并为一个大 NPU program，tokenizer/采样等边界 C 代码位于该生命周期之外。本项不修改 RTL，不计入面积或 100 MHz 时序结果。

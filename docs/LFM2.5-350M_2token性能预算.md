@@ -199,7 +199,7 @@ ShortConv 内核的独立命令生成与 CModel 门禁已经建立。完整 LFM 
 
 模型专属入口现已拆为 `generated_init()`、`generated_run_token()` 和 `generated_deinit()`：初始化只执行一次 arena 清零、常量和 program 复制、全区 cache clean、soft reset、地址配置和 core start；后续 token 只复制动态输入、生成紧凑 A、同步对应动态区间并执行同一静态程序。生成器从最终汇编指令分析程序结束时仍为 terminal 的 Event ID，编译期生成成批 `EVENT_REARM` 尾段；硬件在命令准入时解析当前 generation，因此无需复制 16 份程序或每 token soft reset。
 
-独立 W8A8 投影的 CModel 门禁已经连续执行两个 token，数值均为 8/8 正确；第二轮没有再次填充 arena，也没有复制权重或程序，累计 CPU memory callback 只增加两轮输入和输出的 `2×(6+32)=76 byte`。这证明子图级常驻生命周期和事件重放语义已经打通。当前整模型 `tvm_static_model_run_generated()` 仍调用单次兼容入口，完整 LFM frontend、跨 token `StaticTensor` 状态以及整模型 init/run/deinit 生成尚未完成。
+独立 W8A8 投影的 CModel 门禁已经连续执行两个 token，数值均为 8/8 正确；第二轮没有再次填充 arena，也没有复制权重或程序，累计 CPU memory callback 只增加两轮输入和输出的 `2×(6+32)=76 byte`。这证明子图级常驻生命周期和事件重放语义已经打通。静态 AOT 整模型生成器进一步支持“一个大型 NPU 分区 + CPU/copy glue”的模型级 `init/run_token/deinit`；两轮中断模式测试在每轮执行编译器生成的 CPU bias glue 后仍得到 8/8 正确结果，arena fill、权重和 program 同样只发生一次。完整 LFM frontend 与跨 token `StaticTensor` 状态尚未完成，多个 NPU 分区也不能同时占用一个物理核，因此 LFM 主体必须合并成单个 NPU program。
 
 `StaticTensor` 增加跨 token state 和外部模型常量存储类型；多输出改为 tuple 或显式 state 副作用。若当前展开常量每 token 被完整复制，常驻后可删除 263,715,840 byte 复制，即 DDR→DDR 情况下 527,431,680 byte 总事务；这项数字描述现有 runner 行为应用于完整 LFM 后的结果，不是已经测得的 LFM 流量。
 
