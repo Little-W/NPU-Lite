@@ -50,7 +50,14 @@ ShortConv/KV 常驻状态及所有原生 Q4_0/Q6_K 线性分段。实际模型�
 16 MiB 窗口；全部 19,072 个 Matrix 分段的权重和 scale 均位于单一窗口内。硬件、
 CModel、驱动和汇编器已实现静态 `SET_WEIGHT_WINDOW` 屏障，窗口切换不需要 CPU 改写
 基址寄存器。规划 manifest 仍保留 `whole_model_npu_program_emitted=false`，因为最终
-权重镜像 codegen、窗口屏障插入和逐层 program 连接尚未完成。
+窗口屏障插入和逐层 program 连接尚未完成。
+
+前端现提供 `--weight-output`，直接把 GGUF 的 Q4_0/Q6_K 张量离线重排为上述常驻
+DDR 镜像，F32 参数按原始位型写入，布局空隙清零，并把镜像大小、SHA-256、对齐和
+窗口数写回 manifest。真实模型导出生成 265,256,960-byte 镜像，SHA-256 为
+`2c7797be9bab4e05b1ec4a43fdfdf890fb1b1438937269fb0e6bf57ca4f0f426`；单核离线转换
+耗时 72.69 秒，峰值常驻内存 285,104 KiB。该过程在模型编译期执行，目标 CPU 不参与
+模型权重复制。
 
 同一导出过程生成定长 token 记录表和连续字节区。目标端根据 token ID 进行 O(1)
 查表，不运行 Python tokenizer，也不重新解码已生成的历史。生成的无动态内存 C 循环

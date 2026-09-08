@@ -15,7 +15,7 @@ import hashlib
 import json
 import struct
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -561,6 +561,84 @@ def _assign_weight_windows(
     return cursor, windows
 
 
+def write_external_weight_image(
+    source: str | Path,
+    model: lfm2_gguf.GGUFModel,
+    plan: dict[str, Any],
+    output: str | Path,
+    *,
+    progress: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Write the compiler-planned resident weight image without a CPU copy."""
+
+    source_path = Path(source)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    tensor_map = _tensor_map(model)
+    expected_bytes = int(plan["totals"]["external_weight_image_bytes"])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with temporary.open("wb") as stream:
+            stream.truncate(expected_bytes)
+            bindings = plan["external_constants"]
+            for index, binding in enumerate(bindings, start=1):
+                name = str(binding["name"])
+                tensor = tensor_map[name]
+                raw = lfm2_gguf.read_tensor_bytes(source_path, model, name)
+                export_format = str(binding["export_format"])
+                if export_format == "raw_f32":
+                    image = raw
+                elif export_format == "w4a8_q4_block_partials":
+                    k, n = tensor.dimensions
+                    packed = lfm2_gguf.pack_q4_0_direct_w4a8(raw, k, n)
+                    image = packed.weight_bytes + packed.scale_bytes
+                elif export_format == "w6a8_q6_scale_group_partials":
+                    k, n = tensor.dimensions
+                    packed = lfm2_gguf.pack_q6_k_direct_w6a8(raw, k, n)
+                    image = packed.weight_bytes + packed.scale_bytes
+                else:
+                    raise LFM2FrontendError(
+                        f"unsupported external weight format {export_format!r}"
+                    )
+                export_bytes = int(binding["export_bytes"])
+                if len(image) != export_bytes:
+                    raise LFM2FrontendError(
+                        f"external weight {name!r} produced {len(image)} bytes, "
+                        f"expected {export_bytes}"
+                    )
+                stream.seek(int(binding["export_byte_offset"]))
+                stream.write(image)
+                if progress is not None:
+                    progress(index, len(bindings), name)
+            stream.flush()
+        if temporary.stat().st_size != expected_bytes:
+            raise LFM2FrontendError("external weight image size changed while writing")
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+    artifact = {
+        "format": "lfm2_npu_resident_weights_v1",
+        "file": destination.name,
+        "bytes": expected_bytes,
+        "sha256": _sha256(destination),
+        "alignment": WEIGHT_BINDING_ALIGNMENT,
+        "window_bytes": ADDRESS_WINDOW_BYTES,
+        "window_count": int(plan["totals"]["weight_window_count"]),
+        "cpu_runtime_copy_required": False,
+    }
+    plan["external_weight_artifact"] = artifact
+    plan["capability_gates"]["external_constant_codegen_connected"] = True
+    plan["integration_gaps"] = [
+        gap
+        for gap in plan["integration_gaps"]
+        if gap
+        != "stream native packed weights into external DDR artifacts without CPU copies"
+    ]
+    return artifact
+
+
 def _layer_plan(
     layer: int,
     tensors: Mapping[str, lfm2_gguf.GGUFTensor],
@@ -1104,6 +1182,8 @@ def write_export_plan(
     *,
     context_length: int = DEFAULT_CONTEXT_LENGTH,
     tokenizer_output: str | Path | None = None,
+    weight_output: str | Path | None = None,
+    weight_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     destination = Path(output)
     model = lfm2_gguf.read_gguf(path)
@@ -1119,6 +1199,10 @@ def write_export_plan(
     if tokenizer != plan["streaming_output"]["tokenizer"]:
         raise AssertionError("tokenizer metadata changed while exporting")
     plan["streaming_output"]["tokenizer_artifact"] = token_destination.name
+    if weight_output is not None:
+        write_external_weight_image(
+            path, model, plan, weight_output, progress=weight_progress
+        )
     streaming_header = destination.parent / f"{STREAMING_C_STEM}.h"
     streaming_source = destination.parent / f"{STREAMING_C_STEM}.c"
     streaming_header.write_bytes(build_streaming_output_header())
@@ -1139,12 +1223,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--context-length", type=int, default=DEFAULT_CONTEXT_LENGTH
     )
     parser.add_argument("--tokenizer-output", type=Path)
+    parser.add_argument("--weight-output", type=Path)
     arguments = parser.parse_args(argv)
+    weight_progress = None
+    if arguments.weight_output is not None:
+        def report_weight_progress(index: int, total: int, name: str) -> None:
+            print(
+                f"LFM2 weight export: {index}/{total} {name}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+        weight_progress = report_weight_progress
     plan = write_export_plan(
         arguments.model,
         arguments.output,
         context_length=arguments.context_length,
         tokenizer_output=arguments.tokenizer_output,
+        weight_output=arguments.weight_output,
+        weight_progress=weight_progress,
     )
     print(
         "LFM2 static export plan: "
@@ -1172,5 +1269,6 @@ __all__ = [
     "build_streaming_output_header",
     "build_streaming_output_source",
     "build_tokenizer_image",
+    "write_external_weight_image",
     "write_export_plan",
 ]

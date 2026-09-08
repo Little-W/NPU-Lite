@@ -634,3 +634,18 @@ LFM2 静态前端现在按 32 KiB 对齐给实际 GGUF 的全部外部绑定分�
 scheduler 回归均通过。整模型程序仍需把规划中的窗口号实际展开为屏障并生成最终
 权重镜像，因此本项不宣称完成 LFM token 导出。本项尚无 Vivado 面积或 100 MHz
 时序数据，不计作面积优化结果。
+
+### 2026-09-09：LFM2 外部常驻权重镜像 codegen
+
+LFM2 静态前端新增 `--weight-output` 和流式文件产物接口。生成器按规划偏移直接写入
+目标镜像：Q4_0 生成 Direct W4A8 code 与逐 block FP32 scale，Q6_K 生成 Direct
+W6A8 code 与逐 16-K 有效 scale，F32 参数保持原始位型；各绑定的导出尺寸在写入前
+严格核对，失败时删除临时文件。Manifest 保存最终文件名、大小、SHA-256、32 KiB
+对齐、16 MiB 窗口数以及 `cpu_runtime_copy_required=false`。
+
+真实 350M GGUF 已成功生成 265,256,960-byte 镜像，SHA-256 为
+`2c7797be9bab4e05b1ec4a43fdfdf890fb1b1438937269fb0e6bf57ca4f0f426`；二次独立读取
+得到相同哈希。单核离线转换墙钟时间 72.69 秒，峰值 RSS 285,104 KiB。合成 Q4_0、
+Q6_K、F32 混合镜像测试逐区域比对通过，真实前端共 4 项测试通过。该转换只发生在
+编译期，裸机 CPU 不复制或重排模型权重。整模型 program 尚未生成，本项不包含
+Vivado 面积或 100 MHz 时序结果。

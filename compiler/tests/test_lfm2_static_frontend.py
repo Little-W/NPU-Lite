@@ -21,6 +21,88 @@ MODEL = (
 
 
 class LFM2TokenizerOutputTests(unittest.TestCase):
+    def test_external_weight_image_writes_planned_native_layouts(self) -> None:
+        q4_raw = struct.pack("<e", 0.5) + bytes([0x88] * 16)
+        q6_raw = bytearray(210)
+        for index in range(16):
+            q6_raw[192 + index] = 1
+        struct.pack_into("<e", q6_raw, 208, 0.25)
+        f32_raw = struct.pack("<ff", 1.0, -2.0)
+        source_image = q4_raw + bytes(q6_raw) + f32_raw
+        tensors = (
+            lfm2_static_frontend.lfm2_gguf.GGUFTensor(
+                "q4", (32, 1),
+                lfm2_static_frontend.lfm2_gguf.GGML_TYPE_Q4_0,
+                0, len(q4_raw),
+            ),
+            lfm2_static_frontend.lfm2_gguf.GGUFTensor(
+                "q6", (256, 1),
+                lfm2_static_frontend.lfm2_gguf.GGML_TYPE_Q6_K,
+                len(q4_raw), len(q6_raw),
+            ),
+            lfm2_static_frontend.lfm2_gguf.GGUFTensor(
+                "norm", (2,),
+                lfm2_static_frontend.lfm2_gguf.GGML_TYPE_F32,
+                len(q4_raw) + len(q6_raw), len(f32_raw),
+            ),
+        )
+        model = lfm2_static_frontend.lfm2_gguf.GGUFModel(
+            version=3, metadata={}, tensors=tensors, data_offset=0
+        )
+        linear_plans = {
+            tensor.name: lfm2_static_frontend._linear_plan(tensor)
+            for tensor in tensors[:2]
+        }
+        bindings = [
+            lfm2_static_frontend._weight_binding(
+                model, tensor, linear_plans.get(tensor.name)
+            )
+            for tensor in tensors
+        ]
+        image_bytes, window_count = lfm2_static_frontend._assign_weight_windows(
+            bindings, linear_plans
+        )
+        plan = {
+            "external_constants": bindings,
+            "totals": {
+                "external_weight_image_bytes": image_bytes,
+                "weight_window_count": window_count,
+            },
+            "capability_gates": {"external_constant_codegen_connected": False},
+            "integration_gaps": [
+                "stream native packed weights into external DDR artifacts without CPU copies"
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.bin"
+            output = Path(directory) / "weights.bin"
+            source.write_bytes(source_image)
+            artifact = lfm2_static_frontend.write_external_weight_image(
+                source, model, plan, output
+            )
+            image = output.read_bytes()
+
+        expected_q4 = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+            q4_raw, 32, 1
+        )
+        expected_q6 = lfm2_static_frontend.lfm2_gguf.pack_q6_k_direct_w6a8(
+            bytes(q6_raw), 256, 1
+        )
+        expected = [
+            expected_q4.weight_bytes + expected_q4.scale_bytes,
+            expected_q6.weight_bytes + expected_q6.scale_bytes,
+            f32_raw,
+        ]
+        for binding, tensor_image in zip(bindings, expected):
+            offset = binding["export_byte_offset"]
+            self.assertEqual(image[offset : offset + len(tensor_image)], tensor_image)
+        self.assertEqual(len(image), image_bytes)
+        self.assertEqual(artifact["bytes"], image_bytes)
+        self.assertFalse(artifact["cpu_runtime_copy_required"])
+        self.assertTrue(plan["capability_gates"]["external_constant_codegen_connected"])
+        self.assertEqual(plan["integration_gaps"], [])
+
     def test_synthetic_bytelevel_table_and_generated_c_compile(self) -> None:
         model = lfm2_static_frontend.lfm2_gguf.GGUFModel(
             version=3,
