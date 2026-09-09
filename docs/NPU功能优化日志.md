@@ -183,7 +183,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 快路径仍只发起一个外部读事务；既有单 outstanding MIF 状态机和 stream 的两项 FIFO 背压结构没有改成多 outstanding。Datapath 仍以源地址剩余 page beat 限制切分，4 KiB 边界不跨越；`0x0f00` 起的 512 byte 在 RTL 回归中精确分成 `0x0f00/ARLEN=31` 和 `0x1000/ARLEN=31` 两笔。
 - `make -C rtl/engines dma` 覆盖直接描述符的 8 KiB DDR→L1 COPY：显式强制旧合同 `h44=15` 得到 64 笔 `ARLEN=15`、`4,199` cycle；候选 `h44=63` 得到 16 笔 `ARLEN=63`、`3,383` cycle，减少 **816 cycle（19.43%）**，两次均逐 byte 校验 L1 数据。该 bench 使用首 beat 12 cycle、相邻 beat 2 cycle 的确定性读延迟，且 L1 为简单单元模型，因此是协议/相对周期证据，不是 SoC 吞吐测量。
 - 新增独立 64-beat stream 错误回归，在第 17 个 R beat 注入 `SLVERR` 并人为制造 L1 写背压；断言错误后仍接收并 drain 全部 64 个 R beat，只写入其余 63 beat，故障地址为 `0x1088`，然后报告失败。`make -C rtl engine-test` 与 DMA 顶层 Verilator lint 同时通过。
-- 上述回归直接驱动 DMA 描述符，未经过 inline decoder；普通 inline COPY 的默认 `h44=7` 需要由 frontend/CModel 的后续合同改动另行覆盖。本项未执行综合，未作 LUT 或时序结论。
+- 上述回归直接驱动 DMA 描述符。随后 frontend 将普通 inline `DMA_COPY_1D/COPY_ND` 的 `h44` 默认值从 `7` 统一为 `63`；CModel 的 inline decoder、DMA、MIF cycle model 和 AXI memory target 同步采用最大 64 beat 合同。`tb_inline_scheduler_smoke` 直接断言展开后的 `h44=63`，CModel 全套 43 项和该 RTL smoke 均通过。本项未执行综合，未作 LUT 或时序结论。
 
 ## 当前功能边界
 

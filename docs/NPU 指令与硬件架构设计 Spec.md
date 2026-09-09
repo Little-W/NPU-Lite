@@ -118,7 +118,7 @@ NPU 子系统必须满足以下要求：
 | CME 私有 FP32 数组 | 无 | 仅设置标量和每行统计寄存器 |
 | DMA 未完成存储请求数 | 1 | 收到 L1BUF 或系统存储响应后再发下一项请求 |
 | 系统存储接口未完成事务数 | 1 | 完成当前 AXI 事务后再接收下一项请求 |
-| 系统存储接口 AXI burst 长度 | 读 1～16 beat，写 1 beat | 正常 DMA 对齐读最多 8 beat；内部任务信息允许 1～16 beat |
+| 系统存储接口 AXI burst 长度 | 读 1～64 beat，写 1 beat | 正常 DMA 对齐读最多 64 beat；内部任务信息允许 1～64 beat |
 | 软件可见模型张量格式 | INT4、INT8、INT16、INT32 | DMA、L1BUF 和相应执行单元共同遵循；各操作码仍需检查其格式支持集合 |
 | Matrix 部分和格式 | INT32 | `GEMM_ACCUM` 和 `GEMM_ZERO` 使用 L1BUF 中的 INT32 部分和 |
 | 内部浮点工作格式 | FP32 | 只存在于复杂数学单元的运算和统计寄存器中 |
@@ -2060,7 +2060,7 @@ MIF 请求与响应端口如下：
 | `0x41` | `src_space` | 8 | L1BUF 或 GADDR |
 | `0x42` | `dst_space` | 8 | L1BUF 或 GADDR |
 | `0x43` | `convert_mode` | 8 | 不转换、符号扩展或饱和处理 |
-| `0x44` | `burst_beats_minus1` | 8 | 内联解码器固定写 7；GADDR→L1BUF 对齐 COPY 用它限制一次 AXI 读的长度 |
+| `0x44` | `burst_beats_minus1` | 8 | 内联解码器固定写 63；GADDR→L1BUF 对齐 COPY 用它限制一次 AXI 读的长度 |
 | `0x45` | `max_outstanding` | 8 | 内联解码器固定写 1；允许值为 1～16，数据通路不使用它增加活动事务数 |
 | `0x46` | `reserved0` | 8 | 内联解码器写 0；执行单元收到非零值时返回 `BAD_DESC` |
 | `0x47` | `reserved1` | 8 | 内联解码器写 0；执行单元收到非零值时返回 `BAD_DESC` |
@@ -2109,7 +2109,7 @@ COPY 指令处理连续的一维元素序列。INT8、INT16 和 INT32 按元素�
 
 `DMA_FILL` 把 `fill_value` 解释为一个整数标量并重复写到全部有效元素：INT8 取低 8 bit，INT16 取低 16 bit，INT32 取低 32 bit。该标量按目的 dtype 的二进制补码解释。
 
-指令展开必须把内部 `burst_beats_minus1` 固定为 7，把 `max_outstanding` 固定为 1。DMA 检查 `burst_beats_minus1<=15`，并在 GADDR→L1BUF 对齐 COPY 中用该值限制 AXI 读长度，因此公开指令最多发出 8 beat 读。内部接口保留 1～16 beat 的表示范围，但指令展开不得生成 9～16 beat 的请求；`max_outstanding` 只参加合法性检查，不改变一次仅保留一个存储请求的规则。
+指令展开必须把内部 `burst_beats_minus1` 固定为 63，把 `max_outstanding` 固定为 1。DMA 检查 `burst_beats_minus1<=63`，并在 GADDR→L1BUF 对齐 COPY 中用该值限制 AXI 读长度，因此公开指令最多发出 64 beat 读。内部接口保留 1～64 beat 的表示范围；`max_outstanding` 只参加合法性检查，不改变一次仅保留一个存储请求的规则。
 
 ### 9.4 地址计算
 

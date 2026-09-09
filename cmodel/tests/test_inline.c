@@ -525,6 +525,10 @@ static int inline_test_dma(npu_model_t *model,
     TEST_CHECK(request.desc.dma.src_space == NPU_SPACE_DDR);
     TEST_CHECK(request.desc.dma.src_addr == 0x1020u);
     TEST_CHECK(request.desc.dma.dst_addr == 0x300u);
+    TEST_CHECK(request.desc.dma.burst_beats ==
+               NPU_REF_DMA_MAX_BURST_BEATS);
+    TEST_CHECK(meta.dma_burst_beats ==
+               NPU_REF_DMA_MAX_BURST_BEATS);
     TEST_CHECK_STATUS(
         npu_dma_execute(
             model, request.cmd.opcode,

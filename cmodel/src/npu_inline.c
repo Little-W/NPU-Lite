@@ -430,8 +430,9 @@ static npu_status_t npu_inline_decode_dma(
     desc->src_dtype = source_dtype;
     desc->dst_dtype = destination_dtype;
     desc->burst_beats =
-        (uint8_t)(limits->dma_max_burst_beats > 16u
-                      ? 16u
+        (uint8_t)(limits->dma_max_burst_beats >
+                          NPU_REF_DMA_MAX_BURST_BEATS
+                      ? NPU_REF_DMA_MAX_BURST_BEATS
                       : limits->dma_max_burst_beats);
     desc->max_outstanding =
         limits->dma_max_outstanding > 16u

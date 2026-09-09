@@ -503,7 +503,7 @@ module npu_inline_desc_decode (
           desc_flat_o[16'h43 * 8 +: 8] = 8'd1;
         else
           desc_flat_o[16'h43 * 8 +: 8] = 8'd2;
-        desc_flat_o[16'h44 * 8 +: 8] = 8'd7;
+        desc_flat_o[16'h44 * 8 +: 8] = 8'd63;
         desc_flat_o[16'h45 * 8 +: 8] = 8'd1;
         desc_flat_o[16'h46 * 8] = 1'b0;
         desc_flat_o[16'h47 * 8] = 1'b0;

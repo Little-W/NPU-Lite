@@ -4347,7 +4347,7 @@ static int single_test_matrix_task(single_test_env_t *env)
                    .trace.write_count == 1u);
     TEST_CHECK(
         single_test_get_u32(env->l1, SINGLE_TEST_DST) == 23u);
-    TEST_CHECK(env->noc_server.axi_reads == 3u);
+    TEST_CHECK(env->noc_server.axi_reads == 2u);
     TEST_CHECK(env->noc_server.axi_read_beats ==
                NPU_WIRE_MATRIX_DESC_BYTES /
                    NPU_REF_BUS_BYTES);
@@ -4488,7 +4488,7 @@ static int single_test_complex_task(single_test_env_t *env)
     TEST_CHECK(env->top.engine[NPU_TS_PORT_COMPLEX]
                    .trace.write_count == 1u);
     TEST_CHECK(env->l1[SINGLE_TEST_DST] == 64u);
-    TEST_CHECK(env->noc_server.axi_reads == 3u);
+    TEST_CHECK(env->noc_server.axi_reads == 2u);
     TEST_CHECK(env->noc_server.axi_read_beats ==
                NPU_WIRE_COMPLEX_DESC_BYTES /
                    NPU_REF_BUS_BYTES);
@@ -4606,7 +4606,7 @@ static int single_test_complex_numeric_error(
     TEST_CHECK(env->l1[SINGLE_TEST_DST + 1u] == 0xa5u);
     TEST_CHECK(env->l1[SINGLE_TEST_DST + 2u] == 0xa5u);
     TEST_CHECK(env->l1[SINGLE_TEST_DST + 3u] == 0xa5u);
-    TEST_CHECK(env->noc_server.axi_reads == 3u);
+    TEST_CHECK(env->noc_server.axi_reads == 2u);
     TEST_CHECK(env->noc_server.axi_read_beats ==
                NPU_WIRE_COMPLEX_DESC_BYTES /
                    NPU_REF_BUS_BYTES);

@@ -1174,53 +1174,43 @@ static int scat_dma_check_transport(
     TEST_CHECK(env->dma_noc_req_write[noc_req_index] ==
                (uint8_t)(ddr_to_l1 == 0u));
 
-    TEST_CHECK(ar_index + 2u < SCAT_AXI_LOG_ENTRIES);
+    TEST_CHECK(ar_index + 1u < SCAT_AXI_LOG_ENTRIES);
     TEST_CHECK(env->mif_ar_addr[ar_index] ==
                SCAT_DMA_DESC_ADDR);
     TEST_CHECK(env->mif_ar_addr[ar_index + 1u] ==
                SCAT_DMA_DESC_ADDR +
                    NPU_WIRE_CONTROL_DESC_BYTES);
-    TEST_CHECK(env->mif_ar_addr[ar_index + 2u] ==
-               SCAT_DMA_DESC_ADDR +
-                   NPU_WIRE_CONTROL_DESC_BYTES +
-                   NPU_MIF_AXI_MAX_BURST_BEATS *
-                       NPU_REF_BUS_BYTES);
     TEST_CHECK(env->mif_ar_len[ar_index] ==
                NPU_WIRE_CONTROL_DESC_BYTES /
                        NPU_REF_BUS_BYTES -
                    1u);
     TEST_CHECK(env->mif_ar_len[ar_index + 1u] ==
-               NPU_MIF_AXI_MAX_BURST_BEATS - 1u);
-    TEST_CHECK(env->mif_ar_len[ar_index + 2u] ==
                (NPU_WIRE_DMA_DESC_BYTES -
-                NPU_WIRE_CONTROL_DESC_BYTES -
-                NPU_MIF_AXI_MAX_BURST_BEATS *
-                    NPU_REF_BUS_BYTES) /
+                NPU_WIRE_CONTROL_DESC_BYTES) /
                        NPU_REF_BUS_BYTES -
                    1u);
     TEST_CHECK(env->mif_ar_size[ar_index] == 3u);
     TEST_CHECK(env->mif_ar_size[ar_index + 1u] == 3u);
-    TEST_CHECK(env->mif_ar_size[ar_index + 2u] == 3u);
 
     if (ddr_to_l1 != 0u) {
         TEST_CHECK(env->mif_ar_handshakes -
                        before->mif_ar ==
-                   4u);
+                   3u);
         TEST_CHECK(env->mif_r_handshakes -
                        before->mif_r ==
                    36u);
         TEST_CHECK(env->mif_r_last_handshakes -
                        before->mif_r_last ==
-                   4u);
-        TEST_CHECK(ar_index + 3u <
+                   3u);
+        TEST_CHECK(ar_index + 2u <
                    SCAT_AXI_LOG_ENTRIES);
-        TEST_CHECK(env->mif_ar_addr[ar_index + 3u] ==
+        TEST_CHECK(env->mif_ar_addr[ar_index + 2u] ==
                    SCAT_DMA_DDR_SRC);
-        TEST_CHECK(env->mif_ar_len[ar_index + 3u] ==
+        TEST_CHECK(env->mif_ar_len[ar_index + 2u] ==
                    SCAT_DMA_BYTES /
                            NPU_REF_BUS_BYTES -
                        1u);
-        TEST_CHECK(env->mif_ar_size[ar_index + 3u] ==
+        TEST_CHECK(env->mif_ar_size[ar_index + 2u] ==
                    3u);
         TEST_CHECK(env->mif_aw_handshakes ==
                    before->mif_aw);
@@ -1275,13 +1265,13 @@ static int scat_dma_check_transport(
 
         TEST_CHECK(env->mif_ar_handshakes -
                        before->mif_ar ==
-                   3u);
+                   2u);
         TEST_CHECK(env->mif_r_handshakes -
                        before->mif_r ==
                    32u);
         TEST_CHECK(env->mif_r_last_handshakes -
                        before->mif_r_last ==
-                   3u);
+                   2u);
         TEST_CHECK(env->mif_aw_handshakes -
                        before->mif_aw ==
                    1u);
