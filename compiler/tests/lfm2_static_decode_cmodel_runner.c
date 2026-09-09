@@ -37,8 +37,10 @@
 typedef struct {
     uint64_t weight_window_commands;
     uint64_t kv_window_commands;
+    uint64_t event_rearm_commands;
     uint64_t batches;
     uint64_t isolated_window_batches;
+    uint64_t isolated_rearm_batches;
 } run_stats_t;
 
 static int parse_u32(const char *text, uint32_t *value)
@@ -86,6 +88,20 @@ static int read_file_exact(const char *path, uint8_t *destination, size_t bytes)
     trailing = fgetc(stream);
     if (fclose(stream) != 0 || received != bytes || trailing != EOF) return -1;
     return 0;
+}
+
+static int write_file_exact(const char *path, const uint8_t *source, size_t bytes)
+{
+    FILE *stream;
+    size_t written;
+    int close_status;
+
+    if (path == NULL || source == NULL || bytes == 0u) return -1;
+    stream = fopen(path, "wb");
+    if (stream == NULL) return -1;
+    written = fwrite(source, 1u, bytes, stream);
+    close_status = fclose(stream);
+    return written == bytes && close_status == 0 ? 0 : -1;
 }
 
 static uint64_t load_u64(const uint8_t *source)
@@ -138,6 +154,17 @@ static int is_window_switch(const npu_cmd_t *command)
             command->opcode == NPU_CTRL_SET_KV_WINDOW);
 }
 
+/* Inline cmd128 carries only an Event ID.  Its generation is resolved when
+ * the command enters the scheduler, so an EVENT_REARM must be submitted,
+ * executed and ACKed before any following command can be admitted.  This
+ * mirrors the static Program Sequencer's documented barrier behavior. */
+static int is_submission_barrier(const npu_cmd_t *command)
+{
+    return is_window_switch(command) ||
+           (command->engine == NPU_ENGINE_CONTROL &&
+            command->opcode == NPU_CTRL_EVENT_REARM);
+}
+
 static void report_task_failure(uint32_t command_offset,
                                 const npu_task_result_t *result)
 {
@@ -150,11 +177,12 @@ static void report_task_failure(uint32_t command_offset,
 }
 
 /*
- * Inline commands resolve relocatable addresses at submit time.  Window
- * controls therefore need a hard submit/run/query boundary: if a command
- * after SET_WEIGHT_WINDOW were decoded before the control task executed, it
- * would retain the old DDR root.  Command IDs are acknowledged at every
- * batch boundary before their compiler-managed modulo-1024 reuse.
+ * Inline commands resolve relocatable addresses and Event generations at
+ * submit time.  Window controls and EVENT_REARM therefore need a hard
+ * submit/run/query boundary: a command after SET_WEIGHT_WINDOW would retain
+ * the old DDR root, while a command after EVENT_REARM would retain the old
+ * Event generation.  Command IDs are acknowledged at every batch boundary
+ * before their compiler-managed modulo-1024 reuse.
  */
 static int run_commands(npu_model_t *model, const npu_config_t *config,
                         const uint8_t *commands, uint32_t command_count,
@@ -171,20 +199,24 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
         uint32_t batch;
         uint16_t batch_ids[MAX_BATCH_IDS];
         uint32_t index;
-        int first_is_window;
+        int first_is_barrier;
 
         if (decode_command(commands + (size_t)command_offset * COMMAND_BYTES,
                            &first) != 0) {
             fprintf(stderr, "cannot decode command=%" PRIu32 "\n", command_offset);
             return -1;
         }
-        first_is_window = is_window_switch(&first);
+        first_is_barrier = is_submission_barrier(&first);
         batch = command_count - command_offset;
         if (batch > config->task_entries) batch = config->task_entries;
         if (batch > MAX_BATCH_IDS) return -1;
-        if (first_is_window) {
+        if (first_is_barrier) {
             batch = 1u;
-            stats->isolated_window_batches++;
+            if (is_window_switch(&first)) {
+                stats->isolated_window_batches++;
+            } else {
+                stats->isolated_rearm_batches++;
+            }
         } else {
             for (index = 1u; index < batch; ++index) {
                 npu_cmd_t candidate;
@@ -196,7 +228,7 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
                             command_offset + index);
                     return -1;
                 }
-                if (is_window_switch(&candidate)) {
+                if (is_submission_barrier(&candidate)) {
                     batch = index;
                     break;
                 }
@@ -238,6 +270,10 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
             if (decoded.engine == NPU_ENGINE_CONTROL &&
                 decoded.opcode == NPU_CTRL_SET_KV_WINDOW) {
                 stats->kv_window_commands++;
+            }
+            if (decoded.engine == NPU_ENGINE_CONTROL &&
+                decoded.opcode == NPU_CTRL_EVENT_REARM) {
+                stats->event_rearm_commands++;
             }
         }
         if (npu_model_run(model, UINT64_C(1000000000)) != NPU_STATUS_SUCCESS) {
@@ -281,6 +317,7 @@ int main(int argc, char **argv)
     const char *embedding_path;
     const char *weight_path;
     const char *kv_path;
+    const char *dump_path = NULL;
     size_t command_bytes = 0u;
     size_t embedding_bytes = 0u;
     size_t weight_bytes = 0u;
@@ -288,6 +325,8 @@ int main(int argc, char **argv)
     uint32_t input_token;
     uint32_t output_token_l1;
     uint32_t vocabulary_size;
+    uint32_t dump_l1_addr = 0u;
+    uint32_t dump_bytes = 0u;
     uint64_t weight_root;
     uint64_t after_weights;
     uint64_t kv_root;
@@ -302,10 +341,11 @@ int main(int argc, char **argv)
     uint32_t actual_token;
     int exit_code = 1;
 
-    if (argc != 8) {
+    if (argc != 8 && argc != 11) {
         fprintf(stderr,
                 "usage: %s <cmd128> <embedding.bin> <weights.bin> <kv.bin> "
-                "<input-token> <next-token-l1-address> <vocabulary-size>\n",
+                "<input-token> <next-token-l1-address> <vocabulary-size> "
+                "[<dump-path> <dump-l1-address> <dump-bytes>]\n",
                 argv[0]);
         return 2;
     }
@@ -320,6 +360,15 @@ int main(int argc, char **argv)
         output_token_l1 > TEST_L1_BYTES - sizeof(uint32_t)) {
         fprintf(stderr, "invalid scalar handoff argument\n");
         return 2;
+    }
+    if (argc == 11) {
+        dump_path = argv[8];
+        if (parse_u32(argv[9], &dump_l1_addr) != 0 ||
+            parse_u32(argv[10], &dump_bytes) != 0 || dump_bytes == 0u ||
+            dump_l1_addr > TEST_L1_BYTES - dump_bytes) {
+            fprintf(stderr, "invalid L1 dump range\n");
+            return 2;
+        }
     }
     if (file_size(command_path, &command_bytes) != 0 ||
         file_size(embedding_path, &embedding_bytes) != 0 ||
@@ -390,6 +439,11 @@ int main(int argc, char **argv)
                 model.perf.task_failed);
         goto cleanup;
     }
+    if (dump_path != NULL &&
+        write_file_exact(dump_path, l1 + dump_l1_addr, dump_bytes) != 0) {
+        fprintf(stderr, "cannot write requested L1 dump\n");
+        goto cleanup;
+    }
     printf("LFM2 static decode CModel PASS: token=%" PRIu32
            " commands=%zu cycles=%" PRIu64 " batches=%" PRIu64
            " weight_windows=%" PRIu64 " kv_windows=%" PRIu64
@@ -397,6 +451,9 @@ int main(int argc, char **argv)
            actual_token, command_bytes / COMMAND_BYTES, model.cycle,
            stats.batches, stats.weight_window_commands, stats.kv_window_commands,
            stats.isolated_window_batches);
+    printf("LFM2 static decode CModel barriers: event_rearms=%" PRIu64
+           " isolated_rearms=%" PRIu64 "\n",
+           stats.event_rearm_commands, stats.isolated_rearm_batches);
     printf("LFM2 static decode CModel perf: core_active=%" PRIu64
            " dma_read_bytes=%" PRIu64 " dma_write_bytes=%" PRIu64
            " dma_active=%" PRIu64 " dma_compute_overlap=%" PRIu64

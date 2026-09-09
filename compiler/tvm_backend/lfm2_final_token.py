@@ -415,6 +415,11 @@ def build_final_token_kernel_document(
     next_token_l1_addr: int = NEXT_TOKEN_I32_L1,
     initial_weight_window: int = 0,
     restore_weight_window: bool = True,
+    lm_head_pipeline_segment_count: int = 0,
+    lm_head_pipeline_weight_l1_addrs: Sequence[int] | None = None,
+    lm_head_pipeline_partial_l1_addrs: Sequence[int] | None = None,
+    lm_head_pipeline_scale_l1_addrs: Sequence[int] | None = None,
+    lm_head_pipeline_event_group_segments: int | None = None,
 ) -> dict[str, Any]:
     """Build final RMSNorm → native Q6_K LM Head → NPU Argmax cmd128 IR.
 
@@ -464,12 +469,50 @@ def build_final_token_kernel_document(
     )
     if not isinstance(restore_weight_window, bool):
         raise LFM2FinalTokenError("restore_weight_window must be a boolean")
+    if (
+        not isinstance(lm_head_pipeline_segment_count, int)
+        or isinstance(lm_head_pipeline_segment_count, bool)
+        or lm_head_pipeline_segment_count < 0
+        or lm_head_pipeline_segment_count > len(lm_head["segments"])
+    ):
+        raise LFM2FinalTokenError(
+            "lm_head_pipeline_segment_count is outside the LM Head segment range"
+        )
+    pipeline_enabled = lm_head_pipeline_segment_count > 0
+    pipeline_addresses: dict[str, tuple[int, int]] = {}
+    raw_pipeline_addresses = {
+        "weight": lm_head_pipeline_weight_l1_addrs,
+        "partial": lm_head_pipeline_partial_l1_addrs,
+        "scale": lm_head_pipeline_scale_l1_addrs,
+    }
+    if pipeline_enabled:
+        for name, raw_addresses in raw_pipeline_addresses.items():
+            if (
+                not isinstance(raw_addresses, Sequence)
+                or isinstance(raw_addresses, (str, bytes))
+                or len(raw_addresses) != 2
+            ):
+                raise LFM2FinalTokenError(
+                    "LM Head pipelined "
+                    f"{name} workspace must contain exactly two addresses"
+                )
+            pipeline_addresses[name] = (
+                _aligned_l1_address(raw_addresses[0], f"lm_head_pipeline_{name}_l1_addrs[0]"),
+                _aligned_l1_address(raw_addresses[1], f"lm_head_pipeline_{name}_l1_addrs[1]"),
+            )
+    elif any(value is not None for value in raw_pipeline_addresses.values()):
+        raise LFM2FinalTokenError(
+            "LM Head pipeline workspace requires a nonzero segment count"
+        )
+    if lm_head_pipeline_event_group_segments is not None and not pipeline_enabled:
+        raise LFM2FinalTokenError(
+            "LM Head pipeline event groups require a nonzero segment count"
+        )
 
     max_weight_bytes = max(int(segment["weight_bytes"]) for segment in lm_head["segments"])
     max_partial_bytes = max(int(segment["partial_bytes"]) for segment in lm_head["segments"])
     max_scale_bytes = max(int(segment["scale_bytes"]) for segment in lm_head["segments"])
-    _validate_ranges(
-        (
+    l1_ranges: list[tuple[str, int, int]] = [
             ("final residual", addresses["final_residual_l1_addr"], hidden),
             ("final norm gamma", addresses["norm_gamma_l1_addr"], hidden),
             ("final norm parameters", addresses["norm_params_l1_addr"], 64),
@@ -480,8 +523,29 @@ def build_final_token_kernel_document(
             ("LM Head scale", addresses["scale_l1_addr"], max_scale_bytes),
             ("LM Head logits", addresses["logits_l1_addr"], vocabulary * 4),
             ("next token", addresses["next_token_l1_addr"], 16),
-        )
-    )
+    ]
+    if pipeline_enabled:
+        for bank in range(2):
+            l1_ranges.extend(
+                (
+                    (
+                        f"LM Head pipeline weight {bank}",
+                        pipeline_addresses["weight"][bank],
+                        max_weight_bytes,
+                    ),
+                    (
+                        f"LM Head pipeline partial {bank}",
+                        pipeline_addresses["partial"][bank],
+                        max_partial_bytes,
+                    ),
+                    (
+                        f"LM Head pipeline scale {bank}",
+                        pipeline_addresses["scale"][bank],
+                        max_scale_bytes,
+                    ),
+                )
+            )
+    _validate_ranges(l1_ranges)
 
     tensors: dict[str, dict[str, Any]] = {
         "final_residual": {
@@ -645,13 +709,39 @@ def build_final_token_kernel_document(
         partial_l1_addr=addresses["partial_l1_addr"],
         scale_l1_addr=addresses["scale_l1_addr"],
         accumulator_l1_addr=addresses["logits_l1_addr"],
+        pipeline_segment_count=lm_head_pipeline_segment_count,
+        pipeline_weight_l1_addrs=(
+            pipeline_addresses["weight"] if pipeline_enabled else None
+        ),
+        pipeline_partial_l1_addrs=(
+            pipeline_addresses["partial"] if pipeline_enabled else None
+        ),
+        pipeline_scale_l1_addrs=(
+            pipeline_addresses["scale"] if pipeline_enabled else None
+        ),
+        pipeline_event_group_segments=lm_head_pipeline_event_group_segments,
     )
     tensors.update(linear_document["tensors"])
+    linear_operation_names = {
+        str(operation["name"]): f"lfm2.final_token.{len(operations) + index}"
+        for index, operation in enumerate(linear_document["operations"])
+    }
     for operation in linear_document["operations"]:
         copied = dict(operation)
-        copied["name"] = f"lfm2.final_token.{len(operations)}"
+        source_name = str(copied["name"])
+        dependencies = copied.get("depends_on", [])
+        if not isinstance(dependencies, Sequence) or isinstance(
+            dependencies, (str, bytes)
+        ):
+            raise LFM2FinalTokenError("LM Head linear operation has invalid dependencies")
+        if dependencies:
+            copied["depends_on"] = [
+                linear_operation_names[str(dependency)]
+                for dependency in dependencies
+            ]
+        copied["name"] = linear_operation_names[source_name]
         copied["command_id"] = 0
-        copied["flags"] = {"ordered": True}
+        copied["flags"] = dict(copied.get("flags", {}))
         operations.append(copied)
     current_weight_window = int(linear_document["metadata"]["final_weight_window"])
 
@@ -727,6 +817,28 @@ def build_final_token_kernel_document(
             "runtime_cpu_vector_math": False,
             "runtime_cpu_float_math": False,
             "final_weight_window": current_weight_window,
+            "dependency_scheduled": pipeline_enabled,
+            "lm_head_pipeline_segment_count": lm_head_pipeline_segment_count,
+            "lm_head_pipeline_dependency_event_count": int(
+                linear_document["metadata"]["pipeline_dependency_event_count"]
+            ),
+            "lm_head_pipeline_event_group_segments": linear_document["metadata"][
+                "pipeline_event_group_segments"
+            ],
+            "lm_head_pipeline_event_rearm_command_count": int(
+                linear_document["metadata"]["pipeline_event_rearm_command_count"]
+            ),
+            "lm_head_pipeline_workspace": (
+                {
+                    "weight_l1_addrs": list(pipeline_addresses["weight"]),
+                    "partial_l1_addrs": list(pipeline_addresses["partial"]),
+                    "scale_l1_addrs": list(pipeline_addresses["scale"]),
+                    "bank_count": 2,
+                    "bank_release": "final FP32_REDUCE_MAC from two segments prior",
+                }
+                if pipeline_enabled
+                else None
+            ),
             "whole_token_executable": False,
             "tail_executable": True,
         },

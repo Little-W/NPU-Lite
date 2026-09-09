@@ -152,6 +152,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 该 run 为 **99,440,212 cycle**，按 100 MHz 换算 **0.99440212 s/token、1.005629 token/s**。它证明静态命令、GADDR window、Q4/Q6、state、标量 handoff 的参考 CModel 功能闭环，但未达到 2 token/s，也不代表已有真实聊天前缀的数值质量或 RTL SoC 完整对话。
 - 完整 decode 的性能 telemetry 为 core **99,440,212** cycle、DMA active **95,507,120** cycle、DMA/compute overlap **0**、Matrix MAC **80,128** cycle、Complex **3,762,246** cycle、Vector **70,656** cycle，L1/hazard stall 均为 0。该计数证明当前瓶颈是 ordered DMA 串行化，后续应建立 DMA、Matrix 和 Complex 重叠；它不构成面积或时序结论。
 
+### LM Head 事件分组 DMA/计算流水
+
+- `build_native_linear_kernel_document()` 增加编译器分配的双 bank weight/partial/scale workspace 和依赖图 lowering。一个 Q6 LM Head segment 的 weight DMA、scale DMA、`DIRECT_GEMM`、两条 `FP32_REDUCE_MAC` 通过 Event 精确连接；同一 bank 的下一次 DMA 仅等待两个 segment 之前的最终 reduce。不同 N segment 写入 `logits + n_start * 4` 的不重叠 64-byte 区间，段内两个 reduce 保持链式依赖。
+- 词表共有 4,096 segments，不能一次占用超过 255 个 cmd128 Event。静态图采用 **50 segment/event group**：最多 248 个 Event ID（0..247），每组末尾为本组已使用 ID 插入 `EVENT_REARM`；静态 Program Sequencer 在 rearm 前排空旧任务与 ACK，下一组才解析新的 generation。真实 T=17 图形成 85 组、20,310 条 rearm；生成器在组闭合时断言所有 `depends_on` 均指向本组 producer，不允许跨组等待。L1 pipeline 使用释放后的 `0x70000..0x7c000`，不与 logits `0xc0000..0x100000`、ShortConv state `0x80000..0x9e000` 或 tail scratch 冲突。
+- CModel 静态 runner 现在将 `EVENT_REARM` 与 weight/KV window control 一样作为独立 submit/run/query/ACK 边界，避免后续 cmd128 在 rearm 执行前绑定旧 generation。1,025 条 NOP 的 command-ID 回绕门禁额外覆盖 `EVENT_SIGNAL → waiter → EVENT_REARM → 同 ID 新 generation signal → waiter`；这条回归通过。
+
+| 同一 T=17 package（input token=1） | Ordered 基线 | 50-segment Event group |
+| --- | ---: | ---: |
+| cmd128 | 91,710 | 112,020（含 20,310 rearm） |
+| CModel cycle | 99,440,212 | 98,405,863 |
+| DMA read / DMA active | 263,733,504 B / 95,507,120 cycle | 相同 |
+| DMA/compute overlap | 0 | 1,074,969 cycle |
+| Argmax token | 535 | 535 |
+
+- 两次 run 的 65,536 个 FP32 logits（262,144 byte）逐字节相同，SHA-256 为 `5949d9ccf7395d82daed64e1f440de81a02b6baedb6dea1ac163a8854e12f181`。该调度在 CModel 计数口径中减少 **1,034,349 cycle（1.0402%）**，说明 Event/双缓冲语义正确，但 DMA active 和传输字节完全没有下降；它不能单独达到 2 token/s。CModel 周期不是 RTL cycle-exact 或 SoC DDR 性能结论，真实 64-bit/64-beat DMA 吞吐、AXI 仲裁和 Program Sequencer 实现仍需单独 RTL/SoC 测量。下一优先级是对 93 个 native linear 的 panel 连续化、DMA 合并和跨层流水，而非继续扩大尾部 Event 图。
+
 ### 有界多 position 静态程序包
 
 - `compiler/tvm_backend/lfm2_static_position_package.py` 新增独立的部署编排器。它消费每个 position 已导出的 `lfm2_static_decode_token_cmd128` artifact，不重新 lowering 模型；逐项验证 `position`、`valid_tokens=position+1`、16-byte cmd128 长度、SHA-256、公共 ShortConv state-init、4-byte 输入/4-byte 输出标量 ABI，以及 embedding/weight/KV/tokenizer 的共享数据合同。position 必须覆盖一个连续有界范围，缺项、重复项或数据平面不一致均拒绝。

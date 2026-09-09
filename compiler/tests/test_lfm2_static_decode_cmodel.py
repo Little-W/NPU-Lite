@@ -109,14 +109,16 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
         )
         return runner
 
-    def test_runner_retires_window_controls_and_reused_command_ids(self) -> None:
-        """The runner keeps mutable window roots and IDs out of one batch.
+    def test_runner_retires_barriers_and_reused_command_ids(self) -> None:
+        """The runner keeps mutable roots, Event generations and IDs isolated.
 
         The 1,029-instruction synthetic image cycles command IDs through the
-        full inline 10-bit space.  It has both window controls between normal
-        batches, so a single successful CModel execution proves the runner's
-        submission discipline before it is trusted with the 91k-command LFM
-        program.
+        full inline 10-bit space.  It has both window controls plus an
+        EVENT_SIGNAL → waiter → EVENT_REARM → EVENT_SIGNAL reuse sequence.
+        A runner that submits the second producer before the rearm retires
+        binds it to the old generation and fails.  A successful CModel run
+        therefore proves the static-program admission discipline before the
+        runner is trusted with the long LFM program.
         """
 
         operations: list[dict] = []
@@ -167,6 +169,69 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
                     },
                     "flags": {"ordered": True},
                 },
+                {
+                    "name": "event_generation_zero_signal",
+                    "command_id": 4,
+                    "engine": "control",
+                    "opcode": "EVENT_SIGNAL",
+                    "signal_event": 0,
+                    "fields": {"control": {}},
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": "event_generation_zero_waiter",
+                    "command_id": 5,
+                    "engine": "dma",
+                    "opcode": "FILL",
+                    "depends_on": ["event_generation_zero_signal"],
+                    "fields": {
+                        "common": {
+                            "dst": {
+                                "addr": 0x108,
+                                "space": "l1",
+                                "dtype": "int32",
+                            },
+                            "dst_dtype": "int32",
+                        },
+                        "dma": {"shape": [1], "count": 1, "fill_value": 0},
+                    },
+                },
+                {
+                    "name": "event_generation_rearm",
+                    "command_id": 6,
+                    "engine": "control",
+                    "opcode": "EVENT_REARM",
+                    "signal_event": 0,
+                    "fields": {"control": {}},
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": "event_generation_one_signal",
+                    "command_id": 7,
+                    "engine": "control",
+                    "opcode": "EVENT_SIGNAL",
+                    "signal_event": 0,
+                    "fields": {"control": {}},
+                    "flags": {"ordered": True},
+                },
+                {
+                    "name": "event_generation_one_waiter",
+                    "command_id": 8,
+                    "engine": "dma",
+                    "opcode": "FILL",
+                    "depends_on": ["event_generation_one_signal"],
+                    "fields": {
+                        "common": {
+                            "dst": {
+                                "addr": 0x10C,
+                                "space": "l1",
+                                "dtype": "int32",
+                            },
+                            "dst_dtype": "int32",
+                        },
+                        "dma": {"shape": [1], "count": 1, "fill_value": 0},
+                    },
+                },
             ]
         )
         document = {
@@ -209,10 +274,12 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
                 timeout=60,
             )
         self.assertIn("LFM2 static decode CModel PASS", completed.stdout)
-        self.assertIn("commands=1028", completed.stdout)
+        self.assertIn("commands=1033", completed.stdout)
         self.assertIn("weight_windows=1", completed.stdout)
         self.assertIn("kv_windows=1", completed.stdout)
         self.assertIn("isolated_windows=2", completed.stdout)
+        self.assertIn("event_rearms=1", completed.stdout)
+        self.assertIn("isolated_rearms=1", completed.stdout)
         self.assertIn("LFM2 static decode CModel perf:", completed.stdout)
 
     @unittest.skipUnless(
@@ -256,8 +323,18 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             )
             scalar_interface = artifact["host_l1_scalar_interface"]
             self.assertEqual(artifact["artifact_kind"], "lfm2_static_decode_token_cmd128")
-            self.assertEqual(artifact["command_count"], 91_710)
-            self.assertEqual(artifact["command_bytes"], 91_710 * 16)
+            self.assertEqual(artifact["command_count"], 112_020)
+            self.assertEqual(artifact["command_bytes"], 112_020 * 16)
+            self.assertEqual(artifact["lm_head_pipeline_segment_count"], 4_096)
+            self.assertEqual(
+                artifact["lm_head_pipeline_event_group_segments"], 50
+            )
+            self.assertEqual(
+                artifact["lm_head_pipeline_dependency_event_count"], 248
+            )
+            self.assertEqual(
+                artifact["lm_head_pipeline_event_rearm_command_count"], 20_310
+            )
             self.assertEqual(artifact["input_token_l1_address"], 0)
             self.assertEqual(scalar_interface["input_token_l1_addr"], 0)
             self.assertEqual(
@@ -318,9 +395,10 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             print(completed.stdout, end="", flush=True)
 
         self.assertTrue(weight_artifact["final_token_static_weight_patches_written"])
-        self.assertEqual(artifact["command_count"], 91_710)
+        self.assertEqual(artifact["command_count"], 112_020)
         self.assertIn("LFM2 static decode CModel PASS", completed.stdout)
-        self.assertIn("commands=91710", completed.stdout)
+        self.assertIn("commands=112020", completed.stdout)
+        self.assertIn("event_rearms=20310", completed.stdout)
         self.assertIn("token=", completed.stdout)
 
 

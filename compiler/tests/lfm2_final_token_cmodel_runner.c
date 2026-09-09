@@ -8,6 +8,7 @@
 
 #define TEST_L1_BYTES (1024u * 1024u)
 #define TEST_FINAL_RESIDUAL_L1 0x60000u
+#define TEST_LM_HEAD_LOGITS_L1 0x68000u
 #define TEST_NEXT_TOKEN_L1 0xa8000u
 
 static uint8_t *read_file(const char *path, size_t *bytes)
@@ -44,10 +45,27 @@ static uint64_t load_u64(const uint8_t *source)
     return value;
 }
 
-static int changes_address_window(const uint8_t *command)
+/* Inline commands resolve an Event generation at submission.  Just like a
+ * mutable address-window control, EVENT_REARM must therefore run and retire
+ * alone before the following batch is submitted. */
+static int is_submission_barrier(const uint8_t *command)
 {
     const uint8_t opcode = (uint8_t)(load_u64(command + 8u) >> 58u);
-    return opcode == 44u || opcode == 46u;
+    return opcode == 2u || opcode == 44u || opcode == 46u;
+}
+
+static int write_file_exact(const char *path, const uint8_t *data, size_t bytes)
+{
+    FILE *stream;
+    size_t written;
+    int close_status;
+
+    if (path == NULL || data == NULL || bytes == 0u) return -1;
+    stream = fopen(path, "wb");
+    if (stream == NULL) return -1;
+    written = fwrite(data, 1u, bytes, stream);
+    close_status = fclose(stream);
+    return written == bytes && close_status == 0 ? 0 : -1;
 }
 
 static int run_commands(npu_model_t *model,
@@ -62,11 +80,11 @@ static int run_commands(npu_model_t *model,
         uint32_t index;
 
         if (batch > config->task_entries) batch = config->task_entries;
-        if (changes_address_window(commands + command_offset * 16u)) {
+        if (is_submission_barrier(commands + command_offset * 16u)) {
             batch = 1u;
         } else {
             for (index = 1u; index < batch; ++index) {
-                if (changes_address_window(
+                if (is_submission_barrier(
                         commands + (command_offset + index) * 16u)) {
                     batch = index;
                     break;
@@ -122,7 +140,7 @@ int main(int argc, char **argv)
     npu_model_t model;
     npu_config_t config;
 
-    if (argc != 5) return 2;
+    if (argc != 5 && argc != 6) return 2;
     commands = read_file(argv[1], &command_bytes);
     weights = read_file(argv[2], &weight_bytes);
     residual = read_file(argv[3], &residual_bytes);
@@ -157,9 +175,24 @@ int main(int argc, char **argv)
                 expected_token, actual_token);
         return 6;
     }
+    if (argc == 6 &&
+        write_file_exact(argv[5], l1 + TEST_LM_HEAD_LOGITS_L1,
+                         TEST_NEXT_TOKEN_L1 - TEST_LM_HEAD_LOGITS_L1) != 0) {
+        return 7;
+    }
     printf("LFM2 final token tail: token=%" PRIu32
-           " commands=%zu cycles=%" PRIu64 "\n",
-           actual_token, command_bytes / 16u, model.cycle);
+           " commands=%zu cycles=%" PRIu64
+           " dma_read_bytes=%" PRIu64
+           " dma_write_bytes=%" PRIu64
+           " dma_active=%" PRIu64
+           " dma_compute_overlap=%" PRIu64
+           " matrix_complex_overlap=%" PRIu64 "\n",
+           actual_token, command_bytes / 16u, model.cycle,
+           model.perf.dma_read_bytes,
+           model.perf.dma_write_bytes,
+           model.perf.dma_active_cycles,
+           model.perf.dma_compute_overlap_cycles,
+           model.perf.matrix_complex_overlap_cycles);
     free(commands);
     free(weights);
     free(residual);

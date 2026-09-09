@@ -61,9 +61,10 @@ def _q6_constant_block(value: int) -> bytes:
     return bytes(result)
 
 
-def _toy_final_token_plan() -> tuple[dict, bytes]:
+def _toy_final_token_plan(vocabulary: int = 16) -> tuple[dict, bytes]:
     hidden = 256
-    vocabulary = 16
+    if vocabulary < 16 or vocabulary % 16:
+        raise ValueError("toy vocabulary must be a positive multiple of sixteen")
     tensor = lfm2_gguf.GGUFTensor(
         "token_embd.weight",
         (hidden, vocabulary),
@@ -72,19 +73,38 @@ def _toy_final_token_plan() -> tuple[dict, bytes]:
         vocabulary * 210,
     )
     linear = lfm2_static_frontend._linear_plan(tensor)
-    segment = linear["segments"][0]
-    segment.update(
-        {
-            "weight_window": 0,
-            "scale_window": 0,
-            "weight_window_byte_offset": 0x400,
-            "scale_window_byte_offset": 0x1400,
-            "weight_bytes": 4096,
-            "scale_bytes": 1024,
-        }
-    )
+    weight_start = 0x400
+    scale_start = weight_start + int(linear["packed_weight_bytes"])
+    for index, segment in enumerate(linear["segments"]):
+        next_weight = (
+            int(linear["segments"][index + 1]["weight_byte_offset"])
+            if index + 1 < len(linear["segments"])
+            else int(linear["packed_weight_bytes"])
+        )
+        next_scale = (
+            int(linear["segments"][index + 1]["scale_byte_offset"])
+            if index + 1 < len(linear["segments"])
+            else int(linear["packed_scale_bytes"])
+        )
+        segment.update(
+            {
+                "weight_window": 0,
+                "scale_window": 0,
+                "weight_window_byte_offset": (
+                    weight_start + int(segment["weight_byte_offset"])
+                ),
+                "scale_window_byte_offset": (
+                    scale_start + int(segment["scale_byte_offset"])
+                ),
+                "weight_bytes": next_weight - int(segment["weight_byte_offset"]),
+                "scale_bytes": next_scale - int(segment["scale_byte_offset"]),
+            }
+        )
     linear["activation_scale"] = 1.0
-    raw_q6 = b"".join(_q6_constant_block(column + 1) for column in range(vocabulary))
+    raw_q6 = b"".join(
+        _q6_constant_block((column % 31) + 1)
+        for column in range(vocabulary)
+    )
     return (
         {
             "model": {"hidden": hidden, "vocab": vocabulary, "layers": 1},
@@ -121,10 +141,14 @@ def _toy_final_token_plan() -> tuple[dict, bytes]:
                 },
                 {
                     "name": "token_embd.weight",
-                    "export_byte_offset": 0x400,
+                    "export_byte_offset": weight_start,
                 },
             ],
-            "totals": {"external_weight_image_bytes": 0x1800},
+            "totals": {
+                "external_weight_image_bytes": (
+                    scale_start + int(linear["packed_scale_bytes"])
+                )
+            },
             "linear_plans": {"token_embd.weight": linear},
         },
         raw_q6,
@@ -234,6 +258,233 @@ class LFM2FinalTokenTests(unittest.TestCase):
             )
         self.assertIn("LFM2 final token tail: token=15", completed.stdout)
         self.assertIn("cycles=", completed.stdout)
+
+    def test_q6_ping_pong_prefix_preserves_logits_and_overlaps_dma(self) -> None:
+        """A two-bank prefix overlaps safe Q6 panel transfers and compute."""
+
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+
+        plan, raw_q6 = _toy_final_token_plan(vocabulary=64)
+        serial_document = lfm2_final_token.build_final_token_kernel_document(plan)
+        pipeline_document = lfm2_final_token.build_final_token_kernel_document(
+            plan,
+            lm_head_pipeline_segment_count=4,
+            lm_head_pipeline_weight_l1_addrs=(0x70000, 0x76000),
+            lm_head_pipeline_partial_l1_addrs=(0x74000, 0x7A000),
+            lm_head_pipeline_scale_l1_addrs=(0x75000, 0x7B000),
+        )
+        rearmed_document = lfm2_final_token.build_final_token_kernel_document(
+            plan,
+            lm_head_pipeline_segment_count=4,
+            lm_head_pipeline_weight_l1_addrs=(0x70000, 0x76000),
+            lm_head_pipeline_partial_l1_addrs=(0x74000, 0x7A000),
+            lm_head_pipeline_scale_l1_addrs=(0x75000, 0x7B000),
+            lm_head_pipeline_event_group_segments=2,
+        )
+        serial_operations, serial_image = npu_assembler.compile_document(
+            serial_document
+        )
+        pipeline_operations, pipeline_image = npu_assembler.compile_document(
+            pipeline_document
+        )
+        rearmed_operations, rearmed_image = npu_assembler.compile_document(
+            rearmed_document
+        )
+        self.assertEqual(len(serial_operations), len(pipeline_operations))
+        self.assertEqual(len(serial_image), len(pipeline_image))
+        self.assertEqual(
+            pipeline_document["metadata"]["lm_head_pipeline_dependency_event_count"],
+            14,
+        )
+        self.assertEqual(
+            sum(
+                operation.signal_event != npu_assembler.EVENT_NONE
+                for operation in pipeline_operations
+            ),
+            14,
+        )
+        self.assertGreater(
+            sum(
+                operation.wait_events
+                != (npu_assembler.EVENT_NONE, npu_assembler.EVENT_NONE)
+                for operation in pipeline_operations
+            ),
+            0,
+        )
+        self.assertTrue(
+            all(
+                not operation.get("flags", {}).get("ordered", False)
+                for operation in pipeline_document["operations"]
+                if operation.get("depends_on")
+            )
+        )
+        reduction_destinations = [
+            int(operation["fields"]["common"]["dst"]["addr"])
+            for operation in pipeline_document["operations"]
+            if operation["opcode"] == "FP32_REDUCE_MAC"
+        ]
+        self.assertEqual(
+            reduction_destinations,
+            [0x68000, 0x68040, 0x68080, 0x680C0],
+        )
+        self.assertEqual(len(reduction_destinations), len(set(reduction_destinations)))
+        self.assertEqual(
+            rearmed_document["metadata"]["lm_head_pipeline_dependency_event_count"],
+            6,
+        )
+        self.assertEqual(
+            rearmed_document["metadata"]["lm_head_pipeline_event_rearm_command_count"],
+            12,
+        )
+        self.assertEqual(
+            sum(
+                operation["opcode"] == "EVENT_REARM"
+                for operation in rearmed_document["operations"]
+            ),
+            12,
+        )
+        self.assertEqual(
+            sum(
+                operation.signal_event != npu_assembler.EVENT_NONE
+                for operation in rearmed_operations
+            ),
+            24,
+        )
+
+        linear = plan["linear_plans"]["token_embd.weight"]
+        packed = lfm2_gguf.pack_q6_k_direct_w6a8(raw_q6, 256, 64)
+        weight_start = int(plan["external_constants"][1]["export_byte_offset"])
+        scale_start = weight_start + len(packed.weight_bytes)
+        qnorm = integer_requant.prepare_qnorm_parameters(
+            1.0, 0, 1.0, 0, 1.0, 0, "int8", epsilon=1.0e-5
+        ).pack()
+        base_weight_image = bytearray(
+            int(plan["totals"]["external_weight_image_bytes"])
+        )
+        base_weight_image[0:256] = bytes([1] * 256)
+        base_weight_image[0x100:0x140] = qnorm
+        base_weight_image[weight_start : weight_start + len(packed.weight_bytes)] = (
+            packed.weight_bytes
+        )
+        base_weight_image[scale_start : scale_start + len(packed.scale_bytes)] = (
+            packed.scale_bytes
+        )
+        self.assertEqual(len(packed.weight_bytes), int(linear["packed_weight_bytes"]))
+        self.assertEqual(len(packed.scale_bytes), int(linear["packed_scale_bytes"]))
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        cmodel_library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), "build/libnpu_cmodel.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            runner = directory / "final_token_runner"
+            weight_path = directory / "weight.bin"
+            residual_path = directory / "residual.bin"
+            weight_path.write_bytes(base_weight_image)
+            residual_path.write_bytes(bytes([1] * 256))
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-fno-fast-math",
+                    "-ffp-contract=off",
+                    "-fexcess-precision=standard",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_final_token_cmodel_runner.c"),
+                    str(cmodel_library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            def run_variant(
+                name: str, document: dict, image: bytes
+            ) -> tuple[int, str, bytes]:
+                command_path = directory / f"{name}.cmd128"
+                logits_path = directory / f"{name}.logits"
+                command_path.write_bytes(image)
+                weight_image = bytearray(base_weight_image)
+                lfm2_final_token.apply_final_token_static_weight_patches(
+                    document, weight_image
+                )
+                weight_path.write_bytes(weight_image)
+                completed = subprocess.run(
+                    [
+                        str(runner),
+                        str(command_path),
+                        str(weight_path),
+                        str(residual_path),
+                        "30",
+                        str(logits_path),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                cycle_text = completed.stdout.split("cycles=", 1)[1].split()[0]
+                return int(cycle_text), completed.stdout, logits_path.read_bytes()
+
+            serial_cycles, serial_stdout, serial_logits = run_variant(
+                "serial", serial_document, serial_image
+            )
+            pipeline_cycles, pipeline_stdout, pipeline_logits = run_variant(
+                "pipeline", pipeline_document, pipeline_image
+            )
+            rearmed_cycles, rearmed_stdout, rearmed_logits = run_variant(
+                "rearmed", rearmed_document, rearmed_image
+            )
+
+        self.assertIn("token=30", serial_stdout)
+        self.assertIn("token=30", pipeline_stdout)
+        self.assertIn("token=30", rearmed_stdout)
+        # The optional runner dump spans the historic standalone tail range;
+        # the ping-pong workspaces deliberately live after the short toy
+        # logits.  Compare every actual vocabulary result, not scratch bytes
+        # which are expected to differ once prefetch is enabled.
+        logits_bytes = int(plan["model"]["vocab"]) * 4
+        self.assertEqual(pipeline_logits[:logits_bytes], serial_logits[:logits_bytes])
+        self.assertEqual(rearmed_logits[:logits_bytes], serial_logits[:logits_bytes])
+        self.assertIn("dma_compute_overlap=", pipeline_stdout)
+        self.assertIn("matrix_complex_overlap=", pipeline_stdout)
+        def counter(stdout: str, name: str) -> int:
+            return int(stdout.split(f"{name}=", 1)[1].split()[0])
+
+        self.assertEqual(
+            counter(serial_stdout, "dma_read_bytes"),
+            counter(pipeline_stdout, "dma_read_bytes"),
+        )
+        self.assertEqual(
+            counter(serial_stdout, "dma_read_bytes"),
+            counter(rearmed_stdout, "dma_read_bytes"),
+        )
+        self.assertEqual(
+            counter(serial_stdout, "dma_active"),
+            counter(pipeline_stdout, "dma_active"),
+        )
+        self.assertEqual(counter(serial_stdout, "dma_compute_overlap"), 0)
+        self.assertGreater(counter(pipeline_stdout, "dma_compute_overlap"), 0)
+        self.assertGreater(counter(rearmed_stdout, "dma_compute_overlap"), 0)
+        self.assertLess(pipeline_cycles, serial_cycles)
+        self.assertGreater(rearmed_cycles, 0)
 
     @unittest.skipUnless(
         MODEL.exists() and CALIBRATION.exists(),

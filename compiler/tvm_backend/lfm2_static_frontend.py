@@ -132,6 +132,18 @@ STATIC_DECODE_TAIL_COMPACT_A_L1 = 0x61000
 STATIC_DECODE_TAIL_WEIGHT_L1 = 0x62000
 STATIC_DECODE_TAIL_PARTIAL_L1 = 0x66000
 STATIC_DECODE_TAIL_SCALE_L1 = 0x67000
+# The final LM Head begins only after every backbone layer has completed, so
+# this range reuses the released residual arena.  These are compiler-selected
+# instruction addresses, not RTL cache-size parameters.  Two banks let DMA
+# prefetch the next Q6 panel while Matrix/Complex consume the prior bank.
+STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1 = (0x70000, 0x76000)
+STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1 = (0x74000, 0x7A000)
+STATIC_DECODE_TAIL_PIPELINE_SCALE_L1 = (0x75000, 0x7B000)
+# A Q6 LM Head segment has five dependency producers in the two-reduction
+# form.  A 50-segment group consumes 248 public Event IDs; an explicit
+# EVENT_REARM barrier then lets the static program reuse those IDs for the
+# next group without CPU involvement.
+STATIC_DECODE_LM_HEAD_PIPELINE_EVENT_GROUP_SEGMENTS = 50
 STATIC_DECODE_TAIL_LOGITS_L1 = 0xC0000
 STATIC_DECODE_NEXT_TOKEN_L1 = 0x9E000
 STATIC_DECODE_STATE_INIT_FORMAT = "lfm2_static_decode_state_init_cmd128_v1"
@@ -2701,6 +2713,11 @@ def build_native_linear_kernel_document(
     partial_l1_addr: int = LINEAR_PARTIAL_L1,
     scale_l1_addr: int = LINEAR_SCALE_L1,
     accumulator_l1_addr: int = LINEAR_ACC_L1,
+    pipeline_segment_count: int = 0,
+    pipeline_weight_l1_addrs: Sequence[int] | None = None,
+    pipeline_partial_l1_addrs: Sequence[int] | None = None,
+    pipeline_scale_l1_addrs: Sequence[int] | None = None,
+    pipeline_event_group_segments: int | None = None,
 ) -> dict[str, Any]:
     """Lower one real native-Q4/Q6 M=1 linear plan to executable cmd128 IR.
 
@@ -2735,6 +2752,123 @@ def build_native_linear_kernel_document(
         )
 
     accumulator_elements = ((n + 15) // 16) * 16
+    if (
+        not isinstance(pipeline_segment_count, int)
+        or isinstance(pipeline_segment_count, bool)
+        or pipeline_segment_count < 0
+        or pipeline_segment_count > len(exported_segments)
+    ):
+        raise LFM2FrontendError(
+            "linear pipeline_segment_count must be within the segment count"
+        )
+
+    pipeline_enabled = pipeline_segment_count > 0
+    pipeline_addresses: dict[str, tuple[int, int]] = {}
+    if pipeline_enabled:
+        raw_pipeline_addresses = {
+            "weight": pipeline_weight_l1_addrs,
+            "partial": pipeline_partial_l1_addrs,
+            "scale": pipeline_scale_l1_addrs,
+        }
+        for name, raw_addresses in raw_pipeline_addresses.items():
+            if (
+                not isinstance(raw_addresses, Sequence)
+                or isinstance(raw_addresses, (str, bytes))
+                or len(raw_addresses) != 2
+            ):
+                raise LFM2FrontendError(
+                    "linear pipelined "
+                    f"{name} workspace must provide exactly two L1 addresses"
+                )
+            addresses = tuple(raw_addresses)
+            if any(
+                not isinstance(address, int) or isinstance(address, bool)
+                for address in addresses
+            ):
+                raise LFM2FrontendError(
+                    f"linear pipelined {name} workspace addresses must be integers"
+                )
+            pipeline_addresses[name] = (int(addresses[0]), int(addresses[1]))
+        if pipeline_addresses["weight"][0] == pipeline_addresses["weight"][1]:
+            raise LFM2FrontendError(
+                "linear pipelined weight workspace banks must be distinct"
+            )
+        if pipeline_addresses["partial"][0] == pipeline_addresses["partial"][1]:
+            raise LFM2FrontendError(
+                "linear pipelined partial workspace banks must be distinct"
+            )
+        if pipeline_addresses["scale"][0] == pipeline_addresses["scale"][1]:
+            raise LFM2FrontendError(
+                "linear pipelined scale workspace banks must be distinct"
+            )
+
+        # Every producer used by a dependency consumes one event ID in cmd128.
+        # The first two segments of an event group do not need a bank-release
+        # dependency; all later segments wait for the final reduction in the
+        # matching bank.  Supplying a group size makes the builder append a
+        # hardware EVENT_REARM barrier after each group, so the same IDs can
+        # be reused by a long static program without CPU intervention.
+        reduction_counts = [
+            len(reduction_planner(segment))
+            for segment in source_segments[:pipeline_segment_count]
+        ]
+        if any(count < 1 for count in reduction_counts):
+            raise LFM2FrontendError("linear pipelined segment has no reductions")
+        if pipeline_event_group_segments is None:
+            pipeline_event_group_size = pipeline_segment_count
+            pipeline_uses_event_rearm = False
+        elif (
+            not isinstance(pipeline_event_group_segments, int)
+            or isinstance(pipeline_event_group_segments, bool)
+            or pipeline_event_group_segments < 1
+            or pipeline_event_group_segments > pipeline_segment_count
+        ):
+            raise LFM2FrontendError(
+                "linear pipeline_event_group_segments must be within the "
+                "pipelined segment range"
+            )
+        else:
+            pipeline_event_group_size = pipeline_event_group_segments
+            pipeline_uses_event_rearm = True
+
+        def group_event_count(start: int, end: int) -> int:
+            group_segments = end - start
+            # weight DMA, scale DMA and Matrix are all consumed once per
+            # segment.  Every non-final reduction is consumed by the next
+            # reduction; the final reduction is consumed only when the same
+            # ping-pong bank is reused inside this group.
+            return (
+                group_segments * 2
+                + sum(reduction_counts[start:end])
+                + max(0, group_segments - 2)
+            )
+
+        pipeline_event_count = max(
+            group_event_count(start, min(start + pipeline_event_group_size,
+                                         pipeline_segment_count))
+            for start in range(0, pipeline_segment_count, pipeline_event_group_size)
+        )
+        if pipeline_event_count > npu_assembler.MAX_EVENT_ID + 1:
+            raise LFM2FrontendError(
+                "linear pipelined event group exceeds the cmd128 event-ID "
+                "budget; reduce pipeline_event_group_segments"
+            )
+    else:
+        if any(
+            value is not None
+            for value in (
+                pipeline_weight_l1_addrs,
+                pipeline_partial_l1_addrs,
+                pipeline_scale_l1_addrs,
+            )
+        ):
+            raise LFM2FrontendError(
+                "linear pipeline workspace requires a nonzero pipeline_segment_count"
+            )
+        pipeline_event_count = 0
+        pipeline_event_group_size = 0
+        pipeline_uses_event_rearm = False
+
     workspace_ranges = [
         ("activation", activation_l1_addr, k),
         (
@@ -2754,6 +2888,39 @@ def build_native_linear_kernel_document(
         ),
         ("accumulator", accumulator_l1_addr, accumulator_elements * 4),
     ]
+    if pipeline_enabled:
+        max_weight_bytes = max(
+            int(segment["weight_bytes"])
+            for segment in exported_segments[:pipeline_segment_count]
+        )
+        max_partial_bytes = max(
+            int(segment["partial_bytes"])
+            for segment in exported_segments[:pipeline_segment_count]
+        )
+        max_scale_bytes = max(
+            int(segment["scale_bytes"])
+            for segment in exported_segments[:pipeline_segment_count]
+        )
+        for bank in range(2):
+            workspace_ranges.extend(
+                (
+                    (
+                        f"pipeline_weight_{bank}",
+                        pipeline_addresses["weight"][bank],
+                        max_weight_bytes,
+                    ),
+                    (
+                        f"pipeline_partial_{bank}",
+                        pipeline_addresses["partial"][bank],
+                        max_partial_bytes,
+                    ),
+                    (
+                        f"pipeline_scale_{bank}",
+                        pipeline_addresses["scale"][bank],
+                        max_scale_bytes,
+                    ),
+                )
+            )
     for name, address, byte_count in workspace_ranges:
         if (
             not isinstance(address, int)
@@ -2799,6 +2966,32 @@ def build_native_linear_kernel_document(
             "dtype": "int32",
         },
     }
+    if pipeline_enabled:
+        for bank in range(2):
+            tensors.update(
+                {
+                    f"linear_pipeline_b_{bank}": {
+                        "addr": pipeline_addresses["weight"][bank],
+                        "space": "l1",
+                        "dtype": b_dtype,
+                    },
+                    f"linear_pipeline_b_bytes_{bank}": {
+                        "addr": pipeline_addresses["weight"][bank],
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    f"linear_pipeline_partial_{bank}": {
+                        "addr": pipeline_addresses["partial"][bank],
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    f"linear_pipeline_scale_{bank}": {
+                        "addr": pipeline_addresses["scale"][bank],
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                }
+            )
     operations: list[dict[str, Any]] = []
 
     def append(
@@ -2807,7 +3000,8 @@ def build_native_linear_kernel_document(
         fields: dict[str, Any],
         *,
         ordered: bool = False,
-    ) -> None:
+        depends_on: Sequence[str] = (),
+    ) -> str:
         index = len(operations)
         operation: dict[str, Any] = {
             "name": f"{tensor_name}.linear.{index}",
@@ -2818,7 +3012,10 @@ def build_native_linear_kernel_document(
         }
         if ordered:
             operation["flags"] = {"ordered": True}
+        if depends_on:
+            operation["depends_on"] = list(depends_on)
         operations.append(operation)
+        return str(operation["name"])
 
     append(
         "dma",
@@ -2834,20 +3031,114 @@ def build_native_linear_kernel_document(
         ordered=True,
     )
     current_window = initial_weight_window
-    for exported, source_segment in zip(exported_segments, source_segments):
+    pipeline_bank_release: list[str | None] = [None, None]
+    pipeline_group_operation_start = len(operations)
+    pipeline_group_segment_count = 0
+    pipeline_rearm_command_count = 0
+
+    def finalize_pipeline_event_group() -> None:
+        """Assign stable IDs then free them through a sequencer barrier.
+
+        The static-program sequencer drains older tasks before it admits an
+        EVENT_REARM command.  Thus every dependent consumer in this group is
+        terminal when its producer ID is rearmed, and the next group resolves
+        the same numeric IDs in the next generation.  Direct CModel runners
+        must mirror that admission boundary.
+        """
+
+        nonlocal pipeline_group_operation_start
+        nonlocal pipeline_group_segment_count
+        nonlocal pipeline_rearm_command_count
+        if pipeline_group_segment_count == 0:
+            return
+        group_operations = operations[pipeline_group_operation_start:]
+        group_names = {
+            str(operation["name"]): operation for operation in group_operations
+        }
+        dependency_names: list[str] = []
+        for operation in group_operations:
+            for dependency in operation.get("depends_on", []):
+                if dependency not in group_names:
+                    raise AssertionError(
+                        "pipelined event group has a cross-group dependency"
+                    )
+                if dependency not in dependency_names:
+                    dependency_names.append(dependency)
+        if len(dependency_names) > npu_assembler.MAX_EVENT_ID + 1:
+            raise AssertionError("pipelined event group exceeded its validated budget")
+        for event_id, dependency in enumerate(dependency_names):
+            group_names[dependency]["signal_event"] = event_id
+        for event_id in range(len(dependency_names)):
+            rearm_name = append(
+                "control",
+                "EVENT_REARM",
+                {"control": {}},
+                ordered=True,
+            )
+            if rearm_name != operations[-1]["name"]:
+                raise AssertionError("unexpected EVENT_REARM operation name")
+            operations[-1]["signal_event"] = event_id
+        pipeline_rearm_command_count += len(dependency_names)
+        pipeline_group_operation_start = len(operations)
+        pipeline_group_segment_count = 0
+        pipeline_bank_release[:] = [None, None]
+
+    for segment_index, (exported, source_segment) in enumerate(
+        zip(exported_segments, source_segments)
+    ):
         weight_window = int(exported["weight_window"])
         scale_window = int(exported["scale_window"])
         if weight_window != scale_window:
             raise LFM2FrontendError(
                 f"linear tensor {tensor_name!r} has a cross-window segment"
             )
+        segment_pipelined = segment_index < pipeline_segment_count
+        if (
+            pipeline_uses_event_rearm
+            and pipeline_group_segment_count > 0
+            and (
+                not segment_pipelined
+                or pipeline_group_segment_count >= pipeline_event_group_size
+                or weight_window != current_window
+            )
+        ):
+            finalize_pipeline_event_group()
         if weight_window != current_window:
             append(
                 "control",
                 "SET_WEIGHT_WINDOW",
                 {"control": {"weight_window": weight_window}},
+                ordered=True,
             )
             current_window = weight_window
+
+        if segment_pipelined and segment_index > 0 and weight_window != int(
+            exported_segments[segment_index - 1]["weight_window"]
+        ):
+            if not pipeline_uses_event_rearm:
+                raise LFM2FrontendError(
+                    "linear pipelined prefix crosses a weight-window transition"
+                )
+        pipeline_bank = segment_index % 2
+        reuse_dependency: tuple[str, ...] = ()
+        if segment_pipelined and pipeline_bank_release[pipeline_bank] is not None:
+            reuse_dependency = (pipeline_bank_release[pipeline_bank],)
+        if segment_pipelined:
+            weight_tensor = f"linear_pipeline_b_{pipeline_bank}"
+            weight_byte_tensor = f"linear_pipeline_b_bytes_{pipeline_bank}"
+            partial_tensor = f"linear_pipeline_partial_{pipeline_bank}"
+            scale_tensor = f"linear_pipeline_scale_{pipeline_bank}"
+            selected_weight_l1_addr = pipeline_addresses["weight"][pipeline_bank]
+            selected_partial_l1_addr = pipeline_addresses["partial"][pipeline_bank]
+            selected_scale_l1_addr = pipeline_addresses["scale"][pipeline_bank]
+        else:
+            weight_tensor = "linear_b"
+            weight_byte_tensor = "linear_b_bytes"
+            partial_tensor = "linear_partial"
+            scale_tensor = "linear_scale"
+            selected_weight_l1_addr = weight_l1_addr
+            selected_partial_l1_addr = partial_l1_addr
+            selected_scale_l1_addr = scale_l1_addr
 
         weight_bytes = int(exported["weight_bytes"])
         scale_bytes = int(exported["scale_bytes"])
@@ -2863,21 +3154,25 @@ def build_native_linear_kernel_document(
             "base_select": "weight",
             "dtype": "int32",
         }
-        append(
+        weight_load = append(
             "dma",
             "COPY_1D",
             {
-                "common": {"src0": global_weight, "dst": "linear_b_bytes"},
+                "common": {"src0": global_weight, "dst": weight_byte_tensor},
                 "dma": {"shape": [weight_bytes], "count": weight_bytes},
             },
+            ordered=not segment_pipelined,
+            depends_on=reuse_dependency,
         )
-        append(
+        scale_load = append(
             "dma",
             "COPY_1D",
             {
-                "common": {"src0": global_scale, "dst": "linear_scale"},
+                "common": {"src0": global_scale, "dst": scale_tensor},
                 "dma": {"shape": [scale_bytes // 4], "count": scale_bytes // 4},
             },
+            ordered=not segment_pipelined,
+            depends_on=reuse_dependency,
         )
         matrix_fields = {
             "m": 1,
@@ -2896,37 +3191,47 @@ def build_native_linear_kernel_document(
             "space": "l1",
             "dtype": "int8",
         }
-        append(
+        matrix = append(
             "matrix",
             "DIRECT_GEMM",
             {
                 "common": {
                     "src0": activation,
-                    "src1": "linear_b",
-                    "dst": "linear_partial",
+                    "src1": weight_tensor,
+                    "dst": partial_tensor,
                 },
                 "matrix": matrix_fields,
             },
-            ordered=True,
+            ordered=not segment_pipelined,
+            depends_on=(weight_load,) if segment_pipelined else (),
         )
+        final_reduction: str | None = None
         for reduction in reduction_planner(source_segment):
             relative_scale_offset = (
                 int(reduction.scale_byte_offset)
                 - int(source_segment.scale_byte_offset)
             )
-            append(
+            reduction_dependencies: tuple[str, ...]
+            if segment_pipelined:
+                if final_reduction is None:
+                    reduction_dependencies = (matrix, scale_load)
+                else:
+                    reduction_dependencies = (final_reduction,)
+            else:
+                reduction_dependencies = ()
+            final_reduction = append(
                 "complex",
                 "FP32_REDUCE_MAC",
                 {
                     "common": {
                         "src0": {
-                            "addr": partial_l1_addr
+                            "addr": selected_partial_l1_addr
                             + int(reduction.partial_byte_offset),
                             "space": "l1",
                             "dtype": "int32",
                         },
                         "src1": {
-                            "addr": scale_l1_addr + relative_scale_offset,
+                            "addr": selected_scale_l1_addr + relative_scale_offset,
                             "space": "l1",
                             "dtype": "int32",
                         },
@@ -2942,13 +3247,22 @@ def build_native_linear_kernel_document(
                         "length": int(exported["n_length"]),
                     },
                 },
-                ordered=True,
+                ordered=not segment_pipelined,
+                depends_on=reduction_dependencies,
             )
+        if segment_pipelined:
+            if final_reduction is None:
+                raise AssertionError("pipelined linear segment has no reduction")
+            pipeline_bank_release[pipeline_bank] = final_reduction
+            pipeline_group_segment_count += 1
+    if pipeline_uses_event_rearm:
+        finalize_pipeline_event_group()
     if restore_weight_window and current_window != 0:
         append(
             "control",
             "SET_WEIGHT_WINDOW",
             {"control": {"weight_window": 0}},
+            ordered=True,
         )
 
     return {
@@ -2977,6 +3291,24 @@ def build_native_linear_kernel_document(
             ),
             "initial_weight_window": initial_weight_window,
             "final_weight_window": 0 if restore_weight_window else current_window,
+            "dependency_scheduled": pipeline_enabled,
+            "pipeline_segment_count": pipeline_segment_count,
+            "pipeline_bank_count": 2 if pipeline_enabled else 0,
+            "pipeline_dependency_event_count": pipeline_event_count,
+            "pipeline_event_group_segments": (
+                pipeline_event_group_size if pipeline_uses_event_rearm else None
+            ),
+            "pipeline_event_rearm_command_count": pipeline_rearm_command_count,
+            "pipeline_workspace": (
+                {
+                    "weight_l1_addrs": list(pipeline_addresses["weight"]),
+                    "partial_l1_addrs": list(pipeline_addresses["partial"]),
+                    "scale_l1_addrs": list(pipeline_addresses["scale"]),
+                    "reuse_dependency": "final_reduction_of_two_segments_prior",
+                }
+                if pipeline_enabled
+                else None
+            ),
         },
     }
 
@@ -8468,7 +8800,15 @@ def _merge_static_decode_documents(
     programs: Sequence[tuple[str, Mapping[str, Any]]],
     metadata: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Merge independently generated layer programs into one ordered image."""
+    """Merge independently generated layer programs into one cmd128 image.
+
+    Most legacy stage builders intentionally carry ``ordered`` because their
+    L1 scratch is single-buffered.  A stage may instead opt into an explicit
+    dependency schedule by setting ``metadata.dependency_scheduled``.  Such a
+    stage must put every non-ordered data hazard in ``depends_on``; this
+    merger preserves those flags and remaps operation-name dependencies along
+    with tensor names.
+    """
 
     tensors: dict[str, dict[str, Any]] = {}
     operations: list[dict[str, Any]] = []
@@ -8485,11 +8825,21 @@ def _merge_static_decode_documents(
     for stage_name, source in programs:
         source_tensors = source.get("tensors")
         source_operations = source.get("operations")
+        source_metadata = source.get("metadata", {})
         if not isinstance(source_tensors, Mapping) or not isinstance(
             source_operations, Sequence
         ):
             raise LFM2FrontendError(
                 f"static decode stage {stage_name!r} is not a kernel document"
+            )
+        if not isinstance(source_metadata, Mapping):
+            raise LFM2FrontendError(
+                f"static decode stage {stage_name!r} has invalid metadata"
+            )
+        dependency_scheduled = source_metadata.get("dependency_scheduled", False)
+        if not isinstance(dependency_scheduled, bool):
+            raise LFM2FrontendError(
+                f"static decode stage {stage_name!r} dependency_scheduled is not boolean"
             )
         remap: dict[str, str] = {}
         for name, descriptor in source_tensors.items():
@@ -8506,18 +8856,55 @@ def _merge_static_decode_documents(
             remap[name] = target_name
             if target_name not in tensors:
                 tensors[target_name] = copied
+        operation_remap: dict[str, str] = {}
+        for source_operation in source_operations:
+            if not isinstance(source_operation, Mapping):
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} has invalid operations"
+                )
+            source_name = source_operation.get("name")
+            if not isinstance(source_name, str) or not source_name:
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} has unnamed operation"
+                )
+            if source_name in operation_remap:
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} repeats operation "
+                    f"{source_name!r}"
+                )
+            operation_remap[source_name] = f"{stage_name}.{source_name}"
         for source_operation in source_operations:
             if not isinstance(source_operation, Mapping):
                 raise LFM2FrontendError(
                     f"static decode stage {stage_name!r} has invalid operations"
                 )
             operation = rename(copy.deepcopy(dict(source_operation)), remap)
-            operation["name"] = f"{stage_name}.{operation.get('name', len(operations))}"
+            source_name = str(source_operation["name"])
+            dependencies = operation.get("depends_on", [])
+            if not isinstance(dependencies, Sequence) or isinstance(
+                dependencies, (str, bytes)
+            ):
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} operation "
+                    f"{source_name!r} has invalid dependencies"
+                )
+            if dependencies:
+                remapped_dependencies: list[str] = []
+                for dependency in dependencies:
+                    if not isinstance(dependency, str) or dependency not in operation_remap:
+                        raise LFM2FrontendError(
+                            f"static decode stage {stage_name!r} operation "
+                            f"{source_name!r} has nonlocal dependency"
+                        )
+                    remapped_dependencies.append(operation_remap[dependency])
+                operation["depends_on"] = remapped_dependencies
+            operation["name"] = operation_remap[source_name]
             flags = operation.get("flags")
             if not isinstance(flags, dict):
                 flags = {}
                 operation["flags"] = flags
-            flags["ordered"] = True
+            if not dependency_scheduled:
+                flags["ordered"] = True
             operation["command_id"] = len(operations) % (
                 npu_assembler.MAX_COMMAND_ID + 1
             )
@@ -8777,8 +9164,17 @@ def build_static_decode_dispatch_manifest(
     # The tail owns only the released low scratch arena.  Keep every address
     # here, rather than inheriting the final-tail defaults implicitly: the
     # complete-token allocator must make its non-overlap contract auditable.
+    lm_head_pipeline_segments = len(
+        plan["linear_plans"]["token_embd.weight"]["segments"]
+    )
+    if lm_head_pipeline_segments < 1:
+        raise LFM2FrontendError("static decode LM Head has no pipeline segments")
     tail_l1_layout = {
         "scratch_range": {"start": 0x60000, "end": 0x68000},
+        "pipeline_range": {"start": 0x70000, "end": 0x7C000},
+        "pipeline_range_lifetime": (
+            "released_backbone_residual_arena_after_final_layer"
+        ),
         "final_residual_l1_addr": int(current_residual["int8_l1_addr"]),
         "norm_gamma_l1_addr": STATIC_DECODE_TAIL_NORM_GAMMA_L1,
         "norm_params_l1_addr": STATIC_DECODE_TAIL_NORM_PARAMS_L1,
@@ -8787,6 +9183,13 @@ def build_static_decode_dispatch_manifest(
         "weight_l1_addr": STATIC_DECODE_TAIL_WEIGHT_L1,
         "partial_l1_addr": STATIC_DECODE_TAIL_PARTIAL_L1,
         "scale_l1_addr": STATIC_DECODE_TAIL_SCALE_L1,
+        "pipeline_weight_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1),
+        "pipeline_partial_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1),
+        "pipeline_scale_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_SCALE_L1),
+        "pipeline_segment_count": lm_head_pipeline_segments,
+        "pipeline_event_group_segments": (
+            STATIC_DECODE_LM_HEAD_PIPELINE_EVENT_GROUP_SEGMENTS
+        ),
         "logits_l1_addr": STATIC_DECODE_TAIL_LOGITS_L1,
         "next_token_l1_addr": STATIC_DECODE_NEXT_TOKEN_L1,
     }
@@ -8811,6 +9214,19 @@ def build_static_decode_dispatch_manifest(
             next_token_l1_addr=tail_l1_layout["next_token_l1_addr"],
             initial_weight_window=current_weight_window,
             restore_weight_window=False,
+            lm_head_pipeline_segment_count=tail_l1_layout["pipeline_segment_count"],
+            lm_head_pipeline_weight_l1_addrs=tail_l1_layout[
+                "pipeline_weight_l1_addrs"
+            ],
+            lm_head_pipeline_partial_l1_addrs=tail_l1_layout[
+                "pipeline_partial_l1_addrs"
+            ],
+            lm_head_pipeline_scale_l1_addrs=tail_l1_layout[
+                "pipeline_scale_l1_addrs"
+            ],
+            lm_head_pipeline_event_group_segments=tail_l1_layout[
+                "pipeline_event_group_segments"
+            ],
         )
     except lfm2_final_token.LFM2FinalTokenError as error:
         raise LFM2FrontendError(f"static decode final token tail failed: {error}") from error
@@ -8834,6 +9250,21 @@ def build_static_decode_dispatch_manifest(
         "logits_l1_addr": int(tail_metadata["lm_head_logits_l1_addr"]),
         "next_token_l1_addr": next_token_l1_addr,
         "l1_layout": copy.deepcopy(tail_l1_layout),
+        "lm_head_pipeline_segment_count": int(
+            tail_metadata["lm_head_pipeline_segment_count"]
+        ),
+        "lm_head_pipeline_dependency_event_count": int(
+            tail_metadata["lm_head_pipeline_dependency_event_count"]
+        ),
+        "lm_head_pipeline_event_group_segments": tail_metadata[
+            "lm_head_pipeline_event_group_segments"
+        ],
+        "lm_head_pipeline_event_rearm_command_count": int(
+            tail_metadata["lm_head_pipeline_event_rearm_command_count"]
+        ),
+        "lm_head_pipeline_workspace": copy.deepcopy(
+            tail_metadata["lm_head_pipeline_workspace"]
+        ),
         "static_weight_patches": copy.deepcopy(static_weight_patches),
         "static_weight_patch_application": "common_weight_exporter",
         "command_count": len(tail["operations"]),
@@ -8941,6 +9372,18 @@ def build_static_decode_dispatch_manifest(
             "output_token_l1_address": next_token_l1_addr,
             "next_token_bytes": 4,
             "tail_l1_layout": copy.deepcopy(tail_l1_layout),
+            "lm_head_pipeline_segment_count": int(
+                tail_metadata["lm_head_pipeline_segment_count"]
+            ),
+            "lm_head_pipeline_dependency_event_count": int(
+                tail_metadata["lm_head_pipeline_dependency_event_count"]
+            ),
+            "lm_head_pipeline_event_group_segments": tail_metadata[
+                "lm_head_pipeline_event_group_segments"
+            ],
+            "lm_head_pipeline_event_rearm_command_count": int(
+                tail_metadata["lm_head_pipeline_event_rearm_command_count"]
+            ),
             "tail_static_weight_patches": copy.deepcopy(static_weight_patches),
             "tail_static_weight_patch_application": "common_weight_exporter",
             "state_initialization": copy.deepcopy(state_initialization),
@@ -9095,6 +9538,18 @@ def write_static_decode_token_image(
         ),
         "runtime_cpu_float_math": bool(metadata["runtime_cpu_float_math"]),
         "tail_l1_layout": copy.deepcopy(metadata["tail_l1_layout"]),
+        "lm_head_pipeline_segment_count": int(
+            metadata["lm_head_pipeline_segment_count"]
+        ),
+        "lm_head_pipeline_dependency_event_count": int(
+            metadata["lm_head_pipeline_dependency_event_count"]
+        ),
+        "lm_head_pipeline_event_group_segments": metadata[
+            "lm_head_pipeline_event_group_segments"
+        ],
+        "lm_head_pipeline_event_rearm_command_count": int(
+            metadata["lm_head_pipeline_event_rearm_command_count"]
+        ),
         # The per-token image deliberately excludes the DMA state clear: the
         # separately emitted initialization image runs once before token zero
         # and the resulting histories must survive every later launch.
