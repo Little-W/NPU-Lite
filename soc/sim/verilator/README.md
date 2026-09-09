@@ -85,3 +85,31 @@ make -C soc sim-lfm2-static-smoke LFM2_STATIC_DDR_MANIFEST=
 This is intentionally a bounded integration test.  A PASS proves state-init
 completion and decode scheduling entry, not execution of all 91,710 commands,
 argmax generation, or a complete SoC token.
+
+## LFM2 full fixed-position token run
+
+The same compiler artifact can be run through all of its commands by opting
+into the full harness mode:
+
+```sh
+make -C soc sim-lfm2-static-full
+```
+
+The full harness exits successfully only after the state-init program, all
+commands in the token program, the bare-metal L1 result read, and UART marker
+`SOC_LFM2_STATIC_DECODE_PASS tokens=1` have all occurred.  Its progress lines
+include accepted/submitted/completed command counts, DMA completions, mapped
+DDR coverage, simulation cycle, and host wall time.  They are explicitly
+flushed, so a long-running job can be launched and observed without relying on
+terminal buffering:
+
+```sh
+mkdir -p .work/logs
+log=.work/logs/lfm2_static_full_$(date +%Y%m%d_%H%M%S).log
+nohup make -C soc sim-lfm2-static-full >"$log" 2>&1 &
+echo "pid=$! log=$log"
+tail -f "$log"
+```
+
+`LFM2_STATIC_FULL_MAX_CYCLES` defaults to 200,000,000 and can be overridden
+for a known artifact.  A timeout is a diagnostic, not a token-pass claim.

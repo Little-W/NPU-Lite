@@ -80,6 +80,12 @@ LFM2_STATIC_VERILATOR_PARAMS := \
 	-GDTCM_INIT_FILE=\"$(LFM2_STATIC_DTCM_IMAGE)\"
 LFM2_STATIC_SMOKE_MAX_CYCLES ?= 5000000
 LFM2_STATIC_SMOKE_PROGRESS_CYCLES ?= 500000
+# Full-token RTL execution is intentionally opt-in.  The current CModel
+# estimate is about 111 M cycles for the 112,020-command pipelined image;
+# allow a margin for the independently timed SoC implementation while still
+# making an accidental deadlock terminate with a diagnostic.
+LFM2_STATIC_FULL_MAX_CYCLES ?= 200000000
+LFM2_STATIC_FULL_PROGRESS_CYCLES ?= 1000000
 ifneq ($(strip $(LFM2_STATIC_DDR_PACKAGE)),)
 LFM2_STATIC_DDR_MAP_PACKAGE_ARG := --package "$(LFM2_STATIC_DDR_PACKAGE)"
 else ifneq ($(strip $(wildcard $(LFM2_STATIC_DDR_MANIFEST))),)
@@ -101,7 +107,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
 	lfm2-static-smoke-software lfm2-static-smoke-ddr-map \
 	lint-lfm2-static-smoke sim-lfm2-static-smoke-build \
-	sim-lfm2-static-smoke
+	sim-lfm2-static-smoke sim-lfm2-static-full
 
 all: check
 
@@ -319,6 +325,16 @@ sim-lfm2-static-smoke: sim-lfm2-static-smoke-build
 	cd $(PROJECT_ROOT) && NPU_SOC_LFM2_DDR_MAP="$(LFM2_STATIC_DDR_MAP)" \
 		NPU_SOC_MAX_CYCLES=$(LFM2_STATIC_SMOKE_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(LFM2_STATIC_SMOKE_PROGRESS_CYCLES) \
+		$(SOC_LFM2_STATIC_OBJ)/Vtb_npu_rv64_soc_lfm2_static
+
+# Unlike sim-lfm2-static-smoke, wait for all commands and the bare-metal
+# UART token marker.  This is suitable for nohup/background use; the C++
+# harness flushes every progress record so a redirected log remains live.
+sim-lfm2-static-full: sim-lfm2-static-smoke-build
+	cd $(PROJECT_ROOT) && NPU_SOC_LFM2_DDR_MAP="$(LFM2_STATIC_DDR_MAP)" \
+		NPU_SOC_LFM2_FULL_TOKEN=1 \
+		NPU_SOC_MAX_CYCLES=$(LFM2_STATIC_FULL_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(LFM2_STATIC_FULL_PROGRESS_CYCLES) \
 		$(SOC_LFM2_STATIC_OBJ)/Vtb_npu_rv64_soc_lfm2_static
 
 sim-chat-vcs-build: chat-software

@@ -433,6 +433,19 @@ public:
                transcript_.find("SOC_LFM2_DECODE_FAIL") != std::string::npos;
     }
 
+    /*
+     * The bare-metal program prints this only after the decode program has
+     * completed, its Argmax result has been read through the L1 host window,
+     * and the generated token stream has emitted one token.  Keep this
+     * distinct from the bounded smoke's START marker: the latter only proves
+     * that RV64 reached the application.
+     */
+    bool full_token_pass_seen() const
+    {
+        return transcript_.find("SOC_LFM2_STATIC_DECODE_PASS tokens=1") !=
+               std::string::npos;
+    }
+
     const std::string &transcript() const { return transcript_; }
 
 private:
@@ -488,7 +501,17 @@ int main(int argc, char **argv)
         "NPU_SOC_MAX_CYCLES", kDefaultMaxCycles);
     const std::uint64_t progress_cycles = unsigned_environment(
         "NPU_SOC_PROGRESS_CYCLES", kDefaultProgressCycles);
+    const bool full_token_mode = unsigned_environment(
+        "NPU_SOC_LFM2_FULL_TOKEN", 0) != 0;
     bool state_init_done_seen = false;
+    bool decode_program_started_seen = false;
+    bool decode_program_done_seen = false;
+    const auto wall_start = std::chrono::steady_clock::now();
+
+    const auto wall_seconds = [&]() {
+        const auto elapsed = std::chrono::steady_clock::now() - wall_start;
+        return std::chrono::duration<double>(elapsed).count();
+    };
 
     const auto advance_half_cycle = [&]() {
         for (unsigned int ns = 0; ns < 5; ++ns) {
@@ -541,6 +564,16 @@ int main(int argc, char **argv)
             state_init_done_seen = true;
         }
         if (state_init_done_seen && top.npu_program_busy_o &&
+            top.npu_program_submitted_count_o != 0) {
+            decode_program_started_seen = true;
+        }
+        if (decode_program_started_seen && top.npu_program_done_o &&
+            !top.npu_program_busy_o &&
+            top.npu_program_submitted_count_o == ddr.token_command_count() &&
+            top.npu_program_completed_count_o == ddr.token_command_count()) {
+            decode_program_done_seen = true;
+        }
+        if (!full_token_mode && state_init_done_seen && top.npu_program_busy_o &&
             top.npu_program_submitted_count_o >= 1 &&
             top.npu_command_accept_count_o >= ddr.state_init_command_count() + 1) {
             std::cout << "VERILATOR_SOC_LFM2_STATIC_SMOKE_PASS cycles=" << cycle
@@ -552,27 +585,57 @@ int main(int argc, char **argv)
                       << " ddr_writes=" << ddr.writes()
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
+                      << " host_wall_seconds=" << wall_seconds()
                       << '\n';
+            std::cout.flush();
+            top.final();
+            return 0;
+        }
+        if (full_token_mode && decode_program_done_seen &&
+            uart.full_token_pass_seen()) {
+            std::cout << "VERILATOR_SOC_LFM2_STATIC_FULL_PASS cycles=" << cycle
+                      << " token_program_commands=" << ddr.token_command_count()
+                      << " accepted=" << top.npu_command_accept_count_o
+                      << " submitted=" << top.npu_program_submitted_count_o
+                      << " completed=" << top.npu_program_completed_count_o
+                      << " dma_done=" << top.npu_dma_done_count_o
+                      << " ddr_reads=" << ddr.reads()
+                      << " ddr_writes=" << ddr.writes()
+                      << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
+                      << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
+                      << " host_wall_seconds=" << wall_seconds()
+                      << '\n';
+            std::cout.flush();
             top.final();
             return 0;
         }
         if (progress_cycles != 0 && cycle != 0 && cycle % progress_cycles == 0) {
-            std::cout << "VERILATOR_SOC_LFM2_STATIC_SMOKE_PROGRESS cycles="
+            std::cout << (full_token_mode
+                              ? "VERILATOR_SOC_LFM2_STATIC_FULL_PROGRESS cycles="
+                              : "VERILATOR_SOC_LFM2_STATIC_SMOKE_PROGRESS cycles=")
                       << cycle << " accepted=" << top.npu_command_accept_count_o
                       << " dma_done=" << top.npu_dma_done_count_o
                       << " busy=" << static_cast<unsigned int>(top.npu_program_busy_o)
                       << " submitted=" << top.npu_program_submitted_count_o
                       << " completed=" << top.npu_program_completed_count_o
+                      << " state_init_done=" << state_init_done_seen
+                      << " decode_started=" << decode_program_started_seen
+                      << " decode_done=" << decode_program_done_seen
                       << " ddr_reads=" << ddr.reads()
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
+                      << " host_wall_seconds=" << wall_seconds()
                       << '\n';
+            std::cout.flush();
         }
         if (context.gotFinish()) break;
     }
     std::cerr << "VERILATOR_SOC_LFM2_STATIC_SMOKE_TIMEOUT"
               << " state_init_done_seen=" << state_init_done_seen
+              << " full_token_mode=" << full_token_mode
+              << " decode_program_started_seen=" << decode_program_started_seen
+              << " decode_program_done_seen=" << decode_program_done_seen
               << " accepted=" << top.npu_command_accept_count_o
               << " dma_done=" << top.npu_dma_done_count_o
               << " busy=" << static_cast<unsigned int>(top.npu_program_busy_o)
@@ -583,6 +646,7 @@ int main(int argc, char **argv)
               << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
               << " pc=0x" << std::hex << top.cpu_if_pc_o
               << " mcause=0x" << top.cpu_mcause_o << std::dec
+              << " host_wall_seconds=" << wall_seconds()
               << " transcript=" << uart.transcript() << '\n';
     top.final();
     return 2;
