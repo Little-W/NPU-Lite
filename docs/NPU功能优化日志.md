@@ -292,3 +292,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `soc/tools/analyze_lfm2_static_profile.py` 现同时拒绝任何 FAIL/TIMEOUT 混入的日志，并要求唯一的完整 UART PASS 行、`submitted=completed=token_program_commands`、full-pass 阶段边界、每类 engine 的 token start/done 对账、control+engine completed 总数和零未映射访问；新固件日志可用 `--expected-token 535` 将 `last_token_id` 作为机器可检验的 CModel 对照。其单元测试覆盖完整 profile、raw token 成功、错误值、未退休 task 和混入 timeout 拒绝，旧固件日志仍可生成不含 raw-ID 的性能报告。
 - profile 报告按每个 compiler stage 给出 cycle、100 MHz 等效时间、命令数、engine residency、AXI 字节和 PE issue，并另按 `shortconv/attention/final tail` 等 stage kind 聚合；`program - stage retirement windows` 作为 tail drain 单列，避免将 drain 随意归给 final stage。engine active 可重叠，报告只以 `any_engine_active` 表示并集。
 - 报告同时从 reset release 起单列 state-init、launch、首条提交、program completion 和 UART token 的完整首 token 时间线，并按 `100 MHz / (decode_program_cycles)` 给出仅供 RTL 调度对照的 token/s 与相对 2 token/s 的 cycle 差额；DDR timing disabled 的限制仍作为结论前提保留。
+
+### LFM 静态多 position CModel session runner
+
+- 新增 `compiler/tests/lfm2_static_decode_session_cmodel_runner.c`，独立于原有固定 position 单步 runner。它在一个 CModel 实例内一次映射 embedding、weight 与 KV/RoPE，先执行一次 NPU DMA state-init，随后按 position cmd128 顺序保持同一份 L1、DDR、KV 和 ShortConv 状态。prompt token 依序作为输入；最后一个 prompt position 的 Argmax 是首个生成 token，之后的位置把上一 Argmax 回灌为输入。
+- runner 的命令行显式接收 state-init、三份共享映像、逗号分隔 prompt token、L1 Argmax 地址、词表大小和有序 position cmd128 列表。每一步输出 `position/source/input/output/commands/cycles`，失败只写 stderr 并返回非零；它不在 CModel 内做 tokenizer 或 CPU 张量搬运，前端使用共享 tokenizer image 将 raw ID 转为 UTF-8。
+- `compiler.tests.test_lfm2_static_decode_session_cmodel` 构造一次 state-init 和三个各一条 `FILL` 的合成 position image，验证 state-init 只执行一次、prompt `7,8` 的两个 position 分别产生 `11,22`，第三个 position 的 `source=feedback input=22` 产生 `33`；4/4 条命令成功并输出 `prompt_tokens=2/generated_tokens=2`。该快速回归证明会话、回灌和任务 ACK 语义，不能替代真实 LFM prompt 的数值/语言质量验证。

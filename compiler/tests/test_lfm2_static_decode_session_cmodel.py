@@ -1,0 +1,160 @@
+"""Regression gate for the persistent LFM2 static-decode CModel session.
+
+The full LFM2 package is deliberately opt-in elsewhere.  This test keeps the
+session runner fast by using three one-command position images: it proves that
+the state initializer runs once, prompt IDs are consumed in order, and the
+last prompt result is fed back into the following position without rebuilding
+the CModel, L1, or DDR image.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+import sys
+
+sys.path.insert(0, str(ROOT / "tvm_backend"))
+sys.path.insert(0, str(ROOT / "traditional"))
+
+import npu_assembler
+
+
+class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cc = shutil.which("cc")
+        cls.make = shutil.which("make")
+        if cls.cc is None or cls.make is None:
+            raise unittest.SkipTest("C compiler or make is unavailable")
+        cls.cmodel = ROOT.parent / "cmodel"
+        cls.library = cls.cmodel / "build/libnpu_cmodel.a"
+        subprocess.run(
+            [cls.make, "-C", str(cls.cmodel), str(cls.library.relative_to(cls.cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def _build_runner(self, directory: Path) -> Path:
+        runner = directory / "lfm2_static_decode_session_cmodel_runner"
+        subprocess.run(
+            [
+                self.cc,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wpedantic",
+                "-I",
+                str(self.cmodel / "include"),
+                str(ROOT / "tests/lfm2_static_decode_session_cmodel_runner.c"),
+                str(self.library),
+                "-lm",
+                "-o",
+                str(runner),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return runner
+
+    @staticmethod
+    def _fill_image(value: int, destination: int) -> bytes:
+        document = {
+            "schema_version": 1,
+            "target": {"command_format": npu_assembler.COMMAND_FORMAT},
+            "tensors": {},
+            "operations": [
+                {
+                    "name": f"fill_{value}",
+                    "command_id": 1,
+                    "engine": "dma",
+                    "opcode": "FILL",
+                    "fields": {
+                        "common": {
+                            "dst": {
+                                "addr": destination,
+                                "space": "l1",
+                                "dtype": "int32",
+                            },
+                            "dst_dtype": "int32",
+                        },
+                        "dma": {
+                            "shape": [1],
+                            "count": 1,
+                            "fill_value": value,
+                        },
+                    },
+                    "flags": {"ordered": True},
+                }
+            ],
+        }
+        _operations, image = npu_assembler.compile_document(document)
+        return image
+
+    def test_runner_preserves_one_session_and_feeds_back_argmax(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            directory = Path(raw_directory)
+            runner = self._build_runner(directory)
+            state_init = directory / "state-init.cmd128"
+            state_init.write_bytes(self._fill_image(99, 0x200))
+            programs = []
+            for position, token in enumerate((11, 22, 33)):
+                program = directory / f"position_{position}.cmd128"
+                program.write_bytes(self._fill_image(token, 0x100))
+                programs.append(program)
+            embedding = directory / "embedding.bin"
+            weights = directory / "weights.bin"
+            kv = directory / "kv.bin"
+            for image in (embedding, weights, kv):
+                image.write_bytes(bytes(8))
+
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(state_init),
+                    str(embedding),
+                    str(weights),
+                    str(kv),
+                    "7,8",
+                    "0x100",
+                    "64",
+                    *(str(program) for program in programs),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        self.assertIn(
+            "LFM2 static decode session CModel STATE_INIT: commands=1", completed.stdout
+        )
+        self.assertIn(
+            "STEP: position=0 source=prompt input=7 output=11 commands=1",
+            completed.stdout,
+        )
+        self.assertIn(
+            "STEP: position=1 source=prompt input=8 output=22 commands=1",
+            completed.stdout,
+        )
+        self.assertIn(
+            "STEP: position=2 source=feedback input=22 output=33 commands=1",
+            completed.stdout,
+        )
+        self.assertIn(
+            "PASS: prompt_tokens=2 generated_tokens=2 programs=3 commands=4",
+            completed.stdout,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
