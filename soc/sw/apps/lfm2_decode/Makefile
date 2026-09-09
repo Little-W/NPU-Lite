@@ -13,12 +13,33 @@ PYTHON ?= python3
 LFM2_DECODE_ARTIFACT ?= $(PROJECT_ROOT)/.work/lfm2_decode/lfm2_static_decode_token.artifact.json
 LFM2_DDR_LAYOUT ?= $(PROJECT_ROOT)/.work/lfm2_decode/lfm2_soc_ddr_layout.json
 LFM2_STREAMING_DIR ?= $(dir $(LFM2_DECODE_ARTIFACT))
+# Leave both variables empty for the existing one-position smoke image.  A
+# bounded multi-position stream is only enabled when the package manifest and
+# the C selector emitted from that exact manifest are supplied together.
+LFM2_STATIC_POSITION_PACKAGE ?=
+LFM2_STATIC_POSITION_DISPATCH_DIR ?=
 RUNNER_GENERATOR := $(PROJECT_ROOT)/compiler/tvm_backend/lfm2_soc_decode_runner.py
+POSITION_CONTRACT_CHECKER := $(PROJECT_ROOT)/soc/tools/lfm2_static_position_app_contract.py
 GENERATED_STAMP := $(GENERATED_DIR)/.generated.stamp
 GENERATED_SOURCES := \
 	$(GENERATED_DIR)/lfm2_350m_decode_soc_runner.c \
 	$(GENERATED_DIR)/lfm2_350m_decode_soc_package.c \
 	$(GENERATED_DIR)/lfm2_350m_decode_token_stream.c
+
+ifneq ($(strip $(LFM2_STATIC_POSITION_PACKAGE)),)
+ifeq ($(strip $(LFM2_STATIC_POSITION_DISPATCH_DIR)),)
+$(error LFM2_STATIC_POSITION_DISPATCH_DIR is required with LFM2_STATIC_POSITION_PACKAGE)
+endif
+POSITION_DISPATCH_HEADER := $(LFM2_STATIC_POSITION_DISPATCH_DIR)/lfm2_350m_static_position_dispatch.h
+POSITION_DISPATCH_SOURCE := $(LFM2_STATIC_POSITION_DISPATCH_DIR)/lfm2_350m_static_position_dispatch.c
+POSITION_DISPATCH_ENABLED := 1
+CFLAGS_POSITION_DISPATCH := -DLFM2_STATIC_POSITION_DISPATCH=1 -I$(LFM2_STATIC_POSITION_DISPATCH_DIR)
+else
+ifneq ($(strip $(LFM2_STATIC_POSITION_DISPATCH_DIR)),)
+$(error LFM2_STATIC_POSITION_PACKAGE is required with LFM2_STATIC_POSITION_DISPATCH_DIR)
+endif
+POSITION_DISPATCH_ENABLED := 0
+endif
 
 TARGET := $(BUILD_DIR)/lfm2_decode
 ELF := $(TARGET).elf
@@ -34,7 +55,8 @@ CFLAGS := -march=$(ARCH) -mabi=$(ABI) -mcmodel=medany -msmall-data-limit=0 \
 	-ffunction-sections -fdata-sections -Wall -Wextra -Werror \
 	-I$(PROJECT_ROOT)/driver/include \
 	-I$(PROJECT_ROOT)/soc/sw/bsp/include \
-	-I$(PROJECT_ROOT)/soc/sw/platform -I$(GENERATED_DIR) $(EXTRA_CFLAGS)
+	-I$(PROJECT_ROOT)/soc/sw/platform -I$(GENERATED_DIR) \
+	$(CFLAGS_POSITION_DISPATCH) $(EXTRA_CFLAGS)
 LDFLAGS := -nostartfiles -nostdlib -static \
 	-T$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld \
 	-Wl,--gc-sections,-Map,$(MAP)
@@ -49,7 +71,8 @@ SOURCES := \
 	$(PROJECT_ROOT)/driver/src/npu_driver_command.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_device.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_memory.c \
-	$(PROJECT_ROOT)/driver/src/npu_driver_runtime.c
+	$(PROJECT_ROOT)/driver/src/npu_driver_runtime.c \
+	$(POSITION_DISPATCH_SOURCE)
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
 
@@ -77,6 +100,16 @@ generated-check: $(GENERATED_STAMP)
 	@test -f $(GENERATED_DIR)/lfm2_350m_decode_soc_runner.h
 	@test -f $(GENERATED_DIR)/lfm2_350m_decode_soc_package.h
 	@test -f $(GENERATED_DIR)/lfm2_350m_decode_token_stream.h
+ifeq ($(POSITION_DISPATCH_ENABLED),1)
+	@test -f $(POSITION_DISPATCH_HEADER)
+	@test -f $(POSITION_DISPATCH_SOURCE)
+	$(PYTHON) $(POSITION_CONTRACT_CHECKER) \
+		--manifest $(LFM2_STATIC_POSITION_PACKAGE) \
+		--selector-header $(POSITION_DISPATCH_HEADER) \
+		--selector-source $(POSITION_DISPATCH_SOURCE) \
+		--layout $(LFM2_DDR_LAYOUT) \
+		--runner-header $(GENERATED_DIR)/lfm2_350m_decode_soc_runner.h
+endif
 
 $(BUILD_DIR):
 	mkdir -p $@
@@ -98,6 +131,11 @@ $(BUILD_DIR)/%.o: $(PROJECT_ROOT)/driver/src/%.c | $(BUILD_DIR) check-toolchain 
 
 $(BUILD_DIR)/%.o: $(GENERATED_DIR)/%.c | $(BUILD_DIR) check-toolchain generated-check
 	$(CC) $(CFLAGS) -c $< -o $@
+
+ifeq ($(POSITION_DISPATCH_ENABLED),1)
+$(BUILD_DIR)/%.o: $(LFM2_STATIC_POSITION_DISPATCH_DIR)/%.c | $(BUILD_DIR) check-toolchain generated-check
+	$(CC) $(CFLAGS) -c $< -o $@
+endif
 
 $(ELF): $(OBJECTS) $(PROJECT_ROOT)/soc/sw/bsp/npu_smoke.ld
 	$(CC) $(CFLAGS) $(OBJECTS) $(LDFLAGS) $(LIBS) -o $@

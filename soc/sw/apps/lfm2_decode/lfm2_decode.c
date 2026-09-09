@@ -12,6 +12,14 @@
 #include "lfm2_350m_decode_token_stream.h"
 #include "npu_soc_platform.h"
 
+#ifndef LFM2_STATIC_POSITION_DISPATCH
+#define LFM2_STATIC_POSITION_DISPATCH 0
+#endif
+
+#if LFM2_STATIC_POSITION_DISPATCH
+#include "lfm2_350m_static_position_dispatch.h"
+#endif
+
 #include "uart.h"
 
 #include <stddef.h>
@@ -22,6 +30,37 @@
 static npu_soc_platform_t lfm2_platform;
 static npu_driver_t lfm2_driver;
 static int lfm2_errno;
+
+#if LFM2_STATIC_POSITION_DISPATCH
+/*
+ * The generated selector owns the actual command addresses.  This wrapper
+ * only advances the scalar position after a successful NPU program, so the
+ * streaming helper can keep its existing immediate-UART token policy.
+ */
+typedef struct {
+    lfm2_350m_decode_soc_session_t *session;
+    uint32_t position;
+} lfm2_static_position_stream_t;
+
+static int32_t lfm2_run_static_position_token(
+    void *context, uint32_t input_token, uint32_t *output_token)
+{
+    lfm2_static_position_stream_t *stream =
+        (lfm2_static_position_stream_t *)context;
+    int result;
+
+    if (stream == NULL || stream->session == NULL || output_token == NULL ||
+        stream->position > LFM2_350M_STATIC_POSITION_LAST) {
+        return (int32_t)NPU_DRV_ERANGE;
+    }
+    result = lfm2_350m_static_position_run_token(
+        stream->session, stream->position, input_token, output_token);
+    if (result == NPU_DRV_OK) {
+        ++stream->position;
+    }
+    return (int32_t)result;
+}
+#endif
 
 /*
  * npu_drv_init clears its small platform-ops structure through libc memset.
@@ -92,6 +131,10 @@ int main(void)
     lfm2_350m_decode_soc_package_layout_t package;
     lfm2_350m_decode_soc_session_t session;
     uint32_t generated_tokens = 0u;
+#if LFM2_STATIC_POSITION_DISPATCH
+    lfm2_static_position_stream_t stream;
+    uint32_t maximum_new_tokens;
+#endif
     int result;
 
     (void)uart_init((UART_TypeDef *)(uintptr_t)UART0_BASE, 115200u);
@@ -101,6 +144,22 @@ int main(void)
     if (result != NPU_DRV_OK) {
         lfm2_fail(1u, result);
     }
+#if LFM2_STATIC_POSITION_DISPATCH
+    /*
+     * A fresh runner executes the NPU-only ShortConv state initializer.  A
+     * continuous static stream must therefore start with the position-zero
+     * variant; later-prefix artifacts need a distinct restore contract.
+     */
+    if (LFM2_350M_STATIC_POSITION_FIRST != 0u ||
+        LFM2_350M_STATIC_POSITION_VARIANT_COUNT == 0u) {
+        lfm2_fail(20u, NPU_DRV_EINVAL);
+    }
+    /* Must precede lfm2_350m_decode_soc_init: it programs the M_AXI limit. */
+    result = lfm2_350m_static_position_extend_config(&package.npu);
+    if (result != NPU_DRV_OK) {
+        lfm2_fail(21u, result);
+    }
+#endif
     /* The package descriptor is scalar metadata; all payloads stay in DDR. */
     package.npu.driver = &lfm2_driver;
     package.npu.poll_limit = LFM2_DECODE_POLL_LIMIT;
@@ -116,6 +175,21 @@ int main(void)
     if (result != NPU_DRV_OK) {
         lfm2_fail(4u, result);
     }
+#if LFM2_STATIC_POSITION_DISPATCH
+    stream.session = &session;
+    stream.position = LFM2_350M_STATIC_POSITION_FIRST;
+    maximum_new_tokens = LFM2_350M_STATIC_POSITION_VARIANT_COUNT;
+    result = lfm2_350m_decode_generate_stream(
+        &stream,
+        lfm2_run_static_position_token,
+        (const uint8_t *)(uintptr_t)package.tokenizer_physical_address,
+        (size_t)package.tokenizer_bytes,
+        (void *)0,
+        npu_soc_uart_write_byte,
+        package.initial_token_id,
+        maximum_new_tokens,
+        &generated_tokens);
+#else
     result = lfm2_350m_decode_generate_stream(
         &session,
         lfm2_350m_decode_soc_run_token,
@@ -126,6 +200,7 @@ int main(void)
         package.initial_token_id,
         package.maximum_new_tokens,
         &generated_tokens);
+#endif
     if (result != 0) {
         (void)lfm2_350m_decode_soc_deinit(&session);
         lfm2_fail(5u, result);
@@ -136,8 +211,13 @@ int main(void)
     }
     lfm2_uart_puts("\nSOC_LFM2_STATIC_DECODE_PASS tokens=");
     lfm2_uart_u32(generated_tokens);
+#if LFM2_STATIC_POSITION_DISPATCH
+    lfm2_uart_puts(" positions=0..");
+    lfm2_uart_u32(LFM2_350M_STATIC_POSITION_LAST);
+#else
     lfm2_uart_puts(" fixed_position=");
     lfm2_uart_u32((uint32_t)LFM2_350M_DECODE_SOC_FIXED_POSITION);
+#endif
     lfm2_uart_puts("\n");
     return 0;
 }

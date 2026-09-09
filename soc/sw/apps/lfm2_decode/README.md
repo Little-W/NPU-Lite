@@ -35,11 +35,66 @@ are the NPU Argmax token.  The generated streaming helper immediately sends
 that token's UTF-8 bytes to UART before the next call.  There is no CPU logits
 readback, tensor copy, vector arithmetic or floating-point arithmetic.
 
-The current compiler artifact is explicitly a **single fixed position**.  Its
-package layout must set `maximum_new_tokens` to `1`; this app rejects a larger
-value.  It is a deployment and SoC integration step, not a complete chat loop:
-long-context decode requires dynamic valid-token/mask semantics or bounded
-position variants before it can be enabled.
+By default the current compiler artifact is explicitly a **single fixed
+position**.  Its package layout must set `maximum_new_tokens` to `1`; this app
+rejects a larger value and preserves the existing one-position T17 smoke
+entry.  It is a deployment and SoC integration step, not a complete chat
+loop: long-context decode requires dynamic valid-token/mask semantics or a
+separately exported bounded position package before it can be enabled.
+
+## Optional bounded position stream
+
+`compiler/tvm_backend/lfm2_static_position_package.py` can package a complete
+contiguous prefix of independently exported fixed-position cmd128 images.  The
+bare-metal app enables its selector only when **both** of these explicit inputs
+are passed to `make`:
+
+- `LFM2_STATIC_POSITION_PACKAGE`: the package manifest from that packager;
+- `LFM2_STATIC_POSITION_DISPATCH_DIR`: the directory containing the generated
+  `lfm2_350m_static_position_dispatch.h/.c` for that same manifest.
+
+The build runs `soc/tools/lfm2_static_position_app_contract.py` before linking.
+It rejects a profile-only JSON, a missing/changed command bank or selector,
+noncontiguous variants, incompatible shared DDR layout, mismatched L1 scalar
+addresses, a nonzero first position, or a selector whose M_AXI
+extension/program table does not match the manifest.  The command-bank file
+is checked against its declared byte count and SHA-256 before the app is
+linked.  Position zero is required because the normal runner performs the
+NPU-only zero-once ShortConv L1 initialization; starting at a later position
+would require a separately validated restore image for all persistent state.
+
+The generated base layout intentionally remains `maximum_new_tokens=1` so the
+fixed-position runner contract remains valid.  In optional mode the app first
+calls `lfm2_350m_static_position_extend_config()` to expand M_AXI **before**
+`lfm2_350m_decode_soc_init()`.  The runner then configures GADDR and executes
+the state initializer once.  The streaming callback begins at position zero,
+selects exactly one cmd128 program per token, and increments the position only
+after a successful result.  It performs the same 4-byte input hand-off and
+4-byte Argmax readback as the default path; it never uses CPU tensor copies,
+packing, vector math, or floating point.
+
+For example, after all required position images have been exported and packed
+as one bounded prefix:
+
+```sh
+make -C soc/sw/apps/lfm2_decode \
+  BUILD_DIR="$PWD/.work/lfm2_positions/app_build" \
+  GENERATED_DIR="$PWD/.work/lfm2_positions/runner_generated" \
+  LFM2_DECODE_ARTIFACT="$PWD/.work/lfm2_positions/position-0.plan.json" \
+  LFM2_DDR_LAYOUT="$PWD/.work/lfm2_positions/shared.soc_ddr_layout.json" \
+  LFM2_STREAMING_DIR="$PWD/.work/lfm2_positions" \
+  LFM2_STATIC_POSITION_PACKAGE="$PWD/.work/lfm2_positions/positions-0-N.json" \
+  LFM2_STATIC_POSITION_DISPATCH_DIR="$PWD/.work/lfm2_positions/selector"
+```
+
+Boot/DPI setup must map the shared immutable payload **and** the command bank
+at the physical addresses in `positions-0-N.json`; the selector's extended
+M_AXI limit includes that bank.  The existing T=17 six-segment/one-file DDR
+image and the current `0..31` command-size profile do not contain a complete
+set of exported per-position command images, so they deliberately cannot
+enable this mode yet.  The position=16 sanity package also begins at 16 and is
+rejected by this app.  Thus this interface is ready for a real complete bounded
+package but does not claim a verified multi-token LFM conversation today.
 
 Generate the one-time NPU-only ShortConv state initializer next to an existing
 position-specific export.  This is a compiler-host operation; the resulting
