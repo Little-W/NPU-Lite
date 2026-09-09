@@ -38,6 +38,7 @@ module npu_matrix_direct_array_datapath (
   input  logic [63:0]   a_cache_write_data_i,
   input  logic          a_cache_read_valid_i,
   input  logic [8:0]    a_cache_read_index_i,
+  output logic          a_cache_read_ready_o,
   input  logic          use_a_cache_i,
   input  logic          operand_load_valid_i,
   output logic          operand_load_ready_o,
@@ -141,6 +142,11 @@ module npu_matrix_direct_array_datapath (
   logic [4:0] active_pe_count;
   logic [63:0] a_cache_read_data;
   logic a_cache_read_pending_q;
+  logic a_cache_response_valid_q;
+  logic [63:0] a_cache_response_data_q;
+  logic [1:0] a_cache_reservation_count_q;
+  logic a_cache_array_pop;
+  logic a_cache_ingress_push;
 
   wire uop_dtype_supported =
     array_uop_dtype_i == NPU_DTYPE_INT4 ||
@@ -218,7 +224,8 @@ module npu_matrix_direct_array_datapath (
     end
     if (use_a_cache_i) begin
       panel_a_roots = '0;
-      panel_a_roots[63:0] = a_cache_read_data;
+      panel_a_roots[63:0] = a_cache_response_valid_q
+        ? a_cache_response_data_q : a_cache_read_data;
     end
 
     uop_a_roots = '0;
@@ -268,7 +275,7 @@ module npu_matrix_direct_array_datapath (
     array_operand_clear = accum_clear_i;
     array_accum_clear = accum_clear_i || accum_restart_i;
     array_a_valid = use_a_cache_i
-        ? a_cache_read_pending_q
+        ? (a_cache_response_valid_q || a_cache_read_pending_q)
         : operand_load_valid_i && operand_load_ready_o;
     array_b_valid = operand_load_valid_i && operand_load_ready_o;
     array_a_roots = panel_a_roots;
@@ -455,6 +462,20 @@ module npu_matrix_direct_array_datapath (
     !compute_step_i && !operand_load_valid_i;
   assign array_uop_rsp_valid_o = uop_state_q == UOP_RESPONSE;
 
+  /* The A-root cache is synchronous.  Track every cache read from issue
+   * through its eventual A-FIFO pop.  A 64-bit response staging slot absorbs
+   * the one cache return that can arrive while the two-entry array FIFO is
+   * full.  The reservation therefore covers exactly three roots: the two
+   * FIFO entries plus that staged/in-flight response.  This restores the
+   * three-group prefetch needed to hide L1 response latency without relying
+   * on controller request distance as a safety proof. */
+  assign a_cache_array_pop = use_a_cache_i && direct_step_accept &&
+    compute_last_context_i;
+  assign a_cache_ingress_push = use_a_cache_i && array_a_valid &&
+    array_a_ready;
+  assign a_cache_read_ready_o =
+    a_cache_reservation_count_q < 2'd3 || a_cache_array_pop;
+
   always @* begin
     array_uop_rsp_low_o = '0;
     array_uop_rsp_high_o = '0;
@@ -543,18 +564,52 @@ module npu_matrix_direct_array_datapath (
    * request, enqueue the matching A root independently of the B response.
    * The controller limits unconsumed cache reads to the array FIFO depth. */
   always_ff @(posedge clk_i or negedge reset_n) begin
-    if (!reset_n)
+    if (!reset_n) begin
       a_cache_read_pending_q <= 1'b0;
-    else if (accum_clear_i)
+      a_cache_response_valid_q <= 1'b0;
+      a_cache_response_data_q <= 64'd0;
+      a_cache_reservation_count_q <= 2'd0;
+    end else if (accum_clear_i) begin
       a_cache_read_pending_q <= 1'b0;
-    else
+      a_cache_response_valid_q <= 1'b0;
+      a_cache_reservation_count_q <= 2'd0;
+    end else begin
       a_cache_read_pending_q <= a_cache_read_valid_i;
+      case ({a_cache_read_valid_i, a_cache_array_pop})
+        2'b10: a_cache_reservation_count_q <=
+          a_cache_reservation_count_q + 1'b1;
+        2'b01: a_cache_reservation_count_q <=
+          a_cache_reservation_count_q - 1'b1;
+        default: begin end
+      endcase
+
+      /* A staged root has priority at the array ingress.  If it drains on
+       * the same edge that the synchronous cache returns another root, that
+       * response replaces it in the staging slot.  With the three-credit
+       * contract, a pending response can never need a second staging slot. */
+      if (a_cache_response_valid_q) begin
+        if (a_cache_ingress_push) begin
+          if (a_cache_read_pending_q) begin
+            a_cache_response_valid_q <= 1'b1;
+            a_cache_response_data_q <= a_cache_read_data;
+          end else begin
+            a_cache_response_valid_q <= 1'b0;
+          end
+        end
+      end else if (a_cache_read_pending_q && !a_cache_ingress_push) begin
+        a_cache_response_valid_q <= 1'b1;
+        a_cache_response_data_q <= a_cache_read_data;
+      end
+    end
   end
 
 `ifndef SYNTHESIS
   always @(posedge clk_i) begin
-    if (a_cache_read_pending_q && !array_a_ready)
-      $fatal(1, "Direct A-cache read exceeded the two-entry array FIFO");
+    if (a_cache_read_valid_i && !a_cache_read_ready_o)
+      $fatal(1, "Direct A-cache read issued without an A-ingress credit");
+    if (a_cache_response_valid_q && a_cache_read_pending_q &&
+        !a_cache_ingress_push)
+      $fatal(1, "Direct A-cache response staging slot overflowed");
   end
 `endif
 

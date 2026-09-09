@@ -87,6 +87,11 @@ module npu_matrix_direct_array_controller (
   output logic [63:0]   a_cache_write_data_o,
   output logic          a_cache_read_valid_o,
   output logic [8:0]    a_cache_read_index_o,
+  /* A cached-A panel request reserves a synchronous-RAM response for the
+   * array's A ingress one cycle later.  This credit is owned by the
+   * datapath (two FIFO entries plus one response staging slot), not inferred
+   * from B-panel request distance. */
+  input  logic          a_cache_read_ready_i,
   output logic          use_a_cache_o,
   input  logic          compute_pipeline_pending_i,
   input  logic [16*32-1:0] output_low_i,
@@ -231,10 +236,9 @@ module npu_matrix_direct_array_controller (
   wire panel_response_error = panel_rsp_status_i != 3'd0;
   wire use_a_cache = topology_q == TOPOLOGY_1X16 &&
                      (dtype_q == NPU_DTYPE_INT4 || w4a8_q || w6a8_q);
-  /* Two groups may reside in the operand FIFOs and one more may occupy the
-   * synchronous L1/cached-A response pipeline.  Keeping three requests ahead
-   * fills that latency without exceeding either FIFO: a full FIFO accepts
-   * its replacement on the same edge that the array consumes its head. */
+  /* Limit B-panel distance for latency hiding.  It is deliberately not the
+   * A-cache safety proof: actual B-only admission below also reserves the
+   * datapath-owned cached-A ingress credit. */
   wire a_cache_panel_credit = request_group_q < compute_group_q + 15'd3 ||
       (state_q == ST_COMPUTE && compute_step_ready_i &&
        compute_last_context_o &&
@@ -350,6 +354,14 @@ module npu_matrix_direct_array_controller (
     end else if (state_q == ST_OUT_WAIT && !compact_c_q) begin
       panel_rsp_ready_o = panel_rsp_valid_i;
     end
+
+    /* A B-only request and its cached-A read form one ordered pair.  Do not
+     * accept the B half unless the synchronous A-cache path has reserved a
+     * place for its response.  The prior request_group/compute_group distance
+   * estimate could overrun the cached-A ingress when L1 accepted several
+   * B-only requests before a PE step consumed an A root. */
+    if (panel_req_b_only_o && !a_cache_read_ready_i)
+      panel_req_valid_o = 1'b0;
   end
 
   wire compact_c_load_request = compact_c_q &&
@@ -553,7 +565,7 @@ module npu_matrix_direct_array_controller (
           end
         end
         ST_PANEL_PRIME: begin
-          if (panel_req_ready_i) begin
+          if (panel_req_valid_o && panel_req_ready_i) begin
             request_group_q <= 15'd1;
             state_q <= ST_PANEL_WAIT;
           end

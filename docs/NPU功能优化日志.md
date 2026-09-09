@@ -177,6 +177,13 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 已用仓库中现有的 position=16 实际 artifact 做 package sanity：其旧导出镜像为 **91,710 cmd、1,467,360 byte**，生成 bank 的物理地址为 `0x101c1610d0`、扩展 limit 为 `0x101c2c74b0`；真实生成的 selector 以现有 SoC runner header 和 `-Wall -Wextra -Werror -Wpedantic` 编译通过，Python focused test 还覆盖 command-bank 回读、空 position 拒绝、源 SHA 以及缺失 legacy tokenizer SHA 时的派生校验。
 - 上述 0..31 profile 来自当前 lowering 的命令图统计；完整 bank 必须在所有对应 cmd128 image 重新导出后再由 package 工具按 image SHA 打包，不能把旧 position=16 image 与该 profile 混用。本实现只完成有限 position 的 artifact 选择/内存编排，**没有**实现动态有效长度、动态 causal mask、任意长上下文或已经数值验证的连续多 token 对话。
 
+### 有界 position package 的裸机选择器接入
+
+- `soc/sw/apps/lfm2_decode` 现在可选接收 `LFM2_STATIC_POSITION_PACKAGE` 和 `LFM2_STATIC_POSITION_DISPATCH_DIR`。两者同时给出时，Makefile 才链接由 `lfm2_static_position_package.py` 生成的 selector；默认变量为空，原有单 position T=17 编译和 smoke 入口不变。app 在 `lfm2_350m_decode_soc_init()` **之前**调用 `lfm2_350m_static_position_extend_config()`，随后仍由普通 runner 配置 GADDR 并仅执行一次 NPU ShortConv state-init。
+- 流式回调从 position 0 开始，每次成功后才递增并选择下一份固定 cmd128 program；底层 layout 仍保持 `maximum_new_tokens=1` 的 fixed-position runner 合同，外层仅以完整连续 package 的 variant 数限定本次流。每个 token 的 CPU 数据面仍只有 4-byte L1 input 与 4-byte Argmax output，不新增 CPU 大张量搬运、panel packing、向量计算或浮点运算。
+- 新增 `soc/tools/lfm2_static_position_app_contract.py`，构建期同时核对 manifest 的连续 `0..N` variant 表、cmd128 command-bank 偏移/物理地址、M_AXI extension、共享 layout、selector 程序表、L1 标量地址与 runner header。它明确拒绝 profile-only JSON、selector/manifest 不匹配、非零起始位置和底层 `maximum_new_tokens != 1`；非零 position 需要另一套 persistent L1/KV restore 合同，不能借由当前 zero-once state-init 伪装成连续会话。
+- focused test 构造了真实生成器输出的 `0..1` 合成完整 package，并覆盖 selector 篡改拒绝；`gcc_open` `rv64im_zicsr -O3 -Werror` 已以该 package 完成可选路径的裸机链接。默认真实 T=17 路径也重新全量构建，ITCM 仍为 9,440 byte、SHA-256 `ffa46c32a359125c5b6934acda227460cc32ba100858b7141b5482f37fb05c18`，确认默认 smoke 二进制未变化。合成 package 只验证接口与编译，当前并不存在已导出、已映射、已数值验证的真实 `0..N` LFM command bank，故不能据此宣称多 token/聊天 SoC 通过。
+
 
 ### DDR→L1 64-beat fast DMA
 
@@ -196,3 +203,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 针对性 CModel 回归固定 `ddr_read_latency=5`、1024-byte INT8 `COPY_1D`：64-beat 对齐传输为 **401 cycle**，16-beat 为 **437 cycle**；起址 `0x0ff0` 的 64-beat 传输被 4 KiB 边界切为三笔，为 **407 cycle**。这同时验证 burst 数量、地址/首拍开销与页面切分；完整 `make -C cmodel test` 的 **43 项**均通过。
 - 对同一 T=17、112,020-command Event-group package（input token=1）重新执行完整 CModel，仍得到 token **535**、`accepted == task_success == 112020`、零失败；新模型为 **111,054,387 cycle**、DMA active **108,155,644 cycle**，100 MHz 的该保守估算为 **0.900460 token/s**。历史 aggregate 模型为 98,405,863 cycle，差额 **12,648,524 cycle（12.853%）**是原模型漏计多 burst 地址/首拍开销后的校正，**不是硬件性能回退**。
 - 该 scheduler timing 有意不模拟 MIF outstanding、AXI 仲裁、L1 FIFO backpressure 或 DMA/写回的逐拍重叠，不能视作 RTL cycle-exact。RTL 直接 DMA bench 的 16→64 beat **19.43%**相对改善使用首 beat 12 cycle、相邻 beat 2 cycle 的专用 memory model；它不能与本 CModel 绝对周期或 SoC 吞吐直接换算。完整重跑日志位于 `.work/logs/lfm2_static_decode_cmodel_burst_timing_20260909.log`。
+
+### Cached-A 流控与完整 SoC token 路径
+
+- `NPU_SOC_LFM2_FULL_TOKEN=1` 将 T=17 裸机 SoC harness 从原有的“state-init 完成且首条 decode 被接受”有界 smoke 扩展为等待 **91,710** 条 token program 全部完成及 UART `SOC_LFM2_STATIC_DECODE_PASS tokens=1`。进度行同时记录 accepted、submitted/completed、DMA、DDR 读写、未映射访问、PC 和 host wall time；默认 smoke 行为不变。
+- 首次真实 full-mode 尝试在 `.work/logs/lfm2_static_full_mode_probe_20260909_105410.log` 的 **1,437,424 SoC cycle** 触发 `Direct A-cache read exceeded the two-entry array FIFO`，当时 accepted=22、当前 decode submitted=12/completed=4、DMA done=14、DDR reads=344、unmapped=0，尚未输出 token。该结果是实际 RTL 功能阻塞，不能当作慢速仿真或已完成 token。
+- 根因是 M=1 cached-A 的 B-only panel 请求只按 `request_group - compute_group` 估计预取距离；同步 A-cache 返回可在 PE 尚未 pop A root 时抵达，估算没有覆盖 FIFO 的真实占用。现将 admission 改为 datapath-owned reservation：两项 array A FIFO 加一个 **64-bit** synchronous-cache response staging slot，容量严格为三项；只有尚有 reservation 或同拍真实 A pop 时才接收 B-only/A-cache 对。该 staging slot按 FIFO 头优先转送，能在同拍将新的同步返回替换进去，保持 A/B 的命令顺序配对。
+- 新增 `make -C rtl/engines matrix-cache-credit`：停止计算填满三项后拒绝第四读；满容量下同拍 A pop 与新读可替换；四组不同 A/B 值按顺序得到每 PE 累加 **129**，连续四个 PE step 无气泡。`make -C rtl direct-l1-test` 随后以真实 `npu_l1buf` 恢复 K=511 的 **32/32** 连续 issue window（command 117 cycle、A reads=32、B-only=32）。完整 T=17 SoC token 重跑仍是后续门禁，以上单元/L1 结果不等同于 token 已生成。

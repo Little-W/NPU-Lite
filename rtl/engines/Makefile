@@ -45,7 +45,8 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array base-mul \
+.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array \
+	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
@@ -54,7 +55,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array base-mul outer-pe-packed \
+test: dma matrix matrix-direct-array matrix-cache-credit base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
@@ -112,6 +113,21 @@ matrix-direct-array:
 		tb/tb_npu_matrix_direct_array_engine.sv
 	vvp $(OBJ_ROOT)/matrix-direct-array/tb_npu_matrix_direct_array_engine.vvp \
 		$(DIRECT_ARRAY_PLUSARGS)
+
+matrix-cache-credit:
+	mkdir -p $(OBJ_ROOT)/matrix-cache-credit
+	iverilog -g2012 -s tb_npu_matrix_direct_cache_credit \
+		-o $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp \
+		$(PKG) \
+		../common/npu_sync_sdp_ram.sv \
+		../common/npu_sync_fifo.sv \
+		matrix/npu_matrix_base_mul4.sv \
+		matrix/npu_matrix_segmented_adder64.sv \
+		matrix/npu_matrix_outer_pe.sv \
+		matrix/npu_reconfigurable_matrix_vector_array.sv \
+		matrix/npu_matrix_direct_array_datapath.sv \
+		tb/tb_npu_matrix_direct_cache_credit.sv
+	vvp $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp
 
 outer-pe-packed:
 	mkdir -p $(OBJ_ROOT)/outer-pe-packed

@@ -91,6 +91,7 @@ module npu_matrix_direct_array_engine (
   logic [63:0] a_cache_write_data;
   logic a_cache_read_valid;
   logic [8:0] a_cache_read_index;
+  logic a_cache_read_ready;
   logic use_a_cache;
   logic operand_load_valid;
   logic operand_load_ready;
@@ -173,6 +174,7 @@ module npu_matrix_direct_array_engine (
     .a_cache_write_data_o(a_cache_write_data),
     .a_cache_read_valid_o(a_cache_read_valid),
     .a_cache_read_index_o(a_cache_read_index),
+    .a_cache_read_ready_i(a_cache_read_ready),
     .use_a_cache_o(use_a_cache),
     .compute_pipeline_pending_i(compute_pipeline_pending),
     .output_shift_o(output_shift),
@@ -215,6 +217,7 @@ module npu_matrix_direct_array_engine (
     .a_cache_write_data_i(a_cache_write_data),
     .a_cache_read_valid_i(a_cache_read_valid),
     .a_cache_read_index_i(a_cache_read_index),
+    .a_cache_read_ready_o(a_cache_read_ready),
     .use_a_cache_i(use_a_cache),
     .operand_load_valid_i(operand_load_valid),
     .operand_load_ready_o(operand_load_ready),
