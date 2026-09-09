@@ -768,9 +768,30 @@ typedef struct {{
     uint32_t static_aref_base_ref;
 }} lfm2_350m_decode_soc_ddr_region_t;
 
+typedef enum {{
+    /* Default: preserve the original bounded MMIO polling behavior. */
+    LFM2_350M_DECODE_SOC_WAIT_POLL = 0,
+    /* Wait through a platform-owned NPU program-completion interrupt. */
+    LFM2_350M_DECODE_SOC_WAIT_INTERRUPT = 1
+}} lfm2_350m_decode_soc_wait_mode_t;
+
+/*
+ * The caller supplies this only for LFM2_350M_DECODE_SOC_WAIT_INTERRUPT.
+ * It blocks until the platform observes an NPU interrupt, or reports a
+ * platform failure.  The generated runner owns NPU IRQ acknowledge and
+ * always rereads PROGRAM_STATUS after wakeup, so a stale or unrelated IRQ
+ * cannot be mistaken for command-program completion.  ``completion_id`` is
+ * NPU_DRV_PROGRAM_COMPLETION_ID for every static program launch.
+ */
+typedef int (*lfm2_350m_decode_soc_wait_for_interrupt_fn)(
+    void *context, uint16_t completion_id);
+
 typedef struct {{
     npu_driver_t *driver;
     uint32_t poll_limit;
+    void *interrupt_context;
+    lfm2_350m_decode_soc_wait_for_interrupt_fn wait_for_interrupt;
+    uint8_t wait_mode;
     uint64_t m_axi_address_base;
     uint64_t m_axi_address_limit;
     uint64_t command_physical_address;
@@ -787,6 +808,10 @@ typedef struct {{
 typedef struct {{
     lfm2_350m_decode_soc_config_t config;
     uint32_t poll_limit;
+    void *interrupt_context;
+    lfm2_350m_decode_soc_wait_for_interrupt_fn wait_for_interrupt;
+    uint8_t wait_mode;
+    uint8_t irq_enabled;
     uint8_t core_started;
     uint8_t l1_state_initialized;
 }} lfm2_350m_decode_soc_session_t;
@@ -851,6 +876,9 @@ static int lfm2_350m_decode_soc_validate_config(
     uint32_t index;
 
     if (config == NULL || config->driver == NULL ||
+        config->wait_mode > LFM2_350M_DECODE_SOC_WAIT_INTERRUPT ||
+        (config->wait_mode == LFM2_350M_DECODE_SOC_WAIT_INTERRUPT &&
+         config->wait_for_interrupt == NULL) ||
         (config->m_axi_address_base & UINT64_C(7)) != 0u ||
         (config->m_axi_address_limit & UINT64_C(7)) != 0u ||
         config->m_axi_address_base > config->m_axi_address_limit ||
@@ -892,6 +920,7 @@ static int lfm2_350m_decode_soc_run_program(
     uint32_t command_count)
 {
     npu_drv_program_status_t status;
+    uint32_t wait_count;
     int result;
 
     result = npu_drv_program_clear(session->config.driver);
@@ -902,8 +931,36 @@ static int lfm2_350m_decode_soc_run_program(
     if (result != NPU_DRV_OK) {
         return result;
     }
-    return npu_drv_program_wait(
-        session->config.driver, session->poll_limit, &status);
+    if (session->wait_mode == LFM2_350M_DECODE_SOC_WAIT_POLL) {
+        /* Keep the original default path byte-for-byte semantically intact. */
+        return npu_drv_program_wait(
+            session->config.driver, session->poll_limit, &status);
+    }
+    for (wait_count = 0u; wait_count < session->poll_limit; wait_count++) {
+        /* Check first so an IRQ between launch and sleep is never missed. */
+        result = npu_drv_program_wait(session->config.driver, 1u, &status);
+        if (result != NPU_DRV_ETIMEOUT) {
+            int ack_result = npu_drv_irq_ack(
+                session->config.driver, NPU_DRV_IRQ_ALL);
+            return ack_result == NPU_DRV_OK ? result : ack_result;
+        }
+        if (session->wait_for_interrupt(
+                session->interrupt_context,
+                NPU_DRV_PROGRAM_COMPLETION_ID) != 0) {
+            return NPU_DRV_EIO;
+        }
+        result = npu_drv_irq_ack(session->config.driver, NPU_DRV_IRQ_ALL);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+    }
+    result = npu_drv_program_wait(session->config.driver, 1u, &status);
+    if (result != NPU_DRV_ETIMEOUT) {
+        int ack_result = npu_drv_irq_ack(
+            session->config.driver, NPU_DRV_IRQ_ALL);
+        return ack_result == NPU_DRV_OK ? result : ack_result;
+    }
+    return result;
 }
 
 static int lfm2_350m_decode_soc_l1_write_token(
@@ -969,6 +1026,10 @@ int lfm2_350m_decode_soc_init(
     session->config = *config;
     session->poll_limit = config->poll_limit == 0u
         ? LFM2_350M_DECODE_SOC_DEFAULT_POLL_LIMIT : config->poll_limit;
+    session->interrupt_context = config->interrupt_context;
+    session->wait_for_interrupt = config->wait_for_interrupt;
+    session->wait_mode = config->wait_mode;
+    session->irq_enabled = 0u;
     session->core_started = 0u;
     session->l1_state_initialized = 0u;
 
@@ -992,14 +1053,33 @@ int lfm2_350m_decode_soc_init(
     if (result != NPU_DRV_OK) {
         return result;
     }
+    if (session->wait_mode == LFM2_350M_DECODE_SOC_WAIT_INTERRUPT) {
+        result = npu_drv_irq_ack(session->config.driver, NPU_DRV_IRQ_ALL);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        result = npu_drv_irq_enable(session->config.driver, NPU_DRV_IRQ_ALL);
+        if (result != NPU_DRV_OK) {
+            return result;
+        }
+        session->irq_enabled = 1u;
+    }
     result = npu_drv_start(session->config.driver);
     if (result != NPU_DRV_OK) {
+        if (session->irq_enabled != 0u) {
+            (void)npu_drv_irq_enable(session->config.driver, 0u);
+            session->irq_enabled = 0u;
+        }
         return result;
     }
     session->core_started = 1u;
     result = npu_drv_l1_host_access_enable(session->config.driver, 0u);
     if (result != NPU_DRV_OK) {
         (void)npu_drv_stop(session->config.driver);
+        if (session->irq_enabled != 0u) {
+            (void)npu_drv_irq_enable(session->config.driver, 0u);
+            session->irq_enabled = 0u;
+        }
         session->core_started = 0u;
         return result;
     }
@@ -1009,6 +1089,10 @@ int lfm2_350m_decode_soc_init(
             config->l1_state_init_program_command_count);
         if (result != NPU_DRV_OK) {
             (void)npu_drv_stop(session->config.driver);
+            if (session->irq_enabled != 0u) {
+                (void)npu_drv_irq_enable(session->config.driver, 0u);
+                session->irq_enabled = 0u;
+            }
             session->core_started = 0u;
             return result;
         }
@@ -1044,6 +1128,7 @@ int32_t lfm2_350m_decode_soc_run_token(
 int lfm2_350m_decode_soc_deinit(lfm2_350m_decode_soc_session_t *session)
 {
     int result = NPU_DRV_OK;
+    int irq_result = NPU_DRV_OK;
 
     if (session == NULL) {
         return NPU_DRV_EINVAL;
@@ -1052,10 +1137,17 @@ int lfm2_350m_decode_soc_deinit(lfm2_350m_decode_soc_session_t *session)
         (void)npu_drv_l1_host_access_enable(session->config.driver, 0u);
         result = npu_drv_stop(session->config.driver);
     }
+    if (session->irq_enabled != 0u) {
+        irq_result = npu_drv_irq_enable(session->config.driver, 0u);
+    }
     session->core_started = 0u;
     session->l1_state_initialized = 0u;
+    session->irq_enabled = 0u;
+    session->wait_mode = LFM2_350M_DECODE_SOC_WAIT_POLL;
+    session->wait_for_interrupt = NULL;
+    session->interrupt_context = NULL;
     session->config.driver = NULL;
-    return result;
+    return result != NPU_DRV_OK ? result : irq_result;
 }
 '''.encode("ascii")
 
