@@ -8,6 +8,7 @@ module tb_npu_matrix_direct_array_engine;
   localparam integer A_BASE = 0;
   localparam integer B_BASE = 65536;
   localparam integer C_BASE = 131072;
+  localparam integer PARAM_BASE = 196608;
 
   logic clk;
   logic reset_n;
@@ -413,6 +414,185 @@ module tb_npu_matrix_direct_array_engine;
   task automatic set_dword(input integer byte_index, input logic [63:0] value);
     begin
       desc[byte_index * 8 +: 64] = value;
+    end
+  endtask
+
+  task automatic write_mem_word(
+    input integer address,
+    input logic [31:0] value
+  );
+    begin
+      l1.mem[address] = value[7:0];
+      l1.mem[address + 1] = value[15:8];
+      l1.mem[address + 2] = value[23:16];
+      l1.mem[address + 3] = value[31:24];
+    end
+  endtask
+
+  task automatic run_w4a8_requant_case;
+    localparam integer K_SIZE = 16;
+    integer address;
+    integer timeout;
+    integer dot;
+    integer activation_sum;
+    integer weight_sum;
+    integer expected;
+    integer input_zero_point;
+    integer weight_zero_point;
+    integer output_zero_point;
+    integer prior_result;
+    begin
+      input_zero_point = -3;
+      weight_zero_point = -2;
+      output_zero_point = 3;
+      prior_result = 5;
+      for (integer index = 0; index < MEM_BYTES; index++)
+        l1.mem[index] = 8'd0;
+
+      activation_sum = 0;
+      for (integer k = 0; k < K_SIZE; k++) begin
+        address = A_BASE + (k / 8) * 8 + (k % 8);
+        write_value(address, NPU_DTYPE_INT8,
+                    16'(a_value(NPU_DTYPE_INT8, 0, k)));
+        activation_sum += a_value(NPU_DTYPE_INT8, 0, k);
+      end
+      for (integer k = 0; k < K_SIZE; k++)
+        for (integer col = 0; col < 16; col++) begin
+          address = B_BASE + (k / 8) * 64 +
+            (k % 8) * 8 + col / 2;
+          write_int4(address, col,
+                     4'(b_value(NPU_DTYPE_INT8, k, col)));
+        end
+
+      /* MQR1: INT8 output, per-output affine entries, K=16. */
+      write_mem_word(PARAM_BASE + 0, 32'h3152_514d);
+      write_mem_word(PARAM_BASE + 4, 32'd5);
+      write_mem_word(PARAM_BASE + 8, 32'(input_zero_point));
+      write_mem_word(PARAM_BASE + 12, 32'(output_zero_point));
+      write_mem_word(PARAM_BASE + 16, 32'(-128));
+      write_mem_word(PARAM_BASE + 20, 32'(127));
+      write_mem_word(PARAM_BASE + 24, 32'(K_SIZE));
+      write_mem_word(PARAM_BASE + 28, 32'd16);
+      write_mem_word(PARAM_BASE + 32, 32'd64);
+      for (integer col = 0; col < 16; col++) begin
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          weight_sum += b_value(NPU_DTYPE_INT8, k, col);
+        write_mem_word(PARAM_BASE + 64 + col * 8, 32'h4000_0000);
+        l1.mem[PARAM_BASE + 64 + col * 8 + 4] = 8'd30;
+        l1.mem[PARAM_BASE + 64 + col * 8 + 5] =
+          weight_zero_point[7:0];
+        l1.mem[PARAM_BASE + 64 + col * 8 + 6] = weight_sum[7:0];
+        l1.mem[PARAM_BASE + 64 + col * 8 + 7] = weight_sum[15:8];
+      end
+
+      desc = '0;
+      opcode = NPU_MATRIX_DIRECT_GEMM;
+      set_byte('h00, 8'h01);
+      set_byte('h01, 8'h02);
+      desc['h02 * 8 +: 16] = 16'd256;
+      set_dword('h08, 64'(A_BASE));
+      set_dword('h10, 64'(B_BASE));
+      set_dword('h20, 64'(C_BASE));
+      set_dword('h30, 64'(PARAM_BASE));
+      set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
+                      NPU_DTYPE_INT4, NPU_DTYPE_INT8});
+      set_word('h40, 32'd1);
+      set_word('h44, 32'd16);
+      set_word('h48, 32'(K_SIZE));
+      set_word('h4c, 32'd1);
+      set_word('h5c, 32'h0000_03a0);
+      set_word('h60, 32'd16);
+      set_word('h64, 32'd128);
+      set_word('h68, 32'd16);
+      set_byte('h90, 8'd12);
+      set_byte('h91, 8'd13);
+      set_byte('h92, 8'd11);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A8 requant descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A8 requant failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++) begin
+          dot += a_value(NPU_DTYPE_INT8, 0, k) *
+                 b_value(NPU_DTYPE_INT8, k, col);
+          weight_sum += b_value(NPU_DTYPE_INT8, k, col);
+        end
+        expected = dot - weight_zero_point * activation_sum
+          - input_zero_point * weight_sum
+          + K_SIZE * input_zero_point * weight_zero_point
+          + output_zero_point;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A8 requant col=%0d got=%0d expected=%0d raw=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected, dot);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A8 requant progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_REQUANT_PASS cycles=%0d", timeout);
+      @(negedge clk);
+
+      /* A continuation reads the complete old INT32 C tile first, then adds
+       * it after this K group's affine scaling.  This is the required path
+       * when adjacent AWQ groups use different scale records. */
+      for (integer col = 0; col < 16; col++)
+        write_mem_word(C_BASE + col * 4, 32'(prior_result));
+      set_word('h5c, 32'h0000_03e0);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A8 requant continuation was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A8 requant continuation failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++) begin
+          dot += a_value(NPU_DTYPE_INT8, 0, k) *
+                 b_value(NPU_DTYPE_INT8, k, col);
+          weight_sum += b_value(NPU_DTYPE_INT8, k, col);
+        end
+        expected = dot - weight_zero_point * activation_sum
+          - input_zero_point * weight_sum
+          + K_SIZE * input_zero_point * weight_zero_point
+          + prior_result + output_zero_point;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A8 requant continuation col=%0d got=%0d expected=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A8 requant continuation progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_REQUANT_ACCUM_PASS cycles=%0d", timeout);
+      @(negedge clk);
     end
   endtask
 
@@ -911,6 +1091,7 @@ module tb_npu_matrix_direct_array_engine;
 
     run_array_uop_mask_case();
     run_array_uop_int16_case();
+    run_w4a8_requant_case();
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1, 1'b1,
              "int4_decode_m1_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 13, 17, -12345, 1'b1, 1'b1,

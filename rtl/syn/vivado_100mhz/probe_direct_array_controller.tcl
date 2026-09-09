@@ -10,7 +10,10 @@ set controller_source $root/rtl/engines/matrix/npu_matrix_direct_array_controlle
 if {[llength $argv] == 2} {
     set controller_source [file normalize [lindex $argv 1]]
 }
-set sources [list $root/rtl/engines/npu_engine_pkg.sv $controller_source]
+set sources [list \
+    $root/rtl/engines/npu_engine_pkg.sv \
+    $root/rtl/engines/matrix/npu_matrix_requant_pipeline.sv \
+    $controller_source]
 set snapshots {}
 set manifest [open $out/source_sha256.txt w]
 foreach source $sources {

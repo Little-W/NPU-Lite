@@ -2,6 +2,35 @@
 
 #include <limits.h>
 
+#define NPU_MATRIX_REQUANT_MAGIC 0x3152514du
+#define NPU_MATRIX_REQUANT_HEADER_BYTES 64u
+#define NPU_MATRIX_REQUANT_ENTRY_BYTES 8u
+
+typedef struct {
+    uint8_t output_dtype;
+    uint8_t per_output;
+    int32_t input_zero_point;
+    int32_t output_zero_point;
+    int32_t activation_min;
+    int32_t activation_max;
+    uint32_t group_size;
+    uint32_t entry_count;
+} npu_matrix_direct_requant_header_t;
+
+typedef struct {
+    uint32_t multiplier;
+    uint8_t shift;
+    int8_t weight_zero_point;
+    int16_t weight_sum;
+} npu_matrix_direct_requant_entry_t;
+
+static int32_t npu_matrix_u32_as_i32(uint32_t value)
+{
+    return value <= (uint32_t)INT32_MAX
+        ? (int32_t)value
+        : -1 - (int32_t)(UINT32_MAX - value);
+}
+
 static npu_status_t npu_matrix_direct_read_value(
     const npu_model_t *model,
     const npu_tensor_t *tensor,
@@ -399,6 +428,124 @@ static npu_status_t npu_matrix_read_requant(const npu_model_t *model,
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_matrix_direct_read_requant_header(
+    const npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    npu_matrix_direct_requant_header_t *header)
+{
+    uint32_t word[16];
+    uint32_t index;
+    npu_status_t status;
+
+    if (header == (npu_matrix_direct_requant_header_t *)0 ||
+        desc->requant_region_bytes < NPU_MATRIX_REQUANT_HEADER_BYTES ||
+        (desc->requant_addr & 7u) != 0u) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 0u; index < 16u; index++) {
+        status = npu_memory_read_u32(
+            model, NPU_SPACE_L1, desc->requant_addr + index * 4u,
+            &word[index]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    if (word[0] != NPU_MATRIX_REQUANT_MAGIC ||
+        (word[1] & ~7u) != 0u || word[8] != NPU_MATRIX_REQUANT_HEADER_BYTES) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    for (index = 9u; index < 16u; index++) {
+        if (word[index] != 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+    }
+    header->output_dtype = (uint8_t)(word[1] & 3u);
+    header->per_output = (uint8_t)((word[1] >> 2u) & 1u);
+    header->input_zero_point = npu_matrix_u32_as_i32(word[2]);
+    header->output_zero_point = npu_matrix_u32_as_i32(word[3]);
+    header->activation_min = npu_matrix_u32_as_i32(word[4]);
+    header->activation_max = npu_matrix_u32_as_i32(word[5]);
+    header->group_size = word[6];
+    header->entry_count = word[7];
+    if (!npu_dtype_valid(header->output_dtype) ||
+        header->input_zero_point < -128 ||
+        header->input_zero_point > 127 ||
+        header->activation_min > header->activation_max ||
+        header->group_size != desc->k ||
+        !((header->entry_count == 1u && header->per_output == 0u) ||
+          (header->entry_count == 16u && header->per_output != 0u)) ||
+        NPU_MATRIX_REQUANT_HEADER_BYTES +
+            (uint64_t)header->entry_count * NPU_MATRIX_REQUANT_ENTRY_BYTES >
+            desc->requant_region_bytes) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if ((header->output_dtype == NPU_DTYPE_INT4 &&
+         (header->output_zero_point < -8 || header->output_zero_point > 7 ||
+          header->activation_min < -8 || header->activation_max > 7)) ||
+        (header->output_dtype == NPU_DTYPE_INT8 &&
+         (header->output_zero_point < -128 ||
+          header->output_zero_point > 127 ||
+          header->activation_min < -128 || header->activation_max > 127)) ||
+        (header->output_dtype == NPU_DTYPE_INT16 &&
+         (header->output_zero_point < -32768 ||
+          header->output_zero_point > 32767 ||
+          header->activation_min < -32768 ||
+          header->activation_max > 32767))) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
+static npu_status_t npu_matrix_direct_read_requant_entry(
+    const npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    const npu_matrix_direct_requant_header_t *header,
+    uint32_t column,
+    npu_matrix_direct_requant_entry_t *entry)
+{
+    uint32_t index = header->per_output != 0u ? column : 0u;
+    uint32_t multiplier;
+    uint64_t addr = desc->requant_addr + NPU_MATRIX_REQUANT_HEADER_BYTES +
+        (uint64_t)index * NPU_MATRIX_REQUANT_ENTRY_BYTES;
+    uint8_t shift;
+    uint8_t weight_zero_point;
+    int32_t weight_sum;
+    npu_status_t status;
+
+    status = npu_memory_read_u32(
+        model, NPU_SPACE_L1, addr, &multiplier);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    status = npu_memory_read_u8(
+        model, NPU_SPACE_L1, addr + 4u, &shift);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    status = npu_memory_read_u8(
+        model, NPU_SPACE_L1, addr + 5u, &weight_zero_point);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    status = npu_memory_read_i16(
+        model, NPU_SPACE_L1, addr + 6u, &weight_sum);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    if (multiplier == 0u || multiplier > 0x7fffffffu ||
+        shift == 0u || shift > 63u ||
+        !((weight_zero_point <= 7u) || weight_zero_point >= 0xf8u)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    entry->multiplier = multiplier;
+    entry->shift = shift;
+    entry->weight_zero_point = weight_zero_point <= 7u
+        ? (int8_t)weight_zero_point
+        : (int8_t)(-1 - (int32_t)(0xffu - weight_zero_point));
+    entry->weight_sum = (int16_t)weight_sum;
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_bias(const npu_model_t *model,
                                     const npu_matrix_desc_t *desc,
                                     uint32_t n,
@@ -458,7 +605,7 @@ static npu_status_t npu_matrix_accumulator(npu_model_t *model,
     with_aux = sum + bias;
 
     if (desc->direct_panel_layout != 0u &&
-        desc->direct_accumulate_c != 0u) {
+        desc->direct_accumulate_c != 0u && desc->requant_enable == 0u) {
         status = npu_matrix_direct_read_c(
             model, desc, m, n, &old_value);
         if (status != NPU_STATUS_SUCCESS) {
@@ -619,6 +766,136 @@ static npu_status_t npu_matrix_direct_block_partials(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_matrix_direct_write_quantized(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint8_t dtype,
+    uint32_t column,
+    int32_t value)
+{
+    uint64_t offset;
+    uint8_t byte_value;
+    uint8_t packed;
+    npu_status_t status;
+
+    if (dtype == NPU_DTYPE_INT4) {
+        offset = column / 2u;
+    } else {
+        offset = (uint64_t)column * npu_dtype_bytes(dtype);
+    }
+    if (offset >= desc->c.region_bytes ||
+        UINT64_MAX - desc->c.addr < offset) {
+        return NPU_STATUS_ADDR_FAULT;
+    }
+    if (dtype == NPU_DTYPE_INT4) {
+        status = npu_memory_read_u8(
+            model, desc->c.space, desc->c.addr + offset, &packed);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        byte_value = (uint8_t)value & 0x0fu;
+        packed = (column & 1u) == 0u
+            ? (uint8_t)((packed & 0xf0u) | byte_value)
+            : (uint8_t)((packed & 0x0fu) | (uint8_t)(byte_value << 4u));
+        return npu_memory_write_u8(
+            model, desc->c.space, desc->c.addr + offset, packed);
+    }
+    if (dtype == NPU_DTYPE_INT8) {
+        return npu_memory_write_u8(
+            model, desc->c.space, desc->c.addr + offset, (uint8_t)value);
+    }
+    if (dtype == NPU_DTYPE_INT16) {
+        return npu_memory_write_i16(
+            model, desc->c.space, desc->c.addr + offset, value);
+    }
+    return npu_memory_write_i32(
+        model, desc->c.space, desc->c.addr + offset, value);
+}
+
+static npu_status_t npu_matrix_direct_requant_execute(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint64_t *progress)
+{
+    npu_matrix_direct_requant_header_t header;
+    npu_matrix_direct_requant_entry_t entry[16];
+    int32_t accumulator[16];
+    int32_t prior[16] = {0};
+    int32_t activation;
+    int32_t activation_sum = 0;
+    uint32_t column;
+    uint32_t k;
+    int64_t corrected;
+    int64_t shifted;
+    int32_t corrected_i32;
+    int32_t output;
+    npu_status_t status;
+
+    status = npu_matrix_direct_read_requant_header(model, desc, &header);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    for (k = 0u; k < desc->k; k++) {
+        status = npu_matrix_direct_read_a(
+            model, desc, 0u, k, &activation);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        activation_sum += activation;
+    }
+    for (column = 0u; column < desc->n; column++) {
+        status = npu_matrix_direct_read_requant_entry(
+            model, desc, &header, column, &entry[column]);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        if (desc->direct_accumulate_c != 0u) {
+            status = npu_matrix_direct_read_c(
+                model, desc, 0u, column, &prior[column]);
+            if (status != NPU_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        status = npu_matrix_accumulator(
+            model, desc, 0u, 0u, column, &accumulator[column], 1);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    for (column = 0u; column < desc->n; column++) {
+        corrected = (int64_t)accumulator[column]
+            - (int64_t)entry[column].weight_zero_point * activation_sum
+            - (int64_t)header.input_zero_point * entry[column].weight_sum
+            + (int64_t)desc->k * header.input_zero_point *
+                entry[column].weight_zero_point;
+        status = npu_cast_integer(
+            model, corrected, NPU_DTYPE_INT32,
+            NPU_OVERFLOW_SATURATE, &corrected_i32);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        shifted = npu_round_shift(
+            (int64_t)corrected_i32 * entry[column].multiplier,
+            (int8_t)entry[column].shift, NPU_ROUND_NEAREST_EVEN);
+        shifted += prior[column];
+        shifted += header.output_zero_point;
+        if (shifted < header.activation_min) {
+            output = header.activation_min;
+        } else if (shifted > header.activation_max) {
+            output = header.activation_max;
+        } else {
+            output = (int32_t)shifted;
+        }
+        status = npu_matrix_direct_write_quantized(
+            model, desc, header.output_dtype, column, output);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        (*progress)++;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_validate(const npu_model_t *model,
                                         uint8_t opcode,
                                         const npu_matrix_desc_t *desc)
@@ -670,7 +947,21 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
             desc->transpose_a != 0u || desc->transpose_b != 0u ||
             desc->bias_enable != 0u || desc->residual_enable != 0u ||
             desc->accum_from_src2 != 0u || desc->relu_enable != 0u ||
-            desc->requant_enable != 0u || desc->final_output == 0u) {
+            desc->final_output == 0u) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        if (desc->requant_enable != 0u &&
+            (desc->direct_b_int4 == 0u || desc->a.dtype != NPU_DTYPE_INT8 ||
+             desc->b.dtype != NPU_DTYPE_INT4 || desc->m != 1u ||
+             desc->direct_compact_c == 0u ||
+             desc->direct_q4_block_partials != 0u ||
+             desc->direct_b_q6 != 0u ||
+             desc->inline_requant_enable != 0u ||
+             desc->requant_count != 16u ||
+             desc->requant_region_bytes <
+                 NPU_MATRIX_REQUANT_HEADER_BYTES +
+                     16u * NPU_MATRIX_REQUANT_ENTRY_BYTES ||
+             (desc->requant_addr & 7u) != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_compact_c != 0u &&
@@ -735,11 +1026,25 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->c.dtype == NPU_DTYPE_INT32) {
-        if (desc->requant_enable != 0u ||
-            desc->requant_count != 0u ||
-            desc->inline_requant_enable != 0u ||
-            desc->inline_requant_multiplier != 0u ||
-            desc->inline_requant_shift != 0) {
+        uint8_t direct_requant =
+            opcode == NPU_MATRIX_DIRECT_GEMM && desc->requant_enable != 0u;
+        if (direct_requant != 0u) {
+            if (desc->requant_count != 16u ||
+                desc->requant_region_bytes <
+                    NPU_MATRIX_REQUANT_HEADER_BYTES +
+                        16u * NPU_MATRIX_REQUANT_ENTRY_BYTES ||
+                desc->inline_requant_enable != 0u ||
+                desc->inline_requant_multiplier != 0u ||
+                desc->inline_requant_shift != 0) {
+                return NPU_STATUS_BAD_DESC;
+            }
+        } else if (desc->requant_enable != 0u ||
+                   desc->requant_addr != 0u ||
+                   desc->requant_count != 0u ||
+                   desc->requant_region_bytes != 0u ||
+                   desc->inline_requant_enable != 0u ||
+                   desc->inline_requant_multiplier != 0u ||
+                   desc->inline_requant_shift != 0) {
             return NPU_STATUS_BAD_DESC;
         }
     } else {
@@ -1112,6 +1417,11 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }
+    }
+
+    if (opcode == NPU_MATRIX_DIRECT_GEMM &&
+        desc->requant_enable != 0u) {
+        return npu_matrix_direct_requant_execute(model, desc, progress);
     }
 
     if (desc->direct_q4_block_partials != 0u ||

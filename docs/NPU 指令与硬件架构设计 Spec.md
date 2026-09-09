@@ -2950,7 +2950,7 @@ word 的低、高 32 bit 分别为 $C[0,2p]$、$C[0,2p+1]$；八个 word 构成�
 
 同类型 INT4、W4A8、W6A8 和同类型 INT8 的 K 末组不足 16、8、4、4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，普通 Direct 计划拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 区域。非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。W6A8 的 K 段在后继 `FP32_REDUCE_MAC` 中累计，不设置 Matrix `accumulate_c`。
 
-模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：Matrix 输出由 Complex 原地重量化，或由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量，不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
+模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：W4A8 最终结果由 Matrix `MQR1` epilogue 原地重量化并直接 packed 写回；profile 0 的 INT32 中间结果可由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量。两种方式均不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
 
 Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 输出；输入可为同类型 INT4/INT8/INT16、W4A8 或 W6A8，每条普通命令的 M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4096，W6A8 K 为 1～2048，且 `output_shift=0`。W6A8 固定为 M=1，并由后继 Complex 归约得到 FP32 逻辑输出。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时按量化格式选择 Matrix 续算或 Complex 浮点累加。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
 
@@ -3258,6 +3258,17 @@ profile 分配器必须为相邻记录预留三个 profile slot，并确保记�
 `PARAM_L1_LIMIT`。`PARAM_L1_BASE` 在核心空闲时一次配置，推理命令只选择编译期记录，
 不依赖 Complex 状态或软件运行时计算。
 
+当前 Direct 实现按固定 192-byte 记录读取两个 128-byte panel，记录始终为
+`64-byte header + 16×8-byte entry`。Header 的 shared-entry 模式只表示 16 个输出
+通道复用 entry 0，其余 entry 仍作为记录内 padding 保留。因此命令字段表达的是
+**64-byte slot index**，不是紧密排列的记录序号；多个记录的合法起始 slot 必须至少
+相差 3。配置软件先在 NPU idle 时写 `PARAM_L1_BASE`/`PARAM_L1_LIMIT`。6-bit 字段不用于
+让整模型的全部参数同时常驻 L1：完整 `MQR1` 表常驻 DDR，编译器生成 NPU DMA，把下一
+条或下一组记录预取到少量 ping-pong slot，并用 Event 表达 DMA producer、Matrix
+consumer 和 slot 覆盖依赖。token 推理循环不修改配置寄存器，也不由 CPU 计算或搬运
+量化参数。现阶段硬件化路径限定为 W4A8、M=1、紧凑 C；其他形状保持 profile 0 的
+INT32 输出，直到对应吞吐路径完成。
+
 #### 11.8.1 INT32 输出
 
 INT32 输出不使用 `requant_shift`。Matrix 将 signed 64-bit 临时结果限制到 INT32 可表示区间：
@@ -3268,9 +3279,9 @@ $$
 
 指令解码生成的溢出处理方式是饱和：过大的正数写为 $2^{31}-1$，过小的负数写为 $-2^{31}$。
 
-#### 11.8.2 INT8 和 INT16 输出
+#### 11.8.2 旧 Scalar INT8 和 INT16 输出
 
-非 INT32 输出使用指令中的 `requant_shift=r`，内部乘数固定为 1，整数 zero point 固定为 0：
+公开 Scalar Matrix 的非 INT32 输出使用指令中的 `requant_shift=r`，内部乘数固定为 1，整数 zero point 固定为 0；该规则不适用于上文 Direct `MQR1` epilogue：
 
 $$
 Q_{m,n}
@@ -3296,6 +3307,8 @@ Direct Matrix Array 控制器的状态及功能如下：
 | 状态 | 功能 |
 | --- | --- |
 | `ST_IDLE` | 接收专用 `DIRECT_GEMM` Task Context。Inline Decode 已经检查操作码、形状、数据格式、地址和面板排布要求；此处只确认已解码的 Direct 操作码并锁存任务字段。 |
+| `ST_PARAM_REQ0`～`ST_PARAM_WAIT1` | profile 非零时顺序读取固定 192-byte `MQR1` 记录的两个 128-byte panel；请求或响应错误保存参数地址并结束。 |
+| `ST_PARAM_CHECK` | 校验 header、entry、dtype 范围、K-group 和保留位；通过后才进入 A 缓存或计算准备。 |
 | `ST_TILE_SETUP` | 清零 16×16 PE 局部累加器并复位 K 组读写游标。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
 | `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 256 个 PE 的局部累加器。 |
 | `ST_PANEL_PRIME` | C 载入完成后发出第一个 A/B 面板读。 |
@@ -3305,6 +3318,8 @@ Direct Matrix Array 控制器的状态及功能如下：
 | `ST_OUT_PREP` | 选择第 0 个输出列对，把 16 个 INT32 行结果组装到输出寄存器。 |
 | `ST_OUT_STORE` | 每拍从输出寄存器发出一个列对的 16 个 64-bit 写数据；发送当前列对时，PE 结果选择器切换到下一列对，下一拍装入输出寄存器。 |
 | `ST_OUT_WAIT` | 等待最后一个 C 面板写响应；响应成功后结束本条任务。 |
+| `ST_QUANT_ISSUE`～`ST_QUANT_DRAIN` | 每拍向 32 路 epilogue 提交一个列对，完成非对称修正、Q31 RNE、旧 C 累加、output zero point 和 clamp。 |
+| `ST_QUANT_STORE`～`ST_QUANT_WAIT` | 按目标 dtype 打包并写回 64-bit L1 beat；最后一个成功响应把 progress 设为实际输出元素数。 |
 | `ST_DONE` | 保持状态、错误地址和写回元素数，直到 TaskScheduler 接收完成信息。 |
 
 Direct Matrix Array 的主要状态次序为：

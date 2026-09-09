@@ -895,9 +895,9 @@ module npu_inline_desc_decode (
               : (payload[2] ? 32'd64 : 32'd1024));
         desc_flat_o[16'h6c * 8 +: 32] = 32'd4;
         desc_flat_o[16'h9c * 8 +: 32] = payload[11:6] == 6'd0
-          ? 32'd0 : direct_n;
+          ? 32'd0 : 32'd16;
         desc_flat_o[16'ha8 * 8 +: 32] = payload[11:6] == 6'd0
-          ? 32'd0 : 32'd64 + (direct_n << 3);
+          ? 32'd0 : 32'd192;
         desc_flat_o[16'h90 * 8 +: 8] = payload[3]
           ? 8'd12 : (src_dtype == NPU_DTYPE_INT16 ? 8'd9 : 8'd7);
         desc_flat_o[16'h91 * 8 +: 8] = payload[3]

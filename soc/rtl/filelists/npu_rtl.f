@@ -46,6 +46,7 @@ rtl/engines/dma/npu_dma_system_to_l1_stream.sv
 rtl/engines/matrix/npu_matrix_base_mul4.sv
 rtl/engines/matrix/npu_matrix_direct_array_controller.sv
 rtl/engines/matrix/npu_matrix_direct_array_datapath.sv
+rtl/engines/matrix/npu_matrix_requant_pipeline.sv
 rtl/engines/matrix/npu_matrix_direct_array_engine.sv
 rtl/engines/matrix/npu_matrix_engine.sv
 rtl/engines/matrix/npu_matrix_outer_pe.sv

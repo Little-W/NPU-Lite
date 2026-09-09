@@ -29,6 +29,7 @@ rtl_snapshot/engines/matrix/npu_matrix_base_mul4.sv
 rtl_snapshot/engines/matrix/npu_matrix_outer_pe.sv
 rtl_snapshot/engines/matrix/npu_reconfigurable_matrix_vector_array.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_datapath.sv
+rtl_snapshot/engines/matrix/npu_matrix_requant_pipeline.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_controller.sv
 rtl_snapshot/engines/matrix/npu_matrix_direct_array_engine.sv
 rtl_snapshot/engines/matrix/npu_matrix_engine.sv

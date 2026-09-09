@@ -1111,8 +1111,8 @@ static int inline_test_direct_matrix_w4a8(
     TEST_CHECK(request.desc.matrix.requant_enable == 1u);
     TEST_CHECK(request.desc.matrix.requant_addr ==
                (uint64_t)limits->param_l1_base + 3u * 64u);
-    TEST_CHECK(request.desc.matrix.requant_count == direct_n);
-    TEST_CHECK(request.desc.matrix.requant_region_bytes == 64u + direct_n * 8u);
+    TEST_CHECK(request.desc.matrix.requant_count == 16u);
+    TEST_CHECK(request.desc.matrix.requant_region_bytes == 192u);
 
     /* Restore the legacy INT32 path for the existing arithmetic check. */
     inline_payload_set(payload, 6u, 6u, 0u);
@@ -1166,6 +1166,80 @@ static int inline_test_direct_matrix_w4a8(
             ((uint32_t)inline_l1[address + 2u] << 16u) |
             ((uint32_t)inline_l1[address + 3u] << 24u);
         TEST_CHECK((int32_t)raw == expected);
+    }
+
+    /* Exercise the hardware-visible MQR1 profile through Direct Matrix,
+     * including affine zero-point correction and packed INT8 writeback. */
+    {
+        uint32_t profile_addr = limits->param_l1_base + 3u * 64u;
+        uint32_t header[16] = {
+            0x3152514du, 5u, UINT32_C(0xfffffffd), 3u,
+            UINT32_C(0xffffff80), 127u, direct_k, 16u, 64u,
+            0u, 0u, 0u, 0u, 0u, 0u, 0u
+        };
+        int32_t activation_sum = 0;
+
+        (void)memcpy(&inline_l1[profile_addr], header, sizeof(header));
+        for (k = 0u; k < direct_k; k++) {
+            activation_sum +=
+                (int32_t)((k * 29u + 130u) & 0xffu) - 128;
+        }
+        for (col = 0u; col < 16u; col++) {
+            int32_t weight_sum = 0;
+            uint32_t entry_addr = profile_addr + 64u + col * 8u;
+            uint32_t multiplier = 0x40000000u;
+
+            if (col < direct_n) {
+                for (k = 0u; k < direct_k; k++) {
+                    weight_sum +=
+                        (int32_t)((k * 5u + col * 3u + 1u) & 0x0fu) - 8;
+                }
+            }
+            (void)memcpy(&inline_l1[entry_addr],
+                         &multiplier, sizeof(multiplier));
+            inline_l1[entry_addr + 4u] = 30u;
+            inline_l1[entry_addr + 5u] = UINT8_C(0xfe);
+            inline_l1[entry_addr + 6u] = (uint8_t)weight_sum;
+            inline_l1[entry_addr + 7u] = (uint8_t)((uint32_t)weight_sum >> 8u);
+        }
+        inline_payload_set(payload, 6u, 6u, 3u);
+        cmd = inline_command(
+            payload, 36u, NPU_ENGINE_MATRIX,
+            NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+        inline_wire(&cmd, wire, &low, &high);
+        TEST_CHECK_STATUS(
+            npu_wire_decode_task(
+                wire, sizeof(wire), (const uint8_t *)0, 0u,
+                limits, &request, &meta),
+            NPU_STATUS_SUCCESS);
+        (void)memset(&inline_l1[direct_c_addr], 0, 64u);
+        TEST_CHECK_STATUS(
+            npu_matrix_execute(
+                model, request.cmd.opcode, &request.desc.matrix, &progress),
+            NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == direct_n);
+        for (col = 0u; col < direct_n; col++) {
+            int32_t dot = 0;
+            int32_t weight_sum = 0;
+            int32_t expected;
+
+            for (k = 0u; k < direct_k; k++) {
+                int32_t activation =
+                    (int32_t)((k * 29u + 130u) & 0xffu) - 128;
+                int32_t weight =
+                    (int32_t)((k * 5u + col * 3u + 1u) & 0x0fu) - 8;
+                dot += activation * weight;
+                weight_sum += weight;
+            }
+            expected = dot + 2 * activation_sum + 3 * weight_sum +
+                direct_k * 6 + 3;
+            if (expected < -128) {
+                expected = -128;
+            } else if (expected > 127) {
+                expected = 127;
+            }
+            TEST_CHECK((int8_t)inline_l1[direct_c_addr + col] == expected);
+        }
     }
 
     /* Native Q4_0 scale application needs one INT32 row per 32-K block.

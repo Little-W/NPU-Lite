@@ -510,6 +510,7 @@ engine-test:
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \
@@ -556,6 +557,7 @@ direct-array-test:
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/tb/npu_pipelined_memory_model.sv \
@@ -587,6 +589,7 @@ direct-l1-test:
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
@@ -612,6 +615,7 @@ matrix-stream-test:
 		engines/matrix/npu_matrix_outer_pe.sv \
 		engines/matrix/npu_reconfigurable_matrix_vector_array.sv \
 		engines/matrix/npu_matrix_direct_array_datapath.sv \
+		engines/matrix/npu_matrix_requant_pipeline.sv \
 		engines/matrix/npu_matrix_direct_array_controller.sv \
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/matrix/npu_matrix_base_mul4.sv \

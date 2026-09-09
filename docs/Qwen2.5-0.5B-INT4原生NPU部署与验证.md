@@ -96,8 +96,10 @@ token **“你好”**。当前对称分组 W4A4 包的 CPU reference 输出 `iz
 通用 LLM 前端已把 AWQ 配置规范化为标准仿射量化合同：
 `real=scale*(q-zero_point)`，明确权重/激活 storage dtype、scale dtype、量化轴、
 group size、RNE 和饱和策略，并指定 `requant_owner=matrix`。当前后续门禁是将该合同
-完整接到 Direct Matrix `MQR1` 参数读取和并行 epilogue；在此之前不能宣称 AWQ
-`.npu` 包或 AWQ CModel 首 token 已通过。
+用于完整官方 checkpoint 导出。Direct Matrix RTL/CModel 已经完成 `MQR1` 参数读取、
+非对称 zero-point correction、32 路并行 epilogue 和 packed 写回，并验证不同 scale
+K-group 的后量化续算；这些局部回归仍不能替代完整 AWQ `.npu` 的 logits、首 token
+与 SoC 验收，因此目前不能宣称 AWQ CModel/SoC 首 token 已通过。
 
 ## 2 token/s 的可检验预算
 
@@ -107,6 +109,8 @@ INT4 权重的理想下界约为 250 MB/token。2 token/s 要求有效 DDR 读�
 开销，实际导出/SoC telemetry 需要同时满足：
 
 - 权重仅从 DDR 读取一次并由 Matrix K/N 分块复用；scale 与下一块 weight DMA 预取。
+- `MQR1` 常驻 DDR，以两个或更多 192-byte L1 slot 做静态 DMA ping-pong；Event 保证
+  参数记录在对应 Matrix 消费完成前不被覆盖，CPU 不参与 profile 换页。
 - Matrix 结果在 L1 直接交给 Complex，禁止 CPU 搬运中间激活。
 - NPU DMA、Matrix、Complex 以 Event 连接，减少命令级串行等待。
 - CPU 每 token 只写输入 token、读取 Argmax token 并 UART 输出；不得参与 tensor

@@ -102,6 +102,95 @@ module npu_matrix_direct_array_engine (
   logic output_prepare;
   logic output_prepare_done;
   logic array_datapath_uop_ready;
+  logic raw_panel_req_valid;
+  logic raw_panel_req_ready;
+  logic raw_panel_req_write;
+  logic raw_panel_req_b_only;
+  logic raw_panel_req_compact_a;
+  logic [1:0] raw_panel_req_dtype;
+  logic [19:0] raw_panel_req_a_base;
+  logic [19:0] raw_panel_req_b_base;
+  logic [19:0] raw_panel_req_c_base;
+  logic [14:0] raw_panel_req_group;
+  logic [2:0] raw_panel_req_pair;
+  logic [16*64-1:0] raw_panel_req_wdata;
+  logic panel_read_hold_valid_q;
+  logic panel_read_hold_b_only_q;
+  logic panel_read_hold_compact_a_q;
+  logic [1:0] panel_read_hold_dtype_q;
+  logic [19:0] panel_read_hold_a_base_q;
+  logic [19:0] panel_read_hold_b_base_q;
+  logic [19:0] panel_read_hold_c_base_q;
+  logic [14:0] panel_read_hold_group_q;
+  logic [2:0] panel_read_hold_pair_q;
+
+  /* A one-entry read-request skid decouples cached-A reservation from Panel
+   * backpressure.  Read payload is only 101 bits; write data stays on the
+   * controller's existing stable output path, avoiding a duplicate 1024-bit
+   * register. */
+  assign raw_panel_req_ready = raw_panel_req_write
+    ? (!panel_read_hold_valid_q && panel_req_ready_i)
+    : (!panel_read_hold_valid_q || panel_req_ready_i);
+  assign panel_req_valid_o = panel_read_hold_valid_q || raw_panel_req_valid;
+  assign panel_req_write_o = panel_read_hold_valid_q
+    ? 1'b0 : raw_panel_req_write;
+  assign panel_req_b_only_o = panel_read_hold_valid_q
+    ? panel_read_hold_b_only_q : raw_panel_req_b_only;
+  assign panel_req_compact_a_o = panel_read_hold_valid_q
+    ? panel_read_hold_compact_a_q : raw_panel_req_compact_a;
+  assign panel_req_dtype_o = panel_read_hold_valid_q
+    ? panel_read_hold_dtype_q : raw_panel_req_dtype;
+  assign panel_req_a_base_o = panel_read_hold_valid_q
+    ? panel_read_hold_a_base_q : raw_panel_req_a_base;
+  assign panel_req_b_base_o = panel_read_hold_valid_q
+    ? panel_read_hold_b_base_q : raw_panel_req_b_base;
+  assign panel_req_c_base_o = panel_read_hold_valid_q
+    ? panel_read_hold_c_base_q : raw_panel_req_c_base;
+  assign panel_req_group_o = panel_read_hold_valid_q
+    ? panel_read_hold_group_q : raw_panel_req_group;
+  assign panel_req_pair_o = panel_read_hold_valid_q
+    ? panel_read_hold_pair_q : raw_panel_req_pair;
+  assign panel_req_wdata_o = raw_panel_req_wdata;
+
+  always_ff @(posedge clk_i or negedge reset_n) begin
+    if (!reset_n) begin
+      panel_read_hold_valid_q <= 1'b0;
+      panel_read_hold_b_only_q <= 1'b0;
+      panel_read_hold_compact_a_q <= 1'b0;
+      panel_read_hold_dtype_q <= 2'd0;
+      panel_read_hold_a_base_q <= 20'd0;
+      panel_read_hold_b_base_q <= 20'd0;
+      panel_read_hold_c_base_q <= 20'd0;
+      panel_read_hold_group_q <= 15'd0;
+      panel_read_hold_pair_q <= 3'd0;
+    end else if (panel_read_hold_valid_q) begin
+      if (panel_req_ready_i) begin
+        panel_read_hold_valid_q <=
+          raw_panel_req_valid && !raw_panel_req_write;
+        if (raw_panel_req_valid && !raw_panel_req_write) begin
+          panel_read_hold_b_only_q <= raw_panel_req_b_only;
+          panel_read_hold_compact_a_q <= raw_panel_req_compact_a;
+          panel_read_hold_dtype_q <= raw_panel_req_dtype;
+          panel_read_hold_a_base_q <= raw_panel_req_a_base;
+          panel_read_hold_b_base_q <= raw_panel_req_b_base;
+          panel_read_hold_c_base_q <= raw_panel_req_c_base;
+          panel_read_hold_group_q <= raw_panel_req_group;
+          panel_read_hold_pair_q <= raw_panel_req_pair;
+        end
+      end
+    end else if (raw_panel_req_valid && !raw_panel_req_write &&
+                 !panel_req_ready_i) begin
+      panel_read_hold_valid_q <= 1'b1;
+      panel_read_hold_b_only_q <= raw_panel_req_b_only;
+      panel_read_hold_compact_a_q <= raw_panel_req_compact_a;
+      panel_read_hold_dtype_q <= raw_panel_req_dtype;
+      panel_read_hold_a_base_q <= raw_panel_req_a_base;
+      panel_read_hold_b_base_q <= raw_panel_req_b_base;
+      panel_read_hold_c_base_q <= raw_panel_req_c_base;
+      panel_read_hold_group_q <= raw_panel_req_group;
+      panel_read_hold_pair_q <= raw_panel_req_pair;
+    end
+  end
 
   npu_matrix_direct_array_controller u_controller (
     .clk_i(clk_i),
@@ -127,18 +216,18 @@ module npu_matrix_direct_array_engine (
     .l1_rsp_ready_o(l1_rsp_ready_o),
     .l1_rsp_rdata_i(l1_rsp_rdata_i),
     .l1_rsp_status_i(l1_rsp_status_i),
-    .panel_req_valid_o(panel_req_valid_o),
-    .panel_req_ready_i(panel_req_ready_i),
-    .panel_req_write_o(panel_req_write_o),
-    .panel_req_b_only_o(panel_req_b_only_o),
-    .panel_req_compact_a_o(panel_req_compact_a_o),
-    .panel_req_dtype_o(panel_req_dtype_o),
-    .panel_req_a_base_o(panel_req_a_base_o),
-    .panel_req_b_base_o(panel_req_b_base_o),
-    .panel_req_c_base_o(panel_req_c_base_o),
-    .panel_req_group_o(panel_req_group_o),
-    .panel_req_pair_o(panel_req_pair_o),
-    .panel_req_wdata_o(panel_req_wdata_o),
+    .panel_req_valid_o(raw_panel_req_valid),
+    .panel_req_ready_i(raw_panel_req_ready),
+    .panel_req_write_o(raw_panel_req_write),
+    .panel_req_b_only_o(raw_panel_req_b_only),
+    .panel_req_compact_a_o(raw_panel_req_compact_a),
+    .panel_req_dtype_o(raw_panel_req_dtype),
+    .panel_req_a_base_o(raw_panel_req_a_base),
+    .panel_req_b_base_o(raw_panel_req_b_base),
+    .panel_req_c_base_o(raw_panel_req_c_base),
+    .panel_req_group_o(raw_panel_req_group),
+    .panel_req_pair_o(raw_panel_req_pair),
+    .panel_req_wdata_o(raw_panel_req_wdata),
     .panel_rsp_valid_i(panel_rsp_valid_i),
     .panel_rsp_ready_o(panel_rsp_ready_o),
     .panel_rsp_rdata_i(panel_rsp_rdata_i),

@@ -563,13 +563,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   未增加 Matrix 专用重复 CSR。`DIRECT_GEMM[11:6]` 从保留字段改为
   `matrix_requant_profile`：0 保持旧 INT32 写回，1～63 指向
   `PARAM_L1_BASE + profile×64` 的 `MQR1` 记录。旧命令编码保持兼容。
-- Inline Decode 对非零 profile 生成 `matrix_flags.requant_enable`、`aux1` 参数地址、
-  N 个 entry 和 `64+N×8` region bytes；CModel inline decoder使用相同公式。驱动新增
+- Inline Decode 最初对非零 profile 生成 `matrix_flags.requant_enable`、`aux1` 参数地址、
+  N 个 entry 和 `64+N×8` region bytes；后续 Direct 接入时收敛为固定 16 entry、
+  192-byte 记录。驱动新增
   profile setter，assembler 新增 `requant_profile` 字段，并只在非零 profile 时允许
   Direct 的非 INT32 目标 tensor。
 - 通过 `make driver-test`、assembler **44/44**、CModel **43/43** 和独立
-  `tb_inline_scheduler_smoke`。这些结果证明命令编码和描述符展开一致；Direct RTL 尚未
-  读取 header/entry，也尚未完成 packed 量化写回，因此本项不构成 AWQ 端到端通过。
+  `tb_inline_scheduler_smoke`。这一步当时只证明命令编码和描述符展开一致；Direct RTL
+  数据通路由下方“内建仿射重量化闭环”条目完成，完整 AWQ 模型仍需另行验收。
 
 ### Matrix 重量化跨组累加输入与流水参数对齐
 
@@ -578,3 +579,25 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   不同 scale 的 raw PE accumulator 直接相加。
 - multiplier、shift 和 prior result 现在与对应 accumulator 在第一级同时锁存，连续
   每拍输入时不会误用后一拍参数。`make -C rtl/engines matrix-requant` 的两拍连续测试通过。
+
+### Direct Matrix 内建仿射重量化闭环
+
+- Direct W4A8 的 M=1 紧凑输出路径已经在 RTL 和 CModel 中消费真实 `MQR1` 参数记录。
+  Matrix 在读取两个 128-byte 参数 panel 后校验 magic、保留位、目标 dtype、K-group、
+  entry 数量、Q31 multiplier/shift、zero point 与 clamp；参数错误在计算前返回错误，
+  不会把截断值写入 L1。
+- 一条 `MQR1` 记录固定占用 192 bytes，即三个 64-byte profile slot：64-byte header 加
+  16 个 8-byte per-output entry。`DIRECT_GEMM[11:6]` 仍只传入 6-bit slot index，实际
+  地址由 idle-only `PARAM_L1_BASE` 配置寄存器与该 index 形成。完整模型的记录常驻
+  DDR，由静态 NPU DMA 图预取到 `1,4,...` 等少量无重叠 L1 slot，并用 Event 防止覆盖
+  尚未消费的 slot；CPU 推理循环不计算 multiplier、zero point、地址或搬运参数。
+- Matrix ingress 对 INT8 A 求和，epilogue 使用预计算 weight sum 完成标准非对称
+  zero-point correction，再由 32 路流水执行 Q31 RNE、output zero point、clamp 和
+  packed INT4/INT8/INT16/INT32 写回。`accumulate_c=1` 会先读取完整旧 INT32 C，并在
+  当前 group 缩放后相加，因而不同 AWQ K-group 不会直接混加 raw accumulator。
+- Panel 请求加入一项只保存读元数据的 skid buffer，使参数/A/B 请求在反压期间保持
+  稳定，同时不复制 1024-bit 写数据。Direct RTL 在无间隙和随机 panel gap 下均通过；
+  W4A8 重量化分别为 38/44 cycle，带旧 C 的续算为 47/54 cycle。CModel **43/43**、
+  compiler/assembler **48/48** 和独立 Matrix requant 流水测试通过。这证明局部
+  Direct RTL/CModel 数据通路闭环；尚未证明完整 Qwen2.5 AWQ `.npu` 首 token 或 SoC
+  端到端结果。

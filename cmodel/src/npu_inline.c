@@ -822,8 +822,11 @@ static npu_status_t npu_inline_decode_matrix(
             desc->requant_enable = 1u;
             desc->requant_addr = (uint64_t)limits->param_l1_base +
                 (uint64_t)requant_profile * 64u;
-            desc->requant_count = desc->n;
-            desc->requant_region_bytes = 64u + desc->n * 8u;
+            /* One hardware profile occupies three 64-byte slots.  The
+             * MQR1 header may select a shared entry, but the record is padded
+             * for all 16 output columns so adjacent profiles never overlap. */
+            desc->requant_count = 16u;
+            desc->requant_region_bytes = 192u;
         }
         desc->final_output = 1u;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;
