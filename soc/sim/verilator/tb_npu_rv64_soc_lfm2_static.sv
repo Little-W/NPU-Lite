@@ -36,6 +36,12 @@ module tb_npu_rv64_soc_lfm2_static #(
     output logic [63:0] npu_mif_program_wait_cycle_count_o,
     output logic npu_mif_outstanding_o,
     output logic npu_mif_owner_program_o,
+    output logic [31:0] npu_matrix_pe_issue_count_o,
+    output logic [31:0] npu_vector_pe_issue_count_o,
+    output logic [31:0] npu_matrix_pe_wait_cycle_count_o,
+    output logic [31:0] npu_vector_pe_wait_cycle_count_o,
+    output logic [31:0] npu_pe_conflict_cycle_count_o,
+    output logic [31:0] npu_pe_idle_cycle_count_o,
     output logic npu_program_busy_o,
     output logic npu_program_done_o,
     output logic npu_program_error_o,
@@ -75,6 +81,18 @@ module tb_npu_rv64_soc_lfm2_static #(
         u_dut.u_npu.program_submitted_count;
     assign npu_program_completed_count_o =
         u_dut.u_npu.program_completed_count;
+    assign npu_matrix_pe_issue_count_o =
+        u_dut.u_npu.mv_matrix_pe_grant_count;
+    assign npu_vector_pe_issue_count_o =
+        u_dut.u_npu.mv_vector_pe_grant_count;
+    assign npu_matrix_pe_wait_cycle_count_o =
+        u_dut.u_npu.mv_matrix_pe_wait_cycle_count;
+    assign npu_vector_pe_wait_cycle_count_o =
+        u_dut.u_npu.mv_vector_pe_wait_cycle_count;
+    assign npu_pe_conflict_cycle_count_o =
+        u_dut.u_npu.mv_pe_conflict_cycle_count;
+    assign npu_pe_idle_cycle_count_o =
+        u_dut.u_npu.mv_pe_idle_cycle_count;
 
 `ifdef NPU_MIF_TELEMETRY
     assign npu_mif_ar_accept_count_o =

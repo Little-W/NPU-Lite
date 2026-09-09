@@ -540,7 +540,15 @@ int main(int argc, char **argv)
                << " mif_outstanding="
                << static_cast<unsigned int>(top.npu_mif_outstanding_o)
                << " mif_owner_program="
-               << static_cast<unsigned int>(top.npu_mif_owner_program_o);
+               << static_cast<unsigned int>(top.npu_mif_owner_program_o)
+               << " matrix_pe_issue=" << top.npu_matrix_pe_issue_count_o
+               << " vector_pe_issue=" << top.npu_vector_pe_issue_count_o
+               << " matrix_pe_wait="
+               << top.npu_matrix_pe_wait_cycle_count_o
+               << " vector_pe_wait="
+               << top.npu_vector_pe_wait_cycle_count_o
+               << " pe_conflict=" << top.npu_pe_conflict_cycle_count_o
+               << " pe_idle=" << top.npu_pe_idle_cycle_count_o;
         return output.str();
     };
 
