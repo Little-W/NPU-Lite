@@ -789,3 +789,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `qwen25-native-ir` 直接读取 AWQ config。尚未组合完整 transformer NPU 图时，
   `qwen25-cmodel-chat` 会明确报错，不再把 CPU-only reference 包误称为完整 CModel
   支持。
+
+### Qwen2.5 AWQ 真实 Matrix segment 的 CModel 数值与周期门禁
+
+- 新增 `qwen25_awq_segment_cmodel_runner.c` 和对应 Python 回归，直接读取
+  `composition.json` 指定的 cmd128、W4 权重与 MQR1/bias 字节范围。CModel 为 input、
+  weight、work、output 配置四个独立 GADDR 根，未经重写提交编译器生成的命令，并逐条
+  查询 terminal status。
+- 首个门禁使用真实第 0 层 Q projection 的第一个 176-column segment。输入“你好”的
+  最后一个 prompt 位置先按 AWQ embedding 与 RMSNorm 得到 activation，再按静态 scale
+  量化为 INT8；期望值按同一 AWQ UINT4 code、zero point、MQR1 Q31 multiplier/shift、
+  INT32 bias 和 nearest-even 规则独立计算。
+- 数值结果 **176/176 byte 全部一致**。该段包含 254 条真实 DMA/Matrix 指令，功能
+  CModel 统计为 **46,877 cycles**，其中 DMA active 46,492 cycles、Matrix MAC active
+  308 cycles。当前串行命令链明显受小块 weight/MQR1 DMA 支配；该结果是首个真实模型
+  AWQ segment 的执行门禁，尚不代表完整 token 已完成。
