@@ -204,12 +204,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 对同一 T=17、112,020-command Event-group package（input token=1）重新执行完整 CModel，仍得到 token **535**、`accepted == task_success == 112020`、零失败；新模型为 **111,054,387 cycle**、DMA active **108,155,644 cycle**，100 MHz 的该保守估算为 **0.900460 token/s**。历史 aggregate 模型为 98,405,863 cycle，差额 **12,648,524 cycle（12.853%）**是原模型漏计多 burst 地址/首拍开销后的校正，**不是硬件性能回退**。
 - 该 scheduler timing 有意不模拟 MIF outstanding、AXI 仲裁、L1 FIFO backpressure 或 DMA/写回的逐拍重叠，不能视作 RTL cycle-exact。RTL 直接 DMA bench 的 16→64 beat **19.43%**相对改善使用首 beat 12 cycle、相邻 beat 2 cycle 的专用 memory model；它不能与本 CModel 绝对周期或 SoC 吞吐直接换算。完整重跑日志位于 `.work/logs/lfm2_static_decode_cmodel_burst_timing_20260909.log`。
 
+### CModel DMA descriptor 级归因
+
+- `npu_perf_t` 新增 submission-time DMA transaction 分类账本，并在每条已接受的 DMA descriptor 上记录 fast stream、scalar DDR read/write、L1 source/destination、逐元素和固定开销。它只复用既有 `npu_dma_timing()` 的参考公式，不改变 task 排队、功能结果或 scheduler 的 `dma_active` wall-time 计数；`npu_engine_data_cycle` 的 delta/merge 也同步携带这些字段，保证 cycle-model 观察不会丢失分类。
+- 定向 CModel 回归使用 1,024-byte 对齐 DDR→L1 copy（`ddr_read_latency=5`），确认两个 64-beat transaction、1,024 stream byte、140 stream cycle、130 L1 destination cycle、128 element cycle 和 3 fixed cycle；随后加入一个 unaligned signed-extend copy，确认 8 byte/56 cycle 走 scalar read，且各累计字段严格增加。`make -C cmodel test` 的 **43 项**通过。
+- 相同 T17 pipeline 完整重跑仍输出 token **535**、112,020/112,020 task success、111,054,387 cycle。外部 DMA read 的 **263,729,920 / 263,733,504 byte（99.998641%）** 已走对齐 64-beat stream，计 **515,290** transactions、**46,363,780** reference cycle，即 **5.688275 byte/cycle**；scalar read/write 仅为 3,584/6,144 byte。当前 aggregate `dma_active=108,155,644` 还含 L1 destination **33,264,755** cycle 和 element **28,082,747** cycle等串行参考项，故 `total-read-bytes / dma_active` 不是实测 DDR bus bandwidth。
+- 该归因表明连续 DDR image、主权重重排和 64-beat lowering 已在 CModel fast path 生效；后续应以 RTL MIF 的 beat、outstanding、L1 port 和 DMA/compute overlap 计数验证可重叠性，不能仅继续压缩 artifact 文件数量。完整原始输出位于 `.work/logs/lfm2_static_decode_t17_dma_profile_20260909.log`，其结论不替代 RTL SoC token 或板级吞吐验证。
+
 ### Cached-A 流控与完整 SoC token 路径
 
 - `NPU_SOC_LFM2_FULL_TOKEN=1` 将 T=17 裸机 SoC harness 从原有的“state-init 完成且首条 decode 被接受”有界 smoke 扩展为等待 **91,710** 条 token program 全部完成及 UART `SOC_LFM2_STATIC_DECODE_PASS tokens=1`。进度行同时记录 accepted、submitted/completed、DMA、DDR 读写、未映射访问、PC 和 host wall time；默认 smoke 行为不变。
 - 首次真实 full-mode 尝试在 `.work/logs/lfm2_static_full_mode_probe_20260909_105410.log` 的 **1,437,424 SoC cycle** 触发 `Direct A-cache read exceeded the two-entry array FIFO`，当时 accepted=22、当前 decode submitted=12/completed=4、DMA done=14、DDR reads=344、unmapped=0，尚未输出 token。该结果是实际 RTL 功能阻塞，不能当作慢速仿真或已完成 token。
 - 根因是 M=1 cached-A 的 B-only panel 请求只按 `request_group - compute_group` 估计预取距离；同步 A-cache 返回可在 PE 尚未 pop A root 时抵达，估算没有覆盖 FIFO 的真实占用。现将 admission 改为 datapath-owned reservation：两项 array A FIFO 加一个 **64-bit** synchronous-cache response staging slot，容量严格为三项；只有尚有 reservation 或同拍真实 A pop 时才接收 B-only/A-cache 对。该 staging slot按 FIFO 头优先转送，能在同拍将新的同步返回替换进去，保持 A/B 的命令顺序配对。
 - 新增 `make -C rtl/engines matrix-cache-credit`：停止计算填满三项后拒绝第四读；满容量下同拍 A pop 与新读可替换；四组不同 A/B 值按顺序得到每 PE 累加 **129**，连续四个 PE step 无气泡。`make -C rtl direct-l1-test` 随后以真实 `npu_l1buf` 恢复 K=511 的 **32/32** 连续 issue window（command 117 cycle、A reads=32、B-only=32）。完整 T=17 SoC token 重跑仍是后续门禁，以上单元/L1 结果不等同于 token 已生成。
+
+- 修复后的完整 SoC binary 以 3,000,000-cycle bounded probe 复查：`accepted=861`、decode submitted/completed=`851/843`、DMA done=`411`、DDR reads=`249,486`、unmapped=`0`，仅输出 UART START，且未再触发原 A-cache FIFO 检查。这证明此前阻塞点已越过，但不等同于完整 91,710 条 program、Argmax 或 token 已完成；长跑必须保留独立退出码和 progress 日志后才可作为端到端证据。
 
 ### 生成 C glue 的设备侧动态搬运
 

@@ -11,6 +11,9 @@ static uint64_t npu_matrix_accum_timing(
     const npu_model_t *model,
     uint8_t opcode,
     const npu_matrix_desc_t *desc);
+static void npu_dma_timing_account(npu_model_t *model,
+                                   uint8_t opcode,
+                                   const npu_dma_desc_t *desc);
 
 static void npu_perf_reset(npu_perf_t *perf)
 {
@@ -20,6 +23,17 @@ static void npu_perf_reset(npu_perf_t *perf)
     perf->task_failed = 0u;
     perf->dma_read_bytes = 0u;
     perf->dma_write_bytes = 0u;
+    perf->dma_stream_read_bytes = 0u;
+    perf->dma_stream_read_transactions = 0u;
+    perf->dma_stream_read_estimated_cycles = 0u;
+    perf->dma_scalar_read_bytes = 0u;
+    perf->dma_scalar_read_estimated_cycles = 0u;
+    perf->dma_scalar_write_bytes = 0u;
+    perf->dma_scalar_write_estimated_cycles = 0u;
+    perf->dma_l1_source_estimated_cycles = 0u;
+    perf->dma_l1_destination_estimated_cycles = 0u;
+    perf->dma_element_estimated_cycles = 0u;
+    perf->dma_fixed_estimated_cycles = 0u;
     perf->dma_active_cycles = 0u;
     perf->dma_compute_overlap_cycles = 0u;
     perf->dma_stall_cycles = 0u;
@@ -860,6 +874,16 @@ npu_status_t npu_model_submit(npu_model_t *model,
     if (model->tasks[free_slot].estimated_cycles == 0u) {
         model->tasks[free_slot].estimated_cycles = 1u;
     }
+    if (request->cmd.engine == NPU_ENGINE_DMA) {
+        /*
+         * Account this accepted descriptor once.  The active-cycle counters
+         * below remain the scheduler's wall-time telemetry; these fields are
+         * intentionally a transaction-classification ledger for compiler
+         * diagnosis and do not change functional scheduling.
+         */
+        npu_dma_timing_account(model, request->cmd.opcode,
+                               &request->desc.dma);
+    }
     model->tasks[free_slot].remaining_cycles = 0u;
     model->tasks[free_slot].matrix_accum_cycles =
         request->cmd.engine == NPU_ENGINE_MATRIX
@@ -981,6 +1005,20 @@ static uint64_t npu_timing_mul_limit(uint64_t left,
     (NPU_DMA_TIMING_AXI_PAGE_BYTES / NPU_REF_BUS_BYTES)
 #define NPU_DMA_TIMING_AXI_ADDRESS_CYCLES UINT64_C(1)
 
+typedef struct {
+    uint64_t stream_read_bytes;
+    uint64_t stream_read_transactions;
+    uint64_t stream_read_cycles;
+    uint64_t scalar_read_bytes;
+    uint64_t scalar_read_cycles;
+    uint64_t scalar_write_bytes;
+    uint64_t scalar_write_cycles;
+    uint64_t l1_source_cycles;
+    uint64_t l1_destination_cycles;
+    uint64_t element_cycles;
+    uint64_t fixed_cycles;
+} npu_dma_timing_profile_t;
+
 static uint64_t npu_dma_timing_bus_beats(uint64_t address,
                                          uint64_t bytes)
 {
@@ -1095,7 +1133,8 @@ static uint64_t npu_dma_timing_external_accesses(
 
 static uint64_t npu_dma_timing(const npu_model_t *model,
                                uint8_t opcode,
-                               const npu_dma_desc_t *desc)
+                               const npu_dma_desc_t *desc,
+                               npu_dma_timing_profile_t *profile)
 {
     uint64_t elements = npu_product_shape(desc->shape, desc->rank);
     uint64_t src_bytes;
@@ -1103,6 +1142,11 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
     uint64_t src_accesses;
     uint64_t dst_accesses;
     uint64_t cycles = 3u;
+
+    if (profile != (npu_dma_timing_profile_t *)0) {
+        memset(profile, 0, sizeof(*profile));
+        profile->fixed_cycles = cycles;
+    }
 
     if (opcode == NPU_DMA_GATHER_ND ||
         opcode == NPU_DMA_SCATTER_ND) {
@@ -1140,43 +1184,128 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
         if (desc->src_space == NPU_SPACE_DDR) {
             if (npu_dma_timing_has_streaming_read(
                     opcode, desc, src_bytes)) {
+                uint64_t stream_cycles = npu_dma_timing_ddr_stream(
+                    desc->src_addr, src_bytes, desc->burst_beats,
+                    model->config.ddr_read_latency);
                 cycles = npu_timing_add_limit(
-                    cycles,
-                    npu_dma_timing_ddr_stream(
-                        desc->src_addr, src_bytes,
-                        desc->burst_beats,
-                        model->config.ddr_read_latency));
+                    cycles, stream_cycles);
+                if (profile != (npu_dma_timing_profile_t *)0) {
+                    profile->stream_read_bytes = npu_timing_add_limit(
+                        profile->stream_read_bytes, src_bytes);
+                    profile->stream_read_transactions = npu_timing_add_limit(
+                        profile->stream_read_transactions,
+                        npu_dma_timing_burst_count(
+                            desc->src_addr,
+                            npu_dma_timing_bus_beats(
+                                desc->src_addr, src_bytes),
+                            desc->burst_beats));
+                    profile->stream_read_cycles = npu_timing_add_limit(
+                        profile->stream_read_cycles, stream_cycles);
+                }
             } else {
-                cycles = npu_timing_add_limit(
-                    cycles,
+                uint64_t scalar_cycles =
                     npu_dma_timing_ddr_scalar_accesses(
-                        src_accesses,
-                        model->config.ddr_read_latency));
+                        src_accesses, model->config.ddr_read_latency);
+                cycles = npu_timing_add_limit(
+                    cycles, scalar_cycles);
+                if (profile != (npu_dma_timing_profile_t *)0) {
+                    profile->scalar_read_bytes = npu_timing_add_limit(
+                        profile->scalar_read_bytes, src_bytes);
+                    profile->scalar_read_cycles = npu_timing_add_limit(
+                        profile->scalar_read_cycles, scalar_cycles);
+                }
             }
         } else {
+            uint64_t l1_cycles = npu_timing_add_limit(
+                npu_ceil_div_u64(src_bytes, NPU_REF_BUS_BYTES),
+                model->config.l1_read_latency);
             cycles = npu_timing_add_limit(
-                cycles,
-                npu_ceil_div_u64(src_bytes, NPU_REF_BUS_BYTES));
-            cycles = npu_timing_add_limit(
-                cycles, model->config.l1_read_latency);
+                cycles, l1_cycles);
+            if (profile != (npu_dma_timing_profile_t *)0) {
+                profile->l1_source_cycles = npu_timing_add_limit(
+                    profile->l1_source_cycles, l1_cycles);
+            }
         }
     }
     if (desc->dst_space == NPU_SPACE_DDR) {
         /* The current DMA RTL has no L1-to-DDR write-burst fast path. */
+        uint64_t scalar_cycles = npu_dma_timing_ddr_scalar_accesses(
+            dst_accesses, model->config.ddr_write_latency);
         cycles = npu_timing_add_limit(
-            cycles,
-            npu_dma_timing_ddr_scalar_accesses(
-                dst_accesses,
-                model->config.ddr_write_latency));
+            cycles, scalar_cycles);
+        if (profile != (npu_dma_timing_profile_t *)0) {
+            profile->scalar_write_bytes = npu_timing_add_limit(
+                profile->scalar_write_bytes, dst_bytes);
+            profile->scalar_write_cycles = npu_timing_add_limit(
+                profile->scalar_write_cycles, scalar_cycles);
+        }
     } else {
+        uint64_t l1_cycles = npu_timing_add_limit(
+            npu_ceil_div_u64(dst_bytes, NPU_REF_BUS_BYTES), 2u);
         cycles = npu_timing_add_limit(
-            cycles,
-            npu_ceil_div_u64(dst_bytes, NPU_REF_BUS_BYTES));
-        cycles = npu_timing_add_limit(cycles, 2u);
+            cycles, l1_cycles);
+        if (profile != (npu_dma_timing_profile_t *)0) {
+            profile->l1_destination_cycles = npu_timing_add_limit(
+                profile->l1_destination_cycles, l1_cycles);
+        }
     }
-    cycles = npu_timing_add_limit(
-        cycles, npu_ceil_div_u64(elements, 8u));
+    {
+        uint64_t element_cycles = npu_ceil_div_u64(elements, 8u);
+        cycles = npu_timing_add_limit(cycles, element_cycles);
+        if (profile != (npu_dma_timing_profile_t *)0) {
+            profile->element_cycles = npu_timing_add_limit(
+                profile->element_cycles, element_cycles);
+        }
+    }
     return cycles;
+}
+
+/*
+ * Keep the aggregate active-cycle counters separate from this ledger.  The
+ * former are advanced as the functional scheduler runs; this records the
+ * transaction class selected for each accepted DMA descriptor, which is the
+ * information needed to decide whether compiler layout work can improve DDR
+ * utilization.
+ */
+static void npu_dma_timing_account(npu_model_t *model,
+                                   uint8_t opcode,
+                                   const npu_dma_desc_t *desc)
+{
+    npu_dma_timing_profile_t profile;
+
+    if (model == (npu_model_t *)0 || desc == (const npu_dma_desc_t *)0) {
+        return;
+    }
+    (void)npu_dma_timing(model, opcode, desc, &profile);
+    model->perf.dma_stream_read_bytes = npu_timing_add_limit(
+        model->perf.dma_stream_read_bytes, profile.stream_read_bytes);
+    model->perf.dma_stream_read_transactions = npu_timing_add_limit(
+        model->perf.dma_stream_read_transactions,
+        profile.stream_read_transactions);
+    model->perf.dma_stream_read_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_stream_read_estimated_cycles,
+        profile.stream_read_cycles);
+    model->perf.dma_scalar_read_bytes = npu_timing_add_limit(
+        model->perf.dma_scalar_read_bytes, profile.scalar_read_bytes);
+    model->perf.dma_scalar_read_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_scalar_read_estimated_cycles,
+        profile.scalar_read_cycles);
+    model->perf.dma_scalar_write_bytes = npu_timing_add_limit(
+        model->perf.dma_scalar_write_bytes, profile.scalar_write_bytes);
+    model->perf.dma_scalar_write_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_scalar_write_estimated_cycles,
+        profile.scalar_write_cycles);
+    model->perf.dma_l1_source_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_l1_source_estimated_cycles,
+        profile.l1_source_cycles);
+    model->perf.dma_l1_destination_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_l1_destination_estimated_cycles,
+        profile.l1_destination_cycles);
+    model->perf.dma_element_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_element_estimated_cycles,
+        profile.element_cycles);
+    model->perf.dma_fixed_estimated_cycles = npu_timing_add_limit(
+        model->perf.dma_fixed_estimated_cycles, profile.fixed_cycles);
 }
 
 static uint64_t npu_matrix_accum_timing(
@@ -1391,7 +1520,8 @@ uint64_t npu_estimate_task_cycles(const npu_model_t *model,
         engine_cycles = 1u;
     } else if (request->cmd.engine == NPU_ENGINE_DMA) {
         engine_cycles = npu_dma_timing(model, request->cmd.opcode,
-                                       &request->desc.dma);
+                                       &request->desc.dma,
+                                       (npu_dma_timing_profile_t *)0);
     } else if (request->cmd.engine == NPU_ENGINE_MATRIX) {
         engine_cycles = npu_matrix_timing(model, request->cmd.opcode,
                                           &request->desc.matrix);

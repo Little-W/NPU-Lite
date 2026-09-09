@@ -456,6 +456,17 @@ int main(int argc, char **argv)
            stats.event_rearm_commands, stats.isolated_rearm_batches);
     printf("LFM2 static decode CModel perf: core_active=%" PRIu64
            " dma_read_bytes=%" PRIu64 " dma_write_bytes=%" PRIu64
+           " dma_stream_read_bytes=%" PRIu64
+           " dma_stream_read_transactions=%" PRIu64
+           " dma_stream_read_estimated_cycles=%" PRIu64
+           " dma_scalar_read_bytes=%" PRIu64
+           " dma_scalar_read_estimated_cycles=%" PRIu64
+           " dma_scalar_write_bytes=%" PRIu64
+           " dma_scalar_write_estimated_cycles=%" PRIu64
+           " dma_l1_source_estimated_cycles=%" PRIu64
+           " dma_l1_destination_estimated_cycles=%" PRIu64
+           " dma_element_estimated_cycles=%" PRIu64
+           " dma_fixed_estimated_cycles=%" PRIu64
            " dma_active=%" PRIu64 " dma_compute_overlap=%" PRIu64
            " dma_stall=%" PRIu64 " l1_bank_stall=%" PRIu64
            " matrix_mac=%" PRIu64 " matrix_accum=%" PRIu64
@@ -464,7 +475,19 @@ int main(int argc, char **argv)
            " matrix_operand_stall=%" PRIu64 " complex=%" PRIu64
            " vector=%" PRIu64 " complex_l1_stall=%" PRIu64 "\n",
            model.perf.core_active_cycles, model.perf.dma_read_bytes,
-           model.perf.dma_write_bytes, model.perf.dma_active_cycles,
+           model.perf.dma_write_bytes,
+           model.perf.dma_stream_read_bytes,
+           model.perf.dma_stream_read_transactions,
+           model.perf.dma_stream_read_estimated_cycles,
+           model.perf.dma_scalar_read_bytes,
+           model.perf.dma_scalar_read_estimated_cycles,
+           model.perf.dma_scalar_write_bytes,
+           model.perf.dma_scalar_write_estimated_cycles,
+           model.perf.dma_l1_source_estimated_cycles,
+           model.perf.dma_l1_destination_estimated_cycles,
+           model.perf.dma_element_estimated_cycles,
+           model.perf.dma_fixed_estimated_cycles,
+           model.perf.dma_active_cycles,
            model.perf.dma_compute_overlap_cycles, model.perf.dma_stall_cycles,
            model.perf.l1_bank_stall_cycles, model.perf.matrix_mac_active_cycles,
            model.perf.matrix_accum_active_cycles,

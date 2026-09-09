@@ -652,6 +652,24 @@ typedef struct {
     uint64_t task_failed;
     uint64_t dma_read_bytes;
     uint64_t dma_write_bytes;
+    /*
+     * Per-command DDR timing classification.  These are submission-time
+     * estimates using the reference DMA transaction model, rather than
+     * sampled AXI bus cycles.  They make it possible to distinguish a
+     * contiguous 64-beat candidate from accesses that must pay the scalar
+     * path because of conversion, layout, or alignment.
+     */
+    uint64_t dma_stream_read_bytes;
+    uint64_t dma_stream_read_transactions;
+    uint64_t dma_stream_read_estimated_cycles;
+    uint64_t dma_scalar_read_bytes;
+    uint64_t dma_scalar_read_estimated_cycles;
+    uint64_t dma_scalar_write_bytes;
+    uint64_t dma_scalar_write_estimated_cycles;
+    uint64_t dma_l1_source_estimated_cycles;
+    uint64_t dma_l1_destination_estimated_cycles;
+    uint64_t dma_element_estimated_cycles;
+    uint64_t dma_fixed_estimated_cycles;
     uint64_t dma_active_cycles;
     uint64_t dma_compute_overlap_cycles;
     uint64_t dma_stall_cycles;

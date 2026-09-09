@@ -33,17 +33,20 @@ T17 仍是固定 position 的结构/性能门禁，KV backing store 为确定性
 | 参考 CModel | `lfm2_static_decode_cmodel_runner`，112,020 条 T17 pipeline cmd128 | 全部命令完成、token 合法、DMA/Compute 遥测和 burst 边界模型 | RTL 周期、DDR 控制器带宽、CPU 周期、SoC 吞吐 |
 | RTL DMA 单元 | 8 KiB 对齐 `DDR→L1 COPY_1D`，专用 memory model | `ARLEN=63`、4 KiB 边界拆分、错误 drain，以及 16→64 beat 的相对改善 | 完整 LFM、真实 DDR 仲裁、端到端 token 时间 |
 | RV64 SoC 有界 smoke | 当前已打包的 91,710 条 ordered T17 image | 裸机启动、10 条 ShortConv state-init 完成、首条 decode 命令被接收、单一 DDR image 映射正确 | 全部 decode 命令、Argmax、UART token、性能 |
-| RV64 SoC 全 token 尝试 | 当前 ordered T17 image | 已暴露真实 RTL 路径的 A-cache/FIFO 边界错误 | 任何 token 性能数字；本次不能以失败前 cycle 作为性能样本 |
+| RV64 SoC A-cache 修复后探测 | 当前 ordered T17 image，3,000,000-cycle bounded probe | 已越过原 A-cache/FIFO 故障点，DDR 映射继续正确 | 全部 decode 命令、Argmax、UART token、性能 |
 
 有界 SoC smoke 的通过记录为：`cycles=980638`、state-init `10/10`、首条 decode
 命令已接收、`ddr_reads=66`、未映射 DDR 字节为零。它的 testbench 明确在这个
 位置停止，故该 980,638 cycle 包含启动和初始化，不能摊入稳态 token 周期。
 
-全 token RTL 尝试目前在 cycle `1,437,424` 前后触发
+初次 full-token RTL 尝试曾在 cycle `1,437,424` 前后触发
 `npu_matrix_direct_array_datapath.sv` 的 `Direct A-cache read exceeded the
 two-entry array FIFO` 检查。此时 UART 仅输出 START，decode 已提交/完成 `12/4`
-项，DMA done 为 14。该错误需要先修复并重新运行，才允许产生第一条 SoC token
-性能结论。
+项，DMA done 为 14。该问题已由 datapath-owned A ingress reservation 和一个
+64-bit response staging slot 修复；修复后 bounded probe 在 3,000,000 cycle 正常
+停止，已接受 `861` 项、decode submitted/completed=`851/843`、DMA done=`411`、
+DDR reads=`249,486`、unmapped=`0`，未再触发原检查。它仍只输出 UART START，
+所以尚未产生任何 SoC token 或性能结论；完整长跑需要以独立日志和退出码重新验证。
 
 ### 2.1 Ordered 部署镜像与 pipeline CModel 镜像不是同一份文件
 
@@ -119,15 +122,16 @@ C_total = C_DMA + C_C + C_V + C_M - C_ov + C_residual
 
 ## 4. DDR/DMA 的量化缺口
 
-### 4.1 当前有效带宽与目标上限
+### 4.1 CModel aggregate 周期目标与 raw-DDR 口径
 
-参考模型中的有效读带宽按 DMA active 计算：
+`dma_active` 是参考 scheduler 中 DMA task 的 wall-time 计数，其中包含 L1
+destination、逐元素吞吐和固定控制的串行估算；它不是 AXI 读数据通道实际 busy
+cycle。因此下面的商只能称为 **CModel aggregate DMA task rate**，不能称为实测
+DDR 带宽：
 
 ```text
-B_current = 263,733,504 byte / 108,155,644 cycle
-          = 2.438463 byte/cycle
-          = 243.846 MB/s @ 100 MHz
-          = 30.481% of 8 byte/cycle physical bus peak
+B_DMA,aggregate = 263,733,504 byte / 108,155,644 cycle
+                = 2.438463 byte/cycle
 ```
 
 若保持当前非 DMA 的**净**时间（已包含当前重叠效果），则：
@@ -139,13 +143,12 @@ C_non_DMA_net = C_total - C_DMA
 C_DMA,target <= 50,000,000 - C_non_DMA_net
               = 47,101,257 cycle
 
-B_DMA,target >= 263,733,504 / 47,101,257
-              = 5.599288 byte/cycle
-              = 559.929 MB/s @ 100 MHz
-              = 69.991% of physical peak
+B_DMA,aggregate,target >= 263,733,504 / 47,101,257
+                       = 5.599288 byte/cycle
 ```
 
-这要求 DMA 的有效速率至少比当前 CModel 账本高 `5.599288 / 2.438463 = 2.296` 倍。
+这要求 **CModel aggregate DMA task time** 至少压缩
+`5.599288 / 2.438463 = 2.296` 倍。它不能直接推出物理 DDR 总线利用率。
 即使完全忽略 Matrix、Complex、控制和写回，50,000,000 cycle 内搬完当前读流量的
 绝对下限仍为 `263,733,504 / 50,000,000 = 5.274670 byte/cycle`，即 527.467 MB/s。
 原性能预算提出的 640 MB/s 是较稳妥的系统验收目标，等价于 80% 的 64-bit 总线理论峰值；
@@ -178,6 +181,33 @@ C_total,ideal64+current-non-DMA
 操作、页/行碎片或实际 RTL 停顿。它说明两个事实：64-beat 是必要条件，但只有当大多数
 权重传输都进入 fast path、并且流水能保留现有计算重叠时，T17 才有可能接近目标；仅靠
 把 burst 从 16 改为 64 并不能留出安全余量。
+
+### 4.3 已验证的 descriptor 级 DMA 分类
+
+为避免把 aggregate DMA task time 错当成 DDR 空闲，CModel 在每一条已接受 DMA
+descriptor 上记录了提交时的 transaction estimate。相同 T17 pipeline run 的结果如下；
+这仍是 CModel 公式，不是 RTL MIF 或板级计数。
+
+| 分类 | 数据量 / cycle | 在 descriptor estimate 中的比例 | 含义 |
+| --- | ---: | ---: | --- |
+| 对齐 rank-1 DDR→L1 stream | 263,729,920 byte、515,290 transactions、46,363,780 cycle | 99.998641% 的全部 DDR read byte | 已走 64-beat、4 KiB 边界切分的 fast path |
+| scalar DDR read | 3,584 byte、96,768 cycle | 0.001359% 的 read byte | 对齐、转换或 layout 不能使用 stream 的尾项 |
+| scalar DDR write | 6,144 byte、116,736 cycle | — | 当前 RTL 没有 L1→DDR write burst fast path |
+| L1 source / destination estimate | 71,350 / 33,264,755 cycle | 30.834% 的分类 cycle | DMA task 内的 L1 端口/目的端串行成本 |
+| element throughput estimate | 28,082,747 cycle | 25.975% 的分类 cycle | DMA task 内按元素推进的参考成本 |
+| fixed estimate | 119,331 cycle | 0.110% 的分类 cycle | 每 descriptor 固定开销 |
+
+这些分类项合计 `108,115,467 cycle`，与 scheduler 观察到的
+`dma_active=108,155,644 cycle` 相差 `40,177 cycle`（0.037%）；两者的计数边界不同，
+不应强行逐项相减。fast stream 本身的参考速率为
+`263,729,920 / 46,363,780 = 5.688275 byte/cycle`，已高于上节把 aggregate task
+time 换算出的 `5.599288 byte/cycle` 门槛。由此可以排除“六个 artifact 未合并或主权重
+没有走连续 64-beat 读取”作为当前主要原因。
+
+真正的收敛对象是 stream 与 L1 destination/element 之间的可重叠程度，以及 RTL
+MIF 是否能在实际 DDR 中达到同样的连续 request 分布。不能把 `33.265M + 28.083M`
+直接从 token cycle 中扣除：当前 CModel 有意按保守串行公式累计，实际硬件能否重叠必须
+依靠 beat、L1 port、outstanding 和 task-overlap 计数验证。
 
 RTL DMA 单元基准对此给出了独立但范围很窄的证据：在 8 KiB 对齐 copy、首拍延迟 12
 cycle、相邻 beat 间隔 2 cycle 的专用 memory model 中，16 beat 为 4,199 cycle，64
@@ -218,17 +248,18 @@ memory model、传输长度和 latency 配置不同；二者都不能外推为 S
 
 | 优先级 | 修改方向 | 量化验收门槛 | 原因 |
 | --- | --- | --- | --- |
-| P0 | 修复 Direct A-cache 两项 FIFO 越界 | timed SoC 能完整执行 T17 并输出一个 UART token | 当前全 token RTL 在第 22 个接受命令附近已停止，性能测试尚不可用 |
-| P1 | 为 MIF/DDR 加 burst、beat、首拍空洞、outstanding、按 region byte 的计数器 | 可分开报告 command/weight/KV/embedding 的 read/write byte 与实际平均 burst | 现有 CModel 只能看到总 byte，无法量化真正重复访问或 RTL 带宽 |
-| P2 | 把热点权重/scale/panel DMA 统一为对齐 rank-1 64-beat streaming copy；评估至少双 outstanding 读 | CModel preliminary：`C_DMA <= 47,101,257`，有效读带宽 `>=5.599288 byte/cycle` | 这是 T17 50M 的必要周期预算；RTL 必须用真实计数复核 |
+| P0 | 保持 Direct A-cache 三项 ingress reservation 并完成 full-token 回归 | timed SoC 能完整执行 T17 并输出一个 UART token | 原 1.437M-cycle FIFO 边界已在 3M-cycle probe 越过，但仍无 token 证据 |
+| P1 | 为 MIF/DDR 加 burst、beat、首拍空洞、outstanding、按 region byte 的计数器 | 可分开报告 command/weight/KV/embedding 的 read/write byte 与实际平均 burst | CModel 已证明 99.9986% read byte 是 fast stream；仍缺 RTL 实测分布和带宽 |
+| P2 | 让 stream 与 L1 destination/element 流水重叠；评估至少双 outstanding 读 | CModel aggregate：`C_DMA <= 47,101,257`；RTL 另报 raw read bus byte/cycle | 连续 64-beat 格式已生效，剩余 2.296 倍是 aggregate task-time 与重叠问题 |
 | P3 | 将双 bank DMA 预取扩展到 93 个 native linear，而非只覆盖 LM Head；只在真正 RAW/WAR 边界等待 Event | 保持 logits byte-identical；记录 DMA-compute overlap、每层 panel wait 和 PE issue | 当前 pipeline 在旧 aggregate 模型只节省 1.040%，最新计数中的 overlap 仅 1.075M cycle |
 | P4 | 将静态 pipeline command image 打包进 SoC，开启 timed DDR model，采集 CPU/NPU/DDR 全量计数 | 一个 token 的 `cycle <= 50,000,000`、一次 program launch/一次完成、CPU 大搬运为 0 | 这是 2 token/s 的第一个端到端门槛，不可由 CModel 或单元 test 代替 |
 | P5 | position variant/动态 mask 和真实 KV 前缀数值，扩展到连续 token 与长 context | 至少一个完整 chat token 流，随后以真实 context 单独报告稳态周期 | T17 的零 KV、固定 position 只验证结构和短上下文命令语义 |
 
-P2 不能通过降低读取覆盖范围来达到数字。若流量不变，DMA 必须至少达到上述带宽；若
-编译器通过 A 保留、跨算子 L1 驻留或权重/scale 合并减少读取字节，则应同时报告减少后的
-`R` 并按同一公式重算 `R / (50M - C_non_DMA_net)`。这能避免把“少读数据”和“同样数据
-更快搬运”混为一项收益。
+P2 不能通过降低读取覆盖范围来达到数字。若流量不变，CModel aggregate DMA task time
+必须达到上述上限；若编译器通过 A 保留、跨算子 L1 驻留或权重/scale 合并减少读取字节，
+则应同时报告减少后的 `R` 并按同一公式重算 `R / (50M - C_non_DMA_net)`。RTL 另以
+raw AXI read byte/cycle、平均 burst、outstanding 和 L1 port busy 说明真正的传输与重叠，
+避免把“少读数据”“CModel 串行项减少”和“同样数据更快搬运”混为一项收益。
 
 ## 7. 可复核命令与证据文件
 
@@ -258,7 +289,11 @@ make -C soc sim-lfm2-static-smoke
 - `.work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.pipeline.log`；
 - `.work/logs/lfm2_static_probe_20260909_105104.log`（有界 SoC smoke）；
 - `.work/logs/lfm2_static_full_mode_probe_20260909_105410.log`（当前 full-token
-  RTL blocker）；
+  历史 A-cache FIFO blocker）；
+- `.work/logs/lfm2_static_full_credit_probe_20260909_111418.log`（修复后 3M-cycle
+  bounded probe）；
+- `.work/logs/lfm2_static_decode_t17_dma_profile_20260909.log`（descriptor 级 DMA
+  CModel 分类）；
 - 真实图像、manifest 和连续 DDR package 位于 `.work/lfm2_static_decode_t17_20260909/`。
 
 关键实现位置为

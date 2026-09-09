@@ -301,6 +301,61 @@ static int test_dma_burst_timing(void)
     return 0;
 }
 
+static int test_dma_timing_profile(void)
+{
+    npu_config_t config;
+    npu_task_request_t request;
+    npu_dma_desc_t desc;
+
+    npu_config_reference(&config);
+    config.ddr_read_latency = 5u;
+    TEST_CHECK_STATUS(npu_model_init(&test_model, &config,
+                                     test_l1, sizeof(test_l1),
+                                     test_ddr, sizeof(test_ddr)),
+                      NPU_STATUS_SUCCESS);
+
+    request = test_base_request(NPU_ENGINE_DMA, NPU_DMA_COPY_1D, 1u);
+    desc = test_dma_base();
+    desc.src_addr = 0x2000u;
+    desc.dst_addr = 0x100u;
+    desc.src_region_bytes = 1024u;
+    desc.dst_region_bytes = 1024u;
+    desc.shape[0] = 1024u;
+    request.desc.dma = desc;
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &request),
+                      NPU_STATUS_SUCCESS);
+    /* 1,024 aligned bytes form two 64-beat transactions: 128 data beats
+     * plus two address/first-response intervals at the configured latency. */
+    TEST_CHECK(test_model.perf.dma_stream_read_bytes == 1024u);
+    TEST_CHECK(test_model.perf.dma_stream_read_transactions == 2u);
+    TEST_CHECK(test_model.perf.dma_stream_read_estimated_cycles == 140u);
+    TEST_CHECK(test_model.perf.dma_l1_destination_estimated_cycles == 130u);
+    TEST_CHECK(test_model.perf.dma_element_estimated_cycles == 128u);
+    TEST_CHECK(test_model.perf.dma_fixed_estimated_cycles == 3u);
+    TEST_CHECK(test_model.perf.dma_scalar_read_bytes == 0u);
+
+    request = test_base_request(NPU_ENGINE_DMA, NPU_DMA_COPY_1D, 2u);
+    desc = test_dma_base();
+    desc.src_addr = 0x3001u;
+    desc.dst_addr = 0x200u;
+    desc.src_region_bytes = 8u;
+    desc.dst_region_bytes = 32u;
+    desc.src_dtype = NPU_DTYPE_INT8;
+    desc.dst_dtype = NPU_DTYPE_INT32;
+    desc.convert_mode = NPU_DMA_SIGN_EXTEND;
+    desc.shape[0] = 8u;
+    request.desc.dma = desc;
+    TEST_CHECK_STATUS(npu_model_submit(&test_model, &request),
+                      NPU_STATUS_SUCCESS);
+    /* Conversion and an unaligned source deliberately select scalar reads. */
+    TEST_CHECK(test_model.perf.dma_scalar_read_bytes == 8u);
+    TEST_CHECK(test_model.perf.dma_scalar_read_estimated_cycles == 56u);
+    TEST_CHECK(test_model.perf.dma_l1_destination_estimated_cycles == 136u);
+    TEST_CHECK(test_model.perf.dma_element_estimated_cycles == 129u);
+    TEST_CHECK(test_model.perf.dma_fixed_estimated_cycles == 6u);
+    return 0;
+}
+
 int test_dma(void)
 {
     npu_dma_desc_t desc;
@@ -450,6 +505,7 @@ int test_dma(void)
     TEST_CHECK(test_model.perf.dma_read_bytes == read_before);
     TEST_CHECK(progress == 0u);
     TEST_CHECK(test_dma_burst_timing() == 0);
+    TEST_CHECK(test_dma_timing_profile() == 0);
     return 0;
 }
 
