@@ -65,6 +65,7 @@ class Qwen3Int8HelperTests(unittest.TestCase):
             config = Qwen3Config.load(path)
         self.assertEqual(config.hidden_size, 1024)
         self.assertEqual(config.num_hidden_layers, 28)
+        self.assertTrue(config.has_qk_norm)
         with self.assertRaisesRegex(QwenInt8Error, "24-bit"):
             Qwen3Runner(None, config, None, vocab_chunk=16385)
 
@@ -192,6 +193,37 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         )
         self.assertEqual(qwen_linear_bits(4, ""), 4)
         self.assertEqual(qwen_linear_bits(8, "model.layers.0.mlp.up_proj.weight"), 8)
+        self.assertEqual(
+            qwen_linear_bits(
+                4,
+                "model.layers.0.mlp.gate_proj.weight",
+                model_type="qwen2",
+            ),
+            4,
+        )
+
+    def test_qwen25_profile_derives_head_dim_and_has_no_qk_norm(self) -> None:
+        document = {
+            "model_type": "qwen2",
+            "hidden_size": 896,
+            "intermediate_size": 4864,
+            "num_hidden_layers": 24,
+            "num_attention_heads": 14,
+            "num_key_value_heads": 2,
+            "vocab_size": 151936,
+            "rms_norm_eps": 1.0e-6,
+            "rope_theta": 1000000.0,
+            "tie_word_embeddings": True,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            (path / "config.json").write_text(
+                json.dumps(document), encoding="utf-8"
+            )
+            config = Qwen3Config.load(path)
+        self.assertEqual(config.model_type, "qwen2")
+        self.assertEqual(config.head_dim, 64)
+        self.assertFalse(config.has_qk_norm)
 
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
@@ -248,6 +280,18 @@ class Qwen3Int8CModelTests(unittest.TestCase):
             actual, source.astype(np.int32) @ weight.astype(np.int32)
         )
         self.assertEqual(template.result.runtime["inputs"][0]["dtype"], "int4")
+
+    def test_direct_int4_prefill_uses_an_encodable_wide_output_tile(self) -> None:
+        rows, inner, columns = 16, 32, 496
+        source = ((np.arange(rows * inner) % 15) - 7).astype(np.int8).reshape(rows, inner)
+        weight = ((np.arange(inner * columns) % 15) - 7).astype(np.int8).reshape(inner, columns)
+        template = RelaxMatmulTemplates(dtype="int4").get(rows, inner, columns)
+        constants = template.constant_image(pack_matrix_b(weight, dtype="int4"))
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke(template, constants, pack_int4_rows(source))
+        np.testing.assert_array_equal(
+            actual, source.astype(np.int32) @ weight.astype(np.int32)
+        )
 
     def test_direct_prefill_handles_k_tail_and_real_qwen_inner(self) -> None:
         templates = RelaxMatmulTemplates()

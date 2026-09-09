@@ -253,7 +253,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 "PyTorch and Transformers are required for GPU terminal chat"
             ) from error
         if not torch.cuda.is_available():
-            raise QwenInt8Error("qwen3-chat-python requires a CUDA GPU")
+            raise QwenInt8Error("the Qwen GPU reference backend requires a CUDA GPU")
         transformers_logging.disable_progress_bar()
         tokenizer = AutoTokenizer.from_pretrained(
             model_dir,
@@ -288,7 +288,7 @@ def run_worker(args: argparse.Namespace) -> int:
             "dtype": str(model_dtype),
             "max_context_tokens": args.max_context_tokens,
             "max_new_tokens": args.max_new_tokens,
-            "model": "Qwen3-0.6B",
+            "model": str(model_dir),
         },
         sort_keys=True,
     )

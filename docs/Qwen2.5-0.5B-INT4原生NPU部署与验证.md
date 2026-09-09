@@ -1,0 +1,92 @@
+# Qwen2.5-0.5B-Instruct INT4 原生 NPU 部署与验证
+
+## 目标和范围
+
+部署目标是 `Qwen/Qwen2.5-0.5B-Instruct`。权重以 packed signed INT4
+保存，矩阵模板、Direct-B 面板、Complex 参数、RoPE 表和 cmd128 全部在
+编译期生成。目标平台为 100 MHz NPU，端到端 decode 性能目标为 **2 token/s**，
+即每 token 的 SoC 周期预算不超过 **50,000,000 cycle**。
+
+本文的四条链必须使用同一来源 checkpoint；其中 C++/CModel/SoC 使用同一个
+`.npu` 文件，避免重复量化使结果失去可比性。
+
+| 链路 | 用途 | 数据面 | 当前验收标准 |
+| --- | --- | --- | --- |
+| Python GPU | 原生 BF16/FP16 语义参考与交互 | CUDA | 逐 token 文本与 stop token 正确 |
+| C++ CPU | 离线 INT4 包的独立参考 | C++/OpenMP | tokenizer、包格式、Qwen2 无 Q/K norm 语义正确 |
+| CModel | 原生 NPU 指令的功能和周期参考 | cmd128、DMA、Matrix、Complex | 同一 `.npu` 的 Matrix/Complex 均由 CModel 执行 |
+| RV64 SoC | 最终硬件闭环 | DDR 常驻 `.npu`、NPU DMA、UART | 首 token、周期 telemetry、完整对话 |
+
+CPU 和 GPU 路径不能作为 SoC 性能证据；CModel 周期也不能代替 RTL SoC 周期。
+
+## Qwen2.5 原生硬件合同
+
+Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head、
+2 个 KV head、head dimension `64`。它是 `model_type=qwen2`，与 Qwen3 的区别是
+**没有** `q_norm` 和 `k_norm` 权重。通用导出器从 `config.json` 读取该标记，并将
+它写入包头；运行时按包头跳过 Q/K RMSNorm，只执行 RoPE。
+
+- Linear 权重为 INT4 Direct-B，K 轴每 32 元素单独 scale；输入仍由 Matrix 模板的
+  packed INT4 合同处理。当前包是 **W4A4**，不能误称 W4A8。
+- `4864` 宽 MLP 输出列由导出器物理分成 `4096 + 768` 两个 Direct-B 面板；同一个
+  K-group 中两个面板连续存放，运行时的 N 列块地址直接定位到对应 panel。
+- 4864 宽 SwiGLU 由两条 Complex 片段模板执行：`4096 + 768`。RMSNorm 只对 896 宽
+  hidden state 生成模板，因此不会把错误的宽 RMSNorm 交回 CPU。
+- `--npu-complex-ops` 生成 RMSNorm、残差、SwiGLU、Softmax、RoPE、FP32 MAC 与
+  全词表 Argmax 的 NPU Complex 模板；旧的 `--integer-host-ops` 名称仅兼容旧脚本。
+
+## 构建与参考验证
+
+在仓库根目录执行。模型已在 Hugging Face 缓存时可用模型 ID；离线环境可以把
+`QWEN25_MODEL` 指向本地 snapshot。
+
+```sh
+export QWEN25_MODEL=Qwen/Qwen2.5-0.5B-Instruct
+
+# 生成统一 INT4 原生 NPU 部署包。
+make qwen25-deploy-package
+
+# C++ CPU 包参考。交互输入 /help、/clear、/exit。
+make qwen25-cpu-chat \
+  QWEN25_CHAT_ARGS="--max-new-tokens 16 --max-context-tokens 256"
+
+# 同一包的 NPU CModel 路径。
+make qwen25-cmodel-chat \
+  QWEN25_CHAT_ARGS="--max-new-tokens 1 --max-context-tokens 64"
+
+# CUDA 上的原生 Transformers 参考；要求可见 CUDA GPU。
+make qwen25-python-gpu \
+  QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
+```
+
+导出结果固定为
+`.work/qwen2_5_0_5b_int4/qwen25_0_5b_w4a4_native.npu`，除非通过
+`QWEN25_PACKAGE=` 覆盖。`qwen25-int4-test` 是单步 CModel 回归门禁；它比完整聊天
+快，但不能替代完整对话验证。
+
+## 2 token/s 的可检验预算
+
+INT4 权重的理想下界约为 250 MB/token。2 token/s 要求有效 DDR 读取吞吐至少约
+500 MB/s；100 MHz、64-bit AXI 的理论峰值为 800 MB/s，因而必须保持至少 62.5%
+有效读取利用率，且不能重复回读同一权重 panel。此预算还没有包含 KV、激活和控制
+开销，实际导出/SoC telemetry 需要同时满足：
+
+- 权重仅从 DDR 读取一次并由 Matrix K/N 分块复用；scale 与下一块 weight DMA 预取。
+- Matrix 结果在 L1 直接交给 Complex，禁止 CPU 搬运中间激活。
+- NPU DMA、Matrix、Complex 以 Event 连接，减少命令级串行等待。
+- CPU 每 token 只写输入 token、读取 Argmax token 并 UART 输出；不得参与 tensor
+  copy、RMSNorm、RoPE、Softmax 或 SwiGLU。
+
+后续 SoC 测试会在每个 token 输出 `soc_cycles`、DMA 读字节、DMA/Matrix/Complex
+active cycle 与 overlap cycle。仅当完整 decode 小于 50M cycle，且 UART token 与
+GPU/CPU 参考一致时，才能声明达到此目标。
+
+## SoC 接入顺序
+
+SoC 端将由编译器为该 `.npu` 生成静态 RV64 runner 和 DDR layout：权重与 cmd128
+常驻 DDR，程序通过 NPU Program Sequencer 启动；Complex 和 Matrix 的依赖使用 Event，
+而非每层 CPU 轮询。完成后将增加 `qwen25` 独立 app 与 Verilator/VCS target，并按以下
+顺序验收：包/header 解析 → 首个 Matrix+Complex → 首 token → 多 token 对话。
+
+当前已有的 Qwen3 SoC 模板只能证明旧 Qwen3 的局部指令路径，不能作为 Qwen2.5
+SoC 验证结果。

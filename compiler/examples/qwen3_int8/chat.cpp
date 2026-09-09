@@ -37,7 +37,8 @@ std::size_t parse_size(std::string_view encoded, const std::string &name) {
 
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
-         << "  --package PATH             离线生成的 Qwen3 NPU 部署包\n"
+         << "  --package PATH             离线生成的 Qwen NPU 部署包\n"
+         << "  --model-label TEXT         终端显示的模型名称\n"
          << "  --backend cmodel|cpu|rtl_sim\n"
          << "                             量化线性层执行后端\n"
          << "  --max-new-tokens N         每轮最多生成 token 数\n"
@@ -57,6 +58,8 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
     }
     if (argument == "--package") {
       options.package_path = require_value(argc, argv, &index);
+    } else if (argument == "--model-label") {
+      options.model_label = require_value(argc, argv, &index);
     } else if (argument == "--backend") {
       options.backend = require_value(argc, argv, &index);
     } else if (argument == "--max-new-tokens") {
@@ -75,6 +78,9 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
   }
   if (options.package_path.empty()) {
     fail("--package is required");
+  }
+  if (options.model_label.empty()) {
+    fail("--model-label must not be empty");
   }
   if (options.backend != "cmodel" && options.backend != "cpu" &&
       options.backend != "rtl_sim") {
@@ -103,8 +109,8 @@ int main(int argc, char **argv) {
     std::unique_ptr<qwen3::ChatRuntime> runtime =
         qwen3::create_chat_runtime(options);
     const std::uint32_t linear_bits = runtime->linear_bits();
-    std::cout << (linear_bits == 4U ? "Qwen3 INT4/INT8 混合精度"
-                                    : "Qwen3 INT8")
+    std::cout << options.model_label
+              << (linear_bits == 4U ? " INT4" : " INT8")
               << " 终端对话已就绪（" << runtime->backend_name()
               << "，纯 C++ Runtime）。\n"
               << "输入 /help 查看命令。\n";

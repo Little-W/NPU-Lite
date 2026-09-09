@@ -12,7 +12,8 @@ import numpy as np
 
 from compiler.examples.qwen3_int8.export_deployment import (
     MAGIC, TENSOR_DIRECT_INT4, TENSOR_DIRECT_INT8, PackageWriter,
-    pack_direct_grouped_matrix_b, rope_coefficients, tensor_record,
+    bpe_merge_pair, complex_elementwise_slices, pack_direct_grouped_matrix_b,
+    direct_prefill_column_block, rope_coefficients, tensor_record,
     write_template,
 )
 from compiler.examples.qwen3_int8.run import (
@@ -25,6 +26,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class Qwen3DirectWeightLayoutTests(unittest.TestCase):
+    def test_bpe_merge_accepts_qwen25_string_encoding(self) -> None:
+        self.assertEqual(bpe_merge_pair(["left", "right"]), ("left", "right"))
+        self.assertEqual(bpe_merge_pair("Ġ Ġ"), ("Ġ", "Ġ"))
+        with self.assertRaisesRegex(RuntimeError, "two-item"):
+            bpe_merge_pair("not-a-pair")
+
+    def test_complex_elementwise_slices_cover_qwen25_swiglu_width(self) -> None:
+        self.assertEqual(complex_elementwise_slices(4864), (4096, 768))
+        self.assertEqual(complex_elementwise_slices(4096), (4096,))
+        with self.assertRaisesRegex(RuntimeError, "positive"):
+            complex_elementwise_slices(0)
+
+    def test_prefill_column_block_obeys_encoded_matrix_product_limit(self) -> None:
+        self.assertEqual(direct_prefill_column_block(16, 4096), 496)
+        self.assertEqual(direct_prefill_column_block(32, 4096), 240)
+        self.assertEqual(direct_prefill_column_block(64, 4096), 112)
+        self.assertLessEqual(16 * direct_prefill_column_block(16, 4096), 8191)
+
     def test_k_groups_and_column_tiles_are_contiguous(self) -> None:
         rows, columns, group_size = 48, 48, 32
         for dtype in ("int4", "int8"):
@@ -51,6 +70,23 @@ class Qwen3DirectWeightLayoutTests(unittest.TestCase):
                 cursor += len(expected)
             self.assertEqual(cursor, len(packed))
 
+    def test_direct_weight_packer_splits_qwen25_wide_mlp_columns(self) -> None:
+        rows, columns, group_size = 32, 4864, 32
+        matrix = np.zeros((rows, columns), dtype=np.int8)
+        matrix[:, :4096] = 1
+        matrix[:, 4096:] = -1
+        packed = pack_direct_grouped_matrix_b(matrix, group_size, dtype="int4")
+        expected = b"".join(
+            npu_model_compiler.pack_direct_panel_b_values(
+                matrix[:, start : start + 4096].reshape(-1).tolist(),
+                rows,
+                min(4096, columns - start),
+                "int4",
+            )
+            for start in range(0, columns, 4096)
+        )
+        self.assertEqual(packed, expected)
+
 
 def write_linear_fixture(
     path: Path,
@@ -65,6 +101,7 @@ def write_linear_fixture(
     rope_positions: int = 0,
     include_linear=True,
     direct_weights=False,
+    qwen2_profile: bool = False,
 ) -> None:
     """A real package with Qwen's profile and one small, irregular linear layer."""
     inner, columns = 19, 136
@@ -165,7 +202,12 @@ def write_linear_fixture(
         header = bytearray(192)
         header[:8] = MAGIC
         struct.pack_into("<IIQ", header, 8, 192, 64, writer.tell())
-        struct.pack_into("<10I", header, 24, 1024, 3072, 28, 16, 8, 128,
+        profile = (
+            (896, 4864, 24, 14, 2, 64)
+            if qwen2_profile
+            else (1024, 3072, 28, 16, 8, 128)
+        )
+        struct.pack_into("<10I", header, 24, *profile,
                          151936, linear_bits, 4096, prefill_rows)
         struct.pack_into("<f", header, 64, 1e-6)
         struct.pack_into("<d", header, 72, 1e6)
@@ -175,6 +217,7 @@ def write_linear_fixture(
         struct.pack_into("<I", header, 152, column_block)
         struct.pack_into("<I", header, 156, decode_column_block)
         struct.pack_into("<I", header, 160, quant_group_size)
+        struct.pack_into("<I", header, 164, 1 if qwen2_profile else 2)
         writer.write_at(0, header)
     finally:
         writer.close()
@@ -232,6 +275,28 @@ class Qwen3DeploymentTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("QWEN3_NATIVE_LINEAR PASS", result.stdout)
+
+            package = directory / "qwen25_fixture.npu"
+            write_linear_fixture(
+                package,
+                column_block=64,
+                decode_column_block=64,
+                prefill_rows=32,
+                direct=True,
+                linear_bits=4,
+                quant_group_size=16,
+                direct_weights=True,
+                qwen2_profile=True,
+            )
+            result = subprocess.run(
+                [str(binary), str(package), "cmodel"],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env={**os.environ, "OMP_NUM_THREADS": "1"},
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("QWEN3_NATIVE_LINEAR PASS", result.stdout)
 
 
 if __name__ == "__main__":

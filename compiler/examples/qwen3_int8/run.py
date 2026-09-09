@@ -40,7 +40,15 @@ class QwenInt8Error(RuntimeError):
 
 
 @dataclasses.dataclass(frozen=True)
-class Qwen3Config:
+class QwenConfig:
+    """Architecture data shared by Qwen2.5 and Qwen3 static export.
+
+    Both families use the same decoder, GQA, RMSNorm and SwiGLU dataflow, but
+    Qwen3 adds per-head Q/K RMSNorm.  Keeping that distinction in the compile
+    time model descriptor prevents a Qwen2.5 package from inventing tensor
+    reads that do not exist in its checkpoint.
+    """
+
     hidden_size: int
     intermediate_size: int
     num_hidden_layers: int
@@ -51,16 +59,19 @@ class Qwen3Config:
     rms_norm_eps: float
     rope_theta: float
     tie_word_embeddings: bool
+    model_type: str = "qwen3"
+    has_qk_norm: bool = True
 
     @classmethod
-    def load(cls, model_dir: Path) -> Qwen3Config:
+    def load(cls, model_dir: Path) -> QwenConfig:
         config_path = model_dir / "config.json"
         try:
             document = json.loads(config_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             raise QwenInt8Error(f"cannot read {config_path}: {error}") from error
-        if document.get("model_type") != "qwen3":
-            raise QwenInt8Error("checkpoint model_type must be qwen3")
+        model_type = document.get("model_type")
+        if model_type not in ("qwen2", "qwen3"):
+            raise QwenInt8Error("checkpoint model_type must be qwen2 or qwen3")
         if document.get("quantization_config") is not None:
             raise QwenInt8Error(
                 "the source checkpoint must contain dense weights; the test "
@@ -72,14 +83,30 @@ class Qwen3Config:
             "num_hidden_layers": document.get("num_hidden_layers"),
             "num_attention_heads": document.get("num_attention_heads"),
             "num_key_value_heads": document.get("num_key_value_heads"),
-            "head_dim": document.get("head_dim"),
             "vocab_size": document.get("vocab_size"),
         }
         if any(
             isinstance(value, bool) or not isinstance(value, int) or value <= 0
             for value in fields.values()
         ):
-            raise QwenInt8Error("Qwen3 dimensions must be positive integers")
+            raise QwenInt8Error("Qwen dimensions must be positive integers")
+        raw_head_dim = document.get("head_dim")
+        if raw_head_dim is None:
+            hidden_size = int(fields["hidden_size"])
+            heads = int(fields["num_attention_heads"])
+            if hidden_size % heads:
+                raise QwenInt8Error(
+                    "checkpoint omits head_dim but hidden_size is not divisible "
+                    "by num_attention_heads"
+                )
+            raw_head_dim = hidden_size // heads
+        if (
+            isinstance(raw_head_dim, bool)
+            or not isinstance(raw_head_dim, int)
+            or raw_head_dim <= 0
+        ):
+            raise QwenInt8Error("head_dim must be a positive integer")
+        fields["head_dim"] = raw_head_dim
         epsilon = document.get("rms_norm_eps")
         theta = document.get("rope_theta")
         if not isinstance(epsilon, (int, float)) or not 0.0 < epsilon < 1.0:
@@ -91,37 +118,43 @@ class Qwen3Config:
             rms_norm_eps=float(epsilon),
             rope_theta=float(theta),
             tie_word_embeddings=bool(document.get("tie_word_embeddings")),
+            model_type=str(model_type),
+            has_qk_norm=model_type == "qwen3",
         )
         result.validate_profile()
         return result
 
     def validate_profile(self) -> None:
-        expected = {
-            "hidden_size": 1024,
-            "intermediate_size": 3072,
-            "num_hidden_layers": 28,
-            "num_attention_heads": 16,
-            "num_key_value_heads": 8,
-            "head_dim": 128,
-            "vocab_size": 151936,
-        }
-        actual = dataclasses.asdict(self)
-        mismatches = [
-            f"{name}={actual[name]} (expected {value})"
-            for name, value in expected.items()
-            if actual[name] != value
-        ]
-        if mismatches:
-            raise QwenInt8Error(
-                "checkpoint is not the Qwen3-0.6B profile: "
-                + ", ".join(mismatches)
-            )
+        if self.model_type not in ("qwen2", "qwen3"):
+            raise QwenInt8Error("unsupported Qwen architecture")
         if not self.tie_word_embeddings:
-            raise QwenInt8Error("Qwen3-0.6B must use tied embeddings")
+            raise QwenInt8Error("the static native export requires tied embeddings")
         if self.num_attention_heads % self.num_key_value_heads:
             raise QwenInt8Error("query heads must be divisible by KV heads")
-        if self.num_attention_heads * self.head_dim != 2048:
-            raise QwenInt8Error("unexpected Qwen3 query projection width")
+        query_width = self.num_attention_heads * self.head_dim
+        key_value_width = self.num_key_value_heads * self.head_dim
+        if (
+            self.hidden_size % 16
+            or self.intermediate_size % 16
+            or query_width % 16
+            or key_value_width % 16
+            or self.head_dim % 2
+            or self.head_dim > 256
+            or query_width > 4096
+            or key_value_width > 4096
+        ):
+            raise QwenInt8Error(
+                "Qwen dimensions do not fit the native Direct/Complex profile"
+            )
+        if self.model_type == "qwen2" and self.has_qk_norm:
+            raise QwenInt8Error("Qwen2 checkpoints must not require Q/K RMSNorm")
+        if self.model_type == "qwen3" and not self.has_qk_norm:
+            raise QwenInt8Error("Qwen3 checkpoints require Q/K RMSNorm")
+
+
+# Existing Qwen3 callers retain this import name.  The object now also accepts
+# Qwen2.5's native ``model_type=qwen2`` geometry.
+Qwen3Config = QwenConfig
 
 
 def symmetric_int8(values: np.ndarray) -> tuple[np.ndarray, float]:
@@ -970,7 +1003,9 @@ class FloatLinear:
         }
 
 
-def qwen_linear_bits(requested_bits: int, weight_name: str) -> int:
+def qwen_linear_bits(
+    requested_bits: int, weight_name: str, *, model_type: str = "qwen3"
+) -> int:
     """Return the validated Qwen precision for one projection.
 
     Qwen3-0.6B does not tolerate naive W4A4 quantization in its SwiGLU MLP.
@@ -980,19 +1015,22 @@ def qwen_linear_bits(requested_bits: int, weight_name: str) -> int:
     requested width.
     """
 
-    if requested_bits == 4 and weight_name and ".mlp." in weight_name:
+    if model_type == "qwen3" and requested_bits == 4 and weight_name and ".mlp." in weight_name:
         return 8
     return requested_bits
 
 
 class NumpyInt8Linear:
-    def __init__(self, *, bits: int = 8, group_size: int = 32) -> None:
+    def __init__(
+        self, *, bits: int = 8, group_size: int = 32, model_type: str = "qwen3"
+    ) -> None:
         if bits not in (4, 8):
             raise QwenInt8Error("linear quantization width must be 4 or 8")
         if group_size <= 0:
             raise QwenInt8Error("quantization group size must be positive")
         self.bits = bits
         self.group_size = group_size
+        self.model_type = model_type
         self.name = f"numpy-int{bits}-group{group_size}"
         self.linear_calls = 0
         self.matrix_invocations = 0
@@ -1011,7 +1049,9 @@ class NumpyInt8Linear:
             raise QwenInt8Error("linear tensors must be rank two")
         if source_f32.shape[1] != weight_f32.shape[1]:
             raise QwenInt8Error("linear input and weight dimensions do not match")
-        bits = qwen_linear_bits(self.bits, weight_name)
+        bits = qwen_linear_bits(
+            self.bits, weight_name, model_type=self.model_type
+        )
         quantize_rows = symmetric_int4_per_row if bits == 4 else symmetric_int8_per_row
         quantize_weight = symmetric_int4_per_output if bits == 4 else symmetric_int8_per_output
         output = np.zeros((source_f32.shape[0], weight_f32.shape[0]), dtype=np.float32)
@@ -1040,8 +1080,11 @@ class NumpyInt8Linear:
             "quant_group_size": self.group_size,
             "linear_calls_by_bits": self.calls_by_bits,
             "precision_policy": (
-                "w4a4_attention_and_lm_head_w8a8_mlp"
-                if self.bits == 4 else "w8a8"
+                "w4a4_all_linears"
+                if self.bits == 4 and self.model_type == "qwen2"
+                else "w4a4_attention_and_lm_head_w8a8_mlp"
+                if self.bits == 4
+                else "w8a8"
             ),
             "packed_weight_bytes": self.weight_bytes,
         }
@@ -1049,7 +1092,12 @@ class NumpyInt8Linear:
 
 class CModelInt8Linear:
     def __init__(
-        self, *, verify: bool = False, bits: int = 8, group_size: int = 32
+        self,
+        *,
+        verify: bool = False,
+        bits: int = 8,
+        group_size: int = 32,
+        model_type: str = "qwen3",
     ) -> None:
         if bits not in (4, 8):
             raise QwenInt8Error("linear quantization width must be 4 or 8")
@@ -1057,6 +1105,7 @@ class CModelInt8Linear:
             raise QwenInt8Error("quantization group size must be positive")
         self.bits = bits
         self.group_size = group_size
+        self.model_type = model_type
         self.name = f"npu-cmodel-int{bits}-group{group_size}"
         self._templates_by_bits = {
             4: RelaxMatmulTemplates(dtype="int4"),
@@ -1094,7 +1143,9 @@ class CModelInt8Linear:
         columns, weight_inner = weight_f32.shape
         if inner != weight_inner:
             raise QwenInt8Error("linear input and weight dimensions do not match")
-        bits = qwen_linear_bits(self.bits, weight_name)
+        bits = qwen_linear_bits(
+            self.bits, weight_name, model_type=self.model_type
+        )
         dtype = f"int{bits}"
         quantize_rows = symmetric_int4_per_row if bits == 4 else symmetric_int8_per_row
         quantize_weight = symmetric_int4_per_output if bits == 4 else symmetric_int8_per_output
@@ -1163,8 +1214,11 @@ class CModelInt8Linear:
             "quant_group_size": self.group_size,
             "linear_calls_by_bits": self.calls_by_bits,
             "precision_policy": (
-                "w4a4_attention_and_lm_head_w8a8_mlp"
-                if self.bits == 4 else "w8a8"
+                "w4a4_all_linears"
+                if self.bits == 4 and self.model_type == "qwen2"
+                else "w4a4_attention_and_lm_head_w8a8_mlp"
+                if self.bits == 4
+                else "w8a8"
             ),
             "packed_weight_bytes": self.weight_bytes,
             "submitted_commands": self.command_count,
@@ -1296,16 +1350,17 @@ class Qwen3Runner:
         query = np.transpose(query, (1, 0, 2))
         key = np.transpose(key, (1, 0, 2))
         value = np.transpose(value, (1, 0, 2))
-        query = rms_norm(
-            query,
-            self._weight(f"{prefix}.q_norm.weight"),
-            config.rms_norm_eps,
-        )
-        key = rms_norm(
-            key,
-            self._weight(f"{prefix}.k_norm.weight"),
-            config.rms_norm_eps,
-        )
+        if config.has_qk_norm:
+            query = rms_norm(
+                query,
+                self._weight(f"{prefix}.q_norm.weight"),
+                config.rms_norm_eps,
+            )
+            key = rms_norm(
+                key,
+                self._weight(f"{prefix}.k_norm.weight"),
+                config.rms_norm_eps,
+            )
         positions = np.arange(tokens, dtype=np.int32)
         query = apply_rope(query, positions, config.rope_theta)
         key = apply_rope(key, positions, config.rope_theta)
@@ -1523,13 +1578,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         backend: Any
         if args.backend == "numpy":
             backend = NumpyInt8Linear(
-                bits=args.linear_bits, group_size=args.quant_group_size
+                bits=args.linear_bits,
+                group_size=args.quant_group_size,
+                model_type=config.model_type,
             )
         else:
             backend = CModelInt8Linear(
                 verify=args.verify_matmul,
                 bits=args.linear_bits,
                 group_size=args.quant_group_size,
+                model_type=config.model_type,
             )
         try:
             int8_logits = Qwen3Runner(
@@ -1545,7 +1603,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 close()
 
     summary: dict[str, Any] = {
-        "model": "Qwen3-0.6B",
+        "model": config.model_type,
         "input_token_ids": token_ids,
         "output_token_id": int(np.argmax(int8_logits)),
         "backend": backend_metrics,

@@ -27,6 +27,7 @@ struct Options {
   std::string python = "python";
   std::string worker = "compiler/examples/qwen3_int8/chat_python_worker.py";
   std::string model = "Qwen/Qwen3-0.6B";
+  std::string model_label = "Qwen3";
   std::string max_new_tokens = "8";
   std::string max_context_tokens = "64";
   std::string system_prompt;
@@ -158,6 +159,7 @@ std::string require_value(int argc, char **argv, int *index) {
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --model PATH_OR_ID          模型目录或 Hugging Face ID\n"
+         << "  --model-label TEXT          终端显示的模型名称\n"
          << "  --max-new-tokens N          每轮最多生成 token 数\n"
          << "  --max-context-tokens N      聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT        可选 system 消息\n"
@@ -181,6 +183,8 @@ Options parse_options(int argc, char **argv) {
       options.worker = require_value(argc, argv, &index);
     } else if (argument == "--model") {
       options.model = require_value(argc, argv, &index);
+    } else if (argument == "--model-label") {
+      options.model_label = require_value(argc, argv, &index);
     } else if (argument == "--max-new-tokens") {
       options.max_new_tokens = require_value(argc, argv, &index);
     } else if (argument == "--max-context-tokens") {
@@ -204,6 +208,9 @@ Options parse_options(int argc, char **argv) {
   }
   if (context_tokens < 1 || context_tokens > 4096) {
     fail("--max-context-tokens must be in 1..4096");
+  }
+  if (options.model_label.empty()) {
+    fail("--model-label must not be empty");
   }
   return options;
 }
@@ -339,7 +346,7 @@ int chat(const Options &options) {
   if (ready.type != "READY") {
     fail("Qwen worker did not send READY");
   }
-  std::cout << "Qwen3 GPU 终端对话已就绪（CUDA）\n";
+  std::cout << options.model_label << " GPU 终端对话已就绪（CUDA）\n";
   print_help();
 
   std::string input;
@@ -411,7 +418,7 @@ int main(int argc, char **argv) {
   try {
     return chat(parse_options(argc, argv));
   } catch (const std::exception &error) {
-    std::cerr << "Qwen3 terminal chat failed: " << error.what() << '\n';
+    std::cerr << "Qwen GPU terminal chat failed: " << error.what() << '\n';
     return 1;
   }
 }

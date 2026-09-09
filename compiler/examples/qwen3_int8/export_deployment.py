@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Create the static binary consumed by the native Qwen3 chat application.
+"""Create the static binary consumed by the native Qwen chat application.
 
 This program is a development-host tool.  It resolves the source checkpoint,
 quantizes and packs every linear weight, serializes the tokenizer, and embeds
-the fixed-shape NPU command programs.  The resulting target artifact does not
+the fixed-shape native NPU command programs.  The resulting target artifact does not
 require Python, TVM, Transformers, Safetensors, or a model parser.
 """
 
@@ -72,6 +72,11 @@ TENSOR_PACKED_INT4 = 4
 TENSOR_INT16 = 5
 TENSOR_DIRECT_INT8 = 6
 TENSOR_DIRECT_INT4 = 7
+COMPLEX_MAX_ELEMENTS = 4096
+DIRECT_MAX_COLUMNS = 4096
+# npu_inline_desc_decode keeps the Matrix M*N element count in 13 bits.
+# Direct prefill must leave one value unused because 8192 wraps to zero.
+DIRECT_PREFILL_MAX_OUTPUT_ELEMENTS = (1 << 13) - 1
 
 
 def align(value: int, alignment: int = ALIGNMENT) -> int:
@@ -156,14 +161,21 @@ def pack_direct_grouped_matrix_b(
     packed = bytearray()
     for start in range(0, rows, group_size):
         group = np.ascontiguousarray(matrix[start : start + group_size])
-        packed.extend(
-            npu_model_compiler.pack_direct_panel_b_values(
-                group.reshape(-1).tolist(),
-                int(group.shape[0]),
-                columns,
-                dtype,
+        # Direct hardware addresses one command panel at a time and encodes
+        # N <= 4096.  The deployed tensor keeps a single K-group-contiguous
+        # byte stream, so concatenate its aligned N panels here.  Runtime
+        # column-block addressing continues to use the same tile offset and
+        # never needs a CPU repack for Qwen2.5's 4864-wide MLP projection.
+        for column_start in range(0, columns, DIRECT_MAX_COLUMNS):
+            panel = group[:, column_start : column_start + DIRECT_MAX_COLUMNS]
+            packed.extend(
+                npu_model_compiler.pack_direct_panel_b_values(
+                    panel.reshape(-1).tolist(),
+                    int(panel.shape[0]),
+                    int(panel.shape[1]),
+                    dtype,
+                )
             )
-        )
     return bytes(packed)
 
 
@@ -179,6 +191,44 @@ def byte_encoder() -> dict[int, str]:
             encoded.append(256 + extra)
             extra += 1
     return {value: chr(codepoint) for value, codepoint in zip(values, encoded)}
+
+
+def bpe_merge_pair(value: object) -> tuple[str, str]:
+    """Normalize both Hugging Face BPE merge encodings.
+
+    Older tokenizer.json files serialize a merge as ``[left, right]``. The
+    Qwen2.5 tokenizer serializes the same pair as one whitespace-delimited
+    string, for example ``"Ġ Ġ"``. ByteLevel replaces real spaces with ``Ġ``,
+    so the first ASCII space is an unambiguous separator.
+    """
+
+    if isinstance(value, list) and len(value) == 2:
+        return str(value[0]), str(value[1])
+    if isinstance(value, str):
+        left, separator, right = value.partition(" ")
+        if separator and left and right:
+            return left, right
+    raise QwenInt8Error("tokenizer BPE merge must be a two-item array or string")
+
+
+def complex_elementwise_slices(width: int) -> tuple[int, ...]:
+    """Return command-sized slices for a non-reduction Complex operation."""
+
+    if width <= 0:
+        raise QwenInt8Error("Complex operation width must be positive")
+    whole, remainder = divmod(width, COMPLEX_MAX_ELEMENTS)
+    return (COMPLEX_MAX_ELEMENTS,) * whole + ((remainder,) if remainder else ())
+
+
+def direct_prefill_column_block(rows: int, requested_columns: int) -> int:
+    """Return an aligned Direct N block safe for the encoded M*N counter."""
+
+    if rows < 1 or requested_columns < 16:
+        raise QwenInt8Error("invalid Direct prefill tile dimensions")
+    maximum = (DIRECT_PREFILL_MAX_OUTPUT_ELEMENTS // rows) // 16 * 16
+    if maximum < 16:
+        raise QwenInt8Error("Direct prefill row count leaves no encodable N tile")
+    return min(requested_columns, maximum)
 
 
 def tokenizer_tables(
@@ -225,11 +275,10 @@ def tokenizer_tables(
 
     merges = []
     for rank, pair in enumerate(model.get("merges", [])):
-        if not isinstance(pair, list) or len(pair) != 2:
-            raise QwenInt8Error("tokenizer BPE merge must be a two-item array")
-        left = encoded_to_id.get(str(pair[0]))
-        right = encoded_to_id.get(str(pair[1]))
-        result = encoded_to_id.get(str(pair[0]) + str(pair[1]))
+        left_text, right_text = bpe_merge_pair(pair)
+        left = encoded_to_id.get(left_text)
+        right = encoded_to_id.get(right_text)
+        result = encoded_to_id.get(left_text + right_text)
         if left is None or right is None or result is None:
             raise QwenInt8Error("tokenizer merge refers to an unknown token")
         merges.append((left, right, result, rank))
@@ -423,12 +472,15 @@ def linear_names(layer_count: int) -> Iterable[str]:
         yield f"{mlp}.down_proj.weight"
 
 
-def norm_names(layer_count: int) -> Iterable[str]:
-    for layer in range(layer_count):
+def norm_names(config: Qwen3Config) -> Iterable[str]:
+    """Yield only norm tensors physically present in this Qwen family."""
+
+    for layer in range(config.num_hidden_layers):
         yield f"model.layers.{layer}.input_layernorm.weight"
         yield f"model.layers.{layer}.post_attention_layernorm.weight"
-        yield f"model.layers.{layer}.self_attn.q_norm.weight"
-        yield f"model.layers.{layer}.self_attn.k_norm.weight"
+        if config.has_qk_norm:
+            yield f"model.layers.{layer}.self_attn.q_norm.weight"
+            yield f"model.layers.{layer}.self_attn.k_norm.weight"
     yield "model.norm.weight"
 
 
@@ -463,13 +515,21 @@ def template_specs(
         ("model.layers.0.mlp.down_proj.weight", config.intermediate_size, hidden),
     ]
     specs = {
-        (qwen_linear_bits(requested_bits, name), inner, columns)
+        (
+            qwen_linear_bits(
+                requested_bits, name, model_type=config.model_type
+            ),
+            inner,
+            columns,
+        )
         for name, inner, columns in rows
     }
     for start in range(0, config.vocab_size, vocab_chunk):
         specs.add(
             (
-                qwen_linear_bits(requested_bits, "lm_head"),
+                qwen_linear_bits(
+                    requested_bits, "lm_head", model_type=config.model_type
+                ),
                 hidden,
                 min(vocab_chunk, config.vocab_size - start),
             )
@@ -557,25 +617,37 @@ def export_package(args: argparse.Namespace) -> None:
             width = min(decode_columns, columns - start)
             for group_width in group_widths:
                 keys.add((bits, 1, group_width, width))
-        for start in range(0, columns, prefill_columns):
-            width = min(prefill_columns, columns - start)
-            for rows in prefill_row_counts:
-                if rows != 1:
-                    for group_width in group_widths:
-                        keys.add((bits, rows, group_width, width))
+        for rows in prefill_row_counts:
+            if rows == 1:
+                continue
+            row_columns = direct_prefill_column_block(rows, prefill_columns)
+            for start in range(0, columns, row_columns):
+                width = min(row_columns, columns - start)
+                for group_width in group_widths:
+                    keys.add((bits, rows, group_width, width))
     templates = [
         template_caches[bits].get(rows, inner, columns)
         for bits, rows, inner, columns in sorted(keys)
     ]
-    if getattr(args, "integer_host_ops", False):
-        for width in sorted(
-            {config.hidden_size, config.intermediate_size, config.head_dim}
-        ):
+    if args.npu_complex_ops:
+        # RMSNorm only occurs on the hidden state (and Qwen3's per-head Q/K
+        # vectors); do not incorrectly emit one 4864-element reduction for
+        # Qwen2.5's SwiGLU intermediate.  Elementwise operations are emitted
+        # as 4096+tail templates and replayed as contiguous Complex slices.
+        norm_widths = {config.hidden_size}
+        if config.has_qk_norm:
+            norm_widths.add(config.head_dim)
+        for width in sorted(norm_widths):
             templates.extend(
                 compile_host_template(
                     kind, width, epsilon=config.rms_norm_eps
                 )
                 for kind in range(1, 6)
+            )
+        for width in sorted(complex_elementwise_slices(config.intermediate_size)):
+            templates.extend(
+                compile_host_template(kind, width, epsilon=config.rms_norm_eps)
+                for kind in range(1, 5)
             )
         templates.extend(
             compile_host_template(6, width)
@@ -587,13 +659,17 @@ def export_package(args: argparse.Namespace) -> None:
                 8, config.head_dim, epsilon=config.rms_norm_eps
             )
         )
+        # FP32 MAC consumes each actual Direct N tile.  Derive this set from
+        # the Matrix command templates instead of retaining Qwen3-0.6B's
+        # hard-coded 384/1024/3072 widths: Qwen2.5 needs 128, 768 and 896.
+        fp32_widths = sorted({columns for _, _, _, columns in keys})
         templates.extend(
             compile_host_template(9, width, rows=rows)
             # Wide FP32 accumulation is row-sliced to stay within the 1 MiB
             # L1 working set. Matrix templates may use up to 64 rows, while
             # Complex consumes them as independent 16-row slices.
             for rows in (1, 16)
-            for width in (384, 1024, 2048, 3072, 4096)
+            for width in fp32_widths
         )
         # One static raw-binary32 Argmax program covers the entire tied
         # vocabulary projection.  It lowers to 256-element slices and emits
@@ -601,10 +677,10 @@ def export_package(args: argparse.Namespace) -> None:
         templates.append(compile_host_template(10, config.vocab_size))
     tensor_count = (
         1
-        + sum(1 for _ in norm_names(config.num_hidden_layers))
+        + sum(1 for _ in norm_names(config))
         + 2 * sum(1 for _ in linear_names(config.num_hidden_layers))
         + 2 * math.ceil(config.vocab_size / args.vocab_chunk)
-        + int(getattr(args, "integer_host_ops", False))
+        + int(args.npu_complex_ops)
     )
     writer = PackageWriter(args.output)
     tensor_records: list[bytes] = []
@@ -660,7 +736,7 @@ def export_package(args: argparse.Namespace) -> None:
                 )
             )
 
-            for name in norm_names(config.num_hidden_layers):
+            for name in norm_names(config):
                 writer.pad()
                 offset = writer.tell()
                 values = checkpoint.tensor(name)
@@ -673,7 +749,9 @@ def export_package(args: argparse.Namespace) -> None:
             for name in linear_names(config.num_hidden_layers):
                 values = checkpoint.tensor(name)
                 output_count, input_count = values.shape
-                bits = qwen_linear_bits(args.linear_bits, name)
+                bits = qwen_linear_bits(
+                    args.linear_bits, name, model_type=config.model_type
+                )
                 dtype = f"int{bits}"
                 quantize_weight = (
                     symmetric_int4_per_output
@@ -722,7 +800,9 @@ def export_package(args: argparse.Namespace) -> None:
                 stop = min(start + args.vocab_chunk, config.vocab_size)
                 values = checkpoint.tensor(embedding_name, (start, stop))
                 name = f"lm_head.{chunk_index:03d}"
-                bits = qwen_linear_bits(args.linear_bits, "lm_head")
+                bits = qwen_linear_bits(
+                    args.linear_bits, "lm_head", model_type=config.model_type
+                )
                 dtype = f"int{bits}"
                 quantize_weight = (
                     symmetric_int4_per_output
@@ -773,7 +853,7 @@ def export_package(args: argparse.Namespace) -> None:
         # Keep all historical model tensor indices stable for small bare-metal
         # parsers. New compiler-owned tables are appended after checkpoint
         # tensors and are discovered by name by feature-aware runtimes.
-        if getattr(args, "integer_host_ops", False):
+        if args.npu_complex_ops:
             writer.pad()
             rope_offset = writer.tell()
             rope_values = rope_coefficients(
@@ -828,6 +908,10 @@ def export_package(args: argparse.Namespace) -> None:
         )
         struct.pack_into("<II", header, 152, prefill_columns, decode_columns)
         struct.pack_into("<I", header, 160, args.quant_group_size)
+        # 0 remains the legacy Qwen3 package marker.  New packages mark the
+        # Q/K-normalization contract explicitly so the native runtime does
+        # not ask Qwen2.5 checkpoints for nonexistent tensors.
+        struct.pack_into("<I", header, 164, 1 if config.model_type == "qwen2" else 2)
         writer.write_at(0, bytes(header))
         writer.write_at(tensor_table_offset, b"".join(tensor_records))
         writer.write_at(vocab_table_offset, b"".join(vocab_offsets))
@@ -845,7 +929,7 @@ def export_package(args: argparse.Namespace) -> None:
     writer.close()
     print(
         f"wrote {args.output} ({file_bytes} bytes, "
-        f"INT{args.linear_bits} validated mixed policy, K-group "
+        f"INT{args.linear_bits} {config.model_type} native policy, K-group "
         f"{args.quant_group_size}, grouped Direct weights, "
         f"Direct Prefill/Decode column blocks "
         f"{prefill_columns}/{decode_columns})"
@@ -866,8 +950,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Matrix column block: 0 selects the widest L1-safe Direct block; explicit values are multiples of 16 through 4096")
     parser.add_argument("--decode-columns", type=int, default=0,
                         help="M=1 Decode column block: 0 selects its independent widest L1-safe Direct block")
-    parser.add_argument("--integer-host-ops", action="store_true",
-                        help="Embed INT16 RMSNorm, residual, SwiGLU, Softmax and RoPE kernels")
+    parser.add_argument("--npu-complex-ops", dest="npu_complex_ops", action="store_true",
+                        help="Embed native NPU Complex templates for INT16 RMSNorm, residual, SwiGLU, Softmax and RoPE")
+    parser.add_argument("--integer-host-ops", dest="npu_complex_ops", action="store_true",
+                        help=argparse.SUPPRESS)
     parser.add_argument("--rope-positions", type=int, default=4096,
                         help="Compile this many Q1.15 RoPE coefficient rows; default: 4096")
     parser.add_argument("--local-files-only", action="store_true")

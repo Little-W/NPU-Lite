@@ -89,6 +89,26 @@
 - `lfm2_static_frontend.py` 建立 LFM2.5 全模型导出计划并在编译期检查 16 层、148 tensor、10 ShortConv、6 Attention。生成的 token stream 回调逐 token 立即查询 tokenizer 并通过 UART 写出，不缓存整句；这只是接口/导出进展。
 - `external_weights=True` 使生成 C 直接绑定 DDR 常驻权重，不把巨大常量展开进 ELF；weight window、权重/scale 交织、静态 cmd128 与部署元数据均在编译期生成。
 
+## 2026-09-09：通用 Qwen 原生导出与 Qwen2.5-0.5B
+
+- `export_npu_package.py` 成为新的通用入口，兼容保留原
+  `export_deployment.py`。导出器从 checkpoint `model_type` 自动识别 Qwen2/Qwen3，
+  包头记录 Q/K RMSNorm 合同；Qwen2.5 运行时不会访问不存在的 `q_norm/k_norm`。
+- Qwen2.5 tokenizer 的 BPE merge 使用 Hugging Face 字符串编码而非旧二元数组，导出器
+  现同时解析两种格式。真实 tokenizer 表已读取为 151,936 vocab、151,387 merges、256
+  byte token；此验证只覆盖 tokenizer/包前端，不是模型推理通过。
+- Qwen2.5 的 4864-wide MLP 改用编译期 Direct-B `4096+768` 列 panel 和 Complex
+  SwiGLU `4096+768` elementwise 指令切片。K-group 内面板仍连续，NPU 直接 DMA 该
+  范围；不增加 CPU 重排。RMSNorm 仅为实际 896 hidden state（以及 Qwen3 head norm）
+  生成模板，避免错误生成超出 4096 上限的 4864 RMSNorm。
+- `--npu-complex-ops` 明确表示包内嵌的是 NPU Complex cmd128 模板（RMSNorm、残差、
+  SwiGLU、Softmax、RoPE、FP32 MAC、Argmax）；`--integer-host-ops` 仅作为旧命令行别名。
+  Qwen2.5 当前线性数据合同为 W4A4，不能标注为 W4A8。
+- 新增 Make 目标：`qwen25-deploy-package`、`qwen25-cpu-chat`、`qwen25-cmodel-chat`、
+  `qwen25-python-gpu`。CPU/GPU 用于参考；CModel 和后续 SoC 必须复用同一个 `.npu`。
+  目标为 100 MHz **2 token/s（≤50,000,000 cycle/token）**；尚未完成真实包导出或 SoC
+  token 验证时，不宣称达到该性能。
+
 ## 2026-09-09：LFM2.5 全静态 decode 组合
 
 ### 常驻镜像、Embedding、KV 和层内核

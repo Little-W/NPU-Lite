@@ -148,6 +148,8 @@ struct Config {
   std::uint32_t prefill_columns = 0;
   std::uint32_t decode_columns = 0;
   std::uint32_t quant_group_size = 0;
+  bool has_qk_norm = true;
+  bool has_thinking_tokens = true;
   float epsilon = 0.0F;
   double rope_theta = 0.0;
   std::array<std::uint32_t, 2> stop_ids{};
@@ -235,6 +237,18 @@ public:
     config_.prefill_columns = u32(header, 152);
     config_.decode_columns = u32(header, 156);
     config_.quant_group_size = u32(header, 160);
+    const std::uint32_t architecture = u32(header, 164);
+    if (architecture == 0U || architecture == 2U) {
+      // 0 is the historical Qwen3 package encoding; 2 is the explicit
+      // Qwen3 marker emitted by the current exporter.
+      config_.has_qk_norm = true;
+      config_.has_thinking_tokens = true;
+    } else if (architecture == 1U) {
+      config_.has_qk_norm = false;
+      config_.has_thinking_tokens = false;
+    } else {
+      fail("deployment package has an unknown Qwen architecture marker");
+    }
     config_.epsilon = load_scalar<float>(header + 64);
     config_.rope_theta = load_scalar<double>(header + 72);
     config_.stop_ids = {u32(header, 80), u32(header, 84)};
@@ -354,10 +368,21 @@ private:
   }
 
   void validate_config(std::uint32_t vocab_count) const {
-    if (config_.hidden_size != 1024 || config_.intermediate_size != 3072 ||
-        config_.layer_count != 28 || config_.head_count != 16 ||
-        config_.kv_head_count != 8 || config_.head_dim != 128 ||
-        config_.vocab_size != 151936 || vocab_count != config_.vocab_size ||
+    const std::uint64_t query_width =
+        static_cast<std::uint64_t>(config_.head_count) * config_.head_dim;
+    const std::uint64_t key_value_width =
+        static_cast<std::uint64_t>(config_.kv_head_count) * config_.head_dim;
+    if (config_.hidden_size == 0 || config_.intermediate_size == 0 ||
+        config_.layer_count == 0 || config_.head_count == 0 ||
+        config_.kv_head_count == 0 || config_.head_dim == 0 ||
+        config_.vocab_size == 0 || vocab_count != config_.vocab_size ||
+        config_.hidden_size % 16U != 0U ||
+        config_.intermediate_size % 16U != 0U ||
+        query_width == 0 || query_width > 4096U || query_width % 16U != 0U ||
+        key_value_width == 0 || key_value_width > 4096U ||
+        key_value_width % 16U != 0U ||
+        config_.head_dim > 256U || config_.head_dim % 2U != 0U ||
+        config_.head_count % config_.kv_head_count != 0U ||
         (config_.linear_bits != 4U && config_.linear_bits != 8U) ||
         (config_.quant_group_size != 0U &&
          (config_.quant_group_size > 4096U ||
@@ -367,7 +392,7 @@ private:
         (config_.decode_columns > 4096 || config_.decode_columns % 16 != 0) ||
         config_.prefill_rows > 64 || !(config_.epsilon > 0.0F) ||
         !(config_.rope_theta > 1.0)) {
-      fail("deployment package does not match the supported Qwen3 profile");
+      fail("deployment package does not match the native Qwen profile");
     }
   }
 
@@ -1106,12 +1131,22 @@ public:
           const std::size_t column_block = configured_columns != 0
               ? configured_columns
               : std::min<std::size_t>(columns, 4096U);
+          // Matrix descriptor byte fields contain a 13-bit M*N element
+          // count.  M=1 Decode retains its wide Direct N tile; Prefill uses
+          // an independently compiled, aligned N tile for each padded row
+          // count so 16x512 never wraps that field.
+          const std::size_t direct_prefill_limit = template_rows == 1U
+              ? column_block
+              : std::max<std::size_t>(
+                    16U, ((8191U / template_rows) / 16U) * 16U);
+          const std::size_t scheduled_columns =
+              std::min(column_block, direct_prefill_limit);
           for (std::size_t column_start = 0; column_start < columns;
-               column_start += column_block) {
+               column_start += scheduled_columns) {
             TemplateView &program = package_.matrix_template(
                 template_rows, static_cast<std::uint32_t>(group_width),
                 static_cast<std::uint32_t>(
-                    std::min(column_block, columns - column_start)),
+                    std::min(scheduled_columns, columns - column_start)),
                 static_cast<std::uint32_t>(bits));
             execute_npu(weight_name, program, weight, scale, quantized,
                         activation_scales, active_rows, result, row_start,
@@ -1263,7 +1298,15 @@ public:
     if (width == 0 || gate.size() != up.size() || gate.size() % width != 0)
       fail("SwiGLU shape mismatch");
     for (std::size_t start = 0; start < gate.size(); start += width) {
-      bool supported = integer_host_ops(width);
+      // Complex descriptors encode at most 4096 elements.  A wide SwiGLU is
+      // independent per element, so replay 4096-element slices with no CPU
+      // vector fallback. Quantization is intentionally per slice: each slice
+      // has its own static Complex command and therefore its own scale.
+      bool supported = true;
+      for (std::size_t offset = 0; offset < width; offset += 4096U) {
+        supported = supported && integer_host_ops(
+            std::min<std::size_t>(4096U, width - offset));
+      }
       // The public QACT clips its input. Preserve the existing Host formula
       // when that clipping would alter x * sigmoid(x) outside [-80, 80].
       for (std::size_t i = 0; i < width; ++i)
@@ -1275,19 +1318,27 @@ public:
         }
         continue;
       }
-      auto x = quantize_host(gate.data() + start, width);
-      auto y = quantize_host(up.data() + start, width);
-      const double output_scale = std::max(1e-30, x.scale * y.scale * 32767.0);
-      QParams activation{};
-      activation[0] = 0x31544151;
-      activation[1] = float_word(static_cast<float>(x.scale));
-      activation[2] = float_word(static_cast<float>(x.scale));
-      activation[5] = float_word(-80.0F); activation[6] = float_word(80.0F);
-      std::vector<std::int16_t> output(width);
-      execute_host(4, width, {x.values.data(), y.values.data()},
-                   {activation, multiply_params(x.scale, y.scale, output_scale)}, output.data());
-      for (std::size_t i = 0; i < width; ++i)
-        gate[start+i] = static_cast<float>(output[i] * output_scale);
+      for (std::size_t offset = 0; offset < width; offset += 4096U) {
+        const std::size_t count = std::min<std::size_t>(4096U, width - offset);
+        auto x = quantize_host(gate.data() + start + offset, count);
+        auto y = quantize_host(up.data() + start + offset, count);
+        const double output_scale = std::max(
+            1e-30, x.scale * y.scale * 32767.0);
+        QParams activation{};
+        activation[0] = 0x31544151;
+        activation[1] = float_word(static_cast<float>(x.scale));
+        activation[2] = float_word(static_cast<float>(x.scale));
+        activation[5] = float_word(-80.0F); activation[6] = float_word(80.0F);
+        std::vector<std::int16_t> output(count);
+        execute_host(
+            4, count, {x.values.data(), y.values.data()},
+            {activation, multiply_params(x.scale, y.scale, output_scale)},
+            output.data());
+        for (std::size_t i = 0; i < count; ++i) {
+          gate[start + offset + i] =
+              static_cast<float>(output[i] * output_scale);
+        }
+      }
     }
   }
 
@@ -1574,11 +1625,23 @@ private:
         &tensors[0], &tensors[1], &tensors[2], &tensors[3]};
     DLTensor result = make_tensor(output.data(), matrix_shape.data(), 2, 32);
     DLTensor *result_pointer = &result;
-    program.model.weights = nullptr;
+    // The compiler emits an aligned requant-shift record even for FP32 MAC.
+    // It is semantically neutral here, but the runtime ABI still requires a
+    // valid constant image when weight_bytes is nonzero.
+    std::vector<std::uint8_t> constants(program.constant_bytes, 0);
+    for (const Patch patch : program.patches) {
+      if (patch.offset >= constants.size()) {
+        fail("FP32 MAC constant patch is outside the constant image");
+      }
+      constants[patch.offset] = patch.value;
+    }
+    program.model.weights = constants.data();
     const int status = npu_tvm_runtime_invoke(
         &program.model, pointers.data(), pointers.size(), &result_pointer, 1);
+    program.model.weights = nullptr;
     if (status != 0) {
-      fail("FP32 MAC Host kernel failed: " + std::to_string(status) +
+      fail("FP32 MAC NPU kernel [" + std::to_string(rows) + "x" +
+           std::to_string(width) + "] failed: " + std::to_string(status) +
            (rtl_platform_ == nullptr ? std::string()
                                      : rtl_platform_->failure_detail()));
     }
@@ -2172,6 +2235,13 @@ private:
       return;
     }
     linear_.rms_norm(values, rows * heads, dimension, norm, config.epsilon);
+    apply_rope(values, rows, heads);
+  }
+
+  void apply_rope(std::vector<float> &values, std::size_t rows,
+                  std::size_t heads) const {
+    const Config &config = package_.config();
+    const std::size_t dimension = config.head_dim;
     if (linear_.rope(values, rows, heads, dimension, position_)) {
       return;
     }
@@ -2204,10 +2274,15 @@ private:
         linear_.linear(source, rows, prefix + ".k_proj.weight");
     std::vector<float> value =
         linear_.linear(source, rows, prefix + ".v_proj.weight");
-    head_norm_and_rope(query, rows, config.head_count,
-                       weight(prefix + ".q_norm.weight"));
-    head_norm_and_rope(key, rows, config.kv_head_count,
-                       weight(prefix + ".k_norm.weight"));
+    if (config.has_qk_norm) {
+      head_norm_and_rope(query, rows, config.head_count,
+                         weight(prefix + ".q_norm.weight"));
+      head_norm_and_rope(key, rows, config.kv_head_count,
+                         weight(prefix + ".k_norm.weight"));
+    } else {
+      apply_rope(query, rows, config.head_count);
+      apply_rope(key, rows, config.kv_head_count);
+    }
     LayerCache &cache = caches_[layer];
     const std::size_t old_tokens = cache.tokens;
     const std::size_t dimension = config.head_dim;
@@ -2356,14 +2431,17 @@ public:
       std::vector<std::uint32_t> generated;
       generated.reserve(options_.max_new_tokens);
       std::size_t generated_tokens = 0;
-      const std::uint32_t think_start = package_.token_id("<think>");
-      const std::uint32_t think_end = package_.token_id("</think>");
+      const std::uint32_t think_start = package_.config().has_thinking_tokens
+          ? package_.token_id("<think>") : 0U;
+      const std::uint32_t think_end = package_.config().has_thinking_tokens
+          ? package_.token_id("</think>") : 0U;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const std::uint32_t token = linear_.argmax(logits);
         if (detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
                 package_.config().stop_ids[1], package_.config().im_end,
-                think_start, think_end, options_.enable_thinking)) {
+                think_start, think_end, options_.enable_thinking,
+                package_.config().has_thinking_tokens)) {
           break;
         }
         const std::string piece = tokenizer_.decode_token(token);
@@ -2446,6 +2524,10 @@ private:
 
   void append_chat_content(std::vector<std::uint32_t> &tokens,
                            const std::string &text) const {
+    if (!package_.config().has_thinking_tokens) {
+      append_text(tokens, text);
+      return;
+    }
     static constexpr std::string_view start = "<think>";
     static constexpr std::string_view stop = "</think>";
     std::size_t cursor = 0;
@@ -2481,7 +2563,7 @@ private:
     }
     result.push_back(package_.config().im_start);
     append_text(result, "assistant\n");
-    if (!options_.enable_thinking) {
+    if (package_.config().has_thinking_tokens && !options_.enable_thinking) {
       result.push_back(package_.token_id("<think>"));
       append_text(result, "\n\n");
       result.push_back(package_.token_id("</think>"));

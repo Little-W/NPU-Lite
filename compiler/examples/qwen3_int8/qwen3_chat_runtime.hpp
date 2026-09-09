@@ -28,9 +28,10 @@ inline bool generation_token_is_terminal(std::uint32_t token,
                                          std::uint32_t im_end,
                                          std::uint32_t think_start,
                                          std::uint32_t think_end,
-                                         bool enable_thinking) {
+                                         bool enable_thinking,
+                                         bool has_thinking_tokens = true) {
   return token == im_end || token == stop0 || token == stop1 ||
-         (!enable_thinking &&
+         (has_thinking_tokens && !enable_thinking &&
           (token == think_start || token == think_end));
 }
 
@@ -39,6 +40,7 @@ inline bool generation_token_is_terminal(std::uint32_t token,
 struct RuntimeOptions {
   std::string package_path;
   std::string backend = "cmodel";
+  std::string model_label = "Qwen3";
   std::string system_prompt;
   std::size_t max_new_tokens = 8;
   std::size_t max_context_tokens = 64;

@@ -18,6 +18,8 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-rtl-build qwen3-rtl-sim-test \
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
+	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
+	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -47,6 +49,26 @@ QWEN3_CHAT_C_SOURCES := \
 	cmodel/examples/common/cmodel_driver_backend.c \
 	$(sort $(wildcard driver/src/*.c)) \
 	$(sort $(wildcard cmodel/src/*.c))
+
+# Qwen2.5-0.5B-Instruct uses the same native package ABI as Qwen3, but has a
+# Qwen2 decoder profile (896-wide GQA and no per-head Q/K RMSNorm).  Keep its
+# package and each reference executable in an independent work directory so
+# a CPU/CModel/SoC result always identifies the exact compiled INT4 artifact.
+QWEN25_MODEL ?= Qwen/Qwen2.5-0.5B-Instruct
+QWEN25_ARGS ?= --token-ids 151643 --compare-float
+QWEN25_DEPLOY_ARGS ?= --npu-complex-ops --rope-positions 1024
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_0_5b_w4a4_native.npu
+QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
+QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
+QWEN25_CHAT_CXX ?= c++
+QWEN25_CHAT_CC ?= cc
+QWEN25_CHAT_CXXFLAGS ?= -std=c++17 -O3 -fopenmp -Wall -Wextra -Werror -Wpedantic
+QWEN25_CHAT_ARCH_FLAGS ?= -march=native
+QWEN25_CHAT_DIR := $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4
+QWEN25_CHAT_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat
+QWEN25_CHAT_PYTHON_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat_python
+QWEN25_CHAT_CMODEL_LIB := $(QWEN25_CHAT_DIR)/libqwen25_cmodel.so
 
 # LFM2.5 development-host chat backends.  The reference target is native
 # GGUF Q4_0/Q6_K decoded with PyTorch float32; it is an oracle, not the
@@ -198,6 +220,76 @@ qwen3-chat-python: qwen3-chat-python-build
 			--python "$(QWEN3_CHAT_PYTHON)" \
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
 			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_PYTHON_ARGS)
+
+qwen25-int4-test:
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S compiler/examples/qwen3_int8/run.py \
+			--model "$(QWEN25_MODEL)" --backend cmodel --linear-bits 4 $(QWEN25_ARGS)
+
+qwen25-deploy-package:
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		python -S compiler/examples/qwen3_int8/export_npu_package.py \
+			--model "$(QWEN25_MODEL)" --output "$(QWEN25_PACKAGE)" \
+			--linear-bits 4 --quant-group-size 32 $(QWEN25_DEPLOY_ARGS)
+
+$(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
+	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -fPIC -shared \
+		-DTEST_SYSTEM_MEMORY_BYTES='(32u * 1024u * 1024u)' \
+		-Wall -Wextra -Werror -Wpedantic \
+		-Idriver/include -Idriver/src -Icmodel/include -Icmodel/src \
+		-Icmodel/examples/common $(QWEN3_CHAT_C_SOURCES) -lm -o "$@"
+
+$(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.hpp \
+		$(QWEN25_CHAT_CMODEL_LIB)
+	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
+	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
+		-DQWEN3_CMODEL_PLATFORM \
+		-Idriver/include -Icompiler/examples/qwen3_int8 \
+		compiler/examples/qwen3_int8/chat.cpp \
+		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
+		-L"$(dir $(QWEN25_CHAT_CMODEL_LIB))" -lqwen25_cmodel \
+		-Wl,-rpath,'$$ORIGIN' -lpcre2-8 -licuuc -ldl -o "$@"
+
+qwen25-cpu-chat-build: $(QWEN25_CHAT_BIN)
+
+qwen25-cpu-chat: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-deploy-package' first" >&2; exit 1; }
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
+		--model-label Qwen2.5-0.5B-Instruct $(QWEN25_CHAT_ARGS)
+
+qwen25-cmodel-chat: qwen25-cpu-chat-build
+	@test -f "$(QWEN25_PACKAGE)" || \
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-deploy-package' first" >&2; exit 1; }
+	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cmodel \
+		--model-label Qwen2.5-0.5B-Instruct $(QWEN25_CHAT_ARGS)
+
+$(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
+	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"
+	$(QWEN25_CHAT_CXX) -std=c++17 -O3 -Wall -Wextra -Werror -Wpedantic \
+		"$<" -o "$@"
+
+qwen25-python-gpu-build: $(QWEN25_CHAT_PYTHON_BIN)
+
+qwen25-python-gpu: qwen25-python-gpu-build
+	env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
+		"$(QWEN25_CHAT_PYTHON_BIN)" \
+			--python "$(QWEN25_CHAT_PYTHON)" \
+			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
+			--model "$(QWEN25_MODEL)" --model-label Qwen2.5-0.5B-Instruct \
+			$(QWEN25_CHAT_PYTHON_ARGS)
 
 lfm2-reference-chat:
 	@test -f "$(LFM2_MODEL)" || \
