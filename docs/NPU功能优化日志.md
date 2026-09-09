@@ -152,6 +152,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 该 run 为 **99,440,212 cycle**，按 100 MHz 换算 **0.99440212 s/token、1.005629 token/s**。它证明静态命令、GADDR window、Q4/Q6、state、标量 handoff 的参考 CModel 功能闭环，但未达到 2 token/s，也不代表已有真实聊天前缀的数值质量或 RTL SoC 完整对话。
 - 完整 decode 的性能 telemetry 为 core **99,440,212** cycle、DMA active **95,507,120** cycle、DMA/compute overlap **0**、Matrix MAC **80,128** cycle、Complex **3,762,246** cycle、Vector **70,656** cycle，L1/hazard stall 均为 0。该计数证明当前瓶颈是 ordered DMA 串行化，后续应建立 DMA、Matrix 和 Complex 重叠；它不构成面积或时序结论。
 
+### 有界多 position 静态程序包
+
+- `compiler/tvm_backend/lfm2_static_position_package.py` 新增独立的部署编排器。它消费每个 position 已导出的 `lfm2_static_decode_token_cmd128` artifact，不重新 lowering 模型；逐项验证 `position`、`valid_tokens=position+1`、16-byte cmd128 长度、SHA-256、公共 ShortConv state-init、4-byte 输入/4-byte 输出标量 ABI，以及 embedding/weight/KV/tokenizer 的共享数据合同。position 必须覆盖一个连续有界范围，缺项、重复项或数据平面不一致均拒绝。
+- 每个 position 的 cmd128 以流式 1 MiB I/O 写入单独的连续 command bank，生成 manifest 和 C 选择器。embedding、weight、KV/RoPE、tokenizer 和 state-init 保持原 `soc_ddr_layout` 物理地址、16 MiB AREF 对齐和原单文件 DDR image，不复制到每个 position。选择器要求在普通 SoC runner 初始化**之前**扩展 M_AXI limit；runner 完成一次 state-init 后，单 token 仅按 position 选择 `PROGRAM_ADDR/COUNT` 并执行既有 4-byte 写入和 4-byte 读取。
+- 以当前 T=17 static dispatch lowering 对 position **0..31** 做完整 profile：共 **3,569,280 条 cmd128、57,108,480 byte（54.463 MiB）** command bank；单 position 为 **110,952..112,116 条、1,775,232..1,793,856 byte**。共享 immutable payload 为 **401,412,279 byte（382.817 MiB）**，所以增长只来自 command bank；若 bank 接在现有 aperture 后，15-byte 对齐空洞后新的逻辑 M_AXI span 为 **528,316,625 byte（503.842 MiB）**，其中 immutable payload（共享数据加 command bank）为 **458,520,759 byte（437.279 MiB）**。
+- 已用仓库中现有的 position=16 实际 artifact 做 package sanity：其旧导出镜像为 **91,710 cmd、1,467,360 byte**，生成 bank 的物理地址为 `0x101c1610d0`、扩展 limit 为 `0x101c2c74b0`；真实生成的 selector 以现有 SoC runner header 和 `-Wall -Wextra -Werror -Wpedantic` 编译通过，Python focused test 还覆盖 command-bank 回读、空 position 拒绝、源 SHA 以及缺失 legacy tokenizer SHA 时的派生校验。
+- 上述 0..31 profile 来自当前 lowering 的命令图统计；完整 bank 必须在所有对应 cmd128 image 重新导出后再由 package 工具按 image SHA 打包，不能把旧 position=16 image 与该 profile 混用。本实现只完成有限 position 的 artifact 选择/内存编排，**没有**实现动态有效长度、动态 causal mask、任意长上下文或已经数值验证的连续多 token 对话。
+
 ## 当前功能边界
 
 已完成的是固定 position 的整 token CModel 执行和可编译的裸机标量 ABI。待完成的是动态 context/causal-mask 语义、连续多 token token image、真实 KV 前缀数值验证、RTL SoC 全图执行，以及 DMA/Matrix/Complex 重叠达到 2 token/s 的实测闭环。
