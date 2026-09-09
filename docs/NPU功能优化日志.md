@@ -823,3 +823,26 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   独立 dense/W4A4 实验路径。
 - 新增 resolver、AWQ config opt-in 和 native-IR AWQ 拒绝测试；当前改动只收紧 Qwen2.5
   的模型来源与入口，完整 Transformer CModel/SoC 首 token 仍需在 AWQ 静态图完成后验收。
+
+### Qwen2.5 AWQ 全部 Linear 的首 token CModel 集成门禁
+
+- 新增持久化二进制协议 CModel runner 和 `qwen25-cmodel-first-token`。runner 一次装入
+  `segments.cmd128.bin`、packed W4 与 MQR1/bias 镜像，按 composition index 执行全部
+  24 层、168 个 decoder Linear 的 2352 个 segment，避免为每段反复创建进程。prompt
+  prefix 仅用于建立参考 KV cache；最后一个 prompt 位置的全部 decoder Linear 均提交
+  编译器 cmd128，其他尚未组合的 RMSNorm/RoPE/attention/SwiGLU/KV/lm_head 暂由 AWQ
+  Python oracle 衔接，因此该门禁是完整 Linear 数据面的 staged token，不冒充完整 NPU 图。
+- 修复跨 N segment 的输出读取偏移：segment 的 DMA 按全局 `column_start` 写到 output
+  binding，runner 原先固定从 binding+0 读取，导致 q/o/MLP 除首段外全为零；现在严格按
+  manifest 列偏移读回，并检查列范围。修复前输入“你好”得到错误 token `144049`，修复后
+  各首层 Linear 余弦恢复至 `0.9752～0.9996`。
+- 校准源改为官方 affine AWQ checkpoint，并对正式 Qwen system prompt + 用户“你好”的
+  **最后一个 M=1 decode 位置**统计静态 INT8 scale。避免把另外 29 个 prefill 位置的极值
+  用于压缩 decode 动态范围；运行期仍不需要 CPU 动态计算 scale。新的校准 reference 与
+  CModel staged 路径首 token 均为 `108386`、UTF-8 “你好”，完成首轮 token ID 硬比较。
+- 实测执行 `564528` 条命令，CModel 共 `105358368 cycles`，其中 DMA active
+  `104484768`、Matrix MAC active `698880`，100 MHz 等效约 `0.949 token/s`。DMA 占
+  总周期 99.17%，当前 composition 共搬运 178,913,280 B weight、34,762,752 B MQR1/bias，
+  并发出 174,720 次 weight DMA、174,720 次 MQR1 DMA。下一步必须把同一 segment 的
+  weight/MQR1/bias 合并驻留、减少事件和细粒度 DMA，并允许 DMA 与 Matrix 并行，才能
+  验收 40,000,000 cycles/token 的 CModel 2.5 token/s 目标。

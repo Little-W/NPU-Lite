@@ -243,7 +243,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def load_awq_model(model_dir: Path, torch_module: Any, device: Any) -> Any:
+def load_awq_model(
+    model_dir: Path,
+    torch_module: Any,
+    device: Any,
+    *,
+    dtype: Any | None = None,
+) -> Any:
     """Materialize the official affine AWQ weights for the Python oracle."""
 
     from safetensors import safe_open
@@ -264,7 +270,10 @@ def load_awq_model(model_dir: Path, torch_module: Any, device: Any) -> Any:
     group_size = int(quantization.get("group_size", 0))
     if group_size <= 0:
         raise QwenInt8Error("AWQ group_size must be positive")
-    model = Qwen2ForCausalLM(Qwen2Config.from_dict(document)).half().to(device)
+    target_dtype = torch_module.float16 if dtype is None else dtype
+    model = Qwen2ForCausalLM(Qwen2Config.from_dict(document)).to(
+        device=device, dtype=target_dtype
+    )
     tensor_path = model_dir / "model.safetensors"
     with safe_open(tensor_path, framework="pt", device="cpu") as handle:
         names = frozenset(handle.keys())

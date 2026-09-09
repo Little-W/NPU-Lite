@@ -79,6 +79,16 @@ CPU 数值参考包固定为
 `qwen25-int4-test` 覆盖 AWQ manifest、W4A8 lowering 与 compositor；完整 transformer
 NPU 图尚未组合前，`qwen25-cmodel-chat` 会明确失败，不能作为整模验证使用。
 
+可先运行全部 decoder Linear 的 staged 首 token 门禁：
+
+```sh
+make qwen25-cmodel-first-token
+```
+
+该命令要求输出 `actual_token_id=oracle_token_id=108386`。它使用 NPU CModel 执行
+168 个 Linear，但 RMSNorm、RoPE、attention、SwiGLU、KV cache、lm_head 仍由 Python
+AWQ oracle 衔接；只有这些算子也进入静态指令图后，才能称为完整 NPU CModel token。
+
 同一 AWQ checkpoint 下，Python GPU 与 C++ CPU 对“你好”的 greedy 前 8 token
 必须完全一致。当前结果为
 `[108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]`，文本为

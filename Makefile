@@ -20,7 +20,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
-	qwen25-native-ir qwen25-awq-cpu-package \
+	qwen25-native-ir qwen25-awq-cpu-package qwen25-cmodel-first-token \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -74,6 +74,7 @@ QWEN25_CHAT_DIR := $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4
 QWEN25_CHAT_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat
 QWEN25_CHAT_PYTHON_BIN := $(QWEN25_CHAT_DIR)/qwen25_chat_python
 QWEN25_CHAT_CMODEL_LIB := $(QWEN25_CHAT_DIR)/libqwen25_cmodel.so
+QWEN25_AWQ_STREAM_RUNNER := $(QWEN25_CHAT_DIR)/qwen25_awq_stream_cmodel_runner
 
 # LFM2.5 development-host chat backends.  The reference target is native
 # GGUF Q4_0/Q6_K decoded with PyTorch float32; it is an oracle, not the
@@ -299,6 +300,18 @@ qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 qwen25-cmodel-chat:
 	@echo "qwen25-cmodel-chat: full AWQ transformer graph is not available; qwen25-deploy-package currently emits the 168-Linear NPU composition only" >&2
 	@exit 2
+
+qwen25-cmodel-first-token: qwen25-deploy-package
+	$(MAKE) -C cmodel build/libnpu_cmodel.a
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a -lm -o "$(QWEN25_AWQ_STREAM_RUNNER)"
+	conda run -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_awq_cmodel_decode.py \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--runner "$(QWEN25_AWQ_STREAM_RUNNER)"
 
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"

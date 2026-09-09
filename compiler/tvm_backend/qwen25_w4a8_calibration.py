@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Calibrate static W4A8 activation scales for dense Qwen2.5-0.5B.
+"""Calibrate static W4A8 activations from the official Qwen2.5 AWQ model.
 
-The calibration input is intentionally fixed: the official dense
-``Qwen/Qwen2.5-0.5B-Instruct`` checkpoint, a single ChatML user turn containing
-``你好``, CPU float32 evaluation, and one greedy next-token decision.  Forward
-hooks observe every transformer Linear input and output plus the graph
-boundaries needed by the static NPU exporter.  The emitted artifact contains
-only deterministic data; wall-clock time and absolute cache paths are omitted.
+The calibration input is intentionally fixed: affine INT4 AWQ weights from
+``Qwen/Qwen2.5-0.5B-Instruct-AWQ``, a single ChatML user turn containing
+``你好``, deterministic CPU float32 evaluation of those dequantized AWQ codes,
+and one greedy next-token decision.  Tokenizer files are resolved separately
+and never cause a dense model weight to be downloaded.  Forward hooks observe
+every transformer Linear boundary and the graph boundaries needed by the
+static NPU exporter.
 """
 
 from __future__ import annotations
@@ -26,12 +27,21 @@ from pathlib import Path
 from typing import Any
 
 
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPOSITORY_ROOT))
+
+
 FORMAT = "transformer_npu.qwen25_w4a8_calibration.v1"
 FORMAT_VERSION = 1
 TOOL_VERSION = "1.0.0"
 REQUIRED_CONDA_ENV = "tf_2_18"
-MODEL_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct"
+MODEL_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct-AWQ"
+TOKENIZER_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct"
 DEFAULT_PROMPT = "你好"
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+)
 DEFAULT_HEADROOM = 1.05
 TARGET_MIN = -127
 TARGET_MAX = 127
@@ -123,8 +133,9 @@ class _ObservedRange:
 class ActivationRangeRecorder:
     """Collect finite per-tensor ranges without retaining model activations."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, decode_position_only: bool = False) -> None:
         self._ranges: dict[str, _ObservedRange] = {}
+        self.decode_position_only = decode_position_only
 
     def observe(self, name: str, role: str, value: Any) -> None:
         try:
@@ -137,6 +148,8 @@ class ActivationRangeRecorder:
         if tensor.numel() == 0:
             raise Qwen25CalibrationError(f"hook {name!r} observed an empty tensor")
         detached = tensor.detach().to(dtype=torch.float32)
+        if self.decode_position_only and detached.ndim >= 3:
+            detached = detached[..., -1:, :]
         minimum, maximum = torch.aminmax(detached)
         minimum_value = float(minimum.cpu())
         maximum_value = float(maximum.cpu())
@@ -366,13 +379,19 @@ def _require_tf_2_18() -> None:
         )
 
 
-def _resolve_model(source: str, *, local_files_only: bool) -> Path:
+def _resolve_source(
+    source: str,
+    *,
+    repository: str,
+    allow_patterns: tuple[str, ...],
+    local_files_only: bool,
+) -> Path:
     local = Path(source).expanduser()
     if local.is_dir():
         return local.resolve()
-    if source != MODEL_REPOSITORY:
+    if source != repository:
         raise Qwen25CalibrationError(
-            f"calibration repository must be {MODEL_REPOSITORY!r}"
+            f"calibration source must be {repository!r} or a local directory"
         )
     try:
         from huggingface_hub import snapshot_download
@@ -382,15 +401,7 @@ def _resolve_model(source: str, *, local_files_only: bool) -> Path:
         return Path(
             snapshot_download(
                 repo_id=source,
-                allow_patterns=(
-                    "config.json",
-                    "generation_config.json",
-                    "model.safetensors",
-                    "tokenizer.json",
-                    "tokenizer_config.json",
-                    "vocab.json",
-                    "merges.txt",
-                ),
+                allow_patterns=allow_patterns,
                 local_files_only=local_files_only,
             )
         ).resolve()
@@ -444,33 +455,52 @@ def chat_template_token_ids(encoded: Any) -> list[int]:
 def calibrate(
     model_source: str = MODEL_REPOSITORY,
     *,
+    tokenizer_source: str = TOKENIZER_REPOSITORY,
     local_files_only: bool = False,
     headroom: float = DEFAULT_HEADROOM,
 ) -> dict[str, Any]:
-    """Run the fixed dense CPU float32 forward and return a hashed manifest."""
+    """Run a fixed CPU forward from AWQ codes and return a hashed manifest."""
 
     _require_tf_2_18()
-    if model_source != MODEL_REPOSITORY and not Path(model_source).expanduser().is_dir():
-        raise Qwen25CalibrationError("--model must be the official repository or a directory")
-    model_dir = _resolve_model(model_source, local_files_only=local_files_only)
+    model_dir = _resolve_source(
+        model_source,
+        repository=MODEL_REPOSITORY,
+        allow_patterns=("config.json", "model.safetensors"),
+        local_files_only=local_files_only,
+    )
+    tokenizer_dir = _resolve_source(
+        tokenizer_source,
+        repository=TOKENIZER_REPOSITORY,
+        allow_patterns=(
+            "generation_config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "vocab.json",
+            "merges.txt",
+        ),
+        local_files_only=local_files_only,
+    )
     config_path = model_dir / "config.json"
     weight_paths = sorted(model_dir.glob("*.safetensors"))
     if not config_path.is_file() or not weight_paths:
-        raise Qwen25CalibrationError("dense checkpoint is missing config or safetensors weights")
+        raise Qwen25CalibrationError("AWQ checkpoint is missing config or safetensors weights")
 
     try:
         import torch
         import transformers
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoTokenizer
         from transformers.utils import logging as transformers_logging
     except ImportError as error:
         raise Qwen25CalibrationError("PyTorch and Transformers are required") from error
 
     transformers_logging.disable_progress_bar()
-    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
     prompt_token_ids = chat_template_token_ids(
         tokenizer.apply_chat_template(
-            [{"role": "user", "content": DEFAULT_PROMPT}],
+            [
+                {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+                {"role": "user", "content": DEFAULT_PROMPT},
+            ],
             tokenize=True,
             add_generation_prompt=True,
             enable_thinking=False,
@@ -478,16 +508,18 @@ def calibrate(
         )
     )
 
-    model = AutoModelForCausalLM.from_pretrained(
+    from compiler.examples.qwen3_int8.chat_python_worker import load_awq_model
+
+    model = load_awq_model(
         model_dir,
-        local_files_only=True,
+        torch,
+        torch.device("cpu"),
         dtype=torch.float32,
-        low_cpu_mem_usage=True,
     )
     _validate_config(model.config)
     model.to(torch.device("cpu"))
     model.eval()
-    recorder = ActivationRangeRecorder()
+    recorder = ActivationRangeRecorder(decode_position_only=True)
     handles, quantized_linears = install_calibration_hooks(model, recorder)
     try:
         with torch.inference_mode():
@@ -547,16 +579,19 @@ def calibrate(
         "prompt": {
             "chat_template": "tokenizer.apply_chat_template(add_generation_prompt=True)",
             "role": "user",
+            "system": DEFAULT_SYSTEM_PROMPT,
             "text": DEFAULT_PROMPT,
             "token_ids": prompt_token_ids,
             "utf8_hex": DEFAULT_PROMPT.encode("utf-8").hex(),
         },
         "method": {
             "activation_dtype": "int8",
+            "checkpoint_quantization": "awq_affine_int4_group128",
             "calibration_samples": 1,
+            "position_selection": "last_prompt_position_for_m1_decode",
             "device": "cpu",
             "headroom": headroom,
-            "model_dtype": "float32",
+            "model_dtype": "float32_dequantized_from_awq_codes",
             "quantization": "symmetric_per_tensor",
             "range": "absolute_maximum",
             "rounding": "nearest_even",
@@ -589,6 +624,7 @@ def calibrate(
 def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=MODEL_REPOSITORY)
+    parser.add_argument("--tokenizer", default=TOKENIZER_REPOSITORY)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--headroom", type=float, default=DEFAULT_HEADROOM)
     parser.add_argument("--output", required=True, type=Path)
@@ -600,6 +636,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         document = calibrate(
             arguments.model,
+            tokenizer_source=arguments.tokenizer,
             local_files_only=arguments.local_files_only,
             headroom=arguments.headroom,
         )
@@ -628,9 +665,11 @@ __all__ = [
     "ActivationRangeRecorder",
     "DEFAULT_HEADROOM",
     "DEFAULT_PROMPT",
+    "DEFAULT_SYSTEM_PROMPT",
     "FORMAT",
     "FORMAT_VERSION",
     "MODEL_REPOSITORY",
+    "TOKENIZER_REPOSITORY",
     "Qwen25CalibrationError",
     "attach_calibration_hash",
     "calibrate",
