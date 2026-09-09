@@ -1100,3 +1100,17 @@ Argmax。W6A8 的 M=1 compact-A 按每 4 个 activation 占 8 byte 分配，hidd
 执行并返回 token 15；真实模型的 cmd128 结构门禁验证 4,096 条 `b_q6` Matrix 与 256 条
 FP32 Argmax。该尾部尚待接入 16 层完整 token 程序后做真实第一 token CModel/SoC 验证。
 本项未修改 RTL，不计作面积或时序优化。
+
+### 2026-09-09：L1BUF 标量 token 交接纳入驱动 ABI
+
+LFM 静态 decode 程序不需要把最终 token 经 DDR 回写，也不允许 CPU 读取 logits。
+NPU AXI Slave 已有 `0x100000..0x1fffff` L1BUF 主机窗口，现由驱动显式公开
+`NPU_DRV_REG_L1_HOST_ACCESS_ENABLE`、`npu_drv_l1_host_access_enable()`、
+`npu_drv_l1_read64()` 与 `npu_drv_l1_write64()`。接口仅接受 8-byte 对齐的 64-bit
+访问，调用方必须在 Sequencer 完成、NPU 空闲时使用。
+
+完整 decode 的 CPU/NPU 边界因此收敛为每 token 两个标量：写入 4-byte 当前 token ID
+到编译期固定 L1 地址，读取 4-byte Argmax 后的下一个 token ID；模型张量、权重、KV、
+中间结果和 logits 均不经过此接口。驱动单元测试覆盖 CSR 使能、窗口读写、未对齐与越界
+拒绝，`make -C driver test` 通过。本项只复用已有 AXI/L1 窗口，不修改 RTL，不计作面积
+或时序优化。

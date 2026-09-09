@@ -79,6 +79,10 @@ if (rc == NPU_DRV_OK) {
 
 指令中的全局地址引用使用“基址寄存器加 24-bit byte offset”。相加结果必须仍在 40-bit 物理地址范围内，并且位于上述 AXI Master 允许访问的地址范围。驱动把检查通过的物理地址交给硬件，DMA 使用的地址保持不变。
 
+### 2.2 L1BUF 主机标量窗口
+
+`NPU_DRV_L1BUF_HOST_WINDOW` 是 AXI Slave 中的 1 MiB L1BUF 映射。它默认关闭，必须先用 `npu_drv_l1_host_access_enable(&driver, 1u)` 打开；仅在 NPU 空闲、前一批程序已完成时使用 `npu_drv_l1_read64()` 与 `npu_drv_l1_write64()` 访问 8-byte 对齐位置。该接口服务于 decode 的输入/输出 token 等标量交接，不能用于模型张量、权重或其他大规模搬运；后者仍由 DMA 完成。
+
 ## 3. 指令字段
 
 `npu_drv_cmd_fields_t` 包含：

@@ -14,6 +14,7 @@
 
 typedef struct {
     uint64_t registers[128];
+    uint64_t l1_words[16];
     uint64_t beats[NPU_DRV_CMD_FIFO_MAX_BURST_BEATS];
     uint8_t response_status[NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
     uint16_t response_command_id[NPU_DRV_CMD_FIFO_MAX_BURST_COMMANDS];
@@ -41,9 +42,17 @@ typedef struct {
 static int fake_read64(void *context, uint32_t offset, uint64_t *value)
 {
     fake_platform_t *fake = (fake_platform_t *)context;
-    if ((offset & 7u) != 0u || offset / 8u >= 128u) {
+    if ((offset & 7u) != 0u) {
         return -1;
     }
+    if (offset >= NPU_DRV_L1BUF_HOST_WINDOW &&
+        offset < NPU_DRV_L1BUF_HOST_WINDOW + sizeof(fake->l1_words)) {
+        *value = fake->l1_words[
+            (offset - NPU_DRV_L1BUF_HOST_WINDOW) / 8u];
+        fake->mmio_read_count++;
+        return 0;
+    }
+    if (offset / 8u >= 128u) return -1;
     *value = fake->registers[offset / 8u];
     fake->mmio_read_count++;
     return 0;
@@ -55,11 +64,15 @@ static int fake_write64(void *context,
                         uint8_t strobe)
 {
     fake_platform_t *fake = (fake_platform_t *)context;
-    if ((offset & 7u) != 0u ||
-        offset / 8u >= 128u ||
-        strobe != NPU_DRV_FULL_WSTRB) {
+    if ((offset & 7u) != 0u || strobe != NPU_DRV_FULL_WSTRB) {
         return -1;
     }
+    if (offset >= NPU_DRV_L1BUF_HOST_WINDOW &&
+        offset < NPU_DRV_L1BUF_HOST_WINDOW + sizeof(fake->l1_words)) {
+        fake->l1_words[(offset - NPU_DRV_L1BUF_HOST_WINDOW) / 8u] = value;
+        return 0;
+    }
+    if (offset / 8u >= 128u) return -1;
     fake->registers[offset / 8u] = value;
     return 0;
 }
@@ -1047,6 +1060,16 @@ static int test_driver(void)
     CHECK(npu_drv_set_timeout(&driver, 3u, 1000u) == NPU_DRV_OK);
     CHECK(fake.registers[
               (NPU_DRV_REG_TIMEOUT_BASE + 3u * 8u) / 8u] == 1000u);
+    CHECK(npu_drv_l1_host_access_enable(&driver, 1u) == NPU_DRV_OK);
+    CHECK(fake.registers[NPU_DRV_REG_L1_HOST_ACCESS_ENABLE / 8u] == 1u);
+    CHECK(npu_drv_l1_host_access_enable(&driver, 2u) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_l1_write64(&driver, 0x40u, UINT64_C(0x0123456789abcdef)) ==
+          NPU_DRV_OK);
+    CHECK(npu_drv_l1_read64(&driver, 0x40u, &raw) == NPU_DRV_OK);
+    CHECK(raw == UINT64_C(0x0123456789abcdef));
+    CHECK(npu_drv_l1_read64(&driver, 0x44u, &raw) == NPU_DRV_EINVAL);
+    CHECK(npu_drv_l1_read64(&driver, NPU_DRV_L1BUF_BYTES, &raw) ==
+          NPU_DRV_ERANGE);
     CHECK(npu_drv_set_base(
               &driver, NPU_DRV_REG_INPUT_BASE, UINT64_C(0x400000)) ==
           NPU_DRV_OK);

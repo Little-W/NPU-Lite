@@ -67,6 +67,7 @@ extern "C" {
 #define NPU_DRV_REG_PARAM_L1_LIMIT UINT32_C(0x00d8)
 #define NPU_DRV_REG_PARAM_LOCK UINT32_C(0x00e0)
 #define NPU_DRV_REG_RESET_REASON UINT32_C(0x00e8)
+#define NPU_DRV_REG_L1_HOST_ACCESS_ENABLE UINT32_C(0x00f0)
 #define NPU_DRV_REG_FAULT_DETAIL UINT32_C(0x00f8)
 #define NPU_DRV_REG_PERF_BASE UINT32_C(0x0100)
 #define NPU_DRV_REG_PERF_CONTROL UINT32_C(0x0180)
@@ -94,6 +95,14 @@ extern "C" {
 #define NPU_DRV_PROGRAM_STATUS_DONE UINT64_C(0x2)
 #define NPU_DRV_PROGRAM_STATUS_ERROR UINT64_C(0x4)
 #define NPU_DRV_PROGRAM_COMPLETION_ID UINT16_C(0xffff)
+
+/*
+ * Host-visible L1BUF aperture.  The system controller gates this window;
+ * software must enable it only while the NPU is idle, for scalar hand-off
+ * values such as a decode token ID.  It is not a substitute for bulk DMA.
+ */
+#define NPU_DRV_L1BUF_HOST_WINDOW UINT32_C(0x100000)
+#define NPU_DRV_L1BUF_BYTES UINT32_C(0x100000)
 
 #define NPU_DRV_CTL_WAIT UINT8_C(0x01)
 #define NPU_DRV_CTL_QUERY UINT8_C(0x02)
@@ -732,6 +741,13 @@ int npu_drv_reg_read(npu_driver_t *driver,
 int npu_drv_reg_write(npu_driver_t *driver,
                       uint32_t offset,
                       uint64_t value);
+int npu_drv_l1_host_access_enable(npu_driver_t *driver, uint8_t enable);
+int npu_drv_l1_read64(npu_driver_t *driver,
+                      uint32_t l1_byte_address,
+                      uint64_t *value);
+int npu_drv_l1_write64(npu_driver_t *driver,
+                       uint32_t l1_byte_address,
+                       uint64_t value);
 int npu_drv_set_timeout(npu_driver_t *driver,
                         uint8_t timeout_class,
                         uint32_t cycles);

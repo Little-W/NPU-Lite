@@ -48,6 +48,55 @@ int npu_drv_reg_write(npu_driver_t *driver,
     return npu_drv_internal_platform_result(result);
 }
 
+int npu_drv_l1_host_access_enable(npu_driver_t *driver, uint8_t enable)
+{
+    if (enable > 1u) {
+        return NPU_DRV_EINVAL;
+    }
+    return npu_drv_reg_write(
+        driver, NPU_DRV_REG_L1_HOST_ACCESS_ENABLE, (uint64_t)enable);
+}
+
+static int npu_drv_l1_host_window_offset(uint32_t l1_byte_address,
+                                         uint32_t *offset)
+{
+    if (offset == (uint32_t *)0 ||
+        (l1_byte_address & 7u) != 0u) {
+        return NPU_DRV_EINVAL;
+    }
+    if (l1_byte_address > NPU_DRV_L1BUF_BYTES - 8u) {
+        return NPU_DRV_ERANGE;
+    }
+    *offset = NPU_DRV_L1BUF_HOST_WINDOW + l1_byte_address;
+    return NPU_DRV_OK;
+}
+
+int npu_drv_l1_read64(npu_driver_t *driver,
+                      uint32_t l1_byte_address,
+                      uint64_t *value)
+{
+    uint32_t offset;
+    int result = npu_drv_l1_host_window_offset(l1_byte_address, &offset);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    return npu_drv_reg_read(driver, offset, value);
+}
+
+int npu_drv_l1_write64(npu_driver_t *driver,
+                       uint32_t l1_byte_address,
+                       uint64_t value)
+{
+    uint32_t offset;
+    int result = npu_drv_l1_host_window_offset(l1_byte_address, &offset);
+
+    if (result != NPU_DRV_OK) {
+        return result;
+    }
+    return npu_drv_reg_write(driver, offset, value);
+}
+
 int npu_drv_set_timeout(npu_driver_t *driver,
                         uint8_t timeout_class,
                         uint32_t cycles)
