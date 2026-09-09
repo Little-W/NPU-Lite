@@ -34,6 +34,7 @@ constexpr std::uint64_t kDefaultProgressCycles = 500000;
 // SYSTEM_CLOCK, unlike the Qwen test firmware that programs a divisor of 7.
 constexpr std::uint64_t kUartBitCycles = 100000000ULL / 115200ULL;
 constexpr char kMapFormat[] = "lfm2_soc_ddr_map_v1";
+constexpr char kStageMapFormat[] = "lfm2_soc_stage_map_v1";
 
 struct Segment {
     std::string name;
@@ -391,7 +392,130 @@ private:
     std::atomic<std::uint64_t> unmapped_write_bytes_{0};
 };
 
+struct StageBoundary {
+    std::string name;
+    std::string kind;
+    std::uint64_t completed = 0;
+    bool reported = false;
+};
+
+class StaticDecodeStageMap {
+public:
+    void load_from_environment(std::uint64_t expected_token_command_count)
+    {
+        const char *raw_path = std::getenv("NPU_SOC_LFM2_STAGE_MAP");
+        if (raw_path == nullptr || *raw_path == '\0') return;
+        const int descriptor = ::open(raw_path, O_RDONLY | O_CLOEXEC);
+        if (descriptor < 0) {
+            throw std::runtime_error("cannot open LFM2 stage map");
+        }
+        struct stat status {};
+        if (::fstat(descriptor, &status) != 0 || status.st_size <= 0) {
+            ::close(descriptor);
+            throw std::runtime_error("cannot inspect LFM2 stage map");
+        }
+        std::string text(static_cast<std::size_t>(status.st_size), '\0');
+        std::size_t cursor = 0;
+        while (cursor < text.size()) {
+            const ssize_t read_bytes = ::read(
+                descriptor, text.data() + cursor, text.size() - cursor);
+            if (read_bytes <= 0) {
+                ::close(descriptor);
+                throw std::runtime_error("cannot read LFM2 stage map");
+            }
+            cursor += static_cast<std::size_t>(read_bytes);
+        }
+        ::close(descriptor);
+        parse_map(text);
+        if (!format_seen_ || token_command_count_ != expected_token_command_count ||
+            stages_.empty() || stages_.back().completed != token_command_count_) {
+            throw std::runtime_error("incomplete or incompatible LFM2 stage map");
+        }
+    }
+
+    bool enabled() const { return !stages_.empty(); }
+    std::vector<StageBoundary> &stages() { return stages_; }
+
+private:
+    static std::vector<std::string> split_tabs(const std::string &line)
+    {
+        std::vector<std::string> fields;
+        std::size_t begin = 0;
+        for (;;) {
+            const std::size_t tab = line.find('\t', begin);
+            fields.push_back(line.substr(begin, tab - begin));
+            if (tab == std::string::npos) break;
+            begin = tab + 1;
+        }
+        return fields;
+    }
+
+    static std::uint64_t parse_u64(const std::string &text,
+                                   const char *field_name)
+    {
+        if (text.empty()) {
+            throw std::runtime_error(std::string("empty ") + field_name);
+        }
+        std::size_t consumed = 0;
+        try {
+            const std::uint64_t value = std::stoull(text, &consumed, 0);
+            if (consumed != text.size()) {
+                throw std::runtime_error("trailing input");
+            }
+            return value;
+        } catch (const std::exception &) {
+            throw std::runtime_error(std::string("invalid ") + field_name +
+                                     ": " + text);
+        }
+    }
+
+    void parse_map(const std::string &text)
+    {
+        std::size_t cursor = 0;
+        while (cursor < text.size()) {
+            const std::size_t end = text.find('\n', cursor);
+            const std::string line = text.substr(
+                cursor, end == std::string::npos ? std::string::npos : end - cursor);
+            cursor = end == std::string::npos ? text.size() : end + 1;
+            if (line.empty() || line[0] == '#') continue;
+            const std::vector<std::string> fields = split_tabs(line);
+            if (fields[0] == "format") {
+                if (fields.size() != 2 || fields[1] != kStageMapFormat ||
+                    format_seen_) {
+                    throw std::runtime_error("invalid LFM2 stage map format record");
+                }
+                format_seen_ = true;
+            } else if (fields[0] == "token_command_count") {
+                if (fields.size() != 2 || token_command_count_ != 0) {
+                    throw std::runtime_error(
+                        "invalid LFM2 stage map token_command_count record");
+                }
+                token_command_count_ =
+                    parse_u64(fields[1], "stage map token_command_count");
+            } else if (fields[0] == "stage") {
+                if (fields.size() != 4 || fields[1].empty() || fields[2].empty()) {
+                    throw std::runtime_error("invalid LFM2 stage map stage record");
+                }
+                const std::uint64_t completed =
+                    parse_u64(fields[3], "stage map completed boundary");
+                if (completed == 0 ||
+                    (!stages_.empty() && completed <= stages_.back().completed)) {
+                    throw std::runtime_error("unordered LFM2 stage map boundary");
+                }
+                stages_.push_back(StageBoundary{fields[1], fields[2], completed});
+            } else {
+                throw std::runtime_error("unknown LFM2 stage map record");
+            }
+        }
+    }
+
+    bool format_seen_ = false;
+    std::uint64_t token_command_count_ = 0;
+    std::vector<StageBoundary> stages_;
+};
+
 SparseLfmDdr ddr;
+StaticDecodeStageMap stage_map;
 
 class UartDecoder {
 public:
@@ -487,6 +611,7 @@ int main(int argc, char **argv)
 {
     try {
         ddr.load_from_environment();
+        stage_map.load_from_environment(ddr.token_command_count());
     } catch (const std::exception &error) {
         std::cerr << "VERILATOR_SOC_LFM2_STATIC_SMOKE_SETUP_FAIL "
                   << error.what() << '\n';
@@ -505,13 +630,212 @@ int main(int argc, char **argv)
     const bool full_token_mode = unsigned_environment(
         "NPU_SOC_LFM2_FULL_TOKEN", 0) != 0;
     bool state_init_done_seen = false;
+    bool decode_program_launch_seen = false;
     bool decode_program_started_seen = false;
     bool decode_program_done_seen = false;
+    bool uart_full_token_pass_seen = false;
+    std::uint64_t state_init_done_cycle = 0;
+    std::uint64_t decode_program_launch_cycle = 0;
+    std::uint64_t decode_program_first_submit_cycle = 0;
+    std::uint64_t decode_program_done_cycle = 0;
+    std::uint64_t uart_full_token_pass_cycle = 0;
+    struct TokenProfileSnapshot {
+        bool valid = false;
+        std::uint64_t cycle = 0;
+        std::uint64_t command_accept = 0;
+        std::uint64_t dma_done = 0;
+        std::uint64_t program_completed = 0;
+        std::uint64_t dma_start = 0;
+        std::uint64_t matrix_start = 0;
+        std::uint64_t vector_start = 0;
+        std::uint64_t complex_start = 0;
+        std::uint64_t dma_task_done = 0;
+        std::uint64_t matrix_task_done = 0;
+        std::uint64_t vector_task_done = 0;
+        std::uint64_t complex_task_done = 0;
+        std::uint64_t dma_active = 0;
+        std::uint64_t matrix_active = 0;
+        std::uint64_t vector_active = 0;
+        std::uint64_t complex_active = 0;
+        std::uint64_t any_engine_active = 0;
+        std::uint64_t mif_active = 0;
+        std::uint64_t mif_inter_request_idle = 0;
+        std::uint64_t mif_r_beats = 0;
+        std::uint64_t mif_r_gaps = 0;
+        std::uint64_t matrix_pe_issue = 0;
+        std::uint64_t vector_pe_issue = 0;
+        std::uint64_t pe_idle = 0;
+        std::uint64_t matrix_two_inflight = 0;
+        std::uint64_t npu_core_active = 0;
+        std::uint64_t axi_read_beats = 0;
+        std::uint64_t axi_write_beats = 0;
+        std::uint64_t cpu_minstret = 0;
+    };
+    TokenProfileSnapshot token_profile_start;
+    TokenProfileSnapshot stage_profile_start;
+    std::uint64_t previous_stage_completed = 0;
     const auto wall_start = std::chrono::steady_clock::now();
 
     const auto wall_seconds = [&]() {
         const auto elapsed = std::chrono::steady_clock::now() - wall_start;
         return std::chrono::duration<double>(elapsed).count();
+    };
+
+    const auto capture_profile = [&](std::uint64_t cycle) {
+        TokenProfileSnapshot snapshot;
+        snapshot.valid = true;
+        snapshot.cycle = cycle;
+        snapshot.command_accept = top.npu_command_accept_count_o;
+        snapshot.dma_done = top.npu_dma_done_count_o;
+        snapshot.program_completed = top.npu_program_completed_count_o;
+        snapshot.dma_start = top.npu_dma_task_start_count_o;
+        snapshot.matrix_start = top.npu_matrix_task_start_count_o;
+        snapshot.vector_start = top.npu_vector_task_start_count_o;
+        snapshot.complex_start = top.npu_complex_task_start_count_o;
+        snapshot.dma_task_done = top.npu_dma_task_done_count_o;
+        snapshot.matrix_task_done = top.npu_matrix_task_done_count_o;
+        snapshot.vector_task_done = top.npu_vector_task_done_count_o;
+        snapshot.complex_task_done = top.npu_complex_task_done_count_o;
+        snapshot.dma_active = top.npu_dma_active_cycle_count_o;
+        snapshot.matrix_active = top.npu_matrix_active_cycle_count_o;
+        snapshot.vector_active = top.npu_vector_active_cycle_count_o;
+        snapshot.complex_active = top.npu_complex_active_cycle_count_o;
+        snapshot.any_engine_active = top.npu_any_engine_active_cycle_count_o;
+        snapshot.mif_active = top.npu_mif_active_cycle_count_o;
+        snapshot.mif_inter_request_idle =
+            top.npu_mif_inter_request_idle_cycle_count_o;
+        snapshot.mif_r_beats = top.npu_mif_r_beat_count_o;
+        snapshot.mif_r_gaps = top.npu_mif_r_gap_cycle_count_o;
+        snapshot.matrix_pe_issue = top.npu_matrix_pe_issue_count_o;
+        snapshot.vector_pe_issue = top.npu_vector_pe_issue_count_o;
+        snapshot.pe_idle = top.npu_pe_idle_cycle_count_o;
+        snapshot.matrix_two_inflight =
+            top.npu_matrix_two_inflight_cycle_count_o;
+        snapshot.npu_core_active = top.npu_core_active_cycle_count_o;
+        snapshot.axi_read_beats = top.npu_axi_read_beat_count_o;
+        snapshot.axi_write_beats = top.npu_axi_write_beat_count_o;
+        snapshot.cpu_minstret = top.cpu_minstret_o;
+        return snapshot;
+    };
+
+    const auto profile_delta = [&](const char *prefix, std::uint64_t cycle,
+                                   const TokenProfileSnapshot &start) {
+        std::ostringstream output;
+        if (!start.valid) {
+            output << ' ' << prefix << "profile_started=0";
+            return output.str();
+        }
+        const auto delta = [](std::uint64_t current, std::uint64_t start) {
+            return current - start;
+        };
+        const std::uint64_t command_completed =
+            delta(top.npu_program_completed_count_o, start.program_completed);
+        const std::uint64_t dma_task_done =
+            delta(top.npu_dma_task_done_count_o, start.dma_task_done);
+        const std::uint64_t matrix_task_done =
+            delta(top.npu_matrix_task_done_count_o, start.matrix_task_done);
+        const std::uint64_t vector_task_done =
+            delta(top.npu_vector_task_done_count_o, start.vector_task_done);
+        const std::uint64_t complex_task_done =
+            delta(top.npu_complex_task_done_count_o, start.complex_task_done);
+        const std::uint64_t task_done_sum = dma_task_done + matrix_task_done +
+                                            vector_task_done + complex_task_done;
+        output << ' ' << prefix << "profile_started=1"
+               << ' ' << prefix << "cycles=" << delta(cycle, start.cycle)
+               << ' ' << prefix << "command_accept="
+               << delta(top.npu_command_accept_count_o, start.command_accept)
+               << ' ' << prefix << "command_completed=" << command_completed
+               << ' ' << prefix << "control_completed="
+               << (command_completed >= task_done_sum
+                       ? command_completed - task_done_sum
+                       : 0)
+               << ' ' << prefix << "dma_done="
+               << delta(top.npu_dma_done_count_o, start.dma_done)
+               << ' ' << prefix << "dma_start="
+               << delta(top.npu_dma_task_start_count_o, start.dma_start)
+               << ' ' << prefix << "matrix_start="
+               << delta(top.npu_matrix_task_start_count_o, start.matrix_start)
+               << ' ' << prefix << "vector_start="
+               << delta(top.npu_vector_task_start_count_o, start.vector_start)
+               << ' ' << prefix << "complex_start="
+               << delta(top.npu_complex_task_start_count_o, start.complex_start)
+               << ' ' << prefix << "dma_task_done=" << dma_task_done
+               << ' ' << prefix << "matrix_task_done=" << matrix_task_done
+               << ' ' << prefix << "vector_task_done=" << vector_task_done
+               << ' ' << prefix << "complex_task_done=" << complex_task_done
+               << ' ' << prefix << "dma_active="
+               << delta(top.npu_dma_active_cycle_count_o, start.dma_active)
+               << ' ' << prefix << "matrix_active="
+               << delta(top.npu_matrix_active_cycle_count_o, start.matrix_active)
+               << ' ' << prefix << "vector_active="
+               << delta(top.npu_vector_active_cycle_count_o, start.vector_active)
+               << ' ' << prefix << "complex_active="
+               << delta(top.npu_complex_active_cycle_count_o, start.complex_active)
+               << ' ' << prefix << "any_engine_active="
+               << delta(top.npu_any_engine_active_cycle_count_o,
+                        start.any_engine_active)
+               << ' ' << prefix << "npu_core_active="
+               << delta(top.npu_core_active_cycle_count_o, start.npu_core_active)
+               << ' ' << prefix << "mif_active="
+               << delta(top.npu_mif_active_cycle_count_o, start.mif_active)
+               << ' ' << prefix << "mif_inter_request_idle="
+               << delta(top.npu_mif_inter_request_idle_cycle_count_o,
+                        start.mif_inter_request_idle)
+               << ' ' << prefix << "mif_r_beats="
+               << delta(top.npu_mif_r_beat_count_o, start.mif_r_beats)
+               << ' ' << prefix << "mif_r_gaps="
+               << delta(top.npu_mif_r_gap_cycle_count_o, start.mif_r_gaps)
+               << ' ' << prefix << "axi_read_beats="
+               << delta(top.npu_axi_read_beat_count_o, start.axi_read_beats)
+               << ' ' << prefix << "axi_write_beats="
+               << delta(top.npu_axi_write_beat_count_o, start.axi_write_beats)
+               << ' ' << prefix << "axi_read_bytes="
+               << 8 * delta(top.npu_axi_read_beat_count_o, start.axi_read_beats)
+               << ' ' << prefix << "axi_write_bytes="
+               << 8 * delta(top.npu_axi_write_beat_count_o, start.axi_write_beats)
+               << ' ' << prefix << "matrix_pe_issue="
+               << delta(top.npu_matrix_pe_issue_count_o, start.matrix_pe_issue)
+               << ' ' << prefix << "vector_pe_issue="
+               << delta(top.npu_vector_pe_issue_count_o, start.vector_pe_issue)
+               << ' ' << prefix << "pe_idle="
+               << delta(top.npu_pe_idle_cycle_count_o, start.pe_idle)
+               << ' ' << prefix << "matrix_two_inflight="
+               << delta(top.npu_matrix_two_inflight_cycle_count_o,
+                        start.matrix_two_inflight)
+               << ' ' << prefix << "cpu_minstret="
+               << delta(top.cpu_minstret_o, start.cpu_minstret);
+        return output.str();
+    };
+
+    const auto token_profile = [&](std::uint64_t cycle) {
+        return profile_delta("token_", cycle, token_profile_start);
+    };
+
+    const auto phase_timestamps = [&]() {
+        std::ostringstream output;
+        output << " state_init_done_cycle=" << state_init_done_cycle
+               << " decode_launch_cycle=" << decode_program_launch_cycle
+               << " decode_first_submit_cycle=" << decode_program_first_submit_cycle
+               << " decode_done_cycle=" << decode_program_done_cycle
+               << " uart_token_pass_cycle=" << uart_full_token_pass_cycle
+               << " init_to_decode_launch_cycles="
+               << (state_init_done_seen && decode_program_launch_seen
+                       ? decode_program_launch_cycle - state_init_done_cycle
+                       : 0)
+               << " decode_launch_to_first_submit_cycles="
+               << (decode_program_launch_seen && decode_program_started_seen
+                       ? decode_program_first_submit_cycle -
+                             decode_program_launch_cycle
+                       : 0)
+               << " decode_program_cycles="
+               << (decode_program_launch_seen && decode_program_done_seen
+                       ? decode_program_done_cycle - decode_program_launch_cycle
+                       : 0)
+               << " decode_done_to_uart_cycles="
+               << (decode_program_done_seen && uart_full_token_pass_seen
+                       ? uart_full_token_pass_cycle - decode_program_done_cycle
+                       : 0);
+        return output.str();
     };
 
     const auto mif_telemetry = [&]() {
@@ -562,7 +886,9 @@ int main(int argc, char **argv)
     top.clk_i = 0;
     top.reset_n_i = 0;
     top.eval();
+    std::uint64_t last_cycle = 0;
     for (std::uint64_t cycle = 0; cycle < max_cycles; ++cycle) {
+        last_cycle = cycle;
         top.clk_i = 0;
         if (cycle == 100) top.reset_n_i = 1;
         top.eval();
@@ -573,6 +899,10 @@ int main(int argc, char **argv)
 
         if (top.reset_n_i) {
             uart.observe(cycle, top.uart0_txd_o != 0);
+            if (uart.full_token_pass_seen() && !uart_full_token_pass_seen) {
+                uart_full_token_pass_seen = true;
+                uart_full_token_pass_cycle = cycle;
+            }
         }
         if (top.npu_program_error_o || uart.failed() ||
             ddr.unmapped_read_bytes() != 0 || ddr.unmapped_write_bytes() != 0) {
@@ -593,6 +923,8 @@ int main(int argc, char **argv)
                       << mif_telemetry()
                       << " pc=0x" << std::hex << top.cpu_if_pc_o
                       << " mcause=0x" << top.cpu_mcause_o << std::dec
+                      << phase_timestamps()
+                      << token_profile(cycle)
                       << " transcript=" << uart.transcript() << '\n';
             top.final();
             return 1;
@@ -601,17 +933,54 @@ int main(int argc, char **argv)
             top.npu_program_submitted_count_o == ddr.state_init_command_count() &&
             top.npu_program_completed_count_o == ddr.state_init_command_count() &&
             top.npu_dma_done_count_o >= ddr.state_init_dma_fill_commands()) {
-            state_init_done_seen = true;
+            if (!state_init_done_seen) {
+                state_init_done_seen = true;
+                state_init_done_cycle = cycle;
+            }
         }
-        if (state_init_done_seen && top.npu_program_busy_o &&
-            top.npu_program_submitted_count_o != 0) {
-            decode_program_started_seen = true;
+        if (state_init_done_seen && top.npu_program_busy_o) {
+            if (!decode_program_launch_seen) {
+                decode_program_launch_seen = true;
+                decode_program_launch_cycle = cycle;
+                token_profile_start = capture_profile(cycle);
+                stage_profile_start = token_profile_start;
+            }
+            if (top.npu_program_submitted_count_o != 0 &&
+                !decode_program_started_seen) {
+                decode_program_started_seen = true;
+                decode_program_first_submit_cycle = cycle;
+            }
         }
         if (decode_program_started_seen && top.npu_program_done_o &&
             !top.npu_program_busy_o &&
             top.npu_program_submitted_count_o == ddr.token_command_count() &&
             top.npu_program_completed_count_o == ddr.token_command_count()) {
-            decode_program_done_seen = true;
+            if (!decode_program_done_seen) {
+                decode_program_done_seen = true;
+                decode_program_done_cycle = cycle;
+            }
+        }
+        if (full_token_mode && decode_program_started_seen &&
+            token_profile_start.valid && stage_map.enabled()) {
+            for (StageBoundary &stage : stage_map.stages()) {
+                if (stage.reported ||
+                    top.npu_program_completed_count_o < stage.completed) {
+                    continue;
+                }
+                const TokenProfileSnapshot stage_end = capture_profile(cycle);
+                std::cout << "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE"
+                          << " stage=" << stage.name
+                          << " kind=" << stage.kind
+                          << " completed=" << stage.completed
+                          << " stage_command_count="
+                          << stage.completed - previous_stage_completed
+                          << profile_delta("stage_", cycle, stage_profile_start)
+                          << '\n';
+                std::cout.flush();
+                stage.reported = true;
+                previous_stage_completed = stage.completed;
+                stage_profile_start = stage_end;
+            }
         }
         if (!full_token_mode && state_init_done_seen && top.npu_program_busy_o &&
             top.npu_program_submitted_count_o >= 1 &&
@@ -627,13 +996,15 @@ int main(int argc, char **argv)
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
                       << " host_wall_seconds=" << wall_seconds()
                       << mif_telemetry()
+                      << phase_timestamps()
+                      << token_profile(cycle)
                       << '\n';
             std::cout.flush();
             top.final();
             return 0;
         }
         if (full_token_mode && decode_program_done_seen &&
-            uart.full_token_pass_seen()) {
+            uart_full_token_pass_seen) {
             std::cout << "VERILATOR_SOC_LFM2_STATIC_FULL_PASS cycles=" << cycle
                       << " token_program_commands=" << ddr.token_command_count()
                       << " accepted=" << top.npu_command_accept_count_o
@@ -646,6 +1017,11 @@ int main(int argc, char **argv)
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
                       << " host_wall_seconds=" << wall_seconds()
                       << mif_telemetry()
+                      << " stage_profile_enabled="
+                      << static_cast<unsigned int>(stage_map.enabled())
+                      << " stage_profile_count=" << stage_map.stages().size()
+                      << phase_timestamps()
+                      << token_profile(cycle)
                       << '\n';
             std::cout.flush();
             top.final();
@@ -661,6 +1037,7 @@ int main(int argc, char **argv)
                       << " submitted=" << top.npu_program_submitted_count_o
                       << " completed=" << top.npu_program_completed_count_o
                       << " state_init_done=" << state_init_done_seen
+                      << " decode_launch_seen=" << decode_program_launch_seen
                       << " decode_started=" << decode_program_started_seen
                       << " decode_done=" << decode_program_done_seen
                       << " ddr_reads=" << ddr.reads()
@@ -669,6 +1046,8 @@ int main(int argc, char **argv)
                       << mif_telemetry()
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << " host_wall_seconds=" << wall_seconds()
+                      << phase_timestamps()
+                      << token_profile(cycle)
                       << '\n';
             std::cout.flush();
         }
@@ -677,6 +1056,7 @@ int main(int argc, char **argv)
     std::cerr << "VERILATOR_SOC_LFM2_STATIC_SMOKE_TIMEOUT"
               << " state_init_done_seen=" << state_init_done_seen
               << " full_token_mode=" << full_token_mode
+              << " decode_program_launch_seen=" << decode_program_launch_seen
               << " decode_program_started_seen=" << decode_program_started_seen
               << " decode_program_done_seen=" << decode_program_done_seen
               << " accepted=" << top.npu_command_accept_count_o
@@ -691,6 +1071,8 @@ int main(int argc, char **argv)
               << " pc=0x" << std::hex << top.cpu_if_pc_o
               << " mcause=0x" << top.cpu_mcause_o << std::dec
               << " host_wall_seconds=" << wall_seconds()
+              << phase_timestamps()
+              << token_profile(last_cycle)
               << " transcript=" << uart.transcript() << '\n';
     top.final();
     return 2;
