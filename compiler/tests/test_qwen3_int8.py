@@ -225,6 +225,36 @@ class Qwen3Int8HelperTests(unittest.TestCase):
         self.assertEqual(config.head_dim, 64)
         self.assertFalse(config.has_qk_norm)
 
+    def test_awq_config_requires_an_explicit_config_only_opt_in(self) -> None:
+        document = {
+            "model_type": "qwen2",
+            "hidden_size": 896,
+            "intermediate_size": 4864,
+            "num_hidden_layers": 24,
+            "num_attention_heads": 14,
+            "num_key_value_heads": 2,
+            "vocab_size": 151936,
+            "rms_norm_eps": 1.0e-6,
+            "rope_theta": 1000000.0,
+            "tie_word_embeddings": True,
+            "quantization_config": {
+                "quant_method": "awq",
+                "bits": 4,
+                "group_size": 128,
+                "zero_point": True,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            (path / "config.json").write_text(
+                json.dumps(document), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(QwenInt8Error, "dense weights"):
+                Qwen3Config.load(path)
+            config = Qwen3Config.load(path, allow_quantized=True)
+        self.assertEqual(config.model_type, "qwen2")
+        self.assertFalse(config.has_qk_norm)
+
     def test_rope_position_zero_is_identity(self) -> None:
         values = np.arange(2 * 1 * 8, dtype=np.float32).reshape(2, 1, 8)
         rotated = apply_rope(

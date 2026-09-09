@@ -54,7 +54,11 @@ def _positive(value: Any, name: str) -> int:
     return value
 
 
-def load_qwen_spec(config_path: str | Path) -> LlmModelSpec:
+def load_qwen_spec(
+    config_path: str | Path,
+    *,
+    require_awq: bool = False,
+) -> LlmModelSpec:
     """Load Qwen2/Qwen3 geometry without importing Transformers or TVM."""
 
     path = Path(config_path)
@@ -68,10 +72,15 @@ def load_qwen_spec(config_path: str | Path) -> LlmModelSpec:
     hidden = _positive(raw.get("hidden_size"), "hidden_size")
     heads = _positive(raw.get("num_attention_heads"), "num_attention_heads")
     head_dim = raw.get("head_dim", hidden // heads if hidden % heads == 0 else 0)
+    raw_quantization = raw.get("quantization_config")
+    if require_awq and raw_quantization is None:
+        raise LlmFrontendError(
+            "this Qwen static NPU entry point requires an AWQ quantization_config"
+        )
     quantization = None
-    if raw.get("quantization_config") is not None:
+    if raw_quantization is not None:
         try:
-            quantization = awq_matrix_contract(raw["quantization_config"]).as_dict()
+            quantization = awq_matrix_contract(raw_quantization).as_dict()
         except QuantizationContractError as error:
             raise LlmFrontendError(f"unsupported Qwen quantization: {error}") from error
     result = LlmModelSpec(
@@ -196,16 +205,22 @@ def main() -> int:
     source.add_argument("--qwen-model")
     source.add_argument("--lfm2-gguf", type=Path)
     parser.add_argument("--max-context", type=int, default=64)
+    parser.add_argument(
+        "--require-awq",
+        action="store_true",
+        help="reject a Qwen config without the affine INT4 AWQ contract",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.qwen_config is not None:
-        spec = load_qwen_spec(args.qwen_config)
+        spec = load_qwen_spec(args.qwen_config, require_awq=args.require_awq)
     elif args.qwen_model is not None:
         # Reuse the Qwen exporter resolver so model IDs, snapshots and local
         # offline cache paths behave identically across front-end stages.
         from compiler.examples.qwen3_int8.run import resolve_model
         spec = load_qwen_spec(
-            resolve_model(args.qwen_model, local_only=False) / "config.json"
+            resolve_model(args.qwen_model, local_only=False) / "config.json",
+            require_awq=args.require_awq,
         )
     else:
         spec = load_lfm2_spec(args.lfm2_gguf)

@@ -45,7 +45,12 @@ struct RuntimeOptions {
   std::size_t max_new_tokens = 8;
   std::size_t max_context_tokens = 64;
   bool enable_thinking = false;
+#if defined(QWEN25_REQUIRE_AWQ)
+  // The Qwen2.5 binary must remain AWQ-only outside its Makefile wrapper.
+  bool require_awq = true;
+#else
   bool require_awq = false;
+#endif
 };
 
 struct PerformanceReport {

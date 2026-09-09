@@ -34,8 +34,9 @@ try:
         tensor_record,
         tokenizer_tables,
     )
-    from .run import Qwen3Config, QwenInt8Error, resolve_model
+    from .run import Qwen3Config, QwenInt8Error
     from ...tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
+    from ...tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 except ImportError:
     from export_deployment import (  # type: ignore[no-redef]
         ALIGNMENT,
@@ -52,8 +53,9 @@ except ImportError:
         tensor_record,
         tokenizer_tables,
     )
-    from run import Qwen3Config, QwenInt8Error, resolve_model  # type: ignore[no-redef]
+    from run import Qwen3Config, QwenInt8Error  # type: ignore[no-redef]
     from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
+    from compiler.tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 
 
 TENSOR_FLOAT32 = 3
@@ -88,20 +90,15 @@ def export(args: argparse.Namespace) -> None:
     except ImportError as error:
         raise QwenInt8Error("safetensors is required for AWQ export") from error
 
-    tokenizer_dir = resolve_model(args.tokenizer, local_only=True)
+    tokenizer_dir = resolve_qwen25_tokenizer(
+        args.tokenizer, local_files_only=True
+    )
     checkpoint = args.awq_checkpoint.resolve()
     model_path = checkpoint / "model.safetensors"
     if not model_path.is_file():
         raise QwenInt8Error(f"AWQ tensor file is missing: {model_path}")
     raw_config = json.loads((checkpoint / "config.json").read_text(encoding="utf-8"))
-    config = Qwen3Config.load(tokenizer_dir)
-    dimension_fields = (
-        "hidden_size", "intermediate_size", "num_hidden_layers",
-        "num_attention_heads", "num_key_value_heads", "vocab_size",
-    )
-    if any(int(raw_config.get(name, -1)) != getattr(config, name)
-           for name in dimension_fields):
-        raise QwenInt8Error("AWQ checkpoint architecture differs from tokenizer model")
+    config = Qwen3Config.load(checkpoint, allow_quantized=True)
     if config.model_type != "qwen2" or raw_config.get("model_type") != "qwen2":
         raise QwenInt8Error("AWQ CPU package currently requires a Qwen2 checkpoint")
     quant = raw_config.get("quantization_config")

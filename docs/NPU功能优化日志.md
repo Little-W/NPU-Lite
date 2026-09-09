@@ -619,12 +619,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   55,296 B）。另有 **51** 个保留 FP16 tensor（embedding 1、lm_head 1、norm 49），共
   **544,626,432 B**；清单共 **627** tensor、**730,583,808 B**，量化与保留项逐字节完全对账。
 
-### Qwen2.5 首 token 正确性合同
+### [已废弃] Qwen2.5 dense FP32 首 token 合同
 
-- 固定 `tf_2_18` 环境、dense FP32、greedy argmax、无采样，对“你好”生成 30-token ChatML
-  输入；当前原生参考首 token 为 ID `108386`，解码为“你好”，UTF-8 为
-  `e4bda0e5a5bd`。新增 reference 脚本可把模型、prompt token IDs、dtype、token ID 和
-  文本写为 `transformer_npu.first_token.v1` JSON oracle。
+- 此处曾固定 `tf_2_18` dense FP32 oracle；Qwen2.5 已切换为 AWQ-only 运行和校准门禁后，
+  对应的未引用 reference 脚本已删除。`first_token_contract.py` 仍是通用日志比对器，但它不再
+  从 dense Qwen2.5 生成 oracle。
 - 新增首 token 日志验证器。CModel/SoC 必须报告 prompt UTF-8、token ID、输出 UTF-8 和
   cycle；验证器要求 ID 与解码字节同时等于 oracle，并可要求不超过 50,000,000 cycle。
   发出任意 token、只比较 logits 形状或只观察串口有输出不再算完整首 token通过。
@@ -662,9 +661,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 新增 Scheduler 回归，确认 `DIRECT_GEMM` 通过指令准入并进入描述符取数，
   同时保留非法操作码的拒绝检查。
 
-### Qwen2.5-0.5B W4A8 静态 activation/output 校准
+### [已废弃] Qwen2.5-0.5B dense FP32 静态校准
 
-- 新增 `compiler/tvm_backend/qwen25_w4a8_calibration.py`，固定在 conda
+- 以下是旧 `compiler/tvm_backend/qwen25_w4a8_calibration.py` 的历史记录，固定在 conda
   `tf_2_18` 中以 CPU FP32 执行官方 dense
   `Qwen/Qwen2.5-0.5B-Instruct`。校准输入是单轮用户“你好”的 30-token
   ChatML 序列，前向结束后以 greedy argmax 记录参考首 token。
@@ -685,6 +684,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   7 类 Linear 与关键中间结果 hook 覆盖、非有限值拒绝、确定性 JSON 与 hash
   校验；`conda run -n tf_2_18 python -m unittest
   compiler.tests.test_qwen25_w4a8_calibration -v` 全部通过。
+
+> 此 dense FP32 校准路径已不再是 Qwen2.5 运行或校准门禁；后续 Qwen2.5 产物只接受
+> `.work/models/qwen25_awq`，并由 AWQ 数据来源建立 calibration/composition 合同。
 
 ### Qwen2.5 AWQ 整模 Linear 静态 compositor 第一阶段
 
@@ -804,3 +806,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   CModel 统计为 **46,877 cycles**，其中 DMA active 46,492 cycles、Matrix MAC active
   308 cycles。当前串行命令链明显受小块 weight/MQR1 DMA 支配；该结果是首个真实模型
   AWQ segment 的执行门禁，尚不代表完整 token 已完成。
+
+### Qwen2.5 AWQ-only 输入与旧模型清理
+
+- Qwen2.5 的默认 tokenizer 改为 `.work/models/qwen25_tokenizer`。新增
+  `qwen25_tokenizer.py` 的 tokenizer-only resolver，Hugging Face allow list 只包含 BPE、
+  ChatML 和 generation metadata，ignore list 显式排除 `*.safetensors`、`*.bin`、`*.pt`、
+  `*.pth`、`*.onnx` 与 `*.gguf`；因此下载或打包 tokenizer 不会恢复 dense 模型。
+- AWQ CPU package 的架构配置只从 `QWEN25_AWQ_CHECKPOINT/config.json` 读取，tokenizer-only
+  目录不再需要也不会被当作模型目录。直接执行的 Qwen2.5 CPU/GPU chat binary 由
+  `QWEN25_REQUIRE_AWQ` 编译开关默认启用 AWQ 拒绝，`qwen25-native-ir` 同样传入
+  `--require-awq`，dense config 无法生成没有 MQR1 的 Qwen2.5 IR。
+- 删除未接入任何 Make target 的 dense FP32 Qwen2.5 首 token oracle。旧 dense snapshot 的
+  `model.safetensors` blob（**988,097,824 B**）和旧 W4A4 `.npu`（**587,211,648 B**）已清理；
+  仅保留 AWQ checkpoint、tokenizer-only 数据和 W4A8 composition。该策略不影响 Qwen3 的
+  独立 dense/W4A4 实验路径。
+- 新增 resolver、AWQ config opt-in 和 native-IR AWQ 拒绝测试；当前改动只收紧 Qwen2.5
+  的模型来源与入口，完整 Transformer CModel/SoC 首 token 仍需在 AWQ 静态图完成后验收。

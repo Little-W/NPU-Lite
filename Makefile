@@ -56,7 +56,9 @@ QWEN3_CHAT_C_SOURCES := \
 # package and each reference executable in an independent work directory so
 # a CPU/CModel/SoC result always identifies the exact compiled INT4 artifact.
 QWEN25_AWQ_CHECKPOINT ?= $(PROJECT_ROOT)/.work/models/qwen25_awq
-QWEN25_TOKENIZER ?= Qwen/Qwen2.5-0.5B-Instruct
+# Tokenizer assets are retained without model.safetensors; the only Qwen2.5
+# model input is QWEN25_AWQ_CHECKPOINT.
+QWEN25_TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
 QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safetensors_manifest.json
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1
@@ -246,6 +248,8 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 			--output-dir "$(QWEN25_NPU_COMPOSITION)"
 
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
+		compiler/examples/qwen3_int8/run.py \
+		compiler/tvm_backend/qwen25_tokenizer.py \
 		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
 		$(QWEN25_AWQ_CHECKPOINT)/config.json
 	conda run -n tf_2_18 env \
@@ -260,7 +264,7 @@ qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 qwen25-native-ir:
 	PYTHONPATH="$(PROJECT_ROOT)" "$(QWEN25_CHAT_PYTHON)" \
 		compiler/tvm_backend/llm_native_frontend.py \
-		--qwen-config "$(QWEN25_AWQ_CHECKPOINT)/config.json" --max-context 64 \
+		--qwen-config "$(QWEN25_AWQ_CHECKPOINT)/config.json" --require-awq --max-context 64 \
 		--output "$(QWEN25_CHAT_DIR)/qwen25_decode_ir.json"
 
 $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
@@ -277,7 +281,7 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 		$(QWEN25_CHAT_CMODEL_LIB)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"
 	$(QWEN25_CHAT_CXX) $(QWEN25_CHAT_CXXFLAGS) $(QWEN25_CHAT_ARCH_FLAGS) \
-		-DQWEN3_CMODEL_PLATFORM \
+		-DQWEN3_CMODEL_PLATFORM -DQWEN25_REQUIRE_AWQ \
 		-Idriver/include -Icompiler/examples/qwen3_int8 \
 		compiler/examples/qwen3_int8/chat.cpp \
 		compiler/examples/qwen3_int8/qwen3_chat_runtime.cpp \
@@ -299,7 +303,7 @@ qwen25-cmodel-chat:
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"
 	$(QWEN25_CHAT_CXX) -std=c++17 -O3 -Wall -Wextra -Werror -Wpedantic \
-		"$<" -o "$@"
+		-DQWEN25_REQUIRE_AWQ "$<" -o "$@"
 
 qwen25-python-gpu-build: $(QWEN25_CHAT_PYTHON_BIN)
 

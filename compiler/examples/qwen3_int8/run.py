@@ -63,7 +63,12 @@ class QwenConfig:
     has_qk_norm: bool = True
 
     @classmethod
-    def load(cls, model_dir: Path) -> QwenConfig:
+    def load(
+        cls,
+        model_dir: Path,
+        *,
+        allow_quantized: bool = False,
+    ) -> QwenConfig:
         config_path = model_dir / "config.json"
         try:
             document = json.loads(config_path.read_text(encoding="utf-8"))
@@ -72,7 +77,7 @@ class QwenConfig:
         model_type = document.get("model_type")
         if model_type not in ("qwen2", "qwen3"):
             raise QwenInt8Error("checkpoint model_type must be qwen2 or qwen3")
-        if document.get("quantization_config") is not None:
+        if document.get("quantization_config") is not None and not allow_quantized:
             raise QwenInt8Error(
                 "the source checkpoint must contain dense weights; the test "
                 "performs its own symmetric INT8 conversion"

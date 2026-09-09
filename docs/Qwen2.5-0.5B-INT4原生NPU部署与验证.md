@@ -9,7 +9,8 @@
 即每 token 的 SoC 周期预算不超过 **50,000,000 cycle**。
 
 本文的四条链必须使用同一 AWQ checkpoint。C++ CPU 使用保留原始 code/zero/scale
-的数值参考包；NPU 使用 compiler composition，两者都禁止从 dense 权重再次量化。
+的数值参考包；NPU 使用 compiler composition。Qwen2.5 的运行和校准门禁均不再接受
+dense FP32 checkpoint，也不存在 W4A4 compatibility package 或静默回退。
 
 | 链路 | 用途 | 数据面 | 当前验收标准 |
 | --- | --- | --- | --- |
@@ -31,8 +32,8 @@ Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head
   Linear 输入使用静态校准 INT8，形成 **W4A8**；每个 K-group/per-output-channel 的
   scale 和 zero point 都必须保留。UINT4 code 与 zero point 同时减 8 后进入 signed
   INT4 PE，Matrix epilogue完成零点修正和最终重量化。
-- 旧的对称 group-32 W4A4 包只保留为失败对照，不再是部署产物。它对“你好”输出
-  `izi`，不得进入 CModel 或 SoC 验收。
+- Qwen2.5 专用运行入口必须拒绝没有 AWQ marker 的包；其模型路径固定为 AWQ checkpoint，
+  不接受 dense/W4A4 兼容包。
 - `4864` 宽 MLP 输出列由导出器物理分成 `4096 + 768` 两个 Direct-B 面板；同一个
   K-group 中两个面板连续存放，运行时的 N 列块地址直接定位到对应 panel。
 - 4864 宽 SwiGLU 由两条 Complex 片段模板执行：`4096 + 768`。RMSNorm 只对 896 宽
@@ -43,11 +44,16 @@ Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head
 ## 构建与参考验证
 
 在仓库根目录执行。模型权重和 tokenizer 被明确分开：前者必须是本地 AWQ
-checkpoint，后者可以使用官方 tokenizer snapshot，因为 tokenizer 不含模型权重。
+checkpoint，后者使用本地 tokenizer-only 目录，目录中不能有 `model.safetensors`。首次准备
+tokenizer 时使用专用 resolver；它只下载 tokenizer/configuration 文件，显式排除全部权重格式。
 
 ```sh
 export QWEN25_AWQ_CHECKPOINT=$PWD/.work/models/qwen25_awq
-export QWEN25_TOKENIZER=Qwen/Qwen2.5-0.5B-Instruct
+export QWEN25_TOKENIZER=$PWD/.work/models/qwen25_tokenizer
+
+# 仅在 tokenizer-only 目录尚不存在时执行；不会下载 model.safetensors。
+PYTHONPATH=$PWD python3 -m compiler.tvm_backend.qwen25_tokenizer \
+  --download-to "$QWEN25_TOKENIZER"
 
 # 生成统一 INT4 原生 NPU 部署包。
 make qwen25-deploy-package
@@ -85,10 +91,9 @@ CModel 与 SoC 均必须输出唯一一行：
 并可用 `--max-cycles 50000000` 验证 2 token/s decode 周期预算。只输出任意 token、只比较
 logits shape、或文本碰巧相同但 token ID 不同，均不算首 token 通过。
 
-历史对称分组 W4A4 包的 CPU reference 输出 `izi`，与 AWQ oracle 不一致，
-因此该旧包不得进入任何 qwen25 target 或 SoC 性能验收。后续策略应以 AWQ 原生输出、
-首 token ID 和 logits 误差为硬比较项，使用官方 AWQ/校准 W4A8；不可把 W4A4 的
-算力或 CModel 完成当作模型正确性。
+Qwen2.5 正确性以同一 AWQ checkpoint 的原生输出、首 token ID 和 logits 误差为硬比较项。
+FP32 dense 模型不再属于 Qwen2.5 的运行、校准或首 token 门禁；其历史实验结果不能用于
+推断 AWQ/W4A8 的正确性、CModel 完成度或 SoC 性能。
 
 通用 LLM 前端已把 AWQ 配置规范化为标准仿射量化合同：
 `real=scale*(q-zero_point)`，明确权重/激活 storage dtype、scale dtype、量化轴、

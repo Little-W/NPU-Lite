@@ -5,7 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compiler.tvm_backend.llm_native_frontend import build_decode_ir, load_qwen_spec
+from compiler.tvm_backend.llm_native_frontend import (
+    LlmFrontendError,
+    build_decode_ir,
+    load_qwen_spec,
+)
 from compiler.tvm_backend.quantization_contract import (
     MATRIX_REQUANT_HEADER_BYTES,
     MATRIX_REQUANT_RECORD_BYTES,
@@ -30,6 +34,8 @@ class LlmNativeFrontendTests(unittest.TestCase):
                 "vocab_size": 151936,
             }), encoding="utf-8")
             schedule = build_decode_ir(load_qwen_spec(config), max_context=64)
+            with self.assertRaisesRegex(LlmFrontendError, "requires an AWQ"):
+                load_qwen_spec(config, require_awq=True)
         self.assertEqual(schedule["host_numeric_operations"], 0)
         self.assertEqual(schedule["runtime_inputs"], ["token_id", "position", "valid_context"])
         self.assertEqual(sum(op["macro"] == "GROUPED_LINEAR" for op in schedule["operations"]), 24 * 7 + 1)
@@ -62,7 +68,9 @@ class LlmNativeFrontendTests(unittest.TestCase):
                     "zero_point": True, "version": "gemm",
                 },
             }), encoding="utf-8")
-            schedule = build_decode_ir(load_qwen_spec(config), max_context=64)
+            schedule = build_decode_ir(
+                load_qwen_spec(config, require_awq=True), max_context=64
+            )
         quantization = schedule["model"]["matrix_quantization"]
         self.assertEqual(quantization["weight"]["group_size"], 128)
         self.assertEqual(quantization["zero_point_correction"], "matrix_epilogue")

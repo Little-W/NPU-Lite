@@ -34,7 +34,11 @@ struct Options {
   std::string system_prompt;
   bool local_files_only = false;
   bool enable_thinking = false;
+#if defined(QWEN25_REQUIRE_AWQ)
+  bool require_awq = true;
+#else
   bool require_awq = false;
+#endif
 };
 
 [[noreturn]] void fail(const std::string &message) {
