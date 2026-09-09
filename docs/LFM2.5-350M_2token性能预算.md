@@ -138,10 +138,23 @@ acknowledge 后才允许 10-bit command ID 重用。
 | CModel cycle | 99,440,212 |
 | 100 MHz 等效时间 / 吞吐 | 0.99440212 s/token / 1.005629 token/s |
 | Argmax Host-L1 scalar | token 1,463，写入 `0x9e000` |
+| DMA active / DMA–compute overlap | 95,507,120 / 0 cycle |
+| DMA read / write | 263,733,504 / 6,144 byte |
+| Matrix MAC / accumulate | 80,128 / 20,032 cycle |
+| Complex / Vector active | 3,762,246 / 70,656 cycle |
+| L1 bank / Matrix hazard / DMA stall | 0 / 0 / 0 cycle |
 
 该结果没有 fault：runner 对任一 submit、run 或 query 非 `NPU_STATUS_SUCCESS` 都立即失败，
 并在结束时检查 NPU idle、Argmax 覆盖 sentinel、token 小于 65,536。完整原始输出保存在
 `.work/logs/lfm2_static_decode_cmodel_20260909_final.log`。
+
+同一门禁现已输出完整 engine telemetry，复跑日志为
+`.work/logs/lfm2_static_decode_cmodel_20260909_perf.log`。这组计数将问题收敛到一个可验证的
+事实：完整图当前把 DMA 活跃的 95,507,120 cycle 与 Matrix、Complex 完全串行，DMA–compute
+overlap 为零；L1 bank、DMA stall 和 Matrix hazard 又都为零。因此不能把当前 1.006 token/s
+归因于 PE 算力不足或 L1 bank 冲突。首个性能修改必须让权重/scale/KV 的 DMA 在双缓冲 bank
+中预取，并以 Event 只约束实际 RAW/WAR/WAW 边界；仅提升 Matrix 频率或削减少量运算无法填补
+49,440,212-cycle 差距。该计数仍是 CModel 口径，不包含 SoC DDR 控制器、命令取指和 CPU 轮询。
 
 **T=17 的 1.006 token/s 与 4K 的 0.772 token/s 不能直接当作同一个程序的线性缩放。**
 前者是 91,710 条连续完整命令、17 个有效 KV token 的实际 CModel run；后者是 367,525 条
