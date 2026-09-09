@@ -364,3 +364,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   CModel session runner 的所有 command 失败也输出 `phase` 与外层 `position`，避免把 p1 的内部命令
   错误误标为 p0。`compiler.tests.test_lfm2_static_decode_session_cmodel`（3 项）及
   `compiler.tests.test_lfm2_static_position_package`（3 项）通过。
+
+### LFM QLT1 CModel “你好”连续 position 验证
+
+- 使用同一份 QLT1 weight（SHA-256 `6cbac7a512af67ddb2cbb4c8f889527f4a80a32d6f0eb40b24f1564cb3d22c8d`）
+  和会话安全的 `position_package_p00_p11.json`，开发终端已完整执行一次 ChatML 用户输入“你好”。
+  Prompt 的 position 0..10 输入 token 为
+  `[1, 6, 6423, 708, 11754, 6400, 7, 708, 6, 64015, 708]`；position 10 输出首个生成 ID
+  `37378`，position 11 将该 ID 回灌后输出 `7592`。终端的增量 ByteLevel 解码显示为 `wegen先`。
+- runner 已提交并由前端验证 PASS：共执行 **12** 个 position（11 个 prompt 加 1 个 feedback），
+  state-init 为 10 条命令、30,780 reference cycle；会话总计 **1,344,124,260** reference cycle，
+  按 100 MHz 换算 **13.441243 s**，本机 wall time **370.235534 s**，未命中 EOS（按 2 token 上限结束）。
+  原始终端日志为 `.work/logs/lfm2_cmodel_chat_hello_restore_w0_20260909.log`。
+- 这证明真实 tokenizer、QLT1 数据平面、state-init、p0..p11 静态指令和 feedback 回灌能够在一份
+  持久 CModel 状态中完成。两 token 文本尚不构成语义/量化质量通过，后续必须以更长生成和浮点/原生量化
+  对照评估回答质量；当前终端日志只显示生成位置，不应倒推为已逐项保存每个 prompt 中间 Argmax。
