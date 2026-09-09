@@ -1,7 +1,7 @@
 module tb_npu_dma_system_to_l1_stream;
   import npu_engine_pkg::*;
 
-  localparam integer TRANSFER_BEATS = 128;
+  localparam integer TRANSFER_BEATS = 256;
   localparam integer ERROR_BEAT = 17;
   localparam logic [47:0] SOURCE_BASE = 48'h0000_0000_1000;
   localparam logic [19:0] DESTINATION_BASE = 20'h00200;

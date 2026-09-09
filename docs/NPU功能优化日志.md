@@ -924,3 +924,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Attention、Softmax、SwiGLU 和残差语义，故不能称为完整 NPU token。下一阶段先用
   双窗口/长 burst 流水隐藏每个权重 panel 的 DDR 首拍空洞，再将这些非 Linear
   节点逐项替换为静态 Complex/Matrix 指令。
+
+## 2026-09-10：DDR→L1 256-beat AXI4 burst
+
+- 将对齐 DDR→L1 快路径的最大 burst 从 128 扩展至 AXI4 允许的 **256 beat / 2 KiB**。
+  描述符仍以 8-bit `ARLEN` 形式保存 255，内部剩余拍数和 CModel 配置字段扩展为 9/16
+  bit，从而能够准确表达 256，且继续按 4 KiB 边界拆分事务。
+- 8 KiB RTL 定向回归中，16-beat 基线为 4,199 cycles；256-beat 路径为 4 笔
+  `ARLEN=255` 事务、**3,179 cycles**，相对基线减少 1,020 cycles。错误 drain 回归完整
+  接收 256 拍并在注入错误后禁止错误拍写入 L1。
+- `make -C rtl/engines dma` 通过，`make -C rtl control-test` 通过，CModel **43/43**
+  通过；协议规范、inline 缺省值和周期模型已同步更新。模型级收益在后续权重面板合并
+  后单独记录，避免把微基准结果冒充完整 token 性能。

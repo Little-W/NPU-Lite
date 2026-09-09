@@ -27,7 +27,7 @@ extern "C" {
 #define NPU_REF_CFE_FIFO_DEPTH 8u
 #define NPU_REF_DMA_OUTSTANDING 16u
 #define NPU_REF_MIF_OUTSTANDING 16u
-#define NPU_REF_DMA_MAX_BURST_BEATS 128u
+#define NPU_REF_DMA_MAX_BURST_BEATS 256u
 #define NPU_REF_L1_STARVE_LIMIT 64u
 #define NPU_REF_CME_SCRATCH_ELEMS 4096u
 
@@ -458,7 +458,7 @@ typedef struct {
     uint32_t segment_stride;
     uint32_t block_count;
     uint32_t block_bytes;
-    uint8_t burst_beats;
+    uint16_t burst_beats;
     uint8_t max_outstanding;
 } npu_dma_desc_t;
 
@@ -613,7 +613,7 @@ typedef struct {
     uint8_t cfe_fifo_depth;
     uint8_t dma_outstanding;
     uint8_t mif_outstanding;
-    uint8_t dma_max_burst_beats;
+    uint16_t dma_max_burst_beats;
     uint16_t l1_starve_limit;
     uint16_t cme_scratch_elems;
     uint32_t timeout_cycles[NPU_TIMEOUT_CLASS_NUM];

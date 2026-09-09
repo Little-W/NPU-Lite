@@ -915,12 +915,11 @@ static npu_status_t npu_wire_decode_dma(
         desc->dst_space > NPU_SPACE_DDR ||
         desc->convert_mode >= NPU_DMA_CONVERT_RESERVED ||
         burst_beats > limits->dma_max_burst_beats ||
-        burst_beats > UINT8_MAX ||
         desc->max_outstanding == 0u ||
         desc->max_outstanding > limits->dma_max_outstanding) {
         return NPU_STATUS_BAD_DESC;
     }
-    desc->burst_beats = (uint8_t)burst_beats;
+    desc->burst_beats = burst_beats;
 
     address_flags = common->op_flags &
                     (NPU_WIRE_OP_SRC0_GADDR |

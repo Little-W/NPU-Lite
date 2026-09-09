@@ -213,8 +213,8 @@ module npu_dma_datapath (
     shape_for_inner_dim - inner_index_q;
   wire [NPU_DMA_FAST_BEAT_COUNT_W-1:0] fast_requested_beats =
     (src_space == 1 && dst_space == 0)
-      ? ({1'b0, burst_beats_minus1[6:0]} + 8'd1)
-      : 8'd1;
+      ? ({1'b0, burst_beats_minus1} + 9'd1)
+      : 9'd1;
   wire [49:0] src_region_sum =
     {2'b00, src_base[47:0]} + {1'b0, src_region_bytes[48:0]};
   wire [49:0] dst_region_sum =
@@ -332,35 +332,35 @@ module npu_dma_datapath (
 
     case (transfer_src_dtype)
       NPU_DTYPE_INT8:
-        fast_burst_elements = {24'd0, fast_beats_remaining_q} << 3;
+        fast_burst_elements = {23'd0, fast_beats_remaining_q} << 3;
       NPU_DTYPE_INT16:
-        fast_burst_elements = {24'd0, fast_beats_remaining_q} << 2;
+        fast_burst_elements = {23'd0, fast_beats_remaining_q} << 2;
       default:
-        fast_burst_elements = {24'd0, fast_beats_remaining_q} << 1;
+        fast_burst_elements = {23'd0, fast_beats_remaining_q} << 1;
     endcase
 
     if (fast_row_beats >= NPU_DMA_FAST_MAX_BEATS)
       fast_row_limit = NPU_DMA_FAST_MAX_BEATS;
     else
-      fast_row_limit = {1'b0, fast_row_beats[6:0]};
+      fast_row_limit = {1'b0, fast_row_beats[7:0]};
 
-    if (fast_src_region_beats_left[45:7] != 0)
+    if (fast_src_region_beats_left[45:8] != 0)
       fast_src_region_limit = NPU_DMA_FAST_MAX_BEATS;
     else
-      fast_src_region_limit = {1'b0, fast_src_region_beats_left[6:0]};
+      fast_src_region_limit = {1'b0, fast_src_region_beats_left[7:0]};
 
-    if (fast_dst_region_beats_left[45:7] != 0)
+    if (fast_dst_region_beats_left[45:8] != 0)
       fast_dst_region_limit = NPU_DMA_FAST_MAX_BEATS;
     else
-      fast_dst_region_limit = {1'b0, fast_dst_region_beats_left[6:0]};
+      fast_dst_region_limit = {1'b0, fast_dst_region_beats_left[7:0]};
 
     if (src_space == 1 && dst_space == 0) begin
-      if (fast_page_beats_left[9:7] != 0)
+      if (fast_page_beats_left[9:8] != 0)
         fast_page_limit = NPU_DMA_FAST_MAX_BEATS;
       else
-        fast_page_limit = {1'b0, fast_page_beats_left[6:0]};
+        fast_page_limit = {1'b0, fast_page_beats_left[7:0]};
     end else begin
-      fast_page_limit = 8'd1;
+      fast_page_limit = 9'd1;
     end
 
     fast_selected_limit = fast_burst_limit_q;
@@ -515,7 +515,7 @@ module npu_dma_datapath (
     if (task_accept_i) begin
         progress_q <= 64'd0;
         fast_beat_q <= 1'b0;
-        fast_beats_remaining_q <= 8'd0;
+        fast_beats_remaining_q <= 9'd0;
     end else case (state_i)
         ST_CHECK: begin
           if (shape_start_i) begin
@@ -668,18 +668,18 @@ module npu_dma_datapath (
           end else if (write_success_i) begin
             if (fast_beat_q) begin
               progress_q <= progress_q + 64'd8;
-              if (fast_beats_remaining_q > 8'd1) begin
+              if (fast_beats_remaining_q > 9'd1) begin
                 fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
                 inner_index_q <= inner_index_q + {24'd0, fast_elements};
                 current_src_addr_q <= current_src_addr_q + 49'd8;
                 current_dst_addr_q <= current_dst_addr_q + 49'd8;
               end else if (fast_row_has_more_o) begin
-                fast_beats_remaining_q <= 8'd0;
+                fast_beats_remaining_q <= 9'd0;
                 inner_index_q <= inner_index_q + {24'd0, fast_elements};
                 current_src_addr_q <= current_src_addr_q + 49'd8;
                 current_dst_addr_q <= current_dst_addr_q + 49'd8;
               end else begin
-                fast_beats_remaining_q <= 8'd0;
+                fast_beats_remaining_q <= 9'd0;
                 inner_index_q <=
                   inner_index_q + {24'd0, fast_elements} - 1'b1;
                 current_src_addr_q <= current_src_addr_q + 49'd8 -
@@ -698,8 +698,8 @@ module npu_dma_datapath (
 
         ST_BURST_DRAIN: begin
           if (burst_drain_i) begin
-            if (fast_beats_remaining_q == 8'd1)
-              fast_beats_remaining_q <= 8'd0;
+            if (fast_beats_remaining_q == 9'd1)
+              fast_beats_remaining_q <= 9'd0;
             else
               fast_beats_remaining_q <= fast_beats_remaining_q - 1'b1;
           end
@@ -707,13 +707,13 @@ module npu_dma_datapath (
 
         ST_STREAM_WAIT: begin
           if (stream_complete_i) begin
-            progress_q <= progress_q + {53'd0, fast_beats_remaining_q, 3'd0};
+            progress_q <= progress_q + {52'd0, fast_beats_remaining_q, 3'd0};
             inner_index_q <= inner_index_q + fast_burst_elements;
             current_src_addr_q <= current_src_addr_q +
-              {38'd0, fast_beats_remaining_q, 3'd0};
+              {36'd0, fast_beats_remaining_q, 3'd0};
             current_dst_addr_q <= current_dst_addr_q +
-              {38'd0, fast_beats_remaining_q, 3'd0};
-            fast_beats_remaining_q <= 8'd0;
+              {36'd0, fast_beats_remaining_q, 3'd0};
+            fast_beats_remaining_q <= 9'd0;
           end
         end
 

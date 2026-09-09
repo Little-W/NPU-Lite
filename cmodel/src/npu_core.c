@@ -1043,7 +1043,7 @@ static uint64_t npu_dma_timing_bus_beats(uint64_t address,
 
 static uint64_t npu_dma_timing_burst_count(uint64_t address,
                                             uint64_t beats,
-                                            uint8_t requested_beats)
+                                            uint16_t requested_beats)
 {
     uint64_t burst_beats = requested_beats == 0u
                                ? 1u
@@ -1086,7 +1086,7 @@ static uint64_t npu_dma_timing_burst_count(uint64_t address,
 static uint64_t npu_dma_timing_ddr_stream(
     uint64_t address,
     uint64_t bytes,
-    uint8_t requested_beats,
+    uint16_t requested_beats,
     uint16_t first_response_latency)
 {
     uint64_t beats = npu_dma_timing_bus_beats(address, bytes);
