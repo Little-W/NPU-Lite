@@ -35,8 +35,14 @@ python3 compiler/examples/lfm2_350m/lfm2_cmodel_chat.py \
 
 `--position-manifest` 必须是编译器生成的
 `lfm2_static_decode_position_package_v1`。终端会从中取得 state-init、embedding、权重、
-KV 和 cmd128 文件，并拒绝 position 不是从 0 连续排列的包。这样 T16 单点 probe 或
-`initial_token_id=0` 的 SoC smoke 包不会被误作对话。
+KV 和 cmd128 文件，并拒绝 position 不是从 0 连续排列、缺失 weight-window 会话合同，或任一
+variant 未声明并恢复 `effective_final_weight_window=0` 的包。这样 T16 单点 probe、自然结束在
+window 15 的旧图像，或 `initial_token_id=0` 的 SoC smoke 包不会被误作对话。
+
+前端将 runner 的 `STEP` 和最终 `PASS` 视为会话协议：它逐项核对 prompt 输入 token、前一输出到
+feedback 输入的回灌链、连续 position，以及 PASS 中的 prompt/generated/program/available-program
+计数和 terminal 标志。正常聊天只流式显示生成文本和一条汇总，不显示内部 `STEP`；state-init 与错误
+诊断仍会显示，以便定位运行工件或 CModel 问题。
 
 交互模式不传 `--prompt`，并支持 `/help`、`/clear`、`/exit`。`/clear` 清除 Python 的
 ChatML 历史；下一轮仍会由 CModel 执行完整保留 prefix。当前 C runner 是一轮一个进程的
@@ -45,8 +51,7 @@ feedback token 始终位于一个真实持久 CModel session 内。
 
 每轮在输出文本后显示 raw token IDs、实际 position 数、runner 汇总 CModel cycle、以
 100 MHz 换算的目标时长和主机 wall time；它们分别代表硬件周期模型与本机 CModel 执行时间。
-runner 的 `STATE_INIT` 和错误行会立即显示，便于区分初始化、position 执行和 tokenizer
-输出问题。
+runner 的 `STATE_INIT` 和错误行会立即显示，便于区分初始化、position 执行和 tokenizer 输出问题。
 
 上例要求真实 QLT1 ordered `0..11` 包：`你好` 的 ChatML prompt 有 11 个 token，而
 生成两个 token 需要 `P+K-1=12` 个 position image。该包是有限 context 工件；终端会在

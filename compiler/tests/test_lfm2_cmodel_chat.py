@@ -65,7 +65,11 @@ def _tokenizer() -> object:
 class LFM2CModelChatTests(unittest.TestCase):
     @staticmethod
     def _write_position_package(
-        root: Path, *, first: int = 0, count: int = 2
+        root: Path,
+        *,
+        first: int = 0,
+        count: int = 2,
+        include_weight_window_contract: bool = True,
     ) -> Path:
         for name in ("state", "embedding", "weights", "kv"):
             (root / name).write_bytes(b"x")
@@ -75,11 +79,22 @@ class LFM2CModelChatTests(unittest.TestCase):
             program.write_bytes(b"x")
             variants.append(
                 {
+                    "effective_final_weight_window": 0,
                     "position": position,
                     "valid_tokens": position + 1,
                     "source_file": program.name,
                 }
             )
+        runtime = {
+            "input_token_l1_address": 0,
+            "output_token_l1_address": 0x100,
+        }
+        if include_weight_window_contract:
+            runtime["weight_window_session_contract"] = {
+                "initial_weight_window": 0,
+                "required_effective_final_weight_window": 0,
+                "selector_resets_weight_window_between_tokens": False,
+            }
         document = {
             "format": "lfm2_static_decode_position_package_v1",
             "bounded_position_range": {
@@ -87,10 +102,7 @@ class LFM2CModelChatTests(unittest.TestCase):
                 "last": first + count - 1,
                 "count": count,
             },
-            "runtime": {
-                "input_token_l1_address": 0,
-                "output_token_l1_address": 0x100,
-            },
+            "runtime": runtime,
             "shared_artifacts": {
                 "state_init": {"file": "state"},
                 "embedding": {"file": "embedding"},
@@ -102,6 +114,48 @@ class LFM2CModelChatTests(unittest.TestCase):
         manifest = root / "positions.json"
         manifest.write_text(json.dumps(document), encoding="utf-8")
         return manifest
+
+    @staticmethod
+    def _write_mock_runner(root: Path, records: list[str]) -> Path:
+        runner = root / "runner.py"
+        runner.write_text(
+            "#!/usr/bin/env python3\n"
+            + "\n".join(f"print({record!r}, flush=True)" for record in records)
+            + "\n",
+            encoding="utf-8",
+        )
+        runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
+        return runner
+
+    @staticmethod
+    def _runner_config(
+        root: Path,
+        runner: Path,
+        *,
+        programs: int,
+        stop_token_ids: tuple[int, ...] = (),
+    ) -> object:
+        artifacts = []
+        for name in ("state", "embedding", "weights", "kv"):
+            path = root / name
+            path.write_bytes(b"x")
+            artifacts.append(path)
+        position_programs = []
+        for position in range(programs):
+            path = root / f"p{position}"
+            path.write_bytes(b"x")
+            position_programs.append(path)
+        return chat.RunnerConfig(
+            executable=runner,
+            state_init=artifacts[0],
+            embedding=artifacts[1],
+            weights=artifacts[2],
+            kv=artifacts[3],
+            next_token_l1_address=0x100,
+            vocabulary_size=1000,
+            position_programs=tuple(position_programs),
+            stop_token_ids=stop_token_ids,
+        )
 
     def test_position_package_binds_artifacts_and_contiguous_programs(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -117,6 +171,33 @@ class LFM2CModelChatTests(unittest.TestCase):
             manifest = self._write_position_package(root, first=16, count=1)
             with self.assertRaisesRegex(chat.LFM2CModelChatError, "beginning at position 0"):
                 chat.load_position_package(manifest)
+
+    def test_position_package_requires_weight_window_session_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            manifest = self._write_position_package(
+                root, include_weight_window_contract=False
+            )
+            with self.assertRaisesRegex(
+                chat.LFM2CModelChatError, "weight_window_session_contract"
+            ):
+                chat.load_position_package(manifest)
+
+    def test_position_package_rejects_missing_or_nonzero_final_weight_window(self) -> None:
+        for mode in ("missing", "nonzero"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                manifest = self._write_position_package(root)
+                document = json.loads(manifest.read_text(encoding="utf-8"))
+                if mode == "missing":
+                    document["variants"][1].pop("effective_final_weight_window")
+                    expected = "missing effective_final_weight_window"
+                else:
+                    document["variants"][1]["effective_final_weight_window"] = 15
+                    expected = "effective_final_weight_window to 0"
+                manifest.write_text(json.dumps(document), encoding="utf-8")
+                with self.assertRaisesRegex(chat.LFM2CModelChatError, expected):
+                    chat.load_position_package(manifest)
 
     def test_byte_stream_waits_for_a_complete_split_utf8_code_point(self) -> None:
         tokenizer = _tokenizer()
@@ -180,7 +261,7 @@ class LFM2CModelChatTests(unittest.TestCase):
                 "print('LFM2 static decode session CModel STEP: position=0 source=prompt input=7 output=99 cycles=11', flush=True)\n"
                 "print('LFM2 static decode session CModel STEP: position=1 source=prompt input=8 output=41 cycles=22', flush=True)\n"
                 "print('LFM2 static decode session CModel STEP: position=2 source=feedback input=41 output=42 cycles=33', flush=True)\n"
-                "print('LFM2 static decode session CModel PASS: steps=3 cycles=33', flush=True)\n",
+                "print('LFM2 static decode session CModel PASS: prompt_tokens=2 generated_tokens=2 programs=3 available_programs=3 stopped=0 commands=3 cycles=33', flush=True)\n",
                 encoding="utf-8",
             )
             runner.chmod(runner.stat().st_mode | stat.S_IXUSR)
@@ -207,9 +288,147 @@ class LFM2CModelChatTests(unittest.TestCase):
         self.assertEqual(result.generated_token_ids, (41, 42))
         self.assertEqual(emitted, [41, 42])
         self.assertEqual([step.source for step in result.steps], ["prompt", "prompt", "feedback"])
+        self.assertEqual(result.pass_record.prompt_tokens, 2)
+        self.assertEqual(result.pass_record.generated_tokens, 2)
+        self.assertEqual(result.pass_record.programs, 3)
+        self.assertEqual(result.pass_record.available_programs, 3)
         self.assertEqual(result.total_cycles, 33)
         self.assertGreaterEqual(result.host_wall_seconds, 0.0)
         self.assertEqual(statuses, ["LFM2 static decode session CModel STATE_INIT: commands=1 cycles=3"])
+
+    def test_runner_rejects_a_prompt_or_feedback_token_protocol_violation(self) -> None:
+        cases = (
+            (
+                "prompt_input",
+                [
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=0 source=prompt input=8 output=41 cycles=11"
+                    ),
+                ],
+                "changed a prompt token",
+            ),
+            (
+                "position_gap",
+                [
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=1 source=prompt input=7 output=41 cycles=11"
+                    ),
+                ],
+                "STEP order differs",
+            ),
+            (
+                "feedback_input",
+                [
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=0 source=prompt input=7 output=41 cycles=11"
+                    ),
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=1 source=feedback input=99 output=42 cycles=22"
+                    ),
+                ],
+                "feedback input does not match the prior output",
+            ),
+        )
+        for name, records, expected in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                runner = self._write_mock_runner(root, records)
+                config = self._runner_config(root, runner, programs=2)
+                with self.assertRaisesRegex(chat.LFM2CModelChatError, expected):
+                    chat.CModelSessionRunner(config).run([7], 2)
+
+    def test_runner_rejects_inconsistent_pass_accounting(self) -> None:
+        steps = [
+            (
+                "LFM2 static decode session CModel STEP: "
+                "position=0 source=prompt input=7 output=99 cycles=11"
+            ),
+            (
+                "LFM2 static decode session CModel STEP: "
+                "position=1 source=prompt input=8 output=41 cycles=22"
+            ),
+            (
+                "LFM2 static decode session CModel STEP: "
+                "position=2 source=feedback input=41 output=42 cycles=33"
+            ),
+        ]
+        count_cases = (
+            ("prompt_tokens", 1),
+            ("generated_tokens", 1),
+            ("programs", 2),
+            ("available_programs", 2),
+        )
+        for field, incorrect in count_cases:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                counts = {
+                    "prompt_tokens": 2,
+                    "generated_tokens": 2,
+                    "programs": 3,
+                    "available_programs": 3,
+                }
+                counts[field] = incorrect
+                runner = self._write_mock_runner(
+                    root,
+                    [
+                        *steps,
+                        (
+                            "LFM2 static decode session CModel PASS: "
+                            f"prompt_tokens={counts['prompt_tokens']} "
+                            f"generated_tokens={counts['generated_tokens']} "
+                            f"programs={counts['programs']} "
+                            f"available_programs={counts['available_programs']} "
+                            "stopped=0 commands=3 cycles=33"
+                        ),
+                    ],
+                )
+                config = self._runner_config(root, runner, programs=3)
+                with self.assertRaisesRegex(
+                    chat.LFM2CModelChatError, f"PASS {field}="
+                ):
+                    chat.CModelSessionRunner(config).run([7, 8], 2)
+
+    def test_runner_rejects_a_pass_without_all_accounting_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runner = self._write_mock_runner(
+                root,
+                [
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=0 source=prompt input=7 output=41 cycles=11"
+                    ),
+                    "LFM2 static decode session CModel PASS: stopped=0 cycles=11",
+                ],
+            )
+            config = self._runner_config(root, runner, programs=1)
+            with self.assertRaisesRegex(chat.LFM2CModelChatError, "PASS lacks"):
+                chat.CModelSessionRunner(config).run([7], 1)
+
+    def test_runner_rejects_an_inconsistent_pass_terminal_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            runner = self._write_mock_runner(
+                root,
+                [
+                    (
+                        "LFM2 static decode session CModel STEP: "
+                        "position=0 source=prompt input=7 output=41 cycles=11"
+                    ),
+                    (
+                        "LFM2 static decode session CModel PASS: "
+                        "prompt_tokens=1 generated_tokens=1 programs=1 "
+                        "available_programs=1 stopped=1 commands=1 cycles=11"
+                    ),
+                ],
+            )
+            config = self._runner_config(root, runner, programs=1)
+            with self.assertRaisesRegex(chat.LFM2CModelChatError, "stopped flag"):
+                chat.CModelSessionRunner(config).run([7], 1)
 
     def test_command_rejects_a_short_position_bank(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -241,7 +460,7 @@ class LFM2CModelChatTests(unittest.TestCase):
                 "import sys\n"
                 "assert '--stop-token' in sys.argv\n"
                 "print('LFM2 static decode session CModel STEP: position=0 source=prompt input=7 output=2 cycles=11', flush=True)\n"
-                "print('LFM2 static decode session CModel PASS: steps=1 stopped=1', flush=True)\n",
+                "print('LFM2 static decode session CModel PASS: prompt_tokens=1 generated_tokens=1 programs=1 available_programs=2 stopped=1 commands=1 cycles=11', flush=True)\n",
                 encoding="utf-8",
             )
             runner.chmod(runner.stat().st_mode | stat.S_IXUSR)

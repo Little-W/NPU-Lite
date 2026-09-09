@@ -92,6 +92,18 @@ class RunnerStep:
 
 
 @dataclasses.dataclass(frozen=True)
+class RunnerPass:
+    """The completion accounting record emitted by the CModel session runner."""
+
+    prompt_tokens: int
+    generated_tokens: int
+    programs: int
+    available_programs: int
+    stopped: bool
+    cycles: int
+
+
+@dataclasses.dataclass(frozen=True)
 class RunnerResult:
     """Generated token IDs and the complete validated runner trace."""
 
@@ -99,9 +111,10 @@ class RunnerResult:
     steps: tuple[RunnerStep, ...]
     diagnostic_lines: tuple[str, ...]
     pass_line: str
-    total_cycles: int | None
+    pass_record: RunnerPass
+    total_cycles: int
     host_wall_seconds: float
-    stopped: bool | None
+    stopped: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -399,21 +412,58 @@ def _parse_step(line: str) -> RunnerStep | None:
     return RunnerStep(position, source, input_token, output_token, cycles)
 
 
-def _pass_integer(line: str, name: str) -> int | None:
-    """Read an optional non-negative integer from the stable PASS record."""
+def _parse_pass(line: str) -> RunnerPass | None:
+    """Parse the runner's terminal accounting record.
 
-    match = re.search(rf"(?:^|[\s:]){re.escape(name)}=([^\s]+)", line)
-    if match is None:
+    The frontend uses every count rather than treating ``PASS`` as a bare
+    success string.  A stale runner, a truncated trace, or an incompatible
+    wrapper must not be able to turn a partial execution into a chat reply.
+    """
+
+    if not line.startswith(PASS_PREFIX):
         return None
-    try:
-        result = int(match.group(1), 0)
-    except ValueError as error:
+    pairs = re.findall(r"([A-Za-z_]+)=([^\s]+)", line)
+    fields: dict[str, str] = {}
+    for name, value in pairs:
+        if name in fields:
+            raise LFM2CModelChatError(
+                f"CModel session PASS repeats the {name} field"
+            )
+        fields[name] = value
+    required = (
+        "prompt_tokens",
+        "generated_tokens",
+        "programs",
+        "available_programs",
+        "stopped",
+        "cycles",
+    )
+    missing = [name for name in required if name not in fields]
+    if missing:
         raise LFM2CModelChatError(
-            f"CModel session PASS has a malformed {name}"
-        ) from error
-    if result < 0:
-        raise LFM2CModelChatError(f"CModel session PASS has a negative {name}")
-    return result
+            "CModel session PASS lacks " + ", ".join(missing)
+        )
+    values: dict[str, int] = {}
+    for name in required:
+        try:
+            value = int(fields[name], 0)
+        except ValueError as error:
+            raise LFM2CModelChatError(
+                f"CModel session PASS has a malformed {name}"
+            ) from error
+        if value < 0:
+            raise LFM2CModelChatError(f"CModel session PASS has a negative {name}")
+        values[name] = value
+    if values["stopped"] not in (0, 1):
+        raise LFM2CModelChatError("CModel session PASS has an invalid stopped value")
+    return RunnerPass(
+        prompt_tokens=values["prompt_tokens"],
+        generated_tokens=values["generated_tokens"],
+        programs=values["programs"],
+        available_programs=values["available_programs"],
+        stopped=bool(values["stopped"]),
+        cycles=values["cycles"],
+    )
 
 
 def required_position_programs(prompt_tokens: int, maximum_new_tokens: int) -> int:
@@ -518,13 +568,22 @@ class CModelSessionRunner:
         generated: list[int] = []
         diagnostics: list[str] = []
         pass_line = ""
+        pass_record: RunnerPass | None = None
         try:
             for raw_line in process.stdout:
                 line = raw_line.rstrip("\n")
+                if pass_record is not None:
+                    if line:
+                        raise LFM2CModelChatError(
+                            "CModel session emitted output after PASS"
+                        )
+                    continue
                 step = _parse_step(line)
                 if step is None:
-                    if line.startswith(PASS_PREFIX):
+                    parsed_pass = _parse_pass(line)
+                    if parsed_pass is not None:
                         pass_line = line
+                        pass_record = parsed_pass
                     elif line:
                         diagnostics.append(line)
                         if on_status is not None:
@@ -541,6 +600,13 @@ class CModelSessionRunner:
                     and step.input_token != prompt_token_ids[step.position]
                 ):
                     raise LFM2CModelChatError("CModel session changed a prompt token")
+                if (
+                    step.source == "feedback"
+                    and step.input_token != steps[-1].output_token
+                ):
+                    raise LFM2CModelChatError(
+                        "CModel session feedback input does not match the prior output"
+                    )
                 if step.output_token >= self.config.vocabulary_size:
                     raise LFM2CModelChatError("CModel session emitted a token outside the vocabulary")
                 steps.append(step)
@@ -565,33 +631,62 @@ class CModelSessionRunner:
             )
         if not pass_line:
             raise LFM2CModelChatError("CModel session runner exited without PASS")
+        assert pass_record is not None
         if len(steps) < prompt_count or len(steps) > expected_steps:
             raise LFM2CModelChatError(
                 f"CModel session completed {len(steps)} positions, expected "
                 f"between {prompt_count} and {expected_steps}"
             )
-        if len(steps) < expected_steps:
-            if not self.config.stop_token_ids or not steps or (
-                steps[-1].output_token not in self.config.stop_token_ids
-            ):
-                raise LFM2CModelChatError(
-                    "CModel session stopped before the requested token count without "
-                    "a configured terminal token"
-                )
+        if len(steps) < expected_steps and (
+            not self.config.stop_token_ids
+            or not steps
+            or steps[-1].output_token not in self.config.stop_token_ids
+        ):
+            raise LFM2CModelChatError(
+                "CModel session stopped before the requested token count without "
+                "a configured terminal token"
+            )
         if not generated:
             raise LFM2CModelChatError("CModel session did not return a generated token")
-        total_cycles = _pass_integer(pass_line, "cycles")
-        stopped_value = _pass_integer(pass_line, "stopped")
-        if stopped_value not in (None, 0, 1):
-            raise LFM2CModelChatError("CModel session PASS has an invalid stopped value")
+        expected_generated = len(steps) - prompt_count + 1
+        expected_counts = {
+            "prompt_tokens": prompt_count,
+            "generated_tokens": expected_generated,
+            "programs": len(steps),
+            "available_programs": expected_steps,
+        }
+        actual_counts = {
+            "prompt_tokens": pass_record.prompt_tokens,
+            "generated_tokens": pass_record.generated_tokens,
+            "programs": pass_record.programs,
+            "available_programs": pass_record.available_programs,
+        }
+        for name, expected in expected_counts.items():
+            if actual_counts[name] != expected:
+                raise LFM2CModelChatError(
+                    f"CModel session PASS {name}={actual_counts[name]}, expected {expected}"
+                )
+        final_token_is_terminal = (
+            bool(self.config.stop_token_ids)
+            and steps[-1].output_token in self.config.stop_token_ids
+        )
+        if pass_record.stopped != final_token_is_terminal:
+            raise LFM2CModelChatError(
+                "CModel session PASS stopped flag disagrees with the final output token"
+            )
+        if not pass_record.stopped and len(steps) != expected_steps:
+            raise LFM2CModelChatError(
+                "CModel session PASS did not stop but executed too few position programs"
+            )
         return RunnerResult(
             generated_token_ids=tuple(generated),
             steps=tuple(steps),
             diagnostic_lines=tuple(diagnostics),
             pass_line=pass_line,
-            total_cycles=total_cycles,
+            pass_record=pass_record,
+            total_cycles=pass_record.cycles,
             host_wall_seconds=time.monotonic() - wall_started,
-            stopped=None if stopped_value is None else bool(stopped_value),
+            stopped=pass_record.stopped,
         )
 
 
@@ -755,6 +850,33 @@ def load_position_package(path: Path) -> PositionPackage:
         raise LFM2CModelChatError(
             "position package variants do not match its declared bounded range"
         )
+
+    runtime = _manifest_mapping(document.get("runtime"), "runtime")
+    weight_window_contract = _manifest_mapping(
+        runtime.get("weight_window_session_contract"),
+        "runtime.weight_window_session_contract",
+    )
+    initial_weight_window = _manifest_integer(
+        weight_window_contract.get("initial_weight_window"),
+        "runtime.weight_window_session_contract.initial_weight_window",
+    )
+    required_final_weight_window = _manifest_integer(
+        weight_window_contract.get("required_effective_final_weight_window"),
+        "runtime.weight_window_session_contract.required_effective_final_weight_window",
+    )
+    selector_resets_window = weight_window_contract.get(
+        "selector_resets_weight_window_between_tokens"
+    )
+    if (
+        initial_weight_window != 0
+        or required_final_weight_window != 0
+        or selector_resets_window is not False
+    ):
+        raise LFM2CModelChatError(
+            "position package must require each persistent-session variant to "
+            "start and end at weight window 0 without selector resets"
+        )
+
     programs: list[Path] = []
     for expected_position, raw_variant in enumerate(variants):
         variant = _manifest_mapping(raw_variant, f"variants[{expected_position}]")
@@ -769,6 +891,20 @@ def load_position_package(path: Path) -> PositionPackage:
                 "position package must provide ordered variants 0..N with "
                 "valid_tokens equal to position + 1"
             )
+        if "effective_final_weight_window" not in variant:
+            raise LFM2CModelChatError(
+                f"position package variants[{expected_position}] is missing "
+                "effective_final_weight_window"
+            )
+        effective_final_weight_window = _manifest_integer(
+            variant.get("effective_final_weight_window"),
+            f"variants[{expected_position}].effective_final_weight_window",
+        )
+        if effective_final_weight_window != required_final_weight_window:
+            raise LFM2CModelChatError(
+                f"position package variants[{expected_position}] must restore "
+                "effective_final_weight_window to 0"
+            )
         source = variant.get("source_file")
         if not isinstance(source, str) or not source:
             raise LFM2CModelChatError(
@@ -782,7 +918,6 @@ def load_position_package(path: Path) -> PositionPackage:
             )
         programs.append(program)
 
-    runtime = _manifest_mapping(document.get("runtime"), "runtime")
     input_l1 = _manifest_integer(
         runtime.get("input_token_l1_address"), "runtime.input_token_l1_address"
     )

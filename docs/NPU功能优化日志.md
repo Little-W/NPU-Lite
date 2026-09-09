@@ -380,3 +380,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 这证明真实 tokenizer、QLT1 数据平面、state-init、p0..p11 静态指令和 feedback 回灌能够在一份
   持久 CModel 状态中完成。两 token 文本尚不构成语义/量化质量通过，后续必须以更长生成和浮点/原生量化
   对照评估回答质量；当前终端日志只显示生成位置，不应倒推为已逐项保存每个 prompt 中间 Argmax。
+
+### LFM CModel 对话终端的会话协议校验
+
+- 聊天终端不再把 runner 的 `PASS` 当作单纯成功字符串：它逐个核对 `STEP` 的 position 连续性、prompt
+  输入序列、feedback 输入是否等于上一 position 输出，并核对 PASS 的
+  `prompt_tokens`、`generated_tokens`、`programs`、`available_programs` 和 `stopped`。因此截断、错位的
+  position 图或错误回灌不能以聊天结果形式返回；正常界面仍只流式显示文本与最终汇总，不显示内部 `STEP`。
+- 终端加载 position package 时还强制 `runtime.weight_window_session_contract` 的初始/要求终态为 0、禁止
+  selector 在 token 间重置窗口，并要求每个 variant 显式声明
+  `effective_final_weight_window=0`。缺失或非零的旧自然终态图像会在启动前被拒绝，避免再次进入跨 token
+  window 15 残留路径。
+- `PYTHONPATH=compiler/tvm_backend:compiler/traditional python3 -m unittest -v
+  compiler.tests.test_lfm2_cmodel_chat` 通过 **15/15**；它覆盖合法流式会话、prompt/feedback/position
+  违规、四个 PASS 计数不一致、缺失 PASS 字段以及缺失/非零 weight-window contract。配套 position-package
+  与 CModel session runner 回归共 **7/7** 通过。
