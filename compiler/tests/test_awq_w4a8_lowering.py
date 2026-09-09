@@ -53,6 +53,20 @@ def _signed32(value: int) -> int:
     return struct.unpack("<i", struct.pack("<I", value))[0]
 
 
+def _header_array_bytes(header: str, symbol: str) -> bytes:
+    match = re.search(
+        rf"{re.escape(symbol)}\[[0-9]+\]\s*=\s*\{{(.*?)\}};",
+        header,
+        re.DOTALL,
+    )
+    if match is None:
+        raise AssertionError(f"missing generated fixture array {symbol}")
+    return bytes(
+        int(value, 16)
+        for value in re.findall(r"UINT8_C\(0x([0-9a-f]{2})\)", match.group(1))
+    )
+
+
 class AwqW4A8LoweringTests(unittest.TestCase):
     def _fixture(self):
         k, n, group_size = 256, 24, 128
@@ -300,7 +314,86 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             Path(__file__).resolve().parents[2]
             / "cmodel/tests/generated/awq_mqr1_fixture.h"
         ).read_text(encoding="utf-8")
-        actual = bytes(int(value, 16) for value in re.findall(r"UINT8_C\(0x([0-9a-f]{2})\)", header))
+        actual = _header_array_bytes(header, "npu_test_awq_mqr1_record")
+        self.assertEqual(actual, expected)
+
+    def test_committed_cycle_commands_are_assembled_by_compiler(self) -> None:
+        document = {
+            "schema_version": 1,
+            "target": {"axi_addr_bits": 40},
+            "tensors": {
+                "param_ddr": {
+                    "addr": 0x8000,
+                    "space": "ddr",
+                    "dtype": "int8",
+                    "region_bytes": 192,
+                },
+                "param_l1": {
+                    "addr": 0x1040,
+                    "space": "l1",
+                    "dtype": "int8",
+                    "region_bytes": 192,
+                },
+                "a": {
+                    "addr": 0x3000,
+                    "space": "l1",
+                    "dtype": "int8",
+                    "region_bytes": 24,
+                },
+                "b": {
+                    "addr": 0x4000,
+                    "space": "l1",
+                    "dtype": "int4",
+                    "region_bytes": 192,
+                },
+                "c": {
+                    "addr": 0x5000,
+                    "space": "l1",
+                    "dtype": "int8",
+                    "region_bytes": 64,
+                },
+            },
+            "operations": [
+                {
+                    "name": "stage_mqr1",
+                    "engine": "dma",
+                    "opcode": "COPY_1D",
+                    "fields": {
+                        "common": {"src0": "param_ddr", "dst": "param_l1"},
+                        "dma": {"shape": [192], "count": 192},
+                    },
+                },
+                {
+                    "name": "direct_w4a8",
+                    "engine": "matrix",
+                    "opcode": "DIRECT_GEMM",
+                    "depends_on": ["stage_mqr1"],
+                    "fields": {
+                        "common": {"src0": "a", "src1": "b", "dst": "c"},
+                        "matrix": {
+                            "m": 1,
+                            "n": 3,
+                            "k": 17,
+                            "b_int4": True,
+                            "compact_a": True,
+                            "compact_c": True,
+                            "accumulate_c": False,
+                            "requant_profile": 1,
+                        },
+                    },
+                },
+            ],
+        }
+        compiled, expected = npu_assembler.compile_document(document)
+        self.assertEqual(compiled[0].signal_event, 0)
+        self.assertEqual(compiled[1].wait_events[0], 0)
+        header = (
+            Path(__file__).resolve().parents[2]
+            / "cmodel/tests/generated/awq_mqr1_fixture.h"
+        ).read_text(encoding="utf-8")
+        actual = _header_array_bytes(
+            header, "npu_test_awq_mqr1_cycle_commands"
+        )
         self.assertEqual(actual, expected)
 
     def test_noncontiguous_awq_groups_are_rejected(self) -> None:

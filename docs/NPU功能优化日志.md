@@ -712,3 +712,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Direct 权重。编译器生成的 192-byte fixture 又由真实 Direct CModel profile 1 执行，
   `make -C cmodel test` **43/43** 通过。该结果尚未包含模型校准得到的 activation/output
   scale、bias 衔接、完整命令 image 或首 token 数值对比，因此不构成 AWQ 整模型推理通过。
+
+### 周期级 CModel 同步可配置 Matrix 参数窗口
+
+- 修复 `npu_single_core_cycle` 与 `npu_core_top_cycle` 只把六组 DDR base
+  同步给 Engine Adapter、却遗漏 `PARAM_L1_BASE` 的问题。Scheduler 能把 profile 1
+  解码为 `PARAM_L1_BASE + 0x40`，Matrix Adapter 二次解码时却仍按复位值计算为
+  `0x40`，因此在参数内容已经由 DMA 正确写入 `0x1040` 后仍返回
+  `BAD_DESC (0x4002ff46)`。现在 TS 与全部 Engine Adapter 在同一周期使用 LSC
+  给出的参数基址。
+- 新增编译器生成的 32-byte `COPY_1D -> DIRECT_GEMM` 依赖指令 fixture，周期级
+  单核回归先由 NPU DMA 把 192-byte MQR1 从 DDR 搬入非零参数窗口，再等待 event
+  运行 `1x3x17` W4A8 Direct Matrix，并检查 DMA/Matrix terminal、完整参数记录和
+  packed INT8 数值 `[-128,-128,127]`。Python 回归逐字节确认 fixture 仍由
+  `npu_assembler` 生成，避免 C 测试常量偏离编译器编码。
+- `conda run -n tf_2_18 python -m unittest
+  compiler.tests.test_awq_w4a8_lowering` 8/8 通过；`make -C cmodel test`
+  43/43 通过。该修复闭合了 AWQ 参数 DMA staging 到 Matrix consumer 的周期链路，
+  不代表 Qwen2.5 整模型首 token 已通过。

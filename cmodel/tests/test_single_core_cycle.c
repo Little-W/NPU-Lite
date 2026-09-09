@@ -1,5 +1,6 @@
 #include "npu_single_core_cycle.h"
 #include "test_util.h"
+#include "generated/awq_mqr1_fixture.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -39,6 +40,12 @@
 #define SINGLE_TEST_MV_VECTOR_SRC1 0x00005400u
 #define SINGLE_TEST_MV_VECTOR_SRC2 0x00005800u
 #define SINGLE_TEST_MV_VECTOR_DST 0x00006800u
+
+#define SINGLE_TEST_AWQ_PARAM_DDR 0x00008000u
+#define SINGLE_TEST_AWQ_PARAM_L1 0x00001040u
+#define SINGLE_TEST_AWQ_A 0x00003000u
+#define SINGLE_TEST_AWQ_B 0x00004000u
+#define SINGLE_TEST_AWQ_C 0x00005000u
 
 #define SINGLE_TEST_CALL(expression)          \
     do {                                      \
@@ -94,6 +101,7 @@ typedef struct {
     single_test_noc_server_t noc_server;
     uint8_t core_rst_ni;
     uint8_t noc_rst_ni;
+    uint8_t descriptor_diagnostic_mode;
     uint64_t core_ticks;
     uint64_t noc_ticks;
 } single_test_env_t;
@@ -839,8 +847,10 @@ static void single_test_core_tick(
     const npu_single_core_cycle_core_inputs_t *inputs,
     npu_single_core_cycle_core_outputs_t *outputs)
 {
-    env->top.cfe.descriptor_diagnostic_mode = 1u;
-    env->top.ts.descriptor_diagnostic_mode = 1u;
+    env->top.cfe.descriptor_diagnostic_mode =
+        env->descriptor_diagnostic_mode;
+    env->top.ts.descriptor_diagnostic_mode =
+        env->descriptor_diagnostic_mode;
     npu_single_core_cycle_core_tick(
         &env->top, inputs, outputs);
     env->core_ticks++;
@@ -934,6 +944,7 @@ static int single_test_env_init(
         NPU_STATUS_SUCCESS);
     single_test_make_vector_descriptor(descriptor);
     single_test_server_reset(&env->noc_server);
+    env->descriptor_diagnostic_mode = 1u;
     env->core_rst_ni = 0u;
     env->noc_rst_ni = 0u;
     return 0;
@@ -4919,6 +4930,109 @@ static int single_test_explicit_reset_clears_stale(
     return 0;
 }
 
+static int single_test_awq_mqr1_dma_dependency(
+    single_test_env_t *env)
+{
+    npu_single_core_cycle_core_inputs_t inputs;
+    npu_single_core_cycle_core_outputs_t outputs;
+    npu_single_core_cycle_noc_outputs_t noc_outputs;
+    uint64_t command_beats[4];
+    uint32_t dma_terminal_count = 0u;
+    uint32_t matrix_terminal_count = 0u;
+    uint32_t cycle;
+    uint32_t k;
+    uint32_t column;
+
+    (void)memcpy(
+        &env->ddr[SINGLE_TEST_AWQ_PARAM_DDR],
+        npu_test_awq_mqr1_record,
+        sizeof(npu_test_awq_mqr1_record));
+    (void)memset(&env->l1[SINGLE_TEST_AWQ_PARAM_L1], 0,
+                 sizeof(npu_test_awq_mqr1_record));
+    (void)memset(&env->l1[SINGLE_TEST_AWQ_A], 0, 24u);
+    (void)memset(&env->l1[SINGLE_TEST_AWQ_B], 0, 192u);
+    (void)memset(&env->l1[SINGLE_TEST_AWQ_C], 0xa5, 64u);
+    for (k = 0u; k < 17u; k++) {
+        int32_t activation =
+            (int32_t)((k * 29u + 130u) & 0xffu) - 128;
+
+        env->l1[SINGLE_TEST_AWQ_A + (k / 8u) * 8u + (k % 8u)] =
+            (uint8_t)activation;
+        for (column = 0u; column < 3u; column++) {
+            int32_t weight =
+                (int32_t)((k * 5u + column * 3u + 1u) & 0x0fu) - 8;
+            uint32_t address = SINGLE_TEST_AWQ_B +
+                (k / 8u) * 64u + (k % 8u) * 8u + column / 2u;
+            uint8_t nibble = (uint8_t)weight & 0x0fu;
+
+            if ((column & 1u) == 0u) {
+                env->l1[address] =
+                    (uint8_t)((env->l1[address] & 0xf0u) | nibble);
+            } else {
+                env->l1[address] =
+                    (uint8_t)((env->l1[address] & 0x0fu) |
+                              (uint8_t)(nibble << 4u));
+            }
+        }
+    }
+    for (cycle = 0u; cycle < 4u; cycle++) {
+        command_beats[cycle] = single_test_get_u64(
+            npu_test_awq_mqr1_cycle_commands, (size_t)cycle * 8u);
+    }
+
+    SINGLE_TEST_CALL(single_test_wait_idle(env));
+    env->descriptor_diagnostic_mode = 0u;
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_M_AXI_ADDR_LIMIT,
+        UINT64_C(0x00000000000ffff8), 0x67u));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_PARAM_L1_LIMIT, 0x2000u, 0x68u));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_PARAM_L1_BASE, 0x1000u, 0x69u));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_PARAM_LOCK, 0u, 0x6au));
+    SINGLE_TEST_CALL(single_test_system_write(
+        env, NPU_LSC_REG_CORE_CONTROL,
+        NPU_LSC_CORE_CONTROL_START, 0x6bu));
+    SINGLE_TEST_CALL(single_test_system_cmd_burst(
+        env, command_beats, 4u, 0x6cu));
+
+    for (cycle = 0u;
+         cycle < SINGLE_TEST_MAX_CYCLES &&
+         (dma_terminal_count == 0u || matrix_terminal_count == 0u);
+         cycle++) {
+        SINGLE_TEST_CALL(single_test_noc_tick(env, &noc_outputs));
+        single_test_core_inputs(env, &inputs);
+        inputs.issue_rsp_ready_i = 1u;
+        single_test_core_tick(env, &inputs, &outputs);
+        if (outputs.ts.terminal_valid == 0u) {
+            continue;
+        }
+        TEST_CHECK(outputs.ts.terminal_status == NPU_STATUS_SUCCESS);
+        if (outputs.ts.terminal_task_id == 0u) {
+            TEST_CHECK(outputs.ts.terminal_engine == NPU_ENGINE_DMA);
+            TEST_CHECK(outputs.ts.terminal_opcode == NPU_DMA_COPY_1D);
+            dma_terminal_count++;
+        } else {
+            TEST_CHECK(outputs.ts.terminal_task_id == 1u);
+            TEST_CHECK(outputs.ts.terminal_engine == NPU_ENGINE_MATRIX);
+            TEST_CHECK(outputs.ts.terminal_opcode ==
+                       NPU_MATRIX_DIRECT_GEMM);
+            matrix_terminal_count++;
+        }
+    }
+    TEST_CHECK(dma_terminal_count == 1u);
+    TEST_CHECK(matrix_terminal_count == 1u);
+    TEST_CHECK(memcmp(
+                   &env->l1[SINGLE_TEST_AWQ_PARAM_L1],
+                   npu_test_awq_mqr1_record,
+                   sizeof(npu_test_awq_mqr1_record)) == 0);
+    TEST_CHECK((int8_t)env->l1[SINGLE_TEST_AWQ_C] == -128);
+    TEST_CHECK((int8_t)env->l1[SINGLE_TEST_AWQ_C + 1u] == -128);
+    TEST_CHECK((int8_t)env->l1[SINGLE_TEST_AWQ_C + 2u] == 127);
+    return 0;
+}
+
 static int single_test_noc_reset_clears_stale(
     single_test_env_t *env)
 {
@@ -5066,6 +5180,10 @@ int test_single_core_cycle(void)
     SINGLE_TEST_CALL(single_test_env_init(env));
     SINGLE_TEST_CALL(single_test_reset_release(env));
     SINGLE_TEST_CALL(single_test_matrix_task(env));
+
+    SINGLE_TEST_CALL(single_test_env_init(env));
+    SINGLE_TEST_CALL(single_test_reset_release(env));
+    SINGLE_TEST_CALL(single_test_awq_mqr1_dma_dependency(env));
 
     SINGLE_TEST_CALL(single_test_env_init(env));
     SINGLE_TEST_CALL(single_test_reset_release(env));

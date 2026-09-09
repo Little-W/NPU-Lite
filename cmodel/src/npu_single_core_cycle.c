@@ -2427,6 +2427,8 @@ void npu_single_core_cycle_core_tick(
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         uint32_t base;
 
+        top->engine[index].engine.wire_limits.param_l1_base =
+            top->ts.wire_limits.param_l1_base;
         for (base = 0u; base < 6u; base++) {
             top->engine[index].engine.wire_limits.gaddr_base[base] =
                 top->ts.wire_limits.gaddr_base[base];

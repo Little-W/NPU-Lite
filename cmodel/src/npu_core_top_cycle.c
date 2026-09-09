@@ -445,6 +445,8 @@ void npu_core_top_cycle_step(
     npu_core_top_eval_lsc(
         &top->lsc, &lsc_inputs, &lsc_control);
     top->ts.wire_limits.gaddr_base[0] = 0u;
+    top->ts.wire_limits.param_l1_base =
+        lsc_control.param_l1_base;
     top->ts.wire_limits.gaddr_base[1] = lsc_control.input_base;
     top->ts.wire_limits.gaddr_base[2] =
         lsc_control.weight_base +
@@ -457,6 +459,8 @@ void npu_core_top_cycle_step(
     for (index = 0u; index < NPU_TS_ENGINE_COUNT; index++) {
         uint32_t base;
 
+        top->engine[index].wire_limits.param_l1_base =
+            top->ts.wire_limits.param_l1_base;
         for (base = 0u; base < 6u; base++) {
             top->engine[index].wire_limits.gaddr_base[base] =
                 top->ts.wire_limits.gaddr_base[base];
