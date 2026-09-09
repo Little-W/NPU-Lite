@@ -122,6 +122,21 @@
 - 十个 ShortConv history 共 122,880 byte 由独立 NPU state-init image 在 session 首 token 前清零，不使用 CPU `memset`/Host-L1 bulk copy。真实 image 为 **10 条 cmd128、160 byte**，SHA-256 `6d982bef5c969b1111e53d939e0925b3ba357d34411a922dd34e744d293e9eb4`；CModel 预填 sentinel 后验证目标 122,880 byte 全零、其余 925,696 byte 不变，耗时 30,780 cycle。
 - `lfm2_soc_decode_runner.py` 与 `soc/sw/apps/lfm2_decode` 生成 fixed-position RV64 裸机 runner。真实 T=17 package 使用 91,710 cmd、1,467,360-byte command、134,217,728-byte embedding、265,502,720-byte weight、245,760-byte KV/RoPE、1,445,911-byte tokenizer 和上述 state-init；`gcc_open` `rv64im_zicsr -O3` 构建成功。runner 强制 `maximum_new_tokens=1`，仅做一次 state-init 和每 token 一写一读 L1 标量，尚不是多轮聊天或 RTL SoC E2E 通过。
 
+### 单文件连续 DDR 镜像
+
+- 初始六个 artifact 是编译器的生成、校验和增量重导出边界，并非六块物理 DDR；`lfm2.decode_t17.soc_ddr_layout.json` 已给出唯一的 M_AXI aperture 和每个 artifact 的固定物理地址。`soc/tools/lfm2_static_decode_ddr_image.py` 现在将该布局流式打成一个文件，镜像偏移严格为 `physical_address - m_axi.base`，不重写 cmd128、地址根或 16 MiB AREF 对齐。
+- 打包文件用 sparse filesystem hole 表示所有对齐空洞以及初始为零的 `work/output`；逻辑上它仍是一段从 base 到 limit（含）的连续 DDR。打包/校验以 1 MiB 有界块读写，不会把完整模型镜像载入主机内存。manifest 记录单文件名、物理 base/limit、logical byte 数、六个段的物理地址/镜像偏移/byte/SHA-256，以及命名零区和其他零洞，供后续 DPI 一次 `mmap` 消费。
+- 对真实 T=17 产物已生成 `lfm2.decode_t17.ddr.bin` 和 manifest：逻辑跨度为 **471,208,129 byte（449.379 MiB）**，六个不可变 payload 合计 **402,879,639 byte**；当前文件系统实际分配 **402,886,656 byte（384.223 MiB）**，其余 **68,328,490 byte** 经完整流式检查均为零。回读校验验证了全部六段 SHA-256 与所有零区；镜像是 `.work` 部署产物，不提交仓库。
+
+```sh
+python3 soc/tools/lfm2_static_decode_ddr_image.py pack \
+  --layout .work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.soc_ddr_layout.json \
+  --image .work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.ddr.bin \
+  --manifest .work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.ddr.manifest.json
+python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
+  --manifest .work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.ddr.manifest.json
+```
+
 ### 完整 CModel 执行门禁
 
 - `lfm2_static_decode_cmodel_runner.c` 将 embedding、weight、KV 映射到可重定位 GADDR，逐 task submit/run/query/ack，并在 `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW` 前后建立提交边界，避免 inline address 绑定旧 root。轻量门禁覆盖 1,028 条命令和 command ID `0..1023→0` 回绕。
