@@ -626,7 +626,25 @@ module tb_npu_matrix_direct_array_engine;
           compute_cycles++;
       end
       if (!done_valid)
-        $fatal(1, "%s timeout", label);
+        $fatal(1,
+               "%s timeout state=%0d group=%0d/%0d context=%0d a_group=%0d b_group=%0d accum_req=%0d accum_rsp=%0d output_pair=%0d output_rsp=%0d l1_vr=%b%b panel_vr=%b%b compute_vr=%b%b pipe=%b accum_active=%b array_ab_vr=%b%b/%b%b",
+               label, dut.u_controller.state_q,
+               dut.u_controller.compute_group_q,
+               dut.u_controller.request_group_q,
+               dut.u_controller.spatial_context_q,
+               dut.u_controller.spatial_a_group_q,
+               dut.u_controller.spatial_b_group_q,
+               dut.u_controller.accum_request_count_q,
+               dut.u_controller.accum_response_count_q,
+               dut.u_controller.output_pair_q,
+               dut.u_controller.output_response_count_q,
+               l1_req_valid, l1_req_ready,
+               panel_req_valid, panel_req_ready,
+               dut.compute_step, dut.compute_step_ready,
+               dut.compute_pipeline_pending,
+               dut.u_datapath.accum_load_active_q,
+               dut.u_datapath.array_a_valid, dut.u_datapath.array_a_ready,
+               dut.u_datapath.array_b_valid, dut.u_datapath.array_b_ready);
       if (done_status != npu_engine_pkg::NPU_STATUS_SUCCESS)
         $fatal(1, "%s status=%0d fault=%h", label, done_status,
                done_fault_addr);
@@ -873,6 +891,13 @@ module tb_npu_matrix_direct_array_engine;
     repeat (4) @(posedge clk);
     reset_n = 1'b1;
 
+    if ($test$plusargs("only_int8_m1_k1")) begin
+      run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 1, 37, 1'b1, 1'b1,
+               "int8_decode_m1_k1_compact_c_accumulate");
+      $display("TB_NPU_MATRIX_DIRECT_ARRAY_ENGINE_PASS");
+      $finish;
+    end
+
     @(negedge clk);
     array_uop_valid = 1'b1;
     array_uop_mode = 2'd1;
@@ -898,6 +923,10 @@ module tb_npu_matrix_direct_array_engine;
              "w4a8_general_compact_a", 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 1024, 0, 1'b1, 1'b1,
              "w4a8_decode_m1_cached_a", 1'b1);
+    /* This is the smallest normal-INT8 decode tile that reloads compact C.
+     * LFM T17 uses this exact M=1/N=16/K=1 continuation form. */
+    run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 1, 37, 1'b1, 1'b1,
+             "int8_decode_m1_k1_compact_c_accumulate");
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 13, 65, 0, 1'b1, 1'b1,
              "w4a8_native_q4_block_partials", 1'b1, 1'b1);
     run_case(npu_engine_pkg::NPU_DTYPE_INT8, 1, 16, 2048, 0, 1'b1, 1'b1,

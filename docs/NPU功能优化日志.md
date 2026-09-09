@@ -211,6 +211,13 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 相同 T17 pipeline 完整重跑仍输出 token **535**、112,020/112,020 task success、111,054,387 cycle。外部 DMA read 的 **263,729,920 / 263,733,504 byte（99.998641%）** 已走对齐 64-beat stream，计 **515,290** transactions、**46,363,780** reference cycle，即 **5.688275 byte/cycle**；scalar read/write 仅为 3,584/6,144 byte。当前 aggregate `dma_active=108,155,644` 还含 L1 destination **33,264,755** cycle 和 element **28,082,747** cycle等串行参考项，故 `total-read-bytes / dma_active` 不是实测 DDR bus bandwidth。
 - 该归因表明连续 DDR image、主权重重排和 64-beat lowering 已在 CModel fast path 生效；后续应以 RTL MIF 的 beat、outstanding、L1 port 和 DMA/compute overlap 计数验证可重叠性，不能仅继续压缩 artifact 文件数量。完整原始输出位于 `.work/logs/lfm2_static_decode_t17_dma_profile_20260909.log`，其结论不替代 RTL SoC token 或板级吞吐验证。
 
+### Direct INT8 紧凑 C 续算的 panel 死锁修复
+
+- 完整 T=17 RTL SoC 长跑在越过 Cached-A 流控故障后，于约 27,000,000 cycle 停在 decode completed=`9666`；profile 对应的首个未完成候选为 layer 2 attention 的 `DIRECT_GEMM`，`M=1,N=16,K=1`、INT8×INT8、`compact_a=1`、`compact_c=1`、`accumulate_c=1`。这不是合法的大计算量等待：该形状只应发射一个 1×16 PE step；当时尚未生成 UART token。
+- controller 原先在 `ST_TILE_SETUP` 对紧凑 C 的累加续算同时接受 scalar-L1 的旧 C 读取和首个 operand panel 请求。后者的 response 到达 `ST_ACCUM_LOAD` 时没有消费路径，因而可永久占住 panel channel，随后 `ST_PANEL_PRIME` 无法发出真正的首个 A/B panel。现在仅在**非** `accumulate_c` 的 tile setup 发首个 operand panel；续算在八个 C word 装载完成后，由既有 `ST_PANEL_PRIME` 发起，保持数据顺序、C 累加和后续满速 panel 预取不变。
+- `make -C rtl/engines matrix-direct-array DIRECT_ARRAY_PLUSARGS='+only_int8_m1_k1'` 对精确 INT8 `M=1,N=16,K=1`、紧凑 A/C、非零 C seed 的场景通过：34 cycle、1 个 PE step，逐列 INT32 C 结果与 seed 加乘积一致。完整 `matrix-direct-array` 回归、`make -C rtl direct-l1-test`（真实 L1，K=511 仍为 32/32 连续 issue）和 `make -C rtl/engines matrix-cache-credit` 均通过。
+- 上述结果只证明该 RTL 控制死锁已由最小场景复现并修正；完整 SoC 必须从新的 binary 重跑并越过 command 9666，随后才可判断是否存在后续阻塞或是否输出 token。
+
 ### Cached-A 流控与完整 SoC token 路径
 
 - `NPU_SOC_LFM2_FULL_TOKEN=1` 将 T=17 裸机 SoC harness 从原有的“state-init 完成且首条 decode 被接受”有界 smoke 扩展为等待 **91,710** 条 token program 全部完成及 UART `SOC_LFM2_STATIC_DECODE_PASS tokens=1`。进度行同时记录 accepted、submitted/completed、DMA、DDR 读写、未映射访问、PC 和 host wall time；默认 smoke 行为不变。

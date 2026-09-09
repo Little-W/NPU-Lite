@@ -324,7 +324,13 @@ module npu_matrix_direct_array_controller (
       panel_req_valid_o = 1'b1;
       panel_req_dtype_o = NPU_DTYPE_INT32;
       panel_req_pair_o = 3'd0;
-    end else if ((state_q == ST_TILE_SETUP && !use_a_cache) ||
+    /* A compact-C continuation uses the scalar L1 port during TILE_SETUP.
+     * It must not also launch the first operand panel: that panel response
+     * has no consumer in ST_ACCUM_LOAD and can hold the shared panel channel
+     * indefinitely.  PANEL_PRIME issues it after all eight C words have
+     * reached the accumulator contexts. */
+    end else if ((state_q == ST_TILE_SETUP && !accumulate_c_q &&
+                  !use_a_cache) ||
         state_q == ST_PANEL_PRIME ||
         ((state_q == ST_PANEL_WAIT || state_q == ST_COMPUTE) &&
          request_more_panel && (!use_a_cache || a_cache_panel_credit))) begin
@@ -690,6 +696,22 @@ module npu_matrix_direct_array_controller (
                           {12'd0, compact_a_group_bytes_q};
     end
   end
+
+`ifndef SYNTHESIS
+  /* Compact M=1 C is served by the scalar L1 port.  A continuation must
+   * consume all eight packed C words before its first operand panel enters
+   * the panel path; otherwise a response would be stranded while this state
+   * has no panel response consumer. */
+  always @(posedge clk_i) begin
+    if (compact_c_q && accumulate_c_q &&
+        (state_q == ST_TILE_SETUP || state_q == ST_ACCUM_LOAD) &&
+        panel_req_valid_o)
+      $fatal(1, "Direct compact-C continuation issued an operand panel before C load completed");
+    if (compact_c_q && accumulate_c_q && state_q == ST_PANEL_PRIME &&
+        accum_response_count_q != 4'd8)
+      $fatal(1, "Direct compact-C continuation primed operands before all C words arrived");
+  end
+`endif
 
   // The common engine interface retains the full descriptor. Direct Array
   // uses the panel path for A/B and legacy C, and the scalar L1 path for the
