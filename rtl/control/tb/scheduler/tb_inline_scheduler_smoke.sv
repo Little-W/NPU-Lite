@@ -976,6 +976,15 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "direct Matrix instruction expansion is incorrect");
     end
 
+    decode_cmd[11:6] = 6'd3;
+    #1;
+    if (!decode_valid ||
+        decode_desc[16'h5c * 8 + 5] != 1'b1 ||
+        decode_desc[16'h30 * 8 +: 64] != 64'h0000_0000_0000_08c0 ||
+        decode_desc[16'h9c * 8 +: 32] != 32'd16 ||
+        decode_desc[16'ha8 * 8 +: 32] != 32'd192)
+      $fatal(1, "direct Matrix requant profile expansion is incorrect");
+
     decode_cmd = make_command(
       6'd35, 10'h003, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
     );

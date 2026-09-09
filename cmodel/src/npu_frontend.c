@@ -108,6 +108,10 @@ npu_status_t npu_model_submit_wire(npu_model_t *model,
     npu_frontend_store_u64(cmd_wire, 8u, high_beat);
     npu_wire_limits_reference(&limits);
     limits.l1_bytes = model->config.l1_bytes;
+    /* The transaction-level frontend has no LSC register file.  Its inline
+     * parameter window is rooted at L1 byte zero; the cycle model below
+     * supplies the programmed PARAM_L1_BASE value. */
+    limits.param_l1_base = 0u;
     limits.gaddr_limit = model->gaddr_addr_limit + UINT64_C(8);
     for (uint32_t base = 0u; base < 6u; base++) {
         limits.gaddr_base[base] = model->gaddr_base[base];

@@ -1098,6 +1098,34 @@ static int inline_test_direct_matrix_w4a8(
     TEST_CHECK(meta.matrix_a_pack_format == 12u);
     TEST_CHECK(meta.matrix_b_pack_format == 13u);
 
+    inline_payload_set(payload, 6u, 6u, 3u);
+    cmd = inline_command(
+        payload, 36u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+    TEST_CHECK(request.desc.matrix.requant_enable == 1u);
+    TEST_CHECK(request.desc.matrix.requant_addr ==
+               (uint64_t)limits->param_l1_base + 3u * 64u);
+    TEST_CHECK(request.desc.matrix.requant_count == direct_n);
+    TEST_CHECK(request.desc.matrix.requant_region_bytes == 64u + direct_n * 8u);
+
+    /* Restore the legacy INT32 path for the existing arithmetic check. */
+    inline_payload_set(payload, 6u, 6u, 0u);
+    cmd = inline_command(
+        payload, 36u, NPU_ENGINE_MATRIX,
+        NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
+    inline_wire(&cmd, wire, &low, &high);
+    TEST_CHECK_STATUS(
+        npu_wire_decode_task(
+            wire, sizeof(wire), (const uint8_t *)0, 0u,
+            limits, &request, &meta),
+        NPU_STATUS_SUCCESS);
+
     for (k = 0u; k < direct_k; k++) {
         int32_t value = (int32_t)((k * 29u + 130u) & 0xffu) - 128;
         inline_l1[direct_a_addr + (k / 8u) * 8u + (k % 8u)] =

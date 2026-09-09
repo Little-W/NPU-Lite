@@ -556,3 +556,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `make -C rtl/engines matrix-requant` 通过，测试覆盖两拍连续输入、非零 activation/weight/
   output zero point、weight sum、RNE 和 INT8 输出范围。当前提交仅建立并验证流水原语；
   Direct 参数读取、指令选择和 packed 写回仍需接入后才能声明端到端 Matrix 重量化完成。
+
+### Direct Matrix 重量化 profile 指令 ABI
+
+- 复用已有 idle-only `PARAM_L1_BASE` 配置寄存器作为模型级 Matrix 参数窗口基址，
+  未增加 Matrix 专用重复 CSR。`DIRECT_GEMM[11:6]` 从保留字段改为
+  `matrix_requant_profile`：0 保持旧 INT32 写回，1～63 指向
+  `PARAM_L1_BASE + profile×64` 的 `MQR1` 记录。旧命令编码保持兼容。
+- Inline Decode 对非零 profile 生成 `matrix_flags.requant_enable`、`aux1` 参数地址、
+  N 个 entry 和 `64+N×8` region bytes；CModel inline decoder使用相同公式。驱动新增
+  profile setter，assembler 新增 `requant_profile` 字段，并只在非零 profile 时允许
+  Direct 的非 INT32 目标 tensor。
+- 通过 `make driver-test`、assembler **44/44**、CModel **43/43** 和独立
+  `tb_inline_scheduler_smoke`。这些结果证明命令编码和描述符展开一致；Direct RTL 尚未
+  读取 header/entry，也尚未完成 packed 量化写回，因此本项不构成 AWQ 端到端通过。

@@ -1000,6 +1000,18 @@ int npu_drv_matrix_direct_gemm_w6a8_block_partials_payload_encode(
     return NPU_DRV_OK;
 }
 
+int npu_drv_matrix_direct_requant_profile_set(
+    npu_drv_payload80_t *payload,
+    uint8_t requant_profile)
+{
+    if (payload == (npu_drv_payload80_t *)0 || requant_profile > 63u) {
+        return NPU_DRV_EINVAL;
+    }
+    payload->lo &= ~(UINT64_C(0x3f) << 6u);
+    payload->lo |= (uint64_t)requant_profile << 6u;
+    return NPU_DRV_OK;
+}
+
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command)
 {

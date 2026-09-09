@@ -702,6 +702,7 @@ static npu_status_t npu_inline_decode_matrix(
     memset(desc, 0, sizeof(*desc));
     if (cmd->opcode == NPU_MATRIX_DIRECT_GEMM) {
         uint32_t group_count;
+        uint32_t requant_profile;
         uint64_t a_tiles;
         uint64_t b_tiles;
         uint64_t c_tiles;
@@ -726,7 +727,11 @@ static npu_status_t npu_inline_decode_matrix(
             (uint8_t)npu_inline_bits(cmd, 2u, 1u);
         desc->direct_q4_block_partials =
             (uint8_t)npu_inline_bits(cmd, 4u, 1u);
-        if (npu_inline_bits(cmd, 6u, 6u) != 0u ||
+        requant_profile = (uint32_t)npu_inline_bits(cmd, 6u, 6u);
+        if ((requant_profile != 0u &&
+             ((uint64_t)limits->param_l1_base +
+                  (uint64_t)requant_profile * 64u + 192u >
+              limits->l1_bytes)) ||
             (desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
             (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
             (desc->direct_b_q6 != 0u && a_dtype != NPU_DTYPE_INT8) ||
@@ -813,6 +818,13 @@ static npu_status_t npu_inline_decode_matrix(
         desc->direct_panel_layout = 1u;
         desc->direct_accumulate_c =
             (uint8_t)npu_inline_bits(cmd, 0u, 1u);
+        if (requant_profile != 0u) {
+            desc->requant_enable = 1u;
+            desc->requant_addr = (uint64_t)limits->param_l1_base +
+                (uint64_t)requant_profile * 64u;
+            desc->requant_count = desc->n;
+            desc->requant_region_bytes = 64u + desc->n * 8u;
+        }
         desc->final_output = 1u;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;
         desc->overflow_mode = NPU_OVERFLOW_SATURATE;

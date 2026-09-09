@@ -730,6 +730,11 @@ int npu_drv_matrix_direct_gemm_w6a8_block_partials_payload_encode(
     uint16_t k,
     uint8_t compact_a,
     npu_drv_payload80_t *payload);
+/* Select a 64-byte Matrix requant record relative to PARAM_L1_BASE.
+ * Profile zero preserves the legacy INT32 Direct writeback. */
+int npu_drv_matrix_direct_requant_profile_set(
+    npu_drv_payload80_t *payload,
+    uint8_t requant_profile);
 int npu_drv_cmd128_encode(const npu_drv_cmd_fields_t *fields,
                           npu_drv_cmd128_t *command);
 int npu_drv_cmd128_decode(const npu_drv_cmd128_t *command,

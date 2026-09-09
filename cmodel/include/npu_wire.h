@@ -25,6 +25,7 @@ extern "C" {
  */
 typedef struct {
     uint32_t l1_bytes;
+    uint32_t param_l1_base;
     uint64_t gaddr_limit;
     uint64_t gaddr_base[6];
     uint16_t dma_max_burst_beats;

@@ -1113,8 +1113,22 @@ def encode_matrix_payload(
     if opcode_name == "DIRECT_GEMM":
         if bias:
             raise fail(f"{location}.aux0", "DIRECT_GEMM has no bias input")
-        if c_dtype != "int32":
-            raise fail(f"{location}.dst.dtype", "DIRECT_GEMM requires int32 output")
+        requant_profile = parse_int(
+            fields.get("requant_profile", 0),
+            f"{location}.requant_profile",
+            0,
+            63,
+        )
+        if requant_profile == 0 and c_dtype != "int32":
+            raise fail(
+                f"{location}.dst.dtype",
+                "DIRECT_GEMM without a requant profile requires int32 output",
+            )
+        if requant_profile != 0 and c_dtype not in ("int4", "int8", "int16", "int32"):
+            raise fail(
+                f"{location}.dst.dtype",
+                "DIRECT_GEMM requant output must be int4/int8/int16/int32",
+            )
         m = parse_int(fields.get("m"), f"{location}.m", 1, 16)
         n = parse_int(fields.get("n"), f"{location}.n", 1, 16)
         if a_dtype == "int4":
@@ -1220,6 +1234,13 @@ def encode_matrix_payload(
             5,
             1,
             f"{location}.b_q6",
+        )
+        payload = pack_field(
+            payload,
+            requant_profile,
+            6,
+            6,
+            f"{location}.requant_profile",
         )
     elif opcode_name == "BMM":
         if bias:

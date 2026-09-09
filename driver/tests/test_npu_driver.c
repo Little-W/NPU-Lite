@@ -768,6 +768,14 @@ static int test_references_and_payload(void)
     CHECK(((payload.lo >> 3u) & 1u) == 0u);
     CHECK(((payload.lo >> 2u) & 1u) == 1u);
     CHECK(((payload.lo >> 12u) & 0x3fffu) == 2047u);
+    CHECK(npu_drv_matrix_direct_requant_profile_set(
+              &payload, 17u) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 6u) & 0x3fu) == 17u);
+    CHECK(npu_drv_matrix_direct_requant_profile_set(
+              &payload, 0u) == NPU_DRV_OK);
+    CHECK(((payload.lo >> 6u) & 0x3fu) == 0u);
+    CHECK(npu_drv_matrix_direct_requant_profile_set(
+              &payload, 64u) == NPU_DRV_EINVAL);
     CHECK(npu_drv_matrix_direct_gemm_w6a8_block_partials_payload_encode(
               0x40u, 0x80u, 0xc0u, 16u, 2049u, 1u, &payload) ==
           NPU_DRV_EINVAL);
