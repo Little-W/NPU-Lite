@@ -4317,6 +4317,48 @@ int main(int argc, char **argv)
             plan["capability_gates"]["static_decode_dispatch_manifest_emitted"]
         )
 
+    def test_static_decode_can_explicitly_emit_an_ordered_lm_head_tail(self) -> None:
+        """The serial replay mode keeps the deployed pipeline default intact."""
+
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        document = lfm2_static_frontend.build_static_decode_token_kernel_document(
+            plan, position=16, lm_head_pipeline_segment_count=0
+        )
+        operations, image = lfm2_static_frontend.npu_assembler.compile_document(
+            document
+        )
+
+        self.assertEqual(len(operations), 91_710)
+        self.assertEqual(len(image), 91_710 * 16)
+        self.assertFalse(document["metadata"]["lm_head_pipeline_enabled"])
+        self.assertEqual(document["metadata"]["lm_head_pipeline_segment_count"], 0)
+        self.assertEqual(
+            document["metadata"]["lm_head_pipeline_dependency_event_count"], 0
+        )
+        self.assertIsNone(
+            document["metadata"]["lm_head_pipeline_event_group_segments"]
+        )
+        self.assertEqual(
+            document["metadata"]["lm_head_pipeline_event_rearm_command_count"], 0
+        )
+        self.assertIsNone(document["metadata"]["tail_l1_layout"]["pipeline_range"])
+        self.assertFalse(
+            any(
+                operation["opcode"] == "EVENT_REARM"
+                for operation in document["operations"]
+            )
+        )
+        self.assertTrue(
+            all(
+                operation["flags"].get("ordered", False)
+                for operation in document["operations"]
+            )
+        )
+        self.assertTrue(
+            all(not operation.get("depends_on") for operation in document["operations"])
+        )
+
     def test_static_decode_backbone_gate_pipeline_is_explicit_and_scoped(self) -> None:
         """A selected Q4 gate overlaps only inside its documented stage arena."""
 

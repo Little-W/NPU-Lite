@@ -151,7 +151,56 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
             completed.stdout,
         )
         self.assertIn(
-            "PASS: prompt_tokens=2 generated_tokens=2 programs=3 commands=4",
+            "PASS: prompt_tokens=2 generated_tokens=2 programs=3 "
+            "available_programs=3 stopped=0 commands=4",
+            completed.stdout,
+        )
+
+    def test_runner_stops_after_a_generated_terminal_token(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            directory = Path(raw_directory)
+            runner = self._build_runner(directory)
+            state_init = directory / "state-init.cmd128"
+            state_init.write_bytes(self._fill_image(99, 0x200))
+            programs = []
+            for position, token in enumerate((11, 22, 33)):
+                program = directory / f"position_{position}.cmd128"
+                program.write_bytes(self._fill_image(token, 0x100))
+                programs.append(program)
+            embedding = directory / "embedding.bin"
+            weights = directory / "weights.bin"
+            kv = directory / "kv.bin"
+            for image in (embedding, weights, kv):
+                image.write_bytes(bytes(8))
+
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(state_init),
+                    str(embedding),
+                    str(weights),
+                    str(kv),
+                    "7,8",
+                    "0x100",
+                    "64",
+                    *(str(program) for program in programs),
+                    "--stop-token",
+                    "22",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        self.assertIn(
+            "STEP: position=1 source=prompt input=8 output=22 commands=1",
+            completed.stdout,
+        )
+        self.assertNotIn("STEP: position=2", completed.stdout)
+        self.assertIn(
+            "PASS: prompt_tokens=2 generated_tokens=1 programs=2 "
+            "available_programs=3 stopped=1 commands=3",
             completed.stdout,
         )
 

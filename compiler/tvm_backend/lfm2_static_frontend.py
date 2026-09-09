@@ -9151,6 +9151,7 @@ def build_static_decode_dispatch_manifest(
     restore_final_weight_window: bool = False,
     include_documents: bool = False,
     backbone_ffn_pipeline_layers: Sequence[int] | None = None,
+    lm_head_pipeline_segment_count: int | None = None,
 ) -> dict[str, Any]:
     """Compose a full, position-specialized 16-layer decode backbone.
 
@@ -9166,6 +9167,10 @@ def build_static_decode_dispatch_manifest(
     ``backbone_ffn_pipeline_layers`` is an optional compile-time experiment:
     each selected layer pipelines its Q4 FFN gate panels inside a documented
     transient L1 region while ordered barriers isolate the stage boundary.
+    ``lm_head_pipeline_segment_count`` selects how many Q6 LM Head panels use
+    dependency scheduling.  ``None`` preserves the deployed default of all
+    panels.  ``0`` keeps the same dataflow but emits a fully ordered tail,
+    which is useful when an ordered reference artifact must be replayed.
     """
 
     layers = plan.get("layers")
@@ -9372,16 +9377,37 @@ def build_static_decode_dispatch_manifest(
     # The tail owns only the released low scratch arena.  Keep every address
     # here, rather than inheriting the final-tail defaults implicitly: the
     # complete-token allocator must make its non-overlap contract auditable.
-    lm_head_pipeline_segments = len(
+    lm_head_segment_capacity = len(
         plan["linear_plans"]["token_embd.weight"]["segments"]
     )
-    if lm_head_pipeline_segments < 1:
+    if lm_head_segment_capacity < 1:
         raise LFM2FrontendError("static decode LM Head has no pipeline segments")
+    if lm_head_pipeline_segment_count is None:
+        lm_head_pipeline_segments = lm_head_segment_capacity
+    elif (
+        not isinstance(lm_head_pipeline_segment_count, int)
+        or isinstance(lm_head_pipeline_segment_count, bool)
+        or lm_head_pipeline_segment_count < 0
+        or lm_head_pipeline_segment_count > lm_head_segment_capacity
+    ):
+        raise LFM2FrontendError(
+            "static decode lm_head_pipeline_segment_count is outside the "
+            "LM Head segment range"
+        )
+    else:
+        lm_head_pipeline_segments = int(lm_head_pipeline_segment_count)
+    lm_head_pipeline_enabled = lm_head_pipeline_segments > 0
     tail_l1_layout = {
         "scratch_range": {"start": 0x60000, "end": 0x68000},
-        "pipeline_range": {"start": 0x70000, "end": 0x7C000},
+        "pipeline_range": (
+            {"start": 0x70000, "end": 0x7C000}
+            if lm_head_pipeline_enabled
+            else None
+        ),
         "pipeline_range_lifetime": (
             "released_backbone_residual_arena_after_final_layer"
+            if lm_head_pipeline_enabled
+            else None
         ),
         "final_residual_l1_addr": int(current_residual["int8_l1_addr"]),
         "norm_gamma_l1_addr": STATIC_DECODE_TAIL_NORM_GAMMA_L1,
@@ -9391,12 +9417,26 @@ def build_static_decode_dispatch_manifest(
         "weight_l1_addr": STATIC_DECODE_TAIL_WEIGHT_L1,
         "partial_l1_addr": STATIC_DECODE_TAIL_PARTIAL_L1,
         "scale_l1_addr": STATIC_DECODE_TAIL_SCALE_L1,
-        "pipeline_weight_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1),
-        "pipeline_partial_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1),
-        "pipeline_scale_l1_addrs": list(STATIC_DECODE_TAIL_PIPELINE_SCALE_L1),
+        "pipeline_weight_l1_addrs": (
+            list(STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1)
+            if lm_head_pipeline_enabled
+            else None
+        ),
+        "pipeline_partial_l1_addrs": (
+            list(STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1)
+            if lm_head_pipeline_enabled
+            else None
+        ),
+        "pipeline_scale_l1_addrs": (
+            list(STATIC_DECODE_TAIL_PIPELINE_SCALE_L1)
+            if lm_head_pipeline_enabled
+            else None
+        ),
         "pipeline_segment_count": lm_head_pipeline_segments,
         "pipeline_event_group_segments": (
             STATIC_DECODE_LM_HEAD_PIPELINE_EVENT_GROUP_SEGMENTS
+            if lm_head_pipeline_enabled
+            else None
         ),
         "logits_l1_addr": STATIC_DECODE_TAIL_LOGITS_L1,
         "next_token_l1_addr": STATIC_DECODE_NEXT_TOKEN_L1,
@@ -9600,6 +9640,7 @@ def build_static_decode_dispatch_manifest(
             "output_token_l1_address": next_token_l1_addr,
             "next_token_bytes": 4,
             "tail_l1_layout": copy.deepcopy(tail_l1_layout),
+            "lm_head_pipeline_enabled": lm_head_pipeline_enabled,
             "lm_head_pipeline_segment_count": int(
                 tail_metadata["lm_head_pipeline_segment_count"]
             ),
@@ -9653,6 +9694,7 @@ def build_static_decode_token_kernel_document(
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
     backbone_ffn_pipeline_layers: Sequence[int] | None = None,
+    lm_head_pipeline_segment_count: int | None = None,
 ) -> dict[str, Any]:
     """Merge one fixed-position full decode token into ordered cmd128 IR."""
 
@@ -9663,6 +9705,7 @@ def build_static_decode_token_kernel_document(
         restore_final_weight_window=restore_final_weight_window,
         include_documents=True,
         backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
+        lm_head_pipeline_segment_count=lm_head_pipeline_segment_count,
     )
     programs: list[tuple[str, Mapping[str, Any]]] = []
     for item in manifest["dispatch_programs"]:
@@ -9706,6 +9749,7 @@ def write_static_decode_token_image(
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
     backbone_ffn_pipeline_layers: Sequence[int] | None = None,
+    lm_head_pipeline_segment_count: int | None = None,
 ) -> dict[str, Any]:
     """Assemble and atomically persist one fixed-position token cmd128 image.
 
@@ -9722,6 +9766,7 @@ def write_static_decode_token_image(
         position_l1_addr=position_l1_addr,
         restore_final_weight_window=restore_final_weight_window,
         backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
+        lm_head_pipeline_segment_count=lm_head_pipeline_segment_count,
     )
     operations, image = npu_assembler.compile_document(document)
     destination = Path(output)
@@ -9770,6 +9815,7 @@ def write_static_decode_token_image(
         ),
         "runtime_cpu_float_math": bool(metadata["runtime_cpu_float_math"]),
         "tail_l1_layout": copy.deepcopy(metadata["tail_l1_layout"]),
+        "lm_head_pipeline_enabled": bool(metadata["lm_head_pipeline_enabled"]),
         "lm_head_pipeline_segment_count": int(
             metadata["lm_head_pipeline_segment_count"]
         ),
@@ -9825,6 +9871,7 @@ def write_static_decode_dispatch_manifest(
     restore_final_weight_window: bool = False,
     include_documents: bool = False,
     backbone_ffn_pipeline_layers: Sequence[int] | None = None,
+    lm_head_pipeline_segment_count: int | None = None,
 ) -> dict[str, Any]:
     """Persist an auditable position-specialized dispatch manifest."""
 
@@ -9835,6 +9882,7 @@ def write_static_decode_dispatch_manifest(
         restore_final_weight_window=restore_final_weight_window,
         include_documents=include_documents,
         backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
+        lm_head_pipeline_segment_count=lm_head_pipeline_segment_count,
     )
     destination = Path(output)
     temporary = destination.with_name(destination.name + ".tmp")

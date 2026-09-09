@@ -6,7 +6,7 @@
  *   lfm2_static_decode_session_cmodel_runner <state-init.cmd128>
  *       <embedding.bin> <weights.bin> <kv.bin> <prompt-token-list>
  *       <next-token-l1-address> <vocabulary-size> <position0.cmd128>
- *       [<position1.cmd128> ...]
+ *       [<position1.cmd128> ...] [--stop-token <id> ...]
  *
  * ``prompt-token-list`` is a non-empty comma-separated list of uint32 token
  * IDs.  Program zero consumes its first ID, program one consumes the second
@@ -36,6 +36,7 @@
 #define COMMAND_BYTES 16u
 #define TOKEN_SENTINEL UINT32_C(0xffffffff)
 #define MAX_BATCH_IDS NPU_MAX_TASKS
+#define MAX_STOP_TOKENS 16u
 
 typedef struct {
     uint64_t weight_window_commands;
@@ -110,6 +111,17 @@ static int parse_token_list(const char *text, uint32_t vocabulary_size,
 fail:
     free(parsed);
     return -1;
+}
+
+static int is_stop_token(uint32_t token, const uint32_t *stop_tokens,
+                         uint32_t stop_count)
+{
+    uint32_t index;
+
+    for (index = 0u; index < stop_count; ++index) {
+        if (token == stop_tokens[index]) return 1;
+    }
+    return 0;
 }
 
 static int file_size(const char *path, size_t *bytes)
@@ -378,7 +390,10 @@ int main(int argc, char **argv)
     uint32_t vocabulary_size;
     uint32_t *prompt_tokens = NULL;
     uint32_t prompt_count = 0u;
-    uint32_t program_count;
+    const char **program_paths = NULL;
+    uint32_t program_count = 0u;
+    uint32_t stop_tokens[MAX_STOP_TOKENS];
+    uint32_t stop_count = 0u;
     uint64_t weight_root;
     uint64_t after_weights;
     uint64_t kv_root;
@@ -395,13 +410,15 @@ int main(int argc, char **argv)
     uint32_t last_output = TOKEN_SENTINEL;
     int exit_code = 1;
     uint32_t position;
+    uint32_t executed_program_count = 0u;
+    int stopped = 0;
 
     if (argc < 9) {
         fprintf(stderr,
                 "usage: %s <state-init.cmd128> <embedding.bin> <weights.bin> "
                 "<kv.bin> <prompt-token-list> <next-token-l1-address> "
                 "<vocabulary-size> <position0.cmd128> "
-                "[<position1.cmd128> ...]\n",
+                "[<position1.cmd128> ...] [--stop-token <id> ...]\n",
                 argv[0]);
         return 2;
     }
@@ -419,7 +436,28 @@ int main(int argc, char **argv)
         fprintf(stderr, "invalid scalar handoff or prompt token list\n");
         return 2;
     }
-    program_count = (uint32_t)(argc - 8);
+    program_paths = (const char **)calloc((size_t)(argc - 8), sizeof(*program_paths));
+    if (program_paths == NULL) {
+        fprintf(stderr, "cannot allocate position-program list\n");
+        goto cleanup;
+    }
+    {
+        int argument_index;
+
+        for (argument_index = 8; argument_index < argc; ++argument_index) {
+            if (strcmp(argv[argument_index], "--stop-token") == 0) {
+                if (argument_index + 1 >= argc || stop_count >= MAX_STOP_TOKENS ||
+                    parse_u32(argv[++argument_index], &stop_tokens[stop_count]) != 0 ||
+                    stop_tokens[stop_count] >= vocabulary_size) {
+                    fprintf(stderr, "invalid --stop-token argument\n");
+                    goto cleanup;
+                }
+                stop_count++;
+            } else {
+                program_paths[program_count++] = argv[argument_index];
+            }
+        }
+    }
     if (program_count < prompt_count) {
         fprintf(stderr,
                 "need at least one position program for every prompt token\n");
@@ -480,9 +518,10 @@ int main(int argc, char **argv)
         printf("LFM2 static decode session CModel STATE_INIT: commands=%" PRIu32
                " cycles=%" PRIu64 "\n",
                state_init_count, model.cycle - before);
+        fflush(stdout);
     }
     for (position = 0u; position < program_count; ++position) {
-        const char *program_path = argv[8 + position];
+        const char *program_path = program_paths[position];
         uint8_t *program = NULL;
         uint32_t program_commands = 0u;
         run_stats_t step_stats;
@@ -524,6 +563,13 @@ int main(int argc, char **argv)
                " commands=%" PRIu32 " cycles=%" PRIu64 "\n",
                position, source, input_token, output_token, program_commands,
                model.cycle - before);
+        fflush(stdout);
+        executed_program_count = position + 1u;
+        if (position + 1u >= prompt_count &&
+            is_stop_token(output_token, stop_tokens, stop_count)) {
+            stopped = 1;
+            break;
+        }
     }
     if (model.perf.cmd_accepted != total_command_count ||
         model.perf.task_success != total_command_count ||
@@ -538,18 +584,22 @@ int main(int argc, char **argv)
     }
     printf("LFM2 static decode session CModel PASS: prompt_tokens=%" PRIu32
            " generated_tokens=%" PRIu32 " programs=%" PRIu32
+           " available_programs=%" PRIu32 " stopped=%d"
            " commands=%" PRIu64 " cycles=%" PRIu64 " batches=%" PRIu64
            " weight_windows=%" PRIu64 " kv_windows=%" PRIu64
            " event_rearms=%" PRIu64 "\n",
-           prompt_count, program_count - prompt_count + 1u, program_count,
+           prompt_count, executed_program_count - prompt_count + 1u,
+           executed_program_count, program_count, stopped,
            total_command_count, model.cycle, total_stats.batches,
            total_stats.weight_window_commands, total_stats.kv_window_commands,
            total_stats.event_rearm_commands);
+    fflush(stdout);
     exit_code = 0;
 
 cleanup:
     free(state_init);
     free(prompt_tokens);
+    free(program_paths);
     free(ddr);
     free(l1);
     return exit_code;
