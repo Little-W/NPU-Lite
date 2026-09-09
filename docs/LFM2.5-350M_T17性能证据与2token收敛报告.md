@@ -92,6 +92,38 @@ burst 上限 64 beat。对满足对齐、同 dtype、rank-1 `DDR→L1 COPY` 的�
 | `dma_stall / l1_bank_stall / matrix_hazard` | 0 / 0 / 0 cycle | — | 仅说明参考模型未观察到这些条件 |
 | DMA 读 / 写 | 263,733,504 / 6,144 byte | — | 一个 T17 decode 的外部数据计数 |
 
+### 3.1 RTL 量化 SiLU 的实测基线
+
+上述 `complex=3,762,246` 是 CModel 的参考计数，不是当前 RTL
+`npu_complex_math_seq` 的逐拍时延。为把二者分开，Complex RTL testbench 新增
+INT8、256 元素、量化 SiLU 任务：输入按 `2,6,10,14,18` 重复，使用标准 64-byte
+QACT 参数 ABI；输出 progress=`256`，首五个 output 为
+`-73,-95,-64,127,127`。从 command accept 后到 completion 实测为：
+
+```text
+C_QACT256,RTL = 122,136 cycle / 256 element
+              = 477.09375 cycle/element
+```
+
+T17 的 16 个 layer 每层 FFN 宽度为 4,608，编译器以 256 元素切分；ordered profile
+中的 `complex.ACT=18/layer` 因而对应 **288** 个 SiLU tile。若全部 tile 的实际数据
+路径接近这一代表性基线，则 SiLU 单独占用：
+
+```text
+C_SiLU,projected = 16 * 18 * 122,136
+                 = 35,175,168 cycle/token
+                 = 70.350336% of the 50,000,000-cycle target
+```
+
+该投影并非整 token 的精确 RTL cycle：实际激活值会改变浮点近似子路径，且 SiLU 可与
+DMA、Matrix 等不同引擎工作重叠。但 Complex 自身的这些 tile 不能相互并行；仅保留
+14,824,832 cycle 给其余不可重叠 Complex、控制和尾部工作，无法形成 2 token/s 的安全
+余量。把 Complex 的总独占预算先压至 10M cycle/token 是更可实施的门槛，对该 288 个
+SiLU tile 意味着平均不超过 34,722 cycle/tile（135.6 cycle/element），至少约 3.52 倍
+于当前基线；最终的连续 issue 流水应进一步接近“固定 fill + 每周期一元素”，以为 DMA
+和其他 Complex 操作保留重叠空间。这个门槛必须用上述 quantized golden、完整 256 元素
+进度和 SoC MIF 遥测共同验证，不能靠缩短张量、改变 QACT 参数或跳过写回获得。
+
 为使账本可复算，令 `C_M` 为 Matrix MAC/accum、`C_C` 为 Complex、`C_V` 为
 Vector、`C_ov` 为 DMA 与计算重叠，则未单列的 scheduler/control 残差为：
 
