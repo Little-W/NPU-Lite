@@ -306,3 +306,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - session runner 现在在 state-init、每条 `STEP` 和最终 `PASS` 后立刻 `fflush(stdout)`，因此 Python `Popen` 管道能逐 token 转发终端文本。它支持最多 16 个重复的 `--stop-token <id>`；只在最后一个 prompt position 的 Argmax（首个生成 token）及后续 feedback token 上匹配终止 ID，避免 prompt 内的特殊 token 提前截断。PASS 同时报告实际执行的 `programs`、可用 `available_programs` 与 `stopped=0|1`。
 - 快速回归扩展为两种会话：原 `7,8 → 11,22 → 33` 保留回灌检查；新增 terminal `22`，确认 runner 在第二个 position 后停止、不会提交第三个 program，且 task 对账为 3/3。前端 ordered-tail 回归检查 91,710 条、零 event/rearm/dependency 且全操作 ordered；原缺省 pipeline 回归同样通过。
 - 历史单步 probe 的 `input=1 → token=535` 仅是固定位置数值/结构检查，既不是 ChatML “你好” prompt，也不是当前 SoC ordered package 的 `initial_token_id=0 → token=10053` 对照。真实对话验证必须从完整 tokenizer ChatML token 序列的 position 0 启动，并分别记录 QLT1 weight SHA、每步 input/output、EOS、总 CModel cycle 与 host wall time。
+
+### LFM2.5 QLT1 ordered 静态首 Token 的完整 SoC 执行
+
+- QLT1 ordered 静态 decode 已完成一次 RTL SoC 全程运行：token program 的 **91,710/91,710** 条命令均
+  submitted/completed，19/19 stage 结束，DMA/Matrix/Vector/Complex task start 与 done 相等，DDR 未映射
+  read/write 均为零；UART 和 harness 分别输出 `SOC_LFM2_STATIC_DECODE_PASS tokens=1` 与
+  `VERILATOR_SOC_LFM2_STATIC_FULL_PASS`。完整原始日志为
+  `.work/logs/lfm2_static_qlt1_ordered_profile_full_detached_20260909_141324.log`。
+- 该镜像固定 input token ID=0、`position=16`、`valid_tokens=17`，KV backing store 为零，只运行单个
+  token；它是静态程序、DDR 映射和任务退休的 SoC 证据，不是输入真实提示词后的连续对话，也不独立证明
+  数值 Argmax token 与 CModel 一致。旧裸机镜像未打印 raw token ID，需用新镜像和会话化 CModel 另行对照。
+- `DDR_SIM_ENABLE_TIMING=0` 下，token program 运行 **203,505,680 cycle**，按 100 MHz 调度换算为
+  **0.491387 token/s**；profile launch 到 UART 为 203,853,518 cycle。DMA/Matrix/Complex active 分别为
+  80,521,233/29,854,848/90,828,435 cycle，读/写流量为 265,200,864/6,144 byte；四个 engine active
+  周期之和等于并集且 `matrix_two_inflight=0`，说明当前 ordered 图没有任务级跨引擎重叠。上述 token/s
+  不含真实 DDR 时延、带宽和板级时序，不能称为板级性能。详见
+  [LFM2.5-350M SoC首Token仿真性能分析](LFM2.5-350M%20SoC首Token仿真性能分析.md)。
