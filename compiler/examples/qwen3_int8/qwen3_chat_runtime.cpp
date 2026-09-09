@@ -2391,7 +2391,7 @@ public:
 
   std::string backend_name() const override {
     if (options_.backend == "cmodel") {
-      return "driver/CModel Matrix + Host C++";
+      return "driver/CModel NPU templates + C++ control";
     }
     if (options_.backend == "rtl_sim") {
       return "VCS RTL NPU + Host C++";
