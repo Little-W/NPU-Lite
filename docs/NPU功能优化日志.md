@@ -1,0 +1,134 @@
+# NPU 功能优化日志
+
+本文件记录不以 LUT、BRAM、DSP 或静态时序收敛为目标的修改：RTL 功能、指令与 ABI、编译器 lowering、驱动、CModel、SoC、模型导出、部署和端到端验证。面积、资源分布和 Vivado 时序结论只记录在 [NPU面积优化日志](NPU面积优化日志.md)。
+
+## 记录规则
+
+- 每项应说明功能边界、运行时 CPU/NPU 分工、验证证据和已知限制；不能把 CModel、编译器结构检查或裸机构建误写为 RTL SoC 端到端通过。
+- 模型相关常量、量化参数、L1 地址、DDR 映射和 cmd128 均在编译期生成；CPU 只做控制、标量 token 交接和串口输出。大张量搬运统一由 NPU DMA 或 SoC DMA 执行。
+- 只有完整 SoC 仿真或板级实测才能声明 SoC 性能；CModel cycle 只说明参考模型中的指令/存储语义和周期口径。
+- 本文于 2026-09-09 从原混合记录中迁入所有功能、编译器、RTL 功能、SoC/CModel 与部署条目。条目中的综合数字若出现，仅用于说明该功能变更的可实现性，不构成面积验收结论。
+
+## 迁移索引
+
+下表保留原记录主题，避免将早期功能事实藏在面积日志的历史版本中；后续更新应直接追加到对应日期的功能段。
+
+| 日期 | 迁入主题 |
+| --- | --- |
+| 2026-09-06 | Complex 吞吐/Qwen 调用审计；Vector packed INT4 RTL；软件、Driver、CModel packed-INT4 ABI；Matrix packed INT4 生产恢复；统一 Matrix/逐元素流式前端；固定切片仿真告警清理；可变阵列 A/B 双缓冲；统一计算域接管和退役 RTL 清理；形状自适应 Direct 外积调度；M=1 INT4 紧凑 A 预取；L1 panel 零复制响应流水；静态 RoPE 指令和 Complex 弹性流水。 |
+| 2026-09-07 | RoPE beat-stream/ping-pong 取数；FP32 ADD 流水、公开指令和 L1 前端；跨引擎指令流水与 FP32 SUM 分片；首次使用常量 DMA 预取；TVM 相连子图合并；Qwen RMSNorm、因果 Softmax、RoPE、Head Norm→RoPE 卸载；大指令图 Event 归约；Qwen 裸机 Complex 与 NPU DDR 修复；编译期 Direct 权重分组；Matrix→Complex、Requantize→Complex 流水；Complex FP32 算术复用；全 Direct 紧凑 A。 |
+| 2026-09-08（Qwen/通用） | Complex 分片 Argmax 与 Qwen 全词表 Argmax；长静态程序 `EVENT_REARM`；Complex 直接生成 packed INT4 与 M=1 紧凑 A/C；W4A8 路径和 Native Q4/Q6 数据合同。 |
+| 2026-09-08（LFM/TVM） | Q4_0 partial 与多行 FP32 scale reduce；Q6_K 无损 W6A8 导出和 Direct 运算；精确 decode 预算/ShortConv 审计；TVM ShortConv、宽 RMSNorm、persistent session、整模型 AOT 生命周期；LFM 导出规划、串口 token ABI、DDR 常驻权重。 |
+| 2026-09-09（前端/存储） | LFM 静态 weight window 与镜像 codegen；weight/scale 分段交织；真实 Q4/Q6 linear；Q6 embedding Gather；Scatter、2K/4K KV、KV window；真实 ShortConv 系数、编译器 L1 地址、93 linear Sequencer 镜像和真实校准。 |
+| 2026-09-09（整层/尾部） | 45 RMSNorm、embedding→Norm、ShortConv 和 FFN 串接；完整层、16 FFN、10 ShortConv、6 Attention 生成；SoC token 串口输出；GQA QK/Softmax/PV；固定位置整 token 编排；Attention mixer；Final RMSNorm/Q6_K LM Head/Argmax；L1 标量 ABI；Final QNorm export patch。 |
+| 2026-09-09（部署验证） | 2 token/s 片段预算；ShortConv L1 state-init cmd image；固定位置裸机 Runner/package；完整 static-decode CModel gate 与 91,710 条真实命令的首次成功执行。 |
+
+## 2026-09-06：计算域、INT4 与 L1 数据通路
+
+### 多位宽 Matrix/Vector 功能合同
+
+- 恢复 packed INT4 语义：每字节承载两个 signed INT4，偶数元素在低半字节、奇数元素在高半字节，奇数尾的未用高半字节填零；Vector 的 stride、row stride、mask、读改写和饱和语义在 RTL、编译器、Driver、CModel 中统一。
+- Matrix Direct 同样恢复 packed INT4，并在唯一物理 PE 阵列上保持 INT4/INT8/INT16 的 `16/4/1 MAC/PE/cycle` 合同。INT4 Direct 支持 K=1/15/16/17/511，K>511 由编译器用 `accumulate_c` 分段；普通 Scalar Matrix INT4 继续拒绝，避免生成不可执行指令。
+- 软件、Driver 和 CModel 的 packed-INT4 ABI 已接通：常量、模型 artifact、运行时输入输出和 Vector 任务按物理字节计数；DMA 只传输 byte view，不做半字节搬运。Matrix INT4 在生产 panel 合同完成前曾被 assembler/inline decode/CModel 明确拒绝，防止软件抢跑。
+- Matrix Scalar 和 Vector 的 MUL/FMA/DOT 合并进入 `npu_reconfigurable_matrix_vector_array`，不再复制第二套乘法阵列；MAX/CMP/SELECT 保留轻量专用逻辑。退役了旧 outer、dual-context、shared-MAC、单端口 Matrix/Vector arbiter 和不可达测试/探针，生产 filelist 只引用当前层次。
+
+### 形状自适应外积调度与供数
+
+- Direct 命令按真实 M/N 选择 `1×16`、`2×8`、`4×4` context；M=1、N=16、K=511 从固定 4×4 调度的 512 个发射周期降为 32 个，32 拍全部 16 PE 有效。M=2、N=16、K=33 的 2×8 路径也无计算气泡。
+- 编译器支持 packed-INT4 K group 和 `K block → N tile → M tile` 顺序，让同一 B tile 在相邻 M tile 间复用；K=600 被正确拆为 496+104，尾部仍保持 half-byte 填零和 `accumulate_c` 语义。
+- M=1 INT4 加入仅保存实际 A 行的同步 RAM 预取，Direct panel 的 B-only 请求与 A cache/FIFO 重新配对。K=511 门禁观测 32 次 A 预取、32 次 B-only panel 和 32 个连续计算 step；完整命令的准备/回写时间不应被误报为计算窗口利用率。
+- L1 panel 响应改为直接复用同步 BRAM 读出级；M=1 A-cache 可覆盖 L1 返回流水。真实 `npu_l1buf + npu_matrix_direct_array_engine` 联调确认 K=511 的 32 拍计算窗口持续满 PE，有反压时数据保持与恢复正确。单 bank 的长期平均带宽仍无法靠有限 FIFO 弥补，编译器必须优先 bank coloring、A/B 复用和完整 panel 平均供给。
+
+### 指令/RTL 功能扩展
+
+- 清除了 Icarus 在固定 part-select `always_comb` 上的 `constant selects` 提示，改用等价 `always @*`；这是仿真兼容性修复，不改变 ISA 或流水周期。
+- `COMPLEX_ROPE` 使用静态 Q1.15 sin/cos，支持 split-half INT16 语义；后续 ping-pong beat-stream 使对齐块的读取、四拍运算和写回重叠。单 L1 客户端的物理上限仍为 `2/3 pair/cycle`。
+- 新增五级 `npu_fp32_add_pipeline`，以及公开的 `FP32_ADD`（双 lane stream）和 `FP32_SUM`（静态 `REDUCE0_PARTIAL/FINAL` 分片）。这些指令统一 raw-binary32 ABI、特殊值、tag/backpressure 和 compiler/driver/CModel 合同；FP32_SUM 允许长度至 4096 的分段归约，CPU 不合并浮点中间值。
+- Scheduler 的 Vector 原始 cmd 重解码曾完成等价检查，但综合 LUT 门禁失败，因此未接管生产路径。
+
+## 2026-09-07：Complex、编译器流水与 Qwen 卸载
+
+### Complex 吞吐与算术复用
+
+- Complex 微例审计确认当时 ACT、Softmax、Norm 的大部分周期停留在数学请求/响应状态，不能将局部快速返回误作持续吞吐。RoPE 的 II=1 接口也不等同于全部 Complex 算子满拍。
+- `FP32_ADD` 的 L1 流式前端在 30 元素门禁中执行 48 次必要访问、请求跨度 52 拍，达到 92.3% 单口请求占用；实际性能仍受二读一写端口比例约束。
+- `FP32_SUM`、`FP32_MAC`、`FP32_REDUCE_MAC` 以及后续 Softmax/RMSNorm 复用同一组 FP32 乘法、加法和流水接口，不增加每个函数一套独立浮点单元。
+
+### 指令图与数据驻留
+
+- 编译器依赖从整 tensor 细化到 L1 byte range 的 RAW/WAR/WAW；Matrix 和 Complex 按生产/消费块交错准入，中间数据持续驻留 L1，Event 是写回可见边界。
+- 常量 DMA 改为首次使用分块预取，先到的权重即可启动 Matrix；`task_entries=2` 的双投影 CModel 从 27,544 降到 25,978 cycle，并观测到 1,567 个 DMA/计算重叠周期。此数是特定参考模型的调度证据。
+- Direct C panel 可原地交给 Complex；Direct→Requantize→Complex 支持窄输出 dtype，避免 Host 重新排布。所有 Direct 模型启用紧凑 A，编译器按 M、dtype 与 K 分段生成地址和对齐。
+
+### Qwen 功能卸载与 SoC 通路
+
+- Qwen 的 RMSNorm、因果 Softmax、RoPE、RMSNorm→RoPE 组合已按 Complex 分片静态 lowering；常量 sin/cos、量化参数和分片角色都在编译期固化。完整 Matrix→RMSNorm 当时仍受动态 scale 合并限制，不能误称为全图零 CPU。
+- 大型静态指令图采用流式事件归约与 `EVENT_REARM`，解除 cmd/event generation 复用限制；Complex 可直接生成 packed INT4 激活及 M=1 紧凑 INT8 A。
+- Qwen SoC 裸机模板修复了 NPU DDR 主通路。使用 822,304,448-byte Qwen3-0.6B INT4/INT8 包的 smoke 通过，输出 `SOC_QWEN_CHAT_TEMPLATE_SMOKE_PASS` 与 `VERILATOR_SOC_QWEN_CHAT_PASS`；这只覆盖 RMSNorm 与一个 INT4 Matrix 模板，不是完整对话验证。
+- Qwen 权重改为编译期 Direct 分组布局后，同一 smoke 从 3,528,175 减至 2,790,481 SoC cycle、DDR reads 从 63,179 减至 27,851；是模板级端到端观测，不应外推为完整模型 token 性能。
+
+## 2026-09-08：LFM2.5 原生量化、TVM 与持续会话
+
+### 原生 Q4/Q6 和 W4A8/W6A8
+
+- LFM2.5 的 GGUF v3 导入优先保留原生 Q4_0/Q6_K。Q6_K→Q4_0 只能由显式实验开关启用并带 `experimental_q6_k_to_q4_0` 标记，出现精度/终止异常时回退原生量化。
+- `DIRECT_GEMM` 支持 W4A8：INT8 activation 与 packed INT4 weight 的每 PE 8 MAC/cycle，16 PE 合计 128 MAC/cycle；Q4 block partial 用每 32-K 的 INT32 partial 和 `FP32_REDUCE_MAC` 应用原生 FP16 scale，CPU 不读 partial/scale。
+- Q6_K embedding/LM Head 采用无损 W6A8 格式：每 PE 4 MAC/cycle、阵列 64 MAC/cycle；Direct 使用既有 4×4 leaf 与累加器组合 8×6 乘法。K 上限、紧凑 A 偏移、尾部填充、分段和 bit5 合同在 assembler、driver、CModel、inline decode 与 RTL 中统一。
+- Q4 block 路径的初期命令时间利用率仍受每 block L1 partial 写回限制；后续应以 Matrix→Complex ping-pong partial buffer 与 DMA/Matrix/Complex 重叠消除停顿。
+
+### 精确预算、ShortConv 与 TVM
+
+- `lfm2_decode_budget.py` 直接读取实际 GGUF，区分精确模型量、局部 RTL 周期和设计预测。线性路径为 354,418,688 MAC、19,072 Matrix、26,240 Reduce；ShortConv 缺口包含两次 gate MUL、depthwise Conv、状态更新和格式转换。
+- TVM Relax/传统后端新增 `ShortConvStateUpdate`、`FP32ReduceMac`、`FP32Requantize`。1024 通道 ShortConv 内核自动生成 93 条 NPU 命令，CModel 验证 1024/1024 通道与三行 state，独立内核 20,454 cycle/layer。
+- TVM 的量化 RMSNorm 分区上限放宽到 4096，1024 宽度使用四条 `REDUCE0` 与四条 `OUTPUT` 片段；33 个 RMSNorm 节点可消除估算的 67,584 byte/token CPU 边界 copy（若 fallback 双向落 DDR 为 135,168 byte/token）。完整 libtvm 缺失时该 Relax 分区用例仅记为依赖跳过。
+
+### 静态 AOT 生命周期与交互输出
+
+- 生成 C 增加 `init/run_token/deinit`：初始化只做一次 arena、常量/静态程序、地址根、IRQ 与 core start；`run_token` 只处理 token 可变区。事件 terminal generation 通过静态 `EVENT_REARM` 尾段修复，双 token CModel 两轮均正确且第二轮不重建 arena/weight/program。
+- 整模型生成器可封装一个大 NPU 分区和有限 CPU glue；多个独立 NPU 分区仍不能同时持有同一物理核地址根，故只提供兼容单次入口。LFM 主体应合并为一个 NPU program。
+- `lfm2_static_frontend.py` 建立 LFM2.5 全模型导出计划并在编译期检查 16 层、148 tensor、10 ShortConv、6 Attention。生成的 token stream 回调逐 token 立即查询 tokenizer 并通过 UART 写出，不缓存整句；这只是接口/导出进展。
+- `external_weights=True` 使生成 C 直接绑定 DDR 常驻权重，不把巨大常量展开进 ELF；weight window、权重/scale 交织、静态 cmd128 与部署元数据均在编译期生成。
+
+## 2026-09-09：LFM2.5 全静态 decode 组合
+
+### 常驻镜像、Embedding、KV 和层内核
+
+- LFM 权重按 32 KiB 对齐输出到 256 MiB 常驻镜像；Matrix scale 与 weight 分段交织，减少窗口切换。外部权重、embedding、KV/RoPE、tokenizer 与 command image 均是文件 artifact，不嵌入裸机 ELF。
+- 真实 Q4/Q6 线性计划已产生 cmd128；Q6 embedding 使用 `DMA_GATHER_ND` 读取 token-indexed 原生 Q6 记录，再经 DMA sign-extend 与两条 FP32_MAC 形成 1024 元素输出。CModel 对真实首词条验证 1024/1024 FP32 输出一致，计数 2,527 cycle。
+- `DMA_SCATTER_ND` 支持索引 Scatter，形成 KV cache 写回基础；2K 和 4K layer-major KV 静态布局、`SET_KV_WINDOW` 和 4K scatter 变体已生成。有效长度仍是编译期固定命令变体，尚未有动态长度/因果 mask 语义。
+- ShortConv 使用真实系数、静态量化记录和 L1 常驻三行 history；线性内核 L1 基址由整图编译器分配，93 次线性调用可组合成一个 Sequencer 镜像。
+
+### 真实层和 Attention
+
+- 真实参考图校准折叠 W4A8 static scale；45 个 RMSNorm、Q6 embedding→首层 RMSNorm、ShortConv in/out projection、mixer residual、FFN Norm 和 SwiGLU 逐步连接。每项均以真实 GGUF/校准数据做局部 CModel 数值门禁，CPU 不参与向量或 FP32 计算。
+- 第一个完整 Transformer 层、16 层 FFN 统一生成、10 个 ShortConv mixer 统一生成、10 个完整 ShortConv layer 和 6 个 Attention 前半段均已形成静态构造器。`one_token_soc_validated` 在这些阶段仍保持 false。
+- Attention 支持短上下文以及 1～4096 token 固定分片 QK→Softmax→PV；T=17 layer-2 门禁验证 score/prob/context 及 KV tile 语义。Attention mixer 与完整 Attention layer 在 T=17 生成完整层程序，局部 CModel 可执行且 residual 更新；固定有效长度不是多轮聊天能力。
+
+### 最终尾部与标量 ABI
+
+- Final RMSNorm、Q6_K LM Head、FP32 Argmax 已硬件化。65,536 vocab 使用 4,096 条 Direct GEMM、8,192 条 scale reduce 和 256 条 Argmax slice；CPU 不读取 logits。Final Norm→LM Head 的 64-byte QNorm patch 由公共权重 exporter 在编译期只写一次。
+- NPU AXI Slave 既有 L1 host window 的 Driver ABI 公开 `npu_drv_l1_host_access_enable()`、`npu_drv_l1_read64()` 和 `npu_drv_l1_write64()`。完整 decode 的 CPU/NPU 边界只有每 token 4-byte 输入 token 与 4-byte Argmax 输出，访问只在 sequencer idle 后发生。
+
+### 固定位置整 token 命令镜像
+
+- `build_static_decode_dispatch_manifest()` 与 `build_static_decode_token_kernel_document()` 组合 Q6 embedding、position fill、16 layer、final Norm、Q6_K LM Head 和 Argmax。残差使用 `embedding → A → B ...` ping-pong；10 个 ShortConv history 位于 L1 `0x80000..0x9e000`；tail 直接消费末层 residual 并把 next-token 放在 `0x9e000`。
+- 真实 context=32、position=16 的镜像为 **91,710 条 cmd128、1,467,360 byte**：embedding 11、position 1、10 ShortConv 43,955、6 Attention 26,987、final tail 20,756。CPU 数据面 metadata 为 **8 byte/token**（4-byte token write + 4-byte result read），CPU bulk copy/vector/float 为零。
+- 图像仍为 `single_fixed_position`：T=1/T=2048/T=4096 分别约 1.45/3.66/5.88 MiB；逐位置常驻集合将达到多 GiB。因此 `persistent_long_context_deployment_ready=false`，多轮对话需要动态长度/掩码硬件语义或有限 bucket 变体。
+
+### 2 token/s 预算、状态初始化与裸机 Runner
+
+- 参考 CModel 的严格片段预算：4K 为 367,525 条、129,471,829 cycle（0.772 token/s），2K 为 228,517 条、114,389,077 cycle（0.874 token/s）。其 DMA 是理想 8 B/cycle，未包含 SoC DDR 仲裁；瓶颈是 ordered DMA/Matrix/Complex 串接，不是单纯削减 Matrix MAC。
+- 原生压缩权重和 640 MB/s DDR 假设下，纯传输下界加尾部为 41,146,493 cycle/token（2.430 token/s）是设计推算，不是实测。后续必须让 DMA、Matrix、Complex 对 K tile、权重 block 和 partial FIFO 重叠。
+- 十个 ShortConv history 共 122,880 byte 由独立 NPU state-init image 在 session 首 token 前清零，不使用 CPU `memset`/Host-L1 bulk copy。真实 image 为 **10 条 cmd128、160 byte**，SHA-256 `6d982bef5c969b1111e53d939e0925b3ba357d34411a922dd34e744d293e9eb4`；CModel 预填 sentinel 后验证目标 122,880 byte 全零、其余 925,696 byte 不变，耗时 30,780 cycle。
+- `lfm2_soc_decode_runner.py` 与 `soc/sw/apps/lfm2_decode` 生成 fixed-position RV64 裸机 runner。真实 T=17 package 使用 91,710 cmd、1,467,360-byte command、134,217,728-byte embedding、265,502,720-byte weight、245,760-byte KV/RoPE、1,445,911-byte tokenizer 和上述 state-init；`gcc_open` `rv64im_zicsr -O3` 构建成功。runner 强制 `maximum_new_tokens=1`，仅做一次 state-init 和每 token 一写一读 L1 标量，尚不是多轮聊天或 RTL SoC E2E 通过。
+
+### 完整 CModel 执行门禁
+
+- `lfm2_static_decode_cmodel_runner.c` 将 embedding、weight、KV 映射到可重定位 GADDR，逐 task submit/run/query/ack，并在 `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW` 前后建立提交边界，避免 inline address 绑定旧 root。轻量门禁覆盖 1,028 条命令和 command ID `0..1023→0` 回绕。
+- 首个真实全图 CModel run 使用真实 GGUF、calibration、QNorm-patched 265 MiB weight、134 MiB Q6 embedding、context=32 零 KV 与 position=16，实际完成 **91,710/91,710** 条指令，`accepted == task_success == 91,710`、`task_failed == 0`、模型 idle，Argmax token 为 **1463**。最终报告为 2,886 batches、15 个 weight windows、0 个 KV window、15 次隔离窗口提交。
+- 该 run 为 **99,440,212 cycle**，按 100 MHz 换算 **0.99440212 s/token、1.005629 token/s**。它证明静态命令、GADDR window、Q4/Q6、state、标量 handoff 的参考 CModel 功能闭环，但未达到 2 token/s，也不代表已有真实聊天前缀的数值质量或 RTL SoC 完整对话。
+- 完整 decode 的性能 telemetry 为 core **99,440,212** cycle、DMA active **95,507,120** cycle、DMA/compute overlap **0**、Matrix MAC **80,128** cycle、Complex **3,762,246** cycle、Vector **70,656** cycle，L1/hazard stall 均为 0。该计数证明当前瓶颈是 ordered DMA 串行化，后续应建立 DMA、Matrix 和 Complex 重叠；它不构成面积或时序结论。
+
+## 当前功能边界
+
+已完成的是固定 position 的整 token CModel 执行和可编译的裸机标量 ABI。待完成的是动态 context/causal-mask 语义、连续多 token token image、真实 KV 前缀数值验证、RTL SoC 全图执行，以及 DMA/Matrix/Complex 重叠达到 2 token/s 的实测闭环。
