@@ -213,6 +213,7 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
         self.assertIn("weight_windows=1", completed.stdout)
         self.assertIn("kv_windows=1", completed.stdout)
         self.assertIn("isolated_windows=2", completed.stdout)
+        self.assertIn("LFM2 static decode CModel perf:", completed.stdout)
 
     @unittest.skipUnless(
         os.environ.get("NPU_RUN_LFM2_STATIC_DECODE_CMODEL") == "1",

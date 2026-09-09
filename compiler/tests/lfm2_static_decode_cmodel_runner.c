@@ -397,6 +397,24 @@ int main(int argc, char **argv)
            actual_token, command_bytes / COMMAND_BYTES, model.cycle,
            stats.batches, stats.weight_window_commands, stats.kv_window_commands,
            stats.isolated_window_batches);
+    printf("LFM2 static decode CModel perf: core_active=%" PRIu64
+           " dma_read_bytes=%" PRIu64 " dma_write_bytes=%" PRIu64
+           " dma_active=%" PRIu64 " dma_compute_overlap=%" PRIu64
+           " dma_stall=%" PRIu64 " l1_bank_stall=%" PRIu64
+           " matrix_mac=%" PRIu64 " matrix_accum=%" PRIu64
+           " matrix_complex_overlap=%" PRIu64
+           " matrix_hazard_stall=%" PRIu64
+           " matrix_operand_stall=%" PRIu64 " complex=%" PRIu64
+           " vector=%" PRIu64 " complex_l1_stall=%" PRIu64 "\n",
+           model.perf.core_active_cycles, model.perf.dma_read_bytes,
+           model.perf.dma_write_bytes, model.perf.dma_active_cycles,
+           model.perf.dma_compute_overlap_cycles, model.perf.dma_stall_cycles,
+           model.perf.l1_bank_stall_cycles, model.perf.matrix_mac_active_cycles,
+           model.perf.matrix_accum_active_cycles,
+           model.perf.matrix_complex_overlap_cycles,
+           model.perf.matrix_hazard_stall_cycles,
+           model.perf.matrix_operand_stall_cycles, model.perf.cme_fp_active_cycles,
+           model.perf.ive_active_cycles, model.perf.cme_l1_stall_cycles);
     exit_code = 0;
 
 cleanup:
