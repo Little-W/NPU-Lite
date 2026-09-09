@@ -47,9 +47,11 @@ MATRIX_REQUANT_PROFILE_LAST_START = (
 class AwqGemmWeights:
     """Canonical unpacked AutoAWQ GEMM tensors.
 
-    ``codes`` and ``zero_points`` retain their source UINT4 domain.  The
-    signed views subtract eight from both values, preserving
-    ``scale * (code - zero_point)`` exactly.
+    ``codes`` and ``zero_points`` retain their source UINT4 domain.  AutoAWQ
+    GEMM ``qzeros`` already contains the actual zero point after unpacking;
+    the ``-1`` convention belongs only to conversion into ExLlama layout and
+    must not be applied here.  The signed views subtract eight from both
+    values, preserving ``scale * (code - zero_point)`` exactly.
     """
 
     codes: np.ndarray
@@ -187,7 +189,7 @@ class MatrixParameterDma:
             "conversion": "none",
             "requires_param_lock": 0,
             "profile_slot": self.profile_slot,
-            "after": list(self.wait_for),
+            "depends_on": list(self.wait_for),
             "completion_event": self.completion_event,
         }
 
@@ -216,7 +218,7 @@ class DirectMatrixRequantCommand:
             "name": self.name,
             "engine": "matrix",
             "opcode": "DIRECT_GEMM",
-            "after": list(self.wait_for),
+            "depends_on": list(self.wait_for),
             "completion_event": self.completion_event,
             "common": {
                 "src0": {
@@ -297,6 +299,105 @@ class AwqW4A8Lowering:
             "overwrite_protection": "event_dependency",
         }
 
+    def assembler_document(
+        self,
+        *,
+        activation_l1_base: int,
+        weight_l1_base: int,
+        output_l1_base: int,
+        target: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Materialize the staging schedule as assembler-ready static IR.
+
+        Activation and Direct-packed weight bytes are assumed to be resident
+        in L1.  Parameter records stay in DDR until an NPU ``COPY_1D`` stages
+        them.  Matrix waits for that copy, and reuse of a three-slot profile
+        waits for the preceding Matrix consumer, so no CPU copy or dynamic
+        parameter CSR update is needed.
+        """
+
+        for field, address in (
+            ("activation_l1_base", activation_l1_base),
+            ("weight_l1_base", weight_l1_base),
+            ("output_l1_base", output_l1_base),
+        ):
+            if isinstance(address, bool) or not isinstance(address, int) or address < 0:
+                raise QuantizationContractError(
+                    f"{field} must be a nonnegative integer"
+                )
+            if address % MATRIX_REQUANT_SLOT_BYTES:
+                raise QuantizationContractError(f"{field} must be 64-byte aligned")
+
+        tensors: dict[str, dict[str, Any]] = {}
+        operations: list[dict[str, Any]] = []
+        for index, (dma, matrix) in enumerate(
+            zip(self.parameter_dmas, self.matrix_commands, strict=True)
+        ):
+            ddr_name = f"mqr1_ddr_{index}"
+            profile_name = f"mqr1_profile_{index}"
+            a_name = f"activation_{index}"
+            b_name = f"weight_{index}"
+            c_name = f"output_{index}"
+            tensors[ddr_name] = {
+                "addr": dma.ddr_address,
+                "space": "ddr",
+                "dtype": "int8",
+                "region_bytes": MATRIX_REQUANT_RECORD_BYTES,
+            }
+            tensors[profile_name] = {
+                "addr": dma.l1_address,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": MATRIX_REQUANT_RECORD_BYTES,
+            }
+            tensors[a_name] = {
+                "addr": activation_l1_base + matrix.a_byte_offset,
+                "space": "l1",
+                "dtype": "int8",
+                "region_bytes": matrix.a_region_bytes,
+            }
+            tensors[b_name] = {
+                "addr": weight_l1_base + matrix.b_byte_offset,
+                "space": "l1",
+                "dtype": "int4",
+                "region_bytes": matrix.b_region_bytes,
+            }
+            tensors[c_name] = {
+                "addr": output_l1_base + matrix.c_byte_offset,
+                "space": "l1",
+                "dtype": matrix.output_dtype,
+                "region_bytes": MATRIX_REQUANT_SLOT_BYTES,
+            }
+            operations.append({
+                "name": dma.name,
+                "engine": "dma",
+                "opcode": "COPY_1D",
+                "depends_on": list(dma.wait_for),
+                "fields": {
+                    "common": {"src0": ddr_name, "dst": profile_name},
+                    "dma": {
+                        "shape": [MATRIX_REQUANT_RECORD_BYTES],
+                        "count": MATRIX_REQUANT_RECORD_BYTES,
+                    },
+                },
+            })
+            operations.append({
+                "name": matrix.name,
+                "engine": "matrix",
+                "opcode": "DIRECT_GEMM",
+                "depends_on": list(matrix.wait_for),
+                "fields": {
+                    "common": {"src0": a_name, "src1": b_name, "dst": c_name},
+                    "matrix": matrix.as_dict()["matrix"],
+                },
+            })
+        return {
+            "schema_version": 1,
+            "target": dict(target or {"axi_addr_bits": 40}),
+            "tensors": tensors,
+            "operations": operations,
+        }
+
 
 def _unpack_awq_words(values: np.ndarray) -> np.ndarray:
     words = np.asarray(values)
@@ -319,7 +420,12 @@ def unpack_awq_gemm(
     group_size: int,
     g_idx: np.ndarray | None = None,
 ) -> AwqGemmWeights:
-    """Decode the standard AutoAWQ GEMM packing without dequantizing weights."""
+    """Decode standard AutoAWQ GEMM packing without dequantizing weights.
+
+    The unpacked ``qzeros`` nibbles are the real UINT4 zero points.  Do not
+    add one here: AutoAWQ applies the ``-1`` adjustment only while converting
+    this GEMM layout into the separate ExLlama representation.
+    """
 
     if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size <= 0:
         raise QuantizationContractError("AWQ group_size must be a positive integer")
@@ -545,8 +651,6 @@ def lower_awq_w4a8_linear(
             slot = staging_slots[record_index % len(staging_slots)]
             dma_name = f"{name}.mqr1_dma.{record_index}"
             matrix_name = f"{name}.direct.g{group_index}.n{column_start}"
-            dma_event = f"{dma_name}.done"
-            matrix_event = f"{matrix_name}.done"
             dma_wait = (
                 (previous_slot_consumer[slot],)
                 if slot in previous_slot_consumer else ()
@@ -559,10 +663,10 @@ def lower_awq_w4a8_linear(
                 byte_count=MATRIX_REQUANT_RECORD_BYTES,
                 profile_slot=slot,
                 wait_for=dma_wait,
-                completion_event=dma_event,
+                completion_event=f"{dma_name}.done",
             ))
             tile_index = column_start // MATRIX_REQUANT_CHANNELS
-            matrix_wait = [dma_event]
+            matrix_wait = [dma_name]
             if tile_index in previous_group_consumer:
                 matrix_wait.append(previous_group_consumer[tile_index])
             commands.append(DirectMatrixRequantCommand(
@@ -581,10 +685,10 @@ def lower_awq_w4a8_linear(
                 requant_profile=slot,
                 accumulate_c=group_index != 0,
                 wait_for=tuple(matrix_wait),
-                completion_event=matrix_event,
+                completion_event=f"{matrix_name}.done",
             ))
-            previous_slot_consumer[slot] = matrix_event
-            previous_group_consumer[tile_index] = matrix_event
+            previous_slot_consumer[slot] = matrix_name
+            previous_group_consumer[tile_index] = matrix_name
             record_index += 1
 
     return AwqW4A8Lowering(

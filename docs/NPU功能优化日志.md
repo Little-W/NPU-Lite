@@ -706,8 +706,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 参数 staging 固定要求 `PARAM_LOCK=0`，base/limit 仅在 NPU idle 时配置一次；CPU 不搬参数、
   不逐命令改 CSR，也不在推理中切换 lock。保护完全由编译器生成的 producer/consumer 与
   slot-reuse Event 依赖实现。
-- 新增 6 项 lowering 测试，覆盖 AutoAWQ 顺序、UINT4 零点转换、三 slot 分配/越界、双缓冲
+- 新增 7 项 lowering 测试，覆盖 AutoAWQ 顺序、UINT4 零点转换、三 slot 分配/越界、双缓冲
   覆盖依赖、跨组 post-scale 累加和 MQR1 二进制解释。另以本地官方 Qwen2.5-0.5B AWQ
   `q_proj` 做结构门禁，成功生成 392 条 Direct 命令、75,264 byte 参数和 401,408 byte
-  Direct 权重。该结果尚未包含模型校准得到的 activation/output scale、bias 衔接、完整命令
-  image 或首 token 数值对比，因此不构成 AWQ 整模型推理通过。
+  Direct 权重。编译器生成的 192-byte fixture 又由真实 Direct CModel profile 1 执行，
+  `make -C cmodel test` **43/43** 通过。该结果尚未包含模型校准得到的 activation/output
+  scale、bias 衔接、完整命令 image 或首 token 数值对比，因此不构成 AWQ 整模型推理通过。

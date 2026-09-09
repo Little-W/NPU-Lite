@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import re
 import struct
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -15,7 +17,10 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 from compiler.tvm_backend.quantization_contract import (
     MATRIX_REQUANT_MAGIC,
     MATRIX_REQUANT_RECORD_BYTES,
+    MatrixRequantEntry,
+    MatrixRequantHeader,
     QuantizationContractError,
+    pack_matrix_requant_record,
 )
 
 
@@ -124,13 +129,13 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         self.assertEqual(lowering.parameter_dmas[1].wait_for, ())
         self.assertEqual(
             lowering.parameter_dmas[2].wait_for,
-            (lowering.matrix_commands[0].completion_event,),
+            (lowering.matrix_commands[0].name,),
         )
         self.assertEqual(
             lowering.matrix_commands[2].wait_for,
             (
-                lowering.parameter_dmas[2].completion_event,
-                lowering.matrix_commands[0].completion_event,
+                lowering.parameter_dmas[2].name,
+                lowering.matrix_commands[0].name,
             ),
         )
         self.assertEqual(
@@ -145,6 +150,27 @@ class AwqW4A8LoweringTests(unittest.TestCase):
             and item.as_dict()["requires_param_lock"] == 0
             for item in lowering.parameter_dmas
         ))
+        document = lowering.assembler_document(
+            activation_l1_base=0x4000,
+            weight_l1_base=0x5000,
+            output_l1_base=0x7000,
+            target={
+                "axi_addr_bits": 40,
+                "gaddr_bases": {"weight": 0x80000000},
+            },
+        )
+        compiled, image = npu_assembler.compile_document(document)
+        self.assertEqual(len(compiled), 8)
+        self.assertEqual(len(image), 8 * 16)
+        self.assertTrue(all(
+            operation.signal_event != npu_assembler.EVENT_NONE
+            for operation in compiled[:4]
+        ))
+        self.assertEqual(
+            len({operation.signal_event for operation in compiled[:4]}), 4
+        )
+        self.assertEqual(compiled[1].wait_events[0], compiled[0].signal_event)
+        self.assertEqual(compiled[4].wait_events[0], compiled[0 + 1].signal_event)
 
     def test_mqr1_cmodel_equation_matches_affine_group_sum(self) -> None:
         _, _, weights = self._fixture()
@@ -243,6 +269,39 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         self.assertEqual((payload >> 3) & 1, 1)
         self.assertEqual((payload >> 6) & 0x3F, generated.requant_profile)
         self.assertEqual(payload & 1, 1)
+
+    def test_committed_mqr1_fixture_is_generated_by_compiler(self) -> None:
+        entries = []
+        for column in range(16):
+            weight_sum = (
+                sum(((k * 5 + column * 3 + 1) & 15) - 8 for k in range(17))
+                if column < 3 else 0
+            )
+            entries.append(MatrixRequantEntry(
+                multiplier=0x40000000,
+                shift=30,
+                weight_zero_point=-2,
+                weight_sum=weight_sum,
+            ))
+        expected = pack_matrix_requant_record(
+            MatrixRequantHeader(
+                output_dtype="int8",
+                input_zero_point=-3,
+                output_zero_point=3,
+                activation_min=-128,
+                activation_max=127,
+                group_size=17,
+                entry_count=16,
+                per_output_channel=True,
+            ),
+            entries,
+        )
+        header = (
+            Path(__file__).resolve().parents[2]
+            / "cmodel/tests/generated/awq_mqr1_fixture.h"
+        ).read_text(encoding="utf-8")
+        actual = bytes(int(value, 16) for value in re.findall(r"UINT8_C\(0x([0-9a-f]{2})\)", header))
+        self.assertEqual(actual, expected)
 
     def test_noncontiguous_awq_groups_are_rejected(self) -> None:
         codes, zero_points, _ = self._fixture()

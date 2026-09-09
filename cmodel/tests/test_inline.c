@@ -4,6 +4,7 @@
 #include "npu_inline.h"
 #include "npu_ts_cycle.h"
 #include "npu_wire.h"
+#include "generated/awq_mqr1_fixture.h"
 
 #include <string.h>
 
@@ -1171,38 +1172,18 @@ static int inline_test_direct_matrix_w4a8(
     /* Exercise the hardware-visible MQR1 profile through Direct Matrix,
      * including affine zero-point correction and packed INT8 writeback. */
     {
-        uint32_t profile_addr = limits->param_l1_base + 3u * 64u;
-        uint32_t header[16] = {
-            0x3152514du, 5u, UINT32_C(0xfffffffd), 3u,
-            UINT32_C(0xffffff80), 127u, direct_k, 16u, 64u,
-            0u, 0u, 0u, 0u, 0u, 0u, 0u
-        };
+        uint32_t profile_addr = limits->param_l1_base + 1u * 64u;
         int32_t activation_sum = 0;
 
-        (void)memcpy(&inline_l1[profile_addr], header, sizeof(header));
+        TEST_CHECK(sizeof(npu_test_awq_mqr1_record) == 192u);
+        (void)memcpy(&inline_l1[profile_addr],
+                     npu_test_awq_mqr1_record,
+                     sizeof(npu_test_awq_mqr1_record));
         for (k = 0u; k < direct_k; k++) {
             activation_sum +=
                 (int32_t)((k * 29u + 130u) & 0xffu) - 128;
         }
-        for (col = 0u; col < 16u; col++) {
-            int32_t weight_sum = 0;
-            uint32_t entry_addr = profile_addr + 64u + col * 8u;
-            uint32_t multiplier = 0x40000000u;
-
-            if (col < direct_n) {
-                for (k = 0u; k < direct_k; k++) {
-                    weight_sum +=
-                        (int32_t)((k * 5u + col * 3u + 1u) & 0x0fu) - 8;
-                }
-            }
-            (void)memcpy(&inline_l1[entry_addr],
-                         &multiplier, sizeof(multiplier));
-            inline_l1[entry_addr + 4u] = 30u;
-            inline_l1[entry_addr + 5u] = UINT8_C(0xfe);
-            inline_l1[entry_addr + 6u] = (uint8_t)weight_sum;
-            inline_l1[entry_addr + 7u] = (uint8_t)((uint32_t)weight_sum >> 8u);
-        }
-        inline_payload_set(payload, 6u, 6u, 3u);
+        inline_payload_set(payload, 6u, 6u, 1u);
         cmd = inline_command(
             payload, 36u, NPU_ENGINE_MATRIX,
             NPU_MATRIX_DIRECT_GEMM, NPU_DTYPE_INT8);
