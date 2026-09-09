@@ -243,6 +243,7 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             prefix="lfm2_static_decode_cmodel_", dir=temporary_root
         ) as raw_directory:
             directory = Path(raw_directory)
+            print("LFM2 static decode CModel: build real context-32 plan", flush=True)
             plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
             lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
             document = lfm2_static_frontend.build_static_decode_token_kernel_document(
@@ -254,6 +255,7 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             )
             gguf = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
             weights = directory / "weights.bin"
+            print("LFM2 static decode CModel: export patched weight image", flush=True)
             weight_artifact = lfm2_static_frontend.write_external_weight_image(
                 MODEL,
                 gguf,
@@ -262,28 +264,40 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
                 program_document=document,
             )
             embedding = directory / "embedding.bin"
+            print("LFM2 static decode CModel: export native embedding image", flush=True)
             lfm2_static_frontend.write_native_q6_embedding_image(
                 MODEL, gguf, plan, embedding
             )
             kv = directory / "kv.bin"
             kv.write_bytes(bytes(plan["kv_cache_layout"]["region_bytes"]))
             runner = self._build_runner(directory)
-            completed = subprocess.run(
-                [
-                    str(runner),
-                    str(command),
-                    str(embedding),
-                    str(weights),
-                    str(kv),
-                    "1",
-                    hex(artifact["output_token_l1_address"]),
-                    str(plan["embedding_lookup"]["vocabulary"]),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
+            print(
+                "LFM2 static decode CModel: execute all "
+                f"{artifact['command_count']} commands",
+                flush=True,
             )
+            try:
+                completed = subprocess.run(
+                    [
+                        str(runner),
+                        str(command),
+                        str(embedding),
+                        str(weights),
+                        str(kv),
+                        "1",
+                        hex(artifact["output_token_l1_address"]),
+                        str(plan["embedding_lookup"]["vocabulary"]),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_seconds,
+                )
+            except subprocess.CalledProcessError as error:
+                self.fail(
+                    "full static decode CModel runner failed:\n"
+                    + (error.stdout or "<no stdout>")
+                )
 
         self.assertTrue(weight_artifact["final_token_static_weight_patches_written"])
         self.assertEqual(artifact["command_count"], 91_710)
