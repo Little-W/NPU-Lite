@@ -951,3 +951,32 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 当前结果保持正确但尚未通过 40,000,000-cycle 门槛。64-bit 总线传输数据本体已需
   36,920,048 拍；剩余差距主要来自 256-beat 上限下每笔事务的首响应空洞，后续通过
   多事务在途读窗口隐藏该延迟。
+
+## 2026-09-10：Qwen2.5 MQR1 双窗口流水与 CModel 2.5 token/s 门禁
+
+- 对称 INT8 activation 的 zero point 固定为 0，此时 affine 校正公式中的
+  `activation_zero_point * weight_sum` 恒为 0。lowering 不再计算和保存无效的
+  `weight_sum`；没有 bias 的 Linear 也不再生成零 bias 镜像和 DMA，并让每个输出 tile
+  的首个 K-group 以 `accumulate_c=0` 清零累加器，后续 group 继续累加。
+- tied LM Head 在编译期按每个 segment 的 36 个输出 tile（576 个词表通道）共享一组
+  对称 INT4 scale。每段的 7 个 K-group 因此只需 7 条 MQR1 记录，参数镜像由
+  48,133,120 byte 降至 **34,022,400 byte**；共享范围与 segment 边界严格一致，导出时
+  逐 byte 检查同段各 tile 的记录相等。首 token 仍与官方 AWQ oracle 一致；更长生成的
+  质量仍需在完整图接通后另行回归。
+- 普通 AWQ Linear 将 4 KiB profile 区划分为两组各 10 条 MQR1 记录。Matrix 消费当前
+  profile bank 时，DMA 可向另一个 bank 预取下一批记录；同一 bank 再次覆盖前显式等待
+  上一批 Matrix 完成。Matrix 命令仍保持有序，跨引擎依赖由两路 event 表达，没有修改
+  CModel 周期计数或假设尚未实现的 AXI outstanding。
+- 完整静态 Linear 包包含 **169 个 Linear、1,184 个 segment、241,192 条 Matrix 命令**，
+  composition SHA-256 为
+  `975861bebee48396968af307f1600f5c3958a8931fa6681295dad27ede9a98d7`。compositor 与真实
+  segment CModel 回归 **9/9** 通过。
+- 输入“你好”完成一轮 CModel final-position token：输出 token ID **108386**、文本
+  **“你好”**，与官方量化模型 oracle 完全一致。总周期由 40,409,470 降至
+  **39,748,894 cycles**，100 MHz 等效 **2.516 token/s**，通过 40,000,000-cycle
+  门禁；DMA active 39,217,574 cycles、Matrix MAC active 964,768 cycles，二者的重叠
+  已反映在总周期中。
+- 当前门禁覆盖 168 个 Decoder Linear 和 W4A8 LM Head。Embedding、RMSNorm、RoPE、
+  Attention/Softmax、SwiGLU、残差和 KV cache 仍由官方 AWQ oracle 提供衔接数值，因而
+  该结果是完整 Linear 数据面的正确 token，不是完整 NPU 图或 SoC token。SoC 的
+  50,000,000-cycle 门禁必须在这些节点全部静态指令化并由裸机执行后单独验收。

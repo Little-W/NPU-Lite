@@ -624,7 +624,11 @@ def lower_awq_w4a8_linear(
                         / result_scale
                     )
                     weight_zero_point = int(signed_zeros[group_index, column])
-                    weight_sum = int(signed_codes[k_start:k_stop, column].sum(dtype=np.int64))
+                    weight_sum = (
+                        int(signed_codes[k_start:k_stop, column].sum(dtype=np.int64))
+                        if activation_zero_point != 0
+                        else 0
+                    )
                 else:
                     multiplier, shift = matrix_fixed_point(1.0)
                     weight_zero_point = 0

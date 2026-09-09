@@ -56,9 +56,17 @@ PARAM_L1_LIMIT = 0x1000
 ACTIVATION_L1_BASE = 0x1000
 WEIGHT_L1_BASE = 0x3000
 OUTPUT_L1_BASE = 0x50000
-MQR1_BATCH_RECORDS = 21
-MQR1_PROFILE_SLOTS = tuple(range(1, 62, 3))
+MQR1_BATCH_RECORDS = 10
+MQR1_PROFILE_BANKS = (
+    tuple(range(1, 31, 3)),
+    tuple(range(32, 62, 3)),
+)
+MQR1_PROFILE_SLOTS = MQR1_PROFILE_BANKS[0]
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
+LM_HEAD_SHARED_REQUANT_TILES = (
+    MAX_AUTO_DEPENDENCY_EVENTS - 4
+) // 7
+LM_HEAD_SHARED_REQUANT_COLUMNS = 16 * LM_HEAD_SHARED_REQUANT_TILES
 _PROJECTION_ORDER = {
     "q_proj": 0,
     "k_proj": 1,
@@ -483,7 +491,10 @@ def _calibrated_scale(calibration: Mapping[str, Any], name: str) -> float:
 
 
 def _quantize_dense_symmetric_w4(
-    values: np.ndarray, *, group_size: int
+    values: np.ndarray,
+    *,
+    group_size: int,
+    shared_output_columns: int = 1,
 ) -> AwqGemmWeights:
     """Offline-quantize an [N,K] dense projection into canonical [K,N] W4."""
 
@@ -494,6 +505,10 @@ def _quantize_dense_symmetric_w4(
         raise Qwen25AwqCompositionError(
             "dense LM Head K and group_size must form aligned complete groups"
         )
+    if shared_output_columns <= 0:
+        raise Qwen25AwqCompositionError(
+            "shared_output_columns must be a positive integer"
+        )
     if not np.all(np.isfinite(dense)):
         raise Qwen25AwqCompositionError("dense LM Head contains non-finite values")
     n, k = (int(value) for value in dense.shape)
@@ -503,16 +518,20 @@ def _quantize_dense_symmetric_w4(
     for group in range(group_count):
         first = group * group_size
         stop = first + group_size
-        block = np.asarray(dense[:, first:stop], dtype=np.float32)
-        scale = np.max(np.abs(block), axis=1) / np.float32(7.0)
-        scale = np.maximum(scale, np.finfo(np.float32).tiny)
-        quantized = np.clip(np.rint(block / scale[:, None]), -7, 7).astype(
-            np.int8
-        )
-        codes[first:stop, :] = (quantized.astype(np.int16) + 8).astype(
-            np.uint8
-        ).T
-        scales[group, :] = scale
+        for output_first in range(0, n, shared_output_columns):
+            output_stop = min(output_first + shared_output_columns, n)
+            block = np.asarray(
+                dense[output_first:output_stop, first:stop], dtype=np.float32
+            )
+            scale = np.max(np.abs(block)) / np.float32(7.0)
+            scale = max(float(scale), float(np.finfo(np.float32).tiny))
+            quantized = np.clip(np.rint(block / scale), -7, 7).astype(
+                np.int8
+            )
+            codes[first:stop, output_first:output_stop] = (
+                quantized.astype(np.int16) + 8
+            ).astype(np.uint8).T
+            scales[group, output_first:output_stop] = scale
     return AwqGemmWeights(
         codes=codes,
         zero_points=np.full((group_count, n), 8, dtype=np.uint8),
@@ -529,7 +548,9 @@ def _lm_head_plan(
         "manifest.quantization.declared_group_size",
     )
     weights = _quantize_dense_symmetric_w4(
-        reader.read("lm_head.weight"), group_size=group_size
+        reader.read("lm_head.weight"),
+        group_size=group_size,
+        shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,
     )
     return (
         LinearPlan(
@@ -576,13 +597,20 @@ def _dma_operation(
     source: str,
     destination: str,
     count: int,
-    depends_on: str | None,
+    depends_on: str | Sequence[str] | None,
 ) -> dict[str, Any]:
+    dependencies = (
+        []
+        if depends_on is None
+        else [depends_on]
+        if isinstance(depends_on, str)
+        else list(depends_on)
+    )
     return {
         "name": name,
         "engine": "dma",
         "opcode": "COPY_1D",
-        "depends_on": [] if depends_on is None else [depends_on],
+        "depends_on": dependencies,
         "fields": {
             "common": {"src0": source, "dst": destination},
             "dma": {"shape": [count], "count": count},
@@ -596,15 +624,17 @@ def _matrix_operation(
     weight: str,
     output: str,
     matrix_fields: Mapping[str, Any],
-    depends_on: str,
+    depends_on: str | Sequence[str],
 ) -> dict[str, Any]:
     fields = dict(matrix_fields)
-    fields["accumulate_c"] = True
+    dependencies = (
+        [depends_on] if isinstance(depends_on, str) else list(depends_on)
+    )
     return {
         "name": name,
         "engine": "matrix",
         "opcode": "DIRECT_GEMM",
-        "depends_on": [depends_on],
+        "depends_on": dependencies,
         "fields": {
             "common": {"src0": activation, "src1": weight, "dst": output},
             "matrix": fields,
@@ -612,15 +642,19 @@ def _matrix_operation(
     }
 
 
-def _tiles_per_segment(group_count: int) -> int:
-    fixed_operations = 3  # optional activation, bias and bulk weight DMA
-    operations_per_tile = group_count + math.ceil(
-        group_count / MQR1_BATCH_RECORDS
+def _tiles_per_segment(group_count: int, *, shared_requant: bool) -> int:
+    fixed_operations = 4  # optional activation, bias, weight and shared MQR1 DMA
+    operations_per_tile = group_count + (
+        0 if shared_requant else math.ceil(group_count / MQR1_BATCH_RECORDS)
     )
     count = (MAX_AUTO_DEPENDENCY_EVENTS - fixed_operations) // operations_per_tile
     if count < 1:
         raise Qwen25AwqCompositionError(
             "one output tile exceeds assembler dependency-event capacity"
+        )
+    if shared_requant and count != LM_HEAD_SHARED_REQUANT_TILES:
+        raise Qwen25AwqCompositionError(
+            "LM Head shared-requant quantization and segment widths disagree"
         )
     return count
 
@@ -691,6 +725,7 @@ def _segment_document(
     parameter_writer: _BinaryImageWriter,
     segment_name: str,
     load_activation: bool,
+    shared_requant: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     weight_writer.align(64)
     parameter_writer.align(64)
@@ -729,7 +764,7 @@ def _segment_document(
     }
     operation_counts = {
         "activation_dma": int(load_activation),
-        "bias_dma": 1,
+        "bias_dma": int(plan.has_bias),
         "weight_dma": 0,
         "mqr1_dma": 0,
         "direct_gemm": 0,
@@ -747,38 +782,39 @@ def _segment_document(
                 weight_global_offset - weight_start,
                 weight_size,
             )
-    bias_start = parameter_writer.offset
-    for column_start in tile_starts:
-        command_n = min(16, plan.n - column_start)
-        padded_bias = np.zeros((16,), dtype="<i4")
-        padded_bias[:command_n] = bias[column_start : column_start + command_n]
-        parameter_writer.append(padded_bias.tobytes())
-    bias_bytes = parameter_writer.offset - bias_start
     first_tile = tile_starts[0] // 16
-    tensors["bias_ddr"] = _tensor(
-        bias_start - parameter_start,
-        "ddr",
-        "int32",
-        bias_bytes,
-        base_select="work",
-    )
-    tensors["bias_l1"] = _tensor(
-        OUTPUT_L1_BASE + first_tile * 64,
-        "l1",
-        "int32",
-        bias_bytes,
-    )
-    bias_operation = f"{segment_name}.bias_dma"
-    operations.append(
-        _dma_operation(
-            bias_operation,
-            "bias_ddr",
-            "bias_l1",
-            bias_bytes // 4,
-            previous,
+    if plan.has_bias:
+        bias_start = parameter_writer.offset
+        for column_start in tile_starts:
+            command_n = min(16, plan.n - column_start)
+            padded_bias = np.zeros((16,), dtype="<i4")
+            padded_bias[:command_n] = bias[column_start : column_start + command_n]
+            parameter_writer.append(padded_bias.tobytes())
+        bias_bytes = parameter_writer.offset - bias_start
+        tensors["bias_ddr"] = _tensor(
+            bias_start - parameter_start,
+            "ddr",
+            "int32",
+            bias_bytes,
+            base_select="work",
         )
-    )
-    previous = bias_operation
+        tensors["bias_l1"] = _tensor(
+            OUTPUT_L1_BASE + first_tile * 64,
+            "l1",
+            "int32",
+            bias_bytes,
+        )
+        bias_operation = f"{segment_name}.bias_dma"
+        operations.append(
+            _dma_operation(
+                bias_operation,
+                "bias_ddr",
+                "bias_l1",
+                bias_bytes // 4,
+                previous,
+            )
+        )
+        previous = bias_operation
     weight_image_bytes = weight_writer.offset - weight_start
     tensors["weight_ddr_bulk"] = _tensor(
         0, "ddr", "int8", weight_image_bytes, base_select="weight"
@@ -798,6 +834,60 @@ def _segment_document(
     )
     operation_counts["weight_dma"] = 1
     previous = weight_operation
+    if shared_requant:
+        shared_record_start = parameter_writer.offset
+        reference_tile = tile_starts[0]
+        for group_index in range(plan.group_count):
+            reference = matrix_by_tile_group[(reference_tile, group_index)]
+            record_start = dma_by_matrix[reference.name].record_index * MATRIX_REQUANT_RECORD_BYTES
+            record = lowering.mqr1_ddr_image[
+                record_start : record_start + MATRIX_REQUANT_RECORD_BYTES
+            ]
+            for column_start in tile_starts[1:]:
+                candidate = matrix_by_tile_group[(column_start, group_index)]
+                candidate_start = (
+                    dma_by_matrix[candidate.name].record_index
+                    * MATRIX_REQUANT_RECORD_BYTES
+                )
+                if lowering.mqr1_ddr_image[
+                    candidate_start : candidate_start + MATRIX_REQUANT_RECORD_BYTES
+                ] != record:
+                    raise Qwen25AwqCompositionError(
+                        f"{plan.name} group {group_index} is not shareable across output tiles"
+                    )
+            parameter_writer.append(record)
+        shared_record_bytes = parameter_writer.offset - shared_record_start
+        tensors["mqr1_shared_ddr"] = _tensor(
+            shared_record_start - parameter_start,
+            "ddr",
+            "int8",
+            shared_record_bytes,
+            base_select="work",
+        )
+        tensors["mqr1_shared_l1"] = _tensor(
+            PARAM_L1_BASE + 64,
+            "l1",
+            "int8",
+            shared_record_bytes,
+        )
+        shared_operation = f"{segment_name}.mqr1_shared_dma"
+        operations.append(
+            _dma_operation(
+                shared_operation,
+                "mqr1_shared_ddr",
+                "mqr1_shared_l1",
+                shared_record_bytes,
+                previous,
+            )
+        )
+        operation_counts["mqr1_dma"] = 1
+        previous = shared_operation
+    last_dma_operation = previous
+    last_matrix_operation: str | None = None
+    profile_bank_last_matrix: list[str | None] = [None, None]
+    batch_serial = 0
+    active_profile_slots = MQR1_PROFILE_BANKS[0]
+    active_batch_operation = previous
     for column_start in tile_starts:
         tile = column_start // 16
         command_n = min(16, plan.n - column_start)
@@ -807,21 +897,22 @@ def _segment_document(
             OUTPUT_L1_BASE + tile * 64, "l1", "int32", 64
         )
         record_ranges: list[tuple[int, int]] = []
-        for group_index in range(plan.group_count):
-            command = matrix_by_tile_group[(column_start, group_index)]
-            dma = dma_by_matrix[command.name]
-            record_start = dma.record_index * MATRIX_REQUANT_RECORD_BYTES
-            record = lowering.mqr1_ddr_image[
-                record_start : record_start + MATRIX_REQUANT_RECORD_BYTES
-            ]
-            parameter_global_offset, parameter_size = parameter_writer.append(record)
-            record_ranges.append(
-                (parameter_global_offset - parameter_start, parameter_size)
-            )
+        if not shared_requant:
+            for group_index in range(plan.group_count):
+                command = matrix_by_tile_group[(column_start, group_index)]
+                dma = dma_by_matrix[command.name]
+                record_start = dma.record_index * MATRIX_REQUANT_RECORD_BYTES
+                record = lowering.mqr1_ddr_image[
+                    record_start : record_start + MATRIX_REQUANT_RECORD_BYTES
+                ]
+                parameter_global_offset, parameter_size = parameter_writer.append(record)
+                record_ranges.append(
+                    (parameter_global_offset - parameter_start, parameter_size)
+                )
         for group_index in range(plan.group_count):
             command = matrix_by_tile_group[(column_start, group_index)]
             batch_position = group_index % MQR1_BATCH_RECORDS
-            if batch_position == 0:
+            if not shared_requant and batch_position == 0:
                 batch_records = min(
                     MQR1_BATCH_RECORDS, plan.group_count - group_index
                 )
@@ -838,23 +929,31 @@ def _segment_document(
                     base_select="work",
                 )
                 tensors[batch_l1] = _tensor(
-                    PARAM_L1_BASE + 64,
+                    PARAM_L1_BASE
+                    + MQR1_PROFILE_BANKS[batch_serial % 2][0] * 64,
                     "l1",
                     "int8",
                     batch_bytes,
                 )
                 batch_operation = f"{segment_name}.{batch_tag}.mqr1_dma"
+                profile_bank = batch_serial % 2
+                dma_dependencies = [last_dma_operation]
+                if profile_bank_last_matrix[profile_bank] is not None:
+                    dma_dependencies.append(profile_bank_last_matrix[profile_bank])
                 operations.append(
                     _dma_operation(
                         batch_operation,
                         batch_ddr,
                         batch_l1,
                         batch_bytes,
-                        previous,
+                        dma_dependencies,
                     )
                 )
                 operation_counts["mqr1_dma"] += 1
-                previous = batch_operation
+                last_dma_operation = batch_operation
+                active_batch_operation = batch_operation
+                active_profile_slots = MQR1_PROFILE_BANKS[profile_bank]
+                batch_serial += 1
             weight_local_offset, weight_size = weight_ranges[
                 (column_start, group_index)
             ]
@@ -879,7 +978,13 @@ def _segment_document(
             )
             matrix_operation = f"{segment_name}.{group_tag}.direct_gemm"
             matrix_fields = command.as_dict()["matrix"]
-            matrix_fields["requant_profile"] = MQR1_PROFILE_SLOTS[batch_position]
+            matrix_fields["requant_profile"] = active_profile_slots[batch_position]
+            matrix_fields["accumulate_c"] = command.accumulate_c or plan.has_bias
+            matrix_dependencies: list[str] = []
+            if batch_position == 0:
+                matrix_dependencies.append(active_batch_operation)
+            if last_matrix_operation is not None:
+                matrix_dependencies.append(last_matrix_operation)
             operations.append(
                 _matrix_operation(
                     matrix_operation,
@@ -887,11 +992,13 @@ def _segment_document(
                     weight_l1_matrix,
                     output_group,
                     matrix_fields,
-                    previous,
+                    matrix_dependencies,
                 )
             )
             operation_counts["direct_gemm"] += 1
-            previous = matrix_operation
+            last_matrix_operation = matrix_operation
+            if not shared_requant:
+                profile_bank_last_matrix[(batch_serial - 1) % 2] = matrix_operation
 
     if len(operations) - 1 > MAX_AUTO_DEPENDENCY_EVENTS:
         raise Qwen25AwqCompositionError(
@@ -1045,7 +1152,10 @@ def compose_model(
                 linear_document_start = document_offset
                 linear_segments: list[int] = []
                 tile_starts = list(range(0, linear.n, 16))
-                segment_tile_count = _tiles_per_segment(linear.group_count)
+                shared_requant = linear.name == "lm_head"
+                segment_tile_count = _tiles_per_segment(
+                    linear.group_count, shared_requant=shared_requant
+                )
                 extracted_weight_bytes = 0
                 extracted_record_bytes = 0
                 for first in range(0, len(tile_starts), segment_tile_count):
@@ -1068,6 +1178,7 @@ def compose_model(
                         parameter_writer=parameter_writer,
                         segment_name=segment_name,
                         load_activation=first == 0,
+                        shared_requant=shared_requant,
                     )
                     maximum_weight_tile_bytes = max(
                         maximum_weight_tile_bytes,
@@ -1103,7 +1214,9 @@ def compose_model(
                         total_operations[key] = total_operations.get(key, 0) + int(value)
                     extracted_weight_bytes += int(segment["weight_image"]["size_bytes"])
                     extracted_record_bytes += (
-                        linear.group_count * len(selected_tiles) * MATRIX_REQUANT_RECORD_BYTES
+                        linear.group_count
+                        * (1 if shared_requant else len(selected_tiles))
+                        * MATRIX_REQUANT_RECORD_BYTES
                     )
                     segment["linear_index"] = linear_index
                     segment["base_bindings"] = {
@@ -1124,7 +1237,12 @@ def compose_model(
                     raise Qwen25AwqCompositionError(
                         f"{linear.name} packed-weight byte accounting failed"
                     )
-                if extracted_record_bytes != len(lowering.mqr1_ddr_image):
+                expected_record_bytes = (
+                    linear.group_count * len(linear_segments) * MATRIX_REQUANT_RECORD_BYTES
+                    if shared_requant
+                    else len(lowering.mqr1_ddr_image)
+                )
+                if extracted_record_bytes != expected_record_bytes:
                     raise Qwen25AwqCompositionError(
                         f"{linear.name} MQR1 byte accounting failed"
                     )

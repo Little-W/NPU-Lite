@@ -177,6 +177,19 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         ) * weights.scales.repeat(64, axis=0)
         self.assertLess(float(np.max(np.abs(restored.T - dense))), 0.08)
 
+    def test_dense_lm_head_can_share_scale_across_output_columns(self) -> None:
+        dense = np.zeros((4, 64), dtype=np.float16)
+        dense[0] = 0.25
+        dense[1] = 1.0
+        dense[2] = 0.5
+        dense[3] = 2.0
+        weights = _quantize_dense_symmetric_w4(
+            dense, group_size=64, shared_output_columns=2
+        )
+        self.assertEqual(weights.scales[0, 0], weights.scales[0, 1])
+        self.assertEqual(weights.scales[0, 2], weights.scales[0, 3])
+        self.assertNotEqual(weights.scales[0, 0], weights.scales[0, 2])
+
     def test_single_linear_artifacts_compile_and_use_only_npu_data_movement(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -378,6 +391,8 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         document_count = 0
         with (root / "segments.npuasm.jsonl").open(encoding="utf-8") as stream:
             for line in stream:
+                segment = result["segments"][document_count]
+                has_bias = result["linears"][segment["linear_index"]]["has_bias"]
                 document_count += 1
                 document = json.loads(line)
                 previous_names: set[str] = set()
@@ -390,7 +405,11 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                         )
                     )
                     if operation["opcode"] == "DIRECT_GEMM":
-                        self.assertTrue(operation["fields"]["matrix"]["accumulate_c"])
+                        expected_accumulate = has_bias or "_g0.direct_gemm" not in operation["name"]
+                        self.assertEqual(
+                            operation["fields"]["matrix"]["accumulate_c"],
+                            expected_accumulate,
+                        )
                     previous_names.add(operation["name"])
         self.assertEqual(document_count, result["coverage"]["segment_count"])
 
