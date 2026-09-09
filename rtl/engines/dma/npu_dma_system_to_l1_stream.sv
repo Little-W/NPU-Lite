@@ -5,7 +5,7 @@ module npu_dma_system_to_l1_stream (
   input  logic          start_i,
   input  logic [19:0]   dst_addr_i,
   input  logic [47:0]   src_addr_i,
-  input  logic [4:0]    beats_i,
+  input  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_i,
 
   output logic          active_o,
   output logic          done_o,
@@ -34,10 +34,10 @@ module npu_dma_system_to_l1_stream (
   logic          active_q;
   logic [19:0]   dst_addr_q;
   logic [47:0]   src_addr_q;
-  logic [5:0]    beats_q;
-  logic [5:0]    read_count_q;
-  logic [5:0]    write_issued_q;
-  logic [5:0]    write_completed_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] beats_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] read_count_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_issued_q;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_completed_q;
   logic [1:0]    fifo_count_q;
   logic [63:0]   fifo_data0_q;
   logic [63:0]   fifo_data1_q;
@@ -50,9 +50,9 @@ module npu_dma_system_to_l1_stream (
   logic          fifo_push;
   logic          l1_req_fire;
   logic          l1_rsp_fire;
-  logic [5:0]    read_count_next;
-  logic [5:0]    write_issued_next;
-  logic [5:0]    write_completed_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] read_count_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_issued_next;
+  logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0] write_completed_next;
   logic [2:0]    fifo_count_next;
   logic          transfer_finished;
 
@@ -62,7 +62,7 @@ module npu_dma_system_to_l1_stream (
    */
   assign l1_req_valid_o = active_q && fifo_count_q != 0;
   assign l1_req_write_o = 1'b1;
-  assign l1_req_addr_o = dst_addr_q + {11'd0, write_issued_q, 3'b000};
+  assign l1_req_addr_o = dst_addr_q + {10'd0, write_issued_q, 3'b000};
   assign l1_req_wdata_o = fifo_data0_q;
   assign l1_req_wstrb_o = 8'hff;
   assign l1_req_fire = l1_req_valid_o && l1_req_ready_i;
@@ -77,10 +77,10 @@ module npu_dma_system_to_l1_stream (
   assign fifo_push = mif_rsp_fire && mif_rsp_status_i == 3'd0;
 
   always_comb begin
-    read_count_next = read_count_q + (mif_rsp_fire ? 6'd1 : 6'd0);
-    write_issued_next = write_issued_q + (l1_req_fire ? 6'd1 : 6'd0);
+    read_count_next = read_count_q + (mif_rsp_fire ? 7'd1 : 7'd0);
+    write_issued_next = write_issued_q + (l1_req_fire ? 7'd1 : 7'd0);
     write_completed_next = write_completed_q +
-      (l1_rsp_fire ? 6'd1 : 6'd0);
+      (l1_rsp_fire ? 7'd1 : 7'd0);
     fifo_count_next = {1'b0, fifo_count_q} + (fifo_push ? 3'd1 : 3'd0) -
       (l1_req_fire ? 3'd1 : 3'd0);
     transfer_finished = active_q && read_count_next == beats_q &&
@@ -97,9 +97,9 @@ module npu_dma_system_to_l1_stream (
      (l1_rsp_fire && l1_rsp_status_i != 3'd0 ? l1_rsp_status_i : 3'd0));
   assign error_addr_o = error_valid_q ? error_addr_q :
     (mif_rsp_fire && mif_rsp_status_i != 3'd0
-      ? src_addr_q + {39'd0, read_count_q, 3'b000}
+      ? src_addr_q + {38'd0, read_count_q, 3'b000}
       : (l1_rsp_fire && l1_rsp_status_i != 3'd0
-        ? {28'd0, dst_addr_q} + {39'd0, write_completed_q, 3'b000}
+        ? {28'd0, dst_addr_q} + {38'd0, write_completed_q, 3'b000}
         : 48'd0));
 
   always_ff @(posedge clk_i or negedge reset_n) begin
@@ -107,10 +107,10 @@ module npu_dma_system_to_l1_stream (
       active_q <= 1'b0;
       dst_addr_q <= 20'd0;
       src_addr_q <= 48'd0;
-      beats_q <= 6'd0;
-      read_count_q <= 6'd0;
-      write_issued_q <= 6'd0;
-      write_completed_q <= 6'd0;
+      beats_q <= 7'd0;
+      read_count_q <= 7'd0;
+      write_issued_q <= 7'd0;
+      write_completed_q <= 7'd0;
       fifo_count_q <= 2'd0;
       fifo_data0_q <= 64'd0;
       fifo_data1_q <= 64'd0;
@@ -129,10 +129,10 @@ module npu_dma_system_to_l1_stream (
         active_q <= 1'b1;
         dst_addr_q <= dst_addr_i;
         src_addr_q <= src_addr_i;
-        beats_q <= {1'b0, beats_i};
-        read_count_q <= 6'd0;
-        write_issued_q <= 6'd0;
-        write_completed_q <= 6'd0;
+        beats_q <= beats_i;
+        read_count_q <= 7'd0;
+        write_issued_q <= 7'd0;
+        write_completed_q <= 7'd0;
         fifo_count_q <= 2'd0;
         error_valid_q <= 1'b0;
         error_status_q <= 3'd0;
@@ -142,13 +142,13 @@ module npu_dma_system_to_l1_stream (
             !error_valid_q) begin
           error_valid_q <= 1'b1;
           error_status_q <= mif_rsp_status_i;
-          error_addr_q <= src_addr_q + {39'd0, read_count_q, 3'b000};
+          error_addr_q <= src_addr_q + {38'd0, read_count_q, 3'b000};
         end else if (l1_rsp_fire && l1_rsp_status_i != 3'd0 &&
                      !error_valid_q) begin
           error_valid_q <= 1'b1;
           error_status_q <= l1_rsp_status_i;
           error_addr_q <= {28'd0, dst_addr_q} +
-            {39'd0, write_completed_q, 3'b000};
+            {38'd0, write_completed_q, 3'b000};
         end
 
         case ({fifo_push, l1_req_fire})

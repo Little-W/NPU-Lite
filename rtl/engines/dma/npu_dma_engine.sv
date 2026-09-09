@@ -77,7 +77,8 @@ module npu_dma_engine (
   logic dp_regions_overlap;
   logic dp_fast_candidate;
   logic dp_fast_beat;
-  logic [4:0] dp_fast_beats_remaining;
+  logic [npu_engine_pkg::NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    dp_fast_beats_remaining;
   logic dp_fast_row_has_more;
   logic dp_fast_burst_row_has_more;
   logic dp_shape_last_bit;

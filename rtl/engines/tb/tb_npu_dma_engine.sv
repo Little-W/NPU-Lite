@@ -38,6 +38,15 @@ module tb_npu_dma_engine;
   logic [2:0] mif_rsp_status;
   longint unsigned cycle_count;
   longint unsigned transfer_start_cycle;
+  longint unsigned burst16_cycles;
+  longint unsigned burst64_cycles;
+
+  localparam integer FAST_BURST_BENCH_BYTES = 8192;
+  localparam integer MIF_TRACE_DEPTH = 64;
+  logic mif_trace_clear;
+  integer mif_read_trace_count;
+  logic [47:0] mif_read_trace_addr [0:MIF_TRACE_DEPTH-1];
+  logic [7:0] mif_read_trace_len [0:MIF_TRACE_DEPTH-1];
 
   npu_dma_engine dut (
     .clk_i(clk),
@@ -77,7 +86,7 @@ module tb_npu_dma_engine;
 
   npu_single_beat_memory_model #(
     .ADDR_W(20),
-    .MEM_BYTES(4096)
+    .MEM_BYTES(32768)
   ) l1 (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -96,7 +105,12 @@ module tb_npu_dma_engine;
 
   npu_single_beat_memory_model #(
     .ADDR_W(48),
-    .MEM_BYTES(4096)
+    .MEM_BYTES(32768),
+    // Matches the closed-bank first-read (tRCD+tCL) and tCCD values used by
+    // the SoC DDR simulation target.  This remains a DMA RTL unit bench:
+    // the simple L1 model does not represent the full multi-bank L1 fabric.
+    .READ_FIRST_RESPONSE_DELAY(12),
+    .READ_INTERBEAT_DELAY(2)
   ) mif (
     .clk_i(clk),
     .reset_n(reset_n),
@@ -122,6 +136,20 @@ module tb_npu_dma_engine;
       cycle_count <= cycle_count + 1;
   end
 
+  always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+      mif_read_trace_count <= 0;
+    end else if (mif_trace_clear) begin
+      mif_read_trace_count <= 0;
+    end else if (mif_req_valid && mif_req_ready && !mif_req_write) begin
+      if (mif_read_trace_count < MIF_TRACE_DEPTH) begin
+        mif_read_trace_addr[mif_read_trace_count] <= mif_req_addr;
+        mif_read_trace_len[mif_read_trace_count] <= mif_req_burst_len;
+      end
+      mif_read_trace_count <= mif_read_trace_count + 1;
+    end
+  end
+
   task automatic put8(input integer offset, input logic [7:0] value);
     desc[offset * 8 +: 8] = value;
   endtask
@@ -136,6 +164,39 @@ module tb_npu_dma_engine;
 
   task automatic put64(input integer offset, input logic [63:0] value);
     desc[offset * 8 +: 64] = value;
+  endtask
+
+  task automatic clear_mif_read_trace;
+    begin
+      @(negedge clk);
+      mif_trace_clear = 1'b1;
+      @(negedge clk);
+      mif_trace_clear = 1'b0;
+    end
+  endtask
+
+  task automatic expect_uniform_mif_read_trace(
+    input integer expected_count,
+    input logic [7:0] expected_len,
+    input logic [47:0] expected_first_addr,
+    input logic [47:0] expected_step_bytes
+  );
+    integer index;
+    logic [47:0] expected_addr;
+    begin
+      if (mif_read_trace_count != expected_count)
+        $fatal(1, "MIF read count %0d expected %0d",
+               mif_read_trace_count, expected_count);
+      for (index = 0; index < expected_count; index = index + 1) begin
+        expected_addr = expected_first_addr + index * expected_step_bytes;
+        if (mif_read_trace_len[index] !== expected_len ||
+            mif_read_trace_addr[index] !== expected_addr)
+          $fatal(1,
+                 "MIF read[%0d] addr=%012x len=%0d expected addr=%012x len=%0d",
+                 index, mif_read_trace_addr[index], mif_read_trace_len[index],
+                 expected_addr, expected_len);
+      end
+    end
   endtask
 
   task automatic submit_and_expect_fault(
@@ -180,6 +241,7 @@ module tb_npu_dma_engine;
     reset_n = 1'b0;
     task_valid = 1'b0;
     done_ready = 1'b1;
+    mif_trace_clear = 1'b0;
     opcode = NPU_DMA_COPY_1D;
     command_id = 12'h201;
     desc = '0;
@@ -215,6 +277,11 @@ module tb_npu_dma_engine;
         l1.mem['h202] != 8'h7f ||
         l1.mem['h203] != 8'h55)
       $fatal(1, "DMA COPY_1D data mismatch");
+
+    // The widened descriptor limit is inclusive: LEN=63 is legal and LEN=64
+    // remains rejected, rather than silently truncating to a smaller burst.
+    put8('h44, 8'd64);
+    submit_and_expect(NPU_STATUS_BAD_DESC);
 
     l1.mem['h300] = 8'h02;
     l1.mem['h301] = 8'h00;
@@ -320,40 +387,114 @@ module tb_npu_dma_engine;
         l1.mem['h524] != 8'h30 || l1.mem['h525] != 8'h75)
       $fatal(1, "DMA INT16 COPY_1D mismatch");
 
+    /*
+     * Deterministic RTL unit benchmark.  Both runs copy the same aligned
+     * 8 KiB DDR range with the SoC DDR target's closed-bank first response
+     * delay (12 cycles) and tCCD (2 cycles).  The simple memory model is not
+     * a full SoC/L1 throughput model; its purpose is to prove descriptor
+     * selection, ARLEN/addressing, and the relative request-boundary cost.
+     */
     for (int unsigned byte_index = 0;
-         byte_index < 1024; byte_index++) begin
-      mif.mem['h800 + byte_index] = 8'((byte_index * 37 + 11) & 'hff);
+         byte_index < FAST_BURST_BENCH_BYTES; byte_index++) begin
+      mif.mem['h1000 + byte_index] =
+        8'((byte_index * 37 + 11) & 'hff);
     end
     desc = '0;
     opcode = NPU_DMA_COPY_1D;
     put8('h00, 8'h01);
     put8('h01, 8'h01);
     put16('h02, 16'd256);
-    put64('h08, 64'h800);
-    put64('h20, 64'h800);
+    put64('h08, 64'h1000);
+    put64('h20, 64'h4000);
     put32('h38, 32'h0000_0041);
     put8('h40, 8'd1);
     put8('h41, 8'd1);
     put8('h42, 8'd0);
     put8('h43, 8'd0);
+    // Explicit pre-change baseline: 16 beats, ARLEN=15.
     put8('h44, 8'd15);
-    put8('h45, 8'd8);
-    put32('h48, 32'd1024);
-    put64('h98, 64'd1024);
-    put64('ha0, 64'd1024);
+    put8('h45, 8'd1);
+    put32('h48, FAST_BURST_BENCH_BYTES);
+    put64('h98, 64'(FAST_BURST_BENCH_BYTES));
+    put64('ha0, 64'(FAST_BURST_BENCH_BYTES));
+    clear_mif_read_trace();
     transfer_start_cycle = cycle_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
+    burst16_cycles = cycle_count - transfer_start_cycle;
+    expect_uniform_mif_read_trace(64, 8'd15, 48'h1000, 48'd128);
+    for (int unsigned byte_index = 0;
+         byte_index < FAST_BURST_BENCH_BYTES; byte_index++) begin
+      if (l1.mem['h4000 + byte_index] !==
+          8'((byte_index * 37 + 11) & 'hff)) begin
+        $fatal(1, "DMA 16-beat aligned transfer mismatch byte=%0d", byte_index);
+      end
+    end
+
+    // Candidate: 64 beats (512 bytes), which must emit ARLEN=63 and reduce
+    // the 8 KiB request count from 64 to 16 without changing copied bytes.
+    put64('h20, 64'h6000);
+    put8('h44, 8'd63);
+    clear_mif_read_trace();
+    transfer_start_cycle = cycle_count;
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    burst64_cycles = cycle_count - transfer_start_cycle;
+    expect_uniform_mif_read_trace(16, 8'd63, 48'h1000, 48'd512);
+    if (burst64_cycles >= burst16_cycles)
+      $fatal(1, "64-beat transfer did not improve unit-bench cycles: 16=%0d 64=%0d",
+             burst16_cycles, burst64_cycles);
     $display(
-      "TB_DMA_ALIGNED_1K cycles=%0d cycles_per_beat=%0f",
-      cycle_count - transfer_start_cycle,
-      real'(cycle_count - transfer_start_cycle) / 128.0
+      "TB_DMA_FAST_BURST_BENCH bytes=%0d burst16_cycles=%0d burst64_cycles=%0d reduction_cycles=%0d",
+      FAST_BURST_BENCH_BYTES, burst16_cycles, burst64_cycles,
+      burst16_cycles - burst64_cycles
     );
     for (int unsigned byte_index = 0;
-         byte_index < 1024; byte_index++) begin
-      if (l1.mem['h800 + byte_index] !==
+         byte_index < FAST_BURST_BENCH_BYTES; byte_index++) begin
+      if (l1.mem['h6000 + byte_index] !==
           8'((byte_index * 37 + 11) & 'hff)) begin
-        $fatal(1, "DMA aligned transfer mismatch byte=%0d", byte_index);
+        $fatal(1, "DMA 64-beat aligned transfer mismatch byte=%0d", byte_index);
       end
+    end
+
+    /*
+     * A nominal 64-beat request beginning at 0x0f00 can only consume the
+     * final 256 bytes of that AXI 4 KiB page.  The datapath must issue two
+     * 32-beat reads instead of a single boundary-crossing ARLEN=63 request.
+     */
+    for (int unsigned byte_index = 0; byte_index < 512; byte_index++) begin
+      mif.mem['hf00 + byte_index] = 8'((byte_index * 19 + 7) & 'hff);
+    end
+    desc = '0;
+    opcode = NPU_DMA_COPY_1D;
+    put8('h00, 8'h01);
+    put8('h01, 8'h01);
+    put16('h02, 16'd256);
+    put64('h08, 64'h0f00);
+    put64('h20, 64'h3000);
+    put32('h38, 32'h0000_0041);
+    put8('h40, 8'd1);
+    put8('h41, 8'd1);
+    put8('h42, 8'd0);
+    put8('h43, 8'd0);
+    put8('h44, 8'd63);
+    put8('h45, 8'd1);
+    put32('h48, 32'd512);
+    put64('h98, 64'd512);
+    put64('ha0, 64'd512);
+    clear_mif_read_trace();
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (mif_read_trace_count != 2 ||
+        mif_read_trace_addr[0] !== 48'h0f00 ||
+        mif_read_trace_len[0] !== 8'd31 ||
+        mif_read_trace_addr[1] !== 48'h1000 ||
+        mif_read_trace_len[1] !== 8'd31)
+      $fatal(1, "DMA 4KiB boundary split mismatch count=%0d first=%012x/%0d second=%012x/%0d",
+             mif_read_trace_count,
+             mif_read_trace_addr[0], mif_read_trace_len[0],
+             mif_read_trace_addr[1], mif_read_trace_len[1]);
+    for (int unsigned byte_index = 0; byte_index < 512; byte_index++) begin
+      if (l1.mem['h3000 + byte_index] !==
+          8'((byte_index * 19 + 7) & 'hff))
+        $fatal(1, "DMA 4KiB-split transfer mismatch byte=%0d", byte_index);
     end
 
     /*

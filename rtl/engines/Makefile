@@ -45,7 +45,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma matrix matrix-direct-array base-mul \
+.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
 	fp32-mul-pipeline complex-fp32-add-stream complex-fp32-mac-stream \
@@ -67,12 +67,22 @@ fp32-mul-pipeline:
 		tb/tb_npu_fp32_mul_pipeline.sv
 	$(OBJ_ROOT)/fp32-mul-pipeline/Vtb_npu_fp32_mul_pipeline
 
-dma:
+dma: dma-engine dma-stream
+
+dma-engine:
 	mkdir -p $(OBJ_ROOT)
 	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_engine \
 		--Mdir $(OBJ_ROOT)/dma \
 		$(PKG) $(DMA_SRCS) $(MEM) tb/tb_npu_dma_engine.sv
 	$(OBJ_ROOT)/dma/Vtb_npu_dma_engine
+
+dma-stream:
+	mkdir -p $(OBJ_ROOT)
+	$(VERILATOR) $(VFLAGS) --top-module tb_npu_dma_system_to_l1_stream \
+		--Mdir $(OBJ_ROOT)/dma-stream \
+		$(PKG) dma/npu_dma_system_to_l1_stream.sv \
+		tb/tb_npu_dma_system_to_l1_stream.sv
+	$(OBJ_ROOT)/dma-stream/Vtb_npu_dma_system_to_l1_stream
 
 matrix:
 	mkdir -p $(OBJ_ROOT)

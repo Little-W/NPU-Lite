@@ -20,6 +20,14 @@ package npu_engine_pkg;
   localparam logic [7:0] NPU_DMA_GATHER_ND    = 8'h28;
   localparam logic [7:0] NPU_DMA_SCATTER_ND   = 8'h29;
 
+  // GADDR-to-L1 aligned-copy fast path.  The count is inclusive so the
+  // datapath can represent a full 64-beat (512-byte) read as well as zero
+  // while the cursor is idle.  The descriptor stores AXI LEN semantics.
+  localparam int unsigned NPU_DMA_FAST_BEAT_COUNT_W = 7;
+  localparam logic [NPU_DMA_FAST_BEAT_COUNT_W-1:0]
+    NPU_DMA_FAST_MAX_BEATS = 7'd64;
+  localparam logic [7:0] NPU_DMA_FAST_MAX_BEATS_MINUS1 = 8'd63;
+
   localparam logic [7:0] NPU_MATRIX_GEMM       = 8'h40;
   localparam logic [7:0] NPU_MATRIX_BMM        = 8'h41;
   localparam logic [7:0] NPU_MATRIX_GEMM_ACCUM = 8'h42;

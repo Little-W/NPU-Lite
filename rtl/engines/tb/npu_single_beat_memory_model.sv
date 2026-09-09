@@ -1,6 +1,17 @@
 module npu_single_beat_memory_model #(
   parameter integer ADDR_W = 20,
-  parameter integer MEM_BYTES = 4096
+  parameter integer MEM_BYTES = 4096,
+  // Extra cycles from a request/response handshake to RVALID.  Defaults
+  // preserve the original immediate-next-cycle model; DMA tests can model a
+  // deterministic DDR first-beat and inter-beat delay without changing the
+  // DUT protocol.
+  parameter integer READ_FIRST_RESPONSE_DELAY = 0,
+  parameter integer READ_INTERBEAT_DELAY = 0,
+  localparam integer MAX_RESPONSE_DELAY =
+    READ_FIRST_RESPONSE_DELAY > READ_INTERBEAT_DELAY
+      ? READ_FIRST_RESPONSE_DELAY : READ_INTERBEAT_DELAY,
+  localparam integer RESPONSE_DELAY_W =
+    MAX_RESPONSE_DELAY > 0 ? $clog2(MAX_RESPONSE_DELAY + 1) : 1
 ) (
   input  logic                clk_i,
   input  logic                reset_n,
@@ -19,6 +30,8 @@ module npu_single_beat_memory_model #(
 
   logic [7:0] mem [0:MEM_BYTES-1];
   logic pending_q;
+  logic response_wait_q;
+  logic [RESPONSE_DELAY_W-1:0] response_wait_cycles_q;
   logic [63:0] response_data_q;
   logic [2:0] response_status_q;
   logic [ADDR_W-1:0] request_addr_q;
@@ -27,7 +40,7 @@ module npu_single_beat_memory_model #(
   logic [MEM_ADDR_W-1:0] address_index;
   integer lane;
 
-  assign req_ready_o = !pending_q;
+  assign req_ready_o = !pending_q && !response_wait_q;
   assign rsp_valid_o = pending_q;
   assign rsp_rdata_o = response_data_q;
   assign rsp_status_o = response_status_q;
@@ -36,11 +49,22 @@ module npu_single_beat_memory_model #(
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       pending_q <= 1'b0;
+      response_wait_q <= 1'b0;
+      response_wait_cycles_q <= '0;
       response_data_q <= 64'd0;
       response_status_q <= 3'd0;
       request_addr_q <= '0;
       beats_remaining_q <= 9'd0;
     end else begin
+      if (response_wait_q) begin
+        if (response_wait_cycles_q == 0) begin
+          response_wait_q <= 1'b0;
+          pending_q <= 1'b1;
+        end else begin
+          response_wait_cycles_q <= response_wait_cycles_q - 1'b1;
+        end
+      end
+
       if (pending_q && rsp_ready_i) begin
         if (beats_remaining_q > 9'd1) begin
           request_addr_q <= request_addr_q + ADDR_W'(8);
@@ -55,6 +79,12 @@ module npu_single_beat_memory_model #(
                 mem[int'(request_addr_q[MEM_ADDR_W-1:0]) + 8 + lane];
             end
           end
+          if (READ_INTERBEAT_DELAY != 0) begin
+            pending_q <= 1'b0;
+            response_wait_q <= 1'b1;
+            response_wait_cycles_q <=
+              RESPONSE_DELAY_W'(READ_INTERBEAT_DELAY - 1);
+          end
         end else begin
           pending_q <= 1'b0;
           beats_remaining_q <= 9'd0;
@@ -62,7 +92,13 @@ module npu_single_beat_memory_model #(
       end
 
       if (req_valid_i && req_ready_o) begin
-        pending_q <= 1'b1;
+        if (READ_FIRST_RESPONSE_DELAY == 0) begin
+          pending_q <= 1'b1;
+        end else begin
+          response_wait_q <= 1'b1;
+          response_wait_cycles_q <=
+            RESPONSE_DELAY_W'(READ_FIRST_RESPONSE_DELAY - 1);
+        end
         request_addr_q <= req_addr_i;
         beats_remaining_q <= {1'b0, req_burst_len_i} + 9'd1;
         response_data_q <= 64'd0;
@@ -81,6 +117,11 @@ module npu_single_beat_memory_model #(
         end
       end
     end
+  end
+
+  initial begin
+    if (READ_FIRST_RESPONSE_DELAY < 0 || READ_INTERBEAT_DELAY < 0)
+      $error("npu_single_beat_memory_model response delays must be non-negative");
   end
 
 endmodule
