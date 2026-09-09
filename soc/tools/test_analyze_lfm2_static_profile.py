@@ -124,6 +124,16 @@ class AnalyzeLFM2StaticProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(PROFILE.LFM2ProfileError, "start/done"):
                 PROFILE.load_completed_profile(log_path)
 
+    def test_rejects_log_with_prior_timeout_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "timed-out.log"
+            log_path.write_text(
+                "VERILATOR_SOC_LFM2_STATIC_SMOKE_TIMEOUT\n" + _completed_log(),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(PROFILE.LFM2ProfileError, "failure"):
+                PROFILE.load_completed_profile(log_path)
+
 
 if __name__ == "__main__":
     unittest.main()

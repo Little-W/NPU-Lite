@@ -26,6 +26,12 @@ STAGE_PREFIX = "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE"
 FULL_PASS_PREFIX = "VERILATOR_SOC_LFM2_STATIC_FULL_PASS"
 UART_PASS_MARKER = "SOC_LFM2_STATIC_DECODE_PASS tokens=1"
 RAW_TOKEN_PREFIX = "SOC_LFM2_STATIC_DECODE_TOKEN last_token_id="
+FAILURE_MARKERS = (
+    "VERILATOR_SOC_LFM2_STATIC_SMOKE_FAIL",
+    "VERILATOR_SOC_LFM2_STATIC_SMOKE_TIMEOUT",
+    "VERILATOR_SOC_LFM2_STATIC_SMOKE_SETUP_FAIL",
+    "SOC_LFM2_DECODE_FAIL",
+)
 
 
 class LFM2ProfileError(ValueError):
@@ -98,8 +104,12 @@ def load_completed_profile(log_path: Path) -> CompletedProfile:
         for line in text.splitlines()
         if (record := parse_record(line, FULL_PASS_PREFIX))
     ]
-    if not full_passes:
-        raise LFM2ProfileError("log has no VERILATOR_SOC_LFM2_STATIC_FULL_PASS")
+    if any(marker in text for marker in FAILURE_MARKERS):
+        raise LFM2ProfileError("log contains a failure or timeout marker")
+    if len(full_passes) != 1:
+        if not full_passes:
+            raise LFM2ProfileError("log has no VERILATOR_SOC_LFM2_STATIC_FULL_PASS")
+        raise LFM2ProfileError("log has more than one full-pass record")
     uart_lines = [
         line.strip()
         for line in text.splitlines()
@@ -133,6 +143,8 @@ def _validate(profile: CompletedProfile) -> None:
         raise LFM2ProfileError("token_program_commands must be positive")
     if _nonnegative(full_pass, "completed") != command_count:
         raise LFM2ProfileError("terminal completed count does not match command count")
+    if _nonnegative(full_pass, "submitted") != command_count:
+        raise LFM2ProfileError("terminal submitted count does not match command count")
     if _nonnegative(full_pass, "token_command_completed") != command_count:
         raise LFM2ProfileError(
             "token profile completed count does not match command count"
