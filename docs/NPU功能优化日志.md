@@ -936,3 +936,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `make -C rtl/engines dma` 通过，`make -C rtl control-test` 通过，CModel **43/43**
   通过；协议规范、inline 缺省值和周期模型已同步更新。模型级收益在后续权重面板合并
   后单独记录，避免把微基准结果冒充完整 token 性能。
+
+## 2026-09-10：Qwen2.5 AWQ segment 连续权重面板
+
+- 编译器将一个 segment 内所有输出 tile/K-group 的 INT4 权重按执行顺序预排成连续
+  镜像，先用一条大 DMA 装入 L1，再由各 Matrix 指令按静态 L1 偏移读取。每个 group
+  一次小权重 DMA 被消除；segment 在 255 个依赖事件限制下重新装箱，从 3,216 段减至
+  **1,171 段**，命令从 515,617 条减至 **273,551 条**。
+- 输入“你好”的 staged 首 token 仍为 **108386（“你好”）**，与官方 AWQ oracle
+  完全一致；真实 layer0 q_proj segment 整数参考回归及 compositor 测试 **8/8** 通过。
+- 完整 169 Linear（含 W4A8 lm_head）周期由 47,312,048 降至 **42,535,200**，100 MHz
+  等效由 2.114 提升到 **2.351 token/s**。读取量仍为 295,360,384 byte，stream 事务
+  从 311,090 降到 **164,606**，stream 周期为 41,199,804。
+- 当前结果保持正确但尚未通过 40,000,000-cycle 门槛。64-bit 总线传输数据本体已需
+  36,920,048 拍；剩余差距主要来自 256-beat 上限下每笔事务的首响应空洞，后续通过
+  多事务在途读窗口隐藏该延迟。

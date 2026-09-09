@@ -55,7 +55,7 @@ PARAM_L1_BASE = 0x0000
 PARAM_L1_LIMIT = 0x1000
 ACTIVATION_L1_BASE = 0x1000
 WEIGHT_L1_BASE = 0x3000
-OUTPUT_L1_BASE = 0x4000
+OUTPUT_L1_BASE = 0x50000
 MQR1_BATCH_RECORDS = 21
 MQR1_PROFILE_SLOTS = tuple(range(1, 62, 3))
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
@@ -613,8 +613,11 @@ def _matrix_operation(
 
 
 def _tiles_per_segment(group_count: int) -> int:
-    operations_per_tile = 2 + 3 * group_count
-    count = MAX_AUTO_DEPENDENCY_EVENTS // operations_per_tile
+    fixed_operations = 3  # optional activation, bias and bulk weight DMA
+    operations_per_tile = group_count + math.ceil(
+        group_count / MQR1_BATCH_RECORDS
+    )
+    count = (MAX_AUTO_DEPENDENCY_EVENTS - fixed_operations) // operations_per_tile
     if count < 1:
         raise Qwen25AwqCompositionError(
             "one output tile exceeds assembler dependency-event capacity"
@@ -732,6 +735,18 @@ def _segment_document(
         "direct_gemm": 0,
         "output_dma": 0,
     }
+    weight_ranges: dict[tuple[int, int], tuple[int, int]] = {}
+    for column_start in tile_starts:
+        for group_index in range(plan.group_count):
+            command = matrix_by_tile_group[(column_start, group_index)]
+            weight_bytes = lowering.packed_weight[
+                command.b_byte_offset : command.b_byte_offset + command.b_region_bytes
+            ]
+            weight_global_offset, weight_size = weight_writer.append(weight_bytes)
+            weight_ranges[(column_start, group_index)] = (
+                weight_global_offset - weight_start,
+                weight_size,
+            )
     bias_start = parameter_writer.offset
     for column_start in tile_starts:
         command_n = min(16, plan.n - column_start)
@@ -764,6 +779,25 @@ def _segment_document(
         )
     )
     previous = bias_operation
+    weight_image_bytes = weight_writer.offset - weight_start
+    tensors["weight_ddr_bulk"] = _tensor(
+        0, "ddr", "int8", weight_image_bytes, base_select="weight"
+    )
+    tensors["weight_l1_bulk"] = _tensor(
+        WEIGHT_L1_BASE, "l1", "int8", weight_image_bytes
+    )
+    weight_operation = f"{segment_name}.weight_dma"
+    operations.append(
+        _dma_operation(
+            weight_operation,
+            "weight_ddr_bulk",
+            "weight_l1_bulk",
+            weight_image_bytes,
+            previous,
+        )
+    )
+    operation_counts["weight_dma"] = 1
+    previous = weight_operation
     for column_start in tile_starts:
         tile = column_start // 16
         command_n = min(16, plan.n - column_start)
@@ -821,29 +855,18 @@ def _segment_document(
                 )
                 operation_counts["mqr1_dma"] += 1
                 previous = batch_operation
-            weight_bytes = lowering.packed_weight[
-                command.b_byte_offset : command.b_byte_offset + command.b_region_bytes
+            weight_local_offset, weight_size = weight_ranges[
+                (column_start, group_index)
             ]
-            weight_global_offset, weight_size = weight_writer.append(weight_bytes)
-            weight_local_offset = weight_global_offset - weight_start
             group_tag = f"{tile_tag}_g{group_index}"
-            weight_ddr = f"weight_ddr_{group_tag}"
-            weight_l1_bytes = f"weight_l1_bytes_{group_tag}"
             weight_l1_matrix = f"weight_l1_matrix_{group_tag}"
             activation_group = f"activation_l1_{group_tag}"
             output_group = f"output_l1_{group_tag}"
-            tensors[weight_ddr] = _tensor(
-                weight_local_offset,
-                "ddr",
-                "int8",
-                weight_size,
-                base_select="weight",
-            )
-            tensors[weight_l1_bytes] = _tensor(
-                WEIGHT_L1_BASE, "l1", "int8", weight_size
-            )
             tensors[weight_l1_matrix] = _tensor(
-                WEIGHT_L1_BASE, "l1", "int4", weight_size
+                WEIGHT_L1_BASE + weight_local_offset,
+                "l1",
+                "int4",
+                weight_size,
             )
             tensors[activation_group] = _tensor(
                 ACTIVATION_L1_BASE + command.k_start,
@@ -854,17 +877,7 @@ def _segment_document(
             tensors[output_group] = _tensor(
                 OUTPUT_L1_BASE + tile * 64, "l1", command.output_dtype, 64
             )
-            weight_operation = f"{segment_name}.{group_tag}.weight_dma"
             matrix_operation = f"{segment_name}.{group_tag}.direct_gemm"
-            operations.append(
-                _dma_operation(
-                    weight_operation,
-                    weight_ddr,
-                    weight_l1_bytes,
-                    weight_size,
-                    previous,
-                )
-            )
             matrix_fields = command.as_dict()["matrix"]
             matrix_fields["requant_profile"] = MQR1_PROFILE_SLOTS[batch_position]
             operations.append(
@@ -874,10 +887,9 @@ def _segment_document(
                     weight_l1_matrix,
                     output_group,
                     matrix_fields,
-                    weight_operation,
+                    previous,
                 )
             )
-            operation_counts["weight_dma"] += 1
             operation_counts["direct_gemm"] += 1
             previous = matrix_operation
 
@@ -1057,6 +1069,10 @@ def compose_model(
                         segment_name=segment_name,
                         load_activation=first == 0,
                     )
+                    maximum_weight_tile_bytes = max(
+                        maximum_weight_tile_bytes,
+                        int(segment["weight_image"]["size_bytes"]),
+                    )
                     try:
                         compiled, command_image = npu_assembler.compile_document(document)
                     except npu_assembler.CompileError as error:
@@ -1148,10 +1164,6 @@ def compose_model(
                 )
                 maximum_k = max(maximum_k, linear.k)
                 maximum_n = max(maximum_n, linear.n)
-                maximum_weight_tile_bytes = max(
-                    maximum_weight_tile_bytes,
-                    max(command.b_region_bytes for command in lowering.matrix_commands),
-                )
             _validate_l1_contract(maximum_k, maximum_weight_tile_bytes, maximum_n)
 
         artifacts = {

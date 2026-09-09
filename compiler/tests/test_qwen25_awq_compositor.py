@@ -218,7 +218,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             ]
             self.assertTrue(any(name.endswith("activation_dma") for name in dma_names))
             self.assertEqual(sum(name.endswith("bias_dma") for name in dma_names), 1)
-            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 4)
+            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 1)
             self.assertEqual(sum(name.endswith("mqr1_dma") for name in dma_names), 2)
             self.assertEqual(sum(name.endswith("output_dma") for name in dma_names), 0)
             self.assertEqual(

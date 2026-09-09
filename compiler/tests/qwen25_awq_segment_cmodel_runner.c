@@ -19,7 +19,7 @@
 #define REGION_BYTES (1024u * 1024u)
 #define DDR_BYTES (5u * REGION_BYTES)
 #define CMD_BYTES 16u
-#define OUTPUT_L1_BASE 0x4000u
+#define OUTPUT_L1_BASE 0x50000u
 
 static int parse_u64(const char *text, uint64_t *value)
 {
