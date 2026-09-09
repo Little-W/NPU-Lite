@@ -4317,6 +4317,85 @@ int main(int argc, char **argv)
             plan["capability_gates"]["static_decode_dispatch_manifest_emitted"]
         )
 
+    def test_static_decode_backbone_gate_pipeline_is_explicit_and_scoped(self) -> None:
+        """A selected Q4 gate overlaps only inside its documented stage arena."""
+
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        manifest = lfm2_static_frontend.build_static_decode_dispatch_manifest(
+            plan,
+            position=16,
+            include_documents=True,
+            backbone_ffn_pipeline_layers=(0,),
+        )
+        self.assertEqual(
+            manifest["metadata"]["backbone_ffn_pipeline_layers"], [0]
+        )
+        self.assertEqual(
+            manifest["metadata"]["backbone_ffn_pipeline_l1_layout"],
+            {
+                "weight_l1_addrs": [0x70000, 0x76000],
+                "partial_l1_addrs": [0x74000, 0x7A000],
+                "scale_l1_addrs": [0x75000, 0x7B000],
+                "event_group_segments": 50,
+                "lifetime": "one_backbone_layer_between_ordered_boundaries",
+            },
+        )
+        layer0 = next(
+            stage for stage in manifest["stages"] if stage.get("layer") == 0
+        )
+        layer1 = next(
+            stage for stage in manifest["stages"] if stage.get("layer") == 1
+        )
+        self.assertTrue(layer0["dependency_scheduled"])
+        self.assertEqual(layer0["ffn_linear_pipeline_roles"], ["gate"])
+        self.assertFalse(layer1["dependency_scheduled"])
+        gate = layer0["ffn_linear_pipelines"]["gate"]
+        self.assertEqual(gate["segment_count"], 288)
+        self.assertEqual(gate["bank_count"], 2)
+        self.assertEqual(gate["dependency_event_count"], 198)
+        self.assertEqual(gate["event_group_segments"], 50)
+        self.assertEqual(gate["event_rearm_command_count"], 1140)
+        self.assertEqual(
+            gate["workspace"]["weight_l1_addrs"], [0x70000, 0x76000]
+        )
+
+        layer0_document = layer0["document"]
+        non_ordered = [
+            operation
+            for operation in layer0_document["operations"]
+            if not operation.get("flags", {}).get("ordered", False)
+        ]
+        self.assertEqual(len(non_ordered), 1152)
+        self.assertTrue(
+            all(
+                operation["name"].startswith("blk.0.ffn_gate.weight.linear.")
+                for operation in non_ordered
+            )
+        )
+        self.assertEqual(
+            sum(
+                operation["opcode"] == "EVENT_REARM"
+                for operation in layer0_document["operations"]
+            ),
+            1140,
+        )
+        signal_ids = [
+            int(operation["signal_event"])
+            for operation in layer0_document["operations"]
+            if "signal_event" in operation
+        ]
+        self.assertEqual(max(signal_ids), 197)
+
+        document = lfm2_static_frontend.build_static_decode_token_kernel_document(
+            plan, position=16, backbone_ffn_pipeline_layers=(0,)
+        )
+        operations, image = lfm2_static_frontend.npu_assembler.compile_document(
+            document
+        )
+        self.assertEqual(len(operations), 113_160)
+        self.assertEqual(len(image), 113_160 * 16)
+
     def test_static_decode_token_image_reports_scalar_handoff_and_tail_layout(self) -> None:
         plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
         lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)

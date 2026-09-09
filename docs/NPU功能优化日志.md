@@ -268,3 +268,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `tb_npu_rv64_soc_lfm2_static` 仅为 Verilator harness 导出了已有 Matrix/Vector context 的 PE issue、wait、conflict 和 idle 计数，不改 NPU 可综合逻辑。`make -C soc sim-lfm2-static-smoke-build` 使用 QLT1 ordered package 构建成功；同一 harness 的 12,000,000-cycle 有界运行无 program error、UART error 或 DDR 未映射访问。
 - 去除 functional reset 持续期后，PE 计数的有效分母为 `matrix_issue + vector_issue + idle = 11,762,173` cycle：Matrix issue 为 **165,152**、Vector issue 为 **832**、idle 为 **11,596,189**，所以共享 PE issue 口径的占用只有 **1.4112%**，idle 为 **98.5888%**。Matrix/Vector wait 和 conflict 计数均为零；该计数衡量共享 PE 发射口被授予的周期，不能替代各个 4-bit lane 的有效 MAC 利用率。
 - 同一时间窗的 MIF active 为 **3,515,974** cycle、inter-request idle 为 **8,211,744** cycle，DMA/program arbiter wait 分别仅为 **14/128** cycle。结合有序 91,710-command 图中未启用 backbone dependency schedule 的事实，当前主瓶颈是命令和 DMA/计算阶段的串行供给空洞，而不是 PE 冲突、AXI arbiter 抢占或 CPU 轮询。后续应优先把 native linear 的双 bank panel DMA、DIRECT_GEMM、reduce 改成显式 event 依赖流水，而不是继续扩大 PE 阵列。
+
+### LFM 主干 FFN Gate 双 bank 依赖流水候选
+
+- 编译器新增默认关闭的 `backbone_ffn_pipeline_layers` 选项。选中的层只对 `blk.<layer>.ffn_gate.weight` 启用 native-linear 的双 bank `DMA → Matrix → reduce` event 依赖图；其余 FFN、注意力、ShortConv 以及相邻 layer 仍保留有序边界。因此这不是解除整层排序的隐式开关，也不改变 RTL 的 L1 cache 参数。
+- 首个候选只选 layer 0。它从导出计划推导 288 个 Q4 panel，复用尾部之后才使用的编译器管理 L1 arena：两个 bank 分别配置 weight=`0x70000/0x76000`、partial=`0x74000/0x7a000`、scale=`0x75000/0x7b000`；每 50 个 segment 回收 event，单组最多 198 个 public Event ID。该 lifetime 位于有序 layer 边界内，不触及 `0x6c400` 以下 residual 或 `0x80000` 起的 ShortConv 持久状态。
+- 前端单元回归确认 layer 0 有且仅有 gate 的 **1,152** 条 DMA/Matrix/reduce 操作非有序，并插入 **1,140** 条必要的 `EVENT_REARM`；layer 1 仍完全有序，最大 signal event ID 为 197。生成镜像为 113,160 条 cmd128，命令 SHA-256 为 `ce2b3db3…75ec110c`。
+- 完整 CModel 已执行 113,160/113,160 条命令，得到与基线相同的 token **535**，无任务错误；参考周期为 **111,020,429**，相对已有尾部流水候选的 111,054,387 少 **33,958 cycle（0.03%）**。CModel 尚未准确模拟 RTL 的 event/内部缓存时延，这一结果只证明 ABI、地址生命周期和数值路径正确，不能据此宣称 RTL 已获得等比例加速。下一步必须以单 DDR package 的受控 SoC 有界 A/B 量出 completed-command 与 PE/MIF 遥测差异，确认收益后才推广至其他 layer。

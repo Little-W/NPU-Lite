@@ -139,6 +139,15 @@ STATIC_DECODE_TAIL_SCALE_L1 = 0x67000
 STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1 = (0x70000, 0x76000)
 STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1 = (0x74000, 0x7A000)
 STATIC_DECODE_TAIL_PIPELINE_SCALE_L1 = (0x75000, 0x7B000)
+# The tail begins after the backbone drains, so it can share this arena with
+# an explicitly scheduled Q4 backbone linear.  The ranges are compiler-owned
+# instruction addresses, never RTL cache parameters.  They hold two 8 KiB
+# Q4 weight panels plus their 2 KiB partial and scale panels without touching
+# residual storage below 0x6C400 or persistent ShortConv state at 0x80000.
+STATIC_DECODE_BACKBONE_PIPELINE_WEIGHT_L1 = STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L1
+STATIC_DECODE_BACKBONE_PIPELINE_PARTIAL_L1 = STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1
+STATIC_DECODE_BACKBONE_PIPELINE_SCALE_L1 = STATIC_DECODE_TAIL_PIPELINE_SCALE_L1
+STATIC_DECODE_BACKBONE_PIPELINE_EVENT_GROUP_SEGMENTS = 50
 # A Q6 LM Head segment has five dependency producers in the two-reduction
 # form.  A 50-segment group consumes 248 public Event IDs; an explicit
 # EVENT_REARM barrier then lets the static program reuse those IDs for the
@@ -5176,8 +5185,16 @@ def build_ffn_layer_kernel_document(
     up_int8_l1_addr: int = FIRST_FFN_UP_INT8_L1,
     product_i32_l1_addr: int = FIRST_FFN_PRODUCT_I32_L1,
     product_int8_l1_addr: int = FIRST_FFN_PRODUCT_INT8_L1,
+    linear_pipelines: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Lower one calibrated SwiGLU FFN with inputs and outputs resident in L1."""
+    """Lower one calibrated SwiGLU FFN with inputs and outputs resident in L1.
+
+    ``linear_pipelines`` is a compile-time schedule choice keyed by ``gate``,
+    ``up`` or ``down``.  A selected linear uses the native two-bank DMA /
+    Matrix / reduction dependency graph.  The surrounding FFN operations
+    retain ordered entry and exit barriers, so its scratch allocation cannot
+    overlap another stage.
+    """
 
     layers = plan.get("layers")
     rms_parameters = plan.get("rmsnorm_static_parameters")
@@ -5195,6 +5212,22 @@ def build_ffn_layer_kernel_document(
         ffn_parameters, Mapping
     ):
         raise LFM2FrontendError("FFN lowering requires calibrated static parameters")
+    if linear_pipelines is None:
+        pipeline_by_role: dict[str, Mapping[str, Any]] = {}
+    elif not isinstance(linear_pipelines, Mapping):
+        raise LFM2FrontendError("FFN linear_pipelines must be an object")
+    else:
+        pipeline_by_role = {}
+        for role, options in linear_pipelines.items():
+            if role not in {"gate", "up", "down"}:
+                raise LFM2FrontendError(
+                    f"FFN linear pipeline has unsupported role {role!r}"
+                )
+            if not isinstance(options, Mapping):
+                raise LFM2FrontendError(
+                    f"FFN {role} linear pipeline options must be an object"
+                )
+            pipeline_by_role[str(role)] = options
     norm_name = f"layer_{layer_index}_ffn_norm"
     norm_entry = rms_parameters["entries"].get(norm_name)
     ffn_entry = ffn_parameters["entries"].get(str(layer_index))
@@ -5330,6 +5363,8 @@ def build_ffn_layer_kernel_document(
         }
     operations: list[dict[str, Any]] = []
     current_window = initial_weight_window
+    pipelined_roles: list[str] = []
+    pipeline_metadata: dict[str, dict[str, Any]] = {}
 
     def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
         operations.append(
@@ -5449,8 +5484,35 @@ def build_ffn_layer_kernel_document(
             },
         )
 
-    def append_linear(tensor_name: str, activation_addr: int) -> None:
+    def append_linear(
+        role: str, tensor_name: str, activation_addr: int
+    ) -> None:
         nonlocal current_window
+        options = pipeline_by_role.get(role)
+        if options is None:
+            pipeline_kwargs: dict[str, Any] = {}
+        else:
+            required = (
+                "segment_count",
+                "weight_l1_addrs",
+                "partial_l1_addrs",
+                "scale_l1_addrs",
+                "event_group_segments",
+            )
+            missing = [name for name in required if name not in options]
+            if missing:
+                raise LFM2FrontendError(
+                    f"FFN {role} linear pipeline is missing {', '.join(missing)}"
+                )
+            pipeline_kwargs = {
+                "pipeline_segment_count": options["segment_count"],
+                "pipeline_weight_l1_addrs": options["weight_l1_addrs"],
+                "pipeline_partial_l1_addrs": options["partial_l1_addrs"],
+                "pipeline_scale_l1_addrs": options["scale_l1_addrs"],
+                "pipeline_event_group_segments": options[
+                    "event_group_segments"
+                ],
+            }
         linear = build_native_linear_kernel_document(
             plan,
             tensor_name,
@@ -5458,6 +5520,7 @@ def build_ffn_layer_kernel_document(
             restore_weight_window=False,
             activation_l1_addr=activation_addr,
             accumulator_l1_addr=LINEAR_ACC_L1,
+            **pipeline_kwargs,
         )
         for name, tensor in linear["tensors"].items():
             if name in tensors and tensors[name] != tensor:
@@ -5465,6 +5528,24 @@ def build_ffn_layer_kernel_document(
             tensors[name] = tensor
         operations.extend(copy.deepcopy(linear["operations"]))
         current_window = int(linear["metadata"]["final_weight_window"])
+        if options is not None:
+            if not bool(linear["metadata"]["dependency_scheduled"]):
+                raise AssertionError("FFN pipeline did not enable dependencies")
+            pipelined_roles.append(role)
+            pipeline_metadata[role] = {
+                "segment_count": int(linear["metadata"]["pipeline_segment_count"]),
+                "bank_count": int(linear["metadata"]["pipeline_bank_count"]),
+                "dependency_event_count": int(
+                    linear["metadata"]["pipeline_dependency_event_count"]
+                ),
+                "event_group_segments": linear["metadata"][
+                    "pipeline_event_group_segments"
+                ],
+                "event_rearm_command_count": int(
+                    linear["metadata"]["pipeline_event_rearm_command_count"]
+                ),
+                "workspace": copy.deepcopy(linear["metadata"]["pipeline_workspace"]),
+            }
 
     def append_fp32_requant(destination: int, params: str, elements: int) -> None:
         for start in range(0, elements, 256):
@@ -5490,7 +5571,9 @@ def build_ffn_layer_kernel_document(
                 },
             )
 
-    append_linear(f"blk.{layer_index}.ffn_gate.weight", norm_output_l1_addr)
+    append_linear(
+        "gate", f"blk.{layer_index}.ffn_gate.weight", norm_output_l1_addr
+    )
     append_fp32_requant(
         gate_int8_l1_addr, f"{tensor_prefix}_gate_requant_params", 4608
     )
@@ -5515,7 +5598,9 @@ def build_ffn_layer_kernel_document(
                 "complex": {"rows": 1, "length": 256, "function": "silu"},
             },
         )
-    append_linear(f"blk.{layer_index}.ffn_up.weight", norm_output_l1_addr)
+    append_linear(
+        "up", f"blk.{layer_index}.ffn_up.weight", norm_output_l1_addr
+    )
     append_fp32_requant(
         up_int8_l1_addr, f"{tensor_prefix}_up_requant_params", 4608
     )
@@ -5572,7 +5657,9 @@ def build_ffn_layer_kernel_document(
                 "complex": {"rows": 1, "length": 256},
             },
         )
-    append_linear(f"blk.{layer_index}.ffn_down.weight", product_int8_l1_addr)
+    append_linear(
+        "down", f"blk.{layer_index}.ffn_down.weight", product_int8_l1_addr
+    )
     for start in range(0, 1024, 256):
         append(
             "complex",
@@ -5644,6 +5731,9 @@ def build_ffn_layer_kernel_document(
             ),
             "initial_weight_window": initial_weight_window,
             "final_weight_window": current_window,
+            "dependency_scheduled": bool(pipelined_roles),
+            "linear_pipeline_roles": pipelined_roles,
+            "linear_pipelines": pipeline_metadata,
             "command_count": len(operations),
             "runtime_cpu_bytes_per_token": 0,
             "intermediate_cpu_copy_bytes": 0,
@@ -7617,6 +7707,7 @@ def build_attention_layer_kernel_document(
     restore_weight_window: bool = False,
     mixer_residual_fp32_l1_addr: int = LAYER_MIXER_FP32_L1,
     mixer_residual_int8_l1_addr: int = LAYER_MIXER_INT8_L1,
+    ffn_linear_pipelines: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compose a full Attention mixer and its same-layer SwiGLU FFN."""
 
@@ -7641,6 +7732,7 @@ def build_attention_layer_kernel_document(
         output_residual_int8_l1_addr=output_residual_int8_l1_addr,
         initial_weight_window=int(mixer["metadata"]["final_weight_window"]),
         restore_weight_window=False,
+        linear_pipelines=ffn_linear_pipelines,
     )
     expected_ffn_input_scale = float(
         plan["calibration"]["activation_scales"][
@@ -7705,6 +7797,15 @@ def build_attention_layer_kernel_document(
             "initial_weight_window": initial_weight_window,
             "final_weight_window": final_weight_window,
             "final_kv_window": int(mixer["metadata"]["final_kv_window"]),
+            "dependency_scheduled": bool(
+                ffn["metadata"].get("dependency_scheduled", False)
+            ),
+            "ffn_linear_pipeline_roles": copy.deepcopy(
+                ffn["metadata"].get("linear_pipeline_roles", [])
+            ),
+            "ffn_linear_pipelines": copy.deepcopy(
+                ffn["metadata"].get("linear_pipelines", {})
+            ),
             "command_count": len(operations),
             "runtime_cpu_bytes_per_token": 0,
             "intermediate_cpu_copy_bytes": 0,
@@ -8265,6 +8366,7 @@ def build_shortconv_layer_kernel_document(
     restore_weight_window: bool = False,
     mixer_residual_fp32_l1_addr: int = LAYER_MIXER_FP32_L1,
     mixer_residual_int8_l1_addr: int = LAYER_MIXER_INT8_L1,
+    ffn_linear_pipelines: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compose one complete ShortConv mixer and SwiGLU FFN layer."""
 
@@ -8288,6 +8390,7 @@ def build_shortconv_layer_kernel_document(
         output_residual_int8_l1_addr=output_residual_int8_l1_addr,
         initial_weight_window=int(mixer["metadata"]["final_weight_window"]),
         restore_weight_window=False,
+        linear_pipelines=ffn_linear_pipelines,
     )
     expected_ffn_input_scale = float(
         plan["calibration"]["activation_scales"][
@@ -8351,6 +8454,15 @@ def build_shortconv_layer_kernel_document(
             "persistent_state_bytes": SHORTCONV_STATE_BYTES,
             "initial_weight_window": initial_weight_window,
             "final_weight_window": final_window,
+            "dependency_scheduled": bool(
+                ffn["metadata"].get("dependency_scheduled", False)
+            ),
+            "ffn_linear_pipeline_roles": copy.deepcopy(
+                ffn["metadata"].get("linear_pipeline_roles", [])
+            ),
+            "ffn_linear_pipelines": copy.deepcopy(
+                ffn["metadata"].get("linear_pipelines", {})
+            ),
             "command_count": len(operations),
             "runtime_cpu_bytes_per_token": 0,
             "intermediate_cpu_copy_bytes": 0,
@@ -8959,6 +9071,78 @@ def _static_decode_weight_restore_document(window: int) -> dict[str, Any]:
     }
 
 
+def _static_decode_backbone_pipeline_layers(
+    value: Sequence[int] | None,
+) -> tuple[int, ...]:
+    """Validate the compile-time layer set for backbone panel pipelining."""
+
+    if value is None:
+        return ()
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise LFM2FrontendError(
+            "static decode backbone_ffn_pipeline_layers must be a sequence"
+        )
+    layers: list[int] = []
+    for layer_index in value:
+        if (
+            not isinstance(layer_index, int)
+            or isinstance(layer_index, bool)
+            or layer_index < 0
+            or layer_index >= 16
+        ):
+            raise LFM2FrontendError(
+                "static decode backbone pipeline layer must be in 0..15"
+            )
+        if layer_index in layers:
+            raise LFM2FrontendError(
+                "static decode backbone pipeline layers must be unique"
+            )
+        layers.append(layer_index)
+    return tuple(layers)
+
+
+def _static_decode_ffn_gate_pipeline(
+    plan: Mapping[str, Any], layer_index: int
+) -> dict[str, dict[str, Any]]:
+    """Return the first safe backbone dependency schedule.
+
+    FFN gate panels are native Q4 1024x4608 linears with 8 KiB weights,
+    2 KiB partials and 2 KiB scales.  The two temporary banks occupy the
+    compiler-owned region below persistent ShortConv state.  The function
+    derives segment count from the exported plan instead of fixing it in RTL.
+    """
+
+    tensor_name = f"blk.{layer_index}.ffn_gate.weight"
+    linear_plans = plan.get("linear_plans")
+    if not isinstance(linear_plans, Mapping):
+        raise LFM2FrontendError("static decode lacks native linear plans")
+    linear = linear_plans.get(tensor_name)
+    if not isinstance(linear, Mapping):
+        raise LFM2FrontendError(
+            f"static decode lacks {tensor_name} for pipeline scheduling"
+        )
+    segments = linear.get("segments")
+    if not isinstance(segments, Sequence) or isinstance(segments, (str, bytes)):
+        raise LFM2FrontendError(
+            f"static decode {tensor_name} has invalid segments"
+        )
+    if len(segments) < 1:
+        raise LFM2FrontendError(
+            f"static decode {tensor_name} has no pipeline segments"
+        )
+    return {
+        "gate": {
+            "segment_count": len(segments),
+            "weight_l1_addrs": list(STATIC_DECODE_BACKBONE_PIPELINE_WEIGHT_L1),
+            "partial_l1_addrs": list(STATIC_DECODE_BACKBONE_PIPELINE_PARTIAL_L1),
+            "scale_l1_addrs": list(STATIC_DECODE_BACKBONE_PIPELINE_SCALE_L1),
+            "event_group_segments": (
+                STATIC_DECODE_BACKBONE_PIPELINE_EVENT_GROUP_SEGMENTS
+            ),
+        }
+    }
+
+
 def build_static_decode_dispatch_manifest(
     plan: Mapping[str, Any],
     *,
@@ -8966,6 +9150,7 @@ def build_static_decode_dispatch_manifest(
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
     include_documents: bool = False,
+    backbone_ffn_pipeline_layers: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """Compose a full, position-specialized 16-layer decode backbone.
 
@@ -8978,6 +9163,9 @@ def build_static_decode_dispatch_manifest(
     This produces one fixed-position variant only.  It is not a claim that all
     4,096 prefix lengths can be pre-stored for a deployed long conversation;
     the manifest records that limitation explicitly for the runtime planner.
+    ``backbone_ffn_pipeline_layers`` is an optional compile-time experiment:
+    each selected layer pipelines its Q4 FFN gate panels inside a documented
+    transient L1 region while ordered barriers isolate the stage boundary.
     """
 
     layers = plan.get("layers")
@@ -9008,6 +9196,9 @@ def build_static_decode_dispatch_manifest(
         include_documents, bool
     ):
         raise LFM2FrontendError("static decode options must be booleans")
+    pipeline_layers = set(
+        _static_decode_backbone_pipeline_layers(backbone_ffn_pipeline_layers)
+    )
     expected_shortconv = [0, 1, 3, 4, 6, 7, 9, 11, 13, 15]
     expected_attention = [2, 5, 8, 10, 12, 14]
     shortconv_indices = [
@@ -9070,6 +9261,11 @@ def build_static_decode_dispatch_manifest(
             raise LFM2FrontendError("static decode layer indices are noncanonical")
         output_residual = residual_a if layer_index % 2 == 0 else residual_b
         initial_window = current_weight_window
+        ffn_linear_pipelines = (
+            _static_decode_ffn_gate_pipeline(plan, layer_index)
+            if layer_index in pipeline_layers
+            else None
+        )
         state: dict[str, Any]
         if layer["kind"] == "shortconv":
             ordinal = len(shortconv_states)
@@ -9094,6 +9290,7 @@ def build_static_decode_dispatch_manifest(
                 persistent_state_l1_addr=state_addr,
                 initial_weight_window=initial_window,
                 restore_weight_window=False,
+                ffn_linear_pipelines=ffn_linear_pipelines,
             )
             shortconv_states.append(state)
         else:
@@ -9127,6 +9324,7 @@ def build_static_decode_dispatch_manifest(
                 position_l1_addr=position_l1_addr,
                 initial_weight_window=initial_window,
                 restore_weight_window=False,
+                ffn_linear_pipelines=ffn_linear_pipelines,
             )
             attention_states.append(state)
         final_window = int(document["metadata"].get("final_weight_window", -1))
@@ -9144,6 +9342,15 @@ def build_static_decode_dispatch_manifest(
             "initial_weight_window": initial_window,
             "final_weight_window": final_window,
             "restore_weight_window": False,
+            "dependency_scheduled": bool(
+                document["metadata"].get("dependency_scheduled", False)
+            ),
+            "ffn_linear_pipeline_roles": copy.deepcopy(
+                document["metadata"].get("ffn_linear_pipeline_roles", [])
+            ),
+            "ffn_linear_pipelines": copy.deepcopy(
+                document["metadata"].get("ffn_linear_pipelines", {})
+            ),
             "command_count": len(document["operations"]),
             "dispatch_runnable": True,
             **({"document": document} if include_documents else {}),
@@ -9367,6 +9574,26 @@ def build_static_decode_dispatch_manifest(
             "artifact_kind": "lfm2_static_decode_dispatch_manifest",
             "complete_backbone_available": True,
             "command_count": sum(len(document["operations"]) for _name, document in programs),
+            "backbone_ffn_pipeline_layers": sorted(pipeline_layers),
+            "backbone_ffn_pipeline_l1_layout": (
+                {
+                    "weight_l1_addrs": list(
+                        STATIC_DECODE_BACKBONE_PIPELINE_WEIGHT_L1
+                    ),
+                    "partial_l1_addrs": list(
+                        STATIC_DECODE_BACKBONE_PIPELINE_PARTIAL_L1
+                    ),
+                    "scale_l1_addrs": list(
+                        STATIC_DECODE_BACKBONE_PIPELINE_SCALE_L1
+                    ),
+                    "event_group_segments": (
+                        STATIC_DECODE_BACKBONE_PIPELINE_EVENT_GROUP_SEGMENTS
+                    ),
+                    "lifetime": "one_backbone_layer_between_ordered_boundaries",
+                }
+                if pipeline_layers
+                else None
+            ),
             "final_backbone_residual": copy.deepcopy(current_residual),
             "input_token_l1_address": EMBED_INDEX_L1,
             "next_token_l1_addr": next_token_l1_addr,
@@ -9425,6 +9652,7 @@ def build_static_decode_token_kernel_document(
     position: int,
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
+    backbone_ffn_pipeline_layers: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """Merge one fixed-position full decode token into ordered cmd128 IR."""
 
@@ -9434,6 +9662,7 @@ def build_static_decode_token_kernel_document(
         position_l1_addr=position_l1_addr,
         restore_final_weight_window=restore_final_weight_window,
         include_documents=True,
+        backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
     )
     programs: list[tuple[str, Mapping[str, Any]]] = []
     for item in manifest["dispatch_programs"]:
@@ -9476,6 +9705,7 @@ def write_static_decode_token_image(
     position: int,
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
+    backbone_ffn_pipeline_layers: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """Assemble and atomically persist one fixed-position token cmd128 image.
 
@@ -9491,6 +9721,7 @@ def write_static_decode_token_image(
         position=position,
         position_l1_addr=position_l1_addr,
         restore_final_weight_window=restore_final_weight_window,
+        backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
     )
     operations, image = npu_assembler.compile_document(document)
     destination = Path(output)
@@ -9593,6 +9824,7 @@ def write_static_decode_dispatch_manifest(
     position_l1_addr: int = KV_POSITION_L1,
     restore_final_weight_window: bool = False,
     include_documents: bool = False,
+    backbone_ffn_pipeline_layers: Sequence[int] | None = None,
 ) -> dict[str, Any]:
     """Persist an auditable position-specialized dispatch manifest."""
 
@@ -9602,6 +9834,7 @@ def write_static_decode_dispatch_manifest(
         position_l1_addr=position_l1_addr,
         restore_final_weight_window=restore_final_weight_window,
         include_documents=include_documents,
+        backbone_ffn_pipeline_layers=backbone_ffn_pipeline_layers,
     )
     destination = Path(output)
     temporary = destination.with_name(destination.name + ".tmp")
