@@ -253,6 +253,22 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             artifact = lfm2_static_frontend.write_static_decode_token_image(
                 plan, command, position=16
             )
+            scalar_interface = artifact["host_l1_scalar_interface"]
+            self.assertEqual(artifact["artifact_kind"], "lfm2_static_decode_token_cmd128")
+            self.assertEqual(artifact["command_count"], 91_710)
+            self.assertEqual(artifact["command_bytes"], 91_710 * 16)
+            self.assertEqual(artifact["input_token_l1_address"], 0)
+            self.assertEqual(scalar_interface["input_token_l1_addr"], 0)
+            self.assertEqual(
+                artifact["output_token_l1_address"],
+                scalar_interface["next_token_l1_addr"],
+            )
+            self.assertEqual(
+                artifact["tail_l1_layout"]["next_token_l1_addr"],
+                scalar_interface["next_token_l1_addr"],
+            )
+            self.assertEqual(artifact["runtime_cpu_large_tensor_bytes_per_token"], 0)
+            self.assertEqual(artifact["intermediate_cpu_copy_bytes"], 0)
             gguf = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
             weights = directory / "weights.bin"
             print("LFM2 static decode CModel: export patched weight image", flush=True)
