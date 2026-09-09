@@ -525,3 +525,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   指令图的全词表 logits 逐字节比较，结果一致，且所有预取版本均观察到 DMA/compute overlap。真实 T17
   的图结构和 artifact metadata 回归已通过；尚未据此声明 SoC cycle 改善，仍需用更新后的完整 RTL
   profile 测量。
+
+### 统一仿射量化合同与 Matrix 重量化边界
+
+- 新增模型无关的量化合同模块 `compiler/tvm_backend/quantization_contract.py`，统一采用
+  `real=scale*(q-zero_point)`，显式记录 storage/expressed/scale dtype、channel/group
+  axis、group size、舍入和溢出策略。官方 AWQ 的 UINT4 code 与 zero point 同时减 8，
+  精确映射为 NPU signed INT4，不再丢弃非对称 zero point 或重新做 group-32 对称量化。
+- Qwen/LFM 共用的 native decode IR 现在能够识别 AWQ `bits=4`、group size、
+  `zero_point=true` 和 GEMM/GEMV packing，并把 W4A8、Matrix zero-point correction 与
+  `requant_owner=matrix` 写入模型 IR。非法或无法精确表达的量化配置在前端直接拒绝。
+- 定义 `MQR1` Matrix epilogue 二进制合同：64-byte header 加 per-output 8-byte entry，
+  保存输出 dtype、输入/输出 zero point、clamp、group size、Q31 multiplier/shift、
+  weight zero point 和预计算 weight sum。Spec 明确常规 GEMM 的最终重量化由 Matrix
+  并行输出通路完成，Complex `REQUANTIZE` 不再作为 LLM Linear 的隐式后处理。
+- `python3 -m unittest -v compiler.tests.test_llm_native_frontend` 通过 **4/4**，覆盖 AWQ
+  规范化、UINT4→signed INT4 等值平移、Qwen AWQ IR 透传和 `MQR1` header/entry ABI。
+  此项尚未证明 Direct RTL 已消费 `MQR1`，也没有形成 AWQ CModel/SoC 首 token 证据；
+  后续必须完成 Matrix 参数读取、零点修正、并行重量化和 packed 写回后再做模型验收。

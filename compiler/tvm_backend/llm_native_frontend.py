@@ -17,6 +17,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from compiler.tvm_backend.quantization_contract import (
+    QuantizationContractError,
+    awq_matrix_contract,
+)
+
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 if str(_REPOSITORY) not in sys.path:
@@ -37,6 +42,7 @@ class LlmModelSpec:
     heads: int = 0
     kv_heads: int = 0
     head_dim: int = 0
+    matrix_quantization: dict[str, Any] | None = None
 
 
 def _positive(value: Any, name: str) -> int:
@@ -59,6 +65,12 @@ def load_qwen_spec(config_path: str | Path) -> LlmModelSpec:
     hidden = _positive(raw.get("hidden_size"), "hidden_size")
     heads = _positive(raw.get("num_attention_heads"), "num_attention_heads")
     head_dim = raw.get("head_dim", hidden // heads if hidden % heads == 0 else 0)
+    quantization = None
+    if raw.get("quantization_config") is not None:
+        try:
+            quantization = awq_matrix_contract(raw["quantization_config"]).as_dict()
+        except QuantizationContractError as error:
+            raise LlmFrontendError(f"unsupported Qwen quantization: {error}") from error
     result = LlmModelSpec(
         family=str(family),
         layers=_positive(raw.get("num_hidden_layers"), "num_hidden_layers"),
@@ -68,6 +80,7 @@ def load_qwen_spec(config_path: str | Path) -> LlmModelSpec:
         heads=heads,
         kv_heads=_positive(raw.get("num_key_value_heads"), "num_key_value_heads"),
         head_dim=_positive(head_dim, "head_dim"),
+        matrix_quantization=quantization,
     )
     if result.heads % result.kv_heads or result.heads * result.head_dim != hidden:
         raise LlmFrontendError("Qwen attention geometry is inconsistent")

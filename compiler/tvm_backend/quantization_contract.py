@@ -1,0 +1,239 @@
+"""Canonical affine-quantization contract shared by model front ends.
+
+External formats use different names and storage conventions for the same
+equation.  The compiler normalizes all of them to::
+
+    real = scale * (stored_integer - zero_point)
+
+The Matrix backend consumes signed INT4/INT8 codes.  Unsigned four-bit AWQ
+codes are therefore translated exactly by subtracting eight from both the
+stored code and its zero point; the represented real value is unchanged.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import struct
+from collections.abc import Mapping
+from typing import Any
+
+
+MATRIX_REQUANT_MAGIC = 0x3152514D  # little-endian ``MQR1``
+MATRIX_REQUANT_HEADER_BYTES = 64
+MATRIX_REQUANT_ENTRY_BYTES = 8
+
+
+class QuantizationContractError(ValueError):
+    """A source quantization scheme cannot be represented exactly."""
+
+
+@dataclasses.dataclass(frozen=True)
+class AffineQuantizationSpec:
+    """Model-independent affine quantization metadata for one tensor role."""
+
+    storage_dtype: str
+    expressed_dtype: str
+    scale_dtype: str
+    bits: int
+    signed: bool
+    channel_axis: int | None
+    group_axis: int | None
+    group_size: int | None
+    has_zero_point: bool
+    algorithm: str
+
+    def as_dict(self) -> dict[str, Any]:
+        result = dataclasses.asdict(self)
+        result["scheme"] = "affine"
+        result["equation"] = "real=scale*(q-zero_point)"
+        return result
+
+
+@dataclasses.dataclass(frozen=True)
+class MatrixAffineContract:
+    """Canonical linear-layer contract emitted into the native decode IR."""
+
+    weight: AffineQuantizationSpec
+    activation: AffineQuantizationSpec
+    accumulator_dtype: str = "int32"
+    output_dtype: str = "int8"
+    rounding: str = "nearest_even"
+    overflow: str = "saturate"
+    zero_point_correction: str = "matrix_epilogue"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "weight": self.weight.as_dict(),
+            "activation": self.activation.as_dict(),
+            "accumulator_dtype": self.accumulator_dtype,
+            "output_dtype": self.output_dtype,
+            "rounding": self.rounding,
+            "overflow": self.overflow,
+            "zero_point_correction": self.zero_point_correction,
+            "requant_owner": "matrix",
+        }
+
+
+def awq_matrix_contract(config: Mapping[str, Any]) -> MatrixAffineContract:
+    """Validate an AWQ config and return the canonical W4A8 Matrix contract."""
+
+    method = str(config.get("quant_method", "")).lower()
+    version = str(config.get("version", "")).lower()
+    bits = config.get("bits")
+    group_size = config.get("group_size", config.get("q_group_size"))
+    zero_point = config.get("zero_point")
+    if method != "awq":
+        raise QuantizationContractError("quant_method must be awq")
+    if bits != 4:
+        raise QuantizationContractError("the NPU AWQ path requires 4-bit weights")
+    if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size <= 0:
+        raise QuantizationContractError("AWQ group_size must be a positive integer")
+    if group_size % 16:
+        raise QuantizationContractError("AWQ group_size must be a multiple of 16")
+    if zero_point is not True:
+        raise QuantizationContractError("the AWQ affine path requires explicit zero points")
+    if version not in ("gemm", "gemv"):
+        raise QuantizationContractError("AWQ version must be GEMM or GEMV")
+    weight = AffineQuantizationSpec(
+        storage_dtype="uint4",
+        expressed_dtype="float16",
+        scale_dtype="float16",
+        bits=4,
+        signed=False,
+        channel_axis=0,
+        group_axis=1,
+        group_size=group_size,
+        has_zero_point=True,
+        algorithm="awq",
+    )
+    activation = AffineQuantizationSpec(
+        storage_dtype="int8",
+        expressed_dtype="float32",
+        scale_dtype="float32",
+        bits=8,
+        signed=True,
+        channel_axis=None,
+        group_axis=None,
+        group_size=None,
+        has_zero_point=True,
+        algorithm="calibrated_static",
+    )
+    return MatrixAffineContract(weight=weight, activation=activation)
+
+
+def signed_int4_code(code: int) -> int:
+    """Translate one AWQ uint4 code to the NPU signed-INT4 representation."""
+
+    if isinstance(code, bool) or not isinstance(code, int) or not 0 <= code <= 15:
+        raise QuantizationContractError("AWQ INT4 code must be in 0..15")
+    return code - 8
+
+
+def signed_int4_zero_point(zero_point: int) -> int:
+    """Translate one AWQ uint4 zero point without changing affine values."""
+
+    return signed_int4_code(zero_point)
+
+
+@dataclasses.dataclass(frozen=True)
+class MatrixRequantEntry:
+    """Per-output-channel Matrix epilogue parameters.
+
+    ``multiplier`` and ``shift`` implement
+    ``round_nearest_even(corrected_accumulator * multiplier / 2**shift)``.
+    The two weight fields support the standard affine dot-product correction
+    without subtracting a zero point in every physical multiplier.
+    """
+
+    multiplier: int
+    shift: int
+    weight_zero_point: int
+    weight_sum: int
+
+    def pack(self) -> bytes:
+        if not 0 < self.multiplier <= 0x7FFFFFFF:
+            raise QuantizationContractError("Matrix multiplier must be in 1..2^31-1")
+        if not 1 <= self.shift <= 63:
+            raise QuantizationContractError("Matrix requant shift must be in 1..63")
+        if not -8 <= self.weight_zero_point <= 7:
+            raise QuantizationContractError("signed INT4 weight zero point must be in -8..7")
+        if not -32768 <= self.weight_sum <= 32767:
+            raise QuantizationContractError("weight_sum must fit signed16")
+        return struct.pack(
+            "<IBbh", self.multiplier, self.shift,
+            self.weight_zero_point, self.weight_sum,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class MatrixRequantHeader:
+    """Hardware-visible header for Direct GEMM integrated requantization."""
+
+    output_dtype: str
+    input_zero_point: int
+    output_zero_point: int
+    activation_min: int
+    activation_max: int
+    group_size: int
+    entry_count: int
+    per_output_channel: bool
+
+    def pack(self) -> bytes:
+        dtype_codes = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
+        if self.output_dtype not in dtype_codes:
+            raise QuantizationContractError("unsupported Matrix requant output dtype")
+        if not -128 <= self.input_zero_point <= 127:
+            raise QuantizationContractError("INT8 input zero point must be in -128..127")
+        limits = {
+            "int4": (-8, 7), "int8": (-128, 127),
+            "int16": (-32768, 32767),
+            "int32": (-(1 << 31), (1 << 31) - 1),
+        }[self.output_dtype]
+        for name, value in (
+            ("output_zero_point", self.output_zero_point),
+            ("activation_min", self.activation_min),
+            ("activation_max", self.activation_max),
+        ):
+            if not limits[0] <= value <= limits[1]:
+                raise QuantizationContractError(f"{name} is outside output dtype")
+        if self.activation_min > self.activation_max:
+            raise QuantizationContractError("activation_min exceeds activation_max")
+        if self.group_size <= 0 or self.group_size > 4096:
+            raise QuantizationContractError("Matrix group_size must be in 1..4096")
+        if self.entry_count not in (1, 16):
+            raise QuantizationContractError("Matrix entry_count must be 1 or 16")
+        if self.per_output_channel != (self.entry_count == 16):
+            raise QuantizationContractError("per-output flag must agree with entry_count")
+        flags = dtype_codes[self.output_dtype] | (int(self.per_output_channel) << 2)
+        words = [
+            MATRIX_REQUANT_MAGIC,
+            flags,
+            self.input_zero_point & 0xFFFFFFFF,
+            self.output_zero_point & 0xFFFFFFFF,
+            self.activation_min & 0xFFFFFFFF,
+            self.activation_max & 0xFFFFFFFF,
+            self.group_size,
+            self.entry_count,
+            MATRIX_REQUANT_HEADER_BYTES,
+        ] + [0] * 7
+        result = struct.pack("<16I", *words)
+        assert len(result) == MATRIX_REQUANT_HEADER_BYTES
+        return result
+
+
+def matrix_fixed_point(real_multiplier: float) -> tuple[int, int]:
+    """Encode a positive scale ratio for the Matrix wide-product epilogue."""
+
+    value = float(real_multiplier)
+    if not math.isfinite(value) or value <= 0.0:
+        raise QuantizationContractError("Matrix real multiplier must be positive and finite")
+    significand, exponent = math.frexp(value)
+    multiplier = int(math.floor(significand * (1 << 31) + 0.5))
+    if multiplier == 1 << 31:
+        multiplier >>= 1
+        exponent += 1
+    shift = 31 - exponent
+    if not 1 <= shift <= 63:
+        raise QuantizationContractError("Matrix scale ratio is outside fixed-point range")
+    return multiplier, shift

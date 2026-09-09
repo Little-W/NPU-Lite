@@ -2,7 +2,8 @@
 
 ## 目标和范围
 
-部署目标是 `Qwen/Qwen2.5-0.5B-Instruct`。权重以 packed signed INT4
+部署目标是官方 `Qwen/Qwen2.5-0.5B-Instruct-AWQ`。原始 AWQ UINT4 权重
+以不改变仿射值的方式重编码为 packed signed INT4，
 保存，矩阵模板、Direct-B 面板、Complex 参数、RoPE 表和 cmd128 全部在
 编译期生成。目标平台为 100 MHz NPU，端到端 decode 性能目标为 **2 token/s**，
 即每 token 的 SoC 周期预算不超过 **50,000,000 cycle**。
@@ -26,8 +27,12 @@ Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head
 **没有** `q_norm` 和 `k_norm` 权重。通用导出器从 `config.json` 读取该标记，并将
 它写入包头；运行时按包头跳过 Q/K RMSNorm，只执行 RoPE。
 
-- Linear 权重为 INT4 Direct-B，K 轴每 32 元素单独 scale；输入仍由 Matrix 模板的
-  packed INT4 合同处理。当前包是 **W4A4**，不能误称 W4A8。
+- 官方 AWQ 权重为 `bits=4`、`group_size=128`、`zero_point=true`、GEMM packing。
+  Linear 输入使用静态校准 INT8，形成 **W4A8**；每个 K-group/per-output-channel 的
+  scale 和 zero point 都必须保留。UINT4 code 与 zero point 同时减 8 后进入 signed
+  INT4 PE，Matrix epilogue完成零点修正和最终重量化。
+- 旧的对称 group-32 W4A4 包只保留为失败对照，不再是部署产物。它对“你好”输出
+  `izi`，不得进入 CModel 或 SoC 验收。
 - `4864` 宽 MLP 输出列由导出器物理分成 `4096 + 768` 两个 Direct-B 面板；同一个
   K-group 中两个面板连续存放，运行时的 N 列块地址直接定位到对应 panel。
 - 4864 宽 SwiGLU 由两条 Complex 片段模板执行：`4096 + 768`。RMSNorm 只对 896 宽
@@ -41,7 +46,7 @@ Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head
 `QWEN25_MODEL` 指向本地 snapshot。
 
 ```sh
-export QWEN25_MODEL=Qwen/Qwen2.5-0.5B-Instruct
+export QWEN25_MODEL=Qwen/Qwen2.5-0.5B-Instruct-AWQ
 
 # 生成统一 INT4 原生 NPU 部署包。
 make qwen25-deploy-package
@@ -63,8 +68,8 @@ make qwen25-python-gpu \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
 
-导出结果固定为
-`.work/qwen2_5_0_5b_int4/qwen25_0_5b_w4a4_native.npu`，除非通过
+AWQ 导出结果固定为
+`.work/qwen2_5_0_5b_int4/qwen25_0_5b_awq_w4a8_native.npu`，除非通过
 `QWEN25_PACKAGE=` 覆盖。`qwen25-int4-test` 是单步 CModel 回归门禁；它比完整聊天
 快，但不能替代完整对话验证。
 
@@ -82,11 +87,17 @@ QWEN_NPU_LAYER_PROGRESS=1 \\
 `QWEN_NPU_LAYER_PROGRESS` 是 host/CModel 执行进度，不是 RTL cycle 计数或 SoC
 性能数据；需要精确 host 分解时，额外设 `QWEN3_PROFILE_LAYERS=1`。
 
-Python CUDA reference 对同一提示“你好”在 `max-new-tokens=1` 下输出首个文本
+Python CUDA dense reference 对同一提示“你好”在 `max-new-tokens=1` 下输出首个文本
 token **“你好”**。当前对称分组 W4A4 包的 CPU reference 输出 `izi`，二者不一致，
 因此该量化导出不通过质量门禁，也不得进入 SoC 性能验收。后续策略应以该原生输出、
-首 token ID 和 logits 误差为硬比较项，优先评估 AWQ/校准的 W4A8；不可把 W4A4 的
+首 token ID 和 logits 误差为硬比较项，使用官方 AWQ/校准 W4A8；不可把 W4A4 的
 算力或 CModel 完成当作模型正确性。
+
+通用 LLM 前端已把 AWQ 配置规范化为标准仿射量化合同：
+`real=scale*(q-zero_point)`，明确权重/激活 storage dtype、scale dtype、量化轴、
+group size、RNE 和饱和策略，并指定 `requant_owner=matrix`。当前后续门禁是将该合同
+完整接到 Direct Matrix `MQR1` 参数读取和并行 epilogue；在此之前不能宣称 AWQ
+`.npu` 包或 AWQ CModel 首 token 已通过。
 
 ## 2 token/s 的可检验预算
 

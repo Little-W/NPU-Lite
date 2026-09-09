@@ -6,6 +6,15 @@ import unittest
 from pathlib import Path
 
 from compiler.tvm_backend.llm_native_frontend import build_decode_ir, load_qwen_spec
+from compiler.tvm_backend.quantization_contract import (
+    MATRIX_REQUANT_HEADER_BYTES,
+    MatrixRequantEntry,
+    MatrixRequantHeader,
+    awq_matrix_contract,
+    matrix_fixed_point,
+    signed_int4_code,
+    signed_int4_zero_point,
+)
 
 
 class LlmNativeFrontendTests(unittest.TestCase):
@@ -24,3 +33,49 @@ class LlmNativeFrontendTests(unittest.TestCase):
         self.assertEqual(sum(op["macro"] == "GROUPED_LINEAR" for op in schedule["operations"]), 24 * 7 + 1)
         self.assertFalse(any(op["engine"] == "host" for op in schedule["operations"]))
 
+    def test_awq_is_normalized_to_affine_w4a8(self) -> None:
+        contract = awq_matrix_contract({
+            "quant_method": "awq", "bits": 4, "group_size": 128,
+            "zero_point": True, "version": "gemm",
+        }).as_dict()
+        self.assertEqual(contract["weight"]["scheme"], "affine")
+        self.assertEqual(contract["weight"]["storage_dtype"], "uint4")
+        self.assertEqual(contract["weight"]["group_size"], 128)
+        self.assertEqual(contract["activation"]["storage_dtype"], "int8")
+        self.assertEqual(contract["requant_owner"], "matrix")
+        self.assertEqual(signed_int4_code(0), -8)
+        self.assertEqual(signed_int4_code(15), 7)
+        self.assertEqual(signed_int4_zero_point(8), 0)
+
+    def test_qwen_awq_config_reaches_native_ir(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text(json.dumps({
+                "model_type": "qwen2", "hidden_size": 896,
+                "intermediate_size": 4864, "num_hidden_layers": 24,
+                "num_attention_heads": 14, "num_key_value_heads": 2,
+                "vocab_size": 151936,
+                "quantization_config": {
+                    "quant_method": "awq", "bits": 4, "group_size": 128,
+                    "zero_point": True, "version": "gemm",
+                },
+            }), encoding="utf-8")
+            schedule = build_decode_ir(load_qwen_spec(config), max_context=64)
+        quantization = schedule["model"]["matrix_quantization"]
+        self.assertEqual(quantization["weight"]["group_size"], 128)
+        self.assertEqual(quantization["zero_point_correction"], "matrix_epilogue")
+
+    def test_matrix_requant_binary_contract(self) -> None:
+        multiplier, shift = matrix_fixed_point(0.0078125)
+        header = MatrixRequantHeader(
+            output_dtype="int8", input_zero_point=-3, output_zero_point=5,
+            activation_min=-120, activation_max=119, group_size=128,
+            entry_count=16, per_output_channel=True,
+        ).pack()
+        entry = MatrixRequantEntry(
+            multiplier=multiplier, shift=shift,
+            weight_zero_point=-2, weight_sum=117,
+        ).pack()
+        self.assertEqual(len(header), MATRIX_REQUANT_HEADER_BYTES)
+        self.assertEqual(len(entry), 8)
+        self.assertEqual(int.from_bytes(header[:4], "little"), 0x3152514D)

@@ -3216,6 +3216,44 @@ $$
 
 ### 11.8 整数右移、饱和与写回
 
+Matrix 的量化边界统一采用仿射量化公式：
+
+\[
+r = s(q-z)
+\]
+
+其中 `q` 是存储整数，`s` 是严格为正的 scale，`z` 是与 `q` 同一整数域的
+zero point。编译器必须同时保存 storage dtype、expressed dtype、scale dtype、
+channel axis、group axis 和 group size；不得只用一个“INT4”标志隐含对称量化。
+外部无符号 UINT4 权重进入有符号 INT4 Matrix 数据通路时，统一执行
+`q_s=q_u-8`、`z_s=z_u-8`，因此 `q_s-z_s=q_u-z_u`，不会改变模型数值。
+
+`DIRECT_GEMM` 的最终输出重量化属于 Matrix 子系统。命令选择不重量化时写出
+INT32 accumulator；选择重量化时，Matrix epilogue 在结果仍位于阵列输出通路时完成
+zero-point correction、定点缩放、round-to-nearest-even、output zero point、激活范围
+clamp 和饱和窄化，并直接写 packed INT4/INT8 或 INT16。常规 GEMM lowering 不允许把
+该步骤拆成一条 Complex `REQUANTIZE`；Complex 的重量化仅服务 Complex 自身算子或
+显式图算子。
+
+非对称矩阵点积按下式修正，避免在每个物理乘法器前复制减法器：
+
+\[
+\sum_k(a_k-z_a)(b_k-z_b)=
+\sum_k a_kb_k-z_b\sum_k a_k-z_a\sum_k b_k+Kz_az_b
+\]
+
+`sum(a)` 由 Matrix A ingress 在加载 panel 时计算，`sum(b)` 由模型编译期计算并随
+每个输出通道的参数记录保存。AWQ 的 K-group 必须与一条 Direct 计算段边界一致；
+各 group 的 scale/zero point 通过 Matrix 参数记录选择，不能丢弃 zero point 后重新
+近似为对称权重。
+
+Matrix epilogue 参数 ABI 使用 64-byte `MQR1` header，后接一个或 16 个 8-byte
+per-output entry。Header 保存输出 dtype、per-output 标志、输入/输出 zero point、
+clamp、K-group size、entry count 和 entry offset；entry 保存 signed Q31 multiplier、
+右移量、signed INT4 weight zero point 与编译期 weight sum。硬件执行
+`RNE(corrected_accumulator * multiplier / 2^shift)`。参数地址由本条 Matrix 指令引用；
+值为 0 明确表示保留 INT32，不依赖 Complex 状态或软件运行时计算。
+
 #### 11.8.1 INT32 输出
 
 INT32 输出不使用 `requant_shift`。Matrix 将 signed 64-bit 临时结果限制到 INT32 可表示区间：
