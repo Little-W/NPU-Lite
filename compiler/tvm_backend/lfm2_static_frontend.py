@@ -1623,6 +1623,7 @@ def _ffn_static_parameter_payloads(
                     float(entry["silu_output_scale"]),
                     0,
                     "int8",
+                    record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
                 ).pack(),
             ),
             (

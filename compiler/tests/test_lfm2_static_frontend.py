@@ -21,6 +21,7 @@ import lfm2_final_token
 import lfm2_static_frontend
 import npu_model_compiler
 import tvm_relax_backend
+import integer_requant
 
 from compiler.examples.qwen3_int8.run import CModelRuntime
 
@@ -31,6 +32,37 @@ MODEL = (
 CALIBRATION = (
     ROOT.parent / ".work/lfm2_export_20260909/lfm2.calibration.json"
 )
+
+
+class LFM2StaticParameterPayloadTests(unittest.TestCase):
+    def test_ffn_silu_static_parameter_uses_qact_lut_marker(self) -> None:
+        entry = {
+            "gate_requant_global_byte_offset": 0,
+            "up_requant_global_byte_offset": 64,
+            "silu_global_byte_offset": 128,
+            "multiply_requant_global_byte_offset": 192,
+            "residual_requant_global_byte_offset": 256,
+            "gate_output_scale": 0.125,
+            "up_output_scale": 0.25,
+            "silu_output_scale": 1.0 / 256.0,
+            "product_accumulator_scale": 0.03125,
+            "multiply_output_scale": 0.125,
+            "residual_output_scale": 0.5,
+        }
+        plan = {"ffn_static_parameters": {"entries": {"0": entry}}}
+
+        payloads = dict(lfm2_static_frontend._ffn_static_parameter_payloads(plan))
+        legacy_silu = integer_requant.prepare_qactivation_parameters(
+            0.125, 0, 1.0 / 256.0, 0, "int8"
+        ).pack()
+
+        self.assertEqual(len(payloads[128]), 64)
+        self.assertEqual(
+            struct.unpack("<I", payloads[128][:4])[0],
+            integer_requant.QACT_LUT_PARAMS_MAGIC,
+        )
+        self.assertEqual(payloads[128][4:], legacy_silu[4:])
+        self.assertIn("silu_sha256", entry)
 
 
 class LFM2TokenizerOutputTests(unittest.TestCase):

@@ -18,6 +18,10 @@ QFP32_REQUANT_PARAMS_MAGIC = 0x31524651
 QFP32_REQUANT_PARAMS_BYTES = 64
 QACT_PARAMS_MAGIC = 0x31544151
 QACT_PARAMS_BYTES = 64
+# QLT1 has the same 64-byte numeric layout as QAT1.  It is an opt-in
+# marker for the static INT8 SiLU path; regular callers must keep emitting
+# QAT1 unless they explicitly request this marker.
+QACT_LUT_PARAMS_MAGIC = 0x31544C51
 QSOFTMAX_PARAMS_MAGIC = 0x314D5351
 QSOFTMAX_PARAMS_BYTES = 64
 QNORM_PARAMS_MAGIC = 0x314D4E51
@@ -210,13 +214,14 @@ class QActivationParameters:
     output_zero_point: int
     clip_min: float
     clip_max: float
+    magic: int = QACT_PARAMS_MAGIC
 
     def _unsigned_words(self) -> tuple[int, ...]:
         def float_word(value: float) -> int:
             return struct.unpack("<I", struct.pack("<f", value))[0]
 
         return (
-            QACT_PARAMS_MAGIC,
+            self.magic,
             float_word(self.input_scale),
             float_word(self.output_scale),
             self.input_zero_point & 0xFFFFFFFF,
@@ -644,8 +649,13 @@ def prepare_qactivation_parameters(
     *,
     clip_min: float = -16.0,
     clip_max: float = 16.0,
+    record_magic: int = QACT_PARAMS_MAGIC,
 ) -> QActivationParameters:
-    """Prepare the numeric record for a quantized Complex activation."""
+    """Prepare the numeric record for a quantized Complex activation.
+
+    ``QAT1`` remains the default ABI marker.  ``QLT1`` is reserved for the
+    static INT8 SiLU path and shares exactly the same numeric payload.
+    """
 
     normalized_dtype = str(dtype).lower()
     if normalized_dtype not in _DTYPE_LIMITS:
@@ -665,6 +675,9 @@ def prepare_qactivation_parameters(
         raise IntegerRequantError(
             "activation clip bounds must be finite and increasing"
         )
+    magic = _integer(record_magic, "record_magic", 0, 0xFFFFFFFF)
+    if magic not in (QACT_PARAMS_MAGIC, QACT_LUT_PARAMS_MAGIC):
+        raise IntegerRequantError("record_magic must select QAT1 or QLT1")
     return QActivationParameters(
         input_scale=scale_in,
         output_scale=scale_out,
@@ -672,6 +685,7 @@ def prepare_qactivation_parameters(
         output_zero_point=zero_out,
         clip_min=lower,
         clip_max=upper,
+        magic=magic,
     )
 
 

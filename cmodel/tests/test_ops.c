@@ -1302,6 +1302,7 @@ int test_complex(void)
     {
         static const int32_t qactivation_input[5] = {2, 6, 10, 14, 18};
         static const int32_t qactivation_expected[5] = {-62, -49, 0, 49, 62};
+        int32_t qactivation_lut_reference[256];
         npu_qact_params_t params = {
             .magic = NPU_QACT_PARAMS_MAGIC,
             .input_scale_bits = UINT32_C(0x3f000000),
@@ -1336,6 +1337,90 @@ int test_complex(void)
         TEST_CHECK(test_complex_vector(
             &desc, qactivation_expected, 5u
         ));
+        params.magic = NPU_QACT_LUT_PARAMS_MAGIC;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+
+        desc.function = NPU_FUNC_SILU;
+        desc.length = 256u;
+        desc.valid_length = 256u;
+        desc.src0 = test_tensor(NPU_DTYPE_INT8, 0x3d00u, 256u, 256u);
+        desc.dst = test_tensor(NPU_DTYPE_INT8, 0x3e00u, 256u, 256u);
+        for (index = 0u; index < 256u; index++) {
+            TEST_CHECK(test_write_tensor(
+                &desc.src0, 0u, index, (int32_t)(int8_t)index
+            ));
+        }
+        params.magic = NPU_QACT_PARAMS_MAGIC;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 256u);
+        for (index = 0u; index < 256u; index++) {
+            TEST_CHECK_STATUS(npu_tensor_read(
+                                  &test_model, &desc.dst, 0u, 0u, index,
+                                  &qactivation_lut_reference[index]),
+                              NPU_STATUS_SUCCESS);
+        }
+        params.magic = NPU_QACT_LUT_PARAMS_MAGIC;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 256u);
+        TEST_CHECK(test_complex_vector(
+            &desc, qactivation_lut_reference, 256u
+        ));
+
+        desc.function = NPU_FUNC_SIGMOID;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+        desc.function = NPU_FUNC_SILU;
+        desc.round_mode = NPU_ROUND_TO_ZERO;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+        desc.round_mode = NPU_ROUND_NEAREST_EVEN;
+        desc.overflow_mode = NPU_OVERFLOW_WRAP;
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+        desc.overflow_mode = NPU_OVERFLOW_SATURATE;
+        desc.src0 = test_tensor(NPU_DTYPE_INT16, 0x3d00u, 512u, 512u);
+        desc.dst = test_tensor(NPU_DTYPE_INT16, 0x3e00u, 512u, 512u);
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
+        desc.length = 5u;
+        desc.valid_length = 5u;
+        for (index = 0u; index < 5u; index++) {
+            TEST_CHECK(test_write_tensor(&desc.src0, 0u, index,
+                                         qactivation_input[index]));
+        }
+        params.magic = NPU_QACT_PARAMS_MAGIC;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_SUCCESS);
+        TEST_CHECK(progress == 5u);
+        params.magic = NPU_QACT_LUT_PARAMS_MAGIC;
+        memcpy(&test_l1[0x3c00u], &params, sizeof(params));
+        TEST_CHECK_STATUS(npu_complex_execute(
+                              &test_model, NPU_COMPLEX_ACT,
+                              &desc, &progress),
+                          NPU_STATUS_BAD_DESC);
         params.magic = 0u;
         memcpy(&test_l1[0x3c00u], &params, sizeof(params));
         TEST_CHECK_STATUS(npu_complex_execute(

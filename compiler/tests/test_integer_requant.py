@@ -235,6 +235,34 @@ class IntegerRequantTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<f", encoded[24:28])[0], 8.0)
         self.assertEqual(encoded[28:], bytes(36))
 
+    def test_quantized_activation_lut_marker_is_explicit_and_layout_compatible(
+        self,
+    ) -> None:
+        legacy = integer_requant.prepare_qactivation_parameters(
+            0.125,
+            -7,
+            1.0 / 256.0,
+            -128,
+            "int8",
+            clip_min=-8.0,
+            clip_max=8.0,
+        ).pack()
+        lut = integer_requant.prepare_qactivation_parameters(
+            0.125,
+            -7,
+            1.0 / 256.0,
+            -128,
+            "int8",
+            clip_min=-8.0,
+            clip_max=8.0,
+            record_magic=integer_requant.QACT_LUT_PARAMS_MAGIC,
+        ).pack()
+
+        self.assertEqual(struct.unpack("<I", legacy[:4])[0], 0x31544151)
+        self.assertEqual(struct.unpack("<I", lut[:4])[0], 0x31544C51)
+        self.assertEqual(len(lut), 64)
+        self.assertEqual(lut[4:], legacy[4:])
+
     def test_quantized_activation_rejects_invalid_parameters(self) -> None:
         with self.assertRaisesRegex(
             integer_requant.IntegerRequantError,

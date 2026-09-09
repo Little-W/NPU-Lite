@@ -455,7 +455,9 @@ static int npu_qact_params_valid(const npu_qact_params_t *params,
     int32_t value_max;
     uint32_t index;
 
-    if (params->magic != NPU_QACT_PARAMS_MAGIC) {
+    /* QLT1 is a static-path marker; its numeric QACT ABI is identical. */
+    if (params->magic != NPU_QACT_PARAMS_MAGIC &&
+        params->magic != NPU_QACT_LUT_PARAMS_MAGIC) {
         return 0;
     }
     for (index = 0u; index < 9u; index++) {
@@ -1587,6 +1589,19 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
                 return status;
             }
             if (!npu_qact_params_valid(&qact_params, desc->dst.dtype)) {
+                return NPU_STATUS_BAD_DESC;
+            }
+            /*
+             * QLT1 selects the hardware's static SiLU INT8 cache.  It uses
+             * the QAT1 numeric layout, but deliberately has a narrower
+             * descriptor contract.  Keep QAT1 on the generic QACT path.
+             */
+            if (qact_params.magic == NPU_QACT_LUT_PARAMS_MAGIC &&
+                (desc->function != NPU_FUNC_SILU ||
+                 desc->src0.dtype != NPU_DTYPE_INT8 ||
+                 desc->dst.dtype != NPU_DTYPE_INT8 ||
+                 desc->round_mode != NPU_ROUND_NEAREST_EVEN ||
+                 desc->overflow_mode != NPU_OVERFLOW_SATURATE)) {
                 return NPU_STATUS_BAD_DESC;
             }
         } else if (desc->quantized_softmax != 0u) {
