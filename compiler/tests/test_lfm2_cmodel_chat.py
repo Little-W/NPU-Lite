@@ -176,6 +176,7 @@ class LFM2CModelChatTests(unittest.TestCase):
             runner.write_text(
                 "#!/usr/bin/env python3\n"
                 "import sys\n"
+                "print('LFM2 static decode session CModel STATE_INIT: commands=1 cycles=3', flush=True)\n"
                 "print('LFM2 static decode session CModel STEP: position=0 source=prompt input=7 output=99 cycles=11', flush=True)\n"
                 "print('LFM2 static decode session CModel STEP: position=1 source=prompt input=8 output=41 cycles=22', flush=True)\n"
                 "print('LFM2 static decode session CModel STEP: position=2 source=feedback input=41 output=42 cycles=33', flush=True)\n"
@@ -199,10 +200,16 @@ class LFM2CModelChatTests(unittest.TestCase):
                 position_programs=tuple(artifacts[4:]),
             )
             emitted: list[int] = []
-            result = chat.CModelSessionRunner(config).run([7, 8], 2, emitted.append)
+            statuses: list[str] = []
+            result = chat.CModelSessionRunner(config).run(
+                [7, 8], 2, emitted.append, statuses.append
+            )
         self.assertEqual(result.generated_token_ids, (41, 42))
         self.assertEqual(emitted, [41, 42])
         self.assertEqual([step.source for step in result.steps], ["prompt", "prompt", "feedback"])
+        self.assertEqual(result.total_cycles, 33)
+        self.assertGreaterEqual(result.host_wall_seconds, 0.0)
+        self.assertEqual(statuses, ["LFM2 static decode session CModel STATE_INIT: commands=1 cycles=3"])
 
     def test_command_rejects_a_short_position_bank(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

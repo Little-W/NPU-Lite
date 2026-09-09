@@ -17,11 +17,19 @@ GGUF 的 EOS token 会自动作为 runner 的 `--stop-token` 传入；模型输�
 
 ```bash
 export PYTHONPATH="$PWD/compiler/traditional"
+# 必要时先重建 runner；产物本身不包含模型权重。
+make -C cmodel build/libnpu_cmodel.a
+cc -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+  -I cmodel/include \
+  compiler/tests/lfm2_static_decode_session_cmodel_runner.c \
+  cmodel/build/libnpu_cmodel.a -lm \
+  -o .work/lfm2_cmodel_chat_qlt1_ordered_20260909/lfm2_static_decode_session_cmodel_runner
+
 python3 compiler/examples/lfm2_350m/lfm2_cmodel_chat.py \
   --model "$PWD/.work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf" \
-  --runner "$PWD/.work/lfm2/lfm2_static_decode_session_cmodel_runner" \
-  --position-manifest "$PWD/.work/lfm2_positions/lfm2.chat.positions.json" \
-  --max-new-tokens 1 \
+  --runner "$PWD/.work/lfm2_cmodel_chat_qlt1_ordered_20260909/lfm2_static_decode_session_cmodel_runner" \
+  --position-manifest "$PWD/.work/lfm2_cmodel_chat_qlt1_ordered_20260909/position_package_p00_p11.json" \
+  --max-new-tokens 2 \
   --prompt '你好'
 ```
 
@@ -35,6 +43,13 @@ ChatML 历史；下一轮仍会由 CModel 执行完整保留 prefix。当前 C r
 ABI，因此跨用户轮次还不会复用 CModel 内存中的 KV/ShortConv state；同一轮的 prompt 和
 feedback token 始终位于一个真实持久 CModel session 内。
 
-当前仓库还没有可宣称完成对话验证的真实 `0..N` LFM cmd128 bank。只有在 position
-bank、CModel runner 和该终端用同一 GGUF/权重/KV 工件跑通 `你好` 后，输出才可作为
-LFM CModel 对话结果记录。
+每轮在输出文本后显示 raw token IDs、实际 position 数、runner 汇总 CModel cycle、以
+100 MHz 换算的目标时长和主机 wall time；它们分别代表硬件周期模型与本机 CModel 执行时间。
+runner 的 `STATE_INIT` 和错误行会立即显示，便于区分初始化、position 执行和 tokenizer
+输出问题。
+
+上例要求真实 QLT1 ordered `0..11` 包：`你好` 的 ChatML prompt 有 11 个 token，而
+生成两个 token 需要 `P+K-1=12` 个 position image。该包是有限 context 工件；终端会在
+prompt 超出可用 image 时直接说明所需 `0..N` 范围，不会退回到旧 T16 probe 或编造 token。
+只有在 position bank、CModel runner 和该终端用同一 GGUF/权重/KV 工件跑完并得到 PASS 后，
+输出才可作为 LFM CModel 对话结果记录。

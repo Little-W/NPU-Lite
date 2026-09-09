@@ -36,6 +36,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,9 @@ class RunnerResult:
     steps: tuple[RunnerStep, ...]
     diagnostic_lines: tuple[str, ...]
     pass_line: str
+    total_cycles: int | None
+    host_wall_seconds: float
+    stopped: bool | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -395,6 +399,23 @@ def _parse_step(line: str) -> RunnerStep | None:
     return RunnerStep(position, source, input_token, output_token, cycles)
 
 
+def _pass_integer(line: str, name: str) -> int | None:
+    """Read an optional non-negative integer from the stable PASS record."""
+
+    match = re.search(rf"(?:^|[\s:]){re.escape(name)}=([^\s]+)", line)
+    if match is None:
+        return None
+    try:
+        result = int(match.group(1), 0)
+    except ValueError as error:
+        raise LFM2CModelChatError(
+            f"CModel session PASS has a malformed {name}"
+        ) from error
+    if result < 0:
+        raise LFM2CModelChatError(f"CModel session PASS has a negative {name}")
+    return result
+
+
 def required_position_programs(prompt_tokens: int, maximum_new_tokens: int) -> int:
     """Return P+K-1: the final prompt step yields the first new token."""
 
@@ -472,9 +493,11 @@ class CModelSessionRunner:
         prompt_token_ids: Sequence[int],
         maximum_new_tokens: int,
         on_token_id: Callable[[int], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> RunnerResult:
         command = self.command_for(prompt_token_ids, maximum_new_tokens)
         prompt_count = len(prompt_token_ids)
+        wall_started = time.monotonic()
         try:
             process = subprocess.Popen(
                 command,
@@ -504,6 +527,8 @@ class CModelSessionRunner:
                         pass_line = line
                     elif line:
                         diagnostics.append(line)
+                        if on_status is not None:
+                            on_status(line)
                     continue
                 expected_position = len(steps)
                 expected_source = "prompt" if expected_position < prompt_count else "feedback"
@@ -555,11 +580,18 @@ class CModelSessionRunner:
                 )
         if not generated:
             raise LFM2CModelChatError("CModel session did not return a generated token")
+        total_cycles = _pass_integer(pass_line, "cycles")
+        stopped_value = _pass_integer(pass_line, "stopped")
+        if stopped_value not in (None, 0, 1):
+            raise LFM2CModelChatError("CModel session PASS has an invalid stopped value")
         return RunnerResult(
             generated_token_ids=tuple(generated),
             steps=tuple(steps),
             diagnostic_lines=tuple(diagnostics),
             pass_line=pass_line,
+            total_cycles=total_cycles,
+            host_wall_seconds=time.monotonic() - wall_started,
+            stopped=None if stopped_value is None else bool(stopped_value),
         )
 
 
@@ -600,15 +632,32 @@ class LFM2CModelChat:
             self.messages.append(ChatMessage(role="system", text=self.system_prompt))
 
     def ask(
-        self, text: str, on_text: Callable[[str], None] | None = None
+        self,
+        text: str,
+        on_text: Callable[[str], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
     ) -> tuple[str, RunnerResult]:
         if not text.strip():
             raise LFM2CModelChatError("chat input must not be empty")
         original_messages = list(self.messages)
         candidate = [*self.messages, ChatMessage(role="user", text=text)]
-        candidate, prompt = trim_chat_history(
-            self.tokenizer, candidate, self.maximum_context_tokens
-        )
+        try:
+            candidate, prompt = trim_chat_history(
+                self.tokenizer, candidate, self.maximum_context_tokens
+            )
+        except LFM2CModelChatError as error:
+            if "bounded CModel context" not in str(error):
+                raise
+            full_prompt_tokens = len(build_chat_prompt(self.tokenizer, candidate))
+            required = required_position_programs(
+                full_prompt_tokens, self.maximum_new_tokens
+            )
+            raise LFM2CModelChatError(
+                f"{error}; the current position package has only "
+                f"{len(self.runner.config.position_programs)} programs, but this "
+                f"turn needs positions 0..{required - 1}. Export a longer contiguous "
+                "position package or use a shorter prompt."
+            ) from error
         rendered = ""
         generated: list[int] = []
         text_stream = TokenTextStream(self.tokenizer)
@@ -624,7 +673,9 @@ class LFM2CModelChat:
                 on_text(piece)
 
         try:
-            result = self.runner.run(prompt, self.maximum_new_tokens, emit)
+            result = self.runner.run(
+                prompt, self.maximum_new_tokens, emit, on_status=on_status
+            )
         except BaseException:
             self.messages = original_messages
             raise
@@ -858,14 +909,26 @@ def run_terminal(args: argparse.Namespace) -> int:
 
     def ask_once(text: str) -> None:
         print("LFM2> ", end="", flush=True)
-        reply, result = chat.ask(text, lambda piece: print(piece, end="", flush=True))
+        reply, result = chat.ask(
+            text,
+            lambda piece: print(piece, end="", flush=True),
+            lambda line: print(f"\n[CModel] {line}", flush=True),
+        )
         if not reply:
             print("(空响应)", end="")
         print()
+        timing = ""
+        if result.total_cycles is not None:
+            timing = (
+                f" cycles={result.total_cycles}"
+                f" target_100mhz_s={result.total_cycles / 100_000_000:.6f}"
+            )
         print(
-            "[CModel] generated="
+            "[CModel] raw_ids="
             + ",".join(str(token) for token in result.generated_token_ids)
-            + f" positions={len(result.steps)}"
+            + f" positions={len(result.steps)}{timing}"
+            + f" host_wall_s={result.host_wall_seconds:.6f}"
+            + (" stopped_by_terminal=1" if result.stopped else "")
         )
 
     if args.prompt is not None:
