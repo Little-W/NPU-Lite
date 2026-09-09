@@ -323,17 +323,18 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             )
             scalar_interface = artifact["host_l1_scalar_interface"]
             self.assertEqual(artifact["artifact_kind"], "lfm2_static_decode_token_cmd128")
-            self.assertEqual(artifact["command_count"], 112_020)
-            self.assertEqual(artifact["command_bytes"], 112_020 * 16)
+            self.assertEqual(artifact["command_count"], 107_962)
+            self.assertEqual(artifact["command_bytes"], 107_962 * 16)
             self.assertEqual(artifact["lm_head_pipeline_segment_count"], 4_096)
             self.assertEqual(
-                artifact["lm_head_pipeline_event_group_segments"], 50
+                artifact["lm_head_pipeline_event_group_segments"], 64
+            )
+            self.assertTrue(artifact["lm_head_pipeline_scale_preload"])
+            self.assertEqual(
+                artifact["lm_head_pipeline_dependency_event_count"], 254
             )
             self.assertEqual(
-                artifact["lm_head_pipeline_dependency_event_count"], 248
-            )
-            self.assertEqual(
-                artifact["lm_head_pipeline_event_rearm_command_count"], 20_310
+                artifact["lm_head_pipeline_event_rearm_command_count"], 16_252
             )
             self.assertEqual(artifact["input_token_l1_address"], 0)
             self.assertEqual(scalar_interface["input_token_l1_addr"], 0)
@@ -395,10 +396,10 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
             print(completed.stdout, end="", flush=True)
 
         self.assertTrue(weight_artifact["final_token_static_weight_patches_written"])
-        self.assertEqual(artifact["command_count"], 112_020)
+        self.assertEqual(artifact["command_count"], 107_962)
         self.assertIn("LFM2 static decode CModel PASS", completed.stdout)
-        self.assertIn("commands=112020", completed.stdout)
-        self.assertIn("event_rearms=20310", completed.stdout)
+        self.assertIn("commands=107962", completed.stdout)
+        self.assertIn("event_rearms=16252", completed.stdout)
         self.assertIn("token=", completed.stdout)
 
 

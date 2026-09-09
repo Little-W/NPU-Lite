@@ -4101,19 +4101,20 @@ int main(int argc, char **argv)
             manifest["decode"]["persistent_long_context_deployment_ready"]
         )
         self.assertEqual(len(manifest["dispatch_programs"]), 19)
-        self.assertEqual(manifest["metadata"]["command_count"], 112_020)
+        self.assertEqual(manifest["metadata"]["command_count"], 107_962)
         self.assertEqual(
             manifest["metadata"]["lm_head_pipeline_segment_count"], 4_096
         )
         self.assertEqual(
-            manifest["metadata"]["lm_head_pipeline_dependency_event_count"], 248
+            manifest["metadata"]["lm_head_pipeline_dependency_event_count"], 254
         )
         self.assertEqual(
-            manifest["metadata"]["lm_head_pipeline_event_group_segments"], 50
+            manifest["metadata"]["lm_head_pipeline_event_group_segments"], 64
         )
+        self.assertTrue(manifest["metadata"]["lm_head_pipeline_scale_preload"])
         self.assertEqual(
             manifest["metadata"]["lm_head_pipeline_event_rearm_command_count"],
-            20_310,
+            16_252,
         )
         self.assertTrue(manifest["metadata"]["whole_token_executable"])
         self.assertEqual(manifest["metadata"]["runtime_cpu_bytes_per_token"], 8)
@@ -4247,9 +4248,10 @@ int main(int argc, char **argv)
             {"start": 0x70000, "end": 0x7C000},
         )
         self.assertEqual(tail["lm_head_pipeline_segment_count"], 4_096)
-        self.assertEqual(tail["lm_head_pipeline_dependency_event_count"], 248)
-        self.assertEqual(tail["lm_head_pipeline_event_group_segments"], 50)
-        self.assertEqual(tail["lm_head_pipeline_event_rearm_command_count"], 20_310)
+        self.assertEqual(tail["lm_head_pipeline_dependency_event_count"], 254)
+        self.assertEqual(tail["lm_head_pipeline_event_group_segments"], 64)
+        self.assertTrue(tail["lm_head_pipeline_scale_preload"])
+        self.assertEqual(tail["lm_head_pipeline_event_rearm_command_count"], 16_252)
         self.assertEqual(tail["static_weight_patch_application"], "common_weight_exporter")
         self.assertEqual(len(tail["static_weight_patches"]), 1)
 
@@ -4259,21 +4261,21 @@ int main(int argc, char **argv)
         operations, image = lfm2_static_frontend.npu_assembler.compile_document(
             document
         )
-        self.assertEqual(len(operations), 112_020)
-        self.assertEqual(len(image), 112_020 * 16)
+        self.assertEqual(len(operations), 107_962)
+        self.assertEqual(len(image), 107_962 * 16)
         pipeline_event_ids = [
             int(operation["signal_event"])
             for operation in document["operations"]
             if "signal_event" in operation
         ]
-        self.assertEqual(max(pipeline_event_ids), 247)
+        self.assertEqual(max(pipeline_event_ids), 253)
         self.assertTrue(all(event_id <= 254 for event_id in pipeline_event_ids))
         self.assertEqual(
             sum(
                 operation["opcode"] == "EVENT_REARM"
                 for operation in document["operations"]
             ),
-            20_310,
+            16_252,
         )
         self.assertTrue(document["metadata"]["fixed_position_token_executable"])
         self.assertEqual(document["metadata"]["next_token_l1_addr"], 0x9E000)
@@ -4452,15 +4454,16 @@ int main(int argc, char **argv)
         self.assertEqual(artifact["artifact_kind"], "lfm2_static_decode_token_cmd128")
         self.assertEqual(artifact["position"], 16)
         self.assertEqual(artifact["valid_tokens"], 17)
-        self.assertEqual(artifact["commands"], 112_020)
-        self.assertEqual(artifact["command_count"], 112_020)
-        self.assertEqual(artifact["bytes"], 112_020 * 16)
-        self.assertEqual(artifact["command_bytes"], 112_020 * 16)
+        self.assertEqual(artifact["commands"], 107_962)
+        self.assertEqual(artifact["command_count"], 107_962)
+        self.assertEqual(artifact["bytes"], 107_962 * 16)
+        self.assertEqual(artifact["command_bytes"], 107_962 * 16)
         self.assertEqual(artifact["lm_head_pipeline_segment_count"], 4_096)
-        self.assertEqual(artifact["lm_head_pipeline_dependency_event_count"], 248)
-        self.assertEqual(artifact["lm_head_pipeline_event_group_segments"], 50)
+        self.assertEqual(artifact["lm_head_pipeline_dependency_event_count"], 254)
+        self.assertEqual(artifact["lm_head_pipeline_event_group_segments"], 64)
+        self.assertTrue(artifact["lm_head_pipeline_scale_preload"])
         self.assertEqual(
-            artifact["lm_head_pipeline_event_rearm_command_count"], 20_310
+            artifact["lm_head_pipeline_event_rearm_command_count"], 16_252
         )
         self.assertEqual(artifact["sha256"], hashlib.sha256(image).hexdigest())
         self.assertEqual(

@@ -420,6 +420,7 @@ def build_final_token_kernel_document(
     lm_head_pipeline_partial_l1_addrs: Sequence[int] | None = None,
     lm_head_pipeline_scale_l1_addrs: Sequence[int] | None = None,
     lm_head_pipeline_event_group_segments: int | None = None,
+    lm_head_pipeline_scale_preload: bool = False,
 ) -> dict[str, Any]:
     """Build final RMSNorm → native Q6_K LM Head → NPU Argmax cmd128 IR.
 
@@ -479,6 +480,14 @@ def build_final_token_kernel_document(
             "lm_head_pipeline_segment_count is outside the LM Head segment range"
         )
     pipeline_enabled = lm_head_pipeline_segment_count > 0
+    if not isinstance(lm_head_pipeline_scale_preload, bool):
+        raise LFM2FinalTokenError(
+            "lm_head_pipeline_scale_preload must be a boolean"
+        )
+    if lm_head_pipeline_scale_preload and not pipeline_enabled:
+        raise LFM2FinalTokenError(
+            "LM Head pipeline scale preload requires a nonzero segment count"
+        )
     pipeline_addresses: dict[str, tuple[int, int]] = {}
     raw_pipeline_addresses = {
         "weight": lm_head_pipeline_weight_l1_addrs,
@@ -720,6 +729,7 @@ def build_final_token_kernel_document(
             pipeline_addresses["scale"] if pipeline_enabled else None
         ),
         pipeline_event_group_segments=lm_head_pipeline_event_group_segments,
+        pipeline_scale_preload=lm_head_pipeline_scale_preload,
     )
     tensors.update(linear_document["tensors"])
     linear_operation_names = {
@@ -825,6 +835,9 @@ def build_final_token_kernel_document(
             "lm_head_pipeline_event_group_segments": linear_document["metadata"][
                 "pipeline_event_group_segments"
             ],
+            "lm_head_pipeline_scale_preload": bool(
+                linear_document["metadata"]["pipeline_scale_preload"]
+            ),
             "lm_head_pipeline_event_rearm_command_count": int(
                 linear_document["metadata"]["pipeline_event_rearm_command_count"]
             ),
@@ -835,6 +848,9 @@ def build_final_token_kernel_document(
                     "scale_l1_addrs": list(pipeline_addresses["scale"]),
                     "bank_count": 2,
                     "bank_release": "final FP32_REDUCE_MAC from two segments prior",
+                    "scale_preload": bool(
+                        linear_document["metadata"]["pipeline_scale_preload"]
+                    ),
                 }
                 if pipeline_enabled
                 else None

@@ -479,3 +479,17 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   累计至 layer 1 为 **9,846,922** cycle。layer-1 最终 INT8 residual SHA-256 为
   `69ad8eb163615c19fba1ab095aa143e60fe01514be18c65d1dfa52cf2e759ef0`。启用真实 artifact 后
   `compiler.tests.test_lfm2_static_quant_reference` 共 **8/8** 通过；已有隔离 layer-0 门禁仍保留并通过。
+
+### LFM Q6 LM Head 双缓冲 scale 预取
+
+- LM Head 的两 bank Q6 panel 调度现在先提交对应 scale DMA、再提交较大的 weight-code DMA。DMA
+  引擎单发射，因此 Matrix 等待 weight completion 时已经隐含等待同 bank 的 scale completion；第一个
+  `FP32_REDUCE_MAC` 不再额外占用 scale producer event。这个依赖仅在两 bank 的非 ordered schedule
+  启用，serial replay 保持原有命令顺序。
+- cmd128 的 event 分组从 50 提高到 64 segment，每组最多使用 254 个 public event（保留 255
+  sentinel）；T17 默认 pipeline 图由 112,020 条降到 **107,962** 条，`EVENT_REARM` 从 20,310 条降到
+  **16,252** 条。数据量、L1 两 bank 地址和矩阵/Complex 数值语义不变。
+- toy Q6 LM Head 的 CModel 将 serial、原双缓冲、原 rearm、scale-preload、scale-preload+rearm 五种
+  指令图的全词表 logits 逐字节比较，结果一致，且所有预取版本均观察到 DMA/compute overlap。真实 T17
+  的图结构和 artifact metadata 回归已通过；尚未据此声明 SoC cycle 改善，仍需用更新后的完整 RTL
+  profile 测量。

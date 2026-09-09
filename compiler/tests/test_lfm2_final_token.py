@@ -284,6 +284,25 @@ class LFM2FinalTokenTests(unittest.TestCase):
             lm_head_pipeline_scale_l1_addrs=(0x75000, 0x7B000),
             lm_head_pipeline_event_group_segments=2,
         )
+        preloaded_document = lfm2_final_token.build_final_token_kernel_document(
+            plan,
+            lm_head_pipeline_segment_count=4,
+            lm_head_pipeline_weight_l1_addrs=(0x70000, 0x76000),
+            lm_head_pipeline_partial_l1_addrs=(0x74000, 0x7A000),
+            lm_head_pipeline_scale_l1_addrs=(0x75000, 0x7B000),
+            lm_head_pipeline_scale_preload=True,
+        )
+        preloaded_rearmed_document = (
+            lfm2_final_token.build_final_token_kernel_document(
+                plan,
+                lm_head_pipeline_segment_count=4,
+                lm_head_pipeline_weight_l1_addrs=(0x70000, 0x76000),
+                lm_head_pipeline_partial_l1_addrs=(0x74000, 0x7A000),
+                lm_head_pipeline_scale_l1_addrs=(0x75000, 0x7B000),
+                lm_head_pipeline_event_group_segments=2,
+                lm_head_pipeline_scale_preload=True,
+            )
+        )
         serial_operations, serial_image = npu_assembler.compile_document(
             serial_document
         )
@@ -292,6 +311,12 @@ class LFM2FinalTokenTests(unittest.TestCase):
         )
         rearmed_operations, rearmed_image = npu_assembler.compile_document(
             rearmed_document
+        )
+        preloaded_operations, preloaded_image = npu_assembler.compile_document(
+            preloaded_document
+        )
+        preloaded_rearmed_operations, preloaded_rearmed_image = (
+            npu_assembler.compile_document(preloaded_rearmed_document)
         )
         self.assertEqual(len(serial_operations), len(pipeline_operations))
         self.assertEqual(len(serial_image), len(pipeline_image))
@@ -352,6 +377,42 @@ class LFM2FinalTokenTests(unittest.TestCase):
                 for operation in rearmed_operations
             ),
             24,
+        )
+        self.assertTrue(
+            preloaded_document["metadata"]["lm_head_pipeline_scale_preload"]
+        )
+        self.assertEqual(
+            preloaded_document["metadata"]["lm_head_pipeline_dependency_event_count"],
+            10,
+        )
+        self.assertEqual(
+            sum(
+                operation.signal_event != npu_assembler.EVENT_NONE
+                for operation in preloaded_operations
+            ),
+            10,
+        )
+        self.assertEqual(
+            preloaded_rearmed_document["metadata"]["lm_head_pipeline_dependency_event_count"],
+            4,
+        )
+        self.assertEqual(
+            preloaded_rearmed_document["metadata"]["lm_head_pipeline_event_rearm_command_count"],
+            8,
+        )
+        self.assertEqual(
+            sum(
+                operation["opcode"] == "EVENT_REARM"
+                for operation in preloaded_rearmed_document["operations"]
+            ),
+            8,
+        )
+        self.assertEqual(
+            sum(
+                operation.signal_event != npu_assembler.EVENT_NONE
+                for operation in preloaded_rearmed_operations
+            ),
+            16,
         )
 
         linear = plan["linear_plans"]["token_embd.weight"]
@@ -452,10 +513,24 @@ class LFM2FinalTokenTests(unittest.TestCase):
             rearmed_cycles, rearmed_stdout, rearmed_logits = run_variant(
                 "rearmed", rearmed_document, rearmed_image
             )
+            preloaded_cycles, preloaded_stdout, preloaded_logits = run_variant(
+                "preloaded", preloaded_document, preloaded_image
+            )
+            (
+                preloaded_rearmed_cycles,
+                preloaded_rearmed_stdout,
+                preloaded_rearmed_logits,
+            ) = run_variant(
+                "preloaded_rearmed",
+                preloaded_rearmed_document,
+                preloaded_rearmed_image,
+            )
 
         self.assertIn("token=30", serial_stdout)
         self.assertIn("token=30", pipeline_stdout)
         self.assertIn("token=30", rearmed_stdout)
+        self.assertIn("token=30", preloaded_stdout)
+        self.assertIn("token=30", preloaded_rearmed_stdout)
         # The optional runner dump spans the historic standalone tail range;
         # the ping-pong workspaces deliberately live after the short toy
         # logits.  Compare every actual vocabulary result, not scratch bytes
@@ -463,6 +538,10 @@ class LFM2FinalTokenTests(unittest.TestCase):
         logits_bytes = int(plan["model"]["vocab"]) * 4
         self.assertEqual(pipeline_logits[:logits_bytes], serial_logits[:logits_bytes])
         self.assertEqual(rearmed_logits[:logits_bytes], serial_logits[:logits_bytes])
+        self.assertEqual(preloaded_logits[:logits_bytes], serial_logits[:logits_bytes])
+        self.assertEqual(
+            preloaded_rearmed_logits[:logits_bytes], serial_logits[:logits_bytes]
+        )
         self.assertIn("dma_compute_overlap=", pipeline_stdout)
         self.assertIn("matrix_complex_overlap=", pipeline_stdout)
         def counter(stdout: str, name: str) -> int:
@@ -477,14 +556,28 @@ class LFM2FinalTokenTests(unittest.TestCase):
             counter(rearmed_stdout, "dma_read_bytes"),
         )
         self.assertEqual(
+            counter(serial_stdout, "dma_read_bytes"),
+            counter(preloaded_stdout, "dma_read_bytes"),
+        )
+        self.assertEqual(
+            counter(serial_stdout, "dma_read_bytes"),
+            counter(preloaded_rearmed_stdout, "dma_read_bytes"),
+        )
+        self.assertEqual(
             counter(serial_stdout, "dma_active"),
             counter(pipeline_stdout, "dma_active"),
         )
         self.assertEqual(counter(serial_stdout, "dma_compute_overlap"), 0)
         self.assertGreater(counter(pipeline_stdout, "dma_compute_overlap"), 0)
         self.assertGreater(counter(rearmed_stdout, "dma_compute_overlap"), 0)
+        self.assertGreater(counter(preloaded_stdout, "dma_compute_overlap"), 0)
+        self.assertGreater(
+            counter(preloaded_rearmed_stdout, "dma_compute_overlap"), 0
+        )
         self.assertLess(pipeline_cycles, serial_cycles)
         self.assertGreater(rearmed_cycles, 0)
+        self.assertGreater(preloaded_cycles, 0)
+        self.assertGreater(preloaded_rearmed_cycles, 0)
 
     @unittest.skipUnless(
         MODEL.exists() and CALIBRATION.exists(),

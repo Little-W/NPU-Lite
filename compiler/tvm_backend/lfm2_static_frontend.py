@@ -148,11 +148,16 @@ STATIC_DECODE_BACKBONE_PIPELINE_WEIGHT_L1 = STATIC_DECODE_TAIL_PIPELINE_WEIGHT_L
 STATIC_DECODE_BACKBONE_PIPELINE_PARTIAL_L1 = STATIC_DECODE_TAIL_PIPELINE_PARTIAL_L1
 STATIC_DECODE_BACKBONE_PIPELINE_SCALE_L1 = STATIC_DECODE_TAIL_PIPELINE_SCALE_L1
 STATIC_DECODE_BACKBONE_PIPELINE_EVENT_GROUP_SEGMENTS = 50
-# A Q6 LM Head segment has five dependency producers in the two-reduction
-# form.  A 50-segment group consumes 248 public Event IDs; an explicit
-# EVENT_REARM barrier then lets the static program reuse those IDs for the
-# next group without CPU involvement.
-STATIC_DECODE_LM_HEAD_PIPELINE_EVENT_GROUP_SEGMENTS = 50
+# An explicit EVENT_REARM barrier lets each bounded LM-head group reuse public
+# Event IDs without CPU involvement.
+# In scale-preload mode the single DMA engine transfers a panel's native
+# scale records before its larger weight-code panel.  DIRECT_GEMM waits for
+# the latter, so completion of the weight transfer also proves completion of
+# the preceding scale transfer.  That removes one explicit Event producer per
+# segment.  A Q6 LM-head panel has two reductions, therefore 64 segments use
+# 254 Event IDs (0..253) and fit below the cmd128 255-ID sentinel.
+STATIC_DECODE_LM_HEAD_PIPELINE_EVENT_GROUP_SEGMENTS = 64
+STATIC_DECODE_LM_HEAD_PIPELINE_SCALE_PRELOAD = True
 STATIC_DECODE_TAIL_LOGITS_L1 = 0xC0000
 STATIC_DECODE_NEXT_TOKEN_L1 = 0x9E000
 STATIC_DECODE_STATE_INIT_FORMAT = "lfm2_static_decode_state_init_cmd128_v1"
@@ -2728,6 +2733,7 @@ def build_native_linear_kernel_document(
     pipeline_partial_l1_addrs: Sequence[int] | None = None,
     pipeline_scale_l1_addrs: Sequence[int] | None = None,
     pipeline_event_group_segments: int | None = None,
+    pipeline_scale_preload: bool = False,
 ) -> dict[str, Any]:
     """Lower one real native-Q4/Q6 M=1 linear plan to executable cmd128 IR.
 
@@ -2773,6 +2779,12 @@ def build_native_linear_kernel_document(
         )
 
     pipeline_enabled = pipeline_segment_count > 0
+    if not isinstance(pipeline_scale_preload, bool):
+        raise LFM2FrontendError("linear pipeline_scale_preload must be boolean")
+    if pipeline_scale_preload and not pipeline_enabled:
+        raise LFM2FrontendError(
+            "linear pipeline_scale_preload requires a nonzero pipeline_segment_count"
+        )
     pipeline_addresses: dict[str, tuple[int, int]] = {}
     if pipeline_enabled:
         raw_pipeline_addresses = {
@@ -2843,12 +2855,16 @@ def build_native_linear_kernel_document(
 
         def group_event_count(start: int, end: int) -> int:
             group_segments = end - start
-            # weight DMA, scale DMA and Matrix are all consumed once per
-            # segment.  Every non-final reduction is consumed by the next
-            # reduction; the final reduction is consumed only when the same
-            # ping-pong bank is reused inside this group.
+            # Each Matrix consumes a weight-DMA Event.  In the conventional
+            # order its first reduction also consumes a scale-DMA Event.  In
+            # scale-preload mode the single DMA engine starts scale before
+            # weight for each segment; Matrix waits for the latter, which
+            # transitively proves the former has completed.  Every
+            # non-final reduction is consumed by the next reduction; the
+            # final reduction is consumed only when the same ping-pong bank
+            # is reused inside this group.
             return (
-                group_segments * 2
+                group_segments * (1 if pipeline_scale_preload else 2)
                 + sum(reduction_counts[start:end])
                 + max(0, group_segments - 2)
             )
@@ -3164,26 +3180,44 @@ def build_native_linear_kernel_document(
             "base_select": "weight",
             "dtype": "int32",
         }
-        weight_load = append(
-            "dma",
-            "COPY_1D",
-            {
-                "common": {"src0": global_weight, "dst": weight_byte_tensor},
-                "dma": {"shape": [weight_bytes], "count": weight_bytes},
-            },
-            ordered=not segment_pipelined,
-            depends_on=reuse_dependency,
-        )
-        scale_load = append(
-            "dma",
-            "COPY_1D",
-            {
-                "common": {"src0": global_scale, "dst": scale_tensor},
-                "dma": {"shape": [scale_bytes // 4], "count": scale_bytes // 4},
-            },
-            ordered=not segment_pipelined,
-            depends_on=reuse_dependency,
-        )
+        def append_weight_load() -> str:
+            return append(
+                "dma",
+                "COPY_1D",
+                {
+                    "common": {"src0": global_weight, "dst": weight_byte_tensor},
+                    "dma": {"shape": [weight_bytes], "count": weight_bytes},
+                },
+                ordered=not segment_pipelined,
+                depends_on=reuse_dependency,
+            )
+
+        def append_scale_load() -> str:
+            return append(
+                "dma",
+                "COPY_1D",
+                {
+                    "common": {"src0": global_scale, "dst": scale_tensor},
+                    "dma": {
+                        "shape": [scale_bytes // 4],
+                        "count": scale_bytes // 4,
+                    },
+                },
+                ordered=not segment_pipelined,
+                depends_on=reuse_dependency,
+            )
+
+        # The DMA scheduler selects the oldest ready task for its one
+        # execution port.  Issuing scale before weight makes a Matrix wait on
+        # weight an implicit completion dependency for scale as well.  This
+        # is intentionally restricted to the two-bank dependency schedule;
+        # ordered replay retains its historic byte-for-byte command order.
+        if segment_pipelined and pipeline_scale_preload:
+            scale_load = append_scale_load()
+            weight_load = append_weight_load()
+        else:
+            weight_load = append_weight_load()
+            scale_load = append_scale_load()
         matrix_fields = {
             "m": 1,
             "n": int(exported["n_length"]),
@@ -3224,7 +3258,11 @@ def build_native_linear_kernel_document(
             reduction_dependencies: tuple[str, ...]
             if segment_pipelined:
                 if final_reduction is None:
-                    reduction_dependencies = (matrix, scale_load)
+                    reduction_dependencies = (
+                        (matrix,)
+                        if pipeline_scale_preload
+                        else (matrix, scale_load)
+                    )
                 else:
                     reduction_dependencies = (final_reduction,)
             else:
@@ -3308,6 +3346,7 @@ def build_native_linear_kernel_document(
             "pipeline_event_group_segments": (
                 pipeline_event_group_size if pipeline_uses_event_rearm else None
             ),
+            "pipeline_scale_preload": pipeline_scale_preload,
             "pipeline_event_rearm_command_count": pipeline_rearm_command_count,
             "pipeline_workspace": (
                 {
@@ -3315,6 +3354,7 @@ def build_native_linear_kernel_document(
                     "partial_l1_addrs": list(pipeline_addresses["partial"]),
                     "scale_l1_addrs": list(pipeline_addresses["scale"]),
                     "reuse_dependency": "final_reduction_of_two_segments_prior",
+                    "scale_preload": pipeline_scale_preload,
                 }
                 if pipeline_enabled
                 else None
@@ -9438,6 +9478,11 @@ def build_static_decode_dispatch_manifest(
             if lm_head_pipeline_enabled
             else None
         ),
+        "pipeline_scale_preload": (
+            STATIC_DECODE_LM_HEAD_PIPELINE_SCALE_PRELOAD
+            if lm_head_pipeline_enabled
+            else False
+        ),
         "logits_l1_addr": STATIC_DECODE_TAIL_LOGITS_L1,
         "next_token_l1_addr": STATIC_DECODE_NEXT_TOKEN_L1,
     }
@@ -9475,6 +9520,9 @@ def build_static_decode_dispatch_manifest(
             lm_head_pipeline_event_group_segments=tail_l1_layout[
                 "pipeline_event_group_segments"
             ],
+            lm_head_pipeline_scale_preload=tail_l1_layout[
+                "pipeline_scale_preload"
+            ],
         )
     except lfm2_final_token.LFM2FinalTokenError as error:
         raise LFM2FrontendError(f"static decode final token tail failed: {error}") from error
@@ -9507,6 +9555,9 @@ def build_static_decode_dispatch_manifest(
         "lm_head_pipeline_event_group_segments": tail_metadata[
             "lm_head_pipeline_event_group_segments"
         ],
+        "lm_head_pipeline_scale_preload": bool(
+            tail_metadata["lm_head_pipeline_scale_preload"]
+        ),
         "lm_head_pipeline_event_rearm_command_count": int(
             tail_metadata["lm_head_pipeline_event_rearm_command_count"]
         ),
@@ -9650,6 +9701,9 @@ def build_static_decode_dispatch_manifest(
             "lm_head_pipeline_event_group_segments": tail_metadata[
                 "lm_head_pipeline_event_group_segments"
             ],
+            "lm_head_pipeline_scale_preload": bool(
+                tail_metadata["lm_head_pipeline_scale_preload"]
+            ),
             "lm_head_pipeline_event_rearm_command_count": int(
                 tail_metadata["lm_head_pipeline_event_rearm_command_count"]
             ),
@@ -9825,6 +9879,9 @@ def write_static_decode_token_image(
         "lm_head_pipeline_event_group_segments": metadata[
             "lm_head_pipeline_event_group_segments"
         ],
+        "lm_head_pipeline_scale_preload": bool(
+            metadata["lm_head_pipeline_scale_preload"]
+        ),
         "lm_head_pipeline_event_rearm_command_count": int(
             metadata["lm_head_pipeline_event_rearm_command_count"]
         ),
