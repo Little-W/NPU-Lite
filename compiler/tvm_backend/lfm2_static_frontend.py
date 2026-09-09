@@ -870,6 +870,8 @@ def apply_static_calibration_profile(
         "attention_short_context_core_kernel_available"
     ] = True
     plan["capability_gates"]["attention_context_core_kernel_available"] = True
+    plan["capability_gates"]["attention_mixer_layer_kernel_available"] = True
+    plan["capability_gates"]["attention_layer_kernel_available"] = True
     for layer in plan["layers"]:
         attention_front_names = {
             f"layer_{layer['index']}_{suffix}"
@@ -6398,6 +6400,379 @@ def build_attention_context_core_kernel_document(
     }
 
 
+def build_attention_mixer_layer_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    valid_tokens: int,
+    input_residual_fp32_l1_addr: int,
+    input_residual_int8_l1_addr: int,
+    output_residual_fp32_l1_addr: int,
+    output_residual_int8_l1_addr: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = False,
+) -> dict[str, Any]:
+    """Compose one complete Attention mixer through its residual output.
+
+    The caller selects this static program variant with ``valid_tokens`` equal
+    to the decode position plus one.  The scalar position itself remains an
+    L1-resident DMA index for RoPE/KV append; the CPU only chooses a prebuilt
+    command image and writes that four-byte position value.
+    """
+
+    layers = plan.get("layers")
+    attention_parameters = plan.get("attention_static_parameters")
+    if (
+        not isinstance(layers, Sequence)
+        or isinstance(layers, (str, bytes))
+        or not isinstance(layer_index, int)
+        or isinstance(layer_index, bool)
+        or layer_index < 0
+        or layer_index >= len(layers)
+        or layers[layer_index].get("kind") != "attention"
+    ):
+        raise LFM2FrontendError("Attention mixer requires an Attention layer")
+    if not isinstance(attention_parameters, Mapping):
+        raise LFM2FrontendError(
+            "Attention mixer requires calibrated static parameters"
+        )
+    entry = attention_parameters.get("entries", {}).get(str(layer_index))
+    if not isinstance(entry, Mapping):
+        raise LFM2FrontendError(f"layer {layer_index} has no Attention parameters")
+    residual_ranges: list[tuple[str, int, int]] = []
+    for name, address, size in (
+        ("input_residual_fp32_l1_addr", input_residual_fp32_l1_addr, 4096),
+        ("input_residual_int8_l1_addr", input_residual_int8_l1_addr, 1024),
+        ("output_residual_fp32_l1_addr", output_residual_fp32_l1_addr, 4096),
+        ("output_residual_int8_l1_addr", output_residual_int8_l1_addr, 1024),
+    ):
+        if (
+            not isinstance(address, int)
+            or isinstance(address, bool)
+            or address < 0
+            or address % 16
+            or address + size > L1_BYTES
+        ):
+            raise LFM2FrontendError(f"{name} is outside aligned L1 storage")
+        if not (
+            address + size <= ATTN_LONG_SCORE_I8_L1
+            or address >= ATTN_LONG_PROBABILITY_I8_L1 + 16 * 4096
+        ):
+            raise LFM2FrontendError(
+                f"{name} overlaps the reserved long Attention score/probability arena"
+            )
+        residual_ranges.append((name, address, address + size))
+    residual_ranges.sort(key=lambda item: item[1])
+    for left, right in zip(residual_ranges, residual_ranges[1:]):
+        if left[2] > right[1]:
+            raise LFM2FrontendError(
+                f"Attention residual L1 ranges {left[0]!r} and {right[0]!r} overlap"
+            )
+    if (
+        not isinstance(initial_weight_window, int)
+        or isinstance(initial_weight_window, bool)
+        or initial_weight_window < 0
+        or initial_weight_window >= MAX_WEIGHT_WINDOWS
+    ):
+        raise LFM2FrontendError("initial Attention weight window is outside 0..15")
+
+    front = build_attention_front_kernel_document(
+        plan,
+        layer_index,
+        input_residual_int8_l1_addr=input_residual_int8_l1_addr,
+        position_l1_addr=position_l1_addr,
+        initial_weight_window=initial_weight_window,
+        restore_weight_window=False,
+    )
+    core = build_attention_context_core_kernel_document(
+        plan,
+        layer_index,
+        valid_tokens=valid_tokens,
+        initial_weight_window=int(front["metadata"]["final_weight_window"]),
+        initial_kv_window=int(front["metadata"]["final_kv_window"]),
+        restore_weight_window=False,
+        restore_kv_window=True,
+    )
+    output_linear = build_native_linear_kernel_document(
+        plan,
+        f"blk.{layer_index}.attn_output.weight",
+        initial_weight_window=int(core["metadata"]["final_weight_window"]),
+        restore_weight_window=False,
+        activation_l1_addr=ATTN_CONTEXT_I8_L1,
+        accumulator_l1_addr=LINEAR_ACC_L1,
+    )
+
+    prefix = f"layer{layer_index}.attention_mixer"
+    tensor_prefix = f"layer_{layer_index}_attention_mixer"
+    tensors: dict[str, dict[str, Any]] = {}
+    operations: list[dict[str, Any]] = []
+
+    def merge(document: Mapping[str, Any]) -> None:
+        for name, tensor in document["tensors"].items():
+            if name in tensors and tensors[name] != tensor:
+                raise AssertionError(
+                    f"layer {layer_index} Attention tensor {name!r} changed allocation"
+                )
+            tensors[name] = copy.deepcopy(tensor)
+        operations.extend(copy.deepcopy(document["operations"]))
+
+    merge(front)
+    merge(core)
+    merge(output_linear)
+    tensors[f"{tensor_prefix}_input_residual_fp32"] = {
+        "addr": input_residual_fp32_l1_addr,
+        "space": "l1",
+        "dtype": "int32",
+    }
+    tensors[f"{tensor_prefix}_output_residual_fp32"] = {
+        "addr": output_residual_fp32_l1_addr,
+        "space": "l1",
+        "dtype": "int32",
+    }
+    tensors[f"{tensor_prefix}_output_residual_int8"] = {
+        "addr": output_residual_int8_l1_addr,
+        "space": "l1",
+        "dtype": "int8",
+    }
+    tensors[f"{tensor_prefix}_residual_requant_params"] = {
+        "addr": ATTN_STATIC_PARAMS_L1 + 6 * 64,
+        "space": "l1",
+        "dtype": "int32",
+    }
+    current_weight_window = int(output_linear["metadata"]["final_weight_window"])
+
+    def append(engine: str, opcode: str, fields: dict[str, Any]) -> None:
+        operations.append(
+            {
+                "name": f"{prefix}.{len(operations)}",
+                "command_id": 0,
+                "engine": engine,
+                "opcode": opcode,
+                "fields": fields,
+                "flags": {"ordered": True},
+            }
+        )
+
+    def select_weight(window: int) -> None:
+        nonlocal current_weight_window
+        if window != current_weight_window:
+            append(
+                "control",
+                "SET_WEIGHT_WINDOW",
+                {"control": {"weight_window": window}},
+            )
+            current_weight_window = window
+
+    select_weight(int(entry["weight_window"]))
+    append(
+        "dma",
+        "COPY_1D",
+        {
+            "common": {
+                "src0": {
+                    "addr": int(entry["mixer_residual_requant_window_byte_offset"]),
+                    "space": "ddr",
+                    "base_select": "weight",
+                    "dtype": "int32",
+                },
+                "dst": f"{tensor_prefix}_residual_requant_params",
+            },
+            "dma": {"shape": [16], "count": 16},
+        },
+    )
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_ADD",
+            {
+                "common": {
+                    "src0": {
+                        "addr": input_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "src1": {
+                        "addr": LINEAR_ACC_L1 + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": output_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    for start in range(0, 1024, 256):
+        append(
+            "complex",
+            "FP32_REQUANTIZE",
+            {
+                "common": {
+                    "src0": {
+                        "addr": output_residual_fp32_l1_addr + start * 4,
+                        "space": "l1",
+                        "dtype": "int32",
+                    },
+                    "dst": {
+                        "addr": output_residual_int8_l1_addr + start,
+                        "space": "l1",
+                        "dtype": "int8",
+                    },
+                    "quant_params": f"{tensor_prefix}_residual_requant_params",
+                },
+                "complex": {"rows": 1, "length": 256},
+            },
+        )
+    if restore_weight_window:
+        select_weight(initial_weight_window)
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_attention_mixer_layer_cmd128",
+            "layer": layer_index,
+            "valid_tokens": valid_tokens,
+            "position_contract": "runtime_position_equals_valid_tokens_minus_one",
+            "input_residual_fp32_l1_addr": input_residual_fp32_l1_addr,
+            "input_residual_int8_l1_addr": input_residual_int8_l1_addr,
+            "output_residual_fp32_l1_addr": output_residual_fp32_l1_addr,
+            "output_residual_int8_l1_addr": output_residual_int8_l1_addr,
+            "output_residual_int8_scale": float(
+                entry["mixer_residual_output_scale"]
+            ),
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": current_weight_window,
+            "final_kv_window": int(core["metadata"]["final_kv_window"]),
+            "command_count": len(operations),
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+        },
+    }
+
+
+def build_attention_layer_kernel_document(
+    plan: Mapping[str, Any],
+    layer_index: int,
+    *,
+    valid_tokens: int,
+    input_residual_fp32_l1_addr: int,
+    input_residual_int8_l1_addr: int,
+    output_residual_fp32_l1_addr: int,
+    output_residual_int8_l1_addr: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    initial_weight_window: int = 0,
+    restore_weight_window: bool = False,
+    mixer_residual_fp32_l1_addr: int = LAYER_MIXER_FP32_L1,
+    mixer_residual_int8_l1_addr: int = LAYER_MIXER_INT8_L1,
+) -> dict[str, Any]:
+    """Compose a full Attention mixer and its same-layer SwiGLU FFN."""
+
+    mixer = build_attention_mixer_layer_kernel_document(
+        plan,
+        layer_index,
+        valid_tokens=valid_tokens,
+        input_residual_fp32_l1_addr=input_residual_fp32_l1_addr,
+        input_residual_int8_l1_addr=input_residual_int8_l1_addr,
+        output_residual_fp32_l1_addr=mixer_residual_fp32_l1_addr,
+        output_residual_int8_l1_addr=mixer_residual_int8_l1_addr,
+        position_l1_addr=position_l1_addr,
+        initial_weight_window=initial_weight_window,
+        restore_weight_window=False,
+    )
+    ffn = build_ffn_layer_kernel_document(
+        plan,
+        layer_index,
+        input_residual_fp32_l1_addr=mixer_residual_fp32_l1_addr,
+        input_residual_int8_l1_addr=mixer_residual_int8_l1_addr,
+        output_residual_fp32_l1_addr=output_residual_fp32_l1_addr,
+        output_residual_int8_l1_addr=output_residual_int8_l1_addr,
+        initial_weight_window=int(mixer["metadata"]["final_weight_window"]),
+        restore_weight_window=False,
+    )
+    expected_ffn_input_scale = float(
+        plan["calibration"]["activation_scales"][
+            f"layer_{layer_index}_mixer_residual"
+        ]
+    )
+    if float(mixer["metadata"]["output_residual_int8_scale"]) != (
+        expected_ffn_input_scale
+    ):
+        raise LFM2FrontendError(
+            f"layer {layer_index} Attention mixer scale does not match FFN input"
+        )
+    tensors = copy.deepcopy(mixer["tensors"])
+    for name, tensor in ffn["tensors"].items():
+        if name in tensors and tensors[name] != tensor:
+            raise AssertionError(
+                f"layer {layer_index} Attention tensor {name!r} changed allocation"
+            )
+        tensors[name] = copy.deepcopy(tensor)
+    operations = copy.deepcopy(mixer["operations"])
+    operations.extend(copy.deepcopy(ffn["operations"]))
+    final_weight_window = int(ffn["metadata"]["final_weight_window"])
+    if restore_weight_window and final_weight_window != initial_weight_window:
+        operations.append(
+            {
+                "name": f"layer{layer_index}.restore_weight_window",
+                "command_id": 0,
+                "engine": "control",
+                "opcode": "SET_WEIGHT_WINDOW",
+                "fields": {
+                    "control": {"weight_window": initial_weight_window}
+                },
+                "flags": {"ordered": True},
+            }
+        )
+        final_weight_window = initial_weight_window
+    for index, operation in enumerate(operations):
+        operation["command_id"] = index % (npu_assembler.MAX_COMMAND_ID + 1)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": {
+            "artifact_kind": "lfm2_complete_attention_layer_kernel_cmd128",
+            "layer": layer_index,
+            "valid_tokens": valid_tokens,
+            "position_contract": "runtime_position_equals_valid_tokens_minus_one",
+            "input_residual_fp32_l1_addr": input_residual_fp32_l1_addr,
+            "input_residual_int8_l1_addr": input_residual_int8_l1_addr,
+            "mixer_residual_fp32_l1_addr": mixer_residual_fp32_l1_addr,
+            "mixer_residual_int8_l1_addr": mixer_residual_int8_l1_addr,
+            "output_residual_fp32_l1_addr": output_residual_fp32_l1_addr,
+            "output_residual_int8_l1_addr": output_residual_int8_l1_addr,
+            "output_residual_int8_scale": float(
+                ffn["metadata"]["output_residual_int8_scale"]
+            ),
+            "initial_weight_window": initial_weight_window,
+            "final_weight_window": final_weight_window,
+            "final_kv_window": int(mixer["metadata"]["final_kv_window"]),
+            "command_count": len(operations),
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+        },
+    }
+
+
 def build_shortconv_mixer_layer_kernel_document(
     plan: Mapping[str, Any],
     layer_index: int,
@@ -8086,6 +8461,8 @@ def build_export_plan(
             "attention_front_kernel_available": False,
             "attention_short_context_core_kernel_available": False,
             "attention_context_core_kernel_available": False,
+            "attention_mixer_layer_kernel_available": False,
+            "attention_layer_kernel_available": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
@@ -8250,6 +8627,8 @@ __all__ = [
     "apply_static_calibration_profile",
     "build_attention_front_kernel_document",
     "build_attention_context_core_kernel_document",
+    "build_attention_mixer_layer_kernel_document",
+    "build_attention_layer_kernel_document",
     "build_attention_short_context_core_kernel_document",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",

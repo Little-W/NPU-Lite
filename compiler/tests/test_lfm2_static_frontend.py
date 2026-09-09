@@ -3491,6 +3491,262 @@ int main(int argc, char **argv)
                 completed.stdout,
             )
 
+    def test_all_attention_layers_form_complete_static_layer_programs(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=4096)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        expected_counts = {2: 4501, 5: 4501, 8: 4501, 10: 4501, 12: 4504, 14: 4505}
+        for layer_index, expected_count in expected_counts.items():
+            document = lfm2_static_frontend.build_attention_layer_kernel_document(
+                plan,
+                layer_index,
+                valid_tokens=17,
+                input_residual_fp32_l1_addr=0x68000,
+                input_residual_int8_l1_addr=0x6A000,
+                output_residual_fp32_l1_addr=0x69000,
+                output_residual_int8_l1_addr=0x6A400,
+            )
+            operations, command_image = (
+                lfm2_static_frontend.npu_assembler.compile_document(document)
+            )
+            self.assertEqual(len(operations), expected_count)
+            self.assertEqual(len(command_image), expected_count * 16)
+            self.assertEqual(document["metadata"]["valid_tokens"], 17)
+            self.assertEqual(
+                document["metadata"]["position_contract"],
+                "runtime_position_equals_valid_tokens_minus_one",
+            )
+            self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+            self.assertEqual(document["metadata"]["intermediate_cpu_copy_bytes"], 0)
+            self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
+            self.assertTrue(
+                any(
+                    operation["opcode"] == "DIRECT_GEMM"
+                    and operation["fields"]["matrix"].get("accumulate_c", False)
+                    for operation in document["operations"]
+                )
+            )
+            residual_adds = [
+                operation
+                for operation in document["operations"]
+                if operation["opcode"] == "FP32_ADD"
+            ]
+            self.assertGreaterEqual(len(residual_adds), 8)
+
+        restored = lfm2_static_frontend.build_attention_layer_kernel_document(
+            plan,
+            2,
+            valid_tokens=17,
+            input_residual_fp32_l1_addr=0x68000,
+            input_residual_int8_l1_addr=0x6A000,
+            output_residual_fp32_l1_addr=0x69000,
+            output_residual_int8_l1_addr=0x6A400,
+            initial_weight_window=0,
+            restore_weight_window=True,
+        )
+        self.assertEqual(restored["metadata"]["final_weight_window"], 0)
+        self.assertEqual(restored["operations"][-1]["opcode"], "SET_WEIGHT_WINDOW")
+        self.assertEqual(
+            restored["operations"][-1]["fields"]["control"]["weight_window"],
+            0,
+        )
+        with self.assertRaisesRegex(lfm2_static_frontend.LFM2FrontendError, "overlap"):
+            lfm2_static_frontend.build_attention_mixer_layer_kernel_document(
+                plan,
+                2,
+                valid_tokens=17,
+                input_residual_fp32_l1_addr=0x68000,
+                input_residual_int8_l1_addr=0x6A000,
+                output_residual_fp32_l1_addr=0x68000,
+                output_residual_int8_l1_addr=0x6C000,
+            )
+
+    def test_real_attention_mixer_chain_runs_in_cmodel(self) -> None:
+        """Run front, tiled context, output projection, and residual in one stream."""
+
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        layer_index = 2
+        valid_tokens = 17
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        document = lfm2_static_frontend.build_attention_mixer_layer_kernel_document(
+            plan,
+            layer_index,
+            valid_tokens=valid_tokens,
+            input_residual_fp32_l1_addr=0x68000,
+            input_residual_int8_l1_addr=0x6A000,
+            output_residual_fp32_l1_addr=0x6B000,
+            output_residual_int8_l1_addr=0x6C000,
+        )
+        operations, command_image = (
+            lfm2_static_frontend.npu_assembler.compile_document(document)
+        )
+        self.assertEqual(len(operations), 1_248)
+        self.assertEqual(len(command_image), len(operations) * 16)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+        self.assertEqual(document["metadata"]["intermediate_cpu_copy_bytes"], 0)
+        self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
+
+        model = lfm2_static_frontend.lfm2_gguf.read_gguf(MODEL)
+        attention_entry = plan["attention_static_parameters"]["entries"][
+            str(layer_index)
+        ]
+        linear_names = (
+            "blk.2.attn_q.weight",
+            "blk.2.attn_k.weight",
+            "blk.2.attn_v.weight",
+            "blk.2.attn_output.weight",
+        )
+        required_end = 0
+        for name in linear_names:
+            for segment in plan["linear_plans"][name]["segments"]:
+                required_end = max(
+                    required_end,
+                    int(segment["weight_global_byte_offset"])
+                    + int(segment["weight_bytes"]),
+                    int(segment["scale_global_byte_offset"])
+                    + int(segment["scale_bytes"]),
+                )
+        relevant_norms = {
+            "layer_2_mixer_norm",
+            "layer_2_query_norm",
+            "layer_2_key_norm",
+        }
+        payloads: list[tuple[int, bytes]] = []
+        norm_entries = plan["rmsnorm_static_parameters"]["entries"]
+        required_norm_offsets = {
+            int(norm_entries[name][field])
+            for name in relevant_norms
+            for field in ("gamma_codes_global_byte_offset", "qnorm_global_byte_offset")
+        }
+        payloads.extend(
+            (offset, payload)
+            for offset, payload in lfm2_static_frontend._rmsnorm_static_parameter_payloads(
+                MODEL, model, plan
+            )
+            if offset in required_norm_offsets
+        )
+        attention_offsets = {
+            int(attention_entry[f"{name}_global_byte_offset"])
+            for name in (
+                "query_requant",
+                "key_requant",
+                "value_requant",
+                "score_requant",
+                "softmax",
+                "context_requant",
+                "mixer_residual_requant",
+            )
+        }
+        payloads.extend(
+            (offset, payload)
+            for offset, payload in lfm2_static_frontend._attention_static_parameter_payloads(
+                plan
+            )
+            if offset in attention_offsets
+        )
+        for offset, payload in payloads:
+            required_end = max(required_end, offset + len(payload))
+        weight_image = bytearray(required_end + 8)
+        for name in linear_names:
+            tensor = model.tensor(name)
+            raw = lfm2_static_frontend.lfm2_gguf.read_tensor_bytes(
+                MODEL, model, name
+            )
+            packed = lfm2_static_frontend.lfm2_gguf.pack_q4_0_direct_w4a8(
+                raw, int(tensor.dimensions[0]), int(tensor.dimensions[1])
+            )
+            activation_scale = float(plan["linear_plans"][name]["activation_scale"])
+            for segment in plan["linear_plans"][name]["segments"]:
+                source = int(segment["weight_byte_offset"])
+                count = int(segment["weight_bytes"])
+                destination = int(segment["weight_global_byte_offset"])
+                weight_image[destination : destination + count] = (
+                    packed.weight_bytes[source : source + count]
+                )
+                source = int(segment["scale_byte_offset"])
+                count = int(segment["scale_bytes"])
+                destination = int(segment["scale_global_byte_offset"])
+                weight_image[destination : destination + count] = (
+                    lfm2_static_frontend._fold_binary32_scales(
+                        packed.scale_bytes[source : source + count], activation_scale
+                    )
+                )
+        for offset, payload in payloads:
+            weight_image[offset : offset + len(payload)] = payload
+
+        input_int8 = np.asarray(
+            [((index * 37 + 11) % 255) - 127 for index in range(1024)],
+            dtype=np.int8,
+        )
+        input_fp32 = np.asarray(
+            [((index * 19) % 97 - 48) / 32.0 for index in range(1024)],
+            dtype="<f4",
+        )
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "attention_mixer.cmd.bin"
+            weight_path = case / "attention_mixer.weights.bin"
+            kv_path = case / "attention_mixer.kv.bin"
+            input_fp32_path = case / "attention_mixer.input_fp32.bin"
+            input_int8_path = case / "attention_mixer.input_int8.bin"
+            runner = case / "attention_mixer_runner"
+            command_path.write_bytes(command_image)
+            weight_path.write_bytes(weight_image)
+            lfm2_static_frontend.write_kv_initialization_image(plan, kv_path)
+            input_fp32_path.write_bytes(input_fp32.tobytes())
+            input_int8_path.write_bytes(input_int8.tobytes())
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests" / "lfm2_attention_mixer_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(command_path),
+                    str(weight_path),
+                    str(kv_path),
+                    str(input_fp32_path),
+                    str(input_int8_path),
+                    str(valid_tokens - 1),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        self.assertIn(
+            "LFM2 Attention mixer: commands=1248", completed.stdout
+        )
+        self.assertIn("residuals-updated", completed.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

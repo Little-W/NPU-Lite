@@ -211,8 +211,24 @@ T=17 的 layer 2 真实校准 CModel 门禁覆盖两个 KV tile：408 条 cmd128
 结构门禁生成 46,372 条命令，其中 DMA 21,011、Matrix 20,480、Complex 4,880、
 Control 1；每个 head 包含 16 个 max 分片、16 个 exp-sum 分片和 16 个 output 分片。
 所有长度、地址、分片角色和累加标志均由编译器写死，运行期 CPU 不搬运张量也不参与
-数值运算。剩余 Attention 主路径是 output projection、mixer residual 和同层 FFN 的
-组合。
+数值运算。
+
+Attention 的后半段现已接入。`build_attention_mixer_layer_kernel_document()` 顺序拼接
+Attention front、任意 1～4096 token 的 tiled core、真实
+`blk.<layer>.attn_output.weight` 原生 Q4 output projection、四片 `FP32_ADD` residual
+和四片 `FP32_REQUANTIZE`；`build_attention_layer_kernel_document()` 在其后直接拼接同层
+SwiGLU FFN。整图分配器传入 residual ping-pong L1 地址，构建器拒绝 residual 之间及其
+与长 score/probability arena 的重叠，地址不是硬件参数。入口/最终 weight window 显式
+追踪，要求恢复时在完整 FFN 之后才返回调用者窗口。
+
+T=17 时，6 个 Attention 层的完整 mixer+FFN 程序已全部汇编，命令数依次为
+4,501/4,501/4,501/4,501/4,504/4,505；metadata 均声明 CPU 张量搬运、CPU vector
+math 和中间 copy 为 0。layer 2 mixer 的真实 GGUF Q4 权重、真实 Norm/Attention 参数、
+32-token KV/RoPE 初始化镜像和 position=16 已在单条 CModel 指令流中执行：1,248 条
+cmd128 成功完成，并写入新的 FP32/INT8 residual，计数为 772,575 cycle，即 100 MHz 下
+7.72575 ms。该串联门禁验证窗口切换、front→QK/Softmax/PV→output projection→residual
+的可执行连接；front 与 tiled core 的数值结果仍由各自的逐字节参考测试覆盖。完整模型
+Sequencer、末级 Norm、Q6_K LM Head、Argmax 和一 token SoC 验证仍未完成。
 
 ### 2.3 真实参考图校准和静态 scale 绑定
 

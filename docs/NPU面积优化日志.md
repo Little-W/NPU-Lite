@@ -1063,3 +1063,22 @@ layer 2、T=17 使用真实 score/Softmax/context 量化记录通过 CModel，�
 分片角色序列完整。当前有效长度仍由编译器选择静态命令变体，output projection、
 mixer residual、同层 FFN 和完整 token 尚待组合。本项未修改 RTL，不计作面积或
 100 MHz 时序优化。
+
+### 2026-09-09：LFM2 Attention mixer 与完整 Attention 层静态组合
+
+新增 `build_attention_mixer_layer_kernel_document()` 和
+`build_attention_layer_kernel_document()`。前者顺序连接 Attention front、1～4096 token
+分片 QK/Softmax/PV、真实 Q4 `attn_output` 投影、FP32 residual add 及 INT8 requant；
+后者继续拼接同层已验证的 SwiGLU FFN。四个 residual L1 区由调用者/编译器给出，组合器
+检查 16-byte 对齐、L1 边界、相互不重叠和不侵入 `0xA0000..0xC0000` 长 Attention
+score/probability arena；恢复 weight window 时在 FFN 结束后显式恢复，不会把中间窗口
+误作为调用者入口。
+
+6 个 Attention 层在 T=17 时均能生成完整层程序，cmd128 数量为
+4,501/4,501/4,501/4,501/4,504/4,505，CPU 搬运、中间 CPU copy 和 CPU vector math
+metadata 均为 0。layer 2 mixer 使用真实 GGUF Q4 Q/K/V/O 权重、真实静态 Norm/Attention
+参数、32-token KV/RoPE 初始镜像和 position=16 在 CModel 成功执行 1,248 条 cmd128，
+FP32 与 INT8 residual 均被更新，计数 772,575 cycle，即 100 MHz 下 7.72575 ms。
+front 与 tiled core 保留独立逐字节数值参考；本门禁验证完整 mixer 的窗口、数据流和
+执行连通性。整 token 仍缺全模型 Sequencer、final RMSNorm、Q6_K LM Head、Argmax 及
+SoC 输出验证。本项未修改 RTL，不计作面积或时序优化。
