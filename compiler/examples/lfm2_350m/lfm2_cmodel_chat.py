@@ -30,6 +30,7 @@ boundary.
 from __future__ import annotations
 
 import argparse
+import codecs
 import dataclasses
 import json
 import re
@@ -60,6 +61,7 @@ class LFM2Tokenizer:
     im_start_token_id: int
     im_end_token_id: int
     vocabulary_size: int
+    token_bytes: tuple[bytes, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +129,38 @@ class PositionPackage:
     position_programs: tuple[Path, ...]
 
 
+class TokenTextStream:
+    """Decode the model's ByteLevel output without revising printed text.
+
+    Individual BPE tokens may contain an incomplete UTF-8 code point.  The
+    target UART path writes the raw bytes in token order, so this host terminal
+    uses the same order and an incremental decoder rather than repeatedly
+    decoding the whole generated ID list.
+    """
+
+    def __init__(self, tokenizer: LFM2Tokenizer) -> None:
+        self._tokenizer = tokenizer
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def feed(self, token_id: int) -> str:
+        if token_id < 0 or token_id >= self._tokenizer.vocabulary_size:
+            raise LFM2CModelChatError("stream token lies outside the vocabulary")
+        if self._tokenizer.token_bytes:
+            if len(self._tokenizer.token_bytes) != self._tokenizer.vocabulary_size:
+                raise LFM2CModelChatError(
+                    "LFM tokenizer byte table does not match its vocabulary size"
+                )
+            return self._decoder.decode(self._tokenizer.token_bytes[token_id], final=False)
+        # Unit-test and third-party tokenizer fallback.  Production LFM uses
+        # the raw byte table emitted below.
+        return str(
+            self._tokenizer.tokenizer.decode([token_id], skip_special_tokens=True)
+        )
+
+    def finish(self) -> str:
+        return self._decoder.decode(b"", final=True)
+
+
 def _require_nonnegative_integer(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise LFM2CModelChatError(f"{name} must be a non-negative integer")
@@ -151,6 +185,39 @@ def _single_token_id(tokenizer: Any, text: str) -> int:
             f"LFM tokenizer marker {text!r} must map to exactly one token"
         )
     return values[0]
+
+
+def _byte_decoder() -> dict[str, int]:
+    values = list(range(ord("!"), ord("~") + 1))
+    values += list(range(ord("¡"), ord("¬") + 1))
+    values += list(range(ord("®"), ord("ÿ") + 1))
+    encoded = list(values)
+    extra = 0
+    for value in range(256):
+        if value not in values:
+            values.append(value)
+            encoded.append(256 + extra)
+            extra += 1
+    return {chr(codepoint): value for value, codepoint in zip(values, encoded)}
+
+
+def _token_output_bytes(tokens: list[str], token_types: list[Any]) -> tuple[bytes, ...]:
+    """Match ``build_tokenizer_image()`` for host terminal output."""
+
+    decoder = _byte_decoder()
+    pieces: list[bytes] = []
+    for encoded, token_type in zip(tokens, token_types, strict=True):
+        if isinstance(token_type, bool) or not isinstance(token_type, int):
+            raise LFM2CModelChatError("GGUF tokenizer token type must be an integer")
+        if token_type == 3:
+            pieces.append(b"")
+            continue
+        try:
+            pieces.append(bytes(decoder[character] for character in encoded))
+        except KeyError:
+            # User-defined tokens are not necessarily ByteLevel encoded.
+            pieces.append(encoded.encode("utf-8"))
+    return tuple(pieces)
 
 
 def load_lfm2_tokenizer(model_path: str | Path) -> LFM2Tokenizer:
@@ -240,6 +307,7 @@ def load_lfm2_tokenizer(model_path: str | Path) -> LFM2Tokenizer:
         im_start_token_id=_single_token_id(tokenizer, "<|im_start|>"),
         im_end_token_id=_single_token_id(tokenizer, "<|im_end|>"),
         vocabulary_size=len(tokens),
+        token_bytes=_token_output_bytes(tokens, token_types),
     )
 
 
@@ -543,21 +611,15 @@ class LFM2CModelChat:
         )
         rendered = ""
         generated: list[int] = []
+        text_stream = TokenTextStream(self.tokenizer)
 
         def emit(token_id: int) -> None:
             nonlocal rendered
             if token_id in self.tokenizer.eos_token_ids:
                 return
             generated.append(token_id)
-            current = self.tokenizer.tokenizer.decode(
-                generated, skip_special_tokens=True
-            )
-            if not current.startswith(rendered):
-                raise LFM2CModelChatError(
-                    "tokenizer decode changed an already displayed output prefix"
-                )
-            piece = current[len(rendered) :]
-            rendered = current
+            piece = text_stream.feed(token_id)
+            rendered += piece
             if piece and on_text is not None:
                 on_text(piece)
 
@@ -566,6 +628,10 @@ class LFM2CModelChat:
         except BaseException:
             self.messages = original_messages
             raise
+        tail = text_stream.finish()
+        rendered += tail
+        if tail and on_text is not None:
+            on_text(tail)
         self.messages = [
             *candidate,
             ChatMessage(role="assistant", token_ids=tuple(generated)),

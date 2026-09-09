@@ -6,6 +6,9 @@ ByteLevel-BPE 的 ChatML prompt 编码、历史管理、token 文本解码和逐
 `lfm2_static_decode_session_cmodel_runner` 在 CModel 中执行。Python 不加载
 模型权重、不计算 logits，也不模拟 NPU 指令。
 
+输出沿用编译器生成 tokenizer image 的 ByteLevel 字节语义，并以增量 UTF-8 解码逐段
+打印；一个中文字符跨多个 token 时会等到字节完整后再显示，不会改写已经输出的前缀。
+
 它依赖一组从 position 0 开始、连续排列的真实 cmd128 程序。若 prompt 有 `P`
 个 token、要求生成 `K` 个 token，前端传入前 `P + K - 1` 个 position 程序：最后
 一个 prompt program 的 Argmax 是第一个生成 token，后续 program 输入前一输出。

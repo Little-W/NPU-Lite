@@ -118,6 +118,25 @@ class LFM2CModelChatTests(unittest.TestCase):
             with self.assertRaisesRegex(chat.LFM2CModelChatError, "beginning at position 0"):
                 chat.load_position_package(manifest)
 
+    def test_byte_stream_waits_for_a_complete_split_utf8_code_point(self) -> None:
+        tokenizer = _tokenizer()
+        tokenizer = chat.LFM2Tokenizer(
+            tokenizer=tokenizer.tokenizer,
+            bos_token_id=tokenizer.bos_token_id,
+            eos_token_ids=tokenizer.eos_token_ids,
+            im_start_token_id=tokenizer.im_start_token_id,
+            im_end_token_id=tokenizer.im_end_token_id,
+            vocabulary_size=tokenizer.vocabulary_size,
+            token_bytes=tuple(
+                b"\xe4\xbd" if index == 41 else b"\xa0" if index == 42 else b""
+                for index in range(tokenizer.vocabulary_size)
+            ),
+        )
+        stream = chat.TokenTextStream(tokenizer)
+        self.assertEqual(stream.feed(41), "")
+        self.assertEqual(stream.feed(42), "你")
+        self.assertEqual(stream.finish(), "")
+
     def test_prompt_keeps_generated_assistant_ids_without_retokenizing(self) -> None:
         tokenizer = _tokenizer()
         messages = [
