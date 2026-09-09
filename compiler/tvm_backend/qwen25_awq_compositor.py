@@ -63,9 +63,10 @@ MQR1_PROFILE_BANKS = (
 )
 MQR1_PROFILE_SLOTS = MQR1_PROFILE_BANKS[0]
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
+MAX_BASE_BINDING_REGION_BYTES = 1024 * 1024
 LM_HEAD_SHARED_REQUANT_TILES = (
-    MAX_AUTO_DEPENDENCY_EVENTS - 4
-) // 7
+    MAX_AUTO_DEPENDENCY_EVENTS - 3
+) // 2
 LM_HEAD_SHARED_REQUANT_COLUMNS = 16 * LM_HEAD_SHARED_REQUANT_TILES
 _PROJECTION_ORDER = {
     "q_proj": 0,
@@ -643,11 +644,22 @@ def _matrix_operation(
 
 
 def _tiles_per_segment(group_count: int, *, shared_requant: bool) -> int:
-    fixed_operations = 4  # optional activation, bias, weight and shared MQR1 DMA
-    operations_per_tile = group_count + (
-        0 if shared_requant else math.ceil(group_count / MQR1_BATCH_RECORDS)
+    # Activation, bias and the LM-head shared MQR1 table are segment-level.
+    # Each output tile owns one weight DMA so its two L1 weight buffers can
+    # overlap tile n+1 transfer with tile n Matrix execution.
+    fixed_operations = 3
+    grouped_matrix_count = math.ceil(group_count / MQR1_BATCH_RECORDS)
+    operations_per_tile = 1 + grouped_matrix_count + (
+        0 if shared_requant else grouped_matrix_count
     )
-    count = (MAX_AUTO_DEPENDENCY_EVENTS - fixed_operations) // operations_per_tile
+    event_limited = (
+        MAX_AUTO_DEPENDENCY_EVENTS - fixed_operations
+    ) // operations_per_tile
+    # The persistent CModel and staged SoC package expose each relocatable
+    # base through a 1 MiB window.  A W4A8 output tile occupies 1024 bytes per
+    # K=128 AWQ group, so keep every segment's weight image inside one window.
+    binding_limited = MAX_BASE_BINDING_REGION_BYTES // (group_count * 1024)
+    count = min(event_limited, binding_limited)
     if count < 1:
         raise Qwen25AwqCompositionError(
             "one output tile exceeds assembler dependency-event capacity"
@@ -771,7 +783,9 @@ def _segment_document(
         "output_dma": 0,
     }
     weight_ranges: dict[tuple[int, int], tuple[int, int]] = {}
+    tile_weight_ranges: dict[int, tuple[int, int]] = {}
     for column_start in tile_starts:
+        tile_weight_start = weight_writer.offset
         for group_index in range(plan.group_count):
             command = matrix_by_tile_group[(column_start, group_index)]
             weight_bytes = lowering.packed_weight[
@@ -782,6 +796,10 @@ def _segment_document(
                 weight_global_offset - weight_start,
                 weight_size,
             )
+        tile_weight_ranges[column_start] = (
+            tile_weight_start - weight_start,
+            weight_writer.offset - tile_weight_start,
+        )
     first_tile = tile_starts[0] // 16
     if plan.has_bias:
         bias_start = parameter_writer.offset
@@ -816,24 +834,12 @@ def _segment_document(
         )
         previous = bias_operation
     weight_image_bytes = weight_writer.offset - weight_start
-    tensors["weight_ddr_bulk"] = _tensor(
-        0, "ddr", "int8", weight_image_bytes, base_select="weight"
+    maximum_tile_weight_bytes = max(
+        size for _, size in tile_weight_ranges.values()
     )
-    tensors["weight_l1_bulk"] = _tensor(
-        WEIGHT_L1_BASE, "l1", "int8", weight_image_bytes
-    )
-    weight_operation = f"{segment_name}.weight_dma"
-    operations.append(
-        _dma_operation(
-            weight_operation,
-            "weight_ddr_bulk",
-            "weight_l1_bulk",
-            weight_image_bytes,
-            previous,
-        )
-    )
-    operation_counts["weight_dma"] = 1
-    previous = weight_operation
+    weight_buffer_stride = (
+        (maximum_tile_weight_bytes + 63) // 64
+    ) * 64
     if shared_requant:
         shared_record_start = parameter_writer.offset
         reference_tile = tile_starts[0]
@@ -883,15 +889,54 @@ def _segment_document(
         operation_counts["mqr1_dma"] = 1
         previous = shared_operation
     last_dma_operation = previous
+    last_weight_operation = previous
     last_matrix_operation: str | None = None
+    weight_bank_last_matrix: list[str | None] = [None, None]
     profile_bank_last_matrix: list[str | None] = [None, None]
     batch_serial = 0
     active_profile_slots = MQR1_PROFILE_BANKS[0]
     active_batch_operation = previous
-    for column_start in tile_starts:
+    tile_operation_starts: list[int] = []
+    for tile_position, column_start in enumerate(tile_starts):
+        tile_operation_starts.append(len(operations))
         tile = column_start // 16
+        weight_bank = tile_position % 2
+        tile_weight_offset, tile_weight_bytes = tile_weight_ranges[column_start]
         command_n = min(16, plan.n - column_start)
         tile_tag = f"t{tile}"
+        weight_ddr = f"weight_ddr_{tile_tag}"
+        weight_l1 = f"weight_l1_{tile_tag}"
+        tensors[weight_ddr] = _tensor(
+            tile_weight_offset,
+            "ddr",
+            "int8",
+            tile_weight_bytes,
+            base_select="weight",
+        )
+        tensors[weight_l1] = _tensor(
+            WEIGHT_L1_BASE + weight_bank * weight_buffer_stride,
+            "l1",
+            "int8",
+            tile_weight_bytes,
+        )
+        weight_operation = f"{segment_name}.{tile_tag}.weight_dma"
+        weight_dependencies: list[str] = []
+        if last_weight_operation is not None:
+            weight_dependencies.append(last_weight_operation)
+        if weight_bank_last_matrix[weight_bank] is not None:
+            weight_dependencies.append(weight_bank_last_matrix[weight_bank])
+        operations.append(
+            _dma_operation(
+                weight_operation,
+                weight_ddr,
+                weight_l1,
+                tile_weight_bytes,
+                weight_dependencies,
+            )
+        )
+        operation_counts["weight_dma"] += 1
+        last_weight_operation = weight_operation
+        last_dma_operation = weight_operation
         output_i32 = f"output_i32_{tile_tag}"
         tensors[output_i32] = _tensor(
             OUTPUT_L1_BASE + tile * 64, "l1", "int32", 64
@@ -909,13 +954,12 @@ def _segment_document(
                 record_ranges.append(
                     (parameter_global_offset - parameter_start, parameter_size)
                 )
-        for group_index in range(plan.group_count):
-            command = matrix_by_tile_group[(column_start, group_index)]
-            batch_position = group_index % MQR1_BATCH_RECORDS
-            if not shared_requant and batch_position == 0:
-                batch_records = min(
-                    MQR1_BATCH_RECORDS, plan.group_count - group_index
-                )
+        group_index = 0
+        while group_index < plan.group_count:
+            batch_records = min(
+                MQR1_BATCH_RECORDS, plan.group_count - group_index
+            )
+            if not shared_requant:
                 batch_offset = record_ranges[group_index][0]
                 batch_bytes = batch_records * MATRIX_REQUANT_RECORD_BYTES
                 batch_tag = f"{tile_tag}_gb{group_index}"
@@ -954,34 +998,56 @@ def _segment_document(
                 active_batch_operation = batch_operation
                 active_profile_slots = MQR1_PROFILE_BANKS[profile_bank]
                 batch_serial += 1
-            weight_local_offset, weight_size = weight_ranges[
-                (column_start, group_index)
+            first_command = matrix_by_tile_group[(column_start, group_index)]
+            last_group = group_index + batch_records - 1
+            last_command = matrix_by_tile_group[(column_start, last_group)]
+            first_weight_offset, _ = weight_ranges[(column_start, group_index)]
+            last_weight_offset, last_weight_size = weight_ranges[
+                (column_start, last_group)
             ]
-            group_tag = f"{tile_tag}_g{group_index}"
+            weight_size = (
+                last_weight_offset + last_weight_size - first_weight_offset
+            )
+            group_tag = f"{tile_tag}_g{group_index}_{last_group}"
             weight_l1_matrix = f"weight_l1_matrix_{group_tag}"
             activation_group = f"activation_l1_{group_tag}"
             output_group = f"output_l1_{group_tag}"
             tensors[weight_l1_matrix] = _tensor(
-                WEIGHT_L1_BASE + weight_local_offset,
+                WEIGHT_L1_BASE
+                + weight_bank * weight_buffer_stride
+                + first_weight_offset
+                - tile_weight_offset,
                 "l1",
                 "int4",
                 weight_size,
             )
             tensors[activation_group] = _tensor(
-                ACTIVATION_L1_BASE + command.k_start,
+                ACTIVATION_L1_BASE + first_command.k_start,
                 "l1",
                 "int8",
-                command.a_region_bytes,
+                batch_records * first_command.a_region_bytes,
             )
             tensors[output_group] = _tensor(
-                OUTPUT_L1_BASE + tile * 64, "l1", command.output_dtype, 64
+                OUTPUT_L1_BASE + tile * 64,
+                "l1",
+                last_command.output_dtype,
+                64,
             )
             matrix_operation = f"{segment_name}.{group_tag}.direct_gemm"
-            matrix_fields = command.as_dict()["matrix"]
-            matrix_fields["requant_profile"] = active_profile_slots[batch_position]
-            matrix_fields["accumulate_c"] = command.accumulate_c or plan.has_bias
+            matrix_fields = first_command.as_dict()["matrix"]
+            matrix_fields["k"] = batch_records * first_command.k
+            matrix_fields["requant_profile"] = active_profile_slots[
+                group_index if shared_requant else 0
+            ]
+            matrix_fields["accumulate_c"] = (
+                first_command.accumulate_c or plan.has_bias
+            )
+            if batch_records > 1:
+                matrix_fields["awq_grouped_requant"] = True
             matrix_dependencies: list[str] = []
-            if batch_position == 0:
+            if shared_requant and group_index == 0:
+                matrix_dependencies.append(weight_operation)
+            if not shared_requant:
                 matrix_dependencies.append(active_batch_operation)
             if last_matrix_operation is not None:
                 matrix_dependencies.append(last_matrix_operation)
@@ -999,6 +1065,37 @@ def _segment_document(
             last_matrix_operation = matrix_operation
             if not shared_requant:
                 profile_bank_last_matrix[(batch_serial - 1) % 2] = matrix_operation
+            group_index += batch_records
+        weight_bank_last_matrix[weight_bank] = last_matrix_operation
+
+    # Keep the next weight tile visible inside the small hardware scheduler.
+    # Each tile is originally emitted as W[i], profile/matrix[i].  Reorder it
+    # to W[0], first-matrix[0], W[1], rest[0], first-matrix[1], W[2], ... .
+    # The next weight DMA can then fill the other L1 buffer while the current
+    # tile consumes its remaining K groups, without increasing TASK_SLOTS.
+    if len(tile_operation_starts) > 1:
+        prefix = operations[: tile_operation_starts[0]]
+        tile_blocks: list[list[dict[str, Any]]] = []
+        for tile_index, start in enumerate(tile_operation_starts):
+            stop = (
+                tile_operation_starts[tile_index + 1]
+                if tile_index + 1 < len(tile_operation_starts)
+                else len(operations)
+            )
+            tile_blocks.append(operations[start:stop])
+        reordered = prefix + [tile_blocks[0][0]]
+        for tile_index, block in enumerate(tile_blocks):
+            body = block[1:]
+            first_matrix = next(
+                index
+                for index, operation in enumerate(body)
+                if operation["engine"] == "matrix"
+            )
+            reordered.extend(body[: first_matrix + 1])
+            if tile_index + 1 < len(tile_blocks):
+                reordered.append(tile_blocks[tile_index + 1][0])
+            reordered.extend(body[first_matrix + 1 :])
+        operations = reordered
 
     if len(operations) - 1 > MAX_AUTO_DEPENDENCY_EVENTS:
         raise Qwen25AwqCompositionError(
@@ -1030,6 +1127,12 @@ def _segment_document(
         "weight_image": {
             "offset": weight_start,
             "size_bytes": weight_writer.offset - weight_start,
+        },
+        "weight_l1": {
+            "base": WEIGHT_L1_BASE,
+            "buffer_count": 2,
+            "buffer_stride_bytes": weight_buffer_stride,
+            "bytes": 2 * weight_buffer_stride,
         },
         "parameter_image": {
             "offset": parameter_start,
@@ -1182,7 +1285,7 @@ def compose_model(
                     )
                     maximum_weight_tile_bytes = max(
                         maximum_weight_tile_bytes,
-                        int(segment["weight_image"]["size_bytes"]),
+                        int(segment["weight_l1"]["bytes"]),
                     )
                     try:
                         compiled, command_image = npu_assembler.compile_document(document)

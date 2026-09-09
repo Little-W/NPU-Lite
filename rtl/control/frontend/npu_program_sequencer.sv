@@ -241,6 +241,15 @@ module npu_program_sequencer #(
           state_q <= SEQ_FETCH_REQUEST;
         end
       end else if (abort_i && busy_q && !halted_q) begin
+        /*
+         * The scheduler may accept the ACK for the completion that raised
+         * program_error in this same cycle.  Preserve that handshake while
+         * entering drain mode; otherwise ack_pending_q keeps an ID whose
+         * task slot has already been released and SEQ_WAIT_DRAIN can never
+         * finish.
+         */
+        outstanding_q <= outstanding_after_events[OUTSTANDING_W-1:0];
+        ack_pending_q <= ack_pending_after_events;
         error_q <= 1'b1;
         if (!error_q) begin
           error_status_q <= NPU_STATUS_ABORTED;

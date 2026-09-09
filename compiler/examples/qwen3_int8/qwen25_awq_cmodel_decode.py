@@ -12,6 +12,7 @@ this staged integration gate.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import struct
@@ -206,6 +207,7 @@ class LinearCModelSubstitution:
         self.originals: dict[str, Any] = {}
         self.executed: list[str] = []
         self.diagnostics: list[dict[str, Any]] = []
+        self.activations: dict[int, np.ndarray] = {}
         segments_by_linear: dict[int, list[int]] = defaultdict(list)
         for segment_index, segment in enumerate(document["segments"]):
             segments_by_linear[int(segment["linear_index"])].append(segment_index)
@@ -223,6 +225,9 @@ class LinearCModelSubstitution:
             -127,
             127,
         ).astype(np.int8)
+        if linear_index in self.activations:
+            raise CModelDecodeError(f"{name} executed more than once at the decode position")
+        self.activations[linear_index] = activation.copy()
         input_saturation = float(np.mean(np.abs(activation.astype(np.int16)) == 127))
         quantized = np.empty(int(plan["n"]), dtype=np.int8)
         for segment_index in self.segments_by_linear[linear_index]:
@@ -279,6 +284,47 @@ class LinearCModelSubstitution:
         for name, forward in self.originals.items():
             modules[name].forward = forward
 
+    def write_activation_bundle(
+        self, manifest_path: Path, *, expected_token: int
+    ) -> None:
+        image_path = manifest_path.with_suffix(".bin")
+        payload = bytearray()
+        records: list[dict[str, Any]] = []
+        for linear_index, plan in enumerate(self.document["linears"]):
+            activation = self.activations.get(linear_index)
+            if activation is None:
+                raise CModelDecodeError(
+                    f"cannot export activation bundle: missing {plan['name']}"
+                )
+            payload.extend(bytes((-len(payload)) % 64))
+            offset = len(payload)
+            encoded = activation.tobytes()
+            payload.extend(encoded)
+            records.append(
+                {
+                    "bytes": len(encoded),
+                    "linear_index": linear_index,
+                    "name": plan["name"],
+                    "offset": offset,
+                    "sha256": hashlib.sha256(encoded).hexdigest(),
+                }
+            )
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        image_path.write_bytes(payload)
+        manifest = {
+            "activation_image": image_path.name,
+            "activation_image_bytes": len(payload),
+            "activation_image_sha256": hashlib.sha256(payload).hexdigest(),
+            "composition_sha256": self.document["composition_sha256"],
+            "expected_token_id": expected_token,
+            "format": "transformer_npu.qwen25_awq_decode_activations.v1",
+            "linears": records,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
 
 def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -305,6 +351,11 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--verbose-diagnostics",
         action="store_true",
         help="include per-Linear quantization diagnostics in the JSON report",
+    )
+    parser.add_argument(
+        "--activation-bundle",
+        type=Path,
+        help="write final-position INT8 Linear inputs for staged SoC validation",
     )
     args = parser.parse_args(argv)
     if args.max_cycles <= 0:
@@ -360,6 +411,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(substitution.executed) != expected_linears:
         raise CModelDecodeError(
             f"executed {len(substitution.executed)} Linears, expected {expected_linears}"
+        )
+    if args.activation_bundle is not None:
+        substitution.write_activation_bundle(
+            args.activation_bundle, expected_token=oracle_token
         )
     report = {
         "actual_token_id": actual_token,

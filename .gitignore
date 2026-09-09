@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .Xil/
 .work/
+soc/sw/apps/qwen25_staged_token/build/
 vivado*.jou
 hs_err_pid*.log
 ucli.key

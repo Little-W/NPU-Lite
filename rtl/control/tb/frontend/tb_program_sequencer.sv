@@ -440,6 +440,28 @@ module tb_program_sequencer;
       $fatal(1, "task completion failure was not ACKed and reported");
     end
 
+    /* Exercise the exact collision that previously stranded drain mode: an
+     * external abort arrives on the cycle that the last completion is
+     * consumed.  The completion count and its pending ACK must both survive
+     * the state transition. */
+    completion_error_enable = 1'b0;
+    release_completions = 1'b0;
+    pulse_reset();
+    launch(PROGRAM_BASE, 1);
+    wait (accepted_count_q == 1);
+    release_completions = 1'b1;
+    wait (completion_valid);
+    @(negedge clk);
+    abort = 1'b1;
+    @(negedge clk);
+    abort = 1'b0;
+    wait (done);
+    if (!error || error_status != NPU_STATUS_ABORTED || busy ||
+        submitted_count != 1 || completed_count != 1 || ack_count_q != 1 ||
+        dut.outstanding_q != 0 || dut.ack_pending_q) begin
+      $fatal(1, "completion/abort collision did not drain the final task");
+    end
+
     $display(
       "PASS: program sequencer window=%0d commands=%0d id_wraps=%0d",
       WINDOW, PROGRAM_COMMANDS, PROGRAM_COMMANDS / 1024

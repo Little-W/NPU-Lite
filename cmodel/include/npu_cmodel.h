@@ -485,6 +485,7 @@ typedef struct {
     uint8_t direct_b_int4;
     uint8_t direct_b_q6;
     uint8_t direct_q4_block_partials;
+    uint8_t direct_awq_grouped_requant;
     uint8_t transpose_a;
     uint8_t transpose_b;
     uint8_t bias_enable;
@@ -579,6 +580,7 @@ typedef struct {
     uint8_t fp32_src0_i32;
     uint8_t fp32_row_scale_enable;
     uint8_t fp32_argmax_input;
+    uint8_t matrix_tiled_c_input;
     uint8_t matrix_compact_a;
 } npu_complex_desc_t;
 
@@ -792,6 +794,7 @@ typedef struct {
     uint8_t cme_slice_function;
     uint8_t cme_slice_dtype;
     uint8_t cme_slice_argmax_fp32;
+    uint8_t cme_slice_argmax_tiled_c;
     uint8_t cme_slice_expected_role;
     uint8_t cme_slice_any_valid;
     uint8_t cme_slice_sumsq_overflow;

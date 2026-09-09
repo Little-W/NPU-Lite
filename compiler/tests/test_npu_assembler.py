@@ -250,6 +250,52 @@ class AssemblerTests(unittest.TestCase):
                 tensors,
                 "bad_profile",
             )
+
+    def test_direct_gemm_encodes_grouped_awq_requant(self) -> None:
+        tensors = {
+            "a": {"addr": 0x1000, "space": "l1", "dtype": "int8"},
+            "b": {"addr": 0x3000, "space": "l1", "dtype": "int4"},
+            "c": {"addr": 0x50000, "space": "l1", "dtype": "int32"},
+        }
+        common = {"src0": "a", "src1": "b", "dst": "c"}
+        payload, dtype = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            common,
+            {
+                "m": 1,
+                "n": 16,
+                "k": 1280,
+                "compact_a": True,
+                "compact_c": True,
+                "requant_profile": 1,
+                "awq_grouped_requant": True,
+                "accumulate_c": True,
+            },
+            tensors,
+            "awq_grouped",
+        )
+        self.assertEqual(dtype, 1)
+        self.assertEqual((payload >> 4) & 1, 1)
+        self.assertEqual((payload >> 6) & 0x3F, 1)
+        self.assertEqual((payload >> 12) & 0x3FFF, 1279)
+        with self.assertRaisesRegex(
+            npu_assembler.CompileError, "2..10 complete K=128"
+        ):
+            npu_assembler.encode_matrix_payload(
+                "DIRECT_GEMM",
+                common,
+                {
+                    "m": 1,
+                    "n": 16,
+                    "k": 129,
+                    "compact_a": True,
+                    "compact_c": True,
+                    "requant_profile": 1,
+                    "awq_grouped_requant": True,
+                },
+                tensors,
+                "bad_awq_grouped",
+            )
     def test_direct_gemm_encodes_w4a8_from_operand_dtypes(self) -> None:
         tensors = {
             "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
@@ -1245,6 +1291,7 @@ class AssemblerTests(unittest.TestCase):
                             "rows": 1,
                             "length": 256,
                             "slice_role": "reduce0_final",
+                            "matrix_tiled_c": True,
                         },
                     },
                 }
@@ -1261,7 +1308,9 @@ class AssemblerTests(unittest.TestCase):
         self.assertEqual((operation.payload >> 32) & 0xFFFF, 0x300)
         self.assertEqual((operation.payload >> 14) & 0x7, 2)
         self.assertEqual((operation.payload >> 13) & 0x1, 0)
+        self.assertEqual((operation.payload >> 12) & 0x1, 1)
 
+        document["operations"][0]["fields"]["complex"]["matrix_tiled_c"] = False
         document["tensors"]["logits"]["dtype"] = "int32"
         document["operations"][0]["fields"]["complex"][
             "fp32_input"

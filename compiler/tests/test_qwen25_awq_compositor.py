@@ -208,7 +208,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
 
             self.assertEqual(result["coverage"]["linear_count"], 1)
             self.assertEqual(result["coverage"]["segment_count"], 1)
-            self.assertEqual(result["coverage"]["matrix_command_count"], 4)
+            self.assertEqual(result["coverage"]["matrix_command_count"], 2)
             self.assertEqual(result["coverage"]["linear_with_bias_count"], 1)
             self.assertTrue(verify_composition_hash(result))
             self.assertEqual(result["execution_contract"]["cpu_tensor_copy_operations"], 0)
@@ -222,18 +222,41 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             matrix = [
                 op for op in document["operations"] if op["opcode"] == "DIRECT_GEMM"
             ]
-            self.assertEqual(len(matrix), 4)
+            self.assertEqual(len(matrix), 2)
             self.assertTrue(
                 all(op["fields"]["matrix"]["accumulate_c"] for op in matrix)
+            )
+            self.assertTrue(
+                all(
+                    op["fields"]["matrix"]["awq_grouped_requant"]
+                    and op["fields"]["matrix"]["k"] == 256
+                    for op in matrix
+                )
             )
             dma_names = [
                 op["name"] for op in document["operations"] if op["engine"] == "dma"
             ]
             self.assertTrue(any(name.endswith("activation_dma") for name in dma_names))
             self.assertEqual(sum(name.endswith("bias_dma") for name in dma_names), 1)
-            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 1)
+            self.assertEqual(sum(name.endswith("weight_dma") for name in dma_names), 2)
             self.assertEqual(sum(name.endswith("mqr1_dma") for name in dma_names), 2)
             self.assertEqual(sum(name.endswith("output_dma") for name in dma_names), 0)
+            operation_names = [op["name"] for op in document["operations"]]
+            first_matrix_index = next(
+                index
+                for index, op in enumerate(document["operations"])
+                if op["engine"] == "matrix"
+            )
+            second_weight_index = operation_names.index(
+                next(name for name in dma_names if ".t1.weight_dma" in name)
+            )
+            second_matrix_index = next(
+                index
+                for index, op in enumerate(document["operations"])
+                if op["engine"] == "matrix" and index > first_matrix_index
+            )
+            self.assertLess(first_matrix_index, second_weight_index)
+            self.assertLess(second_weight_index, second_matrix_index)
             self.assertEqual(
                 (output_dir / "segments.cmd128.bin").stat().st_size,
                 len(document["operations"]) * 16,

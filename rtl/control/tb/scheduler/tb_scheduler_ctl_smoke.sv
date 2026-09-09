@@ -139,6 +139,7 @@ module tb_scheduler_ctl_smoke;
   ) u_event_table_test (
     .clk_i(clk),
     .reset_n(reset_n),
+    .clear_i(1'b0),
     .init_done_o(event_table_test_init_done),
     .write_valid_i(event_table_test_write_valid),
     .write_addr_i(event_table_test_write_addr),
@@ -175,6 +176,7 @@ module tb_scheduler_ctl_smoke;
     .enable_i(1'b1),
     .quiesce_i(1'b0),
     .abort_i(abort),
+    .event_clear_i(1'b0),
 
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),

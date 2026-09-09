@@ -514,6 +514,7 @@ module tb_scheduler_join_fence;
     .enable_i(1'b1),
     .quiesce_i(1'b0),
     .abort_i(abort),
+    .event_clear_i(1'b0),
 
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),

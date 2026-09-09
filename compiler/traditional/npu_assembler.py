@@ -1179,6 +1179,28 @@ def encode_matrix_payload(
                 f"{location}.q4_block_partials",
                 "requires W4A8, M=1, compact_c=true, and accumulate_c=false",
             )
+        awq_grouped_requant = fields.get("awq_grouped_requant", False)
+        if not isinstance(awq_grouped_requant, bool):
+            raise fail(
+                f"{location}.awq_grouped_requant",
+                "must be true or false",
+            )
+        if awq_grouped_requant and (
+            not direct_w4a8
+            or m != 1
+            or not compact_c
+            or requant_profile == 0
+            or q4_block_partials
+            or k < 256
+            or k > 1280
+            or k % 128 != 0
+            or requant_profile + ((k // 128) - 1) * 3 > 63
+        ):
+            raise fail(
+                f"{location}.awq_grouped_requant",
+                "requires W4A8 M=1 compact-C, 2..10 complete K=128 AWQ "
+                "groups, and consecutive three-slot MQR1 profiles",
+            )
         if direct_w6a8 and (
             m != 1 or not compact_c or accumulate_c or q4_block_partials
         ):
@@ -1223,7 +1245,7 @@ def encode_matrix_payload(
         )
         payload = pack_field(
             payload,
-            int(q4_block_partials),
+            int(q4_block_partials or awq_grouped_requant),
             4,
             1,
             f"{location}.q4_block_partials",
@@ -1929,6 +1951,14 @@ def encode_complex_payload(
                 f"{location}.src0.dtype",
                 "raw binary32 ARGMAX requires an int32 container",
             )
+        matrix_tiled_c = fields.get("matrix_tiled_c", False)
+        if not isinstance(matrix_tiled_c, bool):
+            raise fail(f"{location}.matrix_tiled_c", "must be true or false")
+        if matrix_tiled_c and (source_dtype != "int8" or rows != 1):
+            raise fail(
+                f"{location}.matrix_tiled_c",
+                "requires one row of INT8 Matrix compact-C input",
+            )
         if (
             common.get("src1") is not None
             or common.get("src2") is not None
@@ -1942,13 +1972,17 @@ def encode_complex_payload(
             COMPLEX_SLICE_ROLE_CODES["reduce0_final"],
         ):
             raise fail(location, "ARGMAX supports only REDUCE0 slice roles")
-        expected_meta = (slice_role << 14) | (int(fp32_input) << 13)
+        expected_meta = (
+            (slice_role << 14)
+            | (int(fp32_input) << 13)
+            | (int(matrix_tiled_c) << 12)
+        )
         if "p1_meta" in fields and parse_int(
             fields["p1_meta"], f"{location}.p1_meta", 0, (1 << 19) - 1
         ) != expected_meta:
             raise fail(
                 f"{location}.p1_meta",
-                "ARGMAX metadata is derived from slice_role",
+                "ARGMAX metadata is derived from slice_role and input layout",
             )
         meta = expected_meta
     elif opcode_name in ("ADD_RESCALE", "MUL_RESCALE"):

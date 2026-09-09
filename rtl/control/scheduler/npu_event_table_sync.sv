@@ -21,6 +21,7 @@ module npu_event_table_sync #(
 ) (
   input  logic                    clk_i,
   input  logic                    reset_n,
+  input  logic                    clear_i,
   output logic                    init_done_o,
 
   input  logic                    write_valid_i,
@@ -166,6 +167,19 @@ module npu_event_table_sync #(
       read2_bypass_data_q <= '0;
       read3_bypass_data_q <= '0;
       read4_bypass_data_q <= '0;
+    end else if (clear_i) begin
+      init_addr_q <= '0;
+      init_done_o <= 1'b0;
+      read0_valid_o <= 1'b0;
+      read1_valid_o <= 1'b0;
+      read2_valid_o <= 1'b0;
+      read3_valid_o <= 1'b0;
+      read4_valid_o <= 1'b0;
+      read0_bypass_valid_q <= 1'b0;
+      read1_bypass_valid_q <= 1'b0;
+      read2_bypass_valid_q <= 1'b0;
+      read3_bypass_valid_q <= 1'b0;
+      read4_bypass_valid_q <= 1'b0;
     end else begin
       if (!init_done_o) begin
         if (init_addr_q == EVENT_ADDR_W'(EVENT_COUNT - 1)) begin

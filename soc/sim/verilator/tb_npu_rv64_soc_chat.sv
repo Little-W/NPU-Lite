@@ -24,7 +24,18 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_dma_l1_stall_count_o,
     output logic [63:0] cpu_instret_o,
     output logic [63:0] cpu_if_pc_o,
-    output logic [63:0] cpu_mcause_o
+    output logic [63:0] cpu_mcause_o,
+    output logic [31:0] npu_program_submitted_o,
+    output logic [31:0] npu_program_completed_o,
+    output logic [7:0]  npu_program_state_o,
+    output logic [7:0]  npu_program_outstanding_o,
+    output logic [7:0]  npu_task_occupancy_o,
+    output logic        npu_completion_valid_o,
+    output logic        npu_completion_ready_o,
+    output logic        npu_task_ack_valid_o,
+    output logic        npu_task_ack_ready_o,
+    output logic [11:0] npu_task_ack_id_o,
+    output logic [11:0] npu_completion_id_o
 );
     logic dma_active_q;
     logic matrix_active_q;
@@ -34,17 +45,28 @@ module tb_npu_rv64_soc_chat (
     npu_rv64_soc_top #(
         .ENABLE_NPU_AXI(1'b1),
         .ENABLE_DDR_SIM(1'b1),
+`ifdef NPU_SOC_QWEN25_STAGED
+        .DDR_SIM_ENABLE_TIMING(1'b1),
+        // A pipelined DDR/MIG read burst can return one 64-bit AXI beat per
+        // core cycle after its first-word latency.
+        .DDR_SIM_T_CCD(1),
+`else
         .DDR_SIM_ENABLE_TIMING(1'b0),
+`endif
         .INIT_ITCM(1'b1),
         .ITCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN_PROFILE
+`ifdef NPU_SOC_QWEN25_STAGED
+            "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
+`elsif NPU_SOC_QWEN_PROFILE
             "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_itcm.mem"),
 `else
             "soc/sw/apps/qwen3_chat/build/qwen3_chat_itcm.mem"),
 `endif
         .INIT_DTCM(1'b1),
         .DTCM_INIT_FILE(
-`ifdef NPU_SOC_QWEN_PROFILE
+`ifdef NPU_SOC_QWEN25_STAGED
+            "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
+`elsif NPU_SOC_QWEN_PROFILE
             "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_dtcm.mem")
 `else
             "soc/sw/apps/qwen3_chat/build/qwen3_chat_dtcm.mem")
@@ -64,7 +86,18 @@ module tb_npu_rv64_soc_chat (
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
     assign cpu_instret_o = u_dut.u_soc.u_core.u_csr.minstret;
-
+    assign npu_program_submitted_o = u_dut.u_npu.program_submitted_count;
+    assign npu_program_completed_o = u_dut.u_npu.program_completed_count;
+    assign npu_program_state_o = {4'd0, u_dut.u_npu.u_program_sequencer.state_q};
+    assign npu_program_outstanding_o =
+        8'(u_dut.u_npu.u_program_sequencer.outstanding_q);
+    assign npu_task_occupancy_o = 8'(u_dut.u_npu.task_occupancy);
+    assign npu_completion_valid_o = u_dut.u_npu.completion_valid;
+    assign npu_completion_ready_o = u_dut.u_npu.program_completion_ready;
+    assign npu_task_ack_valid_o = u_dut.u_npu.program_task_ack_valid;
+    assign npu_task_ack_ready_o = u_dut.u_npu.task_ack_ready;
+    assign npu_task_ack_id_o = u_dut.u_npu.program_task_ack_command_id;
+    assign npu_completion_id_o = u_dut.u_npu.completion_command_id;
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin
             npu_command_accept_count_o <= 64'd0;

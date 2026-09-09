@@ -12,6 +12,7 @@ module npu_task_scheduler #(
   input  logic          enable_i,
   input  logic          quiesce_i,
   input  logic          abort_i,
+  input  logic          event_clear_i,
 
   input  logic          cfe_cmd_valid_i,
   output logic          cfe_cmd_ready_o,
@@ -305,7 +306,7 @@ module npu_task_scheduler #(
    * the staging registers without adding a dispatch cycle.
    */
   localparam int unsigned DMA_DISPATCH_DESC_W = 1512;
-  localparam int unsigned MATRIX_DISPATCH_DESC_W = 1352;
+  localparam int unsigned MATRIX_DISPATCH_DESC_W = 1416;
   localparam int unsigned VECTOR_DISPATCH_DESC_W = 1128;
   localparam int unsigned COMPLEX_DISPATCH_DESC_W = 1384;
   logic [DMA_DISPATCH_DESC_W-1:0] dma_dispatch_desc_q;
@@ -589,6 +590,7 @@ module npu_task_scheduler #(
   ) u_event_table (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .clear_i(event_clear_i),
     .init_done_o(event_table_init_done),
     .write_valid_i(event_write_valid),
     .write_addr_i(event_write_addr),
@@ -1745,6 +1747,7 @@ module npu_task_scheduler #(
           matrix_dispatch_desc_q <= {
             dispatch_decode_desc_flat[1439:512],
             dispatch_decode_desc_flat[511:448],
+            dispatch_decode_desc_flat[447:384],
             dispatch_decode_desc_flat[383:64],
             dispatch_decode_desc_flat[39:0]
           };
@@ -1966,9 +1969,9 @@ module npu_task_scheduler #(
     416'd0,
     96'd0,
     96'd0,
-    matrix_dispatch_desc_q[1351:424],
+    matrix_dispatch_desc_q[1415:488],
+    matrix_dispatch_desc_q[487:424],
     matrix_dispatch_desc_q[423:360],
-    64'd0,
     matrix_dispatch_desc_q[359:40],
     24'd0,
     matrix_dispatch_desc_q[39:0]

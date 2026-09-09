@@ -219,6 +219,7 @@ module npu_complex_controller (
   logic [31:0] slice_function_q;
   logic [7:0] slice_dtype_tuple_q;
   logic slice_argmax_fp32_q;
+  logic slice_argmax_tiled_c_q;
   logic [19:0] slice_qparams_addr_q;
   logic [1:0] slice_phase_q;
   logic [31:0] slice_total_count_q;
@@ -281,6 +282,8 @@ module npu_complex_controller (
   wire zero_point_enable = numeric_cfg[15];
   wire internal_fp32_enable = numeric_cfg[16];
   wire matrix_compact_a = numeric_cfg[17];
+  wire matrix_tiled_c_input = matrix_compact_a &&
+    opcode_q == NPU_COMPLEX_ARGMAX;
   wire qadd_mode = opcode_q == NPU_COMPLEX_ADD_RESCALE &&
                    zero_point_enable;
   wire qmul_mode = opcode_q == NPU_COMPLEX_MUL_RESCALE &&
@@ -520,9 +523,10 @@ module npu_complex_controller (
     (row_q + 1 == rows) ? valid_length : length;
   wire packed_int4_defer_write =
     packed_int4_dst && !col_q[0] && col_q + 1 < active_columns;
-  wire [20:0] src0_addr = element_addr(
-    src0_row_addr_q, col_q[19:0], src0_dtype
-  );
+  wire [20:0] src0_addr = matrix_tiled_c_input
+    ? src0_row_addr_q + {11'd0, col_q[7:4], 6'd0} +
+      {17'd0, col_q[3:0]}
+    : element_addr(src0_row_addr_q, col_q[19:0], src0_dtype);
   wire norm_parameter_phase =
     opcode_q == NPU_COMPLEX_NORM && phase_q == PH_NORM_OUT;
   wire [20:0] src1_addr = element_addr(
@@ -975,6 +979,7 @@ module npu_complex_controller (
   logic [31:0] slice_function_d;
   logic [7:0] slice_dtype_tuple_d;
   logic slice_argmax_fp32_d;
+  logic slice_argmax_tiled_c_d;
   logic [19:0] slice_qparams_addr_d;
   logic [1:0] slice_phase_d;
   logic [31:0] slice_total_count_d;
@@ -1209,6 +1214,7 @@ module npu_complex_controller (
     slice_function_d = slice_function_q;
     slice_dtype_tuple_d = slice_dtype_tuple_q;
     slice_argmax_fp32_d = slice_argmax_fp32_q;
+    slice_argmax_tiled_c_d = slice_argmax_tiled_c_q;
     slice_qparams_addr_d = slice_qparams_addr_q;
     slice_phase_d = slice_phase_q;
     slice_total_count_d = slice_total_count_q;
@@ -1326,7 +1332,8 @@ module npu_complex_controller (
                    src1_broadcast > 3 ||
                    (matrix_compact_a &&
                     opcode_q != NPU_COMPLEX_REQUANTIZE &&
-                    opcode_q != NPU_COMPLEX_FP32_REQUANTIZE) ||
+                    opcode_q != NPU_COMPLEX_FP32_REQUANTIZE &&
+                    opcode_q != NPU_COMPLEX_ARGMAX) ||
                    (zero_point_enable &&
                     opcode_q != NPU_COMPLEX_ADD_RESCALE &&
                     opcode_q != NPU_COMPLEX_MUL_RESCALE &&
@@ -1417,7 +1424,9 @@ module npu_complex_controller (
                    (scale_mode != 0 || zero_point_enable ||
                     saturate_enable != (overflow_mode == 0) ||
                     (internal_fp32_enable &&
-                     src0_dtype != NPU_DTYPE_INT32)))
+                     src0_dtype != NPU_DTYPE_INT32) ||
+                    (matrix_tiled_c_input &&
+                     (src0_dtype != NPU_DTYPE_INT8 || rows != 1))))
             begin status_d = NPU_STATUS_BAD_DESC; fault_addr_d = 48'd0; state_d = ST_DONE; end
           else if (opcode_q == NPU_COMPLEX_ROPE &&
                    (src0_dtype != NPU_DTYPE_INT16 ||
@@ -1623,6 +1632,7 @@ module npu_complex_controller (
                      slice_dtype_tuple_q !=
                        {src0_dtype, src1_dtype, src2_dtype, dst_dtype} ||
                      slice_argmax_fp32_q != internal_fp32_enable ||
+                     slice_argmax_tiled_c_q != matrix_tiled_c_input ||
                      slice_qparams_addr_q != qparams_base[19:0] ||
                      slice_role_phase != slice_phase_q)) ||
                    (slice_mode && !slice_active_q &&
@@ -1669,6 +1679,7 @@ module npu_complex_controller (
               slice_dtype_tuple_d =
                 {src0_dtype, src1_dtype, src2_dtype, dst_dtype};
               slice_argmax_fp32_d = internal_fp32_enable;
+              slice_argmax_tiled_c_d = matrix_tiled_c_input;
               slice_qparams_addr_d = qparams_base[19:0];
               slice_phase_d = SLICE_PHASE_REDUCE0;
               slice_total_count_d = 32'd0;
@@ -3185,6 +3196,7 @@ module npu_complex_controller (
       slice_function_q <= 32'd0;
       slice_dtype_tuple_q <= 8'd0;
       slice_argmax_fp32_q <= 1'b0;
+      slice_argmax_tiled_c_q <= 1'b0;
       slice_qparams_addr_q <= 20'd0;
       slice_phase_q <= SLICE_PHASE_REDUCE0;
       slice_total_count_q <= 32'd0;
@@ -3229,6 +3241,7 @@ module npu_complex_controller (
       slice_function_q <= slice_function_d;
       slice_dtype_tuple_q <= slice_dtype_tuple_d;
       slice_argmax_fp32_q <= slice_argmax_fp32_d;
+      slice_argmax_tiled_c_q <= slice_argmax_tiled_c_d;
       slice_qparams_addr_q <= slice_qparams_addr_d;
       slice_phase_q <= slice_phase_d;
       slice_total_count_q <= slice_total_count_d;

@@ -980,3 +980,32 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Attention/Softmax、SwiGLU、残差和 KV cache 仍由官方 AWQ oracle 提供衔接数值，因而
   该结果是完整 Linear 数据面的正确 token，不是完整 NPU 图或 SoC token。SoC 的
   50,000,000-cycle 门禁必须在这些节点全部静态指令化并由裸机执行后单独验收。
+
+## 2026-09-10：Qwen2.5 grouped AWQ Matrix 与 RTL SoC 2 token/s 门禁
+
+- Direct Matrix 的 payload bit4 在 `requant_profile != 0` 时表示 grouped AWQ requant。
+  一条指令可连续处理 2～10 个 K=128 group，逐组读取对应 MQR1 profile，在阵列内部
+  保留累加精度，只于最后一组完成重量化和 compact-C 写回。旧的 profile=0 Q4 partial
+  合同保持不变。编译器据此把 Matrix 命令从 241,192 条降至 **32,536 条**，169 个
+  Linear 从 1,184 个 segment 降至 **436 个**，总 NPU 指令为 **84,397 条**；composition
+  SHA-256 为 `2d8f1cb4631e34833219dc0fabd5e94f4ceced865e26db5370b92e2bab090079`。
+- 输入“你好”的 CModel 完整 Linear 数据面输出 token **108386（“你好”）**，与官方
+  AWQ oracle 一致。实测 **39,635,221 cycle**，即 **2.5230085 token/s@100 MHz**，
+  通过 40M 周期门禁。该结果覆盖 168 个 Decoder Linear 和 W4A8 LM Head；非 Linear
+  节点仍使用 oracle 捕获的 INT8 输入，不能写成全模型算子已完成硬件化。
+- Scheduler 新增独立 event-table clear，436 个 segment 之间不再 soft reset。Program
+  Sequencer 修复 abort/完成同拍冲突，Scheduler 阻止同一任务重复 completion。完整
+  control 回归、Direct Matrix grouped-requant RTL 定向测试和 CModel 43/43 回归通过。
+- Complex `ARGMAX` 新增 `matrix_tiled_c` 输入布局标志，按每个 64-byte Matrix tile 中
+  前 16 个有效 INT8 元素直接读取 151,936 个 LM Head logits。SoC package 删除 149 次
+  DMA PACK，只生成 3 个程序、594 条 ARGMAX 指令；CPU 最终只读取一个 token ID。
+- RV64 裸机程序在完整 Verilator SoC 上依次执行 436 个 Linear 程序和 3 个 ARGMAX
+  程序，输出 `token_id=108386 expected=108386`。应用实测 **49,660,750 cycle**，即
+  **2.0136627 token/s@100 MHz**，通过 50M 周期门禁；测试台结束于 49,672,790 cycle。
+  最终计数为 DMA 51,861、Matrix 32,536、Complex 594，NPU session active
+  48,823,879 cycle（98.29%），任一 NPU 引擎 active 47,691,466 cycle（96.01%），
+  Matrix L1 stall 为 0。
+- 新增 `qwen25-soc-staged-package` 和 `qwen25-soc-first-token` 作为可复现入口，默认分别
+  执行 40M CModel 与 50M SoC 周期门禁。当前 SoC package 仍用 oracle 捕获 Embedding、
+  RMSNorm、RoPE、Attention/Softmax、SwiGLU、残差和 KV cache 的 Linear 输入；动态
+  causal mask、KV 状态和多 token 对话仍是下一阶段工作。

@@ -294,6 +294,9 @@ module ddr_sim_axi_controller #(
     wire b_fire = S_AXI_BVALID && S_AXI_BREADY;
     wire r_fire = S_AXI_RVALID && S_AXI_RREADY;
     wire w_last_expected = (w_left_q == 0);
+    wire [C_S_AXI_ADDR_WIDTH-1:0] r_next_addr =
+        burst_next_addr(r_addr_q, r_start_q, r_len_q,
+                        r_size_q, r_burst_q);
 
     assign S_AXI_AWREADY = !w_active_q && !b_pending_q && !b_valid_q;
     assign S_AXI_WREADY = w_active_q && !b_pending_q && !b_valid_q;
@@ -385,8 +388,19 @@ module ddr_sim_axi_controller #(
                 r_left_q <= S_AXI_ARLEN;
                 r_size_q <= S_AXI_ARSIZE;
                 r_burst_q <= S_AXI_ARBURST;
-                r_wait_q <= (first_access_latency(S_AXI_ARADDR) > 0) ?
-                            first_access_latency(S_AXI_ARADDR) - 1'b1 : '0;
+                if (first_access_latency(S_AXI_ARADDR) <= 1) begin
+                    r_wait_q <= '0;
+                    r_valid_q <= 1'b1;
+                    r_id_response_q <= S_AXI_ARID;
+                    r_data_q <= memory_read(S_AXI_ARADDR);
+                    r_resp_q <= address_in_range(S_AXI_ARADDR) ? 2'b00 : 2'b11;
+                    r_last_q <= (S_AXI_ARLEN == 0);
+                end else begin
+                    /* r_valid_q becomes visible during the cycle after the
+                     * counter expires, so subtract two to model an exact
+                     * address-to-first-data latency. */
+                    r_wait_q <= first_access_latency(S_AXI_ARADDR) - 16'd2;
+                end
                 bank_open_q[address_bank(S_AXI_ARADDR)] <= 1'b1;
                 bank_row_q[address_bank(S_AXI_ARADDR)] <= address_row(S_AXI_ARADDR);
             end
@@ -435,15 +449,26 @@ module ddr_sim_axi_controller #(
             end
 
             if (r_valid_q && r_fire) begin
-                r_valid_q <= 1'b0;
                 if (r_last_q) begin
+                    r_valid_q <= 1'b0;
                     r_active_q <= 1'b0;
-                end else begin
-                    r_addr_q <= burst_next_addr(r_addr_q, r_start_q, r_len_q,
-                                                 r_size_q, r_burst_q);
+                end else if (next_beat_latency() <= 1) begin
+                    /* AXI permits every beat of a burst to handshake in
+                     * consecutive cycles.  Keep RVALID asserted and advance
+                     * the payload directly instead of injecting a model-only
+                     * bubble after every accepted beat. */
+                    r_addr_q <= r_next_addr;
                     r_left_q <= r_left_q - 1'b1;
-                    r_wait_q <= (next_beat_latency() > 0) ?
-                                next_beat_latency() - 1'b1 : '0;
+                    r_wait_q <= '0;
+                    r_id_response_q <= r_id_q;
+                    r_data_q <= memory_read(r_next_addr);
+                    r_resp_q <= address_in_range(r_next_addr) ? 2'b00 : 2'b11;
+                    r_last_q <= (r_left_q == 1);
+                end else begin
+                    r_valid_q <= 1'b0;
+                    r_addr_q <= r_next_addr;
+                    r_left_q <= r_left_q - 1'b1;
+                    r_wait_q <= next_beat_latency() - 16'd2;
                 end
             end else if (r_active_q && !r_valid_q) begin
                 if (r_wait_q == 0) begin

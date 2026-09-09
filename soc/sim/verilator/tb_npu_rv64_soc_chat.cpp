@@ -20,6 +20,18 @@
 
 namespace {
 
+#ifdef NPU_SOC_QWEN25_STAGED
+constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_STAGED_PASS\n";
+constexpr const char *kFailMarker = "SOC_QWEN25_STAGED_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_STAGED";
+#else
+constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN_CHAT_PASS\n";
+constexpr const char *kFailMarker = "SOC_QWEN_CHAT_FAIL:";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN_CHAT";
+#endif
+
 constexpr std::uint64_t kDefaultMaxCycles = 1000000000000ULL;
 constexpr std::uint64_t kDefaultProgressCycles = 10000000ULL;
 constexpr std::uint64_t kUartBitCycles = 8;
@@ -66,22 +78,28 @@ public:
 
     bool passed() const
     {
-        return transcript_.find("SOC_QWEN_CHAT_PASS\n") != std::string::npos;
+        return transcript_.find(kPassMarker) != std::string::npos;
     }
 
     bool failed() const
     {
-        return framing_error_ ||
-            transcript_.find("SOC_QWEN_CHAT_FAIL:") != std::string::npos;
+        if (framing_error_) return true;
+        const auto marker = transcript_.find(kFailMarker);
+        return marker != std::string::npos &&
+            transcript_.find('\n', marker) != std::string::npos;
     }
 
     std::uint64_t token_count() const
     {
+#ifdef NPU_SOC_QWEN25_STAGED
+        return passed() ? 1 : 0;
+#else
         const std::string marker = "SOC_QWEN_CHAT_PERF:tokens=";
         const auto position = transcript_.find(marker);
         if (position == std::string::npos) return 0;
         const char *begin = transcript_.c_str() + position + marker.size();
         return std::strtoull(begin, nullptr, 10);
+#endif
     }
 
     const std::string &transcript() const { return transcript_; }
@@ -136,9 +154,9 @@ struct ProfileCounters {
 
 void map_package()
 {
-    const char *path = std::getenv("NPU_SOC_QWEN_PACKAGE");
+    const char *path = std::getenv(kPackageEnvironment);
     if (path == nullptr || *path == '\0') {
-        throw std::runtime_error("NPU_SOC_QWEN_PACKAGE is not set");
+        throw std::runtime_error(std::string(kPackageEnvironment) + " is not set");
     }
     const int descriptor = ::open(path, O_RDONLY | O_CLOEXEC);
     if (descriptor < 0) throw std::runtime_error("cannot open Qwen package");
@@ -202,7 +220,7 @@ int main(int argc, char **argv)
     try {
         map_package();
     } catch (const std::exception &error) {
-        std::cerr << "VERILATOR_SOC_QWEN_CHAT_SETUP_FAIL "
+        std::cerr << kLogPrefix << "_SETUP_FAIL "
                   << error.what() << '\n';
         return 1;
     }
@@ -359,7 +377,7 @@ int main(int argc, char **argv)
             const double wall_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - wall_start).count();
             std::cout << std::fixed << std::setprecision(3)
-                      << "VERILATOR_SOC_QWEN_CHAT_PROGRESS sim_cycles=" << cycle
+                      << kLogPrefix << "_PROGRESS sim_cycles=" << cycle
                       << " host_wall_seconds=" << wall_seconds
                       << " accepted=" << top.npu_command_accept_count_o
                       << " dma_done=" << top.npu_dma_done_count_o
@@ -375,8 +393,28 @@ int main(int argc, char **argv)
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="
                       << top.npu_session_active_cycle_count_o
+                      << " axi_read_requests="
+                      << top.npu_axi_read_request_count_o
+                      << " axi_read_beats="
+                      << top.npu_axi_read_beat_count_o
+                      << " dma_l1_stalls="
+                      << top.npu_dma_l1_stall_count_o
+                      << " matrix_l1_stalls="
+                      << top.npu_matrix_l1_stall_count_o
                       << " pe_issues=" << top.npu_matrix_pe_issue_count_o
                       << " cpu_instructions=" << top.cpu_instret_o
+                      << " program_submitted=" << top.npu_program_submitted_o
+                      << " program_completed=" << top.npu_program_completed_o
+                      << " program_state=" << unsigned(top.npu_program_state_o)
+                      << " program_outstanding="
+                      << unsigned(top.npu_program_outstanding_o)
+                      << " task_occupancy=" << unsigned(top.npu_task_occupancy_o)
+                      << " completion=" << unsigned(top.npu_completion_valid_o)
+                      << "/" << unsigned(top.npu_completion_ready_o)
+                      << " ack=" << unsigned(top.npu_task_ack_valid_o)
+                      << "/" << unsigned(top.npu_task_ack_ready_o)
+                      << " ack_id=" << top.npu_task_ack_id_o
+                      << " completion_id=" << top.npu_completion_id_o
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << '\n' << std::flush;
         }
@@ -385,7 +423,7 @@ int main(int argc, char **argv)
                 std::chrono::steady_clock::now() - wall_start).count();
             const auto tokens = uart.token_count();
             std::cout << std::fixed << std::setprecision(6)
-                      << "VERILATOR_SOC_QWEN_CHAT_PASS sim_cycles=" << cycle
+                      << kLogPrefix << "_PASS sim_cycles=" << cycle
                       << " host_wall_seconds=" << wall_seconds
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
@@ -393,13 +431,25 @@ int main(int argc, char **argv)
                       << " accepted=" << top.npu_command_accept_count_o
                       << " dma_done=" << top.npu_dma_done_count_o
                       << " matrix_done=" << top.npu_matrix_done_count_o
-                      << " complex_done=" << top.npu_complex_done_count_o << '\n';
+                      << " complex_done=" << top.npu_complex_done_count_o
+                      << " axi_read_requests="
+                      << top.npu_axi_read_request_count_o
+                      << " axi_read_beats="
+                      << top.npu_axi_read_beat_count_o
+                      << " dma_active="
+                      << top.npu_dma_active_cycle_count_o
+                      << " matrix_active="
+                      << top.npu_matrix_active_cycle_count_o
+                      << " npu_any_active="
+                      << top.npu_any_active_cycle_count_o
+                      << " npu_session_active="
+                      << top.npu_session_active_cycle_count_o << '\n';
             top.final();
             ::munmap(const_cast<std::uint8_t *>(package_data), package_bytes);
             return 0;
         }
         if (uart.failed()) {
-            std::cerr << "VERILATOR_SOC_QWEN_CHAT_FAIL cycles=" << cycle
+            std::cerr << kLogPrefix << "_FAIL cycles=" << cycle
                       << " transcript=" << uart.transcript() << '\n';
             top.final();
             ::munmap(const_cast<std::uint8_t *>(package_data), package_bytes);
@@ -407,7 +457,7 @@ int main(int argc, char **argv)
         }
         if (context.gotFinish()) break;
     }
-    std::cerr << "VERILATOR_SOC_QWEN_CHAT_TIMEOUT ddr_reads=" << ddr_reads
+    std::cerr << kLogPrefix << "_TIMEOUT ddr_reads=" << ddr_reads
               << " accepted=" << top.npu_command_accept_count_o
               << " dma_done=" << top.npu_dma_done_count_o
               << " matrix_done=" << top.npu_matrix_done_count_o

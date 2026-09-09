@@ -113,6 +113,7 @@ module npu_task_scheduler_actual_wrapper #(
     .TASK_SLOTS(TASK_SLOTS),
     .EVENT_COUNT(EVENT_COUNT)
   ) u_scheduler (
+    .event_clear_i(1'b0),
     .event_query_valid_i(1'b0),
     .event_query_ref_i(12'd0),
     .event_query_found_o(unused_event_query_found),

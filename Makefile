@@ -21,6 +21,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-cmodel-first-token \
+	qwen25-soc-staged-package qwen25-soc-first-token \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -61,8 +62,10 @@ QWEN25_AWQ_CHECKPOINT ?= $(PROJECT_ROOT)/.work/models/qwen25_awq
 QWEN25_TOKENIZER ?= $(PROJECT_ROOT)/.work/models/qwen25_tokenizer
 QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safetensors_manifest.json
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json
-QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1
+QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v5
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu
+QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
+QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
@@ -314,6 +317,30 @@ qwen25-cmodel-first-token: qwen25-deploy-package
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
+
+qwen25-soc-staged-package: qwen25-deploy-package
+	$(MAKE) -C cmodel build/libnpu_cmodel.a
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a -lm -o "$(QWEN25_AWQ_STREAM_RUNNER)"
+	conda run -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/examples/qwen3_int8/qwen25_awq_cmodel_decode.py \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			--activation-bundle "$(QWEN25_SOC_ACTIVATIONS)" \
+			--max-cycles 40000000
+	PYTHONPATH="$(PROJECT_ROOT)" python3 \
+		compiler/tvm_backend/qwen25_soc_staged_package.py \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--activations "$(QWEN25_SOC_ACTIVATIONS)" \
+			--output "$(QWEN25_SOC_PACKAGE)"
+
+qwen25-soc-first-token: qwen25-soc-staged-package
+	$(MAKE) -C soc sim-qwen25-staged \
+		NPU_SOC_QWEN25_PACKAGE="$(QWEN25_SOC_PACKAGE)" \
+		QWEN25_STAGED_MAX_CYCLES=50000000
 
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"

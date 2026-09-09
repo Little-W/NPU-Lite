@@ -750,7 +750,8 @@ module npu_single_core_top #(
         .reset_n(functional_reset_n),
         .enable_i(accept_new_cmd_o || !cfe_idle),
         .quiesce_i(ts_quiesce),
-        .abort_i((|eng_abort) || (program_busy && program_error)),
+        .abort_i(|eng_abort),
+        .event_clear_i(program_clear_pulse),
         .cfe_cmd_valid_i(cfe_ts_cmd_valid),
         .cfe_cmd_ready_o(cfe_ts_cmd_ready),
         .cfe_cmd_i(cfe_ts_cmd),
@@ -880,7 +881,7 @@ module npu_single_core_top #(
     ) u_program_sequencer (
         .clk_i(core_clk_i),
         .reset_n(functional_reset_n),
-        .abort_i((|eng_abort) || (program_busy && program_error)),
+        .abort_i(|eng_abort),
         .start_i(program_start_pulse),
         .clear_i(program_clear_pulse),
         .program_addr_i(program_addr),

@@ -375,6 +375,123 @@ module tb_npu_matrix_direct_array_engine;
     end
   endtask
 
+  task automatic run_w4a8_grouped_requant_case;
+    localparam integer K_SIZE = 256;
+    integer address;
+    integer timeout;
+    integer expected;
+    begin
+      for (integer index = 0; index < MEM_BYTES; index++)
+        l1.mem[index] = 8'd0;
+      for (integer k = 0; k < K_SIZE; k++) begin
+        l1.mem[A_BASE + k] = a_value(NPU_DTYPE_INT8, 0, k);
+        for (integer col = 0; col < 16; col++) begin
+          address = B_BASE + (k / 8) * 64 + (k % 8) * 8 + col / 2;
+          write_int4(address, col, b_value(NPU_DTYPE_INT8, k, col));
+        end
+      end
+      for (integer group = 0; group < 2; group++) begin
+        address = PARAM_BASE + group * 192;
+        write_mem_word(address + 0, 32'h3152_514d);
+        write_mem_word(address + 4,
+                       group == 0 ? 32'd6 : 32'd5);
+        write_mem_word(address + 8, 32'd0);
+        write_mem_word(address + 12, 32'd0);
+        write_mem_word(address + 16,
+                       group == 0 ? 32'h8000_0000 : 32'(-128));
+        write_mem_word(address + 20,
+                       group == 0 ? 32'h7fff_ffff : 32'd127);
+        write_mem_word(address + 24, 32'd128);
+        write_mem_word(address + 28, 32'd16);
+        write_mem_word(address + 32, 32'd64);
+        for (integer col = 0; col < 16; col++) begin
+          write_mem_word(address + 64 + col * 8, 32'h4000_0000);
+          l1.mem[address + 64 + col * 8 + 4] = 8'd30;
+        end
+      end
+
+      desc = '0;
+      opcode = NPU_MATRIX_DIRECT_GEMM;
+      set_byte('h00, 8'h01);
+      set_byte('h01, 8'h02);
+      desc['h02 * 8 +: 16] = 16'd256;
+      set_dword('h08, 64'(A_BASE));
+      set_dword('h10, 64'(B_BASE));
+      set_dword('h20, 64'(C_BASE));
+      set_dword('h30, 64'(PARAM_BASE));
+      set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
+                      NPU_DTYPE_INT4, NPU_DTYPE_INT8});
+      set_word('h40, 32'd1);
+      set_word('h44, 32'd16);
+      set_word('h48, 32'(K_SIZE));
+      set_word('h4c, 32'd1);
+      set_word('h5c, 32'h0000_13a0);
+      set_word('h60, 32'd256);
+      set_word('h64, 32'd2048);
+      set_word('h68, 32'd64);
+      set_byte('h90, 8'd12);
+      set_byte('h91, 8'd13);
+      set_byte('h92, 8'd11);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "grouped W4A8 requant descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 10000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS) begin
+        $display("grouped debug magic=%h reserved=%h entrybytes=%0d groupsize=%0d count=%0d dtype=%0d perout=%b min=%0d max=%0d entry15=%h",
+                 dut.u_controller.requant_header_q[31:0],
+                 dut.u_controller.requant_header_q[63:35],
+                 dut.u_controller.requant_header_q[287:256],
+                 dut.u_controller.requant_group_size,
+                 dut.u_controller.requant_entry_count,
+                 dut.u_controller.requant_output_dtype,
+                 dut.u_controller.requant_per_output,
+                 $signed(dut.u_controller.requant_activation_min),
+                 $signed(dut.u_controller.requant_activation_max),
+                 dut.u_controller.requant_entry_q[15]);
+        for (integer debug_entry = 0; debug_entry < 16; debug_entry++)
+          if (dut.u_controller.requant_entry_q[debug_entry][31:0] == 0 ||
+              dut.u_controller.requant_entry_q[debug_entry][31] ||
+              dut.u_controller.requant_entry_q[debug_entry][39:32] == 0 ||
+              dut.u_controller.requant_entry_q[debug_entry][39:38] != 0 ||
+              dut.u_controller.requant_entry_q[debug_entry][47:44] !=
+                {4{dut.u_controller.requant_entry_q[debug_entry][43]}})
+            $display("invalid grouped entry[%0d]=%h", debug_entry,
+                     dut.u_controller.requant_entry_q[debug_entry]);
+        $fatal(1, "grouped W4A8 requant failed status=%0d state=%0d fault=%h valid=%b header=%h entry0=%h logical_k=%0d",
+               done_status, dut.u_controller.state_q, done_fault_addr,
+               dut.u_controller.requant_params_valid,
+               dut.u_controller.requant_header_q,
+               dut.u_controller.requant_entry_q[0],
+               dut.u_controller.logical_k_q);
+      end
+      for (integer col = 0; col < 16; col++) begin
+        expected = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          expected += a_value(NPU_DTYPE_INT8, 0, k) *
+                      b_value(NPU_DTYPE_INT8, k, col);
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "grouped W4A8 requant col=%0d got=%0d expected=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "grouped W4A8 requant progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_GROUPED_REQUANT_PASS cycles=%0d", timeout);
+      @(negedge clk);
+    end
+  endtask
+
   task automatic write_int4(
     input integer address,
     input integer k,
@@ -1092,6 +1209,7 @@ module tb_npu_matrix_direct_array_engine;
     run_array_uop_mask_case();
     run_array_uop_int16_case();
     run_w4a8_requant_case();
+    run_w4a8_grouped_requant_case();
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 16, 32, 0, 1'b1, 1'b1,
              "int4_decode_m1_compact_a");
     run_case(npu_engine_pkg::NPU_DTYPE_INT4, 1, 13, 17, -12345, 1'b1, 1'b1,

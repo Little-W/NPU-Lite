@@ -300,6 +300,7 @@ module tb_scheduler_dispatch_prefetch;
     .enable_i(1'b1),
     .quiesce_i(1'b0),
     .abort_i(abort),
+    .event_clear_i(1'b0),
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
     .cfe_cmd_i(cfe_cmd),

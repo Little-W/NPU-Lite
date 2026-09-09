@@ -827,8 +827,13 @@ module npu_inline_desc_decode (
             direct_requant_addr[19:0] <= 20'hfff40)) &&
           (!payload[2] || direct_m == 32'd1) &&
           (!payload[4] ||
-           (payload[3] && payload[2] && !payload[0] &&
-            direct_m == 32'd1)) &&
+           (payload[3] && payload[2] && direct_m == 32'd1 &&
+            ((payload[11:6] == 6'd0 && !payload[0]) ||
+             (payload[11:6] != 6'd0 &&
+              direct_k >= 32'd256 && direct_k <= 32'd1280 &&
+              direct_k[6:0] == 7'd0 &&
+              ({26'd0, payload[11:6]} +
+               (((direct_k >> 7) - 1'b1) * 32'd3)) <= 32'd63)))) &&
           (!payload[5] ||
            (payload[2] && !payload[0] && !payload[4] &&
             direct_m == 32'd1));
@@ -859,8 +864,9 @@ module npu_inline_desc_decode (
         matrix_flags[6] = payload[0];
         matrix_flags[8] = payload[1];
         matrix_flags[9] = payload[2];
-        matrix_flags[10] = payload[4];
+        matrix_flags[10] = payload[4] && payload[11:6] == 6'd0;
         matrix_flags[11] = payload[5];
+        matrix_flags[12] = payload[4] && payload[11:6] != 6'd0;
         desc_flat_o[16'h5c * 8 +: 32] = matrix_flags;
         if (!payload[1]) begin
           desc_flat_o[16'h60 * 8 +: 32] = direct_group_count << 7;
@@ -1310,17 +1316,20 @@ module npu_inline_desc_decode (
             numeric_cfg[7:6] = dst_dtype;
             numeric_cfg[12] = 1'b1;
             numeric_cfg[16] = payload[13];
+            numeric_cfg[17] = payload[12];
             desc_flat_o[16'h5c * 8 +: 32] = 32'd4;
             desc_flat_o[16'hac * 8 +: 8] =
               {5'd0, payload[16:14]};
             valid_o = valid_o &&
                       (payload[18:17] == 2'd0) &&
-                      (payload[12:0] == 13'd0) &&
+                      (payload[11:0] == 12'd0) &&
                       (payload[16:14] <= 3'd2) &&
                       ((payload[16:14] == 3'd0) ||
                        (rows == 32'd1)) &&
                       (!payload[13] ||
                        src_dtype == NPU_DTYPE_INT32) &&
+                      (!payload[12] ||
+                       (src_dtype == NPU_DTYPE_INT8 && rows == 32'd1)) &&
                       (payload[63:48] == 16'd0) &&
                       npu_dtype_valid(src_dtype);
           end

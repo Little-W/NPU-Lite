@@ -896,6 +896,40 @@ static npu_status_t npu_matrix_direct_requant_execute(
     return NPU_STATUS_SUCCESS;
 }
 
+static npu_status_t npu_matrix_direct_grouped_requant_execute(
+    npu_model_t *model,
+    const npu_matrix_desc_t *desc,
+    uint64_t *progress)
+{
+    npu_matrix_desc_t group_desc;
+    uint32_t group;
+    uint32_t group_count = desc->k / 128u;
+    uint64_t group_progress;
+    npu_status_t status;
+
+    for (group = 0u; group < group_count; group++) {
+        group_desc = *desc;
+        group_desc.k = 128u;
+        group_desc.a.addr = desc->a.addr + (uint64_t)group * 128u;
+        group_desc.a.region_bytes = 128u;
+        group_desc.b.addr = desc->b.addr + (uint64_t)group * 1024u;
+        group_desc.b.region_bytes = 1024u;
+        group_desc.requant_addr = desc->requant_addr + (uint64_t)group * 192u;
+        group_desc.direct_awq_grouped_requant = 0u;
+        if (group != 0u) {
+            group_desc.direct_accumulate_c = 1u;
+        }
+        group_progress = 0u;
+        status = npu_matrix_direct_requant_execute(
+            model, &group_desc, &group_progress);
+        if (status != NPU_STATUS_SUCCESS) {
+            return status;
+        }
+        *progress += group_progress;
+    }
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_matrix_validate(const npu_model_t *model,
                                         uint8_t opcode,
                                         const npu_matrix_desc_t *desc)
@@ -916,7 +950,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
         desc->direct_compact_c > 1u ||
         desc->direct_b_int4 > 1u ||
         desc->direct_b_q6 > 1u ||
-        desc->direct_q4_block_partials > 1u) {
+        desc->direct_q4_block_partials > 1u ||
+        desc->direct_awq_grouped_requant > 1u) {
         return NPU_STATUS_BAD_DESC;
     }
     if ((desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
@@ -964,6 +999,11 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
              (desc->requant_addr & 7u) != 0u)) {
             return NPU_STATUS_BAD_DESC;
         }
+        if (desc->direct_awq_grouped_requant != 0u &&
+            (desc->requant_enable == 0u || desc->k < 256u ||
+             desc->k > 1280u || (desc->k & 127u) != 0u)) {
+            return NPU_STATUS_BAD_DESC;
+        }
         if (desc->direct_compact_c != 0u &&
             (desc->m != 1u ||
              (desc->direct_q4_block_partials == 0u &&
@@ -995,7 +1035,8 @@ static npu_status_t npu_matrix_validate(const npu_model_t *model,
                desc->direct_compact_c != 0u ||
                desc->direct_b_int4 != 0u ||
                desc->direct_b_q6 != 0u ||
-               desc->direct_q4_block_partials != 0u) {
+               desc->direct_q4_block_partials != 0u ||
+               desc->direct_awq_grouped_requant != 0u) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->b_tiled == 0u || desc->transpose_b != 0u) {
@@ -1421,6 +1462,10 @@ npu_status_t npu_matrix_execute(npu_model_t *model,
 
     if (opcode == NPU_MATRIX_DIRECT_GEMM &&
         desc->requant_enable != 0u) {
+        if (desc->direct_awq_grouped_requant != 0u) {
+            return npu_matrix_direct_grouped_requant_execute(
+                model, desc, progress);
+        }
         return npu_matrix_direct_requant_execute(model, desc, progress);
     }
 

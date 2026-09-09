@@ -858,6 +858,31 @@ static npu_status_t npu_complex_output_write(
         (uint8_t)(int8_t)value);
 }
 
+static npu_status_t npu_complex_input_read(
+    const npu_model_t *model,
+    const npu_complex_desc_t *desc,
+    uint32_t row,
+    uint32_t element,
+    int32_t *value)
+{
+    uint8_t raw;
+    uint64_t address;
+    npu_status_t status;
+
+    if (desc->matrix_tiled_c_input == 0u) {
+        return npu_tensor_read(model, &desc->src0, 0u, row, element, value);
+    }
+    address = desc->src0.addr +
+        (uint64_t)row * desc->src0.row_stride_bytes +
+        (uint64_t)(element / 16u) * 64u + (element % 16u);
+    status = npu_memory_read_u8(model, NPU_SPACE_L1, address, &raw);
+    if (status != NPU_STATUS_SUCCESS) {
+        return status;
+    }
+    *value = (int32_t)(int8_t)raw;
+    return NPU_STATUS_SUCCESS;
+}
+
 static npu_status_t npu_complex_i2f(const npu_model_t *model,
                                     const npu_tensor_t *tensor,
                                     uint32_t row,
@@ -1316,6 +1341,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
          desc->function != NPU_FUNC_FP32_REQUANTIZE)) {
         return NPU_STATUS_BAD_DESC;
     }
+    if (desc->matrix_tiled_c_input > 1u ||
+        (desc->matrix_tiled_c_input != 0u &&
+         (desc->function != NPU_FUNC_ARGMAX ||
+          desc->src0.dtype != NPU_DTYPE_INT8 || desc->rows != 1u))) {
+        return NPU_STATUS_BAD_DESC;
+    }
     if (desc->function == NPU_FUNC_ROPE) {
         return npu_complex_rope_validate(desc);
     }
@@ -1433,6 +1464,12 @@ static npu_status_t npu_complex_validate(const npu_model_t *model,
     if (desc->fp32_argmax_input != 0u &&
         (desc->function != NPU_FUNC_ARGMAX ||
          desc->src0.dtype != NPU_DTYPE_INT32)) {
+        return NPU_STATUS_BAD_DESC;
+    }
+    if (desc->matrix_tiled_c_input > 1u ||
+        (desc->matrix_tiled_c_input != 0u &&
+         (desc->function != NPU_FUNC_ARGMAX ||
+          desc->src0.dtype != NPU_DTYPE_INT8 || desc->rows != 1u))) {
         return NPU_STATUS_BAD_DESC;
     }
     if (desc->quantized_add == 0u &&
@@ -2400,6 +2437,7 @@ static void npu_complex_slice_reset(npu_model_t *model,
     model->cme_slice_function = (uint8_t)desc->function;
     model->cme_slice_dtype = (uint8_t)desc->src0.dtype;
     model->cme_slice_argmax_fp32 = desc->fp32_argmax_input;
+    model->cme_slice_argmax_tiled_c = desc->matrix_tiled_c_input;
     model->cme_slice_qparams_addr = desc->quant_params_addr;
     model->cme_slice_expected_role =
         NPU_COMPLEX_SLICE_REDUCE0_PARTIAL;
@@ -2422,6 +2460,8 @@ static npu_status_t npu_complex_slice_check(
                model->cme_slice_function != (uint8_t)desc->function ||
                model->cme_slice_dtype != (uint8_t)desc->src0.dtype ||
                model->cme_slice_argmax_fp32 != desc->fp32_argmax_input ||
+               model->cme_slice_argmax_tiled_c !=
+                   desc->matrix_tiled_c_input ||
                model->cme_slice_qparams_addr != desc->quant_params_addr ||
                (role != model->cme_slice_expected_role &&
                 role != model->cme_slice_expected_role + 1u)) {
@@ -3025,8 +3065,8 @@ static npu_status_t npu_complex_stat(npu_model_t *model,
         maximum_index = 0u;
         maximum_fp.bits = 0u;
         for (element = 0u; element < row_length; element++) {
-            status = npu_tensor_read(model, &desc->src0, 0u,
-                                     row, element, &input);
+            status = npu_complex_input_read(
+                model, desc, row, element, &input);
             if (status != NPU_STATUS_SUCCESS) {
                 return status;
             }
@@ -3145,8 +3185,8 @@ static npu_status_t npu_complex_stat_slice(
         model->cme_slice_argmax_value_bits = 0u;
     }
     for (element = 0u; element < desc->length; element++) {
-        status = npu_tensor_read(
-            model, &desc->src0, 0u, 0u, element, &input);
+        status = npu_complex_input_read(
+            model, desc, 0u, element, &input);
         if (status != NPU_STATUS_SUCCESS) {
             return status;
         }

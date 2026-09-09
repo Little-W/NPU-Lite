@@ -52,6 +52,11 @@ SOC_CHAT_PROFILE_OBJ := $(PROJECT_ROOT)/.work/soc_npu_chat_profile_obj
 SOC_CHAT_TB := soc/sim/verilator/tb_npu_rv64_soc_chat.sv
 SOC_CHAT_CPP := soc/sim/verilator/tb_npu_rv64_soc_chat.cpp
 SOC_CHAT_APP := soc/sw/apps/qwen3_chat
+SOC_QWEN25_STAGED_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_staged_obj
+SOC_QWEN25_STAGED_APP := soc/sw/apps/qwen25_staged_token
+NPU_SOC_QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
+QWEN25_STAGED_MAX_CYCLES ?= 50000000
+QWEN25_STAGED_PROGRESS_CYCLES ?= 1000000
 SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
 SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
 SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
@@ -104,6 +109,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	llm-software lint-llm sim-llm-package chat-software lint-chat \
 	chat-profile-software lint-chat-profile sim-chat-profile-build \
 	sim-chat-profile \
+	qwen25-staged-software lint-qwen25-staged sim-qwen25-staged-build \
+	sim-qwen25-staged \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
 	lfm2-static-smoke-software lfm2-static-smoke-ddr-map \
@@ -283,6 +290,38 @@ sim-chat-profile-build: chat-profile-software
 sim-chat-profile: sim-chat-profile-build
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_CHAT_PROFILE_OBJ)/Vtb_npu_rv64_soc_chat
+
+qwen25-staged-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_STAGED_APP) all
+
+lint-qwen25-staged: qwen25-staged-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_STAGED \
+		--top-module tb_npu_rv64_soc_chat \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
+
+sim-qwen25-staged-build: qwen25-staged-software
+	@test -f "$(NPU_SOC_QWEN25_PACKAGE)"
+	@mkdir -p $(SOC_QWEN25_STAGED_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN25_STAGED \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_STAGED_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_STAGED" \
+		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-qwen25-staged: sim-qwen25-staged-build
+	cd $(PROJECT_ROOT) && \
+		NPU_SOC_QWEN25_PACKAGE="$(NPU_SOC_QWEN25_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=$(QWEN25_STAGED_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_STAGED_PROGRESS_CYCLES) \
+		$(SOC_QWEN25_STAGED_OBJ)/Vtb_npu_rv64_soc_chat
 
 # This deliberately stops after state init and the first decode instruction.
 # Prefer the packager's contiguous image manifest when it is present.  Without

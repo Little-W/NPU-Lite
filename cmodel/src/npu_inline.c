@@ -724,9 +724,11 @@ static npu_status_t npu_inline_decode_matrix(
             (uint8_t)npu_inline_bits(cmd, 1u, 1u);
         desc->direct_compact_c =
             (uint8_t)npu_inline_bits(cmd, 2u, 1u);
-        desc->direct_q4_block_partials =
-            (uint8_t)npu_inline_bits(cmd, 4u, 1u);
         requant_profile = (uint32_t)npu_inline_bits(cmd, 6u, 6u);
+        desc->direct_q4_block_partials = requant_profile == 0u
+            ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
+        desc->direct_awq_grouped_requant = requant_profile != 0u
+            ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
         if ((requant_profile != 0u &&
              ((uint64_t)limits->param_l1_base +
                   (uint64_t)requant_profile * 64u + 192u >
@@ -755,6 +757,14 @@ static npu_status_t npu_inline_decode_matrix(
             (desc->direct_b_int4 == 0u || desc->m != 1u ||
              desc->direct_compact_c == 0u ||
              npu_inline_bits(cmd, 0u, 1u) != 0u)) {
+            return NPU_STATUS_BAD_DESC;
+        }
+        if (desc->direct_awq_grouped_requant != 0u &&
+            (desc->direct_b_int4 == 0u || desc->m != 1u ||
+             desc->direct_compact_c == 0u || requant_profile == 0u ||
+             desc->k < 256u || desc->k > 1280u ||
+             (desc->k & 127u) != 0u ||
+             requant_profile + (desc->k / 128u - 1u) * 3u > 63u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_b_q6 != 0u &&
@@ -1592,13 +1602,25 @@ static npu_status_t npu_inline_decode_complex(
     } else if (cmd->opcode == NPU_COMPLEX_ARGMAX) {
         desc->slice_role = (uint8_t)((meta_bits >> 14u) & 0x07u);
         desc->fp32_argmax_input = (uint8_t)((meta_bits >> 13u) & 1u);
-        if (aux_ref != 0u || (meta_bits & 0x61fffu) != 0u ||
+        desc->matrix_tiled_c_input = (uint8_t)((meta_bits >> 12u) & 1u);
+        if (aux_ref != 0u || (meta_bits & 0x60fffu) != 0u ||
             desc->slice_role > NPU_COMPLEX_SLICE_REDUCE0_FINAL ||
             (desc->slice_role != NPU_COMPLEX_SLICE_SINGLE &&
              desc->rows != 1u) ||
             (desc->fp32_argmax_input != 0u &&
-             source_dtype != NPU_DTYPE_INT32)) {
+             source_dtype != NPU_DTYPE_INT32) ||
+            (desc->matrix_tiled_c_input != 0u &&
+             (source_dtype != NPU_DTYPE_INT8 || desc->rows != 1u))) {
             return NPU_STATUS_BAD_DESC;
+        }
+        if (desc->matrix_tiled_c_input != 0u) {
+            uint64_t last = (uint64_t)src_ref * 16u +
+                (uint64_t)((desc->length - 1u) / 16u) * 64u +
+                (uint64_t)((desc->length - 1u) % 16u);
+            if (!npu_inline_address_in_range(
+                    NPU_SPACE_L1, last, 1u, limits)) {
+                return NPU_STATUS_ADDR_FAULT;
+            }
         }
         desc->function = NPU_FUNC_ARGMAX;
         desc->scale_mode = NPU_SCALE_NONE;

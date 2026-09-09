@@ -788,6 +788,26 @@ module tb_npu_complex_engine;
          l1.mem['h1201], l1.mem['h1200]} != 32'd300)
       $fatal(1, "sliced ARGMAX result mismatch");
 
+    // Matrix compact C stores 16 valid INT8 columns per 64-byte tile.
+    for (round_index = 0; round_index < 128;
+         round_index = round_index + 1)
+      l1.mem['h1300 + round_index] = 8'hf8;
+    l1.mem['h1300 + 64 + 5] = 8'd125;
+    setup_fp_task(
+      NPU_COMPLEX_ARGMAX, 32'd20,
+      64'h1300, 64'd0, 64'd0, 64'h1400, 32'd40,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0002_1095);
+    put32('h50, 32'd160);
+    put32('h5c, 32'd4);
+    put8('hac, 8'd0);
+    submit_and_expect(NPU_STATUS_SUCCESS);
+    if (done_progress != 1 ||
+        {l1.mem['h1403], l1.mem['h1402],
+         l1.mem['h1401], l1.mem['h1400]} != 32'd21)
+      $fatal(1, "Matrix tiled-C ARGMAX result mismatch");
+
     // The same sliced reduction compares raw IEEE-754 binary32 words when
     // internal_fp32_enable is set. Equal maxima still select the first index.
     l1_put32('h1240, 32'h3f80_0000);

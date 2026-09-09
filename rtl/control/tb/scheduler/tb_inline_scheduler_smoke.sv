@@ -325,6 +325,7 @@ module tb_inline_scheduler_smoke;
     .enable_i(1'b1),
     .quiesce_i(1'b0),
     .abort_i(1'b0),
+    .event_clear_i(1'b0),
     .cfe_cmd_valid_i(cfe_cmd_valid),
     .cfe_cmd_ready_o(cfe_cmd_ready),
     .cfe_cmd_i(cfe_cmd),
@@ -1444,13 +1445,10 @@ module tb_inline_scheduler_smoke;
       6'd5, 10'h3ff, NPU_DTYPE_INT8, dma_payload
     ));
 
-    matrix_payload = {
-      14'h004, 14'h008, 14'h00c, 12'd0,
-      6'd0, 6'd0, 6'd0,
-      1'b0, NPU_DTYPE_INT32, 5'd0
-    };
+    matrix_payload = payload_for_opcode(6'd35);
+    matrix_payload[11:6] = 6'd3;
     submit(make_command(
-      6'd12, 10'h013, NPU_DTYPE_INT8, matrix_payload
+      6'd35, 10'h013, NPU_DTYPE_INT8, matrix_payload
     ));
 
     vector_payload = {
@@ -1482,12 +1480,13 @@ module tb_inline_scheduler_smoke;
         dma_task_desc[16'h44 * 8 +: 8] != 8'd255 ||
         dma_task_desc[16'h48 * 8 +: 32] != 32'd4)
       $fatal(1, "DMA command expansion mismatch");
-    if (matrix_task_opcode != NPU_OPCODE_GEMM ||
+    if (matrix_task_opcode != NPU_OPCODE_DIRECT_GEMM ||
         matrix_task_command_id != 12'h013 ||
         matrix_task_desc[15:8] != {4'd0, NPU_ENGINE_MATRIX} ||
-        matrix_task_desc[16'h40 * 8 +: 32] != 32'd1 ||
-        matrix_task_desc[16'h44 * 8 +: 32] != 32'd1 ||
-        matrix_task_desc[16'h48 * 8 +: 32] != 32'd1)
+        matrix_task_desc[16'h40 * 8 +: 32] != 32'd16 ||
+        matrix_task_desc[16'h44 * 8 +: 32] != 32'd16 ||
+        matrix_task_desc[16'h48 * 8 +: 32] != 32'd1024 ||
+        matrix_task_desc[16'h30 * 8 +: 64] != 64'h0000_0000_0000_10c0)
       $fatal(1, "Matrix command expansion mismatch");
     if (vector_task_opcode != NPU_OPCODE_VADD_I ||
         vector_task_command_id != 12'h014 ||
