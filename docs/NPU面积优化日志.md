@@ -42,6 +42,7 @@
 | 2026-09-06 | scheduler lookup | Scheduler OOC | 8,520 → 8,230 (-290) | 4,481 FF, 2 RAMB36+4 RAMB18, 4 DSP | +0.136 | 平衡 command-ID 查询；`.work/candidate_d_actual/ooc_exact_candidate/`。 |
 | 2026-09-06 | L1 panel pipeline | L1BUF OOC | 17,636 → 17,524 (-112) | 3,916 FF, 256 RAMB36 | -0.164 → +0.070 | BRAM 输出直作 panel response；`.work/l1_panel_pipeline_20260906/`。 |
 | 2026-09-07 | FP32 shared arithmetic | 全核 post-synth | 114,973 → 111,264 (-3,709) | 74,597 FF, 264 RAMB36+4 RAMB18, 31 DSP | -3.883 → -3.395 | 复用 Complex FP32 算术入口；资源正向但全核仍未过 100 MHz。 |
+| 2026-09-09 | MQR1 affine requant pipeline | Direct controller OOC（`synth_design`+`opt_design`） | 6,804 → 6,778 (-26) | 3,089 → 4,199 FF，24 → 22 DSP，0 BRAM | -5.008 → +0.370 | 将三项仿射校正、Q31 乘法、RNE 和输出偏置/饱和分为连续寄存器级；保持每周期接收/输出一条 32-lane 向量。报告：`.work/mqr1_vivado_100m_20260909/controller_round_ooc/`。 |
 
 ## 面积/时序筛选与负向结果
 
@@ -65,3 +66,4 @@
 2. 1 MiB L1BUF 的存储本体应保持 256 RAMB36；外围请求、panel 和仲裁逻辑才是 LUT/FF 压缩对象。任一 BRAM 映射变化必须重新核对 bank 数、RAMB36 数和读写语义。
 3. Matrix/Vector 的主要风险仍是多位宽 PE 阵列、动态符号/重组和跨层控制路径。应先在完整阵列、再在全核做冻结成对综合；避免用单 PE、black-box 或局部模块数字外推全核结果。
 4. 后续正向提交需附独立 Vivado 报告、资源分布、WNS/TNS、告警/DRC 对比和明确的功能回归链接。功能、编译器、CModel、SoC 与部署事实只追加到 [NPU功能优化日志](NPU功能优化日志.md)。
+5. 2026-09-09 MQR1 结果是 `npu_matrix_direct_array_controller` 的 OOC 综合和 `opt_design` 后静态时序，器件为 `xc7a200tfbg484-3`，时钟 10 ns、uncertainty 0.2 ns。最终资源为 6,778 LUT、4,199 FF、22 DSP、0 BRAM，WNS +0.370 ns、TNS 0、setup 失败端点 0。Direct Matrix Icarus 回归和独立 requant 回归均通过；流水只增加量化收尾的排空延迟，阵列计算阶段、32-lane 接收带宽和输出带宽不变。尚未替代完整 Direct engine 的布局布线或 SoC 全局时序验收。
