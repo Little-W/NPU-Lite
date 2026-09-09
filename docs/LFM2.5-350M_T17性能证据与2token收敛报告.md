@@ -209,6 +209,39 @@ MIF 是否能在实际 DDR 中达到同样的连续 request 分布。不能把 `
 直接从 token cycle 中扣除：当前 CModel 有意按保守串行公式累计，实际硬件能否重叠必须
 依靠 beat、L1 port、outstanding 和 task-overlap 计数验证。
 
+### 4.4 命令图阶段归因
+
+对同一 pipeline image 的离线 descriptor ledger 将 39,777 条 DMA 的估算成本按真实
+命令边界分类如下。这里的 stage command 包含控制、Matrix 和 Complex 指令，DMA command
+才进入最后两列；全部数字仍是 CModel reference estimator。
+
+| 阶段 | pipeline command | DMA command | DDR→L1 stream byte | DMA estimate cycle |
+| --- | ---: | ---: | ---: | ---: |
+| Embedding + position | 12 | 6 | 64 | 57,320 |
+| 10 × ShortConv | 43,955 | 19,530 | 114,838,400 | 47,010,630 |
+| 6 × Attention | 26,987 | 12,042 | 65,004,288 | 26,820,930 |
+| Final RMSNorm + LM Head + Argmax | 41,066 | 8,199 | 83,887,168 | 34,226,987 |
+| **总计** | **112,020** | **39,777** | **263,729,920** | **108,115,867** |
+
+final tail 的 command 数含 20,310 条 `EVENT_REARM`；它没有减少 DMA byte 或 descriptor
+estimate，只带来 `1,074,969 cycle` 的 DMA/compute overlap。ShortConv 与 Attention
+仍主要按 ordered 命令推进。38,431 条 `DDR→L1 COPY_1D` 都满足 rank-1、8-byte 对齐、
+同 dtype 和无转换的 fast-path 条件；剩余外部非流式 read 只有 Gather 的 3,584 byte，
+write 只有 Scatter 的 6,144 byte。最大的 payload 已经是 12,940 个 8 KiB INT8 panel、
+4,096 个 16 KiB INT8 panel、1,024 个 32 KiB INT8 panel，以及紧凑 INT32 partial。
+
+因此继续将六个 artifact 合并、填充或把普通 COPY 改 burst，对这一 T17 image 基本没有
+可观测的空间。即使让 L1 destination 和 element 两项彼此完全并行、但都仍串在 DDR
+stream 后，参考下界仍为
+
+```text
+46.364M + max(33.265M, 28.083M) = 79.629M cycle/token
+```
+
+即约 1.256 token/s。2 token/s 要求这两项大部分也被 DDR 接收和下游计算隐藏，而不是
+仅通过命令数或文件数压缩获得。后续 RTL 以 `ΔR_beat * 8 / Δtoken_cycle`、MIF active、
+L1 port busy 和 DMA/compute overlap 做独立验证；不可把这张 CModel 表当作 SoC 实测。
+
 RTL DMA 单元基准对此给出了独立但范围很窄的证据：在 8 KiB 对齐 copy、首拍延迟 12
 cycle、相邻 beat 间隔 2 cycle 的专用 memory model 中，16 beat 为 4,199 cycle，64
 beat 为 3,383 cycle，减少 816 cycle（19.43%）。CModel 的 1,024-byte 定向回归在
