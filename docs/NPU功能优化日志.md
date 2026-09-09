@@ -861,3 +861,28 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `108386` 的全部 Linear staged CModel 周期由 105,358,368 降至 **50,118,336**，100 MHz
   等效 **1.995 token/s**；DMA active 为 49,244,736，仍高于 40,000,000-cycle 目标，后续
   通过 MQR1 批量驻留和消除中间结果回写继续收敛。
+
+### Qwen2.5 AWQ Linear 数据驻留与 2.5 token/s 阶段门禁
+
+- 把每个 Linear 的全局输出 tile 固定映射到 L1 连续区域，segment 结束后直接从 L1
+  读取，不再为 19,008 个输出 tile 生成 L1→DDR DMA。CModel 周期由
+  50,118,336 降至 **44,149,824**。
+- Matrix 参数窗口扩展为 4 KiB，使用 21 个互不重叠的三槽 MQR1 profile。每个输出 tile
+  的 7 个 group 以一次 DMA 加载，38 个 group 以 21+17 两次 DMA 加载，替代每个
+  group 单独搬运 192 byte MQR1；周期进一步降至 **40,891,584**。
+- 相同 Linear 的 N 方向 segment 复用同一份 activation，只有首段从 DDR 搬到 L1，
+  activation DMA 从 2,352 次降为 168 次；周期降至 **40,068,480**。测试 runner 在每段
+  独立复位的条件下预置同一 L1 activation，只用于等价模拟 composition 声明的驻留合同，
+  不计作运行期 CPU 搬运。
+- 每段的全部 INT32 bias 按输出 tile 顺序连续排布，并用一条批量 DMA 填入连续 L1 C
+  tile，替代逐 tile bias DMA。最终 composition 覆盖 24 层、168 个 Linear、2,352 个
+  segment、174,720 条 `DIRECT_GEMM`，总命令由 564,528 降至 **372,312**；composition
+  SHA-256 为 `e86ffb2cab9e1be144ca3123f7456703bd2deabc9a89de0acee91aec8f275fe7`。
+- 输入“你好”的 staged 首 token 为 **108386（“你好”）**，与官方 AWQ oracle 完全一致。
+  最终周期为 **39,621,216 cycles**，其中 DMA active 38,747,616、Matrix MAC active
+  698,880；100 MHz 等效 **2.524 token/s**，通过 40,000,000-cycle 自动门禁。
+  `qwen25_awq_cmodel_decode.py` 默认精简 JSON，并在 token 不一致或周期超限时返回非零，
+  `--verbose-diagnostics` 可按需输出逐 Linear 量化误差。
+- 该结果仅验收全部 decoder Linear 的静态 NPU 命令数据面。prefix KV、RMSNorm、RoPE、
+  attention、SwiGLU、KV 更新和 `lm_head` 仍由 AWQ oracle 衔接，后续必须完成整图 CModel
+  与 SoC 首 token，不能把本阶段的 2.524 token/s 作为完整模型结果。

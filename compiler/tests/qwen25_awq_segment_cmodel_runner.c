@@ -19,6 +19,7 @@
 #define REGION_BYTES (1024u * 1024u)
 #define DDR_BYTES (5u * REGION_BYTES)
 #define CMD_BYTES 16u
+#define OUTPUT_L1_BASE 0x4000u
 
 static int parse_u64(const char *text, uint64_t *value)
 {
@@ -160,7 +161,7 @@ int main(int argc, char **argv)
         command_start += batch;
     }
     for (index = 0u; index < (uint32_t)output_bytes; ++index) {
-        uint8_t actual = ddr[bases[4] + index];
+        uint8_t actual = l1[OUTPUT_L1_BASE + (index / 16u) * 64u + index % 16u];
         if (actual != expected[index]) {
             fprintf(stderr,
                     "output mismatch byte=%u actual=%d expected=%d\n",

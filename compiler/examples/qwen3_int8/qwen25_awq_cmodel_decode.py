@@ -73,7 +73,12 @@ def _build_index(document: dict[str, Any], path: Path) -> None:
     segments = document.get("segments")
     if not isinstance(segments, list) or not segments:
         raise CModelDecodeError("composition has no segments")
-    payload = bytearray(_INDEX_MAGIC + struct.pack("<II", len(segments), 0))
+    payload = bytearray(
+        _INDEX_MAGIC
+        + struct.pack(
+            "<II", len(segments), int(document["l1_layout"]["activation"]["base"])
+        )
+    )
     for segment in segments:
         command = segment["command_image"]
         weight = segment["weight_image"]
@@ -90,7 +95,7 @@ def _build_index(document: dict[str, Any], path: Path) -> None:
                 int(parameter["size_bytes"]),
                 int(first),
                 int(stop),
-                0,
+                int(document["l1_layout"]["output_tile"]["base"]),
             )
         )
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +131,19 @@ class CModelStream:
         self.matrix_mac_active_cycles = 0
         self.command_count = 0
         self.segment_count = 0
+        self.dma_ledger = {
+            "stream_read_bytes": 0,
+            "stream_read_transactions": 0,
+            "stream_read_cycles": 0,
+            "scalar_read_bytes": 0,
+            "scalar_read_cycles": 0,
+            "scalar_write_bytes": 0,
+            "scalar_write_cycles": 0,
+            "l1_source_cycles": 0,
+            "l1_destination_cycles": 0,
+            "element_cycles": 0,
+            "fixed_cycles": 0,
+        }
 
     def execute(self, segment_index: int, activation: np.ndarray, outputs: int) -> np.ndarray:
         activation_i8 = np.ascontiguousarray(activation, dtype=np.int8).reshape(-1)
@@ -136,10 +154,10 @@ class CModelStream:
         self.process.stdin.write(request)
         self.process.stdin.write(activation_i8.tobytes())
         self.process.stdin.flush()
-        response = _read_exact(self.process.stdout, 48)
-        magic, status, output_bytes, commands, cycles, core, dma, matrix = struct.unpack(
-            "<IIIIQQQQ", response
-        )
+        response = _read_exact(self.process.stdout, 136)
+        values = struct.unpack("<IIII15Q", response)
+        magic, status, output_bytes, commands = values[:4]
+        cycles, core, dma, matrix = values[4:8]
         if magic != _RESPONSE_MAGIC:
             raise CModelDecodeError("CModel runner returned an invalid response magic")
         if status != 0 or output_bytes != outputs:
@@ -154,6 +172,8 @@ class CModelStream:
         self.matrix_mac_active_cycles += matrix
         self.command_count += commands
         self.segment_count += 1
+        for key, value in zip(self.dma_ledger, values[8:], strict=True):
+            self.dma_ledger[key] += value
         return result
 
     def close(self) -> None:
@@ -274,7 +294,21 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--prompt", default="你好")
     parser.add_argument("--system-prompt", default=_DEFAULT_SYSTEM_PROMPT)
     parser.add_argument("--device", default="cuda:0")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--max-cycles",
+        type=int,
+        default=40_000_000,
+        help="fail when the staged CModel token exceeds this cycle budget",
+    )
+    parser.add_argument(
+        "--verbose-diagnostics",
+        action="store_true",
+        help="include per-Linear quantization diagnostics in the JSON report",
+    )
+    args = parser.parse_args(argv)
+    if args.max_cycles <= 0:
+        parser.error("--max-cycles must be positive")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -333,6 +367,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cmodel_core_active_cycles": stream.core_active_cycles,
         "cmodel_cycles": stream.cycles,
         "cmodel_dma_active_cycles": stream.dma_active_cycles,
+        "cmodel_dma_ledger": stream.dma_ledger,
         "cmodel_matrix_mac_active_cycles": stream.matrix_mac_active_cycles,
         "cmodel_segments": stream.segment_count,
         "executed_linears": len(substitution.executed),
@@ -341,16 +376,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         "prompt": args.prompt,
         "prompt_tokens": len(prompt_ids),
         "staged_top1_match": actual_token == oracle_token,
-        "target_2_5_token_s_cycles": 40_000_000,
+        "staged_cycle_budget": args.max_cycles,
+        "staged_cycle_budget_met": stream.cycles <= args.max_cycles,
+        "staged_simulated_token_s_at_100mhz": 100_000_000.0 / stream.cycles,
         "wall_seconds": wall_seconds,
-        "first_linear_diagnostics": substitution.diagnostics[:14],
-        "worst_linear_diagnostics": sorted(
+    }
+    if args.verbose_diagnostics:
+        report["first_linear_diagnostics"] = substitution.diagnostics[:14]
+        report["worst_linear_diagnostics"] = sorted(
             substitution.diagnostics,
             key=lambda item: (float(item["cosine"]), -float(item["normalized_rmse"])),
-        )[:12],
-    }
+        )[:12]
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    return 0 if actual_token == oracle_token else 2
+    if actual_token != oracle_token:
+        return 2
+    return 0 if stream.cycles <= args.max_cycles else 3
 
 
 if __name__ == "__main__":

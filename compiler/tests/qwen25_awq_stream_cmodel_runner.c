@@ -14,7 +14,7 @@
 #define INDEX_HEADER_BYTES 16u
 #define INDEX_RECORD_BYTES 48u
 #define REQUEST_BYTES 16u
-#define RESPONSE_BYTES 48u
+#define RESPONSE_BYTES 136u
 #define REQUEST_MAGIC UINT32_C(0x31525751)  /* QWR1 */
 #define RESPONSE_MAGIC UINT32_C(0x31535051) /* QPS1 */
 
@@ -119,7 +119,9 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
                        uint32_t weight_bytes, const uint8_t *parameters,
                        uint32_t parameter_bytes, const uint8_t *activation,
                        uint32_t activation_bytes, uint8_t *output,
-                       uint32_t output_offset, uint32_t output_bytes)
+                       uint32_t activation_l1_base,
+                       uint32_t output_l1_base, uint32_t output_column_start,
+                       uint32_t output_bytes)
 {
     uint64_t bases[6] = {0u, 0u, REGION_BYTES, 2u * REGION_BYTES,
                          3u * REGION_BYTES, 4u * REGION_BYTES};
@@ -127,6 +129,7 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
     uint32_t command_start;
     memset(l1, 0, L1_BYTES);
     memset(ddr, 0, DDR_BYTES);
+    memcpy(l1 + activation_l1_base, activation, activation_bytes);
     memcpy(ddr + bases[1], activation, activation_bytes);
     memcpy(ddr + bases[2], weights, weight_bytes);
     memcpy(ddr + bases[3], parameters, parameter_bytes);
@@ -160,7 +163,12 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
         }
         command_start += batch;
     }
-    memcpy(output, ddr + bases[4] + output_offset, output_bytes);
+    for (command_start = 0u; command_start < output_bytes; ++command_start) {
+        uint32_t column = output_column_start + command_start;
+        uint32_t tile = column / 16u;
+        uint32_t lane = column % 16u;
+        output[command_start] = l1[output_l1_base + tile * 64u + lane];
+    }
     return 0;
 }
 
@@ -172,6 +180,7 @@ int main(int argc, char **argv)
     npu_config_t config;
     npu_model_t model;
     uint32_t segment_count;
+    uint32_t activation_l1_base;
     int exit_code = 1;
 
     if (argc != 5 || load_file(argv[1], &command_image) != 0 ||
@@ -184,8 +193,10 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     segment_count = load_u32(index_image.data + 8u);
+    activation_l1_base = load_u32(index_image.data + 12u);
     if (index_image.bytes != INDEX_HEADER_BYTES +
-            (size_t)segment_count * INDEX_RECORD_BYTES) {
+            (size_t)segment_count * INDEX_RECORD_BYTES ||
+        activation_l1_base > L1_BYTES) {
         fprintf(stderr, "invalid Qwen2.5 CModel stream index\n");
         goto cleanup;
     }
@@ -207,6 +218,7 @@ int main(int argc, char **argv)
         uint64_t command_offset, weight_offset, parameter_offset;
         uint32_t command_bytes, weight_bytes, parameter_bytes;
         uint32_t column_start, column_stop, output_bytes;
+        uint32_t output_l1_base;
         int status;
         size_t first = fread(request, 1u, REQUEST_BYTES, stdin);
         if (first == 0u && feof(stdin)) {
@@ -222,6 +234,7 @@ int main(int argc, char **argv)
         requested_output_bytes = load_u32(request + 12u);
         if (segment_index >= segment_count || activation_bytes == 0u ||
             activation_bytes > REGION_BYTES ||
+            activation_bytes > L1_BYTES - activation_l1_base ||
             requested_output_bytes > REGION_BYTES ||
             read_exact(stdin, activation, activation_bytes) != 0) {
             fprintf(stderr, "invalid Qwen2.5 CModel segment request fields\n");
@@ -237,11 +250,14 @@ int main(int argc, char **argv)
         parameter_bytes = load_u32(record + 32u);
         column_start = load_u32(record + 36u);
         column_stop = load_u32(record + 40u);
+        output_l1_base = load_u32(record + 44u);
         output_bytes = column_stop >= column_start
             ? column_stop - column_start : UINT32_MAX;
         status = (
             command_bytes == 0u || command_bytes % 16u != 0u ||
             column_stop > REGION_BYTES ||
+            output_l1_base > L1_BYTES ||
+            column_stop / 16u > (L1_BYTES - output_l1_base) / 64u ||
             output_bytes != requested_output_bytes ||
             weight_bytes > REGION_BYTES || parameter_bytes > REGION_BYTES ||
             !range_valid(command_offset, command_bytes, command_image.bytes) ||
@@ -251,7 +267,9 @@ int main(int argc, char **argv)
             &model, &config, l1, ddr, command_image.data + command_offset,
             command_bytes, weight_image.data + weight_offset, weight_bytes,
             parameter_image.data + parameter_offset, parameter_bytes,
-            activation, activation_bytes, output, column_start, output_bytes);
+            activation, activation_bytes, output, activation_l1_base,
+            output_l1_base,
+            column_start, output_bytes);
         store_u32(response, RESPONSE_MAGIC);
         store_u32(response + 4u, (uint32_t)status);
         store_u32(response + 8u, output_bytes);
@@ -261,6 +279,17 @@ int main(int argc, char **argv)
             store_u64(response + 24u, model.perf.core_active_cycles);
             store_u64(response + 32u, model.perf.dma_active_cycles);
             store_u64(response + 40u, model.perf.matrix_mac_active_cycles);
+            store_u64(response + 48u, model.perf.dma_stream_read_bytes);
+            store_u64(response + 56u, model.perf.dma_stream_read_transactions);
+            store_u64(response + 64u, model.perf.dma_stream_read_estimated_cycles);
+            store_u64(response + 72u, model.perf.dma_scalar_read_bytes);
+            store_u64(response + 80u, model.perf.dma_scalar_read_estimated_cycles);
+            store_u64(response + 88u, model.perf.dma_scalar_write_bytes);
+            store_u64(response + 96u, model.perf.dma_scalar_write_estimated_cycles);
+            store_u64(response + 104u, model.perf.dma_l1_source_estimated_cycles);
+            store_u64(response + 112u, model.perf.dma_l1_destination_estimated_cycles);
+            store_u64(response + 120u, model.perf.dma_element_estimated_cycles);
+            store_u64(response + 128u, model.perf.dma_fixed_estimated_cycles);
         }
         if (write_exact(stdout, response, sizeof(response)) != 0 ||
             (status == 0 && write_exact(stdout, output, output_bytes) != 0) ||
