@@ -421,3 +421,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   覆盖 shared evaluator 入口、原生 predictor contract、partial assistant prefix、跨轮 raw-ID ChatML、EOS 边界、
   UTF-8 分片流式输出、history rollback 和 context reservation。reference 每个 token 重算完整保留前缀，故它的
   host 时间不代表 CModel/RTL/SoC cycle 或 NPU token/s。
+
+### LFM2 对话 make 入口
+
+- 根目录 `make lfm2-reference-chat` 运行原生 GGUF Python/CPU reference；
+  `LFM2_REFERENCE_CHAT_ARGS` 可传 `--prompt`、`--device` 和生成长度。`make lfm2-cmodel-chat`
+  则先以 `-O3` 构建 CModel session runner，再运行会话安全的 position package；
+  `LFM2_CMODEL_CHAT_ARGS` 传递单轮 ChatML 参数。这两个入口保留原生 float32 reference 与静态
+  W4A8 CModel 的数值边界，不能把前者当成后者的性能或精度结果。
+- 已执行 `make -n lfm2-reference-chat`、`make -n lfm2-cmodel-chat`，并以
+  `make lfm2-reference-chat LFM2_REFERENCE_CHAT_ARGS="--device cpu --max-new-tokens 1 --prompt '你好'"`
+  得到原生 reference token `6400`（`好`）。

@@ -17,7 +17,8 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-int4-test qwen3-int8-test qwen3-deploy-package qwen3-chat-build qwen3-chat \
 	qwen3-chat-rtl-build qwen3-rtl-sim-test \
 	qwen3-rtl-sim-benchmark \
-	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force clean
+	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
+	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
 QWEN3_ARGS ?= --token-ids 151643 --compare-float --require-top1-match
@@ -46,6 +47,19 @@ QWEN3_CHAT_C_SOURCES := \
 	cmodel/examples/common/cmodel_driver_backend.c \
 	$(sort $(wildcard driver/src/*.c)) \
 	$(sort $(wildcard cmodel/src/*.c))
+
+# LFM2.5 development-host chat backends.  The reference target is native
+# GGUF Q4_0/Q6_K decoded with PyTorch float32; it is an oracle, not the
+# quantized static NPU graph.  The CModel target instead replays the bounded
+# compiler-produced W4A8 position bank.
+LFM2_MODEL ?= $(PROJECT_ROOT)/.work/models/lfm2_350m_qad/LFM2.5-350M-QAD-Q4_0.gguf
+LFM2_CHAT_PYTHON ?= python3
+LFM2_REFERENCE_CHAT_ARGS ?= --device cpu --max-new-tokens 8
+LFM2_CMODEL_CHAT_ARGS ?= --max-new-tokens 1
+LFM2_CMODEL_CC ?= cc
+LFM2_CMODEL_DIR ?= $(PROJECT_ROOT)/.work/lfm2_cmodel_chat_qlt1_ordered_20260909
+LFM2_CMODEL_RUNNER := $(LFM2_CMODEL_DIR)/lfm2_static_decode_session_cmodel_runner
+LFM2_CMODEL_POSITION_MANIFEST ?= $(LFM2_CMODEL_DIR)/position_package_p00_p11.json
 
 test: compiler-test cmodel-test driver-test relocation-test rtl-test
 
@@ -184,6 +198,40 @@ qwen3-chat-python: qwen3-chat-python-build
 			--python "$(QWEN3_CHAT_PYTHON)" \
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
 			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_PYTHON_ARGS)
+
+lfm2-reference-chat:
+	@test -f "$(LFM2_MODEL)" || \
+		{ echo "missing $(LFM2_MODEL)" >&2; exit 1; }
+	PYTHONPATH="$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR)" \
+		"$(LFM2_CHAT_PYTHON)" \
+			compiler/examples/lfm2_350m/lfm2_reference_chat.py \
+			--model "$(LFM2_MODEL)" $(LFM2_REFERENCE_CHAT_ARGS)
+
+cmodel/build/libnpu_cmodel.a:
+	$(MAKE) -C cmodel build/libnpu_cmodel.a
+
+$(LFM2_CMODEL_RUNNER): Makefile \
+		compiler/tests/lfm2_static_decode_session_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a
+	mkdir -p "$(dir $@)"
+	$(LFM2_CMODEL_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include compiler/tests/lfm2_static_decode_session_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a -lm -o "$@"
+
+lfm2-cmodel-chat-build: $(LFM2_CMODEL_RUNNER)
+
+lfm2-cmodel-chat: lfm2-cmodel-chat-build
+	@test -f "$(LFM2_MODEL)" || \
+		{ echo "missing $(LFM2_MODEL)" >&2; exit 1; }
+	@test -f "$(LFM2_CMODEL_POSITION_MANIFEST)" || \
+		{ echo "missing $(LFM2_CMODEL_POSITION_MANIFEST)" >&2; exit 1; }
+	PYTHONPATH="$(TRADITIONAL_COMPILER_DIR)" \
+		"$(LFM2_CHAT_PYTHON)" \
+			compiler/examples/lfm2_350m/lfm2_cmodel_chat.py \
+			--model "$(LFM2_MODEL)" \
+			--runner "$(LFM2_CMODEL_RUNNER)" \
+			--position-manifest "$(LFM2_CMODEL_POSITION_MANIFEST)" \
+			$(LFM2_CMODEL_CHAT_ARGS)
 
 clean:
 	$(MAKE) -C cmodel clean

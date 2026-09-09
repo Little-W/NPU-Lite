@@ -18,6 +18,15 @@ python3 compiler/examples/lfm2_350m/lfm2_reference_chat.py \
   --prompt '你好'
 ```
 
+仓库根目录也提供等价的 make 入口。默认进入 CPU 交互对话；单轮参数通过
+`LFM2_REFERENCE_CHAT_ARGS` 传入：
+
+```bash
+make lfm2-reference-chat
+make lfm2-reference-chat \
+  LFM2_REFERENCE_CHAT_ARGS="--device cpu --max-new-tokens 2 --prompt '你好'"
+```
+
 不传 `--prompt` 即进入交互模式，支持 `/help`、`/clear` 和 `/exit`。每一轮在
 流式文本后输出 `raw_ids`、首个 `next_token`、ChatML prompt token 数、实际生成 token
 数和主机 wall time。终止的 `<|im_end|>`/EOS ID 会保留在 `raw_ids` 中以便诊断，但不会
@@ -65,6 +74,13 @@ python3 compiler/examples/lfm2_350m/lfm2_cmodel_chat.py \
   --position-manifest "$PWD/.work/lfm2_cmodel_chat_qlt1_ordered_20260909/position_package_p00_p11.json" \
   --max-new-tokens 2 \
   --prompt '你好'
+```
+
+同一根目录 make 目标会先构建 CModel session runner，再进入交互终端；单轮测试例如：
+
+```bash
+make lfm2-cmodel-chat \
+  LFM2_CMODEL_CHAT_ARGS="--max-new-tokens 2 --prompt '你好'"
 ```
 
 `--position-manifest` 必须是编译器生成的
