@@ -422,6 +422,15 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   UTF-8 分片流式输出、history rollback 和 context reservation。reference 每个 token 重算完整保留前缀，故它的
   host 时间不代表 CModel/RTL/SoC cycle 或 NPU token/s。
 
+### LFM2 reference 对话上下文上限
+
+- `lfm2_reference_chat.py` 不再把 1024 作为隐式保留上下文上限。未传
+  `--max-context-tokens` 时，它读取 GGUF `lfm2.context_length`（当前模型为 128000）；
+  显式传入的更小值仍用于开发期历史裁剪，超过 GGUF 架构上限会被拒绝。
+- 因此 `--max-new-tokens 1024` 会为 ChatML prompt 保留实际模型上下文空间，而不再因
+  `1024 - 1024 + 1` 只剩一个 prompt token 而拒绝“你好”。reference 仍按每个生成 token
+  重算完整前缀，长生成的主机运行时间不应被解释为 NPU 或 SoC 性能。
+
 ### LFM2 对话 make 入口
 
 - 根目录 `make lfm2-reference-chat` 运行原生 GGUF Python/CPU reference；

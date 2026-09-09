@@ -36,7 +36,6 @@ import lfm2_cmodel_chat as chatml
 
 
 DEFAULT_MAX_NEW_TOKENS = 8
-DEFAULT_MAX_CONTEXT_TOKENS = 1024
 DEFAULT_VOCABULARY_CHUNK = 2048
 
 
@@ -216,6 +215,33 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
+def _resolve_maximum_context_tokens(
+    requested_context_tokens: int | None, model_context_tokens: object
+) -> int:
+    """Resolve the chat budget without silently shrinking a GGUF context.
+
+    The GGUF context declaration is the architecture limit.  A development
+    frontend may request a smaller retained history explicitly, but an omitted
+    command-line option must not turn a long generation request into a
+    one-token prompt budget merely because an arbitrary UI default was small.
+    """
+
+    if isinstance(model_context_tokens, bool) or not isinstance(
+        model_context_tokens, int
+    ) or model_context_tokens < 1:
+        raise LFM2ReferenceChatError(
+            "GGUF LFM2 context length metadata is malformed"
+        )
+    if requested_context_tokens is None:
+        return model_context_tokens
+    if requested_context_tokens > model_context_tokens:
+        raise LFM2ReferenceChatError(
+            f"requested {requested_context_tokens} context tokens exceeds GGUF limit "
+            f"{model_context_tokens}"
+        )
+    return requested_context_tokens
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=_path_argument, help="LFM2 GGUF")
@@ -231,8 +257,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-context-tokens",
         type=_positive_int,
-        default=DEFAULT_MAX_CONTEXT_TOKENS,
-        help="bounded retained ChatML token count including generated prefix",
+        default=None,
+        help=(
+            "bounded retained ChatML token count including generated prefix "
+            "(default: GGUF-declared LFM2 context limit)"
+        ),
     )
     parser.add_argument(
         "--vocabulary-chunk",
@@ -262,19 +291,15 @@ def _make_chat(args: argparse.Namespace) -> LFM2ReferenceChat:
         raise LFM2ReferenceChatError(
             f"cannot initialize native GGUF reference: {error}"
         ) from error
-    model_context = reference.model.metadata.get("lfm2.context_length")
-    if isinstance(model_context, bool) or not isinstance(model_context, int):
-        raise LFM2ReferenceChatError("GGUF LFM2 context length metadata is malformed")
-    if args.max_context_tokens > model_context:
-        raise LFM2ReferenceChatError(
-            f"requested {args.max_context_tokens} context tokens exceeds GGUF limit "
-            f"{model_context}"
-        )
+    maximum_context_tokens = _resolve_maximum_context_tokens(
+        args.max_context_tokens,
+        reference.model.metadata.get("lfm2.context_length"),
+    )
     return LFM2ReferenceChat(
         tokenizer,
         reference,
         maximum_new_tokens=args.max_new_tokens,
-        maximum_context_tokens=args.max_context_tokens,
+        maximum_context_tokens=maximum_context_tokens,
         vocabulary_chunk=args.vocabulary_chunk,
         system_prompt=args.system_prompt,
     )

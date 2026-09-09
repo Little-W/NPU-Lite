@@ -212,6 +212,27 @@ class LFM2ReferenceChatTests(unittest.TestCase):
                 maximum_context_tokens=8,
             )
 
+    def test_omitted_context_uses_the_gguf_architecture_limit(self) -> None:
+        # A long generation must retain room for its prompt.  In particular,
+        # --max-new-tokens 1024 must not inherit the old 1024-token UI cap and
+        # reduce every prompt to a one-token budget.
+        self.assertEqual(
+            reference_chat._resolve_maximum_context_tokens(None, 128000), 128000
+        )
+        self.assertEqual(
+            reference_chat._resolve_maximum_context_tokens(4096, 128000), 4096
+        )
+
+    def test_context_resolver_rejects_invalid_or_oversized_values(self) -> None:
+        with self.assertRaisesRegex(
+            reference_chat.LFM2ReferenceChatError, "exceeds GGUF limit"
+        ):
+            reference_chat._resolve_maximum_context_tokens(128001, 128000)
+        with self.assertRaisesRegex(
+            reference_chat.LFM2ReferenceChatError, "metadata is malformed"
+        ):
+            reference_chat._resolve_maximum_context_tokens(None, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

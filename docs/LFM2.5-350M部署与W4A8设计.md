@@ -1,5 +1,8 @@
 # LFM2.5-350M 部署与 W4A8/W6A8 设计
 
+实际导出、CModel、裸机和 Verilator 操作步骤见
+[LFM2.5-350M 部署与运行指南](LFM2.5-350M部署与运行指南.md)。
+
 ## 1. 目标与量化原则
 
 目标模型为 `LFM2.5-350M-QAD-Q4_0.gguf`，目标平台频率为 100 MHz，持续解码目标为 2 token/s。部署采用 INT8 activation 与 INT4 weight 的 W4A8 Matrix 路径；模型编译阶段完成权重解析、布局转换、地址分配、scale 参数生成和静态指令调度，裸机软件只提交编译后的 NPU 程序并处理中断或轮询。

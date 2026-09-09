@@ -38,8 +38,10 @@ token 数。这个实现的 host 时间不能换算为 CModel cycle、RTL SoC cy
 也不等同于 W4A8 static graph 的数值结果。它用于将原生 GGUF float32 Argmax 与量化编译、
 CModel 和 RTL 输出逐项对照。
 
-`--max-context-tokens` 默认 1024，且不能超过 GGUF 声明的 context limit；reference 的
-计算量随保留前缀增长，进行快速数值定位时建议把 `--max-new-tokens` 设为 1 或 2。
+未指定 `--max-context-tokens` 时，终端使用 GGUF 声明的 LFM2 context limit（当前模型为
+128000），不会用任意 UI 默认值压缩 prompt 预算。可显式传入更小的数值以限制保留历史；
+该数值不能超过 GGUF limit。reference 每生成一个 token 都重算完整保留前缀，计算量和内存
+需求会随前缀显著增长，进行快速数值定位时建议把 `--max-new-tokens` 设为 1 或 2。
 
 ## CModel 对话终端
 
