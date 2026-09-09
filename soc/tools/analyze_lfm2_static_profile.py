@@ -25,6 +25,7 @@ from typing import Any, Mapping
 STAGE_PREFIX = "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE"
 FULL_PASS_PREFIX = "VERILATOR_SOC_LFM2_STATIC_FULL_PASS"
 UART_PASS_MARKER = "SOC_LFM2_STATIC_DECODE_PASS tokens=1"
+RAW_TOKEN_PREFIX = "SOC_LFM2_STATIC_DECODE_TOKEN last_token_id="
 
 
 class LFM2ProfileError(ValueError):
@@ -39,6 +40,7 @@ class CompletedProfile:
     full_pass: Mapping[str, Any]
     stages: tuple[Mapping[str, Any], ...]
     uart_line: str
+    raw_token_id: int | None
 
 
 def _parse_value(value: str) -> int | float | str:
@@ -105,7 +107,21 @@ def load_completed_profile(log_path: Path) -> CompletedProfile:
     ]
     if len(uart_lines) != 1:
         raise LFM2ProfileError(f"log has no UART marker: {UART_PASS_MARKER}")
-    profile = CompletedProfile(log_path, full_passes[-1], stages, uart_lines[0])
+    raw_token_ids = [
+        int(match.group(1))
+        for line in text.splitlines()
+        if (match := re.fullmatch(re.escape(RAW_TOKEN_PREFIX) + r"([0-9]+)",
+                                  line.strip()))
+    ]
+    if len(raw_token_ids) > 1:
+        raise LFM2ProfileError("log has more than one raw token ID record")
+    profile = CompletedProfile(
+        log_path,
+        full_passes[-1],
+        stages,
+        uart_lines[0],
+        raw_token_ids[0] if raw_token_ids else None,
+    )
     _validate(profile)
     return profile
 
@@ -239,6 +255,13 @@ def render_markdown(profile: CompletedProfile) -> str:
         "| Stage | 类型 | 命令 | Cycle | Program 占比 | DMA | Matrix | Complex | Engine 并集 | AXI read | PE issue |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
+    if profile.raw_token_id is None:
+        lines.insert(
+            4,
+            "- 原始 token ID：该旧固件未打印；本报告只能证明 tokenizer 输出和 token 数。",
+        )
+    else:
+        lines.insert(4, f"- UART 原始 token ID：{profile.raw_token_id}。")
     for stage in profile.stages:
         cycles = _value(stage, "stage_cycles")
         stage_pe_issues = _value(stage, "stage_matrix_pe_issue") + _value(
@@ -285,13 +308,27 @@ def _parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--output", type=Path, help="write Markdown report here instead of stdout"
     )
+    parser.add_argument(
+        "--expected-token",
+        type=int,
+        help="require one UART raw token ID matching this expected argmax",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     arguments = _parse_arguments()
     try:
-        report = render_markdown(load_completed_profile(arguments.log))
+        profile = load_completed_profile(arguments.log)
+        if arguments.expected_token is not None:
+            if profile.raw_token_id is None:
+                raise LFM2ProfileError("log has no UART raw token ID record")
+            if profile.raw_token_id != arguments.expected_token:
+                raise LFM2ProfileError(
+                    "UART raw token ID does not match expected value "
+                    f"{arguments.expected_token}"
+                )
+        report = render_markdown(profile)
     except LFM2ProfileError as error:
         print(f"analyze_lfm2_static_profile: {error}")
         return 2

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,21 +21,28 @@ sys.modules[SPEC.name] = PROFILE
 SPEC.loader.exec_module(PROFILE)
 
 
-def _completed_log(uart_line: str = "SOC_LFM2_STATIC_DECODE_PASS tokens=1 fixed_position=16") -> str:
-    return "\n".join(
+def _completed_log(
+    uart_line: str = "SOC_LFM2_STATIC_DECODE_PASS tokens=1 fixed_position=16",
+    raw_token_id: int | None = 535,
+) -> str:
+    records = [
+        "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE "
+        "stage=embedding kind=embedding completed=1 stage_command_count=1 "
+        "stage_profile_started=1 stage_cycles=10 "
+        "stage_dma_active=2 stage_any_engine_active=4 "
+        "stage_axi_read_bytes=16 stage_matrix_pe_issue=0 "
+        "stage_vector_pe_issue=0",
+        "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE "
+        "stage=tail kind=argmax completed=3 stage_command_count=2 "
+        "stage_profile_started=1 stage_cycles=20 "
+        "stage_complex_active=5 stage_any_engine_active=6 "
+        "stage_axi_read_bytes=8 stage_matrix_pe_issue=1 "
+        "stage_vector_pe_issue=0",
+    ]
+    if raw_token_id is not None:
+        records.append(f"SOC_LFM2_STATIC_DECODE_TOKEN last_token_id={raw_token_id}")
+    records.extend(
         (
-            "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE "
-            "stage=embedding kind=embedding completed=1 stage_command_count=1 "
-            "stage_profile_started=1 stage_cycles=10 "
-            "stage_dma_active=2 stage_any_engine_active=4 "
-            "stage_axi_read_bytes=16 stage_matrix_pe_issue=0 "
-            "stage_vector_pe_issue=0",
-            "VERILATOR_SOC_LFM2_STATIC_STAGE_DONE "
-            "stage=tail kind=argmax completed=3 stage_command_count=2 "
-            "stage_profile_started=1 stage_cycles=20 "
-            "stage_complex_active=5 stage_any_engine_active=6 "
-            "stage_axi_read_bytes=8 stage_matrix_pe_issue=1 "
-            "stage_vector_pe_issue=0",
             uart_line,
             "VERILATOR_SOC_LFM2_STATIC_FULL_PASS cycles=1000 "
             "token_program_commands=3 accepted=3 submitted=3 completed=3 "
@@ -55,6 +63,7 @@ def _completed_log(uart_line: str = "SOC_LFM2_STATIC_DECODE_PASS tokens=1 fixed_
             "",
         )
     )
+    return "\n".join(records)
 
 
 class AnalyzeLFM2StaticProfileTests(unittest.TestCase):
@@ -63,12 +72,33 @@ class AnalyzeLFM2StaticProfileTests(unittest.TestCase):
             log_path = Path(temporary) / "full.log"
             log_path.write_text(_completed_log(), encoding="utf-8")
             profile = PROFILE.load_completed_profile(log_path)
+            self.assertEqual(profile.raw_token_id, 535)
             self.assertEqual(profile.uart_line, "SOC_LFM2_STATIC_DECODE_PASS tokens=1 fixed_position=16")
             self.assertEqual([stage["stage"] for stage in profile.stages], ["embedding", "tail"])
             report = PROFILE.render_markdown(profile)
+            self.assertIn("UART 原始 token ID：535", report)
             self.assertIn("Token 静态程序：3 条命令", report)
             self.assertIn("| embedding | embedding | 1 | 10 |", report)
             self.assertIn("| tail | argmax | 2 | 20 |", report)
+
+    def test_command_line_checks_expected_raw_token(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "full.log"
+            log_path.write_text(_completed_log(), encoding="utf-8")
+            command = [
+                sys.executable,
+                str(TOOLS / "analyze_lfm2_static_profile.py"),
+                str(log_path),
+                "--expected-token",
+                "535",
+            ]
+            good = subprocess.run(command, check=False, capture_output=True, text=True)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            bad = subprocess.run(
+                command[:-1] + ["534"], check=False, capture_output=True, text=True
+            )
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("does not match", bad.stdout)
 
     def test_rejects_missing_or_non_line_uart_marker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
