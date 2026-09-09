@@ -2,10 +2,11 @@
 """Run one Qwen2.5 decode position through the AWQ Linear CModel image.
 
 The prompt prefix is evaluated by the official affine-AWQ Python oracle to
-construct the KV cache.  During the final prompt position every decoder
-Linear is replaced by the compiler-generated W4A8 command stream executed by
-the functional CModel.  Remaining transformer operations and ``lm_head`` are
-kept in the oracle for this staged integration gate.
+construct the KV cache.  During the final prompt position every composed
+Linear, including the compiler-quantized W4A8 LM Head when present, is
+replaced by the generated command stream executed by the functional CModel.
+The embedding and non-Linear transformer operators remain in the oracle for
+this staged integration gate.
 """
 
 from __future__ import annotations
@@ -371,6 +372,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cmodel_matrix_mac_active_cycles": stream.matrix_mac_active_cycles,
         "cmodel_segments": stream.segment_count,
         "executed_linears": len(substitution.executed),
+        "lm_head_on_cmodel": any(
+            plan.get("name") == "lm_head" for plan in document["linears"]
+        ),
         "oracle_token_id": oracle_token,
         "oracle_token_text": tokenizer.decode([oracle_token], skip_special_tokens=False),
         "prompt": args.prompt,

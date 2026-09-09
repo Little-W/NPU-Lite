@@ -64,6 +64,7 @@ QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_ca
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN25_CHAT_CXX ?= c++
@@ -246,7 +247,7 @@ $(QWEN25_NPU_COMPOSITION)/composition.json: \
 			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
 			--awq-manifest "$(QWEN25_AWQ_MANIFEST)" \
 			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
-			--output-dir "$(QWEN25_NPU_COMPOSITION)"
+			--output-dir "$(QWEN25_NPU_COMPOSITION)" --include-lm-head
 
 $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/run.py \
@@ -311,7 +312,8 @@ qwen25-cmodel-first-token: qwen25-deploy-package
 			--model "$(QWEN25_AWQ_CHECKPOINT)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
-			--runner "$(QWEN25_AWQ_STREAM_RUNNER)"
+			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"

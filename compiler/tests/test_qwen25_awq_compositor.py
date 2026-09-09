@@ -24,6 +24,7 @@ from compiler.tvm_backend.qwen25_awq_compositor import (
     compose_model,
     plan_model_composition,
     verify_composition_hash,
+    _quantize_dense_symmetric_w4,
 )
 from compiler.tvm_backend.qwen25_w4a8_calibration import (
     FORMAT as CALIBRATION_FORMAT,
@@ -163,6 +164,19 @@ def _real_composition() -> Path | None:
 
 @unittest.skipUnless(save_file is not None, "safetensors is required")
 class Qwen25AwqCompositorTests(unittest.TestCase):
+    def test_dense_lm_head_is_offline_quantized_per_group(self) -> None:
+        dense = np.zeros((3, 128), dtype=np.float16)
+        dense[0] = np.linspace(-1.0, 1.0, 128, dtype=np.float16)
+        dense[1] = 0.5
+        weights = _quantize_dense_symmetric_w4(dense, group_size=64)
+        self.assertEqual(weights.codes.shape, (128, 3))
+        self.assertEqual(weights.zero_points.shape, (2, 3))
+        self.assertTrue(np.all(weights.zero_points == 8))
+        restored = (
+            weights.codes.astype(np.float32) - weights.zero_points.repeat(64, axis=0)
+        ) * weights.scales.repeat(64, axis=0)
+        self.assertLess(float(np.max(np.abs(restored.T - dense))), 0.08)
+
     def test_single_linear_artifacts_compile_and_use_only_npu_data_movement(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -339,7 +353,9 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         assert root is not None
         result = json.loads((root / "composition.json").read_text(encoding="utf-8"))
         self.assertTrue(verify_composition_hash(result))
-        self.assertEqual(result["coverage"]["linear_count"], 168)
+        self.assertEqual(result["coverage"]["linear_count"], 169)
+        self.assertEqual(result["coverage"]["lm_head_linear_count"], 1)
+        self.assertEqual(result["linears"][-1]["name"], "lm_head")
         self.assertEqual(result["coverage"]["linear_with_bias_count"], 72)
         self.assertEqual(result["execution_contract"]["cpu_tensor_copy_operations"], 0)
         self.assertEqual(result["execution_contract"]["numeric_fallback_operations"], 0)

@@ -34,6 +34,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 from compiler.traditional import npu_assembler
 from compiler.tvm_backend.awq_safetensors_manifest import MANIFEST_FORMAT
 from compiler.tvm_backend.awq_w4a8_lowering import (
+    AwqGemmWeights,
     MatrixRequantProfileWindow,
     load_awq_gemm_safetensors,
     lower_awq_w4a8_linear,
@@ -464,6 +465,93 @@ def _quantize_bias(values: np.ndarray | None, n: int, scale: float) -> np.ndarra
     return np.ascontiguousarray(rounded.astype("<i4"))
 
 
+def _calibrated_scale(calibration: Mapping[str, Any], name: str) -> float:
+    tensors = calibration.get("tensors")
+    if not isinstance(tensors, Sequence) or isinstance(tensors, (str, bytes)):
+        raise Qwen25AwqCompositionError("calibration has no tensors array")
+    for tensor in tensors:
+        if isinstance(tensor, Mapping) and tensor.get("name") == name:
+            quantization = tensor.get("quantization")
+            if not isinstance(quantization, Mapping):
+                break
+            if quantization.get("zero_point") != 0:
+                raise Qwen25AwqCompositionError(
+                    f"{name} requires symmetric INT8 zero_point=0"
+                )
+            return _positive_scale(quantization.get("scale"), f"{name}.scale")
+    raise Qwen25AwqCompositionError(f"calibration tensor {name!r} is missing")
+
+
+def _quantize_dense_symmetric_w4(
+    values: np.ndarray, *, group_size: int
+) -> AwqGemmWeights:
+    """Offline-quantize an [N,K] dense projection into canonical [K,N] W4."""
+
+    dense = np.asarray(values)
+    if dense.ndim != 2 or dense.shape[0] <= 0 or dense.shape[1] <= 0:
+        raise Qwen25AwqCompositionError("dense LM Head weight must be rank 2 [N,K]")
+    if group_size <= 0 or group_size % 64 or dense.shape[1] % group_size:
+        raise Qwen25AwqCompositionError(
+            "dense LM Head K and group_size must form aligned complete groups"
+        )
+    if not np.all(np.isfinite(dense)):
+        raise Qwen25AwqCompositionError("dense LM Head contains non-finite values")
+    n, k = (int(value) for value in dense.shape)
+    group_count = k // group_size
+    codes = np.empty((k, n), dtype=np.uint8)
+    scales = np.empty((group_count, n), dtype=np.float64)
+    for group in range(group_count):
+        first = group * group_size
+        stop = first + group_size
+        block = np.asarray(dense[:, first:stop], dtype=np.float32)
+        scale = np.max(np.abs(block), axis=1) / np.float32(7.0)
+        scale = np.maximum(scale, np.finfo(np.float32).tiny)
+        quantized = np.clip(np.rint(block / scale[:, None]), -7, 7).astype(
+            np.int8
+        )
+        codes[first:stop, :] = (quantized.astype(np.int16) + 8).astype(
+            np.uint8
+        ).T
+        scales[group, :] = scale
+    return AwqGemmWeights(
+        codes=codes,
+        zero_points=np.full((group_count, n), 8, dtype=np.uint8),
+        scales=scales,
+        group_size=group_size,
+    )
+
+
+def _lm_head_plan(
+    plan: ModelCompositionPlan, reader: _CheckpointReader
+) -> tuple[LinearPlan, AwqGemmWeights]:
+    group_size = _int_value(
+        plan.manifest.get("quantization", {}).get("declared_group_size"),
+        "manifest.quantization.declared_group_size",
+    )
+    weights = _quantize_dense_symmetric_w4(
+        reader.read("lm_head.weight"), group_size=group_size
+    )
+    return (
+        LinearPlan(
+            name="lm_head",
+            layer=EXPECTED_LAYER_COUNT,
+            projection="lm_head",
+            k=weights.k,
+            n=weights.n,
+            group_size=weights.group_size,
+            group_count=weights.group_count,
+            has_bias=False,
+            activation_scale=_calibrated_scale(
+                plan.calibration, "model.norm.output"
+            ),
+            activation_zero_point=0,
+            output_scale=_calibrated_scale(plan.calibration, "lm_head.output"),
+            output_zero_point=0,
+        ),
+        weights,
+    )
+
+
 def _tensor(
     addr: int,
     space: str,
@@ -864,6 +952,7 @@ def compose_model(
     *,
     expected_linear_count: int = EXPECTED_LINEAR_COUNT,
     expected_layer_count: int = EXPECTED_LAYER_COUNT,
+    include_lm_head: bool = False,
 ) -> dict[str, Any]:
     """Write deterministic segmented images and assembler documents."""
 
@@ -875,6 +964,10 @@ def compose_model(
     )
     checkpoint_path = Path(checkpoint).resolve()
     reader = _CheckpointReader(checkpoint_path)
+    if not isinstance(include_lm_head, bool):
+        raise Qwen25AwqCompositionError("include_lm_head must be a boolean")
+    lm_head = _lm_head_plan(plan, reader) if include_lm_head else None
+    emitted_linears = plan.linears + (() if lm_head is None else (lm_head[0],))
     destination = Path(output_directory).resolve()
     if destination.exists():
         raise Qwen25AwqCompositionError(f"output directory already exists: {destination}")
@@ -903,12 +996,17 @@ def compose_model(
             maximum_k = 0
             maximum_weight_tile_bytes = 0
             maximum_n = 0
-            for linear_index, linear in enumerate(plan.linears):
+            for linear_index, linear in enumerate(emitted_linears):
+                linear_weights = (
+                    lm_head[1]
+                    if lm_head is not None and linear.name == "lm_head"
+                    else load_awq_gemm_safetensors(
+                        checkpoint_path, linear.name, group_size=linear.group_size
+                    )
+                )
                 lowering = lower_awq_w4a8_linear(
                     linear.name,
-                    load_awq_gemm_safetensors(
-                        checkpoint_path, linear.name, group_size=linear.group_size
-                    ),
+                    linear_weights,
                     activation_scale=linear.activation_scale,
                     activation_zero_point=linear.activation_zero_point,
                     output_scale=linear.output_scale,
@@ -941,9 +1039,13 @@ def compose_model(
                 for first in range(0, len(tile_starts), segment_tile_count):
                     selected_tiles = tile_starts[first : first + segment_tile_count]
                     segment_index = len(segments_output)
+                    segment_prefix = (
+                        "lm_head" if linear.name == "lm_head"
+                        else f"l{linear.layer}_{linear.projection}"
+                    )
                     segment_name = (
-                        f"l{linear.layer}_{linear.projection}_"
-                        f"c{selected_tiles[0]}_{min(linear.n, selected_tiles[-1] + 16)}"
+                        f"{segment_prefix}_c{selected_tiles[0]}_"
+                        f"{min(linear.n, selected_tiles[-1] + 16)}"
                     )
                     document, segment = _segment_document(
                         plan=linear,
@@ -1088,7 +1190,10 @@ def compose_model(
                 "calibration_sha256": plan.calibration["calibration_sha256"],
             },
             "scope": {
-                "implemented": "all_awq_linear_projections",
+                "implemented": (
+                    "all_awq_linear_projections_and_w4a8_lm_head"
+                    if include_lm_head else "all_awq_linear_projections"
+                ),
                 "complete_transformer_graph": False,
                 "first_token_validated": False,
             },
@@ -1128,6 +1233,7 @@ def compose_model(
             "coverage": {
                 "layer_count": len({linear.layer for linear in plan.linears}),
                 "linear_count": len(linears_output),
+                "lm_head_linear_count": int(include_lm_head),
                 "linear_with_bias_count": sum(linear.has_bias for linear in plan.linears),
                 "segment_count": len(segments_output),
                 "matrix_command_count": total_operations.get("direct_gemm", 0),
@@ -1155,6 +1261,11 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--awq-manifest", required=True, type=Path)
     parser.add_argument("--calibration", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument(
+        "--include-lm-head",
+        action="store_true",
+        help="offline-quantize the dense tied LM Head into native W4A8",
+    )
     return parser.parse_args(argv)
 
 
@@ -1166,6 +1277,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.awq_manifest,
             arguments.calibration,
             arguments.output_dir,
+            include_lm_head=arguments.include_lm_head,
         )
     except Qwen25AwqCompositionError as error:
         print(f"qwen25_awq_compositor: {error}", file=sys.stderr)

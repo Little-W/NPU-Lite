@@ -905,3 +905,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   431,424 降至 **224,760**，100 MHz 等效由 2.524 提升为 **2.920 token/s**。
   这为尚未接入的 INT4 `lm_head`、Complex 算子和 SoC 控制开销释放约 537 万周期，完整
   模型仍须以 50,000,000 cycles/token 的 SoC 门禁验收。
+## 2026-09-10：Qwen2.5 tied LM Head 离线 W4A8 与 CModel 首 token
+
+- Qwen2.5 AWQ 检查点中的 168 个 Decoder Linear 已经是 affine INT4 AWQ，tied
+  `lm_head.weight` 仍以 `[151936,896]` FP16 保存。compositor 新增纯编译期转换：按
+  AWQ 的 128 个 K 元素分组、逐输出通道计算对称 scale，将权重转换为 signed
+  `-7..7` 并用 UINT4 code/zero-point 8 表示，随后复用 Matrix W4A8、INT32
+  partial 和 MQR1 重量化通路。运行时不执行 FP16 LM Head，也不动态计算量化参数。
+- 静态制品现在包含 **169 个 Linear、3,216 个 segment、241,192 个 Direct Matrix
+  command**；W4 权重 246,980,608 byte，MQR1/bias 参数 48,133,120 byte。输入
+  “你好”的一轮真实 CModel final-position 验证输出 token **108386（“你好”）**，与
+  官方 AWQ oracle 完全一致，证明新增 LM Head 没有改变首 token top-1。
+- 加入完整词表投影后的测量为 **47,312,048 cycle，2.1136 token/s@100 MHz**：读取
+  295,360,384 byte，stream read 45,008,388 cycle、311,090 transaction，Matrix
+  MAC active 964,768 cycle。该结果没有达到 40,000,000-cycle CModel 门槛，因而
+  `qwen25-cmodel-first-token` 继续返回失败；它是可复现的性能缺口而不是通过记录。
+- 本阶段仍由官方 AWQ oracle 提供 prompt prefix KV、Embedding、RMSNorm、RoPE、
+  Attention、Softmax、SwiGLU 和残差语义，故不能称为完整 NPU token。下一阶段先用
+  双窗口/长 burst 流水隐藏每个权重 panel 的 DDR 首拍空洞，再将这些非 Linear
+  节点逐项替换为静态 Complex/Matrix 指令。
