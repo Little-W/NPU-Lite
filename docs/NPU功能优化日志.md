@@ -323,3 +323,12 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   周期之和等于并集且 `matrix_two_inflight=0`，说明当前 ordered 图没有任务级跨引擎重叠。上述 token/s
   不含真实 DDR 时延、带宽和板级时序，不能称为板级性能。详见
   [LFM2.5-350M SoC首Token仿真性能分析](LFM2.5-350M%20SoC首Token仿真性能分析.md)。
+
+### LFM 静态 linear backbone 镜像 golden 修正
+
+- `test_all_real_linears_form_one_sequencer_program` 的命令数 **83,565**、镜像长度
+  **1,337,040 byte** 和 16 条 `SET_WEIGHT_WINDOW` 均未变化；重新生成的确定性镜像 SHA-256 为
+  `b5afb2ec144fbe053ff216a066a80f1ec37db190d2df99e366161e31ba173676`，原断言
+  `60b317…` 已过期。
+- 在当前树和会话化 ordered CModel 工作之前的 `8f82062` 上均可复现同一 SHA 不匹配，故此次只更新
+  既有 golden，不改变 linear frontend、命令排序或 CModel 会话的功能行为。

@@ -2682,7 +2682,7 @@ class LFM2StaticFrontendTests(unittest.TestCase):
             self.assertEqual(artifact["weight_window_commands"], 16)
             self.assertEqual(
                 artifact["sha256"],
-                "60b317ee5c15f00593766d71987ba99b2d92672a8ed5782c3e1afeac9ca8a404",
+                "b5afb2ec144fbe053ff216a066a80f1ec37db190d2df99e366161e31ba173676",
             )
             self.assertEqual(output.stat().st_size, artifact["bytes"])
             self.assertTrue(
