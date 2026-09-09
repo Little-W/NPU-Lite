@@ -1135,3 +1135,23 @@ CPU 浮点 math 均为 0。
 新增 two-tensor toy/monkeypatch 门禁，覆盖直接 tail、嵌套完整程序的相同副本、冲突副本
 和损坏 checksum；无需每次重写真实权重镜像。真实 GGUF/calibration 也只生成静态参数和
 tail metadata，确认输出一条 64-byte patch。本项未修改 RTL，不计作面积或时序优化。
+### 2026-09-09：LFM2 静态片段 2 token/s 严格周期预算
+
+以真实 GGUF/校准参数导出的 ShortConv、Attention、末级 RMSNorm、Q6_K LM Head 和
+Argmax 静态 cmd128 片段，已在参考 CModel（1 MiB L1、16 bank、两周期 L1）逐段复跑。
+4K context 的自包含组件保守和为 367,525 条命令、129,471,829 cycle，即 100 MHz 下
+0.772 token/s；2K 为 228,517 条、114,389,077 cycle。该 CModel 只使用理想 8 byte/cycle
+DMA 与固定事务延迟，未接入 SoC DDR 仲裁和时序，因而不是 SoC 端到端结果，但已严格证明
+现有 ordered 的 DMA→Matrix→Complex 拼接无法满足 ≤50,000,000-cycle/token 的 2 token/s
+要求。
+
+4K 组件的 task active 周期归因显示 DMA 为 123,405,828、Matrix 为 567,808、Complex
+为 5,062,904、Vector 为 67,712 cycle；再加每条命令的准入周期后正好恢复总数。关键
+并非削减 Matrix MAC，而是让 DMA、Matrix 与 Complex 对 K tile、权重 block 和 partial
+FIFO 流水重叠。原生 Q4_0/Q6_K、4K KV 和当前 5,880,400-byte program image 在
+640 MB/s 下的纯传输下界为 38,746,493 cycle；加 2.4M 收尾目标为 41,146,493 cycle，
+仍可达到 2.430 token/s。最先的门禁是将 4K Attention core 从 5,028,549 压入每层
+655,360-cycle K/V 读取窗口，再将 LM Head 从 31,322,132 压入 8,601,600-cycle 原生
+Q6 读取窗口。详细的实测、下界和不可相加的收敛差额记录在
+[LFM2.5-350M_2token性能预算.md](LFM2.5-350M_2token性能预算.md)。本项未修改 RTL，
+不计作面积或时序优化。

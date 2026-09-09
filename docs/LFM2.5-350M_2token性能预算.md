@@ -4,7 +4,9 @@
 
 稳态 decode 的目标是 100 MHz 下每个新 token 不超过 50,000,000 cycle，即至少 2 token/s。prefill 单独计量。
 
-当前代码还不能证明已经达到目标。真实 GGUF 权重按现有 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。仓库目前也没有完整的 LFM decode 图及可执行的整 token program，因此这些数字是逐张量展开后的精确计划值和局部 RTL 实测值，不是整 token 实测结果。
+当前代码还不能证明已经达到目标。2026-09-09 对已能生成的真实静态片段逐段执行参考 CModel：4K context 的独立片段串行合计为 **129,471,829 cycle/token**，即 **0.772 token/s**；2K 为 **114,389,077 cycle/token**，即 0.874 token/s。它比 50,000,000-cycle 目标多 79,471,829 cycle。这个结果使用 CModel 的理想 8 byte/cycle DMA 估算和固定事务延迟，不接入 SoC DDR 控制器时序、仲裁或命令取指；它反映当前 cmd128 顺序、L1/engine 模型和任务依赖，已足以证明“把现有片段按当前 ordered 方式拼接”不能实现 2 token/s。
+
+真实 GGUF 权重按旧 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。仓库目前尚无一份将 16 层、末级 Norm、LM Head 和 Argmax 真正连续汇编并执行的整 token program；因此本页的 129,471,829 是可执行组件的严格保守和，不冒充 SoC 整 token 实测值。
 
 可实现方案采用以下五项强制条件：
 
@@ -14,7 +16,7 @@
 4. Matrix partial 通过片上双缓冲直接交给 Complex，FP32 目标累加器跨 block 驻留，Complex 归约持续吞吐不低于 0.5 element/cycle；
 5. 一个 token 由一份常驻静态 program 完成，CPU 每 token 只写 token id、position、valid context 并执行一次启动和一次完成处理。
 
-满足上述条件时，context=4096 的设计预算为 40,436,132 cycle/token，对应 2.473 token/s，余量为 9,563,868 cycle。Complex 若只达到 0.4 element/cycle，采用逐层相关关系计算后为 42,320,292 cycle/token，对应 2.363 token/s，仍保留 7,679,708 cycle。当前展开存储在相同条件下只有 2,252,508 cycle 余量，因此正式实现应以原生压缩存储为主。
+旧版 40,436,132-cycle 预算只计入 83,456 条线性计划的 1,335,296-byte 命令图像。按目前已生成的完整片段相加，静态命令图像为 5,880,400 byte；在原生压缩权重、4K KV、640 MB/s 和 2,400,000-cycle 尾延迟假设下，修订的**数据流可达下界**为 **41,146,493 cycle/token（2.430 token/s）**。这不是当前实现的实测性能，成立前提是 DMA、Matrix 与 Complex 能真实流水重叠；当前 129.47M 串行 CModel 与该下界之间的差距正是后续调度工作要消除的部分。
 
 表 1 给出数字的证据类型。
 
@@ -23,8 +25,10 @@
 | tensor 数、形状、byte、MAC | 静态精确值 | 直接读取指定 GGUF |
 | Matrix/Reduce 命令数 | 静态精确值 | 对每张实际权重执行现有 planner |
 | Matrix/Complex 周期 | 局部 RTL 实测值 | 两周期 L1、无停顿、无其他引擎争用 |
+| 129,471,829 cycle（4K） | 参考 CModel 串行组件实测和 | 采用理想 DMA 估算；未接入 SoC DDR 时序，尚非连续整 token 程序 |
 | 640 MB/s、0.5 element/cycle、尾延迟 | 设计目标 | 尚需 RTL/SoC 计数器验证 |
-| 整 token 周期 | 尚未实测 | 完整 LFM lowering 和一 token RTL/SoC 运行尚未完成 |
+| 41,146,493 cycle（4K） | 数据流下界推导 | 原生压缩权重、当前 5.88 MB 命令图像和 2.4M 尾延迟；不是实测 |
+| SoC 整 token 周期 | 尚未实测 | 需要一份连续静态 program 和 DDR 性能计数器 |
 
 ## 2. 模型与硬件基线
 
@@ -53,6 +57,60 @@ python3 -m unittest compiler.tests.test_lfm2_decode_budget -v
 ```
 
 脚本校验模型摘要、逐层数据量、planner 命令数、局部 RTL 周期和 2048/4096 两档上下文预算。更换模型文件后，固定数据量不一致会立即报错，防止旧预算被误用于新模型。
+
+### 3.1 当前静态片段的严格串行 CModel 基线（2026-09-09）
+
+本节补充的是当前真实实现的反证基线，不能与第 9 节的流水目标混用。命令由
+`lfm2_static_frontend.py` 的真实 GGUF/校准参数生成；参考模型使用
+`npu_config_reference()`、1 MiB L1、16 bank、两周期 L1 读延迟和 32 项 task 表。
+每个片段通过 `npu_model_submit_wire()` 提交并执行，`model.cycle` 是 CModel 总周期。
+该模型的 weight image 位于 host memory，DMA 使用参考模型的理想 8 byte/cycle 和固定
+读写延迟（读 25、写 17 cycle），**没有施加 SoC DDR 控制器的带宽、仲裁、bank 冲突或
+命令取指时延**；因此下面是“现有 ordered cmd128 依赖链”的周期，既不是 DDR 性能结果，
+也不是 FPGA/SoC 整 token 测量。
+
+| 组件（真实静态片段） | 命令数，2K / 4K | CModel 周期，2K / 4K | 证据与范围 |
+| --- | ---: | ---: | --- |
+| token embedding + ShortConv 第 0 层完整层 | 4,405 / 4,405 | 4,346,903 / 4,346,903 | 真实 GGUF 第一个词条、FP32/INT8 residual 与 3,072 state 字节门禁 |
+| 其余 9 个 ShortConv 完整层 | 39,568 / 39,568 | 39,096,566 / 39,096,566 | 9 个独立层的精确和；每层为 4,344,060～4,344,064 cycle |
+| 6 个 Attention 完整层 | 163,789 / 302,797 | 39,602,570 / 54,685,322 | 含 front、分片 QK/Softmax/PV、O、residual 和同层 FFN |
+| 末级 RMSNorm | 11 / 11 | 2,218 / 2,218 | 1,024 元素、8 个 Complex 分片；独立片段含窗口边界控制 |
+| Q6_K LM Head | 20,488 / 20,488 | 31,322,132 / 31,322,132 | `1024×65536` 原生 Q6 Direct + FP32 Reduce 静态内核 |
+| 65,536 logits FP32 Argmax | 256 / 256 | 18,688 / 18,688 | 255 个 partial + 1 个 final Complex `ARGMAX` |
+| **组件串行和** | **228,517 / 367,525** | **114,389,077 / 129,471,829** | 自包含片段相加；连续 program 的边界控制最多只会消除极小常数，不能改变结论 |
+
+4K 的 129,471,829 cycle 等于 1.29471829 s/token，只有 0.772 token/s；要达到
+2 token/s 必须小于等于 50,000,000 cycle/token。因而当前还差 79,471,829 cycle，
+现有“按层 ordered 拼接”的策略必须替换，不应继续在这一条串行序列上做微小压缩。
+
+为避免只以命令数判断瓶颈，表中每个 task 的 `end_cycle-start_cycle` 也按引擎归集。
+当前片段全部以完成事件串接，故 CModel 总周期恰好等于“各引擎 active 周期之和”再加
+每条 inline command 的一个准入周期。该归因说明主要损失位于现有 DMA/L1 顺序通路，
+不是 Matrix MAC 本身；它不代表未来流水设计中各引擎会继续串行占用这些周期。
+
+| 引擎 | 4K 命令数 | task active 周期和 | 准入周期 | 当前串行归因周期 |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 52 | 52 | 52 | 104 |
+| DMA | 164,739 | 123,405,828 | 164,739 | 123,570,567 |
+| Matrix | 141,952 | 567,808 | 141,952 | 709,760 |
+| Vector | 2,944 | 67,712 | 2,944 | 70,656 |
+| Complex | 57,838 | 5,062,904 | 57,838 | 5,120,742 |
+| **合计** | **367,525** | **129,104,304** | **367,525** | **129,471,829** |
+
+Attention core 的上下文长度缩放也已直接运行，而非按 FLOP 外推：单个 layer 在
+T=17、2,048、4,096 时分别为 408/23,204/46,372 条命令和
+23,233/2,514,757/5,028,549 cycle。第 4K 片段中一层完整 Attention 为
+9,114,218～9,114,226 cycle，其中 DMA active 为 8,595,327 cycle、Matrix 为
+85,504、Complex 为 379,606；ShortConv 完整层则为约 4.344M cycle（DMA active
+4,165,999）。LM Head 的 31,322,132 cycle 中 DMA active 为 30,171,141，Matrix
+16,384，Complex 1,114,112。这些数值是后文排优先级的直接依据。
+
+可复核的已提交门禁在
+[test_lfm2_static_frontend.py](../compiler/tests/test_lfm2_static_frontend.py) 中：
+`test_real_q6_embedding_kernel_matches_cmodel`、完整首层 CModel 门禁、
+`test_attention_context_core_*` 与完整 Attention 层门禁生成相同类型的 cmd128。
+本次总和用同一参考 CModel 对各自包含的真实命令 image 再运行一次；因为完整 16 层
+连续 image 尚未存在，不能把这个组件和替代 `one_token_cmodel_validated`。
 
 ## 4. 逐层计算、命令和局部 RTL 周期
 
@@ -173,24 +231,76 @@ Complex 局部实测为：16-row `FP32_REDUCE_MAC` 需要 754 cycle 和 512 次 
 
 [ddr_sim_axi_controller.sv](../soc/rtl/alkaid/memory/ddr_sim_axi_controller.sv) 在 `DDR_T_CCD=2` 且打开时序模型时，连续 beat 上限只有 4 byte/cycle，即 400 MB/s。此时 4K 的展开和原生数据分别至少需要 72,555,986 和 60,857,810 cycle，均无法达到 2 token/s。当前 Verilator 和 VCS chat testbench 把 `DDR_SIM_ENABLE_TIMING` 设为 0，只能证明功能和理想 RAM 情况，不能作为 DDR 性能证据。FPGA 验收必须使用实际 DDR 控制器计数器证明持续带宽，若物理接口低于约 580 MB/s，应提高 DDR 用户接口位宽或频率。
 
+### 8.1 当前完整片段命令图像的保守 DDR 下界
+
+表 6 的 1,335,296-byte 命令项是线性 planner 的最小图像，低于当前实际能导出的
+ShortConv/Attention/Norm/Argmax 静态片段。本次串行 CModel 组件对应的完整命令图像为
+5,880,400 byte（367,525 条 cmd128）。若该 program 每 token 都从 DDR 取入，则 4K
+保守传输总量和下界如下；这次修订取代第 8 节旧表用于整 token 的 50M 判断。
+
+| 项目 | 当前展开镜像 / byte | 原生 Q4_0/Q6_K / byte |
+| --- | ---: | ---: |
+| 模型权重及静态参数 | 265,502,720 | 216,923,136 |
+| 6 层、4K context K/V 读取 | 25,165,824 | 25,165,824 |
+| 新 token K/V append + Q6 embedding row | 8,192 | 8,192 |
+| 367,525 条静态 cmd128 | 5,880,400 | 5,880,400 |
+| **合计** | **296,557,136** | **247,977,552** |
+| 640 MB/s 纯传输下界 | 46,337,053 cycle | 38,746,493 cycle |
+| 加 2,400,000-cycle 非线性/收尾目标 | 48,737,053 cycle | **41,146,493 cycle** |
+| 400 MB/s 纯传输下界 | 74,139,284 cycle | 61,994,388 cycle |
+
+这里的 640 MB/s 是数据流假设，不是 CModel 设置。不能把 129,471,829 和
+46,337,053 简单相加：真正的流水实现可把 DMA 与计算重叠；也不能用 46,337,053 代替
+当前性能，因为它假定已有这种重叠。现有 ordered CModel 已给出至少 129.47M-cycle 的
+实现上界/反证基线，而原生格式的 41.15M 是完成 P3/P4 后的可达下界。原生格式相对当前
+镜像少 48,579,584 byte，即在 640 MB/s 下释放 7,590,560 cycle；这是必须落实的带宽收益。
+若 program 可由片上 sequencer 常驻或流式预取，5,880,400-byte 命令传输还能再少
+918,813 cycle，但它不能替代权重原生压缩和引擎流水。
+
 ## 9. 50M 周期设计预算
 
-在 0.5 element/cycle 下，各层线性归约均可隐藏在本层原生权重读取时间内；4K Attention 的 QK/PV 局部实测 1,185,792 cycle，也可隐藏在 3,932,160-cycle KV 读取窗口内。尾延迟目标在 2K 为 2,000,000 cycle，在 4K 为 2,400,000 cycle，具体分配为：ShortConv 附加工作不超过 0.3M，其他非线性函数及 Softmax 尾部不超过 0.8M/1.2M，scheduler 和剩余 L1 冲突不超过 0.8M，CPU 不超过 0.1M。
+在 0.5 element/cycle 下，各层线性归约均可隐藏在本层原生权重读取时间内；4K Attention 的 QK/PV 局部实测 1,185,792 cycle，也可隐藏在 3,932,160-cycle KV 读取窗口内。尾延迟目标在 2K 为 2,000,000 cycle，在 4K 为 2,400,000 cycle，具体分配为：ShortConv 附加工作不超过 0.3M，其他非线性函数及 Softmax 尾部不超过 0.8M/1.2M，scheduler 和剩余 L1 冲突不超过 0.8M，CPU 不超过 0.1M。下表已采用第 8.1 节的 5,880,400-byte 当前完整片段命令图像，而不是旧的线性 planner 最小图像。
 
 | context | 方案 | 总周期目标 | 预计 token/s | 距 50M 余量 |
 | ---: | --- | ---: | ---: | ---: |
-| 2048 | 当前展开、0.5 element/cycle | 45,381,412 | 2.204 | 4,618,588 |
-| 2048 | 原生压缩、0.5 element/cycle | 38,070,052 | 2.627 | 11,929,948 |
-| 2048 | 原生压缩、0.4 element/cycle | 39,954,212 | 2.503 | 10,045,788 |
-| 4096 | 当前展开、0.5 element/cycle | 47,747,492 | 2.094 | 2,252,508 |
-| 4096 | 原生压缩、0.5 element/cycle | 40,436,132 | 2.473 | 9,563,868 |
-| 4096 | 原生压缩、0.4 element/cycle | 42,320,292 | 2.363 | 7,679,708 |
+| 2048 | 当前展开、0.5 element/cycle | 46,370,973 | 2.157 | 3,629,027 |
+| 2048 | 原生压缩、0.5 element/cycle | 38,780,413 | 2.579 | 11,219,587 |
+| 2048 | 原生压缩、0.4 element/cycle | 40,664,573 | 2.459 | 9,335,427 |
+| 4096 | 当前展开、0.5 element/cycle | 48,737,053 | 2.052 | 1,262,947 |
+| 4096 | 原生压缩、0.5 element/cycle | 41,146,493 | 2.430 | 8,853,507 |
+| 4096 | 原生压缩、0.4 element/cycle | 43,030,653 | 2.324 | 6,969,347 |
 
 原生压缩、0.4 element/cycle 的逐层计算比简单的全局 `max(DDR, Complex)` 更保守。LM Head 的 4,194,304 个 scale MAC 在 0.4 element/cycle 下需要 10,485,760 cycle，高于其 8,601,600-cycle 原生权重读取时间，因此额外计入 1,884,160 cycle。0.5 element/cycle 时 LM Head 归约为 8,388,608 cycle，可以完全隐藏。
 
-上述总周期仍是设计预算。新增命令、实际 DDR 效率和剩余片上冲突必须由完整 program 的计数器复核。原生 4K 方案有 9.56M cycle 余量，可吸收约 61.2 MB 的额外 640 MB/s 等效流量；展开方案只有约 14.4 MB 等效余量，不适合作为最终方案。
+上述总周期仍是数据流设计预算。新增命令、实际 DDR 效率和剩余片上冲突必须由完整 program 的计数器复核。原生 4K 方案有 8.85M cycle 余量，可吸收约 56.7 MB 的额外 640 MB/s 等效流量；展开方案只有约 8.1 MB 等效余量，不适合作为最终方案。
 
 ## 10. 可实现的分阶段方案
+
+### 10.0 先收敛串行调度：必须修改项及可量化收益
+
+129.47M 不是算术 MAC 下界，而是 DMA→Matrix→Complex 在当前片段中被 completed event
+逐项串接后的结果。下表的“可回收差额”用当前 CModel 片段减去可被 DDR 读取窗口隐藏的
+上限计算，目的是排序，不可彼此相加：同一周期在最终数据流中只能重叠一次。验收应是完整
+program 的关键路径，不是把这些差额相加后宣称得到的周期。
+
+| 优先级 | 当前严格观测 | 为隐藏在 640 MB/s 窗口内的收敛目标 | 单元差额 / 全模型差额 | 必须的 RTL/编译器改动 |
+| --- | --- | --- | ---: | --- |
+| P0 | Attention core，4K：5,028,549 cycle/layer | K/V 读取 `4,194,304 B = 655,360 cycle/layer`，core ≤655,360 | 4,373,189 / **26,239,134** cycle | 编译器按 K tile 发射 DMA 预取，A/B 双缓冲；Matrix partial 写入两个固定 FIFO；Complex 保留每 head/tile accumulator，禁止每个 partial 写回 L1 后重新读取 |
+| P1 | ShortConv 完整层：4,344,060～4,344,064 cycle/layer | 原生固定权重 `10,342,400 B = 1,616,000 cycle/layer`，阶段关键路径 ≤1,616,000 | 约 2,728,063 / **27,280,630** cycle | 原生 Q4 DMA 解包与 Matrix/Complex pipeline；in_proj、gate、Conv、out_proj 间保留 L1 tensor，删除 package 边界 DMA 和 ordered 全栅栏 |
+| P2 | Q6 LM Head：31,322,132 cycle | 原生 Q6 数据 `55,050,240 B = 8,601,600 cycle`，关键路径 ≤8,601,600 | **22,720,532** cycle | Q6 block 在 DMA/L1 入口解码，固定 A 常驻，Matrix partial 流入 FP32 Reduce accumulator，最后片直接接 Argmax，不能一段权重完成后才启动下一段 |
+| P3 | 当前展开镜像比原生压缩多 48,579,584 B | 部署 image 保持 Q4_0/Q6_K，不写回展开 code/scale | **7,590,560** DDR cycle | 编译期重排，运行期零 CPU 展开；DMA/Matrix 读取原生格式并验证数值一致 |
+| P4 | 当前完整片段 cmd128 为 5,880,400 B | 静态 program 常驻/流式预取，不占 token DDR 关键路径 | 最多 918,813 DDR cycle | 一个 launch、事件 generation 重放和 program sequencer；CPU 不能逐条 doorbell/poll 367,525 条命令 |
+
+P0～P2 的真正公共目标是把每一层的计算关键路径压入其权重或 KV 的 DMA 窗口，使整 token
+由第 8.1 节的总外存流量而非组件周期和决定。完成后才有 41.146M-cycle 原生数据流预算；
+在此之前，哪怕 DDR 达到 640 MB/s，也只能得到当前 129.47M 的串行基线。P3 与 P4 的
+节省同样不能和 P0～P2 的“可回收差额”相加，因为后者已经以原生读取窗口为收敛目标。
+
+实现顺序应先完成 P0 的单 Attention layer 4096-token 波形/计数器门禁，再完成 P2 的
+LM Head 连续 K block 门禁，随后将同一 scheduler/event 规则推广到 ShortConv 与 FFN。
+每项门禁必须报告 DMA read byte、连续 burst、DMA active/idle、Matrix issue、Complex
+element/cycle 和 Matrix→Complex FIFO 空满周期；没有这些计数器的“周期下降”不应视为
+达到 2 token/s。
 
 ### 10.1 P0：生成真实整 token 静态计划
 
