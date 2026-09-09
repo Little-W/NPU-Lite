@@ -112,6 +112,27 @@ class AnalyzeLFM2StaticProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(PROFILE.LFM2ProfileError, "UART"):
                 PROFILE.load_completed_profile(log_path)
 
+    def test_accepts_contiguous_uart_pass_before_terminal_record(self) -> None:
+        """UART bytes may abut the harness terminal record without a newline."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "contiguous.log"
+            normal = _completed_log(raw_token_id=None)
+            terminal = "VERILATOR_SOC_LFM2_STATIC_FULL_PASS"
+            replacement = (
+                "SOC_LFM2_STATIC_DECODE_PASS tokens=1"
+                "SOC_LFM2_STATIC_DECODE_PASS tokens=1"
+                + terminal
+            )
+            normal = normal.replace(
+                "SOC_LFM2_STATIC_DECODE_PASS tokens=1 fixed_position=16\n"
+                + terminal,
+                replacement,
+            )
+            log_path.write_text(normal, encoding="utf-8")
+            profile = PROFILE.load_completed_profile(log_path)
+            self.assertEqual(profile.uart_line, "SOC_LFM2_STATIC_DECODE_PASS tokens=1")
+
     def test_rejects_unretired_engine_task(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             log_path = Path(temporary) / "unretired.log"

@@ -88,6 +88,36 @@ def _nonnegative(record: Mapping[str, Any], key: str, default: int = 0) -> int:
     return value
 
 
+def _uart_pass_records(text: str) -> list[str]:
+    """Extract one UART PASS record from each physical transcript line.
+
+    The bare-metal UART is decoded at bit level while the harness writes its
+    own terminal ``FULL_PASS`` record immediately after observing the PASS
+    substring.  Consequently the end of a UART line may be adjacent to the
+    terminal record, and some Verilator schedules present the same PASS
+    substring twice without a newline.  Treat a contiguous run at the start
+    of one physical line as one UART observation, but retain rejection of a
+    marker embedded in arbitrary host text or repeated on separate lines.
+    """
+
+    records: list[str] = []
+    for line in text.splitlines():
+        candidate = line.strip()
+        if not candidate.startswith(UART_PASS_MARKER):
+            continue
+        offset = 0
+        while candidate.startswith(UART_PASS_MARKER, offset):
+            offset += len(UART_PASS_MARKER)
+        suffix = candidate[offset:]
+        terminal_index = suffix.find(FULL_PASS_PREFIX)
+        if terminal_index >= 0:
+            suffix = suffix[:terminal_index]
+        if suffix and not re.fullmatch(r"\s+\S.*", suffix):
+            continue
+        records.append(UART_PASS_MARKER + suffix)
+    return records
+
+
 def load_completed_profile(log_path: Path) -> CompletedProfile:
     """Load *log_path* and reject evidence short of one complete first token."""
 
@@ -111,18 +141,20 @@ def load_completed_profile(log_path: Path) -> CompletedProfile:
         if not full_passes:
             raise LFM2ProfileError("log has no VERILATOR_SOC_LFM2_STATIC_FULL_PASS")
         raise LFM2ProfileError("log has more than one full-pass record")
-    uart_lines = [
-        line.strip()
-        for line in text.splitlines()
-        if re.fullmatch(re.escape(UART_PASS_MARKER) + r"(?:\s+\S.*)?", line.strip())
-    ]
+    uart_lines = _uart_pass_records(text)
     if len(uart_lines) != 1:
         raise LFM2ProfileError(f"log has no UART marker: {UART_PASS_MARKER}")
     raw_token_ids = [
         int(match.group(1))
-        for line in text.splitlines()
-        if (match := re.fullmatch(re.escape(RAW_TOKEN_PREFIX) + r"([0-9]+)",
-                                  line.strip()))
+        for match in re.finditer(
+            re.escape(RAW_TOKEN_PREFIX)
+            + r"([0-9]+)(?=\s|"
+            + re.escape(UART_PASS_MARKER)
+            + r"|"
+            + re.escape(FULL_PASS_PREFIX)
+            + r"|$)",
+            text,
+        )
     ]
     if len(raw_token_ids) > 1:
         raise LFM2ProfileError("log has more than one raw token ID record")
