@@ -686,6 +686,41 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   校验；`conda run -n tf_2_18 python -m unittest
   compiler.tests.test_qwen25_w4a8_calibration -v` 全部通过。
 
+### Qwen2.5 AWQ 整模 Linear 静态 compositor 第一阶段
+
+- 新增 `compiler/tvm_backend/qwen25_awq_compositor.py`，同时硬校验
+  `awq_safetensors_manifest` 的 4-bit `awq_gemm` checkpoint 和
+  `qwen25_w4a8_calibration` 的完整 hash/同名 Linear 输入输出 scale。运行权重只来自
+  AWQ INT4 checkpoint；dense FP32 只是离线 calibration 基线，不进入运行镜像，
+  也不存在数值 fallback。
+- 每个输出列 segment 保留该列的全部 K-group：NPU DMA 先加载整条 INT8
+  activation，再以 INT32 bias tile 预填 C；每个 group 由 DMA 加载 Direct-packed
+  W4 tile 和 192-byte MQR1，Matrix 全部使用 `accumulate_c=1`，最后由 DMA 写回
+  INT8 输出。无 bias 投影使用真实的零 INT32 tile，避免未初始化 C；不使用 CPU
+  搬运权重、activation、bias 或 MQR1。
+- 因 assembler 的每文档 255 个自动依赖事件上限，compositor 只沿独立输出列分段，
+  不拆分 K-group 归约。段内每个 DMA/Matrix 都依赖前一步，段间要求等待前段完成
+  再提交；固定 L1 的 MQR1 参数窗口、activation、weight 和 64-byte C tile
+  互不重叠。
+- 真实 Qwen2.5-0.5B AWQ 生成覆盖 24 层、168 个 Linear 和 72 个 bias，
+  产生 **2,352** 个可单独交给 `npu_assembler` 的 segment、**174,720** 条
+  `DIRECT_GEMM` 和 **564,528** 条总命令。四个主产物为
+  `weights.w4.bin` **178,913,280 B**、`parameters.mqr1_bias_i32.bin`
+  **34,762,752 B**、`segments.npuasm.jsonl` **281,275,136 B** 和
+  `segments.cmd128.bin` **9,032,448 B**；两次完整生成的四个镜像逐字节一致。
+- 产物位于
+  `.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1/`，
+  `composition.json` 的 composition SHA-256 为
+  `d6f33a94eebc54050b36e44432c3d20efa083af31d37e5ff3d3dcf791b7ef44a`。
+  `CompositionArtifactReader` 可按 segment 的 byte offset/SHA 读取 assembler 文档、
+  cmd128 和 AWQ weight/work 基地绑定，CPU reference 无需加载整个大镜像。
+- 新增合成和本地真实产物回归，检查 AWQ-only 门禁、168 Linear/24 层/
+  72 bias 覆盖、地址区间不重叠、依赖只指向先前命令、所有首 group
+  `accumulate_c=1`、镜像 reader 和确定性 hash；与 AWQ lowering 回归合计 **13/13**
+  通过。该阶段只完成全部 AWQ Linear 的真实布局与调度，尚未组合 RMSNorm、
+  RoPE、attention、MLP 元素运算、KV 状态和 LM Head，因此不构成完整 transformer 包，
+  也不构成 AWQ 首 token 通过。
+
 ### AWQ W4A8 到 Direct Matrix 的静态 MQR1 lowering
 
 - 新增模型无关的 `awq_w4a8_lowering.py`，按 AutoAWQ GEMM 的 nibble 顺序解包
