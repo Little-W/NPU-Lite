@@ -314,6 +314,7 @@ class LFM2StaticDecodeCModelRunnerTests(unittest.TestCase):
                     "full static decode CModel runner failed:\n"
                     + (error.stdout or "<no stdout>")
                 )
+            print(completed.stdout, end="", flush=True)
 
         self.assertTrue(weight_artifact["final_token_static_weight_patches_written"])
         self.assertEqual(artifact["command_count"], 91_710)

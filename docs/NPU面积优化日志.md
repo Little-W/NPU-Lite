@@ -1302,3 +1302,20 @@ NPU_RUN_LFM2_STATIC_DECODE_CMODEL=1 \\
 本次提交时真实 16-layer CModel run 正在执行，结果将在其完成后单独记录；在该 run 返回
 PASS 前，完整 token 的 CModel 执行状态保持为 **pending**。本项未修改 RTL，不计作面积或
 时序优化。
+
+### 2026-09-09：LFM2 完整静态 decode CModel 首次实际执行通过
+
+上述 pending run 已完成：使用真实 `LFM2.5-350M-QAD-Q4_0.gguf`、真实 calibration、
+公共导出器写入 Final QNorm patch 的 265 MiB weight image、134 MiB 原生 Q6_K embedding
+image，以及确定性全零的 context=32 KV backing store，固定 position=16 的完整 cmd128
+程序在 CModel 实际执行了 **91,710/91,710** 条指令。runner 对每个 task 查询并 acknowledge，
+要求 `accepted == task_success == 91,710`、`task_failed == 0`、模型 idle，随后从
+`0x9e000` 检查 Argmax scalar 已覆盖 sentinel 且落在词表范围内；所有条件成立。
+
+此次 reference CModel 的 token 程序总计 **99,440,212 cycle**。在仅作换算的 100 MHz
+条件下为约 **0.994402 s/token、1.006 token/s**，因此它是整条静态命令、GADDR window、
+Q4/Q6 数据路径和标量 handoff 首次真实闭环的功能证据，同时也再次证明当前全 ordered
+调度离 2 token/s 的 50M-cycle 预算尚有约 49.44M cycle 差距。这个 context=32 run 使用
+零初始化 KV，验证的是 storage/Scatter/Gather 命令语义，不代表已有完整聊天前缀的数值质量。
+完整日志位于 `.work/logs/lfm2_static_decode_cmodel_20260909.log`；最终测试版本会把 runner
+输出的具体 token 一并写入该日志。本项未修改 RTL，不计作面积或时序优化。
