@@ -1232,3 +1232,42 @@ plan 的 state-init image 为 10 条 cmd128、160 byte、SHA-256
 L1 预填 `0xa5` 后执行该 image，验证 122,880 byte history 全部为零，而其余 925,696 byte
 哨兵完全不变；耗时 30,780 cycle（100 MHz 下 0.30780 ms）。这只是新会话一次性成本，
 不计入稳态每 token 的 2 token/s 周期预算。本项未修改 RTL，不计作面积或时序优化。
+
+
+### 2026-09-09：LFM2 固定位置 Static Decode 的 SoC 裸机标量运行 ABI
+
+新增独立的 `lfm2_soc_decode_runner.py` 与 `soc/sw/apps/lfm2_decode`，不修改
+`lfm2_static_frontend.py`。生成器直接消费完整 export plan 中的
+`static_decode_token_artifact`/`deployment_artifacts.command` 或扁平 cmd128 artifact，严格
+核对 `command_count`、`bytes`/`command_bytes`、`host_l1_scalar_interface`、
+`next_token_l1_addr`、固定位置标志和 CPU 数据面 metadata。若 artifact 不是 4-byte token
+输入 + 4-byte Argmax 输出、包含 CPU 大张量 copy/vector/float，或者 ShortConv state init 缺失，
+生成阶段立即拒绝。
+
+DDR package ABI 将 `input`（embedding）、`weight`、`work`、`output`、`kv` 的物理地址、
+完整 `artifact_bytes`、固定 `aref_window_bytes=16 MiB` 和
+`static_aref_base_ref=0` 分开记录。原生 Q6 embedding 可由 `GATHER_ND` 的动态 token index
+访问超过 16 MiB 的行，静态 AREF reference 仍固定为 0，绝不因动态寻址被重新映射。command、
+state-init、tokenizer 也分别带物理 DDR 地址；裸机 ELF 仅携带这些标量描述符，不嵌入 cmd128、
+权重、embedding、KV/RoPE、tokenizer 或 workspace payload。
+
+生成的 RV64 runner 调用 `npu_driver` soft reset、写入五个 global DDR base、启动 core，并在
+首次 token 前仅启动一次 NPU 的 ShortConv L1 zero-init program。每个 token 只在 Sequencer
+空闲时经 Host-L1 窗口写一个 64-bit bus word 的低 4-byte input token、`launch/wait`，再读
+一个 64-bit bus word 的低 4-byte Argmax token；CPU 语义数据量为 8 byte/token，CPU tensor
+搬运、CPU 向量计算和 CPU 浮点计算均为 0。生成的 `lfm2_350m_decode_generate_stream()` 回调
+在读回 token 后立刻按 DDR-mapped tokenizer 向 UART 写字节，保证串口连续输出体验。
+
+实际 T=17 package 已用真实文件生成 layout：cmd128 为 91,710 条/1,467,360 byte，embedding
+134,217,728 byte，weight 265,502,720 byte，KV/RoPE 245,760 byte，tokenizer 1,445,911 byte，
+一次性 state-init 为 10 条/160 byte。通过 `gcc_open` 的 `rv64im_zicsr -O3` 裸机构建成功，
+ELF 为 text 9,440 byte、data 0、bss 8,320 byte，并成功转换 ITCM/DTCM image。host 合约测试
+覆盖 Composer metadata aliases、16 MiB window 与 128 MiB embedding 的分离、非零 AREF ref
+拒绝、CPU memset 拒绝、固定位置多 token 拒绝、生成 C 的语法，以及假 MMIO 中“一次 init
+program + 一次 decode program、每 token 恰好一写一读 L1 标量”的行为。
+
+当前 artifact 仍是 `fixed_position=true`、`valid_tokens=17` 的单 token 变体，package 强制
+`maximum_new_tokens=1`。position 大于 0 时还必须装入与该 position 一致的预填 KV；当前零
+KV/RoPE 文件只适合结构性 smoke。因而本项完成了可编译、可装载的 SoC 裸机 ABI 与数据路径，
+尚不构成完整多轮聊天或 RTL SoC end-to-end 通过结论。本项不修改 RTL，不计作面积或 100 MHz
+时序优化。
