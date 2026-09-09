@@ -1311,11 +1311,18 @@ image，以及确定性全零的 context=32 KV backing store，固定 position=1
 程序在 CModel 实际执行了 **91,710/91,710** 条指令。runner 对每个 task 查询并 acknowledge，
 要求 `accepted == task_success == 91,710`、`task_failed == 0`、模型 idle，随后从
 `0x9e000` 检查 Argmax scalar 已覆盖 sentinel 且落在词表范围内；所有条件成立。
+最终版本的可复核输出为 `token=1463`、`batches=2886`、`weight_windows=15`、
+`kv_windows=0`、`isolated_windows=15`；任一 task 出现 submit/run/query status 或 fault
+都会使 runner 失败，因此这也是本次无 fault 的证据。
 
 此次 reference CModel 的 token 程序总计 **99,440,212 cycle**。在仅作换算的 100 MHz
-条件下为约 **0.994402 s/token、1.006 token/s**，因此它是整条静态命令、GADDR window、
+条件下为 **0.99440212 s/token、1.005629 token/s**，因此它是整条静态命令、GADDR window、
 Q4/Q6 数据路径和标量 handoff 首次真实闭环的功能证据，同时也再次证明当前全 ordered
 调度离 2 token/s 的 50M-cycle 预算尚有约 49.44M cycle 差距。这个 context=32 run 使用
 零初始化 KV，验证的是 storage/Scatter/Gather 命令语义，不代表已有完整聊天前缀的数值质量。
-完整日志位于 `.work/logs/lfm2_static_decode_cmodel_20260909.log`；最终测试版本会把 runner
-输出的具体 token 一并写入该日志。本项未修改 RTL，不计作面积或时序优化。
+预算中的 4K `129,471,829 cycle / 0.772 token/s` 是 367,525 条自包含片段在
+`valid_tokens=4096` 下的串行和；这里是 91,710 条连续完整图在 `valid_tokens=17` 下的
+实测。二者工作负载和 stage 边界不同，不能由 1.006 token/s 线性外推 4K，但两者都明确
+未达到 2 token/s。完整日志位于
+`.work/logs/lfm2_static_decode_cmodel_20260909_final.log`。本项未修改 RTL，不计作面积或
+时序优化。

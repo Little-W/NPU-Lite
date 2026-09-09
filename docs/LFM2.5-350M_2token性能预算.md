@@ -6,7 +6,7 @@
 
 当前代码还不能证明已经达到目标。2026-09-09 对已能生成的真实静态片段逐段执行参考 CModel：4K context 的独立片段串行合计为 **129,471,829 cycle/token**，即 **0.772 token/s**；2K 为 **114,389,077 cycle/token**，即 0.874 token/s。它比 50,000,000-cycle 目标多 79,471,829 cycle。这个结果使用 CModel 的理想 8 byte/cycle DMA 估算和固定事务延迟，不接入 SoC DDR 控制器时序、仲裁或命令取指；它反映当前 cmd128 顺序、L1/engine 模型和任务依赖，已足以证明“把现有片段按当前 ordered 方式拼接”不能实现 2 token/s。
 
-真实 GGUF 权重按旧 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。仓库目前尚无一份将 16 层、末级 Norm、LM Head 和 Argmax 真正连续汇编并执行的整 token program；因此本页的 129,471,829 是可执行组件的严格保守和，不冒充 SoC 整 token 实测值。
+真实 GGUF 权重按旧 Q4/Q6 planner 全量展开后，Matrix 在无停顿的两周期 L1 测试模型中需要 18,207,872 cycle，Complex 归约需要 38,747,392 cycle。二者串行时已经达到 56,955,264 cycle；即使实现指令级 A 保留，仍为 53,643,354 cycle，尚未包括 Attention、ShortConv 非线性部分、DDR 等待和 CPU 工作。现在已有一份将 16 层、末级 Norm、LM Head 和 Argmax 连续汇编并实际执行的固定位置整 token program：T=17（编译 context=32、position=16）为 99,440,212 CModel cycle，即 1.006 token/s。它证明整条命令和数据路径连通，但同样不冒充 SoC 整 token 实测值；4K 的 129,471,829 仍是独立组件在另一工作负载上的严格串行和。
 
 可实现方案采用以下五项强制条件：
 
@@ -25,6 +25,7 @@
 | tensor 数、形状、byte、MAC | 静态精确值 | 直接读取指定 GGUF |
 | Matrix/Reduce 命令数 | 静态精确值 | 对每张实际权重执行现有 planner |
 | Matrix/Complex 周期 | 局部 RTL 实测值 | 两周期 L1、无停顿、无其他引擎争用 |
+| 99,440,212 cycle（T=17） | 连续整 token 参考 CModel 实测 | 91,710 条真实 cmd128、真实 GGUF/校准和 patch；未接入 SoC DDR 时序 |
 | 129,471,829 cycle（4K） | 参考 CModel 串行组件实测和 | 采用理想 DMA 估算；未接入 SoC DDR 时序，尚非连续整 token 程序 |
 | 640 MB/s、0.5 element/cycle、尾延迟 | 设计目标 | 尚需 RTL/SoC 计数器验证 |
 | 41,146,493 cycle（4K） | 数据流下界推导 | 原生压缩权重、当前 5.88 MB 命令图像和 2.4M 尾延迟；不是实测 |
@@ -109,8 +110,49 @@ T=17、2,048、4,096 时分别为 408/23,204/46,372 条命令和
 [test_lfm2_static_frontend.py](../compiler/tests/test_lfm2_static_frontend.py) 中：
 `test_real_q6_embedding_kernel_matches_cmodel`、完整首层 CModel 门禁、
 `test_attention_context_core_*` 与完整 Attention 层门禁生成相同类型的 cmd128。
-本次总和用同一参考 CModel 对各自包含的真实命令 image 再运行一次；因为完整 16 层
-连续 image 尚未存在，不能把这个组件和替代 `one_token_cmodel_validated`。
+本次总和用同一参考 CModel 对各自包含的真实命令 image 再运行一次；它在完整连续
+program 合入前是严格的组件基线。完整 T=17 program 已在下一节另行实测，不能把两种
+context、两种图像和两种边界条件混成同一项周期。
+
+### 3.2 连续完整 token 的 T=17 CModel 门禁（2026-09-09）
+
+`compiler/tests/test_lfm2_static_decode_cmodel.py` 以真实 GGUF 和 calibration 构造
+`context_length=32, position=16` 的完整静态图，因此 `valid_tokens=17`。它导出 134 MiB
+原生 Q6_K embedding image 和应用 Final QNorm patch 后的 265 MiB external weight image，
+为 6 个 Attention layer 提供确定性的全零 KV backing store，然后运行完整 16-layer、
+Final RMSNorm、Q6_K LM Head 和 FP32 Argmax image。这个测试不将“image 能 assemble”
+当作通过：每批最多 32 项；每条 `SET_WEIGHT_WINDOW` 或 `SET_KV_WINDOW` 都独立
+submit/run/query，避免后续 inline command 在旧 GADDR root 下被解码；每个 task 都查询并
+acknowledge 后才允许 10-bit command ID 重用。
+
+实际结果如下。
+
+| 项目 | 实测值 |
+| --- | ---: |
+| 固定 position / valid tokens | 16 / 17 |
+| 完整 cmd128 命令数 | 91,710 |
+| submit batch 数 | 2,886 |
+| `SET_WEIGHT_WINDOW` / `SET_KV_WINDOW` | 15 / 0 |
+| isolated window batch 数 | 15 |
+| accepted / task success / task failed | 91,710 / 91,710 / 0 |
+| CModel cycle | 99,440,212 |
+| 100 MHz 等效时间 / 吞吐 | 0.99440212 s/token / 1.005629 token/s |
+| Argmax Host-L1 scalar | token 1,463，写入 `0x9e000` |
+
+该结果没有 fault：runner 对任一 submit、run 或 query 非 `NPU_STATUS_SUCCESS` 都立即失败，
+并在结束时检查 NPU idle、Argmax 覆盖 sentinel、token 小于 65,536。完整原始输出保存在
+`.work/logs/lfm2_static_decode_cmodel_20260909_final.log`。
+
+**T=17 的 1.006 token/s 与 4K 的 0.772 token/s 不能直接当作同一个程序的线性缩放。**
+前者是 91,710 条连续完整命令、17 个有效 KV token 的实际 CModel run；后者是 367,525 条
+自包含静态片段在 4,096 个有效 KV token 下的保守串行和。4K 总数比 T=17 多 275,815 条
+命令、30,031,617 cycle，其中主要增量来自随 `valid_tokens` 扩展的 6 个 Attention tiled
+QK/Softmax/PV/KV 路径；单个 Attention core 已独立测得 T=17 为 23,233 cycle、4K 为
+5,028,549 cycle。与此同时，ShortConv、各层固定权重投影和 31.322M-cycle LM Head 在两档
+context 中基本不随 T 缩放，且组件和与连续图的 stage 边界不同。因此这两个数字共同说明
+当前 ordered 实现尚未满足 50M-cycle 目标：T=17 仍超出 49,440,212 cycle，4K 组件基线则
+超出 79,471,829 cycle；4K 连续整 token 的最终数字仍需动态长度/掩码语义和完整 CModel
+门禁产生，不能从 1.006 token/s 外推。
 
 ## 4. 逐层计算、命令和局部 RTL 周期
 
