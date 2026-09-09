@@ -64,6 +64,20 @@ make qwen25-python-gpu \
 `QWEN25_PACKAGE=` 覆盖。`qwen25-int4-test` 是单步 CModel 回归门禁；它比完整聊天
 快，但不能替代完整对话验证。
 
+完整 CModel 首 token 的执行时间会明显长于 CPU reference。需要在后台观察实际
+layer 推进时，使用以下环境变量；每个状态行均已 `flush`，可以安全地用 `tail -f`
+监看重定向日志：
+
+```sh
+QWEN_NPU_LAYER_PROGRESS=1 \\
+  make qwen25-cmodel-chat \\
+  QWEN25_CHAT_ARGS="--max-new-tokens 1 --max-context-tokens 64" \\
+  >.work/logs/qwen25_cmodel_one_token.log 2>&1
+```
+
+`QWEN_NPU_LAYER_PROGRESS` 是 host/CModel 执行进度，不是 RTL cycle 计数或 SoC
+性能数据；需要精确 host 分解时，额外设 `QWEN3_PROFILE_LAYERS=1`。
+
 ## 2 token/s 的可检验预算
 
 INT4 权重的理想下界约为 250 MB/token。2 token/s 要求有效 DDR 读取吞吐至少约

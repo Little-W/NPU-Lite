@@ -108,6 +108,9 @@
   `qwen25-python-gpu`。CPU/GPU 用于参考；CModel 和后续 SoC 必须复用同一个 `.npu`。
   目标为 100 MHz **2 token/s（≤50,000,000 cycle/token）**；尚未完成真实包导出或 SoC
   token 验证时，不宣称达到该性能。
+- `QWEN_NPU_LAYER_PROGRESS=1` 为长时间 CModel/RTL template run 输出逐层的
+  `start/done` 行并立刻 flush；行中仅含 host elapsed time 和 RTL backend 可用时的
+  cycle delta，不能将其当作 CModel 或 SoC cycle 性能数据。
 
 ## 2026-09-09：LFM2.5 全静态 decode 组合
 

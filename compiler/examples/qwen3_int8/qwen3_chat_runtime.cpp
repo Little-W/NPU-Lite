@@ -2122,10 +2122,21 @@ public:
     const char *profile_setting = std::getenv("QWEN3_PROFILE_LAYERS");
     const bool profile_layers = profile_setting != nullptr &&
         profile_setting[0] != '\0' && profile_setting[0] != '0';
+    // A real CModel token can take minutes.  This compact progress protocol
+    // is independent of the detailed profile switch so a redirected run can
+    // be observed without parsing partial response text.
+    const char *progress_setting = std::getenv("QWEN_NPU_LAYER_PROGRESS");
+    const bool report_progress = progress_setting != nullptr &&
+        progress_setting[0] != '\0' && progress_setting[0] != '0';
     for (std::size_t layer = 0; layer < config.layer_count; ++layer) {
       const auto layer_start = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycle_start = linear_.rtl_cycles();
       const std::string prefix = "model.layers." + std::to_string(layer);
+      if (report_progress) {
+        std::cerr << "QWEN_NPU_LAYER_PROGRESS backend="
+                  << linear_.profile_backend_name() << " layer=" << layer
+                  << " state=start rows=" << rows << '\n' << std::flush;
+      }
       std::vector<float> normalized = values;
       linear_.rms_norm(normalized, rows, config.hidden_size,
                         weight(prefix + ".input_layernorm.weight"),
@@ -2151,6 +2162,18 @@ public:
       linear_.residual(values, feed_forward_result, config.hidden_size);
       const auto layer_stop = std::chrono::steady_clock::now();
       const std::uint64_t layer_cycles = linear_.rtl_cycles();
+      if (report_progress) {
+        const auto layer_milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                layer_stop - layer_start)
+                .count();
+        std::cerr << "QWEN_NPU_LAYER_PROGRESS backend="
+                  << linear_.profile_backend_name() << " layer=" << layer
+                  << " state=done rows=" << rows
+                  << " host_ms=" << layer_milliseconds
+                  << " rtl_cycles=" << layer_cycles - layer_cycle_start
+                  << '\n' << std::flush;
+      }
       if (profile_layers) {
         const auto microseconds = [](auto start, auto stop) {
           return std::chrono::duration_cast<std::chrono::microseconds>(
