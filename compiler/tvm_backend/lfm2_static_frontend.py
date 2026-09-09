@@ -122,6 +122,18 @@ ATTN_LONG_QUERY_A_PANELS_L1 = 0x59000
 ATTN_LONG_PROBABILITY_A_PANELS_L1 = 0x5A000
 ATTN_LONG_SCORE_I8_L1 = 0xA0000
 ATTN_LONG_PROBABILITY_I8_L1 = 0xB0000
+# The final token tail reuses only the released upper L1 arena.  Its 64K
+# vocabulary logits occupy [0xC0000, 0x100000), while its result word begins
+# immediately after the final ShortConv history at 0x9E000.
+STATIC_DECODE_TAIL_NORM_GAMMA_L1 = 0x60400
+STATIC_DECODE_TAIL_NORM_PARAMS_L1 = 0x60800
+STATIC_DECODE_TAIL_NORM_OUTPUT_L1 = 0x60900
+STATIC_DECODE_TAIL_COMPACT_A_L1 = 0x61000
+STATIC_DECODE_TAIL_WEIGHT_L1 = 0x62000
+STATIC_DECODE_TAIL_PARTIAL_L1 = 0x66000
+STATIC_DECODE_TAIL_SCALE_L1 = 0x67000
+STATIC_DECODE_TAIL_LOGITS_L1 = 0xC0000
+STATIC_DECODE_NEXT_TOKEN_L1 = 0x9E000
 
 
 class LFM2FrontendError(ValueError):
@@ -8014,6 +8026,806 @@ def build_shortconv_layer_kernel_document(
     }
 
 
+def build_static_decode_position_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    position: int,
+    position_l1_addr: int = KV_POSITION_L1,
+) -> dict[str, Any]:
+    """Emit the one-word static position handoff after embedding lookup.
+
+    ``EMBED_INDEX_L1`` and ``KV_POSITION_L1`` intentionally alias.  The host
+    writes only the four-byte next-token ID before launch; after GATHER_ND has
+    consumed it, this DMA FILL writes the compile-time position used by RoPE
+    and KV append.  No host write is needed between the embedding and any
+    Attention layer.
+    """
+
+    target = plan.get("target")
+    if not isinstance(target, Mapping):
+        raise LFM2FrontendError("static decode position requires target metadata")
+    context_length = int(target.get("context_length", 0))
+    if (
+        not isinstance(position, int)
+        or isinstance(position, bool)
+        or position < 0
+        or position >= context_length
+        or position > 4095
+    ):
+        raise LFM2FrontendError("decode position is outside the compiled context")
+    if (
+        not isinstance(position_l1_addr, int)
+        or isinstance(position_l1_addr, bool)
+        or position_l1_addr < 0
+        or position_l1_addr % 16
+        or position_l1_addr + 4 > L1_BYTES
+    ):
+        raise LFM2FrontendError("static decode position slot is outside aligned L1")
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": {
+            "decode_position": {
+                "addr": position_l1_addr,
+                "space": "l1",
+                "dtype": "int32",
+            }
+        },
+        "operations": [
+            {
+                "name": "decode.position.fill",
+                "command_id": 0,
+                "engine": "dma",
+                "opcode": "FILL",
+                "fields": {
+                    "common": {"dst": "decode_position", "dst_dtype": "int32"},
+                    "dma": {"shape": [1], "count": 1, "fill_value": position},
+                },
+                "flags": {"ordered": True},
+            }
+        ],
+        "metadata": {
+            "artifact_kind": "lfm2_static_decode_position_cmd128",
+            "position": position,
+            "position_l1_addr": position_l1_addr,
+            "command_count": 1,
+            "runtime_cpu_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+        },
+    }
+
+
+def _decode_residual_buffer(
+    name: str, fp32_l1_addr: int, int8_l1_addr: int
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "fp32_l1_addr": fp32_l1_addr,
+        "fp32_bytes": 4096,
+        "int8_l1_addr": int8_l1_addr,
+        "int8_bytes": 1024,
+    }
+
+
+def _merge_static_decode_documents(
+    programs: Sequence[tuple[str, Mapping[str, Any]]],
+    metadata: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge independently generated layer programs into one ordered image."""
+
+    tensors: dict[str, dict[str, Any]] = {}
+    operations: list[dict[str, Any]] = []
+
+    def rename(value: Any, remap: Mapping[str, str]) -> Any:
+        if isinstance(value, str):
+            return remap.get(value, value)
+        if isinstance(value, list):
+            return [rename(item, remap) for item in value]
+        if isinstance(value, dict):
+            return {key: rename(item, remap) for key, item in value.items()}
+        return value
+
+    for stage_name, source in programs:
+        source_tensors = source.get("tensors")
+        source_operations = source.get("operations")
+        if not isinstance(source_tensors, Mapping) or not isinstance(
+            source_operations, Sequence
+        ):
+            raise LFM2FrontendError(
+                f"static decode stage {stage_name!r} is not a kernel document"
+            )
+        remap: dict[str, str] = {}
+        for name, descriptor in source_tensors.items():
+            if not isinstance(name, str) or not isinstance(descriptor, Mapping):
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} has invalid tensors"
+                )
+            copied = copy.deepcopy(dict(descriptor))
+            target_name = name
+            if target_name in tensors and tensors[target_name] != copied:
+                target_name = f"{stage_name}__{name}"
+                while target_name in tensors:
+                    target_name = "_" + target_name
+            remap[name] = target_name
+            if target_name not in tensors:
+                tensors[target_name] = copied
+        for source_operation in source_operations:
+            if not isinstance(source_operation, Mapping):
+                raise LFM2FrontendError(
+                    f"static decode stage {stage_name!r} has invalid operations"
+                )
+            operation = rename(copy.deepcopy(dict(source_operation)), remap)
+            operation["name"] = f"{stage_name}.{operation.get('name', len(operations))}"
+            flags = operation.get("flags")
+            if not isinstance(flags, dict):
+                flags = {}
+                operation["flags"] = flags
+            flags["ordered"] = True
+            operation["command_id"] = len(operations) % (
+                npu_assembler.MAX_COMMAND_ID + 1
+            )
+            operations.append(operation)
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": dict(metadata),
+    }
+
+
+def _static_decode_weight_restore_document(window: int) -> dict[str, Any]:
+    """Emit the one optional end-of-token weight-window restore."""
+
+    if (
+        not isinstance(window, int)
+        or isinstance(window, bool)
+        or window < 0
+        or window >= MAX_WEIGHT_WINDOWS
+    ):
+        raise LFM2FrontendError("static decode restore window is outside 0..15")
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": {},
+        "operations": [
+            {
+                "name": "decode.restore_weight_window",
+                "command_id": 0,
+                "engine": "control",
+                "opcode": "SET_WEIGHT_WINDOW",
+                "fields": {"control": {"weight_window": window}},
+                "flags": {"ordered": True},
+            }
+        ],
+        "metadata": {
+            "artifact_kind": "lfm2_static_decode_weight_restore_cmd128",
+            "final_weight_window": window,
+            "command_count": 1,
+        },
+    }
+
+
+def build_static_decode_dispatch_manifest(
+    plan: Mapping[str, Any],
+    *,
+    position: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    restore_final_weight_window: bool = False,
+    include_documents: bool = False,
+) -> dict[str, Any]:
+    """Compose a full, position-specialized 16-layer decode backbone.
+
+    Every layer receives the previous layer's real final weight window and is
+    built with ``restore_weight_window=False``.  This preserves the compiler's
+    cross-window schedule without inserting sixteen artificial control
+    barriers.  The final RMSNorm/Q6_K LM Head/Argmax tail receives the final
+    layer's window and optionally restores window zero after Argmax.
+
+    This produces one fixed-position variant only.  It is not a claim that all
+    4,096 prefix lengths can be pre-stored for a deployed long conversation;
+    the manifest records that limitation explicitly for the runtime planner.
+    """
+
+    layers = plan.get("layers")
+    target = plan.get("target")
+    calibration = plan.get("calibration")
+    if (
+        not isinstance(layers, Sequence)
+        or isinstance(layers, (str, bytes))
+        or not isinstance(target, Mapping)
+        or not isinstance(calibration, Mapping)
+    ):
+        raise LFM2FrontendError(
+            "static decode dispatch requires calibrated model topology"
+        )
+    if len(layers) != 16:
+        raise LFM2FrontendError("LFM2 static decode requires exactly 16 layers")
+    context_length = int(target.get("context_length", 0))
+    if (
+        not isinstance(position, int)
+        or isinstance(position, bool)
+        or position < 0
+        or position >= context_length
+        or context_length < 1
+        or context_length > 4096
+    ):
+        raise LFM2FrontendError("decode position is outside the compiled context")
+    if not isinstance(restore_final_weight_window, bool) or not isinstance(
+        include_documents, bool
+    ):
+        raise LFM2FrontendError("static decode options must be booleans")
+    expected_shortconv = [0, 1, 3, 4, 6, 7, 9, 11, 13, 15]
+    expected_attention = [2, 5, 8, 10, 12, 14]
+    shortconv_indices = [
+        index for index, layer in enumerate(layers) if layer.get("kind") == "shortconv"
+    ]
+    attention_indices = [
+        index for index, layer in enumerate(layers) if layer.get("kind") == "attention"
+    ]
+    if shortconv_indices != expected_shortconv or attention_indices != expected_attention:
+        raise LFM2FrontendError("static decode topology differs from LFM2-350M")
+    if not callable(globals().get("build_attention_layer_kernel_document")):
+        raise LFM2FrontendError(
+            "static decode requires build_attention_layer_kernel_document"
+        )
+
+    embedding = build_native_q6_embedding_kernel_document(plan, quantize_output=True)
+    position_document = build_static_decode_position_kernel_document(
+        plan, position=position, position_l1_addr=position_l1_addr
+    )
+    embedding_residual = _decode_residual_buffer(
+        "embedding", EMBED_OUTPUT_L1, EMBED_INT8_L1
+    )
+    residual_a = _decode_residual_buffer(
+        "residual_a", LAYER_RESIDUAL_FP32_A_L1, LAYER_RESIDUAL_INT8_A_L1
+    )
+    residual_b = _decode_residual_buffer(
+        "residual_b", LAYER_RESIDUAL_FP32_B_L1, LAYER_RESIDUAL_INT8_B_L1
+    )
+    programs: list[tuple[str, Mapping[str, Any]]] = [
+        ("embedding", embedding),
+        ("position", position_document),
+    ]
+    stages: list[dict[str, Any]] = [
+        {
+            "stage": "embedding",
+            "kind": "embedding",
+            "command_count": len(embedding["operations"]),
+            "output_residual": copy.deepcopy(embedding_residual),
+            **({"document": embedding} if include_documents else {}),
+        },
+        {
+            "stage": "position",
+            "kind": "static_position_fill",
+            "position": position,
+            "position_l1_addr": position_l1_addr,
+            "command_count": 1,
+            **({"document": position_document} if include_documents else {}),
+        },
+    ]
+    current_residual = embedding_residual
+    current_weight_window = 0
+    shortconv_states: list[dict[str, Any]] = []
+    attention_states: list[dict[str, Any]] = []
+    kv_entries = plan.get("kv_cache_layout", {}).get("entries", [])
+    if not isinstance(kv_entries, Sequence) or isinstance(kv_entries, (str, bytes)):
+        raise LFM2FrontendError("static decode requires a KV cache layout")
+
+    for layer_index, layer in enumerate(layers):
+        if int(layer.get("index", -1)) != layer_index:
+            raise LFM2FrontendError("static decode layer indices are noncanonical")
+        output_residual = residual_a if layer_index % 2 == 0 else residual_b
+        initial_window = current_weight_window
+        state: dict[str, Any]
+        if layer["kind"] == "shortconv":
+            ordinal = len(shortconv_states)
+            state_addr = SHORTCONV_STATE_L1_BASE + ordinal * SHORTCONV_STATE_BYTES
+            if state_addr + SHORTCONV_STATE_BYTES > ATTN_LONG_SCORE_I8_L1:
+                raise LFM2FrontendError("ShortConv state overlaps Attention scratch")
+            state = {
+                "layer": layer_index,
+                "ordinal": ordinal,
+                "l1_addr": state_addr,
+                "bytes": SHORTCONV_STATE_BYTES,
+                "initialization": "zero_once_before_first_decode_token",
+                "persistence": "l1_across_run_token_calls",
+            }
+            document = build_shortconv_layer_kernel_document(
+                plan,
+                layer_index,
+                input_residual_fp32_l1_addr=int(current_residual["fp32_l1_addr"]),
+                input_residual_int8_l1_addr=int(current_residual["int8_l1_addr"]),
+                output_residual_fp32_l1_addr=int(output_residual["fp32_l1_addr"]),
+                output_residual_int8_l1_addr=int(output_residual["int8_l1_addr"]),
+                persistent_state_l1_addr=state_addr,
+                initial_weight_window=initial_window,
+                restore_weight_window=False,
+            )
+            shortconv_states.append(state)
+        else:
+            layer_kv_entries = [
+                copy.deepcopy(item)
+                for item in kv_entries
+                if isinstance(item, Mapping) and int(item.get("layer", -1)) == layer_index
+            ]
+            if {str(item.get("cache_kind")) for item in layer_kv_entries} != {
+                "key",
+                "value",
+            }:
+                raise LFM2FrontendError(
+                    f"Attention layer {layer_index} lacks key/value state"
+                )
+            state = {
+                "layer": layer_index,
+                "valid_tokens": position + 1,
+                "position_l1_addr": position_l1_addr,
+                "kv_entries": layer_kv_entries,
+                "persistence": "ddr_across_run_token_calls",
+            }
+            document = build_attention_layer_kernel_document(
+                plan,
+                layer_index,
+                valid_tokens=position + 1,
+                input_residual_fp32_l1_addr=int(current_residual["fp32_l1_addr"]),
+                input_residual_int8_l1_addr=int(current_residual["int8_l1_addr"]),
+                output_residual_fp32_l1_addr=int(output_residual["fp32_l1_addr"]),
+                output_residual_int8_l1_addr=int(output_residual["int8_l1_addr"]),
+                position_l1_addr=position_l1_addr,
+                initial_weight_window=initial_window,
+                restore_weight_window=False,
+            )
+            attention_states.append(state)
+        final_window = int(document["metadata"].get("final_weight_window", -1))
+        if final_window < 0 or final_window >= MAX_WEIGHT_WINDOWS:
+            raise LFM2FrontendError(
+                f"layer {layer_index} has an invalid final weight window"
+            )
+        stage = {
+            "stage": f"layer_{layer_index}",
+            "layer": layer_index,
+            "kind": str(layer["kind"]),
+            "input_residual": copy.deepcopy(current_residual),
+            "output_residual": copy.deepcopy(output_residual),
+            "persistent_state": state,
+            "initial_weight_window": initial_window,
+            "final_weight_window": final_window,
+            "restore_weight_window": False,
+            "command_count": len(document["operations"]),
+            "dispatch_runnable": True,
+            **({"document": document} if include_documents else {}),
+        }
+        stages.append(stage)
+        programs.append((f"layer_{layer_index}", document))
+        current_residual = output_residual
+        current_weight_window = final_window
+
+    if len(shortconv_states) != 10 or len(attention_states) != 6:
+        raise AssertionError("static decode state accounting changed")
+    backbone_final_window = current_weight_window
+    # The tail owns only the released low scratch arena.  Keep every address
+    # here, rather than inheriting the final-tail defaults implicitly: the
+    # complete-token allocator must make its non-overlap contract auditable.
+    tail_l1_layout = {
+        "scratch_range": {"start": 0x60000, "end": 0x68000},
+        "final_residual_l1_addr": int(current_residual["int8_l1_addr"]),
+        "norm_gamma_l1_addr": STATIC_DECODE_TAIL_NORM_GAMMA_L1,
+        "norm_params_l1_addr": STATIC_DECODE_TAIL_NORM_PARAMS_L1,
+        "norm_output_l1_addr": STATIC_DECODE_TAIL_NORM_OUTPUT_L1,
+        "compact_a_l1_addr": STATIC_DECODE_TAIL_COMPACT_A_L1,
+        "weight_l1_addr": STATIC_DECODE_TAIL_WEIGHT_L1,
+        "partial_l1_addr": STATIC_DECODE_TAIL_PARTIAL_L1,
+        "scale_l1_addr": STATIC_DECODE_TAIL_SCALE_L1,
+        "logits_l1_addr": STATIC_DECODE_TAIL_LOGITS_L1,
+        "next_token_l1_addr": STATIC_DECODE_NEXT_TOKEN_L1,
+    }
+    try:
+        import lfm2_final_token
+    except ImportError as error:
+        raise LFM2FrontendError(
+            "static decode requires the lfm2_final_token tail builder"
+        ) from error
+    try:
+        tail = lfm2_final_token.build_final_token_kernel_document(
+            plan,
+            final_residual_l1_addr=tail_l1_layout["final_residual_l1_addr"],
+            norm_gamma_l1_addr=tail_l1_layout["norm_gamma_l1_addr"],
+            norm_params_l1_addr=tail_l1_layout["norm_params_l1_addr"],
+            norm_output_l1_addr=tail_l1_layout["norm_output_l1_addr"],
+            compact_a_l1_addr=tail_l1_layout["compact_a_l1_addr"],
+            weight_l1_addr=tail_l1_layout["weight_l1_addr"],
+            partial_l1_addr=tail_l1_layout["partial_l1_addr"],
+            scale_l1_addr=tail_l1_layout["scale_l1_addr"],
+            logits_l1_addr=tail_l1_layout["logits_l1_addr"],
+            next_token_l1_addr=tail_l1_layout["next_token_l1_addr"],
+            initial_weight_window=current_weight_window,
+            restore_weight_window=False,
+        )
+    except lfm2_final_token.LFM2FinalTokenError as error:
+        raise LFM2FrontendError(f"static decode final token tail failed: {error}") from error
+    tail_metadata = tail["metadata"]
+    next_token_l1_addr = int(tail_metadata["next_token_l1_addr"])
+    if next_token_l1_addr != STATIC_DECODE_NEXT_TOKEN_L1:
+        raise AssertionError("static decode tail moved its next-token result")
+    static_weight_patches = tail_metadata.get("static_weight_patches")
+    if not isinstance(static_weight_patches, list):
+        raise LFM2FrontendError("static decode final tail has invalid weight patches")
+    natural_final_window = int(tail_metadata["final_weight_window"])
+    if natural_final_window < 0 or natural_final_window >= MAX_WEIGHT_WINDOWS:
+        raise LFM2FrontendError("static decode final tail has invalid weight window")
+    tail_stage = {
+        "stage": "final_token_tail",
+        "kind": "final_rmsnorm_q6_lm_head_argmax",
+        "input_residual": copy.deepcopy(current_residual),
+        "initial_weight_window": backbone_final_window,
+        "final_weight_window": natural_final_window,
+        "restore_weight_window": False,
+        "logits_l1_addr": int(tail_metadata["lm_head_logits_l1_addr"]),
+        "next_token_l1_addr": next_token_l1_addr,
+        "l1_layout": copy.deepcopy(tail_l1_layout),
+        "static_weight_patches": copy.deepcopy(static_weight_patches),
+        "static_weight_patch_application": "common_weight_exporter",
+        "command_count": len(tail["operations"]),
+        "dispatch_runnable": True,
+        **({"document": tail} if include_documents else {}),
+    }
+    stages.append(tail_stage)
+    programs.append(("final_token_tail", tail))
+    current_weight_window = natural_final_window
+    if restore_final_weight_window and current_weight_window != 0:
+        restore_document = _static_decode_weight_restore_document(0)
+        stages.append(
+            {
+                "stage": "final_weight_window_restore",
+                "kind": "weight_window_restore",
+                "initial_weight_window": current_weight_window,
+                "final_weight_window": 0,
+                "restore_weight_window": True,
+                "command_count": 1,
+                "dispatch_runnable": True,
+                **({"document": restore_document} if include_documents else {}),
+            }
+        )
+        programs.append(("final_weight_window_restore", restore_document))
+        current_weight_window = 0
+
+    return {
+        "format": "lfm2_static_decode_dispatch_v1",
+        "schema_version": 1,
+        "model": {
+            "layers": 16,
+            "hidden": int(plan["model"]["hidden"]),
+            "context_length": context_length,
+        },
+        "decode": {
+            "position": position,
+            "valid_tokens": position + 1,
+            "position_materialization": "static_dma_fill_after_embedding",
+            "causal_mask_materialization": False,
+            "variant_strategy": "single_fixed_position",
+            "full_context_variant_count": context_length,
+            "persistent_long_context_deployment_ready": False,
+            "future_strategy": "dynamic_length_or_finite_bucket_variants",
+        },
+        "residual_buffers": [embedding_residual, residual_a, residual_b],
+        "residual_ping_pong": [
+            {
+                "layer": stage["layer"],
+                "input": stage["input_residual"]["name"],
+                "output": stage["output_residual"]["name"],
+            }
+            for stage in stages
+            if "layer" in stage
+        ],
+        "persistent_state": {
+            "shortconv": shortconv_states,
+            "shortconv_total_bytes": sum(int(item["bytes"]) for item in shortconv_states),
+            "attention": attention_states,
+            "attention_kv_total_bytes": int(plan["persistent_state"]["kv_bytes"]),
+        },
+        "weight_window_chain": [
+            {
+                "stage": stage["stage"],
+                "layer": stage.get("layer"),
+                "initial": stage["initial_weight_window"],
+                "final": stage["final_weight_window"],
+            }
+            for stage in stages
+            if "initial_weight_window" in stage
+        ],
+        "weight_window_contract": {
+            "initial_window": 0,
+            "inter_layer_restore": False,
+            "backbone_final_window": backbone_final_window,
+            "natural_final_window": natural_final_window,
+            "final_restore_requested": restore_final_weight_window,
+            "effective_final_window": current_weight_window,
+            "host_weight_window_reprogramming": False,
+        },
+        "dispatch_programs": [
+            {
+                "stage": stage_name,
+                "command_count": len(document["operations"]),
+                **({"document": document} if include_documents else {}),
+            }
+            for stage_name, document in programs
+        ],
+        "stages": stages,
+        "metadata": {
+            "artifact_kind": "lfm2_static_decode_dispatch_manifest",
+            "complete_backbone_available": True,
+            "command_count": sum(len(document["operations"]) for _name, document in programs),
+            "final_backbone_residual": copy.deepcopy(current_residual),
+            "input_token_l1_address": EMBED_INDEX_L1,
+            "next_token_l1_addr": next_token_l1_addr,
+            "output_token_l1_address": next_token_l1_addr,
+            "next_token_bytes": 4,
+            "tail_l1_layout": copy.deepcopy(tail_l1_layout),
+            "tail_static_weight_patches": copy.deepcopy(static_weight_patches),
+            "tail_static_weight_patch_application": "common_weight_exporter",
+            "runtime_cpu_bytes_per_token": 8,
+            "runtime_cpu_scalar_payload_bytes_per_token": 8,
+            "runtime_cpu_scalar_token_bytes_per_token": 4,
+            "runtime_cpu_large_tensor_bytes_per_token": 0,
+            "intermediate_cpu_copy_bytes": 0,
+            "runtime_cpu_vector_math": False,
+            "runtime_cpu_floating_point_math": False,
+            "runtime_cpu_float_math": False,
+            "runtime_position_write_bytes_per_token": 0,
+            "runtime_cpu_scalar_result_bytes_per_token": 4,
+            "host_l1_scalar_interface": {
+                "input_token_l1_addr": EMBED_INDEX_L1,
+                "input_token_bytes": 4,
+                "next_token_l1_addr": next_token_l1_addr,
+                "next_token_bytes": 4,
+                "aperture_contract": "host_l1_window_after_sequencer_completion",
+            },
+            "whole_token_executable": True,
+            "fixed_position_variant_only": True,
+            "fixed_position": True,
+            "persistent_long_context_deployment_ready": False,
+            "backbone_only": False,
+        },
+    }
+
+
+def build_static_decode_token_kernel_document(
+    plan: Mapping[str, Any],
+    *,
+    position: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    restore_final_weight_window: bool = False,
+) -> dict[str, Any]:
+    """Merge one fixed-position full decode token into ordered cmd128 IR."""
+
+    manifest = build_static_decode_dispatch_manifest(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+        restore_final_weight_window=restore_final_weight_window,
+        include_documents=True,
+    )
+    programs: list[tuple[str, Mapping[str, Any]]] = []
+    for item in manifest["dispatch_programs"]:
+        document = item.get("document")
+        if not isinstance(document, Mapping):
+            raise AssertionError("decode dispatch lost a kernel document")
+        programs.append((str(item["stage"]), document))
+    metadata = copy.deepcopy(manifest["metadata"])
+    metadata.update(
+        {
+            "artifact_kind": "lfm2_static_decode_token_cmd128",
+            "position": position,
+            "valid_tokens": position + 1,
+            "layer_count": 16,
+            "command_count": sum(len(document["operations"]) for _name, document in programs),
+            "natural_final_weight_window": manifest["weight_window_contract"]["natural_final_window"],
+            "effective_final_weight_window": manifest["weight_window_contract"]["effective_final_window"],
+            # A standalone cmd128 image has no nested tail stage for an
+            # exporter to inspect.  This is its one canonical flattened
+            # patch list; the dispatch manifest keeps the canonical list on
+            # the final_token_tail stage instead.
+            "static_weight_patches": copy.deepcopy(
+                manifest["metadata"]["tail_static_weight_patches"]
+            ),
+            "static_weight_patch_application": "common_weight_exporter",
+            "static_weight_patch_source": (
+                "manifest.stages[stage=final_token_tail]."
+                "static_weight_patches"
+            ),
+            "fixed_position_token_executable": True,
+        }
+    )
+    return _merge_static_decode_documents(programs, metadata)
+
+
+def write_static_decode_token_image(
+    plan: dict[str, Any],
+    output: str | Path,
+    *,
+    position: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    restore_final_weight_window: bool = False,
+) -> dict[str, Any]:
+    """Assemble and atomically persist one fixed-position token cmd128 image.
+
+    This writer emits only the NPU instruction image.  It deliberately does
+    not apply ``static_weight_patches``: the common external-weight exporter
+    installs those compile-time records once before deployment.  At runtime
+    the host exchanges only one four-byte token ID and one four-byte result
+    through the gated L1BUF aperture.
+    """
+
+    document = build_static_decode_token_kernel_document(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+        restore_final_weight_window=restore_final_weight_window,
+    )
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    scalar_interface = metadata["host_l1_scalar_interface"]
+    artifact = {
+        "format": "lfm2_static_decode_token_cmd128_v1",
+        "artifact_kind": "lfm2_static_decode_token_cmd128",
+        "file": destination.name,
+        "position": position,
+        "valid_tokens": position + 1,
+        "commands": len(operations),
+        "command_count": len(operations),
+        "bytes": len(image),
+        "command_bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "input_token_l1_address": int(metadata["input_token_l1_address"]),
+        "next_token_l1_addr": int(metadata["next_token_l1_addr"]),
+        "output_token_l1_address": int(metadata["output_token_l1_address"]),
+        "host_l1_scalar_interface": copy.deepcopy(scalar_interface),
+        "runtime_cpu_bytes_per_token": int(metadata["runtime_cpu_bytes_per_token"]),
+        "runtime_cpu_scalar_payload_bytes_per_token": int(
+            metadata["runtime_cpu_scalar_payload_bytes_per_token"]
+        ),
+        "runtime_cpu_scalar_token_bytes_per_token": int(
+            metadata["runtime_cpu_scalar_token_bytes_per_token"]
+        ),
+        "runtime_cpu_scalar_result_bytes_per_token": int(
+            metadata["runtime_cpu_scalar_result_bytes_per_token"]
+        ),
+        "runtime_cpu_large_tensor_bytes_per_token": int(
+            metadata["runtime_cpu_large_tensor_bytes_per_token"]
+        ),
+        "intermediate_cpu_copy_bytes": int(metadata["intermediate_cpu_copy_bytes"]),
+        "runtime_cpu_vector_math": bool(metadata["runtime_cpu_vector_math"]),
+        "runtime_cpu_floating_point_math": bool(
+            metadata["runtime_cpu_floating_point_math"]
+        ),
+        "runtime_cpu_float_math": bool(metadata["runtime_cpu_float_math"]),
+        "tail_l1_layout": copy.deepcopy(metadata["tail_l1_layout"]),
+        "static_weight_patches": copy.deepcopy(metadata["static_weight_patches"]),
+        "static_weight_patch_application": "common_weight_exporter",
+        "static_weight_patches_applied": False,
+        "natural_final_weight_window": int(
+            metadata["natural_final_weight_window"]
+        ),
+        "effective_final_weight_window": int(
+            metadata["effective_final_weight_window"]
+        ),
+        "fixed_position_token_executable": True,
+        "fixed_position": bool(metadata["fixed_position"]),
+        "persistent_long_context_deployment_ready": bool(
+            metadata["persistent_long_context_deployment_ready"]
+        ),
+        "whole_token_executable": True,
+    }
+    plan["static_decode_token_artifact"] = artifact
+    capability_gates = plan.setdefault("capability_gates", {})
+    capability_gates["static_decode_backbone_program_emitted"] = True
+    capability_gates["static_decode_token_image_emitted"] = True
+    return artifact
+
+
+def write_static_decode_dispatch_manifest(
+    plan: dict[str, Any],
+    output: str | Path,
+    *,
+    position: int,
+    position_l1_addr: int = KV_POSITION_L1,
+    restore_final_weight_window: bool = False,
+    include_documents: bool = False,
+) -> dict[str, Any]:
+    """Persist an auditable position-specialized dispatch manifest."""
+
+    manifest = build_static_decode_dispatch_manifest(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+        restore_final_weight_window=restore_final_weight_window,
+        include_documents=include_documents,
+    )
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    artifact = {
+        "format": "lfm2_static_decode_dispatch_v1",
+        "artifact_kind": "lfm2_static_decode_dispatch_manifest",
+        "file": destination.name,
+        "position": position,
+        "valid_tokens": position + 1,
+        "bytes": destination.stat().st_size,
+        "sha256": _sha256(destination),
+        "command_count": int(manifest["metadata"]["command_count"]),
+        "contains_documents": include_documents,
+        "tail_static_weight_patches": copy.deepcopy(
+            manifest["metadata"]["tail_static_weight_patches"]
+        ),
+        "tail_static_weight_patch_application": "common_weight_exporter",
+        "tail_static_weight_patch_canonical_path": (
+            "stages[stage=final_token_tail].static_weight_patches"
+        ),
+        "tail_l1_layout": copy.deepcopy(manifest["metadata"]["tail_l1_layout"]),
+        "natural_final_weight_window": int(
+            manifest["weight_window_contract"]["natural_final_window"]
+        ),
+        "runtime_cpu_bytes_per_token": int(
+            manifest["metadata"]["runtime_cpu_bytes_per_token"]
+        ),
+        "input_token_l1_address": int(
+            manifest["metadata"]["input_token_l1_address"]
+        ),
+        "output_token_l1_address": int(
+            manifest["metadata"]["output_token_l1_address"]
+        ),
+        "runtime_cpu_scalar_token_bytes_per_token": int(
+            manifest["metadata"]["runtime_cpu_scalar_token_bytes_per_token"]
+        ),
+        "runtime_cpu_scalar_result_bytes_per_token": int(
+            manifest["metadata"]["runtime_cpu_scalar_result_bytes_per_token"]
+        ),
+        "runtime_cpu_large_tensor_bytes_per_token": 0,
+        "intermediate_cpu_copy_bytes": 0,
+        "runtime_cpu_vector_math": False,
+        "runtime_cpu_floating_point_math": False,
+        "runtime_cpu_float_math": False,
+        "fixed_position": True,
+        "persistent_long_context_deployment_ready": False,
+    }
+    plan["static_decode_dispatch_artifact"] = artifact
+    plan.setdefault("capability_gates", {})[
+        "static_decode_dispatch_manifest_emitted"
+    ] = True
+    return artifact
+
+
 def _quantize_f32_symmetric_int8(raw: bytes) -> tuple[list[int], float, float]:
     if len(raw) == 0 or len(raw) % 4:
         raise LFM2FrontendError("F32 parameter image must contain complete words")
@@ -9059,6 +9871,9 @@ def build_export_plan(
             "attention_context_core_kernel_available": False,
             "attention_mixer_layer_kernel_available": False,
             "attention_layer_kernel_available": False,
+            "static_decode_dispatch_manifest_emitted": False,
+            "static_decode_backbone_program_emitted": False,
+            "static_decode_token_image_emitted": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
@@ -9236,6 +10051,9 @@ __all__ = [
     "build_attention_mixer_layer_kernel_document",
     "build_attention_layer_kernel_document",
     "build_attention_short_context_core_kernel_document",
+    "build_static_decode_dispatch_manifest",
+    "build_static_decode_position_kernel_document",
+    "build_static_decode_token_kernel_document",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",
     "build_embedding_first_complete_layer_kernel_document",
@@ -9265,5 +10083,7 @@ __all__ = [
     "write_embedding_first_shortconv_mixer_image",
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",
+    "write_static_decode_dispatch_manifest",
+    "write_static_decode_token_image",
     "write_export_plan",
 ]

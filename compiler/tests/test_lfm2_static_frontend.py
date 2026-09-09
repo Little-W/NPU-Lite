@@ -4053,6 +4053,228 @@ int main(int argc, char **argv)
         )
         self.assertIn("residuals-updated", completed.stdout)
 
+    def test_static_decode_token_composes_layers_tail_and_scalar_contract(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        manifest = lfm2_static_frontend.build_static_decode_dispatch_manifest(
+            plan, position=16
+        )
+
+        self.assertEqual(manifest["format"], "lfm2_static_decode_dispatch_v1")
+        self.assertEqual(manifest["decode"]["position"], 16)
+        self.assertEqual(manifest["decode"]["valid_tokens"], 17)
+        self.assertEqual(manifest["decode"]["variant_strategy"], "single_fixed_position")
+        self.assertEqual(manifest["decode"]["full_context_variant_count"], 32)
+        self.assertFalse(
+            manifest["decode"]["persistent_long_context_deployment_ready"]
+        )
+        self.assertEqual(len(manifest["dispatch_programs"]), 19)
+        self.assertEqual(manifest["metadata"]["command_count"], 91_710)
+        self.assertTrue(manifest["metadata"]["whole_token_executable"])
+        self.assertEqual(manifest["metadata"]["runtime_cpu_bytes_per_token"], 8)
+        self.assertEqual(
+            manifest["metadata"]["runtime_cpu_scalar_payload_bytes_per_token"],
+            8,
+        )
+        self.assertEqual(
+            manifest["metadata"]["runtime_cpu_large_tensor_bytes_per_token"], 0
+        )
+        self.assertEqual(manifest["metadata"]["intermediate_cpu_copy_bytes"], 0)
+        self.assertFalse(manifest["metadata"]["runtime_cpu_vector_math"])
+        self.assertFalse(manifest["metadata"]["runtime_cpu_floating_point_math"])
+        scalar = manifest["metadata"]["host_l1_scalar_interface"]
+        self.assertEqual(scalar["input_token_l1_addr"], lfm2_static_frontend.EMBED_INDEX_L1)
+        self.assertEqual(scalar["next_token_l1_addr"], 0x9E000)
+        self.assertEqual(scalar["input_token_bytes"], 4)
+        self.assertEqual(scalar["next_token_bytes"], 4)
+
+        layer_stages = [stage for stage in manifest["stages"] if "layer" in stage]
+        self.assertEqual([stage["layer"] for stage in layer_stages], list(range(16)))
+        self.assertEqual(
+            [stage["input_residual"]["name"] for stage in layer_stages],
+            [
+                "embedding",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+                "residual_b",
+                "residual_a",
+            ],
+        )
+        self.assertEqual(
+            [stage["output_residual"]["name"] for stage in layer_stages],
+            ["residual_a", "residual_b"] * 8,
+        )
+        self.assertEqual(
+            manifest["metadata"]["final_backbone_residual"]["int8_l1_addr"],
+            lfm2_static_frontend.LAYER_RESIDUAL_INT8_B_L1,
+        )
+        shortconv = manifest["persistent_state"]["shortconv"]
+        self.assertEqual(len(shortconv), 10)
+        self.assertEqual(
+            [item["l1_addr"] for item in shortconv],
+            [
+                lfm2_static_frontend.SHORTCONV_STATE_L1_BASE
+                + index * lfm2_static_frontend.SHORTCONV_STATE_BYTES
+                for index in range(10)
+            ],
+        )
+        self.assertEqual(shortconv[-1]["l1_addr"] + shortconv[-1]["bytes"], 0x9E000)
+        attention = manifest["persistent_state"]["attention"]
+        self.assertEqual([item["valid_tokens"] for item in attention], [17] * 6)
+
+        chain = manifest["weight_window_chain"]
+        self.assertEqual(len(chain), 17)
+        self.assertEqual(chain[0], {"stage": "layer_0", "layer": 0, "initial": 0, "final": 0})
+        self.assertEqual(chain[-1]["stage"], "final_token_tail")
+        self.assertEqual(chain[-1]["initial"], 10)
+        self.assertEqual(chain[-1]["final"], 15)
+        self.assertTrue(
+            all(
+                left["final"] == right["initial"]
+                for left, right in zip(chain, chain[1:])
+            )
+        )
+        self.assertEqual(
+            manifest["weight_window_contract"]["natural_final_window"], 15
+        )
+        self.assertEqual(
+            manifest["weight_window_contract"]["effective_final_window"], 15
+        )
+        tail = manifest["stages"][-1]
+        self.assertEqual(tail["stage"], "final_token_tail")
+        self.assertEqual(tail["input_residual"]["int8_l1_addr"], 0x6A400)
+        self.assertEqual(tail["logits_l1_addr"], 0xC0000)
+        self.assertEqual(tail["next_token_l1_addr"], 0x9E000)
+        self.assertEqual(
+            tail["l1_layout"]["scratch_range"], {"start": 0x60000, "end": 0x68000}
+        )
+        self.assertEqual(tail["static_weight_patch_application"], "common_weight_exporter")
+        self.assertEqual(len(tail["static_weight_patches"]), 1)
+
+        document = lfm2_static_frontend.build_static_decode_token_kernel_document(
+            plan, position=16
+        )
+        operations, image = lfm2_static_frontend.npu_assembler.compile_document(
+            document
+        )
+        self.assertEqual(len(operations), 91_710)
+        self.assertEqual(len(image), 91_710 * 16)
+        self.assertTrue(document["metadata"]["fixed_position_token_executable"])
+        self.assertEqual(document["metadata"]["next_token_l1_addr"], 0x9E000)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 8)
+        self.assertEqual(
+            document["metadata"]["runtime_cpu_scalar_result_bytes_per_token"], 4
+        )
+        self.assertEqual(
+            document["metadata"]["static_weight_patches"],
+            manifest["metadata"]["tail_static_weight_patches"],
+        )
+
+    def test_static_decode_can_restore_only_the_final_weight_window(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        manifest = lfm2_static_frontend.build_static_decode_dispatch_manifest(
+            plan, position=16, restore_final_weight_window=True
+        )
+        self.assertEqual(manifest["metadata"]["command_count"], 91_711)
+        self.assertEqual(
+            manifest["weight_window_contract"]["natural_final_window"], 15
+        )
+        self.assertEqual(
+            manifest["weight_window_contract"]["effective_final_window"], 0
+        )
+        self.assertFalse(manifest["weight_window_contract"]["inter_layer_restore"])
+        self.assertEqual(manifest["stages"][-1]["stage"], "final_weight_window_restore")
+        self.assertEqual(manifest["stages"][-1]["initial_weight_window"], 15)
+        self.assertEqual(manifest["stages"][-1]["final_weight_window"], 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "decode_t17.manifest.json"
+            artifact = lfm2_static_frontend.write_static_decode_dispatch_manifest(
+                plan, output, position=16
+            )
+            saved = json.loads(output.read_text(encoding="utf-8"))
+        self.assertFalse(artifact["contains_documents"])
+        self.assertGreater(artifact["bytes"], 10_000)
+        self.assertEqual(saved["metadata"]["next_token_l1_addr"], 0x9E000)
+        self.assertTrue(
+            plan["capability_gates"]["static_decode_dispatch_manifest_emitted"]
+        )
+
+    def test_static_decode_token_image_reports_scalar_handoff_and_tail_layout(self) -> None:
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "decode_t17.cmd128.bin"
+            artifact = lfm2_static_frontend.write_static_decode_token_image(
+                plan, output, position=16
+            )
+            image = output.read_bytes()
+
+        self.assertEqual(artifact["format"], "lfm2_static_decode_token_cmd128_v1")
+        self.assertEqual(artifact["artifact_kind"], "lfm2_static_decode_token_cmd128")
+        self.assertEqual(artifact["position"], 16)
+        self.assertEqual(artifact["valid_tokens"], 17)
+        self.assertEqual(artifact["commands"], 91_710)
+        self.assertEqual(artifact["command_count"], 91_710)
+        self.assertEqual(artifact["bytes"], 91_710 * 16)
+        self.assertEqual(artifact["command_bytes"], 91_710 * 16)
+        self.assertEqual(artifact["sha256"], hashlib.sha256(image).hexdigest())
+        self.assertEqual(
+            artifact["input_token_l1_address"],
+            lfm2_static_frontend.EMBED_INDEX_L1,
+        )
+        self.assertEqual(artifact["next_token_l1_addr"], 0x9E000)
+        self.assertEqual(artifact["output_token_l1_address"], 0x9E000)
+        self.assertEqual(artifact["runtime_cpu_bytes_per_token"], 8)
+        self.assertEqual(artifact["runtime_cpu_scalar_token_bytes_per_token"], 4)
+        self.assertEqual(artifact["runtime_cpu_scalar_result_bytes_per_token"], 4)
+        self.assertEqual(artifact["runtime_cpu_large_tensor_bytes_per_token"], 0)
+        self.assertEqual(artifact["intermediate_cpu_copy_bytes"], 0)
+        self.assertFalse(artifact["runtime_cpu_vector_math"])
+        self.assertFalse(artifact["runtime_cpu_floating_point_math"])
+        self.assertFalse(artifact["runtime_cpu_float_math"])
+        self.assertFalse(artifact["static_weight_patches_applied"])
+        self.assertEqual(artifact["static_weight_patch_application"], "common_weight_exporter")
+        self.assertEqual(len(artifact["static_weight_patches"]), 1)
+        self.assertEqual(
+            artifact["host_l1_scalar_interface"],
+            {
+                "input_token_l1_addr": lfm2_static_frontend.EMBED_INDEX_L1,
+                "input_token_bytes": 4,
+                "next_token_l1_addr": 0x9E000,
+                "next_token_bytes": 4,
+                "aperture_contract": "host_l1_window_after_sequencer_completion",
+            },
+        )
+        tail_layout = artifact["tail_l1_layout"]
+        self.assertEqual(tail_layout["scratch_range"], {"start": 0x60000, "end": 0x68000})
+        self.assertEqual(
+            tail_layout["final_residual_l1_addr"],
+            lfm2_static_frontend.LAYER_RESIDUAL_INT8_B_L1,
+        )
+        self.assertEqual(tail_layout["logits_l1_addr"], 0xC0000)
+        self.assertEqual(tail_layout["next_token_l1_addr"], 0x9E000)
+        self.assertTrue(artifact["fixed_position"])
+        self.assertFalse(artifact["persistent_long_context_deployment_ready"])
+        self.assertTrue(
+            plan["capability_gates"]["static_decode_backbone_program_emitted"]
+        )
+        self.assertTrue(
+            plan["capability_gates"]["static_decode_token_image_emitted"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

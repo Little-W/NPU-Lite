@@ -1064,6 +1064,56 @@ layer 2、T=17 使用真实 score/Softmax/context 量化记录通过 CModel，�
 mixer residual、同层 FFN 和完整 token 尚待组合。本项未修改 RTL，不计作面积或
 100 MHz 时序优化。
 
+### 2026-09-09：LFM2 固定位置整 token 静态编排、L1 复用与窗口链
+
+新增 `build_static_decode_dispatch_manifest()` 与
+`build_static_decode_token_kernel_document()`。编排器以一个编译期固定的 `position` 生成
+完整路径：Q6_K embedding、一个 DMA `FILL` position、16 个 Transformer 层、final
+RMSNorm、原生 Q6_K LM Head 和分片 FP32 Argmax。`position` 在 embedding 的
+`GATHER_ND` 已读取 token ID 后写入共享的 `KV_POSITION_L1`，因此 RoPE/KV append 不再
+需要中间 Host 写入。
+
+16 层 residual 使用 `embedding -> A -> B -> A ... -> B` 的固定 ping-pong；10 个
+ShortConv history 从 `0x80000` 连续分配到 `0x9e000`，每项 12,288 byte，合计
+122,880 byte，跨 token 保持在 L1。6 个 Attention 层均采用
+`valid_tokens = position + 1`，其 K/V 仍留在 DDR 的编译期布局。第 15 层的 INT8
+residual 位于 `0x6a400`，tail 直接读取该处，不经过 CPU 或 DDR 中转。为了避开常规
+residual ping-pong 与长 Attention scratch，tail 将 logits 放在释放后的
+`[0xc0000, 0x100000)`，将 16-byte 对齐的 next-token 标量放在 `0x9e000`。
+tail 的 gamma/parameter/norm-output/compact-A/B/partial/scale 明确固定在已释放的
+`[0x60000, 0x68000)` scratch arena（`0x60400/0x60800/0x60900/0x61000/0x62000/0x66000/
+0x67000`）；组合器将全部地址显式传给 tail range checker，不依赖隐式默认值。
+
+层间 weight window 不再强制恢复到 0。T=17 的实际链为
+`0→0→1→2→2→3→4→4→5→6→6→7→8→8→9→10→10→15`（最后一跳为 LM Head tail）；
+每层的 initial/final window 均记录在 manifest，Host 不重编程窗口。可选的
+`restore_final_weight_window` 只在 Argmax 后追加一条 `SET_WEIGHT_WINDOW(0)`。
+
+真实 32-token 校准计划的 position=16 变体成功汇编为 91,710 条 cmd128、1,467,360
+byte：embedding 11、position 1、10 个 ShortConv 层 43,955、6 个 Attention 层
+26,987、final tail 20,756 条。命令流含 `tail_static_weight_patches`，由公共权重导出器
+在导出期按 global offset 写入一次；整 token composer 只记录该 metadata，绝不在运行期
+写权重。CPU 的语义标量流量为 8 byte/token：开始前经 Host-L1 window 写 4-byte token
+ID 到 `EMBED_INDEX_L1`，sequencer 完成后从 `0x9e000` 读 4-byte next token；bulk copy、
+CPU vector math、CPU float math 均为 0。
+
+新增 `write_static_decode_token_image()`，把固定位置的整 token document 汇编并原子写为
+cmd128 镜像，artifact 记录 command count、镜像字节数、SHA-256、tail L1 layout、Host-L1
+标量 ABI 和扁平 `static_weight_patches`。该 writer 仍只导出 patch metadata，明确标记
+`static_weight_patches_applied=false`；公共 weight exporter 在部署前统一应用一次，避免
+composer、镜像 writer 与权重导出器重复写入。同一位置的 manifest 则以
+`stages[stage=final_token_tail].static_weight_patches` 为 canonical patch source，顶层
+`metadata.tail_static_weight_patches` 仅作一致性审计镜像。
+
+该结果仅证明**单个固定位置**的整 token command image 可生成和汇编，不代表可将
+4096 个长度变体全部常驻部署。实测 T=1/T=2048/T=4096 的图像分别为
+1,450,592/3,656,096/5,880,224 byte（90,662/228,506/367,514 条命令）；仅按最小图像
+重复 4096 份也需约 5.94 GiB，按最大图像重复则约 24.08 GiB，实际逐 T 集合仍是多 GiB。
+因此 manifest 明确标记 `variant_strategy=single_fixed_position` 和
+`persistent_long_context_deployment_ready=false`。长期会话需要 NPU 动态长度/掩码语义
+或有限 bucket 变体，不能把本固定位置结果误作完整部署验证。本项未修改 RTL，不计作
+面积或 100 MHz 时序优化。
+
 ### 2026-09-09：LFM2 Attention mixer 与完整 Attention 层静态组合
 
 新增 `build_attention_mixer_layer_kernel_document()` 和
