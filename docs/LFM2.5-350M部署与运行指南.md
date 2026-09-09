@@ -170,25 +170,32 @@ vector math、CPU float 或 logits 读取；生成 token 的字节在下一次 N
 
 ## 6. 当前 T17 静态工件的裸机与 DDR 打包
 
-仓库内已有一个可复现的 QLT1 ordered T17 工件，可用于验证打包、裸机和 RTL：
+仓库内已有一个可复现的 QLT1 ordered T17 工件，可用于验证打包、裸机和 RTL。它的
+**计划/命令工件**与 **QLT1 DDR 数据平面**来自两个不同的导出根目录，必须显式分开：
 
 ```bash
-export LFM2_STATIC_ROOT="$PWD/.work/lfm2_static_decode_t17_qlt1_ordered_20260909"
+export LFM2_PLAN_ROOT="$PWD/.work/lfm2_static_decode_t17_20260909"
+export LFM2_DDR_ROOT="$PWD/.work/lfm2_static_decode_t17_qlt1_ordered_20260909"
 
 python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
-  --manifest "$LFM2_STATIC_ROOT/lfm2.decode_t17.ddr.manifest.json"
+  --manifest "$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json"
 ```
+
+`$LFM2_PLAN_ROOT/lfm2.decode_t17.plan.json` 描述 91,710 条 ordered token 命令；DDR
+layout、streaming 文件和 manifest 位于 `$LFM2_DDR_ROOT`。不要改用
+`.work/lfm2_static_decode_t17_qlt1_20260909` 中残留的 112,020 条 static-dispatch
+计划，否则构建会报 `layout.command.bytes does not match command artifact`。
 
 若要由 layout 重新生成单一稀疏 DDR 镜像：
 
 ```bash
 python3 soc/tools/lfm2_static_decode_ddr_image.py pack \
-  --layout "$LFM2_STATIC_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
-  --image "$LFM2_STATIC_ROOT/lfm2.decode_t17.ddr.bin" \
-  --manifest "$LFM2_STATIC_ROOT/lfm2.decode_t17.ddr.manifest.json"
+  --layout "$LFM2_DDR_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
+  --image "$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.bin" \
+  --manifest "$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json"
 
 python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
-  --manifest "$LFM2_STATIC_ROOT/lfm2.decode_t17.ddr.manifest.json"
+  --manifest "$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json"
 ```
 
 该镜像保持由 layout 指定的物理偏移，填充洞保留为零；DPI 通过一次只读 mmap 使用它，仿真器
@@ -197,13 +204,23 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 生成 RV64 裸机映像：
 
 ```bash
+export LFM2_RUN_ID="raw_token_$(date +%Y%m%d_%H%M%S)"
+export LFM2_APP_BUILD="$LFM2_DDR_ROOT/soc_app_build_$LFM2_RUN_ID"
+export LFM2_GENERATED="$LFM2_DDR_ROOT/soc_generated_$LFM2_RUN_ID"
+export LFM2_SIM_OBJ="$LFM2_DDR_ROOT/soc_verilator_$LFM2_RUN_ID"
+export LFM2_DDR_MAP="$LFM2_DDR_ROOT/lfm2.decode_t17.$LFM2_RUN_ID.ddr_map.tsv"
+
 make -C soc/sw/apps/lfm2_decode \
   TOOLCHAIN_ROOT="$TOOLCHAIN_ROOT" \
-  BUILD_DIR="$LFM2_STATIC_ROOT/soc_app_build" \
-  GENERATED_DIR="$LFM2_STATIC_ROOT/soc_generated" \
-  LFM2_DECODE_ARTIFACT="$LFM2_STATIC_ROOT/lfm2.decode_t17.plan.json" \
-  LFM2_DDR_LAYOUT="$LFM2_STATIC_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
-  LFM2_STREAMING_DIR="$LFM2_STATIC_ROOT"
+  BUILD_DIR="$LFM2_APP_BUILD" \
+  GENERATED_DIR="$LFM2_GENERATED" \
+  LFM2_DECODE_ARTIFACT="$LFM2_PLAN_ROOT/lfm2.decode_t17.plan.json" \
+  LFM2_DDR_LAYOUT="$LFM2_DDR_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
+  LFM2_STREAMING_DIR="$LFM2_DDR_ROOT" \
+  all
+
+strings "$LFM2_APP_BUILD/lfm2_decode.elf" \
+  | rg 'SOC_LFM2_STATIC_DECODE_(START|TOKEN|PASS)'
 ```
 
 生成的 `lfm2_decode_itcm.mem` 和 `lfm2_decode_dtcm.mem` 只包含 RV64 程序、driver 和
@@ -215,23 +232,37 @@ make -C soc/sw/apps/lfm2_decode \
 
 ```bash
 make -C soc sim-lfm2-static-smoke \
-  LFM2_STATIC_DECODE_ROOT="$LFM2_STATIC_ROOT" \
-  LFM2_STATIC_APP_BUILD_DIR="$LFM2_STATIC_ROOT/soc_app_build" \
-  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_STATIC_ROOT/soc_generated"
+  TOOLCHAIN_ROOT="$TOOLCHAIN_ROOT" \
+  LFM2_STATIC_DECODE_ROOT="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DECODE_ARTIFACT="$LFM2_PLAN_ROOT/lfm2.decode_t17.plan.json" \
+  LFM2_STATIC_DDR_LAYOUT="$LFM2_DDR_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
+  LFM2_STATIC_STREAMING_DIR="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DDR_MANIFEST="$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json" \
+  LFM2_STATIC_DDR_MAP="$LFM2_DDR_MAP" \
+  LFM2_STATIC_APP_BUILD_DIR="$LFM2_APP_BUILD" \
+  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_GENERATED" \
+  SOC_LFM2_STATIC_OBJ="$LFM2_SIM_OBJ"
 ```
 
 完整固定位置 token run：
 
 ```bash
 make -C soc sim-lfm2-static-full \
-  LFM2_STATIC_DECODE_ROOT="$LFM2_STATIC_ROOT" \
-  LFM2_STATIC_APP_BUILD_DIR="$LFM2_STATIC_ROOT/soc_app_build" \
-  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_STATIC_ROOT/soc_generated" \
+  TOOLCHAIN_ROOT="$TOOLCHAIN_ROOT" \
+  LFM2_STATIC_DECODE_ROOT="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DECODE_ARTIFACT="$LFM2_PLAN_ROOT/lfm2.decode_t17.plan.json" \
+  LFM2_STATIC_DDR_LAYOUT="$LFM2_DDR_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
+  LFM2_STATIC_STREAMING_DIR="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DDR_MANIFEST="$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json" \
+  LFM2_STATIC_DDR_MAP="$LFM2_DDR_MAP" \
+  LFM2_STATIC_APP_BUILD_DIR="$LFM2_APP_BUILD" \
+  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_GENERATED" \
+  SOC_LFM2_STATIC_OBJ="$LFM2_SIM_OBJ" \
   LFM2_STATIC_FULL_MAX_CYCLES=260000000 \
   LFM2_STATIC_FULL_PROGRESS_CYCLES=1000000
 ```
 
-通过的完整 run 必须同时出现以下标记，而不只是第一条命令被接受：
+新的完整 run 必须同时出现以下标记，而不只是第一条命令被接受：
 
 ```text
 SOC_LFM2_STATIC_DECODE_START
@@ -246,9 +277,16 @@ VERILATOR_SOC_LFM2_STATIC_FULL_PASS
 mkdir -p .work/logs
 log="$PWD/.work/logs/lfm2_t17_full_$(date +%Y%m%d_%H%M%S).log"
 nohup make -C soc sim-lfm2-static-full \
-  LFM2_STATIC_DECODE_ROOT="$LFM2_STATIC_ROOT" \
-  LFM2_STATIC_APP_BUILD_DIR="$LFM2_STATIC_ROOT/soc_app_build" \
-  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_STATIC_ROOT/soc_generated" \
+  TOOLCHAIN_ROOT="$TOOLCHAIN_ROOT" \
+  LFM2_STATIC_DECODE_ROOT="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DECODE_ARTIFACT="$LFM2_PLAN_ROOT/lfm2.decode_t17.plan.json" \
+  LFM2_STATIC_DDR_LAYOUT="$LFM2_DDR_ROOT/lfm2.decode_t17.soc_ddr_layout.json" \
+  LFM2_STATIC_STREAMING_DIR="$LFM2_DDR_ROOT" \
+  LFM2_STATIC_DDR_MANIFEST="$LFM2_DDR_ROOT/lfm2.decode_t17.ddr.manifest.json" \
+  LFM2_STATIC_DDR_MAP="$LFM2_DDR_MAP" \
+  LFM2_STATIC_APP_BUILD_DIR="$LFM2_APP_BUILD" \
+  LFM2_STATIC_APP_GENERATED_DIR="$LFM2_GENERATED" \
+  SOC_LFM2_STATIC_OBJ="$LFM2_SIM_OBJ" \
   LFM2_STATIC_FULL_MAX_CYCLES=260000000 \
   LFM2_STATIC_FULL_PROGRESS_CYCLES=1000000 \
   >"$log" 2>&1 &
@@ -265,9 +303,16 @@ tail -f "$log"
 | --- | --- | --- |
 | Native GGUF reference | “你好”可生成原生 token，用于对照 tokenizer 和原生数学 | 不是 W4A8、CModel 或 NPU 性能 |
 | W4A8 CModel session | “你好”经 position `0..11`、state-init 和反馈回灌完成 | 不是语义质量通过，也不是 RTL SoC 通过 |
-| RTL SoC 固定 T17 | 91,710 条命令全部退休、UART PASS、DDR 未映射访问为零 | 不是现实 ChatML prompt、连续 KV 对话或板级性能 |
+| RTL SoC 固定 T17 | harness `FULL_PASS`、91,710 条命令全部退休、raw token `10053`、DDR 未映射访问为零 | 不是现实 ChatML prompt、连续 KV 对话或板级性能 |
 
-当前完整 RTL T17 静态 run 的 token program 为 203,505,680 cycle，按 100 MHz 仅作调度换算为
+历史完整运行记录在
+`.work/logs/lfm2_static_qlt1_ordered_raw_token_profile_20260909_full_20260909_151731.log`：
+`FULL_PASS cycles=205260062`，其中 decode program 为 `203505679` cycle。该历史日志将
+百万周期 progress 行与 bit-level UART 同时写入 stdout，物理文本中的 `SOC_LFM2_STATIC_DECODE_PASS`
+被插入字符打断；它是 harness 的 full-pass 与 raw-ID 证据，不能替代上节所列的新 run 的完整
+文本标记检查。
+
+当前完整 RTL T17 静态 run 的 token program 为 203,505,679 cycle，按 100 MHz 仅作调度换算为
 约 0.491 token/s；与 2 token/s 的 50,000,000 cycle/token 目标仍有明显差距。profile 显示
 ordered 图中 DMA、Matrix、Vector 和 Complex 的 active 时间没有任务级重叠，后续优化应优先：
 
