@@ -10,16 +10,20 @@ This module provides the model-neutral boundary for that inventory.  It
 accepts a single ``.safetensors`` file, a checkpoint directory, or a standard
 ``*.safetensors.index.json`` shard index.  It reads only safetensors metadata,
 recognises AutoAWQ GEMM groups, validates their packed dimensions, and emits a
-canonical JSON manifest.  The manifest deliberately contains no tensor values
-and does not depend on PyTorch, Transformers, or a particular model family.
+canonical JSON manifest.  The normal path deliberately contains no tensor
+values and does not depend on PyTorch, Transformers, or a particular model
+family.  An explicit tied-word-embedding verification mode streams raw
+safetensors byte ranges through SHA-256 without materialising either tensor.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
+import struct
 import tempfile
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -99,6 +103,13 @@ class TensorRecord:
             "shape": list(self.shape),
         }
 
+    @property
+    def element_count(self) -> int:
+        elements = 1
+        for dimension in self.shape:
+            elements *= dimension
+        return elements
+
 
 @dataclasses.dataclass(frozen=True)
 class _CheckpointSource:
@@ -166,6 +177,14 @@ def _read_json(path: Path, location: str) -> Mapping[str, Any]:
     if not isinstance(parsed, Mapping):
         raise _error(f"{location} must be a JSON object")
     return parsed
+
+
+def _checkpoint_config(source: _CheckpointSource) -> Mapping[str, Any] | None:
+    """Read optional model metadata once for all manifest-level contracts."""
+
+    if source.config_path is None:
+        return None
+    return _read_json(source.config_path, "checkpoint config")
 
 
 def _select_index(directory: Path) -> Path | None:
@@ -319,14 +338,13 @@ def _positive_integer(value: Any, location: str) -> int:
 
 
 def _checkpoint_group_size(
-    source: _CheckpointSource, requested_group_size: int | None
+    config: Mapping[str, Any] | None, requested_group_size: int | None
 ) -> tuple[int | None, str | None]:
     requested: int | None = None
     if requested_group_size is not None:
         requested = _positive_integer(requested_group_size, "requested AWQ group_size")
     declared: int | None = None
-    if source.config_path is not None:
-        config = _read_json(source.config_path, "checkpoint config")
+    if config is not None:
         raw_quantization = config.get("quantization_config")
         if raw_quantization is not None:
             if not isinstance(raw_quantization, Mapping):
@@ -344,6 +362,17 @@ def _checkpoint_group_size(
     if declared is not None:
         return declared, "config.quantization_config.group_size"
     return None, None
+
+
+def _tie_word_embeddings(config: Mapping[str, Any] | None) -> bool | None:
+    """Return the explicit checkpoint tie declaration, if any."""
+
+    if config is None or "tie_word_embeddings" not in config:
+        return None
+    value = config["tie_word_embeddings"]
+    if not isinstance(value, bool):
+        raise _error("config.tie_word_embeddings must be a boolean")
+    return value
 
 
 def _expect_rank(record: TensorRecord, rank: int, role: str) -> None:
@@ -514,32 +543,219 @@ def _count_by_key(items: Sequence[Mapping[str, Any]], key: str) -> dict[str, int
     return {name: totals[name] for name in sorted(totals)}
 
 
+def _read_safetensors_header(path: Path) -> tuple[Mapping[str, Any], int, int]:
+    """Return raw safetensors header and data-region bounds without tensors."""
+
+    try:
+        file_bytes = path.stat().st_size
+        with path.open("rb") as stream:
+            encoded_length = stream.read(8)
+            if len(encoded_length) != 8:
+                raise _error(f"safetensors shard {path.name} lacks an 8-byte header length")
+            header_bytes = struct.unpack("<Q", encoded_length)[0]
+            if header_bytes > file_bytes - 8:
+                raise _error(f"safetensors shard {path.name} header exceeds file length")
+            encoded_header = stream.read(header_bytes)
+    except AwqSafetensorsManifestError:
+        raise
+    except OSError as error:
+        raise _error(f"cannot read safetensors shard header {path}: {error}") from error
+    if len(encoded_header) != header_bytes:
+        raise _error(f"safetensors shard {path.name} has a truncated header")
+    try:
+        parsed = json.loads(encoded_header)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise _error(f"safetensors shard {path.name} header is not JSON") from error
+    if not isinstance(parsed, Mapping):
+        raise _error(f"safetensors shard {path.name} header must be an object")
+    return parsed, 8 + header_bytes, file_bytes
+
+
+def _raw_tensor_span(
+    source: _CheckpointSource, record: TensorRecord
+) -> tuple[Path, int, int]:
+    """Locate one raw tensor byte range and recheck its header identity."""
+
+    files = {
+        _relative_file(source.root, path, "safetensors shard"): path
+        for path in source.files
+    }
+    path = files.get(record.file)
+    if path is None:
+        raise _error(f"tensor {record.name!r} has no source safetensors shard")
+    header, data_start, file_bytes = _read_safetensors_header(path)
+    entry = header.get(record.name)
+    if not isinstance(entry, Mapping):
+        raise _error(f"safetensors header lacks tensor {record.name!r}")
+    shape = _positive_shape(entry.get("shape"), f"tensor {record.name!r}")
+    dtype = _normalise_dtype(entry.get("dtype"), f"tensor {record.name!r}")
+    if shape != record.shape or dtype != record.dtype:
+        raise _error(f"safetensors raw header changed identity for tensor {record.name!r}")
+    raw_offsets = entry.get("data_offsets")
+    if (
+        not isinstance(raw_offsets, Sequence)
+        or isinstance(raw_offsets, (str, bytes))
+        or len(raw_offsets) != 2
+        or any(isinstance(value, bool) or not isinstance(value, int) for value in raw_offsets)
+    ):
+        raise _error(f"tensor {record.name!r} has invalid safetensors data_offsets")
+    start, end = int(raw_offsets[0]), int(raw_offsets[1])
+    if start < 0 or end < start or end - start != record.byte_count:
+        raise _error(f"tensor {record.name!r} raw byte range does not match metadata")
+    if data_start + end > file_bytes:
+        raise _error(f"tensor {record.name!r} raw byte range exceeds its shard")
+    return path, data_start + start, end - start
+
+
+def _stream_raw_sha256(path: Path, offset: int, byte_count: int) -> str:
+    """Hash one safetensors tensor in bounded chunks without tensor allocation."""
+
+    digest = hashlib.sha256()
+    remaining = byte_count
+    try:
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            while remaining:
+                block = stream.read(min(remaining, 1 << 20))
+                if not block:
+                    raise _error(f"safetensors shard {path.name} ended during raw hash")
+                digest.update(block)
+                remaining -= len(block)
+    except AwqSafetensorsManifestError:
+        raise
+    except OSError as error:
+        raise _error(f"cannot stream safetensors shard {path}: {error}") from error
+    return digest.hexdigest()
+
+
+def _word_embedding_candidates(
+    records: Mapping[str, TensorRecord], suffix: str
+) -> list[TensorRecord]:
+    return [
+        records[name]
+        for name in sorted(records)
+        if name == suffix or name.endswith("." + suffix)
+    ]
+
+
+def _tied_word_embedding_contract(
+    source: _CheckpointSource,
+    records: Mapping[str, TensorRecord],
+    config: Mapping[str, Any] | None,
+    *,
+    verify_tied_weights: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build candidates and only return aliases proven safe for DDR sharing."""
+
+    declared = _tie_word_embeddings(config)
+    contract: dict[str, Any] = {
+        "config_tie_word_embeddings": declared,
+        "verification_requested": verify_tied_weights,
+        "candidates": [],
+    }
+    if declared is not True:
+        return contract, []
+
+    embeddings = _word_embedding_candidates(records, "embed_tokens.weight")
+    lm_heads = _word_embedding_candidates(records, "lm_head.weight")
+    if len(embeddings) != 1 or len(lm_heads) != 1:
+        contract["candidates"].append(
+            {
+                "alias_tensor_candidates": [record.name for record in lm_heads],
+                "canonical_tensor_candidates": [record.name for record in embeddings],
+                "config_tie_word_embeddings": True,
+                "verification": {
+                    "mode": "not_attempted",
+                    "status": "no_unique_embed_tokens_lm_head_pair",
+                },
+            }
+        )
+        return contract, []
+
+    canonical = embeddings[0]
+    alias = lm_heads[0]
+    shape_dtype_match = canonical.shape == alias.shape and canonical.dtype == alias.dtype
+    candidate: dict[str, Any] = {
+        "alias_applied": False,
+        "alias_tensor": alias.name,
+        "alias_tensor_bytes": alias.byte_count,
+        "canonical_tensor": canonical.name,
+        "canonical_tensor_bytes": canonical.byte_count,
+        "config_tie_word_embeddings": True,
+        "logical_parameter_savings_if_verified": alias.element_count if shape_dtype_match else 0,
+        "shape_dtype_match": shape_dtype_match,
+        "static_ddr_savings_bytes_if_verified": alias.byte_count if shape_dtype_match else 0,
+    }
+    if not shape_dtype_match:
+        candidate["verification"] = {
+            "mode": "not_attempted",
+            "status": "rejected_shape_or_dtype_mismatch",
+        }
+        contract["candidates"].append(candidate)
+        return contract, []
+    if not verify_tied_weights:
+        candidate["verification"] = {
+            "mode": "metadata_only",
+            "status": "candidate_unverified",
+        }
+        contract["candidates"].append(candidate)
+        return contract, []
+
+    canonical_path, canonical_offset, canonical_bytes = _raw_tensor_span(source, canonical)
+    alias_path, alias_offset, alias_bytes = _raw_tensor_span(source, alias)
+    canonical_hash = _stream_raw_sha256(canonical_path, canonical_offset, canonical_bytes)
+    alias_hash = _stream_raw_sha256(alias_path, alias_offset, alias_bytes)
+    candidate["verification"] = {
+        "alias_sha256": alias_hash,
+        "canonical_sha256": canonical_hash,
+        "mode": "streaming_raw_sha256",
+        "status": "verified_equal" if canonical_hash == alias_hash else "verified_not_equal",
+    }
+    contract["candidates"].append(candidate)
+    if canonical_hash != alias_hash:
+        return contract, []
+    candidate["alias_applied"] = True
+    return contract, [
+        {
+            "alias_tensor": alias.name,
+            "canonical_tensor": canonical.name,
+            "logical_parameter_savings": alias.element_count,
+            "static_ddr_savings_bytes": alias.byte_count,
+        }
+    ]
+
+
 def scan_awq_safetensors_checkpoint(
     checkpoint: str | Path,
     *,
     group_size: int | None = None,
+    verify_tied_weights: bool = False,
 ) -> dict[str, Any]:
-    """Return a deterministic metadata-only AWQ checkpoint export manifest.
+    """Return a deterministic AWQ checkpoint export manifest.
 
     ``group_size`` is optional when the checkpoint's ``config.json`` provides
     it, or when every Linear permits exact ``K / group_count`` inference.  It
     is required for a non-divisible K dimension without a checkpoint config.
+    ``verify_tied_weights`` is opt-in: it streams only candidate embedding and
+    LM-head raw byte ranges to establish a safe static-DDR alias.
     """
 
+    if not isinstance(verify_tied_weights, bool):
+        raise _error("verify_tied_weights must be a boolean")
     source = _resolve_checkpoint_source(checkpoint)
     tensor_records = _scan_tensor_records(source)
     records = {record.name: record for record in tensor_records}
+    config = _checkpoint_config(source)
     declared_group_size, declared_group_size_source = _checkpoint_group_size(
-        source, group_size
+        config, group_size
     )
     linears, consumed = _build_quantized_linears(
         records, declared_group_size, declared_group_size_source
     )
 
+    retained_records = [record for record in tensor_records if record.name not in consumed]
     retained: list[dict[str, Any]] = []
-    for record in tensor_records:
-        if record.name in consumed:
-            continue
+    for record in retained_records:
         item = record.as_dict()
         item["role"] = _retained_role(record.name)
         retained.append(item)
@@ -570,10 +786,45 @@ def scan_awq_safetensors_checkpoint(
         for path in source.files
     ]
     source_files.sort(key=lambda item: str(item["file"]))
+    checkpoint_file_bytes = sum(int(item["byte_count"]) for item in source_files)
+    if checkpoint_file_bytes < total_bytes:
+        raise AssertionError("safetensors files are smaller than their tensor payloads")
+    tied_word_embeddings, safe_aliases = _tied_word_embedding_contract(
+        source,
+        records,
+        config,
+        verify_tied_weights=verify_tied_weights,
+    )
+    safe_alias_bytes = sum(int(item["static_ddr_savings_bytes"]) for item in safe_aliases)
+    safe_alias_parameters = sum(
+        int(item["logical_parameter_savings"]) for item in safe_aliases
+    )
+    logical_quantized_weight_count = sum(
+        int(linear["logical_shape"]["k"]) * int(linear["logical_shape"]["n"])
+        for linear in linears
+    )
+    logical_quantized_bias_count = sum(
+        int(linear["logical_shape"]["n"])
+        for linear in linears
+        if bool(linear["has_bias"])
+    )
+    logical_retained_parameter_count = sum(record.element_count for record in retained_records)
+    logical_unaliased_parameter_count = (
+        logical_quantized_weight_count
+        + logical_quantized_bias_count
+        + logical_retained_parameter_count
+    )
+    static_ddr_unique_bytes = total_bytes - safe_alias_bytes
+    logical_unique_parameter_count = (
+        logical_unaliased_parameter_count - safe_alias_parameters
+    )
     source_manifest: dict[str, Any] = {
         "checkpoint_kind": source.kind,
         "files": source_files,
-        "metadata_only": True,
+        "metadata_only": not verify_tied_weights,
+        "raw_tensor_content_verification": (
+            "streaming_sha256" if verify_tied_weights else "none"
+        ),
     }
     if source.index_path is not None:
         source_manifest["index_file"] = _relative_file(
@@ -637,6 +888,42 @@ def scan_awq_safetensors_checkpoint(
         "retained_tensors": retained,
         "schema_version": 1,
         "source": source_manifest,
+        "storage_accounting": {
+            "checkpoint_physical": {
+                "definition": (
+                    "safetensors shard files, including their headers and excluding "
+                    "config/index JSON metadata"
+                ),
+                "safetensors_container_overhead_bytes": checkpoint_file_bytes - total_bytes,
+                "safetensors_file_bytes": checkpoint_file_bytes,
+                "stored_tensor_element_count": sum(
+                    record.element_count for record in tensor_records
+                ),
+                "tensor_payload_bytes": total_bytes,
+            },
+            "logical_parameters": {
+                "definition": (
+                    "unpacked AWQ qweight values plus Linear bias values and "
+                    "preserved tensor elements; qzeros/scales/g_idx are "
+                    "quantization metadata and excluded"
+                ),
+                "logical_parameter_count": logical_unique_parameter_count,
+                "quantized_bias_parameter_count": logical_quantized_bias_count,
+                "quantized_weight_parameter_count": logical_quantized_weight_count,
+                "retained_parameter_count": logical_retained_parameter_count,
+                "safe_alias_parameter_savings": safe_alias_parameters,
+                "unaliased_parameter_count": logical_unaliased_parameter_count,
+            },
+            "static_ddr": {
+                "safe_alias_savings_bytes": safe_alias_bytes,
+                "safe_aliases": safe_aliases,
+                "unaliased_tensor_bytes": total_bytes,
+                "unaliased_tensor_count": total_count,
+                "unique_tensor_bytes": static_ddr_unique_bytes,
+                "unique_tensor_count": total_count - len(safe_aliases),
+            },
+            "tied_word_embeddings": tied_word_embeddings,
+        },
     }
     if manifest["coverage"]["accounted_tensor_bytes"] != total_bytes:
         raise AssertionError("AWQ manifest lost tensor byte accounting")
@@ -656,10 +943,15 @@ def write_awq_safetensors_manifest(
     output: str | Path,
     *,
     group_size: int | None = None,
+    verify_tied_weights: bool = False,
 ) -> dict[str, Any]:
     """Scan ``checkpoint`` and atomically write its canonical JSON manifest."""
 
-    manifest = scan_awq_safetensors_checkpoint(checkpoint, group_size=group_size)
+    manifest = scan_awq_safetensors_checkpoint(
+        checkpoint,
+        group_size=group_size,
+        verify_tied_weights=verify_tied_weights,
+    )
     destination = Path(output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     encoded = render_awq_safetensors_manifest(manifest)
@@ -690,6 +982,14 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=int,
         help="override/configuration when checkpoint metadata cannot prove group size",
     )
+    parser.add_argument(
+        "--verify-tied-weights",
+        action="store_true",
+        help=(
+            "stream SHA-256 over tied embed_tokens/lm_head raw safetensors "
+            "ranges before allowing a static-DDR alias"
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -700,16 +1000,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.checkpoint,
             arguments.output,
             group_size=arguments.group_size,
+            verify_tied_weights=arguments.verify_tied_weights,
         )
     except AwqSafetensorsManifestError as error:
         print(f"awq_safetensors_manifest: {error}")
         return 2
     coverage = manifest["coverage"]
+    storage = manifest["storage_accounting"]
     print(
         "AWQ_SAFETENSORS_MANIFEST_PASS "
         f"linears={coverage['quantized_linear_count']} "
         f"retained={coverage['retained_tensor_count']} "
-        f"tensor_bytes={coverage['total_tensor_bytes']}"
+        f"tensor_bytes={coverage['total_tensor_bytes']} "
+        f"checkpoint_physical_bytes={storage['checkpoint_physical']['safetensors_file_bytes']} "
+        f"logical_parameters={storage['logical_parameters']['logical_parameter_count']} "
+        f"static_ddr_alias_savings_bytes={storage['static_ddr']['safe_alias_savings_bytes']} "
+        f"static_ddr_unique_bytes={storage['static_ddr']['unique_tensor_bytes']}"
     )
     return 0
 

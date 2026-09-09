@@ -630,6 +630,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   cycle；验证器要求 ID 与解码字节同时等于 oracle，并可要求不超过 50,000,000 cycle。
   发出任意 token、只比较 logits 形状或只观察串口有输出不再算完整首 token通过。
 
+### AWQ tied embedding/LM Head 安全静态 DDR 去重核算
+
+- AWQ manifest 新增三套互不混淆的核算：checkpoint physical 记录 safetensors 文件大小、payload
+  和容器开销；logical parameters 按解包后的 AWQ `qweight`、Linear bias 和保留 tensor 元素计数，
+  不把 `qzeros/scales/g_idx` 当成模型参数；static DDR 则记录导出镜像中实际唯一 tensor 的字节数。
+- 清单读取 `config.tie_word_embeddings`，但默认 metadata-only 路径只将同 shape/dtype 的
+  `model.embed_tokens.weight`/`lm_head.weight` 记为 `candidate_unverified`，不会因配置声明而静默
+  合并。CLI 的 `--verify-tied-weights` 显式以 1 MiB 块顺序读取两段 safetensors 原始数据并计算
+  SHA-256，不会同时把两张大 tensor 物化到内存；只有 hash 相等才产生 static-DDR alias。
+- 本地 Qwen2.5-0.5B AWQ checkpoint 的两张 `[151936, 896]` F16 tensor 已验证内容相同，SHA-256 为
+  `d74257dc547b48be5ae7b93f1c9af072c0c42dbbb85503078e25c59cd09e68d0`。checkpoint physical 为
+  **730,652,248 B**（payload **730,583,808 B**、container overhead **68,440 B**）；未去重 logical
+  count 为 **630,167,424**，确认 alias 后为 **494,032,768**；静态 DDR 从 **730,583,808 B** 降到
+  **458,314,496 B**，安全节省 **272,269,312 B**。这只是导出布局的内容身份门禁，不替代模型精度、
+  CModel 或 SoC 推理验证。
+
 ### Matrix 重量化构建清单修正
 
 - `rtl/engines/Makefile` 的 Matrix 通用源文件集和 Direct Array 独立回归源文件集均显式

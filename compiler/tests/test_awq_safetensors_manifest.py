@@ -26,33 +26,45 @@ from compiler.tvm_backend.awq_safetensors_manifest import (
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _write_config(directory: Path, group_size: int = 8) -> None:
+def _write_config(
+    directory: Path, group_size: int = 8, tie_word_embeddings: bool | None = None
+) -> None:
+    document = {
+        "quantization_config": {
+            "bits": 4,
+            "group_size": group_size,
+            "quant_method": "awq",
+            "version": "gemm",
+            "zero_point": True,
+        }
+    }
+    if tie_word_embeddings is not None:
+        document["tie_word_embeddings"] = tie_word_embeddings
     (directory / "config.json").write_text(
-        json.dumps(
-            {
-                "quantization_config": {
-                    "bits": 4,
-                    "group_size": group_size,
-                    "quant_method": "awq",
-                    "version": "gemm",
-                    "zero_point": True,
-                }
-            }
-        ),
-        encoding="utf-8",
+        json.dumps(document), encoding="utf-8"
     )
 
 
-def _fixture_tensors(*, scales_columns: int = 24, include_qzeros: bool = True) -> dict:
+def _fixture_tensors(
+    *,
+    scales_columns: int = 24,
+    include_qzeros: bool = True,
+    tied_word_embeddings: bool = False,
+) -> dict:
     assert np is not None
     prefix = "model.layers.0.mlp.gate_proj"
+    embedding = np.zeros((32, 16), dtype=np.float16)
     tensors = {
         f"{prefix}.qweight": np.arange(16 * 3, dtype=np.int32).reshape(16, 3),
         f"{prefix}.scales": np.ones((2, scales_columns), dtype=np.float16),
         f"{prefix}.g_idx": np.arange(16, dtype=np.int32) // 8,
         f"{prefix}.bias": np.zeros((24,), dtype=np.float16),
-        "model.embed_tokens.weight": np.zeros((32, 16), dtype=np.float16),
-        "lm_head.weight": np.ones((32, 16), dtype=np.float16),
+        "model.embed_tokens.weight": embedding,
+        "lm_head.weight": (
+            embedding.copy()
+            if tied_word_embeddings
+            else np.ones((32, 16), dtype=np.float16)
+        ),
         "model.layers.0.input_layernorm.weight": np.ones((16,), dtype=np.float16),
         "model.norm.weight": np.ones((16,), dtype=np.float16),
     }
@@ -105,12 +117,16 @@ class AwqSafetensorsManifestTests(unittest.TestCase):
         *,
         scales_columns: int = 24,
         include_qzeros: bool = True,
+        tie_word_embeddings: bool | None = None,
+        tied_word_embeddings: bool = False,
     ) -> Path:
         assert save_file is not None
-        _write_config(directory)
+        _write_config(directory, tie_word_embeddings=tie_word_embeddings)
         checkpoint = directory / "model.safetensors"
         save_file(_fixture_tensors(
-            scales_columns=scales_columns, include_qzeros=include_qzeros
+            scales_columns=scales_columns,
+            include_qzeros=include_qzeros,
+            tied_word_embeddings=tied_word_embeddings,
         ), str(checkpoint), metadata={"format": "pt"})
         return checkpoint
 
@@ -202,6 +218,89 @@ class AwqSafetensorsManifestTests(unittest.TestCase):
             self.assertEqual(linear["tensors"]["qzeros"]["file"], second_file)
             self.assertEqual(linear["logical_shape"], {"k": 16, "n": 24})
 
+    def test_tied_metadata_only_manifest_keeps_an_unverified_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            checkpoint = self._write_single_fixture(
+                Path(raw_directory),
+                tie_word_embeddings=True,
+                tied_word_embeddings=True,
+            )
+            manifest = scan_awq_safetensors_checkpoint(checkpoint)
+            accounting = manifest["storage_accounting"]
+            candidate = accounting["tied_word_embeddings"]["candidates"][0]
+
+            self.assertTrue(manifest["source"]["metadata_only"])
+            self.assertEqual(
+                candidate["verification"],
+                {"mode": "metadata_only", "status": "candidate_unverified"},
+            )
+            self.assertFalse(candidate["alias_applied"])
+            self.assertEqual(accounting["static_ddr"]["safe_aliases"], [])
+            self.assertEqual(accounting["static_ddr"]["unique_tensor_bytes"], 2536)
+            self.assertEqual(
+                accounting["logical_parameters"]["logical_parameter_count"], 1464
+            )
+
+    def test_streaming_hash_applies_only_an_equal_tied_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            checkpoint = self._write_single_fixture(
+                Path(raw_directory),
+                tie_word_embeddings=True,
+                tied_word_embeddings=True,
+            )
+            manifest = scan_awq_safetensors_checkpoint(
+                checkpoint, verify_tied_weights=True
+            )
+            accounting = manifest["storage_accounting"]
+            candidate = accounting["tied_word_embeddings"]["candidates"][0]
+            physical = accounting["checkpoint_physical"]
+            logical = accounting["logical_parameters"]
+            static_ddr = accounting["static_ddr"]
+
+            self.assertFalse(manifest["source"]["metadata_only"])
+            self.assertEqual(
+                manifest["source"]["raw_tensor_content_verification"],
+                "streaming_sha256",
+            )
+            self.assertTrue(candidate["alias_applied"])
+            self.assertEqual(candidate["verification"]["mode"], "streaming_raw_sha256")
+            self.assertEqual(candidate["verification"]["status"], "verified_equal")
+            self.assertEqual(
+                candidate["verification"]["canonical_sha256"],
+                candidate["verification"]["alias_sha256"],
+            )
+            self.assertEqual(physical["tensor_payload_bytes"], 2536)
+            self.assertGreater(physical["safetensors_file_bytes"], 2536)
+            self.assertEqual(logical["quantized_weight_parameter_count"], 384)
+            self.assertEqual(logical["quantized_bias_parameter_count"], 24)
+            self.assertEqual(logical["retained_parameter_count"], 1056)
+            self.assertEqual(logical["unaliased_parameter_count"], 1464)
+            self.assertEqual(logical["safe_alias_parameter_savings"], 512)
+            self.assertEqual(logical["logical_parameter_count"], 952)
+            self.assertEqual(static_ddr["unaliased_tensor_bytes"], 2536)
+            self.assertEqual(static_ddr["safe_alias_savings_bytes"], 1024)
+            self.assertEqual(static_ddr["unique_tensor_bytes"], 1512)
+            self.assertEqual(static_ddr["unique_tensor_count"], 8)
+
+        with tempfile.TemporaryDirectory() as raw_directory:
+            checkpoint = self._write_single_fixture(
+                Path(raw_directory),
+                tie_word_embeddings=True,
+                tied_word_embeddings=False,
+            )
+            manifest = scan_awq_safetensors_checkpoint(
+                checkpoint, verify_tied_weights=True
+            )
+            accounting = manifest["storage_accounting"]
+            candidate = accounting["tied_word_embeddings"]["candidates"][0]
+            self.assertFalse(candidate["alias_applied"])
+            self.assertEqual(candidate["verification"]["status"], "verified_not_equal")
+            self.assertEqual(accounting["static_ddr"]["safe_aliases"], [])
+            self.assertEqual(accounting["static_ddr"]["unique_tensor_bytes"], 2536)
+            self.assertEqual(
+                accounting["logical_parameters"]["logical_parameter_count"], 1464
+            )
+
     def test_incomplete_awq_group_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as raw_directory:
             checkpoint = self._write_single_fixture(
@@ -222,8 +321,11 @@ class AwqSafetensorsManifestTests(unittest.TestCase):
         checkpoint = _local_qwen25_awq_checkpoint()
         if checkpoint is None:
             self.skipTest("local .work/models/qwen25_awq checkpoint is unavailable")
-        manifest = scan_awq_safetensors_checkpoint(checkpoint)
+        manifest = scan_awq_safetensors_checkpoint(
+            checkpoint, verify_tied_weights=True
+        )
         coverage = manifest["coverage"]
+        storage = manifest["storage_accounting"]
         self.assertEqual(coverage["quantized_linear_count"], 168)
         self.assertEqual(coverage["quantized_linear_with_g_idx_count"], 0)
         self.assertEqual(coverage["quantized_linear_with_bias_count"], 72)
@@ -254,6 +356,64 @@ class AwqSafetensorsManifestTests(unittest.TestCase):
             and linear["group_shape"]["size_source"] == "config.quantization_config.group_size"
             for linear in manifest["quantized_linears"]
         ))
+        self.assertFalse(manifest["source"]["metadata_only"])
+        self.assertEqual(
+            manifest["source"]["raw_tensor_content_verification"],
+            "streaming_sha256",
+        )
+        self.assertEqual(
+            storage["checkpoint_physical"],
+            {
+                "definition": (
+                    "safetensors shard files, including their headers and excluding "
+                    "config/index JSON metadata"
+                ),
+                "safetensors_container_overhead_bytes": 68440,
+                "safetensors_file_bytes": 730652248,
+                "stored_tensor_element_count": 320214144,
+                "tensor_payload_bytes": 730583808,
+            },
+        )
+        self.assertEqual(
+            storage["logical_parameters"],
+            {
+                "definition": (
+                    "unpacked AWQ qweight values plus Linear bias values and "
+                    "preserved tensor elements; qzeros/scales/g_idx are "
+                    "quantization metadata and excluded"
+                ),
+                "logical_parameter_count": 494032768,
+                "quantized_bias_parameter_count": 27648,
+                "quantized_weight_parameter_count": 357826560,
+                "retained_parameter_count": 272313216,
+                "safe_alias_parameter_savings": 136134656,
+                "unaliased_parameter_count": 630167424,
+            },
+        )
+        self.assertEqual(
+            storage["static_ddr"],
+            {
+                "safe_alias_savings_bytes": 272269312,
+                "safe_aliases": [
+                    {
+                        "alias_tensor": "lm_head.weight",
+                        "canonical_tensor": "model.embed_tokens.weight",
+                        "logical_parameter_savings": 136134656,
+                        "static_ddr_savings_bytes": 272269312,
+                    }
+                ],
+                "unaliased_tensor_bytes": 730583808,
+                "unaliased_tensor_count": 627,
+                "unique_tensor_bytes": 458314496,
+                "unique_tensor_count": 626,
+            },
+        )
+        tied = storage["tied_word_embeddings"]
+        self.assertTrue(tied["config_tie_word_embeddings"])
+        self.assertTrue(tied["candidates"][0]["alias_applied"])
+        self.assertEqual(
+            tied["candidates"][0]["verification"]["status"], "verified_equal"
+        )
 
 
 if __name__ == "__main__":
