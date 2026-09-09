@@ -1082,3 +1082,21 @@ FP32 与 INT8 residual 均被更新，计数 772,575 cycle，即 100 MHz 下 7.7
 front 与 tiled core 保留独立逐字节数值参考；本门禁验证完整 mixer 的窗口、数据流和
 执行连通性。整 token 仍缺全模型 Sequencer、final RMSNorm、Q6_K LM Head、Argmax 及
 SoC 输出验证。本项未修改 RTL，不计作面积或时序优化。
+
+### 2026-09-09：LFM2 Final RMSNorm、Q6_K LM Head 与 Argmax 硬件化
+
+新增独立的 `lfm2_final_token.py` 末端构建器，将最后一层 INT8 residual 接至 Final
+RMSNorm、4 条 DMA `SPLIT`、原生 Q6_K `token_embd.weight` 词表投影和分片 raw-FP32
+Argmax。W6A8 的 M=1 compact-A 按每 4 个 activation 占 8 byte 分配，hidden=1024 时
+实际检查 2,048 byte，不再按普通 1,024-byte 向量漏检 L1 重叠。65,536 词表使用 4,096
+条 Direct GEMM、8,192 条 FP32_REDUCE_MAC 和 256 条 Argmax slice，CPU 不读取 logits，
+不执行向量或浮点计算。
+
+真实校准中 Final Norm 输出 scale `0.4505495727` 与 LM Head 输入 scale
+`0.0977047905` 不同。编译器在 Final Norm 常量后的既有对齐空隙生成 64-byte QNorm
+补丁（全局 offset `181572672`、window 10），由权重导出阶段写入；运行期没有 scale
+变换。真实 GGUF 组装为 20,758 条 cmd128、332,128 byte：Final Norm 10、compact-A DMA
+4、LM Head 20,486、Argmax 256。256 hidden/16 vocab 的原生 Q6_K toy 流在 CModel 完整
+执行并返回 token 15；真实模型的 cmd128 结构门禁验证 4,096 条 `b_q6` Matrix 与 256 条
+FP32 Argmax。该尾部尚待接入 16 层完整 token 程序后做真实第一 token CModel/SoC 验证。
+本项未修改 RTL，不计作面积或时序优化。
