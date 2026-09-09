@@ -966,6 +966,133 @@ static uint64_t npu_timing_mul_limit(uint64_t left,
                : left * right;
 }
 
+/*
+ * The functional scheduler does not instantiate the MIF/AXI cycle model,
+ * but its DMA estimate still needs to preserve the transaction boundaries
+ * that determine external-memory throughput.  In particular, an AXI burst
+ * cannot cross a 4 KiB address boundary.  These helpers deliberately model
+ * a serialized stream: every transaction pays one address-accept cycle and
+ * the configured first-response latency before its data beats.  They are a
+ * conservative scheduling estimate, not a replacement for the RTL
+ * cycle-accurate MIF model.
+ */
+#define NPU_DMA_TIMING_AXI_PAGE_BYTES UINT64_C(4096)
+#define NPU_DMA_TIMING_AXI_PAGE_BEATS \
+    (NPU_DMA_TIMING_AXI_PAGE_BYTES / NPU_REF_BUS_BYTES)
+#define NPU_DMA_TIMING_AXI_ADDRESS_CYCLES UINT64_C(1)
+
+static uint64_t npu_dma_timing_bus_beats(uint64_t address,
+                                         uint64_t bytes)
+{
+    uint64_t covered_bytes;
+
+    if (bytes == 0u) {
+        return 0u;
+    }
+    covered_bytes = npu_timing_add_limit(
+        bytes, address & (NPU_REF_BUS_BYTES - 1u));
+    return npu_ceil_div_u64(covered_bytes, NPU_REF_BUS_BYTES);
+}
+
+static uint64_t npu_dma_timing_burst_count(uint64_t address,
+                                            uint64_t beats,
+                                            uint8_t requested_beats)
+{
+    uint64_t burst_beats = requested_beats == 0u
+                               ? 1u
+                               : (uint64_t)requested_beats;
+    uint64_t first_page_beats;
+    uint64_t remaining;
+    uint64_t full_pages;
+    uint64_t tail_beats;
+    uint64_t transactions;
+    uint64_t full_page_transactions;
+
+    if (beats == 0u) {
+        return 0u;
+    }
+
+    first_page_beats = NPU_DMA_TIMING_AXI_PAGE_BEATS -
+        ((address / NPU_REF_BUS_BYTES) %
+         NPU_DMA_TIMING_AXI_PAGE_BEATS);
+    if (beats <= first_page_beats) {
+        return npu_ceil_div_u64(beats, burst_beats);
+    }
+
+    transactions = npu_ceil_div_u64(first_page_beats, burst_beats);
+    remaining = beats - first_page_beats;
+    full_pages = remaining / NPU_DMA_TIMING_AXI_PAGE_BEATS;
+    tail_beats = remaining % NPU_DMA_TIMING_AXI_PAGE_BEATS;
+    full_page_transactions = npu_ceil_div_u64(
+        NPU_DMA_TIMING_AXI_PAGE_BEATS, burst_beats);
+    transactions = npu_timing_add_limit(
+        transactions,
+        npu_timing_mul_limit(full_pages, full_page_transactions));
+    if (tail_beats != 0u) {
+        transactions = npu_timing_add_limit(
+            transactions,
+            npu_ceil_div_u64(tail_beats, burst_beats));
+    }
+    return transactions;
+}
+
+static uint64_t npu_dma_timing_ddr_stream(
+    uint64_t address,
+    uint64_t bytes,
+    uint8_t requested_beats,
+    uint16_t first_response_latency)
+{
+    uint64_t beats = npu_dma_timing_bus_beats(address, bytes);
+    uint64_t transactions = npu_dma_timing_burst_count(
+        address, beats, requested_beats);
+    uint64_t transaction_overhead = npu_timing_add_limit(
+        NPU_DMA_TIMING_AXI_ADDRESS_CYCLES,
+        (uint64_t)first_response_latency);
+
+    return npu_timing_add_limit(
+        beats,
+        npu_timing_mul_limit(transactions, transaction_overhead));
+}
+
+static uint64_t npu_dma_timing_ddr_scalar_accesses(
+    uint64_t accesses,
+    uint16_t first_response_latency)
+{
+    uint64_t single_access_cycles = npu_timing_add_limit(
+        NPU_DMA_TIMING_AXI_ADDRESS_CYCLES,
+        npu_timing_add_limit((uint64_t)first_response_latency, 1u));
+
+    return npu_timing_mul_limit(accesses, single_access_cycles);
+}
+
+static int npu_dma_timing_has_streaming_read(
+    uint8_t opcode,
+    const npu_dma_desc_t *desc,
+    uint64_t src_bytes)
+{
+    return (opcode == NPU_DMA_COPY_1D || opcode == NPU_DMA_COPY_ND) &&
+           desc->rank == 1u &&
+           desc->src_space == NPU_SPACE_DDR &&
+           desc->dst_space == NPU_SPACE_L1 &&
+           desc->convert_mode == NPU_DMA_CONVERT_NONE &&
+           desc->src_dtype == desc->dst_dtype &&
+           (desc->src_addr & (NPU_REF_BUS_BYTES - 1u)) == 0u &&
+           (desc->dst_addr & (NPU_REF_BUS_BYTES - 1u)) == 0u &&
+           (src_bytes % NPU_REF_BUS_BYTES) == 0u;
+}
+
+static uint64_t npu_dma_timing_external_accesses(
+    uint8_t opcode,
+    uint64_t elements,
+    uint64_t bytes)
+{
+    if (opcode == NPU_DMA_PACK || opcode == NPU_DMA_SPLIT ||
+        opcode == NPU_DMA_GATHER_ND || opcode == NPU_DMA_SCATTER_ND) {
+        return bytes;
+    }
+    return elements;
+}
+
 static uint64_t npu_dma_timing(const npu_model_t *model,
                                uint8_t opcode,
                                const npu_dma_desc_t *desc)
@@ -973,6 +1100,8 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
     uint64_t elements = npu_product_shape(desc->shape, desc->rank);
     uint64_t src_bytes;
     uint64_t dst_bytes;
+    uint64_t src_accesses;
+    uint64_t dst_accesses;
     uint64_t cycles = 3u;
 
     if (opcode == NPU_DMA_GATHER_ND ||
@@ -988,16 +1117,7 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                 desc->block_count,
                 npu_timing_add_limit(
                     model->config.l1_read_latency, 14u)));
-        /* Each indexed record starts an independent DDR transaction stream. */
-        if (desc->block_count > 1u) {
-            cycles = npu_timing_add_limit(
-                cycles,
-                npu_timing_mul_limit(
-                    desc->block_count - 1u,
-                    opcode == NPU_DMA_SCATTER_ND
-                        ? model->config.ddr_write_latency
-                        : model->config.ddr_read_latency));
-        }
+        /* External transfer timing below accounts for every indexed record. */
     } else if (opcode == NPU_DMA_PACK || opcode == NPU_DMA_SPLIT) {
         src_bytes = npu_timing_mul_limit(
             desc->segment_count, desc->segment_bytes);
@@ -1012,24 +1132,48 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                 elements, npu_dtype_bits(desc->dst_dtype)),
             8u);
     }
+    src_accesses = npu_dma_timing_external_accesses(
+        opcode, elements, src_bytes);
+    dst_accesses = npu_dma_timing_external_accesses(
+        opcode, elements, dst_bytes);
     if (opcode != NPU_DMA_FILL) {
-        cycles = npu_timing_add_limit(
-            cycles,
-            npu_ceil_div_u64(src_bytes, NPU_REF_BUS_BYTES));
-        cycles = npu_timing_add_limit(
-            cycles,
-            desc->src_space == NPU_SPACE_DDR
-                ? model->config.ddr_read_latency
-                : model->config.l1_read_latency);
+        if (desc->src_space == NPU_SPACE_DDR) {
+            if (npu_dma_timing_has_streaming_read(
+                    opcode, desc, src_bytes)) {
+                cycles = npu_timing_add_limit(
+                    cycles,
+                    npu_dma_timing_ddr_stream(
+                        desc->src_addr, src_bytes,
+                        desc->burst_beats,
+                        model->config.ddr_read_latency));
+            } else {
+                cycles = npu_timing_add_limit(
+                    cycles,
+                    npu_dma_timing_ddr_scalar_accesses(
+                        src_accesses,
+                        model->config.ddr_read_latency));
+            }
+        } else {
+            cycles = npu_timing_add_limit(
+                cycles,
+                npu_ceil_div_u64(src_bytes, NPU_REF_BUS_BYTES));
+            cycles = npu_timing_add_limit(
+                cycles, model->config.l1_read_latency);
+        }
     }
-    cycles = npu_timing_add_limit(
-        cycles,
-        npu_ceil_div_u64(dst_bytes, NPU_REF_BUS_BYTES));
-    cycles = npu_timing_add_limit(
-        cycles,
-        desc->dst_space == NPU_SPACE_DDR
-            ? model->config.ddr_write_latency
-            : 2u);
+    if (desc->dst_space == NPU_SPACE_DDR) {
+        /* The current DMA RTL has no L1-to-DDR write-burst fast path. */
+        cycles = npu_timing_add_limit(
+            cycles,
+            npu_dma_timing_ddr_scalar_accesses(
+                dst_accesses,
+                model->config.ddr_write_latency));
+    } else {
+        cycles = npu_timing_add_limit(
+            cycles,
+            npu_ceil_div_u64(dst_bytes, NPU_REF_BUS_BYTES));
+        cycles = npu_timing_add_limit(cycles, 2u);
+    }
     cycles = npu_timing_add_limit(
         cycles, npu_ceil_div_u64(elements, 8u));
     return cycles;

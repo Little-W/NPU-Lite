@@ -224,6 +224,83 @@ static npu_dma_desc_t test_dma_base(void)
     return desc;
 }
 
+static int test_dma_burst_timing(void)
+{
+    npu_config_t config;
+    npu_task_request_t request;
+    npu_dma_desc_t desc;
+    uint64_t burst64_cycles;
+    uint64_t burst16_cycles;
+    uint64_t page_split_cycles;
+    uint64_t l1_to_ddr_burst64_cycles;
+    uint64_t l1_to_ddr_burst16_cycles;
+
+    npu_config_reference(&config);
+    config.ddr_read_latency = 5u;
+    config.ddr_write_latency = 7u;
+    TEST_CHECK_STATUS(npu_model_init(&test_model, &config,
+                                     test_l1, sizeof(test_l1),
+                                     test_ddr, sizeof(test_ddr)),
+                      NPU_STATUS_SUCCESS);
+
+    request = test_base_request(NPU_ENGINE_DMA, NPU_DMA_COPY_1D, 1u);
+    request.cmd.inline_format = 1u;
+    desc = test_dma_base();
+    desc.src_addr = 0x2000u;
+    desc.dst_addr = 0x100u;
+    desc.src_region_bytes = 1024u;
+    desc.dst_region_bytes = 1024u;
+    desc.shape[0] = 1024u;
+    desc.burst_beats = 64u;
+    request.desc.dma = desc;
+    burst64_cycles = npu_estimate_task_cycles(&test_model, &request);
+
+    desc.burst_beats = 16u;
+    request.desc.dma = desc;
+    burst16_cycles = npu_estimate_task_cycles(&test_model, &request);
+
+    desc.burst_beats = 64u;
+    desc.src_addr = 0xff0u;
+    request.desc.dma = desc;
+    page_split_cycles = npu_estimate_task_cycles(&test_model, &request);
+
+    /*
+     * 1,024 bytes are 128 beats.  With the configured five-cycle read
+     * latency, a serialized DDR burst costs one address cycle plus five
+     * first-response cycles.  The aligned transfer needs two 64-beat bursts
+     * (401 total cycles); a 16-beat limit needs eight (437 cycles).  Starting
+     * at 0xff0 forces an extra burst at the 4 KiB boundary (407 cycles).
+     */
+    TEST_CHECK(burst64_cycles == 401u);
+    TEST_CHECK(burst16_cycles == 437u);
+    TEST_CHECK(page_split_cycles == 407u);
+    TEST_CHECK(burst64_cycles < burst16_cycles);
+    TEST_CHECK(page_split_cycles > burst64_cycles);
+
+    desc = test_dma_base();
+    desc.src_space = NPU_SPACE_L1;
+    desc.dst_space = NPU_SPACE_DDR;
+    desc.src_addr = 0x400u;
+    desc.dst_addr = 0x2000u;
+    desc.src_region_bytes = 1024u;
+    desc.dst_region_bytes = 1024u;
+    desc.shape[0] = 1024u;
+    desc.burst_beats = 64u;
+    request.desc.dma = desc;
+    l1_to_ddr_burst64_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+    desc.burst_beats = 16u;
+    request.desc.dma = desc;
+    l1_to_ddr_burst16_cycles =
+        npu_estimate_task_cycles(&test_model, &request);
+
+    /* The RTL write path is serialized; descriptor burst size cannot help. */
+    TEST_CHECK(l1_to_ddr_burst64_cycles ==
+               l1_to_ddr_burst16_cycles);
+    TEST_CHECK(l1_to_ddr_burst64_cycles > burst16_cycles);
+    return 0;
+}
+
 int test_dma(void)
 {
     npu_dma_desc_t desc;
@@ -372,6 +449,7 @@ int test_dma(void)
                       NPU_STATUS_DTYPE_UNSUPPORTED);
     TEST_CHECK(test_model.perf.dma_read_bytes == read_before);
     TEST_CHECK(progress == 0u);
+    TEST_CHECK(test_dma_burst_timing() == 0);
     return 0;
 }
 

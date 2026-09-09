@@ -188,3 +188,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 ## 当前功能边界
 
 已完成的是固定 position 的整 token CModel 执行和可编译的裸机标量 ABI。待完成的是动态 context/causal-mask 语义、连续多 token token image、真实 KV 前缀数值验证、RTL SoC 全图执行，以及 DMA/Matrix/Complex 重叠达到 2 token/s 的实测闭环。
+
+### CModel burst-aware DMA 时序校正
+
+- 此前 `npu_core.c` 的 `npu_dma_timing()` 只按 DMA 的总 source/destination byte 数加入一次 DDR latency，没有读取 `desc->burst_beats`，因此不能区分 16 与 64 beat，也不会在 4 KiB 页面边界增加新的事务开销。现改为仅对满足 RTL fast-path 前提的对齐、同 dtype、rank-1 `DDR→L1 COPY` 计算 burst：每个 burst 计一次地址接受、配置的首响应 latency 和数据 beat，且按 4 KiB 边界切分；其他外部访问按串行单拍保守估算，当前没有 L1→DDR write-burst fast path。
+- 针对性 CModel 回归固定 `ddr_read_latency=5`、1024-byte INT8 `COPY_1D`：64-beat 对齐传输为 **401 cycle**，16-beat 为 **437 cycle**；起址 `0x0ff0` 的 64-beat 传输被 4 KiB 边界切为三笔，为 **407 cycle**。这同时验证 burst 数量、地址/首拍开销与页面切分；完整 `make -C cmodel test` 的 **43 项**均通过。
+- 对同一 T=17、112,020-command Event-group package（input token=1）重新执行完整 CModel，仍得到 token **535**、`accepted == task_success == 112020`、零失败；新模型为 **111,054,387 cycle**、DMA active **108,155,644 cycle**，100 MHz 的该保守估算为 **0.900460 token/s**。历史 aggregate 模型为 98,405,863 cycle，差额 **12,648,524 cycle（12.853%）**是原模型漏计多 burst 地址/首拍开销后的校正，**不是硬件性能回退**。
+- 该 scheduler timing 有意不模拟 MIF outstanding、AXI 仲裁、L1 FIFO backpressure 或 DMA/写回的逐拍重叠，不能视作 RTL cycle-exact。RTL 直接 DMA bench 的 16→64 beat **19.43%**相对改善使用首 beat 12 cycle、相邻 beat 2 cycle 的专用 memory model；它不能与本 CModel 绝对周期或 SoC 吞吐直接换算。完整重跑日志位于 `.work/logs/lfm2_static_decode_cmodel_burst_timing_20260909.log`。
