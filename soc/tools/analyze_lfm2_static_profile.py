@@ -267,8 +267,8 @@ def render_markdown(profile: CompletedProfile) -> str:
         "Stage 由累计 completed-command 边界切分。每行是相邻退休边界之间的 wall-time delta，"
         "不是各 engine 独占时间；接受到下一 stage 的任务可与该窗口并行。",
         "",
-        "| Stage | 类型 | 命令 | Cycle | Program 占比 | DMA | Matrix | Complex | Engine 并集 | AXI read | PE issue |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Stage | 类型 | 命令 | Cycle | 100 MHz（ms） | Program 占比 | DMA | Matrix | Complex | Engine 并集 | AXI read | PE issue |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     if profile.raw_token_id is None:
         lines.insert(
@@ -283,13 +283,14 @@ def render_markdown(profile: CompletedProfile) -> str:
             stage, "stage_vector_pe_issue"
         )
         lines.append(
-            "| {name} | {kind} | {commands:,} | {cycles:,} | {share} | "
+            "| {name} | {kind} | {commands:,} | {cycles:,} | {milliseconds} | {share} | "
             "{dma:,} | {matrix:,} | {complex:,} | {any_engine:,} | "
             "{read_bytes:,} B | {pe_issues:,} |".format(
                 name=stage["stage"],
                 kind=stage.get("kind", ""),
                 commands=_value(stage, "stage_command_count"),
                 cycles=cycles,
+                milliseconds=_cycles_ms(cycles),
                 share=_percent(cycles, program_cycles),
                 dma=_value(stage, "stage_dma_active"),
                 matrix=_value(stage, "stage_matrix_active"),
@@ -299,8 +300,41 @@ def render_markdown(profile: CompletedProfile) -> str:
                 pe_issues=stage_pe_issues,
             )
         )
+    stage_cycles = sum(_value(stage, "stage_cycles") for stage in profile.stages)
+    grouped: dict[str, tuple[int, int, int]] = {}
+    for stage in profile.stages:
+        kind = str(stage.get("kind", ""))
+        old_cycles, old_commands, old_count = grouped.get(kind, (0, 0, 0))
+        grouped[kind] = (
+            old_cycles + _value(stage, "stage_cycles"),
+            old_commands + _value(stage, "stage_command_count"),
+            old_count + 1,
+        )
     lines.extend(
         [
+            "",
+            "## 按 Stage 类型聚合",
+            "",
+            "| 类型 | Stage 数 | 命令 | Cycle | 100 MHz（ms） | Program 占比 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for kind, (cycles, command_total, count) in sorted(
+        grouped.items(), key=lambda item: -item[1][0]
+    ):
+        lines.append(
+            f"| {kind} | {count} | {command_total:,} | {cycles:,} | "
+            f"{_cycles_ms(cycles)} | {_percent(cycles, program_cycles)} |"
+        )
+    lines.extend(
+        [
+            f"| stage retirement windows 合计 | {len(profile.stages)} | {commands:,} | "
+            f"{stage_cycles:,} | {_cycles_ms(stage_cycles)} | "
+            f"{_percent(stage_cycles, program_cycles)} |",
+            f"| program tail drain（program - stage windows） | — | — | "
+            f"{_safe_difference(program_cycles, stage_cycles):,} | "
+            f"{_cycles_ms(_safe_difference(program_cycles, stage_cycles))} | "
+            f"{_percent(_safe_difference(program_cycles, stage_cycles), program_cycles)} |",
             "",
             "## 原始 MIF 诊断总量",
             "",
