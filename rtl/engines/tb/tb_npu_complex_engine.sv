@@ -26,6 +26,7 @@ module tb_npu_complex_engine;
   logic signed [7:0] expected_byte;
   integer round_index;
   integer hold_index;
+  integer qact256_cycles;
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
@@ -214,6 +215,44 @@ module tb_npu_complex_engine;
       if (done_fault_addr !== expected_fault_addr)
         $fatal(1, "complex fault address %012x expected %012x",
                done_fault_addr, expected_fault_addr);
+    end
+  endtask
+
+  // Records the post-accept latency of a representative LFM INT8 SiLU tile.
+  // Keep this separate from the generic completion task so ordinary functional
+  // checks retain their short, failure-oriented timeout.
+  task automatic submit_and_measure(
+    input logic [7:0] expected_status,
+    output integer measured_cycles
+  );
+    integer timeout;
+    begin
+      timeout = 0;
+      while (!task_ready && timeout < 1000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+      end
+      if (!task_ready)
+        $fatal(1, "complex task_ready timeout");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      measured_cycles = 0;
+      while (!done_valid && timeout < 180000) begin
+        @(posedge clk);
+        timeout = timeout + 1;
+        measured_cycles = measured_cycles + 1;
+      end
+      if (!done_valid)
+        $fatal(1, "complex measured completion timeout");
+      if (done_status !== expected_status)
+        $fatal(1, "complex measured status %02x expected %02x fault=%012x",
+               done_status, expected_status, done_fault_addr);
+      if (done_fault_addr !== 48'd0)
+        $fatal(1, "complex measured unexpected fault address %012x",
+               done_fault_addr);
     end
   endtask
 
@@ -1165,6 +1204,63 @@ module tb_npu_complex_engine;
         $signed(l1.mem['h542]), $signed(l1.mem['h543]),
         $signed(l1.mem['h544])
       );
+
+    // The static LFM decode path uses one 256-element INT8 SiLU tile.  Its
+    // element throughput must be measured independently from DMA/MIF traffic:
+    // this test drives the supported quantized ABI and verifies all repeated input
+    // lanes produce the same output value.
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1) begin
+      case (round_index % 5)
+        0: l1.mem['h7000 + round_index] = 8'sd2;
+        1: l1.mem['h7000 + round_index] = 8'sd6;
+        2: l1.mem['h7000 + round_index] = 8'sd10;
+        3: l1.mem['h7000 + round_index] = 8'sd14;
+        default: l1.mem['h7000 + round_index] = 8'sd18;
+      endcase
+    end
+    l1_put32('h7400, 32'h3154_4151);
+    l1_put32('h7404, 32'h3f00_0000);
+    l1_put32('h7408, 32'h3c00_0000);
+    l1_put32('h740c, 32'sd10);
+    l1_put32('h7410, -32'sd64);
+    l1_put32('h7414, 32'hc180_0000);
+    l1_put32('h7418, 32'h4180_0000);
+    for (round_index = 7; round_index < 16;
+         round_index = round_index + 1)
+      l1_put32('h7400 + round_index * 4, 32'd0);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7000, 64'd0, 64'd0, 64'h7200, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7400);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QACT SiLU-256 progress %0d expected 256",
+             done_progress);
+    if ($signed(l1.mem['h7200]) != -73 ||
+        $signed(l1.mem['h7201]) != -95 ||
+        $signed(l1.mem['h7202]) != -64 ||
+        $signed(l1.mem['h7203]) != 127 ||
+        $signed(l1.mem['h7204]) != 127)
+      $fatal(1, "complex QACT SiLU-256 golden prefix mismatch");
+    for (round_index = 5; round_index < 256;
+         round_index = round_index + 1)
+      if (l1.mem['h7200 + round_index] !=
+          l1.mem['h7200 + (round_index % 5)])
+        $fatal(1, "complex QACT SiLU-256 periodic output mismatch at %0d",
+               round_index);
+    $display(
+      "COMPLEX_QACT_SILU_INT8_256 cycles=%0d outputs=%0d,%0d,%0d,%0d,%0d",
+      qact256_cycles,
+      $signed(l1.mem['h7200]), $signed(l1.mem['h7201]),
+      $signed(l1.mem['h7202]), $signed(l1.mem['h7203]),
+      $signed(l1.mem['h7204])
+    );
 
     l1.mem['h550] = -8'sd7;
     l1.mem['h551] = -8'sd7;

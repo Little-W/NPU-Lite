@@ -218,6 +218,13 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `make -C rtl/engines matrix-direct-array DIRECT_ARRAY_PLUSARGS='+only_int8_m1_k1'` 对精确 INT8 `M=1,N=16,K=1`、紧凑 A/C、非零 C seed 的场景通过：34 cycle、1 个 PE step，逐列 INT32 C 结果与 seed 加乘积一致。`make -C rtl direct-l1-test` 现同时在真实多 bank `npu_l1buf` 上运行同形状子回归：八个 scalar C read 完成后才接受唯一 operand panel，71 command cycle、1 个 PE step，十六个不同 C seed 输出均正确；原 K=511 cached-A 的 32/32 连续 issue 也保持通过。完整 `matrix-direct-array` 和 `make -C rtl/engines matrix-cache-credit` 同样通过。
 - 上述结果只证明该 RTL 控制死锁已由最小场景复现并修正；完整 SoC 必须从新的 binary 重跑并越过 command 9666，随后才可判断是否存在后续阻塞或是否输出 token。
 
+### K=1 修复后的整 token 长跑与 SiLU 基线
+
+- 启用同一 MIF 遥测的新 full-token SoC binary 已在 **27,000,000 cycle** 到达 decode completed=`9857`，明确越过旧版永久停在 `9666` 的位置。40,000,000-cycle 有界运行最终为 accepted=`14929`、submitted=`14919`、completed=`14911`、DMA done=`6697`、DDR reads=`4,729,586`，且未映射 DDR 读写均为零；末段仍从 39M 的 completed=`14444` 增长至 `14911`，没有第二个永久冻结。
+- 该长跑尚未完成 91,710 条静态 decode program，UART 只有 START、没有 token 或 PASS，故退出码 `2` 只是**有界 timeout**，不能称为整 token 通过。最终 MIF 样本为 AR=`88421`、R beat=`4,729,541`、AR stall=`0`、R backpressure=`0`、MIF active=`9,990,759`、closed inter-request idle=`29,680,210`；当前链路仍是单 outstanding，不能据此直接换算板级带宽。
+- 为区分非 MIF 的长停顿，新建 Complex 真实行宽基线：`make -C rtl/engines complex` 在 INT8、256 元素、量化 SiLU（五值重复输入、标准 64-byte QACT 参数 ABI）上通过 progress=`256` 和五个 golden 输出 `-73,-95,-64,127,127`，从 task accept 到 completion 为 **122,136 cycle**，约 **477.1 cycle/element**。这解释了整层中多个 256-wide SiLU 任务可造成百万级非 MIF 停顿；它是当前串行 `npu_complex_math_seq` 的 RTL 基线，不是 DDR 性能。
+- 后续 Complex 优化必须保持上述量化 golden 与 256-progress，目标是把元素级浮点子步骤改为可连续 issue 的流水，而不是以减少 SiLU、改变量化参数或跳过结果写回来缩短长跑。完整长跑原始输出位于 `.work/logs/lfm2_static_full_t17_k1_mif_20260909_1146.log`，Complex 基线位于 `.work/logs/complex_qact_silu_256_20260909.log`。
+
 ### Cached-A 流控与完整 SoC token 路径
 
 - `NPU_SOC_LFM2_FULL_TOKEN=1` 将 T=17 裸机 SoC harness 从原有的“state-init 完成且首条 decode 被接受”有界 smoke 扩展为等待 **91,710** 条 token program 全部完成及 UART `SOC_LFM2_STATIC_DECODE_PASS tokens=1`。进度行同时记录 accepted、submitted/completed、DMA、DDR 读写、未映射访问、PC 和 host wall time；默认 smoke 行为不变。
