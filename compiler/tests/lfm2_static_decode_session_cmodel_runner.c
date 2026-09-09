@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,6 +121,24 @@ static int is_stop_token(uint32_t token, const uint32_t *stop_tokens,
 
     for (index = 0u; index < stop_count; ++index) {
         if (token == stop_tokens[index]) return 1;
+    }
+    return 0;
+}
+
+/* The chat frontend reads this runner through a pipe.  stdout becomes fully
+ * buffered in that case, so every machine-readable progress record must be
+ * committed before the next position image can take minutes to execute. */
+static int emit_progress(const char *format, ...)
+{
+    va_list arguments;
+    int written;
+
+    va_start(arguments, format);
+    written = vfprintf(stdout, format, arguments);
+    va_end(arguments);
+    if (written < 0 || fflush(stdout) != 0) {
+        fputs("cannot flush LFM static session progress\n", stderr);
+        return -1;
     }
     return 0;
 }
@@ -539,10 +558,12 @@ int main(int argc, char **argv)
         }
         add_stats(&total_stats, &state_stats);
         total_command_count += state_init_count;
-        printf("LFM2 static decode session CModel STATE_INIT: commands=%" PRIu32
-               " cycles=%" PRIu64 "\n",
-               state_init_count, model.cycle - before);
-        fflush(stdout);
+        if (emit_progress(
+                "LFM2 static decode session CModel STATE_INIT: commands=%" PRIu32
+                " cycles=%" PRIu64 "\n",
+                state_init_count, model.cycle - before) != 0) {
+            goto cleanup;
+        }
     }
     for (position = 0u; position < program_count; ++position) {
         const char *program_path = program_paths[position];
@@ -582,12 +603,14 @@ int main(int argc, char **argv)
         add_stats(&total_stats, &step_stats);
         total_command_count += program_commands;
         last_output = output_token;
-        printf("LFM2 static decode session CModel STEP: position=%" PRIu32
-               " source=%s input=%" PRIu32 " output=%" PRIu32
-               " commands=%" PRIu32 " cycles=%" PRIu64 "\n",
-               position, source, input_token, output_token, program_commands,
-               model.cycle - before);
-        fflush(stdout);
+        if (emit_progress(
+                "LFM2 static decode session CModel STEP: position=%" PRIu32
+                " source=%s input=%" PRIu32 " output=%" PRIu32
+                " commands=%" PRIu32 " cycles=%" PRIu64 "\n",
+                position, source, input_token, output_token, program_commands,
+                model.cycle - before) != 0) {
+            goto cleanup;
+        }
         executed_program_count = position + 1u;
         if (position + 1u >= prompt_count &&
             is_stop_token(output_token, stop_tokens, stop_count)) {
@@ -606,18 +629,20 @@ int main(int argc, char **argv)
                 model.perf.task_failed, total_command_count);
         goto cleanup;
     }
-    printf("LFM2 static decode session CModel PASS: prompt_tokens=%" PRIu32
-           " generated_tokens=%" PRIu32 " programs=%" PRIu32
-           " available_programs=%" PRIu32 " stopped=%d"
-           " commands=%" PRIu64 " cycles=%" PRIu64 " batches=%" PRIu64
-           " weight_windows=%" PRIu64 " kv_windows=%" PRIu64
-           " event_rearms=%" PRIu64 "\n",
-           prompt_count, executed_program_count - prompt_count + 1u,
-           executed_program_count, program_count, stopped,
-           total_command_count, model.cycle, total_stats.batches,
-           total_stats.weight_window_commands, total_stats.kv_window_commands,
-           total_stats.event_rearm_commands);
-    fflush(stdout);
+    if (emit_progress(
+            "LFM2 static decode session CModel PASS: prompt_tokens=%" PRIu32
+            " generated_tokens=%" PRIu32 " programs=%" PRIu32
+            " available_programs=%" PRIu32 " stopped=%d"
+            " commands=%" PRIu64 " cycles=%" PRIu64 " batches=%" PRIu64
+            " weight_windows=%" PRIu64 " kv_windows=%" PRIu64
+            " event_rearms=%" PRIu64 "\n",
+            prompt_count, executed_program_count - prompt_count + 1u,
+            executed_program_count, program_count, stopped,
+            total_command_count, model.cycle, total_stats.batches,
+            total_stats.weight_window_commands, total_stats.kv_window_commands,
+            total_stats.event_rearm_commands) != 0) {
+        goto cleanup;
+    }
     exit_code = 0;
 
 cleanup:

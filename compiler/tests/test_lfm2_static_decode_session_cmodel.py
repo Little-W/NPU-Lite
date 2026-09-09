@@ -9,9 +9,12 @@ the CModel, L1, or DDR image.
 
 from __future__ import annotations
 
+import os
+import select
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -99,6 +102,27 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
         }
         _operations, image = npu_assembler.compile_document(document)
         return image
+
+    @staticmethod
+    def _read_pipe_until(fd: int, marker: bytes, timeout_seconds: float) -> bytes:
+        """Read a child pipe without waiting for the child to exit."""
+
+        chunks: list[bytes] = []
+        deadline = time.monotonic() + timeout_seconds
+        while marker not in b"".join(chunks):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            ready, _unused_writable, _unused_errors = select.select(
+                [fd], [], [], remaining
+            )
+            if not ready:
+                break
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     def test_runner_preserves_one_session_and_feeds_back_argmax(self) -> None:
         with tempfile.TemporaryDirectory() as raw_directory:
@@ -203,6 +227,70 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
             "available_programs=3 stopped=1 commands=3",
             completed.stdout,
         )
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "mkfifo"),
+        "requires POSIX named-pipe semantics",
+    )
+    def test_runner_flushes_progress_while_next_image_is_blocked(self) -> None:
+        """STATE_INIT and STEP must reach a pipe before a later image ends.
+
+        The runner blocks opening the second position FIFO.  Observing the
+        first two records while the child remains alive distinguishes a true
+        flush from normal stdout cleanup at process exit.
+        """
+
+        with tempfile.TemporaryDirectory() as raw_directory:
+            directory = Path(raw_directory)
+            runner = self._build_runner(directory)
+            state_init = directory / "state-init.cmd128"
+            state_init.write_bytes(self._fill_image(99, 0x200))
+            position_zero = directory / "position_0.cmd128"
+            position_zero.write_bytes(self._fill_image(11, 0x100))
+            blocked_position = directory / "position_1_wait.cmd128"
+            os.mkfifo(blocked_position)
+            embedding = directory / "embedding.bin"
+            weights = directory / "weights.bin"
+            kv = directory / "kv.bin"
+            for image in (embedding, weights, kv):
+                image.write_bytes(bytes(8))
+
+            process = subprocess.Popen(
+                [
+                    str(runner),
+                    str(state_init),
+                    str(embedding),
+                    str(weights),
+                    str(kv),
+                    "7,8",
+                    "0x100",
+                    "64",
+                    str(position_zero),
+                    str(blocked_position),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            self.assertIsNotNone(process.stdout)
+            try:
+                observed = self._read_pipe_until(
+                    process.stdout.fileno(),
+                    b"LFM2 static decode session CModel STEP: position=0",
+                    timeout_seconds=5.0,
+                )
+                self.assertIn(
+                    b"LFM2 static decode session CModel STATE_INIT: commands=1",
+                    observed,
+                )
+                self.assertIn(
+                    b"STEP: position=0 source=prompt input=7 output=11 commands=1",
+                    observed,
+                )
+                self.assertIsNone(process.poll())
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                _remaining_stdout, _stderr = process.communicate(timeout=10)
 
     def test_runner_reports_the_outer_position_for_a_program_failure(self) -> None:
         """A failure after a completed position must identify the next image."""

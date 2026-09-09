@@ -304,6 +304,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `build_static_decode_dispatch_manifest()`、`build_static_decode_token_kernel_document()` 及两个 image/manifest writer 新增可选 `lm_head_pipeline_segment_count`。缺省 `None` 保持部署中的 4,096-panel Event-group LM Head 流水；明确传 `0` 才关闭尾部依赖图，生成全 ordered 的回放镜像。该选项只改变编译期指令调度，不改变权重、KV、L1 地址、ShortConv state-init 或运行时标量 ABI。
 - 以 T17 `position=16` 实测，ordered 选项生成 **91,710** 条 cmd128、**1,467,360 byte**、SHA-256 `efb11a58c639f69a704cc9d3be1ff382c633d6122e89e00d8b3e4d8acabcc215`；它和保留的历史 ordered 图像逐字节一致。metadata 明确记录 `lm_head_pipeline_enabled=false`、segment/event/rearm count 均为 `0`、workspace/range 为 `null`。缺省流水路径仍由原回归保持 **112,020** 条命令和 20,310 个 `EVENT_REARM`。
 - session runner 现在在 state-init、每条 `STEP` 和最终 `PASS` 后立刻 `fflush(stdout)`，因此 Python `Popen` 管道能逐 token 转发终端文本。它支持最多 16 个重复的 `--stop-token <id>`；只在最后一个 prompt position 的 Argmax（首个生成 token）及后续 feedback token 上匹配终止 ID，避免 prompt 内的特殊 token 提前截断。PASS 同时报告实际执行的 `programs`、可用 `available_programs` 与 `stopped=0|1`。
+- runner 将三类 progress record 统一经 `emit_progress()` 写出，并检查 `vfprintf` 与 `fflush(stdout)` 的返回值。POSIX 回归用第二个 position 的命名管道阻塞 runner，在子进程仍存活时从 stdout pipe 读到 `STATE_INIT` 和 position 0 的 `STEP`；这排除了仅在进程退出时由 C 标准库清空 stdout 缓冲的假阳性。
 - 快速回归扩展为两种会话：原 `7,8 → 11,22 → 33` 保留回灌检查；新增 terminal `22`，确认 runner 在第二个 position 后停止、不会提交第三个 program，且 task 对账为 3/3。前端 ordered-tail 回归检查 91,710 条、零 event/rearm/dependency 且全操作 ordered；原缺省 pipeline 回归同样通过。
 - 历史单步 probe 的 `input=1 → token=535` 仅是固定位置数值/结构检查，既不是 ChatML “你好” prompt，也不是当前 SoC ordered package 的 `initial_token_id=0 → token=10053` 对照。真实对话验证必须从完整 tokenizer ChatML token 序列的 position 0 启动，并分别记录 QLT1 weight SHA、每步 input/output、EOS、总 CModel cycle 与 host wall time。
 
@@ -362,7 +363,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `effective_final_weight_window`，并在 `runtime.weight_window_session_contract` 和每个 variant 中记录
   初始/有效终态均为 0；生成 selector 不在 token 间重置窗口，仍保留 ShortConv/KV 等会话状态。
   CModel session runner 的所有 command 失败也输出 `phase` 与外层 `position`，避免把 p1 的内部命令
-  错误误标为 p0。`compiler.tests.test_lfm2_static_decode_session_cmodel`（3 项）及
+  错误误标为 p0。`compiler.tests.test_lfm2_static_decode_session_cmodel`（4 项）及
   `compiler.tests.test_lfm2_static_position_package`（3 项）通过。
 
 ### LFM QLT1 CModel “你好”连续 position 验证
