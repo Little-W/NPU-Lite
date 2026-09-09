@@ -14,6 +14,12 @@ deployment contract:
 * a small generated C selector launches the matching program through the
   existing driver-only SoC session without CPU tensor math or copying.
 
+Because that selector keeps one hardware session alive, each image must leave
+the mutable weight-window selector at window zero.  The position-image exporter
+therefore emits these package variants with
+``restore_final_weight_window=True``.  This is an artifact ABI requirement,
+not a request for the selector to reset architectural state between tokens.
+
 It intentionally solves only a bounded prefix (for example positions 0..31).
 It does not claim dynamic causal-mask semantics, arbitrary context length, or
 an unbounded chat loop.  Those require a later ISA/RTL change.
@@ -84,6 +90,7 @@ class PositionVariant:
     sha256: str
     input_token_l1_address: int
     output_token_l1_address: int
+    effective_final_weight_window: int
     state_init_sha256: str
     state_init_bytes: int
     state_init_command_count: int
@@ -259,6 +266,14 @@ def _parse_position_variant(path: Path) -> PositionVariant:
         "token artifact.shortconv_l1_state_init_required",
     ):
         raise LFM2StaticPositionPackageError("token artifact must require NPU state init")
+    effective_final_weight_window = _integer(
+        artifact.get("effective_final_weight_window"),
+        "token artifact.effective_final_weight_window",
+    )
+    if effective_final_weight_window != 0:
+        raise LFM2StaticPositionPackageError(
+            "token artifact must restore effective_final_weight_window to 0"
+        )
 
     command_count = _integer(
         artifact.get("command_count", artifact.get("commands")),
@@ -344,6 +359,7 @@ def _parse_position_variant(path: Path) -> PositionVariant:
         output_token_l1_address=_artifact_scalar_address(
             artifact, "output token L1 address", ("output_token_l1_address", "next_token_l1_addr")
         ),
+        effective_final_weight_window=effective_final_weight_window,
         state_init_sha256=_string(state.get("sha256"), "state init sha256"),
         state_init_bytes=state_bytes,
         state_init_command_count=state_count,
@@ -738,6 +754,7 @@ def create_bounded_position_package(
                 "command_bytes": variant.command_bytes,
                 "command_count": variant.command_count,
                 "command_sha256": variant.sha256,
+                "effective_final_weight_window": variant.effective_final_weight_window,
                 "program_physical_address": physical,
                 "position": variant.position,
                 "source_file": _relative_path(variant.file, parent),
@@ -785,6 +802,15 @@ def create_bounded_position_package(
                 "soc_runner_init_runs_npu_state_init_once",
                 "select_exact_position_and_launch",
             ],
+            "weight_window_session_contract": {
+                "initial_weight_window": 0,
+                "required_effective_final_weight_window": 0,
+                "postcondition": (
+                    "every position program restores weight window 0 before "
+                    "the next persistent-session launch"
+                ),
+                "selector_resets_weight_window_between_tokens": False,
+            },
             "shortconv_state_init": {
                 "command_count": shared.state_init.command_count,
                 "physical_address": shared.state_init.physical_address,
@@ -815,6 +841,7 @@ def create_bounded_position_package(
                 {
                     "command_bytes": item.command_bytes,
                     "command_count": item.command_count,
+                    "effective_final_weight_window": item.effective_final_weight_window,
                     "position": item.position,
                     "valid_tokens": item.valid_tokens,
                 }

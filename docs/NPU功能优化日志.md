@@ -342,3 +342,25 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   内部 trace/fault 指针均回到确定初值。`make -C cmodel -j12` 与 `./cmodel/build/test_npu_cmodel`
   均通过（43/43）。这修复 CModel execution-context 的初始化合同；它不代表 LFM 多 position
   ChatML 已经通过，连续 position 的 weight-window 状态仍由独立验证处理。
+
+### LFM 静态 position bank 的权重窗口会话合同
+
+- 连续静态 position 图共享同一个 NPU/CModel 会话，`SET_WEIGHT_WINDOW` 因而是跨 token 的架构状态。
+  QLT1 ordered 图的 position 0 与 1 在起始 embedding 后的命令 6 都从 weight window 0 读取
+  FP32 requant 参数，且自然结束于 window 15；图像不恢复该状态时，position 0 完成后 position 1
+  会在早期 requant 路径读取错误窗口的数据并失败。独立执行 position 1 不会暴露这个状态传播问题。
+- position-bank 导出保持单 token 图的默认行为不变，但对每个 bank variant 显式使用
+  `restore_final_weight_window=True`。这在最终尾部追加一条有序 `SET_WEIGHT_WINDOW(0)`：QLT1
+  position 0/1 分别由 **90,642** 条增加到 **90,643** 条，metadata 的
+  `effective_final_weight_window` 为 0，而自然终态仍记录为 15。
+- 两位置 CModel A/B 使用同一份 state-init、embedding、QLT1 weight 和 KV 映像，以及 prompt token
+  `1,6`。恢复后的 p0/p1 连续执行得到 `1 → 535`、`6 → 1463`，共 **181,296** 条命令、
+  **223,975,912** reference cycle，host wall **63.56 s**，并以 PASS 结束；原始记录为
+  `.work/logs/lfm2_cmodel_session_p00_p01_restore_w0_20260909.log`。这只证明 window 状态和
+  两 position 数值路径闭合，不构成完整“你好”对话质量结论。
+- `lfm2_static_decode_position_package_v1` 现在把该要求作为 artifact ABI：packager 拒绝缺失或非零的
+  `effective_final_weight_window`，并在 `runtime.weight_window_session_contract` 和每个 variant 中记录
+  初始/有效终态均为 0；生成 selector 不在 token 间重置窗口，仍保留 ShortConv/KV 等会话状态。
+  CModel session runner 的所有 command 失败也输出 `phase` 与外层 `position`，避免把 p1 的内部命令
+  错误误标为 p0。`compiler.tests.test_lfm2_static_decode_session_cmodel`（3 项）及
+  `compiler.tests.test_lfm2_static_position_package`（3 项）通过。

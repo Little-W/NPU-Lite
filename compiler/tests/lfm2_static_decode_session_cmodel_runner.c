@@ -216,14 +216,31 @@ static int is_submission_barrier(const npu_cmd_t *command)
             command->opcode == NPU_CTRL_EVENT_REARM);
 }
 
-static void report_task_failure(uint32_t command_offset,
+static void report_command_context(const char *prefix, const char *phase,
+                                   uint32_t position,
+                                   uint32_t command_offset)
+{
+    if (position == UINT32_MAX) {
+        fprintf(stderr,
+                "%s: phase=%s command=%" PRIu32,
+                prefix, phase, command_offset);
+    } else {
+        fprintf(stderr,
+                "%s: phase=%s position=%" PRIu32 " command=%" PRIu32,
+                prefix, phase, position, command_offset);
+    }
+}
+
+static void report_task_failure(const char *phase, uint32_t position,
+                                uint32_t command_offset,
                                 const npu_task_result_t *result)
 {
-    fprintf(stderr,
-            "LFM static session task failed: command=%" PRIu32
-            " id=%u status=%u fault=0x%" PRIx64 " error=0x%" PRIx32 "\n",
-            command_offset, (unsigned)result->command_id,
-            (unsigned)result->status, result->fault_addr, result->error_info);
+    report_command_context("LFM static session task failed", phase, position,
+                           command_offset);
+    fprintf(stderr, " id=%u status=%u fault=0x%" PRIx64 " error=0x%" PRIx32
+                    "\n",
+            (unsigned)result->command_id, (unsigned)result->status,
+            result->fault_addr, result->error_info);
 }
 
 static void add_stats(run_stats_t *total, const run_stats_t *increment)
@@ -238,12 +255,13 @@ static void add_stats(run_stats_t *total, const run_stats_t *increment)
 
 static int run_commands(npu_model_t *model, const npu_config_t *config,
                         const uint8_t *commands, uint32_t command_count,
+                        const char *phase, uint32_t position,
                         run_stats_t *stats)
 {
     uint32_t command_offset = 0u;
 
-    if (model == NULL || config == NULL || commands == NULL || stats == NULL ||
-        command_count == 0u) {
+    if (model == NULL || config == NULL || commands == NULL || phase == NULL ||
+        stats == NULL || command_count == 0u) {
         return -1;
     }
     memset(stats, 0, sizeof(*stats));
@@ -256,7 +274,9 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
 
         if (decode_command(commands + (size_t)command_offset * COMMAND_BYTES,
                            &first) != 0) {
-            fprintf(stderr, "cannot decode command=%" PRIu32 "\n", command_offset);
+            report_command_context("cannot decode", phase, position,
+                                   command_offset);
+            fputc('\n', stderr);
             return -1;
         }
         first_is_barrier = is_submission_barrier(&first);
@@ -277,8 +297,9 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
                 if (decode_command(
                         commands + (size_t)(command_offset + index) * COMMAND_BYTES,
                         &candidate) != 0) {
-                    fprintf(stderr, "cannot decode command=%" PRIu32 "\n",
-                            command_offset + index);
+                    report_command_context("cannot decode", phase, position,
+                                           command_offset + index);
+                    fputc('\n', stderr);
                     return -1;
                 }
                 if (is_submission_barrier(&candidate)) {
@@ -299,19 +320,19 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
             if (decode_command(command, &decoded) != 0) return -1;
             for (earlier = 0u; earlier < index; ++earlier) {
                 if (batch_ids[earlier] == decoded.command_id) {
-                    fprintf(stderr,
-                            "command ID %u reused before acknowledgement at "
-                            "command=%" PRIu32 "\n",
-                            (unsigned)decoded.command_id, command_offset + index);
+                    report_command_context(
+                        "command ID reused before acknowledgement", phase,
+                        position, command_offset + index);
+                    fprintf(stderr, " id=%u\n", (unsigned)decoded.command_id);
                     return -1;
                 }
             }
             status = npu_model_submit_wire(
                 model, load_u64(command), load_u64(command + 8u));
             if (status != NPU_STATUS_SUCCESS) {
-                fprintf(stderr,
-                        "submit failed: command=%" PRIu32 " id=%u status=%u\n",
-                        command_offset + index, (unsigned)decoded.command_id,
+                report_command_context("submit failed", phase, position,
+                                       command_offset + index);
+                fprintf(stderr, " id=%u status=%u\n", (unsigned)decoded.command_id,
                         (unsigned)status);
                 return -1;
             }
@@ -330,8 +351,9 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
             }
         }
         if (npu_model_run(model, UINT64_C(1000000000)) != NPU_STATUS_SUCCESS) {
-            fprintf(stderr, "run timed out after command=%" PRIu32 "\n",
-                    command_offset);
+            report_command_context("run timed out", phase, position,
+                                   command_offset);
+            fputc('\n', stderr);
             return -1;
         }
         for (index = 0u; index < batch; ++index) {
@@ -340,13 +362,15 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
                                                   &result);
 
             if (status != NPU_STATUS_SUCCESS || result.status != NPU_STATUS_SUCCESS) {
-                report_task_failure(command_offset + index, &result);
+                report_task_failure(phase, position, command_offset + index,
+                                    &result);
                 return -1;
             }
         }
         if (!npu_model_idle(model)) {
-            fprintf(stderr, "model is not idle after batch at command=%" PRIu32 "\n",
-                    command_offset);
+            report_command_context("model is not idle after batch", phase,
+                                   position, command_offset);
+            fputc('\n', stderr);
             return -1;
         }
         stats->batches++;
@@ -510,7 +534,7 @@ int main(int argc, char **argv)
         uint64_t before = model.cycle;
 
         if (run_commands(&model, &config, state_init, state_init_count,
-                         &state_stats) != 0) {
+                         "state-init", UINT32_MAX, &state_stats) != 0) {
             goto cleanup;
         }
         add_stats(&total_stats, &state_stats);
@@ -543,7 +567,7 @@ int main(int argc, char **argv)
         memcpy(l1 + output_token_l1, &(uint32_t){TOKEN_SENTINEL},
                sizeof(uint32_t));
         if (run_commands(&model, &config, program, program_commands,
-                         &step_stats) != 0) {
+                         "token", position, &step_stats) != 0) {
             free(program);
             goto cleanup;
         }

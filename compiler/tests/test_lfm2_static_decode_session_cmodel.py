@@ -67,7 +67,7 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
         return runner
 
     @staticmethod
-    def _fill_image(value: int, destination: int) -> bytes:
+    def _fill_image(value: int, destination: int, count: int = 1) -> bytes:
         document = {
             "schema_version": 1,
             "target": {"command_format": npu_assembler.COMMAND_FORMAT},
@@ -88,8 +88,8 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
                             "dst_dtype": "int32",
                         },
                         "dma": {
-                            "shape": [1],
-                            "count": 1,
+                            "shape": [count],
+                            "count": count,
                             "fill_value": value,
                         },
                     },
@@ -202,6 +202,55 @@ class LFM2StaticDecodeSessionCModelTests(unittest.TestCase):
             "PASS: prompt_tokens=2 generated_tokens=1 programs=2 "
             "available_programs=3 stopped=1 commands=3",
             completed.stdout,
+        )
+
+    def test_runner_reports_the_outer_position_for_a_program_failure(self) -> None:
+        """A failure after a completed position must identify the next image."""
+
+        with tempfile.TemporaryDirectory() as raw_directory:
+            directory = Path(raw_directory)
+            runner = self._build_runner(directory)
+            state_init = directory / "state-init.cmd128"
+            state_init.write_bytes(self._fill_image(99, 0x200))
+            position_zero = directory / "position_0.cmd128"
+            position_zero.write_bytes(self._fill_image(11, 0x100))
+            position_one = directory / "position_1_invalid.cmd128"
+            # The inline descriptor is encodable, but its 32-byte L1 fill
+            # crosses the 1 MiB CModel L1 boundary and must be rejected.
+            position_one.write_bytes(self._fill_image(22, 0xFFFF0, count=8))
+            embedding = directory / "embedding.bin"
+            weights = directory / "weights.bin"
+            kv = directory / "kv.bin"
+            for image in (embedding, weights, kv):
+                image.write_bytes(bytes(8))
+
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(state_init),
+                    str(embedding),
+                    str(weights),
+                    str(kv),
+                    "7,8",
+                    "0x100",
+                    "64",
+                    str(position_zero),
+                    str(position_one),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn(
+            "STEP: position=0 source=prompt input=7 output=11 commands=1",
+            completed.stdout,
+        )
+        self.assertIn(
+            "submit failed: phase=token position=1 command=0",
+            completed.stderr,
         )
 
 

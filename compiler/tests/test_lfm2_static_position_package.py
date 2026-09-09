@@ -85,7 +85,13 @@ def _shared_layout(base: int) -> dict[str, object]:
     }
 
 
-def _token_artifact(position: int, command: bytes, state: bytes) -> dict[str, object]:
+def _token_artifact(
+    position: int,
+    command: bytes,
+    state: bytes,
+    *,
+    effective_final_weight_window: int = 0,
+) -> dict[str, object]:
     return {
         "format": "lfm2_static_decode_token_cmd128_v1",
         "artifact_kind": "lfm2_static_decode_token_cmd128",
@@ -108,6 +114,7 @@ def _token_artifact(position: int, command: bytes, state: bytes) -> dict[str, ob
         "fixed_position": True,
         "persistent_long_context_deployment_ready": False,
         "whole_token_executable": True,
+        "effective_final_weight_window": effective_final_weight_window,
         "shortconv_l1_state_init_required": True,
         "shortconv_l1_state_init_artifact": {
             "artifact_kind": "lfm2_static_decode_state_init_cmd128",
@@ -191,6 +198,24 @@ class LFM2StaticPositionPackageTests(unittest.TestCase):
             self.assertEqual(document["storage"]["command_padding_bytes"], 0)
             self.assertEqual(len(document["storage"]["variants"]), 3)
             self.assertEqual(
+                document["runtime"]["weight_window_session_contract"],
+                {
+                    "initial_weight_window": 0,
+                    "required_effective_final_weight_window": 0,
+                    "postcondition": (
+                        "every position program restores weight window 0 before "
+                        "the next persistent-session launch"
+                    ),
+                    "selector_resets_weight_window_between_tokens": False,
+                },
+            )
+            self.assertTrue(
+                all(
+                    variant["effective_final_weight_window"] == 0
+                    for variant in document["variants"]
+                )
+            )
+            self.assertEqual(
                 document["shared_artifacts"]["embedding"]["physical_address"],
                 0x1000000000 + AREF,
             )
@@ -224,6 +249,27 @@ class LFM2StaticPositionPackageTests(unittest.TestCase):
                     shared_plan_path=shared_plan,
                     shared_ddr_layout_path=layout,
                     variant_paths=(variants[0], variants[2]),
+                    command_bank_path=root / "bank.bin",
+                    manifest_path=root / "package.json",
+                )
+
+    def test_rejects_variant_that_does_not_restore_weight_window(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shared_plan, layout, variants, _ = self._fixture(root)
+            document = json.loads(variants[1].read_text(encoding="utf-8"))
+            document["static_decode_token_artifact"][
+                "effective_final_weight_window"
+            ] = 15
+            variants[1].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(
+                package.LFM2StaticPositionPackageError,
+                "effective_final_weight_window to 0",
+            ):
+                package.create_bounded_position_package(
+                    shared_plan_path=shared_plan,
+                    shared_ddr_layout_path=layout,
+                    variant_paths=variants,
                     command_bank_path=root / "bank.bin",
                     manifest_path=root / "package.json",
                 )
