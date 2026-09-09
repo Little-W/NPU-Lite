@@ -620,6 +620,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   55,296 B）。另有 **51** 个保留 FP16 tensor（embedding 1、lm_head 1、norm 49），共
   **544,626,432 B**；清单共 **627** tensor、**730,583,808 B**，量化与保留项逐字节完全对账。
 
+### Qwen2.5 首 token 正确性合同
+
+- 固定 `tf_2_18` 环境、dense FP32、greedy argmax、无采样，对“你好”生成 30-token ChatML
+  输入；当前原生参考首 token 为 ID `108386`，解码为“你好”，UTF-8 为
+  `e4bda0e5a5bd`。新增 reference 脚本可把模型、prompt token IDs、dtype、token ID 和
+  文本写为 `transformer_npu.first_token.v1` JSON oracle。
+- 新增首 token 日志验证器。CModel/SoC 必须报告 prompt UTF-8、token ID、输出 UTF-8 和
+  cycle；验证器要求 ID 与解码字节同时等于 oracle，并可要求不超过 50,000,000 cycle。
+  发出任意 token、只比较 logits 形状或只观察串口有输出不再算完整首 token通过。
+
 ### Matrix 重量化构建清单修正
 
 - `rtl/engines/Makefile` 的 Matrix 通用源文件集和 Direct Array 独立回归源文件集均显式

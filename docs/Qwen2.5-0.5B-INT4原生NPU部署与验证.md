@@ -87,8 +87,25 @@ QWEN_NPU_LAYER_PROGRESS=1 \\
 `QWEN_NPU_LAYER_PROGRESS` 是 host/CModel 执行进度，不是 RTL cycle 计数或 SoC
 性能数据；需要精确 host 分解时，额外设 `QWEN3_PROFILE_LAYERS=1`。
 
-Python CUDA dense reference 对同一提示“你好”在 `max-new-tokens=1` 下输出首个文本
-token **“你好”**。当前对称分组 W4A4 包的 CPU reference 输出 `izi`，二者不一致，
+在 `tf_2_18` 环境中，Python dense FP32 reference 对固定提示“你好”生成 30-token
+ChatML 输入，并以 greedy argmax 得到首 token **ID 108386**、文本 **“你好”**、UTF-8
+`e4bda0e5a5bd`。使用下列命令重新生成机器可读 oracle：
+
+```sh
+OMP_NUM_THREADS=12 MKL_NUM_THREADS=12 conda run -n tf_2_18 \
+  python compiler/examples/qwen3_int8/qwen_first_token_reference.py \
+  --model Qwen/Qwen2.5-0.5B-Instruct --device cpu --dtype float32 \
+  --local-files-only --prompt '你好' \
+  --output .work/qwen2_5_0_5b_int4/first_token_reference.json
+```
+
+CModel 与 SoC 均必须输出唯一一行：
+`NPU_FIRST_TOKEN prompt_utf8_hex=e4bda0e5a5bd token_id=<id> token_utf8_hex=<hex> cycles=<n>`。
+使用 `compiler/tvm_backend/first_token_contract.py` 同时硬比较 prompt、token ID、解码字节，
+并可用 `--max-cycles 50000000` 验证 2 token/s decode 周期预算。只输出任意 token、只比较
+logits shape、或文本碰巧相同但 token ID 不同，均不算首 token 通过。
+
+当前对称分组 W4A4 包的 CPU reference 输出 `izi`，与上述 oracle 不一致，
 因此该量化导出不通过质量门禁，也不得进入 SoC 性能验收。后续策略应以该原生输出、
 首 token ID 和 logits 误差为硬比较项，使用官方 AWQ/校准 W4A8；不可把 W4A4 的
 算力或 CModel 完成当作模型正确性。
