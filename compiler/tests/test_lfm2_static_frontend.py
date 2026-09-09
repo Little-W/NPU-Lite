@@ -4130,6 +4130,44 @@ int main(int argc, char **argv)
             ],
         )
         self.assertEqual(shortconv[-1]["l1_addr"] + shortconv[-1]["bytes"], 0x9E000)
+        state_init = manifest["metadata"]["state_initialization"]
+        self.assertEqual(
+            state_init["artifact_kind"],
+            "lfm2_static_decode_state_init_cmd128",
+        )
+        self.assertEqual(state_init["executor"], "npu_dma_fill")
+        self.assertEqual(state_init["launch_phase"], "before_first_run_token")
+        self.assertEqual(
+            state_init["execution_frequency"],
+            "once_per_decode_session_before_first_run_token",
+        )
+        self.assertTrue(state_init["must_not_run_between_tokens"])
+        self.assertTrue(
+            state_init["shortconv_state_persists_across_run_token_calls"]
+        )
+        self.assertFalse(state_init["runtime_cpu_memset"])
+        self.assertFalse(state_init["runtime_host_l1_bulk_window"])
+        self.assertEqual(state_init["cleared_bytes"], 122_880)
+        self.assertEqual(state_init["range_count"], 10)
+        self.assertEqual(
+            manifest["persistent_state"]["shortconv_initialization"], state_init
+        )
+        self.assertTrue(manifest["metadata"]["shortconv_l1_state_init_required"])
+        self.assertTrue(
+            manifest["persistent_state"]["shortconv_l1_state_init_required"]
+        )
+        state_init_reference = manifest["metadata"]["shortconv_l1_state_init_artifact"]
+        self.assertEqual(
+            state_init_reference["artifact_kind"],
+            "lfm2_static_decode_state_init_cmd128",
+        )
+        self.assertEqual(
+            state_init_reference["format"],
+            "lfm2_static_decode_state_init_cmd128_v1",
+        )
+        self.assertTrue(state_init_reference["required"])
+        self.assertFalse(state_init_reference["emitted"])
+        self.assertIsNone(state_init_reference["file"])
         attention = manifest["persistent_state"]["attention"]
         self.assertEqual([item["valid_tokens"] for item in attention], [17] * 6)
 
@@ -4248,6 +4286,10 @@ int main(int argc, char **argv)
         self.assertFalse(artifact["static_weight_patches_applied"])
         self.assertEqual(artifact["static_weight_patch_application"], "common_weight_exporter")
         self.assertEqual(len(artifact["static_weight_patches"]), 1)
+        self.assertTrue(artifact["shortconv_l1_state_init_required"])
+        self.assertTrue(artifact["state_initializer_is_outside_token_program"])
+        self.assertFalse(artifact["shortconv_l1_state_init_artifact"]["emitted"])
+        self.assertIsNone(artifact["shortconv_l1_state_init_artifact"]["file"])
         self.assertEqual(
             artifact["host_l1_scalar_interface"],
             {
@@ -4274,6 +4316,154 @@ int main(int argc, char **argv)
         self.assertTrue(
             plan["capability_gates"]["static_decode_token_image_emitted"]
         )
+
+    def test_static_decode_state_init_uses_npu_fill_and_preserves_other_l1(
+        self,
+    ) -> None:
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+
+        plan = lfm2_static_frontend.build_export_plan(MODEL, context_length=32)
+        lfm2_static_frontend.load_static_calibration_profile(plan, CALIBRATION)
+        manifest = lfm2_static_frontend.build_static_decode_dispatch_manifest(
+            plan, position=16
+        )
+        document = (
+            lfm2_static_frontend.build_static_decode_state_init_kernel_document(
+                plan, dispatch_manifest=manifest
+            )
+        )
+        operations, image = lfm2_static_frontend.npu_assembler.compile_document(
+            document
+        )
+        metadata = document["metadata"]
+
+        self.assertEqual(len(operations), 10)
+        self.assertEqual(len(image), 10 * 16)
+        self.assertEqual(metadata["command_count"], 10)
+        self.assertEqual(metadata["dma_fill_commands"], 10)
+        self.assertEqual(metadata["cleared_bytes"], 122_880)
+        self.assertTrue(metadata["state_initializer_is_outside_token_program"])
+        self.assertTrue(metadata["shortconv_l1_state_init_required"])
+        self.assertFalse(metadata["runtime_cpu_memset"])
+        self.assertFalse(metadata["runtime_host_l1_bulk_window"])
+        self.assertTrue(
+            metadata["shortconv_state_persists_across_run_token_calls"]
+        )
+        source_operations = document["operations"]
+        self.assertTrue(
+            all(operation["engine"] == "dma" for operation in source_operations)
+        )
+        self.assertTrue(
+            all(operation["opcode"] == "FILL" for operation in source_operations)
+        )
+        self.assertTrue(
+            all(operation["flags"]["ordered"] for operation in source_operations)
+        )
+        self.assertEqual(
+            [
+                operation["fields"]["dma"]["count"]
+                for operation in source_operations
+            ],
+            [lfm2_static_frontend.SHORTCONV_STATE_BYTES] * 10,
+        )
+        self.assertEqual(
+            [entry["l1_addr"] for entry in metadata["ranges"]],
+            [
+                lfm2_static_frontend.SHORTCONV_STATE_L1_BASE
+                + index * lfm2_static_frontend.SHORTCONV_STATE_BYTES
+                for index in range(10)
+            ],
+        )
+
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build" / "libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), str(library.relative_to(cmodel))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            case = Path(directory)
+            command_path = case / "lfm2.state_init.cmd128.bin"
+            runner = case / "lfm2_state_init_runner"
+            artifact = lfm2_static_frontend.write_static_decode_state_init_image(
+                plan,
+                command_path,
+                dispatch_manifest=manifest,
+            )
+            self.assertEqual(command_path.read_bytes(), image)
+            self.assertEqual(
+                artifact["sha256"], hashlib.sha256(command_path.read_bytes()).hexdigest()
+            )
+            self.assertEqual(artifact["commands"], 10)
+            self.assertEqual(artifact["bytes"], 160)
+            self.assertEqual(artifact["cleared_bytes"], 122_880)
+            self.assertEqual(
+                artifact["execution_frequency"],
+                "once_per_decode_session_before_first_run_token",
+            )
+            self.assertTrue(artifact["must_not_run_between_tokens"])
+            self.assertTrue(
+                artifact["shortconv_state_persists_across_run_token_calls"]
+            )
+            self.assertFalse(artifact["runtime_cpu_memset"])
+            self.assertFalse(artifact["runtime_host_l1_bulk_window"])
+            self.assertTrue(
+                plan["capability_gates"]["static_decode_state_init_image_emitted"]
+            )
+            state_init_reference = (
+                lfm2_static_frontend._static_decode_state_init_artifact_reference(
+                    plan
+                )
+            )
+            self.assertTrue(state_init_reference["required"])
+            self.assertTrue(state_init_reference["emitted"])
+            self.assertEqual(state_init_reference["file"], command_path.name)
+            self.assertEqual(state_init_reference["command_count"], 10)
+            self.assertEqual(state_init_reference["bytes"], 160)
+            self.assertEqual(state_init_reference["command_bytes"], 160)
+            self.assertEqual(state_init_reference["sha256"], artifact["sha256"])
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(
+                        ROOT
+                        / "tests"
+                        / "lfm2_static_decode_state_init_cmodel_runner.c"
+                    ),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [str(runner), str(command_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        self.assertIn(
+            "LFM2 static decode state init: commands=10 cleared=122880",
+            completed.stdout,
+        )
+        self.assertIn("preserved=925696", completed.stdout)
 
 
 if __name__ == "__main__":

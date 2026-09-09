@@ -1205,3 +1205,30 @@ FIFO 流水重叠。原生 Q4_0/Q6_K、4K KV 和当前 5,880,400-byte program im
 Q6 读取窗口。详细的实测、下界和不可相加的收敛差额记录在
 [LFM2.5-350M_2token性能预算.md](LFM2.5-350M_2token性能预算.md)。本项未修改 RTL，
 不计作面积或时序优化。
+
+### 2026-09-09：LFM2 ShortConv 持久 L1 状态改由一次性 NPU 程序初始化
+
+完整静态 decode 的十个 ShortConv history 共占 122,880 byte，位于编译器在 manifest 中
+列出的十个独立 L1 范围 `0x80000..0x9e000`。此前每层片段已经把 history 标记为跨 token
+持久，但新 session 的零值来源未形成可部署指令镜像；现在新增
+`build_static_decode_state_init_kernel_document()` 与
+`write_static_decode_state_init_image()`，生成
+`lfm2_static_decode_state_init_cmd128_v1`。程序为每一项 manifest
+`persistent_state.shortconv` 范围单独发出一条有序 INT8 `DMA FILL(0)`，而不把当前连续
+区间合并为一个大清零命令。这样未来 L1 分配在两项 state 间留下保留区时，初始化程序仍只会
+写入 manifest 明确声明的 state 范围。
+
+init artifact 固定包含 `file`、`command_count`、`bytes`/`command_bytes` 与 `sha256`，便于
+SoC packager 直接装载。dispatch manifest 和 token artifact 都以
+`shortconv_l1_state_init_required=true` 明确要求：runtime 必须在 fresh decode session 的
+第一次 `run_token` 前启动该独立镜像一次；它不能被拼入每 token command image，也不能在
+token 间再次运行。相应的 `shortconv_l1_state_init_artifact` 引用在镜像尚未写出时保留格式和
+required 标志，写出后携带具体文件、命令数、长度和 SHA-256；ShortConv history 随后的所有
+`run_token` 调用均保留在 L1。
+
+初始化不使用 CPU `memset`、Host-L1 bulk window 或 CPU tensor copy。真实 32-token 校准
+plan 的 state-init image 为 10 条 cmd128、160 byte、SHA-256
+`6d982bef5c969b1111e53d939e0925b3ba357d34411a922dd34e744d293e9eb4`。CModel 在整块 1 MiB
+L1 预填 `0xa5` 后执行该 image，验证 122,880 byte history 全部为零，而其余 925,696 byte
+哨兵完全不变；耗时 30,780 cycle（100 MHz 下 0.30780 ms）。这只是新会话一次性成本，
+不计入稳态每 token 的 2 token/s 周期预算。本项未修改 RTL，不计作面积或时序优化。

@@ -134,6 +134,7 @@ STATIC_DECODE_TAIL_PARTIAL_L1 = 0x66000
 STATIC_DECODE_TAIL_SCALE_L1 = 0x67000
 STATIC_DECODE_TAIL_LOGITS_L1 = 0xC0000
 STATIC_DECODE_NEXT_TOKEN_L1 = 0x9E000
+STATIC_DECODE_STATE_INIT_FORMAT = "lfm2_static_decode_state_init_cmd128_v1"
 
 
 class LFM2FrontendError(ValueError):
@@ -8100,6 +8101,357 @@ def build_static_decode_position_kernel_document(
     }
 
 
+def _static_decode_shortconv_state_init_contract(
+    shortconv_states: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Validate the compiler-owned ShortConv ranges for one NPU init launch.
+
+    The state initializer deliberately emits one DMA FILL for each manifest
+    range instead of coalescing adjacent ranges.  The current ten ranges are
+    contiguous, but preserving those boundaries makes the command image safe
+    if a future L1 allocator leaves a hole for another persistent object: no
+    initializer command may silently clear memory that the manifest did not
+    identify as ShortConv history.
+    """
+
+    if not isinstance(shortconv_states, Sequence) or isinstance(
+        shortconv_states, (str, bytes)
+    ):
+        raise LFM2FrontendError(
+            "static decode state initialization requires ShortConv state ranges"
+        )
+    if len(shortconv_states) == 0:
+        raise LFM2FrontendError(
+            "static decode state initialization has no ShortConv state ranges"
+        )
+
+    ranges: list[dict[str, Any]] = []
+    previous_end = 0
+    for index, state in enumerate(shortconv_states):
+        if not isinstance(state, Mapping):
+            raise LFM2FrontendError(
+                "static decode ShortConv state range is not an object"
+            )
+        l1_addr = state.get("l1_addr")
+        byte_count = state.get("bytes")
+        if (
+            not isinstance(l1_addr, int)
+            or isinstance(l1_addr, bool)
+            or not isinstance(byte_count, int)
+            or isinstance(byte_count, bool)
+            or l1_addr < 0
+            or byte_count <= 0
+            or l1_addr % 16
+            or byte_count > (1 << 20) - 1
+            or l1_addr > L1_BYTES - byte_count
+        ):
+            raise LFM2FrontendError(
+                "static decode ShortConv state range is outside aligned L1"
+            )
+        if index > 0 and l1_addr < previous_end:
+            raise LFM2FrontendError(
+                "static decode ShortConv state ranges overlap or are unordered"
+            )
+        previous_end = l1_addr + byte_count
+        layer = state.get("layer")
+        ordinal = state.get("ordinal")
+        if (
+            not isinstance(layer, int)
+            or isinstance(layer, bool)
+            or layer < 0
+            or not isinstance(ordinal, int)
+            or isinstance(ordinal, bool)
+            or ordinal < 0
+        ):
+            raise LFM2FrontendError(
+                "static decode ShortConv state has invalid layer metadata"
+            )
+        ranges.append(
+            {
+                "layer": layer,
+                "ordinal": ordinal,
+                "l1_addr": l1_addr,
+                "bytes": byte_count,
+                "end_l1_addr": l1_addr + byte_count,
+            }
+        )
+
+    return {
+        "artifact_kind": "lfm2_static_decode_state_init_cmd128",
+        "format": STATIC_DECODE_STATE_INIT_FORMAT,
+        "executor": "npu_dma_fill",
+        "launch_phase": "before_first_run_token",
+        "execution_frequency": "once_per_decode_session_before_first_run_token",
+        "reinitialize_only_after": "decode_session_state_reset",
+        "must_not_run_between_tokens": True,
+        "shortconv_state_persists_across_run_token_calls": True,
+        "runtime_cpu_memset": False,
+        "runtime_host_l1_bulk_window": False,
+        "runtime_cpu_bulk_copy_bytes": 0,
+        "range_count": len(ranges),
+        "cleared_bytes": sum(int(item["bytes"]) for item in ranges),
+        "ranges": ranges,
+    }
+
+
+def _static_decode_state_init_artifact_reference(
+    plan: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Return the stable state-init handoff consumed by a SoC packager.
+
+    ``build_static_decode_dispatch_manifest`` can be called before an output
+    filename is chosen, so its reference deliberately permits an unemitted
+    image.  Once ``write_static_decode_state_init_image`` has run, later
+    manifest/token writers copy the concrete file, byte count and digest into
+    this same shape.  The required bit remains true in both cases.
+    """
+
+    existing = plan.get("static_decode_state_init_artifact")
+    reference: dict[str, Any] = {
+        "artifact_kind": "lfm2_static_decode_state_init_cmd128",
+        "format": STATIC_DECODE_STATE_INIT_FORMAT,
+        "required": True,
+        "emitted": False,
+        "file": None,
+        "command_count": None,
+        "bytes": None,
+        "command_bytes": None,
+        "sha256": None,
+    }
+    if existing is None:
+        return reference
+    if not isinstance(existing, Mapping):
+        raise LFM2FrontendError("static decode state init artifact is not an object")
+    if (
+        existing.get("artifact_kind")
+        != "lfm2_static_decode_state_init_cmd128"
+        or existing.get("format") != STATIC_DECODE_STATE_INIT_FORMAT
+    ):
+        raise LFM2FrontendError("static decode state init artifact has wrong format")
+    for field in ("file", "sha256"):
+        if not isinstance(existing.get(field), str) or not existing[field]:
+            raise LFM2FrontendError(
+                f"static decode state init artifact has invalid {field}"
+            )
+    for field in ("command_count", "bytes", "command_bytes"):
+        if (
+            not isinstance(existing.get(field), int)
+            or isinstance(existing[field], bool)
+            or int(existing[field]) <= 0
+        ):
+            raise LFM2FrontendError(
+                f"static decode state init artifact has invalid {field}"
+            )
+    reference.update(
+        {
+            "emitted": True,
+            "file": str(existing["file"]),
+            "command_count": int(existing["command_count"]),
+            "bytes": int(existing["bytes"]),
+            "command_bytes": int(existing["command_bytes"]),
+            "sha256": str(existing["sha256"]),
+        }
+    )
+    return reference
+
+
+def _static_decode_state_init_manifest(
+    plan: Mapping[str, Any] | None,
+    *,
+    position: int,
+    position_l1_addr: int,
+    dispatch_manifest: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    """Return an existing dispatch manifest or materialize one for its ranges."""
+
+    if dispatch_manifest is not None:
+        if not isinstance(dispatch_manifest, Mapping):
+            raise LFM2FrontendError(
+                "static decode state initialization manifest is not an object"
+            )
+        return dispatch_manifest
+    if plan is None or not isinstance(plan, Mapping):
+        raise LFM2FrontendError(
+            "static decode state initialization requires a plan or dispatch manifest"
+        )
+    return build_static_decode_dispatch_manifest(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+    )
+
+
+def build_static_decode_state_init_kernel_document(
+    plan: Mapping[str, Any] | None = None,
+    *,
+    position: int = 0,
+    position_l1_addr: int = KV_POSITION_L1,
+    dispatch_manifest: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the NPU-only, one-time L1 ShortConv state zeroing program.
+
+    A decode token image intentionally excludes this document: putting it at
+    the head of every token would erase the history required by ShortConv.
+    Deployment launches this compact DMA-only image exactly once before the
+    first ``run_token`` of a fresh decode session, then preserves the L1 state
+    across all later token programs.  The optional dispatch manifest lets a
+    packager reuse the exact compiler-selected ranges without rebuilding a
+    complete fixed-position token document.
+    """
+
+    manifest = _static_decode_state_init_manifest(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+        dispatch_manifest=dispatch_manifest,
+    )
+    persistent_state = manifest.get("persistent_state")
+    if not isinstance(persistent_state, Mapping):
+        raise LFM2FrontendError(
+            "static decode state initialization manifest lacks persistent state"
+        )
+    shortconv_states = persistent_state.get("shortconv")
+    if not isinstance(shortconv_states, Sequence) or isinstance(
+        shortconv_states, (str, bytes)
+    ):
+        raise LFM2FrontendError(
+            "static decode state initialization manifest lacks ShortConv ranges"
+        )
+    contract = _static_decode_shortconv_state_init_contract(shortconv_states)
+    tensors: dict[str, dict[str, Any]] = {}
+    operations: list[dict[str, Any]] = []
+    for index, state_range in enumerate(contract["ranges"]):
+        tensor_name = f"shortconv_state_{int(state_range['ordinal'])}"
+        # A duplicate ordinal would otherwise alias a tensor and make a
+        # malformed manifest appear to clear fewer ranges than it records.
+        if tensor_name in tensors:
+            raise LFM2FrontendError(
+                "static decode ShortConv state ordinals are not unique"
+            )
+        tensors[tensor_name] = {
+            "addr": int(state_range["l1_addr"]),
+            "space": "l1",
+            "dtype": "int8",
+        }
+        operations.append(
+            {
+                "name": (
+                    "decode.state_init."
+                    f"shortconv_layer_{int(state_range['layer'])}"
+                ),
+                "command_id": index % (npu_assembler.MAX_COMMAND_ID + 1),
+                "engine": "dma",
+                "opcode": "FILL",
+                "fields": {
+                    "common": {"dst": tensor_name, "dst_dtype": "int8"},
+                    "dma": {
+                        "shape": [int(state_range["bytes"])],
+                        "count": int(state_range["bytes"]),
+                        "fill_value": 0,
+                    },
+                },
+                "flags": {"ordered": True},
+            }
+        )
+
+    decode = manifest.get("decode")
+    manifest_position = (
+        int(decode["position"])
+        if isinstance(decode, Mapping)
+        and isinstance(decode.get("position"), int)
+        and not isinstance(decode.get("position"), bool)
+        else position
+    )
+    metadata = copy.deepcopy(contract)
+    metadata.update(
+        {
+            "artifact_kind": "lfm2_static_decode_state_init_cmd128",
+            "command_count": len(operations),
+            "dma_fill_commands": len(operations),
+            "source_manifest_position": manifest_position,
+            "state_initializer_is_outside_token_program": True,
+            "shortconv_l1_state_init_required": True,
+            "runtime_cpu_bytes_per_token": 0,
+            "runtime_cpu_vector_math": False,
+            "runtime_cpu_floating_point_math": False,
+            "runtime_cpu_float_math": False,
+            "intermediate_cpu_copy_bytes": 0,
+            "whole_token_executable": False,
+        }
+    )
+    return {
+        "schema_version": 1,
+        "target": {
+            "command_format": npu_assembler.COMMAND_FORMAT,
+            "relocatable_gaddr": True,
+            "compiler_managed_command_id_reuse": True,
+        },
+        "tensors": tensors,
+        "operations": operations,
+        "metadata": metadata,
+    }
+
+
+def write_static_decode_state_init_image(
+    plan: dict[str, Any],
+    output: str | Path,
+    *,
+    position: int = 0,
+    position_l1_addr: int = KV_POSITION_L1,
+    dispatch_manifest: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble and atomically persist the one-time ShortConv state image."""
+
+    document = build_static_decode_state_init_kernel_document(
+        plan,
+        position=position,
+        position_l1_addr=position_l1_addr,
+        dispatch_manifest=dispatch_manifest,
+    )
+    operations, image = npu_assembler.compile_document(document)
+    destination = Path(output)
+    temporary = destination.with_name(destination.name + ".tmp")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    metadata = document["metadata"]
+    artifact = {
+        "format": STATIC_DECODE_STATE_INIT_FORMAT,
+        "artifact_kind": "lfm2_static_decode_state_init_cmd128",
+        "file": destination.name,
+        "commands": len(operations),
+        "command_count": len(operations),
+        "bytes": len(image),
+        "command_bytes": len(image),
+        "sha256": hashlib.sha256(image).hexdigest(),
+        "dma_fill_commands": int(metadata["dma_fill_commands"]),
+        "cleared_bytes": int(metadata["cleared_bytes"]),
+        "ranges": copy.deepcopy(metadata["ranges"]),
+        "launch_phase": metadata["launch_phase"],
+        "execution_frequency": metadata["execution_frequency"],
+        "reinitialize_only_after": metadata["reinitialize_only_after"],
+        "must_not_run_between_tokens": bool(metadata["must_not_run_between_tokens"]),
+        "shortconv_state_persists_across_run_token_calls": bool(
+            metadata["shortconv_state_persists_across_run_token_calls"]
+        ),
+        "runtime_cpu_memset": False,
+        "runtime_host_l1_bulk_window": False,
+        "runtime_cpu_bulk_copy_bytes": 0,
+        "source_manifest_position": int(metadata["source_manifest_position"]),
+        "state_initializer_is_outside_token_program": True,
+        "shortconv_l1_state_init_required": True,
+    }
+    plan["static_decode_state_init_artifact"] = artifact
+    plan.setdefault("capability_gates", {})[
+        "static_decode_state_init_image_emitted"
+    ] = True
+    return artifact
+
+
 def _decode_residual_buffer(
     name: str, fp32_l1_addr: int, int8_l1_addr: int
 ) -> dict[str, Any]:
@@ -8415,6 +8767,12 @@ def build_static_decode_dispatch_manifest(
 
     if len(shortconv_states) != 10 or len(attention_states) != 6:
         raise AssertionError("static decode state accounting changed")
+    state_initialization = _static_decode_shortconv_state_init_contract(
+        shortconv_states
+    )
+    state_init_artifact_reference = _static_decode_state_init_artifact_reference(
+        plan
+    )
     backbone_final_window = current_weight_window
     # The tail owns only the released low scratch arena.  Keep every address
     # here, rather than inheriting the final-tail defaults implicitly: the
@@ -8514,6 +8872,10 @@ def build_static_decode_dispatch_manifest(
             "position": position,
             "valid_tokens": position + 1,
             "position_materialization": "static_dma_fill_after_embedding",
+            "state_initialization_required_before_first_run_token": True,
+            "state_initialization_execution_frequency": (
+                "once_per_decode_session_before_first_run_token"
+            ),
             "causal_mask_materialization": False,
             "variant_strategy": "single_fixed_position",
             "full_context_variant_count": context_length,
@@ -8533,6 +8895,11 @@ def build_static_decode_dispatch_manifest(
         "persistent_state": {
             "shortconv": shortconv_states,
             "shortconv_total_bytes": sum(int(item["bytes"]) for item in shortconv_states),
+            "shortconv_initialization": copy.deepcopy(state_initialization),
+            "shortconv_l1_state_init_required": True,
+            "shortconv_l1_state_init_artifact": copy.deepcopy(
+                state_init_artifact_reference
+            ),
             "attention": attention_states,
             "attention_kv_total_bytes": int(plan["persistent_state"]["kv_bytes"]),
         },
@@ -8576,6 +8943,12 @@ def build_static_decode_dispatch_manifest(
             "tail_l1_layout": copy.deepcopy(tail_l1_layout),
             "tail_static_weight_patches": copy.deepcopy(static_weight_patches),
             "tail_static_weight_patch_application": "common_weight_exporter",
+            "state_initialization": copy.deepcopy(state_initialization),
+            "state_initializer_is_outside_token_program": True,
+            "shortconv_l1_state_init_required": True,
+            "shortconv_l1_state_init_artifact": copy.deepcopy(
+                state_init_artifact_reference
+            ),
             "runtime_cpu_bytes_per_token": 8,
             "runtime_cpu_scalar_payload_bytes_per_token": 8,
             "runtime_cpu_scalar_token_bytes_per_token": 4,
@@ -8722,6 +9095,17 @@ def write_static_decode_token_image(
         ),
         "runtime_cpu_float_math": bool(metadata["runtime_cpu_float_math"]),
         "tail_l1_layout": copy.deepcopy(metadata["tail_l1_layout"]),
+        # The per-token image deliberately excludes the DMA state clear: the
+        # separately emitted initialization image runs once before token zero
+        # and the resulting histories must survive every later launch.
+        "state_initialization": copy.deepcopy(metadata["state_initialization"]),
+        "state_initializer_is_outside_token_program": True,
+        "shortconv_l1_state_init_required": bool(
+            metadata["shortconv_l1_state_init_required"]
+        ),
+        "shortconv_l1_state_init_artifact": copy.deepcopy(
+            metadata["shortconv_l1_state_init_artifact"]
+        ),
         "static_weight_patches": copy.deepcopy(metadata["static_weight_patches"]),
         "static_weight_patch_application": "common_weight_exporter",
         "static_weight_patches_applied": False,
@@ -8793,6 +9177,16 @@ def write_static_decode_dispatch_manifest(
             "stages[stage=final_token_tail].static_weight_patches"
         ),
         "tail_l1_layout": copy.deepcopy(manifest["metadata"]["tail_l1_layout"]),
+        "state_initialization": copy.deepcopy(
+            manifest["metadata"]["state_initialization"]
+        ),
+        "state_initializer_is_outside_token_program": True,
+        "shortconv_l1_state_init_required": bool(
+            manifest["metadata"]["shortconv_l1_state_init_required"]
+        ),
+        "shortconv_l1_state_init_artifact": copy.deepcopy(
+            manifest["metadata"]["shortconv_l1_state_init_artifact"]
+        ),
         "natural_final_weight_window": int(
             manifest["weight_window_contract"]["natural_final_window"]
         ),
@@ -9801,6 +10195,7 @@ def build_export_plan(
         "external_constants": weight_bindings,
         "final_token_static_weight_patches": None,
         "final_token_static_weight_patch_artifact": None,
+        "static_decode_state_init_artifact": None,
         "persistent_state": {
             "shortconv_bytes": shortconv_state_bytes,
             "kv_bytes": kv_bytes,
@@ -9874,6 +10269,7 @@ def build_export_plan(
             "static_decode_dispatch_manifest_emitted": False,
             "static_decode_backbone_program_emitted": False,
             "static_decode_token_image_emitted": False,
+            "static_decode_state_init_image_emitted": False,
             "first_layer_entry_program_emitted": False,
             "first_shortconv_core_program_emitted": False,
             "first_shortconv_mixer_program_emitted": False,
@@ -10053,6 +10449,7 @@ __all__ = [
     "build_attention_short_context_core_kernel_document",
     "build_static_decode_dispatch_manifest",
     "build_static_decode_position_kernel_document",
+    "build_static_decode_state_init_kernel_document",
     "build_static_decode_token_kernel_document",
     "build_embedding_first_norm_kernel_document",
     "build_embedding_first_ffn_norm_kernel_document",
@@ -10084,6 +10481,7 @@ __all__ = [
     "write_linear_backbone_image",
     "write_native_q6_embedding_image",
     "write_static_decode_dispatch_manifest",
+    "write_static_decode_state_init_image",
     "write_static_decode_token_image",
     "write_export_plan",
 ]
