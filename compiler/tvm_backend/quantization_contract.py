@@ -22,6 +22,15 @@ from typing import Any
 MATRIX_REQUANT_MAGIC = 0x3152514D  # little-endian ``MQR1``
 MATRIX_REQUANT_HEADER_BYTES = 64
 MATRIX_REQUANT_ENTRY_BYTES = 8
+MATRIX_REQUANT_CHANNELS = 16
+MATRIX_REQUANT_RECORD_BYTES = (
+    MATRIX_REQUANT_HEADER_BYTES
+    + MATRIX_REQUANT_CHANNELS * MATRIX_REQUANT_ENTRY_BYTES
+)
+MATRIX_REQUANT_SLOT_BYTES = 64
+MATRIX_REQUANT_RECORD_SLOTS = (
+    MATRIX_REQUANT_RECORD_BYTES // MATRIX_REQUANT_SLOT_BYTES
+)
 
 
 class QuantizationContractError(ValueError):
@@ -220,6 +229,39 @@ class MatrixRequantHeader:
         result = struct.pack("<16I", *words)
         assert len(result) == MATRIX_REQUANT_HEADER_BYTES
         return result
+
+
+def pack_matrix_requant_record(
+    header: MatrixRequantHeader,
+    entries: list[MatrixRequantEntry] | tuple[MatrixRequantEntry, ...],
+) -> bytes:
+    """Pack one fixed-size hardware ``MQR1`` record.
+
+    The profile selector addresses 64-byte slots, while Direct Matrix always
+    fetches the complete 192-byte record.  A shared entry is replicated into
+    all sixteen physical entry positions so DMA staging and profile allocation
+    never depend on a variable record length.
+    """
+
+    values = tuple(entries)
+    if header.entry_count == 1:
+        if len(values) != 1:
+            raise QuantizationContractError(
+                "shared Matrix requantization requires exactly one entry"
+            )
+        values = values * MATRIX_REQUANT_CHANNELS
+    elif header.entry_count == MATRIX_REQUANT_CHANNELS:
+        if len(values) != MATRIX_REQUANT_CHANNELS:
+            raise QuantizationContractError(
+                "per-output Matrix requantization requires sixteen entries"
+            )
+    else:
+        raise QuantizationContractError(
+            "Matrix requant entry_count must be one or sixteen"
+        )
+    result = header.pack() + b"".join(entry.pack() for entry in values)
+    assert len(result) == MATRIX_REQUANT_RECORD_BYTES
+    return result
 
 
 def matrix_fixed_point(real_multiplier: float) -> tuple[int, int]:

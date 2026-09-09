@@ -601,7 +601,6 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   compiler/assembler **48/48** 和独立 Matrix requant 流水测试通过。这证明局部
   Direct RTL/CModel 数据通路闭环；尚未证明完整 Qwen2.5 AWQ `.npu` 首 token 或 SoC
   端到端结果。
-
 ### AWQ safetensors checkpoint 清单与整模型导出规划
 
 - 新增模型无关的 `compiler/tvm_backend/awq_safetensors_manifest.py`。它只读取 safetensors
@@ -686,3 +685,29 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   7 类 Linear 与关键中间结果 hook 覆盖、非有限值拒绝、确定性 JSON 与 hash
   校验；`conda run -n tf_2_18 python -m unittest
   compiler.tests.test_qwen25_w4a8_calibration -v` 全部通过。
+
+### AWQ W4A8 到 Direct Matrix 的静态 MQR1 lowering
+
+- 新增模型无关的 `awq_w4a8_lowering.py`，按 AutoAWQ GEMM 的 nibble 顺序解包
+  `qweight`/`qzeros`，并同时将 UINT4 code 和 zero point 减 8，保持
+  `scale*(code-zero_point)` 数值不变。单文件和带 `model.safetensors.index.json` 的分片
+  checkpoint 均可按 tensor prefix 读取；最终 Direct B 在编译期重排为 signed INT4。
+- 每个输出 16-channel tile、每个 AWQ K-group 生成一条固定 **192 byte** `MQR1`：64-byte
+  header 加 16 个 8-byte entry。entry 保存由 `activation_scale*weight_scale/output_scale`
+  编译得到的 Q31 multiplier/shift、signed weight zero point 和该组 weight sum；最终组使用
+  目标 dtype/zero point/clamp，前序组写 INT32。
+- 不同 group scale 不再直接相加 raw accumulator。第一组设置 `accumulate_c=0`，后续组设置
+  `accumulate_c=1`，由 Matrix 在每组重量化后读写同一个 INT32 C tile；最后一组才 packed
+  写出 INT4/INT8/INT16。当前 lowering 对应硬件已实现的 M=1、compact A/C、W4A8 Direct 路径。
+- 6-bit profile 字段按 64-byte slot 选址，但一条记录占三个 slot。常驻 allocator 只生成
+  `1,4,7,...,61` 等不重叠起始 slot，并同时检查 `PARAM_L1_LIMIT`。完整模型的记录常驻 DDR，
+  编译器默认用 profile 1/4 双缓冲：普通 NPU DMA `COPY_1D + CONVERT_NONE` 搬运 192 byte，
+  Matrix 等待 DMA event；同一 slot 的下一次 DMA 等待上一个 Matrix consumer 完成后才覆盖。
+- 参数 staging 固定要求 `PARAM_LOCK=0`，base/limit 仅在 NPU idle 时配置一次；CPU 不搬参数、
+  不逐命令改 CSR，也不在推理中切换 lock。保护完全由编译器生成的 producer/consumer 与
+  slot-reuse Event 依赖实现。
+- 新增 6 项 lowering 测试，覆盖 AutoAWQ 顺序、UINT4 零点转换、三 slot 分配/越界、双缓冲
+  覆盖依赖、跨组 post-scale 累加和 MQR1 二进制解释。另以本地官方 Qwen2.5-0.5B AWQ
+  `q_proj` 做结构门禁，成功生成 392 条 Direct 命令、75,264 byte 参数和 401,408 byte
+  Direct 权重。该结果尚未包含模型校准得到的 activation/output scale、bias 衔接、完整命令
+  image 或首 token 数值对比，因此不构成 AWQ 整模型推理通过。

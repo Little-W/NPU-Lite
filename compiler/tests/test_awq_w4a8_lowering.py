@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import struct
+import unittest
+
+import numpy as np
+
+from compiler.traditional import npu_assembler
+from compiler.tvm_backend.awq_w4a8_lowering import (
+    AWQ_REVERSE_ORDER,
+    MatrixRequantProfileWindow,
+    lower_awq_w4a8_linear,
+    unpack_awq_gemm,
+)
+from compiler.tvm_backend.quantization_contract import (
+    MATRIX_REQUANT_MAGIC,
+    MATRIX_REQUANT_RECORD_BYTES,
+    QuantizationContractError,
+)
+
+
+def _pack_autoawq_words(logical: np.ndarray) -> np.ndarray:
+    """Inverse of AutoAWQ GEMM unpack/reverse-order for test fixtures."""
+
+    values = np.asarray(logical, dtype=np.uint8)
+    if values.ndim != 2 or values.shape[1] % 8:
+        raise ValueError("test AWQ values must have an eight-column multiple")
+    raw = np.empty_like(values)
+    for block_start in range(0, values.shape[1], 8):
+        for result_lane, raw_lane in enumerate(AWQ_REVERSE_ORDER):
+            raw[:, block_start + raw_lane] = values[:, block_start + result_lane]
+    words = np.zeros((values.shape[0], values.shape[1] // 8), dtype=np.uint32)
+    for lane in range(8):
+        words |= raw[:, lane::8].astype(np.uint32) << np.uint32(4 * lane)
+    return words.view(np.int32)
+
+
+def _rne_product(value: int, multiplier: int, shift: int) -> int:
+    magnitude = abs(value * multiplier)
+    quotient, remainder = divmod(magnitude, 1 << shift)
+    halfway = 1 << (shift - 1)
+    if remainder > halfway or (remainder == halfway and quotient & 1):
+        quotient += 1
+    return -quotient if value < 0 else quotient
+
+
+def _signed32(value: int) -> int:
+    return struct.unpack("<i", struct.pack("<I", value))[0]
+
+
+class AwqW4A8LoweringTests(unittest.TestCase):
+    def _fixture(self):
+        k, n, group_size = 256, 24, 128
+        codes = np.fromfunction(
+            lambda row, column: (row * 3 + column * 5 + 1) % 16,
+            (k, n),
+            dtype=int,
+        ).astype(np.uint8)
+        zero_points = np.fromfunction(
+            lambda group, column: (group * 7 + column * 3 + 2) % 16,
+            (k // group_size, n),
+            dtype=int,
+        ).astype(np.uint8)
+        scales = np.empty((2, n), dtype=np.float16)
+        scales[0, :] = np.float16(0.25)
+        scales[1, :] = np.float16(0.125)
+        weights = unpack_awq_gemm(
+            _pack_autoawq_words(codes),
+            _pack_autoawq_words(zero_points),
+            scales,
+            group_size=group_size,
+        )
+        return codes, zero_points, weights
+
+    def test_unpack_preserves_official_uint4_and_zero_point_order(self) -> None:
+        codes, zero_points, weights = self._fixture()
+        np.testing.assert_array_equal(weights.codes, codes)
+        np.testing.assert_array_equal(weights.zero_points, zero_points)
+        np.testing.assert_array_equal(weights.signed_codes, codes.astype(np.int8) - 8)
+        np.testing.assert_array_equal(
+            weights.signed_zero_points, zero_points.astype(np.int8) - 8
+        )
+
+    def test_profile_allocator_uses_three_nonoverlapping_slots(self) -> None:
+        window = MatrixRequantProfileWindow(0x1000, 0x2000)
+        self.assertEqual(window.allocate_static(3), (1, 4, 7))
+        self.assertEqual(window.allocate_static(21)[-1], 61)
+        with self.assertRaisesRegex(QuantizationContractError, "1..61"):
+            window.allocate_static(22)
+        with self.assertRaisesRegex(QuantizationContractError, "1..61"):
+            window.record_address(62)
+        with self.assertRaisesRegex(QuantizationContractError, "PARAM_L1_LIMIT"):
+            MatrixRequantProfileWindow(0x1000, 0x11B8).allocate_static(2)
+        with self.assertRaisesRegex(QuantizationContractError, "overlap"):
+            window.validate_nonoverlapping((1, 3))
+
+    def test_lowering_stages_mqr1_with_ping_pong_dependencies(self) -> None:
+        _, _, weights = self._fixture()
+        lowering = lower_awq_w4a8_linear(
+            "projection",
+            weights,
+            activation_scale=0.25,
+            activation_zero_point=-3,
+            output_scale=0.125,
+            output_zero_point=5,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x2000),
+        )
+        self.assertEqual(len(lowering.matrix_commands), 4)
+        self.assertEqual(len(lowering.mqr1_ddr_image), 4 * MATRIX_REQUANT_RECORD_BYTES)
+        self.assertEqual(
+            [item.requant_profile for item in lowering.matrix_commands],
+            [1, 4, 1, 4],
+        )
+        self.assertEqual(
+            [item.output_dtype for item in lowering.matrix_commands],
+            ["int32", "int32", "int8", "int8"],
+        )
+        self.assertEqual(
+            [item.accumulate_c for item in lowering.matrix_commands],
+            [False, False, True, True],
+        )
+        self.assertEqual(lowering.parameter_dmas[0].wait_for, ())
+        self.assertEqual(lowering.parameter_dmas[1].wait_for, ())
+        self.assertEqual(
+            lowering.parameter_dmas[2].wait_for,
+            (lowering.matrix_commands[0].completion_event,),
+        )
+        self.assertEqual(
+            lowering.matrix_commands[2].wait_for,
+            (
+                lowering.parameter_dmas[2].completion_event,
+                lowering.matrix_commands[0].completion_event,
+            ),
+        )
+        self.assertEqual(
+            [item.ddr_address for item in lowering.parameter_dmas],
+            [0x80000000 + index * 192 for index in range(4)],
+        )
+        self.assertEqual(len(lowering.schedule()), 8)
+        self.assertEqual(lowering.parameter_contract()["param_lock"], 0)
+        self.assertTrue(all(
+            item.as_dict()["opcode"] == "COPY_1D"
+            and item.as_dict()["conversion"] == "none"
+            and item.as_dict()["requires_param_lock"] == 0
+            for item in lowering.parameter_dmas
+        ))
+
+    def test_mqr1_cmodel_equation_matches_affine_group_sum(self) -> None:
+        _, _, weights = self._fixture()
+        lowering = lower_awq_w4a8_linear(
+            "projection",
+            weights,
+            activation_scale=0.25,
+            activation_zero_point=-3,
+            output_scale=0.125,
+            output_zero_point=5,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x2000),
+            activation_min=-100,
+            activation_max=100,
+        )
+        activations = ((np.arange(weights.k) * 11 + 7) % 255 - 128).astype(np.int8)
+        expected = []
+        actual = []
+        for column in range(weights.n):
+            accumulated = 0
+            for group_index in range(weights.group_count):
+                start = group_index * weights.group_size
+                stop = min(start + weights.group_size, weights.k)
+                corrected = int(np.sum(
+                    (activations[start:stop].astype(np.int64) + 3)
+                    * (
+                        weights.signed_codes[start:stop, column].astype(np.int64)
+                        - int(weights.signed_zero_points[group_index, column])
+                    )
+                ))
+                ratio = 0.25 * float(weights.scales[group_index, column]) / 0.125
+                accumulated += int(np.rint(corrected * ratio))
+            expected.append(max(-100, min(100, accumulated + 5)))
+
+            tile = column // 16
+            lane = column % 16
+            accumulated = 0
+            for group_index in range(weights.group_count):
+                record_index = group_index * 2 + tile
+                record = lowering.mqr1_ddr_image[
+                    record_index * 192 : (record_index + 1) * 192
+                ]
+                header = struct.unpack_from("<16I", record, 0)
+                self.assertEqual(header[0], MATRIX_REQUANT_MAGIC)
+                input_zero_point = _signed32(header[2])
+                output_zero_point = _signed32(header[3])
+                clamp_min = _signed32(header[4])
+                clamp_max = _signed32(header[5])
+                multiplier, shift, weight_zero_point, weight_sum = struct.unpack_from(
+                    "<IBbh", record, 64 + lane * 8
+                )
+                start = group_index * weights.group_size
+                stop = min(start + weights.group_size, weights.k)
+                activation_group = activations[start:stop].astype(np.int64)
+                signed_weight = weights.signed_codes[start:stop, column].astype(np.int64)
+                raw_dot = int(np.sum(activation_group * signed_weight))
+                corrected = (
+                    raw_dot
+                    - weight_zero_point * int(activation_group.sum())
+                    - input_zero_point * weight_sum
+                    + (stop - start) * input_zero_point * weight_zero_point
+                )
+                accumulated += _rne_product(corrected, multiplier, shift)
+                if group_index + 1 == weights.group_count:
+                    accumulated = max(
+                        clamp_min, min(clamp_max, accumulated + output_zero_point)
+                    )
+            actual.append(accumulated)
+        self.assertEqual(actual, expected)
+
+    def test_generated_direct_fields_are_accepted_by_assembler(self) -> None:
+        _, _, weights = self._fixture()
+        lowering = lower_awq_w4a8_linear(
+            "projection",
+            weights,
+            activation_scale=0.25,
+            activation_zero_point=-3,
+            output_scale=0.125,
+            output_zero_point=5,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x2000),
+        )
+        generated = lowering.matrix_commands[2]
+        payload, dtype = npu_assembler.encode_matrix_payload(
+            "DIRECT_GEMM",
+            {"src0": "a", "src1": "b", "dst": "c"},
+            generated.as_dict()["matrix"],
+            {
+                "a": {"addr": 0x40, "space": "l1", "dtype": "int8"},
+                "b": {"addr": 0x80, "space": "l1", "dtype": "int4"},
+                "c": {"addr": 0xC0, "space": "l1", "dtype": "int8"},
+            },
+            "generated_awq_group",
+        )
+        self.assertEqual(dtype, 1)
+        self.assertEqual((payload >> 3) & 1, 1)
+        self.assertEqual((payload >> 6) & 0x3F, generated.requant_profile)
+        self.assertEqual(payload & 1, 1)
+
+    def test_noncontiguous_awq_groups_are_rejected(self) -> None:
+        codes, zero_points, _ = self._fixture()
+        with self.assertRaisesRegex(QuantizationContractError, "contiguous K groups"):
+            unpack_awq_gemm(
+                _pack_autoawq_words(codes),
+                _pack_autoawq_words(zero_points),
+                np.ones(zero_points.shape, dtype=np.float16),
+                group_size=128,
+                g_idx=np.zeros(codes.shape[0], dtype=np.int32),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

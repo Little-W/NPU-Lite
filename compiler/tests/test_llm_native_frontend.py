@@ -8,10 +8,12 @@ from pathlib import Path
 from compiler.tvm_backend.llm_native_frontend import build_decode_ir, load_qwen_spec
 from compiler.tvm_backend.quantization_contract import (
     MATRIX_REQUANT_HEADER_BYTES,
+    MATRIX_REQUANT_RECORD_BYTES,
     MatrixRequantEntry,
     MatrixRequantHeader,
     awq_matrix_contract,
     matrix_fixed_point,
+    pack_matrix_requant_record,
     signed_int4_code,
     signed_int4_zero_point,
 )
@@ -64,6 +66,11 @@ class LlmNativeFrontendTests(unittest.TestCase):
         quantization = schedule["model"]["matrix_quantization"]
         self.assertEqual(quantization["weight"]["group_size"], 128)
         self.assertEqual(quantization["zero_point_correction"], "matrix_epilogue")
+        staging = schedule["matrix_parameter_staging"]
+        self.assertEqual(staging["record_bytes"], 192)
+        self.assertEqual(staging["resident_profile_slots"], [1, 4])
+        self.assertEqual(staging["param_lock"], 0)
+        self.assertEqual(staging["cpu_parameter_copies"], 0)
 
     def test_matrix_requant_binary_contract(self) -> None:
         multiplier, shift = matrix_fixed_point(0.0078125)
@@ -79,3 +86,16 @@ class LlmNativeFrontendTests(unittest.TestCase):
         self.assertEqual(len(header), MATRIX_REQUANT_HEADER_BYTES)
         self.assertEqual(len(entry), 8)
         self.assertEqual(int.from_bytes(header[:4], "little"), 0x3152514D)
+        record = pack_matrix_requant_record(
+            MatrixRequantHeader(
+                output_dtype="int8", input_zero_point=-3, output_zero_point=5,
+                activation_min=-120, activation_max=119, group_size=128,
+                entry_count=1, per_output_channel=False,
+            ),
+            [MatrixRequantEntry(
+                multiplier=multiplier, shift=shift,
+                weight_zero_point=-2, weight_sum=117,
+            )],
+        )
+        self.assertEqual(len(record), MATRIX_REQUANT_RECORD_BYTES)
+        self.assertEqual(record[64:72], record[-8:])

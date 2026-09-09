@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from compiler.tvm_backend.quantization_contract import (
+    MATRIX_REQUANT_RECORD_BYTES,
+    MATRIX_REQUANT_RECORD_SLOTS,
+    MATRIX_REQUANT_SLOT_BYTES,
     QuantizationContractError,
     awq_matrix_contract,
 )
@@ -160,7 +163,7 @@ def build_decode_ir(spec: LlmModelSpec, *, max_context: int) -> dict[str, Any]:
         {"id": "lm_head", "macro": "GROUPED_LINEAR", "engine": "matrix_complex"},
         {"id": "argmax", "macro": "ARGMAX_SLICE", "engine": "complex"},
     ))
-    return {
+    result = {
         "format": "transformer_npu.llm_decode_ir.v1",
         "model": dataclasses.asdict(spec),
         "max_context": max_context,
@@ -169,6 +172,21 @@ def build_decode_ir(spec: LlmModelSpec, *, max_context: int) -> dict[str, Any]:
         "host_numeric_operations": 0,
         "operations": operations,
     }
+    if spec.matrix_quantization is not None:
+        result["matrix_parameter_staging"] = {
+            "format": "MQR1",
+            "record_bytes": MATRIX_REQUANT_RECORD_BYTES,
+            "profile_slot_bytes": MATRIX_REQUANT_SLOT_BYTES,
+            "record_slots": MATRIX_REQUANT_RECORD_SLOTS,
+            "resident_profile_slots": [1, 4],
+            "source": "ddr_static_model_parameters",
+            "transfer": "npu_dma_copy_1d_convert_none",
+            "param_lock": 0,
+            "synchronization": "event_producer_consumer_and_slot_reuse",
+            "cpu_parameter_copies": 0,
+            "dynamic_csr_updates": 0,
+        }
+    return result
 
 
 def main() -> int:
