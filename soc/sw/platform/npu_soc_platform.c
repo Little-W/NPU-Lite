@@ -339,6 +339,13 @@ int npu_soc_generated_model_bind(
     generated->memory_context = platform;
     generated->copy_memory = npu_soc_generated_copy_memory;
     generated->fill_memory = npu_soc_generated_fill_memory;
+    /*
+     * The generic SoC binder cannot prove arbitrary application pointers are
+     * contiguous M_AXI ranges.  Keep generated entries on their explicit
+     * copy_memory fallback until an application supplies that mapping.
+     */
+    generated->resolve_physical_address =
+        (npu_generated_resolve_physical_address_fn)0;
     generated->task_poll_limit = platform->poll_limit;
     generated->fence_max_cycles = platform->poll_limit;
     generated->wait_mode = NPU_GENERATED_WAIT_POLL;

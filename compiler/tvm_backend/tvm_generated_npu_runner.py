@@ -216,6 +216,21 @@ def generated_replay_rearm_event_count(result: Any) -> int:
     return len(_replay_rearm_events(result))
 
 
+def _device_dma_command_id(command_ids: Sequence[int]) -> int | None:
+    """Reserve a command ID for generated transient device-side copies.
+
+    The static command image owns every ID in ``command_ids`` for the model
+    lifetime.  A generated I/O copy must therefore use an ID outside that
+    image; it is waited and acknowledged before the normal program resumes.
+    """
+
+    used = {int(command_id) for command_id in command_ids}
+    for command_id in range(1023, -1, -1):
+        if command_id not in used:
+            return command_id
+    return None
+
+
 def _pointer(offsets: Sequence[int], selector: int, offset: int) -> str:
     return f"arena_cpu + {offsets[selector] + offset}u"
 
@@ -468,6 +483,7 @@ def build_generated_npu_source(
     if len(command_ids) != commands:
         raise ValueError("generated runner command IDs do not cover commands")
     ids_source = ", ".join(f"{value}u" for value in command_ids)
+    device_dma_command_id = _device_dma_command_id(command_ids)
     input_rows = []
     for index, binding in enumerate(inputs):
         selector = int(binding["base_select"])
@@ -477,9 +493,9 @@ def build_generated_npu_source(
             f"    if (inputs[{index}u] == NULL) {{\n"
             "        return NPU_DRV_EINVAL;\n"
             "    }\n"
-            f"    result = {prefix}_copy_memory(\n"
-            f"        platform, {_pointer(offsets, selector, offset)},\n"
-            f"        inputs[{index}u], {byte_count}u);\n"
+            f"    result = {prefix}_copy_or_fallback(\n"
+            f"        session, {_pointer(offsets, selector, offset)},\n"
+            f"        inputs[{index}u], {byte_count}u, 0u);\n"
             "    if (result != NPU_DRV_OK) {\n"
             "        return result;\n"
             "    }"
@@ -495,33 +511,23 @@ def build_generated_npu_source(
         selector = int(binding["base_select"])
         offset = int(binding["region_offset"])
         byte_count = int(binding["bytes"])
-        sync = ""
-        if not _output_is_direct(binding, panels):
-            sync = (
-                "    result = npu_drv_sync_for_cpu(\n"
-                f"        platform->driver, {_pointer(offsets, selector, offset)},\n"
-                f"        {byte_count}u);\n"
-                "    if (result != NPU_DRV_OK) {\n"
-                "        goto cleanup;\n"
-                "    }\n"
-            )
         output_rows.append(
-            sync
-            + f"    result = {prefix}_copy_memory(\n"
-            f"        platform, outputs[{index}u],\n"
-            f"        {_pointer(offsets, selector, offset)}, {byte_count}u);\n"
+            f"    result = {prefix}_copy_or_fallback(\n"
+            f"        session, outputs[{index}u],\n"
+            f"        {_pointer(offsets, selector, offset)}, {byte_count}u, "
+            f"{0 if _output_is_direct(binding, panels) else 1}u);\n"
             "    if (result != NPU_DRV_OK) {\n"
             "        goto cleanup;\n"
             "    }"
         )
     weight_selector = int(result.runtime["constant_base_select"])
-    address_bases = ", ".join(
+    model_address_bases = ", ".join(
         "UINT64_C(0)"
         if selector == 0
         else (
             "platform->weight_region_physical_address"
             if external_weights and selector == weight_selector
-            else f"arena_physical + {offsets[selector]}u"
+            else f"session->arena_physical + {offsets[selector]}u"
         )
         for selector in range(REGION_COUNT)
     )
@@ -653,8 +659,8 @@ static int {prefix}_wait_program(
         raise ValueError("resident-weight generation requires model weights")
     weight_region_bytes = regions[weight_selector]
     weight_validation = ""
-    axi_base = "arena_physical"
-    axi_limit = f"arena_physical + {arena_bytes - 8}u"
+    model_axi_base = "session->arena_physical"
+    model_axi_limit = f"session->arena_physical + {arena_bytes - 8}u"
     if external_weights:
         weight_validation = f"""\
         platform->weight_region_bytes < {weight_region_bytes}u ||
@@ -663,16 +669,491 @@ static int {prefix}_wait_program(
         {weight_region_bytes - 1}u > NPU_DRV_PHYS_ADDR_MASK -
             platform->weight_region_physical_address ||
 """
-        axi_base = (
-            "(platform->weight_region_physical_address < arena_physical "
-            "? platform->weight_region_physical_address : arena_physical)"
+        model_axi_base = (
+            "(platform->weight_region_physical_address < session->arena_physical "
+            "? platform->weight_region_physical_address : session->arena_physical)"
         )
-        axi_limit = (
+        model_axi_limit = (
             f"(platform->weight_region_physical_address + {weight_region_bytes - 8}u "
-            f"> arena_physical + {arena_bytes - 8}u "
+            f"> session->arena_physical + {arena_bytes - 8}u "
             f"? platform->weight_region_physical_address + {weight_region_bytes - 8}u "
-            f": arena_physical + {arena_bytes - 8}u)"
+            f": session->arena_physical + {arena_bytes - 8}u)"
         )
+    model_address_helper = f"""\
+static int {prefix}_configure_model_addresses(
+    const npu_generated_model_session_t *session)
+{{
+    const npu_generated_model_platform_t *platform;
+    npu_drv_global_address_config_t address_config;
+
+    if (session == NULL || session->platform == NULL ||
+        session->platform->driver == NULL) {{
+        return NPU_DRV_EINVAL;
+    }}
+    platform = session->platform;
+    address_config = (npu_drv_global_address_config_t) {{
+        {{{model_address_bases}}},
+        {{{region_sizes}}},
+        {model_axi_base},
+        {model_axi_limit}
+    }};
+    return npu_drv_configure_global_addresses(
+        platform->driver, &address_config);
+}}
+
+"""
+    if device_dma_command_id is None:
+        device_dma_helper = f"""\
+static int {prefix}_try_device_dma_copy(
+    npu_generated_model_session_t *session,
+    void *destination,
+    const void *source,
+    size_t bytes,
+    uint8_t source_device_owned)
+{{
+    (void)session;
+    (void)destination;
+    (void)source;
+    (void)bytes;
+    (void)source_device_owned;
+    return NPU_DRV_ENOTSUP;
+}}
+
+static int {prefix}_try_device_dma_fill(
+    npu_generated_model_session_t *session,
+    void *destination,
+    size_t bytes)
+{{
+    (void)session;
+    (void)destination;
+    (void)bytes;
+    return NPU_DRV_ENOTSUP;
+}}
+
+static int {prefix}_copy_or_fallback(
+    npu_generated_model_session_t *session,
+    void *destination,
+    const void *source,
+    size_t bytes,
+    uint8_t source_device_owned)
+{{
+    const npu_generated_model_platform_t *platform;
+    int result;
+
+    if (session == NULL || session->platform == NULL) {{
+        return NPU_DRV_EINVAL;
+    }}
+    platform = session->platform;
+    result = {prefix}_try_device_dma_copy(
+        session, destination, source, bytes, source_device_owned);
+    if (result == NPU_DRV_OK) {{
+        return NPU_DRV_OK;
+    }}
+    if (result != NPU_DRV_ENOTSUP) {{
+        return result;
+    }}
+    if (source_device_owned != 0u) {{
+        result = npu_drv_sync_for_cpu(
+            platform->driver, (void *)(uintptr_t)source, bytes);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+    }}
+    return {prefix}_copy_memory(platform, destination, source, bytes);
+}}
+
+static int {prefix}_fill_or_fallback(
+    npu_generated_model_session_t *session,
+    void *destination,
+    size_t bytes)
+{{
+    int result = {prefix}_try_device_dma_fill(session, destination, bytes);
+
+    if (result == NPU_DRV_ENOTSUP) {{
+        return {prefix}_fill_memory(
+            session->platform, destination, UINT8_C(0), bytes);
+    }}
+    return result;
+}}
+
+"""
+    else:
+        device_dma_helper = f"""\
+static int {prefix}_resolve_device_range(
+    const npu_generated_model_platform_t *platform,
+    const void *address,
+    size_t bytes,
+    uint64_t *physical_address)
+{{
+    if (platform == NULL || platform->resolve_physical_address == NULL ||
+        address == NULL || physical_address == NULL || bytes == 0u ||
+        bytes > (size_t)(NPU_DRV_PHYS_ADDR_MASK + UINT64_C(1)) ||
+        platform->resolve_physical_address(
+            platform->memory_context, address, bytes,
+            physical_address) != 0 ||
+        *physical_address > NPU_DRV_PHYS_ADDR_MASK ||
+        (uint64_t)(bytes - 1u) >
+            NPU_DRV_PHYS_ADDR_MASK - *physical_address) {{
+        return NPU_DRV_ENOTSUP;
+    }}
+    return NPU_DRV_OK;
+}}
+
+static int {prefix}_configure_device_dma_addresses(
+    const npu_generated_model_session_t *session,
+    uint64_t source_physical,
+    uint64_t destination_physical,
+    uint32_t bytes,
+    uint8_t has_source)
+{{
+    npu_drv_global_address_config_t address_config = {{0}};
+    uint64_t source_base;
+    uint64_t destination_base;
+    uint64_t minimum_address;
+    uint64_t maximum_address;
+    uint32_t source_offset;
+    uint32_t destination_offset;
+    uint32_t selector;
+
+    if (session == NULL || session->platform == NULL ||
+        session->platform->driver == NULL || bytes == 0u ||
+        bytes > NPU_GENERATED_DEVICE_DMA_MAX_BYTES) {{
+        return NPU_DRV_EINVAL;
+    }}
+    destination_base = destination_physical & ~UINT64_C(7);
+    destination_offset = (uint32_t)(destination_physical - destination_base);
+    if (destination_offset > NPU_DRV_GADDR_REGION_OFFSET_BYTES - bytes) {{
+        return NPU_DRV_ERANGE;
+    }}
+    minimum_address = destination_base;
+    maximum_address =
+        (destination_physical + (uint64_t)bytes - UINT64_C(1)) &
+        ~UINT64_C(7);
+    source_base = destination_base;
+    source_offset = 0u;
+    if (has_source != 0u) {{
+        source_base = source_physical & ~UINT64_C(7);
+        source_offset = (uint32_t)(source_physical - source_base);
+        if (source_offset > NPU_DRV_GADDR_REGION_OFFSET_BYTES - bytes) {{
+            return NPU_DRV_ERANGE;
+        }}
+        if (source_base < minimum_address) {{
+            minimum_address = source_base;
+        }}
+        if (((source_physical + (uint64_t)bytes - UINT64_C(1)) &
+             ~UINT64_C(7)) > maximum_address) {{
+            maximum_address =
+                (source_physical + (uint64_t)bytes - UINT64_C(1)) &
+                ~UINT64_C(7);
+        }}
+    }}
+    for (selector = 1u; selector < NPU_DRV_GADDR_BASE_COUNT; selector++) {{
+        address_config.gaddr_bases[selector] = minimum_address;
+    }}
+    if (has_source != 0u) {{
+        address_config.gaddr_bases[1] = source_base;
+        address_config.region_bytes[1] = source_offset + bytes;
+    }}
+    address_config.gaddr_bases[4] = destination_base;
+    address_config.region_bytes[4] = destination_offset + bytes;
+    address_config.m_axi_addr_base = minimum_address;
+    address_config.m_axi_addr_limit = maximum_address;
+    return npu_drv_configure_global_addresses(
+        session->platform->driver, &address_config);
+}}
+
+static int {prefix}_submit_device_copy(
+    const npu_generated_model_platform_t *platform,
+    uint32_t source_aref,
+    uint32_t destination_aref,
+    uint32_t bytes)
+{{
+    npu_drv_cmd_fields_t fields = {{0}};
+    npu_drv_cmd128_t command;
+    npu_drv_submit_result_t response;
+    npu_drv_submit_batch_result_t summary;
+    int result;
+
+    fields.command_id = (uint16_t){device_dma_command_id}u;
+    fields.opcode = NPU_DRV_OPCODE_DMA_COPY_1D;
+    fields.dtype = NPU_DRV_DTYPE_INT8;
+    fields.header_flags =
+        platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT
+        ? (uint8_t)(NPU_DRV_HEADER_IRQ_SUCCESS | NPU_DRV_HEADER_IRQ_ERROR)
+        : 0u;
+    fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+    fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+    fields.signal_event.id = NPU_DRV_EVENT_NONE;
+    if (npu_drv_payload_field_set(
+            &fields.payload, 52u, 28u, source_aref) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            &fields.payload, 24u, 28u, destination_aref) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            &fields.payload, 4u, 20u, bytes) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            &fields.payload, 2u, 2u, NPU_DRV_DTYPE_INT8) != NPU_DRV_OK ||
+        npu_drv_cmd128_encode(&fields, &command) != NPU_DRV_OK) {{
+        return NPU_DRV_EINVAL;
+    }}
+    result = npu_drv_submit_batch(
+        platform->driver, &command, 1u, &response, &summary);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    return {prefix}_wait_and_ack(
+        platform, (uint16_t){device_dma_command_id}u);
+}}
+
+static int {prefix}_submit_device_fill(
+    const npu_generated_model_platform_t *platform,
+    uint32_t destination_aref,
+    uint32_t bytes)
+{{
+    npu_drv_cmd_fields_t fields = {{0}};
+    npu_drv_cmd128_t command;
+    npu_drv_submit_result_t response;
+    npu_drv_submit_batch_result_t summary;
+    int result;
+
+    fields.command_id = (uint16_t){device_dma_command_id}u;
+    fields.opcode = NPU_DRV_OPCODE_DMA_FILL;
+    fields.dtype = NPU_DRV_DTYPE_INT8;
+    fields.header_flags =
+        platform->wait_mode == NPU_GENERATED_WAIT_INTERRUPT
+        ? (uint8_t)(NPU_DRV_HEADER_IRQ_SUCCESS | NPU_DRV_HEADER_IRQ_ERROR)
+        : 0u;
+    fields.wait_event[0].id = NPU_DRV_EVENT_NONE;
+    fields.wait_event[1].id = NPU_DRV_EVENT_NONE;
+    fields.signal_event.id = NPU_DRV_EVENT_NONE;
+    if (npu_drv_payload_field_set(
+            &fields.payload, 52u, 28u, destination_aref) != NPU_DRV_OK ||
+        npu_drv_payload_field_set(
+            &fields.payload, 32u, 20u, bytes) != NPU_DRV_OK ||
+        npu_drv_cmd128_encode(&fields, &command) != NPU_DRV_OK) {{
+        return NPU_DRV_EINVAL;
+    }}
+    result = npu_drv_submit_batch(
+        platform->driver, &command, 1u, &response, &summary);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    return {prefix}_wait_and_ack(
+        platform, (uint16_t){device_dma_command_id}u);
+}}
+
+static int {prefix}_try_device_dma_copy(
+    npu_generated_model_session_t *session,
+    void *destination,
+    const void *source,
+    size_t bytes,
+    uint8_t source_device_owned)
+{{
+    const npu_generated_model_platform_t *platform;
+    uint64_t source_physical;
+    uint64_t destination_physical;
+    size_t transferred = 0u;
+    int result;
+    int restore_result;
+
+    if (session == NULL || session->platform == NULL ||
+        session->initialized == 0u || session->core_started == 0u ||
+        session->addresses_configured == 0u || destination == NULL ||
+        source == NULL || bytes < NPU_GENERATED_DEVICE_DMA_MIN_BYTES) {{
+        return NPU_DRV_ENOTSUP;
+    }}
+    platform = session->platform;
+    result = {prefix}_resolve_device_range(
+        platform, source, bytes, &source_physical);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    result = {prefix}_resolve_device_range(
+        platform, destination, bytes, &destination_physical);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    if (source_physical == destination_physical) {{
+        return source_device_owned != 0u
+            ? npu_drv_sync_for_cpu(platform->driver, destination, bytes)
+            : npu_drv_sync_for_device(platform->driver, destination, bytes);
+    }}
+    if ((source_physical < destination_physical &&
+         destination_physical - source_physical < (uint64_t)bytes) ||
+        (destination_physical < source_physical &&
+         source_physical - destination_physical < (uint64_t)bytes)) {{
+        return NPU_DRV_ENOTSUP;
+    }}
+    result = source_device_owned != 0u
+        ? npu_drv_sync_for_cpu(platform->driver, (void *)(uintptr_t)source, bytes)
+        : npu_drv_sync_for_device(platform->driver, source, bytes);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    result = npu_drv_sync_for_device(platform->driver, destination, bytes);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    while (transferred < bytes) {{
+        uint32_t chunk = (bytes - transferred) >
+                (size_t)NPU_GENERATED_DEVICE_DMA_MAX_BYTES
+            ? NPU_GENERATED_DEVICE_DMA_MAX_BYTES
+            : (uint32_t)(bytes - transferred);
+        uint32_t source_aref;
+        uint32_t destination_aref;
+
+        result = {prefix}_configure_device_dma_addresses(
+            session, source_physical + transferred,
+            destination_physical + transferred, chunk, 1u);
+        if (result != NPU_DRV_OK) {{
+            goto restore;
+        }}
+        result = npu_drv_aref_encode(
+            1u, 1u,
+            (uint32_t)((source_physical + transferred) & UINT64_C(7)),
+            &source_aref);
+        if (result == NPU_DRV_OK) {{
+            result = npu_drv_aref_encode(
+                1u, 4u,
+                (uint32_t)((destination_physical + transferred) & UINT64_C(7)),
+                &destination_aref);
+        }}
+        if (result == NPU_DRV_OK) {{
+            result = {prefix}_submit_device_copy(
+                platform, source_aref, destination_aref, chunk);
+        }}
+        if (result != NPU_DRV_OK) {{
+            goto restore;
+        }}
+        transferred += (size_t)chunk;
+    }}
+    result = NPU_DRV_OK;
+
+restore:
+    restore_result = {prefix}_configure_model_addresses(session);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    if (restore_result != NPU_DRV_OK) {{
+        return restore_result;
+    }}
+    return npu_drv_sync_for_cpu(platform->driver, destination, bytes);
+}}
+
+static int {prefix}_copy_or_fallback(
+    npu_generated_model_session_t *session,
+    void *destination,
+    const void *source,
+    size_t bytes,
+    uint8_t source_device_owned)
+{{
+    const npu_generated_model_platform_t *platform;
+    int result;
+
+    if (session == NULL || session->platform == NULL) {{
+        return NPU_DRV_EINVAL;
+    }}
+    platform = session->platform;
+    result = {prefix}_try_device_dma_copy(
+        session, destination, source, bytes, source_device_owned);
+    if (result == NPU_DRV_OK) {{
+        return NPU_DRV_OK;
+    }}
+    if (result != NPU_DRV_ENOTSUP) {{
+        return result;
+    }}
+    if (source_device_owned != 0u) {{
+        result = npu_drv_sync_for_cpu(
+            platform->driver, (void *)(uintptr_t)source, bytes);
+        if (result != NPU_DRV_OK) {{
+            return result;
+        }}
+    }}
+    return {prefix}_copy_memory(platform, destination, source, bytes);
+}}
+
+static int {prefix}_try_device_dma_fill(
+    npu_generated_model_session_t *session,
+    void *destination,
+    size_t bytes)
+{{
+    const npu_generated_model_platform_t *platform;
+    size_t transferred = 0u;
+    int result;
+    int restore_result;
+
+    if (session == NULL || session->platform == NULL ||
+        session->core_started == 0u ||
+        session->addresses_configured == 0u || destination == NULL ||
+        bytes < NPU_GENERATED_DEVICE_DMA_MIN_BYTES ||
+        session->arena_physical > NPU_DRV_PHYS_ADDR_MASK ||
+        (uint64_t)(bytes - 1u) >
+            NPU_DRV_PHYS_ADDR_MASK - session->arena_physical) {{
+        return NPU_DRV_ENOTSUP;
+    }}
+    platform = session->platform;
+    result = npu_drv_sync_for_device(platform->driver, destination, bytes);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    while (transferred < bytes) {{
+        uint32_t chunk = (bytes - transferred) >
+                (size_t)NPU_GENERATED_DEVICE_DMA_MAX_BYTES
+            ? NPU_GENERATED_DEVICE_DMA_MAX_BYTES
+            : (uint32_t)(bytes - transferred);
+        uint32_t destination_aref;
+
+        result = {prefix}_configure_device_dma_addresses(
+            session, UINT64_C(0), session->arena_physical + transferred,
+            chunk, 0u);
+        if (result != NPU_DRV_OK) {{
+            goto restore;
+        }}
+        result = npu_drv_aref_encode(
+            1u, 4u,
+            (uint32_t)((session->arena_physical + transferred) & UINT64_C(7)),
+            &destination_aref);
+        if (result == NPU_DRV_OK) {{
+            result = {prefix}_submit_device_fill(
+                platform, destination_aref, chunk);
+        }}
+        if (result != NPU_DRV_OK) {{
+            goto restore;
+        }}
+        transferred += (size_t)chunk;
+    }}
+    result = NPU_DRV_OK;
+
+restore:
+    restore_result = {prefix}_configure_model_addresses(session);
+    if (result != NPU_DRV_OK) {{
+        return result;
+    }}
+    if (restore_result != NPU_DRV_OK) {{
+        return restore_result;
+    }}
+    return npu_drv_sync_for_cpu(platform->driver, destination, bytes);
+}}
+
+static int {prefix}_fill_or_fallback(
+    npu_generated_model_session_t *session,
+    void *destination,
+    size_t bytes)
+{{
+    int result = {prefix}_try_device_dma_fill(session, destination, bytes);
+
+    if (result == NPU_DRV_ENOTSUP) {{
+        return {prefix}_fill_memory(
+            session->platform, destination, UINT8_C(0), bytes);
+    }}
+    return result;
+}}
+
+"""
+    fill_source = f"""\
+    result = {prefix}_fill_or_fallback(session, arena_cpu, {arena_bytes}u);
+    if (result != NPU_DRV_OK) {{
+        return {prefix}_shutdown(session, result);
+    }}"""
     content = f"""\
 #include "{package_stem}.h"
 #include <npu_direct_panel.h>
@@ -738,7 +1219,7 @@ static int {prefix}_clear_addresses(npu_driver_t *driver)
     return result;
 }}
 
-{program_wait_helper}static int {prefix}_wait_and_ack(
+{model_address_helper}{program_wait_helper}static int {prefix}_wait_and_ack(
     const npu_generated_model_platform_t *platform,
     uint16_t command_id)
 {{
@@ -790,7 +1271,7 @@ static int {prefix}_clear_addresses(npu_driver_t *driver)
     return status.status == 0u ? NPU_DRV_OK : NPU_DRV_EDEVICE;
 }}
 
-static int {prefix}_submit(
+{device_dma_helper}static int {prefix}_submit(
     const npu_generated_model_platform_t *platform,
     uint32_t command_offset,
     uint32_t command_count)
@@ -898,12 +1379,6 @@ int32_t {entry_symbol}_init(
     uint64_t arena_physical,
     size_t supplied_arena_bytes)
 {{
-    npu_drv_global_address_config_t address_config = {{
-        {{{address_bases}}},
-        {{{region_sizes}}},
-        {axi_base},
-        {axi_limit}
-    }};
     int result;
 
     if (session == NULL || session->platform != NULL ||
@@ -935,18 +1410,6 @@ int32_t {entry_symbol}_init(
     session->arena_bytes = supplied_arena_bytes;
     session->wait_mode = platform->wait_mode;
     session->program_mode = platform->program_mode;
-    result = {prefix}_fill_memory(
-        platform, arena_cpu, UINT8_C(0), {arena_bytes}u);
-    if (result != NPU_DRV_OK) {{
-        return {prefix}_shutdown(session, result);
-    }}
-{weight_copy}
-{program_copy}
-    result = npu_drv_sync_for_device(
-        platform->driver, arena_cpu, {arena_bytes}u);
-    if (result != NPU_DRV_OK) {{
-        return {prefix}_shutdown(session, result);
-    }}
     result = npu_drv_soft_reset_wait(
         platform->driver,
         platform->task_poll_limit == 0u
@@ -955,8 +1418,7 @@ int32_t {entry_symbol}_init(
     if (result != NPU_DRV_OK) {{
         return {prefix}_shutdown(session, result);
     }}
-    result = npu_drv_configure_global_addresses(
-        platform->driver, &address_config);
+    result = {prefix}_configure_model_addresses(session);
     if (result != NPU_DRV_OK) {{
         return {prefix}_shutdown(session, result);
     }}
@@ -977,6 +1439,14 @@ int32_t {entry_symbol}_init(
         return {prefix}_shutdown(session, result);
     }}
     session->core_started = 1u;
+{fill_source}
+{weight_copy}
+{program_copy}
+    result = npu_drv_sync_for_device(
+        platform->driver, arena_cpu, {arena_bytes}u);
+    if (result != NPU_DRV_OK) {{
+        return {prefix}_shutdown(session, result);
+    }}
     session->initialized = 1u;
     return NPU_DRV_OK;
 }}

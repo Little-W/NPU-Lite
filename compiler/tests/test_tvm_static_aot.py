@@ -148,6 +148,29 @@ class TvmStaticAotTests(unittest.TestCase):
         self.assertNotIn("DLTensor", source)
         self.assertNotIn("npu_tvm_runtime", source)
 
+    def test_generated_entry_emits_device_dma_with_explicit_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            artifact = tvm_relax_backend.make_artifact_callback(
+                artifact_dir=output_dir,
+                emit_raw=False,
+                embed_artifacts=False,
+            )(
+                _int8_matmul_description(),
+                {"array_rows": 16, "array_cols": 16},
+            )
+            source = (
+                output_dir / f"{artifact['artifact_key']}.generated_entry.c"
+            ).read_text(encoding="ascii")
+
+        self.assertIn("resolve_physical_address", source)
+        self.assertIn("NPU_DRV_OPCODE_DMA_COPY_1D", source)
+        self.assertIn("NPU_DRV_OPCODE_DMA_FILL", source)
+        self.assertIn("NPU_DRV_ENOTSUP", source)
+        self.assertIn("_copy_or_fallback", source)
+        self.assertIn("_fill_or_fallback", source)
+        self.assertNotIn("npu_tvm_runtime", source)
+
     def test_generated_copy_step_uses_platform_memory_operation(self) -> None:
         document = {
             "format_version": 1,
@@ -769,6 +792,7 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 "-fno-fast-math",
                 "-ffp-contract=off",
                 "-fexcess-precision=standard",
+                "-DNPU_GENERATED_DEVICE_DMA_MIN_BYTES=1",
                 "-I",
                 str(output_dir),
                 "-I",
@@ -803,7 +827,7 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 generated_completed.stdout + generated_completed.stderr,
             )
             self.assertIn(
-                "2/2 persistent generated CPU and NPU tokens correct",
+                "2/2 device-DMA and 1/1 fallback generated tokens correct",
                 generated_completed.stdout,
             )
             if nm is not None:
@@ -836,6 +860,7 @@ void tvm_cpu_add_int32(void *left_data, void *right_data, void *output_data)
                 "-fno-fast-math",
                 "-ffp-contract=off",
                 "-fexcess-precision=standard",
+                "-DNPU_GENERATED_DEVICE_DMA_MIN_BYTES=1",
                 f"-DTEST_GENERATED_INIT_SYMBOL={artifact['generated_init_symbol']}",
                 f"-DTEST_GENERATED_RUN_TOKEN_SYMBOL={artifact['generated_run_token_symbol']}",
                 f"-DTEST_GENERATED_DEINIT_SYMBOL={artifact['generated_deinit_symbol']}",

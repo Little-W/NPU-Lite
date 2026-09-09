@@ -9,6 +9,8 @@
 #ifndef TEST_SYSTEM_MEMORY_BYTES
 #define TEST_SYSTEM_MEMORY_BYTES (16u * 1024u * 1024u)
 #endif
+#define TEST_NPU_VISIBLE_INPUT_OFFSET (8u * 1024u * 1024u)
+#define TEST_NPU_VISIBLE_OUTPUT_OFFSET (9u * 1024u * 1024u)
 
 static _Alignas(256) uint8_t test_l1[TEST_L1_BYTES];
 static _Alignas(256) uint8_t test_system_memory[TEST_SYSTEM_MEMORY_BYTES];
@@ -47,6 +49,29 @@ static int test_fill_memory(void *context,
     (void)memset(destination, (int)value, bytes);
     test_fill_operations++;
     test_fill_bytes += bytes;
+    return 0;
+}
+
+static int test_resolve_physical_address(void *context,
+                                         const void *address,
+                                         size_t bytes,
+                                         uint64_t *physical_address)
+{
+    uintptr_t start = (uintptr_t)(const void *)test_system_memory;
+    uintptr_t pointer = (uintptr_t)address;
+    size_t offset;
+
+    (void)context;
+    if (address == (const void *)0 || physical_address == (uint64_t *)0 ||
+        pointer < start) {
+        return -1;
+    }
+    offset = (size_t)(pointer - start);
+    if (offset > sizeof(test_system_memory) ||
+        bytes > sizeof(test_system_memory) - offset) {
+        return -1;
+    }
+    *physical_address = (uint64_t)offset;
     return 0;
 }
 
@@ -114,12 +139,33 @@ int tvm_npu_test_generated_platform(
     platform->memory_context = (void *)0;
     platform->copy_memory = test_copy_memory;
     platform->fill_memory = test_fill_memory;
+    platform->resolve_physical_address = test_resolve_physical_address;
     platform->task_poll_limit = UINT32_C(1000000);
     platform->fence_max_cycles = UINT32_C(1000000);
     platform->wait_mode = NPU_GENERATED_WAIT_POLL;
     platform->program_mode = NPU_GENERATED_PROGRAM_HOST_SUBMIT;
     *workspace = test_system_memory;
     *workspace_bytes = sizeof(test_system_memory);
+    return 0;
+}
+
+int tvm_npu_test_visible_buffers(void **input,
+                                 size_t input_bytes,
+                                 void **output,
+                                 size_t output_bytes)
+{
+    if (input == (void **)0 || output == (void **)0 ||
+        input_bytes == 0u || output_bytes == 0u ||
+        TEST_NPU_VISIBLE_INPUT_OFFSET > sizeof(test_system_memory) ||
+        input_bytes >
+            sizeof(test_system_memory) - TEST_NPU_VISIBLE_INPUT_OFFSET ||
+        TEST_NPU_VISIBLE_OUTPUT_OFFSET > sizeof(test_system_memory) ||
+        output_bytes >
+            sizeof(test_system_memory) - TEST_NPU_VISIBLE_OUTPUT_OFFSET) {
+        return -1;
+    }
+    *input = test_system_memory + TEST_NPU_VISIBLE_INPUT_OFFSET;
+    *output = test_system_memory + TEST_NPU_VISIBLE_OUTPUT_OFFSET;
     return 0;
 }
 

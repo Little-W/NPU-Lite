@@ -21,6 +21,7 @@ int tvm_npu_test_generated_platform(
     npu_generated_model_platform_t *platform,
     void **workspace,
     size_t *workspace_bytes);
+uint64_t tvm_npu_test_submitted_bursts(void);
 uint64_t tvm_npu_test_copy_operations(void);
 uint64_t tvm_npu_test_copy_bytes(void);
 uint64_t tvm_npu_test_fill_operations(void);
@@ -80,6 +81,7 @@ int main(void)
     uint64_t init_copy_operations;
     uint64_t init_fill_bytes;
     uint64_t init_fill_operations;
+    uint64_t init_submitted_bursts;
     uint32_t iteration;
     int32_t status;
 
@@ -101,8 +103,9 @@ int main(void)
     init_copy_operations = tvm_npu_test_copy_operations();
     init_fill_bytes = tvm_npu_test_fill_bytes();
     init_fill_operations = tvm_npu_test_fill_operations();
-    if (init_copy_bytes == 0u || init_fill_bytes == 0u ||
-        init_fill_operations != 1u) {
+    init_submitted_bursts = tvm_npu_test_submitted_bursts();
+    if (init_copy_bytes == 0u || init_fill_bytes != 0u ||
+        init_fill_operations != 0u || init_submitted_bursts == 0u) {
         (void)fprintf(stderr, "static images were not initialized once\n");
         (void)TEST_GENERATED_DEINIT_SYMBOL(&session);
         tvm_npu_test_platform_shutdown();

@@ -56,6 +56,20 @@ typedef int (*npu_generated_fill_memory_fn)(
     uint8_t value,
     size_t bytes);
 
+/*
+ * Translate a CPU pointer into one contiguous physical range visible to the
+ * NPU M_AXI master.  Return zero only when every byte in ``address[0:bytes]``
+ * is reachable through that physical range.  Generated entries use this
+ * optional callback to issue a short-lived NPU DMA COPY for dynamic model
+ * inputs and outputs.  A NULL callback, a nonzero return value, or an invalid
+ * range leaves the generated entry on its explicit copy_memory fallback.
+ */
+typedef int (*npu_generated_resolve_physical_address_fn)(
+    void *context,
+    const void *address,
+    size_t bytes,
+    uint64_t *physical_address);
+
 typedef struct {
     npu_driver_t *driver;
     uint64_t workspace_physical_address;
@@ -64,6 +78,7 @@ typedef struct {
     void *memory_context;
     npu_generated_copy_memory_fn copy_memory;
     npu_generated_fill_memory_fn fill_memory;
+    npu_generated_resolve_physical_address_fn resolve_physical_address;
     uint32_t task_poll_limit;
     uint32_t fence_max_cycles;
     uint64_t weight_region_physical_address;
@@ -96,6 +111,18 @@ typedef struct {
 
 #define NPU_GENERATED_DEFAULT_POLL_LIMIT UINT32_C(1000000)
 #define NPU_GENERATED_DEFAULT_FENCE_CYCLES UINT32_C(1000000)
+
+/*
+ * The generated direct entry avoids setting up a transient GADDR map for
+ * scalar-sized transfers.  Deployments may override this at C compile time;
+ * setting it to one is useful for functional coverage of the device-copy
+ * path.
+ */
+#ifndef NPU_GENERATED_DEVICE_DMA_MIN_BYTES
+#define NPU_GENERATED_DEVICE_DMA_MIN_BYTES UINT32_C(256)
+#endif
+
+#define NPU_GENERATED_DEVICE_DMA_MAX_BYTES UINT32_C(0x000fffff)
 
 #ifdef __cplusplus
 }
