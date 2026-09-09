@@ -215,7 +215,7 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 
 - 完整 T=17 RTL SoC 长跑在越过 Cached-A 流控故障后，于约 27,000,000 cycle 停在 decode completed=`9666`；profile 对应的首个未完成候选为 layer 2 attention 的 `DIRECT_GEMM`，`M=1,N=16,K=1`、INT8×INT8、`compact_a=1`、`compact_c=1`、`accumulate_c=1`。这不是合法的大计算量等待：该形状只应发射一个 1×16 PE step；当时尚未生成 UART token。
 - controller 原先在 `ST_TILE_SETUP` 对紧凑 C 的累加续算同时接受 scalar-L1 的旧 C 读取和首个 operand panel 请求。后者的 response 到达 `ST_ACCUM_LOAD` 时没有消费路径，因而可永久占住 panel channel，随后 `ST_PANEL_PRIME` 无法发出真正的首个 A/B panel。现在仅在**非** `accumulate_c` 的 tile setup 发首个 operand panel；续算在八个 C word 装载完成后，由既有 `ST_PANEL_PRIME` 发起，保持数据顺序、C 累加和后续满速 panel 预取不变。
-- `make -C rtl/engines matrix-direct-array DIRECT_ARRAY_PLUSARGS='+only_int8_m1_k1'` 对精确 INT8 `M=1,N=16,K=1`、紧凑 A/C、非零 C seed 的场景通过：34 cycle、1 个 PE step，逐列 INT32 C 结果与 seed 加乘积一致。完整 `matrix-direct-array` 回归、`make -C rtl direct-l1-test`（真实 L1，K=511 仍为 32/32 连续 issue）和 `make -C rtl/engines matrix-cache-credit` 均通过。
+- `make -C rtl/engines matrix-direct-array DIRECT_ARRAY_PLUSARGS='+only_int8_m1_k1'` 对精确 INT8 `M=1,N=16,K=1`、紧凑 A/C、非零 C seed 的场景通过：34 cycle、1 个 PE step，逐列 INT32 C 结果与 seed 加乘积一致。`make -C rtl direct-l1-test` 现同时在真实多 bank `npu_l1buf` 上运行同形状子回归：八个 scalar C read 完成后才接受唯一 operand panel，71 command cycle、1 个 PE step，十六个不同 C seed 输出均正确；原 K=511 cached-A 的 32/32 连续 issue 也保持通过。完整 `matrix-direct-array` 和 `make -C rtl/engines matrix-cache-credit` 同样通过。
 - 上述结果只证明该 RTL 控制死锁已由最小场景复现并修正；完整 SoC 必须从新的 binary 重跑并越过 command 9666，随后才可判断是否存在后续阻塞或是否输出 token。
 
 ### Cached-A 流控与完整 SoC token 路径

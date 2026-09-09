@@ -591,6 +591,7 @@ direct-l1-test:
 		engines/matrix/npu_matrix_direct_array_engine.sv \
 		engines/tb/tb_npu_matrix_direct_l1.sv
 	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1
+	$(BUILD_DIR)/direct_l1/Vtb_npu_matrix_direct_l1 +compact_c_k1
 
 matrix-stream-test:
 	mkdir -p $(GEN_DIR)/matrix_stream

@@ -84,6 +84,9 @@ module tb_npu_matrix_direct_l1;
   integer direct_a_read_count;
   integer b_only_request_count;
   integer b_only_response_count;
+  integer operand_panel_request_count;
+  integer compact_c_panel_handoffs;
+  logic compact_c_sequence_check;
   wire trace_events = $test$plusargs("trace_events");
 
   always #5 clk = ~clk;
@@ -176,6 +179,127 @@ module tb_npu_matrix_direct_l1;
     output logic [63:0] data
   );
     l1_access(1'b0, address, 64'd0, data);
+  endtask
+
+  task automatic run_compact_c_k1;
+    logic [63:0] a_word;
+    logic [63:0] b_word;
+    logic [63:0] c_word;
+    logic [63:0] read_data;
+    integer direct_reads_before;
+    integer panel_requests_before;
+    integer issues_before;
+    integer command_cycle_before;
+    integer timeout;
+    integer seed;
+    integer a_value_k1;
+    integer b_value_k1;
+    integer expected;
+    begin
+      /* Compact INT8 A reserves one 8-byte word for a single M row.  The
+       * panel fetch still spans a bank-width, so initialise its padding and
+       * the 64-byte INT8 B group explicitly. */
+      a_value_k1 = -3;
+      for (integer word = 0; word < 16; word++) begin
+        a_word = '0;
+        if (word == 0)
+          a_word[7:0] = 8'(a_value_k1);
+        l1_write_word(20'(A_BASE + word * 8), a_word);
+      end
+      for (integer word = 0; word < 8; word++) begin
+        b_word = '0;
+        for (integer byte_lane = 0; byte_lane < 8; byte_lane++) begin
+          if (word * 8 + byte_lane < 16) begin
+            b_value_k1 = ((word * 8 + byte_lane) * 3 + 1) % 9 - 4;
+            b_word[byte_lane*8 +: 8] = 8'(b_value_k1);
+          end
+        end
+        l1_write_word(20'(B_BASE + word * 8), b_word);
+      end
+      for (integer pair = 0; pair < 8; pair++) begin
+        c_word = '0;
+        for (integer lane = 0; lane < 2; lane++) begin
+          seed = 101 + pair * 2 + lane;
+          c_word[lane*32 +: 32] = 32'(seed);
+        end
+        l1_write_word(20'(C_BASE + pair * 8), c_word);
+      end
+
+      desc = '0;
+      set_byte('h00, 8'h01);
+      set_byte('h01, 8'h02);
+      desc['h02*8 +: 16] = 16'd256;
+      set_dword('h08, 64'(A_BASE));
+      set_dword('h10, 64'(B_BASE));
+      set_dword('h20, 64'(C_BASE));
+      set_word('h38, {24'd0, NPU_DTYPE_INT32, NPU_DTYPE_INT32,
+                      NPU_DTYPE_INT8, NPU_DTYPE_INT8});
+      set_word('h40, 32'd1);
+      set_word('h44, 32'd16);
+      set_word('h48, 32'd1);
+      set_word('h4c, 32'd1);
+      set_word('h5c, 32'h0000_03c0);
+      set_word('h60, 32'd8);
+      set_word('h64, 32'd64);
+      set_word('h68, 32'd64);
+      set_byte('h90, 8'd7);
+      set_byte('h91, 8'd8);
+      set_byte('h92, 8'd11);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "compact-C K1 INT8 descriptor rejected");
+
+      direct_reads_before = direct_a_read_count;
+      panel_requests_before = operand_panel_request_count;
+      issues_before = issue_count;
+      command_cycle_before = cycle_count;
+      compact_c_panel_handoffs = 0;
+      compact_c_sequence_check = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b1;
+      do @(posedge clk); while (!task_ready);
+      @(negedge clk);
+      task_valid = 1'b0;
+
+      timeout = 0;
+      while (!done_valid && timeout < 1000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      compact_c_sequence_check = 1'b0;
+      if (!done_valid)
+        $fatal(1, "real-L1 compact-C K1 command timeout");
+      if (done_status != NPU_STATUS_SUCCESS || done_fault_addr != 0 ||
+          done_progress != 64'd16)
+        $fatal(1, "compact-C K1 completion status=%0d fault=%h progress=%0d",
+               done_status, done_fault_addr, done_progress);
+      if (direct_a_read_count - direct_reads_before != 8)
+        $fatal(1, "compact-C K1 scalar C reads=%0d expected=8",
+               direct_a_read_count - direct_reads_before);
+      if (operand_panel_request_count - panel_requests_before != 1 ||
+          compact_c_panel_handoffs != 1)
+        $fatal(1, "compact-C K1 operand panels total=%0d checked=%0d expected=1",
+               operand_panel_request_count - panel_requests_before,
+               compact_c_panel_handoffs);
+      if (issue_count - issues_before != 1)
+        $fatal(1, "compact-C K1 PE steps=%0d expected=1",
+               issue_count - issues_before);
+
+      for (integer pair = 0; pair < 8; pair++) begin
+        l1_read_word(20'(C_BASE + pair * 8), read_data);
+        for (integer lane = 0; lane < 2; lane++) begin
+          seed = 101 + pair * 2 + lane;
+          b_value_k1 = ((pair * 2 + lane) * 3 + 1) % 9 - 4;
+          expected = seed + a_value_k1 * b_value_k1;
+          if ($signed(read_data[lane*32 +: 32]) != expected)
+            $fatal(1, "compact-C K1 col=%0d got=%0d expected=%0d",
+                   pair * 2 + lane,
+                   $signed(read_data[lane*32 +: 32]), expected);
+        end
+      end
+      $display("DIRECT_REAL_L1_COMPACT_C_K1_PASS command_cycles=%0d c_reads=8 panel=1 pe_steps=1",
+               cycle_count - command_cycle_before);
+    end
   endtask
 
   assign l1_req_valid = {direct_req_valid, bfm_req_valid};
@@ -301,6 +425,7 @@ module tb_npu_matrix_direct_l1;
       direct_a_read_count <= 0;
       b_only_request_count <= 0;
       b_only_response_count <= 0;
+      operand_panel_request_count <= 0;
     end else begin
       cycle_count <= cycle_count + 1;
       if (matrix_array_issue) begin
@@ -318,6 +443,17 @@ module tb_npu_matrix_direct_l1;
           $display("DIRECT_L1_EVENT cycle=%0d b_request group=%0d",
                    cycle_count, panel_req_group);
         b_only_request_count <= b_only_request_count + 1;
+      end
+      if (panel_req_valid && panel_req_ready && !panel_req_write &&
+          panel_req_dtype != NPU_DTYPE_INT32) begin
+        operand_panel_request_count <= operand_panel_request_count + 1;
+        if (compact_c_sequence_check) begin
+          if (dut.u_controller.accum_response_count_q != 4'd8)
+            $fatal(1,
+                   "compact-C K1 panel issued before all scalar C responses count=%0d",
+                   dut.u_controller.accum_response_count_q);
+          compact_c_panel_handoffs <= compact_c_panel_handoffs + 1;
+        end
       end
       if (panel_rsp_valid && panel_rsp_ready &&
           b_only_response_count < GROUPS) begin
@@ -342,10 +478,16 @@ module tb_npu_matrix_direct_l1;
     bfm_req_addr = '0;
     bfm_req_wdata = '0;
     bfm_req_wstrb = '0;
+    compact_c_sequence_check = 1'b0;
 
     repeat (5) @(posedge clk);
     reset_n = 1'b1;
     repeat (3) @(posedge clk);
+
+    if ($test$plusargs("compact_c_k1")) begin
+      run_compact_c_k1();
+      $finish;
+    end
 
     for (integer group_index = 0; group_index < GROUPS; group_index++) begin
       l1_write_word(20'(A_BASE + group_index * 128),
