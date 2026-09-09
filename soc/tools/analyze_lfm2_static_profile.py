@@ -32,6 +32,7 @@ FAILURE_MARKERS = (
     "VERILATOR_SOC_LFM2_STATIC_SMOKE_SETUP_FAIL",
     "SOC_LFM2_DECODE_FAIL",
 )
+RESET_RELEASE_CYCLE = 100
 
 
 class LFM2ProfileError(ValueError):
@@ -230,6 +231,11 @@ def render_markdown(profile: CompletedProfile) -> str:
     dma_active = _value(full, "token_dma_active")
     axi_read_bytes = _value(full, "token_axi_read_bytes")
     axi_write_bytes = _value(full, "token_axi_write_bytes")
+    state_init_cycle = _value(full, "state_init_done_cycle")
+    uart_cycle = _value(full, "uart_token_pass_cycle")
+    reset_to_state_init = _safe_difference(state_init_cycle, RESET_RELEASE_CYCLE)
+    reset_to_uart = _safe_difference(uart_cycle, RESET_RELEASE_CYCLE)
+    program_token_per_second = 100_000_000.0 / program_cycles
     lines = [
         "# LFM2 static-decode SoC 首 Token 性能报告",
         "",
@@ -244,11 +250,17 @@ def render_markdown(profile: CompletedProfile) -> str:
         "",
         "| 区间 | Cycle | 100 MHz 时间（ms） |",
         "| --- | ---: | ---: |",
+        f"| reset release → state-init 完成 | {reset_to_state_init:,} | {_cycles_ms(reset_to_state_init)} |",
         f"| state-init 完成 → decode launch | {_value(full, 'init_to_decode_launch_cycles'):,} | {_cycles_ms(_value(full, 'init_to_decode_launch_cycles'))} |",
         f"| decode launch → 首条提交 | {_value(full, 'decode_launch_to_first_submit_cycles'):,} | {_cycles_ms(_value(full, 'decode_launch_to_first_submit_cycles'))} |",
         f"| token program launch → program done | {program_cycles:,} | {_cycles_ms(program_cycles)} |",
         f"| program done → UART token | {_value(full, 'decode_done_to_uart_cycles'):,} | {_cycles_ms(_value(full, 'decode_done_to_uart_cycles'))} |",
         f"| token profile launch → UART token | {token_cycles:,} | {_cycles_ms(token_cycles)} |",
+        f"| reset release → 用户看到首 token | {reset_to_uart:,} | {_cycles_ms(reset_to_uart)} |",
+        "",
+        "程序阶段的 100 MHz 等效吞吐为 "
+        f"**{program_token_per_second:.6f} token/s**；相对 2 token/s 的 50,000,000-cycle "
+        f"目标差额为 **{50_000_000 - program_cycles:,} cycle**。这仅是 DDR timing disabled 下的 RTL 调度比较口径。",
         "",
         "## Token 级占用与流量",
         "",
