@@ -111,6 +111,15 @@
 - `QWEN_NPU_LAYER_PROGRESS=1` 为长时间 CModel/RTL template run 输出逐层的
   `start/done` 行并立刻 flush；行中仅含 host elapsed time 和 RTL backend 可用时的
   cycle delta，不能将其当作 CModel 或 SoC cycle 性能数据。
+- 新增 `compiler/tvm_backend/llm_native_frontend.py`。它将 Qwen2/Qwen3 的
+  Hugging Face 配置和 LFM2 GGUF metadata 规范化为同一个 decode IR：所有数值节点
+  都标为 DMA/Matrix/Complex macro，CPU glue 只含标量写入、doorbell、IRQ/poll、
+  Argmax 读取与 UART。`make qwen25-native-ir` 生成 Qwen2.5 实例；该 IR 是接入
+  TVM static-AOT cmd128 lowering 的前端合同，不等于已经完成整模型 SoC 执行。
+- Python CUDA 原生 Qwen2.5 对话对“你好”、1 token 输出“你好”；当前对称 group-32
+  W4A4 CPU package 输出 `izi`。因此现有包仅是格式/CModel 路径门禁，**质量不通过**；
+  后续量化必须以 native token/logit 对照为 gate，优先 W4A8/AWQ 校准而不是宣称 W4A4
+  可部署。
 
 ## 2026-09-09：LFM2.5 全静态 decode 组合
 

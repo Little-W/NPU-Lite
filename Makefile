@@ -20,6 +20,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
+	qwen25-native-ir \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -237,6 +238,11 @@ qwen25-deploy-package:
 		python -S compiler/examples/qwen3_int8/export_npu_package.py \
 			--model "$(QWEN25_MODEL)" --output "$(QWEN25_PACKAGE)" \
 			--linear-bits 4 --quant-group-size 32 $(QWEN25_DEPLOY_ARGS)
+
+qwen25-native-ir:
+	"$(QWEN25_CHAT_PYTHON)" compiler/tvm_backend/llm_native_frontend.py \
+		--qwen-model "$(QWEN25_MODEL)" --max-context 64 \
+		--output "$(QWEN25_CHAT_DIR)/qwen25_decode_ir.json"
 
 $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
 	mkdir -p "$(dir $(QWEN25_CHAT_BIN))"

@@ -46,6 +46,10 @@ export QWEN25_MODEL=Qwen/Qwen2.5-0.5B-Instruct
 # 生成统一 INT4 原生 NPU 部署包。
 make qwen25-deploy-package
 
+# 从同一模型配置生成与模型名称无关的 NPU decode IR；后续 TVM 静态
+# AOT 后端把该 IR 的 macro 降为 cmd128 和薄 C glue。
+make qwen25-native-ir
+
 # C++ CPU 包参考。交互输入 /help、/clear、/exit。
 make qwen25-cpu-chat \
   QWEN25_CHAT_ARGS="--max-new-tokens 16 --max-context-tokens 256"
@@ -77,6 +81,12 @@ QWEN_NPU_LAYER_PROGRESS=1 \\
 
 `QWEN_NPU_LAYER_PROGRESS` 是 host/CModel 执行进度，不是 RTL cycle 计数或 SoC
 性能数据；需要精确 host 分解时，额外设 `QWEN3_PROFILE_LAYERS=1`。
+
+Python CUDA reference 对同一提示“你好”在 `max-new-tokens=1` 下输出首个文本
+token **“你好”**。当前对称分组 W4A4 包的 CPU reference 输出 `izi`，二者不一致，
+因此该量化导出不通过质量门禁，也不得进入 SoC 性能验收。后续策略应以该原生输出、
+首 token ID 和 logits 误差为硬比较项，优先评估 AWQ/校准的 W4A8；不可把 W4A4 的
+算力或 CModel 完成当作模型正确性。
 
 ## 2 token/s 的可检验预算
 
