@@ -8,6 +8,7 @@ module tb_npu_matrix_requant_pipeline;
   logic signed [LANES*32-1:0] activation_sum;
   logic signed [LANES*16-1:0] weight_sum;
   logic signed [LANES*8-1:0] weight_zero_point;
+  logic signed [LANES*32-1:0] prior_result;
   logic [LANES*32-1:0] multiplier;
   logic [LANES*6-1:0] shift;
   logic signed [31:0] input_zero_point;
@@ -23,6 +24,7 @@ module tb_npu_matrix_requant_pipeline;
     .clk_i(clk), .reset_n(reset_n), .flush_i(flush), .valid_i(valid_i),
     .accumulator_i(accumulator), .activation_sum_i(activation_sum),
     .weight_sum_i(weight_sum), .weight_zero_point_i(weight_zero_point),
+    .prior_result_i(prior_result),
     .multiplier_i(multiplier), .shift_i(shift),
     .input_zero_point_i(input_zero_point), .group_size_i(group_size),
     .output_zero_point_i(output_zero_point),
@@ -39,6 +41,7 @@ module tb_npu_matrix_requant_pipeline;
         activation_sum[lane*32 +: 32] = 20;
         weight_sum[lane*16 +: 16] = 10;
         weight_zero_point[lane*8 +: 8] = -2;
+        prior_result[lane*32 +: 32] = 0;
         multiplier[lane*32 +: 32] = 32'd67108864;
         shift[lane*6 +: 6] = 6'd30;
       end
@@ -63,6 +66,7 @@ module tb_npu_matrix_requant_pipeline;
     activation_sum = '0;
     weight_sum = '0;
     weight_zero_point = '0;
+    prior_result = '0;
     multiplier = '0;
     shift = '0;
     input_zero_point = 0;

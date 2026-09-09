@@ -20,6 +20,7 @@ module npu_matrix_requant_pipeline #(
   input  logic signed [LANES*32-1:0]   activation_sum_i,
   input  logic signed [LANES*16-1:0]   weight_sum_i,
   input  logic signed [LANES*8-1:0]    weight_zero_point_i,
+  input  logic signed [LANES*32-1:0]   prior_result_i,
   input  logic        [LANES*32-1:0]   multiplier_i,
   input  logic        [LANES*6-1:0]    shift_i,
   input  logic signed [31:0]           input_zero_point_i,
@@ -36,10 +37,14 @@ module npu_matrix_requant_pipeline #(
   logic valid_result_q;
   logic signed [31:0] corrected_q [0:LANES-1];
   logic signed [63:0] product_q [0:LANES-1];
+  logic [31:0] multiplier_q [0:LANES-1];
+  logic [5:0] shift_correct_q [0:LANES-1];
   logic [5:0] shift_q [0:LANES-1];
   logic signed [31:0] output_zero_point_q;
   logic signed [31:0] activation_min_q;
   logic signed [31:0] activation_max_q;
+  logic signed [31:0] prior_result_correct_q [0:LANES-1];
+  logic signed [31:0] prior_result_q [0:LANES-1];
   logic signed [31:0] output_zero_point_qq;
   logic signed [31:0] activation_min_qq;
   logic signed [31:0] activation_max_qq;
@@ -94,7 +99,7 @@ module npu_matrix_requant_pipeline #(
       else
         corrected_saturated = corrected_next[31:0];
       product_next = corrected_q[lane]
-        * $signed(multiplier_i[lane*32 +: 32]);
+        * $signed(multiplier_q[lane]);
 
       product_magnitude = product_q[lane][63]
         ? (~$unsigned(product_q[lane]) + 1'b1)
@@ -109,6 +114,7 @@ module npu_matrix_requant_pipeline #(
         ? -$signed({1'b0, quotient + {{63{1'b0}}, increment}})
         : $signed({1'b0, quotient + {{63{1'b0}}, increment}});
       offset_value = rounded_signed
+        + {{33{prior_result_q[lane][31]}}, prior_result_q[lane]}
         + {{33{output_zero_point_qq[31]}}, output_zero_point_qq};
       if (offset_value < $signed(
           {{33{activation_min_qq[31]}}, activation_min_qq}))
@@ -121,11 +127,16 @@ module npu_matrix_requant_pipeline #(
     end
 
     always_ff @(posedge clk_i) begin
-      if (valid_i)
+      if (valid_i) begin
         corrected_q[lane] <= corrected_saturated;
+        multiplier_q[lane] <= multiplier_i[lane*32 +: 32];
+        shift_correct_q[lane] <= shift_i[lane*6 +: 6];
+        prior_result_correct_q[lane] <= prior_result_i[lane*32 +: 32];
+      end
       if (valid_correct_q) begin
         product_q[lane] <= product_next;
-        shift_q[lane] <= shift_i[lane*6 +: 6];
+        shift_q[lane] <= shift_correct_q[lane];
+        prior_result_q[lane] <= prior_result_correct_q[lane];
       end
       if (valid_product_q)
         result_q[lane] <= result_next;

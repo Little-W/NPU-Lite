@@ -570,3 +570,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 通过 `make driver-test`、assembler **44/44**、CModel **43/43** 和独立
   `tb_inline_scheduler_smoke`。这些结果证明命令编码和描述符展开一致；Direct RTL 尚未
   读取 header/entry，也尚未完成 packed 量化写回，因此本项不构成 AWQ 端到端通过。
+
+### Matrix 重量化跨组累加输入与流水参数对齐
+
+- 32 路 Matrix 重量化流水新增同带宽的 `prior_result` 输入，使不同 AWQ K-group
+  能先各自按 group scale 转入共同 INT32 域，再与上一个 group 的结果相加；这避免把
+  不同 scale 的 raw PE accumulator 直接相加。
+- multiplier、shift 和 prior result 现在与对应 accumulator 在第一级同时锁存，连续
+  每拍输入时不会误用后一拍参数。`make -C rtl/engines matrix-requant` 的两拍连续测试通过。
