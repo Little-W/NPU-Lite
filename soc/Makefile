@@ -78,6 +78,7 @@ LFM2_STATIC_DTCM_IMAGE ?= $(LFM2_STATIC_APP_BUILD_DIR)/lfm2_decode_dtcm.mem
 LFM2_STATIC_VERILATOR_PARAMS := \
 	-GITCM_INIT_FILE=\"$(LFM2_STATIC_ITCM_IMAGE)\" \
 	-GDTCM_INIT_FILE=\"$(LFM2_STATIC_DTCM_IMAGE)\"
+LFM2_STATIC_TELEMETRY_DEFINE := -DNPU_MIF_TELEMETRY
 LFM2_STATIC_SMOKE_MAX_CYCLES ?= 5000000
 LFM2_STATIC_SMOKE_PROGRESS_CYCLES ?= 500000
 # Full-token RTL execution is intentionally opt-in.  The current CModel
@@ -303,7 +304,8 @@ lfm2-static-smoke-ddr-map:
 
 lint-lfm2-static-smoke: lfm2-static-smoke-software lfm2-static-smoke-ddr-map
 	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
-		-DNPU_SOC_DDR_DPI $(LFM2_STATIC_VERILATOR_PARAMS) \
+		-DNPU_SOC_DDR_DPI $(LFM2_STATIC_TELEMETRY_DEFINE) \
+		$(LFM2_STATIC_VERILATOR_PARAMS) \
 		--top-module tb_npu_rv64_soc_lfm2_static \
 		-f $(INTEGRATION_FILELIST) $(SOC_LFM2_STATIC_TB)
 
@@ -314,6 +316,7 @@ sim-lfm2-static-smoke-build: lfm2-static-smoke-software lfm2-static-smoke-ddr-ma
 		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
 		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
 		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		$(LFM2_STATIC_TELEMETRY_DEFINE) \
 		$(LFM2_STATIC_VERILATOR_PARAMS) \
 		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
 		--top-module tb_npu_rv64_soc_lfm2_static --Mdir $(SOC_LFM2_STATIC_OBJ) \

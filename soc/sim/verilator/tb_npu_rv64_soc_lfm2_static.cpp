@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
@@ -513,6 +514,36 @@ int main(int argc, char **argv)
         return std::chrono::duration<double>(elapsed).count();
     };
 
+    const auto mif_telemetry = [&]() {
+        std::ostringstream output;
+        output << " mif_ar=" << top.npu_mif_ar_accept_count_o
+               << " mif_r_beats=" << top.npu_mif_r_beat_count_o
+               << " mif_ar_stall=" << top.npu_mif_ar_stall_cycle_count_o
+               << " mif_first_r_wait="
+               << top.npu_mif_first_r_wait_cycle_count_o
+               << " mif_r_gaps=" << top.npu_mif_r_gap_cycle_count_o
+               << " mif_r_backpressure="
+               << top.npu_mif_r_backpressure_cycle_count_o
+               << " mif_active=" << top.npu_mif_active_cycle_count_o
+               << " mif_inter_request_idle="
+               << top.npu_mif_inter_request_idle_cycle_count_o
+               << " mif_dma_requests=" << top.npu_mif_dma_request_count_o
+               << " mif_program_requests="
+               << top.npu_mif_program_request_count_o
+               << " mif_dma_owner_active="
+               << top.npu_mif_dma_owner_active_cycle_count_o
+               << " mif_program_owner_active="
+               << top.npu_mif_program_owner_active_cycle_count_o
+               << " mif_dma_wait=" << top.npu_mif_dma_wait_cycle_count_o
+               << " mif_program_wait="
+               << top.npu_mif_program_wait_cycle_count_o
+               << " mif_outstanding="
+               << static_cast<unsigned int>(top.npu_mif_outstanding_o)
+               << " mif_owner_program="
+               << static_cast<unsigned int>(top.npu_mif_owner_program_o);
+        return output.str();
+    };
+
     const auto advance_half_cycle = [&]() {
         for (unsigned int ns = 0; ns < 5; ++ns) {
             context.timeInc(1000);
@@ -551,6 +582,7 @@ int main(int argc, char **argv)
                       << " completed=" << top.npu_program_completed_count_o
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
+                      << mif_telemetry()
                       << " pc=0x" << std::hex << top.cpu_if_pc_o
                       << " mcause=0x" << top.cpu_mcause_o << std::dec
                       << " transcript=" << uart.transcript() << '\n';
@@ -586,6 +618,7 @@ int main(int argc, char **argv)
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
                       << " host_wall_seconds=" << wall_seconds()
+                      << mif_telemetry()
                       << '\n';
             std::cout.flush();
             top.final();
@@ -604,6 +637,7 @@ int main(int argc, char **argv)
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
                       << " host_wall_seconds=" << wall_seconds()
+                      << mif_telemetry()
                       << '\n';
             std::cout.flush();
             top.final();
@@ -624,6 +658,7 @@ int main(int argc, char **argv)
                       << " ddr_reads=" << ddr.reads()
                       << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
                       << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
+                      << mif_telemetry()
                       << " pc=0x" << std::hex << top.cpu_if_pc_o << std::dec
                       << " host_wall_seconds=" << wall_seconds()
                       << '\n';
@@ -644,6 +679,7 @@ int main(int argc, char **argv)
               << " ddr_reads=" << ddr.reads()
               << " unmapped_ddr_read_bytes=" << ddr.unmapped_read_bytes()
               << " unmapped_ddr_write_bytes=" << ddr.unmapped_write_bytes()
+              << mif_telemetry()
               << " pc=0x" << std::hex << top.cpu_if_pc_o
               << " mcause=0x" << top.cpu_mcause_o << std::dec
               << " host_wall_seconds=" << wall_seconds()

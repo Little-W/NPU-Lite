@@ -57,6 +57,21 @@ module npu_mif_arbiter (
   logic response_fire;
   logic response_is_last;
 
+`ifdef NPU_MIF_TELEMETRY
+  /*
+   * Simulation-only attribution for the single outstanding MIF transaction.
+   * client0 is the DMA data path and client1 is the program sequencer at the
+   * current top-level integration.  Waiting means a client has a valid
+   * request while an earlier transaction still owns the MIF.
+   */
+  logic [63:0] mif_telemetry_client0_request_count_q;
+  logic [63:0] mif_telemetry_client1_request_count_q;
+  logic [63:0] mif_telemetry_owner0_active_cycle_count_q;
+  logic [63:0] mif_telemetry_owner1_active_cycle_count_q;
+  logic [63:0] mif_telemetry_client0_wait_cycle_count_q;
+  logic [63:0] mif_telemetry_client1_wait_cycle_count_q;
+`endif
+
   assign grant_client0 = !active_q && client0_req_valid_i
                        && (!client1_req_valid_i || last_owner_q);
   assign grant_client1 = !active_q && client1_req_valid_i
@@ -105,7 +120,43 @@ module npu_mif_arbiter (
       owner_q <= 1'b0;
       last_owner_q <= 1'b1;
       responses_remaining_q <= 9'd0;
+`ifdef NPU_MIF_TELEMETRY
+      mif_telemetry_client0_request_count_q <= 64'd0;
+      mif_telemetry_client1_request_count_q <= 64'd0;
+      mif_telemetry_owner0_active_cycle_count_q <= 64'd0;
+      mif_telemetry_owner1_active_cycle_count_q <= 64'd0;
+      mif_telemetry_client0_wait_cycle_count_q <= 64'd0;
+      mif_telemetry_client1_wait_cycle_count_q <= 64'd0;
+`endif
     end else begin
+`ifdef NPU_MIF_TELEMETRY
+      if (active_q) begin
+        if (owner_q) begin
+          mif_telemetry_owner1_active_cycle_count_q <=
+              mif_telemetry_owner1_active_cycle_count_q + 64'd1;
+        end else begin
+          mif_telemetry_owner0_active_cycle_count_q <=
+              mif_telemetry_owner0_active_cycle_count_q + 64'd1;
+        end
+        if (client0_req_valid_i) begin
+          mif_telemetry_client0_wait_cycle_count_q <=
+              mif_telemetry_client0_wait_cycle_count_q + 64'd1;
+        end
+        if (client1_req_valid_i) begin
+          mif_telemetry_client1_wait_cycle_count_q <=
+              mif_telemetry_client1_wait_cycle_count_q + 64'd1;
+        end
+      end
+      if (request_fire) begin
+        if (grant_client1) begin
+          mif_telemetry_client1_request_count_q <=
+              mif_telemetry_client1_request_count_q + 64'd1;
+        end else begin
+          mif_telemetry_client0_request_count_q <=
+              mif_telemetry_client0_request_count_q + 64'd1;
+        end
+      end
+`endif
       if (request_fire) begin
         active_q <= 1'b1;
         owner_q <= grant_client1;

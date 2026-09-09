@@ -149,6 +149,8 @@ VERILATOR_SIM := $(VERILATOR_COMMON) \
 	--output-split 10000 \
 	--output-split-cfuncs 5000
 
+MIF_TELEMETRY_DEFINE := -DNPU_MIF_TELEMETRY
+
 # The model-only build excludes the default smoke-test initial block. Its
 # shared declarations remain in the source so both modes use the same AXI
 # tasks and DUT wiring.
@@ -396,7 +398,7 @@ scheduler-dual-matrix-test:
 
 memory-test: mif-arbiter-test
 	mkdir -p $(GEN_DIR)/memory_smoke
-	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) \
+	$(VERILATOR) --cc --exe --main $(VERILATOR_SIM) $(MIF_TELEMETRY_DEFINE) \
 		--top-module tb_memory_smoke \
 		-Mdir $(GEN_DIR)/memory_smoke \
 		-o Vtb_memory_smoke \
@@ -413,7 +415,7 @@ memory-test: mif-arbiter-test
 
 mif-arbiter-test:
 	mkdir -p $(BUILD_DIR)/mif_arbiter
-	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) \
+	$(VERILATOR) --binary -j 2 $(VERILATOR_SIM) $(MIF_TELEMETRY_DEFINE) \
 		--top-module tb_npu_mif_arbiter \
 		--Mdir $(BUILD_DIR)/mif_arbiter \
 		npu_rtl_pkg.sv memory/npu_mif_arbiter.sv \

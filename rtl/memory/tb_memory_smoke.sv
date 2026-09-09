@@ -969,6 +969,26 @@ module tb_memory_smoke;
       $fatal(1, "memory modules did not return to idle");
     end
 
+`ifdef NPU_MIF_TELEMETRY
+    if ((u_mif.mif_telemetry_ar_accept_count_q != 64'd5) ||
+        (u_mif.mif_telemetry_r_beat_count_q != 64'd8) ||
+        (u_mif.mif_telemetry_ar_stall_cycle_count_q != 64'd0) ||
+        (u_mif.mif_telemetry_first_r_wait_cycle_count_q != 64'd0) ||
+        (u_mif.mif_telemetry_r_gap_cycle_count_q != 64'd0) ||
+        (u_mif.mif_telemetry_r_backpressure_cycle_count_q != 64'd0) ||
+        (u_mif.mif_telemetry_active_cycle_count_q == 64'd0) ||
+        (u_mif.mif_telemetry_inter_request_idle_cycle_count_q == 64'd0)) begin
+      $fatal(1, "MIF transfer telemetry did not match the smoke trace");
+    end
+    $display(
+      "MIF_TELEMETRY ar=%0d r_beats=%0d active=%0d inter_request_idle=%0d",
+      u_mif.mif_telemetry_ar_accept_count_q,
+      u_mif.mif_telemetry_r_beat_count_q,
+      u_mif.mif_telemetry_active_cycle_count_q,
+      u_mif.mif_telemetry_inter_request_idle_cycle_count_q
+    );
+`endif
+
     $display(
       "PASS: L1BUF and direct physical-address AXI MIF signature=%0b",
       ^l1_rsp_rdata[63:0]

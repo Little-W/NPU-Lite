@@ -20,6 +20,22 @@ module tb_npu_rv64_soc_lfm2_static #(
     output logic uart0_txd_o,
     output logic [63:0] npu_command_accept_count_o,
     output logic [63:0] npu_dma_done_count_o,
+    output logic [63:0] npu_mif_ar_accept_count_o,
+    output logic [63:0] npu_mif_r_beat_count_o,
+    output logic [63:0] npu_mif_ar_stall_cycle_count_o,
+    output logic [63:0] npu_mif_first_r_wait_cycle_count_o,
+    output logic [63:0] npu_mif_r_gap_cycle_count_o,
+    output logic [63:0] npu_mif_r_backpressure_cycle_count_o,
+    output logic [63:0] npu_mif_active_cycle_count_o,
+    output logic [63:0] npu_mif_inter_request_idle_cycle_count_o,
+    output logic [63:0] npu_mif_dma_request_count_o,
+    output logic [63:0] npu_mif_program_request_count_o,
+    output logic [63:0] npu_mif_dma_owner_active_cycle_count_o,
+    output logic [63:0] npu_mif_program_owner_active_cycle_count_o,
+    output logic [63:0] npu_mif_dma_wait_cycle_count_o,
+    output logic [63:0] npu_mif_program_wait_cycle_count_o,
+    output logic npu_mif_outstanding_o,
+    output logic npu_mif_owner_program_o,
     output logic npu_program_busy_o,
     output logic npu_program_done_o,
     output logic npu_program_error_o,
@@ -59,6 +75,57 @@ module tb_npu_rv64_soc_lfm2_static #(
         u_dut.u_npu.program_submitted_count;
     assign npu_program_completed_count_o =
         u_dut.u_npu.program_completed_count;
+
+`ifdef NPU_MIF_TELEMETRY
+    assign npu_mif_ar_accept_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_accept_count_q;
+    assign npu_mif_r_beat_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_beat_count_q;
+    assign npu_mif_ar_stall_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_ar_stall_cycle_count_q;
+    assign npu_mif_first_r_wait_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_first_r_wait_cycle_count_q;
+    assign npu_mif_r_gap_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_gap_cycle_count_q;
+    assign npu_mif_r_backpressure_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_r_backpressure_cycle_count_q;
+    assign npu_mif_active_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_active_cycle_count_q;
+    assign npu_mif_inter_request_idle_cycle_count_o =
+        u_dut.u_npu.u_axi_mif_master.mif_telemetry_inter_request_idle_cycle_count_q;
+    assign npu_mif_dma_request_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_client0_request_count_q;
+    assign npu_mif_program_request_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_client1_request_count_q;
+    assign npu_mif_dma_owner_active_cycle_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_owner0_active_cycle_count_q;
+    assign npu_mif_program_owner_active_cycle_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_owner1_active_cycle_count_q;
+    assign npu_mif_dma_wait_cycle_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_client0_wait_cycle_count_q;
+    assign npu_mif_program_wait_cycle_count_o =
+        u_dut.u_npu.u_mif_arbiter.mif_telemetry_client1_wait_cycle_count_q;
+    assign npu_mif_outstanding_o = u_dut.u_npu.u_mif_arbiter.active_q;
+    assign npu_mif_owner_program_o = u_dut.u_npu.u_mif_arbiter.active_q &&
+                                      u_dut.u_npu.u_mif_arbiter.owner_q;
+`else
+    assign npu_mif_ar_accept_count_o = 64'd0;
+    assign npu_mif_r_beat_count_o = 64'd0;
+    assign npu_mif_ar_stall_cycle_count_o = 64'd0;
+    assign npu_mif_first_r_wait_cycle_count_o = 64'd0;
+    assign npu_mif_r_gap_cycle_count_o = 64'd0;
+    assign npu_mif_r_backpressure_cycle_count_o = 64'd0;
+    assign npu_mif_active_cycle_count_o = 64'd0;
+    assign npu_mif_inter_request_idle_cycle_count_o = 64'd0;
+    assign npu_mif_dma_request_count_o = 64'd0;
+    assign npu_mif_program_request_count_o = 64'd0;
+    assign npu_mif_dma_owner_active_cycle_count_o = 64'd0;
+    assign npu_mif_program_owner_active_cycle_count_o = 64'd0;
+    assign npu_mif_dma_wait_cycle_count_o = 64'd0;
+    assign npu_mif_program_wait_cycle_count_o = 64'd0;
+    assign npu_mif_outstanding_o = 1'b0;
+    assign npu_mif_owner_program_o = 1'b0;
+`endif
 
     always_ff @(posedge clk_i or negedge reset_n_i) begin
         if (!reset_n_i) begin

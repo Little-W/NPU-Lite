@@ -220,6 +220,13 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 
 - 修复后的完整 SoC binary 以 3,000,000-cycle bounded probe 复查：`accepted=861`、decode submitted/completed=`851/843`、DMA done=`411`、DDR reads=`249,486`、unmapped=`0`，仅输出 UART START，且未再触发原 A-cache FIFO 检查。这证明此前阻塞点已越过，但不等同于完整 91,710 条 program、Argmax 或 token 已完成；长跑必须保留独立退出码和 progress 日志后才可作为端到端证据。
 
+### MIF 读通路与仲裁旁路遥测
+
+- `npu_axi_mif_master` 和 `npu_mif_arbiter` 在 `NPU_MIF_TELEMETRY` 编译开关下新增**仿真专用**计数器，没有新增生产 RTL 端口；未定义该宏时相关寄存器和逻辑完全不参与综合。LFM SoC Verilator harness 以层级引用导出计数，故不改变 MIF 请求、AXI 握手、仲裁优先级或功能时序。
+- 每条 LFM smoke/full progress、PASS、FAIL 和 timeout 行现在包含：已接受 `AR`、已接受 `R` beat、`ARVALID&&!ARREADY`、AR 后至首个 R 的完整等待拍、后续 R beat 间 `RVALID=0` 空洞、R FIFO 背压、MIF active cycle，以及只在“前一事务完成→下一请求被接受”闭合时累计的 inter-request idle。后者不计复位前/最终尾部 idle。
+- 仲裁侧分别记录 DMA（client0）与 static program sequencer（client1）的请求数、owner active cycle 和“valid 但前一事务仍 active”的等待 cycle；`mif_outstanding` 是当前单 outstanding 状态，`mif_owner_program` 仅在 outstanding 时表示当前 owner。因而 `busy=1 && mif_outstanding=0` 可以直接识别为非 MIF 当前事务，再结合 submitted/completed 判断为计算、L1/事件或调度等待；若 outstanding=1，则用 owner、AR/R、首拍/拍间等待和 client wait 定位外部读或仲裁压力。
+- 回归 `make -C rtl mif-arbiter-test memory-test` 通过：已知 MIF trace 精确得到 **5 AR、8 R beat、0 AR stall、0 首拍等待、0 R gap、0 R FIFO backpressure**；仲裁 trace 得到 client0/client1 request=`2/1`、两类 owner 均有占用且 client1 wait 非零。真实 T=17 有界 SoC smoke 以独立 Verilator object 目录通过（980,638 cycle、DDR read=66、未映射访问=0）；state-init/首条 decode 前样本为 **11 AR、22 R beat、55 首拍等待、11 R gap、0 AR/R FIFO backpressure、110 MIF active cycle、740,029 已闭合 inter-request idle cycle**，且这 11 笔均由 program owner 发起、DMA owner 为零。该样本只覆盖 state-init 与首条 descriptor，不能外推为完整 token 的 DDR 吞吐；完整 full run 必须使用同一字段的长期增量。
+
 ### 生成 C glue 的设备侧动态搬运
 
 - 通用 `tvm_generated_npu_runner.py` 的 persistent `init/run_token/deinit` 入口新增可选 `resolve_physical_address` 平台回调。回调只能为整段连续、NPU M_AXI 可见的 CPU 缓冲区返回物理地址；生成入口据此临时配置输入/输出 GADDR root，发射一个保留 command ID 的 `DMA_COPY_1D`，等待并 ACK 后恢复模型原有 root，再继续静态 program 或 host-submit 路径。它覆盖每 token 的动态输入写入和输出取回，不改变模型 cmd128 image、权重 root 或 session 生命周期。

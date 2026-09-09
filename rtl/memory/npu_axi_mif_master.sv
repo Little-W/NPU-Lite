@@ -112,6 +112,32 @@ module npu_axi_mif_master #(
   logic read_rsp_push;
   logic [2:0] incoming_read_status;
 
+`ifdef NPU_MIF_TELEMETRY
+  /*
+   * Simulation-only transfer telemetry.  These registers deliberately have
+   * no module ports: SoC verification harnesses sample them hierarchically
+   * under NPU_MIF_TELEMETRY, while synthesis sees the original datapath.
+   *
+   * first_r_wait counts full clocks after an accepted AR and before the
+   * first accepted R beat.  r_gap counts full clocks between later beats;
+   * a valid R stalled by the two-entry response queue is kept separate in
+   * r_backpressure.  inter_request_idle is finalized only when the next
+   * request is accepted, so startup and terminal idle time are excluded.
+   */
+  logic [63:0] mif_telemetry_ar_accept_count_q;
+  logic [63:0] mif_telemetry_r_beat_count_q;
+  logic [63:0] mif_telemetry_ar_stall_cycle_count_q;
+  logic [63:0] mif_telemetry_first_r_wait_cycle_count_q;
+  logic [63:0] mif_telemetry_r_gap_cycle_count_q;
+  logic [63:0] mif_telemetry_r_backpressure_cycle_count_q;
+  logic [63:0] mif_telemetry_active_cycle_count_q;
+  logic [63:0] mif_telemetry_inter_request_idle_cycle_count_q;
+  logic [63:0] mif_telemetry_inter_request_idle_running_q;
+  logic        mif_telemetry_first_r_pending_q;
+  logic        mif_telemetry_inter_request_idle_tracking_q;
+  logic        mif_telemetry_transaction_complete;
+`endif
+
   function automatic logic [2:0] axi_resp_status(input logic [1:0] response);
     unique case (response)
       2'b00:   return NPU_MEM_OK;
@@ -197,6 +223,14 @@ module npu_axi_mif_master #(
   assign error_status_o = error_status_q;
   assign mif_idle_o     = state_q == MIF_IDLE;
 
+`ifdef NPU_MIF_TELEMETRY
+  assign mif_telemetry_transaction_complete =
+      ((state_q == MIF_READ_DATA) &&
+       (read_beats_remaining_q == 0) &&
+       (read_rsp_count_q == 1) && read_rsp_pop) ||
+      ((state_q == MIF_INTERNAL_RESP) && rsp_valid_o && rsp_ready_i);
+`endif
+
   always_ff @(posedge clk_i or negedge reset_n) begin
     if (!reset_n) begin
       state_q             <= MIF_IDLE;
@@ -218,7 +252,73 @@ module npu_axi_mif_master #(
       error_valid_q       <= 1'b0;
       error_addr_q        <= 48'd0;
       error_status_q      <= NPU_MEM_OK;
+`ifdef NPU_MIF_TELEMETRY
+      mif_telemetry_ar_accept_count_q <= 64'd0;
+      mif_telemetry_r_beat_count_q <= 64'd0;
+      mif_telemetry_ar_stall_cycle_count_q <= 64'd0;
+      mif_telemetry_first_r_wait_cycle_count_q <= 64'd0;
+      mif_telemetry_r_gap_cycle_count_q <= 64'd0;
+      mif_telemetry_r_backpressure_cycle_count_q <= 64'd0;
+      mif_telemetry_active_cycle_count_q <= 64'd0;
+      mif_telemetry_inter_request_idle_cycle_count_q <= 64'd0;
+      mif_telemetry_inter_request_idle_running_q <= 64'd0;
+      mif_telemetry_first_r_pending_q <= 1'b0;
+      mif_telemetry_inter_request_idle_tracking_q <= 1'b0;
+`endif
     end else begin
+`ifdef NPU_MIF_TELEMETRY
+      if (state_q != MIF_IDLE) begin
+        mif_telemetry_active_cycle_count_q <=
+            mif_telemetry_active_cycle_count_q + 64'd1;
+      end
+      if (m_axi_arvalid_o && m_axi_arready_i) begin
+        mif_telemetry_ar_accept_count_q <=
+            mif_telemetry_ar_accept_count_q + 64'd1;
+        mif_telemetry_first_r_pending_q <= 1'b1;
+      end
+      if (m_axi_arvalid_o && !m_axi_arready_i) begin
+        mif_telemetry_ar_stall_cycle_count_q <=
+            mif_telemetry_ar_stall_cycle_count_q + 64'd1;
+      end
+      if (read_rsp_push) begin
+        mif_telemetry_r_beat_count_q <=
+            mif_telemetry_r_beat_count_q + 64'd1;
+        if (mif_telemetry_first_r_pending_q) begin
+          mif_telemetry_first_r_pending_q <= 1'b0;
+        end
+      end
+      if (mif_telemetry_first_r_pending_q && !read_rsp_push) begin
+        mif_telemetry_first_r_wait_cycle_count_q <=
+            mif_telemetry_first_r_wait_cycle_count_q + 64'd1;
+      end
+      if ((state_q == MIF_READ_DATA) &&
+          !mif_telemetry_first_r_pending_q &&
+          (read_beats_remaining_q != 0) && !m_axi_rvalid_i) begin
+        mif_telemetry_r_gap_cycle_count_q <=
+            mif_telemetry_r_gap_cycle_count_q + 64'd1;
+      end
+      if ((state_q == MIF_READ_DATA) &&
+          m_axi_rvalid_i && !m_axi_rready_o) begin
+        mif_telemetry_r_backpressure_cycle_count_q <=
+            mif_telemetry_r_backpressure_cycle_count_q + 64'd1;
+      end
+      if (mif_telemetry_transaction_complete) begin
+        mif_telemetry_inter_request_idle_tracking_q <= 1'b1;
+        mif_telemetry_inter_request_idle_running_q <= 64'd0;
+      end else if ((state_q == MIF_IDLE) &&
+                   mif_telemetry_inter_request_idle_tracking_q) begin
+        if (req_valid_i && req_ready_o) begin
+          mif_telemetry_inter_request_idle_cycle_count_q <=
+              mif_telemetry_inter_request_idle_cycle_count_q +
+              mif_telemetry_inter_request_idle_running_q;
+          mif_telemetry_inter_request_idle_running_q <= 64'd0;
+          mif_telemetry_inter_request_idle_tracking_q <= 1'b0;
+        end else begin
+          mif_telemetry_inter_request_idle_running_q <=
+              mif_telemetry_inter_request_idle_running_q + 64'd1;
+        end
+      end
+`endif
       if (error_clear_i) begin
         error_valid_q <= 1'b0;
       end
