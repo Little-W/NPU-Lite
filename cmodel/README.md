@@ -45,7 +45,7 @@ Task Context，再把字段展开给 DMA、Matrix、IVE 或 CME。
 | CFE FIFO 深度 | 8 |
 | DMA 最大未完成请求 | 16 |
 | MIF 最大未完成事务 | 16 |
-| DMA 最大 burst | 16 个 64 bit beat |
+| DMA 最大 burst | 128 个 64 bit beat |
 | CMD 宽度 | 128 bit |
 | CMD 物理传输 | 低 64 bit 后高 64 bit |
 | CFE 第二拍等待上限 | 32 cycles |

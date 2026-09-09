@@ -118,7 +118,7 @@ NPU 子系统必须满足以下要求：
 | CME 私有 FP32 数组 | 无 | 仅设置标量和每行统计寄存器 |
 | DMA 未完成存储请求数 | 1 | 收到 L1BUF 或系统存储响应后再发下一项请求 |
 | 系统存储接口未完成事务数 | 1 | 完成当前 AXI 事务后再接收下一项请求 |
-| 系统存储接口 AXI burst 长度 | 读 1～64 beat，写 1 beat | 正常 DMA 对齐读最多 64 beat；内部任务信息允许 1～64 beat |
+| 系统存储接口 AXI burst 长度 | 读 1～128 beat，写 1 beat | 正常 DMA 对齐读最多 128 beat；内部任务信息允许 1～128 beat |
 | 软件可见模型张量格式 | INT4、INT8、INT16、INT32 | DMA、L1BUF 和相应执行单元共同遵循；各操作码仍需检查其格式支持集合 |
 | Matrix 部分和格式 | INT32 | `GEMM_ACCUM` 和 `GEMM_ZERO` 使用 L1BUF 中的 INT32 部分和 |
 | 内部浮点工作格式 | FP32 | 只存在于复杂数学单元的运算和统计寄存器中 |
@@ -552,7 +552,7 @@ NPU 顶层提供一组 `m_axi_*` AXI4 Master，由 MIF 驱动并连接 SoC AXI F
 
 AXI 接口必须满足：
 
-1. 读事务使用 `ARLEN=req_burst_len_i`，支持 1～16 个 64-bit beat；写事务固定 `AWLEN=0`。`AWSIZE=ARSIZE=3`，`AWBURST=ARBURST=INCR`。
+1. 读事务使用 `ARLEN=req_burst_len_i`，支持 1～128 个 64-bit beat；写事务固定 `AWLEN=0`。`AWSIZE=ARSIZE=3`，`AWBURST=ARBURST=INCR`。
 2. 读 burst 的首地址必须按 8B 对齐，首 beat 与末 beat 的起始地址都必须位于允许的地址范围内，并且整个 burst 不得跨越 4KiB 段。写请求同样按 8B 对齐。
 3. 写入一个 beat 中的部分字节时使用 `WSTRB`；读取普通元素时，DMA 根据原始字节地址和数据格式选择有效部分。对齐整 beat COPY 直接传送全部 64 bit。
 4. `AWLOCK=ARLOCK=0`，`AWQOS=ARQOS=0`；`AWCACHE/ARCACHE=4'b0011`，`AWPROT/ARPROT=3'b000`。
@@ -2060,7 +2060,7 @@ MIF 请求与响应端口如下：
 | `0x41` | `src_space` | 8 | L1BUF 或 GADDR |
 | `0x42` | `dst_space` | 8 | L1BUF 或 GADDR |
 | `0x43` | `convert_mode` | 8 | 不转换、符号扩展或饱和处理 |
-| `0x44` | `burst_beats_minus1` | 8 | 内联解码器固定写 63；GADDR→L1BUF 对齐 COPY 用它限制一次 AXI 读的长度 |
+| `0x44` | `burst_beats_minus1` | 8 | 内联解码器固定写 127；GADDR→L1BUF 对齐 COPY 用它限制一次 AXI 读的长度 |
 | `0x45` | `max_outstanding` | 8 | 内联解码器固定写 1；允许值为 1～16，数据通路不使用它增加活动事务数 |
 | `0x46` | `reserved0` | 8 | 内联解码器写 0；执行单元收到非零值时返回 `BAD_DESC` |
 | `0x47` | `reserved1` | 8 | 内联解码器写 0；执行单元收到非零值时返回 `BAD_DESC` |
@@ -2109,7 +2109,7 @@ COPY 指令处理连续的一维元素序列。INT8、INT16 和 INT32 按元素�
 
 `DMA_FILL` 把 `fill_value` 解释为一个整数标量并重复写到全部有效元素：INT8 取低 8 bit，INT16 取低 16 bit，INT32 取低 32 bit。该标量按目的 dtype 的二进制补码解释。
 
-指令展开必须把内部 `burst_beats_minus1` 固定为 63，把 `max_outstanding` 固定为 1。DMA 检查 `burst_beats_minus1<=63`，并在 GADDR→L1BUF 对齐 COPY 中用该值限制 AXI 读长度，因此公开指令最多发出 64 beat 读。内部接口保留 1～64 beat 的表示范围；`max_outstanding` 只参加合法性检查，不改变一次仅保留一个存储请求的规则。
+指令展开必须把内部 `burst_beats_minus1` 固定为 127，把 `max_outstanding` 固定为 1。DMA 检查 `burst_beats_minus1<=127`，并在 GADDR→L1BUF 对齐 COPY 中用该值限制 AXI 读长度，因此公开指令最多发出 128 beat 读。内部接口保留 1～128 beat 的表示范围；`max_outstanding` 只参加合法性检查，不改变一次仅保留一个存储请求的规则。
 
 ### 9.4 地址计算
 
@@ -4450,7 +4450,7 @@ $$
 
 对任一合法 `PA_W` 参数，地址高于 `PA_W-1` 的全部 bit 必须为 0。MIF 还使用 LSC 配置的物理地址允许范围检查访问；软件必须先配置该范围，再提交 DMA 任务。
 
-MIF 同时最多处理一个内部请求和一个 AXI 事务。读请求支持 1～16 个 64-bit beat，`ARLEN=req_burst_len_i`；写请求固定为一个 beat，`AWLEN=0`、`WLAST=1`。读写都使用 `ARSIZE=AWSIZE=3`、`ARBURST=AWBURST=INCR`，AXI ID 固定为 0。DMA 对齐快速路径直接给出读长度，MIF 不自行合并相邻请求。
+MIF 同时最多处理一个内部请求和一个 AXI 事务。读请求支持 1～128 个 64-bit beat，`ARLEN=req_burst_len_i`；写请求固定为一个 beat，`AWLEN=0`、`WLAST=1`。读写都使用 `ARSIZE=AWSIZE=3`、`ARBURST=AWBURST=INCR`，AXI ID 固定为 0。DMA 对齐快速路径直接给出读长度，MIF 不自行合并相邻请求。
 
 ### 14.2 DMA 到 MIF 的内部接口
 
@@ -4546,7 +4546,7 @@ MIF 的 `reset_n` 复位状态机、请求 valid、AW/W 完成位、响应 valid
 
 ### 14.8 固定吞吐率边界
 
-MIF 与 DMA 使用单请求、单 AXI ID 的固定事务组织。MIF 只在前一项内部响应完成后接受下一项 DMA 请求；AXI ID 固定为 0。读请求为 1～16 个 64-bit beat，写请求固定为 1 个 64-bit beat。该边界使请求接受、错误保存、读返回次序和受控复位具有确定行为。
+MIF 与 DMA 使用单请求、单 AXI ID 的固定事务组织。MIF 只在前一项内部响应完成后接受下一项 DMA 请求；AXI ID 固定为 0。读请求为 1～128 个 64-bit beat，写请求固定为 1 个 64-bit beat。该边界使请求接受、错误保存、读返回次序和受控复位具有确定行为。
 
 | 字段 | 位宽 | 定义 |
 | --- | ---: | --- |

@@ -39,7 +39,7 @@ module tb_npu_dma_engine;
   longint unsigned cycle_count;
   longint unsigned transfer_start_cycle;
   longint unsigned burst16_cycles;
-  longint unsigned burst64_cycles;
+  longint unsigned burst128_cycles;
 
   localparam integer FAST_BURST_BENCH_BYTES = 8192;
   localparam integer MIF_TRACE_DEPTH = 64;
@@ -278,9 +278,9 @@ module tb_npu_dma_engine;
         l1.mem['h203] != 8'h55)
       $fatal(1, "DMA COPY_1D data mismatch");
 
-    // The widened descriptor limit is inclusive: LEN=63 is legal and LEN=64
+    // The widened descriptor limit is inclusive: LEN=127 is legal and LEN=128
     // remains rejected, rather than silently truncating to a smaller burst.
-    put8('h44, 8'd64);
+    put8('h44, 8'd128);
     submit_and_expect(NPU_STATUS_BAD_DESC);
 
     l1.mem['h300] = 8'h02;
@@ -430,28 +430,28 @@ module tb_npu_dma_engine;
       end
     end
 
-    // Candidate: 64 beats (512 bytes), which must emit ARLEN=63 and reduce
-    // the 8 KiB request count from 64 to 16 without changing copied bytes.
+    // Candidate: 128 beats (1024 bytes), which must emit ARLEN=127 and reduce
+    // the 8 KiB request count from 64 to 8 without changing copied bytes.
     put64('h20, 64'h6000);
-    put8('h44, 8'd63);
+    put8('h44, 8'd127);
     clear_mif_read_trace();
     transfer_start_cycle = cycle_count;
     submit_and_expect(NPU_STATUS_SUCCESS);
-    burst64_cycles = cycle_count - transfer_start_cycle;
-    expect_uniform_mif_read_trace(16, 8'd63, 48'h1000, 48'd512);
-    if (burst64_cycles >= burst16_cycles)
-      $fatal(1, "64-beat transfer did not improve unit-bench cycles: 16=%0d 64=%0d",
-             burst16_cycles, burst64_cycles);
+    burst128_cycles = cycle_count - transfer_start_cycle;
+    expect_uniform_mif_read_trace(8, 8'd127, 48'h1000, 48'd1024);
+    if (burst128_cycles >= burst16_cycles)
+      $fatal(1, "128-beat transfer did not improve unit-bench cycles: 16=%0d 128=%0d",
+             burst16_cycles, burst128_cycles);
     $display(
-      "TB_DMA_FAST_BURST_BENCH bytes=%0d burst16_cycles=%0d burst64_cycles=%0d reduction_cycles=%0d",
-      FAST_BURST_BENCH_BYTES, burst16_cycles, burst64_cycles,
-      burst16_cycles - burst64_cycles
+      "TB_DMA_FAST_BURST_BENCH bytes=%0d burst16_cycles=%0d burst128_cycles=%0d reduction_cycles=%0d",
+      FAST_BURST_BENCH_BYTES, burst16_cycles, burst128_cycles,
+      burst16_cycles - burst128_cycles
     );
     for (int unsigned byte_index = 0;
          byte_index < FAST_BURST_BENCH_BYTES; byte_index++) begin
       if (l1.mem['h6000 + byte_index] !==
           8'((byte_index * 37 + 11) & 'hff)) begin
-        $fatal(1, "DMA 64-beat aligned transfer mismatch byte=%0d", byte_index);
+        $fatal(1, "DMA 128-beat aligned transfer mismatch byte=%0d", byte_index);
       end
     end
 

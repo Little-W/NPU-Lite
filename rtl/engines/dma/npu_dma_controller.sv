@@ -298,7 +298,7 @@ module npu_dma_controller (
        (state_q == ST_WRITE_RSP && write_rsp_fire &&
         write_rsp_status != 0)) &&
       dp_fast_beat_i && dp_src_space_i == 1 &&
-      dp_fast_beats_remaining_i > 7'd1;
+      dp_fast_beats_remaining_i > 8'd1;
     dp_burst_drain_o = state_q == ST_BURST_DRAIN && mif_rsp_valid_i;
     dp_stream_complete_o = state_q == ST_STREAM_WAIT && stream_done_i &&
       !stream_error_i;
@@ -344,7 +344,7 @@ module npu_dma_controller (
         mif_req_addr_o = {dp_current_src_addr_i[47:3], 3'b000};
         if (dp_fast_beat_i)
           mif_req_burst_len_o =
-            {1'b0, dp_fast_beats_remaining_i} - 8'd1;
+            dp_fast_beats_remaining_i - 8'd1;
       end
     end
 
@@ -576,7 +576,7 @@ module npu_dma_controller (
           if (read_rsp_fire) begin
             if (read_rsp_status != 0) begin
               if (dp_fast_beat_i && dp_src_space_i == 1 &&
-                  dp_fast_beats_remaining_i > 7'd1) begin
+                  dp_fast_beats_remaining_i > 8'd1) begin
                 status_q <= memory_status_to_task(read_rsp_status);
                 fault_addr_q <= dp_current_src_addr_i[47:0];
                 state_q <= ST_BURST_DRAIN;
@@ -622,7 +622,7 @@ module npu_dma_controller (
           if (write_rsp_fire) begin
             if (write_rsp_status != 0) begin
               if (dp_fast_beat_i && dp_src_space_i == 1 &&
-                  dp_fast_beats_remaining_i > 7'd1) begin
+                  dp_fast_beats_remaining_i > 8'd1) begin
                 status_q <= memory_status_to_task(write_rsp_status);
                 fault_addr_q <= dp_current_dst_addr_i[47:0];
                 state_q <= ST_BURST_DRAIN;
@@ -631,7 +631,7 @@ module npu_dma_controller (
                           dp_current_dst_addr_i[47:0]);
               end
             end else if (dp_fast_beat_i) begin
-              if (dp_fast_beats_remaining_i > 7'd1)
+              if (dp_fast_beats_remaining_i > 8'd1)
                 state_q <= ST_READ_RSP;
               else if (dp_fast_row_has_more_i)
                 state_q <= ST_PREP;
@@ -644,7 +644,7 @@ module npu_dma_controller (
 
         ST_BURST_DRAIN:
           if (mif_rsp_valid_i) begin
-            if (dp_fast_beats_remaining_i == 7'd1)
+            if (dp_fast_beats_remaining_i == 8'd1)
               state_q <= ST_DONE;
           end
 

@@ -886,3 +886,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 该结果仅验收全部 decoder Linear 的静态 NPU 命令数据面。prefix KV、RMSNorm、RoPE、
   attention、SwiGLU、KV 更新和 `lm_head` 仍由 AWQ oracle 衔接，后续必须完成整图 CModel
   与 SoC 首 token，不能把本阶段的 2.524 token/s 作为完整模型结果。
+
+### DDR→L1 128-beat burst 与 Qwen2.5 带宽余量
+
+- 将 DMA 对齐 DDR→L1 快路径的最大 burst 从 64 个 64-bit beat 扩展为 **128 beat / 1 KiB**。
+  `burst_beats_minus1` 的合法上限和 inline 缺省值同步改为 127；datapath、controller 与
+  system-to-L1 stream 的 beat 计数器扩为 8 bit。MIF/AXI 仍保持单事务、单 ID 和 4 KiB
+  边界拆分，写路径不变，因此没有引入乱序返回或额外 outstanding 状态。
+- DMA RTL 定向回归对同一 8 KiB 数据逐 byte 校验：16-beat 基线为 64 笔事务、4,199
+  cycles；128-beat 为 8 笔 `ARLEN=127`、3,247 cycles，减少 **952 cycles（22.67%）**。
+  独立 stream 回归覆盖完整 128 beat，在第 17 拍注入 `SLVERR` 后仍 drain 全部返回，
+  正确写入其余 127 beat。Verilator 编译无新增宽度报警。
+- CModel 同步采用 128-beat 上限。1,024-byte 对齐 copy 从两个 64-beat transaction 变成
+  一个 128-beat transaction；`ddr_read_latency=5` 时 stream ledger 为 134 cycles。
+  `make -C cmodel test` **43/43** 通过。
+- 相同正确 token 108386、相同 372,312 条 Qwen2.5 AWQ Linear 命令下，周期从
+  39,621,216 降至 **34,247,952**，DMA active 33,374,352；stream transaction 从
+  431,424 降至 **224,760**，100 MHz 等效由 2.524 提升为 **2.920 token/s**。
+  这为尚未接入的 INT4 `lm_head`、Complex 算子和 SoC 控制开销释放约 537 万周期，完整
+  模型仍须以 50,000,000 cycles/token 的 SoC 门禁验收。

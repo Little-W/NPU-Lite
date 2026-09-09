@@ -350,11 +350,11 @@ static int test_dma_timing_profile(void)
     request.desc.dma = desc;
     TEST_CHECK_STATUS(npu_model_submit(&test_model, &request),
                       NPU_STATUS_SUCCESS);
-    /* 1,024 aligned bytes form two 64-beat transactions: 128 data beats
-     * plus two address/first-response intervals at the configured latency. */
+    /* 1,024 aligned bytes form one 128-beat transaction: 128 data beats
+     * plus one address/first-response interval at the configured latency. */
     TEST_CHECK(test_model.perf.dma_stream_read_bytes == 1024u);
-    TEST_CHECK(test_model.perf.dma_stream_read_transactions == 2u);
-    TEST_CHECK(test_model.perf.dma_stream_read_estimated_cycles == 140u);
+    TEST_CHECK(test_model.perf.dma_stream_read_transactions == 1u);
+    TEST_CHECK(test_model.perf.dma_stream_read_estimated_cycles == 134u);
     TEST_CHECK(test_model.perf.dma_l1_destination_estimated_cycles == 130u);
     TEST_CHECK(test_model.perf.dma_element_estimated_cycles == 128u);
     TEST_CHECK(test_model.perf.dma_fixed_estimated_cycles == 3u);

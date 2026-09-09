@@ -1479,7 +1479,7 @@ module tb_inline_scheduler_smoke;
         dma_task_desc[15:8] != {4'd0, NPU_ENGINE_DMA} ||
         dma_task_desc[64 +: 64] != 64'h6_0100 ||
         dma_task_desc[256 +: 64] != 64'h9_0200 ||
-        dma_task_desc[16'h44 * 8 +: 8] != 8'd63 ||
+        dma_task_desc[16'h44 * 8 +: 8] != 8'd127 ||
         dma_task_desc[16'h48 * 8 +: 32] != 32'd4)
       $fatal(1, "DMA command expansion mismatch");
     if (matrix_task_opcode != NPU_OPCODE_GEMM ||
