@@ -14,11 +14,11 @@ source tensors and the calibrated static plan used by the cmd128 exporter:
 * RMSNorm, ShortConv, SiLU, integer requantization, and FP32 residual adds
   retain the static order of operations.
 
-The first version deliberately covers one position-zero token through the
-embedding and complete layer-0 ShortConv + SwiGLU FFN path.  It emits a stable
+The current version deliberately covers one position-zero token through the
+embedding and the first two ShortConv + SwiGLU FFN layers.  It emits a stable
 trace for every implemented graph boundary and can dump each exact oracle
 buffer for byte-level CModel comparison.  It does **not** claim whole-model
-equivalence: later layers, persistent multi-token ShortConv/KV state,
+equivalence: layers 2--15, persistent multi-token ShortConv/KV state,
 Attention, final Q6 LM head, and Argmax remain outside this module's scope.
 Keeping that boundary explicit makes this useful for separating a front-end
 quantization/lowering issue from an execution-engine issue before extending a
@@ -78,6 +78,23 @@ class Layer0Result:
     final_residual_fp32: np.ndarray
     final_residual_int8: np.ndarray
     shortconv_state_int32: np.ndarray
+    traces: tuple[TensorTrace, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Layer0Layer1Result:
+    """Continuous position-zero result through the two ShortConv layers.
+
+    ``layer0`` is a snapshot taken before the layer-1 operations are appended
+    to the trace.  Layer-1 consumes its FP32/INT8 residual buffers directly;
+    no host-side conversion or state reconstruction occurs between layers.
+    """
+
+    token_id: int
+    layer0: Layer0Result
+    layer1_final_residual_fp32: np.ndarray
+    layer1_final_residual_int8: np.ndarray
+    layer1_shortconv_state_int32: np.ndarray
     traces: tuple[TensorTrace, ...]
 
 
@@ -510,51 +527,77 @@ class StaticW4A8P0Oracle:
             dtype=np.float32,
         )
 
-    def _shortconv_layer0(
-        self, normalized: np.ndarray, embedding_fp32: np.ndarray
+    def _shortconv_layer(
+        self,
+        layer_index: int,
+        normalized: np.ndarray,
+        input_residual_fp32: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Evaluate one position-zero ShortConv mixer with a zeroed history.
+
+        A ShortConv history belongs to a layer, so layer 1 gets a separate
+        zeroed [3, 1024] state at position zero.  The caller retains the
+        returned state precisely because the multi-position transition is not
+        implemented by this prefix oracle yet.
+        """
+
+        layer = _require_int(layer_index, "ShortConv layer", minimum=0)
+        prefix = f"layer_{layer}"
+        label = f"layer{layer}"
         root = _require_mapping(
             self.plan["shortconv_static_parameters"], "plan.shortconv_static_parameters"
         )
         entries = _require_mapping(root.get("entries"), "ShortConv entries")
-        entry = _require_mapping(entries.get("0"), "ShortConv layer 0")
+        entry = _require_mapping(entries.get(str(layer)), f"ShortConv layer {layer}")
         in_proj = self._q4_linear(
-            "layer_0_shortconv_in_proj",
-            "blk.0.shortconv.in_proj.weight",
+            f"{prefix}_shortconv_in_proj",
+            f"blk.{layer}.shortconv.in_proj.weight",
             normalized,
             _require_positive_f32(
-                self._rms_entry("layer_0_mixer_norm").get("output_scale"),
-                "layer0 mixer-norm output scale",
+                self._rms_entry(f"{prefix}_mixer_norm").get("output_scale"),
+                f"{label} mixer-norm output scale",
             ),
         )
         projected = fp32_requantize_int8(
             in_proj,
-            _require_positive_f32(entry.get("in_proj_output_scale"), "layer0 in-proj scale"),
+            _require_positive_f32(
+                entry.get("in_proj_output_scale"), f"{label} in-proj scale"
+            ),
         )
         self._trace(
-            "layer_0_shortconv_in_proj", projected, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("in_proj_output_scale"), "layer0 in-proj scale"),
+            f"{prefix}_shortconv_in_proj", projected, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("in_proj_output_scale"), f"{label} in-proj scale"
+            ),
         )
         if projected.size != self.hidden * 3:
-            raise LFM2StaticQuantReferenceError("layer0 ShortConv projection shape changed")
+            raise LFM2StaticQuantReferenceError(
+                f"{label} ShortConv projection shape changed"
+            )
         b_gate = projected[: self.hidden]
         c_gate = projected[self.hidden : 2 * self.hidden]
         x_gate = projected[2 * self.hidden :]
         input_gate = b_gate.astype(np.int32) * x_gate.astype(np.int32)
         self._trace(
-            "layer_0_shortconv_input_gate", input_gate, dtype=np.dtype("<i4"),
-            scale=_require_positive_f32(entry.get("input_gate_accumulator_scale"), "layer0 input-gate scale"),
+            f"{prefix}_shortconv_input_gate", input_gate, dtype=np.dtype("<i4"),
+            scale=_require_positive_f32(
+                entry.get("input_gate_accumulator_scale"), f"{label} input-gate scale"
+            ),
         )
         state = np.zeros((4, 3, 256), dtype=np.int32)
         state[:, 2, :] = input_gate.reshape(4, 256)
         self._trace(
-            "layer_0_shortconv_state_update", state, dtype=np.dtype("<i4"),
-            scale=_require_positive_f32(entry.get("input_gate_accumulator_scale"), "layer0 input-gate scale"),
+            f"{prefix}_shortconv_state_update", state, dtype=np.dtype("<i4"),
+            scale=_require_positive_f32(
+                entry.get("input_gate_accumulator_scale"), f"{label} input-gate scale"
+            ),
         )
-        conv_raw = self._raw("blk.0.shortconv.conv.weight")
-        conv_weights = np.frombuffer(conv_raw, dtype="<f4").copy().reshape(self.hidden, 3)
+        conv_raw = self._raw(f"blk.{layer}.shortconv.conv.weight")
+        conv_weights = np.frombuffer(conv_raw, dtype="<f4").copy().reshape(
+            self.hidden, 3
+        )
         input_gate_scale = _require_positive_f32(
-            entry.get("input_gate_accumulator_scale"), "layer0 input-gate scale"
+            entry.get("input_gate_accumulator_scale"), f"{label} input-gate scale"
         )
         conv_fp32 = np.asarray(
             [
@@ -566,136 +609,196 @@ class StaticW4A8P0Oracle:
             ],
             dtype=np.float32,
         )
-        self._trace("layer_0_shortconv_depthwise.fp32", conv_fp32, dtype=np.dtype("<f4"))
+        self._trace(
+            f"{prefix}_shortconv_depthwise.fp32", conv_fp32, dtype=np.dtype("<f4")
+        )
         conv_codes = fp32_requantize_int8(
             conv_fp32,
-            _require_positive_f32(entry.get("conv_output_scale"), "layer0 conv scale"),
+            _require_positive_f32(entry.get("conv_output_scale"), f"{label} conv scale"),
         )
         self._trace(
-            "layer_0_shortconv_conv_requantize", conv_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("conv_output_scale"), "layer0 conv scale"),
+            f"{prefix}_shortconv_conv_requantize", conv_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("conv_output_scale"), f"{label} conv scale"
+            ),
         )
         output_gate = c_gate.astype(np.int32) * conv_codes.astype(np.int32)
         self._trace(
-            "layer_0_shortconv_output_gate", output_gate, dtype=np.dtype("<i4"),
-            scale=_require_positive_f32(entry.get("output_gate_accumulator_scale"), "layer0 output-gate scale"),
+            f"{prefix}_shortconv_output_gate", output_gate, dtype=np.dtype("<i4"),
+            scale=_require_positive_f32(
+                entry.get("output_gate_accumulator_scale"), f"{label} output-gate scale"
+            ),
         )
         output_params = integer_requant.prepare_qrequant_parameters(
-            _require_positive_f32(entry.get("output_gate_accumulator_scale"), "layer0 output-gate scale"),
-            _require_positive_f32(entry.get("output_scale"), "layer0 ShortConv output scale"),
+            _require_positive_f32(
+                entry.get("output_gate_accumulator_scale"), f"{label} output-gate scale"
+            ),
+            _require_positive_f32(
+                entry.get("output_scale"), f"{label} ShortConv output scale"
+            ),
             0,
             "int8",
         )
         output_codes = np.asarray(
-            [integer_requant.reference_qrequant(int(value), output_params) for value in output_gate],
+            [
+                integer_requant.reference_qrequant(int(value), output_params)
+                for value in output_gate
+            ],
             dtype=np.int8,
         )
         self._trace(
-            "layer_0_shortconv_output_requantize", output_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("output_scale"), "layer0 ShortConv output scale"),
+            f"{prefix}_shortconv_output_requantize", output_codes,
+            dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("output_scale"), f"{label} ShortConv output scale"
+            ),
         )
         out_proj = self._q4_linear(
-            "layer_0_shortconv_out_proj",
-            "blk.0.shortconv.out_proj.weight",
+            f"{prefix}_shortconv_out_proj",
+            f"blk.{layer}.shortconv.out_proj.weight",
             output_codes,
-            _require_positive_f32(entry.get("output_scale"), "layer0 ShortConv output scale"),
+            _require_positive_f32(
+                entry.get("output_scale"), f"{label} ShortConv output scale"
+            ),
         )
-        mixer_fp32 = self._fp32_add(embedding_fp32, out_proj)
-        self._trace("layer_0_mixer_residual.fp32", mixer_fp32, dtype=np.dtype("<f4"))
+        mixer_fp32 = self._fp32_add(input_residual_fp32, out_proj)
+        self._trace(
+            f"{prefix}_mixer_residual.fp32", mixer_fp32, dtype=np.dtype("<f4")
+        )
         mixer_codes = fp32_requantize_int8(
             mixer_fp32,
-            _require_positive_f32(entry.get("mixer_residual_output_scale"), "layer0 mixer residual scale"),
+            _require_positive_f32(
+                entry.get("mixer_residual_output_scale"),
+                f"{label} mixer residual scale",
+            ),
         )
         self._trace(
-            "layer_0_mixer_residual", mixer_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("mixer_residual_output_scale"), "layer0 mixer residual scale"),
+            f"{prefix}_mixer_residual", mixer_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("mixer_residual_output_scale"),
+                f"{label} mixer residual scale",
+            ),
         )
         return mixer_fp32, mixer_codes, state
 
-    def _ffn_layer0(
-        self, mixer_fp32: np.ndarray, mixer_codes: np.ndarray
+    def _ffn_layer(
+        self, layer_index: int, mixer_fp32: np.ndarray, mixer_codes: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        root = _require_mapping(self.plan["ffn_static_parameters"], "plan.ffn_static_parameters")
+        layer = _require_int(layer_index, "FFN layer", minimum=0)
+        prefix = f"layer_{layer}"
+        label = f"layer{layer}"
+        root = _require_mapping(
+            self.plan["ffn_static_parameters"], "plan.ffn_static_parameters"
+        )
         entries = _require_mapping(root.get("entries"), "FFN entries")
-        entry = _require_mapping(entries.get("0"), "FFN layer 0")
-        normalized = self._rmsnorm("layer_0_ffn_norm", mixer_codes)
-        norm_scale = _require_positive_f32(entry.get("norm_output_scale"), "layer0 FFN norm scale")
+        entry = _require_mapping(entries.get(str(layer)), f"FFN layer {layer}")
+        normalized = self._rmsnorm(f"{prefix}_ffn_norm", mixer_codes)
+        norm_scale = _require_positive_f32(
+            entry.get("norm_output_scale"), f"{label} FFN norm scale"
+        )
         gate_fp32 = self._q4_linear(
-            "layer_0_ffn_gate", "blk.0.ffn_gate.weight", normalized, norm_scale
+            f"{prefix}_ffn_gate", f"blk.{layer}.ffn_gate.weight", normalized, norm_scale
         )
         gate_codes = fp32_requantize_int8(
             gate_fp32,
-            _require_positive_f32(entry.get("gate_output_scale"), "layer0 gate scale"),
+            _require_positive_f32(entry.get("gate_output_scale"), f"{label} gate scale"),
         )
         self._trace(
-            "layer_0_ffn_gate", gate_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("gate_output_scale"), "layer0 gate scale"),
+            f"{prefix}_ffn_gate", gate_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("gate_output_scale"), f"{label} gate scale"
+            ),
         )
         gate_real = np.float32(
             gate_codes.astype(np.float32)
-            * np.float32(_require_positive_f32(entry.get("gate_output_scale"), "layer0 gate scale"))
+            * np.float32(
+                _require_positive_f32(entry.get("gate_output_scale"), f"{label} gate scale")
+            )
         )
         silu_real = np.float32(
             gate_real / np.float32(1.0 + np.exp(-gate_real.astype(np.float64)))
         )
         silu_codes = fp32_requantize_int8(
             silu_real,
-            _require_positive_f32(entry.get("silu_output_scale"), "layer0 SiLU scale"),
+            _require_positive_f32(entry.get("silu_output_scale"), f"{label} SiLU scale"),
         )
         self._trace(
-            "layer_0_ffn_silu", silu_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("silu_output_scale"), "layer0 SiLU scale"),
+            f"{prefix}_ffn_silu", silu_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("silu_output_scale"), f"{label} SiLU scale"
+            ),
         )
         up_fp32 = self._q4_linear(
-            "layer_0_ffn_up", "blk.0.ffn_up.weight", normalized, norm_scale
+            f"{prefix}_ffn_up", f"blk.{layer}.ffn_up.weight", normalized, norm_scale
         )
         up_codes = fp32_requantize_int8(
             up_fp32,
-            _require_positive_f32(entry.get("up_output_scale"), "layer0 up scale"),
+            _require_positive_f32(entry.get("up_output_scale"), f"{label} up scale"),
         )
         self._trace(
-            "layer_0_ffn_up", up_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("up_output_scale"), "layer0 up scale"),
+            f"{prefix}_ffn_up", up_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("up_output_scale"), f"{label} up scale"
+            ),
         )
         product_i32 = silu_codes.astype(np.int32) * up_codes.astype(np.int32)
         self._trace(
-            "layer_0_ffn_multiply.i32", product_i32, dtype=np.dtype("<i4"),
-            scale=_require_positive_f32(entry.get("product_accumulator_scale"), "layer0 product scale"),
+            f"{prefix}_ffn_multiply.i32", product_i32, dtype=np.dtype("<i4"),
+            scale=_require_positive_f32(
+                entry.get("product_accumulator_scale"), f"{label} product scale"
+            ),
         )
         product_params = integer_requant.prepare_qrequant_parameters(
-            _require_positive_f32(entry.get("product_accumulator_scale"), "layer0 product scale"),
-            _require_positive_f32(entry.get("multiply_output_scale"), "layer0 multiply scale"),
+            _require_positive_f32(
+                entry.get("product_accumulator_scale"), f"{label} product scale"
+            ),
+            _require_positive_f32(
+                entry.get("multiply_output_scale"), f"{label} multiply scale"
+            ),
             0,
             "int8",
         )
         product_codes = np.asarray(
-            [integer_requant.reference_qrequant(int(value), product_params) for value in product_i32],
+            [
+                integer_requant.reference_qrequant(int(value), product_params)
+                for value in product_i32
+            ],
             dtype=np.int8,
         )
         self._trace(
-            "layer_0_ffn_multiply", product_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("multiply_output_scale"), "layer0 multiply scale"),
+            f"{prefix}_ffn_multiply", product_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("multiply_output_scale"), f"{label} multiply scale"
+            ),
         )
         down_fp32 = self._q4_linear(
-            "layer_0_ffn_down",
-            "blk.0.ffn_down.weight",
+            f"{prefix}_ffn_down",
+            f"blk.{layer}.ffn_down.weight",
             product_codes,
-            _require_positive_f32(entry.get("multiply_output_scale"), "layer0 multiply scale"),
+            _require_positive_f32(
+                entry.get("multiply_output_scale"), f"{label} multiply scale"
+            ),
         )
         residual_fp32 = self._fp32_add(mixer_fp32, down_fp32)
-        self._trace("layer_0_ffn_residual.fp32", residual_fp32, dtype=np.dtype("<f4"))
+        self._trace(
+            f"{prefix}_ffn_residual.fp32", residual_fp32, dtype=np.dtype("<f4")
+        )
         residual_codes = fp32_requantize_int8(
             residual_fp32,
-            _require_positive_f32(entry.get("residual_output_scale"), "layer0 FFN residual scale"),
+            _require_positive_f32(
+                entry.get("residual_output_scale"), f"{label} FFN residual scale"
+            ),
         )
         self._trace(
-            "layer_0_ffn_residual", residual_codes, dtype=np.dtype(np.int8),
-            scale=_require_positive_f32(entry.get("residual_output_scale"), "layer0 FFN residual scale"),
+            f"{prefix}_ffn_residual", residual_codes, dtype=np.dtype(np.int8),
+            scale=_require_positive_f32(
+                entry.get("residual_output_scale"), f"{label} FFN residual scale"
+            ),
         )
         return residual_fp32, residual_codes
 
-    def run_position_zero(self, token_id: int) -> Layer0Result:
-        """Run the implemented position-zero prefix and reset trace state."""
+    def _begin_position_zero(self, token_id: int) -> tuple[int, np.ndarray, np.ndarray]:
+        """Reset traces and materialize the shared p0 embedding boundary."""
 
         token = _require_int(token_id, "token_id", minimum=0)
         self._arrays = {}
@@ -706,11 +809,18 @@ class StaticW4A8P0Oracle:
         self._trace(
             "token_embedding", embedding_codes, dtype=np.dtype(np.int8), scale=embedding_scale
         )
+        return token, embedding_fp32, embedding_codes
+
+    def _run_layer_zero(
+        self, token: int, embedding_fp32: np.ndarray, embedding_codes: np.ndarray
+    ) -> Layer0Result:
+        """Run layer 0 after the p0 embedding boundary has been emitted."""
+
         normalized = self._rmsnorm("layer_0_mixer_norm", embedding_codes)
-        mixer_fp32, mixer_codes, state = self._shortconv_layer0(
-            normalized, embedding_fp32
+        mixer_fp32, mixer_codes, state = self._shortconv_layer(
+            0, normalized, embedding_fp32
         )
-        residual_fp32, residual_codes = self._ffn_layer0(mixer_fp32, mixer_codes)
+        residual_fp32, residual_codes = self._ffn_layer(0, mixer_fp32, mixer_codes)
         return Layer0Result(
             token_id=token,
             embedding_fp32=embedding_fp32.copy(),
@@ -720,20 +830,77 @@ class StaticW4A8P0Oracle:
             traces=tuple(self._traces),
         )
 
+    def run_position_zero(self, token_id: int) -> Layer0Result:
+        """Run the embedding and complete layer-0 position-zero prefix."""
+
+        token, embedding_fp32, embedding_codes = self._begin_position_zero(token_id)
+        return self._run_layer_zero(token, embedding_fp32, embedding_codes)
+
+    def run_position_zero_through_layer1(self, token_id: int) -> Layer0Layer1Result:
+        """Run one p0 token continuously through ShortConv layers 0 and 1.
+
+        The second mixer consumes the final FP32 and INT8 residuals generated
+        by layer 0.  The two ShortConv history buffers are independent
+        architectural state, so layer 1 starts from its own zero history at
+        p0 while the returned layer-0 state remains available for a future
+        multi-position implementation.
+        """
+
+        layers = self.plan.get("layers")
+        if (
+            not isinstance(layers, Sequence)
+            or isinstance(layers, (str, bytes))
+            or len(layers) < 2
+            or not isinstance(layers[1], Mapping)
+            or layers[1].get("kind") != "shortconv"
+        ):
+            raise LFM2StaticQuantReferenceError(
+                "position-zero layer-1 oracle requires a ShortConv layer 1"
+            )
+        token, embedding_fp32, embedding_codes = self._begin_position_zero(token_id)
+        layer0 = self._run_layer_zero(token, embedding_fp32, embedding_codes)
+        layer1_normalized = self._rmsnorm(
+            "layer_1_mixer_norm", layer0.final_residual_int8
+        )
+        mixer_fp32, mixer_codes, layer1_state = self._shortconv_layer(
+            1, layer1_normalized, layer0.final_residual_fp32
+        )
+        layer1_fp32, layer1_codes = self._ffn_layer(1, mixer_fp32, mixer_codes)
+        return Layer0Layer1Result(
+            token_id=token,
+            layer0=layer0,
+            layer1_final_residual_fp32=layer1_fp32.copy(),
+            layer1_final_residual_int8=layer1_codes.copy(),
+            layer1_shortconv_state_int32=layer1_state.copy(),
+            traces=tuple(self._traces),
+        )
+
     def trace_manifest(self) -> dict[str, Any]:
         """Return a JSON-safe summary without pretending it is full-model output."""
 
+        completed_layer1 = any(
+            trace.name.startswith("layer_1_") for trace in self._traces
+        )
+        implemented = [
+            "position_0_native_q6_embedding",
+            "layer_0_rmsnorm",
+            "layer_0_shortconv",
+            "layer_0_swiglu_ffn",
+        ]
+        if completed_layer1:
+            implemented.extend(
+                [
+                    "layer_1_rmsnorm",
+                    "layer_1_shortconv",
+                    "layer_1_swiglu_ffn",
+                ]
+            )
         return {
             "format": "lfm2_static_w4a8_cpu_oracle_trace_v1",
             "scope": {
-                "implemented": [
-                    "position_0_native_q6_embedding",
-                    "layer_0_rmsnorm",
-                    "layer_0_shortconv",
-                    "layer_0_swiglu_ffn",
-                ],
+                "implemented": implemented,
                 "not_implemented": [
-                    "layers_1_to_15",
+                    "layers_2_to_15",
                     "persistent_shortconv_across_positions",
                     "attention_kv_rope_softmax",
                     "final_norm",
@@ -783,6 +950,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", required=True, type=_path_argument, help="LFM2 GGUF")
     parser.add_argument("--plan", required=True, type=_path_argument, help="calibrated static plan JSON")
     parser.add_argument("--token-id", required=True, type=lambda value: int(value, 0))
+    parser.add_argument(
+        "--through-layer1",
+        action="store_true",
+        help="extend the position-zero trace through complete ShortConv layer 1",
+    )
     parser.add_argument("--trace-json", type=Path, help="write trace manifest JSON")
     parser.add_argument("--dump-dir", type=Path, help="write raw trace buffers")
     return parser.parse_args(argv)
@@ -792,7 +964,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = parse_args(argv)
         oracle = StaticW4A8P0Oracle.from_plan_file(args.model, args.plan)
-        result = oracle.run_position_zero(args.token_id)
+        result = (
+            oracle.run_position_zero_through_layer1(args.token_id)
+            if args.through_layer1
+            else oracle.run_position_zero(args.token_id)
+        )
         manifest = oracle.trace_manifest()
         if args.dump_dir is not None:
             manifest["trace_files"] = oracle.dump_arrays(args.dump_dir)
@@ -805,8 +981,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             "LFM2 static W4A8 CPU oracle PASS "
             f"position=0 token={result.token_id} traces={len(result.traces)} "
-            f"layer0_residual_sha256={manifest['traces'][-1]['sha256']} "
-            "scope=embedding+layer0_only",
+            f"final_residual_sha256={manifest['traces'][-1]['sha256']} "
+            f"scope={'embedding+layers0_1' if args.through_layer1 else 'embedding+layer0_only'}",
             flush=True,
         )
         return 0
@@ -822,6 +998,7 @@ if __name__ == "__main__":
 __all__ = [
     "LFM2StaticQuantReferenceError",
     "Layer0Result",
+    "Layer0Layer1Result",
     "StaticW4A8P0Oracle",
     "TensorTrace",
     "fp32_requantize_int8",

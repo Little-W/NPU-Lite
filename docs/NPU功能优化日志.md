@@ -451,3 +451,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   runner，得到 1,024/1,024 FP32 和 INT8 输出以及 3,072/3,072 state word 的逐字节通过；该 image 为
   4,405 条命令、4,937,008 reference cycle。普通单元测试覆盖 FP32 nearest-even/saturation、gamma
   量化、Q6 group 顺序、Q4 block-dot 和 RMSNorm 边界；启用真实验证时共 7 项通过。
+
+### LFM 静态 W4A8 CPU oracle（position 0 / 连续 layer 0--1）
+
+- oracle 扩展为 `run_position_zero_through_layer1()` 和 CLI `--through-layer1`。它将 layer-0 的
+  final FP32/INT8 residual 直接作为 layer-1 ShortConv mixer 输入，依照每层独立的 ShortConv state ABI
+  在 position 0 为 layer 0、layer 1 分别建立零历史；整个两层前缀产生 **52** 个 trace。跨 token 的 state
+  shift、layer 2..15、Attention/RoPE/Softmax、final norm、LM head 与 argmax 仍未实现，manifest 继续标记
+  `whole_model_equivalent=false`。
+- 新增 `compiler/tests/lfm2_p0_two_shortconv_layers_cmodel_runner.c`。它不使用隔离的 first-layer
+  artifact，而是在同一个 CModel、L1 和 DDR 会话中先执行一次真实 NPU state-init（10 条命令），再截取并执行
+  真实 `position_00.cmd128.bin` 的前 **8,803** 条命令：embedding 11 条、position handoff 1 条、layer 0
+  的 `[12, 4407)` 共 4,395 条、layer 1 的 `[4407, 8803)` 共 4,396 条。因而 layer 1 从
+  `residual_a`（FP32 `0x68000`、INT8 `0x6a000`）读取 layer-0 实际写入值，并保留独立 state0
+  `0x80000` 和 state1 `0x83000`；layer-1 输出写入 `residual_b`（FP32 `0x69000`、INT8 `0x6a400`）。
+- 对 token `1`，连续 runner 对 layer 0 和 layer 1 的各 1,024 个 FP32/INT8 residual 与各 3,072 个
+  ShortConv state word 均逐字节通过；累计至 layer 0（含 state-init）为 **4,967,796** reference cycle，
+  累计至 layer 1 为 **9,846,922** cycle。layer-1 最终 INT8 residual SHA-256 为
+  `69ad8eb163615c19fba1ab095aa143e60fe01514be18c65d1dfa52cf2e759ef0`。启用真实 artifact 后
+  `compiler.tests.test_lfm2_static_quant_reference` 共 **8/8** 通过；已有隔离 layer-0 门禁仍保留并通过。

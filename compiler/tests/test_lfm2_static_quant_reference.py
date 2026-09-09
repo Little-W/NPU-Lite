@@ -2,8 +2,8 @@
 
 The always-on cases validate the arithmetic contracts without a 219 MiB GGUF.
 Set ``NPU_RUN_LFM2_STATIC_QUANT_REFERENCE=1`` on a machine holding the local
-LFM checkpoint and calibrated static plan to execute the real position-zero
-embedding + complete layer-0 oracle path.
+LFM checkpoint and calibrated static images to execute the real position-zero
+embedding + complete layer-0/layer-1 oracle path.
 """
 
 from __future__ import annotations
@@ -46,6 +46,16 @@ FIRST_LAYER_PLAN = FIRST_LAYER_DIRECTORY / "lfm2.first_complete_layer.plan.json"
 FIRST_LAYER_COMMANDS = FIRST_LAYER_DIRECTORY / "lfm2.first_complete_layer.cmd.bin"
 FIRST_LAYER_WEIGHTS = FIRST_LAYER_DIRECTORY / "lfm2.first_complete_layer.weights.bin"
 EMBEDDING = FIRST_LAYER_DIRECTORY / "lfm2.embedding.bin"
+P0_DIRECTORY = WORK / "lfm2_cmodel_chat_qlt1_ordered_20260909"
+P0_PLAN = P0_DIRECTORY / "shared_plan_qlt1.json"
+P0_COMMANDS = P0_DIRECTORY / "position_00.cmd128.bin"
+P0_STATE_INIT = (
+    WORK
+    / "lfm2_static_decode_t17_qlt1_20260909/lfm2.decode_t17.state_init.cmd128.bin"
+)
+P0_WEIGHTS = WORK / "lfm2_static_decode_t17_qlt1_20260909/lfm2.weights.bin"
+P0_EMBEDDING = WORK / "lfm2_static_decode_t17_20260909/lfm2.embedding.bin"
+P0_KV_ROPE = WORK / "lfm2_static_decode_t17_20260909/lfm2.kv_rope.bin"
 RUN_REAL = os.environ.get("NPU_RUN_LFM2_STATIC_QUANT_REFERENCE") == "1"
 
 
@@ -58,6 +68,21 @@ def _complete_layer_artifacts_are_available() -> bool:
             FIRST_LAYER_COMMANDS,
             FIRST_LAYER_WEIGHTS,
             EMBEDDING,
+        )
+    )
+
+
+def _two_layer_artifacts_are_available() -> bool:
+    return all(
+        path.is_file()
+        for path in (
+            MODEL,
+            P0_PLAN,
+            P0_COMMANDS,
+            P0_STATE_INIT,
+            P0_WEIGHTS,
+            P0_EMBEDDING,
+            P0_KV_ROPE,
         )
     )
 
@@ -214,6 +239,101 @@ class LFM2StaticQuantReferenceTests(unittest.TestCase):
             )
         self.assertIn(
             "1024/1024 FP32 and INT8 outputs plus 3072/3072 state words correct",
+            completed.stdout,
+        )
+
+    @unittest.skipUnless(
+        RUN_REAL and _two_layer_artifacts_are_available(),
+        "set NPU_RUN_LFM2_STATIC_QUANT_REFERENCE=1 with local p0 two-layer artifacts",
+    )
+    def test_real_position_zero_layer1_matches_continuous_cmodel_prefix(self) -> None:
+        """Gate p0 layer 1 against the deployed ping-pong L1 ABI.
+
+        Unlike the isolated layer-0 artifact, this uses the beginning of the
+        real p0 static token image: state-init executes once, then the command
+        prefix runs embedding, layer 0 and layer 1 in one CModel/L1/DDR
+        session.  Layer 1 therefore receives the actual layer-0 residual in
+        its L1 input slots, while its own independent ShortConv history starts
+        from the session initializer's zero state.
+        """
+
+        c_compiler = shutil.which("cc")
+        make = shutil.which("make")
+        if c_compiler is None or make is None:
+            self.skipTest("C compiler or make is unavailable")
+        repository = ROOT.parent
+        cmodel = repository / "cmodel"
+        library = cmodel / "build/libnpu_cmodel.a"
+        subprocess.run(
+            [make, "-C", str(cmodel), "build/libnpu_cmodel.a"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with tempfile.TemporaryDirectory(prefix="lfm2_static_w4a8_oracle_p0_") as temporary:
+            case = Path(temporary)
+            reference = oracle.StaticW4A8P0Oracle.from_plan_file(MODEL, P0_PLAN)
+            result = reference.run_position_zero_through_layer1(1)
+            trace_files = reference.dump_arrays(case / "oracle")
+            self.assertEqual(result.layer0.final_residual_fp32.shape, (1024,))
+            self.assertEqual(result.layer1_final_residual_fp32.shape, (1024,))
+            self.assertEqual(result.layer1_shortconv_state_int32.shape, (4, 3, 256))
+            self.assertIn(
+                "layer_1_ffn_residual",
+                [trace.name for trace in result.traces],
+            )
+            runner = case / "lfm2_p0_two_shortconv_layers_cmodel_runner"
+            subprocess.run(
+                [
+                    c_compiler,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wpedantic",
+                    "-I",
+                    str(cmodel / "include"),
+                    str(ROOT / "tests/lfm2_p0_two_shortconv_layers_cmodel_runner.c"),
+                    str(library),
+                    "-lm",
+                    "-o",
+                    str(runner),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            completed = subprocess.run(
+                [
+                    str(runner),
+                    str(P0_STATE_INIT),
+                    str(P0_COMMANDS),
+                    str(P0_EMBEDDING),
+                    str(P0_WEIGHTS),
+                    str(P0_KV_ROPE),
+                    "1",
+                    str(case / "oracle" / trace_files["layer_0_ffn_residual.fp32"]),
+                    str(case / "oracle" / trace_files["layer_0_ffn_residual"]),
+                    str(
+                        case
+                        / "oracle"
+                        / trace_files["layer_0_shortconv_state_update"]
+                    ),
+                    str(case / "oracle" / trace_files["layer_1_ffn_residual.fp32"]),
+                    str(case / "oracle" / trace_files["layer_1_ffn_residual"]),
+                    str(
+                        case
+                        / "oracle"
+                        / trace_files["layer_1_shortconv_state_update"]
+                    ),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        self.assertIn(
+            "layer0 and layer1 1024/1024 FP32/INT8 plus 3072/3072 state words correct",
             completed.stdout,
         )
 
