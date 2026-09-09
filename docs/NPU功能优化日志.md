@@ -662,3 +662,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `ILLEGAL_OPCODE`，错误码为 `0x6001ff46`。
 - 新增 Scheduler 回归，确认 `DIRECT_GEMM` 通过指令准入并进入描述符取数，
   同时保留非法操作码的拒绝检查。
+
+### Qwen2.5-0.5B W4A8 静态 activation/output 校准
+
+- 新增 `compiler/tvm_backend/qwen25_w4a8_calibration.py`，固定在 conda
+  `tf_2_18` 中以 CPU FP32 执行官方 dense
+  `Qwen/Qwen2.5-0.5B-Instruct`。校准输入是单轮用户“你好”的 30-token
+  ChatML 序列，前向结束后以 greedy argmax 记录参考首 token。
+- 工具覆盖 24 层的 `q/k/v/o/gate/up/down` 共 168 个量化 Linear，
+  同时采集每个 Linear 的输入/输出以及 embedding、decoder layer、attention、
+  RMSNorm、SiLU、MLP、final norm 和 logits 等关键边界，共 531 个张量记录。
+  每条记录包含名称、层号、shape、有限值范围、binary32 per-tensor INT8 scale
+  和对称 `zero_point=0`；量化范围为 `[-127,127]`，保留 5% headroom，
+  零张量也使用有限正 scale。
+- 输出为排序、无时间戳的
+  `transformer_npu.qwen25_w4a8_calibration.v1` JSON，包含 checkpoint 文件
+  SHA-256、格式/工具/运行库版本和整体 calibration SHA-256。本地真实校准的
+  首 token 为 **108386**，文本为“你好”；产物写入
+  `.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json`，连续两次运行的文件
+  SHA-256 均为
+  `dd4ce087812893fa13ffb32cd3ec525e40bc0305f641d74d45ed7b0b615b3a87`。
+- 新增 5 项小型合成回归，覆盖 scale 边界、ChatML token 结构归一、
+  7 类 Linear 与关键中间结果 hook 覆盖、非有限值拒绝、确定性 JSON 与 hash
+  校验；`conda run -n tf_2_18 python -m unittest
+  compiler.tests.test_qwen25_w4a8_calibration -v` 全部通过。
