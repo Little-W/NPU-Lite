@@ -653,3 +653,12 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   解析的问题，并确保 Matrix Engine 与 Direct Array 测试使用同一套重量化实现。
 - 该修正只补齐构建依赖，不改变指令或数据通路语义；`make -C rtl/engines
   matrix-direct-array` 的完整功能回归重新通过。
+
+### 周期级 Scheduler 补齐 Direct Matrix 操作码
+
+- 修正周期级 CModel 的 Matrix 操作码准入上限：`DIRECT_GEMM (0x46)`
+  已在 RTL 和 Wire Decode 中定义，但 Scheduler CModel 仍停留在
+  `GEMM_ACCUM_HOLD (0x45)`，会将编译器生成的 Direct Matrix 指令错误拒绝为
+  `ILLEGAL_OPCODE`，错误码为 `0x6001ff46`。
+- 新增 Scheduler 回归，确认 `DIRECT_GEMM` 通过指令准入并进入描述符取数，
+  同时保留非法操作码的拒绝检查。

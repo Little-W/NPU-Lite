@@ -1565,6 +1565,17 @@ static int tc_test_scheduler_generated_error_info(void)
                    NPU_TS_ERROR_STAGE_TASK_SCHEDULER,
                    NPU_STATUS_ILLEGAL_OPCODE, 0xffu));
 
+    /* DIRECT_GEMM is part of the RTL Matrix opcode set and must reach DFU. */
+    npu_ts_cycle_init(&model);
+    tc_make_cmd(TC_DESC_ADDR, 55u, NPU_ENGINE_MATRIX,
+                NPU_MATRIX_DIRECT_GEMM, 0u,
+                TC_NONE, TC_NONE, TC_NONE, &low, &high);
+    TC_CALL(tc_submit(&model, low, high));
+    task = npu_ts_cycle_find_task(&model, 55u);
+    TEST_CHECK(task != (const npu_ts_task_entry_t *)0);
+    TEST_CHECK(task->status == NPU_STATUS_BUSY);
+    TEST_CHECK(task->state != NPU_TS_TASK_COMMIT);
+
     /* Waiting on an unreserved event is a CMD resource error. */
     npu_ts_cycle_init(&model);
     tc_make_cmd(TC_DESC_ADDR, 52u, NPU_ENGINE_DMA,
