@@ -165,6 +165,15 @@ module npu_task_scheduler #(
   logic [2:0]    task_error_stage_q  [TASK_SLOTS];
   logic          task_notify_q       [TASK_SLOTS];
   logic          task_event_published_q [TASK_SLOTS];
+  /*
+   * A completion scan spans TASK_SLOTS cycles.  Remember a slot as soon as
+   * it is selected for the completion holding register, and keep it reserved
+   * until ACK releases the task.  Without this bit, a scan snapshot taken
+   * before completion_ready clears task_notify_q can nominate the same task
+   * again after its first ACK.  The duplicate then leaves a sequencer ACK
+   * aimed at an already-free command ID and deadlocks long static programs.
+   */
+  logic          task_completion_reserved_q [TASK_SLOTS];
 
   /*
    * Fault address and progress are written only by terminal engine
@@ -1398,7 +1407,8 @@ module npu_task_scheduler #(
     event_publish_eligible_mask = '0;
     control_eligible_mask       = '0;
     for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
-      completion_eligible_mask[slot] = task_notify_q[slot];
+      completion_eligible_mask[slot] = task_notify_q[slot] &&
+                                       !task_completion_reserved_q[slot];
       event_publish_eligible_mask[slot] =
         task_notify_q[slot] &&
         !task_event_published_q[slot] &&
@@ -2272,6 +2282,7 @@ module npu_task_scheduler #(
         task_error_stage_q[slot]  <= 3'd0;
         task_notify_q[slot]       <= 1'b0;
         task_event_published_q[slot] <= 1'b0;
+        task_completion_reserved_q[slot] <= 1'b0;
         ctl_fence_target_rank_q[slot] <= '0;
         ctl_fence_snapshot_status_q[slot] <= NPU_STATUS_SUCCESS;
       end
@@ -2318,6 +2329,7 @@ module npu_task_scheduler #(
           task_notify_q[ctl_ack_slot_q]     <= 1'b0;
           task_error_stage_q[ctl_ack_slot_q] <= 3'd0;
           task_event_published_q[ctl_ack_slot_q] <= 1'b0;
+          task_completion_reserved_q[ctl_ack_slot_q] <= 1'b0;
           task_predecessor_mask_q[ctl_ack_slot_q] <= '0;
           ctl_ack_release_q                 <= 1'b0;
         end
@@ -2599,6 +2611,7 @@ module npu_task_scheduler #(
         task_error_stage_q[cmd_admit_slot_q] <=
           cmd_accept_static_valid ? 3'd0 : 3'd6;
         task_notify_q[cmd_admit_slot_q] <= !cmd_accept_static_valid;
+        task_completion_reserved_q[cmd_admit_slot_q] <= 1'b0;
         task_event_published_q[cmd_admit_slot_q] <=
           !cmd_accept_static_valid ||
           (cmd_admit_signal_resolved == NPU_EVENT_NONE) ||
@@ -2902,6 +2915,7 @@ module npu_task_scheduler #(
                    task_event_published_q[completion_select]) begin
         completion_hold_valid_q <= 1'b1;
         completion_hold_slot_q  <= completion_select;
+        task_completion_reserved_q[completion_select] <= 1'b1;
       end
 
       if (task_ack_valid_i && task_ack_ready_o) begin
@@ -2909,6 +2923,7 @@ module npu_task_scheduler #(
         task_notify_q[ack_select]     <= 1'b0;
         task_error_stage_q[ack_select] <= 3'd0;
         task_event_published_q[ack_select] <= 1'b0;
+        task_completion_reserved_q[ack_select] <= 1'b0;
         task_predecessor_mask_q[ack_select] <= '0;
       end
 
@@ -2949,6 +2964,7 @@ module npu_task_scheduler #(
         ctl_ack_release_q        <= 1'b0;
         for (int unsigned slot = 0; slot < TASK_SLOTS; slot++) begin
           task_predecessor_mask_q[slot] <= '0;
+          task_completion_reserved_q[slot] <= 1'b0;
           if ((task_state_q[slot] != NPU_TASK_FREE) &&
               !terminal_state(task_state_q[slot])) begin
             task_state_q[slot]      <= NPU_TASK_ERROR;

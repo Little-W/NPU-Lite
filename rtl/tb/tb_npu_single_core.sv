@@ -210,7 +210,7 @@ module tb_npu_single_core;
     logic [31:0] system_bus_write_handshakes;
     logic system_bus_protocol_error;
 
-    logic [127:0] command_words [0:7];
+    logic [127:0] command_words [0:31];
 `ifdef NPU_TRANSFORMER_E2E
 `ifdef NPU_TVM_MODEL_E2E
     localparam int unsigned TB_TRANSFORMER_COMMANDS = 4096;
@@ -2701,7 +2701,7 @@ module tb_npu_single_core;
         system_dma_write_check_q = 1'b0;
 
         /*
-         * Execute four commands directly from system memory.  Command zero
+         * Execute twenty commands directly from system memory.  Command zero
          * starts a DMA while the sequencer fetches the remaining NOPs, so
          * this also exercises transaction-level sharing of the NPU M2 port.
          */
@@ -2713,13 +2713,13 @@ module tb_npu_single_core;
             6'd5, 10'h120, NPU_DTYPE_INT8, command_payload,
             8'hff, 8'hff, 8'hff
         );
-        for (int unsigned index = 1; index < 4; index++) begin
+        for (int unsigned index = 1; index < 20; index++) begin
             command_words[index] = make_command(
                 6'd0, 10'(10'h120 + index), NPU_DTYPE_INT8, 80'd0,
                 8'hff, 8'hff, 8'hff
             );
         end
-        for (int unsigned index = 0; index < 4; index++) begin
+        for (int unsigned index = 0; index < 20; index++) begin
             u_system_memory.write_u64(
                 64'h3800 + 64'(index * 16), command_words[index][63:0]
             );
@@ -2728,7 +2728,7 @@ module tb_npu_single_core;
             );
         end
         axi_write_single(CSR_PROGRAM_ADDR, 64'h3800, 8'hff);
-        axi_write_single(CSR_PROGRAM_COMMAND_COUNT, 64'd4, 8'hff);
+        axi_write_single(CSR_PROGRAM_COMMAND_COUNT, 64'd20, 8'hff);
         axi_write_single(CSR_PROGRAM_CONTROL, 64'd1, 8'hff);
         for (reset_wait_cycles = 0;
              reset_wait_cycles < 5000;
@@ -2753,10 +2753,10 @@ module tb_npu_single_core;
         check(control_status[2:0] == 3'b010,
               "static program status is incorrect");
         axi_read_single(CSR_PROGRAM_SUBMITTED, control_status);
-        check(control_status[31:0] == 32'd4,
+        check(control_status[31:0] == 32'd20,
               "static program submitted count is incorrect");
         axi_read_single(CSR_PROGRAM_COMPLETED, control_status);
-        check(control_status[31:0] == 32'd4,
+        check(control_status[31:0] == 32'd20,
               "static program completed count is incorrect");
         check(dut.task_occupancy == 16'd0,
               "static program did not automatically ACK its tasks");
@@ -2942,16 +2942,16 @@ module tb_npu_single_core;
             system_bus_read_handshakes,
             system_bus_write_handshakes
         );
-        check(system_bus_read_handshakes == 32'd10,
+        check(system_bus_read_handshakes == 32'd42,
               "system-bus read count does not include program and DMA beats");
         check(system_bus_write_handshakes == 32'd1,
               "system-bus write count does not include the DMA write beat");
         check(!system_bus_protocol_error,
               "system-bus AXI model detected a protocol error");
-        check(cfe_low_word_count_q == 32'd13,
-              "CFE did not receive thirteen command low words");
-        check(cfe_high_word_count_q == 32'd13,
-              "CFE did not receive thirteen command high words");
+        check(cfe_low_word_count_q == 32'd29,
+              "CFE did not receive twenty-nine command low words");
+        check(cfe_high_word_count_q == 32'd29,
+              "CFE did not receive twenty-nine command high words");
         check(!cfe_expect_high_q, "CFE ended with an unmatched low word");
         check(!wdt_reset_req_o, "watchdog unexpectedly requested reset");
         check(!(irq_done_o || irq_exception_o || irq_error_o),
@@ -3001,7 +3001,7 @@ module tb_npu_single_core;
               "NPU did not become idle after soft reset");
 
         $display(
-            "TB_SYSTEM_PASS commands=8 system_reads=%0d system_writes=%0d matrix_l1=%0d vector_l1=%0d",
+            "TB_SYSTEM_PASS static_commands=20 system_reads=%0d system_writes=%0d matrix_l1=%0d vector_l1=%0d",
             system_bus_read_handshakes,
             system_bus_write_handshakes, matrix_l1_handshakes_q,
             vector_l1_handshakes_q
