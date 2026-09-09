@@ -395,3 +395,29 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   compiler.tests.test_lfm2_cmodel_chat` 通过 **15/15**；它覆盖合法流式会话、prompt/feedback/position
   违规、四个 PASS 计数不一致、缺失 PASS 字段以及缺失/非零 weight-window contract。配套 position-package
   与 CModel session runner 回归共 **7/7** 通过。
+
+### LFM2 原生 GGUF float32 reference 对话后端
+
+- `LFM2Reference` 现在将原有 calibration 与 `predict_next_token()` 收敛到同一份
+  `_evaluate()` 原生 GGUF 执行图。前者保留所有 activation range 记录并生成 W4A8 calibration；后者只用
+  no-op recorder 跳过这些统计，仍逐层读取 Q4_0/Q6_K tensor、执行相同 float32 方程并完成原生 LM-head
+  Argmax。它不调用 CModel、cmd128 或 NPU runtime，避免 reference 与 calibration 的模型方程重复实现。
+- 新增 `compiler/examples/lfm2_350m/lfm2_reference_chat.py`。它复用 CModel terminal 的
+  `LFM2Tokenizer`、`ChatMessage`、ChatML render、完整 turn 裁剪和 ByteLevel incremental UTF-8 decoder，
+  但逐 token 调用原生 `predict_next_token()`。每轮只在完整成功后把 raw assistant IDs 写回历史；EOS/
+  `<|im_end|>` 会记入诊断 `raw_ids`，不会作为下一轮 assistant 内容。它支持 `--model`、`--device cpu|cuda`、
+  `--prompt`、交互 `/help`/`/clear`/`/exit`，并报告首个 `next_token`、raw IDs、prompt/generated token 数和
+  host wall time。
+- 真实本机 GGUF 测试使用 `--device cpu --max-new-tokens 2 --prompt '你好'`：ChatML prompt 为
+  `[1, 6, 6423, 708, 11754, 6400, 7, 708, 6, 64015, 708]`，原生 float32 reference 得到 raw IDs
+  `6400,4491`，增量输出为 `好�`，host wall 为 **4.789662 s**。这是原生量化 checkpoint 的两 token
+  数值基线，不构成语言质量通过，也不能与 QLT1 W4A8 CModel 的 `37378,7592` 视为应当相同的结果；后续可据此
+  定位 tokenizer、native reference、W4A8 lowering 和 CModel 之间的差异。
+- 同一“你好”前缀还直接比较了旧 calibration API 与新的无 range-collection predictor：两者均输出
+  token **6400**，且 profile 的 `reference_next_token_id` 也是 **6400**。这验证共享 `_evaluate()` 在该真实
+  GGUF 输入上的 Argmax 保持一致；它不是对更长上下文或语言质量的完整验证。
+- `PYTHONPATH=compiler/tvm_backend:compiler/traditional python3 -m unittest -v
+  compiler.tests.test_lfm2_reference_calibrate compiler.tests.test_lfm2_reference_chat` 通过 **10/10**。
+  覆盖 shared evaluator 入口、原生 predictor contract、partial assistant prefix、跨轮 raw-ID ChatML、EOS 边界、
+  UTF-8 分片流式输出、history rollback 和 context reservation。reference 每个 token 重算完整保留前缀，故它的
+  host 时间不代表 CModel/RTL/SoC cycle 或 NPU token/s。

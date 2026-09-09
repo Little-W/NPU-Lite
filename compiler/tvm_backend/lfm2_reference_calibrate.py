@@ -240,6 +240,25 @@ class RangeRecorder:
         return value
 
 
+class _NoopRecorder:
+    """Keep the native reference equations usable outside calibration.
+
+    The chat reference needs the same float32 GGUF execution graph as the
+    calibration tool, but collecting an absolute maximum after every graph
+    boundary would add unnecessary device synchronizations.  This recorder
+    deliberately has the small common interface used by ``LFM2Reference``;
+    it does not alter tensors or model equations.
+    """
+
+    @staticmethod
+    def activation(_name: str, value: torch.Tensor) -> torch.Tensor:
+        return value
+
+    @staticmethod
+    def linear_input(_name: str, value: torch.Tensor) -> torch.Tensor:
+        return value
+
+
 class LFM2Reference:
     def __init__(self, path: str | Path, *, device: str = "auto") -> None:
         self.path = Path(path)
@@ -276,7 +295,7 @@ class LFM2Reference:
 
     def _linear(
         self,
-        recorder: RangeRecorder,
+        recorder: RangeRecorder | _NoopRecorder,
         name: str,
         value: torch.Tensor,
     ) -> torch.Tensor:
@@ -305,7 +324,7 @@ class LFM2Reference:
         self,
         layer: int,
         value: torch.Tensor,
-        recorder: RangeRecorder,
+        recorder: RangeRecorder | _NoopRecorder,
     ) -> torch.Tensor:
         prefix = f"blk.{layer}.shortconv"
         projection_name = f"{prefix}.in_proj.weight"
@@ -345,7 +364,7 @@ class LFM2Reference:
         layer: int,
         value: torch.Tensor,
         positions: torch.Tensor,
-        recorder: RangeRecorder,
+        recorder: RangeRecorder | _NoopRecorder,
     ) -> torch.Tensor:
         prefix = f"blk.{layer}"
         kv_heads = self.kv_heads[layer]
@@ -411,13 +430,22 @@ class LFM2Reference:
         return recorder.activation(f"layer_{layer}_attention_output", output)
 
     @torch.inference_mode()
-    def calibrate(
+    def _evaluate(
         self,
         token_ids: Sequence[int],
         *,
         headroom: float = DEFAULT_HEADROOM,
         vocabulary_chunk: int = 2048,
-    ) -> tuple[dict[str, Any], int]:
+        collect_profile: bool,
+    ) -> tuple[dict[str, Any] | None, int]:
+        """Execute the native GGUF graph once and select its final Argmax.
+
+        ``calibrate()`` and the host reference chat share this implementation
+        so they cannot drift in tokenizer-independent model math.  The chat
+        path disables range collection only; it still loads the checkpoint's
+        Q4_0/Q6_K tensors and executes every published LFM2 equation.
+        """
+
         if not token_ids:
             raise LFM2CalibrationError("calibration requires at least one token")
         vocab = int(self.model.metadata["lfm2.vocab_size"])
@@ -425,7 +453,8 @@ class LFM2Reference:
             raise LFM2CalibrationError("calibration token is outside the vocabulary")
         if vocabulary_chunk < 16:
             raise LFM2CalibrationError("vocabulary chunk must be at least 16")
-        recorder = RangeRecorder()
+        recorder: RangeRecorder | _NoopRecorder
+        recorder = RangeRecorder() if collect_profile else _NoopRecorder()
         token_tensor = torch.tensor(token_ids, dtype=torch.long, device=self.device)
         embedding_rows = self.weights.q6_rows(
             "token_embd.weight", 0, vocab
@@ -497,6 +526,8 @@ class LFM2Reference:
         recorder.linear_input("token_embd.weight", value[-1:])
         best_value = -float("inf")
         best_token = 0
+        best_value_tensor: torch.Tensor | None = None
+        best_token_tensor: torch.Tensor | None = None
         logit_maximum = 0.0
         final_value = value[-1:]
         for first in range(0, vocab, vocabulary_chunk):
@@ -504,14 +535,33 @@ class LFM2Reference:
             weight = self.weights.q6_rows("token_embd.weight", first, count)
             logits = torch.matmul(final_value, weight.transpose(0, 1)).reshape(-1)
             local_value, local_index = torch.max(logits, dim=0)
-            candidate = float(local_value.cpu())
-            if candidate > best_value:
-                best_value = candidate
-                best_token = first + int(local_index.cpu())
-            logit_maximum = max(
-                logit_maximum, float(torch.amax(torch.abs(logits)).cpu())
-            )
+            if collect_profile:
+                candidate = float(local_value.cpu())
+                if candidate > best_value:
+                    best_value = candidate
+                    best_token = first + int(local_index.cpu())
+                logit_maximum = max(
+                    logit_maximum, float(torch.amax(torch.abs(logits)).cpu())
+                )
+            else:
+                candidate_token = local_index + first
+                if best_value_tensor is None:
+                    best_value_tensor = local_value
+                    best_token_tensor = candidate_token
+                else:
+                    better = local_value > best_value_tensor
+                    best_value_tensor = torch.maximum(best_value_tensor, local_value)
+                    assert best_token_tensor is not None
+                    best_token_tensor = torch.where(
+                        better, candidate_token, best_token_tensor
+                    )
             del weight, logits
+        if not collect_profile:
+            assert best_token_tensor is not None
+            best_token = int(best_token_tensor.cpu())
+            return None, best_token
+
+        assert isinstance(recorder, RangeRecorder)
         recorder.maxima["language_model_head"] = logit_maximum
         recorder.maxima["next_token"] = float(best_token)
 
@@ -549,6 +599,44 @@ class LFM2Reference:
             "reference_next_token_id": best_token,
         }
         return result, best_token
+
+    def calibrate(
+        self,
+        token_ids: Sequence[int],
+        *,
+        headroom: float = DEFAULT_HEADROOM,
+        vocabulary_chunk: int = 2048,
+    ) -> tuple[dict[str, Any], int]:
+        """Collect calibration ranges and the native final-token Argmax."""
+
+        profile, token = self._evaluate(
+            token_ids,
+            headroom=headroom,
+            vocabulary_chunk=vocabulary_chunk,
+            collect_profile=True,
+        )
+        assert profile is not None
+        return profile, token
+
+    def predict_next_token(
+        self,
+        token_ids: Sequence[int],
+        *,
+        vocabulary_chunk: int = 2048,
+    ) -> int:
+        """Return the native GGUF float32 greedy next-token prediction.
+
+        This is intentionally a reference path: it recomputes the retained
+        causal prefix, does not use CModel or generated NPU instructions, and
+        does not synthesize a response from text rules.
+        """
+
+        _profile, token = self._evaluate(
+            token_ids,
+            vocabulary_chunk=vocabulary_chunk,
+            collect_profile=False,
+        )
+        return token
 
 
 def write_calibration(

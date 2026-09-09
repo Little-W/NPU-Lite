@@ -3,6 +3,7 @@ from __future__ import annotations
 import struct
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,18 @@ class LFM2ReferenceCalibrationTests(unittest.TestCase):
                 lfm2_reference_calibrate.symmetric_int8_scale(
                     maximum, headroom
                 )
+
+    def test_predict_next_token_uses_the_shared_native_evaluator_without_profile(self) -> None:
+        reference = object.__new__(lfm2_reference_calibrate.LFM2Reference)
+        with mock.patch.object(
+            reference, "_evaluate", return_value=(None, 123)
+        ) as evaluate:
+            self.assertEqual(
+                reference.predict_next_token([1, 2], vocabulary_chunk=64), 123
+            )
+        evaluate.assert_called_once_with(
+            [1, 2], vocabulary_chunk=64, collect_profile=False
+        )
 
     @unittest.skipUnless(MODEL.exists(), "local LFM2.5 GGUF is unavailable")
     def test_vectorized_native_decoders_match_scalar_reference(self) -> None:
