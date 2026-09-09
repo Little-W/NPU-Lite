@@ -27,6 +27,8 @@ module tb_npu_complex_engine;
   integer round_index;
   integer hold_index;
   integer qact256_cycles;
+  integer qact_lut_build_cycles;
+  integer qact_lut_hit_cycles;
 
   wire unused_complex_write_intent;
   wire [19:0] unused_complex_write_intent_addr;
@@ -1262,6 +1264,77 @@ module tb_npu_complex_engine;
       $signed(l1.mem['h7204])
     );
 
+    // Exhaustively preserve legacy RTL semantics before enabling the static
+    // QLT1 cache.  Raw byte 0 maps to signed -128 and raw byte 255 maps to
+    // +127, so this catches both table-index ordering and zero-point errors.
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      l1.mem['h7800 + round_index] = round_index[7:0];
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h7a00, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7400);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact256_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex raw-domain QACT progress %0d expected 256",
+             done_progress);
+
+    // QLT1 requests a table built from the exact legacy math sequence once
+    // for this static record.  The first launch includes that build; the
+    // second launch proves the per-layer table cache is reused.
+    l1_put32('h7400, 32'h3154_4c51);
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h7c00, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7400);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact_lut_build_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QLT1 build progress %0d expected 256",
+             done_progress);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      if (l1.mem['h7c00 + round_index] != l1.mem['h7a00 + round_index])
+        $fatal(1,
+          "complex QLT1 table mismatch at raw byte %0d legacy=%0d lut=%0d",
+          round_index,
+          $signed(l1.mem['h7a00 + round_index]),
+          $signed(l1.mem['h7c00 + round_index]));
+
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h7e00, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9055);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7400);
+    submit_and_measure(NPU_STATUS_SUCCESS, qact_lut_hit_cycles);
+    if (done_progress != 256)
+      $fatal(1, "complex QLT1 hit progress %0d expected 256",
+             done_progress);
+    for (round_index = 0; round_index < 256;
+         round_index = round_index + 1)
+      if (l1.mem['h7e00 + round_index] != l1.mem['h7a00 + round_index])
+        $fatal(1, "complex QLT1 cache mismatch at raw byte %0d", round_index);
+    if (qact_lut_hit_cycles >= qact256_cycles / 8)
+      $fatal(1, "complex QLT1 hit latency %0d did not beat legacy %0d",
+             qact_lut_hit_cycles, qact256_cycles);
+    $display(
+      "COMPLEX_QACT_LUT_INT8_256 legacy=%0d build=%0d hit=%0d",
+      qact256_cycles, qact_lut_build_cycles, qact_lut_hit_cycles
+    );
+
     l1.mem['h550] = -8'sd7;
     l1.mem['h551] = -8'sd7;
     l1.mem['h552] = -8'sd7;
@@ -1460,7 +1533,9 @@ module tb_npu_complex_engine;
   end
 
   initial begin
-    #2ms;
+    // The exhaustive legacy/QLT1 equivalence run contains three additional
+    // 256-element SiLU launches, including one cache population pass.
+    #6ms;
     $fatal(1, "tb_npu_complex_engine global timeout");
   end
 endmodule

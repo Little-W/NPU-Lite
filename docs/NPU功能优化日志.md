@@ -253,3 +253,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - `lfm2_soc_decode_runner.py` 生成的 config/session ABI 新增 `wait_mode`、`interrupt_context` 和 `wait_for_interrupt`。默认零值 `LFM2_350M_DECODE_SOC_WAIT_POLL` 保留原来的 `npu_drv_program_wait(driver, poll_limit, ...)` 有界 MMIO 轮询；调用方只在 `LFM2_350M_DECODE_SOC_WAIT_INTERRUPT` 下提供回调。该回调接收固定的 `NPU_DRV_PROGRAM_COMPLETION_ID`，用于等待平台已经观察到的 NPU Program 完成中断或报告平台失败。
 - IRQ 模式在 runner 初始化时清除并使能 NPU IRQ；每次 program launch 后先做一次单拍状态检查，避免 launch 与 sleep 间漏掉完成，再调用平台回调。每次唤醒都由 runner ACK NPU IRQ 并重新读取 `PROGRAM_STATUS`，因此错误、陈旧或无关 IRQ 不会直接当作 program 成功；状态检查/唤醒尝试次数受原 `poll_limit` 限制。退出和初始化失败路径均关闭已使能 IRQ。该接口尚未修改 SoC PLIC、trap/WFI 或应用启动代码，当前仍需要调用方在后续集成中提供实际等待回调。
 - 此修改不改变 cmd128、program address/count、DDR package layout、GADDR 或每 token 的 4-byte L1 输入/4-byte Argmax 输出。`python3 compiler/tests/test_lfm2_soc_decode_runner.py` 的 8 项回归通过：默认模式执行 state-init 与 token program 时零次 IRQ 寄存器写、仍保持相同 program address/count；模拟 IRQ 模式实际经 callback 唤醒一次，验证 enable/ACK/disable 生命周期以及相同 token program launch。测试还逐字段比较生成 manifest 的 DDR layout 与 parser 结果，防止等待方式意外重排部署地址。
+
+### 静态 INT8 SiLU QLT1 缓存路径
+
+- Complex 的通用 `QAT1` 量化激活记录保持原有 FP 微码语义。新增同为 64 byte 参数格式的 `QLT1` magic，仅接受 `SiLU + INT8→INT8` 的静态参数记录；它不改变现有描述符、L1 地址或普通动态量化 ABI。
+- 对新的参数组，controller 先用**同一套既有 RTL FP 微码**枚举原始有符号 INT8 `-128..127`，写入 256×8 bit 分布式 LUT，并以参数记录前七个 word 作为 cache key。随后同 key 的 SiLU 分片将 L1 读出的 raw INT8 编码直接查表再走既有单元素写回，因此不会依赖 Python/libm 的 sigmoid 近似，也不会影响 `QAT1` 回退路径。
+- `make -C rtl/engines complex` 以 256 个原始 byte 编码分别运行旧 `QAT1`、`QLT1` 首次构表和 `QLT1` cache hit；两次 QLT1 输出均逐字节等于旧路径。该 bench 的旧路径为 **122,671 cycle**，首次构表并完成同一分片为 **122,927 cycle**，同参数第二个 256 元素分片为 **1,604 cycle**（约 76.5 倍相对缩短）。这只是 Complex/L1 单元级周期证据；尚未重导出 LFM artifact 或完成整 token RTL SoC 测量，不能据此宣称 token/s。
