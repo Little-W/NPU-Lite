@@ -332,3 +332,13 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `60b317…` 已过期。
 - 在当前树和会话化 ordered CModel 工作之前的 `8f82062` 上均可复现同一 SHA 不匹配，故此次只更新
   既有 golden，不改变 linear frontend、命令排序或 CModel 会话的功能行为。
+
+### CModel 初始化完整清零
+
+- `npu_model_init()` 现在在安装配置、L1 与 DDR backing store 之前清零整个 `npu_model_t`。此前
+  `npu_model_reset()` 只重置架构可见状态，私有 Matrix partial-sum 与 Complex slice bookkeeping
+  没有统一初始化；调用者把 model 放在未清零栈上时，首条任务可能受到残留状态影响。
+- 新增 CModel 回归先用 `0xa5` 填满一个 model，再调用初始化并检查 Matrix/Complex 私有状态、诊断位和
+  内部 trace/fault 指针均回到确定初值。`make -C cmodel -j12` 与 `./cmodel/build/test_npu_cmodel`
+  均通过（43/43）。这修复 CModel execution-context 的初始化合同；它不代表 LFM 多 position
+  ChatML 已经通过，连续 position 的 weight-window 状态仍由独立验证处理。

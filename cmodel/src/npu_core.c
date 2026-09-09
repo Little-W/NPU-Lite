@@ -137,6 +137,15 @@ npu_status_t npu_model_init(npu_model_t *model,
         l1_size < config->l1_bytes) {
         return NPU_STATUS_BAD_DESC;
     }
+    /*
+     * A model instance is a complete execution context.  npu_model_reset()
+     * intentionally resets the architectural state while retaining the
+     * backing-memory configuration, but it does not need to enumerate every
+     * private pipeline and slice register.  Clear a newly initialized
+     * instance first so a caller may safely place it on an uninitialized
+     * stack and no stale Complex/Matrix bookkeeping affects its first task.
+     */
+    memset(model, 0, sizeof(*model));
     model->config = *config;
     model->l1 = l1;
     model->l1_size = l1_size;

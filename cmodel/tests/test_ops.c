@@ -11,6 +11,31 @@ static uint8_t test_l1[TEST_L1_BYTES];
 static uint8_t test_ddr[TEST_DDR_BYTES];
 static npu_model_t test_model;
 
+static int test_model_init_clears_private_state(void)
+{
+    npu_config_t config;
+    npu_model_t dirty_model;
+
+    npu_config_reference(&config);
+    (void)memset(&dirty_model, 0xa5, sizeof(dirty_model));
+    test_clear_bytes(test_l1, sizeof(test_l1));
+    test_clear_bytes(test_ddr, sizeof(test_ddr));
+    if (npu_model_init(&dirty_model, &config,
+                       test_l1, sizeof(test_l1),
+                       test_ddr, sizeof(test_ddr)) != NPU_STATUS_SUCCESS) {
+        return 0;
+    }
+    return dirty_model.descriptor_diagnostic_mode == 0u &&
+           dirty_model.matrix_psum_valid == 0u &&
+           dirty_model.matrix_psum_has_data == 0u &&
+           dirty_model.matrix_psum_cache[0] == 0 &&
+           dirty_model.cme_slice_active == 0u &&
+           dirty_model.cme_slice_function == 0u &&
+           dirty_model.cme_slice_total_count == 0u &&
+           dirty_model.internal_fault_capture == (void *)0 &&
+           dirty_model.internal_bus_trace == (void *)0;
+}
+
 static int test_init_model(void)
 {
     npu_config_t config;
@@ -58,6 +83,7 @@ int test_bits(void)
     uint64_t invalid_beat;
     uint32_t index;
 
+    TEST_CHECK(test_model_init_clears_private_state());
     TEST_CHECK(test_init_model());
 
     TEST_CHECK(npu_round_shift(5, 1, NPU_ROUND_NEAREST_EVEN) == 2);
