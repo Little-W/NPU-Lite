@@ -45,7 +45,7 @@ MV_ENGINE_SRCS := \
 	context/npu_mv_memory_path.sv \
 	context/npu_matrix_vector_engine.sv
 
-.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array \
+.PHONY: all test lint dma dma-engine dma-stream matrix matrix-direct-array matrix-requant \
 	matrix-cache-credit base-mul \
 	outer-pe-packed vector vector-fast vector-serial complex \
 	complex-input-cache complex-rope-pipeline complex-rope-stream fp32-add-pipeline \
@@ -55,7 +55,7 @@ MV_ENGINE_SRCS := \
 
 all: test
 
-test: dma matrix matrix-direct-array matrix-cache-credit base-mul outer-pe-packed \
+test: dma matrix matrix-direct-array matrix-cache-credit matrix-requant base-mul outer-pe-packed \
 	vector vector-serial complex complex-input-cache complex-rope-pipeline \
 	complex-rope-stream fp32-add-pipeline fp32-mul-pipeline \
 	complex-fp32-add-stream complex-fp32-mac-stream mv-infra
@@ -128,6 +128,14 @@ matrix-cache-credit:
 		matrix/npu_matrix_direct_array_datapath.sv \
 		tb/tb_npu_matrix_direct_cache_credit.sv
 	vvp $(OBJ_ROOT)/matrix-cache-credit/tb_npu_matrix_direct_cache_credit.vvp
+
+matrix-requant:
+	mkdir -p $(OBJ_ROOT)/matrix-requant
+	iverilog -g2012 -s tb_npu_matrix_requant_pipeline \
+		-o $(OBJ_ROOT)/matrix-requant/tb_npu_matrix_requant_pipeline.vvp \
+		matrix/npu_matrix_requant_pipeline.sv \
+		tb/tb_npu_matrix_requant_pipeline.sv
+	vvp $(OBJ_ROOT)/matrix-requant/tb_npu_matrix_requant_pipeline.vvp
 
 outer-pe-packed:
 	mkdir -p $(OBJ_ROOT)/outer-pe-packed

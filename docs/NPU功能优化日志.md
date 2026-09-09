@@ -543,3 +543,16 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   规范化、UINT4→signed INT4 等值平移、Qwen AWQ IR 透传和 `MQR1` header/entry ABI。
   此项尚未证明 Direct RTL 已消费 `MQR1`，也没有形成 AWQ CModel/SoC 首 token 证据；
   后续必须完成 Matrix 参数读取、零点修正、并行重量化和 packed 写回后再做模型验收。
+
+### Matrix 32 路仿射重量化流水原语
+
+- 新增 `npu_matrix_requant_pipeline.sv`，默认提供与 Direct 阵列当前每拍两列、每列
+  16 行输出相匹配的 **32 路**重量化通路。每路先执行 AWQ/W4A8 所需的仿射零点修正，
+  再执行 Q31 定点乘法、右移 round-to-nearest-even、输出 zero point 和可配置区间饱和；
+  流水线可连续每拍接收一组 32-lane INT32 结果，不占用 Complex 引擎。
+- 零点修正暂按 Matrix INT32 累加器合同在乘 scale 前饱和到 INT32，参数乘法器要求正的
+  31-bit 系数且 shift 为 1--63。该边界避免无界修正值隐式截断，也使后续 FPGA/ASIC
+  实现可以明确评估 32 路乘法资源。
+- `make -C rtl/engines matrix-requant` 通过，测试覆盖两拍连续输入、非零 activation/weight/
+  output zero point、weight sum、RNE 和 INT8 输出范围。当前提交仅建立并验证流水原语；
+  Direct 参数读取、指令选择和 packed 写回仍需接入后才能声明端到端 Matrix 重量化完成。
