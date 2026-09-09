@@ -80,7 +80,9 @@ L1 关键分配为 residual `0x60000`、Norm output `0x60900`、compact-A
    输出 token `15`，并验证 scale patch 已装入。
 2. 真实 LFM2 GGUF 组装并通过 cmd128 编码检查：4,096 个 `b_q6` Matrix
    命令、256 个 raw-binary32 Argmax slice、4 个 compact-A DMA，且 metadata
-   明确为 `runtime_cpu_bytes_per_token=0`、`runtime_cpu_vector_math=false`。
+   明确为 `runtime_cpu_bytes_per_token=4`（只读取最终 token ID）、
+   `runtime_cpu_large_tensor_bytes_per_token=0`、
+   `runtime_cpu_vector_math=false`。
 
 该验证证明末端硬件程序和地址/量化格式可执行；它不把 toy CModel 结果误称为
 真实完整模型 token。真实第一 token 仍需在全层调度器把最后 residual 接到本
@@ -94,8 +96,8 @@ L1 关键分配为 residual `0x60000`、Norm output `0x60900`、compact-A
 2. 调用 `build_final_token_kernel_document(plan, final_residual_l1_addr=...)`；
 3. 在编译机上调用 `apply_final_token_static_weight_patches(document, image)`；
 4. 将该 document 的 operations 追加到最后一层 FFN residual producer 后；
-5. 从 `metadata.next_token_l1_addr` 读出唯一的 4-byte token ID，随即交给
-   已生成的 UART token-stream 程序逐字节输出。
+5. Sequencer 完成后通过受控 L1 主机窗口从 `metadata.next_token_l1_addr` 读出唯一的
+   4-byte token ID，随即交给已生成的 UART token-stream 程序逐字节输出。
 
 前四步均为编译或 NPU 命令拼接。运行期 CPU 只允许读取最终 token ID 和执行
 tokenizer 表查找/串口写入，不得读取 logits 或搬运 activation。

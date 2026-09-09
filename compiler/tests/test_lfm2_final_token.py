@@ -156,7 +156,15 @@ class LFM2FinalTokenTests(unittest.TestCase):
             [operation["opcode"] for operation in document["operations"]].count("ARGMAX"),
             1,
         )
-        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 4)
+        self.assertEqual(
+            document["metadata"]["runtime_cpu_scalar_result_bytes_per_token"],
+            4,
+        )
+        self.assertEqual(
+            document["metadata"]["runtime_cpu_large_tensor_bytes_per_token"],
+            0,
+        )
         self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
         self.assertEqual(len(document["metadata"]["static_weight_patches"]), 1)
         self.assertTrue(
@@ -246,7 +254,7 @@ class LFM2FinalTokenTests(unittest.TestCase):
         self.assertTrue(all(item["fields"]["complex"]["fp32_input"] for item in argmax))
         self.assertEqual(document["metadata"]["compact_a_dma_command_count"], 4)
         self.assertEqual(document["metadata"]["argmax_command_count"], 256)
-        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 0)
+        self.assertEqual(document["metadata"]["runtime_cpu_bytes_per_token"], 4)
         self.assertFalse(document["metadata"]["runtime_cpu_vector_math"])
         self.assertEqual(len(image), len(operations) * 16)
 

@@ -13,7 +13,8 @@ The builder deliberately consumes the compiler-owned static plan produced by
 ``lfm2_static_frontend``.  It does not evaluate activations, weights, scales,
 or logits in Python at run time.  The only runtime input is the final INT8
 residual already resident in L1BUF; the only runtime result is a four-byte
-next-token ID in L1BUF.
+next-token ID in L1BUF.  After sequencer completion the host may read that
+one scalar through the gated L1 window; it never reads logits or tensors.
 
 The vocabulary projection uses Direct GEMM compact-A layout.  Final RMSNorm
 produces a conventional contiguous INT8 vector, so the builder inserts the
@@ -719,7 +720,9 @@ def build_final_token_kernel_document(
             "final_norm_calibration_scale": final_norm_scale,
             "lm_head_input_scale": lm_head_scale,
             "static_weight_patches": static_weight_patches,
-            "runtime_cpu_bytes_per_token": 0,
+            "runtime_cpu_bytes_per_token": 4,
+            "runtime_cpu_scalar_result_bytes_per_token": 4,
+            "runtime_cpu_large_tensor_bytes_per_token": 0,
             "intermediate_cpu_copy_bytes": 0,
             "runtime_cpu_vector_math": False,
             "runtime_cpu_float_math": False,
@@ -753,7 +756,9 @@ def write_final_token_kernel_image(
         "commands": len(operations),
         "bytes": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
-        "runtime_cpu_bytes_per_token": 0,
+        "runtime_cpu_bytes_per_token": 4,
+        "runtime_cpu_scalar_result_bytes_per_token": 4,
+        "runtime_cpu_large_tensor_bytes_per_token": 0,
         "intermediate_cpu_copy_bytes": 0,
         "runtime_cpu_vector_math": False,
         "runtime_cpu_float_math": False,
