@@ -31,26 +31,32 @@ static npu_soc_platform_t lfm2_platform;
 static npu_driver_t lfm2_driver;
 static int lfm2_errno;
 
-#if LFM2_STATIC_POSITION_DISPATCH
-/*
- * The generated selector owns the actual command addresses.  This wrapper
- * only advances the scalar position after a successful NPU program, so the
- * streaming helper can keep its existing immediate-UART token policy.
- */
 typedef struct {
     lfm2_350m_decode_soc_session_t *session;
+    uint32_t last_output_token;
+    uint32_t output_count;
+#if LFM2_STATIC_POSITION_DISPATCH
     uint32_t position;
-} lfm2_static_position_stream_t;
+#endif
+} lfm2_token_stream_t;
 
-static int32_t lfm2_run_static_position_token(
+/*
+ * The generated stream owns tokenizer lookup and immediate UTF-8 UART output.
+ * This application wrapper only retains the scalar result already returned by
+ * the generated NPU runner, so the bare-metal transcript can prove the raw
+ * argmax ID without adding CPU tensor work or a second L1 read.
+ */
+static int32_t lfm2_run_token_and_capture(
     void *context, uint32_t input_token, uint32_t *output_token)
 {
-    lfm2_static_position_stream_t *stream =
-        (lfm2_static_position_stream_t *)context;
+    lfm2_token_stream_t *stream = (lfm2_token_stream_t *)context;
     int result;
 
-    if (stream == NULL || stream->session == NULL || output_token == NULL ||
-        stream->position > LFM2_350M_STATIC_POSITION_LAST) {
+    if (stream == NULL || stream->session == NULL || output_token == NULL) {
+        return (int32_t)NPU_DRV_ERANGE;
+    }
+#if LFM2_STATIC_POSITION_DISPATCH
+    if (stream->position > LFM2_350M_STATIC_POSITION_LAST) {
         return (int32_t)NPU_DRV_ERANGE;
     }
     result = lfm2_350m_static_position_run_token(
@@ -58,9 +64,16 @@ static int32_t lfm2_run_static_position_token(
     if (result == NPU_DRV_OK) {
         ++stream->position;
     }
+#else
+    result = lfm2_350m_decode_soc_run_token(
+        stream->session, input_token, output_token);
+#endif
+    if (result == NPU_DRV_OK) {
+        stream->last_output_token = *output_token;
+        ++stream->output_count;
+    }
     return (int32_t)result;
 }
-#endif
 
 /*
  * npu_drv_init clears its small platform-ops structure through libc memset.
@@ -130,9 +143,9 @@ int main(void)
 {
     lfm2_350m_decode_soc_package_layout_t package;
     lfm2_350m_decode_soc_session_t session;
+    lfm2_token_stream_t stream;
     uint32_t generated_tokens = 0u;
 #if LFM2_STATIC_POSITION_DISPATCH
-    lfm2_static_position_stream_t stream;
     uint32_t maximum_new_tokens;
 #endif
     int result;
@@ -177,11 +190,13 @@ int main(void)
     }
 #if LFM2_STATIC_POSITION_DISPATCH
     stream.session = &session;
+    stream.last_output_token = 0u;
+    stream.output_count = 0u;
     stream.position = LFM2_350M_STATIC_POSITION_FIRST;
     maximum_new_tokens = LFM2_350M_STATIC_POSITION_VARIANT_COUNT;
     result = lfm2_350m_decode_generate_stream(
         &stream,
-        lfm2_run_static_position_token,
+        lfm2_run_token_and_capture,
         (const uint8_t *)(uintptr_t)package.tokenizer_physical_address,
         (size_t)package.tokenizer_bytes,
         (void *)0,
@@ -190,9 +205,12 @@ int main(void)
         maximum_new_tokens,
         &generated_tokens);
 #else
+    stream.session = &session;
+    stream.last_output_token = 0u;
+    stream.output_count = 0u;
     result = lfm2_350m_decode_generate_stream(
-        &session,
-        lfm2_350m_decode_soc_run_token,
+        &stream,
+        lfm2_run_token_and_capture,
         (const uint8_t *)(uintptr_t)package.tokenizer_physical_address,
         (size_t)package.tokenizer_bytes,
         (void *)0,
@@ -209,6 +227,11 @@ int main(void)
     if (result != NPU_DRV_OK) {
         lfm2_fail(6u, result);
     }
+    if (generated_tokens == 0u || stream.output_count != generated_tokens) {
+        lfm2_fail(7u, NPU_DRV_EINVAL);
+    }
+    lfm2_uart_puts("\nSOC_LFM2_STATIC_DECODE_TOKEN last_token_id=");
+    lfm2_uart_u32(stream.last_output_token);
     lfm2_uart_puts("\nSOC_LFM2_STATIC_DECODE_PASS tokens=");
     lfm2_uart_u32(generated_tokens);
 #if LFM2_STATIC_POSITION_DISPATCH

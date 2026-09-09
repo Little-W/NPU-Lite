@@ -283,3 +283,9 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - profile 从 state-init 完成后 token program 的 `busy` launch 点开始计数；当前基线 launch 比首条提交早 18 cycle，故报告会单列 launch→first-submit，而不会误称 token profile 从首次提交开始。full-token 模式会在每个 manifest 边界打印该 stage 的增量，并分别给出 state-init→decode launch、launch→first submit、token program 及 program done→UART 的 phase 周期。完整 token 的成功仍必须同时看到 `VERILATOR_SOC_LFM2_STATIC_FULL_PASS` 和 UART `SOC_LFM2_STATIC_DECODE_PASS tokens=1`，有界 timeout 或 smoke 均不作为端到端通过。
 - QLT1 ordered 基线的 profile smoke 已通过，原始日志为 `.work/logs/lfm2_static_qlt1_profile_smoke_20260909_140710.log`：state-init 在 **978,700** cycle 完成，decode launch 为 **980,964**，首条 token command 在 **980,982** 被接受，smoke marker 为 `VERILATOR_SOC_LFM2_STATIC_SMOKE_PASS`；state-init 到 launch 为 **2,264** cycle、launch 到首次提交为 **18** cycle。该 smoke 只接受第一条 token 指令，尚未完成 91,710-command program 或输出 UART token。
 - 当前 harness 固定 `DDR_SIM_ENABLE_TIMING=0`。因此后续同一 profile 的周期可用于归因 command、MIF/L1/PE 和控制调度空洞，但不能直接报告为带真实 DDR 限制的 FPGA/板级 token/s；完整 first-token run 仍须以同一 artifact 和日志中的实际 stage 统计为依据。
+
+### 裸机首 token 原始 ID 检查点
+
+- `soc/sw/apps/lfm2_decode` 现用一个极小的 callback wrapper 接收生成 runner 已经返回的 `output_token` 标量，保留最后一个 token ID 和成功次数；tokenizer 查表、逐字节 UART 输出、NPU L1 读取、轮询/IRQ 语义及模型命令均仍由既有生成 C/runner 负责。它不增加张量 CPU copy、CPU 浮点或第二次 L1 访问。
+- 成功流在既有文本 token 输出之后、PASS 行之前增加 `SOC_LFM2_STATIC_DECODE_TOKEN last_token_id=<id>`。裸机入口同时检查 `generated_tokens != 0` 且 callback 成功数与生成数相等，避免仅打印一个未由 NPU 返回的零值；固定单 token package 因而可直接把该字段与同一 artifact 的 CModel argmax 比较。
+- 两种 ABI 均以 `rv64im_zicsr -O3 -Werror` 完成独立裸机链接：QLT1 ordered T=17 的 91,710-command package 输出 ITCM SHA-256 `d2f4bbf955def513588fec479f462c4850456ea5566d0034975481ff29021972`；`0..1` synthetic static-position selector package 也通过 `LFM2_STATIC_POSITION_APP_CONTRACT_PASS positions=0..1` 与完整链接。尚未以该新 image 完成整 token SoC 运行，不能在本条记录中宣称 raw ID 已由 RTL 验证。
