@@ -729,8 +729,10 @@ module npu_matrix_direct_array_controller (
               a_cache_request_count_q <= 10'd0;
               a_cache_response_count_q <= 10'd0;
               partial_block_q <= 7'd0;
-              state_q <= incoming_requant_enable
-                ? ST_PARAM_REQ0 : ST_TILE_SETUP;
+              if (incoming_requant_enable)
+                state_q <= ST_PARAM_REQ0;
+              else
+                state_q <= ST_TILE_SETUP;
             end
           end
         end
@@ -918,8 +920,10 @@ module npu_matrix_direct_array_controller (
             quant_response_count_q <= 4'd0;
             quant_chunk_q <= 3'd0;
             quant_chunk_data_q <= '0;
-            state_q <= requant_enable_q
-              ? ST_QUANT_ISSUE : ST_OUT_STORE;
+            if (requant_enable_q)
+              state_q <= ST_QUANT_ISSUE;
+            else
+              state_q <= ST_OUT_STORE;
           end
         end
         ST_OUT_STORE: begin

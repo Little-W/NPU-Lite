@@ -601,3 +601,11 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   compiler/assembler **48/48** 和独立 Matrix requant 流水测试通过。这证明局部
   Direct RTL/CModel 数据通路闭环；尚未证明完整 Qwen2.5 AWQ `.npu` 首 token 或 SoC
   端到端结果。
+
+### Matrix 重量化构建清单修正
+
+- `rtl/engines/Makefile` 的 Matrix 通用源文件集和 Direct Array 独立回归源文件集均显式
+  加入 `npu_matrix_requant_pipeline.sv`。这修复了从干净提交执行回归时控制器实例无法
+  解析的问题，并确保 Matrix Engine 与 Direct Array 测试使用同一套重量化实现。
+- 该修正只补齐构建依赖，不改变指令或数据通路语义；`make -C rtl/engines
+  matrix-direct-array` 的完整功能回归重新通过。

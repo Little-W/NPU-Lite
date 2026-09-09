@@ -31,6 +31,7 @@ MATRIX_SRCS := \
 	matrix/npu_matrix_outer_pe.sv \
 	matrix/npu_reconfigurable_matrix_vector_array.sv \
 	matrix/npu_matrix_direct_array_datapath.sv \
+	matrix/npu_matrix_requant_pipeline.sv \
 	matrix/npu_matrix_direct_array_controller.sv \
 	matrix/npu_matrix_direct_array_engine.sv \
 	matrix/npu_matrix_engine.sv
@@ -107,6 +108,7 @@ matrix-direct-array:
 		matrix/npu_matrix_outer_pe.sv \
 		matrix/npu_reconfigurable_matrix_vector_array.sv \
 		matrix/npu_matrix_direct_array_datapath.sv \
+		matrix/npu_matrix_requant_pipeline.sv \
 		matrix/npu_matrix_direct_array_controller.sv \
 		matrix/npu_matrix_direct_array_engine.sv \
 		tb/npu_pipelined_memory_model.sv \
