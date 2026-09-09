@@ -137,6 +137,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   --manifest .work/lfm2_static_decode_t17_20260909/lfm2.decode_t17.ddr.manifest.json
 ```
 
+### T=17 裸机 SoC 有界静态 decode smoke
+
+- `soc/sim/verilator/tb_npu_rv64_soc_lfm2_static.{sv,cpp}` 新增了固定位置 LFM2 裸机集成入口。ITCM/DTCM 文件通过 Verilator `-GITCM_INIT_FILE` 与 `-GDTCM_INIT_FILE` 注入，默认指向已验证的 `soc_app_build_verify`，不依赖 `soc/sw/apps/lfm2_decode/build` 的固定目录。
+- `lfm2_static_decode_ddr_map.py` 优先读取单文件 `.ddr.manifest.json`：从 manifest 取得 image 的物理 base、**含 limit** 的逻辑跨度和 image 文件，并与 compiler layout 逐项比对。六个真实 artifact 的物理地址、byte 数和 `image_offset = physical - base` 必须一致；随后 DPI 对单一 image 做一次只读 `mmap`，不把 449 MiB 镜像复制进主机内存。manifest 缺失时，原有的分段 artifact mmap 仍可用。
+- 对真实 T=17 `lfm2.decode_t17.ddr.bin` 执行 `make -C soc sim-lfm2-static-smoke` 已通过：在 **980,638 SoC cycle** 看见 UART `SOC_LFM2_STATIC_DECODE_START`、state-init 的 **10/10** program completion 和 DMA completion，并已接受 token program 的第一条指令。该 program 的静态总数为 **91,710** 条。
+- harness 对每个实际 DDR DPI 读写字节检查其是否位于 package/声明的零区；本次停止点前记录 **66 次 DDR read、0 次 DDR write、0 个未映射 read/write byte**。APB 事务是 CPU/NPU 寄存器控制面，不由 DDR image 承载；这里的覆盖结论仅针对已发生的 DDR AXI 访存。
+- 同一 smoke 以 `LFM2_STATIC_DDR_MANIFEST=` 强制回退为分段 mmap 后也通过。该门禁刻意在 state-init 完成且第一条 decode descriptor 被接受后结束，**不**代表 91,710 条全部完成、没有生成 Argmax/token，也不能声明完整 RTL SoC 推理已通过。
+
 ### 完整 CModel 执行门禁
 
 - `lfm2_static_decode_cmodel_runner.c` 将 embedding、weight、KV 映射到可重定位 GADDR，逐 task submit/run/query/ack，并在 `SET_WEIGHT_WINDOW`/`SET_KV_WINDOW` 前后建立提交边界，避免 inline address 绑定旧 root。轻量门禁覆盖 1,028 条命令和 command ID `0..1023→0` 回绕。

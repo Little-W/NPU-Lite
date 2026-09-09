@@ -59,6 +59,32 @@ SOC_CHAT_VCS_FGP_SIMV := $(SOC_CHAT_VCS_FGP_DIR)/simv
 SOC_CHAT_VCS_TB := soc/sim/vcs/tb_npu_rv64_soc_chat_vcs.sv
 SOC_CHAT_VCS_DPI := soc/sim/vcs/npu_soc_qwen_ddr_dpi.cpp
 NPU_SOC_QWEN_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen3_static_complex/qwen3_mixed_group32_complex.npu
+SOC_LFM2_STATIC_OBJ := $(PROJECT_ROOT)/.work/soc_lfm2_static_decode_obj
+SOC_LFM2_STATIC_TB := soc/sim/verilator/tb_npu_rv64_soc_lfm2_static.sv
+SOC_LFM2_STATIC_CPP := soc/sim/verilator/tb_npu_rv64_soc_lfm2_static.cpp
+SOC_LFM2_STATIC_APP := soc/sw/apps/lfm2_decode
+LFM2_STATIC_DECODE_ROOT ?= $(PROJECT_ROOT)/.work/lfm2_static_decode_t17_20260909
+LFM2_STATIC_DECODE_ARTIFACT ?= $(LFM2_STATIC_DECODE_ROOT)/lfm2.decode_t17.plan.json
+LFM2_STATIC_DDR_LAYOUT ?= $(LFM2_STATIC_DECODE_ROOT)/lfm2.decode_t17.soc_ddr_layout.json
+LFM2_STATIC_STREAMING_DIR ?= $(LFM2_STATIC_DECODE_ROOT)
+LFM2_STATIC_DDR_MAP ?= $(LFM2_STATIC_DECODE_ROOT)/lfm2.decode_t17.soc_ddr_map.tsv
+LFM2_STATIC_DDR_PACKAGE ?=
+LFM2_STATIC_DDR_MANIFEST ?= $(LFM2_STATIC_DECODE_ROOT)/lfm2.decode_t17.ddr.manifest.json
+LFM2_STATIC_DDR_MAP_TOOL := soc/tools/lfm2_static_decode_ddr_map.py
+LFM2_STATIC_APP_BUILD_DIR ?= $(LFM2_STATIC_DECODE_ROOT)/soc_app_build_verify
+LFM2_STATIC_APP_GENERATED_DIR ?= $(LFM2_STATIC_DECODE_ROOT)/soc_generated_verify
+LFM2_STATIC_ITCM_IMAGE ?= $(LFM2_STATIC_APP_BUILD_DIR)/lfm2_decode_itcm.mem
+LFM2_STATIC_DTCM_IMAGE ?= $(LFM2_STATIC_APP_BUILD_DIR)/lfm2_decode_dtcm.mem
+LFM2_STATIC_VERILATOR_PARAMS := \
+	-GITCM_INIT_FILE=\"$(LFM2_STATIC_ITCM_IMAGE)\" \
+	-GDTCM_INIT_FILE=\"$(LFM2_STATIC_DTCM_IMAGE)\"
+LFM2_STATIC_SMOKE_MAX_CYCLES ?= 5000000
+LFM2_STATIC_SMOKE_PROGRESS_CYCLES ?= 500000
+ifneq ($(strip $(LFM2_STATIC_DDR_PACKAGE)),)
+LFM2_STATIC_DDR_MAP_PACKAGE_ARG := --package "$(LFM2_STATIC_DDR_PACKAGE)"
+else ifneq ($(strip $(wildcard $(LFM2_STATIC_DDR_MANIFEST))),)
+LFM2_STATIC_DDR_MAP_PACKAGE_ARG := --image-manifest "$(LFM2_STATIC_DDR_MANIFEST)"
+endif
 
 LINT_COMMON := --lint-only --sv --timing -Wall -Wno-fatal \
 	-Wno-DECLFILENAME -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL \
@@ -72,7 +98,10 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	chat-profile-software lint-chat-profile sim-chat-profile-build \
 	sim-chat-profile \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
-	sim-chat-vcs-fgp-build sim-chat-vcs-fgp
+	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
+	lfm2-static-smoke-software lfm2-static-smoke-ddr-map \
+	lint-lfm2-static-smoke sim-lfm2-static-smoke-build \
+	sim-lfm2-static-smoke
 
 all: check
 
@@ -247,6 +276,50 @@ sim-chat-profile-build: chat-profile-software
 sim-chat-profile: sim-chat-profile-build
 	cd $(PROJECT_ROOT) && NPU_SOC_QWEN_PACKAGE="$(NPU_SOC_QWEN_PACKAGE)" \
 		$(SOC_CHAT_PROFILE_OBJ)/Vtb_npu_rv64_soc_chat
+
+# This deliberately stops after state init and the first decode instruction.
+# Prefer the packager's contiguous image manifest when it is present.  Without
+# one, real compiler artifacts are mapped independently through sparse mmap.
+# LFM2_STATIC_DDR_PACKAGE remains a direct-image fallback for ad hoc packages.
+lfm2-static-smoke-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_LFM2_STATIC_APP) \
+		BUILD_DIR="$(LFM2_STATIC_APP_BUILD_DIR)" \
+		GENERATED_DIR="$(LFM2_STATIC_APP_GENERATED_DIR)" \
+		LFM2_DECODE_ARTIFACT="$(LFM2_STATIC_DECODE_ARTIFACT)" \
+		LFM2_DDR_LAYOUT="$(LFM2_STATIC_DDR_LAYOUT)" \
+		LFM2_STREAMING_DIR="$(LFM2_STATIC_STREAMING_DIR)" all
+
+lfm2-static-smoke-ddr-map:
+	@test -f "$(LFM2_STATIC_DDR_LAYOUT)"
+	cd $(PROJECT_ROOT) && $(PYTHON) $(LFM2_STATIC_DDR_MAP_TOOL) \
+		--layout "$(LFM2_STATIC_DDR_LAYOUT)" \
+		--output "$(LFM2_STATIC_DDR_MAP)" $(LFM2_STATIC_DDR_MAP_PACKAGE_ARG)
+
+lint-lfm2-static-smoke: lfm2-static-smoke-software lfm2-static-smoke-ddr-map
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI $(LFM2_STATIC_VERILATOR_PARAMS) \
+		--top-module tb_npu_rv64_soc_lfm2_static \
+		-f $(INTEGRATION_FILELIST) $(SOC_LFM2_STATIC_TB)
+
+sim-lfm2-static-smoke-build: lfm2-static-smoke-software lfm2-static-smoke-ddr-map
+	@mkdir -p $(SOC_LFM2_STATIC_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		$(LFM2_STATIC_VERILATOR_PARAMS) \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_lfm2_static --Mdir $(SOC_LFM2_STATIC_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_LFM2_STATIC_TB) $(SOC_LFM2_STATIC_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS)" -LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-lfm2-static-smoke: sim-lfm2-static-smoke-build
+	cd $(PROJECT_ROOT) && NPU_SOC_LFM2_DDR_MAP="$(LFM2_STATIC_DDR_MAP)" \
+		NPU_SOC_MAX_CYCLES=$(LFM2_STATIC_SMOKE_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(LFM2_STATIC_SMOKE_PROGRESS_CYCLES) \
+		$(SOC_LFM2_STATIC_OBJ)/Vtb_npu_rv64_soc_lfm2_static
 
 sim-chat-vcs-build: chat-software
 	@test -f "$(NPU_SOC_QWEN_PACKAGE)"
