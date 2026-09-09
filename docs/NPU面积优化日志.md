@@ -1271,3 +1271,34 @@ program + 一次 decode program、每 token 恰好一写一读 L1 标量”的�
 KV/RoPE 文件只适合结构性 smoke。因而本项完成了可编译、可装载的 SoC 裸机 ABI 与数据路径，
 尚不构成完整多轮聊天或 RTL SoC end-to-end 通过结论。本项不修改 RTL，不计作面积或 100 MHz
 时序优化。
+
+### 2026-09-09：LFM2 完整静态 decode 的 CModel 执行门禁
+
+新增 `compiler/tests/lfm2_static_decode_cmodel_runner.c`。该执行器不把 cmd128 的成功
+汇编误作运行通过：它将原生 Q6_K embedding、外部 packed weight 和 KV backing store
+分别映射到 relocatable GADDR 的 `input/weight/kv` 根；每条指令都由 CModel 接收、运行、
+查询并确认 `NPU_STATUS_SUCCESS`。最终还要求所有 accepted task 均成功、没有 failed task、
+模型空闲，并确认 Argmax 在 artifact 宣告的 Host-L1 地址覆盖 sentinel，产生
+`[0, vocab_size)` 内的标量 token。
+
+`SET_WEIGHT_WINDOW` 和 `SET_KV_WINDOW` 不能与其后的命令同批提交：inline address 会在
+submit 时解析，提前提交会错误保留旧 root。执行器因此在这两条控制指令前后强制
+submit/run/query 边界；普通指令最多按 32-entry task table 成批提交，每批逐一 acknowledge
+后才能让 compiler-managed 的 10-bit command ID 复用。轻量 CModel 门禁已经实际执行
+1,028 条指令，覆盖两个窗口控制、1,025 次 NOP 及 command-ID `0..1023→0` 回绕，输出为
+有效 token 0。
+
+完整门禁以真实 GGUF、真实 calibration、context=32、position=16 生成 91,710 条
+cmd128，并由公共 weight exporter 应用 Final QNorm patch、零初始化确定性的 KV backing
+store 后逐条执行。它是长时验证，默认不在常规单测中静默跳过为“已通过”；显式执行命令为：
+
+```sh
+NPU_RUN_LFM2_STATIC_DECODE_CMODEL=1 \\
+  PYTHONPATH=compiler/tvm_backend:compiler/traditional \\
+  python3 -m unittest \\
+  compiler.tests.test_lfm2_static_decode_cmodel.LFM2StaticDecodeCModelRunnerTests.test_real_context32_static_decode_executes_every_command -v
+```
+
+本次提交时真实 16-layer CModel run 正在执行，结果将在其完成后单独记录；在该 run 返回
+PASS 前，完整 token 的 CModel 执行状态保持为 **pending**。本项未修改 RTL，不计作面积或
+时序优化。
