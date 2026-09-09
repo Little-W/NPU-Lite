@@ -432,3 +432,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 已执行 `make -n lfm2-reference-chat`、`make -n lfm2-cmodel-chat`，并以
   `make lfm2-reference-chat LFM2_REFERENCE_CHAT_ARGS="--device cpu --max-new-tokens 1 --prompt '你好'"`
   得到原生 reference token `6400`（`好`）。
+
+### LFM 静态 W4A8 CPU oracle（position 0 / layer 0）
+
+- 新增 `compiler/tvm_backend/lfm2_static_quant_reference.py`，以原始 GGUF 和已校准的静态
+  plan 为输入，逐静态边界复现 position 0 的 Q6_K embedding、INT8 RMSNorm、Q4_0
+  INT8×INT4 block-dot、ShortConv、SwiGLU、整数 requant 和 FP32 residual。每个已实现边界均可输出
+  dtype、shape、scale、取值范围、INT8 饱和数和 SHA-256，并可导出原始 little-endian buffer，便于把
+  native/quantization-lowering/CModel 执行差异定位到第一处不匹配的边界。
+- 当前范围刻意限制为 token position 0 的 embedding 加完整 layer 0（ShortConv + FFN）。未实现
+  layer 1..15、跨 position ShortConv/KV 状态、Attention/RoPE/Softmax、final norm、Q6_K LM head 和
+  argmax；trace manifest 明确标记 `whole_model_equivalent=false`，不能据此声称完整模型或对话 token
+  等价。
+- 对本地 Q4_0 GGUF、token `1` 和 `lfm2.first_complete_layer` 静态 image，oracle 输出
+  **27** 个 trace，最终 layer-0 INT8 residual SHA-256 为
+  `0fcb0a30b347a47ddbfb3ae67b75d329691bfb18eeef8d26155ed4747da814fd`。专属 opt-in test 将 oracle
+  的 final FP32/INT8 residual 及 3,072 个 ShortConv state word 交给未修改的 complete-layer CModel
+  runner，得到 1,024/1,024 FP32 和 INT8 输出以及 3,072/3,072 state word 的逐字节通过；该 image 为
+  4,405 条命令、4,937,008 reference cycle。普通单元测试覆盖 FP32 nearest-even/saturation、gamma
+  量化、Q6 group 顺序、Q4 block-dot 和 RMSNorm 边界；启用真实验证时共 7 项通过。
