@@ -1774,6 +1774,539 @@ def _assign_weight_windows(
     return cursor, windows
 
 
+def _static_patch_integer(value: Any, location: str, *, minimum: int = 0) -> int:
+    """Return an integer metadata field without accepting ``bool`` values."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise LFM2FrontendError(f"{location} must be an integer >= {minimum}")
+    return value
+
+
+def _final_token_patch_gap(
+    plan: Mapping[str, Any], expected_bytes: int
+) -> tuple[int, int]:
+    """Return the one compiler-owned Final Norm QNorm patch interval.
+
+    The tail builder intentionally uses only the alignment gap between Final
+    RMSNorm's existing static parameters and the next external constant.  The
+    generic image writer recomputes that interval before accepting a payload,
+    so a malformed tail document cannot overwrite a tensor or another static
+    parameter record.
+    """
+
+    parameters = plan.get("rmsnorm_static_parameters")
+    if not isinstance(parameters, Mapping):
+        raise LFM2FrontendError(
+            "Final-token static patch requires RMSNorm parameter allocation"
+        )
+    entries = parameters.get("entries")
+    if not isinstance(entries, Mapping):
+        raise LFM2FrontendError(
+            "Final-token static patch has no RMSNorm parameter entries"
+        )
+    final_norm = entries.get("final_norm")
+    if not isinstance(final_norm, Mapping):
+        raise LFM2FrontendError(
+            "Final-token static patch has no final_norm parameter entry"
+        )
+    allocation_end = _static_patch_integer(
+        final_norm.get("allocation_end"),
+        "final_norm.allocation_end",
+        minimum=1,
+    )
+    explicit_offset = final_norm.get("lm_head_qnorm_global_byte_offset")
+    patch_offset = (
+        _static_patch_integer(
+            explicit_offset,
+            "final_norm.lm_head_qnorm_global_byte_offset",
+        )
+        if explicit_offset is not None
+        else _align_up(allocation_end, 64)
+    )
+    if patch_offset % 64:
+        raise LFM2FrontendError(
+            "Final-token static QNorm patch offset must be 64-byte aligned"
+        )
+    gamma_name = final_norm.get("gamma_tensor")
+    if not isinstance(gamma_name, str) or not gamma_name:
+        raise LFM2FrontendError(
+            "Final-token static patch final_norm.gamma_tensor is invalid"
+        )
+    bindings = plan.get("external_constants")
+    if not isinstance(bindings, Sequence) or isinstance(bindings, (str, bytes)):
+        raise LFM2FrontendError(
+            "Final-token static patch requires external constant bindings"
+        )
+    ordered: list[Mapping[str, Any]] = []
+    for index, binding in enumerate(bindings):
+        if not isinstance(binding, Mapping):
+            raise LFM2FrontendError(
+                f"external_constants[{index}] must be an object"
+            )
+        _static_patch_integer(
+            binding.get("export_byte_offset"),
+            f"external_constants[{index}].export_byte_offset",
+        )
+        ordered.append(binding)
+    ordered.sort(key=lambda binding: int(binding["export_byte_offset"]))
+    gamma_index = next(
+        (
+            index
+            for index, binding in enumerate(ordered)
+            if binding.get("name") == gamma_name
+        ),
+        None,
+    )
+    if gamma_index is None:
+        raise LFM2FrontendError(
+            "Final-token static patch gamma tensor is not externally bound"
+        )
+    if gamma_index + 1 < len(ordered):
+        patch_limit = _static_patch_integer(
+            ordered[gamma_index + 1].get("export_byte_offset"),
+            "next Final Norm external constant export_byte_offset",
+        )
+    else:
+        patch_limit = expected_bytes
+    if patch_offset < allocation_end or patch_offset + 64 > patch_limit:
+        raise LFM2FrontendError(
+            "Final-token static QNorm patch is outside its compiler-owned "
+            "Final Norm alignment gap"
+        )
+    if patch_offset + 64 > expected_bytes:
+        raise LFM2FrontendError(
+            "Final-token static QNorm patch exceeds the external weight image"
+        )
+    return patch_offset, patch_limit
+
+
+def _final_token_scale_mismatch(plan: Mapping[str, Any]) -> tuple[float, float]:
+    """Return the calibrated Final RMSNorm and LM Head boundary scales."""
+
+    calibration = plan.get("calibration")
+    if not isinstance(calibration, Mapping):
+        raise LFM2FrontendError(
+            "Final-token static patch requires a calibration record"
+        )
+    activation_scales = calibration.get("activation_scales")
+    linear_scales = calibration.get("linear_input_scales")
+    if not isinstance(activation_scales, Mapping) or not isinstance(
+        linear_scales, Mapping
+    ):
+        raise LFM2FrontendError(
+            "Final-token static patch calibration has incomplete scale tables"
+        )
+    return (
+        _binary32_scale(
+            activation_scales.get("final_norm"),
+            "activation_scales.final_norm",
+        ),
+        _binary32_scale(
+            linear_scales.get("token_embd.weight"),
+            "linear_input_scales.token_embd.weight",
+        ),
+    )
+
+
+def _validate_final_token_runtime_metadata(
+    metadata: Mapping[str, Any], location: str, *, require_tail: bool
+) -> None:
+    """Reject target-side bulk work while allowing scalar token handoff."""
+
+    if require_tail and metadata.get("tail_executable") is not True:
+        raise LFM2FrontendError(f"{location} is not an executable final tail")
+    for field in (
+        "intermediate_cpu_copy_bytes",
+        "runtime_cpu_large_tensor_bytes_per_token",
+    ):
+        value = metadata.get(field)
+        if value is not None and _static_patch_integer(
+            value, f"{location}.{field}"
+        ) != 0:
+            raise LFM2FrontendError(
+                f"{location} reports target CPU bulk data movement"
+            )
+    if (
+        metadata.get("runtime_cpu_vector_math") is not None
+        and metadata.get("runtime_cpu_vector_math") is not False
+    ):
+        raise LFM2FrontendError(f"{location} reports target CPU vector arithmetic")
+    if (
+        metadata.get("runtime_cpu_float_math") is not None
+        and metadata.get("runtime_cpu_float_math") is not False
+    ) or (
+        metadata.get("runtime_cpu_floating_point_math") is not None
+        and metadata.get("runtime_cpu_floating_point_math") is not False
+    ):
+        raise LFM2FrontendError(
+            f"{location} reports target CPU floating-point arithmetic"
+        )
+
+
+def _canonical_patch_list(value: Any, location: str) -> tuple[str, list[Any]]:
+    """Return a JSON-stable patch list for duplicate-source comparison."""
+
+    if not isinstance(value, list):
+        raise LFM2FrontendError(f"{location} must be a list")
+    try:
+        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError) as error:
+        raise LFM2FrontendError(
+            f"{location} is not canonical JSON patch metadata"
+        ) from error
+    return encoded, value
+
+
+def _program_final_token_patch_source(
+    program_document: Mapping[str, Any],
+) -> tuple[list[Any], dict[str, Any]]:
+    """Extract one canonical tail patch list from a nested complete program.
+
+    A dispatch manifest intentionally repeats the final-tail patch list in
+    both its top-level metadata and its ``final_token_tail`` stage.  Those
+    copies make the manifest independently auditable, but the common weight
+    writer must apply one payload exactly once.  Identical copies collapse to
+    one source; distinct copies are a hard error.
+    """
+
+    candidates: list[tuple[int, str, str, list[Any]]] = []
+    visited: set[int] = set()
+
+    def add_candidate(value: Any, location: str, priority: int) -> None:
+        canonical, patches = _canonical_patch_list(value, location)
+        candidates.append((priority, canonical, location, patches))
+
+    def require_application(value: Mapping[str, Any], location: str) -> None:
+        application = value.get(
+            "static_weight_patch_application",
+            value.get("tail_static_weight_patch_application"),
+        )
+        if application != "common_weight_exporter":
+            raise LFM2FrontendError(
+                f"{location} must use common_weight_exporter patch application"
+            )
+
+    def visit(value: Any, location: str) -> None:
+        if isinstance(value, Mapping):
+            value_id = id(value)
+            if value_id in visited:
+                return
+            visited.add(value_id)
+            metadata = value.get("metadata")
+            if isinstance(metadata, Mapping):
+                artifact_kind = metadata.get("artifact_kind")
+                if artifact_kind == "lfm2_final_token_tail_cmd128":
+                    if "static_weight_patches" not in metadata:
+                        raise LFM2FrontendError(
+                            f"{location}.metadata has no final-tail patches"
+                        )
+                    add_candidate(
+                        metadata["static_weight_patches"],
+                        f"{location}.metadata.static_weight_patches",
+                        1,
+                    )
+                    _validate_final_token_runtime_metadata(
+                        metadata,
+                        f"{location}.metadata",
+                        require_tail=True,
+                    )
+                elif (
+                    artifact_kind == "lfm2_static_decode_token_cmd128"
+                    and "static_weight_patches" in metadata
+                ):
+                    require_application(metadata, f"{location}.metadata")
+                    add_candidate(
+                        metadata["static_weight_patches"],
+                        f"{location}.metadata.static_weight_patches",
+                        0,
+                    )
+                if "tail_static_weight_patches" in metadata:
+                    if metadata.get("tail_static_weight_patch_application") not in (
+                        None,
+                        "common_weight_exporter",
+                    ):
+                        raise LFM2FrontendError(
+                            f"{location}.metadata has an invalid tail patch application"
+                        )
+                    add_candidate(
+                        metadata["tail_static_weight_patches"],
+                        f"{location}.metadata.tail_static_weight_patches",
+                        2,
+                    )
+                    _validate_final_token_runtime_metadata(
+                        metadata,
+                        f"{location}.metadata",
+                        require_tail=False,
+                    )
+            if value.get("stage") == "final_token_tail":
+                if "static_weight_patches" not in value:
+                    raise LFM2FrontendError(
+                        f"{location} has no final-tail static_weight_patches"
+                    )
+                require_application(value, location)
+                add_candidate(
+                    value["static_weight_patches"],
+                    f"{location}.static_weight_patches",
+                    0,
+                )
+            for key, child in value.items():
+                if key != "metadata":
+                    visit(child, f"{location}.{key}")
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            for index, child in enumerate(value):
+                visit(child, f"{location}[{index}]")
+
+    visit(program_document, "program_document")
+    if not candidates:
+        raise LFM2FrontendError(
+            "complete program document has no final-token static_weight_patches"
+        )
+    canonical_values = {candidate[1] for candidate in candidates}
+    if len(canonical_values) != 1:
+        locations = ", ".join(candidate[2] for candidate in candidates)
+        raise LFM2FrontendError(
+            "complete program document carries mismatched final-token static "
+            f"patch lists: {locations}"
+        )
+    selected = min(candidates, key=lambda candidate: candidate[0])
+    root_metadata = program_document.get("metadata")
+    source = {
+        "source": "complete_program_document",
+        "source_artifact_kind": (
+            None
+            if not isinstance(root_metadata, Mapping)
+            else root_metadata.get("artifact_kind")
+        ),
+        "source_canonical_location": selected[2],
+        "source_locations": [candidate[2] for candidate in candidates],
+    }
+    return selected[3], source
+
+
+def _final_token_static_weight_patch_payloads(
+    plan: dict[str, Any],
+    expected_bytes: int,
+    occupied_ranges: Sequence[tuple[int, bytes]],
+    *,
+    program_document: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, list[tuple[int, bytes]]]:
+    """Build and validate Final Norm-to-LM Head export-time patch records.
+
+    ``lfm2_final_token`` imports this frontend to reuse the native Q6 linear
+    builder.  Import it only after this module is fully initialized and only
+    for a calibration-bound export; this keeps the normal frontend import
+    graph acyclic.  The returned records are written directly to the output
+    stream below, never materialized as a target-side buffer or runtime copy.
+    """
+
+    gates = plan.get("capability_gates")
+    if not isinstance(gates, dict):
+        raise LFM2FrontendError("export plan has no mutable capability gates")
+    if not gates.get("activation_calibration_bound", False):
+        return None, []
+    if not gates.get("static_rmsnorm_parameter_layout_available", False):
+        raise LFM2FrontendError(
+            "calibration-bound Final-token export requires static RMSNorm "
+            "parameter allocation"
+        )
+
+    if program_document is None:
+        # Do not move this import to module scope: lfm2_final_token imports
+        # this frontend by design, and a module-scope import would create a
+        # cycle.  An already composed complete program is authoritative and
+        # takes the ``program_document`` branch below instead of being rebuilt
+        # with default L1 addresses.
+        import lfm2_final_token
+
+        try:
+            document = lfm2_final_token.build_final_token_kernel_document(plan)
+        except lfm2_final_token.LFM2FinalTokenError as error:
+            raise LFM2FrontendError(
+                "cannot build calibrated Final-token tail for weight export: "
+                f"{error}"
+            ) from error
+        if not isinstance(document, Mapping):
+            raise LFM2FrontendError(
+                "Final-token tail builder did not return a document"
+            )
+        metadata = document.get("metadata")
+        if not isinstance(metadata, Mapping):
+            raise LFM2FrontendError("Final-token tail document has no metadata")
+        if metadata.get("artifact_kind") != "lfm2_final_token_tail_cmd128":
+            raise LFM2FrontendError(
+                "Final-token tail document has an unexpected kind"
+            )
+        _validate_final_token_runtime_metadata(
+            metadata,
+            "Final-token tail document.metadata",
+            require_tail=True,
+        )
+        _static_patch_integer(
+            metadata.get("command_count"), "Final-token command_count", minimum=1
+        )
+        patches_value = metadata.get("static_weight_patches")
+        _canonical_patch_list(
+            patches_value, "Final-token tail document.static_weight_patches"
+        )
+        metadata_final_scale = _binary32_scale(
+            metadata.get("final_norm_calibration_scale"),
+            "Final-token final_norm_calibration_scale",
+        )
+        metadata_lm_head_scale = _binary32_scale(
+            metadata.get("lm_head_input_scale"),
+            "Final-token lm_head_input_scale",
+        )
+        source = {
+            "source": "direct_final_token_builder",
+            "source_artifact_kind": str(metadata["artifact_kind"]),
+            "source_locations": [
+                "Final-token tail document.metadata.static_weight_patches"
+            ],
+            "tail_command_count": int(metadata["command_count"]),
+        }
+    else:
+        if not isinstance(program_document, Mapping):
+            raise LFM2FrontendError("program_document must be an object")
+        patches_value, source = _program_final_token_patch_source(program_document)
+        metadata_final_scale = None
+        metadata_lm_head_scale = None
+
+    final_norm_scale, lm_head_scale = _final_token_scale_mismatch(plan)
+    if (
+        metadata_final_scale is not None
+        and metadata_final_scale != final_norm_scale
+    ):
+        raise LFM2FrontendError(
+            "Final-token tail Final Norm scale disagrees with the bound plan"
+        )
+    if metadata_lm_head_scale is not None and metadata_lm_head_scale != lm_head_scale:
+        raise LFM2FrontendError(
+            "Final-token tail LM Head scale disagrees with the bound plan"
+        )
+    if len(patches_value) > 1:
+        raise LFM2FrontendError(
+            "Final-token tail may emit at most one Final Norm scale patch"
+        )
+    if bool(patches_value) != (final_norm_scale != lm_head_scale):
+        raise LFM2FrontendError(
+            "Final-token static patch presence does not match calibrated scales"
+        )
+
+    patch_offset = 0
+    patch_limit = 0
+    if patches_value:
+        patch_offset, patch_limit = _final_token_patch_gap(plan, expected_bytes)
+    occupied = [
+        (offset, offset + len(payload))
+        for offset, payload in occupied_ranges
+        if payload
+    ]
+    payloads: list[tuple[int, bytes]] = []
+    summary_patches: list[dict[str, Any]] = []
+    for index, patch_value in enumerate(patches_value):
+        if not isinstance(patch_value, Mapping):
+            raise LFM2FrontendError(
+                f"Final-token static_weight_patches[{index}] must be an object"
+            )
+        if patch_value.get("name") != "final_norm_to_lm_head_qnorm":
+            raise LFM2FrontendError(
+                "Final-token static patch has an unexpected name"
+            )
+        if patch_value.get("compile_time_only") is not True:
+            raise LFM2FrontendError(
+                "Final-token static patch must be compile-time only"
+            )
+        offset = _static_patch_integer(
+            patch_value.get("global_byte_offset"),
+            f"Final-token static_weight_patches[{index}].global_byte_offset",
+        )
+        byte_count = _static_patch_integer(
+            patch_value.get("bytes"),
+            f"Final-token static_weight_patches[{index}].bytes",
+            minimum=1,
+        )
+        if offset != patch_offset or byte_count != 64:
+            raise LFM2FrontendError(
+                "Final-token static patch must be the 64-byte record in the "
+                "reserved Final Norm alignment gap"
+            )
+        weight_window = _static_patch_integer(
+            patch_value.get("weight_window"),
+            f"Final-token static_weight_patches[{index}].weight_window",
+        )
+        window_offset = _static_patch_integer(
+            patch_value.get("window_byte_offset"),
+            f"Final-token static_weight_patches[{index}].window_byte_offset",
+        )
+        if (
+            weight_window != offset // ADDRESS_WINDOW_BYTES
+            or window_offset != offset % ADDRESS_WINDOW_BYTES
+        ):
+            raise LFM2FrontendError(
+                "Final-token static patch window metadata does not match its "
+                "global offset"
+            )
+        data_value = patch_value.get("data")
+        if not isinstance(data_value, list) or any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+            or value > 0xFF
+            for value in data_value
+        ):
+            raise LFM2FrontendError(
+                "Final-token static patch data must be a list of byte values"
+            )
+        payload = bytes(data_value)
+        if len(payload) != byte_count:
+            raise LFM2FrontendError(
+                "Final-token static patch byte count does not match its data"
+            )
+        expected_sha256 = hashlib.sha256(payload).hexdigest()
+        if patch_value.get("sha256") != expected_sha256:
+            raise LFM2FrontendError(
+                "Final-token static patch checksum does not match its data"
+            )
+        if offset + byte_count > patch_limit or offset + byte_count > expected_bytes:
+            raise LFM2FrontendError(
+                "Final-token static patch exceeds its reserved export range"
+            )
+        if any(offset < end and start < offset + byte_count for start, end in occupied):
+            raise LFM2FrontendError(
+                "Final-token static patch overlaps another static parameter payload"
+            )
+        occupied.append((offset, offset + byte_count))
+        payloads.append((offset, payload))
+        summary_patches.append(
+            {
+                "name": str(patch_value["name"]),
+                "global_byte_offset": offset,
+                "weight_window": weight_window,
+                "window_byte_offset": window_offset,
+                "bytes": byte_count,
+                "sha256": expected_sha256,
+                "compile_time_only": True,
+            }
+        )
+
+    summary = {
+        "format": "lfm2_final_token_static_weight_patches_v1",
+        "tail_artifact_kind": "lfm2_final_token_tail_cmd128",
+        **source,
+        "patch_count": len(summary_patches),
+        "patch_bytes": sum(int(item["bytes"]) for item in summary_patches),
+        "patches": summary_patches,
+        "compile_time_only": True,
+        "runtime_cpu_copy_required": False,
+        "runtime_cpu_vector_math": False,
+        "runtime_cpu_float_math": False,
+    }
+    plan["final_token_static_weight_patches"] = summary
+    gates["final_token_tail_kernel_available"] = True
+    gates["final_token_static_weight_patches_bound"] = True
+    return summary, payloads
+
+
 def write_external_weight_image(
     source: str | Path,
     model: lfm2_gguf.GGUFModel,
@@ -1781,8 +2314,16 @@ def write_external_weight_image(
     output: str | Path,
     *,
     progress: Callable[[int, int, str], None] | None = None,
+    program_document: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Write the compiler-planned resident weight image without a CPU copy."""
+    """Write the compiler-planned resident weight image without a CPU copy.
+
+    ``program_document`` optionally supplies an already-composed complete
+    decode program or dispatch manifest.  Its Final-token patch list is then
+    authoritative, which prevents this generic writer from rebuilding a tail
+    with unrelated default L1 allocations.  Repeated manifest copies must be
+    byte-for-byte identical and are still written only once.
+    """
 
     source_path = Path(source)
     destination = Path(output)
@@ -1790,6 +2331,34 @@ def write_external_weight_image(
     tensor_map = _tensor_map(model)
     expected_bytes = int(plan["totals"]["external_weight_image_bytes"])
     destination.parent.mkdir(parents=True, exist_ok=True)
+
+    # Generate all small compiler-owned parameter records before streaming the
+    # large tensor image.  In particular, RMSNorm emission records Final Norm's
+    # quantized gamma scale in the plan; the Final-token builder then derives
+    # the exact QNorm record needed by the native Q6_K LM Head.  No 265 MiB
+    # bytearray is formed here or in the generated target program.
+    rmsnorm_payloads = _rmsnorm_static_parameter_payloads(
+        source_path, model, plan
+    )
+    shortconv_payloads = _shortconv_static_parameter_payloads(
+        source_path, model, plan
+    )
+    ffn_payloads = _ffn_static_parameter_payloads(plan)
+    attention_payloads = _attention_static_parameter_payloads(plan)
+    static_parameter_payloads = (
+        rmsnorm_payloads
+        + shortconv_payloads
+        + ffn_payloads
+        + attention_payloads
+    )
+    final_token_patch_summary, final_token_patch_payloads = (
+        _final_token_static_weight_patch_payloads(
+            plan,
+            expected_bytes,
+            static_parameter_payloads,
+            program_document=program_document,
+        )
+    )
     try:
         with temporary.open("wb") as stream:
             stream.truncate(expected_bytes)
@@ -1874,20 +2443,10 @@ def write_external_weight_image(
                     )
                 if progress is not None:
                     progress(index, len(bindings), name)
-            for offset, payload in _rmsnorm_static_parameter_payloads(
-                source_path, model, plan
-            ):
+            for offset, payload in static_parameter_payloads:
                 stream.seek(offset)
                 stream.write(payload)
-            for offset, payload in _shortconv_static_parameter_payloads(
-                source_path, model, plan
-            ):
-                stream.seek(offset)
-                stream.write(payload)
-            for offset, payload in _ffn_static_parameter_payloads(plan):
-                stream.seek(offset)
-                stream.write(payload)
-            for offset, payload in _attention_static_parameter_payloads(plan):
+            for offset, payload in final_token_patch_payloads:
                 stream.seek(offset)
                 stream.write(payload)
             stream.flush()
@@ -1923,15 +2482,50 @@ def write_external_weight_image(
         "attention_static_parameters_written": isinstance(
             plan.get("attention_static_parameters"), Mapping
         ),
+        "final_token_static_weight_patches_written": (
+            final_token_patch_summary is not None
+        ),
+        "final_token_static_weight_patch_count": (
+            0
+            if final_token_patch_summary is None
+            else int(final_token_patch_summary["patch_count"])
+        ),
+        "final_token_static_weight_patch_bytes": (
+            0
+            if final_token_patch_summary is None
+            else int(final_token_patch_summary["patch_bytes"])
+        ),
         "cpu_runtime_copy_required": False,
     }
     plan["external_weight_artifact"] = artifact
     plan["capability_gates"]["external_constant_codegen_connected"] = True
+    if final_token_patch_summary is not None:
+        patch_artifact = {
+            "format": str(final_token_patch_summary["format"]),
+            "weight_artifact": destination.name,
+            "patch_count": int(final_token_patch_summary["patch_count"]),
+            "patch_bytes": int(final_token_patch_summary["patch_bytes"]),
+            "patches": list(final_token_patch_summary["patches"]),
+            "compile_time_only": True,
+            "runtime_cpu_copy_required": False,
+            "runtime_cpu_vector_math": False,
+            "runtime_cpu_float_math": False,
+        }
+        plan["final_token_static_weight_patch_artifact"] = patch_artifact
+        plan["capability_gates"]["final_token_static_weight_patches_written"] = (
+            True
+        )
+    resolved_integration_gaps = {
+        "stream native packed weights into external DDR artifacts without CPU copies"
+    }
+    if final_token_patch_summary is not None:
+        resolved_integration_gaps.add(
+            "write calibrated Final Norm-to-LM Head static QNorm patch into external weight image"
+        )
     plan["integration_gaps"] = [
         gap
         for gap in plan["integration_gaps"]
-        if gap
-        != "stream native packed weights into external DDR artifacts without CPU copies"
+        if gap not in resolved_integration_gaps
     ]
     return artifact
 
@@ -8393,6 +8987,8 @@ def build_export_plan(
         "embedding_lookup": embedding_lookup,
         "kv_cache_layout": kv_cache_layout,
         "external_constants": weight_bindings,
+        "final_token_static_weight_patches": None,
+        "final_token_static_weight_patch_artifact": None,
         "persistent_state": {
             "shortconv_bytes": shortconv_state_bytes,
             "kv_bytes": kv_bytes,
@@ -8468,6 +9064,9 @@ def build_export_plan(
             "first_shortconv_mixer_program_emitted": False,
             "first_ffn_norm_program_emitted": False,
             "first_complete_layer_program_emitted": False,
+            "final_token_tail_kernel_available": False,
+            "final_token_static_weight_patches_bound": False,
+            "final_token_static_weight_patches_written": False,
             "whole_model_npu_program_emitted": False,
             "one_token_cmodel_validated": False,
             "one_token_soc_validated": False,
@@ -8482,6 +9081,7 @@ def build_export_plan(
             "bind ShortConv and KV state to the persistent generated session",
             "instantiate the planned KV scatter kernels in the whole-model program",
             "lower Attention score, Softmax, value aggregation and output projection",
+            "write calibrated Final Norm-to-LM Head static QNorm patch into external weight image",
             "validate one complete token in CModel and SoC RTL simulation",
         ],
     }
@@ -8504,6 +9104,7 @@ def write_export_plan(
     first_complete_layer_output: str | Path | None = None,
     calibration_profile: str | Path | None = None,
     weight_progress: Callable[[int, int, str], None] | None = None,
+    program_document: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     destination = Path(output)
     model = lfm2_gguf.read_gguf(path)
@@ -8523,7 +9124,12 @@ def write_export_plan(
     plan["streaming_output"]["tokenizer_artifact"] = token_destination.name
     if weight_output is not None:
         write_external_weight_image(
-            path, model, plan, weight_output, progress=weight_progress
+            path,
+            model,
+            plan,
+            weight_output,
+            progress=weight_progress,
+            program_document=program_document,
         )
     if embedding_output is not None:
         write_native_q6_embedding_image(path, model, plan, embedding_output)

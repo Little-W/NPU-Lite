@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import struct
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -15,9 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tvm_backend"))
 sys.path.insert(0, str(ROOT / "traditional"))
 
+import lfm2_final_token
 import lfm2_static_frontend
 import npu_model_compiler
 import tvm_relax_backend
+
 from compiler.examples.qwen3_int8.run import CModelRuntime
 
 MODEL = (
@@ -30,6 +34,308 @@ CALIBRATION = (
 
 
 class LFM2TokenizerOutputTests(unittest.TestCase):
+    def test_weight_export_writes_validated_final_token_static_qnorm_patch(
+        self,
+    ) -> None:
+        """The generic exporter consumes the tail builder's compile-time record.
+
+        This deliberately uses a two-tensor toy source and a mocked tail
+        document.  It proves the export boundary without rewriting the real
+        265 MiB LFM2 image for every unit-test invocation.
+        """
+
+        norm_raw = struct.pack("<4f", 1.0, -2.0, 3.0, -4.0)
+        lm_head_raw = struct.pack("<f", 0.125)
+        tensors = (
+            lfm2_static_frontend.lfm2_gguf.GGUFTensor(
+                "token_embd_norm.weight",
+                (4,),
+                lfm2_static_frontend.lfm2_gguf.GGML_TYPE_F32,
+                0,
+                len(norm_raw),
+            ),
+            lfm2_static_frontend.lfm2_gguf.GGUFTensor(
+                "token_embd.weight",
+                (1,),
+                lfm2_static_frontend.lfm2_gguf.GGML_TYPE_F32,
+                len(norm_raw),
+                len(lm_head_raw),
+            ),
+        )
+        model = lfm2_static_frontend.lfm2_gguf.GGUFModel(
+            version=3, metadata={}, tensors=tensors, data_offset=0
+        )
+        bindings = [
+            {
+                "name": "token_embd_norm.weight",
+                "shape": [4],
+                "export_format": "raw_f32",
+                "payload_bytes": len(norm_raw),
+                "export_byte_offset": 0,
+                "export_bytes": len(norm_raw),
+            },
+            {
+                "name": "token_embd.weight",
+                "shape": [1],
+                "export_format": "raw_f32",
+                "payload_bytes": len(lm_head_raw),
+                "export_byte_offset": 0x100,
+                "export_bytes": len(lm_head_raw),
+            },
+        ]
+        payload = bytes(range(64))
+        patch = {
+            "name": "final_norm_to_lm_head_qnorm",
+            "global_byte_offset": 0x40,
+            "weight_window": 0,
+            "window_byte_offset": 0x40,
+            "bytes": len(payload),
+            "data": list(payload),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "compile_time_only": True,
+        }
+        tail_document = {
+            "metadata": {
+                "artifact_kind": "lfm2_final_token_tail_cmd128",
+                "tail_executable": True,
+                "runtime_cpu_bytes_per_token": 4,
+                "runtime_cpu_scalar_result_bytes_per_token": 4,
+                "runtime_cpu_large_tensor_bytes_per_token": 0,
+                "runtime_cpu_vector_math": False,
+                "runtime_cpu_float_math": False,
+                "command_count": 7,
+                "final_norm_calibration_scale": 0.5,
+                "lm_head_input_scale": 1.0,
+                "static_weight_patches": [patch],
+            }
+        }
+
+        def make_plan() -> dict:
+            return {
+                "external_constants": [dict(binding) for binding in bindings],
+                "linear_plans": {},
+                "totals": {
+                    "external_weight_image_bytes": 0x200,
+                    "weight_window_count": 1,
+                },
+                "calibration": {
+                    "activation_scales": {"final_norm": 0.5},
+                    "linear_input_scales": {"token_embd.weight": 1.0},
+                },
+                "rmsnorm_static_parameters": {
+                    "entries": {
+                        "final_norm": {
+                            "gamma_tensor": "token_embd_norm.weight",
+                            "allocation_end": 0x40,
+                        }
+                    }
+                },
+                "capability_gates": {
+                    "activation_calibration_bound": True,
+                    "static_rmsnorm_parameter_layout_available": True,
+                    "external_constant_codegen_connected": False,
+                    "final_token_tail_kernel_available": False,
+                    "final_token_static_weight_patches_bound": False,
+                    "final_token_static_weight_patches_written": False,
+                },
+                "integration_gaps": [
+                    "stream native packed weights into external DDR artifacts without CPU copies",
+                    "write calibrated Final Norm-to-LM Head static QNorm patch into external weight image",
+                ],
+            }
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.gguf.data"
+            output = Path(directory) / "weights.bin"
+            source.write_bytes(norm_raw + lm_head_raw)
+            plan = make_plan()
+            with (
+                mock.patch.object(
+                    lfm2_static_frontend,
+                    "_rmsnorm_static_parameter_payloads",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    lfm2_final_token,
+                    "build_final_token_kernel_document",
+                    return_value=tail_document,
+                ) as build_tail,
+            ):
+                artifact = lfm2_static_frontend.write_external_weight_image(
+                    source, model, plan, output
+                )
+            build_tail.assert_called_once_with(plan)
+            image = output.read_bytes()
+
+            complete_program = {
+                "metadata": {
+                    "artifact_kind": "lfm2_static_decode_token_cmd128",
+                    "tail_static_weight_patches": [dict(patch)],
+                    "runtime_cpu_bytes_per_token": 8,
+                    "runtime_cpu_scalar_payload_bytes_per_token": 8,
+                    "intermediate_cpu_copy_bytes": 0,
+                    "runtime_cpu_large_tensor_bytes_per_token": 0,
+                    "runtime_cpu_vector_math": False,
+                    "runtime_cpu_floating_point_math": False,
+                },
+                "stages": [
+                    {
+                        "stage": "final_token_tail",
+                        "static_weight_patches": [dict(patch)],
+                        "static_weight_patch_application": "common_weight_exporter",
+                    }
+                ],
+            }
+            flattened_program = {
+                "metadata": {
+                    "artifact_kind": "lfm2_static_decode_token_cmd128",
+                    "static_weight_patches": [dict(patch)],
+                    "tail_static_weight_patch_application": "common_weight_exporter",
+                    "runtime_cpu_bytes_per_token": 8,
+                    "runtime_cpu_large_tensor_bytes_per_token": 0,
+                    "intermediate_cpu_copy_bytes": 0,
+                    "runtime_cpu_vector_math": False,
+                    "runtime_cpu_floating_point_math": False,
+                }
+            }
+            flattened_patches, flattened_source = (
+                lfm2_static_frontend._program_final_token_patch_source(
+                    flattened_program
+                )
+            )
+            self.assertEqual(flattened_patches, [patch])
+            self.assertEqual(
+                flattened_source["source_canonical_location"],
+                "program_document.metadata.static_weight_patches",
+            )
+            composed_output = Path(directory) / "composed.bin"
+            composed_plan = make_plan()
+            with (
+                mock.patch.object(
+                    lfm2_static_frontend,
+                    "_rmsnorm_static_parameter_payloads",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    lfm2_final_token,
+                    "build_final_token_kernel_document",
+                    side_effect=AssertionError(
+                        "a supplied complete program must not rebuild its tail"
+                    ),
+                ),
+            ):
+                composed_artifact = (
+                    lfm2_static_frontend.write_external_weight_image(
+                        source,
+                        model,
+                        composed_plan,
+                        composed_output,
+                        program_document=complete_program,
+                    )
+                )
+            self.assertEqual(composed_output.read_bytes()[0x40:0x80], payload)
+            self.assertEqual(
+                composed_plan["final_token_static_weight_patches"]["source"],
+                "complete_program_document",
+            )
+            self.assertEqual(
+                len(
+                    composed_plan["final_token_static_weight_patches"][
+                        "source_locations"
+                    ]
+                ),
+                2,
+            )
+            self.assertEqual(
+                composed_artifact["final_token_static_weight_patch_count"], 1
+            )
+
+            conflicting_payload = bytes([0xA5] * 64)
+            conflicting_patch = {
+                **patch,
+                "data": list(conflicting_payload),
+                "sha256": hashlib.sha256(conflicting_payload).hexdigest(),
+            }
+            conflicting_program = {
+                **complete_program,
+                "stages": [
+                    {
+                        "stage": "final_token_tail",
+                        "static_weight_patches": [conflicting_patch],
+                        "static_weight_patch_application": "common_weight_exporter",
+                    }
+                ],
+            }
+            conflicting_output = Path(directory) / "conflicting.bin"
+            with (
+                mock.patch.object(
+                    lfm2_static_frontend,
+                    "_rmsnorm_static_parameter_payloads",
+                    return_value=[],
+                ),
+                self.assertRaisesRegex(
+                    lfm2_static_frontend.LFM2FrontendError,
+                    "mismatched final-token static patch lists",
+                ),
+            ):
+                lfm2_static_frontend.write_external_weight_image(
+                    source,
+                    model,
+                    make_plan(),
+                    conflicting_output,
+                    program_document=conflicting_program,
+                )
+            self.assertFalse(conflicting_output.exists())
+
+            bad_document = {
+                "metadata": {
+                    **tail_document["metadata"],
+                    "static_weight_patches": [
+                        {**patch, "sha256": "0" * 64}
+                    ],
+                }
+            }
+            rejected = Path(directory) / "rejected.bin"
+            with (
+                mock.patch.object(
+                    lfm2_static_frontend,
+                    "_rmsnorm_static_parameter_payloads",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    lfm2_final_token,
+                    "build_final_token_kernel_document",
+                    return_value=bad_document,
+                ),
+                self.assertRaisesRegex(
+                    lfm2_static_frontend.LFM2FrontendError,
+                    "checksum does not match",
+                ),
+            ):
+                lfm2_static_frontend.write_external_weight_image(
+                    source, model, make_plan(), rejected
+                )
+            self.assertFalse(rejected.exists())
+
+        self.assertEqual(image[0x40:0x80], payload)
+        self.assertEqual(artifact["final_token_static_weight_patch_count"], 1)
+        self.assertEqual(artifact["final_token_static_weight_patch_bytes"], 64)
+        self.assertTrue(artifact["final_token_static_weight_patches_written"])
+        self.assertTrue(plan["capability_gates"]["final_token_tail_kernel_available"])
+        self.assertTrue(
+            plan["capability_gates"]["final_token_static_weight_patches_bound"]
+        )
+        self.assertTrue(
+            plan["capability_gates"]["final_token_static_weight_patches_written"]
+        )
+        self.assertEqual(plan["final_token_static_weight_patches"]["patch_count"], 1)
+        self.assertNotIn("data", plan["final_token_static_weight_patches"]["patches"][0])
+        self.assertEqual(
+            plan["final_token_static_weight_patch_artifact"]["weight_artifact"],
+            "weights.bin",
+        )
+        self.assertEqual(plan["integration_gaps"], [])
+
     def test_native_q6_embedding_rows_preserve_codes_and_scales(self) -> None:
         q6_raw = bytearray(210)
         for index in range(16):

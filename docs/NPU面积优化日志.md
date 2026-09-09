@@ -1114,3 +1114,24 @@ NPU AXI Slave 已有 `0x100000..0x1fffff` L1BUF 主机窗口，现由驱动显�
 中间结果和 logits 均不经过此接口。驱动单元测试覆盖 CSR 使能、窗口读写、未对齐与越界
 拒绝，`make -C driver test` 通过。本项只复用已有 AXI/L1 窗口，不修改 RTL，不计作面积
 或时序优化。
+
+### 2026-09-09：LFM2 Final Norm 静态 QNorm 补丁接入通用权重导出
+
+`write_external_weight_image()` 现会在校准已绑定时延迟调用 Final-token tail builder，
+从 `metadata.static_weight_patches` 取出 Final Norm→Q6_K LM Head 的静态 QNorm record，
+并在编译期直接 seek/write 到 resident weight image。导出器先生成普通 RMSNorm 静态参数，
+使 Final Norm 的量化 gamma scale 已固定；随后把本模型所需的 64-byte record 写到
+`0x0ad29440`（window 10）。整个过程以流式文件写入完成，不构造整张约 265 MiB 权重镜像
+的 bytearray，也不向生成的 C/裸机运行时加入参数计算、张量复制或浮点工作。
+
+为与完整 decode 组合器一致，导出 API 可接收 `program_document`。它会从组合 document、
+dispatch manifest 的 `metadata.tail_static_weight_patches` 和
+`stage == "final_token_tail"` 中收集补丁；重复内容只应用一次，任意字节或 metadata
+不一致立即拒绝，不会悄悄用默认 L1 地址重建末端。写入前严格验证校准边界 scale、64-byte
+对齐空隙、全局 offset/window 对应关系、byte list、SHA-256、镜像边界和与其他静态参数的
+非重叠。运行时只允许标量 token 交接，bulk/intermediate CPU copy、CPU vector math 与
+CPU 浮点 math 均为 0。
+
+新增 two-tensor toy/monkeypatch 门禁，覆盖直接 tail、嵌套完整程序的相同副本、冲突副本
+和损坏 checksum；无需每次重写真实权重镜像。真实 GGUF/calibration 也只生成静态参数和
+tail metadata，确认输出一条 64-byte patch。本项未修改 RTL，不计作面积或时序优化。
