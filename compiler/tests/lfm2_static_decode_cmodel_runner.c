@@ -246,7 +246,7 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
             return -1;
         }
         for (index = 0u; index < batch; ++index) {
-            npu_task_result_t result;
+            npu_task_result_t result = {0};
             npu_status_t status = npu_model_query(model, batch_ids[index], 1,
                                                   &result);
 
@@ -262,6 +262,15 @@ static int run_commands(npu_model_t *model, const npu_config_t *config,
         }
         stats->batches++;
         command_offset += batch;
+        if (command_offset == command_count ||
+            command_offset / 4096u !=
+                (command_offset - batch) / 4096u) {
+            fprintf(stderr,
+                    "LFM static decode CModel progress: commands=%" PRIu32
+                    "/%" PRIu32 " cycles=%" PRIu64 "\n",
+                    command_offset, command_count, model->cycle);
+            fflush(stderr);
+        }
     }
     return 0;
 }
