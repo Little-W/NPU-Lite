@@ -1852,7 +1852,11 @@ module npu_complex_controller (
                        (qparam_q[0] == QACT_LUT_PARAMS_MAGIC &&
                         (function_mode != 3 ||
                          src0_dtype != NPU_DTYPE_INT8 ||
-                         dst_dtype != NPU_DTYPE_INT8)) ||
+                         dst_dtype != NPU_DTYPE_INT8 ||
+                         // The cached value includes float-to-int rounding;
+                         // restrict QLT1 to the static compiler's RNE ABI
+                         // rather than reusing a table across rounding modes.
+                         round_mode != 0)) ||
                        qparam_q[7] != 0 || qparam_q[8] != 0 ||
                        qparam_q[9] != 0 || qparam_q[10] != 0 ||
                        qparam_q[11] != 0 || qparam_q[12] != 0 ||

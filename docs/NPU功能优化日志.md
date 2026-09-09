@@ -256,6 +256,6 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 
 ### 静态 INT8 SiLU QLT1 缓存路径
 
-- Complex 的通用 `QAT1` 量化激活记录保持原有 FP 微码语义。新增同为 64 byte 参数格式的 `QLT1` magic，仅接受 `SiLU + INT8→INT8` 的静态参数记录；它不改变现有描述符、L1 地址或普通动态量化 ABI。
+- Complex 的通用 `QAT1` 量化激活记录保持原有 FP 微码语义。新增同为 64 byte 参数格式的 `QLT1` magic，仅接受 `SiLU + INT8→INT8 + RNE + saturate` 的静态参数记录；它不改变现有描述符、L1 地址或普通动态量化 ABI。
 - 对新的参数组，controller 先用**同一套既有 RTL FP 微码**枚举原始有符号 INT8 `-128..127`，写入 256×8 bit 分布式 LUT，并以参数记录前七个 word 作为 cache key。随后同 key 的 SiLU 分片将 L1 读出的 raw INT8 编码直接查表再走既有单元素写回，因此不会依赖 Python/libm 的 sigmoid 近似，也不会影响 `QAT1` 回退路径。
 - `make -C rtl/engines complex` 以 256 个原始 byte 编码分别运行旧 `QAT1`、`QLT1` 首次构表和 `QLT1` cache hit；两次 QLT1 输出均逐字节等于旧路径。该 bench 的旧路径为 **122,671 cycle**，首次构表并完成同一分片为 **122,927 cycle**，同参数第二个 256 元素分片为 **1,604 cycle**（约 76.5 倍相对缩短）。这只是 Complex/L1 单元级周期证据；尚未重导出 LFM artifact 或完成整 token RTL SoC 测量，不能据此宣称 token/s。

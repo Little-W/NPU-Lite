@@ -1335,6 +1335,19 @@ module tb_npu_complex_engine;
       qact256_cycles, qact_lut_build_cycles, qact_lut_hit_cycles
     );
 
+    // QLT1 caches the quantized output, including its rounding result.  A
+    // non-RNE descriptor must be rejected rather than reusing the RNE table.
+    setup_fp_task(
+      NPU_COMPLEX_ACT, 32'd3,
+      64'h7800, 64'd0, 64'd0, 64'h7e00, 32'd256,
+      32'd0, 32'd0, 32'd0, 32'd0, 32'd0
+    );
+    put32('h38, 32'h0001_9455);
+    put32('h94, 32'd0);
+    put32('h98, 32'd0);
+    put64('ha0, 64'h7400);
+    submit_and_expect_fault(NPU_STATUS_BAD_DESC, 48'h0000_0000_7400);
+
     l1.mem['h550] = -8'sd7;
     l1.mem['h551] = -8'sd7;
     l1.mem['h552] = -8'sd7;
