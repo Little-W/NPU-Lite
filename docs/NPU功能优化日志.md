@@ -602,6 +602,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   Direct RTL/CModel 数据通路闭环；尚未证明完整 Qwen2.5 AWQ `.npu` 首 token 或 SoC
   端到端结果。
 
+### AWQ safetensors checkpoint 清单与整模型导出规划
+
+- 新增模型无关的 `compiler/tvm_backend/awq_safetensors_manifest.py`。它只读取 safetensors
+  header，可扫描单文件、未索引 shard 集及 Hugging Face `*.safetensors.index.json`；不会加载
+  模型 tensor value，也不依赖 PyTorch/Transformers。它以确定性 JSON 输出每个 AWQ GEMM
+  `qweight/qzeros/scales` 组及可选 `g_idx/bias`，校验 `K×(N/8)`、
+  `group_count×(N/8)`、`group_count×N`、`g_idx[K]`、`bias[N]` 和 group size 合同。
+- manifest 将未消费 tensor 完整列为保留项，并按 embedding、lm_head、norm、bias、other 和 dtype
+  汇总字节数；同时给出量化 Linear 参数字节、每类组件字节、总 tensor accounting 与后续静态
+  NPU 导出仍需的 calibration、DDR layout、output quantization、schedule 输入。它是整模型
+  导出的输入清单，不读取或重排权重，也不构成 CModel、SoC 或精度通过结论。
+- 新增合成单文件、跨 shard Linear、缺失 AWQ 组件和错误 scales shape 回归；本地
+  `.work/models/qwen25_awq` 存在时追加只读结构门禁。当前 Qwen2.5-0.5B AWQ 实测为 **168** 个
+  完整量化 Linear、**576** 个量化相关 tensor、72 个 Linear bias、无 `g_idx`；量化参数为
+  **185,957,376 B**（qweight 178,913,280 B、qzeros 1,397,760 B、scales 5,591,040 B、bias
+  55,296 B）。另有 **51** 个保留 FP16 tensor（embedding 1、lm_head 1、norm 49），共
+  **544,626,432 B**；清单共 **627** tensor、**730,583,808 B**，量化与保留项逐字节完全对账。
+
 ### Matrix 重量化构建清单修正
 
 - `rtl/engines/Makefile` 的 Matrix 通用源文件集和 Direct Array 独立回归源文件集均显式

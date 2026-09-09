@@ -227,9 +227,24 @@ class AwqSafetensorsManifestTests(unittest.TestCase):
         self.assertEqual(coverage["quantized_linear_count"], 168)
         self.assertEqual(coverage["quantized_linear_with_g_idx_count"], 0)
         self.assertEqual(coverage["quantized_linear_with_bias_count"], 72)
+        self.assertEqual(coverage["quantized_linear_tensor_count"], 576)
+        self.assertEqual(coverage["quantized_linear_parameter_bytes"], 185957376)
         self.assertEqual(coverage["retained_tensor_count"], 51)
+        self.assertEqual(coverage["retained_tensor_bytes"], 544626432)
         self.assertEqual(coverage["total_tensor_count"], 627)
+        self.assertEqual(coverage["total_tensor_bytes"], 730583808)
+        self.assertEqual(coverage["accounted_tensor_bytes"], 730583808)
         self.assertEqual(coverage["accounted_tensor_count"], 627)
+        self.assertEqual(
+            coverage["quantized_bytes_by_component"],
+            {
+                "bias": 55296,
+                "g_idx": 0,
+                "qweight": 178913280,
+                "qzeros": 1397760,
+                "scales": 5591040,
+            },
+        )
         self.assertEqual(
             coverage["retained_tensors_by_role"],
             {"embedding": 1, "lm_head": 1, "norm": 49},
