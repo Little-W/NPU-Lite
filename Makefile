@@ -20,7 +20,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
-	qwen25-native-ir \
+	qwen25-native-ir qwen25-awq-cpu-package \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -55,10 +55,12 @@ QWEN3_CHAT_C_SOURCES := \
 # Qwen2 decoder profile (896-wide GQA and no per-head Q/K RMSNorm).  Keep its
 # package and each reference executable in an independent work directory so
 # a CPU/CModel/SoC result always identifies the exact compiled INT4 artifact.
-QWEN25_MODEL ?= Qwen/Qwen2.5-0.5B-Instruct
-QWEN25_ARGS ?= --token-ids 151643 --compare-float
-QWEN25_DEPLOY_ARGS ?= --npu-complex-ops --rope-positions 1024
-QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_0_5b_w4a4_native.npu
+QWEN25_AWQ_CHECKPOINT ?= $(PROJECT_ROOT)/.work/models/qwen25_awq
+QWEN25_TOKENIZER ?= Qwen/Qwen2.5-0.5B-Instruct
+QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safetensors_manifest.json
+QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json
+QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1
+QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -223,25 +225,42 @@ qwen3-chat-python: qwen3-chat-python-build
 			--model "$(QWEN3_MODEL)" $(QWEN3_CHAT_PYTHON_ARGS)
 
 qwen25-int4-test:
-	conda run -n tf_2_18 env \
-		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
-		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
-		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
-		python -S compiler/examples/qwen3_int8/run.py \
-			--model "$(QWEN25_MODEL)" --backend cmodel --linear-bits 4 $(QWEN25_ARGS)
+	PYTHONPATH="$(PROJECT_ROOT)" python3 -m unittest \
+		compiler.tests.test_awq_safetensors_manifest \
+		compiler.tests.test_awq_w4a8_lowering \
+		compiler.tests.test_qwen25_awq_compositor
 
-qwen25-deploy-package:
+qwen25-deploy-package: $(QWEN25_NPU_COMPOSITION)/composition.json
+
+$(QWEN25_NPU_COMPOSITION)/composition.json: \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_MANIFEST) $(QWEN25_AWQ_CALIBRATION) \
+		compiler/tvm_backend/qwen25_awq_compositor.py
 	conda run -n tf_2_18 env \
 		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
-		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
-		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
-		python -S compiler/examples/qwen3_int8/export_npu_package.py \
-			--model "$(QWEN25_MODEL)" --output "$(QWEN25_PACKAGE)" \
-			--linear-bits 4 --quant-group-size 32 $(QWEN25_DEPLOY_ARGS)
+		PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_awq_compositor.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--awq-manifest "$(QWEN25_AWQ_MANIFEST)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--output-dir "$(QWEN25_NPU_COMPOSITION)"
+
+$(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_AWQ_CHECKPOINT)/config.json
+	conda run -n tf_2_18 env \
+		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(TVM_PYTHON_SITE)" \
+		python compiler/examples/qwen3_int8/export_awq_cpu_package.py \
+			--awq-checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --output "$@"
+
+qwen25-awq-cpu-package: $(QWEN25_PACKAGE)
 
 qwen25-native-ir:
-	"$(QWEN25_CHAT_PYTHON)" compiler/tvm_backend/llm_native_frontend.py \
-		--qwen-model "$(QWEN25_MODEL)" --max-context 64 \
+	PYTHONPATH="$(PROJECT_ROOT)" "$(QWEN25_CHAT_PYTHON)" \
+		compiler/tvm_backend/llm_native_frontend.py \
+		--qwen-config "$(QWEN25_AWQ_CHECKPOINT)/config.json" --max-context 64 \
 		--output "$(QWEN25_CHAT_DIR)/qwen25_decode_ir.json"
 
 $(QWEN25_CHAT_CMODEL_LIB): Makefile $(QWEN3_CHAT_C_SOURCES)
@@ -267,17 +286,15 @@ $(QWEN25_CHAT_BIN): Makefile compiler/examples/qwen3_int8/chat.cpp \
 
 qwen25-cpu-chat-build: $(QWEN25_CHAT_BIN)
 
-qwen25-cpu-chat: qwen25-cpu-chat-build
+qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 	@test -f "$(QWEN25_PACKAGE)" || \
-		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-deploy-package' first" >&2; exit 1; }
+		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
-		--model-label Qwen2.5-0.5B-Instruct $(QWEN25_CHAT_ARGS)
+		--model-label Qwen2.5-0.5B-Instruct --require-awq $(QWEN25_CHAT_ARGS)
 
-qwen25-cmodel-chat: qwen25-cpu-chat-build
-	@test -f "$(QWEN25_PACKAGE)" || \
-		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-deploy-package' first" >&2; exit 1; }
-	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cmodel \
-		--model-label Qwen2.5-0.5B-Instruct $(QWEN25_CHAT_ARGS)
+qwen25-cmodel-chat:
+	@echo "qwen25-cmodel-chat: full AWQ transformer graph is not available; qwen25-deploy-package currently emits the 168-Linear NPU composition only" >&2
+	@exit 2
 
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"
@@ -289,12 +306,14 @@ qwen25-python-gpu-build: $(QWEN25_CHAT_PYTHON_BIN)
 qwen25-python-gpu: qwen25-python-gpu-build
 	env \
 		TMPDIR="$(TEMP_ROOT)" TEMP="$(TEMP_ROOT)" TMP="$(TEMP_ROOT)" \
-		PYTHONPATH="$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
+		PYTHONPATH="$(PROJECT_ROOT):$(PROJECT_ROOT)/.work/tvm_ffi_runtime:$(PROJECT_ROOT)/compiler/apache-tvm/python:$(TVM_COMPILER_DIR):$(TRADITIONAL_COMPILER_DIR):$(PROJECT_ROOT)/compiler:$(TVM_PYTHON_SITE)" \
 		LD_LIBRARY_PATH="$(PROJECT_ROOT)/.work/tvm_build/lib" \
 		"$(QWEN25_CHAT_PYTHON_BIN)" \
 			--python "$(QWEN25_CHAT_PYTHON)" \
 			--worker "$(PROJECT_ROOT)/compiler/examples/qwen3_int8/chat_python_worker.py" \
-			--model "$(QWEN25_MODEL)" --model-label Qwen2.5-0.5B-Instruct \
+			--model "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
+			--model-label Qwen2.5-0.5B-Instruct \
 			$(QWEN25_CHAT_PYTHON_ARGS)
 
 lfm2-reference-chat:

@@ -45,6 +45,7 @@ void print_usage(std::ostream &stream, const char *program) {
          << "  --max-context-tokens N     聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT       可选 system 消息\n"
          << "  --enable-thinking          启用 Qwen thinking 模板\n"
+         << "  --require-awq              拒绝非 AWQ 派生部署包\n"
          << "终端命令: /help, /clear, /exit\n";
 }
 
@@ -72,6 +73,8 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
       options.system_prompt = require_value(argc, argv, &index);
     } else if (argument == "--enable-thinking") {
       options.enable_thinking = true;
+    } else if (argument == "--require-awq") {
+      options.require_awq = true;
     } else {
       fail("unknown option: " + argument);
     }

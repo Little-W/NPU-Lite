@@ -45,6 +45,7 @@ struct RuntimeOptions {
   std::size_t max_new_tokens = 8;
   std::size_t max_context_tokens = 64;
   bool enable_thinking = false;
+  bool require_awq = false;
 };
 
 struct PerformanceReport {

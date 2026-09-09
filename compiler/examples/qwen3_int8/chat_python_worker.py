@@ -10,6 +10,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
+import numpy as np
+
 try:
     from .run import (
         QwenInt8Error,
@@ -226,11 +228,13 @@ class CudaConversationEngine:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
+    parser.add_argument("--tokenizer")
     parser.add_argument("--max-new-tokens", type=int, default=8)
     parser.add_argument("--max-context-tokens", type=int, default=64)
     parser.add_argument("--system-prompt")
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--require-awq", action="store_true")
     args = parser.parse_args(argv)
     if not 1 <= args.max_new_tokens <= 4096:
         parser.error("--max-new-tokens must be in 1..4096")
@@ -239,11 +243,63 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def load_awq_model(model_dir: Path, torch_module: Any, device: Any) -> Any:
+    """Materialize the official affine AWQ weights for the Python oracle."""
+
+    from safetensors import safe_open
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
+
+    config_path = model_dir / "config.json"
+    document = json.loads(config_path.read_text(encoding="utf-8"))
+    quantization = document.pop("quantization_config", None)
+    if (
+        not isinstance(quantization, dict)
+        or quantization.get("quant_method") != "awq"
+        or quantization.get("bits") != 4
+        or not quantization.get("zero_point", False)
+    ):
+        raise QwenInt8Error("Qwen2.5 Python oracle requires affine INT4 AWQ")
+    group_size = int(quantization.get("group_size", 0))
+    if group_size <= 0:
+        raise QwenInt8Error("AWQ group_size must be positive")
+    model = Qwen2ForCausalLM(Qwen2Config.from_dict(document)).half().to(device)
+    tensor_path = model_dir / "model.safetensors"
+    with safe_open(tensor_path, framework="pt", device="cpu") as handle:
+        names = frozenset(handle.keys())
+        with torch_module.no_grad():
+            for name, parameter in model.named_parameters():
+                prefix = name[:-7] if name.endswith(".weight") else ""
+                if prefix + ".qweight" in names:
+                    weights = unpack_awq_gemm(
+                        handle.get_tensor(prefix + ".qweight").numpy(),
+                        handle.get_tensor(prefix + ".qzeros").numpy(),
+                        handle.get_tensor(prefix + ".scales").numpy(),
+                        group_size=group_size,
+                    )
+                    groups = np.arange(weights.k, dtype=np.int64) // group_size
+                    dense = (
+                        weights.codes.astype(np.float32)
+                        - weights.zero_points[groups].astype(np.float32)
+                    ) * weights.scales[groups].astype(np.float32)
+                    value = torch_module.from_numpy(dense.T)
+                elif name in names:
+                    value = handle.get_tensor(name)
+                else:
+                    raise QwenInt8Error(f"AWQ checkpoint tensor {name!r} is missing")
+                parameter.copy_(value.to(dtype=parameter.dtype, device=device))
+    return model.eval()
+
+
 def run_worker(args: argparse.Namespace) -> int:
     protocol_input = sys.stdin.buffer
     protocol_output = sys.stdout.buffer
     with contextlib.redirect_stdout(sys.stderr):
         model_dir = resolve_model(args.model, local_only=args.local_files_only)
+        tokenizer_dir = resolve_model(
+            args.tokenizer or args.model, local_only=args.local_files_only
+        )
         try:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -256,19 +312,28 @@ def run_worker(args: argparse.Namespace) -> int:
             raise QwenInt8Error("the Qwen GPU reference backend requires a CUDA GPU")
         transformers_logging.disable_progress_bar()
         tokenizer = AutoTokenizer.from_pretrained(
-            model_dir,
+            tokenizer_dir,
             local_files_only=True,
         )
         device = torch.device("cuda:0")
-        model_dtype = (
-            torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        )
-        model = AutoModelForCausalLM.from_pretrained(
-            model_dir,
-            dtype=model_dtype,
-            local_files_only=True,
-        ).to(device)
-        model.eval()
+        config_document = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+        is_awq = isinstance(config_document.get("quantization_config"), dict) and \
+            config_document["quantization_config"].get("quant_method") == "awq"
+        if args.require_awq and not is_awq:
+            raise QwenInt8Error("dense Qwen fallback is disabled; an AWQ checkpoint is required")
+        if is_awq:
+            model_dtype = torch.float16
+            model = load_awq_model(model_dir, torch, device)
+        else:
+            model_dtype = (
+                torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+            )
+            model = AutoModelForCausalLM.from_pretrained(
+                model_dir,
+                dtype=model_dtype,
+                local_files_only=True,
+            ).to(device)
+            model.eval()
         engine = CudaConversationEngine(
             tokenizer,
             model,

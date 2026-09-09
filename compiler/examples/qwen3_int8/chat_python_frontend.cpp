@@ -27,12 +27,14 @@ struct Options {
   std::string python = "python";
   std::string worker = "compiler/examples/qwen3_int8/chat_python_worker.py";
   std::string model = "Qwen/Qwen3-0.6B";
+  std::string tokenizer;
   std::string model_label = "Qwen3";
   std::string max_new_tokens = "8";
   std::string max_context_tokens = "64";
   std::string system_prompt;
   bool local_files_only = false;
   bool enable_thinking = false;
+  bool require_awq = false;
 };
 
 [[noreturn]] void fail(const std::string &message) {
@@ -159,12 +161,14 @@ std::string require_value(int argc, char **argv, int *index) {
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --model PATH_OR_ID          模型目录或 Hugging Face ID\n"
+         << "  --tokenizer PATH_OR_ID      可独立指定 tokenizer 目录或 ID\n"
          << "  --model-label TEXT          终端显示的模型名称\n"
          << "  --max-new-tokens N          每轮最多生成 token 数\n"
          << "  --max-context-tokens N      聊天模板最大上下文 token 数\n"
          << "  --system-prompt TEXT        可选 system 消息\n"
          << "  --local-files-only          禁止下载模型\n"
          << "  --enable-thinking           启用 Qwen thinking 模板\n"
+         << "  --require-awq               拒绝 dense 模型回退\n"
          << "  --python PATH               Python 解释器\n"
          << "  --worker PATH               Python worker 文件\n"
          << "终端命令: /help, /clear, /exit\n";
@@ -183,6 +187,8 @@ Options parse_options(int argc, char **argv) {
       options.worker = require_value(argc, argv, &index);
     } else if (argument == "--model") {
       options.model = require_value(argc, argv, &index);
+    } else if (argument == "--tokenizer") {
+      options.tokenizer = require_value(argc, argv, &index);
     } else if (argument == "--model-label") {
       options.model_label = require_value(argc, argv, &index);
     } else if (argument == "--max-new-tokens") {
@@ -195,6 +201,8 @@ Options parse_options(int argc, char **argv) {
       options.local_files_only = true;
     } else if (argument == "--enable-thinking") {
       options.enable_thinking = true;
+    } else if (argument == "--require-awq") {
+      options.require_awq = true;
     } else {
       fail("unknown option: " + argument);
     }
@@ -231,11 +239,18 @@ std::vector<std::string> worker_arguments(const Options &options) {
     result.emplace_back("--system-prompt");
     result.push_back(options.system_prompt);
   }
+  if (!options.tokenizer.empty()) {
+    result.emplace_back("--tokenizer");
+    result.push_back(options.tokenizer);
+  }
   if (options.local_files_only) {
     result.emplace_back("--local-files-only");
   }
   if (options.enable_thinking) {
     result.emplace_back("--enable-thinking");
+  }
+  if (options.require_awq) {
+    result.emplace_back("--require-awq");
   }
   return result;
 }

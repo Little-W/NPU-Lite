@@ -765,3 +765,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   compiler.tests.test_awq_w4a8_lowering` 8/8 通过；`make -C cmodel test`
   43/43 通过。该修复闭合了 AWQ 参数 DMA staging 到 Matrix consumer 的周期链路，
   不代表 Qwen2.5 整模型首 token 已通过。
+
+### Qwen2.5 官方 AWQ 的 CPU/GPU 对话数值参考
+
+- `qwen25-cpu-chat` 不再默认读取 dense checkpoint 二次对称量化得到的旧 W4A4 包。
+  新增 AWQ-only CPU reference 导出器，只读取本地官方 AWQ safetensors 的 UINT4
+  `qweight`、真实 `qzeros` 和 per-group scale；embedding、RMSNorm、Q/K/V bias 与 tied
+  LM Head 同样直接来自该 AWQ checkpoint。tokenizer 通过独立的 `QWEN25_TOKENIZER`
+  指定，不参与模型数值来源。运行时 `--require-awq` 会明确拒绝旧包，禁止静默回退。
+- 修复 Qwen2.5 ChatML 在未显式传入 system prompt 时遗漏官方缺省 system 消息的问题；
+  同时补入此前完全遗漏的 Q/K/V projection bias。旧 CPU Linear 还错误地根据 INT4
+  weight dtype 把 activation 量化为 INT4，实际成为 W4A4；AWQ CPU oracle 现在直接按
+  `scale * (UINT4 code - UINT4 zero point)` 执行官方 weight-only 数值，作为 W4A8
+  激活量化误差分析前的模型语义基线。
+- Python GPU 对话 worker 增加本地 AWQ 直接解包路径和独立 tokenizer 参数，不依赖
+  AutoAWQ/GPTQModel，也不允许在 `--require-awq` 下加载 dense 模型。对输入“你好”，
+  Python AWQ oracle 与纯 C++ AWQ reference 的 greedy 前 8 token 均为
+  `[108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]`，连续文本均为
+  “你好！很高兴为您服务。请问您”。旧 W4A4 路径补齐 ChatML 后首 token 仍为
+  `68460`（`asti`），首次实质语义偏差位于第 0 层 Q projection：激活位宽错误且
+  bias 缺失。
+- `qwen25-deploy-package` 现在明确生成 AWQ W4A8 的 168-Linear NPU composition；
+  `qwen25-native-ir` 直接读取 AWQ config。尚未组合完整 transformer NPU 图时，
+  `qwen25-cmodel-chat` 会明确报错，不再把 CPU-only reference 包误称为完整 CModel
+  支持。

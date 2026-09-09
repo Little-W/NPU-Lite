@@ -60,11 +60,15 @@ constexpr std::uint32_t kPackedInt4 = 4;
 constexpr std::uint32_t kInt16 = 5;
 constexpr std::uint32_t kDirectInt8 = 6;
 constexpr std::uint32_t kDirectInt4 = 7;
+constexpr std::uint32_t kInt8 = 8;
+constexpr std::uint32_t kFloat16 = 9;
 constexpr std::size_t kTemplateHeaderBytes = 128;
 constexpr std::size_t kAlignment = 64;
 constexpr float kNegativeInfinity = -std::numeric_limits<float>::infinity();
 constexpr double kRtlClockHz = 100000000.0;
 constexpr double kTargetCpuSlowdown = 500.0;
+constexpr std::string_view kQwen25DefaultSystemPrompt =
+    "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.";
 
 [[noreturn]] void fail(const std::string &message) {
   throw std::runtime_error(message);
@@ -148,6 +152,7 @@ struct Config {
   std::uint32_t prefill_columns = 0;
   std::uint32_t decode_columns = 0;
   std::uint32_t quant_group_size = 0;
+  bool awq_cpu_reference = false;
   bool has_qk_norm = true;
   bool has_thinking_tokens = true;
   float epsilon = 0.0F;
@@ -237,6 +242,7 @@ public:
     config_.prefill_columns = u32(header, 152);
     config_.decode_columns = u32(header, 156);
     config_.quant_group_size = u32(header, 160);
+    config_.awq_cpu_reference = u32(header, 168) == 1U;
     const std::uint32_t architecture = u32(header, 164);
     if (architecture == 0U || architecture == 2U) {
       // 0 is the historical Qwen3 package encoding; 2 is the explicit
@@ -848,13 +854,43 @@ float bfloat16_to_float(const std::uint8_t *source) {
   return load_scalar<float>(reinterpret_cast<const std::uint8_t *>(&bits));
 }
 
-std::vector<float> bfloat16_tensor(const TensorView &tensor) {
-  if (tensor.kind != kBfloat16 || tensor.bytes % 2U != 0) {
-    fail("invalid bfloat16 tensor in deployment package");
+float float16_to_float(const std::uint8_t *source) {
+  const std::uint16_t half = load_scalar<std::uint16_t>(source);
+  const std::uint32_t sign = static_cast<std::uint32_t>(half & 0x8000U) << 16U;
+  const std::uint32_t exponent = (half >> 10U) & 0x1FU;
+  const std::uint32_t fraction = half & 0x03FFU;
+  std::uint32_t bits = sign;
+  if (exponent == 0U) {
+    if (fraction != 0U) {
+      std::uint32_t normalized = fraction;
+      std::uint32_t shift = 0U;
+      while ((normalized & 0x0400U) == 0U) {
+        normalized <<= 1U;
+        ++shift;
+      }
+      normalized &= 0x03FFU;
+      bits |= (113U - shift) << 23U;
+      bits |= normalized << 13U;
+    }
+  } else if (exponent == 0x1FU) {
+    bits |= 0x7F800000U | (fraction << 13U);
+  } else {
+    bits |= (exponent + 112U) << 23U;
+    bits |= fraction << 13U;
+  }
+  return load_scalar<float>(reinterpret_cast<const std::uint8_t *>(&bits));
+}
+
+std::vector<float> float_tensor(const TensorView &tensor) {
+  if ((tensor.kind != kBfloat16 && tensor.kind != kFloat16) ||
+      tensor.bytes % 2U != 0U) {
+    fail("invalid 16-bit floating tensor in deployment package");
   }
   std::vector<float> result(tensor.bytes / 2U);
   for (std::size_t index = 0; index < result.size(); ++index) {
-    result[index] = bfloat16_to_float(tensor.data + index * 2U);
+    const std::uint8_t *source = tensor.data + index * 2U;
+    result[index] = tensor.kind == kBfloat16
+        ? bfloat16_to_float(source) : float16_to_float(source);
   }
   return result;
 }
@@ -1034,6 +1070,9 @@ class LinearEngine {
 public:
   LinearEngine(Package &package, const std::string &backend)
       : package_(package), use_npu_(backend != "cpu") {
+    if (use_npu_ && package_.config().awq_cpu_reference) {
+      fail("the AWQ CPU reference package has no complete NPU command graph; use the AWQ composition for staged Matrix validation");
+    }
     if (backend == "cmodel") {
 #ifdef QWEN3_CMODEL_PLATFORM
       if (tvm_npu_test_platform_init() != 0) {
@@ -1075,6 +1114,14 @@ public:
   std::vector<float> linear(const std::vector<float> &source, std::size_t rows,
                             const std::string &weight_name) {
     const TensorView &weight = package_.tensor(weight_name);
+    if (weight.kind == kFloat16) {
+      if (use_npu_) {
+        fail("the AWQ CPU reference package cannot execute on an NPU backend");
+      }
+      std::vector<float> result = execute_float16(weight, source, rows);
+      apply_bias(weight_name, result, weight.shape[0]);
+      return result;
+    }
     const TensorView &scale = package_.tensor(weight_name + ":scale", kFloat32);
     const std::size_t bits =
         (weight.kind == kPackedInt4 || weight.kind == kDirectInt4)
@@ -1088,6 +1135,16 @@ public:
         ? inner : package_.config().quant_group_size;
     const std::size_t group_count = (inner + group_size - 1U) / group_size;
     const bool legacy_scale = package_.config().quant_group_size == 0U;
+    if (package_.config().awq_cpu_reference) {
+      if (use_npu_) {
+        fail("the AWQ CPU reference package cannot execute on an NPU backend");
+      }
+      std::vector<float> result = execute_awq(
+          weight_name, weight, scale, source, rows,
+          group_size, group_count, bits);
+      apply_bias(weight_name, result, weight.shape[0]);
+      return result;
+    }
     if (rows == 0 || source.size() != rows * inner || weight.rank != 2U ||
         bits == 0U ||
         weight.bytes != packed_weight_bytes(weight, group_size, bits) ||
@@ -1160,6 +1217,7 @@ public:
       }
       row_start += active_rows;
     }
+    apply_bias(weight_name, result, columns);
     return result;
   }
 
@@ -1490,6 +1548,113 @@ public:
   }
 
 private:
+  void apply_bias(const std::string &weight_name, std::vector<float> &values,
+                  std::size_t columns) {
+    if (weight_name.size() < 6U ||
+        weight_name.compare(weight_name.size() - 6U, 6U, "weight") != 0) {
+      return;
+    }
+    const std::string name =
+        weight_name.substr(0, weight_name.size() - 6U) + "bias";
+    const bool has_float16 = package_.has_tensor(name, kFloat16);
+    const bool has_bfloat16 = package_.has_tensor(name, kBfloat16);
+    if (!has_float16 && !has_bfloat16) {
+      return;
+    }
+    auto found = cpu_biases_.find(name);
+    if (found == cpu_biases_.end()) {
+      found = cpu_biases_.emplace(name, float_tensor(package_.tensor(name))).first;
+    }
+    if (found->second.size() != columns || values.size() % columns != 0U) {
+      fail("Linear bias dimensions do not match");
+    }
+    for (std::size_t index = 0; index < values.size(); ++index) {
+      values[index] += found->second[index % columns];
+    }
+  }
+
+  std::vector<float> execute_float16(const TensorView &weight,
+                                     const std::vector<float> &source,
+                                     std::size_t rows) const {
+    if (weight.rank != 2U || weight.bytes !=
+            static_cast<std::size_t>(weight.shape[0]) * weight.shape[1] * 2U ||
+        source.size() != rows * weight.shape[1]) {
+      fail("float16 Linear tensor dimensions do not match");
+    }
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    std::vector<float> result(rows * columns, 0.0F);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (std::int64_t output_signed = 0;
+         output_signed < static_cast<std::int64_t>(result.size());
+         ++output_signed) {
+      const std::size_t output = static_cast<std::size_t>(output_signed);
+      const std::size_t row = output / columns;
+      const std::size_t column = output % columns;
+      double accumulator = 0.0;
+      for (std::size_t item = 0; item < inner; ++item) {
+        accumulator += static_cast<double>(source[row * inner + item]) *
+            float16_to_float(weight.data + (column * inner + item) * 2U);
+      }
+      result[output] = static_cast<float>(accumulator);
+    }
+    return result;
+  }
+
+  std::vector<float> execute_awq(const std::string &weight_name,
+                                 const TensorView &weight,
+                                 const TensorView &scale,
+                                 const std::vector<float> &source,
+                                 std::size_t rows,
+                                 std::size_t group_size,
+                                 std::size_t group_count,
+                                 std::size_t bits) {
+    const TensorView &zero = package_.tensor(weight_name + ":zero", kInt8);
+    const std::size_t columns = weight.shape[0];
+    const std::size_t inner = weight.shape[1];
+    if (bits != 4U || weight.rank != 2U || source.size() != rows * inner ||
+        weight.bytes != packed_weight_bytes(weight, group_size, bits) ||
+        zero.rank != 2U || zero.shape[0] != group_count ||
+        zero.shape[1] != columns || zero.bytes != group_count * columns ||
+        scale.rank != 2U || scale.shape[0] != group_count ||
+        scale.shape[1] != columns ||
+        scale.bytes != group_count * columns * sizeof(float)) {
+      fail("AWQ Linear tensor dimensions do not match");
+    }
+    const CpuWeight &codes = cpu_weight(weight_name, weight, bits);
+    const auto *weight_scales = reinterpret_cast<const float *>(scale.data);
+    const auto *zero_points = reinterpret_cast<const std::int8_t *>(zero.data);
+    std::vector<float> result(rows * columns, 0.0F);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (std::int64_t output_signed = 0;
+         output_signed < static_cast<std::int64_t>(result.size());
+         ++output_signed) {
+      const std::size_t output = static_cast<std::size_t>(output_signed);
+      const std::size_t row = output / columns;
+      const std::size_t column = output % columns;
+      double total = 0.0;
+      for (std::size_t group = 0; group < group_count; ++group) {
+        const std::size_t start = group * group_size;
+        const std::size_t stop = std::min(inner, start + group_size);
+        double partial = 0.0;
+        const std::int32_t zero_point =
+            zero_points[group * columns + column];
+        for (std::size_t item = start; item < stop; ++item) {
+          const std::int32_t code = codes.values[column * inner + item];
+          partial += static_cast<double>(source[row * inner + item]) *
+              static_cast<double>(code - zero_point);
+        }
+        total += partial * weight_scales[group * columns + column];
+      }
+      result[output] = static_cast<float>(total);
+    }
+    return result;
+  }
+
   using QParams = std::array<std::int32_t, 16>;
   struct HostQuantized {
     std::vector<std::int16_t> values;
@@ -2035,6 +2200,7 @@ private:
 
   Package &package_;
   std::unordered_map<std::string, CpuWeight> cpu_weights_;
+  std::unordered_map<std::string, std::vector<float>> cpu_biases_;
   std::unique_ptr<RtlSimPlatform> rtl_platform_;
   bool use_npu_ = false;
   bool owns_platform_ = false;
@@ -2222,13 +2388,18 @@ private:
       return iterator->second;
     }
     auto inserted = float_weights_.emplace(
-        name, bfloat16_tensor(package_.tensor(name, kBfloat16)));
+        name, float_tensor(package_.tensor(name)));
     return inserted.first->second;
   }
 
   std::vector<float> embedding(const std::vector<std::uint32_t> &tokens) const {
     const TensorView &table =
-        package_.tensor("model.embed_tokens.weight", kBfloat16);
+        package_.tensor("model.embed_tokens.weight");
+    if ((table.kind != kBfloat16 && table.kind != kFloat16) ||
+        table.rank != 2U || table.shape[0] != package_.config().vocab_size ||
+        table.shape[1] != package_.config().hidden_size) {
+      fail("embedding tensor has the wrong type or shape");
+    }
     const std::size_t width = package_.config().hidden_size;
     std::vector<float> result(tokens.size() * width);
     for (std::size_t row = 0; row < tokens.size(); ++row) {
@@ -2238,7 +2409,9 @@ private:
       const std::uint8_t *source =
           table.data + (static_cast<std::size_t>(tokens[row]) * width) * 2U;
       for (std::size_t item = 0; item < width; ++item) {
-        result[row * width + item] = bfloat16_to_float(source + item * 2U);
+        result[row * width + item] = table.kind == kBfloat16
+            ? bfloat16_to_float(source + item * 2U)
+            : float16_to_float(source + item * 2U);
       }
     }
     return result;
@@ -2409,6 +2582,9 @@ public:
     if (options_.max_context_tokens == 0) {
       fail("context limit must be positive");
     }
+    if (options_.require_awq && !package_.config().awq_cpu_reference) {
+      fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
+    }
     reset_messages();
   }
 
@@ -2418,6 +2594,9 @@ public:
     }
     if (options_.backend == "rtl_sim") {
       return "VCS RTL NPU + Host C++";
+    }
+    if (package_.config().awq_cpu_reference) {
+      return "C++ AWQ affine reference";
     }
     return "C++ integer reference";
   }
@@ -2460,6 +2639,10 @@ public:
           ? package_.token_id("</think>") : 0U;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         const std::uint32_t token = linear_.argmax(logits);
+        if (std::getenv("QWEN_CHAT_TOKEN_TRACE") != nullptr) {
+          std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index
+                    << " token_id=" << token << '\n';
+        }
         if (detail::generation_token_is_terminal(
                 token, package_.config().stop_ids[0],
                 package_.config().stop_ids[1], package_.config().im_end,
@@ -2536,6 +2719,13 @@ private:
     if (!options_.system_prompt.empty()) {
       messages_.push_back(
           Message{"system", options_.system_prompt, std::nullopt});
+    } else if (!package_.config().has_qk_norm) {
+      // Qwen2.5's official tokenizer chat template injects this system
+      // message when callers provide only a user turn.  The package runtime
+      // must reproduce that default or every position, KV entry and logit
+      // differs from the Transformers reference before quantization begins.
+      messages_.push_back(Message{
+          "system", std::string(kQwen25DefaultSystemPrompt), std::nullopt});
     }
   }
 

@@ -8,8 +8,8 @@
 编译期生成。目标平台为 100 MHz NPU，端到端 decode 性能目标为 **2 token/s**，
 即每 token 的 SoC 周期预算不超过 **50,000,000 cycle**。
 
-本文的四条链必须使用同一来源 checkpoint；其中 C++/CModel/SoC 使用同一个
-`.npu` 文件，避免重复量化使结果失去可比性。
+本文的四条链必须使用同一 AWQ checkpoint。C++ CPU 使用保留原始 code/zero/scale
+的数值参考包；NPU 使用 compiler composition，两者都禁止从 dense 权重再次量化。
 
 | 链路 | 用途 | 数据面 | 当前验收标准 |
 | --- | --- | --- | --- |
@@ -42,11 +42,12 @@ Qwen2.5-0.5B 的配置是 hidden `896`、FFN `4864`、24 层、14 个 Query head
 
 ## 构建与参考验证
 
-在仓库根目录执行。模型已在 Hugging Face 缓存时可用模型 ID；离线环境可以把
-`QWEN25_MODEL` 指向本地 snapshot。
+在仓库根目录执行。模型权重和 tokenizer 被明确分开：前者必须是本地 AWQ
+checkpoint，后者可以使用官方 tokenizer snapshot，因为 tokenizer 不含模型权重。
 
 ```sh
-export QWEN25_MODEL=Qwen/Qwen2.5-0.5B-Instruct-AWQ
+export QWEN25_AWQ_CHECKPOINT=$PWD/.work/models/qwen25_awq
+export QWEN25_TOKENIZER=Qwen/Qwen2.5-0.5B-Instruct
 
 # 生成统一 INT4 原生 NPU 部署包。
 make qwen25-deploy-package
@@ -55,49 +56,28 @@ make qwen25-deploy-package
 # AOT 后端把该 IR 的 macro 降为 cmd128 和薄 C glue。
 make qwen25-native-ir
 
-# C++ CPU 包参考。交互输入 /help、/clear、/exit。
+# 生成并运行 C++ AWQ 仿射数值参考。交互输入 /help、/clear、/exit。
+make qwen25-awq-cpu-package
 make qwen25-cpu-chat \
   QWEN25_CHAT_ARGS="--max-new-tokens 16 --max-context-tokens 256"
 
-# 同一包的 NPU CModel 路径。
-make qwen25-cmodel-chat \
-  QWEN25_CHAT_ARGS="--max-new-tokens 1 --max-context-tokens 64"
-
-# CUDA 上的原生 Transformers 参考；要求可见 CUDA GPU。
+# CUDA 上直接解包同一官方 AWQ 的 Transformers 参考；要求可见 CUDA GPU。
 make qwen25-python-gpu \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
 
-AWQ 导出结果固定为
-`.work/qwen2_5_0_5b_int4/qwen25_0_5b_awq_w4a8_native.npu`，除非通过
-`QWEN25_PACKAGE=` 覆盖。`qwen25-int4-test` 是单步 CModel 回归门禁；它比完整聊天
-快，但不能替代完整对话验证。
+CPU 数值参考包固定为
+`.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu`，除非通过
+`QWEN25_PACKAGE=` 覆盖。NPU composition 固定为
+`.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1/`。
+`qwen25-int4-test` 覆盖 AWQ manifest、W4A8 lowering 与 compositor；完整 transformer
+NPU 图尚未组合前，`qwen25-cmodel-chat` 会明确失败，不能作为整模验证使用。
 
-完整 CModel 首 token 的执行时间会明显长于 CPU reference。需要在后台观察实际
-layer 推进时，使用以下环境变量；每个状态行均已 `flush`，可以安全地用 `tail -f`
-监看重定向日志：
-
-```sh
-QWEN_NPU_LAYER_PROGRESS=1 \\
-  make qwen25-cmodel-chat \\
-  QWEN25_CHAT_ARGS="--max-new-tokens 1 --max-context-tokens 64" \\
-  >.work/logs/qwen25_cmodel_one_token.log 2>&1
-```
-
-`QWEN_NPU_LAYER_PROGRESS` 是 host/CModel 执行进度，不是 RTL cycle 计数或 SoC
-性能数据；需要精确 host 分解时，额外设 `QWEN3_PROFILE_LAYERS=1`。
-
-在 `tf_2_18` 环境中，Python dense FP32 reference 对固定提示“你好”生成 30-token
-ChatML 输入，并以 greedy argmax 得到首 token **ID 108386**、文本 **“你好”**、UTF-8
-`e4bda0e5a5bd`。使用下列命令重新生成机器可读 oracle：
-
-```sh
-OMP_NUM_THREADS=12 MKL_NUM_THREADS=12 conda run -n tf_2_18 \
-  python compiler/examples/qwen3_int8/qwen_first_token_reference.py \
-  --model Qwen/Qwen2.5-0.5B-Instruct --device cpu --dtype float32 \
-  --local-files-only --prompt '你好' \
-  --output .work/qwen2_5_0_5b_int4/first_token_reference.json
-```
+同一 AWQ checkpoint 下，Python GPU 与 C++ CPU 对“你好”的 greedy 前 8 token
+必须完全一致。当前结果为
+`[108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]`，文本为
+“你好！很高兴为您服务。请问您”。可设置 `QWEN_CHAT_TOKEN_TRACE=1` 让 C++
+逐 token 输出 ID，便于自动比较。
 
 CModel 与 SoC 均必须输出唯一一行：
 `NPU_FIRST_TOKEN prompt_utf8_hex=e4bda0e5a5bd token_id=<id> token_utf8_hex=<hex> cycles=<n>`。
@@ -105,8 +85,8 @@ CModel 与 SoC 均必须输出唯一一行：
 并可用 `--max-cycles 50000000` 验证 2 token/s decode 周期预算。只输出任意 token、只比较
 logits shape、或文本碰巧相同但 token ID 不同，均不算首 token 通过。
 
-当前对称分组 W4A4 包的 CPU reference 输出 `izi`，与上述 oracle 不一致，
-因此该量化导出不通过质量门禁，也不得进入 SoC 性能验收。后续策略应以该原生输出、
+历史对称分组 W4A4 包的 CPU reference 输出 `izi`，与 AWQ oracle 不一致，
+因此该旧包不得进入任何 qwen25 target 或 SoC 性能验收。后续策略应以 AWQ 原生输出、
 首 token ID 和 logits 误差为硬比较项，使用官方 AWQ/校准 W4A8；不可把 W4A4 的
 算力或 CModel 完成当作模型正确性。
 
