@@ -5,6 +5,13 @@ external DDR.  The ELF contains only the driver, scalar descriptor and UART
 loop.  It does not embed the command image, weights, native-Q6 embedding
 image, KV initialization image, tokenizer image or scratch buffers.
 
+The static decode target only links the command/device/memory/runtime portions
+of the NPU driver.  It does not link `npu_tvm_runtime.c`, `npu_direct_panel.c`,
+`npu_packed_int4.c` or the SoC CPU-copy DMA helper: its command image and
+driver-only entry are generated specifically for this artifact, so generic
+DLTensor binding, CPU panel packing and host copy code cannot become an
+accidental part of the bare-metal model path.
+
 At startup the generated descriptor programs the five NPU global DDR bases:
 `input`, `weight`, `work`, `output`, and `kv`.  Each has a fixed 16 MiB static
 AREF window, while its `artifact_bytes` records the complete mapped image.

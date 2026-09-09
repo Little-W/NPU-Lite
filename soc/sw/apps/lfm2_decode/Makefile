@@ -43,17 +43,13 @@ LIBS := -lgcc
 SOURCES := \
 	$(PROJECT_ROOT)/soc/sw/bsp/npu_smoke_startup.S \
 	$(PROJECT_ROOT)/soc/sw/bsp/lib/uart.c \
-	$(PROJECT_ROOT)/soc/sw/bsp/lib/soc_dma.c \
 	$(PROJECT_ROOT)/soc/sw/platform/npu_soc_platform.c \
 	$(CURDIR)/lfm2_decode.c \
 	$(GENERATED_SOURCES) \
 	$(PROJECT_ROOT)/driver/src/npu_driver_command.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_device.c \
 	$(PROJECT_ROOT)/driver/src/npu_driver_memory.c \
-	$(PROJECT_ROOT)/driver/src/npu_driver_runtime.c \
-	$(PROJECT_ROOT)/driver/src/npu_direct_panel.c \
-	$(PROJECT_ROOT)/driver/src/npu_packed_int4.c \
-	$(PROJECT_ROOT)/driver/src/npu_tvm_runtime.c
+	$(PROJECT_ROOT)/driver/src/npu_driver_runtime.c
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
 

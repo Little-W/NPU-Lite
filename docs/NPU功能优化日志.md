@@ -121,6 +121,7 @@
 - 原生压缩权重和 640 MB/s DDR 假设下，纯传输下界加尾部为 41,146,493 cycle/token（2.430 token/s）是设计推算，不是实测。后续必须让 DMA、Matrix、Complex 对 K tile、权重 block 和 partial FIFO 重叠。
 - 十个 ShortConv history 共 122,880 byte 由独立 NPU state-init image 在 session 首 token 前清零，不使用 CPU `memset`/Host-L1 bulk copy。真实 image 为 **10 条 cmd128、160 byte**，SHA-256 `6d982bef5c969b1111e53d939e0925b3ba357d34411a922dd34e744d293e9eb4`；CModel 预填 sentinel 后验证目标 122,880 byte 全零、其余 925,696 byte 不变，耗时 30,780 cycle。
 - `lfm2_soc_decode_runner.py` 与 `soc/sw/apps/lfm2_decode` 生成 fixed-position RV64 裸机 runner。真实 T=17 package 使用 91,710 cmd、1,467,360-byte command、134,217,728-byte embedding、265,502,720-byte weight、245,760-byte KV/RoPE、1,445,911-byte tokenizer 和上述 state-init；`gcc_open` `rv64im_zicsr -O3` 构建成功。runner 强制 `maximum_new_tokens=1`，仅做一次 state-init 和每 token 一写一读 L1 标量，尚不是多轮聊天或 RTL SoC E2E 通过。
+- LFM 静态裸机 target 进一步从链接集合排除了通用 `npu_tvm_runtime.c`、CPU panel/INT4 packing 和 SoC CPU-copy DMA helper，只保留 NPU command/device/memory/runtime driver 与编译器生成的 runner。对真实 T=17 以 `gcc_open` `rv64im_zicsr -O3` 重新全量构建后，ITCM image 仍为 9,440 byte、SHA-256 仍为 `ffa46c32a359125c5b6934acda227460cc32ba100858b7141b5482f37fb05c18`，说明该清理没有改变可达 bare-metal 指令；模型数据路径仍只含 NPU state-init、4-byte token 写入和 4-byte Argmax 读回。
 
 ### 单文件连续 DDR 镜像
 
