@@ -137,6 +137,21 @@ def _validate(profile: CompletedProfile) -> None:
         raise LFM2ProfileError(
             "token profile completed count does not match command count"
         )
+    if _nonnegative(full_pass, "token_profile_started") != 1:
+        raise LFM2ProfileError("terminal record has no started token profile")
+    task_done_sum = _nonnegative(full_pass, "token_control_completed")
+    for engine in ("dma", "matrix", "vector", "complex"):
+        start = _nonnegative(full_pass, f"token_{engine}_start")
+        done = _nonnegative(full_pass, f"token_{engine}_task_done")
+        if start != done:
+            raise LFM2ProfileError(
+                f"token {engine} task start/done counts do not match"
+            )
+        task_done_sum += done
+    if task_done_sum != command_count:
+        raise LFM2ProfileError(
+            "token completed commands do not equal control plus engine completions"
+        )
     if _nonnegative(full_pass, "stage_profile_enabled") != 1:
         raise LFM2ProfileError("terminal record has no enabled stage profile")
     expected_stages = _nonnegative(full_pass, "stage_profile_count")

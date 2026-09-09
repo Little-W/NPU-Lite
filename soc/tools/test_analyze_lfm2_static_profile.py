@@ -51,7 +51,9 @@ def _completed_log(
             "init_to_decode_launch_cycles=5 "
             "decode_launch_to_first_submit_cycles=2 "
             "decode_program_cycles=30 decode_done_to_uart_cycles=4 "
-            "token_cycles=34 token_command_completed=3 "
+            "token_cycles=34 token_profile_started=1 token_command_completed=3 "
+            "token_control_completed=1 token_dma_start=1 token_dma_task_done=1 "
+            "token_matrix_start=1 token_matrix_task_done=1 "
             "token_npu_core_active=28 token_any_engine_active=22 "
             "token_dma_active=8 token_matrix_active=4 token_vector_active=0 "
             "token_complex_active=9 token_mif_active=7 "
@@ -108,6 +110,18 @@ class AnalyzeLFM2StaticProfileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(PROFILE.LFM2ProfileError, "UART"):
+                PROFILE.load_completed_profile(log_path)
+
+    def test_rejects_unretired_engine_task(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log_path = Path(temporary) / "unretired.log"
+            log_path.write_text(
+                _completed_log().replace(
+                    "token_dma_task_done=1", "token_dma_task_done=0"
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(PROFILE.LFM2ProfileError, "start/done"):
                 PROFILE.load_completed_profile(log_path)
 
 
