@@ -846,3 +846,18 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   并发出 174,720 次 weight DMA、174,720 次 MQR1 DMA。下一步必须把同一 segment 的
   weight/MQR1/bias 合并驻留、减少事件和细粒度 DMA，并允许 DMA 与 Matrix 并行，才能
   验收 40,000,000 cycles/token 的 CModel 2.5 token/s 目标。
+
+### DDR→L1 DMA 流水周期模型与 RTL 对齐
+
+- `npu_dma_system_to_l1_stream` 的两条 FIFO entry 允许同一周期接受一个 AXI read beat
+  并发出一个 L1 write，L1 response 也可流水返回；但功能 CModel 的任务周期估算原先把
+  AXI read、L1 destination 和 element cursor 三个逐 beat 阶段串行相加。现在只对 RTL
+  已有专用快通路的、对齐且无转换的 DDR→L1 `COPY_1D` 取三个阶段的最大值再加 setup；
+  尚无写 burst 硬件的 L1→DDR 及非对齐/转换路径继续使用原串行模型。
+- 1024-byte、64-beat burst、DDR 首响应 5-cycle 的单任务回归由 401 cycles 修正为
+  143 cycles；16-beat 与跨 4 KiB 边界分别为 179、149 cycles。阶段 ledger 仍分别保留
+  140-cycle AXI read、130-cycle L1 destination 和 128-cycle element 统计，便于定位瓶颈。
+- `make -C cmodel test` **43/43** 通过。相同 Qwen2.5 AWQ composition、相同正确 token
+  `108386` 的全部 Linear staged CModel 周期由 105,358,368 降至 **50,118,336**，100 MHz
+  等效 **1.995 token/s**；DMA active 为 49,244,736，仍高于 40,000,000-cycle 目标，后续
+  通过 MQR1 批量驻留和消除中间结果回写继续收敛。

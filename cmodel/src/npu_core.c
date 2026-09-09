@@ -1151,6 +1151,10 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
     uint64_t src_accesses;
     uint64_t dst_accesses;
     uint64_t cycles = 3u;
+    uint64_t stream_read_cycles = 0u;
+    uint64_t l1_destination_cycles = 0u;
+    uint64_t element_cycles = 0u;
+    int pipelined_system_to_l1;
 
     if (profile != (npu_dma_timing_profile_t *)0) {
         memset(profile, 0, sizeof(*profile));
@@ -1189,6 +1193,8 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
         opcode, elements, src_bytes);
     dst_accesses = npu_dma_timing_external_accesses(
         opcode, elements, dst_bytes);
+    pipelined_system_to_l1 = npu_dma_timing_has_streaming_read(
+        opcode, desc, src_bytes) && desc->dst_space == NPU_SPACE_L1;
     if (opcode != NPU_DMA_FILL) {
         if (desc->src_space == NPU_SPACE_DDR) {
             if (npu_dma_timing_has_streaming_read(
@@ -1196,6 +1202,7 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
                 uint64_t stream_cycles = npu_dma_timing_ddr_stream(
                     desc->src_addr, src_bytes, desc->burst_beats,
                     model->config.ddr_read_latency);
+                stream_read_cycles = stream_cycles;
                 cycles = npu_timing_add_limit(
                     cycles, stream_cycles);
                 if (profile != (npu_dma_timing_profile_t *)0) {
@@ -1251,6 +1258,7 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
     } else {
         uint64_t l1_cycles = npu_timing_add_limit(
             npu_ceil_div_u64(dst_bytes, NPU_REF_BUS_BYTES), 2u);
+        l1_destination_cycles = l1_cycles;
         cycles = npu_timing_add_limit(
             cycles, l1_cycles);
         if (profile != (npu_dma_timing_profile_t *)0) {
@@ -1259,12 +1267,28 @@ static uint64_t npu_dma_timing(const npu_model_t *model,
         }
     }
     {
-        uint64_t element_cycles = npu_ceil_div_u64(elements, 8u);
+        element_cycles = npu_ceil_div_u64(elements, 8u);
         cycles = npu_timing_add_limit(cycles, element_cycles);
         if (profile != (npu_dma_timing_profile_t *)0) {
             profile->element_cycles = npu_timing_add_limit(
                 profile->element_cycles, element_cycles);
         }
+    }
+    if (pipelined_system_to_l1) {
+        uint64_t pipeline_cycles = stream_read_cycles;
+        if (pipeline_cycles < l1_destination_cycles) {
+            pipeline_cycles = l1_destination_cycles;
+        }
+        if (pipeline_cycles < element_cycles) {
+            pipeline_cycles = element_cycles;
+        }
+        /*
+         * npu_dma_system_to_l1_stream overlaps AXI response acceptance,
+         * its two-entry FIFO, L1 requests and element cursor progress.  The
+         * transfer latency is therefore the slowest stage plus descriptor
+         * setup, rather than the sum of three per-beat ledgers.
+         */
+        return npu_timing_add_limit(3u, pipeline_cycles);
     }
     return cycles;
 }

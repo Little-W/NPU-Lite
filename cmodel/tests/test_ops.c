@@ -292,14 +292,14 @@ static int test_dma_burst_timing(void)
 
     /*
      * 1,024 bytes are 128 beats.  With the configured five-cycle read
-     * latency, a serialized DDR burst costs one address cycle plus five
-     * first-response cycles.  The aligned transfer needs two 64-beat bursts
-     * (401 total cycles); a 16-beat limit needs eight (437 cycles).  Starting
-     * at 0xff0 forces an extra burst at the 4 KiB boundary (407 cycles).
+     * latency, the streaming RTL overlaps AXI response, FIFO, L1 write and
+     * element cursor stages.  The aligned transfer needs two 64-beat bursts
+     * (143 total cycles); a 16-beat limit needs eight (179 cycles).  Starting
+     * at 0xff0 forces an extra burst at the 4 KiB boundary (149 cycles).
      */
-    TEST_CHECK(burst64_cycles == 401u);
-    TEST_CHECK(burst16_cycles == 437u);
-    TEST_CHECK(page_split_cycles == 407u);
+    TEST_CHECK(burst64_cycles == 143u);
+    TEST_CHECK(burst16_cycles == 179u);
+    TEST_CHECK(page_split_cycles == 149u);
     TEST_CHECK(burst64_cycles < burst16_cycles);
     TEST_CHECK(page_split_cycles > burst64_cycles);
 
