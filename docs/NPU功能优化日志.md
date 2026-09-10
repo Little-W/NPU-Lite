@@ -1338,3 +1338,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `whole_token_executable=false`，并在 `layer_0_q_rope` fail-closed。当前数据只能证明
   embedding→Norm→Q/K/V 的真实数值链，不能证明 RoPE、KV cache、attention、完整 layer、
   首 token 或多轮吞吐。
+
+## 2026-09-10：Qwen2.5 resident block 与 grouped 流水组合验收
+
+- 在 v9 weight/profile resident block 上叠加 grouped AWQ 中间 8 pair 连续重量化后，
+  INT16 Decoder staged SoC 继续输出 token **108386（“你好”）**。应用周期为
+  **45,928,406**，测试台结束于 45,940,464 cycle；100 MHz 等效
+  **2.177302 token/s**，比 2.1 token/s 门限保留 1,690,641 cycle 裕量。
+- 相对只启用 resident block 的 46,484,238 cycle，本组合再减少 **555,832 cycle**，
+  吞吐提高 **1.21%**。Matrix active 从 34,819,432 降至 **24,397,720 cycle**；
+  其约 1,042 万 cycle 的内部收益大部分与 DMA 原有并行区重叠，所以应用周期收益小于
+  Matrix 局部周期收益。DMA active 为 38,640,086 cycle，DMA-Matrix overlap 为
+  18,649,608 cycle，占 Matrix active **76.44%**。
+- 修正后的任务级 telemetry 精确得到 compute window **7,718,144**、active step
+  **3,859,072**、active/available PE slot **61,745,152/61,745,152（100%）**，与
+  28,504 条 Matrix 命令内 241,192 个 AWQ group 的静态解析完全一致。全 token 周期内
+  物理 slot 占用率为 16.80%；493,961,216 个 MAC 均为非 padding 有效计算。
+- DDR 仿真明确打印 `SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192
+  t_rcd=6 t_cl=6 t_rp=6 t_ccd=1`。最终 telemetry 为 accepted 33,207，DMA/Matrix/
+  Complex 完成 4,109/28,504/594，AXI read request/beat 145,628/35,189,694，任一引擎
+  active 45,206,046 cycle，NPU session active 45,551,132 cycle。精确日志为
+  `.work/qwen25_profile_block_pipeline_telemetry_marker_v9_soc_exact.log`。
+- 本结果验证的是同一官方 oracle activation 的 staged 性能包，只能证明静态命令调度、
+  DDR/DMA、Matrix 与 argmax 数据通路达到门限。它没有从 prompt/KV 状态连续执行完整数值
+  图，也没有完成保留 history/KV 的三轮对话，不能作为最终多轮 SoC 验收。

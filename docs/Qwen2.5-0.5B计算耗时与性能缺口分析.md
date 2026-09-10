@@ -431,3 +431,53 @@ v9 的精确命令分布是 K896×27,160、K4864×1,344。按 `K/128` 计算，�
 accumulator、operand 和 A-cache credit 清零保持原语义。K4864 定向测试严格得到
 `1216/608/9728/9728`，与 38 group 的解析值完全一致。该修正只提高性能观测的完整性，
 不改变 Matrix active cycle、token 周期或实际 PE 发射。
+
+## 16 v9 resident block 与 grouped AWQ 流水组合结果
+
+最终复测使用 DDR timing 模型，启动 marker 为：
+
+```text
+SOC_DDR_MODEL enabled=1 timing=1 banks=8 row_bytes=8192 t_rcd=6 t_cl=6 t_rp=6 t_ccd=1
+```
+
+同一 v9 staged package 在 resident block 基础上启用 grouped AWQ 中间结果连续重量化，
+输出 token 仍为 **108386**。应用周期为 **45,928,406**，测试台周期为 45,940,464，
+100 MHz 等效 **2.177302 token/s**；比 2.1 token/s 的 47,619,047-cycle 上限少
+**1,690,641 cycle**。
+
+| 指标 | resident block | + grouped 流水 | 变化 |
+| --- | ---: | ---: | ---: |
+| 应用周期 | 46,484,238 | **45,928,406** | -555,832（-1.20%） |
+| token/s@100 MHz | 2.151268 | **2.177302** | +1.21% |
+| DMA active | 38,647,399 | 38,640,086 | -7,313 |
+| Matrix active | 34,819,432 | **24,397,720** | -10,421,712（-29.93%） |
+| DMA-Matrix overlap | 28,433,321 | 18,649,608 | -9,783,713 |
+| 任一引擎 active | 45,851,358 | 45,206,046 | -645,312 |
+| AXI read request/beat | 145,628 / 35,189,694 | 145,628 / 35,189,694 | 不变 |
+
+Matrix active 大幅下降而 token 只缩短 55.6 万 cycle，是因为 DMA active 已成为组合后的
+长板：流水优化消除的 Matrix 周期多数原来已藏在 DMA-Matrix overlap 中。组合后 Matrix
+active 占应用周期 53.12%，DMA-Matrix overlap 占 Matrix active 76.44%；后续提高完整
+数值图性能时，应继续提高跨投影/层的数据驻留，不能仅缩短 Matrix 控制状态。
+
+任务级 telemetry 终态为：
+
+| 指标 | 实测值 | 验收 |
+| --- | ---: | ---: |
+| compute window | 7,718,144 cycle | 等于静态解析 |
+| active step | 3,859,072 cycle | 等于静态解析 |
+| active PE slot | 61,745,152 slot | 通过 |
+| available PE slot | 61,745,152 slot | 通过 |
+| 发射窗口 slot 利用率 | **100%** | 通过 |
+| 全 token 周期物理 slot 占用率 | **16.80%** | 诊断值 |
+| 非 padding 有效 MAC | 493,961,216 | **100% 有效** |
+
+`active_step/compute_window=50%` 是 8 个物理 PE 完成 16-lane logical step 的两个 phase，
+不是气泡。所有 Linear 的 M/N/K 均整除当前 tile 规则，因此 493,961,216 个 MAC 没有用
+padding 虚增。完整日志为
+`.work/qwen25_profile_block_pipeline_telemetry_marker_v9_soc_exact.log`。
+
+该门限结果仍来自 activation staged 包，`full_cmodel_operators=false`；尚未覆盖 prompt
+embedding 到 24 层 Transformer、KV 更新、采样和同一 SoC 会话三轮连续生成。最终验收
+必须对三轮全部 token 与官方 AWQ greedy oracle 硬比较，并以所有生成 token 的总周期
+计算平均 token/s。
