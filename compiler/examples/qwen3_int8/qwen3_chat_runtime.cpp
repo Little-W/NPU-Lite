@@ -454,6 +454,26 @@ public:
                                 kQuantContractColumns * sizeof(float)) {
         fail("NPU quantized CPU reference contract has the wrong shape");
       }
+      if (config_.composition_bound_quant_reference) {
+        if (!has_tensor("model.embed_tokens.weight", kInt8)) {
+          fail("composition-bound CPU reference requires the compiled INT8 "
+               "embedding table");
+        }
+        const std::size_t chunks =
+            (config_.vocab_size + config_.vocab_chunk - 1U) /
+            config_.vocab_chunk;
+        for (std::size_t index = 0; index < chunks; ++index) {
+          std::string suffix = std::to_string(index);
+          suffix.insert(suffix.begin(), 3U - suffix.size(), '0');
+          const std::string name = "lm_head." + suffix;
+          if (!has_tensor(name, kDirectInt4) ||
+              !has_tensor(name + ":zero", kInt8) ||
+              !has_tensor(name + ":scale", kFloat32)) {
+            fail("composition-bound CPU reference requires a quantized "
+                 "INT4 LM Head");
+          }
+        }
+      }
     }
     load_vocab(vocab_offset, vocab_count);
     load_merges(merge_offset, merge_count);
@@ -626,6 +646,7 @@ private:
         config_.head_dim > 256U || config_.head_dim % 2U != 0U ||
         config_.head_count % config_.kv_head_count != 0U ||
         (config_.linear_bits != 4U && config_.linear_bits != 8U) ||
+        config_.vocab_chunk == 0U || config_.vocab_chunk > 4096U ||
         (config_.quant_group_size != 0U &&
          (config_.quant_group_size > 4096U ||
           config_.quant_group_size % 16U != 0U)) ||
@@ -1381,6 +1402,37 @@ public:
           lower, std::min(
               upper, std::nearbyint(static_cast<double>(value) / scale)));
       value = static_cast<float>(code * scale);
+    }
+  }
+
+  void requantize_static(std::vector<float> &values, float input_scale,
+                         float output_scale, int input_bits,
+                         int output_bits) const {
+    if (!use_shared_integer_kernels_ || !std::isfinite(input_scale) ||
+        input_scale <= 0.0F || !std::isfinite(output_scale) ||
+        output_scale <= 0.0F ||
+        (input_bits != 8 && input_bits != 16) ||
+        (output_bits != 8 && output_bits != 16)) {
+      fail("invalid static integer requantization boundary");
+    }
+    const std::int32_t input_min = input_bits == 8 ? -128 : -32768;
+    const std::int32_t input_max = input_bits == 8 ? 127 : 32767;
+    const std::int32_t output_min = output_bits == 8 ? -128 : -32768;
+    const std::int32_t output_max = output_bits == 8 ? 127 : 32767;
+    const auto fixed = q31_general(
+        static_cast<double>(input_scale) / output_scale);
+    const std::int32_t maximum_left_shift = input_bits == 8 ? 23 : 15;
+    if (fixed.second > maximum_left_shift) {
+      fail("static integer requantization can overflow its input dtype");
+    }
+    for (float &value : values) {
+      const std::int32_t input =
+          quantized_code(value, input_scale, input_min, input_max);
+      const std::int32_t output = std::max(
+          output_min, std::min(
+              output_max,
+              multiply_quantized(input, fixed.first, fixed.second)));
+      value = static_cast<float>(output) * output_scale;
     }
   }
 
@@ -2252,6 +2304,9 @@ private:
 
   std::pair<float, float> quantized_linear_scales(
       const std::string &weight_name) const {
+    if (weight_name.rfind("lm_head.", 0U) == 0U) {
+      return {package_.quant_global(2U), package_.quant_global(3U)};
+    }
     if (weight_name.rfind("model.layers.", 0U) != 0U) {
       fail("NPU quantized CPU reference encountered an unsupported Linear");
     }
@@ -3105,7 +3160,8 @@ public:
       : package_(package), linear_(linear),
         caches_(package.config().layer_count) {}
 
-  std::vector<float> forward(const std::vector<std::uint32_t> &token_ids) {
+  std::vector<float> forward(const std::vector<std::uint32_t> &token_ids,
+                             bool produce_logits = true) {
     if (token_ids.empty()) {
       fail("generation requires at least one token");
     }
@@ -3114,7 +3170,9 @@ public:
     std::vector<float> values = embedding(token_ids);
     if (linear_.quantized_cpu_reference()) {
       linear_.quantize_static(values, package_.quant_global(0U), 8);
-      linear_.quantize_static(values, package_.quant_layer(0U, 0U), 16);
+      linear_.requantize_static(
+          values, package_.quant_global(0U), package_.quant_layer(0U, 0U),
+          8, 16);
     }
     const char *profile_setting = std::getenv("QWEN3_PROFILE_LAYERS");
     const bool profile_layers = profile_setting != nullptr &&
@@ -3142,8 +3200,13 @@ public:
             package_.quant_layer(layer, 0U),
             package_.quant_layer(layer, 1U) * package_.quant_global(4U),
             config.epsilon);
-        linear_.quantize_static(
-            normalized, package_.quant_layer(layer, 1U), 8);
+        linear_.requantize_static(
+            normalized,
+            package_.quant_layer(layer, 1U) * package_.quant_global(4U),
+            package_.quant_layer(layer, 1U), 16, 8);
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_INPUT_NORM_DUMP", normalized, rows,
+            config.hidden_size, layer, package_.quant_layer(layer, 1U), 8);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".input_layernorm.weight"),
@@ -3155,13 +3218,17 @@ public:
       const auto attention_stop = std::chrono::steady_clock::now();
       const std::uint64_t attention_cycles = linear_.rtl_cycles();
       if (linear_.quantized_cpu_reference()) {
-        linear_.quantize_static(
-            attention_result, package_.quant_layer(layer, 21U), 16);
+        linear_.requantize_static(
+            attention_result, package_.quant_layer(layer, 10U),
+            package_.quant_layer(layer, 21U), 16, 16);
         linear_.residual_static(
             values, attention_result, config.hidden_size,
             package_.quant_layer(layer, 0U),
             package_.quant_layer(layer, 21U),
             package_.quant_layer(layer, 11U));
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_ATTENTION_RESIDUAL_DUMP", values, rows,
+            config.hidden_size, layer, package_.quant_layer(layer, 11U), 16);
       } else {
         linear_.residual(values, attention_result, config.hidden_size);
       }
@@ -3175,8 +3242,13 @@ public:
             package_.quant_layer(layer, 11U),
             package_.quant_layer(layer, 12U) * package_.quant_global(4U),
             config.epsilon);
-        linear_.quantize_static(
-            normalized, package_.quant_layer(layer, 12U), 8);
+        linear_.requantize_static(
+            normalized,
+            package_.quant_layer(layer, 12U) * package_.quant_global(4U),
+            package_.quant_layer(layer, 12U), 16, 8);
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_POST_NORM_DUMP", normalized, rows,
+            config.hidden_size, layer, package_.quant_layer(layer, 12U), 8);
       } else {
         linear_.rms_norm(normalized, rows, config.hidden_size,
                           norm_weight(prefix + ".post_attention_layernorm.weight"),
@@ -3189,13 +3261,17 @@ public:
       const auto feed_forward_stop = std::chrono::steady_clock::now();
       const std::uint64_t feed_forward_cycles = linear_.rtl_cycles();
       if (linear_.quantized_cpu_reference()) {
-        linear_.quantize_static(
-            feed_forward_result, package_.quant_layer(layer, 22U), 16);
+        linear_.requantize_static(
+            feed_forward_result, package_.quant_layer(layer, 19U),
+            package_.quant_layer(layer, 22U), 16, 16);
         linear_.residual_static(
             values, feed_forward_result, config.hidden_size,
             package_.quant_layer(layer, 11U),
             package_.quant_layer(layer, 22U),
             package_.quant_layer(layer, 20U));
+        dump_quantized_checkpoint(
+            "QWEN_NPU_QUANT_LAYER_DUMP", values, rows, config.hidden_size,
+            layer, package_.quant_layer(layer, 20U), 16);
       } else {
         linear_.residual(values, feed_forward_result, config.hidden_size);
       }
@@ -3254,16 +3330,81 @@ public:
           package_.quant_global(1U),
           package_.quant_global(2U) * package_.quant_global(4U),
           config.epsilon);
-      linear_.quantize_static(values, package_.quant_global(2U), 8);
+      linear_.requantize_static(
+          values,
+          package_.quant_global(2U) * package_.quant_global(4U),
+          package_.quant_global(2U), 16, 8);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_FINAL_NORM_DUMP", values, rows,
+          config.hidden_size, 0U, package_.quant_global(2U), 8);
     } else {
       linear_.rms_norm(values, rows, config.hidden_size,
                         norm_weight("model.norm.weight"), config.epsilon);
     }
     position_ += rows;
-    return logits(values, rows);
+    return produce_logits ? logits(values, rows) : std::vector<float>{};
   }
 
 private:
+  static void dump_quantized_checkpoint(
+      const char *environment_name, const std::vector<float> &values,
+      std::size_t rows, std::size_t width, std::size_t layer, float scale,
+      int bits) {
+    const char *path = std::getenv(environment_name);
+    if (path == nullptr || path[0] == '\0') return;
+    if (rows == 0U || values.size() != rows * width || width == 0U ||
+        !std::isfinite(scale) || scale <= 0.0F ||
+        (bits != 8 && bits != 16)) {
+      fail("cannot dump an invalid quantized layer checkpoint");
+    }
+    const int flags = O_WRONLY | O_CREAT | (layer == 0U ? O_TRUNC : 0);
+    const int descriptor = ::open(path, flags, 0644);
+    if (descriptor < 0) {
+      fail("cannot open quantized layer checkpoint dump: " +
+           std::string(std::strerror(errno)));
+    }
+    if (layer == 0U && ::ftruncate(descriptor, 0) != 0) {
+      const int saved_errno = errno;
+      ::close(descriptor);
+      fail("cannot size quantized layer checkpoint dump: " +
+           std::string(std::strerror(saved_errno)));
+    }
+    const std::size_t element_bytes = bits == 8 ? 1U : 2U;
+    std::vector<std::uint8_t> payload(width * element_bytes);
+    const std::size_t row_offset = (rows - 1U) * width;
+    const double lower = bits == 8 ? -128.0 : -32768.0;
+    const double upper = bits == 8 ? 127.0 : 32767.0;
+    for (std::size_t index = 0; index < width; ++index) {
+      const double rounded = std::nearbyint(
+          static_cast<double>(values[row_offset + index]) / scale);
+      const auto code = static_cast<std::int32_t>(std::max(
+          lower, std::min(upper, rounded)));
+      payload[index * element_bytes] =
+          static_cast<std::uint8_t>(code & 0xff);
+      if (bits == 16) {
+        payload[index * element_bytes + 1U] =
+            static_cast<std::uint8_t>((code >> 8U) & 0xff);
+      }
+    }
+    std::size_t written = 0U;
+    const off_t file_offset = static_cast<off_t>(layer * payload.size());
+    while (written < payload.size()) {
+      const ssize_t count = ::pwrite(
+          descriptor, payload.data() + written, payload.size() - written,
+          file_offset + static_cast<off_t>(written));
+      if (count <= 0) {
+        const int saved_errno = errno;
+        ::close(descriptor);
+        fail("cannot write quantized layer checkpoint dump: " +
+             std::string(std::strerror(saved_errno)));
+      }
+      written += static_cast<std::size_t>(count);
+    }
+    if (::close(descriptor) != 0) {
+      fail("cannot close quantized layer checkpoint dump");
+    }
+  }
+
   const std::vector<float> &weight(const std::string &name) {
     const auto iterator = float_weights_.find(name);
     if (iterator != float_weights_.end()) {
@@ -3291,23 +3432,33 @@ private:
   std::vector<float> embedding(const std::vector<std::uint32_t> &tokens) const {
     const TensorView &table =
         package_.tensor("model.embed_tokens.weight");
-    if ((table.kind != kBfloat16 && table.kind != kFloat16) ||
+    const bool compiled_int8 =
+        linear_.quantized_cpu_reference() && table.kind == kInt8;
+    if ((!compiled_int8 && table.kind != kBfloat16 && table.kind != kFloat16) ||
         table.rank != 2U || table.shape[0] != package_.config().vocab_size ||
-        table.shape[1] != package_.config().hidden_size) {
+        table.shape[1] != package_.config().hidden_size ||
+        table.bytes != static_cast<std::size_t>(table.shape[0]) *
+                           table.shape[1] * (compiled_int8 ? 1U : 2U)) {
       fail("embedding tensor has the wrong type or shape");
     }
     const std::size_t width = package_.config().hidden_size;
+    const float compiled_scale =
+        compiled_int8 ? package_.quant_global(0U) : 1.0F;
     std::vector<float> result(tokens.size() * width);
     for (std::size_t row = 0; row < tokens.size(); ++row) {
       if (tokens[row] >= package_.config().vocab_size) {
         fail("prompt token is outside the model vocabulary");
       }
       const std::uint8_t *source =
-          table.data + (static_cast<std::size_t>(tokens[row]) * width) * 2U;
+          table.data + (static_cast<std::size_t>(tokens[row]) * width) *
+                           (compiled_int8 ? 1U : 2U);
       for (std::size_t item = 0; item < width; ++item) {
-        result[row * width + item] = table.kind == kBfloat16
-            ? bfloat16_to_float(source + item * 2U)
-            : float16_to_float(source + item * 2U);
+        result[row * width + item] = compiled_int8
+            ? static_cast<float>(static_cast<std::int8_t>(source[item])) *
+                  compiled_scale
+            : table.kind == kBfloat16
+                ? bfloat16_to_float(source + item * 2U)
+                : float16_to_float(source + item * 2U);
       }
     }
     return result;
@@ -3366,9 +3517,26 @@ private:
         linear_.linear(source, rows, prefix + ".k_proj.weight");
     std::vector<float> value =
         linear_.linear(source, rows, prefix + ".v_proj.weight");
+    const std::size_t dimension = config.head_dim;
     if (linear_.quantized_cpu_reference()) {
-      linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
-      linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
+      linear_.requantize_static(
+          query, package_.quant_layer(layer, 2U),
+          package_.quant_layer(layer, 5U), 16, 16);
+      linear_.requantize_static(
+          key, package_.quant_layer(layer, 3U),
+          package_.quant_layer(layer, 6U), 16, 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_Q_PRE_ROPE_DUMP", query, rows,
+          config.head_count * dimension, layer,
+          package_.quant_layer(layer, 5U), 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_K_PRE_ROPE_DUMP", key, rows,
+          config.kv_head_count * dimension, layer,
+          package_.quant_layer(layer, 6U), 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_V_PROJECTION_DUMP", value, rows,
+          config.kv_head_count * dimension, layer,
+          package_.quant_layer(layer, 4U), 16);
     }
     if (config.has_qk_norm) {
       head_norm_and_rope(query, rows, config.head_count,
@@ -3382,10 +3550,17 @@ private:
     if (linear_.quantized_cpu_reference()) {
       linear_.quantize_static(query, package_.quant_layer(layer, 5U), 16);
       linear_.quantize_static(key, package_.quant_layer(layer, 6U), 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_Q_POST_ROPE_DUMP", query, rows,
+          config.head_count * dimension, layer,
+          package_.quant_layer(layer, 5U), 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_K_POST_ROPE_DUMP", key, rows,
+          config.kv_head_count * dimension, layer,
+          package_.quant_layer(layer, 6U), 16);
     }
     LayerCache &cache = caches_[layer];
     const std::size_t old_tokens = cache.tokens;
-    const std::size_t dimension = config.head_dim;
     cache.key.insert(cache.key.end(), key.begin(), key.end());
     cache.value.insert(cache.value.end(), value.begin(), value.end());
     cache.tokens += rows;
@@ -3451,8 +3626,19 @@ private:
     }
     if (linear_.quantized_cpu_reference()) {
       linear_.quantize_static(context, package_.quant_layer(layer, 9U), 8);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_ATTENTION_CONTEXT_DUMP", context, rows,
+          config.head_count * dimension, layer,
+          package_.quant_layer(layer, 9U), 8);
     }
-    return linear_.linear(context, rows, prefix + ".o_proj.weight");
+    std::vector<float> output =
+        linear_.linear(context, rows, prefix + ".o_proj.weight");
+    if (linear_.quantized_cpu_reference()) {
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_O_PROJECTION_DUMP", output, rows,
+          config.hidden_size, layer, package_.quant_layer(layer, 10U), 16);
+    }
+    return output;
   }
 
   std::vector<float> feed_forward(const std::vector<float> &source,
@@ -3463,18 +3649,42 @@ private:
     std::vector<float> up =
         linear_.linear(source, rows, prefix + ".up_proj.weight");
     if (linear_.quantized_cpu_reference()) {
-      linear_.quantize_static(gate, package_.quant_layer(layer, 15U), 8);
-      linear_.quantize_static(up, package_.quant_layer(layer, 16U), 8);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_GATE_PROJECTION_DUMP", gate, rows,
+          package_.config().intermediate_size, layer,
+          package_.quant_layer(layer, 13U), 16);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_UP_PROJECTION_DUMP", up, rows,
+          package_.config().intermediate_size, layer,
+          package_.quant_layer(layer, 14U), 16);
+      linear_.requantize_static(
+          gate, package_.quant_layer(layer, 13U),
+          package_.quant_layer(layer, 15U), 16, 8);
+      linear_.requantize_static(
+          up, package_.quant_layer(layer, 14U),
+          package_.quant_layer(layer, 16U), 16, 8);
       linear_.swiglu_static(
           gate, up, package_.config().intermediate_size,
           package_.quant_layer(layer, 15U),
           package_.quant_layer(layer, 16U),
           package_.quant_layer(layer, 17U),
           package_.quant_layer(layer, 18U));
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_SWIGLU_DUMP", gate, rows,
+          package_.config().intermediate_size, layer,
+          package_.quant_layer(layer, 18U), 8);
     } else {
       linear_.swiglu(gate, up, package_.config().intermediate_size);
     }
-    return linear_.linear(gate, rows, prefix + ".down_proj.weight");
+    std::vector<float> output =
+        linear_.linear(gate, rows, prefix + ".down_proj.weight");
+    if (linear_.quantized_cpu_reference()) {
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_DOWN_PROJECTION_DUMP", output, rows,
+          package_.config().hidden_size, layer,
+          package_.quant_layer(layer, 19U), 16);
+    }
+    return output;
   }
 
   std::vector<float> logits(const std::vector<float> &values,
@@ -3492,6 +3702,9 @@ private:
     }
     if (linear_.quantized_cpu_reference()) {
       linear_.quantize_static(result, package_.quant_global(3U), 8);
+      dump_quantized_checkpoint(
+          "QWEN_NPU_QUANT_LOGITS_DUMP", result, 1U,
+          config.vocab_size, 0U, package_.quant_global(3U), 8);
     }
     (void)rows;
     return result;
@@ -3579,6 +3792,20 @@ public:
     messages_.push_back(Message{"user", text, std::nullopt});
     try {
       std::vector<std::uint32_t> prompt = trimmed_prompt();
+      if (linear_.quantized_cpu_reference()) {
+        const char *prefix_setting =
+            std::getenv("QWEN_NPU_QUANT_PROMPT_PREFIX_TOKENS");
+        if (prefix_setting != nullptr && prefix_setting[0] != '\0') {
+          char *end = nullptr;
+          errno = 0;
+          const unsigned long limit = std::strtoul(prefix_setting, &end, 10);
+          if (errno != 0 || end == prefix_setting || *end != '\0' ||
+              limit == 0U || limit > prompt.size()) {
+            fail("QWEN_NPU_QUANT_PROMPT_PREFIX_TOKENS is invalid");
+          }
+          prompt.resize(static_cast<std::size_t>(limit));
+        }
+      }
       if (!detail::cached_tokens_are_prefix(cached_tokens_, prompt)) {
         reset_session();
       }
@@ -3588,7 +3815,19 @@ public:
       if (uncached.empty()) {
         fail("chat prompt does not contain any uncached token");
       }
-      std::vector<float> logits = session_->forward(uncached);
+      std::vector<float> logits;
+      if (linear_.quantized_cpu_reference()) {
+        // The static instruction graph advances one prompt position at a
+        // time and preserves the KV ring between programs.  Keep the fast
+        // CPU oracle on that same state transition; earlier prompt logits do
+        // not affect KV and can be skipped.
+        for (std::size_t index = 0; index < uncached.size(); ++index) {
+          logits = session_->forward(
+              {uncached[index]}, index + 1U == uncached.size());
+        }
+      } else {
+        logits = session_->forward(uncached);
+      }
       cached_tokens_.insert(cached_tokens_.end(), uncached.begin(),
                             uncached.end());
       std::string rendered;

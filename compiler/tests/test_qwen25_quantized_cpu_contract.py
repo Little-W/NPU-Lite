@@ -5,6 +5,8 @@ import types
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "compiler" / "traditional"))
@@ -15,6 +17,27 @@ from compiler.tvm_backend import qwen25_w4a8_calibration as calibration_api
 
 
 class Qwen25QuantizedCpuContractTests(unittest.TestCase):
+    def test_lm_head_quantization_uses_composition_shared_scale_blocks(self) -> None:
+        values = np.ones(
+            (exporter.LM_HEAD_SHARED_REQUANT_COLUMNS + 1, 64),
+            dtype=np.float16,
+        )
+        values[-1, :] = np.float16(7.0)
+        weights = exporter.quantize_dense_symmetric_w4(
+            values,
+            group_size=64,
+            shared_output_columns=exporter.LM_HEAD_SHARED_REQUANT_COLUMNS,
+        )
+        self.assertEqual(weights.codes.shape, (64, values.shape[0]))
+        self.assertTrue(np.all(weights.zero_points == 8))
+        self.assertTrue(
+            np.all(
+                weights.scales[0, :-1]
+                == weights.scales[0, 0]
+            )
+        )
+        self.assertGreater(weights.scales[0, -1], weights.scales[0, 0])
+
     def test_cpu_reference_embeds_cmodel_integer_operator_programs(self) -> None:
         config = types.SimpleNamespace(
             hidden_size=896,

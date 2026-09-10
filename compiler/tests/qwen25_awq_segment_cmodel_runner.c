@@ -19,7 +19,7 @@
 #define REGION_BYTES (1024u * 1024u)
 #define DDR_BYTES (5u * REGION_BYTES)
 #define CMD_BYTES 16u
-#define OUTPUT_L1_BASE 0x50000u
+#define DEFAULT_OUTPUT_L1_BASE 0x50000u
 
 static int parse_u64(const char *text, uint64_t *value)
 {
@@ -64,6 +64,9 @@ int main(int argc, char **argv)
 {
     uint64_t command_offset, command_bytes, weight_offset, weight_bytes;
     uint64_t parameter_offset, parameter_bytes, activation_bytes, output_bytes;
+    uint64_t output_l1_base = DEFAULT_OUTPUT_L1_BASE;
+    uint64_t output_element_bytes = 1u;
+    uint64_t activation_l1_base = UINT64_MAX;
     uint8_t *commands = NULL;
     uint8_t *expected = NULL;
     uint8_t *l1 = NULL;
@@ -75,7 +78,7 @@ int main(int argc, char **argv)
     uint32_t command_count, command_start, index;
     int exit_code = 1;
 
-    if (argc != 14 ||
+    if ((argc != 14 && argc != 16 && argc != 17) ||
         parse_u64(argv[2], &command_offset) != 0 ||
         parse_u64(argv[3], &command_bytes) != 0 ||
         parse_u64(argv[5], &weight_offset) != 0 ||
@@ -84,10 +87,22 @@ int main(int argc, char **argv)
         parse_u64(argv[9], &parameter_bytes) != 0 ||
         parse_u64(argv[11], &activation_bytes) != 0 ||
         parse_u64(argv[13], &output_bytes) != 0 ||
+        (argc >= 16 &&
+         (parse_u64(argv[14], &output_l1_base) != 0 ||
+          parse_u64(argv[15], &output_element_bytes) != 0)) ||
+        (argc == 17 && parse_u64(argv[16], &activation_l1_base) != 0) ||
         command_bytes == 0u || command_bytes % CMD_BYTES != 0u ||
         command_bytes > SIZE_MAX || weight_bytes > REGION_BYTES ||
         parameter_bytes > REGION_BYTES || activation_bytes > REGION_BYTES ||
-        output_bytes > REGION_BYTES) {
+        output_bytes > REGION_BYTES ||
+        output_l1_base >= L1_BYTES ||
+        (activation_l1_base != UINT64_MAX &&
+         (activation_l1_base >= L1_BYTES ||
+          activation_bytes > L1_BYTES - activation_l1_base)) ||
+        (output_element_bytes != 1u && output_element_bytes != 2u) ||
+        output_bytes >
+            ((L1_BYTES - output_l1_base) / 64u) *
+                (16u * output_element_bytes)) {
         fprintf(stderr, "invalid qwen25 AWQ CModel runner arguments\n");
         return 2;
     }
@@ -104,6 +119,10 @@ int main(int argc, char **argv)
         read_range(argv[12], 0u, expected, (size_t)output_bytes) != 0) {
         fprintf(stderr, "cannot allocate or load qwen25 AWQ segment images\n");
         goto cleanup;
+    }
+    if (activation_l1_base != UINT64_MAX) {
+        memcpy(l1 + activation_l1_base, ddr + bases[1],
+               (size_t)activation_bytes);
     }
 
     npu_config_reference(&config);
@@ -161,7 +180,10 @@ int main(int argc, char **argv)
         command_start += batch;
     }
     for (index = 0u; index < (uint32_t)output_bytes; ++index) {
-        uint8_t actual = l1[OUTPUT_L1_BASE + (index / 16u) * 64u + index % 16u];
+        uint64_t tile_payload_bytes = 16u * output_element_bytes;
+        uint8_t actual = l1[output_l1_base +
+                            (index / tile_payload_bytes) * 64u +
+                            index % tile_payload_bytes];
         if (actual != expected[index]) {
             fprintf(stderr,
                     "output mismatch byte=%u actual=%d expected=%d\n",

@@ -1075,11 +1075,10 @@ def build_structural_document(
         expected_dma = None
         if segment_index == 0:
             expected_dma = str(document["operations"][0]["name"])
-        output_delta = (
-            LM_HEAD_WINDOW_L1
-            - vertical.Q_PROJ_OUTPUT_L1
-            - (column_start // 16) * 64
-        )
+        # Every source segment describes its compact-C output relative to that
+        # segment's own first tile.  Stream all vocabulary segments through
+        # one L1 window so ARGMAX can consume each segment immediately.
+        output_delta = LM_HEAD_WINDOW_L1 - vertical.Q_PROJ_OUTPUT_L1
         segment_tensors, segment_operations, _removed = vertical._prepare_projection(
             document,
             prefix=f"lm{segment_index}_",

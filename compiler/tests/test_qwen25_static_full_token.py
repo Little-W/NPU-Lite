@@ -117,6 +117,15 @@ def _calibration() -> dict:
 
 
 class Qwen25StaticFullTokenTests(unittest.TestCase):
+    def test_projection_input_does_not_overlap_awq_parameter_buffers(self) -> None:
+        input_start = vertical.Q_PROJ_INPUT_L1
+        input_stop = input_start + vertical.QWEN25_HIDDEN
+        parameter_buffers = ((0x40, 0x5EC0), (0x8000, 0xDEC0))
+        self.assertTrue(
+            all(input_stop <= start or input_start >= stop
+                for start, stop in parameter_buffers)
+        )
+
     def test_full_structure_compiles_and_remains_fail_closed(self) -> None:
         composition, loaded = _fixture()
         document = full_token.build_structural_document(
@@ -150,6 +159,22 @@ class Qwen25StaticFullTokenTests(unittest.TestCase):
             "layer_1_input_rmsnorm_static_parameters",
         )
         names = [operation["name"] for operation in document["operations"]]
+        self.assertEqual(
+            document["tensors"]["layer0_gate1_output_i32_t0"]["addr"],
+            vertical.GATE_RAW_L1 + (1344 // 16) * 64,
+        )
+        self.assertEqual(
+            document["tensors"]["layer0_down1_output_i32_t0"]["addr"],
+            vertical.DOWN_RAW_L1 + (416 // 16) * 64,
+        )
+        self.assertEqual(
+            document["tensors"]["lm0_output_i32_t0"]["addr"],
+            full_token.LM_HEAD_WINDOW_L1,
+        )
+        self.assertEqual(
+            document["tensors"]["lm30_output_i32_t0"]["addr"],
+            full_token.LM_HEAD_WINDOW_L1,
+        )
         self.assertIn("full.layer0.ffn.residual.768", names)
         self.assertIn("full.layer23.ffn.residual.768", names)
         self.assertIn("full.final_norm.7", names)

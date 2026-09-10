@@ -20,7 +20,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT = ROOT / ".work/models/qwen25_awq"
 COMPOSITION = (
-    ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1"
+    ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7"
 )
 RUNNER = ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_segment_cmodel_runner"
 
@@ -92,6 +92,7 @@ def _expected_segment(
         parameter_ddr_base=0,
         profile_window=MatrixRequantProfileWindow(0, 0x200),
         profile_slots=(1, 4),
+        output_dtype=str(segment["runtime_io"]["output"]["dtype"]),
     )
     with __import__("safetensors").safe_open(
         CHECKPOINT / "model.safetensors", framework="np"
@@ -105,7 +106,12 @@ def _expected_segment(
     output_scale = float(linear["output_scale"])
     quantized_bias = np.rint(bias / output_scale).astype(np.int64)
     first, stop = (int(value) for value in segment["columns"])
-    result = np.empty(stop - first, dtype=np.int8)
+    output_dtype = str(segment["runtime_io"]["output"]["dtype"])
+    if output_dtype not in ("int8", "int16"):
+        raise AssertionError(f"unsupported AWQ segment output dtype {output_dtype}")
+    result = np.empty(
+        stop - first, dtype=np.int8 if output_dtype == "int8" else "<i2"
+    )
     records = {
         (matrix.column_start, matrix.group_index): lowering.mqr1_ddr_image[
             dma.record_index * 192 : (dma.record_index + 1) * 192
@@ -207,6 +213,8 @@ class Qwen25AwqSegmentCmodelTests(unittest.TestCase):
                     str(parameter["offset"]), str(parameter["size_bytes"]),
                     str(activation_path), str(activation.nbytes),
                     str(expected_path), str(expected.nbytes),
+                    str(segment["output_l1"]["base"]),
+                    "1" if expected.dtype == np.int8 else "2",
                 ],
                 cwd=ROOT,
                 check=False,

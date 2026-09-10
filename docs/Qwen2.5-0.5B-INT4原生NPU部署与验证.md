@@ -14,7 +14,7 @@ SoC 执行。Embedding、RMSNorm、RoPE、Attention/Softmax、SwiGLU、残差和
 节点提供给各 Linear 的 INT8 输入。因此 staged 包只能作为 Linear 数据面和控制通路
 微基准，不能作为完整 token、完整模型算子硬件化或多 token 对话闭环的性能结论。
 
-正式 producer 已能为每个 position 编译 24 层、169 个 Linear、436 个 segment、RMSNorm、
+正式 producer 已能为每个 position 编译 24 层、169 个 Linear、388 个 segment、RMSNorm、
 RoPE、Attention/Softmax、KV、SwiGLU、残差、LM Head 和流式 Argmax 的完整指令图。
 `qwen25_static_prompt_bundle.py` 将连续 position 的命令、编译期参数和同一个 persistent KV
 ring 打成一组 CModel 制品；当前尚未把该制品封装为可交互的 `Q25FUL1` SoC 包。
@@ -54,8 +54,9 @@ RMSNorm 权重。
   RTL 回归覆盖。
 
 当前 v7 composition 内容 SHA-256 是
-`e84c70617cc59023ca0c81aba4b3c8909eaf80761a24d03d86f5aae784337b94`，包含
-169 个 Linear、436 个 segment、32,536 条 Matrix 指令和总计 84,397 条 NPU 指令。
+`0e0abd5e6c40cef9a4b28bed3c626afb26e8d9a20d35817de7a0fed06cee22dc`，包含
+169 个 Linear、388 个 segment、28,504 条 Matrix 指令和总计 32,613 条 segment 内指令；
+完整静态图还会加入 RMSNorm、Attention、KV、SwiGLU、残差、LM Head Argmax 和事件管理指令。
 
 ## 构建与 CModel staged 首 token
 
@@ -161,12 +162,14 @@ Matrix L1 stall 为 0。
 CPU NPU-quant simulator 不再使用旧的 `qwen25_awq_cpu_reference.npu`。新包名为
 `qwen25_npu_quantized_cpu_reference.npu`，其中 `npu.quantization.contract.v1` 表由正式
 attention calibration 与 NPU composition 生成，保存 embedding、逐层 residual、Norm、
-Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Decoder Linear 使用 INT8
-activation、官方 affine INT4 code/zero point、逐 group 定点重量化和 INT16 输出边界。
+Q/K/V、Softmax、context、MLP 和最终 logits 的静态 scale。Embedding 直接保存编译期 INT8
+表；Decoder Linear 使用 INT8 activation、官方 affine INT4 code/zero point、逐 group 定点
+重量化和 INT16 输出边界；tied LM Head 使用与 composition 相同的 2016 列共享 scale、对称
+INT4 权重和 INT8 输出。CPU reference 不再用 FP16 embedding 兼任 LM Head。
 运行时若 `--require-awq` 读取旧 marker 包会直接报错，防止量化配置与 CModel 静默漂移。
 
-marker=3 包还必须包含 25 个编译后整数模板、RoPE 定点系数，以及当前 composition SHA-256
-的 160-bit 标识。CPU simulator 的 RMSNorm、
+marker=3 包还必须包含 INT8 embedding、逐 chunk 的 INT4 LM Head 权重/scale/zero point、
+25 个编译后整数模板、RoPE 定点系数，以及当前 composition SHA-256 的 160-bit 标识。CPU simulator 的 RMSNorm、
 residual、INT8 SwiGLU、Softmax 与 RoPE 直接调用这些 CModel 模板；Attention QK/PV 使用与
 静态 CModel 图一致的 INT16 乘法、INT32 饱和累加和定点重量化顺序。缺少模板会在加载阶段
 报错，不能回退到 CPU 浮点算子。Python 后端不读取这些模板，始终保留原生 AWQ 算子路径。
@@ -211,6 +214,16 @@ make qwen25-cmodel-full-token \
 完整算子周期为 49,476,934，即 2.0211438 token/s@100 MHz。
 该结果通过功能和单 token 文字语义门禁，尚未通过 37,037,037-cycle 的 2.7 token/s 性能
 门禁。日志为 `.work/logs/qwen25_cmodel_semantic_auto_reference_20260911.log`。
+
+随后补齐 CPU reference 的 INT8 embedding 和 INT4 LM Head，并修复完整静态图的 AWQ
+parameter/activation L1 重叠、FFN 分段输出覆盖及 LM Head 共享窗口地址。新 CPU 包 SHA-256
+为 `45cd371e77eb517fffa739d973af35bc8958d77d6f36ea0ff204320ecdb96db4`。
+在完整 30-token ChatML prompt 和持久 KV ring 上，CPU 与 CModel 最终均输出
+`108386（你好）`；CModel 的 30 个 position 全部执行通过。该完整 prompt 验证累计
+3,787,941,818 cycle，最后一个 position 为 201,213,110 cycle，属于逐 position 数值验证图，
+只登记功能和文字正确，不能替代稳态 decode 性能门禁。日志为
+`.work/logs/qwen25_static_full_prompt_lmstreamfix_cmodel_20260911.log` 和
+`.work/logs/qwen25_static_full_prompt_lmstreamfix_semantic_20260911.log`。
 
 2026-09-11 使用正式采样参数的实测语义结果如下。量化 CPU 输出“你好，请问什么可以帮助
 您？”，Python 原生路径输出“你好！很高兴为您服务……”。两条路径措辞可以不同；验收要求

@@ -8,16 +8,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define L1_BYTES (1024u * 1024u)
+#define L1_BYTES (1536u * 1024u)
 #define TOKEN_INDEX_L1 0x10000u
-#define ARGMAX_RESULT_L1 0x17fc0u
-#define LAYER_OUTPUT_L1 0x77c00u
+#define ARGMAX_RESULT_L1 0xe0000u
+#define LAYER_OUTPUT_L1 0xd7c00u
 #define HIDDEN 896u
 #define LAYERS 24u
 #define WINDOW_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
 #define RECORD_BYTES 16u
 #define SET_WEIGHT_WINDOW_OPCODE 44u
+#define EVENT_REARM_OPCODE 2u
 
 static uint8_t *read_file(const char *path, size_t *bytes)
 {
@@ -75,7 +76,9 @@ static int run_program(npu_model_t *model, const npu_config_t *config,
         }
         for (index = 0u; index < batch; ++index) {
             const uint8_t *command = commands + (size_t)(command_start + index) * CMD_BYTES;
-            if (opcode_field(command) == SET_WEIGHT_WINDOW_OPCODE) {
+            uint32_t opcode = opcode_field(command);
+            if (opcode == SET_WEIGHT_WINDOW_OPCODE ||
+                opcode == EVENT_REARM_OPCODE) {
                 batch = index == 0u ? 1u : index;
                 break;
             }

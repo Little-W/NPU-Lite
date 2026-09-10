@@ -279,6 +279,7 @@ $(QWEN25_PACKAGE): compiler/examples/qwen3_int8/export_awq_cpu_package.py \
 		compiler/examples/qwen3_int8/host_kernels.py \
 		compiler/examples/qwen3_int8/run.py \
 		compiler/traditional/integer_requant.py \
+		compiler/tvm_backend/qwen25_awq_compositor.py \
 		compiler/tvm_backend/qwen25_tokenizer.py \
 		$(QWEN25_ATTENTION_CALIBRATION) \
 		$(QWEN25_NPU_COMPOSITION)/composition.json \

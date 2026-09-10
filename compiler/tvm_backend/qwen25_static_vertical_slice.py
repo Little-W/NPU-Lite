@@ -36,7 +36,11 @@ WIDE_NORM_PARAMS_L1 = 0x12700
 EMBEDDING_REQUANT_PARAMS_L1 = 0x12740
 NORM_OUTPUT_REQUANT_PARAMS_L1 = 0x12780
 NORM_INT16_OUTPUT_L1 = 0x13000
-Q_PROJ_INPUT_L1 = 0x1000
+# The AWQ projection parameter ping-pong buffers occupy 0x0040..0x5ebf and
+# 0x8000..0xdebf.  Keep the normalized activation in the gap between them;
+# placing it at 0x1000 lets the first MQR1 DMA overwrite the input before the
+# matrix engine consumes it.
+Q_PROJ_INPUT_L1 = 0x6000
 Q_PROJ_OUTPUT_L1 = 0xB0000
 K_PROJ_OUTPUT_L1 = 0xB0E00
 V_PROJ_OUTPUT_L1 = 0xB1000
@@ -1571,7 +1575,11 @@ def build_document(
                             ffn_documents[local_index],
                             prefix=prefix,
                             expected_activation_dma=activation_dma,
-                            output_delta=output_addr - Q_PROJ_OUTPUT_L1,
+                            output_delta=(
+                                output_addr
+                                + (int(segment["columns"][0]) // 16) * 64
+                                - Q_PROJ_OUTPUT_L1
+                            ),
                             weight_offset=int(segment["weight_image"]["offset"]),
                             parameter_offset=int(segment["parameter_image"]["offset"]),
                             activation_l1_addr=activation_addr,
@@ -1716,7 +1724,11 @@ def build_document(
                             ffn_documents[local_index],
                             prefix=f"down{down_index}_",
                             expected_activation_dma=activation_dma,
-                            output_delta=DOWN_RAW_L1 - Q_PROJ_OUTPUT_L1,
+                            output_delta=(
+                                DOWN_RAW_L1
+                                + (int(segment["columns"][0]) // 16) * 64
+                                - Q_PROJ_OUTPUT_L1
+                            ),
                             weight_offset=int(segment["weight_image"]["offset"]),
                             parameter_offset=int(segment["parameter_image"]["offset"]),
                             activation_l1_addr=FFN_PRODUCT_INT8_L1,

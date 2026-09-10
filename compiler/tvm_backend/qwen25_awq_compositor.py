@@ -496,7 +496,7 @@ def _calibrated_scale(calibration: Mapping[str, Any], name: str) -> float:
     raise Qwen25AwqCompositionError(f"calibration tensor {name!r} is missing")
 
 
-def _quantize_dense_symmetric_w4(
+def quantize_dense_symmetric_w4(
     values: np.ndarray,
     *,
     group_size: int,
@@ -553,7 +553,7 @@ def _lm_head_plan(
         plan.manifest.get("quantization", {}).get("declared_group_size"),
         "manifest.quantization.declared_group_size",
     )
-    weights = _quantize_dense_symmetric_w4(
+    weights = quantize_dense_symmetric_w4(
         reader.read("lm_head.weight"),
         group_size=group_size,
         shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,

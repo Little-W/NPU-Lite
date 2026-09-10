@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Build a persistent full-graph Qwen2.5 prompt CModel bundle.
+
+Every prompt position receives a position-specialized NPU program while the
+embedding, AWQ weights and KV ring remain shared.  This is the functional
+bridge between one-token structural validation and a Q25FUL1 decode package;
+it deliberately remains a CModel validation artifact until its final token is
+checked against the composition-bound quantized CPU reference.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import tempfile
+from pathlib import Path
+from typing import Any, Sequence
+
+from safetensors import safe_open
+
+from compiler.examples.qwen3_int8.run import chat_template_token_ids
+from compiler.traditional import npu_assembler
+from compiler.tvm_backend import qwen25_static_full_token as full_token
+from compiler.tvm_backend import qwen25_weight_window_repacker as window_repacker
+
+
+FORMAT = "transformer_npu.qwen25_static_full_prompt_cmodel.v1"
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+)
+KV_CAPACITY = 1129
+KV_TOKEN_BYTES = 12288
+RECORD = struct.Struct("<QII")
+
+
+class Qwen25StaticFullPromptError(ValueError):
+    """The prompt cannot be lowered to a persistent full-graph bundle."""
+
+
+def _sha256(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _align64(value: int) -> int:
+    return (value + 63) & ~63
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        stream.write(payload)
+        temporary = Path(stream.name)
+    os.replace(temporary, path)
+
+
+def _prompt_tokens(tokenizer_dir: Path, system_prompt: str, prompt: str) -> list[int]:
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        tokenizer_dir, local_files_only=True
+    )
+    tokens = chat_template_token_ids(
+        tokenizer,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        enable_thinking=False,
+    )
+    if not tokens or len(tokens) > KV_CAPACITY:
+        raise Qwen25StaticFullPromptError(
+            f"prompt token count must be in 1..{KV_CAPACITY}"
+        )
+    if any(token < 0 or token >= full_token.vertical.QWEN25_VOCAB for token in tokens):
+        raise Qwen25StaticFullPromptError("prompt contains an invalid token ID")
+    return tokens
+
+
+def produce(
+    checkpoint: Path,
+    tokenizer_dir: Path,
+    composition_dir: Path,
+    calibration_path: Path,
+    output_dir: Path,
+    *,
+    prompt: str,
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+) -> dict[str, Any]:
+    if not prompt.strip():
+        raise Qwen25StaticFullPromptError("prompt must not be empty")
+    composition, loaded = full_token.load_composition_documents(composition_dir)
+    calibration = full_token._read_json(calibration_path)
+    repack_plan, _source_weights, _source_parameters = (
+        window_repacker.plan_repack(composition_dir)
+    )
+    prompt_tokens = _prompt_tokens(tokenizer_dir, system_prompt, prompt)
+
+    static_image = bytearray()
+    layouts: list[tuple[list[dict[str, Any]], dict[str, int]]] = []
+    for position in range(len(prompt_tokens)):
+        logical_base = _align64(len(static_image))
+        if logical_base > len(static_image):
+            static_image.extend(bytes(logical_base - len(static_image)))
+        payload, layer_layouts, final_layout = (
+            full_token._build_static_parameter_image(
+                checkpoint,
+                calibration,
+                composition,
+                logical_base=logical_base,
+                position=position,
+            )
+        )
+        static_image.extend(payload)
+        layouts.append((layer_layouts, final_layout))
+
+    kv_file_offset = _align64(len(static_image))
+    if kv_file_offset > full_token.GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullPromptError(
+            "position-specialized parameters exceed one constants window"
+        )
+    if KV_CAPACITY * KV_TOKEN_BYTES > full_token.GADDR_WINDOW_BYTES:
+        raise Qwen25StaticFullPromptError("prompt KV ring exceeds one output window")
+
+    command_image = bytearray()
+    records = bytearray()
+    final_checkpoints: list[int] = []
+    position_rows: list[dict[str, Any]] = []
+    for position, input_token in enumerate(prompt_tokens):
+        layer_layouts, final_layout = layouts[position]
+        document = full_token.build_structural_document(
+            composition,
+            loaded,
+            calibration,
+            window_repack=repack_plan,
+            static_layouts=layer_layouts,
+            final_layout=final_layout,
+            kv_ring_offset=0,
+            position=position,
+            kv_capacity=KV_CAPACITY,
+        )
+        compiled, commands = npu_assembler.compile_document(document)
+        command_offset = len(command_image)
+        command_image.extend(commands)
+        records.extend(RECORD.pack(command_offset, len(compiled), input_token))
+        position_rows.append(
+            {
+                "position": position,
+                "input_token_id": input_token,
+                "command_offset": command_offset,
+                "command_count": len(compiled),
+                "command_sha256": _sha256(commands),
+            }
+        )
+        if position + 1 == len(prompt_tokens):
+            names = [str(operation["name"]) for operation in document["operations"]]
+            final_checkpoints = [
+                names.index(f"full.layer{layer}.ffn.residual.768")
+                for layer in range(full_token.vertical.QWEN25_LAYERS)
+            ]
+
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        embedding = full_token.vertical._quantize_embedding_table(
+            handle.get_tensor("model.embed_tokens.weight"),
+            full_token._calibration_scale(
+                calibration, "model.embed_tokens.output"
+            ),
+        )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    repack_dir = output_dir / "weight-window-repack"
+    repack = window_repacker.repack(composition_dir, repack_dir)
+    weights = repack_dir / window_repacker.IMAGE_NAME
+    parameter_kv = output_dir / "full-prompt.parameters-kv.bin"
+    with parameter_kv.open("wb") as stream:
+        stream.write(static_image)
+        stream.seek(kv_file_offset + KV_CAPACITY * KV_TOKEN_BYTES - 1)
+        stream.write(b"\0")
+
+    payloads = {
+        "commands": ("full-prompt.cmd128.bin", bytes(command_image)),
+        "records": ("full-prompt.records.bin", bytes(records)),
+        "embedding": ("full-prompt.embedding.i8.bin", embedding),
+        "layer_checkpoints": (
+            "full-prompt.final-layer-checkpoints.u32.bin",
+            struct.pack(
+                f"<{len(final_checkpoints)}I", *final_checkpoints
+            ),
+        ),
+    }
+    artifacts: dict[str, Any] = {}
+    for name, (filename, payload) in payloads.items():
+        path = output_dir / filename
+        _atomic_write(path, payload)
+        artifacts[name] = {
+            "file": filename,
+            "bytes": len(payload),
+            "sha256": _sha256(payload),
+        }
+    for name, path in (("weights", weights), ("parameters_kv", parameter_kv)):
+        artifacts[name] = {
+            "file": str(path.relative_to(output_dir)),
+            "bytes": path.stat().st_size,
+            "sha256": _sha256_file(path),
+        }
+
+    manifest = {
+        "format": FORMAT,
+        "validation_scope": "complete ChatML prompt through full NPU numeric graph",
+        "whole_token_executable": False,
+        "structural_compile_only": False,
+        "activation_replay": False,
+        "runtime_cpu_tensor_math": False,
+        "runtime_cpu_float_math": False,
+        "composition_sha256": composition["composition_sha256"],
+        "prompt": prompt,
+        "system_prompt": system_prompt,
+        "prompt_token_ids": prompt_tokens,
+        "prompt_token_count": len(prompt_tokens),
+        "command_count": sum(row["command_count"] for row in position_rows),
+        "position_programs": position_rows,
+        "kv_capacity_tokens": KV_CAPACITY,
+        "kv_token_stride_bytes": KV_TOKEN_BYTES,
+        "kv_ring_file_offset": kv_file_offset,
+        "input_token_l1": full_token.vertical.TOKEN_INDEX_L1,
+        "output_token_l1": full_token.ARGMAX_RESULT_L1,
+        "layer_output_l1": full_token.vertical.LAYER0_OUTPUT_L1,
+        "weight_window_switch_count": len(
+            repack["addressing"]["window_switches"]
+        ),
+        "artifacts": artifacts,
+    }
+    (output_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument("--composition", type=Path, required=True)
+    parser.add_argument("--calibration", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--prompt", default="你好")
+    parser.add_argument("--system-prompt", default=DEFAULT_SYSTEM_PROMPT)
+    args = parser.parse_args(argv)
+    print(
+        json.dumps(
+            produce(
+                args.checkpoint,
+                args.tokenizer,
+                args.composition,
+                args.calibration,
+                args.output,
+                prompt=args.prompt,
+                system_prompt=args.system_prompt,
+            ),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

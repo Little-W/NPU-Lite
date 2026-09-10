@@ -41,6 +41,10 @@ try:
     from .host_kernels import compile_host_template
     from .run import Qwen3Config, QwenInt8Error
     from ...tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
+    from ...tvm_backend.qwen25_awq_compositor import (
+        LM_HEAD_SHARED_REQUANT_COLUMNS,
+        quantize_dense_symmetric_w4,
+    )
     from ...tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 except ImportError:
     from export_deployment import (  # type: ignore[no-redef]
@@ -65,6 +69,10 @@ except ImportError:
     from host_kernels import compile_host_template  # type: ignore[no-redef]
     from run import Qwen3Config, QwenInt8Error  # type: ignore[no-redef]
     from compiler.tvm_backend.awq_w4a8_lowering import unpack_awq_gemm
+    from compiler.tvm_backend.qwen25_awq_compositor import (
+        LM_HEAD_SHARED_REQUANT_COLUMNS,
+        quantize_dense_symmetric_w4,
+    )
     from compiler.tvm_backend.qwen25_tokenizer import resolve_qwen25_tokenizer
 
 
@@ -321,7 +329,7 @@ def export(args: argparse.Namespace) -> None:
         + sum(1 for _ in norm_names(config))
         + 3 * sum(1 for _ in linear_names(config.num_hidden_layers))
         + len(bias_names)
-        + chunk_count
+        + 3 * chunk_count
     )
     writer = PackageWriter(args.output)
     records: list[bytes] = []
@@ -369,12 +377,18 @@ def export(args: argparse.Namespace) -> None:
                 return np.ascontiguousarray(handle.get_tensor(name).cpu().numpy())
 
             embedding = tensor("model.embed_tokens.weight")
-            embedding_offset = _write_tensor(
-                writer, records, "model.embed_tokens.weight", TENSOR_FLOAT16,
-                tuple(int(item) for item in embedding.shape), _f16_bytes(embedding),
-            )
             contract = _quant_contract(
                 calibration, composition, config.num_hidden_layers
+            )
+            embedding_quantized = np.ascontiguousarray(
+                np.clip(
+                    np.rint(embedding / float(contract[0, 0])), -128, 127
+                ).astype(np.int8)
+            )
+            _write_tensor(
+                writer, records, "model.embed_tokens.weight", TENSOR_INT8,
+                tuple(int(item) for item in embedding.shape),
+                embedding_quantized.tobytes(),
             )
             _write_tensor(
                 writer, records, QUANT_CONTRACT_NAME, TENSOR_FLOAT32,
@@ -429,14 +443,40 @@ def export(args: argparse.Namespace) -> None:
             lm_head = tensor("lm_head.weight")
             if lm_head.shape != embedding.shape or not np.array_equal(lm_head, embedding):
                 raise QwenInt8Error("AWQ checkpoint does not preserve tied lm_head weights")
+            lm_head_weights = quantize_dense_symmetric_w4(
+                lm_head,
+                group_size=group_size,
+                shared_output_columns=LM_HEAD_SHARED_REQUANT_COLUMNS,
+            )
             for index, start in enumerate(range(0, config.vocab_size, args.vocab_chunk)):
                 stop = min(start + args.vocab_chunk, config.vocab_size)
-                records.append(tensor_record(
-                    f"lm_head.{index:03d}", TENSOR_FLOAT16,
+                name = f"lm_head.{index:03d}"
+                signed_codes = np.ascontiguousarray(
+                    lm_head_weights.signed_codes[:, start:stop]
+                )
+                _write_tensor(
+                    writer, records, name, TENSOR_DIRECT_INT4,
                     (stop - start, config.hidden_size),
-                    embedding_offset + start * config.hidden_size * 2,
-                    (stop - start) * config.hidden_size * 2,
-                ))
+                    pack_direct_grouped_matrix_b(
+                        signed_codes, group_size, dtype="int4"
+                    ),
+                )
+                signed_zero = np.ascontiguousarray(
+                    lm_head_weights.signed_zero_points[:, start:stop]
+                )
+                _write_tensor(
+                    writer, records, name + ":zero", TENSOR_INT8,
+                    tuple(int(item) for item in signed_zero.shape),
+                    signed_zero.tobytes(),
+                )
+                scales = np.ascontiguousarray(
+                    lm_head_weights.scales[:, start:stop], dtype="<f4"
+                )
+                _write_tensor(
+                    writer, records, name + ":scale", TENSOR_FLOAT32,
+                    tuple(int(item) for item in scales.shape),
+                    scales.tobytes(),
+                )
 
         if len(records) != tensor_count:
             raise QwenInt8Error("AWQ CPU tensor inventory changed during export")

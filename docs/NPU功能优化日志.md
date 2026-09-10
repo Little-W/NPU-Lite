@@ -1819,3 +1819,35 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   overlap 从 0 增至 **1,684,227 cycle**，100 MHz 诊断吞吐从 1.887598 提升至
   **1.948658 token/s**。这仍是 position-0 结构数值测试，不是完整 ChatML 对话语义验收。
   证据日志为 `.work/logs/qwen25_static_full_current388_pipeline_position0_20260911.log`。
+
+## 2026-09-11：CPU 量化参考补齐 INT8 Embedding 与 INT4 LM Head
+
+- CPU reference 的职责固定为快速验证 NPU 量化设计，Python CPU/GPU 才是原生浮点语义
+  基线。marker=3 包不再把 FP16 tied embedding 直接当作 CPU LM Head：导出器与
+  `qwen25_awq_compositor.py` 共用同一个 dense symmetric W4 量化函数，采用 2016 列共享
+  scale、K=128 group、INT4 packed 权重和 INT8 输出；Embedding 也直接保存编译期 INT8 表。
+  运行时强制检查 INT8 embedding、每个 LM Head chunk 的 INT4 weight、INT8 zero point 和
+  FP32 scale，旧的混合浮点包不能再作为 composition-bound CPU reference 加载。新包为
+  409,014,208 byte，SHA-256 为
+  `45cd371e77eb517fffa739d973af35bc8958d77d6f36ea0ff204320ecdb96db4`。
+- CPU 的所有 INT16→INT8/INT16 边界改用与 CModel 相同的 Q31 multiplier/shift、舍入和饱和
+  顺序，覆盖 input/post Norm、Q/K RoPE 输入、O/down residual 输入和 final Norm。修复前这些
+  边界用 `nearbyint` 重新从 float 量化，可能在临界值偏离硬件。新增可选的逐层和算子边界
+  dump，用于比较 CPU 与真实指令图，而不改变正常对话输出。
+- 完整静态图同时修复三处 L1 布局错误：Norm 输出从会被 MQR profile 覆盖的 `0x1000`
+  移至 `0x6000`；Gate/Up/Down 的分段 compact-C 输出按全局列偏移落到各自连续结果区；
+  LM Head 的所有词表分段则统一流过 `0xB0000` 共享窗口，供随后的流式 Argmax 立即消费。
+  第 30 个 LM Head 分段的 2016 个 INT8 logit 已与 CPU **逐值完全一致**。
+- position-0 数值定位中，CPU 与 CModel 的 final Norm 896 byte 完全一致，完整词表 Argmax
+  均为 token `49653`。完整 30-token ChatML 输入“你好”的 CPU 与 persistent-KV CModel
+  最终输出均为 token `108386`，解码文字均为“你好”；CPU 使用正式采样参数生成 48 token
+  时输出语义相关、UTF-8 正常、无异常复读。Python 后端没有改用这些量化张量，继续作为
+  原生浮点对照。
+- 完整 prompt CModel 共执行 3,071,400 条命令和 30 个 position，累计
+  **3,787,941,818 cycle**；最后一个 position 为 201,213,110 cycle。该结果完成量化功能与
+  首 token 文字门禁，但仍是逐 position 验证图，不能登记为 2.7 token/s CModel 性能通过。
+  证据日志为
+  `.work/logs/qwen25_static_full_prompt_lmstreamfix_cmodel_20260911.log`、
+  `.work/logs/qwen25_static_full_prompt_lmstreamfix_semantic_20260911.log`、
+  `.work/logs/qwen25_quant_cpu_compiled_embedding_first_token_20260911.log` 和
+  `.work/logs/qwen25_quant_cpu_integer_lmhead_nihao_48_20260911.log`。
