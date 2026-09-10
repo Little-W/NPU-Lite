@@ -6,8 +6,10 @@ import unittest
 from pathlib import Path
 
 from compiler.examples.qwen3_int8.qwen25_awq_cmodel_decode import (
+    _CppMt19937_64,
     CModelDecodeError,
     _load_quant_cpu_reference,
+    _logit_topk,
     _select_official_sample,
     _semantic_validation,
 )
@@ -151,31 +153,39 @@ class Qwen25CModelSemanticGateTests(unittest.TestCase):
         self.assertFalse(result["passed"])
 
     def test_official_cmodel_sampler_is_seeded_and_applies_repetition_penalty(self) -> None:
-        import random
-
         import numpy as np
 
         logits = np.asarray([10.0, 9.0, 8.0, 7.0], dtype=np.float32)
         first = _select_official_sample(
-            logits, [0], random.Random(42), top_k=4
+            logits, [0], _CppMt19937_64(42), top_k=4
         )
         second = _select_official_sample(
-            logits, [0], random.Random(42), top_k=4
+            logits, [0], _CppMt19937_64(42), top_k=4
         )
         self.assertEqual(first, second)
         self.assertIn(first, (1, 2, 3))
 
     def test_official_cmodel_sampler_rejects_nonfinite_logits(self) -> None:
-        import random
-
         import numpy as np
 
         with self.assertRaises(CModelDecodeError):
             _select_official_sample(
                 np.asarray([0.0, np.nan], dtype=np.float32),
                 [],
-                random.Random(42),
+                _CppMt19937_64(42),
             )
+
+    def test_cmodel_rng_matches_cpp_mt19937_64(self) -> None:
+        rng = _CppMt19937_64(42)
+        self.assertEqual(rng.next_u64(), 13930160852258120406)
+        rng = _CppMt19937_64(42)
+        self.assertAlmostEqual(rng.random(), 0.75515553295453897, places=16)
+
+    def test_cmodel_logit_topk_uses_cpu_tie_order(self) -> None:
+        import numpy as np
+
+        result = _logit_topk(np.asarray([1.0, 3.0, 3.0, 2.0], dtype=np.float32), 3)
+        self.assertEqual([item["token_id"] for item in result], [1, 2, 3])
 
 
 if __name__ == "__main__":

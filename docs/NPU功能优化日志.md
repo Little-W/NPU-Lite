@@ -1909,3 +1909,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   可运行，不能登记为完整语义通过。64-token 后台测试使用
   `.work/logs/qwen25_cmodel_official_chat_nihao_64_20260911.log` 保存逐 token 文字和最终报告，
   完成后再记录全文语义结论。
+
+### 完整语义复核与采样器同步
+
+- 上述任务实际在第 46 个生成 token 输出 `<|im_end|>`，稳态 decode 为 **1.9927
+  token/s@100 MHz**。回答虽然编码合法且正常停止，但内容把“你好”误解成“Q 系列访谈数字
+  拼图”请求并重复短语，人工语义判定为失败；该结果已转存到
+  `docs/LLM量化推理优化.md`，不登记为功能通过。
+- 修复 CModel 与 CPU 的伪随机数实现差异：CModel 现在复现 libstdc++
+  `std::mt19937_64`，并按 CPU sampler 的 float32 温度、惩罚和 double 权重次序计算。seed 42
+  首个 64-bit 输出固定为 `13930160852258120406`，相应 `[0,1)` 样本为
+  `0.75515553295453897`，由单元测试锁定。
+- 正式采样报告不再把 Unicode 结构检查冒充语义通过。报告单列 `structural_passed`；未提交
+  全文人工或规则审核前，`semantic_review_status=pending` 且 `passed=false`。
+- RNG 修复后的四 token 同步门槛仍失败：量化 CPU 为“你好！请问您”，组合式 CModel 为
+  “欢迎来到地球，”。新增首位置 Top-20 logits 记录后，确认 token 108386/100437 的 CPU
+  原始间隔为 4.5499，组合式 CModel 只有 2.9531。代码审查发现组合式 CModel 仍使用浮点
+  embedding 和动态非线性量化，而 CPU 使用静态全图 contract；因此前者降级为性能/算子
+  诊断路径，不能再作为同步语义验收。静态全图的 CPU/CModel 共用边界将作为后续唯一门禁。

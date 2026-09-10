@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Run one Qwen2.5 decode position through the AWQ Linear CModel image.
+"""Run Qwen2.5 positions through the generated W4A8 functional CModel.
 
-The prompt prefix is evaluated by the official affine-AWQ Python oracle to
-construct the KV cache.  During the final prompt position every composed
-Linear, including the compiler-quantized W4A8 LM Head when present, is
-replaced by the generated command stream executed by the functional CModel.
-The embedding and non-Linear transformer operators remain in the oracle for
-this staged integration gate.
+The default staged gate evaluates the prompt prefix with the affine-AWQ
+Python oracle, then replaces every final-position Linear with its generated
+CModel command stream.  ``--full-prompt-cmodel`` instead executes every
+prompt and generated position through the Linear stream and CModel-backed
+nonlinear operators while retaining the KV cache for continuous decoding.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import argparse
 import hashlib
 import json
 import os
-import random
 import struct
 import subprocess
 import sys
@@ -184,10 +182,60 @@ def _semantic_validation(
     }
 
 
+class _CppMt19937_64:
+    """Match libstdc++ ``std::mt19937_64`` and its [0, 1) double draw."""
+
+    _MASK = (1 << 64) - 1
+    _N = 312
+    _M = 156
+
+    def __init__(self, seed: int) -> None:
+        self._state = [int(seed) & self._MASK]
+        for index in range(1, self._N):
+            previous = self._state[-1]
+            self._state.append(
+                (
+                    6364136223846793005
+                    * (previous ^ (previous >> 62))
+                    + index
+                )
+                & self._MASK
+            )
+        self._index = self._N
+
+    def _twist(self) -> None:
+        upper_mask = 0xFFFFFFFF80000000
+        lower_mask = 0x7FFFFFFF
+        matrix_a = 0xB5026F5AA96619E9
+        for index in range(self._N):
+            mixed = (self._state[index] & upper_mask) | (
+                self._state[(index + 1) % self._N] & lower_mask
+            )
+            value = self._state[(index + self._M) % self._N] ^ (mixed >> 1)
+            if mixed & 1:
+                value ^= matrix_a
+            self._state[index] = value & self._MASK
+        self._index = 0
+
+    def next_u64(self) -> int:
+        if self._index >= self._N:
+            self._twist()
+        value = self._state[self._index]
+        self._index += 1
+        value ^= (value >> 29) & 0x5555555555555555
+        value ^= (value << 17) & 0x71D67FFFEDA60000
+        value ^= (value << 37) & 0xFFF7EEE000000000
+        value ^= value >> 43
+        return value & self._MASK
+
+    def random(self) -> float:
+        return self.next_u64() / float(1 << 64)
+
+
 def _select_official_sample(
     logits: np.ndarray,
     history: Sequence[int],
-    rng: random.Random,
+    rng: Any,
     *,
     temperature: float = 0.7,
     top_p: float = 0.8,
@@ -196,7 +244,7 @@ def _select_official_sample(
 ) -> int:
     """Apply the checkpoint sampling policy to one CModel logit vector."""
 
-    values = np.asarray(logits, dtype=np.float64).reshape(-1).copy()
+    values = np.asarray(logits, dtype=np.float32).reshape(-1).copy()
     if values.size == 0 or not np.isfinite(values).all():
         raise CModelDecodeError("CModel sampling logits are empty or non-finite")
     if temperature <= 0.0 or not 0.0 < top_p <= 1.0 or top_k <= 0:
@@ -206,12 +254,13 @@ def _select_official_sample(
     if repetition_penalty != 1.0 and history:
         indices = np.fromiter(sorted(set(int(item) for item in history)), dtype=np.int64)
         scores = values[indices]
+        penalty = np.float32(repetition_penalty)
         values[indices] = np.where(
             scores < 0.0,
-            scores * repetition_penalty,
-            scores / repetition_penalty,
+            scores * penalty,
+            scores / penalty,
         )
-    values /= temperature
+    values *= np.float32(1.0) / np.float32(temperature)
     count = min(top_k, values.size)
     candidates = np.argpartition(values, -count)[-count:]
     candidates = np.asarray(
@@ -219,7 +268,9 @@ def _select_official_sample(
         dtype=np.int64,
     )
     selected = values[candidates]
-    probabilities = np.exp(selected - selected[0])
+    probabilities = np.exp(
+        np.asarray(selected - selected[0], dtype=np.float64)
+    )
     total = float(probabilities.sum())
     if not np.isfinite(total) or total <= 0.0:
         raise CModelDecodeError("CModel sampling probabilities are invalid")
@@ -231,6 +282,21 @@ def _select_official_sample(
     draw = rng.random() * float(kept.sum())
     choice = int(np.searchsorted(np.cumsum(kept), draw, side="right"))
     return int(candidates[min(choice, keep - 1)])
+
+
+def _logit_topk(logits: np.ndarray, count: int = 20) -> list[dict[str, float | int]]:
+    values = np.asarray(logits, dtype=np.float32).reshape(-1)
+    active = min(max(0, int(count)), values.size)
+    if active == 0:
+        return []
+    candidates = np.argpartition(values, -active)[-active:]
+    ordered = sorted(
+        (int(item) for item in candidates), key=lambda item: (-values[item], item)
+    )
+    return [
+        {"token_id": token, "logit": float(values[token])}
+        for token in ordered
+    ]
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -1095,6 +1161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     prefill_cycles = 0
     prefill_stream_cycles = 0
     terminated_by_stop = False
+    first_sampling_topk: list[dict[str, float | int]] = []
     try:
         with substitution:
             if args.full_cmodel_operators:
@@ -1155,8 +1222,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                         raise CModelDecodeError("full prompt produced no logits")
                     stop_tokens = set(generation_stop_tokens(args.model, tokenizer))
                     history = list(prompt_ids)
-                    rng = random.Random(42)
+                    rng = _CppMt19937_64(42)
                     for generated_index in range(args.max_new_tokens):
+                        if generated_index == 0:
+                            first_sampling_topk = _logit_topk(last_logits)
+                            print(
+                                "QWEN25_FULL_CMODEL_SAMPLING_TOPK "
+                                + json.dumps(first_sampling_topk, ensure_ascii=False),
+                                file=sys.stderr,
+                                flush=True,
+                            )
                         if args.official_sampling:
                             next_token = _select_official_sample(
                                 last_logits, history, rng
@@ -1286,7 +1361,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         semantic_validation["full_text_has_forbidden_control"] = (
             full_text_has_forbidden_control
         )
-        semantic_validation["passed"] = full_text_valid
+        semantic_validation["structural_passed"] = full_text_valid
+        semantic_validation["passed"] = False
+        semantic_validation["semantic_review_status"] = "pending"
         semantic_validation["requires_full_text_semantic_review"] = True
     if quant_reference_metadata is not None:
         semantic_validation["quant_cpu_reference"] = quant_reference_metadata
@@ -1320,6 +1397,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "termination_reason": (
             "stop_token" if terminated_by_stop else "max_new_tokens"
         ),
+        "first_sampling_topk": first_sampling_topk,
         "prefill_cmodel_cycles": prefill_cycles,
         "prefill_stream_cycles": prefill_stream_cycles,
         "decode_cmodel_cycles": decode_cmodel_cycles,

@@ -243,3 +243,51 @@ fail-closed 于 `layer_0_attention_qk`，尚未获得完整 token 或多轮性�
 采用 checkpoint 发布采样参数并检查正常终止、重复率、乱码和语义。SoC 若要提供同等交互
 质量，需要在 NPU token-selection 路径实现 repetition penalty、Top-K/Top-P 与采样；禁止由
 CPU 扫描完整 vocabulary logits。
+
+## 11. 同步量化图的 CModel 语义实测（2026-09-11）
+
+本轮用当前 MQR2 composition、输入“你好”和 checkpoint 发布参数（temperature 0.7、top-p
+0.8、top-k 20、repetition penalty 1.1、seed 42）运行连续 CModel。模型在第 46 个生成 token
+输出 `<|im_end|>`，说明 tokenizer、UTF-8 和停止符路径可运行，但正文为：
+
+> 你好，请问我的问题是否会有系统的功能？请根据阿里巴巴的“Q”系列访谈，提供一个关于“Q”系列访谈中可能会涉及的信息，并以英语小写字母形成数字拼图作答。
+
+该输出把简单问候误解为另一个请求，且重复“Q 系列访谈”，因此人工语义结论为 **失败**。
+不能使用“非空、Unicode 合法、产生 stop token”代替语义验收。旧报告中的结构检查字段曾把
+这类输出写成 `passed=true`；现已拆成 `structural_passed`，未经完整文本审核时固定保留
+`semantic_review_status=pending` 和 `passed=false`。
+
+这轮 CModel 的 prefill 为 1,425,184,644 cycle；45 个实际 decode step 为
+2,258,228,598 cycle，稳态为 **1.9927 token/s@100 MHz**。最差非线性误差集中在 Attention
+PV，最低 cosine 约 0.9683；后续量化精度实验优先检查 PV、KV 精度与 Attention 输出
+重量化。日志 SHA-256 为
+`4c19b1100e3480816dcf132bcaf0ab8bfe6a3cd4d8e0f5036c9e06efe75e4096`。
+
+同步 NPU 量化图的 CPU 后端在同一输入下先输出“你好！请问您有什么问题或需要帮助吗？”，
+随后也退化为中英混杂且在 64-token 上限前没有正常收束，故同样判为失败。这说明除 CModel
+问题外，当前导出量化图本身仍有精度缺口；它与 2026-09-10 通过的原生 AWQ affine CPU
+参考不是同一个数值图，不能混用结论。CPU 日志 SHA-256 为
+`6aeea981a0f3e77f5aadb8c6d7907af817c8dd2c4e0e187667aecbf3010e3ccc`。
+
+本轮同时发现开发期 CModel 使用 Python `random.Random`，CPU 使用 C++
+`std::mt19937_64`，导致相同 seed 的第二个 token 已分叉。CModel 已改用与 libstdc++ 位级一致
+的 MT19937-64 和 float32 sampling 计算；修复后的短 trace 必须复现 CPU 的前四个 token：
+`108386, 6313, 109194, 87026`（“你好！请问您”），然后才允许继续比较量化算子误差。
+实际复测未通过该门槛：CModel 产生 `100437, 104071, 102493, 3837`（“欢迎来到地球，”）。
+
+首位置 Top-20 诊断把差异定位到 sampling 之前：
+
+| 后端 | token 108386 logit | token 100437 logit | 原始间隔 | repetition penalty 后间隔 |
+| --- | ---: | ---: | ---: | ---: |
+| 同步量化 CPU | 22.9770832 | 18.4271660 | 4.5499172 | 2.4610915 |
+| 当前 Python 组合式 CModel | 22.0625000 | 19.1093750 | 2.9531250 | 0.9474432 |
+
+输入“你好”已经包含 token 108386，因此 repetition penalty 会压低该 token。CPU 的剩余间隔仍
+足够大，seed 42 选择 108386；组合式 CModel 的间隔显著变小，采样转而选择 100437。代码
+审查确认二者此前只共享 Linear composition：CPU 使用 INT8 embedding 和编译期静态边界
+scale，Python 组合式 CModel 使用原始浮点 embedding，并对非线性算子逐次动态量化。该路径
+只能作为算子和周期诊断，不能代表与 CPU 同步的完整硬件图。后续以静态全图为唯一量化
+contract；CPU 快速参考与静态 CModel 必须共享 embedding、每个量化边界、KV 表示和采样器。
+Top-20 CModel/CPU 日志 SHA-256 分别为
+`34ff9fd8d766d6c898963ee45f5cab1ea67fecfce7c27e095db69a1902c5dba0` 和
+`b9778cbc9b2cfd8a901b48ab18e7461f2475439ba8f4cfdf10af03e0aeb26cbe`。
