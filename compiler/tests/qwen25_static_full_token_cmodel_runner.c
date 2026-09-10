@@ -86,6 +86,9 @@ int main(int argc, char **argv)
     uint32_t token_id, command_count, command_start, index;
     uint32_t next_checkpoint = 0u;
     uint32_t debug_stop = UINT32_MAX;
+    uint64_t previous_layer_cycle = 0u;
+    uint64_t previous_layer_dma = 0u;
+    uint64_t previous_layer_matrix_mac = 0u;
     int exit_code = 1;
 
     if (argc != 9 && argc != 11) {
@@ -214,8 +217,16 @@ int main(int argc, char **argv)
             command_start == load_u32(checkpoint_raw + next_checkpoint * 4u) + 1u) {
             memcpy(output + 4u + next_checkpoint * HIDDEN * 2u,
                    l1 + LAYER_OUTPUT_L1, HIDDEN * 2u);
-            printf("QWEN25_FULL_LAYER layer=%u command=%u cycles=%" PRIu64 "\n",
-                   next_checkpoint, command_start, model.cycle);
+            printf("QWEN25_FULL_LAYER layer=%u command=%u cycles=%" PRIu64
+                   " delta_cycles=%" PRIu64 " delta_dma=%" PRIu64
+                   " delta_matrix_mac=%" PRIu64 "\n",
+                   next_checkpoint, command_start, model.cycle,
+                   model.cycle - previous_layer_cycle,
+                   model.perf.dma_active_cycles - previous_layer_dma,
+                   model.perf.matrix_mac_active_cycles - previous_layer_matrix_mac);
+            previous_layer_cycle = model.cycle;
+            previous_layer_dma = model.perf.dma_active_cycles;
+            previous_layer_matrix_mac = model.perf.matrix_mac_active_cycles;
             fflush(stdout);
             next_checkpoint++;
         }
@@ -228,10 +239,22 @@ int main(int argc, char **argv)
     }
     printf("QWEN25_STATIC_FULL_CMODEL_PASS token=%u output=%u commands=%u "
            "cycles=%" PRIu64 " core_active=%" PRIu64 " dma_active=%" PRIu64
-           " matrix_mac_active=%" PRIu64 "\n",
+           " matrix_mac_active=%" PRIu64 " post_layer_cycles=%" PRIu64
+           " post_layer_dma=%" PRIu64 " post_layer_matrix_mac=%" PRIu64
+           " ddr_read_bytes=%" PRIu64 " ddr_read_transactions=%" PRIu64
+           " ddr_read_estimated_cycles=%" PRIu64
+           " dma_compute_overlap=%" PRIu64 " l1_bank_stall=%" PRIu64 "\n",
            token_id, load_u32(output), command_count, model.cycle,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
-           model.perf.matrix_mac_active_cycles);
+           model.perf.matrix_mac_active_cycles,
+           model.cycle - previous_layer_cycle,
+           model.perf.dma_active_cycles - previous_layer_dma,
+           model.perf.matrix_mac_active_cycles - previous_layer_matrix_mac,
+           model.perf.dma_stream_read_bytes,
+           model.perf.dma_stream_read_transactions,
+           model.perf.dma_stream_read_estimated_cycles,
+           model.perf.dma_compute_overlap_cycles,
+           model.perf.l1_bank_stall_cycles);
     exit_code = 0;
 
 cleanup:

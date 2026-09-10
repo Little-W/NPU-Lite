@@ -1748,3 +1748,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   **37,128,842 cycle，2.6933240 token/s**。因此语义门禁通过，2.7 token/s 完整 CModel
   性能门禁仍未通过。证据日志为
   `.work/logs/qwen25_cmodel_full_operator_semantic_nihao_20260911.log`。
+
+## 2026-09-11：完整静态图增加逐层性能遥测
+
+- `qwen25_static_full_token_cmodel_runner.c` 在每个 Decoder layer checkpoint 输出该层的
+  cycle、DMA active 和 Matrix MAC active 增量；最终记录额外输出 DDR read bytes、事务数、
+  估算周期、DMA/计算 overlap、L1 bank stall，以及 24 层之后 final Norm/LM Head/Argmax 的
+  独立周期。这些计数不改变命令和张量结果。
+- v7 position-0 实测 24 层累计 42,251,426 cycle，后段 11,996,003 cycle，总周期
+  54,247,429；DDR 读取 281,016,832 byte、177,663 个事务，估算 39,746,342 cycle，
+  `dma_compute_overlap=0`、`l1_bank_stall=0`。逐层日志确认当前瓶颈来自完整图合并时丢失
+  composition 依赖、全量改为 ordered，而非 PE 或 L1 bank stall。

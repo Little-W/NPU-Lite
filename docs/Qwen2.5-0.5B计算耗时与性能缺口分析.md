@@ -514,3 +514,38 @@ residual，再扩展至 24 层、final Norm、LM Head 和 Argmax。
 至少需要把 QK/PV 按每个 KV head 的 7 个 query head 合并、让当前层计算覆盖下一 projection
 的 weight/MQR1 预取，并压缩或驻留 33.76 MB MQR1 参数。仅靠删除 CPU 控制空档没有足够
 裕量。
+
+## 18 完整静态 position-0 逐层周期与零重叠根因
+
+2026-09-11 为 `qwen25_static_full_token_cmodel_runner.c` 增加逐层 delta、DDR transaction、
+DMA/计算 overlap 和 L1 bank stall 遥测，并对当前 v7 完整静态 position-0 图重新实测。24 个
+Decoder layer 均完成，单层在 **1,757,885～1,783,095 cycle**，24 层累计
+**42,251,426 cycle**；final Norm、LM Head 和流式 Argmax 为 **11,996,003 cycle**，总计
+**54,247,429 cycle**。
+
+| 指标 | 实测值 |
+| --- | ---: |
+| 完整静态命令 | 94,714 |
+| 总周期 | 54,247,429 |
+| DMA active | 45,455,864 |
+| Matrix MAC active | 8,403,456 |
+| DDR read bytes | 281,016,832 |
+| DDR read transactions | 177,663 |
+| DDR read 估算周期 | 39,746,342 |
+| DMA/计算 overlap | **0** |
+| L1 bank stall | 0 |
+
+在 8 byte/cycle 的数据宽度下，281,016,832 byte 的纯载荷下限是 **35,127,104 cycle**；
+当前 DDR transaction/首拍等开销又增加约 4,619,238 cycle。2.7 token/s 的上限为
+37,037,037 cycle，即使把全部 Matrix/Complex 计算藏在 DMA 后面，现有 DDR 事务模型本身
+仍超预算 2,709,305 cycle。因此需要同时完成两件事：恢复权重 DMA 与 Matrix/Complex 的
+并行，并通过更长连续 burst、压缩/驻留 MQR1 参数等方式至少削减约 6.8% 的 DDR 估算周期。
+
+零 overlap 的直接原因已经定位：`qwen25_awq_compositor.py` 生成的每个 Linear segment
+本身带有双 weight/profile bank 依赖，可在分段 CModel 中把约 7.69M Matrix 周期藏进 DMA；
+但 `qwen25_static_full_token.py::_namespace_layer_document()` 和 LM Head 合并逻辑删除了这些
+`depends_on`，再把所有操作标记为 `ordered`，使完整静态图绝对串行。下一版不能简单恢复
+全局自动事件，因为单 position 有 94,714 条命令而硬件事件 ID 只有 255 个；应采用可复用的
+小事件池加 `EVENT_REARM`，或由 Program Sequencer 链接多个可清 event table 的子程序，
+同时保持 CPU 只启动一次并通过一次中断收尾。完整证据为
+`.work/logs/qwen25_static_full_position0_per_layer_profile_20260911.log`。
