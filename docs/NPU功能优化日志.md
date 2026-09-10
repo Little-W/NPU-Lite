@@ -1071,3 +1071,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 完整 prompt 的 Linear 周期为 1,113,865,260，非 Linear 周期为 308,943,594，
   TTFT 合计 **1,422,808,854 cycle / 14.228 s@100 MHz**。当前正确性路径对每个 causal
   位置逐次运行 M=1 图，权重重复读取 30 次；下一步使用 M>1 分块 prefill 复用权重。
+
+## 2026-09-10：Qwen3.5-0.8B Gated DeltaNet 静态计划与性能下界
+
+- 新增 `qwen35_native_npu_planner.py`，直接读取官方嵌套 `text_config`，校验
+  24 层中 18 层 Gated DeltaNet 和 6 层 Full Attention，生成 context=1/4096 的静态
+  NPU operator inventory 和 DDR 周期下界。规划器单测 **3/3** 通过。
+- 精确计数为 752,393,024 个文本 Decoder 参数。每层 Gated DeltaNet 递推状态为
+  `16×128×128=262144` 元素，18 层 FP32 常驻容量为 18,874,368 byte；每个
+  token 必须读取和写回，不能因线性 Attention 而忽略该流量。
+- 现有 MQR1 + FP32 state 的短上下文理论上限仅 **1.649 token/s**。新规划的
+  32-byte `CQ32` 记录以共享指数、16 个 INT8 scale mantissa 和 16 个打包 INT4
+  zero point 保留 affine 量化，再配合 INT8 per-row-scale GDN state，理论上限为
+  **2.009 token/s**；4K 时计入 25,165,824 byte Full Attention KV 读取后为
+  **1.889 token/s**。这些只是无仲裁和无空泡下界，状态压缩必须先通过真实权重
+  逐 token 正确性验证。
+- 新增 `docs/Qwen3.5-0.8B-INT4与GatedDeltaNet部署设计.md`，记录递推公式、
+  精确流量、硬件宏操作、`CQ32` 格式和 2/1.8 token/s 验收顺序。

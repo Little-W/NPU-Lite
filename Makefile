@@ -23,6 +23,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
 	qwen25-soc-staged-package qwen25-soc-first-token \
+	qwen35-native-plan \
 	lfm2-reference-chat lfm2-cmodel-chat-build lfm2-cmodel-chat clean
 
 QWEN3_MODEL ?= Qwen/Qwen3-0.6B
@@ -67,6 +68,8 @@ QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
 QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
+QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
+QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
@@ -381,6 +384,16 @@ qwen25-soc-first-token: qwen25-soc-staged-package
 	$(MAKE) -C soc sim-qwen25-staged \
 		NPU_SOC_QWEN25_PACKAGE="$(QWEN25_SOC_PACKAGE)" \
 		QWEN25_STAGED_MAX_CYCLES=50000000
+
+qwen35-native-plan:
+	PYTHONPATH="$(PROJECT_ROOT)" python3 \
+		compiler/tvm_backend/qwen35_native_npu_planner.py \
+			--model "$(QWEN35_MODEL)" --context-tokens 1 \
+			--output "$(QWEN35_PLAN_DIR)/decode_plan_ctx1.json"
+	PYTHONPATH="$(PROJECT_ROOT)" python3 \
+		compiler/tvm_backend/qwen35_native_npu_planner.py \
+			--model "$(QWEN35_MODEL)" --context-tokens 4096 \
+			--output "$(QWEN35_PLAN_DIR)/decode_plan_ctx4096.json"
 
 $(QWEN25_CHAT_PYTHON_BIN): compiler/examples/qwen3_int8/chat_python_frontend.cpp Makefile
 	mkdir -p "$(dir $(QWEN25_CHAT_PYTHON_BIN))"
