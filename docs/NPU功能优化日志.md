@@ -1293,3 +1293,26 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 完整 Direct engine 在 `xc7a200tfbg484-3` 上以 10 ns 时钟、0.2 ns uncertainty 执行
   OOC `synth_design + opt_design`，结果为 **WNS +0.355 ns、TNS 0**，满足 100 MHz。
   `perf_clear` 只进入 64-bit 观测计数器的同步清零端，不进入 Matrix 计算或供数关键路径。
+
+## 2026-09-10：Qwen2.5 首个无 activation replay 数值垂直切片
+
+- `qwen25_static_vertical_slice.py` 固化 calibration profile，将 151,936×896 的 embedding
+  在编译期量化为 INT8 常量表。每 token 运行时仅由 CPU 写入 4-byte token ID；NPU
+  `GATHER_ND` 取得 896 元素 embedding，八个 sliced `NORM` phase 完成 layer-0 input
+  RMSNorm，输出直接驻留在现有 AWQ layer-0 q_proj 的 L1 input 地址。原 q_proj
+  `activation_dma` 已从图中删除，q_proj 第一条 bias DMA 显式等待 Norm 最终 phase；运行时
+  没有 host 动态量化、896 元素 activation 搬运或 CPU 浮点计算。
+- 真实“你好”ChatML prompt 的最后位置 **position=29、token=198** 已完成 CModel 数值门禁。
+  整个图为 **179 条 cmd128、2,864 byte、95,203 cycle**，其中 core active 95,203、DMA
+  active 92,872、Matrix MAC active 14,336。对官方 AWQ checkpoint 的 FP32 参考，Norm
+  cosine 为 **0.9996908307**、RMSE **0.002683354**、最大绝对误差 **0.007175297**；q_proj
+  cosine 为 **0.9999997616**、RMSE **0.005772065**、最大绝对误差 **0.032438278**。
+  `qwen25_static_vertical_validate.py` 会验证所有生成 artifact 的 SHA-256、重建真实 AWQ
+  数值参考并执行同一 CModel gate。
+- 该 artifact 明确使用独立格式
+  `transformer_npu.qwen25_static_vertical_slice.v1`，manifest 固定
+  `whole_token_executable=false`、`activation_replay=false` 和
+  `fail_closed_at=layer_0_k_proj`。因此它不能进入 `Q25FUL1` package，也不能宣称首 token
+  108386、KV 连续会话或三轮性能已通过。下一缺口仍为同一 layer 的 K/V projection、RoPE、
+  ring-aware KV update、attention、residual/MLP，以及后续 23 层和 LM Head/Argmax 的完整
+  Event/L1 图；完成这些覆盖后才开始真实首 token 和三轮平均吞吐验收。

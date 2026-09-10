@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Run and numerically validate a real Qwen2.5 static vertical slice."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from safetensors import safe_open
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from compiler.tvm_backend.awq_w4a8_lowering import load_awq_gemm_safetensors
+from compiler.tvm_backend.qwen25_static_vertical_slice import FORMAT, QWEN25_HIDDEN
+
+
+def _cosine(left: np.ndarray, right: np.ndarray) -> float:
+    return float(np.dot(left, right) / (np.linalg.norm(left) * np.linalg.norm(right)))
+
+
+def _metrics(actual: np.ndarray, expected: np.ndarray) -> dict[str, float]:
+    difference = actual - expected
+    return {
+        "cosine": _cosine(actual, expected),
+        "maximum_absolute_error": float(np.max(np.abs(difference))),
+        "rmse": float(np.sqrt(np.mean(difference * difference))),
+    }
+
+
+def _verified_artifact(directory: Path, record: dict) -> Path:
+    path = directory / str(record["file"])
+    raw = path.read_bytes()
+    if len(raw) != int(record["bytes"]) or hashlib.sha256(raw).hexdigest() != record["sha256"]:
+        raise ValueError(f"artifact verification failed: {path}")
+    return path
+
+
+def validate(
+    artifact_dir: Path,
+    checkpoint: Path,
+    composition_dir: Path,
+    cmodel_library: Path,
+) -> dict:
+    manifest = json.loads((artifact_dir / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("format") != FORMAT or manifest.get("whole_token_executable") is not False:
+        raise ValueError("input is not a fail-closed Qwen2.5 vertical slice")
+    command = _verified_artifact(artifact_dir, manifest["artifacts"]["commands"])
+    embedding = _verified_artifact(artifact_dir, manifest["artifacts"]["embedding"])
+    constants = _verified_artifact(artifact_dir, manifest["artifacts"]["constants"])
+    composition = json.loads((composition_dir / "composition.json").read_text(encoding="utf-8"))
+    segment = composition["segments"][0]
+    weight_record = segment["weight_image"]
+    parameter_record = segment["parameter_image"]
+    token_id = int(manifest["validation_target"]["token_id"])
+    if token_id < 0:
+        raise ValueError("manifest has no validation token")
+
+    with tempfile.TemporaryDirectory(dir=ROOT / ".work/tmp") as temporary_name:
+        temporary = Path(temporary_name)
+        weight_path = temporary / "q_proj.weights.bin"
+        parameter_path = temporary / "q_proj.parameters.bin"
+        norm_path = temporary / "norm.i8.bin"
+        q_path = temporary / "q_proj.i16.bin"
+        runner = temporary / "runner"
+        with (composition_dir / "weights.w4.bin").open("rb") as source:
+            source.seek(int(weight_record["offset"]))
+            weight_path.write_bytes(source.read(int(weight_record["size_bytes"])))
+        with (composition_dir / "parameters.mqr1_bias_i32.bin").open("rb") as source:
+            source.seek(int(parameter_record["offset"]))
+            parameter_path.write_bytes(source.read(int(parameter_record["size_bytes"])))
+        subprocess.run(
+            [
+                "cc", "-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                "-Icmodel/include", "compiler/tests/qwen25_static_vertical_cmodel_runner.c",
+                str(cmodel_library), "-lm", "-o", str(runner),
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+        completed = subprocess.run(
+            [
+                str(runner), str(command), str(embedding), str(weight_path),
+                str(parameter_path), str(constants), str(token_id), str(norm_path), str(q_path),
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        actual_norm = np.fromfile(norm_path, dtype=np.int8).astype(np.float32)
+        actual_q = np.fromfile(q_path, dtype="<i2").astype(np.float32)
+
+    profile = manifest["fixed_quantization_profile"]
+    with safe_open(checkpoint / "model.safetensors", framework="np") as handle:
+        embedding_row = np.asarray(handle.get_tensor("model.embed_tokens.weight")[token_id], dtype=np.float32)
+        gamma = np.asarray(handle.get_tensor("model.layers.0.input_layernorm.weight"), dtype=np.float32)
+        bias = np.asarray(handle.get_tensor("model.layers.0.self_attn.q_proj.bias"), dtype=np.float32)
+    expected_norm = embedding_row / np.sqrt(
+        np.mean(embedding_row * embedding_row, dtype=np.float32) + np.float32(profile["epsilon"])
+    ) * gamma
+    actual_norm *= np.float32(profile["norm_output_scale"])
+    weights = load_awq_gemm_safetensors(
+        checkpoint, "model.layers.0.self_attn.q_proj", group_size=128
+    )
+    dense = np.empty((QWEN25_HIDDEN, QWEN25_HIDDEN), dtype=np.float32)
+    for group in range(weights.group_count):
+        start = group * weights.group_size
+        stop = min(start + weights.group_size, weights.k)
+        dense[start:stop] = (
+            weights.codes[start:stop].astype(np.float32)
+            - weights.zero_points[group].astype(np.float32)
+        ) * weights.scales[group].astype(np.float32)
+    expected_q = expected_norm @ dense + bias
+    actual_q *= np.float32(composition["linears"][0]["output_scale"])
+    norm_metrics = _metrics(actual_norm, expected_norm)
+    q_metrics = _metrics(actual_q, expected_q)
+    if norm_metrics["cosine"] < 0.999 or q_metrics["cosine"] < 0.9999:
+        raise ValueError(f"numeric gate failed: norm={norm_metrics}, q_proj={q_metrics}")
+    return {
+        "status": "QWEN25_STATIC_VERTICAL_NUMERIC_PASS",
+        "validation_target": manifest["validation_target"],
+        "coverage": manifest["coverage"],
+        "fail_closed_at": manifest["fail_closed_at"],
+        "norm": norm_metrics,
+        "q_proj": q_metrics,
+        "cmodel": completed.stdout.strip(),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--composition", type=Path, required=True)
+    parser.add_argument("--cmodel-library", type=Path, default=ROOT / "cmodel/build/libnpu_cmodel.a")
+    args = parser.parse_args()
+    print(json.dumps(validate(args.artifact, args.checkpoint, args.composition, args.cmodel_library), indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

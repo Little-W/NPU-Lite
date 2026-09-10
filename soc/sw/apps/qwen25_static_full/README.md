@@ -31,8 +31,29 @@ PE slots, and occupied PE slots.  The runtime takes a delta around each token
 program and retains per-turn and whole-session totals.  Utilization is reported
 as integer parts per million to keep soft floating-point out of RV64 code.
 
-The checked-in runtime is ready for a platform adapter, but the repository does
-not yet contain a Qwen2.5 producer whose cmd128 image satisfies the complete
-operator contract.  Until such an image passes CModel and timed SoC token
-checks, this directory is an ABI/runtime milestone rather than evidence of a
-working full-model SoC deployment.
+`compiler/tvm_backend/qwen25_static_vertical_slice.py` is the first executable
+producer milestone.  It replaces the staged activation input with a fixed,
+calibrated INT8 embedding table and connects NPU `GATHER_ND` to the layer-0
+input RMSNorm and complete layer-0 q_proj.  Its manifest always carries
+`whole_token_executable=false` and `fail_closed_at=layer_0_k_proj`, so the
+`Q25FUL1` packager rejects it.  The CPU writes only the 32-bit token ID; it does
+not quantize or move the 896-element activation.
+
+The real-checkpoint gate can be reproduced after building the CModel library:
+
+```sh
+python -m compiler.tvm_backend.qwen25_static_vertical_slice \
+  --checkpoint .work/models/qwen25_awq \
+  --calibration .work/qwen2_5_0_5b_int4/qwen25_w4a8_calibration.json \
+  --composition .work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7 \
+  --output .work/tmp/qwen25_static_vertical_v1
+python compiler/tests/qwen25_static_vertical_validate.py \
+  --artifact .work/tmp/qwen25_static_vertical_v1 \
+  --checkpoint .work/models/qwen25_awq \
+  --composition .work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
+```
+
+The complete embedding through 24 layers, persistent KV attention, final
+normalization, LM head, and Argmax producer is still missing.  Until that image
+passes CModel and timed SoC token checks, this directory remains an ABI/runtime
+milestone rather than evidence of a working full-model SoC deployment.
