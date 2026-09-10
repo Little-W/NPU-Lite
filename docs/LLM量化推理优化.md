@@ -303,3 +303,26 @@ SHA `75650b87bb03c8d99572e16e1c4bfe1f1aedc6668da5c38ba4616e8f6bbae64e`。
 `e0dd477c9ef98d7b704954a3719fe118879b7dae4a4201862792bc91c5f60234` 和
 `313c55e546e3339d7a5d234f73b44fe9526b2ad472fa03fcc73978dc05d144f1`；CPU 语义日志
 SHA-256 为 `e72ed2d41b32ca43093a4d943fd9dda068a015bc249446cb028e3950f9e7fffb`。
+## 2026-09-11：CPU 量化参考与静态 CModel 的路径边界
+
+Qwen2.5 的量化精度判断先在 CPU NPU-quant simulator 上完成。该后端读取与 composition
+绑定的 marker=3 包，执行编译期 INT8 scale、AWQ affine INT4 code/zero point、INT32
+累加、Q31 重量化以及与 CModel 共用的 Complex 整数 kernel。它用于快速判断量化后的完整
+文字是否可用；Python CPU/GPU 后端始终执行 AWQ 权重反量化后的原生浮点模型，只作为语义
+基线。
+
+原 `qwen25-cmodel-chat` 实际是 Python 组合诊断：Linear 进入 CModel，但 embedding 和
+非线性边界使用浮点模型与运行时动态量化。首位置 Top-20 logits 已证明它与静态 CPU 图在
+采样前就不一致，因此该入口改名为 `qwen25-cmodel-composition-diagnostic`。正式
+`qwen25-cmodel-chat` 在连续 KV 的静态全图达到 `whole_token_executable=true` 前保持
+fail-closed，不能用组合诊断结果验收量化语义。
+
+校准器新增 `--messages-json`，允许用一条完整的 system/user/assistant 多轮 ChatML 序列
+覆盖生成文本和后续 user turn，同时仍只导出编译期静态参数。首个 6-message、222-token
+中文候选的 calibration SHA-256 为
+`3d638dbaa25a82a6fa38098f9e7e49c9474da86323f953745d6f3c485f86814c`。其部分 Linear
+scale 最大放大 3.616 倍，Attention scale 最大放大 2.575 倍；CPU 正式采样输出为
+“你来自中国，有非常大的能力。请随意 Asking!”，13 token 正常停止但语义和语言一致性
+均不合格。该候选被拒绝，不替换默认校准。结果表明简单对长 transcript 取统一绝对最大值
+会牺牲 decode 分辨率，后续应分别设计 prefill/decode profile，并对 QK、PV、residual 等
+角色做受约束的独立校准。

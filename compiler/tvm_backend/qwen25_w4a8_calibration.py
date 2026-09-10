@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Calibrate static W4A8 activations from the official Qwen2.5 AWQ model.
 
-The calibration input is intentionally fixed: affine INT4 AWQ weights from
-``Qwen/Qwen2.5-0.5B-Instruct-AWQ``, a single ChatML user turn containing
-``你好``, deterministic CPU float32 evaluation of those dequantized AWQ codes,
-and one greedy next-token decision.  Tokenizer files are resolved separately
+The default calibration input is a single ChatML user turn containing ``你好``.
+An explicit JSON message transcript may be supplied to cover assistant and
+later-user activation distributions without changing the static-scale runtime
+contract.  Calibration uses affine INT4 AWQ weights from
+``Qwen/Qwen2.5-0.5B-Instruct-AWQ``, deterministic CPU float32 evaluation of
+those dequantized AWQ codes, and one greedy next-token decision after the last
+message.  Tokenizer files are resolved separately
 and never cause a dense model weight to be downloaded.  Forward hooks observe
 every prompt position at every transformer Linear boundary and the graph
 boundaries needed by the static NPU exporter.  The full-position range is
@@ -34,7 +37,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 FORMAT = "transformer_npu.qwen25_w4a8_calibration.v2"
 FORMAT_VERSION = 2
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.3.0"
 ATTENTION_FORMAT = "transformer_npu.qwen25_attention_static_calibration.v1"
 ATTENTION_FORMAT_VERSION = 1
 ATTENTION_TENSOR_ROLES = (
@@ -868,14 +871,75 @@ def chat_template_token_ids(encoded: Any) -> list[int]:
     return result
 
 
+def normalize_calibration_messages(
+    messages: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, str]]:
+    """Validate one causal ChatML transcript used to derive static scales."""
+
+    if messages is None:
+        return [
+            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "user", "content": DEFAULT_PROMPT},
+        ]
+    if isinstance(messages, (str, bytes)) or not messages:
+        raise Qwen25CalibrationError(
+            "calibration messages must be a non-empty JSON array"
+        )
+    normalized: list[dict[str, str]] = []
+    expected = "user"
+    for index, message in enumerate(messages):
+        if not isinstance(message, Mapping) or set(message) != {"role", "content"}:
+            raise Qwen25CalibrationError(
+                f"calibration message {index} must contain only role and content"
+            )
+        role = message.get("role")
+        content = message.get("content")
+        if role == "system":
+            if index != 0:
+                raise Qwen25CalibrationError(
+                    "the optional system calibration message must be first"
+                )
+            expected = "user"
+        elif role != expected:
+            raise Qwen25CalibrationError(
+                f"calibration message {index} must have role {expected!r}"
+            )
+        else:
+            expected = "assistant" if role == "user" else "user"
+        if not isinstance(content, str) or not content.strip():
+            raise Qwen25CalibrationError(
+                f"calibration message {index} content must be non-empty text"
+            )
+        normalized.append({"role": str(role), "content": content})
+    if normalized[-1]["role"] != "user":
+        raise Qwen25CalibrationError(
+            "calibration transcript must end with user before generation prompt"
+        )
+    return normalized
+
+
+def load_calibration_messages(path: str | Path) -> list[dict[str, str]]:
+    """Load and validate a UTF-8 JSON ChatML transcript."""
+
+    source = Path(path)
+    try:
+        document = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise Qwen25CalibrationError(
+            f"cannot read calibration messages {source}: {error}"
+        ) from error
+    return normalize_calibration_messages(document)
+
+
 def calibrate(
     model_source: str = MODEL_REPOSITORY,
     *,
     tokenizer_source: str = TOKENIZER_REPOSITORY,
     local_files_only: bool = False,
     headroom: float = DEFAULT_HEADROOM,
+    messages: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run a fixed CPU forward from AWQ codes and return a hashed manifest."""
+    """Run one static-scale CPU calibration sequence and return a manifest."""
 
     _require_tf_2_18()
     model_dir = _resolve_source(
@@ -911,12 +975,10 @@ def calibrate(
 
     transformers_logging.disable_progress_bar()
     tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
+    calibration_messages = normalize_calibration_messages(messages)
     prompt_token_ids = chat_template_token_ids(
         tokenizer.apply_chat_template(
-            [
-                {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
-                {"role": "user", "content": DEFAULT_PROMPT},
-            ],
+            calibration_messages,
             tokenize=True,
             add_generation_prompt=True,
             enable_thinking=False,
@@ -1002,16 +1064,28 @@ def calibrate(
         },
         "prompt": {
             "chat_template": "tokenizer.apply_chat_template(add_generation_prompt=True)",
-            "role": "user",
-            "system": DEFAULT_SYSTEM_PROMPT,
-            "text": DEFAULT_PROMPT,
+            "messages": calibration_messages,
+            "role": calibration_messages[-1]["role"],
+            "system": next(
+                (
+                    message["content"]
+                    for message in calibration_messages
+                    if message["role"] == "system"
+                ),
+                "",
+            ),
+            "text": calibration_messages[-1]["content"],
             "token_ids": prompt_token_ids,
-            "utf8_hex": DEFAULT_PROMPT.encode("utf-8").hex(),
+            "utf8_hex": calibration_messages[-1]["content"].encode("utf-8").hex(),
         },
         "method": {
             "activation_dtype": "int8",
             "checkpoint_quantization": "awq_affine_int4_group128",
             "calibration_samples": 1,
+            "calibration_message_count": len(calibration_messages),
+            "calibration_user_turns": sum(
+                message["role"] == "user" for message in calibration_messages
+            ),
             "position_selection": "all_prompt_positions_for_prefill_and_m1_decode",
             "device": "cpu",
             "headroom": headroom,
@@ -1069,6 +1143,11 @@ def _parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tokenizer", default=TOKENIZER_REPOSITORY)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--headroom", type=float, default=DEFAULT_HEADROOM)
+    parser.add_argument(
+        "--messages-json",
+        type=Path,
+        help="one system/user/assistant transcript ending in a user message",
+    )
     parser.add_argument("--output", required=True, type=Path)
     return parser.parse_args(argv)
 
@@ -1081,6 +1160,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             tokenizer_source=arguments.tokenizer,
             local_files_only=arguments.local_files_only,
             headroom=arguments.headroom,
+            messages=(
+                load_calibration_messages(arguments.messages_json)
+                if arguments.messages_json is not None
+                else None
+            ),
         )
         write_calibration(document, arguments.output)
     except Qwen25CalibrationError as error:
@@ -1123,6 +1207,8 @@ __all__ = [
     "chat_template_token_ids",
     "install_attention_calibration_hooks",
     "install_calibration_hooks",
+    "load_calibration_messages",
+    "normalize_calibration_messages",
     "remove_calibration_hooks",
     "render_calibration",
     "symmetric_int8_scale",

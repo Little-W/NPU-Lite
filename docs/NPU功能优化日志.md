@@ -1934,3 +1934,27 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   因此该退化不是两个校准文件现有数值差异造成的，后续仍需扩大校准覆盖并检查 PV/KV。
 - CPU 包导出改为同目录临时文件完整写入、`fsync` 后原子替换。中断或会话回收不再留下
   header 无效但 mtime 最新的半包，防止 Make 将截断制品误判为可复用结果。
+
+## 2026-09-11：固定 CPU 量化参考、Python 浮点基线和 CModel 验收边界
+
+- CPU reference 继续只执行 composition 绑定的 marker=3 静态量化合同，用于快速检查完整
+  量化文字；Python CPU/GPU 始终保留原生浮点算子，二者不再互相替代。
+- 原 `qwen25-cmodel-chat` 只有 Linear 经过 CModel，embedding 和非线性仍由 Python 浮点与
+  动态量化拼接，不能与 CPU 静态图同步。该入口改名为
+  `qwen25-cmodel-composition-diagnostic`；正式名称在静态全图具备连续 KV 和发布采样前
+  fail-closed，避免将诊断输出作为功能通过证据。
+- 新增 `qwen25-cmodel-static-position0`，直接生成并执行真实 24 层静态量化指令图，作为
+  当前 CModel 数值和性能入口。重跑 output token 为 `49653`，周期为 49,759,702，输出镜像
+  SHA-256 `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`，
+  与既有 MQR2 基线逐 byte 一致；日志为
+  `.work/logs/qwen25_static_full_position0_recheck_20260911.log`。
+- `qwen25_w4a8_calibration.py` 新增经过严格角色顺序检查的 `--messages-json`，允许单条
+  多轮 ChatML 序列覆盖 assistant 生成文本和后续 user turn，所有参数仍在编译期确定。
+  新增的中文 6-message/222-token 候选完成 composition 和 409,014,208-byte CPU 包导出。
+- 候选 CPU 正式采样输出“你来自中国，有非常大的能力。请随意 Asking!”，13 token 以
+  `<|im_end|>` 停止，但语义和语言一致性不合格，故不替换默认校准。候选 calibration
+  内容哈希为 `3d638dbaa25a82a6fa38098f9e7e49c9474da86323f953745d6f3c485f86814c`，
+  CPU 包 SHA-256 为
+  `ce16a96c55b19e24c5c2acaa5eac9c471f5c477cb9b99679247e9b5e63108066`，日志为
+  `.work/logs/qwen25_cpu_multiturn_calibration_nihao_64_20260911.log`。实验证明统一扩大
+  所有位置的绝对最大量程会降低 decode 精度，下一步改为区分 prefill/decode profile。

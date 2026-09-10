@@ -109,20 +109,33 @@ QWEN25_STATIC_PROMPT_CMODEL_PASS positions=30 output=108386 \
 position 29 为 204,143,167 cycle。当前图为每个 prompt position 重放完整权重流，数据用于
 功能闭环与瓶颈定位，不满足 2 token/s 性能目标，也不能替代后续完整多 token 对话终端。
 
-连续生成的 CModel 开发入口使用正式采样参数并打印逐 token 文字：
+历史上的连续组合诊断入口使用正式采样参数并打印逐 token 文字：
 
 ```sh
-make qwen25-cmodel-chat \
+make qwen25-cmodel-composition-diagnostic \
   QWEN25_CMODEL_PROMPT='你好' \
   QWEN25_CMODEL_CHAT_ARGS='--max-new-tokens 64 --max-cycles 1000000000'
 ```
 
-该路径将所有数值算子送入 CModel，在同一进程内维护 KV cache；Python 负责模型调度、
-tokenizer 和开发期正式采样。两 token 冒烟结果为 `108386, 37945`，解码文字是“你好，请”；
+该路径只有 Linear 进入 CModel；embedding 和非线性边界仍由 Python 浮点模型及动态量化
+拼接，因此它不是与 CPU reference 同步的静态量化图，只能用于部件和周期诊断。两 token
+历史冒烟结果为 `108386, 37945`，解码文字是“你好，请”；
 首 token 后 decode 为 48,102,302 cycle，即 2.0789 token/s@100 MHz。由于输出在两 token
 上限处截断，这只证明连续生成循环和语义开头正常。完整语义验收必须等待模型生成 stop token，
 并检查最终中文回答的相关性、上下文承接和异常复读。最终 SoC 版本还需由 NPU 输出 Top-K
-候选，使 RV64 不扫描完整词表。
+候选，使 RV64 不扫描完整词表。正式 `make qwen25-cmodel-chat` 已改为 fail-closed：只有
+完整静态图具备连续 KV、发布采样和 `whole_token_executable=true` 后才允许启用，防止把
+组合诊断结果误报为 CModel 量化语义结果。
+
+当前可用的真实静态量化 CModel 性能/功能入口是 position-0 整图：
+
+```sh
+make qwen25-cmodel-static-position0
+```
+
+它生成并执行 24 层、静态非线性、KV、LM Head 与 Argmax 的同一条 NPU 指令图。该入口
+不提供对话循环；其结果可用于逐层数值定位和周期分析。2026-09-11 重跑得到 output token
+`49653`、49,759,702 cycle，输出镜像与既有 MQR2 基线逐 byte 一致。
 
 ## 构建与运行 RTL SoC staged 首 token
 

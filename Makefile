@@ -19,7 +19,9 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-rtl-sim-benchmark \
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
-	qwen25-cmodel-chat qwen25-python-gpu-build qwen25-python-gpu \
+	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
+	qwen25-cmodel-static-position0 \
+	qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
 	qwen25-quant-cpu-first-token \
 	qwen25-cmodel-full-token qwen25-cmodel-full-prompt-token \
@@ -69,6 +71,7 @@ QWEN25_AWQ_MANIFEST ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_safete
 # reference package to bind different calibration generations.
 QWEN25_AWQ_CALIBRATION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_w4a8_attention_calibration.json
 QWEN25_ATTENTION_CALIBRATION ?= $(QWEN25_AWQ_CALIBRATION)
+QWEN25_CALIBRATION_MESSAGES ?=
 QWEN25_NPU_COMPOSITION ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7
 QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_npu_quantized_cpu_reference.npu
 QWEN25_SOC_ACTIVATIONS ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_activations_v5.json
@@ -83,6 +86,9 @@ QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --r
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CMODEL_CHAT_ARGS ?= --max-new-tokens 64 --max-cycles 1000000000
 QWEN25_CMODEL_PROMPT ?= 你好
+QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
+QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
+QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN25_CHAT_CXX ?= c++
@@ -261,6 +267,7 @@ qwen25-w4a8-calibrate:
 		python compiler/tvm_backend/qwen25_w4a8_calibration.py \
 			--model "$(QWEN25_AWQ_CHECKPOINT)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --local-files-only \
+			$(if $(strip $(QWEN25_CALIBRATION_MESSAGES)),--messages-json "$(QWEN25_CALIBRATION_MESSAGES)") \
 			--output "$(QWEN25_AWQ_CALIBRATION)"
 
 qwen25-deploy-package: $(QWEN25_NPU_COMPOSITION)/composition.json
@@ -351,7 +358,13 @@ qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 		--model-label Qwen2.5-0.5B-Instruct --require-awq \
 		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
 
-qwen25-cmodel-chat: qwen25-deploy-package
+qwen25-cmodel-chat:
+	@echo "qwen25-cmodel-chat requires an executable static full-token/Q25FUL1 graph" >&2
+	@echo "current position-specialized graph is structural_compile_only; use qwen25-cpu-chat for quantized semantic validation" >&2
+	@echo "use qwen25-cmodel-composition-diagnostic only for component/cycle diagnosis; it is not the synchronized quantized graph" >&2
+	@exit 2
+
+qwen25-cmodel-composition-diagnostic: qwen25-deploy-package
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
 	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
 		-Icmodel/include compiler/tests/qwen25_awq_stream_cmodel_runner.c \
@@ -365,6 +378,36 @@ qwen25-cmodel-chat: qwen25-deploy-package
 			--prompt "$(QWEN25_CMODEL_PROMPT)" \
 			--full-prompt-cmodel --official-sampling \
 			$(QWEN25_CMODEL_CHAT_ARGS)
+
+$(QWEN25_STATIC_FULL_DIR)/manifest.json: Makefile \
+		compiler/tvm_backend/qwen25_static_full_token.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_AWQ_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_static_full_token.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--output "$(QWEN25_STATIC_FULL_DIR)"
+
+$(QWEN25_STATIC_FULL_RUNNER): compiler/tests/qwen25_static_full_token_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include $< cmodel/build/libnpu_cmodel.a -lm -o "$@"
+
+qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
+		$(QWEN25_STATIC_FULL_RUNNER)
+	@kv_offset=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kv_ring_file_offset"])' \
+		"$(QWEN25_STATIC_FULL_DIR)/manifest.json"); \
+	"$(QWEN25_STATIC_FULL_RUNNER)" \
+		"$(QWEN25_STATIC_FULL_DIR)/full-token.structure.cmd128.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/full-token.embedding.i8.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/full-token.parameters-kv.bin" \
+		"$(QWEN25_STATIC_FULL_DIR)/full-token.layer-checkpoints.u32.bin" \
+		"$$kv_offset" "$(QWEN25_STATIC_FULL_INPUT_TOKEN)" \
+		"$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
 
 qwen25-cmodel-first-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a

@@ -21,6 +21,8 @@ from compiler.tvm_backend.qwen25_w4a8_calibration import (
     chat_template_token_ids,
     install_attention_calibration_hooks,
     install_calibration_hooks,
+    load_calibration_messages,
+    normalize_calibration_messages,
     remove_calibration_hooks,
     render_calibration,
     symmetric_int8_scale,
@@ -114,6 +116,38 @@ class _TinyQwen(torch.nn.Module):
 
 
 class Qwen25W4A8CalibrationTests(unittest.TestCase):
+    def test_default_calibration_messages_preserve_single_turn_contract(self) -> None:
+        messages = normalize_calibration_messages(None)
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+        self.assertEqual(messages[-1]["content"], "你好")
+
+    def test_multiturn_calibration_messages_end_at_generation_boundary(self) -> None:
+        transcript = [
+            {"role": "system", "content": "你是一个助手。"},
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "你好！有什么可以帮助你？"},
+            {"role": "user", "content": "介绍一下人工智能。"},
+        ]
+        self.assertEqual(normalize_calibration_messages(transcript), transcript)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "messages.json"
+            path.write_text(json.dumps(transcript, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(load_calibration_messages(path), transcript)
+
+    def test_rejects_invalid_calibration_message_order(self) -> None:
+        invalid = (
+            [],
+            [{"role": "assistant", "content": "越过用户消息"}],
+            [{"role": "user", "content": "你好"}, {"role": "user", "content": "重复"}],
+            [{"role": "user", "content": "你好"}, {"role": "assistant", "content": "回答"}],
+            [{"role": "user", "content": ""}],
+            [{"role": "user", "content": "你好", "extra": "bad"}],
+        )
+        for transcript in invalid:
+            with self.subTest(transcript=transcript):
+                with self.assertRaises(Qwen25CalibrationError):
+                    normalize_calibration_messages(transcript)
+
     def test_chat_template_result_is_flattened(self) -> None:
         self.assertEqual(chat_template_token_ids({"input_ids": [[1, 2, 3]]}), [1, 2, 3])
         with self.assertRaises(Qwen25CalibrationError):
