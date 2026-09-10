@@ -17,6 +17,7 @@
 #define WINDOW_BYTES (16u * 1024u * 1024u)
 #define CMD_BYTES 16u
 #define RECORD_BYTES 16u
+#define DYNAMIC_INPUT_TOKEN UINT32_MAX
 #define SET_WEIGHT_WINDOW_OPCODE 44u
 #define EVENT_REARM_OPCODE 2u
 
@@ -183,8 +184,9 @@ int main(int argc, char **argv)
     uint64_t bases[6] = {0u};
     npu_config_t config;
     npu_model_t model;
-    uint64_t prompt_cycles = 0u;
+    uint64_t prompt_cycles = 0u, decode_cycles = 0u;
     uint32_t position_count, position, output_token = 0u;
+    uint32_t prompt_positions = 0u, decode_positions = 0u;
     int exit_code = 1;
 
     size_t checkpoint_bytes = 0u;
@@ -242,26 +244,59 @@ int main(int argc, char **argv)
         const uint8_t *record = records + (size_t)position * RECORD_BYTES;
         uint64_t offset = load_u64(record);
         uint32_t count = load_u32(record + 8u);
-        uint32_t input_token = load_u32(record + 12u);
+        uint32_t encoded_input = load_u32(record + 12u);
+        uint32_t input_token = encoded_input;
+        int dynamic_input = encoded_input == DYNAMIC_INPUT_TOKEN;
         uint64_t cycles;
         if (offset > command_bytes || (uint64_t)count * CMD_BYTES > command_bytes - offset) {
             fprintf(stderr, "invalid prompt record position=%u\n", position); goto cleanup;
+        }
+        if (dynamic_input) {
+            if (position == 0u || output_token >= 151936u) {
+                fprintf(stderr, "invalid dynamic input position=%u token=%u\n",
+                        position, output_token);
+                goto cleanup;
+            }
+            input_token = output_token;
+            if (decode_positions == 0u) {
+                printf("QWEN25_CMODEL_GENERATED_TOKEN index=0 token=%u source=prompt\n",
+                       input_token);
+            }
         }
         memcpy(l1 + TOKEN_INDEX_L1, &input_token, sizeof(input_token));
         if (run_program(&model, &config, commands + offset, count, &cycles,
                         argc == 9 && position + 1u == position_count ? checkpoints : NULL,
                         layer_outputs) != 0) goto cleanup;
         memcpy(&output_token, l1 + ARGMAX_RESULT_L1, sizeof(output_token));
-        prompt_cycles += cycles;
+        if (dynamic_input) {
+            decode_cycles += cycles;
+            ++decode_positions;
+        } else {
+            prompt_cycles += cycles;
+            ++prompt_positions;
+        }
         printf("QWEN25_PROMPT_POSITION position=%u input=%u output=%u commands=%u "
-               "cycles=%" PRIu64 " cumulative=%" PRIu64 "\n",
-               position, input_token, output_token, count, cycles, prompt_cycles);
+               "dynamic_input=%u cycles=%" PRIu64 " cumulative=%" PRIu64 "\n",
+               position, input_token, output_token, count,
+               (unsigned)dynamic_input, cycles, prompt_cycles + decode_cycles);
+        if (dynamic_input) {
+            printf("QWEN25_CMODEL_GENERATED_TOKEN index=%u token=%u source=decode\n",
+                   decode_positions, output_token);
+        }
         fflush(stdout);
     }
+    if (decode_positions == 0u) {
+        printf("QWEN25_CMODEL_GENERATED_TOKEN index=0 token=%u source=prompt\n",
+               output_token);
+    }
     printf("QWEN25_STATIC_PROMPT_CMODEL_PASS positions=%u output=%u "
-           "cycles=%" PRIu64 " core_active=%" PRIu64 " dma_active=%" PRIu64
+           "cycles=%" PRIu64 " prompt_positions=%u decode_positions=%u "
+           "generated_tokens=%u prefill_cycles=%" PRIu64
+           " decode_cycles=%" PRIu64 " core_active=%" PRIu64 " dma_active=%" PRIu64
            " matrix_mac_active=%" PRIu64 "\n",
-           position_count, output_token, prompt_cycles,
+           position_count, output_token, prompt_cycles + decode_cycles,
+           prompt_positions, decode_positions, decode_positions + 1u,
+           prompt_cycles, decode_cycles,
            model.perf.core_active_cycles, model.perf.dma_active_cycles,
            model.perf.matrix_mac_active_cycles);
     if (argc == 9) {

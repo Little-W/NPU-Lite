@@ -34,6 +34,7 @@ DEFAULT_SYSTEM_PROMPT = (
 KV_CAPACITY = 1129
 KV_TOKEN_BYTES = 12288
 RECORD = struct.Struct("<QII")
+DYNAMIC_INPUT_TOKEN = 0xFFFFFFFF
 
 
 class Qwen25StaticFullPromptError(ValueError):
@@ -86,6 +87,26 @@ def _prompt_tokens(tokenizer_dir: Path, system_prompt: str, prompt: str) -> list
     return tokens
 
 
+def position_input_schedule(
+    prompt_tokens: Sequence[int], decode_positions: int, kv_capacity: int = KV_CAPACITY
+) -> list[int]:
+    """Return fixed prompt IDs followed by previous-output sentinel entries."""
+
+    if not prompt_tokens:
+        raise Qwen25StaticFullPromptError("prompt token schedule must not be empty")
+    if any(token < 0 or token >= full_token.vertical.QWEN25_VOCAB for token in prompt_tokens):
+        raise Qwen25StaticFullPromptError("prompt contains an invalid token ID")
+    if decode_positions < 0:
+        raise Qwen25StaticFullPromptError("decode position count must be non-negative")
+    if len(prompt_tokens) + decode_positions > kv_capacity:
+        raise Qwen25StaticFullPromptError(
+            "prompt and decode positions must fit the configured KV ring"
+        )
+    return [int(token) for token in prompt_tokens] + [
+        DYNAMIC_INPUT_TOKEN
+    ] * decode_positions
+
+
 def produce(
     checkpoint: Path,
     tokenizer_dir: Path,
@@ -95,6 +116,7 @@ def produce(
     *,
     prompt: str,
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+    decode_positions: int = 0,
 ) -> dict[str, Any]:
     if not prompt.strip():
         raise Qwen25StaticFullPromptError("prompt must not be empty")
@@ -104,10 +126,12 @@ def produce(
         window_repacker.plan_repack(composition_dir)
     )
     prompt_tokens = _prompt_tokens(tokenizer_dir, system_prompt, prompt)
+    input_schedule = position_input_schedule(prompt_tokens, decode_positions)
+    position_count = len(input_schedule)
 
     static_image = bytearray()
     layouts: list[tuple[list[dict[str, Any]], dict[str, int]]] = []
-    for position in range(len(prompt_tokens)):
+    for position in range(position_count):
         logical_base = _align64(len(static_image))
         if logical_base > len(static_image):
             static_image.extend(bytes(logical_base - len(static_image)))
@@ -135,7 +159,8 @@ def produce(
     records = bytearray()
     final_checkpoints: list[int] = []
     position_rows: list[dict[str, Any]] = []
-    for position, input_token in enumerate(prompt_tokens):
+    for position in range(position_count):
+        input_token = input_schedule[position]
         layer_layouts, final_layout = layouts[position]
         document = full_token.build_structural_document(
             composition,
@@ -155,13 +180,16 @@ def produce(
         position_rows.append(
             {
                 "position": position,
-                "input_token_id": input_token,
+                "input_token_id": (
+                    input_token if input_token != DYNAMIC_INPUT_TOKEN else None
+                ),
+                "input_from_previous_output": input_token == DYNAMIC_INPUT_TOKEN,
                 "command_offset": command_offset,
                 "command_count": len(compiled),
                 "command_sha256": _sha256(commands),
             }
         )
-        if position + 1 == len(prompt_tokens):
+        if position + 1 == position_count:
             names = [str(operation["name"]) for operation in document["operations"]]
             final_checkpoints = [
                 names.index(f"full.layer{layer}.ffn.residual.768")
@@ -215,7 +243,11 @@ def produce(
 
     manifest = {
         "format": FORMAT,
-        "validation_scope": "complete ChatML prompt through full NPU numeric graph",
+        "validation_scope": (
+            "complete ChatML prompt plus greedy decode through full NPU numeric graph"
+            if decode_positions
+            else "complete ChatML prompt through full NPU numeric graph"
+        ),
         "whole_token_executable": False,
         "structural_compile_only": False,
         "activation_replay": False,
@@ -226,6 +258,11 @@ def produce(
         "system_prompt": system_prompt,
         "prompt_token_ids": prompt_tokens,
         "prompt_token_count": len(prompt_tokens),
+        "decode_position_count": decode_positions,
+        "position_count": position_count,
+        "dynamic_input_token_sentinel": DYNAMIC_INPUT_TOKEN,
+        "greedy_decode_executable": decode_positions > 0,
+        "release_sampling_executable": False,
         "command_count": sum(row["command_count"] for row in position_rows),
         "position_programs": position_rows,
         "kv_capacity_tokens": KV_CAPACITY,
@@ -255,6 +292,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prompt", default="你好")
     parser.add_argument("--system-prompt", default=DEFAULT_SYSTEM_PROMPT)
+    parser.add_argument(
+        "--decode-positions",
+        type=int,
+        default=0,
+        help="feed each previous Argmax result into this many following positions",
+    )
     args = parser.parse_args(argv)
     print(
         json.dumps(
@@ -266,6 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output,
                 prompt=args.prompt,
                 system_prompt=args.system_prompt,
+                decode_positions=args.decode_positions,
             ),
             ensure_ascii=False,
             sort_keys=True,

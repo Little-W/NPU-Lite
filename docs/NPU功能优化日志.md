@@ -1958,3 +1958,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `ce16a96c55b19e24c5c2acaa5eac9c471f5c477cb9b99679247e9b5e63108066`，日志为
   `.work/logs/qwen25_cpu_multiturn_calibration_nihao_64_20260911.log`。实验证明统一扩大
   所有位置的绝对最大量程会降低 decode 精度，下一步改为区分 prefill/decode profile。
+
+## 2026-09-11：静态全图首次跨 token KV 回灌实测
+
+- `qwen25_static_full_prompt.py` 现在可在编译期生成 prompt 之后的若干个 decode
+  position。decode record 使用 `0xffffffff` 作为“读取前一个 Argmax 输出”标记；
+  CModel runner 在同一个 `npu_model_t`、DDR 映像、L1BUF 和 KV ring 上连续执行，
+  不会在 token 边界重置 KV。`make qwen25-cmodel-static-decode` 固化了生成和
+  执行入口。
+- 输入“你好”的 30-position ChatML prefill 最终生成 token `108386`，解码为
+  “你好”，与 CPU 量化参考的首 token 一致。第 31 个 position 确实将
+  `108386` 动态回灌，生成 token `37945`，连续文字为“你好，请”。CPU 量化
+  参考第二 token 为 `3837`（“，”）；两者开头语义均正常，但尚未逐 token
+  同步，因此本次只登记跨 token 执行与可读前缀，不登记为长对话语义通过。
+- prefill 共执行 **3,741,207,714 cycle**，首个 decode position 为
+  **204,823,780 cycle**，折合 **0.4882 token/s@100 MHz**。全程 DMA active
+  **3,683,007,648 cycle（93.3%）**，Matrix MAC active 300,254,592 cycle。当前每增加
+  一个 KV position，QK/PV 分片约增加 3,264 条命令和 517 万周期；这种指令
+  展开方式不能扩展到 1024/4096 token。下一阶段需将 QK/PV 改为矩阵单元或
+  Complex 流式分段归约，并消除每 position 重复的权重 DMA；未完成这两项前，
+  不启动 SoC 三轮性能验收。证据日志为
+  `.work/logs/qwen25_static_full_prompt_decode1_cmodel_20260911.log`。

@@ -20,7 +20,7 @@ export TEMP := $(TEMP_ROOT)
 	qwen3-chat-python-build qwen3-chat-python qwen3-chat-force \
 	qwen25-int4-test qwen25-deploy-package qwen25-cpu-chat-build qwen25-cpu-chat \
 	qwen25-cmodel-chat qwen25-cmodel-composition-diagnostic \
-	qwen25-cmodel-static-position0 \
+	qwen25-cmodel-static-position0 qwen25-cmodel-static-decode \
 	qwen25-python-gpu-build qwen25-python-gpu \
 	qwen25-native-ir qwen25-awq-cpu-package qwen25-w4a8-calibrate qwen25-cmodel-first-token \
 	qwen25-quant-cpu-first-token \
@@ -89,6 +89,9 @@ QWEN25_CMODEL_PROMPT ?= 你好
 QWEN25_STATIC_FULL_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_position0
 QWEN25_STATIC_FULL_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_token_cmodel_runner
 QWEN25_STATIC_FULL_INPUT_TOKEN ?= 151644
+QWEN25_STATIC_PROMPT_DIR ?= $(QWEN25_CHAT_DIR)/qwen25_static_full_prompt_decode
+QWEN25_STATIC_PROMPT_RUNNER ?= $(QWEN25_CHAT_DIR)/qwen25_static_prompt_cmodel_runner
+QWEN25_STATIC_DECODE_POSITIONS ?= 1
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN25_CHAT_CXX ?= c++
@@ -408,6 +411,39 @@ qwen25-cmodel-static-position0: $(QWEN25_STATIC_FULL_DIR)/manifest.json \
 		"$(QWEN25_STATIC_FULL_DIR)/full-token.layer-checkpoints.u32.bin" \
 		"$$kv_offset" "$(QWEN25_STATIC_FULL_INPUT_TOKEN)" \
 		"$(QWEN25_STATIC_FULL_DIR)/position0.out.bin"
+
+$(QWEN25_STATIC_PROMPT_DIR)/manifest.json: Makefile \
+		compiler/tvm_backend/qwen25_static_full_prompt.py \
+		$(QWEN25_NPU_COMPOSITION)/composition.json \
+		$(QWEN25_AWQ_CALIBRATION) \
+		$(QWEN25_AWQ_CHECKPOINT)/model.safetensors \
+		$(QWEN25_TOKENIZER)/tokenizer.json
+	conda run --no-capture-output -n tf_2_18 env PYTHONPATH="$(PROJECT_ROOT)" \
+		python compiler/tvm_backend/qwen25_static_full_prompt.py \
+			--checkpoint "$(QWEN25_AWQ_CHECKPOINT)" \
+			--tokenizer "$(QWEN25_TOKENIZER)" \
+			--composition "$(QWEN25_NPU_COMPOSITION)" \
+			--calibration "$(QWEN25_AWQ_CALIBRATION)" \
+			--output "$(QWEN25_STATIC_PROMPT_DIR)" \
+			--prompt "$(QWEN25_CMODEL_PROMPT)" \
+			--decode-positions "$(QWEN25_STATIC_DECODE_POSITIONS)"
+
+$(QWEN25_STATIC_PROMPT_RUNNER): compiler/tests/qwen25_static_prompt_cmodel_runner.c \
+		cmodel/build/libnpu_cmodel.a
+	$(QWEN25_CHAT_CC) -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic \
+		-Icmodel/include $< cmodel/build/libnpu_cmodel.a -lm -o "$@"
+
+qwen25-cmodel-static-decode: $(QWEN25_STATIC_PROMPT_DIR)/manifest.json \
+		$(QWEN25_STATIC_PROMPT_RUNNER)
+	@kv_offset=$$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kv_ring_file_offset"])' \
+		"$(QWEN25_STATIC_PROMPT_DIR)/manifest.json"); \
+	"$(QWEN25_STATIC_PROMPT_RUNNER)" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.cmd128.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.embedding.i8.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/weight-window-repack/shared_weight_constants.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.parameters-kv.bin" \
+		"$(QWEN25_STATIC_PROMPT_DIR)/full-prompt.records.bin" \
+		"$$kv_offset"
 
 qwen25-cmodel-first-token: qwen25-deploy-package qwen25-quant-cpu-first-token
 	$(MAKE) -C cmodel build/libnpu_cmodel.a
