@@ -22,7 +22,10 @@ from compiler.tvm_backend.qwen25_multiturn_contract import (
     execution_plan,
     load_contract,
 )
-from compiler.tvm_backend.qwen25_static_full_package import FORMAT as PACKAGE_FORMAT
+from compiler.tvm_backend.qwen25_static_full_package import (
+    FORMAT as PACKAGE_FORMAT,
+    OFFICIAL_SAMPLING_POLICY,
+)
 
 
 TRACE_FORMAT = "transformer_npu.qwen25_full_session_validation_trace.v1"
@@ -120,6 +123,10 @@ def require_full_package(manifest: Mapping[str, Any], plan: Mapping[str, Any]) -
         raise Qwen25FullSessionValidationError("package is not a complete numerical token graph")
     if manifest.get("staged_activation_replay") is not False:
         raise Qwen25FullSessionValidationError("package uses staged activation replay")
+    if manifest.get("generation_policy") != OFFICIAL_SAMPLING_POLICY:
+        raise Qwen25FullSessionValidationError(
+            "package does not implement the official sampling policy"
+        )
     runtime = _mapping(manifest.get("runtime"), "runtime")
     if (
         runtime.get("persistent_session") is not True
@@ -130,6 +137,13 @@ def require_full_package(manifest: Mapping[str, Any], plan: Mapping[str, Any]) -
             "cpu_large_tensor_bytes_per_token",
         )
         != 0
+        or _integer(
+            runtime.get("cpu_candidate_bytes_per_token"),
+            "cpu_candidate_bytes_per_token",
+        )
+        != 160
+        or runtime.get("cpu_fixed_point_candidate_sampling") is not True
+        or runtime.get("sampling_overlap") != "next_token_invariant_prefetch"
     ):
         raise Qwen25FullSessionValidationError("package runtime violates persistent scalar-only ABI")
     bounded = _mapping(manifest.get("bounded_position_range"), "bounded_position_range")

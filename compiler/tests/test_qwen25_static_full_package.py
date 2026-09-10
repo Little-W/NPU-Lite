@@ -50,7 +50,7 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
                 "format": package.TOKEN_ARTIFACT_FORMAT,
                 "whole_token_executable": True,
                 "npu_updates_kv": True,
-                "npu_argmax": True,
+                "npu_topk": True,
                 "position_specialized": True,
                 "activation_replay": False,
                 "oracle_activation_input": False,
@@ -59,6 +59,7 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
                 "runtime_cpu_large_tensor_bytes_per_token": 0,
                 "runtime_cpu_scalar_bytes_per_token": 8,
                 "npu_operator_coverage": sorted(package.REQUIRED_NPU_OPERATORS),
+                "generation_policy": dict(package.OFFICIAL_SAMPLING_POLICY),
                 "position": position,
                 "valid_tokens": valid,
                 "max_cycles": 49_999_999,
@@ -143,6 +144,25 @@ class Qwen25StaticFullPackageTests(unittest.TestCase):
             variants[0].write_text(json.dumps(document), encoding="utf-8")
             with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
                                         "lacks required NPU operators: softmax"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+    def test_rejects_argmax_only_or_changed_sampling_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variants = self._fixture(root, 1)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["npu_topk"] = False
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "npu_topk must be true"):
+                package.build_static_full_package(variants, root / "bad.bin")
+
+            variants = self._fixture(root, 1)
+            document = json.loads(variants[0].read_text(encoding="utf-8"))
+            document["generation_policy"]["top_k"] = 1
+            variants[0].write_text(json.dumps(document), encoding="utf-8")
+            with self.assertRaisesRegex(package.Qwen25StaticFullPackageError,
+                                        "official Qwen2.5 sampling policy"):
                 package.build_static_full_package(variants, root / "bad.bin")
 
             variants = self._fixture(root, 2)

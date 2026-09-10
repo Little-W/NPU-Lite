@@ -19,6 +19,12 @@ SoC 执行。Embedding、RMSNorm、RoPE、Attention/Softmax、SwiGLU、残差和
 `layer_1_input_rmsnorm_static_parameters` fail-closed；完成剩余层参数记录、RoPE/KV
 常量和地址窗口重排并通过数值验证后，才能生成 `Q25FUL1` SoC 包。
 
+面向用户的完整对话不使用 greedy。正式 Q25FUL1 还必须实现发布参数
+`temperature=0.7、top_p=0.8、top_k=20、repetition_penalty=1.1、seed=42`。规划的
+分工是 Complex 流式输出 top-20，RV64 只对 160-byte 候选表执行定点 top-p/随机选择；
+同时 NPU 预取下一 token 的权重、常量和命令。当前 Argmax 只用于首 token 数值定位，
+不能作为正式对话终端验收。
+
 输入固定为“你好”。同一 checkpoint 的 oracle 首 token 为 `108386`，解码文本也是
 “你好”。验收同时比较 token ID，并执行两个独立周期门禁：
 

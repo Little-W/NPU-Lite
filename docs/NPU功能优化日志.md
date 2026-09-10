@@ -1610,3 +1610,38 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `layer_1_input_rmsnorm_static_parameters` fail-closed。尚未生成 layer 1..23 非线性参数、
   final Norm 参数、逐层 RoPE/KV index 常量和可执行 weight/parameter window 重排调度，
   因此本里程碑只证明完整拓扑和真实指令结构可编译，不宣称首 token、SoC 或性能通过。
+
+## 2026-09-10：Qwen2.5 官方采样与 CPU/NPU 重叠合同
+
+- 完整对话验收不再使用 greedy。Q25FUL1 包门禁固定模型发布参数：temperature 0.7、
+  top-p 0.8、top-k 20、repetition penalty 1.1 和 seed 42；参数以 Q20 整数保存，裸机
+  CPU 不需要软件浮点。仅含流式 ARGMAX 的 position program 仍可用于数值诊断，但不能
+  打包成正式对话制品。
+- 为避免 RV64 扫描 151,936 个 logit，正式接口要求 Complex 对完整词表流式生成 top-20
+  候选，CPU 仅读取 20 组 `{logit, token_id}`，每 token 共 160 byte，再执行小规模定点
+  top-p/seed 选择。CPU 不读取完整 logits，也不搬运模型张量。
+- CPU 选择候选、tokenizer 解码和 UART 输出期间，NPU/DMA 预取下一 token 不依赖 token
+  值的权重、常量和命令。Q25FUL1 manifest 新增该 overlap 合同；缺少 top-k、改动发布参数
+  或未声明预取重叠都会 fail-closed。Complex top-k 数据面和裸机定点 sampler 尚待实现，
+  因此当前结构 artifact 继续保持 `whole_token_executable=false`。
+
+## 2026-09-10：Qwen2.5 full-token 权重与参数窗口重排
+
+- 新增独立工具 `qwen25_weight_window_repacker.py`，输入真实 v7 composition 的 **169 个
+  Linear、436 个 segment**，逐文件核对 composition、246,980,608-byte W4 权重和
+  33,758,976-byte MQR1/bias 参数的尺寸及 SHA-256，并要求 segment 源区间无重叠、无空洞，
+  恰好覆盖全部源字节。工具不修改 `qwen25_static_full_token.py`，也不把 activation 复制到
+  shared image。
+- 重排以 segment 为不可分割单元，将该段 weight 与 parameter 连续放入同一个 16 MiB
+  逻辑窗口。确定性 first-fit 将 280,739,584-byte 有效载荷装入 **17 个窗口**：窗口 0..15
+  使用 `weight` GADDR root 与 4-bit `SET_WEIGHT_WINDOW`，窗口 16 使用静态 `work` root。
+  这样每段只有一个 root/window 组合，不会在段内为 weight 和 parameter 往返切窗；完整
+  436-segment 顺序需要 **73 次**窗口切换（含最终恢复窗口 0）。
+- 完整物化镜像为 **282,907,648 byte**，其中边界填充 **2,168,064 byte**，SHA-256 为
+  `a015830ff12e93520bc2a51ffa79b7046e4f14ae4adabf3894f655f1eed0875b`。Manifest 为每个
+  segment 同时记录源 file/offset/size/SHA 与目标 image offset、GADDR selector、window、
+  24-bit byte offset；反向验证可由每条 GADDR 映射恢复绝对镜像地址，并按源 offset 顺序重建
+  两个原始文件的 SHA-256。
+- 新增 3 项 focused tests，覆盖三窗口小型实际物化、动态窗口恢复、静态 overflow root、
+  packed-byte 篡改拒绝，以及真实 v7 的 17-window/436-segment/24-bit/零 activation-copy
+  合同。完整真实镜像另执行一次 materialize + verify-only，结果与上述 SHA-256 一致。

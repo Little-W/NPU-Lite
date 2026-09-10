@@ -70,11 +70,17 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             "format": validation.PACKAGE_FORMAT,
             "validation_scope": "complete numerical token graph; no activation replay",
             "staged_activation_replay": False,
+            "generation_policy": dict(
+                validation.OFFICIAL_SAMPLING_POLICY
+            ),
             "runtime": {
                 "persistent_session": True,
                 "address_roots_configured_once": True,
                 "cpu_tensor_math": False,
                 "cpu_large_tensor_bytes_per_token": 0,
+                "cpu_candidate_bytes_per_token": 160,
+                "cpu_fixed_point_candidate_sampling": True,
+                "sampling_overlap": "next_token_invariant_prefetch",
             },
             "bounded_position_range": {"first": 0, "last": 1128},
             "kv_ring": {"capacity_tokens": 1129},
@@ -97,11 +103,17 @@ class Qwen25MultiturnContractTests(unittest.TestCase):
             "format": validation.PACKAGE_FORMAT,
             "validation_scope": "complete numerical token graph; no activation replay",
             "staged_activation_replay": False,
+            "generation_policy": dict(
+                validation.OFFICIAL_SAMPLING_POLICY
+            ),
             "runtime": {
                 "persistent_session": True,
                 "address_roots_configured_once": True,
                 "cpu_tensor_math": False,
                 "cpu_large_tensor_bytes_per_token": 0,
+                "cpu_candidate_bytes_per_token": 160,
+                "cpu_fixed_point_candidate_sampling": True,
+                "sampling_overlap": "next_token_invariant_prefetch",
             },
             "bounded_position_range": {"first": 0, "last": 1128},
             "kv_ring": {"capacity_tokens": 1129},

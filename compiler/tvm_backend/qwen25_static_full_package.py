@@ -53,7 +53,7 @@ REQUIRED_NPU_OPERATORS = frozenset(
         "swiglu",
         "mlp_projection",
         "lm_head",
-        "argmax",
+        "token_sampling",
     }
 )
 QWEN25_05B_MODEL_GEOMETRY = {
@@ -70,6 +70,20 @@ GLOBAL_ADDRESS_SELECTORS = {
     "3": "constants",
     "4": "initial_kv",
     "5": "tokenizer",
+}
+OFFICIAL_SAMPLING_POLICY = {
+    "mode": "top_k_top_p",
+    "temperature_q20": 734003,  # round(0.7 * 2^20)
+    "top_p_q20": 838861,  # round(0.8 * 2^20)
+    "top_k": 20,
+    "repetition_penalty_q20": 1153434,  # round(1.1 * 2^20)
+    "seed": 42,
+    "candidate_executor": "npu_complex_topk",
+    "selection_executor": "rv64_fixed_point",
+    "candidate_record_bytes": 8,
+    "cpu_candidate_bytes_per_token": 160,
+    "cpu_reads_full_logits": False,
+    "overlap": "next_token_invariant_prefetch",
 }
 
 
@@ -166,7 +180,7 @@ def _validate_full_token(path: Path) -> dict[str, Any]:
     for key in (
         "whole_token_executable",
         "npu_updates_kv",
-        "npu_argmax",
+        "npu_topk",
         "position_specialized",
     ):
         if not _boolean(document.get(key), f"{path}.{key}"):
@@ -196,6 +210,11 @@ def _validate_full_token(path: Path) -> dict[str, Any]:
     if missing:
         raise Qwen25StaticFullPackageError(
             f"{path} lacks required NPU operators: {', '.join(missing)}"
+        )
+    sampling = _mapping(document.get("generation_policy"), f"{path}.generation_policy")
+    if dict(sampling) != OFFICIAL_SAMPLING_POLICY:
+        raise Qwen25StaticFullPackageError(
+            f"{path} does not use the fixed official Qwen2.5 sampling policy"
         )
 
     position = _integer(document.get("position"), f"{path}.position")
@@ -251,6 +270,9 @@ def build_static_full_package(
         raise Qwen25StaticFullPackageError("full-token positions must be contiguous")
 
     first_document = variants[0]["document"]
+    generation_policy = _mapping(
+        first_document.get("generation_policy"), "generation_policy"
+    )
     model = _mapping(first_document.get("model"), "model")
     for name, expected in QWEN25_05B_MODEL_GEOMETRY.items():
         if _integer(model.get(name), f"model.{name}", minimum=1) != expected:
@@ -314,6 +336,10 @@ def build_static_full_package(
                     "global_address_selectors") != selectors:
             raise Qwen25StaticFullPackageError(
                 "position variants use different global address selectors"
+            )
+        if _mapping(document.get("generation_policy"), "generation_policy") != generation_policy:
+            raise Qwen25StaticFullPackageError(
+                "position variants use different generation policies"
             )
         if dict(item["kv"]) != dict(kv):
             # Per-position ring fields are allowed to differ.
@@ -423,12 +449,18 @@ def build_static_full_package(
         },
         "scalar_interface": dict(scalar),
         "global_address_selectors": dict(selectors),
+        "generation_policy": dict(generation_policy),
         "runtime": {
             "persistent_session": True,
             "address_roots_configured_once": True,
             "cpu_scalar_bytes_per_token": 8,
+            "cpu_candidate_bytes_per_token": generation_policy[
+                "cpu_candidate_bytes_per_token"
+            ],
             "cpu_large_tensor_bytes_per_token": 0,
             "cpu_tensor_math": False,
+            "cpu_fixed_point_candidate_sampling": True,
+            "sampling_overlap": generation_policy["overlap"],
             "uart_token_after_each_completed_program": True,
         },
         "positions": command_layout,

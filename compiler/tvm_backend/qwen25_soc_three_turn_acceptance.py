@@ -209,16 +209,27 @@ def validate_acceptance(
         raise Qwen25SocAcceptanceError("manifest permits staged activation replay")
     if manifest.get("validation_scope") != "complete numerical token graph; no activation replay":
         raise Qwen25SocAcceptanceError("manifest does not attest the complete numerical graph")
-    runtime = manifest.get("runtime")
-    if not isinstance(runtime, Mapping) or any(
-        runtime.get(key) is not value
-        for key, value in (
-            ("persistent_session", True),
-            ("address_roots_configured_once", True),
-            ("cpu_tensor_math", False),
-            ("uart_token_after_each_completed_program", True),
+    if manifest.get("generation_policy") != full_package.OFFICIAL_SAMPLING_POLICY:
+        raise Qwen25SocAcceptanceError(
+            "manifest does not implement the official sampling policy"
         )
-    ) or runtime.get("cpu_large_tensor_bytes_per_token") != 0:
+    runtime = manifest.get("runtime")
+    if (
+        not isinstance(runtime, Mapping)
+        or any(
+            runtime.get(key) is not value
+            for key, value in (
+                ("persistent_session", True),
+                ("address_roots_configured_once", True),
+                ("cpu_tensor_math", False),
+                ("uart_token_after_each_completed_program", True),
+                ("cpu_fixed_point_candidate_sampling", True),
+            )
+        )
+        or runtime.get("cpu_large_tensor_bytes_per_token") != 0
+        or runtime.get("cpu_candidate_bytes_per_token") != 160
+        or runtime.get("sampling_overlap") != "next_token_invariant_prefetch"
+    ):
         raise Qwen25SocAcceptanceError("manifest runtime violates the persistent NPU-only contract")
     if manifest.get("package_sha256") != _sha256_file(package_path):
         raise Qwen25SocAcceptanceError("manifest package SHA-256 mismatch")
