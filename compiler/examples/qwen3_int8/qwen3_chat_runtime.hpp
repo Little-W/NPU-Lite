@@ -44,6 +44,12 @@ struct RuntimeOptions {
   std::string system_prompt;
   std::size_t max_new_tokens = 8;
   std::size_t max_context_tokens = 64;
+  double temperature = 1.0;
+  double top_p = 1.0;
+  std::size_t top_k = 0;
+  double repetition_penalty = 1.0;
+  std::uint64_t seed = 42;
+  bool do_sample = false;
   bool enable_thinking = false;
 #if defined(QWEN25_REQUIRE_AWQ)
   // The Qwen2.5 binary must remain AWQ-only outside its Makefile wrapper.

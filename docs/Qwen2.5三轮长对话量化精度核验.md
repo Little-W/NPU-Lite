@@ -46,9 +46,11 @@ Python GPU token_id=20412
 W4A8 activation 重量化、RMSNorm/Softmax/RoPE 数值近似、KV 保存精度或很接近的 top-2
 logit 被整数误差翻转。必须在该位置保存两条路径的 logits margin 和逐层检查点后才能定责。
 
-本次长对话精度门禁判定为 **未通过**。第一、二轮一致不能替代第三轮和更长上下文验证；
-CPU 第三轮虽然仍产生可读中文，但不能作为 NPU 的正确 token oracle。后续 CModel 和 SoC
-必须以 Python GPU 的 238-token 序列为基准，并在第三轮 index 4 前后重点采集检查点。
+复核 top-k 后，第三轮 index 4 的单点差异按用户确认作为 **批准的近似并列分支**：20412
+（“是”）和 99461（“已经”）都可接受。tie 前位置仍须严格一致；走 99461 后不再要求逐 token
+复现已经改变上下文的 Python 分支，但必须正常产生 stop token、保留完整 trace，并通过语义、
+乱码和错误检查。当前 CPU 记录达到 341-token 上限而没有正常 stop，因此这份既有 trace 本身
+仍未通过完整会话门禁，不能直接作为 SoC 成功证据。
 
 ### 2.1 首个分歧的 top-k 复核
 
@@ -79,6 +81,9 @@ CPU 的 18.6790886/18.6696854 合并成同一个 FP16 值并错误选择 token 3
 | `.work/logs/qwen25_cpu_three_turn_topk5_20260910.log` | `62cb26439a6c67faf27721611f1ab5eff0e73a36b6009d9b36451bd6a43ff878` | CPU 首分歧 top-5 诊断；取得所需位置后停止 |
 | `.work/logs/qwen25_python_gpu_three_turn_topk5_20260910.log` | `2eee485e70a794692db2f0f557bda1b156d98c801498ef81d800e3521c9bbbfb` | Python GPU 完整三轮 top-5 诊断 |
 | `.work/logs/qwen25_cpu_vs_python_three_turn_1023_20260910.json` | 运行时生成 | 每轮长度和首个分歧摘要 |
+| `.work/logs/qwen25_sampling_20260910_200458/python_awq_greedy_verified.log` | `03699dbbd9bde8c2d581fd9af0fb48d8932bf50b7e8b044bd0719fd2d57c6fc1` | 相同长问题的 Python AWQ greedy 复读对照 |
+| `.work/logs/qwen25_sampling_20260910_200458/cpu_awq_official_sampling_verified.log` | `4d65c92cd7c07c48c7abd91eb1cd3e958ad5eedc618971ab4a6817fb9670afb0` | CPU 官方采样参数回归 |
+| `.work/logs/qwen25_sampling_20260910_200458/python_awq_official_sampling_verified.log` | `36a64a509d9972925333d12a860182eae1a70093c0a49f834a22ffc7d7ee5902` | Python GPU 官方采样参数回归 |
 
 日志是本机运行制品，不进入 Git。长期回归需要把 Python token IDs、prompt delta IDs、模型与
 tokenizer hash 固化成测试 contract；contract 必须限制三轮生成 token 总数不超过 1,024，
@@ -96,3 +101,14 @@ tokenizer hash 固化成测试 contract；contract 必须限制三轮生成 toke
    同时记录上下文长度、每 token 周期、DDR/KV 流量和 PE 利用率，验证 KV 增长造成的性能下降。
 5. 最终 release 要求三轮 token 全部通过、总生成量不超过 1,024，并单独报告达到上限而截断
    与模型正常输出 `<|im_end|>` 的差别。
+
+## 5. 交互式长文本复读复核
+
+严格数值门禁使用 greedy，而面向用户的交互终端应采用 checkpoint 自带生成策略。对“详细
+介绍人工智能的发展历程，300字”的相同 512-token 输入，Python GPU 原生 AWQ greedy 与旧
+CPU reference 都出现重复句式并达到长度上限；这排除了 CPU KV cache 独有故障。改用
+temperature 0.7、top-p 0.8、top-k 20、repetition penalty 1.1 后，CPU 与 Python 都生成完整
+多段中文并正常停止。日志位于 `.work/logs/qwen25_sampling_20260910_200458/`。
+
+该采样结果用于交互质量门禁，不替代上述 greedy logits/逐层数值门禁。SoC 三轮精度与性能
+测试仍使用 greedy 固定 oracle；未来交互式 SoC 采样必须由 NPU token-selection 路径完成。

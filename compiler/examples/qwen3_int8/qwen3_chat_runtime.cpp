@@ -28,6 +28,7 @@
 #include <limits>
 #include <memory>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -36,6 +37,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -128,6 +130,106 @@ void trace_logit_topk(const std::vector<float> &logits, std::size_t index,
   }
   std::cerr << '\n' << std::flush;
 }
+
+class LogitSampler {
+public:
+  explicit LogitSampler(std::uint64_t seed) : random_(seed) {}
+
+  void reset(std::uint64_t seed) { random_.seed(seed); }
+
+  std::uint32_t select(const std::vector<float> &input,
+                       const std::vector<std::uint32_t> &history,
+                       const RuntimeOptions &options) {
+    if (input.empty()) {
+      fail("sampling input must not be empty");
+    }
+    std::vector<float> logits = input;
+    if (options.repetition_penalty != 1.0) {
+      std::unordered_set<std::uint32_t> seen;
+      seen.reserve(history.size());
+      const float penalty = static_cast<float>(options.repetition_penalty);
+      for (const std::uint32_t token : history) {
+        if (token >= logits.size() || !seen.insert(token).second) {
+          continue;
+        }
+        float &value = logits[token];
+        value = value < 0.0F ? value * penalty : value / penalty;
+      }
+    }
+    const float inverse_temperature =
+        1.0F / static_cast<float>(options.temperature);
+    for (float &value : logits) {
+      value *= inverse_temperature;
+    }
+
+    std::vector<std::uint32_t> candidates(logits.size());
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+      candidates[index] = static_cast<std::uint32_t>(index);
+    }
+    const auto better = [&logits](std::uint32_t left, std::uint32_t right) {
+      const float left_value = logits[left];
+      const float right_value = logits[right];
+      if (std::isnan(left_value)) return false;
+      if (std::isnan(right_value)) return true;
+      return left_value > right_value ||
+             (left_value == right_value && left < right);
+    };
+    const std::size_t top_k = options.top_k == 0U
+        ? candidates.size()
+        : std::min(options.top_k, candidates.size());
+    std::partial_sort(candidates.begin(), candidates.begin() + top_k,
+                      candidates.end(), better);
+    candidates.resize(top_k);
+    while (!candidates.empty() && std::isnan(logits[candidates.back()])) {
+      candidates.pop_back();
+    }
+    if (candidates.empty()) {
+      fail("all sampling logits are NaN");
+    }
+
+    std::vector<double> weights(candidates.size(), 0.0);
+    const float maximum = logits[candidates.front()];
+    if (std::isinf(maximum) && maximum > 0.0F) {
+      for (std::size_t index = 0; index < candidates.size(); ++index) {
+        weights[index] = logits[candidates[index]] == maximum ? 1.0 : 0.0;
+      }
+    } else {
+      for (std::size_t index = 0; index < candidates.size(); ++index) {
+        weights[index] = std::exp(
+            static_cast<double>(logits[candidates[index]] - maximum));
+      }
+    }
+    double total = 0.0;
+    for (const double weight : weights) total += weight;
+    if (!(total > 0.0) || !std::isfinite(total)) {
+      fail("sampling probabilities are invalid");
+    }
+    const double nucleus_limit = total * options.top_p;
+    double nucleus_total = 0.0;
+    std::size_t nucleus_count = 0;
+    while (nucleus_count < weights.size() && nucleus_total < nucleus_limit) {
+      nucleus_total += weights[nucleus_count++];
+    }
+    candidates.resize(std::max<std::size_t>(1U, nucleus_count));
+    weights.resize(candidates.size());
+    total = 0.0;
+    for (const double weight : weights) total += weight;
+
+    std::uniform_real_distribution<double> distribution(0.0, total);
+    const double sample = distribution(random_);
+    double cumulative = 0.0;
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+      cumulative += weights[index];
+      if (sample < cumulative || index + 1U == candidates.size()) {
+        return candidates[index];
+      }
+    }
+    return candidates.front();
+  }
+
+private:
+  std::mt19937_64 random_;
+};
 
 std::size_t aligned(std::size_t value) {
   return (value + kAlignment - 1) / kAlignment * kAlignment;
@@ -2633,12 +2735,16 @@ public:
   explicit NativeChatRuntime(const RuntimeOptions &options)
       : options_(options), package_(options.package_path), tokenizer_(package_),
         linear_(package_, options.backend),
-        session_(std::make_unique<ModelSession>(package_, linear_)) {
+        session_(std::make_unique<ModelSession>(package_, linear_)),
+        sampler_(options.seed) {
     if (options_.max_context_tokens == 0) {
       fail("context limit must be positive");
     }
     if (options_.require_awq && !package_.config().awq_cpu_reference) {
       fail("Qwen2.5 chat requires an AWQ-derived package; dense/W4A4 fallback is disabled");
+    }
+    if (options_.do_sample && options_.backend != "cpu") {
+      fail("sampled decoding is currently limited to the CPU reference backend; NPU deployments must use the hardware token-selection path");
     }
     reset_messages();
   }
@@ -2694,7 +2800,9 @@ public:
           ? package_.token_id("</think>") : 0U;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
         trace_logit_topk(logits, index, cached_tokens_.size());
-        const std::uint32_t token = linear_.argmax(logits);
+        const std::uint32_t token = options_.do_sample
+            ? sampler_.select(logits, cached_tokens_, options_)
+            : linear_.argmax(logits);
         if (std::getenv("QWEN_CHAT_TOKEN_TRACE") != nullptr) {
           std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index
                     << " token_id=" << token << '\n';
@@ -2757,6 +2865,7 @@ public:
   void clear() override {
     reset_messages();
     reset_session();
+    sampler_.reset(options_.seed);
     last_performance_.reset();
   }
 
@@ -2863,6 +2972,7 @@ private:
   Tokenizer tokenizer_;
   LinearEngine linear_;
   std::unique_ptr<ModelSession> session_;
+  LogitSampler sampler_;
   std::vector<std::uint32_t> cached_tokens_;
   std::vector<Message> messages_;
   std::optional<PerformanceReport> last_performance_;

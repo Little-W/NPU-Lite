@@ -226,3 +226,20 @@ capacity 不少于 1,129。trace 必须逐轮记录 prefill/decode cycle、随 c
 驻留/读/写字节和 PE issued/occupied slots；首个 token 分歧必须附 logits 与非空逐层 tensor
 checkpoint；未批准的高 margin 分歧仍立即失败。当前 Q/K/V/RoPE/scatter 垂直切片会在进入 NPU 前被该门禁拒绝，真实图仍
 fail-closed 于 `layer_0_attention_qk`，尚未获得完整 token 或多轮性能结果。
+
+## 10. 区分量化误差与解码策略退化（2026-09-10）
+
+长文本复读不能仅凭 INT4 输出直接归因于量化。对“详细介绍人工智能的发展历程，300字”
+使用同一 Qwen2.5 AWQ checkpoint 测试时，Python GPU 原生权重在 greedy 解码下同样反复生成
+相同句式并耗尽 512-token 上限。这证明该案例的直接触发因素是解码策略，而不是 CPU AWQ
+反量化、KV cache 或 NPU W4A8 lowering。
+
+该 checkpoint 随附的发布配置为 temperature 0.7、top-p 0.8、top-k 20、repetition penalty
+1.1。CPU 与 Python 参考后端统一实现这些参数后，seed 42 的两次回归均生成完整多段中文并
+正常结束。对应日志在 `.work/logs/qwen25_sampling_20260910_200458/`。这项结果只解除“复读”
+故障；回答中的事实准确度仍受 0.5B 模型容量限制，不能用采样通过替代模型质量评估。
+
+因此后续使用两类互不替代的门禁：硬件数值一致性采用 greedy 和固定 token oracle，交互质量
+采用 checkpoint 发布采样参数并检查正常终止、重复率、乱码和语义。SoC 若要提供同等交互
+质量，需要在 NPU token-selection 路径实现 repetition penalty、Top-K/Top-P 与采样；禁止由
+CPU 扫描完整 vocabulary logits。

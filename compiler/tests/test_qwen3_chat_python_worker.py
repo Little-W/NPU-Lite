@@ -73,6 +73,18 @@ class Qwen3ChatPythonWorkerTests(unittest.TestCase):
         options = parse_args(["--max-new-tokens", "512"])
         self.assertEqual(options.max_new_tokens, 512)
 
+    def test_official_sampling_controls_are_parsed(self) -> None:
+        options = parse_args([
+            "--do-sample", "--temperature", "0.7", "--top-p", "0.8",
+            "--top-k", "20", "--repetition-penalty", "1.1", "--seed", "42",
+        ])
+        self.assertTrue(options.do_sample)
+        self.assertEqual(options.temperature, 0.7)
+        self.assertEqual(options.top_p, 0.8)
+        self.assertEqual(options.top_k, 20)
+        self.assertEqual(options.repetition_penalty, 1.1)
+        self.assertEqual(options.seed, 42)
+
     def test_utf8_frame_round_trip(self) -> None:
         stream = io.BytesIO()
         write_frame(stream, "CHAT", "你好，NPU")

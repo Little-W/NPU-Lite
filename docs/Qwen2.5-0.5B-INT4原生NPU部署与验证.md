@@ -120,16 +120,20 @@ Matrix L1 stall 为 0。
 
 ## 参考路径与后续验收
 
-Python GPU 与 C++ CPU 必须使用同一 AWQ checkpoint。对“你好”的 greedy 前 8 token
+Python GPU 与 C++ CPU 必须使用同一 AWQ checkpoint。交互式终端默认读取该 checkpoint
+配套 `generation_config.json` 的发布参数：`temperature=0.7`、`top_p=0.8`、`top_k=20`、
+`repetition_penalty=1.1`，并以 seed 42 保证单后端回归可复现。对“你好”的 greedy 前 8 token
 参考为 `[108386, 6313, 112169, 102804, 47874, 1773, 109194, 87026]`，文本开头为
-“你好！很高兴为您服务。请问您”。参考命令如下：
+“你好！很高兴为您服务。请问您”。严格 token 对齐时须显式关闭采样：
 
 ```sh
 make qwen25-awq-cpu-package
 make qwen25-cpu-chat \
+  QWEN25_SAMPLING_ARGS="--greedy" \
   QWEN25_CHAT_ARGS="--max-new-tokens 16 --max-context-tokens 256"
 
 make qwen25-python-gpu \
+  QWEN25_SAMPLING_ARGS="--greedy" \
   QWEN25_CHAT_PYTHON_ARGS="--max-new-tokens 64 --max-context-tokens 512"
 ```
 
@@ -142,6 +146,16 @@ Qwen2.5-0.5B-Instruct 没有 Qwen3 的 `<think>`/`</think>` 模板，`--enable-t
 make qwen25-cpu-chat \
   QWEN25_CHAT_ARGS="--max-new-tokens 512 --max-context-tokens 4096"
 ```
+
+上述长对话命令会保留官方采样参数。`QWEN25_SAMPLING_ARGS` 与长度参数分开，因此覆盖
+`QWEN25_CHAT_ARGS` 不会再意外退化为 greedy。若要调试确定性 CModel/SoC token，使用
+`QWEN25_SAMPLING_ARGS="--greedy"`；交互质量测试与严格 token 数值门禁必须分别记录，不能
+混用同一结论。
+
+对“详细介绍人工智能的发展历程，300字”的 512-token 回归中，Python AWQ greedy 明显重复
+“人工智能开始应用于计算机领域……”直到达到上限；CPU 的旧行为相同。启用 checkpoint
+参数后，CPU 和 Python 均生成五段完整中文并正常停止，没有重复循环。证据位于
+`.work/logs/qwen25_sampling_20260910_200458/`。
 
 下一阶段需把 oracle 提供的非 Linear 节点逐项替换为静态 Matrix/Complex/DMA 指令，
 并保持同一 token ID 和 50M SoC 周期门槛。完成动态 causal mask、KV 更新和连续 token

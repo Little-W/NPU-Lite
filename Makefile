@@ -71,6 +71,10 @@ QWEN25_SOC_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_
 QWEN35_MODEL ?= $(PROJECT_ROOT)/.work/models/qwen3_5_0_8b
 QWEN35_PLAN_DIR ?= $(PROJECT_ROOT)/.work/qwen3_5_0_8b_int4
 QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
+# The checkpoint's generation_config.json uses these values.  Keep them in a
+# separate variable so callers that only replace length/context arguments do
+# not accidentally fall back to greedy decoding and enter repetition loops.
+QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
@@ -316,7 +320,8 @@ qwen25-cpu-chat: qwen25-cpu-chat-build $(QWEN25_PACKAGE)
 	@test -f "$(QWEN25_PACKAGE)" || \
 		{ echo "missing $(QWEN25_PACKAGE); run 'make qwen25-awq-cpu-package' first" >&2; exit 1; }
 	"$(QWEN25_CHAT_BIN)" --package "$(QWEN25_PACKAGE)" --backend cpu \
-		--model-label Qwen2.5-0.5B-Instruct --require-awq $(QWEN25_CHAT_ARGS)
+		--model-label Qwen2.5-0.5B-Instruct --require-awq \
+		$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_ARGS)
 
 qwen25-cmodel-chat:
 	@echo "qwen25-cmodel-chat: full AWQ transformer graph is not available; qwen25-deploy-package currently emits the 168-Linear NPU composition only" >&2
@@ -417,7 +422,7 @@ qwen25-python-gpu: qwen25-python-gpu-build
 			--model "$(QWEN25_AWQ_CHECKPOINT)" \
 			--tokenizer "$(QWEN25_TOKENIZER)" --require-awq \
 			--model-label Qwen2.5-0.5B-Instruct \
-			$(QWEN25_CHAT_PYTHON_ARGS)
+			$(QWEN25_SAMPLING_ARGS) $(QWEN25_CHAT_PYTHON_ARGS)
 
 lfm2-reference-chat:
 	@test -f "$(LFM2_MODEL)" || \

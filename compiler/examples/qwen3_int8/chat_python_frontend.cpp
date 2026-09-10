@@ -31,9 +31,15 @@ struct Options {
   std::string model_label = "Qwen3";
   std::string max_new_tokens = "8";
   std::string max_context_tokens = "64";
+  std::string temperature = "1.0";
+  std::string top_p = "1.0";
+  std::string top_k = "0";
+  std::string repetition_penalty = "1.0";
+  std::string seed = "42";
   std::string system_prompt;
   bool local_files_only = false;
   bool enable_thinking = false;
+  bool do_sample = false;
 #if defined(QWEN25_REQUIRE_AWQ)
   bool require_awq = true;
 #else
@@ -169,6 +175,13 @@ void print_usage(std::ostream &stream, const char *program) {
          << "  --model-label TEXT          终端显示的模型名称\n"
          << "  --max-new-tokens N          每轮最多生成 token 数\n"
          << "  --max-context-tokens N      聊天模板最大上下文 token 数\n"
+         << "  --do-sample                 启用 temperature/top-k/top-p 采样\n"
+         << "  --greedy                    强制使用确定性 argmax\n"
+         << "  --temperature F             采样温度\n"
+         << "  --top-k N                   最高候选数量，0 表示不限\n"
+         << "  --top-p F                   nucleus 累积概率阈值\n"
+         << "  --repetition-penalty F      已出现 token 的重复惩罚\n"
+         << "  --seed N                    采样随机种子\n"
          << "  --system-prompt TEXT        可选 system 消息\n"
          << "  --local-files-only          禁止下载模型\n"
          << "  --enable-thinking           启用 Qwen thinking 模板\n"
@@ -199,6 +212,20 @@ Options parse_options(int argc, char **argv) {
       options.max_new_tokens = require_value(argc, argv, &index);
     } else if (argument == "--max-context-tokens") {
       options.max_context_tokens = require_value(argc, argv, &index);
+    } else if (argument == "--do-sample") {
+      options.do_sample = true;
+    } else if (argument == "--greedy") {
+      options.do_sample = false;
+    } else if (argument == "--temperature") {
+      options.temperature = require_value(argc, argv, &index);
+    } else if (argument == "--top-k") {
+      options.top_k = require_value(argc, argv, &index);
+    } else if (argument == "--top-p") {
+      options.top_p = require_value(argc, argv, &index);
+    } else if (argument == "--repetition-penalty") {
+      options.repetition_penalty = require_value(argc, argv, &index);
+    } else if (argument == "--seed") {
+      options.seed = require_value(argc, argv, &index);
     } else if (argument == "--system-prompt") {
       options.system_prompt = require_value(argc, argv, &index);
     } else if (argument == "--local-files-only") {
@@ -238,7 +265,20 @@ std::vector<std::string> worker_arguments(const Options &options) {
       options.max_new_tokens,
       "--max-context-tokens",
       options.max_context_tokens,
+      "--temperature",
+      options.temperature,
+      "--top-k",
+      options.top_k,
+      "--top-p",
+      options.top_p,
+      "--repetition-penalty",
+      options.repetition_penalty,
+      "--seed",
+      options.seed,
   };
+  if (options.do_sample) {
+    result.emplace_back("--do-sample");
+  }
   if (!options.system_prompt.empty()) {
     result.emplace_back("--system-prompt");
     result.push_back(options.system_prompt);

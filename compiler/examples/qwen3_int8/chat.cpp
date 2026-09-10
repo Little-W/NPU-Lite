@@ -1,6 +1,8 @@
 #include "qwen3_chat_runtime.hpp"
 
 #include <charconv>
+#include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <iomanip>
@@ -35,6 +37,17 @@ std::size_t parse_size(std::string_view encoded, const std::string &name) {
   return value;
 }
 
+double parse_double(const std::string &encoded, const std::string &name) {
+  char *end = nullptr;
+  errno = 0;
+  const double value = std::strtod(encoded.c_str(), &end);
+  if (errno != 0 || end == encoded.c_str() || *end != '\0' ||
+      !std::isfinite(value)) {
+    fail("invalid numeric value for " + name);
+  }
+  return value;
+}
+
 void print_usage(std::ostream &stream, const char *program) {
   stream << "用法: " << program << " [选项]\n"
          << "  --package PATH             离线生成的 Qwen NPU 部署包\n"
@@ -43,6 +56,13 @@ void print_usage(std::ostream &stream, const char *program) {
          << "                             量化线性层执行后端\n"
          << "  --max-new-tokens N         每轮最多生成 token 数\n"
          << "  --max-context-tokens N     聊天模板最大上下文 token 数\n"
+         << "  --do-sample                启用 temperature/top-k/top-p 采样\n"
+         << "  --greedy                   强制使用确定性 argmax\n"
+         << "  --temperature F            采样温度，必须大于 0\n"
+         << "  --top-k N                  仅在最高 N 个 token 中采样，0 表示不限\n"
+         << "  --top-p F                  nucleus 累积概率阈值，范围 (0,1]\n"
+         << "  --repetition-penalty F     已出现 token 的标准重复惩罚，至少为 1\n"
+         << "  --seed N                   采样随机种子\n"
          << "  --system-prompt TEXT       可选 system 消息\n"
          << "  --enable-thinking          启用 Qwen thinking 模板\n"
          << "  --require-awq              拒绝非 AWQ 派生部署包\n"
@@ -69,6 +89,22 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
     } else if (argument == "--max-context-tokens") {
       options.max_context_tokens =
           parse_size(require_value(argc, argv, &index), argument);
+    } else if (argument == "--do-sample") {
+      options.do_sample = true;
+    } else if (argument == "--greedy") {
+      options.do_sample = false;
+    } else if (argument == "--temperature") {
+      options.temperature =
+          parse_double(require_value(argc, argv, &index), argument);
+    } else if (argument == "--top-k") {
+      options.top_k = parse_size(require_value(argc, argv, &index), argument);
+    } else if (argument == "--top-p") {
+      options.top_p = parse_double(require_value(argc, argv, &index), argument);
+    } else if (argument == "--repetition-penalty") {
+      options.repetition_penalty =
+          parse_double(require_value(argc, argv, &index), argument);
+    } else if (argument == "--seed") {
+      options.seed = parse_size(require_value(argc, argv, &index), argument);
     } else if (argument == "--system-prompt") {
       options.system_prompt = require_value(argc, argv, &index);
     } else if (argument == "--enable-thinking") {
@@ -94,6 +130,18 @@ qwen3::RuntimeOptions parse_options(int argc, char **argv) {
   }
   if (options.max_context_tokens < 1 || options.max_context_tokens > 4096) {
     fail("--max-context-tokens must be in 1..4096");
+  }
+  if (!(options.temperature > 0.0)) {
+    fail("--temperature must be greater than zero");
+  }
+  if (!(options.top_p > 0.0 && options.top_p <= 1.0)) {
+    fail("--top-p must be in (0, 1]");
+  }
+  if (options.top_k > 4096) {
+    fail("--top-k must be in 0..4096");
+  }
+  if (options.repetition_penalty < 1.0) {
+    fail("--repetition-penalty must be at least 1");
   }
   return options;
 }

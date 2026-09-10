@@ -1395,9 +1395,10 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   AWQ affine CPU 与 Python GPU 官方 AWQ 路径的前两轮分别生成 61/83 token，逐 token
   完全一致。第三轮前四个 token 一致，从 index 4 开始出现 CPU `99461`、Python `20412`
   的首个分歧；Python 在 94 token 正常终止，CPU 达到 341-token 上限。
-- 三轮实际 CPU/Python 生成总量为 485/238，均不超过 1,024-token 验证上限。由于第三轮
-  已漂移，本轮长对话精度门禁判定为未通过；后续 NPU 以 Python 的 238-token trace 为
-  oracle，不能用 CPU 第三轮的可读中文替代 token 正确性。
+- 三轮实际 CPU/Python 生成总量为 485/238，均不超过 1,024-token 验证上限。后续 top-k
+  复核确认首分歧为 FP16 并列附近的小差异，第三轮 index 4 允许 20412/99461 两个分支；
+  tie 前仍以 Python trace 严格校验，分支后要求正常 stop 和语义/乱码检查。既有 CPU trace
+  因达到 341-token 上限而未正常 stop，仍不能替代最终 SoC 会话证据。
 - 详细 prompt、package/log SHA-256、分歧位置和逐层定位计划见
   `docs/Qwen2.5三轮长对话量化精度核验.md`。当前 Q25FUL1 仍在 layer-0 attention QK 前
   fail-closed，因此该 CPU/Python 结果不构成 CModel 或 SoC 完整三轮已运行的声明。
@@ -1453,3 +1454,19 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   1-token/64-context 配置。
 - Qwen2.5 包不包含 Qwen3 thinking token，部署文档明确不再给该模型添加
   `--enable-thinking`；普通长对话继续使用 4096-token context。
+
+## 2026-09-10：Qwen2.5 交互式解码复读修复
+
+- 根因对照表明复读来自参考终端强制 greedy，而不是 CPU KV cache 更新错误：同一官方 AWQ
+  checkpoint、同一 ChatML prompt 在 Python GPU greedy 下也重复“人工智能开始应用于计算机
+  领域……”并耗尽 512-token 上限。checkpoint 的 `generation_config.json` 实际要求
+  `temperature=0.7`、`top_p=0.8`、`top_k=20`、`repetition_penalty=1.1`。
+- C++ CPU 和 Python GPU 参考终端现统一支持 `--do-sample`、`--greedy`、temperature、top-k、
+  top-p、repetition penalty 和 seed。`qwen25-cpu-chat`、`qwen25-python-gpu` 默认采用上述
+  官方参数；长度/上下文继续由独立变量控制，覆盖时不会丢失采样设置。
+- 512-token 回归中，seed 42 的 CPU 与 Python 路径均生成结构完整的五段中文并在上限前正常
+  结束，无短语循环。日志目录为 `.work/logs/qwen25_sampling_20260910_200458/`。CPU 实测回答
+  约 29.4 秒完成；该时间只用于参考后端功能回归，不是 NPU token/s 数据。
+- 确定性 CModel/SoC 数值验收继续显式使用 `QWEN25_SAMPLING_ARGS=--greedy`。采样当前只允许
+  CPU reference；NPU 路径不把 151,936-wide logits 后处理转给 CPU，后续须由硬件 token
+  selection 指令承接。

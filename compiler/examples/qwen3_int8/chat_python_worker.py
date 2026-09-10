@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
+import random
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -162,6 +164,12 @@ class CudaConversationEngine:
         enable_thinking: bool,
         system_prompt: str | None,
         stop_tokens: Sequence[int] = (),
+        do_sample: bool = False,
+        temperature: float = 1.0,
+        top_k: int = 0,
+        top_p: float = 1.0,
+        repetition_penalty: float = 1.0,
+        seed: int = 42,
     ) -> None:
         self.tokenizer = tokenizer
         self.model = model
@@ -180,12 +188,60 @@ class CudaConversationEngine:
             )
             if item is not None
         }
+        self.do_sample = do_sample
+        self.temperature = temperature
+        self.top_k = top_k
+        self.top_p = top_p
+        self.repetition_penalty = repetition_penalty
+        self.seed = seed
+        self.random = random.Random(seed)
         self.reset()
 
     def reset(self) -> None:
         self.messages: list[dict[str, str]] = []
         if self.system_prompt:
             self.messages.append({"role": "system", "content": self.system_prompt})
+        self.random.seed(self.seed)
+
+    def _select_token(self, logits: Any, history: Sequence[int]) -> int:
+        if not self.do_sample:
+            return int(self.torch.argmax(logits, dim=-1).item())
+        adjusted = logits.clone()
+        if self.repetition_penalty != 1.0:
+            unique = sorted(set(int(token) for token in history))
+            indices = self.torch.tensor(unique, dtype=self.torch.long, device=self.device)
+            scores = adjusted[0, indices]
+            adjusted[0, indices] = self.torch.where(
+                scores < 0,
+                scores * self.repetition_penalty,
+                scores / self.repetition_penalty,
+            )
+        adjusted = adjusted / self.temperature
+        candidate_count = int(adjusted.shape[-1])
+        if self.top_k > 0:
+            candidate_count = min(candidate_count, self.top_k)
+        values, token_ids = self.torch.topk(adjusted, k=candidate_count, dim=-1)
+        probabilities = self.torch.softmax(values, dim=-1)[0].detach().float().cpu().tolist()
+        candidates = token_ids[0].detach().cpu().tolist()
+        kept_probabilities: list[float] = []
+        kept_candidates: list[int] = []
+        cumulative = 0.0
+        for probability, token in zip(probabilities, candidates):
+            kept_probabilities.append(float(probability))
+            kept_candidates.append(int(token))
+            cumulative += float(probability)
+            if cumulative >= self.top_p:
+                break
+        total = sum(kept_probabilities)
+        if not math.isfinite(total) or total <= 0.0:
+            raise QwenInt8Error("sampling probabilities are invalid")
+        sample = self.random.random() * total
+        cumulative = 0.0
+        for probability, token in zip(kept_probabilities, kept_candidates):
+            cumulative += probability
+            if sample < cumulative:
+                return token
+        return kept_candidates[-1]
 
     def _tokenize(self) -> list[int]:
         return chat_template_token_ids(
@@ -240,7 +296,7 @@ class CudaConversationEngine:
                         token_index,
                         len(prompt_ids) + token_index,
                     )
-                    token_id = int(self.torch.argmax(logits, dim=-1).item())
+                    token_id = self._select_token(logits, prompt_ids + generated)
                     if os.environ.get("QWEN_CHAT_TOKEN_TRACE") is not None:
                         print(
                             "QWEN_PYTHON_TOKEN_TRACE "
@@ -284,6 +340,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tokenizer")
     parser.add_argument("--max-new-tokens", type=int, default=8)
     parser.add_argument("--max-context-tokens", type=int, default=64)
+    parser.add_argument("--do-sample", action="store_true")
+    parser.add_argument("--greedy", dest="do_sample", action="store_false")
+    parser.set_defaults(do_sample=False)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--top-k", type=int, default=0)
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--repetition-penalty", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--system-prompt")
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--local-files-only", action="store_true")
@@ -293,6 +357,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--max-new-tokens must be in 1..4096")
     if not 1 <= args.max_context_tokens <= 4096:
         parser.error("--max-context-tokens must be in 1..4096")
+    if not math.isfinite(args.temperature) or args.temperature <= 0.0:
+        parser.error("--temperature must be greater than zero")
+    if not 0 <= args.top_k <= 4096:
+        parser.error("--top-k must be in 0..4096")
+    if not math.isfinite(args.top_p) or not 0.0 < args.top_p <= 1.0:
+        parser.error("--top-p must be in (0, 1]")
+    if (not math.isfinite(args.repetition_penalty)
+            or args.repetition_penalty < 1.0):
+        parser.error("--repetition-penalty must be at least 1")
+    if args.seed < 0:
+        parser.error("--seed must be non-negative")
     return args
 
 
@@ -406,6 +481,12 @@ def run_worker(args: argparse.Namespace) -> int:
             enable_thinking=args.enable_thinking,
             system_prompt=args.system_prompt,
             stop_tokens=generation_stop_tokens(model_dir, tokenizer),
+            do_sample=args.do_sample,
+            temperature=args.temperature,
+            top_k=args.top_k,
+            top_p=args.top_p,
+            repetition_penalty=args.repetition_penalty,
+            seed=args.seed,
         )
 
     ready = json.dumps(
