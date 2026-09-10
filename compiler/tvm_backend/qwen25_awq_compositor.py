@@ -141,6 +141,7 @@ class LinearPlan:
     activation_zero_point: int
     output_scale: float
     output_zero_point: int
+    output_dtype: str
 
     @property
     def tile_count(self) -> int:
@@ -353,10 +354,15 @@ def plan_model_composition(
                     input_quant.get("scale"), f"{name}.input.scale"
                 ),
                 activation_zero_point=0,
+                # W4A8 names the multiplier inputs.  Preserve decoder
+                # projection results at INT16 so KV and residual state do
+                # not lose another eight bits at every layer.  Each later
+                # Matrix input is still requantized to INT8.
                 output_scale=_positive_scale(
                     output_quant.get("scale"), f"{name}.output.scale"
-                ),
+                ) * (127.0 / 32767.0),
                 output_zero_point=0,
+                output_dtype="int16",
             )
         )
     plans.sort(key=lambda item: _linear_key(item.name))
@@ -569,6 +575,7 @@ def _lm_head_plan(
             activation_zero_point=0,
             output_scale=_calibrated_scale(plan.calibration, "lm_head.output"),
             output_zero_point=0,
+            output_dtype="int8",
         ),
         weights,
     )
@@ -1146,7 +1153,7 @@ def _segment_document(
                 "zero_point": plan.activation_zero_point,
             },
             "output": {
-                "dtype": "int8",
+                "dtype": plan.output_dtype,
                 "elements": plan.n,
                 "scale": plan.output_scale,
                 "zero_point": plan.output_zero_point,
@@ -1233,6 +1240,7 @@ def compose_model(
                     activation_zero_point=linear.activation_zero_point,
                     output_scale=linear.output_scale,
                     output_zero_point=linear.output_zero_point,
+                    output_dtype=linear.output_dtype,
                     parameter_ddr_base=0,
                     profile_window=MatrixRequantProfileWindow(
                         PARAM_L1_BASE, PARAM_L1_LIMIT

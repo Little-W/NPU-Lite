@@ -8,10 +8,11 @@ Query Head 和 2 个 KV Head，词表包含 151936 个 token。测试输入为�
 展开后共有 30 个 prompt token，官方 AWQ 模型的首个输出 token ID 为 108386，文本为
 “你好”。
 
-当前编译制品为 `qwen25_awq_w4a8_composition_v6`，包含 169 个 Linear、436 个
+当前编译制品为 `qwen25_awq_w4a8_composition_v7`，包含 169 个 Linear、436 个
 segment 和 84397 条 NPU 指令。composition SHA-256 为
-`643622490bef72d6ea76c4918cc8c2e50907fc84546b90aba4582b6d77dfc3bf`。其中 168 个
-Decoder Linear 使用 AWQ INT4 权重，tied LM Head 使用编译期生成的 W4A8 权重。
+`e84c70617cc59023ca0c81aba4b3c8909eaf80761a24d03d86f5aae784337b94`。其中 168 个
+Decoder Linear 使用 AWQ INT4 权重和 INT8 乘法器输入，并用 INT16 保存投影输出；
+tied LM Head 使用编译期生成的 W4A8 权重和 INT8 输出。
 
 周期换算采用 100 MHz：
 
@@ -38,7 +39,7 @@ Softmax、残差、SwiGLU 和 Argmax 经过 NPU CModel。Embedding 查表、张�
 | 官方 Python 与 C++ CPU 四轮对话 | 两端生成的 47 个 token ID 逐个一致 | 参考后端数值一致；该模型在给定历史中把“2+3”回答为“4”，属于检查点本身的回答质量，CPU 后端未引入额外差异 |
 | CModel 单个最终位置，全数值算子执行 | 输出 108386，与官方结果一致 | 功能通过；Embedding 和 scale 计算在 Python 侧，并使用官方 prefix KV，因此还不是独立完成 prompt 的结果 |
 | CModel 单个最终位置，8 PE 与分组 GQA | 48,023,109 cycle，输出 108386 | 功能通过；100 MHz 等效 2.082331 token/s，尚未通过 37,037,037-cycle 的 2.7 token/s 门限 |
-| CModel 完整 30-token prompt | 最终输出 102056“如果你”，官方输出为 108386“你好” | 未通过，CModel 自己生成的 KV 状态仍产生累计误差 |
+| CModel 完整 30-token prompt | 最终输出 108386“你好”，与官方结果一致 | 正确性通过；TTFT 为 1,422,808,854 cycle/14.228 s，逐位置重算实现尚未达到性能要求 |
 | SoC staged 首 token | 49,660,750 cycle，输出 108386 | 功能通过，速度为 2.0136627 token/s；非 Linear 输入来自离线采集，未达到完整模型验收范围 |
 | 完整 SoC 首 token | 尚无包含 prompt、KV、全部 Linear 与非 Linear 算子的连续程序证据 | 未完成 |
 
@@ -119,6 +120,11 @@ RTL 会跳过高 phase，因此 M=1 等窄形状不会无条件多耗一拍。
 总周期 **98.08%**。距离 2.7 token/s 门限还差 10,986,072 cycle，需要再减少当前总
 周期的 22.88%。
 
+Decoder Linear 的输出由 INT8 改为 INT16 后，乘法输入仍为 W4A8，权重字节数、
+Matrix 指令数和单位置周期不变。该修改使得后续层重量化前能保留更多中间精度，
+解决了 30-token prompt 内 KV 和残差状态的累计偏差。因此 W4A8 应被解释为乘法输入
+合同，不应强制每个 Decoder 投影在写回时再损失一次精度。
+
 该测量说明分组复用方向有效，也说明 1536 KiB L1 本身不能消除每层约 10 MB 以上的
 权重流。下一阶段必须让 Linear 输出、Q/K/V、Softmax 概率和残差在同一静态指令流内直接
 留在 L1，并将逐算子 Runtime soft reset 与输入/输出 DMA 合并掉。
@@ -160,10 +166,10 @@ RTL、Driver、CModel、编译器目标容量和能力寄存器同步更新；�
 5. 权重窗口切换前等待旧任务全部完成，并在窗口切换时开始新的依赖事件编号周期，使单个
    长程序能够安全复用 255 个事件编号。
 
-在 2.7 token/s 的 37,037,037-cycle 上限内，当前 36,493,438-cycle Linear 阶段之后
-只剩 **543599 cycle**。现有非 Linear 阶段为 45,102,139 cycle，需要减少 98.79%。这
-并不等同于把非 Linear 算术缩短 83 倍；其主要工作是消除逐算子 Runtime 启停和 DDR
-往返，使非 Linear 算术在 L1 上连续执行，并尽可能与下一段权重预取重叠。
+在 2.7 token/s 的 37,037,037-cycle 上限内，8 PE 后的 Linear 阶段已为
+37,128,842 cycle，单独就超出门限 91,805 cycle。因此非 Linear 阶段不能作为串行附加项；
+必须消除逐算子 Runtime 启停和 DDR 往返，并把它们嵌入权重流的等待窗口或与下一段
+权重预取重叠。
 
 ## 5 SoC 周期分析
 
@@ -190,30 +196,35 @@ cycle（4.11%）**。即使完全消除所有“无引擎 active”周期，47,6
 会增加约 4000 万周期，完整 SoC 不可能达到 2.1 token/s。SoC 达标必须以静态整图程序、
 L1 数据驻留、成组 Attention 和真实 KV cache 为前提。
 
-## 6 完整 prompt 的正确性问题
+## 6 完整 prompt 的正确性与 TTFT
 
-完整 30-token prompt 运行了 5070 个 Linear 和 13080 个 segment。仅 Linear 累计为
-1,094,803,140 cycle，即 100 MHz 下 10.948 s。该次运行发生在非 Linear 计数修正前，
-日志中的 1,094,931,286 cycle 少算了前 45419 次非 Linear 调用，不能用于完整 prompt
-性能验收。
+新的 INT16 Decoder 输出路径完整执行 30 个 prompt 位置、5070 个 Linear 和
+13080 个 segment。最终输出 token ID **108386（“你好”）**，与官方 AWQ Python
+oracle 一致。这证明 CModel 自行生成的 Q/K/V、KV cache、Attention、MLP 和残差状态已能在
+整个 prompt 上保持首 token top-1 正确。
 
-最终位置输出 token ID 102056“如果你”，没有匹配官方 token ID 108386“你好”。单独
-运行最终位置并使用官方 prefix KV 时可以输出 108386，说明误差主要在前 29 个位置生成
-的 KV 状态和 Attention 结果中逐层累积。最差诊断包括 `layer8.qk.h0`，cosine 为
-0.935267、最大绝对误差为 9.017246；若干 `layer11.pv` 结果的 cosine 低于 0.98。
-下一轮正确性修复应按位置、层、Head 保存 QK、Softmax、PV 和 KV 检查点，定位第一个
-超过阈值的位置，不能只比较最终 token。
+表 5  完整 30-token prompt 周期
+
+| 阶段 | cycle | TTFT 占比 |
+| --- | ---: | ---: |
+| 5070 个 Linear | 1,113,865,260 | 78.29% |
+| 全部非 Linear 算子 | 308,943,594 | 21.71% |
+| 合计 | **1,422,808,854** | 100.00% |
+
+100 MHz 下 TTFT 为 **14.228 s**，prefill 吞吐约为 **2.108 prompt token/s**。这个路径为了
+精确对比每个 causal 位置，对 30 个位置各自执行一次 M=1 解码图，因而 Linear 权重被重复
+读取 30 次。正式 prefill 必须用 M>1 分块执行每层，让一次权重装入服务多个 prompt token；
+当前 TTFT 用于正确性回归，不能作为最终 prefill 实现的性能验收值。
 
 ## 7 后续性能验收顺序
 
-1. 修复完整 prompt 的 KV 与 Attention 数值，使“你好”的最终 token ID 稳定为 108386；
-2. 把非 Linear 周期改为逐次累计并加入自动回归，禁止再次用最后一次调用的计数代替总和；
-3. 增加 local-address page 配置，使计算引擎能够直接消费 1 MiB 以上的驻留张量；
-4. 生成连续整图 NPU 程序，先在 CModel 达到正确 token 和不超过 37,037,037 cycle；
-5. 在启用 DDR 时序模型的 SoC 上输出相同 token，不超过 47,619,048 cycle；
-6. 在下一 token 推理启动后，由 CPU 经 UART 输出上一个 token，使串口输出与 NPU 工作
+1. 将逐位置重算的 prompt 验证路径改为 M>1 分块 prefill，每层权重只读取一次；
+2. 增加 local-address page 配置，使计算引擎能够直接消费 1 MiB 以上的驻留张量；
+3. 生成连续整图 NPU 程序，先在 CModel 达到正确 token 和不超过 37,037,037 cycle；
+4. 在启用 DDR 时序模型的 SoC 上输出相同 token，不超过 47,619,048 cycle；
+5. 在下一 token 推理启动后，由 CPU 经 UART 输出上一个 token，使串口输出与 NPU 工作
    重叠；
-7. 使用可复用 KV cache 连续完成四轮对话，分别记录首 token、后续 token、上下文增长和
+6. 使用可复用 KV cache 连续完成四轮对话，分别记录首 token、后续 token、上下文增长和
    UART 周期，四轮平均速度保持不低于 2 token/s。
 
 Qwen2.5 验收完成后，再建立 Qwen3.5-0.8B INT4 导出与测试。该模型需要单独实现 Gated
@@ -235,7 +246,7 @@ make qwen25-cmodel-full-token 2>&1 | \
 
 - `.work/logs/qwen25_full_cmodel_nihao_v6_tcl6_by_stage.log`：修正后的单位置分阶段周期；
 - `.work/logs/qwen25_full_cmodel_8pe_grouped_gqa_20260910.log`：8 PE 与分组 GQA 后的正确 token 和周期统计；
-- `.work/logs/qwen25_full_prompt_cmodel_nihao_v6_tcl6.log`：30-token prompt 的逐位置结果；
+- `.work/logs/qwen25_full_prompt_cmodel_8pe_grouped_gqa_int16_20260910.log`：INT16 Decoder 输出下 30-token prompt 的正确首 token 和完整周期；
 - `.work/logs/qwen25_awq_python_gpu_multiturn_4x32.log`：官方 Python 四轮 token 序列；
 - `.work/logs/qwen25_awq_cpu_multiturn_4x32.log`：C++ CPU 四轮 token 序列；
 - `docs/Qwen2.5-0.5B-INT4原生NPU部署与验证.md`：已提交的 staged SoC 结果与复现命令；

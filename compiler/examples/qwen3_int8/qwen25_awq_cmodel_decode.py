@@ -174,10 +174,22 @@ class CModelStream:
             "fixed_cycles": 0,
         }
 
-    def execute(self, segment_index: int, activation: np.ndarray, outputs: int) -> np.ndarray:
+    def execute(
+        self,
+        segment_index: int,
+        activation: np.ndarray,
+        output_elements: int,
+        output_dtype: str,
+    ) -> np.ndarray:
         activation_i8 = np.ascontiguousarray(activation, dtype=np.int8).reshape(-1)
+        numpy_dtype = {"int8": np.int8, "int16": np.int16}.get(output_dtype)
+        if numpy_dtype is None:
+            raise CModelDecodeError(
+                f"CModel stream does not support {output_dtype} Linear output"
+            )
+        output_bytes = output_elements * np.dtype(numpy_dtype).itemsize
         request = struct.pack(
-            "<IIII", _REQUEST_MAGIC, segment_index, activation_i8.nbytes, outputs
+            "<IIII", _REQUEST_MAGIC, segment_index, activation_i8.nbytes, output_bytes
         )
         assert self.process.stdin is not None and self.process.stdout is not None
         self.process.stdin.write(request)
@@ -189,12 +201,14 @@ class CModelStream:
         cycles, core, dma, matrix = values[4:8]
         if magic != _RESPONSE_MAGIC:
             raise CModelDecodeError("CModel runner returned an invalid response magic")
-        if status != 0 or output_bytes != outputs:
+        if status != 0 or output_bytes != output_elements * np.dtype(numpy_dtype).itemsize:
             raise CModelDecodeError(
                 f"CModel segment {segment_index} failed: status={status}, "
-                f"output_bytes={output_bytes}, expected={outputs}"
+                f"output_bytes={output_bytes}, expected_elements={output_elements}"
             )
-        result = np.frombuffer(_read_exact(self.process.stdout, output_bytes), dtype=np.int8).copy()
+        result = np.frombuffer(
+            _read_exact(self.process.stdout, output_bytes), dtype=numpy_dtype
+        ).copy()
         self.cycles += cycles
         self.core_active_cycles += core
         self.dma_active_cycles += dma
@@ -261,12 +275,16 @@ class LinearCModelSubstitution:
             raise CModelDecodeError(f"{name} executed more than once at the decode position")
         self.activations[linear_index] = activation.copy()
         input_saturation = float(np.mean(np.abs(activation.astype(np.int16)) == 127))
-        quantized = np.empty(int(plan["n"]), dtype=np.int8)
+        output_dtype = str(plan.get("output_dtype", "int8"))
+        numpy_dtype = {"int8": np.int8, "int16": np.int16}.get(output_dtype)
+        if numpy_dtype is None:
+            raise CModelDecodeError(f"{name} has unsupported output dtype {output_dtype}")
+        quantized = np.empty(int(plan["n"]), dtype=numpy_dtype)
         for segment_index in self.segments_by_linear[linear_index]:
             segment = self.document["segments"][segment_index]
             first, stop = (int(item) for item in segment["columns"])
             quantized[first:stop] = self.stream.execute(
-                segment_index, activation, stop - first
+                segment_index, activation, stop - first, output_dtype
             )
         output = quantized.astype(np.float32) * float(plan["output_scale"])
         with self.torch.inference_mode():

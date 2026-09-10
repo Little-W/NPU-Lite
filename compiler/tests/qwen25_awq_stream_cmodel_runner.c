@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define L1_BYTES (1024u * 1024u)
+#define L1_BYTES (1536u * 1024u)
 #define REGION_BYTES (1024u * 1024u)
 #define DDR_BYTES (5u * REGION_BYTES)
 #define INDEX_HEADER_BYTES 16u
@@ -121,7 +121,7 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
                        uint32_t activation_bytes, uint8_t *output,
                        uint32_t activation_l1_base,
                        uint32_t output_l1_base, uint32_t output_column_start,
-                       uint32_t output_bytes)
+                       uint32_t output_elements, uint32_t output_element_bytes)
 {
     uint64_t bases[6] = {0u, 0u, REGION_BYTES, 2u * REGION_BYTES,
                          3u * REGION_BYTES, 4u * REGION_BYTES};
@@ -163,11 +163,16 @@ static int run_segment(npu_model_t *model, npu_config_t *config, uint8_t *l1,
         }
         command_start += batch;
     }
-    for (command_start = 0u; command_start < output_bytes; ++command_start) {
+    for (command_start = 0u; command_start < output_elements; ++command_start) {
         uint32_t column = output_column_start + command_start;
         uint32_t tile = column / 16u;
         uint32_t lane = column % 16u;
-        output[command_start] = l1[output_l1_base + tile * 64u + lane];
+        uint32_t byte;
+        for (byte = 0u; byte < output_element_bytes; ++byte) {
+            output[command_start * output_element_bytes + byte] =
+                l1[output_l1_base + tile * 64u +
+                   lane * output_element_bytes + byte];
+        }
     }
     return 0;
 }
@@ -227,6 +232,7 @@ int main(int argc, char **argv)
         uint64_t command_offset, weight_offset, parameter_offset;
         uint32_t command_bytes, weight_bytes, parameter_bytes;
         uint32_t column_start, column_stop, output_bytes;
+        uint32_t output_elements, output_element_bytes;
         uint32_t output_l1_base;
         int status;
         size_t first = fread(request, 1u, REQUEST_BYTES, stdin);
@@ -260,14 +266,18 @@ int main(int argc, char **argv)
         column_start = load_u32(record + 36u);
         column_stop = load_u32(record + 40u);
         output_l1_base = load_u32(record + 44u);
-        output_bytes = column_stop >= column_start
+        output_elements = column_stop >= column_start
             ? column_stop - column_start : UINT32_MAX;
+        output_element_bytes = output_elements != 0u &&
+            requested_output_bytes % output_elements == 0u
+            ? requested_output_bytes / output_elements : 0u;
+        output_bytes = requested_output_bytes;
         status = (
             command_bytes == 0u || command_bytes % 16u != 0u ||
             column_stop > REGION_BYTES ||
             output_l1_base > L1_BYTES ||
             column_stop / 16u > (L1_BYTES - output_l1_base) / 64u ||
-            output_bytes != requested_output_bytes ||
+            (output_element_bytes != 1u && output_element_bytes != 2u) ||
             weight_bytes > REGION_BYTES || parameter_bytes > REGION_BYTES ||
             !range_valid(command_offset, command_bytes, command_image.bytes) ||
             !range_valid(weight_offset, weight_bytes, weight_image.bytes) ||
@@ -278,7 +288,7 @@ int main(int argc, char **argv)
             parameter_image.data + parameter_offset, parameter_bytes,
             activation, activation_bytes, output, activation_l1_base,
             output_l1_base,
-            column_start, output_bytes);
+            column_start, output_elements, output_element_bytes);
         store_u32(response, RESPONSE_MAGIC);
         store_u32(response + 4u, (uint32_t)status);
         store_u32(response + 8u, output_bytes);

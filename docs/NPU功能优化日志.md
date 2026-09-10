@@ -1054,3 +1054,20 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   **2.082331 token/s**。DMA active 由 81,352,064 降为 **47,100,800 cycle**，减少
   **42.10%**，超过 30% 专项目标；但仍占总周期 98.08%，尚未通过 2.7 token/s 的
   37,037,037-cycle CModel 门限。
+
+## 2026-09-10：Qwen2.5 Decoder INT16 中间输出与完整 prompt 正确性
+
+- 168 个 Decoder Linear 继续使用 AWQ INT4 权重和 INT8 activation 乘法，但将投影结果
+  改为 INT16 写回；后续 Matrix 输入前再按编译期 scale 重量化为 INT8。LM Head 仍保持
+  INT8 tiled logits，因此 Argmax 布局和词表路径不变。新制品
+  `qwen25_awq_w4a8_composition_v7` 包含 168 个 INT16 Linear 和 1 个 INT8 LM Head，
+  SHA-256 为 `e84c70617cc59023ca0c81aba4b3c8909eaf80761a24d03d86f5aae784337b94`。
+- CModel stream runner 支持按 segment 元数素数读回 INT8 或 INT16，并按 Matrix 64-byte tile
+  布局提取有效 lane。compositor 与真实 segment CModel 回归 **9/9** 通过。
+- 使用 30-token 官方 chat template 完整处理输入“你好”，CModel 自行生成每个位置的
+  Q/K/V、KV cache、Attention、MLP 和残差状态，最终输出 token ID **108386**、文本
+  **“你好”**，与官方 AWQ Python oracle 一致。旧 INT8 中间输出在同一测试中会误出
+  102056“如果你”，说明该修改消除了 prompt 内的累计重量化偏差。
+- 完整 prompt 的 Linear 周期为 1,113,865,260，非 Linear 周期为 308,943,594，
+  TTFT 合计 **1,422,808,854 cycle / 14.228 s@100 MHz**。当前正确性路径对每个 causal
+  位置逐次运行 M=1 图，权重重复读取 30 次；下一步使用 M>1 分块 prefill 复用权重。

@@ -153,12 +153,13 @@ def _real_composition() -> Path | None:
     if primary is not None:
         roots.append(primary)
     for root in roots:
-        candidate = (
-            root
-            / ".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v1"
-        )
-        if (candidate / "composition.json").is_file():
-            return candidate
+        for version in ("v7", "v1"):
+            candidate = (
+                root
+                / f".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_{version}"
+            )
+            if (candidate / "composition.json").is_file():
+                return candidate
     return None
 
 
@@ -210,6 +211,15 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             self.assertEqual(result["coverage"]["segment_count"], 1)
             self.assertEqual(result["coverage"]["matrix_command_count"], 2)
             self.assertEqual(result["coverage"]["linear_with_bias_count"], 1)
+            self.assertEqual(result["linears"][0]["output_dtype"], "int16")
+            self.assertAlmostEqual(
+                result["linears"][0]["output_scale"],
+                0.125 * 127.0 / 32767.0,
+            )
+            self.assertEqual(
+                result["segments"][0]["runtime_io"]["output"]["dtype"],
+                "int16",
+            )
             self.assertTrue(verify_composition_hash(result))
             self.assertEqual(result["execution_contract"]["cpu_tensor_copy_operations"], 0)
             self.assertEqual(result["execution_contract"]["numeric_fallback_operations"], 0)
@@ -392,6 +402,10 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["linear_count"], 169)
         self.assertEqual(result["coverage"]["lm_head_linear_count"], 1)
         self.assertEqual(result["linears"][-1]["name"], "lm_head")
+        self.assertTrue(
+            all(linear["output_dtype"] == "int16" for linear in result["linears"][:-1])
+        )
+        self.assertEqual(result["linears"][-1]["output_dtype"], "int8")
         self.assertEqual(result["coverage"]["linear_with_bias_count"], 72)
         self.assertEqual(result["execution_contract"]["cpu_tensor_copy_operations"], 0)
         self.assertEqual(result["execution_contract"]["numeric_fallback_operations"], 0)
@@ -419,6 +433,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                 document_count += 1
                 document = json.loads(line)
                 previous_names: set[str] = set()
+                initialized_output_tiles: set[str] = set()
                 for operation in document["operations"]:
                     self.assertIn(operation["engine"], ("dma", "matrix"))
                     self.assertTrue(
@@ -428,11 +443,13 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
                         )
                     )
                     if operation["opcode"] == "DIRECT_GEMM":
-                        expected_accumulate = has_bias or "_g0.direct_gemm" not in operation["name"]
+                        tile_name = operation["name"].split(".")[-2].split("_g", 1)[0]
+                        expected_accumulate = has_bias or tile_name in initialized_output_tiles
                         self.assertEqual(
                             operation["fields"]["matrix"]["accumulate_c"],
                             expected_accumulate,
                         )
+                        initialized_output_tiles.add(tile_name)
                     previous_names.add(operation["name"])
         self.assertEqual(document_count, result["coverage"]["segment_count"])
 
