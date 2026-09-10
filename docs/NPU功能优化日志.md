@@ -1272,3 +1272,24 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 上述仍是 oracle activation staged 性能验收，证明 resident DMA 调度与硬件数据通路
   正确且跨过单 token 周期门限；它不替代从 prompt/KV 状态连续执行完整数值图的三轮会话
   验收。
+
+## 2026-09-10：Direct 命令内跨 group PE 遥测累加
+
+- Direct datapath 原来用 `accum_clear` 同时清 PE accumulator 和四个性能计数器。grouped
+  W4A8 每进入一个 K=128 group 都必须清 accumulator，因此任务完成时只保留最后一个
+  group 的 `compute_window`、`active_step`、`active_pe_slots` 和 `available_pe_slots`。
+- 新增 datapath 内部 `perf_clear`，仅由 Direct task 或 array uop 的真实 valid/ready 握手
+  触发。`accum_clear` 继续逐 group 清 accumulator、operand 和 A-cache response/credit，
+  计算控制、数据路径和公开指令 ABI 均未改变。特别保留 A-cache credit 的逐 group 清零，
+  避免把观测逻辑修改传播到供数功能。
+- 严格 grouped golden 与随机 panel backpressure 回归通过。无背压时 K256/896/1024/1280
+  分别累计 512/1,792/2,048/2,560 个 active slot，均与 available slot 相等。与 38-group
+  K4864 支持组合验证时，单命令得到 compute window 1,216、active step 608、
+  active/available slot **9,728/9,728（100%）**；最终 16 列输出逐列一致。
+- Qwen2.5 v9 包含 K896×27,160 和 K4864×1,344，共 241,192 个内部 group。修正后的整
+  token 预期为 compute window 7,718,144、active step 3,859,072、active/available slot
+  **61,745,152/61,745,152**。旧值 7,297,024 等于 28,504 条命令各保留 256 slot，不能
+  用作全模型 PE 工作量；其 100% 比例方向正确，但统计覆盖范围不完整。
+- 完整 Direct engine 在 `xc7a200tfbg484-3` 上以 10 ns 时钟、0.2 ns uncertainty 执行
+  OOC `synth_design + opt_design`，结果为 **WNS +0.355 ns、TNS 0**，满足 100 MHz。
+  `perf_clear` 只进入 64-bit 观测计数器的同步清零端，不进入 Matrix 计算或供数关键路径。

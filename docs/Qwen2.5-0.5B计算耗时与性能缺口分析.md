@@ -408,3 +408,26 @@ hash 为 `cae38a495167c14c0d43e6ea7fe1bb906c543c2da8d0cc3d4d4b5e097e463d5a`。�
 日志为 `.work/qwen25_profile_block_v9_soc_exact.log`。这些数据属于 activation staged
 微基准；最终结论仍要求完整数值图在同一 SoC 会话连续生成三轮 token，并与官方 AWQ
 greedy oracle 逐项硬比较。
+
+## 15 PE telemetry 跨 grouped K 的统计修正
+
+第 11、12 节记录的 8,329,216 和后续 v9 实测的 7,297,024 active slot 都是旧计数器在
+每个内部 K-group 被 `accum_clear` 清零后的结果，分别等于 32,536 和 28,504 条 Matrix
+命令乘以最后一个 group 的 256 slot。它们能证明最后 group 没有 PE slot 气泡，但不能
+代表整条 grouped 命令的计算工作量。
+
+v9 的精确命令分布是 K896×27,160、K4864×1,344。按 `K/128` 计算，共执行 241,192 个
+内部 group；修正后的完整计数应为：
+
+| 指标 | 完整 group 期望值 |
+| --- | ---: |
+| compute window | 7,718,144 cycle |
+| active step | 3,859,072 cycle |
+| active PE slot | 61,745,152 slot |
+| available PE slot | 61,745,152 slot |
+| physical PE slot 利用率 | 100% |
+
+任务级 `perf_clear` 将计数生命周期从单个 K-group 扩展到整条 Direct 命令；逐 group 的
+accumulator、operand 和 A-cache credit 清零保持原语义。K4864 定向测试严格得到
+`1216/608/9728/9728`，与 38 group 的解析值完全一致。该修正只提高性能观测的完整性，
+不改变 Matrix active cycle、token 周期或实际 PE 发射。

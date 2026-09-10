@@ -281,6 +281,8 @@ module npu_matrix_direct_array_engine (
   npu_matrix_direct_array_datapath u_datapath (
     .clk_i(clk_i),
     .reset_n(reset_n),
+    .perf_clear_i((task_valid_i && task_ready_o) ||
+                  (array_uop_valid_i && array_uop_ready_o)),
     .accum_clear_i(accum_clear),
     .accum_restart_i(accum_restart),
     .accum_load_valid_i(accum_load_valid),

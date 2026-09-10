@@ -78,6 +78,7 @@ module tb_npu_matrix_direct_cache_credit;
   npu_matrix_direct_array_datapath dut (
     .clk_i(clk),
     .reset_n(reset_n),
+    .perf_clear_i(accum_clear),
     .accum_clear_i(accum_clear),
     .accum_restart_i(accum_restart),
     .accum_load_valid_i(accum_load_valid),

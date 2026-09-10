@@ -9,6 +9,7 @@
 module npu_matrix_direct_array_datapath (
   input  logic          clk_i,
   input  logic          reset_n,
+  input  logic          perf_clear_i,
   input  logic          accum_clear_i,
   input  logic          accum_restart_i,
   input  logic          accum_load_valid_i,
@@ -762,7 +763,7 @@ module npu_matrix_direct_array_datapath (
       active_step_cycles_o <= 64'd0;
       active_pe_slots_o <= 64'd0;
       available_pe_slots_o <= 64'd0;
-    end else if (accum_clear_i) begin
+    end else if (perf_clear_i) begin
       compute_window_cycles_o <= 64'd0;
       active_step_cycles_o <= 64'd0;
       active_pe_slots_o <= 64'd0;

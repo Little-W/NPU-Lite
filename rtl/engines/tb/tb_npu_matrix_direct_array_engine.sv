@@ -558,10 +558,11 @@ module tb_npu_matrix_direct_array_engine;
                label);
       if (done_progress != 64'd16)
         $fatal(1, "grouped W4A8 requant progress=%0d", done_progress);
-      if (active_step_cycles != 64'd16 ||
-          active_pe_slots != 64'd256 ||
-          (!panel_gaps && (compute_window_cycles != 64'd32 ||
-                           available_pe_slots != 64'd256)) ||
+      if (active_step_cycles != 64'((k_size / 128) * 16) ||
+          active_pe_slots != 64'((k_size / 128) * 256) ||
+          (!panel_gaps &&
+           (compute_window_cycles != 64'((k_size / 128) * 32) ||
+            available_pe_slots != 64'((k_size / 128) * 256))) ||
           (panel_gaps && available_pe_slots < active_pe_slots))
         $fatal(1,
                "grouped W4A8 %s PE counters window=%0d step=%0d active=%0d available=%0d",
