@@ -1549,3 +1549,29 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - artifact 仍固定 `whole_token_executable=false`，但 fail-closed 边界已从
   `layer_0_post_attention_layernorm` 前移到 `layer_1_input_rmsnorm`。本结果证明完整
   layer-0 数值链正确，不代表 24 层首 token、SoC 或多轮性能已经通过。
+
+## 2026-09-10：Qwen2.5 24 层 Attention 编译期固定量化校准
+
+- `qwen25_w4a8_calibration.py` 保持既有
+  `transformer_npu.qwen25_w4a8_calibration.v2` 和 `tensors` 合同，在同一产物新增
+  `transformer_npu.qwen25_attention_static_calibration.v1` 子表。子表按 24 层记录
+  RoPE 后 Q/K、有效因果 QK score、Softmax probability 和 PV/context 的有限范围及
+  固定 scale；执行合同明确 `runtime_dynamic_scale=false`，静态 full-token producer
+  可通过 `attention_static_scales()` fail-closed 读取每层五个常量。
+- 校准直接 hook 模型本次前向实际生成的 RoPE cos/sin，并调用 Transformers Qwen2 的
+  `apply_rotary_pos_emb` 和 `repeat_kv` 重建 QK、Softmax 与 PV；o_proj 输入 hook 作为
+  context 交叉检查。24 层最大 context 重建绝对误差为 **6.4373e-6**，避免不同
+  Transformers 版本把 `rope_theta` 规范化到 `rope_scaling` 后由手写频率公式产生偏差。
+- 在 conda `tf_2_18` 中使用本地 AWQ checkpoint、tokenizer 和“你好”30-token ChatML
+  前缀连续运行两次，两个 JSON 逐字节一致。校准内容 SHA-256 为
+  `75650b87bb03c8d99572e16e1c4bfe1f1aedc6668da5c38ba4616e8f6bbae64e`，文件 SHA-256 为
+  `1938411d547fbcabff25b8697f4276e9c9fade28d312ff1d8fbd9ec1dd0f40c9`，参考首 token
+  仍为 **108386（“你好”）**。24 层 Q/K/score/context scale 范围分别为
+  **[2.81795e-4, 2.57623e-3] / [2.70343e-4, 6.94677e-3] /
+  [3.34009e-4, 5.06054e-2] / [2.46908e-3, 7.65895e-2]**；Softmax 使用语义固定
+  **1/32767**。其中有效 score 绝对最大值达到 **1579.2269**，说明完整 prefill 不能
+  沿用所有层统一的 `1/32` scale。
+- 当前数值覆盖该固定“你好”校准样本的全部 prompt 位置；它为第一版静态 producer 提供
+  可复现常量，但不宣称已经覆盖 4K 长上下文分布。新增 focused tests 覆盖 RoPE/GQA/
+  causal mask/PV 重建、五类 scale、禁止动态 scale 的 consumer 门禁和 hook 覆盖；校准与
+  AWQ compositor 共 **17 项**回归通过。

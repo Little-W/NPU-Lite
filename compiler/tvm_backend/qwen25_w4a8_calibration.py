@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY_ROOT))
@@ -35,7 +34,16 @@ if str(_REPOSITORY_ROOT) not in sys.path:
 
 FORMAT = "transformer_npu.qwen25_w4a8_calibration.v2"
 FORMAT_VERSION = 2
-TOOL_VERSION = "1.1.0"
+TOOL_VERSION = "1.2.0"
+ATTENTION_FORMAT = "transformer_npu.qwen25_attention_static_calibration.v1"
+ATTENTION_FORMAT_VERSION = 1
+ATTENTION_TENSOR_ROLES = (
+    "query_post_rope",
+    "key_post_rope",
+    "qk_score",
+    "softmax_probability",
+    "pv_context",
+)
 REQUIRED_CONDA_ENV = "tf_2_18"
 MODEL_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct-AWQ"
 TOKENIZER_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -208,6 +216,343 @@ class ActivationRangeRecorder:
         return frozenset(self._ranges)
 
 
+def _symmetric_scale(maximum: float, quantized_maximum: int, headroom: float) -> float:
+    if quantized_maximum <= 0:
+        raise Qwen25CalibrationError("quantized maximum must be positive")
+    if not math.isfinite(maximum) or maximum < 0.0:
+        raise Qwen25CalibrationError("tensor maximum must be finite and non-negative")
+    if not math.isfinite(headroom) or headroom < 1.0:
+        raise Qwen25CalibrationError("calibration headroom must be finite and >= 1")
+    result = _f32(max(maximum * headroom / quantized_maximum, _MINIMUM_SCALE))
+    if not math.isfinite(result) or result <= 0.0:
+        raise Qwen25CalibrationError("tensor scale is not a positive binary32 value")
+    return result
+
+
+def _attention_tensor_profile(
+    tensor: Any,
+    *,
+    dtype: str,
+    quantized_maximum: int,
+    headroom: float,
+    observed_element_count: int | None = None,
+    semantic_scale: float | None = None,
+) -> dict[str, Any]:
+    try:
+        import torch
+    except ImportError as error:  # pragma: no cover - CLI dependency error.
+        raise Qwen25CalibrationError("PyTorch is required for calibration") from error
+    values = tensor.detach().to(dtype=torch.float32)
+    if values.numel() == 0:
+        raise Qwen25CalibrationError("attention calibration observed an empty tensor")
+    minimum, maximum = torch.aminmax(values)
+    minimum_value = float(minimum.cpu())
+    maximum_value = float(maximum.cpu())
+    if not math.isfinite(minimum_value) or not math.isfinite(maximum_value):
+        raise Qwen25CalibrationError("attention calibration observed NaN or infinity")
+    absolute_maximum = max(abs(minimum_value), abs(maximum_value))
+    if semantic_scale is None:
+        scale = _symmetric_scale(absolute_maximum, quantized_maximum, headroom)
+        scale_source = "observed_absolute_maximum_with_headroom"
+    else:
+        scale = _f32(semantic_scale)
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise Qwen25CalibrationError("semantic attention scale must be positive")
+        scale_source = "semantic_range"
+    return {
+        "absolute_maximum": _f32(absolute_maximum),
+        "maximum": _f32(maximum_value),
+        "minimum": _f32(minimum_value),
+        "observed_element_count": int(
+            values.numel()
+            if observed_element_count is None
+            else observed_element_count
+        ),
+        "quantization": {
+            "dtype": dtype,
+            "scale": scale,
+            "scale_source": scale_source,
+            "zero_point": 0,
+        },
+        "shape": [int(dimension) for dimension in values.shape],
+        "source_dtype": str(tensor.dtype).removeprefix("torch."),
+    }
+
+
+class AttentionRangeRecorder:
+    """Capture projection results and derive the complete causal attention graph.
+
+    These ranges are calculated once by the model compiler.  Every emitted
+    scale is a constant for later prefill/decode launches; the runtime must not
+    perform a maximum reduction or choose a dynamic scale.
+    """
+
+    def __init__(self) -> None:
+        self._layers: dict[int, dict[str, Any]] = {}
+        self._position_embeddings: tuple[Any, Any] | None = None
+
+    def observe_position_embeddings(self, value: Any) -> None:
+        try:
+            import torch
+        except ImportError as error:  # pragma: no cover - CLI dependency error.
+            raise Qwen25CalibrationError("PyTorch is required for calibration") from error
+        if (
+            not isinstance(value, (tuple, list))
+            or len(value) != 2
+            or not all(isinstance(item, torch.Tensor) for item in value)
+        ):
+            raise Qwen25CalibrationError("RoPE module did not return cosine/sine tensors")
+        cosine, sine = value
+        if cosine.shape != sine.shape or cosine.ndim != 3 or cosine.shape[0] != 1:
+            raise Qwen25CalibrationError("RoPE cosine/sine shape is invalid")
+        if not bool(torch.isfinite(cosine).all()) or not bool(torch.isfinite(sine).all()):
+            raise Qwen25CalibrationError("RoPE cosine/sine contains NaN or infinity")
+        if self._position_embeddings is not None:
+            raise Qwen25CalibrationError("RoPE position embeddings were observed more than once")
+        self._position_embeddings = (
+            cosine.detach().to(dtype=torch.float32, device="cpu").clone(),
+            sine.detach().to(dtype=torch.float32, device="cpu").clone(),
+        )
+
+    def observe(self, layer: int, role: str, value: Any) -> None:
+        try:
+            import torch
+        except ImportError as error:  # pragma: no cover - CLI dependency error.
+            raise Qwen25CalibrationError("PyTorch is required for calibration") from error
+        tensor = _first_tensor(value)
+        if not isinstance(tensor, torch.Tensor) or tensor.numel() == 0:
+            raise Qwen25CalibrationError(
+                f"attention layer {layer} role {role!r} did not observe a tensor"
+            )
+        if not bool(torch.isfinite(tensor).all()):
+            raise Qwen25CalibrationError(
+                f"attention layer {layer} role {role!r} observed NaN or infinity"
+            )
+        layer_values = self._layers.setdefault(layer, {})
+        if role in layer_values:
+            raise Qwen25CalibrationError(
+                f"attention layer {layer} role {role!r} was observed more than once"
+            )
+        layer_values[role] = tensor.detach().to(dtype=torch.float32, device="cpu").clone()
+
+    def layer_profiles(self, config: Any, headroom: float) -> list[dict[str, Any]]:
+        try:
+            import torch
+        except ImportError as error:  # pragma: no cover - CLI dependency error.
+            raise Qwen25CalibrationError("PyTorch is required for calibration") from error
+        query_heads = int(config.num_attention_heads)
+        key_value_heads = int(config.num_key_value_heads)
+        hidden_size = int(config.hidden_size)
+        layer_count = int(config.num_hidden_layers)
+        if query_heads <= 0 or key_value_heads <= 0 or query_heads % key_value_heads:
+            raise Qwen25CalibrationError("attention head geometry is invalid")
+        if hidden_size % query_heads:
+            raise Qwen25CalibrationError("hidden size does not divide attention heads")
+        head_dimension = hidden_size // query_heads
+        rope_scaling = getattr(config, "rope_scaling", None)
+        default_rope = isinstance(rope_scaling, Mapping) and (
+            rope_scaling.get("rope_type", rope_scaling.get("type", "default"))
+            == "default"
+        ) and set(rope_scaling).issubset({"rope_type", "type", "rope_theta"})
+        if rope_scaling not in (None, {}) and not default_rope:
+            raise Qwen25CalibrationError(
+                "Qwen2.5 attention calibration does not support scaled RoPE"
+            )
+        if set(self._layers) != set(range(layer_count)):
+            raise Qwen25CalibrationError(
+                f"attention calibration expected layers 0..{layer_count - 1}, "
+                f"observed {sorted(self._layers)}"
+            )
+        if self._position_embeddings is None:
+            raise Qwen25CalibrationError("attention calibration did not observe RoPE")
+        cosine, sine = self._position_embeddings
+
+        try:
+            from transformers.models.qwen2.modeling_qwen2 import (
+                apply_rotary_pos_emb,
+                repeat_kv,
+            )
+        except ImportError as error:  # pragma: no cover - CLI dependency error.
+            raise Qwen25CalibrationError("Transformers Qwen2 attention is required") from error
+
+        profiles: list[dict[str, Any]] = []
+        for layer in range(layer_count):
+            captured = self._layers[layer]
+            required = {"query_projection", "key_projection", "value_projection", "context"}
+            if set(captured) != required:
+                raise Qwen25CalibrationError(
+                    f"attention layer {layer} roles mismatch: "
+                    f"expected {sorted(required)}, observed {sorted(captured)}"
+                )
+            query = captured["query_projection"]
+            key = captured["key_projection"]
+            value = captured["value_projection"]
+            context = captured["context"]
+            if query.ndim != 3 or query.shape[0] != 1:
+                raise Qwen25CalibrationError("attention calibration requires batch size one")
+            sequence_length = int(query.shape[1])
+            expected_shapes = {
+                "query_projection": (1, sequence_length, query_heads * head_dimension),
+                "key_projection": (1, sequence_length, key_value_heads * head_dimension),
+                "value_projection": (1, sequence_length, key_value_heads * head_dimension),
+                "context": (1, sequence_length, hidden_size),
+            }
+            for role, expected_shape in expected_shapes.items():
+                if tuple(captured[role].shape) != expected_shape:
+                    raise Qwen25CalibrationError(
+                        f"attention layer {layer} role {role!r} shape must be "
+                        f"{expected_shape}, observed {tuple(captured[role].shape)}"
+                    )
+            if tuple(cosine.shape) != (1, sequence_length, head_dimension):
+                raise Qwen25CalibrationError(
+                    "RoPE cosine/sine shape does not match the attention projection"
+                )
+
+            query = query.view(1, sequence_length, query_heads, head_dimension).transpose(1, 2)
+            key = key.view(1, sequence_length, key_value_heads, head_dimension).transpose(1, 2)
+            value = value.view(1, sequence_length, key_value_heads, head_dimension).transpose(1, 2)
+            query_rope, key_rope = apply_rotary_pos_emb(
+                query, key, cosine, sine
+            )
+            repeat = query_heads // key_value_heads
+            key_repeated = repeat_kv(key_rope, repeat)
+            value_repeated = repeat_kv(value, repeat)
+            scores = torch.matmul(query_rope, key_repeated.transpose(2, 3)) / math.sqrt(
+                head_dimension
+            )
+            causal_mask = torch.tril(
+                torch.ones((sequence_length, sequence_length), dtype=torch.bool)
+            ).view(1, 1, sequence_length, sequence_length)
+            valid_scores = scores.masked_select(causal_mask)
+            masked_scores = scores.masked_fill(~causal_mask, float("-inf"))
+            probabilities = torch.softmax(masked_scores, dim=-1)
+            valid_probabilities = probabilities.masked_select(causal_mask)
+            derived_context = torch.matmul(probabilities, value_repeated)
+            derived_context = (
+                derived_context.transpose(1, 2)
+                .contiguous()
+                .view(1, sequence_length, hidden_size)
+            )
+            context_error = float(torch.max(torch.abs(derived_context - context)))
+            if not math.isfinite(context_error) or context_error > 2.0e-4:
+                raise Qwen25CalibrationError(
+                    f"attention layer {layer} derived context differs from model output "
+                    f"by {context_error:.9g}"
+                )
+
+            valid_element_count = (
+                query_heads * sequence_length * (sequence_length + 1) // 2
+            )
+            tensors = {
+                "query_post_rope": _attention_tensor_profile(
+                    query_rope,
+                    dtype="int16",
+                    quantized_maximum=32767,
+                    headroom=headroom,
+                ),
+                "key_post_rope": _attention_tensor_profile(
+                    key_rope,
+                    dtype="int16",
+                    quantized_maximum=32767,
+                    headroom=headroom,
+                ),
+                "qk_score": _attention_tensor_profile(
+                    valid_scores,
+                    dtype="int16",
+                    quantized_maximum=32767,
+                    headroom=headroom,
+                    observed_element_count=valid_element_count,
+                ),
+                "softmax_probability": _attention_tensor_profile(
+                    valid_probabilities,
+                    dtype="int16",
+                    quantized_maximum=32767,
+                    headroom=1.0,
+                    observed_element_count=valid_element_count,
+                    semantic_scale=1.0 / 32767.0,
+                ),
+                "pv_context": _attention_tensor_profile(
+                    derived_context,
+                    dtype="int8",
+                    quantized_maximum=127,
+                    headroom=headroom,
+                ),
+            }
+            profiles.append(
+                {
+                    "context_consistency_max_abs_error": _f32(context_error),
+                    "head_dimension": head_dimension,
+                    "key_value_heads": key_value_heads,
+                    "layer": layer,
+                    "query_heads": query_heads,
+                    "sequence_length": sequence_length,
+                    "tensors": tensors,
+                }
+            )
+        return profiles
+
+
+def install_attention_calibration_hooks(
+    model: Any, recorder: AttentionRangeRecorder
+) -> list[Any]:
+    """Capture Q/K/V projection outputs and the pre-o_proj PV context."""
+
+    modules = dict(model.named_modules())
+    handles: list[Any] = []
+    layer_count = int(model.config.num_hidden_layers)
+    rope_name = "model.rotary_emb"
+    if rope_name not in modules:
+        raise Qwen25CalibrationError(f"model is missing required module {rope_name!r}")
+
+    def rope_hook(_module: Any, _arguments: tuple[Any, ...], output: Any) -> None:
+        recorder.observe_position_embeddings(output)
+
+    handles.append(modules[rope_name].register_forward_hook(rope_hook))
+    for layer in range(layer_count):
+        prefix = f"model.layers.{layer}.self_attn"
+        for leaf, role in (
+            ("q_proj", "query_projection"),
+            ("k_proj", "key_projection"),
+            ("v_proj", "value_projection"),
+        ):
+            name = f"{prefix}.{leaf}"
+            if name not in modules:
+                raise Qwen25CalibrationError(f"model is missing required module {name!r}")
+
+            def output_hook(
+                _module: Any,
+                _arguments: tuple[Any, ...],
+                output: Any,
+                *,
+                current_layer: int = layer,
+                current_role: str = role,
+            ) -> None:
+                recorder.observe(current_layer, current_role, output)
+
+            handles.append(modules[name].register_forward_hook(output_hook))
+
+        output_name = f"{prefix}.o_proj"
+        if output_name not in modules:
+            raise Qwen25CalibrationError(
+                f"model is missing required module {output_name!r}"
+            )
+
+        def input_hook(
+            _module: Any,
+            arguments: tuple[Any, ...],
+            *,
+            current_layer: int = layer,
+        ) -> None:
+            if not arguments:
+                raise Qwen25CalibrationError(
+                    f"attention layer {current_layer} o_proj received no input"
+                )
+            recorder.observe(current_layer, "context", arguments[0])
+
+        handles.append(modules[output_name].register_forward_pre_hook(input_hook))
+    return handles
+
+
 def _layer_index(name: str) -> int | None:
     fields = name.split(".")
     try:
@@ -215,6 +560,76 @@ def _layer_index(name: str) -> int | None:
         return int(fields[position + 1])
     except (ValueError, IndexError):
         return None
+
+
+def _configured_rope_theta(config: Any) -> float:
+    direct = getattr(config, "rope_theta", None)
+    rope_scaling = getattr(config, "rope_scaling", None)
+    if direct is None and isinstance(rope_scaling, Mapping):
+        direct = rope_scaling.get("rope_theta")
+    try:
+        result = float(10000.0 if direct is None else direct)
+    except (TypeError, ValueError) as error:
+        raise Qwen25CalibrationError("RoPE theta is invalid") from error
+    if not math.isfinite(result) or result <= 0.0:
+        raise Qwen25CalibrationError("RoPE theta must be positive and finite")
+    return result
+
+
+def attention_static_scales(
+    calibration: Mapping[str, Any], layer: int
+) -> dict[str, float]:
+    """Read one layer's compile-time constants for a static token producer."""
+
+    attention = calibration.get("attention")
+    if not isinstance(attention, Mapping):
+        raise Qwen25CalibrationError("calibration has no attention section")
+    if (
+        attention.get("format") != ATTENTION_FORMAT
+        or attention.get("format_version") != ATTENTION_FORMAT_VERSION
+    ):
+        raise Qwen25CalibrationError("attention calibration format is unsupported")
+    contract = attention.get("execution_contract")
+    if not isinstance(contract, Mapping) or contract.get("runtime_dynamic_scale") is not False:
+        raise Qwen25CalibrationError("attention calibration must forbid dynamic scale")
+    layers = attention.get("layers")
+    if not isinstance(layers, Sequence) or isinstance(layers, (str, bytes)):
+        raise Qwen25CalibrationError("attention calibration has no layer table")
+    selected = next(
+        (
+            item
+            for item in layers
+            if isinstance(item, Mapping) and item.get("layer") == layer
+        ),
+        None,
+    )
+    if selected is None:
+        raise Qwen25CalibrationError(f"attention calibration layer {layer} is missing")
+    tensors = selected.get("tensors")
+    if not isinstance(tensors, Mapping) or set(tensors) != set(ATTENTION_TENSOR_ROLES):
+        raise Qwen25CalibrationError(
+            f"attention calibration layer {layer} tensor roles are incomplete"
+        )
+    result: dict[str, float] = {}
+    for role in ATTENTION_TENSOR_ROLES:
+        tensor = tensors[role]
+        quantization = tensor.get("quantization") if isinstance(tensor, Mapping) else None
+        if not isinstance(quantization, Mapping) or quantization.get("zero_point") != 0:
+            raise Qwen25CalibrationError(
+                f"attention calibration layer {layer} role {role!r} is invalid"
+            )
+        try:
+            scale = float(quantization["scale"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise Qwen25CalibrationError(
+                f"attention calibration layer {layer} role {role!r} has no scale"
+            ) from error
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise Qwen25CalibrationError(
+                f"attention calibration layer {layer} role {role!r} scale is invalid"
+            )
+        result[role] = scale
+    return result
 
 
 def _is_quantized_linear(name: str, module: Any) -> bool:
@@ -524,7 +939,9 @@ def calibrate(
     # M=1 decode.  Calibrating only the last prompt row clips earlier rows and
     # corrupts the KV cache before the first generated token is evaluated.
     recorder = ActivationRangeRecorder(decode_position_only=False)
+    attention_recorder = AttentionRangeRecorder()
     handles, quantized_linears = install_calibration_hooks(model, recorder)
+    attention_handles = install_attention_calibration_hooks(model, attention_recorder)
     try:
         with torch.inference_mode():
             output = model(
@@ -533,7 +950,10 @@ def calibrate(
                 return_dict=True,
             )
     finally:
+        remove_calibration_hooks(attention_handles)
         remove_calibration_hooks(handles)
+
+    attention_layers = attention_recorder.layer_profiles(model.config, headroom)
 
     token_id = int(torch.argmax(output.logits[0, -1]).item())
     token_text = tokenizer.decode(
@@ -610,11 +1030,29 @@ def calibrate(
             "transformers": transformers.__version__,
         },
         "coverage": {
+            "attention_layer_count": len(attention_layers),
+            "attention_tensor_count": sum(
+                len(layer["tensors"]) for layer in attention_layers
+            ),
             "quantized_linear_count": len(quantized_linears),
             "quantized_linear_names": list(quantized_linears),
             "tensor_count": len(recorder.names),
         },
         "tensors": recorder.tensor_profiles(headroom),
+        "attention": {
+            "format": ATTENTION_FORMAT,
+            "format_version": ATTENTION_FORMAT_VERSION,
+            "execution_contract": {
+                "calibration_scope": "all_prompt_positions_causal_attention",
+                "runtime_dynamic_scale": False,
+                "scale_binding": "compile_time_constant_per_layer_and_tensor_role",
+            },
+            "layers": attention_layers,
+            "rope": {
+                "scaling": None,
+                "theta": _f32(_configured_rope_theta(model.config)),
+            },
+        },
         "reference_first_token": {
             "decode": "greedy_argmax",
             "id": token_id,
@@ -666,7 +1104,9 @@ if __name__ == "__main__":
 
 
 __all__ = [
-    "ActivationRangeRecorder",
+    "ATTENTION_FORMAT",
+    "ATTENTION_FORMAT_VERSION",
+    "ATTENTION_TENSOR_ROLES",
     "DEFAULT_HEADROOM",
     "DEFAULT_PROMPT",
     "DEFAULT_SYSTEM_PROMPT",
@@ -674,10 +1114,14 @@ __all__ = [
     "FORMAT_VERSION",
     "MODEL_REPOSITORY",
     "TOKENIZER_REPOSITORY",
+    "ActivationRangeRecorder",
+    "AttentionRangeRecorder",
     "Qwen25CalibrationError",
     "attach_calibration_hash",
+    "attention_static_scales",
     "calibrate",
     "chat_template_token_ids",
+    "install_attention_calibration_hooks",
     "install_calibration_hooks",
     "remove_calibration_hooks",
     "render_calibration",

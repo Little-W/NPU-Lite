@@ -6,14 +6,20 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 
 from compiler.tvm_backend.qwen25_w4a8_calibration import (
+    ATTENTION_FORMAT,
+    ATTENTION_FORMAT_VERSION,
     ActivationRangeRecorder,
+    AttentionRangeRecorder,
     Qwen25CalibrationError,
     attach_calibration_hash,
+    attention_static_scales,
     chat_template_token_ids,
+    install_attention_calibration_hooks,
     install_calibration_hooks,
     remove_calibration_hooks,
     render_calibration,
@@ -72,16 +78,36 @@ class _TinyBackbone(torch.nn.Module):
         self.embed_tokens = torch.nn.Embedding(8, 4)
         self.layers = torch.nn.ModuleList([_TinyDecoderLayer()])
         self.norm = torch.nn.LayerNorm(4)
+        self.rotary_emb = _TinyRotary()
+
+
+class _TinyRotary(torch.nn.Module):
+    def forward(
+        self, value: torch.Tensor, positions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        shape = (int(value.shape[0]), int(positions.shape[1]), int(value.shape[-1]))
+        return torch.ones(shape), torch.zeros(shape)
 
 
 class _TinyQwen(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
+        self.config = SimpleNamespace(
+            hidden_size=4,
+            num_attention_heads=1,
+            num_key_value_heads=1,
+            num_hidden_layers=1,
+            rope_theta=10000.0,
+            rope_scaling=None,
+        )
         self.model = _TinyBackbone()
         self.lm_head = torch.nn.Linear(4, 8, bias=False)
 
     def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
         value = self.model.embed_tokens(token_ids)
+        self.model.rotary_emb(
+            value, torch.arange(value.shape[1], dtype=torch.long).view(1, -1)
+        )
         for layer in self.model.layers:
             value = layer(value)[0]
         return self.lm_head(self.model.norm(value))
@@ -151,6 +177,115 @@ class Qwen25W4A8CalibrationTests(unittest.TestCase):
         recorder = ActivationRangeRecorder()
         with self.assertRaisesRegex(Qwen25CalibrationError, "NaN or infinity"):
             recorder.observe("bad", "fixture", torch.tensor([float("inf")]))
+
+    def test_attention_profiles_cover_fixed_causal_quantization(self) -> None:
+        config = SimpleNamespace(
+            hidden_size=4,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            num_hidden_layers=1,
+            rope_theta=10000.0,
+            rope_scaling=None,
+        )
+        query = torch.tensor(
+            [[[0.5, -1.0, 0.25, 0.75], [1.0, 0.5, -0.5, 0.25], [-0.5, 1.0, 0.75, -0.25]]]
+        )
+        key = torch.tensor(
+            [[[0.25, -0.75], [1.0, 0.5], [-0.25, 0.75]]]
+        )
+        value = torch.tensor(
+            [[[1.0, -0.5], [0.25, 0.75], [-0.75, 0.5]]]
+        )
+
+        head_dimension = 2
+        positions = torch.arange(3, dtype=torch.float32)
+        dimensions = torch.arange(0, head_dimension, 2, dtype=torch.float32)
+        frequencies = torch.outer(
+            positions, 1.0 / (config.rope_theta ** (dimensions / head_dimension))
+        )
+        rope = torch.cat((frequencies, frequencies), dim=-1).view(1, 1, 3, 2)
+
+        def rotate_half(current: torch.Tensor) -> torch.Tensor:
+            return torch.cat((-current[..., 1:], current[..., :1]), dim=-1)
+
+        query_heads = query.view(1, 3, 2, 2).transpose(1, 2)
+        key_head = key.view(1, 3, 1, 2).transpose(1, 2)
+        query_rope = query_heads * torch.cos(rope) + rotate_half(query_heads) * torch.sin(rope)
+        key_rope = key_head * torch.cos(rope) + rotate_half(key_head) * torch.sin(rope)
+        scores = torch.matmul(
+            query_rope, key_rope.repeat_interleave(2, dim=1).transpose(2, 3)
+        ) / math.sqrt(2)
+        mask = torch.tril(torch.ones((3, 3), dtype=torch.bool)).view(1, 1, 3, 3)
+        probabilities = torch.softmax(scores.masked_fill(~mask, float("-inf")), dim=-1)
+        context = torch.matmul(
+            probabilities,
+            value.view(1, 3, 1, 2).transpose(1, 2).repeat_interleave(2, dim=1),
+        ).transpose(1, 2).contiguous().view(1, 3, 4)
+
+        recorder = AttentionRangeRecorder()
+        recorder.observe(0, "query_projection", query)
+        recorder.observe(0, "key_projection", key)
+        recorder.observe(0, "value_projection", value)
+        recorder.observe(0, "context", context)
+        recorder.observe_position_embeddings(
+            (torch.cos(rope.squeeze(1)), torch.sin(rope.squeeze(1)))
+        )
+        profiles = recorder.layer_profiles(config, headroom=1.05)
+
+        self.assertEqual(len(profiles), 1)
+        profile = profiles[0]
+        self.assertEqual(profile["sequence_length"], 3)
+        self.assertLessEqual(profile["context_consistency_max_abs_error"], 1.0e-7)
+        tensors = profile["tensors"]
+        self.assertEqual(
+            set(tensors),
+            {
+                "query_post_rope",
+                "key_post_rope",
+                "qk_score",
+                "softmax_probability",
+                "pv_context",
+            },
+        )
+        self.assertEqual(tensors["qk_score"]["observed_element_count"], 12)
+        self.assertEqual(tensors["softmax_probability"]["observed_element_count"], 12)
+        self.assertEqual(
+            tensors["softmax_probability"]["quantization"]["scale"],
+            struct.unpack("<f", struct.pack("<f", 1.0 / 32767.0))[0],
+        )
+        self.assertEqual(tensors["pv_context"]["quantization"]["dtype"], "int8")
+        for tensor in tensors.values():
+            self.assertEqual(tensor["quantization"]["zero_point"], 0)
+            self.assertGreater(tensor["quantization"]["scale"], 0.0)
+        document = {
+            "attention": {
+                "format": ATTENTION_FORMAT,
+                "format_version": ATTENTION_FORMAT_VERSION,
+                "execution_contract": {"runtime_dynamic_scale": False},
+                "layers": profiles,
+            }
+        }
+        scales = attention_static_scales(document, 0)
+        self.assertEqual(scales["qk_score"], tensors["qk_score"]["quantization"]["scale"])
+        dynamic = json.loads(json.dumps(document))
+        dynamic["attention"]["execution_contract"]["runtime_dynamic_scale"] = True
+        with self.assertRaisesRegex(Qwen25CalibrationError, "forbid dynamic scale"):
+            attention_static_scales(dynamic, 0)
+
+    def test_attention_hooks_capture_projection_and_context_roles(self) -> None:
+        torch.manual_seed(29)
+        model = _TinyQwen().eval()
+        recorder = AttentionRangeRecorder()
+        handles = install_attention_calibration_hooks(model, recorder)
+        try:
+            with torch.inference_mode():
+                model(torch.tensor([[1, 2, 3]], dtype=torch.long))
+        finally:
+            remove_calibration_hooks(handles)
+        self.assertEqual(
+            set(recorder._layers[0]),
+            {"query_projection", "key_projection", "value_projection", "context"},
+        )
 
     def test_prompt_calibration_includes_every_position(self) -> None:
         values = torch.tensor([[[-80.0, 1.0], [2.0, 3.0]]])
