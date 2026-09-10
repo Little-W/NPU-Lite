@@ -17,6 +17,12 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_axi_read_beat_count_o,
     output logic [63:0] npu_axi_write_request_count_o,
     output logic [63:0] npu_axi_write_beat_count_o,
+    output logic        npu_axi_ar_handshake_o,
+    output logic [63:0] npu_axi_araddr_o,
+    output logic [7:0]  npu_axi_arlen_o,
+    output logic        npu_axi_aw_handshake_o,
+    output logic [63:0] npu_axi_awaddr_o,
+    output logic [7:0]  npu_axi_awlen_o,
     output logic [63:0] npu_matrix_pe_issue_count_o,
     output logic [63:0] npu_matrix_compute_window_cycle_count_o,
     output logic [63:0] npu_matrix_active_step_cycle_count_o,
@@ -58,6 +64,8 @@ module tb_npu_rv64_soc_chat (
         .ITCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_itcm.mem"),
+`elsif NPU_SOC_QWEN25_FULL
+            "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_itcm.mem"),
 `elsif NPU_SOC_QWEN_PROFILE
             "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_itcm.mem"),
 `else
@@ -67,6 +75,8 @@ module tb_npu_rv64_soc_chat (
         .DTCM_INIT_FILE(
 `ifdef NPU_SOC_QWEN25_STAGED
             "soc/sw/apps/qwen25_staged_token/build/qwen25_staged_token_dtcm.mem")
+`elsif NPU_SOC_QWEN25_FULL
+            "soc/sw/apps/qwen25_static_full/build/qwen25_static_full_chat_dtcm.mem")
 `elsif NPU_SOC_QWEN_PROFILE
             "soc/sw/apps/qwen3_chat/build_profile/qwen3_chat_dtcm.mem")
 `else
@@ -89,6 +99,12 @@ module tb_npu_rv64_soc_chat (
     end
 
     assign cpu_if_pc_o = u_dut.u_soc.u_core.u_ifu.u_ifu_ifetch.pc_o;
+    assign npu_axi_ar_handshake_o = u_dut.dma_arvalid && u_dut.dma_arready;
+    assign npu_axi_araddr_o = u_dut.dma_araddr;
+    assign npu_axi_arlen_o = u_dut.dma_arlen;
+    assign npu_axi_aw_handshake_o = u_dut.dma_awvalid && u_dut.dma_awready;
+    assign npu_axi_awaddr_o = u_dut.dma_awaddr;
+    assign npu_axi_awlen_o = u_dut.dma_awlen;
     assign cpu_mcause_o = u_dut.u_soc.u_core.u_csr.mcause;
     assign cpu_instret_o = u_dut.u_soc.u_core.u_csr.minstret;
     assign npu_program_submitted_o = u_dut.u_npu.program_submitted_count;

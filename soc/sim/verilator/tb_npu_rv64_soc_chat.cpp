@@ -20,7 +20,12 @@
 
 namespace {
 
-#ifdef NPU_SOC_QWEN25_STAGED
+#ifdef NPU_SOC_QWEN25_FULL
+constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_FULL_PACKAGE";
+constexpr const char *kPassMarker = "SOC_QWEN25_FULL_PASS ";
+constexpr const char *kFailMarker = "SOC_QWEN25_FULL_FAIL";
+constexpr const char *kLogPrefix = "VERILATOR_SOC_QWEN25_FULL";
+#elif defined(NPU_SOC_QWEN25_STAGED)
 constexpr const char *kPackageEnvironment = "NPU_SOC_QWEN25_PACKAGE";
 constexpr const char *kPassMarker = "SOC_QWEN25_STAGED_PASS\n";
 constexpr const char *kFailMarker = "SOC_QWEN25_STAGED_FAIL";
@@ -39,7 +44,49 @@ const std::uint8_t *package_data;
 std::size_t package_bytes;
 std::uint64_t ddr_reads;
 std::uint64_t ddr_writes;
+std::uint64_t package_kv_first;
+std::uint64_t package_kv_stop;
 std::unordered_map<std::uint64_t, std::uint64_t> ddr_overlay;
+
+struct DdrBurstCounters {
+    std::uint64_t read_requests = 0;
+    std::uint64_t read_bytes = 0;
+    std::uint64_t write_requests = 0;
+    std::uint64_t write_bytes = 0;
+    std::uint64_t kv_read_requests = 0;
+    std::uint64_t kv_read_bytes = 0;
+    std::uint64_t kv_write_requests = 0;
+    std::uint64_t kv_write_bytes = 0;
+};
+
+DdrBurstCounters ddr_bursts;
+
+std::uint32_t load_le32(const std::uint8_t *source)
+{
+    return std::uint32_t(source[0]) | (std::uint32_t(source[1]) << 8U) |
+           (std::uint32_t(source[2]) << 16U) |
+           (std::uint32_t(source[3]) << 24U);
+}
+
+std::uint64_t load_le64(const std::uint8_t *source)
+{
+    std::uint64_t value = 0;
+    for (unsigned int index = 0; index < 8; ++index) {
+        value |= std::uint64_t(source[index]) << (index * 8U);
+    }
+    return value;
+}
+
+std::uint64_t overlap_bytes(std::uint64_t first, std::uint64_t bytes,
+                            std::uint64_t region_first,
+                            std::uint64_t region_stop)
+{
+    const std::uint64_t stop = first > UINT64_MAX - bytes
+        ? UINT64_MAX : first + bytes;
+    const std::uint64_t overlap_first = first > region_first ? first : region_first;
+    const std::uint64_t overlap_stop = stop < region_stop ? stop : region_stop;
+    return overlap_first < overlap_stop ? overlap_stop - overlap_first : 0;
+}
 
 class UartDecoder {
 public:
@@ -91,7 +138,12 @@ public:
 
     std::uint64_t token_count() const
     {
-#ifdef NPU_SOC_QWEN25_STAGED
+#ifdef NPU_SOC_QWEN25_FULL
+        const std::string marker = "SOC_QWEN25_FULL_PASS generated_tokens=";
+        const auto position = transcript_.find(marker);
+        return position == std::string::npos ? 0 :
+            std::strtoull(transcript_.c_str() + position + marker.size(), nullptr, 10);
+#elif defined(NPU_SOC_QWEN25_STAGED)
         return passed() ? 1 : 0;
 #else
         const std::string marker = "SOC_QWEN_CHAT_PERF:tokens=";
@@ -157,6 +209,11 @@ struct ProfileCounters {
     std::uint64_t cpu_instructions = 0;
 };
 
+struct AcceptanceSnapshot {
+    ProfileCounters profile;
+    DdrBurstCounters bursts;
+};
+
 void map_package()
 {
     const char *path = std::getenv(kPackageEnvironment);
@@ -176,6 +233,27 @@ void map_package()
     ::close(descriptor);
     if (mapping == MAP_FAILED) throw std::runtime_error("cannot mmap Qwen package");
     package_data = static_cast<const std::uint8_t *>(mapping);
+#ifdef NPU_SOC_QWEN25_FULL
+    static constexpr char kFullMagic[8] = {'Q', '2', '5', 'F', 'U', 'L', '1', '\0'};
+    static constexpr char kStagedMagic[8] = {'Q', '2', '5', 'S', 'T', 'G', '1', '\0'};
+    if (package_bytes < 256) throw std::runtime_error("Q25FUL1 header is truncated");
+    if (std::memcmp(package_data, kStagedMagic, sizeof(kStagedMagic)) == 0) {
+        throw std::runtime_error("Q25STG1 activation replay is forbidden");
+    }
+    if (std::memcmp(package_data, kFullMagic, sizeof(kFullMagic)) != 0 ||
+        load_le32(package_data + 8) != 1 ||
+        load_le32(package_data + 12) != 256) {
+        throw std::runtime_error("package is not Q25FUL1 version 1");
+    }
+    const std::uint64_t declared_bytes = load_le64(package_data + 72);
+    const std::uint64_t kv_offset = load_le64(package_data + 128);
+    if (declared_bytes != package_bytes || kv_offset >= declared_bytes) {
+        throw std::runtime_error("Q25FUL1 DDR or KV bounds are invalid");
+    }
+    constexpr std::uint64_t kPackageBase = UINT64_C(0x0000001000000000);
+    package_kv_first = kPackageBase + kv_offset;
+    package_kv_stop = kPackageBase + declared_bytes;
+#endif
 }
 
 std::uint64_t max_cycles_from_environment()
@@ -241,6 +319,10 @@ int main(int argc, char **argv)
     ProfileCounters profile_previous;
     bool profile_started = false;
     std::string previous_profile_line;
+    AcceptanceSnapshot full_phase_previous;
+    AcceptanceSnapshot full_turn_begin;
+    bool full_turn_started = false;
+    std::string previous_full_control_line;
     const auto profile_snapshot = [&](std::uint64_t cycle) {
         return ProfileCounters{
             cycle, ddr_reads, ddr_writes,
@@ -269,6 +351,52 @@ int main(int argc, char **argv)
             top.npu_dma_l1_stall_count_o,
             top.cpu_instret_o};
     };
+    const auto acceptance_snapshot = [&](std::uint64_t cycle) {
+        return AcceptanceSnapshot{profile_snapshot(cycle), ddr_bursts};
+    };
+    const auto print_acceptance_delta = [&](const char *kind,
+                                            const std::string &marker,
+                                            const AcceptanceSnapshot &first,
+                                            const AcceptanceSnapshot &last) {
+        const auto delta = [](std::uint64_t current, std::uint64_t previous) {
+            return current - previous;
+        };
+        const auto &a = first.profile;
+        const auto &b = last.profile;
+        const auto &da = first.bursts;
+        const auto &db = last.bursts;
+        const std::uint64_t active_slots =
+            delta(b.matrix_active_pe_slots, a.matrix_active_pe_slots);
+        const std::uint64_t available_slots =
+            delta(b.matrix_available_pe_slots, a.matrix_available_pe_slots);
+        std::cout << "VERILATOR_SOC_QWEN25_FULL_" << kind << ' '
+                  << marker.substr(0, marker.empty() ? 0 : marker.size() - 1U)
+                  << " interval_sim_cycles=" << delta(b.sim_cycles, a.sim_cycles)
+                  << " ddr_read_requests="
+                  << delta(db.read_requests, da.read_requests)
+                  << " ddr_read_bytes=" << delta(db.read_bytes, da.read_bytes)
+                  << " ddr_write_requests="
+                  << delta(db.write_requests, da.write_requests)
+                  << " ddr_write_bytes=" << delta(db.write_bytes, da.write_bytes)
+                  << " kv_read_requests="
+                  << delta(db.kv_read_requests, da.kv_read_requests)
+                  << " kv_read_bytes=" << delta(db.kv_read_bytes, da.kv_read_bytes)
+                  << " kv_write_requests="
+                  << delta(db.kv_write_requests, da.kv_write_requests)
+                  << " kv_write_bytes=" << delta(db.kv_write_bytes, da.kv_write_bytes)
+                  << " commands=" << delta(b.commands, a.commands)
+                  << " dma_done=" << delta(b.dma_done, a.dma_done)
+                  << " matrix_done=" << delta(b.matrix_done, a.matrix_done)
+                  << " complex_done=" << delta(b.complex_done, a.complex_done)
+                  << " pe_active_slots=" << active_slots
+                  << " pe_available_slots=" << available_slots
+                  << " pe_util_ppm="
+                  << (available_slots == 0 ? 0 :
+                      (active_slots * UINT64_C(1000000)) / available_slots)
+                  << " cpu_instructions="
+                  << delta(b.cpu_instructions, a.cpu_instructions)
+                  << '\n' << std::flush;
+    };
     const auto advance_half_cycle = [&]() {
         for (unsigned int ns = 0; ns < 5; ++ns) {
             context.timeInc(1000);
@@ -287,9 +415,71 @@ int main(int argc, char **argv)
         top.clk_i = 1;
         top.eval();
         advance_half_cycle();
+        if (top.npu_axi_ar_handshake_o) {
+            const std::uint64_t bytes =
+                (std::uint64_t(top.npu_axi_arlen_o) + 1U) * 8U;
+            const std::uint64_t kv_bytes = overlap_bytes(
+                top.npu_axi_araddr_o, bytes, package_kv_first, package_kv_stop);
+            ddr_bursts.read_requests++;
+            ddr_bursts.read_bytes += bytes;
+            if (kv_bytes != 0) {
+                ddr_bursts.kv_read_requests++;
+                ddr_bursts.kv_read_bytes += kv_bytes;
+            }
+        }
+        if (top.npu_axi_aw_handshake_o) {
+            const std::uint64_t bytes =
+                (std::uint64_t(top.npu_axi_awlen_o) + 1U) * 8U;
+            const std::uint64_t kv_bytes = overlap_bytes(
+                top.npu_axi_awaddr_o, bytes, package_kv_first, package_kv_stop);
+            ddr_bursts.write_requests++;
+            ddr_bursts.write_bytes += bytes;
+            if (kv_bytes != 0) {
+                ddr_bursts.kv_write_requests++;
+                ddr_bursts.kv_write_bytes += kv_bytes;
+            }
+        }
         if (top.reset_n_i) uart.observe(cycle, top.uart0_txd_o != 0);
         std::string uart_line;
         if (uart.take_line(&uart_line)) {
+#ifdef NPU_SOC_QWEN25_FULL
+            const std::string turn_begin = "SOC_QWEN25_FULL_TURN_BEGIN ";
+            const std::string phase_end = "SOC_QWEN25_FULL_PHASE_END ";
+            const std::string turn_end = "SOC_QWEN25_FULL_TURN_END ";
+            const bool is_control =
+                uart_line.compare(0, turn_begin.size(), turn_begin) == 0 ||
+                uart_line.compare(0, phase_end.size(), phase_end) == 0 ||
+                uart_line.compare(0, turn_end.size(), turn_end) == 0;
+            if (is_control && uart_line != previous_full_control_line) {
+                previous_full_control_line = uart_line;
+                const AcceptanceSnapshot current = acceptance_snapshot(cycle);
+                if (uart_line.compare(0, turn_begin.size(), turn_begin) == 0) {
+                    full_phase_previous = current;
+                    full_turn_begin = current;
+                    full_turn_started = true;
+                } else if (uart_line.compare(0, phase_end.size(), phase_end) == 0) {
+                    if (!full_turn_started) {
+                        std::cerr << kLogPrefix
+                                  << "_PROTOCOL_FAIL phase before turn\n";
+                        top.final();
+                        return 1;
+                    }
+                    print_acceptance_delta("PHASE_COUNTERS", uart_line,
+                                           full_phase_previous, current);
+                    full_phase_previous = current;
+                } else {
+                    if (!full_turn_started) {
+                        std::cerr << kLogPrefix
+                                  << "_PROTOCOL_FAIL end before turn\n";
+                        top.final();
+                        return 1;
+                    }
+                    print_acceptance_delta("TURN_COUNTERS", uart_line,
+                                           full_turn_begin, current);
+                    full_turn_started = false;
+                }
+            }
+#endif
             const std::string begin_marker = "SOC_QWEN_PROFILE_BEGIN:";
             const std::string layer_marker = "SOC_QWEN_LAYER_PROFILE:";
             if (uart_line.compare(0, begin_marker.size(), begin_marker) == 0) {
@@ -463,6 +653,14 @@ int main(int argc, char **argv)
                       << " host_token_per_s="
                       << (wall_seconds == 0.0 ? 0.0 : tokens / wall_seconds)
                       << " ddr_reads=" << ddr_reads
+                      << " ddr_read_requests=" << ddr_bursts.read_requests
+                      << " ddr_read_bytes=" << ddr_bursts.read_bytes
+                      << " ddr_write_requests=" << ddr_bursts.write_requests
+                      << " ddr_write_bytes=" << ddr_bursts.write_bytes
+                      << " kv_read_requests=" << ddr_bursts.kv_read_requests
+                      << " kv_read_bytes=" << ddr_bursts.kv_read_bytes
+                      << " kv_write_requests=" << ddr_bursts.kv_write_requests
+                      << " kv_write_bytes=" << ddr_bursts.kv_write_bytes
                       << " accepted=" << top.npu_command_accept_count_o
                       << " dma_done=" << top.npu_dma_done_count_o
                       << " matrix_done=" << top.npu_matrix_done_count_o

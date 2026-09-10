@@ -57,6 +57,14 @@ SOC_QWEN25_STAGED_APP := soc/sw/apps/qwen25_staged_token
 NPU_SOC_QWEN25_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_soc_staged_token_v7.bin
 QWEN25_STAGED_MAX_CYCLES ?= 50000000
 QWEN25_STAGED_PROGRESS_CYCLES ?= 1000000
+SOC_QWEN25_FULL_OBJ := $(PROJECT_ROOT)/.work/soc_qwen25_full_obj
+SOC_QWEN25_FULL_APP := soc/sw/apps/qwen25_static_full
+NPU_SOC_QWEN25_FULL_PACKAGE ?= $(PROJECT_ROOT)/.work/qwen2_5_0_5b_int4/qwen25_static_full_three_turn.bin
+NPU_SOC_QWEN25_FULL_MANIFEST ?= $(NPU_SOC_QWEN25_FULL_PACKAGE).json
+QWEN25_FULL_ORACLE ?= $(PROJECT_ROOT)/compiler/tests/data/qwen25_awq_oracle_three_turn_long.json
+QWEN25_FULL_ORACLE_SOURCE ?= $(PROJECT_ROOT)/.work/logs/qwen25_python_gpu_three_turn_1023_trace_20260910.log
+QWEN25_FULL_MAX_CYCLES ?= 1000000000000
+QWEN25_FULL_PROGRESS_CYCLES ?= 1000000
 SOC_CHAT_VCS_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs
 SOC_CHAT_VCS_SIMV := $(SOC_CHAT_VCS_DIR)/simv
 SOC_CHAT_VCS_FGP_DIR := $(PROJECT_ROOT)/.work/soc_npu_chat_vcs_fgp
@@ -111,6 +119,8 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-chat-profile \
 	qwen25-staged-software lint-qwen25-staged sim-qwen25-staged-build \
 	sim-qwen25-staged \
+	qwen25-full-software qwen25-full-preflight lint-qwen25-full \
+	sim-qwen25-full-build sim-qwen25-full \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
 	qwen-profile-tools-test \
@@ -327,6 +337,48 @@ sim-qwen25-staged: sim-qwen25-staged-build
 		NPU_SOC_MAX_CYCLES=$(QWEN25_STAGED_MAX_CYCLES) \
 		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_STAGED_PROGRESS_CYCLES) \
 		$(SOC_QWEN25_STAGED_OBJ)/Vtb_npu_rv64_soc_chat
+
+qwen25-full-software:
+	$(MAKE) -C $(PROJECT_ROOT)/$(SOC_QWEN25_FULL_APP) all
+
+qwen25-full-preflight:
+	@test -f "$(NPU_SOC_QWEN25_FULL_PACKAGE)"
+	@test -f "$(NPU_SOC_QWEN25_FULL_MANIFEST)"
+	@test -f "$(QWEN25_FULL_ORACLE_SOURCE)"
+	cd $(PROJECT_ROOT) && $(PYTHON) -m \
+		compiler.tvm_backend.qwen25_soc_three_turn_acceptance \
+		--oracle "$(QWEN25_FULL_ORACLE)" \
+		--package "$(NPU_SOC_QWEN25_FULL_PACKAGE)" \
+		--manifest "$(NPU_SOC_QWEN25_FULL_MANIFEST)" \
+		--oracle-source-log "$(QWEN25_FULL_ORACLE_SOURCE)"
+
+lint-qwen25-full: qwen25-full-software
+	cd $(PROJECT_ROOT) && $(VERILATOR) $(LINT_COMMON) $(ALKAID_DEFINES) \
+		-DNPU_SOC_DDR_DPI -DNPU_SOC_QWEN25_FULL \
+		--top-module tb_npu_rv64_soc_chat \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB)
+
+sim-qwen25-full-build: qwen25-full-software qwen25-full-preflight
+	@mkdir -p $(SOC_QWEN25_FULL_OBJ)
+	cd $(PROJECT_ROOT) && $(VERILATOR) --cc --exe --build --sv --timing \
+		$(VERILATOR_OPT_FLAGS) \
+		-Wall -Wno-fatal -Wno-DECLFILENAME -Wno-TIMESCALEMOD \
+		-Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-PINCONNECTEMPTY \
+		--error-limit 50 $(ALKAID_DEFINES) -DNPU_SOC_DDR_DPI \
+		-DNPU_SOC_QWEN25_FULL \
+		-j $(VERILATOR_BUILD_JOBS) --threads $(VERILATOR_THREADS) \
+		--top-module tb_npu_rv64_soc_chat --Mdir $(SOC_QWEN25_FULL_OBJ) \
+		-f $(INTEGRATION_FILELIST) $(SOC_CHAT_TB) $(SOC_CHAT_CPP) \
+		-CFLAGS "$(VERILATOR_CFLAGS) -DNPU_SOC_QWEN25_FULL" \
+		-LDFLAGS "$(VERILATOR_LDFLAGS)" \
+		-MAKEFLAGS "$(VERILATOR_MAKE_FLAGS)"
+
+sim-qwen25-full: sim-qwen25-full-build
+	cd $(PROJECT_ROOT) && \
+		NPU_SOC_QWEN25_FULL_PACKAGE="$(NPU_SOC_QWEN25_FULL_PACKAGE)" \
+		NPU_SOC_MAX_CYCLES=$(QWEN25_FULL_MAX_CYCLES) \
+		NPU_SOC_PROGRESS_CYCLES=$(QWEN25_FULL_PROGRESS_CYCLES) \
+		$(SOC_QWEN25_FULL_OBJ)/Vtb_npu_rv64_soc_chat
 
 # This deliberately stops after state init and the first decode instruction.
 # Prefer the packager's contiguous image manifest when it is present.  Without

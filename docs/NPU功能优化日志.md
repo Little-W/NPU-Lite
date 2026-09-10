@@ -1470,3 +1470,21 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 确定性 CModel/SoC 数值验收继续显式使用 `QWEN25_SAMPLING_ARGS=--greedy`。采样当前只允许
   CPU reference；NPU 路径不把 151,936-wide logits 后处理转给 CPU，后续须由硬件 token
   selection 指令承接。
+
+## 2026-09-10：Qwen2.5 完整三轮 SoC 验收入口
+
+- 增加独立的 `sim-qwen25-full` 构建与运行目标。入口只接受 `Q25FUL1`，在 Verilator
+  编译前校验包内摘要、完整数值图声明、连续 position 0..1128、至少 1,129-token KV、
+  三轮官方 AWQ oracle 日志 SHA-256，以及 CPU 大张量处理为 0；`Q25STG1` 激活回放包会
+  在启动前被拒绝。
+- 裸机程序保持同一 NPU session 和 KV ring，按 46/33/29 个 prompt delta 和 61/83/94 个
+ 官方 token 运行三轮。第三轮 index 4 仅允许已批准的 20412/99461 平局分支；随后必须
+  正常生成 stop token。每个 token 完成后立即输出 UART token ID，轮次和 prefill/decode
+  边界也通过 UART 上报。
+- SoC 测试台固定 `ENABLE_DDR_SIM=1`、`DDR_SIM_ENABLE_TIMING=1`，新增按阶段/轮次统计的
+  DDR burst、KV 读写字节、命令完成数、PE active/available slot 和 CPU 指令数。该入口的
+  软件交叉编译和 11 项 package/runtime/contract 测试已经通过。
+- 验收顺序调整为先完成真实全图和可连续对话的功能基线，再测完整版本的 DDR/KV 性能并
+  优化到目标值。现有 2.177302 token/s 仍只代表 staged 单 token，不能作为完整部署的
+  2.1 token/s 结论。当前 `Q25FUL1` 生产器尚未完成全图，所以本项没有宣称三轮 RTL
+  仿真已经启动或通过。
