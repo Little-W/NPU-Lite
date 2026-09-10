@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <iostream>
@@ -72,6 +73,60 @@ constexpr std::string_view kQwen25DefaultSystemPrompt =
 
 [[noreturn]] void fail(const std::string &message) {
   throw std::runtime_error(message);
+}
+
+std::size_t requested_logit_topk() {
+  const char *setting = std::getenv("QWEN_CHAT_LOGITS_TOPK");
+  if (setting == nullptr || setting[0] == '\0' || setting[0] == '0') {
+    return 0;
+  }
+  char *end = nullptr;
+  errno = 0;
+  const unsigned long value = std::strtoul(setting, &end, 10);
+  if (errno != 0 || end == setting || *end != '\0' || value == 0UL ||
+      value > 32UL) {
+    fail("QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32");
+  }
+  return static_cast<std::size_t>(value);
+}
+
+void trace_logit_topk(const std::vector<float> &logits, std::size_t index,
+                      std::size_t position) {
+  const std::size_t count = std::min(requested_logit_topk(), logits.size());
+  if (count == 0U) {
+    return;
+  }
+  struct RankedLogit {
+    float value;
+    std::uint32_t token;
+  };
+  const auto better = [](const RankedLogit &left, const RankedLogit &right) {
+    return left.value > right.value ||
+           (left.value == right.value && left.token < right.token);
+  };
+  std::vector<RankedLogit> top;
+  top.reserve(count);
+  for (std::size_t token = 0; token < logits.size(); ++token) {
+    const RankedLogit candidate{
+        logits[token], static_cast<std::uint32_t>(token)};
+    const auto position_in_top =
+        std::lower_bound(top.begin(), top.end(), candidate, better);
+    if (position_in_top != top.end() || top.size() < count) {
+      top.insert(position_in_top, candidate);
+      if (top.size() > count) {
+        top.pop_back();
+      }
+    }
+  }
+  std::cerr << "QWEN_CHAT_LOGITS_TOPK index=" << index
+            << " position=" << position << " count=" << count;
+  for (std::size_t rank = 0; rank < top.size(); ++rank) {
+    std::cerr << " rank" << rank << "_id=" << top[rank].token
+              << " rank" << rank << "_logit="
+              << std::setprecision(std::numeric_limits<float>::max_digits10)
+              << top[rank].value;
+  }
+  std::cerr << '\n' << std::flush;
 }
 
 std::size_t aligned(std::size_t value) {
@@ -2638,6 +2693,7 @@ public:
       const std::uint32_t think_end = package_.config().has_thinking_tokens
           ? package_.token_id("</think>") : 0U;
       for (std::size_t index = 0; index < options_.max_new_tokens; ++index) {
+        trace_logit_topk(logits, index, cached_tokens_.size());
         const std::uint32_t token = linear_.argmax(logits);
         if (std::getenv("QWEN_CHAT_TOKEN_TRACE") != nullptr) {
           std::cerr << "QWEN_CHAT_TOKEN_TRACE index=" << index

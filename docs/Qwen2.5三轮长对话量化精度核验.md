@@ -50,12 +50,34 @@ logit 被整数误差翻转。必须在该位置保存两条路径的 logits mar
 CPU 第三轮虽然仍产生可读中文，但不能作为 NPU 的正确 token oracle。后续 CModel 和 SoC
 必须以 Python GPU 的 238-token 序列为基准，并在第三轮 index 4 前后重点采集检查点。
 
+### 2.1 首个分歧的 top-k 复核
+
+CPU 与 Python 增加只读的 `QWEN_CHAT_LOGITS_TOPK=5` 诊断后，第三轮首个分歧位置的结果为：
+
+| 后端 | token 20412 logit | token 99461 logit | 两者差值 | 选择结果 |
+| --- | ---: | ---: | ---: | ---: |
+| Python GPU FP16 | 18.6875 | 18.6875 | 0 | 20412 |
+| C++ AWQ affine CPU | 18.6906796 | 18.6939945 | 0.0033149 | 99461 |
+
+Python 的两个候选在模型输出 FP16 精度下完全同值，`argmax` 按最小索引选择 20412；CPU 参考
+实现保留 FP32 激活并使用双精度局部累加，微小的计算次序差使 99461 高出 0.0033149。该证据
+说明第三轮分歧是确定性 token 门槛失败，但尚不能归因于静态 W4A8 精度下降。当前静态 W4A8
+标定文件只覆盖一次“你好”前向，这仍是独立风险；它不参与 AWQ affine CPU 参考执行，不能
+用于解释这次 CPU/Python 分歧。
+
+曾尝试只在 CPU 最终 `argmax` 前把 FP32 logits 转成 FP16。该方法在第一轮 index 15 就把
+CPU 的 18.6790886/18.6696854 合并成同一个 FP16 值并错误选择 token 35946，而 Python 此处
+仍选择 token 73670。因此该候选已判负并回退。后续只能对齐完整前向的运算精度和算子次序，
+不能靠最终输出舍入修补。
+
 ## 3. 可复核日志
 
 | 文件 | SHA-256 | 用途 |
 | --- | --- | --- |
 | `.work/logs/qwen25_cpu_three_turn_1023_trace_20260910.log` | `57bc9962a0f2c39d873b1d7c9c74e393a366a0b8ed5e3cb177bddf7b203e0d0c` | CPU 逐 token trace |
 | `.work/logs/qwen25_python_gpu_three_turn_1023_trace_20260910.log` | `2f3e651838f4f64d54ed85aa82648c02c4840e5d5b4b7b430c1070d60146f0d3` | Python GPU AWQ oracle trace |
+| `.work/logs/qwen25_cpu_three_turn_topk5_20260910.log` | `62cb26439a6c67faf27721611f1ab5eff0e73a36b6009d9b36451bd6a43ff878` | CPU 首分歧 top-5 诊断；取得所需位置后停止 |
+| `.work/logs/qwen25_python_gpu_three_turn_topk5_20260910.log` | `2eee485e70a794692db2f0f557bda1b156d98c801498ef81d800e3521c9bbbfb` | Python GPU 完整三轮 top-5 诊断 |
 | `.work/logs/qwen25_cpu_vs_python_three_turn_1023_20260910.json` | 运行时生成 | 每轮长度和首个分歧摘要 |
 
 日志是本机运行制品，不进入 Git。长期回归需要把 Python token IDs、prompt delta IDs、模型与

@@ -30,6 +30,45 @@ except ImportError:
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 
 
+def requested_logit_topk() -> int:
+    """Return the optional bounded top-k diagnostic width."""
+
+    setting = os.environ.get("QWEN_CHAT_LOGITS_TOPK")
+    if setting is None or setting == "" or setting == "0":
+        return 0
+    try:
+        value = int(setting, 10)
+    except ValueError as error:
+        raise QwenInt8Error(
+            "QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32"
+        ) from error
+    if not 1 <= value <= 32:
+        raise QwenInt8Error("QWEN_CHAT_LOGITS_TOPK must be an integer in 1..32")
+    return value
+
+
+def trace_logit_topk(torch_module: Any, logits: Any, index: int, position: int) -> None:
+    """Write top-k token IDs and logits without changing generation."""
+
+    count = min(requested_logit_topk(), int(logits.shape[-1]))
+    if count == 0:
+        return
+    values, tokens = torch_module.topk(logits, k=count, dim=-1)
+    values_list = values[0].detach().to(dtype=torch_module.float32).cpu().tolist()
+    token_list = tokens[0].detach().cpu().tolist()
+    fields = [
+        "QWEN_PYTHON_LOGITS_TOPK",
+        f"index={index}",
+        f"position={position}",
+        f"count={count}",
+    ]
+    for rank, (token, value) in enumerate(zip(token_list, values_list)):
+        fields.extend(
+            (f"rank{rank}_id={int(token)}", f"rank{rank}_logit={value:.9g}")
+        )
+    print(" ".join(fields), file=sys.stderr, flush=True)
+
+
 class ChatProtocolError(QwenInt8Error):
     """The terminal frontend sent an invalid framed request."""
 
@@ -195,6 +234,12 @@ class CudaConversationEngine:
                 cache = outputs.past_key_values
                 logits = outputs.logits[:, -1, :]
                 for token_index in range(self.max_new_tokens):
+                    trace_logit_topk(
+                        self.torch,
+                        logits,
+                        token_index,
+                        len(prompt_ids) + token_index,
+                    )
                     token_id = int(self.torch.argmax(logits, dim=-1).item())
                     if os.environ.get("QWEN_CHAT_TOKEN_TRACE") is not None:
                         print(

@@ -89,6 +89,11 @@ K=32 的按算子混合方案曾取得以下结果：
 聊天模板和短上下文路径基本正确，但不能排除第三轮位置的近似误差；当前长对话精度门槛判定为
 未通过。
 
+top-k 诊断进一步显示，Python GPU 的 20412 与 99461 logits 都为 18.6875，在 FP16 输出中
+完全同值；CPU 的对应值为 18.6906796 与 18.6939945，后者只高 0.0033149。分歧来自两种
+参考实现的计算精度和归约次序在平局位置产生不同选择，尚不能据此判定 W4A8 不可用。只在 CPU
+最终 argmax 前转换 FP16 会在第一轮制造新的错误平局，实验已判负并回退。
+
 详细 prompt、日志 SHA-256 和后续检查点计划见
 [Qwen2.5三轮长对话量化精度核验.md](Qwen2.5三轮长对话量化精度核验.md)。CModel 和 SoC 的完整
 数值图尚未执行到三轮结束，不能用分阶段 activation 包的正确 token 或 2.177 token/s 性能
@@ -177,7 +182,7 @@ greedy bring-up 阶段仍以逐 token 一致为硬条件。
 
 | 优先级 | 实验 | 要回答的问题 | 当前状态 |
 | ---: | --- | --- | --- |
-| P0 | Qwen2.5 第三轮首分歧 top-k 与逐层检查点 | 哪一层第一次产生足以翻转 token 的误差 | 待执行 |
+| P0 | Qwen2.5 第三轮首分歧 top-k 与逐层检查点 | 哪一层第一次产生足以翻转 token 的误差 | top-k 已完成；逐层待执行 |
 | P0 | Qwen2.5 完整数值图 CModel 三轮 | NPU 编译结果是否复现 Python oracle | 尚受完整 Attention/层图缺口阻塞 |
 | P0 | Qwen2.5 DDR SoC 三轮 | KV 增长下的精度和周期变化 | 等待完整图后执行 |
 | P1 | 多提示 activation calibration | 现有 scale 是否对长对话覆盖不足 | 待对照单样本与多样本结果 |
@@ -196,4 +201,3 @@ greedy bring-up 阶段仍以逐 token 一致为硬条件。
 4. [SpinQuant: LLM Quantization with Learned Rotations](https://arxiv.org/abs/2405.16406)
 5. [BCQ: Block Clustered Quantization for 4-bit W4A4 LLM Inference](https://arxiv.org/abs/2502.05376)
 6. [QServe: W4A8KV4 Quantization and System Co-design](https://arxiv.org/abs/2405.04532)
-

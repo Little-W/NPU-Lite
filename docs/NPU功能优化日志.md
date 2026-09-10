@@ -1409,3 +1409,14 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   保留原始数据，新文档作为 Qwen3.5 与后续模型共用的结论入口。
 - 当前设计继续保留 4×4 叶乘法器。它同时服务 W4A4、W4A8、INT8 和 INT16；只有 4×8
   候选在相同吞吐、ABI、综合约束和多模型精度门槛下证明更优，才允许替换。
+
+## 2026-09-10：Qwen2.5 跨后端 top-k 精度诊断
+
+- CPU 与 Python GPU 对话后端增加环境变量 `QWEN_CHAT_LOGITS_TOPK=1..32`。启用后逐 token
+  输出绝对 position、候选 token ID 和 logit；默认关闭，不改变正常生成或终端协议。
+- 第三轮 index 4 的 Python GPU top-2 为 20412/99461，logits 均为 18.6875；CPU 对应值为
+  18.6906796/18.6939945，只差 0.0033149。现有分叉属于 FP16 平局附近的参考后端精度差异，
+  不能直接归因于静态 W4A8；严格逐 token 门槛仍保持未通过。
+- “仅在最终 argmax 前把 CPU logits 转 FP16”的候选在第一轮 index 15 产生新分叉，已回退且
+  未提交。后续需要对齐完整前向精度/算子次序，并继续以 Python 238-token trace 作为确定性
+  CModel/SoC contract。
