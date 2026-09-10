@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import types
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, BinaryIO, Sequence
@@ -67,6 +68,64 @@ _DEFAULT_SYSTEM_PROMPT = (
 
 class CModelDecodeError(RuntimeError):
     """The staged Qwen2.5 CModel decode contract could not be satisfied."""
+
+
+def _semantic_validation(
+    actual_token: int,
+    actual_text: str,
+    oracle_token: int,
+    oracle_text: str,
+    expected_quant_token: int | None,
+    expected_quant_text: str | None,
+) -> dict[str, Any]:
+    """Build a text gate in addition to numeric token checks.
+
+    The synchronized quantized CPU backend is the preferred reference when an
+    expected token/text pair is supplied. The native Python result remains a
+    separately reported floating-point quality oracle.
+    """
+
+    has_replacement = "\ufffd" in actual_text
+    has_forbidden_control = any(
+        unicodedata.category(character) == "Cc" and character not in "\t\n\r"
+        for character in actual_text
+    )
+    decoded_text_valid = (
+        bool(actual_text) and not has_replacement and not has_forbidden_control
+    )
+    quant_token_match = (
+        None if expected_quant_token is None else actual_token == expected_quant_token
+    )
+    quant_text_match = (
+        None if expected_quant_text is None else actual_text == expected_quant_text
+    )
+    reference = (
+        "synchronized_quantized_cpu"
+        if expected_quant_token is not None or expected_quant_text is not None
+        else "python_native_oracle"
+    )
+    if reference == "synchronized_quantized_cpu":
+        reference_match = all(
+            match is not False
+            for match in (quant_token_match, quant_text_match)
+        )
+    else:
+        reference_match = actual_token == oracle_token
+    return {
+        "reference": reference,
+        "decoded_text_nonempty": bool(actual_text),
+        "decoded_text_valid_unicode": decoded_text_valid,
+        "has_replacement_character": has_replacement,
+        "has_forbidden_control": has_forbidden_control,
+        "expected_quant_token_id": expected_quant_token,
+        "expected_quant_token_text": expected_quant_text,
+        "quant_token_match": quant_token_match,
+        "quant_text_match": quant_text_match,
+        "python_oracle_token_id": oracle_token,
+        "python_oracle_token_text": oracle_text,
+        "python_oracle_match": actual_token == oracle_token,
+        "passed": decoded_text_valid and reference_match,
+    }
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
@@ -773,6 +832,15 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--prompt", default="你好")
     parser.add_argument("--system-prompt", default=_DEFAULT_SYSTEM_PROMPT)
+    parser.add_argument(
+        "--expected-quant-token-id",
+        type=int,
+        help="token ID produced by the synchronized quantized CPU reference",
+    )
+    parser.add_argument(
+        "--expected-quant-token-text",
+        help="decoded token text produced by the synchronized quantized CPU reference",
+    )
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(
         "--cmodel-ddr-read-latency",
@@ -822,6 +890,12 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--max-cycles must be positive")
     if not 1 <= args.cmodel_ddr_read_latency <= 65535:
         parser.error("--cmodel-ddr-read-latency must be in 1..65535")
+    if args.expected_quant_token_id is not None and not (
+        0 <= args.expected_quant_token_id < 151936
+    ):
+        parser.error("--expected-quant-token-id must be in 0..151935")
+    if args.expected_quant_token_text == "":
+        parser.error("--expected-quant-token-text must not be empty")
     return args
 
 
@@ -956,9 +1030,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         0 if operator_counters is None else operator_counters["cycles"]
     )
     budget_cycles = full_cmodel_cycles if args.full_cmodel_operators else stream.cycles
+    actual_token_text = tokenizer.decode([actual_token], skip_special_tokens=False)
+    oracle_token_text = tokenizer.decode([oracle_token], skip_special_tokens=False)
+    semantic_validation = _semantic_validation(
+        actual_token,
+        actual_token_text,
+        oracle_token,
+        oracle_token_text,
+        args.expected_quant_token_id,
+        args.expected_quant_token_text,
+    )
     report = {
         "actual_token_id": actual_token,
-        "actual_token_text": tokenizer.decode([actual_token], skip_special_tokens=False),
+        "actual_token_text": actual_token_text,
         "cmodel_commands": stream.command_count,
         "cmodel_core_active_cycles": stream.core_active_cycles,
         "cmodel_cycles": stream.cycles,
@@ -972,12 +1056,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             plan.get("name") == "lm_head" for plan in document["linears"]
         ),
         "oracle_token_id": oracle_token,
-        "oracle_token_text": tokenizer.decode([oracle_token], skip_special_tokens=False),
+        "oracle_token_text": oracle_token_text,
         "prompt": args.prompt,
         "prompt_tokens": len(prompt_ids),
         "full_cmodel_operators": args.full_cmodel_operators,
         "full_prompt_cmodel": args.full_prompt_cmodel,
         "staged_top1_match": actual_token == oracle_token,
+        "semantic_validation": semantic_validation,
         "staged_cycle_budget": args.max_cycles,
         "staged_cycle_budget_met": budget_cycles <= args.max_cycles,
         "staged_simulated_token_s_at_100mhz": 100_000_000.0 / stream.cycles,
@@ -1005,7 +1090,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             key=lambda item: (float(item["cosine"]), -float(item["normalized_rmse"])),
         )[:12]
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-    if actual_token != oracle_token:
+    if not semantic_validation["passed"]:
         return 2
     return 0 if budget_cycles <= args.max_cycles else 3
 

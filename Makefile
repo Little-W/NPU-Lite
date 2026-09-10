@@ -77,6 +77,7 @@ QWEN25_CHAT_ARGS ?= --max-new-tokens 1 --max-context-tokens 64
 # not accidentally fall back to greedy decoding and enter repetition loops.
 QWEN25_SAMPLING_ARGS ?= --do-sample --temperature 0.7 --top-p 0.8 --top-k 20 --repetition-penalty 1.1 --seed 42
 QWEN25_CMODEL_FIRST_TOKEN_ARGS ?=
+QWEN25_CMODEL_QUANT_REFERENCE_ARGS ?= --expected-quant-token-id 108386 --expected-quant-token-text 你好
 QWEN25_CHAT_PYTHON_ARGS ?= --max-new-tokens 8 --max-context-tokens 256
 QWEN25_CHAT_PYTHON ?= $(PYTHON_ENV_EXECUTABLE)
 QWEN25_CHAT_CXX ?= c++
@@ -345,6 +346,7 @@ qwen25-cmodel-first-token: qwen25-deploy-package
 			--tokenizer "$(QWEN25_TOKENIZER)" \
 			--composition "$(QWEN25_NPU_COMPOSITION)" \
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
+			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
 qwen25-cmodel-full-token: qwen25-deploy-package
@@ -360,6 +362,7 @@ qwen25-cmodel-full-token: qwen25-deploy-package
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
 			--max-cycles 37037037 --cmodel-ddr-read-latency 6 \
 			--full-cmodel-operators \
+			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
 qwen25-cmodel-full-prompt-token: qwen25-deploy-package
@@ -375,6 +378,7 @@ qwen25-cmodel-full-prompt-token: qwen25-deploy-package
 			--runner "$(QWEN25_AWQ_STREAM_RUNNER)" \
 			--max-cycles 1200000000 --cmodel-ddr-read-latency 6 \
 			--full-prompt-cmodel \
+			$(QWEN25_CMODEL_QUANT_REFERENCE_ARGS) \
 			$(QWEN25_CMODEL_FIRST_TOKEN_ARGS)
 
 qwen25-soc-staged-package: qwen25-deploy-package

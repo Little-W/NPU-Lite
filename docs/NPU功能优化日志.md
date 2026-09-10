@@ -1729,3 +1729,22 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `.work/logs/qwen25_quant_cpu_integer_attention_three_turn_144_20260911.log`，Python 对照为
   `.work/logs/qwen25_python_native_three_turn_144_20260911.log`。更早的 3×341-token CPU 测试
   出现后两轮语义漂移和复读，其“1023 token 已通过”结论由本节撤销。
+
+## 2026-09-11：CModel 增加量化 CPU 文本语义门禁
+
+- `qwen25_awq_cmodel_decode.py` 不再只比较数值 token。报告新增 `semantic_validation`，同时
+  保存 CModel 的实际 token 文本、同步量化 CPU 的期望 token/text、Python 原生 oracle
+  token/text、非法控制字符和 Unicode replacement character 检查结果。存在量化 CPU 期望值
+  时，以同步量化路径作为功能金标准；Python 结果单独作为浮点质量参考，二者允许出现不改变
+  语义的 token 差异。
+- 三个 `qwen25-cmodel-*token` 目标的默认“你好”门禁固定要求 `108386` 和实际文本“你好”。
+  token ID 正确但 tokenizer 解码为空、出现乱码或文字不符时，
+  测试会失败，不能只凭周期或顶层任务完成标志登记通过。更换 prompt 时必须同步覆盖
+  `QWEN25_CMODEL_QUANT_REFERENCE_ARGS`，由量化 CPU 路径先产生新的期望值。
+- 本轮实测中，量化 CPU greedy 首 token 为 `108386（你好）`；CModel 最后一个 prompt
+  position 的 169 个 Linear、RMSNorm、RoPE、QK/PV、Softmax、SwiGLU、残差和 Argmax 均执行，
+  输出同为 `108386（你好）`，`semantic_validation.passed=true`。完整算子为
+  **48,023,109 cycle，2.0823308 token/s@100 MHz**；Linear 指令流本身为
+  **37,128,842 cycle，2.6933240 token/s**。因此语义门禁通过，2.7 token/s 完整 CModel
+  性能门禁仍未通过。证据日志为
+  `.work/logs/qwen25_cmodel_full_operator_semantic_nihao_20260911.log`。
