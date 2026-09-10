@@ -18,6 +18,10 @@ module npu_matrix_engine #(
   output logic          task_outer_supported_o,
   output logic          local_psum_valid_o,
   output logic          matrix_pe_issue_o,
+  output logic [63:0]   matrix_compute_window_cycles_o,
+  output logic [63:0]   matrix_active_step_cycles_o,
+  output logic [63:0]   matrix_active_pe_slots_o,
+  output logic [63:0]   matrix_available_pe_slots_o,
 
   /* Shared Vector elementwise client.  MUL/FMA reuse the Direct array's
    * sixteen physical PEs; the Vector engine keeps its lightweight ALU for
@@ -437,6 +441,10 @@ module npu_matrix_engine #(
         ),
         .local_psum_valid_o(multi_dtype_outer_local_psum_valid),
         .matrix_array_issue_o(multi_dtype_outer_array_issue),
+        .compute_window_cycles_o(matrix_compute_window_cycles_o),
+        .active_step_cycles_o(matrix_active_step_cycles_o),
+        .active_pe_slots_o(matrix_active_pe_slots_o),
+        .available_pe_slots_o(matrix_available_pe_slots_o),
         .array_uop_valid_i(
           (scalar_pe_req_valid && active_path_q == PATH_SCALAR) ||
           (shared_pe_req_valid_i && active_path_q == PATH_IDLE &&
@@ -517,6 +525,10 @@ module npu_matrix_engine #(
         .panel_rsp_status_i(panel_rsp_status_i)
       );
     end else begin : g_no_outer_engine
+      assign matrix_compute_window_cycles_o = 64'd0;
+      assign matrix_active_step_cycles_o = 64'd0;
+      assign matrix_active_pe_slots_o = 64'd0;
+      assign matrix_available_pe_slots_o = 64'd0;
       always_comb begin
         multi_dtype_outer_task_ready = 1'b0;
         multi_dtype_outer_done_valid = 1'b0;

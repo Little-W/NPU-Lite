@@ -18,6 +18,11 @@ module tb_npu_rv64_soc_chat (
     output logic [63:0] npu_axi_write_request_count_o,
     output logic [63:0] npu_axi_write_beat_count_o,
     output logic [63:0] npu_matrix_pe_issue_count_o,
+    output logic [63:0] npu_matrix_compute_window_cycle_count_o,
+    output logic [63:0] npu_matrix_active_step_cycle_count_o,
+    output logic [63:0] npu_matrix_active_pe_slot_count_o,
+    output logic [63:0] npu_matrix_available_pe_slot_count_o,
+    output logic [63:0] npu_dma_matrix_overlap_cycle_count_o,
     output logic [63:0] npu_matrix_panel_stall_cycle_count_o,
     output logic [63:0] npu_matrix_l1_stall_count_o,
     output logic [63:0] npu_complex_l1_stall_count_o,
@@ -114,6 +119,11 @@ module tb_npu_rv64_soc_chat (
             npu_axi_write_request_count_o <= 64'd0;
             npu_axi_write_beat_count_o <= 64'd0;
             npu_matrix_pe_issue_count_o <= 64'd0;
+            npu_matrix_compute_window_cycle_count_o <= 64'd0;
+            npu_matrix_active_step_cycle_count_o <= 64'd0;
+            npu_matrix_active_pe_slot_count_o <= 64'd0;
+            npu_matrix_available_pe_slot_count_o <= 64'd0;
+            npu_dma_matrix_overlap_cycle_count_o <= 64'd0;
             npu_matrix_panel_stall_cycle_count_o <= 64'd0;
             npu_matrix_l1_stall_count_o <= 64'd0;
             npu_complex_l1_stall_count_o <= 64'd0;
@@ -129,8 +139,21 @@ module tb_npu_rv64_soc_chat (
                 u_dut.u_npu.dma_done_ready)
                 npu_dma_done_count_o <= npu_dma_done_count_o + 1'b1;
             if (u_dut.u_npu.matrix_done_valid &&
-                u_dut.u_npu.matrix_done_ready)
+                u_dut.u_npu.matrix_done_ready) begin
                 npu_matrix_done_count_o <= npu_matrix_done_count_o + 1'b1;
+                npu_matrix_compute_window_cycle_count_o <=
+                    npu_matrix_compute_window_cycle_count_o +
+                    u_dut.u_npu.matrix_compute_window_cycles_o;
+                npu_matrix_active_step_cycle_count_o <=
+                    npu_matrix_active_step_cycle_count_o +
+                    u_dut.u_npu.matrix_active_step_cycles_o;
+                npu_matrix_active_pe_slot_count_o <=
+                    npu_matrix_active_pe_slot_count_o +
+                    u_dut.u_npu.matrix_active_pe_slots_o;
+                npu_matrix_available_pe_slot_count_o <=
+                    npu_matrix_available_pe_slot_count_o +
+                    u_dut.u_npu.matrix_available_pe_slots_o;
+            end
             if (u_dut.u_npu.complex_done_valid &&
                 u_dut.u_npu.complex_done_ready)
                 npu_complex_done_count_o <= npu_complex_done_count_o + 1'b1;
@@ -141,6 +164,9 @@ module tb_npu_rv64_soc_chat (
             if (matrix_active_q)
                 npu_matrix_active_cycle_count_o <=
                     npu_matrix_active_cycle_count_o + 1'b1;
+            if (dma_active_q && matrix_active_q)
+                npu_dma_matrix_overlap_cycle_count_o <=
+                    npu_dma_matrix_overlap_cycle_count_o + 1'b1;
             if (complex_active_q)
                 npu_complex_active_cycle_count_o <=
                     npu_complex_active_cycle_count_o + 1'b1;

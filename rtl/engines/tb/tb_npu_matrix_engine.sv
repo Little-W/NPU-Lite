@@ -95,6 +95,10 @@ module tb_npu_matrix_engine;
     .local_psum_valid_o(local_psum_valid),
     .matrix_pe_issue_o(matrix_pe_issue),
     /* verilator lint_off PINCONNECTEMPTY */
+    .matrix_compute_window_cycles_o(),
+    .matrix_active_step_cycles_o(),
+    .matrix_active_pe_slots_o(),
+    .matrix_available_pe_slots_o(),
     .shared_pe_req_valid_i(1'b0),
     .shared_pe_req_ready_o(),
     .shared_pe_req_local_tag_i(11'd0),

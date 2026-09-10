@@ -299,3 +299,23 @@ LM Head 的 607,744-byte输出区和本地地址编码限制需在分配器中�
 本节数据来自 oracle activation staged 回放，用于隔离 sequencer 和数据通路开销；它不
 是完整 SoC token。最终门禁仍要求同一裸机 SoC 会话保留 KV/history，连续三轮逐 token
 与官方 AWQ oracle 硬比较，并以全部生成 token 的总周期计算平均性能。
+
+## 11 阵列利用率统计口径
+
+SoC 测试台现按 Matrix task 累加 Direct datapath 的四个原始计数，并增加 DMA-Matrix
+active 周期交集。2,000,000-cycle 烟测在 1,000,000 cycle 的首个采样如下：
+
+| 指标 | cycle 或 slot |
+| --- | ---: |
+| 已完成 Matrix task | 707 |
+| Matrix compute window | 22,624 cycle |
+| logical active step | 11,312 cycle |
+| active PE slot | 180,992 slot |
+| available PE slot | 180,992 slot |
+| DMA-Matrix overlap | 662,693 cycle |
+
+物理 PE slot 发射利用率为 `180992 / 180992 = 100%`。logical active step 与 compute
+window 的 50% 比例来自 8 个物理 PE 对一个 16-lane 逻辑 step 的低、高两个 phase，不能
+作为气泡率。后续比较优化时同时报告：`active_pe_slots / available_pe_slots`、Matrix
+active/token、DMA-Matrix overlap/token，以及由 composition 的真实 M/N/K 推导的非
+padding 有效 MAC 数。`pe_issues` 只表示逻辑发射次数，不再单独作为利用率结论。

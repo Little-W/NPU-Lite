@@ -29,6 +29,10 @@ module npu_single_core_top #(
     output logic                       irq_done_o,
     output logic                       irq_exception_o,
     output logic                       irq_error_o,
+    output logic [63:0]                matrix_compute_window_cycles_o,
+    output logic [63:0]                matrix_active_step_cycles_o,
+    output logic [63:0]                matrix_active_pe_slots_o,
+    output logic [63:0]                matrix_available_pe_slots_o,
 
     input  logic [AXI_S_ID_W-1:0]      s_axi_awid_i,
     input  logic [AXI_S_ADDR_W-1:0]    s_axi_awaddr_i,
@@ -1125,6 +1129,10 @@ module npu_single_core_top #(
         .bypass_occupancy_o(mv_bypass_occupancy),
         .protocol_error_o(mv_protocol_error),
         .matrix_pe_grant_count_o(mv_matrix_pe_grant_count),
+        .matrix_compute_window_cycles_o(matrix_compute_window_cycles_o),
+        .matrix_active_step_cycles_o(matrix_active_step_cycles_o),
+        .matrix_active_pe_slots_o(matrix_active_pe_slots_o),
+        .matrix_available_pe_slots_o(matrix_available_pe_slots_o),
         .vector_pe_grant_count_o(mv_vector_pe_grant_count),
         .matrix_pe_wait_cycle_count_o(
             mv_matrix_pe_wait_cycle_count

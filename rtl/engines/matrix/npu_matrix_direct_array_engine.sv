@@ -14,6 +14,10 @@ module npu_matrix_direct_array_engine (
   output logic          direct_array_candidate_o,
   output logic          local_psum_valid_o,
   output logic          matrix_array_issue_o,
+  output logic [63:0]   compute_window_cycles_o,
+  output logic [63:0]   active_step_cycles_o,
+  output logic [63:0]   active_pe_slots_o,
+  output logic [63:0]   available_pe_slots_o,
 
   input  logic          array_uop_valid_i,
   output logic          array_uop_ready_o,
@@ -328,10 +332,10 @@ module npu_matrix_direct_array_engine (
     .output_low_o(output_low),
     .output_high_o(output_high),
     .compute_pipeline_pending_o(compute_pipeline_pending),
-    .compute_window_cycles_o(),
-    .active_step_cycles_o(),
-    .active_pe_slots_o(),
-    .available_pe_slots_o()
+    .compute_window_cycles_o(compute_window_cycles_o),
+    .active_step_cycles_o(active_step_cycles_o),
+    .active_pe_slots_o(active_pe_slots_o),
+    .available_pe_slots_o(available_pe_slots_o)
   );
   /* verilator lint_on PINCONNECTEMPTY */
 

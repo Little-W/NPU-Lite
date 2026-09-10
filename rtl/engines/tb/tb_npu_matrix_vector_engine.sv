@@ -72,6 +72,10 @@ module tb_npu_matrix_vector_engine;
   logic [7:0] vector_last_status;
   logic [63:0] matrix_last_progress;
   logic [63:0] vector_last_progress;
+  logic [63:0] matrix_compute_window_cycles;
+  logic [63:0] matrix_active_step_cycles;
+  logic [63:0] matrix_active_pe_slots;
+  logic [63:0] matrix_available_pe_slots;
   integer fast_pair_issue_count;
   integer fast_pair_src0_rsp_count;
   integer fast_pair_src1_rsp_count;
@@ -97,6 +101,10 @@ module tb_npu_matrix_vector_engine;
     .matrix_done_status_o(matrix_done_status),
     .matrix_done_fault_addr_o(matrix_done_fault_addr),
     .matrix_done_progress_o(matrix_done_progress),
+    .matrix_compute_window_cycles_o(matrix_compute_window_cycles),
+    .matrix_active_step_cycles_o(matrix_active_step_cycles),
+    .matrix_active_pe_slots_o(matrix_active_pe_slots),
+    .matrix_available_pe_slots_o(matrix_available_pe_slots),
     .vector_task_valid_i(vector_task_valid),
     .vector_task_ready_o(vector_task_ready),
     .vector_opcode_i(vector_opcode),

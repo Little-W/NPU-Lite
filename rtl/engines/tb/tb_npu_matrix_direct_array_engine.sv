@@ -79,6 +79,10 @@ module tb_npu_matrix_direct_array_engine;
   integer l1_read_request_count;
   integer b_only_request_count;
   logic matrix_array_issue;
+  logic [63:0] compute_window_cycles;
+  logic [63:0] active_step_cycles;
+  logic [63:0] active_pe_slots;
+  logic [63:0] available_pe_slots;
 
   wire [1106:0] panel_req_payload = {
     panel_req_write,
@@ -114,6 +118,10 @@ module tb_npu_matrix_direct_array_engine;
     .direct_array_candidate_o(direct_array_candidate),
     .local_psum_valid_o(local_psum_valid),
     .matrix_array_issue_o(matrix_array_issue),
+    .compute_window_cycles_o(compute_window_cycles),
+    .active_step_cycles_o(active_step_cycles),
+    .active_pe_slots_o(active_pe_slots),
+    .available_pe_slots_o(available_pe_slots),
     .array_uop_valid_i(array_uop_valid),
     .array_uop_ready_o(array_uop_ready),
     .array_uop_mode_i(array_uop_mode),
@@ -953,30 +961,28 @@ module tb_npu_matrix_direct_array_engine;
       if (compute_cycles != expected_groups * expected_contexts)
         $fatal(1, "%s physical PE steps=%0d expected=%0d",
                label, compute_cycles, expected_groups * expected_contexts);
-      if (dut.u_datapath.active_step_cycles_o !=
+      if (active_step_cycles !=
           expected_groups * expected_contexts)
         $fatal(1, "%s accepted PE steps=%0d expected=%0d",
-               label, dut.u_datapath.active_step_cycles_o,
+               label, active_step_cycles,
                expected_groups * expected_contexts);
       if (!panel_gaps &&
-          (dut.u_datapath.compute_window_cycles_o <
+          (compute_window_cycles <
              expected_groups * expected_contexts ||
-           dut.u_datapath.compute_window_cycles_o >
+           compute_window_cycles >
              expected_groups * expected_contexts * 2))
         $fatal(1, "%s eight-PE compute window=%0d outside [%0d,%0d]",
-               label, dut.u_datapath.compute_window_cycles_o,
+               label, compute_window_cycles,
                expected_groups * expected_contexts,
                expected_groups * expected_contexts * 2);
-      if (dut.u_datapath.active_pe_slots_o !=
+      if (active_pe_slots !=
           expected_groups * m_size * n_size)
         $fatal(1, "%s active PE slots=%0d expected=%0d", label,
-               dut.u_datapath.active_pe_slots_o,
+               active_pe_slots,
                expected_groups * m_size * n_size);
-      if (dut.u_datapath.available_pe_slots_o !=
-          dut.u_datapath.compute_window_cycles_o * 8)
+      if (available_pe_slots != compute_window_cycles * 8)
         $fatal(1, "%s available PE slots=%0d window-derived=%0d", label,
-               dut.u_datapath.available_pe_slots_o,
-               dut.u_datapath.compute_window_cycles_o * 8);
+               available_pe_slots, compute_window_cycles * 8);
       if ((dtype == npu_engine_pkg::NPU_DTYPE_INT4 || b_int4 ||
            q6_block_partials) &&
           m_size == 1) begin
@@ -1039,8 +1045,7 @@ module tb_npu_matrix_direct_array_engine;
       $display("DIRECT_ARRAY_PASS %s M=%0d N=%0d K=%0d cycles=%0d compute=%0d pe_time_x1000=%0d pe_steady_x1000=%0d pe_space_x1000=%0d",
                label, m_size, n_size, k_size, timeout, compute_cycles,
                (compute_cycles * 1000) / timeout,
-               (dut.u_datapath.active_step_cycles_o * 1000) /
-                 dut.u_datapath.compute_window_cycles_o,
+               (active_step_cycles * 1000) / compute_window_cycles,
                (m_size * n_size * 1000) /
                  (expected_contexts * 16));
       @(negedge clk);

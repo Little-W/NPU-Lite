@@ -1118,3 +1118,19 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
 - 当前实现按批次完成取指后再提交，尚未让取指生产者与命令消费者并行。下一步使用双 bank
   或环形 FIFO，在消费当前批次时后台预取下一批；本结果仍是 staged activation 性能
   微基准，不能代替完整数值图和连续三轮会话验收。
+
+## 2026-09-10：8 PE 利用率与 DMA-Matrix 重叠遥测
+
+- Direct datapath 已有的 `compute_window_cycles`、`active_step_cycles`、`active_pe_slots` 和
+  `available_pe_slots` 从 Direct engine 贯通到 Matrix engine、Matrix/Vector context 和
+  NPU top。SoC 测试台在每条 Matrix 完成时累加单任务计数，避免下一任务 `accum_clear`
+  清零后丢失历史值；同时逐周期累计 DMA 与 Matrix 同时 active 的交集。
+- 2,000,000-cycle SoC 烟测在 1,000,000 cycle 采样到 707 条 Matrix：compute window
+  22,624 cycle、logical active step 11,312 cycle、active/available PE slot 均为 180,992，
+  因而 8 PE 物理 slot 占用率为 **100%**；DMA-Matrix 重叠为 662,693 cycle。logical
+  step 比例为 50%，对应一个 16-lane 逻辑 step 在 8 PE 上使用两个连续 physical phase，
+  不能解释成 50% 气泡率。
+- SoC C++ telemetry 在分层、周期进度、PASS 和 TIMEOUT 行输出以上原始计数。有效非 padding
+  MAC 利用率仍需结合编译器的 M/N/K 逻辑尺寸计算，不能用补零后的 PE issue 数虚高。
+  Direct-array 全 dtype、W4A8/grouped requant 和 backpressure 回归通过；SoC lint/build
+  通过，lint 剩余告警来自同步的 Alkaid CPU RTL 基线。

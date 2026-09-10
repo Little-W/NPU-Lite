@@ -159,6 +159,10 @@ module npu_rv64_soc_top #(
     logic        npu_irq_done;
     logic        npu_irq_exception;
     logic        npu_irq_error;
+    logic [63:0] npu_matrix_compute_window_cycles;
+    logic [63:0] npu_matrix_active_step_cycles;
+    logic [63:0] npu_matrix_active_pe_slots;
+    logic [63:0] npu_matrix_available_pe_slots;
 
     assign npu_irq_o = npu_irq_done || npu_irq_exception || npu_irq_error;
 
@@ -362,6 +366,10 @@ module npu_rv64_soc_top #(
         .irq_done_o(npu_irq_done),
         .irq_exception_o(npu_irq_exception),
         .irq_error_o(npu_irq_error),
+        .matrix_compute_window_cycles_o(npu_matrix_compute_window_cycles),
+        .matrix_active_step_cycles_o(npu_matrix_active_step_cycles),
+        .matrix_active_pe_slots_o(npu_matrix_active_pe_slots),
+        .matrix_available_pe_slots_o(npu_matrix_available_pe_slots),
 
         .s_axi_awid_i(npu_awid),
         .s_axi_awaddr_i(npu_awaddr[23:0]),

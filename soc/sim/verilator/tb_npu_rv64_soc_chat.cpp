@@ -145,6 +145,11 @@ struct ProfileCounters {
     std::uint64_t axi_write_requests = 0;
     std::uint64_t axi_write_beats = 0;
     std::uint64_t pe_issues = 0;
+    std::uint64_t matrix_compute_window_cycles = 0;
+    std::uint64_t matrix_active_step_cycles = 0;
+    std::uint64_t matrix_active_pe_slots = 0;
+    std::uint64_t matrix_available_pe_slots = 0;
+    std::uint64_t dma_matrix_overlap_cycles = 0;
     std::uint64_t panel_stalls = 0;
     std::uint64_t matrix_l1_stalls = 0;
     std::uint64_t complex_l1_stalls = 0;
@@ -253,6 +258,11 @@ int main(int argc, char **argv)
             top.npu_axi_write_request_count_o,
             top.npu_axi_write_beat_count_o,
             top.npu_matrix_pe_issue_count_o,
+            top.npu_matrix_compute_window_cycle_count_o,
+            top.npu_matrix_active_step_cycle_count_o,
+            top.npu_matrix_active_pe_slot_count_o,
+            top.npu_matrix_available_pe_slot_count_o,
+            top.npu_dma_matrix_overlap_cycle_count_o,
             top.npu_matrix_panel_stall_cycle_count_o,
             top.npu_matrix_l1_stall_count_o,
             top.npu_complex_l1_stall_count_o,
@@ -353,6 +363,21 @@ int main(int argc, char **argv)
                             ? (all_write_words - npu_write_beats) * 8U : 0U)
                     << " pe_issues="
                     << delta(current.pe_issues, profile_previous.pe_issues)
+                    << " matrix_compute_window_cycles="
+                    << delta(current.matrix_compute_window_cycles,
+                             profile_previous.matrix_compute_window_cycles)
+                    << " matrix_active_step_cycles="
+                    << delta(current.matrix_active_step_cycles,
+                             profile_previous.matrix_active_step_cycles)
+                    << " matrix_active_pe_slots="
+                    << delta(current.matrix_active_pe_slots,
+                             profile_previous.matrix_active_pe_slots)
+                    << " matrix_available_pe_slots="
+                    << delta(current.matrix_available_pe_slots,
+                             profile_previous.matrix_available_pe_slots)
+                    << " dma_matrix_overlap_cycles="
+                    << delta(current.dma_matrix_overlap_cycles,
+                             profile_previous.dma_matrix_overlap_cycles)
                     << " panel_stalls="
                     << delta(current.panel_stalls,
                              profile_previous.panel_stalls)
@@ -402,6 +427,16 @@ int main(int argc, char **argv)
                       << " matrix_l1_stalls="
                       << top.npu_matrix_l1_stall_count_o
                       << " pe_issues=" << top.npu_matrix_pe_issue_count_o
+                      << " matrix_compute_window_cycles="
+                      << top.npu_matrix_compute_window_cycle_count_o
+                      << " matrix_active_step_cycles="
+                      << top.npu_matrix_active_step_cycle_count_o
+                      << " matrix_active_pe_slots="
+                      << top.npu_matrix_active_pe_slot_count_o
+                      << " matrix_available_pe_slots="
+                      << top.npu_matrix_available_pe_slot_count_o
+                      << " dma_matrix_overlap_cycles="
+                      << top.npu_dma_matrix_overlap_cycle_count_o
                       << " cpu_instructions=" << top.cpu_instret_o
                       << " program_submitted=" << top.npu_program_submitted_o
                       << " program_completed=" << top.npu_program_completed_o
@@ -440,6 +475,16 @@ int main(int argc, char **argv)
                       << top.npu_dma_active_cycle_count_o
                       << " matrix_active="
                       << top.npu_matrix_active_cycle_count_o
+                      << " matrix_compute_window_cycles="
+                      << top.npu_matrix_compute_window_cycle_count_o
+                      << " matrix_active_step_cycles="
+                      << top.npu_matrix_active_step_cycle_count_o
+                      << " matrix_active_pe_slots="
+                      << top.npu_matrix_active_pe_slot_count_o
+                      << " matrix_available_pe_slots="
+                      << top.npu_matrix_available_pe_slot_count_o
+                      << " dma_matrix_overlap_cycles="
+                      << top.npu_dma_matrix_overlap_cycle_count_o
                       << " npu_any_active="
                       << top.npu_any_active_cycle_count_o
                       << " npu_session_active="
