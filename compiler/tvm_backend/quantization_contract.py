@@ -31,6 +31,13 @@ MATRIX_REQUANT_SLOT_BYTES = 64
 MATRIX_REQUANT_RECORD_SLOTS = (
     MATRIX_REQUANT_RECORD_BYTES // MATRIX_REQUANT_SLOT_BYTES
 )
+MATRIX_COMPACT_REQUANT_RECORD_BYTES = (
+    MATRIX_REQUANT_CHANNELS * MATRIX_REQUANT_ENTRY_BYTES
+)
+MATRIX_COMPACT_REQUANT_RECORD_SLOTS = (
+    MATRIX_COMPACT_REQUANT_RECORD_BYTES // MATRIX_REQUANT_SLOT_BYTES
+)
+MATRIX_COMPACT_REQUANT_MARKER = 0xA0
 
 
 class QuantizationContractError(ValueError):
@@ -262,6 +269,61 @@ def pack_matrix_requant_record(
     result = header.pack() + b"".join(entry.pack() for entry in values)
     assert len(result) == MATRIX_REQUANT_RECORD_BYTES
     return result
+
+
+def pack_matrix_compact_requant_record(
+    header: MatrixRequantHeader,
+    entries: list[MatrixRequantEntry] | tuple[MatrixRequantEntry, ...],
+) -> bytes:
+    """Pack the symmetric, per-output ``MQR2`` Direct-Matrix profile.
+
+    Decode workloads overwhelmingly use zero-point-zero INT8 activations and
+    zero-point-zero outputs.  Repeating the 64-byte MQR1 header for every
+    16-column AWQ group therefore wastes one third of parameter bandwidth.
+    MQR2 stores only the sixteen 8-byte entries.  Bits 7:6 of every entry's
+    shift byte carry the output dtype and the high nibble of its weight-zero-
+    point byte carries a format marker.  The low six/four bits retain the
+    original shift and signed INT4 zero point exactly.  Group size comes from
+    the Matrix descriptor and clamps are the full output-dtype range.
+
+    General affine profiles continue to use MQR1.
+    """
+
+    limits = {
+        "int4": (-8, 7),
+        "int8": (-128, 127),
+        "int16": (-32768, 32767),
+        "int32": (-(1 << 31), (1 << 31) - 1),
+    }
+    dtype_codes = {"int4": 0, "int8": 1, "int32": 2, "int16": 3}
+    if header.output_dtype not in dtype_codes:
+        raise QuantizationContractError("unsupported compact Matrix output dtype")
+    if (
+        header.input_zero_point != 0
+        or header.output_zero_point != 0
+        or (header.activation_min, header.activation_max)
+        != limits[header.output_dtype]
+        or header.entry_count != MATRIX_REQUANT_CHANNELS
+        or not header.per_output_channel
+    ):
+        raise QuantizationContractError(
+            "compact Matrix requantization requires symmetric full-range "
+            "per-output parameters"
+        )
+    values = tuple(entries)
+    if len(values) != MATRIX_REQUANT_CHANNELS:
+        raise QuantizationContractError(
+            "compact Matrix requantization requires sixteen entries"
+        )
+    result = bytearray()
+    encoded_dtype = dtype_codes[header.output_dtype] << 6
+    for entry in values:
+        packed = bytearray(entry.pack())
+        packed[4] = (packed[4] & 0x3F) | encoded_dtype
+        packed[5] = MATRIX_COMPACT_REQUANT_MARKER | (packed[5] & 0x0F)
+        result.extend(packed)
+    assert len(result) == MATRIX_COMPACT_REQUANT_RECORD_BYTES
+    return bytes(result)
 
 
 def matrix_fixed_point(real_multiplier: float) -> tuple[int, int]:

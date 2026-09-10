@@ -715,8 +715,8 @@ static npu_status_t npu_inline_decode_matrix(
         a_dtype = cmd->inline_dtype;
         desc->direct_b_int4 =
             (uint8_t)npu_inline_bits(cmd, 3u, 1u);
-        desc->direct_b_q6 =
-            (uint8_t)npu_inline_bits(cmd, 5u, 1u);
+        desc->direct_b_q6 = desc->direct_b_int4 == 0u
+            ? (uint8_t)npu_inline_bits(cmd, 5u, 1u) : 0u;
         b_dtype = desc->direct_b_int4 != 0u
             ? NPU_DTYPE_INT4 : a_dtype;
         c_dtype = NPU_DTYPE_INT32;
@@ -728,13 +728,17 @@ static npu_status_t npu_inline_decode_matrix(
             ((uint32_t)npu_inline_bits(cmd, 36u, 2u) << 8u) |
             ((uint32_t)npu_inline_bits(cmd, 30u, 2u) << 6u) |
             (uint32_t)npu_inline_bits(cmd, 6u, 6u);
+        desc->direct_compact_requant =
+            desc->direct_b_int4 != 0u && requant_profile != 0u
+                ? (uint8_t)npu_inline_bits(cmd, 5u, 1u) : 0u;
         desc->direct_q4_block_partials = requant_profile == 0u
             ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
         desc->direct_awq_grouped_requant = requant_profile != 0u
             ? (uint8_t)npu_inline_bits(cmd, 4u, 1u) : 0u;
         if ((requant_profile != 0u &&
              ((uint64_t)limits->param_l1_base +
-                  (uint64_t)requant_profile * 64u + 192u >
+                  (uint64_t)requant_profile * 64u +
+                      (desc->direct_compact_requant != 0u ? 128u : 192u) >
               limits->l1_bytes)) ||
             (desc->direct_b_int4 != 0u && desc->direct_b_q6 != 0u) ||
             (desc->direct_b_int4 != 0u && a_dtype != NPU_DTYPE_INT8) ||
@@ -767,7 +771,8 @@ static npu_status_t npu_inline_decode_matrix(
              desc->direct_compact_c == 0u || requant_profile == 0u ||
              desc->k < 256u || desc->k > 4864u ||
              (desc->k & 127u) != 0u ||
-             requant_profile + (desc->k / 128u - 1u) * 3u > 1023u)) {
+             requant_profile + (desc->k / 128u - 1u) *
+                 (desc->direct_compact_requant != 0u ? 2u : 3u) > 1023u)) {
             return NPU_STATUS_BAD_DESC;
         }
         if (desc->direct_b_q6 != 0u &&
@@ -834,11 +839,11 @@ static npu_status_t npu_inline_decode_matrix(
             desc->requant_enable = 1u;
             desc->requant_addr = (uint64_t)limits->param_l1_base +
                 (uint64_t)requant_profile * 64u;
-            /* One hardware profile occupies three 64-byte slots.  The
-             * MQR1 header may select a shared entry, but the record is padded
-             * for all 16 output columns so adjacent profiles never overlap. */
+            /* MQR1 occupies three slots; symmetric per-output MQR2 omits the
+             * repeated header and occupies two. */
             desc->requant_count = 16u;
-            desc->requant_region_bytes = 192u;
+            desc->requant_region_bytes =
+                desc->direct_compact_requant != 0u ? 128u : 192u;
         }
         desc->final_output = 1u;
         desc->round_mode = NPU_ROUND_NEAREST_EVEN;

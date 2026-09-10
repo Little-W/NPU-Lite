@@ -142,6 +142,7 @@ module npu_matrix_direct_array_controller (
   logic q4_block_partials_q;
   logic q6_block_partials_q;
   logic awq_grouped_requant_q;
+  logic compact_requant_q;
   logic [5:0] awq_group_index_q;
   logic [5:0] awq_group_count_q;
   logic requant_enable_q;
@@ -195,6 +196,7 @@ module npu_matrix_direct_array_controller (
   wire incoming_q4_block_partials = desc_i[16'h5c * 8 + 10];
   wire incoming_q6_block_partials = desc_i[16'h5c * 8 + 11];
   wire incoming_awq_grouped_requant = desc_i[16'h5c * 8 + 12];
+  wire incoming_compact_requant = desc_i[16'h5c * 8 + 13];
   wire incoming_requant_enable = desc_i[16'h5c * 8 + 5];
   wire [19:0] incoming_requant_addr = desc_i[384 +: 20];
   wire incoming_w6a8 = incoming_a_dtype == NPU_DTYPE_INT8 &&
@@ -265,7 +267,9 @@ module npu_matrix_direct_array_controller (
      !incoming_q6_block_partials && incoming_k >= 32'd256 &&
      incoming_k <= 32'd4864 && incoming_k[6:0] == 7'd0 &&
      ({12'd0, incoming_requant_addr} +
-      (((incoming_k >> 7) - 1'b1) * 32'd192)) <= 32'h000f_ff40);
+      (((incoming_k >> 7) - 1'b1) *
+       (incoming_compact_requant ? 32'd128 : 32'd192))) <=
+      (incoming_compact_requant ? 32'h000f_ff80 : 32'h000f_ff40));
   wire incoming_dimensions_supported =
     incoming_m >= 32'd1 && incoming_m <= 32'd16 &&
     incoming_n >= 32'd1 && incoming_n <= 32'd16 && incoming_k != 32'd0;
@@ -283,20 +287,37 @@ module npu_matrix_direct_array_controller (
     (!incoming_requant_enable ||
      (incoming_w4a8 && incoming_m == 32'd1 && incoming_compact_c &&
       !incoming_q4_block_partials && !incoming_q6_block_partials &&
-      incoming_requant_addr[2:0] == 3'd0));
+      incoming_requant_addr[2:0] == 3'd0)) &&
+    (!incoming_compact_requant ||
+     (incoming_w4a8 && incoming_requant_enable));
 
   wire request_more_panel = request_group_q < group_count_q;
   wire awq_group_intermediate = awq_grouped_requant_q &&
     awq_group_index_q + 1'b1 < awq_group_count_q;
   wire panel_response_error = panel_rsp_status_i != 3'd0;
-  wire [1:0] requant_output_dtype = requant_header_q[33:32];
-  wire requant_per_output = requant_header_q[34];
-  wire signed [31:0] requant_input_zero_point = requant_header_q[95:64];
-  wire signed [31:0] requant_output_zero_point = requant_header_q[127:96];
-  wire signed [31:0] requant_activation_min = requant_header_q[159:128];
-  wire signed [31:0] requant_activation_max = requant_header_q[191:160];
-  wire [31:0] requant_group_size = requant_header_q[223:192];
-  wire [31:0] requant_entry_count = requant_header_q[255:224];
+  wire [1:0] requant_output_dtype = compact_requant_q
+    ? requant_entry_q[0][39:38] : requant_header_q[33:32];
+  wire requant_per_output = compact_requant_q ? 1'b1 : requant_header_q[34];
+  wire signed [31:0] requant_input_zero_point = compact_requant_q
+    ? 32'sd0 : requant_header_q[95:64];
+  wire signed [31:0] requant_output_zero_point = compact_requant_q
+    ? 32'sd0 : requant_header_q[127:96];
+  wire signed [31:0] requant_activation_min = compact_requant_q
+    ? (requant_output_dtype == NPU_DTYPE_INT4 ? -32'sd8 :
+       requant_output_dtype == NPU_DTYPE_INT8 ? -32'sd128 :
+       requant_output_dtype == NPU_DTYPE_INT16 ? -32'sd32768 :
+       32'sh8000_0000)
+    : requant_header_q[159:128];
+  wire signed [31:0] requant_activation_max = compact_requant_q
+    ? (requant_output_dtype == NPU_DTYPE_INT4 ? 32'sd7 :
+       requant_output_dtype == NPU_DTYPE_INT8 ? 32'sd127 :
+       requant_output_dtype == NPU_DTYPE_INT16 ? 32'sd32767 :
+       32'sh7fff_ffff)
+    : requant_header_q[191:160];
+  wire [31:0] requant_group_size = compact_requant_q
+    ? {19'd0, logical_k_q} : requant_header_q[223:192];
+  wire [31:0] requant_entry_count = compact_requant_q
+    ? 32'd16 : requant_header_q[255:224];
   logic requant_params_valid;
   logic signed [32*32-1:0] quant_accumulator;
   logic signed [32*32-1:0] quant_activation_sum;
@@ -314,10 +335,11 @@ module npu_matrix_direct_array_controller (
 
   always @* begin
     requant_params_valid =
-      requant_header_q[31:0] == 32'h3152_514d &&
-      requant_header_q[63:35] == 29'd0 &&
-      requant_header_q[511:288] == 224'd0 &&
-      requant_header_q[287:256] == 32'd64 &&
+      (compact_requant_q ||
+       (requant_header_q[31:0] == 32'h3152_514d &&
+        requant_header_q[63:35] == 29'd0 &&
+        requant_header_q[511:288] == 224'd0 &&
+        requant_header_q[287:256] == 32'd64)) &&
       requant_group_size == {19'd0, logical_k_q} &&
       ((requant_entry_count == 32'd1 && !requant_per_output) ||
        (requant_entry_count == 32'd16 && requant_per_output)) &&
@@ -350,10 +372,14 @@ module npu_matrix_direct_array_controller (
       if (entry_index < requant_entry_count &&
           (requant_entry_q[entry_index][31:0] == 32'd0 ||
            requant_entry_q[entry_index][31] ||
-           requant_entry_q[entry_index][39:32] == 8'd0 ||
-           requant_entry_q[entry_index][39:38] != 2'd0 ||
-           requant_entry_q[entry_index][47:44] !=
-             {4{requant_entry_q[entry_index][43]}}))
+           requant_entry_q[entry_index][37:32] == 6'd0 ||
+           (compact_requant_q
+             ? (requant_entry_q[entry_index][47:44] != 4'ha ||
+                requant_entry_q[entry_index][39:38] !=
+                  requant_output_dtype)
+             : (requant_entry_q[entry_index][39:38] != 2'd0 ||
+                requant_entry_q[entry_index][47:44] !=
+                  {4{requant_entry_q[entry_index][43]}}))))
         requant_params_valid = 1'b0;
     end
   end
@@ -379,15 +405,21 @@ module npu_matrix_direct_array_controller (
           requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][31:0];
         quant_shift[lane*6 +: 6] =
           requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][37:32];
-        quant_weight_zero_point[lane*8 +: 8] =
-          requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][47:40];
+        quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
+          ? {{4{requant_entry_q[quant_issue_pair_q*2 +
+                {2'd0, lane[0]}][43]}},
+             requant_entry_q[quant_issue_pair_q*2 +
+                {2'd0, lane[0]}][43:40]}
+          : requant_entry_q[quant_issue_pair_q*2 +
+                {2'd0, lane[0]}][47:40];
         quant_weight_sum[lane*16 +: 16] =
           requant_entry_q[quant_issue_pair_q*2 + {2'd0, lane[0]}][63:48];
       end else begin
         quant_multiplier[lane*32 +: 32] = requant_entry_q[0][31:0];
         quant_shift[lane*6 +: 6] = requant_entry_q[0][37:32];
-        quant_weight_zero_point[lane*8 +: 8] =
-          requant_entry_q[0][47:40];
+        quant_weight_zero_point[lane*8 +: 8] = compact_requant_q
+          ? {{4{requant_entry_q[0][43]}}, requant_entry_q[0][43:40]}
+          : requant_entry_q[0][47:40];
         quant_weight_sum[lane*16 +: 16] = requant_entry_q[0][63:48];
       end
     end
@@ -660,6 +692,7 @@ module npu_matrix_direct_array_controller (
       q4_block_partials_q <= 1'b0;
       q6_block_partials_q <= 1'b0;
       awq_grouped_requant_q <= 1'b0;
+      compact_requant_q <= 1'b0;
       awq_group_index_q <= 6'd0;
       awq_group_count_q <= 6'd1;
       requant_enable_q <= 1'b0;
@@ -720,6 +753,7 @@ module npu_matrix_direct_array_controller (
               q4_block_partials_q <= incoming_q4_block_partials;
               q6_block_partials_q <= incoming_q6_block_partials;
               awq_grouped_requant_q <= incoming_awq_grouped_requant;
+              compact_requant_q <= incoming_compact_requant;
               awq_group_index_q <= 6'd0;
               awq_group_count_q <= incoming_awq_grouped_requant
                 ? incoming_k[12:7] : 6'd1;
@@ -780,12 +814,20 @@ module npu_matrix_direct_array_controller (
               fault_addr_q <= {28'd0, requant_addr_q};
               state_q <= ST_DONE;
             end else begin
-              requant_header_q <= panel_rsp_rdata_i[511:0];
-              for (integer entry_index = 0; entry_index < 8;
-                   entry_index++)
-                requant_entry_q[entry_index] <=
-                  panel_rsp_rdata_i[(8+entry_index)*64 +: 64];
-              state_q <= ST_PARAM_REQ1;
+              if (compact_requant_q) begin
+                for (integer entry_index = 0; entry_index < 16;
+                     entry_index++)
+                  requant_entry_q[entry_index] <=
+                    panel_rsp_rdata_i[entry_index*64 +: 64];
+                state_q <= ST_PARAM_CHECK;
+              end else begin
+                requant_header_q <= panel_rsp_rdata_i[511:0];
+                for (integer entry_index = 0; entry_index < 8;
+                     entry_index++)
+                  requant_entry_q[entry_index] <=
+                    panel_rsp_rdata_i[(8+entry_index)*64 +: 64];
+                state_q <= ST_PARAM_REQ1;
+              end
             end
           end
         end
@@ -1022,7 +1064,8 @@ module npu_matrix_direct_array_controller (
           if (awq_group_intermediate) begin
             if (quant_chunk_q == quant_chunk_count_minus1) begin
               awq_group_index_q <= awq_group_index_q + 1'b1;
-              requant_addr_q <= requant_addr_q + 20'd192;
+              requant_addr_q <= requant_addr_q +
+                (compact_requant_q ? 20'd128 : 20'd192);
               a_tile_base_q <= a_tile_base_q + 20'd128;
               a_panel_addr_q <= a_tile_base_q + 20'd128;
               b_tile_base_q <= b_tile_base_q + 20'd1024;

@@ -1856,3 +1856,28 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   `.work/logs/qwen25_static_full_prompt_lmstreamfix_semantic_20260911.log`、
   `.work/logs/qwen25_quant_cpu_compiled_embedding_first_token_20260911.log` 和
   `.work/logs/qwen25_quant_cpu_integer_lmhead_nihao_48_20260911.log`。
+
+## 2026-09-11：Matrix 紧凑重量化参数 MQR2
+
+- 为 Qwen2.5 的对称 W4A8 Matrix 路径增加 128-byte `MQR2` 参数记录。16 个输出 lane 仍各自
+  保存 Q31 multiplier、shift、AWQ INT4 weight zero point 和 weight sum；输出 dtype 编入
+  shift 高 2 bit，格式标记编入 zero-point 高半字节。输入/输出 zero point 固定为 0，clamp
+  由输出 dtype 推导。需要一般 affine zero point 或自定义 clamp 的算子继续使用 192-byte
+  `MQR1`，因此没有删减通用量化语义。
+- 指令 bit 5 在 W4A8 且启用重量化时选择 MQR2；非 W4A8 下仍表示原有 Q6 路径。编译器、
+  assembler、inline decode、CModel 和 Matrix RTL 使用同一上下文解码。Matrix RTL 可在一次
+  128-byte panel 返回中取得全部 16 个 lane 参数，省去 MQR1 的第二次参数读取。
+- Qwen2.5 的 169 个 Linear、388 个 segment 已全部切换到 MQR2。参数文件从 33,758,976 B
+  降至 22,542,848 B，减少 **11,216,128 B（33.22%）**；完整 weight-window 镜像从
+  282,907,648 B 降至 272,051,712 B，同时 window switch 从 83 次降至 69 次。
+- 完整 position-0 CModel 输出与压缩前逐 byte 相同，均为 token `49653`，输出镜像 SHA-256
+  为 `ad96433c7fc22b2b41436617a2185a32e7a7ae6c2474bebb371cb25cb8a139af`。总周期由
+  51,317,372 降至 **49,759,702**，100 MHz 诊断吞吐由 1.948658 提升至
+  **2.009658 token/s**；DDR 读取由 281,016,832 B 降至 269,800,704 B。该结果是
+  position-0 数值与性能门禁，不能代替完整中文对话语义验收。
+- CModel 对话验收从本次开始强制保存并检查实际解码文字。正式采样下至少检查 UTF-8、主题
+  相关性、上下文承接、异常复读、终止 token 和三轮原文；量化路径允许与 Python 浮点参考
+  选择不同 token，但不能仅凭指令成功或 token/s 判定通过。
+- 回归覆盖 60 项 Python/assembler 测试与 13 个子测试、43 项 CModel 测试、真实 layer-0
+  Q projection CModel、完整 position-0 图，以及 Matrix Direct RTL 正常/反压仿真。性能日志
+  为 `.work/logs/qwen25_static_full_mqr2_position0_20260911.log`。

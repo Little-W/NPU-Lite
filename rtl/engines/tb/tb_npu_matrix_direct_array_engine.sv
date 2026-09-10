@@ -791,6 +791,58 @@ module tb_npu_matrix_direct_array_engine;
         $fatal(1, "W4A8 requant continuation progress=%0d", done_progress);
       $display("DIRECT_ARRAY_W4A8_REQUANT_ACCUM_PASS cycles=%0d", timeout);
       @(negedge clk);
+
+      /* MQR2 removes the repeated MQR1 header.  Its per-lane shift byte
+       * carries the INT8 dtype and its zero-point byte carries the A marker
+       * plus a signed INT4 weight zero point. */
+      input_zero_point = 0;
+      output_zero_point = 0;
+      for (integer col = 0; col < 16; col++) begin
+        weight_sum = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          weight_sum += b_value(NPU_DTYPE_INT8, k, col);
+        write_mem_word(PARAM_BASE + col * 8, 32'h4000_0000);
+        l1.mem[PARAM_BASE + col * 8 + 4] = 8'h5e;
+        l1.mem[PARAM_BASE + col * 8 + 5] = 8'hae;
+        l1.mem[PARAM_BASE + col * 8 + 6] = weight_sum[7:0];
+        l1.mem[PARAM_BASE + col * 8 + 7] = weight_sum[15:8];
+        l1.mem[C_BASE + col] = 8'd0;
+      end
+      set_word('h5c, 32'h0000_23a0);
+      set_word('ha8, 32'd128);
+      #1;
+      if (!task_supported || !direct_array_candidate)
+        $fatal(1, "W4A8 compact MQR2 descriptor was not accepted");
+      @(negedge clk);
+      task_valid = 1'b1;
+      @(negedge clk);
+      task_valid = 1'b0;
+      timeout = 0;
+      while (!done_valid && timeout < 2000) begin
+        @(posedge clk);
+        timeout++;
+      end
+      if (!done_valid || done_status != NPU_STATUS_SUCCESS)
+        $fatal(1, "W4A8 compact MQR2 failed status=%0d state=%0d fault=%h",
+               done_status, dut.u_controller.state_q, done_fault_addr);
+      for (integer col = 0; col < 16; col++) begin
+        dot = 0;
+        for (integer k = 0; k < K_SIZE; k++)
+          dot += a_value(NPU_DTYPE_INT8, 0, k) *
+                 b_value(NPU_DTYPE_INT8, k, col);
+        expected = dot - weight_zero_point * activation_sum;
+        if (expected > 127)
+          expected = 127;
+        else if (expected < -128)
+          expected = -128;
+        if (32'($signed(l1.mem[C_BASE + col])) != expected)
+          $fatal(1, "W4A8 compact MQR2 col=%0d got=%0d expected=%0d",
+                 col, $signed(l1.mem[C_BASE + col]), expected);
+      end
+      if (done_progress != 64'd16)
+        $fatal(1, "W4A8 compact MQR2 progress=%0d", done_progress);
+      $display("DIRECT_ARRAY_W4A8_COMPACT_MQR2_PASS cycles=%0d", timeout);
+      @(negedge clk);
     end
   endtask
 

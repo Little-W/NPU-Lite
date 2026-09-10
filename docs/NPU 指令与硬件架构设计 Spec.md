@@ -203,7 +203,7 @@ Sigmoid、Tanh、GELU、SiLU、Exp、Reciprocal、ReciprocalSqrt、Softmax、Lay
 
 #### 2.3.4 Matrix 的整数计算
 
-Matrix 子系统的共享 PE 阵列支持 INT4、INT8 和 INT16 同类型输入，并支持 A 为 INT8、B 为 INT4 的 W4A8 以及 A 为 INT8、B 为 byte-contained signed Q6 的 W6A8 混合精度输入。当前 packed INT4 和 Q6 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受同类型 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；同类型 INT4 的 `K` 为 1～511，W4A8 为 1～4864，W6A8 为 1～2048，同类型 INT8/INT16 的上限为 16384。W6A8 固定为 M=1、紧凑 A/C、每 16-K 输出一行 INT32 部分和。A、B、C 的 L1 基址均小于 `0x100000`。Direct 默认写 INT32；非零 Matrix requant profile 选择 `MQR1` 参数后，由 Matrix epilogue 决定并写出量化 dtype。Direct 任务不包含 bias。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸、参数地址或保留位不符合要求的指令。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
+Matrix 子系统的共享 PE 阵列支持 INT4、INT8 和 INT16 同类型输入，并支持 A 为 INT8、B 为 INT4 的 W4A8 以及 A 为 INT8、B 为 byte-contained signed Q6 的 W6A8 混合精度输入。当前 packed INT4 和 Q6 只对专用 `DIRECT_GEMM` 开放，公开 `GEMM`、BMM 和其他 Scalar 控制路径仍只接受同类型 INT8/INT16。每条 `DIRECT_GEMM` 命令编码 `M=1～16`、`N=1～16`；同类型 INT4 的 `K` 为 1～511，W4A8 为 1～4864，W6A8 为 1～2048，同类型 INT8/INT16 的上限为 16384。W6A8 固定为 M=1、紧凑 A/C、每 16-K 输出一行 INT32 部分和。A、B、C 的 L1 基址均小于 `0x100000`。Direct 默认写 INT32；非零 Matrix requant profile 选择 `MQR1` 或 `MQR2` 参数后，由 Matrix epilogue 决定并写出量化 dtype。Direct 任务不包含 bias。`accumulate_c=0` 时从零开始累加；`accumulate_c=1` 时必须先读入当前 INT32 C 面板，再加入本命令的乘累加结果。发射展开单元在命令接收和发射时生成这些固定字段，并拒绝数据格式、尺寸、参数地址或保留位不符合要求的指令。实际面板访问由 L1BUF 返回状态；控制器收到失败状态后提交 `BUS_SLVERR` 完成消息。
 
 Direct 通路把最多 16×16 的逻辑输出映射到 16 个物理 PE：`M=1` 使用 `1×16`，`M=2` 使用 `2×8`，其他尺寸使用 `4×4` 拓扑和多个累加上下文。兼容模式的 C 采用固定 1024B 物理 tile；`M=1` 可设置 `compact_c=1`，把 16 个 INT32 结果保存为连续 64B 行，后继 Complex 或 NPU DMA 可直接消费，不需要软件还原面板。编译器对所有进入 Direct 路径的模型默认启用紧凑 A 面板，并在编译期对常量 B 做 K/N 尾部补零和 bank 友好的分组重排；紧凑 A 字节数等于自然行布局的 `M=1` 计划同时启用紧凑 C。A/B 输入和 partial 在 L1BUF 中的基址、跨度和生存期只由指令及编译器调度决定，不使用随模型改变的 RTL cache 参数；每条 M=1 命令仅装载其 K 段实际需要的 A 数据。更大的逻辑 M、N 或 K 由多条命令覆盖，K 分段使用 `accumulate_c` 或后继 Complex 浮点归约。公开 Matrix 指令由 Scalar 控制器完成逐元素寻址、signed64 临时累加、局部部分和和后处理；其乘法请求转为 `array_uop`，送入同一套 PE 阵列。Direct 同类型 INT4、W4A8、W6A8、同类型 INT8、同类型 INT16 每个 PE 每拍分别完成 16、8、4、4、1 个 MAC；输出时先归一化求和，再独立加入由旧 INT32 C 符号扩展得到的 signed48 seed，并显式饱和为 INT32。先定义不含 bias 的乘累加结果：
 
@@ -1046,7 +1046,7 @@ GEMM 的 A、B 和 C 使用 `LREF14`；bias 使用 `LREF12`。在 GEMM 中，bia
 | `32` | `0x86` | `COMPLEX_ADD_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、幂指数模式或整数定点参数引用 | 对两个不同 scale 的输入执行逐元素加法，支持内部 FP32 幂指数路径和兼容 scale、zero point 的整数定点路径。 |
 | `33` | `0x44` | `GEMM_ZERO_LOCAL` | Matrix | 有效 | C `LREF14`、M/N；其余计算字段必须为 0 | 在 Scalar Matrix 建立本地部分和区域并清除有效数据状态，不读取或写回 L1 中的 C。 |
 | `34` | `0x45` | `GEMM_ACCUM_HOLD` | Matrix | 有效 | 与 `GEMM_ACCUM` 相同 | 把新的乘加结果保存到 Scalar Matrix 的本地部分和 RAM，不提交最终 C。 |
-| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 写量化结果；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
+| `35` | `0x46` | `DIRECT_GEMM` | Matrix | 有效 | A/B/C `LREF14`、M/N/K、W4A8/W6A8、紧凑 A、M=1 紧凑 C、原生 Q4_0/Q6_K 分块部分和、C 累加使能、Matrix requant profile | 共享可重构 PE 的直接矩阵控制路径。A/B 可为同类型 INT4、INT8、INT16，A=INT8/B=INT4，或 A=INT8/B=byte-contained signed Q6；profile 0 写 INT32，非零 profile 由 Matrix epilogue 按 `MQR1` 或 `MQR2` 写量化结果；M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384；W4A8、M=1 可按每 32 个 K 输出一行部分和，W6A8 固定按每 16 个 K 输出一行部分和；不支持 bias 和旧式整数右移。 |
 | `36` | `0x87` | `COMPLEX_MUL_RESCALE` | CME | 有效 | `src0`、第二输入、`dst`、rows、length、整数定点参数引用 | 按 scale 和 zero point 执行逐元素乘法、定点重量化和限幅；输入与输出均为相同的 INT8 或 INT16 数据格式。 |
 | `37` | `0x88` | `COMPLEX_REQUANTIZE` | CME | 有效 | INT8/INT16/INT32 `src0`、`dst`、rows、length、目标 dtype、整数定点参数引用 | 按 Q31 乘数、移位和输出 zero point 重量化为 INT4、INT8 或 INT16，并执行目标限幅；INT4 逐行成对打包。 |
 | `38` | `0x89` | `COMPLEX_FP32_ADD` | CME | 有效 | raw binary32 `src0`、`src1`、`dst`、rows、length | 以 INT32 张量作为 binary32 位型容器执行逐元素 FP32 加法；两个 32-bit lane 并行，L1 读取、共享五级加法流水和写回重叠执行。 |
@@ -1229,15 +1229,15 @@ DDR，索引表和目标必须位于 L1；源和目标 dtype 必须一致。该�
 | `[31:30]` | `matrix_requant_profile[7:6]`；旧指令固定为 0 |
 | `[29:26]` | `N-1`，N 为 1～16 |
 | `[25:12]` | `K-1`，14-bit 字段；同类型 INT4 接受 1～511，W4A8 接受 1～4864，W6A8 接受 1～2048，同类型 INT8/INT16 接受 1～16384 |
-| `[11:6]` | `matrix_requant_profile[5:0]`；完整 10-bit profile 为 0 时保持 INT32 写回，1～1023 选择 `PARAM_L1_BASE + profile×64` 处的 `MQR1` 记录 |
-| `[5]` | `b_q6`；命令头为 INT8 时置 1，表示 A 为 INT8、B 的每个 byte 低 6 bit 保存 signed Q6；固定要求 `M=1`、`compact_c=1`、`accumulate_c=0`，并按每 16 个 K 输出一行 INT32 部分和 |
+| `[11:6]` | `matrix_requant_profile[5:0]`；完整 10-bit profile 为 0 时保持 INT32 写回，1～1023 选择 `PARAM_L1_BASE + profile×64` 处的 Matrix 参数记录 |
+| `[5]` | 上下文复用位。`b_int4=0` 时为 `b_q6`，表示 A 为 INT8、B 的每个 byte 低 6 bit 保存 signed Q6；固定要求 `M=1`、`compact_c=1`、`accumulate_c=0`。`b_int4=1` 且 profile 非零时为 `compact_requant_profile`，选择 128-byte MQR2；其余 W4A8 情况必须为 0 |
 | `[4]` | `q4_block_partials`；只允许 W4A8、`M=1`、`compact_c=1`、`accumulate_c=0`，按每 32 个 K 输出一行 INT32 部分和 |
 | `[3]` | `b_int4`；命令头为 INT8 时置 1，表示 A 为 INT8、B 为 packed INT4；其他命令头格式必须为 0 |
 | `[2]` | `compact_c`；只允许在 `M=1` 时置 1，表示 C 使用连续 64B INT32 行布局 |
 | `[1]` | `compact_a`；1 表示采用紧凑 A 分组布局，0 表示兼容的 128B A 组布局 |
 | `[0]` | `accumulate_c`；0 表示从零开始，1 表示先读入旧 C 面板再累加 |
 
-命令头 `dtype` 指定 A 的格式。`b_int4=0,b_q6=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重；`dtype=INT8,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。`b_int4` 与 `b_q6` 互斥。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数均来自编译期生成的 `MQR1` 记录。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
+命令头 `dtype` 指定 A 的格式。`b_int4=0,b_q6=0` 时 A/B 只允许同类型 INT4、INT8 或 INT16；`dtype=INT8,b_int4=1` 时使用 INT8 激活与 packed INT4 权重；`dtype=INT8,b_int4=0,b_q6=1` 时使用 INT8 激活与 byte-contained signed Q6 权重。packed INT4 的低/高半字节分别保存偶/奇元素；Q6 的 bit `[5:0]` 是二进制补码，bit `[7:6]` 是不参与计算的填充位。A、B、C 的命令起始地址都必须 64B 对齐；`DIRECT_GEMM` 没有 bias 或旧式 `requant_shift` 字段。`matrix_requant_profile=0` 时 C 固定为 INT32；非零时输出 dtype、scale、zero point、舍入、clamp 和 per-output 参数来自编译期生成的 MQR1 或 MQR2 记录。A 和 B 必须按直接阵列的面板排布存放，不能沿用 Scalar `GEMM` 的 B tile 格式；具体排布和每次面板请求的地址次序见第 11.5.7 节。模型编译器为所有进入 Direct 的计划设置 `compact_a=1`。普通 `compact_c=1` 时 `M` 必须为 1；量化写回的实际 packed 长度由输出 dtype 决定，未使用的 N 尾元素写 0。对同一输出块的第一段 K，编译器必须设置 `accumulate_c=0`；后续 K 段的 scale 一致时可设置 `accumulate_c=1`，否则必须使用 Matrix 的分组后量化累加语义，不能把不同 scale 的 raw accumulator 直接相加。同类型 INT4 和 W4A8 的分段点还要依据最后一个 M tile 的紧凑组宽选择，使每段 A 地址保持 64B 对齐。W6A8 原生块格式仍使用分块部分和语义。
 
 `q4_block_partials=1` 用于保持 GGML Q4_0 每 32 个权重一组的原生 scale 语义。此时一条最长 K=4096 的 W4A8 命令连续读取 A/B，C 区域为 `ceil(K/32) × 64B`；第 `b` 行前 N 个 signed INT32 保存 K 区间 `[32b,32b+32)` 的点积，尾部 lane 写 0。该模式禁止读取旧 C。后继静态 `COMPLEX_FP32_REDUCE_MAC` 每条消费最多 32 行部分和与同序的 16-lane 原生 block scale，并累加到一个 FP32 输出行。编译器不得先跨 block 合并整数点积再套用单个 scale。
 
@@ -2570,7 +2570,7 @@ A 为 INT32、编码 0，或者 A 与 B 使用不同数据格式时，任务返�
 
 | 任务类别 | 选择的执行部分 | 说明 |
 | --- | --- | --- |
-| `DIRECT_GEMM`，同类型 INT4/INT8/INT16、W4A8 或 W6A8 输入，INT32 或 `MQR1` 量化输出 | Direct Array | 由 16 个可重构物理 PE 完成；同类型 INT4、W4A8、W6A8、同类型 INT8/INT16 每步处理 16/8/4/4/1 个 K 元素；编译器默认使用紧凑 A；同类型 INT4 K 不超过 511，W4A8 K 不超过 4864，W6A8 K 不超过 2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue |
+| `DIRECT_GEMM`，同类型 INT4/INT8/INT16、W4A8 或 W6A8 输入，INT32 或 Matrix profile 量化输出 | Direct Array | 由 16 个可重构物理 PE 完成；同类型 INT4、W4A8、W6A8、同类型 INT8/INT16 每步处理 16/8/4/4/1 个 K 元素；编译器默认使用紧凑 A；同类型 INT4 K 不超过 511，W4A8 K 不超过 4864，W6A8 K 不超过 2048；W6A8 固定 M=1 并按 16-K 输出部分和；非零 profile 使用 Matrix epilogue |
 | `GEMM`、`BMM` 以及带 bias、部分和或整数后处理的 Matrix 指令 | Scalar Matrix | 通过共享阵列的单点 `array_uop` 逐元素计算并写回；当前只接受 INT8/INT16 |
 | `GEMM_ZERO`、`GEMM_ACCUM`、`GEMM_ZERO_LOCAL`、`GEMM_ACCUM_HOLD` | Scalar Matrix | 使用 Scalar Matrix 的部分和与写回流程 |
 | 描述符、地址或数据格式检查失败 | 不启动计算 | `matrix_done_valid_o` 返回对应错误状态 |
@@ -2952,7 +2952,7 @@ word 的低、高 32 bit 分别为 $C[0,2p]$、$C[0,2p+1]$；八个 word 构成�
 
 同类型 INT4、W4A8、W6A8 和同类型 INT8 的 K 末组不足 16、8、4、4 个元素时，面板生成器把无效位置补零；紧凑 A 不存储无效 M 行，常量 B 则把 N 尾列补零。逻辑 K 超过单条命令上限时，普通 Direct 计划拆为多条命令：第一条设置 `accumulate_c=0`，后续命令设置 `accumulate_c=1` 并复用同一 C 区域。非首段起点根据 $S_A$ 调整，保证紧凑 A 与 B 的命令地址都保持 64B 对齐。W6A8 的 K 段在后继 `FP32_REDUCE_MAC` 中累计，不设置 Matrix `accumulate_c`。
 
-模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：W4A8 最终结果由 Matrix `MQR1` epilogue 原地重量化并直接 packed 写回；profile 0 的 INT32 中间结果可由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量。两种方式均不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
+模型编译器对所有符合 Direct 条件的前端模型启用紧凑 A，并按上述公式分配面板。常量 B 在模型编译和部署包导出阶段完成补零、K-group-major 排列和 N tile 重排，目标 Runtime 直接搬运已经排好的连续权重区间。普通外部输入仍由 Runtime 从行主序转换到紧凑 A；自然 packed INT4 的 `M=1` 行在存储字节数与紧凑 A 一致时可直接别名，不执行转换。此类计划同时启用紧凑 C：W4A8 最终结果由 Matrix `MQR1`/`MQR2` epilogue 原地重量化并直接 packed 写回；profile 0 的 INT32 中间结果可由 NPU DMA 复制逻辑 `4N` byte 到连续目的张量。两种方式均不生成 Runtime 的 Direct 面板记录，也不执行 CPU C 还原。其他 M 或布局仍采用兼容 1024B C 面板。
 
 Direct 路径适用于静态二维 `MatMul` 或 `Linear`：B 为编译期常量，C 为 INT32 输出；输入可为同类型 INT4/INT8/INT16、W4A8 或 W6A8，每条普通命令的 M、N 为 1～16，同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，且 `output_shift=0`。W6A8 固定为 M=1，并由后继 Complex 归约得到 FP32 逻辑输出。逻辑 M、N 大于 16 时按输出 tile 生成多条命令；逻辑 K 超过单段上限时按量化格式选择 Matrix 续算或 Complex 浮点累加。编译器必须将常量 B 保存为 Direct 面板格式，并为紧凑 A、部分和与输出面板分配工作区。当前普通 Scalar Matrix 路径不接受 INT4 或混合输入。
 
@@ -3249,7 +3249,7 @@ clamp 和饱和窄化，并直接写 packed INT4/INT8 或 INT16。常规 GEMM lo
 各 group 的 scale/zero point 通过 Matrix 参数记录选择，不能丢弃 zero point 后重新
 近似为对称权重。
 
-Matrix epilogue 参数 ABI 使用 64-byte `MQR1` header，后接一个或 16 个 8-byte
+Matrix epilogue 的一般 affine 参数 ABI 使用 64-byte `MQR1` header，后接一个或 16 个 8-byte
 per-output entry。Header 保存输出 dtype、per-output 标志、输入/输出 zero point、
 clamp、K-group size、entry count 和 entry offset；entry 保存 signed Q31 multiplier、
 右移量、signed INT4 weight zero point 与编译期 weight sum。硬件执行
@@ -3259,6 +3259,13 @@ clamp、K-group size、entry count 和 entry offset；entry 保存 signed Q31 mu
 profile 分配器必须为相邻记录预留三个 profile slot，并确保记录不越过
 `PARAM_L1_LIMIT`。`PARAM_L1_BASE` 在核心空闲时一次配置，推理命令只选择编译期记录，
 不依赖 Complex 状态或软件运行时计算。
+
+对称 W4A8 可设置 `compact_requant_profile=1` 使用 128-byte `MQR2`。MQR2 直接排列 16 个
+8-byte entry：shift byte 的 `[5:0]` 保存右移量、`[7:6]` 保存输出 dtype；weight-zero-point
+byte 的 `[3:0]` 保存 signed INT4 zero point，`[7:4]` 固定为格式标志 `4'ha`。输入和输出
+zero point 固定为 0，clamp 采用输出 dtype 的完整范围，group size 由命令 K 推导。MQR2
+占两个相邻 64-byte slot，并由一次 128-byte panel 读取完成。无法满足这些约束的量化必须
+使用 MQR1。
 
 当前 Direct 实现按固定 192-byte 记录读取两个 128-byte panel，记录始终为
 `64-byte header + 16×8-byte entry`。Header 的 shared-entry 模式只表示 16 个输出
@@ -3309,7 +3316,7 @@ Direct Matrix Array 控制器的状态及功能如下：
 | 状态 | 功能 |
 | --- | --- |
 | `ST_IDLE` | 接收专用 `DIRECT_GEMM` Task Context。Inline Decode 已经检查操作码、形状、数据格式、地址和面板排布要求；此处只确认已解码的 Direct 操作码并锁存任务字段。 |
-| `ST_PARAM_REQ0`～`ST_PARAM_WAIT1` | profile 非零时顺序读取固定 192-byte `MQR1` 记录的两个 128-byte panel；请求或响应错误保存参数地址并结束。 |
+| `ST_PARAM_REQ0`～`ST_PARAM_WAIT1` | profile 非零时读取参数记录。MQR1 顺序读取两个 128-byte panel；MQR2 用第一个 128-byte panel 取得全部 16 个 entry 并直接进入检查。请求或响应错误保存参数地址并结束。 |
 | `ST_PARAM_CHECK` | 校验 header、entry、dtype 范围、K-group 和保留位；通过后才进入 A 缓存或计算准备。 |
 | `ST_TILE_SETUP` | 清零 16×16 PE 局部累加器并复位 K 组读写游标。`accumulate_c=0` 时在同一周期发出第一个 A/B 面板读；`accumulate_c=1` 时发出第一个 C 列对读。 |
 | `ST_ACCUM_LOAD` | 连续读取 C 的其余七个列对，并把八个列对装入 256 个 PE 的局部累加器。 |

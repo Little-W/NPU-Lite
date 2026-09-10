@@ -15,6 +15,7 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
     unpack_awq_gemm,
 )
 from compiler.tvm_backend.quantization_contract import (
+    MATRIX_COMPACT_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_MAGIC,
     MATRIX_REQUANT_RECORD_BYTES,
     MatrixRequantEntry,
@@ -185,6 +186,53 @@ class AwqW4A8LoweringTests(unittest.TestCase):
         )
         self.assertEqual(compiled[1].wait_events[0], compiled[0].signal_event)
         self.assertEqual(compiled[4].wait_events[0], compiled[0 + 1].signal_event)
+
+    def test_lowering_stages_compact_mqr2_profiles(self) -> None:
+        _, _, weights = self._fixture()
+        lowering = lower_awq_w4a8_linear(
+            "projection",
+            weights,
+            activation_scale=0.25,
+            activation_zero_point=0,
+            output_scale=0.125,
+            output_zero_point=0,
+            parameter_ddr_base=0x80000000,
+            profile_window=MatrixRequantProfileWindow(0x1000, 0x2000),
+            profile_slots=(1, 3),
+            compact_requant_profile=True,
+        )
+        self.assertEqual(lowering.requant_record_format, "MQR2")
+        self.assertEqual(
+            len(lowering.mqr1_ddr_image),
+            4 * MATRIX_COMPACT_REQUANT_RECORD_BYTES,
+        )
+        self.assertEqual(
+            [item.requant_profile for item in lowering.matrix_commands],
+            [1, 3, 1, 3],
+        )
+        self.assertTrue(all(
+            item.compact_requant_profile for item in lowering.matrix_commands
+        ))
+        self.assertEqual(
+            [item.ddr_address for item in lowering.parameter_dmas],
+            [0x80000000 + index * 128 for index in range(4)],
+        )
+        document = lowering.assembler_document(
+            activation_l1_base=0x4000,
+            weight_l1_base=0x5000,
+            output_l1_base=0x7000,
+            target={
+                "axi_addr_bits": 40,
+                "gaddr_bases": {"weight": 0x80000000},
+            },
+        )
+        compiled, _image = npu_assembler.compile_document(document)
+        matrix_payloads = [
+            operation.payload for operation in compiled
+            if operation.engine == "matrix"
+        ]
+        self.assertEqual(len(matrix_payloads), 4)
+        self.assertTrue(all(((payload >> 5) & 1) == 1 for payload in matrix_payloads))
 
     def test_mqr1_cmodel_equation_matches_affine_group_sum(self) -> None:
         _, _, weights = self._fixture()

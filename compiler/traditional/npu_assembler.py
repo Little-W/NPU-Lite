@@ -1179,6 +1179,22 @@ def encode_matrix_payload(
                 f"{location}.q4_block_partials",
                 "requires W4A8, M=1, compact_c=true, and accumulate_c=false",
             )
+        compact_requant_profile = fields.get("compact_requant_profile", False)
+        if not isinstance(compact_requant_profile, bool):
+            raise fail(
+                f"{location}.compact_requant_profile",
+                "must be true or false",
+            )
+        if compact_requant_profile and (
+            not direct_w4a8
+            or requant_profile == 0
+            or m != 1
+            or not compact_c
+        ):
+            raise fail(
+                f"{location}.compact_requant_profile",
+                "requires W4A8 M=1 compact-C with a requant profile",
+            )
         awq_grouped_requant = fields.get("awq_grouped_requant", False)
         if not isinstance(awq_grouped_requant, bool):
             raise fail(
@@ -1194,12 +1210,14 @@ def encode_matrix_payload(
             or k < 256
             or k > 4864
             or k % 128 != 0
-            or requant_profile + ((k // 128) - 1) * 3 > 1023
+            or requant_profile + ((k // 128) - 1) * (
+                2 if compact_requant_profile else 3
+            ) > 1023
         ):
             raise fail(
                 f"{location}.awq_grouped_requant",
                 "requires W4A8 M=1 compact-C, 2..38 complete K=128 AWQ "
-                "groups, and consecutive three-slot MQR1 profiles",
+                "groups, and consecutive MQR1/MQR2 profiles",
             )
         if direct_w6a8 and (
             m != 1 or not compact_c or accumulate_c or q4_block_partials
@@ -1252,10 +1270,10 @@ def encode_matrix_payload(
         )
         payload = pack_field(
             payload,
-            int(direct_w6a8),
+            int(direct_w6a8 or compact_requant_profile),
             5,
             1,
-            f"{location}.b_q6",
+            f"{location}.b_q6_or_compact_requant",
         )
         payload = pack_field(
             payload,

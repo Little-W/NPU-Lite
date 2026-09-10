@@ -1075,6 +1075,24 @@ module tb_inline_scheduler_smoke;
       $fatal(1, "direct native-Q6 accepted simultaneous packed INT4 mode");
 
     decode_cmd = make_command(
+      6'd35, 10'h004, NPU_DTYPE_INT8, payload_for_opcode(6'd35)
+    );
+    decode_cmd[32 +: 6] = 6'd0;
+    decode_cmd[2] = 1'b1;
+    decode_cmd[3] = 1'b1;
+    decode_cmd[5] = 1'b1;
+    decode_cmd[6] = 1'b1;
+    #1;
+    if (!decode_valid ||
+        decode_desc[450 +: 2] != NPU_DTYPE_INT4 ||
+        decode_desc[16'h5c * 8 + 5] != 1'b1 ||
+        decode_desc[16'h5c * 8 + 11] != 1'b0 ||
+        decode_desc[16'h5c * 8 + 13] != 1'b1 ||
+        decode_desc[16'ha8 * 8 +: 32] != 32'd128) begin
+      $fatal(1, "direct compact MQR2 expansion is incorrect");
+    end
+
+    decode_cmd = make_command(
       6'd35, 10'h004, NPU_DTYPE_INT4, payload_for_opcode(6'd35)
     );
     decode_cmd[3] = 1'b1;

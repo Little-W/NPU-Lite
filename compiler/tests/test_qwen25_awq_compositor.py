@@ -24,8 +24,8 @@ from compiler.tvm_backend.qwen25_awq_compositor import (
     WEIGHT_L1_BASE,
     compose_model,
     plan_model_composition,
+    quantize_dense_symmetric_w4,
     verify_composition_hash,
-    _quantize_dense_symmetric_w4,
 )
 from compiler.tvm_backend.qwen25_w4a8_calibration import (
     FORMAT as CALIBRATION_FORMAT,
@@ -172,7 +172,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         dense = np.zeros((3, 128), dtype=np.float16)
         dense[0] = np.linspace(-1.0, 1.0, 128, dtype=np.float16)
         dense[1] = 0.5
-        weights = _quantize_dense_symmetric_w4(dense, group_size=64)
+        weights = quantize_dense_symmetric_w4(dense, group_size=64)
         self.assertEqual(weights.codes.shape, (128, 3))
         self.assertEqual(weights.zero_points.shape, (2, 3))
         self.assertTrue(np.all(weights.zero_points == 8))
@@ -187,7 +187,7 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
         dense[1] = 1.0
         dense[2] = 0.5
         dense[3] = 2.0
-        weights = _quantize_dense_symmetric_w4(
+        weights = quantize_dense_symmetric_w4(
             dense, group_size=64, shared_output_columns=2
         )
         self.assertEqual(weights.scales[0, 0], weights.scales[0, 1])
@@ -284,7 +284,11 @@ class Qwen25AwqCompositorTests(unittest.TestCase):
             )
             self.assertEqual(
                 (output_dir / "parameters.mqr1_bias_i32.bin").stat().st_size,
-                2 * (64 + 2 * 192),
+                2 * (64 + 2 * 128),
+            )
+            self.assertEqual(
+                result["segments"][0]["matrix_requant"]["record_format"],
+                "MQR2",
             )
             reader = CompositionArtifactReader(output_dir)
             self.assertEqual(reader.assembler_document(0), document)

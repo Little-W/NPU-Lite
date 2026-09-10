@@ -19,9 +19,10 @@ from compiler.tvm_backend.awq_w4a8_lowering import (
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT = ROOT / ".work/models/qwen25_awq"
-COMPOSITION = (
-    ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7"
-)
+COMPOSITION = Path(os.environ.get(
+    "NPU_QWEN25_COMPOSITION",
+    ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_w4a8_composition_v7",
+))
 RUNNER = ROOT / ".work/qwen2_5_0_5b_int4/qwen25_awq_segment_cmodel_runner"
 
 
@@ -78,6 +79,9 @@ def _expected_segment(
 ) -> np.ndarray:
     document = json.loads((COMPOSITION / "composition.json").read_text(encoding="utf-8"))
     linear = document["linears"][segment["linear_index"]]
+    requant = segment.get("matrix_requant", {})
+    compact_requant = requant.get("record_format") == "MQR2"
+    record_bytes = int(requant.get("record_bytes", 192))
     name = linear["name"]
     weights = load_awq_gemm_safetensors(
         CHECKPOINT, name, group_size=int(linear["group_size"])
@@ -91,8 +95,9 @@ def _expected_segment(
         output_zero_point=int(linear["output_zero_point"]),
         parameter_ddr_base=0,
         profile_window=MatrixRequantProfileWindow(0, 0x200),
-        profile_slots=(1, 4),
         output_dtype=str(segment["runtime_io"]["output"]["dtype"]),
+        profile_slots=(1, 3) if compact_requant else (1, 4),
+        compact_requant_profile=compact_requant,
     )
     with __import__("safetensors").safe_open(
         CHECKPOINT / "model.safetensors", framework="np"
@@ -114,7 +119,7 @@ def _expected_segment(
     )
     records = {
         (matrix.column_start, matrix.group_index): lowering.mqr1_ddr_image[
-            dma.record_index * 192 : (dma.record_index + 1) * 192
+            dma.record_index * record_bytes : (dma.record_index + 1) * record_bytes
         ]
         for dma, matrix in zip(
             lowering.parameter_dmas, lowering.matrix_commands, strict=True
@@ -126,15 +131,33 @@ def _expected_segment(
             start = group * weights.group_size
             end = min(start + weights.group_size, weights.k)
             record = records[((column // 16) * 16, group)]
-            header = struct.unpack_from("<16I", record, 0)
             lane = column % 16
-            multiplier, shift, weight_zero, weight_sum = struct.unpack_from(
-                "<IBbh", record, 64 + lane * 8
-            )
-            input_zero = _signed32(header[2])
-            output_zero = _signed32(header[3])
-            clamp_min = _signed32(header[4])
-            clamp_max = _signed32(header[5])
+            if compact_requant:
+                multiplier, encoded_shift, encoded_zero, weight_sum = (
+                    struct.unpack_from("<IBBh", record, lane * 8)
+                )
+                shift = encoded_shift & 0x3F
+                weight_zero = encoded_zero & 0x0F
+                if weight_zero >= 8:
+                    weight_zero -= 16
+                output_code = encoded_shift >> 6
+                limits = {
+                    0: (-8, 7), 1: (-128, 127),
+                    2: (-(1 << 31), (1 << 31) - 1),
+                    3: (-32768, 32767),
+                }
+                input_zero = 0
+                output_zero = 0
+                clamp_min, clamp_max = limits[output_code]
+            else:
+                header = struct.unpack_from("<16I", record, 0)
+                multiplier, shift, weight_zero, weight_sum = struct.unpack_from(
+                    "<IBbh", record, 64 + lane * 8
+                )
+                input_zero = _signed32(header[2])
+                output_zero = _signed32(header[3])
+                clamp_min = _signed32(header[4])
+                clamp_max = _signed32(header[5])
             a = activation[start:end].astype(np.int64)
             w = weights.signed_codes[start:end, column].astype(np.int64)
             raw = int(np.sum(a * w, dtype=np.int64))
@@ -209,7 +232,7 @@ class Qwen25AwqSegmentCmodelTests(unittest.TestCase):
                     str(command["size_bytes"]),
                     str(COMPOSITION / "weights.w4.bin"), str(weight["offset"]),
                     str(weight["size_bytes"]),
-                    str(COMPOSITION / "parameters.mqr1_bias_i32.bin"),
+                    str(COMPOSITION / composition["artifacts"]["parameters"]["file"]),
                     str(parameter["offset"]), str(parameter["size_bytes"]),
                     str(activation_path), str(activation.nbytes),
                     str(expected_path), str(expected.nbytes),

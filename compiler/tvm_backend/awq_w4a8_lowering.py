@@ -3,7 +3,7 @@
 This module is model-neutral.  A checkpoint reader supplies the three standard
 AutoAWQ GEMM tensors (``qweight``, ``qzeros`` and ``scales``) plus compile-time
 activation/output quantization.  The result contains Direct-packed signed INT4
-weights, fixed 192-byte ``MQR1`` records and a static DMA/Matrix dependency
+weights, fixed ``MQR1``/compact ``MQR2`` records and a static DMA/Matrix dependency
 schedule.  Model parameters stay in DDR; the NPU DMA stages two ping-pong
 records into the small L1 parameter window without CPU copies or per-command
 CSR writes.
@@ -22,6 +22,8 @@ import numpy as np
 
 from compiler.traditional.npu_model_compiler import pack_direct_panel_b_values
 from compiler.tvm_backend.quantization_contract import (
+    MATRIX_COMPACT_REQUANT_RECORD_BYTES,
+    MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
     MATRIX_REQUANT_CHANNELS,
     MATRIX_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_RECORD_SLOTS,
@@ -30,6 +32,7 @@ from compiler.tvm_backend.quantization_contract import (
     MatrixRequantHeader,
     QuantizationContractError,
     matrix_fixed_point,
+    pack_matrix_compact_requant_record,
     pack_matrix_requant_record,
 )
 
@@ -126,33 +129,47 @@ class MatrixRequantProfileWindow:
         if self.param_l1_limit > 1 << 20:
             raise QuantizationContractError("Matrix parameter window exceeds L1")
 
-    def record_address(self, profile_slot: int) -> int:
+    def record_address(
+        self, profile_slot: int, *, record_bytes: int = MATRIX_REQUANT_RECORD_BYTES
+    ) -> int:
+        if record_bytes not in (
+            MATRIX_REQUANT_RECORD_BYTES, MATRIX_COMPACT_REQUANT_RECORD_BYTES
+        ):
+            raise QuantizationContractError("unsupported Matrix profile size")
+        record_slots = record_bytes // MATRIX_REQUANT_SLOT_BYTES
+        last_start = MATRIX_REQUANT_PROFILE_MAX + 1 - record_slots
         if (
             isinstance(profile_slot, bool)
             or not isinstance(profile_slot, int)
-            or not 1 <= profile_slot <= MATRIX_REQUANT_PROFILE_LAST_START
+            or not 1 <= profile_slot <= last_start
         ):
             raise QuantizationContractError(
-                "fixed MQR1 profile start slot must be in 1..1021"
+                f"Matrix profile start slot must be in 1..{last_start}"
             )
         address = self.param_l1_base + profile_slot * MATRIX_REQUANT_SLOT_BYTES
-        if address + MATRIX_REQUANT_RECORD_BYTES > self.param_l1_limit:
+        if address + record_bytes > self.param_l1_limit:
             raise QuantizationContractError(
-                f"MQR1 profile {profile_slot} exceeds PARAM_L1_LIMIT"
+                f"Matrix profile {profile_slot} exceeds PARAM_L1_LIMIT"
             )
         return address
 
-    def validate_nonoverlapping(self, profile_slots: Sequence[int]) -> tuple[int, ...]:
+    def validate_nonoverlapping(
+        self,
+        profile_slots: Sequence[int],
+        *,
+        record_bytes: int = MATRIX_REQUANT_RECORD_BYTES,
+    ) -> tuple[int, ...]:
         if any(isinstance(value, bool) or not isinstance(value, int) for value in profile_slots):
             raise QuantizationContractError("Matrix profile slots must be integers")
         slots = tuple(profile_slots)
         occupied: set[int] = set()
+        record_slots = record_bytes // MATRIX_REQUANT_SLOT_BYTES
         for slot in slots:
-            self.record_address(slot)
-            record_slots = set(range(slot, slot + MATRIX_REQUANT_RECORD_SLOTS))
-            if occupied & record_slots:
+            self.record_address(slot, record_bytes=record_bytes)
+            record_range = set(range(slot, slot + record_slots))
+            if occupied & record_range:
                 raise QuantizationContractError("Matrix profile records overlap")
-            occupied.update(record_slots)
+            occupied.update(record_range)
         return slots
 
     def allocate_static(self, record_count: int, *, first_slot: int = 1) -> tuple[int, ...]:
@@ -212,6 +229,7 @@ class DirectMatrixRequantCommand:
     accumulate_c: bool
     wait_for: tuple[str, ...]
     completion_event: str
+    compact_requant_profile: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -254,6 +272,7 @@ class DirectMatrixRequantCommand:
                 "compact_c": True,
                 "accumulate_c": self.accumulate_c,
                 "requant_profile": self.requant_profile,
+                "compact_requant_profile": self.compact_requant_profile,
             },
             "planning": {
                 "awq_group_index": self.group_index,
@@ -278,6 +297,9 @@ class AwqW4A8Lowering:
     profile_window: MatrixRequantProfileWindow
     parameter_dmas: tuple[MatrixParameterDma, ...]
     matrix_commands: tuple[DirectMatrixRequantCommand, ...]
+    requant_record_format: str = "MQR1"
+    requant_record_bytes: int = MATRIX_REQUANT_RECORD_BYTES
+    requant_record_slots: int = MATRIX_REQUANT_RECORD_SLOTS
 
     def schedule(self) -> tuple[dict[str, Any], ...]:
         operations: list[dict[str, Any]] = []
@@ -287,10 +309,10 @@ class AwqW4A8Lowering:
 
     def parameter_contract(self) -> dict[str, Any]:
         return {
-            "record_format": "MQR1",
-            "record_bytes": MATRIX_REQUANT_RECORD_BYTES,
+            "record_format": self.requant_record_format,
+            "record_bytes": self.requant_record_bytes,
             "profile_slot_bytes": MATRIX_REQUANT_SLOT_BYTES,
-            "record_slots": MATRIX_REQUANT_RECORD_SLOTS,
+            "record_slots": self.requant_record_slots,
             "param_l1_base": self.profile_window.param_l1_base,
             "param_l1_limit": self.profile_window.param_l1_limit,
             "param_lock": 0,
@@ -537,6 +559,7 @@ def lower_awq_w4a8_linear(
     output_dtype: str = "int8",
     activation_min: int | None = None,
     activation_max: int | None = None,
+    compact_requant_profile: bool = False,
 ) -> AwqW4A8Lowering:
     """Produce Direct W4A8 commands and ping-pong-staged ``MQR1`` records.
 
@@ -575,7 +598,19 @@ def lower_awq_w4a8_linear(
         or parameter_ddr_base % MATRIX_REQUANT_SLOT_BYTES
     ):
         raise QuantizationContractError("MQR1 DDR base must be 64-byte aligned")
-    staging_slots = profile_window.validate_nonoverlapping(profile_slots)
+    if not isinstance(compact_requant_profile, bool):
+        raise QuantizationContractError("compact_requant_profile must be a boolean")
+    record_bytes = (
+        MATRIX_COMPACT_REQUANT_RECORD_BYTES
+        if compact_requant_profile else MATRIX_REQUANT_RECORD_BYTES
+    )
+    record_slots = (
+        MATRIX_COMPACT_REQUANT_RECORD_SLOTS
+        if compact_requant_profile else MATRIX_REQUANT_RECORD_SLOTS
+    )
+    staging_slots = profile_window.validate_nonoverlapping(
+        profile_slots, record_bytes=record_bytes
+    )
     if not staging_slots:
         raise QuantizationContractError("at least one Matrix staging profile is required")
     if weights.group_size % MATRIX_REQUANT_SLOT_BYTES:
@@ -650,10 +685,18 @@ def lower_awq_w4a8_linear(
                 entry_count=MATRIX_REQUANT_CHANNELS,
                 per_output_channel=True,
             )
-            records.extend(pack_matrix_requant_record(header, entries))
+            records.extend(
+                pack_matrix_compact_requant_record(header, entries)
+                if compact_requant_profile
+                else pack_matrix_requant_record(header, entries)
+            )
 
             slot = staging_slots[record_index % len(staging_slots)]
-            dma_name = f"{name}.mqr1_dma.{record_index}"
+            dma_name = (
+                f"{name}.mqr2_dma.{record_index}"
+                if compact_requant_profile
+                else f"{name}.mqr1_dma.{record_index}"
+            )
             matrix_name = f"{name}.direct.g{group_index}.n{column_start}"
             dma_wait = (
                 (previous_slot_consumer[slot],)
@@ -662,9 +705,11 @@ def lower_awq_w4a8_linear(
             dmas.append(MatrixParameterDma(
                 name=dma_name,
                 record_index=record_index,
-                ddr_address=parameter_ddr_base + record_index * MATRIX_REQUANT_RECORD_BYTES,
-                l1_address=profile_window.record_address(slot),
-                byte_count=MATRIX_REQUANT_RECORD_BYTES,
+                ddr_address=parameter_ddr_base + record_index * record_bytes,
+                l1_address=profile_window.record_address(
+                    slot, record_bytes=record_bytes
+                ),
+                byte_count=record_bytes,
                 profile_slot=slot,
                 wait_for=dma_wait,
                 completion_event=f"{dma_name}.done",
@@ -690,6 +735,7 @@ def lower_awq_w4a8_linear(
                 accumulate_c=group_index != 0,
                 wait_for=tuple(matrix_wait),
                 completion_event=f"{matrix_name}.done",
+                compact_requant_profile=compact_requant_profile,
             ))
             previous_slot_consumer[slot] = matrix_name
             previous_group_consumer[tile_index] = matrix_name
@@ -705,6 +751,9 @@ def lower_awq_w4a8_linear(
         profile_window=profile_window,
         parameter_dmas=tuple(dmas),
         matrix_commands=tuple(commands),
+        requant_record_format="MQR2" if compact_requant_profile else "MQR1",
+        requant_record_bytes=record_bytes,
+        requant_record_slots=record_slots,
     )
 
 

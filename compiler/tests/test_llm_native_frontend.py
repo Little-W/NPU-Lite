@@ -11,12 +11,15 @@ from compiler.tvm_backend.llm_native_frontend import (
     load_qwen_spec,
 )
 from compiler.tvm_backend.quantization_contract import (
+    MATRIX_COMPACT_REQUANT_MARKER,
+    MATRIX_COMPACT_REQUANT_RECORD_BYTES,
     MATRIX_REQUANT_HEADER_BYTES,
     MATRIX_REQUANT_RECORD_BYTES,
     MatrixRequantEntry,
     MatrixRequantHeader,
     awq_matrix_contract,
     matrix_fixed_point,
+    pack_matrix_compact_requant_record,
     pack_matrix_requant_record,
     signed_int4_code,
     signed_int4_zero_point,
@@ -107,3 +110,27 @@ class LlmNativeFrontendTests(unittest.TestCase):
         )
         self.assertEqual(len(record), MATRIX_REQUANT_RECORD_BYTES)
         self.assertEqual(record[64:72], record[-8:])
+
+    def test_compact_matrix_requant_binary_contract(self) -> None:
+        multiplier, shift = matrix_fixed_point(0.0078125)
+        record = pack_matrix_compact_requant_record(
+            MatrixRequantHeader(
+                output_dtype="int16", input_zero_point=0,
+                output_zero_point=0, activation_min=-32768,
+                activation_max=32767, group_size=128, entry_count=16,
+                per_output_channel=True,
+            ),
+            [
+                MatrixRequantEntry(
+                    multiplier=multiplier, shift=shift,
+                    weight_zero_point=(index & 15) - 8, weight_sum=index,
+                )
+                for index in range(16)
+            ],
+        )
+        self.assertEqual(len(record), MATRIX_COMPACT_REQUANT_RECORD_BYTES)
+        for index in range(16):
+            entry = record[index * 8 : index * 8 + 8]
+            self.assertEqual(entry[4] >> 6, 3)
+            self.assertEqual(entry[4] & 0x3F, shift)
+            self.assertEqual(entry[5] & 0xF0, MATRIX_COMPACT_REQUANT_MARKER)

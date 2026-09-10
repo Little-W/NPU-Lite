@@ -43,7 +43,9 @@ from compiler.tvm_backend.qwen25_w4a8_calibration import (
     FORMAT as CALIBRATION_FORMAT,
     verify_calibration_hash,
 )
-from compiler.tvm_backend.quantization_contract import MATRIX_REQUANT_RECORD_BYTES
+from compiler.tvm_backend.quantization_contract import (
+    MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
+)
 
 
 FORMAT = "transformer_npu.qwen25_awq_w4a8_composition.v1"
@@ -58,7 +60,12 @@ WEIGHT_L1_BASE = 0x14000
 OUTPUT_L1_BASE = 0x60000
 WEIGHT_BLOCK_BYTES = 128 * 1024
 MQR1_BATCH_RECORDS = 38
-MQR1_PROFILE_BANKS = (tuple(range(1, 115, 3)), tuple(range(512, 626, 3)))
+MQR1_PROFILE_BANKS = (
+    tuple(range(1, 1 + MQR1_BATCH_RECORDS * MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
+                MATRIX_COMPACT_REQUANT_RECORD_SLOTS)),
+    tuple(range(512, 512 + MQR1_BATCH_RECORDS * MATRIX_COMPACT_REQUANT_RECORD_SLOTS,
+                MATRIX_COMPACT_REQUANT_RECORD_SLOTS)),
+)
 MQR1_PROFILE_SLOTS = MQR1_PROFILE_BANKS[0]
 MQR1_PROFILE_BANK_STARTS = (1, 512)
 MAX_AUTO_DEPENDENCY_EVENTS = npu_assembler.MAX_EVENT_ID + 1
@@ -755,6 +762,8 @@ def _segment_document(
     load_activation: bool,
     shared_requant: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    record_bytes = lowering.requant_record_bytes
+    record_slots = lowering.requant_record_slots
     weight_writer.align(64)
     parameter_writer.align(64)
     weight_start = weight_writer.offset
@@ -886,18 +895,18 @@ def _segment_document(
         reference_tile = tile_starts[0]
         for group_index in range(plan.group_count):
             reference = matrix_by_tile_group[(reference_tile, group_index)]
-            record_start = dma_by_matrix[reference.name].record_index * MATRIX_REQUANT_RECORD_BYTES
+            record_start = dma_by_matrix[reference.name].record_index * record_bytes
             record = lowering.mqr1_ddr_image[
-                record_start : record_start + MATRIX_REQUANT_RECORD_BYTES
+                record_start : record_start + record_bytes
             ]
             for column_start in tile_starts[1:]:
                 candidate = matrix_by_tile_group[(column_start, group_index)]
                 candidate_start = (
                     dma_by_matrix[candidate.name].record_index
-                    * MATRIX_REQUANT_RECORD_BYTES
+                    * record_bytes
                 )
                 if lowering.mqr1_ddr_image[
-                    candidate_start : candidate_start + MATRIX_REQUANT_RECORD_BYTES
+                    candidate_start : candidate_start + record_bytes
                 ] != record:
                     raise Qwen25AwqCompositionError(
                         f"{plan.name} group {group_index} is not shareable across output tiles"
@@ -938,11 +947,11 @@ def _segment_document(
                 command = matrix_by_tile_group[(column_start, group_index)]
                 dma = dma_by_matrix[command.name]
                 record_start = (
-                    dma.record_index * MATRIX_REQUANT_RECORD_BYTES
+                    dma.record_index * record_bytes
                 )
                 parameter_writer.append(
                     lowering.mqr1_ddr_image[
-                        record_start : record_start + MATRIX_REQUANT_RECORD_BYTES
+                        record_start : record_start + record_bytes
                     ]
                 )
             tile_profile_ranges[column_start] = (
@@ -957,7 +966,7 @@ def _segment_document(
                 tile_starts[stop_position - 1]
             ]
             block_bytes = last_offset + last_bytes - first_offset
-            if block_bytes > 170 * MATRIX_REQUANT_RECORD_BYTES:
+            if block_bytes > 170 * record_bytes:
                 raise Qwen25AwqCompositionError(
                     f"{plan.name} profile block requires {block_bytes} bytes"
                 )
@@ -1055,9 +1064,9 @@ def _segment_document(
                 operation_counts["mqr1_dma"] += 1
                 last_dma_operation = active_batch_operation
                 active_profile_slots = tuple(
-                    profile_slot + record_index * 3
+                    profile_slot + record_index * record_slots
                     for record_index in range(
-                        profile_bytes // MATRIX_REQUANT_RECORD_BYTES
+                        profile_bytes // record_bytes
                     )
                 )
         if active_weight_operation is None:
@@ -1072,7 +1081,7 @@ def _segment_document(
             tile_profile_offset, _ = tile_profile_ranges[column_start]
             tile_profile_record_base = (
                 tile_profile_offset - block_profile_offset
-            ) // MATRIX_REQUANT_RECORD_BYTES
+            ) // record_bytes
         group_index = 0
         while group_index < plan.group_count:
             batch_records = min(
@@ -1228,6 +1237,7 @@ def _segment_document(
             "offset": parameter_start,
             "size_bytes": parameter_writer.offset - parameter_start,
         },
+        "matrix_requant": lowering.parameter_contract(),
         "runtime_io": {
             "activation": {
                 "dtype": "int8",
@@ -1330,6 +1340,7 @@ def compose_model(
                         PARAM_L1_BASE, PARAM_L1_LIMIT
                     ),
                     profile_slots=MQR1_PROFILE_SLOTS,
+                    compact_requant_profile=True,
                 )
                 if lowering.k != linear.k or lowering.n != linear.n:
                     raise Qwen25AwqCompositionError(
@@ -1411,7 +1422,7 @@ def compose_model(
                     extracted_record_bytes += (
                         linear.group_count
                         * (1 if shared_requant else len(selected_tiles))
-                        * MATRIX_REQUANT_RECORD_BYTES
+                        * lowering.requant_record_bytes
                     )
                     segment["linear_index"] = linear_index
                     segment["base_bindings"] = {
@@ -1433,7 +1444,8 @@ def compose_model(
                         f"{linear.name} packed-weight byte accounting failed"
                     )
                 expected_record_bytes = (
-                    linear.group_count * len(linear_segments) * MATRIX_REQUANT_RECORD_BYTES
+                    linear.group_count * len(linear_segments)
+                    * lowering.requant_record_bytes
                     if shared_requant
                     else len(lowering.mqr1_ddr_image)
                 )

@@ -141,7 +141,7 @@ manifest 的 `generated_persistent_session` 会明确为 `false`。
 
 静态 AOT 只接受正整数形状、顺序执行且 CPU 算子可转成 `call_tir` 的模型。动态形状、数据相关分支或当前无法生成直接 CPU C 函数的模型会返回错误，编译器不会生成缺少处理步骤的固件文件。
 
-`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。INT4 MatMul 只使用 `DIRECT_GEMM`；Direct 还接受 INT8 activation 与 INT4 constant weight 的 W4A8 组合，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。W4A8 每个 PE 用两个 4×4 叶乘法器组合一个 8×4 乘积，每拍完成 8 个 W4A8 MAC，16 个 PE 合计 128 MAC/cycle；W6A8 复用四个叶乘法器组合一个 8×6 乘积，合计 64 MAC/cycle。W4A8/W6A8 的单条 K 上限分别为 4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回；普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 `MQR1` 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
+`transformer_npu` 后端会自动选取静态形状、INT4、INT8 或 INT16 输入和常量权重的 MatMul，以及符合硬件形状和数据格式约束的整数 Add 与逐元素函数。INT4 MatMul 只使用 `DIRECT_GEMM`；Direct 还接受 INT8 activation 与 INT4 constant weight 的 W4A8 组合，以及 LFM2 原生 Q6_K 的 W6A8 M=1 分块投影。W4A8 每个 PE 用两个 4×4 叶乘法器组合一个 8×4 乘积，每拍完成 8 个 W4A8 MAC，16 个 PE 合计 128 MAC/cycle；W6A8 复用四个叶乘法器组合一个 8×6 乘积，合计 64 MAC/cycle。W4A8/W6A8 的单条 K 上限分别为 4864/2048；模型维度超过上限时，编译器自动生成多个地址对齐的 K 段。所有被选入 Direct 的模型统一使用紧凑 A 面板。自然行布局与紧凑面板字节完全一致的 M=1 输入可直接别名为紧凑 A，并启用连续 64B 的紧凑 C，使 Matrix 结果直接进入后续 NPU 算子或 DMA。常量 B 在编译或部署包导出时完成 K/N 尾部补零，并重排为 K-group-major、N-tile-major 的 Direct B 布局。目标 Runtime 不再整理常量权重。官方 AWQ W4A8 的最终 Linear 输出使用 Matrix `MQR1`/`MQR2` profile 完成非对称 zero-point correction、Q31 RNE 和 packed 写回；Qwen 的对称 W4A8 路径使用省略重复 header 的 128-byte MQR2，一般 affine 路径继续使用 192-byte MQR1。普通整数 MatMul 输出 INT32。通用静态 AOT 的旧 QDQ lowering 在尚未转换为 Matrix profile 时仍会生成独立重量化任务。MatMul 只有在最坏输入数值下的累加结果仍能用 INT32 保存时才交给 NPU。
 
 LFM2.5-350M-QAD 的 GGUF 导入遵循原生量化优先策略：Q4_0 只重排量化码并保留每 32 个权重的 block scale；Q6_K 的 signed 6-bit 量化码和每 16 个权重的原生 scale 由 `pack_q6_k_direct_w6a8()` 无损重排，并由 `plan_native_q6_w6a8_linear()` 生成固定地址计划。`DIRECT_GEMM` 的 `b_q6` 模式在 M=1 下每 16 个 K 输出一行 INT32 部分和，后继 `FP32_REDUCE_MAC` 应用原生 scale；Assembler、Driver、CModel 和 RTL 使用同一编码与限制。Q6_K 不能被隐式重量化成 Q4_0；实验性 Q6_K→Q4_0 必须由调用方显式开启，且产物携带量化来源标记。硬件映射、带宽预算和精度门禁见 [LFM2.5-350M 部署与 W4A8 设计](../docs/LFM2.5-350M部署与W4A8设计.md)。
 
@@ -550,7 +550,7 @@ packed INT4 只允许由 `DIRECT_GEMM` 使用。GEMM 和 BMM
 
 `DIRECT_GEMM` 每条命令直接编码 1～16 的逻辑 M/N。兼容 C 使用固定 16×16
 物理面板；M=1 可设置 `compact_c=1`，把 16 个 INT32 结果写成连续 64 byte。
-同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
+同类型 INT4 K 为 1～511，W4A8 K 为 1～4864，W6A8 K 为 1～2048，INT8/INT16 K 为 1～16384。W6A8 只用于 M=1 原生 Q6_K 分块部分和。A/B 输入与 partial 的 L1 地址、stride 和 region size 均由编译器写入指令；M=1 A 流水缓存每条命令的实际装载量由 K 和数据格式确定，不使用模型相关 RTL 参数。超过单条容量时由编译器静态切 K 段。Matrix 重量化 profile 使用拆分在 M/N 高位和低标志区的 10-bit slot 编号，0 保持 INT32 输出，1～1023 选择 `PARAM_L1_BASE + profile×64`；MQR1 占 3 个 slot，W4A8 对称 MQR2 占 2 个 slot。M/N 的有效低 4 bit 仍直接编码 1～16，旧命令的高位为 0，语义保持兼容。
 编译器对全部 Direct 任务设置 `compact_a=1`：每个 K group
 的 A 占用分别为 INT4 的 `8M` byte、INT8 的 `8ceil(M/2)` byte 和 INT16 的
 `8ceil(M/4)` byte，每个 16 行 tile 起始地址保持 64 byte 对齐。常量 B 的无效
