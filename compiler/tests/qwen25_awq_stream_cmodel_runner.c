@@ -181,15 +181,23 @@ int main(int argc, char **argv)
     npu_model_t model;
     uint32_t segment_count;
     uint32_t activation_l1_base;
+    unsigned long ddr_read_latency;
+    char *latency_end = NULL;
     int exit_code = 1;
 
-    if (argc != 5 || load_file(argv[1], &command_image) != 0 ||
+    if (argc != 6 || load_file(argv[1], &command_image) != 0 ||
         load_file(argv[2], &weight_image) != 0 ||
         load_file(argv[3], &parameter_image) != 0 ||
         load_file(argv[4], &index_image) != 0 ||
         index_image.bytes < INDEX_HEADER_BYTES ||
         memcmp(index_image.data, "QWIX1\0\0\0", 8u) != 0) {
         fprintf(stderr, "cannot load Qwen2.5 CModel stream artifacts\n");
+        goto cleanup;
+    }
+    ddr_read_latency = strtoul(argv[5], &latency_end, 10);
+    if (latency_end == argv[5] || *latency_end != '\0' ||
+        ddr_read_latency == 0u || ddr_read_latency > UINT16_MAX) {
+        fprintf(stderr, "invalid CModel DDR read latency\n");
         goto cleanup;
     }
     segment_count = load_u32(index_image.data + 8u);
@@ -210,6 +218,7 @@ int main(int argc, char **argv)
     }
     npu_config_reference(&config);
     config.l1_bytes = L1_BYTES;
+    config.ddr_read_latency = (uint16_t)ddr_read_latency;
     for (;;) {
         uint8_t request[REQUEST_BYTES];
         uint8_t response[RESPONSE_BYTES] = {0};

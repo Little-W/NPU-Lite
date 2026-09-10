@@ -21,12 +21,31 @@ from compiler.examples.qwen3_int8.host_kernels import (
     rms_integer_limit,
 )
 from compiler.examples.qwen3_int8.export_deployment import rope_coefficients
-from compiler.examples.qwen3_int8.run import CModelRuntime, _build_cmodel_library
+from compiler.examples.qwen3_int8.run import (
+    CModelRuntime,
+    RelaxMatmulTemplates,
+    _build_cmodel_library,
+    pack_matrix_b,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class QwenHostKernelTests(unittest.TestCase):
+    def test_dependency_free_int8_attention_matmul_template(self):
+        query = np.arange(64, dtype=np.int8).reshape(1, 64)
+        keys = (
+            np.arange(30 * 64, dtype=np.int16).reshape(30, 64) % 17 - 8
+        ).astype(np.int8)
+        template = RelaxMatmulTemplates(dtype="int8").get(1, 64, 30)
+        constants = template.constant_image(
+            pack_matrix_b(keys.T, dtype="int8")
+        )
+        with CModelRuntime() as runtime:
+            actual = runtime.invoke(template, constants, query)
+        expected = query.astype(np.int32) @ keys.astype(np.int32).T
+        np.testing.assert_array_equal(actual, expected)
+
     def test_raw_binary32_argmax_uses_static_slices_and_first_maximum(self):
         width = 600
         template = compile_host_template(ARGMAX, width)

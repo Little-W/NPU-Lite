@@ -6,8 +6,9 @@ The calibration input is intentionally fixed: affine INT4 AWQ weights from
 ``你好``, deterministic CPU float32 evaluation of those dequantized AWQ codes,
 and one greedy next-token decision.  Tokenizer files are resolved separately
 and never cause a dense model weight to be downloaded.  Forward hooks observe
-every transformer Linear boundary and the graph boundaries needed by the
-static NPU exporter.
+every prompt position at every transformer Linear boundary and the graph
+boundaries needed by the static NPU exporter.  The full-position range is
+required because one static NPU scale is shared by prompt prefill and decode.
 """
 
 from __future__ import annotations
@@ -32,9 +33,9 @@ if str(_REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY_ROOT))
 
 
-FORMAT = "transformer_npu.qwen25_w4a8_calibration.v1"
-FORMAT_VERSION = 1
-TOOL_VERSION = "1.0.0"
+FORMAT = "transformer_npu.qwen25_w4a8_calibration.v2"
+FORMAT_VERSION = 2
+TOOL_VERSION = "1.1.0"
 REQUIRED_CONDA_ENV = "tf_2_18"
 MODEL_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct-AWQ"
 TOKENIZER_REPOSITORY = "Qwen/Qwen2.5-0.5B-Instruct"
@@ -519,7 +520,10 @@ def calibrate(
     _validate_config(model.config)
     model.to(torch.device("cpu"))
     model.eval()
-    recorder = ActivationRangeRecorder(decode_position_only=True)
+    # Static W4A8 parameters are used for both sequential prompt prefill and
+    # M=1 decode.  Calibrating only the last prompt row clips earlier rows and
+    # corrupts the KV cache before the first generated token is evaluated.
+    recorder = ActivationRangeRecorder(decode_position_only=False)
     handles, quantized_linears = install_calibration_hooks(model, recorder)
     try:
         with torch.inference_mode():
@@ -588,7 +592,7 @@ def calibrate(
             "activation_dtype": "int8",
             "checkpoint_quantization": "awq_affine_int4_group128",
             "calibration_samples": 1,
-            "position_selection": "last_prompt_position_for_m1_decode",
+            "position_selection": "all_prompt_positions_for_prefill_and_m1_decode",
             "device": "cpu",
             "headroom": headroom,
             "model_dtype": "float32_dequantized_from_awq_codes",

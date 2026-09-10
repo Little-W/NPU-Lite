@@ -29,9 +29,32 @@ import numpy as np
 _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+for _compiler_path in (
+    _ROOT / "compiler" / "traditional",
+    _ROOT / "compiler" / "tvm_backend",
+):
+    if str(_compiler_path) not in sys.path:
+        sys.path.insert(0, str(_compiler_path))
 
 from compiler.examples.qwen3_int8.chat_python_worker import load_awq_model
-from compiler.examples.qwen3_int8.run import chat_template_token_ids
+from compiler.examples.qwen3_int8.export_deployment import rope_coefficients
+from compiler.examples.qwen3_int8.host_kernels import (
+    ARGMAX,
+    RESIDUAL,
+    RMSNORM,
+    ROPE,
+    SOFTMAX,
+    SWIGLU,
+    compile_host_template,
+    rms_integer_limit,
+)
+from compiler.examples.qwen3_int8.run import (
+    CModelRuntime,
+    RelaxMatmulTemplates,
+    chat_template_token_ids,
+    pack_matrix_b,
+)
+import integer_requant
 
 
 _INDEX_MAGIC = b"QWIX1\0\0\0"
@@ -113,6 +136,7 @@ class CModelStream:
         directory: Path,
         document: dict[str, Any],
         index_path: Path,
+        ddr_read_latency: int,
     ) -> None:
         _build_index(document, index_path)
         artifacts = document["artifacts"]
@@ -120,7 +144,10 @@ class CModelStream:
         weights = _inside(directory, artifacts["weights"]["file"])
         parameters = _inside(directory, artifacts["parameters"]["file"])
         self.process = subprocess.Popen(
-            [str(runner), str(commands), str(weights), str(parameters), str(index_path)],
+            [
+                str(runner), str(commands), str(weights), str(parameters),
+                str(index_path), str(ddr_read_latency),
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -212,6 +239,11 @@ class LinearCModelSubstitution:
         for segment_index, segment in enumerate(document["segments"]):
             segments_by_linear[int(segment["linear_index"])].append(segment_index)
         self.segments_by_linear = dict(segments_by_linear)
+
+    def begin_token(self) -> None:
+        """Start one decode position while retaining aggregate diagnostics."""
+
+        self.activations.clear()
 
     def _forward(self, linear_index: int, name: str, values: Any) -> Any:
         plan = self.document["linears"][linear_index]
@@ -326,6 +358,351 @@ class LinearCModelSubstitution:
         )
 
 
+class FullCModelOperators:
+    """Execute the non-Linear Qwen decode operators through NPU CModel.
+
+    Tensor conversion remains in this validation process so each hardware
+    operator can be compared with the official AWQ graph.  The deployable
+    static program uses the same compiler templates without these Host
+    round-trips.
+    """
+
+    def __init__(self, *, epsilon: float, head_dim: int, rope_theta: float) -> None:
+        self.runtime = CModelRuntime()
+        self.epsilon = float(epsilon)
+        self.head_dim = int(head_dim)
+        self.rope_theta = float(rope_theta)
+        self.matmul_templates = RelaxMatmulTemplates(dtype="int8")
+        self.templates: dict[tuple[int, int], Any] = {}
+        self.diagnostics: list[dict[str, Any]] = []
+        self.invocations: dict[str, int] = defaultdict(int)
+        self.total_counters = {
+            name: 0 for name in self.runtime.counters()
+        }
+        self.counters_by_kind: dict[str, dict[str, int]] = {}
+
+    def close(self) -> None:
+        self.runtime.close()
+
+    @staticmethod
+    def _quantize(values: np.ndarray, limit: int = 32767) -> tuple[np.ndarray, float]:
+        source = np.asarray(values, dtype=np.float32)
+        maximum = float(np.max(np.abs(source))) if source.size else 0.0
+        scale = 1.0 if maximum == 0.0 else max(1.0e-30, maximum / float(limit))
+        encoded = np.clip(np.rint(source / scale), -limit, limit).astype(np.int16)
+        return encoded, scale
+
+    @staticmethod
+    def _patch_constants(template: Any, records: Sequence[Sequence[int]]) -> bytes:
+        image = bytearray(template.result.constant_image)
+        if len(records) != len(template.parameter_segments):
+            raise CModelDecodeError("Complex parameter record count mismatch")
+        for (offset, size), words in zip(
+            template.parameter_segments, records, strict=True
+        ):
+            encoded = struct.pack("<16i", *(int(value) for value in words))
+            if size != len(encoded) or offset + size > len(image):
+                raise CModelDecodeError("Complex parameter record is outside constants")
+            image[offset : offset + size] = encoded
+        return bytes(image)
+
+    def _template(self, kind: int, width: int) -> Any:
+        key = (kind, width)
+        if key not in self.templates:
+            self.templates[key] = compile_host_template(
+                kind, width, epsilon=self.epsilon
+            )
+        return self.templates[key]
+
+    def _invoke(
+        self,
+        kind: int,
+        width: int,
+        inputs: Sequence[np.ndarray],
+        records: Sequence[Sequence[int]] = (),
+    ) -> np.ndarray:
+        template = self._template(kind, width)
+        constants = self._patch_constants(template, records)
+        result = self.runtime.invoke_many(template.result, constants, inputs)[0]
+        self._accumulate_counters(str(kind))
+        self.invocations[str(kind)] += 1
+        return result
+
+    def _accumulate_counters(self, kind: str) -> None:
+        """Accumulate one Runtime invocation before its next soft reset.
+
+        npu_tvm_runtime_invoke() resets the device at the beginning of every
+        invocation.  The platform counters therefore describe the most recent
+        invocation rather than the lifetime of this Python object.
+        """
+        current = self.runtime.counters()
+        kind_counters = self.counters_by_kind.setdefault(
+            kind, {name: 0 for name in current}
+        )
+        for name, value in current.items():
+            self.total_counters[name] += int(value)
+            kind_counters[name] += int(value)
+
+    def _record_error(self, name: str, actual: np.ndarray, reference: np.ndarray) -> None:
+        left = np.asarray(actual, dtype=np.float64).reshape(-1)
+        right = np.asarray(reference, dtype=np.float64).reshape(-1)
+        difference = left - right
+        denominator = float(np.linalg.norm(left) * np.linalg.norm(right))
+        self.diagnostics.append(
+            {
+                "name": name,
+                "cosine": float(np.dot(left, right) / denominator)
+                if denominator
+                else 1.0,
+                "max_abs_error": float(np.max(np.abs(difference))),
+                "normalized_rmse": float(np.sqrt(np.mean(difference * difference)))
+                / max(float(np.sqrt(np.mean(right * right))), 1.0e-12),
+            }
+        )
+
+    def rms_norm(self, name: str, values: np.ndarray, gamma: np.ndarray) -> np.ndarray:
+        source = np.asarray(values, dtype=np.float32).reshape(-1)
+        weight = np.asarray(gamma, dtype=np.float32).reshape(-1)
+        width = source.size
+        x, x_scale = self._quantize(source, rms_integer_limit(width))
+        g, g_scale = self._quantize(weight)
+        output_scale = max(1.0e-30, g_scale * np.sqrt(float(width)))
+        params = integer_requant.prepare_qnorm_parameters(
+            x_scale, 0, g_scale, 0, output_scale, 0, "int16",
+            epsilon=self.epsilon,
+        ).words()
+        encoded = self._invoke(
+            RMSNORM, width, [x.reshape(1, width), g], [params]
+        )
+        actual = encoded.reshape(-1).astype(np.float32) * np.float32(output_scale)
+        variance = np.mean(source * source, dtype=np.float32)
+        reference = source * np.float32(1.0 / np.sqrt(variance + self.epsilon)) * weight
+        self._record_error(name, actual, reference)
+        return actual
+
+    def rope(self, name: str, values: np.ndarray, position: int) -> np.ndarray:
+        source = np.asarray(values, dtype=np.float32)
+        flat = source.reshape(-1, self.head_dim)
+        coefficients = rope_coefficients(
+            position + 1, self.head_dim, self.rope_theta
+        )[position]
+        output = np.empty_like(flat)
+        for head, row in enumerate(flat):
+            encoded, scale = self._quantize(row, 23169)
+            result = self._invoke(
+                ROPE,
+                self.head_dim,
+                [
+                    encoded.reshape(1, self.head_dim),
+                    coefficients.reshape(1, self.head_dim),
+                ],
+            )
+            output[head] = result.reshape(-1).astype(np.float32) * np.float32(scale)
+        half = self.head_dim // 2
+        coefficient_f32 = coefficients.astype(np.float32) / np.float32(32768.0)
+        reference = np.empty_like(flat)
+        reference[:, :half] = (
+            flat[:, :half] * coefficient_f32[:half]
+            - flat[:, half:] * coefficient_f32[half:]
+        )
+        reference[:, half:] = (
+            flat[:, half:] * coefficient_f32[:half]
+            + flat[:, :half] * coefficient_f32[half:]
+        )
+        self._record_error(name, output, reference)
+        return output.reshape(source.shape)
+
+    def matmul(self, name: str, left: np.ndarray, right: np.ndarray) -> np.ndarray:
+        a = np.asarray(left, dtype=np.float32)
+        b = np.asarray(right, dtype=np.float32)
+        if a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0]:
+            raise CModelDecodeError(f"{name} has invalid Matrix dimensions")
+        qa16, a_scale = self._quantize(a, 127)
+        qb16, b_scale = self._quantize(b, 127)
+        qa = qa16.astype(np.int8)
+        qb = qb16.astype(np.int8)
+        template = self.matmul_templates.get(a.shape[0], a.shape[1], b.shape[1])
+        constants = template.constant_image(pack_matrix_b(qb, dtype="int8"))
+        accumulator = self.runtime.invoke(template, constants, qa)
+        self._accumulate_counters("matrix")
+        self.invocations["matrix"] += 1
+        actual = accumulator.astype(np.float32) * np.float32(a_scale * b_scale)
+        self._record_error(name, actual, a @ b)
+        return actual
+
+    def softmax(self, name: str, values: np.ndarray) -> np.ndarray:
+        source = np.asarray(values, dtype=np.float32).reshape(-1)
+        bucket = next(
+            candidate
+            for candidate in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
+            if candidate >= source.size
+        )
+        shifted = source - np.max(source)
+        maximum = float(np.max(np.abs(shifted))) if shifted.size else 0.0
+        input_scale = 1.0 / 256.0 if maximum == 0.0 else max(
+            1.0e-30, maximum / 32767.0
+        )
+        encoded = np.full((1, bucket), -32768, dtype=np.int16)
+        encoded[0, : source.size] = np.clip(
+            np.rint(shifted / input_scale), -32767, 0
+        ).astype(np.int16)
+        template = self._template(SOFTMAX, bucket)
+        constants = bytearray(template.result.constant_image)
+        params = integer_requant.prepare_qsoftmax_parameters(
+            input_scale, 0, 1.0 / 32767.0, 0, "int16"
+        ).words()
+        constants[:64] = struct.pack("<16i", *(int(value) for value in params))
+        result = self.runtime.invoke_many(
+            template.result, bytes(constants), [encoded]
+        )[0].reshape(-1)
+        self._accumulate_counters(str(SOFTMAX))
+        self.invocations[str(SOFTMAX)] += 1
+        actual = result[: source.size].astype(np.float32) / np.float32(32767.0)
+        reference = np.exp(shifted).astype(np.float32)
+        reference /= np.sum(reference, dtype=np.float32)
+        self._record_error(name, actual, reference)
+        return actual
+
+    def residual(self, name: str, left: np.ndarray, right: np.ndarray) -> np.ndarray:
+        x, x_scale = self._quantize(left)
+        y, y_scale = self._quantize(right)
+        if not np.any(x) and np.any(y):
+            x_scale = y_scale
+        if not np.any(y) and np.any(x):
+            y_scale = x_scale
+        output_scale = x_scale + y_scale
+        params = integer_requant.prepare_qadd_parameters(
+            x_scale, 0, y_scale, 0, output_scale, 0, "int16"
+        ).words()
+        width = x.size
+        result = self._invoke(
+            RESIDUAL,
+            width,
+            [x.reshape(1, width), y.reshape(1, width)],
+            [params],
+        )
+        actual = result.reshape(-1).astype(np.float32) * np.float32(output_scale)
+        self._record_error(name, actual, np.asarray(left) + np.asarray(right))
+        return actual
+
+    def swiglu(self, name: str, gate: np.ndarray, up: np.ndarray) -> np.ndarray:
+        x, x_scale = self._quantize(gate)
+        y, y_scale = self._quantize(up)
+        output_scale = max(1.0e-30, x_scale * y_scale * 32767.0)
+        activation = integer_requant.prepare_qactivation_parameters(
+            x_scale, 0, x_scale, 0, "int16", clip_min=-80.0, clip_max=80.0
+        ).words()
+        multiply = integer_requant.prepare_qmul_parameters(
+            x_scale, 0, y_scale, 0, output_scale, 0, "int16"
+        ).words()
+        width = x.size
+        result = self._invoke(
+            SWIGLU,
+            width,
+            [x.reshape(1, width), y.reshape(1, width)],
+            [activation, multiply],
+        )
+        actual = result.reshape(-1).astype(np.float32) * np.float32(output_scale)
+        gate_f32 = np.asarray(gate, dtype=np.float32)
+        reference = gate_f32 / (1.0 + np.exp(-np.clip(gate_f32, -80.0, 80.0)))
+        reference *= np.asarray(up, dtype=np.float32)
+        self._record_error(name, actual, reference)
+        return actual
+
+    def argmax(self, logits: np.ndarray) -> int:
+        values = np.ascontiguousarray(logits, dtype=np.float32).reshape(1, -1)
+        result = self._invoke(ARGMAX, values.size, [values.view(np.int32)])
+        return int(result.item())
+
+    def counters(self) -> dict[str, int]:
+        return dict(self.total_counters)
+
+
+def _full_cmodel_decode(
+    model: Any,
+    torch_module: Any,
+    input_id: Any,
+    prefix_cache: Any,
+    position: int,
+    substitution: LinearCModelSubstitution,
+    operators: FullCModelOperators,
+) -> tuple[int, np.ndarray, list[tuple[np.ndarray, np.ndarray]]]:
+    """Run one Qwen2 decode position with every numerical operator on CModel."""
+
+    with torch_module.inference_mode():
+        hidden = model.model.embed_tokens(input_id).detach().float().cpu().numpy().reshape(-1)
+    head_count = int(model.config.num_attention_heads)
+    kv_head_count = int(model.config.num_key_value_heads)
+    head_dim = int(model.config.hidden_size) // head_count
+    repeats = head_count // kv_head_count
+    updated_cache: list[tuple[np.ndarray, np.ndarray]] = []
+
+    def linear(module: Any, values: np.ndarray) -> np.ndarray:
+        tensor = torch_module.from_numpy(np.ascontiguousarray(values, dtype=np.float32)).to(
+            device=input_id.device, dtype=module.weight.dtype
+        ).reshape(1, 1, -1)
+        with torch_module.inference_mode():
+            return module(tensor).detach().float().cpu().numpy().reshape(-1)
+
+    for layer_index, layer in enumerate(model.model.layers):
+        residual0 = hidden
+        gamma0 = layer.input_layernorm.weight.detach().float().cpu().numpy()
+        normalized = operators.rms_norm(
+            f"layer{layer_index}.input_norm", hidden, gamma0
+        )
+        query = linear(layer.self_attn.q_proj, normalized).reshape(head_count, head_dim)
+        key = linear(layer.self_attn.k_proj, normalized).reshape(kv_head_count, head_dim)
+        value = linear(layer.self_attn.v_proj, normalized).reshape(kv_head_count, head_dim)
+        query = operators.rope(f"layer{layer_index}.query_rope", query, position)
+        key = operators.rope(f"layer{layer_index}.key_rope", key, position)
+        if hasattr(prefix_cache, "layers"):
+            prefix_layer = prefix_cache.layers[layer_index]
+            prefix_key = prefix_layer.keys.detach().float().cpu().numpy()[0]
+            prefix_value = prefix_layer.values.detach().float().cpu().numpy()[0]
+        else:
+            prefix_key, prefix_value = prefix_cache[layer_index]
+        keys = np.concatenate((prefix_key, key[:, None, :]), axis=1)
+        values = np.concatenate((prefix_value, value[:, None, :]), axis=1)
+        updated_cache.append((keys, values))
+        context = np.empty((head_count, head_dim), dtype=np.float32)
+        for head in range(head_count):
+            kv_head = head // repeats
+            scores = operators.matmul(
+                f"layer{layer_index}.qk.h{head}",
+                query[head : head + 1],
+                keys[kv_head].T,
+            ).reshape(-1) * np.float32(head_dim ** -0.5)
+            probability = operators.softmax(
+                f"layer{layer_index}.softmax.h{head}", scores
+            )
+            context[head] = operators.matmul(
+                f"layer{layer_index}.pv.h{head}",
+                probability.reshape(1, -1),
+                values[kv_head],
+            ).reshape(-1)
+        attention = linear(layer.self_attn.o_proj, context.reshape(-1))
+        hidden = operators.residual(
+            f"layer{layer_index}.residual0", residual0, attention
+        )
+        residual1 = hidden
+        gamma1 = layer.post_attention_layernorm.weight.detach().float().cpu().numpy()
+        normalized = operators.rms_norm(
+            f"layer{layer_index}.post_norm", hidden, gamma1
+        )
+        gate = linear(layer.mlp.gate_proj, normalized)
+        up = linear(layer.mlp.up_proj, normalized)
+        activated = operators.swiglu(f"layer{layer_index}.swiglu", gate, up)
+        down = linear(layer.mlp.down_proj, activated)
+        hidden = operators.residual(
+            f"layer{layer_index}.residual1", residual1, down
+        )
+
+    final_gamma = model.model.norm.weight.detach().float().cpu().numpy()
+    hidden = operators.rms_norm("final_norm", hidden, final_gamma)
+    logits = linear(model.lm_head, hidden)
+    return operators.argmax(logits), logits, updated_cache
+
+
 def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=Path, default=_ROOT / ".work/models/qwen25_awq")
@@ -342,6 +719,15 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--system-prompt", default=_DEFAULT_SYSTEM_PROMPT)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(
+        "--cmodel-ddr-read-latency",
+        type=int,
+        default=6,
+        help=(
+            "first-beat latency used by the CModel DDR stream ledger; six "
+            "cycles matches a row hit in the timed SoC DDR model"
+        ),
+    )
+    parser.add_argument(
         "--max-cycles",
         type=int,
         default=40_000_000,
@@ -357,9 +743,29 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="write final-position INT8 Linear inputs for staged SoC validation",
     )
+    parser.add_argument(
+        "--full-cmodel-operators",
+        action="store_true",
+        help=(
+            "execute RMSNorm, RoPE, QK/PV Matrix, Softmax, SwiGLU, "
+            "residual and Argmax through CModel as well as every Linear"
+        ),
+    )
+    parser.add_argument(
+        "--full-prompt-cmodel",
+        action="store_true",
+        help=(
+            "build the complete prompt KV cache token by token through the "
+            "full CModel operator path before validating the first output token"
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.full_prompt_cmodel:
+        args.full_cmodel_operators = True
     if args.max_cycles <= 0:
         parser.error("--max-cycles must be positive")
+    if not 1 <= args.cmodel_ddr_read_latency <= 65535:
+        parser.error("--cmodel-ddr-read-latency must be in 1..65535")
     return args
 
 
@@ -392,22 +798,96 @@ def main(argv: Sequence[str] | None = None) -> int:
     torch.cuda.empty_cache()
 
     index_path = args.composition / "segments.qwix.bin"
-    stream = CModelStream(args.runner.resolve(), args.composition.resolve(), document, index_path)
+    stream = CModelStream(
+        args.runner.resolve(), args.composition.resolve(), document, index_path,
+        args.cmodel_ddr_read_latency,
+    )
     started = time.monotonic()
     substitution = LinearCModelSubstitution(model, torch, stream, document)
+    operators: FullCModelOperators | None = None
+    operator_counters: dict[str, int] | None = None
     try:
-        with torch.inference_mode(), substitution:
-            result = model(
-                input_ids=input_ids[:, -1:],
-                past_key_values=prefix.past_key_values,
-                use_cache=False,
-                return_dict=True,
-            )
-        actual_token = int(torch.argmax(result.logits[0, -1]).item())
+        with substitution:
+            if args.full_cmodel_operators:
+                head_dim = int(
+                    getattr(
+                        model.config,
+                        "head_dim",
+                        int(model.config.hidden_size)
+                        // int(model.config.num_attention_heads),
+                    )
+                )
+                rope_parameters = getattr(model.config, "rope_parameters", {})
+                rope_theta = float(
+                    getattr(
+                        model.config,
+                        "rope_theta",
+                        rope_parameters.get("rope_theta", 10000.0),
+                    )
+                )
+                operators = FullCModelOperators(
+                    epsilon=float(model.config.rms_norm_eps),
+                    head_dim=head_dim,
+                    rope_theta=rope_theta,
+                )
+                if args.full_prompt_cmodel:
+                    empty = np.empty((int(model.config.num_key_value_heads), 0,
+                                      head_dim), dtype=np.float32)
+                    cmodel_cache: Any = [
+                        (empty.copy(), empty.copy())
+                        for _ in range(int(model.config.num_hidden_layers))
+                    ]
+                    actual_token = -1
+                    for position, token_id in enumerate(prompt_ids):
+                        substitution.begin_token()
+                        token_tensor = torch.tensor(
+                            [[token_id]], dtype=torch.long, device=device
+                        )
+                        actual_token, _, cmodel_cache = _full_cmodel_decode(
+                            model,
+                            torch,
+                            token_tensor,
+                            cmodel_cache,
+                            position,
+                            substitution,
+                            operators,
+                        )
+                        print(
+                            "QWEN25_FULL_CMODEL_PREFILL "
+                            f"position={position + 1}/{len(prompt_ids)} "
+                            f"candidate={actual_token} cycles={stream.cycles}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                else:
+                    substitution.begin_token()
+                    actual_token, _, _ = _full_cmodel_decode(
+                        model,
+                        torch,
+                        input_ids[:, -1:],
+                        prefix.past_key_values,
+                        len(prompt_ids) - 1,
+                        substitution,
+                        operators,
+                    )
+            else:
+                with torch.inference_mode():
+                    result = model(
+                        input_ids=input_ids[:, -1:],
+                        past_key_values=prefix.past_key_values,
+                        use_cache=False,
+                        return_dict=True,
+                    )
+                actual_token = int(torch.argmax(result.logits[0, -1]).item())
     finally:
+        if operators is not None:
+            operator_counters = operators.counters()
+            operators.close()
         stream.close()
     wall_seconds = time.monotonic() - started
-    expected_linears = len(document["linears"])
+    expected_linears = len(document["linears"]) * (
+        len(prompt_ids) if args.full_prompt_cmodel else 1
+    )
     if len(substitution.executed) != expected_linears:
         raise CModelDecodeError(
             f"executed {len(substitution.executed)} Linears, expected {expected_linears}"
@@ -416,6 +896,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         substitution.write_activation_bundle(
             args.activation_bundle, expected_token=oracle_token
         )
+    full_cmodel_cycles = stream.cycles + (
+        0 if operator_counters is None else operator_counters["cycles"]
+    )
+    budget_cycles = full_cmodel_cycles if args.full_cmodel_operators else stream.cycles
     report = {
         "actual_token_id": actual_token,
         "actual_token_text": tokenizer.decode([actual_token], skip_special_tokens=False),
@@ -425,6 +909,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "cmodel_dma_active_cycles": stream.dma_active_cycles,
         "cmodel_dma_ledger": stream.dma_ledger,
         "cmodel_matrix_mac_active_cycles": stream.matrix_mac_active_cycles,
+        "cmodel_ddr_read_latency": args.cmodel_ddr_read_latency,
         "cmodel_segments": stream.segment_count,
         "executed_linears": len(substitution.executed),
         "lm_head_on_cmodel": any(
@@ -434,12 +919,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         "oracle_token_text": tokenizer.decode([oracle_token], skip_special_tokens=False),
         "prompt": args.prompt,
         "prompt_tokens": len(prompt_ids),
+        "full_cmodel_operators": args.full_cmodel_operators,
+        "full_prompt_cmodel": args.full_prompt_cmodel,
         "staged_top1_match": actual_token == oracle_token,
         "staged_cycle_budget": args.max_cycles,
-        "staged_cycle_budget_met": stream.cycles <= args.max_cycles,
+        "staged_cycle_budget_met": budget_cycles <= args.max_cycles,
         "staged_simulated_token_s_at_100mhz": 100_000_000.0 / stream.cycles,
         "wall_seconds": wall_seconds,
     }
+    if operators is not None:
+        assert operator_counters is not None
+        report["nonlinear_cmodel_counters"] = operator_counters
+        report["nonlinear_cmodel_counters_by_kind"] = operators.counters_by_kind
+        report["nonlinear_cmodel_invocations"] = dict(operators.invocations)
+        report["nonlinear_worst_diagnostics"] = sorted(
+            operators.diagnostics,
+            key=lambda item: (
+                float(item["cosine"]), -float(item["normalized_rmse"])
+            ),
+        )[:16]
+        report["full_cmodel_cycles"] = full_cmodel_cycles
+        report["full_cmodel_simulated_token_s_at_100mhz"] = (
+            100_000_000.0 / full_cmodel_cycles
+        )
     if args.verbose_diagnostics:
         report["first_linear_diagnostics"] = substitution.diagnostics[:14]
         report["worst_linear_diagnostics"] = sorted(
@@ -449,7 +951,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     if actual_token != oracle_token:
         return 2
-    return 0 if stream.cycles <= args.max_cycles else 3
+    return 0 if budget_cycles <= args.max_cycles else 3
 
 
 if __name__ == "__main__":

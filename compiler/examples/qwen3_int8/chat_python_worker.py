@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -195,6 +196,13 @@ class CudaConversationEngine:
                 logits = outputs.logits[:, -1, :]
                 for token_index in range(self.max_new_tokens):
                     token_id = int(self.torch.argmax(logits, dim=-1).item())
+                    if os.environ.get("QWEN_CHAT_TOKEN_TRACE") is not None:
+                        print(
+                            "QWEN_PYTHON_TOKEN_TRACE "
+                            f"index={token_index} token_id={token_id}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                     if token_id in self.stop_tokens:
                         break
                     generated.append(token_id)

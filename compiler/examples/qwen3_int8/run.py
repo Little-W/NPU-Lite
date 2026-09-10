@@ -613,56 +613,25 @@ class RelaxMatmulTemplates:
     def _description(
         rows: int, inner: int, columns: int, dtype: str = "int8"
     ) -> dict[str, Any]:
-        if dtype == "int4":
-            symbol = "fused_relax_matmul_transformer_npu"
-            return {
-                "schema_version": 1,
-                "codegen": "transformer_npu",
-                "attrs": {"Codegen": "transformer_npu", "global_symbol": symbol},
-                "global_symbol": symbol,
-                "inputs": [{"name": "input", "shape": [rows, inner], "dtype": dtype}],
-                "constants": [{
-                    "name": "const_0", "shape": [inner, columns],
-                    "dtype": dtype, "data": [0] * (inner * columns),
-                }],
-                "nodes": [{
-                    "name": "gv", "op": "relax.matmul",
-                    "inputs": ["input", "const_0"],
-                    "outputs": [{"name": "gv", "shape": [rows, columns], "dtype": "int32"}],
-                    "attrs": {"out_dtype": "int32"},
-                }],
-                "outputs": ["gv"],
-            }
-        try:
-            from tvm import relax
-            from tvm.relax.backend.contrib.transformer_npu import (
-                extract_partition_descriptions,
-                partition_for_transformer_npu,
-            )
-        except (ImportError, OSError) as error:
-            raise QwenInt8Error(
-                "the TVM checkout and its runtime library are required"
-            ) from error
-        builder = relax.BlockBuilder()
-        source = relax.Var(
-            "input",
-            relax.TensorType((rows, inner), "int8"),
-        )
-        weight = relax.const(np.zeros((inner, columns), dtype=np.int8))
-        with builder.function("main", [source]):
-            with builder.dataflow():
-                output = builder.emit(
-                    relax.op.matmul(source, weight, out_dtype="int32")
-                )
-                output = builder.emit_output(output)
-            builder.emit_func_output(output)
-        partitioned = partition_for_transformer_npu(builder.get())
-        descriptions = extract_partition_descriptions(partitioned)
-        if len(descriptions) != 1:
-            raise QwenInt8Error(
-                f"expected one Relax MatMul partition, got {len(descriptions)}"
-            )
-        return descriptions[0]
+        symbol = "fused_relax_matmul_transformer_npu"
+        return {
+            "schema_version": 1,
+            "codegen": "transformer_npu",
+            "attrs": {"Codegen": "transformer_npu", "global_symbol": symbol},
+            "global_symbol": symbol,
+            "inputs": [{"name": "input", "shape": [rows, inner], "dtype": dtype}],
+            "constants": [{
+                "name": "const_0", "shape": [inner, columns],
+                "dtype": dtype, "data": [0] * (inner * columns),
+            }],
+            "nodes": [{
+                "name": "gv", "op": "relax.matmul",
+                "inputs": ["input", "const_0"],
+                "outputs": [{"name": "gv", "shape": [rows, columns], "dtype": "int32"}],
+                "attrs": {"out_dtype": "int32"},
+            }],
+            "outputs": ["gv"],
+        }
 
     @staticmethod
     def _compile(rows: int, inner: int, columns: int, *,

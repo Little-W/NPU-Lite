@@ -152,6 +152,22 @@ class Qwen25W4A8CalibrationTests(unittest.TestCase):
         with self.assertRaisesRegex(Qwen25CalibrationError, "NaN or infinity"):
             recorder.observe("bad", "fixture", torch.tensor([float("inf")]))
 
+    def test_prompt_calibration_includes_every_position(self) -> None:
+        values = torch.tensor([[[-80.0, 1.0], [2.0, 3.0]]])
+        full_prompt = ActivationRangeRecorder()
+        full_prompt.observe("activation", "fixture", values)
+        decode_only = ActivationRangeRecorder(decode_position_only=True)
+        decode_only.observe("activation", "fixture", values)
+
+        full_profile = full_prompt.tensor_profiles(headroom=1.0)[0]
+        decode_profile = decode_only.tensor_profiles(headroom=1.0)[0]
+        self.assertEqual(full_profile["absolute_maximum"], 80.0)
+        self.assertEqual(decode_profile["absolute_maximum"], 3.0)
+        self.assertGreater(
+            full_profile["quantization"]["scale"],
+            decode_profile["quantization"]["scale"],
+        )
+
     def test_hash_and_json_are_canonical_and_atomically_written(self) -> None:
         document = attach_calibration_hash(
             {"format": "fixture", "prompt": "你好", "tensors": []}

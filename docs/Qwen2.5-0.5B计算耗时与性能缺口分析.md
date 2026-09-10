@@ -1,0 +1,211 @@
+# Qwen2.5-0.5B 计算耗时与性能缺口分析
+
+## 1 分析对象与测试条件
+
+分析对象为 Qwen2.5-0.5B-Instruct AWQ INT4 检查点。模型包含 24 个 Decoder
+层，hidden size 为 896，FFN intermediate size 为 4864，Attention 采用 14 个
+Query Head 和 2 个 KV Head，词表包含 151936 个 token。测试输入为“你好”，聊天模板
+展开后共有 30 个 prompt token，官方 AWQ 模型的首个输出 token ID 为 108386，文本为
+“你好”。
+
+当前编译制品为 `qwen25_awq_w4a8_composition_v6`，包含 169 个 Linear、436 个
+segment 和 84397 条 NPU 指令。composition SHA-256 为
+`643622490bef72d6ea76c4918cc8c2e50907fc84546b90aba4582b6d77dfc3bf`。其中 168 个
+Decoder Linear 使用 AWQ INT4 权重，tied LM Head 使用编译期生成的 W4A8 权重。
+
+周期换算采用 100 MHz：
+
+```text
+等效时间（s） = cycle / 100000000
+等效速度（token/s） = 100000000 / cycle
+```
+
+报告中的结果分为实测值、计算值和待验收项。CModel 周期来自 cycle model；SoC 周期来自
+包含 RV64 CPU、NPU、AXI 和 DDR 时序模型的 Verilator 仿真。主机运行时间只反映仿真器
+速度，不代表 100 MHz 芯片运行时间。
+
+当前“全数值算子”CModel 路径已让 169 个 Linear、RMSNorm、RoPE、QK/PV Matrix、
+Softmax、残差、SwiGLU 和 Argmax 经过 NPU CModel。Embedding 查表、张量格式转换和各次
+调用的 scale 计算仍在 Python 侧完成，且 Python 耗时没有计入硬件 cycle。因此它用于
+验证算子数值和当前指令执行成本，尚不能替代静态整图 SoC 测量。
+
+## 2 当前验收状态
+
+表 1  当前功能与性能状态
+
+| 项目 | 当前证据 | 结果 |
+| --- | --- | --- |
+| 官方 Python 与 C++ CPU 四轮对话 | 两端生成的 47 个 token ID 逐个一致 | 参考后端数值一致；该模型在给定历史中把“2+3”回答为“4”，属于检查点本身的回答质量，CPU 后端未引入额外差异 |
+| CModel 单个最终位置，全数值算子执行 | 输出 108386，与官方结果一致 | 功能通过；Embedding 和 scale 计算在 Python 侧，并使用官方 prefix KV，因此还不是独立完成 prompt 的结果 |
+| CModel 完整 30-token prompt | 最终输出 102056“如果你”，官方输出为 108386“你好” | 未通过，CModel 自己生成的 KV 状态仍产生累计误差 |
+| SoC staged 首 token | 49,660,750 cycle，输出 108386 | 功能通过，速度为 2.0136627 token/s；非 Linear 输入来自离线采集，未达到完整模型验收范围 |
+| 完整 SoC 首 token | 尚无包含 prompt、KV、全部 Linear 与非 Linear 算子的连续程序证据 | 未完成 |
+
+## 3 CModel 单位置真实累计结果
+
+### 3.1 计数修正
+
+通用 C Runtime 在每次 `npu_tvm_runtime_invoke()` 开始时执行 soft reset。此前 Python
+端只在全部调用结束后读取一次计数器，因此 128146 cycle 实际只属于最后一次 Argmax，
+其余 1513 次调用没有进入总周期。修正后，每次调用返回时立即读取并累加计数器，同时按
+算子种类统计周期。此前记录的 39,763,367 cycle 和 2.5149 token/s 不能作为全算子
+性能结果。
+
+修正后的单位置测试仍输出 token ID 108386，但总周期为 **81,595,577 cycle**，100 MHz
+等效时间为 **0.815956 s**，速度为 **1.225557 token/s**。该结果超过 2.7 token/s
+对应的 37,037,037-cycle 上限 44,558,540 cycle，需要将总周期减少 **54.61%**。
+
+表 2  单位置全数值算子周期分布
+
+| 阶段 | 调用次数 | cycle | 总周期占比 |
+| --- | ---: | ---: | ---: |
+| 169 个 Linear，包含 LM Head | 169 | 36,493,438 | 44.725% |
+| Attention QK/PV Matrix | 672 | 39,974,592 | 48.991% |
+| SwiGLU | 24 | 2,392,152 | 2.932% |
+| RMSNorm | 49 | 954,177 | 1.169% |
+| 残差加法 | 48 | 873,264 | 1.070% |
+| RoPE | 384 | 523,776 | 0.642% |
+| Softmax | 336 | 256,032 | 0.314% |
+| Argmax | 1 | 128,146 | 0.157% |
+| 合计 | 1683 | 81,595,577 | 100.000% |
+
+表 2 中 Linear 次数是模型层数统计；非 Linear C Runtime 调用共 1514 次。QK 和 PV
+按 24 层、14 个 Query Head 分别调用一次，共 672 次。Softmax 为 336 次，RoPE 对每层
+的 Query 与 Key Head 分开执行，共 384 次。
+
+### 3.2 DMA 与计算阵列占用
+
+Linear 阶段的 DMA active 为 36,488,223 cycle，非 Linear 阶段为 44,863,841 cycle，
+合计 **81,352,064 cycle，占总周期 99.70%**。Linear Matrix MAC active 为 130144
+cycle，Attention Matrix MAC active 为 8064 cycle，合计只有 **138208 cycle，占总周期
+0.169%**。这些 active 计数可能相互重叠，不能与总周期直接相加，但足以说明当前性能由
+搬运和调用开销决定，而不是 PE 算术吞吐决定。
+
+Linear 读取 280,986,240 byte。DDR 首响应延迟设为 6 cycle 时，stream read 为
+36,280,779 cycle，平均每周期传输 7.745 byte；相对于 64-bit、100 MHz 接口的理论
+800 MB/s，利用率为 **96.81%**。Linear 总周期只比 stream read 多 212659 cycle，继续
+单独压缩 Linear 控制周期的收益已经很小。
+
+非 Linear 阶段中，Attention QK/PV Matrix 占 39,974,592 cycle，即非 Linear 周期的
+**88.63%**。其 MAC active 只有 8064 cycle，而 DMA active 为 39,963,840 cycle。
+原因是每个 Head 的 QK 或 PV 都作为独立 Runtime 模型执行；每次调用都重新配置、搬入
+输入和常量、运行、搬出结果并复位 NPU。该方式验证了单个算子的数值，但与目标静态指令
+流差异很大。
+
+## 4 PE 数量与 1536 KiB L1 方案
+
+当前统一 Matrix/Vector 阵列包含 16 个物理 PE。每个 PE 保留 16 个 4×4 乘法叶，INT4、
+INT8 和 INT16 每拍分别完成 16、4 和 1 次 MAC。当前单位置测得的 Matrix MAC active
+合计为 138208 cycle。若物理 PE 从 16 个减为 8 个，并按最保守的线性关系假定 Matrix
+计算周期翻倍，新增约 138208 cycle，只占当前总周期 **0.169%**。因此在当前搬运受限
+条件下，8-PE 方案具有合理性，但必须保留 INT4 每 PE 每拍 16 MAC 的乘法叶组织方式，
+并通过 RTL 回归确认 8-PE 调度没有增加 L1 等待。
+
+当前 L1BUF 容量为 1024 KiB、16 个 1R1W bank，普通端口和 panel 地址均为 20 bit。
+容量提高到 1536 KiB 后，需要至少 21 bit 内部地址；仅修改 `L1_BYTES` 会使 1 MiB 以上
+区域不可访问。硬件、指令解码、Driver、CModel、编译器布局和 SoC 主机窗口必须同步
+扩展，或者增加由指令控制的 L1 高地址页寄存器。缓存内容与 A/B/中间结果位置仍由编译器
+分配，硬件不固化模型专用区域。
+
+若 1536 KiB L1 和编译器驻留策略能够将当前全部 DMA active 理想减少 30%，且其他周期
+不变，计算值如下：
+
+```text
+81595577 - 0.30 × 81352064 = 57189958 cycle
+100000000 / 57189958 = 1.7486 token/s
+```
+
+因此“减少 30% DMA”本身不足以达到 2.7 token/s。Linear 权重读取已经接近总线满速，
+主要新增收益必须来自以下变化：
+
+1. 将 Attention 的 QK、Softmax 和 PV 按层或按多个 Head 合并为静态程序，避免 1344 次
+   QK/PV 输入与结果往返外存；
+2. 让 Linear 输出直接留在 L1 并由 RMSNorm、RoPE、Attention、SwiGLU 和残差指令继续
+   消费，避免 Python/CPU 中转；
+3. 对同一层共享的 Q、K、V、KV cache 和 MLP 中间结果进行存活区间分配，使用扩大的 L1
+   保存可复用数据；
+4. 将 436 个 Linear segment 和非 Linear 指令组合成连续程序，减少 CPU 地址配置、程序
+   启停、等待和 event table 清理；
+5. 权重窗口切换前等待旧任务全部完成，并在窗口切换时开始新的依赖事件编号周期，使单个
+   长程序能够安全复用 255 个事件编号。
+
+在 2.7 token/s 的 37,037,037-cycle 上限内，当前 36,493,438-cycle Linear 阶段之后
+只剩 **543599 cycle**。现有非 Linear 阶段为 45,102,139 cycle，需要减少 98.79%。这
+并不等同于把非 Linear 算术缩短 83 倍；其主要工作是消除逐算子 Runtime 启停和 DDR
+往返，使非 Linear 算术在 L1 上连续执行，并尽可能与下一段权重预取重叠。
+
+## 5 SoC 周期分析
+
+已完成的 staged SoC 测试包含 436 个 Linear 程序和 3 个 Argmax 程序。应用观测周期为
+49,660,750，测试台结束周期为 49,672,790。NPU session active 为 48,823,879 cycle，
+任一 NPU 引擎 active 为 47,691,466 cycle，Matrix L1 stall 为 0。
+
+表 3  staged SoC 周期构成
+
+| 项目 | cycle | 应用周期占比 |
+| --- | ---: | ---: |
+| 任一 NPU 引擎 active | 47,691,466 | 96.035% |
+| NPU session 内无引擎 active | 1,132,413 | 2.280% |
+| NPU session 外的应用周期 | 836,871 | 1.685% |
+| 应用总周期 | 49,660,750 | 100.000% |
+
+2.1 token/s 对应 **47,619,048 cycle/token**。当前 staged SoC 需要再减少 **2,041,702
+cycle（4.11%）**。即使完全消除所有“无引擎 active”周期，47,691,466 cycle 仍比目标
+多 72418 cycle，因此还需要减少少量 DMA 或引擎执行周期。合并程序可优先消除约 197
+万周期的空档；权重、参数和 activation 只配置一次，再配合连续命令读取，可覆盖剩余
+差距。
+
+该 SoC 数据仍未计入完整非 Linear 图。若直接照搬当前逐 Head Runtime 方式，Attention
+会增加约 4000 万周期，完整 SoC 不可能达到 2.1 token/s。SoC 达标必须以静态整图程序、
+L1 数据驻留、成组 Attention 和真实 KV cache 为前提。
+
+## 6 完整 prompt 的正确性问题
+
+完整 30-token prompt 运行了 5070 个 Linear 和 13080 个 segment。仅 Linear 累计为
+1,094,803,140 cycle，即 100 MHz 下 10.948 s。该次运行发生在非 Linear 计数修正前，
+日志中的 1,094,931,286 cycle 少算了前 45419 次非 Linear 调用，不能用于完整 prompt
+性能验收。
+
+最终位置输出 token ID 102056“如果你”，没有匹配官方 token ID 108386“你好”。单独
+运行最终位置并使用官方 prefix KV 时可以输出 108386，说明误差主要在前 29 个位置生成
+的 KV 状态和 Attention 结果中逐层累积。最差诊断包括 `layer8.qk.h0`，cosine 为
+0.935267、最大绝对误差为 9.017246；若干 `layer11.pv` 结果的 cosine 低于 0.98。
+下一轮正确性修复应按位置、层、Head 保存 QK、Softmax、PV 和 KV 检查点，定位第一个
+超过阈值的位置，不能只比较最终 token。
+
+## 7 后续性能验收顺序
+
+1. 修复完整 prompt 的 KV 与 Attention 数值，使“你好”的最终 token ID 稳定为 108386；
+2. 把非 Linear 周期改为逐次累计并加入自动回归，禁止再次用最后一次调用的计数代替总和；
+3. 将 L1 地址能力扩展至 1536 KiB，编译器以存活区间安排 activation、KV 和中间结果；
+4. 将阵列改为 8 个物理 PE，保留 INT4 乘法叶并测量真实 Matrix 周期与 L1 等待；
+5. 生成连续整图 NPU 程序，先在 CModel 达到正确 token 和不超过 37,037,037 cycle；
+6. 在启用 DDR 时序模型的 SoC 上输出相同 token，不超过 47,619,048 cycle；
+7. 在下一 token 推理启动后，由 CPU 经 UART 输出上一个 token，使串口输出与 NPU 工作
+   重叠；
+8. 使用可复用 KV cache 连续完成四轮对话，分别记录首 token、后续 token、上下文增长和
+   UART 周期，四轮平均速度保持不低于 2 token/s。
+
+Qwen2.5 验收完成后，再建立 Qwen3.5-0.8B INT4 导出与测试。该模型需要单独实现 Gated
+DeltaNet 线性 Attention，并分别以单 token 不低于 2 token/s、4K 上下文不低于
+1.8 token/s 作为 SoC 验收值。Qwen2.5 的标准 Attention 周期不能直接代替 Gated
+DeltaNet 的周期预算。
+
+## 8 复现入口与证据文件
+
+修正后的单位置 CModel 统计由以下命令生成。命令因未达到 2.7 token/s 门限而返回非零，
+JSON 结果仍写入日志：
+
+```sh
+make qwen25-cmodel-full-token 2>&1 | \
+  tee .work/logs/qwen25_full_cmodel_nihao_v6_tcl6_by_stage.log
+```
+
+主要证据文件如下：
+
+- `.work/logs/qwen25_full_cmodel_nihao_v6_tcl6_by_stage.log`：修正后的单位置分阶段周期；
+- `.work/logs/qwen25_full_prompt_cmodel_nihao_v6_tcl6.log`：30-token prompt 的逐位置结果；
+- `.work/logs/qwen25_awq_python_gpu_multiturn_4x32.log`：官方 Python 四轮 token 序列；
+- `.work/logs/qwen25_awq_cpu_multiturn_4x32.log`：C++ CPU 四轮 token 序列；
+- `docs/Qwen2.5-0.5B-INT4原生NPU部署与验证.md`：已提交的 staged SoC 结果与复现命令；
+- Git 提交 `0439b58`：49,660,750-cycle staged SoC 基线。

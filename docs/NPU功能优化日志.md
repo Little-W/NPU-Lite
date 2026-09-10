@@ -1009,3 +1009,25 @@ python3 soc/tools/lfm2_static_decode_ddr_image.py verify \
   执行 40M CModel 与 50M SoC 周期门禁。当前 SoC package 仍用 oracle 捕获 Embedding、
   RMSNorm、RoPE、Attention/Softmax、SwiGLU、残差和 KV cache 的 Linear 输入；动态
   causal mask、KV 状态和多 token 对话仍是下一阶段工作。
+
+## 2026-09-10：Qwen2.5 全算子 CModel 周期计数修正
+
+- `npu_tvm_runtime_invoke()` 每次调用前执行 soft reset，底层性能计数因此只保留当前
+  调用。旧实现只在 1514 次非 Linear 调用全部完成后读取一次计数器，少算了前 1513 次
+  调用。`FullCModelOperators` 现于每次调用返回后累加计数，并按 RMSNorm、RoPE、
+  Attention Matrix、Softmax、残差、SwiGLU 和 Argmax 分组输出。
+- 输入“你好”、使用官方 prefix KV 的最终位置仍输出 **108386（“你好”）**，功能结果
+  未改变。DDR 首响应延迟设为 6 cycle 时，169 个 Linear 为 36,493,438 cycle，全部
+  非 Linear 调用为 45,102,139 cycle，总计 **81,595,577 cycle，即 1.225557
+  token/s@100 MHz**。因此旧的 2.5149 token/s 只统计了 Linear 和最后一次 Argmax，
+  不能作为全算子性能结果。
+- Attention QK/PV 的 672 次独立 Runtime 调用耗费 39,974,592 cycle，占全算子周期
+  48.99%；全部 DMA active 合计 81,352,064 cycle，占总周期 99.70%。后续必须按层合并
+  多 Head Attention，并让 Linear 与非 Linear 中间结果留在 L1 连续消费，单独调节 PE
+  数量不能解决当前性能问题。
+- 完整 30-token prompt 的 Linear 下限为 1,094,803,140 cycle，最终输出 102056“如果你”，
+  未匹配官方 108386“你好”。该次 prompt 测试发生在计数修正前，完整非 Linear 周期需
+  重测；正确性修复先定位逐位置、逐层和逐 Head 的 KV/Attention 首个超差点。
+- 新增 `docs/Qwen2.5-0.5B计算耗时与性能缺口分析.md`，记录 CModel、staged SoC 的实测
+  周期、占比、2.7/2.1 token/s 差距，以及 8-PE、1536 KiB L1 和减少 30% DMA 的计算
+  收益与实施条件。
