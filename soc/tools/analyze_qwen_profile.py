@@ -4,12 +4,22 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 
 COUNTER_PREFIX = "VERILATOR_SOC_QWEN_LAYER_COUNTERS "
 PROGRESS_PREFIX = "VERILATOR_SOC_QWEN_CHAT_PROGRESS "
+QWEN25_STAGED_PROGRESS_PREFIX = "VERILATOR_SOC_QWEN25_STAGED_PROGRESS "
+QWEN25_STAGED_PASS_PREFIX = "VERILATOR_SOC_QWEN25_STAGED_PASS "
+QWEN25_STAGED_TOKEN_PREFIX = "SOC_QWEN25_STAGED_TOKEN "
+SNAPSHOT_PREFIXES = (
+    PROGRESS_PREFIX,
+    QWEN25_STAGED_PROGRESS_PREFIX,
+    QWEN25_STAGED_PASS_PREFIX,
+)
 HOST_PREFIX = "QWEN3_LAYER_PROFILE "
 STAGE_KEYS = (
     "input_norm",
@@ -29,6 +39,43 @@ STAGE_KEYS = (
     "down",
     "residual2",
 )
+
+
+class ProfileError(ValueError):
+    """Raised when counters cannot describe a consistent utilization sample."""
+
+
+@dataclass(frozen=True)
+class MatrixUtilization:
+    """Derived 8-PE utilization counters for one cumulative snapshot."""
+
+    physical_pe_count: int
+    physical_slot_utilization: float
+    logical_step_to_compute_window: float
+    matrix_active_to_total: float
+    dma_overlap_to_matrix_active: float
+    compute_window_to_matrix_active: float
+    global_physical_slot_utilization: float
+    global_cycle_count: int
+    pe_idle_window_cycles: int
+    pe_idle_slots: int
+    global_pe_idle_slots: int
+
+
+@dataclass(frozen=True)
+class CompositionMacUtilization:
+    """Padding efficiency derived from a Qwen2.5 AWQ composition manifest."""
+
+    linear_count: int
+    segment_count: int
+    matrix_command_count: int
+    valid_macs: int
+    scheduled_macs: int
+    efficiency: float
+    aligned_linears: int
+    aligned_segments: int
+    k_values: tuple[int, ...]
+    n_values: tuple[int, ...]
 
 
 def parse_record(line: str) -> dict[str, int]:
@@ -53,12 +100,213 @@ def parse_host_record(line: str) -> dict[str, int | str]:
 
 
 def parse_progress_record(line: str) -> dict[str, int]:
-    if not line.startswith(PROGRESS_PREFIX):
+    if not line.startswith(SNAPSHOT_PREFIXES):
         return {}
     return {
         key: int(value)
         for key, value in re.findall(r"([a-zA-Z0-9_]+)=([0-9]+)", line)
     }
+
+
+def parse_staged_token_cycles(line: str) -> int | None:
+    """Extract the bare-metal token interval from a staged UART record."""
+
+    if not line.startswith(QWEN25_STAGED_TOKEN_PREFIX):
+        return None
+    match = re.search(r"(?:^|\s)cycles=([0-9]+)(?:\s|$)", line)
+    return int(match.group(1)) if match else None
+
+
+def matrix_utilization(record: dict[str, int]) -> MatrixUtilization | None:
+    """Return matrix utilization, or ``None`` for legacy logs without telemetry.
+
+    ``active_step_cycles`` counts accepted logical 16-lane steps.  The 8-PE
+    array executes each full logical step in two physical phases, so its ratio
+    to ``compute_window_cycles`` is expected to be 50%.  Physical utilization
+    is instead ``active_pe_slots / available_pe_slots``.
+    """
+
+    telemetry_keys = {
+        "matrix_compute_window_cycles",
+        "matrix_active_step_cycles",
+        "matrix_active_pe_slots",
+        "matrix_available_pe_slots",
+        "dma_matrix_overlap_cycles",
+    }
+    present = telemetry_keys.intersection(record)
+    if not present:
+        return None
+    keys = telemetry_keys | {"sim_cycles", "matrix_active"}
+    missing = keys.difference(record)
+    if missing:
+        raise ProfileError(
+            "incomplete matrix utilization telemetry: " + ", ".join(sorted(missing))
+        )
+
+    cycles = record["sim_cycles"]
+    matrix_active = record["matrix_active"]
+    compute_window = record["matrix_compute_window_cycles"]
+    active_steps = record["matrix_active_step_cycles"]
+    active_slots = record["matrix_active_pe_slots"]
+    available_slots = record["matrix_available_pe_slots"]
+    overlap = record["dma_matrix_overlap_cycles"]
+    global_cycles = record.get("token_cycles", cycles)
+    if min(
+        cycles,
+        matrix_active,
+        compute_window,
+        active_steps,
+        active_slots,
+        available_slots,
+        overlap,
+        global_cycles,
+    ) < 0:
+        raise ProfileError("matrix utilization counters must be nonnegative")
+    if matrix_active > cycles:
+        raise ProfileError("matrix_active exceeds sim_cycles")
+    if compute_window > matrix_active:
+        raise ProfileError("matrix_compute_window_cycles exceeds matrix_active")
+    if active_steps > compute_window:
+        raise ProfileError("matrix_active_step_cycles exceeds compute window")
+    if active_slots > available_slots:
+        raise ProfileError("matrix_active_pe_slots exceeds available PE slots")
+    if overlap > matrix_active:
+        raise ProfileError("DMA/Matrix overlap exceeds matrix_active")
+    if compute_window == 0:
+        if available_slots != 0 or active_slots != 0 or active_steps != 0:
+            raise ProfileError("zero compute window has nonzero PE telemetry")
+        physical_pes = 0
+    else:
+        if available_slots % compute_window:
+            raise ProfileError("available PE slots are not an integer per compute cycle")
+        physical_pes = available_slots // compute_window
+
+    global_slot_capacity = global_cycles * physical_pes
+
+    def ratio(value: int, total: int) -> float:
+        return value / total if total else 0.0
+
+    return MatrixUtilization(
+        physical_pe_count=physical_pes,
+        physical_slot_utilization=ratio(active_slots, available_slots),
+        logical_step_to_compute_window=ratio(active_steps, compute_window),
+        matrix_active_to_total=ratio(matrix_active, cycles),
+        dma_overlap_to_matrix_active=ratio(overlap, matrix_active),
+        compute_window_to_matrix_active=ratio(compute_window, matrix_active),
+        global_physical_slot_utilization=ratio(active_slots, global_slot_capacity),
+        global_cycle_count=global_cycles,
+        pe_idle_window_cycles=matrix_active - compute_window,
+        pe_idle_slots=available_slots - active_slots,
+        global_pe_idle_slots=max(0, global_slot_capacity - active_slots),
+    )
+
+
+def load_composition_mac_utilization(path: Path) -> CompositionMacUtilization:
+    """Validate Qwen2.5 decode tiling and derive non-padding MAC efficiency."""
+
+    manifest_path = path / "composition.json" if path.is_dir() else path
+    try:
+        document = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ProfileError(f"cannot load composition: {error}") from error
+    if not isinstance(document, dict):
+        raise ProfileError("composition root must be an object")
+    if document.get("format") != "transformer_npu.qwen25_awq_w4a8_composition.v1":
+        raise ProfileError("composition is not Qwen2.5 AWQ W4A8 v1")
+    linears = document.get("linears")
+    segments = document.get("segments")
+    coverage = document.get("coverage")
+    if not isinstance(linears, list) or not linears:
+        raise ProfileError("composition has no linears")
+    if not isinstance(segments, list) or not segments:
+        raise ProfileError("composition has no segments")
+    if not isinstance(coverage, dict):
+        raise ProfileError("composition has no coverage object")
+
+    valid_macs = 0
+    scheduled_macs = 0
+    aligned_linears = 0
+    k_values: set[int] = set()
+    n_values: set[int] = set()
+    referenced_segments: set[int] = set()
+    for linear_index, linear in enumerate(linears):
+        if not isinstance(linear, dict):
+            raise ProfileError(f"linear[{linear_index}] must be an object")
+        try:
+            k = int(linear["k"])
+            n = int(linear["n"])
+            group_size = int(linear["group_size"])
+            group_count = int(linear["group_count"])
+            tile_count = int(linear["tile_count"])
+            segment_indices = [int(value) for value in linear["segments"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ProfileError(f"linear[{linear_index}] has invalid shape fields") from error
+        if min(k, n, group_size, group_count, tile_count) <= 0:
+            raise ProfileError(f"linear[{linear_index}] shape fields must be positive")
+        if k % group_size or group_count != k // group_size:
+            raise ProfileError(f"linear[{linear_index}] K/AWQ group contract is invalid")
+        if tile_count != (n + 15) // 16:
+            raise ProfileError(f"linear[{linear_index}] N/tile_count contract is invalid")
+        if not segment_indices:
+            raise ProfileError(f"linear[{linear_index}] has no segments")
+
+        expected_column = 0
+        for segment_index in segment_indices:
+            if segment_index < 0 or segment_index >= len(segments):
+                raise ProfileError(f"linear[{linear_index}] references an invalid segment")
+            if segment_index in referenced_segments:
+                raise ProfileError(f"segment[{segment_index}] is referenced more than once")
+            referenced_segments.add(segment_index)
+            segment = segments[segment_index]
+            if not isinstance(segment, dict) or segment.get("linear_index") != linear_index:
+                raise ProfileError(f"segment[{segment_index}] linear_index mismatch")
+            columns = segment.get("columns")
+            if (
+                not isinstance(columns, list)
+                or len(columns) != 2
+                or not all(isinstance(value, int) for value in columns)
+            ):
+                raise ProfileError(f"segment[{segment_index}] has invalid columns")
+            first, stop = columns
+            if first != expected_column or stop <= first or stop > n:
+                raise ProfileError(f"segment[{segment_index}] columns are not contiguous")
+            expected_column = stop
+        if expected_column != n:
+            raise ProfileError(f"linear[{linear_index}] segments do not cover N")
+
+        k_values.add(k)
+        n_values.add(n)
+        valid_macs += k * n
+        scheduled_macs += ((k + 7) // 8) * 8 * ((n + 15) // 16) * 16
+        if k % 8 == 0 and group_size % 8 == 0 and n % 16 == 0:
+            aligned_linears += 1
+
+    if referenced_segments != set(range(len(segments))):
+        raise ProfileError("composition contains unreferenced segments")
+    aligned_segments = sum(
+        1
+        for segment in segments
+        if segment["columns"][0] % 16 == 0
+        and segment["columns"][1] % 16 == 0
+    )
+    try:
+        matrix_commands = int(coverage["matrix_command_count"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ProfileError("coverage.matrix_command_count is invalid") from error
+    if matrix_commands <= 0:
+        raise ProfileError("coverage.matrix_command_count must be positive")
+    return CompositionMacUtilization(
+        linear_count=len(linears),
+        segment_count=len(segments),
+        matrix_command_count=matrix_commands,
+        valid_macs=valid_macs,
+        scheduled_macs=scheduled_macs,
+        efficiency=valid_macs / scheduled_macs,
+        aligned_linears=aligned_linears,
+        aligned_segments=aligned_segments,
+        k_values=tuple(sorted(k_values)),
+        n_values=tuple(sorted(n_values)),
+    )
 
 
 def percentage(value: int, total: int) -> str:
@@ -89,7 +337,105 @@ def report_host(records: list[dict[str, int | str]]) -> None:
         print()
 
 
-def report_progress(records: list[dict[str, int]]) -> None:
+def _print_matrix_utilization(record: dict[str, int]) -> None:
+    utilization = matrix_utilization(record)
+    if utilization is None:
+        return
+    matrix_active = record["matrix_active"]
+    print("\nmatrix_8pe_utilization value percent denominator")
+    print("physical_pe_count", utilization.physical_pe_count, "-", "-")
+    print(
+        "physical_pe_slot_utilization",
+        f'{record["matrix_active_pe_slots"]}/{record["matrix_available_pe_slots"]}',
+        f"{100.0 * utilization.physical_slot_utilization:.2f}%",
+        "available_pe_slots",
+    )
+    print(
+        "global_physical_pe_slot_utilization",
+        f'{record["matrix_active_pe_slots"]}/'
+        f"({utilization.global_cycle_count}*{utilization.physical_pe_count})",
+        f"{100.0 * utilization.global_physical_slot_utilization:.4f}%",
+        "token_cycles*physical_pe_count"
+        if "token_cycles" in record else "sim_cycles*physical_pe_count",
+    )
+    print(
+        "logical_step_to_compute_window_two_phase_ratio",
+        f'{record["matrix_active_step_cycles"]}/{record["matrix_compute_window_cycles"]}',
+        f"{100.0 * utilization.logical_step_to_compute_window:.2f}%",
+        "compute_window (8-PE two-phase ratio; not bubble rate)",
+    )
+    print(
+        "matrix_active_to_total",
+        f'{matrix_active}/{record["sim_cycles"]}',
+        f"{100.0 * utilization.matrix_active_to_total:.2f}%",
+        "sim_cycles",
+    )
+    print(
+        "dma_matrix_overlap_to_matrix_active",
+        f'{record["dma_matrix_overlap_cycles"]}/{matrix_active}',
+        f"{100.0 * utilization.dma_overlap_to_matrix_active:.2f}%",
+        "matrix_active",
+    )
+    print(
+        "matrix_compute_window_to_matrix_active",
+        f'{record["matrix_compute_window_cycles"]}/{matrix_active}',
+        f"{100.0 * utilization.compute_window_to_matrix_active:.2f}%",
+        "matrix_active",
+    )
+    print(
+        "pe_idle_window_cycles",
+        utilization.pe_idle_window_cycles,
+        percentage(utilization.pe_idle_window_cycles, matrix_active),
+        "matrix_active outside compute window",
+    )
+    print(
+        "pe_idle_slots_inside_compute_window",
+        utilization.pe_idle_slots,
+        percentage(utilization.pe_idle_slots,
+                   record["matrix_available_pe_slots"]),
+        "available_pe_slots",
+    )
+    print(
+        "global_pe_idle_slots",
+        utilization.global_pe_idle_slots,
+        percentage(
+            utilization.global_pe_idle_slots,
+            utilization.global_cycle_count * utilization.physical_pe_count,
+        ),
+        "global physical PE slot capacity",
+    )
+
+
+def _print_composition_mac_utilization(
+    utilization: CompositionMacUtilization,
+) -> None:
+    print("\ncomposition_effective_mac_utilization value percent")
+    print("decode_rows", 1, "-")
+    print("linear_count", utilization.linear_count, "-")
+    print("segment_count", utilization.segment_count, "-")
+    print("matrix_command_count", utilization.matrix_command_count, "-")
+    print("k_values", ",".join(map(str, utilization.k_values)), "-")
+    print("n_values", ",".join(map(str, utilization.n_values)), "-")
+    print(
+        "aligned_linears",
+        f"{utilization.aligned_linears}/{utilization.linear_count}",
+        percentage(utilization.aligned_linears, utilization.linear_count),
+    )
+    print(
+        "aligned_column_segments",
+        f"{utilization.aligned_segments}/{utilization.segment_count}",
+        percentage(utilization.aligned_segments, utilization.segment_count),
+    )
+    print("valid_macs", utilization.valid_macs, "-")
+    print("scheduled_macs", utilization.scheduled_macs, "-")
+    print(
+        "nonpadding_effective_mac_utilization",
+        f"{utilization.valid_macs}/{utilization.scheduled_macs}",
+        f"{100.0 * utilization.efficiency:.4f}%",
+    )
+
+
+def report_progress(records: list[dict[str, int]]) -> MatrixUtilization | None:
     latest = records[-1]
     cycles = latest["sim_cycles"]
     engine_busy = latest.get("npu_any_active", 0)
@@ -102,7 +448,10 @@ def report_progress(records: list[dict[str, int]]) -> None:
         "npu_any_active", "npu_session_active", "pe_issues",
         "cpu_instructions",
     ):
-        value = latest.get(key, 0)
+        if key not in latest:
+            print(key, "-", "-")
+            continue
+        value = latest[key]
         percent = percentage(value, cycles) if key.endswith("active") else "-"
         print(key, value, percent)
     print("sim_cycles", cycles, "100.00%")
@@ -111,9 +460,16 @@ def report_progress(records: list[dict[str, int]]) -> None:
           percentage(max(0, session - engine_busy), cycles))
     print("cpu_side", max(0, cycles - session),
           percentage(max(0, cycles - session), cycles))
-    print("cpu_ipc", f"{latest.get('cpu_instructions', 0) / cycles:.4f}", "-")
-    print("matrix_issue_utilization", latest.get("pe_issues", 0),
-          percentage(latest.get("pe_issues", 0), matrix_active))
+    if "cpu_instructions" in latest:
+        print("cpu_ipc", f"{latest['cpu_instructions'] / cycles:.4f}", "-")
+    else:
+        print("cpu_ipc", "-", "-")
+    if "pe_issues" in latest:
+        print("matrix_issue_utilization", latest["pe_issues"],
+              percentage(latest["pe_issues"], matrix_active))
+    else:
+        print("matrix_issue_utilization", "-", "-")
+    _print_matrix_utilization(latest)
     if len(records) >= 2:
         previous = records[-2]
         window_cycles = cycles - previous["sim_cycles"]
@@ -124,15 +480,47 @@ def report_progress(records: list[dict[str, int]]) -> None:
             "npu_any_active", "npu_session_active", "pe_issues",
             "cpu_instructions",
         ):
-            delta = latest.get(key, 0) - previous.get(key, 0)
+            if key not in latest or key not in previous:
+                print(key, "-", "-")
+                continue
+            delta = latest[key] - previous[key]
             percent = percentage(delta, window_cycles) \
                 if key.endswith("active") else "-"
             print(key, delta, percent)
+    return matrix_utilization(latest)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
+    parser.add_argument(
+        "--expected-physical-pes",
+        type=int,
+        help="fail if PE telemetry does not describe this physical PE count",
+    )
+    parser.add_argument(
+        "--min-physical-slot-utilization",
+        type=float,
+        help="fail if active/available physical PE slots is below this percent",
+    )
+    parser.add_argument(
+        "--min-global-pe-slot-utilization",
+        type=float,
+        help=(
+            "fail if active slots divided by token_cycles*physical PEs is below "
+            "this percent; comparison uses the displayed four-decimal precision"
+        ),
+    )
+    parser.add_argument(
+        "--composition",
+        type=Path,
+        help="Qwen2.5 composition.json or its containing directory",
+    )
+    parser.add_argument(
+        "--min-effective-mac-utilization",
+        type=float,
+        help="fail if composition non-padding MAC efficiency is below this percent",
+    )
     args = parser.parse_args()
     text = args.log.read_text(errors="replace")
     records = [
@@ -154,7 +542,64 @@ def main() -> int:
         ]
         if not progress_records:
             parser.error("log has no supported Qwen profiling records")
-        report_progress(progress_records)
+        token_cycles = [
+            parsed for line in text.splitlines()
+            if (parsed := parse_staged_token_cycles(line)) is not None
+        ]
+        if token_cycles:
+            progress_records[-1]["token_cycles"] = token_cycles[-1]
+        try:
+            utilization = report_progress(progress_records)
+        except ProfileError as error:
+            parser.error(str(error))
+        if args.expected_physical_pes is not None:
+            if utilization is None:
+                parser.error("log has no matrix PE utilization telemetry")
+            if utilization.physical_pe_count != args.expected_physical_pes:
+                parser.error(
+                    "physical PE count "
+                    f"{utilization.physical_pe_count} does not match expected "
+                    f"{args.expected_physical_pes}"
+                )
+        if args.min_physical_slot_utilization is not None:
+            if utilization is None:
+                parser.error("log has no matrix PE utilization telemetry")
+            measured = 100.0 * utilization.physical_slot_utilization
+            if measured + 1e-12 < args.min_physical_slot_utilization:
+                parser.error(
+                    f"physical PE slot utilization {measured:.6f}% is below "
+                    f"{args.min_physical_slot_utilization:.6f}%"
+                )
+        if args.min_global_pe_slot_utilization is not None:
+            if utilization is None:
+                parser.error("log has no matrix PE utilization telemetry")
+            if "token_cycles" not in progress_records[-1]:
+                parser.error(
+                    "global PE slot gate requires a completed staged token cycle marker"
+                )
+            measured = round(
+                100.0 * utilization.global_physical_slot_utilization, 4
+            )
+            if measured < args.min_global_pe_slot_utilization:
+                parser.error(
+                    f"global PE slot utilization {measured:.4f}% is below "
+                    f"{args.min_global_pe_slot_utilization:.4f}%"
+                )
+        if args.min_effective_mac_utilization is not None and args.composition is None:
+            parser.error("effective MAC utilization gate requires --composition")
+        if args.composition is not None:
+            try:
+                mac_utilization = load_composition_mac_utilization(args.composition)
+            except ProfileError as error:
+                parser.error(str(error))
+            _print_composition_mac_utilization(mac_utilization)
+            if args.min_effective_mac_utilization is not None:
+                measured = 100.0 * mac_utilization.efficiency
+                if measured + 1e-12 < args.min_effective_mac_utilization:
+                    parser.error(
+                        f"non-padding effective MAC utilization {measured:.6f}% "
+                        f"is below {args.min_effective_mac_utilization:.6f}%"
+                    )
         return 0
 
     print(

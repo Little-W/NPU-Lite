@@ -113,6 +113,7 @@ ALKAID_DEFINES := -DXLEN=64 -DALKAID_RV64=1
 	sim-qwen25-staged \
 	sim-chat-build sim-chat sim-chat-vcs-build sim-chat-vcs \
 	sim-chat-vcs-fgp-build sim-chat-vcs-fgp \
+	qwen-profile-tools-test \
 	lfm2-static-smoke-software lfm2-static-smoke-ddr-map \
 	lint-lfm2-static-smoke sim-lfm2-static-smoke-build \
 	sim-lfm2-static-smoke sim-lfm2-static-full
@@ -121,7 +122,11 @@ all: check
 
 check: manifest-check filelist-check npu-source-guard lint-write-adapter \
 	sim-write-adapter sim-soc-dma sim-pdram npu-header-check lint-alkaid \
-	lint-integration
+	lint-integration qwen-profile-tools-test
+
+qwen-profile-tools-test:
+	cd $(PROJECT_ROOT) && $(PYTHON) -m unittest \
+		soc.tools.test_analyze_qwen_profile
 
 manifest-check:
 	cd $(PROJECT_ROOT) && sha256sum --check soc/SOURCE_SHA256SUMS
